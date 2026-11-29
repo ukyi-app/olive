@@ -233,7 +233,9 @@ const pastLimit = (clocks: Clocks, limit: number): boolean => {
 // 기한이 있는 기다림 하나. 결과를 받아들이는 순간(성공·실패 모두) 단조 시각을 다시 보고 정각 이후면 lapsed다. 상한 타이머는 깨우는
 // 수단이라, 일찍 불리면 남은 시간만큼 다시 건다. 함정: 정각에 결과와 타이머가 같은 차례에 서면 이벤트 루프가 고른 쪽이 이긴다. 결과 쪽에서
 // 시각을 보지 않으면 기한이 지난 결과로 다음 단계에 들어간다. 진행 중인 작업은 취소하지 않는다(늦게 끝난 결과는 버린다).
-export function waitUntil<T>(work: Promise<T>, limit: number, clocks: Clocks, signal?: AbortSignal): Promise<Waited<T>> {
+// 기한을 함수로 주면 볼 때마다 다시 읽는다(복원 단계: 받는 순간 판정에 쓴 시간만큼 늦춘 기한, kickRestore).
+export function waitUntil<T>(work: Promise<T>, limitAt: number | (() => number), clocks: Clocks, signal?: AbortSignal): Promise<Waited<T>> {
+  const limit = typeof limitAt === "function" ? limitAt : () => limitAt;
   return new Promise((resolve) => {
     let ended = false;
     let cancel: () => void = () => {};
@@ -247,17 +249,17 @@ export function waitUntil<T>(work: Promise<T>, limit: number, clocks: Clocks, si
         // 취소하지 못한 타이머가 늦게 불려도 정해진 결과는 바뀌지 않는다.
       }
     };
-    const accept = (outcome: Waited<T>) => end(pastLimit(clocks, limit) ? { kind: "lapsed" } : outcome);
+    const accept = (outcome: Waited<T>) => end(pastLimit(clocks, limit()) ? { kind: "lapsed" } : outcome);
     const arm = () => {
       let left: number;
       try {
-        left = Math.max(1, Math.ceil(limit - clocks.monoNow()));
+        left = Math.max(1, Math.ceil(limit() - clocks.monoNow()));
         if (!Number.isFinite(left)) throw new RangeError("clock");
       } catch {
         return end({ kind: "unarmed" });
       }
       try {
-        cancel = clocks.setTimer(left, () => (pastLimit(clocks, limit) ? end({ kind: "lapsed" }) : arm()));
+        cancel = clocks.setTimer(left, () => (pastLimit(clocks, limit()) ? end({ kind: "lapsed" }) : arm()));
       } catch {
         end({ kind: "unarmed" });
       }
@@ -278,6 +280,11 @@ export function waitUntil<T>(work: Promise<T>, limit: number, clocks: Clocks, si
 // 동안은 2단계 전이라 답 줄의 보류 해제·D-90·박자 여섯(기존 실행의 정지 지시·상태 조회)이 그만큼 늦으므로, 그 지연을 이 값으로 묶는다.
 // 끝나면 모였든 아니든 2단계를 부르고 2단계는 자기 기한을 새로 받는다.
 const PEER_WAIT_MS = 25_000;
+
+// 복원 단계 하나에서 받는 순간 판정(sightOnArrival)에 쓴 시간만큼 그 단계의 기한을 늦추는 상한(D-184). 그 판정·쓰기는 main에 없던
+// 동기 비용이라, 기한에 넣으면 기한 정각 근처의 현관 답이 밖으로 밀려 main이 받아들였을 단계가 96으로 끝난다(그러면 그 기동이 2단계에서
+// 적었을 근거를 다음 기동이 잃는다). 상한을 넘는 비용은 다시 기한에 든다(boot.md 남는 한계).
+const ARRIVAL_GRACE_MAX_MS = 5_000;
 
 const isExecutorPeer = (peer: string): boolean => {
   const kind = parsePrincipal(peer)?.kind;
@@ -418,7 +425,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     }
   };
   // limit이 null이면(시각을 읽지 못함) 일을 부르지 않는다. 닫기처럼 반드시 불러야 하는 일은 NaN을 넘긴다: 부르되 unarmed로 끝난다.
-  const runBy = <T>(limit: number | null, begin: () => Promise<T>, abort?: AbortSignal): Promise<Waited<T>> => {
+  // 함수면 waitUntil이 볼 때마다 다시 읽는다(복원 단계의 늦춘 기한).
+  const runBy = <T>(limit: number | (() => number) | null, begin: () => Promise<T>, abort?: AbortSignal): Promise<Waited<T>> => {
     if (limit === null) return Promise.resolve({ kind: "unarmed" });
     let work: Promise<T>;
     try {
@@ -524,9 +532,12 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 지금 도는 복원 단계의 절대 기한. 단계를 부르기 전에 정한다(kickRestore). 현관 답은 복원기가 장부에 반영하기 전에 이 기한을 본다:
   // 정각 이후의 답은 복원기에 모름(거부)으로 넘긴다. 4단계의 여러 게시도 이 기한 하나를 함께 쓴다(각자 새 기한을 얻지 않는다).
   let stepLimit: number | null = null;
+  // 지금 도는 단계 동안 받는 순간 판정이 쓴 단조 시간의 합(상한 ARRIVAL_GRACE_MAX_MS). 단계의 기한은 stepLimit + stepGrace다:
+  // 현관 답의 수락(inStep)과 단계 결과의 수락(kickRestore의 waitUntil)이 같은 값을 본다. 단계를 부를 때 0으로 되돌린다.
+  let stepGrace = 0;
   const inStep = <T>(ask: () => Promise<T>): Promise<T> => {
     const limit = stepLimit;
-    if (limit === null || pastLimit(deps, limit)) return Promise.reject(new Error("restore_step_lapsed"));
+    if (limit === null || pastLimit(deps, limit + stepGrace)) return Promise.reject(new Error("restore_step_lapsed"));
     let pending: Promise<T>;
     try {
       pending = ask();
@@ -534,7 +545,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       return Promise.reject(error);
     }
     return Promise.resolve(pending).then((value) => {
-      if (pastLimit(deps, limit)) throw new Error("restore_step_lapsed");
+      if (pastLimit(deps, limit + stepGrace)) throw new Error("restore_step_lapsed");
       return value;
     });
   };
@@ -1000,20 +1011,34 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     log("restore_wait_end", { step: 2, outcome, missing, waitedMs: waitedMs === null ? null : Math.max(0, Math.floor(waitedMs)) });
     return false;
   };
-  // 받는 순간 판정(D-182, restore.ts의 sightOnArrival). 1단계를 받아들인 뒤 5단계를 받아들이기 전에 서버가 낸 인사의 full 점유를, 답 줄에
-  // 넘기기 직전의 이 동기 구간에서 복원기가 2단계와 같은 판정으로 지금의 장부와 맞춰 적는다. 그 사이에 await가 없어 영수증이 끼지 않는다.
-  // 답 줄이 받는 꼴(full, 서명 시각 있음)만 넘기고 멈춤 중에는 적지 않는다. 주기의 기다림(holdForPeers)은 그대로 메모리만 본다:
-  // 장부를 읽고 쓰는 것은 인사가 올 때뿐이고, 그 쓰기의 SQLite 오류는 장부가 허가를 거둬 주기가 ledger_unwritable(96)로 끝낸다.
+  // 받는 순간 판정(D-182, D-184, restore.ts의 sightOnArrival). 1단계를 받아들인 뒤 5단계를 받아들이기 전에 서버가 낸 인사의 full 점유를,
+  // 답 줄에 넘기기 직전의 이 동기 구간에서 복원기가 2단계와 같은 판정으로 지금의 장부와 맞춰 점유 관측만 적는다. 그 사이에 await가 없어
+  // 영수증이 끼지 않는다. 답 줄이 받는 꼴(full, 서명 시각 있음)만 넘기고 멈춤 중에는 적지 않는다. 주기의 기다림(holdForPeers)은 그대로
+  // 메모리만 본다: 장부를 읽고 쓰는 것은 인사가 올 때뿐이고, 그 읽기·쓰기의 SQLite 오류는 장부 고장이 아니다(복원기가 붙들어 다시 적는다).
+  // 단계가 도는 동안 이 판정에 쓴 단조 시간은 그 단계의 기한을 늦춘다(stepGrace). 단계 밖(2단계 앞 기다림 등)의 시간은 세지 않는다.
   // 던지지 않는다: 던지면 서버가 그 연결을 닫고 답 줄도 그 인사를 받지 못한다.
   const sightOnArrival = (output: Delivered): void => {
     if (stopping || stage < 1 || stage >= 5) return;
     const answer = arrivedFull(output);
     if (answer === null) return;
+    // 시각을 읽지 못하면 이 판정의 비용은 기한에 그대로 든다(늦추지 않는 쪽).
+    const mono = (): number | null => {
+      try {
+        const at = deps.monoNow();
+        return Number.isFinite(at) ? at : null;
+      } catch {
+        return null;
+      }
+    };
+    const began = restoring ? mono() : null;
     try {
-      restorer.sightOnArrival(answer);
+      // stage 4이고 단계가 도는 중이면 5단계를 불렀고 아직 받아들이지 않았다: 복원기가 5단계를 이미 끝냈어도 적게 한다.
+      restorer.sightOnArrival(answer, { stepFivePending: stage === 4 && restoring });
     } catch {
       // 복원기는 던지지 않는다. 바꿔 끼운 복원기가 던져도 답 줄로 넘기는 일은 그대로 한다.
     }
+    const ended = began === null ? null : mono();
+    if (began !== null && ended !== null && ended > began) stepGrace = Math.min(ARRIVAL_GRACE_MAX_MS, stepGrace + (ended - began));
   };
   const kickRestore = () => {
     if (restoring || stage >= 5 || stopping) return;
@@ -1028,8 +1053,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     if (index === 1 && stopping) return;
     restoring = true;
     stepLimit = limit;
+    stepGrace = 0;
     const step: () => Promise<unknown> = restoreSteps[index]!;
-    void runBy(limit, step).then((waited) => {
+    void runBy(() => limit + stepGrace, step).then((waited) => {
       restoring = false;
       // 기한 안에 받은 단계는 멈춤 중이어도 센다: 5단계가 장부에 낸 허가를 받아들인 허가로 맞춰야 끝 차례의 haltReason이 그 허가를
       // "받아들이지 않은 허가"로 읽지 않는다. 멈춤 중에는 기록만 남기지 않는다. 실패·기한 넘김은 멈춤보다 먼저 96이다.

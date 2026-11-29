@@ -1616,6 +1616,11 @@ const COVERAGES = ["full", "partial"] as const;
 
 // D-90 닫기가 받는 앞 상태(작업자). 전이표의 두 줄(preparing·unknown_running → not_started)과 같다.
 const UNRECEIVED_CLOSABLE: readonly LedgerRunState[] = ["preparing", "unknown_running"];
+// D-90 닫기(closeUnreceivedRun)가 받는 실행의 꼴: 작업자이고 preparing·unknown_running이고 종료 확인이 없다. 장부 밖에서 같은 꼴을
+// 가르는 쪽(restore.ts의 받는 순간 판정)도 이 함수를 불러, 닫기의 조건과 따로 놀지 않게 한다.
+export function unreceivedClosable(run: { readonly kind: RunKind; readonly state: LedgerRunState; readonly stopReceiptId: string | null }): boolean {
+  return run.kind === "worker" && UNRECEIVED_CLOSABLE.includes(run.state) && run.stopReceiptId === null;
+}
 // 닫기 근거가 있는 not_started 실행에 늦게 와도 ack하는 영수증(그 실행 자신의 실행기 영수증 넷). 세션 인수 영수증은 닫힌 실행에도
 // 원래 분기를 탄다. 정리 영수증은 그 실행의 확정 지시를 가리킬 때만 여기 온다: 저장소 비움으로 닫기 전에 낸 확정, 관리자가 닫은
 // 실행에 낸 확정(D-159의 C-2)에 실행기가 정리를 마치고 낸 것이다.
@@ -1786,7 +1791,9 @@ export class Ledger {
   // mode "start": 새 접수·새 실행·자격 발급·게시. 건강, 트랜잭션 안에서 읽은 지금의 정지 기록, 그 정지 상태의 접수 허가가 공통 전제다.
   // mode "new": 새 일의 근거가 되는 기록(규칙 확인, 풀기). 장부가 한 번이라도 실패했으면 시도하지 않는다.
   // mode "continue": 정지·종료·영수증처럼 진행 중인 것을 닫는 기록. 실패한 뒤에도 가능한 만큼 시도한다.
-  #write<T extends object>(point: string, mode: WriteMode, fn: () => T): T | Refused {
+  // soft: SQLite 오류여도 장부를 고장으로 표시하지 않고 ledger_unwritable 거절만 돌려준다. 부르는 쪽이 그 기록을 붙들어 다시 적는
+  // 경우에만 쓴다(받는 순간 판정). 함정: 고장 표시가 없으니 다음 보통 쓰기·읽기가 같은 오류를 만나야 장부가 고장이 된다.
+  #write<T extends object>(point: string, mode: WriteMode, fn: () => T, soft = false): T | Refused {
     if (this.#closed || (mode !== "continue" && this.#broken !== null)) return { ok: false, reason: "ledger_unwritable" };
     try {
       return this.#db
@@ -1802,19 +1809,20 @@ export class Ledger {
       if (error instanceof LedgerInputError) throw error;
       const refusal = constraintRefusal(error);
       if (refusal !== undefined) return { ok: false, reason: refusal };
-      this.#fail(classify(error));
+      if (!soft) this.#fail(classify(error));
       return { ok: false, reason: "ledger_unwritable" };
     }
   }
 
-  #read<T>(fn: () => T): Read<T> {
+  // soft: #write와 같다(실패해도 장부를 고장으로 표시하지 않는다).
+  #read<T>(fn: () => T, soft = false): Read<T> {
     if (this.#closed) return { known: false, reason: "closed" };
     try {
       this.#faults.at("read");
       return { known: true, value: fn() };
     } catch (error) {
       const reason = classify(error);
-      this.#fail(reason);
+      if (!soft) this.#fail(reason);
       return { known: false, reason };
     }
   }
@@ -3062,7 +3070,7 @@ export class Ledger {
     return this.#write("unreceived_closure", "start", () => {
       const row = this.#runRow(runId);
       if (row === null) throw new Refuse("unknown_run");
-      if (row.kind !== "worker" || !UNRECEIVED_CLOSABLE.includes(row.state) || row.stop_receipt_id !== null) throw new Refuse("transition_denied");
+      if (!unreceivedClosable({ kind: row.kind, state: row.state, stopReceiptId: row.stop_receipt_id })) throw new Refuse("transition_denied");
       const starts = this.#db.query("SELECT request_id, issued_at FROM instructions WHERE run_id = ? AND action IN ('task_start', 'session_start')").all(runId) as {
         request_id: string;
         issued_at: number;
@@ -3317,12 +3325,15 @@ export class Ledger {
     });
   }
 
-  listRuns(): Read<Run[]> {
-    return this.#read(() =>
-      (this.#db.query("SELECT * FROM runs ORDER BY queue_seq").all() as RunRow[]).map((row) => {
-        const run: Run = row.state === "not_started" ? { ...toRun(row), closedByOperator: this.#operatorClosed(row.run_id) } : toRun(row);
-        return row.kind === "worker" ? { ...run, reservedBudget: this.#reservedBudget(row.run_id) } : run;
-      }),
+  // soft: 읽지 못해도 장부를 고장으로 표시하지 않는다(받는 순간 판정의 읽기, ledger.md "실행기의 답"). 그 밖의 호출자는 쓰지 않는다.
+  listRuns(options: { soft?: boolean } = {}): Read<Run[]> {
+    return this.#read(
+      () =>
+        (this.#db.query("SELECT * FROM runs ORDER BY queue_seq").all() as RunRow[]).map((row) => {
+          const run: Run = row.state === "not_started" ? { ...toRun(row), closedByOperator: this.#operatorClosed(row.run_id) } : toRun(row);
+          return row.kind === "worker" ? { ...run, reservedBudget: this.#reservedBudget(row.run_id) } : run;
+        }),
+      options.soft === true,
     );
   }
 
@@ -3494,7 +3505,9 @@ export class Ledger {
   // 재시작 복원 2단계가 적는다. (실행기, 실행, 세대)마다 한 줄이고, 같은 관측을 다시 보면 새 번호를 받는다.
   // 다시 본 관측은 슬롯 차단을 낮추지 않는다(끝났다는 보고만으로 슬롯을 풀지 않는다). 돌려준 번호가 지금의 관측이다.
   // 줄을 지우는 곳은 같은 관측을 새 번호로 바꿔 적는 #hold뿐이다. 그래서 한 번 적힌 실행 ID는 계속 시작하지 못한다.
-  holdSlots(key: symbol, observations: readonly SlotHoldObservation[], now: number): { ok: true; holds: SlotHold[] } | Refused {
+  // soft: SQLite 오류여도 장부를 고장으로 표시하지 않는다(받는 순간 판정의 쓰기, 못 적은 관측은 복원기가 붙들어 다시 적는다).
+  // 2단계를 비롯한 그 밖의 호출자는 쓰지 않는다(오류는 장부 고장이다).
+  holdSlots(key: symbol, observations: readonly SlotHoldObservation[], now: number, options: { soft?: boolean } = {}): { ok: true; holds: SlotHold[] } | Refused {
     if (key !== RESTORE_KEY) throw new TypeError("점유 차단은 재시작 복원만 적는다");
     const when = time(now, "now");
     return this.#write("slot_hold", "continue", () => {
@@ -3502,20 +3515,23 @@ export class Ledger {
       const holds: SlotHold[] = [];
       for (const seen of observations) holds.push(this.#hold(seen, when));
       return { ok: true as const, holds };
-    });
+    }, options.soft === true);
   }
 
   // 점유 관측 하나를 적는 자리(holdSlots, 닫힌 실행의 늦은 시작 영수증). 같은 (실행기, 실행, 세대)의 줄은 새 번호로 바꿔 적고,
-  // 앞 줄이 슬롯을 막고 있었으면 계속 막는다.
+  // 앞 줄이 슬롯을 막고 있었으면 계속 막고, 풀기의 시각 하한(held_at)도 앞 줄보다 낮추지 않는다(앞 값과 when의 큰 쪽).
+  // 함정: 감독이 다시 뜨면 공유 시계의 하한이 0부터라 when이 앞 줄의 held_at보다 이를 수 있다. 그 값으로 바꿔 적으면 앞 줄이
+  // 거절했을 옛 파드로 풀린다. 번호는 늘 새로 받아 앞 번호로 풀기는 계속 막힌다.
   #hold(seen: SlotHoldObservation, when: number): SlotHold {
-    const before = this.#db.query("SELECT holds_slot FROM slot_holds WHERE executor_id = ? AND run_id = ? AND run_generation = ?").get(seen.executorId, seen.runId, seen.runGeneration) as {
-      holds_slot: number;
-    } | null;
+    const before = this.#db
+      .query("SELECT holds_slot, held_at FROM slot_holds WHERE executor_id = ? AND run_id = ? AND run_generation = ?")
+      .get(seen.executorId, seen.runId, seen.runGeneration) as { holds_slot: number; held_at: number } | null;
     const holdsSlot = seen.holdsSlot || before?.holds_slot === 1;
+    const heldAt = before === null ? when : Math.max(when, safe(before.held_at, "slot_holds.held_at"));
     this.#db.query("DELETE FROM slot_holds WHERE executor_id = ? AND run_id = ? AND run_generation = ?").run(seen.executorId, seen.runId, seen.runGeneration);
     const row = this.#db
       .query("INSERT INTO slot_holds (executor_id, run_id, kind, run_generation, holds_slot, why, held_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING observation")
-      .get(seen.executorId, seen.runId, seen.kind, seen.runGeneration, holdsSlot ? 1 : 0, seen.why, when) as { observation: number };
+      .get(seen.executorId, seen.runId, seen.kind, seen.runGeneration, holdsSlot ? 1 : 0, seen.why, heldAt) as { observation: number };
     return { ...seen, holdsSlot, observation: safe(row.observation, "slot_holds.observation") };
   }
 

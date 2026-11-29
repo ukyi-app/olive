@@ -1,5 +1,6 @@
-// 받는 순간 판정(Restorer.sightOnArrival, D-182)의 단위 시험. 같은 답이면 2단계와 같은 줄을 적는지, 장부가 거절한 관측을 붙들어 다시
-// 적는지(5단계까지 남으면 접수를 닫는지), 받지 않는 꼴(부분 조회)은 적지 않는지, SQLite 오류는 장부 고장으로 남는지 본다.
+// 받는 순간 판정(Restorer.sightOnArrival, D-182·D-184)의 단위 시험. 같은 답이면 2단계와 같은 점유 관측을 적고 양성 관측은 적지 않는지,
+// 장부가 거절한 관측을 붙들어 다시 적는지(5단계까지 남으면 접수를 닫는지), 받지 않는 꼴(부분 조회)과 D-90이 닫을 꼴의 실행은 적지 않는지,
+// 읽기·쓰기의 SQLite 오류가 장부 고장이 아닌지 본다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import type { RunStatus } from "../../src/contract/v1/index.ts";
@@ -53,7 +54,7 @@ function written(path: string) {
   }
 }
 
-test("받는 순간 판정: 같은 답이면 2단계와 같은 점유 관측·양성 관측을 적는다", async () => {
+test("받는 순간 판정: 같은 답이면 2단계와 같은 점유 관측을 적고 양성 관측은 적지 않는다", async () => {
   const viaStep2 = tempPath();
   const first = arrangeRuns(viaStep2);
   const answer = answerFor(first);
@@ -72,7 +73,10 @@ test("받는 순간 판정: 같은 답이면 2단계와 같은 점유 관측·�
   const expected = written(viaStep2);
   // 판정의 갈래가 모두 줄을 냈는지 먼저 본다(장부 밖, 대기 ID, 종료 확인 뒤 running, 다른 실행기).
   expect(expected.holds.map((row) => (row as { why: string }).why).sort()).toEqual(["executor", "outside_ledger", "state", "state"]);
-  expect(written(viaArrival)).toEqual(expected);
+  // 2단계는 지정 실행기가 같은 세대로 안다고 한 실행(대기 ID, 종료 확인 뒤 running)의 양성 관측도 적는다. 받는 순간 판정은 그 표를
+  // 2단계와 답 줄에 맡긴다(D-184).
+  expect(expected.sightings.length).toBe(2);
+  expect(written(viaArrival)).toEqual({ holds: expected.holds, sightings: [] });
 });
 
 test("받는 순간 판정: 1단계 전·5단계 뒤와 부분 조회의 답은 적지 않는다", async () => {
@@ -100,46 +104,68 @@ function refuseFirst<K extends "holdSlots" | "recordRunSightings">(ledger: Ledge
   return () => seen;
 }
 
-for (const method of ["holdSlots", "recordRunSightings"] as const) {
-  test(`받는 순간 판정: ${method}가 거절한 관측은 붙들었다가 2단계에서 다시 적는다`, async () => {
-    const path = tempPath();
-    const ledger = arrangeRuns(path);
-    const answer = answerFor(ledger);
-    const calls = refuseFirst(ledger, method, 1);
-    const restorer = new Restorer(ledger, ports(), clock, OPTS);
-    await restorer.step1();
-    restorer.sightOnArrival(answer);
-    expect(calls()).toBe(1);
-    // 그 인사의 연결은 2단계 전에 끊겨 2단계의 점유 읽기에는 없다.
-    await restorer.step2();
-    await restorer.step3();
-    await restorer.step4();
-    const step5 = await restorer.step5();
-    expect([step5.intakeMayOpen, step5.closedBecause]).toEqual([true, []]);
-    expect(ledger.slotFree("worker")).toEqual({ known: true, value: false });
-    ledger.close();
-    const rows = written(path);
-    expect(rows.holds.length).toBe(4);
-    expect(rows.sightings.length).toBe(2);
-  });
+test("받는 순간 판정: holdSlots가 거절한 관측은 붙들었다가 5단계에서 다시 적는다", async () => {
+  const path = tempPath();
+  const ledger = arrangeRuns(path);
+  const answer = answerFor(ledger);
+  const calls = refuseFirst(ledger, "holdSlots", 1);
+  const restorer = new Restorer(ledger, ports(), clock, OPTS);
+  await restorer.step1();
+  restorer.sightOnArrival(answer);
+  expect(calls()).toBe(1);
+  // 그 인사의 연결은 2단계 전에 끊겨 2단계의 점유 읽기에는 없다. 2단계는 붙든 관측을 다시 적지 않는다(현관 답 뒤의 비용을 늘리지 않는다).
+  await restorer.step2();
+  expect(calls()).toBe(1);
+  await restorer.step3();
+  await restorer.step4();
+  const step5 = await restorer.step5();
+  expect(calls()).toBe(2);
+  expect([step5.intakeMayOpen, step5.closedBecause]).toEqual([true, []]);
+  expect(ledger.slotFree("worker")).toEqual({ known: true, value: false });
+  ledger.close();
+  const rows = written(path);
+  expect(rows.holds.length).toBe(4);
+  expect(rows.sightings).toEqual([]);
+});
 
-  test(`받는 순간 판정: ${method}의 거절이 5단계까지 남으면 그 기동의 접수를 닫는다`, async () => {
-    const path = tempPath();
-    const ledger = arrangeRuns(path);
-    const answer = answerFor(ledger);
-    const restorer = new Restorer(ledger, ports(), clock, OPTS);
-    await restorer.step1();
-    await restorer.step2();
-    // 2단계 뒤에 받은 인사를 장부가 끝까지 거절한다.
-    refuseFirst(ledger, method, Number.MAX_SAFE_INTEGER);
-    restorer.sightOnArrival(answer);
-    await restorer.step3();
-    await restorer.step4();
-    const step5 = await restorer.step5();
-    expect([step5.intakeMayOpen, step5.closedBecause]).toEqual([false, ["occupancy_unresolved"]]);
-    expect(restorer.intakeOpen()).toBe(false);
-  });
-}
+test("받는 순간 판정: holdSlots의 거절이 5단계까지 남으면 그 기동의 접수를 닫는다", async () => {
+  const path = tempPath();
+  const ledger = arrangeRuns(path);
+  const answer = answerFor(ledger);
+  const restorer = new Restorer(ledger, ports(), clock, OPTS);
+  await restorer.step1();
+  await restorer.step2();
+  // 2단계 뒤에 받은 인사를 장부가 끝까지 거절한다.
+  refuseFirst(ledger, "holdSlots", Number.MAX_SAFE_INTEGER);
+  restorer.sightOnArrival(answer);
+  await restorer.step3();
+  await restorer.step4();
+  const step5 = await restorer.step5();
+  expect([step5.intakeMayOpen, step5.closedBecause]).toEqual([false, ["occupancy_unresolved"]]);
+  expect(restorer.intakeOpen()).toBe(false);
+});
+
+// 양성 관측은 2단계와 답 줄이 적는다(D-184). 받는 순간 판정은 recordRunSightings를 부르지 않으므로 그 거절이 접수를 닫지 않는다.
+test("받는 순간 판정: recordRunSightings를 부르지 않는다(끝까지 거절해도 5단계가 연다)", async () => {
+  const path = tempPath();
+  const ledger = arrangeRuns(path);
+  const answer = answerFor(ledger);
+  const calls = refuseFirst(ledger, "recordRunSightings", Number.MAX_SAFE_INTEGER);
+  const restorer = new Restorer(ledger, ports(), clock, OPTS);
+  await restorer.step1();
+  restorer.sightOnArrival(answer);
+  expect(calls()).toBe(0);
+  await restorer.step2();
+  await restorer.step3();
+  await restorer.step4();
+  const step5 = await restorer.step5();
+  expect(calls()).toBe(0);
+  expect([step5.intakeMayOpen, step5.closedBecause]).toEqual([true, []]);
+  ledger.close();
+  const rows = written(path);
+  expect(rows.holds.length).toBe(4);
+  expect(rows.sightings).toEqual([]);
+});
 
 test("받는 순간 판정: 다음 인사의 쓰기가 앞 인사의 거절된 관측도 함께 적는다", async () => {
   const path = tempPath();
@@ -158,21 +184,114 @@ test("받는 순간 판정: 다음 인사의 쓰기가 앞 인사의 거절된 �
   expect(written(path).holds.length).toBe(4);
 });
 
-test("받는 순간 판정: 쓰기의 SQLite 오류는 장부 고장으로 남는다(조립이 ledger_unwritable로 끝낸다)", async () => {
+// 받는 순간 판정의 읽기·쓰기는 soft다(D-184): SQLite 오류여도 장부 고장으로 표시하지 않는다. 쓰지 못한 관측은 붙들어 5단계가 다시 적는다.
+test("받는 순간 판정: 쓰기의 SQLite 오류는 장부 고장이 아니고 붙든 관측을 5단계가 다시 적는다", async () => {
   const path = tempPath();
   arrangeRuns(path).close();
+  let failing = true;
   const ledger = open(path, {
     faults: {
       at(point: string) {
-        if (point === "slot_hold:before_commit") throw new Error("disk I/O error");
+        if (failing && point === "slot_hold:before_commit") throw new Error("disk I/O error");
       },
     },
   });
   const restorer = new Restorer(ledger, ports(), clock, OPTS);
   await restorer.step1();
-  expect(ledger.health().writable).toBe(true);
   restorer.sightOnArrival(answerFor(ledger));
-  expect(ledger.health()).toMatchObject({ writable: false });
+  expect(ledger.health().writable).toBe(true);
+  expect(ledger.slotHolds()).toEqual({ known: true, value: [] });
+  failing = false;
+  await restorer.step2();
+  await restorer.step3();
+  await restorer.step4();
+  const step5 = await restorer.step5();
+  expect([step5.intakeMayOpen, step5.closedBecause]).toEqual([true, []]);
+  ledger.close();
+  expect(written(path).holds.length).toBe(4);
+});
+
+// 판정할 항목이 있는 인사를 읽지 못하면 무엇을 잃었는지 모른다: 장부 고장은 아니지만 그 기동의 접수를 닫는다(D-184, E3의 확대).
+test("받는 순간 판정: 판정할 항목이 있는 인사의 실행 목록을 읽지 못하면 장부 고장 없이 접수를 닫는다", async () => {
+  const path = tempPath();
+  arrangeRuns(path).close();
+  let failing = false;
+  const ledger = open(path, {
+    faults: {
+      at(point: string) {
+        if (failing && point === "read") throw new Error("disk I/O error");
+      },
+    },
+  });
+  const restorer = new Restorer(ledger, ports(), clock, OPTS);
+  await restorer.step1();
+  const answer = answerFor(ledger);
+  failing = true;
+  restorer.sightOnArrival(answer);
+  failing = false;
+  expect(ledger.health().writable).toBe(true);
+  await restorer.step2();
+  await restorer.step3();
+  await restorer.step4();
+  const step5 = await restorer.step5();
+  expect([step5.intakeMayOpen, step5.closedBecause]).toEqual([false, ["occupancy_unresolved"]]);
+  expect(ledger.health().writable).toBe(true);
+  ledger.close();
+  expect(written(path)).toEqual({ holds: [], sightings: [] });
+});
+
+// 판정할 항목이 없는 인사(빈 목록, not_known만)는 읽지 않는다: 읽기가 실패해도 잃은 것이 없어 접수를 닫지 않는다.
+test("받는 순간 판정: 판정할 항목이 없는 인사는 실행 목록을 읽지 않는다", async () => {
+  const path = tempPath();
+  const ledger = arrangeRuns(path);
+  const restorer = new Restorer(ledger, ports(), clock, OPTS);
+  await restorer.step1();
+  let reads = 0;
+  const list = ledger.listRuns.bind(ledger);
+  ledger.listRuns = (options) => {
+    reads++;
+    return list(options);
+  };
+  restorer.sightOnArrival({ executorId: WORKER_EXECUTOR, coverage: "full", runs: [] });
+  restorer.sightOnArrival({ executorId: WORKER_EXECUTOR, coverage: "full", runs: [{ run_id: id(), state: "not_known", run_generation: null, last_receipt_id: null }] });
+  expect(reads).toBe(0);
+  ledger.listRuns = list;
+  await restorer.step2();
+  await restorer.step3();
+  await restorer.step4();
+  expect((await restorer.step5()).intakeMayOpen).toBe(true);
+});
+
+// D-90이 닫을 꼴의 실행(작업자, preparing·unknown_running, 종료 확인 없음)은 받는 순간 적지 않는다: 2단계가 보지 않은 관측으로 D-90의
+// 판단(run_sighted·run_blocked)을 바꾸지 않게. 같은 답을 2단계가 받으면 main처럼 적는다.
+test("받는 순간 판정: D-90이 닫을 꼴의 실행은 적지 않고 2단계는 적는다", async () => {
+  const answers = (ledger: Ledger, runId: string): OccupancyAnswer[] => {
+    const generation = ledger.runGeneration(runId) as number;
+    return [
+      { executorId: WORKER_EXECUTOR, coverage: "full", runs: [{ run_id: runId, state: "preparing", run_generation: generation, last_receipt_id: null }] },
+      { executorId: SESSION_EXECUTOR, coverage: "full", runs: [{ run_id: runId, state: "running", run_generation: generation, last_receipt_id: null }] },
+    ];
+  };
+  const viaArrival = tempPath();
+  const first = ready(open(viaArrival));
+  const job = startedWorker(first);
+  expect(first.getRun(job.runId)).toMatchObject({ known: true, value: { state: "preparing", stopReceiptId: null } });
+  const arrival = new Restorer(first, ports(), clock, OPTS);
+  await arrival.step1();
+  for (const answer of answers(first, job.runId)) arrival.sightOnArrival(answer);
+  first.close();
+  expect(written(viaArrival)).toEqual({ holds: [], sightings: [] });
+
+  const viaStep2 = tempPath();
+  const second = ready(open(viaStep2));
+  const again = startedWorker(second, { runId: job.runId });
+  const step2 = new Restorer(second, ports(() => answers(second, again.runId)), clock, OPTS);
+  await step2.step1();
+  await step2.step2();
+  second.close();
+  const rows = written(viaStep2);
+  expect(rows.holds).toEqual([{ executor_id: SESSION_EXECUTOR, run_id: job.runId, kind: "session", run_generation: 1, holds_slot: 1, why: "executor" }]);
+  expect(rows.sightings.length).toBe(1);
 });
 
 // 세션 실행기의 인사도 같은 판정이다: 종류는 보고한 실행기의 슬롯이다(다른 종류의 줄을 덮지 않는다).

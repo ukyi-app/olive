@@ -82,6 +82,7 @@ export {
   type UnansweredInstruction,
   type UnansweredInstructions,
   type UnreceivedClosureInput,
+  unreceivedClosable,
   type WaitingToolRequest,
 } from "./ledger.ts";
 export { loadMigrations, type Migration, MIGRATIONS_DIR } from "./migrate.ts";

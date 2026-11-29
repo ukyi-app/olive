@@ -5,7 +5,7 @@
 // 1단계를 시작할 때마다 장부에 새 복원 시도를 연다. 앞 시도의 접수 허가는 그때 끝나고, 앞 시도의 늦은 응답은 장부를 바꾸지 못한다.
 // 5단계는 지금의 시도와 정지 상태를 확인한 같은 동기 구간에서 완료 표시, 장부의 허가, 반환값을 정한다.
 // 반환값은 그 순간의 판정이다. 그 뒤의 판단(stopGeneration, intakeOpen)은 단계 결과가 아니라 지금의 장부에서 읽는다.
-// 1단계와 5단계 사이에 받은 실행기 인사는 받는 순간 2단계와 같은 판정으로 장부에 적는다(sightOnArrival, ledger.md "실행기의 답").
+// 1단계와 5단계 사이에 받은 실행기 인사는 받는 순간 2단계와 같은 판정으로 점유 관측만 장부에 적는다(sightOnArrival, ledger.md "실행기의 답").
 import { CONTRACT as CONTRACT_V1, parsePrincipal, queriesAfterReconnect, type RunStatus } from "../contract/v1/index.ts";
 import { CONTRACT as CONTRACT_V2 } from "../contract/v2/index.ts";
 import {
@@ -21,6 +21,7 @@ import {
   type SlotHoldObservation,
   type SnapshotOrigin,
   type StatusPeek,
+  unreceivedClosable,
 } from "./ledger.ts";
 import { SLOT_FREE, TERMINAL } from "./states.ts";
 
@@ -290,27 +291,25 @@ const emptyStep2 = (): Step2 => ({
   duplicatePeers: [],
 });
 
+// 받는 순간 판정이 붙든 점유 관측과 그 인사를 받은 시각. at이 null이면 받은 시각을 읽지 못했거나 값이 양의 안전 정수가 아니었다:
+// 적을 때의 시각을 쓴다(받은 때보다 늦은 쪽이라 풀기의 하한을 낮추지 않는다).
+type ArrivalHold = SlotHoldObservation & { readonly at: number | null };
+
+const holdKey = (seen: { readonly executorId: string; readonly runId: string; readonly runGeneration: number }): string =>
+  JSON.stringify([seen.executorId, seen.runId, seen.runGeneration]);
+
 // 적지 못한 점유 관측을 다시 적을 때까지 붙든다. 같은 (실행기, 실행, 세대)는 한 줄로 합치고 슬롯 차단을 낮추지 않는다(#hold의 OR와 같다).
-function mergeHolds(list: readonly SlotHoldObservation[]): SlotHoldObservation[] {
-  const byKey = new Map<string, SlotHoldObservation>();
+// 받은 시각은 늦은 쪽을 둔다. 따로 적어도 #hold가 held_at을 낮추지 않아 결과가 같다. 한쪽이라도 모르면 적을 때의 시각이다.
+function mergeArrivalHolds(list: readonly ArrivalHold[]): ArrivalHold[] {
+  const byKey = new Map<string, ArrivalHold>();
   for (const seen of list) {
-    const key = JSON.stringify([seen.executorId, seen.runId, seen.runGeneration]);
+    const key = holdKey(seen);
     const before = byKey.get(key);
     byKey.delete(key);
-    byKey.set(key, { ...seen, holdsSlot: seen.holdsSlot || before?.holdsSlot === true });
+    const at = before === undefined ? seen.at : before.at === null || seen.at === null ? null : Math.max(before.at, seen.at);
+    byKey.set(key, { ...seen, holdsSlot: seen.holdsSlot || before?.holdsSlot === true, at });
   }
   return [...byKey.values()];
-}
-
-// 같은 (실행, 실행기, 세대)의 양성 관측은 앞의 것만 둔다(#sight는 있는 줄을 덮지 않으므로 앞의 것이 첫 관측이다).
-function firstSightings(list: readonly RunSightingObservation[]): RunSightingObservation[] {
-  const keys = new Set<string>();
-  return list.filter((seen) => {
-    const key = JSON.stringify([seen.status.run_id, seen.executorId, seen.status.run_generation]);
-    if (keys.has(key)) return false;
-    keys.add(key);
-    return true;
-  });
 }
 
 export class Restorer {
@@ -323,11 +322,12 @@ export class Restorer {
   // 2단계가 모았지만 아직 적지 못한 양성 관측. 다음 2단계 시도가 새 답의 것보다 먼저 적는다: 다시 물은 답이 그 실행을 빼먹어도
   // "안다고 한 적이 있다"를 잃지 않게 한다. 메모리에만 있어 이 복원기를 버리거나 프로세스가 다시 뜨면 사라진다(ledger.md "실행기의 답").
   #unsavedSightings: RunSightingObservation[] = [];
-  // 받는 순간 판정(sightOnArrival)이 판정했지만 장부가 거절해 아직 적지 못한 관측. 2단계와 다음 인사가 다시 적고, 5단계까지 남으면
-  // 그 기동의 접수를 닫는다(occupancy_unresolved). 메모리에만 있어 프로세스가 다시 뜨면 사라진다: 그래서 남은 채로 접수를 열지 않는다.
-  #arrivalHolds: SlotHoldObservation[] = [];
-  #arrivalSightings: RunSightingObservation[] = [];
-  // 받는 순간 판정이 인사를 판정하지 못했다(시각·실행 목록을 읽지 못함). 무엇을 잃었는지 모르므로 5단계가 접수를 닫는다.
+  // 받는 순간 판정(sightOnArrival)이 판정했지만 장부가 거절했거나(SQLite 오류 포함) 적다 던져 아직 적지 못한 점유 관측. 다음 인사와
+  // 5단계가 다시 적고, 5단계의 마지막 쓰기 뒤에도 남으면 그 기동의 접수를 닫는다(occupancy_unresolved). 2단계가 같은 열쇠를 같거나 더
+  // 강한 차단으로 적으면 지운다. 메모리에만 있어 프로세스가 다시 뜨면 사라진다: 그래서 남은 채로 접수를 열지 않는다.
+  #arrivalHolds: ArrivalHold[] = [];
+  // 받는 순간 판정이 판정할 항목이 있는 인사를 판정하지 못했다(실행 목록을 읽지 못함, 판정이 던짐). 무엇을 잃었는지 모르므로 5단계가
+  // 접수를 닫고, 이 프로세스 동안 풀지 않는다(다시 판정하면 그 사이에 바뀐 장부로 판정해 과잉 차단이 생길 수 있다).
   #arrivalLost = false;
   readonly #requiredPeers: readonly string[];
   readonly #requiredExecutors: readonly string[];
@@ -475,13 +475,19 @@ export class Restorer {
           return true;
         });
         this.#unsavedSightings = pending;
-        // 받는 순간 판정이 남긴 관측을 이 판정의 쓰기보다 먼저 다시 적는다. 같은 열쇠면 뒤에 적는 이 단계의 관측이 지금의 줄이 된다.
-        // 다시 적지 못해도 이 단계를 실패로 끝내지 않는다(5단계가 접수를 닫는다): 이 단계의 판정과 쓰기는 그것과 무관하게 그대로다.
-        this.#saveArrivals();
+        // 받는 순간 판정이 붙든 관측은 여기서 다시 적지 않는다(다음 인사와 5단계가 적는다): 현관 답을 받은 뒤 이 단계의 쓰기 앞에
+        // 비용을 더하면 기한 정각 근처의 답이 기한 밖으로 밀린다.
         if (observations.length > 0) {
           const written = this.ledger.holdSlots(RESTORE_KEY, observations, this.clock());
           if (!written.ok) throw new RestoreStepError(2, `점유 차단을 적지 못함(${written.reason})`);
           out.holds = written.holds;
+          // 이 단계가 같은 열쇠를 같거나 더 강한 차단으로 적었으면 붙든 관측은 이미 장부에 있다(held_at은 #hold가 낮추지 않고 이 단계의
+          // 시각이 받은 시각보다 늦다). 더 약하게 적었으면(붙든 쪽만 슬롯을 막음) 남겨 다시 적는다.
+          const saved = new Map(written.holds.map((hold) => [holdKey(hold), hold.holdsSlot]));
+          this.#arrivalHolds = this.#arrivalHolds.filter((seen) => {
+            const slot = saved.get(holdKey(seen));
+            return slot === undefined || (seen.holdsSlot && !slot);
+          });
         }
         // 관측을 잃으면 뒤의 자동 해제(D-90)가 실행기가 안다고 했던 실행의 자리를 풀 수 있어, 적지 못하면 이 단계를 실패로 끝낸다.
         if (pending.length > 0) {
@@ -497,45 +503,81 @@ export class Restorer {
     );
   }
 
-  // 받는 순간 판정(D-182). 1단계를 마친 뒤 5단계를 마치기 전에 받은 실행기 인사 하나(full)를, 그 인사를 받은 동기 구간에서 2단계와 같은
-  // 판정(judgeOccupancy)으로 지금의 장부와 맞춰 나온 관측만 바로 적는다(holdSlots·recordRunSightings, 더하기만). 종료 대상·불일치·판별 불가와
-  // 접수 판단은 2단계 몫이라 여기서 버린다. 기다림 없이 끝나므로 판정과 쓰기 사이에 그 실행의 영수증이 끼지 않는다.
-  // 장부가 거절한 관측은 붙들어 2단계와 다음 인사가 다시 적는다. SQLite 오류는 장부가 쓰기 허가를 거둬(ledger_unwritable) 조립이 끝낸다.
+  // 받는 순간 판정(D-182, D-184). 1단계를 마친 뒤 5단계를 받아들이기 전에 받은 실행기 인사 하나(full)를, 그 인사를 받은 동기 구간에서
+  // 2단계와 같은 판정(judgeOccupancy)으로 지금의 장부와 맞춰 나온 점유 관측만 바로 적는다(holdSlots, 더하기만). 양성 관측(run_sightings)과
+  // 종료 대상·불일치·판별 불가·접수 판단은 2단계와 답 줄의 몫이라 여기서 버린다. 기다림 없이 끝나므로 판정과 쓰기 사이에 그 실행의
+  // 영수증이 끼지 않는다.
+  // D-90이 닫을 꼴의 실행(unreceivedClosable)은 관측을 적지 않는다: 두 표를 읽는 자동 판단은 D-90뿐이라, 2단계가 보지 않은 관측으로 그
+  // 판단을 바꾸면 닫히지 않은 실행이 남아 다음 기동의 같은 보고가 실행 줄로만 자리를 쥐는(관리자 닫기로 풀리는) 더 약한 차단이 된다.
+  // 그 실행은 실행 줄이 이미 슬롯과 실행 ID를 쥔다.
+  // 장부의 읽기·쓰기는 soft다(SQLite 오류여도 장부 고장이 아니다): 못 적은 관측은 받은 시각과 함께 붙들어 다음 인사와 5단계가 다시 적는다.
+  // stepFivePending: 이 복원기의 5단계는 끝났지만 조립이 아직 그 결과를 받아들이지 않았다(조립만 안다). 수락의 경계는 조립의 수락이라
+  // 그 사이의 인사도 적는다. 그 쓰기가 거절되면 이미 낸 허가는 그대로다(boot.md 남는 한계).
   // 던지지 않는다: 부르는 쪽은 서버의 deliver 안이라 던지면 그 연결이 닫힌다.
-  sightOnArrival(answer: OccupancyAnswer): void {
-    if (this.#done < 1 || this.#done >= 5 || !this.ledger.isCurrentRestore(this.#attempt) || answer.coverage !== "full") return;
-    let judged: { observations: SlotHoldObservation[]; sightings: RunSightingObservation[] };
+  sightOnArrival(answer: OccupancyAnswer, options: { stepFivePending?: boolean } = {}): void {
+    const open = this.#done >= 1 && (this.#done < 5 || (this.#done === 5 && options.stepFivePending === true));
+    if (!open || !this.ledger.isCurrentRestore(this.#attempt) || answer.coverage !== "full") return;
+    const holds: ArrivalHold[] = [];
     try {
-      const receivedAt = this.clock();
-      const runs = this.ledger.listRuns();
+      // not_known 밖의 항목이 없으면 판정이 낼 관측이 없다: 시각·실행 목록을 읽지 않고 붙든 관측만 다시 적는다.
+      if (!answer.runs.some((status) => status.state !== "not_known")) return this.#saveArrivals();
+      const at = this.#arrivalTime();
+      const runs = this.ledger.listRuns({ soft: true });
       if (!runs.known) {
         this.#arrivalLost = true;
         return;
       }
-      judged = judgeOccupancy([answer], new Map(runs.value.map((run) => [run.runId, run])), emptyStep2(), receivedAt);
+      const byId = new Map(runs.value.map((run) => [run.runId, run]));
+      // 받은 시각은 양성 관측(버린다)에만 쓰이므로 모를 때 넘기는 값은 결과에 남지 않는다.
+      for (const seen of judgeOccupancy([answer], byId, emptyStep2(), at ?? 0).observations) {
+        const known = byId.get(seen.runId);
+        if (known !== undefined && unreceivedClosable(known)) continue;
+        holds.push({ ...seen, at });
+      }
     } catch {
       this.#arrivalLost = true;
       return;
     }
-    this.#arrivalHolds = mergeHolds([...this.#arrivalHolds, ...judged.observations]);
-    this.#arrivalSightings = firstSightings([...this.#arrivalSightings, ...judged.sightings]);
+    this.#arrivalHolds = mergeArrivalHolds([...this.#arrivalHolds, ...holds]);
     this.#saveArrivals();
   }
 
-  // 붙든 관측을 적는다. 점유 차단을 먼저 적고 성공한 쪽만 비운다. 던지지 않는다(못 적은 것은 목록에 남아 5단계가 접수를 닫는다).
-  #saveArrivals(): void {
+  // 인사를 받은 시각. 시계가 던지거나 양의 안전 정수가 아니면 null이다(적을 때의 시각을 쓴다).
+  #arrivalTime(): number | null {
     try {
-      if (this.#arrivalHolds.length > 0) {
-        if (!this.ledger.holdSlots(RESTORE_KEY, this.#arrivalHolds, this.clock()).ok) return;
-        this.#arrivalHolds = [];
-      }
-      if (this.#arrivalSightings.length > 0) {
-        if (!this.ledger.recordRunSightings(RESTORE_KEY, this.#arrivalSightings).ok) return;
-        this.#arrivalSightings = [];
+      const at = this.clock();
+      return Number.isSafeInteger(at) && at > 0 ? at : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // 붙든 관측을 적는다. 받은 시각마다 한 번씩 적어 held_at이 그 인사를 받은 때가 되게 한다(다시 적는 때의 시각이면 그 사이에 바꾼 파드로
+  // 풀 수 없다). 적은 쪽만 비우고 못 적은 것은 목록에 남는다. 던지지 않는다.
+  #saveArrivals(): void {
+    if (this.#arrivalHolds.length === 0) return;
+    const groups = new Map<number, ArrivalHold[]>();
+    try {
+      let now: number | undefined;
+      for (const seen of this.#arrivalHolds) {
+        const when = seen.at ?? (now ??= this.clock());
+        groups.set(when, [...(groups.get(when) ?? []), seen]);
       }
     } catch {
-      // 시각을 읽지 못했거나 입력이 거절됐다. 목록은 그대로다.
+      // 적을 때의 시각을 읽지 못했다. 목록은 그대로다.
+      return;
     }
+    const left: ArrivalHold[] = [];
+    for (const [when, list] of groups) {
+      try {
+        const plain: SlotHoldObservation[] = list.map(({ at: _at, ...seen }) => seen);
+        if (!this.ledger.holdSlots(RESTORE_KEY, plain, when, { soft: true }).ok) left.push(...list);
+      } catch {
+        // 시각·입력이 거절됐다(LedgerInputError). 그 묶음은 남긴다.
+        left.push(...list);
+      }
+    }
+    this.#arrivalHolds = left;
   }
 
   // 3. 진행 중이던 실행은 상태를 묻는 대상이다. 다시 실행하지 않는다. 증명되지 않으면 unknown_running으로 슬롯을 막는다.
@@ -614,8 +656,10 @@ export class Restorer {
       if (step2.policyMismatches.length > 0) closedBecause.push("policy_mismatch");
       if (step2.missingPeers.length > 0 || step2.duplicatePeers.length > 0) closedBecause.push("peer_unconfirmed");
       if (step2.unresolvedExecutors.length > 0) closedBecause.push("occupancy_unresolved");
-      // 받는 순간 판정이 적지 못한 관측이 남았거나 판정하지 못한 인사가 있으면 그 근거 없이 열지 않는다.
-      const arrivalsUnsaved = this.#arrivalHolds.length > 0 || this.#arrivalSightings.length > 0 || this.#arrivalLost;
+      // 받는 순간 판정이 붙든 관측을 마지막으로 다시 적는다(이 본문은 동기라 현관 답의 기한과 무관하다). 그래도 남았거나 판정하지 못한
+      // 인사가 있으면 그 근거 없이 열지 않는다.
+      this.#saveArrivals();
+      const arrivalsUnsaved = this.#arrivalHolds.length > 0 || this.#arrivalLost;
       if (arrivalsUnsaved && !closedBecause.includes("occupancy_unresolved")) closedBecause.push("occupancy_unresolved");
       if (step2.occupancyUnconfirmed.length > 0) closedBecause.push("occupancy_unconfirmed");
       if (!this.ledger.health().writable) closedBecause.push("ledger_unwritable");

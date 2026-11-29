@@ -553,9 +553,8 @@ for (const sent of [false, true]) {
 }
 
 // G3: 2단계의 동기 비용이 기한 정각에 걸치면 그 단계는 만료(restore_lapsed, 96)이고, 1ms 앞이면 받아들인다.
-// last는 2단계가 현관 답을 기다리는 동안 B의 장부 밖 인사가 온다. 받는 순간 판정이 그 자리에서 점유 관측을 적고, 그 쓰기에 든 시간도
-// 진행 중인 2단계의 기한 안에 든다(조립 정한 것 7). 그래서 비용 1·2ms면 만료다. 이 창의 쓰기는 받는 순간 판정뿐이라 이 만료는 그
-// 판정이 낸다(boot.md "남는 한계").
+// initial은 2단계 자신의 점유 쓰기 비용이라 main과 같이 만료다. last는 2단계가 현관 답을 기다리는 동안 B의 장부 밖 인사가 와서 받는 순간
+// 판정이 그 자리에서 점유 관측을 적는다. 그 판정에 쓴 시간은 그 단계의 기한을 늦추므로(D-184, 단계당 상한 5초) main처럼 받아들인다.
 for (const phase of ["initial", "last"] as const) {
   for (const cost of [0, 1, 2]) {
     test(`G3 2단계 만료 1ms 전 ${phase} 쓰기 비용 ${cost}`, async () => {
@@ -586,8 +585,10 @@ for (const phase of ["initial", "last"] as const) {
       const accepted = t.judged(2) !== undefined;
       const fatal = t.w.events.filter((e) => e.event === "fatal").map((e) => e.fields.reason);
       const end = await running.stop();
-      expect({ accepted, fatal, end }).toEqual(cost === 0 ? { accepted: true, fatal: [], end: 0 } : { accepted: false, fatal: ["restore_lapsed"], end: 96 });
-      expect(at < 0).toBe(accepted);
+      const lapses = phase === "initial" && cost > 0;
+      expect({ accepted, fatal, end }).toEqual(lapses ? { accepted: false, fatal: ["restore_lapsed"], end: 96 } : { accepted: true, fatal: [], end: 0 });
+      // 받아들임은 기한 + 그 단계에서 받는 순간 판정에 쓴 시간(last의 cost, main은 그 판정이 없어 시각이 흐르지 않는다) 안일 때다.
+      expect(at < (phase === "last" ? cost : 0)).toBe(accepted);
     });
   }
 }
