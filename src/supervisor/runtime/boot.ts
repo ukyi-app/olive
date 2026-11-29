@@ -10,7 +10,7 @@
 //    서버를 닫고 장부를 닫은 뒤에 코드를 돌려준다.
 // 3. 서버가 돌려준 뒤의 같은 동기 구간에서 발급·내보내기 포트·답 줄을 만든다. 그 전의 deliver는 던져 그 연결을 닫는다(받지 않는다).
 // 4. 복원 단계는 주기마다 하나씩 부르고(이미 도는 단계가 있으면 부르지 않는다), 받아들인 단계만 센다. 순서기는 5단계를, 답 줄과
-//    D-90 박자는 2단계를 받아들인 뒤에만 연다.
+//    D-90 박자는 2단계를 받아들인 뒤에만 연다. 1단계와 5단계 사이에 받은 인사는 답 줄에 넘기기 직전에 복원기가 장부에 판정을 적는다.
 // 5. 기한이 있는 기다림은 일을 부르기 전에 절대 기한을 정하고(runBy), 결과를 받아들이는 순간의 단조 시각으로 판정한다(waitUntil).
 //    일의 동기 비용도 기한 안에 든다. 정각 이후면 타이머보다 먼저 처리된 결과여도 만료다. 현관 답은 복원기에 넘기기 전에 단계 기한을 본다.
 // 6. 효과의 문은 둘이다. 박자 유효 문(effectsOpen): 끝 코드가 정해졌거나, 진행 중인 박자의 기한이 지났거나, 장부를 쓸 수 없거나,
@@ -22,6 +22,7 @@ import { executorName, parsePrincipal, type Role } from "../../contract/v1/index
 import {
   type InputRecord,
   type Ledger,
+  type OccupancyAnswer,
   type OpenOptions,
   type OpenResult,
   type PeerContractAnswer,
@@ -291,6 +292,22 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true });
 function activeExecutors(content: Uint8Array): string[] {
   const doc = JSON.parse(UTF8.decode(content)) as { executors: { role: Role; instance: string; storage: string; active: boolean }[] };
   return doc.executors.filter((row) => row.active === true).map((row) => executorName(row.role, row.instance, row.storage));
+}
+
+// 서버가 낸 출력이 답 줄이 받는 인사의 꼴(occupancy, full, 연결 번호, 주체 이름, 실행 목록, 1 이상의 서명 시각)이면 그 점유 답을 낸다.
+// 꼴은 답 줄의 읽기(dispatch/hello-answers.ts의 readOutput)와 같다: 답 줄이 거절할 출력(부분 조회, 서명 시각 없음)은 받는 순간 판정도 하지 않는다.
+function arrivedFull(output: Delivered): OccupancyAnswer | null {
+  try {
+    if (output.kind !== "occupancy") return null;
+    const answer = output.answer;
+    if (typeof answer !== "object" || answer === null || answer.coverage !== "full") return null;
+    const { connection, issuedAt } = output as { connection: unknown; issuedAt?: unknown };
+    if (!Number.isSafeInteger(connection) || (connection as number) < 1 || typeof answer.executorId !== "string" || !Array.isArray(answer.runs)) return null;
+    if (!Number.isSafeInteger(issuedAt) || (issuedAt as number) < 1) return null;
+    return answer;
+  } catch {
+    return null;
+  }
 }
 
 // 박자 보고의 요약. 결과 객체(실행 ID·상태가 든다)를 그대로 싣지 않고 갈래 이름만 싣는다.
@@ -644,7 +661,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 하한까지 올려 다음 박자의 결과 검사·배정을 clock_untrusted로 건너뛰게 한다. 판정·배정의 시각은 이 자리와 따로 공유 시계로 간다.
   // 단조 시각도 목록을 읽은 뒤에 읽는다: 판정 시각(judgedAt)이나 목록 앞의 시각으로 재면 박자 도중(배정을 기다리는 동안 등) checking이
   // 된 실행의 대기가 앞당겨진다. judgedAt은 이 박자의 결과 검사가 시각을 받았는지로만 본다. 받지 않은 박자(복원 전·시계를 믿지 못함)는
-  // 경보를 건너뛰고 장부도 읽지 않는다: 복원 2단계 앞의 기다림 동안 장부를 읽지 않아야 한다(D-142, 그 읽기가 던져도 감독이 끝나지 않게).
+  // 경보를 건너뛰고 장부도 읽지 않는다: 주기마다 도는 이 자리가 복원 2단계 앞의 기다림 동안 장부를 읽지 않게 한다(D-142, 그 읽기가 던져도 감독이 끝나지 않게).
   // 그 박자의 등록부 정리는 수만 줄인다. 기록과 등록부 정리만 하고 장부·박자·공유 시계를 바꾸지 않는다. 돌지 않은 박자(진행 중·발급
   // 닫힘)는 보지 않는다: 진행 중인 박자가 넘긴 시각을 가로채지 않게.
   const waitQueries = createResultWaitQueries();
@@ -856,7 +873,10 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     });
     holder.lines = lines;
     const ready = lines;
-    deliver = (output) => ready.deliver(output);
+    deliver = (output) => {
+      sightOnArrival(output);
+      ready.deliver(output);
+    };
   } catch {
     // 발급 문을 만들었으면 그 문으로 닫는다(깃발 → 서버). 만들기 전에 실패했으면 서버를 직접 닫는다. 닫기는 시각을 읽지 못해도 부른다.
     const made = madeIssuance;
@@ -937,10 +957,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 2단계 앞 기다림(D-142). 처음 기다리기 시작한 단조 시각이다. 한 번 끝나면(모임, 상한, 시각·표를 읽지 못함) 이 프로세스에서 다시
   // 기다리지 않는다: 2단계가 모름으로 실패해 다시 부를 때는 곧바로 부른다.
   let peerWaitSince: number | null = null;
-  // 필수 실행기가 정확히 하나일 때만 기다린다(D-143). 둘 이상이면 1단계 다음 주기에 곧바로 2단계를 부른다: 기다리는 동안 먼저 붙은
-  // 실행기의 연결이 바뀌면(끊김, 다른 상태로 재접속) 2단계는 그 실행기의 앞 인사(장부 밖·정리 중 실행)를 보지 못하고, 답 줄도 끊긴
-  // 연결의 인사로는 장부 밖 실행을 적지 않아 작업자 슬롯 차단이 빠진다. 하나면 그 실행기가 모이는 첫 주기에 기다림이 끝난다(그래도
-  // 두 확인 사이에 붙었다 끊긴 연결의 답은 보지 못한다, boot.md 남는 한계). 0이면 기다릴 것이 없다.
+  // 필수 실행기가 정확히 하나일 때만 기다린다(D-143). 둘 이상이면 1단계 다음 주기에 곧바로 2단계를 부른다: 그 순간 모두 붙어 있지
+  // 않으면 2단계가 빠진 이웃으로 보아 그 프로세스 동안 접수가 닫힌다(boot.md 남는 한계). 하나면 그 실행기가 모이는 첫 주기에 기다림이
+  // 끝난다. 어느 쪽이든 2단계 전에 붙었다 끊긴 연결의 인사는 받는 순간 판정(sightOnArrival)이 받을 때 장부에 적었다. 0이면 기다릴 것이 없다.
   let peerWaitOver = requiredExecutors.length !== 1;
   // 이번 복원기로 맞추고 인사한 열린 연결이 정확히 하나가 아닌 필수 실행기의 수(2단계 occupancy_unconfirmed와 같은 셈). 연결 표의
   // 메모리만 읽는다(greetedCounts): 정지 세대·장부·실행 목록을 읽지 않는다. 주기마다 부르므로 장부를 읽으면 그 읽기의 일시 실패가
@@ -980,6 +999,21 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     const outcome = missing === 0 ? "gathered" : waitedMs === null || missing === null ? "unknown" : "lapsed";
     log("restore_wait_end", { step: 2, outcome, missing, waitedMs: waitedMs === null ? null : Math.max(0, Math.floor(waitedMs)) });
     return false;
+  };
+  // 받는 순간 판정(D-182, restore.ts의 sightOnArrival). 1단계를 받아들인 뒤 5단계를 받아들이기 전에 서버가 낸 인사의 full 점유를, 답 줄에
+  // 넘기기 직전의 이 동기 구간에서 복원기가 2단계와 같은 판정으로 지금의 장부와 맞춰 적는다. 그 사이에 await가 없어 영수증이 끼지 않는다.
+  // 답 줄이 받는 꼴(full, 서명 시각 있음)만 넘기고 멈춤 중에는 적지 않는다. 주기의 기다림(holdForPeers)은 그대로 메모리만 본다:
+  // 장부를 읽고 쓰는 것은 인사가 올 때뿐이고, 그 쓰기의 SQLite 오류는 장부가 허가를 거둬 주기가 ledger_unwritable(96)로 끝낸다.
+  // 던지지 않는다: 던지면 서버가 그 연결을 닫고 답 줄도 그 인사를 받지 못한다.
+  const sightOnArrival = (output: Delivered): void => {
+    if (stopping || stage < 1 || stage >= 5) return;
+    const answer = arrivedFull(output);
+    if (answer === null) return;
+    try {
+      restorer.sightOnArrival(answer);
+    } catch {
+      // 복원기는 던지지 않는다. 바꿔 끼운 복원기가 던져도 답 줄로 넘기는 일은 그대로 한다.
+    }
   };
   const kickRestore = () => {
     if (restoring || stage >= 5 || stopping) return;
