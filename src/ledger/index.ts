@@ -88,6 +88,8 @@ export { loadMigrations, type Migration, MIGRATIONS_DIR } from "./migrate.ts";
 export { SNAPSHOT_FAILURES, type SnapshotFailure } from "./snapshot.ts";
 export {
   type ClosedBecause,
+  type EarlierHello,
+  type EarlierHellosPort,
   type OccupancyAnswer,
   type OccupancyMismatch,
   type OccupancyPort,

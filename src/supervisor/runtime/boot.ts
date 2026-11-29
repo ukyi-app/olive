@@ -52,6 +52,7 @@ import { registrationsFrom } from "./assign-policy.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
 import { createIssuance, type Issuance } from "./issuance.ts";
+import { createEarlyHellos } from "./early-hellos.ts";
 import { createPeers, type FrontPeers } from "./peers.ts";
 import { createQueryBook, createResultWaitQueries } from "./query-book.ts";
 import { createSharedClock, type PeekableClock } from "./shared-clock.ts";
@@ -271,8 +272,8 @@ export function waitUntil<T>(work: Promise<T>, limit: number, clocks: Clocks, si
   });
 }
 
-// 복원 2단계를 부르기 전에 필수 실행기가 연결 표에 모이기를 기다리는 상한(D-142, kickRestore). 기다리는 것은 필수 실행기가 정확히
-// 하나일 때뿐이다(D-143, peerWaitOver). 감독이 다시 뜨면 붙어 있던 실행기는 끊겼다가 재접속 간격(1초부터 두 배씩, src/main/executor.ts)에
+// 복원 2단계를 부르기 전에 필수 실행기가 모두 연결 표에 모이기를 기다리는 상한(D-142·D-178, kickRestore). 필수 실행기가 하나 이상이면
+// 기다린다(peerWaitOver). 감독이 다시 뜨면 붙어 있던 실행기는 끊겼다가 재접속 간격(1초부터 두 배씩, src/main/executor.ts)에
 // 맞춰 다시 붙는다. 2단계를 부른 순간의 표만 세면 곧 붙을 실행기를 빠진 이웃으로 닫고 그 프로세스 동안 접수가 닫힌 채 남는다. 기다리는
 // 동안은 2단계 전이라 답 줄의 보류 해제·D-90·박자 여섯(기존 실행의 정지 지시·상태 조회)이 그만큼 늦으므로, 그 지연을 이 값으로 묶는다.
 // 끝나면 모였든 아니든 2단계를 부르고 2단계는 자기 기한을 새로 받는다.
@@ -522,6 +523,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     });
   };
   const front = deps.frontDoor;
+  // 2단계를 받아들이기 전에 받은 전체 점유 답(D-178). 서버의 deliver가 적고(stage < 2일 때만) 2단계가 장부를 읽은 뒤 한 번 읽는다.
+  const earlyHellos = createEarlyHellos();
   let restorer: Restorer;
   try {
     const ports: RestorePorts = {
@@ -529,6 +532,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       publications: { lookup: (frontJobId) => inStep(() => front.publications.lookup(frontJobId)) },
       peers: createPeers({ front: { contracts: () => inStep(() => front.peers.contracts()) }, table, get restorer() { return restorer; }, expectedPolicy: settings.expectedPolicyRevision }),
       occupancy: { occupancy: async () => table().occupancy(restorer) },
+      earlier: earlyHellos,
     };
     restorer = make.restorer(ledger, ports, ledgerClock, requiredPeers);
   } catch {
@@ -774,7 +778,12 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       nonces: ledger.nonceStore(),
       reply: signing.reply,
       settings: settings.connection,
-      deliver: (output) => deliver(output),
+      // 2단계를 받아들이기 전의 인사는 답 줄에 넘기기 전에 먼저 모은다: 답 줄이 던져 그 연결을 닫아도 받은 인사는 남는다.
+      // 2단계를 받아들인 뒤의 인사는 모으지 않는다(그때부터는 답 줄이 같은 인사를 처리한다).
+      deliver: (output) => {
+        if (stage < 2 && output.kind === "occupancy") earlyHellos.note(output.answer);
+        deliver(output);
+      },
       observe: (note) => log("server", note.kind === "closed" ? { kind: note.kind, cause: note.cause } : note.kind === "rejected_tls" ? { kind: note.kind, reason: note.reason } : { kind: note.kind }),
       maxPendingWriteBytes: settings.maxPendingWriteBytes,
       })),
@@ -937,11 +946,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 2단계 앞 기다림(D-142). 처음 기다리기 시작한 단조 시각이다. 한 번 끝나면(모임, 상한, 시각·표를 읽지 못함) 이 프로세스에서 다시
   // 기다리지 않는다: 2단계가 모름으로 실패해 다시 부를 때는 곧바로 부른다.
   let peerWaitSince: number | null = null;
-  // 필수 실행기가 정확히 하나일 때만 기다린다(D-143). 둘 이상이면 1단계 다음 주기에 곧바로 2단계를 부른다: 기다리는 동안 먼저 붙은
-  // 실행기의 연결이 바뀌면(끊김, 다른 상태로 재접속) 2단계는 그 실행기의 앞 인사(장부 밖·정리 중 실행)를 보지 못하고, 답 줄도 끊긴
-  // 연결의 인사로는 장부 밖 실행을 적지 않아 작업자 슬롯 차단이 빠진다. 하나면 그 실행기가 모이는 첫 주기에 기다림이 끝난다(그래도
-  // 두 확인 사이에 붙었다 끊긴 연결의 답은 보지 못한다, boot.md 남는 한계). 0이면 기다릴 것이 없다.
-  let peerWaitOver = requiredExecutors.length !== 1;
+  // 필수 실행기가 하나 이상이면 모두 모이기를 기다린다(D-178). 기다리는 동안 먼저 붙은 실행기의 연결이 바뀌어도(끊김, 다른 상태로
+  // 재접속) 그 앞 인사의 장부 밖 실행은 earlyHellos가 붙들어 2단계가 점유 관측으로 더한다. 0이면 기다릴 것이 없다.
+  let peerWaitOver = requiredExecutors.length === 0;
   // 이번 복원기로 맞추고 인사한 열린 연결이 정확히 하나가 아닌 필수 실행기의 수(2단계 occupancy_unconfirmed와 같은 셈). 연결 표의
   // 메모리만 읽는다(greetedCounts): 정지 세대·장부·실행 목록을 읽지 않는다. 주기마다 부르므로 장부를 읽으면 그 읽기의 일시 실패가
   // 2단계 전에 장부 고장(96)이 된다. 정지 세대와 점유의 확인은 2단계가 한다. 표를 읽지 못하면 null이다.

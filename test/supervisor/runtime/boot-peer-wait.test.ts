@@ -1,6 +1,6 @@
-// 감독이 복원 2단계를 부르기 전에 필수 실행기가 연결 표에 모이기를 기다리는가(D-142·D-143). 조립(boot.ts)의 kickRestore만 본다:
-// 2단계는 예전처럼 이웃·점유를 한 번 읽고 한 번 판정한다. 기다리는 것은 필수 실행기가 정확히 하나일 때뿐이고, 둘 이상이면 main과 같은
-// 때(1단계 다음 주기)에 2단계를 부른다. 세계는 boot-world.ts(실제 임시 장부, 손으로 돌리는 시계·타이머, 가짜 서버·현관)다.
+// 감독이 복원 2단계를 부르기 전에 필수 실행기가 모두 연결 표에 모이기를 기다리는가(D-142·D-178). 조립(boot.ts)의 kickRestore만 본다:
+// 2단계는 예전처럼 이웃·점유를 한 번 읽고 한 번 판정한다. 필수 실행기가 하나 이상이면 기다리고, 기다리는 동안 받은 인사의 장부 밖
+// 실행은 조립이 모아 2단계가 점유 관측으로 더한다((사)). 세계는 boot-world.ts(실제 임시 장부, 손으로 돌리는 시계·타이머, 가짜 서버·현관)다.
 // 서버의 연결 표만 시험이 바꿔 실행기가 붙는 때를 정한다. 기다림의 상한 25,000ms는 boot.ts의 상수이고 여기서는 글자로 고정한다.
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
@@ -125,7 +125,7 @@ async function until(w: World, done: () => boolean, rounds = 3_000): Promise<voi
   expect(done()).toBe(true);
 }
 
-describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143)", () => {
+describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-178)", () => {
   test("(가) 필수 실행기 하나가 기다리는 중에 붙으면 다음 주기에 2단계를 한 번 부르고 접수를 연다", async () => {
     const t = arrange(1);
     const running = await started(t);
@@ -206,7 +206,7 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
     expect(await running.stop()).toBe(0);
   });
 
-  // 실행기 둘이면 기다리지 않으므로, 둘 다 이미 붙어 있으면 main과 같이 곧바로 열려야 한다(실행기 수 조건이 접수를 막지 않음).
+  // 둘 다 이미 붙어 있으면 첫 확인에서 모였으므로 기다리지 않고 곧바로 열려야 한다(실행기 수 조건이 접수를 늦추지 않음).
   test("(다) 필수 실행기 둘이 1단계 전에 이미 모두 붙어 있으면 기다리지 않는다: 1단계 다음 주기에 2단계, 접수 열림", async () => {
     const t = arrange(2);
     t.connect(1, EXECUTOR);
@@ -223,7 +223,7 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
   });
 
   test("(라) 기다리는 중 멈춤: 2단계를 부르지 않고 장부 쓰기 0, 0으로 끝난다", async () => {
-    // 기다리는 것은 필수 실행기 하나가 빠졌을 때뿐이라, 장부 밖 실행을 든 실행기는 멈춤 뒤에 붙인다.
+    // 필수 실행기가 빠졌을 때만 기다리므로, 장부 밖 실행을 든 실행기는 멈춤 뒤에 붙인다.
     const t = arrange(1);
     const running = await started(t);
     await until(t.w, () => t.judged(1) !== undefined);
@@ -282,23 +282,28 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
     expect(await running.stop()).toBe(0);
   });
 
-  // D-143: 필수 실행기가 둘 이상이면 기다리지 않는다. 기다리는 동안 먼저 붙은 실행기의 연결이 바뀌면 2단계가 그 실행기의 앞 답(장부 밖
-  // 실행)을 보지 못해 main보다 슬롯을 덜 막기 때문이다(아래 (사)).
+  // D-178: 필수 실행기가 둘 이상이어도 모두 모이기를 기다린다(상한 25초). 기다리는 동안 연결이 바뀐 실행기의 앞 인사는 조립이 모아
+  // 2단계가 점유 관측으로 적으므로(아래 (사)) 여럿을 기다려도 슬롯 차단이 빠지지 않는다.
   const pairs = [
     { name: "하나만 붙음", present: [EXECUTOR] },
     { name: "둘 다 없음", present: [] as string[] },
   ];
   for (const c of pairs) {
-    test(`(바) 필수 실행기가 둘이면 기다리지 않고 main처럼 1단계 다음 주기에 2단계를 부른다: ${c.name}`, async () => {
+    // D-178: 필수 실행기가 둘 이상이어도 1단계 다음 주기에 곧바로 판정하지 않고, 모두 모이기를 25초까지 기다린 뒤 한 번 판정한다.
+    test(`(바) 필수 실행기가 둘이면 둘 다 모이기를 25초까지 기다린 뒤 2단계를 한 번 부른다(D-178): ${c.name}`, async () => {
       const t = arrange(2);
       c.present.forEach((who, i) => t.connect(i + 1, who));
       const running = await started(t);
       await until(t.w, () => t.judged(5) !== undefined);
-      expect(t.judged(2)!.at - t.judged(1)!.at).toBeLessThanOrEqual(BEAT_EVERY_MS);
+      const at = t.judged(2)!.at;
+      const begun = t.named("restore_wait")[0]!;
+      expect(begun.fields).toEqual({ step: 2, missing: 2 - c.present.length });
+      expect(at - begun.at).toBeGreaterThanOrEqual(WAIT_MS);
+      expect(at - begun.at).toBeLessThanOrEqual(WAIT_MS + BEAT_EVERY_MS);
+      expect(t.named("restore_wait_end").map((e) => e.fields)).toEqual([{ step: 2, outcome: "lapsed", missing: 2 - c.present.length, waitedMs: at - begun.at }]);
       expect([t.asked.length, t.calls.step2]).toEqual([1, 1]);
-      expect(t.asked[0]).toBe(t.judged(2)!.at);
+      expect(t.asked[0]).toBe(at);
       expect(t.judged(5)!.fields).toEqual({ step: 5, intakeMayOpen: false, closedBecause: CLOSED_BY_PEER });
-      expect([t.named("restore_wait").length, t.named("restore_wait_end").length]).toEqual([0, 0]);
       // 늦게 붙어도 이 프로세스에서 다시 판정하지 않는다.
       t.connect(1, EXECUTOR);
       t.connect(2, WORKER_B);
@@ -310,15 +315,39 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
     });
   }
 
+  test("(바) 필수 실행기 둘 가운데 하나가 기다리는 중에 붙으면 다음 주기에 2단계를 한 번 부르고 접수를 연다(D-178)", async () => {
+    const t = arrange(2);
+    t.connect(1, EXECUTOR);
+    const running = await started(t);
+    await until(t.w, () => t.judged(1) !== undefined);
+    await t.w.time.advance(3_000);
+    expect(t.steps()).toEqual([1]);
+    expect([t.asked.length, t.calls.step2]).toEqual([0, 0]);
+    const begun = t.named("restore_wait")[0]!;
+    expect(begun.fields).toEqual({ step: 2, missing: 1 });
+    t.connect(2, WORKER_B);
+    await until(t.w, () => t.judged(5) !== undefined);
+    expect(t.judged(5)!.fields).toEqual({ step: 5, intakeMayOpen: true, closedBecause: "" });
+    expect(t.named("restore_wait_end").map((e) => e.fields)).toMatchObject([{ step: 2, outcome: "gathered", missing: 0 }]);
+    const at = t.judged(2)!.at;
+    expect(at - begun.at).toBeGreaterThanOrEqual(3_000 - BEAT_EVERY_MS);
+    expect(at - begun.at).toBeLessThanOrEqual(3_000 + BEAT_EVERY_MS);
+    expect([t.asked.length, t.calls.step2]).toEqual([1, 1]);
+    expect(t.asked[0]).toBe(at);
+    expect(t.fatal()).toBeNull();
+    expect(await running.stop()).toBe(0);
+  });
+
   // 리뷰 3 P1의 두 재접속 순서. 실행기 A(EXECUTOR)가 장부 밖 실행을 인사하고 200ms 뒤 끊긴 다음, A가 다른 상태로 다시 붙고 B가 빈
-  // full로 붙는다. main은 1단계 다음 주기에 A의 첫 인사를 읽어 작업자 슬롯 차단 1행을 쓰고 B가 빠져 닫는다. 실행기가 둘이면 같은 때에
-  // 2단계를 부르므로 결과가 main과 같아야 한다.
+  // full로 붙는다. main은 1단계 다음 주기에 A의 첫 인사를 읽어 작업자 슬롯 차단 1행을 쓰고 B가 빠져 닫는다. D-178은 둘 다 모일 때까지
+  // 기다리고, 2단계가 지금 표에 없는 A의 앞 인사를 조립이 모은 것에서 읽어 같은 차단 1행을 쓴다. 그래서 접수는 열리고 슬롯은 막힌다.
   const rejoins: { name: string; first: RunStatus["state"]; again: RunStatus[] }[] = [
     { name: "A cleanup_pending → 끊김 → A·B 빈 full", first: "cleanup_pending", again: [] },
     { name: "A preparing → 끊김 → A not_started, B 빈 full", first: "preparing", again: [{ ...GHOST, state: "not_started" }] },
   ];
   for (const c of rejoins) {
-    test(`(사) 실행기 둘의 재접속 순서에서 main과 같다: 접수 닫힘, 작업자 슬롯 막힘, 차단 1행: ${c.name}`, async () => {
+    // D-178: 둘 다 모이기를 기다리므로 B가 빠져 닫히지 않고 접수가 열린다. 슬롯 막힘과 차단 1행은 A의 앞 인사를 모은 관측이 낸다.
+    test(`(사) 실행기 둘의 재접속 순서: 모두 기다린 뒤 접수 열림, 작업자 슬롯 막힘, 차단 1행(D-178): ${c.name}`, async () => {
       const t = arrange(2);
       const running = await started(t);
       await t.w.time.flush();
@@ -330,8 +359,9 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
       t.hello(2, EXECUTOR, c.again);
       t.hello(3, WORKER_B, []);
       await t.w.time.advance(2_000);
-      expect(t.judged(5)!.fields).toEqual({ step: 5, intakeMayOpen: false, closedBecause: CLOSED_BY_PEER });
-      expect(t.named("restore_wait")).toEqual([]);
+      expect(t.judged(5)!.fields).toEqual({ step: 5, intakeMayOpen: true, closedBecause: "" });
+      expect(t.named("restore_wait").map((e) => e.fields)).toEqual([{ step: 2, missing: 1 }]);
+      expect(t.named("restore_wait_end").map((e) => e.fields.outcome)).toEqual(["gathered"]);
       expect(t.calls.step2).toBe(1);
       expect(t.w.opened!.slotFree("worker")).toEqual({ known: true, value: false });
       expect(t.fatal()).toBeNull();
@@ -395,9 +425,10 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
 
   // 리뷰 3 P3. 2단계의 새 기한을 읽는 시계(주입 포트) 안에서 멈춤이 시작된다. 운영 시계(performance.now)는 재진입하지 않으므로 포트
   // 경계의 틈이다. 기다림 끝의 멈춤 확인((라) 둘째) 뒤라 그 확인으로는 막히지 않는다.
+  // 실행기 둘도 기다리므로(D-178) 둘째 줄의 멈춤을 거는 시계 읽기는 둘째 실행기가 붙어 기다림이 끝난 뒤에 온다.
   const deadlineStops = [
     { name: "필수 실행기 하나, 기다림이 모여 끝난 뒤", executors: 1 },
-    { name: "필수 실행기 둘, 기다리지 않음", executors: 2 },
+    { name: "필수 실행기 둘, 기다림이 모여 끝난 뒤", executors: 2 },
   ];
   for (const c of deadlineStops) {
     test(`(자) 2단계의 기한을 읽는 도중 멈춤이 시작되면 2단계를 부르지 않는다: ${c.name}`, async () => {
@@ -426,11 +457,10 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
       onDeadline = () => {
         stopping = running.stop();
       };
-      if (c.executors === 1) {
-        await t.w.time.advance(500);
-        expect(t.named("restore_wait").length).toBe(1);
-        t.connect(1, EXECUTOR, [GHOST]);
-      }
+      await t.w.time.advance(500);
+      expect(t.named("restore_wait").length).toBe(1);
+      if (c.executors === 1) t.connect(1, EXECUTOR, [GHOST]);
+      else t.connect(2, WORKER_B);
       for (let i = 0; i < 100 && stopping === null; i += 1) await t.w.time.advance(50);
       expect(stopping).not.toBeNull();
       expect(await stopping!).toBe(0);

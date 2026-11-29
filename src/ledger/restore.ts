@@ -66,11 +66,26 @@ export interface PublicationPort {
   lookup(frontJobId: string): Promise<{ kind: "confirmed"; outcome: "posted" | "not_posted" } | { kind: "pending" }>;
 }
 
+// 2단계를 받아들이기 전에 받은 전체 점유 답(인사)을 감독이 메모리에 모은 것(D-178). 같은 (실행 ID, 세대)에 받은 상태가 여럿이면
+// 모두 싣는다. 지금의 연결 표(OccupancyPort)에서 빠진 앞 인사를 2단계가 장부 밖 실행의 점유 관측으로만 더하는 데 쓴다.
+// overflowed: 모으는 쪽의 상한을 넘겨 버린 답이 있다. 그 실행기는 접수를 보류한다(occupancy_unresolved).
+export interface EarlierHello {
+  executorId: string;
+  runs: Pick<RunStatus, "run_id" | "state" | "run_generation">[];
+  overflowed: boolean;
+}
+
+// 메모리만 읽는 동기 포트. 던지면 모름(2단계 실패)이다. 없으면 모은 것이 없다.
+export interface EarlierHellosPort {
+  hellos(): EarlierHello[];
+}
+
 export interface RestorePorts {
   stopAuthority: StopAuthorityPort;
   peers: PeersPort;
   occupancy: OccupancyPort;
   publications: PublicationPort;
+  earlier?: EarlierHellosPort;
 }
 
 export interface RestoreOptions {
@@ -308,6 +323,13 @@ export class Restorer {
         const runs = this.ledger.listRuns();
         if (!runs.known) throw new RestoreStepError(2, `장부의 실행을 읽지 못함(${runs.reason})`);
         const byId = new Map(runs.value.map((run) => [run.runId, run]));
+        // 앞서 모은 인사는 마지막 await 뒤에 읽는다: 현관·연결 표를 기다리는 동안 받은 인사까지 든다.
+        let earlier: EarlierHello[];
+        try {
+          earlier = this.ports.earlier?.hellos() ?? [];
+        } catch (error) {
+          throw new RestoreStepError(2, `앞서 모은 인사를 모름(${String(error)})`);
+        }
         const out: Step2 = {
           terminate: [],
           occupancyMismatches: [],
@@ -406,6 +428,35 @@ export class Restorer {
               // 장부는 진행 중인데 실행기는 끝났다고 답한다. 종료 증명이 아니므로 3단계가 unknown_running으로 슬롯을 쥔 채 묻는다.
               out.occupancyMismatches.push({ executorId, runId: known.runId, why: "state" });
             }
+          }
+        }
+        // 앞서 모은 인사(D-178): 장부 밖 실행만 outside_ledger 관측으로 더한다. 같은 (실행기, 실행, 세대)는 관측 하나로 합치고, 받은
+        // 상태 가운데 하나라도 활동 상태면 슬롯을 막는다(나중 인사나 지금 인사가 덜 활동적이어도 낮추지 않는다). 장부 안 실행의 옛 인사는
+        // 보지 않는다: 장부가 그 뒤의 종료 영수증을 받았을 수 있어 옛 running이 정리를 마친 실행의 슬롯을 막는다. 모은 것은 이웃 확인·
+        // 전체 점유 개수·양성 관측·종료 대상·다시 묻기에 넣지 않는다(지금 연결의 답만 그 판정의 근거다).
+        const observed = new Map<string, number>();
+        observations.forEach((seen, at) => observed.set(JSON.stringify([seen.executorId, seen.runId, seen.runGeneration]), at));
+        for (const { executorId, runs: reported, overflowed } of earlier) {
+          if (overflowed && !out.unresolvedExecutors.includes(executorId)) out.unresolvedExecutors.push(executorId);
+          const kind = slotKind(executorId);
+          for (const status of reported) {
+            if (status.state === "not_known" || byId.has(status.run_id)) continue;
+            const generation = status.run_generation;
+            // 어느 슬롯인지 모르거나 세대가 없으면 적을 수 없다. 버리지 않고 지금 답의 장부 밖 실행과 같이 접수를 보류한다.
+            if (kind === undefined || generation === null) {
+              if (!out.unresolvedExecutors.includes(executorId)) out.unresolvedExecutors.push(executorId);
+              continue;
+            }
+            const holdsSlot = ACTIVE_REPORTED(status.state);
+            const key = JSON.stringify([executorId, status.run_id, generation]);
+            const at = observed.get(key);
+            if (at !== undefined) {
+              const seen = observations[at]!;
+              if (holdsSlot && !seen.holdsSlot) observations[at] = { ...seen, holdsSlot: true };
+              continue;
+            }
+            observed.set(key, observations.length);
+            observations.push({ executorId, runId: status.run_id, kind, runGeneration: generation, holdsSlot, why: "outside_ledger" });
           }
         }
         // 앞 시도에서 적지 못한 것을 먼저 둔다. 같은 (실행, 실행기, 세대)면 앞의 것이 첫 관측이다(#sight는 있는 줄을 덮지 않는다).
