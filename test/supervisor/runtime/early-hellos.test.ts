@@ -2,8 +2,8 @@
 import { expect, test } from "bun:test";
 import type { RunStatus } from "../../../src/contract/v1/index.ts";
 import type { OccupancyAnswer } from "../../../src/ledger/index.ts";
-import type { ReceiptOutcome } from "../../../src/supervisor/dispatch/receipts.ts";
-import { createEarlyHellos, EARLY_HELLO_KEYS_MAX, EARLY_RECEIPTS_MAX } from "../../../src/supervisor/runtime/early-hellos.ts";
+import type { ForwardInput, ReceiptOutcome } from "../../../src/supervisor/dispatch/receipts.ts";
+import { createEarlyHellos, EARLY_HELLO_KEYS_MAX } from "../../../src/supervisor/runtime/early-hellos.ts";
 
 const A = "executor/diagnosis/0/store-a";
 const B = "executor/diagnosis/1/store-a";
@@ -85,39 +85,53 @@ test("넣은 답과 꺼낸 목록은 사본이다: 어느 쪽을 바꿔도 모�
 // 답 줄이 넘기는 영수증 결과. 이 모듈은 outcome·action·id·delivery만 본다(ack 초안은 비운다).
 const saved = (action: string, id: string, delivery: "new" | "duplicate" = "new", outcome: "ack" | "applied_without_ack" = "ack"): ReceiptOutcome =>
   (outcome === "ack" ? { outcome, action, id, delivery, ack: {} } : { outcome, action, id, delivery, reason: "stop_generation_unknown" }) as unknown as ReceiptOutcome;
+// 연결 판단이 낸 forward. 이 모듈은 연결 번호와 검증된 봉투의 action·머리의 run_generation·본문의 run_id만 본다.
+const sent = (connection: number, action: string, runId = RUN, generation = 1) =>
+  ({ connection, verified: { ok: true, action, header: { run_generation: generation }, body: { run_id: runId } } }) as unknown as ForwardInput["forward"];
+const receive = (book: ReturnType<typeof createEarlyHellos>, connection: number, action: string, id: string, runId = RUN, generation = 1, delivery: "new" | "duplicate" = "new", outcome: "ack" | "applied_without_ack" = "ack") =>
+  book.receipt(sent(connection, action, runId, generation), saved(action, id, delivery, outcome));
 
-test("장부가 처음 받은(new) 종료·정리 영수증만 그 연결의 full 답에 붙인다: 재전송·다른 영수증·거절은 붙이지 않는다", () => {
+test("그 연결의 인사가 실은 실행·세대에 장부가 처음 받은(new) 종료·정리 영수증만 붙든다: 재전송·다른 영수증·거절·다른 연결·다른 세대는 붙들지 않는다", () => {
   const book = createEarlyHellos();
-  const [s1, c1, s2, x, y, s3] = runIds(6, 100);
-  book.receipt(1, saved("receipt_stopped", s1!));
-  book.receipt(1, saved("receipt_cleaned", c1!, "new", "applied_without_ack"));
-  book.receipt(1, saved("receipt_stopped", s2!, "duplicate"));
-  book.receipt(1, saved("receipt_started", x!));
-  book.receipt(1, { outcome: "ledger_refused", action: "receipt_stopped", id: y!, reason: "unknown_run" } as unknown as ReceiptOutcome);
-  book.receipt(2, saved("receipt_stopped", s3!));
-  const answers = [full(A, [run("running")]), full(B, [])];
-  expect(book.withReceipts(answers, (who) => (who === A ? 1 : 2))).toEqual([
-    { executorId: A, coverage: "full", runs: [run("running")], receiptsAfter: [s1, c1] },
-    { executorId: B, coverage: "full", runs: [], receiptsAfter: [s3] },
-  ]);
+  book.note(full(A, [run("running")]), 1);
+  book.note(full(B, [run("cleanup_pending")]), 2);
+  const [s1, c1, s2, x, y, s3, s4] = runIds(7, 100);
+  receive(book, 1, "receipt_stopped", s1!);
+  receive(book, 1, "receipt_cleaned", c1!, RUN, 1, "new", "applied_without_ack");
+  receive(book, 2, "receipt_stopped", s2!, RUN, 1, "duplicate");
+  receive(book, 2, "receipt_started", x!);
+  book.receipt(sent(2, "receipt_stopped"), { outcome: "ledger_refused", action: "receipt_stopped", id: y!, reason: "unknown_run" } as unknown as ReceiptOutcome);
+  // 인사하지 않은 연결 3과, 연결 2의 인사에 없는 세대 2.
+  receive(book, 3, "receipt_stopped", s3!);
+  receive(book, 2, "receipt_stopped", s4!, RUN, 2);
+  expect(book.receiptsAfter!(1, RUN, 1)).toEqual([s1, c1]);
+  expect(book.receiptsAfter!(2, RUN, 1)).toEqual([]);
+  expect(book.receiptsAfter!(2, RUN, 2)).toEqual([]);
+  expect(book.receiptsAfter!(3, RUN, 1)).toEqual([]);
+});
+
+test("인사에 없는 실행의 영수증은 몇 건이 와도 그 인사의 정리 증거를 밀어내지 않고, 같은 실행의 뒤 영수증은 첫 것을 바꾸지 않는다(D-181)", () => {
+  const book = createEarlyHellos();
+  book.note(full(A, [run("cleanup_pending")]), 7);
+  const ids = runIds(200, 1_000);
+  runIds(200, 300).forEach((other, i) => receive(book, 7, "receipt_stopped", ids[i]!, other));
+  const [cleaned, later, stopped] = runIds(3, 600);
+  receive(book, 7, "receipt_cleaned", cleaned!);
+  receive(book, 7, "receipt_cleaned", later!);
+  receive(book, 7, "receipt_stopped", stopped!);
+  expect(book.receiptsAfter!(7, RUN, 1)).toEqual([stopped, cleaned]);
+  // 인사 뒤 연결 표가 내는 그 연결의 같은 인사도 같은 자리를 쓴다(처음 것을 쓴다).
+  book.note(full(A, []), 7);
+  expect(book.receiptsAfter!(7, RUN, 1)).toEqual([stopped, cleaned]);
+});
+
+test("full 답에 그 답을 낸 연결을 붙인다: 연결을 모르거나(없음·둘 이상) 그 주체의 full이 둘이면 붙이지 않고, partial에는 붙이지 않는다", () => {
+  const book = createEarlyHellos();
+  const partial: OccupancyAnswer = { executorId: A, coverage: "partial", runs: [run("running")] };
+  const answers = [full(A, [run("running")]), partial, full(B, [])];
+  expect(book.withConnections(answers, (who) => (who === A ? 1 : 2))).toEqual([{ ...full(A, [run("running")]), connection: 1 }, partial, { ...full(B, []), connection: 2 }]);
   // 받은 답은 바꾸지 않는다.
   expect(Object.keys(answers[0]!)).toEqual(["executorId", "coverage", "runs"]);
-});
-
-test("연결을 모르면(없음·둘 이상) 붙이지 않고, 다른 연결의 영수증과 partial에는 붙이지 않는다", () => {
-  const book = createEarlyHellos();
-  book.receipt(1, saved("receipt_stopped", runIds(1, 200)[0]!));
-  const partial: OccupancyAnswer = { executorId: A, coverage: "partial", runs: [run("running")] };
-  const out = book.withReceipts([full(A, [run("running")]), partial, full(B, [])], (who) => (who === A ? null : 3));
-  expect(out).toEqual([full(A, [run("running")]), partial, full(B, [])]);
-  expect(out.map((answer) => "receiptsAfter" in answer)).toEqual([false, false, false]);
-});
-
-test(`상한: 연결마다 영수증 ${EARLY_RECEIPTS_MAX}개까지 붙든다(넘친 것은 붙이지 않아 더 막는 쪽으로 틀린다)`, () => {
-  expect(EARLY_RECEIPTS_MAX).toBe(64);
-  const book = createEarlyHellos();
-  const ids = runIds(EARLY_RECEIPTS_MAX + 1, 300);
-  for (const id of ids) book.receipt(7, saved("receipt_stopped", id));
-  const [answer] = book.withReceipts([full(A, [])], () => 7);
-  expect(answer!.receiptsAfter).toEqual(ids.slice(0, EARLY_RECEIPTS_MAX));
+  const out = book.withConnections([full(A, [run("running")]), partial, full(B, []), full(B, [])], (who) => (who === A ? null : 3));
+  expect(out.map((answer) => "connection" in answer)).toEqual([false, false, false, false]);
 });

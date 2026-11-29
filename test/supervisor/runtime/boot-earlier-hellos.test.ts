@@ -2,14 +2,16 @@
 // 받아들이기 전에 받은 인사와 영수증을 어떻게 쓰는지 본다. 세계는 boot-world.ts(실제 임시 장부, 손으로 돌리는 시계)다.
 // 첫 묶음: 기다리는 동안 끊겼다 다른 상태로 다시 인사한 실행기의 앞 인사(장부 밖 실행)가 작업자 슬롯을 막는다(접수 열림, outside_ledger·
 // holds_slot 1인 한 줄). 둘째 묶음: 인사 뒤 같은 연결의 정리 영수증은 그 인사를 낡게 하고, 장부의 대기 실행을 안다고 한 앞 인사는 그 실행
-// ID만 막고, 2단계가 읽은 뒤 받아들이기 전에 받은 인사도 장부에 남는다.
+// ID만 막고, 2단계가 읽은 뒤 받아들이기 전에 받은 인사도 장부에 남는다. 마지막 묶음(D-181): ID 막기가 기존 슬롯 차단의 종류를 바꾸지 않고,
+// 점유를 읽은 뒤 장부를 읽기 전의 영수증과 인사에 없는 실행의 영수증 여럿에도 정리 증거를 잃지 않고, 2단계를 받아들인 직후 멈춰 다시 떠도
+// 받아들이기 전에 받은 인사가 장부에 남는다.
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { type RunStatus, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import type { SupervisorTiming } from "../../../src/supervisor/runtime/boot.ts";
 import { Connections, type Event } from "../../../src/supervisor/transport/connections.ts";
-import { digest, must, open, ready, startedWorker, worker } from "../../ledger/helpers.ts";
+import { digest, id, must, NOW, open, ready, session, startedWorker, worker } from "../../ledger/helpers.ts";
 import { EXECUTOR, executorKey, FILES, FRONT_ROWS, registryDoc, WALL, world } from "./boot-world.ts";
 
 const PEER = { kind: "executor", target: "reader", namespace: "olive-reader", uri: "spiffe://olive.internal/ns/olive-reader/executor/reader" } as const;
@@ -36,8 +38,8 @@ function arrange(executors: number, timing: SupervisorTiming) {
   };
   const options = () => w.fake.options!;
   const ctx = () => ({ now: options().clock(), stop: options().restorer(), registry: options().registry });
-  // occupancy 출력을 조립에 넘기기 직전에 부른다(약속 차례를 재는 시험이 그 순간의 조립 상태를 읽는다).
-  const trace = { delivered: null as (() => void) | null };
+  // occupancy·forward 출력을 조립에 넘기기 직전에 부른다(약속 차례를 재는 시험이 그 순간의 조립 상태를 읽는다).
+  const trace = { delivered: null as (() => void) | null, forwarded: null as (() => void) | null };
   // 실제 서버처럼 판단의 출력을 조립의 deliver에 넘긴다(send_reply는 실은 것으로 본다).
   const step = (event: Event) => {
     const stepped = table.step(event, ctx(), options().reply);
@@ -45,6 +47,7 @@ function arrange(executors: number, timing: SupervisorTiming) {
     for (const out of stepped.outputs) {
       if (out.kind === "close") throw new Error(`연결이 거절됨: ${JSON.stringify(out)}`);
       if (out.kind === "occupancy") trace.delivered?.();
+      if (out.kind === "forward") trace.forwarded?.();
       if (out.kind !== "send_reply") options().deliver(out);
     }
     return stepped.outputs;
@@ -295,41 +298,50 @@ describe("인사 뒤의 정리 영수증, 장부의 대기 실행, 2단계를 �
   // A는 처음부터 붙어 있고 B는 기다림(25초)이 끝난 뒤 맞춤만 마친다. 현관 답을 풀고 약속 차례를 turns만큼 넘긴 뒤 B가 장부 밖 finalized
   // 실행을 인사한다. 2단계를 받아들이기 전(observationsSettled 거짓)에 받았으면 그 2단계가 읽은 뒤여도 장부에 관측 한 줄이 남고, 받아들인
   // 뒤면 모으지 않는다(접수가 닫혀 답 줄도 그 인사를 붙든 채다).
-  const window: number[] = [];
-  for (const turns of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+  const TURNS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  const lateHello = async (turns: number) => {
+    const t = arrange(2, OPERATIONS);
+    const booted = await t.w.boot();
+    if (!booted.ok) throw new Error("기동하지 못했다");
+    await t.w.time.flush();
+    await t.greet(0, []);
+    await t.w.time.advance(26_000);
+    expect(t.front.length).toBe(1);
+    const b = await t.begin(1);
+    const ledger = t.w.opened!;
+    let listed = false;
+    const list = ledger.listRuns.bind(ledger);
+    ledger.listRuns = () => {
+      listed = true;
+      return list();
+    };
+    let delivered: { listed: boolean; accepted: boolean } | null = null;
+    t.trace.delivered = () => {
+      delivered = { listed, accepted: t.w.captured.lines!.ports.observationsSettled() };
+    };
+    t.open();
+    for (let i = 0; i < turns; i++) await Promise.resolve();
+    await t.say(b, 1, "hello", { profile_revision: "profile-1", policy_revision: "policy-1", runs: [{ ...GHOST, state: "finalized" }], unacked_ids: [] });
+    await t.w.time.advance(6_000);
+    expect(t.judged(5)).toMatchObject({ step: 5, intakeMayOpen: false });
+    expect(await booted.running.stop()).toBe(0);
+    const seen = delivered as { listed: boolean; accepted: boolean } | null;
+    if (seen === null) throw new Error("B의 인사가 조립에 닿지 않았다");
+    return { seen, held: rows(t.w.ledgerPath) };
+  };
+  for (const turns of TURNS) {
     test(`B의 인사가 현관 답 뒤 약속 ${turns}차례에 도착: 2단계를 받아들이기 전이면 outside_ledger 한 줄`, async () => {
-      const t = arrange(2, OPERATIONS);
-      const booted = await t.w.boot();
-      if (!booted.ok) throw new Error("기동하지 못했다");
-      await t.w.time.flush();
-      await t.greet(0, []);
-      await t.w.time.advance(26_000);
-      expect(t.front.length).toBe(1);
-      const b = await t.begin(1);
-      const ledger = t.w.opened!;
-      let listed = false;
-      const list = ledger.listRuns.bind(ledger);
-      ledger.listRuns = () => {
-        listed = true;
-        return list();
-      };
-      let delivered: { listed: boolean; accepted: boolean } | null = null;
-      t.trace.delivered = () => {
-        delivered = { listed, accepted: t.w.captured.lines!.ports.observationsSettled() };
-      };
-      t.open();
-      for (let i = 0; i < turns; i++) await Promise.resolve();
-      await t.say(b, 1, "hello", { profile_revision: "profile-1", policy_revision: "policy-1", runs: [{ ...GHOST, state: "finalized" }], unacked_ids: [] });
-      await t.w.time.advance(6_000);
-      expect(t.judged(5)).toMatchObject({ step: 5, intakeMayOpen: false });
-      expect(await booted.running.stop()).toBe(0);
-      const seen = delivered as { listed: boolean; accepted: boolean } | null;
-      if (seen === null) throw new Error("B의 인사가 조립에 닿지 않았다");
-      if (seen.listed && !seen.accepted) window.push(turns);
-      expect(rows(t.w.ledgerPath)).toEqual(seen.accepted ? [] : [{ executor_id: B_EXECUTOR, run_id: GHOST.run_id, run_generation: 1, holds_slot: 0, why: "outside_ledger" }]);
+      const { seen, held } = await lateHello(turns);
+      expect(held).toEqual(seen.accepted ? [] : [{ executor_id: B_EXECUTOR, run_id: GHOST.run_id, run_generation: 1, holds_slot: 0, why: "outside_ledger" }]);
     });
   }
-  test("위 순서 가운데 2단계가 장부를 읽은 뒤 받아들이기 전에 도착한 것이 있다(그 창을 지났다)", () => {
+  // 위 순서를 이 시험이 다시 돌려 센다: 다른 시험의 결과를 읽지 않으므로 실행 순서·골라 돌리기와 무관하다.
+  test("위 순서 가운데 2단계가 장부를 읽은 뒤 받아들이기 전에 도착한 것이 있다(그 창을 지났다)", async () => {
+    const window: number[] = [];
+    for (const turns of TURNS) {
+      const { seen } = await lateHello(turns);
+      if (seen.listed && !seen.accepted) window.push(turns);
+    }
     expect(window.length).toBeGreaterThan(0);
   });
 });
@@ -363,4 +375,298 @@ describe("다른 실행기가 장부의 대기 실행을 안다고 한 앞 인�
     expect(await booted.running.stop()).toBe(0);
     expect(rows(t.w.ledgerPath)).toEqual([{ executor_id: "executor/diagnosis/1/store-a", run_id: queued.runId, run_generation: queued.runGeneration, holds_slot: 0, why: "state" }]);
   });
+});
+
+describe("기존 슬롯 차단·영수증 읽기 경계·영수증 자리·2단계 수락 경계(D-181)", () => {
+  const FAST: SupervisorTiming = { beatEveryMs: 100, beatWaitMs: 1_000, restoreStepWaitMs: 30_000, startupWaitMs: 1_000, stopWaitMs: 1_000 };
+  const OPERATIONS: SupervisorTiming = { beatEveryMs: 1_000, beatWaitMs: 5_000, restoreStepWaitMs: 30_000, startupWaitMs: 10_000, stopWaitMs: 10_000 };
+  const boot = async (t: ReturnType<typeof arrange>) => {
+    const booted = await t.w.boot();
+    if (!booted.ok) throw new Error("기동하지 못했다");
+    await t.w.time.flush();
+    return booted.running;
+  };
+  // 같은 장부로 다시 기동한다.
+  const again = (path: string, timing: SupervisorTiming) => {
+    const t = arrange(2, timing);
+    t.w.settings = { ...t.w.settings, ledgerPath: path };
+    return t;
+  };
+  const free = (t: ReturnType<typeof arrange>, kind: "worker" | "session") => t.w.opened!.slotFree(kind);
+  const startBar = (t: ReturnType<typeof arrange>, runId: string) => {
+    const view = t.w.opened!.queueView();
+    if (!view.known) throw new Error("대기열을 읽지 못했다");
+    return view.value.runs.find((run) => run.runId === runId)?.startBar;
+  };
+  const kindRows = (path: string) => {
+    const db = new Database(path, { readonly: true });
+    try {
+      return db.query("SELECT executor_id, kind, holds_slot, why FROM slot_holds ORDER BY observation").all();
+    } finally {
+      db.close();
+    }
+  };
+
+  // 앞 기동: 작업자 실행기 A가 장부의 대기 세션 실행을 running으로 인사해 작업자 슬롯을 막는다(A는 그 실행의 지정 실행기가 아니다).
+  // 다음 기동: A가 같은 ID·세대를 finalized로 인사한 뒤 빈 full로 다시 붙는다. 그 인사를 2단계가 읽기 전(앞 인사를 모음)과, 2단계가 읽은 뒤
+  // 받아들이기 전(마지막 몫) 두 순서다. 둘 다 ID 막기를 더해도 작업자 슬롯 차단은 그대로이고 세션 슬롯은 빈다.
+  for (const when of ["2단계가 읽기 전", "2단계가 읽은 뒤"] as const) {
+    test(`앞 기동이 작업자 슬롯을 막은 대기 세션 ID를 다음 기동의 인사가 finalized로 답함(${when}): 작업자 슬롯 막힘, 세션 슬롯 빔`, async () => {
+      const first = arrange(2, FAST);
+      const path = first.w.ledgerPath;
+      const setup = ready(open(path));
+      const queued = must(setup.admitRun(session())).run;
+      setup.close();
+      first.open();
+      const one = await boot(first);
+      const active: RunStatus = { ...GHOST, run_id: queued.runId, run_generation: queued.runGeneration, state: "running" };
+      await first.greet(0, [active]);
+      await first.greet(1, []);
+      await first.w.time.advance(1_000);
+      expect([first.judged(5)?.intakeMayOpen, free(first, "worker"), free(first, "session")]).toEqual([true, { known: true, value: false }, { known: true, value: true }]);
+      expect(await one.stop()).toBe(0);
+      expect(kindRows(path)).toEqual([{ executor_id: EXECUTOR, kind: "worker", holds_slot: 1, why: "executor" }]);
+      const t = again(path, FAST);
+      const two = await boot(t);
+      await t.greet(1, []);
+      if (when === "2단계가 읽기 전") {
+        t.close(await t.greet(0, [{ ...active, state: "finalized" }]));
+        await t.greet(0, []);
+        t.open();
+      } else {
+        const a = await t.greet(0, []);
+        await t.w.time.advance(100);
+        t.close(a);
+        const replacement = await t.begin(0);
+        t.open();
+        await Promise.resolve();
+        await t.say(replacement, 0, "hello", { profile_revision: "profile-1", policy_revision: "policy-1", runs: [{ ...active, state: "finalized" }], unacked_ids: [] });
+      }
+      await t.w.time.advance(1_000);
+      expect([free(t, "worker"), free(t, "session")]).toEqual([{ known: true, value: false }, { known: true, value: true }]);
+      expect(startBar(t, queued.runId)).toBe("run_blocked");
+      // 2단계가 읽은 뒤 붙은 순서는 이웃 확인에서 빠져 접수가 닫힌다(대조군). 읽기 전 순서는 열려 다른 작업자의 시작이 slot_busy다.
+      if (when === "2단계가 읽기 전") {
+        expect(t.judged(5)).toEqual({ step: 5, intakeMayOpen: true, closedBecause: "" });
+        const job = must(t.w.opened!.admitRun(worker())).run;
+        expect(t.w.opened!.startRun({ runId: job.runId, requestId: id(), stopGeneration: 0, now: NOW })).toMatchObject({ ok: false, reason: "slot_busy" });
+      } else expect(t.judged(5)).toMatchObject({ step: 5, intakeMayOpen: false });
+      expect(await two.stop()).toBe(0);
+      expect(kindRows(path)).toEqual([{ executor_id: EXECUTOR, kind: "worker", holds_slot: 1, why: "state" }]);
+    });
+  }
+
+  // 기동 전에 종료 확인(과 정리 확정 지시)이 있는 실행을 A가 cleanup_pending(또는 running)으로 인사하고, B가 +120ms에 합류한다. 2단계를
+  // 부르는 주기(+200ms)와 A가 같은 연결로 보내는 정리(종료) 영수증을 약속 차례 shift만큼 앞뒤로 옮긴다. shift 1은 점유를 읽은 뒤 장부를 읽기
+  // 전에 영수증이 장부를 옮기는 순서다. 어느 순서든 연결 표의 A 인사는 그 영수증보다 낡았으므로 정리를 마친 실행의 슬롯을 막지 않는다.
+  const receiptRace = async (shift: number, kind: "cleaned" | "stopped") => {
+    const t = arrange(2, FAST);
+    const initial = open(t.w.ledgerPath);
+    const job = startedWorker(initial);
+    const startId = id();
+    must(initial.applyReceipt({ action: "receipt_started", receiptId: startId, runId: job.runId, instructionRequestId: job.requestId, bodyDigest: digest("start"), now: NOW }, job.from));
+    const stopId = id();
+    const finalize = id();
+    if (kind === "cleaned") {
+      must(initial.applyReceipt({ action: "receipt_stopped", receiptId: stopId, runId: job.runId, exit: "failed", bodyDigest: digest("stop"), now: NOW }, job.from));
+      must(initial.recordFinalizeInstruction({ runId: job.runId, requestId: finalize, stopGeneration: 0, now: NOW }));
+    }
+    initial.close();
+    const running = await boot(t);
+    const hello: RunStatus = kind === "cleaned"
+      ? { run_id: job.runId, run_generation: job.from.runGeneration, state: "cleanup_pending", last_receipt_id: stopId }
+      : { run_id: job.runId, run_generation: job.from.runGeneration, state: "running", last_receipt_id: startId };
+    const a = await t.greet(0, [hello]);
+    const events: string[] = [];
+    const occupancy = t.w.captured.restorer!.ports.occupancy;
+    const original = occupancy.occupancy.bind(occupancy);
+    occupancy.occupancy = () => {
+      const out = original();
+      events.push("occupancy");
+      return out;
+    };
+    const ledger = t.w.opened!;
+    const list = ledger.listRuns.bind(ledger);
+    ledger.listRuns = () => {
+      events.push("list");
+      return list();
+    };
+    await t.w.time.advance(120);
+    await t.greet(1, []);
+    t.open();
+    await t.w.time.flush();
+    t.trace.forwarded = () => events.push("receipt");
+    const receipt = () =>
+      kind === "cleaned"
+        ? t.say(a, 0, "receipt_cleaned", { receipt_id: id(), run_id: job.runId, instruction_request_id: finalize, cleaned_at: NOW }, job.from.runGeneration)
+        : t.say(a, 0, "receipt_stopped", { receipt_id: id(), run_id: job.runId, remaining_processes: 0, stopped_at: NOW, exit: "failed" }, job.from.runGeneration);
+    const tick = () => t.w.time.advance(80);
+    const firstAct = shift < 0 ? receipt() : tick();
+    for (let i = 0; i < Math.abs(shift); i++) await Promise.resolve();
+    const secondAct = shift < 0 ? tick() : receipt();
+    await Promise.all([firstAct, secondAct]);
+    t.trace.forwarded = null;
+    const order = events.slice();
+    expect(ledger.getRun(job.runId)).toMatchObject({ value: { state: kind === "cleaned" ? "finalized" : "failed_stopped" } });
+    await t.w.time.advance(1_000);
+    if (kind === "stopped") {
+      const requestId = id();
+      must(ledger.recordFinalizeInstruction({ runId: job.runId, requestId, stopGeneration: 0, now: NOW }));
+      await t.say(a, 0, "receipt_cleaned", { receipt_id: id(), run_id: job.runId, instruction_request_id: requestId, cleaned_at: NOW }, job.from.runGeneration);
+      expect(ledger.getRun(job.runId)).toMatchObject({ value: { state: "finalized" } });
+    }
+    const slot = ledger.slotFree("worker");
+    const step5 = t.judged(5);
+    const end = await running.stop();
+    return { order, slot, step5, end, held: rows(t.w.ledgerPath) };
+  };
+  for (const shift of [-4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8]) {
+    test(`같은 연결의 정리 영수증과 2단계 주기를 약속 ${shift}차례 옮김: 차단 0, 작업자 슬롯 빔`, async () => {
+      const out = await receiptRace(shift, "cleaned");
+      if (shift === 1) expect(out.order).toEqual(["occupancy", "receipt", "list"]);
+      expect([out.step5, out.slot, out.held, out.end]).toEqual([{ step: 5, intakeMayOpen: true, closedBecause: "" }, { known: true, value: true }, [], 0]);
+    });
+  }
+  for (const shift of [0, 1, 2]) {
+    test(`같은 연결의 종료 영수증과 2단계 주기를 약속 ${shift}차례 옮김: 충돌·차단 0, 뒤의 정리로 작업자 슬롯 빔`, async () => {
+      const out = await receiptRace(shift, "stopped");
+      if (shift === 1) expect(out.order).toEqual(["occupancy", "receipt", "list"]);
+      expect([out.step5, out.slot, out.held, out.end]).toEqual([{ step: 5, intakeMayOpen: true, closedBecause: "" }, { known: true, value: true }, [], 0]);
+    });
+  }
+
+  // 반대 순서의 대조: 같은 기동 안에서 A의 running 인사 뒤 같은 연결로 종료 영수증을 받은 다음, A가 새 연결로 다시 running을 인사한다.
+  // 새 연결의 인사는 그 영수증보다 늦으므로 그대로 판정해 슬롯을 막는다(옛 연결의 영수증을 새 연결의 인사에 쓰지 않는다).
+  test("같은 기동에서 종료 영수증을 받은 연결을 닫고 새 연결로 running을 인사: state·holds_slot 1 한 줄, 작업자 슬롯 막힘", async () => {
+    const t = arrange(2, FAST);
+    const initial = open(t.w.ledgerPath);
+    const job = startedWorker(initial);
+    const startId = id();
+    must(initial.applyReceipt({ action: "receipt_started", receiptId: startId, runId: job.runId, instructionRequestId: job.requestId, bodyDigest: digest("start"), now: NOW }, job.from));
+    initial.close();
+    const running = await boot(t);
+    const hello: RunStatus = { run_id: job.runId, run_generation: job.from.runGeneration, state: "running", last_receipt_id: startId };
+    const a = await t.greet(0, [hello]);
+    const stopped = await t.say(a, 0, "receipt_stopped", { receipt_id: id(), run_id: job.runId, remaining_processes: 0, stopped_at: NOW, exit: "failed" }, job.from.runGeneration);
+    expect(stopped.map((out) => out.kind)).toEqual(["forward"]);
+    t.close(a);
+    await t.greet(0, [hello]);
+    await t.greet(1, []);
+    t.open();
+    await t.w.time.advance(1_000);
+    expect(t.judged(5)).toEqual({ step: 5, intakeMayOpen: true, closedBecause: "" });
+    expect(free(t, "worker")).toEqual({ known: true, value: false });
+    expect(await running.stop()).toBe(0);
+    expect(rows(t.w.ledgerPath)).toEqual([{ executor_id: EXECUTOR, run_id: job.runId, run_generation: job.from.runGeneration, holds_slot: 1, why: "state" }]);
+  });
+
+  // 인사에 실린 실행은 하나다. 장부가 D-90으로 닫은 다른 작업 count개의 늦은 종료 영수증을 A의 같은 연결로 받은 뒤, 인사에 실린 작업의
+  // 정상 정리 영수증을 받는다. 인사와 무관한 영수증이 몇 건이든 그 인사의 정리 증거를 밀어내지 않는다.
+  for (const count of [63, 64, 65]) {
+    test(`인사에 없는 닫힌 작업의 늦은 종료 영수증 ${count}건 뒤 인사에 실린 작업의 정리 영수증: 차단 0, 작업자 슬롯 빔`, async () => {
+      const t = arrange(2, FAST);
+      const initial = open(t.w.ledgerPath);
+      const previous: string[] = [];
+      for (let i = 0; i < count; i++) {
+        const prior = startedWorker(initial);
+        must(initial.closeUnreceivedRun({ runId: prior.runId, runs: [], answeredAt: NOW + 30_000, receivedAt: NOW + 30_001, now: NOW + 30_002 }, { sender: prior.from.sender }));
+        previous.push(prior.runId);
+      }
+      const job = startedWorker(initial);
+      const stopId = id();
+      must(initial.applyReceipt({ action: "receipt_stopped", receiptId: stopId, runId: job.runId, exit: "failed", bodyDigest: digest("stop"), now: NOW }, job.from));
+      const finalize = id();
+      must(initial.recordFinalizeInstruction({ runId: job.runId, requestId: finalize, stopGeneration: 0, now: NOW }));
+      initial.close();
+      t.w.wall = NOW + 31_000;
+      const running = await boot(t);
+      const a = await t.greet(0, [{ run_id: job.runId, run_generation: job.from.runGeneration, state: "cleanup_pending", last_receipt_id: stopId }]);
+      await t.w.time.advance(120);
+      await t.greet(1, []);
+      t.open();
+      await t.w.time.flush();
+      expect(t.judged(2)).toBeUndefined();
+      for (const run_id of previous) {
+        const sent = await t.say(a, 0, "receipt_stopped", { receipt_id: id(), run_id, remaining_processes: 0, stopped_at: t.w.wall, exit: "cancelled" }, job.from.runGeneration);
+        expect(sent.map((out) => out.kind)).toEqual(["forward"]);
+      }
+      const cleaned = id();
+      await t.say(a, 0, "receipt_cleaned", { receipt_id: cleaned, run_id: job.runId, instruction_request_id: finalize, cleaned_at: t.w.wall }, job.from.runGeneration);
+      const ledger = t.w.opened!;
+      expect(ledger.getRun(job.runId)).toMatchObject({ value: { state: "finalized", cleanedReceiptId: cleaned } });
+      await t.w.time.advance(1_000);
+      expect(t.judged(5)).toEqual({ step: 5, intakeMayOpen: true, closedBecause: "" });
+      expect(ledger.slotFree("worker")).toEqual({ known: true, value: true });
+      expect(await running.stop()).toBe(0);
+      expect(rows(t.w.ledgerPath)).toEqual([]);
+    });
+  }
+
+  // A는 처음부터 붙어 있고 B는 기다림(25초)이 끝난 뒤 맞춤만 마친다. 현관 답을 풀고 약속 차례를 turns만큼 넘긴 뒤 B가 인사한다(장부 밖
+  // running, 또는 장부의 대기 실행을 finalized로). 2단계를 받아들이고 3단계 전에 정상 정지한 뒤 같은 장부로 다시 기동해 두 실행기가 빈 full로
+  // 인사한다. 1~3차례는 2단계가 장부를 읽은 뒤 받아들이기 전에 도착한다. 받아들이기 전에 받은 인사면 다음 기동이 그 차단을 그대로 본다.
+  const DELIVERY = [
+    { listed: false, accepted: false },
+    { listed: true, accepted: false },
+    { listed: true, accepted: false },
+    { listed: true, accepted: false },
+    { listed: true, accepted: true },
+  ];
+  const acceptThenRestart = async (turns: number, queued: boolean) => {
+    const t = arrange(2, OPERATIONS);
+    const path = t.w.ledgerPath;
+    let runId = GHOST.run_id;
+    if (queued) {
+      const setup = ready(open(path));
+      runId = must(setup.admitRun(worker({ runId: GHOST.run_id }))).run.runId;
+      setup.close();
+    }
+    const running = await boot(t);
+    await t.greet(0, []);
+    await t.w.time.advance(26_000);
+    const b = await t.begin(1);
+    const ledger = t.w.opened!;
+    let listed = false;
+    let delivery: { listed: boolean; accepted: boolean } | null = null;
+    const list = ledger.listRuns.bind(ledger);
+    ledger.listRuns = () => {
+      listed = true;
+      return list();
+    };
+    t.trace.delivered = () => {
+      delivery = { listed, accepted: t.w.captured.lines!.ports.observationsSettled() };
+    };
+    t.open();
+    for (let i = 0; i < turns; i++) await Promise.resolve();
+    await t.say(b, 1, "hello", { profile_revision: "profile-1", policy_revision: "policy-1", runs: [{ ...GHOST, state: queued ? "finalized" : "running" }], unacked_ids: [] });
+    await t.w.time.flush();
+    expect(t.judged(2)).toBeDefined();
+    expect(t.judged(3)).toBeUndefined();
+    expect(await running.stop()).toBe(0);
+    const next = again(path, OPERATIONS);
+    next.open();
+    const restarted = await boot(next);
+    await next.greet(0, []);
+    await next.greet(1, []);
+    await next.w.time.advance(7_000);
+    expect(next.judged(5)).toEqual({ step: 5, intakeMayOpen: true, closedBecause: "" });
+    const seen = delivery as { listed: boolean; accepted: boolean } | null;
+    if (seen === null) throw new Error("B의 인사가 조립에 닿지 않았다");
+    const out = { delivery: seen, slot: free(next, "worker"), bar: startBar(next, runId), started: queued ? next.w.opened!.startRun({ runId, requestId: id(), stopGeneration: 0, now: NOW }) : null };
+    expect(await restarted.stop()).toBe(0);
+    return out;
+  };
+  for (const turns of [0, 1, 2, 3, 4]) {
+    test(`2단계 수락 직후 정지·재기동, B의 장부 밖 running이 현관 답 뒤 약속 ${turns}차례: 받아들이기 전이면 다음 기동의 작업자 슬롯 막힘`, async () => {
+      const out = await acceptThenRestart(turns, false);
+      expect(out.delivery).toEqual(DELIVERY[turns]!);
+      expect(out.slot).toEqual({ known: true, value: out.delivery.accepted });
+    });
+    test(`2단계 수락 직후 정지·재기동, B가 대기 실행을 finalized로 인사한 때가 현관 답 뒤 약속 ${turns}차례: 받아들이기 전이면 그 ID는 run_blocked`, async () => {
+      const out = await acceptThenRestart(turns, true);
+      expect(out.delivery).toEqual(DELIVERY[turns]!);
+      if (out.delivery.accepted) expect([out.bar, out.started?.ok]).toEqual([null, true]);
+      else expect([out.bar, out.started]).toEqual(["run_blocked", { ok: false, reason: "run_blocked" }]);
+    });
+  }
 });

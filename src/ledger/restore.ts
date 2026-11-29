@@ -50,14 +50,16 @@ export interface PeersPort {
 // full: 그 실행기가 쥔 실행 전부를 이번 복원에서 답했다(hello). 빈 runs는 "쥔 것이 없다"는 뜻이다.
 // partial: 특정 실행만 물은 답이다(status_report). 그 밖의 점유는 말해 주지 않는다.
 // 응답 행이 없으면 모름이다. 필수 실행기는 full 응답이 정확히 하나 있어야 확인된 것으로 센다.
-// receiptsAfter(full만, D-179): 그 인사를 받은 연결에서 인사 뒤에 장부가 처음 받은(new) 종료·정리 영수증의 ID. 그 가운데 하나가 지금 장부
-// 줄의 종료·정리 증거(stopReceiptId·cleanedReceiptId)면 그 실행의 인사 항목은 그 영수증보다 낡은 상태다. 2단계는 그 항목을 상태 충돌·
-// 종료·다시 묻기의 근거로 쓰지 않는다(전체 점유 개수와 양성 관측에는 그대로 든다). 영수증보다 늦은 인사(다른 연결)는 여기 들지 않는다.
+// connection(full만, D-179·D-181): 그 인사를 받은 연결 번호. 점유를 읽은 순간에 붙인 값이다. 2단계는 장부 줄을 읽은 같은 동기 구간에서
+// EarlierHellosPort.receiptsAfter로 그 연결·실행·세대에 인사 뒤 장부가 처음 받은 종료·정리 영수증을 읽는다. 그 가운데 하나가 지금 장부 줄의
+// 종료·정리 증거(stopReceiptId·cleanedReceiptId)면 그 실행의 인사 항목은 그 영수증보다 낡은 상태다. 2단계는 그 항목을 상태 충돌·종료·다시
+// 묻기의 근거로 쓰지 않는다(전체 점유 개수와 양성 관측에는 그대로 든다). 영수증보다 늦은 인사(다른 연결)는 그 연결에 받은 영수증이 없다.
+// 함정: 영수증을 점유를 읽을 때 붙이면, 그 읽기와 장부 읽기 사이(await)에 같은 연결에서 받아 장부를 옮긴 영수증이 빠져 옛 인사가 슬롯을 막는다.
 export interface OccupancyAnswer {
   executorId: string;
   coverage: "full" | "partial";
   runs: RunStatus[];
-  receiptsAfter?: readonly string[];
+  connection?: number;
 }
 
 // 던지면 모름.
@@ -71,7 +73,8 @@ export interface PublicationPort {
 }
 
 // 2단계를 받아들이기 전에 받은 전체 점유 답(인사)을 감독이 메모리에 모은 것(D-178). 같은 (실행 ID, 세대)에 받은 상태가 여럿이면
-// 모두 싣는다. 지금의 연결 표(OccupancyPort)에서 빠진 앞 인사를 2단계가 장부 밖 실행의 점유 관측으로만 더하는 데 쓴다.
+// 모두 싣는다. 지금의 연결 표(OccupancyPort)에서 빠진 앞 인사를 두 가지에만 쓴다: 장부 밖 실행의 점유 관측(활동 상태면 슬롯도 막는다)과,
+// 장부의 대기 실행을 안다고 한 항목의 그 실행 ID 막기(D-179·D-180, 슬롯은 막지 않는다. addEarlier).
 // overflowed: 모으는 쪽의 상한을 넘겨 버린 답이 있다. 그 실행기는 접수를 보류한다(occupancy_unresolved).
 export interface EarlierHello {
   executorId: string;
@@ -79,9 +82,12 @@ export interface EarlierHello {
   overflowed: boolean;
 }
 
-// 메모리만 읽는 동기 포트. 던지면 모름(2단계 실패)이다. 없으면 모은 것이 없다.
+// 메모리만 읽는 동기 포트. 던지면 모름(그 단계 실패)이다. 없으면 모은 것이 없다.
 export interface EarlierHellosPort {
   hellos(): EarlierHello[];
+  // 그 연결의 인사가 실은 (실행 ID, 세대)에, 인사 뒤 같은 연결에서 장부가 처음 받은 종료·정리 영수증 ID(OccupancyAnswer.connection).
+  // 없으면 빈 배열이다(그 인사 항목을 낡았다고 보지 않아 더 막는 쪽으로 틀린다).
+  receiptsAfter?(connection: number, runId: string, runGeneration: number): readonly string[];
 }
 
 export interface RestorePorts {
@@ -219,17 +225,31 @@ const ACTIVE_REPORTED = (state: RunStatus["state"]) => !["finalized", "not_start
 // 실행기가 아직 끝내지 않았다고 답한 상태. 장부에 종료 확인이 있는데 이 상태면 양쪽이 어긋난 것이다.
 const RUNNING_REPORTED = (state: RunStatus["state"]) => ["preparing", "running", "stopping", "unknown_running"].includes(state);
 
+// (실행기, 실행, 세대). 장부의 slot_holds가 줄 하나를 두는 열쇠다.
+const holdKey = (seen: { executorId: string; runId: string; runGeneration: number }) => JSON.stringify([seen.executorId, seen.runId, seen.runGeneration]);
+
+// 모은 항목 하나(넘침 포함)의 이름. 2단계 뒤에 다시 읽을 때 이미 판정한 항목만 남았으면 장부를 다시 읽지 않는다.
+function earlierItems(earlier: readonly EarlierHello[]): string[] {
+  return earlier.flatMap(({ executorId, runs, overflowed }) => [
+    ...(overflowed ? [JSON.stringify([executorId, "overflowed"])] : []),
+    ...runs.map((status) => JSON.stringify([executorId, status.run_id, status.run_generation, status.state])),
+  ]);
+}
+
 // 앞서 모은 인사(EarlierHellosPort) 가운데 판정에 쓰는 항목을 observations에 더한다(D-178·D-179). 같은 (실행기, 실행, 세대)가 이미 있으면
 // 그 관측에 합친다: 받은 상태 가운데 하나라도 활동 상태면 holds_slot 1이고, 나중 인사나 지금 인사가 덜 활동적이어도 낮추지 않는다.
 // - 장부 밖 실행: outside_ledger. 어느 슬롯인지 모르거나 세대가 없으면 적을 수 없어 버리지 않고 그 실행기를 unresolved에 더한다(접수 보류).
 // - 장부의 대기 실행을 안다고 한 항목(D-179·D-180): 지정 실행기가 아니거나 세대가 달라도 그 ID가 이미 쓰였다는 말이라, 지금 연결의 답일
 //   때처럼 state, holds_slot 0으로 그 실행 ID의 시작만 막는다(작업자 슬롯은 막지 않는다). 답 줄은 접수가 열린 뒤에야 그 인사의 양성
 //   관측을 적으므로, 이 줄이 없으면 5단계가 그 실행을 시작 후보로 낸다. 세대가 없으면 적을 수 없어 그 실행기를 unresolved에 더한다.
+//   줄의 종류는 지금 연결의 답(step2의 observe)처럼 보고한 실행기의 슬롯이고, 실행기 꼴이 아니면 그 실행의 종류다. 함정: 실행의 종류로
+//   적으면 같은 열쇠의 앞 줄(작업자 실행기가 세션 실행을 running으로 답해 작업자 슬롯을 막은 줄)이 세션 종류로 바뀌어, 장부가 차단은
+//   이어 받아도 막던 작업자 슬롯이 열린다(D-181). 같은 열쇠의 활성 줄의 종류는 쓰기 전에 다시 맞춘다(Restorer의 #keepActiveKinds).
 // 그 밖의 장부 안 실행의 옛 인사는 보지 않는다: 장부가 그 뒤의 종료 영수증을 받았을 수 있어 옛 running이 정리를 마친 실행의 슬롯을 막는다.
 // 모은 것은 이웃 확인·전체 점유 개수·양성 관측·종료 대상·다시 묻기에 넣지 않는다(지금 연결의 답만 그 판정의 근거다).
 function addEarlier(earlier: readonly EarlierHello[], byId: ReadonlyMap<string, Run>, observations: SlotHoldObservation[], unresolved: string[]): void {
   const observed = new Map<string, number>();
-  observations.forEach((seen, at) => observed.set(JSON.stringify([seen.executorId, seen.runId, seen.runGeneration]), at));
+  observations.forEach((seen, at) => observed.set(holdKey(seen), at));
   const unresolve = (executorId: string) => {
     if (!unresolved.includes(executorId)) unresolved.push(executorId);
   };
@@ -252,9 +272,9 @@ function addEarlier(earlier: readonly EarlierHello[], byId: ReadonlyMap<string, 
           unresolve(executorId);
           continue;
         }
-        seen = { executorId, runId: known.runId, kind: known.kind, runGeneration: generation, holdsSlot: false, why: "state" };
+        seen = { executorId, runId: known.runId, kind: kind ?? known.kind, runGeneration: generation, holdsSlot: false, why: "state" };
       } else continue;
-      const key = JSON.stringify([seen.executorId, seen.runId, seen.runGeneration]);
+      const key = holdKey(seen);
       const at = observed.get(key);
       const before = at === undefined ? undefined : observations[at];
       if (at === undefined || before === undefined) {
@@ -275,6 +295,13 @@ export class Restorer {
   // 2단계가 모았지만 아직 적지 못한 양성 관측. 다음 2단계 시도가 새 답의 것보다 먼저 적는다: 다시 물은 답이 그 실행을 빼먹어도
   // "안다고 한 적이 있다"를 잃지 않게 한다. 메모리에만 있어 이 복원기를 버리거나 프로세스가 다시 뜨면 사라진다(ledger.md "실행기의 답").
   #unsavedSightings: RunSightingObservation[] = [];
+  // 2단계 뒤 모은 인사를 다시 읽어 적을 때 쓰는 것(D-179·D-181). 2단계가 끝날 때마다 새로 정한다.
+  // 열쇠(holdKey)마다 이번 복원이 적은 줄이 슬롯을 막는가. 같은 열쇠를 같은 이상으로 다시 적지 않는다(다시 적으면 관측 번호만 바뀐다).
+  #earlierWritten = new Map<string, boolean>();
+  // 이미 판정한 모은 항목(earlierItems). 새 항목이 없으면 장부를 다시 읽지 않는다.
+  #earlierJudged = new Set<string>();
+  // 2단계 뒤에 읽은 몫에서 접수를 보류하게 된 실행기(넘침, 적을 수 없는 장부 밖 실행). 5단계가 닫는다.
+  #earlierUnresolved: string[] = [];
   readonly #requiredPeers: readonly string[];
   readonly #requiredExecutors: readonly string[];
 
@@ -418,9 +445,18 @@ export class Restorer {
 
         const observations: SlotHoldObservation[] = [];
         const sightings: RunSightingObservation[] = [];
-        for (const { executorId, coverage, runs: reported, receiptsAfter } of occupancy) {
+        // 인사 뒤 같은 연결에서 장부가 처음 받은 종료·정리 영수증(D-179·D-181). 장부 줄을 읽은 이 동기 구간에서 읽어야 그 줄을 옮긴 영수증이
+        // 빠지지 않는다(OccupancyAnswer.connection의 함정).
+        const receiptsAfter = (connection: number | undefined, runId: string, generation: number): ReadonlySet<string> => {
+          if (connection === undefined) return new Set();
+          try {
+            return new Set(this.ports.earlier?.receiptsAfter?.(connection, runId, generation) ?? []);
+          } catch (error) {
+            throw new RestoreStepError(2, `인사 뒤 영수증을 모름(${String(error)})`);
+          }
+        };
+        for (const { executorId, coverage, runs: reported, connection } of occupancy) {
           const kind = slotKind(executorId);
-          const after = new Set(receiptsAfter ?? []);
           for (const status of reported) {
             if (status.state === "not_known") continue;
             const active = ACTIVE_REPORTED(status.state);
@@ -461,7 +497,10 @@ export class Restorer {
             sightings.push({ executorId, coverage, status: { ...status }, receivedAt });
             // 이 인사 뒤 같은 연결에서 장부가 처음 받은 영수증이 이 줄의 종료·정리 증거면 인사 항목이 낡았다(D-179). 영수증이 옮긴 뒤의
             // 장부 상태와 견주면 정리를 마친 실행의 슬롯을 다시 막는다. 대기 줄은 종료·정리 증거가 없어 여기 들지 않는다.
-            if ((known.stopReceiptId !== null && after.has(known.stopReceiptId)) || (known.cleanedReceiptId !== null && after.has(known.cleanedReceiptId))) continue;
+            if (known.stopReceiptId !== null || known.cleanedReceiptId !== null) {
+              const after = receiptsAfter(coverage === "full" ? connection : undefined, known.runId, generation);
+              if ((known.stopReceiptId !== null && after.has(known.stopReceiptId)) || (known.cleanedReceiptId !== null && after.has(known.cleanedReceiptId))) continue;
+            }
             if (queued) {
               out.occupancyMismatches.push({ executorId, runId: known.runId, why: "state" });
               observe("state");
@@ -498,7 +537,7 @@ export class Restorer {
         });
         this.#unsavedSightings = pending;
         if (observations.length > 0) {
-          const written = this.ledger.holdSlots(RESTORE_KEY, observations, this.clock());
+          const written = this.ledger.holdSlots(RESTORE_KEY, this.#keepActiveKinds(2, observations), this.clock());
           if (!written.ok) throw new RestoreStepError(2, `점유 차단을 적지 못함(${written.reason})`);
           out.holds = written.holds;
         }
@@ -508,6 +547,9 @@ export class Restorer {
           if (!sighted.ok) throw new RestoreStepError(2, `양성 관측을 적지 못함(${sighted.reason})`);
         }
         this.#unsavedSightings = [];
+        this.#earlierWritten = new Map(out.holds.map((hold) => [holdKey(hold), hold.holdsSlot]));
+        this.#earlierJudged = new Set(earlierItems(earlier));
+        this.#earlierUnresolved = [];
         return out;
       },
       (result) => {
@@ -571,34 +613,67 @@ export class Restorer {
     });
   }
 
-  // 앞서 모은 인사를 5단계가 다시 읽어 2단계가 적은 것 밖의 관측만 적는다(D-179). 2단계는 모은 것을 장부의 실행 목록 뒤에 한 번 읽지만,
-  // 조립은 2단계를 받아들이는 동기 구간까지 모은다(boot.ts의 stage). 그 사이에 받은 인사를 여기서 책임진다: 2단계를 받아들인 뒤로는 더
-  // 모으지 않으므로 이 읽기가 그때까지 받은 것 전부다. 같은 열쇠를 2단계가 같은 이상으로 적었으면 다시 적지 않는다(다시 적으면 관측 번호만
-  // 바뀐다). 읽거나 적지 못하면 이 단계가 실패하고, 다시 부르면 같은 것을 다시 본다. 접수를 보류할 실행기(넘침, 적을 수 없는 장부 밖
-  // 실행)를 돌려준다.
-  #settleEarlier(step2: Step2): string[] {
+  // 슬롯을 막지 않는 관측(실행 ID만 막는 줄)은 같은 열쇠의 활성 관측의 종류를 바꾸지 않는다(D-181). 장부는 같은 열쇠의 줄을 새 번호로
+  // 바꿔 적으며 차단(holds_slot)은 이어 받지만 종류는 새 관측의 것을 쓰므로, 다른 종류로 적으면 막던 슬롯이 열리고 다른 슬롯이 막힌다.
+  // 그런 관측이 없으면 장부를 읽지 않는다. 읽지 못하면 그 단계가 실패한다.
+  #keepActiveKinds(step: number, observations: SlotHoldObservation[]): SlotHoldObservation[] {
+    if (observations.every((seen) => seen.holdsSlot)) return observations;
+    const active = this.ledger.slotHolds();
+    if (!active.known) throw new RestoreStepError(step, `점유 차단을 읽지 못함(${active.reason})`);
+    const kinds = new Map(active.value.map((hold) => [holdKey(hold), hold.kind]));
+    return observations.map((seen) => {
+      const kind = seen.holdsSlot ? undefined : kinds.get(holdKey(seen));
+      return kind === undefined || kind === seen.kind ? seen : { ...seen, kind };
+    });
+  }
+
+  // 앞서 모은 인사를 다시 읽어 2단계(와 앞의 다시 읽기)가 적은 것 밖의 관측만 적는다(D-179·D-181). 2단계는 모은 것을 장부의 실행 목록 뒤에
+  // 한 번 읽지만, 조립은 2단계를 받아들이는 동기 구간까지 모은다(boot.ts의 stage). 그 사이에 받은 인사를 여기서 책임진다. 같은 열쇠를
+  // 같은 이상으로 적었으면 다시 적지 않는다. 새로 받은 항목이 없으면 장부를 읽지 않는다. 읽거나 적지 못하면 RestoreStepError(step)를 던지고,
+  // 다시 부르면 같은 것을 다시 본다. 접수를 보류할 실행기(넘침, 적을 수 없는 장부 밖 실행)는 #earlierUnresolved에 모은다.
+  #settleEarlier(step: number): void {
     let earlier: EarlierHello[];
     try {
       earlier = this.ports.earlier?.hellos() ?? [];
     } catch (error) {
-      throw new RestoreStepError(5, `앞서 모은 인사를 모름(${String(error)})`);
+      throw new RestoreStepError(step, `앞서 모은 인사를 모름(${String(error)})`);
     }
-    if (earlier.length === 0) return [];
+    const fresh = earlierItems(earlier).filter((item) => !this.#earlierJudged.has(item));
+    if (fresh.length === 0) return;
     const runs = this.ledger.listRuns();
-    if (!runs.known) throw new RestoreStepError(5, `장부의 실행을 읽지 못함(${runs.reason})`);
+    if (!runs.known) throw new RestoreStepError(step, `장부의 실행을 읽지 못함(${runs.reason})`);
     const observations: SlotHoldObservation[] = [];
     const unresolved: string[] = [];
     addEarlier(earlier, new Map(runs.value.map((run) => [run.runId, run])), observations, unresolved);
-    const written = new Map(step2.holds.map((hold) => [JSON.stringify([hold.executorId, hold.runId, hold.runGeneration]), hold.holdsSlot]));
     const late = observations.filter((seen) => {
-      const before = written.get(JSON.stringify([seen.executorId, seen.runId, seen.runGeneration]));
+      const before = this.#earlierWritten.get(holdKey(seen));
       return before === undefined || (seen.holdsSlot && !before);
     });
     if (late.length > 0) {
-      const held = this.ledger.holdSlots(RESTORE_KEY, late, this.clock());
-      if (!held.ok) throw new RestoreStepError(5, `점유 차단을 적지 못함(${held.reason})`);
+      const held = this.ledger.holdSlots(RESTORE_KEY, this.#keepActiveKinds(step, late), this.clock());
+      if (!held.ok) throw new RestoreStepError(step, `점유 차단을 적지 못함(${held.reason})`);
+      for (const hold of held.holds) this.#earlierWritten.set(holdKey(hold), hold.holdsSlot);
     }
-    return unresolved;
+    for (const executorId of unresolved) if (!this.#earlierUnresolved.includes(executorId)) this.#earlierUnresolved.push(executorId);
+    for (const item of fresh) this.#earlierJudged.add(item);
+  }
+
+  // 2단계를 받아들이는 동기 구간에서 부른다(D-181, boot.ts의 kickRestore). 2단계가 모은 것을 읽은 뒤 받은 몫(장부 밖 관측·대기 실행 ID
+  // 막기·넘침)을 지금 적는다: 받아들이면 모으기가 닫히므로, 그 뒤 5단계 전에 멈춰 다시 떠도 받아들이기 전에 받은 인사가 장부에 남는다.
+  // 적지 못하면(장부 읽기·쓰기 실패, 이 시도가 지금의 시도가 아님) 2단계를 끝나지 않은 것으로 되돌리고 false다. 부르는 쪽은 2단계를
+  // 받아들이지 않고(모으기도 닫지 않는다) 다음에 2단계를 처음부터 다시 부른다. 2단계 안의 쓰기가 실패했을 때와 같은 다시 부르기다.
+  settleStep2(): boolean {
+    if (this.#running || this.#done !== 2) throw new RestoreOrderError(3, this.#done);
+    try {
+      this.#requireCurrent(2);
+      this.#settleEarlier(2);
+      return true;
+    } catch (error) {
+      if (!(error instanceof RestoreStepError)) throw error;
+      this.#done = 1;
+      this.#step2 = null;
+      return false;
+    }
   }
 
   // 5. 예산·일시 중지·대기열·입력을 복원하고, 정지 상태가 아니고 앞 단계가 모두 맞을 때만 장부의 접수 허가를 낸다.
@@ -609,8 +684,10 @@ export class Restorer {
       const attempt = this.#requireCurrent(5);
       const step2 = this.#step2;
       if (step2 === null) throw new RestoreStepError(5, "2단계의 판정이 없음");
-      // 대기열을 읽기 전에 적는다: 모은 인사가 막는 대기 실행이 시작 후보에 들지 않게.
-      const lateUnresolved = this.#settleEarlier(step2);
+      // 대기열을 읽기 전에 적는다: 모은 인사가 막는 대기 실행이 시작 후보에 들지 않게. 조립은 2단계를 받아들일 때 이미 적었으므로(settleStep2)
+      // 여기서는 새 항목이 없어 장부를 읽지 않는다. 복원기만 쓰는 쪽이 2단계 뒤에 받은 몫은 여기서 적는다.
+      this.#settleEarlier(5);
+      const lateUnresolved = this.#earlierUnresolved;
       const stop = this.ledger.readStop();
       const pause = this.ledger.readPause();
       const view = this.ledger.queueView();

@@ -1,12 +1,13 @@
 // 복원기가 앞서 모은 인사(EarlierHellosPort, D-178·D-179)를 어떻게 쓰는가. 장부 밖 실행은 점유 관측(outside_ledger)으로 더하고, 장부의 대기
 // 실행을 안다고 한 항목은 실행기·세대와 상관없이 그 실행 ID만 막는다(state, holds_slot 0). 이웃 확인·전체 점유 개수·종료 대상·양성 관측·
-// 다시 묻기에는 넣지 않는다. 2단계가 읽은 뒤 받은 인사는 5단계가 다시 읽어 적는다. 지금 연결의 답에 붙은 늦은 영수증(receiptsAfter)으로
-// 낡은 인사 항목을 가르는 것도 본다. 실제 임시 장부에 적고 slot_holds를 직접 읽는다.
+// 다시 묻기에는 넣지 않는다. 2단계가 읽은 뒤 받은 인사는 2단계를 받아들일 때(settleStep2)나 5단계가 다시 읽어 적는다. 지금 연결의 답을 낸
+// 연결(connection)에 인사 뒤 받은 영수증(receiptsAfter 포트)으로 낡은 인사 항목을 가르는 것도 본다. 실제 임시 장부에 적고 slot_holds를 직접 읽는다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import type { RunStatus } from "../../src/contract/v1/index.ts";
-import { type EarlierHello, type Ledger, type OccupancyAnswer, type RestorePorts, Restorer, RestoreStepError } from "../../src/ledger/index.ts";
-import { clock, digest, id, must, NOW, open, ready, startedWorker, tempPath, worker, WORKER_EXECUTOR } from "./helpers.ts";
+import { type EarlierHello, type Ledger, type OccupancyAnswer, RestoreOrderError, type RestorePorts, Restorer, RestoreStepError } from "../../src/ledger/index.ts";
+import { RESTORE_KEY } from "../../src/ledger/ledger.ts";
+import { clock, digest, id, must, NOW, open, ready, session, startedWorker, tempPath, worker, WORKER_EXECUTOR } from "./helpers.ts";
 
 // 필수 이웃: 현관과 작업자 실행기 하나. 실행기는 전체 점유 응답이 정확히 하나 있어야 확인된다.
 const OPTS = { requiredPeers: ["front-door", WORKER_EXECUTOR] };
@@ -15,23 +16,30 @@ const CONTRACTS = [
   { peer: WORKER_EXECUTOR, contract: "olive-control/v1" },
 ];
 
-function ports(occupancy: OccupancyAnswer[], earlier: EarlierHello[] | (() => EarlierHello[])): RestorePorts {
+// 인사 뒤 같은 연결에서 장부가 처음 받은 영수증(EarlierHellosPort.receiptsAfter). 기본은 없음이다.
+type After = (connection: number, runId: string, runGeneration: number) => readonly string[];
+
+function ports(occupancy: OccupancyAnswer[], earlier: EarlierHello[] | (() => EarlierHello[]), after: After = () => []): RestorePorts {
   return {
     stopAuthority: { latestStop: async () => null },
     peers: { contracts: async () => CONTRACTS },
     occupancy: { occupancy: async () => occupancy },
     publications: { lookup: async () => ({ kind: "pending" as const }) },
-    earlier: { hellos: typeof earlier === "function" ? earlier : () => earlier },
+    earlier: { hellos: typeof earlier === "function" ? earlier : () => earlier, receiptsAfter: after },
   };
 }
 
-const full = (runs: RunStatus[], receiptsAfter?: string[]): OccupancyAnswer =>
-  receiptsAfter === undefined ? { executorId: WORKER_EXECUTOR, coverage: "full", runs } : { executorId: WORKER_EXECUTOR, coverage: "full", runs, receiptsAfter };
+// 지금 연결의 답을 낸 연결 번호. 시험이 고른 값이다.
+const CONNECTION = 5;
+const full = (runs: RunStatus[], connection?: number): OccupancyAnswer =>
+  connection === undefined ? { executorId: WORKER_EXECUTOR, coverage: "full", runs } : { executorId: WORKER_EXECUTOR, coverage: "full", runs, connection };
 const seen = (runs: EarlierHello["runs"], overflowed = false): EarlierHello => ({ executorId: WORKER_EXECUTOR, runs, overflowed });
+// 그 연결·실행·세대에만 ids를 낸다.
+const receivedOn = (connection: number, runId: string, generation: number, ids: readonly string[]): After => (c, r, g) => (c === connection && r === runId && g === generation ? ids : []);
 
-async function restore(path: string, occupancy: OccupancyAnswer[], earlier: EarlierHello[] | (() => EarlierHello[])) {
+async function restore(path: string, occupancy: OccupancyAnswer[], earlier: EarlierHello[] | (() => EarlierHello[]), after?: After) {
   const ledger = open(path);
-  const restorer = new Restorer(ledger, ports(occupancy, earlier), clock, OPTS);
+  const restorer = new Restorer(ledger, ports(occupancy, earlier, after), clock, OPTS);
   await restorer.step1();
   const s2 = await restorer.step2();
   const s3 = await restorer.step3();
@@ -200,7 +208,7 @@ test("(7) 인사 뒤 같은 연결에서 장부가 처음 받은 종료 영수�
   const path = tempPath();
   const { runId, generation, stopId } = stoppedRun(path, false);
   const hello: RunStatus = { run_id: runId, state: "running", run_generation: generation, last_receipt_id: null };
-  const { ledger, s2, s3, s5 } = await restore(path, [full([hello], [stopId])], []);
+  const { ledger, s2, s3, s5 } = await restore(path, [full([hello], CONNECTION)], [], receivedOn(CONNECTION, runId, generation, [stopId]));
   expect(s5).toMatchObject({ intakeMayOpen: true, closedBecause: [] });
   expect([s2.occupancyMismatches, s2.recheck, s2.terminate, s2.holds]).toEqual([[], [], [], []]);
   expect(s3.statusQueries).toEqual([]);
@@ -213,7 +221,7 @@ test("(7) 인사 뒤 같은 연결에서 장부가 처음 받은 정리 영수�
   const path = tempPath();
   const { runId, generation, stopId, cleanId } = stoppedRun(path, true);
   const hello: RunStatus = { run_id: runId, state: "cleanup_pending", run_generation: generation, last_receipt_id: stopId };
-  const { ledger, s2, s5 } = await restore(path, [full([hello], [cleanId])], []);
+  const { ledger, s2, s5 } = await restore(path, [full([hello], CONNECTION)], [], receivedOn(CONNECTION, runId, generation, [cleanId]));
   expect(s5).toMatchObject({ intakeMayOpen: true, closedBecause: [] });
   expect([s2.occupancyMismatches, s2.terminate, s2.holds]).toEqual([[], [], []]);
   expect(ledger.slotFree("worker")).toEqual({ known: true, value: true });
@@ -225,7 +233,7 @@ test("(7) 대조: 영수증이 붙지 않은 답(영수증 뒤에 인사한 연�
     const path = tempPath();
     const { runId, generation } = stoppedRun(path, false);
     const hello: RunStatus = { run_id: runId, state: "running", run_generation: generation, last_receipt_id: null };
-    const { ledger, s2 } = await restore(path, [full([hello], after)], []);
+    const { ledger, s2 } = await restore(path, [full([hello], after === undefined ? undefined : CONNECTION)], [], after === undefined ? undefined : receivedOn(CONNECTION, runId, generation, after));
     expect(s2.recheck).toEqual([runId]);
     expect(ledger.slotFree("worker")).toEqual({ known: true, value: false });
     expect(rows(ledger, path)).toEqual([{ executor_id: WORKER_EXECUTOR, run_id: runId, run_generation: generation, holds_slot: 1, why: "state" }]);
@@ -351,4 +359,155 @@ test("(9) 다른 실행기나 다른 세대로 장부의 대기 실행을 안다
     expect([s2.occupancyMismatches, s2.terminate, s2.recheck]).toEqual([[], [], []]);
     expect(rows(ledger, path)).toEqual([{ executor_id: c.executorId, run_id: queued.runId, run_generation: c.generation(queued.runGeneration), holds_slot: 0, why: "state" }]);
   }
+});
+
+// 줄의 종류까지 읽는다(rows는 종류를 싣지 않는다).
+function kindRows(ledger: Ledger, path: string): unknown[] {
+  ledger.close();
+  const db = new Database(path, { readonly: true });
+  try {
+    return db.query("SELECT executor_id, run_id, kind, holds_slot, why FROM slot_holds ORDER BY observation").all();
+  } finally {
+    db.close();
+  }
+}
+
+test("(10) 작업자 실행기의 앞 인사가 장부의 대기 세션 실행을 안다고 하면 새 줄의 종류는 보고한 실행기의 슬롯(worker)이다(D-181): 두 슬롯 모두 빈다", async () => {
+  const path = tempPath();
+  const setup = ready(open(path));
+  const queued = must(setup.admitRun(session())).run;
+  setup.close();
+  const { ledger, s5 } = await restore(path, [full([])], [seen([{ run_id: queued.runId, state: "finalized", run_generation: queued.runGeneration }])]);
+  expect(s5).toMatchObject({ intakeMayOpen: true, closedBecause: [], blockedQueued: [queued.runId] });
+  expect([ledger.slotFree("worker"), ledger.slotFree("session")]).toEqual([{ known: true, value: true }, { known: true, value: true }]);
+  expect(kindRows(ledger, path)).toEqual([{ executor_id: WORKER_EXECUTOR, run_id: queued.runId, kind: "worker", holds_slot: 0, why: "state" }]);
+});
+
+test("(10) 앞 기동이 작업자 슬롯을 막은 대기 세션 실행의 ID 막기를 더해도 그 차단은 작업자 슬롯 그대로다(D-181): 다른 작업자의 startRun은 slot_busy", async () => {
+  const path = tempPath();
+  const setup = ready(open(path));
+  const queued = must(setup.admitRun(session())).run;
+  setup.close();
+  // 앞 기동: 작업자 실행기가 지금 연결의 답으로 그 세션 실행을 running이라 한다(지정 실행기가 아니다).
+  const running: RunStatus = { run_id: queued.runId, state: "running", run_generation: queued.runGeneration, last_receipt_id: null };
+  const first = await restore(path, [full([running])], []);
+  expect(first.ledger.slotFree("worker")).toEqual({ known: true, value: false });
+  expect(kindRows(first.ledger, path)).toEqual([{ executor_id: WORKER_EXECUTOR, run_id: queued.runId, kind: "worker", holds_slot: 1, why: "executor" }]);
+  // 다음 기동: 같은 실행기가 같은 ID·세대를 finalized로 인사한 뒤 빈 full로 다시 붙었다.
+  const { ledger, s5 } = await restore(path, [full([])], [seen([{ run_id: queued.runId, state: "finalized", run_generation: queued.runGeneration }])]);
+  expect(s5).toMatchObject({ intakeMayOpen: true, closedBecause: [], blockedQueued: [queued.runId] });
+  expect([ledger.slotFree("worker"), ledger.slotFree("session")]).toEqual([{ known: true, value: false }, { known: true, value: true }]);
+  const job = must(ledger.admitRun(worker())).run;
+  expect(ledger.startRun({ runId: job.runId, requestId: id(), stopGeneration: 0, now: NOW })).toMatchObject({ ok: false, reason: "slot_busy" });
+  expect(ledger.startRun({ runId: queued.runId, requestId: id(), stopGeneration: 0, now: NOW })).toMatchObject({ ok: false });
+  expect(kindRows(ledger, path)).toEqual([{ executor_id: WORKER_EXECUTOR, run_id: queued.runId, kind: "worker", holds_slot: 1, why: "state" }]);
+});
+
+test("(10) 슬롯을 막지 않는 관측은 같은 열쇠의 활성 줄의 종류를 바꾸지 않는다(D-181): 활성 줄이 다른 종류여도 그 슬롯을 계속 막는다", async () => {
+  const path = tempPath();
+  const setup = ready(open(path));
+  const queued = must(setup.admitRun(session())).run;
+  // 보고한 실행기의 슬롯과 다른 종류로 슬롯을 막는 활성 줄(장부가 이미 가진 줄은 무엇이든 그대로 둔다는 성질만 본다).
+  must(setup.holdSlots(RESTORE_KEY, [{ executorId: WORKER_EXECUTOR, runId: queued.runId, kind: "session", runGeneration: queued.runGeneration, holdsSlot: true, why: "executor" }], NOW));
+  setup.close();
+  const { ledger, s5 } = await restore(path, [full([])], [seen([{ run_id: queued.runId, state: "finalized", run_generation: queued.runGeneration }])]);
+  expect(s5).toMatchObject({ intakeMayOpen: true, closedBecause: [] });
+  expect([ledger.slotFree("worker"), ledger.slotFree("session")]).toEqual([{ known: true, value: true }, { known: true, value: false }]);
+  expect(kindRows(ledger, path)).toEqual([{ executor_id: WORKER_EXECUTOR, run_id: queued.runId, kind: "session", holds_slot: 1, why: "state" }]);
+});
+
+test("(11) 점유를 읽은 뒤 장부를 읽기 전에 같은 연결의 정리 영수증이 장부를 옮겨도, 장부 줄과 같은 동기 구간에서 그 영수증을 읽어 낡은 인사로 본다(D-181)", async () => {
+  const path = tempPath();
+  const setup = open(path);
+  const { runId, requestId, from } = startedWorker(setup);
+  must(setup.applyReceipt({ action: "receipt_started", receiptId: id(), runId, instructionRequestId: requestId, bodyDigest: digest("st"), now: NOW }, from));
+  const generation = setup.runGeneration(runId) as number;
+  const stopId = id();
+  must(setup.applyReceipt({ action: "receipt_stopped", receiptId: stopId, runId, exit: "failed", bodyDigest: digest("stop"), now: NOW }, from));
+  const finalize = id();
+  must(setup.recordFinalizeInstruction({ runId, requestId: finalize, stopGeneration: 0, now: NOW }));
+  setup.close();
+  const ledger = open(path);
+  const cleanId = id();
+  const evidence: string[] = [];
+  const hello: RunStatus = { run_id: runId, state: "cleanup_pending", run_generation: generation, last_receipt_id: stopId };
+  const port = ports([], [], receivedOn(CONNECTION, runId, generation, evidence));
+  // 점유 포트가 답을 낸 뒤, 복원기가 그 답을 받기 전의 약속 차례에 영수증이 장부를 옮긴다.
+  port.occupancy = {
+    occupancy: async () => {
+      queueMicrotask(() => {
+        must(ledger.applyReceipt({ action: "receipt_cleaned", receiptId: cleanId, runId, instructionRequestId: finalize, bodyDigest: digest("clean"), now: NOW }, from));
+        evidence.push(cleanId);
+      });
+      return [full([hello], CONNECTION)];
+    },
+  };
+  const restorer = new Restorer(ledger, port, clock, OPTS);
+  await restorer.step1();
+  const s2 = await restorer.step2();
+  expect(ledger.getRun(runId)).toMatchObject({ known: true, value: { state: "finalized", cleanedReceiptId: cleanId } });
+  expect([s2.occupancyMismatches, s2.terminate, s2.holds]).toEqual([[], [], []]);
+  expect(ledger.slotFree("worker")).toEqual({ known: true, value: true });
+  expect(rows(ledger, path)).toEqual([]);
+});
+
+test("(12) 2단계를 받아들일 때(settleStep2) 2단계가 읽은 뒤 받은 몫을 3단계 전에 적는다(D-181): 장부 밖 실행·대기 실행 ID", async () => {
+  const path = tempPath();
+  const setup = ready(open(path));
+  const queued = must(setup.admitRun(worker())).run;
+  setup.close();
+  const ghost = id();
+  let now: EarlierHello[] = [];
+  const ledger = open(path);
+  const restorer = new Restorer(ledger, ports([full([])], () => now), clock, OPTS);
+  await restorer.step1();
+  expect((await restorer.step2()).holds).toEqual([]);
+  now = [seen([{ run_id: ghost, state: "running", run_generation: 1 }, { run_id: queued.runId, state: "finalized", run_generation: queued.runGeneration }])];
+  expect(restorer.settleStep2()).toBe(true);
+  expect(ledger.slotFree("worker")).toEqual({ known: true, value: false });
+  const view = ledger.queueView();
+  if (!view.known) throw new Error("대기열을 읽지 못했다");
+  expect(view.value.runs.find((run) => run.runId === queued.runId)).toMatchObject({ startBar: "run_blocked" });
+  // 5단계는 새 항목이 없어 장부를 다시 읽지 않고 같은 줄을 다시 적지 않는다.
+  await restorer.step3();
+  await restorer.step4();
+  let listed = 0;
+  const list = ledger.listRuns.bind(ledger);
+  ledger.listRuns = () => {
+    listed += 1;
+    return list();
+  };
+  expect(await restorer.step5()).toMatchObject({ intakeMayOpen: true, closedBecause: [], queued: [], blockedQueued: [queued.runId] });
+  expect(listed).toBe(0);
+  expect(rows(ledger, path)).toEqual([
+    { executor_id: WORKER_EXECUTOR, run_id: ghost, run_generation: 1, holds_slot: 1, why: "outside_ledger" },
+    { executor_id: WORKER_EXECUTOR, run_id: queued.runId, run_generation: queued.runGeneration, holds_slot: 0, why: "state" },
+  ]);
+});
+
+test("(12) settleStep2가 적지 못하면 false이고 2단계를 끝나지 않은 것으로 되돌린다: 3단계는 순서 오류, 2단계를 처음부터 다시 부를 수 있다", async () => {
+  const path = tempPath();
+  const ghost = id();
+  let calls = 0;
+  const ledger = open(path);
+  const restorer = new Restorer(
+    ledger,
+    ports([full([])], () => {
+      calls += 1;
+      if (calls === 2) throw new Error("시험: 메모리 포트 고장");
+      return calls === 1 ? [] : [seen([{ run_id: ghost, state: "running", run_generation: 1 }])];
+    }),
+    clock,
+    OPTS,
+  );
+  await restorer.step1();
+  await restorer.step2();
+  expect(restorer.settleStep2()).toBe(false);
+  await expect(restorer.step3()).rejects.toBeInstanceOf(RestoreOrderError);
+  expect(() => restorer.settleStep2()).toThrow(RestoreOrderError);
+  expect(ledger.slotHolds()).toEqual({ known: true, value: [] });
+  const s2 = await restorer.step2();
+  expect(s2.holds).toMatchObject([{ runId: ghost, holdsSlot: true, why: "outside_ledger" }]);
+  expect(restorer.settleStep2()).toBe(true);
+  expect(rows(ledger, path)).toEqual([{ executor_id: WORKER_EXECUTOR, run_id: ghost, run_generation: 1, holds_slot: 1, why: "outside_ledger" }]);
 });

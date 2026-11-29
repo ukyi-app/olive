@@ -523,9 +523,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     });
   };
   const front = deps.frontDoor;
-  // 2단계를 받아들이기 전에 받은 전체 점유 답(D-178)과 장부가 처음 받은 종료·정리 영수증(D-179). 서버의 deliver와 답 줄이 적고(stage < 2일
-  // 때만), 2단계가 장부를 읽은 뒤 한 번, 5단계가 그 뒤에 받은 것까지 다시 읽는다. 2단계를 받아들이는 동기 구간(kickRestore의 stage)이
-  // 모으기를 닫는 경계다.
+  // 2단계를 받아들이기 전에 받은 전체 점유 답(D-178)과, 그 인사가 실은 실행에 장부가 처음 받은 종료·정리 영수증(D-179·D-181). 서버의
+  // deliver와 답 줄이 적고(stage < 2일 때만), 2단계가 장부를 읽은 뒤 한 번 읽고, 2단계를 받아들이는 동기 구간(kickRestore)이 그 뒤에 받은
+  // 것까지 다시 읽어 적는다. 그 구간(stage가 2가 되는 곳)이 모으기를 닫는 경계다.
   const earlyHellos = createEarlyHellos();
   // 지금 인정된 그 주체의 연결 번호(서버의 recognized). 서버 전이거나 없거나 둘 이상이거나 던지면 null이다.
   const recognizedNow = (executorId: string): number | null => {
@@ -541,9 +541,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       stopAuthority: { latestStop: () => inStep(() => front.stopAuthority.latestStop()) },
       publications: { lookup: (frontJobId) => inStep(() => front.publications.lookup(frontJobId)) },
       peers: createPeers({ front: { contracts: () => inStep(() => front.peers.contracts()) }, table, get restorer() { return restorer; }, expectedPolicy: settings.expectedPolicyRevision }),
-      // 연결 표의 full 답에 그 연결에서 인사 뒤에 장부가 처음 받은 종료·정리 영수증을 붙인다(D-179): 2단계가 그 영수증보다 낡은 인사
-      // 항목을 상태 충돌·종료·다시 묻기에서 뺀다.
-      occupancy: { occupancy: async () => earlyHellos.withReceipts(table().occupancy(restorer), recognizedNow) },
+      // 연결 표의 full 답에 그 답을 낸 연결 번호를 붙인다(D-179·D-181). 그 연결의 영수증은 2단계가 장부 줄을 읽은 동기 구간에서
+      // earlyHellos.receiptsAfter로 읽는다: 여기서 붙이면 이 읽기와 장부 읽기 사이에 받은 영수증이 빠진다.
+      occupancy: { occupancy: async () => earlyHellos.withConnections(table().occupancy(restorer), recognizedNow) },
       earlier: earlyHellos,
     };
     restorer = make.restorer(ledger, ports, ledgerClock, requiredPeers);
@@ -793,7 +793,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 2단계를 받아들이기 전의 인사는 답 줄에 넘기기 전에 먼저 모은다: 답 줄이 던져 그 연결을 닫아도 받은 인사는 남는다.
       // 2단계를 받아들인 뒤의 인사는 모으지 않는다(그때부터는 답 줄이 같은 인사를 처리한다).
       deliver: (output) => {
-        if (stage < 2 && output.kind === "occupancy") earlyHellos.note(output.answer);
+        if (stage < 2 && output.kind === "occupancy") earlyHellos.note(output.answer, output.connection);
         deliver(output);
       },
       observe: (note) => log("server", note.kind === "closed" ? { kind: note.kind, cause: note.cause } : note.kind === "rejected_tls" ? { kind: note.kind, reason: note.reason } : { kind: note.kind }),
@@ -876,7 +876,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       credentials: issuance.credentials,
       // 2단계를 받아들인 뒤에는 2단계를 다시 부르지 않으므로 붙들지 않는다.
       applied: (forward, outcome) => {
-        if (stage < 2) earlyHellos.receipt(forward.connection, outcome);
+        if (stage < 2) earlyHellos.receipt(forward, outcome);
       },
     });
     holder.lines = lines;
@@ -1023,6 +1023,24 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 기한 안에 받은 단계는 멈춤 중이어도 센다: 5단계가 장부에 낸 허가를 받아들인 허가로 맞춰야 끝 차례의 haltReason이 그 허가를
       // "받아들이지 않은 허가"로 읽지 않는다. 멈춤 중에는 기록만 남기지 않는다. 실패·기한 넘김은 멈춤보다 먼저 96이다.
       if (waited.kind === "done") {
+        // 2단계는 모은 인사의 마지막 몫(2단계가 읽은 뒤 받은 것)을 장부에 적은 이 동기 구간에서만 받아들인다(D-181): 받아들이면 모으기가
+        // 닫히고 답 줄·D-90 박자가 열리므로, 그 뒤 5단계 전에 멈춰 다시 떠도 받아들이기 전에 받은 인사가 장부에 남는다. 멈춤 중에도 적는다
+        // (받아들인 단계는 멈춤 중에도 센다). 적지 못하면 받아들이지 않는다: 복원기가 2단계를 끝나지 않은 것으로 되돌려 다음 주기에 같은
+        // 복원기로 2단계를 처음부터 다시 부른다(모름과 같은 다시 부르기, 정한 것 5).
+        if (index === 1) {
+          let settled: boolean;
+          try {
+            settled = restorer.settleStep2();
+          } catch {
+            return void finish("restore_failed");
+          }
+          if (!settled) {
+            if (stopping) return;
+            if (lastRestoreFailure !== "2") log("restore_retry", { step: 2 });
+            lastRestoreFailure = "2";
+            return;
+          }
+        }
         stage = index + 1;
         lastRestoreFailure = "";
         const step5 = stage === 5 ? (waited.value as { intakeMayOpen: boolean; closedBecause: readonly string[] }) : null;
