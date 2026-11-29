@@ -338,9 +338,9 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-178
     expect(await running.stop()).toBe(0);
   });
 
-  // 리뷰 3 P1의 두 재접속 순서. 실행기 A(EXECUTOR)가 장부 밖 실행을 인사하고 200ms 뒤 끊긴 다음, A가 다른 상태로 다시 붙고 B가 빈
-  // full로 붙는다. main은 1단계 다음 주기에 A의 첫 인사를 읽어 작업자 슬롯 차단 1행을 쓰고 B가 빠져 닫는다. D-178은 둘 다 모일 때까지
-  // 기다리고, 2단계가 지금 표에 없는 A의 앞 인사를 조립이 모은 것에서 읽어 같은 차단 1행을 쓴다. 그래서 접수는 열리고 슬롯은 막힌다.
+  // 실행기 둘의 재접속 순서. 실행기 A(EXECUTOR)가 장부 밖 실행을 인사하고 200ms 뒤 끊긴 다음, A가 다른 상태로 다시 붙고 B가 빈 full로
+  // 붙는다. 둘 다 모일 때까지 기다리므로 B가 빠져 닫히지 않는다. 2단계가 읽는 표에는 A의 앞 인사가 없어도 조립이 모은 그 인사가 차단 1행을
+  // 남겨야 한다: 다시 인사한 덜 활동적인 답은 그 장부 밖 실행이 끝났다는 증거가 아니어서, 앞에서 한 번 받은 활동 상태가 작업자 슬롯을 계속 막는다.
   const rejoins: { name: string; first: RunStatus["state"]; again: RunStatus[] }[] = [
     { name: "A cleanup_pending → 끊김 → A·B 빈 full", first: "cleanup_pending", again: [] },
     { name: "A preparing → 끊김 → A not_started, B 빈 full", first: "preparing", again: [{ ...GHOST, state: "not_started" }] },

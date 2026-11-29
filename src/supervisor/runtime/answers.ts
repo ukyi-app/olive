@@ -77,6 +77,9 @@ export interface AnswerLinePorts {
   // 자격 값 보내기의 두 문. 조립(issuance.ts의 createIssuance)이 같은 서버·장부·시계로 만든 송신기를 감싸 넘긴다. 빠지면 값을 보내지 않는다
   // (실행기는 그 시작을 띄우지 못하고 실행기 쪽 기한으로 실패한다).
   readonly credentials?: AnswerCredentials;
+  // 장부가 받은 영수증(ack·applied_without_ack)마다 handleForward에 넘긴 그 forward와 그 결과를 그대로 넘긴다(자격 값 송신기와 같은 자리).
+  // 조립이 2단계 전에 같은 연결의 인사보다 늦게 장부를 옮긴 영수증을 붙드는 데 쓴다(D-179, early-hellos.ts). 던져도 무시한다.
+  readonly applied?: (forward: ForwardInput["forward"], outcome: ReceiptOutcome) => void;
   // D-90 증거의 장부(createAnswerEvidenceBook). 서버를 새로 만들어 답 줄을 다시 만들 때 같은 값을 넘겨야 변경 번호가 이어지고
   // 앞 줄이 쥔 채 버린 답이 오염으로 남는다. 빠지면 이 답 줄만 쓰는 장부를 새로 만든다.
   readonly evidenceBook?: AnswerEvidenceBook;
@@ -535,6 +538,11 @@ export function createAnswerLines(ports: AnswerLinePorts): AnswerLines {
         ports.credentials?.onReceipt(forward, outcome);
       } catch {
         // 감싼 송신기는 던지지 않는다. 던져도 ack와 줄은 그대로다.
+      }
+      try {
+        ports.applied?.(forward, outcome);
+      } catch {
+        // 붙들지 못하면 2단계가 그 인사 항목을 낡았다고 보지 않아 더 막는 쪽으로 틀린다. ack와 줄은 그대로다.
       }
     }
     note({ kind: "receipt", connection: forward.connection, outcome });

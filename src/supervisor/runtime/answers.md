@@ -21,7 +21,7 @@
 | `createAnswerEvidenceBook()` | → `AnswerEvidenceBook`. 실행기마다 변경 번호·오염·마지막 반영 인사를 쥐는 장부의 표지(칸이 없다). 프로세스에 하나 |
 | `AnswerNote` | 기록: `receipt`, `status`, `backlog`, `hello`(처리기의 결과 그대로), `ack`(`writeAck`의 결과 또는 `seal_refused`·`seal_threw`), `fault` |
 
-받는 포트(`AnswerLinePorts`): `table`(연결 서버의 `table`), `restorer`(서버·내보내기 포트와 같은 복원기 게시 함수), `ledger`(`applyReceipt`·`recordReport`·`applyExecutorAnswer`·`recordAnswerSightings`), `results`(결과 보고의 보관과 장부 읽기, 필수), `random`, `signer`, `clock`(공유 시계), `wire`(내보내기 포트의 `answers`·`writeAck`), `queries`(위 등록부), `cycle`(순서기의 `noteCandidate`), `observationsSettled`(복원 2단계가 붙든 관측을 적었는가), `observe`(선택), `credentials`(선택. `AnswerCredentials`: `onReceipt(forward, 결과)`·`forgetConnection(연결)`. 감독의 조립은 늘 넘긴다. 빠지면 자격 값을 보내지 않아 실행기가 그 시작을 띄우지 못한다), `evidenceBook`(선택. `createAnswerEvidenceBook()`의 표지. 빠지면 이 답 줄만 쓰는 장부를 새로 만든다. 만들지 않은 표지면 증거는 늘 모름이다), `stopped`(선택. 결과 검사 박자와 같은 `createStoppedAnswerBook()`의 `note`. 처리기가 `status_matched`로 낸 상태 보고마다 줄의 상태를 옮긴 뒤 `stoppedAnswersOf`가 고른 `failed_stopped` 항목을 적는다. 적다 던져도 줄의 처리는 그대로다. 빠지면 적지 않아 결과 없음 판정이 없다, `dispatch/result-check.md` "결과 없음 판정").
+받는 포트(`AnswerLinePorts`): `table`(연결 서버의 `table`), `restorer`(서버·내보내기 포트와 같은 복원기 게시 함수), `ledger`(`applyReceipt`·`recordReport`·`applyExecutorAnswer`·`recordAnswerSightings`), `results`(결과 보고의 보관과 장부 읽기, 필수), `random`, `signer`, `clock`(공유 시계), `wire`(내보내기 포트의 `answers`·`writeAck`), `queries`(위 등록부), `cycle`(순서기의 `noteCandidate`), `observationsSettled`(복원 2단계가 붙든 관측을 적었는가), `observe`(선택), `credentials`(선택. `AnswerCredentials`: `onReceipt(forward, 결과)`·`forgetConnection(연결)`. 감독의 조립은 늘 넘긴다. 빠지면 자격 값을 보내지 않아 실행기가 그 시작을 띄우지 못한다), `applied`(선택. `credentials.onReceipt`와 같은 자리에서 같은 `forward`와 결과를 받는다. 조립은 2단계를 받아들이기 전에 같은 연결의 인사보다 늦게 장부를 옮긴 종료·정리 영수증을 붙드는 데 쓴다, `boot.md` 정한 것 9, D-179. 던져도 줄의 처리는 그대로다), `evidenceBook`(선택. `createAnswerEvidenceBook()`의 표지. 빠지면 이 답 줄만 쓰는 장부를 새로 만든다. 만들지 않은 표지면 증거는 늘 모름이다), `stopped`(선택. 결과 검사 박자와 같은 `createStoppedAnswerBook()`의 `note`. 처리기가 `status_matched`로 낸 상태 보고마다 줄의 상태를 옮긴 뒤 `stoppedAnswersOf`가 고른 `failed_stopped` 항목을 적는다. 적다 던져도 줄의 처리는 그대로다. 빠지면 적지 않아 결과 없음 판정이 없다, `dispatch/result-check.md` "결과 없음 판정").
 
 ## 출력마다 하는 일 (`answers.ts`의 `take`)
 
@@ -30,7 +30,7 @@
 | `occupancy`(`full`) | 그 실행기의 줄 끝에 인사로 넣고 맡기지 않음을 세운다 |
 | `occupancy`(`partial`) | 버린다. 같은 상태 보고가 `forward`로도 오므로 그쪽에서 한 번만 센다 |
 | `forward`(`status_report`) | 받은 때 등록돼 있던 같은 요청 ID의 항목을 답에 묶어 낸 쪽 실행기의 줄 끝에 넣는다. 그때 등록부를 읽지 못하면 묶을 항목 없이(`null`) 넣는다 |
-| `forward`(그 밖: 영수증·보고·결과 보고) | 곧바로 `handleForward`. 장부가 받아들인 결과(`ack`·`applied_without_ack`. `delivery`가 `new`든 `duplicate`든)면 기록하기 전에 같은 `forward`와 그 결과를 `credentials.onReceipt`에 넘긴다. 같은 본문의 재전송이면 그만큼 다시 넘긴다. 무엇에 보낼지와 계정 읽기·값 틀 송신을 (연결, 실행)마다 각각 최대 1회로 막는 것은 송신기가 한다. 결과가 `ack`일 때만 초안을 봉해 `writeAck(forward.connection, …)` |
+| `forward`(그 밖: 영수증·보고·결과 보고) | 곧바로 `handleForward`. 장부가 받아들인 결과(`ack`·`applied_without_ack`. `delivery`가 `new`든 `duplicate`든)면 기록하기 전에 같은 `forward`와 그 결과를 `credentials.onReceipt`와 `applied`에 넘긴다. 같은 본문의 재전송이면 그만큼 다시 넘긴다. 무엇에 보낼지와 계정 읽기·값 틀 송신을 (연결, 실행)마다 각각 최대 1회로 막는 것은 송신기가 한다. 결과가 `ack`일 때만 초안을 봉해 `writeAck(forward.connection, …)` |
 | `candidate` | 순서기의 `noteCandidate(작업자 실행기 이름)` |
 | `withdrawn` | 그 연결을 정리할 목록에 적고, `credentials.forgetConnection(연결)`을 부른 뒤 등록부의 그 연결 항목을 끝낸다. 지금 처리기에 넘긴 답이 쓰는 항목과, 철회 전에 받아 줄에 선 그 연결의 답마다 그 답이 대조될 수 있는 항목 하나씩(받은 차례로 앞 항목부터. 처리기와 같은 비교: 받는 쪽이 낸 쪽이고 물은 실행 집합과 답한 실행 집합이 같다)만 남긴다. 남긴 항목이 있거나 정리 중 등록부가 던지면 그 연결은 목록에 남고, 그 연결의 답을 처리할 때마다, 어느 실행기든 줄 처리(`drain`)가 끝날 때마다, `pump()`마다 같은 기준으로 다시 정리한다 |
 

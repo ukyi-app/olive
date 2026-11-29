@@ -50,10 +50,14 @@ export interface PeersPort {
 // full: 그 실행기가 쥔 실행 전부를 이번 복원에서 답했다(hello). 빈 runs는 "쥔 것이 없다"는 뜻이다.
 // partial: 특정 실행만 물은 답이다(status_report). 그 밖의 점유는 말해 주지 않는다.
 // 응답 행이 없으면 모름이다. 필수 실행기는 full 응답이 정확히 하나 있어야 확인된 것으로 센다.
+// receiptsAfter(full만, D-179): 그 인사를 받은 연결에서 인사 뒤에 장부가 처음 받은(new) 종료·정리 영수증의 ID. 그 가운데 하나가 지금 장부
+// 줄의 종료·정리 증거(stopReceiptId·cleanedReceiptId)면 그 실행의 인사 항목은 그 영수증보다 낡은 상태다. 2단계는 그 항목을 상태 충돌·
+// 종료·다시 묻기의 근거로 쓰지 않는다(전체 점유 개수와 양성 관측에는 그대로 든다). 영수증보다 늦은 인사(다른 연결)는 여기 들지 않는다.
 export interface OccupancyAnswer {
   executorId: string;
   coverage: "full" | "partial";
   runs: RunStatus[];
+  receiptsAfter?: readonly string[];
 }
 
 // 던지면 모름.
@@ -215,6 +219,52 @@ const ACTIVE_REPORTED = (state: RunStatus["state"]) => !["finalized", "not_start
 // 실행기가 아직 끝내지 않았다고 답한 상태. 장부에 종료 확인이 있는데 이 상태면 양쪽이 어긋난 것이다.
 const RUNNING_REPORTED = (state: RunStatus["state"]) => ["preparing", "running", "stopping", "unknown_running"].includes(state);
 
+// 앞서 모은 인사(EarlierHellosPort) 가운데 판정에 쓰는 항목을 observations에 더한다(D-178·D-179). 같은 (실행기, 실행, 세대)가 이미 있으면
+// 그 관측에 합친다: 받은 상태 가운데 하나라도 활동 상태면 holds_slot 1이고, 나중 인사나 지금 인사가 덜 활동적이어도 낮추지 않는다.
+// - 장부 밖 실행: outside_ledger. 어느 슬롯인지 모르거나 세대가 없으면 적을 수 없어 버리지 않고 그 실행기를 unresolved에 더한다(접수 보류).
+// - 장부의 대기 실행을 안다고 한 항목(D-179·D-180): 지정 실행기가 아니거나 세대가 달라도 그 ID가 이미 쓰였다는 말이라, 지금 연결의 답일
+//   때처럼 state, holds_slot 0으로 그 실행 ID의 시작만 막는다(작업자 슬롯은 막지 않는다). 답 줄은 접수가 열린 뒤에야 그 인사의 양성
+//   관측을 적으므로, 이 줄이 없으면 5단계가 그 실행을 시작 후보로 낸다. 세대가 없으면 적을 수 없어 그 실행기를 unresolved에 더한다.
+// 그 밖의 장부 안 실행의 옛 인사는 보지 않는다: 장부가 그 뒤의 종료 영수증을 받았을 수 있어 옛 running이 정리를 마친 실행의 슬롯을 막는다.
+// 모은 것은 이웃 확인·전체 점유 개수·양성 관측·종료 대상·다시 묻기에 넣지 않는다(지금 연결의 답만 그 판정의 근거다).
+function addEarlier(earlier: readonly EarlierHello[], byId: ReadonlyMap<string, Run>, observations: SlotHoldObservation[], unresolved: string[]): void {
+  const observed = new Map<string, number>();
+  observations.forEach((seen, at) => observed.set(JSON.stringify([seen.executorId, seen.runId, seen.runGeneration]), at));
+  const unresolve = (executorId: string) => {
+    if (!unresolved.includes(executorId)) unresolved.push(executorId);
+  };
+  for (const { executorId, runs: reported, overflowed } of earlier) {
+    if (overflowed) unresolve(executorId);
+    const kind = slotKind(executorId);
+    for (const status of reported) {
+      if (status.state === "not_known") continue;
+      const generation = status.run_generation;
+      const known = byId.get(status.run_id);
+      let seen: SlotHoldObservation;
+      if (known === undefined) {
+        if (kind === undefined || generation === null) {
+          unresolve(executorId);
+          continue;
+        }
+        seen = { executorId, runId: status.run_id, kind, runGeneration: generation, holdsSlot: ACTIVE_REPORTED(status.state), why: "outside_ledger" };
+      } else if (known.state === "queued") {
+        if (generation === null) {
+          unresolve(executorId);
+          continue;
+        }
+        seen = { executorId, runId: known.runId, kind: known.kind, runGeneration: generation, holdsSlot: false, why: "state" };
+      } else continue;
+      const key = JSON.stringify([seen.executorId, seen.runId, seen.runGeneration]);
+      const at = observed.get(key);
+      const before = at === undefined ? undefined : observations[at];
+      if (at === undefined || before === undefined) {
+        observed.set(key, observations.length);
+        observations.push(seen);
+      } else if (seen.holdsSlot && !before.holdsSlot) observations[at] = { ...before, holdsSlot: true };
+    }
+  }
+}
+
 export class Restorer {
   #done = 0;
   #running = false;
@@ -368,8 +418,9 @@ export class Restorer {
 
         const observations: SlotHoldObservation[] = [];
         const sightings: RunSightingObservation[] = [];
-        for (const { executorId, coverage, runs: reported } of occupancy) {
+        for (const { executorId, coverage, runs: reported, receiptsAfter } of occupancy) {
           const kind = slotKind(executorId);
+          const after = new Set(receiptsAfter ?? []);
           for (const status of reported) {
             if (status.state === "not_known") continue;
             const active = ACTIVE_REPORTED(status.state);
@@ -408,6 +459,9 @@ export class Restorer {
             // 칸을 복사해 붙든다: 포트가 같은 객체를 다음 답에 다시 쓰면 다시 적을 때 다른 실행의 답이 된다.
             // 받은 시각도 함께 붙들어, 다시 적어도 received_at은 처음 받은 때다.
             sightings.push({ executorId, coverage, status: { ...status }, receivedAt });
+            // 이 인사 뒤 같은 연결에서 장부가 처음 받은 영수증이 이 줄의 종료·정리 증거면 인사 항목이 낡았다(D-179). 영수증이 옮긴 뒤의
+            // 장부 상태와 견주면 정리를 마친 실행의 슬롯을 다시 막는다. 대기 줄은 종료·정리 증거가 없어 여기 들지 않는다.
+            if ((known.stopReceiptId !== null && after.has(known.stopReceiptId)) || (known.cleanedReceiptId !== null && after.has(known.cleanedReceiptId))) continue;
             if (queued) {
               out.occupancyMismatches.push({ executorId, runId: known.runId, why: "state" });
               observe("state");
@@ -430,35 +484,8 @@ export class Restorer {
             }
           }
         }
-        // 앞서 모은 인사(D-178): 장부 밖 실행만 outside_ledger 관측으로 더한다. 같은 (실행기, 실행, 세대)는 관측 하나로 합치고, 받은
-        // 상태 가운데 하나라도 활동 상태면 슬롯을 막는다(나중 인사나 지금 인사가 덜 활동적이어도 낮추지 않는다). 장부 안 실행의 옛 인사는
-        // 보지 않는다: 장부가 그 뒤의 종료 영수증을 받았을 수 있어 옛 running이 정리를 마친 실행의 슬롯을 막는다. 모은 것은 이웃 확인·
-        // 전체 점유 개수·양성 관측·종료 대상·다시 묻기에 넣지 않는다(지금 연결의 답만 그 판정의 근거다).
-        const observed = new Map<string, number>();
-        observations.forEach((seen, at) => observed.set(JSON.stringify([seen.executorId, seen.runId, seen.runGeneration]), at));
-        for (const { executorId, runs: reported, overflowed } of earlier) {
-          if (overflowed && !out.unresolvedExecutors.includes(executorId)) out.unresolvedExecutors.push(executorId);
-          const kind = slotKind(executorId);
-          for (const status of reported) {
-            if (status.state === "not_known" || byId.has(status.run_id)) continue;
-            const generation = status.run_generation;
-            // 어느 슬롯인지 모르거나 세대가 없으면 적을 수 없다. 버리지 않고 지금 답의 장부 밖 실행과 같이 접수를 보류한다.
-            if (kind === undefined || generation === null) {
-              if (!out.unresolvedExecutors.includes(executorId)) out.unresolvedExecutors.push(executorId);
-              continue;
-            }
-            const holdsSlot = ACTIVE_REPORTED(status.state);
-            const key = JSON.stringify([executorId, status.run_id, generation]);
-            const at = observed.get(key);
-            if (at !== undefined) {
-              const seen = observations[at]!;
-              if (holdsSlot && !seen.holdsSlot) observations[at] = { ...seen, holdsSlot: true };
-              continue;
-            }
-            observed.set(key, observations.length);
-            observations.push({ executorId, runId: status.run_id, kind, runGeneration: generation, holdsSlot, why: "outside_ledger" });
-          }
-        }
+        // 앞서 모은 인사(D-178·D-179). 지금 답의 관측과 같은 열쇠면 그 관측에 합친다.
+        addEarlier(earlier, byId, observations, out.unresolvedExecutors);
         // 앞 시도에서 적지 못한 것을 먼저 둔다. 같은 (실행, 실행기, 세대)면 앞의 것이 첫 관측이다(#sight는 있는 줄을 덮지 않는다).
         // 점유 차단보다 먼저 붙들어, 차단 쓰기가 실패해도 이번에 받은 관측을 잃지 않는다.
         // 실패가 거듭돼도 목록이 자라지 않게 같은 열쇠는 하나만 둔다.
@@ -544,19 +571,51 @@ export class Restorer {
     });
   }
 
+  // 앞서 모은 인사를 5단계가 다시 읽어 2단계가 적은 것 밖의 관측만 적는다(D-179). 2단계는 모은 것을 장부의 실행 목록 뒤에 한 번 읽지만,
+  // 조립은 2단계를 받아들이는 동기 구간까지 모은다(boot.ts의 stage). 그 사이에 받은 인사를 여기서 책임진다: 2단계를 받아들인 뒤로는 더
+  // 모으지 않으므로 이 읽기가 그때까지 받은 것 전부다. 같은 열쇠를 2단계가 같은 이상으로 적었으면 다시 적지 않는다(다시 적으면 관측 번호만
+  // 바뀐다). 읽거나 적지 못하면 이 단계가 실패하고, 다시 부르면 같은 것을 다시 본다. 접수를 보류할 실행기(넘침, 적을 수 없는 장부 밖
+  // 실행)를 돌려준다.
+  #settleEarlier(step2: Step2): string[] {
+    let earlier: EarlierHello[];
+    try {
+      earlier = this.ports.earlier?.hellos() ?? [];
+    } catch (error) {
+      throw new RestoreStepError(5, `앞서 모은 인사를 모름(${String(error)})`);
+    }
+    if (earlier.length === 0) return [];
+    const runs = this.ledger.listRuns();
+    if (!runs.known) throw new RestoreStepError(5, `장부의 실행을 읽지 못함(${runs.reason})`);
+    const observations: SlotHoldObservation[] = [];
+    const unresolved: string[] = [];
+    addEarlier(earlier, new Map(runs.value.map((run) => [run.runId, run])), observations, unresolved);
+    const written = new Map(step2.holds.map((hold) => [JSON.stringify([hold.executorId, hold.runId, hold.runGeneration]), hold.holdsSlot]));
+    const late = observations.filter((seen) => {
+      const before = written.get(JSON.stringify([seen.executorId, seen.runId, seen.runGeneration]));
+      return before === undefined || (seen.holdsSlot && !before);
+    });
+    if (late.length > 0) {
+      const held = this.ledger.holdSlots(RESTORE_KEY, late, this.clock());
+      if (!held.ok) throw new RestoreStepError(5, `점유 차단을 적지 못함(${held.reason})`);
+    }
+    return unresolved;
+  }
+
   // 5. 예산·일시 중지·대기열·입력을 복원하고, 정지 상태가 아니고 앞 단계가 모두 맞을 때만 장부의 접수 허가를 낸다.
   // 이 본문에는 await가 없다: 판정, 허가, 완료 표시, 반환값이 한 동기 구간에서 정해진다.
   // 예외(ledger.md): 장부 안의 unknown_running·cleanup_pending, 점유 차단, 게시 모름은 접수를 닫지 않고 그 자리만 막는다.
   step5(): Promise<Step5> {
     return this.#step(5, () => {
       const attempt = this.#requireCurrent(5);
+      const step2 = this.#step2;
+      if (step2 === null) throw new RestoreStepError(5, "2단계의 판정이 없음");
+      // 대기열을 읽기 전에 적는다: 모은 인사가 막는 대기 실행이 시작 후보에 들지 않게.
+      const lateUnresolved = this.#settleEarlier(step2);
       const stop = this.ledger.readStop();
       const pause = this.ledger.readPause();
       const view = this.ledger.queueView();
       const origin = this.ledger.snapshotOrigin();
       if (!stop.known || !pause.known || !view.known || !origin.known) throw new RestoreStepError(5, "장부를 읽지 못함");
-      const step2 = this.#step2;
-      if (step2 === null) throw new RestoreStepError(5, "2단계의 판정이 없음");
       const closedBecause: ClosedBecause[] = [];
       if (origin.value?.held === true) closedBecause.push("snapshot_hold");
       if (stop.value === null) closedBecause.push("stop_unknown");
@@ -564,7 +623,7 @@ export class Restorer {
       if (step2.contractMismatches.length > 0) closedBecause.push("contract_mismatch");
       if (step2.policyMismatches.length > 0) closedBecause.push("policy_mismatch");
       if (step2.missingPeers.length > 0 || step2.duplicatePeers.length > 0) closedBecause.push("peer_unconfirmed");
-      if (step2.unresolvedExecutors.length > 0) closedBecause.push("occupancy_unresolved");
+      if (step2.unresolvedExecutors.length > 0 || lateUnresolved.length > 0) closedBecause.push("occupancy_unresolved");
       if (step2.occupancyUnconfirmed.length > 0) closedBecause.push("occupancy_unconfirmed");
       if (!this.ledger.health().writable) closedBecause.push("ledger_unwritable");
       // 1단계 뒤에 정지가 바뀌었다 풀렸으면 앞서 모은 대조로는 열지 않는다. 새 시도가 처음부터 다시 대조한다.

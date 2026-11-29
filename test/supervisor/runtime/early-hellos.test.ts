@@ -1,8 +1,9 @@
-// 2단계 전 인사 모으기(early-hellos.ts, D-178)의 순수 시험. 장부·서버 없이 점유 답을 넣고 꺼낸다.
+// 2단계 전 인사·영수증 모으기(early-hellos.ts, D-178·D-179)의 순수 시험. 장부·서버 없이 점유 답과 영수증 결과를 넣고 꺼낸다.
 import { expect, test } from "bun:test";
 import type { RunStatus } from "../../../src/contract/v1/index.ts";
 import type { OccupancyAnswer } from "../../../src/ledger/index.ts";
-import { createEarlyHellos, EARLY_HELLO_KEYS_MAX } from "../../../src/supervisor/runtime/early-hellos.ts";
+import type { ReceiptOutcome } from "../../../src/supervisor/dispatch/receipts.ts";
+import { createEarlyHellos, EARLY_HELLO_KEYS_MAX, EARLY_RECEIPTS_MAX } from "../../../src/supervisor/runtime/early-hellos.ts";
 
 const A = "executor/diagnosis/0/store-a";
 const B = "executor/diagnosis/1/store-a";
@@ -79,4 +80,44 @@ test("넣은 답과 꺼낸 목록은 사본이다: 어느 쪽을 바꿔도 모�
   first[0]!.runs.length = 0;
   first[0]!.overflowed = true;
   expect(book.hellos()).toEqual([{ executorId: A, runs: [{ run_id: RUN, state: "running", run_generation: 1 }], overflowed: false }]);
+});
+
+// 답 줄이 넘기는 영수증 결과. 이 모듈은 outcome·action·id·delivery만 본다(ack 초안은 비운다).
+const saved = (action: string, id: string, delivery: "new" | "duplicate" = "new", outcome: "ack" | "applied_without_ack" = "ack"): ReceiptOutcome =>
+  (outcome === "ack" ? { outcome, action, id, delivery, ack: {} } : { outcome, action, id, delivery, reason: "stop_generation_unknown" }) as unknown as ReceiptOutcome;
+
+test("장부가 처음 받은(new) 종료·정리 영수증만 그 연결의 full 답에 붙인다: 재전송·다른 영수증·거절은 붙이지 않는다", () => {
+  const book = createEarlyHellos();
+  const [s1, c1, s2, x, y, s3] = runIds(6, 100);
+  book.receipt(1, saved("receipt_stopped", s1!));
+  book.receipt(1, saved("receipt_cleaned", c1!, "new", "applied_without_ack"));
+  book.receipt(1, saved("receipt_stopped", s2!, "duplicate"));
+  book.receipt(1, saved("receipt_started", x!));
+  book.receipt(1, { outcome: "ledger_refused", action: "receipt_stopped", id: y!, reason: "unknown_run" } as unknown as ReceiptOutcome);
+  book.receipt(2, saved("receipt_stopped", s3!));
+  const answers = [full(A, [run("running")]), full(B, [])];
+  expect(book.withReceipts(answers, (who) => (who === A ? 1 : 2))).toEqual([
+    { executorId: A, coverage: "full", runs: [run("running")], receiptsAfter: [s1, c1] },
+    { executorId: B, coverage: "full", runs: [], receiptsAfter: [s3] },
+  ]);
+  // 받은 답은 바꾸지 않는다.
+  expect(Object.keys(answers[0]!)).toEqual(["executorId", "coverage", "runs"]);
+});
+
+test("연결을 모르면(없음·둘 이상) 붙이지 않고, 다른 연결의 영수증과 partial에는 붙이지 않는다", () => {
+  const book = createEarlyHellos();
+  book.receipt(1, saved("receipt_stopped", runIds(1, 200)[0]!));
+  const partial: OccupancyAnswer = { executorId: A, coverage: "partial", runs: [run("running")] };
+  const out = book.withReceipts([full(A, [run("running")]), partial, full(B, [])], (who) => (who === A ? null : 3));
+  expect(out).toEqual([full(A, [run("running")]), partial, full(B, [])]);
+  expect(out.map((answer) => "receiptsAfter" in answer)).toEqual([false, false, false]);
+});
+
+test(`상한: 연결마다 영수증 ${EARLY_RECEIPTS_MAX}개까지 붙든다(넘친 것은 붙이지 않아 더 막는 쪽으로 틀린다)`, () => {
+  expect(EARLY_RECEIPTS_MAX).toBe(64);
+  const book = createEarlyHellos();
+  const ids = runIds(EARLY_RECEIPTS_MAX + 1, 300);
+  for (const id of ids) book.receipt(7, saved("receipt_stopped", id));
+  const [answer] = book.withReceipts([full(A, [])], () => 7);
+  expect(answer!.receiptsAfter).toEqual(ids.slice(0, EARLY_RECEIPTS_MAX));
 });

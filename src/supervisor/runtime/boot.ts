@@ -523,15 +523,27 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     });
   };
   const front = deps.frontDoor;
-  // 2단계를 받아들이기 전에 받은 전체 점유 답(D-178). 서버의 deliver가 적고(stage < 2일 때만) 2단계가 장부를 읽은 뒤 한 번 읽는다.
+  // 2단계를 받아들이기 전에 받은 전체 점유 답(D-178)과 장부가 처음 받은 종료·정리 영수증(D-179). 서버의 deliver와 답 줄이 적고(stage < 2일
+  // 때만), 2단계가 장부를 읽은 뒤 한 번, 5단계가 그 뒤에 받은 것까지 다시 읽는다. 2단계를 받아들이는 동기 구간(kickRestore의 stage)이
+  // 모으기를 닫는 경계다.
   const earlyHellos = createEarlyHellos();
+  // 지금 인정된 그 주체의 연결 번호(서버의 recognized). 서버 전이거나 없거나 둘 이상이거나 던지면 null이다.
+  const recognizedNow = (executorId: string): number | null => {
+    try {
+      return server === null ? null : server.recognized(executorId);
+    } catch {
+      return null;
+    }
+  };
   let restorer: Restorer;
   try {
     const ports: RestorePorts = {
       stopAuthority: { latestStop: () => inStep(() => front.stopAuthority.latestStop()) },
       publications: { lookup: (frontJobId) => inStep(() => front.publications.lookup(frontJobId)) },
       peers: createPeers({ front: { contracts: () => inStep(() => front.peers.contracts()) }, table, get restorer() { return restorer; }, expectedPolicy: settings.expectedPolicyRevision }),
-      occupancy: { occupancy: async () => table().occupancy(restorer) },
+      // 연결 표의 full 답에 그 연결에서 인사 뒤에 장부가 처음 받은 종료·정리 영수증을 붙인다(D-179): 2단계가 그 영수증보다 낡은 인사
+      // 항목을 상태 충돌·종료·다시 묻기에서 뺀다.
+      occupancy: { occupancy: async () => earlyHellos.withReceipts(table().occupancy(restorer), recognizedNow) },
       earlier: earlyHellos,
     };
     restorer = make.restorer(ledger, ports, ledgerClock, requiredPeers);
@@ -862,6 +874,10 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         alertLedger(note);
       },
       credentials: issuance.credentials,
+      // 2단계를 받아들인 뒤에는 2단계를 다시 부르지 않으므로 붙들지 않는다.
+      applied: (forward, outcome) => {
+        if (stage < 2) earlyHellos.receipt(forward.connection, outcome);
+      },
     });
     holder.lines = lines;
     const ready = lines;
