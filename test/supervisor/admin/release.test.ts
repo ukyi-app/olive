@@ -141,13 +141,14 @@ const holdsOf = (sources: AdminSources, ports: ReleasePorts) => {
 const ledgerRefused = (refusal: LedgerRefusal): AdminReply => ({ kind: "refused", reason: "ledger_refused", refusal });
 
 describe("말의 꼴", () => {
-  test("명령 표는 자리 풀기 다섯을 더하고, 칸 이름은 장부 연산의 입력 이름이며, 장부의 거절 이름·실행 상태와 같은 목록을 쓴다", () => {
-    expect(ADMIN_COMMANDS).toEqual(["status", "test-job", "holds", "close-unconfirmed", "abandon-result", "close-store-reset", "release-hold"]);
+  test("명령 표는 자리 풀기 여섯을 더하고, 칸 이름은 장부 연산의 입력 이름이며, 장부의 거절 이름·실행 상태와 같은 목록을 쓴다", () => {
+    expect(ADMIN_COMMANDS).toEqual(["status", "test-job", "holds", "close-unconfirmed", "abandon-result", "close-store-reset", "release-hold", "waive-finalize"]);
     expect(RELEASE_FIELDS).toEqual({
       "close-unconfirmed": ["runId", "fromState", "podName", "podStartedAt"],
       "abandon-result": ["runId", "reason", "stopReceiptId"],
       "close-store-reset": ["runId", "fromState", "podName", "podStartedAt"],
       "release-hold": ["executorId", "runId", "runGeneration", "observation", "podName", "podStartedAt"],
+      "waive-finalize": ["executorId", "runId", "checkedBy", "podName", "podStartedAt"],
     });
     expect([...LEDGER_REFUSALS]).toEqual([...REFUSALS]);
     expect([...RUN_STATES]).toEqual([...LEDGER_RUN_STATES]);

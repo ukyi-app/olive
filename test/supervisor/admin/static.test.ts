@@ -1,5 +1,5 @@
-// 관리 통로의 정적 확인: 효과는 시험 작업 넣기(test-job.ts)의 장부 쓰기 recordToolRequest 하나와 자리 풀기(release.ts)의 장부 쓰기 셋
-// (closeRunByOperator·abandonResult·releaseSlotHold)뿐이고 송신은 없으며, 도구 처리기의 포트를 다시 쓰지 않고(S42), 관리 진입점은 이 폴더의
+// 관리 통로의 정적 확인: 효과는 시험 작업 넣기(test-job.ts)의 장부 쓰기 recordToolRequest 하나와 자리 풀기(release.ts)의 장부 쓰기 넷
+// (closeRunByOperator·abandonResult·releaseSlotHold·waiveFinalize)뿐이고 송신은 없으며, 도구 처리기의 포트를 다시 쓰지 않고(S42), 관리 진입점은 이 폴더의
 // 말과 붙는 쪽만 끌어온다. 실제 조립에서 부른 장부 메서드·장부 파일·송신 수는 admin.test.ts·test-job.test.ts·release.test.ts가 본다.
 import { expect, test } from "bun:test";
 import { dirname, join, relative } from "node:path";
@@ -16,18 +16,18 @@ const code = async (file: string) => strip(await readText(file));
 const ADMIN_DIR = "src/supervisor/admin/";
 // 관리 통로 폴더가 꺼낼 수 있는 장부 멤버(부르든 꺼내든). 상태 읽기는 조립이 넘긴 view(복원기의 statusView → Ledger.peekStatus)라 없다.
 // test-job.ts는 조립이 담아 넘긴 셋을 꺼낸다: 쓰기 recordToolRequest, 소유자 입력과 대기 부탁이 배정될 수 있는지 볼 읽기 둘.
-// release.ts는 조립이 담아 넘긴 다섯을 꺼낸다: 자리 풀기의 쓰기 셋과 고장을 표시하지 않는 읽기 둘(peekHolds, 두 닫기의 앞 상태 peekRunState).
+// release.ts는 조립이 담아 넘긴 여섯을 꺼낸다: 자리 풀기의 쓰기 넷과 고장을 표시하지 않는 읽기 둘(peekHolds, 두 닫기의 앞 상태 peekRunState).
 const LEDGER_MEMBERS: Record<string, readonly string[]> = {
   "test-job.ts": ["recordToolRequest", "listInputs", "listWaitingToolRequests"],
-  "release.ts": ["closeRunByOperator", "abandonResult", "releaseSlotHold", "peekHolds", "peekRunState"],
+  "release.ts": ["closeRunByOperator", "abandonResult", "releaseSlotHold", "waiveFinalize", "peekHolds", "peekRunState"],
 };
 // 장부 쓰기. 허용한 파일에서도 쓰기마다 정확히 한 자리에서 꺼낸다.
-const LEDGER_WRITES = ["recordToolRequest", "closeRunByOperator", "abandonResult", "releaseSlotHold"] as const;
+const LEDGER_WRITES = ["recordToolRequest", "closeRunByOperator", "abandonResult", "releaseSlotHold", "waiveFinalize"] as const;
 // 장부 포트를 점 접근 밖의 값으로 쓰는 자리. 이것 밖에서 ledger를 값으로 쓰면(구조 분해, 별칭, 인자로 넘기기) 멤버 검사가 그 뒤의 접근을
 // 보지 못한다. test-job.ts는 포트 타입, 쓰기를 꺼내려는 별칭 하나, 쓰기를 부를 때의 this 하나만 둔다.
 const LEDGER_VALUES: Record<string, readonly string[]> = {
   "test-job.ts": ['readonly ledger: Pick<Ledger, "recordToolRequest" | "listInputs" | "listWaitingToolRequests">;', "const ledger = ports.ledger;", "record.call(ledger, input)"],
-  "release.ts": ['readonly ledger: Pick<Ledger, "closeRunByOperator" | "abandonResult" | "releaseSlotHold" | "peekHolds" | "peekRunState">;', "const ledger = ports.ledger;", ".call(ledger, input)"],
+  "release.ts": ['readonly ledger: Pick<Ledger, "closeRunByOperator" | "abandonResult" | "releaseSlotHold" | "waiveFinalize" | "peekHolds" | "peekRunState">;', "const ledger = ports.ledger;", ".call(ledger, input)"],
 };
 // 폴더 안에서 import할 수 있는 것. 장부는 상태 읽기(status.ts)만, 그것도 공개 면(index.ts)으로만 본다.
 const IMPORTS: Record<string, readonly string[]> = {
@@ -99,7 +99,7 @@ function adminProblems(name: string, source: string): string[] {
   return problems;
 }
 
-test("정적: 관리 통로 폴더는 장부를 test-job.ts의 recordToolRequest 하나와 읽기 둘, release.ts의 자리 풀기 쓰기 셋과 읽기 하나로만 꺼내고(구조 분해·별칭으로 꺼내는 것도 센다), 연결에 싣거나 도구 처리기의 포트를 쓰는 글이 없으며, 듣는 곳은 listener.ts 하나다", async () => {
+test("정적: 관리 통로 폴더는 장부를 test-job.ts의 recordToolRequest 하나와 읽기 둘, release.ts의 자리 풀기 쓰기 넷과 읽기 둘로만 꺼내고(구조 분해·별칭으로 꺼내는 것도 센다), 연결에 싣거나 도구 처리기의 포트를 쓰는 글이 없으며, 듣는 곳은 listener.ts 하나다", async () => {
   const files = await list(`${ADMIN_DIR}*.ts`);
   expect(files.map((file) => file.slice(ADMIN_DIR.length))).toEqual(Object.keys(IMPORTS).sort());
   for (const file of files) expect(adminProblems(file.slice(ADMIN_DIR.length), await code(file)), file).toEqual([]);
@@ -182,10 +182,10 @@ test("정적: 조립이 시험 작업 넣기에 넘기는 묶음은 설정이 �
   expect(testJobBlockCalls(boot.replace("settings.testJobs === true\n", "true\n"))).toBeNull();
 });
 
-// 조립이 자리 풀기에 넘기는 묶음(boot.ts의 const release). 설정 없이 늘 만들고, 부르는 것은 장부 쓰기 셋·고장을 표시하지 않는 읽기 peekHolds와
+// 조립이 자리 풀기에 넘기는 묶음(boot.ts의 const release). 설정 없이 늘 만들고, 부르는 것은 장부 쓰기 넷·고장을 표시하지 않는 읽기 peekHolds와
 // 박자 기한의 판정·단조 시계·기록 한 줄뿐이다. 문은 조립의 변수만 읽는다(끝낼 사유를 붙잡는 look()·haltReason()·박자 유효 문·장부 읽기를 부르지 않는다).
 const RELEASE_HEAD = "  const release: ReleasePorts = Object.freeze({\n";
-const RELEASE_BLOCK_CALLS = ["Object.freeze", "ledger.closeRunByOperator", "ledger.abandonResult", "ledger.releaseSlotHold", "ledger.peekHolds", "ledger.peekRunState", "if", "if", "if", "pastLimit", "pastLimit", "log"];
+const RELEASE_BLOCK_CALLS = ["Object.freeze", "ledger.closeRunByOperator", "ledger.abandonResult", "ledger.releaseSlotHold", "ledger.waiveFinalize", "ledger.peekHolds", "ledger.peekRunState", "if", "if", "if", "pastLimit", "pastLimit", "log"];
 function releaseBlockCalls(boot: string): string[] | null {
   const start = boot.indexOf(RELEASE_HEAD);
   if (start < 0 || boot.indexOf(RELEASE_HEAD, start + 1) >= 0) return null;
@@ -194,7 +194,7 @@ function releaseBlockCalls(boot: string): string[] | null {
   return [...boot.slice(start + RELEASE_HEAD.length, end).matchAll(/([\w$.]+)\s*\(/g)].map((match) => match[1]!);
 }
 
-test("정적: 조립이 자리 풀기에 넘기는 묶음은 설정과 무관하게 늘 있고, 장부 쓰기 셋과 고장을 표시하지 않는 읽기 하나, 래치 없는 문, 기록 한 줄만 담는다", async () => {
+test("정적: 조립이 자리 풀기에 넘기는 묶음은 설정과 무관하게 늘 있고, 장부 쓰기 넷과 고장을 표시하지 않는 읽기 둘, 래치 없는 문, 기록 한 줄만 담는다", async () => {
   const boot = await code("src/supervisor/runtime/boot.ts");
   expect(releaseBlockCalls(boot)).toEqual(RELEASE_BLOCK_CALLS);
   // 묶음은 설정 분기 안에 있지 않다(시험 작업 묶음과 달리 null이 없다).

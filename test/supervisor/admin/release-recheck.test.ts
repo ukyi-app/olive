@@ -137,8 +137,8 @@ test("F1 정적: release.ts에는 await·async·then·마이크로태스크가 �
   const call = source.indexOf(".call(ledger, input)");
   expect(read).toBeGreaterThan(0);
   expect(call).toBeGreaterThan(read);
-  // 사이에 있는 장부 멤버는 쓰기 함수를 꺼내는 한 줄의 셋뿐이다.
-  expect([...source.slice(read + 1, call).matchAll(/\bledger\.([\w$]+)/g)].map((m) => m[1])).toEqual(["abandonResult", "releaseSlotHold", "closeRunByOperator"]);
+  // 사이에 있는 장부 멤버는 쓰기 함수를 꺼내는 한 줄의 넷뿐이다.
+  expect([...source.slice(read + 1, call).matchAll(/\bledger\.([\w$]+)/g)].map((m) => m[1])).toEqual(["abandonResult", "releaseSlotHold", "waiveFinalize", "closeRunByOperator"]);
 });
 
 test("F1: 앞 상태 칸을 더한 요청 한 줄은 가장 긴 값에서도 1,024바이트 안이다", () => {
