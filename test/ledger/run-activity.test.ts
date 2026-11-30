@@ -223,12 +223,15 @@ test("저장소 비움 닫기(store_reset)와 다른 거절의 차례는 그대�
   must(answer(ledger, s, "running", NOW + 50_000));
   // 31초 한도 전의 파드는 앞 차례의 거절이다.
   expect(close(ledger, s, NOW + 30_000)).toEqual({ ok: false, reason: "pod_started_too_early" });
-  // 종료가 확인된 실행: 그 뒤의 활동 보고가 있어도 store_reset은 판 9 그대로 닫는다.
+  // 종료가 확인된 실행: 파드보다 늦은 활동 보고가 있어도 store_reset은 판 9 그대로 닫는다. 종료 확인 뒤의 답은 진행 중이 아닌 실행의
+  // 답이라 시각을 올리지 않는다(활동 시각은 종료 확인 전에 받은 보고의 것이다).
   const other = ready(open(tempPath()));
   const c = startedWorker(other);
   must(other.applyReceipt(accepted(c, NOW), c.from));
-  must(other.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId: c.runId, exit: "completed", bodyDigest: digest("stopped:c"), now: NOW + 1 }, c.from));
-  must(answer(other, c, "stopping", NOW + 50_000));
+  must(answer(other, c, "running", NOW + 50_000));
+  must(other.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId: c.runId, exit: "completed", bodyDigest: digest("stopped:c"), now: NOW + 50_001 }, c.from));
+  must(answer(other, c, "stopping", NOW + 60_000));
+  expect(state(other, c.runId)).toBe("checking");
   expect(reported(other, c.runId)).toBe(NOW + 50_000);
   expect(must(other.closeRunByOperator({ runId: c.runId, checkedBy: "store_reset", podName: POD, podStartedAt: NOW + 40_000, now: CLOSE_AT })).run.state).toBe("not_started");
 });

@@ -200,6 +200,25 @@ const ACTIVE_REPORTED = (state: RunStatus["state"]) => !["finalized", "not_start
 // 실행기가 아직 끝내지 않았다고 답한 상태. 장부에 종료 확인이 있는데 이 상태면 양쪽이 어긋난 것이다.
 const RUNNING_REPORTED = (state: RunStatus["state"]) => ["preparing", "running", "stopping", "unknown_running"].includes(state);
 
+// 같은 (실행, 실행기, 세대)의 관측을 둘까지 남긴다. 처음 받은 것은 run_sightings의 첫 관측이다(#sight는 있는 줄을 덮지 않는다).
+// 활동 상태(RUNNING_REPORTED, 장부의 ACTIVE_REPORTED와 같은 넷) 가운데 가장 늦게 받은 것은 run_activity의 최댓값 몫이다(판 10).
+// 첫 것만 남기면 포트가 한 묶음에 partial/finalized와 full/running을 함께 줄 때 finalized가 앞이면 활동이 사라진다. 둘째 것은
+// #sight에서 관측 줄을 더하지 않고 활동 시각만 올린다. 답의 차례와 무관하게 같은 두 줄이 된다.
+function keepSightings(seen: readonly RunSightingObservation[]): RunSightingObservation[] {
+  const first = new Map<string, RunSightingObservation>();
+  const latest = new Map<string, RunSightingObservation>();
+  for (const one of seen) {
+    const key = JSON.stringify([one.status.run_id, one.executorId, one.status.run_generation]);
+    if (!first.has(key)) first.set(key, one);
+    const before = latest.get(key);
+    if (RUNNING_REPORTED(one.status.state) && (before === undefined || one.receivedAt > before.receivedAt)) latest.set(key, one);
+  }
+  return [...first].flatMap(([key, one]) => {
+    const active = latest.get(key);
+    return active === undefined || active === one ? [one] : [one, active];
+  });
+}
+
 export class Restorer {
   #done = 0;
   #running = false;
@@ -408,16 +427,10 @@ export class Restorer {
             }
           }
         }
-        // 앞 시도에서 적지 못한 것을 먼저 둔다. 같은 (실행, 실행기, 세대)면 앞의 것이 첫 관측이다(#sight는 있는 줄을 덮지 않는다).
+        // 앞 시도에서 적지 못한 것을 먼저 둔다. 같은 (실행, 실행기, 세대)면 앞의 것이 첫 관측이다.
         // 점유 차단보다 먼저 붙들어, 차단 쓰기가 실패해도 이번에 받은 관측을 잃지 않는다.
-        // 실패가 거듭돼도 목록이 자라지 않게 같은 열쇠는 하나만 둔다.
-        const keys = new Set<string>();
-        const pending = [...this.#unsavedSightings, ...sightings].filter((seen) => {
-          const key = JSON.stringify([seen.status.run_id, seen.executorId, seen.status.run_generation]);
-          if (keys.has(key)) return false;
-          keys.add(key);
-          return true;
-        });
+        // 실패가 거듭돼도 목록이 자라지 않게 같은 열쇠는 둘까지만 둔다(keepSightings: 첫 관측과 가장 늦은 활동).
+        const pending = keepSightings([...this.#unsavedSightings, ...sightings]);
         this.#unsavedSightings = pending;
         if (observations.length > 0) {
           const written = this.ledger.holdSlots(RESTORE_KEY, observations, this.clock());

@@ -1655,6 +1655,12 @@ const RENEWABLE_REPORTED: readonly RunState[] = ["preparing", "running"];
 // unknown_running도 센다: 실행기가 물려받은 기록을 끝냈는지 모른다는 말이라, 옛 컨테이너가 남았을 수 있다. 대가로 새 파드가 옛 기록을 계속
 // 이렇게 알리면 파드를 바꿔도 관리자 닫기가 거절되고, 저장소를 비운 뒤에만 닫힌다(ledger.md "관리자가 실패로 닫기").
 const ACTIVE_REPORTED: readonly RunState[] = ["preparing", "running", "stopping", "unknown_running"];
+// 활동을 적는 장부 상태(판 10): 그 실행이 장부에서 아직 진행 중이다. 종료 확인이 없고 끝나지 않은 넷으로, 관리자 닫기(pod_replaced)가
+// 받는 앞 상태(stopping·unknown_running)와 그리로 갈 수 있는 상태(preparing·running)다. 이 밖은 답·영수증이 와도 시각을 올리지 않는다:
+// queued는 시작 지시 전이라 그 실행이 돌 수 없고, not_started(관리자·D-90 닫기 포함)·finalized는 끝났고, checking·ready_result·
+// failed_stopped·cleanup_pending은 종료 확인 뒤라 unknown_running·stopping으로 돌아가는 전이가 없어(states.ts) 파드 교체 닫기에 쓰일
+// 일이 없다(stop_confirmed). 답 길(#sight)과 영수증 길(applyReceipt)이 같은 #noteActivity에서 이 목록을 본다.
+const ACTIVITY_STATES: readonly LedgerRunState[] = ["preparing", "running", "stopping", "unknown_running"];
 const COVERAGES = ["full", "partial"] as const;
 
 // D-90 닫기가 받는 앞 상태(작업자). 전이표의 두 줄(preparing·unknown_running → not_started)과 같다.
@@ -3048,6 +3054,7 @@ export class Ledger {
   // 양성 관측을 적는 한 자리. 같은 (실행, 실행기, 세대)의 줄이 있으면 그대로 둔다(첫 관측을 덮지 않는다).
   // 지정 실행기·같은 세대인지와 not_known이 아닌지는 트리거와 CHECK가 다시 본다. 어긋나면 트랜잭션째 거절된다.
   // 활동 상태(ACTIVE_REPORTED)의 답이면 같은 트랜잭션에서 마지막 활동 보고 시각도 올린다(첫 관측만 남기는 run_sightings와 달리 매번).
+  // 장부에서 진행 중이 아닌 실행(닫힌 실행의 running 답, 대기 실행의 답)은 #noteActivity가 거르고 관측 줄만 남는다.
   #sight(executorId: string, status: RunStatus, coverage: (typeof COVERAGES)[number], answeredAt: number | null, now: number): void {
     if (ACTIVE_REPORTED.includes(status.state)) this.#noteActivity(status.run_id, executorId, status.run_generation as number, now);
     const seen = this.#db.query("SELECT 1 AS x FROM run_sightings WHERE run_id = ? AND executor_id = ? AND run_generation = ?").get(status.run_id, executorId, status.run_generation);
@@ -3062,10 +3069,17 @@ export class Ledger {
   // 줄이 있으면 UPDATE로만 올린다: 이관 0010의 INSERT 트리거는 UPSERT의 INSERT에도 먼저 돌아 있는 줄을 막는다.
   // 쓰기를 건너뛰는 간격은 두지 않는다: 늦게 적으면 거절할 닫기를 받는 쪽으로 틀린다. 그래서 활동 보고마다 장부 쓰기가 한 문장 는다.
   // 지정 실행기·같은 세대인지는 부르는 쪽이 이미 보았고 트리거가 다시 본다. 어긋나면 트랜잭션째 거절된다.
+  // 장부에서 그 실행이 진행 중(ACTIVITY_STATES)일 때만 적는다. 상태는 이 트랜잭션의 지금 줄이다: 답은 #moveLost 전에, 새 영수증은
+  // #effect 뒤에 부르지만, 접수·시작 영수증의 효과(preparing → running)는 이 목록을 넘나들지 않는다. 원 SQL 트리거는 이 조건을 보지
+  // 않는다: 더 적힌 시각은 닫기를 더 거절하는 쪽으로만 바꾸고, 트리거에 두면 코드와 어긋날 때 답·영수증의 트랜잭션째 거절되어 관측과
+  // ack를 잃는다(ledger.md "마지막 활동 보고").
   #noteActivity(runId: string, executorId: string, runGeneration: number, at: number): void {
     if (!this.#activity) return;
-    const row = this.#db.query("SELECT last_reported_at AS at FROM run_activity WHERE run_id = ?").get(runId) as { at: number } | null;
-    if (row === null) {
+    const row = this.#db
+      .query("SELECT r.state AS state, a.last_reported_at AS at FROM runs r LEFT JOIN run_activity a ON a.run_id = r.run_id WHERE r.run_id = ?")
+      .get(runId) as { state: LedgerRunState; at: number | null } | null;
+    if (row === null || !ACTIVITY_STATES.includes(row.state)) return;
+    if (row.at === null) {
       this.#db.query("INSERT INTO run_activity (run_id, executor_id, run_generation, last_reported_at) VALUES (?, ?, ?, ?)").run(runId, executorId, runGeneration, at);
     } else if (at > safe(row.at, "run_activity.last_reported_at")) {
       this.#db.query("UPDATE run_activity SET last_reported_at = ? WHERE run_id = ?").run(at, runId);
@@ -3876,10 +3890,11 @@ export class Ledger {
       // 같은 밀리초나 뒤로 간 시계에서 순서를 말하지 않는다. 틀리면 경보가 빠지는 쪽보다 남는 쪽을 고른다.
       const lateStart = r.action === "receipt_started" && r.receiptId !== row.started_receipt_id && this.#closedAfterStart(row);
       const alarm: { alarm?: ReceiptAlarm } = lateStart ? { alarm: "closed_run_started" } : {};
-      // 닫히지 않은 실행의 접수·시작 영수증은 활동 보고다(판 10의 run_activity, 받은 시각). 재전송(duplicate)도 센다: 실행기 저장소에 그
-      // 실행의 기록이 아직 남아 ack를 기다린다는 말이다. 닫힌 실행의 늦은 영수증, 대기 실행(#effect가 거절), 다른 본문의 충돌은 세지 않는다.
-      // 종료·정리·세션 인수 영수증은 활동이 아니다(결과 보고도 아니다, recordReport).
-      const active = (r.action === "receipt_accepted" || r.action === "receipt_started") && row.state !== "queued" && !this.#closedAfterStart(row);
+      // 접수·시작 영수증은 활동 보고다(판 10의 run_activity, 받은 시각). 재전송(duplicate)도 센다: 실행기 저장소에 그 실행의 기록이 아직
+      // 남아 ack를 기다린다는 말이다. 장부에서 진행 중이 아닌 실행(대기, 닫히거나 끝난 실행, 종료 확인 뒤)의 영수증은 답 길과 같은 목록으로
+      // #noteActivity가 거른다: 정상 finalized 뒤 접수 영수증의 재전송도, 닫힌 실행의 늦은 영수증도 시각을 올리지 않는다(ack·경보는 그대로).
+      // 다른 본문의 충돌은 여기 닿지 않는다. 종료·정리·세션 인수 영수증은 활동이 아니다(결과 보고도 아니다, recordReport).
+      const active = r.action === "receipt_accepted" || r.action === "receipt_started";
       if (seen === "duplicate") {
         if (active) this.#noteActivity(row.run_id, row.executor_id, row.run_generation, r.now);
         return { ok: true as const, delivery: "duplicate" as const, ack: r.receiptId, ...alarm };
