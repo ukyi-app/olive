@@ -2,8 +2,8 @@
 // 새 명령은 protocol.ts의 ADMIN_COMMANDS와 이 파일의 처리기 표에 함께 더한다. 처리기 표의 타입이 명령마다 처리기 하나를 요구한다.
 // 함정: 처리기는 도구 처리기의 포트(RunningSupervisor.tools)를 받지 않는다. 그 포트는 본체의 부탁을 소유자로 가르는 길이고, 관리 통로는
 // 소유자를 가리지 않는 읽기를 쓴다. 둘을 섞으면 본체가 남의 부탁을 알게 된다(tools-adapter.md "관리 통로").
-// status·holds는 감독의 어떤 상태도 바꾸지 않는다. 장부에 쓰는 명령은 test-job과 자리 풀기 쓰기 넷이다. test-job의 포트(TestJobPorts)는 조립이
-// 설정이 켜졌을 때만 주고, 자리 풀기의 포트(ReleasePorts)는 조립이 늘 준다(release.ts). 자리 풀기 포트가 없으면(조립 밖의 시험) 다섯 명령은 disabled다.
+// status·holds는 감독의 어떤 상태도 바꾸지 않는다. 장부에 쓰는 명령은 test-job과 자리 풀기 쓰기 다섯이다. test-job의 포트(TestJobPorts)는 조립이
+// 설정이 켜졌을 때만 주고, 자리 풀기의 포트(ReleasePorts)는 조립이 늘 준다(release.ts). 자리 풀기 포트가 없으면(조립 밖의 시험) 여섯 명령은 disabled다.
 import { type AdminArgs, type AdminCommand, type AdminReply, encodeReply, parseRequest, type ReleaseCommand } from "./protocol.ts";
 import { holdsHandler, type ReleasePorts, releaseHandler } from "./release.ts";
 import { type AdminSources, readStatus } from "./status.ts";
@@ -30,6 +30,7 @@ export function createAdminHandlers(sources: AdminSources, testJob: TestJobPorts
     "abandon-result": write("abandon-result"),
     "close-store-reset": write("close-store-reset"),
     "release-hold": write("release-hold"),
+    "waive-finalize": write("waive-finalize"),
   });
 }
 

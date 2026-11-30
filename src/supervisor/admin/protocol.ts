@@ -31,23 +31,26 @@ export const STATUS_SCHEMA = "olive-supervisor-status/v1";
 export const STATUS_MAX_COUNT = 1_000_000;
 
 // 관리 명령. 새 명령은 이 표와 commands.ts의 처리기 표에 함께 더한다.
-export const ADMIN_COMMANDS = ["status", "test-job", "holds", "close-unconfirmed", "abandon-result", "close-store-reset", "release-hold"] as const;
+export const ADMIN_COMMANDS = ["status", "test-job", "holds", "close-unconfirmed", "abandon-result", "close-store-reset", "release-hold", "waive-finalize"] as const;
 export type AdminCommand = (typeof ADMIN_COMMANDS)[number];
 
 // 자리 풀기(D-149 ④, D-156)의 쓰기 명령과 칸. 장부 쓰기마다 명령 하나다: 관리자 닫기(closeRunByOperator, pod_replaced), 결과 포기
-// (abandonResult), 저장소 비움 닫기(closeRunByOperator, store_reset), 점유 관측 풀기(releaseSlotHold). 칸의 차례는 관리 진입점의 argv
-// 차례이고, 칸 이름은 장부 연산의 입력 이름 그대로다(CLI·통로·장부가 같은 이름을 쓴다). 확인 방법(checkedBy)은 명령이 정하고 시각(now)은
-// 감독이 읽으므로 칸이 아니다. 값은 모두 문자열로 싣고 감독이 장부의 꼴로 본다(release.ts). 이 파일은 장부를 import하지 않는다.
+// (abandonResult), 저장소 비움 닫기(closeRunByOperator, store_reset), 점유 관측 풀기(releaseSlotHold), 닫힌 실행의 확정 멈춤(waiveFinalize,
+// D-173 출구, 판 10). 칸의 차례는 관리 진입점의 argv 차례이고, 칸 이름은 장부 연산의 입력 이름 그대로다(CLI·통로·장부가 같은 이름을 쓴다).
+// 닫기·풀기의 확인 방법(checkedBy)은 명령이 정하고 시각(now)은 감독이 읽으므로 칸이 아니다. 확정 멈춤의 checkedBy는 장부의 목록
+// (FINALIZE_WAIVER_CHECKS, 처음에는 store_reset 하나)이 늘 수 있어 결과 포기의 reason처럼 칸으로 싣는다. 값은 모두 문자열로 싣고 감독이 장부의 꼴로 본다(release.ts). 이 파일은 장부를 import하지 않는다.
 // fromState는 장부 입력이 아니다: 두 닫기에서 CLI가 holds로 본 앞 상태(그 줄의 state)이고, 감독이 쓰기 직전 같은 동기 구간에서 지금
 // 줄과 견준다(다르면 state_changed, D-156의 재조회). 근거 줄의 fromState와 같은 이름이다. 결과 포기는 종료 영수증 ID, 점유 관측 풀기는
-// 관측 번호·세대로 이미 그 줄에 묶여 장부가 거절한다.
-export const RELEASE_COMMANDS = ["close-unconfirmed", "abandon-result", "close-store-reset", "release-hold"] as const;
+// 관측 번호·세대로 이미 그 줄에 묶여 장부가 거절한다. 확정 멈춤의 executorId는 관리자가 저장소를 비운 실행기이고, 그 실행의 지정
+// 실행기와 다르면 장부가 reference_mismatch로 거절한다(다른 실행기의 파드로 멈추지 않는다). 점유 관측 풀기와 같이 실행기, 실행 차례다.
+export const RELEASE_COMMANDS = ["close-unconfirmed", "abandon-result", "close-store-reset", "release-hold", "waive-finalize"] as const;
 export type ReleaseCommand = (typeof RELEASE_COMMANDS)[number];
 export const RELEASE_FIELDS: { readonly [Command in ReleaseCommand]: readonly string[] } = {
   "close-unconfirmed": ["runId", "fromState", "podName", "podStartedAt"],
   "abandon-result": ["runId", "reason", "stopReceiptId"],
   "close-store-reset": ["runId", "fromState", "podName", "podStartedAt"],
   "release-hold": ["executorId", "runId", "runGeneration", "observation", "podName", "podStartedAt"],
+  "waive-finalize": ["executorId", "runId", "checkedBy", "podName", "podStartedAt"],
 };
 export const isReleaseCommand = (value: unknown): value is ReleaseCommand => typeof value === "string" && (RELEASE_COMMANDS as readonly string[]).includes(value);
 
@@ -73,6 +76,7 @@ const EXECUTOR_REF = /^[A-Za-z0-9][A-Za-z0-9._:/@+=-]{0,199}$/;
 
 // 관리 진입점이 holds·자리 풀기를 받았을 때 stdout에 쓰는 한 줄의 판. 칸을 바꾸면 판을 올린다(CLI는 따로 배포된다).
 export const HOLDS_SCHEMA = "olive-holds/v2";
+// 자리 풀기 답(release)의 칸은 판 10에서도 그대로라 v1이다: 확정 멈춤의 outcome(waived)은 그 명령을 보낸 쪽만 받는다.
 export const RELEASE_SCHEMA = "olive-release/v1";
 // 장부의 실행 상태(ledger/states.ts의 LEDGER_RUN_STATES와 같은 차례, 시험이 대조한다).
 export const RUN_STATES = ["queued", "preparing", "running", "stopping", "checking", "ready_result", "finalized", "not_started", "failed_stopped", "unknown_running", "cleanup_pending"] as const;
@@ -117,10 +121,12 @@ export interface Holds {
   readonly slotHolds: readonly HoldObservation[];
   readonly truncated: boolean;
 }
-// 자리 풀기 쓰기의 답. outcome: closed(관리자 닫기·저장소 비움 닫기), abandoned(결과 포기), hold_released(점유 관측 풀기).
+// 자리 풀기 쓰기의 답. outcome: closed(관리자 닫기·저장소 비움 닫기), abandoned(결과 포기), hold_released(점유 관측 풀기),
+// waived(닫힌 실행의 확정 멈춤).
 // released: 이 쓰기의 대상(실행 줄, 점유 관측)이 작업자 자리를 놓았다. 결과 포기는 false다(failed_stopped는 확정·정리 영수증 뒤에 놓는다).
+// 확정 멈춤도 false다: 그 실행은 닫을 때 이미 자리를 놓았고 이 쓰기는 자리를 바꾸지 않는다.
 // slotFree: 쓰기 뒤에 읽은 "작업자 자리를 쓸 수 있다". 다른 실행·점유 관측이 막으면 released가 true여도 false다. 읽지 못하면 null.
-export const RELEASE_OUTCOMES = ["closed", "abandoned", "hold_released"] as const;
+export const RELEASE_OUTCOMES = ["closed", "abandoned", "hold_released", "waived"] as const;
 export type ReleaseOutcome = (typeof RELEASE_OUTCOMES)[number];
 // 쓰기 명령마다 성공 답이 가질 outcome·released. 관리 진입점이 답을 요청과 대조한다(client.ts의 exitFor): 다르면 적혔는지 모른다.
 export const RELEASE_EXPECTED: { readonly [Command in ReleaseCommand]: { readonly outcome: ReleaseOutcome; readonly released: boolean } } = {
@@ -128,6 +134,7 @@ export const RELEASE_EXPECTED: { readonly [Command in ReleaseCommand]: { readonl
   "abandon-result": { outcome: "abandoned", released: false },
   "close-store-reset": { outcome: "closed", released: true },
   "release-hold": { outcome: "hold_released", released: true },
+  "waive-finalize": { outcome: "waived", released: false },
 };
 export interface ReleaseAnswer {
   readonly outcome: ReleaseOutcome;
@@ -226,6 +233,9 @@ export const LEDGER_REFUSALS = [
   "report_pending",
   "outcome_unknown",
   "failed_at_unknown",
+  "not_operator_closed",
+  "waiver_exists",
+  "finalize_not_due",
 ] as const;
 export type LedgerRefusal = (typeof LEDGER_REFUSALS)[number];
 

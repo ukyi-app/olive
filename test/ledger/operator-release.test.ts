@@ -14,6 +14,8 @@ import { clock, digest, id, must, NOW, open, ready, session, startedWorker, temp
 const FILE = "0009-operator-release.sql";
 const VERSION = loadMigrations().findIndex((m) => m.name === FILE) + 1;
 const BEFORE = () => loadMigrations().slice(0, VERSION - 1);
+// 판 9까지의 목록. 이관 시험은 8 → 9 한 걸음을 본다: 뒤의 판(판 10의 0010)은 그 판의 시험이 같은 꼴로 본다(ledger-v10.test.ts).
+const THROUGH = () => loadMigrations().slice(0, VERSION);
 const POD = "worker-diagnosis-9a1b-z7qp";
 // 시작 지시를 NOW에 낸 실행은 NOW + 31000부터 관리자가 닫을 수 있다. 저장소 비움 닫기의 기본 시각은 그 뒤다.
 const LATER = NOW + 60_000;
@@ -145,7 +147,7 @@ const release = (ledger: Ledger, hold: { runId: string; runGeneration: number; o
 test("이관: 빈 장부는 판 9까지 적용하고 새 근거 표 둘과 버린 실행의 받은 기록 표는 비어 있으며 not_started로 가는 저장소 비움 전이 셋이 있다", () => {
   expect(VERSION).toBe(9);
   const path = tempPath();
-  open(path).close();
+  open(path, { migrations: THROUGH() }).close();
   expect(rows(path, "SELECT version, name FROM ledger_migrations WHERE version >= ? ORDER BY version", VERSION - 1)).toEqual([
     { version: VERSION - 1, name: "0008-stop-exit.sql" },
     { version: VERSION, name: FILE },
@@ -178,7 +180,7 @@ test("이관: 판 8 장부를 판 9로 올리면 기존 줄은 그대로이고, 
   const eight = objects();
   const transitionsBefore = transitions();
 
-  const upgraded = openLedger(path, { clock, mode: "reopen" });
+  const upgraded = openLedger(path, { clock, mode: "reopen", migrations: THROUGH() });
   expect(upgraded).toMatchObject({ ok: true, migrated: { from: VERSION - 1, to: VERSION } });
   if (upgraded.ok) upgraded.ledger.close();
   expect(kept()).toEqual(before);
@@ -259,7 +261,7 @@ test("이관: 판 9 이관이 커밋 전에 끊기면 판 8 장부 그대로이�
   expect(eight).toMatchObject({ ok: true, migrated: { from: VERSION - 1, to: VERSION - 1 } });
   if (eight.ok) eight.ledger.close();
 
-  const resumed = openLedger(path, { clock, mode: "reopen" });
+  const resumed = openLedger(path, { clock, mode: "reopen", migrations: THROUGH() });
   expect(resumed).toMatchObject({ ok: true, migrated: { from: VERSION - 1, to: VERSION } });
   if (resumed.ok) resumed.ledger.close();
   expect(versions()).toEqual([...versionsBefore, { version: VERSION }]);

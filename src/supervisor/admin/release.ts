@@ -1,9 +1,11 @@
 // 관리자 자리 풀기(D-149 ④, D-156)의 감독 쪽 처리기. 읽기 하나(holds)와 장부 쓰기마다 명령 하나다: close-unconfirmed(관리자 닫기,
 // closeRunByOperator의 pod_replaced, D-91·D-96·D-97), abandon-result(결과 포기, abandonResult, D-148·D-157·D-168), close-store-reset(저장소
-// 비움 닫기, closeRunByOperator의 store_reset, D-158), release-hold(점유 관측 풀기, releaseSlotHold, D-161). CLI(homelab olive release, 뒤 작업)는
+// 비움 닫기, closeRunByOperator의 store_reset, D-158), release-hold(점유 관측 풀기, releaseSlotHold, D-161), waive-finalize(닫힌 실행의 확정
+// 멈춤, waiveFinalize, D-173 출구, 판 10). CLI(homelab olive release, 뒤 작업)는
 // holds로 앞 상태를 읽어 절차를 고르고 쓰기 전에 다시 읽는다(D-156). 두 닫기는 CLI가 본 앞 상태(fromState)를 싣고, 처리기가 쓰기 직전
 // 같은 동기 구간에서 지금 줄과 견주어 다르면 장부를 부르지 않고 state_changed다. 결과 포기는 종료 영수증 ID, 점유 관측 풀기는 관측
-// 번호·세대로 장부가 그 줄을 대조한다. 장부가 거절하면 처리기는 그 거절 이름을 그대로 낸다.
+// 번호·세대로 장부가 그 줄을 대조한다. 확정 멈춤의 대상(관리자가 닫은 not_started 실행)은 holds에 나오지 않아 앞 상태를 싣지 않고, 장부가
+// 닫기 근거·확정 대상을 같은 트랜잭션에서 본다. 장부가 거절하면 처리기는 그 거절 이름을 그대로 낸다.
 //
 // 켜기: 설정 스위치 없이 늘 받는다(운영 관리 기능, D-91의 CLI 전용). 접수 닫힘·정지 중에도 받는다(장부의 쓰기 모드 new가 막지 않는다).
 // 복원 5단계를 받아들이기 전에는 holds도 쓰기도 받지 않는다(restore_not_done, 3. 까닭은 README "감독 관리 통로"의 "자리 풀기").
@@ -19,7 +21,7 @@
 // - 장부의 LedgerInputError는 트랜잭션을 열기 전에 던진다(아무것도 쓰지 않았다). 파드 이름 규칙처럼 이 파일이 다시 보지 않는 꼴은 그것으로
 //   malformed가 된다. 그 밖의 예외는 호출 뒤면 write_unknown이다.
 // - 기록(note)에 파드 이름을 옮기지 않는다: 파드 이름은 운영 장부의 근거 줄에만 남는다(ledger.md "관리자 닫기를 부르는 쪽").
-import { type Ledger, LedgerInputError, RESULT_ABANDON_REASONS } from "../../ledger/index.ts";
+import { FINALIZE_WAIVER_CHECKS, type Ledger, LedgerInputError, RESULT_ABANDON_REASONS } from "../../ledger/index.ts";
 import { REF, UUID } from "../../ledger/input.ts";
 import { failedOutcome } from "../dispatch/life-loop.ts";
 import {
@@ -49,16 +51,16 @@ import { type AdminSources, readStatus } from "./status.ts";
 export type ReleaseNote = {
   readonly command: ReleaseCommand;
   readonly runId: string | null;
-  readonly result: "closed" | "abandoned" | "hold_released" | "refused" | "unknown";
+  readonly result: "closed" | "abandoned" | "hold_released" | "waived" | "refused" | "unknown";
   readonly reason: string | null;
   readonly slotFree: boolean | null;
 };
 
 // 조립(runtime/boot.ts)이 늘 만드는 포트.
 export interface ReleasePorts {
-  // 장부의 쓰기 셋과 장부를 고장으로 표시하지 않는 읽기 둘(holds의 peekHolds, 두 닫기의 앞 상태 peekRunState)만 담은 객체.
+  // 장부의 쓰기 넷과 장부를 고장으로 표시하지 않는 읽기 둘(holds의 peekHolds, 두 닫기의 앞 상태 peekRunState)만 담은 객체.
   // 처리기는 문을 보기 직전에 쓰기 칸을 꺼낸다.
-  readonly ledger: Pick<Ledger, "closeRunByOperator" | "abandonResult" | "releaseSlotHold" | "peekHolds" | "peekRunState">;
+  readonly ledger: Pick<Ledger, "closeRunByOperator" | "abandonResult" | "releaseSlotHold" | "waiveFinalize" | "peekHolds" | "peekRunState">;
   // 조립의 문 하나: 끝 차례·끝낼 사유(closed), 복원 5단계(restore_not_done), 박자 기한(closed)을 보고 맨 끝에 단조 시각으로 요청 기한
   // limit 정각 전인지 본다(late, 시각을 읽지 못해도 late). 장부를 읽지 않고 래치를 움직이지 않는다. 접수 허가는 보지 않는다.
   readonly gate: (limit: number) => "open" | "closed" | "restore_not_done" | "late";
@@ -82,6 +84,14 @@ const integer = (value: unknown): number | null => (fits(value, DECIMAL) && Numb
 type Parsed =
   | { readonly command: "close-unconfirmed" | "close-store-reset"; readonly runId: string; readonly fromState: RunState; readonly podName: string; readonly podStartedAt: number }
   | { readonly command: "abandon-result"; readonly runId: string; readonly reason: (typeof RESULT_ABANDON_REASONS)[number]; readonly stopReceiptId: string }
+  | {
+      readonly command: "waive-finalize";
+      readonly executorId: string;
+      readonly runId: string;
+      readonly checkedBy: (typeof FINALIZE_WAIVER_CHECKS)[number];
+      readonly podName: string;
+      readonly podStartedAt: number;
+    }
   | {
       readonly command: "release-hold";
       readonly executorId: string;
@@ -108,6 +118,11 @@ function parse(command: ReleaseCommand, args: AdminArgs): Parsed | null {
   const podName = args.podName as string;
   const podStartedAt = integer(args.podStartedAt);
   if (podStartedAt === null) return null;
+  if (command === "waive-finalize") {
+    const checkedBy = args.checkedBy;
+    if (!(FINALIZE_WAIVER_CHECKS as readonly unknown[]).includes(checkedBy) || !fits(args.executorId, REF)) return null;
+    return { command, executorId: args.executorId, runId, checkedBy: checkedBy as (typeof FINALIZE_WAIVER_CHECKS)[number], podName, podStartedAt };
+  }
   if (command === "release-hold") {
     const runGeneration = integer(args.runGeneration);
     const observation = integer(args.observation);
@@ -122,6 +137,9 @@ function parse(command: ReleaseCommand, args: AdminArgs): Parsed | null {
 // 장부에 넘길 입력. 확인 방법은 명령이 정한다.
 function inputOf(parsed: Parsed, now: number): Record<string, unknown> {
   if (parsed.command === "abandon-result") return { runId: parsed.runId, reason: parsed.reason, stopReceiptId: parsed.stopReceiptId, now };
+  if (parsed.command === "waive-finalize") {
+    return { runId: parsed.runId, executorId: parsed.executorId, checkedBy: parsed.checkedBy, podName: parsed.podName, podStartedAt: parsed.podStartedAt, now };
+  }
   if (parsed.command === "release-hold") {
     const { executorId, runId, runGeneration, observation, podName, podStartedAt } = parsed;
     return { executorId, runId, runGeneration, observation, checkedBy: "pod_replaced", podName, podStartedAt, now };
@@ -152,6 +170,12 @@ function verdictOf(written: unknown, parsed: Parsed, input: Record<string, unkno
     if (!same(written.abandon, { runId, reason: parsed.reason, stopReceiptId: parsed.stopReceiptId, abandonedAt: input.now })) return fail(unknown("write_unknown"));
     // failed_stopped는 확정과 실행기의 정리 영수증 뒤에 자리를 놓는다.
     return { ok: true, answer: { outcome: "abandoned", runId, released: false } };
+  }
+  if (parsed.command === "waive-finalize") {
+    const { executorId, checkedBy, podName, podStartedAt } = parsed;
+    if (!same(written.waiver, { runId, executorId, checkedBy, podName, podStartedAt, waivedAt: input.now })) return fail(unknown("write_unknown"));
+    // 그 실행은 닫을 때 이미 자리를 놓았다. 이 쓰기는 버림 확정을 멈출 뿐이다.
+    return { ok: true, answer: { outcome: "waived", runId, released: false } };
   }
   if (!same(written.run, { runId, state: "not_started" })) return fail(unknown("write_unknown"));
   if (!same(written.closure, { runId, fromState: parsed.fromState, checkedBy: input.checkedBy, podName: parsed.podName, podStartedAt: parsed.podStartedAt, closedAt: input.now })) {
@@ -201,7 +225,8 @@ export function releaseHandler(command: ReleaseCommand, sources: AdminSources, p
         // 없는 실행은 장부의 이름(unknown_run)으로 거절되게 넘긴다. 있는 실행의 상태가 CLI가 본 앞 상태와 다르면 쓰지 않는다.
         if (current.value !== null && current.value !== parsed.fromState) return { runId, reply: refused("state_changed") };
       }
-      const write = command === "abandon-result" ? ledger.abandonResult : command === "release-hold" ? ledger.releaseSlotHold : ledger.closeRunByOperator;
+      const write =
+        command === "abandon-result" ? ledger.abandonResult : command === "release-hold" ? ledger.releaseSlotHold : command === "waive-finalize" ? ledger.waiveFinalize : ledger.closeRunByOperator;
       if (typeof write !== "function") return { runId, reply: unknown("read_threw") };
       const gate = ports.gate(limit);
       if (gate === "restore_not_done") return { runId, reply: unknown("restore_not_done") };
