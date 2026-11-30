@@ -141,13 +141,14 @@ const holdsOf = (sources: AdminSources, ports: ReleasePorts) => {
 const ledgerRefused = (refusal: LedgerRefusal): AdminReply => ({ kind: "refused", reason: "ledger_refused", refusal });
 
 describe("말의 꼴", () => {
-  test("명령 표는 자리 풀기 다섯을 더하고, 칸 이름은 장부 연산의 입력 이름이며, 장부의 거절 이름·실행 상태와 같은 목록을 쓴다", () => {
-    expect(ADMIN_COMMANDS).toEqual(["status", "test-job", "holds", "close-unconfirmed", "abandon-result", "close-store-reset", "release-hold"]);
+  test("명령 표는 자리 풀기 여섯을 더하고, 칸 이름은 장부 연산의 입력 이름이며, 장부의 거절 이름·실행 상태와 같은 목록을 쓴다", () => {
+    expect(ADMIN_COMMANDS).toEqual(["status", "test-job", "holds", "close-unconfirmed", "abandon-result", "close-store-reset", "release-hold", "waive-finalize"]);
     expect(RELEASE_FIELDS).toEqual({
       "close-unconfirmed": ["runId", "fromState", "podName", "podStartedAt"],
       "abandon-result": ["runId", "reason", "stopReceiptId"],
       "close-store-reset": ["runId", "fromState", "podName", "podStartedAt"],
       "release-hold": ["executorId", "runId", "runGeneration", "observation", "podName", "podStartedAt"],
+      "waive-finalize": ["runId", "checkedBy", "podName", "podStartedAt"],
     });
     expect([...LEDGER_REFUSALS]).toEqual([...REFUSALS]);
     expect([...RUN_STATES]).toEqual([...LEDGER_RUN_STATES]);
@@ -185,7 +186,7 @@ describe("말의 꼴", () => {
     expect(parseReply(refused.slice(0, -1))).toEqual(ledgerRefused("start_may_launch"));
     // 시험 작업의 ledger_refused는 칸 없이 그대로다.
     expect(parseReply('{"reply":"refused","reason":"ledger_refused"}')).toEqual({ kind: "refused", reason: "ledger_refused" });
-    const run = { runId, kind: "worker", state: "checking", executorId: WORKER_EXECUTOR, runGeneration: 1, accepted: true, finalizeSent: false, closableAt: CLOSABLE_AT, checkingSince: NOW + 1, stopReceiptId: id(), next: "abandon_result" } as const;
+    const run = { runId, kind: "worker", state: "checking", executorId: WORKER_EXECUTOR, runGeneration: 1, accepted: true, finalizeSent: false, closableAt: CLOSABLE_AT, checkingSince: NOW + 1, stopReceiptId: id(), lastReportedAt: NOW + 2, next: "abandon_result" } as const;
     const hold = { observation: 3, executorId: WORKER_EXECUTOR, runId: id(), kind: "worker", runGeneration: 1, why: "outside_ledger", heldAt: NOW, next: "release_hold" } as const;
     const holds = { slotFree: false, runs: [run], slotHolds: [hold], truncated: false };
     const line = encodeReply({ kind: "holds", holds }).slice(0, -1);
@@ -205,7 +206,11 @@ describe("말의 꼴", () => {
       line.replace('"checkingSince":1800000000001', '"checkingSince":"1800000000001"'),
       line.replace('"checkingSince":1800000000001', '"checkingSince":0'),
       line.replace(',"checkingSince":1800000000001', ""),
+      line.replace('"lastReportedAt":1800000000002', '"lastReportedAt":"1800000000002"'),
+      line.replace('"lastReportedAt":1800000000002', '"lastReportedAt":0'),
+      line.replace(',"lastReportedAt":1800000000002', ""),
       line.replace(HOLDS_SCHEMA, "olive-holds/v1"),
+      line.replace(HOLDS_SCHEMA, "olive-holds/v2"),
     ]) {
       expect(parseReply(bad), bad).toBeNull();
     }
@@ -354,7 +359,7 @@ describe("쓰기 처리기: 실제 장부", () => {
     const before = holdsOf(sources, ports);
     expect(before).toEqual({
       slotFree: false,
-      runs: [{ runId: c.runId, kind: "worker", state: "checking", executorId: WORKER_EXECUTOR, runGeneration: 1, accepted: true, finalizeSent: false, closableAt: CLOSABLE_AT, checkingSince: NOW + 1, stopReceiptId: c.stopReceiptId, next: "abandon_result" }],
+      runs: [{ runId: c.runId, kind: "worker", state: "checking", executorId: WORKER_EXECUTOR, runGeneration: 1, accepted: true, finalizeSent: false, closableAt: CLOSABLE_AT, checkingSince: NOW + 1, stopReceiptId: c.stopReceiptId, lastReportedAt: NOW, next: "abandon_result" }],
       slotHolds: [],
       truncated: false,
     });
@@ -473,7 +478,7 @@ describe("holds", () => {
     const holds = holdsOf(sourcesOf(ledger), portsOf(ledger).ports);
     expect(holds).toEqual({
       slotFree: false,
-      runs: [{ runId: lost.runId, kind: "worker", state: "unknown_running", executorId: WORKER_EXECUTOR, runGeneration: 1, accepted: true, finalizeSent: false, closableAt: CLOSABLE_AT, checkingSince: null, stopReceiptId: null, next: "close_unconfirmed" }],
+      runs: [{ runId: lost.runId, kind: "worker", state: "unknown_running", executorId: WORKER_EXECUTOR, runGeneration: 1, accepted: true, finalizeSent: false, closableAt: CLOSABLE_AT, checkingSince: null, stopReceiptId: null, lastReportedAt: NOW, next: "close_unconfirmed" }],
       slotHolds: [{ observation: hold.observation, executorId: WORKER_EXECUTOR, runId: hold.runId, kind: "worker", runGeneration: 1, why: "outside_ledger", heldAt: NOW + 100, next: "release_hold" }],
       truncated: false,
     });
@@ -518,10 +523,10 @@ describe("holds", () => {
     }
   });
 
-  test("꼴 이름은 olive-holds/v2다: 실행 줄에 checkingSince가 더해져 v1을 읽는 쪽이 새 줄을 해석하지 않게 판을 올렸다", () => {
-    expect(HOLDS_SCHEMA).toBe("olive-holds/v2");
+  test("꼴 이름은 olive-holds/v3다: 실행 줄에 lastReportedAt(판 10)이 더해져 v2를 읽는 쪽이 새 줄을 해석하지 않게 판을 올렸다", () => {
+    expect(HOLDS_SCHEMA).toBe("olive-holds/v3");
     const line = encodeReply({ kind: "holds", holds: { slotFree: true, runs: [], slotHolds: [], truncated: false } });
-    expect(line).toBe('{"reply":"holds","holds":{"schema":"olive-holds/v2","slotFree":true,"runs":[],"slotHolds":[],"truncated":false}}\n');
+    expect(line).toBe('{"reply":"holds","holds":{"schema":"olive-holds/v3","slotFree":true,"runs":[],"slotHolds":[],"truncated":false}}\n');
   });
 
   test("4,096바이트 상한: checkingSince가 실린 실행 줄도 뒤의 줄부터 빼고 truncated다", () => {
@@ -536,6 +541,7 @@ describe("holds", () => {
       closableAt: CLOSABLE_AT,
       checkingSince: NOW + 1,
       stopReceiptId: id(),
+      lastReportedAt: NOW + 2,
       next: "abandon_result" as const,
     }));
     const fitted = fitHolds(false, runs, [], false);

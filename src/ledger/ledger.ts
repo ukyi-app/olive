@@ -110,6 +110,9 @@ export interface HoldRunPeek {
   // 없고(deliveries_fixed) 실행 줄의 stop_receipt_id도 한 번만 채워져(runs_evidence) 재시작 뒤에도 같다. updated_at은 recordBudget
   // 같은 쓰기가 바꾸므로 쓰지 않는다.
   readonly stopReceivedAt: number | null;
+  // 그 실행의 마지막 활동 보고를 받은 장부 시각(판 10의 run_activity). 받은 적이 없거나 판 10 전의 장부면 null이다. 관리자 닫기의 새 파드는
+  // 이 시각 뒤에 떠야 한다(reported_after_pod). 감독이 다시 떠도 같고, 낮아지지 않는다.
+  readonly lastReportedAt: number | null;
 }
 
 // peekHolds가 내는 점유 관측 하나(slot_holds에서 슬롯을 막는 줄). heldAt은 그 관측을 적은 감독 시각이고, 점유 관측 풀기의 새 파드는 그 뒤에 떠야 한다.
@@ -190,6 +193,16 @@ export const REFUSALS = [
   "outcome_unknown",
   // closeRunByOperator의 store_reset: failed_stopped인데 실패 시각(판 8의 칸)이 없다. 판 8 전에 실패한 줄이라 장부 초기화로 넘긴다(D-162).
   "failed_at_unknown",
+  // 판 10의 거절(ledger.md "관리자가 실패로 닫기"·"닫힌 실행의 확정 멈춤").
+  // closeRunByOperator의 pod_replaced: 넘긴 파드가 그 실행의 마지막 활동 보고(run_activity)보다 먼저 또는 같은 밀리초에 떴다. 알린 것이
+  // 바로 그 파드의 실행기였을 수 있다(그 시각 뒤에 파드를 한 번 더 바꾼다).
+  "reported_after_pod",
+  // waiveFinalize: 관리자가 닫은 실행(not_started + 관리자 닫기 근거)이 아니다.
+  "not_operator_closed",
+  // waiveFinalize: 그 실행에 이미 확정 멈춤 근거가 있다.
+  "waiver_exists",
+  // waiveFinalize: 관리자가 닫은 실행이지만 감독이 버림 확정을 내지 않는 실행이다(저장소 비움 닫기, 영수증·보고를 받은 적 없음, 정리 영수증을 받음).
+  "finalize_not_due",
 ] as const;
 export type Refusal = (typeof REFUSALS)[number];
 export type Refused = { ok: false; reason: Refusal };
@@ -525,6 +538,32 @@ export interface SlotHoldRelease {
   podName: string;
   podStartedAt: number;
   releasedAt: number;
+}
+
+// 닫힌 실행의 확정 멈춤(waiveFinalize, D-173 출구, 판 10)의 입력. runId는 관리자가 파드 교체로 닫은 작업자 실행, checkedBy는 관리자가
+// 확인한 방법(고정 목록 FINALIZE_WAIVER_CHECKS: 그 실행기 저장소를 비우고 새 저장소 ID로 작업자 파드를 새로 띄웠다 하나), podName·
+// podStartedAt은 그 새 파드의 이름(Kubernetes 이름 규칙)과 뜬 시각(Unix epoch 밀리초, 클러스터의 시계), now는 멈추는 시각(감독의 시계)이다.
+// 목록을 늘리려면 이관 0010의 트리거(finalize_waivers_proven)도 다음 판에서 함께 다시 만든다.
+export const FINALIZE_WAIVER_CHECKS = ["store_reset"] as const;
+export type FinalizeWaiverCheck = (typeof FINALIZE_WAIVER_CHECKS)[number];
+export interface FinalizeWaiverInput {
+  runId: string;
+  checkedBy: FinalizeWaiverCheck;
+  podName: string;
+  podStartedAt: number;
+  now: number;
+}
+
+// 닫힌 실행의 확정 멈춤 근거 줄 그대로(finalize_waivers). stopGeneration은 멈춘 때의 정지 세대다.
+export interface FinalizeWaiver {
+  runId: string;
+  executorId: string;
+  runGeneration: number;
+  checkedBy: FinalizeWaiverCheck;
+  podName: string;
+  podStartedAt: number;
+  stopGeneration: number;
+  waivedAt: number;
 }
 
 // 송신 표식의 입력. requestId는 그 실행의 시작 지시(task_start)의 요청 ID, now는 표식을 적는 시각이다.
@@ -1612,6 +1651,10 @@ const LEASE_TRUSTED: readonly LedgerRunState[] = ["preparing", "running"];
 // 실행기가 갱신을 아직 적용할 수 있는 상태(worker.ts의 onRenew: preparing·running에서만 늘리고, 한 번 닫힌 실행은 되살리지 않는다).
 // 이 밖의 답(끝내는 중, 끝남, 모름, not_known)은 그 실행에 갱신이 더는 적용되지 않는다는 말이라 믿던 임대를 거둔다.
 const RENEWABLE_REPORTED: readonly RunState[] = ["preparing", "running"];
+// 실행기가 그 실행을 아직 끝내지 않았다고 알린 답의 상태(판 10의 활동 보고, D-185). 복원 2단계의 RUNNING_REPORTED(restore.ts)와 같은 넷이다.
+// unknown_running도 센다: 실행기가 물려받은 기록을 끝냈는지 모른다는 말이라, 옛 컨테이너가 남았을 수 있다. 대가로 새 파드가 옛 기록을 계속
+// 이렇게 알리면 파드를 바꿔도 관리자 닫기가 거절되고, 저장소를 비운 뒤에만 닫힌다(ledger.md "관리자가 실패로 닫기").
+const ACTIVE_REPORTED: readonly RunState[] = ["preparing", "running", "stopping", "unknown_running"];
 const COVERAGES = ["full", "partial"] as const;
 
 // D-90 닫기가 받는 앞 상태(작업자). 전이표의 두 줄(preparing·unknown_running → not_started)과 같다.
@@ -1744,6 +1787,11 @@ export class Ledger {
   // 판 9(0009-operator-release)의 근거 표 둘(result_abandons·slot_hold_releases)과 store_reset을 받는 트리거. 판 목록을 그 앞에서 끊어
   // 연 장부(시험용 길)에는 없어서, 결과 포기·저장소 비움 닫기·점유 풀기를 거절하고 포기한 실행이 없는 것으로 읽는다.
   readonly #releases: boolean;
+  // 판 10(0010-activity-waivers)의 마지막 활동 보고 표(run_activity)와 닫힌 실행의 확정 멈춤 근거 표(finalize_waivers). 판 목록을 그 앞에서
+  // 끊어 연 장부(시험용 길)에는 없어서, 활동 보고를 적지 않고 관리자 닫기는 판 9처럼 보며(reported_after_pod 없음), 확정 멈춤을 거절하고
+  // 멈춘 실행이 없는 것으로 읽는다.
+  readonly #activity: boolean;
+  readonly #waivers: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
@@ -1762,6 +1810,8 @@ export class Ledger {
     this.#stopExitColumn = db.query("SELECT 1 AS x FROM pragma_table_info('runs') WHERE name = 'stop_exit'").get() !== null;
     this.#failedAtColumn = db.query("SELECT 1 AS x FROM pragma_table_info('runs') WHERE name = 'failed_stopped_at'").get() !== null;
     this.#releases = sqlOf(db, "result_abandons") !== null;
+    this.#activity = sqlOf(db, "run_activity") !== null;
+    this.#waivers = sqlOf(db, "finalize_waivers") !== null;
     this.#openId = crypto.randomUUID();
   }
 
@@ -2019,10 +2069,13 @@ export class Ledger {
     try {
       this.#faults.at("read");
       const free = SLOT_FREE.map(() => "?").join(", ");
-      const runSql = `SELECT r.*, d.received_at AS stop_received_at FROM runs r
+      // 판 10 전의 장부(시험용 길)에는 활동 보고 표가 없어 마지막 보고 시각을 늘 null로 읽는다.
+      const activity = this.#activity ? { column: "a.last_reported_at", join: "LEFT JOIN run_activity a ON a.run_id = r.run_id" } : { column: "NULL", join: "" };
+      const runSql = `SELECT r.*, d.received_at AS stop_received_at, ${activity.column} AS last_reported_at FROM runs r
         LEFT JOIN deliveries d ON d.id = r.stop_receipt_id AND d.run_id = r.run_id AND d.action = 'receipt_stopped'
+        ${activity.join}
         WHERE r.state NOT IN (${free}) ORDER BY r.queue_seq LIMIT ?`;
-      const runRows = this.#db.query(runSql).all(...SLOT_FREE, cap + 1) as (RunRow & { stop_received_at: number | null })[];
+      const runRows = this.#db.query(runSql).all(...SLOT_FREE, cap + 1) as (RunRow & { stop_received_at: number | null; last_reported_at: number | null })[];
       const holdRows = this.#db
         .query("SELECT observation, executor_id, run_id, kind, run_generation, why, held_at FROM slot_holds WHERE holds_slot = 1 ORDER BY observation LIMIT ?")
         .all(cap + 1) as { observation: number; executor_id: string; run_id: string; kind: RunKind; run_generation: number; why: SlotHold["why"]; held_at: number }[];
@@ -2050,6 +2103,7 @@ export class Ledger {
           failedFacts: failed === null ? null : { requestedCancel: failed.requestedCancel, exit: failed.exit },
           closableAt: closable ? safe(issued.at, "instructions.issued_at") + OPERATOR_CLOSE_AFTER_MS : null,
           stopReceivedAt: row.stop_received_at === null ? null : safe(row.stop_received_at, "deliveries.received_at"),
+          lastReportedAt: row.last_reported_at === null ? null : safe(row.last_reported_at, "run_activity.last_reported_at"),
         };
       });
       const slotHolds = holdRows.slice(0, cap - runs.length).map(
@@ -2993,12 +3047,36 @@ export class Ledger {
 
   // 양성 관측을 적는 한 자리. 같은 (실행, 실행기, 세대)의 줄이 있으면 그대로 둔다(첫 관측을 덮지 않는다).
   // 지정 실행기·같은 세대인지와 not_known이 아닌지는 트리거와 CHECK가 다시 본다. 어긋나면 트랜잭션째 거절된다.
+  // 활동 상태(ACTIVE_REPORTED)의 답이면 같은 트랜잭션에서 마지막 활동 보고 시각도 올린다(첫 관측만 남기는 run_sightings와 달리 매번).
   #sight(executorId: string, status: RunStatus, coverage: (typeof COVERAGES)[number], answeredAt: number | null, now: number): void {
+    if (ACTIVE_REPORTED.includes(status.state)) this.#noteActivity(status.run_id, executorId, status.run_generation as number, now);
     const seen = this.#db.query("SELECT 1 AS x FROM run_sightings WHERE run_id = ? AND executor_id = ? AND run_generation = ?").get(status.run_id, executorId, status.run_generation);
     if (seen !== null) return;
     this.#db
       .query("INSERT INTO run_sightings (run_id, executor_id, run_generation, reported_state, last_receipt_id, answered_at, received_at, coverage) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
       .run(status.run_id, executorId, status.run_generation, status.state, status.last_receipt_id, answeredAt, now, coverage);
+  }
+
+  // 마지막 활동 보고 시각을 at으로 올린다(판 10의 run_activity). 낮추지 않는다: 감독 시계가 뒤로 가 작은 시각이 와도 앞의 큰 값을 둔다(더
+  // 거절하는 쪽). 시계가 앞으로 튀었다 돌아오면 그 큰 값이 남아, 관리자 닫기는 그 시각 뒤에 뜬 파드만 받는다(기다림의 상한은 튄 크기).
+  // 줄이 있으면 UPDATE로만 올린다: 이관 0010의 INSERT 트리거는 UPSERT의 INSERT에도 먼저 돌아 있는 줄을 막는다.
+  // 쓰기를 건너뛰는 간격은 두지 않는다: 늦게 적으면 거절할 닫기를 받는 쪽으로 틀린다. 그래서 활동 보고마다 장부 쓰기가 한 문장 는다.
+  // 지정 실행기·같은 세대인지는 부르는 쪽이 이미 보았고 트리거가 다시 본다. 어긋나면 트랜잭션째 거절된다.
+  #noteActivity(runId: string, executorId: string, runGeneration: number, at: number): void {
+    if (!this.#activity) return;
+    const row = this.#db.query("SELECT last_reported_at AS at FROM run_activity WHERE run_id = ?").get(runId) as { at: number } | null;
+    if (row === null) {
+      this.#db.query("INSERT INTO run_activity (run_id, executor_id, run_generation, last_reported_at) VALUES (?, ?, ?, ?)").run(runId, executorId, runGeneration, at);
+    } else if (at > safe(row.at, "run_activity.last_reported_at")) {
+      this.#db.query("UPDATE run_activity SET last_reported_at = ? WHERE run_id = ?").run(at, runId);
+    }
+  }
+
+  // 그 실행의 마지막 활동 보고 시각. 줄이 없거나 판 10 전의 장부면 null이다.
+  #lastReportedAt(runId: string): number | null {
+    if (!this.#activity) return null;
+    const row = this.#db.query("SELECT last_reported_at AS at FROM run_activity WHERE run_id = ?").get(runId) as { at: number } | null;
+    return row === null ? null : safe(row.at, "run_activity.last_reported_at");
   }
 
   // 그 실행의 지정 실행기가 그 실행을 안다고 답한 적이 있는가(양성 관측이 하나라도 있는가). 없는 실행이면 null이다. 장부를 바꾸지 않는다.
@@ -3127,7 +3205,7 @@ export class Ledger {
   // (pod_replaced는 unknown_running·stopping, store_reset은 checking·ready_result·failed_stopped, 아니면 transition_denied) →
   // failed_stopped면 실패 시각이 있음(failed_at_unknown: 판 8 전에 실패한 줄, D-162) → 정지 기록 있음(stop_unknown) →
   // task_start 지시가 있고 session_start 지시가 없으며 닫을 수 있게 되는 시각이 지남(start_may_launch) → 파드가 그 시각 뒤에 뜸
-  // (pod_started_too_early).
+  // (pod_started_too_early) → pod_replaced면 파드가 그 실행의 마지막 활동 보고 뒤에 뜸(reported_after_pod, 판 10).
   // 확인 방법·파드 이름·파드의 시각이 꼴 밖이거나 파드의 시각이 now보다 늦으면 트랜잭션을 열기 전에 LedgerInputError다(아무것도 쓰지 않는다).
   // 쓰기 모드 new(풀기 releaseStop과 같은 묶음): 장부가 한 번이라도 실패했으면 거절하고, 사본 보류·정지·접수 닫힘은 막지 않는다.
   // 관리자는 사본을 대조하는 주체이고, 닫기는 새 일을 열지 않고 자리만 푼다(시작은 여전히 시작의 전제를 지난다).
@@ -3173,6 +3251,12 @@ export class Ledger {
       const closableAt = safe(issued.at, "instructions.issued_at") + OPERATOR_CLOSE_AFTER_MS;
       if (now < closableAt) throw new Refuse("start_may_launch");
       if (podStartedAt < closableAt) throw new Refuse("pod_started_too_early");
+      // 판 10: 파드는 그 실행의 마지막 활동 보고 뒤에 떴어야 한다(같은 밀리초는 거절). 그 전에 뜬 파드면 알린 것이 바로 그 파드의 실행기일
+      // 수 있다. 저장소 비움은 종료가 확인된 실행이라 보지 않는다. 이관 0010의 operator_closures_after_activity가 원 SQL에도 본다.
+      if (checkedBy === "pod_replaced") {
+        const last = this.#lastReportedAt(runId);
+        if (last !== null && podStartedAt <= last) throw new Refuse("reported_after_pod");
+      }
       this.#db
         .query("INSERT INTO operator_closures (run_id, from_state, checked_by, pod_name, pod_started_at, stop_generation, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .run(runId, row.state, checkedBy, podName, podStartedAt, stop.generation, now);
@@ -3423,10 +3507,14 @@ export class Ledger {
   // - 방법이 pod_replaced다. 저장소 비움 닫기(store_reset)는 실행기 저장소를 비워 정리할 기록이 없다(D-158).
   // - 그 실행의 정리 영수증을 하나도 받지 않았다. 정리는 실행 하나에 한 번이다: 정지 세대를 건너 둘째 확정을 낸 뒤 하나에 답이 오면
   //   나머지 옛 확정은 답이 없어도 다시 적거나 다시 보내지 않는다.
+  // - 확정 멈춤 근거(finalize_waivers, 판 10의 waiveFinalize, D-173 출구)가 없다. 정리 영수증을 낼 기록이 없는 실행이 대상에 끝없이 남는
+  //   것을 관리자가 근거와 함께 끊는다. 이 읽기를 수명 박자와 재전송 박자가 함께 보므로 새 확정도 재전송도 함께 멈춘다.
   closedRunFinalizes(): Read<ClosedRunFinalizes> {
     return this.#read(() => {
       const stopGeneration = this.#stopRow()?.generation ?? null;
       if (!this.#operatorClosures) return { stopGeneration, runs: [], instructions: [] };
+      // 판 10 전의 장부(시험용 길)에는 근거 표가 없어 멈춘 실행이 없는 것으로 읽는다.
+      const waived = this.#waivers ? "AND NOT EXISTS (SELECT 1 FROM finalize_waivers w WHERE w.run_id = r.run_id)" : "";
       const targets = this.#db
         .query(
           `SELECT r.run_id, c.closed_at,
@@ -3435,6 +3523,7 @@ export class Ledger {
            WHERE r.kind = 'worker' AND r.state = 'not_started' AND c.checked_by = 'pod_replaced'
              AND EXISTS (SELECT 1 FROM deliveries d WHERE d.run_id = r.run_id)
              AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.run_id = r.run_id AND d.action = 'receipt_cleaned')
+             ${waived}
            ORDER BY r.queue_seq`,
         )
         .all() as { run_id: string; closed_at: number; finalized: number }[];
@@ -3632,6 +3721,87 @@ export class Ledger {
     });
   }
 
+  // D-173 출구(판 10): 관리자가 파드 교체로 닫은 작업자 실행에 감독이 내는 버림 확정(D-159의 C-2)을 멈춘다. 근거 줄(finalize_waivers)이
+  // 있으면 closedRunFinalizes가 그 실행을 대상에서 빼고, 그 읽기를 함께 보는 수명 박자(새 확정)와 재전송 박자(다시 냄)가 둘 다 멈춘다.
+  // 실행 줄·점유 관측·지시 줄은 바꾸지 않는다: 그 실행은 이미 not_started라 자리를 쥐지 않고 같은 ID로 다시 시작하지 않으며, 늦게 온 정리
+  // 영수증은 지금처럼 받은 기록 + ack로 마친다(#effect). 그래서 시작과 작업자 자리는 이 연산 전후가 같다.
+  // 근거는 사람이 넘긴 값이다: 그 실행기 저장소를 비우고 새 저장소 ID로 작업자 파드를 새로 띄웠다(store_reset, D-170). 새 파드는 닫은 시각
+  // 이후에 떠야 한다(닫은 뒤에 비웠다는 근거). 장부는 저장소를 정말 비웠는지 확인하지 못하고, 비우지 않고 멈추면 실행기 쪽에 그 실행의
+  // 비확정 기록이 남는다(life-loop.md "닫힌 실행의 버림 확정").
+  // 거절의 순서: 못 씀(ledger_unwritable) → 판 10 전의 장부(transition_denied) → 실행 있음(unknown_run) → 작업자(run_not_worker) →
+  // not_started이고 관리자 닫기 근거가 있음(not_operator_closed) → 멈춤 근거 없음(waiver_exists) → 확정 대상(finalize_not_due: 닫은 방법이
+  // pod_replaced, 영수증·보고를 하나라도 받음, 정리 영수증 없음. closedRunFinalizes와 같은 조건) → 정지 기록 있음(stop_unknown) → 파드가
+  // 닫은 시각 이후에 뜸(pod_started_too_early). 방법·파드 이름·시각이 꼴 밖이거나 파드의 시각이 now보다 늦으면 트랜잭션을 열기 전에
+  // LedgerInputError다(아무것도 쓰지 않는다). 이관 0010의 트리거(finalize_waivers_proven)가 같은 조건을 원 SQL에도 다시 본다.
+  // 쓰기 모드 new(관리자 닫기와 같은 묶음): 장부가 한 번이라도 실패했으면 거절하고, 사본 보류·정지·접수 닫힘은 막지 않는다.
+  waiveFinalize(input: FinalizeWaiverInput): { ok: true; waiver: FinalizeWaiver } | Refused {
+    const v = exact(input, ["runId", "checkedBy", "podName", "podStartedAt", "now"], "waiveFinalize");
+    const runId = str(v.runId, UUID, "runId");
+    if (!(FINALIZE_WAIVER_CHECKS as readonly unknown[]).includes(v.checkedBy)) throw new LedgerInputError("checkedBy: 확인 방법의 목록 밖이다");
+    const checkedBy = v.checkedBy as FinalizeWaiverCheck;
+    if (typeof v.podName !== "string" || v.podName.length > POD_NAME_MAX || !POD_NAME.test(v.podName)) throw new LedgerInputError("podName: Kubernetes 이름 규칙 밖이다");
+    const podName = v.podName;
+    const podStartedAt = time(v.podStartedAt, "podStartedAt");
+    const now = time(v.now, "now");
+    if (podStartedAt > now) throw new LedgerInputError("podStartedAt: 멈추는 시각보다 늦다");
+    return this.#write("finalize_waiver", "new", () => {
+      if (!this.#waivers) throw new Refuse("transition_denied");
+      const row = this.#runRow(runId);
+      if (row === null) throw new Refuse("unknown_run");
+      if (row.kind !== "worker") throw new Refuse("run_not_worker");
+      const closure =
+        row.state === "not_started" ? (this.#db.query("SELECT checked_by, closed_at FROM operator_closures WHERE run_id = ?").get(runId) as { checked_by: string; closed_at: number } | null) : null;
+      if (closure === null) throw new Refuse("not_operator_closed");
+      if (this.#db.query("SELECT 1 AS x FROM finalize_waivers WHERE run_id = ?").get(runId) !== null) throw new Refuse("waiver_exists");
+      const due =
+        closure.checked_by === "pod_replaced" &&
+        this.#db.query("SELECT 1 AS x FROM deliveries WHERE run_id = ? LIMIT 1").get(runId) !== null &&
+        this.#db.query("SELECT 1 AS x FROM deliveries WHERE run_id = ? AND action = 'receipt_cleaned' LIMIT 1").get(runId) === null;
+      if (!due) throw new Refuse("finalize_not_due");
+      const stop = this.#stopRow();
+      if (stop === null) throw new Refuse("stop_unknown");
+      if (podStartedAt < safe(closure.closed_at, "operator_closures.closed_at")) throw new Refuse("pod_started_too_early");
+      const runGeneration = safe(row.run_generation, "run_generation");
+      this.#db
+        .query("INSERT INTO finalize_waivers (run_id, executor_id, run_generation, checked_by, pod_name, pod_started_at, stop_generation, waived_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(runId, row.executor_id, runGeneration, checkedBy, podName, podStartedAt, stop.generation, now);
+      const waiver: FinalizeWaiver = { runId, executorId: row.executor_id, runGeneration, checkedBy, podName, podStartedAt, stopGeneration: stop.generation, waivedAt: now };
+      return { ok: true as const, waiver };
+    });
+  }
+
+  // 닫힌 실행의 확정 멈춤 근거 줄. 없으면 null이다(멈추지 않았거나 판 10 전의 장부).
+  finalizeWaiver(runId: string): Read<FinalizeWaiver | null> {
+    return this.#read(() => {
+      if (!this.#waivers) return null;
+      const row = this.#db
+        .query("SELECT run_id, executor_id, run_generation, checked_by, pod_name, pod_started_at, stop_generation, waived_at FROM finalize_waivers WHERE run_id = ?")
+        .get(runId) as {
+        run_id: string;
+        executor_id: string;
+        run_generation: number;
+        checked_by: string;
+        pod_name: string;
+        pod_started_at: number;
+        stop_generation: number;
+        waived_at: number;
+      } | null;
+      if (row === null) return null;
+      const checkedBy = FINALIZE_WAIVER_CHECKS.find((c) => c === row.checked_by);
+      if (checkedBy === undefined) throw new LedgerUnavailableError("corrupt", "finalize_waivers: 꼴이 맞지 않는 줄");
+      return {
+        runId: row.run_id,
+        executorId: row.executor_id,
+        runGeneration: safe(row.run_generation, "finalize_waivers.run_generation"),
+        checkedBy,
+        podName: row.pod_name,
+        podStartedAt: safe(row.pod_started_at, "finalize_waivers.pod_started_at"),
+        stopGeneration: safe(row.stop_generation, "finalize_waivers.stop_generation"),
+        waivedAt: safe(row.waived_at, "finalize_waivers.waived_at"),
+      };
+    });
+  }
+
   // ---- 영수증·보고 ----
 
   // 이미 받은 id인가. 같은 본문이면 "duplicate", 다른 본문이면 receipt_conflicts에 남기고 거절, 처음이면 null이다.
@@ -3706,13 +3876,21 @@ export class Ledger {
       // 같은 밀리초나 뒤로 간 시계에서 순서를 말하지 않는다. 틀리면 경보가 빠지는 쪽보다 남는 쪽을 고른다.
       const lateStart = r.action === "receipt_started" && r.receiptId !== row.started_receipt_id && this.#closedAfterStart(row);
       const alarm: { alarm?: ReceiptAlarm } = lateStart ? { alarm: "closed_run_started" } : {};
-      if (seen === "duplicate") return { ok: true as const, delivery: "duplicate" as const, ack: r.receiptId, ...alarm };
+      // 닫히지 않은 실행의 접수·시작 영수증은 활동 보고다(판 10의 run_activity, 받은 시각). 재전송(duplicate)도 센다: 실행기 저장소에 그
+      // 실행의 기록이 아직 남아 ack를 기다린다는 말이다. 닫힌 실행의 늦은 영수증, 대기 실행(#effect가 거절), 다른 본문의 충돌은 세지 않는다.
+      // 종료·정리·세션 인수 영수증은 활동이 아니다(결과 보고도 아니다, recordReport).
+      const active = (r.action === "receipt_accepted" || r.action === "receipt_started") && row.state !== "queued" && !this.#closedAfterStart(row);
+      if (seen === "duplicate") {
+        if (active) this.#noteActivity(row.run_id, row.executor_id, row.run_generation, r.now);
+        return { ok: true as const, delivery: "duplicate" as const, ack: r.receiptId, ...alarm };
+      }
       if (seen !== null) return seen;
       const instructionRequestId = "instructionRequestId" in r ? r.instructionRequestId : undefined;
       if (instructionRequestId !== undefined) this.#instruction(instructionRequestId, row.run_id, r.action === "receipt_accepted" ? [r.instruction] : r.action === "receipt_started" ? ["task_start", "session_start"] : ["result_finalize"]);
       this.#insertDelivery(r.receiptId, r.action, runId, r.bodyDigest, r.now, { instructionRequestId });
       this.#faults.at("receipt:after_insert");
       this.#effect(row, r, sender);
+      if (active) this.#noteActivity(row.run_id, row.executor_id, row.run_generation, r.now);
       return { ok: true as const, delivery: "new" as const, ack: r.receiptId, ...alarm };
     });
   }
