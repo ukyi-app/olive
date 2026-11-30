@@ -2,10 +2,11 @@
 -- 더하기만 한다: runs 표와 판 9까지의 트리거는 다시 만들지 않는다(다시 만들면 표 재작성이고 이름 없는 CHECK는 빼거나 넓히지 못한다,
 -- 이관 0006 머리의 주석). 올라간 장부의 새 표는 비어 있고 기존 줄은 바뀌지 않는다: 이관 전에 받은 보고는 적히지 않으므로 그 실행은
 -- 다음 활동 보고까지 판 9와 같게 닫힌다.
--- (가) run_activity: 실행마다 그 실행의 지정 실행기가 같은 세대로 "아직 끝나지 않았다"고 알린 마지막 시각(감독이 받은 시각). 알림은
---     장부에서 진행 중(preparing·running·stopping·unknown_running)인 실행에 온 인사·조회 답의 같은 넷과 접수·시작 영수증이다(ledger.ts의
---     #noteActivity). 그 상태 조건은 아래 트리거가 보지 않는다: 더 적힌 시각은 닫기를 더 거절하는 쪽으로만 바꾼다(ledger.md "마지막 활동 보고").
---     관리자 닫기(pod_replaced)는 그 시각 뒤에 뜬 파드만 근거로 받는다: 그 시각 전에 뜬 파드면 알린 것이 바로 그 파드의 실행기다.
+-- (가) run_activity: 실행마다 그 실행의 지정 실행기가 같은 세대로 "그 실행 기록을 아직 쥐고 있다"고 알린 마지막 시각(감독이 받은 시각).
+--     알림은 장부에서 진행 중(preparing·running·stopping·unknown_running)인 실행에 온 인사·조회 답(finalized·not_started·not_known 밖의
+--     상태, 복원이 점유로 세는 것과 같다)과 접수·시작 영수증이다(ledger.ts의 #sight·applyReceipt). 그 상태 조건은 아래 트리거가 보지 않는다:
+--     더 적힌 시각은 닫기를 더 거절하는 쪽으로만 바꾼다(ledger.md "마지막 활동 보고").
+--     관리자 닫기(pod_replaced·store_reset)는 그 시각 뒤에 뜬 파드만 근거로 받는다: 그 시각 전에 뜬 파드면 알린 것이 바로 그 파드의 실행기다.
 -- (나) finalize_waivers: 관리자가 파드 교체로 닫은 실행에 감독이 내는 버림 확정(D-159의 C-2)을 다시 내지 않는 근거. 실행기가 그
 --     확정의 정리 영수증을 낼 기록이 없어(저장소를 비움) 재전송이 끝나지 않는 실행의 출구다. 실행 줄·점유 관측은 바꾸지 않는다.
 -- 두 표 모두 줄은 지울 수 없다. run_activity는 시각을 같거나 크게만 고치고, finalize_waivers는 고칠 수 없다. 장부는 사람이 넘긴 사실
@@ -49,13 +50,13 @@ BEGIN
   SELECT RAISE(ABORT, 'run_activity_fixed');
 END;
 
--- 관리자 닫기의 근거 줄은 파드가 마지막 활동 보고 뒤에 떠야 들어간다(같은 밀리초는 거절). 저장소 비움(store_reset)은 종료가 확인된
--- 실행이라 보지 않는다. 그 밖의 방법 이름(NULL 포함)은 판 9의 operator_closures_proven이 막고, 여기서도 보아 막는 쪽으로 간다.
--- 판 9의 트리거는 다시 만들지 않고 BEFORE INSERT를 하나 더한다. 두 트리거의 순서와 무관하게 하나라도 맞으면 문장 전체가 되돌아간다.
--- 활동 줄이 없는 실행(보고를 받은 적 없음, 판 10 전에 받음)은 판 9 그대로다.
+-- 관리자 닫기의 근거 줄은 방법(pod_replaced·store_reset)과 무관하게 파드가 마지막 활동 보고 뒤에 떠야 들어간다(같은 밀리초는 거절).
+-- 저장소 비움도 본다: 종료 확인 전에 받은 보고보다 먼저 뜬 파드는 그 보고를 낸 실행기의 저장소를 비운 뒤에 띄운 파드라는 근거가 못 된다.
+-- 종료 확인 뒤의 보고는 장부가 활동으로 적지 않으므로(ledger.ts의 ACTIVITY_STATES) 종료 뒤에 띄운 파드는 막지 않는다.
+-- 방법 이름(NULL 포함)은 판 9의 operator_closures_proven이 본다. 판 9의 트리거는 다시 만들지 않고 BEFORE INSERT를 하나 더한다. 두 트리거의
+-- 순서와 무관하게 하나라도 맞으면 문장 전체가 되돌아간다. 활동 줄이 없는 실행(보고를 받은 적 없음, 판 10 전에 받음)은 판 9 그대로다.
 CREATE TRIGGER operator_closures_after_activity BEFORE INSERT ON operator_closures
-WHEN (NEW.checked_by = 'store_reset') IS NOT 1
-  AND EXISTS (SELECT 1 FROM run_activity a WHERE a.run_id = NEW.run_id AND (a.last_reported_at < NEW.pod_started_at) IS NOT 1)
+WHEN EXISTS (SELECT 1 FROM run_activity a WHERE a.run_id = NEW.run_id AND (a.last_reported_at < NEW.pod_started_at) IS NOT 1)
 BEGIN
   SELECT RAISE(ABORT, 'operator_closure_unproven');
 END;

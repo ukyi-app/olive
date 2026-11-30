@@ -43,7 +43,7 @@ function ask(sources: AdminSources, ports: ReleasePorts, request: Record<string,
 }
 
 const accepted = (s: Started, now: number): ReceiptInput => ({ action: "receipt_accepted", receiptId: id(), runId: s.runId, instructionRequestId: s.requestId, instruction: "task_start", bodyDigest: digest(`accepted:${s.runId}`), now });
-const waiveCall = (runId: string, podStartedAt: number, checkedBy = "store_reset") => ({ command: "waive-finalize", runId, checkedBy, podName: POD, podStartedAt: String(podStartedAt) });
+const waiveCall = (runId: string, podStartedAt: number, checkedBy = "store_reset", executorId: string = WORKER_EXECUTOR) => ({ command: "waive-finalize", executorId, runId, checkedBy, podName: POD, podStartedAt: String(podStartedAt) });
 const closeCall = (runId: string, podStartedAt: number) => ({ command: "close-unconfirmed", runId, fromState: "unknown_running", podName: POD, podStartedAt: String(podStartedAt) });
 
 function lostRun(ledger: Ledger): Started {
@@ -54,11 +54,13 @@ function lostRun(ledger: Ledger): Started {
 }
 
 describe("말의 꼴", () => {
-  test("요청: argv 차례(runId·checkedBy·podName·podStartedAt)의 문자열 칸. 성공 답은 waived·released false이고, 진입점이 요청과 대조한다", () => {
+  test("요청: argv 차례(executorId·runId·checkedBy·podName·podStartedAt)의 문자열 칸. 성공 답은 waived·released false이고, 진입점이 요청과 대조한다", () => {
     const runId = id();
-    const call = requestOf(["waive-finalize", runId, "store_reset", POD, "1800000070000"]);
-    expect(call).toEqual({ command: "waive-finalize", fields: { runId, checkedBy: "store_reset", podName: POD, podStartedAt: "1800000070000" } });
-    expect(encodeRequest(call!)).toBe(`${JSON.stringify({ command: "waive-finalize", runId, checkedBy: "store_reset", podName: POD, podStartedAt: "1800000070000" })}\n`);
+    const call = requestOf(["waive-finalize", WORKER_EXECUTOR, runId, "store_reset", POD, "1800000070000"]);
+    expect(call).toEqual({ command: "waive-finalize", fields: { executorId: WORKER_EXECUTOR, runId, checkedBy: "store_reset", podName: POD, podStartedAt: "1800000070000" } });
+    expect(encodeRequest(call!)).toBe(`${JSON.stringify({ command: "waive-finalize", executorId: WORKER_EXECUTOR, runId, checkedBy: "store_reset", podName: POD, podStartedAt: "1800000070000" })}\n`);
+    // 실행기 칸이 없는 옛 argv(넷)는 사용법이다(다른 칸으로 읽지 않는다).
+    expect(requestOf(["waive-finalize", runId, "store_reset", POD, "1800000070000"])).toBeNull();
     expect(RELEASE_EXPECTED["waive-finalize"]).toEqual({ outcome: "waived", released: false });
     for (const slotFree of [true, false, null]) {
       const release = { outcome: "waived", runId, released: false, slotFree } as const;
@@ -97,15 +99,20 @@ describe("실제 장부", () => {
     expect(ask(sources, ports, waiveCall(s.runId, NOW + 80_000))).toEqual({ kind: "refused", reason: "pod_started_later" });
     // 닫은 시각 전의 파드는 장부가 거절한다.
     expect(ask(sources, ports, waiveCall(s.runId, NOW + 59_000))).toEqual({ kind: "refused", reason: "ledger_refused", refusal: "pod_started_too_early" });
+    // 다른 실행기(꼴은 맞음)면 장부가 reference_mismatch로 거절하고 근거 줄은 없다. 꼴 밖의 실행기 이름은 장부를 부르지 않는다.
+    expect(ask(sources, ports, waiveCall(s.runId, NOW + 65_000, "store_reset", "executor/reader/0/store-a"))).toEqual({ kind: "refused", reason: "ledger_refused", refusal: "reference_mismatch" });
+    expect(ask(sources, ports, waiveCall(s.runId, NOW + 65_000, "store_reset", "not a ref"))).toEqual({ kind: "refused", reason: "malformed" });
     expect(ledger.finalizeWaiver(s.runId)).toEqual({ known: true, value: null });
     expect(ask(sources, ports, waiveCall(s.runId, NOW + 65_000))).toEqual({ kind: "release", release: { outcome: "waived", runId: s.runId, released: false, slotFree: true } });
-    expect(ledger.finalizeWaiver(s.runId)).toMatchObject({ known: true, value: { checkedBy: "store_reset", podStartedAt: NOW + 65_000, waivedAt: NOW + 70_000 } });
+    expect(ledger.finalizeWaiver(s.runId)).toMatchObject({ known: true, value: { executorId: WORKER_EXECUTOR, checkedBy: "store_reset", podStartedAt: NOW + 65_000, waivedAt: NOW + 70_000 } });
     expect(ask(sources, ports, waiveCall(s.runId, NOW + 65_000))).toEqual({ kind: "refused", reason: "ledger_refused", refusal: "waiver_exists" });
     expect(notes.map((n) => [n.command, n.result, n.reason])).toEqual([
       ["waive-finalize", "refused", "malformed"],
       ["waive-finalize", "refused", "malformed"],
       ["waive-finalize", "refused", "pod_started_later"],
       ["waive-finalize", "refused", "pod_started_too_early"],
+      ["waive-finalize", "refused", "reference_mismatch"],
+      ["waive-finalize", "refused", "malformed"],
       ["waive-finalize", "waived", null],
       ["waive-finalize", "refused", "waiver_exists"],
     ]);

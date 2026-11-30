@@ -201,7 +201,7 @@ const ACTIVE_REPORTED = (state: RunStatus["state"]) => !["finalized", "not_start
 const RUNNING_REPORTED = (state: RunStatus["state"]) => ["preparing", "running", "stopping", "unknown_running"].includes(state);
 
 // 같은 (실행, 실행기, 세대)의 관측을 둘까지 남긴다. 처음 받은 것은 run_sightings의 첫 관측이다(#sight는 있는 줄을 덮지 않는다).
-// 활동 상태(RUNNING_REPORTED, 장부의 ACTIVE_REPORTED와 같은 넷) 가운데 가장 늦게 받은 것은 run_activity의 최댓값 몫이다(판 10).
+// 활동 상태(ACTIVE_REPORTED, 장부의 ACTIVE_REPORTED와 같은 목록) 가운데 가장 늦게 받은 것은 run_activity의 최댓값 몫이다(판 10).
 // 첫 것만 남기면 포트가 한 묶음에 partial/finalized와 full/running을 함께 줄 때 finalized가 앞이면 활동이 사라진다. 둘째 것은
 // #sight에서 관측 줄을 더하지 않고 활동 시각만 올린다. 답의 차례와 무관하게 같은 두 줄이 된다.
 function keepSightings(seen: readonly RunSightingObservation[]): RunSightingObservation[] {
@@ -211,7 +211,7 @@ function keepSightings(seen: readonly RunSightingObservation[]): RunSightingObse
     const key = JSON.stringify([one.status.run_id, one.executorId, one.status.run_generation]);
     if (!first.has(key)) first.set(key, one);
     const before = latest.get(key);
-    if (RUNNING_REPORTED(one.status.state) && (before === undefined || one.receivedAt > before.receivedAt)) latest.set(key, one);
+    if (ACTIVE_REPORTED(one.status.state) && (before === undefined || one.receivedAt > before.receivedAt)) latest.set(key, one);
   }
   return [...first].flatMap(([key, one]) => {
     const active = latest.get(key);

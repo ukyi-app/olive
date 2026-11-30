@@ -41,7 +41,8 @@ export type AdminCommand = (typeof ADMIN_COMMANDS)[number];
 // (FINALIZE_WAIVER_CHECKS, 처음에는 store_reset 하나)이 늘 수 있어 결과 포기의 reason처럼 칸으로 싣는다. 값은 모두 문자열로 싣고 감독이 장부의 꼴로 본다(release.ts). 이 파일은 장부를 import하지 않는다.
 // fromState는 장부 입력이 아니다: 두 닫기에서 CLI가 holds로 본 앞 상태(그 줄의 state)이고, 감독이 쓰기 직전 같은 동기 구간에서 지금
 // 줄과 견준다(다르면 state_changed, D-156의 재조회). 근거 줄의 fromState와 같은 이름이다. 결과 포기는 종료 영수증 ID, 점유 관측 풀기는
-// 관측 번호·세대로 이미 그 줄에 묶여 장부가 거절한다.
+// 관측 번호·세대로 이미 그 줄에 묶여 장부가 거절한다. 확정 멈춤의 executorId는 관리자가 저장소를 비운 실행기이고, 그 실행의 지정
+// 실행기와 다르면 장부가 reference_mismatch로 거절한다(다른 실행기의 파드로 멈추지 않는다). 점유 관측 풀기와 같이 실행기, 실행 차례다.
 export const RELEASE_COMMANDS = ["close-unconfirmed", "abandon-result", "close-store-reset", "release-hold", "waive-finalize"] as const;
 export type ReleaseCommand = (typeof RELEASE_COMMANDS)[number];
 export const RELEASE_FIELDS: { readonly [Command in ReleaseCommand]: readonly string[] } = {
@@ -49,7 +50,7 @@ export const RELEASE_FIELDS: { readonly [Command in ReleaseCommand]: readonly st
   "abandon-result": ["runId", "reason", "stopReceiptId"],
   "close-store-reset": ["runId", "fromState", "podName", "podStartedAt"],
   "release-hold": ["executorId", "runId", "runGeneration", "observation", "podName", "podStartedAt"],
-  "waive-finalize": ["runId", "checkedBy", "podName", "podStartedAt"],
+  "waive-finalize": ["executorId", "runId", "checkedBy", "podName", "podStartedAt"],
 };
 export const isReleaseCommand = (value: unknown): value is ReleaseCommand => typeof value === "string" && (RELEASE_COMMANDS as readonly string[]).includes(value);
 

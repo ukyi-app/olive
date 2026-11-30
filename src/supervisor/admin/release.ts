@@ -84,7 +84,14 @@ const integer = (value: unknown): number | null => (fits(value, DECIMAL) && Numb
 type Parsed =
   | { readonly command: "close-unconfirmed" | "close-store-reset"; readonly runId: string; readonly fromState: RunState; readonly podName: string; readonly podStartedAt: number }
   | { readonly command: "abandon-result"; readonly runId: string; readonly reason: (typeof RESULT_ABANDON_REASONS)[number]; readonly stopReceiptId: string }
-  | { readonly command: "waive-finalize"; readonly runId: string; readonly checkedBy: (typeof FINALIZE_WAIVER_CHECKS)[number]; readonly podName: string; readonly podStartedAt: number }
+  | {
+      readonly command: "waive-finalize";
+      readonly executorId: string;
+      readonly runId: string;
+      readonly checkedBy: (typeof FINALIZE_WAIVER_CHECKS)[number];
+      readonly podName: string;
+      readonly podStartedAt: number;
+    }
   | {
       readonly command: "release-hold";
       readonly executorId: string;
@@ -113,8 +120,8 @@ function parse(command: ReleaseCommand, args: AdminArgs): Parsed | null {
   if (podStartedAt === null) return null;
   if (command === "waive-finalize") {
     const checkedBy = args.checkedBy;
-    if (!(FINALIZE_WAIVER_CHECKS as readonly unknown[]).includes(checkedBy)) return null;
-    return { command, runId, checkedBy: checkedBy as (typeof FINALIZE_WAIVER_CHECKS)[number], podName, podStartedAt };
+    if (!(FINALIZE_WAIVER_CHECKS as readonly unknown[]).includes(checkedBy) || !fits(args.executorId, REF)) return null;
+    return { command, executorId: args.executorId, runId, checkedBy: checkedBy as (typeof FINALIZE_WAIVER_CHECKS)[number], podName, podStartedAt };
   }
   if (command === "release-hold") {
     const runGeneration = integer(args.runGeneration);
@@ -130,7 +137,9 @@ function parse(command: ReleaseCommand, args: AdminArgs): Parsed | null {
 // 장부에 넘길 입력. 확인 방법은 명령이 정한다.
 function inputOf(parsed: Parsed, now: number): Record<string, unknown> {
   if (parsed.command === "abandon-result") return { runId: parsed.runId, reason: parsed.reason, stopReceiptId: parsed.stopReceiptId, now };
-  if (parsed.command === "waive-finalize") return { runId: parsed.runId, checkedBy: parsed.checkedBy, podName: parsed.podName, podStartedAt: parsed.podStartedAt, now };
+  if (parsed.command === "waive-finalize") {
+    return { runId: parsed.runId, executorId: parsed.executorId, checkedBy: parsed.checkedBy, podName: parsed.podName, podStartedAt: parsed.podStartedAt, now };
+  }
   if (parsed.command === "release-hold") {
     const { executorId, runId, runGeneration, observation, podName, podStartedAt } = parsed;
     return { executorId, runId, runGeneration, observation, checkedBy: "pod_replaced", podName, podStartedAt, now };
@@ -163,8 +172,8 @@ function verdictOf(written: unknown, parsed: Parsed, input: Record<string, unkno
     return { ok: true, answer: { outcome: "abandoned", runId, released: false } };
   }
   if (parsed.command === "waive-finalize") {
-    const { checkedBy, podName, podStartedAt } = parsed;
-    if (!same(written.waiver, { runId, checkedBy, podName, podStartedAt, waivedAt: input.now })) return fail(unknown("write_unknown"));
+    const { executorId, checkedBy, podName, podStartedAt } = parsed;
+    if (!same(written.waiver, { runId, executorId, checkedBy, podName, podStartedAt, waivedAt: input.now })) return fail(unknown("write_unknown"));
     // 그 실행은 닫을 때 이미 자리를 놓았다. 이 쓰기는 버림 확정을 멈출 뿐이다.
     return { ok: true, answer: { outcome: "waived", runId, released: false } };
   }

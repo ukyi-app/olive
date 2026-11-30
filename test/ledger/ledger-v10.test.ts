@@ -80,7 +80,7 @@ test("이관: 실행·관측·닫힌 실행이 있는 판 9 장부를 판 10으�
   running(old, lost, NOW + 70_000);
   // 판 9 코드(표 없음)는 활동을 적지 않고, 관리자 닫기에 활동을 보지 않으며, 확정 멈춤을 거절한다.
   expect(lastReported(old, lost.runId)).toBeNull();
-  expect(old.waiveFinalize({ runId: closed.runId, checkedBy: "store_reset", podName: POD, podStartedAt: NOW + 60_000, now: NOW + 61_000 })).toEqual({ ok: false, reason: "transition_denied" });
+  expect(old.waiveFinalize({ runId: closed.runId, executorId: WORKER_EXECUTOR, checkedBy: "store_reset", podName: POD, podStartedAt: NOW + 60_000, now: NOW + 61_000 })).toEqual({ ok: false, reason: "transition_denied" });
   expect(old.closedRunFinalizes()).toMatchObject({ known: true, value: { runs: [{ runId: closed.runId }] } });
   old.close();
   const tables = ["runs", "instructions", "deliveries", "slot_holds", "stop_state", "run_epoch", "operator_closures", "unreceived_closures", "run_sightings", "result_abandons", "slot_hold_releases"];
@@ -102,7 +102,7 @@ test("이관: 실행·관측·닫힌 실행이 있는 판 9 장부를 판 10으�
   // 올린 장부: 이관 전에 받은 보고는 활동으로 남지 않아 그 실행은 다음 보고까지 판 9와 같게 닫힌다(가-3). 닫힌 실행은 멈출 수 있다.
   const ledger = ready(open(path));
   expect(lastReported(ledger, lost.runId)).toBeNull();
-  expect(must(ledger.waiveFinalize({ runId: closed.runId, checkedBy: "store_reset", podName: POD, podStartedAt: NOW + 60_000, now: NOW + 61_000 })).waiver.runId).toBe(closed.runId);
+  expect(must(ledger.waiveFinalize({ runId: closed.runId, executorId: WORKER_EXECUTOR, checkedBy: "store_reset", podName: POD, podStartedAt: NOW + 60_000, now: NOW + 61_000 })).waiver.runId).toBe(closed.runId);
   expect(ledger.closedRunFinalizes()).toMatchObject({ known: true, value: { runs: [] } });
   running(ledger, lost, NOW + 80_000);
   expect(lastReported(ledger, lost.runId)).toBe(NOW + 80_000);

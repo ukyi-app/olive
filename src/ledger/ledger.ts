@@ -194,12 +194,12 @@ export const REFUSALS = [
   // closeRunByOperator의 store_reset: failed_stopped인데 실패 시각(판 8의 칸)이 없다. 판 8 전에 실패한 줄이라 장부 초기화로 넘긴다(D-162).
   "failed_at_unknown",
   // 판 10의 거절(ledger.md "관리자가 실패로 닫기"·"닫힌 실행의 확정 멈춤").
-  // closeRunByOperator의 pod_replaced: 넘긴 파드가 그 실행의 마지막 활동 보고(run_activity)보다 먼저 또는 같은 밀리초에 떴다. 알린 것이
-  // 바로 그 파드의 실행기였을 수 있다(그 시각 뒤에 파드를 한 번 더 바꾼다).
+  // closeRunByOperator(pod_replaced·store_reset 둘 다): 넘긴 파드가 그 실행의 마지막 활동 보고(run_activity)보다 먼저 또는 같은 밀리초에
+  // 떴다. 알린 것이 바로 그 파드의 실행기였을 수 있다(그 시각 뒤에 파드를 한 번 더 바꾸거나, 저장소를 비운 뒤 새로 띄운다).
   "reported_after_pod",
   // waiveFinalize: 관리자가 닫은 실행(not_started + 관리자 닫기 근거)이 아니다.
   "not_operator_closed",
-  // waiveFinalize: 그 실행에 이미 확정 멈춤 근거가 있다.
+  // waiveFinalize: 그 실행에 이미 확정 멈춤 근거가 있다. 실행 ID만 본다: 이번 요청의 실행기·파드·시각이 적혔다는 뜻이 아니다.
   "waiver_exists",
   // waiveFinalize: 관리자가 닫은 실행이지만 감독이 버림 확정을 내지 않는 실행이다(저장소 비움 닫기, 영수증·보고를 받은 적 없음, 정리 영수증을 받음).
   "finalize_not_due",
@@ -383,6 +383,9 @@ export interface ExecutorAnswerInput {
   runs: readonly RunStatus[];
   answeredAt: number | null;
   now: number;
+  // 감독이 그 답을 처음 검증·수신한 시각(장부 시계). 마지막 활동 보고 시각으로만 쓰고, 없으면 now다. 답 줄이 복원을 기다리거나 다시
+  // 넘긴 답은 처리 시각(now)이 받은 시각보다 늦어, now로 적으면 그사이에 뜬 새 파드의 닫기를 그 파드가 보고한 적 없이 거절한다.
+  receivedAt?: number;
 }
 
 // not_known이 왔지만 임대를 거두지 않은 실행. 부르는 쪽은 같은 ID를 다시 조회한다.
@@ -548,6 +551,9 @@ export const FINALIZE_WAIVER_CHECKS = ["store_reset"] as const;
 export type FinalizeWaiverCheck = (typeof FINALIZE_WAIVER_CHECKS)[number];
 export interface FinalizeWaiverInput {
   runId: string;
+  // 관리자가 저장소를 비우고 파드를 새로 띄운 실행기(그 실행의 지정 실행기여야 한다). 실행 줄의 executor_id와 다르면 reference_mismatch다:
+  // 다른 실행기의 파드를 근거로 멈추면 지정 실행기의 비확정 기록이 정리 기회를 잃는다.
+  executorId: string;
   checkedBy: FinalizeWaiverCheck;
   podName: string;
   podStartedAt: number;
@@ -1651,15 +1657,18 @@ const LEASE_TRUSTED: readonly LedgerRunState[] = ["preparing", "running"];
 // 실행기가 갱신을 아직 적용할 수 있는 상태(worker.ts의 onRenew: preparing·running에서만 늘리고, 한 번 닫힌 실행은 되살리지 않는다).
 // 이 밖의 답(끝내는 중, 끝남, 모름, not_known)은 그 실행에 갱신이 더는 적용되지 않는다는 말이라 믿던 임대를 거둔다.
 const RENEWABLE_REPORTED: readonly RunState[] = ["preparing", "running"];
-// 실행기가 그 실행을 아직 끝내지 않았다고 알린 답의 상태(판 10의 활동 보고, D-185). 복원 2단계의 RUNNING_REPORTED(restore.ts)와 같은 넷이다.
+// 실행기가 그 실행 기록을 아직 쥐고 있다고 알린 답의 상태(판 10의 활동 보고, D-185). 복원 2단계가 점유로 세는 상태(restore.ts의
+// ACTIVE_REPORTED: finalized·not_started·not_known 밖)와 같다. 종료 확인 뒤의 넷(checking·ready_result·failed_stopped·cleanup_pending)도
+// 센다: main은 그 보고로 점유 관측을 적어 그 시각 전에 뜬 파드로는 풀지 않으므로(release-hold), 세지 않으면 그 파드로 닫아 main보다 먼저
+// 자리를 연다(D-186의 비교 범위). 장부 상태 쪽 거름은 ACTIVITY_STATES가 따로 한다.
 // unknown_running도 센다: 실행기가 물려받은 기록을 끝냈는지 모른다는 말이라, 옛 컨테이너가 남았을 수 있다. 대가로 새 파드가 옛 기록을 계속
 // 이렇게 알리면 파드를 바꿔도 관리자 닫기가 거절되고, 저장소를 비운 뒤에만 닫힌다(ledger.md "관리자가 실패로 닫기").
-const ACTIVE_REPORTED: readonly RunState[] = ["preparing", "running", "stopping", "unknown_running"];
+const ACTIVE_REPORTED: readonly RunState[] = ["preparing", "running", "stopping", "unknown_running", "checking", "ready_result", "failed_stopped", "cleanup_pending"];
 // 활동을 적는 장부 상태(판 10): 그 실행이 장부에서 아직 진행 중이다. 종료 확인이 없고 끝나지 않은 넷으로, 관리자 닫기(pod_replaced)가
 // 받는 앞 상태(stopping·unknown_running)와 그리로 갈 수 있는 상태(preparing·running)다. 이 밖은 답·영수증이 와도 시각을 올리지 않는다:
 // queued는 시작 지시 전이라 그 실행이 돌 수 없고, not_started(관리자·D-90 닫기 포함)·finalized는 끝났고, checking·ready_result·
 // failed_stopped·cleanup_pending은 종료 확인 뒤라 unknown_running·stopping으로 돌아가는 전이가 없어(states.ts) 파드 교체 닫기에 쓰일
-// 일이 없다(stop_confirmed). 답 길(#sight)과 영수증 길(applyReceipt)이 같은 #noteActivity에서 이 목록을 본다.
+// 일이 없다(stop_confirmed). 답 길(#sight)과 영수증 길(applyReceipt)이 부르는 쪽이 이미 읽은 실행 줄로 이 목록을 본 뒤에만 run_activity에 닿는다.
 const ACTIVITY_STATES: readonly LedgerRunState[] = ["preparing", "running", "stopping", "unknown_running"];
 const COVERAGES = ["full", "partial"] as const;
 
@@ -2956,11 +2965,12 @@ export class Ledger {
   // - 장부 밖 실행은 실행 줄로 올리지 않고 닫을 대상으로만 돌려준다(계약의 runsOutsideLedger).
   // 쓰기 모드는 markLostFor와 같은 continue다: 임대를 거두는 것도 관측을 남기는 것도 자리를 더 오래 쥐는 쪽의 기록이다.
   applyExecutorAnswer(input: ExecutorAnswerInput, from: { sender: string }): ExecutorAnswerResult | ExecutorAnswerUnsaved {
-    const v = exact(input, ["coverage", "runs", "answeredAt", "now"], "applyExecutorAnswer");
+    const v = exact(input, ["coverage", "runs", "answeredAt", "now", "receivedAt"], "applyExecutorAnswer");
     const coverage = oneOf(v.coverage, COVERAGES, "coverage");
     const runs = answerRuns(v.runs, coverage);
     const answeredAt = v.answeredAt === null ? null : time(v.answeredAt, "answeredAt");
     const now = time(v.now, "now");
+    const reportedAt = v.receivedAt === undefined ? now : time(v.receivedAt, "receivedAt");
     const sender = runExecutor(exact(from, ["sender"], "from").sender, "from.sender");
     const written = this.#write("executor_answer", "continue", () => {
       const outsideLedger = runsOutsideLedger(runs, (runId) => this.#runRow(runId)?.run_generation).map((run) => ({ runId: run.run_id, runGeneration: run.run_generation }));
@@ -2972,7 +2982,7 @@ export class Ledger {
         if (row === null || row.executor_id !== sender) continue;
         if (status.state !== "not_known") {
           if (status.run_generation !== row.run_generation) continue;
-          this.#sight(sender, status, coverage, answeredAt, now);
+          this.#sight(sender, status, coverage, answeredAt, now, row.state, reportedAt);
           if (status.state === "running" && this.#closedAfterStart(row)) alarmed.push({ row });
         }
         if (!LEASE_TRUSTED.includes(row.state) || RENEWABLE_REPORTED.includes(status.state)) continue;
@@ -3016,7 +3026,9 @@ export class Ledger {
     if (key !== RESTORE_KEY) throw new TypeError("recordRunSightings는 복원 전용 열쇠가 필요하다");
     const checked = observations.map((seen) => ({ ...seen, receivedAt: time(seen.receivedAt, "receivedAt") }));
     return this.#write("run_sighting", "continue", () => {
-      for (const seen of checked) this.#sight(seen.executorId, seen.status, seen.coverage, null, seen.receivedAt);
+      // 복원기는 실행 줄을 넘기지 않는다. 활동을 적을지 가르는 실행 줄 읽기는 main에 없던 문장이라 #noteActivity가 활동 SAVEPOINT 안에서
+      // 한다("read"): 그 읽기가 실패해도 활동만 버리고 관측 줄은 main 그대로 커밋한다.
+      for (const seen of checked) this.#sight(seen.executorId, seen.status, seen.coverage, null, seen.receivedAt, "read", seen.receivedAt);
       return { ok: true as const };
     });
   }
@@ -3031,18 +3043,19 @@ export class Ledger {
   // 쓰기 모드는 applyExecutorAnswer·recordRunSightings와 같은 continue다: 관측은 자리를 더 오래 쥐는 쪽(D-90을 막는 쪽)의 기록이라
   // 장부가 한 번 실패한 뒤에도, 사본 보류·정지 중에도 시도한다. 실패는 던지지 않고 applyExecutorAnswer와 같은 꼴로 돌려준다.
   recordAnswerSightings(input: AnswerSightingsInput, from: { sender: string }): { ok: true } | ExecutorAnswerUnsaved {
-    const v = exact(input, ["coverage", "runs", "answeredAt", "now"], "recordAnswerSightings");
+    const v = exact(input, ["coverage", "runs", "answeredAt", "now", "receivedAt"], "recordAnswerSightings");
     const coverage = oneOf(v.coverage, COVERAGES, "coverage");
     const runs = answerRuns(v.runs, coverage);
     const answeredAt = v.answeredAt === null ? null : time(v.answeredAt, "answeredAt");
     const now = time(v.now, "now");
+    const reportedAt = v.receivedAt === undefined ? now : time(v.receivedAt, "receivedAt");
     const sender = runExecutor(exact(from, ["sender"], "from").sender, "from.sender");
     const written = this.#write("answer_sighting", "continue", () => {
       for (const status of runs) {
         if (status.state === "not_known") continue;
         const row = this.#runRow(status.run_id);
         if (row === null || row.executor_id !== sender || status.run_generation !== row.run_generation) continue;
-        this.#sight(sender, status, coverage, answeredAt, now);
+        this.#sight(sender, status, coverage, answeredAt, now, row.state, reportedAt);
       }
       return { ok: true as const };
     });
@@ -3053,15 +3066,21 @@ export class Ledger {
 
   // 양성 관측을 적는 한 자리. 같은 (실행, 실행기, 세대)의 줄이 있으면 그대로 둔다(첫 관측을 덮지 않는다).
   // 지정 실행기·같은 세대인지와 not_known이 아닌지는 트리거와 CHECK가 다시 본다. 어긋나면 트랜잭션째 거절된다.
-  // 활동 상태(ACTIVE_REPORTED)의 답이면 같은 트랜잭션에서 마지막 활동 보고 시각도 올린다(첫 관측만 남기는 run_sightings와 달리 매번).
-  // 장부에서 진행 중이 아닌 실행(닫힌 실행의 running 답, 대기 실행의 답)은 #noteActivity가 거르고 관측 줄만 남는다.
-  #sight(executorId: string, status: RunStatus, coverage: (typeof COVERAGES)[number], answeredAt: number | null, now: number): void {
-    if (ACTIVE_REPORTED.includes(status.state)) this.#noteActivity(status.run_id, executorId, status.run_generation as number, now);
+  // 활동 상태(ACTIVE_REPORTED)의 답이고, 부르는 쪽이 이 트랜잭션에서 읽은 장부 상태(ledgerState)가 진행 중(ACTIVITY_STATES)이면 마지막 활동
+  // 보고 시각도 reportedAt으로 올린다(첫 관측만 남기는 run_sightings와 달리 매번). 진행 중이 아닌 실행(닫힌 실행의 running 답, 대기 실행의
+  // 답)은 run_activity를 읽지도 않는다: 그 표의 읽기 실패가 main에 있던 관측·점유·영수증까지 되돌리지 않게 한다.
+  // 부르는 쪽이 실행 줄을 읽지 않았으면(복원 2단계) "read"를 넘기고, 장부 상태는 #noteActivity가 활동 SAVEPOINT 안에서 읽는다.
+  // 관측 줄을 먼저 적는다. 활동 쓰기의 SQLite 오류는 #noteActivity가 그 쓰기만 되돌리므로 첫 관측은 이 트랜잭션에 남는다.
+  #sight(executorId: string, status: RunStatus, coverage: (typeof COVERAGES)[number], answeredAt: number | null, now: number, ledgerState: LedgerRunState | null | "read", reportedAt: number): void {
     const seen = this.#db.query("SELECT 1 AS x FROM run_sightings WHERE run_id = ? AND executor_id = ? AND run_generation = ?").get(status.run_id, executorId, status.run_generation);
-    if (seen !== null) return;
-    this.#db
-      .query("INSERT INTO run_sightings (run_id, executor_id, run_generation, reported_state, last_receipt_id, answered_at, received_at, coverage) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(status.run_id, executorId, status.run_generation, status.state, status.last_receipt_id, answeredAt, now, coverage);
+    if (seen === null) {
+      this.#db
+        .query("INSERT INTO run_sightings (run_id, executor_id, run_generation, reported_state, last_receipt_id, answered_at, received_at, coverage) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(status.run_id, executorId, status.run_generation, status.state, status.last_receipt_id, answeredAt, now, coverage);
+    }
+    if (!ACTIVE_REPORTED.includes(status.state)) return;
+    if (ledgerState === "read") this.#noteActivity(status.run_id, executorId, status.run_generation as number, reportedAt, true);
+    else if (ledgerState !== null && ACTIVITY_STATES.includes(ledgerState)) this.#noteActivity(status.run_id, executorId, status.run_generation as number, reportedAt, false);
   }
 
   // 마지막 활동 보고 시각을 at으로 올린다(판 10의 run_activity). 낮추지 않는다: 감독 시계가 뒤로 가 작은 시각이 와도 앞의 큰 값을 둔다(더
@@ -3069,20 +3088,45 @@ export class Ledger {
   // 줄이 있으면 UPDATE로만 올린다: 이관 0010의 INSERT 트리거는 UPSERT의 INSERT에도 먼저 돌아 있는 줄을 막는다.
   // 쓰기를 건너뛰는 간격은 두지 않는다: 늦게 적으면 거절할 닫기를 받는 쪽으로 틀린다. 그래서 활동 보고마다 장부 쓰기가 한 문장 는다.
   // 지정 실행기·같은 세대인지는 부르는 쪽이 이미 보았고 트리거가 다시 본다. 어긋나면 트랜잭션째 거절된다.
-  // 장부에서 그 실행이 진행 중(ACTIVITY_STATES)일 때만 적는다. 상태는 이 트랜잭션의 지금 줄이다: 답은 #moveLost 전에, 새 영수증은
-  // #effect 뒤에 부르지만, 접수·시작 영수증의 효과(preparing → running)는 이 목록을 넘나들지 않는다. 원 SQL 트리거는 이 조건을 보지
-  // 않는다: 더 적힌 시각은 닫기를 더 거절하는 쪽으로만 바꾸고, 트리거에 두면 코드와 어긋날 때 답·영수증의 트랜잭션째 거절되어 관측과
-  // ack를 잃는다(ledger.md "마지막 활동 보고").
-  #noteActivity(runId: string, executorId: string, runGeneration: number, at: number): void {
+  // 장부에서 그 실행이 진행 중(ACTIVITY_STATES)인지는 부르는 쪽이 이 트랜잭션에서 이미 읽은 실행 줄로 본 뒤에만 부른다. 부르는 쪽이 읽지
+  // 않았으면(readState, 복원 2단계) 이 함수가 SAVEPOINT 안에서 실행 줄의 상태를 읽어 거른다: main에 없던 그 읽기의 실패도 활동만 버린다.
+  // 그 밖에는 run_activity만 읽고 쓴다. 답은 #moveLost 전에, 새 영수증은 #effect 전에 읽은 줄이고, 접수·시작 영수증의 효과(preparing → running)는
+  // 이 목록을 넘나들지 않는다. 원 SQL 트리거는 이 조건을 보지 않는다: 더 적힌 시각은 닫기를 더 거절하는 쪽으로만 바꾸고, 트리거에 두면
+  // 코드와 어긋날 때 답·영수증의 트랜잭션째 거절되어 관측과 ack를 잃는다(ledger.md "마지막 활동 보고").
+  // 읽기·쓰기는 SAVEPOINT 안에서 한다. SQLite 오류(가득 참·I/O 등)면 그 SAVEPOINT만 되돌리고 장부를 실패로 표시한다: 같은 트랜잭션의
+  // 첫 양성 관측·영수증·점유는 main처럼 커밋되고, 장부 실패라 감독은 지금처럼 96으로 끝난다. 잃는 것은 이 활동 시각 하나다(ledger.md
+  // "막지 못하는 것" (가-1)). 트리거 거절은 코드가 어긋난 것이라 트랜잭션째 거절한다. SQLite가 그 오류로 트랜잭션 전체를 되돌렸으면
+  // (가득 참·I/O에서 그럴 수 있다) 남길 것도 없으므로 그대로 던진다. SAVEPOINT 문장 자체가 실패하면 되돌릴 것이 없어 장부만 실패로 표시한다.
+  // ROLLBACK TO·RELEASE가 실패하면 활동의 반쯤 쓴 줄이 남았는지 모르므로 트랜잭션째 던진다(main처럼 그 쓰기 전체가 실패한다).
+  #noteActivity(runId: string, executorId: string, runGeneration: number, at: number, readState: boolean): void {
     if (!this.#activity) return;
-    const row = this.#db
-      .query("SELECT r.state AS state, a.last_reported_at AS at FROM runs r LEFT JOIN run_activity a ON a.run_id = r.run_id WHERE r.run_id = ?")
-      .get(runId) as { state: LedgerRunState; at: number | null } | null;
-    if (row === null || !ACTIVITY_STATES.includes(row.state)) return;
-    if (row.at === null) {
-      this.#db.query("INSERT INTO run_activity (run_id, executor_id, run_generation, last_reported_at) VALUES (?, ?, ?, ?)").run(runId, executorId, runGeneration, at);
-    } else if (at > safe(row.at, "run_activity.last_reported_at")) {
-      this.#db.query("UPDATE run_activity SET last_reported_at = ? WHERE run_id = ?").run(at, runId);
+    try {
+      this.#db.run("SAVEPOINT activity_write");
+    } catch (error) {
+      if (constraintRefusal(error) !== undefined || !this.#db.inTransaction) throw error;
+      this.#fail(classify(error));
+      return;
+    }
+    try {
+      if (readState) {
+        const run = this.#db.query("SELECT state AS ledger_state FROM runs WHERE run_id = ?").get(runId) as { ledger_state: LedgerRunState } | null;
+        if (run === null || !ACTIVITY_STATES.includes(run.ledger_state)) {
+          this.#db.run("RELEASE activity_write");
+          return;
+        }
+      }
+      const row = this.#db.query("SELECT last_reported_at AS at FROM run_activity WHERE run_id = ?").get(runId) as { at: number } | null;
+      if (row === null) {
+        this.#db.query("INSERT INTO run_activity (run_id, executor_id, run_generation, last_reported_at) VALUES (?, ?, ?, ?)").run(runId, executorId, runGeneration, at);
+      } else if (at > safe(row.at, "run_activity.last_reported_at")) {
+        this.#db.query("UPDATE run_activity SET last_reported_at = ? WHERE run_id = ?").run(at, runId);
+      }
+      this.#db.run("RELEASE activity_write");
+    } catch (error) {
+      if (constraintRefusal(error) !== undefined || !this.#db.inTransaction) throw error;
+      this.#db.run("ROLLBACK TO activity_write");
+      this.#db.run("RELEASE activity_write");
+      this.#fail(classify(error));
     }
   }
 
@@ -3219,7 +3263,7 @@ export class Ledger {
   // (pod_replaced는 unknown_running·stopping, store_reset은 checking·ready_result·failed_stopped, 아니면 transition_denied) →
   // failed_stopped면 실패 시각이 있음(failed_at_unknown: 판 8 전에 실패한 줄, D-162) → 정지 기록 있음(stop_unknown) →
   // task_start 지시가 있고 session_start 지시가 없으며 닫을 수 있게 되는 시각이 지남(start_may_launch) → 파드가 그 시각 뒤에 뜸
-  // (pod_started_too_early) → pod_replaced면 파드가 그 실행의 마지막 활동 보고 뒤에 뜸(reported_after_pod, 판 10).
+  // (pod_started_too_early) → 파드가 그 실행의 마지막 활동 보고 뒤에 뜸(reported_after_pod, 판 10, 두 방법 모두).
   // 확인 방법·파드 이름·파드의 시각이 꼴 밖이거나 파드의 시각이 now보다 늦으면 트랜잭션을 열기 전에 LedgerInputError다(아무것도 쓰지 않는다).
   // 쓰기 모드 new(풀기 releaseStop과 같은 묶음): 장부가 한 번이라도 실패했으면 거절하고, 사본 보류·정지·접수 닫힘은 막지 않는다.
   // 관리자는 사본을 대조하는 주체이고, 닫기는 새 일을 열지 않고 자리만 푼다(시작은 여전히 시작의 전제를 지난다).
@@ -3266,11 +3310,11 @@ export class Ledger {
       if (now < closableAt) throw new Refuse("start_may_launch");
       if (podStartedAt < closableAt) throw new Refuse("pod_started_too_early");
       // 판 10: 파드는 그 실행의 마지막 활동 보고 뒤에 떴어야 한다(같은 밀리초는 거절). 그 전에 뜬 파드면 알린 것이 바로 그 파드의 실행기일
-      // 수 있다. 저장소 비움은 종료가 확인된 실행이라 보지 않는다. 이관 0010의 operator_closures_after_activity가 원 SQL에도 본다.
-      if (checkedBy === "pod_replaced") {
-        const last = this.#lastReportedAt(runId);
-        if (last !== null && podStartedAt <= last) throw new Refuse("reported_after_pod");
-      }
+      // 수 있다. 저장소 비움도 같다: 종료 확인 전에 받은 보고(첫 닫기가 거절된 뒤의 늦은 시작 영수증 등)보다 먼저 뜬 파드는 그 보고를 낸
+      // 실행기의 저장소를 비운 뒤에 띄운 파드라는 근거가 못 된다. 종료 확인 뒤의 답·영수증은 시각을 올리지 않으므로(ACTIVITY_STATES)
+      // 종료 뒤에 띄운 파드는 이 검사에 걸리지 않는다. 이관 0010의 operator_closures_after_activity가 원 SQL에도 본다.
+      const last = this.#lastReportedAt(runId);
+      if (last !== null && podStartedAt <= last) throw new Refuse("reported_after_pod");
       this.#db
         .query("INSERT INTO operator_closures (run_id, from_state, checked_by, pod_name, pod_started_at, stop_generation, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .run(runId, row.state, checkedBy, podName, podStartedAt, stop.generation, now);
@@ -3743,14 +3787,16 @@ export class Ledger {
   // 이후에 떠야 한다(닫은 뒤에 비웠다는 근거). 장부는 저장소를 정말 비웠는지 확인하지 못하고, 비우지 않고 멈추면 실행기 쪽에 그 실행의
   // 비확정 기록이 남는다(life-loop.md "닫힌 실행의 버림 확정").
   // 거절의 순서: 못 씀(ledger_unwritable) → 판 10 전의 장부(transition_denied) → 실행 있음(unknown_run) → 작업자(run_not_worker) →
+  // 넘긴 실행기가 그 실행의 지정 실행기(reference_mismatch: 결과 포기의 종료 영수증 ID처럼 요청의 참조가 실행 줄과 다름) →
   // not_started이고 관리자 닫기 근거가 있음(not_operator_closed) → 멈춤 근거 없음(waiver_exists) → 확정 대상(finalize_not_due: 닫은 방법이
   // pod_replaced, 영수증·보고를 하나라도 받음, 정리 영수증 없음. closedRunFinalizes와 같은 조건) → 정지 기록 있음(stop_unknown) → 파드가
   // 닫은 시각 이후에 뜸(pod_started_too_early). 방법·파드 이름·시각이 꼴 밖이거나 파드의 시각이 now보다 늦으면 트랜잭션을 열기 전에
   // LedgerInputError다(아무것도 쓰지 않는다). 이관 0010의 트리거(finalize_waivers_proven)가 같은 조건을 원 SQL에도 다시 본다.
   // 쓰기 모드 new(관리자 닫기와 같은 묶음): 장부가 한 번이라도 실패했으면 거절하고, 사본 보류·정지·접수 닫힘은 막지 않는다.
   waiveFinalize(input: FinalizeWaiverInput): { ok: true; waiver: FinalizeWaiver } | Refused {
-    const v = exact(input, ["runId", "checkedBy", "podName", "podStartedAt", "now"], "waiveFinalize");
+    const v = exact(input, ["runId", "executorId", "checkedBy", "podName", "podStartedAt", "now"], "waiveFinalize");
     const runId = str(v.runId, UUID, "runId");
+    const executorId = str(v.executorId, REF, "executorId");
     if (!(FINALIZE_WAIVER_CHECKS as readonly unknown[]).includes(v.checkedBy)) throw new LedgerInputError("checkedBy: 확인 방법의 목록 밖이다");
     const checkedBy = v.checkedBy as FinalizeWaiverCheck;
     if (typeof v.podName !== "string" || v.podName.length > POD_NAME_MAX || !POD_NAME.test(v.podName)) throw new LedgerInputError("podName: Kubernetes 이름 규칙 밖이다");
@@ -3763,6 +3809,7 @@ export class Ledger {
       const row = this.#runRow(runId);
       if (row === null) throw new Refuse("unknown_run");
       if (row.kind !== "worker") throw new Refuse("run_not_worker");
+      if (row.executor_id !== executorId) throw new Refuse("reference_mismatch");
       const closure =
         row.state === "not_started" ? (this.#db.query("SELECT checked_by, closed_at FROM operator_closures WHERE run_id = ?").get(runId) as { checked_by: string; closed_at: number } | null) : null;
       if (closure === null) throw new Refuse("not_operator_closed");
@@ -3892,11 +3939,12 @@ export class Ledger {
       const alarm: { alarm?: ReceiptAlarm } = lateStart ? { alarm: "closed_run_started" } : {};
       // 접수·시작 영수증은 활동 보고다(판 10의 run_activity, 받은 시각). 재전송(duplicate)도 센다: 실행기 저장소에 그 실행의 기록이 아직
       // 남아 ack를 기다린다는 말이다. 장부에서 진행 중이 아닌 실행(대기, 닫히거나 끝난 실행, 종료 확인 뒤)의 영수증은 답 길과 같은 목록으로
-      // #noteActivity가 거른다: 정상 finalized 뒤 접수 영수증의 재전송도, 닫힌 실행의 늦은 영수증도 시각을 올리지 않는다(ack·경보는 그대로).
+      // 위에서 읽은 실행 줄(row.state)로 거르고 run_activity에 닿지 않는다: 정상 finalized 뒤 접수 영수증의 재전송도, 닫힌 실행의 늦은
+      // 영수증도 시각을 올리지 않고, 그 표의 읽기 실패가 늦은 시작 영수증의 점유·받은 기록을 되돌리지 않는다(ack·경보는 그대로).
       // 다른 본문의 충돌은 여기 닿지 않는다. 종료·정리·세션 인수 영수증은 활동이 아니다(결과 보고도 아니다, recordReport).
-      const active = r.action === "receipt_accepted" || r.action === "receipt_started";
+      const active = (r.action === "receipt_accepted" || r.action === "receipt_started") && ACTIVITY_STATES.includes(row.state);
       if (seen === "duplicate") {
-        if (active) this.#noteActivity(row.run_id, row.executor_id, row.run_generation, r.now);
+        if (active) this.#noteActivity(row.run_id, row.executor_id, row.run_generation, r.now, false);
         return { ok: true as const, delivery: "duplicate" as const, ack: r.receiptId, ...alarm };
       }
       if (seen !== null) return seen;
@@ -3905,7 +3953,7 @@ export class Ledger {
       this.#insertDelivery(r.receiptId, r.action, runId, r.bodyDigest, r.now, { instructionRequestId });
       this.#faults.at("receipt:after_insert");
       this.#effect(row, r, sender);
-      if (active) this.#noteActivity(row.run_id, row.executor_id, row.run_generation, r.now);
+      if (active) this.#noteActivity(row.run_id, row.executor_id, row.run_generation, r.now, false);
       return { ok: true as const, delivery: "new" as const, ack: r.receiptId, ...alarm };
     });
   }

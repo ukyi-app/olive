@@ -196,9 +196,12 @@ type StatusItem = {
   // 받은 때 등록돼 있던 같은 요청 ID의 항목(등록부가 쥔 그 객체). 받은 뒤 더한 항목은 이 답의 조회가 아니다: 같은 키로 나중에 실은
   // 조회와 맞추면 그 조회의 진짜 답이 unknown_query로 버려진다. 받은 때 등록부를 읽지 못했으면 null이고 어느 항목과도 대조하지 않는다.
   readonly asked: readonly SentQuery[] | null;
+  // 감독이 이 답을 받은 시각(줄에 넣을 때 읽은 장부 시계). 읽지 못했으면 null이다. 아래 ledgerAt.
+  readonly receivedAt: number | null;
 };
 
-type Item = { readonly kind: "hello"; readonly output: Extract<Delivered, { kind: "occupancy" }> } | StatusItem;
+// 인사의 receivedAt은 줄에 넣은 뒤에 읽어 채운다(실행기의 입력을 첫 외부 호출보다 먼저 줄에 세운다, 위 7).
+type Item = { readonly kind: "hello"; readonly output: Extract<Delivered, { kind: "occupancy" }>; receivedAt: number | null } | StatusItem;
 
 interface Line {
   // 아직 넘기지 않았거나 접수 대기(held)인 답. 받은 차례.
@@ -418,6 +421,23 @@ export function createAnswerLines(ports: AnswerLinePorts): AnswerLines {
 
   // 실패한 인사의 원본 retry → 그 인사를 처음 넘길 때 옮긴 묶음. retry가 반영되면 이 묶음이 마지막 반영 인사다(옛 연결 번호 그대로).
   const retryFulls = new WeakMap<HelloRetry, StoredFull | null>();
+  // 실패한 인사의 원본 retry → 그 인사를 받은 시각. 다시 넘길 때도 처음 받은 시각을 활동 시각으로 싣는다.
+  const retryReceived = new WeakMap<HelloRetry, number | null>();
+
+  // 줄을 거쳐 넘기는 답의 장부 포트. 답 연산 둘에 그 답을 받은 시각(receivedAt)을 실어 마지막 활동 보고를 처리 시각이 아니라 받은 시각으로
+  // 적게 한다(ledger.ts의 ExecutorAnswerInput.receivedAt): 복원을 기다리거나 다시 넘긴 옛 연결의 답이 그사이에 뜬 새 파드의 보고로 읽히지
+  // 않게 한다. now를 포함한 다른 칸과 영수증·보고 연산은 그대로다(점유·상태의 시각은 처리 시각 그대로). 받은 시각을 모르면 그대로의
+  // 포트다. 밀린 사본(replayBacklog)은 사본에 받은 시각이 없어 다시 넘긴 시각으로 적는다(늦게 적혀 닫기를 더 거절하는 쪽).
+  // 부를 때마다 ports.ledger를 다시 읽는다.
+  const ledgerAt = (receivedAt: number | null): ReceiptLedger =>
+    receivedAt === null
+      ? ports.ledger
+      : {
+          applyReceipt: (input, from) => ports.ledger.applyReceipt(input, from),
+          recordReport: (input, from) => ports.ledger.recordReport(input, from),
+          applyExecutorAnswer: (input, from) => ports.ledger.applyExecutorAnswer({ ...input, receivedAt }, from),
+          recordAnswerSightings: (input, from) => ports.ledger.recordAnswerSightings({ ...input, receivedAt }, from),
+        };
 
   const note = (value: AnswerNote): void => {
     try {
@@ -636,9 +656,12 @@ export function createAnswerLines(ports: AnswerLinePorts): AnswerLines {
   // full은 그 인사를 넘기기 직전에 원래 출력에서 옮긴 묶음(retry면 처음 넘길 때 옮긴 것), runs는 그 인사의 목록 사본(읽지 못했으면
   // null)이다. 증거와 줄의 상태(retry·맡기지 않음)를 먼저 옮기고 기록한다: 기록기 안에서 읽은 증거나 서버 교체 때의 pendingOf가
   // 줄에서 뺀 인사를 대기로 보지 못하면, 같은 번호에서 대기가 참→거짓→참으로 바뀐다.
-  const takeHello = (executorId: string, line: Line, outcome: HelloAnswerOutcome, full: StoredFull | null, runs: readonly RunStatus[] | null, now: number): void => {
+  const takeHello = (executorId: string, line: Line, outcome: HelloAnswerOutcome, full: StoredFull | null, runs: readonly RunStatus[] | null, now: number, receivedAt: number | null): void => {
     if (outcome.kind === "applied") appliedFull(executorId, outcome, full, now);
-    else if ((outcome.kind === "ledger_unsaved" || outcome.kind === "ledger_failed") && outcome.retry !== null) retryFulls.set(outcome.retry, full);
+    else if ((outcome.kind === "ledger_unsaved" || outcome.kind === "ledger_failed") && outcome.retry !== null) {
+      retryFulls.set(outcome.retry, full);
+      retryReceived.set(outcome.retry, receivedAt);
+    }
     // 인정이 끝난 연결의 인사라 반영하지 않았지만 그 안다는 항목은 장부의 관측으로 적혔다. 잃은 양성 관측이 없으므로 오염이 아니다.
     else if (outcome.kind === "not_current" && outcome.sighting.sighting === "saved") changed(executorId);
     // held는 이 함수에 오지 않는다. 나머지(관측을 적지 못한 not_current, refused, retry 없는 input_rejected)는 그 인사를 버린 것이다.
@@ -675,12 +698,12 @@ export function createAnswerLines(ports: AnswerLinePorts): AnswerLines {
         changed(executorId);
         let outcome: HelloAnswerOutcome;
         try {
-          outcome = retryHelloAnswer(retry, now, { ledger: ports.ledger });
+          outcome = retryHelloAnswer(retry, now, { ledger: ledgerAt(retryReceived.get(retry) ?? null) });
         } finally {
           line.inflight -= 1;
         }
         // retry의 목록은 인사 처리기가 동결한 사본이다.
-        takeHello(executorId, line, outcome, retryFulls.get(retry) ?? null, retry.runs, now);
+        takeHello(executorId, line, outcome, retryFulls.get(retry) ?? null, retry.runs, now, retryReceived.get(retry) ?? null);
         if (line.retry !== null) return;
         continue;
       }
@@ -711,14 +734,14 @@ export function createAnswerLines(ports: AnswerLinePorts): AnswerLines {
         // 남아 있어 그 안에서 읽은 증거는 대기다.
         const runs = outputRuns(head.output);
         const full = fullOf(head.output, runs, table);
-        const outcome = passHelloAnswer({ output: head.output, table, now }, { ledger: ports.ledger, intake, links: ports.wire.answers });
+        const outcome = passHelloAnswer({ output: head.output, table, now }, { ledger: ledgerAt(head.receivedAt), intake, links: ports.wire.answers });
         if (outcome.kind === "held") {
           line.withhold = true;
           changed(executorId);
           return;
         }
         line.items.shift();
-        takeHello(executorId, line, outcome, full, runs, now);
+        takeHello(executorId, line, outcome, full, runs, now, head.receivedAt);
         // 실패한 인사는 다음 pump에서 다시 넘긴다(같은 처리 안에서 곧바로 되풀이하지 않는다).
         if (line.retry !== null) return;
         continue;
@@ -737,7 +760,7 @@ export function createAnswerLines(ports: AnswerLinePorts): AnswerLines {
       try {
         outcome = handleForward(
           { forward, now, stopGeneration: stopGeneration(), pendingQueries: asked, links: ports.wire.answers, backlog: line.backlog },
-          { ledger: ports.ledger, random: ports.random, results: ports.results },
+          { ledger: ledgerAt(head.receivedAt), random: ports.random, results: ports.results },
         );
       } finally {
         if (entry !== undefined) claimed.delete(entry);
@@ -840,9 +863,11 @@ export function createAnswerLines(ports: AnswerLinePorts): AnswerLines {
         const executorId = output.answer.executorId;
         if (!isText(executorId)) return null;
         const line = lineOf(executorId);
-        line.items.push({ kind: "hello", output });
+        const item: Item = { kind: "hello", output, receivedAt: null };
+        line.items.push(item);
         line.withhold = true;
         changed(executorId);
+        item.receivedAt = readNow();
         return executorId;
       }
       case "forward": {
@@ -856,8 +881,9 @@ export function createAnswerLines(ports: AnswerLinePorts): AnswerLines {
           hold(sender);
           let asked: readonly SentQuery[] | null;
           try {
+            const receivedAt = readNow();
             asked = askedAt(output);
-            lineOf(sender).items.push({ kind: "status", forward: output, asked });
+            lineOf(sender).items.push({ kind: "status", forward: output, asked, receivedAt });
           } finally {
             unhold(sender);
           }

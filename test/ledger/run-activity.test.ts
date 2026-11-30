@@ -216,15 +216,15 @@ test("시계가 앞으로 튄 뒤: 튄 시각이 남아 그 뒤에 뜬 파드만
   expect(must(close(ledger, s, NOW + 500_001, NOW + 500_001)).run.state).toBe("not_started");
 });
 
-test("저장소 비움 닫기(store_reset)와 다른 거절의 차례는 그대로다: 활동 보고는 store_reset을 막지 않고, 앞의 거절(pod_started_too_early 등)이 먼저다", () => {
+test("저장소 비움 닫기(store_reset)도 마지막 활동 보고 뒤에 뜬 파드만 받는다. 종료 확인 뒤의 답은 시각을 올리지 않아 종료 뒤에 띄운 파드는 막지 않고, 앞의 거절(pod_started_too_early 등)이 먼저다", () => {
   const path = tempPath();
   const ledger = ready(open(path));
   const s = lostRun(ledger);
   must(answer(ledger, s, "running", NOW + 50_000));
   // 31초 한도 전의 파드는 앞 차례의 거절이다.
   expect(close(ledger, s, NOW + 30_000)).toEqual({ ok: false, reason: "pod_started_too_early" });
-  // 종료가 확인된 실행: 파드보다 늦은 활동 보고가 있어도 store_reset은 판 9 그대로 닫는다. 종료 확인 뒤의 답은 진행 중이 아닌 실행의
-  // 답이라 시각을 올리지 않는다(활동 시각은 종료 확인 전에 받은 보고의 것이다).
+  // 종료가 확인된 실행: 종료 확인 전의 활동 보고(+50,000)보다 먼저 뜬 파드나 같은 밀리초의 파드로는 저장소 비움도 닫지 않는다(그 보고를
+  // 낸 실행기의 저장소를 비운 뒤에 띄운 파드라는 근거가 못 된다). 종료 확인 뒤의 답은 진행 중이 아닌 실행의 답이라 시각을 올리지 않는다.
   const other = ready(open(tempPath()));
   const c = startedWorker(other);
   must(other.applyReceipt(accepted(c, NOW), c.from));
@@ -233,7 +233,30 @@ test("저장소 비움 닫기(store_reset)와 다른 거절의 차례는 그대�
   must(answer(other, c, "stopping", NOW + 60_000));
   expect(state(other, c.runId)).toBe("checking");
   expect(reported(other, c.runId)).toBe(NOW + 50_000);
-  expect(must(other.closeRunByOperator({ runId: c.runId, checkedBy: "store_reset", podName: POD, podStartedAt: NOW + 40_000, now: CLOSE_AT })).run.state).toBe("not_started");
+  const reset = (podStartedAt: number) => other.closeRunByOperator({ runId: c.runId, checkedBy: "store_reset", podName: POD, podStartedAt, now: CLOSE_AT });
+  // 31초 한도 전의 파드는 앞 차례의 거절이다.
+  expect(reset(NOW + 30_000)).toEqual({ ok: false, reason: "pod_started_too_early" });
+  for (const pod of [NOW + 40_000, NOW + 50_000]) {
+    expect(reset(pod), String(pod)).toEqual({ ok: false, reason: "reported_after_pod" });
+    expect(state(other, c.runId)).toBe("checking");
+    expect(slotFree(other)).toBe(false);
+  }
+  expect(nextStart(other, CLOSE_AT)).toBe("slot_busy");
+  // 종료 확인 뒤(+60,000)에 받은 답이 있어도 그 뒤에 띄운 파드 +50,001은 닫는다(D-158 그대로).
+  expect(must(reset(NOW + 50_001)).run.state).toBe("not_started");
+  expect(slotFree(other)).toBe(true);
+  other.close();
+  // 원 SQL도 같다: 저장소 비움의 근거 줄을 마지막 보고 이하의 파드로 넣지 못한다(operator_closures_after_activity).
+  const rawPath = tempPath();
+  const raw = ready(open(rawPath));
+  const d = startedWorker(raw);
+  must(raw.applyReceipt(accepted(d, NOW), d.from));
+  must(answer(raw, d, "running", NOW + 50_000));
+  must(raw.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId: d.runId, exit: "failed", bodyDigest: digest("stopped:d"), now: NOW + 50_001 }, d.from));
+  raw.close();
+  const insert = "INSERT INTO operator_closures (run_id, from_state, checked_by, pod_name, pod_started_at, stop_generation, closed_at) VALUES (?, 'failed_stopped', 'store_reset', ?, ?, 0, ?)";
+  expect(rawTry(rawPath, insert, d.runId, POD, NOW + 50_000, CLOSE_AT)).toContain("operator_closure_unproven");
+  expect(rawTry(rawPath, insert, d.runId, POD, NOW + 50_001, CLOSE_AT)).toBe("ok");
 });
 
 test("원 SQL: 활동 시각은 낮추거나 지우거나 갈아 끼울 수 없고, 지정 실행기·세대 밖은 들어가지 않으며, 마지막 보고 전이나 같은 밀리초의 파드로 근거 줄을 넣지 못한다", () => {

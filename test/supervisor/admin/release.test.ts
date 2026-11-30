@@ -148,7 +148,7 @@ describe("말의 꼴", () => {
       "abandon-result": ["runId", "reason", "stopReceiptId"],
       "close-store-reset": ["runId", "fromState", "podName", "podStartedAt"],
       "release-hold": ["executorId", "runId", "runGeneration", "observation", "podName", "podStartedAt"],
-      "waive-finalize": ["runId", "checkedBy", "podName", "podStartedAt"],
+      "waive-finalize": ["executorId", "runId", "checkedBy", "podName", "podStartedAt"],
     });
     expect([...LEDGER_REFUSALS]).toEqual([...REFUSALS]);
     expect([...RUN_STATES]).toEqual([...LEDGER_RUN_STATES]);

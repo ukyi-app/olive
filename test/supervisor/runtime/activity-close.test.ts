@@ -81,7 +81,7 @@ for (const pod of [NOW + 45_000, NOW + 55_000]) {
     // 조립의 포트로 확정 멈춤도 장부까지 닿는다. 이 실행은 영수증을 받은 적이 없어 재전송 대상이 아니다.
     let waive: unknown;
     try {
-      waive = releaseHandler("waive-finalize", r.three.admin, r.three.release)({ runId: r.job.runId, checkedBy: "store_reset", podName: "worker-replacement", podStartedAt: String(CLOSE_AT) }, r.v.w.time.monoNow() + 1000);
+      waive = releaseHandler("waive-finalize", r.three.admin, r.three.release)({ executorId: r.job.from.sender, runId: r.job.runId, checkedBy: "store_reset", podName: "worker-replacement", podStartedAt: String(CLOSE_AT) }, r.v.w.time.monoNow() + 1000);
     } catch (error) {
       // main 대조 사본에는 그 명령이 없어 던진다. 사건 값을 남기고 아래 단언에서 실패한다.
       waive = String(error);

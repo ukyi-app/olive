@@ -79,7 +79,7 @@ const report = (ledger: Ledger, s: Started, state: "unknown_running" | "running"
   must(ledger.applyExecutorAnswer({ coverage: "full", runs: [{ run_id: s.runId, state, run_generation: s.from.runGeneration, last_receipt_id: null }] as never, answeredAt: now - 1, now }, { sender: WORKER_EXECUTOR }));
 const close = (ledger: Ledger, s: Started, podStartedAt: number, now: number) => ledger.closeRunByOperator({ runId: s.runId, checkedBy: "pod_replaced", podName: POD, podStartedAt, now });
 const waive = (ledger: Ledger, runId: string, podStartedAt: number, now: number, extra: Record<string, unknown> = {}) =>
-  ledger.waiveFinalize({ runId, checkedBy: "store_reset", podName: POD, podStartedAt, now, ...extra } as never);
+  ledger.waiveFinalize({ runId, executorId: WORKER_EXECUTOR, checkedBy: "store_reset", podName: POD, podStartedAt, now, ...extra } as never);
 
 function slotFree(ledger: Ledger): boolean {
   const read = ledger.slotFree("worker");
@@ -191,7 +191,7 @@ test("거절: 판 10 전 장부·없는 실행·세션·닫히지 않은 실행�
   expect(waive(ledger, cleaned.runId, NOW + 62_000, NOW + 63_000)).toEqual({ ok: false, reason: "finalize_not_due" });
   // 꼴 밖은 트랜잭션 전에 던진다.
   const target = closedRun(ledger);
-  for (const extra of [{ checkedBy: "pod_replaced" }, { checkedBy: "made_up" }, { podName: "Bad_Name" }, { podName: "" }, { podStartedAt: NOW + 70_000 }, { podStartedAt: 0 }, { runId: "x" }]) {
+  for (const extra of [{ checkedBy: "pod_replaced" }, { checkedBy: "made_up" }, { podName: "Bad_Name" }, { podName: "" }, { podStartedAt: NOW + 70_000 }, { podStartedAt: 0 }, { runId: "x" }, { executorId: "" }, { executorId: undefined }]) {
     expect(() => waive(ledger, target.runId, NOW + 60_000, NOW + 61_000, extra), JSON.stringify(extra)).toThrow(LedgerInputError);
   }
   expect(ledger.closedRunFinalizes()).toMatchObject({ known: true, value: { runs: [{ runId: target.runId }] } });
@@ -202,6 +202,30 @@ test("거절: 판 10 전 장부·없는 실행·세션·닫히지 않은 실행�
   expect(waive(nine, old.runId, NOW + 60_000, NOW + 61_000)).toEqual({ ok: false, reason: "transition_denied" });
   expect(nine.finalizeWaiver(old.runId)).toEqual({ known: true, value: null });
   expect(nine.closedRunFinalizes()).toMatchObject({ known: true, value: { runs: [{ runId: old.runId }] } });
+});
+
+test("넘긴 실행기가 그 실행의 지정 실행기가 아니면 reference_mismatch이고 근거 줄은 0줄이다. 차례는 run_not_worker 뒤, not_operator_closed 앞이다", () => {
+  const path = tempPath();
+  const ledger = ready(open(path));
+  const s = closedRun(ledger);
+  const OTHER = "executor/reader/0/store-a";
+  // 같은 실행기 이름의 다른 역할·다른 저장소도 다른 실행기다.
+  for (const executorId of [OTHER, "executor/diagnosis/0/store-b", "executor/diagnosis/1/store-a"]) {
+    expect(waive(ledger, s.runId, NOW + 65_000, NOW + 70_000, { executorId }), executorId).toEqual({ ok: false, reason: "reference_mismatch" });
+  }
+  expect(ledger.finalizeWaiver(s.runId)).toEqual({ known: true, value: null });
+  expect(ledger.closedRunFinalizes()).toMatchObject({ known: true, value: { runs: [{ runId: s.runId }] } });
+  // 닫히지 않은 실행에서도 실행기 대조가 먼저다(not_operator_closed보다 앞).
+  const live = startedWorker(ledger);
+  expect(waive(ledger, live.runId, NOW, NOW, { executorId: OTHER })).toEqual({ ok: false, reason: "reference_mismatch" });
+  expect(waive(ledger, live.runId, NOW, NOW)).toEqual({ ok: false, reason: "not_operator_closed" });
+  // 세션 실행은 그보다 앞의 run_not_worker다.
+  const sess = must(ledger.admitRun(session())).run;
+  expect(waive(ledger, sess.runId, NOW, NOW, { executorId: OTHER })).toEqual({ ok: false, reason: "run_not_worker" });
+  // 지정 실행기면 멈춘다.
+  expect(must(waive(ledger, s.runId, NOW + 65_000, NOW + 70_000)).waiver).toMatchObject({ runId: s.runId, executorId: WORKER_EXECUTOR });
+  ledger.close();
+  expect(new Database(path, { readonly: true }).query("SELECT executor_id FROM finalize_waivers").all()).toEqual([{ executor_id: WORKER_EXECUTOR }]);
 });
 
 test("D-90으로 닫은 실행은 관리자가 닫은 실행이 아니라 멈춤을 받지 않는다", () => {

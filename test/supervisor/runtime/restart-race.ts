@@ -57,6 +57,8 @@ export function arrange(executors: number, timing: SupervisorTiming) {
   return {
     w,
     open: () => gate.resolve(FRONT_ROWS),
+    // 그 연결이 끊겼다(서버가 연결 표에 넘기는 닫힘 사건). 줄에 선 그 연결의 답은 남는다.
+    disconnect: (connection: number) => step({ kind: "closed", connection }),
     // 맞춤 → 인사(occupancy full). 인사의 출력은 occupancy와 candidate다.
     greet: async (who: number, runs: RunStatus[]) => {
       const connection = await begin(who);
