@@ -495,7 +495,9 @@ test("실제 실행기: 짧은 새 실행이 이어져도 닫힌 실행의 미�
     expect(r.store.run(b.runId)?.state).toBe("ready_result");
     if (i === 0) {
       // 새 실행이 자리를 놓은 뒤, 다음 시작을 배정하기 전에 닫힌 실행이 정리되어 그 영수증이 감독 장부에서 ack로 끝난다.
-      await until(() => r.store.run(a.runId)?.state === "finalized", 2_000);
+      // 실행기는 메모리 상태를 finalized로 바꾼 뒤 파일 커밋을 기다리고, 커밋이 끝나야 정리 영수증을 보낸다. 그래서 상태가 아니라 송신을 기다린다.
+      await until(() => runEvents(r, "receipt_cleaned", a.runId).length > 0, 2_000);
+      expect(r.store.run(a.runId)?.state).toBe("finalized");
       await receive(a.runId, "receipt_cleaned");
     }
     await receive(b.runId, "receipt_started");
