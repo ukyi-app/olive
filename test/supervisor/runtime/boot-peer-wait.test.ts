@@ -162,7 +162,7 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
     { name: "단계 기한 10초(2단계는 새 기한)", stepWait: 10_000 },
   ];
   for (const c of lapses) {
-    test(`(나) 25초 안에 붙지 않으면 2단계를 부르고 예전처럼 peer_unconfirmed로 닫힌 채 돈다(96 아님): ${c.name}`, async () => {
+    test(`(나) 25초 안에 붙지 않으면 2단계를 부르고 peer_unconfirmed로 닫힌 채 돌다가(96 아님), 그 실행기가 붙으면 99로 끝난다(D-197): ${c.name}`, async () => {
       const t = arrange(1, c.stepWait);
       const running = await started(t);
       let ended: number | null = null;
@@ -182,14 +182,19 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
       expect([t.asked.length, t.calls.step2]).toEqual([1, 1]);
       expect(t.asked[0]).toBe(at);
       expect(t.judged(5)!.fields).toEqual({ step: 5, intakeMayOpen: false, closedBecause: CLOSED_BY_PEER });
-      // 닫힌 판정이면 닫힌 채 돈다. 늦게 붙어도 이 프로세스에서 다시 기다리거나 판정하지 않는다.
+      // 닫힌 판정이면 닫힌 채 돈다. 늦게 붙어도 이 프로세스에서 다시 기다리거나 판정하지 않고, 끝 차례를 밟아(99, 치명 아님)
+      // 재시작한 프로세스의 2단계에 맡긴다(D-197).
+      await t.w.time.advance(5_000);
+      expect(ended).toBeNull();
       t.connect(1, EXECUTOR);
       await t.w.time.advance(c.stepWait + WAIT_MS);
       expect(t.steps()).toEqual([1, 2, 3, 4, 5]);
       expect(t.named("restore_wait").length).toBe(1);
+      expect([t.asked.length, t.calls.step2]).toEqual([1, 1]);
+      expect(t.named("shutdown_called").map((e) => e.fields.reason)).toEqual(["restore_peers_rejoined"]);
       expect(t.fatal()).toBeNull();
-      expect(ended).toBeNull();
-      expect(await running.stop()).toBe(0);
+      expect(ended as number | null).toBe(99);
+      expect(await running.stop()).toBe(99);
     });
   }
 
@@ -289,7 +294,7 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
     { name: "둘 다 없음", present: [] as string[] },
   ];
   for (const c of pairs) {
-    test(`(바) 필수 실행기가 둘이면 기다리지 않고 main처럼 1단계 다음 주기에 2단계를 부른다: ${c.name}`, async () => {
+    test(`(바) 필수 실행기가 둘이면 기다리지 않고 main처럼 1단계 다음 주기에 2단계를 부르고, 빠진 실행기가 모두 붙으면 99로 끝난다: ${c.name}`, async () => {
       const t = arrange(2);
       c.present.forEach((who, i) => t.connect(i + 1, who));
       const running = await started(t);
@@ -299,14 +304,15 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
       expect(t.asked[0]).toBe(t.judged(2)!.at);
       expect(t.judged(5)!.fields).toEqual({ step: 5, intakeMayOpen: false, closedBecause: CLOSED_BY_PEER });
       expect([t.named("restore_wait").length, t.named("restore_wait_end").length]).toEqual([0, 0]);
-      // 늦게 붙어도 이 프로세스에서 다시 판정하지 않는다.
+      // 늦게 붙어도 이 프로세스에서 다시 판정하지 않는다. 빠졌던 실행기가 모두 붙으면 끝 차례를 밟는다(D-197, 99).
       t.connect(1, EXECUTOR);
       t.connect(2, WORKER_B);
       await t.w.time.advance(WAIT_MS + 5_000);
       expect(t.steps()).toEqual([1, 2, 3, 4, 5]);
       expect([t.asked.length, t.calls.step2]).toEqual([1, 1]);
+      expect(t.named("shutdown_called").map((e) => e.fields.reason)).toEqual(["restore_peers_rejoined"]);
       expect(t.fatal()).toBeNull();
-      expect(await running.stop()).toBe(0);
+      expect(await running.stop()).toBe(99);
     });
   }
 
@@ -318,7 +324,7 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
     { name: "A preparing → 끊김 → A not_started, B 빈 full", first: "preparing", again: [{ ...GHOST, state: "not_started" }] },
   ];
   for (const c of rejoins) {
-    test(`(사) 실행기 둘의 재접속 순서에서 main과 같다: 접수 닫힘, 작업자 슬롯 막힘, 차단 1행: ${c.name}`, async () => {
+    test(`(사) 실행기 둘의 재접속 순서에서 장부 행은 main과 같다: 접수 닫힘, 차단 1행(작업자 슬롯 막힘), 모두 붙어 99로 끝남: ${c.name}`, async () => {
       const t = arrange(2);
       const running = await started(t);
       await t.w.time.flush();
@@ -333,9 +339,11 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
       expect(t.judged(5)!.fields).toEqual({ step: 5, intakeMayOpen: false, closedBecause: CLOSED_BY_PEER });
       expect(t.named("restore_wait")).toEqual([]);
       expect(t.calls.step2).toBe(1);
-      expect(t.w.opened!.slotFree("worker")).toEqual({ known: true, value: false });
+      // 5단계를 받아들일 때 A·B가 모두 붙어 있어 다음 주기에 끝 차례를 밟았다(D-197). main은 같은 사건에서 닫힌 채 돌고 관리자 정지에 0이다.
+      // 장부는 이미 닫혔으므로 작업자 슬롯 막힘은 아래의 holds_slot=1 행으로 본다.
+      expect(t.named("shutdown_called").map((e) => e.fields.reason)).toEqual(["restore_peers_rejoined"]);
       expect(t.fatal()).toBeNull();
-      expect(await running.stop()).toBe(0);
+      expect(await running.stop()).toBe(99);
       // 끝 차례가 장부를 닫은 뒤 비활성 행까지 전부 읽는다(slotHolds는 holds_slot=1만 낸다).
       const db = new Database(t.w.ledgerPath, { readonly: true });
       try {
