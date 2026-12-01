@@ -564,6 +564,23 @@ export interface FinalizeWaiver {
 }
 
 // 송신 표식의 입력. requestId는 그 실행의 시작 지시(task_start)의 요청 ID, now는 표식을 적는 시각이다.
+export interface StartDispatchInput {
+  runId: string;
+  requestId: string;
+  now: number;
+}
+
+// applyReceipt의 답에 싣는 경보. closed_run_started: 닫기 근거(D-90 또는 관리자)가 있는 not_started 실행에, 실행 줄에 연결된 첫 시작
+// 영수증이 아닌 시작 영수증이 왔다(닫은 뒤의 시작이면 겹침의 증거). 새로 받은 것이면 장부는 그 종류의 자리를 다시 막는 점유를 적었다.
+// 같은 영수증의 재전송(duplicate)에도 다시 싣는다. 닫기 전에 다른 ID로 받은 두 번째 시작 영수증의 재전송도 여기 든다(applyReceipt의 주석).
+export type ReceiptAlarm = "closed_run_started";
+
+// 이 대기 실행 자체를 시작하면 안 되는 이유. 5단계의 후보 목록과 시작 트랜잭션이 같은 판정을 읽는다(접수·슬롯·예산은 시작 트랜잭션만 본다).
+export type StartBar = "run_generation_stale" | "run_blocked" | "input_cancelled" | "input_expired" | "deadline_passed";
+
+// 복원 시도 하나의 표식. 장부만 만들고(beginRestore) 같은 값이 다시 나오지 않는다.
+export type RestoreAttempt = symbol;
+
 // ---- 현관 작업 기록(판 11) ----
 
 // v2의 현관 당사자 이름. 작업은 (보낸 쪽, job_id)로 하나이고 지금 현관은 하나다.
@@ -638,23 +655,6 @@ export interface FrontDoorSentJobInput {
   requestDigest: string;
   now: number;
 }
-
-export interface StartDispatchInput {
-  runId: string;
-  requestId: string;
-  now: number;
-}
-
-// applyReceipt의 답에 싣는 경보. closed_run_started: 닫기 근거(D-90 또는 관리자)가 있는 not_started 실행에, 실행 줄에 연결된 첫 시작
-// 영수증이 아닌 시작 영수증이 왔다(닫은 뒤의 시작이면 겹침의 증거). 새로 받은 것이면 장부는 그 종류의 자리를 다시 막는 점유를 적었다.
-// 같은 영수증의 재전송(duplicate)에도 다시 싣는다. 닫기 전에 다른 ID로 받은 두 번째 시작 영수증의 재전송도 여기 든다(applyReceipt의 주석).
-export type ReceiptAlarm = "closed_run_started";
-
-// 이 대기 실행 자체를 시작하면 안 되는 이유. 5단계의 후보 목록과 시작 트랜잭션이 같은 판정을 읽는다(접수·슬롯·예산은 시작 트랜잭션만 본다).
-export type StartBar = "run_generation_stale" | "run_blocked" | "input_cancelled" | "input_expired" | "deadline_passed";
-
-// 복원 시도 하나의 표식. 장부만 만들고(beginRestore) 같은 값이 다시 나오지 않는다.
-export type RestoreAttempt = symbol;
 
 // ---- 쓰기 함수가 받는 값 ----
 
