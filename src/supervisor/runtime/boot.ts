@@ -5,7 +5,8 @@
 // 이 파일이 지키는 것:
 // 1. 프로세스 하나 = 장부 열기 하나 = 공유 시계 하나 = 복원기 하나 = 서버 하나 = 순서기 하나. 다시 열거나 바꿔 끼우지 않는다.
 //    장부를 쓸 수 없게 됐거나, 낸 접수 허가가 버려졌거나, 박자·복원 단계가 기한을 넘기거나 거부되면 끝 차례를 밟고 96으로 끝내
-//    재시작(새 장부 열기·새 복원기)에 맡긴다.
+//    재시작(새 장부 열기·새 복원기)에 맡긴다. 5단계가 필수 실행기 빠짐만으로 닫혔다가 그 실행기가 모두 돌아오면 끝 차례를 밟고
+//    99로 끝내 같은 재시작에 맡긴다(고장 아님, D-197).
 // 2. 연결을 받기 전에 거를 것(재료, 등록표, 장부, 결과 폴더, 순서기 정책)은 서버를 시작하기 전에 거른다. 서버를 연 뒤의 실패는
 //    서버를 닫고 장부를 닫은 뒤에 코드를 돌려준다.
 // 3. 서버가 돌려준 뒤의 같은 동기 구간에서 발급·내보내기 포트·답 줄을 만든다. 그 전의 deliver는 던져 그 연결을 닫는다(받지 않는다).
@@ -78,6 +79,9 @@ export const SUPERVISOR_EXIT = {
   fatal: 96,
   // 끝 차례를 밟지 못하고 끝났다(처리하지 않은 거부·예외). 진입점만 쓴다.
   uncaught: 97,
+  // 고장이 아니다: 5단계가 필수 실행기 빠짐만으로 닫힌 뒤 빠졌던 필수 실행기가 모두 다시 붙어 끝 차례를 밟았다. 재시작한 프로세스의
+  // 2단계가 그 실행기를 센다(D-197). 96과 나눠야 경보·안내가 진짜 고장과 섞이지 않는다. 98은 같은 파드의 결과 폴더 준비(init)가 쓴다.
+  rejoined: 99,
 } as const;
 
 export type BootStep = "config" | "material" | "registry" | "ledger" | "server" | "aborted";
@@ -192,7 +196,7 @@ export interface SupervisorDeps {
 export interface RunningSupervisor {
   // 끝 차례를 시작한다. 몇 번 불러도 같은 약속이다. 돌려주는 값은 done과 같다.
   stop(): Promise<number>;
-  // 끝 차례가 끝난 뒤의 코드(0 또는 96).
+  // 끝 차례가 끝난 뒤의 코드(0, 96 또는 99).
   readonly done: Promise<number>;
   // 도구 처리기(scheduler/tools.ts)에 넘길 포트를 이 프로세스의 같은 장부·공유 시계·CSPRNG·연결 문·내보내기 포트로 만든다.
   // 처리기를 부르는 길(본체 도구 호출이 감독에 닿는 길)은 아직 없다. 그 조각은 이것만 쓰고, 처리기 문맥의 now도 여기의 now로 읽고,
@@ -884,7 +888,13 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // fatal은 한 번만 적고, 적었는지는 코드(96)가 아니라 이 깃발로 가른다: 명시적 정지(why = stop)는 여기서 코드를 정하지 않으므로
   // 서버 닫기 실패가 96을 먼저 정하면, 코드로 가르는 자리는 붙잡은 사유를 적지 않고 지나간다.
   let fatalLogged = false;
+  const REJOINED = "restore_peers_rejoined";
   const markFatal = (why: string) => {
+    // 돌아온 실행기의 끝 차례는 치명이 아니라 코드만 정한다. 끝 차례 안의 실패(닫기 실패·기한 넘김·붙잡은 사유)는 그 뒤에 96으로 덮는다.
+    if (why === REJOINED) {
+      if (ending === null && exitCode === 0) exitCode = SUPERVISOR_EXIT.rejoined;
+      return;
+    }
     if (why !== "stop" && !fatalLogged) {
       exitCode = SUPERVISOR_EXIT.fatal;
       fatalLogged = true;
@@ -942,6 +952,25 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 연결의 인사로는 장부 밖 실행을 적지 않아 작업자 슬롯 차단이 빠진다. 하나면 그 실행기가 모이는 첫 주기에 기다림이 끝난다(그래도
   // 두 확인 사이에 붙었다 끊긴 연결의 답은 보지 못한다, boot.md 남는 한계). 0이면 기다릴 것이 없다.
   let peerWaitOver = requiredExecutors.length !== 1;
+  // 5단계가 닫힌 까닭이 필수 실행기 빠짐뿐이었다(D-197). 서면 주기마다 연결 표를 보고, 빠졌던 필수 실행기가 모두 이번 복원기로 인사한
+  // 연결 하나씩을 가지면 끝 차례를 밟아(99) 재시작에 맡긴다. 이 프로세스는 다시 판정하지 않는다(정한 것 1): 판정·장부 쓰기·기한은
+  // 그대로이므로 그 시각에 관리자가 감독을 다시 띄운 것과 같은 순서다. 2단계 읽기와 5단계 수락 사이에 붙은 실행기는 선 다음 주기에 센다.
+  let rejoinArmed = false;
+  // 2단계가 본 빠짐이 필수 실행기뿐이었는가. 5단계의 peer_unconfirmed는 이웃의 종류를 가르지 않으므로 2단계 결과에서 가른다.
+  // 현관·관측 중계가 빠졌으면 연결 표로 돌아옴을 알 수 없고, 연결은 있는데 full 답이 아닌 실행기(occupancy_unconfirmed만)는
+  // 연결 표의 셈으로는 이미 붙어 있어, 어느 쪽이든 세우면 재시작이 되풀이된다.
+  let onlyExecutorsMissing = false;
+  const executorsOnly = (value: unknown): boolean => {
+    try {
+      const { missingPeers, duplicatePeers, occupancyUnconfirmed } = value as { missingPeers: unknown; duplicatePeers: unknown; occupancyUnconfirmed: unknown };
+      if (!Array.isArray(missingPeers) || !Array.isArray(duplicatePeers) || !Array.isArray(occupancyUnconfirmed)) return false;
+      const absent: unknown[] = [...missingPeers, ...duplicatePeers];
+      return absent.every((peer) => typeof peer === "string" && requiredExecutors.includes(peer)) && occupancyUnconfirmed.every((executor) => absent.includes(executor));
+    } catch {
+      return false;
+    }
+  };
+  const ONLY_PEERS: readonly string[] = ["peer_unconfirmed", "occupancy_unconfirmed"];
   // 이번 복원기로 맞추고 인사한 열린 연결이 정확히 하나가 아닌 필수 실행기의 수(2단계 occupancy_unconfirmed와 같은 셈). 연결 표의
   // 메모리만 읽는다(greetedCounts): 정지 세대·장부·실행 목록을 읽지 않는다. 주기마다 부르므로 장부를 읽으면 그 읽기의 일시 실패가
   // 2단계 전에 장부 고장(96)이 된다. 정지 세대와 점유의 확인은 2단계가 한다. 표를 읽지 못하면 null이다.
@@ -1004,9 +1033,16 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         lastRestoreFailure = "";
         const step5 = stage === 5 ? (waited.value as { intakeMayOpen: boolean; closedBecause: readonly string[] }) : null;
         if (step5 !== null) granted = step5.intakeMayOpen === true;
+        if (stage === 2) onlyExecutorsMissing = executorsOnly(waited.value);
         if (stopping) return;
         if (step5 !== null) log("restore_step", { step: 5, intakeMayOpen: granted, closedBecause: step5.closedBecause.join(",") });
         else log("restore_step", { step: stage });
+        // 정지·사본 보류·장부 고장·판 어긋남·현관이나 관측 중계 빠짐이 섞이면 세우지 않는다: 재시작해도 다시 닫힌다.
+        const why = step5?.closedBecause ?? [];
+        if (step5 !== null && !granted && onlyExecutorsMissing && why.includes("occupancy_unconfirmed") && why.every((reason) => ONLY_PEERS.includes(reason))) {
+          rejoinArmed = true;
+          log("restore_rejoin_armed", { missing: missingExecutors() });
+        }
         return;
       }
       // 모름(현관 없음 등)이면 같은 복원기로 같은 단계를 다음 주기에 다시 부른다. 재시작하지 않는다: 되풀이 재기동이 생기지 않게.
@@ -1090,6 +1126,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       if (before !== null) return void finish(before);
       kickRestore();
       if (stopping) return;
+      // 연결 표의 메모리만 읽는다(장부·현관 없음). 표를 읽지 못하면(null) 끝내지 않는다.
+      if (rejoinArmed && missingExecutors() === 0) return void finish(REJOINED);
       // 박자의 절대 기한은 박자를 부르기 전에 정한다. 박자 안의 효과 자리(effectsOpen)와 결과 수락이 같은 기한을 본다.
       // 시각을 읽지 못하면(유한하지 않음 포함) 박자를 부르지 않는다: 기한 없는 박자는 그 안의 쓰기를 막을 기준이 없다.
       const limit = deadline(timing.beatWaitMs);
