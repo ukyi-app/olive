@@ -17,6 +17,7 @@ ExecutorSocketOptions = {
   receive: ReceivePolicy
   timer: { set(callback, ms): unknown; clear(handle): void }
   random: () => number                                 // [0, 1). 밖의 값이나 던짐은 0(덜지 않음)으로 본다
+  expiry: { now: () => number; timer }                 // 감독 인증서의 만료를 지켜본다(보장 5). now는 tls-client.ts에 넘긴 벽시계, timer는 위와 같은 꼴
   onEvent?: (event: SocketEvent) => void               // 기록용. 기다리지 않는다. 던짐과 돌려준 약속의 거절은 무시한다
 }
 ReconnectPolicy = {
@@ -42,7 +43,7 @@ ExecutorSocket = {
 | 사건 (`SocketEvent`) | 뜻 |
 |---|---|
 | `connecting` + `attempt` | 붙기를 시작했다. `attempt`는 1부터 붙기마다 하나씩 는다 |
-| `connected` + `attempt` | 감독 인증서를 확인한 연결을 받아 `link.open`에 넘긴다. 감독이 이 실행기를 받아들였다는 뜻은 아니다(`tls-client.ts` 머리말) |
+| `connected` + `attempt` | 감독 인증서를 확인한 연결을 받아 `link.open`에 넘긴다. 감독이 이 실행기를 받아들였다는 뜻은 아니다(`tls-client.ts` 머리말). 그 연결의 만료를 지켜볼 수 없거나 이미 정각이 지났으면 넘기지 않고 곧바로 `closed`다(보장 5) |
 | `connect_failed` + `attempt`, `reason` | `TlsConnectError`의 `kind`(`no_material`·`peer_rejected`·`tls_error`·`aborted`) 또는 `threw`. 돌려받은 소켓이 이미 끊겼으면 `tls_error`, 그 소켓에 keepalive를 켜거나 그 값을 넣고 되읽지 못했으면 `keepalive_failed`다(아래 "반쯤 열린 연결") |
 | `synced` + `attempt` | 그 연결의 맞춤이 끝났다(`link`의 `Connection.state === "synced"`). 다음 다시 붙기의 기준값은 처음 간격이다 |
 | `closed` + `attempt`, `reason` | 그 연결이 끝났다. 아래 표 |
@@ -60,6 +61,8 @@ ExecutorSocket = {
 | `receive_failed` | 받은 프레임의 처리(`Connection.receive`)가 던졌다. 그 지시의 결과를 모르므로 새 연결에서 다시 맞춘다 |
 | `receive_backlog` | 처리를 기다리는 받은 틀의 바이트가 `maxQueuedBytes`를 넘었다 |
 | `credential_not_synced` | 맞춘 지금 연결이 아닌 때(맞추기 전, `link`의 지금 연결이 아님, 연결 번호가 `link.epoch()`와 다름) 자격 값 틀이 왔다. 그 값은 0으로 채웠다 |
+| `peer_expired` | 감독 인증서의 만료 정각이 지났다. 받은 때 이미 지났으면 `link.open` 전에 닫는다(보장 5) |
+| `expiry_unwatched` | 감독 인증서의 만료를 지켜볼 수 없다: `expiry.now`가 던졌거나 `NaN`이거나, `expiry.timer`가 기다림을 받지 않았다(보장 5) |
 | `stopped` | `stop`이 닫았다 |
 | `framing.ts`의 거절 이름 | 틀이 거절했다(`frame_empty`·`frame_too_large`·`frame_truncated`·`frame_bad_utf8`·`frame_not_json`·`frame_duplicate_key`·`frame_too_deep`·`frame_after_end`, 섞어 받는 디코더의 `frame_unknown_kind`·`frame_credential_empty`·`frame_credential_too_large`·`frame_credential_bad_run_id`·`frame_credential_bad_digest`) |
 
@@ -117,6 +120,18 @@ ExecutorSocket = {
 - **값의 바이트는 사건·닫힘 이유·오류에 실리지 않는다.** 소켓은 디코더의 step과 값 틀을 기록하지 않는다.
 - 시험: `socket.test.ts`의 "자격 값" 일곱(감독 쪽 `encodeCredentialFrame`의 틀이 맞춘 뒤 `take`로 나오고 같은 조각의 두 봉투는 처리를 붙든 동안에도 값이 먼저 우편함에 닿은 뒤 받은 차례로 판단에 닿음, 값은 판단에 닿지 않음, `take`가 먼저 기다리면 늦게 온 값을 받음 / 맞추기 전의 값 틀은 우편함에 닿지 않고 0으로 채워지며 `credential_not_synced`로 닫힘 / 거절과 함께 온 앞선 정상 값은 우편함에 닿지 않고 0으로 채워지며 `frame_unknown_kind`로 닫힘 / 연결이 끝나면 칸의 값이 0이고 그 뒤 `take`는 `null` / 작업자가 이 우편함에서 값을 꺼내 띄운 정상 실행 뒤 소켓이 받은 원시 조각이 모두 0이고 영수증·보고가 오며 연결은 열린 채 / 값 틀을 반쯤 받은 채 `stop`하면 디코더의 부분 값 배열이 0이고 디코더가 쥔 양이 4바이트 이하이며 닫힘 이유는 `stopped` / `link`의 `isCurrent`·`epoch` 조회가 던지면 그 값과 같은 조각의 뒤 값이 0이고 `credential_not_synced`로 닫힘).
 
+### 5. 감독 인증서의 만료 정각에 그 연결을 닫는다
+
+TLS는 맺을 때만 감독 인증서의 기간을 보므로(`tls-client.ts`의 상대 판정) 맺은 연결은 그 인증서가 만료돼도 스스로 끊기지 않는다. 이 소켓은 `tls-client.ts`가 넘긴 `peerNotAfter`부터(정각 포함) 그 연결을 쓰지 않는다.
+
+- **받을 때 한 번, 그 뒤 타이머로 다시 잰다.** 연결을 받은 자리(`keepalive`·`destroyed` 확인 뒤, `link.open` 앞)에서 `expiry.now()`로 남은 시간을 재고, 남았으면 그만큼 `expiry.timer`에 건다. 남은 시간이 타이머 상한(2,147,483,647ms, 약 24.8일)보다 길면 상한만큼 걸고 깰 때 다시 잰다. 깰 때마다 시계로 다시 재므로 타이머가 일찍 불러도 정각 전에는 닫지 않는다.
+- **정각이면 `peer_expired`로 닫고 다시 붙기를 건다.** 닫기는 다른 닫힘과 같은 길(`Connection.close()`, 우편함 `dropEpoch`, 디코더 끝)이다. 맞춘 연결이었으면 다음 간격은 처음 간격이다(보장 3). 받은 때 이미 정각이면 `link.open`을 부르지 않으므로(맞춤 요청도 싣지 않는다) 맞추지 못한 연결로 세어 간격이 는다.
+- **지켜볼 수 없으면 열지 않거나 닫는다(`expiry_unwatched`).** 시계가 던지거나 `NaN`이거나 타이머가 기다림을 받지 않으면 만료 뒤에도 남는 연결이 되므로 그 연결을 닫는다. 받은 자리에서면 `link.open` 전이다.
+- **연결이 끝나면 걸어 둔 기다림을 거둔다.** 모든 닫힘(`stop` 포함)이 지나는 `shut`에서 거두고, 거둔 뒤 타이머가 늦게 불러도 아무 일이 없다.
+- **시계는 벽시계다.** `peerNotAfter`가 인증서의 UTC 시각이라 `tls-client.ts`와 같은 벽시계(`runtime.ts`의 `wallNow`)를 쓴다. 타이머에 거는 것은 남은 시간뿐이라 단조 시계의 타이머여도 된다. 벽시계가 뒤로 가면 기다림이 그만큼 길어지고, 앞으로 뛰면 다음에 깰 때 닫는다.
+- **만료 전에 다시 붙지 않는다.** 정각에 닫을 뿐이다. 새 재료로 여유를 두고 미리 다시 붙는 것은 뒤 조각이다. 지금 감독은 새 재료로 듣지 않으므로(`server.md` "뒤 조각이 지켜야 할 것") 정각 뒤 다시 붙어도 같은 감독 인증서면 `peer_rejected`(`expired`)가 되풀이된다.
+- 시험: `socket.test.ts`의 "감독 인증서의 만료" 넷(맞춘 연결이 정각 5초 전에 5,000ms 기다림을 걸고, 1ms 전에 깨면 1ms로 다시 걸며, 정각에 `peer_expired`로 닫혀 link가 끊기고 처음 간격 100ms로 다시 붙고, 같은 인증서로 다시 붙으면 `link.open` 없이 `peer_expired`와 간격 200ms / 남은 시간이 상한보다 길면 상한만큼 걸고 깬 뒤 남은 10,000ms로 다시 걸며 `stop`이 그 기다림을 거둠 / 앞 연결이 만료 전에 상대의 끝으로 닫힌 뒤 다시 붙어 맞추면, 거둔 앞 기다림이 정각에 늦게 불려도 지금 연결은 열린 채이고 새 기다림도 걸리지 않으며 지금 연결은 자기 기다림으로 `peer_expired` / 받은 때 이미 정각, 시계가 던짐, 시계가 `NaN`, 타이머가 던짐의 넷 모두 `connected` 뒤 `link.open` 없이 닫히고 간격 100ms).
+
 ## 계약 v1 "구현이 지킬 것"에서 이 소켓의 몫
 
 - **연결마다 새 128비트 이상 challenge:** `link.ts`의 몫이다(`open`마다 `challenge()`, 기본 `randomBytes(16)`). 이 소켓의 몫은 인증된 연결마다 `link.open`을 정확히 한 번 부르는 것이다.
@@ -142,11 +157,11 @@ ExecutorSocket = {
 - **쓰기 버퍼에 상한이 없다.** 상대가 읽지 않으면 실은 바이트가 메모리에 쌓인다. 실행기가 내는 양은 영수증·보고·답으로 묶이지만 바이트 상한은 두지 않았다.
 - **보낼 수 없는 봉투가 되풀이되면 맞춤마다 닫힌다.** 그 봉투가 재전송 대상이면 연결마다 맞춤 → 재전송 → `encode_failed`가 되풀이된다. 맞춤 처리 안에서 닫히므로 기준값이 되돌아가지 않고, 간격은 실패처럼 늘어 `maxDelayMs`까지 간다. 계약의 크기 상한 안의 봉투면 생기지 않는다.
 - **`no_material`도 간격을 두고 계속 다시 붙는다.** `TlsClient`의 재료는 만들 때 한 번 받으므로 재료가 만료되면 새 클라이언트를 만들기 전까지 실패가 되풀이된다(상한 간격으로).
-- **감독 인증서의 만료(`peerNotAfter`) 전에 다시 붙지 않는다.** 아래 "이 PR에 없는 것".
+- **감독 인증서의 만료(`peerNotAfter`) 정각에 닫을 뿐 그 전에 다시 붙지 않는다.** 감독이 새 인증서를 쓰기 시작해도 맺은 연결은 옛 인증서의 만료 정각까지 그대로다(보장 5, 아래 "이 PR에 없는 것").
 
 ## 이 PR에 없는 것
 
-실행기 진입점과 기동 순서(저장소 열기 → 프로필·키 → 기동 대조 → `recover` → 연결), 감독이 자격 값을 보내는 일, 인증서 재료가 바뀐 뒤의 재인증과 `peerNotAfter` 전 재연결, 감독 쪽 서버 조립, `link.tick`·`worker.tick`을 주기로 부르는 일, 쓰기 버퍼의 상한, 간격과 받아 둘 양의 운영 값.
+실행기 진입점과 기동 순서(저장소 열기 → 프로필·키 → 기동 대조 → `recover` → 연결), 감독이 자격 값을 보내는 일, 인증서 재료가 바뀐 뒤의 재인증(새 재료로 클라이언트를 다시 만들기)과 `peerNotAfter` 전에 여유를 둔 재연결, 감독 쪽 서버 조립, `link.tick`·`worker.tick`을 주기로 부르는 일, 쓰기 버퍼의 상한, 간격과 받아 둘 양의 운영 값.
 
 ## 뒤 조각이 지켜야 할 것
 
@@ -156,10 +171,10 @@ ExecutorSocket = {
 - **이 소켓이 받은 TLS 소켓의 `data`에 다른 리스너를 달지 않는다.** 이 소켓이 그 조각의 처리(디코더와 우편함 호출)가 돌아오거나 던진 뒤 0으로 채우므로(보장 4), 다른 리스너는 0을 보거나 지워질 조각을 쥐게 된다.
 - **주입하는 `link`의 `isCurrent`는 던지지 않는다.** 값 틀을 받는 검사(`Socket.offer`)는 그 던짐을 받아 연결을 닫지만, 봉투 처리 뒤의 맞춤 확인(`Socket.received`)은 받지 않는다. 맞추기 전 연결에서 거기서 던지면 `drain`의 약속이 거절되고 `draining`이 내려가지 않아 그 연결의 뒤 봉투를 더 넘기지 않는다(코드 추적). 제품의 `ExecutorLink.isCurrent`는 필드만 읽는다(`link.ts`의 `isCurrent`).
 - **진입점이 `link.tick()`과 `worker.tick()`을 주기로 부른다.** 25초 맞춤 기한과 세대 저장 대기는 `link`가 처리한다. `link.tick`을 부르지 않으면 감독이 맞춤에 답하지 않는 연결이 기한 뒤에도 닫히지 않아(받는 프레임이 없으면 `expireIfDue`가 돌지 않는다) 다시 붙지 않는다. 맞춘 뒤 일반 조회의 처리가 멈추는 것에는 이 tick이 기한을 주지 않는다.
-- **진입점이 `TlsClient`를 만들고 그 재료 오류를 처리하고, 끝낼 때 `stop()`을 기다린 뒤 클라이언트를 닫는다.** `createTlsClient`는 재료가 틀리면 던진다(`TlsMaterialError`). 이 소켓은 `connect`만 부르고 클라이언트를 닫지 않는다. `stop()`이 돌아오면 이 소켓이 받은 소켓의 `close`는 모두 끝났다.
+- **진입점이 `TlsClient`를 만들고 그 재료 오류를 처리하고, 끝낼 때 `stop()`을 기다린 뒤 클라이언트를 닫는다.** `createTlsClient`는 재료가 틀리면 던진다(`TlsMaterialError`). 이 소켓은 `connect`만 부르고 클라이언트를 닫지 않는다. `stop()`이 돌아오면 이 소켓이 받은 소켓의 `close`는 모두 끝났다. `expiry.now`에는 그 클라이언트의 `now`와 같은 벽시계를 넘긴다: 다른 시계면 TLS가 받은 연결을 이 소켓이 곧바로 만료로 닫거나 만료 뒤에도 쓴다.
 - **감독은 연결에 쓰는 데 성공한 것을 접수로 보지 않는다.** 감독이 지시를 쓰고 곧바로 닫으면 실행기는 그 지시를 받지 못했을 수 있다: 줄에서 버려진 `task_start`·`task_cancel`은 실행 기록도 영수증도 남기지 않는다. 감독은 **장부의 미응답 판정**(`ledger.ts`의 `unansweredInstructions`: 시작은 그 실행의 영수증·보고의 유무, 종료는 그 요청의 접수 영수증이나 실행의 종료 확인의 유무)과 **재전송의 기한**(`resend.ts`)을 따라 같은 요청을 새 nonce로 다시 보낸다. 이미 실행 기록의 쓰기에 들어간 시작은 연결이 끝나도 되감기지 않으므로, 다시 맞춘 뒤 저장된 outbox의 사건(`receipt_stopped` 등)이 올 수 있다. **버려진 지시가 모두 다시 실행된다고 보장하지 않는다**: 재전송의 기한이 지나면(시작은 발행 시각에 고정된 한도) 다시 보내지 않는다. 같은 실행에 종료가 적히면 감독은 시작만 다시 보내지 않고, 답을 받지 못한 취소는 따로 다시 보낸다(`resend.ts`).
 - **앞 연결의 처리가 공유 저장소에서 멈춘 경우를 복구할 길은 뒤 조각이 정한다.** 지금은 그동안 새 연결도 맞춤 기한에 닫힌다("남는 한계"). 맞춤 완료까지 보장할지, 막힌 저장소를 어떻게 알아채고 복구할지는 정하지 않았다.
 - **`onEvent`는 기록만 한다.** 그 안에서 `start`·`stop`이나 `link`를 부르지 않는다. 이 소켓은 기록을 기다리지 않고 그 실패(던짐, 돌려준 약속의 거절)를 무시하므로, 비동기 기록의 실패를 알아야 하면 콜백 안에서 스스로 처리한다.
 - **정책의 숫자는 임시값으로 진입점이 주입한다.** 다시 붙기의 간격(`ReconnectPolicy`)과 받아 둘 양의 상한(`ReceivePolicy.maxQueuedBytes`, 65,540 이상의 JavaScript 안전 정수) 모두 기본값이 없다. 간격은 감독의 재접속 제한(`connections.ts`의 `reconnect`, 미확정)과 함께 정하고, 처음 간격은 0이 될 수 없다.
 - **타이머는 실제 시간이 지난 뒤 콜백을 부르고 난수는 [0, 1)이다.** 타이머가 콜백을 동기로 부르면 기다림 없이 붙는다.
-- **후속 설계 범위로 남는다:** 반쯤 열린 연결의 감지, 감독 인증서 만료 전 재연결, 쓰기 버퍼의 상한. 실제 네트워크의 지연·손실, 장기 메모리 사용량, 운영 정책값은 **미확인**이다.
+- **후속 설계 범위로 남는다:** 반쯤 열린 연결의 감지, 감독 인증서 만료 전에 여유를 둔 재연결, 쓰기 버퍼의 상한. 실제 네트워크의 지연·손실, 장기 메모리 사용량, 운영 정책값은 **미확인**이다.

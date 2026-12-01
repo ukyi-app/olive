@@ -4,7 +4,7 @@
 
 ## 보장 넷
 
-받기와 맞춤의 답에 대해 이 모듈이 주장하는 것은 아래 넷뿐이다. 틀 쓰기 면의 보장 넷은 아래 "틀 쓰기 면"에 따로 있다. 시험은 `test/supervisor/transport/server.test.ts`이고 루프백(127.0.0.1, 빈 포트)의 실제 TLS로 돈다.
+받기와 맞춤의 답에 대해 이 모듈이 주장하는 것은 아래 넷뿐이다. 틀 쓰기 면의 보장 넷은 아래 "틀 쓰기 면"에, 맺은 연결의 인증서 기간은 아래 "상대 인증서의 기간"에 따로 있다. 시험은 `test/supervisor/transport/server.test.ts`이고 루프백(127.0.0.1, 빈 포트)의 실제 TLS로 돈다.
 
 1. **봉투는 받은 순서대로, 받은 시각과 함께, 검증을 기다린 뒤 판단에 넘긴다.** 연결마다 디코더는 하나다. 받은 시각은 그 봉투의 마지막 바이트가 온 `data` 사건에서 주입받은 시계를 읽은 값이고, 검증을 기다리며 줄을 선 동안 흐른 시간은 들지 않는다. 한 연결에서는 앞 봉투의 `check`가 끝나고 `step`이 돈 뒤에 다음 봉투의 `check`를 시작한다. `step`은 `await` 뒤의 지금 연결 표에 건다(검증을 시작한 때의 표에 걸면 그 사이 다른 연결이 바꾼 상태가 되돌아간다). 틀이 거절한 바이트(길이 0, 크기 상한, 깨진 UTF-8, JSON 문법, 중복 키, 깊이)는 판단에 닿지 않고(nonce도 쓰지 않는다) 그 연결을 닫는다. 답을 싣기 전에 받은 봉투가 답을 실은 뒤에 차례가 오면 판단에 넘기지 않고 닫는다(아래 "정한 것" 1).
 2. **기한 정각부터 답을 연결에 넘기지 않는다. 마지막 시계 읽기는 버퍼 확인 뒤, 쓰기 호출 바로 앞이다. 그 읽기와 쓰기 호출 사이의 선점은 이 모듈이 막지 못한다.** 실제로 나가는 시각은 약속하지 않는다(아래 "남는 한계"). 판단의 `send_reply`는 이 순서로만 처리한다.
@@ -85,22 +85,22 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 | 이름 | 꼴 |
 |---|---|
 | `startConnectionServer(options)` | `ConnectionServerOptions` → `Promise<StartResult>`. 실패는 `bad_settings`(먼저 서버 자체의 시작 검사: `maxPendingWriteBytes`가 1부터 `Number.MAX_SAFE_INTEGER`까지의 정수가 아니다(빠짐 포함). 그다음 연결 판단이 받지 않는 설정), `no_material`(자기 TLS 재료, 사유 그대로), `listen_failed` |
-| `ConnectionServer` | `port`, `table()`(지금의 연결 표: `get`·`candidates`·`occupancy`를 읽는다. 감독 조립은 복원 2단계 앞 기다림에서 메모리만 보는 `greetedCounts`도 읽는다), `registry()`(지금 판), `applyRegistry(input)`(적용 결과 그대로), `tick()`, `recognized(principal)`(부를 때마다 복원기 포트와 그 `stopGeneration()`을 읽는다), `writeFrame(connection, principal, frame, options)`(인정을 볼 때 복원기 포트와 그 `stopGeneration()`을 읽는다. `lastCheck`가 쓴다고 답하고 연결이 열려 있으면 그 객체의 `stopGeneration()`을 다시 읽고, 그것으로 인정될 때만 마지막으로 복원기 포트를 다시 읽는다. 그 앞에서 돌아가면 다시 읽지 않는다. 재확인을 통과하면 넘긴 `finalCheck`를 부르고 포트를 더 읽지 않고 쓴다. 위 "틀 쓰기 면" 2), `closeConnection(connection)`(`closed`·`not_open`·`stopping`. 위 "연결 하나 닫기"), `close()` |
+| `ConnectionServer` | `port`, `table()`(지금의 연결 표: `get`·`candidates`·`occupancy`를 읽는다. 감독 조립은 복원 2단계 앞 기다림에서 메모리만 보는 `greetedCounts`도 읽는다), `registry()`(지금 판), `applyRegistry(input)`(적용 결과 그대로), `tick()`(상대 인증서의 만료 정각이 지난 연결을 `peer_expired`로 닫고 판단의 `tick`을 넣는다), `recognized(principal)`(부를 때마다 복원기 포트와 그 `stopGeneration()`을 읽는다), `writeFrame(connection, principal, frame, options)`(인정을 볼 때 복원기 포트와 그 `stopGeneration()`을 읽는다. `lastCheck`가 쓴다고 답하고 연결이 열려 있으면 그 객체의 `stopGeneration()`을 다시 읽고, 그것으로 인정될 때만 마지막으로 복원기 포트를 다시 읽는다. 그 앞에서 돌아가면 다시 읽지 않는다. 재확인을 통과하면 넘긴 `finalCheck`를 부르고 포트를 더 읽지 않고 쓴다. 위 "틀 쓰기 면" 2), `closeConnection(connection)`(`closed`·`not_open`·`stopping`. 위 "연결 하나 닫기"), `close()` |
 | `CloseConnectionResult` | `closed`(정상 끊김과 같은 길로 닫았다), `not_open`(그 번호의 연결을 쥐고 있지 않다), `stopping`(서버를 닫기 시작했다). 뒤의 둘은 아무것도 하지 않았다 |
 | `WriteFrameOptions` | `lastCheck: () => string \| null`(동기, 서버 확인 뒤), `finalCheck?: () => string \| null`(동기, 선택. 인정의 재확인 뒤 `write` 바로 앞), `settled: (end: SendEnd) => void`(넘긴 틀마다 정확히 한 번). `lastCheck`와 `settled`는 꼭 넘긴다 |
 | `SendEnd` | `flushed`(로컬 쓰기가 오류 없이 끝남), `failed`(로컬 쓰기 오류 또는 `write`가 던짐, 연결은 `send_failed`로 닫힘), `closed`(완료 전에 연결이 닫힘) |
 | `WriteFrameResult` | `written`(틀 전부를 한 번의 `write`로 넘겼다. 상대가 받았다는 뜻이 아니다), `not_written`(넘긴 바이트 0: `reason`이 `NOT_WRITTEN_REASONS` 가운데 하나, `refused`면 `refusal`에 `lastCheck`나 `finalCheck`의 이름), `unknown`(`write`가 던졌다. 연결을 닫았고, 돌아오기 전에 `settled`를 이미 한 번 불렀다) |
 | `NOT_WRITTEN_REASONS` | `not_recognized`(`lastCheck`가 쓴다고 답한 뒤의 재확인에서 인정을 잃은 때도 여기다. 이때 `lastCheck`는 불렸고 `finalCheck`는 불리지 않았다), `closed`, `backlog`(그 연결을 `send_backlog`로 닫았다), `refused`(`lastCheck` 또는 `finalCheck`의 이름), `check_failed`(둘 가운데 하나가 던졌거나 꼴 아닌 값), `reentered`. `backlog` 밖에는 연결을 닫지 않는다 |
 | `Delivered` | 부르는 쪽에 넘기는 출력 넷(`occupancy`·`candidate`·`withdrawn`·`forward`), 연결 판단의 `Output` 그대로 |
-| `ServerNote` | 기록용: `opened`, `rejected_tls`(TLS 판정 사유), `keepalive_failed`(keepalive를 켜거나 그 값을 넣고 되읽지 못해 판단에 열지 않고 닫음), `closed`(`cause`, 틀 거절이면 `frame`), `reply_not_sent`(`deadline`, `at`), `reply_written`(`at`은 넘긴 시각, `done`은 완료를 안 시각), `late_dropped` |
-| `LINK_CLOSE_CAUSES` | `judgment`, `peer`, `frame`, `before_reply`, `check_failed`, `judgment_failed`, `write_failed`, `write_busy`(답을 넘기려는 때 쓰기 버퍼가 비지 않았거나 묶였다. 넘긴 바이트 0), `write_late`, `reply_late`, `deliver_failed`, `clock_failed`, `send_backlog`(`writeFrame`이 넘기려는 때 묶였거나 대기량이 상한을 넘었다. 그 틀은 넘기지 않았다), `send_failed`(`writeFrame`으로 넘긴 틀의 로컬 쓰기가 오류로 끝났거나 `write`가 던졌다), `shutdown`, `requested`(부르는 쪽이 `closeConnection`으로 닫았다) |
+| `ServerNote` | 기록용: `opened`, `rejected_tls`(TLS 판정 사유. 판정 뒤 판단에 열기 전 서버가 읽은 시각이 상대 인증서의 만료 정각 이후여도 `expired`로 여기에 남는다), `keepalive_failed`(keepalive를 켜거나 그 값을 넣고 되읽지 못해 판단에 열지 않고 닫음), `closed`(`cause`, 틀 거절이면 `frame`), `reply_not_sent`(`deadline`, `at`), `reply_written`(`at`은 넘긴 시각, `done`은 완료를 안 시각), `late_dropped` |
+| `LINK_CLOSE_CAUSES` | `judgment`, `peer`, `frame`, `before_reply`, `check_failed`, `judgment_failed`, `write_failed`, `write_busy`(답을 넘기려는 때 쓰기 버퍼가 비지 않았거나 묶였다. 넘긴 바이트 0), `write_late`, `reply_late`, `deliver_failed`, `clock_failed`, `send_backlog`(`writeFrame`이 넘기려는 때 묶였거나 대기량이 상한을 넘었다. 그 틀은 넘기지 않았다), `send_failed`(`writeFrame`으로 넘긴 틀의 로컬 쓰기가 오류로 끝났거나 `write`가 던졌다), `shutdown`, `requested`(부르는 쪽이 `closeConnection`으로 닫았다), `peer_expired`(상대 인증서의 만료 정각이 지났다. 아래 "상대 인증서의 기간") |
 
 서버가 받는 포트(`ConnectionServerOptions`):
 
 | 포트 | 꼴 | 쓰는 곳 |
 |---|---|---|
 | `host`, `port`, `material` | `tls-server.ts`의 것 그대로 | 상호 TLS 수신 |
-| `clock` | `() => number` | 받은 시각(`check`의 `now`), 넘기기 앞의 시각(`reply_sent`의 `at`), 쓰기를 마친 시각(`reply_written`의 `done`), `tick()`의 박자 시각(쓰기 대기의 기한과 그 박자의 판단 시각에 함께 쓴다), 판단 시각(`step`의 `now`), 자기 TLS 재료와 상대 인증서의 기간. 던지면 닫는 범위는 아래 "시계를 읽는 자리" |
+| `clock` | `() => number` | 받은 시각(`check`의 `now`), 넘기기 앞의 시각(`reply_sent`의 `at`), 쓰기를 마친 시각(`reply_written`의 `done`), `tick()`의 박자 시각(쓰기 대기의 기한과 그 박자의 판단 시각에 함께 쓴다), 판단 시각(`step`의 `now`), 자기 TLS 재료와 상대 인증서의 기간(맺을 때는 `tls-server.ts`, 맺은 뒤에는 받은 시각과 박자 시각으로 이 서버가 본다). 던지면 닫는 범위는 아래 "시계를 읽는 자리" |
 | `registry` | `RegistryState` | 시작할 때 믿는 판. 이후 `applyRegistry`만 바꾼다. `check`·`step`에 그때의 판을 넘긴다 |
 | `restorer` | `() => StopGenerationSource` | `check`·`step`마다 부르는 순간의 복원기(`closed`를 넣을 때는 읽지 않는다). `recognized`는 부를 때마다 읽는다. `writeFrame`은 인정을 볼 때 한 번 읽고, `lastCheck`가 쓴다고 답한 뒤 연결이 열려 있고 처음 객체의 세대로 여전히 인정될 때만 한 번 더 읽어(재확인의 마지막 외부 읽기) 두 객체가 같아야 쓴다(위 "틀 쓰기 면" 2). 읽힌 순간 게시된 객체를 돌려줘야 한다. 던지면 세대를 모르는 복원기(`stopGeneration() === null`)로 넘긴다(인정되는 연결이 없다) |
 | `runGeneration` | `(runId) => number \| undefined` | `check`(hello·status_report의 실행 세대 대조) |
@@ -124,6 +124,8 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 | `closed`를 넣을 때 | 읽지 않는다 | 없음 |
 | `recognized`·`writeFrame` | 읽지 않는다(부르는 쪽이 `finalCheck`에서 읽는다) | 없음 |
 | `tls-server.ts`가 인증된 소켓을 받을 때 | 이 모듈이 잡지 않는다 | 남는 한계 |
+
+판단에 열 때, 바이트가 온 때, `tick()`의 박자 시각은 읽은 값이 유한한 수가 아니어도 던진 때와 같이 닫는다. 그 셋은 상대 인증서의 만료와 견주는 자리이고, `NaN`은 그 비교가 늘 참이라 시계 고장이 인증서 만료로 남기 때문이다(아래 "상대 인증서의 기간").
 
 판단의 출력:
 
@@ -173,11 +175,24 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 - **상대 커널이 답하면 산 것이다.** 실행기 프로세스가 멈췄어도 그 노드의 커널이 탐침에 답하고 위 0 창 조건이 아니면 끊지 않는다. 그것을 알려면 계약의 살아 있음 확인 메시지가 필요하다(결정 필요, 이 모듈에 없음).
 - **시험은 libc로 되읽고 커널 타이머를 본다.** 실제 TLS 루프백의 서버 쪽 소켓에서 libc `getsockopt`로 다섯 값을 단언하고, `/proc/net/tcp`에서 그 연결의 타이머가 keepalive(2)이고 남은 시간이 첫 탐침 지연 이하인지 본다(Linux 전용, `test/transport/tcp-timers.ts`). fd 얻기·되읽기의 실패는 그 소켓의 `_handle.fd`와 `setKeepAlive`를 바꿔 넣는다. 같은 초기 옵션을 켠 다른 TLS 연결의 fd를 넣은 실행기 쪽 시험은 그 fd의 값이 그대로이고 link가 열리지 않음을 본다(`test/executor/socket.test.ts`). 실제 만료까지의 시간은 재지 않는다. 끊김은 서버 쪽 소켓을 `ETIMEDOUT` 오류로 파기해 흉내 낸다.
 
+## 상대 인증서의 기간
+
+TLS는 맺을 때만 상대 인증서의 기간을 본다. 맺은 연결은 그 인증서가 만료돼도 스스로 끊기지 않으므로, 이 서버가 상대(실행기) 인증서의 만료 시각(`tls-server.ts`가 넘긴 `peerNotAfter`)부터(정각 포함) 그 연결을 믿지 않는다. 내부 인증(mTLS)이 증명하는 것은 인증서의 기간 안에서의 신원이기 때문이다. 닫기는 다른 닫힘과 같은 `closeLink` 하나로 간다(판단에 `closed` 한 번, 인사를 마친 연결이면 `withdrawn`, 넘긴 틀의 `settled("closed")`).
+
+- **판단에 열 때.** `tls-server.ts`의 상대 판정 뒤 서버가 판단에 열기 전에 읽은 시각이 만료 정각 이후면 열지 않고 소켓만 닫는다. 판단은 모르고, 기록은 TLS 판정의 거절과 같은 `rejected_tls`(`expired`)다.
+- **바이트가 온 때.** 받은 시각이 만료 정각 이후면 그 조각을 틀로 자르지 않고 `peer_expired`로 닫는다. 그 바이트는 판단에도 nonce에도 닿지 않는다. 그 전에 받아 줄에 선 봉투는 받은 시각이 기간 안이므로 차례대로 판단에 넘긴다(닫히면 보장 3대로 버린다).
+- **박자(`tick()`).** 박자 시각이 만료 정각 이후인 연결을 `peer_expired`로 닫은 뒤 판단의 `tick`을 넣는다. 같은 박자에 답 쓰기의 기한도 지났으면 `write_late`가 먼저다.
+- **시계가 유한한 수가 아니면 만료로 읽지 않는다.** 세 자리 모두 위 "시계를 읽는 자리"의 던진 때와 같이 닫는다: 판단에 열 때는 기록 없이 소켓만, 바이트가 온 때는 그 연결을 `clock_failed`로, 박자는 열린 연결 전부를 `judgment_failed`로. 실행기 소켓이 같은 경우를 `expiry_unwatched`로 가르는 것과 맞춘다(`src/executor/socket.md` 보장 5).
+- **자기 인증서의 만료로는 맺은 연결을 닫지 않는다.** 새 연결은 `tls-server.ts`가 `no_material`로 거절하고, 맺은 연결은 실행기 소켓이 감독 인증서의 만료 정각에 닫는다(`src/executor/socket.md` 보장 5).
+- **만료 전에 다시 붙게 하지 않는다.** 정각에 닫을 뿐이다. 새 재료로 미리 다시 붙는 것은 실행기 쪽 뒤 조각이다. 정각에 닫으면 그 실행기는 다시 붙어 맞출 때까지 후보에서 빠지고, 인증서가 갱신되지 않았으면 다시 붙지도 못한다.
+
+시험: `server.test.ts`의 "(8) 상대 인증서의 기간" 다섯(만료 1ms 전의 박자는 그대로 두고 정각의 박자가 `peer_expired`로 닫고 철회를 전하며 인정이 사라짐 / 정각 1ms 전에 온 상태 보고는 nonce·전달이 하나씩 늘고 연결은 열린 채, 정각 이후에 온 상태 보고는 nonce·전달 0으로 `peer_expired` / 판정 뒤 서버의 읽기가 정각 1ms 전이면 `opened`, 정각이면 `rejected_tls`(`expired`)만 남고 연결 표·전달 0 / 만료가 다른 두 연결에서 정각이 된 쪽만 닫힘 / 시계가 `NaN`이면 받기는 `clock_failed`·nonce 0, 박자는 남은 연결을 `judgment_failed`, 판단에 열 때는 기록·연결 표·전달 0).
+
 ## 이 모듈에 없는 것
 
 - 계약 메시지나 받은 바이트로 재는 유휴 시간. 계약 v1에 살아 있음 확인 메시지가 없어 받은 바이트로만 재면 일 없는 실행기를 끊는다. 반쯤 열린 연결은 위 TCP keepalive가 운영체제 기한 뒤 닫는다.
 - 재접속 빈도·주체별 요청 빈도·동시 처리의 제한. 연결 판단의 `maxConnections`·`reconnect`를 `settings`로 넘길 수 있을 뿐이고 기본은 둘 다 `null`(제한 없음)이다. 숫자는 설계와 계약에 없다.
-- 복원기와의 묶음, 복원 전의 맞춤 거절, 인증서 교체 뒤 재인증, 세션 실행기의 연결.
+- 복원기와의 묶음, 복원 전의 맞춤 거절, 재료 교체 뒤의 재인증(새 재료로 듣기, 새 신뢰 묶음으로 맺은 연결을 다시 판정하기), 세션 실행기의 연결. 맺은 연결의 인증서는 만료 정각으로만 다시 본다(위 "상대 인증서의 기간").
 
 ## 뒤 조각이 지켜야 할 것
 
@@ -201,7 +216,8 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 - **`deliver`는 던지지 않는다.** 던지면 그 연결이 닫힌다. `forward`는 `handleForward`로, `occupancy`(`full`)는 `passHelloAnswer`로 잇는다. 후보 표시는 실행 권한을 주지 않는다.
 - **서버를 새로 시작하면 연결 번호가 1부터다.** 연결 번호로 묶은 기다리는 조회·밀린 사본은 서버 객체와 함께 버린다.
 - **`nonces`는 동시에 불려도, 재시작을 지나도 한 번만 성공한다.** `reply`의 요청 ID·nonce는 암호학적 난수이고 `seal`은 키를 내주지 않는다(계약 v1 구현 인수 조건 2).
-- **인증서를 교체한 뒤의 재인증을 정한다.** 이 서버는 맺은 연결의 인증서를 다시 보지 않는다.
+- **재료를 교체한 뒤의 재인증을 정한다.** 이 서버는 맺은 연결의 인증서를 만료 정각으로만 다시 본다(위 "상대 인증서의 기간"). 신뢰 묶음이 바뀌어도 맺은 연결은 그 인증서의 만료까지 남고, 자기 재료는 시작할 때 한 번 받는다(새 재료로 듣지 않는다).
+- **`tick()`의 주기가 만료 뒤 남는 시간의 상한이다.** `writeFrame`·`recognized`는 시계를 읽지 않으므로 만료 정각 뒤 첫 박자(또는 그 연결에 바이트가 온 때)까지 그 연결에 지시·값 틀을 쓸 수 있다.
 - **키 유출 때의 순서(정지 → 폐기 판 → `registry().readout().revision` 대조 → 옛 연결 차단 확인 → 풀기)는 런북의 일이다.** 이 서버는 `applyRegistry`가 돌아오기 전에 믿지 않는 연결을 닫는다.
 - **`closeConnection`은 그 실행기에 임대를 믿는 실행이 없을 때만 부른다.** 받은 적 없는 실행을 닫으려고 새 인사가 필요한 박자(D-90)가 부르는 쪽이다. 닫으면 그 실행기는 다시 붙어 맞출 때까지 후보에서 빠지고 지시·값을 받지 못한다: 임대를 믿고 도는 실행이 있으면 그 연장·지시가 끊긴다. 번호는 `recognized(주체)`로 그 박자에 얻고, 결과가 `not_open`·`stopping`이면 아무 일도 없었던 것으로 다룬다.
 - **닫은 뒤 같은 박자에 그 실행기를 다시 판단하지 않는다.** `closed`가 돌아온 때 그 실행기는 판단에서 빠졌고 새 `hello`는 아직 없다. 새 인사의 판단은 실행기가 다시 붙어 인사한 뒤의 박자에서 한다. 한 실행기에 박자마다 닫지 않는다: 새 연결이 맞추기도 전에 다시 닫게 된다.
@@ -229,3 +245,4 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 - **넘긴 틀이 상대에게 닿았는지 모른다.** `flushed`는 로컬 쓰기의 완료다. 그 뒤 TLS·커널·망에서 잃을 수 있다. `failed`·`closed`도 일부나 전부가 이미 나갔을 수 있다(틀 중간에서 끊기면 상대의 디코더가 `frame_truncated`로 끝난다).
 - **대기량은 스트림의 쓰기 버퍼(`writableLength`)만 센다.** 하위 쓰기 아래(TLS·커널)에 머문 바이트는 들지 않는다(맞춤의 답과 같다).
 - `settled` 뒤에 런타임이 넘겨받은 `Uint8Array`를 다시 읽지 않는지는 확인하지 않았다. `closed`·`failed`는 소켓을 파기한 뒤에 부른다.
+- **만료 정각과 그 연결의 닫힘 사이에 박자 하나까지의 틈이 있다.** 그 사이 `writeFrame`은 만료된 상대 인증서의 연결에도 쓴다(시계를 읽지 않는 면이다). 판정은 이 서버의 시계로 하므로 실행기와 시계가 어긋나면 그만큼 이르거나 늦다.

@@ -17,6 +17,8 @@
 //   부른 뒤 곧바로 write한다. 줄을 두지 않는다:
 //   묶였거나 대기량이 상한을 넘으면 넘기지 않고 그 연결을 닫는다. 넘긴 틀마다 settled를 로컬 쓰기가 끝났을 때, write가 던졌을 때,
 //   또는 그 전에 연결이 닫혔을 때 가운데 먼저 온 쪽에서 정확히 한 번 부른다.
+// - 상대 인증서의 만료 정각부터 그 연결을 믿지 않는다. TLS는 맺을 때만 기간을 보므로, 받기(받은 시각)와 tick()의 박자 시각이
+//   만료 정각 이후면 그 연결을 peer_expired로 닫는다. writeFrame·recognized는 시계를 읽지 않으므로 정각 뒤 첫 박자까지는 보지 못한다.
 // - closeConnection은 상대가 끊었을 때와 같은 closeLink로만 닫는다. 철회를 받는 쪽(답 줄·조회 등록부·자격 값 송신기)은 판단의
 //   withdrawn 하나로 알므로, 다른 길로 닫으면 옛 연결의 답·값이 지금 연결의 것으로 남는다.
 //
@@ -161,6 +163,8 @@ export const LINK_CLOSE_CAUSES = [
   "shutdown",
   // 부르는 쪽이 closeConnection으로 그 연결 하나를 닫았다.
   "requested",
+  // 상대(실행기) 인증서의 만료 정각이 지났다. 받은 바이트의 시각이나 tick()의 박자 시각으로 안다.
+  "peer_expired",
 ] as const;
 export type LinkCloseCause = (typeof LINK_CLOSE_CAUSES)[number];
 
@@ -203,7 +207,8 @@ export interface ConnectionServer {
   registry(): RegistryState;
   // 등록표를 적용하고(바이트는 복사본으로), registry 사건을 넣어 더는 믿지 않는 연결을 닫는다. 적용의 결과를 그대로 돌려준다.
   applyRegistry(input: RegistryInput): ApplyOutcome;
-  // 시간이 흘렀다. 판단의 tick을 넣는다(답·hello의 기한, 복원기가 바뀜). writeFrame으로 넘긴 틀의 완료 대기는 만료하지 않는다.
+  // 시간이 흘렀다. 상대 인증서의 만료 정각이 지난 연결을 닫고, 판단의 tick을 넣는다(답·hello의 기한, 복원기가 바뀜).
+  // writeFrame으로 넘긴 틀의 완료 대기는 만료하지 않는다.
   tick(): void;
   // 지금 인정된 그 주체의 연결 번호: 부르는 순간의 복원기로 맞춰 인사까지 끝났고 그 복원기가 세대를 알며 서버가 아직 닫지 않은 연결.
   // 없거나 둘 이상이면 null. 동기이고 캐시하지 않는다.
@@ -264,6 +269,8 @@ interface Link {
   writing: Writing | null;
   // writeFrame으로 넘긴 뒤 끝을 알리지 않은 틀. 완료 콜백·write의 예외·닫힘 가운데 먼저 온 쪽이 claim으로 빼고 settled를 부른다.
   readonly sends: Set<Send>;
+  // 상대 인증서의 만료 시각. 이 시각부터(정각 포함) 그 연결을 믿지 않는다.
+  readonly peerNotAfter: number;
   busy: boolean;
   dead: boolean;
 }
@@ -332,10 +339,16 @@ class Server implements ConnectionServer {
       this.note({ kind: "keepalive_failed" });
       return;
     }
-    const at = this.stopping ? null : this.now();
+    const at = this.stopping ? null : this.expiryNow();
     // 판단에 열기 전이라 알릴 것이 없다.
     if (at === null) {
       socket.destroy();
+      return;
+    }
+    // tls-server.ts의 상대 판정 뒤 이 읽기까지 시간이 흘러 만료 정각이 됐으면 판단에 열지 않는다(TLS 판정의 거절과 같은 이름으로 남긴다).
+    if (!(at < connection.peerNotAfter)) {
+      socket.destroy();
+      this.note({ kind: "rejected_tls", reason: "expired" });
       return;
     }
     const opened = this.current.open(connection.executor, at);
@@ -349,6 +362,7 @@ class Server implements ConnectionServer {
       replyMark: null,
       writing: null,
       sends: new Set(),
+      peerNotAfter: connection.peerNotAfter,
       busy: false,
       dead: false,
     };
@@ -366,8 +380,10 @@ class Server implements ConnectionServer {
   private receive(link: Link, chunk: Buffer): void {
     if (link.dead) return;
     // 받은 시각은 바이트가 온 이 순간에 읽는다. 검증을 기다린 뒤의 시각이 아니다.
-    const at = this.now();
+    const at = this.expiryNow();
     if (at === null) return this.closeLink(link, "clock_failed");
+    // 만료 정각 이후에 온 바이트는 틀로 자르지 않는다(판단에도 nonce에도 닿지 않는다). 그 전에 받아 줄에 선 봉투는 받은 시각이 기간 안이다.
+    if (!(at < link.peerNotAfter)) return this.closeLink(link, "peer_expired");
     const step = link.decoder.push(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
     for (const envelope of step.envelopes) link.queue.push({ value: envelope.value, at, index: link.received++ });
     // 틀이 어긋난 연결은 닫는다. 같은 조각에서 앞서 자른 봉투도 판단에 넘기지 않는다(닫힌 연결의 봉투는 판단이 쓰지 않는다).
@@ -414,6 +430,13 @@ class Server implements ConnectionServer {
     } catch {
       return null;
     }
+  }
+
+  // 상대 인증서의 만료와 견주는 세 자리(판단에 열 때, 바이트가 온 때, 박자)의 시각. 유한한 수가 아니면 읽지 못한 것으로 본다:
+  // NaN은 만료 비교가 늘 참이라, 그대로 쓰면 시계 고장이 인증서 만료(peer_expired, rejected_tls(expired))로 남는다.
+  private expiryNow(): number | null {
+    const at = this.now();
+    return at !== null && Number.isFinite(at) ? at : null;
   }
 
   // 복원기를 읽지 못하면 세대를 모르는 복원기를 넘긴다. 판단은 세대를 모르면 맞춤에 답하지 않고 인정한 연결을 restore_changed로 닫는다.
@@ -645,15 +668,16 @@ class Server implements ConnectionServer {
     return outcome;
   }
 
-  // 박자의 시각은 한 번 읽어 완료 대기의 만료와 판단의 tick에 함께 쓴다. 그 읽기가 던지면 판단의 tick이 던진 때와 같이
-  // 열린 연결을 모두 닫는다: 어느 한 연결의 읽기 실패로 받으면 나머지 연결이 이 박자의 판단을 건너뛴 채 남는다.
+  // 박자의 시각은 한 번 읽어 완료 대기의 만료, 상대 인증서의 만료, 판단의 tick에 함께 쓴다. 그 읽기가 던지거나 유한한 수가 아니면 판단의 tick이
+  // 던진 때와 같이 열린 연결을 모두 닫는다: 어느 한 연결의 읽기 실패로 받으면 나머지 연결이 이 박자의 판단을 건너뛴 채 남는다.
   // 완료 대기의 만료를 판단의 tick보다 먼저 본다. 판단이 먼저면 그 연결이 answer_late(judgment)로 닫혀 쓰기의 만료가 가려진다.
   tick(): void {
-    const at = this.now();
+    const at = this.expiryNow();
     if (at === null) return this.failAll();
     for (const link of [...this.links.values()]) {
       // 완료를 기다리지 않고 소켓을 파기해 남은 쓰기를 버린다. 이미 하위 쓰기로 나간 바이트는 되돌리지 못한다(server.md의 남는 한계).
       if (!link.dead && link.writing !== null && !(at < link.writing.deadline)) this.closeLink(link, "write_late");
+      if (!link.dead && !(at < link.peerNotAfter)) this.closeLink(link, "peer_expired");
     }
     this.step({ kind: "tick" }, undefined, at);
   }
