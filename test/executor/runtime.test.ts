@@ -23,6 +23,7 @@ import { settingsFromEnv } from "../../src/main/executor.ts";
 import { startTlsServer } from "../../src/supervisor/transport/tls-server.ts";
 import { createFrameDecoder, encodeFrame } from "../../src/transport/framing.ts";
 import { createTlsClient, TlsConnectError } from "../../src/transport/tls-client.ts";
+import type { RawTlsMaterial } from "../../src/transport/tls-policy.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
 import {
   Clock,
@@ -1382,5 +1383,234 @@ test("다시 붙기 전 앞 지시의 기한은 결과를 받아들이는 때의
       await r.running.stop();
       await r.server.close();
     }
+  }
+});
+
+// ---- TLS 재료 다시 읽기(D-210·D-211)와 미리 다시 붙기의 배선(D-209) ----
+
+// 조립이 만드는 클라이언트를 번호로 적는다. 재료 검사는 실제 tls-client의 것을 쓴다(키↔leaf 짝, 묶음의 발급 기관, 기간·꼴).
+// 시험의 벽시계(wallNow)는 인증서 기간 밖이라 검사만 프로세스 시계로 한다.
+function trackClients(h: Harness): RawTlsMaterial[] {
+  const made: RawTlsMaterial[] = [];
+  const base = h.deps.createTlsClient;
+  h.deps.createTlsClient = (options) => {
+    createTlsClient({ ...options, now: Date.now }).close();
+    const i = made.push(options.material) - 1;
+    const client = base(options);
+    return {
+      connect: (signal) => {
+        h.calls.push(`connect ${i}`);
+        return client.connect(signal);
+      },
+      close: () => {
+        h.calls.push(`close ${i}`);
+        client.close();
+      },
+    };
+  };
+  return made;
+}
+const tlsReads = (h: Harness) => h.calls.filter((call) => [FILES.certificate, FILES.privateKey, FILES.trustBundle].some((path) => call === `read ${path}`)).length;
+// 지금 연결을 실패로 끝내고 다음 붙기까지 시계를 옮긴다(간격은 최대 400ms).
+async function reconnect(h: Harness): Promise<void> {
+  const before = h.connects;
+  h.failConnect!(new TlsConnectError({ kind: "no_material" }));
+  await until(() => h.timers.waits.some((wait) => !wait.done && wait.ms <= 400 && wait.ms !== TIMING.tickMs));
+  h.timers.advance(400);
+  await until(() => h.connects === before + 1);
+}
+
+test("TLS 재료 다시 읽기: 첫 붙기 뒤 붙을 때마다(no_material 뒤 포함) 세 파일을 다시 읽어, 같으면 그 클라이언트로, 바뀌었으면 새 클라이언트로 붙고 옛 것을 닫는다", async () => {
+  const files = contents();
+  const h = harness({ files });
+  const made = trackClients(h);
+  const result = await begin(h);
+  if (!result.ok) throw new Error(result.reason);
+  await until(() => h.connects === 1);
+  // 첫 붙기는 기동 때 읽은 재료로 한다(다시 읽지 않는다).
+  expect(tlsReads(h)).toBe(3);
+  // 다시 붙을 때 셋을 다시 읽는다. 기동 때와 같으므로 새 클라이언트는 없다.
+  await reconnect(h);
+  expect(tlsReads(h)).toBe(6);
+  expect(made).toHaveLength(1);
+  expect(h.calls.filter((call) => call.startsWith("connect "))).toEqual(["connect 0", "connect 0"]);
+  // leaf와 키가 갱신됐다.
+  const next = pki.executor();
+  files.set(FILES.certificate, next.pem);
+  files.set(FILES.privateKey, next.keyPem);
+  await reconnect(h);
+  expect(made.map((material) => material.certificatePem)).toEqual([leaf.pem, next.pem]);
+  expect(h.calls.indexOf("close 0")).toBeGreaterThan(-1);
+  expect(h.calls.indexOf("close 0")).toBeLessThan(h.calls.indexOf("connect 1"));
+  expect(h.logs).toContain("TLS 재료가 바뀌어 새 클라이언트로 붙는다");
+  // 끝낼 때는 지금 클라이언트를 닫는다.
+  expect(await result.running.stop()).toBe(0);
+  expect(h.calls.filter((call) => call.startsWith("close "))).toEqual(["close 0", "close 1"]);
+});
+
+test("TLS 재료 다시 읽기: 새 셋이 한 벌로 맞지 않거나(키↔leaf, 묶음 밖 발급 기관) 읽지 못하면 옛 클라이언트를 통째로 쓰고 경보 줄을 남긴다. 맞는 셋이 오면 그때 바꾼다", async () => {
+  const files = contents();
+  const h = harness({ files });
+  const made = trackClients(h);
+  const result = await begin(h);
+  if (!result.ok) throw new Error(result.reason);
+  await until(() => h.connects === 1);
+  const fresh = pki.executor();
+  const foreign = makePki("olive-internal-ca-g2").executor();
+  const cases: [string, string, () => void][] = [
+    // Secret의 두 파일 가운데 하나만 바뀐 순간.
+    ["key_mismatch", "새 TLS 재료가 한 벌로 맞지 않아 받지 않고 옛 재료로 붙는다", () => (files.set(FILES.certificate, fresh.pem), files.set(FILES.privateKey, leaf.keyPem))],
+    // 묶음(ConfigMap)이 아직 새 발급 기관을 담지 않은 순간. 묶음 파일의 내용이 그 순간의 신뢰 집합이다.
+    ["certificate_not_from_trust", "새 TLS 재료가 한 벌로 맞지 않아 받지 않고 옛 재료로 붙는다", () => (files.set(FILES.certificate, foreign.pem), files.set(FILES.privateKey, foreign.keyPem))],
+    ["certificate_unreadable", "TLS 재료를 다시 읽지 못해 옛 재료로 붙는다", () => files.delete(FILES.certificate)],
+  ];
+  for (const [reason, line, apply] of cases) {
+    apply();
+    await reconnect(h);
+    expect(h.logs, reason).toContain(`경보: ${line}(${reason})`);
+    expect(made, reason).toHaveLength(1);
+    expect(h.calls.filter((call) => call.startsWith("connect ")).at(-1), reason).toBe("connect 0");
+  }
+  expect(h.calls).not.toContain("close 0");
+  files.set(FILES.certificate, fresh.pem);
+  files.set(FILES.privateKey, fresh.keyPem);
+  await reconnect(h);
+  expect(made.map((material) => material.certificatePem)).toEqual([leaf.pem, fresh.pem]);
+  expect(h.calls.filter((call) => call.startsWith("connect ")).at(-1)).toBe("connect 1");
+  // 경보 줄에는 사유 이름만 있다(경로·값 없음).
+  for (const line of h.logs.filter((entry) => entry.startsWith("경보:"))) expect(line).not.toMatch(/\/olive|BEGIN/);
+});
+
+test("TLS 재료 다시 읽기: 멈춤 중에는 다시 읽지 않는다. 다시 읽기가 붙든 채 멈추면 늦게 풀린 결과로 새 클라이언트를 만들지 않는다", async () => {
+  const files = contents();
+  const h = harness({ files });
+  const made = trackClients(h);
+  const result = await begin(h);
+  if (!result.ok) throw new Error(result.reason);
+  await until(() => h.connects === 1);
+  const next = pki.executor();
+  files.set(FILES.certificate, next.pem);
+  files.set(FILES.privateKey, next.keyPem);
+  let release!: () => void;
+  const stalled = new Promise<void>((resolve) => (release = resolve));
+  const read = h.deps.readText;
+  h.deps.readText = async (path) => {
+    const text = await read(path);
+    if (path === FILES.certificate) await stalled;
+    return text;
+  };
+  h.failConnect!(new TlsConnectError({ kind: "no_material" }));
+  await until(() => h.timers.waits.some((wait) => !wait.done && wait.ms === 100));
+  h.timers.advance(100);
+  await until(() => tlsReads(h) === 6);
+  expect(h.connects).toBe(1);
+  expect(await within(result.running.stop(), 1_000)).toBe(0);
+  release();
+  await Bun.sleep(20);
+  h.timers.advance(10_000);
+  await Bun.sleep(20);
+  expect(made).toHaveLength(1);
+  expect(h.connects).toBe(1);
+  expect(tlsReads(h)).toBe(6);
+  expect(h.calls.filter((call) => call.startsWith("close "))).toEqual(["close 0"]);
+});
+
+test("미리 다시 붙기의 배선(루프백 TLS): 실행이 없으면 맞춘 뒤 다음에 깰 때(60초) renew_idle로 다시 붙고, 같은 감독 인증서면 되풀이하지 않는다. 끝을 맺지 못한 실행이 있으면 24h 아래여도 붙지 않다가 1h 아래면 renew_forced", async () => {
+  // 감독 인증서는 실제로 2시간 남는다(자기 leaf는 12시간). 시계는 실제 벽시계에 shift를 더한 것이고 타이머는 가짜다.
+  const supervisorLeaf = pki.supervisor({ notAfter: new Date(Math.floor((Date.now() + 2 * 3_600_000) / 1000) * 1000) });
+  const peers: { socket: tls.TLSSocket; got: Envelope[] }[] = [];
+  const server = await startTlsServer({
+    host: "127.0.0.1",
+    port: 0,
+    material: { certificatePem: supervisorLeaf.pem, privateKeyPem: supervisorLeaf.keyPem, trustBundlePem: pki.ca.pem },
+    now: Date.now,
+    onConnection: (c) => {
+      const decoder = createFrameDecoder();
+      const peer = { socket: c.socket, got: [] as Envelope[] };
+      c.socket.on("data", (chunk: Uint8Array) => {
+        for (const e of decoder.push(chunk).envelopes) peer.got.push(e.value as Envelope);
+      });
+      peers.push(peer);
+    },
+  });
+  try {
+    for (const withRun of [false, true]) {
+      peers.length = 0;
+      const timers = new Timers();
+      const shift = { ms: 0 };
+      const logs: string[] = [];
+      let store: ExecutorStore | undefined;
+      const deps: ExecutorDeps = {
+        readText: async (path) => contents().get(path)!,
+        openStore: async (dir, now) => (store = await ExecutorStore.open(dir, { now })),
+        listenAgent: (remote) => {
+          const agent = new FakeAgent();
+          agent.attach(remote);
+          agent.hello();
+          return { stop: () => {} };
+        },
+        createTlsClient,
+        wallNow: () => Date.now() + shift.ms,
+        monoNow: () => timers.t,
+        setTimer: timers.setTimer,
+        random: () => 0,
+        log: (line) => logs.push(line),
+      };
+      const run = startExecutor(settings({ supervisor: { address: "127.0.0.1", port: server.port, serverName: SUPERVISOR_DNS, uri: SUPERVISOR_URI } }), deps);
+      runs.push(run);
+      const result = await run;
+      if (!result.ok) throw new Error(result.reason);
+      const { worker, link } = result.running;
+      const sync = async (i: number) => {
+        await until(() => peers[i]?.got.some((e) => e.header.action === "stop_sync_request") ?? false);
+        const peer = peers[i]!;
+        const challenge = (peer.got[0]!.body as { challenge: string }).challenge;
+        peer.socket.write(frame(fromSupervisor(new Clock(deps.wallNow()), worker.name, "stop_sync_reply", { challenge }, { stop_generation: 0 })));
+        await until(() => peer.got.some((e) => e.header.action === "hello") && link.live());
+      };
+      const renews = () => logs.filter((line) => /closed\(renew_/.test(line));
+      await sync(0);
+      // 맞춘 직후에는 맞춤 답의 처리가 아직 "처리 중"이라 붙지 않는다.
+      expect(renews()).toEqual([]);
+      if (withRun) {
+        // 끝을 맺지 못한 실행 하나(접수 직후의 preparing 기록).
+        await store!.beginRun({
+          run_id: randomUUID(),
+          run_generation: 1,
+          state: "preparing",
+          start_stop_generation: 0,
+          instruction_request_id: randomUUID(),
+          deadline_at: deps.wallNow() + 4 * 3_600_000,
+          lease_until: deps.wallNow() + 4 * 3_600_000,
+          credential_digest: "0".repeat(64),
+          exit: null,
+          last_receipt_id: null,
+          pod_uid: POD_UID,
+        });
+        timers.advance(120_000);
+        await Bun.sleep(20);
+        expect(renews()).toEqual([]);
+        expect(link.live()).toBe(true);
+        // 정각 1h 안으로 들어간다.
+        shift.ms = 3_600_000;
+        timers.advance(60_000);
+        await until(() => renews().length === 1);
+        expect(renews()).toEqual(["감독 소켓: closed(renew_forced)"]);
+      } else {
+        timers.advance(60_000);
+        await until(() => renews().length === 1);
+        expect(renews()).toEqual(["감독 소켓: closed(renew_idle)"]);
+      }
+      // 같은 감독 인증서로 다시 붙어 맞춘다. 같은 판단을 되풀이하지 않는다.
+      timers.advance(100);
+      await sync(1);
+      timers.advance(180_000);
+      await Bun.sleep(20);
+      expect(renews()).toHaveLength(1);
+      expect(link.live()).toBe(true);
+      expect(await result.running.stop()).toBe(0);
+    }
+  } finally {
+    await server.close();
   }
 });

@@ -494,7 +494,8 @@ function wired(marker: string) {
   h.deps.createTlsClient = (() => ({
     connect: async () => {
       kernels.push(await kernelSocket());
-      return { socket: wire, closed, supervisor: {}, peerNotAfter: T0 + 600_000 };
+      // 두 인증서의 만료는 미리 다시 붙기의 여유(24h)보다 멀리 둔다. 이 시험들은 감독 연결이 열린 채인 것을 전제한다.
+      return { socket: wire, closed, supervisor: {}, peerNotAfter: T0 + 30 * 86_400_000, ownNotAfter: T0 + 30 * 86_400_000, peerFingerprint: "peer", ownFingerprint: "own" };
     },
     close: () => wire.destroy(),
   })) as unknown as ExecutorDeps["createTlsClient"];
