@@ -39,6 +39,7 @@ export const OBSERVED_STOP_CAUSES = [
 
 // 보기마다의 대상. 서비스·배포는 서비스 이름, 게시는 게시 작업(publication_candidate의 job_id), 작업 진행·경보는 null(이 현관의 최근 것)
 // 또는 묻기의 input_job_id 하나로 좁힌다. 이 조회가 돕는 입력과 무관한 작업을 가리킬 수 없게 다른 입력 ID는 받지 않는다.
+// null 대상은 입력에 묶이지 않는다: 최근 것을 어디까지 싣는지(같은 대화, 관리자 범위 등)는 현관 처리기가 정한다.
 export type ObservationTarget = { service: string } | { publication_job_id: string } | { input_job_id: string } | null;
 
 export interface ObservationLookup {

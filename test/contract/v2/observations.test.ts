@@ -183,7 +183,7 @@ test("자유 글 없음: 답의 어느 객체에도 글 칸이 오면 unknown_fi
   expect(await reply("alerts", { ...OBSERVED.alerts, alerts: [{ group_digest: "a".repeat(64), status: "firing", services: [], updated_at: NOW }] })).toEqual(malformed);
 });
 
-// 목록과 이름이 모두 상한을 꽉 채운 답. 보기마다 가장 큰 답이다.
+// 목록과 이름이 모두 상한을 꽉 채운 답. 보기마다 가장 큰 답이다: truncated는 true보다 한 바이트 긴 false다.
 const longName = (i: number) => `${"s".repeat(limits.OBSERVATION_SERVICE_NAME_MAX - 3)}${String(i).padStart(3, "0")}`;
 function biggest(view: string): Record<string, unknown> {
   switch (view) {
@@ -194,7 +194,7 @@ function biggest(view: string): Record<string, unknown> {
       return {
         state: "observed",
         inputs: Array.from({ length: limits.OBSERVATION_INPUTS_MAX }, (_, i) => ({ input_job_id: id(0xe100 + i), intake: "unconfirmed", stage: "stopped", seq: Number.MAX_SAFE_INTEGER, stop_cause: "verification_failed" })),
-        truncated: true,
+        truncated: false,
       };
     case "alerts":
       return {
@@ -205,13 +205,20 @@ function biggest(view: string): Record<string, unknown> {
           services: Array.from({ length: limits.OBSERVATION_ALERT_SERVICES_MAX }, (_, j) => longName(i * limits.OBSERVATION_ALERT_SERVICES_MAX + j)),
           updated_at: Number.MAX_SAFE_INTEGER,
         })),
-        truncated: true,
+        truncated: false,
       };
     default:
       return { state: "observed", publication: "not_posted", pr_number: null };
   }
 }
-const BIGGEST_TARGET: Record<string, unknown> = { ...TARGETS, service: { service: longName(0) }, deployment: { service: longName(0) }, job_progress: null };
+// 대상도 가장 큰 꼴이다. 경보는 null보다 긴 { input_job_id }(좁혀도 묶음 수는 그대로 16개), 작업 진행은 null이어야 입력을 16개까지 싣는다.
+const BIGGEST_TARGET: Record<string, unknown> = {
+  ...TARGETS,
+  service: { service: longName(0) },
+  deployment: { service: longName(0) },
+  job_progress: null,
+  alerts: { input_job_id: INPUT },
+};
 
 test("상한: 보기마다 가장 큰 답의 봉투가 봉투 하나의 틀(64KiB) 안에 들고, 상한 +1은 body_malformed다", async () => {
   // 상한 값(후보). 바꾸면 받는 쪽 경계가 바뀐다.
@@ -225,9 +232,9 @@ test("상한: 보기마다 가장 큰 답의 봉투가 봉투 하나의 틀(64Ki
     sizes[view] = Math.max(encode(canonicalJson(reply as never)).length, encode(JSON.stringify(reply)).length);
     expect(sizes[view], view).toBeLessThanOrEqual(limits.MAX_MESSAGE_BYTES);
   }
-  // 가장 큰 것은 경보 보기다(19,851바이트, v2.md "관측 조회"의 상한). 머리·서명·ID의 길이가 고정이라 값이 흔들리지 않는다.
+  // 가장 큰 것은 경보 보기다(19,903바이트, v2.md "관측 조회"의 상한). 머리·서명·ID의 길이가 고정이라 값이 흔들리지 않는다.
   expect(Math.max(...Object.values(sizes))).toBe(sizes.alerts!);
-  expect(sizes.alerts).toBe(19_851);
+  expect(sizes.alerts).toBe(19_903);
 
   const over = async (view: string, edit: (o: Record<string, unknown>) => void) => {
     const observation = structuredClone(biggest(view));
