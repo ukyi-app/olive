@@ -199,6 +199,29 @@ test("승인의 유효(D-219, 큰 세대): 카드를 낸 세대보다 큰 정지
   expect(approvalOf(ledger, card)).toMatchObject({ fact: { stopGeneration: 5 }, valid: false, card: { stopGeneration: 0 } });
 });
 
+test("승인의 유효(D-219 한계, 지금 동작): 복원 1단계 mergeStop이 같은 세대의 권위 정지를 적고 그 세대로 풀리면, 정지 전·정지 중에 받은 승인이 풀린 뒤 유효로 남는다", () => {
+  // 같은 세대 정지는 카드 세대와의 대조로 닫히지 않는다(ledger.md "승인의 유효"의 한계). 이 시험은 그 길의 지금 값을 고정한다:
+  // 그 길의 동작을 바꾸면 이 기대도 함께 바뀌어야 한다.
+  const ledger = ready(open(tempPath()));
+  const early = sendOutput(ledger, "approval_card_request").job.jobId;
+  const late = sendOutput(ledger, "approval_card_request").job.jobId;
+  // 정지 전 승인(세대 0).
+  must(ledger.applyFrontDoorApproval(approval(early)));
+  expect(approvalOf(ledger, early)?.valid).toBe(true);
+  // 권위가 (0, 정지)이고 장부가 (0, 풀림)이면 복원 1단계가 같은 세대로 정지를 적는다.
+  expect(ledger.mergeStop({ generation: 0, stopped: true }, NOW)).toMatchObject({ ok: true, source: "authority", record: { generation: 0, stopped: true } });
+  expect(approvalOf(ledger, early)?.valid).toBe(false);
+  // 정지 중 승인(세대 0).
+  const during = approval(late);
+  must(ledger.applyFrontDoorApproval(during));
+  expect(read(ledger.frontDoorFact({ sender: FRONT, jobId: during.jobId }))?.disposition).toBe("applied");
+  expect(approvalOf(ledger, late)?.valid).toBe(false);
+  must(ledger.releaseStop({ generation: 0, now: NOW }));
+  expect(ledger.readStop()).toMatchObject({ known: true, value: { generation: 0, stopped: false } });
+  expect(approvalOf(ledger, early)).toMatchObject({ valid: true, card: { stopGeneration: 0 } });
+  expect(approvalOf(ledger, late)).toMatchObject({ fact: { jobId: during.jobId, stopGeneration: 0 }, valid: true, card: { stopGeneration: 0 } });
+});
+
 test("승인의 후보 대조: 낸 카드의 후보 digest와 다른 승인은 무효로 읽힌다(받을 때의 disposition은 판 13 그대로 순번만 본다). 같은 후보의 더 큰 순번은 유효다", () => {
   const ledger = ready(open(tempPath()));
   const card = sendOutput(ledger, "approval_card_request", { candidateDigest: digest("A") }).job.jobId;

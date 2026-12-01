@@ -5276,8 +5276,8 @@ export class Ledger {
         }
       }
       this.#db
-        .query("INSERT INTO frontdoor_sent_outputs (recipient, job_id, action, candidate_digest, stop_generation, execution_generation, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-        .run(recipient, jobId, action, candidate as string | null, stopGeneration, executionGeneration, at);
+        .query("INSERT INTO frontdoor_sent_outputs (recipient, job_id, action, candidate_digest, run_id, stop_generation, execution_generation, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(recipient, jobId, action, candidate as string | null, runId, stopGeneration, executionGeneration, at);
       this.#db.query("INSERT INTO frontdoor_sent_jobs (recipient, job_id, action, request_digest, recorded_at) VALUES (?, ?, ?, ?, ?)").run(recipient, jobId, action, digest, at);
       return { ok: true as const, outcome: "created" as const, job: this.#frontDoorSentJob(recipient, jobId) as FrontDoorSentJob, output: this.#sentOutput(recipient, jobId) };
     });

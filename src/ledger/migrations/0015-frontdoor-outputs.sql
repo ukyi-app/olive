@@ -8,6 +8,7 @@
 
 -- 낸 출력마다 한 줄. 키와 동작은 같은 작업의 낸 효과 줄과 같다.
 -- - candidate_digest: 답·카드·게시의 후보 digest(진행 표시는 내용이 없어 NULL).
+-- - run_id: 게시 후보가 붙는 게시 연결의 실행(실행 없는 게시와 게시가 아닌 출력은 NULL). 낸 효과 줄의 트리거가 게시 연결과 대조한다.
 -- - stop_generation·execution_generation: 본문의 두 세대. 넣는 순간 장부의 지금 정지 기록(정지 아님)과 실행 세대와 같아야 한다(트리거).
 -- - recorded_at: 적은 시각. 같은 작업의 낸 효과 줄과 같은 값이다(같은 쓰기의 표식).
 CREATE TABLE frontdoor_sent_outputs (
@@ -15,11 +16,13 @@ CREATE TABLE frontdoor_sent_outputs (
   job_id TEXT NOT NULL CHECK (length(job_id) = 36 AND job_id NOT GLOB '*[^0-9a-f-]*'),
   action TEXT NOT NULL CHECK (action IN ('reply_candidate', 'approval_card_request', 'publication_candidate', 'progress_update')),
   candidate_digest TEXT CHECK (candidate_digest IS NULL OR (length(candidate_digest) = 64 AND candidate_digest NOT GLOB '*[^0-9a-f]*')),
+  run_id TEXT,
   stop_generation INTEGER NOT NULL CHECK (stop_generation BETWEEN 0 AND 9007199254740991),
   execution_generation INTEGER NOT NULL CHECK (execution_generation BETWEEN 1 AND 9007199254740991),
   recorded_at INTEGER NOT NULL CHECK (recorded_at BETWEEN 1 AND 9007199254740991),
   PRIMARY KEY (recipient, job_id),
-  CHECK ((action = 'progress_update') = (candidate_digest IS NULL))
+  CHECK ((action = 'progress_update') = (candidate_digest IS NULL)),
+  CHECK (action = 'publication_candidate' OR run_id IS NULL)
 ) STRICT, WITHOUT ROWID;
 
 -- 후보 내용 조회는 digest로 "이 현관에 낸 후보인가"를 묻는다.
@@ -27,11 +30,13 @@ CREATE INDEX frontdoor_sent_outputs_candidate ON frontdoor_sent_outputs (recipie
 
 -- 내용 줄은 낸 효과 줄보다 먼저 들어간다: 이미 낸 효과(이 판 전의 줄 포함)에 뒤늦게 세대를 지어 붙이지 못한다.
 -- 두 세대는 넣는 순간 장부의 값과 같아야 한다. 정지 중(정지 기록이 없거나 stopped)에는 낼 수 없다. 그래서 카드의 정지 세대는 늘
--- 낸 순간의 지금 세대이고, 그보다 큰 세대의 승인 사실도 카드 세대와의 대조로 닫힌다.
+-- 낸 순간의 지금 세대이고, 그보다 큰 세대의 승인 사실도 카드 세대와의 대조로 닫힌다. 열린 정지 준비 칸(판 14, 지금보다 큰 세대)이
+-- 있어도 낼 수 없다: 정지 준비는 새 일을 닫았다는 약속이다(장부 쓰기 모드 start의 stop_preparing과 같은 조건).
 CREATE TRIGGER frontdoor_sent_outputs_proven BEFORE INSERT ON frontdoor_sent_outputs
 WHEN EXISTS (SELECT 1 FROM frontdoor_sent_jobs s WHERE s.recipient = NEW.recipient AND s.job_id = NEW.job_id)
   OR NOT EXISTS (SELECT 1 FROM stop_state t WHERE t.id = 1 AND t.stopped = 0 AND t.generation = NEW.stop_generation)
   OR NOT EXISTS (SELECT 1 FROM run_epoch e WHERE e.id = 1 AND e.generation = NEW.execution_generation)
+  OR EXISTS (SELECT 1 FROM frontdoor_prepared f WHERE f.id = 1 AND f.cleared_at IS NULL AND f.kind = 'stop' AND f.stop_generation > NEW.stop_generation)
 BEGIN
   SELECT RAISE(ABORT, 'frontdoor_output_unproven');
 END;
@@ -54,14 +59,18 @@ BEGIN
   SELECT RAISE(ABORT, 'frontdoor_output_fixed');
 END;
 
--- 이 판부터 낸 효과 줄은 같은 키·동작·적은 시각의 내용 줄이 있어야 들어가고, 게시는 같은 작업 ID·같은 후보 digest의 게시 연결 줄도
--- 있어야 한다. 원 요청만 적은 낸 효과(판 11의 쓰기)는 더는 들어가지 않는다.
+-- 이 판부터 낸 효과 줄은 같은 키·동작·적은 시각의 내용 줄이 있어야 들어가고, 게시는 같은 작업 ID·같은 후보 digest·같은 실행의 아직
+-- 확정되지 않은 게시 연결 줄도 있어야 한다(확정된 게시에 새로 낸 게시를 붙이지 않는다). run_id는 NULL일 수 있어 IS로 견준다.
+-- 원 요청만 적은 낸 효과(판 11의 쓰기)는 더는 들어가지 않는다.
 CREATE TRIGGER frontdoor_sent_jobs_detailed BEFORE INSERT ON frontdoor_sent_jobs
 WHEN NOT EXISTS (
   SELECT 1 FROM frontdoor_sent_outputs o
   WHERE o.recipient = NEW.recipient AND o.job_id = NEW.job_id AND o.action = NEW.action AND o.recorded_at = NEW.recorded_at
     AND (NEW.action <> 'publication_candidate'
-      OR EXISTS (SELECT 1 FROM publications p WHERE p.front_job_id = NEW.job_id AND p.candidate_digest = o.candidate_digest))
+      OR EXISTS (
+        SELECT 1 FROM publications p
+        WHERE p.front_job_id = NEW.job_id AND p.candidate_digest = o.candidate_digest AND p.run_id IS o.run_id AND p.state <> 'confirmed'
+      ))
 )
 BEGIN
   SELECT RAISE(ABORT, 'frontdoor_output_unproven');

@@ -250,6 +250,67 @@ test("트리거(낸 효과 줄): 원 SQL로도 같은 키·동작·적은 시각
   });
 });
 
+test("트리거(낸 효과 줄의 게시 연결): 원 SQL로도 이미 확정된 게시 연결이나 실행(run_id)이 다른 게시 연결에 낸 게시를 붙일 수 없다. 조건마다 다른 조건은 맞춘다", () => {
+  const path = tempPath();
+  const ledger = open(path);
+  const { runId } = startedWorker(ledger);
+  ledger.close();
+  const c = digest("candidate");
+  const output = "INSERT INTO frontdoor_sent_outputs (recipient, job_id, action, candidate_digest, run_id, stop_generation, execution_generation, recorded_at) VALUES ('front-door', ?, ?, ?, ?, 0, 1, ?)";
+  const linkOf = "INSERT INTO publications (front_job_id, candidate_digest, run_id, state, updated_at) VALUES (?, ?, ?, 'pending', 1)";
+  raw(path, (db) => {
+    // 같은 후보·같은 실행이지만 이미 확정된 게시 연결.
+    const confirmed = id();
+    db.query(output).run(confirmed, "publication_candidate", c, null, NOW);
+    db.query(linkOf).run(confirmed, c, null);
+    db.query("UPDATE publications SET state = 'confirmed', outcome = 'posted' WHERE front_job_id = ?").run(confirmed);
+    // 확정 전이고 같은 후보지만 실행이 다른 게시 연결(한쪽만 NULL인 두 방향).
+    const linkHasRun = id();
+    db.query(output).run(linkHasRun, "publication_candidate", c, null, NOW);
+    db.query(linkOf).run(linkHasRun, c, runId);
+    const outputHasRun = id();
+    db.query(output).run(outputHasRun, "publication_candidate", c, runId, NOW);
+    db.query(linkOf).run(outputHasRun, c, null);
+    const cases: [string, string][] = [
+      ["confirmed link", confirmed],
+      ["link of another run", linkHasRun],
+      ["link without the run", outputHasRun],
+    ];
+    for (const [label, jobId] of cases) expect(() => db.query(SENT_INSERT).run(jobId, "publication_candidate", digest(label), NOW), label).toThrow("frontdoor_output_unproven");
+    expect(db.query("SELECT count(*) AS n FROM frontdoor_sent_jobs").get()).toEqual({ n: 0 });
+    // 대조군: 확정 전이고 실행이 같으면(둘 다 없음, 둘 다 같은 실행) 들어간다.
+    const withoutRun = id();
+    db.query(output).run(withoutRun, "publication_candidate", c, null, NOW);
+    db.query(linkOf).run(withoutRun, c, null);
+    db.query(SENT_INSERT).run(withoutRun, "publication_candidate", digest("without run"), NOW);
+    const withRun = id();
+    db.query(output).run(withRun, "publication_candidate", c, runId, NOW);
+    db.query(linkOf).run(withRun, c, runId);
+    db.query(SENT_INSERT).run(withRun, "publication_candidate", digest("with run"), NOW);
+    expect(db.query("SELECT count(*) AS n FROM frontdoor_sent_jobs").get()).toEqual({ n: 2 });
+    // 게시가 아닌 출력은 실행을 싣지 않는다(CHECK).
+    expect(() => db.query(output).run(id(), "reply_candidate", c, runId, NOW)).toThrow("CHECK constraint failed");
+  });
+});
+
+test("트리거(내용 줄의 정지 준비): 열린 정지 준비 칸(지금보다 큰 세대)이 있으면 원 SQL로도 내용 줄을 넣을 수 없다. 정지 기록·두 세대는 맞춘다", () => {
+  const path = tempPath();
+  const ledger = ready(open(path));
+  must(ledger.applyFrontDoorStopPrepare({ sender: "front-door", jobId: id(), requestDigest: digest("stop_prepare"), stopGeneration: 1, now: NOW }));
+  ledger.close();
+  const c = digest("candidate");
+  raw(path, (db) => {
+    expect(db.query("SELECT generation, stopped FROM stop_state").get()).toEqual({ generation: 0, stopped: 0 });
+    expect(db.query("SELECT generation FROM run_epoch").get()).toEqual({ generation: 1 });
+    expect(db.query("SELECT kind, stop_generation, cleared_at FROM frontdoor_prepared").get()).toEqual({ kind: "stop", stop_generation: 1, cleared_at: null });
+    expect(() => db.query(OUTPUT_INSERT).run(id(), "reply_candidate", c, 0, 1, NOW), "open stop prepare").toThrow("frontdoor_output_unproven");
+    // 대조군: 같은 칸을 비우면 들어간다.
+    db.query("UPDATE frontdoor_prepared SET cleared_at = ? WHERE id = 1").run(NOW);
+    db.query(OUTPUT_INSERT).run(id(), "reply_candidate", c, 0, 1, NOW);
+    expect(db.query("SELECT count(*) AS n FROM frontdoor_sent_outputs").get()).toEqual({ n: 1 });
+  });
+});
+
 test("트리거(고정): 내용 줄과 PR 번호는 고치거나 지우거나 같은 키로 덮을 수 없다", () => {
   const path = tempPath();
   const ledger = ready(open(path));
