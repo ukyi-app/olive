@@ -344,4 +344,39 @@ describe("필수 실행기가 돌아오면 감독이 다시 뜬다(D-197)", () =
     expect(await stopping).toBe(0);
     expect(ending(t)).toEqual({ reason: ["stop"], stopped: [0] });
   });
+
+  test("R9 사본 보류(snapshot_hold)가 실행기 빠짐과 섞여 닫혔으면 실행기가 돌아와도 끝내지 않는다(재시작해도 보류로 닫힘)", async () => {
+    const t = arrange(1);
+    const running = await started(t);
+    const end = watchEnd(running);
+    // 복원기가 5단계에서 읽는 장부의 사본 출처만 바꾼다. 대조 전 사본이면 5단계가 snapshot_hold를 더한다.
+    const ledger = t.w.captured.restorer!.ledger as unknown as Record<string, unknown>;
+    ledger.snapshotOrigin = () => ({ known: true, value: { snapshotId: "snapshot-1", ledgerId: "ledger-1", takenAt: WALL, reconciledAt: null, held: true, mayBeStale: ["account_locks", "receipts"] } });
+    await until(t.w, () => t.judged(5) !== undefined);
+    expect(t.judged(5)!.fields).toEqual({ step: 5, intakeMayOpen: false, closedBecause: "snapshot_hold," + CLOSED_BY_PEER });
+    t.connect(1, EXECUTOR);
+    await t.w.time.advance(5_000);
+    expect(t.named("restore_rejoin_armed")).toEqual([]);
+    expect(t.fatal()).toBeNull();
+    expect(end.code).toBeNull();
+    expect(await running.stop()).toBe(0);
+  });
+
+  for (const kind of ["failed", "lapsed"] as const) {
+    test("R10 99로 끝내는 끝 차례 안에서 서버 닫기가 실패하면 96으로 덮는다(shutdown_incomplete 한 줄, fatal 없음): " + kind, async () => {
+      const t = arrange(1);
+      // failed는 곧바로 거절, lapsed는 끝 차례의 상한(stopWaitMs 10초)까지 돌아오지 않는 닫기다.
+      t.w.fake.closeWith = kind === "failed" ? () => Promise.reject(new Error("close")) : () => new Promise<void>(() => {});
+      const running = await started(t);
+      const end = watchEnd(running);
+      await until(t.w, () => t.judged(5) !== undefined);
+      expect(t.named("restore_rejoin_armed").map((e) => e.fields)).toEqual([{ missing: 1 }]);
+      t.connect(1, EXECUTOR);
+      await t.w.time.advance(12_000);
+      expect(ending(t)).toEqual({ reason: [REJOINED], stopped: [96] });
+      expect(t.named("shutdown_incomplete").map((e) => e.fields)).toEqual([{ kind }]);
+      expect(t.fatal()).toBeNull();
+      expect(end.code).toBe(96);
+    });
+  }
 });

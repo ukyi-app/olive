@@ -46,8 +46,8 @@ const TIMING: ExecutorSettings["timing"] = {
   // 그보다 오래 멈춘 쓰기는 더 기다려도 저장소가 쓰기를 차례로 하므로 새 연결의 맞춤이 그 뒤에 줄을 서서 얻는 것이 없다.
   settleWaitMs: 2 * REPLY_WAIT_MS + 5_000,
 };
-// 최대 간격 × (1 + 흔들림) = 18초가 감독의 2단계 앞 기다림(25초, boot.ts의 PEER_WAIT_MS)보다 짧아야, 다시 뜬 감독의 그 기다림 안에
-// 살아 있는 실행기가 붙는다(D-197). 맞춤 전에는 간격이 1초로 되돌지 않으므로(socket.ts) 감독이 뜨는 동안 간격은 이 값까지 자란다.
+// 흔들림은 기준값에서 덜어 내므로(socket.ts) 간격은 최대 15초(이 값에서 12~15초)다. 이 값이 감독의 2단계 앞 기다림(25초, boot.ts의
+// PEER_WAIT_MS)보다 짧아야, 다시 뜬 감독의 그 기다림 안에 살아 있는 실행기가 붙는다(D-197). 맞춤 전에는 간격이 1초로 되돌지 않으므로(socket.ts) 감독이 뜨는 동안 간격은 이 값까지 자란다.
 const RECONNECT: ExecutorSettings["reconnect"] = { initialDelayMs: 1_000, maxDelayMs: 15_000, multiplier: 2, jitterRatio: 0.2 };
 const RECEIVE: ExecutorSettings["receive"] = { maxQueuedBytes: 1_048_576 };
 // 대리 소켓 파일의 권한. 경로 유닉스 소켓에 붙으려면 그 파일의 쓰기 권한이 있어야 한다. D-103으로 역할 컨테이너(uid·gid 10002)는
