@@ -62,8 +62,9 @@ export interface OccupancyPort {
 }
 
 // 현관에 작업 ID로 게시 결과를 묻는다. 던지면(시간 초과 포함) 모름이다. "게시 안 됨"으로 바꾸지 않는다.
+// 게시됨의 prNumber는 현관이 답한 PR 번호다(1 이상 안전 정수). 없으면 확정만 적는다.
 export interface PublicationPort {
-  lookup(frontJobId: string): Promise<{ kind: "confirmed"; outcome: "posted" | "not_posted" } | { kind: "pending" }>;
+  lookup(frontJobId: string): Promise<{ kind: "confirmed"; outcome: "posted" | "not_posted"; prNumber?: number } | { kind: "pending" }>;
 }
 
 export interface RestorePorts {
@@ -478,12 +479,31 @@ export class Restorer {
       const out: Step4 = { confirmed: [], pending: [], unknown: [] };
       for (const publication of all.value.filter((p) => p.state !== "confirmed")) {
         let answer: { kind: "confirmed"; outcome: "posted" | "not_posted" } | { kind: "pending" } | { kind: "unknown" };
+        let prNumber: number | null = null;
         try {
-          answer = await this.ports.publications.lookup(publication.frontJobId);
+          const got = await this.ports.publications.lookup(publication.frontJobId);
+          if (got.kind === "confirmed") {
+            answer = { kind: "confirmed", outcome: got.outcome };
+            if (got.outcome === "posted" && Number.isSafeInteger(got.prNumber) && (got.prNumber as number) >= 1) prNumber = got.prNumber as number;
+          } else {
+            answer = { kind: "pending" };
+          }
         } catch {
           answer = { kind: "unknown" };
         }
         this.#requireCurrent(4);
+        // 게시됨의 PR 번호는 확정과 한 트랜잭션에 적는다(settleFrontDoorPublication). 확정만 먼저 적으면 그 사이에 죽은 게시는 번호 없이
+        // 확정으로 남고, 다음 4단계는 확정된 게시를 다시 묻지 않아 번호를 영영 잃는다. 판 15의 묶음 쓰기로 낸 게시가 아니면
+        // (unknown_instruction) 번호를 적을 칸이 없으므로 아래에서 확정만 적는다.
+        if (prNumber !== null) {
+          const numbered = this.ledger.settleFrontDoorPublication({ recipient: "front-door", jobId: publication.frontJobId, outcome: "posted", prNumber, now: this.clock() });
+          // 다른 결과로 이미 확정(publication_confirmed)이어도 오류가 아니라 이미 확정이다(아래 settlePublication과 같다).
+          if (numbered.ok || numbered.reason === "publication_confirmed") {
+            out.confirmed.push(publication.frontJobId);
+            continue;
+          }
+          if (numbered.reason !== "unknown_instruction") throw new RestoreStepError(4, `게시 결과와 번호를 적지 못함(${numbered.reason})`);
+        }
         // 이미 unknown인 것을 현관이 "대기"라고 답해도 pending으로 적는다(현관이 그 작업을 안다는 뜻이다).
         const written = this.ledger.settlePublication(publication.frontJobId, answer, this.clock());
         // 묻는 사이 현관의 게시 사실이 같은 게시 연결을 먼저 확정했으면 장부가 publication_confirmed로 거절한다. 오류가 아니라 이미 확정이다.

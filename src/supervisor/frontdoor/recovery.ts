@@ -19,8 +19,8 @@ export type FrontDoorFailure = { kind: "no_response" } | { kind: "timeout" } | {
 // 정지 원장 조회의 답. confirmed_absent는 현관이 원장을 읽고 기록이 없다고 확인해 준 것이다(빈 응답과 다르다).
 export type StopLedgerReply = { kind: "recorded"; generation: number; stopped: boolean } | { kind: "confirmed_absent" } | FrontDoorFailure;
 
-// 게시 상태 조회의 답(작업 ID로 묻는다). 확정과 대기만 현관의 사실이다.
-export type PublicationReply = { kind: "confirmed"; outcome: "posted" | "not_posted" } | { kind: "pending" } | FrontDoorFailure;
+// 게시 상태 조회의 답(작업 ID로 묻는다). 확정과 대기만 현관의 사실이다. 게시됨의 prNumber는 현관이 답한 PR 번호다(없으면 확정만 적는다).
+export type PublicationReply = { kind: "confirmed"; outcome: "posted" | "not_posted"; prNumber?: number } | { kind: "pending" } | FrontDoorFailure;
 
 // 현관에 묻는 함수. 인증·선로·시간 제한은 이 함수를 만드는 쪽이 맡는다.
 export interface FrontDoorRecoveryQueries {
@@ -119,6 +119,11 @@ export function recoveryPorts(queries: FrontDoorRecoveryQueries): { stopAuthorit
         if (kind === "confirmed" && hasExactly(reply, ["kind", "outcome"])) {
           const outcome = reply.get("outcome");
           if (outcome === "posted" || outcome === "not_posted") return { kind: "confirmed" as const, outcome };
+        }
+        // 번호는 게시됨에만 있고 1 이상 안전 정수다. 틀린 번호를 버리고 확정만 옮기지 않는다: 그 답 전체가 모름이다.
+        if (kind === "confirmed" && hasExactly(reply, ["kind", "outcome", "prNumber"])) {
+          const prNumber = reply.get("prNumber");
+          if (reply.get("outcome") === "posted" && typeof prNumber === "number" && Number.isSafeInteger(prNumber) && prNumber >= 1) return { kind: "confirmed" as const, outcome: "posted" as const, prNumber };
         }
         return rejectReply("publication", reply);
       },

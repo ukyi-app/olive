@@ -79,6 +79,16 @@ export interface StatusPeek {
   readonly queuedRuns: number;
   readonly slotRuns: number;
   readonly intakeOpen: boolean;
+  readonly frontDoorSignals: FrontDoorSignals;
+}
+
+// 현관이 알린 사실 가운데 적용하지 않은 것의 건수(관리 통로 status의 이상 신호). 경보 판정은 하지 않는다.
+// unknownTarget: 감독이 낸 적 없는 대상을 가리킨 병합·승인·게시 사실(D-214). conflict: 이미 적용된 병합과 다른 병합 관측.
+// candidateMismatch: 낸 게시와 후보 digest가 다른 게시 사실. 그 표가 없는 판의 장부는 0이다. 개수는 cap에서 멈춘다.
+export interface FrontDoorSignals {
+  readonly unknownTarget: number;
+  readonly conflict: number;
+  readonly candidateMismatch: number;
 }
 
 // 관리 통로의 holds 읽기(Ledger.peekHolds)가 내는 자리를 쥔 실행 줄 하나. 관리자가 자리 풀기의 다음 행동을 고를 사실만 싣는다.
@@ -2397,6 +2407,16 @@ export class Ledger {
         queuedRuns: count("SELECT 1 FROM runs WHERE state = 'queued'"),
         slotRuns: count(`SELECT run_id, run_generation FROM runs WHERE state NOT IN (${free}) UNION SELECT run_id, run_generation FROM slot_holds WHERE holds_slot = 1`, ...SLOT_FREE),
         intakeOpen: attempt !== null && this.#grant !== null && this.#grant.attempt === attempt && stop !== null && this.#grantHolds(stop),
+        frontDoorSignals: {
+          unknownTarget: Math.min(
+            cap,
+            (this.#mergeFacts ? count("SELECT 1 FROM frontdoor_merge_facts WHERE disposition = 'unknown_target'") : 0) +
+              (this.#frontDoorFacts ? count("SELECT 1 FROM frontdoor_approval_facts WHERE disposition = 'unknown_target'") : 0) +
+              (this.#frontDoorFacts ? count("SELECT 1 FROM frontdoor_publication_facts WHERE disposition = 'unknown_target'") : 0),
+          ),
+          conflict: this.#mergeFacts ? count("SELECT 1 FROM frontdoor_merge_facts WHERE disposition = 'conflict'") : 0,
+          candidateMismatch: this.#frontDoorFacts ? count("SELECT 1 FROM frontdoor_publication_facts WHERE disposition = 'candidate_mismatch'") : 0,
+        },
       };
       return { known: true, value };
     } catch (error) {
@@ -5358,6 +5378,31 @@ export class Ledger {
         }
       }
       return { ok: true as const, outcome: changed ? ("settled" as const) : ("existing" as const), publication: this.#publication(jobId) as Publication, prNumber: prNumber as number | null };
+    });
+  }
+
+  // 현관 후보 내용 조회(candidate_fetch, D-80)의 판정. 이 받는 쪽에 낸 출력(낸 효과 줄이 있는 내용 줄) 가운데 같은 후보 digest가 있을
+  // 때만, 그 digest의 내용을 보관한 결과 보관소 자리(결과 보고의 stored_ref, 가장 늦게 받은 것)를 낸다. 낸 적 없거나 그 digest를 보관한
+  // 자리가 장부에 없으면 null이다(둘을 가르지 않는다: 답은 unavailable 하나다). 판 15 전의 장부는 늘 null이다.
+  // 함정: 자리의 바이트가 그 digest인지는 이 읽기가 보지 않는다. 결과 보관소의 readCandidate가 머리와 본문으로 다시 대조한다.
+  frontDoorCandidateRef(query: { recipient: string; candidateDigest: string }): Read<{ ref: string } | null> {
+    const v = exact(query, ["recipient", "candidateDigest"], "frontDoorCandidateRef");
+    const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
+    const candidate = str(v.candidateDigest, SHA256, "candidateDigest");
+    return this.#read(() => {
+      if (!this.#sentOutputs) return null;
+      const issued = this.#db
+        .query(
+          `SELECT 1 AS x FROM frontdoor_sent_outputs o
+           JOIN frontdoor_sent_jobs s ON s.recipient = o.recipient AND s.job_id = o.job_id AND s.action = o.action
+           WHERE o.recipient = ? AND o.candidate_digest = ? LIMIT 1`,
+        )
+        .get(recipient, candidate);
+      if (issued === null) return null;
+      const row = this.#db
+        .query("SELECT stored_ref FROM deliveries WHERE action = 'report_result' AND result_digest = ? ORDER BY received_at DESC, id LIMIT 1")
+        .get(candidate) as { stored_ref: string } | null;
+      return row === null ? null : { ref: row.stored_ref };
     });
   }
 

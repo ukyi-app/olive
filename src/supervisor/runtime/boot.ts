@@ -49,6 +49,7 @@ import type { LifecyclePolicy } from "../scheduler/lifecycle.ts";
 import type { FileBackendAnswer, FileBackendOptions } from "../scheduler/result-store-file.ts";
 import type { ToolConfig, ToolPolicyPort, ToolPorts } from "../scheduler/tools.ts";
 import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.ts";
+import { ledgerCandidates } from "../frontdoor/candidates.ts";
 import { type LedgerEffects, ledgerAuthority, ledgerEffects } from "../frontdoor/effects.ts";
 import { createFrontDoorLink, FRONT_DOOR_PEER, type FrontDoorLink, type Inbound, linkFrontPeers, linkRecoveryQueries } from "../frontdoor/link.ts";
 import { recoveryPorts } from "../frontdoor/recovery.ts";
@@ -870,6 +871,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     handshake: () => link.handshake(),
     readStopRecord: () => link.readStopRecord(),
     lookupJob: (job) => link.lookupJob(job),
+    sendOutput: (job, body) => link.sendOutput(job, body),
     peerRow: () => link.peerRow(),
     close: () => link.close(),
   });
@@ -879,6 +881,13 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       const authority = make.frontDoorAuthority(ledger, intake);
       const nonces = ledger.nonceStore();
       const answers = ledgerAnswers(ledger);
+      // 후보 내용 조회의 답. 묻기 상한이 프로세스 전체 값이라 연결마다 만들지 않는다. 기록은 갈래 이름뿐이다(내용·digest 없음).
+      const candidates = ledgerCandidates({
+        ledger,
+        backend: backend.backend,
+        now: ledgerClock,
+        observe: (note) => log("frontdoor_candidate", note.kind === "limited" ? { kind: note.kind } : { kind: note.kind, cause: note.cause }),
+      });
       receiver = make.frontDoorReceiver({
         createLink: (send) =>
           watchRestart(
@@ -894,6 +903,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
               send,
               answers,
               effects: effectsPort,
+              candidates,
               setTimer: deps.setTimer,
               // 링크의 묻기는 복원 단계 안에서만 부른다. 단계 기한보다 짧게 두는 까닭은 FRONT_REPLY_MARGIN_MS.
               replyWaitMs: timing.restoreStepWaitMs - FRONT_REPLY_MARGIN_MS,

@@ -154,7 +154,7 @@ function publishedLedger() {
 
 test("게시 조회: 장부에 적힌 원 요청 digest로 job_lookup을 내고, 현관의 확정(posted·not_posted)과 대기만 포트의 답이다", async () => {
   for (const [status, expected] of [
-    [{ state: "confirmed", result: { outcome: "posted", pr_number: 12 } }, { kind: "confirmed", outcome: "posted" }],
+    [{ state: "confirmed", result: { outcome: "posted", pr_number: 12 } }, { kind: "confirmed", outcome: "posted", prNumber: 12 }],
     [{ state: "confirmed", result: { outcome: "not_posted" } }, { kind: "confirmed", outcome: "not_posted" }],
     [{ state: "pending" }, { kind: "pending" }],
   ] as const) {

@@ -74,6 +74,7 @@ function fakes(respond: { fn: Respond }) {
       handshake: () => "none",
       readStopRecord: () => Promise.resolve({ answered: false, cause: "disconnected" }),
       lookupJob: () => Promise.resolve({ answered: false, cause: "disconnected" }),
+      sendOutput: () => Promise.resolve({ answered: false, cause: "disconnected" }),
       peerRow: () => undefined,
       close: () => {
         fake.closed = true;

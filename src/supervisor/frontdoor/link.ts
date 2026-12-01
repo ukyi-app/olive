@@ -4,13 +4,16 @@
 // 이 모듈이 하는 것: 현관의 인사에 답하고 연결의 인사 상태를 정한다. 복원에 필요한 두 가지를 현관에 묻는다(권위 정지 기록,
 // 작업 결과). 현관의 조회 둘(job_lookup, execution_generation_lookup)에는 장부 읽기 포트(answers)의 값으로 답한다.
 // 검증된 현관의 효과는 처리기 포트(effects)에 넘기고, 돌려받은 작업 결과를 바로 답(job_status)으로 싣는다. 처리기가 던지면 답하지
-// 않는다(현관에는 모름). 효과를 적용하고 작업 기록을 쓰는 것은 처리기(effects.ts)의 일이다. 후보 내용 조회는 검증만 하고 처리하지 않는다.
+// 않는다(현관에는 모름). 효과를 적용하고 작업 기록을 쓰는 것은 처리기(effects.ts)의 일이다. 후보 내용 조회(candidate_fetch)에는 후보 포트
+// (candidates)의 조각으로 답한다. 감독의 출력 효과 하나를 싣고 그 바로 답을 기다리는 길(sendOutput)을 송신기(outputs.ts)에 준다.
 // 하지 않는 것: 바이트 틀(크기 상한·중복 키)과 TLS, 재접속, 키의 출처(D-68 미정). 키와 서명은 포트로 받는다.
 //
 // 함정: 후보 판이다(D-87). 이 모듈이 있다고 실제 연결을 켜도 된다는 뜻이 아니다.
 import type { KeyObject } from "node:crypto";
 import {
   afterHandshake,
+  type CandidateFetch,
+  type CandidatePiece,
   CONTRACT,
   type Envelope,
   FRONTDOOR_CONTRACT,
@@ -60,6 +63,13 @@ export interface FrontDoorEffects {
   apply(effect: VerifiedEffect): JobStatus | Promise<JobStatus>;
 }
 
+// 후보 내용 조회의 조각. 이 현관에 낸 후보만 내용을 주고, 낸 적 없음·모름·지움은 모두 { state: "unavailable" } 한 값이다(v2.md "줄 수
+// 없음"). undefined는 답하지 않음이다(보관소 장애, 묻기 상한): 현관에는 시간 초과(모름)라 같은 묻기를 다시 낸다. 던져도 같다.
+// 장부·결과 보관소에 잇는 구현은 candidates.ts의 ledgerCandidates다.
+export interface FrontDoorCandidates {
+  piece(candidateDigest: string, offset: number): CandidatePiece | undefined;
+}
+
 export interface FrontDoorLinkDeps {
   // 장부 시계(Unix epoch 밀리초). 받는 봉투의 시한 대조와 보내는 봉투의 issued_at에 쓴다.
   readonly now: () => number;
@@ -82,6 +92,8 @@ export interface FrontDoorLinkDeps {
   readonly answers: FrontDoorAnswers;
   // 현관의 효과 처리기. 장부에 잇는 구현은 effects.ts의 ledgerEffects다.
   readonly effects: FrontDoorEffects;
+  // 후보 내용 조회에 줄 조각. 없으면 그 조회는 unhandled다(답하지 않는다).
+  readonly candidates?: FrontDoorCandidates;
   // ms 뒤에 fire를 한 번 부른다. 돌려준 함수는 취소다.
   readonly setTimer: (ms: number, fire: () => void) => () => void;
   // 보낸 요청 하나의 답을 기다리는 시간. 지나면 그 물음은 timeout(모름)이다.
@@ -95,11 +107,11 @@ export interface FrontDoorLinkDeps {
 //   전송 연결은 이 모듈이 쥐지 않으므로 조립이 닫는다.
 // - answered: 이 연결에서 기다리던 요청의 답이었다.
 // - late: 답으로 검증됐지만 검증을 마치기 전에 그 기다림이 끝났다(시간 초과·닫힘). 버린다.
-// - replied: 현관의 조회(job_lookup·execution_generation_lookup)였다. sent는 답 봉투를 실었는가. false면(실행 세대를 모름, 봉하기·싣기
-//   실패, 그 사이 닫힘) 현관에는 답 없음(모름)이다.
+// - replied: 현관의 조회(job_lookup·execution_generation_lookup·candidate_fetch)였다. sent는 답 봉투를 실었는가. false면(실행 세대를 모름,
+//   후보 포트가 답하지 않음, 봉하기·싣기 실패, 그 사이 닫힘) 현관에는 답 없음(모름)이다. 후보 내용과 digest는 싣지 않는다(기록에 남지 않게).
 // - effect: 현관의 효과였다. status는 처리기가 돌려준 결과이고, null이면 처리하지 못했다(처리기가 던짐, 그 사이 닫힘). sent는 그 결과를
 //   job_status로 실었는가. status가 null이거나 sent가 false면 현관에는 답 없음(모름)이다.
-// - unhandled: 받아도 되는 봉투지만 이 모듈에 처리기가 없다(후보 내용 조회). 답하지 않는다.
+// - unhandled: 받아도 되는 봉투지만 이 연결에 처리기가 없다(후보 포트 없는 연결의 후보 내용 조회). 답하지 않는다.
 // - closed: 닫힌 연결이라 검증하지 않았다(nonce를 쓰지 않는다).
 // - failed: 검증하다 예외가 났다(nonce 저장소 등). 받지 않은 것으로 본다.
 export type Inbound =
@@ -122,6 +134,10 @@ export interface FrontDoorLink {
   readStopRecord(): Promise<StopRecordOutcome>;
   // 감독이 낸 효과 작업의 결과를 한 번 묻는다. job.action은 감독이 낼 수 있는 효과여야 한다(아니면 계약의 SealError를 던진다).
   lookupJob(job: JobRef): Promise<LookupOutcome>;
+  // 감독의 출력 효과 하나(job.action, 본문 body)를 싣고 그 바로 답(job_status)을 기다린다. 결과는 lookupJob과 같은 꼴이다. 정책이 맞는
+  // 연결(agreed)에서만 싣는다(출력 효과는 정책이 어긋난 연결에서 받지 않는다). 봉한 봉투의 body_digest가 job.request_digest와 다르면
+  // 싣지 않는다: 장부에 적은 작업과 다른 본문을 내지 않는다. 실리지 않은 것은 disconnected다. 계약이 봉하기를 거절하면 던진다.
+  sendOutput(job: JobRef, body: unknown): Promise<LookupOutcome>;
   // 복원 2단계의 현관 이웃 행. 인사 전이나 닫힌 뒤에는 undefined(모름)다.
   peerRow(): PeerContractAnswer | undefined;
   // 연결이 끝났다. 기다리던 물음은 모두 disconnected로 끝나고, 이 뒤에 받은 봉투는 검증하지 않는다.
@@ -196,10 +212,11 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
     };
   }
 
-  async function sealAndSend(action: string, requestId: string, body: unknown): Promise<boolean> {
+  async function sealAndSend(action: string, requestId: string, body: unknown, digest?: string): Promise<boolean> {
     const envelope = deps.seal({ sender: "supervisor", recipient: "front-door", action, request_id: requestId, issued_at: deps.now(), nonce: nonceFrom(deps.random), body });
     // 포트가 다른 요청을 봉해 오면 싣지 않는다: 기다리는 표의 요청 ID와 실린 봉투가 어긋나면 답을 대조할 수 없다.
     if (envelope.header.request_id !== requestId || envelope.header.action !== action || envelope.header.recipient !== "front-door") return false;
+    if (digest !== undefined && envelope.header.body_digest !== digest) return false;
     try {
       await deps.send(envelope);
       return true;
@@ -282,15 +299,16 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
     return { kind: "effect", action, job, status, sent };
   }
 
-  // 이 모듈이 답하는 현관의 조회. 후보 내용 조회(candidate_fetch)는 아직 처리기가 없다.
+  // 이 모듈이 답하는 현관의 조회. 후보 내용 조회(candidate_fetch)는 후보 포트가 있는 연결에서만 답한다.
   function isAnsweredQuery(action: string): boolean {
-    return action === "job_lookup" || action === "execution_generation_lookup";
+    return action === "job_lookup" || action === "execution_generation_lookup" || (action === "candidate_fetch" && deps.candidates !== undefined);
   }
 
   // 현관의 조회 하나에 줄 답. undefined면 답하지 않는다.
   // job_lookup: 물은 작업(job_id·동작·request_digest)을 그대로 되풀이하고 상태만 장부에서 얻는다. 포트가 던지면 unknown이다(지어내지 않는다).
   // execution_generation_lookup: 실행 세대가 1 이상 안전 정수일 때만 답한다. 계약에 모름의 답이 없으므로 모르면 답하지 않는다.
   function answerOf(action: string, body: unknown, inReplyTo: string): { action: string; body: unknown } | undefined {
+    if (action === "candidate_fetch") return candidateAnswer(body as CandidateFetch, inReplyTo);
     if (action === "job_lookup") {
       const asked = body as JobRef;
       const job: JobRef = { job_id: asked.job_id, action: asked.action, request_digest: asked.request_digest };
@@ -312,14 +330,28 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
     return { action: "execution_generation_reply", body: { in_reply_to: inReplyTo, generation } };
   }
 
-  // 이 모듈이 기다리는 답 동작. 감독이 보내는 요청은 stop_record_lookup과 job_lookup뿐이다.
+  // candidate_fetch의 답: 물은 digest·위치를 되풀이하고 조각은 후보 포트에서 얻는다. 포트가 답하지 않거나 던지면 답하지 않는다(모름).
+  // 조각의 칸만 옮긴다(다른 칸이 실리지 않게). 꼴이 틀린 조각은 봉하기가 거절해 실리지 않는다.
+  function candidateAnswer(asked: CandidateFetch, inReplyTo: string): { action: string; body: unknown } | undefined {
+    let piece: CandidatePiece | undefined;
+    try {
+      piece = deps.candidates?.piece(asked.candidate_digest, asked.offset);
+    } catch {
+      piece = undefined;
+    }
+    if (piece === undefined || piece === null) return undefined;
+    const copied: CandidatePiece = piece.state === "chunk" ? { state: "chunk", total: piece.total, chunk_b64url: piece.chunk_b64url } : { state: "unavailable" };
+    return { action: "candidate_chunk", body: { in_reply_to: inReplyTo, candidate_digest: asked.candidate_digest, offset: asked.offset, piece: copied } };
+  }
+
+  // 이 모듈이 기다리는 답 동작. 감독이 보내는 요청은 stop_record_lookup, job_lookup, 출력 효과(sendOutput)이고 뒤의 둘은 답이 job_status다.
   function isReply(action: string): boolean {
     return action === "stop_record" || action === "job_status";
   }
 
   // 기다림 하나를 적고 요청을 싣는다. 끝은 셋 중 먼저 온 것이다: 답(receive), 시간 초과, 연결 닫힘·싣기 실패.
   // 봉하기의 계약 거절(부른 쪽의 잘못)과 난수 실패는 약속을 거절해 부른 쪽에 그대로 알린다.
-  async function request(action: string, job: JobRef | null, body: unknown): Promise<{ answered: true; body: unknown } | { answered: false; cause: NoAnswerCause }> {
+  async function request(action: string, job: JobRef | null, body: unknown, digest?: string): Promise<{ answered: true; body: unknown } | { answered: false; cause: NoAnswerCause }> {
     // 인사 전에는 현관이 받지 않는다(handshake_required). 실을 연결이 없는 것과 같다.
     if (closed || state === "none") return { answered: false, cause: "disconnected" };
     const requestId = requestIdFrom(deps.random);
@@ -345,7 +377,7 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
       cancelTimer = deps.setTimer(deps.replyWaitMs, () => {
         if (forget()) entry.settle({ answered: false, cause: "timeout" });
       });
-      sealAndSend(action, requestId, body).then(
+      sealAndSend(action, requestId, body, digest).then(
         (sent) => {
           if (!sent && forget()) entry.settle({ answered: false, cause: "disconnected" });
         },
@@ -383,6 +415,13 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
     async lookupJob(job) {
       const ref = { job_id: job.job_id, action: job.action, request_digest: job.request_digest };
       const outcome = await request("job_lookup", ref, ref);
+      if (!outcome.answered) return outcome;
+      return { answered: true, status: (outcome.body as { status: JobStatus }).status };
+    },
+    async sendOutput(job, body) {
+      if (closed || state !== "agreed") return { answered: false, cause: "disconnected" };
+      const ref = { job_id: job.job_id, action: job.action, request_digest: job.request_digest };
+      const outcome = await request(ref.action, ref, body, ref.request_digest);
       if (!outcome.answered) return outcome;
       return { answered: true, status: (outcome.body as { status: JobStatus }).status };
     },
@@ -431,7 +470,11 @@ export function linkRecoveryQueries(current: () => FrontDoorLink | undefined, pu
       if (!outcome.answered) return outcome.cause === "reply_rejected" ? { kind: "malformed" } : { kind: outcome.cause };
       try {
         const found = publicationLookupOf(outcome);
-        return found.kind === "pending" ? { kind: "pending" } : { kind: "confirmed", outcome: found.outcome };
+        if (found.kind === "pending") return { kind: "pending" };
+        // 게시됨의 PR 번호도 옮긴다: 4단계가 확정과 번호를 한 트랜잭션에 적는다(계약 "번호는 감독이 따로 지속 기록한다"). 계약 검증기가
+        // 이미 번호의 꼴(1 이상 안전 정수)을 보았고, recoveryPorts가 다시 본다.
+        if (found.outcome === "posted" && outcome.status.state === "confirmed") return { kind: "confirmed", outcome: "posted", prNumber: (outcome.status.result as { pr_number: number }).pr_number };
+        return { kind: "confirmed", outcome: found.outcome };
       } catch {
         // 현관이 unknown이라 답했거나(현관도 모름) 확정 결과의 꼴이 틀렸다. 둘 다 모름이다.
         return outcome.status.state === "unknown" ? { kind: "no_response" } : { kind: "malformed" };

@@ -1,0 +1,182 @@
+// 후보 내용 조회(candidate_fetch)의 답 시험: 장부의 판정 읽기(frontDoorCandidateRef, 이 현관에 낸 후보만), 결과 보관소의 32KiB 조각,
+// 줄 수 없음의 한 값(낸 적 없음·모름·지움), 답하지 않음(보관소 모름·묻기 상한), 연결을 거친 candidate_chunk, 내용이 기록에 남지 않음.
+// ID·digest·시각·내용은 이 시험이 지어낸 값이다.
+import { expect, test } from "bun:test";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { limits as v1Limits } from "../../../src/contract/v1/index.ts";
+import { assembleCandidate, type CandidateFetchOutcome, type CandidatePiece, type Envelope, FRONTDOOR_CONTRACT, limits } from "../../../src/contract/v2/index.ts";
+import type { Ledger } from "../../../src/ledger/index.ts";
+import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
+import { CANDIDATE_FETCH_MAX_PER_WINDOW, CANDIDATE_FETCH_WINDOW_MS, type CandidateNote, ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
+import { createFrontDoorLink, createNonceBook, type FrontDoorCandidates } from "../../../src/supervisor/frontdoor/link.ts";
+import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
+import { deleteStored, type ResultBackend, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
+import { digest, id, must, NOW, open, sendOutput, startedWorker, tempDir, tempPath } from "../../ledger/helpers.ts";
+
+const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const UNAVAILABLE: CandidatePiece = { state: "unavailable" };
+
+// 결과 하나를 보관소에 두고 장부에 그 결과 보고(stored_ref·result_digest)를 적는다. 낸 출력은 적지 않는다.
+function stored(content: Uint8Array) {
+  const ledger = open(tempPath());
+  const made = createFileResultBackend({ dir: tempDir(), maxRecordBytes: 2 * 1024 * 1024 });
+  if (made.status !== "ok") throw new Error("backend");
+  const backend: ResultBackend = made.backend;
+  const s = startedWorker(ledger);
+  const contentDigest = sha(content);
+  const kept = storeResult(backend, { runId: s.runId, owner: id(), digest: contentDigest, body: content, now: NOW });
+  if (kept.status !== "stored") throw new Error(`store: ${kept.status}`);
+  must(ledger.applyReceipt({ action: "receipt_accepted", receiptId: id(), runId: s.runId, instructionRequestId: s.requestId, instruction: "task_start", bodyDigest: digest("accepted"), now: NOW }, s.from));
+  must(ledger.applyReceipt({ action: "receipt_started", receiptId: id(), runId: s.runId, instructionRequestId: s.requestId, bodyDigest: digest("started"), now: NOW }, s.from));
+  must(ledger.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId: s.runId, exit: "completed", bodyDigest: digest("stopped"), now: NOW + 1 }, s.from));
+  must(ledger.recordReport({ reportId: id(), action: "report_result", runId: s.runId, bodyDigest: digest("report"), storedRef: kept.ref, resultDigest: contentDigest, signal: null, now: NOW + 2 }, s.from));
+  return { ledger, backend, contentDigest, ref: kept.ref, runId: s.runId };
+}
+
+function port(ledger: Ledger, backend: ResultBackend, now: () => number = () => NOW) {
+  const notes: CandidateNote[] = [];
+  return { candidates: ledgerCandidates({ ledger, backend, now, observe: (note) => notes.push(note) }), notes };
+}
+
+test("장부 판정(frontDoorCandidateRef): 이 현관에 낸 출력의 후보 digest이고 그 digest를 보관한 자리가 있을 때만 자리를 낸다", () => {
+  const s = stored(new TextEncoder().encode("답 글 내용"));
+  // 보관은 됐지만 현관에 낸 적이 없다.
+  expect(s.ledger.frontDoorCandidateRef({ recipient: "front-door", candidateDigest: s.contentDigest })).toEqual({ known: true, value: null });
+  sendOutput(s.ledger, "reply_candidate", { candidateDigest: s.contentDigest });
+  expect(s.ledger.frontDoorCandidateRef({ recipient: "front-door", candidateDigest: s.contentDigest })).toEqual({ known: true, value: { ref: s.ref } });
+  // 냈지만 보관한 자리가 없는 digest.
+  const orphan = digest("보관 안 된 후보");
+  sendOutput(s.ledger, "approval_card_request", { candidateDigest: orphan });
+  expect(s.ledger.frontDoorCandidateRef({ recipient: "front-door", candidateDigest: orphan })).toEqual({ known: true, value: null });
+  // 진행 표시는 후보가 없어 아무 digest도 열지 않는다.
+  sendOutput(s.ledger, "progress_update");
+  expect(s.ledger.frontDoorCandidateRef({ recipient: "front-door", candidateDigest: digest("candidate") })).toEqual({ known: true, value: null });
+});
+
+test("조각: 낸 후보의 내용을 물은 위치부터 32KiB까지 주고 현관의 조립이 완료로 판정한다. 내용 밖의 위치는 줄 수 없음이다", () => {
+  // 결과 보관소가 받는 가장 큰 본문(계약 v1 결과 상한 16KiB)이다. 조각 상한(32KiB)보다 작아 지금의 후보는 한 조각이다.
+  expect(v1Limits.RESULT_MAX_BYTES).toBeLessThanOrEqual(limits.CANDIDATE_MAX_BYTES);
+  const content = new Uint8Array(randomBytes(v1Limits.RESULT_MAX_BYTES));
+  const s = stored(content);
+  sendOutput(s.ledger, "publication_candidate", { candidateDigest: s.contentDigest, runId: s.runId });
+  const { candidates } = port(s.ledger, s.backend);
+  const outcomes: CandidateFetchOutcome[] = [];
+  for (let offset = 0; offset < content.length; offset += limits.CANDIDATE_CHUNK_MAX_BYTES) {
+    const piece = candidates.piece(s.contentDigest, offset);
+    expect(piece).toMatchObject({ state: "chunk", total: content.length });
+    expect(Buffer.from((piece as { chunk_b64url: string }).chunk_b64url, "base64url").length).toBe(Math.min(limits.CANDIDATE_CHUNK_MAX_BYTES, content.length - offset));
+    outcomes.push({ answered: true, reply: { in_reply_to: id(), candidate_digest: s.contentDigest, offset, piece: piece as CandidatePiece } });
+  }
+  expect(outcomes.length).toBe(Math.ceil(content.length / limits.CANDIDATE_CHUNK_MAX_BYTES));
+  const assembled = assembleCandidate(s.contentDigest, outcomes);
+  expect(assembled.kind).toBe("complete");
+  expect(sha((assembled as { bytes: Uint8Array }).bytes)).toBe(s.contentDigest);
+  // 중간 위치는 그 위치부터 끝까지다(현관이 앞 조각의 끝을 다음 위치로 쓴다).
+  expect(candidates.piece(s.contentDigest, 100)).toEqual({ state: "chunk", total: content.length, chunk_b64url: Buffer.from(content.subarray(100)).toString("base64url") });
+  expect(candidates.piece(s.contentDigest, content.length)).toEqual(UNAVAILABLE);
+
+  const small = stored(new TextEncoder().encode("짧은 답"));
+  sendOutput(small.ledger, "reply_candidate", { candidateDigest: small.contentDigest });
+  const short = port(small.ledger, small.backend).candidates;
+  expect(short.piece(small.contentDigest, 0)).toEqual({ state: "chunk", total: 10, chunk_b64url: Buffer.from("짧은 답").toString("base64url") });
+  expect(short.piece(small.contentDigest, 10)).toEqual(UNAVAILABLE);
+});
+
+test("줄 수 없음은 한 값이다: 낸 적 없는 digest, 모르는 digest, 낸 뒤 보관소에서 지운 내용은 모두 같은 unavailable이다", () => {
+  const s = stored(new TextEncoder().encode("보관만 된 결과"));
+  const { candidates, notes } = port(s.ledger, s.backend);
+  const answers = [candidates.piece(s.contentDigest, 0), candidates.piece(digest("아무도 모르는 글"), 0)];
+  sendOutput(s.ledger, "reply_candidate", { candidateDigest: s.contentDigest });
+  expect(candidates.piece(s.contentDigest, 0)).toMatchObject({ state: "chunk" });
+  expect(deleteStored(s.backend, s.ref)).toEqual({ status: "deleted" });
+  answers.push(candidates.piece(s.contentDigest, 0));
+  expect(answers).toEqual([UNAVAILABLE, UNAVAILABLE, UNAVAILABLE]);
+  expect(notes).toEqual([]);
+});
+
+test("답하지 않음: 보관소를 읽지 못하면 모름이고(unavailable로 바꾸지 않는다), 묻기는 감독 전체에서 창마다 상한까지만 답한다", () => {
+  const s = stored(new TextEncoder().encode("답 글"));
+  sendOutput(s.ledger, "reply_candidate", { candidateDigest: s.contentDigest });
+  const broken: ResultBackend = { ...s.backend, read: () => ({ status: "unknown" }) };
+  const failing = port(s.ledger, broken);
+  expect(failing.candidates.piece(s.contentDigest, 0)).toBeUndefined();
+  expect(failing.notes).toEqual([{ kind: "unknown", cause: "store" }]);
+
+  let now = NOW;
+  const limited = port(s.ledger, s.backend, () => now);
+  for (let i = 0; i < CANDIDATE_FETCH_MAX_PER_WINDOW; i++) expect(limited.candidates.piece(i % 2 === 0 ? s.contentDigest : digest(`추측 ${i}`), 0)).toBeDefined();
+  expect(limited.candidates.piece(s.contentDigest, 0)).toBeUndefined();
+  expect(limited.notes).toEqual([{ kind: "limited" }]);
+  now = NOW + CANDIDATE_FETCH_WINDOW_MS - 1;
+  expect(limited.candidates.piece(s.contentDigest, 0)).toBeUndefined();
+  now = NOW + CANDIDATE_FETCH_WINDOW_MS;
+  expect(limited.candidates.piece(s.contentDigest, 0)).toMatchObject({ state: "chunk" });
+});
+
+// 감독 링크 하나와 현관 쪽 봉투. candidates가 없으면 후보 포트 없는 연결이다.
+async function linked(candidates?: FrontDoorCandidates) {
+  const supervisor = generateKeyPairSync("ed25519");
+  const front = generateKeyPairSync("ed25519");
+  const sent: Envelope[] = [];
+  const ledger = open(tempPath());
+  const link = createFrontDoorLink({
+    now: () => NOW,
+    frontDoorKey: () => front.publicKey,
+    seal: (input) => FRONTDOOR_CONTRACT.seal(input, supervisor.privateKey),
+    random: { bytes: (n) => new Uint8Array(randomBytes(n)) },
+    policyRevision: "policy-7",
+    authority: () => ({ intakeOpen: false, generations: { stop: { known: false }, execution: { known: false } } }),
+    nonces: createNonceBook(() => NOW),
+    send: (envelope) => void sent.push(envelope),
+    answers: ledgerAnswers(ledger),
+    effects: { apply: () => ({ state: "unknown" }) },
+    ...(candidates !== undefined ? { candidates } : {}),
+    setTimer: () => () => {},
+    replyWaitMs: 1_000,
+  });
+  const fromFront = (action: string, body: unknown) =>
+    FRONTDOOR_CONTRACT.seal({ sender: "front-door", recipient: "supervisor", action, request_id: id(), issued_at: NOW, nonce: randomBytes(16).toString("hex"), body }, front.privateKey);
+  await link.receive(fromFront("handshake", { policy_revision: "policy-7" }));
+  sent.length = 0;
+  return { link, sent, fromFront };
+}
+
+test("연결: candidate_fetch에 물은 digest·위치를 되풀이한 candidate_chunk로 답하고, 받은 결과에는 내용도 digest도 싣지 않는다", async () => {
+  const content = new TextEncoder().encode("모델이 쓴 답 글 내용");
+  const s = stored(content);
+  sendOutput(s.ledger, "reply_candidate", { candidateDigest: s.contentDigest });
+  const { candidates, notes } = port(s.ledger, s.backend);
+  const w = await linked(candidates);
+  const asked = w.fromFront("candidate_fetch", { candidate_digest: s.contentDigest, offset: 0 });
+  const inbound = await w.link.receive(asked);
+  expect(inbound).toEqual({ kind: "replied", action: "candidate_fetch", sent: true });
+  expect(w.sent.map((e) => e.header.action)).toEqual(["candidate_chunk"]);
+  expect(w.sent[0]!.body).toEqual({
+    in_reply_to: asked.header.request_id,
+    candidate_digest: s.contentDigest,
+    offset: 0,
+    piece: { state: "chunk", total: content.length, chunk_b64url: Buffer.from(content).toString("base64url") },
+  });
+  const unknown = await w.link.receive(w.fromFront("candidate_fetch", { candidate_digest: digest("낸 적 없음"), offset: 0 }));
+  expect(unknown).toEqual({ kind: "replied", action: "candidate_fetch", sent: true });
+  expect((w.sent[1]!.body as { piece: unknown }).piece).toEqual(UNAVAILABLE);
+  // 기록에 갈 값(받은 결과, 처리기의 기록)에 내용·digest가 없다.
+  const logged = JSON.stringify([inbound, unknown, notes]);
+  expect(logged.includes(s.contentDigest)).toBe(false);
+  expect(logged.includes(Buffer.from(content).toString("base64url"))).toBe(false);
+});
+
+test("연결: 후보 포트가 답하지 않으면 답을 싣지 않고, 후보 포트 없는 연결은 unhandled다", async () => {
+  const silent = await linked({ piece: () => undefined });
+  expect(await silent.link.receive(silent.fromFront("candidate_fetch", { candidate_digest: digest("x"), offset: 0 }))).toEqual({ kind: "replied", action: "candidate_fetch", sent: false });
+  const throwing = await linked({
+    piece: () => {
+      throw new Error("boom");
+    },
+  });
+  expect(await throwing.link.receive(throwing.fromFront("candidate_fetch", { candidate_digest: digest("x"), offset: 0 }))).toEqual({ kind: "replied", action: "candidate_fetch", sent: false });
+  expect(silent.sent).toEqual([]);
+  const bare = await linked();
+  expect(await bare.link.receive(bare.fromFront("candidate_fetch", { candidate_digest: digest("x"), offset: 0 }))).toEqual({ kind: "unhandled", action: "candidate_fetch", job: null });
+  expect(bare.sent).toEqual([]);
+});

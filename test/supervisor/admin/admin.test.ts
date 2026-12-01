@@ -38,7 +38,8 @@ const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 const known = <T>(value: T) => ({ known: true as const, value });
 const stopOf = (over: Partial<StopRecord> = {}): StopRecord => ({ generation: 3, stopped: false, phase: "none", updatedAt: WALL, ...over });
 // STATUS와 같은 값이 나오는 장부 읽기(대기 1+1, 자리 1).
-const PEEK: StatusPeek = { stop: stopOf(), pauseUntil: null, waitingRequests: 1, queuedRuns: 1, slotRuns: 1, intakeOpen: true };
+const PEEK: StatusPeek = { stop: stopOf(), pauseUntil: null, waitingRequests: 1, queuedRuns: 1, slotRuns: 1, intakeOpen: true, frontDoorSignals: { unknownTarget: 0, conflict: 0, candidateMismatch: 0 } };
+const NO_SIGNALS = { unknownTarget: 0, conflict: 0, candidateMismatch: 0 };
 const okAt = (at: number): AdminClockReading => ({ state: "ok", at });
 
 // 읽은 자리를 적는 가짜 읽기 포트.
@@ -105,7 +106,7 @@ describe("상태 읽기", () => {
 
   test("알려진 상태: 대기는 배정 전 부탁과 자리 받기 전 실행, 작업은 자리를 쥔 실행이다. 장부 읽기는 한 번이고 상한에서 멈춘다", () => {
     const s = sources({ peek: { waitingRequests: 3, queuedRuns: 2, slotRuns: 4 } });
-    expect(readStatus(s.value)).toEqual({ known: true, status: { alive: true, queued: 5, running: 4, diagnosis: "active", stop: "none", stopGeneration: 3, intakeOpen: true } });
+    expect(readStatus(s.value)).toEqual({ known: true, status: { alive: true, queued: 5, running: 4, diagnosis: "active", stop: "none", stopGeneration: 3, intakeOpen: true }, signals: NO_SIGNALS });
     // 일시 중지가 없으면 시계를 읽지 않는다.
     expect(s.calls).toEqual(["progress", "view:1000000"]);
   });
@@ -250,9 +251,9 @@ describe("부작용 없는 읽기: 장부의 peekStatus와 공유 시계의 peek
       }
     };
     expect(peek()).toMatchObject({ known: true, value: { intakeOpen: true } });
-    // 정지·일시 중지·대기 부탁·대기 실행·점유 합집합.
+    // 정지·일시 중지·대기 부탁·대기 실행·점유 합집합, 현관 이상 신호(모르는 대상 셋·병합 충돌·후보 불일치).
     const shape = [...traced];
-    expect(shape.map((sql) => /FROM (\w+)/.exec(sql)?.[1])).toEqual(["stop_state", "diagnosis_pause", "tool_requests", "runs", "runs"]);
+    expect(shape.map((sql) => /FROM (\w+)/.exec(sql)?.[1])).toEqual(["stop_state", "diagnosis_pause", "tool_requests", "runs", "runs", "frontdoor_merge_facts", "frontdoor_approval_facts", "frontdoor_publication_facts", "frontdoor_merge_facts", "frontdoor_publication_facts"]);
     for (let i = 1; i <= shape.length; i += 1) {
       armed = i;
       expect(peek(), shape[i - 1]).toEqual({ known: false, reason: "io" });
@@ -288,7 +289,7 @@ describe("부작용 없는 읽기: 장부의 peekStatus와 공유 시계의 peek
     expect(ledger.peekStatus(STATUS_MAX_COUNT, null)).toMatchObject({ known: true, value: { intakeOpen: false } });
     expect(ledger.peekStatus(STATUS_MAX_COUNT, Symbol("other"))).toMatchObject({ known: true, value: { intakeOpen: false } });
     const answer = readStatus({ progress: () => ({ restored: true, alive: true, granted: true }), view: (cap) => ledger.peekStatus(cap, attempt), now: () => okAt(NOW) });
-    expect(answer).toEqual({ known: true, status: { alive: true, queued: 1, running: 2, diagnosis: "active", stop: "none", stopGeneration: 0, intakeOpen: true } });
+    expect(answer).toEqual({ known: true, status: { alive: true, queued: 1, running: 2, diagnosis: "active", stop: "none", stopGeneration: 0, intakeOpen: true }, signals: NO_SIGNALS });
   });
 
   test("상태 수는 실제 장부의 전이를 따른다: 대기는 배정 전 부탁(취소되면 빠짐)과 대기 실행, 작업은 unknown_running·cleanup_pending까지 자리를 쥔 실행이다", () => {
@@ -361,7 +362,7 @@ describe("부작용 없는 읽기: 장부의 peekStatus와 공유 시계의 peek
 describe("명령 디스패치와 종료 코드", () => {
   test("명령 이름으로 처리기를 고른다: 모르는 명령·칸이 더 붙은 status는 거절, 처리기 예외는 모름", () => {
     const handlers = createAdminHandlers(sources().value);
-    expect(parseReply(answerLine(STATUS_REQUEST, handlers).slice(0, -1))).toEqual({ kind: "status", status: { ...STATUS, queued: 2, running: 1 } });
+    expect(parseReply(answerLine(STATUS_REQUEST, handlers).slice(0, -1))).toEqual({ kind: "status", status: { ...STATUS, queued: 2, running: 1 }, signals: NO_SIGNALS });
     expect(answerLine('{"command":"queue"}', handlers)).toBe('{"reply":"refused","reason":"unknown_command"}\n');
     expect(answerLine('{"command":"status","x":1}', handlers)).toBe('{"reply":"refused","reason":"malformed"}\n');
     expect(answerLine("x", handlers)).toBe('{"reply":"refused","reason":"malformed"}\n');
@@ -748,7 +749,7 @@ describe("실제 조립의 관리 포트", () => {
     expect(calls.slice(before)).toEqual([]);
     expect(exitFor({ kind: "reply", reply: reply! }).code).toBe(3);
     await untilStep(w, 5);
-    expect(statusOf(running)).toEqual({ kind: "status", status: { alive: true, queued: 0, running: 0, diagnosis: "active", stop: "none", stopGeneration: 0, intakeOpen: true } });
+    expect(statusOf(running)).toEqual({ kind: "status", status: { alive: true, queued: 0, running: 0, diagnosis: "active", stop: "none", stopGeneration: 0, intakeOpen: true }, signals: NO_SIGNALS });
     await running.stop();
   });
 
@@ -760,7 +761,7 @@ describe("실제 조립의 관리 포트", () => {
     const files = () => [w.ledgerPath, `${w.ledgerPath}-wal`].map(fileHash);
     const before = { files: files(), calls: calls.length, sends: { ...sends } };
     const replies = [statusOf(running), statusOf(running), statusOf(running)];
-    for (const reply of replies) expect(reply).toEqual({ kind: "status", status: { alive: true, queued: 0, running: 0, diagnosis: "paused", stop: "none", stopGeneration: 0, intakeOpen: true } });
+    for (const reply of replies) expect(reply).toEqual({ kind: "status", status: { alive: true, queued: 0, running: 0, diagnosis: "paused", stop: "none", stopGeneration: 0, intakeOpen: true }, signals: NO_SIGNALS });
     expect(calls.slice(before.calls)).toEqual(["peekStatus", "peekStatus", "peekStatus"]);
     expect(files()).toEqual(before.files);
     expect(before.files[0]).not.toBeNull();
@@ -792,7 +793,7 @@ describe("실제 조립의 관리 포트", () => {
     // 감독은 박자를 이어 가고 끝낼 사유를 붙잡지 않는다. 다음 조회는 알려진 상태이고 접수는 열려 있다.
     for (let i = 0; i < 3; i += 1) await w.time.advance(w.settings.timing.beatEveryMs);
     expect(w.names()).not.toContain("fatal");
-    expect(statusOf(running)).toEqual({ kind: "status", status: { alive: true, queued: 0, running: 0, diagnosis: "active", stop: "none", stopGeneration: 0, intakeOpen: true } });
+    expect(statusOf(running)).toEqual({ kind: "status", status: { alive: true, queued: 0, running: 0, diagnosis: "active", stop: "none", stopGeneration: 0, intakeOpen: true }, signals: NO_SIGNALS });
     expect(await running.stop()).toBe(0);
   });
 
@@ -817,7 +818,7 @@ describe("실제 조립의 관리 포트", () => {
         expect(reply).toEqual({ kind: "unknown", reason: "ledger_unreadable" });
         expect(exitFor({ kind: "reply", reply: reply! })).toMatchObject({ code: 1, stdout: "" });
       } else {
-        expect(reply).toEqual({ kind: "status", status: { alive: false, queued: 0, running: 0, diagnosis: "active", stop: "stopping", stopGeneration: 1, intakeOpen: false } });
+        expect(reply).toEqual({ kind: "status", status: { alive: false, queued: 0, running: 0, diagnosis: "active", stop: "stopping", stopGeneration: 1, intakeOpen: false }, signals: NO_SIGNALS });
       }
       expect(running.admin.progress(), model).toEqual(before);
       expect(w.names(), model).not.toContain("fatal");

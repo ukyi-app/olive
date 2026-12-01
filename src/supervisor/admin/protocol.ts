@@ -143,6 +143,14 @@ export interface ReleaseAnswer {
   readonly slotFree: boolean | null;
 }
 
+// 현관 사실의 이상 신호 건수(장부 peekStatus의 frontDoorSignals와 같은 칸). 상태 한 줄(STATUS_SCHEMA v1, CLI가 칸을 정확히 대조)에는 싣지
+// 않고 관리 통로의 상태 답에만 싣는다. 경보 판정은 하지 않는다(O16).
+export interface FrontDoorSignalCounts {
+  readonly unknownTarget: number;
+  readonly conflict: number;
+  readonly candidateMismatch: number;
+}
+
 export interface SupervisorStatus {
   readonly alive: boolean;
   readonly queued: number;
@@ -242,7 +250,7 @@ export type LedgerRefusal = (typeof LEDGER_REFUSALS)[number];
 
 // refused의 refusal은 자리 풀기 쓰기를 장부가 거절했을 때만 있다(reason은 늘 ledger_refused). 시험 작업의 ledger_refused에는 없다.
 export type AdminReply =
-  | { readonly kind: "status"; readonly status: SupervisorStatus }
+  | { readonly kind: "status"; readonly status: SupervisorStatus; readonly signals?: FrontDoorSignalCounts }
   | { readonly kind: "test_job"; readonly outcome: TestJobOutcome; readonly ref: string }
   | { readonly kind: "holds"; readonly holds: Holds }
   | { readonly kind: "release"; readonly release: ReleaseAnswer }
@@ -322,6 +330,18 @@ export function statusLine(status: SupervisorStatus): string {
   });
 }
 
+// 상태 답의 이상 신호(줄바꿈 없음). 칸마다 옮긴다.
+function signalsLine(signals: FrontDoorSignalCounts): string {
+  return JSON.stringify({ unknownTarget: signals.unknownTarget, conflict: signals.conflict, candidateMismatch: signals.candidateMismatch });
+}
+
+// 이상 신호 칸의 꼴. 칸 셋, 수는 0 이상 상한 미만의 정수. 하나라도 다르면 null이다.
+function signalsOf(value: unknown): FrontDoorSignalCounts | null {
+  if (!isRecord(value) || !exactKeys(value, ["unknownTarget", "conflict", "candidateMismatch"])) return null;
+  if (!isCount(value.unknownTarget) || !isCount(value.conflict) || !isCount(value.candidateMismatch)) return null;
+  return { unknownTarget: value.unknownTarget, conflict: value.conflict, candidateMismatch: value.candidateMismatch };
+}
+
 // 관리 진입점이 stdout에 쓰는 시험 작업 한 줄(줄바꿈 없음).
 export function testJobLine(reply: { readonly outcome: TestJobOutcome; readonly ref: string }): string {
   return JSON.stringify({ schema: TEST_JOB_SCHEMA, outcome: reply.outcome, ref: reply.ref });
@@ -366,7 +386,8 @@ export function releaseLine(answer: ReleaseAnswer): string {
 
 export function encodeReply(reply: AdminReply): string {
   let body: string;
-  if (reply.kind === "status") body = `{"reply":"status","status":${statusLine(reply.status)}}`;
+  if (reply.kind === "status" && reply.signals !== undefined) body = `{"reply":"status","status":${statusLine(reply.status)},"signals":${signalsLine(reply.signals)}}`;
+  else if (reply.kind === "status") body = `{"reply":"status","status":${statusLine(reply.status)}}`;
   else if (reply.kind === "test_job") body = JSON.stringify({ reply: "test_job", outcome: reply.outcome, ref: reply.ref });
   else if (reply.kind === "holds") body = `{"reply":"holds","holds":${holdsLine(reply.holds)}}`;
   else if (reply.kind === "release") body = `{"reply":"release","release":${releaseLine(reply.release)}}`;
@@ -427,7 +448,10 @@ export function parseReply(line: string): AdminReply | null {
   const value = objectOf(line);
   if (value === null) return null;
   if (value.reply === "status") {
-    if (!exactKeys(value, ["reply", "status"]) || !isRecord(value.status)) return null;
+    const withSignals = exactKeys(value, ["reply", "status", "signals"]);
+    if ((!exactKeys(value, ["reply", "status"]) && !withSignals) || !isRecord(value.status)) return null;
+    const signals = withSignals ? signalsOf(value.signals) : null;
+    if (withSignals && signals === null) return null;
     const status = value.status;
     if (!exactKeys(status, ["schema", "alive", "queued", "running", "diagnosis", "stop", "stopGeneration", "intakeOpen"]) || status.schema !== STATUS_SCHEMA) return null;
     if (!validStatus(status)) return null;
@@ -443,6 +467,7 @@ export function parseReply(line: string): AdminReply | null {
         stopGeneration: status.stopGeneration,
         intakeOpen: status.intakeOpen,
       },
+      ...(signals !== null ? { signals } : {}),
     };
   }
   if (value.reply === "test_job") {
