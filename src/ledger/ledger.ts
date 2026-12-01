@@ -197,6 +197,8 @@ export const REFUSALS = [
   "waiver_exists",
   // waiveFinalize: 관리자가 닫은 실행이지만 감독이 버림 확정을 내지 않는 실행이다(저장소 비움 닫기, 영수증·보고를 받은 적 없음, 정리 영수증을 받음).
   "finalize_not_due",
+  // 판 14의 거절: 받아 둔 현관의 정지 준비가 있어 새 일을 열지 않는다(계약의 prepared는 "새 일을 닫았다"이다, ledger.md "현관 작업 기록").
+  "stop_preparing",
 ] as const;
 export type Refusal = (typeof REFUSALS)[number];
 export type Refused = { ok: false; reason: Refusal };
@@ -758,6 +760,36 @@ export interface FrontDoorMerge {
   mergedAt: number;
   disposition: FrontDoorMergeDisposition;
   recordedAt: number;
+}
+
+// 현관 정지 준비(stop_prepare)·정지 확정(stop_commit) 하나의 적용. jobId는 그 작업 ID, stopGeneration은 본문의 정지 세대, now는 받은 시각이다.
+export interface FrontDoorStopPrepareInput {
+  sender: string;
+  jobId: string;
+  requestDigest: string;
+  stopGeneration: number;
+  now: number;
+}
+
+export interface FrontDoorStopCommitInput {
+  sender: string;
+  jobId: string;
+  requestDigest: string;
+  stopGeneration: number;
+  now: number;
+}
+
+// 판 14의 준비 칸 종류. stop: 지금보다 큰 정지 세대의 준비. release: 지금 정지 세대의 풀기 준비(실행 세대와 함께).
+export const FRONTDOOR_PREPARED_KINDS = ["stop", "release"] as const;
+
+// 받아 두고 아직 확정하지 않은 준비 하나(계약의 generations.stop.prepared). 읽기는 열린 칸 가운데 지금의 정지 기록과 맞는 것만 낸다.
+export interface FrontDoorPrepared {
+  kind: (typeof FRONTDOOR_PREPARED_KINDS)[number];
+  stopGeneration: number;
+  executionGeneration: number | null;
+  sender: FrontDoorParty;
+  jobId: string;
+  preparedAt: number;
 }
 
 // 현관 효과 적용의 답. applied: 이번에 기록·적용·확정했다. existing: 같은 본문의 작업이 이미 확정돼 있어 다시 적용하지 않았다.
@@ -2028,6 +2060,8 @@ export class Ledger {
   readonly #mergeFacts: boolean;
   // 판 13의 현관 사실 표 둘. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 사실의 적용을 거절하고 사실이 없는 것으로 읽는다.
   readonly #frontDoorFacts: boolean;
+  // 판 14(0014-frontdoor-prepared)의 준비 칸. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 정지 준비·확정을 거절하고 준비가 없는 것으로 읽는다.
+  readonly #preparedSlot: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
@@ -2050,6 +2084,7 @@ export class Ledger {
     this.#frontDoorJobs = sqlOf(db, "frontdoor_received_jobs") !== null;
     this.#mergeFacts = sqlOf(db, "frontdoor_merge_facts") !== null;
     this.#frontDoorFacts = sqlOf(db, "frontdoor_approval_facts") !== null;
+    this.#preparedSlot = sqlOf(db, "frontdoor_prepared") !== null;
     this.#openId = crypto.randomUUID();
   }
 
@@ -2184,12 +2219,14 @@ export class Ledger {
     return this.#snapshots && this.#db.query("SELECT 1 AS x FROM ledger_snapshots WHERE reconciled_at IS NULL LIMIT 1").get() !== null;
   }
 
-  // 새 일을 막는 확인. 사본에서 떠 대조가 끝나지 않았으면 막고, 기록이 없으면(모름) 막고, 정지면 막고, 지금 정지 상태의 접수 허가가 없으면 막는다.
+  // 새 일을 막는 확인. 사본에서 떠 대조가 끝나지 않았으면 막고, 기록이 없으면(모름) 막고, 정지면 막고, 받아 둔 정지 준비가 있으면 막고,
+  // 지금 정지 상태의 접수 허가가 없으면 막는다. 정지 준비는 허가도 버리므로 허가만 봐도 닫히지만, 이름으로 사유를 가르려고 먼저 본다.
   #requireIntake(): void {
     if (this.#snapshotHeld()) throw new Refuse("snapshot_hold");
     const stop = this.#stopRow();
     if (stop === null) throw new Refuse("stop_unknown");
     if (stop.stopped) throw new Refuse("stopped");
+    if (this.#openPrepared(stop)?.kind === "stop") throw new Refuse("stop_preparing");
     if (!this.#grantHolds(stop)) throw new Refuse("intake_closed");
   }
 
@@ -2405,6 +2442,10 @@ export class Ledger {
     if (!held.known || held.value) return false;
     const stop = this.readStop();
     if (!stop.known || stop.value === null || stop.value.stopped) return false;
+    // 받아 둔 정지 준비가 있으면 열지 않는다: 재시작해도 그 준비의 "새 일을 닫았다"가 남는다.
+    const record = stop.value;
+    const preparing = this.#read(() => this.#openPrepared(record)?.kind === "stop");
+    if (!preparing.known || preparing.value) return false;
     this.#grant = { attempt, generation: stop.value.generation };
     return true;
   }
@@ -4779,6 +4820,102 @@ export class Ledger {
         .get(sender, publicationJobId) as FactRow | null;
       return row === null ? null : factOf(row, "publication_changed");
     });
+  }
+
+  // ---- 현관 효과의 적용(정지 묶음, 판 14) ----
+  // 입력 묶음과 같이 받은 효과 줄 기록 → 적용 → 확정을 한 트랜잭션으로 한다. 정지에는 거절 결과가 없다(계약 v2.md "각 단계가 약속하는 것"):
+  // 적용 직전 재검사에 걸리면 Refuse로 트랜잭션을 되돌려 받은 효과 줄을 남기지 않고, 처리기는 답하지 않는다(현관의 job_lookup은 unknown).
+  // 쓰기 모드는 둘 다 continue다: 정지는 닫는 쪽이라 접수 닫힘·정지 중·장부 실패 뒤에도 적는다(applyStop과 같다).
+
+  // 정지 준비 G. 재검사: 정지 기록이 있고 G가 지금 세대보다 크며, 받아 둔 정지 준비가 있으면 G가 그 세대 이상이다. 통과하면 준비 칸에
+  // G를 적고(같은 G의 칸이 이미 열려 있으면 그대로) 접수 허가를 버린 뒤 prepared로 확정한다. 허가는 커밋을 기다리지 않고 버린다:
+  // 되돌려져도 닫힌 쪽으로 틀린다(#writeStop과 같다).
+  applyFrontDoorStopPrepare(input: FrontDoorStopPrepareInput): FrontDoorApplied {
+    const v = exact(input, ["sender", "jobId", "requestDigest", "stopGeneration", "now"], "applyFrontDoorStopPrepare");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    const generation = count(v.stopGeneration, "stopGeneration");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_stop_prepare", "continue", () =>
+      this.#applyFrontDoor(sender, jobId, "stop_prepare", digest, now, () => {
+        if (!this.#preparedSlot) throw new Refuse("transition_denied");
+        const stop = this.#stopRow();
+        if (stop === null) throw new Refuse("stop_unknown");
+        if (generation <= stop.generation) throw new Refuse("stop_generation_mismatch");
+        const open = this.#openPrepared(stop);
+        if (open?.kind === "stop" && generation < open.stopGeneration) throw new Refuse("stop_generation_lower");
+        if (!(open?.kind === "stop" && open.stopGeneration === generation)) {
+          const exists = this.#db.query("SELECT 1 AS x FROM frontdoor_prepared WHERE id = 1").get() !== null;
+          const params = { generation, sender, jobId, now };
+          if (exists) {
+            this.#db
+              .query("UPDATE frontdoor_prepared SET kind = 'stop', stop_generation = $generation, execution_generation = NULL, sender = $sender, job_id = $jobId, prepared_at = $now, cleared_at = NULL WHERE id = 1")
+              .run(params);
+          } else {
+            this.#db.query("INSERT INTO frontdoor_prepared (id, kind, stop_generation, sender, job_id, prepared_at) VALUES (1, 'stop', $generation, $sender, $jobId, $now)").run(params);
+          }
+        }
+        this.#revokeIntake();
+        return "prepared";
+      }),
+    );
+  }
+
+  // 정지 확정 G. 재검사: 정지 기록이 있고, 열린 칸이 G의 정지 준비이며 G가 지금 세대보다 크다(낡은 칸이 아님). 통과하면 applyStop과 같은
+  // 쓰기로 정지 세대를 G로 올려 정지로 적고(새 세대의 확인 단계는 none) 칸을 비운 뒤 stopped로 확정한다. 권한 폐기와 종료 지시는 이 뒤
+  // 감독의 일이고 이 확정이 소멸을 뜻하지 않는다.
+  applyFrontDoorStopCommit(input: FrontDoorStopCommitInput): FrontDoorApplied {
+    const v = exact(input, ["sender", "jobId", "requestDigest", "stopGeneration", "now"], "applyFrontDoorStopCommit");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    const generation = count(v.stopGeneration, "stopGeneration");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_stop_commit", "continue", () =>
+      this.#applyFrontDoor(sender, jobId, "stop_commit", digest, now, () => {
+        if (!this.#preparedSlot) throw new Refuse("transition_denied");
+        const stop = this.#stopRow();
+        if (stop === null) throw new Refuse("stop_unknown");
+        const open = this.#openPrepared(stop);
+        if (open?.kind !== "stop" || open.stopGeneration !== generation) throw new Refuse("stop_generation_mismatch");
+        this.#writeStop(generation, true, "none", now);
+        this.#db.query("UPDATE frontdoor_prepared SET cleared_at = ? WHERE id = 1").run(now);
+        return "stopped";
+      }),
+    );
+  }
+
+  // 받아 두고 아직 확정하지 않은 준비(계약의 generations.stop.prepared를 만드는 값). 낡은 칸은 없음이다: 정지 준비는 지금 정지 세대보다
+  // 클 때만, 풀기 준비는 지금 세대와 같고 정지 중일 때만 준비다. 그래서 현관이 확정을 적은 뒤 감독이 그 확정을 잃고 복원 1단계가 권위
+  // 기록으로 그 세대를 합치면 칸은 저절로 없음이 된다(칸을 비우는 쓰기 없이).
+  frontDoorPrepared(): Read<FrontDoorPrepared | null> {
+    return this.#read(() => this.#openPrepared(this.#stopRow()));
+  }
+
+  #openPrepared(stop: StopRecord | null): FrontDoorPrepared | null {
+    if (!this.#preparedSlot) return null;
+    const row = this.#db.query("SELECT kind, stop_generation, execution_generation, sender, job_id, prepared_at, cleared_at FROM frontdoor_prepared WHERE id = 1").get() as {
+      kind: FrontDoorPrepared["kind"];
+      stop_generation: number;
+      execution_generation: number | null;
+      sender: FrontDoorParty;
+      job_id: string;
+      prepared_at: number;
+      cleared_at: number | null;
+    } | null;
+    if (row === null || row.cleared_at !== null) return null;
+    const generation = safe(row.stop_generation, "frontdoor_prepared.stop_generation");
+    // 정지 기록 없이는 칸을 열지 못하고 정지 기록은 지워지지 않는다. 그래도 없으면 칸을 그대로 준비로 본다(닫힌 쪽).
+    if (stop !== null && (row.kind === "stop" ? generation <= stop.generation : generation !== stop.generation || !stop.stopped)) return null;
+    return {
+      kind: row.kind,
+      stopGeneration: generation,
+      executionGeneration: row.execution_generation === null ? null : safe(row.execution_generation, "frontdoor_prepared.execution_generation"),
+      sender: row.sender,
+      jobId: row.job_id,
+      preparedAt: safe(row.prepared_at, "frontdoor_prepared.prepared_at"),
+    };
   }
 
   // 같은 트랜잭션 안의 공통 순서. 같은 (보낸 쪽, job_id)에 다른 동작·본문이 있으면 conflict이고 적용하지 않는다. 같은 본문이 확정돼 있으면

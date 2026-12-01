@@ -345,3 +345,52 @@ test("R12 보고: 사건 칸이 없거나 v1이 허용하지 않는 값이면 �
   expect(() => ledger.recordReport({ ...resultReport(runId, "r"), signal: good }, from)).toThrow(LedgerInputError);
   expect(ledger.pendingReports()).toEqual({ known: true, value: [] });
 });
+
+// ---- 현관 정지 준비(판 14) ----
+
+const stopPrepare = (stopGeneration: number) => {
+  const jobId = id();
+  return { sender: "front-door", jobId, requestDigest: digest(`stop_prepare ${jobId}`), stopGeneration, now: NOW + 1 };
+};
+
+test("복원: 받아 둔 정지 준비가 있으면 5단계가 stop_preparing으로 닫는다(허가 없음, stop_changed로 적지 않음)", async () => {
+  const ledger = open(tempPath());
+  must(ledger.applyStop({ generation: 7, stopped: false, now: NOW }));
+  must(ledger.applyFrontDoorStopPrepare(stopPrepare(9)));
+  const restorer = new Restorer(ledger, ports(), clock, OPTS);
+  const { s1, s5 } = await all(restorer);
+  expect(s1).toEqual({ stopGeneration: 7, stopped: false, source: "ledger" });
+  expect(s5.intakeMayOpen).toBe(false);
+  expect(s5.closedBecause).toEqual(["stop_preparing"]);
+  expect(restorer.intakeOpen()).toBe(false);
+});
+
+test("복원: 1단계와 5단계 사이에 온 정지 준비도 5단계를 stop_preparing으로 닫는다", async () => {
+  const ledger = open(tempPath());
+  must(ledger.applyStop({ generation: 7, stopped: false, now: NOW }));
+  const restorer = new Restorer(ledger, ports(), clock, OPTS);
+  await restorer.step1();
+  await restorer.step2();
+  await restorer.step3();
+  await restorer.step4();
+  must(ledger.applyFrontDoorStopPrepare(stopPrepare(8)));
+  const s5 = await restorer.step5();
+  expect(s5).toMatchObject({ intakeMayOpen: false, closedBecause: ["stop_preparing"] });
+  expect(restorer.intakeOpen()).toBe(false);
+});
+
+test("복원: 1단계가 권위의 같거나 더 높은 정지 세대를 합치면 낡은 준비 칸은 접수를 막지 않는다", async () => {
+  const stopped = open(tempPath());
+  must(stopped.applyStop({ generation: 7, stopped: false, now: NOW }));
+  must(stopped.applyFrontDoorStopPrepare(stopPrepare(9)));
+  const s5 = (await all(new Restorer(stopped, ports({ stopAuthority: { latestStop: async () => ({ generation: 9, stopped: true }) } }), clock, OPTS))).s5;
+  expect(s5).toMatchObject({ intakeMayOpen: false, closedBecause: ["stopped"] });
+  expect(stopped.frontDoorPrepared()).toEqual({ known: true, value: null });
+
+  const released = open(tempPath());
+  must(released.applyStop({ generation: 7, stopped: false, now: NOW }));
+  must(released.applyFrontDoorStopPrepare(stopPrepare(9)));
+  const restorer = new Restorer(released, ports({ stopAuthority: { latestStop: async () => ({ generation: 10, stopped: false }) } }), clock, OPTS);
+  expect((await all(restorer)).s5).toMatchObject({ intakeMayOpen: true, closedBecause: [] });
+  expect(restorer.intakeOpen()).toBe(true);
+});

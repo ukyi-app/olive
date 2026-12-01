@@ -305,6 +305,27 @@ test("start_worker: 장부가 정지면 stopped, 복원 중(접수 허가 없음
   expect(written(restoring.ledger)).toBe(beforeRestore);
 });
 
+test("start_worker: 현관의 정지 준비가 접수를 닫은 동안(장부의 거절 stop_preparing)은 intake_closed이고 아무것도 적지 않는다", () => {
+  const w = world();
+  const stop = w.ledger.readStop();
+  if (!stop.known || stop.value === null) throw new Error("정지 기록 없음");
+  const jobId = id();
+  const prepared = must(w.ledger.applyFrontDoorStopPrepare({ sender: "front-door", jobId, requestDigest: digest(`stop_prepare ${jobId}`), stopGeneration: stop.value.generation + 1, now: NOW }));
+  expect(prepared.job.outcome).toBe("prepared");
+  // 장부가 낸 거절 이름을 본다: 처리기가 먼저 막은 것이 아니라 기록이 stop_preparing으로 되돌려졌다.
+  const answers: unknown[] = [];
+  w.over.recordToolRequest = ((input: Parameters<Ledger["recordToolRequest"]>[0]) => {
+    const answer = w.ledger.recordToolRequest(input);
+    answers.push(answer);
+    return answer;
+  }) as Fn;
+  const before = written(w.ledger);
+  expect(handleToolCall("start_worker", startArgs(SRC_A), ctx(A), opened(w.ports))).toEqual(refused("start_worker", "intake_closed"));
+  expect(w.calls).toEqual(["findToolRequest", "recordToolRequest"]);
+  expect(answers).toEqual([{ ok: false, reason: "stop_preparing" }]);
+  expect(written(w.ledger)).toBe(before);
+});
+
 test("start_worker: 정지 기록이 없으면(stop_unknown) unknown이다. intake_closed나 stopped로 바꾸지 않는다", () => {
   const w = world(() => {});
   expect(handleToolCall("start_worker", startArgs(SRC_A), ctx(A), opened(w.ports))).toEqual(unknown("start_worker"));
@@ -368,12 +389,16 @@ test("start_worker: 난수 포트가 참조 후보를 못 만들면 unknown이�
   expect(written(w.ledger)).toBe(before);
 });
 
-test("start_worker: 기록의 거절은 stopped → stopped, intake_closed·snapshot_hold → intake_closed, 그 밖의 거절은 모두 unknown이다", () => {
+test("start_worker: 기록의 거절은 stopped → stopped, intake_closed·snapshot_hold·stop_preparing → intake_closed, 그 밖의 거절은 모두 unknown이다", () => {
   const w = world();
   for (const reason of REFUSALS) {
     w.over.recordToolRequest = () => ({ ok: false, reason });
     const expected =
-      reason === "stopped" ? refused("start_worker", "stopped") : reason === "intake_closed" || reason === "snapshot_hold" ? refused("start_worker", "intake_closed") : unknown("start_worker");
+      reason === "stopped"
+        ? refused("start_worker", "stopped")
+        : reason === "intake_closed" || reason === "snapshot_hold" || reason === "stop_preparing"
+          ? refused("start_worker", "intake_closed")
+          : unknown("start_worker");
     expect(handleToolCall("start_worker", startArgs(SRC_A), ctx(A), opened(w.ports)), reason).toEqual(expected);
   }
 });

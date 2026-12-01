@@ -133,7 +133,7 @@ export interface Step4 {
   unknown: string[];
 }
 
-export type ClosedBecause = "snapshot_hold" | "stopped" | "stop_unknown" | "stop_changed" | "contract_mismatch" | "policy_mismatch" | "peer_unconfirmed" | "occupancy_unresolved" | "occupancy_unconfirmed" | "ledger_unwritable";
+export type ClosedBecause = "snapshot_hold" | "stopped" | "stop_unknown" | "stop_changed" | "stop_preparing" | "contract_mismatch" | "policy_mismatch" | "peer_unconfirmed" | "occupancy_unresolved" | "occupancy_unconfirmed" | "ledger_unwritable";
 
 export interface Step5 {
   // 이 단계가 끝난 순간의 판정이다. 그 뒤의 판단은 intakeOpen()으로 읽는다.
@@ -503,13 +503,16 @@ export class Restorer {
       const pause = this.ledger.readPause();
       const view = this.ledger.queueView();
       const origin = this.ledger.snapshotOrigin();
-      if (!stop.known || !pause.known || !view.known || !origin.known) throw new RestoreStepError(5, "장부를 읽지 못함");
+      const prepared = this.ledger.frontDoorPrepared();
+      if (!stop.known || !pause.known || !view.known || !origin.known || !prepared.known) throw new RestoreStepError(5, "장부를 읽지 못함");
       const step2 = this.#step2;
       if (step2 === null) throw new RestoreStepError(5, "2단계의 판정이 없음");
       const closedBecause: ClosedBecause[] = [];
       if (origin.value?.held === true) closedBecause.push("snapshot_hold");
       if (stop.value === null) closedBecause.push("stop_unknown");
       else if (stop.value.stopped) closedBecause.push("stopped");
+      // 받아 둔 현관의 정지 준비(낡은 칸은 읽기에서 없음). 이 이름이 없으면 grantIntake의 거절이 아래에서 stop_changed로 잘못 적힌다.
+      if (prepared.value?.kind === "stop") closedBecause.push("stop_preparing");
       if (step2.contractMismatches.length > 0) closedBecause.push("contract_mismatch");
       if (step2.policyMismatches.length > 0) closedBecause.push("policy_mismatch");
       if (step2.missingPeers.length > 0 || step2.duplicatePeers.length > 0) closedBecause.push("peer_unconfirmed");
