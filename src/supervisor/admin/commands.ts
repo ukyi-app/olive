@@ -22,7 +22,7 @@ export function createAdminHandlers(sources: AdminSources, testJob: TestJobPorts
     status: (args: AdminArgs): AdminReply => {
       if (Object.keys(args).length !== 0) return { kind: "refused", reason: "malformed" };
       const answer = readStatus(sources);
-      return answer.known ? { kind: "status", status: answer.status } : { kind: "unknown", reason: answer.reason };
+      return answer.known ? { kind: "status", status: answer.status, signals: answer.signals } : { kind: "unknown", reason: answer.reason };
     },
     "test-job": testJob === null ? (): AdminReply => DISABLED : testJobHandler(sources, testJob),
     holds: release === null ? (): AdminReply => DISABLED : holdsHandler(sources, release),

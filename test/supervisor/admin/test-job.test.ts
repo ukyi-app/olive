@@ -37,7 +37,7 @@ const lineOf = (job: Record<string, unknown> = JOB) => JSON.stringify({ command:
 // 가짜 단조 시계에서 요청 한 줄의 기한.
 const LIMIT = 10_000;
 const known = <T>(value: T) => ({ known: true as const, value });
-const PEEK: StatusPeek = { stop: { generation: 0, stopped: false, phase: "none", updatedAt: WALL }, pauseUntil: null, waitingRequests: 0, queuedRuns: 0, slotRuns: 0, intakeOpen: true };
+const PEEK: StatusPeek = { stop: { generation: 0, stopped: false, phase: "none", updatedAt: WALL }, pauseUntil: null, waitingRequests: 0, queuedRuns: 0, slotRuns: 0, intakeOpen: true, frontDoorSignals: { unknownTarget: 0, conflict: 0, candidateMismatch: 0 } };
 const okAt = (at: number): AdminClockReading => ({ state: "ok", at });
 
 // 장부가 넘긴 값 그대로의 새 줄.

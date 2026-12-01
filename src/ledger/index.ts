@@ -61,6 +61,7 @@ export {
   type FrontDoorSentJob,
   type FrontDoorSentJobInput,
   type FrontDoorSentOutput,
+  type FrontDoorSignals,
   type InputEntry,
   type InputRecord,
   type InstructionInput,

@@ -1,6 +1,6 @@
 // 실제 현관을 고른 조립(boot.ts의 LiveFrontDoor): 연결마다 현관 링크(같은 장부 시계·조립의 접수 문·장부 nonce·프로세스에 하나인 처리기),
 // 복원 포트·2단계 이웃 행을 그 링크로, D-221의 래치 예외(정지 준비·정지 확정은 닫힌 채 계속, 풀기 확정만 100, 그 밖의 폐기는 96),
-// 풀기 확정의 바로 답을 실은 뒤에만 끝내기, 풀기 거절 까닭의 기록, D-222의 필수 이웃. 장부는 실제 임시 장부, 서버는 가짜, 현관 수신은
+// 풀기 확정의 바로 답을 실은 뒤에만 끝내기, 풀기 거절 까닭의 기록, D-222의 필수 이웃, 후보 내용 조회의 포트(프로세스에 하나). 장부는 실제 임시 장부, 서버는 가짜, 현관 수신은
 // 시험이 쥔 대역(링크는 조립이 넘긴 createLink로 만든다), 현관 봉투는 시험 키로 계약의 seal이 봉한다. 복원 단계의 현관 답(링크의 답 기다림이
 // 단계 기한보다 짧음, 현관이 바뀔 때 옛 링크의 물음)도 여기서 본다. 실제 TLS 위의 한 바퀴는 boot-frontdoor-loopback.test.ts다.
 import { describe, expect, test } from "bun:test";
@@ -203,6 +203,23 @@ describe("링크 배선(같은 객체)", () => {
     await f.connect();
     await untilOpen(f.w);
     expect(await result.running.stop()).toBe(0);
+  });
+});
+
+describe("후보 내용 조회(D-80)", () => {
+  test("연결마다 같은 후보 포트(프로세스에 하나)이고, 낸 적 없는 digest에는 unavailable 한 값으로 답하며 기록에 digest가 남지 않는다", async () => {
+    const f = frontWorld();
+    const running = await started(f);
+    await f.connect();
+    const links = f.w.captured.frontLinks!;
+    expect(links[0]!.deps.candidates).toBeDefined();
+    expect(links[0]!.deps.candidates).toBe(links[1]!.deps.candidates);
+    const digest = createHash("sha256").update("낸 적 없는 후보").digest("hex");
+    expect(await f.effect("candidate_fetch", { candidate_digest: digest, offset: 0 })).toEqual({ kind: "replied", action: "candidate_fetch", sent: true });
+    const chunk = f.sent.find((e) => e.header.action === "candidate_chunk");
+    expect(chunk?.body).toMatchObject({ candidate_digest: digest, offset: 0, piece: { state: "unavailable" } });
+    expect(JSON.stringify(f.w.events).includes(digest)).toBe(false);
+    expect(await running.stop()).toBe(0);
   });
 });
 

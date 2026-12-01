@@ -1,0 +1,307 @@
+// 현관 출력 송신기(outputs.ts) 시험: 내는 차례(장부 묶음 쓰기 → 조립의 접수 문 → 봉하기 → 싣기), 닫힌 접수·세대, 바로 답 반영(게시의
+// 확정과 PR 번호, publication_confirmed는 이미 확정), 바로 답을 잃었을 때의 job_lookup, 다시 낼 때의 규칙(retryStep), 복원 4단계의 PR 번호,
+// 생산자 0(D-223). 현관 쪽은 계약 공개 면으로 봉한 봉투로 흉내 낸다. ID·digest·시각은 이 시험이 지어낸 값이다.
+import { expect, test } from "bun:test";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { type Envelope, FRONTDOOR_CONTRACT, type JobStatus } from "../../../src/contract/v2/index.ts";
+import { type Ledger, Restorer } from "../../../src/ledger/index.ts";
+import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
+import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontdoor/effects.ts";
+import { createFrontDoorLink, createNonceBook, type FrontDoorLink, linkRecoveryQueries } from "../../../src/supervisor/frontdoor/link.ts";
+import { createFrontDoorOutputs, type OutputAttempt, type OutputDraft, type OutputOutcome, retryStep } from "../../../src/supervisor/frontdoor/outputs.ts";
+import { recoveryPorts } from "../../../src/supervisor/frontdoor/recovery.ts";
+import { list, readText } from "../../files.ts";
+import { clock, digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath } from "../../ledger/helpers.ts";
+
+const POLICY = "policy-7";
+const nonce = () => randomBytes(16).toString("hex");
+
+type Respond = (envelope: Envelope) => JobStatus | null;
+
+interface World {
+  ledger: Ledger;
+  link: FrontDoorLink;
+  outputs: ReturnType<typeof createFrontDoorOutputs>;
+  sent: Envelope[];
+  order: string[];
+  gate: { open: boolean; stop: number | null };
+  linked: { on: boolean };
+  respond: { effect: Respond; lookup: Respond };
+  // 참이면 봉하기 포트가 출력 효과의 본문을 바꿔 봉한다(장부에 적은 본문과 다른 봉투).
+  tamper: { on: boolean };
+}
+
+// 감독 링크 하나와 그 앞의 가짜 현관. 현관은 감독이 실은 봉투를 계약으로 검증한 뒤 respond가 준 결과를 job_status로 답한다(null이면 답하지 않음).
+async function world(ledger: Ledger = ready(open(tempPath()))): Promise<World> {
+  const supervisor = generateKeyPairSync("ed25519");
+  const front = generateKeyPairSync("ed25519");
+  const sent: Envelope[] = [];
+  const order: string[] = [];
+  const gate = { open: true, stop: 0 as number | null };
+  const linked = { on: true };
+  const tamper = { on: false };
+  const respond: World["respond"] = { effect: () => null, lookup: () => ({ state: "unknown" }) };
+  const intake: IntakeGate = {
+    intakeOpen: () => (order.push("gate"), gate.open),
+    stopGeneration: () => gate.stop,
+  };
+  const fromFront = (action: string, body: unknown): Envelope =>
+    FRONTDOOR_CONTRACT.seal({ sender: "front-door", recipient: "supervisor", action, request_id: id(), issued_at: NOW, nonce: nonce(), body }, front.privateKey);
+  let link!: FrontDoorLink;
+  link = createFrontDoorLink({
+    now: () => NOW,
+    frontDoorKey: () => front.publicKey,
+    seal: (input) => {
+      order.push("seal");
+      const body = tamper.on && input.action === "reply_candidate" ? { ...(input.body as Record<string, unknown>), purpose: "start" } : input.body;
+      return FRONTDOOR_CONTRACT.seal({ ...input, body }, supervisor.privateKey);
+    },
+    random: { bytes: (n) => new Uint8Array(randomBytes(n)) },
+    policyRevision: POLICY,
+    // 링크가 받는 봉투의 검증에 쓰는 권위 값. 차례에 적지 않는다(송신기의 문 읽기만 적는다).
+    authority: ledgerAuthority(ledger, { intakeOpen: () => gate.open, stopGeneration: () => gate.stop }),
+    nonces: createNonceBook(() => NOW),
+    send: (envelope) => {
+      order.push(`send:${envelope.header.action}`);
+      sent.push(envelope);
+      const body = envelope.body as { job_id: string; action?: string; request_digest?: string };
+      const isLookup = envelope.header.action === "job_lookup";
+      if (envelope.header.action === "handshake_reply") return;
+      const job = isLookup ? { job_id: body.job_id, action: body.action as string, request_digest: body.request_digest as string } : { job_id: body.job_id, action: envelope.header.action, request_digest: envelope.header.body_digest };
+      const status = (isLookup ? respond.lookup : respond.effect)(envelope);
+      if (status === null) return;
+      queueMicrotask(() => void link.receive(fromFront("job_status", { in_reply_to: envelope.header.request_id, ...job, status })));
+    },
+    answers: ledgerAnswers(ledger),
+    effects: { apply: () => ({ state: "unknown" }) },
+    setTimer: (ms, fire) => {
+      const t = setTimeout(fire, ms);
+      return () => clearTimeout(t);
+    },
+    replyWaitMs: 20,
+  });
+  expect(await link.receive(fromFront("handshake", { policy_revision: POLICY }))).toMatchObject({ kind: "handshake", state: "agreed", replied: true });
+  sent.length = 0;
+  order.length = 0;
+  // 장부의 묶음 쓰기도 차례에 적는다.
+  const recording = new Proxy(ledger, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      if (key === "recordFrontDoorOutput") return (input: Parameters<Ledger["recordFrontDoorOutput"]>[0]) => (order.push("record"), target.recordFrontDoorOutput(input));
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const outputs = createFrontDoorOutputs({ ledger: recording, gate: intake, current: () => (linked.on ? link : undefined), now: () => NOW, random: { bytes: (n) => new Uint8Array(randomBytes(n)) } });
+  return { ledger, link, outputs, sent, order, gate, linked, respond, tamper };
+}
+
+const reply = (inputJobId = id()): OutputDraft => ({ action: "reply_candidate", fields: { input_job_id: inputJobId, purpose: "answer", candidate_digest: digest("답 글") } });
+const publication = (runId: string | null = null): OutputDraft => ({ action: "publication_candidate", fields: { kind: "pull_request", candidate_digest: digest("PR 본문"), run_id: runId, input_job_id: null } });
+const POSTED: JobStatus = { state: "confirmed", result: { outcome: "posted" } };
+const prPosted = (n: number): JobStatus => ({ state: "confirmed", result: { outcome: "posted", pr_number: n } });
+const attemptOf = (outcome: OutputOutcome): OutputAttempt => {
+  if (outcome.kind === "not_prepared") throw new Error("본문 없음");
+  return outcome.attempt;
+};
+
+test("송신 차례: 장부 묶음 쓰기 → 조립의 접수 문 → 봉하기 → 싣기. 실은 봉투의 body_digest는 장부에 적은 request_digest이고 두 세대는 지금 값이다", async () => {
+  const w = await world();
+  w.respond.effect = () => POSTED;
+  const outcome = await w.outputs.issue(reply());
+  expect(w.order).toEqual(["record", "gate", "seal", "send:reply_candidate"]);
+  expect(outcome).toMatchObject({ kind: "answered", via: "reply", status: POSTED, publication: null });
+  const attempt = attemptOf(outcome);
+  const envelope = w.sent[0]!;
+  expect(envelope.header.body_digest).toBe(attempt.job.request_digest);
+  expect(envelope.body).toMatchObject({ job_id: attempt.job.job_id, stop_generation: 0, execution_generation: 1 });
+  expect(w.ledger.frontDoorSentJob({ recipient: "front-door", jobId: attempt.job.job_id })).toMatchObject({ known: true, value: { action: "reply_candidate", requestDigest: attempt.job.request_digest } });
+  expect(w.ledger.frontDoorSentOutput({ recipient: "front-door", jobId: attempt.job.job_id })).toMatchObject({ known: true, value: { candidateDigest: digest("답 글"), stopGeneration: 0, executionGeneration: 1 } });
+});
+
+test("닫힌 접수에서는 내지 않는다: 장부가 닫혔으면 적지도 싣지도 않고, 조립의 문이 닫혔거나 그 세대가 다르면 적은 뒤 싣지 않는다", async () => {
+  // 장부의 허가가 없다(복원 전): start 쓰기가 거절되고 문·봉하기·싣기에 닿지 않는다.
+  const closed = await world(open(tempPath()));
+  closed.ledger.applyStop({ generation: 0, stopped: false, now: NOW });
+  expect(await closed.outputs.issue(reply())).toMatchObject({ kind: "not_recorded", reason: "intake_closed" });
+  expect(closed.order).toEqual(["record"]);
+  expect(closed.sent).toEqual([]);
+
+  // 장부는 열렸지만 조립의 래치가 닫혔다.
+  const w = await world();
+  w.gate.open = false;
+  const shut = await w.outputs.issue(reply());
+  expect(shut).toMatchObject({ kind: "not_sent", reason: "intake_closed" });
+  expect(w.order).toEqual(["record", "gate"]);
+  expect(w.sent).toEqual([]);
+  // 적힌 줄은 남고, 같은 세대에서 다시 열리면 같은 본문으로 다시 낸다(장부는 existing).
+  expect(retryStep(shut, { intakeOpen: false, stopGeneration: 0, executionGeneration: 1 })).toBe("wait");
+  expect(retryStep(shut, { intakeOpen: true, stopGeneration: 0, executionGeneration: 1 })).toBe("resend");
+  w.gate.open = true;
+  w.respond.effect = () => POSTED;
+  const again = await w.outputs.resend(attemptOf(shut));
+  expect(again).toMatchObject({ kind: "answered", via: "reply", status: POSTED });
+  expect(w.sent.map((e) => (e.body as { job_id: string }).job_id)).toEqual([attemptOf(shut).job.job_id]);
+
+  // 문의 정지 세대가 본문의 것과 다르면(그 사이 정지 세대가 바뀜) 싣지 않는다.
+  const moved = await world();
+  const draft = await moved.outputs.issue(reply());
+  moved.sent.length = 0;
+  moved.gate.stop = 1;
+  expect(await moved.outputs.resend(attemptOf(draft))).toMatchObject({ kind: "not_sent", reason: "intake_closed" });
+  expect(moved.sent).toEqual([]);
+});
+
+test("봉한 봉투의 body_digest가 장부에 적은 request_digest와 다르면 싣지 않는다: 장부의 작업과 다른 본문은 현관에 가지 않는다", async () => {
+  const w = await world();
+  w.tamper.on = true;
+  w.respond.effect = () => POSTED;
+  const outcome = await w.outputs.issue(reply());
+  expect(w.sent.map((e) => e.header.action)).toEqual(["job_lookup"]);
+  expect(outcome).toMatchObject({ kind: "answered", via: "lookup", status: { state: "unknown" } });
+});
+
+test("세대는 장부 안에서 닫힌다: 조립이 옛 정지 세대를 주면 장부가 거절하고 싣지 않는다", async () => {
+  const w = await world();
+  w.gate.stop = 4;
+  expect(await w.outputs.issue(reply())).toMatchObject({ kind: "not_recorded", reason: "stop_generation_mismatch" });
+  expect(w.sent).toEqual([]);
+  w.gate.stop = null;
+  expect(await w.outputs.issue(reply())).toEqual({ kind: "not_prepared", reason: "generation_unknown" });
+});
+
+test("게시의 바로 답: 확정과 PR 번호를 settleFrontDoorPublication 한 번으로 적는다", async () => {
+  const ledger = open(tempPath());
+  const run = startedWorker(ledger);
+  const w = await world(ledger);
+  w.respond.effect = () => prPosted(17);
+  const outcome = await w.outputs.issue(publication(run.runId));
+  expect(outcome).toMatchObject({ kind: "answered", via: "reply", publication: { kind: "settled" } });
+  const jobId = attemptOf(outcome).job.job_id;
+  expect(ledger.publications()).toMatchObject({ known: true, value: [{ frontJobId: jobId, state: "confirmed", outcome: "posted", runId: run.runId }] });
+  expect(ledger.frontDoorSentOutput({ recipient: "front-door", jobId })).toMatchObject({ known: true, value: { prNumber: 17 } });
+  // 같은 답을 다시 반영해도(조회) 이미 같게 적혀 있다.
+  w.respond.lookup = () => prPosted(17);
+  expect(await w.outputs.lookup(attemptOf(outcome))).toMatchObject({ kind: "answered", via: "lookup", publication: { kind: "existing" } });
+});
+
+test("publication_confirmed는 이미 확정이다: 현관의 게시 변화 사실이 먼저 다른 결과로 확정했으면 오류가 아니라 already_confirmed다", async () => {
+  const w = await world();
+  w.respond.effect = () => ({ state: "pending" });
+  const outcome = await w.outputs.issue(publication());
+  expect(outcome).toMatchObject({ kind: "answered", status: { state: "pending" }, publication: null });
+  expect(retryStep(outcome, { intakeOpen: true, stopGeneration: 0, executionGeneration: 1 })).toBe("lookup");
+  const jobId = attemptOf(outcome).job.job_id;
+  must(
+    w.ledger.applyFrontDoorPublication({ sender: "front-door", jobId: id(), requestDigest: digest("fact"), publicationJobId: jobId, candidateDigest: digest("PR 본문"), seq: 1, state: "not_posted", now: NOW }),
+  );
+  w.respond.lookup = () => prPosted(9);
+  expect(await w.outputs.lookup(attemptOf(outcome))).toMatchObject({ kind: "answered", via: "lookup", publication: { kind: "already_confirmed" } });
+  expect(w.ledger.publications()).toMatchObject({ known: true, value: [{ frontJobId: jobId, state: "confirmed", outcome: "not_posted" }] });
+  expect(w.ledger.frontDoorSentOutput({ recipient: "front-door", jobId })).toMatchObject({ known: true, value: { prNumber: null } });
+});
+
+test("바로 답을 잃으면 같은 job_id·request_digest로 job_lookup을 하고 그 답을 같은 길로 적는다", async () => {
+  const w = await world();
+  w.respond.effect = () => null;
+  w.respond.lookup = () => prPosted(18);
+  const outcome = await w.outputs.issue(publication());
+  expect(w.sent.map((e) => e.header.action)).toEqual(["publication_candidate", "job_lookup"]);
+  const attempt = attemptOf(outcome);
+  expect(w.sent[1]!.body).toEqual({ job_id: attempt.job.job_id, action: "publication_candidate", request_digest: attempt.job.request_digest });
+  expect(outcome).toMatchObject({ kind: "answered", via: "lookup", status: prPosted(18), publication: { kind: "settled" } });
+  expect(w.ledger.frontDoorSentOutput({ recipient: "front-door", jobId: attempt.job.job_id })).toMatchObject({ known: true, value: { prNumber: 18 } });
+
+  // 조회도 답이 없으면 모름(unanswered)이고 다음 걸음은 다시 묻기다(다시 내지 않는다).
+  const lost = await world();
+  lost.respond.lookup = () => null;
+  const unknown = await lost.outputs.issue(reply());
+  expect(unknown).toMatchObject({ kind: "unanswered", cause: "timeout" });
+  expect(retryStep(unknown, { intakeOpen: true, stopGeneration: 0, executionGeneration: 1 })).toBe("lookup");
+});
+
+test("지금 링크가 없으면 낸 것으로 보지 않는다: 적은 줄은 남고(unanswered no_link), 링크가 생기면 같은 본문을 다시 낸다", async () => {
+  const w = await world();
+  w.linked.on = false;
+  const outcome = await w.outputs.issue(reply());
+  expect(outcome).toMatchObject({ kind: "unanswered", cause: "no_link" });
+  expect(w.sent).toEqual([]);
+  w.linked.on = true;
+  // 현관은 그 작업을 모른다(unknown): 같은 세대면 같은 본문으로 다시 낸다.
+  const looked = await w.outputs.lookup(attemptOf(outcome));
+  expect(looked).toMatchObject({ kind: "answered", via: "lookup", status: { state: "unknown" } });
+  expect(retryStep(looked, { intakeOpen: true, stopGeneration: 0, executionGeneration: 1 })).toBe("resend");
+  w.respond.effect = () => POSTED;
+  expect(await w.outputs.resend(attemptOf(outcome))).toMatchObject({ kind: "answered", via: "reply", status: POSTED });
+});
+
+test("다시 낼 때의 규칙(retryStep): 적지 못한 출력은 다시 열리면 새 job_id, 세대가 바뀌면 버림, 같은 job_id 다른 본문도 버림", () => {
+  const attempt: OutputAttempt = { job: { job_id: id(), action: "reply_candidate", request_digest: digest("본문") }, body: {}, stopGeneration: 3, executionGeneration: 2 };
+  const same = { intakeOpen: true, stopGeneration: 3, executionGeneration: 2 };
+  const notRecorded: OutputOutcome = { kind: "not_recorded", attempt, reason: "intake_closed" };
+  expect(retryStep(notRecorded, { ...same, intakeOpen: false })).toBe("wait");
+  expect(retryStep(notRecorded, same)).toBe("new_job");
+  expect(retryStep(notRecorded, { ...same, stopGeneration: 4 })).toBe("discard");
+  expect(retryStep(notRecorded, { ...same, executionGeneration: 3 })).toBe("discard");
+  expect(retryStep({ kind: "not_recorded", attempt, reason: "conflict" }, same)).toBe("discard");
+  expect(retryStep({ kind: "not_sent", attempt, reason: "intake_closed" }, same)).toBe("resend");
+  expect(retryStep({ kind: "not_sent", attempt, reason: "intake_closed" }, { ...same, executionGeneration: 3 })).toBe("discard");
+  expect(retryStep({ kind: "not_sent", attempt, reason: "intake_closed" }, { ...same, stopGeneration: null })).toBe("wait");
+  expect(retryStep({ kind: "answered", attempt, via: "reply", status: POSTED, publication: null }, { ...same, stopGeneration: 9 })).toBe("done");
+  expect(retryStep({ kind: "answered", attempt, via: "lookup", status: { state: "unknown" }, publication: null }, same)).toBe("resend");
+  expect(retryStep({ kind: "answered", attempt, via: "lookup", status: { state: "unknown" }, publication: null }, { ...same, stopGeneration: 4 })).toBe("discard");
+  expect(retryStep({ kind: "unanswered", attempt, cause: "timeout" }, { ...same, stopGeneration: 4 })).toBe("lookup");
+  expect(retryStep({ kind: "not_prepared", reason: "generation_unknown" }, same)).toBe("new_job");
+  expect(retryStep({ kind: "not_prepared", reason: "generation_unknown" }, { ...same, intakeOpen: false })).toBe("wait");
+});
+
+test("복원 4단계: 현관의 조회 답이 실은 PR 번호를 확정과 한 트랜잭션에 적는다. 판 15 묶음 쓰기로 내지 않은 게시는 확정만 적는다", async () => {
+  const ledger = ready(open(tempPath()));
+  const issued = sendOutput(ledger, "publication_candidate").job.jobId;
+  const legacy = id();
+  must(ledger.recordPublication({ frontJobId: legacy, candidateDigest: digest("옛 후보"), runId: null, now: NOW }));
+  const numbers: Record<string, number> = { [issued]: 21, [legacy]: 22 };
+  const restorer = new Restorer(
+    ledger,
+    {
+      stopAuthority: { latestStop: async () => ({ generation: 0, stopped: false }) },
+      peers: { contracts: async () => [{ peer: "front-door", contract: "olive-control/v2", policy: "match" as const }] },
+      occupancy: { occupancy: async () => [] },
+      publications: { lookup: async (frontJobId) => ({ kind: "confirmed" as const, outcome: "posted" as const, prNumber: numbers[frontJobId] as number }) },
+    },
+    clock,
+    { requiredPeers: ["front-door"] },
+  );
+  await restorer.step1();
+  await restorer.step2();
+  await restorer.step3();
+  expect((await restorer.step4()).confirmed.sort()).toEqual([issued, legacy].sort());
+  expect(ledger.frontDoorSentOutput({ recipient: "front-door", jobId: issued })).toMatchObject({ known: true, value: { prNumber: 21 } });
+  expect(ledger.publications()).toMatchObject({ known: true, value: expect.arrayContaining([expect.objectContaining({ frontJobId: issued, state: "confirmed", outcome: "posted" }), expect.objectContaining({ frontJobId: legacy, state: "confirmed", outcome: "posted" })]) });
+});
+
+test("복원 포트: 링크의 조회 답이 실은 pr_number를 옮기고, 번호가 틀린 확정은 모름이다", async () => {
+  const w = await world();
+  const jobId = sendOutput(w.ledger, "publication_candidate").job.jobId;
+  const request = { job_id: jobId, action: "publication_candidate", request_digest: digest(`publication_candidate ${jobId}`) };
+  w.respond.lookup = () => prPosted(5);
+  const ports = recoveryPorts(linkRecoveryQueries(() => w.link, () => request));
+  expect(await ports.publications.lookup(jobId)).toEqual({ kind: "confirmed", outcome: "posted", prNumber: 5 });
+  w.respond.lookup = () => ({ state: "confirmed", result: { outcome: "not_posted" } });
+  expect(await ports.publications.lookup(jobId)).toEqual({ kind: "confirmed", outcome: "not_posted" });
+  const bad = recoveryPorts({ readStopLedger: async () => ({ kind: "no_response" }), lookupPublication: async () => ({ kind: "confirmed", outcome: "not_posted", prNumber: 3 }) });
+  await expect(bad.publications.lookup(jobId)).rejects.toThrow("invalid_reply");
+  const zero = recoveryPorts({ readStopLedger: async () => ({ kind: "no_response" }), lookupPublication: async () => ({ kind: "confirmed", outcome: "posted", prNumber: 0 }) });
+  await expect(zero.publications.lookup(jobId)).rejects.toThrow("invalid_reply");
+});
+
+test("정적(D-223): src/에서 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 하나이고, 송신기를 부르는 생산자는 없다", async () => {
+  const writers: string[] = [];
+  const users: string[] = [];
+  for (const path of await list("src/**/*.ts")) {
+    const source = await readText(path);
+    if (/\.(recordFrontDoorSentJob|recordFrontDoorOutput)\s*\(/.test(source)) writers.push(path);
+    if (path !== "src/supervisor/frontdoor/outputs.ts" && /frontdoor\/outputs(\.ts)?["']|\.\/outputs(\.ts)?["']|createFrontDoorOutputs/.test(source)) users.push(path);
+  }
+  expect(writers).toEqual(["src/supervisor/frontdoor/outputs.ts"]);
+  expect(users).toEqual([]);
+});

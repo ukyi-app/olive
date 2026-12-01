@@ -4,7 +4,7 @@
 // 복원 5단계를 받아들이기 전에는 장부를 읽지 않고 모름(restore_not_done)이다: 복원 전 장부의 정지·대기 행은 아직 현관 기록과
 // 합치지 않은 값이라 알려진 상태로 내지 않는다.
 import type { Read, StatusPeek, StopRecord } from "../../ledger/index.ts";
-import { STATUS_MAX_COUNT, type SupervisorStatus, type UnknownReason } from "./protocol.ts";
+import { type FrontDoorSignalCounts, STATUS_MAX_COUNT, type SupervisorStatus, type UnknownReason } from "./protocol.ts";
 
 // 조립 상태. restored: 복원 5단계를 받아들였다. alive: 끝 차례에 들지 않았고 끝낼 사유도 없다. granted: 5단계가 낸 접수 허가를 받아들였다.
 export interface AdminProgress {
@@ -25,7 +25,8 @@ export interface AdminSources {
   readonly now: () => AdminClockReading;
 }
 
-export type StatusAnswer = { readonly known: true; readonly status: SupervisorStatus } | { readonly known: false; readonly reason: UnknownReason };
+// signals: 같은 장부 읽기의 현관 이상 신호 건수(unknown_target·conflict·candidate_mismatch). 경보 판정은 하지 않는다(O16).
+export type StatusAnswer = { readonly known: true; readonly status: SupervisorStatus; readonly signals: FrontDoorSignalCounts } | { readonly known: false; readonly reason: UnknownReason };
 
 const unknown = (reason: UnknownReason): StatusAnswer => ({ known: false, reason });
 
@@ -53,7 +54,7 @@ function judge(sources: AdminSources): StatusAnswer {
   if (progress.restored !== true) return unknown("restore_not_done");
   const view = sources.view(STATUS_MAX_COUNT);
   if (view.known !== true) return unknown("ledger_unreadable");
-  const { stop, pauseUntil, waitingRequests, queuedRuns, slotRuns } = view.value;
+  const { stop, pauseUntil, waitingRequests, queuedRuns, slotRuns, frontDoorSignals } = view.value;
   if (stop === null) return unknown("stop_unrecorded");
   let paused = false;
   if (pauseUntil !== null) {
@@ -62,6 +63,9 @@ function judge(sources: AdminSources): StatusAnswer {
     paused = pauseUntil > now.at;
   }
   if (!isCount(waitingRequests) || !isCount(queuedRuns) || !isCount(slotRuns)) return unknown("out_of_range");
+  const signals = frontDoorSignals;
+  if (!isCount(signals?.unknownTarget) || !isCount(signals.conflict) || !isCount(signals.candidateMismatch)) return unknown("out_of_range");
+  if (signals.unknownTarget >= STATUS_MAX_COUNT || signals.conflict >= STATUS_MAX_COUNT || signals.candidateMismatch >= STATUS_MAX_COUNT) return unknown("out_of_range");
   // 대기: 배정을 기다리는 부탁과 자리를 아직 받지 않은 실행. 작업: 자리를 쥔 실행(모름·정리 대기, 장부 밖 실행의 점유 관측 포함).
   const queued = waitingRequests + queuedRuns;
   const running = slotRuns;
@@ -75,5 +79,6 @@ function judge(sources: AdminSources): StatusAnswer {
   return {
     known: true,
     status: { alive, queued, running, diagnosis: paused ? "paused" : "active", stop: stopOf(stop), stopGeneration: stop.generation, intakeOpen },
+    signals: { unknownTarget: signals.unknownTarget, conflict: signals.conflict, candidateMismatch: signals.candidateMismatch },
   };
 }
