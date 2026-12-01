@@ -83,6 +83,6 @@ test("OLIVE_TEST_JOBS: 없음·빈 값·off는 꺼짐, on은 켬, 그 밖의 값
 test("README의 감독 환경 표는 진입점이 읽는 이름(필수, 그 뒤 선택)과 같은 차례다", async () => {
   const readme = await readText("README.md");
   const section = readme.slice(readme.indexOf("## 감독 진입점"), readme.indexOf("## 공개 저장소"));
-  const names = [...section.matchAll(/^\| `(OLIVE_[A-Z_]+)` \|/gm)].map((m) => m[1]);
+  const names = [...section.matchAll(/^\| `(OLIVE_[A-Z0-9_]+)` \|/gm)].map((m) => m[1]);
   expect(names).toEqual([...SUPERVISOR_ENV, ...SUPERVISOR_OPTIONAL_ENV]);
 });

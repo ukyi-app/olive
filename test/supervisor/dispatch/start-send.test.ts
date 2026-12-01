@@ -174,7 +174,7 @@ test("정적: 시작 봉투를 만드는 모듈은 배정·시작 박자와 재�
   // 감독 조립의 서명기(signer.ts)는 Signer·ReplyTools 포트의 구현이다: 받은 입력을 감독 키로 sealEnvelope에 그대로 넘기는 두 줄뿐이고
   // 봉투를 만들거나 싣지 않는다(아래 SIGNER 단언). 봉투가 만들어지는 자리는 그대로 봉투 모듈과 정지 동기화의 답이다.
   const sealing = files.filter((file) => file.startsWith("src/supervisor/") && sealCalls(src(file)) > 0);
-  expect(sealing).toEqual(["src/supervisor/dispatch/envelopes.ts", FRONT_DOOR_LINK, SIGNER, "src/supervisor/transport/connections.ts"]);
+  expect(sealing).toEqual(["src/supervisor/dispatch/envelopes.ts", FRONT_DOOR_KEYS, FRONT_DOOR_LINK, SIGNER, "src/supervisor/transport/connections.ts"]);
   expect(src("src/supervisor/transport/connections.ts")).toContain('seal(input: SealInput<"stop_sync_reply">): Envelope;');
   expect(signerReach(src(SIGNER))).toEqual([]);
 });
@@ -219,6 +219,19 @@ const linkReach = (source: string): string[] => [
     .filter((line) => (MODULE_LINE.test(line) && !FRONT_DOOR_LINK_IMPORTS.includes(line)) || (sealCalls(line) > 0 && !FRONT_DOOR_LINK_SEALS.includes(line))),
   ...(sealCalls(source) === FRONT_DOOR_LINK_SEALS.length ? [] : ["seal_count"]),
 ];
+
+// 실제 현관의 키 포트. 받은 입력을 감독 v2 키로 계약 v2의 seal에 그대로 넘기는 한 줄뿐이다(링크의 seal 포트 구현). 봉투를 만들거나 싣지 않고,
+// v1 서명·시작 봉투·송신 포트에 닿는 글자가 없다.
+const FRONT_DOOR_KEYS = "src/supervisor/frontdoor/keys.ts";
+
+test("정적: 현관 키 포트는 입력을 v2 키로 그대로 봉하는 한 줄뿐이고 v1 서명·시작 봉투·송신에 닿지 않는다", () => {
+  const source = src(FRONT_DOOR_KEYS);
+  const lines = source.split("\n").map((line) => line.trim());
+  expect(lines.filter((line) => sealCalls(line) > 0)).toEqual(["seal: (input) => FRONTDOOR_CONTRACT.seal(input, sealKey),"]);
+  expect(CANNOT_SEND.filter(([name, shape]) => name !== "seal" && shape.test(source)).map(([name]) => name)).toEqual([]);
+  expect(sendSites(source)).toEqual([]);
+  expect([/contract\/v1/.test(source), /runtime\/signer/.test(source), /\bsealEnvelope\b/.test(source)]).toEqual([false, false, false]);
+});
 
 // 실제 현관의 조립. 감독의 v2 봉하기 포트와 현관 공개 키 포트를 부르지 않고 링크에 그대로 넘긴다(봉하는 자리는 위 목록의 링크 하나).
 const BOOT = "src/supervisor/runtime/boot.ts";
