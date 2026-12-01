@@ -21,6 +21,8 @@
 //   넘긴 뒤 0으로 채운다. 연결이 어느 길로 닫히든 디코더를 끝내 조립 중이던 값을 0으로 채운다.
 // - 소켓이 끝나면 그 연결의 Connection을 바로 닫는다. 기다리는 challenge는 이때 버려지고(계약 v1 "버리는 때"의 (2)),
 //   다시 붙기를 기다리는 동안 남지 않는다. 그 연결의 줄에 남은 프레임은 버린다(그 연결로는 답을 보낼 수 없다).
+// - 감독 인증서의 만료 정각(peerNotAfter)에 그 연결을 닫는다(peer_expired). TLS는 맺을 때만 기간을 보므로 맺은 연결은 스스로 끝나지 않는다.
+//   받은 때 이미 정각이면 link에 열지 않는다. 만료를 지켜볼 수 없으면(시계가 던짐, 타이머가 기다림을 받지 않음) 열지 않거나 닫는다.
 // - 다시 붙기는 실패마다 간격을 늘리고(상한까지), 그 연결이 맞춤을 끝냈을 때만 처음 간격으로 되돌린다.
 //   TLS는 붙었지만 감독이 받지 않는 연결(TLS 1.3에서는 붙은 뒤에 끊긴다, tls-client.ts)은 실패로 센다.
 // 밖으로 던지지 않는다. 결과는 onEvent의 구별된 사건으로만 알린다.
@@ -90,6 +92,10 @@ export type CloseReason =
   | "receive_backlog"
   // 맞춘 지금 연결이 아닌 때(맞추기 전, 지금 연결이 아님, 연결 번호가 다름) 자격 값 틀이 왔다. 그 값은 0으로 채웠다.
   | "credential_not_synced"
+  // 감독 인증서의 만료 정각이 지났다. 받은 때 이미 지났으면 link에 열기 전에 닫는다.
+  | "peer_expired"
+  // 감독 인증서의 만료를 지켜볼 수 없다: 만료를 지켜보는 시계가 던졌거나 NaN을 냈거나, 타이머가 기다림을 받지 않았다.
+  | "expiry_unwatched"
   | "stopped"
   | MixedFrameRejectReason;
 
@@ -117,6 +123,9 @@ export interface ExecutorSocketOptions {
   readonly timer: SocketTimer;
   // [0, 1)의 수. 밖의 값이면 0으로 본다(덜지 않는 쪽, 간격이 길어지는 쪽).
   readonly random: () => number;
+  // 감독 인증서의 만료를 지켜보는 시계와 타이머. now는 벽시계(ms)로 tls-client.ts에 넘긴 now와 같은 시계여야 한다(peerNotAfter와 견준다).
+  // timer는 다시 붙기의 timer와 같은 것이어도 된다. 남은 시간이 TIMER_MAX_MS보다 길면 그만큼씩 나눠 걸고 깨어날 때마다 다시 잰다.
+  readonly expiry: { readonly now: () => number; readonly timer: SocketTimer };
   // 기록용. 기다리지 않는다. 던지거나 돌려준 약속이 거절돼도 무시한다(연결의 수명을 바꾸지 않는다).
   readonly onEvent?: (event: SocketEvent) => void;
 }
@@ -285,9 +294,12 @@ class Socket implements ExecutorSocket {
       return;
     }
     this.state = "open";
-    const wire = new Wire(this, attempt, verified.socket, this.options.receive.maxQueuedBytes);
+    const wire = new Wire(this, attempt, verified.socket, this.options.receive.maxQueuedBytes, verified.peerNotAfter);
     this.current = wire;
     this.emit({ kind: "connected", attempt });
+    // 만료를 지켜보지 못하는 연결, 받은 때 이미 정각이 지난 연결은 link에 열지 않는다(맞춤 요청도 싣지 않는다). 맞추지 못한 연결이라 실패로 센다.
+    this.watchExpiry(wire);
+    if (wire.closed) return;
     // link.open은 동기로 맞춤 요청을 싣는다. 소켓 사건은 그 뒤 차례에만 오므로 connection을 쥐기 전에 프레임이 오지 않는다.
     let connection: Connection;
     try {
@@ -314,6 +326,7 @@ class Socket implements ExecutorSocket {
   shut(wire: Wire, reason: CloseReason): void {
     if (wire.closed) return;
     wire.closed = true;
+    this.unwatchExpiry(wire);
     wire.release();
     // 그 연결에서 받아 아직 쓰지 않은 값과, 그 연결에서 기다리던 take를 버린다.
     if (wire.connection !== null) {
@@ -332,6 +345,46 @@ class Socket implements ExecutorSocket {
     if (this.current !== wire) return;
     this.current = null;
     this.schedule();
+  }
+
+  // 감독 인증서의 만료 정각에 그 연결을 닫는다. 깨어날 때마다 시계로 다시 재므로 타이머가 일찍 부르거나 남은 시간을 나눠 걸어도
+  // 정각 전에는 닫지 않는다. 시계는 벽시계라 뒤로 가면 기다림이 그만큼 길어지고, 앞으로 뛰면 다음에 깰 때 닫는다.
+  private watchExpiry(wire: Wire): void {
+    if (wire.closed) return;
+    let left: number;
+    try {
+      left = wire.peerNotAfter - this.options.expiry.now();
+    } catch {
+      return this.shut(wire, "expiry_unwatched");
+    }
+    if (Number.isNaN(left)) return this.shut(wire, "expiry_unwatched");
+    if (!(left > 0)) return this.shut(wire, "peer_expired");
+    const token: { handle: unknown } = { handle: undefined };
+    wire.expiry = token;
+    try {
+      token.handle = this.options.expiry.timer.set(
+        () => {
+          if (wire.expiry !== token) return;
+          wire.expiry = null;
+          this.watchExpiry(wire);
+        },
+        Math.min(Math.ceil(left), TIMER_MAX_MS),
+      );
+    } catch {
+      wire.expiry = null;
+      this.shut(wire, "expiry_unwatched");
+    }
+  }
+
+  private unwatchExpiry(wire: Wire): void {
+    const watching = wire.expiry;
+    if (watching === null) return;
+    wire.expiry = null;
+    try {
+      this.options.expiry.timer.clear(watching.handle);
+    } catch {
+      // 표를 비웠으므로 늦게 불려도 아무 일이 없다
+    }
   }
 
   // 받은 프레임 하나의 처리가 끝났다. 지금 연결이 맞춤을 끝냈으면 간격을 처음으로 되돌린다.
@@ -413,6 +466,8 @@ class Wire implements Transport {
   closed = false;
   synced = false;
   connection: Connection | null = null;
+  // 걸어 둔 만료 기다림. 타이머가 늦게 불러도 이 표가 같을 때만 다시 잰다.
+  expiry: { readonly handle: unknown } | null = null;
   private readonly decoder: MixedFrameDecoder = createMixedFrameDecoder();
   // 받았지만 아직 receive에 넘기지 않은 틀과 그 바이트 수(접두 포함)의 합.
   private readonly queue: { readonly value: unknown; readonly bytes: number }[] = [];
@@ -424,6 +479,7 @@ class Wire implements Transport {
     readonly attempt: number,
     private readonly socket: RawSocket,
     private readonly maxQueuedBytes: number,
+    readonly peerNotAfter: number,
   ) {
     // tls-client가 핸드셰이크까지 건 error 처리는 한 번뿐이다. 붙은 뒤의 error가 처리 없이 던져지지 않게 바로 건다.
     socket.on("error", () => this.owner.shut(this, "socket_error"));

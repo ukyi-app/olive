@@ -32,6 +32,7 @@ export interface TlsServerOptions {
 export interface CertifiedExecutorConnection {
   readonly socket: tls.TLSSocket;
   readonly executor: Extract<TlsDeploymentIdentity, { kind: "executor" }>;
+  // 상대 인증서의 만료 시각. TLS는 맺은 연결의 기간을 다시 보지 않으므로 이 시각에 닫는 것은 받는 쪽(server.ts)의 일이다.
   readonly peerNotAfter: number;
 }
 

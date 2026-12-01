@@ -8,7 +8,7 @@ import { type Envelope, limits } from "../../src/contract/v1/index.ts";
 import { type CredentialInbox, createCredentialInbox } from "../../src/executor/credential-inbox.ts";
 import type { Connection, Transport } from "../../src/executor/link.ts";
 import type { StoreIo } from "../../src/executor/store.ts";
-import { createExecutorSocket, type ReceivePolicy, type ReconnectPolicy, type SocketEvent } from "../../src/executor/socket.ts";
+import { type CloseReason, createExecutorSocket, type ExecutorSocketOptions, type ReceivePolicy, type ReconnectPolicy, type SocketEvent } from "../../src/executor/socket.ts";
 import { startTlsServer, type TlsServer } from "../../src/supervisor/transport/tls-server.ts";
 import { createFrameDecoder, encodeCredentialFrame, encodeFrame, FRAME_MAX_BODY_BYTES, FRAME_PREFIX_BYTES, type MixedFrameDecoder } from "../../src/transport/framing.ts";
 import { KEEPALIVE_INITIAL_DELAY_MS, KEEPALIVE_OPTIONS } from "../../src/transport/keepalive.ts";
@@ -53,12 +53,12 @@ interface Peer {
   readonly got: Envelope[];
   closed: boolean;
 }
-async function supervisor(): Promise<{ server: TlsServer; peers: Peer[] }> {
+async function supervisor(leaf: Issued = pki.supervisor()): Promise<{ server: TlsServer; peers: Peer[] }> {
   const peers: Peer[] = [];
   const server = await startTlsServer({
     host: HOST,
     port: 0,
-    material: material(pki.supervisor()),
+    material: material(leaf),
     now: Date.now,
     onConnection: (c) => {
       const decoder = createFrameDecoder();
@@ -141,6 +141,9 @@ interface Setup {
   peers: Peer[];
   client: TlsClient;
   timer: FakeTimer;
+  // 감독 인증서의 만료를 지켜보는 시계(벽시계 흉내)와 타이머. 다시 붙기의 타이머와 따로 센다.
+  clock: { t: number };
+  expiryTimer: FakeTimer;
   events: SocketEvent[];
   opened: Opened[];
   socket: ReturnType<typeof made>;
@@ -155,13 +158,23 @@ function made(result: ReturnType<typeof createExecutorSocket>) {
 
 // port를 주지 않으면 감독 흉내를 새로 띄운다. 주면 그 포트로 붙는다(닫힌 포트 시험).
 // wrap은 소켓이 부르는 connect를 감싼다(시험이 붙기의 결과를 늦게 돌려준다).
+// supervisorLeaf는 감독 흉내의 인증서, clock은 만료를 지켜보는 시계의 값, expiry는 그 시계·타이머를 바꿔 끼운다(고장 시험).
 async function setup(
-  options: { port?: number; policy?: ReconnectPolicy; random?: () => number; io?: Partial<StoreIo>; wrap?: (client: TlsClient) => Pick<TlsClient, "connect"> } = {},
+  options: {
+    port?: number;
+    policy?: ReconnectPolicy;
+    random?: () => number;
+    io?: Partial<StoreIo>;
+    wrap?: (client: TlsClient) => Pick<TlsClient, "connect">;
+    supervisorLeaf?: Issued;
+    clock?: { t: number };
+    expiry?: Partial<ExecutorSocketOptions["expiry"]>;
+  } = {},
 ): Promise<Setup> {
   let peers: Peer[] = [];
   let port = options.port;
   if (port === undefined) {
-    const sup = await supervisor();
+    const sup = await supervisor(options.supervisorLeaf);
     port = sup.server.port;
     peers = sup.peers;
   }
@@ -169,6 +182,8 @@ async function setup(
   const client = createTlsClient({ address: HOST, port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: material(pki.executor()), now: Date.now });
   cleanup.push(() => client.close());
   const timer = new FakeTimer();
+  const clock = options.clock ?? { t: Date.now() };
+  const expiryTimer = new FakeTimer();
   const events: SocketEvent[] = [];
   const rec = recordingLink(r);
   const inbox = inboxFor(r);
@@ -189,11 +204,12 @@ async function setup(
       receive: RECEIVE,
       timer,
       random: options.random ?? (() => 0),
+      expiry: { now: () => clock.t, timer: expiryTimer, ...options.expiry },
       onEvent: (e) => events.push(e),
     }),
   );
   cleanup.push(() => socket.stop());
-  return { r, peers, client, timer, events, opened: rec.opened, socket, inbox, offered, fault: rec.fault };
+  return { r, peers, client, timer, clock, expiryTimer, events, opened: rec.opened, socket, inbox, offered, fault: rec.fault };
 }
 
 const kinds = (s: Setup) => s.events.map((e) => e.kind);
@@ -834,6 +850,7 @@ test("기록: 비동기 기록 콜백이 실패해도 처리되지 않은 거절
       receive: RECEIVE,
       timer,
       random: () => 0,
+      expiry: { now: Date.now, timer: new FakeTimer() },
       onEvent: () => {
         const failing = Promise.reject(new Error("기록 실패"));
         const then = failing.then.bind(failing);
@@ -860,6 +877,7 @@ test("기록: 비동기 기록 콜백이 실패해도 처리되지 않은 거절
 
 test("정책: 간격의 숫자가 범위 밖이면 소켓을 만들지 않고 구별된 거절을 낸다", async () => {
   const r = await rig({ syncTo: null });
+  const NO_EXPIRY = { now: Date.now, timer: new FakeTimer() };
   const client = { connect: () => Promise.reject(new Error("붙지 않는다")) };
   const bad: ReconnectPolicy[] = [
     { ...POLICY, initialDelayMs: 0 },
@@ -873,7 +891,7 @@ test("정책: 간격의 숫자가 범위 밖이면 소켓을 만들지 않고 �
     { ...POLICY, initialDelayMs: Number.NaN },
   ];
   for (const policy of bad) {
-    expect(createExecutorSocket({ client, link: r.link, inbox: inboxFor(r), policy, receive: RECEIVE, timer: new FakeTimer(), random: () => 0 }), JSON.stringify(policy)).toEqual({ ok: false, reason: "policy_rejected" });
+    expect(createExecutorSocket({ client, link: r.link, inbox: inboxFor(r), policy, receive: RECEIVE, timer: new FakeTimer(), random: () => 0, expiry: NO_EXPIRY }), JSON.stringify(policy)).toEqual({ ok: false, reason: "policy_rejected" });
   }
   // 받아 둘 양의 상한: 틀 하나의 최대 크기보다 작거나 정수가 아니면 거절한다.
   const badReceive: ReceivePolicy[] = [
@@ -883,9 +901,9 @@ test("정책: 간격의 숫자가 범위 밖이면 소켓을 만들지 않고 �
     { maxQueuedBytes: Number.POSITIVE_INFINITY },
   ];
   for (const receive of badReceive) {
-    expect(createExecutorSocket({ client, link: r.link, inbox: inboxFor(r), policy: POLICY, receive, timer: new FakeTimer(), random: () => 0 }), JSON.stringify(receive)).toEqual({ ok: false, reason: "policy_rejected" });
+    expect(createExecutorSocket({ client, link: r.link, inbox: inboxFor(r), policy: POLICY, receive, timer: new FakeTimer(), random: () => 0, expiry: NO_EXPIRY }), JSON.stringify(receive)).toEqual({ ok: false, reason: "policy_rejected" });
   }
-  expect(createExecutorSocket({ client, link: r.link, inbox: inboxFor(r), policy: POLICY, receive: RECEIVE, timer: new FakeTimer(), random: () => 0 }).ok).toBe(true);
+  expect(createExecutorSocket({ client, link: r.link, inbox: inboxFor(r), policy: POLICY, receive: RECEIVE, timer: new FakeTimer(), random: () => 0, expiry: NO_EXPIRY }).ok).toBe(true);
 });
 
 // 감독 흉내(tls-server.ts)는 keepalive를 켜지 않는다. 켜는 것은 실행기 소켓의 connected뿐이다.
@@ -1061,4 +1079,101 @@ test("keepalive: 같은 초기 옵션을 켠 다른 TLS 연결의 fd를 받으�
   expect(firstRaw[0]!.destroyed).toBe(false);
   await until(() => next.client.openConnections() === 0);
   expect(next.peers.flatMap((p) => p.got)).toEqual([]);
+});
+
+// 실제 TLS는 프로세스 시계로 기간을 보므로 감독 인증서의 만료는 실제 미래(초 단위로 자른 값)에 두고, 소켓의 시계만 옮긴다.
+const TIMER_MAX_MS = 2_147_483_647;
+function expiringSupervisor(fromNowMs = 120_000): { leaf: Issued; notAfter: number } {
+  const notAfter = Math.floor((Date.now() + fromNowMs) / 1000) * 1000;
+  return { leaf: pki.supervisor({ notAfter: new Date(notAfter) }), notAfter };
+}
+
+test("감독 인증서의 만료: 맞춘 연결을 만료 정각에 peer_expired로 닫고 처음 간격으로 다시 붙는다. 정각 전에 깨면 남은 시간으로 다시 건다", async () => {
+  const { leaf, notAfter } = expiringSupervisor();
+  const s = await setup({ supervisorLeaf: leaf, clock: { t: notAfter - 5_000 } });
+  s.socket.start();
+  const peer = await syncPeer(s, 0);
+  await until(() => kinds(s).includes("synced"));
+  expect(s.expiryTimer.waits.map((w) => w.ms)).toEqual([5_000]);
+  s.clock.t = notAfter - 1;
+  s.expiryTimer.waits[0]!.fire();
+  expect(s.expiryTimer.waits.map((w) => w.ms)).toEqual([5_000, 1]);
+  expect(closedReasons(s)).toEqual([]);
+  s.clock.t = notAfter;
+  s.expiryTimer.waits[1]!.fire();
+  expect(closedReasons(s)).toEqual(["peer_expired"]);
+  expect(s.r.link.live()).toBe(false);
+  expect(s.timer.waits.map((w) => w.ms)).toEqual([100]);
+  await until(() => peer.closed);
+  // 같은 감독 인증서로 다시 붙으면 TLS 판정은 통과해도(프로세스 시계로는 아직 기간 안) 소켓의 시계로 정각이 지났으므로 link에 열지 않는다.
+  s.timer.waits[0]!.fire();
+  await until(() => closedReasons(s).length === 2);
+  expect(closedReasons(s)).toEqual(["peer_expired", "peer_expired"]);
+  expect(s.opened).toHaveLength(1);
+  await until(() => s.timer.waits.length === 2);
+  expect(s.timer.waits.map((w) => w.ms)).toEqual([100, 200]);
+});
+
+test("감독 인증서의 만료: 남은 시간이 타이머 상한보다 길면 상한만큼 걸고 깨어 다시 잰다. 멈추면 걸어 둔 기다림을 거둔다", async () => {
+  const { leaf, notAfter } = expiringSupervisor(3_600_000);
+  const s = await setup({ supervisorLeaf: leaf, clock: { t: notAfter - TIMER_MAX_MS - 10_000 } });
+  s.socket.start();
+  await syncPeer(s, 0);
+  expect(s.expiryTimer.waits.map((w) => w.ms)).toEqual([TIMER_MAX_MS]);
+  s.clock.t += TIMER_MAX_MS;
+  s.expiryTimer.waits[0]!.fire();
+  expect(s.expiryTimer.waits.map((w) => w.ms)).toEqual([TIMER_MAX_MS, 10_000]);
+  expect(closedReasons(s)).toEqual([]);
+  await s.socket.stop();
+  expect(s.expiryTimer.waits[1]!.cleared).toBe(true);
+  expect(closedReasons(s)).toEqual(["stopped"]);
+  // 거둔 뒤 늦게 불려도 아무 일이 없다.
+  s.clock.t = notAfter;
+  s.expiryTimer.waits[1]!.fire();
+  expect(closedReasons(s)).toEqual(["stopped"]);
+});
+
+test("감독 인증서의 만료: 받은 때 이미 정각이면 link에 열지 않고 닫는다. 시계가 던지거나 타이머가 기다림을 받지 않아도 열지 않는다", async () => {
+  const { leaf, notAfter } = expiringSupervisor();
+  const cases: [CloseReason, Parameters<typeof setup>[0]][] = [
+    ["peer_expired", { clock: { t: notAfter } }],
+    [
+      "expiry_unwatched",
+      {
+        expiry: {
+          now: () => {
+            throw new Error("시계 고장");
+          },
+        },
+      },
+    ],
+    ["expiry_unwatched", { expiry: { now: () => Number.NaN } }],
+    [
+      "expiry_unwatched",
+      {
+        expiry: {
+          timer: {
+            set: () => {
+              throw new Error("타이머 고장");
+            },
+            clear: () => {},
+          },
+        },
+      },
+    ],
+  ];
+  for (const [reason, over] of cases) {
+    const s = await setup({ supervisorLeaf: leaf, ...over });
+    s.socket.start();
+    await until(() => s.timer.waits.length === 1);
+    expect(closedReasons(s), reason).toEqual([reason]);
+    expect(kinds(s).slice(0, 3)).toEqual(["connecting", "connected", "closed"]);
+    expect(s.opened).toHaveLength(0);
+    expect(s.r.link.live()).toBe(false);
+    // 맞추지 못한 연결이라 실패로 센다(처음 간격 100 다음은 200).
+    expect(s.timer.waits.map((w) => w.ms)).toEqual([100]);
+    await s.socket.stop();
+    // link.open이 맞춤 요청을 싣는 유일한 자리이므로 감독 흉내가 받은 틀도 없다(흉내가 그 연결을 받기 전에 끊겼을 수도 있다).
+    expect(s.peers.flatMap((p) => p.got)).toHaveLength(0);
+  }
 });

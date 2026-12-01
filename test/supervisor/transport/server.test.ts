@@ -222,8 +222,8 @@ function frame(envelope: unknown): Uint8Array {
 }
 
 // 실행기 하나가 붙는다. 서버가 그 연결을 연결 표에 연 뒤에 돌려준다(TLS 1.3에서는 클라이언트 쪽이 먼저 끝난다).
-async function connect(h: Harness): Promise<Peer> {
-  const client = createTlsClient({ address: HOST, port: h.server.port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: material(pki.executor()), now: Date.now });
+async function connect(h: Harness, leaf: Issued = pki.executor()): Promise<Peer> {
+  const client = createTlsClient({ address: HOST, port: h.server.port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: material(leaf), now: Date.now });
   cleanup.push(() => client.close());
   const before = h.notes.filter((n) => n.kind === "opened").length;
   const conn = await client.connect();
@@ -345,8 +345,8 @@ function onAccess(socket: object, name: string, before: () => void): void {
 }
 
 // 맞춤과 인사를 마친 연결.
-async function greet(h: Harness, keys: Keys, sender: string): Promise<Peer> {
-  const peer = await connect(h);
+async function greet(h: Harness, keys: Keys, sender: string, leaf?: Issued): Promise<Peer> {
+  const peer = await connect(h, leaf);
   peer.send(syncRequest(keys, sender, h.clock.t));
   await until(() => peer.frames.length === 1);
   expect(peer.frames[0]!.header.action).toBe("stop_sync_reply");
@@ -2022,5 +2022,78 @@ describe("(7) 반쯤 열린 연결: 서버 쪽 소켓의 keepalive 간격·횟�
     // 감싸기를 되돌린 뒤의 연결은 정상으로 열린다.
     const next = await connect(h);
     expect(optionsOf(serverSocket(h, next))).toEqual({ ...KEEPALIVE_OPTIONS });
+  });
+});
+
+// 실제 TLS는 프로세스 시계로 기간을 보므로 만료는 실제 미래(초 단위로 자른 값)에 두고, 서버의 시계만 그 정각으로 옮긴다.
+function shortLived(): { leaf: Issued; notAfter: number } {
+  const notAfter = Math.floor((Date.now() + 120_000) / 1000) * 1000;
+  return { leaf: pki.executor({ notAfter: new Date(notAfter) }), notAfter };
+}
+
+describe("(8) 상대 인증서의 기간: 만료 정각부터 그 연결을 믿지 않는다", () => {
+  test("박자: 만료 1ms 전의 tick은 그대로 두고, 정각의 tick이 peer_expired로 닫고 철회를 전한다", async () => {
+    const h = await start();
+    const { leaf, notAfter } = shortLived();
+    const peer = await greet(h, K1, R1, leaf);
+    expect(h.server.recognized(R1)).toBe(peer.id);
+    h.clock.t = notAfter - 1;
+    h.server.tick();
+    expect(phaseOf(h, peer)).toBe("greeted");
+    expect(h.closedNotes(peer.id)).toEqual([]);
+    h.clock.t = notAfter;
+    h.server.tick();
+    expect(h.closedNotes(peer.id)).toEqual([{ kind: "closed", connection: peer.id, cause: "peer_expired" }]);
+    expect(h.delivered.filter((o) => o.kind === "withdrawn" && o.connection === peer.id)).toHaveLength(1);
+    expect(h.server.recognized(R1)).toBeNull();
+    expect(h.server.closeConnection(peer.id)).toEqual({ kind: "not_open" });
+    await until(() => peer.closed());
+  });
+
+  test("받기: 만료 정각 이후에 온 바이트는 판단에 닿지 않고(nonce도 쓰지 않는다) 그 연결을 peer_expired로 닫는다", async () => {
+    const h = await start();
+    const { leaf, notAfter } = shortLived();
+    const peer = await greet(h, K1, R1, leaf);
+    const nonceCalls = h.nonces.calls.length;
+    const forwards = h.delivered.filter((o) => o.kind === "forward").length;
+    h.clock.t = notAfter;
+    peer.send(statusReport(K1, R1, h.clock.t));
+    await until(() => peer.closed());
+    expect(h.closedNotes(peer.id)).toEqual([{ kind: "closed", connection: peer.id, cause: "peer_expired" }]);
+    expect(h.nonces.calls.length).toBe(nonceCalls);
+    expect(h.delivered.filter((o) => o.kind === "forward").length).toBe(forwards);
+    expect(h.delivered.filter((o) => o.kind === "withdrawn" && o.connection === peer.id)).toHaveLength(1);
+  });
+
+  test("받아들이기: TLS 판정 뒤 서버가 읽은 시각이 만료 정각이면 판단에 열지 않고 rejected_tls(expired)만 남긴다", async () => {
+    const h = await start();
+    const { leaf, notAfter } = shortLived();
+    // 첫 읽기는 tls-server.ts의 상대 판정, 둘째 읽기는 판단에 열기 전 서버의 받은 시각이다.
+    h.clock.t = notAfter - 1;
+    let reads = 0;
+    h.onClock = () => {
+      if (++reads === 2) h.clock.t = notAfter;
+    };
+    const client = createTlsClient({ address: HOST, port: h.server.port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: material(leaf), now: Date.now });
+    cleanup.push(() => client.close());
+    const conn = await client.connect();
+    conn.socket.on("error", () => {});
+    await until(() => h.notes.length > 0);
+    await until(() => conn.socket.destroyed);
+    expect(h.notes).toEqual([{ kind: "rejected_tls", reason: "expired" }]);
+    expect(h.server.table().get(1)).toBeUndefined();
+    expect(h.delivered).toEqual([]);
+  });
+
+  test("만료가 다른 두 연결: 정각이 된 쪽만 닫고 다른 쪽은 그대로 인정한다", async () => {
+    const h = await start();
+    const { leaf, notAfter } = shortLived();
+    const short = await greet(h, K1, R1, leaf);
+    const long = await greet(h, K2, R2);
+    h.clock.t = notAfter;
+    h.server.tick();
+    expect(h.closedNotes(short.id)).toEqual([{ kind: "closed", connection: short.id, cause: "peer_expired" }]);
+    expect(h.closedNotes(long.id)).toEqual([]);
+    expect(h.server.recognized(R2)).toBe(long.id);
   });
 });

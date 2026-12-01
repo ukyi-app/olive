@@ -36,7 +36,7 @@ export interface TlsClientOptions {
 export interface VerifiedSupervisorConnection {
   readonly socket: tls.TLSSocket;
   readonly supervisor: TlsDeploymentIdentity;
-  // 감독 인증서의 만료 시각. 그 전에 다시 붙는 것은 부르는 쪽의 일이다.
+  // 감독 인증서의 만료 시각. TLS는 맺은 연결의 기간을 다시 보지 않으므로 이 시각에 닫는 것은 부르는 쪽(executor/socket.ts)의 일이다.
   readonly peerNotAfter: number;
   // 이 소켓의 실제 close 사건에서 풀리며, 그때는 이미 openConnections()의 집계에서 빠져 있다. 거절되지 않는다.
   // 클라이언트 전체를 close()하면 집계는 실제 close 사건보다 먼저 0이 된다(live.clear()).

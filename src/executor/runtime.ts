@@ -909,17 +909,20 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
     close: () => client.close(),
   };
 
+  const socketTimer = {
+    set: (callback: () => void, ms: number) => deps.setTimer(ms, callback),
+    clear: (handle: unknown) => (handle as () => void)(),
+  };
   const created = createExecutorSocket({
     client: gatedClient,
     link: guardedLink,
     inbox,
     policy: settings.reconnect,
     receive: settings.receive,
-    timer: {
-      set: (callback, ms) => deps.setTimer(ms, callback),
-      clear: (handle) => (handle as () => void)(),
-    },
+    timer: socketTimer,
     random: deps.random,
+    // tls-client에 넘긴 now와 같은 벽시계다(감독 인증서의 peerNotAfter와 견준다).
+    expiry: { now: deps.wallNow, timer: socketTimer },
     onEvent,
   });
   if (!created.ok) {
