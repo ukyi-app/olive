@@ -1,4 +1,4 @@
-// 판 12의 현관 사실 둘(승인 변화·게시 변화)의 적용: 받은 효과 줄 기록 → 사실 줄 → recorded 확정이 한 트랜잭션이고, 모르는 대상(D-214)은
+// 판 13의 현관 사실 둘(승인 변화·게시 변화)의 적용: 받은 효과 줄 기록 → 사실 줄 → recorded 확정이 한 트랜잭션이고, 모르는 대상(D-214)은
 // recorded로 적되 아무것에도 적용하지 않는다. 대상마다 늦은 순번을 버리고, 승인의 유효는 지금 정지 세대와 대조한다(D-81). 게시의 applied
 // posted·not_posted는 아직 확정되지 않은 게시 연결을 확정한다. ID·digest·시각은 이 시험이 지어낸 값이다.
 import { Database } from "bun:sqlite";
@@ -19,8 +19,8 @@ import {
 import { ledgerAnswers } from "../../src/supervisor/frontdoor/answers.ts";
 import { digest, grant, id, must, NOW, open, ready, tempPath } from "./helpers.ts";
 
-// 판 12의 이관 파일. 판 번호가 바뀌면 이 이름과 ledger-v12.test.ts의 이름만 바꾼다.
-const FILE = "0012-frontdoor-facts.sql";
+// 판 13의 이관 파일. 판 번호가 바뀌면 이 이름과 ledger-v13.test.ts의 이름만 바꾼다.
+const FILE = "0013-frontdoor-facts.sql";
 const FACTS_VERSION = loadMigrations().findIndex((m) => m.name === FILE) + 1;
 const FRONT = "front-door";
 const RECORDED = { state: "confirmed", result: { outcome: "recorded" } } as const;
@@ -413,7 +413,7 @@ test("트리거: 직접 SQL로도 받은 pending 줄 없이·맞지 않는 판�
   });
 });
 
-test("입력의 꼴: 틀리면 트랜잭션을 열기 전에 LedgerInputError이고 아무것도 적지 않는다. 판 12 전의 장부는 transition_denied, 읽기는 기록 없음이다", () => {
+test("입력의 꼴: 틀리면 트랜잭션을 열기 전에 LedgerInputError이고 아무것도 적지 않는다. 판 13 전의 장부는 transition_denied, 읽기는 기록 없음이다", () => {
   const ledger = ready(open(tempPath()));
   const card = id();
   for (const bad of [
@@ -449,7 +449,7 @@ test("입력의 꼴: 틀리면 트랜잭션을 열기 전에 LedgerInputError이
   expect(old.frontDoorPublicationFact({ sender: FRONT, publicationJobId: card })).toEqual({ known: true, value: null });
 });
 
-test("대조: 장부의 사실 상태 목록은 계약(events.ts)의 목록과 같고, 판 12의 CHECK 목록과도 같다", () => {
+test("대조: 장부의 사실 상태 목록은 계약(events.ts)의 목록과 같고, 판 13의 CHECK 목록과도 같다", () => {
   expect([...APPROVAL_FACT_STATES]).toEqual([...APPROVAL_STATES]);
   expect([...PUBLICATION_FACT_STATES]).toEqual([...PUBLICATION_STATES]);
   const sql = readFileSync(join(MIGRATIONS_DIR, FILE), "utf8");
