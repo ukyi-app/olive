@@ -220,6 +220,16 @@ const linkReach = (source: string): string[] => [
   ...(sealCalls(source) === FRONT_DOOR_LINK_SEALS.length ? [] : ["seal_count"]),
 ];
 
+// 실제 현관의 조립. 감독의 v2 봉하기 포트와 현관 공개 키 포트를 부르지 않고 링크에 그대로 넘긴다(봉하는 자리는 위 목록의 링크 하나).
+const BOOT = "src/supervisor/runtime/boot.ts";
+
+test("정적: 조립은 v2 봉하기 포트를 부르지 않고 현관 링크에 그대로 넘긴다", () => {
+  expect(sealCalls(src(BOOT))).toBe(0);
+  expect(src(BOOT).match(/\bseal: liveFront\.seal,/g)?.length).toBe(1);
+  expect(src(BOOT).match(/\bfrontDoorKey: liveFront\.frontDoorKey,/g)?.length).toBe(1);
+  expect(/\bliveFront\.seal\s*\(/.test(src(BOOT))).toBe(false);
+});
+
 test("정적: 현관 연결은 고정한 여섯 줄로만 모듈을 읽고 v2 키 포트로 한 번 봉하며, v1 서명·배정·시작 봉투의 글자가 없다", () => {
   expect(linkReach(src(FRONT_DOOR_LINK))).toEqual([]);
   const lines = src(FRONT_DOOR_LINK).split("\n").map((line) => line.trim());

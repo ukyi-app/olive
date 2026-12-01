@@ -220,6 +220,12 @@ function constraintRefusal(error: unknown): Refusal | undefined {
   return "invariant_violation";
 }
 
+// 풀기 묶음의 답에 이번에 refused로 확정한 까닭을 붙인다. 재전달(existing)·conflict와 다른 결과에는 붙이지 않는다.
+function withRefusal(result: FrontDoorApplied, because: FrontDoorReleaseRefusal | null): FrontDoorApplied {
+  if (!result.ok || result.outcome !== "applied" || result.job.outcome !== "refused" || because === null) return result;
+  return { ...result, refusedBecause: because };
+}
+
 // 현관 사실의 순번: 계약은 1부터다(0과 음수·소수는 LedgerInputError).
 function factSeq(value: unknown): number {
   const seq = count(value, "seq");
@@ -848,7 +854,26 @@ export interface FrontDoorPrepared {
 
 // 현관 효과 적용의 답. applied: 이번에 기록·적용·확정했다. existing: 같은 본문의 작업이 이미 확정돼 있어 다시 적용하지 않았다.
 // conflict: 같은 (보낸 쪽, job_id)에 다른 동작이나 본문이 기록돼 있어 아무것도 하지 않았다. 셋 다 job은 그 job_id의 장부 줄이다.
-export type FrontDoorApplied = { ok: true; outcome: "applied" | "existing" | "conflict"; job: FrontDoorReceivedJob } | Refused;
+// refusedBecause는 풀기 묶음(준비·확정)이 이번에 refused로 확정했을 때만 있는 내부 칸이다(아래 FRONTDOOR_RELEASE_REFUSALS). 계약 결과는
+// refused 하나 그대로이고 장부에 적지 않는다: 같은 작업의 재전달(existing)에는 없다.
+export type FrontDoorApplied = { ok: true; outcome: "applied" | "existing" | "conflict"; job: FrontDoorReceivedJob; refusedBecause?: FrontDoorReleaseRefusal } | Refused;
+
+// 풀기 묶음이 refused로 확정할 때 처음 걸린 조건. 감독이 기록 한 줄로만 남긴다(운영자가 막는 것을 찾는 실마리).
+// ledger_failed: 장부 실패. stop_mismatch: 정지 기록이 없거나 세대가 G가 아니거나 정지 중이 아님. snapshot_hold: 사본 대조 전.
+// blocking_run: 종료 확인 없이 자리를 쥔 실행. slot_hold: 자리를 막는 점유 관측. stop_preparing: 열린 정지 준비(정지가 이긴다).
+// epoch_exhausted: 실행 세대가 안전 정수의 끝. prepared_mismatch: 열린 칸이 G·E의 풀기 준비가 아님. epoch_mismatch: 실행 세대가 E - 1이 아님.
+export const FRONTDOOR_RELEASE_REFUSALS = [
+  "ledger_failed",
+  "stop_mismatch",
+  "snapshot_hold",
+  "blocking_run",
+  "slot_hold",
+  "stop_preparing",
+  "epoch_exhausted",
+  "prepared_mismatch",
+  "epoch_mismatch",
+] as const;
+export type FrontDoorReleaseRefusal = (typeof FRONTDOOR_RELEASE_REFUSALS)[number];
 
 // 현관이 알린 사실 둘(판 13)의 상태 목록. 계약 events.ts의 APPROVAL_STATES·PUBLICATION_STATES와 같고 판 13의 CHECK와도 같다
 // (test/ledger/frontdoor-facts.test.ts가 계약과 이관 파일로 대조한다).
@@ -4973,15 +4998,21 @@ export class Ledger {
     const digest = str(v.requestDigest, SHA256, "requestDigest");
     const generation = count(v.stopGeneration, "stopGeneration");
     const now = time(v.now, "now");
-    return this.#write("frontdoor_release_prepare", "continue", () =>
+    const why: { value: FrontDoorReleaseRefusal | null } = { value: null };
+    const refuse = (because: FrontDoorReleaseRefusal) => {
+      why.value = because;
+      return "refused";
+    };
+    const result = this.#write("frontdoor_release_prepare", "continue", () =>
       this.#applyFrontDoor(sender, jobId, "release_prepare", digest, now, () => {
         if (!this.#preparedSlot) throw new Refuse("transition_denied");
         const stop = this.#stopRow();
-        if (this.#releaseBlocked(stop, generation)) return "refused";
+        const blocked = this.#releaseBlocked(stop, generation);
+        if (blocked !== null) return refuse(blocked);
         const open = this.#openPrepared(stop);
-        if (open?.kind === "stop") return "refused";
+        if (open?.kind === "stop") return refuse("stop_preparing");
         const epoch = this.#epoch();
-        if (epoch >= Number.MAX_SAFE_INTEGER) return "refused";
+        if (epoch >= Number.MAX_SAFE_INTEGER) return refuse("epoch_exhausted");
         const execution = epoch + 1;
         if (!(open?.kind === "release" && open.executionGeneration === execution)) {
           const exists = this.#db.query("SELECT 1 AS x FROM frontdoor_prepared WHERE id = 1").get() !== null;
@@ -4999,6 +5030,7 @@ export class Ledger {
         return { outcome: "prepared", executionGeneration: execution };
       }),
     );
+    return withRefusal(result, why.value);
   }
 
   // 풀기 확정 (G, E). 재검사(#releaseBlocked)를 지나고, 열린 칸이 G·E의 풀기 준비이며(낡지 않음: G = 지금 세대이고 정지 중), 실행 세대가
@@ -5013,14 +5045,20 @@ export class Ledger {
     const generation = count(v.stopGeneration, "stopGeneration");
     const execution = count(v.executionGeneration, "executionGeneration");
     const now = time(v.now, "now");
+    const why: { value: FrontDoorReleaseRefusal | null } = { value: null };
+    const refuse = (because: FrontDoorReleaseRefusal) => {
+      why.value = because;
+      return "refused";
+    };
     const result = this.#write("frontdoor_release_commit", "continue", () =>
       this.#applyFrontDoor(sender, jobId, "release_commit", digest, now, () => {
         if (!this.#preparedSlot) throw new Refuse("transition_denied");
         const stop = this.#stopRow();
-        if (this.#releaseBlocked(stop, generation)) return "refused";
+        const blocked = this.#releaseBlocked(stop, generation);
+        if (blocked !== null) return refuse(blocked);
         const open = this.#openPrepared(stop);
-        if (open?.kind !== "release" || open.stopGeneration !== generation || open.executionGeneration !== execution) return "refused";
-        if (this.#epoch() !== execution - 1) return "refused";
+        if (open?.kind !== "release" || open.stopGeneration !== generation || open.executionGeneration !== execution) return refuse("prepared_mismatch");
+        if (this.#epoch() !== execution - 1) return refuse("epoch_mismatch");
         // 실행 세대를 올리는 자리는 여기 하나다. 바로 앞 값에서만 올리고, 판 1의 트리거(run_epoch_monotonic)가 원 SQL의 낮추기도 막는다.
         const raised = this.#db.query("UPDATE run_epoch SET generation = ? WHERE id = 1 AND generation = ?").run(execution, execution - 1).changes;
         if (raised !== 1) throw new Refuse("invariant_violation");
@@ -5031,7 +5069,7 @@ export class Ledger {
     );
     // #writeStop이 정지 여부가 바뀔 때 커밋 전에 이미 허가를 버렸다. 커밋 뒤에도 버린 쪽임을 releaseStop과 같은 꼴로 둔다.
     if (result.ok && result.outcome === "applied" && result.job.outcome === "released") this.#revokeIntake();
-    return result;
+    return withRefusal(result, why.value);
   }
 
   // 풀기를 진행하지 않는 장부의 사실. 감독이 자기 장부로만 볼 수 있는 것을 본다: 장부 실패, 정지 기록이 G·정지 중이 아님, 사본
@@ -5041,15 +5079,15 @@ export class Ledger {
   // 올라도 결과 판정·확정·정리가 이어진다. 대기 실행(queued)도 막지 않는다: 실행 세대가 오르면 시작되지 않는다(run_generation_stale).
   // 실행 파드 0개·정책 revision은 CLI가 본다.
   // 함정: 막는 실행은 종료 영수증, 관리자 닫기(D-91), 점유 관측 풀기로 자리를 놓기 전까지 풀기를 계속 refused로 만든다(닫힌 쪽).
-  #releaseBlocked(stop: StopRecord | null, generation: number): boolean {
-    if (this.#broken !== null) return true;
-    if (stop === null || stop.generation !== generation || !stop.stopped) return true;
-    if (this.#snapshotHeld()) return true;
+  // 돌려주는 값은 처음 걸린 조건이고 null이면 막지 않는다(차례: 장부 실패 → 정지 기록 → 사본 → 실행 → 점유 관측).
+  #releaseBlocked(stop: StopRecord | null, generation: number): FrontDoorReleaseRefusal | null {
+    if (this.#broken !== null) return "ledger_failed";
+    if (stop === null || stop.generation !== generation || !stop.stopped) return "stop_mismatch";
+    if (this.#snapshotHeld()) return "snapshot_hold";
     const blocking = RELEASE_BLOCKING.map(() => "?").join(", ");
-    const held = this.#db
-      .query(`SELECT 1 AS x FROM runs WHERE state IN (${blocking}) UNION ALL SELECT 1 AS x FROM slot_holds WHERE holds_slot = 1 LIMIT 1`)
-      .get(...RELEASE_BLOCKING);
-    return held !== null;
+    if (this.#db.query(`SELECT 1 AS x FROM runs WHERE state IN (${blocking}) LIMIT 1`).get(...RELEASE_BLOCKING) !== null) return "blocking_run";
+    if (this.#db.query("SELECT 1 AS x FROM slot_holds WHERE holds_slot = 1 LIMIT 1").get() !== null) return "slot_hold";
+    return null;
   }
 
   // 받아 두고 아직 확정하지 않은 준비(계약의 generations.stop.prepared를 만드는 값). 낡은 칸은 없음이다: 정지 준비는 지금 정지 세대보다

@@ -27,6 +27,9 @@ import { createQueryBook } from "../../../src/supervisor/runtime/query-book.ts";
 import { createSharedClock, type SharedClock } from "../../../src/supervisor/runtime/shared-clock.ts";
 import { createWireSink, type WireSinkPorts } from "../../../src/supervisor/runtime/sink.ts";
 import type { ConnectionServer, ConnectionServerOptions, MaterialReload, StartResult } from "../../../src/supervisor/transport/server.ts";
+import { type IntakeGate, type LedgerEffects, ledgerAuthority, ledgerEffects } from "../../../src/supervisor/frontdoor/effects.ts";
+import { createFrontDoorLink, type FrontDoorLink, type FrontDoorLinkDeps } from "../../../src/supervisor/frontdoor/link.ts";
+import { createFrontDoorReceiver, type FrontDoorReceiver, type FrontDoorSocketOptions } from "../../../src/supervisor/transport/frontdoor-socket.ts";
 import type { RawTlsMaterial } from "../../../src/transport/tls-policy.ts";
 import { Restorer } from "../../../src/ledger/index.ts";
 import { tempDir } from "../../ledger/helpers.ts";
@@ -146,6 +149,11 @@ export interface Captured {
   beatPorts?: Partial<Record<"linkLoss" | "resultCheck" | "life" | "resend" | "unreceived" | "assign", { readonly beatValid?: () => boolean }>>;
   pumps: number;
   delivers: number;
+  // 실제 현관의 처리기·권위 값·수신·링크(만든 차례대로).
+  frontEffects?: { value: LedgerEffects; now: () => number }[];
+  frontAuthority?: { gate: IntakeGate; value: ReturnType<typeof ledgerAuthority> }[];
+  frontReceiver?: { value: FrontDoorReceiver; options: FrontDoorSocketOptions };
+  frontLinks?: { value: FrontDoorLink; deps: FrontDoorLinkDeps }[];
 }
 
 export function capturingMakers(captured: Captured, trace: Trace, over: Partial<SupervisorMakers> = {}): SupervisorMakers {
@@ -221,6 +229,26 @@ export function capturingMakers(captured: Captured, trace: Trace, over: Partial<
         (captured.beatPorts ??= {}).assign = ports;
         return assignAndStartTick(ports, policy, now);
       },
+    },
+    frontDoorEffects: (ledger, now, observe) => {
+      const value = ledgerEffects(ledger, now, observe);
+      (captured.frontEffects ??= []).push({ value, now });
+      return value;
+    },
+    frontDoorAuthority: (ledger, gate) => {
+      const value = ledgerAuthority(ledger, gate);
+      (captured.frontAuthority ??= []).push({ gate, value });
+      return value;
+    },
+    frontDoorReceiver: (options) => {
+      const value = createFrontDoorReceiver(options);
+      captured.frontReceiver = { value, options };
+      return value;
+    },
+    frontDoorLink: (deps) => {
+      const value = createFrontDoorLink(deps);
+      (captured.frontLinks ??= []).push({ value, deps });
+      return value;
     },
     ...over,
   };

@@ -1,0 +1,317 @@
+// 실제 현관을 고른 조립(boot.ts의 LiveFrontDoor): 연결마다 현관 링크(같은 장부 시계·조립의 접수 문·장부 nonce·프로세스에 하나인 처리기),
+// 복원 포트·2단계 이웃 행을 그 링크로, D-221의 래치 예외(정지 준비·정지 확정은 닫힌 채 계속, 풀기 확정만 100, 그 밖의 폐기는 96),
+// 풀기 확정의 바로 답을 실은 뒤에만 끝내기, 풀기 거절 까닭의 기록, D-222의 필수 이웃. 장부는 실제 임시 장부, 서버는 가짜, 현관 수신은
+// 시험이 쥔 대역(링크는 조립이 넘긴 createLink로 만든다), 현관 봉투는 시험 키로 계약의 seal이 봉한다.
+import { describe, expect, test } from "bun:test";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { type Envelope, FRONTDOOR_CONTRACT } from "../../../src/contract/v2/index.ts";
+import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
+import { type LiveFrontDoor, type RunningSupervisor, SUPERVISOR_EXIT } from "../../../src/supervisor/runtime/boot.ts";
+import type { FrontDoorReceiver, FrontDoorSend } from "../../../src/supervisor/transport/frontdoor-socket.ts";
+import { type World, world } from "./boot-world.ts";
+
+const NAMESPACE = "olive";
+const POLICY = "policy-1";
+
+interface Front {
+  readonly w: World;
+  readonly live: LiveFrontDoor;
+  // 감독이 이 연결에 실은 봉투(차례대로).
+  readonly sent: Envelope[];
+  // 이 함수가 약속을 돌려주면 그 봉투의 싣기는 그 약속이 풀릴 때 끝난다(로컬 쓰기의 끝을 늦춘다).
+  hold: ((envelope: Envelope) => Promise<void> | undefined) | null;
+  // 현관의 권위 정지 기록(감독이 stop_record_lookup으로 물으면 이 값으로 답한다).
+  record: { state: "absent" } | { state: "recorded"; generation: number; stopped: boolean };
+  link: FrontDoorLink | null;
+  connect(): Promise<FrontDoorLink>;
+  effect(action: string, body: Record<string, unknown>): Promise<unknown>;
+}
+
+const flushAll = async (w: World) => {
+  for (let i = 0; i < 5; i += 1) await w.time.flush();
+};
+
+// 실제 현관을 고른 세계. 현관 수신은 시험이 쥔 대역이고, 링크는 조립이 넘긴 createLink(조립의 배선 그대로)로 만든다.
+function frontWorld(over: { otherPeers?: string[]; namespace?: string } = {}): Front {
+  const supervisor = generateKeyPairSync("ed25519");
+  const front = generateKeyPairSync("ed25519");
+  const live: LiveFrontDoor = {
+    kind: "live",
+    namespace: over.namespace ?? NAMESPACE,
+    seal: (input) => FRONTDOOR_CONTRACT.seal(input, supervisor.privateKey),
+    frontDoorKey: () => front.publicKey,
+  };
+  let createLink: ((send: FrontDoorSend) => FrontDoorLink) | null = null;
+  const state = {} as Front;
+  const receiver: FrontDoorReceiver = {
+    admit: () => {
+      throw new Error("시험은 소켓을 넘기지 않는다");
+    },
+    current: () => state.link ?? undefined,
+    tick: () => {},
+    retrust: () => 0,
+    close: () => {},
+  };
+  const w = world({
+    settings: { otherPeers: over.otherPeers ?? ["front-door"] },
+    deps: { frontDoor: live },
+    makers: {
+      frontDoorReceiver: (options) => {
+        createLink = options.createLink;
+        w.captured.frontReceiver = { value: receiver, options };
+        return receiver;
+      },
+    },
+  });
+  const seal = (action: string, body: unknown): Envelope =>
+    FRONTDOOR_CONTRACT.seal(
+      { sender: "front-door", recipient: "supervisor", action, request_id: randomUUID(), issued_at: w.wall - 1_000, nonce: randomBytes(16).toString("hex"), body },
+      front.privateKey,
+    );
+  Object.assign(state, {
+    w,
+    live,
+    sent: [],
+    hold: null,
+    record: { state: "recorded", generation: 3, stopped: false },
+    link: null,
+    async connect() {
+      if (createLink === null) throw new Error("수신을 만들지 않았다");
+      const made: FrontDoorLink = createLink((envelope) => {
+        state.sent.push(envelope);
+        w.trace.push(`front_send:${envelope.header.action}`);
+        // 감독의 정지 기록 조회에는 현관이 곧바로 답한다.
+        if (envelope.header.action === "stop_record_lookup") {
+          const reply = seal("stop_record", { in_reply_to: envelope.header.request_id, record: state.record });
+          queueMicrotask(() => void made.receive(reply));
+        }
+        return state.hold?.(envelope) ?? Promise.resolve();
+      });
+      const shook = (await made.receive(seal("handshake", { policy_revision: POLICY }))) as { kind: string; replied: boolean };
+      expect(shook).toMatchObject({ kind: "handshake", replied: true });
+      state.link = made;
+      return made;
+    },
+    effect: (action: string, body: Record<string, unknown>) => state.link!.receive(seal(action, body)),
+  });
+  return state;
+}
+
+async function started(f: Front): Promise<RunningSupervisor> {
+  const result = await f.w.boot();
+  if (!result.ok) throw new Error(`기동하지 못했다: ${result.step} ${result.reason}`);
+  await f.connect();
+  return result.running;
+}
+
+async function untilOpen(w: World): Promise<void> {
+  for (let i = 0; i < 30 && !w.events.some((e) => e.event === "restore_step" && e.fields.step === 5); i += 1) await w.time.advance(w.settings.timing.beatEveryMs);
+  expect(w.events.find((e) => e.event === "restore_step" && e.fields.step === 5)?.fields).toEqual({ step: 5, intakeMayOpen: true, closedBecause: "" });
+}
+
+const beats = (w: World) => w.events.filter((e) => e.event === "beat").length;
+const fatal = (w: World) => w.events.find((e) => e.event === "fatal")?.fields ?? null;
+const jobStatusFor = (f: Front, jobId: string) => f.sent.find((e) => e.header.action === "job_status" && (e.body as { job_id?: unknown }).job_id === jobId);
+
+// 정지 준비 → 정지 확정. 받은 허가는 정지 준비에서 버려진다.
+async function stopAt(f: Front, generation: number) {
+  const prepare = { job_id: randomUUID(), stop_generation: generation };
+  expect(await f.effect("stop_prepare", prepare)).toMatchObject({ kind: "effect", status: { state: "confirmed", result: { outcome: "prepared" } }, sent: true });
+  await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+  const commit = { job_id: randomUUID(), stop_generation: generation };
+  expect(await f.effect("stop_commit", commit)).toMatchObject({ kind: "effect", status: { state: "confirmed", result: { outcome: "stopped" } }, sent: true });
+  await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+}
+
+describe("링크 배선(같은 객체)", () => {
+  test("링크·처리기·현관 수신·연결 서버의 시계는 장부 시계 하나, 권위 값의 접수 문은 조립의 intake 그대로, 처리기·nonce는 연결마다 같은 것", async () => {
+    const f = frontWorld();
+    const running = await started(f);
+    await f.connect();
+    const c = f.w.captured;
+    const links = c.frontLinks!;
+    expect(links.length).toBe(2);
+    const options = f.w.fake.options!;
+    // 시계: 연결 서버의 clock과 같은 함수(장부 시계)를 수신·링크·처리기가 받는다.
+    expect(c.frontReceiver!.options.clock).toBe(options.clock);
+    for (const link of links) expect(link.deps.now).toBe(options.clock);
+    expect(c.frontEffects!.length).toBe(1);
+    expect(c.frontEffects![0]!.now).toBe(options.clock);
+    // 처리기는 프로세스에 하나: 두 링크가 같은 처리기를 받는다.
+    for (const link of links) expect(link.deps.effects).toBe(c.frontEffects![0]!.value);
+    // 권위 값: 조립의 접수 문(박자가 받는 intake) 그 객체다. 장부의 intakeOpen 같은 낡은 값이 아니다.
+    expect(c.frontAuthority!.length).toBe(1);
+    await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    await untilOpen(f.w);
+    await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    const intake = (c.beatPorts!.resultCheck as unknown as { intake: unknown }).intake;
+    expect(intake).toBeDefined();
+    expect<unknown>(c.frontAuthority![0]!.gate).toBe(intake);
+    for (const link of links) expect(link.deps.authority).toBe(c.frontAuthority![0]!.value);
+    // nonce는 연결마다 같은 저장소이고 장부의 것이다(재시작에도 남는다): 링크가 받은 인사의 nonce를 장부가 이미 썼다고 답한다.
+    expect(links[0]!.deps.nonces).toBe(links[1]!.deps.nonces);
+    const spent = f.w.opened!.nonceStore();
+    const anyNonce = randomBytes(16).toString("hex");
+    expect(spent.consume("front-door", anyNonce, f.w.wall + 60_000)).toBe(true);
+    expect(await links[0]!.deps.nonces.consume("front-door", anyNonce, f.w.wall + 60_000)).toBe(false);
+    // 연결 서버가 받은 현관 수신과 네임스페이스.
+    expect(options.frontDoor).toBe(c.frontReceiver!.value);
+    expect(options.frontDoorNamespace).toBe(NAMESPACE);
+    expect(await running.stop()).toBe(0);
+  });
+
+  test("복원: 1단계의 정지 기록은 링크로 현관에 묻고, 권위 값의 정지 세대는 장부의 정지 기록(복원기의 stopGeneration)이다. 2단계 이웃 행은 링크의 행 하나", async () => {
+    const f = frontWorld();
+    f.record = { state: "recorded", generation: 4, stopped: false };
+    const running = await started(f);
+    // 인사 전 연결에는 묻지 않는다: 링크가 없으면 1단계는 모름(다음 주기에 다시)이다.
+    await untilOpen(f.w);
+    expect(f.sent.filter((e) => e.header.action === "stop_record_lookup").length).toBeGreaterThanOrEqual(1);
+    expect(f.w.captured.restorer!.requiredPeers).toEqual(["front-door"]);
+    const restorer = f.w.captured.restorer!.value;
+    expect(restorer.stopGeneration()).toBe(4);
+    const authority = f.w.captured.frontAuthority![0]!.value();
+    expect(authority.intakeOpen).toBe(true);
+    expect(authority.generations.stop).toEqual({ known: true, current: 4, prepared: null });
+    expect(await running.stop()).toBe(0);
+  });
+
+  test("복원: 지금 연결이 없으면 1단계는 모름이라 같은 단계를 다시 부르고 끝내지 않는다(현관 없음과 같다)", async () => {
+    const f = frontWorld();
+    const result = await f.w.boot();
+    if (!result.ok) throw new Error("기동 실패");
+    for (let i = 0; i < 5; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    expect(f.w.events.filter((e) => e.event === "restore_retry").map((e) => e.fields.step)).toEqual([1]);
+    expect(fatal(f.w)).toBeNull();
+    await f.connect();
+    await untilOpen(f.w);
+    expect(await result.running.stop()).toBe(0);
+  });
+});
+
+describe("D-221: 현관의 정지는 닫힌 채 계속, 풀기 확정만 100, 그 밖의 허가 폐기는 96", () => {
+  test("정지 준비·정지 확정이 받은 허가를 버려도 끝내지 않는다: 치명 기록 없이 접수 닫힘으로 박자가 계속 돈다", async () => {
+    const f = frontWorld();
+    const running = await started(f);
+    await untilOpen(f.w);
+    await stopAt(f, 4);
+    const before = beats(f.w);
+    for (let i = 0; i < 5; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    expect(beats(f.w)).toBeGreaterThan(before);
+    expect(fatal(f.w)).toBeNull();
+    expect(f.w.events.filter((e) => e.event === "front_door_closed_intake").map((e) => e.fields)).toEqual([{ cause: "frontdoor_stop" }]);
+    expect(f.w.events.some((e) => e.event === "shutdown_called")).toBe(false);
+    // 접수 문은 닫혔고 박자 유효 문은 열려 있다(기존 실행의 정리는 나간다).
+    expect(f.w.captured.frontAuthority![0]!.value().intakeOpen).toBe(false);
+    const beatValid = f.w.captured.beatPorts!.linkLoss!.beatValid!;
+    expect(beatValid()).toBe(true);
+    expect(running.admin.progress()).toMatchObject({ alive: true });
+    expect(await running.stop()).toBe(0);
+    expect(fatal(f.w)).toBeNull();
+  });
+
+  test("풀기 확정: 그 바로 답 봉투의 쓰기가 끝난 뒤에만 치명 기록 없이 100으로 끝낸다(shutdown_called에 까닭)", async () => {
+    const f = frontWorld();
+    const running = await started(f);
+    await untilOpen(f.w);
+    await stopAt(f, 4);
+    const prepare = { job_id: randomUUID(), stop_generation: 4 };
+    expect(await f.effect("release_prepare", prepare)).toMatchObject({ status: { state: "confirmed", result: { outcome: "prepared", execution_generation: 2 } } });
+    const commit = { job_id: randomUUID(), stop_generation: 4, execution_generation: 2 };
+    // 풀기 확정의 바로 답 쓰기를 붙잡아 둔다.
+    let release!: () => void;
+    const written = new Promise<void>((resolve) => (release = resolve));
+    f.hold = (envelope) => ((envelope.body as { job_id?: unknown }).job_id === commit.job_id ? written : undefined);
+    const ended: { code: number | null } = { code: null };
+    void running.done.then((value) => (ended.code = value));
+    const inbound = f.effect("release_commit", commit);
+    for (let i = 0; i < 5; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    // 처리기는 신호를 붙잡았지만 답 쓰기가 끝나지 않아 끝내지 않는다.
+    expect(f.w.captured.frontEffects![0]!.value.restart()).toMatchObject({ cause: "frontdoor_release", action: "release_commit", jobId: commit.job_id });
+    expect(jobStatusFor(f, commit.job_id)).toBeDefined();
+    expect(ended.code).toBeNull();
+    expect(f.w.events.some((e) => e.event === "shutdown_called")).toBe(false);
+    release();
+    expect(await inbound).toMatchObject({ kind: "effect", status: { state: "confirmed", result: { outcome: "released" } }, sent: true });
+    for (let i = 0; i < 3 && ended.code === null; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    await flushAll(f.w);
+    expect(ended.code).toBe(SUPERVISOR_EXIT.frontdoor_restart);
+    expect(await running.done).toBe(100);
+    expect(fatal(f.w)).toBeNull();
+    expect(f.w.events.find((e) => e.event === "shutdown_called")?.fields).toMatchObject({ reason: "frontdoor_restart", cause: "frontdoor_release", action: "release_commit" });
+    expect(f.w.events.find((e) => e.event === "stopped")?.fields).toEqual({ code: 100 });
+    // 답을 실은 뒤에 끝 차례(서버 닫기)가 왔다.
+    expect(f.w.trace.lastIndexOf("front_send:job_status")).toBeLessThan(f.w.trace.indexOf("server_close"));
+  });
+
+  test("풀기 확정의 끝 차례가 실패하면(서버 닫기 실패) 지금처럼 96으로 덮는다", async () => {
+    const f = frontWorld();
+    const running = await started(f);
+    await untilOpen(f.w);
+    await stopAt(f, 4);
+    await f.effect("release_prepare", { job_id: randomUUID(), stop_generation: 4 });
+    f.w.fake.closeWith = () => Promise.reject(new Error("close failed"));
+    await f.effect("release_commit", { job_id: randomUUID(), stop_generation: 4, execution_generation: 2 });
+    for (let i = 0; i < 3; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    await flushAll(f.w);
+    expect(await running.done).toBe(SUPERVISOR_EXIT.fatal);
+    expect(f.w.events.find((e) => e.event === "shutdown_called")?.fields).toMatchObject({ reason: "frontdoor_restart" });
+  });
+
+  test("대조: 처리기가 정지를 적용하지 않은 허가 폐기(장부의 정지 기록을 다른 길로 씀)는 지금처럼 96 intake_discarded다", async () => {
+    const f = frontWorld();
+    const running = await started(f);
+    await untilOpen(f.w);
+    const applied = f.w.opened!.applyStop({ generation: 9, stopped: true, now: f.w.wall });
+    expect(applied.ok).toBe(true);
+    for (let i = 0; i < 3; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    expect(await running.done).toBe(SUPERVISOR_EXIT.fatal);
+    expect(fatal(f.w)).toEqual({ reason: "intake_discarded" });
+    expect(f.w.events.some((e) => e.event === "front_door_closed_intake")).toBe(false);
+  });
+
+  test("대조: 5단계 전에 처리기가 적용한 정지 준비는 5단계가 보고 닫힌 판정을 낸다(받은 허가 없음, 끝내지 않음)", async () => {
+    const f = frontWorld();
+    const running = await started(f);
+    // 1단계 뒤 5단계 전에 정지를 준비한다(처리기의 정지 적용 수가 1이 된다).
+    for (let i = 0; i < 2; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    expect(f.w.events.some((e) => e.event === "restore_step" && e.fields.step === 1)).toBe(true);
+    expect(f.w.events.some((e) => e.event === "restore_step" && e.fields.step === 5)).toBe(false);
+    expect(await f.effect("stop_prepare", { job_id: randomUUID(), stop_generation: 4 })).toMatchObject({ status: { result: { outcome: "prepared" } } });
+    expect(f.w.captured.frontEffects![0]!.value.stopsApplied()).toBe(1);
+    // 그 정지 준비가 열려 있어 5단계는 stop_preparing으로 닫힌다(받은 허가 없음). 끝내지 않는다.
+    for (let i = 0; i < 6; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    expect(f.w.events.find((e) => e.event === "restore_step" && e.fields.step === 5)?.fields).toMatchObject({ intakeMayOpen: false });
+    expect(fatal(f.w)).toBeNull();
+    expect(await running.stop()).toBe(0);
+  });
+});
+
+describe("풀기 거절의 까닭과 D-222", () => {
+  test("풀기를 refused로 확정하면 처음 걸린 조건을 기록 한 줄로 남긴다(계약 결과는 refused 그대로)", async () => {
+    const f = frontWorld();
+    const running = await started(f);
+    await untilOpen(f.w);
+    await stopAt(f, 4);
+    // 계약 검증을 지나지 못할 세대는 장부까지 오지 않으므로, 링크가 받은 처리기에 검증된 효과를 직접 넘긴다(배선의 기록만 본다).
+    const handler = f.w.captured.frontLinks![0]!.deps.effects;
+    const body = { job_id: randomUUID(), stop_generation: 3 };
+    const status = await handler.apply({ action: "release_prepare", body, job: { job_id: body.job_id, action: "release_prepare", request_digest: createHash("sha256").update(JSON.stringify(body)).digest("hex") } });
+    expect(status).toEqual({ state: "confirmed", result: { outcome: "refused" } });
+    expect(f.w.events.filter((e) => e.event === "frontdoor_release_refused").map((e) => e.fields)).toEqual([{ action: "release_prepare", reason: "stop_mismatch" }]);
+    expect(await running.stop()).toBe(0);
+  });
+
+  test("D-222: 실제 현관이면 필수 이웃은 현관 하나다. 관측 중계가 남았거나 네임스페이스 꼴이 틀리면 파일을 읽기 전에 91", async () => {
+    for (const [over, reason] of [
+      [{ otherPeers: ["front-door", "observation-relay"] }, "otherPeers"],
+      [{ otherPeers: [] }, "otherPeers"],
+      [{ otherPeers: ["observation-relay"] }, "otherPeers"],
+      [{ namespace: "Bad_NS" }, "frontDoor.namespace"],
+    ] as const) {
+      const f = frontWorld(over as { otherPeers?: string[]; namespace?: string });
+      expect(await f.w.boot()).toEqual({ ok: false, step: "config", code: SUPERVISOR_EXIT.config, reason });
+      expect(f.w.trace.filter((item) => item.startsWith("read:"))).toEqual([]);
+    }
+  });
+});

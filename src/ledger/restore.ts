@@ -486,6 +486,11 @@ export class Restorer {
         this.#requireCurrent(4);
         // 이미 unknown인 것을 현관이 "대기"라고 답해도 pending으로 적는다(현관이 그 작업을 안다는 뜻이다).
         const written = this.ledger.settlePublication(publication.frontJobId, answer, this.clock());
+        // 묻는 사이 현관의 게시 사실이 같은 게시 연결을 먼저 확정했으면 장부가 publication_confirmed로 거절한다. 오류가 아니라 이미 확정이다.
+        if (!written.ok && written.reason === "publication_confirmed") {
+          out.confirmed.push(publication.frontJobId);
+          continue;
+        }
         if (!written.ok) throw new RestoreStepError(4, `게시 결과를 적지 못함(${written.reason})`);
         out[answer.kind].push(publication.frontJobId);
       }

@@ -136,6 +136,58 @@ test("복원: 게시 조회의 시간 초과는 모름으로 남는다", async (
   expect(ledger.settlePublication("job-2", { kind: "unknown" }, NOW)).toEqual({ ok: false, reason: "publication_confirmed" });
 });
 
+test("복원 4단계: 묻는 사이 현관의 게시 사실이 같은 게시를 먼저 확정했으면(publication_confirmed) 오류가 아니라 이미 확정으로 센다", async () => {
+  const ledger = ready(open(tempPath()));
+  must(ledger.recordPublication({ frontJobId: "job-1", candidateDigest: digest("c1"), runId: null, now: NOW }));
+  must(ledger.recordPublication({ frontJobId: "job-2", candidateDigest: digest("c2"), runId: null, now: NOW }));
+  const restorer = new Restorer(
+    ledger,
+    ports({
+      publications: {
+        // 답을 기다리는 사이 사실 쪽이 job-1을 not_posted로 확정한다(사실의 트리거와 같은 결과를 장부 쓰기로 만든다). 현관의 답은 그 전의 pending이다.
+        lookup: async (job) => {
+          if (job === "job-1") must(ledger.settlePublication("job-1", { kind: "confirmed", outcome: "not_posted" }, NOW));
+          return { kind: "pending" as const };
+        },
+      },
+    }),
+    clock,
+    OPTS,
+  );
+  const { s4, s5 } = await all(restorer);
+  expect(s4).toEqual({ confirmed: ["job-1"], pending: ["job-2"], unknown: [] });
+  expect(s5.intakeMayOpen).toBe(true);
+  // 먼저 확정한 결과가 그대로 남는다(4단계의 pending으로 덮지 않는다).
+  expect(ledger.publications()).toMatchObject({
+    value: [
+      { frontJobId: "job-1", state: "confirmed", outcome: "not_posted" },
+      { frontJobId: "job-2", state: "pending", outcome: null },
+    ],
+  });
+});
+
+test("복원 4단계 대조: 게시 결과를 적지 못한 다른 거절(장부 고장)은 그대로 4단계 실패다", async () => {
+  const ledger = ready(open(tempPath()));
+  must(ledger.recordPublication({ frontJobId: "job-1", candidateDigest: digest("c1"), runId: null, now: NOW }));
+  const restorer = new Restorer(
+    ledger,
+    ports({
+      publications: {
+        lookup: async () => {
+          ledger.close();
+          return { kind: "pending" as const };
+        },
+      },
+    }),
+    clock,
+    OPTS,
+  );
+  await restorer.step1();
+  await restorer.step2();
+  await restorer.step3();
+  await expect(restorer.step4()).rejects.toBeInstanceOf(RestoreStepError);
+});
+
 test("복원: 정지 중이면 접수를 열지 않는다", async () => {
   const ledger = open(tempPath());
   must(ledger.applyStop({ generation: 3, stopped: true, now: NOW }));

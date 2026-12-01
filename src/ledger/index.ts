@@ -42,6 +42,8 @@ export {
   type FrontDoorPrepared,
   type FrontDoorReleaseCommitInput,
   type FrontDoorReleasePrepareInput,
+  FRONTDOOR_RELEASE_REFUSALS,
+  type FrontDoorReleaseRefusal,
   type FrontDoorStopCommitInput,
   type FrontDoorStopPrepareInput,
   type FrontDoorJobResultInput,

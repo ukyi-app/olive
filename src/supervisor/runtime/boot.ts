@@ -6,7 +6,8 @@
 // 1. 프로세스 하나 = 장부 열기 하나 = 공유 시계 하나 = 복원기 하나 = 서버 하나 = 순서기 하나. 다시 열거나 바꿔 끼우지 않는다.
 //    장부를 쓸 수 없게 됐거나, 낸 접수 허가가 버려졌거나, 박자·복원 단계가 기한을 넘기거나 거부되면 끝 차례를 밟고 96으로 끝내
 //    재시작(새 장부 열기·새 복원기)에 맡긴다. 5단계가 필수 실행기 빠짐만으로 닫혔다가 그 실행기가 모두 돌아오면 끝 차례를 밟고
-//    99로 끝내 같은 재시작에 맡긴다(고장 아님, D-197).
+//    99로 끝내 같은 재시작에 맡긴다(고장 아님, D-197). 실제 현관의 풀기 확정은 그 바로 답을 실은 뒤 100으로 끝낸다(고장 아님, D-217·D-221).
+//    현관의 정지 준비·정지 확정이 버린 허가는 끝낼 사유가 아니다: 닫힌 채 계속 돈다(D-221).
 // 2. 연결을 받기 전에 거를 것(재료, 등록표, 장부, 결과 폴더, 순서기 정책)은 서버를 시작하기 전에 거른다. 서버를 연 뒤의 실패는
 //    서버를 닫고 장부를 닫은 뒤에 코드를 돌려준다.
 // 3. 서버가 돌려준 뒤의 같은 동기 구간에서 발급·내보내기 포트·답 줄을 만든다. 그 전의 deliver는 던져 그 연결을 닫는다(받지 않는다).
@@ -19,7 +20,9 @@
 //    기존 실행의 정리(종료·조회·끊김·D-90·재전송)는 박자 유효 문만, 새 일(접수·시작·갱신·자격 값)과 결과 판정은 접수 문을 본다. D-90의 새 인사
 //    닫기(연결 하나 닫기)는 발급 깃발과 박자 유효 문을 함께 본다(서버는 발급 깃발을 모른다). 박자 여섯은
 //    장부에 쓰기 직전(마지막 외부 호출 뒤의 같은 동기 구간)에 박자 유효 문을 다시 본다(beatValid 포트).
+import type { KeyObject } from "node:crypto";
 import { executorName, parsePrincipal, type Role } from "../../contract/v1/index.ts";
+import type { Envelope, SealInput } from "../../contract/v2/index.ts";
 import {
   type InputRecord,
   type Ledger,
@@ -45,7 +48,13 @@ import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult,
 import type { LifecyclePolicy } from "../scheduler/lifecycle.ts";
 import type { FileBackendAnswer, FileBackendOptions } from "../scheduler/result-store-file.ts";
 import type { ToolConfig, ToolPolicyPort, ToolPorts } from "../scheduler/tools.ts";
+import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.ts";
+import { type LedgerEffects, ledgerAuthority, ledgerEffects } from "../frontdoor/effects.ts";
+import { createFrontDoorLink, FRONT_DOOR_PEER, type FrontDoorLink, type Inbound, linkFrontPeers, linkRecoveryQueries } from "../frontdoor/link.ts";
+import { recoveryPorts } from "../frontdoor/recovery.ts";
 import type { ConnectionSettings } from "../transport/connections.ts";
+import { createFrontDoorReceiver, type FrontDoorReceiver } from "../transport/frontdoor-socket.ts";
+import { frontDoorPairProblem } from "../transport/tls-server.ts";
 import { RegistryState, type RegistrySettings } from "../transport/registry.ts";
 import type { ConnectionServer, ConnectionServerOptions, Delivered, StartResult } from "../transport/server.ts";
 import { type AnswerLines, type AnswerNote, createAnswerEvidenceBook, createAnswerLines } from "./answers.ts";
@@ -83,6 +92,9 @@ export const SUPERVISOR_EXIT = {
   // 고장이 아니다: 5단계가 필수 실행기 빠짐만으로 닫힌 뒤 빠졌던 필수 실행기가 모두 다시 붙어 끝 차례를 밟았다. 재시작한 프로세스의
   // 2단계가 그 실행기를 센다(D-197). 96과 나눠야 경보·안내가 진짜 고장과 섞이지 않는다. 98은 같은 파드의 결과 폴더 준비(init)가 쓴다.
   rejoined: 99,
+  // 고장이 아니다: 실제 현관의 풀기 확정(released)을 이 프로세스의 처리기가 적용했고 그 바로 답을 실은 뒤 끝 차례를 밟았다. 풀어도 접수는
+  // 새 복원 시도가 마쳐야 열리므로 다시 여는 길이 재시작이다(D-217·D-221). 정지 준비·정지 확정은 끝내지 않는다. 96과 나누는 까닭은 99와 같다.
+  frontdoor_restart: 100,
 } as const;
 
 export type BootStep = "config" | "material" | "registry" | "ledger" | "server" | "aborted";
@@ -96,6 +108,25 @@ export interface FrontDoorPorts {
   // 없으면(운영) 조립은 이 자리에서 아무것도 읽지 않는다. 넣는 차례는 아래 admitTestInput이다.
   readonly testInput?: (receivedAt: number) => InputRecord;
 }
+
+// 실제 현관(O08). 조립이 현관 수신(transport/frontdoor-socket.ts)을 연결 서버에 잇고 연결마다 현관 링크(frontdoor/link.ts)를 만들어,
+// 복원 포트·2단계 이웃 행·효과 처리기·세대 권위 값을 그 링크와 이 프로세스의 장부로 채운다. 키는 포트로만 받는다(키 파일을 읽는 것은 진입점).
+// 함정: 후보 판(D-87)인 동안 진입점은 시험 클러스터에서만 이것을 고른다(D-202). 필수 이웃은 현관 하나여야 한다(D-222, 조립이 거른다).
+export interface LiveFrontDoor {
+  readonly kind: "live";
+  // 받을 현관의 네임스페이스(배포 값). 연결 서버의 frontDoorNamespace로 넘긴다.
+  readonly namespace: string;
+  // 감독의 v2 효과 서명. FRONTDOOR_CONTRACT.seal(input, 감독 v2 개인 키) 그대로여야 한다. 키 재료는 이 포트의 구현만 쥔다.
+  // 두 키 포트는 this에 기대지 않는 함수여야 한다: 조립이 부르지 않고 링크에 그대로 넘긴다.
+  readonly seal: (input: SealInput) => Envelope;
+  // 현관의 효과 서명 공개 키. undefined면 현관의 봉투는 모두 unknown_sender다.
+  readonly frontDoorKey: () => KeyObject | undefined;
+}
+
+// 진입점이 넘기는 현관: 포트 셋(현관 전의 모름, 시험 대역)이거나 실제 현관.
+export type FrontDoorSource = FrontDoorPorts | LiveFrontDoor;
+
+const isLiveFrontDoor = (source: FrontDoorSource): source is LiveFrontDoor => (source as { kind?: unknown }).kind === "live";
 
 export interface SupervisorTiming {
   // 주기. 박자가 끝난 뒤 이만큼 쉬고 다음 박자를 부른다. 수명 박자가 갱신 구간(기본 7000ms) 안에서 여러 번 돌 만큼 짧게.
@@ -117,7 +148,8 @@ export interface SupervisorSettings {
   readonly resultDir: string;
   readonly maxResultRecordBytes: number;
   readonly registry: RegistrySettings;
-  // 실행기 밖의 필수 이웃(현관, 관측 중계). 등록표의 활성 실행기와 합쳐 복원기의 requiredPeers가 된다.
+  // 실행기 밖의 필수 이웃(현관, 관측 중계). 등록표의 활성 실행기와 합쳐 복원기의 requiredPeers가 된다. 실제 현관(LiveFrontDoor)이면 현관
+  // 하나(FRONT_DOOR_PEER)만 받는다(D-222): 현관 링크는 자기 행만 내므로 다른 이웃이 있으면 2단계가 늘 peer_unconfirmed로 닫힌다.
   readonly otherPeers: readonly string[];
   // 실행기의 인사에서 기대하는 정책 revision. 복원 2단계의 정책 대조에 쓴다.
   readonly expectedPolicyRevision: string;
@@ -160,6 +192,11 @@ export interface SupervisorMakers {
   readonly sink: typeof createWireSink;
   readonly lines: typeof createAnswerLines;
   readonly ticks: BeatTicks;
+  // 실제 현관에서만 부른다. 처리기는 프로세스에 하나, 수신은 하나, 링크와 권위 값은 연결마다 하나다.
+  readonly frontDoorEffects: typeof ledgerEffects;
+  readonly frontDoorAuthority: typeof ledgerAuthority;
+  readonly frontDoorReceiver: typeof createFrontDoorReceiver;
+  readonly frontDoorLink: typeof createFrontDoorLink;
 }
 
 const MAKERS: SupervisorMakers = {
@@ -171,6 +208,10 @@ const MAKERS: SupervisorMakers = {
   sink: createWireSink,
   lines: createAnswerLines,
   ticks: { linkLoss: linkLossTick, resultCheck: resultCheckTick, life: lifeTick, resend: resendTick, unreceived: unreceivedTick, assign: assignAndStartTick },
+  frontDoorEffects: ledgerEffects,
+  frontDoorAuthority: ledgerAuthority,
+  frontDoorReceiver: createFrontDoorReceiver,
+  frontDoorLink: createFrontDoorLink,
 };
 
 export interface SupervisorDeps {
@@ -180,7 +221,7 @@ export interface SupervisorDeps {
   readonly createResultBackend: (options: FileBackendOptions) => FileBackendAnswer;
   readonly startServer: (options: ConnectionServerOptions) => Promise<StartResult>;
   readonly credentialFiles: CredentialFiles;
-  readonly frontDoor: FrontDoorPorts;
+  readonly frontDoor: FrontDoorSource;
   // 장부 시계의 원천(Unix epoch 밀리초). 이 파일이 공유 시계로 한 번 감싸 모든 소비자에 넘긴다.
   readonly wallNow: () => number;
   // 기다림의 기한과 끊김 판정을 재는 단조 시계(밀리초).
@@ -197,7 +238,7 @@ export interface SupervisorDeps {
 export interface RunningSupervisor {
   // 끝 차례를 시작한다. 몇 번 불러도 같은 약속이다. 돌려주는 값은 done과 같다.
   stop(): Promise<number>;
-  // 끝 차례가 끝난 뒤의 코드(0, 96 또는 99).
+  // 끝 차례가 끝난 뒤의 코드(0, 96, 99 또는 100).
   readonly done: Promise<number>;
   // 도구 처리기(scheduler/tools.ts)에 넘길 포트를 이 프로세스의 같은 장부·공유 시계·CSPRNG·연결 문·내보내기 포트로 만든다.
   // 처리기를 부르는 길(본체 도구 호출이 감독에 닿는 길)은 아직 없다. 그 조각은 이것만 쓰고, 처리기 문맥의 now도 여기의 now로 읽고,
@@ -391,6 +432,14 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 결과 기다림 경보(D-151)의 한도. 틀린 값은 기동 전에 설정 오류로 끝낸다: 조용히 기본값으로 바꾸면 넣은 값이 쓰이지 않는다.
   const waitLimit: unknown = settings.resultWaitAlertMs ?? RESULT_WAIT_ALERT_MS;
   if (!isPositive(waitLimit)) return fail("config", SUPERVISOR_EXIT.config, "resultWaitAlertMs");
+  // 실제 현관의 설정. 필수 이웃은 현관 하나(D-222)이고 네임스페이스는 연결 서버가 받는 꼴이어야 한다. 틀리면 파일을 읽기 전에 설정 오류다:
+  // 관측 중계가 남으면 2단계가 늘 peer_unconfirmed로 닫혀 접수가 조용히 열리지 않는다.
+  const liveFront: LiveFrontDoor | null = isLiveFrontDoor(deps.frontDoor) ? deps.frontDoor : null;
+  if (liveFront !== null) {
+    const peers: unknown = settings.otherPeers;
+    if (!Array.isArray(peers) || peers.length !== 1 || peers[0] !== FRONT_DOOR_PEER) return fail("config", SUPERVISOR_EXIT.config, "otherPeers");
+    if (frontDoorPairProblem(true, liveFront.namespace) !== null) return fail("config", SUPERVISOR_EXIT.config, "frontDoor.namespace");
+  }
   const waitAlarm = createResultWaitAlarm(waitLimit);
   // 결과 없음 판정의 근거(실행기의 failed_stopped 답, D-147). 답 줄이 적고 결과 검사 박자가 읽는다. 프로세스에 하나다.
   const stoppedAnswers = createStoppedAnswerBook();
@@ -526,9 +575,19 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       return value;
     });
   };
-  const front = deps.frontDoor;
+  // 실제 현관의 수신(아래 6 앞에서 만든다)과 그 지금 링크. 복원 포트·이웃 행은 부를 때마다 지금 링크를 고른다(연결마다 새 링크다).
+  let receiver: FrontDoorReceiver | null = null;
+  const currentLink = (): FrontDoorLink | undefined => receiver?.current();
+  // 실제 현관의 효과 처리기. 프로세스에 하나다: 재시작 신호와 정지 적용(래치의 예외 근거)이 프로세스 전체의 값이어야 한다.
+  // 시계는 장부 시계 그대로(링크·연결 서버·현관 수신과 같은 함수)다. 풀기 거절의 까닭은 기록 한 줄이다(계약 결과는 refused 그대로).
+  let frontEffects: LedgerEffects | null = null;
+  const front: FrontDoorPorts =
+    liveFront === null
+      ? (deps.frontDoor as FrontDoorPorts)
+      : { ...recoveryPorts(linkRecoveryQueries(currentLink, ledgerPublicationRequests(ledger))), peers: linkFrontPeers(currentLink) };
   let restorer: Restorer;
   try {
+    if (liveFront !== null) frontEffects = make.frontDoorEffects(ledger, ledgerClock, (note) => log("frontdoor_release_refused", { action: note.action, reason: note.reason }));
     const ports: RestorePorts = {
       stopAuthority: { latestStop: () => inStep(() => front.stopAuthority.latestStop()) },
       publications: { lookup: (frontJobId) => inStep(() => front.publications.lookup(frontJobId)) },
@@ -562,6 +621,17 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 결과는 그 뒤의 마이크로태스크에 받으므로, 그 사이(같은 동기 구간의 서버 tick 등)에 문을 읽으면 이 상태다. 사유로 붙잡으면
   // 정상 기동이 96으로 끝난다. 결과를 기한 안에 받지 못하면 kickRestore가 따로 끝낸다.
   const PENDING = { pending: true } as const;
+  // 현관이 버린 허가(D-221). 받아들인 허가가 사라졌을 때 이 프로세스의 처리기가 풀기 확정을 적용했거나(재시작 신호), 5단계를 부른 뒤
+  // 정지 준비·정지 확정을 적용했으면 끝낼 사유가 아니라 닫힘이다. 한 번 세우면 그대로이고 그 뒤로는 장부의 허가가 보여도 닫힘이다(이
+  // 프로세스는 새 복원 시도를 하지 않는다). 그 밖의 폐기(장부 쓰기 실패 뒤, 처리기 밖의 정지)는 지금처럼 intake_discarded(96)다.
+  // 함정: 정지 적용은 5단계를 부르기 직전의 수(stopsAtStep5)보다 늘었을 때만 센다. 5단계 전에 적용한 정지는 5단계가 이미 보고 닫았다.
+  let closedByFront: "frontdoor_release" | "frontdoor_stop" | null = null;
+  let stopsAtStep5 = 0;
+  const frontClosing = (): "frontdoor_release" | "frontdoor_stop" | null => {
+    if (frontEffects === null) return null;
+    if (frontEffects.restart() !== null) return "frontdoor_release";
+    return frontEffects.stopsApplied() > stopsAtStep5 ? "frontdoor_stop" : null;
+  };
   // 장부 건강과 허가를 읽는다. 모름을 건강·닫힘으로 읽지 않는다: 장부 건강을 읽다 던지면 ledger_unwritable, 허가를 읽다 던지면
   // intake_unreadable이다. 후자는 처음부터 닫힌 판정(기존 실행의 정리를 허락)과 다르다: 허가가 있는지조차 모르므로 끝낸다.
   // 판정과 그 판정에서 읽은 허가(open)를 함께 낸다. 접수 문은 이 open을 쓰고 허가를 다시 읽지 않는다: 다시 읽으면 그 둘째 읽기의
@@ -582,9 +652,14 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         seen = "intake_unreadable";
       }
     }
-    // 받아들인 허가가 사라졌다(새 정지 기록, 장부 고장). 반대로 조립이 받아들이지 않은 허가(기한을 넘겨 끝난 5단계가 장부에 이미 낸 것)도
-    // 소비자에게 보이지 않게 닫힘으로 본다.
-    if (seen === null && granted && !open) seen = "intake_discarded";
+    if (closedByFront !== null) open = false;
+    // 받아들인 허가가 사라졌다(새 정지 기록, 장부 고장). 현관의 정지·풀기가 버린 것이면 닫힘만이다(위 closedByFront). 반대로 조립이
+    // 받아들이지 않은 허가(기한을 넘겨 끝난 5단계가 장부에 이미 낸 것)도 소비자에게 보이지 않게 닫힘으로 본다.
+    if (seen === null && granted && !open) {
+      const cause = frontClosing();
+      if (cause === null) seen = "intake_discarded";
+      else closedByFront ??= cause;
+    }
     if (seen === null && !granted && open) seen = restoring ? PENDING : "intake_unaccepted";
     if (typeof seen === "string") halted = seen;
     return { seen, open };
@@ -760,6 +835,80 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     return aborted("before_server");
   }
 
+  // 실제 현관의 수신. 서버보다 먼저 만들어 서버의 frontDoor로 넘긴다(서버의 tick·재료 교체·종료가 이 수신에도 닿는다). 링크는 연결마다
+  // 수신이 만든다. 링크가 받는 것: 시계는 장부 시계 하나(연결 서버·수신·처리기와 같은 함수), 권위 값은 이 조립의 접수 문 그대로(intake:
+  // 허가는 복원기의 접수, 정지 세대는 복원기의 정지 기록), nonce는 장부의 것(재시작에도 남는다, 감독 전체 하나), 답은 장부 읽기, 효과는
+  // 프로세스에 하나인 처리기다. 링크마다 풀기 확정의 끝을 지켜본다(watchRestart).
+  // 풀기 확정 신호가 있고 그 효과의 receive가 돌아왔다(바로 답 쓰기가 끝났거나 실을 길이 없다). 주기가 다음 차례에 100으로 끝낸다.
+  let frontRestartReady = false;
+  const noteRestart = (inbound: Inbound | null) => {
+    const signal = frontEffects?.restart() ?? null;
+    if (signal === null || frontRestartReady) return;
+    // 다른 봉투의 처리가 끝난 것은 기다림의 끝이 아니다. receive가 던졌으면(inbound null) 그 연결로 답을 실을 길이 없으므로 기다리지 않는다.
+    if (inbound !== null && !(inbound.kind === "effect" && inbound.action === signal.action && inbound.job.job_id === signal.jobId)) return;
+    frontRestartReady = true;
+  };
+  const watchRestart = (link: FrontDoorLink): FrontDoorLink => ({
+    receive: async (raw) => {
+      let inbound: Inbound | null = null;
+      try {
+        inbound = await link.receive(raw);
+        return inbound;
+      } finally {
+        noteRestart(inbound);
+      }
+    },
+    handshake: () => link.handshake(),
+    readStopRecord: () => link.readStopRecord(),
+    lookupJob: (job) => link.lookupJob(job),
+    peerRow: () => link.peerRow(),
+    close: () => link.close(),
+  });
+  if (liveFront !== null && frontEffects !== null) {
+    const effectsPort = frontEffects;
+    try {
+      const authority = make.frontDoorAuthority(ledger, intake);
+      const nonces = ledger.nonceStore();
+      const answers = ledgerAnswers(ledger);
+      receiver = make.frontDoorReceiver({
+        createLink: (send) =>
+          watchRestart(
+            make.frontDoorLink({
+              now: ledgerClock,
+              // 두 키 포트는 부르지 않고 그대로 넘긴다: 조립은 v2 봉투를 봉하지 않는다(start-send.test.ts의 봉하는 자리 목록).
+              frontDoorKey: liveFront.frontDoorKey,
+              seal: liveFront.seal,
+              random: deps.random,
+              policyRevision: settings.expectedPolicyRevision,
+              authority,
+              nonces,
+              send,
+              answers,
+              effects: effectsPort,
+              setTimer: deps.setTimer,
+              // 링크의 묻기는 복원 단계 안에서만 부른다. 단계 기한(inStep)보다 길게 기다릴 까닭이 없다.
+              replyWaitMs: timing.restoreStepWaitMs,
+            }),
+          ),
+        clock: ledgerClock,
+        maxPendingWriteBytes: settings.maxPendingWriteBytes,
+        observe: (note) =>
+          log(
+            "front_door_link",
+            note.kind === "closed"
+              ? { kind: note.kind, connection: note.connection, cause: note.cause, frame: note.frame ?? null }
+              : note.kind === "refused"
+                ? { kind: note.kind, reason: note.reason }
+                : { kind: note.kind, connection: note.connection },
+          ),
+      });
+    } catch {
+      closeLedger();
+      return fail("server", SUPERVISOR_EXIT.server, "front_door");
+    }
+  }
+  const frontReceiver = receiver;
+
   // 6. 서버. 답 줄이 서기 전의 deliver는 던져 그 연결을 닫는다. 1단계 전이라 맞춤에 답하지 않으므로 실제로는 오지 않는다.
   let deliver: (output: Delivered) => void = () => {
     throw new Error("not_ready");
@@ -782,6 +931,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       deliver: (output) => deliver(output),
       observe: (note) => log("server", note.kind === "closed" ? { kind: note.kind, cause: note.cause } : note.kind === "rejected_tls" ? { kind: note.kind, reason: note.reason } : { kind: note.kind }),
       maxPendingWriteBytes: settings.maxPendingWriteBytes,
+      ...(frontReceiver !== null && liveFront !== null ? { frontDoor: frontReceiver, frontDoorNamespace: liveFront.namespace } : {}),
       })),
     signal,
   );
@@ -882,6 +1032,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     settle = resolve;
   });
   let lastRestoreFailure = "";
+  let closedByFrontNoted = false;
 
   // 치명 코드를 처음 정할 때 박자 안의 문이 이미 붙잡은 사유(halted)가 있으면 그것을 사유로 적는다. 그 사유를 붙잡은 박자가 뒤이어
   // 기한을 넘기면 끝 차례는 beat_lapsed로 들어오는데, 그 이름만 적으면 먼저 생긴 원인(허가 읽기 실패 등)이 기록에서 사라진다.
@@ -892,10 +1043,12 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // TLS 재료 다시 읽기(아래 9). 끝 차례가 첫머리에서 멈춘다.
   let reloader: MaterialReloader | null = null;
   const REJOINED = "restore_peers_rejoined";
+  const FRONT_RESTART = "frontdoor_restart";
   const markFatal = (why: string) => {
-    // 돌아온 실행기의 끝 차례는 치명이 아니라 코드만 정한다. 끝 차례 안의 실패(닫기 실패·기한 넘김·붙잡은 사유)는 그 뒤에 96으로 덮는다.
-    if (why === REJOINED) {
-      if (ending === null && exitCode === 0) exitCode = SUPERVISOR_EXIT.rejoined;
+    // 돌아온 실행기와 현관의 풀기 확정의 끝 차례는 치명이 아니라 코드만 정한다. 끝 차례 안의 실패(닫기 실패·기한 넘김·붙잡은 사유)는
+    // 그 뒤에 96으로 덮는다. 먼저 시작된 끝 차례(정지 요청 등)의 코드는 바꾸지 않는다.
+    if (why === REJOINED || why === FRONT_RESTART) {
+      if (ending === null && exitCode === 0) exitCode = why === REJOINED ? SUPERVISOR_EXIT.rejoined : SUPERVISOR_EXIT.frontdoor_restart;
       return;
     }
     if (why !== "stop" && !fatalLogged) {
@@ -919,7 +1072,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     ending = (async () => {
       // shutdown()을 부른 시점. 자격 값 쪽 intake_closed가 깃발 때문인지 진짜 접수 닫힘인지 가르는 기준이다.
       const reading = shared.read();
-      log("shutdown_called", { reason: why, at: reading.state === "ok" ? reading.at : null });
+      // 현관 재시작의 까닭(처리기가 붙잡은 신호)을 같은 줄에 싣는다. 작업 ID는 싣지 않는다.
+      const signal = why === FRONT_RESTART ? (frontEffects?.restart() ?? null) : null;
+      log("shutdown_called", { reason: why, at: reading.state === "ok" ? reading.at : null, ...(signal !== null ? { cause: signal.cause, action: signal.action } : {}) });
       const closed = await runBy(limit, () => issuance.shutdown());
       if (closed.kind !== "done") {
         exitCode = SUPERVISOR_EXIT.fatal;
@@ -1027,6 +1182,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     if (index === 1 && stopping) return;
     restoring = true;
     stepLimit = limit;
+    if (index === 4) stopsAtStep5 = frontEffects?.stopsApplied() ?? 0;
     const step: () => Promise<unknown> = restoreSteps[index]!;
     void runBy(limit, step).then((waited) => {
       restoring = false;
@@ -1128,6 +1284,13 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 박자 전에 끝낼 사유를 본다: 장부 고장·허가 폐기 뒤에는 서버 tick도 박자도 부르지 않는다.
       const before = haltReason();
       if (before !== null) return void finish(before);
+      // 현관이 접수를 닫았다(D-221). 끝내지 않고 한 줄만 남긴다: 박자는 계속 돌아 기존 실행에 종료 지시·상태 조회가 간다.
+      if (closedByFront !== null && !closedByFrontNoted) {
+        closedByFrontNoted = true;
+        log("front_door_closed_intake", { cause: closedByFront });
+      }
+      // 풀기 확정의 바로 답을 실은 뒤다(watchRestart). 장부 고장 등 끝낼 사유가 먼저면 위에서 96이다.
+      if (frontRestartReady) return void finish(FRONT_RESTART);
       kickRestore();
       if (stopping) return;
       // 연결 표의 메모리만 읽는다(장부·현관 없음). 표를 읽지 못하면(null) 끝내지 않는다.

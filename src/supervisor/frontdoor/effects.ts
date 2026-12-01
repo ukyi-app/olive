@@ -10,7 +10,7 @@
 // 장부가 재검사에서 거절하면 던진다(답 없음). 풀기의 재검사 걸림은 장부가 refused로 확정한다.
 // 함정: 재시작 신호(restart)는 풀기 확정(released)을 이번에 적용했을 때만 낸다(D-221). 풀어도 접수는 새 복원 시도가 마쳐야 열리고
 // 조립은 같은 프로세스에서 새 복원 시도를 하지 않으므로 다시 여는 길이 재시작이다. 정지 준비·정지 확정은 신호를 내지 않는다: 감독은
-// 끝나지 않고 닫힌 채 계속 돈다. 정지 준비가 받아들인 접수 허가를 버려도 그 폐기를 치명 사유로 읽지 않는 래치의 예외는 조립이 맡는다.
+// 끝나지 않고 닫힌 채 계속 돈다. 정지 준비가 받아들인 접수 허가를 버려도 그 폐기를 치명 사유로 읽지 않는 래치의 예외는 조립이 맡고, 처리기는 그 근거(stopsApplied)만 낸다.
 // 처리기는 끝내지 않고 신호만 붙잡는다: 끝내는 것은 조립이 그 신호를 읽어서 하고(D-217: 치명 기록 없는 종료 코드), 끝내기 전에 그
 // 효과의 바로 답 봉투 쓰기가 끝나기를 기다린다. 처리기 안에서 끝내거나 답을 쓰기 전에 끝내면 현관이 released를 잃고, 그 결과를 확정하기
 // 전에 정지 기록에 답하면 재시작한 감독이 같은 세대를 다시 정지로 적는다(계약 v2.md "재전달과 재대조"의 현관 쪽 순서).
@@ -61,22 +61,36 @@ export interface FrontDoorRestart {
   jobId: string;
 }
 
-// 처리기 포트(link.ts의 FrontDoorEffects)에 재시작 신호 읽기를 더한 것. restart()는 처음 붙잡은 신호를 계속 낸다(덮지 않는다).
+// 처리기 포트(link.ts의 FrontDoorEffects)에 조립이 읽는 두 값을 더한 것. restart()는 처음 붙잡은 신호를 계속 낸다(덮지 않는다).
+// stopsApplied()는 이 처리기가 정지 준비(prepared)나 정지 확정(stopped)을 적용한 횟수다(재전달 existing·거절은 세지 않는다).
+// 조립의 래치는 허가를 받아들인 뒤 이 수가 늘었는지로 "정지가 버린 접수 허가"를 치명 사유가 아닌 닫힘으로 읽는다(D-221).
 export interface LedgerEffects extends FrontDoorEffects {
   restart(): FrontDoorRestart | null;
+  stopsApplied(): number;
 }
+
+// 처리기가 알리는 기록. release_refused: 풀기 준비·확정을 이번에 refused로 확정했고 reason은 장부가 처음 걸린 조건이다(계약 결과는 refused 그대로).
+export type EffectsNote = { readonly kind: "release_refused"; readonly action: "release_prepare" | "release_commit"; readonly reason: string };
 
 // 이번 적용이 다시 열기 위한 재시작을 부르는지. 결과 이름까지 보아 refused나 다른 결과는 고르지 않는다.
 function restartOf(action: string, outcome: string | null): FrontDoorRestart["cause"] | null {
   return action === "release_commit" && outcome === "released" ? "frontdoor_release" : null;
 }
 
+// 이번 적용이 접수 허가를 버리는 정지 쪽 적용인지. 결과 이름까지 본다(장부가 정지 준비는 prepared, 정지 확정은 stopped로만 확정한다).
+function stopOf(action: string, outcome: string | null): boolean {
+  return (action === "stop_prepare" && outcome === "prepared") || (action === "stop_commit" && outcome === "stopped");
+}
+
 // now는 장부 시계(Unix epoch 밀리초)다. 입력의 받은 시각과 원문 만료의 재검사, 잊기가 당기는 원문 만료가 이 값을 쓴다. 잊기가 당기는
 // 시각은 장부가 이 값과 장부 시계 중 이른 쪽으로 닫으므로, 이 값이 늦어도 시작 전 검사를 지나가지 않는다.
-export function ledgerEffects(ledger: EffectLedger, now: () => number): LedgerEffects {
+// observe는 기록용이고 던져도 무시한다(답에 영향을 주지 않는다).
+export function ledgerEffects(ledger: EffectLedger, now: () => number, observe?: (note: EffectsNote) => void): LedgerEffects {
   let restart: FrontDoorRestart | null = null;
+  let stops = 0;
   return {
     restart: () => restart,
+    stopsApplied: () => stops,
     apply(effect: VerifiedEffect): JobStatus {
       const job = effect.job;
       if (job.action !== effect.action) throw new Error("effect_job_mismatch");
@@ -160,6 +174,14 @@ export function ledgerEffects(ledger: EffectLedger, now: () => number): LedgerEf
       if (!applied.ok) throw new Error(applied.reason);
       const cause = applied.outcome === "applied" ? restartOf(applied.job.action, applied.job.outcome) : null;
       if (cause !== null && restart === null) restart = { cause, action: applied.job.action as FrontDoorRestart["action"], jobId: applied.job.jobId };
+      if (applied.outcome === "applied" && stopOf(applied.job.action, applied.job.outcome)) stops += 1;
+      if (applied.outcome === "applied" && applied.job.outcome === "refused" && (applied.job.action === "release_prepare" || applied.job.action === "release_commit")) {
+        try {
+          observe?.({ kind: "release_refused", action: applied.job.action, reason: applied.refusedBecause ?? "unknown" });
+        } catch {
+          // 기록 실패는 답에 영향을 주지 않는다.
+        }
+      }
       // conflict면 기록된 줄의 본문이 달라 unknown이다(같은 ID 다른 digest는 confirmed로 답하지 않는다).
       return jobStatusFrom(applied.job, job);
     },

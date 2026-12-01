@@ -5,16 +5,17 @@
 ```ts
 bootSupervisor(settings: SupervisorSettings, deps: SupervisorDeps, signal: AbortSignal): Promise<BootResult>
 BootResult = { ok: true; running: RunningSupervisor } | { ok: false; step; code: 0 | 91..96; reason }   // 96은 서버를 연 뒤 기동 중 신호의 끝 차례가 실패했을 때뿐
-RunningSupervisor = { stop(): Promise<number>; done: Promise<number>; tools(policy, config, observe) }   // done은 0, 96 또는 99
+RunningSupervisor = { stop(): Promise<number>; done: Promise<number>; tools(policy, config, observe) }   // done은 0, 96, 99 또는 100
 waitUntil(work, limit, { monoNow, setTimer }, signal?): Promise<Waited<T>>   // done | failed | lapsed | unarmed | aborted
-SUPERVISOR_EXIT = { config: 91, material: 92, registry: 93, ledger: 94, server: 95, fatal: 96, uncaught: 97, rejoined: 99 }
+SUPERVISOR_EXIT = { config: 91, material: 92, registry: 93, ledger: 94, server: 95, fatal: 96, uncaught: 97, rejoined: 99, frontdoor_restart: 100 }
+SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { kind: "live"; namespace; seal; frontDoorKey } (정한 것 12)
 ```
 
 함께 쓰는 두 파일: `peers.ts`(복원 2단계의 `PeersPort`), `signer.ts`(감독 서명 키 하나로 `Signer`와 `ReplyTools`).
 
 ## 정한 것
 
-1. **프로세스 하나 = 장부 열기 하나 = 공유 시계 하나 = 복원기 하나 = 서버 하나 = 순서기 하나.** 프로세스 안에서 다시 열지 않는다. 장부를 쓸 수 없게 되거나, 낸 접수 허가가 버려지거나, 박자·복원 단계가 기한을 넘기거나 거부되면 끝 차례를 밟고 96으로 끝내 Kubernetes 재시작에 맡긴다. 필수 실행기 빠짐만으로 닫힌 뒤 그 실행기가 돌아오면 같은 끝 차례를 밟고 99로 끝낸다(정한 것 10).
+1. **프로세스 하나 = 장부 열기 하나 = 공유 시계 하나 = 복원기 하나 = 서버 하나 = 순서기 하나.** 프로세스 안에서 다시 열지 않는다. 장부를 쓸 수 없게 되거나, 낸 접수 허가가 버려지거나, 박자·복원 단계가 기한을 넘기거나 거부되면 끝 차례를 밟고 96으로 끝내 Kubernetes 재시작에 맡긴다. 필수 실행기 빠짐만으로 닫힌 뒤 그 실행기가 돌아오면 같은 끝 차례를 밟고 99로 끝낸다(정한 것 10). 실제 현관의 풀기 확정은 그 바로 답을 실은 뒤 100으로 끝내고, 현관의 정지 준비·정지 확정이 버린 허가는 끝낼 사유가 아니다(정한 것 12).
 2. **연결 전에 거를 값은 서버 시작 전에 거른다.** 재료(92), 등록표(93), 장부·결과 폴더·복원기(94), 순서기 정책(95)이 모두 `deps.startServer` 앞이다. 순서기를 서버보다 먼저 만드는 까닭이 이것이다(박자 여섯과 서버 tick은 부를 때 아래 객체에 위임한다).
 3. **답 줄이 서기 전에는 받지 않는다.** 서버의 `deliver`는 7단계의 같은 동기 구간에서 답 줄로 바뀌고, 그 전에 불리면 던져 그 연결을 닫는다. 복원 1단계 전이라 맞춤에 답하지 않으므로 실제로는 오지 않는다(루프백 시험이 맞춤 답 0, `deliver` 0을 본다).
 4. **받아들인 복원 단계만 센다.** `stage`는 조립이 단계 결과를 기한 안에 받아들인 때 오른다. 순서기의 `restoreDone`은 5단계를 받아들였고 박자 유효 문(8)이 열렸을 때만 참이다. 답 줄의 `observationsSettled`는 2 이상일 때 참이고, 그 문이 가르는 것은 쌓아 둔 **인사·상태 관측**뿐이다: 검증된 기존 실행의 영수증·보고는 2단계 전에도 바로 장부로 가고 수락한 영수증의 ACK도 나간다(종료 영수증을 제때 적어 실행기가 끝을 확인받게). 복원기 게시 함수는 늘 같은 복원기를 내므로 게시 교체가 `deliver`·`pump` 안에서 일어날 수 없다.
@@ -31,7 +32,7 @@ SUPERVISOR_EXIT = { config: 91, material: 92, registry: 93, ledger: 94, server: 
    - **늦어지는 것:** 기다리는 동안은 2단계 전이다. 답 줄은 쌓은 인사·상태 관측을 계속 보류하고(검증된 영수증·보고는 지금처럼 바로 장부로 간다, 정한 것 4), D-90 박자는 열리지 않고, 3~5단계와 박자 여섯(끊김·결과 검사·수명·재전송·D-90·배정, 기존 실행의 정지 지시·상태 조회 포함)이 최대 25초와 주기 하나만큼 늦는다. 기동 기록에서는 `restore_step` 1과 2 사이에 위 두 줄이 낀다.
 10. **5단계가 필수 실행기 빠짐만으로 닫혔으면, 빠졌던 필수 실행기가 모두 돌아올 때 스스로 끝나 재시작에 맡긴다(D-197).** 판정·장부 쓰기·기한은 그대로 두고 끝내는 시각만 정한다. 그래서 이 프로세스가 끝난 순서는 그 시각에 관리자가 감독을 다시 띄운 순서와 같다: 끝 차례는 관리자 정지와 같은 닫기(발급 닫기 → 서버 닫기 → 장부 닫기)이고 장부에 쓰지 않으며, 다음 프로세스는 같은 코드로 1단계부터 복원한다. 다시 판정하지 않는 까닭은 정한 것 1이다.
    - **세우는 조건(`rejoinArmed`):** 5단계를 받아들일 때 허가가 없고, `closedBecause`가 `peer_unconfirmed`·`occupancy_unconfirmed`뿐이며 `occupancy_unconfirmed`가 있고, 2단계 결과의 빠지거나 겹친 이웃(`missingPeers`·`duplicatePeers`)이 모두 필수 실행기이고 `occupancyUnconfirmed`의 실행기가 모두 그 안에 있을 때다(`executorsOnly`). 5단계의 `peer_unconfirmed`는 이웃의 종류를 가르지 않으므로 2단계 결과에서 가른다. 세울 때 `restore_rejoin_armed`(`missing`: 그때 빠진 실행기 수) 한 줄을 남긴다.
-   - **세우지 않는 것:** 정지(`stopped`·`stop_unknown`·`stop_changed`), 사본 보류(`snapshot_hold`), 판·정책 어긋남, `occupancy_unresolved`, 장부를 쓸 수 없음이 섞인 닫힘과, 현관·관측 중계가 빠진 닫힘(실행기와 함께 빠져도), 연결은 있는데 full 답이 하나가 아닌 실행기. 재시작해도 다시 닫히거나 연결 표로 돌아옴을 알 수 없어 재시작이 되풀이되기 때문이다. 장부 고장·허가 폐기는 지금처럼 96이다.
+   - **세우지 않는 것:** 정지(`stopped`·`stop_unknown`·`stop_changed`·`stop_preparing`), 사본 보류(`snapshot_hold`), 판·정책 어긋남, `occupancy_unresolved`, 장부를 쓸 수 없음이 섞인 닫힘과, 현관·관측 중계가 빠진 닫힘(실행기와 함께 빠져도), 연결은 있는데 full 답이 하나가 아닌 실행기. 재시작해도 다시 닫히거나 연결 표로 돌아옴을 알 수 없어 재시작이 되풀이되기 때문이다. 장부 고장·허가 폐기는 지금처럼 96이다.
    - **끝내는 때:** 선 뒤 주기마다 박자 전에 `missingExecutors()`(연결 표의 메모리, 정한 것 9와 같은 셈)를 읽어 0이면 `finish("restore_peers_rejoined")`. 2단계 읽기와 5단계 수락 사이에 붙은 실행기도 선 다음 주기에 센다. 표를 읽지 못하면(`null`) 끝내지 않는다. 주기 사이(쉼 1초와 박자 시간)에 붙었다 끊긴 연결은 보지 못하고 다음 붙음을 기다린다.
    - **코드 99(`SUPERVISOR_EXIT.rejoined`), 치명 기록 없음:** `fatal` 줄을 남기지 않고 `shutdown_called`의 `reason`과 `stopped`의 `code`로만 남는다. 끝 차례 안의 실패(닫기 실패·기한 넘김·붙잡은 사유)는 지금처럼 96으로 덮는다. 먼저 온 정지 요청(`stop()`)은 0 그대로다.
    - **다시 붙는 시간:** 실행기의 재접속 최대 간격은 15초(흔들림은 기준값에서 덜어 12~15초, `src/main/executor.ts`·`src/executor/socket.ts`)라, 살아 있는 실행기는 다시 뜬 감독의 25초 기다림(정한 것 9) 안에 붙는다. 늦게 뜬 실행기는 "도착 → 다음 주기 → kubelet 재시작 대기 → 기동·1단계 → 최대 15초 + 맞춤" 안에 열린다.
@@ -43,6 +44,15 @@ SUPERVISOR_EXIT = { config: 91, material: 92, registry: 93, ledger: 94, server: 
    - **한 번에 하나:** 다음 타이머는 앞 읽기가 끝난 뒤에 건다. 읽기가 늦어도 겹치지 않는다.
    - **기록:** 바꿨으면 `material_reloaded`(`notAfter`: 새 자기 leaf의 만료, `closed`: `trust_changed`로 닫은 수) 한 줄, 받지 않았거나 읽지 못했으면 `material_reload_alert`(`reason`: 서버의 사유 또는 `파일:사유`) 한 줄이다. 같은 내용이면 기록하지 않는다. 경보는 주기마다 되풀이된다(1분에 한 줄): 세 파일이 맞지 않는 상태가 이어지면 옛 재료의 만료까지 남은 시간이 준다. 옛 재료도 만료되면 새 연결은 지금처럼 `no_material`이다.
    - **멈춤:** 끝 차례 중에는 읽지 않고, 읽는 사이 시작됐으면 서버에 넘기지 않고 기록·타이머도 없다. 서버도 `close()` 뒤에는 `stopping`으로 아무것도 하지 않는다.
+
+12. **실제 현관(`LiveFrontDoor`)이면 조립이 현관 수신과 연결마다의 링크를 잇는다(D-217·D-221·D-222).** 진입점이 고르는 것은 포트 셋(현관 전의 모름, 시험 대역)이거나 실제 현관이고, 실제 현관의 키 둘(감독 v2 봉하기 `seal`, 현관 공개 키 `frontDoorKey`)과 받을 네임스페이스는 포트·값으로만 받는다(키 파일·환경은 진입점).
+   - **설정:** 필수 이웃(`otherPeers`)은 현관 하나(`front-door`)여야 하고 네임스페이스는 연결 서버가 받는 꼴이어야 한다. 아니면 파일을 읽기 전에 91(`otherPeers`·`frontDoor.namespace`)이다. 현관 링크는 자기 이웃 행 하나만 내므로 관측 중계가 남으면 2단계가 늘 `peer_unconfirmed`로 닫혀 접수가 조용히 열리지 않는다(D-222: 관측 중계가 감독에 붙는 길이 생기면 그 조각에서 다시 넣는다).
+   - **수신과 링크:** 서버 시작 전에 현관 수신(`transport/frontdoor-socket.ts`)을 만들어 연결 서버의 `frontDoor`·`frontDoorNamespace`로 넘긴다. 수신이 연결마다 `createFrontDoorLink`로 링크를 만든다. 링크의 `now`, 처리기의 `now`, 수신의 `clock`, 연결 서버의 `clock`은 같은 장부 시계 함수다. `authority`는 `ledgerAuthority(ledger, intake)`이고 `intake`는 박자가 받는 조립의 접수 문 그 객체다(허가는 효과의 문과 같은 판정, 정지 세대는 복원기의 `stopGeneration` = 장부의 정지 기록). 장부의 `intakeOpen` 같은 다른 값을 주면 검증은 지나고 적용은 모두 `refused`가 된다. `nonces`는 장부의 `nonceStore()` 하나(재시작에도 남는다), `answers`는 `ledgerAnswers`, `effects`는 프로세스에 하나인 `ledgerEffects`, 링크의 답 기다림은 복원 단계 기한(`restoreStepWaitMs`)이다.
+   - **복원 포트:** `stopAuthority`·`publications`는 `recoveryPorts(linkRecoveryQueries(지금 링크, ledgerPublicationRequests(ledger)))`, 2단계의 이웃 행은 `linkFrontPeers(지금 링크)`(인사한 링크가 없으면 던짐 = 모름)다. 지금 링크는 수신의 `current()`이고 부를 때마다 고른다. 인사 전이면 1단계는 모름이라 같은 단계를 다음 주기에 다시 부른다(정한 것 5). 조립의 `inStep`이 그대로 감싸 한 단계의 답은 그 단계의 기한 안이어야 한다.
+   - **정지는 닫힌 채 계속(D-221):** 받아들인 허가가 사라졌을 때(`granted && !intakeOpen`), 이 프로세스의 처리기가 5단계를 부른 뒤 정지 준비(`prepared`)·정지 확정(`stopped`)을 적용했거나(`stopsApplied`가 5단계 직전 값보다 큼) 풀기 확정 신호(`restart()`)가 있으면 `intake_discarded`로 붙잡지 않고 닫힘(`closedByFront`)으로 둔다. 한 번 세우면 그 뒤로는 장부의 허가가 보여도 닫힘이다. 박자 유효 문은 열린 채라 박자가 돌아 기존 실행에 종료 지시·상태 조회가 나간다. 처음 한 번 `front_door_closed_intake`(`cause`: `frontdoor_stop`·`frontdoor_release`) 한 줄을 남긴다. 그 밖의 폐기(처리기 밖의 정지 기록, 장부 고장 뒤)는 지금처럼 96 `intake_discarded`다. 5단계 전에 적용한 정지는 5단계가 이미 보고 닫았으므로 세지 않는다.
+   - **풀기 확정만 100(D-217·D-221):** 처리기가 풀기 확정(`released`)을 적용하면 신호를 붙잡는다. 조립은 링크마다 `receive`를 감싸(`watchRestart`) 그 효과(같은 동작·작업 ID)의 `receive`가 돌아온 뒤, 곧 바로 답(`job_status`)의 로컬 쓰기가 끝났거나 실을 길이 없을 때(연결 닫힘, `receive`가 던짐)에만 끝낼 표시를 세운다. 주기는 박자 전 끝낼 사유 확인 뒤 그 표시를 보고 `finish("frontdoor_restart")`로 끝 차례를 밟는다. 99와 같은 꼴로 치명 기록(`fatal`)이 없고 `shutdown_called`에 `reason: frontdoor_restart`·`cause`·`action`을 싣는다(작업 ID는 싣지 않는다). 끝 차례 안의 실패는 96으로 덮고, 먼저 온 정지 요청은 0 그대로다. 다시 여는 것은 재시작한 프로세스의 새 복원 시도다(정한 것 6).
+   - **풀기 거절의 까닭:** 장부가 풀기 준비·확정을 `refused`로 확정하면 처음 걸린 조건(`refusedBecause`)을 처리기가 알리고 조립이 `frontdoor_release_refused`(`action`, `reason`) 한 줄로 남긴다. 계약 결과는 `refused` 그대로다(`src/ledger/ledger.md` "효과의 적용(풀기 묶음)").
+   - **기록:** 수신의 연결 사건은 `front_door_link`(`kind`, `connection`, 닫힘이면 `cause`·`frame`, 거절이면 `reason`) 한 줄씩이다. 봉투 본문·키·작업 ID를 싣지 않는다.
 
 ## 효과와 그 직전 확인
 
@@ -162,6 +172,9 @@ SUPERVISOR_EXIT = { config: 91, material: 92, registry: 93, ledger: 94, server: 
 | 치명 → 종료 | 박자 약속의 거부 | 끝 차례 → 96 | "박자 약속의 거부" |
 | | 장부 `health().writable === false` | 박자·`pump` 전에 끝 차례 → 96, 다시 열지 않음 | "장부가 쓸 수 없게 되면" |
 | | 낸 허가가 버려짐 | 다음 박자 전에 끝 차례 → 96, 상태 조회 0 | "낸 접수 허가가 버려지면", `boot-effects-loopback.test.ts` F4 |
+| | 실제 현관: 정지 준비·정지 확정이 받은 허가를 버림 / 처리기 밖에서 정지 기록을 씀 / 5단계 전에 적용한 정지 | 끝내지 않고 닫힌 채 박자, `fatal` 0, `front_door_closed_intake` 한 줄 / 96 `intake_discarded` / 5단계가 닫힌 판정(끝내지 않음) | `boot-frontdoor.test.ts` "D-221" |
+| | 실제 현관: 풀기 확정(바로 답 쓰기를 붙잡음 → 놓음) / 그 끝 차례의 서버 닫기 실패 | 붙잡은 동안 끝내지 않음, 놓은 뒤 다음 주기에 100(`fatal` 0, `shutdown_called`의 `cause`), 답 → 서버 닫기 차례 / 96 | 같음 |
+| | 실제 현관의 필수 이웃에 관측 중계가 남음 / 네임스페이스 꼴이 틀림 | 파일 읽기 0, 91 `otherPeers` / `frontDoor.namespace` | 같음 "D-222" |
 | | 박자가 기한을 넘김(서버 tick이 한도 + 1ms) | 남은 박자·갱신 기록·송신 0, 96 | `boot-effects-loopback.test.ts` F1 |
 | | 수명 박자 안의 실행 목록 읽기가 박자 한도 + 1ms(기한이 끝난 기존 작업) | 종료 기록 0, 96, 같은 장부의 새 기동이 다시 넘기는 취소 0 | `boot-effects.test.ts` R1 |
 | | 박자 부품의 마지막 외부 호출 안에서 박자 기한이 지남(수명의 시계, 재전송·배정의 서명, 배정의 난수, D-90의 `confirm`, 끊김의 앞 실행기 쓰기) | 그 쓰기 0, 결과 `beat_closed`. 대조군(기한 안)은 그대로 쓴다 | 각 부품 시험 "박자 유효 문" |
@@ -189,7 +202,7 @@ SUPERVISOR_EXIT = { config: 91, material: 92, registry: 93, ledger: 94, server: 
 ## 뒤 조각이 지켜야 할 것
 
 - **차트 짝(N5c, homelab):** README 환경 표의 "차트 짝" 다섯(`OLIVE_REGISTRY_FILE`, `OLIVE_ENVIRONMENT`, `OLIVE_TARGETS`, `OLIVE_POLICY_REVISION`, `OLIVE_RESULT_DIR`)을 더하고, `OLIVE_TLS_DIR`·`OLIVE_TRUST_DIR`을 감독에는 늘 준다. 서명 키 Secret의 키 이름을 `supervisor-signing.key`로 맞춘다(지금 차트의 이름은 확인하지 않았다). 결과 폴더를 장부 PVC 아래에 둘지 정하고, 그 상위 경로에 링크를 두지 않는다(기동은 마지막 요소만 본다).
-- **현관(O08):** `FrontDoorPorts` 셋을 채운다. 권위 정지 기록은 모르면 던지고 "기록 없음"을 지어내지 않는다. 이웃 행은 현관(`front-door`, v2)과 관측 중계(이름을 진입점의 `observation-relay`와 맞춘다)를 그 연결이 실제로 쓰는 판과 인사에서 확인한 정책으로 낸다. 한 단계의 모든 답이 30초(`restoreStepWaitMs`) 안에 와야 한다(4단계는 게시 전부가 이 기한 하나를 나눠 쓴다). 넘기면 그 답은 모름이고 96이다.
+- **현관(O08):** 실제 현관은 조립이 링크로 채운다(정한 것 12). 진입점은 실제 현관을 고를 때 필수 이웃을 현관 하나로 두고(D-222), 키 둘을 파일에서 읽어 포트로 넘기며, 후보 판인 동안 시험 클러스터에서만 고른다(D-87·D-202). 포트 셋(`FrontDoorPorts`)으로 채우는 길에서도 권위 정지 기록은 모르면 던지고 "기록 없음"을 지어내지 않으며, 이웃 행은 그 연결이 실제로 쓰는 판과 인사에서 확인한 정책으로 낸다(관측 중계의 행은 그 출처가 생길 때 이름을 진입점의 `observation-relay`와 맞춘다). 어느 길이든 한 단계의 모든 답이 30초(`restoreStepWaitMs`) 안에 와야 한다(4단계는 게시 전부가 이 기한 하나를 나눠 쓴다). 넘기면 그 답은 모름이고 96이다.
 - **연결 하나 닫기:** `closeConnection`은 D-90 박자의 새 인사 갈래만 부른다. 조립은 그 박자 포트의 `rehello`에 같은 서버의 `closeConnection`, 닫기 문(`cycle.issuanceOpen() && effectsOpen()`), 프로세스에 하나인 기억, 서버에 넘긴 재접속 제한 창을 넘긴다(`dispatch/unreceived.md` "새 인사를 부르는 갈래"). 다른 자리에서 부르려면 같은 기억과 닫기 문을 거친다.
 - **관리 통로(M1a):** 상태는 조립의 기록(`restore_step`, `beat`의 D-90 건수·사유, `fatal`)과 같은 값을 읽는다. 도구 처리기 포트(`tools`)를 관리 명령에 다시 쓰지 않는다. 감독의 두 번째 듣기라 `test/entrypoints.test.ts`의 "감독에서 닿는 코드" 단언에 한 칸과 까닭을 더한다.
 - **자리 풀기(D-149 ④):** 조립이 설정과 무관하게 `release` 포트(장부 쓰기 셋 `closeRunByOperator`·`abandonResult`·`releaseSlotHold`, 고장을 표시하지 않는 읽기 `peekHolds`, 문, 기록 `admin_release`)를 늘 만든다. 문(`gate`)은 시험 작업의 문과 같은 조립 변수(끝 차례·끝낼 사유)·박자 기한·요청 기한을 보되 접수 허가(`granted`)는 보지 않고, 5단계 전이면 `restore_not_done`이다(README "감독 관리 통로"의 "자리 풀기"). 래치를 부르지 않고 장부를 읽지 않는다.
@@ -201,7 +214,8 @@ SUPERVISOR_EXIT = { config: 91, material: 92, registry: 93, ledger: 94, server: 
 
 - **다시 읽기의 타이머를 걸지 못하면 다시 읽기만 멈춘다(`material_reload_alert` `timer_unarmed`).** 같은 타이머 포트가 박자의 쉼도 거므로 보통은 주기 루프도 `timer_unarmed`로 끝난다(96).
 - **현관이 없으면 접수가 열리지 않는다.** 감독은 듣고 서버 tick만 돌리며 맞춤 요청에 답하지 않는다.
-- **정지를 푼 뒤 다시 여는 것은 재시작이다.** 5단계가 닫힌 판정이면 같은 프로세스에서 새 복원 시도를 하지 않는다.
+- **정지를 푼 뒤 다시 여는 것은 재시작이다.** 5단계가 닫힌 판정이면 같은 프로세스에서 새 복원 시도를 하지 않는다. 실제 현관의 풀기 확정은 스스로 100으로 끝나 재시작한다(정한 것 12). 그 재시작도 연결을 모두 끊고 1~5단계를 다시 한다. 정지 한 바퀴(걸기·풀기)의 재시작은 한 번이다.
+- **풀기 확정의 바로 답 쓰기가 끝나지 않으면 끝내지 않는다.** 로컬 쓰기의 완료 콜백이 오지 않는 연결(상대가 읽지 않고 버퍼가 찬 채 살아 있는 연결)에서는 연결이 닫힐 때(keepalive·만료·새 연결이 밀어냄)까지 재시작이 늦는다. 그동안 감독은 정지가 풀린 장부로 닫힌 채 돈다(접수는 닫힘).
 - **필수 실행기 하나가 2단계 앞 기다림(25초) 안에 붙지 않으면 기다림을 끝내고 2단계를 부른다(`restore_wait_end` `lapsed`).** 25초는 2단계 **호출**을 미루는 상한이고, 접수가 닫히는지는 2단계가 현관 이웃 행의 답을 받은 **뒤** 연결 표에서 이웃·점유를 읽는 때(`peers.ts`, `restore.ts`의 `step2`) 그 실행기가 있는지로 갈린다. 기다림이 끝난 뒤라도 현관 답 전에 인사하면 그 기동에서 세어 접수가 열릴 수 있다. 그 읽기 때 빠져 있으면 `peer_unconfirmed`·`occupancy_unconfirmed`로 닫힌 채 돌고, 그 읽기 뒤에 붙으면 감독이 스스로 재시작해 다음 기동에서 센다(정한 것 10). 살아 있는 실행기는 재접속 간격(최대 15초, 흔들림은 기준값에서 덜어 12~15초)이 25초 안이라 보통 이 창 안에 붙고, 늦게 뜬 실행기는 재시작 한 번을 치른다. 현관·관측 중계의 이웃 행은 기다리지 않는다(2단계가 부를 때 한 번 묻는다).
 - **필수 실행기가 둘 이상이면 감독 재시작과 실행기 재접속이 경쟁한다(D-143, 운영 켜기 전 조건).** 2단계 앞에서 기다리지 않고 1단계 다음 주기에 2단계를 부르므로, 2단계가 현관 이웃 행의 답 뒤 연결 표를 읽을 때 없던 실행기는 빠진 이웃으로 닫히고 그 프로세스 동안 접수가 닫힌 채다. 그 읽기 뒤에 빠진 실행기가 모두 붙으면 감독이 스스로 재시작한다(정한 것 10). **이 재시작으로 가용성이 닫히지는 않는다(실행기 여럿, O21):** 다음 기동도 기다리지 않아, 재시작으로 끊긴 실행기들이 1·2·4·8초 간격으로 다시 붙는 동안 2단계가 읽으면 다시 닫히고, 돌아오면 다시 끝나는 고리가 kubelet 재시작 대기만큼 느려지며 이어질 수 있다. 이 고리가 수렴하는지는 확인하지 않았다. 여럿을 함께 기다리려면 기다리는 동안 바뀐 연결이 보고했던 점유를 어떤 증거로 해소할지 먼저 정해야 한다.
 - **필수 실행기 하나가 기다리는 동안 주기 하나 안에 붙었다 끊기면 그 답은 2단계가 보지 못한다.** 기다림은 그 실행기의 인사한 연결이 정확히 하나인 첫 주기에 끝나고, 2단계는 그 뒤의 연결 표를 한 번 읽는다(정한 것 9). 인사한 연결이 두 확인 사이(주기 하나: 쉼 1초와 박자 시간)에 닫히고 실행기가 다른 상태로 다시 인사하면, 앞 인사의 장부 밖·정리 중 실행은 점유 차단에 들지 않는다(답 줄도 끊긴 연결의 인사로는 장부 밖 실행을 적지 않는다, `recordAnswerSightings`). 다시 인사한 답이 빈 full이면 그 실행의 `slot_holds` 행은 0행이고, `not_started`면 `outside_ledger`·`holds_slot` 0인 1행이 남아 같은 실행 ID의 시작만 막는다. 두 경우 모두 작업자 슬롯은 비고 접수는 열린다. 기다리지 않는 main은 1단계 다음 주기에 2단계를 부르고 현관 이웃 행의 답을 받은 뒤 연결 표에서 이웃·점유를 읽으므로, 같은 사건 순서에서 결과가 **그 읽는 때**에 따라 셋으로 갈린다. 첫 인사 전에 읽으면 실행기가 빠져 접수가 닫히고 작업자 슬롯은 빈다. 첫 인사가 살아 있을 때 읽으면 접수가 열리고 `outside_ledger`·`holds_slot` 1인 행이 작업자 슬롯을 막는다. 재접속 뒤에 읽으면 기다림과 같다(접수 열림, 빈 full은 0행, `not_started`는 `holds_slot` 0인 1행). 기다림은 그 읽는 때를 기다림이 끝난 뒤로 옮기므로 둘째 경우에서 main보다 덜 막는다(1초 주기, 첫 인사 +1,200ms·끊김 +1,600ms·재접속 +2,800ms·main의 현관 답 +1,450ms에서 main은 작업자 슬롯 막힘, 기다림은 빔). 읽는 때를 옮기는 한 main보다 나쁜 순서가 하나는 남는다(없애려면 기다리는 동안의 관측을 모으거나 그 기동의 접수를 닫아야 한다). 이를 알고 받아들였고(D-144), 실행기 하나·여럿의 재시작 경쟁과 점유 증거는 운영 켜기 전 조건이다(#83 재설계와 함께 정한다). 감독이 스스로 재시작해도(정한 것 10) 2단계의 판정은 그대로라 이 순서는 세션 실행기에도 같은 꼴로 남는다(`test/ledger/restore-session-slot.test.ts`). 해가 되려면 장부 밖 실행이 있어야 하므로, **장부를 초기화하거나 사본에서 되살릴 때는 세션 실행기의 저장소도 함께 비우고 새 저장소 ID로 등록표에 올리는 절차로 막는다**(초기화 진입점은 실행기 저장소를 보지 않는다, 절차뿐이다).
