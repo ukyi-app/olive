@@ -8,9 +8,12 @@
 // 같은 본문의 재전달이 처음처럼 처리한다. 기록과 확정을 따로 부르면 그 사이에 죽은 작업이 끝나지 않는 상태로 남는다.
 // 함정: 현관만 내는 효과 열을 모두 처리한다. 열 밖의 동작은 던져서 답하지 않는다: 결과를 지어내지 않는다. 정지에는 거절 결과가 없어,
 // 장부가 재검사에서 거절하면 던진다(답 없음). 풀기의 재검사 걸림은 장부가 refused로 확정한다.
-// 함정: 정지·풀기를 이번에 적용하면 이 프로세스는 다시 열 수 없다(정지 준비는 접수 허가를 버리고, 풀어도 접수는 새 복원 시도가 마쳐야
-// 열린다). 처리기는 끝내지 않고 재시작 신호(restart)만 붙잡는다: 끝내는 것은 조립이 그 신호를 읽어서 하고(D-217: 치명 기록 없는 종료
-// 코드), 처리기 안에서 끝내면 그 효과의 바로 답을 싣기 전에 연결이 끊긴다.
+// 함정: 재시작 신호(restart)는 풀기 확정(released)을 이번에 적용했을 때만 낸다(D-221). 풀어도 접수는 새 복원 시도가 마쳐야 열리고
+// 조립은 같은 프로세스에서 새 복원 시도를 하지 않으므로 다시 여는 길이 재시작이다. 정지 준비·정지 확정은 신호를 내지 않는다: 감독은
+// 끝나지 않고 닫힌 채 계속 돈다. 정지 준비가 받아들인 접수 허가를 버려도 그 폐기를 치명 사유로 읽지 않는 래치의 예외는 조립이 맡는다.
+// 처리기는 끝내지 않고 신호만 붙잡는다: 끝내는 것은 조립이 그 신호를 읽어서 하고(D-217: 치명 기록 없는 종료 코드), 끝내기 전에 그
+// 효과의 바로 답 봉투 쓰기가 끝나기를 기다린다. 처리기 안에서 끝내거나 답을 쓰기 전에 끝내면 현관이 released를 잃고, 그 결과를 확정하기
+// 전에 정지 기록에 답하면 재시작한 감독이 같은 세대를 다시 정지로 적는다(계약 v2.md "재전달과 재대조"의 현관 쪽 순서).
 // 함정: 사실은 감독이 모르는 대상을 가리켜도 recorded다(D-214, 장부가 대상 모름으로 적고 적용하지 않는다). 적용했는지는 장부의 사실
 // 줄(disposition)에만 있고 답에는 없다. 감독이 카드·게시를 내기 전(출력 조각 전)에는 모든 병합·승인·게시 사실이 모르는 대상이라
 // 아무것에도 적용되지 않는다.
@@ -50,11 +53,11 @@ export type EffectLedger = Pick<
   | "applyFrontDoorReleaseCommit"
 >;
 
-// 처리기가 붙잡은 재시작의 까닭(D-217). cause는 조립이 종료 코드를 고르는 값이고, action·jobId는 그 효과를 가리키는 기록용 값이다.
-// 정지 준비(접수 허가를 버림)·정지 확정·풀기 확정을 이번 호출에서 적용했을 때만 낸다. 재전달(이미 확정된 작업), refused, 장부의 거절은 아니다.
+// 처리기가 붙잡은 재시작의 까닭(D-217·D-221). cause는 조립이 종료 코드를 고르는 값이고, action·jobId는 그 효과를 가리키는 기록용 값이다.
+// 풀기 확정을 이번 호출에서 적용했을 때만 낸다. 정지 준비·정지 확정, 재전달(이미 확정된 작업), refused, 장부의 거절은 아니다.
 export interface FrontDoorRestart {
-  cause: "frontdoor_stop" | "frontdoor_release";
-  action: "stop_prepare" | "stop_commit" | "release_commit";
+  cause: "frontdoor_release";
+  action: "release_commit";
   jobId: string;
 }
 
@@ -63,11 +66,9 @@ export interface LedgerEffects extends FrontDoorEffects {
   restart(): FrontDoorRestart | null;
 }
 
-// 이번 적용이 프로세스를 다시 열 수 없게 만든 효과와 그 까닭. 결과 이름까지 보아 refused나 다른 결과는 고르지 않는다.
+// 이번 적용이 다시 열기 위한 재시작을 부르는지. 결과 이름까지 보아 refused나 다른 결과는 고르지 않는다.
 function restartOf(action: string, outcome: string | null): FrontDoorRestart["cause"] | null {
-  if ((action === "stop_prepare" && outcome === "prepared") || (action === "stop_commit" && outcome === "stopped")) return "frontdoor_stop";
-  if (action === "release_commit" && outcome === "released") return "frontdoor_release";
-  return null;
+  return action === "release_commit" && outcome === "released" ? "frontdoor_release" : null;
 }
 
 // now는 장부 시계(Unix epoch 밀리초)다. 입력의 받은 시각과 원문 만료의 재검사, 잊기가 당기는 원문 만료가 이 값을 쓴다. 잊기가 당기는

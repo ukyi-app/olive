@@ -90,6 +90,8 @@ test("풀기 준비: 정지 중인 지금 세대 G의 준비를 칸에 적고 pr
 test("풀기 확정: 칸의 풀기 준비(G, E)에 묶여 실행 세대를 E로 올리고 정지 G를 풀고 칸을 비운 뒤 released로 확정한다. 접수는 새 복원 시도가 마쳐야 열린다", () => {
   const path = tempPath();
   const ledger = stoppedAtSeven(path);
+  // 확인 단계는 풀어도 그대로다(releaseStop과 같은 쓰기).
+  must(ledger.applyStop({ generation: 7, stopped: true, phase: "node_verified", now: NOW + 3 }));
   must(ledger.applyFrontDoorReleasePrepare(releasePrepare(7)));
   const c = releaseCommit(7, 2);
   const applied = must(ledger.applyFrontDoorReleaseCommit(c));
@@ -99,7 +101,7 @@ test("풀기 확정: 칸의 풀기 준비(G, E)에 묶여 실행 세대를 E로 
     job: { sender: FRONT_DOOR, jobId: c.jobId, action: "release_commit", requestDigest: c.requestDigest, state: "confirmed", outcome: "released", executionGeneration: null, receivedAt: NOW + 20, updatedAt: NOW + 20 },
   });
   expect(epochOf(ledger)).toBe(2);
-  expect(stopOf(ledger)).toMatchObject({ generation: 7, stopped: false, updatedAt: NOW + 20 });
+  expect(stopOf(ledger)).toEqual({ generation: 7, stopped: false, phase: "node_verified", updatedAt: NOW + 20 });
   expect(slot(ledger)).toBeNull();
   expect(ledger.intakeOpen()).toBe(false);
   expect(ledgerAnswers(ledger).jobStatus(refOf(c, "release_commit"))).toEqual({ state: "confirmed", result: { outcome: "released" } });
@@ -186,6 +188,78 @@ test("풀기 준비의 경계: 대기 실행(queued)과 자리를 놓은 점유 
   stopByFrontDoor(ledger, 1);
   must(ledger.holdSlots(RESTORE_KEY, [{ executorId: WORKER_EXECUTOR, runId: id(), kind: "worker", runGeneration: 1, holdsSlot: false, why: "state" }], NOW));
   expect(must(ledger.applyFrontDoorReleasePrepare(releasePrepare(1))).job).toMatchObject({ outcome: "prepared", executionGeneration: 2 });
+});
+
+// 정지 세대 1에서 정지 중이고 종료 확인 없는 작업자 실행 하나가 state에 있는 장부. 원 SQL은 허용된 전이를 따라 상태만 바꿔(증거 칸은
+// 그대로) 전이 트리거만 지난다. 정지 중에는 새 실행을 시작할 수 없어서다. before는 실행이 아직 queued일 때 장부에 하는 일이다.
+const WALK: Record<string, string[]> = {
+  preparing: ["preparing"],
+  running: ["preparing", "running"],
+  stopping: ["preparing", "running", "stopping"],
+  unknown_running: ["preparing", "running", "unknown_running"],
+};
+function stoppedWithRunIn(state: string, before: (ledger: Ledger) => void = () => {}): Ledger {
+  const path = tempPath();
+  const first = ready(open(path));
+  const runId = must(first.admitRun(worker())).run.runId;
+  stopByFrontDoor(first, 1);
+  before(first);
+  first.close();
+  const raw = new Database(path);
+  try {
+    for (const next of WALK[state] as string[]) raw.query("UPDATE runs SET state = ? WHERE run_id = ?").run(next, runId);
+  } finally {
+    raw.close();
+  }
+  const ledger = open(path);
+  expect(ledger.listRuns(), state).toMatchObject({ known: true, value: [{ runId, state }] });
+  return ledger;
+}
+
+// 정지 세대 0에서 실제 영수증으로 종료가 확인된 작업자 실행 하나를 state까지 옮긴 뒤, 현관이 정지 세대 1로 정지한 장부.
+function stoppedWithEndedRunIn(state: "checking" | "ready_result" | "failed_stopped" | "cleanup_pending"): Ledger {
+  const ledger = open(tempPath());
+  const s = startedWorker(ledger);
+  must(ledger.applyReceipt({ action: "receipt_accepted", receiptId: id(), runId: s.runId, instructionRequestId: s.requestId, instruction: "task_start", bodyDigest: digest("accepted"), now: NOW }, s.from));
+  must(ledger.applyReceipt({ action: "receipt_started", receiptId: id(), runId: s.runId, instructionRequestId: s.requestId, bodyDigest: digest("started"), now: NOW }, s.from));
+  const exit = state === "checking" || state === "ready_result" ? "completed" : "failed";
+  must(ledger.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId: s.runId, exit, bodyDigest: digest(`stopped:${exit}`), now: NOW + 1 }, s.from));
+  if (state === "ready_result") {
+    const reportId = id();
+    const resultDigest = digest("result");
+    must(ledger.recordReport({ reportId, action: "report_result", runId: s.runId, bodyDigest: digest("report"), storedRef: `results/${id()}`, resultDigest, signal: null, now: NOW + 2 }, s.from));
+    must(ledger.markResult({ runId: s.runId, resultDigest, reportId, now: NOW + 3 }));
+  }
+  if (state === "cleanup_pending") must(ledger.markCleanupPending({ runId: s.runId, now: NOW + 2 }));
+  stopByFrontDoor(ledger, 1);
+  expect(ledger.listRuns(), state).toMatchObject({ known: true, value: [{ runId: s.runId, state }] });
+  return ledger;
+}
+
+test("풀기를 막는 실행: 종료 확인 없이 자리를 쥔 실행(preparing·running·stopping·unknown_running)과 holds_slot 관측만 준비·확정을 막는다. 종료가 확인된 실행(checking·ready_result·failed_stopped·cleanup_pending)은 막지 않고 실행 줄은 그대로다", () => {
+  for (const state of ["preparing", "running", "stopping", "unknown_running"]) {
+    const ledger = stoppedWithRunIn(state);
+    expect(must(ledger.applyFrontDoorReleasePrepare(releasePrepare(1))).job, state).toMatchObject({ outcome: "refused", executionGeneration: null });
+    expect(slot(ledger), state).toBeNull();
+    // 준비를 받은 뒤 막는 실행이 생기면 확정도 refused이고 실행 세대·정지·칸은 그대로다.
+    const prepared = stoppedWithRunIn(state, (l) => must(l.applyFrontDoorReleasePrepare(releasePrepare(1))));
+    expect(must(prepared.applyFrontDoorReleaseCommit(releaseCommit(1, 2))).job.outcome, state).toBe("refused");
+    expect(epochOf(prepared), state).toBe(1);
+    expect(stopOf(prepared), state).toMatchObject({ generation: 1, stopped: true });
+    expect(slot(prepared), state).toMatchObject({ kind: "release", stopGeneration: 1, executionGeneration: 2 });
+  }
+  for (const state of ["checking", "ready_result", "failed_stopped", "cleanup_pending"] as const) {
+    const ledger = stoppedWithEndedRunIn(state);
+    expect(must(ledger.applyFrontDoorReleasePrepare(releasePrepare(1))).job, state).toMatchObject({ outcome: "prepared", executionGeneration: 2 });
+    expect(must(ledger.applyFrontDoorReleaseCommit(releaseCommit(1, 2))).job.outcome, state).toBe("released");
+    expect(epochOf(ledger), state).toBe(2);
+    expect(stopOf(ledger), state).toMatchObject({ generation: 1, stopped: false });
+    expect(ledger.listRuns(), state).toMatchObject({ known: true, value: [{ state }] });
+  }
+  // 종료가 확인된 실행 곁의 점유 관측(holds_slot)은 막는다.
+  const observed = stoppedWithEndedRunIn("checking");
+  must(observed.holdSlots(RESTORE_KEY, [{ executorId: WORKER_EXECUTOR, runId: id(), kind: "worker", runGeneration: 1, holdsSlot: true, why: "outside_ledger" }], NOW));
+  expect(must(observed.applyFrontDoorReleasePrepare(releasePrepare(1))).job).toMatchObject({ outcome: "refused", executionGeneration: null });
 });
 
 test("풀기 확정의 재검사: 준비 없음, 칸과 다른 정지·실행 세대, 실행 세대가 이미 E, 준비 뒤 생긴 점유 관측, 장부 실패면 refused이고 실행 세대·정지·칸은 그대로다", () => {

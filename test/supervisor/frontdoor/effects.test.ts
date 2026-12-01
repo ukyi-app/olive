@@ -1,6 +1,6 @@
 // 현관 효과 처리기(effects.ts) 시험: 입력·취소·정지 준비·정지 확정·풀기 준비·풀기 확정을 장부의 묶음 연산 하나로 처리하는 길, 연결을
 // 거친 바로 답(job_status), 정책이 어긋난 연결의 정지(D-79), 고장 주입 뒤 답 없음과 job_lookup의 unknown(F3 회귀), 세대 권위 포트의 장부
-// 구현(준비 칸 포함), 처리기의 재시작 신호(D-217), 배정의 출처. ID·digest·시각은 이 시험이 지어낸 값이다.
+// 구현(준비 칸 포함), 처리기의 재시작 신호(D-217·D-221: 풀기 확정만), 배정의 출처. ID·digest·시각은 이 시험이 지어낸 값이다.
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
 import { type Envelope, FRONTDOOR_CONTRACT, type HandshakeState, INPUT_SOURCES, type JobRef, type JobStatus, type VerifyContext } from "../../../src/contract/v2/index.ts";
@@ -143,7 +143,7 @@ test("처리기: release_prepare·release_commit을 장부의 묶음 연산 하�
   expect(ledgerAnswers(ledger).jobStatus(prepared.job)).toEqual({ state: "confirmed", result: { outcome: "prepared", execution_generation: 2 } });
 });
 
-test("처리기의 재시작 신호(D-217): 정지 준비·정지 확정·풀기 확정을 이번에 적용했을 때 처음 것을 붙잡는다. 재전달·거절·refused·다른 효과는 신호를 내지 않는다", () => {
+test("처리기의 재시작 신호(D-217·D-221): 풀기 확정을 이번에 적용했을 때만 처음 것을 붙잡는다. 정지 준비·정지 확정(닫힌 장부에 온 정지 준비 포함), 재전달·거절·refused·다른 효과는 신호를 내지 않는다", () => {
   const ledger = ready(open(tempPath()));
   const effects = ledgerEffects(ledger, () => NOW);
   expect(effects.restart()).toBeNull();
@@ -152,25 +152,37 @@ test("처리기의 재시작 신호(D-217): 정지 준비·정지 확정·풀기
   // 장부가 거절한(던진) 정지 확정은 아무것도 적지 않아 신호가 없다.
   expect(() => effects.apply(effect("stop_commit", { job_id: id(), stop_generation: 1 }))).toThrow("stop_generation_mismatch");
   expect(effects.restart()).toBeNull();
-  const prepare = effect("stop_prepare", { job_id: id(), stop_generation: 1 });
-  effects.apply(prepare);
-  const first: FrontDoorRestart = { cause: "frontdoor_stop", action: "stop_prepare", jobId: prepare.job.job_id };
-  expect(effects.restart()).toEqual(first);
+  // 정지 준비는 접수 허가를 버리지만 감독을 끝내지 않는다(닫힌 채 돈다).
+  expect(ledger.intakeOpen()).toBe(true);
+  expect(effects.apply(effect("stop_prepare", { job_id: id(), stop_generation: 1 }))).toEqual({ state: "confirmed", result: { outcome: "prepared" } });
+  expect(ledger.intakeOpen()).toBe(false);
+  expect(effects.restart()).toBeNull();
   const commit = effect("stop_commit", { job_id: id(), stop_generation: 1 });
   expect(effects.apply(commit)).toEqual({ state: "confirmed", result: { outcome: "stopped" } });
+  expect(effects.restart()).toBeNull();
+  // 이미 닫힌(정지 중) 장부에 온 더 높은 정지 준비·확정도 신호가 없다.
+  expect(effects.apply(effect("stop_prepare", { job_id: id(), stop_generation: 2 }))).toEqual({ state: "confirmed", result: { outcome: "prepared" } });
+  expect(effects.restart()).toBeNull();
+  expect(effects.apply(effect("stop_commit", { job_id: id(), stop_generation: 2 }))).toEqual({ state: "confirmed", result: { outcome: "stopped" } });
+  expect(effects.restart()).toBeNull();
+  expect(effects.apply(effect("release_prepare", { job_id: id(), stop_generation: 2 }))).toEqual({ state: "confirmed", result: { outcome: "prepared", execution_generation: 2 } });
+  expect(effects.apply(effect("release_commit", { job_id: id(), stop_generation: 2, execution_generation: 3 }))).toEqual({ state: "confirmed", result: { outcome: "refused" } });
+  expect(effects.restart()).toBeNull();
+  const release = effect("release_commit", { job_id: id(), stop_generation: 2, execution_generation: 2 });
+  expect(effects.apply(release)).toEqual({ state: "confirmed", result: { outcome: "released" } });
+  const first: FrontDoorRestart = { cause: "frontdoor_release", action: "release_commit", jobId: release.job.job_id };
+  expect(effects.restart()).toEqual(first);
+  // 같은 처리기의 다음 풀기 확정은 처음 신호를 덮지 않는다.
+  effects.apply(effect("stop_prepare", { job_id: id(), stop_generation: 3 }));
+  effects.apply(effect("stop_commit", { job_id: id(), stop_generation: 3 }));
+  effects.apply(effect("release_prepare", { job_id: id(), stop_generation: 3 }));
+  expect(effects.apply(effect("release_commit", { job_id: id(), stop_generation: 3, execution_generation: 3 }))).toEqual({ state: "confirmed", result: { outcome: "released" } });
   expect(effects.restart()).toEqual(first);
   // 처리기마다 따로 붙잡는다(재시작 뒤의 새 처리기). 이미 확정된 작업의 재전달은 이번에 적용한 것이 아니라 신호가 없다.
   const fresh = ledgerEffects(ledger, () => NOW);
   expect(fresh.apply(commit)).toEqual({ state: "confirmed", result: { outcome: "stopped" } });
-  expect(fresh.restart()).toBeNull();
-  expect(fresh.apply(effect("release_prepare", { job_id: id(), stop_generation: 1 }))).toEqual({ state: "confirmed", result: { outcome: "prepared", execution_generation: 2 } });
-  expect(fresh.apply(effect("release_commit", { job_id: id(), stop_generation: 1, execution_generation: 3 }))).toEqual({ state: "confirmed", result: { outcome: "refused" } });
-  expect(fresh.restart()).toBeNull();
-  const release = effect("release_commit", { job_id: id(), stop_generation: 1, execution_generation: 2 });
   expect(fresh.apply(release)).toEqual({ state: "confirmed", result: { outcome: "released" } });
-  expect(fresh.restart()).toEqual({ cause: "frontdoor_release", action: "release_commit", jobId: release.job.job_id });
-  expect(fresh.apply(release)).toEqual({ state: "confirmed", result: { outcome: "released" } });
-  expect(fresh.restart()).toEqual({ cause: "frontdoor_release", action: "release_commit", jobId: release.job.job_id });
+  expect(fresh.restart()).toBeNull();
 });
 
 test("처리기: merge_observed·source_forgotten을 장부의 묶음 연산 하나로 처리하고 recorded로 답한다. 모르는 게시도 recorded이고 적용하지 않는다", () => {

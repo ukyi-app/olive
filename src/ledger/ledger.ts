@@ -1932,6 +1932,8 @@ export function openLedger(path: string, options: OpenOptions): OpenResult {
 
 // 끊김 판정·재시작에서 끝났는지 모르게 되는 상태. checking은 종료 확인이 이미 적힌 뒤라 여기 없다.
 const IN_FLIGHT: readonly LedgerRunState[] = ["preparing", "running", "stopping"];
+// 현관의 풀기를 막는 실행 상태: 종료 확인 없이 자리를 쥐어 살아 있는 프로세스가 있을 수 있는 상태다(#releaseBlocked).
+const RELEASE_BLOCKING: readonly LedgerRunState[] = [...IN_FLIGHT, "unknown_running"];
 
 // 실행기의 답이 믿던 임대를 거둘 수 있는 장부의 상태. stopping은 이미 갱신하지 않고, unknown_running은 어떤 답으로도 되살리지 않는다.
 const LEASE_TRUSTED: readonly LedgerRunState[] = ["preparing", "running"];
@@ -4979,20 +4981,26 @@ export class Ledger {
         return "released";
       }),
     );
+    // #writeStop이 정지 여부가 바뀔 때 커밋 전에 이미 허가를 버렸다. 커밋 뒤에도 버린 쪽임을 releaseStop과 같은 꼴로 둔다.
     if (result.ok && result.outcome === "applied" && result.job.outcome === "released") this.#revokeIntake();
     return result;
   }
 
   // 풀기를 진행하지 않는 장부의 사실. 감독이 자기 장부로만 볼 수 있는 것을 본다: 장부 실패, 정지 기록이 G·정지 중이 아님, 사본
-  // 대조 전, 끝나지 않은 실행(자리를 쥔 실행 줄: unknown_running·checking·failed_stopped 등 SLOT_FREE 밖 전부, 자리를 막는 점유 관측).
-  // 대기 실행(queued)은 막지 않는다: 실행 세대가 오르면 시작되지 않는다(run_generation_stale). 실행 파드 0개·정책 revision은 CLI가 본다.
-  // 함정: 끝나지 않은 실행은 관리자 닫기(D-91)나 결과 판정으로 자리를 놓기 전까지 풀기를 계속 refused로 만든다(닫힌 쪽).
+  // 대조 전, 종료 확인 없이 자리를 쥔 실행(RELEASE_BLOCKING: preparing·running·stopping·unknown_running)과 자리를 막는 점유 관측.
+  // 종료가 확인된 실행(checking·ready_result·failed_stopped·cleanup_pending)은 막지 않는다: 그 영수증·보고는 실행 줄 자신의 세대로
+  // 대조하고(#requireSender), 실행 세대를 지금 값과 견주는 곳은 시작(#startBar)·접수(#admit)·갱신(preparing·running만)뿐이라 세대가
+  // 올라도 결과 판정·확정·정리가 이어진다. 대기 실행(queued)도 막지 않는다: 실행 세대가 오르면 시작되지 않는다(run_generation_stale).
+  // 실행 파드 0개·정책 revision은 CLI가 본다.
+  // 함정: 막는 실행은 종료 영수증, 관리자 닫기(D-91), 점유 관측 풀기로 자리를 놓기 전까지 풀기를 계속 refused로 만든다(닫힌 쪽).
   #releaseBlocked(stop: StopRecord | null, generation: number): boolean {
     if (this.#broken !== null) return true;
     if (stop === null || stop.generation !== generation || !stop.stopped) return true;
     if (this.#snapshotHeld()) return true;
-    const free = SLOT_FREE.map(() => "?").join(", ");
-    const held = this.#db.query(`SELECT 1 AS x FROM runs WHERE state NOT IN (${free}) UNION ALL SELECT 1 AS x FROM slot_holds WHERE holds_slot = 1 LIMIT 1`).get(...SLOT_FREE);
+    const blocking = RELEASE_BLOCKING.map(() => "?").join(", ");
+    const held = this.#db
+      .query(`SELECT 1 AS x FROM runs WHERE state IN (${blocking}) UNION ALL SELECT 1 AS x FROM slot_holds WHERE holds_slot = 1 LIMIT 1`)
+      .get(...RELEASE_BLOCKING);
     return held !== null;
   }
 
