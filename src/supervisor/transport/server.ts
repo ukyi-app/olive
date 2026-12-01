@@ -339,7 +339,7 @@ class Server implements ConnectionServer {
       this.note({ kind: "keepalive_failed" });
       return;
     }
-    const at = this.stopping ? null : this.now();
+    const at = this.stopping ? null : this.expiryNow();
     // 판단에 열기 전이라 알릴 것이 없다.
     if (at === null) {
       socket.destroy();
@@ -380,7 +380,7 @@ class Server implements ConnectionServer {
   private receive(link: Link, chunk: Buffer): void {
     if (link.dead) return;
     // 받은 시각은 바이트가 온 이 순간에 읽는다. 검증을 기다린 뒤의 시각이 아니다.
-    const at = this.now();
+    const at = this.expiryNow();
     if (at === null) return this.closeLink(link, "clock_failed");
     // 만료 정각 이후에 온 바이트는 틀로 자르지 않는다(판단에도 nonce에도 닿지 않는다). 그 전에 받아 줄에 선 봉투는 받은 시각이 기간 안이다.
     if (!(at < link.peerNotAfter)) return this.closeLink(link, "peer_expired");
@@ -430,6 +430,13 @@ class Server implements ConnectionServer {
     } catch {
       return null;
     }
+  }
+
+  // 상대 인증서의 만료와 견주는 세 자리(판단에 열 때, 바이트가 온 때, 박자)의 시각. 유한한 수가 아니면 읽지 못한 것으로 본다:
+  // NaN은 만료 비교가 늘 참이라, 그대로 쓰면 시계 고장이 인증서 만료(peer_expired, rejected_tls(expired))로 남는다.
+  private expiryNow(): number | null {
+    const at = this.now();
+    return at !== null && Number.isFinite(at) ? at : null;
   }
 
   // 복원기를 읽지 못하면 세대를 모르는 복원기를 넘긴다. 판단은 세대를 모르면 맞춤에 답하지 않고 인정한 연결을 restore_changed로 닫는다.
@@ -661,11 +668,11 @@ class Server implements ConnectionServer {
     return outcome;
   }
 
-  // 박자의 시각은 한 번 읽어 완료 대기의 만료, 상대 인증서의 만료, 판단의 tick에 함께 쓴다. 그 읽기가 던지면 판단의 tick이 던진 때와 같이
-  // 열린 연결을 모두 닫는다: 어느 한 연결의 읽기 실패로 받으면 나머지 연결이 이 박자의 판단을 건너뛴 채 남는다.
+  // 박자의 시각은 한 번 읽어 완료 대기의 만료, 상대 인증서의 만료, 판단의 tick에 함께 쓴다. 그 읽기가 던지거나 유한한 수가 아니면 판단의 tick이
+  // 던진 때와 같이 열린 연결을 모두 닫는다: 어느 한 연결의 읽기 실패로 받으면 나머지 연결이 이 박자의 판단을 건너뛴 채 남는다.
   // 완료 대기의 만료를 판단의 tick보다 먼저 본다. 판단이 먼저면 그 연결이 answer_late(judgment)로 닫혀 쓰기의 만료가 가려진다.
   tick(): void {
-    const at = this.now();
+    const at = this.expiryNow();
     if (at === null) return this.failAll();
     for (const link of [...this.links.values()]) {
       // 완료를 기다리지 않고 소켓을 파기해 남은 쓰기를 버린다. 이미 하위 쓰기로 나간 바이트는 되돌리지 못한다(server.md의 남는 한계).

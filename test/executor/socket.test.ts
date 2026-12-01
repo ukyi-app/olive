@@ -1133,6 +1133,34 @@ test("감독 인증서의 만료: 남은 시간이 타이머 상한보다 길면
   expect(closedReasons(s)).toEqual(["stopped"]);
 });
 
+test("감독 인증서의 만료: 다시 붙은 뒤 앞 연결의 기다림이 늦게 불려도 지금 연결을 닫지 않는다. 지금 연결은 자기 기다림으로만 닫힌다", async () => {
+  const { leaf, notAfter } = expiringSupervisor();
+  const s = await setup({ supervisorLeaf: leaf, clock: { t: notAfter - 5_000 } });
+  s.socket.start();
+  const first = await syncPeer(s, 0);
+  expect(s.expiryTimer.waits.map((w) => w.ms)).toEqual([5_000]);
+  // 앞 연결은 만료 전에 상대가 끊는다.
+  first.socket.end();
+  await until(() => closedReasons(s).length === 1);
+  const before = closedReasons(s);
+  expect(before).not.toContain("peer_expired");
+  expect(s.expiryTimer.waits[0]!.cleared).toBe(true);
+  s.clock.t = notAfter - 1_000;
+  s.timer.waits[0]!.fire();
+  await syncPeer(s, 1);
+  await until(() => kinds(s).filter((k) => k === "synced").length === 2);
+  expect(s.expiryTimer.waits.map((w) => w.ms)).toEqual([5_000, 1_000]);
+  // 거둔 앞 기다림이 정각에 늦게 불린다. 같은 정각이라도 지금 연결을 닫는 것은 지금 연결의 기다림이다.
+  s.clock.t = notAfter;
+  s.expiryTimer.waits[0]!.fire();
+  expect(closedReasons(s)).toEqual(before);
+  expect(s.r.link.live()).toBe(true);
+  expect(s.expiryTimer.waits).toHaveLength(2);
+  s.expiryTimer.waits[1]!.fire();
+  expect(closedReasons(s)).toEqual([...before, "peer_expired"]);
+  expect(s.r.link.live()).toBe(false);
+});
+
 test("감독 인증서의 만료: 받은 때 이미 정각이면 link에 열지 않고 닫는다. 시계가 던지거나 타이머가 기다림을 받지 않아도 열지 않는다", async () => {
   const { leaf, notAfter } = expiringSupervisor();
   const cases: [CloseReason, Parameters<typeof setup>[0]][] = [

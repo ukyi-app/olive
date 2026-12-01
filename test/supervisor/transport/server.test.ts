@@ -2054,6 +2054,14 @@ describe("(8) 상대 인증서의 기간: 만료 정각부터 그 연결을 믿�
     const h = await start();
     const { leaf, notAfter } = shortLived();
     const peer = await greet(h, K1, R1, leaf);
+    // 정각 1ms 전에 온 상태 보고는 판단에 닿는다(nonce를 쓰고 전달된다).
+    const nonceBefore = h.nonces.calls.length;
+    const forwardsBefore = h.delivered.filter((o) => o.kind === "forward").length;
+    h.clock.t = notAfter - 1;
+    peer.send(statusReport(K1, R1, h.clock.t));
+    await until(() => h.delivered.filter((o) => o.kind === "forward").length === forwardsBefore + 1);
+    expect(h.nonces.calls.length).toBe(nonceBefore + 1);
+    expect(h.closedNotes(peer.id)).toEqual([]);
     const nonceCalls = h.nonces.calls.length;
     const forwards = h.delivered.filter((o) => o.kind === "forward").length;
     h.clock.t = notAfter;
@@ -2068,6 +2076,16 @@ describe("(8) 상대 인증서의 기간: 만료 정각부터 그 연결을 믿�
   test("받아들이기: TLS 판정 뒤 서버가 읽은 시각이 만료 정각이면 판단에 열지 않고 rejected_tls(expired)만 남긴다", async () => {
     const h = await start();
     const { leaf, notAfter } = shortLived();
+    // 둘째 읽기가 정각 1ms 전이면 판단에 연다.
+    const g = await start();
+    g.clock.t = notAfter - 1;
+    const early = createTlsClient({ address: HOST, port: g.server.port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: material(leaf), now: Date.now });
+    cleanup.push(() => early.close());
+    const kept = await early.connect();
+    kept.socket.on("error", () => {});
+    await until(() => g.notes.length > 0);
+    expect(g.notes).toEqual([{ kind: "opened", connection: 1 }]);
+    expect(g.server.table().get(1)).toBeDefined();
     // 첫 읽기는 tls-server.ts의 상대 판정, 둘째 읽기는 판단에 열기 전 서버의 받은 시각이다.
     h.clock.t = notAfter - 1;
     let reads = 0;
@@ -2095,5 +2113,38 @@ describe("(8) 상대 인증서의 기간: 만료 정각부터 그 연결을 믿�
     expect(h.closedNotes(short.id)).toEqual([{ kind: "closed", connection: short.id, cause: "peer_expired" }]);
     expect(h.closedNotes(long.id)).toEqual([]);
     expect(h.server.recognized(R2)).toBe(long.id);
+  });
+
+  test("시계가 유한한 수가 아니면 만료로 읽지 않는다: 받기는 clock_failed, 박자는 열린 연결 전부 judgment_failed, 받아들이기는 기록 없이 닫는다", async () => {
+    const h = await start();
+    const { leaf } = shortLived();
+    const a = await greet(h, K1, R1, leaf);
+    const b = await greet(h, K2, R2);
+    const sent = h.clock.t;
+    const nonceCalls = h.nonces.calls.length;
+    h.clock.t = Number.NaN;
+    a.send(statusReport(K1, R1, sent));
+    await until(() => a.closed());
+    expect(h.closedNotes(a.id)).toEqual([{ kind: "closed", connection: a.id, cause: "clock_failed" }]);
+    expect(h.nonces.calls.length).toBe(nonceCalls);
+    h.server.tick();
+    expect(h.closedNotes(b.id)).toEqual([{ kind: "closed", connection: b.id, cause: "judgment_failed" }]);
+    await until(() => b.closed());
+
+    // 첫 읽기(tls-server.ts의 상대 판정)는 유효하고 둘째 읽기(판단에 열기 전)만 NaN이다.
+    const g = await start();
+    let reads = 0;
+    g.onClock = () => {
+      if (++reads === 2) g.clock.t = Number.NaN;
+    };
+    const client = createTlsClient({ address: HOST, port: g.server.port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: material(leaf), now: Date.now });
+    cleanup.push(() => client.close());
+    const conn = await client.connect();
+    conn.socket.on("error", () => {});
+    await until(() => conn.socket.destroyed);
+    expect(reads).toBe(2);
+    expect(g.notes).toEqual([]);
+    expect(g.server.table().get(1)).toBeUndefined();
+    expect(g.delivered).toEqual([]);
   });
 });
