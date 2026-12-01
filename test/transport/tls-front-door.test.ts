@@ -96,7 +96,7 @@ async function server(withFrontDoor: boolean) {
     material: material(pki.supervisor()),
     now: Date.now,
     onConnection: (c) => executors.push(c),
-    ...(withFrontDoor ? { onFrontDoor: (c: CertifiedFrontDoorConnection) => doors.push(c) } : {}),
+    ...(withFrontDoor ? { onFrontDoor: (c: CertifiedFrontDoorConnection) => doors.push(c), frontDoorNamespace: "olive-frontdoor" } : {}),
     onRejected: (r) => rejected.push(r),
   });
   cleanup.push(() => handle.close());
@@ -150,6 +150,29 @@ describe("수신 가르기(같은 포트)", () => {
     expect(s.executors.map((e) => e.executor)).toEqual([
       { kind: "executor", namespace: "olive-reader", target: "front-door", uri: "spiffe://olive.internal/ns/olive-reader/executor/front-door" },
     ]);
+  });
+
+  test("다른 네임스페이스의 현관 인증서는 판정을 통과해도 identity_mismatch로 거절되고 어느 갈래에도 오지 않는다", async () => {
+    const s = await server(true);
+    await attempt(s.handle.port, frontDoor({ uris: ["spiffe://olive.internal/ns/olive-other/front-door"] }), pki.ca.pem, () => s.rejected.length === 1);
+    expect(s.rejected).toEqual(["identity_mismatch"]);
+    expect([s.doors.length, s.executors.length]).toEqual([0, 0]);
+    await attempt(s.handle.port, frontDoor(), pki.ca.pem, () => s.doors.length === 1);
+    expect(s.doors.map((d) => d.frontDoor.namespace)).toEqual(["olive-frontdoor"]);
+  });
+
+  test("onFrontDoor와 frontDoorNamespace는 짝이다: 하나만 있거나 네임스페이스 꼴이 아니면 시작하지 않는다", async () => {
+    const base = { host: HOST, port: 0, material: material(pki.supervisor()), now: Date.now, onConnection: () => {} };
+    const onFrontDoor = () => {};
+    for (const options of [
+      { ...base, onFrontDoor },
+      { ...base, frontDoorNamespace: "olive-frontdoor" },
+      { ...base, onFrontDoor, frontDoorNamespace: "" },
+      { ...base, onFrontDoor, frontDoorNamespace: "Olive" },
+      { ...base, onFrontDoor, frontDoorNamespace: "olive-frontdoor/front-door" },
+    ]) {
+      await expect(startTlsServer(options)).rejects.toThrow(TypeError);
+    }
   });
 
   test("다른 발급 기관의 현관 인증서는 핸드셰이크에서 끊겨 어느 갈래에도 오지 않는다", async () => {

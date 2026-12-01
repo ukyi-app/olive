@@ -22,7 +22,8 @@
 // - 자기 재료를 바꾸면(reloadMaterial) 맺은 연결마다 상대 leaf를 새 신뢰 묶음으로 다시 보고, 그 묶음의 발급 기관이 내지 않은 연결을
 //   trust_changed로 닫는다. 임대 중 실행이 있어도 닫는다(D-208). 바꾸지 않았으면(같은 내용, 거절) 아무 연결도 닫지 않는다.
 // - 현관 수신(frontDoor)을 주면 같은 포트에서 현관 인증서의 연결을 그쪽으로 넘기고, 박자·재료 교체·종료를 같은 자리에서 그쪽에도 알린다
-//   (만료 정각 닫기와 trust_changed는 실행기 연결과 같은 규칙). 주지 않으면 현관 인증서는 identity_mismatch로 거절된다.
+//   (만료 정각 닫기와 trust_changed는 실행기 연결과 같은 규칙). 짝인 frontDoorNamespace와 네임스페이스가 다른 현관 인증서는
+//   identity_mismatch로 거절된다. 주지 않으면 현관 인증서는 identity_mismatch로 거절된다.
 // - closeConnection은 상대가 끊었을 때와 같은 closeLink로만 닫는다. 철회를 받는 쪽(답 줄·조회 등록부·자격 값 송신기)은 판단의
 //   withdrawn 하나로 알므로, 다른 길로 닫으면 옛 연결의 답·값이 지금 연결의 것으로 남는다.
 //
@@ -44,7 +45,14 @@ import {
 } from "./connections.ts";
 import type { ApplyOutcome, RegistryInput, RegistryState } from "./registry.ts";
 import type { FrontDoorReceiver } from "./frontdoor-socket.ts";
-import { type CertifiedExecutorConnection, type MaterialSwapRefusal, type ServerRejectReason, startTlsServer, type TlsServer } from "./tls-server.ts";
+import {
+  type CertifiedExecutorConnection,
+  frontDoorPairProblem,
+  type MaterialSwapRefusal,
+  type ServerRejectReason,
+  startTlsServer,
+  type TlsServer,
+} from "./tls-server.ts";
 
 export interface ConnectionServerOptions {
   // 듣는 주소와 포트. 0이면 빈 포트를 고른다.
@@ -76,7 +84,11 @@ export interface ConnectionServerOptions {
   // 시작할 때 한 번 읽은 값을 쓴다. 뒤에 이 칸을 바꿔도 적용되지 않는다.
   readonly maxPendingWriteBytes: number;
   // 현관 수신(frontdoor-socket.ts). 없으면 현관을 받지 않는다. 연결 판단·등록표·writeFrame과는 닿지 않는다.
+  // 함정: 그 수신의 clock은 이 서버의 clock과 같은 시계여야 한다(조립이 지킬 조건). 박자의 만료 비교는 이 서버의 시계 값으로,
+  // 바이트가 온 때의 비교는 그 수신의 시계로 하므로 다르면 두 판정이 어긋난다.
   readonly frontDoor?: FrontDoorReceiver;
+  // 받을 현관의 네임스페이스(tls-server.ts의 frontDoorNamespace). frontDoor와 짝이다: 둘 중 하나만 있거나 꼴이 틀리면 시작하지 않는다(bad_settings).
+  readonly frontDoorNamespace?: string;
 }
 
 // writeFrame에 넘기는 부르는 쪽의 함수. lastCheck와 settled는 꼭, finalCheck는 골라서 넘긴다.
@@ -249,6 +261,8 @@ export interface ConnectionServer {
 export async function startConnectionServer(options: ConnectionServerOptions): Promise<StartResult> {
   const limit = options.maxPendingWriteBytes;
   if (!Number.isSafeInteger(limit) || limit <= 0) return { ok: false, failure: { kind: "bad_settings", message: "maxPendingWriteBytes는 양의 정수다" } };
+  const pair = frontDoorPairProblem(options.frontDoor !== undefined, options.frontDoorNamespace);
+  if (pair !== null) return { ok: false, failure: { kind: "bad_settings", message: pair } };
   let table: Connections;
   try {
     table = Connections.start(options.settings ?? {});
@@ -256,6 +270,7 @@ export async function startConnectionServer(options: ConnectionServerOptions): P
     return { ok: false, failure: { kind: "bad_settings", message: messageOf(error) } };
   }
   const server = new Server(options, table, limit);
+  const frontDoor = options.frontDoor;
   try {
     server.attach(
       await startTlsServer({
@@ -264,7 +279,7 @@ export async function startConnectionServer(options: ConnectionServerOptions): P
         material: options.material,
         now: options.clock,
         onConnection: (connection) => server.admit(connection),
-        ...(options.frontDoor !== undefined ? { onFrontDoor: options.frontDoor.admit } : {}),
+        ...(frontDoor !== undefined ? { onFrontDoor: (connection) => frontDoor.admit(connection), frontDoorNamespace: options.frontDoorNamespace } : {}),
         onRejected: (reason) => server.note({ kind: "rejected_tls", reason }),
       }),
     );

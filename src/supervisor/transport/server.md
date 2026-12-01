@@ -208,8 +208,10 @@ TLS는 맺을 때만 상대 인증서의 기간을 본다. 맺은 연결은 그 
 
 - **신원.** `spiffe://olive.internal/ns/<네임스페이스>/front-door` 하나, 클라이언트 인증 용도, DNS SAN 없음(`src/transport/tls-policy.ts`). `executor/front-door`는 대상 id가 `front-door`인 실행기다.
 - **가르기(`tls-server.ts`의 `admit`).** URI SAN이 정확히 하나이고 현관 꼴이며 `onFrontDoor`가 있을 때만 현관 갈래로 가고, 그 갈래도 판정 전부(체인·기간·용도·SAN)를 지난다. 그 밖은 지금처럼 실행기 판정이다. 그래서 현관 인증서는 `onConnection`에, 실행기 인증서는 `onFrontDoor`에 들어가지 못한다(D-68의 조건). `frontDoor`를 주지 않으면 현관 인증서는 `rejected_tls(identity_mismatch)`다.
+- **네임스페이스 대조.** `frontDoor`에는 기대 현관 네임스페이스 하나(`frontDoorNamespace`, 배포 값을 조립이 넣는다)가 짝이다. 둘 중 하나만 있거나 네임스페이스 이름 꼴이 아니면 시작하지 않는다(`bad_settings`). 현관 갈래는 판정 뒤 인증서의 네임스페이스가 이 값과 다르면 `rejected_tls(identity_mismatch)`로 거절하고, 이 대조는 수신에 넘기기 전이라 다른 네임스페이스의 현관 꼴 인증서가 인사 전 연결을 밀어내지 못한다. 발급 기관은 어느 네임스페이스의 요청에도 서명할 수 있어서, 실행기 쪽 등록표의 네임스페이스 대조(`registry.ts`의 `keyFor`)와 같은 겹을 둔다.
 - **어댑터(`frontdoor-socket.ts`).** 소켓 하나에 링크(`../frontdoor/link.ts`) 하나. 틀은 이 서버와 같은 봉투 디코더·인코더(64KiB, 해석 전 자름, 중복 키 거절), 받은 봉투는 차례대로 하나씩 `receive`, 인사의 답을 싣지 못하면 닫음. 현관 연결은 하나: 인사에 답받은 연결이 지금 연결(`current()`)이 되고 옛 지금 연결을 `superseded`로 닫는다. 인사 전 연결도 하나만 둔다. 보내기는 틀 하나를 한 번의 `write`로, 묶였거나 대기량 상한을 넘으면 넘기지 않고 `send_backlog`로 닫는다.
 - **닫기 규칙.** 이 서버의 `tick()`이 같은 박자 시각으로 현관의 만료 정각을 보고(`peer_expired`), `reloadMaterial`이 바꿨으면 현관 연결도 새 신뢰 묶음으로 다시 본다(`trust_changed`, `closed` 수에 든다). `close()`는 현관 연결도 `shutdown`으로 닫는다. 실행기 연결과 같은 규칙이다.
+- **함정: 시계 하나.** 현관 수신의 `clock`은 이 서버의 `clock`과 같은 시계여야 한다. 박자의 만료 비교는 이 서버의 시계 값으로, 바이트가 온 때의 비교는 수신의 시계로 하므로 다르면 둘이 어긋난다. 코드로 막지 않고 조립이 지킨다.
 - **조립 전.** 감독 진입점은 아직 `frontDoor`를 넘기지 않는다. 링크를 만드는 포트(키·권위·처리기), 복원 포트의 `current`, D-217 종료는 다음 조각의 일이다. 후보 판(D-87)인 동안 실제 연결을 켜지 않는다.
 
 시험은 `test/transport/tls-front-door.test.ts`(신원·가르기)와 `test/supervisor/transport/frontdoor-socket.test.ts`(어댑터·이 서버의 잇기)다.

@@ -20,8 +20,8 @@
 // 그 서버의 tick·reloadMaterial·close가 이 수신의 tick·retrust·close를 부른다.
 //
 // 함정: 조립 전이다. 감독 진입점은 아직 이 수신을 만들지 않으므로 현관 인증서의 연결은 identity_mismatch로 거절된다. 후보 판(D-87)인 동안
-// 실제 연결을 켜지 않는다. 네임스페이스는 판정하지 않는다: 올리브 발급 기관이 현관 꼴로 낸 인증서는 어느 네임스페이스든 받는다
-// (누가 그 신원을 발급받을 수 있는지의 제한은 발급 쪽 규칙, D-68).
+// 실제 연결을 켜지 않는다. 네임스페이스는 tls-server.ts가 넘기기 전에 배포 값 하나(frontDoorNamespace)와 대조한다. 그래서 다른
+// 네임스페이스의 현관 꼴 인증서는 이 수신에 오지 않고, 인사 전 연결을 밀어내지 못한다.
 import type * as tls from "node:tls";
 import type { Envelope } from "../../contract/v2/index.ts";
 import { createFrameDecoder, encodeFrame, type FrameDecoder, type FrameRejectReason } from "../../transport/framing.ts";
@@ -37,6 +37,8 @@ export interface FrontDoorSocketOptions {
   // 소켓 하나마다 한 번 불러 그 연결의 링크를 만든다. send는 그 소켓에만 싣는다. 던지면 그 소켓을 닫는다.
   readonly createLink: (send: FrontDoorSend) => FrontDoorLink;
   // 바이트가 온 시각과 박자 시각(상대 인증서의 만료 비교)에 쓴다. 던지거나 유한한 수가 아니면 그 연결을 clock_failed로 닫는다.
+  // 함정: 연결 서버(server.ts)에 frontDoor로 주면 박자 시각은 그 서버의 clock 값으로 온다. 이 clock이 그 서버의 clock과 같은
+  // 시계가 아니면 바이트가 온 때와 박자의 만료 판정이 어긋난다. 같은 시계를 주는 것은 조립의 일이다(코드로 막지 않는다).
   readonly clock: () => number;
   // 쓰기 대기량(writableLength)에 보낼 틀을 더한 값의 상한(바이트, 정각 포함 허용). 1부터 Number.MAX_SAFE_INTEGER까지의 정수.
   readonly maxPendingWriteBytes: number;

@@ -114,7 +114,8 @@ async function rig(over: { maxPendingWriteBytes?: number; createLink?: (send: Fr
     material: material(pki.supervisor()),
     now: Date.now,
     onConnection: (c) => c.socket.destroy(),
-    onFrontDoor: receiver.admit,
+    onFrontDoor: (c) => receiver.admit(c),
+    frontDoorNamespace: "olive-frontdoor",
   });
   cleanup.push(() => server.close());
   cleanup.push(() => receiver.close());
@@ -231,6 +232,19 @@ describe("연결 하나", () => {
   test("인사 전 연결은 하나만 둔다: 새 연결이 오면 인사 전인 옛 연결을 닫는다", async () => {
     const r = await rig();
     const first = await door(r.port, r.notes);
+    await door(r.port, r.notes);
+    await until(() => first.closed());
+    expect(r.closedOf(1).map((n) => (n as { cause: string }).cause)).toEqual(["superseded"]);
+  });
+
+  test("다른 네임스페이스의 현관 인증서는 수신에 오지 않아 인사 전 연결을 밀어내지 못한다. 같은 네임스페이스는 지금처럼 밀어낸다", async () => {
+    const r = await rig();
+    const first = await door(r.port, r.notes);
+    const foreign = await door(r.port, r.notes, pki.executor({ subject: "front-door", uris: ["spiffe://olive.internal/ns/olive-other/front-door"] }), false);
+    await until(() => foreign.closed());
+    expect(first.closed()).toBe(false);
+    expect(r.closedOf(1)).toEqual([]);
+    expect(r.made).toHaveLength(1);
     await door(r.port, r.notes);
     await until(() => first.closed());
     expect(r.closedOf(1).map((n) => (n as { cause: string }).cause)).toEqual(["superseded"]);
@@ -373,7 +387,7 @@ test("실제 링크: 현관의 서명된 인사에 감독이 같은 연결로 �
     observe: (note) => notes.push(note),
   });
   cleanup.push(() => receiver.close());
-  const server = await startTlsServer({ host: HOST, port: 0, material: material(pki.supervisor()), now: Date.now, onConnection: (c) => c.socket.destroy(), onFrontDoor: receiver.admit });
+  const server = await startTlsServer({ host: HOST, port: 0, material: material(pki.supervisor()), now: Date.now, onConnection: (c) => c.socket.destroy(), onFrontDoor: (c) => receiver.admit(c), frontDoorNamespace: "olive-frontdoor" });
   cleanup.push(() => server.close());
   const d = await door(server.port, notes);
   const requestId = crypto.randomUUID();
@@ -390,7 +404,8 @@ test("실제 링크: 현관의 서명된 인사에 감독이 같은 연결로 �
 });
 
 describe("연결 서버의 현관 잇기(server.ts)", () => {
-  async function connectionServer(withFrontDoor: boolean) {
+  // namespace가 null이면 frontDoorNamespace를 넘기지 않는다.
+  async function connectionServer(withFrontDoor: boolean, namespace: string | null = withFrontDoor ? "olive-frontdoor" : null) {
     const notes: ServerNote[] = [];
     const doorNotes: FrontDoorNote[] = [];
     const clock = { t: Date.now() };
@@ -416,8 +431,12 @@ describe("연결 서버의 현관 잇기(server.ts)", () => {
       observe: (n) => notes.push(n),
       maxPendingWriteBytes: limitsV2.MAX_MESSAGE_BYTES,
       ...(withFrontDoor ? { frontDoor: receiver } : {}),
+      ...(namespace !== null ? { frontDoorNamespace: namespace } : {}),
     });
-    if (!started.ok) throw new Error(started.failure.kind);
+    if (!started.ok) {
+      receiver.close();
+      throw new Error(started.failure.kind);
+    }
     cleanup.push(() => started.server.close());
     return { server: started.server, notes, doorNotes, made, clock, receiver };
   }
@@ -427,6 +446,12 @@ describe("연결 서버의 현관 잇기(server.ts)", () => {
     const d = await door(c.server.port, [], frontLeaf(), false);
     await until(() => d.closed());
     expect(c.notes).toEqual([{ kind: "rejected_tls", reason: "identity_mismatch" }]);
+  });
+
+  test("현관 수신과 frontDoorNamespace는 짝이다: 하나만 있거나 꼴이 틀리면 bad_settings로 시작하지 않는다", async () => {
+    await expect(connectionServer(true, null)).rejects.toThrow("bad_settings");
+    await expect(connectionServer(false, "olive-frontdoor")).rejects.toThrow("bad_settings");
+    await expect(connectionServer(true, "")).rejects.toThrow("bad_settings");
   });
 
   test("현관 인증서는 현관 수신으로 가고 연결 표에는 열리지 않는다. 박자·재료 교체·종료가 현관 연결에도 닿는다", async () => {
