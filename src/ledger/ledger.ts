@@ -4512,9 +4512,9 @@ export class Ledger {
     return applied.merge_commit === mergeCommit && applied.merged_at === mergedAt ? "duplicate" : "conflict";
   }
 
-  // 원문 잊기 하나(D-216). 그 원문 참조를 쓰는 입력의 원문 만료 시각을 받은 시각(now)으로 당긴다: 대기 실행·배정·새 세션의 이어받기는
-  // 만료(정각 포함)를 보고 시작 전에 input_expired로 막는다. 이미 now 이하인 만료는 늦추지 않는다. 이미 시작한 실행은 건드리지 않는다
-  // (만료는 시작 전 검사만 본다). 판이 없어 잊은 참조 자체는 남지 않는다: 잊기보다 늦게 온 같은 참조의 입력은 막지 못한다(순서는 현관이
+  // 원문 잊기 하나(D-216). 그 원문 참조를 쓰는 입력의 원문 만료 시각을 받은 시각(now)과 장부 시계 중 이른 쪽으로 당긴다: 대기 실행·배정·
+  // 새 세션의 이어받기는 만료(정각 포함)를 장부 시계로 보고 시작 전에 input_expired로 막는다(D-218). 이미 그 시각 이하인 만료는 늦추지
+  // 않는다. 이미 시작한 실행은 건드리지 않는다(만료는 시작 전 검사만 본다). 판이 없어 잊은 참조 자체는 남지 않는다: 잊기보다 늦게 온 같은 참조의 입력은 막지 못한다(순서는 현관이
   // 지킨다). 쓰는 입력이 없어도 recorded다.
   applyFrontDoorForget(input: FrontDoorForgetInput): FrontDoorApplied {
     const v = exact(input, ["sender", "jobId", "requestDigest", "sourceRef", "now"], "applyFrontDoorForget");
@@ -4525,7 +4525,10 @@ export class Ledger {
     const now = time(v.now, "now");
     return this.#write("frontdoor_forget", "continue", () =>
       this.#applyFrontDoor(sender, jobId, "source_forgotten", digest, now, () => {
-        this.#db.query("UPDATE inputs SET source_expires_at = ? WHERE source_ref = ? AND source_expires_at > ?").run(now, ref, now);
+        // 시작 전 검사는 장부 시계로 본다. 부르는 쪽이 장부 시계보다 늦은 now를 넘겨도 그 사이에 대기 실행이 시작되지 않게, 배선과
+        // 무관하게 장부 시계 이하로 당긴다.
+        const at = Math.min(now, this.#ledgerNow());
+        this.#db.query("UPDATE inputs SET source_expires_at = ? WHERE source_ref = ? AND source_expires_at > ?").run(at, ref, at);
         return "recorded";
       }),
     );

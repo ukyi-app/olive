@@ -12,9 +12,10 @@ const COMMIT = "a".repeat(40);
 const OTHER_COMMIT = "b".repeat(40);
 const MERGED_AT = NOW - 60_000;
 const RECORDED: JobStatus = { state: "confirmed", result: { outcome: "recorded" } };
-// 판 12(병합 사실 표)를 모르는 판 목록. 판 번호가 바뀌면 이 이름 하나만 고친다.
+// 판 12(병합 사실 표)를 모르는 판 목록. 판 번호는 이 이름 하나에서 나온다(뒤에 판이 더해져도 고치지 않는다).
 const MERGE_FILE = "0012-frontdoor-merges.sql";
-const BEFORE_MERGES = () => loadMigrations().slice(0, loadMigrations().findIndex((m) => m.name === MERGE_FILE));
+const MERGE_VERSION = loadMigrations().findIndex((m) => m.name === MERGE_FILE) + 1;
+const BEFORE_MERGES = () => loadMigrations().slice(0, MERGE_VERSION - 1);
 
 const merge = (publicationJobId: string, overrides: Partial<FrontDoorMergeInput> = {}): FrontDoorMergeInput => {
   const jobId = overrides.jobId ?? id();
@@ -155,7 +156,9 @@ test("병합(I1): 커밋 전에 끊기면 받은 효과 줄도 병합 줄도 없
 });
 
 test("병합: 판 12 전의 판 목록으로 연 장부는 transition_denied이고 아무 줄도 남기지 않으며 읽기는 빈 목록이다", () => {
-  expect(BEFORE_MERGES().length).toBe(loadMigrations().length - 1);
+  expect(MERGE_VERSION).toBe(Number.parseInt(MERGE_FILE, 10));
+  expect(BEFORE_MERGES().length).toBe(MERGE_VERSION - 1);
+  expect(BEFORE_MERGES().some((m) => m.name === MERGE_FILE)).toBe(false);
   const ledger = ready(open(tempPath(), { migrations: BEFORE_MERGES() }));
   const fact = merge(published(ledger));
   expect(ledger.applyFrontDoorMerge(fact)).toEqual({ ok: false, reason: "transition_denied" });
@@ -207,6 +210,33 @@ test("병합 사실 표의 트리거: 받은 효과 줄 없이·확정된 줄에
     db.close();
   }
   expect(rows(path, "SELECT disposition FROM frontdoor_merge_facts ORDER BY disposition")).toEqual([{ disposition: "applied" }, { disposition: "duplicate" }]);
+});
+
+test("병합 사실 표의 트리거: pending인 다른 동작(input_submit)의 받은 효과 줄에는 처리 결과가 맞아도 넣지 못한다", () => {
+  const path = tempPath();
+  ready(open(path)).close();
+  const db = new Database(path);
+  try {
+    db.run("PRAGMA foreign_keys = ON");
+    const pending = (jobId: string, action: string) =>
+      db
+        .query("INSERT INTO frontdoor_received_jobs (sender, job_id, action, request_digest, state, received_at, updated_at) VALUES ('front-door', ?, ?, ?, 'pending', ?, ?)")
+        .run(jobId, action, digest(jobId), NOW, NOW);
+    // 보낸 줄이 없는 대상이라 다시 계산한 처리 결과는 unknown_target이다. 두 줄의 차이는 받은 효과 줄의 동작뿐이다.
+    const insert = (jobId: string) =>
+      db
+        .query("INSERT INTO frontdoor_merge_facts (sender, job_id, publication_job_id, merge_commit, merged_at, disposition, recorded_at) VALUES ('front-door', ?, ?, ?, ?, 'unknown_target', ?)")
+        .run(jobId, id(), COMMIT, MERGED_AT, NOW);
+    const input = id();
+    pending(input, "input_submit");
+    expect(() => insert(input)).toThrow("frontdoor_merge_unproven");
+    const observed = id();
+    pending(observed, "merge_observed");
+    insert(observed);
+  } finally {
+    db.close();
+  }
+  expect(rows(path, "SELECT disposition FROM frontdoor_merge_facts")).toEqual([{ disposition: "unknown_target" }]);
 });
 
 test("고장 난 장부(다시 열기 전): 병합 관측과 원문 잊기는 그대로 적용한다(쓰기 모드 continue)", () => {
@@ -302,4 +332,68 @@ test("잊기: 잊기가 그 참조의 입력보다 먼저 오면 뒤에 온 입�
   must(ledger.applyFrontDoorForget(forget(ref)));
   const input = submit(ledger, ref);
   expect(expiries(ledger)[input]).toBe(NOW + 3_600_000);
+});
+
+test("잊기: 부르는 쪽이 장부 시계보다 늦은 now를 넘겨도 원문 만료는 장부 시계로 당겨져 잊은 참조의 대기 실행이 시작되지 않는다", () => {
+  const ledger = ready(open(tempPath()));
+  const ref = `source-store/${id()}`;
+  const waiting = submit(ledger, ref);
+  const queued = must(ledger.admitRun(worker({ inputRequestId: waiting }))).run.runId;
+  must(ledger.applyFrontDoorForget(forget(ref, { now: NOW + 60_000 })));
+  expect(expiries(ledger)[waiting]).toBe(NOW);
+  expect(ledger.startRun({ runId: queued, requestId: id(), stopGeneration: 0, now: NOW })).toEqual({ ok: false, reason: "input_expired" });
+});
+
+test("잊기(D-218): 이미 처리 중인 요청이 새 작업자를 더 띄우는 배정(assignToolRequest)은 input_expired로 거절되고 실행 줄을 만들지 않는다. 돌고 있는 실행 줄은 그대로다", () => {
+  const ledger = ready(open(tempPath()));
+  const ref = `source-store/${id()}`;
+  const owner = submit(ledger, ref);
+  const running = startedWorker(ledger, { inputRequestId: owner, executorId: "executor/diagnosis/1/store-b" });
+  const ask = (dedupeKey: string) =>
+    must(
+      ledger.recordToolRequest({ ref: id(), owner, dedupeKey, role: "diagnosis", purpose: "diagnose", sourceRef: ref, inputDigest: digest("input"), sessionId: "session-1", callId: id(), now: NOW }),
+    ).request;
+  const w = worker();
+  const assignment = (toolRef: string, runId = id()) => ({
+    ref: toolRef,
+    runId,
+    snapshotDigest: w.snapshotDigest as string,
+    profileRevision: w.profileRevision,
+    policyRevision: w.policyRevision,
+    executorId: w.executorId,
+    credential: w.credential,
+    deadlineAt: w.deadlineAt,
+    budgetLeft: w.budgetLeft,
+    now: NOW,
+  });
+  // 잊기 전에는 같은 요청의 부탁이 배정된다.
+  expect(must(ledger.assignToolRequest(assignment(ask(`start_worker:${owner}:diagnose`).ref))).outcome).toBe("assigned");
+  const later = ask(`start_worker:${owner}:inspect`);
+  const state = (runId: string) => {
+    const read = ledger.getRun(runId);
+    if (!read.known || read.value === null) throw new Error("getRun 모름");
+    return read.value.state;
+  };
+  const runningBefore = state(running.runId);
+  must(ledger.applyFrontDoorForget(forget(ref)));
+  const refused = assignment(later.ref);
+  expect(ledger.assignToolRequest(refused)).toEqual({ ok: false, reason: "input_expired" });
+  expect(ledger.getRun(refused.runId)).toEqual({ known: true, value: null });
+  expect(ledger.readToolRequest({ owner, ref: later.ref })).toMatchObject({ known: true, value: { phase: "waiting_assignment" } });
+  expect(state(running.runId)).toBe(runningBefore);
+});
+
+test("잊기(D-218): 새 세션의 이어받기(queueView의 입력)는 잊은 참조의 입력을 만료로 내고 넘기지 않는다", () => {
+  const ledger = ready(open(tempPath()));
+  const ref = `source-store/${id()}`;
+  const forgotten = submit(ledger, ref);
+  const kept = submit(ledger, `source-store/${id()}`);
+  const view = () => {
+    const read = ledger.queueView();
+    if (!read.known) throw new Error("queueView 모름");
+    return read.value.inputs;
+  };
+  expect(view()).toMatchObject({ pending: [{ requestId: forgotten }, { requestId: kept }], cancelled: [], expired: [] });
+  must(ledger.applyFrontDoorForget(forget(ref)));
+  expect(view()).toMatchObject({ pending: [{ requestId: kept }], cancelled: [], expired: [forgotten] });
 });

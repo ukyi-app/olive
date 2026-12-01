@@ -1,5 +1,5 @@
 // 판 12(병합 사실 표) 이관: 빈 장부, 현관 작업 기록이 있는 판 11 장부를 올리기, 커밋 전 끊김, 판 12 장부를 판 11 코드로 열기.
-// 판 11 코드는 판 목록을 그 앞에서 끊어 연 장부로 대신한다(앞 판 이관 시험과 같은 꼴). 판 번호가 바뀌면 FILE과 아래 번호 단언만 고친다.
+// 판 11 코드는 판 목록을 그 앞에서 끊어 연 장부로 대신한다(앞 판 이관 시험과 같은 꼴). 판 번호와 앞 판 이름은 FILE 한 곳에서 나온다.
 // ID·digest·시각은 이 시험이 지어낸 값이다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
@@ -7,8 +7,8 @@ import { loadMigrations, openLedger } from "../../src/ledger/index.ts";
 import { clock, digest, id, must, NOW, open, ready, startedWorker, tempPath } from "./helpers.ts";
 
 const FILE = "0012-frontdoor-merges.sql";
-const PREVIOUS = "0011-frontdoor-jobs.sql";
 const VERSION = loadMigrations().findIndex((m) => m.name === FILE) + 1;
+const PREVIOUS = loadMigrations()[VERSION - 2]?.name;
 const BEFORE = () => loadMigrations().slice(0, VERSION - 1);
 const THROUGH = () => loadMigrations().slice(0, VERSION);
 const NEW_OBJECTS = [
@@ -59,7 +59,7 @@ function failAt(point: string) {
 const facts = (path: string) => rows(path, "SELECT count(*) AS n FROM frontdoor_merge_facts");
 
 test("이관: 빈 장부는 병합 사실 판까지 적용하고 새 표는 비어 있다", () => {
-  expect(VERSION).toBe(12);
+  expect(VERSION).toBe(Number.parseInt(FILE, 10));
   const path = tempPath();
   open(path, { migrations: THROUGH() }).close();
   expect(rows(path, "SELECT version, name FROM ledger_migrations WHERE version >= ? ORDER BY version", VERSION - 1)).toEqual([

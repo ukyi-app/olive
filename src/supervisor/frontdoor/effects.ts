@@ -27,8 +27,8 @@ const FRONT_DOOR = "front-door";
 
 export type EffectLedger = Pick<Ledger, "applyFrontDoorInput" | "applyFrontDoorCancel" | "applyFrontDoorMerge" | "applyFrontDoorForget">;
 
-// now는 장부 시계(Unix epoch 밀리초)다. 입력의 받은 시각과 원문 만료의 재검사, 잊기가 당기는 원문 만료가 이 값을 쓴다. 잊기는 시작 전
-// 검사의 시계가 이 값 이상일 때만 막으므로 장부 시계가 아닌 값을 넘기지 않는다.
+// now는 장부 시계(Unix epoch 밀리초)다. 입력의 받은 시각과 원문 만료의 재검사, 잊기가 당기는 원문 만료가 이 값을 쓴다. 잊기가 당기는
+// 시각은 장부가 이 값과 장부 시계 중 이른 쪽으로 닫으므로, 이 값이 늦어도 시작 전 검사를 지나가지 않는다.
 export function ledgerEffects(ledger: EffectLedger, now: () => number): FrontDoorEffects {
   return {
     apply(effect: VerifiedEffect): JobStatus {
