@@ -1,4 +1,4 @@
-// 판 12의 현관 정지 준비·확정: 준비 칸 하나에 정지 준비를 적고 새 일을 닫는 연산(applyFrontDoorStopPrepare)과 정지를 적고 칸을 비우는
+// 판 14의 현관 정지 준비·확정: 준비 칸 하나에 정지 준비를 적고 새 일을 닫는 연산(applyFrontDoorStopPrepare)과 정지를 적고 칸을 비우는
 // 연산(applyFrontDoorStopCommit). 둘 다 받은 효과 줄 기록 → 적용 → 확정을 한 트랜잭션으로 하고, 정지에는 거절 결과가 없어 재검사에
 // 걸리면 아무 줄도 남기지 않는다. ID·digest·시각은 이 시험이 지어낸 값이다.
 import { Database } from "bun:sqlite";
@@ -236,7 +236,7 @@ test("재시작: 다시 연 장부에도 준비 칸이 남아 읽기에 나오�
   expect(slot(open(path))).toBeNull();
 });
 
-test("정지 연산의 입력: 꼴이 틀리면 트랜잭션을 열기 전에 LedgerInputError이고, 판 12 전의 장부는 transition_denied, 준비 칸은 없음으로 읽는다", () => {
+test("정지 연산의 입력: 꼴이 틀리면 트랜잭션을 열기 전에 LedgerInputError이고, 판 14 전의 장부는 transition_denied, 준비 칸은 없음으로 읽는다", () => {
   const ledger = ready(open(tempPath()));
   for (const bad of [
     prepare(1, { sender: "supervisor" }),
@@ -250,7 +250,7 @@ test("정지 연산의 입력: 꼴이 틀리면 트랜잭션을 열기 전에 Le
     expect(() => ledger.applyFrontDoorStopCommit(bad as FrontDoorStopCommitInput)).toThrow(LedgerInputError);
   }
   expect(slot(ledger)).toBeNull();
-  const version = loadMigrations().findIndex((m) => m.name === "0012-frontdoor-prepared.sql");
+  const version = loadMigrations().findIndex((m) => m.name === "0014-frontdoor-prepared.sql");
   const old = ready(open(tempPath(), { migrations: loadMigrations().slice(0, version) }));
   expect(old.applyFrontDoorStopPrepare(prepare(1))).toEqual({ ok: false, reason: "transition_denied" });
   expect(old.applyFrontDoorStopCommit(commit(1))).toEqual({ ok: false, reason: "transition_denied" });
@@ -258,7 +258,7 @@ test("정지 연산의 입력: 꼴이 틀리면 트랜잭션을 열기 전에 Le
   expect(old.intakeOpen()).toBe(true);
 });
 
-test("풀기 준비 칸(판 12의 꼴, 적는 연산은 풀기 조각): 지금 세대와 같고 정지 중일 때만 준비로 읽고, 새 일 막기(stop_preparing)에 들지 않으며, 더 큰 정지 준비가 덮는다", () => {
+test("풀기 준비 칸(판 14의 꼴, 적는 연산은 풀기 조각): 지금 세대와 같고 정지 중일 때만 준비로 읽고, 새 일 막기(stop_preparing)에 들지 않으며, 더 큰 정지 준비가 덮는다", () => {
   const path = tempPath();
   const first = open(path);
   must(first.applyStop({ generation: 9, stopped: true, now: NOW }));

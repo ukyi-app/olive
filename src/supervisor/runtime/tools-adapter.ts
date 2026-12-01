@@ -14,7 +14,7 @@
 //    모름을 없음으로 바꾸면 본체가 같은 작업을 다시 부르거나 있는 작업을 잃는다.
 // 4. 쓰기의 답은 넘긴 값과 대조한 뒤에만 넘긴다. 장부가 말한 결과(created·existing·conflict)와 돌려준 줄의 내용·소유자·키가
 //    맞지 않으면 무엇이 적혔는지 모르는 것이라 모름이다. 거절은 장부 설명(ledger.md "작업 부탁")의 옮김대로 stopped,
-//    intake_closed·snapshot_hold → intake_closed이고, 그 밖(stop_unknown, ledger_unwritable, invariant_violation 등)은 모름이다.
+//    intake_closed·snapshot_hold·stop_preparing → intake_closed이고, 그 밖(stop_unknown, ledger_unwritable, invariant_violation 등)은 모름이다.
 // 5. 취소 어댑터에는 이 공장이 받은 장부·난수 객체를 그대로 넣는다. 다른 열기의 장부나 다른 난수를 따로 받는 길이 없다.
 //    취소의 관측 포트는 공장을 만들 때 받는다: 처리기가 어댑터를 부르기 전에 받는 쪽이 이미 붙어 있다(일부 관측은 처리기의 반환보다 먼저 온다).
 import { ROLES } from "../../contract/v1/index.ts";
@@ -169,7 +169,8 @@ function recordStart(ledger: ToolLedger, random: Random) {
     if (ok === false) {
       const reason: unknown = written.reason;
       if (reason === "stopped") return { known: true, value: { ok: false, reason: "stopped" } };
-      if (reason === "intake_closed" || reason === "snapshot_hold") return { known: true, value: { ok: false, reason: "intake_closed" } };
+      // stop_preparing: 현관의 정지 준비가 접수를 닫았다. 허가 검사보다 앞서 나는 이름이라, 옮기지 않으면 닫힘이 모름이 된다.
+      if (reason === "intake_closed" || reason === "snapshot_hold" || reason === "stop_preparing") return { known: true, value: { ok: false, reason: "intake_closed" } };
       // stop_unknown·ledger_unwritable·invariant_violation(소유자가 접수한 입력이 아님, 이미 쓰인 참조 후보) 등: 처리기의 답 꼴에 갈래가 없다.
       return UNKNOWN;
     }

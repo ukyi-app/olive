@@ -346,7 +346,7 @@ test("R12 보고: 사건 칸이 없거나 v1이 허용하지 않는 값이면 �
   expect(ledger.pendingReports()).toEqual({ known: true, value: [] });
 });
 
-// ---- 현관 정지 준비(판 12) ----
+// ---- 현관 정지 준비(판 14) ----
 
 const stopPrepare = (stopGeneration: number) => {
   const jobId = id();

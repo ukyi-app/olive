@@ -70,7 +70,7 @@ function replyOf(written: unknown, sent: { readonly ref: string; readonly job: T
   if (ok === false) {
     const reason: unknown = written.reason;
     if (reason === "stopped") return refused("stopped");
-    if (reason === "intake_closed" || reason === "snapshot_hold") return refused("intake_closed");
+    if (reason === "intake_closed" || reason === "snapshot_hold" || reason === "stop_preparing") return refused("intake_closed");
     if (reason === "invariant_violation") return refused("invariant_violation");
     return refused("ledger_refused");
   }

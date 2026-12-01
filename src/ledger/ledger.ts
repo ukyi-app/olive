@@ -197,7 +197,7 @@ export const REFUSALS = [
   "waiver_exists",
   // waiveFinalize: 관리자가 닫은 실행이지만 감독이 버림 확정을 내지 않는 실행이다(저장소 비움 닫기, 영수증·보고를 받은 적 없음, 정리 영수증을 받음).
   "finalize_not_due",
-  // 판 12의 거절: 받아 둔 현관의 정지 준비가 있어 새 일을 열지 않는다(계약의 prepared는 "새 일을 닫았다"이다, ledger.md "현관 작업 기록").
+  // 판 14의 거절: 받아 둔 현관의 정지 준비가 있어 새 일을 열지 않는다(계약의 prepared는 "새 일을 닫았다"이다, ledger.md "현관 작업 기록").
   "stop_preparing",
 ] as const;
 export type Refusal = (typeof REFUSALS)[number];
@@ -779,7 +779,7 @@ export interface FrontDoorStopCommitInput {
   now: number;
 }
 
-// 판 12의 준비 칸 종류. stop: 지금보다 큰 정지 세대의 준비. release: 지금 정지 세대의 풀기 준비(실행 세대와 함께).
+// 판 14의 준비 칸 종류. stop: 지금보다 큰 정지 세대의 준비. release: 지금 정지 세대의 풀기 준비(실행 세대와 함께).
 export const FRONTDOOR_PREPARED_KINDS = ["stop", "release"] as const;
 
 // 받아 두고 아직 확정하지 않은 준비 하나(계약의 generations.stop.prepared). 읽기는 열린 칸 가운데 지금의 정지 기록과 맞는 것만 낸다.
@@ -2060,7 +2060,7 @@ export class Ledger {
   readonly #mergeFacts: boolean;
   // 판 13의 현관 사실 표 둘. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 사실의 적용을 거절하고 사실이 없는 것으로 읽는다.
   readonly #frontDoorFacts: boolean;
-  // 판 12(0012-frontdoor-prepared)의 준비 칸. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 정지 준비·확정을 거절하고 준비가 없는 것으로 읽는다.
+  // 판 14(0014-frontdoor-prepared)의 준비 칸. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 정지 준비·확정을 거절하고 준비가 없는 것으로 읽는다.
   readonly #preparedSlot: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
@@ -4822,7 +4822,7 @@ export class Ledger {
     });
   }
 
-  // ---- 현관 효과의 적용(정지 묶음, 판 12) ----
+  // ---- 현관 효과의 적용(정지 묶음, 판 14) ----
   // 입력 묶음과 같이 받은 효과 줄 기록 → 적용 → 확정을 한 트랜잭션으로 한다. 정지에는 거절 결과가 없다(계약 v2.md "각 단계가 약속하는 것"):
   // 적용 직전 재검사에 걸리면 Refuse로 트랜잭션을 되돌려 받은 효과 줄을 남기지 않고, 처리기는 답하지 않는다(현관의 job_lookup은 unknown).
   // 쓰기 모드는 둘 다 continue다: 정지는 닫는 쪽이라 접수 닫힘·정지 중·장부 실패 뒤에도 적는다(applyStop과 같다).

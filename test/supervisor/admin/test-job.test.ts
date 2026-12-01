@@ -353,6 +353,7 @@ describe("처리기", () => {
       [() => ({ ok: false, reason: "stopped" }), { kind: "refused", reason: "stopped" }],
       [() => ({ ok: false, reason: "intake_closed" }), { kind: "refused", reason: "intake_closed" }],
       [() => ({ ok: false, reason: "snapshot_hold" }), { kind: "refused", reason: "intake_closed" }],
+      [() => ({ ok: false, reason: "stop_preparing" }), { kind: "refused", reason: "intake_closed" }],
       [() => ({ ok: false, reason: "invariant_violation" }), { kind: "refused", reason: "invariant_violation" }],
       [() => ({ ok: false, reason: "ledger_unwritable" }), { kind: "refused", reason: "ledger_refused" }],
       [() => ({ ok: false, reason: "stop_unknown" }), { kind: "refused", reason: "ledger_refused" }],
