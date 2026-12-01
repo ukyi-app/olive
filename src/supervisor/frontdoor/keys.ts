@@ -26,8 +26,9 @@ export interface FrontDoorKeys {
 }
 
 // 공개 키 파일은 공개 키 PEM 하나만 받는다. 함정: createPublicKey는 개인 키 PEM도 받아 공개 키를 꺼내므로, 꼴을 따로 보지 않으면
-// 차트 값(공개 자리)에 개인 키를 둔 실수가 조용히 통과한다.
-const PUBLIC_KEY_PEM = /^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----\r?\n?$/;
+// 차트 값(공개 자리)에 개인 키를 둔 실수가 조용히 통과한다. 꼴은 앞뒤 공백을 뗀 글에 건다: 개인 키(createPrivateKey)와 v1 서명 키는
+// 앞뒤 빈 줄을 받아 주므로, 여기서만 거절하면 Helm 블록 끝의 빈 줄 같은 값이 "공개 자리에 개인 키"로 읽혀 원인 찾기를 잘못 이끈다.
+const PUBLIC_KEY_PEM = /^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----$/;
 
 // 키의 꼴을 기동 때 한 번 본다. 틀린 키로 뜨면 현관의 모든 봉투가 서명 불일치로 거절되거나 감독의 답이 현관에서 거절되어,
 // 붙어 있는데 아무것도 되지 않는 상태가 조용히 남는다.
@@ -38,7 +39,7 @@ export function createFrontDoorKeys(frontDoorKeyPem: string, sealKeyPem: string)
   } catch {
     throw new FrontDoorKeyError("frontDoorKey", "unreadable");
   }
-  if (!PUBLIC_KEY_PEM.test(frontDoorKeyPem)) throw new FrontDoorKeyError("frontDoorKey", "not_public");
+  if (!PUBLIC_KEY_PEM.test(frontDoorKeyPem.trim())) throw new FrontDoorKeyError("frontDoorKey", "not_public");
   if (frontKey.asymmetricKeyType !== "ed25519") throw new FrontDoorKeyError("frontDoorKey", "not_ed25519");
   let sealKey: KeyObject;
   try {

@@ -47,6 +47,16 @@ test("현관 공개 키: 읽지 못함·개인 키 PEM·ed25519 아님은 frontD
   const rsaPublic = rsa.publicKey.export({ type: "spki", format: "pem" }).toString();
   const rsaPrivate = rsa.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   expect(fail(publicPem(good), privatePem(good))).toBeNull();
+  // 앞뒤 빈 줄(Helm 블록 끝, echo >>로 더한 줄)은 개인 키와 같게 받는다. 개인 키 PEM은 빈 줄이 붙어도 not_public이다.
+  for (const [front, seal] of [
+    [`${publicPem(good)}\n`, privatePem(good)],
+    [`\n${publicPem(good)}`, privatePem(good)],
+    [`${publicPem(good).replaceAll("\n", "\r\n")}\r\n`, privatePem(good)],
+    [publicPem(good), `\n${privatePem(good)}\n`],
+  ] as const) {
+    expect(fail(front, seal)).toBeNull();
+  }
+  expect(fail(`\n${privatePem(good)}\n`, privatePem(good))).toEqual(["frontDoorKey", "not_public"]);
   expect(fail("", privatePem(good))).toEqual(["frontDoorKey", "unreadable"]);
   expect(fail("not a key", privatePem(good))).toEqual(["frontDoorKey", "unreadable"]);
   // 개인 키 PEM은 createPublicKey가 받아 주지만 공개 자리에는 두지 않는다.
