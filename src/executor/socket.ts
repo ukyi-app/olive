@@ -23,6 +23,8 @@
 //   다시 붙기를 기다리는 동안 남지 않는다. 그 연결의 줄에 남은 프레임은 버린다(그 연결로는 답을 보낼 수 없다).
 // - 감독 인증서의 만료 정각(peerNotAfter)에 그 연결을 닫는다(peer_expired). TLS는 맺을 때만 기간을 보므로 맺은 연결은 스스로 끝나지 않는다.
 //   받은 때 이미 정각이면 link에 열지 않는다. 만료를 지켜볼 수 없으면(시계가 던짐, 타이머가 기다림을 받지 않음) 열지 않거나 닫는다.
+// - renew를 주면 맞춘 연결에서 감독 인증서와 자기 leaf 가운데 이른 만료가 다가올 때 미리 닫고 다시 붙는다(D-209). 남은 기간이
+//   RENEW_IDLE_MS 아래면 실행이 없을 때만(renew_idle), RENEW_FORCED_MS 아래면 실행이 있어도(renew_forced). 같은 인증서로는 단계마다 한 번뿐이다.
 // - 다시 붙기는 실패마다 간격을 늘리고(상한까지), 그 연결이 맞춤을 끝냈을 때만 처음 간격으로 되돌린다.
 //   TLS는 붙었지만 감독이 받지 않는 연결(TLS 1.3에서는 붙은 뒤에 끊긴다, tls-client.ts)은 실패로 센다.
 // 밖으로 던지지 않는다. 결과는 onEvent의 구별된 사건으로만 알린다.
@@ -44,6 +46,13 @@ import type { Connection, ExecutorLink, Transport } from "./link.ts";
 
 // setTimeout이 받는 가장 긴 기다림. 넘으면 런타임이 1ms로 바꾼다.
 const TIMER_MAX_MS = 2_147_483_647;
+// 미리 다시 붙기의 여유(D-209). 이 값들은 가용성의 선택이다: 보안 상한은 만료 정각 닫기(peer_expired)가 지킨다.
+// 실행이 없을 때 미리 붙는 여유. 차트의 leaf 갱신(만료 240h 전)보다 짧아 그때는 새 파일이 이미 투영돼 있다.
+export const RENEW_IDLE_MS = 24 * 3_600_000;
+// 실행이 있어도 붙는 여유. 다시 맞추기(처음 간격)와 감독의 끊김 판정(30초)이 정각 전에 끝날 시간을 둔다.
+export const RENEW_FORCED_MS = 3_600_000;
+// 실행이 있어 미루는 동안 다시 보는 간격. 실행이 끝났다는 알림은 받지 않으므로 이 간격으로 본다.
+export const RENEW_RECHECK_MS = 60_000;
 // 틀 하나의 최대 크기(접두 + 계약 v1의 MAX_MESSAGE_BYTES). 받아 둘 양의 상한은 이보다 작을 수 없다:
 // 작으면 처리 중에 온 정상 틀 하나만으로 연결이 닫힌다.
 const FRAME_MAX_BYTES = FRAME_PREFIX_BYTES + FRAME_MAX_BODY_BYTES;
@@ -96,6 +105,10 @@ export type CloseReason =
   | "peer_expired"
   // 감독 인증서의 만료를 지켜볼 수 없다: 만료를 지켜보는 시계가 던졌거나 NaN을 냈거나, 타이머가 기다림을 받지 않았다.
   | "expiry_unwatched"
+  // 이른 만료까지 RENEW_IDLE_MS 아래이고 실행이 없어 미리 닫았다. 다시 붙으면 새로 읽은 재료로 붙는다(runtime.ts).
+  | "renew_idle"
+  // 이른 만료까지 RENEW_FORCED_MS 아래라 실행이 있어도 미리 닫았다.
+  | "renew_forced"
   | "stopped"
   | MixedFrameRejectReason;
 
@@ -126,8 +139,15 @@ export interface ExecutorSocketOptions {
   // 감독 인증서의 만료를 지켜보는 시계와 타이머. now는 벽시계(ms)로 tls-client.ts에 넘긴 now와 같은 시계여야 한다(peerNotAfter와 견준다).
   // timer는 다시 붙기의 timer와 같은 것이어도 된다. 남은 시간이 TIMER_MAX_MS보다 길면 그만큼씩 나눠 걸고 깨어날 때마다 다시 잰다.
   readonly expiry: { readonly now: () => number; readonly timer: SocketTimer };
+  // 미리 다시 붙기(D-209). 주지 않으면 미리 붙지 않고 만료 정각에만 닫는다. 시계와 타이머는 expiry의 것을 쓴다.
+  readonly renew?: RenewOptions;
   // 기록용. 기다리지 않는다. 던지거나 돌려준 약속이 거절돼도 무시한다(연결의 수명을 바꾸지 않는다).
   readonly onEvent?: (event: SocketEvent) => void;
+}
+
+export interface RenewOptions {
+  // 임대 중 실행(또는 그 실행을 바꿀 수 있는 처리)이 있는가. 던지면 있는 것으로 본다(미루는 쪽). 끝을 알리지 않으므로 RENEW_RECHECK_MS마다 다시 묻는다.
+  readonly busy: () => boolean;
 }
 
 export type SocketPhase = "idle" | "connecting" | "open" | "waiting" | "stopped";
@@ -192,6 +212,9 @@ class Socket implements ExecutorSocket {
   private readonly unclosed = new Set<Promise<void>>();
   // 걸어 둔 기다림. 타이머가 늦게 불러도 이 표가 같을 때만 붙는다.
   private retry: { readonly handle: unknown } | null = null;
+  // 마지막으로 미리 다시 붙은 인증서(이른 만료 쪽의 지문)와 그 단계(1: renew_idle, 2: renew_forced).
+  // 감독이 같은 인증서를 계속 내면 다시 붙어도 판단이 같아 곧바로 되풀이되므로, 같은 인증서에는 단계마다 한 번만 붙는다.
+  private renewed: { readonly fingerprint: string; readonly stage: 1 | 2 } | null = null;
 
   constructor(private readonly options: ExecutorSocketOptions) {
     this.base = options.policy.initialDelayMs;
@@ -294,7 +317,7 @@ class Socket implements ExecutorSocket {
       return;
     }
     this.state = "open";
-    const wire = new Wire(this, attempt, verified.socket, this.options.receive.maxQueuedBytes, verified.peerNotAfter);
+    const wire = new Wire(this, attempt, verified.socket, this.options.receive.maxQueuedBytes, verified.peerNotAfter, earliestOf(verified));
     this.current = wire;
     this.emit({ kind: "connected", attempt });
     // 만료를 지켜보지 못하는 연결, 받은 때 이미 정각이 지난 연결은 link에 열지 않는다(맞춤 요청도 싣지 않는다). 맞추지 못한 연결이라 실패로 센다.
@@ -327,6 +350,7 @@ class Socket implements ExecutorSocket {
     if (wire.closed) return;
     wire.closed = true;
     this.unwatchExpiry(wire);
+    this.unwatchRenew(wire);
     wire.release();
     // 그 연결에서 받아 아직 쓰지 않은 값과, 그 연결에서 기다리던 take를 버린다.
     if (wire.connection !== null) {
@@ -387,6 +411,69 @@ class Socket implements ExecutorSocket {
     }
   }
 
+  // 맞춘 지금 연결에서 이른 만료까지 남은 기간을 재어 미리 다시 붙을지 정한다(D-209). 깰 때마다 시계로 다시 잰다.
+  // 함정: 감독이 새 인증서를 아직 내지 않으면 다시 붙어도 같은 인증서라 같은 판단이 곧바로 다시 난다. 그래서 같은 인증서(renewed)에는
+  // 단계마다 한 번만 붙고, 둘째 단계 뒤에는 만료 정각 닫기(watchExpiry)만 남는다. 자기 leaf가 이른 쪽이었고 새 leaf로 붙었으면
+  // 이른 쪽의 지문과 시각이 바뀌어 처음부터 다시 잰다.
+  // 시계·타이머가 실패하면 미리 붙지 않을 뿐 연결은 닫지 않는다: 만료 정각 닫기가 같은 시계로 따로 지킨다.
+  private watchRenew(wire: Wire): void {
+    if (this.options.renew === undefined || wire.closed || this.current !== wire) return;
+    const { notAfter, fingerprint } = wire.earliest;
+    const stage = this.renewed?.fingerprint === fingerprint ? this.renewed.stage : 0;
+    if (stage === 2) return;
+    let left: number;
+    try {
+      left = notAfter - this.options.expiry.now();
+    } catch {
+      return;
+    }
+    if (Number.isNaN(left)) return;
+    let wait: number;
+    if (left <= RENEW_FORCED_MS) return this.renewNow(wire, fingerprint, 2);
+    if (stage === 0 && left <= RENEW_IDLE_MS) {
+      if (!this.busy()) return this.renewNow(wire, fingerprint, 1);
+      wait = Math.min(RENEW_RECHECK_MS, left - RENEW_FORCED_MS);
+    } else wait = left - (stage === 0 ? RENEW_IDLE_MS : RENEW_FORCED_MS);
+    const token: { handle: unknown } = { handle: undefined };
+    wire.renew = token;
+    try {
+      token.handle = this.options.expiry.timer.set(
+        () => {
+          if (wire.renew !== token) return;
+          wire.renew = null;
+          this.watchRenew(wire);
+        },
+        Math.min(Math.ceil(wait), TIMER_MAX_MS),
+      );
+    } catch {
+      wire.renew = null;
+    }
+  }
+
+  private renewNow(wire: Wire, fingerprint: string, stage: 1 | 2): void {
+    this.renewed = { fingerprint, stage };
+    this.shut(wire, stage === 1 ? "renew_idle" : "renew_forced");
+  }
+
+  private busy(): boolean {
+    try {
+      return this.options.renew?.busy() !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  private unwatchRenew(wire: Wire): void {
+    const watching = wire.renew;
+    if (watching === null) return;
+    wire.renew = null;
+    try {
+      this.options.expiry.timer.clear(watching.handle);
+    } catch {
+      // 표를 비웠으므로 늦게 불려도 아무 일이 없다
+    }
+  }
+
   // 받은 프레임 하나의 처리가 끝났다. 지금 연결이 맞춤을 끝냈으면 간격을 처음으로 되돌린다.
   // 처리 중에 그 연결이 닫혔으면(맞춤 처리 안의 hello·재전송이 encode_failed로 닫은 경우도) 되돌리지 않는다.
   received(wire: Wire): void {
@@ -396,6 +483,7 @@ class Socket implements ExecutorSocket {
     wire.synced = true;
     this.base = this.options.policy.initialDelayMs;
     this.emit({ kind: "synced", attempt: wire.attempt });
+    this.watchRenew(wire);
   }
 
   // 자격 값 틀 하나. 그 연결이 맞춘 지금 연결이고 연결 번호가 link의 지금 번호와 같을 때만 우편함에 넘긴다.
@@ -461,6 +549,18 @@ class Socket implements ExecutorSocket {
   }
 }
 
+interface Earliest {
+  readonly notAfter: number;
+  readonly fingerprint: string;
+}
+
+// 같은 시각이면 감독 인증서를 고른다(어느 쪽이든 판단은 같고, 고르는 쪽이 늘 같아야 renewed의 지문이 이어진다).
+function earliestOf(verified: VerifiedSupervisorConnection): Earliest {
+  return verified.ownNotAfter < verified.peerNotAfter
+    ? { notAfter: verified.ownNotAfter, fingerprint: `own:${verified.ownFingerprint}` }
+    : { notAfter: verified.peerNotAfter, fingerprint: `peer:${verified.peerFingerprint}` };
+}
+
 // 연결 하나. link에 넘기는 Transport이고 그 소켓의 바이트를 다룬다.
 class Wire implements Transport {
   closed = false;
@@ -468,6 +568,8 @@ class Wire implements Transport {
   connection: Connection | null = null;
   // 걸어 둔 만료 기다림. 타이머가 늦게 불러도 이 표가 같을 때만 다시 잰다.
   expiry: { readonly handle: unknown } | null = null;
+  // 걸어 둔 미리 다시 붙기의 기다림. 위와 같다.
+  renew: { readonly handle: unknown } | null = null;
   private readonly decoder: MixedFrameDecoder = createMixedFrameDecoder();
   // 받았지만 아직 receive에 넘기지 않은 틀과 그 바이트 수(접두 포함)의 합.
   private readonly queue: { readonly value: unknown; readonly bytes: number }[] = [];
@@ -480,6 +582,8 @@ class Wire implements Transport {
     private readonly socket: RawSocket,
     private readonly maxQueuedBytes: number,
     readonly peerNotAfter: number,
+    // 감독 인증서와 자기 leaf 가운데 먼저 만료되는 쪽.
+    readonly earliest: Earliest,
   ) {
     // tls-client가 핸드셰이크까지 건 error 처리는 한 번뿐이다. 붙은 뒤의 error가 처리 없이 던져지지 않게 바로 건다.
     socket.on("error", () => this.owner.shut(this, "socket_error"));

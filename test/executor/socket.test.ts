@@ -8,7 +8,16 @@ import { type Envelope, limits } from "../../src/contract/v1/index.ts";
 import { type CredentialInbox, createCredentialInbox } from "../../src/executor/credential-inbox.ts";
 import type { Connection, Transport } from "../../src/executor/link.ts";
 import type { StoreIo } from "../../src/executor/store.ts";
-import { type CloseReason, createExecutorSocket, type ExecutorSocketOptions, type ReceivePolicy, type ReconnectPolicy, type SocketEvent } from "../../src/executor/socket.ts";
+import {
+  type CloseReason,
+  createExecutorSocket,
+  type ExecutorSocketOptions,
+  type ReceivePolicy,
+  type ReconnectPolicy,
+  RENEW_IDLE_MS,
+  RENEW_RECHECK_MS,
+  type SocketEvent,
+} from "../../src/executor/socket.ts";
 import { startTlsServer, type TlsServer } from "../../src/supervisor/transport/tls-server.ts";
 import { createFrameDecoder, encodeCredentialFrame, encodeFrame, FRAME_MAX_BODY_BYTES, FRAME_PREFIX_BYTES, type MixedFrameDecoder } from "../../src/transport/framing.ts";
 import { KEEPALIVE_INITIAL_DELAY_MS, KEEPALIVE_OPTIONS } from "../../src/transport/keepalive.ts";
@@ -139,6 +148,7 @@ function recordingLink(r: Rig) {
 interface Setup {
   r: Rig;
   peers: Peer[];
+  port: number;
   client: TlsClient;
   timer: FakeTimer;
   // 감독 인증서의 만료를 지켜보는 시계(벽시계 흉내)와 타이머. 다시 붙기의 타이머와 따로 센다.
@@ -169,6 +179,8 @@ async function setup(
     supervisorLeaf?: Issued;
     clock?: { t: number };
     expiry?: Partial<ExecutorSocketOptions["expiry"]>;
+    renew?: ExecutorSocketOptions["renew"];
+    executorLeaf?: Issued;
   } = {},
 ): Promise<Setup> {
   let peers: Peer[] = [];
@@ -179,7 +191,7 @@ async function setup(
     peers = sup.peers;
   }
   const r = await rig({ syncTo: null, io: options.io });
-  const client = createTlsClient({ address: HOST, port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: material(pki.executor()), now: Date.now });
+  const client = createTlsClient({ address: HOST, port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: material(options.executorLeaf ?? pki.executor()), now: Date.now });
   cleanup.push(() => client.close());
   const timer = new FakeTimer();
   const clock = options.clock ?? { t: Date.now() };
@@ -205,11 +217,12 @@ async function setup(
       timer,
       random: options.random ?? (() => 0),
       expiry: { now: () => clock.t, timer: expiryTimer, ...options.expiry },
+      renew: options.renew,
       onEvent: (e) => events.push(e),
     }),
   );
   cleanup.push(() => socket.stop());
-  return { r, peers, client, timer, clock, expiryTimer, events, opened: rec.opened, socket, inbox, offered, fault: rec.fault };
+  return { r, peers, port, client, timer, clock, expiryTimer, events, opened: rec.opened, socket, inbox, offered, fault: rec.fault };
 }
 
 const kinds = (s: Setup) => s.events.map((e) => e.kind);
@@ -1204,4 +1217,154 @@ test("감독 인증서의 만료: 받은 때 이미 정각이면 link에 열지 
     // link.open이 맞춤 요청을 싣는 유일한 자리이므로 감독 흉내가 받은 틀도 없다(흉내가 그 연결을 받기 전에 끊겼을 수도 있다).
     expect(s.peers.flatMap((p) => p.got)).toHaveLength(0);
   }
+});
+
+// ---- 미리 다시 붙기(D-209) ----
+// 감독 인증서는 실제 미래(TLS가 프로세스 시계로 본다)에 두고 소켓의 시계만 옮긴다. 미리 붙기의 기다림은 만료의 기다림과 같은 타이머에 걸린다.
+const HOUR = 3_600_000;
+const renewClosed = (s: Setup) => closedReasons(s).filter((r) => r === "renew_idle" || r === "renew_forced");
+const liveWaits = (s: Setup) => s.expiryTimer.waits.filter((w) => !w.cleared).map((w) => w.ms);
+// 걸린 기다림 하나를 부른다. 부른 기다림은 거둔 것처럼 표시해 liveWaits에서 뺀다(소켓은 표의 같음만 본다).
+const fireWait = (wait: FakeTimer["waits"][number]) => {
+  wait.cleared = true;
+  wait.fire();
+};
+const lastLive = (s: Setup) => s.expiryTimer.waits.filter((w) => !w.cleared).at(-1)!;
+
+test("미리 다시 붙기: 남은 기간이 24h 아래이고 실행이 없으면 맞춘 직후 renew_idle로 닫고 처음 간격으로 다시 붙는다. 감독 인증서가 그대로면 되풀이하지 않고 1h 전에 한 번(renew_forced), 그 뒤는 정각 닫기뿐이다", async () => {
+  const { leaf, notAfter } = expiringSupervisor();
+  const s = await setup({ supervisorLeaf: leaf, clock: { t: notAfter - 23 * HOUR }, renew: { busy: () => false } });
+  s.socket.start();
+  await syncPeer(s, 0);
+  await until(() => closedReasons(s).length === 1);
+  expect(closedReasons(s)).toEqual(["renew_idle"]);
+  expect(s.r.link.live()).toBe(false);
+  expect(s.timer.waits.map((w) => w.ms)).toEqual([100]);
+  // 같은 감독 인증서로 다시 붙는다(감독 쪽 다시 읽기는 아직 없다). 같은 판단이 다시 나지 않고 1h 전까지 기다린다.
+  s.timer.waits[0]!.fire();
+  await syncPeer(s, 1);
+  await until(() => kinds(s).filter((k) => k === "synced").length === 2);
+  expect(closedReasons(s)).toEqual(["renew_idle"]);
+  expect(s.r.link.live()).toBe(true);
+  expect(liveWaits(s)).toEqual([23 * HOUR, 22 * HOUR]);
+  s.clock.t = notAfter - HOUR;
+  fireWait(s.expiryTimer.waits.find((w) => !w.cleared && w.ms === 22 * HOUR)!);
+  expect(closedReasons(s)).toEqual(["renew_idle", "renew_forced"]);
+  expect(s.timer.waits.map((w) => w.ms)).toEqual([100, 100]);
+  // 셋째 연결: 같은 인증서의 두 단계를 다 썼으므로 미리 붙기의 기다림은 없고 만료 정각의 기다림만 남는다.
+  s.timer.waits[1]!.fire();
+  await syncPeer(s, 2);
+  await until(() => kinds(s).filter((k) => k === "synced").length === 3);
+  expect(liveWaits(s)).toEqual([HOUR]);
+  s.clock.t = notAfter;
+  fireWait(lastLive(s));
+  expect(closedReasons(s)).toEqual(["renew_idle", "renew_forced", "peer_expired"]);
+  expect(s.opened).toHaveLength(3);
+});
+
+test("미리 다시 붙기: 실행이 있으면 24h 아래여도 붙지 않고 60초마다 다시 본다(물음이 던지면 있는 것으로 본다). 실행이 끝난 뒤 깨면 renew_idle. 멈추면 기다림을 거둔다", async () => {
+  const { leaf, notAfter } = expiringSupervisor();
+  const busy: { v: boolean | "throw" } = { v: true };
+  const s = await setup({
+    supervisorLeaf: leaf,
+    clock: { t: notAfter - 23 * HOUR },
+    renew: {
+      busy: () => {
+        if (busy.v === "throw") throw new Error("장부 조회 실패");
+        return busy.v;
+      },
+    },
+  });
+  s.socket.start();
+  await syncPeer(s, 0);
+  await until(() => kinds(s).includes("synced"));
+  expect(closedReasons(s)).toEqual([]);
+  expect(liveWaits(s)).toEqual([23 * HOUR, RENEW_RECHECK_MS]);
+  busy.v = "throw";
+  s.clock.t += RENEW_RECHECK_MS;
+  fireWait(lastLive(s));
+  expect(closedReasons(s)).toEqual([]);
+  expect(liveWaits(s)).toEqual([23 * HOUR, RENEW_RECHECK_MS]);
+  busy.v = false;
+  s.clock.t += RENEW_RECHECK_MS;
+  fireWait(lastLive(s));
+  expect(closedReasons(s)).toEqual(["renew_idle"]);
+  // 둘째 연결에서는 1h 전까지 기다린다. 멈추면 그 기다림과 만료의 기다림을 거둔다.
+  s.timer.waits[0]!.fire();
+  await syncPeer(s, 1);
+  await until(() => kinds(s).filter((k) => k === "synced").length === 2);
+  const left = notAfter - s.clock.t;
+  expect(liveWaits(s)).toEqual([left, left - HOUR]);
+  await s.socket.stop();
+  expect(liveWaits(s)).toEqual([]);
+  expect(closedReasons(s)).toEqual(["renew_idle", "stopped"]);
+});
+
+test("미리 다시 붙기: 1h 아래면 실행이 있어도 renew_forced로 닫는다. 실행이 있는 동안 다시 보는 간격은 1h 경계를 넘지 않고, 다시 붙은 연결은 같은 인증서라 되풀이하지 않는다", async () => {
+  const { leaf, notAfter } = expiringSupervisor();
+  const s = await setup({ supervisorLeaf: leaf, clock: { t: notAfter - HOUR - 30_000 }, renew: { busy: () => true } });
+  s.socket.start();
+  await syncPeer(s, 0);
+  await until(() => kinds(s).includes("synced"));
+  expect(liveWaits(s)).toEqual([HOUR + 30_000, 30_000]);
+  s.clock.t += 30_000;
+  fireWait(lastLive(s));
+  expect(closedReasons(s)).toEqual(["renew_forced"]);
+  expect(s.r.link.live()).toBe(false);
+  s.timer.waits[0]!.fire();
+  await syncPeer(s, 1);
+  await until(() => kinds(s).filter((k) => k === "synced").length === 2);
+  expect(closedReasons(s)).toEqual(["renew_forced"]);
+  expect(liveWaits(s)).toEqual([HOUR]);
+  // 맞춘 때 이미 1h 아래인 새 소켓: 실행이 있어도 맞춘 직후 닫는다.
+  const t = await setup({ supervisorLeaf: leaf, clock: { t: notAfter - 10 * 60_000 }, renew: { busy: () => true } });
+  t.socket.start();
+  await syncPeer(t, 0);
+  await until(() => closedReasons(t).length === 1);
+  expect(closedReasons(t)).toEqual(["renew_forced"]);
+});
+
+test("미리 다시 붙기: 자기 leaf가 이른 쪽이면 그 만료로 잰다. 같은 leaf로 다시 붙으면 되풀이하지 않고, 새 leaf로 붙으면 판단이 바뀌어 감독 인증서의 만료로 다시 잰다", async () => {
+  const ownNotAfter = Math.floor((Date.now() + 120_000) / 1000) * 1000;
+  const supervisorNotAfter = Math.floor((Date.now() + 72 * HOUR) / 1000) * 1000;
+  const executorSoon = pki.executor({ notAfter: new Date(ownNotAfter) });
+  const current: { client: Pick<TlsClient, "connect"> | null } = { client: null };
+  const s = await setup({
+    supervisorLeaf: pki.supervisor({ notAfter: new Date(supervisorNotAfter) }),
+    executorLeaf: executorSoon,
+    clock: { t: ownNotAfter - 23 * HOUR },
+    renew: { busy: () => false },
+    wrap: (client) => ({ connect: (signal) => (current.client ?? client).connect(signal) }),
+  });
+  s.socket.start();
+  await syncPeer(s, 0);
+  await until(() => kinds(s).includes("synced"));
+  // 맞춘 직후 실행이 없으므로 바로 닫는다(자기 leaf까지 23h).
+  await until(() => closedReasons(s).length === 1);
+  expect(closedReasons(s)).toEqual(["renew_idle"]);
+  // 새 leaf가 아직 오지 않았다: 같은 leaf로 다시 붙으면 1h 전까지 기다린다.
+  s.timer.waits[0]!.fire();
+  const second = await syncPeer(s, 1);
+  await until(() => kinds(s).filter((k) => k === "synced").length === 2);
+  expect(closedReasons(s)).toEqual(["renew_idle"]);
+  expect(liveWaits(s)).toEqual([supervisorNotAfter - s.clock.t, 22 * HOUR]);
+  // 새 leaf로 붙는다(진입점이 다시 읽어 새 클라이언트를 만든 것과 같다). 이른 쪽이 감독 인증서로 바뀌어 그 24h 전까지 기다린다.
+  const renewed = createTlsClient({
+    address: HOST,
+    port: s.port,
+    supervisorDnsName: SUPERVISOR_DNS,
+    supervisorUri: SUPERVISOR_URI,
+    material: material(pki.executor({ notAfter: new Date(Date.now() + 96 * HOUR) })),
+    now: Date.now,
+  });
+  cleanup.push(() => renewed.close());
+  current.client = renewed;
+  second.socket.end();
+  await until(() => s.timer.waits.length === 2);
+  s.timer.waits[1]!.fire();
+  await syncPeer(s, 2);
+  await until(() => kinds(s).filter((k) => k === "synced").length === 3);
+  expect(renewClosed(s)).toEqual(["renew_idle"]);
+  const left = supervisorNotAfter - s.clock.t;
+  expect(liveWaits(s)).toEqual([left, left - RENEW_IDLE_MS]);
 });

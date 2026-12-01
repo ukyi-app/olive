@@ -26,13 +26,16 @@
 //   앞 연결에서 시작한 지시 처리가 끝나기 전에는 다시 붙지 않는다(아래 gatedClient): 그 결과가 거절이면 끝내야 할 worker다.
 //   그 기다림은 settleWaitMs에 묶는다. 넘으면 다시 붙지 않고 fatal로 끝낸다.
 // - 기동의 기다림(재료 읽기·저장소 열기·recover)도 하나마다 settleWaitMs에 묶는다. 넘으면 그 단계의 코드로 끝난다(사유 timed_out).
+// - 감독에 다시 붙을 때마다(no_material 뒤 포함) TLS 파일 셋을 다시 읽어 바뀌었으면 새 클라이언트로 붙는다(아래 reloadingClient).
+//   새 재료가 서로 맞지 않거나 읽지 못하면 옛 클라이언트를 통째로 쓰고 경보 줄을 남긴다(D-210·D-211). 미리 다시 붙기(D-209)는 소켓이 하고,
+//   실행 유무는 여기서 준다(아래 renewBusy).
 // - 끝낼 때 소켓 stop()을 기다린 뒤 TLS 클라이언트를 닫는다. stop이 상한(stopWaitMs) 안에 끝나지 않거나 상한을 걸지 못하면 기다리지 않고 닫는다.
 // - 기한이 있는 기다림은 결과를 받아들이는 때의 단조 시각으로 판정한다(untilDeadline, hello는 받은 시각). 기한 정각 이후면 상한 타이머보다
 //   먼저 처리된 결과여도 만료다. 타이머는 깨우는 수단이다.
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { encodeControl } from "../agent/link.ts";
 import { type Role, ROLES } from "../contract/v1/index.ts";
-import type { TlsClient, TlsClientOptions } from "../transport/tls-client.ts";
+import { type TlsClient, TlsConnectError, type TlsClientOptions } from "../transport/tls-client.ts";
 import type { RawTlsMaterial } from "../transport/tls-policy.ts";
 import type { UnixListening } from "./agent-listener.ts";
 import type { ProcessCleanup } from "./containment.ts";
@@ -332,6 +335,85 @@ async function readMaterial(settings: ExecutorSettings, readText: ExecutorDeps["
     signingKey: ed25519(signingKey, "signing_key"),
     supervisorKey: ed25519(supervisorKey, "supervisor_key"),
     tls: { certificatePem, privateKeyPem, trustBundlePem },
+  };
+}
+
+// TLS 파일 셋만 다시 읽는다(프로필·서명 키는 기동 때 한 번이다). 읽기 오류는 그 파일의 사유 이름으로 바꾼다(경로를 남기지 않는다).
+async function readTlsMaterial(files: MaterialFiles, readText: ExecutorDeps["readText"]): Promise<RawTlsMaterial> {
+  const read = (path: string, name: string) =>
+    readText(path).catch(() => {
+      throw new MaterialError(`${name}_unreadable`);
+    });
+  const [certificatePem, privateKeyPem, trustBundlePem] = await Promise.all([
+    read(files.certificate, "certificate"),
+    read(files.privateKey, "private_key"),
+    read(files.trustBundle, "trust_bundle"),
+  ]);
+  return { certificatePem, privateKeyPem, trustBundlePem };
+}
+
+const sameMaterial = (a: RawTlsMaterial, b: RawTlsMaterial) =>
+  a.certificatePem === b.certificatePem && a.privateKeyPem === b.privateKeyPem && a.trustBundlePem === b.trustBundlePem;
+
+// 붙을 때마다 TLS 파일 셋을 다시 읽는 클라이언트. 바뀌었고 새 셋이 한 벌로 맞으면(createTlsClient의 재료 검사: 키↔leaf 짝, leaf가 그 묶음의
+// 발급 기관에게 직접 서명받음, 기간·꼴) 새 클라이언트로 바꾸고 옛 것을 닫는다. 아니면 옛 클라이언트를 통째로 쓰고 경보 줄을 남긴다(D-210).
+// 묶음 파일의 내용이 그 순간의 신뢰 집합이다(D-211): 세대 표식은 없고, 셋이 맞지 않으면(Secret과 ConfigMap이 따로 갱신되는 사이) 다음 붙기에 다시 읽는다.
+// 옛 재료가 만료됐으면 옛 클라이언트가 no_material로 거절하고, 다음 붙기가 다시 읽는다.
+// 첫 붙기는 기동 때 방금 읽은 재료로 곧바로 한다(같은 파일을 또 읽지 않고, 기동 직후의 붙기를 읽기 뒤로 미루지 않는다).
+// 함정: 닫은 뒤(끝내는 중)나 붙기가 중단된 뒤에는 읽은 결과로 바꾸지 않는다. 바꾸면 끝낼 때 닫은 클라이언트 밖에 새 클라이언트가 남는다.
+// 읽기는 settleWaitMs에 묶는다: 멈춘 볼륨에 다시 붙기를 묶지 않는다(넘으면 옛 재료로 붙는다).
+function reloadingClient(
+  first: Pick<TlsClient, "connect" | "close">,
+  firstMaterial: RawTlsMaterial,
+  base: Omit<TlsClientOptions, "material">,
+  settings: ExecutorSettings,
+  deps: ExecutorDeps,
+): Pick<TlsClient, "connect" | "close"> {
+  let current = { client: first, material: firstMaterial };
+  let closed = false;
+  let fresh = true;
+  const reload = async (signal: AbortSignal | undefined): Promise<void> => {
+    let reading: Promise<RawTlsMaterial>;
+    try {
+      reading = readTlsMaterial(settings.files, deps.readText);
+    } catch (error) {
+      reading = Promise.reject(error);
+    }
+    const waited = await untilDeadline(reading, deps.monoNow() + settings.timing.settleWaitMs, deps, signal);
+    if (closed || signal?.aborted || waited.kind === "aborted") return;
+    if (waited.kind !== "done") {
+      const reason = waited.kind === "failed" ? reasonOf(waited.error) : waited.kind === "lapsed" ? "timed_out" : "bound_unavailable";
+      deps.log(`경보: TLS 재료를 다시 읽지 못해 옛 재료로 붙는다(${reason})`);
+      return;
+    }
+    if (sameMaterial(waited.value, current.material)) return;
+    let next: Pick<TlsClient, "connect" | "close">;
+    try {
+      next = deps.createTlsClient({ ...base, material: waited.value });
+    } catch (error) {
+      deps.log(`경보: 새 TLS 재료가 한 벌로 맞지 않아 받지 않고 옛 재료로 붙는다(${reasonOf(error)})`);
+      return;
+    }
+    const old = current.client;
+    current = { client: next, material: waited.value };
+    try {
+      old.close();
+    } catch {
+      // 옛 클라이언트에 열린 연결은 없다(소켓은 앞 연결이 닫힌 뒤에만 붙는다). 닫기의 실패가 새 재료로 붙기를 막지 않는다
+    }
+    deps.log("TLS 재료가 바뀌어 새 클라이언트로 붙는다");
+  };
+  return {
+    connect: async (signal) => {
+      if (fresh) fresh = false;
+      else if (!closed && !signal?.aborted) await reload(signal);
+      if (signal?.aborted) throw new TlsConnectError({ kind: "aborted" });
+      return current.client.connect(signal);
+    },
+    close: () => {
+      closed = true;
+      current.client.close();
+    },
   };
 }
 
@@ -737,16 +819,16 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
   link = current;
 
   step("tls");
+  const target: Omit<TlsClientOptions, "material"> = {
+    address: settings.supervisor.address,
+    port: settings.supervisor.port,
+    supervisorDnsName: settings.supervisor.serverName,
+    supervisorUri: settings.supervisor.uri,
+    now: deps.wallNow,
+  };
   let client: Pick<TlsClient, "connect" | "close">;
   try {
-    client = deps.createTlsClient({
-      address: settings.supervisor.address,
-      port: settings.supervisor.port,
-      supervisorDnsName: settings.supervisor.serverName,
-      supervisorUri: settings.supervisor.uri,
-      material: material.tls,
-      now: deps.wallNow,
-    });
+    client = reloadingClient(deps.createTlsClient({ ...target, material: material.tls }), material.tls, target, settings, deps);
   } catch (error) {
     listener.stop();
     return fail("tls", EXECUTOR_EXIT.supervisor_setup, error);
@@ -909,6 +991,14 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
     close: () => client.close(),
   };
 
+  // 미리 다시 붙기(D-209)가 "실행 있음"으로 보는 것. 둘 가운데 하나라도 있으면 실행이 있다:
+  // - 장부(메모리)에 끝을 맺지 못한 실행(UNFINISHED: 준비·실행·종료 중·확인 중·모름). 임대(lease_until)를 가진 기록이고, 감독은 그
+  //   종료 영수증을 받기 전 끊김 판정(30초) 안에 다시 인정되지 않으면 그 실행을 모름으로 둔다(D-92).
+  // - 처리 중인 지시(inFlight). 시작 지시는 슬롯을 잡은 뒤 실행 기록이 장부에 들기까지(store.beginRun의 파일 쓰기) 처리 안에만 있다.
+  // 함정: 맞춤 답의 처리도 inFlight에 든다. 그 끝은 소켓이 맞춤을 판단한 뒤 한 차례 늦게 빠지므로 맞춘 직후의 판단은 "있음"이고,
+  // 실행이 없어도 renew_idle은 다음에 깰 때(RENEW_RECHECK_MS 뒤)다. renew_forced는 실행 유무를 묻지 않아 맞춘 직후에 난다.
+  const renewBusy = () => inFlight.size > 0 || store.runs().some((run) => UNFINISHED.includes(run.state));
+
   const socketTimer = {
     set: (callback: () => void, ms: number) => deps.setTimer(ms, callback),
     clear: (handle: unknown) => (handle as () => void)(),
@@ -923,6 +1013,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
     random: deps.random,
     // tls-client에 넘긴 now와 같은 벽시계다(감독 인증서의 peerNotAfter와 견준다).
     expiry: { now: deps.wallNow, timer: socketTimer },
+    renew: { busy: renewBusy },
     onEvent,
   });
   if (!created.ok) {
