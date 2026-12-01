@@ -656,6 +656,34 @@ export interface FrontDoorSentJobInput {
   now: number;
 }
 
+// 원문을 둘 수 있는 가장 긴 시간(D-22, 168시간). 현관 입력의 원문 만료가 받는 시각에서 이보다 멀면 받지 않는다.
+export const SOURCE_RETENTION_MS = 168 * 3_600_000;
+
+// 현관 입력(input_submit) 하나의 적용. jobId는 입력의 요청 ID(inputs.request_id)이고, requestDigest는 현관 봉투의 body_digest다.
+// stopGeneration은 본문의 정지 세대, now는 받은 시각(입력의 receivedAt)이다.
+export interface FrontDoorInputSubmitInput {
+  sender: string;
+  jobId: string;
+  requestDigest: string;
+  stopGeneration: number;
+  source: string;
+  sourceRef: SourceRef;
+  now: number;
+}
+
+// 현관 취소(input_cancel) 하나의 적용. jobId는 취소 자신의 작업 ID, inputJobId는 취소할 입력의 요청 ID다.
+export interface FrontDoorInputCancelInput {
+  sender: string;
+  jobId: string;
+  requestDigest: string;
+  inputJobId: string;
+  now: number;
+}
+
+// 현관 효과 적용의 답. applied: 이번에 기록·적용·확정했다. existing: 같은 본문의 작업이 이미 확정돼 있어 다시 적용하지 않았다.
+// conflict: 같은 (보낸 쪽, job_id)에 다른 동작이나 본문이 기록돼 있어 아무것도 하지 않았다. 셋 다 job은 그 job_id의 장부 줄이다.
+export type FrontDoorApplied = { ok: true; outcome: "applied" | "existing" | "conflict"; job: FrontDoorReceivedJob } | Refused;
+
 // ---- 쓰기 함수가 받는 값 ----
 
 export interface AdmitRunInput {
@@ -4358,6 +4386,92 @@ export class Ledger {
         .run(outcome, generation as number | null, now, sender, jobId);
       return { ok: true as const, outcome: "settled" as const, job: this.#frontDoorJob(sender, jobId) as FrontDoorReceivedJob };
     });
+  }
+
+  // ---- 현관 효과의 적용(입력 묶음) ----
+  // 받은 효과 줄 기록 → 효과 적용 → 확정을 IMMEDIATE 트랜잭션 하나로 한다. 그래서 처리기는 pending을 커밋하지 않는다: 끝내지 못하면 줄이 없어
+  // job_lookup이 unknown이고, 같은 본문의 재전달이 처음처럼 처리한다. recordFrontDoorJob·settleFrontDoorJob을 따로 부르면 그 사이에 죽은
+  // 작업이 영영 pending으로 남는다(확정 밖으로 나가는 길이 없다, 판 11의 트리거).
+  // 쓰기 모드는 둘 다 continue다: 취소는 정지 중·접수 닫힘·장부 실패 뒤에도 적용해야 하고, 입력은 적용 직전에 안에서 접수 전제를 본다.
+
+  // 현관 입력 하나. 처음이면 적용 직전에 다시 본다: 접수 전제(#requireIntake), 본문의 정지 세대 = 장부의 지금 세대, 원문 만료가 now보다
+  // 뒤이고 now + SOURCE_RETENTION_MS 이하. 하나라도 어긋나면 입력을 넣지 않고 refused로 확정한다(계약의 검증은 받는 순간의 대조라
+  // 그 뒤에 허가가 버려졌을 수 있다). 장부가 실패했으면 허가가 버려져 있어 refused다(닫힌 쪽).
+  applyFrontDoorInput(input: FrontDoorInputSubmitInput): FrontDoorApplied {
+    const v = exact(input, ["sender", "jobId", "requestDigest", "stopGeneration", "source", "sourceRef", "now"], "applyFrontDoorInput");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    const stopGeneration = count(v.stopGeneration, "stopGeneration");
+    const source = str(v.source, REF, "source");
+    const ref = sourceRef(v.sourceRef, "sourceRef");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_input", "continue", () =>
+      this.#applyFrontDoor(sender, jobId, "input_submit", digest, now, () => this.#frontDoorInput(jobId, stopGeneration, source, ref, now)),
+    );
+  }
+
+  // 현관 취소 하나. 입력에 취소 시각을 적으면 cancelled(이미 취소된 입력도 같다), 그 요청 ID의 입력이 없으면 not_found다. 이미 도는
+  // 실행을 멈추지 않는다(시작 전 검사의 input_cancelled와 실행 쪽 판단이 읽는다).
+  applyFrontDoorCancel(input: FrontDoorInputCancelInput): FrontDoorApplied {
+    const v = exact(input, ["sender", "jobId", "requestDigest", "inputJobId", "now"], "applyFrontDoorCancel");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    const inputJobId = str(v.inputJobId, UUID, "inputJobId");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_cancel", "continue", () =>
+      this.#applyFrontDoor(sender, jobId, "input_cancel", digest, now, () => {
+        const changed = this.#db.query("UPDATE inputs SET cancelled_at = COALESCE(cancelled_at, ?) WHERE request_id = ?").run(now, inputJobId).changes;
+        return changed === 0 ? "not_found" : "cancelled";
+      }),
+    );
+  }
+
+  // 같은 트랜잭션 안의 공통 순서. 같은 (보낸 쪽, job_id)에 다른 동작·본문이 있으면 conflict이고 적용하지 않는다. 같은 본문이 확정돼 있으면
+  // existing이고 다시 적용하지 않는다. pending 줄(따로 기록만 한 것)은 여기서 적용과 함께 확정한다. 받은 표의 트리거가 처음부터 확정된
+  // 줄의 INSERT를 막으므로 pending으로 넣고 같은 트랜잭션에서 확정한다(커밋된 pending은 생기지 않는다).
+  #applyFrontDoor(sender: FrontDoorParty, jobId: string, action: "input_submit" | "input_cancel", digest: string, now: number, apply: () => string): FrontDoorApplied {
+    if (!this.#frontDoorJobs) throw new Refuse("transition_denied");
+    const before = this.#frontDoorJob(sender, jobId);
+    if (before !== null) {
+      if (before.action !== action || before.requestDigest !== digest) return { ok: true, outcome: "conflict", job: before };
+      if (before.state === "confirmed") return { ok: true, outcome: "existing", job: before };
+    } else {
+      this.#db
+        .query("INSERT INTO frontdoor_received_jobs (sender, job_id, action, request_digest, state, received_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?)")
+        .run(sender, jobId, action, digest, now, now);
+    }
+    const outcome = apply();
+    if (!(FRONTDOOR_RECEIVED_OUTCOMES[action] as readonly string[]).includes(outcome)) throw new Refuse("invariant_violation");
+    this.#db
+      .query("UPDATE frontdoor_received_jobs SET state = 'confirmed', outcome = ?, execution_generation = NULL, updated_at = ? WHERE sender = ? AND job_id = ?")
+      .run(outcome, now, sender, jobId);
+    return { ok: true, outcome: "applied", job: this.#frontDoorJob(sender, jobId) as FrontDoorReceivedJob };
+  }
+
+  #frontDoorInput(requestId: string, stopGeneration: number, source: string, ref: SourceRef, now: number): "queued" | "refused" {
+    try {
+      this.#requireIntake();
+    } catch (error) {
+      if (error instanceof Refuse) return "refused";
+      throw error;
+    }
+    if ((this.#stopRow() as StopRecord).generation !== stopGeneration) return "refused";
+    if (ref.expiresAt <= now || ref.expiresAt - now > SOURCE_RETENTION_MS) return "refused";
+    // 다른 길(enqueueInput)로 같은 요청 ID가 먼저 들어와 있으면 그 줄이 이 본문과 같을 때만 queued다. 다르면 그 입력을 이 작업의
+    // 결과라고 답할 수 없다.
+    const existing = this.#db.query("SELECT source, source_ref, source_expires_at FROM inputs WHERE request_id = ?").get(requestId) as {
+      source: string;
+      source_ref: string;
+      source_expires_at: number;
+    } | null;
+    if (existing !== null) return existing.source === source && existing.source_ref === ref.ref && existing.source_expires_at === ref.expiresAt ? "queued" : "refused";
+    const seq = (this.#db.query("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM inputs").get() as { seq: number }).seq;
+    this.#db
+      .query("INSERT INTO inputs (request_id, seq, source, source_ref, source_expires_at, received_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(requestId, seq, source, ref.ref, ref.expiresAt, now);
+    return "queued";
   }
 
   frontDoorJob(query: { sender: string; jobId: string }): Read<FrontDoorReceivedJob | null> {

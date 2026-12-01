@@ -241,9 +241,13 @@
 - **예산:** 남은 예산은 늘지 않는다(트리거만 비교한다).
 - **보고:** `recordReport(input, from)`도 지정 실행기와 세대를 본다. 결과 보고는 감독이 결과를 먼저 저장한 자리(`storedRef`)와 결과 digest를, 훅·세션 깨짐 보고는 업무를 잇는 구조화 칸(`signal`)을 함께 커밋한 뒤에만 ack를 준다. 원문 로그나 모델 출력은 받지 않는다. `markResult`로 판정하면 그 실행의 미반영 결과 보고는 모두 닫힌다: 같은 digest는 반영이고, 다른 digest는 `receipt_conflicts`에 남긴다. 판정이 끝난 실행에 늦게 온 결과 보고는 ack 전에 갈린다: 같은 결과면 적자마자 마치고, 다른 결과면 충돌을 남기고 `receipt_conflict`, 결과가 없다고 판정했거나 시작하지 않은 실행이면 적지 않고 `transition_denied`다(예외: 닫기 근거가 있는 `not_started` 실행의 보고는 적자마자 마친다. "받은 적 없는 실행의 닫기". 거절된 보고는 ack가 없어 실행기가 다시 보낸다. 같은 id·같은 두 digest의 충돌은 몇 번 다시 와도 한 줄이다). 판정 전에 받아 남은 보고는 `markResult({ …, reportId })`가 상태를 되돌리지 않고 그 보고만 마친다. 결과 밖의 보고는 `settleReport`. 반영하지 않은 보고는 `pendingReports()`와 복원 3단계에 남는다.
 - **게시:** 같은 작업 ID·같은 후보·같은 실행이면 재시도로 성공(`created: false`), 다르면 `publication_conflict`이고 기존 연결은 그대로다. 확정된 게시는 키·후보·실행·상태·결과가 바뀌지 않는다(UPDATE·교체·삭제·다른 줄의 키 변경 모두 트리거). 갱신 시각만 바뀐다.
-- **현관 작업 기록(판 11):** 계약 v2는 작업을 (보낸 쪽, `job_id`) 하나로 보고 같은 ID의 다른 본문을 `request_digest`로 가른다(`src/contract/v2.md` "작업 ID와 조회"). 장부는 그 기록과 읽기만 두고, 효과를 처리해 결과를 정하는 것은 감독의 처리기다.
+- **현관 작업 기록(판 11):** 계약 v2는 작업을 (보낸 쪽, `job_id`) 하나로 보고 같은 ID의 다른 본문을 `request_digest`로 가른다(`src/contract/v2.md` "작업 ID와 조회"). 장부는 그 기록과 읽기, 그리고 효과마다 기록·적용·확정을 한 트랜잭션으로 묶은 연산을 두고, 어느 효과를 어느 연산에 잇는지는 감독의 처리기(`src/supervisor/frontdoor/effects.ts`)가 정한다.
   - **받은 효과:** `recordFrontDoorJob({ sender, jobId, action, requestDigest, now })`는 처음이면 `created`(`pending`), 같은 동작·digest면 `existing`, 다르면 `conflict`이고 둘 다 기존 줄을 그대로 돌려준다. `settleFrontDoorJob({ sender, jobId, action, requestDigest, outcome, executionGeneration, now })`는 `pending`을 확정(`settled`)하고, 같은 결과의 재기록은 `existing`, 식별이 다르거나 다른 결과로 이미 확정됐으면 `conflict`(줄은 그대로), 줄이 없으면 `unknown_instruction`이다(결과를 지어 넣지 않는다). 결과 이름은 동작마다 `FRONTDOOR_RECEIVED_OUTCOMES`(계약의 확정 결과와 같은 목록, 시험이 계약으로 봉해 대조)이고, `executionGeneration`은 `release_prepare`의 `prepared`에만 2 이상, 나머지는 `null`이다(어기면 `LedgerInputError`). 둘 다 쓰기 모드 `continue`다: 정지·취소처럼 닫힌 접수에서 받는 효과도 적어야 하고, 이 줄만으로는 새 일을 열지 않는다. 읽기는 `frontDoorJob({ sender, jobId })`.
   - **보낸 효과:** `recordFrontDoorSentJob({ recipient, jobId, action, requestDigest, now })`는 싣기 전에 원 요청의 digest를 적는다(같은 규칙의 `created`·`existing`·`conflict`). 본문에 세대가 들어 있어 나중에 다시 계산할 수 없으므로 보낼 때 적는다. 쓰기 모드 `start`(게시 연결과 같다): 접수가 닫혔거나 장부가 실패했으면 적지 않고, 적지 못한 효과는 싣지 않는다. 읽기는 `frontDoorSentJob({ recipient, jobId })`. 복원 4단계의 게시 조회는 게시 연결의 작업 ID로 이 줄을 찾아 원 요청 digest로 현관에 묻는다(`src/supervisor/frontdoor/answers.ts`의 `ledgerPublicationRequests`, `link.ts`의 `linkRecoveryQueries`). 줄이 없으면 묻지 않고 모름이다.
+  - **효과의 적용(입력 묶음):** `applyFrontDoorInput({ sender, jobId, requestDigest, stopGeneration, source, sourceRef, now })`와 `applyFrontDoorCancel({ sender, jobId, requestDigest, inputJobId, now })`는 IMMEDIATE 트랜잭션 하나에서 받은 효과 줄 기록 → 적용 → 확정까지 한다. **처리기는 `pending`을 적지 않는다:** 트랜잭션이 커밋 전에 실패하면(끊김 지점 `frontdoor_input:before_commit`·`frontdoor_cancel:before_commit`) 받은 효과 줄도 입력 줄도 없고, 현관의 `job_lookup`은 `unknown`이며, 같은 본문의 재전달이 처음처럼 처리한다. `recordFrontDoorJob`·`settleFrontDoorJob`을 따로 부르면 그 사이에 죽은 작업이 끝나지 않는 `pending`으로 남는다(확정 밖으로 나가는 길이 없다). 답은 `{ ok: true, outcome, job }`이고 `outcome`은 `applied`(이번에 적용·확정), `existing`(같은 동작·digest가 이미 확정, 다시 적용하지 않음), `conflict`(같은 `job_id`에 다른 동작·digest가 있음, 아무것도 하지 않음. 처리기는 `unknown`으로 답한다)다. 따로 기록만 된 `pending` 줄은 같은 본문이 오면 적용과 함께 확정한다.
+    - **입력:** 처음이면 적용 직전에 다시 본다(계약의 검증은 받는 순간의 대조다): 접수 전제(아래 "새 업무를 열어도 되는 조건", `#requireIntake`), 본문의 정지 세대 = 장부의 지금 세대, 원문 만료가 `now`보다 뒤이고 `now` + `SOURCE_RETENTION_MS`(168시간, D-22) 이하(정확히 168시간은 받는다). 하나라도 어긋나면 입력을 넣지 않고 `refused`로 확정한다. 다른 길(`enqueueInput`)로 같은 요청 ID가 먼저 들어와 있으면 출처·참조·만료가 같을 때만 `queued`(순번 그대로), 다르면 `refused`다. 통과하면 `inputs`에 넣고(받은 시각 = `now`) `queued`로 확정한다. 원문 digest(`source_ref.digest`)는 `inputs`에 칸이 없어 받은 효과의 `request_digest`로만 묶인다.
+    - **취소:** `inputs`의 `cancelled_at`을 적으면(이미 적혀 있으면 그대로) `cancelled`, 그 요청 ID의 입력이 없으면 `not_found`다. 접수가 닫혀도, 정지 중에도, 장부가 실패한 뒤에도 적용한다. 취소가 접수보다 먼저 오면 `not_found`로 확정되고 뒤에 온 접수는 `queued`다(계약상 정상 결과, 순서는 현관이 지킨다).
+    - **쓰기 모드는 둘 다 `continue`다.** 입력만 안에서 접수 전제를 보므로, 장부가 실패한 뒤에는 허가가 버려져 있어 입력이 `refused`로 확정된다(닫힌 쪽). 꼴이 틀리면 트랜잭션을 열기 전에 `LedgerInputError`다.
   - **판 11 전의 장부:** 쓰기는 `transition_denied`, 읽기는 `null`(기록 없음).
   - **지우지 않는다:** 보관 기한은 정하지 않았다. 지울 수 있으면 같은 ID의 다른 본문이 새 작업으로 들어가 충돌이 사라지므로, 지우는 길은 그 규칙과 함께 다음 판이 트리거를 바꿔 둔다. 그때까지 두 표는 받은·낸 효과의 수만큼 자란다.
 - **세션 증거(D-50·D-51):** 이 PR은 세션 증거의 영속 저장과 읽기까지다. **교체에 따른 시작·자격 반환은 세션 계약 작업이 만든다.** 아래 "세션 증거" 절에 받는 것, 닫은 것, 그 작업이 지킬 조건이 있다.
@@ -464,7 +468,7 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없어, 어느
 | 쪽 | 쓰기 | 보류 중 |
 |---|---|---|
 | 여는 쪽(쓰기 모드 `start`) | `enqueueInput`, `recordToolRequest`, `assignToolRequest`, `admitRun`, `startRun`, `startSession`, `recordPublication`, `recordFrontDoorSentJob`, `recordRenewInstruction`, `markStartDispatch`, `closeUnreceivedRun` | `snapshot_hold`로 거절 |
-| 닫는 쪽(`continue`) | `applyStop`, `mergeStop`, `setPause`, `cancelInput`, `cancelToolRequest`, `recordStopInstruction`, `recordFinalizeInstruction`, `markResult`, `markCleanupPending`, `recordBudget`, `markLost`, `markLostFor`, `applyExecutorAnswer`, `holdSlots`, `recordRunSightings`, `recordAnswerSightings`, `clearSlotHold`, `applyReceipt`, `recordReport`, `settleReport`, `setProcessedSeq`, `planRotation`, `settlePublication`, `recordFrontDoorJob`, `settleFrontDoorJob`, nonce 소비 | 막지 않는다 |
+| 닫는 쪽(`continue`) | `applyStop`, `mergeStop`, `setPause`, `cancelInput`, `cancelToolRequest`, `recordStopInstruction`, `recordFinalizeInstruction`, `markResult`, `markCleanupPending`, `recordBudget`, `markLost`, `markLostFor`, `applyExecutorAnswer`, `holdSlots`, `recordRunSightings`, `recordAnswerSightings`, `clearSlotHold`, `applyReceipt`, `recordReport`, `settleReport`, `setProcessedSeq`, `planRotation`, `settlePublication`, `recordFrontDoorJob`, `settleFrontDoorJob`, `applyFrontDoorInput`, `applyFrontDoorCancel`, nonce 소비 | 막지 않는다. `applyFrontDoorInput`은 안에서 접수 전제를 보고 보류 중이면 입력을 넣지 않고 `refused`로 확정한다 |
 | 근거·풀기(`new`) | `applyRuleCheck`, `releaseStop`, `confirmSnapshotReconciled`, `closeRunByOperator` | 막지 않는다. `releaseStop`은 보류를 풀지 않는다 |
 
 - **읽기:** `snapshotOrigin()`은 원본이면 `null`, 사본에서 떴으면 `snapshotId`, `ledgerId`, `takenAt`, `reconciledAt`, `held`, `mayBeStale`(`account_locks`, `receipts`)을 낸다. 복원 5단계도 같은 값을 `snapshotOrigin`으로 내고, 보류면 `intakeMayOpen: false`, `closedBecause`에 `snapshot_hold`다.
@@ -628,7 +632,7 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없어, 어느
 
 ## 끊김 지점(시험)
 
-`Faults.at(point)`가 부르는 이름: `open:reserved`(새 파일을 예약한 직후), `open:inspected`(파일을 판정한 뒤 SQLite로 열기 전), `snapshot:serialized`(장부의 그림을 받은 뒤), `snapshot:writing`(사본의 조각을 하나 쓸 때마다), `snapshot:written`(임시 파일을 fsync하고 닫은 뒤 이름을 붙이기 전), `migration:<판>`, `<쓰기>:before_commit`(예: `receipt:before_commit`, `stop:before_commit`), `receipt:after_insert`(영수증을 적고 상태를 옮기기 전), `read`. 운영에서는 아무것도 하지 않는다.
+`Faults.at(point)`가 부르는 이름: `open:reserved`(새 파일을 예약한 직후), `open:inspected`(파일을 판정한 뒤 SQLite로 열기 전), `snapshot:serialized`(장부의 그림을 받은 뒤), `snapshot:writing`(사본의 조각을 하나 쓸 때마다), `snapshot:written`(임시 파일을 fsync하고 닫은 뒤 이름을 붙이기 전), `migration:<판>`, `<쓰기>:before_commit`(예: `receipt:before_commit`, `stop:before_commit`, `frontdoor_input:before_commit`, `frontdoor_cancel:before_commit`), `receipt:after_insert`(영수증을 적고 상태를 옮기기 전), `read`. 운영에서는 아무것도 하지 않는다.
 
 ## 자리만 만든 묶음
 
@@ -643,4 +647,4 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없어, 어느
 
 ## 이 작업 밖
 
-R2 전송과 그 일정·보존 기간, 사본을 되가져오는 실행 절차, 보류를 푸는 관리 명령(D-56의 남은 일), 스케줄러·역할 표·작업자 API, 세션 계약의 감독 쪽(세션 시작·교체의 확정과 소비), 현관 계약의 감독 쪽, 실제 연결과 진입점, 포트의 실제 구현, 실행 세대를 올리는 풀기(§7.6), 확인 단계를 올리는 쪽은 뒤 작업이다.
+R2 전송과 그 일정·보존 기간, 사본을 되가져오는 실행 절차, 보류를 푸는 관리 명령(D-56의 남은 일), 스케줄러·역할 표·작업자 API, 세션 계약의 감독 쪽(세션 시작·교체의 확정과 소비), 현관 계약의 감독 쪽(입력·취소 밖의 효과 처리), 실제 연결과 진입점, 포트의 실제 구현, 실행 세대를 올리는 풀기(§7.6), 확인 단계를 올리는 쪽은 뒤 작업이다.

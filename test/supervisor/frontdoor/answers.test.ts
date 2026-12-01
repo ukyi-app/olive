@@ -47,6 +47,7 @@ async function linked(ledger: Ledger, theirs = POLICY): Promise<Linked> {
     },
     setTimer: () => () => {},
     answers: ledgerAnswers(ledger),
+    effects: { apply: () => Promise.reject(new Error("no_effects")) },
     replyWaitMs: 5_000,
   });
   const shook = await link.receive(fromFrontDoor(front.privateKey, "handshake", { policy_revision: theirs }));
