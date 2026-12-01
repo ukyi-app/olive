@@ -218,6 +218,47 @@ function constraintRefusal(error: unknown): Refusal | undefined {
   return "invariant_violation";
 }
 
+// 현관 사실의 순번: 계약은 1부터다(0과 음수·소수는 LedgerInputError).
+function factSeq(value: unknown): number {
+  const seq = count(value, "seq");
+  if (seq < 1) throw new LedgerInputError("seq: 1 이상 정수가 아니다");
+  return seq;
+}
+
+// 판 13의 사실 줄. 승인의 정지 세대 칸은 승인 표에만 있고 게시 표에서는 NULL로 읽는다.
+interface FactRow {
+  sender: FrontDoorParty;
+  job_id: string;
+  target: string;
+  seq: number;
+  state: string;
+  candidate_digest: string;
+  stop_generation: number | null;
+  disposition: string;
+  received_at: number;
+}
+const APPROVAL_FACT_COLUMNS = "sender, job_id, card_job_id AS target, seq, state, candidate_digest, stop_generation, disposition, received_at";
+const PUBLICATION_FACT_COLUMNS = "sender, job_id, publication_job_id AS target, seq, state, candidate_digest, NULL AS stop_generation, disposition, received_at";
+
+function factOf(row: FactRow, action: FrontDoorFact["action"]): FrontDoorFact {
+  const states: readonly string[] = action === "approval_changed" ? APPROVAL_FACT_STATES : PUBLICATION_FACT_STATES;
+  if (!states.includes(row.state) || !(FRONTDOOR_FACT_DISPOSITIONS as readonly string[]).includes(row.disposition)) {
+    throw new LedgerUnavailableError("corrupt", `${action}: 꼴이 맞지 않는 사실 줄`);
+  }
+  return {
+    sender: row.sender,
+    jobId: row.job_id,
+    action,
+    targetJobId: row.target,
+    seq: safe(row.seq, "frontdoor_facts.seq"),
+    state: row.state,
+    candidateDigest: row.candidate_digest,
+    stopGeneration: row.stop_generation === null ? null : safe(row.stop_generation, "frontdoor_approval_facts.stop_generation"),
+    disposition: row.disposition as FrontDoorFactDisposition,
+    receivedAt: safe(row.received_at, "frontdoor_facts.received_at"),
+  };
+}
+
 // 장부에서 읽은 정수가 안전 정수가 아니면 그 값으로 판단하지 않는다(스키마 CHECK를 지나친 파일).
 function safe(value: unknown, where: string): number {
   if (!Number.isSafeInteger(value)) throw new LedgerUnavailableError("corrupt", `${where}: 안전 정수가 아니다`);
@@ -722,6 +763,62 @@ export interface FrontDoorMerge {
 // 현관 효과 적용의 답. applied: 이번에 기록·적용·확정했다. existing: 같은 본문의 작업이 이미 확정돼 있어 다시 적용하지 않았다.
 // conflict: 같은 (보낸 쪽, job_id)에 다른 동작이나 본문이 기록돼 있어 아무것도 하지 않았다. 셋 다 job은 그 job_id의 장부 줄이다.
 export type FrontDoorApplied = { ok: true; outcome: "applied" | "existing" | "conflict"; job: FrontDoorReceivedJob } | Refused;
+
+// 현관이 알린 사실 둘(판 13)의 상태 목록. 계약 events.ts의 APPROVAL_STATES·PUBLICATION_STATES와 같고 판 13의 CHECK와도 같다
+// (test/ledger/frontdoor-facts.test.ts가 계약과 이관 파일로 대조한다).
+export const APPROVAL_FACT_STATES = ["approved", "declined", "expired", "invalidated"] as const;
+export const PUBLICATION_FACT_STATES = ["posted", "not_posted", "closed"] as const;
+// 사실 줄을 어디에 적용했는가(판 13의 disposition). 받은 효과의 결과는 어느 것이든 recorded다(D-214: 모르는 대상도 recorded, 적용 0).
+// applied: 감독이 낸 대상이고 적용한 순번보다 크다. stale: 적용한 순번보다 크지 않아 버렸다. unknown_target: 감독이 낸 적 없는 대상이다.
+// candidate_mismatch: 감독이 낸 게시지만 게시 연결의 후보 digest와 다르다(게시만).
+export const FRONTDOOR_FACT_DISPOSITIONS = ["applied", "stale", "unknown_target", "candidate_mismatch"] as const;
+export type FrontDoorFactDisposition = (typeof FRONTDOOR_FACT_DISPOSITIONS)[number];
+
+// 승인 변화(approval_changed) 하나의 적용. cardJobId는 감독이 낸 확인 카드 요청의 job_id, stopGeneration은 본문의 정지 세대다.
+export interface FrontDoorApprovalInput {
+  sender: string;
+  jobId: string;
+  requestDigest: string;
+  stopGeneration: number;
+  cardJobId: string;
+  candidateDigest: string;
+  seq: number;
+  state: string;
+  now: number;
+}
+
+// 게시 변화(publication_changed) 하나의 적용. publicationJobId는 감독이 낸 게시 요청의 job_id다(게시 연결 publications의 작업 ID).
+export interface FrontDoorPublicationInput {
+  sender: string;
+  jobId: string;
+  requestDigest: string;
+  publicationJobId: string;
+  candidateDigest: string;
+  seq: number;
+  state: string;
+  now: number;
+}
+
+// 사실 줄 하나. targetJobId는 승인이면 카드, 게시면 게시 요청의 job_id다. stopGeneration은 승인에만 있다.
+export interface FrontDoorFact {
+  sender: FrontDoorParty;
+  jobId: string;
+  action: "approval_changed" | "publication_changed";
+  targetJobId: string;
+  seq: number;
+  state: string;
+  candidateDigest: string;
+  stopGeneration: number | null;
+  disposition: FrontDoorFactDisposition;
+  receivedAt: number;
+}
+
+// 확인 카드의 지금 승인: 그 카드에 적용한 가장 큰 순번의 사실과 D-81의 유효(approved이고, 사실의 정지 세대가 지금 정지 세대이고,
+// 지금 정지가 아님). 정지 세대가 바뀌면 지우지 않고 무효로 읽힌다.
+export interface FrontDoorApproval {
+  fact: FrontDoorFact;
+  valid: boolean;
+}
 
 // ---- 쓰기 함수가 받는 값 ----
 
@@ -1929,6 +2026,8 @@ export class Ledger {
   // 판 12(0012-frontdoor-merges)의 병합 사실 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 병합 관측을 거절하고
   // 받은 병합이 없는 것으로 읽는다.
   readonly #mergeFacts: boolean;
+  // 판 13의 현관 사실 표 둘. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 사실의 적용을 거절하고 사실이 없는 것으로 읽는다.
+  readonly #frontDoorFacts: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
@@ -1950,6 +2049,7 @@ export class Ledger {
     this.#waivers = sqlOf(db, "finalize_waivers") !== null;
     this.#frontDoorJobs = sqlOf(db, "frontdoor_received_jobs") !== null;
     this.#mergeFacts = sqlOf(db, "frontdoor_merge_facts") !== null;
+    this.#frontDoorFacts = sqlOf(db, "frontdoor_approval_facts") !== null;
     this.#openId = crypto.randomUUID();
   }
 
@@ -4553,6 +4653,131 @@ export class Ledger {
           recordedAt: safe(row.recorded_at, "frontdoor_merge_facts.recorded_at"),
         };
       });
+    });
+  }
+
+  // ---- 현관 효과의 적용(사실 둘, 판 13) ----
+  // 승인 변화·게시 변화도 입력 묶음과 같은 한 트랜잭션(받은 효과 줄 기록 → 사실 줄 → recorded 확정)이다. 쓰기 모드는 continue다: 사실은
+  // 바깥에서 이미 일어난 일이라 정지 중·접수 닫힘·사본 보류·장부 실패 뒤에도 적는다(계약: 접수가 닫혀도 받는다). 결과는 늘 recorded이고
+  // 거절 결과가 없다. 무엇에 적용했는지는 사실 줄의 disposition이다(D-214: 감독이 그 동작으로 낸 적 없는 대상은 unknown_target으로 적고
+  // 아무것에도 적용하지 않는다). 같은 판정을 판 13의 트리거(_proven)가 원 SQL에도 다시 본다.
+
+  // 승인 변화 하나. 감독이 낸 확인 카드이고 순번이 그 카드에 적용한 것보다 크면 applied(그 카드의 지금 상태), 크지 않으면 stale이다.
+  // 유효(D-81)는 여기서 정하지 않고 읽을 때 지금 정지 기록과 대조한다(frontDoorApproval): 본문의 정지 세대를 그대로 적는다.
+  applyFrontDoorApproval(input: FrontDoorApprovalInput): FrontDoorApplied {
+    const v = exact(input, ["sender", "jobId", "requestDigest", "stopGeneration", "cardJobId", "candidateDigest", "seq", "state", "now"], "applyFrontDoorApproval");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    const stopGeneration = count(v.stopGeneration, "stopGeneration");
+    const cardJobId = str(v.cardJobId, UUID, "cardJobId");
+    const candidateDigest = str(v.candidateDigest, SHA256, "candidateDigest");
+    const seq = factSeq(v.seq);
+    const state = oneOf(v.state, APPROVAL_FACT_STATES, "state");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_approval", "continue", () => {
+      if (!this.#frontDoorFacts) throw new Refuse("transition_denied");
+      return this.#applyFrontDoor(sender, jobId, "approval_changed", digest, now, () => {
+        const disposition: FrontDoorFactDisposition = !this.#sentTarget(sender, cardJobId, "approval_card_request")
+          ? "unknown_target"
+          : seq > this.#appliedSeq("frontdoor_approval_facts", "card_job_id", sender, cardJobId)
+            ? "applied"
+            : "stale";
+        this.#db
+          .query(
+            "INSERT INTO frontdoor_approval_facts (sender, job_id, card_job_id, seq, state, candidate_digest, stop_generation, disposition, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          )
+          .run(sender, jobId, cardJobId, seq, state, candidateDigest, stopGeneration, disposition, now);
+        return "recorded";
+      });
+    });
+  }
+
+  // 게시 변화 하나. 감독이 낸 게시이고, 게시 연결(publications) 줄이 있으면 그 후보 digest가 같고, 순번이 적용한 것보다 크면 applied다.
+  // applied인 posted·not_posted는 판 13의 트리거(frontdoor_publication_facts_settle)가 같은 문장에서 아직 확정되지 않은 게시 연결을 확정한다.
+  // closed와 이미 확정된 게시 연결 뒤의 다른 결과는 사실 표에만 남는다(게시 연결의 확정은 바뀌지 않는다).
+  applyFrontDoorPublication(input: FrontDoorPublicationInput): FrontDoorApplied {
+    const v = exact(input, ["sender", "jobId", "requestDigest", "publicationJobId", "candidateDigest", "seq", "state", "now"], "applyFrontDoorPublication");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    const publicationJobId = str(v.publicationJobId, UUID, "publicationJobId");
+    const candidateDigest = str(v.candidateDigest, SHA256, "candidateDigest");
+    const seq = factSeq(v.seq);
+    const state = oneOf(v.state, PUBLICATION_FACT_STATES, "state");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_publication", "continue", () => {
+      if (!this.#frontDoorFacts) throw new Refuse("transition_denied");
+      return this.#applyFrontDoor(sender, jobId, "publication_changed", digest, now, () => {
+        let disposition: FrontDoorFactDisposition;
+        if (!this.#sentTarget(sender, publicationJobId, "publication_candidate")) disposition = "unknown_target";
+        else if ((this.#publication(publicationJobId)?.candidateDigest ?? candidateDigest) !== candidateDigest) disposition = "candidate_mismatch";
+        else disposition = seq > this.#appliedSeq("frontdoor_publication_facts", "publication_job_id", sender, publicationJobId) ? "applied" : "stale";
+        this.#db
+          .query(
+            "INSERT INTO frontdoor_publication_facts (sender, job_id, publication_job_id, seq, state, candidate_digest, disposition, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          )
+          .run(sender, jobId, publicationJobId, seq, state, candidateDigest, disposition, now);
+        return "recorded";
+      });
+    });
+  }
+
+  // 감독이 그 동작으로 낸 효과인가(판 11의 낸 효과 표). 받은 사실의 보낸 쪽과 낸 효과의 받는 쪽은 같은 당사자다.
+  #sentTarget(party: FrontDoorParty, jobId: string, action: FrontDoorSentAction): boolean {
+    return this.#db.query("SELECT 1 AS x FROM frontdoor_sent_jobs WHERE recipient = ? AND job_id = ? AND action = ?").get(party, jobId, action) !== null;
+  }
+
+  // 그 대상에 적용한 가장 큰 순번. 적용한 사실이 없으면 0이다(계약의 순번은 1부터).
+  #appliedSeq(table: "frontdoor_approval_facts" | "frontdoor_publication_facts", column: "card_job_id" | "publication_job_id", sender: FrontDoorParty, target: string): number {
+    const row = this.#db.query(`SELECT MAX(seq) AS seq FROM ${table} WHERE sender = ? AND ${column} = ? AND disposition = 'applied'`).get(sender, target) as { seq: number | null };
+    return row.seq === null ? 0 : safe(row.seq, `${table}.seq`);
+  }
+
+  // 사실 줄 하나(승인·게시 어느 쪽이든). 판 13 전의 장부는 null(기록 없음)이다.
+  frontDoorFact(query: { sender: string; jobId: string }): Read<FrontDoorFact | null> {
+    const v = exact(query, ["sender", "jobId"], "frontDoorFact");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    return this.#read(() => {
+      if (!this.#frontDoorFacts) return null;
+      const approval = this.#db.query(`SELECT ${APPROVAL_FACT_COLUMNS} FROM frontdoor_approval_facts WHERE sender = ? AND job_id = ?`).get(sender, jobId) as FactRow | null;
+      if (approval !== null) return factOf(approval, "approval_changed");
+      const publication = this.#db.query(`SELECT ${PUBLICATION_FACT_COLUMNS} FROM frontdoor_publication_facts WHERE sender = ? AND job_id = ?`).get(sender, jobId) as FactRow | null;
+      return publication === null ? null : factOf(publication, "publication_changed");
+    });
+  }
+
+  // 확인 카드의 지금 승인(적용한 가장 큰 순번의 사실)과 D-81의 유효. 적용한 사실이 없으면 null이다(모르는 대상의 사실은 세지 않는다).
+  // 유효는 지금 정지 기록과의 대조라 정지 기록이 없으면(모름) 무효다.
+  // 한계(D-219): 풀기는 세대를 올리지 않아, 정지 중에 받은 정지 전 카드의 승인이 풀린 뒤 유효로 읽힌다. 카드의 정지 세대 대조는 S4가 더한다.
+  frontDoorApproval(query: { sender: string; cardJobId: string }): Read<FrontDoorApproval | null> {
+    const v = exact(query, ["sender", "cardJobId"], "frontDoorApproval");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const cardJobId = str(v.cardJobId, UUID, "cardJobId");
+    return this.#read(() => {
+      if (!this.#frontDoorFacts) return null;
+      const row = this.#db
+        .query(`SELECT ${APPROVAL_FACT_COLUMNS} FROM frontdoor_approval_facts WHERE sender = ? AND card_job_id = ? AND disposition = 'applied' ORDER BY seq DESC LIMIT 1`)
+        .get(sender, cardJobId) as FactRow | null;
+      if (row === null) return null;
+      const fact = factOf(row, "approval_changed");
+      const stop = this.#stopRow();
+      return { fact, valid: fact.state === "approved" && stop !== null && !stop.stopped && stop.generation === fact.stopGeneration };
+    });
+  }
+
+  // 게시의 지금 상태(적용한 가장 큰 순번의 사실). 적용한 사실이 없으면 null이다.
+  frontDoorPublicationFact(query: { sender: string; publicationJobId: string }): Read<FrontDoorFact | null> {
+    const v = exact(query, ["sender", "publicationJobId"], "frontDoorPublicationFact");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const publicationJobId = str(v.publicationJobId, UUID, "publicationJobId");
+    return this.#read(() => {
+      if (!this.#frontDoorFacts) return null;
+      const row = this.#db
+        .query(`SELECT ${PUBLICATION_FACT_COLUMNS} FROM frontdoor_publication_facts WHERE sender = ? AND publication_job_id = ? AND disposition = 'applied' ORDER BY seq DESC LIMIT 1`)
+        .get(sender, publicationJobId) as FactRow | null;
+      return row === null ? null : factOf(row, "publication_changed");
     });
   }
 

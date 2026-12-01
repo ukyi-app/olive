@@ -8,7 +8,7 @@ import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
 import { frontDoorOriginOf, ledgerAuthority, ledgerEffects } from "../../../src/supervisor/frontdoor/effects.ts";
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink, type VerifiedEffect } from "../../../src/supervisor/frontdoor/link.ts";
 import { list, readText } from "../../files.ts";
-import { digest, id, NOW, open, ready, tempPath } from "../../ledger/helpers.ts";
+import { digest, id, must, NOW, open, ready, tempPath } from "../../ledger/helpers.ts";
 
 const HOUR = 3_600_000;
 const POLICY = "policy-7";
@@ -24,6 +24,23 @@ const inputBody = (overrides: Record<string, unknown> = {}) => ({
 const cancelBody = (inputJobId: string) => ({ job_id: id(), input_job_id: inputJobId });
 const mergeBody = (publicationJobId: string) => ({ job_id: id(), publication_job_id: publicationJobId, merge_commit: "d".repeat(40), merged_at: NOW - 60_000 });
 const RECORDED: JobStatus = { state: "confirmed", result: { outcome: "recorded" } };
+const approvalBody = (cardJobId: string, overrides: Record<string, unknown> = {}) => ({
+  job_id: id(),
+  stop_generation: 0,
+  card_job_id: cardJobId,
+  candidate_digest: digest("후보"),
+  seq: 1,
+  state: "approved",
+  ...overrides,
+});
+const publicationBody = (publicationJobId: string, overrides: Record<string, unknown> = {}) => ({
+  job_id: id(),
+  publication_job_id: publicationJobId,
+  candidate_digest: digest("후보"),
+  seq: 1,
+  state: "posted",
+  ...overrides,
+});
 // 처리기 단위 시험의 검증된 효과. 처리기는 digest를 다시 계산하지 않으므로 본문의 JSON digest를 그 자리에 쓴다.
 const effect = (action: string, body: { job_id: string; [field: string]: unknown }): VerifiedEffect => ({ action, body, job: { job_id: body.job_id, action, request_digest: digest(JSON.stringify(body)) } });
 const inputs = (ledger: Ledger) => {
@@ -51,10 +68,10 @@ test("처리기: input_submit·input_cancel을 장부의 묶음 연산 하나로
   expect(inputs(ledger)).toMatchObject([{ requestId: body.job_id, cancelled: true }]);
 });
 
-test("처리기: 처리하지 않는 효과 여섯, 장부의 거절, 작업과 동작이 어긋난 효과는 던진다(답 없음). 받은 효과 줄을 남기지 않는다", () => {
+test("처리기: 처리하지 않는 효과 넷, 장부의 거절, 작업과 동작이 어긋난 효과는 던진다(답 없음). 받은 효과 줄을 남기지 않는다", () => {
   const ledger = ready(open(tempPath()));
   const effects = ledgerEffects(ledger, () => NOW);
-  for (const action of ["stop_prepare", "stop_commit", "release_prepare", "release_commit", "approval_changed", "publication_changed"]) {
+  for (const action of ["stop_prepare", "stop_commit", "release_prepare", "release_commit"]) {
     const e = effect(action, { job_id: id() });
     expect(() => effects.apply(e), action).toThrow("effect_not_handled");
     expect(ledger.frontDoorJob({ sender: "front-door", jobId: e.job.job_id })).toEqual({ known: true, value: null });
@@ -66,6 +83,8 @@ test("처리기: 처리하지 않는 효과 여섯, 장부의 거절, 작업과 
   expect(() => effects.apply(effect("input_cancel", cancelBody(id())))).toThrow("ledger_unwritable");
   expect(() => effects.apply(effect("merge_observed", mergeBody(id())))).toThrow("ledger_unwritable");
   expect(() => effects.apply(effect("source_forgotten", { job_id: id(), source_ref: `source-store/${id()}` }))).toThrow("ledger_unwritable");
+  expect(() => effects.apply(effect("approval_changed", approvalBody(id())))).toThrow("ledger_unwritable");
+  expect(() => effects.apply(effect("publication_changed", publicationBody(id())))).toThrow("ledger_unwritable");
 });
 
 test("처리기: merge_observed·source_forgotten을 장부의 묶음 연산 하나로 처리하고 recorded로 답한다. 모르는 게시도 recorded이고 적용하지 않는다", () => {
@@ -88,6 +107,29 @@ test("처리기: merge_observed·source_forgotten을 장부의 묶음 연산 하
   expect(effects.apply(effect("input_submit", body))).toEqual(QUEUED);
   expect(effects.apply(effect("source_forgotten", { job_id: id(), source_ref: body.source_ref.ref }))).toEqual(RECORDED);
   expect(inputs(ledger)).toMatchObject([{ requestId: body.job_id, expiresAt: NOW }]);
+});
+
+test("처리기: 승인·게시 변화는 장부의 묶음 연산 하나로 처리하고 recorded로 답한다. 모르는 대상은 적용 0, 낸 대상은 순번대로 적용한다", () => {
+  const ledger = ready(open(tempPath()));
+  const effects = ledgerEffects(ledger, () => NOW);
+  const unknownCard = effect("approval_changed", approvalBody(id()));
+  expect(effects.apply(unknownCard)).toEqual(RECORDED);
+  expect(ledger.frontDoorFact({ sender: "front-door", jobId: unknownCard.job.job_id })).toMatchObject({ known: true, value: { disposition: "unknown_target", seq: 1, stopGeneration: 0 } });
+  const card = id();
+  must(ledger.recordFrontDoorSentJob({ recipient: "front-door", jobId: card, action: "approval_card_request", requestDigest: digest("card"), now: NOW }));
+  const approved = effect("approval_changed", approvalBody(card, { seq: 2 }));
+  expect(effects.apply(approved)).toEqual(RECORDED);
+  expect(effects.apply(approved)).toEqual(RECORDED);
+  expect(effects.apply(effect("approval_changed", approvalBody(card, { seq: 1, state: "declined" })))).toEqual(RECORDED);
+  expect(ledger.frontDoorApproval({ sender: "front-door", cardJobId: card })).toMatchObject({ known: true, value: { fact: { jobId: approved.job.job_id, seq: 2 }, valid: true } });
+  // 같은 job_id 다른 본문은 unknown이다.
+  expect(effects.apply(effect("approval_changed", { ...(approved.body as { job_id: string }), seq: 3 }))).toEqual({ state: "unknown" });
+  const publication = id();
+  must(ledger.recordFrontDoorSentJob({ recipient: "front-door", jobId: publication, action: "publication_candidate", requestDigest: digest("publication"), now: NOW }));
+  must(ledger.recordPublication({ frontJobId: publication, candidateDigest: digest("후보"), runId: null, now: NOW }));
+  expect(effects.apply(effect("publication_changed", publicationBody(publication, { state: "not_posted" })))).toEqual(RECORDED);
+  expect(ledger.publications()).toMatchObject({ known: true, value: [{ frontJobId: publication, state: "confirmed", outcome: "not_posted" }] });
+  expect(ledgerAnswers(ledger).jobStatus(approved.job)).toEqual(RECORDED);
 });
 
 test("처리기: 받은 시각은 장부 시계 포트의 값이고 원문 만료의 재검사도 그 값으로 한다(정확히 168시간은 받는다)", () => {
@@ -257,7 +299,65 @@ test("연결: 병합 관측의 바로 답은 recorded의 job_status이고 현관
   expect(accepted.ok).toBe(true);
 });
 
-test("정적(pending 경로 0): src/에서 recordFrontDoorJob·settleFrontDoorJob을 부르는 곳이 없고, 처리기는 묶음 연산 넷을 한 번씩만 부른다", async () => {
+test("연결: 승인·게시 변화는 정지 중(접수 닫힘)에도 처리되고 바로 답은 recorded이며 현관이 계약대로 받는다. 적용이 커밋 전에 실패하면 답하지 않는다", async () => {
+  const path = tempPath();
+  let armed = false;
+  const faults: Faults = {
+    at(point) {
+      if (armed && point === "frontdoor_approval:before_commit") throw new Error("injected");
+    },
+  };
+  const ledger = ready(open(path, { faults }));
+  const w = await wired(ledger);
+  ledger.applyStop({ generation: 0, stopped: true, now: NOW });
+  expect(ledger.intakeOpen()).toBe(false);
+  for (const [action, body] of [
+    ["approval_changed", approvalBody(id())],
+    ["publication_changed", publicationBody(id(), { state: "closed" })],
+  ] as const) {
+    const envelope = fromFrontDoor(w.front, action, body);
+    const job = { job_id: body.job_id, action, request_digest: envelope.header.body_digest };
+    expect(await w.link.receive(envelope)).toEqual({ kind: "effect", action, job, status: RECORDED, sent: true });
+    const reply = w.sent.at(-1) as Envelope;
+    expect(reply.body).toEqual({ in_reply_to: envelope.header.request_id, ...job, status: RECORDED });
+    expect((await FRONTDOOR_CONTRACT.verify(reply, frontDoorContext(w.supervisorKey, { [envelope.header.request_id]: { action, job } }))).ok).toBe(true);
+    expect(ledger.frontDoorFact({ sender: "front-door", jobId: body.job_id })).toMatchObject({ known: true, value: { disposition: "unknown_target" } });
+  }
+  // 정지를 건너온 승인(본문의 정지 세대가 권위 값과 다름)은 계약이 거절하고 처리기에 닿지 않는다(아무 줄도 없다).
+  const crossed = approvalBody(id(), { stop_generation: 1 });
+  expect(await w.link.receive(fromFrontDoor(w.front, "approval_changed", crossed))).toEqual({ kind: "rejected", reason: "generation_mismatch" });
+  expect(ledger.frontDoorJob({ sender: "front-door", jobId: crossed.job_id })).toEqual({ known: true, value: null });
+  armed = true;
+  const failed = approvalBody(id());
+  const envelope = fromFrontDoor(w.front, "approval_changed", failed);
+  expect(await w.link.receive(envelope)).toMatchObject({ kind: "effect", status: null, sent: false });
+  expect(ledger.frontDoorJob({ sender: "front-door", jobId: failed.job_id })).toEqual({ known: true, value: null });
+  expect(w.sent.map((e) => e.header.action)).toEqual(["handshake_reply", "job_status", "job_status"]);
+});
+
+test("정적(출력 전의 사실은 모두 모르는 대상): src/에서 감독이 낸 효과를 적는 곳(recordFrontDoorSentJob)이 없다. 그래서 지금 장부의 승인·게시 사실은 어느 것도 적용되지 않는다", async () => {
+  // 감독이 카드·게시를 내는 출력 길이 생기면 이 시험을 그 길의 시험으로 바꾼다(그때부터 낸 대상의 사실이 적용된다).
+  const writers: string[] = [];
+  for (const path of await list("src/**/*.ts")) {
+    if (/\.recordFrontDoorSentJob\s*\(/.test(await readText(path))) writers.push(path);
+  }
+  expect(writers).toEqual([]);
+  // 같은 사실을 처리기로: 새 장부에서 승인·게시 변화는 모두 unknown_target이고 승인·게시 연결은 그대로다.
+  const ledger = ready(open(tempPath()));
+  const effects = ledgerEffects(ledger, () => NOW);
+  const publication = id();
+  must(ledger.recordPublication({ frontJobId: publication, candidateDigest: digest("후보"), runId: null, now: NOW }));
+  const card = id();
+  const facts = [effect("approval_changed", approvalBody(card)), effect("publication_changed", publicationBody(publication))];
+  for (const fact of facts) {
+    expect(effects.apply(fact)).toEqual(RECORDED);
+    expect(ledger.frontDoorFact({ sender: "front-door", jobId: fact.job.job_id })).toMatchObject({ known: true, value: { disposition: "unknown_target" } });
+  }
+  expect(ledger.frontDoorApproval({ sender: "front-door", cardJobId: card })).toEqual({ known: true, value: null });
+  expect(ledger.publications()).toMatchObject({ known: true, value: [{ frontJobId: publication, state: "pending" }] });
+});
+
+test("정적(pending 경로 0): src/에서 recordFrontDoorJob·settleFrontDoorJob을 부르는 곳이 없고, 처리기는 묶음 연산 여섯을 한 번씩만 부른다", async () => {
   const callers: string[] = [];
   for (const path of await list("src/**/*.ts")) {
     const source = await readText(path);
@@ -265,6 +365,6 @@ test("정적(pending 경로 0): src/에서 recordFrontDoorJob·settleFrontDoorJo
   }
   expect(callers).toEqual([]);
   const effects = await readText("src/supervisor/frontdoor/effects.ts");
-  expect(effects.match(/\.applyFrontDoor\w*\s*\(/g)).toEqual([".applyFrontDoorInput(", ".applyFrontDoorCancel(", ".applyFrontDoorMerge(", ".applyFrontDoorForget("]);
+  expect(effects.match(/\.applyFrontDoor\w*\s*\(/g)).toEqual([".applyFrontDoorInput(", ".applyFrontDoorCancel(", ".applyFrontDoorMerge(", ".applyFrontDoorForget(", ".applyFrontDoorApproval(", ".applyFrontDoorPublication("]);
   expect(effects).not.toMatch(/pending/);
 });
