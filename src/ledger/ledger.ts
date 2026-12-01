@@ -4459,14 +4459,18 @@ export class Ledger {
     }
     if ((this.#stopRow() as StopRecord).generation !== stopGeneration) return "refused";
     if (ref.expiresAt <= now || ref.expiresAt - now > SOURCE_RETENTION_MS) return "refused";
-    // 다른 길(enqueueInput)로 같은 요청 ID가 먼저 들어와 있으면 그 줄이 이 본문과 같을 때만 queued다. 다르면 그 입력을 이 작업의
-    // 결과라고 답할 수 없다.
+    // 다른 길(enqueueInput)로 같은 요청 ID가 먼저 들어와 있으면 그 줄이 이 본문과 같을 때만 queued다. 다르면 확정하지 않는다:
+    // refused(받지 않음)로 답하면 대기열에 남은 같은 ID의 입력이 실행돼 확정 결과와 어긋나고, queued로 답하면 다른 본문의 입력을
+    // 이 작업의 결과라고 지어낸다. 그래서 트랜잭션을 되돌려 받은 효과 줄도 남기지 않는다(현관의 job_lookup은 unknown).
     const existing = this.#db.query("SELECT source, source_ref, source_expires_at FROM inputs WHERE request_id = ?").get(requestId) as {
       source: string;
       source_ref: string;
       source_expires_at: number;
     } | null;
-    if (existing !== null) return existing.source === source && existing.source_ref === ref.ref && existing.source_expires_at === ref.expiresAt ? "queued" : "refused";
+    if (existing !== null) {
+      if (existing.source !== source || existing.source_ref !== ref.ref || existing.source_expires_at !== ref.expiresAt) throw new Refuse("reference_mismatch");
+      return "queued";
+    }
     const seq = (this.#db.query("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM inputs").get() as { seq: number }).seq;
     this.#db
       .query("INSERT INTO inputs (request_id, seq, source, source_ref, source_expires_at, received_at) VALUES (?, ?, ?, ?, ?, ?)")

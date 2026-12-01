@@ -14,7 +14,7 @@ export const INPUT_GENERATIONS = {
   input_cancel: { stop: "not_applicable", execution: "not_applicable" },
 } as const satisfies Record<string, GenerationRules>;
 
-// 출처 이름(후보): 현관이 관리자·서버·채널·대화 소유자를 검사한 관리자 요청인가, 자동 경보인가. 장부 enqueueInput의 source에
+// 출처 이름(후보): 현관이 관리자·서버·채널·대화 소유자를 검사한 관리자 요청인가, 자동 경보인가. 장부 입력(inputs)의 source에
 // 그대로 들어가고 장부는 이름을 분류하지 않으므로, 목록을 닫아 두는 곳은 여기다(장부의 REF 꼴에 맞는지는 시험이 본다).
 export const INPUT_SOURCES = ["admin", "alert"] as const;
 export type InputSource = (typeof INPUT_SOURCES)[number];
@@ -29,7 +29,7 @@ export interface SourceRef {
 export const parseSourceRef: Parser<SourceRef> = object({ ref: sourceRefId, digest: sha256, expires_at: time });
 
 export interface InputSubmit {
-  // 요청 식별자. 장부 enqueueInput의 requestId이고 작업 ID다.
+  // 요청 식별자. 장부 입력(inputs)의 request_id이고 작업 ID다.
   job_id: string;
   stop_generation: number;
   source: InputSource;
@@ -37,12 +37,13 @@ export interface InputSubmit {
 }
 export interface InputCancel {
   job_id: string;
-  // 취소할 입력의 job_id(= 장부 cancelInput의 requestId).
+  // 취소할 입력의 job_id(= 장부 입력(inputs)의 request_id).
   input_job_id: string;
 }
 
 // 확정 결과(job_status의 confirmed.result).
-// queued: 장부에 접수를 적었다. refused: 감독이 받지 않았다(같은 ID 다른 본문 등. 사유 목록은 정하지 않았다).
+// queued: 장부에 접수를 적었다. refused: 감독이 받지 않았다(적용 직전의 접수·정지 세대·원문 만료 재검사 등. 사유 목록은 정하지 않았다).
+// 같은 ID 다른 본문은 결과가 아니라 unknown이다(v2.md "같은 요청의 재전달과 충돌").
 export type InputSubmitResult = { outcome: "queued" } | { outcome: "refused" };
 // cancelled: 입력에 취소를 적었다(이미 도는 실행이 멈췄다는 뜻은 아니다). not_found: 감독이 그 입력을 모른다.
 export type InputCancelResult = { outcome: "cancelled" } | { outcome: "not_found" };

@@ -307,18 +307,36 @@ test("입력 적용의 원문 만료: 만료가 지금 이하이거나 지금 + 
   expect(inputRows(ledger).length).toBe(2);
 });
 
-test("입력 적용: 다른 길로 먼저 들어온 같은 요청 ID의 입력은 출처·참조·만료가 같으면 queued(순번 그대로), 다르면 refused다", () => {
+test("입력 적용: 다른 길로 먼저 들어온 같은 요청 ID의 입력은 출처·참조·만료가 같으면 queued(순번 그대로), 하나라도 다르면 확정하지 않는다(받은 효과 줄 없음, job_lookup은 unknown)", () => {
   const ledger = ready(open(tempPath()));
   const same = submit();
   must(ledger.enqueueInput({ requestId: same.jobId, source: same.source, sourceRef: same.sourceRef, receivedAt: NOW - 10 }));
   expect(must(ledger.applyFrontDoorInput(same)).job.outcome).toBe("queued");
-  const differs = submit();
-  must(ledger.enqueueInput({ requestId: differs.jobId, source: "alert", sourceRef: differs.sourceRef, receivedAt: NOW - 10 }));
-  expect(must(ledger.applyFrontDoorInput(differs)).job.outcome).toBe("refused");
-  expect(inputRows(ledger).map((row) => [row.requestId, row.seq, row.source, row.receivedAt])).toEqual([
-    [same.jobId, 1, "admin", NOW - 10],
-    [differs.jobId, 2, "alert", NOW - 10],
-  ]);
+  // 셋 중 하나만 다른 경우를 따로 본다: 대조 하나가 빠져도 그 경우가 잡힌다.
+  const differing = [
+    (): Partial<FrontDoorInputSubmitInput> => ({ source: "alert" }),
+    (s: FrontDoorInputSubmitInput) => ({ sourceRef: { ref: `source-store/${id()}`, expiresAt: s.sourceRef.expiresAt } }),
+    (s: FrontDoorInputSubmitInput) => ({ sourceRef: { ref: s.sourceRef.ref, expiresAt: s.sourceRef.expiresAt + 1 } }),
+  ].map((other) => {
+    const earlier = submit();
+    return { earlier, mismatched: { ...earlier, ...other(earlier) } };
+  });
+  let seq = 1;
+  const expected: (string | number)[][] = [[same.jobId, 1, "admin", same.sourceRef.expiresAt, NOW - 10]];
+  for (const { earlier, mismatched } of differing) {
+    must(ledger.enqueueInput({ requestId: earlier.jobId, source: earlier.source, sourceRef: earlier.sourceRef, receivedAt: NOW - 10 }));
+    seq += 1;
+    expected.push([earlier.jobId, seq, earlier.source, earlier.sourceRef.expiresAt, NOW - 10]);
+    expect(ledger.applyFrontDoorInput(mismatched)).toEqual({ ok: false, reason: "reference_mismatch" });
+    // 되돌린 것이라 재전달도 같은 거절이고 기록된 결과가 생기지 않는다.
+    expect(ledger.applyFrontDoorInput(mismatched)).toEqual({ ok: false, reason: "reference_mismatch" });
+    expect(receivedRow(ledger, mismatched.jobId)).toEqual({ known: true, value: null });
+    expect(ledgerAnswers(ledger).jobStatus(refOf(mismatched, "input_submit"))).toEqual({ state: "unknown" });
+  }
+  expect(inputRows(ledger).map((row) => [row.requestId, row.seq, row.source, row.expiresAt, row.receivedAt])).toEqual(expected);
+  // 거절은 장부 고장이 아니다: 이 뒤의 새 입력이 그대로 들어간다.
+  expect(ledger.health()).toEqual({ writable: true });
+  expect(must(ledger.applyFrontDoorInput(submit())).job.outcome).toBe("queued");
 });
 
 test("고장 주입(F3 회귀): 적용 트랜잭션이 커밋 전에 실패하면 받은 효과 줄도 입력 줄도 없고(job_lookup은 unknown), 다시 연 장부에서 같은 재전달이 처음처럼 처리된다", () => {

@@ -666,3 +666,30 @@ test("효과의 바로 답: 처리기의 결과를 job_status로 싣고(in_reply
   expect(await h.link.receive(fromFrontDoor(h.front, "input_cancel", f.message.body))).toEqual({ kind: "closed" });
   expect(seen.length).toBe(2);
 });
+
+test("검증하는 사이 연결이 닫힌 효과는 처리기에 넘기지 않는다: 처리기 호출 0, status: null, job_status를 싣지 않는다", async () => {
+  const f = fixture("accept/input-cancel");
+  const gate = heldNonces();
+  const seen: unknown[] = [];
+  const h = await linked(POLICY, {
+    nonces: gate.store,
+    authority: () => ({ intakeOpen: true, generations: f.context.generations }),
+    effects: {
+      apply: async (effect) => {
+        seen.push(effect);
+        return { state: "confirmed", result: { outcome: "not_found" } };
+      },
+    },
+  });
+  gate.hold();
+  const effect = fromFrontDoor(h.front, "input_cancel", f.message.body);
+  const answer = h.link.receive(effect);
+  await flush();
+  expect(gate.waiting()).toBe(1);
+  h.link.close();
+  gate.release();
+  const job = { job_id: (f.message.body as { job_id: string }).job_id, action: "input_cancel", request_digest: effect.header.body_digest };
+  expect(await answer).toEqual({ kind: "effect", action: "input_cancel", job, status: null, sent: false });
+  expect(seen).toEqual([]);
+  expect(h.sent.map((e) => e.header.action)).toEqual(["handshake_reply"]);
+});
