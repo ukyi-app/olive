@@ -66,6 +66,9 @@ test("정적: src/의 송신 자리는 이 목록뿐이다. 새 송신 자리를
     // 취소를 내는 도구 어댑터. 시작 봉투를 만들 수 없음을 아래 시험이 본다. 수명 박자(갱신·취소·조회)와 재전송·배정은 공유 함수로만
     // 싣으므로 이 목록에 없다: 수명 박자에 직접 송신이 다시 생기면 이 목록이 달라진다.
     "src/supervisor/dispatch/cancel.ts": ["method_call"],
+    // 현관 연결(olive-control/v2). v2 봉투만 봉해 싣는다. 모듈을 읽는 줄·봉하는 줄을 글자 그대로 고정하고 v1 서명에 닿는 경로 글자를
+    // 금지함을 아래 "현관 연결" 시험이 본다.
+    [FRONT_DOOR_LINK]: ["method_call"],
     // 실행기 → 감독 연결. 감독 모듈을 import하지 않음을 아래 시험이 본다.
     "src/executor/link.ts": ["method_call", "method_call"],
     "src/executor/worker.ts": ["method_call", "method_call"],
@@ -162,12 +165,75 @@ test("정적: 시작 봉투를 만드는 모듈은 배정·시작 박자와 재�
   // 감독 조립의 서명기(signer.ts)는 Signer·ReplyTools 포트의 구현이다: 받은 입력을 감독 키로 sealEnvelope에 그대로 넘기는 두 줄뿐이고
   // 봉투를 만들거나 싣지 않는다(아래 SIGNER 단언). 봉투가 만들어지는 자리는 그대로 봉투 모듈과 정지 동기화의 답이다.
   const sealing = files.filter((file) => file.startsWith("src/supervisor/") && sealCalls(src(file)) > 0);
-  expect(sealing).toEqual(["src/supervisor/dispatch/envelopes.ts", SIGNER, "src/supervisor/transport/connections.ts"]);
+  expect(sealing).toEqual(["src/supervisor/dispatch/envelopes.ts", FRONT_DOOR_LINK, SIGNER, "src/supervisor/transport/connections.ts"]);
   expect(src("src/supervisor/transport/connections.ts")).toContain('seal(input: SealInput<"stop_sync_reply">): Envelope;');
   expect(signerReach(src(SIGNER))).toEqual([]);
 });
 
 const SIGNER = "src/supervisor/runtime/signer.ts";
+// 현관 연결. 감독의 v2 키 포트로 v2 봉투(인사의 답, 정지 기록·작업 조회)를 봉해 그 연결에 싣는다. v1 시작 봉투는 v2 표에 없어 봉할 수 없다.
+// 그 보호는 이 파일이 v1 서명(계약 v1, 감독 서명기, 연결 모듈의 서명 포트)에 닿지 않을 때만 참이므로 아래 셋을 함께 본다.
+const FRONT_DOOR_LINK = "src/supervisor/frontdoor/link.ts";
+// 모듈을 읽는 줄(여러 줄 import는 from이 있는 끝 줄)은 이것뿐이다. 배정 모듈에서는 Random 타입 한 줄만 읽는다.
+// 다른 import·re-export·동적 import()·require를 더하거나 이 줄의 이름을 바꾸면 그 줄이 그대로 드러난다.
+const FRONT_DOOR_LINK_IMPORTS = [
+  'import type { KeyObject } from "node:crypto";',
+  '} from "../../contract/v2/index.ts";',
+  'import type { PeerContractAnswer } from "../../ledger/index.ts";',
+  'import type { Random } from "../dispatch/ports.ts";',
+  'import type { FrontPeers } from "../runtime/peers.ts";',
+  'import type { FrontDoorRecoveryQueries, PublicationReply, StopLedgerReply } from "./recovery.ts";',
+];
+// 봉하는 줄은 v2 키 포트를 부르는 이 한 줄이고 한 번만 나온다(같은 줄을 되풀이해도 seal_count로 드러난다).
+const FRONT_DOOR_LINK_SEALS = [
+  'const envelope = deps.seal({ sender: "supervisor", recipient: "front-door", action, request_id: requestId, issued_at: deps.now(), nonce: nonceFrom(deps.random), body });',
+];
+// 줄 목록과 따로 파일 어디에서든 금지하는 글자: v1 서명에 닿는 모듈의 경로, ports.ts 밖의 배정 모듈, 동적 import·require,
+// 시작 봉투·송신 포트·표식의 이름.
+const FRONT_DOOR_LINK_BANNED: readonly [string, RegExp][] = [
+  ["contract/v1", /contract\/v1/],
+  ["runtime/signer", /runtime\/signer/],
+  ["transport/connections", /transport\/connections/],
+  ["dispatch", /dispatch\/(?!ports\.ts["'])/],
+  ["dynamic_import", /\bimport\s*\(/],
+  ["require", /\brequire\s*\(/],
+  ...CANNOT_SEND.filter(([name]) => name !== "seal"),
+  ["sealEnvelope", /\bsealEnvelope\b/],
+  ["markStartDispatch", /\bmarkStartDispatch\b/],
+];
+const MODULE_LINE = /\bfrom\s+["']|\bimport\s*["'(]|\brequire\s*\(/;
+const linkReach = (source: string): string[] => [
+  ...FRONT_DOOR_LINK_BANNED.filter(([, shape]) => shape.test(source)).map(([name]) => name),
+  ...source
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => (MODULE_LINE.test(line) && !FRONT_DOOR_LINK_IMPORTS.includes(line)) || (sealCalls(line) > 0 && !FRONT_DOOR_LINK_SEALS.includes(line))),
+  ...(sealCalls(source) === FRONT_DOOR_LINK_SEALS.length ? [] : ["seal_count"]),
+];
+
+test("정적: 현관 연결은 고정한 여섯 줄로만 모듈을 읽고 v2 키 포트로 한 번 봉하며, v1 서명·배정·시작 봉투의 글자가 없다", () => {
+  expect(linkReach(src(FRONT_DOOR_LINK))).toEqual([]);
+  const lines = src(FRONT_DOOR_LINK).split("\n").map((line) => line.trim());
+  expect(lines.filter((line) => MODULE_LINE.test(line))).toEqual(FRONT_DOOR_LINK_IMPORTS);
+  expect(lines.filter((line) => sealCalls(line) > 0)).toEqual(FRONT_DOOR_LINK_SEALS);
+});
+
+test("대조군: 현관 연결에 v1 서명·배정 모듈에 닿는 줄이나 다른 봉하기를 더하면 위 단언이 잡는다", () => {
+  const sealLine = FRONT_DOOR_LINK_SEALS[0] as string;
+  for (const [snippet, expected] of [
+    ['import { createSigning } from "../runtime/signer.ts";', ["runtime/signer", 'import { createSigning } from "../runtime/signer.ts";']],
+    ['import type { Signer, InstructionSink, StartMarker } from "../dispatch/ports.ts";', ["sink", 'import type { Signer, InstructionSink, StartMarker } from "../dispatch/ports.ts";']],
+    ['import type { Random, Signer } from "../dispatch/ports.ts";', ['import type { Random, Signer } from "../dispatch/ports.ts";']],
+    ['import { createConnections } from "../transport/connections.ts";', ["transport/connections", 'import { createConnections } from "../transport/connections.ts";']],
+    ['const v1 = await import("../../contract/v1/index.ts");', ["contract/v1", "dynamic_import", 'const v1 = await import("../../contract/v1/index.ts");']],
+    ['import { sealDraft } from "../dispatch/envelopes.ts";', ["dispatch", 'import { sealDraft } from "../dispatch/envelopes.ts";']],
+    ['import { sealEnvelope } from "../../contract/v1/index.ts";', ["contract/v1", "sealEnvelope", 'import { sealEnvelope } from "../../contract/v1/index.ts";']],
+    ["const e = signer.seal({ ...input, action });", ["const e = signer.seal({ ...input, action });", "seal_count"]],
+    [sealLine, ["seal_count"]],
+  ] as const) {
+    expect([snippet, linkReach(`${src(FRONT_DOOR_LINK)}\n${snippet}`)]).toEqual([snippet, [...expected]]);
+  }
+});
 // 서명기에서 봉하는 줄은 입력을 그대로 넘기는 이 둘뿐이어야 한다. 초안·시작 글자·송신 포트·표식에 닿는 글자가 있으면 그 이름이 드러난다.
 const SIGNER_SEALS = ["const signer: Signer = { seal: (input) => sealEnvelope(input, key) };", "seal: (input) => sealEnvelope(input, key),"];
 const signerReach = (source: string): string[] => [
@@ -260,8 +326,11 @@ test("정적: 공유 함수 밖의 송신 자리는 시작 봉투를 만들 수 
   for (const file of files) {
     if (file === GATE || sendSites(src(file)).length === 0) continue;
     const source = src(file);
-    expect([file, startDraftCalls(source), sealCalls(source)]).toEqual([file, 0, file.startsWith("src/executor/") ? sealCalls(source) : 0]);
-    if (file.startsWith("src/executor/")) {
+    expect([file, startDraftCalls(source), sealCalls(source)]).toEqual([file, 0, file.startsWith("src/executor/") || file === FRONT_DOOR_LINK ? sealCalls(source) : 0]);
+    if (file === FRONT_DOOR_LINK) {
+      // v2 공개 면과 고정한 타입 import만 읽고 v1 서명·배정 모듈(초안·표식·서명 포트)에 닿지 않는다("현관 연결" 시험과 같은 판별).
+      expect([file, linkReach(source)]).toEqual([file, []]);
+    } else if (file.startsWith("src/executor/")) {
       // 실행기는 자기 키로 봉하고 감독의 초안·서명 포트를 import하지 않는다.
       expect([file, /from\s+["'][^"']*\/supervisor\//.test(source)]).toEqual([file, false]);
     } else {

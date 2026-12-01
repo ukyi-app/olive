@@ -1,0 +1,351 @@
+// 감독 쪽 현관 연결 하나의 olive-control/v2(후보) 상태: 인사, 이 연결에서 보내고 기다리는 요청, 받는 봉투의 검증 문맥.
+// 계약 모듈(src/contract/v2/)은 상태를 갖지 않으므로 그 문맥을 연결마다 여기서 든다(v2.md "구현이 지킬 것").
+//
+// 이 모듈이 하는 것: 현관의 인사에 답하고 연결의 인사 상태를 정한다. 복원에 필요한 두 가지를 현관에 묻는다(권위 정지 기록,
+// 작업 결과). 현관의 효과와 조회는 검증만 하고 처리하지 않는다: 답하지 않으므로 현관에는 답 없음(모름)으로 남고, 효과가 적용됐다고
+// 읽힐 길이 없다. 처리기와 작업 기록은 이 파일 밖의 일이다.
+// 하지 않는 것: 바이트 틀(크기 상한·중복 키)과 TLS, 재접속, 키의 출처(D-68 미정). 키와 서명은 포트로 받는다.
+//
+// 함정: 후보 판이다(D-87). 이 모듈이 있다고 실제 연결을 켜도 된다는 뜻이 아니다.
+import type { KeyObject } from "node:crypto";
+import {
+  afterHandshake,
+  CONTRACT,
+  type Envelope,
+  FRONTDOOR_CONTRACT,
+  type GenerationAuthorities,
+  type HandshakeState,
+  type JobRef,
+  type JobStatus,
+  type LookupOutcome,
+  limits,
+  type NoAnswerCause,
+  type NonceStore,
+  type RejectReason,
+  type SealInput,
+  type StopRecord,
+  type StopRecordOutcome,
+  type VerifyContext,
+} from "../../contract/v2/index.ts";
+import type { PeerContractAnswer } from "../../ledger/index.ts";
+import type { Random } from "../dispatch/ports.ts";
+import type { FrontPeers } from "../runtime/peers.ts";
+import type { FrontDoorRecoveryQueries, PublicationReply, StopLedgerReply } from "./recovery.ts";
+
+// 현관의 이웃 이름. 복원기의 필수 이웃 목록과 같은 이름이다(test-double.ts의 TEST_FRONT_DOOR_PEERS[0]).
+export const FRONT_DOOR_PEER = "front-door";
+
+const NONCE_BYTES = 16;
+
+export interface FrontDoorLinkDeps {
+  // 장부 시계(Unix epoch 밀리초). 받는 봉투의 시한 대조와 보내는 봉투의 issued_at에 쓴다.
+  readonly now: () => number;
+  // 현관의 효과 서명 공개 키. 어디서 얻는지(D-68 미정)는 이 포트를 만드는 쪽이 정한다. undefined면 현관의 모든 봉투가 unknown_sender다.
+  readonly frontDoorKey: () => KeyObject | undefined;
+  // 감독의 키로 봉한다. 구현은 FRONTDOOR_CONTRACT.seal(input, 감독 개인 키) 그대로여야 한다. 키 재료는 이 포트의 구현만 쥔다.
+  readonly seal: (input: SealInput) => Envelope;
+  // CSPRNG. 요청 ID와 nonce가 여기서 온다.
+  readonly random: Random;
+  // 감독의 정책 판 번호(D-108). 인사에서 현관의 값과 글자 그대로 비교한다.
+  readonly policyRevision: string;
+  // 받는 순간의 접수와 세대 권위 값. 계약이 효과의 접수·세대를 이 값으로 대조한다. 모르면 { known: false }로 준다(지어내지 않는다).
+  readonly authority: () => { readonly intakeOpen: boolean; readonly generations: GenerationAuthorities };
+  // 받은 nonce. 연결마다 두지 않고 감독 전체가 하나를 함께 쓴다: 연결마다 두면 잡아 둔 봉투를 새 연결에서 시한 안에 되풀이할 수 있다.
+  // 함정: 되풀이 막기는 감독 프로세스 안에서만이다(createNonceBook). 재시작 뒤 시한 안의 되풀이는 처리기가 job_id로 가른다.
+  readonly nonces: NonceStore;
+  // 봉투 하나를 이 연결에 싣는다. 던지거나 거절하면 실리지 않은 것으로 본다.
+  readonly send: (envelope: Envelope) => void | Promise<void>;
+  // ms 뒤에 fire를 한 번 부른다. 돌려준 함수는 취소다.
+  readonly setTimer: (ms: number, fire: () => void) => () => void;
+  // 보낸 요청 하나의 답을 기다리는 시간. 지나면 그 물음은 timeout(모름)이다.
+  readonly replyWaitMs: number;
+}
+
+// 받은 봉투 하나를 어떻게 했는가.
+// - rejected: 계약이 거절했다. 답하지 않는다(v2에는 거절 메시지가 없다).
+// - handshake: 인사를 받아 연결의 상태를 정했다. replied는 답 봉투를 실었는가. replied: false면 이 연결은 이미 닫혔다(close()와 같다):
+//   답을 받지 못한 현관은 감독의 묻기를 handshake_required로 버리므로, 붙은 채 두면 이웃 행은 "붙음"인데 묻기는 늘 모름이 된다.
+//   전송 연결은 이 모듈이 쥐지 않으므로 조립이 닫는다.
+// - answered: 이 연결에서 기다리던 요청의 답이었다.
+// - late: 답으로 검증됐지만 검증을 마치기 전에 그 기다림이 끝났다(시간 초과·닫힘). 버린다.
+// - unhandled: 받아도 되는 봉투지만 이 모듈에 처리기가 없다(현관의 효과와 조회). 답하지 않는다.
+// - closed: 닫힌 연결이라 검증하지 않았다(nonce를 쓰지 않는다).
+// - failed: 검증하다 예외가 났다(nonce 저장소 등). 받지 않은 것으로 본다.
+export type Inbound =
+  | { readonly kind: "rejected"; readonly reason: RejectReason }
+  | { readonly kind: "handshake"; readonly state: Exclude<HandshakeState, "none">; readonly replied: boolean }
+  | { readonly kind: "answered"; readonly action: string }
+  | { readonly kind: "late"; readonly action: string }
+  | { readonly kind: "unhandled"; readonly action: string; readonly job: JobRef | null }
+  | { readonly kind: "closed" }
+  | { readonly kind: "failed" };
+
+export interface FrontDoorLink {
+  // 받은 봉투 하나. 들어온 차례대로 하나씩 처리한다(인사를 받아들이기 전에는 다른 봉투를 처리하지 않는다).
+  // raw는 바이트 틀이 해석한 JSON 값이어야 한다(접근자·Proxy가 없는 일반 데이터).
+  receive(raw: unknown): Promise<Inbound>;
+  handshake(): HandshakeState;
+  // 현관의 권위 정지 기록을 한 번 묻는다. 답을 받지 못하면 answered: false이고, 그것은 "기록 없음"이 아니다.
+  readStopRecord(): Promise<StopRecordOutcome>;
+  // 감독이 낸 효과 작업의 결과를 한 번 묻는다. job.action은 감독이 낼 수 있는 효과여야 한다(아니면 계약의 SealError를 던진다).
+  lookupJob(job: JobRef): Promise<LookupOutcome>;
+  // 복원 2단계의 현관 이웃 행. 인사 전이나 닫힌 뒤에는 undefined(모름)다.
+  peerRow(): PeerContractAnswer | undefined;
+  // 연결이 끝났다. 기다리던 물음은 모두 disconnected로 끝나고, 이 뒤에 받은 봉투는 검증하지 않는다.
+  close(): void;
+}
+
+interface Pending {
+  readonly awaited: { readonly action: string; readonly job: JobRef | null };
+  readonly settle: (outcome: { answered: true; body: unknown } | { answered: false; cause: NoAnswerCause }) => void;
+}
+
+const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+// 소문자 UUID(v4 표기). 지어낸 ID로 대신하지 않는다: 난수를 얻지 못하면 던진다.
+function requestIdFrom(random: Random): string {
+  const raw = random.bytes(16);
+  if (!(raw instanceof Uint8Array) || raw.length !== 16) throw new Error("random_unavailable");
+  const b = Uint8Array.from(raw);
+  b[6] = ((b[6] as number) & 0x0f) | 0x40;
+  b[8] = ((b[8] as number) & 0x3f) | 0x80;
+  const h = hex(b);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+function nonceFrom(random: Random): string {
+  const bytes = random.bytes(NONCE_BYTES);
+  if (!(bytes instanceof Uint8Array) || bytes.length !== NONCE_BYTES) throw new Error("random_unavailable");
+  return hex(bytes);
+}
+
+// 권위 값을 읽지 못하면 닫힌 쪽(접수 닫힘, 세대 모름)으로 검증한다. 효과가 거절될 뿐 인사와 조회는 그대로 된다.
+const CLOSED_AUTHORITY = { intakeOpen: false, generations: { stop: { known: false }, execution: { known: false } } } as const;
+
+export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
+  if (!Number.isSafeInteger(deps.replyWaitMs) || deps.replyWaitMs <= 0) throw new TypeError("replyWaitMs는 양의 정수다");
+  if (typeof deps.policyRevision !== "string" || deps.policyRevision === "") throw new TypeError("policyRevision이 비었다");
+
+  let state: HandshakeState = "none";
+  let closed = false;
+  const pending = new Map<string, Pending>();
+  let chain: Promise<unknown> = Promise.resolve();
+
+  function authorityNow(): { intakeOpen: boolean; generations: GenerationAuthorities } {
+    try {
+      const value = deps.authority();
+      return { intakeOpen: value.intakeOpen === true, generations: value.generations };
+    } catch {
+      return CLOSED_AUTHORITY;
+    }
+  }
+
+  function frontDoorKey(): KeyObject | undefined {
+    try {
+      return deps.frontDoorKey();
+    } catch {
+      return undefined;
+    }
+  }
+
+  function context(): VerifyContext {
+    const authority = authorityNow();
+    return {
+      now: deps.now(),
+      expectedRecipient: "supervisor",
+      // 자기 이름에는 키를 주지 않는다: 감독의 봉투가 되돌아오면 unknown_sender다.
+      publicKeyFor: (sender) => (sender === "front-door" ? frontDoorKey() : undefined),
+      handshake: state,
+      intakeOpen: authority.intakeOpen,
+      generations: authority.generations,
+      awaiting: (requestId) => pending.get(requestId)?.awaited,
+      nonces: deps.nonces,
+    };
+  }
+
+  async function sealAndSend(action: string, requestId: string, body: unknown): Promise<boolean> {
+    const envelope = deps.seal({ sender: "supervisor", recipient: "front-door", action, request_id: requestId, issued_at: deps.now(), nonce: nonceFrom(deps.random), body });
+    // 포트가 다른 요청을 봉해 오면 싣지 않는다: 기다리는 표의 요청 ID와 실린 봉투가 어긋나면 답을 대조할 수 없다.
+    if (envelope.header.request_id !== requestId || envelope.header.action !== action || envelope.header.recipient !== "front-door") return false;
+    try {
+      await deps.send(envelope);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function handle(raw: unknown): Promise<Inbound> {
+    if (closed) return { kind: "closed" };
+    let verified: Awaited<ReturnType<typeof FRONTDOOR_CONTRACT.verify>>;
+    try {
+      verified = await FRONTDOOR_CONTRACT.verify(raw, context());
+    } catch {
+      return { kind: "failed" };
+    }
+    if (!verified.ok) return { kind: "rejected", reason: verified.reason };
+
+    if (verified.class === "handshake") {
+      // 계약이 인사 상태 none에서만 받으므로 여기는 연결마다 한 번이다.
+      const next = afterHandshake(verified, deps.policyRevision);
+      state = next;
+      // 정책이 어긋나도 답한다: 현관도 자기 쪽에서 어긋남을 알아야 새 일을 막는다(D-72).
+      let replied = false;
+      if (!closed) {
+        try {
+          replied = await sealAndSend("handshake_reply", requestIdFrom(deps.random), { in_reply_to: verified.header.request_id, policy_revision: deps.policyRevision });
+        } catch {
+          replied = false;
+        }
+      }
+      if (!replied) shut();
+      return { kind: "handshake", state: next, replied };
+    }
+
+    const inReplyTo = (verified.body as { in_reply_to?: unknown } | null)?.in_reply_to;
+    if (typeof inReplyTo === "string" && isReply(verified.action)) {
+      const waiting = pending.get(inReplyTo);
+      if (waiting === undefined) return { kind: "late", action: verified.action };
+      pending.delete(inReplyTo);
+      waiting.settle({ answered: true, body: verified.body });
+      return { kind: "answered", action: verified.action };
+    }
+    return { kind: "unhandled", action: verified.action, job: verified.job };
+  }
+
+  // 이 모듈이 기다리는 답 동작. 감독이 보내는 요청은 stop_record_lookup과 job_lookup뿐이다.
+  function isReply(action: string): boolean {
+    return action === "stop_record" || action === "job_status";
+  }
+
+  // 기다림 하나를 적고 요청을 싣는다. 끝은 셋 중 먼저 온 것이다: 답(receive), 시간 초과, 연결 닫힘·싣기 실패.
+  // 봉하기의 계약 거절(부른 쪽의 잘못)과 난수 실패는 약속을 거절해 부른 쪽에 그대로 알린다.
+  async function request(action: string, job: JobRef | null, body: unknown): Promise<{ answered: true; body: unknown } | { answered: false; cause: NoAnswerCause }> {
+    // 인사 전에는 현관이 받지 않는다(handshake_required). 실을 연결이 없는 것과 같다.
+    if (closed || state === "none") return { answered: false, cause: "disconnected" };
+    const requestId = requestIdFrom(deps.random);
+    return new Promise((resolve, reject) => {
+      let done = false;
+      let cancelTimer: () => void = () => {};
+      const entry: Pending = {
+        awaited: { action, job },
+        settle: (outcome) => {
+          if (done) return;
+          done = true;
+          cancelTimer();
+          resolve(outcome);
+        },
+      };
+      // 싣기 전에 기다림을 적는다: 답이 send의 약속보다 먼저 올 수 있다.
+      pending.set(requestId, entry);
+      const forget = () => {
+        if (pending.get(requestId) !== entry) return false;
+        pending.delete(requestId);
+        return true;
+      };
+      cancelTimer = deps.setTimer(deps.replyWaitMs, () => {
+        if (forget()) entry.settle({ answered: false, cause: "timeout" });
+      });
+      sealAndSend(action, requestId, body).then(
+        (sent) => {
+          if (!sent && forget()) entry.settle({ answered: false, cause: "disconnected" });
+        },
+        (error: unknown) => {
+          forget();
+          if (done) return;
+          done = true;
+          cancelTimer();
+          reject(error);
+        },
+      );
+    });
+  }
+
+  function shut(): void {
+    if (closed) return;
+    closed = true;
+    const waiting = [...pending.values()];
+    pending.clear();
+    for (const entry of waiting) entry.settle({ answered: false, cause: "disconnected" });
+  }
+
+  return {
+    receive(raw) {
+      const run = chain.then(() => handle(raw));
+      chain = run.catch(() => undefined);
+      return run;
+    },
+    handshake: () => state,
+    async readStopRecord() {
+      const outcome = await request("stop_record_lookup", null, {});
+      if (!outcome.answered) return outcome;
+      return { answered: true, record: (outcome.body as { record: StopRecord }).record };
+    },
+    async lookupJob(job) {
+      const ref = { job_id: job.job_id, action: job.action, request_digest: job.request_digest };
+      const outcome = await request("job_lookup", ref, ref);
+      if (!outcome.answered) return outcome;
+      return { answered: true, status: (outcome.body as { status: JobStatus }).status };
+    },
+    peerRow() {
+      if (closed || state === "none") return undefined;
+      return { peer: FRONT_DOOR_PEER, contract: CONTRACT, policy: state === "agreed" ? "match" : "mismatch" };
+    },
+    close: shut,
+  };
+}
+
+// ---- 복원기의 포트로 잇기 ----
+// 조립은 지금 붙어 있는 현관 연결을 current로 준다(없으면 undefined). 연결마다 새 FrontDoorLink가 생기므로 포트는 부를 때마다 고른다.
+
+// 권위 정지 기록과 게시 조회를 recovery.ts의 질의로 옮긴다. recoveryPorts(linkRecoveryQueries(current))가 복원기의 두 포트다.
+// 가장 큰 함정: 답을 받지 못한 것을 confirmed_absent로 바꾸지 않는다. confirmed_absent는 현관이 서명해 답한 absent 하나에서만 나온다.
+export function linkRecoveryQueries(current: () => FrontDoorLink | undefined): FrontDoorRecoveryQueries {
+  return {
+    async readStopLedger(): Promise<StopLedgerReply> {
+      const link = current();
+      if (link === undefined) return { kind: "no_response" };
+      const outcome = await link.readStopRecord();
+      if (!outcome.answered) return outcome.cause === "reply_rejected" ? { kind: "malformed" } : { kind: outcome.cause };
+      const record = outcome.record;
+      if (record.state === "absent") return { kind: "confirmed_absent" };
+      return { kind: "recorded", generation: record.generation, stopped: record.stopped };
+    },
+    // 게시 조회는 늘 모름이다. job_lookup에는 원 요청(publication_candidate)의 request_digest가 필요한데, 장부의 게시 연결은
+    // 그 값을 갖지 않는다(frontJobId·candidateDigest·runId뿐). 다른 digest로 물으면 현관이 reply로 다른 작업을 확정할 수 없으므로 묻지 않는다.
+    async lookupPublication(): Promise<PublicationReply> {
+      return { kind: "no_response" };
+    },
+  };
+}
+
+// 복원 2단계의 현관 이웃 행. 인사를 마친 연결이 없으면 던진다(모름 = 2단계 실패). 관측 중계의 행은 여기서 만들지 않는다:
+// 그 출처는 아직 정하지 않았고, 필수 이웃에 있으면 복원기가 빠진 이웃으로 닫는다.
+export function linkFrontPeers(current: () => FrontDoorLink | undefined): FrontPeers {
+  return {
+    async contracts(): Promise<PeerContractAnswer[]> {
+      const row = current()?.peerRow();
+      if (row === undefined) throw new Error("front_door_not_linked");
+      return [row];
+    },
+  };
+}
+
+// 받은 nonce의 메모리 저장소. 감독 전체에 하나를 만들어 모든 현관 연결에 준다.
+// 봉투 시한이 지난 뒤에도 NONCE_RETENTION_MS만큼 더 둔다: 장부 시계가 조금 뒤로 가도 지운 nonce의 봉투가 다시 시한 안으로 들어오지 않게.
+// 함정: 되풀이 막기는 이 프로세스 안에서만이다. 감독이 재시작하면 기록이 비어, 재시작 전에 받은 봉투가 시한 안에 새 연결로 다시 오면 받아들인다.
+// 그 되풀이는 효과 처리기가 job_id로 가른다. 개수 상한(넘으면 닫는 쪽으로 거절)과 지표는 실제 연결을 켜는 조각에서 정한다. 지금은 항목이
+// 현관 키 서명을 지난 뒤에만 쓰이고 길어야 봉투 시한 + NONCE_RETENTION_MS 남으므로, 개수는 현관의 송신률에 묶인다.
+export function createNonceBook(now: () => number): NonceStore {
+  const spent = new Map<string, number>();
+  return {
+    consume(sender, nonce, expiresAt) {
+      const at = now();
+      for (const [key, until] of spent) if (until < at) spent.delete(key);
+      const key = `${sender} ${nonce}`;
+      if (spent.has(key)) return false;
+      spent.set(key, expiresAt + limits.NONCE_RETENTION_MS);
+      return true;
+    },
+  };
+}
