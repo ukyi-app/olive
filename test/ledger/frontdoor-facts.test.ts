@@ -17,11 +17,13 @@ import {
   PUBLICATION_FACT_STATES,
 } from "../../src/ledger/index.ts";
 import { ledgerAnswers } from "../../src/supervisor/frontdoor/answers.ts";
-import { digest, grant, id, must, NOW, open, ready, tempPath } from "./helpers.ts";
+import { digest, grant, id, must, NOW, open, ready, sendOutput, tempPath } from "./helpers.ts";
 
 // 판 13의 이관 파일. 판 번호가 바뀌면 이 이름과 ledger-v13.test.ts의 이름만 바꾼다.
 const FILE = "0013-frontdoor-facts.sql";
 const FACTS_VERSION = loadMigrations().findIndex((m) => m.name === FILE) + 1;
+// 낸 출력의 묶음 쓰기가 생긴 판(15). 그 앞의 판 목록으로 연 장부에서만 원 요청만 적은 낸 효과를 만들 수 있다.
+const OUTPUTS_VERSION = loadMigrations().findIndex((m) => m.name === "0015-frontdoor-outputs.sql") + 1;
 const FRONT = "front-door";
 const RECORDED = { state: "confirmed", result: { outcome: "recorded" } } as const;
 
@@ -54,18 +56,10 @@ const publication = (publicationJobId: string, overrides: Partial<FrontDoorPubli
     ...overrides,
   };
 };
-// 감독이 낸 확인 카드·게시(출력 조각이 만들 길을 장부 쓰기로 대신한다). 낸 효과는 접수가 열려 있어야 적힌다(start).
-const sentCard = (ledger: Ledger) => {
-  const jobId = id();
-  must(ledger.recordFrontDoorSentJob({ recipient: FRONT, jobId, action: "approval_card_request", requestDigest: digest(`card ${jobId}`), now: NOW }));
-  return jobId;
-};
-const sentPublication = (ledger: Ledger, link: { candidateDigest: string } | null = { candidateDigest: digest("candidate") }) => {
-  const jobId = id();
-  must(ledger.recordFrontDoorSentJob({ recipient: FRONT, jobId, action: "publication_candidate", requestDigest: digest(`publication ${jobId}`), now: NOW }));
-  if (link !== null) must(ledger.recordPublication({ frontJobId: jobId, candidateDigest: link.candidateDigest, runId: null, now: NOW }));
-  return jobId;
-};
+// 감독이 낸 확인 카드·게시(출력 조각이 만들 길을 장부의 묶음 쓰기로 대신한다). 낸 효과는 접수가 열려 있어야 적힌다(start). 게시는 게시
+// 연결과 함께 적힌다. 후보 digest는 digest("candidate")다.
+const sentCard = (ledger: Ledger) => sendOutput(ledger, "approval_card_request").job.jobId;
+const sentPublication = (ledger: Ledger) => sendOutput(ledger, "publication_candidate").job.jobId;
 const read = <T>(r: { known: true; value: T } | { known: false; reason: string }): T => {
   if (!r.known) throw new Error(`읽기 모름: ${r.reason}`);
   return r.value;
@@ -112,9 +106,8 @@ test("모르는 대상(D-214): 감독이 낸 적 없는 카드·게시를 가리
   expect(read(ledger.frontDoorPublicationFact({ sender: FRONT, publicationJobId: linkOnly }))).toBeNull();
   expect(link(ledger, linkOnly)).toMatchObject({ state: "pending", outcome: null });
   // 다른 동작으로 낸 같은 job_id(카드를 게시로, 게시를 카드로)도 그 동작의 대상이 아니다.
-  const progress = id();
-  must(ledger.recordFrontDoorSentJob({ recipient: FRONT, jobId: progress, action: "progress_update", requestDigest: digest("progress"), now: NOW }));
-  const crossedCard = sentPublication(ledger, null);
+  const progress = sendOutput(ledger, "progress_update").job.jobId;
+  const crossedCard = sentPublication(ledger);
   const crossedPublication = sentCard(ledger);
   for (const target of [progress, crossedCard]) expect(disposition(ledger, must(ledger.applyFrontDoorApproval(approval(target))).job.jobId)).toBe("unknown_target");
   for (const target of [progress, crossedPublication]) expect(disposition(ledger, must(ledger.applyFrontDoorPublication(publication(target))).job.jobId)).toBe("unknown_target");
@@ -170,30 +163,36 @@ test("승인의 유효(D-81): approved이고 사실의 정지 세대가 지금 �
   expect(read(ledger.frontDoorApproval({ sender: FRONT, cardJobId: card }))).toMatchObject({ fact: { jobId: granted.jobId, stopGeneration: 0 }, valid: false });
   // 받은 줄은 그대로다(지우지 않는다).
   expect(disposition(ledger, granted.jobId)).toBe("applied");
-  // 새 세대의 승인(더 큰 순번)은 유효다.
+  // 정지 전에 낸 카드에 새 세대의 승인(더 큰 순번)이 와도 무효다(D-219: 카드 세대 0 ≠ 사실 세대 1). 새 세대에 낸 카드의 승인은 유효다.
   const again = approval(card, { seq: 2, state: "approved", stopGeneration: 1 });
   must(ledger.applyFrontDoorApproval(again));
-  expect(read(ledger.frontDoorApproval({ sender: FRONT, cardJobId: card }))).toMatchObject({ fact: { jobId: again.jobId }, valid: true });
+  expect(read(ledger.frontDoorApproval({ sender: FRONT, cardJobId: card }))).toMatchObject({ fact: { jobId: again.jobId }, valid: false });
+  expect(grant(ledger)).toBe(true);
+  const fresh = sentCard(ledger);
+  must(ledger.applyFrontDoorApproval(approval(fresh, { seq: 2, state: "approved", stopGeneration: 1 })));
+  expect(read(ledger.frontDoorApproval({ sender: FRONT, cardJobId: fresh }))?.valid).toBe(true);
   // 승인 밖의 상태는 세대가 같아도 무효다.
   for (const [seq, state] of [
     [3, "declined"],
     [4, "expired"],
     [5, "invalidated"],
   ] as const) {
-    must(ledger.applyFrontDoorApproval(approval(card, { seq, state, stopGeneration: 1 })));
-    expect(read(ledger.frontDoorApproval({ sender: FRONT, cardJobId: card }))).toMatchObject({ fact: { state }, valid: false });
+    must(ledger.applyFrontDoorApproval(approval(fresh, { seq, state, stopGeneration: 1 })));
+    expect(read(ledger.frontDoorApproval({ sender: FRONT, cardJobId: fresh }))).toMatchObject({ fact: { state }, valid: false });
   }
 });
 
 test("승인의 유효: 정지 기록이 없으면(모름) 무효다", () => {
   // 낸 효과는 접수가 열려야 적히므로(start) 정지 기록이 없는 장부에는 장부 쓰기로 카드를 낼 수 없다. 원 SQL로 낸 카드 줄만 넣는다.
+  // 판 15부터는 원 SQL로도 정지 기록 없이 카드를 낼 수 없어(내용 줄의 트리거) 그 앞의 판 목록으로 연다.
   const path = tempPath();
-  open(path).close();
+  const before15 = { migrations: loadMigrations().slice(0, OUTPUTS_VERSION - 1) };
+  open(path, before15).close();
   const card = id();
   raw(path, (db) => {
     db.query("INSERT INTO frontdoor_sent_jobs (recipient, job_id, action, request_digest, recorded_at) VALUES ('front-door', ?, 'approval_card_request', ?, 1)").run(card, digest("card"));
   });
-  const ledger = open(path);
+  const ledger = open(path, before15);
   expect(ledger.readStop()).toEqual({ known: true, value: null });
   const a = approval(card);
   must(ledger.applyFrontDoorApproval(a));
@@ -225,12 +224,15 @@ test("게시 변화: 낸 게시의 applied posted·not_posted는 아직 확정�
   const onlyClosed = sentPublication(ledger);
   must(ledger.applyFrontDoorPublication(publication(onlyClosed, { state: "closed" })));
   expect(link(ledger, onlyClosed)).toMatchObject({ state: "pending", outcome: null });
-  // 게시 연결 줄 없이 낸 게시: 사실은 적용하고(지금 상태) 확정할 연결은 없다.
-  const noLink = sentPublication(ledger, null);
+  // 게시 연결 줄 없이 낸 게시(판 15 전의 쓰기로만 생긴다): 사실은 적용하고(지금 상태) 확정할 연결은 없다. 판 15의 장부에서 이 상태가
+  // 생기지 않는 것은 ledger-v15.test.ts가 본다.
+  const old = ready(open(tempPath(), { migrations: loadMigrations().slice(0, OUTPUTS_VERSION - 1) }));
+  const noLink = id();
+  must(old.recordFrontDoorSentJob({ recipient: FRONT, jobId: noLink, action: "publication_candidate", requestDigest: digest("publication"), now: NOW }));
   const bare = publication(noLink);
-  must(ledger.applyFrontDoorPublication(bare));
-  expect(disposition(ledger, bare.jobId)).toBe("applied");
-  expect(link(ledger, noLink)).toBeUndefined();
+  must(old.applyFrontDoorPublication(bare));
+  expect(disposition(old, bare.jobId)).toBe("applied");
+  expect(link(old, noLink)).toBeUndefined();
 });
 
 test("게시 변화의 순번과 후보: stale은 게시 연결을 바꾸지 않고, 게시 연결의 후보 digest와 다른 사실은 candidate_mismatch로 적용하지 않으며 순번도 세지 않는다", () => {
