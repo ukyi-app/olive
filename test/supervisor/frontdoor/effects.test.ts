@@ -185,6 +185,36 @@ test("처리기의 재시작 신호(D-217·D-221): 풀기 확정을 이번에 �
   expect(fresh.restart()).toBeNull();
 });
 
+test("처리기의 기록과 정지 적용 수: 풀기를 refused로 확정하면 장부의 까닭을 한 줄 알리고(답은 refused 그대로), 정지 준비·정지 확정을 적용할 때만 수가 는다", () => {
+  const ledger = open(tempPath());
+  ledger.applyStop({ generation: 7, stopped: false, now: NOW });
+  const notes: unknown[] = [];
+  const effects = ledgerEffects(ledger, () => NOW, (note) => notes.push(note));
+  expect(effects.stopsApplied()).toBe(0);
+  const prepare = effect("stop_prepare", { job_id: id(), stop_generation: 8 });
+  effects.apply(prepare);
+  expect(effects.stopsApplied()).toBe(1);
+  // 재전달(existing)·거절은 세지 않는다.
+  effects.apply(prepare);
+  expect(() => effects.apply(effect("stop_commit", { job_id: id(), stop_generation: 9 }))).toThrow("stop_generation_mismatch");
+  expect(effects.stopsApplied()).toBe(1);
+  effects.apply(effect("stop_commit", { job_id: id(), stop_generation: 8 }));
+  expect(effects.stopsApplied()).toBe(2);
+  expect(notes).toEqual([]);
+  expect(effects.apply(effect("release_prepare", { job_id: id(), stop_generation: 7 }))).toEqual({ state: "confirmed", result: { outcome: "refused" } });
+  expect(effects.apply(effect("release_commit", { job_id: id(), stop_generation: 8, execution_generation: 2 }))).toEqual({ state: "confirmed", result: { outcome: "refused" } });
+  expect(notes).toEqual([
+    { kind: "release_refused", action: "release_prepare", reason: "stop_mismatch" },
+    { kind: "release_refused", action: "release_commit", reason: "prepared_mismatch" },
+  ]);
+  // 기록 포트가 던져도 답은 그대로다.
+  const loud = ledgerEffects(ledger, () => NOW, () => {
+    throw new Error("log");
+  });
+  expect(loud.apply(effect("release_prepare", { job_id: id(), stop_generation: 7 }))).toEqual({ state: "confirmed", result: { outcome: "refused" } });
+  expect(effects.restart()).toBeNull();
+});
+
 test("처리기: merge_observed·source_forgotten을 장부의 묶음 연산 하나로 처리하고 recorded로 답한다. 모르는 게시도 recorded이고 적용하지 않는다", () => {
   const ledger = ready(open(tempPath()));
   const effects = ledgerEffects(ledger, () => NOW);

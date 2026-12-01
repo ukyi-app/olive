@@ -321,6 +321,11 @@ test("entrypoints: 감독에서 닿는 코드에 듣는 API는 tls-server.ts와 
   expect([...source.matchAll(/\btls\.createServer\(/g)].length).toBe(1);
   expect([...source.matchAll(/\bthis\.server\.listen\(/g)].length).toBe(1);
   expect(supervisorTcpOnly(source)).toBe(true);
+  // 실제 현관의 수신·링크도 감독에서 닿지만(조립이 잇는다) 듣지 않는다: 현관 연결은 같은 TLS 포트(tls-server.ts)에서 신원으로 갈라 받는다.
+  for (const reached of ["src/supervisor/transport/frontdoor-socket.ts", "src/supervisor/frontdoor/link.ts", "src/supervisor/frontdoor/effects.ts"]) {
+    expect(files.has(join(root, reached)), reached).toBe(true);
+    expect(listening.test(files.get(join(root, reached))!), reached).toBe(false);
+  }
   expect(files.size).toBeGreaterThan(1);
 });
 

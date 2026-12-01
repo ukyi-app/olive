@@ -340,6 +340,47 @@ test("같은 세대 쌍의 별개 시도: refused로 끝난 확정의 재전달�
   expect(received(ledger, refused.jobId)).toMatchObject({ known: true, value: { outcome: "refused" } });
 });
 
+test("풀기 거절의 까닭(refusedBecause): 이번에 refused로 확정한 답에만 처음 걸린 조건을 싣고, 계약 결과·장부 줄은 refused 그대로이며 재전달에는 싣지 않는다", () => {
+  const because = (result: ReturnType<Ledger["applyFrontDoorReleasePrepare"]>) => must(result).refusedBecause;
+  // 정지 기록이 G가 아님.
+  const ledger = stoppedAtSeven();
+  const wrong = releasePrepare(6);
+  const first = must(ledger.applyFrontDoorReleasePrepare(wrong));
+  expect(first.refusedBecause).toBe("stop_mismatch");
+  expect(first.job).toMatchObject({ outcome: "refused" });
+  expect(received(ledger, wrong.jobId)).toMatchObject({ known: true, value: { outcome: "refused" } });
+  expect(must(ledger.applyFrontDoorReleasePrepare({ ...wrong, now: NOW + 99 }))).toEqual({ ok: true, outcome: "existing", job: first.job });
+  // 준비 없는 확정은 칸 불일치, 받아 둔 준비가 있으면 다른 E는 칸 불일치다.
+  expect(because(ledger.applyFrontDoorReleaseCommit(releaseCommit(7, 2)))).toBe("prepared_mismatch");
+  // 막는 실행, 점유 관측, 열린 정지 준비(정지가 이긴다), 장부 실패.
+  expect(because(stoppedWithRunIn("running").applyFrontDoorReleasePrepare(releasePrepare(1)))).toBe("blocking_run");
+  const observed = stoppedAtSeven();
+  must(observed.holdSlots(RESTORE_KEY, [{ executorId: WORKER_EXECUTOR, runId: id(), kind: "worker", runGeneration: 1, holdsSlot: true, why: "outside_ledger" }], NOW));
+  expect(because(observed.applyFrontDoorReleasePrepare(releasePrepare(7)))).toBe("slot_hold");
+  const racing = stoppedAtSeven();
+  must(racing.applyFrontDoorStopPrepare(stopStep("stop_prepare", 8, NOW + 3)));
+  expect(because(racing.applyFrontDoorReleasePrepare(releasePrepare(7)))).toBe("stop_preparing");
+  const broken = breakable();
+  broken.breakNow();
+  expect(because(broken.ledger.applyFrontDoorReleasePrepare(releasePrepare(7)))).toBe("ledger_failed");
+  // 실행 세대가 이미 E다(장부를 직접 고침).
+  const path = tempPath();
+  const raised = stoppedAtSeven(path);
+  must(raised.applyFrontDoorReleasePrepare(releasePrepare(7)));
+  raised.close();
+  const raw = new Database(path);
+  try {
+    raw.run("UPDATE run_epoch SET generation = 2");
+  } finally {
+    raw.close();
+  }
+  expect(because(open(path).applyFrontDoorReleaseCommit(releaseCommit(7, 2)))).toBe("epoch_mismatch");
+  // 받아들인 준비·확정에는 싣지 않는다.
+  const fine = stoppedAtSeven();
+  expect(must(fine.applyFrontDoorReleasePrepare(releasePrepare(7))).refusedBecause).toBeUndefined();
+  expect(must(fine.applyFrontDoorReleaseCommit(releaseCommit(7, 2))).refusedBecause).toBeUndefined();
+});
+
 test("실행 세대가 오르면 옛 세대의 대기 실행은 시작되지 않는다(run_generation_stale)", () => {
   const ledger = ready(open(tempPath()));
   const old = must(ledger.admitRun(worker()));
