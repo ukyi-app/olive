@@ -99,6 +99,12 @@ export const SUPERVISOR_EXIT = {
 
 export type BootStep = "config" | "material" | "registry" | "ledger" | "server" | "aborted";
 
+// 실제 현관 링크의 답 기다림은 복원 단계 기한에서 이만큼 짧다. 붙었지만 답하지 않는 현관의 물음이 단계 기한(96)보다 먼저 링크의
+// timeout(모름)으로 끝나야 같은 단계를 다음 주기에 다시 부른다: 같게 두면 링크 타이머는 단계 기한을 정한 뒤에 걸려 늘 단계 기한이
+// 먼저 지나고, 멎은 현관 하나가 재시작 고리(경보)를 만든다. 5초는 단계 기한을 정한 때부터 링크가 물음을 싣기까지(장부 읽기·봉하기)와
+// 답이 온 뒤 복원기가 반영하기까지의 여유다. 4단계는 게시 여럿이 기한 하나를 나눠 쓰므로 여럿이 멎으면 그 단계만은 기한을 넘겨 96이다.
+export const FRONT_REPLY_MARGIN_MS = 5_000;
+
 // 현관 조각(O08)이 채울 포트. 현관이 없으면 셋 다 던져(모름) 복원 1단계가 실패하고 감독은 닫힌 채 듣는다(D-76).
 export interface FrontDoorPorts {
   readonly stopAuthority: StopAuthorityPort;
@@ -439,6 +445,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     const peers: unknown = settings.otherPeers;
     if (!Array.isArray(peers) || peers.length !== 1 || peers[0] !== FRONT_DOOR_PEER) return fail("config", SUPERVISOR_EXIT.config, "otherPeers");
     if (frontDoorPairProblem(true, liveFront.namespace) !== null) return fail("config", SUPERVISOR_EXIT.config, "frontDoor.namespace");
+    if (timing.restoreStepWaitMs <= FRONT_REPLY_MARGIN_MS) return fail("config", SUPERVISOR_EXIT.config, "timing.restoreStepWaitMs");
   }
   const waitAlarm = createResultWaitAlarm(waitLimit);
   // 결과 없음 판정의 근거(실행기의 failed_stopped 답, D-147). 답 줄이 적고 결과 검사 박자가 읽는다. 프로세스에 하나다.
@@ -845,6 +852,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     const signal = frontEffects?.restart() ?? null;
     if (signal === null || frontRestartReady) return;
     // 다른 봉투의 처리가 끝난 것은 기다림의 끝이 아니다. receive가 던졌으면(inbound null) 그 연결로 답을 실을 길이 없으므로 기다리지 않는다.
+    // 함정: null 갈래는 던진 봉투가 그 풀기 확정인지 보지 않는다. link.ts의 receive는 처리 중 예외를 모두 Inbound(failed 등)로 바꿔 던지지
+    // 않으므로 지금은 닿지 않는다. 링크가 던지게 바뀌면 다른 연결의 예외가 답 쓰기 전에 끝낼 수 있으니 이 갈래를 그 링크로 좁힌다.
     if (inbound !== null && !(inbound.kind === "effect" && inbound.action === signal.action && inbound.job.job_id === signal.jobId)) return;
     frontRestartReady = true;
   };
@@ -886,8 +895,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
               answers,
               effects: effectsPort,
               setTimer: deps.setTimer,
-              // 링크의 묻기는 복원 단계 안에서만 부른다. 단계 기한(inStep)보다 길게 기다릴 까닭이 없다.
-              replyWaitMs: timing.restoreStepWaitMs,
+              // 링크의 묻기는 복원 단계 안에서만 부른다. 단계 기한보다 짧게 두는 까닭은 FRONT_REPLY_MARGIN_MS.
+              replyWaitMs: timing.restoreStepWaitMs - FRONT_REPLY_MARGIN_MS,
             }),
           ),
         clock: ledgerClock,

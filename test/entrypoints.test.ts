@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { readText, root } from "./files.ts";
 
@@ -61,6 +64,71 @@ test("entrypoints: supervisor는 시험 현관 대역을 운영 값에서 켜거
     const lines = result.stderr.toString().split("\n");
     expect([mode, result.exitCode, lines[0]]).toEqual([mode, 92, `olive supervisor: front_door mode=${mode}`]);
     expect(lines).toContain(`olive supervisor ${pkg.version}: 기동 단계 material에서 멈췄다(certificate:unreadable)`);
+  }
+});
+
+// 실제 현관(D-87·D-202·D-222·D-200). 운영 이름에서 켜거나 시험 현관 대역과 함께 켜거나 값이 틀리면 아무 파일도 읽기 전에 91이다. 시험 클러스터
+// 이름(vm)이면 고른 현관을 기록 첫 줄에 남기고 키 두 파일을 읽는다: 읽지 못하면 그 환경 이름으로 91(빈 키로 뜨지 않는다), 읽으면 조립의 설정
+// 검사(필수 이웃이 현관 하나인가, 네임스페이스 꼴)를 지나 재료 읽기에서 92로 끝난다(경로가 없다). 값마다의 경우는 test/supervisor/runtime/entry-live.test.ts가 본다.
+test("entrypoints: supervisor는 실제 현관을 운영 이름·대역과 함께 켜면 91, 키 파일이 없으면 91, 시험 이름과 키가 있으면 조립의 설정 검사를 지나 92로 끝난다", () => {
+  const env = {
+    OLIVE_SUPERVISOR_PORT: "8443",
+    OLIVE_LEDGER_DIR: "/olive-absent/ledger",
+    OLIVE_SIGNING_KEY_DIR: "/olive-absent/signing",
+    OLIVE_ACCOUNTS_DIR: "/olive-absent/accounts",
+    OLIVE_TLS_DIR: "/olive-absent/tls",
+    OLIVE_TRUST_DIR: "/olive-absent/trust",
+    OLIVE_REGISTRY_FILE: "/olive-absent/registry.json",
+    OLIVE_ENVIRONMENT: "vm",
+    OLIVE_TARGETS: JSON.stringify([{ target: "reader", namespace: "olive-reader", roles: ["isolated_reader"] }]),
+    OLIVE_POLICY_REVISION: "policy-1",
+    OLIVE_RESULT_DIR: "/olive-absent/results",
+  };
+  const keys = mkdtempSync(join(tmpdir(), "olive-live-frontdoor-"));
+  // 이 폴더에는 시험이 만든 개인 키 PEM이 들어 있다. 실패해도 남기지 않는다.
+  try {
+    const front = generateKeyPairSync("ed25519");
+    const supervisor = generateKeyPairSync("ed25519");
+    writeFileSync(join(keys, "front-door.pub"), front.publicKey.export({ type: "spki", format: "pem" }).toString());
+    writeFileSync(join(keys, "supervisor-v2.key"), supervisor.privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+    const live = {
+      OLIVE_LIVE_FRONTDOOR: "on",
+      OLIVE_FRONTDOOR_NAMESPACE: "olive-frontdoor",
+      OLIVE_FRONTDOOR_KEY_FILE: join(keys, "front-door.pub"),
+      OLIVE_V2_SIGNING_KEY_FILE: join(keys, "supervisor-v2.key"),
+    };
+    const spawn = (extra: Record<string, string>) =>
+      Bun.spawnSync([process.execPath, "src/main/supervisor.ts"], { cwd: root, env: { PATH: process.env.PATH ?? "", ...env, ...extra }, timeout: 10_000 });
+    const refused = `olive supervisor ${pkg.version}: 환경 OLIVE_LIVE_FRONTDOOR이(가) 틀렸다\n`;
+    for (const extra of [
+      // 운영 이름(D-87): 시험 클러스터 이름이 아니면 실제 현관을 받지 않는다.
+      { ...live, OLIVE_ENVIRONMENT: "home" },
+      // 시험 현관 대역과 함께(현관은 하나다).
+      { ...live, OLIVE_TEST_JOBS: "on", OLIVE_TEST_FRONTDOOR: "on" },
+      { ...live, OLIVE_LIVE_FRONTDOOR: "yes" },
+    ]) {
+      const result = spawn(extra);
+      expect([JSON.stringify(extra), result.exitCode, result.stdout.toString(), result.stderr.toString()]).toEqual([JSON.stringify(extra), 91, "", refused]);
+    }
+    for (const [extra, line] of [
+      [{ ...live, OLIVE_FRONTDOOR_KEY_FILE: join(keys, "absent.pub") }, "환경 OLIVE_FRONTDOOR_KEY_FILE의 키를 쓸 수 없다(unreadable)"],
+      [{ ...live, OLIVE_V2_SIGNING_KEY_FILE: join(keys, "absent.key") }, "환경 OLIVE_V2_SIGNING_KEY_FILE의 키를 쓸 수 없다(unreadable)"],
+      // 공개 키 자리에 개인 키를 두면 공개 키로 꺼내 쓰지 않는다.
+      [{ ...live, OLIVE_FRONTDOOR_KEY_FILE: join(keys, "supervisor-v2.key") }, "환경 OLIVE_FRONTDOOR_KEY_FILE의 키를 쓸 수 없다(not_public)"],
+    ] as const) {
+      const result = spawn(extra);
+      const lines = result.stderr.toString().split("\n");
+      expect([line, result.exitCode, result.stdout.toString(), lines[0], lines.at(-2)]).toEqual([line, 91, "", "olive supervisor: front_door mode=live", `olive supervisor ${pkg.version}: ${line}`]);
+      expect(result.stderr.toString()).not.toContain("PRIVATE KEY");
+    }
+    // 시험 이름 + 실제 현관 + 키: 조립의 설정 검사(D-222의 필수 이웃 하나, 네임스페이스)를 지나 재료 읽기(92)에서 멈춘다.
+    const accepted = spawn(live);
+    const lines = accepted.stderr.toString().split("\n");
+    expect([accepted.exitCode, lines[0], lines[2]]).toEqual([92, "olive supervisor: front_door mode=live", "olive supervisor: test_assign mode=off plans=0 requestBudget=admin:0,alert:0"]);
+    expect(lines).toContain(`olive supervisor ${pkg.version}: 기동 단계 material에서 멈췄다(certificate:unreadable)`);
+    expect(accepted.stderr.toString()).not.toContain("config");
+  } finally {
+    rmSync(keys, { recursive: true, force: true });
   }
 });
 

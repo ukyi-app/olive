@@ -192,7 +192,8 @@ describe("진입점 설정", () => {
   });
 
   // 진입점이 고른 값을 조립에 넘기는 한 줄은 프로세스를 띄워도 재료 읽기(92)에서 멈춰 현관까지 가지 않는다. 그래서 글로 고정한다:
-  // 대역을 만드는 길은 frontDoorFor 하나이고, 진입점은 그것을 settingsFromEnv가 고른 값으로만 부른다.
+  // 대역을 만드는 길은 frontDoorFor 하나이고, 진입점은 그것을 settingsFromEnv가 고른 값으로만 부른다. 그 값을 바꾸는 길은 실제 현관(live)을
+  // 고른 때 키를 읽어 만든 현관 하나다.
   test("진입점의 현관 넘기기: 대역 모듈을 import하는 src는 진입점 하나이고, 대역 포트는 frontDoorFor 안에서만, frontDoorFor는 고른 값으로 한 번만 부른다", async () => {
     const importers: string[] = [];
     for (const path of await list("src/**/*.ts")) {
@@ -210,13 +211,19 @@ describe("진입점 설정", () => {
     expect(count("export function frontDoorFor(choice: FrontDoorChoice): FrontDoorPorts {")).toBe(1);
     expect(count("const parsed = settingsFromEnv(process.env);")).toBe(1);
     expect(count("bootSupervisor(")).toBe(1);
-    expect(count("bootSupervisor(parsed.settings, { ...productionDeps, frontDoor: frontDoorFor(parsed.frontDoor) }, stop.signal)")).toBe(1);
+    expect(count("let frontDoor: FrontDoorSource = frontDoorFor(parsed.frontDoor);")).toBe(1);
+    // 고른 값을 바꾸는 대입은 실제 현관의 한 줄뿐이다.
+    expect(count("frontDoor = ")).toBe(1);
+    expect(count("const loaded = await liveFrontDoorFrom(parsed.live, (path) => readFile(path));")).toBe(1);
+    expect(count("if (parsed.live !== null) {")).toBe(1);
+    expect(count("frontDoor = loaded.front;")).toBe(1);
+    expect(count("bootSupervisor(parsed.settings, { ...productionDeps, frontDoor }, stop.signal)")).toBe(1);
     expect(count("testFrontDoorPorts(")).toBe(1);
     const body = /export function frontDoorFor\(choice: FrontDoorChoice\): FrontDoorPorts \{([^}]*)\}/.exec(flat)?.[1];
     expect(body?.trim()).toBe('return choice === "test_double" ? testFrontDoorPorts() : ABSENT_FRONT_DOOR;');
     // 대역 출처도 고른 값으로만 고른다.
     expect(count("testOriginOf")).toBe(2);
-    expect(count('originOf: frontDoor === "test_double" ? testOriginOf : () => undefined,')).toBe(1);
+    expect(count('originOf: frontDoor === "live" ? frontDoorOriginOf : frontDoor === "test_double" ? testOriginOf : () => undefined,')).toBe(1);
   });
 });
 

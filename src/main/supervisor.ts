@@ -12,8 +12,22 @@ import { nodeCredentialFiles } from "../supervisor/accounts/credential-ref.ts";
 import { answerLine, createAdminHandlers } from "../supervisor/admin/commands.ts";
 import { type AdminFs, type AdminListening, AdminListenRefused, listenAdmin } from "../supervisor/admin/listener.ts";
 import { ADMIN_SOCKET_MODE, ADMIN_SOCKET_PATH } from "../supervisor/admin/protocol.ts";
-import { bootSupervisor, type FrontDoorPorts, type LogFields, type RunningSupervisor, SUPERVISOR_EXIT, type SupervisorDeps, type SupervisorSettings } from "../supervisor/runtime/boot.ts";
+import {
+  bootSupervisor,
+  type FrontDoorPorts,
+  type FrontDoorSource,
+  type LiveFrontDoor,
+  type LogFields,
+  type RunningSupervisor,
+  SUPERVISOR_EXIT,
+  type SupervisorDeps,
+  type SupervisorSettings,
+} from "../supervisor/runtime/boot.ts";
+import { frontDoorOriginOf } from "../supervisor/frontdoor/effects.ts";
+import { createFrontDoorKeys, FrontDoorKeyError, type FrontDoorKeyName } from "../supervisor/frontdoor/keys.ts";
+import { FRONT_DOOR_PEER } from "../supervisor/frontdoor/link.ts";
 import { TEST_FRONT_DOOR_ENVIRONMENT, testFrontDoorPorts, testOriginOf } from "../supervisor/frontdoor/test-double.ts";
+import { frontDoorPairProblem } from "../supervisor/transport/tls-server.ts";
 import { accountFromEnv, accountRevisionFromEnv, assignmentFrom, type ProfileUse, profileRevisionsFromEnv } from "../supervisor/runtime/assign-policy.ts";
 import { testAssignPolicy } from "../supervisor/runtime/test-assign.ts";
 import { RENEW_MARGIN_MS } from "../supervisor/scheduler/lifecycle.ts";
@@ -49,7 +63,24 @@ export const SUPERVISOR_ENV = [
 // OLIVE_TEST_FRONTDOOR: 시험 현관 대역(D-109). 값의 규칙은 OLIVE_TEST_JOBS와 같고, 더해 "on"은 OLIVE_TEST_JOBS도 "on"이고 OLIVE_ENVIRONMENT가
 // 시험 클러스터 이름(test-double.ts의 TEST_FRONT_DOOR_ENVIRONMENT, "vm")과 글자까지 같을 때만 받는다(D-125). 감독이 아는 "시험 값"의 표시는 이 둘이고,
 // 하나라도 아니면 운영 값으로 보고 91이다. 운영 값에서 켠 것을 거절하는 차트 CI(대역 켜짐과 그 이름을 함께 대조)는 뒤 homelab PR의 일이고 아직 없다.
-export const SUPERVISOR_OPTIONAL_ENV = ["OLIVE_ACCOUNT_NAME", "OLIVE_ACCOUNT_REVISION", "OLIVE_PROFILE_REVISIONS", "OLIVE_TEST_JOBS", "OLIVE_TEST_FRONTDOOR"] as const;
+// OLIVE_LIVE_FRONTDOOR: 실제 현관(O08, D-202). 값의 규칙은 OLIVE_TEST_FRONTDOOR와 같고, "on"은 OLIVE_ENVIRONMENT가 시험 클러스터 이름과 글자까지
+// 같을 때만 받는다. 시험 현관 대역과 함께 켜면 91이다(현관은 하나다). OLIVE_TEST_JOBS는 보지 않는다: 실제 현관은 지어낸 값이 아니라 클러스터만 가른다.
+// 함정: 계약 v2가 후보(D-87)인 동안의 제한이다. 후보 표시를 떼는 PR(F14)에서 이 이름 대조를 푼다.
+// OLIVE_FRONTDOOR_NAMESPACE: 받을 현관의 네임스페이스(배포 값). 현관 신원 URI의 ns와 글자까지 대조한다(tls-server.ts의 frontDoorNamespace).
+// OLIVE_FRONTDOOR_KEY_FILE: 현관의 효과 서명 공개 키(PEM) 파일 경로(차트 값). OLIVE_V2_SIGNING_KEY_FILE: 감독의 v2 효과 서명 개인 키(PEM) 파일
+// 경로(Infisical에서 오는 Secret, v1 서명 키와 따로인 새 키, D-200). 이 셋은 실제 현관을 고를 때만 읽고, 그때 없거나 꼴이 틀리면 91이다.
+// 그 밖에서는 읽지 않는다(값이 있어도 보지 않는다).
+export const SUPERVISOR_OPTIONAL_ENV = [
+  "OLIVE_ACCOUNT_NAME",
+  "OLIVE_ACCOUNT_REVISION",
+  "OLIVE_PROFILE_REVISIONS",
+  "OLIVE_TEST_JOBS",
+  "OLIVE_TEST_FRONTDOOR",
+  "OLIVE_LIVE_FRONTDOOR",
+  "OLIVE_FRONTDOOR_NAMESPACE",
+  "OLIVE_FRONTDOOR_KEY_FILE",
+  "OLIVE_V2_SIGNING_KEY_FILE",
+] as const;
 
 // 파일 이름. 폴더는 환경이 주고 이름은 코드가 정한다. 장부 파일 이름은 장부 초기화 진입점과 함께 쓴다(ledger-path.ts).
 // 서명 키의 이름은 차트의 Secret 키 이름과 맞춰야 한다(차트 짝에서 맞춘다).
@@ -58,6 +89,9 @@ const SIGNING_KEY_FILE = "supervisor-signing.key";
 const LISTEN_HOST = "0.0.0.0";
 // 실행기 밖의 필수 이웃. 현관은 계약의 주체 이름, 관측 중계는 계약에 이름이 없어 이 값을 현관 조각(O08)과 맞춘다.
 const OTHER_PEERS = ["front-door", "observation-relay"] as const;
+// 실제 현관을 고를 때의 필수 이웃: 현관 하나(D-222). 현관 링크는 자기 행만 내므로 관측 중계가 남으면 2단계가 늘 peer_unconfirmed로 닫힌다.
+// 관측 중계가 감독에 붙는 길이 생기면 그 조각에서 다시 넣는다.
+const LIVE_OTHER_PEERS = [FRONT_DOOR_PEER] as const;
 
 // 운영 숫자의 임시값. 시험 클러스터의 실측 뒤 바꾼다.
 const TIMING: SupervisorSettings["timing"] = {
@@ -78,12 +112,23 @@ const CYCLE: SupervisorSettings["cycle"] = { judgeMs: limits.DISCONNECT_JUDGE_MS
 // 꼴이 틀린 값으로 뜨면 모든 실행기의 정책 대조가 mismatch가 되어 접수가 늘 닫힌다.
 const REVISION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-// frontDoor: 진입점이 조립에 넘길 현관 포트. absent(현관 전, 늘 모름)가 기본이고 test_double은 시험 현관 대역이다(frontDoorFor).
+// frontDoor: 진입점이 조립에 넘길 현관. absent(현관 전, 늘 모름)가 기본이고 test_double은 시험 현관 대역(frontDoorFor), live는 실제 현관이다.
+// live: 실제 현관일 때만 그 배포 값(네임스페이스, 키 파일 경로 둘). 키는 아직 읽지 않았다(liveFrontDoorFrom).
 // assignInputs: 배정 정책에 채운 배포 값의 요약(값은 싣지 않는다). 진입점이 기동 기록에 남긴다.
 export type EnvResult =
-  | { readonly ok: true; readonly settings: SupervisorSettings; readonly frontDoor: FrontDoorChoice; readonly assignInputs: AssignInputs }
+  | {
+      readonly ok: true;
+      readonly settings: SupervisorSettings;
+      readonly frontDoor: FrontDoorChoice;
+      readonly live: LiveFrontDoorEnv | null;
+      readonly assignInputs: AssignInputs;
+    }
   | { readonly ok: false; readonly name: string; readonly problem: "missing" | "invalid" };
-export type FrontDoorChoice = "absent" | "test_double";
+export type FrontDoorChoice = "absent" | "test_double" | "live";
+export interface LiveFrontDoorEnv {
+  readonly namespace: string;
+  readonly keyFiles: { readonly frontDoorKey: string; readonly seal: string };
+}
 export interface AssignInputs {
   readonly accountRevision: boolean;
   readonly profileRevisions: ProfileUse;
@@ -133,7 +178,21 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
   if (testFrontDoor !== "" && testFrontDoor !== "on" && testFrontDoor !== "off") return invalid("OLIVE_TEST_FRONTDOOR");
   // 이름은 글자까지 비교한다. "VM"·" vm"처럼 꼴부터 틀린 이름은 이 줄에 오기 전에 위 꼴 검사가 OLIVE_ENVIRONMENT로 거절한다(필수 이름이 먼저다).
   if (testFrontDoor === "on" && (testJobs !== "on" || registry.environment !== TEST_FRONT_DOOR_ENVIRONMENT)) return invalid("OLIVE_TEST_FRONTDOOR");
-  const frontDoor: FrontDoorChoice = testFrontDoor === "on" ? "test_double" : "absent";
+  // 실제 현관(D-87·D-202): 시험 클러스터 이름에서만, 대역과 함께가 아닐 때만 받는다. 이름 대조는 대역과 같은 상수·같은 글자 비교다.
+  const liveFrontDoor = env.OLIVE_LIVE_FRONTDOOR ?? "";
+  if (liveFrontDoor !== "" && liveFrontDoor !== "on" && liveFrontDoor !== "off") return invalid("OLIVE_LIVE_FRONTDOOR");
+  if (liveFrontDoor === "on" && (registry.environment !== TEST_FRONT_DOOR_ENVIRONMENT || testFrontDoor === "on")) return invalid("OLIVE_LIVE_FRONTDOOR");
+  let live: LiveFrontDoorEnv | null = null;
+  if (liveFrontDoor === "on") {
+    for (const name of ["OLIVE_FRONTDOOR_NAMESPACE", "OLIVE_FRONTDOOR_KEY_FILE", "OLIVE_V2_SIGNING_KEY_FILE"] as const) {
+      if ((env[name] ?? "") === "") return { ok: false, name, problem: "missing" };
+    }
+    const namespace = env.OLIVE_FRONTDOOR_NAMESPACE!;
+    if (frontDoorPairProblem(true, namespace) !== null) return invalid("OLIVE_FRONTDOOR_NAMESPACE");
+    for (const name of ["OLIVE_FRONTDOOR_KEY_FILE", "OLIVE_V2_SIGNING_KEY_FILE"] as const) if (!isAbsolute(env[name]!)) return invalid(name);
+    live = { namespace, keyFiles: { frontDoorKey: env.OLIVE_FRONTDOOR_KEY_FILE!, seal: env.OLIVE_V2_SIGNING_KEY_FILE! } };
+  }
+  const frontDoor: FrontDoorChoice = live !== null ? "live" : testFrontDoor === "on" ? "test_double" : "absent";
   // 시험 배정 값(O-D)은 시험 작업 넣기와 같은 시험 값에서만 쓴다. 운영 값에서는 null이고 실행 계획 없음·요청 한도 0·사실 모름이다.
   const testAssign = testJobs === "on" ? testAssignPolicy() : null;
   const assignment = assignmentFrom(targets, profileRevisions.value, policyRevision);
@@ -156,7 +215,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       // 판단의 기록은 [4바이트][머리][본문 ≤ RESULT_MAX_BYTES]다. 머리에 넉넉한 여유를 둔다.
       maxResultRecordBytes: limits.RESULT_MAX_BYTES + 4_096,
       registry,
-      otherPeers: OTHER_PEERS,
+      otherPeers: frontDoor === "live" ? LIVE_OTHER_PEERS : OTHER_PEERS,
       expectedPolicyRevision: policyRevision,
       credentials: {
         dir: value("OLIVE_ACCOUNTS_DIR"),
@@ -172,13 +231,14 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       // 고르기가 no_account로 보류하며 자격 참조를 묻지 않는다. 별칭만 있고 판이 없으면 자격 참조는 파일을 열기 전에 모름이다.
       // 실행 계획·요청 한도는 시험 값에서만 시험 숫자(runtime/test-assign.ts)이고, 배정 전 사실은 같은 시험 값에서만 조립이 시험 공급자로 채운다(testAssign).
       // 운영 값에서는 셋 다 비어 있다: 요청 한도 0은 planNext가 거절해 박자가 policy_rejected로 끝난다.
-      // 접수 출처는 시험 현관 대역일 때만 그 대역의 출처 하나를 관리자 요청으로 본다(D-109). 그 밖은 늘 모름이라 입력의 일을 보류한다.
+      // 접수 출처는 실제 현관이면 계약의 출처 이름 둘(admin·alert)을 그대로(frontDoorOriginOf), 시험 현관 대역이면 그 대역의 출처 하나를
+      // 관리자 요청으로 본다(D-109). 그 밖은 늘 모름이라 입력의 일을 보류한다.
       assign: {
         assignment: assignment.context,
         accounts: account.value === null ? [] : [account.value],
         plans: testAssign === null ? [] : testAssign.plans,
         queue: { alertMaxWaitMs: 60_000, requestBudget: testAssign === null ? { admin: 0, alert: 0 } : testAssign.requestBudget },
-        originOf: frontDoor === "test_double" ? testOriginOf : () => undefined,
+        originOf: frontDoor === "live" ? frontDoorOriginOf : frontDoor === "test_double" ? testOriginOf : () => undefined,
       },
       life: LIFE,
       cycle: CYCLE,
@@ -190,6 +250,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       testAssign: testAssign !== null,
     },
     frontDoor,
+    live,
     assignInputs: { accountRevision: revision !== null, profileRevisions: assignment.profile },
   };
 }
@@ -198,9 +259,45 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
 const absent = () => Promise.reject(new Error("front_door_absent"));
 const ABSENT_FRONT_DOOR: FrontDoorPorts = { stopAuthority: { latestStop: absent }, publications: { lookup: absent }, peers: { contracts: absent } };
 
-// 조립에 넘길 현관 포트. 시험 현관 대역은 settingsFromEnv가 시험 값에서만 test_double을 낸다.
+// 조립에 넘길 현관 포트. 시험 현관 대역은 settingsFromEnv가 시험 값에서만 test_double을 낸다. 실제 현관(live)은 포트가 아니라
+// liveFrontDoorFrom이 키를 읽어 만든다.
 export function frontDoorFor(choice: FrontDoorChoice): FrontDoorPorts {
   return choice === "test_double" ? testFrontDoorPorts() : ABSENT_FRONT_DOOR;
+}
+
+export type LiveFrontDoorResult =
+  | { readonly ok: true; readonly front: LiveFrontDoor }
+  | { readonly ok: false; readonly name: "OLIVE_FRONTDOOR_KEY_FILE" | "OLIVE_V2_SIGNING_KEY_FILE"; readonly reason: string };
+
+const KEY_ENV: Record<FrontDoorKeyName, "OLIVE_FRONTDOOR_KEY_FILE" | "OLIVE_V2_SIGNING_KEY_FILE"> = { frontDoorKey: "OLIVE_FRONTDOOR_KEY_FILE", seal: "OLIVE_V2_SIGNING_KEY_FILE" };
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+// 실제 현관의 키 두 파일을 읽어 조립에 넘길 현관을 만든다(D-200). 읽지 못했거나 비었거나 꼴이 틀리면 그 환경 이름과 사유만 돌려준다
+// (경로·키 내용은 싣지 않는다). 진입점은 이것을 91로 끝낸다: 키 없이 뜨면 현관의 모든 봉투가 unknown_sender라 붙어도 아무것도 되지 않는다.
+// 차례는 공개 키 → 개인 키이고 둘 다 읽은 뒤 꼴을 본다.
+export async function liveFrontDoorFrom(env: LiveFrontDoorEnv, readFile: (path: string) => Promise<Uint8Array>): Promise<LiveFrontDoorResult> {
+  const texts: Record<FrontDoorKeyName, string> = { frontDoorKey: "", seal: "" };
+  for (const key of ["frontDoorKey", "seal"] as const) {
+    let bytes: Uint8Array;
+    try {
+      bytes = await readFile(env.keyFiles[key]);
+    } catch {
+      return { ok: false, name: KEY_ENV[key], reason: "unreadable" };
+    }
+    if (!(bytes instanceof Uint8Array) || bytes.length === 0) return { ok: false, name: KEY_ENV[key], reason: "empty" };
+    try {
+      texts[key] = UTF8.decode(bytes);
+    } catch {
+      return { ok: false, name: KEY_ENV[key], reason: "not_utf8" };
+    }
+  }
+  try {
+    const keys = createFrontDoorKeys(texts.frontDoorKey, texts.seal);
+    return { ok: true, front: { kind: "live", namespace: env.namespace, seal: keys.seal, frontDoorKey: keys.frontDoorKey } };
+  } catch (error) {
+    if (error instanceof FrontDoorKeyError) return { ok: false, name: KEY_ENV[error.key], reason: error.reason };
+    return { ok: false, name: KEY_ENV.frontDoorKey, reason: "unreadable" };
+  }
 }
 
 const format = (event: string, fields?: LogFields) =>
@@ -289,7 +386,17 @@ async function main(): Promise<never> {
   // 시험 배정 값의 요약. 운영 값이면 mode=off·실행 계획 0·요청 한도 0이고 배정 전 사실은 모두 모름이다(README "시험 배정 값").
   const { plans, queue } = parsed.settings.assign;
   productionDeps.log("test_assign", { mode: parsed.settings.testAssign === true ? "on" : "off", plans: plans.length, requestBudget: `admin:${queue.requestBudget.admin},alert:${queue.requestBudget.alert}` });
-  const started = await bootSupervisor(parsed.settings, { ...productionDeps, frontDoor: frontDoorFor(parsed.frontDoor) }, stop.signal);
+  // 실제 현관은 키 두 파일을 읽어야 만든다. 읽기·꼴 실패는 설정 오류(91)다: 빈 키로 뜨지 않는다.
+  let frontDoor: FrontDoorSource = frontDoorFor(parsed.frontDoor);
+  if (parsed.live !== null) {
+    const loaded = await liveFrontDoorFrom(parsed.live, (path) => readFile(path));
+    if (!loaded.ok) {
+      console.error(`olive supervisor ${pkg.version}: 환경 ${loaded.name}의 키를 쓸 수 없다(${loaded.reason})`);
+      process.exit(SUPERVISOR_EXIT.config);
+    }
+    frontDoor = loaded.front;
+  }
+  const started = await bootSupervisor(parsed.settings, { ...productionDeps, frontDoor }, stop.signal);
   if (!started.ok) {
     console.error(`olive supervisor ${pkg.version}: 기동 단계 ${started.step}에서 멈췄다(${started.reason})`);
     process.exit(started.code);

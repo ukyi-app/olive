@@ -1,7 +1,8 @@
 // 실제 현관을 고른 조립(boot.ts의 LiveFrontDoor): 연결마다 현관 링크(같은 장부 시계·조립의 접수 문·장부 nonce·프로세스에 하나인 처리기),
 // 복원 포트·2단계 이웃 행을 그 링크로, D-221의 래치 예외(정지 준비·정지 확정은 닫힌 채 계속, 풀기 확정만 100, 그 밖의 폐기는 96),
 // 풀기 확정의 바로 답을 실은 뒤에만 끝내기, 풀기 거절 까닭의 기록, D-222의 필수 이웃. 장부는 실제 임시 장부, 서버는 가짜, 현관 수신은
-// 시험이 쥔 대역(링크는 조립이 넘긴 createLink로 만든다), 현관 봉투는 시험 키로 계약의 seal이 봉한다.
+// 시험이 쥔 대역(링크는 조립이 넘긴 createLink로 만든다), 현관 봉투는 시험 키로 계약의 seal이 봉한다. 복원 단계의 현관 답(링크의 답 기다림이
+// 단계 기한보다 짧음, 현관이 바뀔 때 옛 링크의 물음)도 여기서 본다. 실제 TLS 위의 한 바퀴는 boot-frontdoor-loopback.test.ts다.
 import { describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { type Envelope, FRONTDOOR_CONTRACT } from "../../../src/contract/v2/index.ts";
@@ -23,6 +24,10 @@ interface Front {
   // 현관의 권위 정지 기록(감독이 stop_record_lookup으로 물으면 이 값으로 답한다).
   record: { state: "absent" } | { state: "recorded"; generation: number; stopped: boolean };
   link: FrontDoorLink | null;
+  // 거짓이면 감독의 정지 기록 조회에 답하지 않는다(붙었지만 멎은 현관).
+  answerLookups: boolean;
+  // 감독이 실은 봉투의 동작을 연결 차례(1부터)와 함께 적는다.
+  readonly sentOn: [number, string][];
   connect(): Promise<FrontDoorLink>;
   effect(action: string, body: Record<string, unknown>): Promise<unknown>;
 }
@@ -32,7 +37,10 @@ const flushAll = async (w: World) => {
 };
 
 // 실제 현관을 고른 세계. 현관 수신은 시험이 쥔 대역이고, 링크는 조립이 넘긴 createLink(조립의 배선 그대로)로 만든다.
-function frontWorld(over: { otherPeers?: string[]; namespace?: string } = {}): Front {
+// 단계 기한은 링크의 답 기다림 여유(5초)보다 길어야 실제 현관을 받는다(boot.ts의 FRONT_REPLY_MARGIN_MS).
+const STEP_WAIT_MS = 8_000;
+
+function frontWorld(over: { otherPeers?: string[]; namespace?: string; restoreStepWaitMs?: number } = {}): Front {
   const supervisor = generateKeyPairSync("ed25519");
   const front = generateKeyPairSync("ed25519");
   const live: LiveFrontDoor = {
@@ -42,6 +50,7 @@ function frontWorld(over: { otherPeers?: string[]; namespace?: string } = {}): F
     frontDoorKey: () => front.publicKey,
   };
   let createLink: ((send: FrontDoorSend) => FrontDoorLink) | null = null;
+  let connections = 0;
   const state = {} as Front;
   const receiver: FrontDoorReceiver = {
     admit: () => {
@@ -53,7 +62,10 @@ function frontWorld(over: { otherPeers?: string[]; namespace?: string } = {}): F
     close: () => {},
   };
   const w = world({
-    settings: { otherPeers: over.otherPeers ?? ["front-door"] },
+    settings: {
+      otherPeers: over.otherPeers ?? ["front-door"],
+      timing: { beatEveryMs: 100, beatWaitMs: 1_000, restoreStepWaitMs: over.restoreStepWaitMs ?? STEP_WAIT_MS, startupWaitMs: 500, stopWaitMs: 700 },
+    },
     deps: { frontDoor: live },
     makers: {
       frontDoorReceiver: (options) => {
@@ -75,13 +87,18 @@ function frontWorld(over: { otherPeers?: string[]; namespace?: string } = {}): F
     hold: null,
     record: { state: "recorded", generation: 3, stopped: false },
     link: null,
+    answerLookups: true,
+    sentOn: [],
     async connect() {
       if (createLink === null) throw new Error("수신을 만들지 않았다");
+      connections += 1;
+      const connection = connections;
       const made: FrontDoorLink = createLink((envelope) => {
         state.sent.push(envelope);
+        state.sentOn.push([connection, envelope.header.action]);
         w.trace.push(`front_send:${envelope.header.action}`);
-        // 감독의 정지 기록 조회에는 현관이 곧바로 답한다.
-        if (envelope.header.action === "stop_record_lookup") {
+        // 감독의 정지 기록 조회에는 현관이 곧바로 답한다(answerLookups가 거짓이면 답하지 않는다).
+        if (envelope.header.action === "stop_record_lookup" && state.answerLookups) {
           const reply = seal("stop_record", { in_reply_to: envelope.header.request_id, record: state.record });
           queueMicrotask(() => void made.receive(reply));
         }
@@ -244,6 +261,35 @@ describe("D-221: 현관의 정지는 닫힌 채 계속, 풀기 확정만 100, �
     expect(f.w.trace.lastIndexOf("front_send:job_status")).toBeLessThan(f.w.trace.indexOf("server_close"));
   });
 
+  test("풀기 확정의 답을 붙잡은 동안 둘째 연결이 인사해도(다른 봉투의 receive가 돌아와도) 끝내지 않는다. 그 답 쓰기가 끝난 뒤에만 100", async () => {
+    const f = frontWorld();
+    const running = await started(f);
+    await untilOpen(f.w);
+    await stopAt(f, 4);
+    await f.effect("release_prepare", { job_id: randomUUID(), stop_generation: 4 });
+    const commit = { job_id: randomUUID(), stop_generation: 4, execution_generation: 2 };
+    let release!: () => void;
+    const written = new Promise<void>((resolve) => (release = resolve));
+    f.hold = (envelope) => ((envelope.body as { job_id?: unknown }).job_id === commit.job_id ? written : undefined);
+    const ended: { code: number | null } = { code: null };
+    void running.done.then((value) => (ended.code = value));
+    const inbound = f.effect("release_commit", commit);
+    await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    expect(f.w.captured.frontEffects![0]!.value.restart()).toMatchObject({ jobId: commit.job_id });
+    // 둘째 연결의 인사(조립이 감싼 receive가 handshake로 돌아온다)는 그 풀기 확정의 끝이 아니다.
+    await f.connect();
+    for (let i = 0; i < 5; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    await flushAll(f.w);
+    expect(ended.code).toBeNull();
+    expect(f.w.events.some((e) => e.event === "shutdown_called")).toBe(false);
+    release();
+    expect(await inbound).toMatchObject({ kind: "effect", status: { state: "confirmed", result: { outcome: "released" } }, sent: true });
+    for (let i = 0; i < 3 && ended.code === null; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    await flushAll(f.w);
+    expect(ended.code).toBe(SUPERVISOR_EXIT.frontdoor_restart);
+    expect(fatal(f.w)).toBeNull();
+  });
+
   test("풀기 확정의 끝 차례가 실패하면(서버 닫기 실패) 지금처럼 96으로 덮는다", async () => {
     const f = frontWorld();
     const running = await started(f);
@@ -262,11 +308,15 @@ describe("D-221: 현관의 정지는 닫힌 채 계속, 풀기 확정만 100, �
     const f = frontWorld();
     const running = await started(f);
     await untilOpen(f.w);
+    // 끝나기를 기다리지 않고 코드를 받는다: 래치의 예외가 넓어지면 감독이 끝나지 않으므로 시간 초과가 아니라 아래 단언으로 실패한다.
+    const ended: { code: number | null } = { code: null };
+    void running.done.then((value) => (ended.code = value));
     const applied = f.w.opened!.applyStop({ generation: 9, stopped: true, now: f.w.wall });
     expect(applied.ok).toBe(true);
-    for (let i = 0; i < 3; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
-    expect(await running.done).toBe(SUPERVISOR_EXIT.fatal);
+    for (let i = 0; i < 5 && ended.code === null; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    await flushAll(f.w);
     expect(fatal(f.w)).toEqual({ reason: "intake_discarded" });
+    expect(ended.code).toBe(SUPERVISOR_EXIT.fatal);
     expect(f.w.events.some((e) => e.event === "front_door_closed_intake")).toBe(false);
   });
 
@@ -287,6 +337,61 @@ describe("D-221: 현관의 정지는 닫힌 채 계속, 풀기 확정만 100, �
   });
 });
 
+describe("복원 단계의 현관 답(링크의 답 기다림 < 단계 기한)", () => {
+  test("링크의 답 기다림은 단계 기한 − 5초다", async () => {
+    const f = frontWorld();
+    const running = await started(f);
+    expect(f.w.captured.frontLinks![0]!.deps.replyWaitMs).toBe(STEP_WAIT_MS - 5_000);
+    expect(await running.stop()).toBe(0);
+  });
+
+  test("붙었지만 답하지 않는 현관: 링크의 기다림이 단계 기한보다 먼저 끝나 1단계는 모름이고 같은 단계를 다시 부른다(96 아님). 답하기 시작하면 연다", async () => {
+    const f = frontWorld();
+    f.answerLookups = false;
+    const running = await started(f);
+    const ended: { code: number | null } = { code: null };
+    void running.done.then((value) => (ended.code = value));
+    // 단계 기한(8초)을 세 번 넘길 만큼 흘린다.
+    for (let i = 0; i < 25; i += 1) await f.w.time.advance(1_000);
+    await flushAll(f.w);
+    expect(fatal(f.w)).toBeNull();
+    expect(ended.code).toBeNull();
+    expect(f.sent.filter((e) => e.header.action === "stop_record_lookup").length).toBeGreaterThanOrEqual(3);
+    expect(f.w.events.filter((e) => e.event === "restore_retry").map((e) => e.fields)).toEqual([{ step: 1 }]);
+    f.answerLookups = true;
+    await untilOpen(f.w);
+    expect(await running.stop()).toBe(0);
+  });
+
+  test("현관이 바뀔 때: 1단계 답을 붙잡은 채 둘째 연결이 붙고 옛 링크가 닫히면 그 물음은 모름(restore_retry 1, fatal 없음)이고, 다음 주기에 새 링크로 1단계를 마친다", async () => {
+    const f = frontWorld();
+    f.answerLookups = false;
+    const result = await f.w.boot();
+    if (!result.ok) throw new Error("기동 실패");
+    const first = await f.connect();
+    await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    expect(f.sentOn.filter(([, action]) => action === "stop_record_lookup")).toEqual([[1, "stop_record_lookup"]]);
+    const askedAt = f.w.time.monoNow();
+    f.answerLookups = true;
+    await f.connect();
+    // 수신이 옛 연결을 닫으면(superseded) 그 링크를 close()한다.
+    first.close();
+    await flushAll(f.w);
+    await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    await flushAll(f.w);
+    // 옛 링크의 물음은 닫힘(disconnected)으로 끝났다: 링크의 답 기다림(3초)이 지나기 전에 다시 부른 1단계가 새 링크(둘째 연결)로 물어 마쳤다.
+    expect(f.w.time.monoNow() - askedAt).toBeLessThan(STEP_WAIT_MS - 5_000);
+    expect(f.sentOn.filter(([, action]) => action === "stop_record_lookup").map(([connection]) => connection)).toEqual([1, 2]);
+    expect(f.w.events.some((e) => e.event === "restore_step" && e.fields.step === 1)).toBe(true);
+    // 1단계의 모름은 한 줄이다(같은 단계의 되풀이는 기록을 다시 남기지 않는다: 연결 전 첫 시도와 이 닫힘이 같은 줄).
+    expect(f.w.events.filter((e) => e.event === "restore_retry").map((e) => e.fields)).toEqual([{ step: 1 }]);
+    expect(fatal(f.w)).toBeNull();
+    await untilOpen(f.w);
+    expect(fatal(f.w)).toBeNull();
+    expect(await result.running.stop()).toBe(0);
+  });
+});
+
 describe("풀기 거절의 까닭과 D-222", () => {
   test("풀기를 refused로 확정하면 처음 걸린 조건을 기록 한 줄로 남긴다(계약 결과는 refused 그대로)", async () => {
     const f = frontWorld();
@@ -302,14 +407,16 @@ describe("풀기 거절의 까닭과 D-222", () => {
     expect(await running.stop()).toBe(0);
   });
 
-  test("D-222: 실제 현관이면 필수 이웃은 현관 하나다. 관측 중계가 남았거나 네임스페이스 꼴이 틀리면 파일을 읽기 전에 91", async () => {
+  test("D-222: 실제 현관이면 필수 이웃은 현관 하나다. 관측 중계가 남았거나 네임스페이스 꼴이 틀리거나 단계 기한이 답 기다림 여유(5초) 이하면 파일을 읽기 전에 91", async () => {
     for (const [over, reason] of [
       [{ otherPeers: ["front-door", "observation-relay"] }, "otherPeers"],
       [{ otherPeers: [] }, "otherPeers"],
       [{ otherPeers: ["observation-relay"] }, "otherPeers"],
       [{ namespace: "Bad_NS" }, "frontDoor.namespace"],
+      // 링크의 답 기다림(단계 기한 − 5초)이 양수가 아니면 붙었지만 멎은 현관이 단계 기한(96)에 먼저 걸린다.
+      [{ restoreStepWaitMs: 5_000 }, "timing.restoreStepWaitMs"],
     ] as const) {
-      const f = frontWorld(over as { otherPeers?: string[]; namespace?: string });
+      const f = frontWorld(over as { otherPeers?: string[]; namespace?: string; restoreStepWaitMs?: number });
       expect(await f.w.boot()).toEqual({ ok: false, step: "config", code: SUPERVISOR_EXIT.config, reason });
       expect(f.w.trace.filter((item) => item.startsWith("read:"))).toEqual([]);
     }
