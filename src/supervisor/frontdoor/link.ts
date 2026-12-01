@@ -2,8 +2,9 @@
 // 계약 모듈(src/contract/v2/)은 상태를 갖지 않으므로 그 문맥을 연결마다 여기서 든다(v2.md "구현이 지킬 것").
 //
 // 이 모듈이 하는 것: 현관의 인사에 답하고 연결의 인사 상태를 정한다. 복원에 필요한 두 가지를 현관에 묻는다(권위 정지 기록,
-// 작업 결과). 현관의 효과와 조회는 검증만 하고 처리하지 않는다: 답하지 않으므로 현관에는 답 없음(모름)으로 남고, 효과가 적용됐다고
-// 읽힐 길이 없다. 처리기와 작업 기록은 이 파일 밖의 일이다.
+// 작업 결과). 현관의 조회 둘(job_lookup, execution_generation_lookup)에는 장부 읽기 포트(answers)의 값으로 답한다.
+// 현관의 효과와 후보 내용 조회는 검증만 하고 처리하지 않는다: 답하지 않으므로 현관에는 답 없음(모름)으로 남고, 효과가 적용됐다고
+// 읽힐 길이 없다. 효과 처리기와 작업 기록의 쓰기는 이 파일 밖의 일이다.
 // 하지 않는 것: 바이트 틀(크기 상한·중복 키)과 TLS, 재접속, 키의 출처(D-68 미정). 키와 서명은 포트로 받는다.
 //
 // 함정: 후보 판이다(D-87). 이 모듈이 있다고 실제 연결을 켜도 된다는 뜻이 아니다.
@@ -21,6 +22,7 @@ import {
   limits,
   type NoAnswerCause,
   type NonceStore,
+  publicationLookupOf,
   type RejectReason,
   type SealInput,
   type StopRecord,
@@ -36,6 +38,14 @@ import type { FrontDoorRecoveryQueries, PublicationReply, StopLedgerReply } from
 export const FRONT_DOOR_PEER = "front-door";
 
 const NONCE_BYTES = 16;
+
+// 현관의 조회에 줄 값. 던지면 모름으로 본다.
+export interface FrontDoorAnswers {
+  // 현관이 낸 작업 하나의 결과(계약의 JobStatus). 같은 job_id에 동작이나 request_digest가 다르게 기록돼 있으면 confirmed가 아니어야 한다.
+  jobStatus(job: JobRef): JobStatus;
+  // 장부의 지금 실행 세대(run_epoch). 모르면 undefined이고 감독은 답하지 않는다(계약에 모름의 답이 없다).
+  executionGeneration(): number | undefined;
+}
 
 export interface FrontDoorLinkDeps {
   // 장부 시계(Unix epoch 밀리초). 받는 봉투의 시한 대조와 보내는 봉투의 issued_at에 쓴다.
@@ -55,6 +65,8 @@ export interface FrontDoorLinkDeps {
   readonly nonces: NonceStore;
   // 봉투 하나를 이 연결에 싣는다. 던지거나 거절하면 실리지 않은 것으로 본다.
   readonly send: (envelope: Envelope) => void | Promise<void>;
+  // 현관의 조회에 줄 값. 장부를 읽는 구현은 answers.ts의 ledgerAnswers다.
+  readonly answers: FrontDoorAnswers;
   // ms 뒤에 fire를 한 번 부른다. 돌려준 함수는 취소다.
   readonly setTimer: (ms: number, fire: () => void) => () => void;
   // 보낸 요청 하나의 답을 기다리는 시간. 지나면 그 물음은 timeout(모름)이다.
@@ -68,13 +80,16 @@ export interface FrontDoorLinkDeps {
 //   전송 연결은 이 모듈이 쥐지 않으므로 조립이 닫는다.
 // - answered: 이 연결에서 기다리던 요청의 답이었다.
 // - late: 답으로 검증됐지만 검증을 마치기 전에 그 기다림이 끝났다(시간 초과·닫힘). 버린다.
-// - unhandled: 받아도 되는 봉투지만 이 모듈에 처리기가 없다(현관의 효과와 조회). 답하지 않는다.
+// - replied: 현관의 조회(job_lookup·execution_generation_lookup)였다. sent는 답 봉투를 실었는가. false면(실행 세대를 모름, 봉하기·싣기
+//   실패, 그 사이 닫힘) 현관에는 답 없음(모름)이다.
+// - unhandled: 받아도 되는 봉투지만 이 모듈에 처리기가 없다(현관의 효과와 후보 내용 조회). 답하지 않는다.
 // - closed: 닫힌 연결이라 검증하지 않았다(nonce를 쓰지 않는다).
 // - failed: 검증하다 예외가 났다(nonce 저장소 등). 받지 않은 것으로 본다.
 export type Inbound =
   | { readonly kind: "rejected"; readonly reason: RejectReason }
   | { readonly kind: "handshake"; readonly state: Exclude<HandshakeState, "none">; readonly replied: boolean }
   | { readonly kind: "answered"; readonly action: string }
+  | { readonly kind: "replied"; readonly action: string; readonly sent: boolean }
   | { readonly kind: "late"; readonly action: string }
   | { readonly kind: "unhandled"; readonly action: string; readonly job: JobRef | null }
   | { readonly kind: "closed" }
@@ -210,7 +225,49 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
       waiting.settle({ answered: true, body: verified.body });
       return { kind: "answered", action: verified.action };
     }
+    if (verified.class === "query" && isAnsweredQuery(verified.action)) {
+      const answer = answerOf(verified.action, verified.body, verified.header.request_id);
+      let sent = false;
+      if (answer !== undefined && !closed) {
+        try {
+          sent = await sealAndSend(answer.action, requestIdFrom(deps.random), answer.body);
+        } catch {
+          sent = false;
+        }
+      }
+      return { kind: "replied", action: verified.action, sent };
+    }
     return { kind: "unhandled", action: verified.action, job: verified.job };
+  }
+
+  // 이 모듈이 답하는 현관의 조회. 후보 내용 조회(candidate_fetch)는 아직 처리기가 없다.
+  function isAnsweredQuery(action: string): boolean {
+    return action === "job_lookup" || action === "execution_generation_lookup";
+  }
+
+  // 현관의 조회 하나에 줄 답. undefined면 답하지 않는다.
+  // job_lookup: 물은 작업(job_id·동작·request_digest)을 그대로 되풀이하고 상태만 장부에서 얻는다. 포트가 던지면 unknown이다(지어내지 않는다).
+  // execution_generation_lookup: 실행 세대가 1 이상 안전 정수일 때만 답한다. 계약에 모름의 답이 없으므로 모르면 답하지 않는다.
+  function answerOf(action: string, body: unknown, inReplyTo: string): { action: string; body: unknown } | undefined {
+    if (action === "job_lookup") {
+      const asked = body as JobRef;
+      const job: JobRef = { job_id: asked.job_id, action: asked.action, request_digest: asked.request_digest };
+      let status: JobStatus;
+      try {
+        status = deps.answers.jobStatus({ ...job });
+      } catch {
+        status = { state: "unknown" };
+      }
+      return { action: "job_status", body: { in_reply_to: inReplyTo, ...job, status } };
+    }
+    let generation: number | undefined;
+    try {
+      generation = deps.answers.executionGeneration();
+    } catch {
+      generation = undefined;
+    }
+    if (!Number.isSafeInteger(generation) || (generation as number) < 1) return undefined;
+    return { action: "execution_generation_reply", body: { in_reply_to: inReplyTo, generation } };
   }
 
   // 이 모듈이 기다리는 답 동작. 감독이 보내는 요청은 stop_record_lookup과 job_lookup뿐이다.
@@ -298,9 +355,14 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
 // ---- 복원기의 포트로 잇기 ----
 // 조립은 지금 붙어 있는 현관 연결을 current로 준다(없으면 undefined). 연결마다 새 FrontDoorLink가 생기므로 포트는 부를 때마다 고른다.
 
-// 권위 정지 기록과 게시 조회를 recovery.ts의 질의로 옮긴다. recoveryPorts(linkRecoveryQueries(current))가 복원기의 두 포트다.
-// 가장 큰 함정: 답을 받지 못한 것을 confirmed_absent로 바꾸지 않는다. confirmed_absent는 현관이 서명해 답한 absent 하나에서만 나온다.
-export function linkRecoveryQueries(current: () => FrontDoorLink | undefined): FrontDoorRecoveryQueries {
+// 게시 작업의 원 요청: 감독이 낸 publication_candidate의 job_id·동작·request_digest. 장부에 없으면 undefined다.
+// 장부를 읽는 구현은 answers.ts의 ledgerPublicationRequests다.
+export type PublicationRequestOf = (frontJobId: string) => JobRef | undefined;
+
+// 권위 정지 기록과 게시 조회를 recovery.ts의 질의로 옮긴다. recoveryPorts(linkRecoveryQueries(current, publicationRequest))가 복원기의 두 포트다.
+// 가장 큰 함정: 답을 받지 못한 것을 confirmed_absent나 not_posted로 바꾸지 않는다. confirmed_absent는 현관이 서명해 답한 absent,
+// not_posted는 현관이 확정한 not_posted 하나에서만 나온다.
+export function linkRecoveryQueries(current: () => FrontDoorLink | undefined, publicationRequest: PublicationRequestOf): FrontDoorRecoveryQueries {
   return {
     async readStopLedger(): Promise<StopLedgerReply> {
       const link = current();
@@ -311,10 +373,27 @@ export function linkRecoveryQueries(current: () => FrontDoorLink | undefined): F
       if (record.state === "absent") return { kind: "confirmed_absent" };
       return { kind: "recorded", generation: record.generation, stopped: record.stopped };
     },
-    // 게시 조회는 늘 모름이다. job_lookup에는 원 요청(publication_candidate)의 request_digest가 필요한데, 장부의 게시 연결은
-    // 그 값을 갖지 않는다(frontJobId·candidateDigest·runId뿐). 다른 digest로 물으면 현관이 reply로 다른 작업을 확정할 수 없으므로 묻지 않는다.
-    async lookupPublication(): Promise<PublicationReply> {
-      return { kind: "no_response" };
+    // 게시 조회는 장부에 적힌 원 요청(publication_candidate)의 request_digest로 묻는다. 원 요청이 없거나 그 작업이 아니면 묻지 않고
+    // 모름이다: 다른 digest로 물으면 현관은 다른 작업을 확정할 수 없으므로(같은 ID 다른 digest는 confirmed가 아니다) 답이 쓸모없다.
+    async lookupPublication(frontJobId: string): Promise<PublicationReply> {
+      const link = current();
+      if (link === undefined) return { kind: "no_response" };
+      let job: JobRef | undefined;
+      try {
+        job = publicationRequest(frontJobId);
+      } catch {
+        job = undefined;
+      }
+      if (job === undefined || job.job_id !== frontJobId || job.action !== "publication_candidate") return { kind: "no_response" };
+      const outcome = await link.lookupJob({ job_id: job.job_id, action: job.action, request_digest: job.request_digest });
+      if (!outcome.answered) return outcome.cause === "reply_rejected" ? { kind: "malformed" } : { kind: outcome.cause };
+      try {
+        const found = publicationLookupOf(outcome);
+        return found.kind === "pending" ? { kind: "pending" } : { kind: "confirmed", outcome: found.outcome };
+      } catch {
+        // 현관이 unknown이라 답했거나(현관도 모름) 확정 결과의 꼴이 틀렸다. 둘 다 모름이다.
+        return outcome.status.state === "unknown" ? { kind: "no_response" } : { kind: "malformed" };
+      }
     },
   };
 }
