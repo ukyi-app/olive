@@ -10,6 +10,7 @@ import {
   type GenerationAuthorities,
   type HandshakeState,
   type JobRef,
+  type JobStatus,
   type NonceStore,
   SealError,
   type VerifyContext,
@@ -20,6 +21,7 @@ import {
   createNonceBook,
   type FrontDoorAnswers,
   type FrontDoorLink,
+  type FrontDoorEffects,
   type Inbound,
   linkFrontPeers,
   linkRecoveryQueries,
@@ -37,6 +39,13 @@ const UNKNOWN: GenerationAuthorities = { stop: { known: false }, execution: { kn
 // 장부를 쓰지 않는 시험의 답 포트: 작업은 늘 unknown, 실행 세대는 모름(답하지 않음). 게시 원 요청은 없다.
 const NO_ANSWERS: FrontDoorAnswers = { jobStatus: () => ({ state: "unknown" }), executionGeneration: () => undefined };
 const NO_PUBLICATIONS: PublicationRequestOf = () => undefined;
+// 처리기 없는 시험의 효과 포트: 늘 던진다(답 없음).
+const NO_EFFECTS: FrontDoorEffects = {
+  apply: () => {
+    throw new Error("no_effects");
+  },
+};
+const isEffect = (action: string) => FRONTDOOR_CONTRACT.actions[action]?.class === "effect";
 
 type Expect = { ok: true; handshake_after: string | null } | { ok: false; reason: string };
 interface Fixture {
@@ -94,6 +103,7 @@ interface HarnessOptions {
   nonces?: NonceStore;
   send?: (envelope: Envelope) => void | Promise<void>;
   answers?: FrontDoorAnswers;
+  effects?: FrontDoorEffects;
 }
 
 function harness(options: HarnessOptions = {}): Harness {
@@ -123,6 +133,7 @@ function harness(options: HarnessOptions = {}): Harness {
       };
     },
     answers: options.answers ?? NO_ANSWERS,
+    effects: options.effects ?? NO_EFFECTS,
     replyWaitMs: 5_000,
   });
   return { link, sent, timers, supervisorKey: supervisor.publicKey, queueRequestId: (uuid) => queued.push(uuidBytes(uuid)) };
@@ -216,7 +227,7 @@ test("표본 재생: 감독이 받는 표본 83개 가운데 연결이 상태를
     expect(got, f.name).toEqual(f.expect);
     if (f.expect.ok) {
       // 받아들인 것은 넷 중 하나다: 인사, 연결이 기다리던 답, 답하는 현관의 조회(job_lookup·execution_generation_lookup),
-      // 처리기가 없는 효과·후보 조회(답하지 않음).
+      // 효과(처리기 포트에 넘김. 이 시험의 포트는 던져 답하지 않음), 처리기가 없는 후보 조회(답하지 않음).
       const action = f.message.header.action;
       const kind =
         action === "handshake"
@@ -225,7 +236,9 @@ test("표본 재생: 감독이 받는 표본 83개 가운데 연결이 상태를
             ? "answered"
             : action === "job_lookup" || action === "execution_generation_lookup"
               ? "replied"
-              : "unhandled";
+              : isEffect(action)
+                ? "effect"
+                : "unhandled";
       expect(result.kind, f.name).toBe(kind);
       accepted += 1;
     }
@@ -326,9 +339,9 @@ test("정책이 어긋난 연결: 정지의 준비·확정과 뜻이 고정된 �
       // 답하는 조회 둘: 작업 조회는 늘 답하고(장부 없는 답 포트라 unknown), 실행 세대 조회는 모르는 값이라 답하지 않는다.
       const replied: Inbound | null = action === "job_lookup" ? { kind: "replied", action, sent: true } : action === "execution_generation_lookup" ? { kind: "replied", action, sent: false } : null;
       if (replied !== null) expect(result, `${action} ${theirs}`).toEqual(replied);
-      else if (theirs === POLICY || duringMismatch) expect(result.kind, `${action} ${theirs}`).toBe("unhandled");
+      else if (theirs === POLICY || duringMismatch) expect(result.kind, `${action} ${theirs}`).toBe(isEffect(action) ? "effect" : "unhandled");
       else expect(result, `${action} ${theirs}`).toEqual({ kind: "rejected", reason: "policy_mismatch" });
-      // 처리기가 없는 것은 답을 싣지 않는다(인사의 답 하나뿐). 작업 조회만 job_status를 하나 더 싣는다.
+      // 처리기가 던진 효과와 처리기가 없는 조회는 답을 싣지 않는다(인사의 답 하나뿐). 작업 조회만 job_status를 하나 더 싣는다.
       expect([action, theirs, h.sent.map((e) => e.header.action)]).toEqual([action, theirs, replied?.sent === true ? ["handshake_reply", "job_status"] : ["handshake_reply"]]);
     }
   }
@@ -597,14 +610,16 @@ test("nonce 저장소가 던지거나 거절하면 failed이고 받지 않은 �
   }
 });
 
-test("처리기가 없는 효과의 unhandled.job은 본문의 job_id·동작·봉투의 body_digest이고, 처리기가 없는 조회(후보 내용)에는 job이 없다(null)", async () => {
+test("처리기가 던진 효과는 status: null로 답을 싣지 않고, effect.job은 본문의 job_id·동작·봉투의 body_digest다. 처리기가 없는 조회(후보 내용)는 unhandled(job null)다", async () => {
   const prepare = fixture("accept/stop-prepare");
   const h = await linked(POLICY, { authority: () => ({ intakeOpen: true, generations: prepare.context.generations }) });
   const effect = fromFrontDoor(h.front, "stop_prepare", prepare.message.body);
   expect(await h.link.receive(effect)).toEqual({
-    kind: "unhandled",
+    kind: "effect",
     action: "stop_prepare",
     job: { job_id: (prepare.message.body as { job_id: string }).job_id, action: "stop_prepare", request_digest: effect.header.body_digest },
+    status: null,
+    sent: false,
   });
   const fetch = fixture("accept/candidate-fetch");
   expect(await h.link.receive(fromFrontDoor(h.front, "candidate_fetch", fetch.message.body))).toEqual({
@@ -612,4 +627,69 @@ test("처리기가 없는 효과의 unhandled.job은 본문의 job_id·동작·�
     action: "candidate_fetch",
     job: null,
   });
+  expect(h.sent.map((e) => e.header.action)).toEqual(["handshake_reply"]);
+});
+
+test("효과의 바로 답: 처리기의 결과를 job_status로 싣고(in_reply_to = 효과의 request_id, 작업은 검증기가 원본에서 읽은 값), 현관이 계약대로 받는다. 싣기 실패는 sent: false", async () => {
+  const f = fixture("accept/input-cancel");
+  const seen: unknown[] = [];
+  const out: Envelope[] = [];
+  let fail = false;
+  const h = await linked(POLICY, {
+    authority: () => ({ intakeOpen: true, generations: f.context.generations }),
+    effects: {
+      apply: async (effect) => {
+        seen.push(effect);
+        return { state: "confirmed", result: { outcome: "not_found" } };
+      },
+    },
+    send: (envelope) => {
+      if (fail && envelope.header.action === "job_status") throw new Error("send");
+      out.push(envelope);
+    },
+  });
+  const effect = fromFrontDoor(h.front, "input_cancel", f.message.body);
+  const job = { job_id: (f.message.body as { job_id: string }).job_id, action: "input_cancel", request_digest: effect.header.body_digest };
+  const status: JobStatus = { state: "confirmed", result: { outcome: "not_found" } };
+  expect(await h.link.receive(effect)).toEqual({ kind: "effect", action: "input_cancel", job, status, sent: true });
+  expect(seen).toEqual([{ action: "input_cancel", body: f.message.body, job }]);
+  expect(out.map((e) => e.header.action)).toEqual(["handshake_reply", "job_status"]);
+  const reply = out.at(-1) as Envelope;
+  expect(reply.body).toEqual({ in_reply_to: effect.header.request_id, ...job, status });
+  const ctx = frontDoorContext(h.supervisorKey, "agreed", { [effect.header.request_id]: { action: "input_cancel", job } });
+  expect((await FRONTDOOR_CONTRACT.verify(reply, ctx)).ok).toBe(true);
+  fail = true;
+  const again = fromFrontDoor(h.front, "input_cancel", f.message.body);
+  expect(await h.link.receive(again)).toEqual({ kind: "effect", action: "input_cancel", job, status, sent: false });
+  // 닫힌 연결은 검증도 처리도 하지 않는다.
+  h.link.close();
+  expect(await h.link.receive(fromFrontDoor(h.front, "input_cancel", f.message.body))).toEqual({ kind: "closed" });
+  expect(seen.length).toBe(2);
+});
+
+test("검증하는 사이 연결이 닫힌 효과는 처리기에 넘기지 않는다: 처리기 호출 0, status: null, job_status를 싣지 않는다", async () => {
+  const f = fixture("accept/input-cancel");
+  const gate = heldNonces();
+  const seen: unknown[] = [];
+  const h = await linked(POLICY, {
+    nonces: gate.store,
+    authority: () => ({ intakeOpen: true, generations: f.context.generations }),
+    effects: {
+      apply: async (effect) => {
+        seen.push(effect);
+        return { state: "confirmed", result: { outcome: "not_found" } };
+      },
+    },
+  });
+  gate.hold();
+  const effect = fromFrontDoor(h.front, "input_cancel", f.message.body);
+  const answer = h.link.receive(effect);
+  await flush();
+  expect(gate.waiting()).toBe(1);
+  h.link.close();
+  gate.release();
+  const job = { job_id: (f.message.body as { job_id: string }).job_id, action: "input_cancel", request_digest: effect.header.body_digest };
+  expect(await answer).toEqual({ kind: "effect", action: "input_cancel", job, status: null, sent: false });
+  expect(seen).toEqual([]);
+  expect(h.sent.map((e) => e.header.action)).toEqual(["handshake_reply"]);
 });

@@ -3,8 +3,8 @@
 //
 // 이 모듈이 하는 것: 현관의 인사에 답하고 연결의 인사 상태를 정한다. 복원에 필요한 두 가지를 현관에 묻는다(권위 정지 기록,
 // 작업 결과). 현관의 조회 둘(job_lookup, execution_generation_lookup)에는 장부 읽기 포트(answers)의 값으로 답한다.
-// 현관의 효과와 후보 내용 조회는 검증만 하고 처리하지 않는다: 답하지 않으므로 현관에는 답 없음(모름)으로 남고, 효과가 적용됐다고
-// 읽힐 길이 없다. 효과 처리기와 작업 기록의 쓰기는 이 파일 밖의 일이다.
+// 검증된 현관의 효과는 처리기 포트(effects)에 넘기고, 돌려받은 작업 결과를 바로 답(job_status)으로 싣는다. 처리기가 던지면 답하지
+// 않는다(현관에는 모름). 효과를 적용하고 작업 기록을 쓰는 것은 처리기(effects.ts)의 일이다. 후보 내용 조회는 검증만 하고 처리하지 않는다.
 // 하지 않는 것: 바이트 틀(크기 상한·중복 키)과 TLS, 재접속, 키의 출처(D-68 미정). 키와 서명은 포트로 받는다.
 //
 // 함정: 후보 판이다(D-87). 이 모듈이 있다고 실제 연결을 켜도 된다는 뜻이 아니다.
@@ -47,6 +47,19 @@ export interface FrontDoorAnswers {
   executionGeneration(): number | undefined;
 }
 
+// 검증을 지난 현관의 효과 하나. body는 계약 해석기의 값, job은 검증기가 원본에서 읽은 작업(본문의 job_id, 동작, 봉투의 body_digest)이다.
+export interface VerifiedEffect {
+  readonly action: string;
+  readonly body: unknown;
+  readonly job: JobRef;
+}
+
+// 현관의 효과 처리기. 검증된 효과 하나를 처리하고 그 작업의 결과(계약의 JobStatus)를 돌려준다. 던지면 그 효과에 답하지 않는다(현관에는
+// 모름이고, 같은 본문의 재전달이나 job_lookup으로 다시 묻는다). 장부에 잇는 구현은 effects.ts의 ledgerEffects다.
+export interface FrontDoorEffects {
+  apply(effect: VerifiedEffect): JobStatus | Promise<JobStatus>;
+}
+
 export interface FrontDoorLinkDeps {
   // 장부 시계(Unix epoch 밀리초). 받는 봉투의 시한 대조와 보내는 봉투의 issued_at에 쓴다.
   readonly now: () => number;
@@ -67,6 +80,8 @@ export interface FrontDoorLinkDeps {
   readonly send: (envelope: Envelope) => void | Promise<void>;
   // 현관의 조회에 줄 값. 장부를 읽는 구현은 answers.ts의 ledgerAnswers다.
   readonly answers: FrontDoorAnswers;
+  // 현관의 효과 처리기. 장부에 잇는 구현은 effects.ts의 ledgerEffects다.
+  readonly effects: FrontDoorEffects;
   // ms 뒤에 fire를 한 번 부른다. 돌려준 함수는 취소다.
   readonly setTimer: (ms: number, fire: () => void) => () => void;
   // 보낸 요청 하나의 답을 기다리는 시간. 지나면 그 물음은 timeout(모름)이다.
@@ -82,7 +97,9 @@ export interface FrontDoorLinkDeps {
 // - late: 답으로 검증됐지만 검증을 마치기 전에 그 기다림이 끝났다(시간 초과·닫힘). 버린다.
 // - replied: 현관의 조회(job_lookup·execution_generation_lookup)였다. sent는 답 봉투를 실었는가. false면(실행 세대를 모름, 봉하기·싣기
 //   실패, 그 사이 닫힘) 현관에는 답 없음(모름)이다.
-// - unhandled: 받아도 되는 봉투지만 이 모듈에 처리기가 없다(현관의 효과와 후보 내용 조회). 답하지 않는다.
+// - effect: 현관의 효과였다. status는 처리기가 돌려준 결과이고, null이면 처리하지 못했다(처리기가 던짐, 그 사이 닫힘). sent는 그 결과를
+//   job_status로 실었는가. status가 null이거나 sent가 false면 현관에는 답 없음(모름)이다.
+// - unhandled: 받아도 되는 봉투지만 이 모듈에 처리기가 없다(후보 내용 조회). 답하지 않는다.
 // - closed: 닫힌 연결이라 검증하지 않았다(nonce를 쓰지 않는다).
 // - failed: 검증하다 예외가 났다(nonce 저장소 등). 받지 않은 것으로 본다.
 export type Inbound =
@@ -91,6 +108,7 @@ export type Inbound =
   | { readonly kind: "answered"; readonly action: string }
   | { readonly kind: "replied"; readonly action: string; readonly sent: boolean }
   | { readonly kind: "late"; readonly action: string }
+  | { readonly kind: "effect"; readonly action: string; readonly job: JobRef; readonly status: JobStatus | null; readonly sent: boolean }
   | { readonly kind: "unhandled"; readonly action: string; readonly job: JobRef | null }
   | { readonly kind: "closed" }
   | { readonly kind: "failed" };
@@ -237,7 +255,31 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
       }
       return { kind: "replied", action: verified.action, sent };
     }
+    if (verified.class === "effect" && verified.job !== null) return applyEffect(verified.action, verified.body, verified.job, verified.header.request_id);
     return { kind: "unhandled", action: verified.action, job: verified.job };
+  }
+
+  // 효과 하나를 처리기에 넘기고 그 결과를 바로 답으로 싣는다. 작업은 검증기가 원본에서 읽은 값을 그대로 되풀이한다(현관이 기다리는 작업과
+  // 같아야 받는다). 검증하는 사이 연결이 닫혔으면 처리하지 않는다: nonce를 이미 썼으므로 현관은 같은 본문을 새 봉투로 다시 보낸다.
+  async function applyEffect(action: string, body: unknown, verifiedJob: JobRef, inReplyTo: string): Promise<Inbound> {
+    const job: JobRef = { job_id: verifiedJob.job_id, action: verifiedJob.action, request_digest: verifiedJob.request_digest };
+    let status: JobStatus | null = null;
+    if (!closed) {
+      try {
+        status = await deps.effects.apply({ action, body, job: { ...job } });
+      } catch {
+        status = null;
+      }
+    }
+    let sent = false;
+    if (status !== null && !closed) {
+      try {
+        sent = await sealAndSend("job_status", requestIdFrom(deps.random), { in_reply_to: inReplyTo, ...job, status });
+      } catch {
+        sent = false;
+      }
+    }
+    return { kind: "effect", action, job, status, sent };
   }
 
   // 이 모듈이 답하는 현관의 조회. 후보 내용 조회(candidate_fetch)는 아직 처리기가 없다.

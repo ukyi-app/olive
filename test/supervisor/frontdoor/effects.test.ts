@@ -1,0 +1,230 @@
+// 현관 효과 처리기(effects.ts) 시험: 입력·취소를 장부의 묶음 연산 하나로 처리하는 길, 연결을 거친 바로 답(job_status), 고장 주입 뒤
+// 답 없음과 job_lookup의 unknown(F3 회귀), 세대 권위 포트의 장부 구현, 배정의 출처. ID·digest·시각은 이 시험이 지어낸 값이다.
+import { expect, test } from "bun:test";
+import { generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
+import { type Envelope, FRONTDOOR_CONTRACT, type HandshakeState, INPUT_SOURCES, type JobRef, type JobStatus, type VerifyContext } from "../../../src/contract/v2/index.ts";
+import type { Faults, Ledger } from "../../../src/ledger/index.ts";
+import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
+import { frontDoorOriginOf, ledgerAuthority, ledgerEffects } from "../../../src/supervisor/frontdoor/effects.ts";
+import { createFrontDoorLink, createNonceBook, type FrontDoorLink, type VerifiedEffect } from "../../../src/supervisor/frontdoor/link.ts";
+import { list, readText } from "../../files.ts";
+import { digest, id, NOW, open, ready, tempPath } from "../../ledger/helpers.ts";
+
+const HOUR = 3_600_000;
+const POLICY = "policy-7";
+const QUEUED: JobStatus = { state: "confirmed", result: { outcome: "queued" } };
+
+const inputBody = (overrides: Record<string, unknown> = {}) => ({
+  job_id: id(),
+  stop_generation: 0,
+  source: "admin",
+  source_ref: { ref: `source-store/${id()}`, digest: digest("원문"), expires_at: NOW + 24 * HOUR },
+  ...overrides,
+});
+const cancelBody = (inputJobId: string) => ({ job_id: id(), input_job_id: inputJobId });
+// 처리기 단위 시험의 검증된 효과. 처리기는 digest를 다시 계산하지 않으므로 본문의 JSON digest를 그 자리에 쓴다.
+const effect = (action: string, body: { job_id: string; [field: string]: unknown }): VerifiedEffect => ({ action, body, job: { job_id: body.job_id, action, request_digest: digest(JSON.stringify(body)) } });
+const inputs = (ledger: Ledger) => {
+  const read = ledger.listInputs();
+  if (!read.known) throw new Error("listInputs 모름");
+  return read.value;
+};
+
+test("처리기: input_submit·input_cancel을 장부의 묶음 연산 하나로 처리하고 그 기록으로 답한다. 같은 본문은 같은 확정, 같은 job_id 다른 본문은 unknown이다", () => {
+  const ledger = ready(open(tempPath()));
+  const effects = ledgerEffects(ledger, () => NOW);
+  const body = inputBody();
+  const submit = effect("input_submit", body);
+  expect(effects.apply(submit)).toEqual(QUEUED);
+  expect(effects.apply(submit)).toEqual(QUEUED);
+  expect(inputs(ledger)).toEqual([{ requestId: body.job_id, seq: 1, source: "admin", receivedAt: NOW, expiresAt: body.source_ref.expires_at, cancelled: false }]);
+  expect(effects.apply(effect("input_submit", { ...body, source: "alert" }))).toEqual({ state: "unknown" });
+  expect(inputs(ledger)).toMatchObject([{ requestId: body.job_id, source: "admin" }]);
+  // 현관의 job_lookup도 같은 기록을 읽는다.
+  expect(ledgerAnswers(ledger).jobStatus(submit.job)).toEqual(QUEUED);
+  const cancelled = effect("input_cancel", cancelBody(body.job_id));
+  expect(effects.apply(cancelled)).toEqual({ state: "confirmed", result: { outcome: "cancelled" } });
+  expect(effects.apply(effect("input_cancel", cancelBody(id())))).toEqual({ state: "confirmed", result: { outcome: "not_found" } });
+  expect(ledgerAnswers(ledger).jobStatus(cancelled.job)).toEqual({ state: "confirmed", result: { outcome: "cancelled" } });
+  expect(inputs(ledger)).toMatchObject([{ requestId: body.job_id, cancelled: true }]);
+});
+
+test("처리기: 처리하지 않는 효과 여덟, 장부의 거절, 작업과 동작이 어긋난 효과는 던진다(답 없음). 받은 효과 줄을 남기지 않는다", () => {
+  const ledger = ready(open(tempPath()));
+  const effects = ledgerEffects(ledger, () => NOW);
+  for (const action of ["stop_prepare", "stop_commit", "release_prepare", "release_commit", "approval_changed", "publication_changed", "merge_observed", "source_forgotten"]) {
+    const e = effect(action, { job_id: id() });
+    expect(() => effects.apply(e), action).toThrow("effect_not_handled");
+    expect(ledger.frontDoorJob({ sender: "front-door", jobId: e.job.job_id })).toEqual({ known: true, value: null });
+  }
+  const crossed = effect("input_submit", inputBody());
+  expect(() => effects.apply({ ...crossed, job: { ...crossed.job, action: "input_cancel" } })).toThrow("effect_job_mismatch");
+  ledger.close();
+  expect(() => effects.apply(effect("input_submit", inputBody()))).toThrow("ledger_unwritable");
+  expect(() => effects.apply(effect("input_cancel", cancelBody(id())))).toThrow("ledger_unwritable");
+});
+
+test("처리기: 받은 시각은 장부 시계 포트의 값이고 원문 만료의 재검사도 그 값으로 한다(정확히 168시간은 받는다)", () => {
+  const ledger = ready(open(tempPath()));
+  let now = NOW;
+  const effects = ledgerEffects(ledger, () => now);
+  const expiresAt = NOW + 168 * HOUR;
+  expect(effects.apply(effect("input_submit", inputBody({ source_ref: { ref: `source-store/${id()}`, digest: digest("원문"), expires_at: expiresAt } })))).toEqual(QUEUED);
+  now = NOW - 1;
+  expect(effects.apply(effect("input_submit", inputBody({ source_ref: { ref: `source-store/${id()}`, digest: digest("원문"), expires_at: expiresAt } })))).toEqual({
+    state: "confirmed",
+    result: { outcome: "refused" },
+  });
+  expect(inputs(ledger).map((row) => row.receivedAt)).toEqual([NOW]);
+});
+
+test("배정의 출처: 계약의 출처 이름(admin·alert)은 같은 이름의 Origin이고 그 밖은 모름(undefined)이다", () => {
+  expect([...INPUT_SOURCES]).toEqual(["admin", "alert"]);
+  expect(frontDoorOriginOf("admin")).toBe("admin");
+  expect(frontDoorOriginOf("alert")).toBe("alert");
+  for (const other of ["test-front-door", "Admin", "", "operator"]) expect(frontDoorOriginOf(other)).toBeUndefined();
+});
+
+test("세대 권위 포트: 정지 세대는 접수 문이 준 값(모르면 known: false), 실행 세대는 장부 run_epoch, 준비는 늘 null이고, 포트가 던지거나 장부를 읽지 못하면 닫힌 쪽이다", () => {
+  const ledger = open(tempPath());
+  let stop: number | null = null;
+  let intake = false;
+  let throws = false;
+  const authority = ledgerAuthority(ledger, {
+    intakeOpen: () => {
+      if (throws) throw new Error("gate");
+      return intake;
+    },
+    stopGeneration: () => {
+      if (throws) throw new Error("gate");
+      return stop;
+    },
+  });
+  const epoch = { known: true, current: 1, prepared: null };
+  expect(authority()).toEqual({ intakeOpen: false, generations: { stop: { known: false }, execution: epoch } });
+  stop = 7;
+  intake = true;
+  expect(authority()).toEqual({ intakeOpen: true, generations: { stop: { known: true, current: 7, prepared: null }, execution: epoch } });
+  for (const bad of [-1, 1.5, Number.NaN]) {
+    stop = bad;
+    expect(authority().generations.stop).toEqual({ known: false });
+  }
+  stop = 0;
+  throws = true;
+  expect(authority()).toEqual({ intakeOpen: false, generations: { stop: { known: false }, execution: epoch } });
+  throws = false;
+  ledger.close();
+  expect(authority()).toEqual({ intakeOpen: true, generations: { stop: { known: true, current: 0, prepared: null }, execution: { known: false } } });
+});
+
+// ---- 연결을 거친 처리 ----
+
+interface Wired {
+  link: FrontDoorLink;
+  sent: Envelope[];
+  front: KeyObject;
+  supervisorKey: KeyObject;
+}
+
+async function wired(ledger: Ledger): Promise<Wired> {
+  const front = generateKeyPairSync("ed25519");
+  const supervisor = generateKeyPairSync("ed25519");
+  const sent: Envelope[] = [];
+  const link = createFrontDoorLink({
+    now: () => NOW,
+    frontDoorKey: () => front.publicKey,
+    seal: (input) => FRONTDOOR_CONTRACT.seal(input, supervisor.privateKey),
+    random: { bytes: (length) => new Uint8Array(randomBytes(length)) },
+    policyRevision: POLICY,
+    authority: ledgerAuthority(ledger, { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 }),
+    nonces: createNonceBook(() => NOW),
+    send: (envelope) => {
+      sent.push(envelope);
+    },
+    setTimer: () => () => {},
+    answers: ledgerAnswers(ledger),
+    effects: ledgerEffects(ledger, () => NOW),
+    replyWaitMs: 5_000,
+  });
+  expect((await link.receive(fromFrontDoor(front.privateKey, "handshake", { policy_revision: POLICY }))).kind).toBe("handshake");
+  return { link, sent, front: front.privateKey, supervisorKey: supervisor.publicKey };
+}
+
+function fromFrontDoor(key: KeyObject, action: string, body: unknown): Envelope {
+  return FRONTDOOR_CONTRACT.seal({ sender: "front-door", recipient: "supervisor", action, request_id: id(), issued_at: NOW - 1_000, nonce: randomBytes(16).toString("hex"), body }, key);
+}
+
+// 현관 쪽 검증 문맥: 감독이 낸 답이 그 효과 요청을 기다리는 현관에서 계약대로 받아지는지 본다.
+function frontDoorContext(supervisorKey: KeyObject, awaiting: Record<string, { action: string; job: JobRef | null }>, handshake: HandshakeState = "agreed"): VerifyContext {
+  return {
+    now: NOW,
+    expectedRecipient: "front-door",
+    publicKeyFor: (sender) => (sender === "supervisor" ? supervisorKey : undefined),
+    handshake,
+    intakeOpen: true,
+    generations: { stop: { known: false }, execution: { known: false } },
+    awaiting: (requestId) => awaiting[requestId],
+    nonces: createNonceBook(() => NOW),
+  };
+}
+
+test("연결: 입력의 바로 답은 job_status(in_reply_to = 효과의 request_id)이고 현관이 계약대로 받는다. 같은 본문의 새 봉투는 같은 결과이고 입력은 하나다", async () => {
+  const ledger = ready(open(tempPath()));
+  const w = await wired(ledger);
+  const body = inputBody();
+  const first = fromFrontDoor(w.front, "input_submit", body);
+  const job = { job_id: body.job_id, action: "input_submit", request_digest: first.header.body_digest };
+  expect(await w.link.receive(first)).toEqual({ kind: "effect", action: "input_submit", job, status: QUEUED, sent: true });
+  const reply = w.sent.at(-1) as Envelope;
+  expect(reply.header.action).toBe("job_status");
+  expect(reply.body).toEqual({ in_reply_to: first.header.request_id, ...job, status: QUEUED });
+  const accepted = await FRONTDOOR_CONTRACT.verify(reply, frontDoorContext(w.supervisorKey, { [first.header.request_id]: { action: "input_submit", job } }));
+  expect(accepted.ok).toBe(true);
+  // 재전달: 같은 본문을 새 봉투(새 request_id·nonce)에 담는다.
+  const again = fromFrontDoor(w.front, "input_submit", body);
+  expect(await w.link.receive(again)).toEqual({ kind: "effect", action: "input_submit", job, status: QUEUED, sent: true });
+  expect((w.sent.at(-1) as Envelope).body).toMatchObject({ in_reply_to: again.header.request_id, status: QUEUED });
+  expect(inputs(ledger).length).toBe(1);
+  // 같은 job_id에 다른 본문: 답은 unknown이고 입력은 그대로다.
+  const crossed = fromFrontDoor(w.front, "input_submit", { ...body, source: "alert" });
+  expect(await w.link.receive(crossed)).toMatchObject({ kind: "effect", status: { state: "unknown" }, sent: true });
+  expect(inputs(ledger)).toMatchObject([{ requestId: body.job_id, source: "admin" }]);
+  // 취소는 정지 중에도 연결을 거쳐 처리된다.
+  ledger.applyStop({ generation: 0, stopped: true, now: NOW });
+  const cancel = fromFrontDoor(w.front, "input_cancel", cancelBody(body.job_id));
+  expect(await w.link.receive(cancel)).toMatchObject({ kind: "effect", action: "input_cancel", status: { state: "confirmed", result: { outcome: "cancelled" } }, sent: true });
+  expect(w.sent.map((e) => e.header.action)).toEqual(["handshake_reply", "job_status", "job_status", "job_status", "job_status"]);
+});
+
+test("연결(F3 회귀): 적용이 커밋 전에 실패하면 답하지 않고(status null) 아무 줄도 남지 않으며, 현관의 job_lookup은 unknown이다", async () => {
+  const path = tempPath();
+  const faults: Faults = {
+    at(point) {
+      if (point === "frontdoor_input:before_commit") throw new Error("injected");
+    },
+  };
+  const ledger = ready(open(path, { faults }));
+  const w = await wired(ledger);
+  const body = inputBody();
+  const submit = fromFrontDoor(w.front, "input_submit", body);
+  const job = { job_id: body.job_id, action: "input_submit", request_digest: submit.header.body_digest };
+  expect(await w.link.receive(submit)).toEqual({ kind: "effect", action: "input_submit", job, status: null, sent: false });
+  expect(w.sent.map((e) => e.header.action)).toEqual(["handshake_reply"]);
+  expect(ledger.frontDoorJob({ sender: "front-door", jobId: body.job_id })).toEqual({ known: true, value: null });
+  expect(inputs(ledger)).toEqual([]);
+  const lookup = fromFrontDoor(w.front, "job_lookup", job);
+  expect(await w.link.receive(lookup)).toEqual({ kind: "replied", action: "job_lookup", sent: true });
+  expect((w.sent.at(-1) as Envelope).body).toEqual({ in_reply_to: lookup.header.request_id, ...job, status: { state: "unknown" } });
+});
+
+test("정적(pending 경로 0): src/에서 recordFrontDoorJob·settleFrontDoorJob을 부르는 곳이 없고, 처리기는 묶음 연산 둘을 한 번씩만 부른다", async () => {
+  const callers: string[] = [];
+  for (const path of await list("src/**/*.ts")) {
+    const source = await readText(path);
+    if (/\.(recordFrontDoorJob|settleFrontDoorJob)\s*\(/.test(source)) callers.push(path);
+  }
+  expect(callers).toEqual([]);
+  const effects = await readText("src/supervisor/frontdoor/effects.ts");
+  expect(effects.match(/\.applyFrontDoor(Input|Cancel)\s*\(/g)).toEqual([".applyFrontDoorInput(", ".applyFrontDoorCancel("]);
+  expect(effects).not.toMatch(/pending/);
+});
