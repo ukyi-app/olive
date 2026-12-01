@@ -659,6 +659,9 @@ export interface FrontDoorSentJobInput {
 // 원문을 둘 수 있는 가장 긴 시간(D-22, 168시간). 현관 입력의 원문 만료가 받는 시각에서 이보다 멀면 받지 않는다.
 export const SOURCE_RETENTION_MS = 168 * 3_600_000;
 
+// 병합 커밋의 꼴: 소문자 16진 40자(계약 events.ts의 MERGE_COMMIT, 판 12의 CHECK와 같다).
+const MERGE_COMMIT = /^[0-9a-f]{40}$/;
+
 // 현관 입력(input_submit) 하나의 적용. jobId는 입력의 요청 ID(inputs.request_id)이고, requestDigest는 현관 봉투의 body_digest다.
 // stopGeneration은 본문의 정지 세대, now는 받은 시각(입력의 receivedAt)이다.
 export interface FrontDoorInputSubmitInput {
@@ -678,6 +681,42 @@ export interface FrontDoorInputCancelInput {
   requestDigest: string;
   inputJobId: string;
   now: number;
+}
+
+// 현관 병합 관측(merge_observed) 하나의 적용. publicationJobId는 감독이 낸 게시 요청의 job_id, mergeCommit은 소문자 16진 40자,
+// mergedAt은 현관이 게시 서비스에서 확인한 병합 시각(병합 뒤 확인의 기한 기준), now는 받은 시각이다.
+export interface FrontDoorMergeInput {
+  sender: string;
+  jobId: string;
+  requestDigest: string;
+  publicationJobId: string;
+  mergeCommit: string;
+  mergedAt: number;
+  now: number;
+}
+
+// 원문 잊기(source_forgotten) 하나의 적용. sourceRef는 잊을 원문 참조(<저장소>/<UUID>), now는 받은 시각이다.
+export interface FrontDoorForgetInput {
+  sender: string;
+  jobId: string;
+  requestDigest: string;
+  sourceRef: string;
+  now: number;
+}
+
+// 받은 병합 관측이 대상과 만난 방식(판 12의 disposition). 병합 뒤 확인의 재료는 applied뿐이다.
+export const FRONTDOOR_MERGE_DISPOSITIONS = ["applied", "unknown_target", "duplicate", "conflict"] as const;
+export type FrontDoorMergeDisposition = (typeof FRONTDOOR_MERGE_DISPOSITIONS)[number];
+
+// 받은 병합 관측 하나(판 12의 한 줄).
+export interface FrontDoorMerge {
+  sender: FrontDoorParty;
+  jobId: string;
+  publicationJobId: string;
+  mergeCommit: string;
+  mergedAt: number;
+  disposition: FrontDoorMergeDisposition;
+  recordedAt: number;
 }
 
 // 현관 효과 적용의 답. applied: 이번에 기록·적용·확정했다. existing: 같은 본문의 작업이 이미 확정돼 있어 다시 적용하지 않았다.
@@ -1887,6 +1926,9 @@ export class Ledger {
   // 확정 멈춤을 거절하고 멈춘 실행이 없는 것으로 읽는다.
   readonly #waivers: boolean;
   readonly #frontDoorJobs: boolean;
+  // 판 12(0012-frontdoor-merges)의 병합 사실 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 병합 관측을 거절하고
+  // 받은 병합이 없는 것으로 읽는다.
+  readonly #mergeFacts: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
@@ -1907,6 +1949,7 @@ export class Ledger {
     this.#releases = sqlOf(db, "result_abandons") !== null;
     this.#waivers = sqlOf(db, "finalize_waivers") !== null;
     this.#frontDoorJobs = sqlOf(db, "frontdoor_received_jobs") !== null;
+    this.#mergeFacts = sqlOf(db, "frontdoor_merge_facts") !== null;
     this.#openId = crypto.randomUUID();
   }
 
@@ -4428,10 +4471,95 @@ export class Ledger {
     );
   }
 
+  // ---- 현관 효과의 적용(사실 묶음: 병합 관측·원문 잊기) ----
+  // 입력 묶음과 같은 한 트랜잭션(#applyFrontDoor)이고 쓰기 모드는 둘 다 continue다: 바깥에서 이미 일어난 사실이라 정지 중·접수 닫힘·
+  // 장부 실패 뒤에도 적어야 잃지 않고(계약은 닫힌 접수에서도 받는다), 둘 다 새 일을 열지 않는다. 결과는 recorded 하나다(거절 결과가 없다).
+  // 적지 못하면 확정하지 않는다: 줄이 없어 현관의 job_lookup은 unknown이고 같은 본문의 재전달이 처음처럼 처리한다.
+
+  // 병합 관측 하나. 처리 결과(disposition)를 정해 판 12의 표에 받은 사실을 적는다. 감독이 그 작업 번호로 낸 게시 요청이 없으면
+  // 대상 모름(unknown_target)으로 적고 아무것에도 적용하지 않는다(D-214). 적용된 병합이 이미 있는 게시는 덮지 않고 duplicate·conflict로
+  // 적는다. 병합 뒤 확인의 예약·기한·영수증은 만들지 않는다(O16이 이 표의 applied를 읽어 만든다, D-215).
+  applyFrontDoorMerge(input: FrontDoorMergeInput): FrontDoorApplied {
+    const v = exact(input, ["sender", "jobId", "requestDigest", "publicationJobId", "mergeCommit", "mergedAt", "now"], "applyFrontDoorMerge");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    const publicationJobId = str(v.publicationJobId, UUID, "publicationJobId");
+    const mergeCommit = str(v.mergeCommit, MERGE_COMMIT, "mergeCommit");
+    const mergedAt = time(v.mergedAt, "mergedAt");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_merge", "continue", () =>
+      this.#applyFrontDoor(sender, jobId, "merge_observed", digest, now, () => {
+        if (!this.#mergeFacts) throw new Refuse("transition_denied");
+        const disposition = this.#mergeDisposition(sender, publicationJobId, mergeCommit, mergedAt);
+        this.#db
+          .query("INSERT INTO frontdoor_merge_facts (sender, job_id, publication_job_id, merge_commit, merged_at, disposition, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .run(sender, jobId, publicationJobId, mergeCommit, mergedAt, disposition, now);
+        return "recorded";
+      }),
+    );
+  }
+
+  // 판 12의 트리거(frontdoor_merge_facts_proven)가 다시 계산하는 규칙과 같다. 대상은 감독이 낸 게시 요청(보낸 효과 줄)뿐이다(D-83).
+  #mergeDisposition(sender: FrontDoorParty, publicationJobId: string, mergeCommit: string, mergedAt: number): FrontDoorMergeDisposition {
+    const known = this.#db.query("SELECT 1 AS x FROM frontdoor_sent_jobs WHERE recipient = ? AND job_id = ? AND action = 'publication_candidate'").get(sender, publicationJobId) !== null;
+    if (!known) return "unknown_target";
+    const applied = this.#db.query("SELECT merge_commit, merged_at FROM frontdoor_merge_facts WHERE publication_job_id = ? AND disposition = 'applied'").get(publicationJobId) as {
+      merge_commit: string;
+      merged_at: number;
+    } | null;
+    if (applied === null) return "applied";
+    return applied.merge_commit === mergeCommit && applied.merged_at === mergedAt ? "duplicate" : "conflict";
+  }
+
+  // 원문 잊기 하나(D-216). 그 원문 참조를 쓰는 입력의 원문 만료 시각을 받은 시각(now)과 장부 시계 중 이른 쪽으로 당긴다: 대기 실행·배정·
+  // 새 세션의 이어받기는 만료(정각 포함)를 장부 시계로 보고 시작 전에 input_expired로 막는다(D-218). 이미 그 시각 이하인 만료는 늦추지
+  // 않는다. 이미 시작한 실행은 건드리지 않는다(만료는 시작 전 검사만 본다). 판이 없어 잊은 참조 자체는 남지 않는다: 잊기보다 늦게 온 같은 참조의 입력은 막지 못한다(순서는 현관이
+  // 지킨다). 쓰는 입력이 없어도 recorded다.
+  applyFrontDoorForget(input: FrontDoorForgetInput): FrontDoorApplied {
+    const v = exact(input, ["sender", "jobId", "requestDigest", "sourceRef", "now"], "applyFrontDoorForget");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    const ref = str(v.sourceRef, SOURCE_REF, "sourceRef");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_forget", "continue", () =>
+      this.#applyFrontDoor(sender, jobId, "source_forgotten", digest, now, () => {
+        // 시작 전 검사는 장부 시계로 본다. 부르는 쪽이 장부 시계보다 늦은 now를 넘겨도 그 사이에 대기 실행이 시작되지 않게, 배선과
+        // 무관하게 장부 시계 이하로 당긴다.
+        const at = Math.min(now, this.#ledgerNow());
+        this.#db.query("UPDATE inputs SET source_expires_at = ? WHERE source_ref = ? AND source_expires_at > ?").run(at, ref, at);
+        return "recorded";
+      }),
+    );
+  }
+
+  // 받은 병합 관측 전부를 받은 순서로 낸다. 병합 뒤 확인(O16)은 disposition이 applied인 줄만 쓴다. 판 12 전의 장부는 빈 목록이다.
+  frontDoorMerges(): Read<FrontDoorMerge[]> {
+    return this.#read(() => {
+      if (!this.#mergeFacts) return [];
+      const rows = this.#db
+        .query("SELECT sender, job_id, publication_job_id, merge_commit, merged_at, disposition, recorded_at FROM frontdoor_merge_facts ORDER BY recorded_at, job_id")
+        .all() as { sender: FrontDoorParty; job_id: string; publication_job_id: string; merge_commit: string; merged_at: number; disposition: string; recorded_at: number }[];
+      return rows.map((row) => {
+        if (!(FRONTDOOR_MERGE_DISPOSITIONS as readonly string[]).includes(row.disposition)) throw new LedgerUnavailableError("corrupt", "frontdoor_merge_facts.disposition: 목록 밖의 값이다");
+        return {
+          sender: row.sender,
+          jobId: row.job_id,
+          publicationJobId: row.publication_job_id,
+          mergeCommit: row.merge_commit,
+          mergedAt: safe(row.merged_at, "frontdoor_merge_facts.merged_at"),
+          disposition: row.disposition as FrontDoorMergeDisposition,
+          recordedAt: safe(row.recorded_at, "frontdoor_merge_facts.recorded_at"),
+        };
+      });
+    });
+  }
+
   // 같은 트랜잭션 안의 공통 순서. 같은 (보낸 쪽, job_id)에 다른 동작·본문이 있으면 conflict이고 적용하지 않는다. 같은 본문이 확정돼 있으면
   // existing이고 다시 적용하지 않는다. pending 줄(따로 기록만 한 것)은 여기서 적용과 함께 확정한다. 받은 표의 트리거가 처음부터 확정된
   // 줄의 INSERT를 막으므로 pending으로 넣고 같은 트랜잭션에서 확정한다(커밋된 pending은 생기지 않는다).
-  #applyFrontDoor(sender: FrontDoorParty, jobId: string, action: "input_submit" | "input_cancel", digest: string, now: number, apply: () => string): FrontDoorApplied {
+  #applyFrontDoor(sender: FrontDoorParty, jobId: string, action: FrontDoorReceivedAction, digest: string, now: number, apply: () => string): FrontDoorApplied {
     if (!this.#frontDoorJobs) throw new Refuse("transition_denied");
     const before = this.#frontDoorJob(sender, jobId);
     if (before !== null) {

@@ -2,11 +2,21 @@
 // 포트(FrontDoorEffects)의 장부 구현이다. 검증기가 쓰는 세대 권위 값의 장부 구현(ledgerAuthority)과 배정이 쓸 출처 이름(frontDoorOriginOf)도
 // 여기 둔다. 조립(연결 만들기, 접수 문·장부 시계 잇기)은 이 파일 밖의 일이다.
 //
-// 가장 큰 함정: 처리기는 받은 효과 줄을 따로 적지 않는다. 기록·적용·확정은 장부의 묶음 연산(applyFrontDoorInput·applyFrontDoorCancel)
-// 한 트랜잭션이라, 끝내지 못한 효과는 줄이 없고(현관의 job_lookup은 unknown) 같은 본문의 재전달이 처음처럼 처리한다. 기록과 확정을
+// 가장 큰 함정: 처리기는 받은 효과 줄을 따로 적지 않는다. 기록·적용·확정은 장부의 묶음 연산(applyFrontDoorInput·applyFrontDoorCancel·
+// applyFrontDoorMerge·applyFrontDoorForget) 한 트랜잭션이라, 끝내지 못한 효과는 줄이 없고(현관의 job_lookup은 unknown) 같은 본문의 재전달이 처음처럼 처리한다. 기록과 확정을
 // 따로 부르면 그 사이에 죽은 작업이 끝나지 않는 상태로 남는다.
-// 함정: 지금 처리하는 효과는 입력·취소 둘이다. 나머지(정지·풀기의 준비·확정, 사실 넷)는 던져서 답하지 않는다: 결과를 지어내지 않는다.
-import { type GenerationAuthorities, type GenerationAuthority, INPUT_SOURCES, type InputCancel, type InputSubmit, type JobStatus } from "../../contract/v2/index.ts";
+// 함정: 지금 처리하는 효과는 입력·취소와 사실 둘(병합 관측·원문 잊기)이다. 나머지(정지·풀기의 준비·확정, 승인·게시 변화)는 던져서
+// 답하지 않는다: 결과를 지어내지 않는다. 사실은 감독이 모르는 대상을 가리켜도 recorded다(D-214, 장부가 대상 모름으로 적고 적용하지 않는다).
+import {
+  type GenerationAuthorities,
+  type GenerationAuthority,
+  INPUT_SOURCES,
+  type InputCancel,
+  type InputSubmit,
+  type JobStatus,
+  type MergeObserved,
+  type SourceForgotten,
+} from "../../contract/v2/index.ts";
 import type { FrontDoorApplied, Ledger } from "../../ledger/index.ts";
 import type { Origin } from "../scheduler/queue.ts";
 import { jobStatusFrom } from "./answers.ts";
@@ -15,9 +25,10 @@ import type { FrontDoorEffects, VerifiedEffect } from "./link.ts";
 // 계약의 당사자 이름. 받은 효과는 (보낸 쪽, job_id)로 하나다.
 const FRONT_DOOR = "front-door";
 
-export type EffectLedger = Pick<Ledger, "applyFrontDoorInput" | "applyFrontDoorCancel">;
+export type EffectLedger = Pick<Ledger, "applyFrontDoorInput" | "applyFrontDoorCancel" | "applyFrontDoorMerge" | "applyFrontDoorForget">;
 
-// now는 장부 시계(Unix epoch 밀리초)다. 입력의 받은 시각과 원문 만료의 재검사가 이 값을 쓴다.
+// now는 장부 시계(Unix epoch 밀리초)다. 입력의 받은 시각과 원문 만료의 재검사, 잊기가 당기는 원문 만료가 이 값을 쓴다. 잊기가 당기는
+// 시각은 장부가 이 값과 장부 시계 중 이른 쪽으로 닫으므로, 이 값이 늦어도 시작 전 검사를 지나가지 않는다.
 export function ledgerEffects(ledger: EffectLedger, now: () => number): FrontDoorEffects {
   return {
     apply(effect: VerifiedEffect): JobStatus {
@@ -39,6 +50,20 @@ export function ledgerEffects(ledger: EffectLedger, now: () => number): FrontDoo
       } else if (effect.action === "input_cancel") {
         const body = effect.body as InputCancel;
         applied = ledger.applyFrontDoorCancel({ sender: FRONT_DOOR, jobId: job.job_id, requestDigest: job.request_digest, inputJobId: body.input_job_id, now: now() });
+      } else if (effect.action === "merge_observed") {
+        const body = effect.body as MergeObserved;
+        applied = ledger.applyFrontDoorMerge({
+          sender: FRONT_DOOR,
+          jobId: job.job_id,
+          requestDigest: job.request_digest,
+          publicationJobId: body.publication_job_id,
+          mergeCommit: body.merge_commit,
+          mergedAt: body.merged_at,
+          now: now(),
+        });
+      } else if (effect.action === "source_forgotten") {
+        const body = effect.body as SourceForgotten;
+        applied = ledger.applyFrontDoorForget({ sender: FRONT_DOOR, jobId: job.job_id, requestDigest: job.request_digest, sourceRef: body.source_ref, now: now() });
       } else {
         throw new Error("effect_not_handled");
       }
