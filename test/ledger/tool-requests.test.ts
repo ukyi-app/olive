@@ -82,7 +82,7 @@ function ledgerPort(ledger: Ledger, nextRef: () => string): LedgerPort {
       // 내용이 다른 같은 키(conflict)도 그 줄을 넘긴다. 충돌의 판정은 처리기가 돌려받은 줄의 내용을 대조해 한다.
       if (written.ok) return { known: true, value: { ok: true, record: work(written.request) } };
       if (written.reason === "stopped") return { known: true, value: { ok: false, reason: "stopped" } };
-      if (written.reason === "intake_closed" || written.reason === "snapshot_hold") return { known: true, value: { ok: false, reason: "intake_closed" } };
+      if (written.reason === "intake_closed" || written.reason === "snapshot_hold" || written.reason === "stop_preparing") return { known: true, value: { ok: false, reason: "intake_closed" } };
       return { known: false };
     },
     requestCancel: (input) => {

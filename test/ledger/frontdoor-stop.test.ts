@@ -258,7 +258,7 @@ test("정지 연산의 입력: 꼴이 틀리면 트랜잭션을 열기 전에 Le
   expect(old.intakeOpen()).toBe(true);
 });
 
-test("풀기 준비 칸(판 14의 꼴, 적는 연산은 풀기 조각): 지금 세대와 같고 정지 중일 때만 준비로 읽고, 새 일 막기(stop_preparing)에 들지 않으며, 더 큰 정지 준비가 덮는다", () => {
+test("풀기 준비 칸(판 14의 꼴, 원 SQL로 연 칸): 지금 세대와 같고 정지 중일 때만 준비로 읽고, 새 일 막기(stop_preparing)에 들지 않으며, 더 큰 정지 준비가 덮는다", () => {
   const path = tempPath();
   const first = open(path);
   must(first.applyStop({ generation: 9, stopped: true, now: NOW }));
