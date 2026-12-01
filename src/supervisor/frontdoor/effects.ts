@@ -3,11 +3,11 @@
 // 여기 둔다. 조립(연결 만들기, 접수 문·장부 시계 잇기)은 이 파일 밖의 일이다.
 //
 // 가장 큰 함정: 처리기는 받은 효과 줄을 따로 적지 않는다. 기록·적용·확정은 장부의 묶음 연산(applyFrontDoorInput·applyFrontDoorCancel·
-// applyFrontDoorMerge·applyFrontDoorForget·applyFrontDoorApproval·applyFrontDoorPublication) 한 트랜잭션이라, 끝내지 못한 효과는 줄이
-// 없고(현관의 job_lookup은 unknown) 같은 본문의 재전달이 처음처럼 처리한다. 기록과 확정을 따로 부르면 그 사이에 죽은 작업이 끝나지
-// 않는 상태로 남는다.
-// 함정: 지금 처리하는 효과는 입력·취소와 사실 넷(병합 관측·원문 잊기·승인 변화·게시 변화)이다. 나머지(정지·풀기의 준비·확정)는
-// 던져서 답하지 않는다: 결과를 지어내지 않는다.
+// applyFrontDoorMerge·applyFrontDoorForget·applyFrontDoorApproval·applyFrontDoorPublication·applyFrontDoorStopPrepare·applyFrontDoorStopCommit)
+// 한 트랜잭션이라, 끝내지 못한 효과는 줄이 없고(현관의 job_lookup은 unknown) 같은 본문의 재전달이 처음처럼 처리한다. 기록과 확정을
+// 따로 부르면 그 사이에 죽은 작업이 끝나지 않는 상태로 남는다.
+// 함정: 지금 처리하는 효과는 입력·취소, 사실 넷(병합 관측·원문 잊기·승인 변화·게시 변화), 정지 준비·정지 확정이다. 나머지(풀기의
+// 준비·확정)는 던져서 답하지 않는다: 결과를 지어내지 않는다. 정지에는 거절 결과가 없어, 장부가 재검사에서 거절하면 던진다(답 없음).
 // 함정: 사실은 감독이 모르는 대상을 가리켜도 recorded다(D-214, 장부가 대상 모름으로 적고 적용하지 않는다). 적용했는지는 장부의 사실
 // 줄(disposition)에만 있고 답에는 없다. 감독이 카드·게시를 내기 전(출력 조각 전)에는 모든 병합·승인·게시 사실이 모르는 대상이라
 // 아무것에도 적용되지 않는다.
@@ -22,8 +22,9 @@ import {
   type MergeObserved,
   type PublicationChanged,
   type SourceForgotten,
+  type StopStep,
 } from "../../contract/v2/index.ts";
-import type { FrontDoorApplied, Ledger } from "../../ledger/index.ts";
+import type { FrontDoorApplied, FrontDoorPrepared, Ledger } from "../../ledger/index.ts";
 import type { Origin } from "../scheduler/queue.ts";
 import { jobStatusFrom } from "./answers.ts";
 import type { FrontDoorEffects, VerifiedEffect } from "./link.ts";
@@ -33,7 +34,14 @@ const FRONT_DOOR = "front-door";
 
 export type EffectLedger = Pick<
   Ledger,
-  "applyFrontDoorInput" | "applyFrontDoorCancel" | "applyFrontDoorMerge" | "applyFrontDoorForget" | "applyFrontDoorApproval" | "applyFrontDoorPublication"
+  | "applyFrontDoorInput"
+  | "applyFrontDoorCancel"
+  | "applyFrontDoorMerge"
+  | "applyFrontDoorForget"
+  | "applyFrontDoorApproval"
+  | "applyFrontDoorPublication"
+  | "applyFrontDoorStopPrepare"
+  | "applyFrontDoorStopCommit"
 >;
 
 // now는 장부 시계(Unix epoch 밀리초)다. 입력의 받은 시각과 원문 만료의 재검사, 잊기가 당기는 원문 만료가 이 값을 쓴다. 잊기가 당기는
@@ -98,6 +106,12 @@ export function ledgerEffects(ledger: EffectLedger, now: () => number): FrontDoo
           state: body.state,
           now: now(),
         });
+      } else if (effect.action === "stop_prepare") {
+        const body = effect.body as StopStep;
+        applied = ledger.applyFrontDoorStopPrepare({ sender: FRONT_DOOR, jobId: job.job_id, requestDigest: job.request_digest, stopGeneration: body.stop_generation, now: now() });
+      } else if (effect.action === "stop_commit") {
+        const body = effect.body as StopStep;
+        applied = ledger.applyFrontDoorStopCommit({ sender: FRONT_DOOR, jobId: job.job_id, requestDigest: job.request_digest, stopGeneration: body.stop_generation, now: now() });
       } else {
         throw new Error("effect_not_handled");
       }
@@ -119,9 +133,18 @@ export interface IntakeGate {
   stopGeneration(): number | null;
 }
 
-export type AuthorityLedger = Pick<Ledger, "runEpoch">;
+export type AuthorityLedger = Pick<Ledger, "runEpoch" | "frontDoorPrepared">;
 
-// link.ts의 authority 포트. 모르는 값은 { known: false }로 준다(지어내지 않는다). 받아 둔 준비는 아직 없으므로 prepared는 늘 null이다.
+// 계약의 준비 칸 값: 정지 준비는 지금 세대보다 클 때, 풀기 준비는 지금 세대와 같을 때만 준비다(확정 규칙 prepared_newer·prepared_current가
+// 종류를 이 비교로 가른다). 장부의 읽기도 장부의 정지 기록으로 같은 대조를 하지만, 접수 문의 지금 세대와도 맞춰 본다.
+function preparedFor(slot: FrontDoorPrepared | null, current: number): number | null {
+  if (slot === null) return null;
+  if (slot.kind === "stop") return slot.stopGeneration > current ? slot.stopGeneration : null;
+  return slot.stopGeneration === current ? slot.stopGeneration : null;
+}
+
+// link.ts의 authority 포트. 모르는 값은 { known: false }로 준다(지어내지 않는다). 준비는 장부의 준비 칸(frontDoorPrepared)이고, 그 칸을 읽지
+// 못하면 정지 세대도 모름이다: null(준비 없음)로 지어내면 늦은 낮은 준비를 받거나 준비 없는 확정 검사가 칸을 모른 채 지난다.
 // 접수 문이 던지면 닫힌 쪽(접수 닫힘, 정지 세대 모름)이다.
 export function ledgerAuthority(ledger: AuthorityLedger, gate: IntakeGate): () => { intakeOpen: boolean; generations: GenerationAuthorities } {
   return () => {
@@ -129,7 +152,10 @@ export function ledgerAuthority(ledger: AuthorityLedger, gate: IntakeGate): () =
     let stop: GenerationAuthority = { known: false };
     try {
       const generation = gate.stopGeneration();
-      if (Number.isSafeInteger(generation) && (generation as number) >= 0) stop = { known: true, current: generation as number, prepared: null };
+      if (Number.isSafeInteger(generation) && (generation as number) >= 0) {
+        const slot = ledger.frontDoorPrepared();
+        if (slot.known) stop = { known: true, current: generation as number, prepared: preparedFor(slot.value, generation as number) };
+      }
       intakeOpen = gate.intakeOpen() === true;
     } catch {
       intakeOpen = false;

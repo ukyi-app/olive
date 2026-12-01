@@ -236,6 +236,7 @@ export const LEDGER_REFUSALS = [
   "not_operator_closed",
   "waiver_exists",
   "finalize_not_due",
+  "stop_preparing",
 ] as const;
 export type LedgerRefusal = (typeof LEDGER_REFUSALS)[number];
 

@@ -1,5 +1,6 @@
-// 현관 효과 처리기(effects.ts) 시험: 입력·취소를 장부의 묶음 연산 하나로 처리하는 길, 연결을 거친 바로 답(job_status), 고장 주입 뒤
-// 답 없음과 job_lookup의 unknown(F3 회귀), 세대 권위 포트의 장부 구현, 배정의 출처. ID·digest·시각은 이 시험이 지어낸 값이다.
+// 현관 효과 처리기(effects.ts) 시험: 입력·취소·정지 준비·정지 확정을 장부의 묶음 연산 하나로 처리하는 길, 연결을 거친 바로 답(job_status),
+// 정책이 어긋난 연결의 정지(D-79), 고장 주입 뒤 답 없음과 job_lookup의 unknown(F3 회귀), 세대 권위 포트의 장부 구현(준비 칸 포함),
+// 배정의 출처. ID·digest·시각은 이 시험이 지어낸 값이다.
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
 import { type Envelope, FRONTDOOR_CONTRACT, type HandshakeState, INPUT_SOURCES, type JobRef, type JobStatus, type VerifyContext } from "../../../src/contract/v2/index.ts";
@@ -68,10 +69,34 @@ test("처리기: input_submit·input_cancel을 장부의 묶음 연산 하나로
   expect(inputs(ledger)).toMatchObject([{ requestId: body.job_id, cancelled: true }]);
 });
 
-test("처리기: 처리하지 않는 효과 넷, 장부의 거절, 작업과 동작이 어긋난 효과는 던진다(답 없음). 받은 효과 줄을 남기지 않는다", () => {
+test("처리기: stop_prepare·stop_commit을 장부의 묶음 연산 하나로 처리하고 그 기록으로 답한다. 재검사에 걸리면 던진다(정지에는 거절 결과가 없다)", () => {
+  const ledger = open(tempPath());
+  ledger.applyStop({ generation: 7, stopped: false, now: NOW });
+  let now = NOW;
+  const effects = ledgerEffects(ledger, () => now);
+  const prepared = effect("stop_prepare", { job_id: id(), stop_generation: 9 });
+  expect(effects.apply(prepared)).toEqual({ state: "confirmed", result: { outcome: "prepared" } });
+  expect(ledger.frontDoorPrepared()).toMatchObject({ known: true, value: { kind: "stop", stopGeneration: 9, jobId: prepared.job.job_id, preparedAt: NOW } });
+  // 같은 job_id 다른 본문은 unknown이다.
+  expect(effects.apply(effect("stop_prepare", { job_id: prepared.job.job_id, stop_generation: 10 }))).toEqual({ state: "unknown" });
+  // 받아 둔 준비보다 낮은 늦은 준비, 준비와 다른 세대의 확정은 장부가 거절해 던진다(답 없음, 줄 없음).
+  const late = effect("stop_prepare", { job_id: id(), stop_generation: 8 });
+  expect(() => effects.apply(late)).toThrow("stop_generation_lower");
+  const crossed = effect("stop_commit", { job_id: id(), stop_generation: 10 });
+  expect(() => effects.apply(crossed)).toThrow("stop_generation_mismatch");
+  for (const e of [late, crossed]) expect(ledger.frontDoorJob({ sender: "front-door", jobId: e.job.job_id })).toEqual({ known: true, value: null });
+  now = NOW + 5;
+  const committed = effect("stop_commit", { job_id: id(), stop_generation: 9 });
+  expect(effects.apply(committed)).toEqual({ state: "confirmed", result: { outcome: "stopped" } });
+  expect(ledger.readStop()).toMatchObject({ known: true, value: { generation: 9, stopped: true, updatedAt: NOW + 5 } });
+  expect(ledger.frontDoorPrepared()).toEqual({ known: true, value: null });
+  expect(ledgerAnswers(ledger).jobStatus(committed.job)).toEqual({ state: "confirmed", result: { outcome: "stopped" } });
+});
+
+test("처리기: 처리하지 않는 효과 둘, 장부의 거절, 작업과 동작이 어긋난 효과는 던진다(답 없음). 받은 효과 줄을 남기지 않는다", () => {
   const ledger = ready(open(tempPath()));
   const effects = ledgerEffects(ledger, () => NOW);
-  for (const action of ["stop_prepare", "stop_commit", "release_prepare", "release_commit"]) {
+  for (const action of ["release_prepare", "release_commit"]) {
     const e = effect(action, { job_id: id() });
     expect(() => effects.apply(e), action).toThrow("effect_not_handled");
     expect(ledger.frontDoorJob({ sender: "front-door", jobId: e.job.job_id })).toEqual({ known: true, value: null });
@@ -85,6 +110,8 @@ test("처리기: 처리하지 않는 효과 넷, 장부의 거절, 작업과 동
   expect(() => effects.apply(effect("source_forgotten", { job_id: id(), source_ref: `source-store/${id()}` }))).toThrow("ledger_unwritable");
   expect(() => effects.apply(effect("approval_changed", approvalBody(id())))).toThrow("ledger_unwritable");
   expect(() => effects.apply(effect("publication_changed", publicationBody(id())))).toThrow("ledger_unwritable");
+  expect(() => effects.apply(effect("stop_prepare", { job_id: id(), stop_generation: 1 }))).toThrow("ledger_unwritable");
+  expect(() => effects.apply(effect("stop_commit", { job_id: id(), stop_generation: 1 }))).toThrow("ledger_unwritable");
 });
 
 test("처리기: merge_observed·source_forgotten을 장부의 묶음 연산 하나로 처리하고 recorded로 답한다. 모르는 게시도 recorded이고 적용하지 않는다", () => {
@@ -153,8 +180,9 @@ test("배정의 출처: 계약의 출처 이름(admin·alert)은 같은 이름�
   for (const other of ["test-front-door", "Admin", "", "operator"]) expect(frontDoorOriginOf(other)).toBeUndefined();
 });
 
-test("세대 권위 포트: 정지 세대는 접수 문이 준 값(모르면 known: false), 실행 세대는 장부 run_epoch, 준비는 늘 null이고, 포트가 던지거나 장부를 읽지 못하면 닫힌 쪽이다", () => {
+test("세대 권위 포트: 정지 세대는 접수 문이 준 값(모르면 known: false), 준비는 장부의 준비 칸, 실행 세대는 장부 run_epoch이고, 포트가 던지거나 장부를 읽지 못하면 닫힌 쪽이다", () => {
   const ledger = open(tempPath());
+  ledger.applyStop({ generation: 7, stopped: false, now: NOW });
   let stop: number | null = null;
   let intake = false;
   let throws = false;
@@ -181,8 +209,15 @@ test("세대 권위 포트: 정지 세대는 접수 문이 준 값(모르면 kno
   throws = true;
   expect(authority()).toEqual({ intakeOpen: false, generations: { stop: { known: false }, execution: epoch } });
   throws = false;
+  // 받아 둔 정지 준비(9)는 접수 문의 지금 세대보다 클 때만 준비다. 지금 세대가 그 이상이면(낡은 칸) null이다.
+  ledger.applyFrontDoorStopPrepare({ sender: "front-door", jobId: id(), requestDigest: digest("stop_prepare"), stopGeneration: 9, now: NOW });
+  stop = 7;
+  expect(authority().generations.stop).toEqual({ known: true, current: 7, prepared: 9 });
+  stop = 9;
+  expect(authority().generations.stop).toEqual({ known: true, current: 9, prepared: null });
   ledger.close();
-  expect(authority()).toEqual({ intakeOpen: true, generations: { stop: { known: true, current: 0, prepared: null }, execution: { known: false } } });
+  // 준비 칸을 읽지 못하면 정지 세대도 모른다(지어낸 null로 확정 검사를 통과시키지 않는다).
+  expect(authority()).toEqual({ intakeOpen: true, generations: { stop: { known: false }, execution: { known: false } } });
 });
 
 // ---- 연결을 거친 처리 ----
@@ -194,7 +229,13 @@ interface Wired {
   supervisorKey: KeyObject;
 }
 
-async function wired(ledger: Ledger): Promise<Wired> {
+// 접수 문의 정지 세대는 기본으로 장부의 지금 정지 기록이다(조립의 복원기가 읽는 값과 같은 출처).
+const liveStop = (ledger: Ledger) => () => {
+  const read = ledger.readStop();
+  return read.known && read.value !== null ? read.value.generation : null;
+};
+
+async function wired(ledger: Ledger, policy = POLICY): Promise<Wired> {
   const front = generateKeyPairSync("ed25519");
   const supervisor = generateKeyPairSync("ed25519");
   const sent: Envelope[] = [];
@@ -204,7 +245,7 @@ async function wired(ledger: Ledger): Promise<Wired> {
     seal: (input) => FRONTDOOR_CONTRACT.seal(input, supervisor.privateKey),
     random: { bytes: (length) => new Uint8Array(randomBytes(length)) },
     policyRevision: POLICY,
-    authority: ledgerAuthority(ledger, { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 }),
+    authority: ledgerAuthority(ledger, { intakeOpen: () => ledger.intakeOpen(), stopGeneration: liveStop(ledger) }),
     nonces: createNonceBook(() => NOW),
     send: (envelope) => {
       sent.push(envelope);
@@ -214,7 +255,7 @@ async function wired(ledger: Ledger): Promise<Wired> {
     effects: ledgerEffects(ledger, () => NOW),
     replyWaitMs: 5_000,
   });
-  expect((await link.receive(fromFrontDoor(front.privateKey, "handshake", { policy_revision: POLICY }))).kind).toBe("handshake");
+  expect(await link.receive(fromFrontDoor(front.privateKey, "handshake", { policy_revision: policy }))).toMatchObject({ kind: "handshake", state: policy === POLICY ? "agreed" : "policy_mismatch" });
   return { link, sent, front: front.privateKey, supervisorKey: supervisor.publicKey };
 }
 
@@ -357,7 +398,37 @@ test("정적(출력 전의 사실은 모두 모르는 대상): src/에서 감독
   expect(ledger.publications()).toMatchObject({ known: true, value: [{ frontJobId: publication, state: "pending" }] });
 });
 
-test("정적(pending 경로 0): src/에서 recordFrontDoorJob·settleFrontDoorJob을 부르는 곳이 없고, 처리기는 묶음 연산 여섯을 한 번씩만 부른다", async () => {
+test("연결(D-79): 정책이 어긋난 연결에서도 정지 준비·확정이 처리되고, 권위 값의 준비 칸으로 늦은 준비·다른 세대의 확정·확정 뒤 재전달을 계약이 거절한다", async () => {
+  const ledger = open(tempPath());
+  ledger.applyStop({ generation: 7, stopped: false, now: NOW });
+  const w = await wired(ledger, "policy-other");
+  const send = (action: string, body: { job_id: string; stop_generation: number }) => w.link.receive(fromFrontDoor(w.front, action, body));
+  // 준비 없는 확정은 계약이 거절한다(처리기에 닿지 않음).
+  expect(await send("stop_commit", { job_id: id(), stop_generation: 8 })).toEqual({ kind: "rejected", reason: "generation_mismatch" });
+  const prepareBody = { job_id: id(), stop_generation: 9 };
+  const prepare = fromFrontDoor(w.front, "stop_prepare", prepareBody);
+  const prepareJob = { job_id: prepareBody.job_id, action: "stop_prepare", request_digest: prepare.header.body_digest };
+  expect(await w.link.receive(prepare)).toEqual({ kind: "effect", action: "stop_prepare", job: prepareJob, status: { state: "confirmed", result: { outcome: "prepared" } }, sent: true });
+  expect((w.sent.at(-1) as Envelope).body).toEqual({ in_reply_to: prepare.header.request_id, ...prepareJob, status: { state: "confirmed", result: { outcome: "prepared" } } });
+  // 받아 둔 준비(9)보다 낮은 늦은 준비, 준비와 다른 세대의 확정은 계약이 거절한다.
+  expect(await send("stop_prepare", { job_id: id(), stop_generation: 8 })).toEqual({ kind: "rejected", reason: "generation_mismatch" });
+  expect(await send("stop_commit", { job_id: id(), stop_generation: 10 })).toEqual({ kind: "rejected", reason: "generation_mismatch" });
+  const commitBody = { job_id: id(), stop_generation: 9 };
+  const commit = fromFrontDoor(w.front, "stop_commit", commitBody);
+  const commitJob = { job_id: commitBody.job_id, action: "stop_commit", request_digest: commit.header.body_digest };
+  expect(await w.link.receive(commit)).toEqual({ kind: "effect", action: "stop_commit", job: commitJob, status: { state: "confirmed", result: { outcome: "stopped" } }, sent: true });
+  expect(ledger.readStop()).toMatchObject({ known: true, value: { generation: 9, stopped: true } });
+  // 확정이 세대를 바꾼 뒤의 재전달은 계약이 거절하고, 현관은 job_lookup으로 결과를 확인한다(정책이 어긋난 연결에서도).
+  expect(await w.link.receive(fromFrontDoor(w.front, "stop_commit", commitBody))).toEqual({ kind: "rejected", reason: "generation_mismatch" });
+  const lookup = fromFrontDoor(w.front, "job_lookup", commitJob);
+  expect(await w.link.receive(lookup)).toEqual({ kind: "replied", action: "job_lookup", sent: true });
+  expect((w.sent.at(-1) as Envelope).body).toEqual({ in_reply_to: lookup.header.request_id, ...commitJob, status: { state: "confirmed", result: { outcome: "stopped" } } });
+  // 입력은 정책이 어긋난 연결에서 받지 않는다(정지만의 예외).
+  expect(await w.link.receive(fromFrontDoor(w.front, "input_submit", inputBody({ stop_generation: 9 })))).toMatchObject({ kind: "rejected" });
+  expect(w.sent.map((e) => e.header.action)).toEqual(["handshake_reply", "job_status", "job_status", "job_status"]);
+});
+
+test("정적(pending 경로 0): src/에서 recordFrontDoorJob·settleFrontDoorJob을 부르는 곳이 없고, 처리기는 묶음 연산 여덟을 한 번씩만 부른다", async () => {
   const callers: string[] = [];
   for (const path of await list("src/**/*.ts")) {
     const source = await readText(path);
@@ -365,6 +436,6 @@ test("정적(pending 경로 0): src/에서 recordFrontDoorJob·settleFrontDoorJo
   }
   expect(callers).toEqual([]);
   const effects = await readText("src/supervisor/frontdoor/effects.ts");
-  expect(effects.match(/\.applyFrontDoor\w*\s*\(/g)).toEqual([".applyFrontDoorInput(", ".applyFrontDoorCancel(", ".applyFrontDoorMerge(", ".applyFrontDoorForget(", ".applyFrontDoorApproval(", ".applyFrontDoorPublication("]);
+  expect(effects.match(/\.applyFrontDoor\w*\s*\(/g)).toEqual([".applyFrontDoorInput(", ".applyFrontDoorCancel(", ".applyFrontDoorMerge(", ".applyFrontDoorForget(", ".applyFrontDoorApproval(", ".applyFrontDoorPublication(", ".applyFrontDoorStopPrepare(", ".applyFrontDoorStopCommit("]);
   expect(effects).not.toMatch(/pending/);
 });
