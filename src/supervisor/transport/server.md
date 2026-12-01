@@ -85,7 +85,7 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 | 이름 | 꼴 |
 |---|---|
 | `startConnectionServer(options)` | `ConnectionServerOptions` → `Promise<StartResult>`. 실패는 `bad_settings`(먼저 서버 자체의 시작 검사: `maxPendingWriteBytes`가 1부터 `Number.MAX_SAFE_INTEGER`까지의 정수가 아니다(빠짐 포함). 그다음 연결 판단이 받지 않는 설정), `no_material`(자기 TLS 재료, 사유 그대로), `listen_failed` |
-| `ConnectionServer` | `port`, `table()`(지금의 연결 표: `get`·`candidates`·`occupancy`를 읽는다. 감독 조립은 복원 2단계 앞 기다림에서 메모리만 보는 `greetedCounts`도 읽는다), `registry()`(지금 판), `applyRegistry(input)`(적용 결과 그대로), `tick()`(상대 인증서의 만료 정각이 지난 연결을 `peer_expired`로 닫고 판단의 `tick`을 넣는다), `recognized(principal)`(부를 때마다 복원기 포트와 그 `stopGeneration()`을 읽는다), `writeFrame(connection, principal, frame, options)`(인정을 볼 때 복원기 포트와 그 `stopGeneration()`을 읽는다. `lastCheck`가 쓴다고 답하고 연결이 열려 있으면 그 객체의 `stopGeneration()`을 다시 읽고, 그것으로 인정될 때만 마지막으로 복원기 포트를 다시 읽는다. 그 앞에서 돌아가면 다시 읽지 않는다. 재확인을 통과하면 넘긴 `finalCheck`를 부르고 포트를 더 읽지 않고 쓴다. 위 "틀 쓰기 면" 2), `closeConnection(connection)`(`closed`·`not_open`·`stopping`. 위 "연결 하나 닫기"), `close()` |
+| `ConnectionServer` | `port`, `table()`(지금의 연결 표: `get`·`candidates`·`occupancy`를 읽는다. 감독 조립은 복원 2단계 앞 기다림에서 메모리만 보는 `greetedCounts`도 읽는다), `registry()`(지금 판), `applyRegistry(input)`(적용 결과 그대로), `tick()`(상대 인증서의 만료 정각이 지난 연결을 `peer_expired`로 닫고 판단의 `tick`을 넣는다), `recognized(principal)`(부를 때마다 복원기 포트와 그 `stopGeneration()`을 읽는다), `writeFrame(connection, principal, frame, options)`(인정을 볼 때 복원기 포트와 그 `stopGeneration()`을 읽는다. `lastCheck`가 쓴다고 답하고 연결이 열려 있으면 그 객체의 `stopGeneration()`을 다시 읽고, 그것으로 인정될 때만 마지막으로 복원기 포트를 다시 읽는다. 그 앞에서 돌아가면 다시 읽지 않는다. 재확인을 통과하면 넘긴 `finalCheck`를 부르고 포트를 더 읽지 않고 쓴다. 위 "틀 쓰기 면" 2), `closeConnection(connection)`(`closed`·`not_open`·`stopping`. 위 "연결 하나 닫기"), `reloadMaterial(material)`(`replaced`·`unchanged`·`rejected`·`stopping`. 아래 "자기 재료 바꾸기와 신뢰 변경"), `close()` |
 | `CloseConnectionResult` | `closed`(정상 끊김과 같은 길로 닫았다), `not_open`(그 번호의 연결을 쥐고 있지 않다), `stopping`(서버를 닫기 시작했다). 뒤의 둘은 아무것도 하지 않았다 |
 | `WriteFrameOptions` | `lastCheck: () => string \| null`(동기, 서버 확인 뒤), `finalCheck?: () => string \| null`(동기, 선택. 인정의 재확인 뒤 `write` 바로 앞), `settled: (end: SendEnd) => void`(넘긴 틀마다 정확히 한 번). `lastCheck`와 `settled`는 꼭 넘긴다 |
 | `SendEnd` | `flushed`(로컬 쓰기가 오류 없이 끝남), `failed`(로컬 쓰기 오류 또는 `write`가 던짐, 연결은 `send_failed`로 닫힘), `closed`(완료 전에 연결이 닫힘) |
@@ -93,7 +93,7 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 | `NOT_WRITTEN_REASONS` | `not_recognized`(`lastCheck`가 쓴다고 답한 뒤의 재확인에서 인정을 잃은 때도 여기다. 이때 `lastCheck`는 불렸고 `finalCheck`는 불리지 않았다), `closed`, `backlog`(그 연결을 `send_backlog`로 닫았다), `refused`(`lastCheck` 또는 `finalCheck`의 이름), `check_failed`(둘 가운데 하나가 던졌거나 꼴 아닌 값), `reentered`. `backlog` 밖에는 연결을 닫지 않는다 |
 | `Delivered` | 부르는 쪽에 넘기는 출력 넷(`occupancy`·`candidate`·`withdrawn`·`forward`), 연결 판단의 `Output` 그대로 |
 | `ServerNote` | 기록용: `opened`, `rejected_tls`(TLS 판정 사유. 판정 뒤 판단에 열기 전 서버가 읽은 시각이 상대 인증서의 만료 정각 이후여도 `expired`로 여기에 남는다), `keepalive_failed`(keepalive를 켜거나 그 값을 넣고 되읽지 못해 판단에 열지 않고 닫음), `closed`(`cause`, 틀 거절이면 `frame`), `reply_not_sent`(`deadline`, `at`), `reply_written`(`at`은 넘긴 시각, `done`은 완료를 안 시각), `late_dropped` |
-| `LINK_CLOSE_CAUSES` | `judgment`, `peer`, `frame`, `before_reply`, `check_failed`, `judgment_failed`, `write_failed`, `write_busy`(답을 넘기려는 때 쓰기 버퍼가 비지 않았거나 묶였다. 넘긴 바이트 0), `write_late`, `reply_late`, `deliver_failed`, `clock_failed`, `send_backlog`(`writeFrame`이 넘기려는 때 묶였거나 대기량이 상한을 넘었다. 그 틀은 넘기지 않았다), `send_failed`(`writeFrame`으로 넘긴 틀의 로컬 쓰기가 오류로 끝났거나 `write`가 던졌다), `shutdown`, `requested`(부르는 쪽이 `closeConnection`으로 닫았다), `peer_expired`(상대 인증서의 만료 정각이 지났다. 아래 "상대 인증서의 기간") |
+| `LINK_CLOSE_CAUSES` | `judgment`, `peer`, `frame`, `before_reply`, `check_failed`, `judgment_failed`, `write_failed`, `write_busy`(답을 넘기려는 때 쓰기 버퍼가 비지 않았거나 묶였다. 넘긴 바이트 0), `write_late`, `reply_late`, `deliver_failed`, `clock_failed`, `send_backlog`(`writeFrame`이 넘기려는 때 묶였거나 대기량이 상한을 넘었다. 그 틀은 넘기지 않았다), `send_failed`(`writeFrame`으로 넘긴 틀의 로컬 쓰기가 오류로 끝났거나 `write`가 던졌다), `shutdown`, `requested`(부르는 쪽이 `closeConnection`으로 닫았다), `peer_expired`(상대 인증서의 만료 정각이 지났다. 아래 "상대 인증서의 기간"), `trust_changed`(자기 재료를 바꾼 새 신뢰 묶음에 상대 leaf를 낸 발급 기관이 없다. 아래 "자기 재료 바꾸기와 신뢰 변경") |
 
 서버가 받는 포트(`ConnectionServerOptions`):
 
@@ -183,16 +183,30 @@ TLS는 맺을 때만 상대 인증서의 기간을 본다. 맺은 연결은 그 
 - **바이트가 온 때.** 받은 시각이 만료 정각 이후면 그 조각을 틀로 자르지 않고 `peer_expired`로 닫는다. 그 바이트는 판단에도 nonce에도 닿지 않는다. 그 전에 받아 줄에 선 봉투는 받은 시각이 기간 안이므로 차례대로 판단에 넘긴다(닫히면 보장 3대로 버린다).
 - **박자(`tick()`).** 박자 시각이 만료 정각 이후인 연결을 `peer_expired`로 닫은 뒤 판단의 `tick`을 넣는다. 같은 박자에 답 쓰기의 기한도 지났으면 `write_late`가 먼저다.
 - **시계가 유한한 수가 아니면 만료로 읽지 않는다.** 세 자리 모두 위 "시계를 읽는 자리"의 던진 때와 같이 닫는다: 판단에 열 때는 기록 없이 소켓만, 바이트가 온 때는 그 연결을 `clock_failed`로, 박자는 열린 연결 전부를 `judgment_failed`로. 실행기 소켓이 같은 경우를 `expiry_unwatched`로 가르는 것과 맞춘다(`src/executor/socket.md` 보장 5).
-- **자기 인증서의 만료로는 맺은 연결을 닫지 않는다.** 새 연결은 `tls-server.ts`가 `no_material`로 거절하고, 맺은 연결은 실행기 소켓이 감독 인증서의 만료 정각에 닫는다(`src/executor/socket.md` 보장 5).
+- **자기 인증서의 만료로는 맺은 연결을 닫지 않는다.** 그때까지 새 재료로 바꾸지 못했으면(아래 "자기 재료 바꾸기와 신뢰 변경") 새 연결은 `tls-server.ts`가 `no_material`로 거절하고, 맺은 연결은 실행기 소켓이 감독 인증서의 만료 정각에 닫는다(`src/executor/socket.md` 보장 5).
 - **만료 전에 다시 붙게 하지 않는다.** 정각에 닫을 뿐이다. 새 재료로 미리 다시 붙는 것은 실행기 쪽 뒤 조각이다. 정각에 닫으면 그 실행기는 다시 붙어 맞출 때까지 후보에서 빠지고, 인증서가 갱신되지 않았으면 다시 붙지도 못한다.
 
 시험: `server.test.ts`의 "(8) 상대 인증서의 기간" 다섯(만료 1ms 전의 박자는 그대로 두고 정각의 박자가 `peer_expired`로 닫고 철회를 전하며 인정이 사라짐 / 정각 1ms 전에 온 상태 보고는 nonce·전달이 하나씩 늘고 연결은 열린 채, 정각 이후에 온 상태 보고는 nonce·전달 0으로 `peer_expired` / 판정 뒤 서버의 읽기가 정각 1ms 전이면 `opened`, 정각이면 `rejected_tls`(`expired`)만 남고 연결 표·전달 0 / 만료가 다른 두 연결에서 정각이 된 쪽만 닫힘 / 시계가 `NaN`이면 받기는 `clock_failed`·nonce 0, 박자는 남은 연결을 `judgment_failed`, 판단에 열 때는 기록·연결 표·전달 0).
+
+## 자기 재료 바꾸기와 신뢰 변경 (`reloadMaterial`)
+
+부르는 쪽(조립의 주기 다시 읽기, `src/supervisor/runtime/boot.md` 정한 것 11)이 읽은 세 파일(leaf·키·신뢰 묶음)을 넘긴다. 이 서버는 `tls-server.ts`의 `replaceMaterial`로 바꾸고, 바꿨을 때만 맺은 연결을 다시 판정한다. 동기이고 시계는 판정에서 한 번 읽는다.
+
+- **세 파일이 한 벌로 맞을 때만 바꾼다(D-210·D-211).** 판정은 시작 때와 같은 `prepareMaterial`이다: 묶음이 읽히고 발급 기관만 있음, 키가 leaf의 짝, leaf가 그 묶음의 발급 기관에게 직접 서명받음, leaf의 기간·용도·SAN. 묶음 파일의 내용을 그 순간의 신뢰 집합으로 본다(세대 표식은 없다). 하나라도 틀리면 `rejected`(사유 그대로)이고 TLS 문맥·받아들이기 재료·맺은 연결이 모두 옛 것이다. 시계가 던지거나 유한한 수가 아니면 `clock_failed`다(`NaN`은 기간 비교를 모두 통과시킨다).
+- **TLS 문맥과 받아들이기 재료를 같은 동기 구간에서 함께 바꾼다.** 차례는 판정 → `setSecureContext` → 받아들이기 재료다. `setSecureContext`가 던지면 `context_failed`이고 둘 다 옛 것이다(Bun 1.4.4는 던진 교체 뒤에도 옛 문맥으로 받는다, 실측). 둘이 어긋나면 상대는 한 재료로 맺고 서버는 다른 재료로 판정한다(olive #12 리뷰 P1(가)).
+- **교체에도 클라이언트 인증서 요구·검증·판 하한을 함께 넘긴다.** Bun 1.4.4의 `setSecureContext`는 넘기지 않은 칸을 서버의 처음 값으로 두지 않는다: 인증서·키·묶음만 넘기면 TLS 1.2 연결을 받는다(실측). 시작과 교체가 `tls-server.ts`의 `contextOptions` 하나를 쓴다.
+- **같은 글자면 아무것도 하지 않는다(`unchanged`).** 세 바이트를 지금 재료와 글자로 견준다. 판정·문맥 만들기·다시 판정이 없다.
+- **새 연결만 새 재료로 맺는다.** 바꾼 순간 진행 중이던 핸드셰이크는 옛 문맥으로 끝나도, 판단에 열기 전의 판정은 새 묶음으로 한다(빠진 발급 기관의 leaf는 `rejected_tls`(`chain_unverified`)).
+- **빠진 발급 기관이 낸 맺은 연결을 곧바로 닫는다(D-208).** 바꿨으면 맺은 연결마다 받을 때 쥔 상대 leaf(`tls-server.ts`가 넘긴 `peerCertificate`)가 새 묶음의 발급 기관에게 직접 서명받았는지(`issuedByTrust`) 다시 보고, 아니면 `trust_changed`로 `closeLink` 한다(판단 `closed` 한 번, 인사를 마친 연결이면 `withdrawn`, 넘긴 틀의 `settled("closed")`). **임대 중 실행이 있어도 닫는다**: 그 실행은 끊김 판정(30초) 안에 다시 인정되지 못하면 `unknown_running`이다(D-92). 남은 연결은 그대로다. 기간·모양은 다시 보지 않는다(기간은 위 만료 정각 닫기가 보고, 모양은 묶음과 무관하다). 답의 `closed`가 닫은 수다.
+- **서버를 닫기 시작한 뒤에는 `stopping`이다.** 아무것도 하지 않는다.
+
+시험: `server.test.ts`의 "(9) 자기 재료 바꾸기" 일곱(새 leaf로 바꾸면 `replaced`·`closed` 0, 맺은 연결은 열린 채이고 새 연결이 새 leaf로 맞춤·인사 / A+B → B에서 A가 낸 연결만 `trust_changed`·철회 1, 실행 중 보고를 보낸 연결이어도 닫힘, B의 연결은 인정 그대로, A의 새 연결은 열리지 않고 B의 새 연결은 열림 / leaf가 묶음 밖·키 짝 아님·묶음 읽기 실패·시계 `NaN`이 각각 그 사유로 `rejected`, 닫힘 0, 새 연결이 옛 leaf로 맞추고 옛 묶음 밖의 leaf는 열리지 않음 / 같은 글자의 새 문자열이면 `unchanged`·문맥 만들기 0·기록 0, 바뀐 재료는 문맥 1 / 문맥 만들기가 던지면 `context_failed`, 빠질 기관의 연결이 열린 채이고 새 연결이 옛 leaf·옛 묶음으로 열림 / 바꾼 뒤 인증서 없는 연결과 TLS 1.2 연결은 열리지 않고 같은 재료의 TLS 1.3은 열림 / `close()` 뒤 `stopping`). 옛 코드에서 일곱 모두 실패하고, 받아들이기 재료를 문맥보다 먼저 바꾸면 문맥 실패 시험이, 교체에 요구·판 하한을 빼면 TLS 1.2 시험이 실패한다.
 
 ## 이 모듈에 없는 것
 
 - 계약 메시지나 받은 바이트로 재는 유휴 시간. 계약 v1에 살아 있음 확인 메시지가 없어 받은 바이트로만 재면 일 없는 실행기를 끊는다. 반쯤 열린 연결은 위 TCP keepalive가 운영체제 기한 뒤 닫는다.
 - 재접속 빈도·주체별 요청 빈도·동시 처리의 제한. 연결 판단의 `maxConnections`·`reconnect`를 `settings`로 넘길 수 있을 뿐이고 기본은 둘 다 `null`(제한 없음)이다. 숫자는 설계와 계약에 없다.
-- 복원기와의 묶음, 복원 전의 맞춤 거절, 재료 교체 뒤의 재인증(새 재료로 듣기, 새 신뢰 묶음으로 맺은 연결을 다시 판정하기), 세션 실행기의 연결. 맺은 연결의 인증서는 만료 정각으로만 다시 본다(위 "상대 인증서의 기간").
+- 복원기와의 묶음, 복원 전의 맞춤 거절, 세션 실행기의 연결, 재료 파일 읽기와 그 주기(조립의 일, `src/supervisor/runtime/material-reload.ts`). 맺은 연결의 인증서는 만료 정각과, 재료를 바꾼 때의 새 신뢰 묶음으로만 다시 본다(위 두 절).
 
 ## 뒤 조각이 지켜야 할 것
 
@@ -216,7 +230,7 @@ TLS는 맺을 때만 상대 인증서의 기간을 본다. 맺은 연결은 그 
 - **`deliver`는 던지지 않는다.** 던지면 그 연결이 닫힌다. `forward`는 `handleForward`로, `occupancy`(`full`)는 `passHelloAnswer`로 잇는다. 후보 표시는 실행 권한을 주지 않는다.
 - **서버를 새로 시작하면 연결 번호가 1부터다.** 연결 번호로 묶은 기다리는 조회·밀린 사본은 서버 객체와 함께 버린다.
 - **`nonces`는 동시에 불려도, 재시작을 지나도 한 번만 성공한다.** `reply`의 요청 ID·nonce는 암호학적 난수이고 `seal`은 키를 내주지 않는다(계약 v1 구현 인수 조건 2).
-- **재료를 교체한 뒤의 재인증을 정한다.** 이 서버는 맺은 연결의 인증서를 만료 정각으로만 다시 본다(위 "상대 인증서의 기간"). 신뢰 묶음이 바뀌어도 맺은 연결은 그 인증서의 만료까지 남고, 자기 재료는 시작할 때 한 번 받는다(새 재료로 듣지 않는다).
+- **`reloadMaterial`을 주기로 부르고 세 파일을 한 벌로 넘긴다.** 서버에는 타이머가 없다. 부르지 않으면 자기 재료는 시작 때의 것이고 좁아진 신뢰 묶음도 맺은 연결에 적용되지 않는다. 파일을 읽지 못하면 부르지 않는다(빈 글자를 넘기면 `rejected`로 끝나지만 경보의 사유가 읽기 실패와 갈리지 않는다). 감독 조립은 60초마다 부른다(`src/supervisor/runtime/boot.md` 정한 것 11).
 - **`tick()`의 주기가 만료 뒤 남는 시간의 상한이다.** `writeFrame`·`recognized`는 시계를 읽지 않으므로 만료 정각 뒤 첫 박자(또는 그 연결에 바이트가 온 때)까지 그 연결에 지시·값 틀을 쓸 수 있다.
 - **키 유출 때의 순서(정지 → 폐기 판 → `registry().readout().revision` 대조 → 옛 연결 차단 확인 → 풀기)는 런북의 일이다.** 이 서버는 `applyRegistry`가 돌아오기 전에 믿지 않는 연결을 닫는다.
 - **`closeConnection`은 그 실행기에 임대를 믿는 실행이 없을 때만 부른다.** 받은 적 없는 실행을 닫으려고 새 인사가 필요한 박자(D-90)가 부르는 쪽이다. 닫으면 그 실행기는 다시 붙어 맞출 때까지 후보에서 빠지고 지시·값을 받지 못한다: 임대를 믿고 도는 실행이 있으면 그 연장·지시가 끊긴다. 번호는 `recognized(주체)`로 그 박자에 얻고, 결과가 `not_open`·`stopping`이면 아무 일도 없었던 것으로 다룬다.
@@ -245,4 +259,5 @@ TLS는 맺을 때만 상대 인증서의 기간을 본다. 맺은 연결은 그 
 - **넘긴 틀이 상대에게 닿았는지 모른다.** `flushed`는 로컬 쓰기의 완료다. 그 뒤 TLS·커널·망에서 잃을 수 있다. `failed`·`closed`도 일부나 전부가 이미 나갔을 수 있다(틀 중간에서 끊기면 상대의 디코더가 `frame_truncated`로 끝난다).
 - **대기량은 스트림의 쓰기 버퍼(`writableLength`)만 센다.** 하위 쓰기 아래(TLS·커널)에 머문 바이트는 들지 않는다(맞춤의 답과 같다).
 - `settled` 뒤에 런타임이 넘겨받은 `Uint8Array`를 다시 읽지 않는지는 확인하지 않았다. `closed`·`failed`는 소켓을 파기한 뒤에 부른다.
-- **만료 정각과 그 연결의 닫힘 사이에 박자 하나까지의 틈이 있다.** 그 사이 `writeFrame`은 만료된 상대 인증서의 연결에도 쓴다(시계를 읽지 않는 면이다). 판정은 이 서버의 시계로 하므로 실행기와 시계가 어긋나면 그만큼 이르거나 늦다.
+- **좁아진 신뢰 묶음은 부르는 쪽이 다시 읽은 때 적용된다.** 감독 조립에서는 kubelet이 ConfigMap을 파일에 반영한 뒤 다음 60초 주기까지, 대략 1~2분이다. 그 사이 빠질 기관의 연결은 남고 새 연결도 받는다. 이 창은 보안 경로가 아니다: 키 유출 때의 빠른 차단은 등록표 폐기(`applyRegistry`)가 맡는다(D-211). leaf가 먼저 바뀌고 묶음이 아직 옛 것이면(Secret과 ConfigMap은 함께 바뀌지 않는다) 세 파일이 맞을 때까지 `rejected`가 되풀이되고 옛 재료로 듣는다.
+- **`trust_changed`로 닫은 연결은 묶음에 기관이 다시 들어와도 되살리지 않는다.** 실행기가 다시 붙어 맞춘다.- **만료 정각과 그 연결의 닫힘 사이에 박자 하나까지의 틈이 있다.** 그 사이 `writeFrame`은 만료된 상대 인증서의 연결에도 쓴다(시계를 읽지 않는 면이다). 판정은 이 서버의 시계로 하므로 실행기와 시계가 어긋나면 그만큼 이르거나 늦다.

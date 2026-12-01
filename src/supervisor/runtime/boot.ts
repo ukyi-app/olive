@@ -1,5 +1,5 @@
-// 감독 프로세스의 조립. 재료 → 등록표 → 장부·복원기 → 순서기·서버·발급·내보내기 포트·답 줄 → 주기의 차례로 띄우고,
-// 끝낼 때 "발급 닫기 → 서버 닫기 → 장부 닫기" 차례를 밟는다. 설명 문서는 boot.md다.
+// 감독 프로세스의 조립. 재료 → 등록표 → 장부·복원기 → 순서기·서버·발급·내보내기 포트·답 줄 → 주기·TLS 재료 다시 읽기의 차례로 띄우고,
+// 끝낼 때 "다시 읽기 멈춤 → 발급 닫기 → 서버 닫기 → 장부 닫기" 차례를 밟는다. 설명 문서는 boot.md다.
 // 환경을 읽지 않는다. 실제 파일·장부 열기·서버 시작·시계·타이머·난수는 진입점(src/main/supervisor.ts)이 포트로 넘긴다.
 //
 // 이 파일이 지키는 것:
@@ -58,6 +58,7 @@ import { createQueryBook, createResultWaitQueries } from "./query-book.ts";
 import { createSharedClock, type PeekableClock } from "./shared-clock.ts";
 import { createSigning, SigningKeyError, type SupervisorSigning } from "./signer.ts";
 import { createWireSink, type WireSink } from "./sink.ts";
+import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
 import { createToolPorts } from "./tools-adapter.ts";
 import type { AdminSources } from "../admin/status.ts";
 import type { ReleaseNote, ReleasePorts } from "../admin/release.ts";
@@ -427,7 +428,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     }
   };
 
-  // 2. 재료. 바이트로 한 번 읽어 넘긴다. 비었거나 읽지 못하면 소켓을 열기 전에 끝낸다.
+  // 2. 재료. 바이트로 읽어 넘긴다. 비었거나 읽지 못하면 소켓을 열기 전에 끝낸다. TLS 세 파일은 기동 뒤 9가 주기마다 다시 읽는다.
   if (signal.aborted) return aborted("before_material");
   const texts: Record<"certificate" | "privateKey" | "trustBundle" | "signingKey", string> = { certificate: "", privateKey: "", trustBundle: "", signingKey: "" };
   for (const name of ["certificate", "privateKey", "trustBundle", "signingKey"] as const) {
@@ -888,6 +889,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // fatal은 한 번만 적고, 적었는지는 코드(96)가 아니라 이 깃발로 가른다: 명시적 정지(why = stop)는 여기서 코드를 정하지 않으므로
   // 서버 닫기 실패가 96을 먼저 정하면, 코드로 가르는 자리는 붙잡은 사유를 적지 않고 지나간다.
   let fatalLogged = false;
+  // TLS 재료 다시 읽기(아래 9). 끝 차례가 첫머리에서 멈춘다.
+  let reloader: MaterialReloader | null = null;
   const REJOINED = "restore_peers_rejoined";
   const markFatal = (why: string) => {
     // 돌아온 실행기의 끝 차례는 치명이 아니라 코드만 정한다. 끝 차례 안의 실패(닫기 실패·기한 넘김·붙잡은 사유)는 그 뒤에 96으로 덮는다.
@@ -911,6 +914,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     const limit = deadline(timing.stopWaitMs) ?? Number.NaN;
     markFatal(why);
     stopping = true;
+    reloader?.stop();
     wake();
     ending = (async () => {
       // shutdown()을 부른 시점. 자격 값 쪽 intake_closed가 깃발 때문인지 진짜 접수 닫힘인지 가르는 기준이다.
@@ -1158,6 +1162,27 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     const code = await finish("stop");
     return { ok: false, step: "aborted", code, reason: "after_server" };
   }
+  // 9. TLS 재료 다시 읽기(D-210·D-211). 기동 때와 같은 경로를 같은 읽기(readText)로 읽어 서버의 reloadMaterial에 넘긴다. 서버가 세 파일을
+  // 판정해 맞으면 TLS 문맥과 받아들이기 재료를 함께 바꾸고, 빠진 발급 기관의 맺은 연결을 trust_changed로 닫는다(D-208). 하나라도 읽지
+  // 못하거나 맞지 않으면 옛 재료 그대로이고 경보 한 줄이다. 끝 차례 중에는 읽지 않는다(파일 사이에서도 본다).
+  const readMaterial = async (): Promise<MaterialRead> => {
+    const got = { certificate: "", privateKey: "", trustBundle: "" };
+    for (const name of ["certificate", "privateKey", "trustBundle"] as const) {
+      if (stopping) return { ok: false, file: name, reason: "stopping" };
+      const read = await readText(settings.files[name]);
+      if (!read.ok) return { ok: false, file: name, reason: read.reason };
+      got[name] = read.text;
+    }
+    return { ok: true, material: { certificatePem: got.certificate, privateKeyPem: got.privateKey, trustBundlePem: got.trustBundle } };
+  };
+  reloader = startMaterialReload({
+    everyMs: MATERIAL_RELOAD_EVERY_MS,
+    setTimer: deps.setTimer,
+    read: readMaterial,
+    reload: (raw) => live.reloadMaterial(raw),
+    stopping: () => stopping,
+    log,
+  });
   void loop().then(
     () => {
       if (!stopping) void finish("loop_ended");
