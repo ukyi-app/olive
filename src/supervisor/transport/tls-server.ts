@@ -4,6 +4,12 @@
 //
 // 위로 넘기는 신원은 인증서가 증명한 배포 대상(네임스페이스·대상 id)까지다. 등록된 실행기가 아니다.
 // 등록표 대조, 정지 세대 맞춤, hello, 점유는 뒤 작업이 이 연결 위에서 한다.
+//
+// 현관(D-66·D-68)도 같은 포트로 받고 인증서 신원으로 가른다. 갈래는 상대 leaf의 URI SAN이 주장하는 신원으로 고르고, 판정은 고른 갈래의
+// 규칙 전부(체인·기간·용도·SAN 꼴·신원 종류)로 한다. 그래서 현관 인증서는 실행기 갈래(onConnection)에, 실행기 인증서는 현관 갈래에
+// 들어가지 못한다. onFrontDoor가 없으면 현관 인증서도 실행기 판정으로 가서 identity_mismatch다.
+// 현관 갈래는 판정 뒤 인증서의 네임스페이스를 배포 값 하나(frontDoorNamespace)와 대조하고, 다르면 identity_mismatch다. 발급 기관은 어느
+// 네임스페이스의 요청에도 현관 꼴을 서명할 수 있어서(좁히는 것은 발급 규칙뿐) 실행기 쪽 등록표의 네임스페이스 대조와 같은 겹을 여기 둔다.
 import * as tls from "node:tls";
 import {
   type MaterialRejectReason,
@@ -14,6 +20,7 @@ import {
   TlsMaterialError,
   type TrustAnchors,
   checkPeer,
+  parseIdentityUri,
   prepareMaterial,
   readPeerCertificate,
 } from "../../transport/tls-policy.ts";
@@ -26,6 +33,12 @@ export interface TlsServerOptions {
   readonly now: () => number;
   // 판정을 통과한 연결만 온다.
   readonly onConnection: (connection: CertifiedExecutorConnection) => void;
+  // 현관 판정을 통과하고 네임스페이스가 frontDoorNamespace인 연결만 온다. 없으면 현관을 받지 않는다.
+  readonly onFrontDoor?: (connection: CertifiedFrontDoorConnection) => void;
+  // 받을 현관의 네임스페이스 하나(배포 값, 조립이 넣는다). onFrontDoor와 짝이다: 둘 중 하나만 있거나 네임스페이스 이름 꼴이 아니면
+  // 시작하지 않는다(TypeError). 대조는 받는 쪽(onFrontDoor)에 넘기기 전에 하므로, 다른 네임스페이스의 현관 꼴 인증서는 인사 전 연결을
+  // 밀어내지 못한다.
+  readonly frontDoorNamespace?: string;
   // 핸드셰이크 뒤 판정에서 버린 연결의 사유(기록용). 핸드셰이크 자체에서 끊긴 것은 tlsClientError로만 보인다.
   readonly onRejected?: (reason: ServerRejectReason) => void;
 }
@@ -37,6 +50,14 @@ export interface CertifiedExecutorConnection {
   // 상대 인증서의 만료 시각. TLS는 맺은 연결의 기간을 다시 보지 않으므로 이 시각에 닫는 것은 받는 쪽(server.ts)의 일이다.
   readonly peerNotAfter: number;
   // 상대 leaf의 DER. 신뢰 묶음이 바뀌면 받는 쪽(server.ts)이 맺은 연결을 새 묶음으로 다시 판정하는 데 쓴다.
+  readonly peerCertificate: Uint8Array;
+}
+
+// 인증서가 증명한 현관과 그 연결. 기간·leaf의 쓰임은 CertifiedExecutorConnection과 같다(닫는 것은 받는 쪽, frontdoor-socket.ts의 일).
+export interface CertifiedFrontDoorConnection {
+  readonly socket: tls.TLSSocket;
+  readonly frontDoor: Extract<TlsDeploymentIdentity, { kind: "front_door" }>;
+  readonly peerNotAfter: number;
   readonly peerCertificate: Uint8Array;
 }
 
@@ -68,6 +89,8 @@ export interface TlsServer {
 }
 
 export async function startTlsServer(options: TlsServerOptions): Promise<TlsServer> {
+  const pair = frontDoorPairProblem(options.onFrontDoor !== undefined, options.frontDoorNamespace);
+  if (pair !== null) throw new TypeError(pair);
   const first = prepareMaterial(options.material, "supervisor", options.now());
   if (!first.ok) throw new TlsMaterialError(first.reason);
   const server = new Server(options, first.material);
@@ -115,6 +138,14 @@ class Server implements TlsServer {
     if (this.closed || this.material.notAfter <= now) return this.refuse(socket, "no_material");
     const leaf = rawOf(socket.getPeerCertificate());
     const peer = readPeerCertificate(socket.authorized, leaf, this.material.trust);
+    const onFrontDoor = this.options.onFrontDoor;
+    if (onFrontDoor !== undefined && claimsFrontDoor(peer.facts?.uris)) {
+      const door = checkPeer(peer, { role: "front_door" }, now);
+      if (!door.ok) return this.refuse(socket, door.reason);
+      if (door.identity.kind !== "front_door") return this.refuse(socket, "identity_mismatch");
+      if (door.identity.namespace !== this.options.frontDoorNamespace) return this.refuse(socket, "identity_mismatch");
+      return onFrontDoor({ socket, frontDoor: door.identity, peerNotAfter: peer.facts!.notAfter, peerCertificate: leaf! });
+    }
     const verdict = checkPeer(peer, { role: "executor" }, now);
     if (!verdict.ok) return this.refuse(socket, verdict.reason);
     if (verdict.identity.kind !== "executor") return this.refuse(socket, "identity_mismatch");
@@ -174,6 +205,21 @@ function contextOptions(material: TlsMaterial): tls.TlsOptions {
     rejectUnauthorized: true,
     minVersion: "TLSv1.3",
   };
+}
+
+// 현관 수신의 짝(받는 함수가 있는가, 기대 네임스페이스)을 본다. 맞으면 null, 아니면 까닭. 연결 서버(server.ts)도 시작 전에 같은 것을 본다.
+// 네임스페이스 꼴은 신원 URI의 규칙 그대로다: 그 꼴이 아닌 값은 어떤 인증서와도 맞지 않아 현관을 영영 받지 못한다.
+export function frontDoorPairProblem(enabled: boolean, namespace: unknown): string | null {
+  if (!enabled) return namespace === undefined ? null : "frontDoorNamespace는 현관 수신과 함께만 준다";
+  if (typeof namespace !== "string") return "현관 수신에는 frontDoorNamespace가 있어야 한다";
+  const parsed = parseIdentityUri(`spiffe://olive.internal/ns/${namespace}/front-door`);
+  if (parsed?.kind !== "front_door" || parsed.namespace !== namespace) return "frontDoorNamespace는 네임스페이스 이름(RFC 1123 label)이다";
+  return null;
+}
+
+// URI SAN이 정확히 하나이고 현관 꼴인가. 갈래를 고르는 데만 쓴다: 이 주장은 판정 전이라 믿지 않고, 고른 갈래의 checkPeer가 모두 다시 본다.
+function claimsFrontDoor(uris: readonly string[] | undefined): boolean {
+  return uris !== undefined && uris.length === 1 && parseIdentityUri(uris[0]!)?.kind === "front_door";
 }
 
 function rawOf(cert: tls.PeerCertificate | object | null | undefined): Uint8Array | undefined {

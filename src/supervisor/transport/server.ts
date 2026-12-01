@@ -21,6 +21,9 @@
 //   만료 정각 이후면 그 연결을 peer_expired로 닫는다. writeFrame·recognized는 시계를 읽지 않으므로 정각 뒤 첫 박자까지는 보지 못한다.
 // - 자기 재료를 바꾸면(reloadMaterial) 맺은 연결마다 상대 leaf를 새 신뢰 묶음으로 다시 보고, 그 묶음의 발급 기관이 내지 않은 연결을
 //   trust_changed로 닫는다. 임대 중 실행이 있어도 닫는다(D-208). 바꾸지 않았으면(같은 내용, 거절) 아무 연결도 닫지 않는다.
+// - 현관 수신(frontDoor)을 주면 같은 포트에서 현관 인증서의 연결을 그쪽으로 넘기고, 박자·재료 교체·종료를 같은 자리에서 그쪽에도 알린다
+//   (만료 정각 닫기와 trust_changed는 실행기 연결과 같은 규칙). 짝인 frontDoorNamespace와 네임스페이스가 다른 현관 인증서는
+//   identity_mismatch로 거절된다. 주지 않으면 현관 인증서는 identity_mismatch로 거절된다.
 // - closeConnection은 상대가 끊었을 때와 같은 closeLink로만 닫는다. 철회를 받는 쪽(답 줄·조회 등록부·자격 값 송신기)은 판단의
 //   withdrawn 하나로 알므로, 다른 길로 닫으면 옛 연결의 답·값이 지금 연결의 것으로 남는다.
 //
@@ -41,7 +44,15 @@ import {
   type StopGenerationSource,
 } from "./connections.ts";
 import type { ApplyOutcome, RegistryInput, RegistryState } from "./registry.ts";
-import { type CertifiedExecutorConnection, type MaterialSwapRefusal, type ServerRejectReason, startTlsServer, type TlsServer } from "./tls-server.ts";
+import type { FrontDoorReceiver } from "./frontdoor-socket.ts";
+import {
+  type CertifiedExecutorConnection,
+  frontDoorPairProblem,
+  type MaterialSwapRefusal,
+  type ServerRejectReason,
+  startTlsServer,
+  type TlsServer,
+} from "./tls-server.ts";
 
 export interface ConnectionServerOptions {
   // 듣는 주소와 포트. 0이면 빈 포트를 고른다.
@@ -72,6 +83,12 @@ export interface ConnectionServerOptions {
   // 기본값이 없다: 진입점이 정해 넣는다. 1부터 Number.MAX_SAFE_INTEGER까지의 정수가 아니면 시작하지 않는다(bad_settings).
   // 시작할 때 한 번 읽은 값을 쓴다. 뒤에 이 칸을 바꿔도 적용되지 않는다.
   readonly maxPendingWriteBytes: number;
+  // 현관 수신(frontdoor-socket.ts). 없으면 현관을 받지 않는다. 연결 판단·등록표·writeFrame과는 닿지 않는다.
+  // 함정: 그 수신의 clock은 이 서버의 clock과 같은 시계여야 한다(조립이 지킬 조건). 박자의 만료 비교는 이 서버의 시계 값으로,
+  // 바이트가 온 때의 비교는 그 수신의 시계로 하므로 다르면 두 판정이 어긋난다.
+  readonly frontDoor?: FrontDoorReceiver;
+  // 받을 현관의 네임스페이스(tls-server.ts의 frontDoorNamespace). frontDoor와 짝이다: 둘 중 하나만 있거나 꼴이 틀리면 시작하지 않는다(bad_settings).
+  readonly frontDoorNamespace?: string;
 }
 
 // writeFrame에 넘기는 부르는 쪽의 함수. lastCheck와 settled는 꼭, finalCheck는 골라서 넘긴다.
@@ -194,7 +211,7 @@ export type StartFailure =
   | { readonly kind: "listen_failed"; readonly message: string };
 
 export type MaterialReload =
-  // 새 연결은 새 재료로 맺는다. closed는 새 신뢰 묶음으로 다시 판정해 trust_changed로 닫은 연결의 수다. notAfter는 새 자기 leaf의 만료다.
+  // 새 연결은 새 재료로 맺는다. closed는 새 신뢰 묶음으로 다시 판정해 trust_changed로 닫은 연결(현관 연결 포함)의 수다. notAfter는 새 자기 leaf의 만료다.
   | { readonly kind: "replaced"; readonly notAfter: number; readonly closed: number }
   // 세 바이트가 지금 재료와 같다. 아무것도 하지 않았다.
   | { readonly kind: "unchanged" }
@@ -222,7 +239,7 @@ export interface ConnectionServer {
   // 등록표를 적용하고(바이트는 복사본으로), registry 사건을 넣어 더는 믿지 않는 연결을 닫는다. 적용의 결과를 그대로 돌려준다.
   applyRegistry(input: RegistryInput): ApplyOutcome;
   // 시간이 흘렀다. 상대 인증서의 만료 정각이 지난 연결을 닫고, 판단의 tick을 넣는다(답·hello의 기한, 복원기가 바뀜).
-  // writeFrame으로 넘긴 틀의 완료 대기는 만료하지 않는다.
+  // writeFrame으로 넘긴 틀의 완료 대기는 만료하지 않는다. 현관 수신이 있으면 같은 박자 시각으로 그쪽의 tick을 먼저 부른다.
   tick(): void;
   // 지금 인정된 그 주체의 연결 번호: 부르는 순간의 복원기로 맞춰 인사까지 끝났고 그 복원기가 세대를 알며 서버가 아직 닫지 않은 연결.
   // 없거나 둘 이상이면 null. 동기이고 캐시하지 않는다.
@@ -236,6 +253,7 @@ export interface ConnectionServer {
   // 바꿨으면 맺은 연결마다 상대 leaf가 새 신뢰 묶음의 발급 기관에게 직접 서명받았는지 다시 보고, 아니면 그 연결을 trust_changed로
   // 닫는다(closeLink 하나: closed 한 번, 인사를 마친 연결이면 withdrawn, 넘긴 틀의 settled). 남은 연결은 그대로다. 동기이고 시계는
   // tls-server.ts의 판정에서 한 번 읽는다. 기간·모양은 다시 보지 않는다(기간은 만료 정각 닫기가, 모양은 신뢰 묶음과 무관하다).
+  // 현관 수신이 있으면 실행기 연결 뒤에 그쪽 연결도 같은 신뢰 묶음으로 다시 본다(frontdoor-socket.ts의 retrust).
   reloadMaterial(material: RawTlsMaterial): MaterialReload;
   close(): Promise<void>;
 }
@@ -243,6 +261,8 @@ export interface ConnectionServer {
 export async function startConnectionServer(options: ConnectionServerOptions): Promise<StartResult> {
   const limit = options.maxPendingWriteBytes;
   if (!Number.isSafeInteger(limit) || limit <= 0) return { ok: false, failure: { kind: "bad_settings", message: "maxPendingWriteBytes는 양의 정수다" } };
+  const pair = frontDoorPairProblem(options.frontDoor !== undefined, options.frontDoorNamespace);
+  if (pair !== null) return { ok: false, failure: { kind: "bad_settings", message: pair } };
   let table: Connections;
   try {
     table = Connections.start(options.settings ?? {});
@@ -250,6 +270,7 @@ export async function startConnectionServer(options: ConnectionServerOptions): P
     return { ok: false, failure: { kind: "bad_settings", message: messageOf(error) } };
   }
   const server = new Server(options, table, limit);
+  const frontDoor = options.frontDoor;
   try {
     server.attach(
       await startTlsServer({
@@ -258,6 +279,7 @@ export async function startConnectionServer(options: ConnectionServerOptions): P
         material: options.material,
         now: options.clock,
         onConnection: (connection) => server.admit(connection),
+        ...(frontDoor !== undefined ? { onFrontDoor: (connection) => frontDoor.admit(connection), frontDoorNamespace: options.frontDoorNamespace } : {}),
         onRejected: (reason) => server.note({ kind: "rejected_tls", reason }),
       }),
     );
@@ -695,6 +717,7 @@ class Server implements ConnectionServer {
   // 완료 대기의 만료를 판단의 tick보다 먼저 본다. 판단이 먼저면 그 연결이 answer_late(judgment)로 닫혀 쓰기의 만료가 가려진다.
   tick(): void {
     const at = this.expiryNow();
+    this.options.frontDoor?.tick(at);
     if (at === null) return this.failAll();
     for (const link of [...this.links.values()]) {
       // 완료를 기다리지 않고 소켓을 파기해 남은 쓰기를 버린다. 이미 하위 쓰기로 나간 바이트는 되돌리지 못한다(server.md의 남는 한계).
@@ -728,12 +751,14 @@ class Server implements ConnectionServer {
       this.closeLink(link, "trust_changed");
       closed += 1;
     }
+    closed += this.options.frontDoor?.retrust(swap.trust) ?? 0;
     return { kind: "replaced", notAfter: swap.notAfter, closed };
   }
 
   async close(): Promise<void> {
     this.stopping = true;
     for (const link of [...this.links.values()]) this.closeLink(link, "shutdown");
+    this.options.frontDoor?.close();
     await this.tls?.close();
   }
 }

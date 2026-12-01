@@ -69,6 +69,9 @@ test("정적: src/의 송신 자리는 이 목록뿐이다. 새 송신 자리를
     // 현관 연결(olive-control/v2). v2 봉투만 봉해 싣는다. 모듈을 읽는 줄·봉하는 줄을 글자 그대로 고정하고 v1 서명에 닿는 경로 글자를
     // 금지함을 아래 "현관 연결" 시험이 본다.
     [FRONT_DOOR_LINK]: ["method_call"],
+    // 현관 소켓 어댑터. 링크가 이미 봉한 v2 봉투를 그 현관 소켓에 틀로 싣는 한 자리(링크에 넘기는 send 포트)다. 봉하지 않고 시작 봉투·
+    // 송신 포트·v1 서명에 닿지 않음을 아래 "현관 소켓 어댑터" 시험이 본다.
+    [FRONT_DOOR_SOCKET]: ["bare_call"],
     // 실행기 → 감독 연결. 감독 모듈을 import하지 않음을 아래 시험이 본다.
     "src/executor/link.ts": ["method_call", "method_call"],
     "src/executor/worker.ts": ["method_call", "method_call"],
@@ -108,6 +111,12 @@ const sendCapable = (source: string) => [
     .filter((line) => line !== "return ((...args: unknown[]) => Reflect.apply(fn, beats, args)) as CycleBeats[K];"),
 ];
 const CYCLE = "src/supervisor/runtime/cycle.ts";
+const FRONT_DOOR_SOCKET = "src/supervisor/transport/frontdoor-socket.ts";
+
+test("정적: 현관 소켓 어댑터는 봉하지 않고, 시작 봉투·송신 포트·v1 계약에 닿는 글자가 없다", () => {
+  expect(sendCapable(src(FRONT_DOOR_SOCKET))).toEqual([]);
+  expect(/contract\/v1/.test(src(FRONT_DOOR_SOCKET))).toBe(false);
+});
 
 test("정적: 박자 순서기의 Reflect.apply는 쥔 박자 함수를 부르는 한 줄이고, 그 파일은 시작 봉투를 만들거나 송신 포트를 받지 않는다", () => {
   expect(sendCapable(src(CYCLE))).toEqual([]);

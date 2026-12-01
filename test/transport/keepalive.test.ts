@@ -428,8 +428,8 @@ const code = async (file: string) =>
     .join("\n");
 
 // 런타임의 setKeepAlive를 이 뒤 다른 지연으로 다시 부르면 간격 1초·10회로 되돌아간다. 그래서 src/에서 setKeepAlive·keepAlive 생성 옵션·_handle을
-// 쓰는 곳은 keepalive.ts 하나이고, 연결마다 enableKeepAlive를 부르는 곳은 감독 서버와 실행기 소켓에 한 번씩, 인자 하나(실제 libc 포트)다.
-test("정적: setKeepAlive·_handle은 keepalive.ts에만 있고, enableKeepAlive는 server.ts·socket.ts에서 한 번씩 소켓 하나로 부른다", async () => {
+// 쓰는 곳은 keepalive.ts 하나이고, 연결마다 enableKeepAlive를 부르는 곳은 감독 서버·현관 수신과 실행기 소켓에 한 번씩, 인자 하나(실제 libc 포트)다.
+test("정적: setKeepAlive·_handle은 keepalive.ts에만 있고, enableKeepAlive는 server.ts·frontdoor-socket.ts·socket.ts에서 한 번씩 소켓 하나로 부른다", async () => {
   const touches: string[] = [];
   const calls: string[] = [];
   const ffiImporters: string[] = [];
@@ -442,6 +442,7 @@ test("정적: setKeepAlive·_handle은 keepalive.ts에만 있고, enableKeepAliv
   expect(touches).toEqual(["src/transport/keepalive.ts"]);
   expect(calls.filter((call) => !call.startsWith("src/transport/keepalive.ts "))).toEqual([
     "src/executor/socket.ts verified.socket",
+    "src/supervisor/transport/frontdoor-socket.ts socket",
     "src/supervisor/transport/server.ts socket",
   ]);
   expect(ffiImporters).toEqual(["src/transport/keepalive.ts"]);

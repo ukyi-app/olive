@@ -202,6 +202,20 @@ TLS는 맺을 때만 상대 인증서의 기간을 본다. 맺은 연결은 그 
 
 시험: `server.test.ts`의 "(9) 자기 재료 바꾸기" 일곱(새 leaf로 바꾸면 `replaced`·`closed` 0, 맺은 연결은 열린 채이고 새 연결이 새 leaf로 맞춤·인사 / A+B → B에서 A가 낸 연결만 `trust_changed`·철회 1, 실행 중 보고를 보낸 연결이어도 닫힘, B의 연결은 인정 그대로, A의 새 연결은 열리지 않고 B의 새 연결은 열림 / leaf가 묶음 밖·키 짝 아님·묶음 읽기 실패·시계 `NaN`이 각각 그 사유로 `rejected`, 닫힘 0, 새 연결이 옛 leaf로 맞추고 옛 묶음 밖의 leaf는 열리지 않음 / 같은 글자의 새 문자열이면 `unchanged`·문맥 만들기 0·기록 0, 바뀐 재료는 문맥 1 / 문맥 만들기가 던지면 `context_failed`, 빠질 기관의 연결이 열린 채이고 새 연결이 옛 leaf·옛 묶음으로 열림 / 바꾼 뒤 인증서 없는 연결과 TLS 1.2 연결은 열리지 않고 같은 재료의 TLS 1.3은 열림 / `close()` 뒤 `stopping`). 옛 코드에서 일곱 모두 실패하고, 받아들이기 재료를 문맥보다 먼저 바꾸면 문맥 실패 시험이, 교체에 요구·판 하한을 빼면 TLS 1.2 시험이 실패한다.
 
+## 현관 수신 (`frontDoor`, 조립 전)
+
+현관(D-66·D-68)도 이 서버의 같은 TLS 포트로 받고 상대 인증서의 신원으로 가른다. 실행기 연결 판단·등록표·`writeFrame`과는 닿지 않는다.
+
+- **신원.** `spiffe://olive.internal/ns/<네임스페이스>/front-door` 하나, 클라이언트 인증 용도, DNS SAN 없음(`src/transport/tls-policy.ts`). `executor/front-door`는 대상 id가 `front-door`인 실행기다.
+- **가르기(`tls-server.ts`의 `admit`).** URI SAN이 정확히 하나이고 현관 꼴이며 `onFrontDoor`가 있을 때만 현관 갈래로 가고, 그 갈래도 판정 전부(체인·기간·용도·SAN)를 지난다. 그 밖은 지금처럼 실행기 판정이다. 그래서 현관 인증서는 `onConnection`에, 실행기 인증서는 `onFrontDoor`에 들어가지 못한다(D-68의 조건). `frontDoor`를 주지 않으면 현관 인증서는 `rejected_tls(identity_mismatch)`다.
+- **네임스페이스 대조.** `frontDoor`에는 기대 현관 네임스페이스 하나(`frontDoorNamespace`, 배포 값을 조립이 넣는다)가 짝이다. 둘 중 하나만 있거나 네임스페이스 이름 꼴이 아니면 시작하지 않는다(`bad_settings`). 현관 갈래는 판정 뒤 인증서의 네임스페이스가 이 값과 다르면 `rejected_tls(identity_mismatch)`로 거절하고, 이 대조는 수신에 넘기기 전이라 다른 네임스페이스의 현관 꼴 인증서가 인사 전 연결을 밀어내지 못한다. 발급 기관은 어느 네임스페이스의 요청에도 서명할 수 있어서, 실행기 쪽 등록표의 네임스페이스 대조(`registry.ts`의 `keyFor`)와 같은 겹을 둔다.
+- **어댑터(`frontdoor-socket.ts`).** 소켓 하나에 링크(`../frontdoor/link.ts`) 하나. 틀은 이 서버와 같은 봉투 디코더·인코더(64KiB, 해석 전 자름, 중복 키 거절), 받은 봉투는 차례대로 하나씩 `receive`, 인사의 답을 싣지 못하면 닫음. 현관 연결은 하나: 인사에 답받은 연결이 지금 연결(`current()`)이 되고 옛 지금 연결을 `superseded`로 닫는다. 인사 전 연결도 하나만 둔다. 보내기는 틀 하나를 한 번의 `write`로, 묶였거나 대기량 상한을 넘으면 넘기지 않고 `send_backlog`로 닫는다.
+- **닫기 규칙.** 이 서버의 `tick()`이 같은 박자 시각으로 현관의 만료 정각을 보고(`peer_expired`), `reloadMaterial`이 바꿨으면 현관 연결도 새 신뢰 묶음으로 다시 본다(`trust_changed`, `closed` 수에 든다). `close()`는 현관 연결도 `shutdown`으로 닫는다. 실행기 연결과 같은 규칙이다.
+- **함정: 시계 하나.** 현관 수신의 `clock`은 이 서버의 `clock`과 같은 시계여야 한다. 박자의 만료 비교는 이 서버의 시계 값으로, 바이트가 온 때의 비교는 수신의 시계로 하므로 다르면 둘이 어긋난다. 코드로 막지 않고 조립이 지킨다.
+- **조립 전.** 감독 진입점은 아직 `frontDoor`를 넘기지 않는다. 링크를 만드는 포트(키·권위·처리기), 복원 포트의 `current`, D-217 종료는 다음 조각의 일이다. 후보 판(D-87)인 동안 실제 연결을 켜지 않는다.
+
+시험은 `test/transport/tls-front-door.test.ts`(신원·가르기)와 `test/supervisor/transport/frontdoor-socket.test.ts`(어댑터·이 서버의 잇기)다.
+
 ## 이 모듈에 없는 것
 
 - 계약 메시지나 받은 바이트로 재는 유휴 시간. 계약 v1에 살아 있음 확인 메시지가 없어 받은 바이트로만 재면 일 없는 실행기를 끊는다. 반쯤 열린 연결은 위 TCP keepalive가 운영체제 기한 뒤 닫는다.

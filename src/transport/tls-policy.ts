@@ -1,4 +1,5 @@
 // 감독과 실행기 사이 상호 TLS에서 상대 인증서와 자기 재료를 판정하는 순수 함수. 양 끝(tls-client.ts, ../supervisor/transport/tls-server.ts)이 같은 함수를 쓴다.
+// 감독은 같은 포트에서 현관의 인증서도 이 함수로 판정한다(D-68: 같은 발급 기관, 현관 전용 신원).
 // 입출력·시계를 쓰지 않는다. 지금 시각은 인자로 받는다. node:crypto는 인증서 해석과 서명 확인에만 쓴다.
 //
 // 이 판정이 통과시킨 것은 "올리브 발급 기관이 이 배포 대상에 낸 인증서"까지다. 등록된 실행기라는 뜻이 아니다.
@@ -14,20 +15,24 @@ export const EKU_CLIENT_AUTH = "1.3.6.1.5.5.7.3.2";
 // 차트(platform/olive/templates/_helpers.tpl의 olive.pki.uri)가 내는 꼴:
 //   spiffe://olive.internal/ns/<네임스페이스>/supervisor
 //   spiffe://olive.internal/ns/<네임스페이스>/executor/<대상 id>
+//   spiffe://olive.internal/ns/<네임스페이스>/front-door (현관. 클라이언트 인증 용도, DNS 이름 없음)
 // 두 칸의 글자 규칙은 Kubernetes 네임스페이스 이름(RFC 1123 label)과 homelab CI의 대상 id 규칙(같은 꼴)이다.
+// 함정: executor/front-door는 대상 id가 front-door인 실행기 신원이다. 현관 신원은 네임스페이스 바로 아래의 front-door 하나뿐이다.
 const LABEL = "[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?";
-const IDENTITY_URI = new RegExp(`^spiffe://olive\\.internal/ns/(${LABEL})/(?:(supervisor)|executor/(${LABEL}))$`);
+const IDENTITY_URI = new RegExp(`^spiffe://olive\\.internal/ns/(${LABEL})/(?:(supervisor)|(front-door)|executor/(${LABEL}))$`);
 
 // 인증서가 증명하는 배포 신원. 등록된 실행기가 아니다(등록표 대조 전).
 export type TlsDeploymentIdentity =
   | { readonly kind: "supervisor"; readonly namespace: string; readonly uri: string }
-  | { readonly kind: "executor"; readonly namespace: string; readonly target: string; readonly uri: string };
+  | { readonly kind: "executor"; readonly namespace: string; readonly target: string; readonly uri: string }
+  | { readonly kind: "front_door"; readonly namespace: string; readonly uri: string };
 
 export function parseIdentityUri(uri: string): TlsDeploymentIdentity | undefined {
   const match = IDENTITY_URI.exec(uri);
   if (!match) return undefined;
-  const [, namespace, supervisor, target] = match;
+  const [, namespace, supervisor, frontDoor, target] = match;
   if (supervisor) return { kind: "supervisor", namespace: namespace!, uri };
+  if (frontDoor) return { kind: "front_door", namespace: namespace!, uri };
   return { kind: "executor", namespace: namespace!, target: target!, uri };
 }
 
@@ -246,7 +251,7 @@ export const PEER_REJECT_REASONS = [
   "uri_san_count",
   // URI SAN이 올리브 신원 꼴이 아니다.
   "uri_san_malformed",
-  // 신원 꼴은 맞지만 기대한 상대(감독의 정확한 URI, 실행기 종류)가 아니다.
+  // 신원 꼴은 맞지만 기대한 상대(감독의 정확한 URI, 실행기 종류, 현관 종류)가 아니다.
   "identity_mismatch",
   // DNS SAN이 기대와 다르다(감독은 정확히 그 이름 하나, 실행기는 없음).
   "dns_san_mismatch",
@@ -266,7 +271,9 @@ export type PeerExpectation =
   // 실행기가 감독을 볼 때: 감독의 정확한 URI SAN과 DNS 이름(주소가 IP여도 이 이름으로 본다).
   | { readonly role: "supervisor"; readonly uri: string; readonly dnsName: string }
   // 감독이 실행기를 볼 때: 실행기 꼴의 URI 하나. 어느 대상인지는 결과의 신원으로 넘기고 등록표 대조는 뒤 작업이 한다.
-  | { readonly role: "executor" };
+  | { readonly role: "executor" }
+  // 감독이 현관을 볼 때: 현관 꼴의 URI 하나, 클라이언트 용도, DNS SAN 없음. 실행기 꼴이나 감독 꼴은 identity_mismatch다.
+  | { readonly role: "front_door" };
 
 export type PeerCheck = { readonly ok: true; readonly identity: TlsDeploymentIdentity } | { readonly ok: false; readonly reason: PeerRejectReason };
 
@@ -294,7 +301,7 @@ function reject(reason: PeerRejectReason): { ok: false; reason: PeerRejectReason
 }
 
 // 기간·용도·SAN 꼴. 상대 인증서와 자기 인증서가 같은 규칙을 쓴다.
-function checkShape(facts: CertificateFacts, role: "supervisor" | "executor", now: number): PeerCheck {
+function checkShape(facts: CertificateFacts, role: PeerExpectation["role"], now: number): PeerCheck {
   if (now < facts.notBefore) return reject("not_yet_valid");
   if (now >= facts.notAfter) return reject("expired");
   if (facts.isCa) return reject("certificate_is_ca");
