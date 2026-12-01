@@ -3,7 +3,7 @@
 // 서버의 시계는 시험이 쥔 값이다. nonce 저장소는 시험이 한 번씩 붙잡아 검증이 오래 걸리는 순간을 만든다.
 import { afterEach, describe, expect, test } from "bun:test";
 import { generateKeyPairSync, type KeyObject } from "node:crypto";
-import type * as tls from "node:tls";
+import * as tls from "node:tls";
 import { type Envelope, limits, type NonceStore, rawPublicKey, type RunStatus, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import { Connections, type Event, type ReplyTools, type StopGenerationSource } from "../../../src/supervisor/transport/connections.ts";
 import { type RegistrySettings, RegistryState } from "../../../src/supervisor/transport/registry.ts";
@@ -20,7 +20,7 @@ import {
 import { createFrameDecoder, encodeFrame } from "../../../src/transport/framing.ts";
 import { KEEPALIVE_INITIAL_DELAY_MS, KEEPALIVE_OPTIONS } from "../../../src/transport/keepalive.ts";
 import { libcSocketOptions, type SocketOptionName } from "../../../src/transport/keepalive-ffi.ts";
-import type { RawTlsMaterial } from "../../../src/transport/tls-policy.ts";
+import { type RawTlsMaterial, readCertificateFacts } from "../../../src/transport/tls-policy.ts";
 import { createTlsClient } from "../../../src/transport/tls-client.ts";
 import { type Issued, makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../../transport/certs.ts";
 import { tcpTimer } from "../../transport/tcp-timers.ts";
@@ -222,8 +222,9 @@ function frame(envelope: unknown): Uint8Array {
 }
 
 // 실행기 하나가 붙는다. 서버가 그 연결을 연결 표에 연 뒤에 돌려준다(TLS 1.3에서는 클라이언트 쪽이 먼저 끝난다).
-async function connect(h: Harness, leaf: Issued = pki.executor()): Promise<Peer> {
-  const client = createTlsClient({ address: HOST, port: h.server.port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: material(leaf), now: Date.now });
+// trust: 실행기가 믿는 감독의 발급 기관 묶음(기본은 시험 발급 기관 하나).
+async function connect(h: Harness, leaf: Issued = pki.executor(), trust: string = pki.ca.pem): Promise<Peer> {
+  const client = createTlsClient({ address: HOST, port: h.server.port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: { ...material(leaf), trustBundlePem: trust }, now: Date.now });
   cleanup.push(() => client.close());
   const before = h.notes.filter((n) => n.kind === "opened").length;
   const conn = await client.connect();
@@ -345,8 +346,8 @@ function onAccess(socket: object, name: string, before: () => void): void {
 }
 
 // 맞춤과 인사를 마친 연결.
-async function greet(h: Harness, keys: Keys, sender: string, leaf?: Issued): Promise<Peer> {
-  const peer = await connect(h, leaf);
+async function greet(h: Harness, keys: Keys, sender: string, leaf?: Issued, trust?: string): Promise<Peer> {
+  const peer = await connect(h, leaf, trust);
   peer.send(syncRequest(keys, sender, h.clock.t));
   await until(() => peer.frames.length === 1);
   expect(peer.frames[0]!.header.action).toBe("stop_sync_reply");
@@ -2146,5 +2147,185 @@ describe("(8) 상대 인증서의 기간: 만료 정각부터 그 연결을 믿�
     expect(g.notes).toEqual([]);
     expect(g.server.table().get(1)).toBeUndefined();
     expect(g.delivered).toEqual([]);
+  });
+});
+
+// ---- (9) 자기 재료 바꾸기와 신뢰 변경 다시 판정 ----
+
+// 둘째 발급 기관. 발급 기관 교체(A+B 겹침 → B)를 흉내 낸다.
+const pki2 = makePki("olive-internal-ca-g2");
+const bundle = (...cas: Issued[]) => cas.map((ca) => ca.pem).join("");
+const supervisorMaterial = (leaf: Issued, ...cas: Issued[]): RawTlsMaterial => ({ certificatePem: leaf.pem, privateKeyPem: leaf.keyPem, trustBundlePem: bundle(...cas) });
+const servedLeaf = (peer: Peer): Uint8Array => new Uint8Array(peer.socket.getPeerCertificate().raw);
+const openedCount = (h: Harness) => h.notes.filter((n) => n.kind === "opened").length;
+// tls-server.ts 안의 node:tls 서버(교체가 TLS 문맥을 바꾸는 자리).
+const innerTls = (h: Harness) => (h.server as unknown as { tls: { server: tls.Server } }).tls.server;
+
+// 그 leaf의 새 연결을 서버가 판단에 열지 않는다(핸드셰이크 거절이든 판정 거절이든).
+async function refused(h: Harness, leaf: Issued, trust: string): Promise<void> {
+  const before = openedCount(h);
+  const client = createTlsClient({ address: HOST, port: h.server.port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: { ...material(leaf), trustBundlePem: trust }, now: Date.now });
+  cleanup.push(() => client.close());
+  try {
+    const conn = await client.connect();
+    conn.socket.on("error", () => {});
+    await until(() => conn.socket.destroyed);
+  } catch {
+    // TLS 1.3에서는 클라이언트 쪽 핸드셰이크가 먼저 끝나 거절이 이 뒤에 오기도 하고, 여기서 오기도 한다.
+  }
+  await Bun.sleep(50);
+  expect(openedCount(h)).toBe(before);
+}
+
+// 런타임 tls로 직접 붙는다(판·인증서 요구가 교체 뒤에도 그대로인지). 서버가 판단에 열었는지로 가른다.
+async function rawAttempt(h: Harness, options: tls.ConnectionOptions): Promise<void> {
+  const before = openedCount(h);
+  await new Promise<void>((resolve) => {
+    const socket = tls.connect({ host: HOST, port: h.server.port, servername: SUPERVISOR_DNS, ca: pki2.ca.pem, rejectUnauthorized: false, ...options });
+    socket.on("error", () => {});
+    socket.once("close", () => resolve());
+    socket.once("secureConnect", () => setTimeout(() => socket.destroy(), 150));
+  });
+  await Bun.sleep(50);
+  expect(openedCount(h)).toBe(before);
+}
+
+describe("(9) 자기 재료 바꾸기: 세 파일이 맞을 때만 TLS 문맥과 받아들이기 재료를 한 번에 바꾸고, 빠진 발급 기관의 맺은 연결을 닫는다", () => {
+  test("바뀐 leaf: 새 연결은 새 leaf로 맞춰지고, 맺은 연결은 그대로다", async () => {
+    const first = pki.supervisor();
+    const h = await start({ material: supervisorMaterial(first, pki.ca) });
+    const a = await greet(h, K1, R1);
+    expect(servedLeaf(a)).toEqual(first.der);
+    const next = pki.supervisor();
+    expect(h.server.reloadMaterial(supervisorMaterial(next, pki.ca))).toEqual({ kind: "replaced", notAfter: readCertificateFacts(next.der)!.notAfter, closed: 0 });
+    expect(h.closedNotes(a.id)).toEqual([]);
+    expect(h.server.recognized(R1)).toBe(a.id);
+    const b = await greet(h, K2, R2);
+    expect(servedLeaf(b)).toEqual(next.der);
+    expect(h.server.recognized(R2)).toBe(b.id);
+    expect(a.closed()).toBe(false);
+  });
+
+  test("묶음에서 발급 기관을 빼면 그 기관이 낸 연결만 trust_changed로 닫는다(실행 중 보고가 있어도). 남은 연결은 그대로, 뺀 기관의 새 연결은 받지 않는다", async () => {
+    const h = await start({ material: supervisorMaterial(pki.supervisor(), pki.ca, pki2.ca) });
+    const oldLeaf = pki.executor();
+    const a = await greet(h, K1, R1, oldLeaf);
+    const b = await greet(h, K2, R2, pki2.executor(), bundle(pki.ca, pki2.ca));
+    // a가 도는 실행을 보고했다. 서버는 임대를 보지 않고 닫는다(D-208).
+    const forwards = h.delivered.filter((o) => o.kind === "forward").length;
+    a.send(statusReport(K1, R1, h.clock.t));
+    await until(() => h.delivered.filter((o) => o.kind === "forward").length === forwards + 1);
+
+    const outcome = h.server.reloadMaterial(supervisorMaterial(pki2.supervisor(), pki2.ca));
+    expect(outcome).toMatchObject({ kind: "replaced", closed: 1 });
+    expect(h.closedNotes(a.id)).toEqual([{ kind: "closed", connection: a.id, cause: "trust_changed" }]);
+    expect(h.delivered.filter((o) => o.kind === "withdrawn" && o.connection === a.id)).toHaveLength(1);
+    expect(h.server.recognized(R1)).toBeNull();
+    await until(() => a.closed());
+    expect(h.closedNotes(b.id)).toEqual([]);
+    expect(h.server.recognized(R2)).toBe(b.id);
+    await refused(h, oldLeaf, bundle(pki.ca, pki2.ca));
+    // 새 발급 기관의 실행기는 새 감독 leaf로 붙는다.
+    const c = await connect(h, pki2.executor(), pki2.ca.pem);
+    expect(h.server.table().get(c.id)).toBeDefined();
+  });
+
+  test("감독 leaf는 그대로 두고 묶음만 좁혀도(A+B → B) 바꾸고, 빠진 기관이 낸 연결만 trust_changed로 닫는다", async () => {
+    // 계획된 교체의 실제 모양: 감독 leaf는 이미 B의 것이라 묶음 파일만 바뀐다. leaf만 견주는 비교면 unchanged로 끝나 아무것도 닫지 않는다.
+    const leaf = pki2.supervisor();
+    const h = await start({ material: supervisorMaterial(leaf, pki.ca, pki2.ca) });
+    const oldLeaf = pki.executor();
+    const a = await greet(h, K1, R1, oldLeaf, bundle(pki.ca, pki2.ca));
+    const b = await greet(h, K2, R2, pki2.executor(), bundle(pki.ca, pki2.ca));
+    expect(servedLeaf(a)).toEqual(leaf.der);
+
+    expect(h.server.reloadMaterial(supervisorMaterial(leaf, pki2.ca))).toEqual({ kind: "replaced", notAfter: readCertificateFacts(leaf.der)!.notAfter, closed: 1 });
+    expect(h.closedNotes(a.id)).toEqual([{ kind: "closed", connection: a.id, cause: "trust_changed" }]);
+    expect(h.server.recognized(R1)).toBeNull();
+    await until(() => a.closed());
+    expect(h.closedNotes(b.id)).toEqual([]);
+    expect(h.server.recognized(R2)).toBe(b.id);
+    expect(b.closed()).toBe(false);
+    await refused(h, oldLeaf, bundle(pki.ca, pki2.ca));
+  });
+
+  test("셋이 어긋나거나 읽을 수 없거나 시계를 믿지 못하면 받지 않는다: TLS 문맥·받아들이기 재료·맺은 연결이 모두 옛 것 그대로다", async () => {
+    const first = pki.supervisor();
+    const h = await start({ material: supervisorMaterial(first, pki.ca) });
+    const a = await greet(h, K1, R1);
+    const other = pki2.supervisor();
+    // leaf가 묶음의 기관에게서 오지 않았다(Secret이 먼저 바뀌고 ConfigMap이 아직 옛 것인 때).
+    expect(h.server.reloadMaterial(supervisorMaterial(other, pki.ca))).toEqual({ kind: "rejected", reason: "certificate_not_from_trust" });
+    // 키가 leaf와 짝이 아니다(leaf와 키를 다른 때에 읽은 때).
+    expect(h.server.reloadMaterial({ ...supervisorMaterial(pki.supervisor(), pki.ca), privateKeyPem: other.keyPem })).toEqual({ kind: "rejected", reason: "key_mismatch" });
+    expect(h.server.reloadMaterial({ ...supervisorMaterial(pki.supervisor(), pki.ca), trustBundlePem: "-----BEGIN CERTIFICATE-----\nAAAA" })).toEqual({ kind: "rejected", reason: "trust_unreadable" });
+    const t = h.clock.t;
+    h.clock.t = Number.NaN;
+    expect(h.server.reloadMaterial(supervisorMaterial(pki.supervisor(), pki.ca))).toEqual({ kind: "rejected", reason: "clock_failed" });
+    h.clock.t = t;
+    expect(h.notes.filter((n) => n.kind === "closed")).toEqual([]);
+    expect(h.server.recognized(R1)).toBe(a.id);
+    // 옛 문맥(옛 leaf)으로 맺고 옛 묶음으로 판정한다.
+    const b = await greet(h, K2, R2);
+    expect(servedLeaf(b)).toEqual(first.der);
+    await refused(h, pki2.executor(), bundle(pki.ca, pki2.ca));
+  });
+
+  test("같은 내용을 다시 읽으면 아무것도 바꾸지 않는다(TLS 문맥을 만들지 않고, 연결·기록이 그대로)", async () => {
+    const first = pki.supervisor();
+    const same = supervisorMaterial(first, pki.ca);
+    const h = await start({ material: same });
+    const a = await greet(h, K1, R1);
+    const inner = innerTls(h);
+    let contexts = 0;
+    const original = inner.setSecureContext.bind(inner);
+    inner.setSecureContext = (options) => {
+      contexts += 1;
+      original(options);
+    };
+    const notes = h.notes.length;
+    // 같은 글자의 새 문자열이다(같은 객체가 아니다).
+    expect(h.server.reloadMaterial({ certificatePem: `${first.pem}`, privateKeyPem: `${first.keyPem}`, trustBundlePem: `${pki.ca.pem}` })).toEqual({ kind: "unchanged" });
+    expect(contexts).toBe(0);
+    expect(h.notes.length).toBe(notes);
+    expect(h.server.recognized(R1)).toBe(a.id);
+    // 셋 가운데 하나만 달라도 같은 내용이 아니다: 키만 다르면 판정이 거절하고, 묶음만 다르면 바꿔 문맥을 한 번 만든다
+    // (위 0이 감시를 빠뜨린 것이 아님).
+    expect(h.server.reloadMaterial({ ...same, privateKeyPem: pki.supervisor().keyPem })).toEqual({ kind: "rejected", reason: "key_mismatch" });
+    expect(contexts).toBe(0);
+    expect(h.server.reloadMaterial({ ...same, trustBundlePem: bundle(pki.ca, pki2.ca) }).kind).toBe("replaced");
+    expect(contexts).toBe(1);
+  });
+
+  test("새 TLS 문맥을 만들지 못하면 받아들이기 재료도 옛 것이다: 빠질 발급 기관의 연결을 닫지 않고 새 연결도 옛 묶음으로 받는다", async () => {
+    const first = pki.supervisor();
+    const h = await start({ material: supervisorMaterial(first, pki.ca, pki2.ca) });
+    const a = await greet(h, K1, R1);
+    innerTls(h).setSecureContext = () => {
+      throw new Error("시험: 문맥을 만들지 못한다");
+    };
+    expect(h.server.reloadMaterial(supervisorMaterial(pki2.supervisor(), pki2.ca))).toEqual({ kind: "rejected", reason: "context_failed" });
+    expect(h.closedNotes(a.id)).toEqual([]);
+    expect(h.server.recognized(R1)).toBe(a.id);
+    // 첫 발급 기관의 새 연결도 옛 leaf로 맺고 옛 묶음(두 기관)으로 판정해 연다.
+    const b = await greet(h, K2, R2);
+    expect(servedLeaf(b)).toEqual(first.der);
+  });
+
+  test("바꾼 뒤에도 클라이언트 인증서를 요구하고 TLS 1.3 아래는 받지 않는다", async () => {
+    const h = await start({ material: supervisorMaterial(pki.supervisor(), pki.ca) });
+    expect(h.server.reloadMaterial(supervisorMaterial(pki2.supervisor(), pki2.ca)).kind).toBe("replaced");
+    const leaf = pki2.executor();
+    await rawAttempt(h, {});
+    await rawAttempt(h, { key: leaf.keyPem, cert: leaf.pem, maxVersion: "TLSv1.2" });
+    // 같은 클라이언트 재료로 TLS 1.3이면 연다(위 둘이 다른 까닭으로 막힌 것이 아님).
+    const c = await connect(h, leaf, pki2.ca.pem);
+    expect(h.server.table().get(c.id)).toBeDefined();
+  });
+
+  test("서버를 닫기 시작한 뒤에는 stopping이고 아무것도 하지 않는다", async () => {
+    const h = await start();
+    await h.server.close();
+    expect(h.server.reloadMaterial(supervisorMaterial(pki2.supervisor(), pki2.ca))).toEqual({ kind: "stopping" });
   });
 });

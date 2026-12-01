@@ -26,7 +26,8 @@ import { createAnswerLines } from "../../../src/supervisor/runtime/answers.ts";
 import { createQueryBook } from "../../../src/supervisor/runtime/query-book.ts";
 import { createSharedClock, type SharedClock } from "../../../src/supervisor/runtime/shared-clock.ts";
 import { createWireSink, type WireSinkPorts } from "../../../src/supervisor/runtime/sink.ts";
-import type { ConnectionServer, ConnectionServerOptions, StartResult } from "../../../src/supervisor/transport/server.ts";
+import type { ConnectionServer, ConnectionServerOptions, MaterialReload, StartResult } from "../../../src/supervisor/transport/server.ts";
+import type { RawTlsMaterial } from "../../../src/transport/tls-policy.ts";
 import { Restorer } from "../../../src/ledger/index.ts";
 import { tempDir } from "../../ledger/helpers.ts";
 
@@ -78,6 +79,9 @@ export interface FakeServer {
   starts: number;
   ticks: number;
   closes: number;
+  // reloadMaterial에 넘긴 재료와 돌려줄 답(기본: 같은 내용).
+  reloads: RawTlsMaterial[];
+  reloadWith: (material: RawTlsMaterial) => MaterialReload;
   // close()가 돌려줄 약속(기본: 곧바로 이행).
   closeWith: () => Promise<void>;
 }
@@ -90,6 +94,8 @@ export function fakeServer(trace: Trace): FakeServer {
     starts: 0,
     ticks: 0,
     closes: 0,
+    reloads: [],
+    reloadWith: () => ({ kind: "unchanged" }),
     closeWith: () => Promise.resolve(),
   };
   const table = { occupancy: () => [], candidates: () => [] };
@@ -106,6 +112,11 @@ export function fakeServer(trace: Trace): FakeServer {
     recognized: () => null,
     writeFrame: () => ({ kind: "not_written", reason: "not_recognized" }),
     closeConnection: () => ({ kind: "not_open" }),
+    reloadMaterial(material: RawTlsMaterial) {
+      state.reloads.push(material);
+      trace.push("server_reload");
+      return state.reloadWith(material);
+    },
     close() {
       state.closes += 1;
       trace.push("server_close");

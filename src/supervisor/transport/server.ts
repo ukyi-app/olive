@@ -19,6 +19,8 @@
 //   또는 그 전에 연결이 닫혔을 때 가운데 먼저 온 쪽에서 정확히 한 번 부른다.
 // - 상대 인증서의 만료 정각부터 그 연결을 믿지 않는다. TLS는 맺을 때만 기간을 보므로, 받기(받은 시각)와 tick()의 박자 시각이
 //   만료 정각 이후면 그 연결을 peer_expired로 닫는다. writeFrame·recognized는 시계를 읽지 않으므로 정각 뒤 첫 박자까지는 보지 못한다.
+// - 자기 재료를 바꾸면(reloadMaterial) 맺은 연결마다 상대 leaf를 새 신뢰 묶음으로 다시 보고, 그 묶음의 발급 기관이 내지 않은 연결을
+//   trust_changed로 닫는다. 임대 중 실행이 있어도 닫는다(D-208). 바꾸지 않았으면(같은 내용, 거절) 아무 연결도 닫지 않는다.
 // - closeConnection은 상대가 끊었을 때와 같은 closeLink로만 닫는다. 철회를 받는 쪽(답 줄·조회 등록부·자격 값 송신기)은 판단의
 //   withdrawn 하나로 알므로, 다른 길로 닫으면 옛 연결의 답·값이 지금 연결의 것으로 남는다.
 //
@@ -27,7 +29,7 @@ import type * as tls from "node:tls";
 import type { NonceStore } from "../../contract/v1/index.ts";
 import { createFrameDecoder, encodeFrame, type FrameDecoder, type FrameRejectReason } from "../../transport/framing.ts";
 import { enableKeepAlive } from "../../transport/keepalive.ts";
-import { type MaterialRejectReason, type RawTlsMaterial, TlsMaterialError } from "../../transport/tls-policy.ts";
+import { issuedByTrust, type MaterialRejectReason, type RawTlsMaterial, TlsMaterialError } from "../../transport/tls-policy.ts";
 import {
   type Checked,
   type ConnectionSettings,
@@ -39,7 +41,7 @@ import {
   type StopGenerationSource,
 } from "./connections.ts";
 import type { ApplyOutcome, RegistryInput, RegistryState } from "./registry.ts";
-import { type CertifiedExecutorConnection, type ServerRejectReason, startTlsServer, type TlsServer } from "./tls-server.ts";
+import { type CertifiedExecutorConnection, type MaterialSwapRefusal, type ServerRejectReason, startTlsServer, type TlsServer } from "./tls-server.ts";
 
 export interface ConnectionServerOptions {
   // 듣는 주소와 포트. 0이면 빈 포트를 고른다.
@@ -165,6 +167,8 @@ export const LINK_CLOSE_CAUSES = [
   "requested",
   // 상대(실행기) 인증서의 만료 정각이 지났다. 받은 바이트의 시각이나 tick()의 박자 시각으로 안다.
   "peer_expired",
+  // 자기 재료를 바꾼 새 신뢰 묶음에 상대 leaf를 낸 발급 기관이 없다(reloadMaterial).
+  "trust_changed",
 ] as const;
 export type LinkCloseCause = (typeof LINK_CLOSE_CAUSES)[number];
 
@@ -188,6 +192,16 @@ export type StartFailure =
   | { readonly kind: "no_material"; readonly reason: MaterialRejectReason }
   // 듣지 못했다(포트 사용 중 등).
   | { readonly kind: "listen_failed"; readonly message: string };
+
+export type MaterialReload =
+  // 새 연결은 새 재료로 맺는다. closed는 새 신뢰 묶음으로 다시 판정해 trust_changed로 닫은 연결의 수다. notAfter는 새 자기 leaf의 만료다.
+  | { readonly kind: "replaced"; readonly notAfter: number; readonly closed: number }
+  // 세 바이트가 지금 재료와 같다. 아무것도 하지 않았다.
+  | { readonly kind: "unchanged" }
+  // 새 재료를 받지 않았다. TLS 문맥과 받아들이기 재료는 둘 다 옛 것이고 맺은 연결도 그대로다(D-210).
+  | { readonly kind: "rejected"; readonly reason: MaterialSwapRefusal }
+  // 서버를 닫기 시작했다. 아무것도 하지 않았다.
+  | { readonly kind: "stopping" };
 
 export type StartResult = { readonly ok: true; readonly server: ConnectionServer } | { readonly ok: false; readonly failure: StartFailure };
 
@@ -218,6 +232,11 @@ export interface ConnectionServer {
   // 지금 쥔 연결 하나를 닫는다. 상대가 끊었을 때와 같은 닫기(closed 한 번, 인사를 마친 연결이면 withdrawn 전달, 넘긴 틀의 settled)를 탄다.
   // 동기이고 시계·복원기를 읽지 않는다. 실행기가 다시 붙어 새 hello를 보내게 하는 데 쓴다(실행기의 재접속은 이 서버가 정하지 않는다).
   closeConnection(connection: number): CloseConnectionResult;
+  // 자기 TLS 재료를 새 바이트로 바꾼다(tls-server.ts의 replaceMaterial: 판정을 통과하면 TLS 문맥과 받아들이기 재료를 함께).
+  // 바꿨으면 맺은 연결마다 상대 leaf가 새 신뢰 묶음의 발급 기관에게 직접 서명받았는지 다시 보고, 아니면 그 연결을 trust_changed로
+  // 닫는다(closeLink 하나: closed 한 번, 인사를 마친 연결이면 withdrawn, 넘긴 틀의 settled). 남은 연결은 그대로다. 동기이고 시계는
+  // tls-server.ts의 판정에서 한 번 읽는다. 기간·모양은 다시 보지 않는다(기간은 만료 정각 닫기가, 모양은 신뢰 묶음과 무관하다).
+  reloadMaterial(material: RawTlsMaterial): MaterialReload;
   close(): Promise<void>;
 }
 
@@ -271,6 +290,8 @@ interface Link {
   readonly sends: Set<Send>;
   // 상대 인증서의 만료 시각. 이 시각부터(정각 포함) 그 연결을 믿지 않는다.
   readonly peerNotAfter: number;
+  // 상대 leaf의 DER. 재료를 바꾸면 새 신뢰 묶음으로 다시 판정한다.
+  readonly peerCertificate: Uint8Array;
   busy: boolean;
   dead: boolean;
 }
@@ -363,6 +384,7 @@ class Server implements ConnectionServer {
       writing: null,
       sends: new Set(),
       peerNotAfter: connection.peerNotAfter,
+      peerCertificate: connection.peerCertificate,
       busy: false,
       dead: false,
     };
@@ -692,6 +714,21 @@ class Server implements ConnectionServer {
     if (link === undefined || link.dead || this.current.get(connection)?.phase === "closed") return { kind: "not_open" };
     this.closeLink(link, "requested");
     return { kind: "closed" };
+  }
+
+  // 닫는 동안 deliver가 이 서버를 다시 불러도 표의 사본을 돌고 이미 닫힌 연결은 건너뛴다.
+  reloadMaterial(material: RawTlsMaterial): MaterialReload {
+    if (this.stopping || this.tls === null) return { kind: "stopping" };
+    const swap = this.tls.replaceMaterial(material);
+    if (swap.kind === "closed") return { kind: "stopping" };
+    if (swap.kind !== "replaced") return swap;
+    let closed = 0;
+    for (const link of [...this.links.values()]) {
+      if (link.dead || issuedByTrust(link.peerCertificate, swap.trust)) continue;
+      this.closeLink(link, "trust_changed");
+      closed += 1;
+    }
+    return { kind: "replaced", notAfter: swap.notAfter, closed };
   }
 
   async close(): Promise<void> {
