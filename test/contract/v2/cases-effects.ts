@@ -4,6 +4,7 @@
 import type { Envelope } from "../../../src/contract/v2/contract.ts";
 import type { GenerationAuthorities, GenerationAuthority } from "../../../src/contract/v2/generations.ts";
 import { accept, type Expect, type V2Case, type Variant, variant } from "./case-kit.ts";
+import { REPLY_CONTENT_DIGEST } from "./cases-candidates.ts";
 import { baseContext, type CaseContext, envelope, id, type Keys, nonceOf } from "./support.ts";
 
 const OK: Expect & { ok: true } = { ok: true, handshake_after: null };
@@ -13,7 +14,8 @@ const jobOf = (message: Envelope) => ({ job_id: (message.body as { job_id: strin
 
 const INPUT = id(0x7a);
 const RUN = id(0x7b);
-const REPLY_DIGEST = "1".repeat(64);
+// 후보 내용 묶음의 조회·조각 표본과 같은 합성 답의 digest.
+const REPLY_DIGEST = REPLY_CONTENT_DIGEST;
 const CANDIDATE_DIGEST = "2".repeat(64);
 const GEN = { stop_generation: 8, execution_generation: 4 };
 
@@ -156,6 +158,16 @@ export function buildEffectsCases(keys: Keys): V2Case[] {
       changed: ["context.intake_open"],
       edit: (c) => void (c.context.intake_open = false),
       signer: null,
+    }),
+    P({
+      name: "publication-candidate-review-without-input",
+      description: "원 요청(input_job_id)이 없는 PR 리뷰 후보. 리뷰할 PR과 리뷰 글을 보낼 곳을 현관이 원 요청에서 고르므로 리뷰 종류만 null을 받지 않는다",
+      reason: "body_malformed",
+      changed: ["message.body.kind", "message.body.input_job_id"],
+      edit: (c) => {
+        c.message.body.kind = "pull_request_review";
+        c.message.body.input_job_id = null;
+      },
     }),
     P({
       name: "publication-candidate-claims-approval",

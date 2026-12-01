@@ -1,0 +1,54 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/observation-lookup-publication",
+  "description": "게시 작업(publication_candidate의 job_id) 하나의 게시 상태를 묻는다",
+  "status": "candidate",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "supervisor": "j4r5-mAd7zYmtnGv4wPaHr77lTls3Jyh5L4VZi0_ioQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "aaba5b88054e7bc34c2f8b59cb8738c68f10d2da86d43272dd5f30a78561e277",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "observation_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000a4",
+      "nonce": "000000000000000000000000000000a4"
+    },
+    "signature": "D-b6s_0_zTxRg7t3b1_qBvf4m_e-C0dpiae13syxjl7him2jy92xLNH1QdlEr06kHywzbHH4oDoMZ2NX6D-LDw",
+    "body": {
+      "view": "publication",
+      "input_job_id": "00000000-0000-4000-8000-0000000000b0",
+      "target": {
+        "publication_job_id": "00000000-0000-4000-8000-0000000000b1"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"observation_lookup\",\"body_digest\":\"aaba5b88054e7bc34c2f8b59cb8738c68f10d2da86d43272dd5f30a78561e277\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000a4\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000a4\",\"sender\":\"supervisor\"}"
+}

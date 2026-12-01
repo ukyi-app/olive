@@ -1,0 +1,54 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/observation-lookup-deployment",
+  "description": "서비스 하나의 배포 상태를 묻는다. 대상의 꼴은 서비스 보기와 같다",
+  "status": "candidate",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "supervisor": "j4r5-mAd7zYmtnGv4wPaHr77lTls3Jyh5L4VZi0_ioQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "fe74755b1a9446c8d2ba965ea8fa3e3934b34e2cabc9c2c82489b22e05e2b675",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "observation_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000a1",
+      "nonce": "000000000000000000000000000000a1"
+    },
+    "signature": "vg-wZzpZgTGQvSIlyZqjLXswp0vLIy8Y5Bdwnv4kLBjHSuht5L-DhMIyLJ8UIaUW1akMlpiIdM-s0eIWzYNkDQ",
+    "body": {
+      "view": "deployment",
+      "input_job_id": "00000000-0000-4000-8000-0000000000b0",
+      "target": {
+        "service": "example-web"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"observation_lookup\",\"body_digest\":\"fe74755b1a9446c8d2ba965ea8fa3e3934b34e2cabc9c2c82489b22e05e2b675\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000a1\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000a1\",\"sender\":\"supervisor\"}"
+}

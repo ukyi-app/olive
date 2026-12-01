@@ -1,0 +1,56 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/observation-lookup-unknown-view",
+  "description": "목록 밖의 보기(logs). 보기는 서비스·배포·작업 진행·경보·게시 다섯뿐이다",
+  "status": "candidate",
+  "base": "accept/observation-lookup-service",
+  "changed": [
+    "message.body.view"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "body_malformed"
+  },
+  "keys": {
+    "supervisor": "j4r5-mAd7zYmtnGv4wPaHr77lTls3Jyh5L4VZi0_ioQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "28f846ff0cf168375ad8e63b7ec59dc4a7caf1f6b6661ffb802af5d5a5d57ca4",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "observation_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000a0",
+      "nonce": "000000000000000000000000000000a0"
+    },
+    "signature": "31EJBJqBqKK017BbB2FtgEEG1KcPweLd7t8YqZNncrWEOUMAfPg7DjifRzWY2OcEwQQsYo95lqUG0sPD07vjCQ",
+    "body": {
+      "view": "logs",
+      "input_job_id": "00000000-0000-4000-8000-0000000000b0",
+      "target": {
+        "service": "example-web"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"observation_lookup\",\"body_digest\":\"28f846ff0cf168375ad8e63b7ec59dc4a7caf1f6b6661ffb802af5d5a5d57ca4\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000a0\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000a0\",\"sender\":\"supervisor\"}"
+}

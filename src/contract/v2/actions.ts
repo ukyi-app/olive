@@ -16,7 +16,7 @@ export interface JobRef {
 
 // 이 연결에서 보내고 아직 답을 기다리는 요청 하나. action은 그 요청의 동작, job은 그 요청이 가리키는 작업(효과 요청이면 그 작업,
 // job_lookup이면 묻는 작업, 그 밖은 null). body는 그 요청에 실어 보낸 본문이고, 답이 요청 본문의 값을 되풀이하는 동작(지금은
-// candidate_fetch의 답)만 쓴다. 그런 요청에 body가 없으면 답은 reply_mismatch다(물은 것과 대조하지 못한 답을 받지 않는다).
+// candidate_fetch·observation_lookup의 답)만 쓴다. 그런 요청에 body가 없으면 답은 reply_mismatch다(물은 것과 대조하지 못한 답을 받지 않는다).
 export interface Awaited {
   action: string;
   job: JobRef | null;

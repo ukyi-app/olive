@@ -5,10 +5,11 @@ import { defineContract } from "./contract.ts";
 import { EFFECTS_BUNDLE } from "./effects.ts";
 import { EVENT_BUNDLE } from "./events.ts";
 import { INPUT_BUNDLE } from "./inputs.ts";
+import { OBSERVATION_BUNDLE } from "./observations.ts";
 import { STOP_BUNDLE } from "./stop.ts";
 
 // 동작 표. 본문 묶음은 이 목록에 더한다(첫 자리는 늘 공통부). 표는 여기서 한 번 만들어 얼린다.
-export const FRONTDOOR_CONTRACT = defineContract([COMMON_BUNDLE, STOP_BUNDLE, INPUT_BUNDLE, EVENT_BUNDLE, EFFECTS_BUNDLE, CANDIDATE_BUNDLE]);
+export const FRONTDOOR_CONTRACT = defineContract([COMMON_BUNDLE, STOP_BUNDLE, INPUT_BUNDLE, EVENT_BUNDLE, EFFECTS_BUNDLE, CANDIDATE_BUNDLE, OBSERVATION_BUNDLE]);
 
 export {
   type ActionClass,
@@ -138,3 +139,26 @@ export {
   type PublicationChanged,
   type SourceForgotten,
 } from "./events.ts";
+export {
+  type AlertGroup,
+  type AlertsObservation,
+  type InputProgress,
+  type JobProgressObservation,
+  OBSERVATION_BUNDLE,
+  OBSERVATION_FIELD_NAMES,
+  OBSERVATION_VIEWS,
+  type Observation,
+  type ObservationLookup,
+  type ObservationReply,
+  type ObservationTarget,
+  type ObservationView,
+  OBSERVED_ALERT_STATUSES,
+  OBSERVED_INTAKES,
+  OBSERVED_PUBLICATION_STATES,
+  OBSERVED_STAGES,
+  OBSERVED_STATUSES,
+  OBSERVED_STOP_CAUSES,
+  type PublicationObservation,
+  SERVICE_NAME,
+  type ServiceObservation,
+} from "./observations.ts";

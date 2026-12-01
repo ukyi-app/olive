@@ -1,0 +1,56 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/observation-lookup-other-input",
+  "description": "작업 진행의 대상이 묻기의 input_job_id와 다른 입력. 이 조회가 돕는 입력과 무관한 작업은 물을 수 없다",
+  "status": "candidate",
+  "base": "accept/observation-lookup-job-progress",
+  "changed": [
+    "message.body.target.input_job_id"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "body_malformed"
+  },
+  "keys": {
+    "supervisor": "j4r5-mAd7zYmtnGv4wPaHr77lTls3Jyh5L4VZi0_ioQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "48f0ebd339587df637804c12935f40aadd0d9cb09998a494d81d7034993f7ce0",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "observation_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000a2",
+      "nonce": "000000000000000000000000000000a2"
+    },
+    "signature": "kQ55HiVI-33q0_YQ3TGK8aNd8JxNryfZjdvCDBs_0UOqobK8Tq_QHavcfYz9cpnospP50JWS5-i8cKV9ONLaCg",
+    "body": {
+      "view": "job_progress",
+      "input_job_id": "00000000-0000-4000-8000-0000000000b0",
+      "target": {
+        "input_job_id": "00000000-0000-4000-8000-0000000000b2"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"observation_lookup\",\"body_digest\":\"48f0ebd339587df637804c12935f40aadd0d9cb09998a494d81d7034993f7ce0\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000a2\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000a2\",\"sender\":\"supervisor\"}"
+}

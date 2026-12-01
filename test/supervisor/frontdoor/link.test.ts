@@ -1,7 +1,7 @@
 // 감독 쪽 현관 연결(link.ts) 시험. v2 표본 가운데 감독이 받는 것을 연결을 거쳐 재생하고(재생한 수를 정확히 단언),
 // 인사·정책 어긋남(D-72·D-79·D-84)·복원 질의(정지 기록의 "없음"과 "모름")의 규칙을 고정한다.
 import { expect, test } from "bun:test";
-import { generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
+import { generateKeyPairSync, type KeyObject, randomBytes, sign } from "node:crypto";
 import { publicKeyFromRaw } from "../../../src/contract/v1/index.ts";
 import {
   CONTRACT as CONTRACT_V2,
@@ -13,6 +13,7 @@ import {
   type JobStatus,
   type NonceStore,
   SealError,
+  signingBytes,
   type VerifyContext,
 } from "../../../src/contract/v2/index.ts";
 import { type OccupancyPort, Restorer } from "../../../src/ledger/index.ts";
@@ -204,17 +205,33 @@ async function replay(f: Fixture): Promise<{ result: Inbound; h: Harness }> {
   return { result: await h.link.receive(f.message), h };
 }
 
-test("표본 재생: 감독이 받는 표본 83개 가운데 연결이 상태를 만들 수 있는 75개를 연결을 거쳐 재생하면 모두 기대와 같다", async () => {
-  expect(fixtures.length).toBe(139);
-  expect(toSupervisor.length).toBe(83);
-  expect(fixtures.length - toSupervisor.length).toBe(56);
-  // 재생하지 않는 8개: 감독이 낸 출력 효과(답·카드·게시)나 정지 준비, 현관의 후보 조회를 기다리는 문맥이다. 그 요청은 이 조각이 보내지 않는다.
+test("표본 재생: 감독이 받는 표본 100개 가운데 연결이 상태를 만들 수 있는 77개를 연결을 거쳐 재생하면 모두 기대와 같다", async () => {
+  expect(fixtures.length).toBe(171);
+  expect(toSupervisor.length).toBe(100);
+  expect(fixtures.length - toSupervisor.length).toBe(71);
+  // 재생하지 않는 23개: 감독이 낸 출력 효과(답·카드·게시)나 정지 준비, 현관의 후보 조회, 감독의 관측 조회를 기다리는 문맥이다.
+  // 그 요청은 이 조각이 보내지 않는다(관측 조회의 생산자는 오케스트레이터의 관측 도구다).
   expect(toSupervisor.filter(needsOtherRequest).map((f) => f.name).sort()).toEqual([
     "accept/approval-card-shown",
+    "accept/observation-reply-alerts",
+    "accept/observation-reply-deployment",
+    "accept/observation-reply-job-progress",
+    "accept/observation-reply-publication",
+    "accept/observation-reply-refused",
+    "accept/observation-reply-service",
+    "accept/observation-reply-statuses-at-limit",
     "accept/publication-candidate-posted",
     "accept/reply-candidate-posted",
     "reject/approval-card-approved-result",
     "reject/candidate-chunk-from-front-door",
+    "reject/observation-reply-free-text",
+    "reject/observation-reply-other-target",
+    "reject/observation-reply-other-view",
+    "reject/observation-reply-policy-mismatch",
+    "reject/observation-reply-posted-without-number",
+    "reject/observation-reply-refused-with-reason",
+    "reject/observation-reply-statuses-over-limit",
+    "reject/observation-reply-unknown-status",
     "reject/publication-posted-without-pr-number",
     "reject/publication-status-unknown-as-result",
     "reject/stop-prepare-status-from-front-door",
@@ -244,8 +261,29 @@ test("표본 재생: 감독이 받는 표본 83개 가운데 연결이 상태를
     }
     replayed += 1;
   }
-  expect(replayed).toBe(75);
+  expect(replayed).toBe(77);
   expect(accepted).toBe(22);
+});
+
+test("관측 조회: 감독은 아직 observation_lookup을 내지 않으므로(생산자는 관측 도구) 현관이 보낸 observation_reply는 기다리는 요청이 없어 reply_mismatch이고, 현관이 낸 묻기는 wrong_direction이다", async () => {
+  const h = await linked(POLICY);
+  const answer = fixture("accept/observation-reply-service");
+  expect(await h.link.receive(fromFrontDoor(h.front, "observation_reply", answer.message.body))).toEqual({ kind: "rejected", reason: "reply_mismatch" });
+  // 감독이 기다리는 다른 요청(정지 기록 조회)을 가리켜도 그 요청의 답 동작이 아니라 받지 않는다.
+  void h.link.readStopRecord();
+  await flush();
+  const pending = h.sent.at(-1)!;
+  expect(pending.header.action).toBe("stop_record_lookup");
+  const pointed = { ...(answer.message.body as Record<string, unknown>), in_reply_to: pending.header.request_id };
+  expect(await h.link.receive(fromFrontDoor(h.front, "observation_reply", pointed))).toEqual({ kind: "rejected", reason: "reply_mismatch" });
+  // 현관이 자기 키로 서명한 관측 묻기(seal은 방향을 검사해 만들지 않으므로 머리를 직접 서명한다).
+  const lookup = fixture("accept/observation-lookup-service");
+  const header = { ...lookup.message.header, sender: "front-door", recipient: "supervisor", request_id: newId(), nonce: hexOf(randomBytes(16)) } as Envelope["header"];
+  const forged: Envelope = { header, signature: sign(null, signingBytes(header), h.front).toString("base64url"), body: lookup.message.body };
+  expect(await h.link.receive(forged)).toEqual({ kind: "rejected", reason: "wrong_direction" });
+  // 처리기 없는 답에는 아무것도 싣지 않는다(인사의 답과 정지 기록 조회 하나뿐).
+  expect(h.sent.map((e) => e.header.action)).toEqual(["handshake_reply", "stop_record_lookup"]);
+  h.link.close();
 });
 
 test("표본 재생: 인사에 handshake_reply를 내고, 현관이 그 답을 계약대로 받는다", async () => {

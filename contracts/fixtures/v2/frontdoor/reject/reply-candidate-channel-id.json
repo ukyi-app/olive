@@ -12,7 +12,7 @@
     "reason": "forbidden_field"
   },
   "keys": {
-    "supervisor": "Zf-w9GaaOD0XDsZ4cbSbxNEpJO9y5YGBOXMBxyHlz1k"
+    "supervisor": "j4r5-mAd7zYmtnGv4wPaHr77lTls3Jyh5L4VZi0_ioQ"
   },
   "context": {
     "now": 1795046400000,
@@ -38,7 +38,7 @@
   "message": {
     "header": {
       "contract": "olive-control/v2",
-      "body_digest": "4168db40e0e8fbc450235db04a9d566c5f28b321ba974ef1eca9cb6bb8baa8b3",
+      "body_digest": "90367eb3b359e78406fd4367fd78ce3ce6c1fd8f03c0302a33855cf8ffca7b8f",
       "issued_at": 1795046399000,
       "expires_at": 1795046429000,
       "sender": "supervisor",
@@ -47,16 +47,16 @@
       "request_id": "00000000-0000-4000-8000-000000000060",
       "nonce": "00000000000000000000000000000060"
     },
-    "signature": "YuSR8b3-kvobMFtn5F5FZbMMXsSsaN_bLjMIF8KQeCzElNzX5yK7XJOAPgfiCqjwO3vcihXwCYdR_t5g0feCCA",
+    "signature": "Qh-SxS99dZ6Nbu70NUQ7lSaqfWQyshBxMZI4RG58GOOLFArWkQggcSbHgPF2hm5Lm4zYgIJCjN_vViUcMY5dCg",
     "body": {
       "job_id": "00000000-0000-4000-8000-000000000070",
       "input_job_id": "00000000-0000-4000-8000-00000000007a",
       "purpose": "answer",
-      "candidate_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "candidate_digest": "f7919ba32b7f4a663c289e59c9663c5f0a95c33439919106ad541ad1ae39e8b2",
       "stop_generation": 8,
       "execution_generation": 4,
       "channel_id": "1300000000000000000"
     }
   },
-  "signing_input": "{\"action\":\"reply_candidate\",\"body_digest\":\"4168db40e0e8fbc450235db04a9d566c5f28b321ba974ef1eca9cb6bb8baa8b3\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000060\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000060\",\"sender\":\"supervisor\"}"
+  "signing_input": "{\"action\":\"reply_candidate\",\"body_digest\":\"90367eb3b359e78406fd4367fd78ce3ce6c1fd8f03c0302a33855cf8ffca7b8f\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000060\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000060\",\"sender\":\"supervisor\"}"
 }

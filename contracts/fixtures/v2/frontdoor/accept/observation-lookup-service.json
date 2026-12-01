@@ -1,0 +1,54 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/observation-lookup-service",
+  "description": "감독이 오케스트레이터의 관측 도구를 위해 서비스 하나의 상태를 묻는다. 대상은 좁은 꼴의 서비스 이름이고, 현관의 접수가 닫혀 있어도 받는다(조회)",
+  "status": "candidate",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "supervisor": "j4r5-mAd7zYmtnGv4wPaHr77lTls3Jyh5L4VZi0_ioQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "f03a20481dd988e5568613b6b9eb4602fdabf37b43d76d90b8f39c92a66b6ccc",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "observation_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000a0",
+      "nonce": "000000000000000000000000000000a0"
+    },
+    "signature": "cKSFSe_pPyCZz82WIsNX93YXQdXJqsz6uaVBXJikb6BzxYVHkaucJeQxFCKNS7vlRtdF-wYm8OohsLKyN0ZvDA",
+    "body": {
+      "view": "service",
+      "input_job_id": "00000000-0000-4000-8000-0000000000b0",
+      "target": {
+        "service": "example-web"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"observation_lookup\",\"body_digest\":\"f03a20481dd988e5568613b6b9eb4602fdabf37b43d76d90b8f39c92a66b6ccc\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000a0\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000a0\",\"sender\":\"supervisor\"}"
+}

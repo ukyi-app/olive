@@ -1,0 +1,54 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/observation-lookup-job-progress",
+  "description": "이 조회가 돕는 입력 하나의 진행을 묻는다. 작업 진행의 대상은 null이거나 묻기의 input_job_id와 같은 입력이다",
+  "status": "candidate",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "supervisor": "j4r5-mAd7zYmtnGv4wPaHr77lTls3Jyh5L4VZi0_ioQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "2334d5be6484d09ed85cd66ea6270834658b4ca7f40e50b3df8613491fd30657",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "observation_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000a2",
+      "nonce": "000000000000000000000000000000a2"
+    },
+    "signature": "lVqmpu4HAWBNLlMqnARQqu8cpZiMB1mxXyzeTEPn1nlAjovfZa8E7wdyF3hy9F-sVS5L1t-Tt--wqOAktCfrCA",
+    "body": {
+      "view": "job_progress",
+      "input_job_id": "00000000-0000-4000-8000-0000000000b0",
+      "target": {
+        "input_job_id": "00000000-0000-4000-8000-0000000000b0"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"observation_lookup\",\"body_digest\":\"2334d5be6484d09ed85cd66ea6270834658b4ca7f40e50b3df8613491fd30657\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000a2\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000a2\",\"sender\":\"supervisor\"}"
+}

@@ -1,0 +1,63 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/publication-candidate-review-without-input",
+  "description": "원 요청(input_job_id)이 없는 PR 리뷰 후보. 리뷰할 PR과 리뷰 글을 보낼 곳을 현관이 원 요청에서 고르므로 리뷰 종류만 null을 받지 않는다",
+  "status": "candidate",
+  "base": "accept/publication-candidate",
+  "changed": [
+    "message.body.kind",
+    "message.body.input_job_id"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "body_malformed"
+  },
+  "keys": {
+    "supervisor": "j4r5-mAd7zYmtnGv4wPaHr77lTls3Jyh5L4VZi0_ioQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": true,
+        "current": 8,
+        "prepared": null
+      },
+      "execution": {
+        "known": true,
+        "current": 4,
+        "prepared": null
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "760662c57b18faab9c3b9c0cc87966b3450da6bfa0a746ac8a5ba3daf5631416",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "publication_candidate",
+      "request_id": "00000000-0000-4000-8000-000000000064",
+      "nonce": "00000000000000000000000000000064"
+    },
+    "signature": "2yFRqv32ye5_X-oB4Jpj5Zr40jwf090HE555GwWqTBEjn2Sx-pMj0E163-xQ9qMM3R2ATq1kL_r3KEWn5ZQODA",
+    "body": {
+      "job_id": "00000000-0000-4000-8000-000000000072",
+      "kind": "pull_request_review",
+      "candidate_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+      "run_id": "00000000-0000-4000-8000-00000000007b",
+      "input_job_id": null,
+      "stop_generation": 8,
+      "execution_generation": 4
+    }
+  },
+  "signing_input": "{\"action\":\"publication_candidate\",\"body_digest\":\"760662c57b18faab9c3b9c0cc87966b3450da6bfa0a746ac8a5ba3daf5631416\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000064\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000064\",\"sender\":\"supervisor\"}"
+}

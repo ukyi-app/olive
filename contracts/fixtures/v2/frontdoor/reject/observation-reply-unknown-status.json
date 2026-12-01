@@ -1,0 +1,75 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/observation-reply-unknown-status",
+  "description": "상태 목록 밖의 값(down). 상태는 healthy·degraded·unknown 셋이다",
+  "status": "candidate",
+  "base": "accept/observation-reply-service",
+  "changed": [
+    "message.body.observation.statuses[0]"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "body_malformed"
+  },
+  "keys": {
+    "front-door": "mE8DxIqCjIX9j05Umvd6emFUDnsX_yIYNZw36bNPWXE"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-0000000000a0": {
+        "action": "observation_lookup",
+        "job": null,
+        "body": {
+          "view": "service",
+          "input_job_id": "00000000-0000-4000-8000-0000000000b0",
+          "target": {
+            "service": "example-web"
+          }
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "d6d13c4f348dcf3fe9bbba59cf456a29a1740fabba45a2f51121af4c935a5448",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "observation_reply",
+      "request_id": "00000000-0000-4000-8000-0000000000a5",
+      "nonce": "000000000000000000000000000000a5"
+    },
+    "signature": "SG0g44ElD6IwWYZVCoeCwNt5AdCoJkrWXEVVcoz-Sc4dlnqIT2UST0L0eMjqsnZUu9QuWw0PIoFHPed4YO1_CA",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-0000000000a0",
+      "view": "service",
+      "target": {
+        "service": "example-web"
+      },
+      "observation": {
+        "state": "observed",
+        "observed_at": 1795046340000,
+        "statuses": [
+          "down"
+        ]
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"observation_reply\",\"body_digest\":\"d6d13c4f348dcf3fe9bbba59cf456a29a1740fabba45a2f51121af4c935a5448\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000a5\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000a5\",\"sender\":\"front-door\"}"
+}
