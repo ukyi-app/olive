@@ -17,7 +17,7 @@ import {
   type StartStep,
   startExecutor,
 } from "../../src/executor/runtime.ts";
-import { ExecutorStore } from "../../src/executor/store.ts";
+import { ExecutorStore, type StoredRunState } from "../../src/executor/store.ts";
 import { WorkerExecutor } from "../../src/executor/worker.ts";
 import { settingsFromEnv } from "../../src/main/executor.ts";
 import { startTlsServer } from "../../src/supervisor/transport/tls-server.ts";
@@ -1515,7 +1515,13 @@ test("TLS 재료 다시 읽기: 멈춤 중에는 다시 읽지 않는다. 다시
   expect(h.calls.filter((call) => call.startsWith("close "))).toEqual(["close 0"]);
 });
 
-test("미리 다시 붙기의 배선(루프백 TLS): 실행이 없으면 맞춘 뒤 다음에 깰 때(60초) renew_idle로 다시 붙고, 같은 감독 인증서면 되풀이하지 않는다. 끝을 맺지 못한 실행이 있으면 24h 아래여도 붙지 않다가 1h 아래면 renew_forced", async () => {
+// runtime.ts의 UNFINISHED와 같은 목록이다. 거기서 하나라도 빠지면 그 상태의 임대 중 실행을 renew_idle이 끊는다.
+const UNFINISHED: readonly StoredRunState[] = ["preparing", "running", "stopping", "checking", "unknown_running"];
+// idle: 실행 없음. 상태 이름: 그 상태의 실행 기록 하나. start_held: 시작 지시가 슬롯을 잡고 store.beginRun에서 붙들린 채라
+// 장부에는 아직 기록이 없고 처리 중인 지시(inFlight)만 있다.
+const RENEW_CASES: ("idle" | StoredRunState | "start_held")[] = ["idle", ...UNFINISHED, "start_held"];
+
+test.each(RENEW_CASES)("미리 다시 붙기의 배선(루프백 TLS, %s): 실행이 없으면 맞춘 뒤 다음에 깰 때(60초) renew_idle로 다시 붙고, 같은 감독 인증서면 되풀이하지 않는다. 끝을 맺지 못한 실행(다섯 상태 각각)이 있거나 시작 지시가 슬롯을 잡고 실행 기록을 적기 전이면 24h 아래여도 붙지 않다가 1h 아래면 renew_forced", async (kase) => {
   // 감독 인증서는 실제로 2시간 남는다(자기 leaf는 12시간). 시계는 실제 벽시계에 shift를 더한 것이고 타이머는 가짜다.
   const supervisorLeaf = pki.supervisor({ notAfter: new Date(Math.floor((Date.now() + 2 * 3_600_000) / 1000) * 1000) });
   const peers: { socket: tls.TLSSocket; got: Envelope[] }[] = [];
@@ -1534,50 +1540,74 @@ test("미리 다시 붙기의 배선(루프백 TLS): 실행이 없으면 맞춘 
     },
   });
   try {
-    for (const withRun of [false, true]) {
-      peers.length = 0;
-      const timers = new Timers();
-      const shift = { ms: 0 };
-      const logs: string[] = [];
-      let store: ExecutorStore | undefined;
-      const deps: ExecutorDeps = {
-        readText: async (path) => contents().get(path)!,
-        openStore: async (dir, now) => (store = await ExecutorStore.open(dir, { now })),
-        listenAgent: (remote) => {
-          const agent = new FakeAgent();
-          agent.attach(remote);
-          agent.hello();
-          return { stop: () => {} };
-        },
-        createTlsClient,
-        wallNow: () => Date.now() + shift.ms,
-        monoNow: () => timers.t,
-        setTimer: timers.setTimer,
-        random: () => 0,
-        log: (line) => logs.push(line),
-      };
-      const run = startExecutor(settings({ supervisor: { address: "127.0.0.1", port: server.port, serverName: SUPERVISOR_DNS, uri: SUPERVISOR_URI } }), deps);
-      runs.push(run);
-      const result = await run;
-      if (!result.ok) throw new Error(result.reason);
-      const { worker, link } = result.running;
-      const sync = async (i: number) => {
-        await until(() => peers[i]?.got.some((e) => e.header.action === "stop_sync_request") ?? false);
-        const peer = peers[i]!;
-        const challenge = (peer.got[0]!.body as { challenge: string }).challenge;
-        peer.socket.write(frame(fromSupervisor(new Clock(deps.wallNow()), worker.name, "stop_sync_reply", { challenge }, { stop_generation: 0 })));
-        await until(() => peer.got.some((e) => e.header.action === "hello") && link.live());
-      };
-      const renews = () => logs.filter((line) => /closed\(renew_/.test(line));
-      await sync(0);
-      // 맞춘 직후에는 맞춤 답의 처리가 아직 "처리 중"이라 붙지 않는다.
-      expect(renews()).toEqual([]);
-      if (withRun) {
-        // 끝을 맺지 못한 실행 하나(접수 직후의 preparing 기록).
+    peers.length = 0;
+    const timers = new Timers();
+    const shift = { ms: 0 };
+    const logs: string[] = [];
+    let store: ExecutorStore | undefined;
+    let held = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const deps: ExecutorDeps = {
+      readText: async (path) => contents().get(path)!,
+      openStore: async (dir, now) => {
+        const opened = await ExecutorStore.open(dir, { now });
+        const beginRun = opened.beginRun.bind(opened);
+        opened.beginRun = async (record) => {
+          if (kase === "start_held") {
+            held = true;
+            await gate;
+          }
+          return beginRun(record);
+        };
+        return (store = opened);
+      },
+      listenAgent: (remote) => {
+        const agent = new FakeAgent();
+        agent.attach(remote);
+        agent.hello();
+        return { stop: () => {} };
+      },
+      createTlsClient,
+      wallNow: () => Date.now() + shift.ms,
+      monoNow: () => timers.t,
+      setTimer: timers.setTimer,
+      random: () => 0,
+      log: (line) => logs.push(line),
+    };
+    const run = startExecutor(settings({ supervisor: { address: "127.0.0.1", port: server.port, serverName: SUPERVISOR_DNS, uri: SUPERVISOR_URI } }), deps);
+    runs.push(run);
+    const result = await run;
+    if (!result.ok) throw new Error(result.reason);
+    const { worker, link } = result.running;
+    const sync = async (i: number) => {
+      await until(() => peers[i]?.got.some((e) => e.header.action === "stop_sync_request") ?? false);
+      const peer = peers[i]!;
+      const challenge = (peer.got[0]!.body as { challenge: string }).challenge;
+      peer.socket.write(frame(fromSupervisor(new Clock(deps.wallNow()), worker.name, "stop_sync_reply", { challenge }, { stop_generation: 0 })));
+      await until(() => peer.got.some((e) => e.header.action === "hello") && link.live());
+    };
+    const renews = () => logs.filter((line) => /closed\(renew_/.test(line));
+    await sync(0);
+    // 맞춘 직후에는 맞춤 답의 처리가 아직 "처리 중"이라 붙지 않는다.
+    expect(renews(), kase).toEqual([]);
+    if (kase === "idle") {
+      timers.advance(60_000);
+      await until(() => renews().length === 1);
+      expect(renews(), kase).toEqual(["감독 소켓: closed(renew_idle)"]);
+    } else {
+      if (kase === "start_held") {
+        // 감독이 보낸 시작 지시. 슬롯은 beginRun 전에 잡히므로 깨는 동안 장부는 비어 있고 처리 중인 것은 이 지시 하나다.
+        const clock = new Clock(deps.wallNow());
+        const body = taskStartBody({ clock } as unknown as Rig, randomUUID(), sha256(credentialValue()), { profile_revision: PROFILE.revision });
+        peers[0]!.socket.write(frame(fromSupervisor(clock, worker.name, "task_start", body, { stop_generation: 0, run_generation: 1 })));
+        await until(() => held);
+        expect(store!.runs(), kase).toEqual([]);
+      } else {
         await store!.beginRun({
           run_id: randomUUID(),
           run_generation: 1,
-          state: "preparing",
+          state: kase,
           start_stop_generation: 0,
           instruction_request_id: randomUUID(),
           deadline_at: deps.wallNow() + 4 * 3_600_000,
@@ -1587,29 +1617,27 @@ test("미리 다시 붙기의 배선(루프백 TLS): 실행이 없으면 맞춘 
           last_receipt_id: null,
           pod_uid: POD_UID,
         });
-        timers.advance(120_000);
-        await Bun.sleep(20);
-        expect(renews()).toEqual([]);
-        expect(link.live()).toBe(true);
-        // 정각 1h 안으로 들어간다.
-        shift.ms = 3_600_000;
-        timers.advance(60_000);
-        await until(() => renews().length === 1);
-        expect(renews()).toEqual(["감독 소켓: closed(renew_forced)"]);
-      } else {
-        timers.advance(60_000);
-        await until(() => renews().length === 1);
-        expect(renews()).toEqual(["감독 소켓: closed(renew_idle)"]);
       }
-      // 같은 감독 인증서로 다시 붙어 맞춘다. 같은 판단을 되풀이하지 않는다.
-      timers.advance(100);
-      await sync(1);
-      timers.advance(180_000);
+      timers.advance(120_000);
       await Bun.sleep(20);
-      expect(renews()).toHaveLength(1);
-      expect(link.live()).toBe(true);
-      expect(await result.running.stop()).toBe(0);
+      expect(renews(), kase).toEqual([]);
+      expect(link.live(), kase).toBe(true);
+      // 정각 1h 안으로 들어간다.
+      shift.ms = 3_600_000;
+      timers.advance(60_000);
+      await until(() => renews().length === 1);
+      expect(renews(), kase).toEqual(["감독 소켓: closed(renew_forced)"]);
+      // 붙든 시작 지시를 풀어 다시 붙기가 그 처리의 끝을 기다릴 수 있게 한다.
+      release();
     }
+    // 같은 감독 인증서로 다시 붙어 맞춘다. 같은 판단을 되풀이하지 않는다.
+    timers.advance(100);
+    await sync(1);
+    timers.advance(180_000);
+    await Bun.sleep(20);
+    expect(renews(), kase).toHaveLength(1);
+    expect(link.live(), kase).toBe(true);
+    expect(await result.running.stop(), kase).toBe(0);
   } finally {
     await server.close();
   }
