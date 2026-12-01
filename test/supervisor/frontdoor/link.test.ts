@@ -1,0 +1,440 @@
+// 감독 쪽 현관 연결(link.ts) 시험. v2 표본 가운데 감독이 받는 것을 연결을 거쳐 재생하고(재생한 수를 정확히 단언),
+// 인사·정책 어긋남(D-72·D-79·D-84)·복원 질의(정지 기록의 "없음"과 "모름")의 규칙을 고정한다.
+import { expect, test } from "bun:test";
+import { generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
+import { publicKeyFromRaw } from "../../../src/contract/v1/index.ts";
+import {
+  CONTRACT as CONTRACT_V2,
+  type Envelope,
+  FRONTDOOR_CONTRACT,
+  type GenerationAuthorities,
+  type HandshakeState,
+  type JobRef,
+  type NonceStore,
+  SealError,
+  type VerifyContext,
+} from "../../../src/contract/v2/index.ts";
+import { type OccupancyPort, Restorer } from "../../../src/ledger/index.ts";
+import { createFrontDoorLink, createNonceBook, type FrontDoorLink, type Inbound, linkFrontPeers, linkRecoveryQueries } from "../../../src/supervisor/frontdoor/link.ts";
+import { FrontDoorUnknownError, recoveryPorts } from "../../../src/supervisor/frontdoor/recovery.ts";
+import { list, readText } from "../../files.ts";
+import { clock, open, tempPath } from "../../ledger/helpers.ts";
+
+// 표본의 "지금"(2026-11-19T00:00:00Z)과 정책 값. 규칙 시험도 같은 시각으로 봉한다.
+const NOW = 1_795_046_400_000;
+const POLICY = "policy-7";
+const OTHER_POLICY = "policy-8";
+const UNKNOWN: GenerationAuthorities = { stop: { known: false }, execution: { known: false } };
+
+type Expect = { ok: true; handshake_after: string | null } | { ok: false; reason: string };
+interface Fixture {
+  name: string;
+  expect: Expect;
+  keys: Record<string, string>;
+  context: {
+    now: number;
+    expected_recipient: string;
+    own_policy_revision: string;
+    handshake: HandshakeState;
+    intake_open: boolean;
+    generations: GenerationAuthorities;
+    awaiting: Record<string, { action: string; job: JobRef | null }>;
+    spent_nonces: { sender: string; nonce: string }[];
+  };
+  message: Envelope;
+}
+
+const fixtures: Fixture[] = [];
+for (const file of await list("contracts/fixtures/v2/frontdoor/**/*.json")) fixtures.push(JSON.parse(await readText(file)) as Fixture);
+const byName = new Map(fixtures.map((f) => [f.name, f]));
+const fixture = (name: string): Fixture => {
+  const f = byName.get(name);
+  if (f === undefined) throw new Error(`표본 없음: ${name}`);
+  return f;
+};
+
+// ---- 시험 도구 ----
+
+const hexOf = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+const uuidBytes = (uuid: string) => Uint8Array.from(Buffer.from(uuid.replaceAll("-", ""), "hex"));
+const newId = () => crypto.randomUUID();
+
+interface Timer {
+  ms: number;
+  fire: () => void;
+  cancelled: boolean;
+}
+
+interface Harness {
+  link: FrontDoorLink;
+  sent: Envelope[];
+  timers: Timer[];
+  supervisorKey: KeyObject;
+  // 다음 요청 ID로 쓸 값(표본이 기다리는 요청의 ID를 만들 때).
+  queueRequestId(uuid: string): void;
+}
+
+interface HarnessOptions {
+  now?: number;
+  policy?: string;
+  frontKey?: () => KeyObject | undefined;
+  authority?: () => { intakeOpen: boolean; generations: GenerationAuthorities };
+  nonces?: NonceStore;
+  send?: (envelope: Envelope) => void | Promise<void>;
+}
+
+function harness(options: HarnessOptions = {}): Harness {
+  const supervisor = generateKeyPairSync("ed25519");
+  const sent: Envelope[] = [];
+  const timers: Timer[] = [];
+  const queued: Uint8Array[] = [];
+  const now = options.now ?? NOW;
+  const send = options.send;
+  const link = createFrontDoorLink({
+    now: () => now,
+    frontDoorKey: options.frontKey ?? (() => undefined),
+    seal: (input) => FRONTDOOR_CONTRACT.seal(input, supervisor.privateKey),
+    random: { bytes: (length) => (queued.length > 0 && queued[0]!.length === length ? queued.shift()! : new Uint8Array(randomBytes(length))) },
+    policyRevision: options.policy ?? POLICY,
+    authority: options.authority ?? (() => ({ intakeOpen: false, generations: UNKNOWN })),
+    nonces: options.nonces ?? createNonceBook(() => now),
+    send: (envelope) => {
+      if (send !== undefined) return send(envelope);
+      sent.push(envelope);
+    },
+    setTimer: (ms, fire) => {
+      const timer: Timer = { ms, fire, cancelled: false };
+      timers.push(timer);
+      return () => {
+        timer.cancelled = true;
+      };
+    },
+    replyWaitMs: 5_000,
+  });
+  return { link, sent, timers, supervisorKey: supervisor.publicKey, queueRequestId: (uuid) => queued.push(uuidBytes(uuid)) };
+}
+
+// 현관이 봉한 봉투. 계약의 seal이 모양·방향·본문을 검사하므로 계약에 맞는 것만 만든다.
+function fromFrontDoor(key: KeyObject, action: string, body: unknown, at = NOW - 1_000): Envelope {
+  return FRONTDOOR_CONTRACT.seal({ sender: "front-door", recipient: "supervisor", action, request_id: newId(), issued_at: at, nonce: hexOf(randomBytes(16)), body }, key);
+}
+
+const flush = () => Bun.sleep(0);
+
+// 현관과 인사를 마친 연결. theirs가 감독의 값과 다르면 정책이 어긋난 연결이다.
+async function linked(theirs: string, options: HarnessOptions = {}) {
+  const front = generateKeyPairSync("ed25519");
+  const h = harness({ frontKey: () => front.publicKey, ...options });
+  const answer = await h.link.receive(fromFrontDoor(front.privateKey, "handshake", { policy_revision: theirs }));
+  expect(answer.kind).toBe("handshake");
+  return { ...h, front: front.privateKey };
+}
+
+// 현관 쪽 검증 문맥(감독이 낸 봉투가 계약에 맞는지 보는 데만 쓴다).
+function frontDoorContext(supervisorKey: KeyObject, handshake: HandshakeState, awaiting: Record<string, { action: string; job: JobRef | null }>, now = NOW): VerifyContext {
+  return {
+    now,
+    expectedRecipient: "front-door",
+    publicKeyFor: (sender) => (sender === "supervisor" ? supervisorKey : undefined),
+    handshake,
+    intakeOpen: true,
+    generations: UNKNOWN,
+    awaiting: (id) => awaiting[id],
+    nonces: createNonceBook(() => now),
+  };
+}
+
+// ---- 표본 재생 ----
+
+// 연결이 실제로 보내는 요청. 이 밖의 요청(감독이 내는 출력 효과, 현관의 후보 조회)을 기다리는 표본은 이 조각에서 그 상태를 만들 수 없다.
+const LINK_REQUESTS = new Set(["stop_record_lookup", "job_lookup"]);
+const toSupervisor = fixtures.filter((f) => f.context.expected_recipient === "supervisor");
+const needsOtherRequest = (f: Fixture) => Object.values(f.context.awaiting).some((a) => !LINK_REQUESTS.has(a.action));
+const replayable = toSupervisor.filter((f) => !needsOtherRequest(f));
+
+// 표본의 문맥을 연결의 실제 상태로 만든 뒤 그 봉투를 받는다. 인사 상태는 다른 키로 서명한 인사로, 기다리는 요청은 그 ID로 실제로 물어서,
+// 쓴 nonce는 함께 쓰는 nonce 저장소에 미리 넣어서 만든다. 표본의 키는 그다음에 믿는다(인사의 키와 섞이지 않게).
+async function replay(f: Fixture): Promise<{ result: Inbound; h: Harness }> {
+  const c = f.context;
+  const setup = generateKeyPairSync("ed25519");
+  const raw = f.keys["front-door"];
+  const fixtureKey = raw === undefined ? undefined : publicKeyFromRaw(raw);
+  let trusted: KeyObject | undefined = setup.publicKey;
+  const nonces = createNonceBook(() => c.now);
+  for (const spent of c.spent_nonces) expect(await nonces.consume(spent.sender, spent.nonce, c.now + 30_000)).toBe(true);
+  const h = harness({ now: c.now, policy: c.own_policy_revision, frontKey: () => trusted, nonces, authority: () => ({ intakeOpen: c.intake_open, generations: c.generations }) });
+  if (c.handshake !== "none") {
+    const theirs = c.handshake === "agreed" ? c.own_policy_revision : `${c.own_policy_revision}-other`;
+    const shook = await h.link.receive(fromFrontDoor(setup.privateKey, "handshake", { policy_revision: theirs }, c.now - 1_000));
+    expect(shook, f.name).toEqual({ kind: "handshake", state: c.handshake, replied: true });
+  }
+  for (const [requestId, awaited] of Object.entries(c.awaiting)) {
+    h.queueRequestId(requestId);
+    if (awaited.action === "stop_record_lookup") void h.link.readStopRecord();
+    else void h.link.lookupJob(awaited.job!);
+    await flush();
+    expect(h.sent.at(-1)?.header.request_id, f.name).toBe(requestId);
+  }
+  trusted = fixtureKey;
+  return { result: await h.link.receive(f.message), h };
+}
+
+test("표본 재생: 감독이 받는 표본 83개 가운데 연결이 상태를 만들 수 있는 75개를 연결을 거쳐 재생하면 모두 기대와 같다", async () => {
+  expect(fixtures.length).toBe(139);
+  expect(toSupervisor.length).toBe(83);
+  expect(fixtures.length - toSupervisor.length).toBe(56);
+  // 재생하지 않는 8개: 감독이 낸 출력 효과(답·카드·게시)나 정지 준비, 현관의 후보 조회를 기다리는 문맥이다. 그 요청은 이 조각이 보내지 않는다.
+  expect(toSupervisor.filter(needsOtherRequest).map((f) => f.name).sort()).toEqual([
+    "accept/approval-card-shown",
+    "accept/publication-candidate-posted",
+    "accept/reply-candidate-posted",
+    "reject/approval-card-approved-result",
+    "reject/candidate-chunk-from-front-door",
+    "reject/publication-posted-without-pr-number",
+    "reject/publication-status-unknown-as-result",
+    "reject/stop-prepare-status-from-front-door",
+  ]);
+  let replayed = 0;
+  let accepted = 0;
+  for (const f of replayable) {
+    const { result } = await replay(f);
+    const got: Expect = result.kind === "rejected" ? { ok: false, reason: result.reason } : { ok: true, handshake_after: result.kind === "handshake" ? result.state : null };
+    expect(got, f.name).toEqual(f.expect);
+    if (f.expect.ok) {
+      // 받아들인 것은 셋 중 하나다: 인사, 연결이 기다리던 답, 처리기가 없는 효과·조회(답하지 않음).
+      const action = f.message.header.action;
+      const kind = action === "handshake" ? "handshake" : action === "stop_record" || action === "job_status" ? "answered" : "unhandled";
+      expect(result.kind, f.name).toBe(kind);
+      accepted += 1;
+    }
+    replayed += 1;
+  }
+  expect(replayed).toBe(75);
+  expect(accepted).toBe(22);
+});
+
+test("표본 재생: 인사에 handshake_reply를 내고, 현관이 그 답을 계약대로 받는다", async () => {
+  const f = fixture("accept/handshake");
+  const { result, h } = await replay(f);
+  expect(result).toEqual({ kind: "handshake", state: "agreed", replied: true });
+  expect(h.sent.length).toBe(1);
+  const reply = h.sent[0]!;
+  expect(reply.header.action).toBe("handshake_reply");
+  expect(reply.body).toEqual({ in_reply_to: f.message.header.request_id, policy_revision: POLICY });
+  const verified = await FRONTDOOR_CONTRACT.verify(reply, frontDoorContext(h.supervisorKey, "none", { [f.message.header.request_id]: { action: "handshake", job: null } }, f.context.now));
+  expect(verified.ok).toBe(true);
+});
+
+// ---- 인사 ----
+
+test("인사 전: 묻지 않고(싣지 않음) 모름이며, 효과는 handshake_required, 이웃 행은 없다", async () => {
+  const front = generateKeyPairSync("ed25519");
+  const h = harness({ frontKey: () => front.publicKey });
+  expect(await h.link.readStopRecord()).toEqual({ answered: false, cause: "disconnected" });
+  expect(h.sent.length).toBe(0);
+  expect(h.link.peerRow()).toBeUndefined();
+  await expect(linkFrontPeers(() => h.link).contracts()).rejects.toThrow("front_door_not_linked");
+  const stop = await h.link.receive(fromFrontDoor(front.privateKey, "stop_prepare", { job_id: newId(), stop_generation: 8 }));
+  expect(stop).toEqual({ kind: "rejected", reason: "handshake_required" });
+  // 복원기 쪽에서는 모름(던짐)이지 기록 없음(null)이 아니다.
+  const ports = recoveryPorts(linkRecoveryQueries(() => h.link));
+  const error = await ports.stopAuthority.latestStop().catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(FrontDoorUnknownError);
+  expect((error as FrontDoorUnknownError).reason).toBe("disconnected");
+  const none = await recoveryPorts(linkRecoveryQueries(() => undefined)).stopAuthority.latestStop().catch((e: unknown) => e);
+  expect((none as FrontDoorUnknownError).reason).toBe("no_response");
+});
+
+test("인사는 연결마다 한 번: 다시 온 인사는 handshake_repeated이고 상태와 답 수가 그대로다(동시에 와도)", async () => {
+  const front = generateKeyPairSync("ed25519");
+  const h = harness({ frontKey: () => front.publicKey });
+  const [first, second] = await Promise.all([
+    h.link.receive(fromFrontDoor(front.privateKey, "handshake", { policy_revision: POLICY })),
+    h.link.receive(fromFrontDoor(front.privateKey, "handshake", { policy_revision: OTHER_POLICY })),
+  ]);
+  expect(first).toEqual({ kind: "handshake", state: "agreed", replied: true });
+  expect(second).toEqual({ kind: "rejected", reason: "handshake_repeated" });
+  expect(h.link.handshake()).toBe("agreed");
+  expect(h.sent.map((e) => e.header.action)).toEqual(["handshake_reply"]);
+});
+
+test("이웃 행: 정책이 같으면 match, 다르면 mismatch이고 둘 다 판은 v2다. 정책이 달라도 감독은 인사에 답한다", async () => {
+  for (const [theirs, policy] of [
+    [POLICY, "match"],
+    [OTHER_POLICY, "mismatch"],
+  ] as const) {
+    const h = await linked(theirs);
+    expect(h.sent.map((e) => e.header.action)).toEqual(["handshake_reply"]);
+    expect(await linkFrontPeers(() => h.link).contracts()).toEqual([{ peer: "front-door", contract: CONTRACT_V2, policy }]);
+  }
+});
+
+// ---- 정책이 어긋난 연결(D-72·D-79·D-84) ----
+
+// 현관이 낼 수 있는 동작(인사와 답 밖) 전부. 본문과 접수·세대는 그 동작의 통과 표본에서 가져온다.
+const FROM_FRONT_DOOR: Record<string, { fixture: string; duringMismatch: boolean }> = {
+  stop_prepare: { fixture: "accept/stop-prepare", duringMismatch: true },
+  stop_commit: { fixture: "accept/stop-commit", duringMismatch: true },
+  job_lookup: { fixture: "accept/stop-commit-lookup", duringMismatch: true },
+  execution_generation_lookup: { fixture: "accept/execution-generation-lookup", duringMismatch: true },
+  release_prepare: { fixture: "accept/release-prepare", duringMismatch: false },
+  release_commit: { fixture: "accept/release-commit", duringMismatch: false },
+  input_submit: { fixture: "accept/input-submit", duringMismatch: false },
+  input_cancel: { fixture: "accept/input-cancel", duringMismatch: false },
+  approval_changed: { fixture: "accept/approval-changed", duringMismatch: false },
+  publication_changed: { fixture: "accept/publication-changed", duringMismatch: false },
+  merge_observed: { fixture: "accept/merge-observed", duringMismatch: false },
+  source_forgotten: { fixture: "accept/source-forgotten", duringMismatch: false },
+  candidate_fetch: { fixture: "accept/candidate-fetch", duringMismatch: false },
+};
+
+test("정책이 어긋난 연결: 정지의 준비·확정과 뜻이 고정된 조회만 받고, 풀기·새 일·사실·후보 조회는 policy_mismatch다. 맞는 연결에서는 모두 받는다", async () => {
+  // 표가 현관이 낼 수 있는 동작과 같다(빠진 동작이 없다).
+  const frontDoorActions = Object.entries(FRONTDOOR_CONTRACT.actions)
+    .filter(([, spec]) => spec.from.includes("front-door") && spec.class !== "handshake" && spec.answers === undefined)
+    .map(([name]) => name)
+    .sort();
+  expect(Object.keys(FROM_FRONT_DOOR).sort()).toEqual(frontDoorActions);
+  for (const [action, { fixture: name, duringMismatch }] of Object.entries(FROM_FRONT_DOOR)) {
+    const f = fixture(name);
+    expect(f.message.header.action).toBe(action);
+    for (const theirs of [OTHER_POLICY, POLICY]) {
+      const h = await linked(theirs, { authority: () => ({ intakeOpen: true, generations: f.context.generations }) });
+      const result = await h.link.receive(fromFrontDoor(h.front, action, f.message.body));
+      if (theirs === POLICY || duringMismatch) expect(result.kind, `${action} ${theirs}`).toBe("unhandled");
+      else expect(result, `${action} ${theirs}`).toEqual({ kind: "rejected", reason: "policy_mismatch" });
+      // 처리기가 없으므로 어느 쪽이든 답을 싣지 않는다(인사의 답 하나뿐).
+      expect(h.sent.length).toBe(1);
+    }
+  }
+});
+
+test("정책이 어긋난 연결에서도 권위 정지 기록을 묻고 받아 복원 1단계를 지난다", async () => {
+  for (const theirs of [OTHER_POLICY, POLICY]) {
+    const h = await linked(theirs);
+    const occupancy: OccupancyPort = { occupancy: async () => [] };
+    const restorer = new Restorer(
+      open(tempPath()),
+      { ...recoveryPorts(linkRecoveryQueries(() => h.link)), peers: linkFrontPeers(() => h.link), occupancy },
+      clock,
+      { requiredPeers: ["front-door"] },
+    );
+    const step1 = restorer.step1();
+    await flush();
+    const lookup = h.sent.at(-1)!;
+    expect(lookup.header.action).toBe("stop_record_lookup");
+    expect(lookup.body).toEqual({});
+    // 감독이 낸 묻기가 현관에서 계약대로 받아진다(정책이 어긋난 현관 쪽 연결에서도).
+    const onFront = await FRONTDOOR_CONTRACT.verify(lookup, frontDoorContext(h.supervisorKey, theirs === POLICY ? "agreed" : "policy_mismatch", {}));
+    expect(onFront.ok).toBe(true);
+    const answer = await h.link.receive(fromFrontDoor(h.front, "stop_record", { in_reply_to: lookup.header.request_id, record: { state: "recorded", generation: 7, stopped: true } }));
+    expect(answer).toEqual({ kind: "answered", action: "stop_record" });
+    expect(await step1).toEqual({ stopGeneration: 7, stopped: true, source: "authority" });
+  }
+});
+
+// ---- 복원 질의: 없음과 모름 ----
+
+test("현관이 서명해 답한 absent만 기록 없음(null)이다", async () => {
+  const h = await linked(POLICY);
+  const ports = recoveryPorts(linkRecoveryQueries(() => h.link));
+  const pendingStop = ports.stopAuthority.latestStop();
+  await flush();
+  const lookup = h.sent.at(-1)!;
+  await h.link.receive(fromFrontDoor(h.front, "stop_record", { in_reply_to: lookup.header.request_id, record: { state: "absent" } }));
+  expect(await pendingStop).toBeNull();
+});
+
+test("시간 초과·연결 닫힘·싣기 실패는 모름이고, 기다림이 끝난 뒤 온 답은 reply_mismatch다", async () => {
+  // 시간 초과
+  const h = await linked(POLICY);
+  const ports = recoveryPorts(linkRecoveryQueries(() => h.link));
+  const timedOut = ports.stopAuthority.latestStop().catch((e: unknown) => e);
+  await flush();
+  const timer = h.timers.at(-1)!;
+  expect(timer.ms).toBe(5_000);
+  timer.fire();
+  const error = await timedOut;
+  expect(error).toBeInstanceOf(FrontDoorUnknownError);
+  expect((error as FrontDoorUnknownError).reason).toBe("timeout");
+  const late = await h.link.receive(fromFrontDoor(h.front, "stop_record", { in_reply_to: h.sent.at(-1)!.header.request_id, record: { state: "absent" } }));
+  expect(late).toEqual({ kind: "rejected", reason: "reply_mismatch" });
+
+  // 연결 닫힘: 기다리던 물음은 disconnected, 닫힌 뒤 받은 봉투는 검증하지 않는다, 이웃 행은 없다
+  const closing = await linked(POLICY);
+  const job: JobRef = { job_id: newId(), action: "publication_candidate", request_digest: "a".repeat(64) };
+  const asked = closing.link.lookupJob(job);
+  await flush();
+  closing.link.close();
+  expect(await asked).toEqual({ answered: false, cause: "disconnected" });
+  expect(closing.timers.at(-1)!.cancelled).toBe(true);
+  expect(await closing.link.receive(fromFrontDoor(closing.front, "stop_prepare", { job_id: newId(), stop_generation: 8 }))).toEqual({ kind: "closed" });
+  expect(closing.link.peerRow()).toBeUndefined();
+
+  // 싣기 실패
+  let failing = false;
+  const sendFails = await linked(POLICY, {
+    send: () => {
+      if (failing) throw new Error("끊김");
+    },
+  });
+  failing = true;
+  expect(await sendFails.link.readStopRecord()).toEqual({ answered: false, cause: "disconnected" });
+});
+
+test("작업 조회: 현관의 unknown은 그대로 unknown이고(없음이 아님), 다른 작업의 답은 받지 않으며, 감독이 낼 수 없는 효과는 묻지 않는다", async () => {
+  const h = await linked(POLICY);
+  const job: JobRef = { job_id: newId(), action: "publication_candidate", request_digest: "b".repeat(64) };
+  const asked = h.link.lookupJob(job);
+  await flush();
+  const lookup = h.sent.at(-1)!;
+  expect(lookup.header.action).toBe("job_lookup");
+  expect(lookup.body).toEqual(job);
+  await h.link.receive(fromFrontDoor(h.front, "job_status", { in_reply_to: lookup.header.request_id, ...job, status: { state: "unknown" } }));
+  expect(await asked).toEqual({ answered: true, status: { state: "unknown" } });
+
+  const again = h.link.lookupJob(job);
+  await flush();
+  const second = h.sent.at(-1)!;
+  const other = await h.link.receive(fromFrontDoor(h.front, "job_status", { in_reply_to: second.header.request_id, ...job, request_digest: "c".repeat(64), status: { state: "pending" } }));
+  expect(other).toEqual({ kind: "rejected", reason: "reply_mismatch" });
+  h.link.close();
+  expect(await again).toEqual({ answered: false, cause: "disconnected" });
+
+  const fresh = await linked(POLICY);
+  await expect(fresh.link.lookupJob({ ...job, action: "input_submit" })).rejects.toBeInstanceOf(SealError);
+  expect(fresh.sent.length).toBe(1);
+});
+
+test("게시 조회는 원 요청 digest가 없어 묻지 않고 늘 모름이다(복원 4단계는 unknown으로 남김)", async () => {
+  const h = await linked(POLICY);
+  const error = await recoveryPorts(linkRecoveryQueries(() => h.link))
+    .publications.lookup(newId())
+    .catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(FrontDoorUnknownError);
+  expect((error as FrontDoorUnknownError).reason).toBe("no_response");
+  expect(h.sent.length).toBe(1);
+});
+
+test("nonce는 연결을 넘어 함께 쓴다: 한 연결에서 받은 봉투를 새 연결에서 되풀이하면 replayed다", async () => {
+  const front = generateKeyPairSync("ed25519");
+  const nonces = createNonceBook(() => NOW);
+  const handshake = fromFrontDoor(front.privateKey, "handshake", { policy_revision: POLICY });
+  const first = harness({ frontKey: () => front.publicKey, nonces });
+  expect((await first.link.receive(handshake)).kind).toBe("handshake");
+  const second = harness({ frontKey: () => front.publicKey, nonces });
+  expect(await second.link.receive(handshake)).toEqual({ kind: "rejected", reason: "replayed" });
+  expect(second.link.handshake()).toBe("none");
+});
+
+test("키 포트가 던지면 키 없음과 같고, 감독이 낸 봉투가 되돌아오면 unknown_sender다", async () => {
+  const front = generateKeyPairSync("ed25519");
+  const noKey = harness({
+    frontKey: () => {
+      throw new Error("키 없음");
+    },
+  });
+  expect(await noKey.link.receive(fromFrontDoor(front.privateKey, "handshake", { policy_revision: POLICY }))).toEqual({ kind: "rejected", reason: "unknown_sender" });
+  const h = await linked(POLICY);
+  expect(await h.link.receive(h.sent[0]!)).toEqual({ kind: "rejected", reason: "unknown_sender" });
+});
