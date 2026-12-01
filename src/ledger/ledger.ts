@@ -779,6 +779,25 @@ export interface FrontDoorStopCommitInput {
   now: number;
 }
 
+// 현관 풀기 준비(release_prepare) 하나의 적용. stopGeneration은 본문의 정지 세대(감독의 지금 세대여야 한다), now는 받은 시각이다.
+export interface FrontDoorReleasePrepareInput {
+  sender: string;
+  jobId: string;
+  requestDigest: string;
+  stopGeneration: number;
+  now: number;
+}
+
+// 현관 풀기 확정(release_commit) 하나의 적용. executionGeneration은 본문의 실행 세대(풀기 준비가 prepared로 알린 값)다.
+export interface FrontDoorReleaseCommitInput {
+  sender: string;
+  jobId: string;
+  requestDigest: string;
+  stopGeneration: number;
+  executionGeneration: number;
+  now: number;
+}
+
 // 판 14의 준비 칸 종류. stop: 지금보다 큰 정지 세대의 준비. release: 지금 정지 세대의 풀기 준비(실행 세대와 함께).
 export const FRONTDOOR_PREPARED_KINDS = ["stop", "release"] as const;
 
@@ -4886,6 +4905,97 @@ export class Ledger {
     );
   }
 
+  // ---- 현관 효과의 적용(풀기 묶음) ----
+  // 정지 묶음과 같은 한 트랜잭션(#applyFrontDoor)이다. 풀기에는 거절 결과가 있어(계약: 감독이 진행하지 않으면 refused) 재검사에 걸리면
+  // 아무것도 바꾸지 않고 refused로 확정한다. 쓰기 모드는 continue이고 장부 실패는 재검사(#releaseBlocked)가 본다: 실패한 장부는 풀지
+  // 않되(관리자 풀기 releaseStop의 new와 같은 뜻) refused를 적어 현관이 그 시도를 닫게 한다. 적지 못하면 줄이 없어 job_lookup은 unknown이다.
+  // 함정: 판단은 모두 같은 트랜잭션의 장부 기록(정지 기록·준비 칸·run_epoch)으로 한다. 본문의 세대는 계약이 받을 때 권위 값과 대조했지만
+  // 그 뒤에 장부가 바뀌었을 수 있고, now는 시각 칸에만 적는다.
+
+  // 풀기 준비 G. 재검사(#releaseBlocked)를 지나고 받아 둔 정지 준비가 없으면 준비 칸에 G의 풀기 준비와 E = 지금 실행 세대 + 1을 적고
+  // (같은 G·E의 풀기 준비가 이미 열려 있으면 칸은 그대로) E와 함께 prepared로 확정한다. 정지 준비가 열려 있으면 칸을 그대로 두고 refused다
+  // (계약 v2.md "준비 칸 하나를 정지와 풀기가 함께 쓴다": 정지가 이긴다). 열린 정지 준비는 늘 지금 세대보다 커서 칸의 세대를 낮추는
+  // 쓰기가 되므로 판 14의 트리거(frontdoor_prepared_lower)도 막지만, 그 거절은 답 없음이라 여기서 먼저 refused로 가른다.
+  applyFrontDoorReleasePrepare(input: FrontDoorReleasePrepareInput): FrontDoorApplied {
+    const v = exact(input, ["sender", "jobId", "requestDigest", "stopGeneration", "now"], "applyFrontDoorReleasePrepare");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    const generation = count(v.stopGeneration, "stopGeneration");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_release_prepare", "continue", () =>
+      this.#applyFrontDoor(sender, jobId, "release_prepare", digest, now, () => {
+        if (!this.#preparedSlot) throw new Refuse("transition_denied");
+        const stop = this.#stopRow();
+        if (this.#releaseBlocked(stop, generation)) return "refused";
+        const open = this.#openPrepared(stop);
+        if (open?.kind === "stop") return "refused";
+        const epoch = this.#epoch();
+        if (epoch >= Number.MAX_SAFE_INTEGER) return "refused";
+        const execution = epoch + 1;
+        if (!(open?.kind === "release" && open.executionGeneration === execution)) {
+          const exists = this.#db.query("SELECT 1 AS x FROM frontdoor_prepared WHERE id = 1").get() !== null;
+          const params = { generation, execution, sender, jobId, now };
+          if (exists) {
+            this.#db
+              .query("UPDATE frontdoor_prepared SET kind = 'release', stop_generation = $generation, execution_generation = $execution, sender = $sender, job_id = $jobId, prepared_at = $now, cleared_at = NULL WHERE id = 1")
+              .run(params);
+          } else {
+            this.#db
+              .query("INSERT INTO frontdoor_prepared (id, kind, stop_generation, execution_generation, sender, job_id, prepared_at) VALUES (1, 'release', $generation, $execution, $sender, $jobId, $now)")
+              .run(params);
+          }
+        }
+        return { outcome: "prepared", executionGeneration: execution };
+      }),
+    );
+  }
+
+  // 풀기 확정 (G, E). 재검사(#releaseBlocked)를 지나고, 열린 칸이 G·E의 풀기 준비이며(낡지 않음: G = 지금 세대이고 정지 중), 실행 세대가
+  // 지금 E - 1일 때만 한 트랜잭션에서 실행 세대를 E로 올리고, releaseStop과 같은 쓰기로 정지 G를 풀고(확인 단계는 그대로), 칸을 비운 뒤
+  // released로 확정한다. 어긋나면 아무것도 바꾸지 않고 refused다(칸도 그대로: 새 시도의 준비가 다시 쓴다). 풀어도 접수는 닫힌 채이고 새
+  // 복원 시도가 끝까지 마쳐야 열린다(조립은 같은 프로세스에서 새 복원 시도를 하지 않으므로 재시작이다, runtime/boot.md).
+  applyFrontDoorReleaseCommit(input: FrontDoorReleaseCommitInput): FrontDoorApplied {
+    const v = exact(input, ["sender", "jobId", "requestDigest", "stopGeneration", "executionGeneration", "now"], "applyFrontDoorReleaseCommit");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    const generation = count(v.stopGeneration, "stopGeneration");
+    const execution = count(v.executionGeneration, "executionGeneration");
+    const now = time(v.now, "now");
+    const result = this.#write("frontdoor_release_commit", "continue", () =>
+      this.#applyFrontDoor(sender, jobId, "release_commit", digest, now, () => {
+        if (!this.#preparedSlot) throw new Refuse("transition_denied");
+        const stop = this.#stopRow();
+        if (this.#releaseBlocked(stop, generation)) return "refused";
+        const open = this.#openPrepared(stop);
+        if (open?.kind !== "release" || open.stopGeneration !== generation || open.executionGeneration !== execution) return "refused";
+        if (this.#epoch() !== execution - 1) return "refused";
+        // 실행 세대를 올리는 자리는 여기 하나다. 바로 앞 값에서만 올리고, 판 1의 트리거(run_epoch_monotonic)가 원 SQL의 낮추기도 막는다.
+        const raised = this.#db.query("UPDATE run_epoch SET generation = ? WHERE id = 1 AND generation = ?").run(execution, execution - 1).changes;
+        if (raised !== 1) throw new Refuse("invariant_violation");
+        this.#writeStop(generation, false, (stop as StopRecord).phase, now);
+        this.#db.query("UPDATE frontdoor_prepared SET cleared_at = ? WHERE id = 1").run(now);
+        return "released";
+      }),
+    );
+    if (result.ok && result.outcome === "applied" && result.job.outcome === "released") this.#revokeIntake();
+    return result;
+  }
+
+  // 풀기를 진행하지 않는 장부의 사실. 감독이 자기 장부로만 볼 수 있는 것을 본다: 장부 실패, 정지 기록이 G·정지 중이 아님, 사본
+  // 대조 전, 끝나지 않은 실행(자리를 쥔 실행 줄: unknown_running·checking·failed_stopped 등 SLOT_FREE 밖 전부, 자리를 막는 점유 관측).
+  // 대기 실행(queued)은 막지 않는다: 실행 세대가 오르면 시작되지 않는다(run_generation_stale). 실행 파드 0개·정책 revision은 CLI가 본다.
+  // 함정: 끝나지 않은 실행은 관리자 닫기(D-91)나 결과 판정으로 자리를 놓기 전까지 풀기를 계속 refused로 만든다(닫힌 쪽).
+  #releaseBlocked(stop: StopRecord | null, generation: number): boolean {
+    if (this.#broken !== null) return true;
+    if (stop === null || stop.generation !== generation || !stop.stopped) return true;
+    if (this.#snapshotHeld()) return true;
+    const free = SLOT_FREE.map(() => "?").join(", ");
+    const held = this.#db.query(`SELECT 1 AS x FROM runs WHERE state NOT IN (${free}) UNION ALL SELECT 1 AS x FROM slot_holds WHERE holds_slot = 1 LIMIT 1`).get(...SLOT_FREE);
+    return held !== null;
+  }
+
   // 받아 두고 아직 확정하지 않은 준비(계약의 generations.stop.prepared를 만드는 값). 낡은 칸은 없음이다: 정지 준비는 지금 정지 세대보다
   // 클 때만, 풀기 준비는 지금 세대와 같고 정지 중일 때만 준비다. 그래서 현관이 확정을 적은 뒤 감독이 그 확정을 잃고 복원 1단계가 권위
   // 기록으로 그 세대를 합치면 칸은 저절로 없음이 된다(칸을 비우는 쓰기 없이).
@@ -4921,7 +5031,14 @@ export class Ledger {
   // 같은 트랜잭션 안의 공통 순서. 같은 (보낸 쪽, job_id)에 다른 동작·본문이 있으면 conflict이고 적용하지 않는다. 같은 본문이 확정돼 있으면
   // existing이고 다시 적용하지 않는다. pending 줄(따로 기록만 한 것)은 여기서 적용과 함께 확정한다. 받은 표의 트리거가 처음부터 확정된
   // 줄의 INSERT를 막으므로 pending으로 넣고 같은 트랜잭션에서 확정한다(커밋된 pending은 생기지 않는다).
-  #applyFrontDoor(sender: FrontDoorParty, jobId: string, action: FrontDoorReceivedAction, digest: string, now: number, apply: () => string): FrontDoorApplied {
+  #applyFrontDoor(
+    sender: FrontDoorParty,
+    jobId: string,
+    action: FrontDoorReceivedAction,
+    digest: string,
+    now: number,
+    apply: () => string | { outcome: string; executionGeneration: number },
+  ): FrontDoorApplied {
     if (!this.#frontDoorJobs) throw new Refuse("transition_denied");
     const before = this.#frontDoorJob(sender, jobId);
     if (before !== null) {
@@ -4932,11 +5049,13 @@ export class Ledger {
         .query("INSERT INTO frontdoor_received_jobs (sender, job_id, action, request_digest, state, received_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?)")
         .run(sender, jobId, action, digest, now, now);
     }
-    const outcome = apply();
+    // 풀기 준비의 prepared만 실행 세대를 싣는다. 결과와 실행 세대의 짝은 판 11의 CHECK가 다시 본다.
+    const applied = apply();
+    const { outcome, executionGeneration } = typeof applied === "string" ? { outcome: applied, executionGeneration: null } : applied;
     if (!(FRONTDOOR_RECEIVED_OUTCOMES[action] as readonly string[]).includes(outcome)) throw new Refuse("invariant_violation");
     this.#db
-      .query("UPDATE frontdoor_received_jobs SET state = 'confirmed', outcome = ?, execution_generation = NULL, updated_at = ? WHERE sender = ? AND job_id = ?")
-      .run(outcome, now, sender, jobId);
+      .query("UPDATE frontdoor_received_jobs SET state = 'confirmed', outcome = ?, execution_generation = ?, updated_at = ? WHERE sender = ? AND job_id = ?")
+      .run(outcome, executionGeneration, now, sender, jobId);
     return { ok: true, outcome: "applied", job: this.#frontDoorJob(sender, jobId) as FrontDoorReceivedJob };
   }
 
