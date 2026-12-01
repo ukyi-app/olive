@@ -19,7 +19,7 @@ import {
   MIGRATIONS_DIR,
 } from "../../src/ledger/index.ts";
 import { jobStatusFrom, ledgerAnswers } from "../../src/supervisor/frontdoor/answers.ts";
-import { digest, grant, id, must, NOW, open, ready, tempPath } from "./helpers.ts";
+import { digest, grant, id, must, NOW, open, ready, sendOutput, tempPath } from "./helpers.ts";
 
 const job = (overrides: Partial<FrontDoorReceivedJobInput> = {}): FrontDoorReceivedJobInput => ({
   sender: "front-door",
@@ -110,8 +110,11 @@ test("확정의 입력: 동작 밖의 결과, 결과와 맞지 않는 실행 세
   expect(ledger.frontDoorJob({ sender: "front-door", jobId: j.jobId })).toMatchObject({ known: true, value: { state: "pending" } });
 });
 
-test("보낸 효과: 접수 허가가 있어야 적고(start), created·existing·conflict는 받은 효과와 같은 규칙이다", () => {
-  const ledger = open(tempPath());
+test("보낸 효과(판 15 전의 쓰기): 접수 허가가 있어야 적고(start), created·existing·conflict는 받은 효과와 같은 규칙이다. 판 15의 장부에서는 transition_denied다", () => {
+  const outputs = loadMigrations().findIndex((m) => m.name === "0015-frontdoor-outputs.sql") + 1;
+  const current = ready(open(tempPath()));
+  expect(current.recordFrontDoorSentJob({ recipient: "front-door", jobId: id(), action: "reply_candidate", requestDigest: digest("reply"), now: NOW })).toEqual({ ok: false, reason: "transition_denied" });
+  const ledger = open(tempPath(), { migrations: loadMigrations().slice(0, outputs - 1) });
   const sent = { recipient: "front-door", jobId: id(), action: "publication_candidate", requestDigest: digest("publication body"), now: NOW };
   expect(ledger.recordFrontDoorSentJob(sent)).toEqual({ ok: false, reason: "stop_unknown" });
   must(ledger.applyStop({ generation: 0, stopped: false, now: NOW }));
@@ -135,8 +138,7 @@ test("트리거: 직접 SQL로도 식별을 바꾸거나, 확정을 고치거나
   const confirmed = job({ action: "stop_commit" });
   must(ledger.recordFrontDoorJob(confirmed));
   must(settle(ledger, confirmed, "stopped"));
-  const sentId = id();
-  must(ledger.recordFrontDoorSentJob({ recipient: "front-door", jobId: sentId, action: "progress_update", requestDigest: digest("progress"), now: NOW }));
+  const sentId = sendOutput(ledger, "progress_update").job.jobId;
   ledger.close();
   raw(path, (db) => {
     const denied = [

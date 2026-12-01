@@ -4,9 +4,9 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import type { JobStatus } from "../../src/contract/v2/index.ts";
-import { type Faults, type FrontDoorForgetInput, type FrontDoorMergeInput, type Ledger, LedgerInputError, loadMigrations } from "../../src/ledger/index.ts";
+import { type Faults, type FrontDoorForgetInput, type FrontDoorMergeInput, type FrontDoorSentAction, type Ledger, LedgerInputError, loadMigrations } from "../../src/ledger/index.ts";
 import { ledgerAnswers } from "../../src/supervisor/frontdoor/answers.ts";
-import { digest, id, must, NOW, open, ready, startedWorker, tempPath, worker } from "./helpers.ts";
+import { digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath, worker } from "./helpers.ts";
 
 const COMMIT = "a".repeat(40);
 const OTHER_COMMIT = "b".repeat(40);
@@ -28,10 +28,8 @@ const forget = (sourceRef: string, overrides: Partial<FrontDoorForgetInput> = {}
 const asJob = (input: { jobId: string; requestDigest: string }, action: string) => ({ job_id: input.jobId, action, request_digest: input.requestDigest });
 
 // 감독이 낸 게시 요청(보낸 효과 줄). 병합 관측이 가리킬 수 있는 대상은 이것뿐이다(D-83).
-function published(ledger: Ledger, action = "publication_candidate"): string {
-  const jobId = id();
-  must(ledger.recordFrontDoorSentJob({ recipient: "front-door", jobId, action, requestDigest: digest(`sent ${jobId}`), now: NOW }));
-  return jobId;
+function published(ledger: Ledger, action: FrontDoorSentAction = "publication_candidate"): string {
+  return sendOutput(ledger, action).job.jobId;
 }
 
 function merges(ledger: Ledger) {
@@ -104,7 +102,7 @@ test("병합(D-214): 감독이 낸 적 없는 게시 작업 번호(보낸 줄 �
   expect(byTarget).toEqual({ [stranger]: ["unknown_target", COMMIT, MERGED_AT], [card]: ["unknown_target", COMMIT, MERGED_AT] });
   expect(merges(ledger).filter((m) => m.disposition === "applied")).toEqual([]);
   // 같은 작업 번호의 게시 요청을 뒤에 내도 앞의 대상 모름 줄은 그대로다(고치지 않는다). 그 뒤의 새 사실만 적용된다.
-  must(ledger.recordFrontDoorSentJob({ recipient: "front-door", jobId: stranger, action: "publication_candidate", requestDigest: digest("late"), now: NOW }));
+  sendOutput(ledger, "publication_candidate", { jobId: stranger });
   const late = merge(stranger);
   must(ledger.applyFrontDoorMerge(late));
   expect(merges(ledger).filter((m) => m.publicationJobId === stranger).map((m) => m.disposition).sort()).toEqual(["applied", "unknown_target"]);
@@ -160,7 +158,10 @@ test("병합: 판 12 전의 판 목록으로 연 장부는 transition_denied이�
   expect(BEFORE_MERGES().length).toBe(MERGE_VERSION - 1);
   expect(BEFORE_MERGES().some((m) => m.name === MERGE_FILE)).toBe(false);
   const ledger = ready(open(tempPath(), { migrations: BEFORE_MERGES() }));
-  const fact = merge(published(ledger));
+  // 판 15 전의 장부라 낸 효과는 판 11의 쓰기로 적는다.
+  const target = id();
+  must(ledger.recordFrontDoorSentJob({ recipient: "front-door", jobId: target, action: "publication_candidate", requestDigest: digest("sent"), now: NOW }));
+  const fact = merge(target);
   expect(ledger.applyFrontDoorMerge(fact)).toEqual({ ok: false, reason: "transition_denied" });
   expect(ledger.frontDoorJob({ sender: "front-door", jobId: fact.jobId })).toEqual({ known: true, value: null });
   expect(merges(ledger)).toEqual([]);

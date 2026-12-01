@@ -9,7 +9,7 @@ import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
 import { type FrontDoorRestart, frontDoorOriginOf, ledgerAuthority, ledgerEffects } from "../../../src/supervisor/frontdoor/effects.ts";
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink, type VerifiedEffect } from "../../../src/supervisor/frontdoor/link.ts";
 import { list, readText } from "../../files.ts";
-import { digest, id, must, NOW, open, ready, tempPath } from "../../ledger/helpers.ts";
+import { digest, id, must, NOW, open, ready, sendOutput, tempPath } from "../../ledger/helpers.ts";
 
 const HOUR = 3_600_000;
 const POLICY = "policy-7";
@@ -189,7 +189,7 @@ test("처리기: merge_observed·source_forgotten을 장부의 묶음 연산 하
   const ledger = ready(open(tempPath()));
   const effects = ledgerEffects(ledger, () => NOW);
   const publication = id();
-  ledger.recordFrontDoorSentJob({ recipient: "front-door", jobId: publication, action: "publication_candidate", requestDigest: digest("publication"), now: NOW });
+  sendOutput(ledger, "publication_candidate", { jobId: publication });
   const known = effect("merge_observed", mergeBody(publication));
   expect(effects.apply(known)).toEqual(RECORDED);
   expect(effects.apply(known)).toEqual(RECORDED);
@@ -214,7 +214,7 @@ test("처리기: 승인·게시 변화는 장부의 묶음 연산 하나로 처�
   expect(effects.apply(unknownCard)).toEqual(RECORDED);
   expect(ledger.frontDoorFact({ sender: "front-door", jobId: unknownCard.job.job_id })).toMatchObject({ known: true, value: { disposition: "unknown_target", seq: 1, stopGeneration: 0 } });
   const card = id();
-  must(ledger.recordFrontDoorSentJob({ recipient: "front-door", jobId: card, action: "approval_card_request", requestDigest: digest("card"), now: NOW }));
+  sendOutput(ledger, "approval_card_request", { jobId: card, candidateDigest: digest("후보") });
   const approved = effect("approval_changed", approvalBody(card, { seq: 2 }));
   expect(effects.apply(approved)).toEqual(RECORDED);
   expect(effects.apply(approved)).toEqual(RECORDED);
@@ -223,8 +223,7 @@ test("처리기: 승인·게시 변화는 장부의 묶음 연산 하나로 처�
   // 같은 job_id 다른 본문은 unknown이다.
   expect(effects.apply(effect("approval_changed", { ...(approved.body as { job_id: string }), seq: 3 }))).toEqual({ state: "unknown" });
   const publication = id();
-  must(ledger.recordFrontDoorSentJob({ recipient: "front-door", jobId: publication, action: "publication_candidate", requestDigest: digest("publication"), now: NOW }));
-  must(ledger.recordPublication({ frontJobId: publication, candidateDigest: digest("후보"), runId: null, now: NOW }));
+  sendOutput(ledger, "publication_candidate", { jobId: publication, candidateDigest: digest("후보") });
   expect(effects.apply(effect("publication_changed", publicationBody(publication, { state: "not_posted" })))).toEqual(RECORDED);
   expect(ledger.publications()).toMatchObject({ known: true, value: [{ frontJobId: publication, state: "confirmed", outcome: "not_posted" }] });
   expect(ledgerAnswers(ledger).jobStatus(approved.job)).toEqual(RECORDED);
@@ -451,7 +450,7 @@ test("정적(출력 전의 사실은 모두 모르는 대상): src/에서 감독
   // 감독이 카드·게시를 내는 출력 길이 생기면 이 시험을 그 길의 시험으로 바꾼다(그때부터 낸 대상의 사실이 적용된다).
   const writers: string[] = [];
   for (const path of await list("src/**/*.ts")) {
-    if (/\.recordFrontDoorSentJob\s*\(/.test(await readText(path))) writers.push(path);
+    if (/\.(recordFrontDoorSentJob|recordFrontDoorOutput)\s*\(/.test(await readText(path))) writers.push(path);
   }
   expect(writers).toEqual([]);
   // 같은 사실을 처리기로: 새 장부에서 승인·게시 변화는 모두 unknown_target이고 승인·게시 연결은 그대로다.

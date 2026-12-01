@@ -111,8 +111,8 @@ test("이관: 실행·입력·게시 연결·현관 작업 기록이 있는 앞 
   expect(rows(path, "PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
   expect(rows(path, "PRAGMA foreign_key_check")).toEqual([]);
 
-  // 올린 장부: 앞 판에서 낸 카드·게시에 사실이 적용된다.
-  const ledger = ready(open(path));
+  // 올린 장부: 앞 판에서 낸 카드·게시에 사실이 적용된다. 이 판까지의 목록으로 연다(뒤 판은 낸 카드의 내용 줄과도 대조한다).
+  const ledger = ready(open(path, { migrations: THROUGH() }));
   must(ledger.applyFrontDoorApproval({ sender: "front-door", jobId: fact, requestDigest: digest("fact"), stopGeneration: 0, cardJobId: card, candidateDigest: digest("candidate"), seq: 1, state: "approved", now: NOW + 1 }));
   expect(ledger.frontDoorApproval({ sender: "front-door", cardJobId: card })).toMatchObject({ known: true, value: { fact: { disposition: "applied" }, valid: true } });
   must(ledger.applyFrontDoorPublication({ sender: "front-door", jobId: id(), requestDigest: digest("p"), publicationJobId: publication, candidateDigest: digest("candidate"), seq: 1, state: "posted", now: NOW + 1 }));

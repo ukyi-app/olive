@@ -95,8 +95,8 @@ test("이관: 실행·입력·게시 연결이 있는 판 10 장부를 판 11로
   expect(counts(path)).toEqual([[{ n: 0 }], [{ n: 0 }]]);
   expect(rows(path, "PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
 
-  // 올린 장부: 판 10의 입력과 게시 연결에 작업 기록을 이을 수 있다.
-  const ledger = ready(open(path));
+  // 올린 장부: 판 10의 입력과 게시 연결에 작업 기록을 이을 수 있다. 이 판까지의 목록으로 연다(뒤 판은 낸 효과를 다른 쓰기로 적는다).
+  const ledger = ready(open(path, { migrations: THROUGH() }));
   expect(must(ledger.recordFrontDoorJob({ sender: "front-door", jobId: input, action: "input_submit", requestDigest: digest("input"), now: NOW + 1 })).outcome).toBe("created");
   expect(must(ledger.recordFrontDoorSentJob({ recipient: "front-door", jobId: publication, action: "publication_candidate", requestDigest: digest("publication"), now: NOW + 1 })).outcome).toBe("created");
   ledger.close();

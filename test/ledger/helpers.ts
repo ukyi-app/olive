@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AdmitRunInput, type EnvelopeFrom, type Ledger, openLedger, type OpenOptions } from "../../src/ledger/index.ts";
+import { type AdmitRunInput, type EnvelopeFrom, type FrontDoorSentAction, type Ledger, openLedger, type OpenOptions } from "../../src/ledger/index.ts";
 import { RESTORE_KEY } from "../../src/ledger/ledger.ts";
 
 const dirs: string[] = [];
@@ -94,6 +94,32 @@ export function startedWorker(ledger: Ledger, overrides: Partial<AdmitRunInput> 
   const started = ledger.startRun({ runId: admitted.run.runId, requestId, stopGeneration: 0, now: NOW });
   if (!started.ok) throw new Error(`start: ${started.reason}`);
   return { runId: admitted.run.runId, requestId, from: from(admitted.run) };
+}
+
+// 감독이 현관에 낸 출력 하나를 판 15의 묶음 쓰기(recordFrontDoorOutput)로 적는다. 두 세대는 장부의 지금 값이고, 게시는 게시 연결도
+// 같은 트랜잭션에 적는다. 접수가 열려 있어야 한다(start). 후보 digest의 기본값은 digest("candidate")다(진행 표시는 null).
+export function sendOutput(
+  ledger: Ledger,
+  action: FrontDoorSentAction,
+  options: { jobId?: string; candidateDigest?: string | null; runId?: string | null; requestDigest?: string; now?: number } = {},
+) {
+  const jobId = options.jobId ?? id();
+  const stop = ledger.readStop();
+  const epoch = ledger.runEpoch();
+  if (!stop.known || stop.value === null || !epoch.known) throw new Error("정지 기록이나 실행 세대를 모른다");
+  return must(
+    ledger.recordFrontDoorOutput({
+      recipient: "front-door",
+      jobId,
+      action,
+      requestDigest: options.requestDigest ?? digest(`${action} ${jobId}`),
+      candidateDigest: options.candidateDigest !== undefined ? options.candidateDigest : action === "progress_update" ? null : digest("candidate"),
+      stopGeneration: stop.value.generation,
+      executionGeneration: epoch.value,
+      publication: action === "publication_candidate" ? { runId: options.runId ?? null } : null,
+      now: options.now ?? NOW,
+    }),
+  );
 }
 
 export function must<T extends { ok: boolean }>(result: T): Extract<T, { ok: true }> {

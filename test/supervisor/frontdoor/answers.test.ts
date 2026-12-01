@@ -16,7 +16,7 @@ import type { Ledger } from "../../../src/ledger/index.ts";
 import { ledgerAnswers, ledgerPublicationRequests } from "../../../src/supervisor/frontdoor/answers.ts";
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink, linkRecoveryQueries } from "../../../src/supervisor/frontdoor/link.ts";
 import { FrontDoorUnknownError, recoveryPorts } from "../../../src/supervisor/frontdoor/recovery.ts";
-import { digest, id, must, NOW, open, ready, tempPath } from "../../ledger/helpers.ts";
+import { digest, id, must, NOW, open, ready, sendOutput, tempPath } from "../../ledger/helpers.ts";
 
 const POLICY = "policy-7";
 const UNKNOWN: GenerationAuthorities = { stop: { known: false }, execution: { known: false } };
@@ -148,8 +148,7 @@ function publishedLedger() {
   const ledger = ready(open(tempPath()));
   const jobId = id();
   const requestDigest = digest("publication_candidate body");
-  must(ledger.recordPublication({ frontJobId: jobId, candidateDigest: digest("candidate bytes"), runId: null, now: NOW }));
-  must(ledger.recordFrontDoorSentJob({ recipient: "front-door", jobId, action: "publication_candidate", requestDigest, now: NOW }));
+  sendOutput(ledger, "publication_candidate", { jobId, requestDigest, candidateDigest: digest("candidate bytes") });
   return { ledger, job: { job_id: jobId, action: "publication_candidate", request_digest: requestDigest } satisfies JobRef };
 }
 
@@ -185,7 +184,7 @@ test("게시 조회: 현관의 unknown은 모름이고(not_posted가 아님), �
   expect((unknown as FrontDoorUnknownError).reason).toBe("no_response");
 
   const replyJob = id();
-  must(ledger.recordFrontDoorSentJob({ recipient: "front-door", jobId: replyJob, action: "reply_candidate", requestDigest: digest("reply"), now: NOW }));
+  sendOutput(ledger, "reply_candidate", { jobId: replyJob, requestDigest: digest("reply") });
   const sentBefore = h.sent.length;
   for (const frontJobId of [id(), replyJob, "front-job-not-a-uuid"]) {
     const error = await ports.publications.lookup(frontJobId).catch((e: unknown) => e);

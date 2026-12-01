@@ -699,6 +699,41 @@ export interface FrontDoorSentJobInput {
   now: number;
 }
 
+// 감독이 현관에 낼 출력 하나(판 15의 묶음 쓰기). candidateDigest는 답·카드·게시의 후보 digest이고 진행 표시는 null이다.
+// stopGeneration·executionGeneration은 본문의 두 세대. publication은 게시 후보만 { runId }(게시 연결 publications의 실행), 그 밖은 null이다.
+export interface FrontDoorOutputInput {
+  recipient: string;
+  jobId: string;
+  action: string;
+  requestDigest: string;
+  candidateDigest: string | null;
+  stopGeneration: number;
+  executionGeneration: number;
+  publication: { runId: string | null } | null;
+  now: number;
+}
+
+// 낸 출력의 내용(판 15의 frontdoor_sent_outputs 한 줄과 게시의 PR 번호). 같은 키의 낸 효과 줄이 있는 줄만 읽는다.
+export interface FrontDoorSentOutput {
+  recipient: FrontDoorParty;
+  jobId: string;
+  action: FrontDoorSentAction;
+  candidateDigest: string | null;
+  stopGeneration: number;
+  executionGeneration: number;
+  recordedAt: number;
+  prNumber: number | null;
+}
+
+// 낸 게시에 대한 현관의 확정 답(바로 답이나 같은 job_id의 조회 답). posted면 prNumber가 1 이상 안전 정수, not_posted면 null이다.
+export interface FrontDoorPublicationSettleInput {
+  recipient: string;
+  jobId: string;
+  outcome: string;
+  prNumber: number | null;
+  now: number;
+}
+
 // 원문을 둘 수 있는 가장 긴 시간(D-22, 168시간). 현관 입력의 원문 만료가 받는 시각에서 이보다 멀면 받지 않는다.
 export const SOURCE_RETENTION_MS = 168 * 3_600_000;
 
@@ -864,11 +899,13 @@ export interface FrontDoorFact {
   receivedAt: number;
 }
 
-// 확인 카드의 지금 승인: 그 카드에 적용한 가장 큰 순번의 사실과 D-81의 유효(approved이고, 사실의 정지 세대가 지금 정지 세대이고,
-// 지금 정지가 아님). 정지 세대가 바뀌면 지우지 않고 무효로 읽힌다.
+// 확인 카드의 지금 승인: 그 카드에 적용한 가장 큰 순번의 사실과 유효. 유효는 approved이고, 사실의 정지 세대가 지금 정지 세대이고,
+// 지금 정지가 아니고(D-81), 낸 카드(card)의 정지 세대·후보 digest가 사실의 것과 같을 때다(D-219, 판 15). 정지 세대가 바뀌면 지우지 않고
+// 무효로 읽힌다. card는 그 카드의 낸 출력 줄이다(판 15 전에 낸 카드는 null).
 export interface FrontDoorApproval {
   fact: FrontDoorFact;
   valid: boolean;
+  card: FrontDoorSentOutput | null;
 }
 
 // ---- 쓰기 함수가 받는 값 ----
@@ -2083,6 +2120,9 @@ export class Ledger {
   readonly #frontDoorFacts: boolean;
   // 판 14(0014-frontdoor-prepared)의 준비 칸. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 정지 준비·확정을 거절하고 준비가 없는 것으로 읽는다.
   readonly #preparedSlot: boolean;
+  // 판 15(0015-frontdoor-outputs)의 낸 출력 표·PR 번호 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 출력의 묶음 쓰기와 게시
+  // 확정을 거절하고 낸 효과는 판 11의 쓰기(recordFrontDoorSentJob)로만 적으며 승인의 유효는 카드 대조 없이 읽는다.
+  readonly #sentOutputs: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
@@ -2106,6 +2146,7 @@ export class Ledger {
     this.#mergeFacts = sqlOf(db, "frontdoor_merge_facts") !== null;
     this.#frontDoorFacts = sqlOf(db, "frontdoor_approval_facts") !== null;
     this.#preparedSlot = sqlOf(db, "frontdoor_prepared") !== null;
+    this.#sentOutputs = sqlOf(db, "frontdoor_sent_outputs") !== null;
     this.#openId = crypto.randomUUID();
   }
 
@@ -4810,9 +4851,14 @@ export class Ledger {
     });
   }
 
-  // 확인 카드의 지금 승인(적용한 가장 큰 순번의 사실)과 D-81의 유효. 적용한 사실이 없으면 null이다(모르는 대상의 사실은 세지 않는다).
-  // 유효는 지금 정지 기록과의 대조라 정지 기록이 없으면(모름) 무효다.
-  // 한계(D-219): 풀기는 세대를 올리지 않아, 정지 중에 받은 정지 전 카드의 승인이 풀린 뒤 유효로 읽힌다. 카드의 정지 세대 대조는 S4가 더한다.
+  // 확인 카드의 지금 승인(적용한 가장 큰 순번의 사실)과 유효. 적용한 사실이 없으면 null이다(모르는 대상의 사실은 세지 않는다).
+  // 유효는 지금 정지 기록과의 대조라 정지 기록이 없으면(모름) 무효다(D-81). 판 15의 장부에서는 낸 카드와도 대조한다:
+  // - 카드의 정지 세대 = 사실의 정지 세대(D-219). 풀기는 세대를 올리지 않아, 이 대조가 없으면 정지 중에 받은 정지 전 카드의 승인이 풀린 뒤
+  //   유효로 읽힌다. 카드 세대는 낸 순간의 지금 세대라 그보다 큰 세대의 사실도 여기서 닫힌다.
+  // - 카드의 후보 digest = 사실의 후보 digest. 다른 후보의 승인은 그 카드의 승인이 아니다.
+  // - 내용 줄이 없는 카드(판 15 전에 낸 카드)는 대조할 수 없어 무효다.
+  // 두 대조는 받을 때의 disposition(판 13의 칸·트리거)을 바꾸지 않고 읽을 때 한다: 다른 후보의 사실도 순번을 세어 그 카드의 지금 상태가
+  // 되고 무효로 읽힌다(닫힌 쪽).
   frontDoorApproval(query: { sender: string; cardJobId: string }): Read<FrontDoorApproval | null> {
     const v = exact(query, ["sender", "cardJobId"], "frontDoorApproval");
     const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
@@ -4825,7 +4871,9 @@ export class Ledger {
       if (row === null) return null;
       const fact = factOf(row, "approval_changed");
       const stop = this.#stopRow();
-      return { fact, valid: fact.state === "approved" && stop !== null && !stop.stopped && stop.generation === fact.stopGeneration };
+      const card = this.#sentOutputs ? this.#sentOutput(sender, cardJobId) : null;
+      const cardHolds = !this.#sentOutputs || (card !== null && card.action === "approval_card_request" && card.stopGeneration === fact.stopGeneration && card.candidateDigest === fact.candidateDigest);
+      return { fact, valid: fact.state === "approved" && stop !== null && !stop.stopped && stop.generation === fact.stopGeneration && cardHolds, card };
     });
   }
 
@@ -5133,6 +5181,8 @@ export class Ledger {
   // 감독이 현관에 낼 효과의 원 요청을 싣기 전에 적는다. 같은 (받는 쪽, job_id)에 같은 동작·digest면 existing, 다르면 conflict이고
   // 기존 줄은 그대로다(한 job_id는 한 본문이다: 세대가 바뀌면 같은 본문을 다시 낼 수 없으므로 새 작업이다).
   // 쓰기 모드는 start다(recordPublication과 같다): 출력 효과는 새 일이라 접수가 닫혔거나 장부가 실패했으면 적지 않고, 적지 못한 효과는 싣지 않는다.
+  // 판 15부터는 낸 효과를 내용·게시 연결과 함께 적는 recordFrontDoorOutput 하나로만 적는다: 판 15의 장부에서 이 쓰기는 transition_denied다
+  // (원 요청만 적힌 카드·게시는 세대·후보를 대조할 수 없다).
   recordFrontDoorSentJob(input: FrontDoorSentJobInput): { ok: true; outcome: "created" | "existing" | "conflict"; job: FrontDoorSentJob } | Refused {
     const v = exact(input, ["recipient", "jobId", "action", "requestDigest", "now"], "recordFrontDoorSentJob");
     const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
@@ -5141,7 +5191,7 @@ export class Ledger {
     const digest = str(v.requestDigest, SHA256, "requestDigest");
     const now = time(v.now, "now");
     return this.#write("frontdoor_sent_job", "start", () => {
-      if (!this.#frontDoorJobs) throw new Refuse("transition_denied");
+      if (!this.#frontDoorJobs || this.#sentOutputs) throw new Refuse("transition_denied");
       const before = this.#frontDoorSentJob(recipient, jobId);
       if (before !== null) return { ok: true as const, outcome: before.action === action && before.requestDigest === digest ? ("existing" as const) : ("conflict" as const), job: before };
       this.#db.query("INSERT INTO frontdoor_sent_jobs (recipient, job_id, action, request_digest, recorded_at) VALUES (?, ?, ?, ?, ?)").run(recipient, jobId, action, digest, now);
@@ -5166,6 +5216,151 @@ export class Ledger {
     } | null;
     if (row === null) return null;
     return { recipient: row.recipient, jobId: row.job_id, action: row.action, requestDigest: row.request_digest, recordedAt: safe(row.recorded_at, "frontdoor_sent_jobs.recorded_at") };
+  }
+
+  // ---- 낸 출력의 묶음 쓰기(판 15) ----
+
+  // 감독이 현관에 낼 출력 하나를 싣기 전에 적는다. 한 IMMEDIATE 트랜잭션에서 (게시면) 게시 연결 → 내용 줄 → 낸 효과 줄 차례로 넣는다:
+  // 판 15의 트리거가 낸 효과 줄에 같은 쓰기의 내용 줄과 같은 후보의 게시 연결을 요구한다. 그래서 게시 연결 없이 낸 게시도, 세대 없이
+  // 낸 카드도 생기지 않는다. 쓰기 모드는 start다(적지 못한 효과는 싣지 않는다).
+  // - 본문의 두 세대는 장부의 지금 정지 세대·실행 세대와 같아야 한다(stop_generation_mismatch·run_generation_mismatch). 호출자가 앞서 읽은
+  //   옛 값으로 적으면 카드 세대(D-219)가 틀린다.
+  // - 적은 시각은 min(now, 장부 시계)다: 부르는 쪽의 시계가 앞서 있어도 장부 시계보다 늦은 시각을 적지 않는다.
+  // - 같은 (받는 쪽, job_id)가 이미 있으면 동작·digest·후보·두 세대(게시면 게시 연결의 후보·실행)가 모두 같을 때 existing, 하나라도
+  //   다르거나 내용 줄이 없는 옛 줄이면 conflict이고 아무것도 쓰지 않는다.
+  // - 게시의 연결 줄이 이미 있으면(다른 길로 먼저 적음) 같은 후보·실행이고 아직 확정 전일 때만 그 줄을 쓴다. 다르면 publication_conflict,
+  //   이미 확정이면 publication_confirmed다.
+  recordFrontDoorOutput(input: FrontDoorOutputInput): { ok: true; outcome: "created" | "existing" | "conflict"; job: FrontDoorSentJob; output: FrontDoorSentOutput | null } | Refused {
+    const v = exact(input, ["recipient", "jobId", "action", "requestDigest", "candidateDigest", "stopGeneration", "executionGeneration", "publication", "now"], "recordFrontDoorOutput");
+    const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const action = oneOf(v.action, FRONTDOOR_SENT_ACTIONS, "action");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    // 진행 표시만 내용이 없다(계약 effects.ts의 본문 칸).
+    if (action === "progress_update" && v.candidateDigest !== null) throw new LedgerInputError("candidateDigest: 진행 표시는 후보가 없다");
+    const candidate = action === "progress_update" ? null : str(v.candidateDigest, SHA256, "candidateDigest");
+    const stopGeneration = count(v.stopGeneration, "stopGeneration");
+    const executionGeneration = count(v.executionGeneration, "executionGeneration");
+    if (executionGeneration < 1) throw new LedgerInputError("executionGeneration: 1 이상 정수가 아니다");
+    let runId: string | null = null;
+    if (action === "publication_candidate") runId = strOrNull(exact(v.publication, ["runId"], "publication").runId, UUID, "publication.runId");
+    else if (v.publication !== null) throw new LedgerInputError("publication: 게시 후보만 싣는다");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_output", "start", () => {
+      if (!this.#sentOutputs) throw new Refuse("transition_denied");
+      const before = this.#frontDoorSentJob(recipient, jobId);
+      if (before !== null) {
+        const output = this.#sentOutput(recipient, jobId);
+        const link = action === "publication_candidate" ? this.#publication(jobId) : null;
+        const same =
+          before.action === action &&
+          before.requestDigest === digest &&
+          output !== null &&
+          output.candidateDigest === candidate &&
+          output.stopGeneration === stopGeneration &&
+          output.executionGeneration === executionGeneration &&
+          (action !== "publication_candidate" || (link !== null && link.candidateDigest === candidate && link.runId === runId));
+        return { ok: true as const, outcome: same ? ("existing" as const) : ("conflict" as const), job: before, output };
+      }
+      this.#requireStopGeneration(stopGeneration);
+      if (this.#epoch() !== executionGeneration) throw new Refuse("run_generation_mismatch");
+      const at = Math.min(now, this.#ledgerNow());
+      if (action === "publication_candidate") {
+        const link = this.#publication(jobId);
+        if (link === null) {
+          this.#db.query("INSERT INTO publications (front_job_id, candidate_digest, run_id, state, updated_at) VALUES (?, ?, ?, 'pending', ?)").run(jobId, candidate, runId, at);
+        } else if (link.state === "confirmed") {
+          throw new Refuse("publication_confirmed");
+        } else if (link.candidateDigest !== candidate || link.runId !== runId) {
+          throw new Refuse("publication_conflict");
+        }
+      }
+      this.#db
+        .query("INSERT INTO frontdoor_sent_outputs (recipient, job_id, action, candidate_digest, run_id, stop_generation, execution_generation, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(recipient, jobId, action, candidate as string | null, runId, stopGeneration, executionGeneration, at);
+      this.#db.query("INSERT INTO frontdoor_sent_jobs (recipient, job_id, action, request_digest, recorded_at) VALUES (?, ?, ?, ?, ?)").run(recipient, jobId, action, digest, at);
+      return { ok: true as const, outcome: "created" as const, job: this.#frontDoorSentJob(recipient, jobId) as FrontDoorSentJob, output: this.#sentOutput(recipient, jobId) };
+    });
+  }
+
+  // 낸 게시에 대한 현관의 확정 답을 적는다: 게시 연결을 그 결과로 확정하고, posted면 PR 번호를 같은 트랜잭션에 적는다. 쓰기 모드는
+  // continue다(이미 낸 효과의 답이라 정지 중에도 적는다).
+  // - 게시 연결이 이미 같은 결과로 확정돼 있으면(현관의 게시 변화 사실이 먼저 확정함) 오류가 아니다: 번호만 적는다. 다른 결과로
+  //   확정돼 있으면 publication_confirmed이고 아무것도 적지 않는다.
+  // - 번호가 이미 있으면 같은 번호는 그대로, 다른 번호는 publication_conflict다.
+  // - 이 판의 묶음 쓰기로 낸 게시가 아니면 unknown_instruction이다(번호를 지어 붙이지 않는다).
+  // 답 outcome은 바뀐 것이 있으면 settled, 없으면 existing이다.
+  settleFrontDoorPublication(input: FrontDoorPublicationSettleInput): { ok: true; outcome: "settled" | "existing"; publication: Publication; prNumber: number | null } | Refused {
+    const v = exact(input, ["recipient", "jobId", "outcome", "prNumber", "now"], "settleFrontDoorPublication");
+    const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const outcome = oneOf(v.outcome, ["posted", "not_posted"] as const, "outcome");
+    const prNumber = outcome === "posted" ? count(v.prNumber, "prNumber") : v.prNumber;
+    if (outcome === "posted" ? (prNumber as number) < 1 : prNumber !== null) throw new LedgerInputError("settleFrontDoorPublication: prNumber가 결과와 맞지 않는다");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_publication_settle", "continue", () => {
+      if (!this.#sentOutputs) throw new Refuse("transition_denied");
+      const output = this.#sentOutput(recipient, jobId);
+      const link = this.#publication(jobId);
+      if (output === null || output.action !== "publication_candidate" || link === null) throw new Refuse("unknown_instruction");
+      const at = Math.min(now, this.#ledgerNow());
+      let changed = false;
+      if (link.state === "confirmed") {
+        if (link.outcome !== outcome) throw new Refuse("publication_confirmed");
+      } else {
+        this.#db.query("UPDATE publications SET state = 'confirmed', outcome = ?, updated_at = ? WHERE front_job_id = ?").run(outcome, at, jobId);
+        changed = true;
+      }
+      if (outcome === "posted") {
+        if (output.prNumber === null) {
+          this.#db.query("INSERT INTO frontdoor_publication_numbers (recipient, job_id, pr_number, recorded_at) VALUES (?, ?, ?, ?)").run(recipient, jobId, prNumber as number, at);
+          changed = true;
+        } else if (output.prNumber !== prNumber) {
+          throw new Refuse("publication_conflict");
+        }
+      }
+      return { ok: true as const, outcome: changed ? ("settled" as const) : ("existing" as const), publication: this.#publication(jobId) as Publication, prNumber: prNumber as number | null };
+    });
+  }
+
+  // 낸 출력 하나(내용·PR 번호). 같은 키의 낸 효과 줄이 없는 내용 줄은 읽지 않는다. 판 15 전의 장부는 null이다.
+  frontDoorSentOutput(query: { recipient: string; jobId: string }): Read<FrontDoorSentOutput | null> {
+    const v = exact(query, ["recipient", "jobId"], "frontDoorSentOutput");
+    const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
+    const jobId = str(v.jobId, UUID, "jobId");
+    return this.#read(() => (this.#sentOutputs ? this.#sentOutput(recipient, jobId) : null));
+  }
+
+  #sentOutput(recipient: string, jobId: string): FrontDoorSentOutput | null {
+    const row = this.#db
+      .query(
+        `SELECT o.recipient, o.job_id, o.action, o.candidate_digest, o.stop_generation, o.execution_generation, o.recorded_at, n.pr_number
+         FROM frontdoor_sent_outputs o
+         JOIN frontdoor_sent_jobs s ON s.recipient = o.recipient AND s.job_id = o.job_id AND s.action = o.action
+         LEFT JOIN frontdoor_publication_numbers n ON n.recipient = o.recipient AND n.job_id = o.job_id
+         WHERE o.recipient = ? AND o.job_id = ?`,
+      )
+      .get(recipient, jobId) as {
+      recipient: FrontDoorParty;
+      job_id: string;
+      action: FrontDoorSentAction;
+      candidate_digest: string | null;
+      stop_generation: number;
+      execution_generation: number;
+      recorded_at: number;
+      pr_number: number | null;
+    } | null;
+    if (row === null) return null;
+    return {
+      recipient: row.recipient,
+      jobId: row.job_id,
+      action: row.action,
+      candidateDigest: row.candidate_digest,
+      stopGeneration: safe(row.stop_generation, "frontdoor_sent_outputs.stop_generation"),
+      executionGeneration: safe(row.execution_generation, "frontdoor_sent_outputs.execution_generation"),
+      recordedAt: safe(row.recorded_at, "frontdoor_sent_outputs.recorded_at"),
+      prNumber: row.pr_number === null ? null : safe(row.pr_number, "frontdoor_publication_numbers.pr_number"),
+    };
   }
 
   // ---- nonce(계약의 NonceStore) ----
