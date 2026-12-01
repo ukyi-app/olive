@@ -438,3 +438,142 @@ test("키 포트가 던지면 키 없음과 같고, 감독이 낸 봉투가 되�
   const h = await linked(POLICY);
   expect(await h.link.receive(h.sent[0]!)).toEqual({ kind: "rejected", reason: "unknown_sender" });
 });
+
+// ---- 인사의 답을 싣지 못함 ----
+
+test("인사의 답을 싣지 못하면 연결을 닫는다: 그동안 낸 묻기와 뒤의 묻기는 disconnected, 이웃 행은 없고 뒤에 온 봉투는 검증하지 않는다", async () => {
+  for (const theirs of [POLICY, OTHER_POLICY]) {
+    const front = generateKeyPairSync("ed25519");
+    const shipped: string[] = [];
+    let failReply: (error: Error) => void = () => {};
+    const h = harness({
+      frontKey: () => front.publicKey,
+      send: (envelope) => {
+        shipped.push(envelope.header.action);
+        if (envelope.header.action !== "handshake_reply") return;
+        return new Promise<void>((_, reject) => {
+          failReply = reject;
+        });
+      },
+    });
+    const shaking = h.link.receive(fromFrontDoor(front.privateKey, "handshake", { policy_revision: theirs }));
+    await flush();
+    // 답을 싣는 동안 상태는 이미 정해져 묻기가 실린다. 싣기가 실패하면 그 묻기도 끝난다.
+    const during = h.link.readStopRecord();
+    await flush();
+    expect(shipped).toEqual(["handshake_reply", "stop_record_lookup"]);
+    failReply(new Error("끊김"));
+    expect(await shaking).toEqual({ kind: "handshake", state: theirs === POLICY ? "agreed" : "policy_mismatch", replied: false });
+    expect(await during).toEqual({ answered: false, cause: "disconnected" });
+    expect(h.timers.at(-1)!.cancelled).toBe(true);
+    expect(h.link.peerRow()).toBeUndefined();
+    await expect(linkFrontPeers(() => h.link).contracts()).rejects.toThrow("front_door_not_linked");
+    expect(await h.link.readStopRecord()).toEqual({ answered: false, cause: "disconnected" });
+    expect(await h.link.receive(fromFrontDoor(front.privateKey, "stop_prepare", { job_id: newId(), stop_generation: 8 }))).toEqual({ kind: "closed" });
+    expect(shipped).toEqual(["handshake_reply", "stop_record_lookup"]);
+  }
+});
+
+test("싣기 포트가 인사의 답에서 바로 던져도 replied: false이고 연결을 닫는다", async () => {
+  const front = generateKeyPairSync("ed25519");
+  const h = harness({
+    frontKey: () => front.publicKey,
+    send: () => {
+      throw new Error("끊김");
+    },
+  });
+  expect(await h.link.receive(fromFrontDoor(front.privateKey, "handshake", { policy_revision: POLICY }))).toEqual({ kind: "handshake", state: "agreed", replied: false });
+  expect(h.link.peerRow()).toBeUndefined();
+  expect(await h.link.readStopRecord()).toEqual({ answered: false, cause: "disconnected" });
+});
+
+// ---- 검증 중의 경쟁과 저장소 고장 ----
+
+// 차단을 켜면 consume이 풀어 줄 때까지 끝나지 않는 nonce 저장소. 검증의 마지막 단계(nonce)에서 받기를 멈춘다.
+function heldNonces() {
+  const book = createNonceBook(() => NOW);
+  const held: (() => void)[] = [];
+  let holding = false;
+  const store: NonceStore = {
+    consume(sender, nonce, expiresAt) {
+      if (!holding) return book.consume(sender, nonce, expiresAt);
+      return new Promise<boolean>((resolve) => held.push(() => resolve(book.consume(sender, nonce, expiresAt) as boolean)));
+    },
+  };
+  return {
+    store,
+    hold: () => {
+      holding = true;
+    },
+    release: () => {
+      for (const resume of held.splice(0)) resume();
+    },
+    waiting: () => held.length,
+  };
+}
+
+test("검증하는 동안 기다림이 끝나면(닫힘·시간 초과) 그 답은 late로 버리고, 묻기의 끝(disconnected·timeout)은 바뀌지 않는다", async () => {
+  for (const ending of ["close", "timeout"] as const) {
+    const gate = heldNonces();
+    const h = await linked(POLICY, { nonces: gate.store });
+    const ports = recoveryPorts(linkRecoveryQueries(() => h.link));
+    const asked = ports.stopAuthority.latestStop().catch((e: unknown) => e);
+    await flush();
+    const lookup = h.sent.at(-1)!;
+    expect(lookup.header.action).toBe("stop_record_lookup");
+    gate.hold();
+    // 서명된 absent: 검증을 마쳤다면 confirmed_absent(null)가 됐을 답이다.
+    const answer = h.link.receive(fromFrontDoor(h.front, "stop_record", { in_reply_to: lookup.header.request_id, record: { state: "absent" } }));
+    await flush();
+    expect([ending, gate.waiting()]).toEqual([ending, 1]);
+    if (ending === "close") h.link.close();
+    else h.timers.at(-1)!.fire();
+    gate.release();
+    expect([ending, await answer]).toEqual([ending, { kind: "late", action: "stop_record" }]);
+    const error = await asked;
+    expect(error).toBeInstanceOf(FrontDoorUnknownError);
+    expect([ending, (error as FrontDoorUnknownError).reason]).toEqual([ending, ending === "close" ? "disconnected" : "timeout"]);
+  }
+});
+
+test("nonce 저장소가 던지거나 거절하면 failed이고 받지 않은 것으로 본다: 기다리던 묻기는 그대로 남아 다음 답을 받는다", async () => {
+  for (const fault of ["throw", "reject"] as const) {
+    const book = createNonceBook(() => NOW);
+    let broken = false;
+    const nonces: NonceStore = {
+      consume(sender, nonce, expiresAt) {
+        if (!broken) return book.consume(sender, nonce, expiresAt);
+        if (fault === "throw") throw new Error("저장소 고장");
+        return Promise.reject(new Error("저장소 고장"));
+      },
+    };
+    const h = await linked(POLICY, { nonces });
+    const asked = h.link.readStopRecord();
+    await flush();
+    const lookup = h.sent.at(-1)!;
+    broken = true;
+    const absent = await h.link.receive(fromFrontDoor(h.front, "stop_record", { in_reply_to: lookup.header.request_id, record: { state: "absent" } }));
+    expect([fault, absent]).toEqual([fault, { kind: "failed" }]);
+    broken = false;
+    const recorded = await h.link.receive(fromFrontDoor(h.front, "stop_record", { in_reply_to: lookup.header.request_id, record: { state: "recorded", generation: 3, stopped: false } }));
+    expect([fault, recorded]).toEqual([fault, { kind: "answered", action: "stop_record" }]);
+    expect(await asked).toEqual({ answered: true, record: { state: "recorded", generation: 3, stopped: false } });
+  }
+});
+
+test("처리기가 없는 효과의 unhandled.job은 본문의 job_id·동작·봉투의 body_digest이고, 조회에는 job이 없다(null)", async () => {
+  const prepare = fixture("accept/stop-prepare");
+  const h = await linked(POLICY, { authority: () => ({ intakeOpen: true, generations: prepare.context.generations }) });
+  const effect = fromFrontDoor(h.front, "stop_prepare", prepare.message.body);
+  expect(await h.link.receive(effect)).toEqual({
+    kind: "unhandled",
+    action: "stop_prepare",
+    job: { job_id: (prepare.message.body as { job_id: string }).job_id, action: "stop_prepare", request_digest: effect.header.body_digest },
+  });
+  const lookup = fixture("accept/execution-generation-lookup");
+  expect(await h.link.receive(fromFrontDoor(h.front, "execution_generation_lookup", lookup.message.body))).toEqual({
+    kind: "unhandled",
+    action: "execution_generation_lookup",
+    job: null,
+  });
+});

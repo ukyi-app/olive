@@ -51,6 +51,7 @@ export interface FrontDoorLinkDeps {
   // 받는 순간의 접수와 세대 권위 값. 계약이 효과의 접수·세대를 이 값으로 대조한다. 모르면 { known: false }로 준다(지어내지 않는다).
   readonly authority: () => { readonly intakeOpen: boolean; readonly generations: GenerationAuthorities };
   // 받은 nonce. 연결마다 두지 않고 감독 전체가 하나를 함께 쓴다: 연결마다 두면 잡아 둔 봉투를 새 연결에서 시한 안에 되풀이할 수 있다.
+  // 함정: 되풀이 막기는 감독 프로세스 안에서만이다(createNonceBook). 재시작 뒤 시한 안의 되풀이는 처리기가 job_id로 가른다.
   readonly nonces: NonceStore;
   // 봉투 하나를 이 연결에 싣는다. 던지거나 거절하면 실리지 않은 것으로 본다.
   readonly send: (envelope: Envelope) => void | Promise<void>;
@@ -62,7 +63,9 @@ export interface FrontDoorLinkDeps {
 
 // 받은 봉투 하나를 어떻게 했는가.
 // - rejected: 계약이 거절했다. 답하지 않는다(v2에는 거절 메시지가 없다).
-// - handshake: 인사를 받아 연결의 상태를 정했다. replied는 답 봉투를 실었는가.
+// - handshake: 인사를 받아 연결의 상태를 정했다. replied는 답 봉투를 실었는가. replied: false면 이 연결은 이미 닫혔다(close()와 같다):
+//   답을 받지 못한 현관은 감독의 묻기를 handshake_required로 버리므로, 붙은 채 두면 이웃 행은 "붙음"인데 묻기는 늘 모름이 된다.
+//   전송 연결은 이 모듈이 쥐지 않으므로 조립이 닫는다.
 // - answered: 이 연결에서 기다리던 요청의 답이었다.
 // - late: 답으로 검증됐지만 검증을 마치기 전에 그 기다림이 끝났다(시간 초과·닫힘). 버린다.
 // - unhandled: 받아도 되는 봉투지만 이 모듈에 처리기가 없다(현관의 효과와 조회). 답하지 않는다.
@@ -195,6 +198,7 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
           replied = false;
         }
       }
+      if (!replied) shut();
       return { kind: "handshake", state: next, replied };
     }
 
@@ -257,6 +261,14 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
     });
   }
 
+  function shut(): void {
+    if (closed) return;
+    closed = true;
+    const waiting = [...pending.values()];
+    pending.clear();
+    for (const entry of waiting) entry.settle({ answered: false, cause: "disconnected" });
+  }
+
   return {
     receive(raw) {
       const run = chain.then(() => handle(raw));
@@ -279,13 +291,7 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
       if (closed || state === "none") return undefined;
       return { peer: FRONT_DOOR_PEER, contract: CONTRACT, policy: state === "agreed" ? "match" : "mismatch" };
     },
-    close() {
-      if (closed) return;
-      closed = true;
-      const waiting = [...pending.values()];
-      pending.clear();
-      for (const entry of waiting) entry.settle({ answered: false, cause: "disconnected" });
-    },
+    close: shut,
   };
 }
 
@@ -327,6 +333,9 @@ export function linkFrontPeers(current: () => FrontDoorLink | undefined): FrontP
 
 // 받은 nonce의 메모리 저장소. 감독 전체에 하나를 만들어 모든 현관 연결에 준다.
 // 봉투 시한이 지난 뒤에도 NONCE_RETENTION_MS만큼 더 둔다: 장부 시계가 조금 뒤로 가도 지운 nonce의 봉투가 다시 시한 안으로 들어오지 않게.
+// 함정: 되풀이 막기는 이 프로세스 안에서만이다. 감독이 재시작하면 기록이 비어, 재시작 전에 받은 봉투가 시한 안에 새 연결로 다시 오면 받아들인다.
+// 그 되풀이는 효과 처리기가 job_id로 가른다. 개수 상한(넘으면 닫는 쪽으로 거절)과 지표는 실제 연결을 켜는 조각에서 정한다. 지금은 항목이
+// 현관 키 서명을 지난 뒤에만 쓰이고 길어야 봉투 시한 + NONCE_RETENTION_MS 남으므로, 개수는 현관의 송신률에 묶인다.
 export function createNonceBook(now: () => number): NonceStore {
   const spent = new Map<string, number>();
   return {
