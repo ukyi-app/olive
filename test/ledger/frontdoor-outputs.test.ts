@@ -4,7 +4,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { type FrontDoorApprovalInput, type FrontDoorOutputInput, type Ledger, LedgerInputError, loadMigrations } from "../../src/ledger/index.ts";
-import { digest, grant, id, must, NOW, open, ready, sendOutput, tempPath } from "./helpers.ts";
+import { digest, grant, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath } from "./helpers.ts";
 
 const FRONT = "front-door";
 const OUTPUTS_VERSION = loadMigrations().findIndex((m) => m.name === "0015-frontdoor-outputs.sql") + 1;
@@ -97,6 +97,23 @@ test("묶음 쓰기(한 트랜잭션): 커밋 전에 끊기면 게시 연결·�
   expect(content(reopened, p.jobId)).toMatchObject({ stopGeneration: 0 });
   reopened.close();
   expect(counts(path)).toEqual([1, 1, 1, 0]);
+});
+
+test("묶음 쓰기(실행이 있는 게시): 시작된 작업자 실행의 게시를 내면 created이고, 낸 출력 줄과 게시 연결에 그 실행을 적는다", () => {
+  const path = tempPath();
+  const ledger = open(path);
+  const { runId } = startedWorker(ledger);
+  const p = output("publication_candidate", { publication: { runId } });
+  expect(must(ledger.recordFrontDoorOutput(p)).outcome).toBe("created");
+  ledger.close();
+  // 낸 출력의 읽기(FrontDoorSentOutput)는 실행을 싣지 않아 원 SQL로 본다. 실행을 잘못 적으면 게시 연결과의 대조 트리거가 막는다.
+  const db = new Database(path, { readonly: true });
+  try {
+    expect(db.query("SELECT run_id FROM frontdoor_sent_outputs WHERE recipient = ? AND job_id = ?").get(FRONT, p.jobId)).toEqual({ run_id: runId });
+    expect(db.query("SELECT run_id FROM publications WHERE front_job_id = ?").get(p.jobId)).toEqual({ run_id: runId });
+  } finally {
+    db.close();
+  }
 });
 
 test("묶음 쓰기(장부 안에서 닫기): 본문의 두 세대가 장부와 다르면 거절하고, 정지 중·접수 닫힘이면 start의 거절이며, 적은 시각은 장부 시계를 넘지 않는다", () => {
