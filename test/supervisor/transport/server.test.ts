@@ -2230,6 +2230,25 @@ describe("(9) 자기 재료 바꾸기: 세 파일이 맞을 때만 TLS 문맥과
     expect(h.server.table().get(c.id)).toBeDefined();
   });
 
+  test("감독 leaf는 그대로 두고 묶음만 좁혀도(A+B → B) 바꾸고, 빠진 기관이 낸 연결만 trust_changed로 닫는다", async () => {
+    // 계획된 교체의 실제 모양: 감독 leaf는 이미 B의 것이라 묶음 파일만 바뀐다. leaf만 견주는 비교면 unchanged로 끝나 아무것도 닫지 않는다.
+    const leaf = pki2.supervisor();
+    const h = await start({ material: supervisorMaterial(leaf, pki.ca, pki2.ca) });
+    const oldLeaf = pki.executor();
+    const a = await greet(h, K1, R1, oldLeaf, bundle(pki.ca, pki2.ca));
+    const b = await greet(h, K2, R2, pki2.executor(), bundle(pki.ca, pki2.ca));
+    expect(servedLeaf(a)).toEqual(leaf.der);
+
+    expect(h.server.reloadMaterial(supervisorMaterial(leaf, pki2.ca))).toEqual({ kind: "replaced", notAfter: readCertificateFacts(leaf.der)!.notAfter, closed: 1 });
+    expect(h.closedNotes(a.id)).toEqual([{ kind: "closed", connection: a.id, cause: "trust_changed" }]);
+    expect(h.server.recognized(R1)).toBeNull();
+    await until(() => a.closed());
+    expect(h.closedNotes(b.id)).toEqual([]);
+    expect(h.server.recognized(R2)).toBe(b.id);
+    expect(b.closed()).toBe(false);
+    await refused(h, oldLeaf, bundle(pki.ca, pki2.ca));
+  });
+
   test("셋이 어긋나거나 읽을 수 없거나 시계를 믿지 못하면 받지 않는다: TLS 문맥·받아들이기 재료·맺은 연결이 모두 옛 것 그대로다", async () => {
     const first = pki.supervisor();
     const h = await start({ material: supervisorMaterial(first, pki.ca) });
@@ -2270,8 +2289,11 @@ describe("(9) 자기 재료 바꾸기: 세 파일이 맞을 때만 TLS 문맥과
     expect(contexts).toBe(0);
     expect(h.notes.length).toBe(notes);
     expect(h.server.recognized(R1)).toBe(a.id);
-    // 바뀐 것이 있으면 문맥을 한 번 만든다(위 0이 감시를 빠뜨린 것이 아님).
-    expect(h.server.reloadMaterial(supervisorMaterial(pki.supervisor(), pki.ca)).kind).toBe("replaced");
+    // 셋 가운데 하나만 달라도 같은 내용이 아니다: 키만 다르면 판정이 거절하고, 묶음만 다르면 바꿔 문맥을 한 번 만든다
+    // (위 0이 감시를 빠뜨린 것이 아님).
+    expect(h.server.reloadMaterial({ ...same, privateKeyPem: pki.supervisor().keyPem })).toEqual({ kind: "rejected", reason: "key_mismatch" });
+    expect(contexts).toBe(0);
+    expect(h.server.reloadMaterial({ ...same, trustBundlePem: bundle(pki.ca, pki2.ca) }).kind).toBe("replaced");
     expect(contexts).toBe(1);
   });
 

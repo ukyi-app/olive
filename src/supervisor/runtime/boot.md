@@ -38,7 +38,7 @@ SUPERVISOR_EXIT = { config: 91, material: 92, registry: 93, ledger: 94, server: 
 
 11. **TLS 재료(leaf·키·신뢰 묶음)를 60초마다 다시 읽어 서버에 넘긴다(D-208·D-210·D-211, `material-reload.ts`).** 서버가 선 뒤(주기 루프를 띄우기 바로 앞) 시작하고 끝 차례의 첫머리(`finish`가 `stopping`을 세운 직후)에 타이머를 거둔다. 서명 키·등록표는 다시 읽지 않는다(등록표는 기동 때 한 번, `assign-policy.md`).
    - **읽기:** 기동 때와 같은 세 경로를 같은 읽기(`readText`: 파일마다 `startupWaitMs` 상한, 빈 파일·UTF-8 아님은 실패)로 차례로 읽는다. 하나라도 실패하면 남은 파일을 읽지 않고 서버를 부르지 않는다: 옛 재료가 통째로 남는다. 파일 사이에서 끝 차례를 보아 시작됐으면 멈춘다.
-   - **바꾸기:** 세 글자를 서버의 `reloadMaterial`에 넘긴다. 서버가 판정하고 TLS 문맥과 받아들이기 재료를 함께 바꾸며, 빠진 발급 기관의 맺은 연결을 `trust_changed`로 닫는다(임대 중 실행이 있어도, `transport/server.md` "자기 재료 바꾸기와 신뢰 변경"). 세 파일이 서로 맞지 않으면(leaf가 묶음 밖, 키 짝 아님) 서버가 받지 않고 다음 주기에 다시 읽는다.
+   - **바꾸기:** 세 글자를 서버의 `reloadMaterial`에 넘긴다. 서버가 판정하고 TLS 문맥과 받아들이기 재료를 함께 바꾸며, 빠진 발급 기관의 맺은 연결을 `trust_changed`로 닫는다(임대 중 실행이 있어도, `transport/server.md` "자기 재료 바꾸기와 신뢰 변경"). 세 파일이 서로 맞지 않으면(leaf가 묶음 밖, 키 짝 아님) 서버가 받지 않고 다음 주기에 다시 읽는다. 계획된 발급 기관 교체(A+B → B)에서도 A의 leaf로 맺은 연결은 실행기가 이미 B의 leaf를 받았어도 모두 닫힌다(`transport/server.md` "남는 한계"): 임대 중 실행이 없을 때 좁히거나, 실행기를 먼저 다시 붙게 한 뒤 좁힌다(런북).
    - **주기 60초(`MATERIAL_RELOAD_EVERY_MS`)의 근거:** 좁아진 묶음(ConfigMap)은 kubelet 동기화(기본 1분 안팎) 뒤 파일에 보이고 이 주기 안에 읽혀 대략 1~2분에 적용된다. 그 창은 보안 경로가 아니다(빠른 차단은 등록표 폐기, D-211). leaf 갱신은 만료 240h 전이라 몇 주기가 걸려도 된다. 줄이면 파일 읽기와 서명 확인만 늘고 적용 시각은 kubelet이 정한다.
    - **한 번에 하나:** 다음 타이머는 앞 읽기가 끝난 뒤에 건다. 읽기가 늦어도 겹치지 않는다.
    - **기록:** 바꿨으면 `material_reloaded`(`notAfter`: 새 자기 leaf의 만료, `closed`: `trust_changed`로 닫은 수) 한 줄, 받지 않았거나 읽지 못했으면 `material_reload_alert`(`reason`: 서버의 사유 또는 `파일:사유`) 한 줄이다. 같은 내용이면 기록하지 않는다. 경보는 주기마다 되풀이된다(1분에 한 줄): 세 파일이 맞지 않는 상태가 이어지면 옛 재료의 만료까지 남은 시간이 준다. 옛 재료도 만료되면 새 연결은 지금처럼 `no_material`이다.
@@ -157,8 +157,8 @@ SUPERVISOR_EXIT = { config: 91, material: 92, registry: 93, ledger: 94, server: 
 | | 결과 폴더가 틀림 | 94, 장부 닫음 | 표 |
 | | 순서기 정책 범위 밖(`resendEveryMs` 19,001) | 95, **서버 시작 0**(서버 전에 거름) | 표 |
 | | 서버 `listen_failed`·`no_material` | 95·92, 장부 닫음 | "서버 시작 실패" |
-| TLS 재료 다시 읽기 | 세 파일 가운데 하나를 읽지 못함·비었음 / 서버가 받지 않음(세 파일 불일치·문맥 실패) / 같은 내용 / 끝 차례 뒤·읽는 사이 끝 차례 | 남은 파일 읽기·서버 호출 0, `material_reload_alert`(`파일:사유`), 다음 주기에 다시 읽음 / `material_reload_alert`(서버의 사유), 옛 재료 / 기록 0 / 읽기·서버 호출·타이머 0 | `boot-material-reload.test.ts`, `material-reload.test.ts` |
 | | 서버를 연 뒤 조립 생성자가 던짐 | 발급을 만들었으면 발급 문으로(깃발 → 서버), 아니면 서버를 닫고 장부를 닫고 95 | "조립 생성자가 던지면", `boot-effects.test.ts` "조립 실패 뒤 정리" |
+| TLS 재료 다시 읽기 | 세 파일 가운데 하나를 읽지 못함·비었음 / 서버가 받지 않음(세 파일 불일치·문맥 실패) / 같은 내용 / 끝 차례 뒤·읽는 사이 끝 차례 | 남은 파일 읽기·서버 호출 0, `material_reload_alert`(`파일:사유`), 다음 주기에 다시 읽음 / `material_reload_alert`(서버의 사유), 옛 재료 / 기록 0 / 읽기·서버 호출·타이머 0 | `boot-material-reload.test.ts`, `material-reload.test.ts` |
 | 치명 → 종료 | 박자 약속의 거부 | 끝 차례 → 96 | "박자 약속의 거부" |
 | | 장부 `health().writable === false` | 박자·`pump` 전에 끝 차례 → 96, 다시 열지 않음 | "장부가 쓸 수 없게 되면" |
 | | 낸 허가가 버려짐 | 다음 박자 전에 끝 차례 → 96, 상태 조회 0 | "낸 접수 허가가 버려지면", `boot-effects-loopback.test.ts` F4 |
