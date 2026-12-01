@@ -15,7 +15,16 @@ import {
   type VerifyContext,
 } from "../../../src/contract/v2/index.ts";
 import { type OccupancyPort, Restorer } from "../../../src/ledger/index.ts";
-import { createFrontDoorLink, createNonceBook, type FrontDoorLink, type Inbound, linkFrontPeers, linkRecoveryQueries } from "../../../src/supervisor/frontdoor/link.ts";
+import {
+  createFrontDoorLink,
+  createNonceBook,
+  type FrontDoorAnswers,
+  type FrontDoorLink,
+  type Inbound,
+  linkFrontPeers,
+  linkRecoveryQueries,
+  type PublicationRequestOf,
+} from "../../../src/supervisor/frontdoor/link.ts";
 import { FrontDoorUnknownError, recoveryPorts } from "../../../src/supervisor/frontdoor/recovery.ts";
 import { list, readText } from "../../files.ts";
 import { clock, open, tempPath } from "../../ledger/helpers.ts";
@@ -25,6 +34,9 @@ const NOW = 1_795_046_400_000;
 const POLICY = "policy-7";
 const OTHER_POLICY = "policy-8";
 const UNKNOWN: GenerationAuthorities = { stop: { known: false }, execution: { known: false } };
+// 장부를 쓰지 않는 시험의 답 포트: 작업은 늘 unknown, 실행 세대는 모름(답하지 않음). 게시 원 요청은 없다.
+const NO_ANSWERS: FrontDoorAnswers = { jobStatus: () => ({ state: "unknown" }), executionGeneration: () => undefined };
+const NO_PUBLICATIONS: PublicationRequestOf = () => undefined;
 
 type Expect = { ok: true; handshake_after: string | null } | { ok: false; reason: string };
 interface Fixture {
@@ -81,6 +93,7 @@ interface HarnessOptions {
   authority?: () => { intakeOpen: boolean; generations: GenerationAuthorities };
   nonces?: NonceStore;
   send?: (envelope: Envelope) => void | Promise<void>;
+  answers?: FrontDoorAnswers;
 }
 
 function harness(options: HarnessOptions = {}): Harness {
@@ -109,6 +122,7 @@ function harness(options: HarnessOptions = {}): Harness {
         timer.cancelled = true;
       };
     },
+    answers: options.answers ?? NO_ANSWERS,
     replyWaitMs: 5_000,
   });
   return { link, sent, timers, supervisorKey: supervisor.publicKey, queueRequestId: (uuid) => queued.push(uuidBytes(uuid)) };
@@ -201,9 +215,17 @@ test("표본 재생: 감독이 받는 표본 83개 가운데 연결이 상태를
     const got: Expect = result.kind === "rejected" ? { ok: false, reason: result.reason } : { ok: true, handshake_after: result.kind === "handshake" ? result.state : null };
     expect(got, f.name).toEqual(f.expect);
     if (f.expect.ok) {
-      // 받아들인 것은 셋 중 하나다: 인사, 연결이 기다리던 답, 처리기가 없는 효과·조회(답하지 않음).
+      // 받아들인 것은 넷 중 하나다: 인사, 연결이 기다리던 답, 답하는 현관의 조회(job_lookup·execution_generation_lookup),
+      // 처리기가 없는 효과·후보 조회(답하지 않음).
       const action = f.message.header.action;
-      const kind = action === "handshake" ? "handshake" : action === "stop_record" || action === "job_status" ? "answered" : "unhandled";
+      const kind =
+        action === "handshake"
+          ? "handshake"
+          : action === "stop_record" || action === "job_status"
+            ? "answered"
+            : action === "job_lookup" || action === "execution_generation_lookup"
+              ? "replied"
+              : "unhandled";
       expect(result.kind, f.name).toBe(kind);
       accepted += 1;
     }
@@ -237,11 +259,11 @@ test("인사 전: 묻지 않고(싣지 않음) 모름이며, 효과는 handshake
   const stop = await h.link.receive(fromFrontDoor(front.privateKey, "stop_prepare", { job_id: newId(), stop_generation: 8 }));
   expect(stop).toEqual({ kind: "rejected", reason: "handshake_required" });
   // 복원기 쪽에서는 모름(던짐)이지 기록 없음(null)이 아니다.
-  const ports = recoveryPorts(linkRecoveryQueries(() => h.link));
+  const ports = recoveryPorts(linkRecoveryQueries(() => h.link, NO_PUBLICATIONS));
   const error = await ports.stopAuthority.latestStop().catch((e: unknown) => e);
   expect(error).toBeInstanceOf(FrontDoorUnknownError);
   expect((error as FrontDoorUnknownError).reason).toBe("disconnected");
-  const none = await recoveryPorts(linkRecoveryQueries(() => undefined)).stopAuthority.latestStop().catch((e: unknown) => e);
+  const none = await recoveryPorts(linkRecoveryQueries(() => undefined, NO_PUBLICATIONS)).stopAuthority.latestStop().catch((e: unknown) => e);
   expect((none as FrontDoorUnknownError).reason).toBe("no_response");
 });
 
@@ -301,10 +323,13 @@ test("정책이 어긋난 연결: 정지의 준비·확정과 뜻이 고정된 �
     for (const theirs of [OTHER_POLICY, POLICY]) {
       const h = await linked(theirs, { authority: () => ({ intakeOpen: true, generations: f.context.generations }) });
       const result = await h.link.receive(fromFrontDoor(h.front, action, f.message.body));
-      if (theirs === POLICY || duringMismatch) expect(result.kind, `${action} ${theirs}`).toBe("unhandled");
+      // 답하는 조회 둘: 작업 조회는 늘 답하고(장부 없는 답 포트라 unknown), 실행 세대 조회는 모르는 값이라 답하지 않는다.
+      const replied: Inbound | null = action === "job_lookup" ? { kind: "replied", action, sent: true } : action === "execution_generation_lookup" ? { kind: "replied", action, sent: false } : null;
+      if (replied !== null) expect(result, `${action} ${theirs}`).toEqual(replied);
+      else if (theirs === POLICY || duringMismatch) expect(result.kind, `${action} ${theirs}`).toBe("unhandled");
       else expect(result, `${action} ${theirs}`).toEqual({ kind: "rejected", reason: "policy_mismatch" });
-      // 처리기가 없으므로 어느 쪽이든 답을 싣지 않는다(인사의 답 하나뿐).
-      expect(h.sent.length).toBe(1);
+      // 처리기가 없는 것은 답을 싣지 않는다(인사의 답 하나뿐). 작업 조회만 job_status를 하나 더 싣는다.
+      expect([action, theirs, h.sent.map((e) => e.header.action)]).toEqual([action, theirs, replied?.sent === true ? ["handshake_reply", "job_status"] : ["handshake_reply"]]);
     }
   }
 });
@@ -315,7 +340,7 @@ test("정책이 어긋난 연결에서도 권위 정지 기록을 묻고 받아 
     const occupancy: OccupancyPort = { occupancy: async () => [] };
     const restorer = new Restorer(
       open(tempPath()),
-      { ...recoveryPorts(linkRecoveryQueries(() => h.link)), peers: linkFrontPeers(() => h.link), occupancy },
+      { ...recoveryPorts(linkRecoveryQueries(() => h.link, NO_PUBLICATIONS)), peers: linkFrontPeers(() => h.link), occupancy },
       clock,
       { requiredPeers: ["front-door"] },
     );
@@ -337,7 +362,7 @@ test("정책이 어긋난 연결에서도 권위 정지 기록을 묻고 받아 
 
 test("현관이 서명해 답한 absent만 기록 없음(null)이다", async () => {
   const h = await linked(POLICY);
-  const ports = recoveryPorts(linkRecoveryQueries(() => h.link));
+  const ports = recoveryPorts(linkRecoveryQueries(() => h.link, NO_PUBLICATIONS));
   const pendingStop = ports.stopAuthority.latestStop();
   await flush();
   const lookup = h.sent.at(-1)!;
@@ -348,7 +373,7 @@ test("현관이 서명해 답한 absent만 기록 없음(null)이다", async () 
 test("시간 초과·연결 닫힘·싣기 실패는 모름이고, 기다림이 끝난 뒤 온 답은 reply_mismatch다", async () => {
   // 시간 초과
   const h = await linked(POLICY);
-  const ports = recoveryPorts(linkRecoveryQueries(() => h.link));
+  const ports = recoveryPorts(linkRecoveryQueries(() => h.link, NO_PUBLICATIONS));
   const timedOut = ports.stopAuthority.latestStop().catch((e: unknown) => e);
   await flush();
   const timer = h.timers.at(-1)!;
@@ -406,13 +431,24 @@ test("작업 조회: 현관의 unknown은 그대로 unknown이고(없음이 아�
   expect(fresh.sent.length).toBe(1);
 });
 
-test("게시 조회는 원 요청 digest가 없어 묻지 않고 늘 모름이다(복원 4단계는 unknown으로 남김)", async () => {
+test("게시 조회: 원 요청을 모르면(포트가 undefined·던짐) 묻지 않고 모름이다(복원 4단계는 unknown으로 남김)", async () => {
   const h = await linked(POLICY);
-  const error = await recoveryPorts(linkRecoveryQueries(() => h.link))
+  const error = await recoveryPorts(linkRecoveryQueries(() => h.link, NO_PUBLICATIONS))
     .publications.lookup(newId())
     .catch((e: unknown) => e);
   expect(error).toBeInstanceOf(FrontDoorUnknownError);
   expect((error as FrontDoorUnknownError).reason).toBe("no_response");
+  const throwing = await recoveryPorts(
+    linkRecoveryQueries(
+      () => h.link,
+      () => {
+        throw new Error("장부 고장");
+      },
+    ),
+  )
+    .publications.lookup(newId())
+    .catch((e: unknown) => e);
+  expect((throwing as FrontDoorUnknownError).reason).toBe("no_response");
   expect(h.sent.length).toBe(1);
 });
 
@@ -516,7 +552,7 @@ test("검증하는 동안 기다림이 끝나면(닫힘·시간 초과) 그 답�
   for (const ending of ["close", "timeout"] as const) {
     const gate = heldNonces();
     const h = await linked(POLICY, { nonces: gate.store });
-    const ports = recoveryPorts(linkRecoveryQueries(() => h.link));
+    const ports = recoveryPorts(linkRecoveryQueries(() => h.link, NO_PUBLICATIONS));
     const asked = ports.stopAuthority.latestStop().catch((e: unknown) => e);
     await flush();
     const lookup = h.sent.at(-1)!;
@@ -561,7 +597,7 @@ test("nonce 저장소가 던지거나 거절하면 failed이고 받지 않은 �
   }
 });
 
-test("처리기가 없는 효과의 unhandled.job은 본문의 job_id·동작·봉투의 body_digest이고, 조회에는 job이 없다(null)", async () => {
+test("처리기가 없는 효과의 unhandled.job은 본문의 job_id·동작·봉투의 body_digest이고, 처리기가 없는 조회(후보 내용)에는 job이 없다(null)", async () => {
   const prepare = fixture("accept/stop-prepare");
   const h = await linked(POLICY, { authority: () => ({ intakeOpen: true, generations: prepare.context.generations }) });
   const effect = fromFrontDoor(h.front, "stop_prepare", prepare.message.body);
@@ -570,10 +606,10 @@ test("처리기가 없는 효과의 unhandled.job은 본문의 job_id·동작·�
     action: "stop_prepare",
     job: { job_id: (prepare.message.body as { job_id: string }).job_id, action: "stop_prepare", request_digest: effect.header.body_digest },
   });
-  const lookup = fixture("accept/execution-generation-lookup");
-  expect(await h.link.receive(fromFrontDoor(h.front, "execution_generation_lookup", lookup.message.body))).toEqual({
+  const fetch = fixture("accept/candidate-fetch");
+  expect(await h.link.receive(fromFrontDoor(h.front, "candidate_fetch", fetch.message.body))).toEqual({
     kind: "unhandled",
-    action: "execution_generation_lookup",
+    action: "candidate_fetch",
     job: null,
   });
 });

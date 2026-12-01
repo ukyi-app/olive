@@ -564,6 +564,81 @@ export interface FinalizeWaiver {
 }
 
 // 송신 표식의 입력. requestId는 그 실행의 시작 지시(task_start)의 요청 ID, now는 표식을 적는 시각이다.
+// ---- 현관 작업 기록(판 11) ----
+
+// v2의 현관 당사자 이름. 작업은 (보낸 쪽, job_id)로 하나이고 지금 현관은 하나다.
+export const FRONTDOOR_PARTIES = ["front-door"] as const;
+export type FrontDoorParty = (typeof FRONTDOOR_PARTIES)[number];
+
+// 현관이 낼 수 있는 효과 동작과 그 확정 결과의 outcome. 계약(stop.ts·inputs.ts·events.ts)의 확정 결과 꼴과 같은 목록이고 판 11의
+// CHECK와도 같다(test/ledger/frontdoor-jobs.test.ts가 계약으로 봉해 대조한다). 결과에 글 칸은 없다.
+export const FRONTDOOR_RECEIVED_OUTCOMES = Object.freeze({
+  stop_prepare: ["prepared"],
+  stop_commit: ["stopped"],
+  release_prepare: ["prepared", "refused"],
+  release_commit: ["released", "refused"],
+  input_submit: ["queued", "refused"],
+  input_cancel: ["cancelled", "not_found"],
+  approval_changed: ["recorded"],
+  publication_changed: ["recorded"],
+  merge_observed: ["recorded"],
+  source_forgotten: ["recorded"],
+} as const);
+export type FrontDoorReceivedAction = keyof typeof FRONTDOOR_RECEIVED_OUTCOMES;
+export const FRONTDOOR_RECEIVED_ACTIONS = Object.freeze(Object.keys(FRONTDOOR_RECEIVED_OUTCOMES) as FrontDoorReceivedAction[]);
+// 감독만 내는 효과 동작(계약 effects.ts의 출력 넷).
+export const FRONTDOOR_SENT_ACTIONS = ["reply_candidate", "approval_card_request", "publication_candidate", "progress_update"] as const;
+export type FrontDoorSentAction = (typeof FRONTDOOR_SENT_ACTIONS)[number];
+
+// 현관에서 받은 효과 하나. outcome·executionGeneration은 confirmed일 때만 있다(executionGeneration은 release_prepare의 prepared만).
+export interface FrontDoorReceivedJob {
+  sender: FrontDoorParty;
+  jobId: string;
+  action: FrontDoorReceivedAction;
+  requestDigest: string;
+  state: "pending" | "confirmed";
+  outcome: string | null;
+  executionGeneration: number | null;
+  receivedAt: number;
+  updatedAt: number;
+}
+
+export interface FrontDoorReceivedJobInput {
+  sender: string;
+  jobId: string;
+  action: string;
+  requestDigest: string;
+  now: number;
+}
+
+// 받은 효과의 확정 결과. 식별 넷은 recordFrontDoorJob에 넘긴 값과 같아야 한다(다르면 conflict).
+export interface FrontDoorJobResultInput {
+  sender: string;
+  jobId: string;
+  action: string;
+  requestDigest: string;
+  outcome: string;
+  executionGeneration: number | null;
+  now: number;
+}
+
+// 감독이 현관에 낸 효과 하나의 원 요청.
+export interface FrontDoorSentJob {
+  recipient: FrontDoorParty;
+  jobId: string;
+  action: FrontDoorSentAction;
+  requestDigest: string;
+  recordedAt: number;
+}
+
+export interface FrontDoorSentJobInput {
+  recipient: string;
+  jobId: string;
+  action: string;
+  requestDigest: string;
+  now: number;
+}
+
 export interface StartDispatchInput {
   runId: string;
   requestId: string;
@@ -1783,6 +1858,7 @@ export class Ledger {
   // 판 10(0010-finalize-waivers)의 닫힌 실행의 확정 멈춤 근거 표(finalize_waivers). 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서,
   // 확정 멈춤을 거절하고 멈춘 실행이 없는 것으로 읽는다.
   readonly #waivers: boolean;
+  readonly #frontDoorJobs: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
@@ -1802,6 +1878,7 @@ export class Ledger {
     this.#failedAtColumn = db.query("SELECT 1 AS x FROM pragma_table_info('runs') WHERE name = 'failed_stopped_at'").get() !== null;
     this.#releases = sqlOf(db, "result_abandons") !== null;
     this.#waivers = sqlOf(db, "finalize_waivers") !== null;
+    this.#frontDoorJobs = sqlOf(db, "frontdoor_received_jobs") !== null;
     this.#openId = crypto.randomUUID();
   }
 
@@ -4227,6 +4304,133 @@ export class Ledger {
     return this.#read(() =>
       (this.#db.query("SELECT front_job_id FROM publications ORDER BY front_job_id").all() as { front_job_id: string }[]).map((r) => this.#publication(r.front_job_id) as Publication),
     );
+  }
+
+  // ---- 현관 작업 기록(판 11) ----
+  // 판 11 전의 판 목록으로 연 장부(표 없음)에서는 쓰기가 transition_denied, 읽기가 null(기록 없음)이다.
+
+  // 현관이 낸 효과 하나를 받았다고 적는다(pending). 같은 (낸 쪽, job_id)가 이미 있으면 같은 동작·digest는 existing, 다르면 conflict이고
+  // 둘 다 기존 줄을 그대로 돌려준다(덮지 않는다). 쓰기 모드는 continue다: 정지·취소처럼 닫힌 접수에서도 받는 효과를 적어야 하고,
+  // 이 줄만으로는 새 일을 열지 않는다. 효과를 적용하는 쓰기는 따로 그 연산의 모드를 거친다.
+  recordFrontDoorJob(input: FrontDoorReceivedJobInput): { ok: true; outcome: "created" | "existing" | "conflict"; job: FrontDoorReceivedJob } | Refused {
+    const v = exact(input, ["sender", "jobId", "action", "requestDigest", "now"], "recordFrontDoorJob");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const action = oneOf(v.action, FRONTDOOR_RECEIVED_ACTIONS, "action");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_job", "continue", () => {
+      if (!this.#frontDoorJobs) throw new Refuse("transition_denied");
+      const before = this.#frontDoorJob(sender, jobId);
+      if (before !== null) return { ok: true as const, outcome: before.action === action && before.requestDigest === digest ? ("existing" as const) : ("conflict" as const), job: before };
+      this.#db
+        .query("INSERT INTO frontdoor_received_jobs (sender, job_id, action, request_digest, state, received_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?)")
+        .run(sender, jobId, action, digest, now, now);
+      return { ok: true as const, outcome: "created" as const, job: this.#frontDoorJob(sender, jobId) as FrontDoorReceivedJob };
+    });
+  }
+
+  // 받은 효과의 확정 결과를 적는다. 줄이 없으면 unknown_instruction(결과를 지어 넣지 않는다). 식별(동작·digest)이 다르거나 이미 다른
+  // 결과로 확정됐으면 conflict이고 줄은 그대로다. 같은 결과의 재기록은 existing이다. 확정은 다시 바뀌지 않는다(트리거).
+  settleFrontDoorJob(input: FrontDoorJobResultInput): { ok: true; outcome: "settled" | "existing" | "conflict"; job: FrontDoorReceivedJob } | Refused {
+    const v = exact(input, ["sender", "jobId", "action", "requestDigest", "outcome", "executionGeneration", "now"], "settleFrontDoorJob");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const action = oneOf(v.action, FRONTDOOR_RECEIVED_ACTIONS, "action");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    const outcome = oneOf(v.outcome, FRONTDOOR_RECEIVED_OUTCOMES[action] as readonly string[], "outcome");
+    // 풀기 준비의 prepared만 실행 세대를 싣는다(계약: 2 이상). 다른 결과에 값이 오면 받지 않는다.
+    const carries = action === "release_prepare" && outcome === "prepared";
+    const generation = carries ? count(v.executionGeneration, "executionGeneration") : v.executionGeneration;
+    if (carries ? (generation as number) < 2 : generation !== null) throw new LedgerInputError("settleFrontDoorJob: executionGeneration이 결과와 맞지 않는다");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_job_settle", "continue", () => {
+      if (!this.#frontDoorJobs) throw new Refuse("transition_denied");
+      const before = this.#frontDoorJob(sender, jobId);
+      if (before === null) throw new Refuse("unknown_instruction");
+      if (before.action !== action || before.requestDigest !== digest) return { ok: true as const, outcome: "conflict" as const, job: before };
+      if (before.state === "confirmed") {
+        const same = before.outcome === outcome && before.executionGeneration === generation;
+        return { ok: true as const, outcome: same ? ("existing" as const) : ("conflict" as const), job: before };
+      }
+      this.#db
+        .query("UPDATE frontdoor_received_jobs SET state = 'confirmed', outcome = ?, execution_generation = ?, updated_at = ? WHERE sender = ? AND job_id = ?")
+        .run(outcome, generation as number | null, now, sender, jobId);
+      return { ok: true as const, outcome: "settled" as const, job: this.#frontDoorJob(sender, jobId) as FrontDoorReceivedJob };
+    });
+  }
+
+  frontDoorJob(query: { sender: string; jobId: string }): Read<FrontDoorReceivedJob | null> {
+    const v = exact(query, ["sender", "jobId"], "frontDoorJob");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const jobId = str(v.jobId, UUID, "jobId");
+    return this.#read(() => (this.#frontDoorJobs ? this.#frontDoorJob(sender, jobId) : null));
+  }
+
+  #frontDoorJob(sender: string, jobId: string): FrontDoorReceivedJob | null {
+    const row = this.#db
+      .query("SELECT sender, job_id, action, request_digest, state, outcome, execution_generation, received_at, updated_at FROM frontdoor_received_jobs WHERE sender = ? AND job_id = ?")
+      .get(sender, jobId) as {
+      sender: FrontDoorParty;
+      job_id: string;
+      action: FrontDoorReceivedAction;
+      request_digest: string;
+      state: "pending" | "confirmed";
+      outcome: string | null;
+      execution_generation: number | null;
+      received_at: number;
+      updated_at: number;
+    } | null;
+    if (row === null) return null;
+    return {
+      sender: row.sender,
+      jobId: row.job_id,
+      action: row.action,
+      requestDigest: row.request_digest,
+      state: row.state,
+      outcome: row.outcome,
+      executionGeneration: row.execution_generation === null ? null : safe(row.execution_generation, "frontdoor_received_jobs.execution_generation"),
+      receivedAt: safe(row.received_at, "frontdoor_received_jobs.received_at"),
+      updatedAt: safe(row.updated_at, "frontdoor_received_jobs.updated_at"),
+    };
+  }
+
+  // 감독이 현관에 낼 효과의 원 요청을 싣기 전에 적는다. 같은 (받는 쪽, job_id)에 같은 동작·digest면 existing, 다르면 conflict이고
+  // 기존 줄은 그대로다(한 job_id는 한 본문이다: 세대가 바뀌면 같은 본문을 다시 낼 수 없으므로 새 작업이다).
+  // 쓰기 모드는 start다(recordPublication과 같다): 출력 효과는 새 일이라 접수가 닫혔거나 장부가 실패했으면 적지 않고, 적지 못한 효과는 싣지 않는다.
+  recordFrontDoorSentJob(input: FrontDoorSentJobInput): { ok: true; outcome: "created" | "existing" | "conflict"; job: FrontDoorSentJob } | Refused {
+    const v = exact(input, ["recipient", "jobId", "action", "requestDigest", "now"], "recordFrontDoorSentJob");
+    const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
+    const jobId = str(v.jobId, UUID, "jobId");
+    const action = oneOf(v.action, FRONTDOOR_SENT_ACTIONS, "action");
+    const digest = str(v.requestDigest, SHA256, "requestDigest");
+    const now = time(v.now, "now");
+    return this.#write("frontdoor_sent_job", "start", () => {
+      if (!this.#frontDoorJobs) throw new Refuse("transition_denied");
+      const before = this.#frontDoorSentJob(recipient, jobId);
+      if (before !== null) return { ok: true as const, outcome: before.action === action && before.requestDigest === digest ? ("existing" as const) : ("conflict" as const), job: before };
+      this.#db.query("INSERT INTO frontdoor_sent_jobs (recipient, job_id, action, request_digest, recorded_at) VALUES (?, ?, ?, ?, ?)").run(recipient, jobId, action, digest, now);
+      return { ok: true as const, outcome: "created" as const, job: this.#frontDoorSentJob(recipient, jobId) as FrontDoorSentJob };
+    });
+  }
+
+  frontDoorSentJob(query: { recipient: string; jobId: string }): Read<FrontDoorSentJob | null> {
+    const v = exact(query, ["recipient", "jobId"], "frontDoorSentJob");
+    const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
+    const jobId = str(v.jobId, UUID, "jobId");
+    return this.#read(() => (this.#frontDoorJobs ? this.#frontDoorSentJob(recipient, jobId) : null));
+  }
+
+  #frontDoorSentJob(recipient: string, jobId: string): FrontDoorSentJob | null {
+    const row = this.#db.query("SELECT recipient, job_id, action, request_digest, recorded_at FROM frontdoor_sent_jobs WHERE recipient = ? AND job_id = ?").get(recipient, jobId) as {
+      recipient: FrontDoorParty;
+      job_id: string;
+      action: FrontDoorSentAction;
+      request_digest: string;
+      recorded_at: number;
+    } | null;
+    if (row === null) return null;
+    return { recipient: row.recipient, jobId: row.job_id, action: row.action, requestDigest: row.request_digest, recordedAt: safe(row.recorded_at, "frontdoor_sent_jobs.recorded_at") };
   }
 
   // ---- nonce(계약의 NonceStore) ----
