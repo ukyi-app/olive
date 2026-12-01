@@ -1,6 +1,6 @@
 // 현관 출력 송신기(outputs.ts) 시험: 내는 차례(장부 묶음 쓰기 → 조립의 접수 문 → 봉하기 → 싣기), 닫힌 접수·세대, 바로 답 반영(게시의
-// 확정과 PR 번호, publication_confirmed는 이미 확정), 바로 답을 잃었을 때의 job_lookup, 다시 낼 때의 규칙(retryStep), 복원 4단계의 PR 번호,
-// 생산자 0(D-223). 현관 쪽은 계약 공개 면으로 봉한 봉투로 흉내 낸다. ID·digest·시각은 이 시험이 지어낸 값이다.
+// 확정과 PR 번호, publication_confirmed는 이미 확정), 바로 답을 잃었을 때의 job_lookup, 정책이 어긋난 링크, 다시 낼 때의 규칙(retryStep),
+// 복원 4단계의 PR 번호, 생산자 0(D-223). 현관 쪽은 계약 공개 면으로 봉한 봉투로 흉내 낸다. ID·digest·시각은 이 시험이 지어낸 값이다.
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { type Envelope, FRONTDOOR_CONTRACT, type JobStatus } from "../../../src/contract/v2/index.ts";
@@ -32,7 +32,7 @@ interface World {
 }
 
 // 감독 링크 하나와 그 앞의 가짜 현관. 현관은 감독이 실은 봉투를 계약으로 검증한 뒤 respond가 준 결과를 job_status로 답한다(null이면 답하지 않음).
-async function world(ledger: Ledger = ready(open(tempPath()))): Promise<World> {
+async function world(ledger: Ledger = ready(open(tempPath())), theirPolicy = POLICY): Promise<World> {
   const supervisor = generateKeyPairSync("ed25519");
   const front = generateKeyPairSync("ed25519");
   const sent: Envelope[] = [];
@@ -80,7 +80,8 @@ async function world(ledger: Ledger = ready(open(tempPath()))): Promise<World> {
     },
     replyWaitMs: 20,
   });
-  expect(await link.receive(fromFront("handshake", { policy_revision: POLICY }))).toMatchObject({ kind: "handshake", state: "agreed", replied: true });
+  const agreed = theirPolicy === POLICY ? "agreed" : "policy_mismatch";
+  expect(await link.receive(fromFront("handshake", { policy_revision: theirPolicy }))).toMatchObject({ kind: "handshake", state: agreed, replied: true });
   sent.length = 0;
   order.length = 0;
   // 장부의 묶음 쓰기도 차례에 적는다.
@@ -234,6 +235,34 @@ test("지금 링크가 없으면 낸 것으로 보지 않는다: 적은 줄은 �
   expect(await w.outputs.resend(attemptOf(outcome))).toMatchObject({ kind: "answered", via: "reply", status: POSTED });
 });
 
+test("정책이 어긋난 링크에는 출력 효과를 싣지 않는다: 인사는 됐어도 봉투에 출력 동작이 없고 송신은 모름이다", async () => {
+  const w = await world(undefined, "policy-other");
+  w.respond.effect = () => POSTED;
+  const outcome = await w.outputs.issue(reply());
+  expect(w.sent.map((e) => e.header.action)).not.toContain("reply_candidate");
+  expect(w.order).not.toContain("send:reply_candidate");
+  expect(outcome).not.toMatchObject({ kind: "answered", via: "reply" });
+  expect(await w.link.sendOutput({ ...attemptOf(outcome).job }, attemptOf(outcome).body)).toEqual({ answered: false, cause: "disconnected" });
+  expect(w.sent.map((e) => e.header.action)).not.toContain("reply_candidate");
+});
+
+test("다시 낼 때의 규칙(retryStep): 같은 본문이 늘 같은 거절을 받는 실패는 세대·접수가 그대로여도 버린다", () => {
+  const attempt: OutputAttempt = { job: { job_id: id(), action: "reply_candidate", request_digest: digest("본문") }, body: {}, stopGeneration: 3, executionGeneration: 2 };
+  const same = { intakeOpen: true, stopGeneration: 3, executionGeneration: 2 };
+  for (const failed of [
+    { kind: "not_sent", attempt, reason: "seal_refused" },
+    { kind: "not_prepared", reason: "body_malformed" },
+    { kind: "not_recorded", attempt, reason: "ledger_input" },
+  ] satisfies OutputOutcome[]) {
+    expect(retryStep(failed, same), failed.reason).toBe("discard");
+    expect(retryStep(failed, { ...same, intakeOpen: false }), failed.reason).toBe("discard");
+  }
+  // 일시적인 실패는 그대로 다시 낸다(대조군).
+  expect(retryStep({ kind: "not_sent", attempt, reason: "intake_closed" }, same)).toBe("resend");
+  expect(retryStep({ kind: "not_prepared", reason: "random_unavailable" }, same)).toBe("new_job");
+  expect(retryStep({ kind: "not_recorded", attempt, reason: "io" }, same)).toBe("new_job");
+});
+
 test("다시 낼 때의 규칙(retryStep): 적지 못한 출력은 다시 열리면 새 job_id, 세대가 바뀌면 버림, 같은 job_id 다른 본문도 버림", () => {
   const attempt: OutputAttempt = { job: { job_id: id(), action: "reply_candidate", request_digest: digest("본문") }, body: {}, stopGeneration: 3, executionGeneration: 2 };
   const same = { intakeOpen: true, stopGeneration: 3, executionGeneration: 2 };
@@ -277,6 +306,33 @@ test("복원 4단계: 현관의 조회 답이 실은 PR 번호를 확정과 한 
   expect((await restorer.step4()).confirmed.sort()).toEqual([issued, legacy].sort());
   expect(ledger.frontDoorSentOutput({ recipient: "front-door", jobId: issued })).toMatchObject({ known: true, value: { prNumber: 21 } });
   expect(ledger.publications()).toMatchObject({ known: true, value: expect.arrayContaining([expect.objectContaining({ frontJobId: issued, state: "confirmed", outcome: "posted" }), expect.objectContaining({ frontJobId: legacy, state: "confirmed", outcome: "posted" })]) });
+});
+
+test("복원 4단계: 묻는 사이 현관의 게시 사실이 같은 게시를 not_posted로 먼저 확정하면 posted+번호 답은 이미 확정이고 번호를 적지 않는다", async () => {
+  const ledger = ready(open(tempPath()));
+  const issued = sendOutput(ledger, "publication_candidate").job.jobId;
+  const restorer = new Restorer(
+    ledger,
+    {
+      stopAuthority: { latestStop: async () => ({ generation: 0, stopped: false }) },
+      peers: { contracts: async () => [{ peer: "front-door", contract: "olive-control/v2", policy: "match" as const }] },
+      occupancy: { occupancy: async () => [] },
+      publications: {
+        lookup: async (frontJobId) => {
+          must(ledger.applyFrontDoorPublication({ sender: "front-door", jobId: id(), requestDigest: digest("fact"), publicationJobId: frontJobId, candidateDigest: digest("candidate"), seq: 1, state: "not_posted", now: NOW }));
+          return { kind: "confirmed" as const, outcome: "posted" as const, prNumber: 23 };
+        },
+      },
+    },
+    clock,
+    { requiredPeers: ["front-door"] },
+  );
+  await restorer.step1();
+  await restorer.step2();
+  await restorer.step3();
+  expect(await restorer.step4()).toEqual({ confirmed: [issued], pending: [], unknown: [] });
+  expect(ledger.publications()).toMatchObject({ known: true, value: [{ frontJobId: issued, state: "confirmed", outcome: "not_posted" }] });
+  expect(ledger.frontDoorSentOutput({ recipient: "front-door", jobId: issued })).toMatchObject({ known: true, value: { prNumber: null } });
 });
 
 test("복원 포트: 링크의 조회 답이 실은 pr_number를 옮기고, 번호가 틀린 확정은 모름이다", async () => {

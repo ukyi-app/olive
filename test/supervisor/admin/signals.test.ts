@@ -47,10 +47,22 @@ test("관리 통로: status 답이 이상 신호를 싣고, 말을 오가도 같
   expect(parseReply(JSON.stringify({ reply: "status", status: JSON.parse(statusLine(reply.status)), signals: { unknownTarget: 0, conflict: 0 } }))).toBeNull();
 });
 
-test("상태 읽기: 이상 신호의 수가 범위 밖이면 상태 전체가 모름(out_of_range)이다", () => {
+test("상태 읽기: 이상 신호가 상한에 닿으면 STATUS_MAX_COUNT − 1에서 포화하고 상태는 알려진 값이다. 꼴이 틀린 수만 모름(out_of_range)이다", () => {
   const ledger = ready(open(tempPath()));
   const peek = ledger.peekStatus(STATUS_MAX_COUNT, null);
   if (!peek.known) throw new Error("peek");
-  const view = () => ({ known: true as const, value: { ...peek.value, frontDoorSignals: { unknownTarget: STATUS_MAX_COUNT, conflict: 0, candidateMismatch: 0 } } });
-  expect(readStatus({ progress: () => ({ restored: true, alive: true, granted: false }), view, now: () => ({ state: "ok", at: NOW }) })).toEqual({ known: false, reason: "out_of_range" });
+  const sourcesWith = (frontDoorSignals: { unknownTarget: number; conflict: number; candidateMismatch: number }) => ({
+    progress: () => ({ restored: true, alive: true, granted: false }),
+    view: () => ({ known: true as const, value: { ...peek.value, frontDoorSignals } }),
+    now: () => ({ state: "ok" as const, at: NOW }),
+  });
+  const full = sourcesWith({ unknownTarget: STATUS_MAX_COUNT, conflict: STATUS_MAX_COUNT + 5, candidateMismatch: 2 });
+  const known = readStatus(full);
+  expect(known).toMatchObject({ known: true, status: { alive: true }, signals: { unknownTarget: STATUS_MAX_COUNT - 1, conflict: STATUS_MAX_COUNT - 1, candidateMismatch: 2 } });
+  // 포화한 값은 말의 꼴을 지나 오간다.
+  const reply = createAdminHandlers(full).status({}, Number.POSITIVE_INFINITY);
+  expect(reply).toMatchObject({ kind: "status", signals: { unknownTarget: STATUS_MAX_COUNT - 1 } });
+  expect(parseReply(encodeReply(reply).trimEnd())).toEqual(reply);
+  expect(readStatus(sourcesWith({ unknownTarget: -1, conflict: 0, candidateMismatch: 0 }))).toEqual({ known: false, reason: "out_of_range" });
+  expect(readStatus(sourcesWith({ unknownTarget: 0, conflict: 0.5, candidateMismatch: 0 }))).toEqual({ known: false, reason: "out_of_range" });
 });

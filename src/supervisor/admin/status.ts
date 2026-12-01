@@ -39,6 +39,10 @@ function stopOf(record: StopRecord): SupervisorStatus["stop"] {
 
 const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
+// 이상 신호는 상태 판정과 무관하고, 사실 표를 지우지 않아 건수가 줄지 않는다. 상한에 닿았다고 상태 전체를 모름으로 두면 그 뒤로
+// status가 영영 모름이 되므로, 말이 받는 가장 큰 수(STATUS_MAX_COUNT − 1, "그 이상")에서 멈춘 값으로 낸다.
+const saturated = (count: number): number => Math.min(count, STATUS_MAX_COUNT - 1);
+
 // 한 동기 구간에서 읽는다(await 없음). 장부를 쓰는 쪽은 같은 프로세스의 같은 이벤트 루프뿐이라 읽는 사이에 장부가 바뀌지 않는다.
 // 던지면 모름(read_threw)이다.
 export function readStatus(sources: AdminSources): StatusAnswer {
@@ -65,7 +69,6 @@ function judge(sources: AdminSources): StatusAnswer {
   if (!isCount(waitingRequests) || !isCount(queuedRuns) || !isCount(slotRuns)) return unknown("out_of_range");
   const signals = frontDoorSignals;
   if (!isCount(signals?.unknownTarget) || !isCount(signals.conflict) || !isCount(signals.candidateMismatch)) return unknown("out_of_range");
-  if (signals.unknownTarget >= STATUS_MAX_COUNT || signals.conflict >= STATUS_MAX_COUNT || signals.candidateMismatch >= STATUS_MAX_COUNT) return unknown("out_of_range");
   // 대기: 배정을 기다리는 부탁과 자리를 아직 받지 않은 실행. 작업: 자리를 쥔 실행(모름·정리 대기, 장부 밖 실행의 점유 관측 포함).
   const queued = waitingRequests + queuedRuns;
   const running = slotRuns;
@@ -79,6 +82,6 @@ function judge(sources: AdminSources): StatusAnswer {
   return {
     known: true,
     status: { alive, queued, running, diagnosis: paused ? "paused" : "active", stop: stopOf(stop), stopGeneration: stop.generation, intakeOpen },
-    signals: { unknownTarget: signals.unknownTarget, conflict: signals.conflict, candidateMismatch: signals.candidateMismatch },
+    signals: { unknownTarget: saturated(signals.unknownTarget), conflict: saturated(signals.conflict), candidateMismatch: saturated(signals.candidateMismatch) },
   };
 }

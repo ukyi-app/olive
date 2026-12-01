@@ -244,7 +244,8 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
 // - new_job: 장부가 적지 않았다(접수가 닫혀 있었다 등). 다시 열렸고 세대가 그대로면 새 job_id로 낸다. 후보는 결과 보관소에 그대로 있다.
 // - wait: 접수가 닫혀 있거나 지금 세대를 모른다. 다시 열리면 다시 본다.
 // - discard: 세대가 바뀌었다. 옛 세대의 본문은 현관이 generation_mismatch로 닫으므로 그 후보를 버린다(새 세대에서 다시 낼지는 생산자가 정한다).
-//   같은 job_id에 다른 본문(conflict)도 버린다: 한 job_id는 한 본문이다.
+//   같은 job_id에 다른 본문(conflict)도 버린다: 한 job_id는 한 본문이다. 같은 본문이 늘 같은 거절을 받는 실패(봉하기 거절 seal_refused,
+//   digest를 내지 못한 본문 body_malformed, 장부 입력의 꼴 ledger_input)도 버린다: 세대·접수와 상관없이 다시 내면 같은 자리에서 끝없이 돈다.
 export type RetryStep = "done" | "lookup" | "resend" | "new_job" | "wait" | "discard";
 
 export interface RetryNow {
@@ -253,10 +254,16 @@ export interface RetryNow {
   readonly executionGeneration: number | null;
 }
 
+function failsAgain(previous: OutputOutcome): boolean {
+  if (previous.kind === "not_recorded") return previous.reason === "conflict" || previous.reason === "ledger_input";
+  if (previous.kind === "not_sent") return previous.reason === "seal_refused";
+  return previous.kind === "not_prepared" && previous.reason === "body_malformed";
+}
+
 export function retryStep(previous: OutputOutcome, now: RetryNow): RetryStep {
   if (previous.kind === "answered" && previous.status.state === "confirmed") return "done";
   if ((previous.kind === "answered" && previous.status.state === "pending") || previous.kind === "unanswered") return "lookup";
-  if (previous.kind === "not_recorded" && previous.reason === "conflict") return "discard";
+  if (failsAgain(previous)) return "discard";
   if (!isGeneration(now.stopGeneration, 0) || !isGeneration(now.executionGeneration, 1)) return "wait";
   if (previous.kind !== "not_prepared") {
     const attempt = previous.attempt;
