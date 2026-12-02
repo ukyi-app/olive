@@ -1,0 +1,16 @@
+{
+  "vector": "B-F05",
+  "status": "candidate",
+  "description": "입력 자료 v1(v2.md \"입력·취소·이벤트\"의 B-F05와 공통 바이트 규칙). 꾸며 낸 합성 값이다. request는 '둘'과 '\"셋\"' 사이에 실제 LF 하나가 있는 글이고, 바이트에서는 그 LF와 따옴표가 이스케이프된다. sha256은 이 파일의 체크섬이 아니라 bytes_b64url이 나타내는 바이트의 SHA-256(source_ref.digest)이다.",
+  "value": {
+    "v": 1,
+    "request": "둘\n\"셋\"",
+    "quoted": [
+      "A",
+      "가"
+    ]
+  },
+  "bytes_b64url": "eyJ2IjoxLCJyZXF1ZXN0Ijoi65GYXG5cIuyFi1wiIiwicXVvdGVkIjpbIkEiLCLqsIAiXX0",
+  "byte_length": 53,
+  "sha256": "7b682c2aa6aeaeafe68efcbada04c2249d100f9e98a30c4f4652883eba2ff80c"
+}
