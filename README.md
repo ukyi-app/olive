@@ -96,6 +96,7 @@ bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단�
 - **후보다.** `v2.md`의 머리와 모든 표본의 `"status": "candidate"`는 현관(O08)이 이 표본으로 자기 검증기를 독립 검증하기 전이라는 표시이고, 그때까지 표본은 상호 운용의 증거가 아니다. **후보로 표시된 판은 main에 있어도 고칠 수 있고, 현관이 독립 검증해 후보 표시를 떼는 PR에서 굳는다**(관리자 결정 2026-11-20). 굳은 뒤에는 판 규칙(위 v1 절)이 v2에도 같아서, 칸, 동작, 받는 쪽 거절 경계를 바꾸려면 새 판을 만든다. `v2.md`가 값 옆에 적은 "후보"(관리자가 숫자를 따로 정하지 않은 상한)도 받는 쪽 경계면 후보 표시를 뗄 때 함께 굳는다. **후보인 동안에는 이 계약으로 실제 연결을 켜지 않는다.** 실행기 계약 v1의 판 규칙은 이 결정과 무관하게 그대로다.
 - **v1과 다른 점.** 정지·실행 세대는 머리가 아니라 효과 동작의 본문에 실려 서명에 묶이고, 받는 쪽이 자기 권위 값과 대조해 옛 세대를 거절한다. 연결은 인사(`handshake`)로 시작해 판과 정책 revision을 대조한다. 정책이 어긋난 연결에서는 뜻이 고정된 사실의 조회와 정지의 준비·확정만 받는다. 효과 요청은 (보낸 쪽, `job_id`)로 가리키는 작업이고, 그 결과는 `job_lookup`·`job_status`로 묻는다. 서명 바이트는 v1 공개 면의 `canonicalJson`·`digestOf`로 만들어 정규화가 한 벌이다.
 - **표본.** `contracts/fixtures/v2/frontdoor/accept/`와 `reject/`(통과 58, 거절 113). `bun run fixtures:v2`로 다시 만든다. v1 생성기(`bun run fixtures`)와 따로이고 v1 폴더에는 쓰지 않는다. 개인 키를 남기지 않는 것과 늘 전부 다시 만드는 것은 v1 표본과 같다.
+- **내용 벡터.** `contracts/fixtures/v2/content/`에 비서명 바이트 벡터 둘(B-F05 입력 자료 `b-f05-input-v1.json`, B-F04 답 글 내용 `b-f04-reply-v1.json`, 규칙은 `v2.md`). 봉투 표본이 아니라 위 수에 들지 않고 `fixtures:v2`가 만들지 않는다. 다른 구현은 바이트 그대로 복사해 대조한다.
 
 ## 폴더
 
@@ -126,6 +127,7 @@ src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tm
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
 contracts/fixtures/v2/frontdoor/  # v2 표본(accept/, reject/, 후보)
+contracts/fixtures/v2/content/    # v2 내용 바이트 벡터(B-F05·B-F04, 비서명, 후보)
 test/               # 시험(*.test.ts)과 시험 명령(run.ts). test/contract/는 계약 시험과 fixture 생성, test/executor/는 실행기 시험과 가짜 역할 프로그램
 ```
 

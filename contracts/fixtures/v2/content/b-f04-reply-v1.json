@@ -1,0 +1,12 @@
+{
+  "vector": "B-F04",
+  "status": "candidate",
+  "description": "답 글 내용 v1(v2.md \"후보 내용 조회\"의 B-F04, 공통 바이트 규칙은 B-F05와 같다). 꾸며 낸 합성 답 하나다. sha256은 이 파일의 체크섬이 아니라 bytes_b64url이 나타내는 바이트의 SHA-256(candidate_digest)이다.",
+  "value": {
+    "v": 1,
+    "text": "시험 답입니다."
+  },
+  "bytes_b64url": "eyJ2IjoxLCJ0ZXh0Ijoi7Iuc7ZeYIOuLteyeheuLiOuLpC4ifQ",
+  "byte_length": 37,
+  "sha256": "1a5130123f736fbf77379b0c3599508b10336200b22e75ba9c0cada5cb7e8319"
+}
