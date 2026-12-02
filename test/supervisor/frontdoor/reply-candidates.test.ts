@@ -15,9 +15,10 @@ import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
 import { type CandidateNote, ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
 import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontdoor/effects.ts";
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
-import { createReplyCandidates, type ReplyLedger, type ReplyRequest, replyContent, replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
+import { createReplyCandidates, ledgerReplyClosures, type ReplyLedger, type ReplyRequest, replyContent, replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { type ResultBackend, storeReply, storeResult, sweepReplies } from "../../../src/supervisor/scheduler/result-store.ts";
+import { RESTORE_KEY } from "../../../src/ledger/ledger.ts";
 import { digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempDir, tempPath } from "../../ledger/helpers.ts";
 
 const POLICY = "policy-7";
@@ -41,12 +42,14 @@ interface World {
   backend: ResultBackend;
   notes: CandidateNote[];
   clock: { now: number };
+  // 링크(봉투)의 시계만 따로 고정할 때(장부 시계만 무효로 만드는 사례). null이면 장부와 같은 시계다.
+  linkClock: { fixed: number | null };
   fetch(candidateDigest: string, offset?: number): Promise<CandidatePiece | undefined>;
 }
 
-async function world(options: { path?: string; dir?: string; clock?: { now: number } } = {}): Promise<World> {
+async function world(options: { path?: string; dir?: string; clock?: { now: number }; at?: (point: string) => void } = {}): Promise<World> {
   const clock = options.clock ?? { now: NOW };
-  const ledger = ready(open(options.path ?? tempPath(), { clock: () => clock.now }));
+  const ledger = ready(open(options.path ?? tempPath(), { clock: () => clock.now, faults: { at: (point) => options.at?.(point) } }));
   const dir = options.dir ?? tempDir();
   const made = createFileResultBackend({ dir, maxRecordBytes: 64 * 1024 });
   if (made.status !== "ok") throw new Error("backend");
@@ -75,11 +78,13 @@ async function world(options: { path?: string; dir?: string; clock?: { now: numb
     },
     stopGeneration: () => gate.stop,
   };
+  const linkClock: World["linkClock"] = { fixed: null };
   const fromFront = (action: string, body: unknown): Envelope =>
-    FRONTDOOR_CONTRACT.seal({ sender: "front-door", recipient: "supervisor", action, request_id: id(), issued_at: NOW, nonce: randomBytes(16).toString("hex"), body }, front.privateKey);
+    FRONTDOOR_CONTRACT.seal({ sender: "front-door", recipient: "supervisor", action, request_id: id(), issued_at: linkClock.fixed ?? clock.now, nonce: randomBytes(16).toString("hex"), body }, front.privateKey);
   let link!: FrontDoorLink;
   link = createFrontDoorLink({
-    now: () => NOW,
+    // 조립처럼 장부와 같은 시계다: 봉투의 issued_at과 마지막 장부 확인의 기한을 같은 시계로 잰다.
+    now: () => linkClock.fixed ?? clock.now,
     frontDoorKey: () => front.publicKey,
     seal: (input) => FRONTDOOR_CONTRACT.seal(input, supervisor.privateKey),
     random: { bytes: (n) => new Uint8Array(randomBytes(n)) },
@@ -115,7 +120,7 @@ async function world(options: { path?: string; dir?: string; clock?: { now: numb
     const chunk = sent.slice(before).find((e) => e.header.action === "candidate_chunk");
     return chunk === undefined ? undefined : (chunk.body as { piece: CandidatePiece }).piece;
   };
-  return { ledger, dir, link, replies, sent, gate, intake, respond, fault, backend, notes, clock, fetch };
+  return { ledger, dir, link, replies, sent, gate, intake, respond, fault, backend, notes, clock, linkClock, fetch };
 }
 
 function input(ledger: Ledger, over: Partial<FrontDoorInputSubmitInput> = {}): FrontDoorInputSubmitInput {
@@ -286,6 +291,7 @@ test("송신 경계(출력): 장부 커밋을 기한 1ms 전에 시작해 정각
     runEpoch: () => l.runEpoch(),
     frontDoorInputSource: (q) => l.frontDoorInputSource(q),
     frontDoorReplyCandidate: (q) => l.frontDoorReplyCandidate(q),
+    frontDoorReplyRefRegistered: (q) => l.frontDoorReplyRefRegistered(q),
     frontDoorSelfCandidateOpen: (q) => l.frontDoorSelfCandidateOpen(q),
   };
   const replies = createReplyCandidates({ ledger, gate: w.intake, current: () => w.link, now: () => w.clock.now, random: { bytes: (n) => new Uint8Array(randomBytes(n)) }, backend: w.backend });
@@ -347,10 +353,12 @@ test("응답 구분: 정상으로 닫힌 접수 문은 unavailable이고, 접수
   expect(await w.fetch(VECTOR.sha256)).toBeUndefined();
   expect(w.notes.at(-1)).toEqual({ kind: "unknown", cause: "store" });
   delete w.fault.read;
+  w.linkClock.fixed = NOW;
   w.clock.now = Number.NaN;
   expect(await w.fetch(VECTOR.sha256)).toBeUndefined();
   expect(w.notes.at(-1)).toEqual({ kind: "unknown", cause: "clock" });
   w.clock.now = NOW;
+  w.linkClock.fixed = null;
   expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk" });
 });
 
@@ -412,14 +420,14 @@ test("같은 고정 문구를 대화 A·B에 낸다: A만 잊으면 B로 여전�
     if (!read.known) throw new Error("보존 목록 모름");
     return read.value;
   };
-  const first = sweepReplies(w.backend, { registered: retention(), now: NOW, orphanBefore: NOW - HOUR });
+  const first = sweepReplies(w.backend, { registered: retention(), now: NOW, orphanBefore: NOW - HOUR }, ledgerReplyClosures(w.ledger));
   expect(first).toMatchObject({ status: "ok", failed: [] });
   expect((first as unknown as { deleted: string[] }).deleted.length).toBe(1);
   expect(files(w.dir).length).toBe(1);
   expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk" });
   must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget b"), sourceRef: b.sourceRef.ref, now: NOW }));
   expect(await w.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
-  expect(sweepReplies(w.backend, { registered: retention(), now: NOW, orphanBefore: NOW - HOUR })).toMatchObject({ status: "ok", deleted: [expect.any(String)], failed: [] });
+  expect(sweepReplies(w.backend, { registered: retention(), now: NOW, orphanBefore: NOW - HOUR }, ledgerReplyClosures(w.ledger))).toMatchObject({ status: "ok", deleted: [expect.any(String)], failed: [] });
   expect(files(w.dir)).toEqual([]);
 });
 
@@ -527,4 +535,158 @@ test("같은 호출 키를 기다리지 않고 두 번 부르면 출력·등록�
   expect(files(w.dir).length).toBe(1);
   w.ledger.close();
   expect(tableCounts(path)).toEqual({ outputs: 1, replies: 1, reports: 0 });
+});
+
+test("송신 경계(마지막 장부 확인): 확인 트랜잭션을 기한 1ms 전에 시작해 커밋 직전에 정각이 되면 출력 요청 0건, 후보 본문 0바이트다", async () => {
+  // 출력: 묶음 쓰기는 기한 전, 마지막 확인(frontdoor_reply_check)이 커밋하는 사이 정각이 된다.
+  const hook = { at: (_point: string) => {} };
+  const w = await world({ at: (point) => hook.at(point) });
+  const end = NOW + 20;
+  const s = input(w.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("synthetic"), expiresAt: end } });
+  w.clock.now = end - 1;
+  hook.at = (point) => {
+    if (point === "frontdoor_reply_check:before_commit") w.clock.now = end;
+  };
+  expect(await w.replies.answer(ask(s.jobId))).toMatchObject({ kind: "not_sent", reason: "input_closed" });
+  hook.at = () => {};
+  expect(sends(w)).toBe(0);
+  expect(sends(w, "job_lookup")).toBe(0);
+  expect(w.sent).toEqual([]);
+
+  // 조각: 등록·송신은 기한 전에 끝났고, 묻기의 마지막 확인이 커밋하는 사이 정각이 된다.
+  const hook2 = { at: (_point: string) => {} };
+  const v = await world({ at: (point) => hook2.at(point) });
+  const t = input(v.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("synthetic"), expiresAt: end } });
+  expect(await v.replies.answer(ask(t.jobId))).toMatchObject({ kind: "answered" });
+  v.clock.now = end - 1;
+  hook2.at = (point) => {
+    if (point === "frontdoor_reply_check:before_commit") v.clock.now = end;
+  };
+  const before = v.sent.length;
+  expect(await v.fetch(VECTOR.sha256)).toBeUndefined();
+  hook2.at = () => {};
+  expect(v.sent.slice(before)).toEqual([]);
+  // 같은 사례에서 기한 전에 끝나면 37바이트를 준다(위 거절이 기한 대조 때문임을 보인다).
+  const hook3 = { at: (_point: string) => {} };
+  const u = await world({ at: (point) => hook3.at(point) });
+  const r = input(u.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("synthetic"), expiresAt: end } });
+  expect(await u.replies.answer(ask(r.jobId))).toMatchObject({ kind: "answered" });
+  u.clock.now = end - 2;
+  hook3.at = (point) => {
+    if (point === "frontdoor_reply_check:before_commit") u.clock.now = end - 1;
+  };
+  expect(await u.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk", total: 37 });
+});
+
+test("만료 정리: 정리기가 기한 경과를 판정하면 지우기 전에 닫힘 관측을 장부에 적는다. 지우기가 실패한 뒤 더 이른 시계로 다시 열어도 닫혀 있다", async () => {
+  const path = tempPath();
+  const w = await world({ path });
+  const end = NOW + 20;
+  const s = input(w.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("synthetic"), expiresAt: end } });
+  expect(await w.replies.answer(ask(s.jobId))).toMatchObject({ kind: "answered" });
+  w.clock.now = end;
+  const list = w.ledger.frontDoorReplyRetention();
+  if (!list.known) throw new Error("보존 목록 모름");
+  expect(list.value).toMatchObject([{ closed: false, closesAt: end }]);
+  w.fault.remove = () => ({ status: "unknown" });
+  const swept = sweepReplies(w.backend, { registered: list.value, now: end, orphanBefore: 0 }, ledgerReplyClosures(w.ledger));
+  expect(swept).toMatchObject({ status: "ok", deleted: [], failed: [list.value[0]?.ref] });
+  expect(files(w.dir).length).toBe(1);
+  const closed = w.ledger.frontDoorReplyRetention();
+  expect(closed).toMatchObject({ known: true, value: [{ closed: true }] });
+  w.ledger.close();
+  const again = await world({ path, dir: w.dir, clock: { now: end - 1 } });
+  expect(await again.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
+  // 다음 정리는 닫힌 등록의 파일을 지운다.
+  const next = again.ledger.frontDoorReplyRetention();
+  if (!next.known) throw new Error("보존 목록 모름");
+  expect(sweepReplies(again.backend, { registered: next.value, now: end - 1, orphanBefore: 0 }, ledgerReplyClosures(again.ledger))).toMatchObject({ status: "ok", deleted: [list.value[0]?.ref], failed: [] });
+  expect(files(again.dir)).toEqual([]);
+});
+
+test("만료 정리: 장부가 닫힘을 적지 않으면(장부 시각으로 아직 열림, 장부 실패) 지우지 않고 failed로 남긴다", async () => {
+  const w = await world();
+  const end = NOW + 20;
+  const s = input(w.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("synthetic"), expiresAt: end } });
+  expect(await w.replies.answer(ask(s.jobId))).toMatchObject({ kind: "answered" });
+  const list = w.ledger.frontDoorReplyRetention();
+  if (!list.known) throw new Error("보존 목록 모름");
+  const ref = list.value[0]?.ref;
+  // 정리기의 시계가 앞서도 장부 시각(end - 1)으로는 열려 있다.
+  w.clock.now = end - 1;
+  expect(sweepReplies(w.backend, { registered: list.value, now: end, orphanBefore: 0 }, ledgerReplyClosures(w.ledger))).toEqual({ status: "ok", deleted: [], failed: [ref], mismatched: [] });
+  expect(sweepReplies(w.backend, { registered: list.value, now: end, orphanBefore: 0 }, { close: () => null })).toEqual({ status: "ok", deleted: [], failed: [ref], mismatched: [] });
+  expect(sweepReplies(w.backend, { registered: list.value, now: end, orphanBefore: 0 }, { close: () => { throw new Error("장부 장애"); } })).toEqual({ status: "ok", deleted: [], failed: [ref], mismatched: [] });
+  expect(files(w.dir).length).toBe(1);
+  expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk", total: 37 });
+});
+
+test("묻기의 쓰기: 자체 등록이 없는 digest와 열린 등록만 있는 묻기는 쓰기 트랜잭션을 열지 않고, 새 만료를 볼 때만 닫힘을 적는다. 다음 후보 동작은 그대로다", async () => {
+  const points: string[] = [];
+  const w = await world({ at: (point) => points.push(point) });
+  const a = input(w.ledger);
+  const b = input(w.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("b"), expiresAt: NOW + 2 * HOUR } });
+  expect(await w.replies.answer(ask(a.jobId))).toMatchObject({ kind: "answered" });
+  expect(await w.replies.answer(ask(b.jobId))).toMatchObject({ kind: "answered" });
+  const lookups = () => points.filter((p) => p === "frontdoor_reply_lookup:before_commit").length;
+  points.length = 0;
+  expect(w.ledger.frontDoorSelfCandidate({ recipient: "front-door", candidateDigest: digest("없는 글") })).toEqual({ known: true, value: [] });
+  expect(lookups()).toBe(0);
+  const open = w.ledger.frontDoorSelfCandidate({ recipient: "front-door", candidateDigest: VECTOR.sha256 });
+  expect(open).toMatchObject({ known: true, value: [{ inputJobId: b.jobId }, { inputJobId: a.jobId }] });
+  expect(lookups()).toBe(0);
+  // a만 기한이 지났다: 이 묻기 한 번만 쓰기이고 b는 그대로 준다.
+  w.clock.now = NOW + HOUR;
+  expect(w.ledger.frontDoorSelfCandidate({ recipient: "front-door", candidateDigest: VECTOR.sha256 })).toMatchObject({ known: true, value: [{ inputJobId: b.jobId }] });
+  expect(lookups()).toBe(1);
+  expect(w.ledger.frontDoorSelfCandidate({ recipient: "front-door", candidateDigest: VECTOR.sha256 })).toMatchObject({ known: true, value: [{ inputJobId: b.jobId }] });
+  expect(lookups()).toBe(1);
+  const kept = w.ledger.frontDoorReplyRetention();
+  if (!kept.known) throw new Error("보존 목록 모름");
+  expect(kept.value.map((row) => [row.inputJobId, row.closed]).sort()).toEqual([[a.jobId, true], [b.jobId, false]].sort());
+  // 시계가 물러나도 a는 닫혀 있다.
+  w.clock.now = NOW;
+  expect(w.ledger.frontDoorSelfCandidate({ recipient: "front-door", candidateDigest: VECTOR.sha256 })).toMatchObject({ known: true, value: [{ inputJobId: b.jobId }] });
+  expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk", total: 37 });
+});
+
+test("고아 정리: 거절된 호출이 만든 자리를 다른 호출이 재사용해 등록했으면 지우지 않는다(같은 출력 UUID)", async () => {
+  const w = await world();
+  const s = input(w.ledger);
+  const same = createReplyCandidates({ ledger: w.ledger, gate: w.intake, current: () => w.link, now: () => w.clock.now, random: { bytes: (n) => new Uint8Array(n).fill(7) }, backend: w.backend });
+  const call = (key: string): ReplyRequest => ({ inputJobId: s.jobId, text: TEXT, callKey: { producer: "tool", key } });
+  const keyA = id();
+  const keyB = id();
+  w.ledger.beginRestore(RESTORE_KEY);
+  const a = same.answer(call(keyA));
+  ready(w.ledger);
+  const b = same.answer(call(keyB));
+  const [outA, outB] = await Promise.all([a, b]);
+  expect(outA).toMatchObject({ kind: "not_recorded" });
+  expect(outB).toMatchObject({ kind: "answered" });
+  expect(w.ledger.frontDoorReplyCandidate({ producerKind: "tool", dedupeKey: keyB })).toMatchObject({ known: true, value: { dedupeKey: keyB } });
+  expect(files(w.dir).length).toBe(1);
+  expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk", total: 37 });
+});
+
+test("고아 정리: 등록을 읽지 못하면 지우지 않는다(기한 정리에 맡긴다). 등록이 없다고 읽히면 지운다", async () => {
+  const w = await world();
+  const s = input(w.ledger);
+  const l = w.ledger;
+  const refused = (i: Parameters<Ledger["recordFrontDoorOutput"]>[0]) => (void i, { ok: false as const, reason: "ledger_unwritable" as const });
+  const base = {
+    recordFrontDoorOutput: refused,
+    settleFrontDoorPublication: (i: Parameters<Ledger["settleFrontDoorPublication"]>[0]) => l.settleFrontDoorPublication(i),
+    runEpoch: () => l.runEpoch(),
+    frontDoorInputSource: (q: Parameters<Ledger["frontDoorInputSource"]>[0]) => l.frontDoorInputSource(q),
+    frontDoorReplyCandidate: (q: Parameters<Ledger["frontDoorReplyCandidate"]>[0]) => l.frontDoorReplyCandidate(q),
+    frontDoorSelfCandidateOpen: (q: Parameters<Ledger["frontDoorSelfCandidateOpen"]>[0]) => l.frontDoorSelfCandidateOpen(q),
+  };
+  const unknown: ReplyLedger = { ...base, frontDoorReplyRefRegistered: () => ({ known: false, reason: "db_error" }) };
+  const make = (ledger: ReplyLedger) => createReplyCandidates({ ledger, gate: w.intake, current: () => w.link, now: () => w.clock.now, random: { bytes: (n) => new Uint8Array(randomBytes(n)) }, backend: w.backend });
+  expect(await make(unknown).answer(ask(s.jobId))).toMatchObject({ kind: "not_recorded" });
+  expect(files(w.dir).length).toBe(1);
+  const absent: ReplyLedger = { ...base, frontDoorReplyRefRegistered: (q) => l.frontDoorReplyRefRegistered(q) };
+  expect(await make(absent).answer(ask(s.jobId, "다른 답"))).toMatchObject({ kind: "not_recorded" });
+  expect(files(w.dir).length).toBe(1);
 });

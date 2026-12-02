@@ -25,8 +25,8 @@
 import { createHash } from "node:crypto";
 import { digestOf } from "../../contract/v1/index.ts";
 import { type FrontDoorReplyCandidate, type FrontDoorSelfCandidateInput, type Ledger, REPLY_PRODUCER_KINDS, type ReplyProducerKind } from "../../ledger/index.ts";
-import { deleteStored, REPLY_MAX_BYTES, readReply, type ResultBackend, storeReply } from "../scheduler/result-store.ts";
-import { createFrontDoorOutputs, type OutputAttempt, type OutputDeps, type OutputLedger, type OutputOutcome } from "./outputs.ts";
+import { deleteStored, REPLY_MAX_BYTES, type ReplyClosures, readReply, type ResultBackend, storeReply } from "../scheduler/result-store.ts";
+import { createFrontDoorOutputs, type OutputAttempt, type OutputDeps, type OutputLedger, type OutputOutcome, type SelfOpen } from "./outputs.ts";
 
 const FRONT_DOOR = "front-door";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -55,7 +55,7 @@ export type ReplyOutcome =
   | { readonly kind: "withheld"; readonly reason: "generation_changed" | "input_closed" | "stored_unavailable" }
   | OutputOutcome;
 
-export type ReplyLedger = OutputLedger & Pick<Ledger, "frontDoorInputSource" | "frontDoorReplyCandidate" | "frontDoorSelfCandidateOpen">;
+export type ReplyLedger = OutputLedger & Pick<Ledger, "frontDoorInputSource" | "frontDoorReplyCandidate" | "frontDoorReplyRefRegistered" | "frontDoorSelfCandidateOpen">;
 
 export type ReplyDeps = Omit<OutputDeps, "ledger"> & {
   readonly ledger: ReplyLedger;
@@ -65,6 +65,16 @@ export type ReplyDeps = Omit<OutputDeps, "ledger"> & {
 
 export interface ReplyCandidates {
   answer(request: ReplyRequest): Promise<ReplyOutcome>;
+}
+
+// 답 글 정리(sweepReplies)의 만료 관측 포트를 장부에 잇는다. 장부가 답하지 못하면(모름·시계 무효) null이다.
+export function ledgerReplyClosures(ledger: Pick<Ledger, "closeExpiredFrontDoorReplies">): ReplyClosures {
+  return {
+    close(jobIds) {
+      const read = ledger.closeExpiredFrontDoorReplies({ jobIds });
+      return read.known ? read.value : null;
+    },
+  };
 }
 
 // B-F04 답 글 내용 v1의 바이트. 빈 글과 짝 없는 서로게이트는 null이다(B-F04는 유니코드 스칼라 한 개 이상).
@@ -112,12 +122,13 @@ function replyBody(fields: { inputJobId: string; candidateDigest: string; jobId:
 
 export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
   // 송신 경계의 마지막 확인: 장부에 적힌 그 등록이 지금 장부 시각으로도 열려 있고 같은 자리·입력인가.
-  const selfOpen = (attempt: OutputAttempt): "open" | "closed" | "unknown" => {
+  // 열려 있으면 그 확인이 판정에 쓴 기한을 낸다: 링크가 봉하기 직전에 읽은 시각과 대조한다.
+  const selfOpen = (attempt: OutputAttempt): SelfOpen => {
     const self = attempt.self;
-    if (self === undefined) return "closed";
+    if (self === undefined) return { state: "closed" };
     const read = deps.ledger.frontDoorSelfCandidateOpen({ recipient: FRONT_DOOR, jobId: attempt.job.job_id });
-    if (!read.known) return "unknown";
-    return read.value !== null && read.value.ref === self.storedRef && read.value.inputJobId === self.inputJobId ? "open" : "closed";
+    if (!read.known) return { state: "unknown" };
+    return read.value !== null && read.value.ref === self.storedRef && read.value.inputJobId === self.inputJobId ? { state: "open", closesAt: read.value.closesAt } : { state: "closed" };
   };
   const outputs = createFrontDoorOutputs({ ledger: deps.ledger, gate: deps.gate, current: deps.current, now: deps.now, random: deps.random, selfOpen });
 
@@ -200,11 +211,12 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
     return now !== null ? now : outputs.resend(attempt);
   }
 
-  // 장부가 적지 않은 출력의 파일. 장부에 그 자리의 등록이 없다고 읽힐 때만 지운다(못 읽으면 남겨 기한 정리에 맡긴다).
-  function dropOrphan(producerKind: ReplyProducerKind, dedupeKey: string, ref: string): void {
+  // 장부가 적지 않은 출력의 파일. 어느 호출의 등록도 그 저장 참조를 가리키지 않는다고 읽힐 때만 지운다(못 읽으면 남겨 기한 정리에
+  // 맡긴다). 함정: 이 호출의 키로만 찾으면, 같은 자리를 재사용해 등록한 다른 호출의 파일을 지운다.
+  function dropOrphan(ref: string): void {
     try {
-      const read = deps.ledger.frontDoorReplyCandidate({ producerKind, dedupeKey });
-      if (read.known && (read.value === null || read.value.storedRef !== ref)) deleteStored(deps.backend, ref);
+      const read = deps.ledger.frontDoorReplyRefRegistered({ storedRef: ref });
+      if (read.known && read.value === false) deleteStored(deps.backend, ref);
     } catch {
       // 남긴다.
     }
@@ -237,7 +249,7 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
       if (stored.status !== "stored") return { kind: "unknown", stage: "store" };
       // resend는 장부 묶음 쓰기까지 기다림 없이 한다(위 2~6).
       const outcome = await outputs.resend({ ...prepared, self: { inputJobId, storedRef: stored.ref, expiresAt: input.expiresAt, producerKind: producer, dedupeKey: key } });
-      if (outcome.kind === "not_recorded" && stored.created) dropOrphan(producer, key, stored.ref);
+      if (outcome.kind === "not_recorded" && stored.created) dropOrphan(stored.ref);
       return outcome;
     },
   };

@@ -70,8 +70,25 @@ export interface FrontDoorEffects {
 // 후보 내용 조회의 조각. 이 현관에 낸 후보만 내용을 주고, 낸 적 없음·모름·지움은 모두 { state: "unavailable" } 한 값이다(v2.md "줄 수
 // 없음"). undefined는 답하지 않음이다(보관소 장애, 묻기 상한): 현관에는 시간 초과(모름)라 같은 묻기를 다시 낸다. 던져도 같다.
 // 장부·결과 보관소에 잇는 구현은 candidates.ts의 ledgerCandidates다.
+// closesAt이 있는 조각(감독이 만든 답 글)은 그 시각부터 닫힌다: 봉투를 봉하기 직전에 읽은 issued_at이 closesAt 이상이면 싣지 않고 답하지
+// 않는다. 마지막 장부 확인과 봉하기 사이에 흐른 시간이 기한 안에 들게 하는 자리다.
 export interface FrontDoorCandidates {
-  piece(candidateDigest: string, offset: number): CandidatePiece | undefined;
+  piece(candidateDigest: string, offset: number): CandidateReply | undefined;
+}
+
+export type CandidateReply = CandidatePiece & { readonly closesAt?: number };
+
+// 실을 본문의 기한(closesAt)이 봉하기 직전에 읽은 시각으로 이미 지났다. 싣지 않았다.
+export class SendDeadlinePassed extends Error {
+  constructor() {
+    super("send_deadline_passed");
+    this.name = "SendDeadlinePassed";
+  }
+}
+
+// 싣기의 선택 값. closesAt이 있으면 봉투의 issued_at이 그보다 앞설 때만 싣는다.
+export interface SendOptions {
+  readonly closesAt?: number;
 }
 
 export interface FrontDoorLinkDeps {
@@ -152,7 +169,8 @@ export interface FrontDoorLink {
   // 감독의 출력 효과 하나(job.action, 본문 body)를 싣고 그 바로 답(job_status)을 기다린다. 결과는 lookupJob과 같은 꼴이다. 정책이 맞는
   // 연결(agreed)에서만 싣는다(출력 효과는 정책이 어긋난 연결에서 받지 않는다). 봉한 봉투의 body_digest가 job.request_digest와 다르면
   // 싣지 않는다: 장부에 적은 작업과 다른 본문을 내지 않는다. 실리지 않은 것은 disconnected다. 계약이 봉하기를 거절하면 던진다.
-  sendOutput(job: JobRef, body: unknown): Promise<LookupOutcome>;
+  // options.closesAt이 있으면 봉하기 직전에 읽은 issued_at이 그 전일 때만 싣고, 아니면 SendDeadlinePassed를 던진다(실리지 않음).
+  sendOutput(job: JobRef, body: unknown, options?: SendOptions): Promise<LookupOutcome>;
   // 입력 원문의 조각 하나를 현관에 묻는다(source_fetch, D-232). 정책이 맞는 연결(agreed)에서만 싣고, 아니면 disconnected다. 기다림에는
   // 물은 네 칸의 얼린 사본을 적어, 계약이 답의 네 칸을 그 사본과 대조한다(다른 입력·참조·지문·위치의 답과 묻지 않은 답은 reply_mismatch로
   // 거절되어 이 기다림을 끝내지 않는다). 이 연결이 닫히면 기다림은 disconnected로 끝나고 다른 연결의 답은 이 기다림에 닿지 않는다.
@@ -232,8 +250,11 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
     };
   }
 
-  async function sealAndSend(action: string, requestId: string, body: unknown, digest?: string): Promise<boolean> {
-    const envelope = deps.seal({ sender: "supervisor", recipient: "front-door", action, request_id: requestId, issued_at: deps.now(), nonce: nonceFrom(deps.random), body });
+  async function sealAndSend(action: string, requestId: string, body: unknown, digest?: string, closesAt?: number): Promise<boolean> {
+    const issuedAt = deps.now();
+    // 기한이 있는 본문은 봉투의 발행 시각이 그 기한 전일 때만 싣는다. 이 비교와 소켓 쓰기 사이에는 기다림이 없다.
+    if (closesAt !== undefined && !(Number.isSafeInteger(issuedAt) && Number.isSafeInteger(closesAt) && issuedAt < closesAt)) throw new SendDeadlinePassed();
+    const envelope = deps.seal({ sender: "supervisor", recipient: "front-door", action, request_id: requestId, issued_at: issuedAt, nonce: nonceFrom(deps.random), body });
     // 포트가 다른 요청을 봉해 오면 싣지 않는다: 기다리는 표의 요청 ID와 실린 봉투가 어긋나면 답을 대조할 수 없다.
     if (envelope.header.request_id !== requestId || envelope.header.action !== action || envelope.header.recipient !== "front-door") return false;
     if (digest !== undefined && envelope.header.body_digest !== digest) return false;
@@ -285,7 +306,7 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
       let sent = false;
       if (answer !== undefined && !closed) {
         try {
-          sent = await sealAndSend(answer.action, requestIdFrom(deps.random), answer.body);
+          sent = await sealAndSend(answer.action, requestIdFrom(deps.random), answer.body, undefined, answer.closesAt);
         } catch {
           sent = false;
         }
@@ -327,7 +348,7 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
   // 현관의 조회 하나에 줄 답. undefined면 답하지 않는다.
   // job_lookup: 물은 작업(job_id·동작·request_digest)을 그대로 되풀이하고 상태만 장부에서 얻는다. 포트가 던지면 unknown이다(지어내지 않는다).
   // execution_generation_lookup: 실행 세대가 1 이상 안전 정수일 때만 답한다. 계약에 모름의 답이 없으므로 모르면 답하지 않는다.
-  function answerOf(action: string, body: unknown, inReplyTo: string): { action: string; body: unknown } | undefined {
+  function answerOf(action: string, body: unknown, inReplyTo: string): { action: string; body: unknown; closesAt?: number } | undefined {
     if (action === "candidate_fetch") return candidateAnswer(body as CandidateFetch, inReplyTo);
     if (action === "job_lookup") {
       const asked = body as JobRef;
@@ -351,9 +372,10 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
   }
 
   // candidate_fetch의 답: 물은 digest·위치를 되풀이하고 조각은 후보 포트에서 얻는다. 포트가 답하지 않거나 던지면 답하지 않는다(모름).
-  // 조각의 칸만 옮긴다(다른 칸이 실리지 않게). 꼴이 틀린 조각은 봉하기가 거절해 실리지 않는다.
-  function candidateAnswer(asked: CandidateFetch, inReplyTo: string): { action: string; body: unknown } | undefined {
-    let piece: CandidatePiece | undefined;
+  // 조각의 칸만 옮긴다(다른 칸이 실리지 않게). 꼴이 틀린 조각은 봉하기가 거절해 실리지 않는다. 조각의 기한(closesAt)은 본문에 싣지 않고
+  // 봉하기 직전의 대조에 넘긴다.
+  function candidateAnswer(asked: CandidateFetch, inReplyTo: string): { action: string; body: unknown; closesAt?: number } | undefined {
+    let piece: CandidateReply | undefined;
     try {
       piece = deps.candidates?.piece(asked.candidate_digest, asked.offset);
     } catch {
@@ -361,7 +383,8 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
     }
     if (piece === undefined || piece === null) return undefined;
     const copied: CandidatePiece = piece.state === "chunk" ? { state: "chunk", total: piece.total, chunk_b64url: piece.chunk_b64url } : { state: "unavailable" };
-    return { action: "candidate_chunk", body: { in_reply_to: inReplyTo, candidate_digest: asked.candidate_digest, offset: asked.offset, piece: copied } };
+    const body = { in_reply_to: inReplyTo, candidate_digest: asked.candidate_digest, offset: asked.offset, piece: copied };
+    return piece.closesAt === undefined ? { action: "candidate_chunk", body } : { action: "candidate_chunk", body, closesAt: piece.closesAt };
   }
 
   // 이 모듈이 기다리는 답 동작. 감독이 보내는 요청은 stop_record_lookup, job_lookup, 출력 효과(sendOutput), source_fetch이고 job_lookup과
@@ -378,7 +401,7 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
     job: JobRef | null,
     body: unknown,
     digest?: string,
-    options: SourceFetchOptions & { awaitedBody?: unknown } = {},
+    options: SourceFetchOptions & { awaitedBody?: unknown; closesAt?: number } = {},
   ): Promise<{ answered: true; body: unknown } | { answered: false; cause: NoAnswerCause }> {
     // 인사 전에는 현관이 받지 않는다(handshake_required). 실을 연결이 없는 것과 같다.
     if (closed || state === "none") return { answered: false, cause: "disconnected" };
@@ -418,7 +441,7 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
         signal.addEventListener("abort", onAbort, { once: true });
         unlisten = () => signal.removeEventListener("abort", onAbort);
       }
-      sealAndSend(action, requestId, body, digest).then(
+      sealAndSend(action, requestId, body, digest, options.closesAt).then(
         (sent) => {
           if (!sent && forget()) entry.settle({ answered: false, cause: "disconnected" });
         },
@@ -460,10 +483,10 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
       if (!outcome.answered) return outcome;
       return { answered: true, status: (outcome.body as { status: JobStatus }).status };
     },
-    async sendOutput(job, body) {
+    async sendOutput(job, body, options = {}) {
       if (closed || state !== "agreed") return { answered: false, cause: "disconnected" };
       const ref = { job_id: job.job_id, action: job.action, request_digest: job.request_digest };
-      const outcome = await request(ref.action, ref, body, ref.request_digest);
+      const outcome = await request(ref.action, ref, body, ref.request_digest, options.closesAt === undefined ? {} : { closesAt: options.closesAt });
       if (!outcome.answered) return outcome;
       return { answered: true, status: (outcome.body as { status: JobStatus }).status };
     },

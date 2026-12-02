@@ -3,7 +3,8 @@
 // - 자체 갈래(D-233, 장부 frontDoorSelfCandidate): 감독이 만든 답 글의 등록과 바로 그 낸 출력, 입력의 원 현관 queued·미취소·미잊음,
 //   min(등록 기한, 입력의 원문 만료) 전, 닫힘 관측 없음, 낸 출력의 두 세대 = 지금 세대, 낸 본문 = 등록 입력으로 다시 만든 본문일 때만
 //   결과 보관소의 v2 기록(readReply)을 준다. 조립의 접수 문(IntakeGate)이 열려 있고 그 정지 세대가 같아야 한다. 기한은 정각부터 닫히고,
-//   조각을 읽은 뒤 봉하기 직전에 같은 판정을 한 번 더 한다.
+//   조각을 읽은 뒤 같은 판정을 한 번 더 하며, 그 판정이 쓴 기한(closesAt)을 조각과 함께 링크에 넘긴다. 링크는 봉하기 직전에 읽은
+//   issued_at이 그 기한 이상이면 싣지 않는다(마지막 판정이 걸린 시간도 기한 안에 든다).
 // - 작업자 갈래(장부 frontDoorCandidateRef): 이 현관에 낸 출력(자체 등록이 달린 출력 제외)의 후보 digest와 같은 digest의 결과 보고 자리.
 //   보관 기한은 새로 정하지 않는다(D-80 미정): 결과 보관소에 남아 있는 동안만 주고, 보관소의 지우기가 지우면 unavailable이다. 그래서
 //   판정 포트(ReadGate)는 보관된 것을 늘 읽을 수 있다고 답한다.
@@ -17,7 +18,7 @@ import { type CandidatePiece, limits } from "../../contract/v2/index.ts";
 import type { FrontDoorSelfCandidate, Ledger } from "../../ledger/index.ts";
 import { type CandidateAnswer, type ReadGate, readCandidate, readReply, type ResultBackend } from "../scheduler/result-store.ts";
 import type { IntakeGate } from "./effects.ts";
-import type { FrontDoorCandidates } from "./link.ts";
+import type { CandidateReply, FrontDoorCandidates } from "./link.ts";
 import { replyRequestDigest } from "./reply-candidates.ts";
 
 // 묻기 남용의 상한(구현 값). 감독 프로세스 전체에서 이 창 안에 받은 묻기가 상한에 닿으면 창이 지날 때까지 답하지 않는다. 연결마다
@@ -44,7 +45,8 @@ export type CandidateNote = { readonly kind: "limited" } | { readonly kind: "unk
 export interface CandidateDeps {
   readonly ledger: CandidateLedger;
   readonly backend: ResultBackend;
-  // 조립의 접수 문(runtime/boot.ts의 intake와 같은 객체). 자체 갈래는 열려 있고 정지 세대가 낸 출력의 것과 같을 때만 준다.
+  // 조립의 접수 문(runtime/boot.ts의 candidateIntake). 자체 갈래는 열려 있고 정지 세대가 낸 출력의 것과 같을 때만 준다. 닫힘은 false,
+  // 판정 불능은 던져야 한다(답하지 않음). 판정 불능을 false로 주면 줄 수 있는 후보를 unavailable로 확정한다.
   readonly gate: IntakeGate;
   // 장부 시계(Unix epoch 밀리초). 묻기 상한의 창을 잰다.
   readonly now: () => number;
@@ -84,18 +86,19 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
   };
   // 자체 갈래 하나의 마지막 확인(송신 경계). 조각을 읽은 뒤 같은 등록을 장부 시각으로 다시 판정하고 접수 문을 다시 본다. 묻기 상한을
   // 다시 세지 않는다. 이 확인과 링크의 봉하기·소켓 쓰기 사이에는 기다림이 없다(link.ts의 조회 답은 piece를 부른 뒤 바로 봉해 싣는다).
-  const stillOpen = (self: FrontDoorSelfCandidate): boolean | "ledger" | "clock" | "gate" => {
+  // 열려 있으면 그 판정이 쓴 기한(closesAt)을 낸다.
+  const stillOpen = (self: FrontDoorSelfCandidate): number | false | "ledger" | "clock" | "gate" => {
     const again = deps.ledger.frontDoorSelfCandidateOpen({ recipient: FRONT_DOOR, jobId: self.jobId });
     if (!again.known) return again.reason === "clock_unavailable" ? "clock" : "ledger";
     if (again.value === null || again.value.ref !== self.ref || again.value.inputJobId !== self.inputJobId) return false;
     const gate = gateOf(deps.gate);
     if (gate === null) return "gate";
-    return gate.open && gate.stop === again.value.stopGeneration;
+    return gate.open && gate.stop === again.value.stopGeneration ? again.value.closesAt : false;
   };
   // 자체 갈래. null이면 이 갈래로는 줄 수 없음(작업자 갈래를 본다), 문자열이면 답하지 않는다(그 갈래의 모름).
   // 같은 digest의 등록이 여럿이면 늦게 닫히는 차례로 본다. 한 등록으로 줄 수 없음(파일 없음, 다른 입력의 기록, 기한, 낸 본문의 입력이
   // 등록과 다름, 접수 닫힘)이면 다음 등록을 본다. 손상·장애는 다음으로 넘어가지 않고 답하지 않는다.
-  const selfPiece = (candidateDigest: string, offset: number): CandidateAnswer | null | "ledger" | "clock" | "gate" => {
+  const selfPiece = (candidateDigest: string, offset: number): { answer: CandidateAnswer; closesAt: number | null } | null | "ledger" | "clock" | "gate" => {
     const found = deps.ledger.frontDoorSelfCandidate({ recipient: FRONT_DOOR, candidateDigest });
     if (!found.known) return found.reason === "clock_unavailable" ? "clock" : "ledger";
     if (found.value.length === 0) return null;
@@ -119,22 +122,25 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
         maxContentBytes: limits.CANDIDATE_MAX_BYTES,
       });
       if (answer.status === "unavailable") continue;
-      if (answer.status !== "ok") return answer;
+      if (answer.status !== "ok") return { answer, closesAt: null };
       const open = stillOpen(self);
-      if (open === true) return answer;
+      if (typeof open === "number") return { answer, closesAt: open };
       if (open !== false) return open;
     }
     return null;
   };
   return {
-    piece(candidateDigest: string, offset: number): CandidatePiece | undefined {
+    piece(candidateDigest: string, offset: number): CandidateReply | undefined {
       if (!admit()) return undefined;
-      const self = selfPiece(candidateDigest, offset);
-      if (self === "ledger" || self === "clock" || self === "gate") {
-        note({ kind: "unknown", cause: self });
+      const found = selfPiece(candidateDigest, offset);
+      if (found === "ledger" || found === "clock" || found === "gate") {
+        note({ kind: "unknown", cause: found });
         return undefined;
       }
-      if (self !== null && self.status === "ok") return { state: "chunk", total: self.total, chunk_b64url: Buffer.from(self.bytes).toString("base64url") };
+      const self = found === null ? null : found.answer;
+      if (found !== null && found.answer.status === "ok" && found.closesAt !== null) {
+        return { state: "chunk", total: found.answer.total, chunk_b64url: Buffer.from(found.answer.bytes).toString("base64url"), closesAt: found.closesAt };
+      }
       if (self !== null && self.status === "invalid") return { state: "unavailable" };
       if (self !== null && self.status !== "unavailable") {
         note({ kind: "unknown", cause: self.status === "corrupt" ? "corrupt" : "store" });

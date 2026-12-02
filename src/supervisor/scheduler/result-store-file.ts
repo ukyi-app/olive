@@ -87,6 +87,7 @@ export interface FileResultBackend extends ResultBackend {
   keys(prefix: string): { readonly status: "ok"; readonly keys: readonly string[] } | FileUnknown;
   pendingKeys(prefix: string): { readonly status: "ok"; readonly keys: readonly string[] } | FileUnknown;
   readPendingRange(key: string, offset: number, length: number): Exclude<BackendRead, { status: "unknown" }> | FileUnknown;
+  sync(): { readonly status: "ok" } | FileUnknown;
 }
 
 export interface FileBackendOptions {
@@ -440,6 +441,13 @@ export function createFileResultBackend(options: FileBackendOptions): FileBacken
     return readSpan(name, offset, length, true) as ReturnType<FileResultBackend["readPendingRange"]>;
   }
 
+  // 폴더를 내린다. 앞선 지우기가 이름을 지운 뒤 폴더를 내리지 못하고 끝났을 수 있다.
+  function sync(): ReturnType<FileResultBackend["sync"]> {
+    const fault = dirFault();
+    if (fault !== null) return fault;
+    return durable({ status: "ok" } as const);
+  }
+
   // 메서드 안에서 예상하지 못한 것이 던져도 밖으로 내보내지 않는다.
   const guard =
     <A extends unknown[], R>(call: (...args: A) => R) =>
@@ -459,6 +467,7 @@ export function createFileResultBackend(options: FileBackendOptions): FileBacken
     keys: guard(keys),
     pendingKeys: guard(pendingKeys),
     readPendingRange: guard(readPendingRange),
+    sync: guard(sync),
   };
   return { status: "ok", backend };
 }

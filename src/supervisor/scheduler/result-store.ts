@@ -36,6 +36,9 @@ export interface ResultBackend {
   // 그 사본의 [offset, offset + length)다. 없는 백엔드(메모리 등)는 임시 사본이 생기지 않는다. 답 글 정리(sweepReplies)만 쓴다.
   pendingKeys?(prefix: string): { readonly status: "ok"; readonly keys: readonly string[] } | { readonly status: "unknown" };
   readPendingRange?(key: string, offset: number, length: number): BackendRead;
+  // 지금까지의 이름 바꿈(넣기·지우기)을 디스크에 내린다(파일 백엔드의 폴더 fsync). 없는 백엔드(메모리 등)는 내릴 것이 없다. 답 글
+  // 정리(sweepReplies)가 시작할 때 부른다: 앞선 지우기가 이름을 지운 뒤 내리지 못하고 끝났으면 그 이름은 목록에 다시 나오지 않는다.
+  sync?(): { readonly status: "ok" } | { readonly status: "unknown" };
 }
 
 // 판정 포트가 받는 것. 본문·digest·소유자는 넘기지 않는다.
@@ -658,9 +661,15 @@ export interface ReplyRetentionRow {
   readonly closed: boolean;
 }
 
+// 정리기가 기한이 지났다고 본 등록의 만료 관측을 지우기 요청 전에 장부에 적는 포트(장부 closeExpiredFrontDoorReplies). 닫힘이 적힌
+// 등록의 출력 job_id만 낸다. 적지 못하면 null이다(던져도 같다).
+export interface ReplyClosures {
+  close(jobIds: readonly string[]): readonly string[] | null;
+}
+
 export interface ReplySweepInput {
-  // 장부에 등록된 답 글 전부(장부 frontDoorReplyRetention의 값을 그대로). closesAt이 now 이하이거나 closed인 것은 지운다. 나머지는
-  // 지우지 않는다.
+  // 장부에 등록된 답 글 전부(장부 frontDoorReplyRetention의 값을 그대로). closed인 것과, closesAt이 now 이하이고 만료 관측 포트가
+  // 닫혔다고 낸 것을 지운다. 나머지는 지우지 않는다.
   readonly registered: readonly ReplyRetentionRow[];
   readonly now: number;
   // 등록되지 않은 답 글(보관 뒤 장부에 적히지 못한 고아, 최종 이름 전에 끊긴 임시 사본)은 이 시각보다 먼저 보관됐거나 머리의 기한이
@@ -668,7 +677,7 @@ export interface ReplySweepInput {
   readonly orphanBefore: number;
 }
 
-// deleted: 지우고 없음을 확인함. failed: 지우거나 확인하지 못함(다음 정리가 다시 본다). mismatched: 닫힌 등록의 자리가 그 출력의 답 글
+// deleted: 지우고 없음을 확인함. failed: 지우거나 확인하지 못함, 또는 기한이 지난 등록의 만료 관측을 장부에 적지 못함(다음 정리가 다시 본다). mismatched: 닫힌 등록의 자리가 그 출력의 답 글
 // 자리가 아니거나 그 자리의 기록이 다른 종류·다른 출력·해석 불가라 지우지 않음(장부와 보관소가 어긋났다. 사람이 본다).
 export type ReplySweepAnswer =
   | { readonly status: "ok"; readonly deleted: readonly string[]; readonly failed: readonly string[]; readonly mismatched: readonly string[] }
@@ -697,29 +706,61 @@ function pendingReplyHead(backend: ResultBackend, key: string, slot: string): Re
 // 확인해야 deleted다. 확인하지 못하면 failed로 남기고 다음 정리가 다시 지운다.
 // - 닫힌 등록은 지우기 전에 그 자리가 등록 출력의 답 글 자리인지, 그 자리의 기록(최종 이름, 없으면 임시 사본)이 같은 출력의 답 글인지
 //   대조한다. 어긋나면 지우지 않고 mismatched다: 잘못된 등록 하나가 작업자 결과를 지우지 못하게 한다. 둘 다 없으면 답에 싣지 않는다.
+// - 장부에 아직 닫힘이 없는 등록(closed가 아니고 closesAt이 now 이하)은 지우기 요청 전에 closures로 만료 관측을 적고, 장부가 닫혔다고
+//   낸 것만 지운다. 함정: 관측 없이 파일만 지웠다가 지우기가 실패하면, 더 이른 시각으로 다시 연 장부가 그 등록을 열린 것으로 읽고 남은
+//   파일을 준다. 등록된 답 글은 이 길로만 지운다(머리의 기한으로 지우지 않는다).
+// - 시작할 때 보관소를 내린다(sync). 앞선 정리가 이름을 지운 뒤 폴더를 내리지 못했으면 그 이름은 목록에 없어 다시 지울 수 없다.
+//   내리지 못하면 unknown이다.
 // - 등록되지 않은 답 글은 머리를 해석한 것(reply)만 지운다. 최종 이름 없이 임시 사본만 남은 답 글도 같은 조건이다. 머리를 못 읽은
 //   기록은 sweepStored의 unverified가 드러낸다.
 // - 작업자 결과는 건드리지 않는다.
-export function sweepReplies(backend: ResultBackend, input: ReplySweepInput): ReplySweepAnswer {
+export function sweepReplies(backend: ResultBackend, input: ReplySweepInput, closures: ReplyClosures): ReplySweepAnswer {
   if (!isPlainObject(input) || !hasOnly(input, ["registered", "now", "orphanBefore"]) || !Array.isArray(input.registered) || !isCount(input.now, 0) || !isCount(input.orphanBefore, 0)) {
     return { status: "invalid" };
   }
+  if (!isPlainObject(closures) || typeof closures.close !== "function") return { status: "invalid" };
   const all = new Set<string>();
   // 닫힌 등록의 자리 → 그 등록의 출력 job_id.
   const closed = new Map<string, string>();
+  // 기한이 지났지만 장부에 닫힘이 아직 없는 등록의 출력 job_id → 자리.
+  const expiring = new Map<string, string>();
   for (const entry of input.registered as unknown[]) {
     if (!isPlainObject(entry) || !hasOnly(entry, REGISTERED_KEYS) || Object.keys(entry).length !== REGISTERED_KEYS.length) return { status: "invalid" };
     if (!matches(entry.ref, REF) || !matches(entry.jobId, UUID) || !matches(entry.inputJobId, UUID) || !isCount(entry.closesAt, 0) || typeof entry.closed !== "boolean") {
       return { status: "invalid" };
     }
     all.add(entry.ref);
-    if (entry.closed || entry.closesAt <= input.now) closed.set(entry.ref, entry.jobId);
+    if (entry.closed) closed.set(entry.ref, entry.jobId);
+    else if (entry.closesAt <= input.now) expiring.set(entry.jobId, entry.ref);
+  }
+  if (typeof backend.sync === "function") {
+    let synced: unknown;
+    try {
+      synced = backend.sync();
+    } catch {
+      synced = null;
+    }
+    if (!isPlainObject(synced) || synced.status !== "ok") return { status: "unknown" };
   }
   const listed = listStored(backend);
   if (listed.status !== "ok") return { status: "unknown" };
   const deleted: string[] = [];
   const failed: string[] = [];
   const mismatched: string[] = [];
+  // 지우기 요청 전에 만료 관측을 장부에 적는다. 장부가 닫혔다고 낸 등록만 지우고, 나머지는 지우지 않고 failed로 남긴다.
+  if (expiring.size > 0) {
+    let confirmed: unknown;
+    try {
+      confirmed = closures.close([...expiring.keys()]);
+    } catch {
+      confirmed = null;
+    }
+    const closedNow = new Set(Array.isArray(confirmed) ? confirmed.filter((jobId): jobId is string => typeof jobId === "string") : []);
+    for (const [jobId, ref] of expiring) {
+      if (closedNow.has(jobId) && !closed.has(ref)) closed.set(ref, jobId);
+      else failed.push(ref);
+    }
+  }
   const slotOfRef = (ref: string) => (REF.exec(ref) as RegExpExecArray)[1] as string;
   const drop = (ref: string, quietWhenAbsent: boolean) => {
     const removed = removeSlot(backend, slotOfRef(ref));
@@ -737,7 +778,7 @@ export function sweepReplies(backend: ResultBackend, input: ReplySweepInput): Re
       else mismatched.push(entry.ref);
       continue;
     }
-    if (entry.state === "reply" && (entry.expiresAt <= input.now || (!all.has(entry.ref) && entry.storedAt < input.orphanBefore))) drop(entry.ref, false);
+    if (!all.has(entry.ref) && entry.state === "reply" && (entry.expiresAt <= input.now || entry.storedAt < input.orphanBefore)) drop(entry.ref, false);
   }
   // 최종 이름이 없는 닫힌 등록: 그 자리의 임시 사본만 남았을 수 있다.
   for (const [ref, registeredJob] of closed) {

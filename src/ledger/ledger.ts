@@ -5677,6 +5677,12 @@ export class Ledger {
   // 자체 후보 등록 중 조건(where)에 드는 것을 트랜잭션 안의 장부 시각 at으로 판정한다. 먼저 기한이 지난 등록에 닫힘 관측을 적고, 그
   // 관측이 없고 다른 조건이 모두 맞는 등록을 늦게 닫히는 차례로 낸다. 닫힘 관측을 적은 등록은 뒤에 시계가 물러나도 다시 나오지 않는다.
   #openSelfCandidates(at: number, where: string, params: string[]): FrontDoorSelfCandidate[] {
+    this.#closeExpiredReplies(at, where, params);
+    return this.#selectOpenSelfCandidates(at, where, params);
+  }
+
+  // 조건(where)에 드는 등록 중 장부 시각 at에 min(등록 기한, 지금 원문 만료)가 지났고 닫힘 관측이 아직 없는 것에 관측을 적는다.
+  #closeExpiredReplies(at: number, where: string, params: string[]): void {
     this.#db
       .query(
         `INSERT INTO frontdoor_reply_closures (recipient, job_id, closed_at)
@@ -5685,6 +5691,21 @@ export class Ledger {
            AND NOT EXISTS (SELECT 1 FROM frontdoor_reply_closures k WHERE k.recipient = c.recipient AND k.job_id = c.job_id)`,
       )
       .run(at, ...params, at);
+  }
+
+  // 적어야 할 새 닫힘 관측이 있는가(#closeExpiredReplies가 적을 줄이 하나라도 있는가). 읽기만 한다.
+  #hasUnrecordedExpiry(at: number, where: string, params: string[]): boolean {
+    const row = this.#db
+      .query(
+        `SELECT 1 AS hit FROM frontdoor_reply_candidates c JOIN inputs i ON i.request_id = c.input_job_id
+         WHERE ${where} AND MIN(c.expires_at, i.source_expires_at) <= ?
+           AND NOT EXISTS (SELECT 1 FROM frontdoor_reply_closures k WHERE k.recipient = c.recipient AND k.job_id = c.job_id) LIMIT 1`,
+      )
+      .get(...params, at);
+    return row !== null && row !== undefined;
+  }
+
+  #selectOpenSelfCandidates(at: number, where: string, params: string[]): FrontDoorSelfCandidate[] {
     const rows = this.#db
       .query(
         `SELECT c.stored_ref, c.job_id, c.input_job_id, c.candidate_digest, s.request_digest, o.stop_generation, o.execution_generation,
@@ -5751,13 +5772,31 @@ export class Ledger {
   // 관측이 없음 → 낸 출력의 두 세대가 지금 정지 세대(정지 아님, 더 큰 정지 준비 없음)·실행 세대와 같음. 모두 맞는 등록을 늦게 닫히는
   // 차례로 모두 낸다(같은 고정 문구를 다른 대화에 내면 여럿이다). 앞 등록의 파일이 없으면 부르는 쪽이 다음 등록을 본다.
   // 함정: 자리의 바이트가 이 등록의 것인지는 이 읽기가 보지 않는다. 결과 보관소의 readReply가 머리의 종류·자리·입력·digest를 다시 대조한다.
+  // 비용: 묻기는 현관이 아무 digest로나 낸다. 먼저 (recipient, candidate_digest) 색인으로 자체 등록이 있는지만 읽고 없으면 쓰기 없이
+  // 끝낸다(기존 출력 수와 상관없는 비용). 등록이 있으면 같은 읽기 안에서 장부 시각으로 열린 후보를 고르고, 적지 않은 새 만료가 보일
+  // 때만 IMMEDIATE 쓰기 안에서 시각을 다시 읽어 닫힘을 적고 다시 판정한다.
   frontDoorSelfCandidate(query: { recipient: string; candidateDigest: string }): FrontDoorSelfCandidateRead {
     const v = exact(query, ["recipient", "candidateDigest"], "frontDoorSelfCandidate");
     const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
     const candidate = str(v.candidateDigest, SHA256, "candidateDigest");
-    return this.#selfCandidateWrite("frontdoor_reply_lookup", [] as FrontDoorSelfCandidate[], (at) =>
-      this.#openSelfCandidates(at, "c.recipient = ? AND c.candidate_digest = ?", [recipient, candidate]),
-    );
+    const where = "c.recipient = ? AND c.candidate_digest = ?";
+    const params = [recipient, candidate];
+    if (this.#closed) return { known: false, reason: "closed" };
+    if (!this.#replyCandidates) return this.#read(() => [] as FrontDoorSelfCandidate[]);
+    let clockBad = false;
+    const seen = this.#read((): FrontDoorSelfCandidate[] | "write" => {
+      const any = this.#db.query("SELECT 1 AS hit FROM frontdoor_reply_candidates WHERE recipient = ? AND candidate_digest = ? LIMIT 1").get(recipient, candidate);
+      if (any === null || any === undefined) return [];
+      const at = this.#validClock();
+      if (at === null) {
+        clockBad = true;
+        return [];
+      }
+      return this.#hasUnrecordedExpiry(at, where, params) ? "write" : this.#selectOpenSelfCandidates(at, where, params);
+    });
+    if (clockBad) return { known: false, reason: "clock_unavailable" };
+    if (!seen.known || seen.value !== "write") return seen as FrontDoorSelfCandidateRead;
+    return this.#selfCandidateWrite("frontdoor_reply_lookup", [] as FrontDoorSelfCandidate[], (at) => this.#openSelfCandidates(at, where, params));
   }
 
   // 등록 하나(출력 job_id)의 같은 판정. 송신 경계의 마지막 확인(조각을 봉하기 직전, 등록된 답 글을 싣기 직전)이 쓴다. 묻기 횟수와
@@ -5767,6 +5806,42 @@ export class Ledger {
     const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
     const jobId = str(v.jobId, UUID, "jobId");
     return this.#selfCandidateWrite("frontdoor_reply_check", null as FrontDoorSelfCandidate | null, (at) => this.#openSelfCandidates(at, "c.recipient = ? AND c.job_id = ?", [recipient, jobId])[0] ?? null);
+  }
+
+  // 정리기가 기한이 지났다고 본 등록(출력 job_id)의 만료 관측을 지우기 요청 전에 적는다. 트랜잭션 안의 장부 시각으로 min(등록 기한, 지금
+  // 원문 만료)가 지난 등록에 닫힘 관측을 적고, 닫힌(잊음 또는 닫힘 관측) 등록의 job_id만 낸다. 아직 열린 등록과 모르는 job_id는 내지
+  // 않는다. 정리기는 낸 것만 지운다: 관측 없이 파일만 지웠다가 지우기가 실패하면, 더 이른 시각으로 다시 연 장부가 그 등록을 열린
+  // 것으로 읽어 남은 파일을 준다. 닫는 쪽 기록이라 장부 실패 뒤에도 시도한다(continue).
+  closeExpiredFrontDoorReplies(query: { jobIds: readonly string[] }): Read<string[]> | { known: false; reason: "clock_unavailable" } {
+    const v = exact(query, ["jobIds"], "closeExpiredFrontDoorReplies");
+    if (!Array.isArray(v.jobIds)) throw new LedgerInputError("jobIds: 배열이 아니다");
+    const jobIds = [...new Set((v.jobIds as unknown[]).map((jobId) => str(jobId, UUID, "jobIds")))];
+    return this.#selfCandidateWrite("frontdoor_reply_expire", [] as string[], (at) => {
+      const closed: string[] = [];
+      for (const jobId of jobIds) {
+        this.#closeExpiredReplies(at, "c.job_id = ?", [jobId]);
+        const row = this.#db
+          .query(
+            `SELECT 1 AS hit FROM frontdoor_reply_candidates c JOIN inputs i ON i.request_id = c.input_job_id
+             WHERE c.job_id = ? AND (i.source_forgotten <> 0 OR EXISTS (SELECT 1 FROM frontdoor_reply_closures k WHERE k.recipient = c.recipient AND k.job_id = c.job_id)) LIMIT 1`,
+          )
+          .get(jobId);
+        if (row !== null && row !== undefined) closed.push(jobId);
+      }
+      return closed;
+    });
+  }
+
+  // 저장 참조 하나를 가리키는 등록이 있는가(어느 호출의 것이든, 다른 표와 잇지 않는 등록 표 하나의 읽기). 장부가 적지 않은 출력의
+  // 파일을 지우기 전에 다른 호출의 등록이 그 파일을 가리키지 않는지 본다. 판 17 전의 장부는 false다.
+  frontDoorReplyRefRegistered(query: { storedRef: string }): Read<boolean> {
+    const v = exact(query, ["storedRef"], "frontDoorReplyRefRegistered");
+    const storedRef = str(v.storedRef, RESULT_REF, "storedRef");
+    return this.#read(() => {
+      if (!this.#replyCandidates) return false;
+      const row = this.#db.query("SELECT 1 AS hit FROM frontdoor_reply_candidates WHERE stored_ref = ? LIMIT 1").get(storedRef);
+      return row !== null && row !== undefined;
+    });
   }
 
   // 자체 후보의 보존 목록(물리 삭제의 근거). 등록마다 min(등록 기한, 지금 원문 만료)와 닫힘 표식(잊음 또는 닫힘 관측)을 낸다. 취소는

@@ -6,7 +6,7 @@ import { expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
+import { createFileResultBackend, nodeFilePort } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import {
   listStored,
   REPLY_MAX_BYTES,
@@ -14,12 +14,16 @@ import {
   readCandidate,
   readReply,
   readStored,
+  type ReplySweepInput,
   type ResultBackend,
   storeReply,
   storeResult,
   sweepReplies,
   sweepStored,
 } from "../../../src/supervisor/scheduler/result-store.ts";
+
+// 보관소만 보는 시험의 만료 관측 포트: 물은 등록을 모두 닫혔다고 낸다(장부와 잇는 길은 reply-candidates.test.ts가 본다).
+const sweepAll = (backend: ResultBackend, input: ReplySweepInput) => sweepReplies(backend, input, { close: (jobIds) => jobIds });
 import { tempDir } from "../../ledger/helpers.ts";
 
 const NOW = 1_800_000_000_000;
@@ -183,7 +187,7 @@ test("답 글 정리: 닫힌 등록(기한·닫힘 표식)은 키와 그 .partia
   renameSync(join(dir, refs.ghost!.slice(8)), join(dir, `.${refs.ghost!.slice(8)}.partial`));
   // 닫힌 등록의 키에도 임시 이름이 남아 있다.
   writeFileSync(join(dir, `.${refs.expired!.slice(8)}.partial`), "x");
-  const answer = sweepReplies(b, {
+  const answer = sweepAll(b, {
     registered: [row(open, refs.open!, NOW + HOUR), row(expired, refs.expired!, NOW + 10), row(forgotten, refs.forgotten!, NOW + HOUR, true), row(ghost, refs.ghost!, NOW + 1)],
     now: NOW + 10,
     orphanBefore: NOW - 1,
@@ -195,14 +199,14 @@ test("답 글 정리: 닫힌 등록(기한·닫힘 표식)은 키와 그 .partia
   expect(left).toEqual([refs.open!.slice(8), refs.orphanFresh!.slice(8), workerRef.slice(8)].sort());
   expect(existsSync(join(dir, `.${refs.ghost!.slice(8)}.partial`))).toBe(false);
   // 다시 돌려도 지울 것이 없다(이미 없는 닫힌 등록은 답에 싣지 않는다).
-  expect(sweepReplies(b, { registered: [row(expired, refs.expired!, NOW)], now: NOW + 10, orphanBefore: NOW - 1 })).toEqual({ status: "ok", deleted: [], failed: [], mismatched: [] });
+  expect(sweepAll(b, { registered: [row(expired, refs.expired!, NOW)], now: NOW + 10, orphanBefore: NOW - 1 })).toEqual({ status: "ok", deleted: [], failed: [], mismatched: [] });
   // 지우기를 확인하지 못하면 failed로 남긴다.
   const stuck: ResultBackend = { ...b, has: () => ({ status: "present" }) };
-  expect(sweepReplies(stuck, { registered: [row(open, refs.open!, NOW)], now: NOW + 10, orphanBefore: 0 })).toEqual({ status: "ok", deleted: [], failed: [refs.open!], mismatched: [] });
+  expect(sweepAll(stuck, { registered: [row(open, refs.open!, NOW)], now: NOW + 10, orphanBefore: 0 })).toEqual({ status: "ok", deleted: [], failed: [refs.open!], mismatched: [] });
   // 목록을 못 읽으면 아무것도 지우지 않는다.
-  expect(sweepReplies({ ...b, keys: () => ({ status: "unknown" }) }, { registered: [], now: NOW, orphanBefore: NOW })).toEqual({ status: "unknown" });
+  expect(sweepAll({ ...b, keys: () => ({ status: "unknown" }) }, { registered: [], now: NOW, orphanBefore: NOW })).toEqual({ status: "unknown" });
   for (const bad of [{ ...row(open, "x", 1) }, { ...row(open, refs.open!, 1), jobId: "x" }, { ref: refs.open!, closesAt: 1, forgotten: false }, { ...row(open, refs.open!, 1), extra: 1 }]) {
-    expect(sweepReplies(b, { registered: [bad as never], now: NOW, orphanBefore: NOW })).toEqual({ status: "invalid" });
+    expect(sweepAll(b, { registered: [bad as never], now: NOW, orphanBefore: NOW })).toEqual({ status: "invalid" });
   }
 });
 
@@ -218,12 +222,12 @@ test("답 글 정리: 최종 이름을 붙이기 전에 끊긴 넣기(온전한 
   for (const ref of [pendingRef, freshRef, workerRef]) toPartial(ref);
   writeFileSync(join(dir, `.${id()}.partial`), "x");
   expect(listStored(b)).toEqual({ status: "ok", entries: [] });
-  const answer = sweepReplies(b, { registered: [], now: NOW + 10, orphanBefore: NOW - HOUR });
+  const answer = sweepAll(b, { registered: [], now: NOW + 10, orphanBefore: NOW - HOUR });
   expect(answer).toEqual({ status: "ok", deleted: [pendingRef], failed: [], mismatched: [] });
   expect(existsSync(join(dir, `.${pendingRef.slice(8)}.partial`))).toBe(false);
   expect(readdirSync(dir).filter((name) => name.endsWith(".partial")).length).toBe(3);
   // 기한이 지나면 남은 답 글 임시 사본도 지운다(작업자·해석 못 하는 것은 그대로).
-  expect(sweepReplies(b, { registered: [], now: NOW + HOUR, orphanBefore: NOW - HOUR })).toEqual({ status: "ok", deleted: [freshRef], failed: [], mismatched: [] });
+  expect(sweepAll(b, { registered: [], now: NOW + HOUR, orphanBefore: NOW - HOUR })).toEqual({ status: "ok", deleted: [freshRef], failed: [], mismatched: [] });
   expect(readdirSync(dir).filter((name) => name.endsWith(".partial")).length).toBe(2);
 });
 
@@ -235,11 +239,87 @@ test("답 글 정리의 자리 검증: 닫힌 등록의 자리가 작업자 결�
   const mineRef = (storeReply(b, mine) as { ref: string }).ref;
   const other = reply();
   const otherRef = (storeReply(b, other) as { ref: string }).ref;
-  const answer = sweepReplies(b, {
+  const answer = sweepAll(b, {
     registered: [row(mine, workerRef, NOW, true), row(mine, otherRef, NOW, true), { ...row(other, mineRef, NOW, true) }],
     now: NOW + 1,
     orphanBefore: 0,
   });
   expect(answer).toEqual({ status: "ok", deleted: [], failed: [], mismatched: [workerRef, otherRef, mineRef].sort() });
   expect(readdirSync(dir).sort()).toEqual([workerRef.slice(8), mineRef.slice(8), otherRef.slice(8)].sort());
+});
+
+test("답 글 정리: 등록 없는 만료 파일을 지운 뒤 폴더 fsync가 실패하면 failed이고, 다음 정리는 시작할 때 폴더를 다시 내린다. 내리지 못하면 unknown이다", () => {
+  let syncs = 0;
+  let failing = 0;
+  const dir = tempDir();
+  const made = createFileResultBackend({
+    dir,
+    maxRecordBytes: 64 * 1024,
+    files: {
+      ...nodeFilePort,
+      fsync(fd) {
+        syncs += 1;
+        if (failing > 0) {
+          failing -= 1;
+          throw new Error("시험 fsync 실패");
+        }
+        nodeFilePort.fsync(fd);
+      },
+    },
+  });
+  if (made.status !== "ok") throw new Error("backend");
+  const b = made.backend;
+  const stored = storeReply(b, reply({ expiresAt: NOW + 1 }));
+  if (stored.status !== "stored") throw new Error("보관 실패");
+  const args = { registered: [], now: NOW + 1, orphanBefore: 0 };
+  // 시작할 때의 내리기는 지나고, 지운 뒤의 내리기 하나만 실패한다.
+  const first = sweepAll(b, args);
+  expect(first).toMatchObject({ status: "ok" });
+  expect(readdirSync(dir)).toEqual([]);
+  syncs = 0;
+  failing = 1;
+  expect(sweepAll(b, args)).toEqual({ status: "unknown" });
+  expect(syncs).toBe(1);
+  syncs = 0;
+  expect(sweepAll(b, args)).toEqual({ status: "ok", deleted: [], failed: [], mismatched: [] });
+  expect(syncs).toBeGreaterThanOrEqual(1);
+});
+
+test("답 글 정리: 지운 뒤 폴더 fsync가 실패한 다음 정리는 성공을 내기 전에 폴더를 내린다", () => {
+  let syncs = 0;
+  let failNext = false;
+  const dir = tempDir();
+  const made = createFileResultBackend({
+    dir,
+    maxRecordBytes: 64 * 1024,
+    files: {
+      ...nodeFilePort,
+      fsync(fd) {
+        syncs += 1;
+        if (failNext) {
+          failNext = false;
+          throw new Error("시험 fsync 실패");
+        }
+        nodeFilePort.fsync(fd);
+      },
+    },
+  });
+  if (made.status !== "ok") throw new Error("backend");
+  const b = made.backend;
+  const stored = storeReply(b, reply({ expiresAt: NOW + 1 }));
+  if (stored.status !== "stored") throw new Error("보관 실패");
+  const args = { registered: [], now: NOW + 1, orphanBefore: 0 };
+  // 첫 정리: 시작의 내리기는 지나고, 지운 뒤의 내리기가 실패한다.
+  const realSync = b.sync;
+  b.sync = () => {
+    const answer = realSync();
+    failNext = true;
+    return answer;
+  };
+  expect(sweepAll(b, args)).toEqual({ status: "ok", deleted: [], failed: [stored.ref], mismatched: [] });
+  b.sync = realSync;
+  expect(readdirSync(dir)).toEqual([]);
+  syncs = 0;
+  expect(sweepAll(b, args)).toEqual({ status: "ok", deleted: [], failed: [], mismatched: [] });
+  expect(syncs).toBe(1);
 });

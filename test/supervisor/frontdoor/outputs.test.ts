@@ -3,6 +3,7 @@
 // 복원 4단계의 PR 번호, 생산자 0(D-223). 현관 쪽은 계약 공개 면으로 봉한 봉투로 흉내 낸다. ID·digest·시각은 이 시험이 지어낸 값이다.
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { type Envelope, FRONTDOOR_CONTRACT, type JobStatus } from "../../../src/contract/v2/index.ts";
 import { type Ledger, Restorer } from "../../../src/ledger/index.ts";
 import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
@@ -10,7 +11,8 @@ import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontd
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink, linkRecoveryQueries } from "../../../src/supervisor/frontdoor/link.ts";
 import { createFrontDoorOutputs, type OutputAttempt, type OutputDraft, type OutputOutcome, retryStep } from "../../../src/supervisor/frontdoor/outputs.ts";
 import { recoveryPorts } from "../../../src/supervisor/frontdoor/recovery.ts";
-import { symbolUses, usesInSrc } from "./symbol-uses.ts";
+import { list, root } from "../../files.ts";
+import { extractedUses, extractionsInSrc, SCRIPT_EXTENSIONS, symbolUses, usesInSrc } from "./symbol-uses.ts";
 import { clock, digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath } from "../../ledger/helpers.ts";
 
 const POLICY = "policy-7";
@@ -357,6 +359,38 @@ test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 
   expect(await usesInSrc("createFrontDoorOutputs")).toEqual({ "src/supervisor/frontdoor/outputs.ts": 1, "src/supervisor/frontdoor/reply-candidates.ts": 2 });
   expect(await usesInSrc("createReplyCandidates")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 1 });
   expect(await usesInSrc("storeReply")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 2, "src/supervisor/scheduler/result-store.ts": 1 });
+  // 수는 이름이 나온 수라, 허용 위치에서 메서드를 꺼내 두 번 불러도 같은 수다. 그래서 운영 코드 어디서도 꺼내지 않는다.
+  for (const symbol of ["recordFrontDoorOutput", "recordFrontDoorSentJob", "createFrontDoorOutputs", "createReplyCandidates", "storeReply"]) {
+    expect({ symbol, found: await extractionsInSrc(symbol) }).toEqual({ symbol, found: {} });
+  }
+});
+
+test("정적 시험의 범위: 운영 코드(이미지가 싣는 src/) 밖의 저장소 최상위 폴더에 스크립트 파일이 없다", async () => {
+  const outside: string[] = [];
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (["src", "test", "node_modules"].includes(entry.name) || entry.name.startsWith(".")) continue;
+    if (entry.isDirectory()) outside.push(...(await list(`${entry.name}/**/*.${SCRIPT_EXTENSIONS}`)));
+    else if (new Bun.Glob(`*.${SCRIPT_EXTENSIONS}`).match(entry.name)) outside.push(entry.name);
+  }
+  expect(outside).toEqual([]);
+});
+
+test("정적 시험의 회귀 표본: 메서드를 호출식 밖으로 꺼내면(바인딩·로컬 참조·구조 분해·별칭·값으로 넘김·계산된 접근) 꺼낸 자리로 잡고, 호출·정의·이름표 문자열은 잡지 않는다", () => {
+  const name = "recordFrontDoorOutput";
+  expect(extractedUses("export function a(o: any) { return o.recordFrontDoorOutput(1); }", name)).toEqual([]);
+  expect(extractedUses("export function a(o: any) { return o.recordFrontDoorOutput?.(1); }", name)).toEqual([]);
+  expect(extractedUses('export class L { recordFrontDoorOutput(i: unknown) { return exact(i, [], "recordFrontDoorOutput"); } }\nfunction exact(...a: unknown[]) { return a; }', name)).toEqual([]);
+  for (const extracted of [
+    "export function a(o: any) { const write = o.recordFrontDoorOutput.bind(o); write(1); write(2); }",
+    "export function a(o: any) { const write = o.recordFrontDoorOutput; write.call(o, 1); }",
+    "export function a(o: any) { const { recordFrontDoorOutput } = o; recordFrontDoorOutput(1); }",
+    "export function a(o: any) { const { recordFrontDoorOutput: w } = o; w(1); }",
+    "export function a(o: any, f: (x: unknown) => void) { f(o.recordFrontDoorOutput); }",
+    'export function a(o: any) { const w = o["recordFrontDoorOutput"]; w(1); }',
+    'import { recordFrontDoorOutput as w } from "./x.ts";\nexport const b = w(1);',
+  ]) {
+    expect({ extracted, found: extractedUses(extracted, name).length > 0 }).toEqual({ extracted, found: true });
+  }
 });
 
 test("정적 시험의 회귀 표본: 별칭 import 호출, 정의 파일 안 두 번째 호출, 구조 분해 별칭은 쓰임 수를 바꾸고, 타입만 쓴 것은 세지 않는다", () => {

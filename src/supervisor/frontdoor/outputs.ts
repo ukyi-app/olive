@@ -8,7 +8,9 @@
 // 2. 조립의 접수 문(IntakeGate): 열려 있고 그 정지 세대가 본문의 것과 같아야 한다. 계약은 닫힌 접수에서 출력을 받지 않는다(intake_closed).
 //    장부 쓰기와 문 사이에 조립의 래치가 닫혔을 수 있어 장부의 허가만 믿지 않는다.
 // 2a. 자체 후보 등록을 실은 답 글(attempt.self)은 그 등록이 지금 장부 시각으로도 열려 있는지 다시 본다(selfOpen). 장부 쓰기가 걸린 사이
-//    입력의 기한이 지났을 수 있다. 닫혔으면 input_closed, 확인하지 못하면 eligibility_unknown으로 싣지 않는다.
+//    입력의 기한이 지났을 수 있다. 닫혔으면 input_closed, 확인하지 못하면 eligibility_unknown으로 싣지 않는다. 열려 있으면 그 확인이 쓴
+//    기한(closesAt)을 링크에 넘겨, 봉하기 직전에 읽은 issued_at이 그 기한 이상이면 싣지 않는다(input_closed). 확인 트랜잭션 자체가
+//    걸린 시간도 기한 안에 든다.
 // 3. 봉하기·싣기: 지금 링크(current)의 sendOutput. 봉투의 body_digest가 장부에 적은 request_digest와 같을 때만 싣는다.
 // 4. 바로 답(job_status) 반영. 게시의 확정 답이면 확정과 PR 번호를 settleFrontDoorPublication 한 번으로 적는다. 답을 잃으면(시간 초과·
 //    끊김·답 거절, 또는 싣지 못함) 같은 job_id·request_digest로 job_lookup을 한 번 하고 같은 길로 반영한다.
@@ -33,7 +35,7 @@ import type {
 import type { FrontDoorSelfCandidateInput, Ledger } from "../../ledger/index.ts";
 import type { Random } from "../dispatch/ports.ts";
 import type { IntakeGate } from "./effects.ts";
-import type { FrontDoorLink } from "./link.ts";
+import { type FrontDoorLink, SendDeadlinePassed } from "./link.ts";
 
 const FRONT_DOOR = "front-door";
 
@@ -91,8 +93,11 @@ export interface OutputDeps {
   // CSPRNG. job_id가 여기서 온다.
   readonly random: Random;
   // 자체 후보 등록(attempt.self)을 실은 출력의 마지막 자격 확인. 장부에 적은 뒤 싣기 직전에 부른다. 없으면 그런 출력은 싣지 않는다.
-  readonly selfOpen?: (attempt: OutputAttempt) => "open" | "closed" | "unknown";
+  // 열려 있으면 그 등록이 닫히는 시각(closesAt, Unix epoch 밀리초)을 낸다.
+  readonly selfOpen?: (attempt: OutputAttempt) => SelfOpen;
 }
+
+export type SelfOpen = { readonly state: "open"; readonly closesAt: number } | { readonly state: "closed" | "unknown" };
 
 export interface FrontDoorOutputs {
   // 본문만 만든다(새 job_id와 지금의 두 세대). 장부에 적지 않고 싣지 않는다. 내용을 job_id의 자리에 먼저 보관해야 하는 답 글 내부
@@ -175,13 +180,14 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
     return written.outcome === "conflict" ? "conflict" : null;
   }
 
-  function selfOpen(attempt: OutputAttempt): "open" | "closed" | "unknown" {
-    if (deps.selfOpen === undefined) return "closed";
+  function selfOpen(attempt: OutputAttempt): SelfOpen {
+    if (deps.selfOpen === undefined) return { state: "closed" };
     try {
       const answer = deps.selfOpen(attempt);
-      return answer === "open" || answer === "closed" ? answer : "unknown";
+      if (answer?.state === "open") return Number.isSafeInteger(answer.closesAt) ? { state: "open", closesAt: answer.closesAt } : { state: "unknown" };
+      return answer?.state === "closed" ? { state: "closed" } : { state: "unknown" };
     } catch {
-      return "unknown";
+      return { state: "unknown" };
     }
   }
 
@@ -236,16 +242,20 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
     if (refused !== null) return { kind: "not_recorded", attempt, reason: refused };
     if (!gateOpen(attempt)) return { kind: "not_sent", attempt, reason: "intake_closed" };
     // 자체 후보 답 글은 장부 쓰기(커밋)가 걸린 사이 입력이 닫혔을 수 있다. 장부 시각으로 다시 보고, 여기서 싣기까지 기다림이 없다.
+    let closesAt: number | undefined;
     if (attempt.self !== undefined) {
       const eligible = selfOpen(attempt);
-      if (eligible !== "open") return { kind: "not_sent", attempt, reason: eligible === "closed" ? "input_closed" : "eligibility_unknown" };
+      if (eligible.state !== "open") return { kind: "not_sent", attempt, reason: eligible.state === "closed" ? "input_closed" : "eligibility_unknown" };
+      closesAt = eligible.closesAt;
     }
     const link = deps.current();
     if (link !== undefined) {
       let sent: LookupOutcome;
       try {
-        sent = await link.sendOutput({ ...attempt.job }, attempt.body);
-      } catch {
+        sent = await link.sendOutput({ ...attempt.job }, attempt.body, closesAt === undefined ? undefined : { closesAt });
+      } catch (error) {
+        // 마지막 확인이 쓴 기한이 봉하기 직전에 지났다. 실리지 않았고 입력은 닫혔다.
+        if (error instanceof SendDeadlinePassed) return { kind: "not_sent", attempt, reason: "input_closed" };
         // 계약이 봉하기를 거절했다(본문의 꼴). 실리지 않았다.
         return { kind: "not_sent", attempt, reason: "seal_refused" };
       }
