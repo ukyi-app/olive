@@ -4,7 +4,8 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { digestOf } from "../../../src/contract/v1/index.ts";
 import { signUnchecked } from "../../../src/contract/v2/contract.ts";
 import { CONTRACT, type Envelope, FRONTDOOR_CONTRACT, limits, type SourceChunkReply, type SourceFetch, sourceDigestOf, sourcePieceOf } from "../../../src/contract/v2/index.ts";
@@ -35,6 +36,10 @@ interface World {
   ledger: Ledger;
   now: number;
   intakeOpen: boolean;
+  // 지금의 접수 허가(열려 있을 때). 닫혔다 다시 열린 접수는 새 객체다.
+  permit: object;
+  // 장부 시계가 다음에 낼 값들(비면 now). 한 읽기 단위로 시각을 바꾸는 시험이 쓴다.
+  clockQueue: number[];
   elapsed: number;
   current: FrontDoorLink | undefined;
   // 감독이 실은 봉투 전부(연결마다 따로 세지 않는다).
@@ -42,14 +47,16 @@ interface World {
 }
 
 function world(path = tempPath(), migrations?: ReturnType<typeof loadMigrations>): World {
-  const w = { path, now: NOW, intakeOpen: true, elapsed: 0, current: undefined, sent: [] } as unknown as World;
-  w.ledger = ready(open(path, { clock: () => w.now, ...(migrations ? { migrations } : {}) }));
+  const w = { path, now: NOW, intakeOpen: true, permit: {}, clockQueue: [], elapsed: 0, current: undefined, sent: [] } as unknown as World;
+  w.ledger = ready(open(path, { clock: () => ledgerClock(w), ...(migrations ? { migrations } : {}) }));
   return w;
 }
 
+const ledgerClock = (w: World): number => w.clockQueue.shift() ?? w.now;
+
 function reopen(w: World): void {
   w.ledger.close();
-  w.ledger = ready(open(w.path, { clock: () => w.now }));
+  w.ledger = ready(open(w.path, { clock: () => ledgerClock(w) }));
 }
 
 // 현관이 봉한 봉투. 꼴이 틀린 답은 seal이 만들지 않으므로 검사 없이 서명한다.
@@ -69,8 +76,14 @@ const serve = (content: Uint8Array): Responder => (fetch, w) => {
   return reply(w, fetch, at < content.length ? sourcePieceOf(content, at) : { state: "unavailable" });
 };
 
-// 새 현관 연결 하나를 맺어 지금 연결로 둔다. 감독이 원문을 물으면 responder의 답을 같은 연결로 돌려준다. 기다림은 40ms로 줄인다.
-async function connect(w: World, responder: Responder = () => undefined): Promise<FrontDoorLink> {
+// 새 현관 연결 하나를 맺어 지금 연결로 둔다. 감독이 원문을 물으면 responder의 답을 같은 연결로 돌려준다. 기다림은 40ms로 줄인다
+// (timer를 주면 그것이 기다림을 정한다).
+type Timer = (ms: number, fire: () => void) => () => void;
+const fastTimer: Timer = (_ms, fire) => {
+  const timer = setTimeout(fire, 40);
+  return () => clearTimeout(timer);
+};
+async function connect(w: World, responder: Responder = () => undefined, timer: Timer = fastTimer): Promise<FrontDoorLink> {
   const link: FrontDoorLink = createFrontDoorLink({
     now: () => w.now,
     frontDoorKey: () => FRONT.publicKey,
@@ -89,10 +102,7 @@ async function connect(w: World, responder: Responder = () => undefined): Promis
     },
     answers: ledgerAnswers(w.ledger),
     effects: ledgerEffects(w.ledger, () => w.now),
-    setTimer: (_ms, fire) => {
-      const timer = setTimeout(fire, 40);
-      return () => clearTimeout(timer);
-    },
+    setTimer: timer,
     replyWaitMs: 25_000,
   });
   expect(await link.receive(fromFront(w, "handshake", { policy_revision: POLICY }))).toEqual({ kind: "handshake", state: "agreed", replied: true });
@@ -110,10 +120,14 @@ async function submit(w: World, content: Uint8Array, over: { expiresAt?: number;
   return { jobId, ref, expiresAt, requestDigest: envelope.header.body_digest, inbound };
 }
 
-const readerOf = (w: World) => createSourceReader({ ledger: w.ledger, link: () => w.current, intakeOpen: () => w.intakeOpen, elapsed: () => w.elapsed });
+const readerOf = (w: World, ledger: Pick<Ledger, "frontDoorInputSource"> = w.ledger) =>
+  createSourceReader({ ledger, link: () => w.current, intakePermit: () => (w.intakeOpen ? w.permit : null), elapsed: () => w.elapsed });
 const fetches = (w: World) => w.sent.filter((e) => e.header.action === "source_fetch").map((e) => askedOf(e).offset);
 
 // 시험 소비자: 합성 한 건을 기대 바이트와 대조하고 지운다. 결과의 종류만 돌려준다.
+// 부른 쪽이 받은 원문 바이트 수(complete가 아니면 0).
+const deliveredBytes = (result: SourceRead): number => (result.kind === "complete" ? result.bytes.length : 0);
+
 function consume(result: SourceRead, expected: Uint8Array): string {
   if (result.kind !== "complete") return result.kind === "unknown" ? `unknown:${result.cause}` : result.kind === "rejected" ? `rejected:${result.fault}` : result.kind;
   const same = result.bytes.length === expected.length && result.bytes.every((b, i) => b === expected[i]);
@@ -273,6 +287,107 @@ test("만료: 원문 만료 1ms 전에는 조립하고, 정각에는 묻지 않�
   expect(fetches(late)).toEqual([0, CHUNK]);
 });
 
+test("대기 기한: 조각의 기다림은 원문의 남은 수명(장부 시계)과 남은 예산 중 이른 쪽이다. 둘째 답이 오지 않으면 원문 만료 정각에 기다림이 끝나고 받은 조각을 버린다", async () => {
+  const w = world();
+  const timers: { ms: number; fire: () => void }[] = [];
+  const record: Timer = (ms, fire) => {
+    timers.push({ ms, fire });
+    return () => {};
+  };
+  await connect(w, (f, ww) => (askedOf(f).offset === 0 ? reply(ww, f, sourcePieceOf(FULL_SOURCE, 0)) : undefined), record);
+  const input = await submit(w, FULL_SOURCE);
+  w.now = input.expiresAt - 1;
+  const from = timers.length;
+  let settled = false;
+  const pending = readerOf(w)
+    .read(input.jobId)
+    .finally(() => {
+      settled = true;
+    });
+  while (timers.length < from + 2) await Bun.sleep(1);
+  // 남은 수명 1ms가 예산(30초)과 링크 상한(25초)보다 짧다.
+  expect(timers.slice(from).map((t) => t.ms)).toEqual([1, 1]);
+  expect(fetches(w)).toEqual([0, CHUNK]);
+  await Bun.sleep(5);
+  expect(settled).toBe(false);
+  // 만료 정각에 둘째 기다림의 타이머가 끝난다: 다음 확인이 장부의 근거 없음을 보고, 첫 조각을 지운 채 끝낸다(새 묻기 없음).
+  w.now = input.expiresAt;
+  timers[from + 1]!.fire();
+  const result = await pending;
+  expect(consume(result, FULL_SOURCE)).toBe("no_source");
+  expect(fetches(w)).toEqual([0, CHUNK]);
+
+  // 예산 쪽이 이르면 그 값이다. 경과 시간이 예산에 닿으면 기다림이 끝나고 묻지 않는다.
+  const b = world();
+  const budgetTimers: { ms: number; fire: () => void }[] = [];
+  await connect(b, () => undefined, (ms, fire) => {
+    budgetTimers.push({ ms, fire });
+    return () => {};
+  });
+  const other = await submit(b, FULL_SOURCE);
+  const waiting = readerOf(b).read(other.jobId, { deadlineMs: 1_000 });
+  while (budgetTimers.length < 1) await Bun.sleep(1);
+  expect(budgetTimers.map((t) => t.ms)).toEqual([1_000]);
+  b.elapsed = 1_000;
+  budgetTimers[0]!.fire();
+  expect(consume(await waiting, FULL_SOURCE)).toBe("unknown:budget");
+  expect(fetches(b)).toEqual([0]);
+
+  // 남은 시간이 0이면(소수 밀리초 예산) 1ms 요청도 만들지 않는다.
+  const s = stubWorld((a) => piece(a, sourcePieceOf(SOURCE_CONTENT, 0)));
+  expect(consume(await s.reader.read(s.inputJobId, { deadlineMs: 0.5 }), SOURCE_CONTENT)).toBe("unknown:budget");
+  expect(s.calls()).toBe(0);
+});
+
+test("접수 허가 세대: 같은 링크에서 조각을 기다리는 사이 허가가 버려졌다 다시 나면(정지 뒤 풀림, 열림 값은 그대로 true) 예전 시도는 전달 0이고 새 시도는 위치 0부터 묻는다", async () => {
+  const w = world();
+  let renewed = false;
+  await connect(w, (f, ww) => {
+    if (!renewed) {
+      renewed = true;
+      ww.permit = {};
+    }
+    return reply(ww, f, sourcePieceOf(FULL_SOURCE, askedOf(f).offset));
+  });
+  const input = await submit(w, FULL_SOURCE);
+  const link = w.current;
+  const first = await readerOf(w).read(input.jobId);
+  expect(deliveredBytes(first)).toBe(0);
+  expect(consume(first, FULL_SOURCE)).toBe("unknown:intake_closed");
+  expect(fetches(w)).toEqual([0]);
+  expect(w.current).toBe(link);
+  w.sent.length = 0;
+  expect(consume(await readerOf(w).read(input.jobId), FULL_SOURCE)).toBe("complete");
+  expect(fetches(w)).toEqual([0, CHUNK]);
+});
+
+test("마지막 재확인: 답 직후 첫 장부 읽기는 만료 1ms 전, 다음 읽기는 만료 정각이면 다 모은 바이트를 내지 않는다(답 뒤 읽기 2회, 반환 바이트 0)", async () => {
+  const w = world();
+  let answered = false;
+  let expiresAt = 0;
+  await connect(w, (f, ww) => {
+    answered = true;
+    // 답 뒤 첫 장부 시계 읽기만 만료 1ms 전이고, 그 뒤는 만료 정각이다.
+    ww.clockQueue.push(expiresAt - 1);
+    ww.now = expiresAt;
+    return reply(ww, f, sourcePieceOf(SOURCE_CONTENT, askedOf(f).offset));
+  });
+  const input = await submit(w, SOURCE_CONTENT);
+  expiresAt = input.expiresAt;
+  let reads = 0;
+  const counting: Pick<Ledger, "frontDoorInputSource"> = {
+    frontDoorInputSource: (query) => {
+      if (answered) reads += 1;
+      return w.ledger.frontDoorInputSource(query);
+    },
+  };
+  const result = await readerOf(w, counting).read(input.jobId);
+  expect(reads).toBe(2);
+  expect(deliveredBytes(result)).toBe(0);
+  expect(consume(result, SOURCE_CONTENT)).toBe("no_source");
+  expect(fetches(w)).toEqual([0]);
+});
+
 test("재개방: 서명된 제출을 queued로 받은 장부를 닫고 같은 SQLite를 다시 열면, request_digest로는 같은 작업 결과, 원문 digest로는 새 연결에서 조립이 성공한다. 같은 길이 한 바이트 변조와 바뀐 지문의 재제출로는 조립하지 않는다", async () => {
   const w = world();
   await connect(w, serve(SOURCE_CONTENT));
@@ -289,7 +404,7 @@ test("재개방: 서명된 제출을 queued로 받은 장부를 닫고 같은 SQ
 
   expect(ledgerAnswers(w.ledger).jobStatus({ job_id: input.jobId, action: "input_submit", request_digest: input.requestDigest })).toEqual({ state: "confirmed", result: { outcome: "queued" } });
   const source = w.ledger.frontDoorInputSource({ sender: "front-door", inputJobId: input.jobId });
-  expect(source).toEqual({ known: true, value: { inputJobId: input.jobId, ref: input.ref, digest: sourceDigestOf(SOURCE_CONTENT), expiresAt: input.expiresAt } });
+  expect(source).toEqual({ known: true, value: { inputJobId: input.jobId, ref: input.ref, digest: sourceDigestOf(SOURCE_CONTENT), expiresAt: input.expiresAt, checkedAt: w.now } });
   await connect(w, serve(SOURCE_CONTENT));
   expect(consume(await readerOf(w).read(input.jobId), SOURCE_CONTENT)).toBe("complete");
 
@@ -327,29 +442,63 @@ test("지문 없는 입력: 판 16 전에 queued된 입력은 올린 뒤에도 �
   expect(consume(await readerOf(w).read(jobId), SOURCE_CONTENT)).toBe("complete");
 });
 
-test("사본 없음: 다 모은 원문의 표식이 장부 파일·WAL·감독이 실은 봉투에 없다. 요청기는 기록 포트가 없다", async () => {
+test("사본 없음: 성공·거절 경로 모두에서 합성 표식(평문, 조각의 base64url 표기)이 열린 장부 파일·WAL, 닫은 뒤의 파일, 시험 결과 폴더, 감독이 실은 봉투, 로그·예외·결과 값에 없다. 요청기는 기록 포트가 없다", async () => {
   const marker = `synthetic-marker-${randomBytes(8).toString("hex")}`;
   const content = new TextEncoder().encode(JSON.stringify({ v: 1, request: marker, quoted: [marker] }));
+  // 현관이 실은 조각 표기 그대로와, 표식이 base64url 안에서 놓일 수 있는 세 정렬의 안쪽 표기.
+  const forms = [marker, Buffer.from(content).toString("base64url"), ...[0, 1, 2].map((k) => Buffer.from(`${"x".repeat(k)}${marker}`).toString("base64url").slice(4, -4))];
+  const leaks = (text: string) => forms.filter((form) => text.includes(form));
+  const tampered = Uint8Array.from(content);
+  tampered[0] = 0x20;
+
+  const methods = ["log", "info", "warn", "error", "debug", "trace"] as const;
+  const saved = methods.map((m) => console[m]);
+  const logged: string[] = [];
+  for (const m of methods) console[m] = (...args: unknown[]) => void logged.push(args.map((a) => (typeof a === "string" ? a : Bun.inspect(a))).join(" "));
   const w = world();
-  await connect(w, serve(content));
-  const input = await submit(w, content);
-  expect(consume(await readerOf(w).read(input.jobId), content)).toBe("complete");
-  const b64 = Buffer.from(content).toString("base64url").slice(0, 24);
-  // 열린 장부의 WAL을 먼저 보고, 닫아 체크포인트한 뒤 본체를 다시 본다.
-  const wal = `${w.path}-wal`;
-  if (existsSync(wal)) expect(readFileSync(wal).toString("latin1").includes(marker)).toBe(false);
-  w.ledger.close();
-  for (const file of [w.path, wal, `${w.path}-journal`]) {
-    if (!existsSync(file)) continue;
-    const bytes = readFileSync(file).toString("latin1");
-    expect(bytes.includes(marker), file).toBe(false);
-    expect(bytes.includes(b64), file).toBe(false);
+  const outcomes: string[] = [];
+  const thrown: string[] = [];
+  try {
+    await connect(w, serve(content));
+    const input = await submit(w, content);
+    expect(consume(await readerOf(w).read(input.jobId), content)).toBe("complete");
+    // 거절 경로: 같은 길이에서 한 바이트 바뀐 원문(표식은 그대로)은 지문 대조에서 버린다. 줄 수 없음과 예외도 본다.
+    await connect(w, serve(tampered));
+    const refused = await readerOf(w).read(input.jobId);
+    expect(consume(refused, content)).toBe("rejected:digest_mismatch");
+    outcomes.push(JSON.stringify(refused));
+    await connect(w, (f, ww) => reply(ww, f, { state: "unavailable" }));
+    const unavailable = await readerOf(w).read(input.jobId);
+    expect(unavailable.kind).toBe("unavailable");
+    outcomes.push(JSON.stringify(unavailable));
+    await readerOf(w)
+      .read("not-a-uuid")
+      .catch((error: unknown) => thrown.push(String(error), (error as Error).stack ?? ""));
+    expect(thrown.length).toBe(2);
+
+    // 열린 장부의 본체와 WAL부터 본다(체크포인트 때 WAL이 사라지면 그 안에만 있던 표기를 놓친다).
+    const wal = `${w.path}-wal`;
+    expect(existsSync(wal)).toBe(true);
+    for (const file of [w.path, wal]) expect(leaks(readFileSync(file).toString("latin1")), `열린 ${file}`).toEqual([]);
+  } finally {
+    methods.forEach((m, i) => {
+      console[m] = saved[i]!;
+    });
   }
-  for (const envelope of w.sent) expect(JSON.stringify(envelope).includes(marker)).toBe(false);
+  w.ledger.close();
+  // 시험 결과 폴더(이 시험의 장부가 있는 임시 폴더) 전체.
+  const walk = (dir: string): string[] => readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? walk(join(dir, name)) : [join(dir, name)]));
+  const files = walk(dirname(w.path));
+  expect(files.length).toBeGreaterThan(0);
+  for (const file of files) expect(leaks(readFileSync(file).toString("latin1")), file).toEqual([]);
+  for (const envelope of w.sent) expect(leaks(JSON.stringify(envelope))).toEqual([]);
+  expect(leaks(logged.join("\n"))).toEqual([]);
+  expect(leaks(thrown.join("\n"))).toEqual([]);
+  expect(leaks(outcomes.join("\n"))).toEqual([]);
   const raw = new Database(w.path, { readonly: true });
   try {
     const columns = (raw.query("SELECT name FROM pragma_table_info('inputs')").all() as { name: string }[]).map((c) => c.name);
-    expect(columns).toEqual(["request_id", "seq", "source", "source_ref", "source_expires_at", "received_at", "cancelled_at", "source_digest"]);
+    expect(columns).toEqual(["request_id", "seq", "source", "source_ref", "source_expires_at", "received_at", "cancelled_at", "source_digest", "source_forgotten"]);
   } finally {
     raw.close();
   }
@@ -357,16 +506,19 @@ test("사본 없음: 다 모은 원문의 표식이 장부 파일·WAL·감독�
 
 // ---- 요청기의 방어(실제 링크가 계약으로 먼저 거르는 것을 포트 대역으로) ----
 
+const PERMIT = Object.freeze({});
+
 function stubWorld(answer: (asked: SourceFetch, call: number) => SourcePieceOutcome, evidence?: FrontDoorInputSource | null) {
   const inputJobId = uuid();
-  const value = evidence === undefined ? { inputJobId, ref: `originals/${uuid()}`, digest: sourceDigestOf(SOURCE_CONTENT), expiresAt: NOW + HOUR } : evidence;
+  const value: FrontDoorInputSource | null =
+    evidence === undefined ? { inputJobId, ref: `originals/${uuid()}`, digest: sourceDigestOf(SOURCE_CONTENT), expiresAt: NOW + HOUR, checkedAt: NOW } : evidence;
   let calls = 0;
   const link = {
     handshake: () => "agreed",
     fetchSourcePiece: async (asked: SourceFetch) => answer(asked, calls++),
   } as unknown as FrontDoorLink;
-  const reader = createSourceReader({ ledger: { frontDoorInputSource: () => ({ known: true, value }) }, link: () => link, intakeOpen: () => true, elapsed: () => 0 });
-  return { inputJobId, value, reader };
+  const reader = createSourceReader({ ledger: { frontDoorInputSource: () => ({ known: true, value }) }, link: () => link, intakePermit: () => PERMIT, elapsed: () => 0 });
+  return { inputJobId, value, reader, calls: () => calls };
 }
 const piece = (asked: SourceFetch, p: SourceChunkReply["piece"], over: Partial<SourceChunkReply> = {}): SourcePieceOutcome => ({ answered: true, reply: { in_reply_to: uuid(), ...asked, piece: p, ...over } });
 
@@ -389,27 +541,73 @@ test("방어: 다른 원문·위치·크기의 조각, 넘치거나 덜 찬 조�
   (s.value as FrontDoorInputSource).digest = sourceDigestOf(notJson);
   expect(consume(await s.reader.read(s.inputJobId), notJson)).toBe("rejected:content_malformed");
 
-  const unreadable = createSourceReader({ ledger: { frontDoorInputSource: () => ({ known: false, reason: "closed" }) }, link: () => undefined, intakeOpen: () => true, elapsed: () => 0 });
+  const unreadable = createSourceReader({ ledger: { frontDoorInputSource: () => ({ known: false, reason: "closed" }) }, link: () => undefined, intakePermit: () => PERMIT, elapsed: () => 0 });
   expect(consume(await unreadable.read(uuid()), SOURCE_CONTENT)).toBe("unknown:ledger");
-  const throwing = createSourceReader({ ledger: { frontDoorInputSource: () => { throw new Error("x"); } }, link: () => undefined, intakeOpen: () => true, elapsed: () => 0 });
+  const throwing = createSourceReader({ ledger: { frontDoorInputSource: () => { throw new Error("x"); } }, link: () => undefined, intakePermit: () => PERMIT, elapsed: () => 0 });
   expect(consume(await throwing.read(uuid()), SOURCE_CONTENT)).toBe("unknown:ledger");
   await expect(throwing.read("not-a-uuid")).rejects.toThrow(TypeError);
 });
 
 // ---- 운영 호출처 0 ----
 
+// 요청기와 링크의 원문 묻기를 값으로 다루는 자리를 찾는 작은 검사기. 허용된 자리(링크의 선언·구현, 기동의 감싸기, 요청기의 정의·호출) 밖에서
+// fetchSourcePiece·createSourceReader라는 이름이 코드 줄에 나오면 그 줄을 낸다. 호출 꼴만 세면 별칭(const ask = link.fetchSourcePiece)·구조
+// 분해·괄호 접근을 놓친다. 줄 첫머리가 //인 주석 줄만 건너뛰고, 허용된 줄도 정해진 파일에서 한 번씩만 받는다.
+const SOURCE_NAMES = /\b(?:fetchSourcePiece|createSourceReader)\b/;
+const ALLOWED_SOURCE_REFERENCES: Readonly<Record<string, readonly string[]>> = {
+  "src/supervisor/frontdoor/link.ts": ["fetchSourcePiece(asked: SourceFetch, options?: SourceFetchOptions): Promise<SourcePieceOutcome>;", "async fetchSourcePiece(asked, options = {}) {"],
+  "src/supervisor/frontdoor/sources.ts": ["export function createSourceReader(deps: SourceReaderDeps): SourceReader {", "outcome = await link.fetchSourcePiece(asked, { waitMs, signal });"],
+  "src/supervisor/runtime/boot.ts": ["fetchSourcePiece: (asked, options) => link.fetchSourcePiece(asked, options),"],
+};
+
+function strayReferences(file: string, text: string): string[] {
+  const allowed = [...(ALLOWED_SOURCE_REFERENCES[file] ?? [])];
+  const stray: string[] = [];
+  text.split("\n").forEach((line, i) => {
+    const code = line.trim();
+    if (code.startsWith("//") || !SOURCE_NAMES.test(code)) return;
+    const at = allowed.indexOf(code);
+    if (at >= 0) allowed.splice(at, 1);
+    else stray.push(`${file}:${i + 1}: ${code}`);
+  });
+  return stray;
+}
+
+test("검사기: 허용된 자리 밖의 값 참조는 별칭·구조 분해·괄호 접근·팩터리 별칭까지 거절하고, 주석 줄과 허용된 줄(파일마다 한 번)은 받는다", () => {
+  const probe = (text: string) => strayReferences("src/supervisor/runtime/probe.ts", text);
+  for (const text of [
+    "const ask = link.fetchSourcePiece;",
+    "const { fetchSourcePiece: ask } = link;",
+    "const { fetchSourcePiece } = current();",
+    'const ask = link["fetchSourcePiece"];',
+    "const ask = link.fetchSourcePiece.bind(link);",
+    "const make = createSourceReader;",
+    'import { createSourceReader as make } from "../frontdoor/sources.ts";',
+    "const reader = createSourceReader(deps);",
+    "fetchSourcePiece: (asked, options) => link.fetchSourcePiece(asked, options),",
+  ]) {
+    expect(probe(text), text).toHaveLength(1);
+  }
+  expect(probe("// fetchSourcePiece는 여기서 부르지 않는다")).toEqual([]);
+  expect(probe("const x = 1; // fetchSourcePiece")).toHaveLength(1);
+  const wrapper = "    fetchSourcePiece: (asked, options) => link.fetchSourcePiece(asked, options),";
+  expect(strayReferences("src/supervisor/runtime/boot.ts", wrapper)).toEqual([]);
+  expect(strayReferences("src/supervisor/runtime/boot.ts", `${wrapper}\n${wrapper}`)).toHaveLength(1);
+});
+
 test("운영 호출처가 없다: src에서 요청기를 import하거나 만드는 곳이 없고, fetchSourcePiece는 링크·조립의 감싸기·요청기에서만 부른다. 기동·복원·입력 접수는 원문을 묻지 않는다", async () => {
   const sources = await list("src/**/*.ts");
   const importers: string[] = [];
-  const callers: string[] = [];
+  const stray: string[] = [];
   for (const file of sources) {
     const text = await readText(file);
-    const sameFolder = file.startsWith("src/supervisor/frontdoor/") && /from\s+"\.\/sources\.ts"/.test(text);
-    if (file !== "src/supervisor/frontdoor/sources.ts" && (/from\s+"[^"]*frontdoor\/sources\.ts"/.test(text) || sameFolder || text.includes("createSourceReader("))) importers.push(file);
-    if (/\.fetchSourcePiece\(/.test(text)) callers.push(file);
+    // 따옴표 종류·확장자 생략·동적 import도 같은 경로 표기로 본다.
+    const sameFolder = file.startsWith("src/supervisor/frontdoor/") && /["'`]\.\/sources(?:\.ts)?["'`]/.test(text);
+    if (file !== "src/supervisor/frontdoor/sources.ts" && (/["'`][^"'`]*frontdoor\/sources(?:\.ts)?["'`]/.test(text) || sameFolder)) importers.push(file);
+    stray.push(...strayReferences(file, text));
   }
   expect(importers).toEqual([]);
-  expect(callers.sort()).toEqual(["src/supervisor/frontdoor/sources.ts", "src/supervisor/runtime/boot.ts"]);
+  expect(stray).toEqual([]);
   const boot = await readText("src/supervisor/runtime/boot.ts");
   expect(boot.match(/\.fetchSourcePiece\(/g)).toHaveLength(1);
   expect(boot).toContain("fetchSourcePiece: (asked, options) => link.fetchSourcePiece(asked, options),");

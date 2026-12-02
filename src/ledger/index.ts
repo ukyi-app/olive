@@ -38,6 +38,7 @@ export {
   type FrontDoorForgetInput,
   type FrontDoorInputCancelInput,
   type FrontDoorInputSource,
+  type FrontDoorInputSourceRead,
   type FrontDoorInputSubmitInput,
   FRONTDOOR_PREPARED_KINDS,
   type FrontDoorPrepared,

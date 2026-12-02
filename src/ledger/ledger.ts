@@ -771,14 +771,20 @@ export interface FrontDoorInputSubmitInput {
   now: number;
 }
 
-// 원문 조회의 근거 하나(frontDoorInputSource): 현관이 queued로 확정한 입력의 원문 참조·원문 digest·지금의 유효 만료. 감독이 그 현관에
-// 원문을 묻고 받은 바이트를 대조할 때만 쓴다. 원문 자체는 장부에 없다.
+// 원문 조회의 근거 하나(frontDoorInputSource): 현관이 queued로 확정한 입력의 원문 참조·원문 digest·지금의 유효 만료와, 그 판정에 쓴 장부
+// 시각(checkedAt). 감독이 그 현관에 원문을 묻고 받은 바이트를 대조할 때만 쓴다. 원문 자체는 장부에 없다. 남은 수명은
+// expiresAt − checkedAt(1 이상)이다: 요청기가 조각 대기를 원문 만료에서 끊을 때 쓴다.
 export interface FrontDoorInputSource {
   inputJobId: string;
   ref: string;
   digest: string;
   expiresAt: number;
+  checkedAt: number;
 }
+
+// frontDoorInputSource의 답. 장부 읽기의 모름에 더해, 이 조회가 믿을 장부 시각을 얻지 못한 모름(clock_unavailable)이 있다. 이 모름은
+// 장부를 고장으로 표시하지 않는다(장부 자체는 읽을 수 있다).
+export type FrontDoorInputSourceRead = Read<FrontDoorInputSource | null> | { known: false; reason: "clock_unavailable" };
 
 // 현관 취소(input_cancel) 하나의 적용. jobId는 취소 자신의 작업 ID, inputJobId는 취소할 입력의 요청 ID다.
 export interface FrontDoorInputCancelInput {
@@ -4793,6 +4799,9 @@ export class Ledger {
         // 무관하게 장부 시계 이하로 당긴다.
         const at = Math.min(now, this.#ledgerNow());
         this.#db.query("UPDATE inputs SET source_expires_at = ? WHERE source_ref = ? AND source_expires_at > ?").run(at, ref, at);
+        // 원문 조회의 근거(판 16)는 만료와 따로 영구히 지운다. 만료만 당기면 감독이 다시 떠 공유 시계의 하한을 잃은 뒤(더 이른 장부 시계)
+        // 잊은 입력이 다시 근거가 된다. 원문을 묻지 않게 될 뿐이고 원 제출의 작업 결과(queued)는 그대로다.
+        if (this.#sourceDigestColumn) this.#db.query("UPDATE inputs SET source_digest = NULL, source_forgotten = 1 WHERE source_ref = ?").run(ref);
         return "recorded";
       }),
     );
@@ -5204,18 +5213,22 @@ export class Ledger {
     // 원문 digest(판 16)도 같은 규칙이다. 이미 적힌 지문이 다르면 되돌린다. 일반 접수로만 먼저 들어와 지문이 없는(NULL) 줄에는 지금
     // 검증한 제출의 지문을 이 트랜잭션에서 한 번 적는다: 그 줄은 아직 어떤 현관 작업의 결과도 아니라 덮어쓸 확정 결과가 없다. 이미
     // 확정된 현관 입력은 #applyFrontDoor가 existing·conflict로 먼저 끝내므로 여기에 오지 않는다(그 지문은 바뀌지 않는다).
-    const digestColumn = this.#sourceDigestColumn ? ", source_digest" : "";
+    const digestColumn = this.#sourceDigestColumn ? ", source_digest, source_forgotten" : "";
     const existing = this.#db.query(`SELECT source, source_ref, source_expires_at${digestColumn} FROM inputs WHERE request_id = ?`).get(requestId) as {
       source: string;
       source_ref: string;
       source_expires_at: number;
       source_digest?: string | null;
+      source_forgotten?: number;
     } | null;
     if (existing !== null) {
       if (existing.source !== source || existing.source_ref !== ref.ref || existing.source_expires_at !== ref.expiresAt) throw new Refuse("reference_mismatch");
       if (this.#sourceDigestColumn) {
         if (existing.source_digest !== null && existing.source_digest !== ref.digest) throw new Refuse("reference_mismatch");
-        if (existing.source_digest === null) this.#db.query("UPDATE inputs SET source_digest = ? WHERE request_id = ? AND source_digest IS NULL").run(ref.digest, requestId);
+        // 잊은 줄(표식)에는 붙이지 않는다: 원문을 다시 묻게 된다.
+        if (existing.source_digest === null && existing.source_forgotten === 0) {
+          this.#db.query("UPDATE inputs SET source_digest = ? WHERE request_id = ? AND source_digest IS NULL AND source_forgotten = 0").run(ref.digest, requestId);
+        }
       }
       return "queued";
     }
@@ -5233,27 +5246,38 @@ export class Ledger {
   }
 
   // 원문 조회의 근거 한 건(D-232). 현관(sender)이 보낸 입력(inputJobId)이 그 현관의 input_submit으로 queued 확정됐고, 입력 줄에 원문
-  // digest가 있고, 취소되지 않았고, 원문 만료가 장부 시계보다 뒤일 때만 그 참조·digest·만료를 낸다. 그 밖(모르는 입력, 다른 현관,
-  // refused, 판 16 전의 입력, 취소, 만료 정각)은 null이다. 읽지 못하면 모름(known: false)이다.
+  // digest가 있고, 잊지 않았고, 취소되지 않았고, 원문 만료가 장부 시계보다 뒤일 때만 그 참조·digest·만료와 판정 시각을 낸다. 그 밖(모르는
+  // 입력, 다른 현관, refused, 판 16 전의 입력, 취소, 잊음, 만료 정각)은 null이다. 읽지 못하면 모름(known: false)이다.
   // 함정: 만료는 부를 때마다 장부에서 다시 읽는다. 잊기(applyFrontDoorForget)가 같은 참조의 만료를 당기므로 앞서 읽은 값을 쓰면 잊은
   // 원문을 받아 쓴다. 판 16 전 판 목록으로 연 장부는 칸을 읽는 SQL을 보내지 않고 null이다.
-  frontDoorInputSource(query: { sender: string; inputJobId: string }): Read<FrontDoorInputSource | null> {
+  // 함정: 시각은 #ledgerNow를 쓰지 않는다. 그 함수는 무효 시각을 "모든 기한이 지남"으로 바꿔, 유효한 입력을 근거 없음(null)으로 확정한다.
+  // 여기서는 시계를 한 번 읽어 무효·던짐이면 clock_unavailable(다시 물을 수 있는 모름)이다.
+  frontDoorInputSource(query: { sender: string; inputJobId: string }): FrontDoorInputSourceRead {
     const v = exact(query, ["sender", "inputJobId"], "frontDoorInputSource");
     const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
     const inputJobId = str(v.inputJobId, UUID, "inputJobId");
+    if (this.#closed) return { known: false, reason: "closed" };
+    let checkedAt: unknown;
+    try {
+      checkedAt = this.#clock();
+    } catch {
+      return { known: false, reason: "clock_unavailable" };
+    }
+    if (!Number.isSafeInteger(checkedAt) || (checkedAt as number) <= 0) return { known: false, reason: "clock_unavailable" };
+    const at = checkedAt as number;
     return this.#read(() => {
       if (!this.#frontDoorJobs || !this.#sourceDigestColumn) return null;
       const row = this.#db
         .query(
           `SELECT i.source_ref, i.source_digest, i.source_expires_at FROM frontdoor_received_jobs r JOIN inputs i ON i.request_id = r.job_id
            WHERE r.sender = ? AND r.job_id = ? AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued'
-             AND i.source_digest IS NOT NULL AND i.cancelled_at IS NULL AND i.source_expires_at > ?`,
+             AND i.source_digest IS NOT NULL AND i.source_forgotten = 0 AND i.cancelled_at IS NULL AND i.source_expires_at > ?`,
         )
-        .get(sender, inputJobId, this.#ledgerNow()) as { source_ref: string; source_digest: string; source_expires_at: number } | null;
+        .get(sender, inputJobId, at) as { source_ref: string; source_digest: string; source_expires_at: number } | null;
       if (row === null) return null;
       // 꼴이 틀린 줄은 근거로 쓰지 않는다(닫힌 쪽). 지문은 판 16의 CHECK가, 참조는 쓰기의 검사가 이미 막는다.
       if (!SOURCE_REF.test(row.source_ref) || !SHA256.test(row.source_digest)) return null;
-      return { inputJobId, ref: row.source_ref, digest: row.source_digest, expiresAt: safe(row.source_expires_at, "inputs.source_expires_at") };
+      return { inputJobId, ref: row.source_ref, digest: row.source_digest, expiresAt: safe(row.source_expires_at, "inputs.source_expires_at"), checkedAt: at };
     });
   }
 

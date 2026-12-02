@@ -8,11 +8,12 @@
 // 함정: 운영 호출처가 아직 없다. 부를 자리는 O09 세션 전달의 주입 직전이고, 그때 인증된 지금 세션과 입력 한 건을 묶고 전달 직전에
 // 만료·잊음·세션 교체를 다시 본다. 기동·복원·입력 접수에서 부르지 않는다(test/supervisor/frontdoor/sources.test.ts가 지킨다).
 import { isInputContent, limits, type SourceFetch, sourceDigestOf } from "../../contract/v2/index.ts";
-import type { FrontDoorInputSource, Read } from "../../ledger/index.ts";
+import type { FrontDoorInputSource, FrontDoorInputSourceRead } from "../../ledger/index.ts";
 import { FRONT_DOOR_PEER, type FrontDoorLink, type SourcePieceOutcome } from "./link.ts";
 
 // 조립 한 번의 예산(경과 시간). 시작부터 이만큼이 지나면 남은 조각을 묻지 않고 모름으로 끝낸다. 부르는 쪽의 시한이 더 짧으면 그 값을
-// 쓴다. 재시도도 이 예산 안에서만 하고, 원문 만료는 이 예산과 따로 장부가 매번 본다(어느 쪽도 다른 쪽을 늘리지 않는다).
+// 쓴다. 재시도도 이 예산 안에서만 하고, 원문 만료는 이 예산과 따로 장부가 매번 본다(어느 쪽도 다른 쪽을 늘리지 않는다). 조각 하나의
+// 기다림은 남은 예산과 원문의 남은 수명 중 이른 쪽에서 끝난다.
 export const SOURCE_ASSEMBLY_BUDGET_MS = 30_000;
 
 // 한 위치를 묻는 최대 횟수(첫 묻기 포함). 답이 늦은 위치를 예산 안에서 다시 묻되, 바로 시간 초과를 돌려주는 연결에서 예산이 끝날 때까지
@@ -23,15 +24,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 // 장부 읽기 포트. 장부의 Ledger가 그대로 맞는다.
 export interface SourceLedger {
-  frontDoorInputSource(query: { sender: string; inputJobId: string }): Read<FrontDoorInputSource | null>;
+  frontDoorInputSource(query: { sender: string; inputJobId: string }): FrontDoorInputSourceRead;
 }
 
 export interface SourceReaderDeps {
   readonly ledger: SourceLedger;
   // 지금 붙은 현관 연결(없으면 undefined). 연결마다 새 FrontDoorLink가 생기므로 부를 때마다 고른다.
   readonly link: () => FrontDoorLink | undefined;
-  // 감독의 접수가 지금 열렸는가(접수 문의 값). 던지면 닫힌 것으로 본다.
-  readonly intakeOpen: () => boolean;
+  // 지금의 접수 허가(닫혔으면 null). 같은 허가 동안은 같은 객체이고, 허가가 버려졌다 다시 나면 다른 객체여야 한다(예: 허가를 낸 복원기).
+  // 던지면 닫힌 것으로 본다. 함정: 불리언으로 받으면 기다리는 사이 닫혔다 다시 열린 접수를 같은 허가로 착각해 예전 시도를 잇는다.
+  readonly intakePermit: () => object | null;
   // 경과 시간 시계(밀리초, 뒤로 가지 않는다). 조립 예산에만 쓴다. 원문 만료는 장부 시계로 장부가 본다.
   readonly elapsed: () => number;
 }
@@ -44,7 +46,7 @@ export type SourceFault = (typeof SOURCE_FAULTS)[number];
 
 // complete만 원문이다. bytes는 부른 쪽이 쓰고 버린다(이 모듈은 사본을 두지 않는다).
 // unavailable: 현관이 확정한 "줄 수 없음". no_source: 장부에 지금 유효한 근거가 없다(모르는 입력, refused, 판 16 전 입력, 취소, 만료 정각
-// 이후, 잊기로 당겨진 만료). 모름(unknown)과 거절(rejected)에는 바이트가 없다.
+// 이후, 잊음). 모름(unknown)과 거절(rejected)에는 바이트가 없다.
 export type SourceRead =
   | { readonly kind: "complete"; readonly bytes: Uint8Array }
   | { readonly kind: "unavailable" }
@@ -69,22 +71,28 @@ const rejected = (fault: SourceFault): SourceRead => ({ kind: "rejected", fault 
 export function createSourceReader(deps: SourceReaderDeps): SourceReader {
   // 장부의 지금 근거. 부를 때마다 읽는다: 잊기가 같은 참조의 만료를 당기므로 앞서 읽은 만료를 쓰면 잊은 원문을 받아 쓴다.
   function evidence(inputJobId: string): FrontDoorInputSource | SourceRead {
-    let read: Read<FrontDoorInputSource | null>;
+    let read: FrontDoorInputSourceRead;
     try {
       read = deps.ledger.frontDoorInputSource({ sender: FRONT_DOOR_PEER, inputJobId });
     } catch {
       return unknown("ledger");
     }
+    // 장부가 믿을 시각을 얻지 못한 조회(clock_unavailable)도 모름이다. 근거 없음(no_source)으로 바꾸지 않는다.
     if (!read.known) return unknown("ledger");
-    return read.value === null ? { kind: "no_source" } : read.value;
+    if (read.value === null) return { kind: "no_source" };
+    const { expiresAt, checkedAt } = read.value;
+    // 남은 수명을 잴 수 없는 근거는 쓰지 않는다(모름).
+    if (!Number.isSafeInteger(expiresAt) || !Number.isSafeInteger(checkedAt) || expiresAt <= checkedAt) return unknown("ledger");
+    return read.value;
   }
   const isEvidence = (value: FrontDoorInputSource | SourceRead): value is FrontDoorInputSource => !Object.hasOwn(value, "kind");
 
-  function intakeOpen(): boolean {
+  function permit(): object | null {
     try {
-      return deps.intakeOpen() === true;
+      const value = deps.intakePermit();
+      return typeof value === "object" && value !== null ? value : null;
     } catch {
-      return false;
+      return null;
     }
   }
 
@@ -96,12 +104,14 @@ export function createSourceReader(deps: SourceReaderDeps): SourceReader {
       const end = start + deadline;
       const signal = options.signal;
 
-      // 시작할 때 근거·연결을 고정한다. 정지 뒤 풀림이나 재접속은 다른 시도다: 연결이 바뀌면 이 시도를 끝내고 다음 시도가 0부터 다시 묻는다.
+      // 시작할 때 근거·연결·접수 허가를 고정한다. 정지 뒤 풀림이나 재접속은 다른 시도다: 연결이나 허가가 바뀌면 이 시도를 끝내고 다음
+      // 시도가 0부터 다시 묻는다.
       const pinned = evidence(inputJobId);
       if (!isEvidence(pinned)) return pinned;
       const link = deps.link();
       if (link === undefined || link.handshake() !== "agreed") return unknown("disconnected");
-      if (!intakeOpen()) return unknown("intake_closed");
+      const granted = permit();
+      if (granted === null) return unknown("intake_closed");
 
       const parts: Uint8Array[] = [];
       const wipe = () => {
@@ -112,16 +122,16 @@ export function createSourceReader(deps: SourceReaderDeps): SourceReader {
         wipe();
         return result;
       };
-      // 다음 조각을 묻기 직전과 모든 await 뒤에 본다. 닫힌 접수에서 도착한 바이트는 쓰지 않는다.
-      const recheck = (): SourceRead | null => {
+      // 다음 조각을 묻기 직전과 모든 await 뒤에 본다. 닫힌 접수나 바뀐 허가에서 도착한 바이트는 쓰지 않는다. 통과하면 장부의 지금 근거다.
+      const recheck = (): FrontDoorInputSource | SourceRead => {
         if (signal?.aborted === true) return unknown("cancelled");
         if (deps.elapsed() >= end) return unknown("budget");
         if (deps.link() !== link || link.handshake() !== "agreed") return unknown("link_changed");
-        if (!intakeOpen()) return unknown("intake_closed");
+        if (permit() !== granted) return unknown("intake_closed");
         const now = evidence(inputJobId);
         if (!isEvidence(now)) return now;
         if (now.ref !== pinned.ref || now.digest !== pinned.digest) return { kind: "no_source" };
-        return null;
+        return now;
       };
 
       let offset = 0;
@@ -130,19 +140,23 @@ export function createSourceReader(deps: SourceReaderDeps): SourceReader {
       let attempts = 0;
       for (;;) {
         const before = recheck();
-        if (before !== null) return discard(before);
+        if (!isEvidence(before)) return discard(before);
         // 서로 다른 위치는 SOURCE_MAX_CHUNKS개까지다. 같은 위치의 재시도는 새 위치로 세지 않는다.
         if (positions >= limits.SOURCE_MAX_CHUNKS) return discard(rejected("too_many_chunks"));
+        // 이 묻기의 기다림: 남은 예산(경과 시간)과 원문의 남은 수명(장부 시계, 방금 읽은 근거) 중 이른 쪽. 0이면 묻지 않는다. 원문 만료에서
+        // 기다림이 끝나면 다음 확인이 장부의 null을 보고 받아 둔 조각을 지운다.
+        const waitMs = Math.floor(Math.min(end - deps.elapsed(), before.expiresAt - before.checkedAt));
+        if (!(waitMs > 0)) return discard(unknown("budget"));
         attempts += 1;
         const asked: SourceFetch = { input_job_id: inputJobId, source_ref: pinned.ref, source_digest: pinned.digest, offset };
         let outcome: SourcePieceOutcome;
         try {
-          outcome = await link.fetchSourcePiece(asked, { waitMs: Math.max(1, Math.floor(end - deps.elapsed())), signal });
+          outcome = await link.fetchSourcePiece(asked, { waitMs, signal });
         } catch {
           return discard(unknown("disconnected"));
         }
         const after = recheck();
-        if (after !== null) return discard(after);
+        if (!isEvidence(after)) return discard(after);
         if (!outcome.answered) {
           // 늦은 답은 새 묻기에 맞지 않는다(새 요청 ID). 같은 연결·같은 위치로 예산 안에서 다시 묻는다.
           if (outcome.cause === "timeout" && attempts < SOURCE_ATTEMPTS_PER_POSITION) continue;
@@ -187,7 +201,7 @@ export function createSourceReader(deps: SourceReaderDeps): SourceReader {
       if (!isInputContent(joined)) return drop(rejected("content_malformed"));
       // 다 모은 뒤 장부의 지금 기한·취소·잊음과 연결·접수를 다시 본다. 만료 정각이면 여기서 버린다.
       const last = recheck();
-      if (last !== null) return drop(last);
+      if (!isEvidence(last)) return drop(last);
       return { kind: "complete", bytes: joined };
     },
   };
