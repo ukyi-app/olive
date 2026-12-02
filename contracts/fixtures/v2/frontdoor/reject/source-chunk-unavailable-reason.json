@@ -1,0 +1,71 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/source-chunk-unavailable-reason",
+  "description": "줄 수 없음에 사유 칸(expired). 사유를 가르면 다른 대화의 입력이 있었는지가 샌다",
+  "status": "candidate",
+  "base": "accept/source-chunk-unavailable",
+  "changed": [
+    "message.body.piece.reason"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "unknown_field"
+  },
+  "keys": {
+    "front-door": "YjewtIfzfWngv75J9TBvD28UYuMfborkaVww0s4FNJI"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-0000000000c0": {
+        "action": "source_fetch",
+        "job": null,
+        "body": {
+          "input_job_id": "00000000-0000-4000-8000-000000000070",
+          "source_ref": "originals/00000000-0000-4000-8000-00000000007e",
+          "source_digest": "7b682c2aa6aeaeafe68efcbada04c2249d100f9e98a30c4f4652883eba2ff80c",
+          "offset": 0
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "0ec16ca6857a7cc19f9384968c65ff12ed0ab6ea52452dffe753e2df1bf283d1",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "source_chunk",
+      "request_id": "00000000-0000-4000-8000-0000000000c6",
+      "nonce": "000000000000000000000000000000c6"
+    },
+    "signature": "EJq8CtKSXMMuawA9Ef5I8SNT3Mgj3zrqX88IP1LUX4NpAinCct4Y8jFQ9qzsrN1Lqgox2hsZRIHm1aLUEmUmBw",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-0000000000c0",
+      "input_job_id": "00000000-0000-4000-8000-000000000070",
+      "source_ref": "originals/00000000-0000-4000-8000-00000000007e",
+      "source_digest": "7b682c2aa6aeaeafe68efcbada04c2249d100f9e98a30c4f4652883eba2ff80c",
+      "offset": 0,
+      "piece": {
+        "state": "unavailable",
+        "reason": "expired"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"source_chunk\",\"body_digest\":\"0ec16ca6857a7cc19f9384968c65ff12ed0ab6ea52452dffe753e2df1bf283d1\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000c6\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000c6\",\"sender\":\"front-door\"}"
+}

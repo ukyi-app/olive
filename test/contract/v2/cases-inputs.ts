@@ -3,13 +3,18 @@
 // (공통부 0x10대, 정지 묶음 0x20~0x3f).
 import type { Envelope } from "../../../src/contract/v2/contract.ts";
 import type { GenerationAuthorities } from "../../../src/contract/v2/generations.ts";
+import { sourceDigestOf } from "../../../src/contract/v2/sources.ts";
 import { accept, type Expect, type V2Case, type Variant, variant } from "./case-kit.ts";
 import { baseContext, type CaseContext, envelope, id, ISSUED, type Keys, nonceOf, UNKNOWN_GENERATIONS } from "./support.ts";
 
 const OK: Expect & { ok: true } = { ok: true, handshake_after: null };
 export const SUPERVISOR_GENERATIONS: GenerationAuthorities = { stop: { known: true, current: 7, prepared: null }, execution: { known: true, current: 3, prepared: null } };
+// 원문의 예: B-F05 공용 벡터(contracts/fixtures/v2/content/b-f05-input-v1.json)의 바이트. 제출의 digest가 이 바이트의 SHA-256이라
+// 표본만으로 제출(accept/input-submit) → 원문 묻기(accept/source-fetch) → 조각 답(accept/source-chunk)을 따라갈 수 있다. 벡터 파일과
+// 같은지는 sources.test.ts가 본다.
+export const SOURCE_CONTENT = new Uint8Array(Buffer.from("eyJ2IjoxLCJyZXF1ZXN0Ijoi65GYXG5cIuyFi1wiIiwicXVvdGVkIjpbIkEiLCLqsIAiXX0", "base64url"));
 // 원문 참조의 예. 만료는 받은 때부터 168시간(D-22)이다.
-export const SOURCE_REF_EXAMPLE = { ref: `originals/${id(0x7e)}`, digest: "b".repeat(64), expires_at: ISSUED + 168 * 3_600_000 };
+export const SOURCE_REF_EXAMPLE = { ref: `originals/${id(0x7e)}`, digest: sourceDigestOf(SOURCE_CONTENT), expires_at: ISSUED + 168 * 3_600_000 };
 export const INPUT_JOB = id(0x70);
 const CARD_JOB = id(0x7a);
 const PUBLICATION_JOB = id(0x7b);

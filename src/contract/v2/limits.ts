@@ -39,3 +39,14 @@ export const OBSERVATION_ALERTS_MAX = 16;
 export const OBSERVATION_ALERT_SERVICES_MAX = 16;
 // 작업 진행 보기의 입력 수. 넘는 입력은 현관이 최근 것부터 싣고 truncated로 알린다. 후보.
 export const OBSERVATION_INPUTS_MAX = 16;
+
+// 입력 원문 조회(source_fetch·source_chunk)의 크기(D-232). 후보 내용 조회의 상한(CANDIDATE_*, D-80의 1MiB)과 따로 둔다: 원문은 B-F05
+// 입력 자료 하나이고 그 바이트 상한이 64KiB라 선로 경계도 그 값에 맞춘다. 받는 쪽이 본문 해석에서 강제한다.
+// 원문 하나의 전체 바이트 상한. B-F05 입력 자료의 완성된 UTF-8 상한(65,536)과 같다. 위치(offset)는 이 값 미만이다.
+export const SOURCE_MAX_BYTES = 64 * 1024;
+// 조각 하나의 바이트 상한. 후보 조각과 같은 근거(base64url 4/3배 뒤에도 봉투 틀 안)로 고른 값이고, 마지막이 아닌 조각은 이 값을 꽉 채운다.
+export const SOURCE_CHUNK_MAX_BYTES = 32 * 1024;
+// 원문 하나를 이루는 서로 다른 위치의 최대 개수. 0부터 앞 조각의 끝에서만 이어 묻고 마지막 밖의 조각이 꽉 차므로 둘이다.
+export const SOURCE_MAX_CHUNKS = SOURCE_MAX_BYTES / SOURCE_CHUNK_MAX_BYTES;
+// B-F05 입력 자료의 인용 배열 길이 상한(빈 배열 포함).
+export const SOURCE_QUOTED_MAX = 2_000;

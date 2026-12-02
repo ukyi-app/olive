@@ -76,7 +76,7 @@ test("이관: 현관 작업 기록이 있는 앞 판 장부를 올리면 기존 
   const publication = id();
   must(old.recordFrontDoorSentJob({ recipient: "front-door", jobId: publication, action: "publication_candidate", requestDigest: digest("publication"), now: NOW }));
   const input = id();
-  must(old.applyFrontDoorInput({ sender: "front-door", jobId: input, requestDigest: digest("input"), stopGeneration: 0, source: "admin", sourceRef: { ref: `source-store/${id()}`, expiresAt: NOW + 60_000 }, now: NOW }));
+  must(old.applyFrontDoorInput({ sender: "front-door", jobId: input, requestDigest: digest("input"), stopGeneration: 0, source: "admin", sourceRef: { ref: `source-store/${id()}`, digest: digest("source"), expiresAt: NOW + 60_000 }, now: NOW }));
   // 앞 판 코드(표 없음)는 병합 관측을 거절하고 병합이 없는 것으로 읽는다.
   const early = { sender: "front-door", jobId: id(), requestDigest: digest("merge"), publicationJobId: publication, mergeCommit: "c".repeat(40), mergedAt: NOW - 1, now: NOW };
   expect(old.applyFrontDoorMerge(early)).toEqual({ ok: false, reason: "transition_denied" });

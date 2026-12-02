@@ -109,7 +109,7 @@ test("이관: 실행·입력·판 11~14의 현관 줄이 있는 앞 판 장부�
   const old = ready(open(path, { migrations: BEFORE() }));
   startedWorker(old);
   must(
-    old.applyFrontDoorInput({ sender: "front-door", jobId: id(), requestDigest: digest("input"), stopGeneration: 0, source: "admin", sourceRef: { ref: `source-store/${id()}`, expiresAt: NOW + 60_000 }, now: NOW }),
+    old.applyFrontDoorInput({ sender: "front-door", jobId: id(), requestDigest: digest("input"), stopGeneration: 0, source: "admin", sourceRef: { ref: `source-store/${id()}`, digest: digest("source"), expiresAt: NOW + 60_000 }, now: NOW }),
   );
   must(old.applyFrontDoorMerge({ sender: "front-door", jobId: id(), requestDigest: digest("merge"), publicationJobId: id(), mergeCommit: "c".repeat(40), mergedAt: NOW - 1, now: NOW }));
   // 앞 판의 쓰기로 낸 카드(내용 줄 없음)와 그 카드의 승인: 앞 판 코드에서는 유효다.

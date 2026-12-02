@@ -1,7 +1,7 @@
 // 감독 장부의 공개 면. 감독 구현은 이 파일만 import한다. 요약은 src/ledger/ledger.md.
 // Ledger는 타입만 낸다: 장부는 openLedger(열기 검사)를 거쳐서만 생긴다.
 export { classify, type Faults, LedgerUnavailableError, UNAVAILABLE_REASONS, type UnavailableReason } from "./errors.ts";
-export { type CredentialRef, LedgerInputError, type SourceRef } from "./input.ts";
+export { type CredentialRef, type FrontDoorSourceRef, LedgerInputError, type SourceRef } from "./input.ts";
 export {
   type AbandonedReportInput,
   type AdmitRunInput,
@@ -37,6 +37,8 @@ export {
   type FrontDoorFactDisposition,
   type FrontDoorForgetInput,
   type FrontDoorInputCancelInput,
+  type FrontDoorInputSource,
+  type FrontDoorInputSourceRead,
   type FrontDoorInputSubmitInput,
   FRONTDOOR_PREPARED_KINDS,
   type FrontDoorPrepared,

@@ -228,7 +228,7 @@ const submit = (overrides: Partial<FrontDoorInputSubmitInput> = {}): FrontDoorIn
     requestDigest: digest(`input_submit ${jobId}`),
     stopGeneration: 0,
     source: "admin",
-    sourceRef: { ref: `source-store/${id()}`, expiresAt: NOW + 24 * HOUR },
+    sourceRef: { ref: `source-store/${id()}`, digest: digest(`source ${jobId}`), expiresAt: NOW + 24 * HOUR },
     now: NOW,
     ...overrides,
   };
@@ -263,7 +263,7 @@ test("입력 적용: 처음은 기록·접수·확정을 한 번에 하고(queue
   });
   expect(inputRows(ledger)).toEqual([{ requestId: s.jobId, seq: 1, source: "admin", receivedAt: NOW, expiresAt: s.sourceRef.expiresAt, cancelled: false }]);
   expect(must(ledger.applyFrontDoorInput({ ...s, now: NOW + 5 }))).toEqual({ ok: true, outcome: "existing", job: first.job });
-  const other = { ...s, requestDigest: digest("other body"), source: "alert", sourceRef: { ref: `source-store/${id()}`, expiresAt: NOW + HOUR } };
+  const other = { ...s, requestDigest: digest("other body"), source: "alert", sourceRef: { ref: `source-store/${id()}`, digest: digest("other source"), expiresAt: NOW + HOUR } };
   expect(must(ledger.applyFrontDoorInput(other))).toEqual({ ok: true, outcome: "conflict", job: first.job });
   expect(inputRows(ledger)).toEqual([{ requestId: s.jobId, seq: 1, source: "admin", receivedAt: NOW, expiresAt: s.sourceRef.expiresAt, cancelled: false }]);
   // 현관에 줄 답: 같은 본문은 확정 결과, 다른 본문은 unknown(같은 ID 다른 digest는 confirmed가 아니다).
@@ -300,7 +300,7 @@ test("입력 적용의 재검사: 정지 기록 없음·접수 허가 없음(검
 
 test("입력 적용의 원문 만료: 만료가 지금 이하이거나 지금 + 168시간(D-22)을 넘으면 refused, 정확히 168시간과 지금 + 1은 queued다", () => {
   const ledger = ready(open(tempPath()));
-  const outcome = (expiresAt: number) => must(ledger.applyFrontDoorInput(submit({ sourceRef: { ref: `source-store/${id()}`, expiresAt } }))).job.outcome;
+  const outcome = (expiresAt: number) => must(ledger.applyFrontDoorInput(submit({ sourceRef: { ref: `source-store/${id()}`, digest: digest("source"), expiresAt } }))).job.outcome;
   expect(outcome(NOW - 1)).toBe("refused");
   expect(outcome(NOW)).toBe("refused");
   expect(outcome(NOW + 1)).toBe("queued");
@@ -312,13 +312,13 @@ test("입력 적용의 원문 만료: 만료가 지금 이하이거나 지금 + 
 test("입력 적용: 다른 길로 먼저 들어온 같은 요청 ID의 입력은 출처·참조·만료가 같으면 queued(순번 그대로), 하나라도 다르면 확정하지 않는다(받은 효과 줄 없음, job_lookup은 unknown)", () => {
   const ledger = ready(open(tempPath()));
   const same = submit();
-  must(ledger.enqueueInput({ requestId: same.jobId, source: same.source, sourceRef: same.sourceRef, receivedAt: NOW - 10 }));
+  must(ledger.enqueueInput({ requestId: same.jobId, source: same.source, sourceRef: { ref: same.sourceRef.ref, expiresAt: same.sourceRef.expiresAt }, receivedAt: NOW - 10 }));
   expect(must(ledger.applyFrontDoorInput(same)).job.outcome).toBe("queued");
   // 셋 중 하나만 다른 경우를 따로 본다: 대조 하나가 빠져도 그 경우가 잡힌다.
   const differing = [
     (): Partial<FrontDoorInputSubmitInput> => ({ source: "alert" }),
-    (s: FrontDoorInputSubmitInput) => ({ sourceRef: { ref: `source-store/${id()}`, expiresAt: s.sourceRef.expiresAt } }),
-    (s: FrontDoorInputSubmitInput) => ({ sourceRef: { ref: s.sourceRef.ref, expiresAt: s.sourceRef.expiresAt + 1 } }),
+    (s: FrontDoorInputSubmitInput) => ({ sourceRef: { ...s.sourceRef, ref: `source-store/${id()}` } }),
+    (s: FrontDoorInputSubmitInput) => ({ sourceRef: { ...s.sourceRef, expiresAt: s.sourceRef.expiresAt + 1 } }),
   ].map((other) => {
     const earlier = submit();
     return { earlier, mismatched: { ...earlier, ...other(earlier) } };
@@ -326,7 +326,7 @@ test("입력 적용: 다른 길로 먼저 들어온 같은 요청 ID의 입력�
   let seq = 1;
   const expected: (string | number)[][] = [[same.jobId, 1, "admin", same.sourceRef.expiresAt, NOW - 10]];
   for (const { earlier, mismatched } of differing) {
-    must(ledger.enqueueInput({ requestId: earlier.jobId, source: earlier.source, sourceRef: earlier.sourceRef, receivedAt: NOW - 10 }));
+    must(ledger.enqueueInput({ requestId: earlier.jobId, source: earlier.source, sourceRef: { ref: earlier.sourceRef.ref, expiresAt: earlier.sourceRef.expiresAt }, receivedAt: NOW - 10 }));
     seq += 1;
     expected.push([earlier.jobId, seq, earlier.source, earlier.sourceRef.expiresAt, NOW - 10]);
     expect(ledger.applyFrontDoorInput(mismatched)).toEqual({ ok: false, reason: "reference_mismatch" });
@@ -422,7 +422,10 @@ test("적용 연산의 입력: 꼴이 틀리면 트랜잭션을 열기 전에 Le
     submit({ requestDigest: "x" }),
     submit({ stopGeneration: -1 }),
     submit({ source: "관리자 글" }),
-    submit({ sourceRef: { ref: "글", expiresAt: NOW + HOUR } }),
+    submit({ sourceRef: { ref: "글", digest: digest("source"), expiresAt: NOW + HOUR } }),
+    // 현관 입력은 원문 digest 없이 받지 않는다(판 16).
+    submit({ sourceRef: { ref: `source-store/${id()}`, expiresAt: NOW + HOUR } as never }),
+    submit({ sourceRef: { ref: `source-store/${id()}`, digest: "글", expiresAt: NOW + HOUR } }),
     { ...submit(), text: "글" },
   ]) {
     expect(() => ledger.applyFrontDoorInput(bad as FrontDoorInputSubmitInput)).toThrow(LedgerInputError);

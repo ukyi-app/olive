@@ -1,0 +1,56 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/source-fetch-with-content",
+  "description": "묻기에 내용 칸을 실음. 원문은 현관의 조각 답(piece) 한 자리로만 오간다",
+  "status": "candidate",
+  "base": "accept/source-fetch",
+  "changed": [
+    "message.body.chunk_b64url"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "unknown_field"
+  },
+  "keys": {
+    "supervisor": "ctfU9r9K1h_77F2x-DumtNDnxBarKgmbmcNaqolIzic"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "b59acba44b6b0ed1259553f374e9f9d7ea4d9aaf550dc9f33cc40bab5f94b968",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "source_fetch",
+      "request_id": "00000000-0000-4000-8000-0000000000c0",
+      "nonce": "000000000000000000000000000000c0"
+    },
+    "signature": "kkAq66h_sAX_riz4KMavpjsK6bvTdlvcbEPalZG5uKo-IzSUz9EUSX_o19qRQuJYObfb0a6rGTeHQp0YVFPgCQ",
+    "body": {
+      "input_job_id": "00000000-0000-4000-8000-000000000070",
+      "source_ref": "originals/00000000-0000-4000-8000-00000000007e",
+      "source_digest": "7b682c2aa6aeaeafe68efcbada04c2249d100f9e98a30c4f4652883eba2ff80c",
+      "offset": 0,
+      "chunk_b64url": "YQ"
+    }
+  },
+  "signing_input": "{\"action\":\"source_fetch\",\"body_digest\":\"b59acba44b6b0ed1259553f374e9f9d7ea4d9aaf550dc9f33cc40bab5f94b968\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000c0\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000c0\",\"sender\":\"supervisor\"}"
+}

@@ -67,7 +67,7 @@ test("정지 준비 뒤의 새 일: 시작 쓰기는 stop_preparing으로 거절
   expect(ledger.admitRun(worker())).toEqual({ ok: false, reason: "stop_preparing" });
   expect(ledger.recordPublication({ frontJobId: id(), candidateDigest: digest("c"), runId: null, now: NOW })).toEqual({ ok: false, reason: "stop_preparing" });
   const late = must(
-    ledger.applyFrontDoorInput({ sender: "front-door", jobId: id(), requestDigest: digest("input"), stopGeneration: 7, source: "admin", sourceRef: { ref: `source-store/${id()}`, expiresAt: NOW + HOUR }, now: NOW + 3 }),
+    ledger.applyFrontDoorInput({ sender: "front-door", jobId: id(), requestDigest: digest("input"), stopGeneration: 7, source: "admin", sourceRef: { ref: `source-store/${id()}`, digest: digest("source"), expiresAt: NOW + HOUR }, now: NOW + 3 }),
   );
   expect(late.job.outcome).toBe("refused");
   expect(grant(ledger)).toBe(false);

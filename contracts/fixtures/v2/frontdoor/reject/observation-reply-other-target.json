@@ -12,7 +12,7 @@
     "reason": "reply_mismatch"
   },
   "keys": {
-    "front-door": "mE8DxIqCjIX9j05Umvd6emFUDnsX_yIYNZw36bNPWXE"
+    "front-door": "YjewtIfzfWngv75J9TBvD28UYuMfborkaVww0s4FNJI"
   },
   "context": {
     "now": 1795046400000,
@@ -55,7 +55,7 @@
       "request_id": "00000000-0000-4000-8000-0000000000a5",
       "nonce": "000000000000000000000000000000a5"
     },
-    "signature": "ahCp-QGMqHhqEhxgQ8QC6lVA1AfiRCRXHh8Pa6qmaRzdhPZxNTYiGZFqaphbzMvan8D8apz1fpL5WPnQhBQgDQ",
+    "signature": "T4AbXY_prR1jJvEPPFVtjoFFGHD_g7nWSRGWN8btbsTiGAGsTuo_9f7u_55Qw9LRAaAS0uqSbZtpJzs7ulBUBA",
     "body": {
       "in_reply_to": "00000000-0000-4000-8000-0000000000a0",
       "view": "service",

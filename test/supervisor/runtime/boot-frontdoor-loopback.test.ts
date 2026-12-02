@@ -197,6 +197,8 @@ test("실제 TLS 위의 실제 현관: 인사 → 복원 1~5단계 → 입력 qu
   await closed;
   expect(log.all().filter((e) => e.event === "fatal")).toEqual([]);
   expect(log.all().find((e) => e.event === "shutdown_called")?.fields).toMatchObject({ reason: "frontdoor_restart", cause: "frontdoor_release", action: "release_commit" });
-  // 감독이 이 연결에 실은 것: 인사의 답, 정지 기록 조회 하나, 효과마다 바로 답 하나.
+  // 감독이 이 연결에 실은 것: 인사의 답, 정지 기록 조회 하나, 효과마다 바로 답 하나. 기동·복원·입력 접수에서 원문을 묻지 않는다(원문
+  // 요청기의 운영 호출처가 없다, D-232).
   expect(received.all().map((e) => e.header.action)).toEqual(["handshake_reply", "stop_record_lookup", "job_status", "job_status", "job_status", "job_status", "job_status"]);
+  expect(received.all().filter((e) => e.header.action === "source_fetch")).toEqual([]);
 }, 30_000);

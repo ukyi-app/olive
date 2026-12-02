@@ -872,6 +872,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     readStopRecord: () => link.readStopRecord(),
     lookupJob: (job) => link.lookupJob(job),
     sendOutput: (job, body) => link.sendOutput(job, body),
+    fetchSourcePiece: (asked, options) => link.fetchSourcePiece(asked, options),
     peerRow: () => link.peerRow(),
     close: () => link.close(),
   });

@@ -46,7 +46,7 @@ function expiries(ledger: Ledger): Record<string, number> {
 
 function submit(ledger: Ledger, ref: string, expiresAt = NOW + 3_600_000): string {
   const jobId = id();
-  const applied = must(ledger.applyFrontDoorInput({ sender: "front-door", jobId, requestDigest: digest(`input ${jobId}`), stopGeneration: 0, source: "admin", sourceRef: { ref, expiresAt }, now: NOW - 1_000 }));
+  const applied = must(ledger.applyFrontDoorInput({ sender: "front-door", jobId, requestDigest: digest(`input ${jobId}`), stopGeneration: 0, source: "admin", sourceRef: { ref, digest: digest(`source ${jobId}`), expiresAt }, now: NOW - 1_000 }));
   expect(applied.job.outcome).toBe("queued");
   return jobId;
 }
