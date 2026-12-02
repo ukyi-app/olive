@@ -20,6 +20,9 @@ export const SOURCE_ASSEMBLY_BUDGET_MS = 30_000;
 // 돌지 않게 횟수로도 막는다.
 export const SOURCE_ATTEMPTS_PER_POSITION = 3;
 
+// 장부 시계의 정밀도(밀리초). 장부 시각은 정수 밀리초로 내린 값이라 실제 시각은 읽은 값보다 이만큼까지 늦을 수 있다.
+const LEDGER_CLOCK_RESOLUTION_MS = 1;
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 // 장부 읽기 포트. 장부의 Ledger가 그대로 맞는다.
@@ -77,8 +80,9 @@ interface Live {
 
 export function createSourceReader(deps: SourceReaderDeps): SourceReader {
   // 장부의 지금 근거. 부를 때마다 읽는다: 잊기가 같은 참조의 만료를 당기므로 앞서 읽은 만료를 쓰면 잊은 원문을 받아 쓴다.
-  // 남은 수명은 장부를 부르기 직전의 경과 시각에서 잰다. checkedAt은 그 뒤에 읽은 장부 시각이라 이 어림은 실제 끝보다 늦지 않고, 장부가
-  // 답한 뒤 흐른 시간(돌아오는 길, 다른 확인)도 수명에서 빠진다.
+  // 남은 수명은 장부를 부르기 직전의 경과 시각에서 잰다. checkedAt은 그 뒤에 읽은 장부 시각이라 장부가 답한 뒤 흐른 시간(돌아오는 길,
+  // 다른 확인)도 수명에서 빠진다. 함정: checkedAt은 정수 밀리초로 내린 값이라 실제 장부 시각은 그보다 최대 1ms 늦다. 정밀도만큼 앞당겨야
+  // 어림이 실제 끝보다 늦지 않는다(만료 1ms 전으로 읽힌 근거는 남은 수명 0).
   function evidence(inputJobId: string): Live | SourceRead {
     const asked = deps.elapsed();
     let read: FrontDoorInputSourceRead;
@@ -93,7 +97,7 @@ export function createSourceReader(deps: SourceReaderDeps): SourceReader {
     const { expiresAt, checkedAt } = read.value;
     // 남은 수명을 잴 수 없는 근거는 쓰지 않는다(모름).
     if (!Number.isSafeInteger(expiresAt) || !Number.isSafeInteger(checkedAt) || expiresAt <= checkedAt) return unknown("ledger");
-    return { value: read.value, sourceEnd: asked + (expiresAt - checkedAt) };
+    return { value: read.value, sourceEnd: asked + (expiresAt - checkedAt - LEDGER_CLOCK_RESOLUTION_MS) };
   }
   const isEvidence = (value: Live | SourceRead): value is Live => !Object.hasOwn(value, "kind");
 
@@ -119,6 +123,9 @@ export function createSourceReader(deps: SourceReaderDeps): SourceReader {
       const live = evidence(inputJobId);
       if (!isEvidence(live)) return live;
       const pinned = live.value;
+      // 이 시도에서 원문 수명이 끝나는 경과 시각. 다시 읽은 근거로는 앞당기기만 한다: 공유 시계가 하한에 머무는 동안(벽시각 후퇴) 같은
+      // 만료를 다시 읽으면 경과 시계의 끝이 조회마다 뒤로 밀려, 재시도가 남은 수명을 새로 받는다.
+      let sourceEnd = live.sourceEnd;
       const link = deps.link();
       if (link === undefined || link.handshake() !== "agreed") return unknown("disconnected");
       const granted = permit();
@@ -142,10 +149,11 @@ export function createSourceReader(deps: SourceReaderDeps): SourceReader {
         const now = evidence(inputJobId);
         if (!isEvidence(now)) return now;
         if (now.value.ref !== pinned.ref || now.value.digest !== pinned.digest) return { kind: "no_source" };
+        sourceEnd = Math.min(sourceEnd, now.sourceEnd);
         // 장부를 읽는 사이에도 시간이 간다. 부른 쪽의 시한과 원문의 남은 수명을 장부가 답한 뒤의 경과 시각으로 다시 본다.
         const at = deps.elapsed();
-        if (at >= end || at >= now.sourceEnd) return unknown("budget");
-        return now;
+        if (at >= end || at >= sourceEnd) return unknown("budget");
+        return { value: now.value, sourceEnd };
       };
 
       let offset = 0;

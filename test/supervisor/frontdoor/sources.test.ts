@@ -265,13 +265,16 @@ test("중간 잊기·취소, 닫힌 접수, 재연결: 조각을 받은 뒤 장�
   expect(fetches(moving)).toEqual([0, CHUNK]);
 });
 
-test("만료: 원문 만료 1ms 전에는 조립하고, 정각에는 묻지 않는다. 조립 도중 만료 정각이 되면 다 모은 바이트를 버린다", async () => {
+test("만료: 원문 만료 2ms 전에는 조립하고, 1ms 전(장부 시계의 정밀도 1ms를 앞당기면 남은 수명 0)과 정각에는 묻지 않는다. 조립 도중 만료 정각이 되면 다 모은 바이트를 버린다", async () => {
   const w = world();
   await connect(w, serve(FULL_SOURCE));
   const input = await submit(w, FULL_SOURCE, { expiresAt: NOW + HOUR });
-  w.now = input.expiresAt - 1;
+  w.now = input.expiresAt - 2;
   expect(consume(await readerOf(w).read(input.jobId), FULL_SOURCE)).toBe("complete");
   w.sent.length = 0;
+  w.now = input.expiresAt - 1;
+  expect(consume(await readerOf(w).read(input.jobId), FULL_SOURCE)).toBe("unknown:budget");
+  expect(fetches(w)).toEqual([]);
   w.now = input.expiresAt;
   expect(consume(await readerOf(w).read(input.jobId), FULL_SOURCE)).toBe("no_source");
   expect(fetches(w)).toEqual([]);
@@ -282,7 +285,7 @@ test("만료: 원문 만료 1ms 전에는 조립하고, 정각에는 묻지 않�
     return reply(ww, f, sourcePieceOf(FULL_SOURCE, askedOf(f).offset));
   });
   const lateInput = await submit(late, FULL_SOURCE, { expiresAt: NOW + HOUR });
-  late.now = lateInput.expiresAt - 1;
+  late.now = lateInput.expiresAt - 2;
   expect(consume(await readerOf(late).read(lateInput.jobId), FULL_SOURCE)).toBe("no_source");
   expect(fetches(late)).toEqual([0, CHUNK]);
 });
@@ -296,7 +299,7 @@ test("대기 기한: 조각의 기다림은 원문의 남은 수명(장부 시�
   };
   await connect(w, (f, ww) => (askedOf(f).offset === 0 ? reply(ww, f, sourcePieceOf(FULL_SOURCE, 0)) : undefined), record);
   const input = await submit(w, FULL_SOURCE);
-  w.now = input.expiresAt - 1;
+  w.now = input.expiresAt - 2;
   const from = timers.length;
   let settled = false;
   const pending = readerOf(w)
@@ -305,7 +308,7 @@ test("대기 기한: 조각의 기다림은 원문의 남은 수명(장부 시�
       settled = true;
     });
   while (timers.length < from + 2) await Bun.sleep(1);
-  // 남은 수명 1ms가 예산(30초)과 링크 상한(25초)보다 짧다.
+  // 장부 시각으로 2ms 남았고 정밀도 1ms를 앞당긴 남은 수명 1ms가 예산(30초)과 링크 상한(25초)보다 짧다.
   expect(timers.slice(from).map((t) => t.ms)).toEqual([1, 1]);
   expect(fetches(w)).toEqual([0, CHUNK]);
   await Bun.sleep(5);
@@ -361,14 +364,14 @@ test("접수 허가 세대: 같은 링크에서 조각을 기다리는 사이 �
   expect(fetches(w)).toEqual([0, CHUNK]);
 });
 
-test("마지막 재확인: 답 직후 첫 장부 읽기는 만료 1ms 전, 다음 읽기는 만료 정각이면 다 모은 바이트를 내지 않는다(답 뒤 읽기 2회, 반환 바이트 0)", async () => {
+test("마지막 재확인: 답 직후 첫 장부 읽기는 만료 2ms 전, 다음 읽기는 만료 정각이면 다 모은 바이트를 내지 않는다(답 뒤 읽기 2회, 반환 바이트 0)", async () => {
   const w = world();
   let answered = false;
   let expiresAt = 0;
   await connect(w, (f, ww) => {
     answered = true;
-    // 답 뒤 첫 장부 읽기(조회 전후로 시계를 두 번 읽는다)만 만료 1ms 전이고, 그 뒤는 만료 정각이다.
-    ww.clockQueue.push(expiresAt - 1, expiresAt - 1);
+    // 답 뒤 첫 장부 읽기(조회 전후로 시계를 두 번 읽는다)만 만료 2ms 전이고, 그 뒤는 만료 정각이다.
+    ww.clockQueue.push(expiresAt - 2, expiresAt - 2);
     ww.now = expiresAt;
     return reply(ww, f, sourcePieceOf(SOURCE_CONTENT, askedOf(f).offset));
   });
@@ -429,6 +432,58 @@ test("조회 뒤 시각: 장부를 읽는 데 걸린 시간은 원문 수명에�
     expect(deliveredBytes(result), label).toBe(0);
     expect(consume(result, content), label).toBe(expected);
   }
+});
+
+test("정밀도: 장부 시각은 정수 밀리초라 실제 시각이 최대 1ms 늦다. 마지막 확인의 조회를 경과 4.8ms(장부 4ms)에 시작하고 반환 직전이 5.1ms면, 만료 5ms인 원문의 바이트를 내지 않는다(답 뒤 읽기 2회, 반환 바이트 0)", async () => {
+  // 경과 시계와 장부 시계는 같은 기준에서 같은 속도로 흐르고, 장부는 그 값을 밀리초로 내려 읽는다(숫자는 NOW와 경과 0을 뺀 값).
+  const w = world();
+  const at = (elapsed: number) => {
+    w.elapsed = elapsed;
+    w.now = NOW + Math.floor(elapsed);
+  };
+  await connect(w, (f, ww) => {
+    at(3.9);
+    return reply(ww, f, sourcePieceOf(SOURCE_CONTENT, askedOf(f).offset));
+  });
+  const input = await submit(w, SOURCE_CONTENT, { expiresAt: NOW + 5 });
+  at(0.9);
+  let reads = 0;
+  const ticking: Pick<Ledger, "frontDoorInputSource"> = {
+    frontDoorInputSource: (query) => {
+      const read = w.ledger.frontDoorInputSource(query);
+      if (w.elapsed >= 3.9) {
+        reads += 1;
+        // 답 뒤 첫 확인은 4.8ms까지 걸리고, 마지막 확인의 장부 읽기(4.8ms, 장부 4ms)가 돌아오는 사이 5.1ms가 된다.
+        at(reads === 1 ? 4.8 : 5.1);
+      }
+      return read;
+    },
+  };
+  const result = await readerOf(w, ticking).read(input.jobId);
+  expect(reads).toBe(2);
+  expect(fetches(w)).toEqual([0]);
+  expect(deliveredBytes(result)).toBe(0);
+  expect(consume(result, SOURCE_CONTENT)).toBe("unknown:budget");
+});
+
+test("같은 시도의 재시도: 벽시각이 뒤로 가 장부 시각이 하한에 머물러도, 타임아웃 뒤 재시도는 앞서 정한 원문의 끝을 넘겨 기다리지 않는다(수명 5ms에서 기다림 4ms 한 번, 둘째 묻기 없음)", async () => {
+  const w = world();
+  const waits: [number, number][] = [];
+  // 기다림이 끝나는 때 경과 시계가 그만큼 간다. 장부 시계(w.now)는 하한에 머문다.
+  await connect(w, () => undefined, (ms, fire) => {
+    waits.push([w.elapsed, ms]);
+    setTimeout(() => {
+      w.elapsed += ms;
+      fire();
+    }, 0);
+    return () => {};
+  });
+  const input = await submit(w, SOURCE_CONTENT, { expiresAt: NOW + 5 });
+  const result = await readerOf(w).read(input.jobId);
+  expect(w.now).toBe(NOW);
+  expect(waits).toEqual([[0, 4]]);
+  expect(fetches(w)).toEqual([0]);
+  expect(consume(result, SOURCE_CONTENT)).toBe("unknown:budget");
 });
 
 test("재개방: 서명된 제출을 queued로 받은 장부를 닫고 같은 SQLite를 다시 열면, request_digest로는 같은 작업 결과, 원문 digest로는 새 연결에서 조립이 성공한다. 같은 길이 한 바이트 변조와 바뀐 지문의 재제출로는 조립하지 않는다", async () => {
