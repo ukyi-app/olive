@@ -485,6 +485,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **조립에 넘기는 것:** 필수 이웃은 현관 하나(`front-door`, D-222. 관측 중계가 감독에 붙는 길이 생기면 그 조각에서 다시 넣는다), 배정의 출처는 계약의 출처 이름 둘(`admin`·`alert`, `frontDoorOriginOf`), 현관 네임스페이스(`OLIVE_FRONTDOOR_NAMESPACE`, 연결 서버의 현관 신원 대조).
 - **현관 답 기다림:** 링크가 현관에 묻는 답(정지 기록·작업 조회)은 복원 단계 기한(30초)보다 5초 짧은 25초까지 기다린다. 붙었지만 답하지 않는 현관이면 1단계(정지 기록)는 모름이고 다음 주기에 같은 단계를 다시 부른다(재시작 없음). 4단계(작업 조회)는 답 없는 게시를 `unknown`으로 적고 넘어가며, 게시 여럿이 기한 하나를 나눠 쓰므로 둘 이상이 멎으면 단계 기한을 넘겨 96이다(`boot.md` "현관(O08)").
 - **차트 짝은 아직 없다:** 현관 Certificate·키 Secret과 공개 키 값·NetworkPolicy는 homelab O08 F4의 일이다. 그 전에는 운영 배포 값으로 켜지지 않는다.
+- **출력 생산자는 없다:** 출력 송신기(`src/supervisor/frontdoor/outputs.ts`)와 감독이 스스로 만든 답 글을 저장·등록하는 내부 연산(`src/supervisor/frontdoor/reply-candidates.ts`, D-233, 장부 판 17)은 포트로만 있다. 운영·시험 클러스터 어디서도 부르지 않는다(`test/supervisor/frontdoor/outputs.test.ts`의 정적 시험). 현관의 후보 내용 조회는 자체 등록 갈래와 작업자 결과 보고 갈래 둘로 판정한다(`src/contract/v2.md` "후보 내용 조회", `boot.md`).
 - **함정:** 시험 현관 대역을 쓰던 장부를 실제 현관과 쓰지 않는다(위 "시험 현관 대역"의 함정).
 
 ### 시험 배정 값

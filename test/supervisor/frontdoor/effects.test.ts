@@ -476,17 +476,23 @@ test("연결: 승인·게시 변화는 정지 중(접수 닫힘)에도 처리되
   expect(w.sent.map((e) => e.header.action)).toEqual(["handshake_reply", "job_status", "job_status"]);
 });
 
-test("정적(생산자 전의 사실은 모두 모르는 대상): src/에서 감독이 낸 효과를 적는 곳은 송신기(outputs.ts) 하나이고 송신기를 부르는 생산자가 없다(D-223). 그래서 지금 장부의 승인·게시 사실은 어느 것도 적용되지 않는다", async () => {
+test("정적(생산자 전의 사실은 모두 모르는 대상): src/에서 감독이 낸 효과를 적는 곳은 송신기(outputs.ts) 하나이고, 송신기를 만드는 곳은 답 글만 내는 내부 연산(D-233) 하나이며 그 연산을 부르는 생산자가 없다(D-223). 그래서 지금 장부의 승인·게시 사실은 어느 것도 적용되지 않는다", async () => {
   // 출력 생산자(O10)가 송신기를 부르기 시작하면 이 시험을 그 길의 시험으로 바꾼다(그때부터 낸 대상의 사실이 적용된다).
   const writers: string[] = [];
   const producers: string[] = [];
+  const replyCallers: string[] = [];
   for (const path of await list("src/**/*.ts")) {
     const source = await readText(path);
     if (/\.(recordFrontDoorSentJob|recordFrontDoorOutput)\s*\(/.test(source)) writers.push(path);
     if (path !== "src/supervisor/frontdoor/outputs.ts" && /createFrontDoorOutputs|frontdoor\/outputs(\.ts)?["']|\.\/outputs(\.ts)?["']/.test(source)) producers.push(path);
+    if (path !== "src/supervisor/frontdoor/reply-candidates.ts" && /createReplyCandidates|reply-candidates(\.ts)?["']/.test(source)) replyCallers.push(path);
   }
   expect(writers).toEqual(["src/supervisor/frontdoor/outputs.ts"]);
-  expect(producers).toEqual([]);
+  expect(producers).toEqual(["src/supervisor/frontdoor/reply-candidates.ts"]);
+  expect(replyCallers).toEqual([]);
+  // 내부 연산이 내는 동작은 답 글 하나다(카드·게시를 내지 않는다).
+  const reply = await readText("src/supervisor/frontdoor/reply-candidates.ts");
+  expect([...reply.matchAll(/action: "([a-z_]+)"/g)].map((m) => m[1])).toEqual(["reply_candidate", "reply_candidate"]);
   // 같은 사실을 처리기로: 새 장부에서 승인·게시 변화는 모두 unknown_target이고 승인·게시 연결은 그대로다.
   const ledger = ready(open(tempPath()));
   const effects = ledgerEffects(ledger, () => NOW);

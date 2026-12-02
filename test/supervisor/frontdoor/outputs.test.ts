@@ -350,14 +350,27 @@ test("복원 포트: 링크의 조회 답이 실은 pr_number를 옮기고, 번�
   await expect(zero.publications.lookup(jobId)).rejects.toThrow("invalid_reply");
 });
 
-test("정적(D-223): src/에서 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 하나이고, 송신기를 부르는 생산자는 없다", async () => {
+test("정적(D-223·D-233): src/에서 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리이고, 송신기를 만드는 곳은 답 글 내부 연산 하나이며, 그 연산과 답 글 보관을 부르는 생산자는 없다", async () => {
   const writers: string[] = [];
+  const writeCalls: number[] = [];
   const users: string[] = [];
+  const replyUsers: string[] = [];
+  const replyStores: string[] = [];
   for (const path of await list("src/**/*.ts")) {
     const source = await readText(path);
-    if (/\.(recordFrontDoorSentJob|recordFrontDoorOutput)\s*\(/.test(source)) writers.push(path);
+    const calls = source.match(/\.(recordFrontDoorSentJob|recordFrontDoorOutput)\s*\(/g) ?? [];
+    if (calls.length > 0) {
+      writers.push(path);
+      writeCalls.push(calls.length);
+    }
     if (path !== "src/supervisor/frontdoor/outputs.ts" && /frontdoor\/outputs(\.ts)?["']|\.\/outputs(\.ts)?["']|createFrontDoorOutputs/.test(source)) users.push(path);
+    if (path !== "src/supervisor/frontdoor/reply-candidates.ts" && /reply-candidates(\.ts)?["']|createReplyCandidates/.test(source)) replyUsers.push(path);
+    if (/\bstoreReply\s*\(/.test(source)) replyStores.push(path);
   }
   expect(writers).toEqual(["src/supervisor/frontdoor/outputs.ts"]);
-  expect(users).toEqual([]);
+  expect(writeCalls).toEqual([1]);
+  expect(users).toEqual(["src/supervisor/frontdoor/reply-candidates.ts"]);
+  expect(replyUsers).toEqual([]);
+  // 정의(result-store.ts)와 내부 연산 한 곳만 storeReply를 부른다.
+  expect(replyStores.sort()).toEqual(["src/supervisor/frontdoor/reply-candidates.ts", "src/supervisor/scheduler/result-store.ts"]);
 });

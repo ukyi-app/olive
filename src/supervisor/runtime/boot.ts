@@ -886,6 +886,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       const candidates = ledgerCandidates({
         ledger,
         backend: backend.backend,
+        gate: intake,
         now: ledgerClock,
         observe: (note) => log("frontdoor_candidate", note.kind === "limited" ? { kind: note.kind } : { kind: note.kind, cause: note.cause }),
       });

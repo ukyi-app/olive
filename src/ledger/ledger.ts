@@ -729,6 +729,59 @@ export interface FrontDoorOutputInput {
   executionGeneration: number;
   publication: { runId: string | null } | null;
   now: number;
+  // 감독이 스스로 만든 답 글 후보의 등록(판 17). 답 글(reply_candidate)에만 싣고, 작업자 결과를 가리키는 출력·카드·게시·진행은 싣지 않는다.
+  selfCandidate?: FrontDoorSelfCandidateInput | null;
+}
+
+// 감독이 만든 답 글의 생산자. test_reply는 시험 고정 답(입력마다 하나), tool은 대화 도구(도구 호출마다 하나)다(판 17의 CHECK와 같다).
+export const REPLY_PRODUCER_KINDS = ["test_reply", "tool"] as const;
+export type ReplyProducerKind = (typeof REPLY_PRODUCER_KINDS)[number];
+
+// 자체 후보 등록의 칸. storedRef는 결과 보관소가 그 출력 job_id의 자리로 낸 참조(results/<UUID>), expiresAt은 등록 기한(입력의 원문 만료
+// 이하). producerKind·dedupeKey가 호출 키다(키는 UUID: 원문에서 온 자유 문자열을 받지 않는다).
+export interface FrontDoorSelfCandidateInput {
+  inputJobId: string;
+  storedRef: string;
+  expiresAt: number;
+  producerKind: string;
+  dedupeKey: string;
+}
+
+// 등록된 자체 후보 하나와 그 낸 출력(본문을 같은 job_id로 다시 만들 때 쓰는 원 요청 digest와 두 세대).
+export interface FrontDoorReplyCandidate {
+  recipient: FrontDoorParty;
+  jobId: string;
+  inputJobId: string;
+  candidateDigest: string;
+  storedRef: string;
+  expiresAt: number;
+  producerKind: ReplyProducerKind;
+  dedupeKey: string;
+  recordedAt: number;
+  requestDigest: string;
+  stopGeneration: number;
+  executionGeneration: number;
+}
+
+// 후보 내용 조회의 자체 갈래가 내는 근거. closesAt은 min(등록 기한, 입력의 지금 원문 만료)이고 checkedAt은 판정에 쓴 장부 시각이다.
+export interface FrontDoorSelfCandidate {
+  ref: string;
+  jobId: string;
+  inputJobId: string;
+  stopGeneration: number;
+  closesAt: number;
+  checkedAt: number;
+}
+
+export type FrontDoorSelfCandidateRead = Read<FrontDoorSelfCandidate | null> | { known: false; reason: "clock_unavailable" };
+
+// 자체 후보의 보존 목록 한 줄. forgotten은 입력의 원문을 잊었다는 표식이다(시계를 되돌려도 다시 열리지 않는다).
+export interface FrontDoorReplyRetention {
+  ref: string;
+  jobId: string;
+  inputJobId: string;
+  closesAt: number;
+  forgotten: boolean;
 }
 
 // 낸 출력의 내용(판 15의 frontdoor_sent_outputs 한 줄과 게시의 PR 번호). 같은 키의 낸 효과 줄이 있는 줄만 읽는다.
@@ -2179,6 +2232,9 @@ export class Ledger {
   // 판 16(0016-input-source-digest)의 입력 원문 digest 칸. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 현관 입력은 그 판의
   // 뜻대로(digest 없이) 적고 원문 조회의 근거(frontDoorInputSource)를 내지 않는다. 그 장부에는 이 칸을 읽는 SQL을 보내지 않는다.
   readonly #sourceDigestColumn: boolean;
+  // 판 17(0017-frontdoor-reply-candidates)의 자체 후보 등록 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 등록을 싣는
+  // 출력 쓰기를 거절하고 등록이 없는 것으로 읽는다(작업자 갈래는 그대로다).
+  readonly #replyCandidates: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
@@ -2204,6 +2260,7 @@ export class Ledger {
     this.#preparedSlot = sqlOf(db, "frontdoor_prepared") !== null;
     this.#sentOutputs = sqlOf(db, "frontdoor_sent_outputs") !== null;
     this.#sourceDigestColumn = db.query("SELECT 1 AS x FROM pragma_table_info('inputs') WHERE name = 'source_digest'").get() !== null;
+    this.#replyCandidates = sqlOf(db, "frontdoor_reply_candidates") !== null;
     this.#openId = crypto.randomUUID();
   }
 
@@ -5379,8 +5436,15 @@ export class Ledger {
   //   다르거나 내용 줄이 없는 옛 줄이면 conflict이고 아무것도 쓰지 않는다.
   // - 게시의 연결 줄이 이미 있으면(다른 길로 먼저 적음) 같은 후보·실행이고 아직 확정 전일 때만 그 줄을 쓴다. 다르면 publication_conflict,
   //   이미 확정이면 publication_confirmed다.
+  //
+  // 자체 후보 등록(판 17, selfCandidate)을 실으면 같은 트랜잭션에서 내용 줄 → 등록 줄 → 낸 효과 줄 차례로 넣는다. 등록은 답 글에만 싣는다.
+  // - 입력은 같은 현관이 queued로 확정했고 취소(input_cancelled)·잊음·만료(input_expired)가 없어야 하고, 등록 기한은 장부 시각보다 뒤이며
+  //   그 입력의 원문 만료를 넘지 않는다(넘으면 reference_mismatch). 다른 출력이 이미 쓴 호출 키·자리도 reference_mismatch다.
+  // - 같은 job_id가 이미 있으면 등록까지 모두 같아야 existing이다. 등록 없이 낸 출력에 등록을 싣거나, 등록된 출력을 등록 없이 다시
+  //   내면 conflict다(한 job_id는 한 본문, 한 갈래다).
+  // 함정: 등록의 입력 대조는 이 트랜잭션 안에서 장부 시계로 다시 한다. 부르는 쪽이 앞서 읽은 입력은 그 사이에 취소·잊음·만료될 수 있다.
   recordFrontDoorOutput(input: FrontDoorOutputInput): { ok: true; outcome: "created" | "existing" | "conflict"; job: FrontDoorSentJob; output: FrontDoorSentOutput | null } | Refused {
-    const v = exact(input, ["recipient", "jobId", "action", "requestDigest", "candidateDigest", "stopGeneration", "executionGeneration", "publication", "now"], "recordFrontDoorOutput");
+    const v = exact(input, ["recipient", "jobId", "action", "requestDigest", "candidateDigest", "stopGeneration", "executionGeneration", "publication", "now", "selfCandidate"], "recordFrontDoorOutput");
     const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
     const jobId = str(v.jobId, UUID, "jobId");
     const action = oneOf(v.action, FRONTDOOR_SENT_ACTIONS, "action");
@@ -5395,12 +5459,15 @@ export class Ledger {
     if (action === "publication_candidate") runId = strOrNull(exact(v.publication, ["runId"], "publication").runId, UUID, "publication.runId");
     else if (v.publication !== null) throw new LedgerInputError("publication: 게시 후보만 싣는다");
     const now = time(v.now, "now");
+    const self = v.selfCandidate === undefined || v.selfCandidate === null ? null : selfCandidateInput(v.selfCandidate);
+    if (self !== null && action !== "reply_candidate") throw new LedgerInputError("selfCandidate: 답 글 후보만 싣는다");
     return this.#write("frontdoor_output", "start", () => {
-      if (!this.#sentOutputs) throw new Refuse("transition_denied");
+      if (!this.#sentOutputs || (self !== null && !this.#replyCandidates)) throw new Refuse("transition_denied");
       const before = this.#frontDoorSentJob(recipient, jobId);
       if (before !== null) {
         const output = this.#sentOutput(recipient, jobId);
         const link = action === "publication_candidate" ? this.#publication(jobId) : null;
+        const registered = this.#replyCandidates ? this.#replyCandidate("c.recipient = ? AND c.job_id = ?", recipient, jobId) : null;
         const same =
           before.action === action &&
           before.requestDigest === digest &&
@@ -5408,12 +5475,21 @@ export class Ledger {
           output.candidateDigest === candidate &&
           output.stopGeneration === stopGeneration &&
           output.executionGeneration === executionGeneration &&
-          (action !== "publication_candidate" || (link !== null && link.candidateDigest === candidate && link.runId === runId));
+          (action !== "publication_candidate" || (link !== null && link.candidateDigest === candidate && link.runId === runId)) &&
+          (self === null
+            ? registered === null
+            : registered !== null &&
+              registered.inputJobId === self.inputJobId &&
+              registered.storedRef === self.storedRef &&
+              registered.expiresAt === self.expiresAt &&
+              registered.producerKind === self.producerKind &&
+              registered.dedupeKey === self.dedupeKey);
         return { ok: true as const, outcome: same ? ("existing" as const) : ("conflict" as const), job: before, output };
       }
       this.#requireStopGeneration(stopGeneration);
       if (this.#epoch() !== executionGeneration) throw new Refuse("run_generation_mismatch");
       const at = Math.min(now, this.#ledgerNow());
+      if (self !== null) this.#requireReplyInput(recipient, self, at);
       if (action === "publication_candidate") {
         const link = this.#publication(jobId);
         if (link === null) {
@@ -5427,6 +5503,13 @@ export class Ledger {
       this.#db
         .query("INSERT INTO frontdoor_sent_outputs (recipient, job_id, action, candidate_digest, run_id, stop_generation, execution_generation, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
         .run(recipient, jobId, action, candidate as string | null, runId, stopGeneration, executionGeneration, at);
+      if (self !== null) {
+        this.#db
+          .query(
+            "INSERT INTO frontdoor_reply_candidates (recipient, job_id, input_job_id, candidate_digest, stored_ref, expires_at, producer_kind, dedupe_key, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          )
+          .run(recipient, jobId, self.inputJobId, candidate as string, self.storedRef, self.expiresAt, self.producerKind, self.dedupeKey, at);
+      }
       this.#db.query("INSERT INTO frontdoor_sent_jobs (recipient, job_id, action, request_digest, recorded_at) VALUES (?, ?, ?, ?, ?)").run(recipient, jobId, action, digest, at);
       return { ok: true as const, outcome: "created" as const, job: this.#frontDoorSentJob(recipient, jobId) as FrontDoorSentJob, output: this.#sentOutput(recipient, jobId) };
     });
@@ -5482,11 +5565,13 @@ export class Ledger {
     const candidate = str(v.candidateDigest, SHA256, "candidateDigest");
     return this.#read(() => {
       if (!this.#sentOutputs) return null;
+      // 자체 등록(판 17)이 달린 출력은 이 갈래의 근거가 아니다: 기한이 지난 자체 후보가 같은 digest의 무관한 결과 보고로 되살아나지 않게 한다.
+      const notSelf = this.#replyCandidates ? "AND NOT EXISTS (SELECT 1 FROM frontdoor_reply_candidates c WHERE c.recipient = o.recipient AND c.job_id = o.job_id)" : "";
       const issued = this.#db
         .query(
           `SELECT 1 AS x FROM frontdoor_sent_outputs o
            JOIN frontdoor_sent_jobs s ON s.recipient = o.recipient AND s.job_id = o.job_id AND s.action = o.action
-           WHERE o.recipient = ? AND o.candidate_digest = ? LIMIT 1`,
+           WHERE o.recipient = ? AND o.candidate_digest = ? ${notSelf} LIMIT 1`,
         )
         .get(recipient, candidate);
       if (issued === null) return null;
@@ -5494,6 +5579,155 @@ export class Ledger {
         .query("SELECT stored_ref FROM deliveries WHERE action = 'report_result' AND result_digest = ? ORDER BY received_at DESC, id LIMIT 1")
         .get(candidate) as { stored_ref: string } | null;
       return row === null ? null : { ref: row.stored_ref };
+    });
+  }
+
+  // ---- 자체 후보(판 17) ----
+
+  // 등록의 입력 대조(묶음 쓰기의 트랜잭션 안). 같은 현관이 queued로 확정한 입력이어야 하고 취소·잊음·만료가 없어야 한다.
+  #requireReplyInput(recipient: string, self: SelfCandidate, at: number): void {
+    const row = this.#db
+      .query(
+        `SELECT i.cancelled_at, i.source_forgotten, i.source_expires_at FROM frontdoor_received_jobs r JOIN inputs i ON i.request_id = r.job_id
+         WHERE r.sender = ? AND r.job_id = ? AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued'`,
+      )
+      .get(recipient, self.inputJobId) as { cancelled_at: number | null; source_forgotten: number; source_expires_at: number } | null;
+    if (row === null) throw new Refuse("reference_mismatch");
+    if (row.cancelled_at !== null) throw new Refuse("input_cancelled");
+    if (row.source_forgotten !== 0 || row.source_expires_at <= at || self.expiresAt <= at) throw new Refuse("input_expired");
+    if (self.expiresAt > row.source_expires_at) throw new Refuse("reference_mismatch");
+    const taken = this.#db
+      .query("SELECT 1 AS x FROM frontdoor_reply_candidates WHERE (producer_kind = ? AND dedupe_key = ?) OR stored_ref = ? LIMIT 1")
+      .get(self.producerKind, self.dedupeKey, self.storedRef);
+    if (taken !== null) throw new Refuse("reference_mismatch");
+  }
+
+  #replyCandidate(where: string, ...params: string[]): FrontDoorReplyCandidate | null {
+    const row = this.#db
+      .query(
+        `SELECT c.recipient, c.job_id, c.input_job_id, c.candidate_digest, c.stored_ref, c.expires_at, c.producer_kind, c.dedupe_key, c.recorded_at,
+                s.request_digest, o.stop_generation, o.execution_generation
+         FROM frontdoor_reply_candidates c
+         JOIN frontdoor_sent_outputs o ON o.recipient = c.recipient AND o.job_id = c.job_id
+         JOIN frontdoor_sent_jobs s ON s.recipient = c.recipient AND s.job_id = c.job_id AND s.action = o.action
+         WHERE ${where}`,
+      )
+      .get(...params) as {
+      recipient: FrontDoorParty;
+      job_id: string;
+      input_job_id: string;
+      candidate_digest: string;
+      stored_ref: string;
+      expires_at: number;
+      producer_kind: ReplyProducerKind;
+      dedupe_key: string;
+      recorded_at: number;
+      request_digest: string;
+      stop_generation: number;
+      execution_generation: number;
+    } | null;
+    if (row === null) return null;
+    return {
+      recipient: row.recipient,
+      jobId: row.job_id,
+      inputJobId: row.input_job_id,
+      candidateDigest: row.candidate_digest,
+      storedRef: row.stored_ref,
+      expiresAt: safe(row.expires_at, "frontdoor_reply_candidates.expires_at"),
+      producerKind: row.producer_kind,
+      dedupeKey: row.dedupe_key,
+      recordedAt: safe(row.recorded_at, "frontdoor_reply_candidates.recorded_at"),
+      requestDigest: row.request_digest,
+      stopGeneration: safe(row.stop_generation, "frontdoor_sent_outputs.stop_generation"),
+      executionGeneration: safe(row.execution_generation, "frontdoor_sent_outputs.execution_generation"),
+    };
+  }
+
+  // 호출 키로 찾은 등록(중단 뒤 같은 job_id·세대로 본문을 다시 만들 때). 판 17 전의 장부는 null이다.
+  frontDoorReplyCandidate(query: { producerKind: string; dedupeKey: string }): Read<FrontDoorReplyCandidate | null> {
+    const v = exact(query, ["producerKind", "dedupeKey"], "frontDoorReplyCandidate");
+    const producerKind = oneOf(v.producerKind, REPLY_PRODUCER_KINDS, "producerKind");
+    const dedupeKey = str(v.dedupeKey, UUID, "dedupeKey");
+    return this.#read(() => (this.#replyCandidates ? this.#replyCandidate("c.producer_kind = ? AND c.dedupe_key = ?", producerKind, dedupeKey) : null));
+  }
+
+  // 후보 내용 조회의 자체 갈래(D-233). 묻는 현관 + digest → 그 현관의 자체 등록 → 바로 그 현관·job_id·답 글·digest의 낸 출력과 낸 효과
+  // → 그 입력의 원 현관 input_submit이 confirmed·queued이고 취소·잊음이 없고 min(등록 기한, 지금 원문 만료)가 장부 시각보다 뒤 → 낸
+  // 출력의 두 세대가 지금 정지 세대(정지 아님, 더 큰 정지 준비 없음)·실행 세대와 같음. 모두 맞는 등록 하나의 자리를 낸다. 같은
+  // digest의 등록이 여럿이면(같은 고정 문구를 다른 대화에 냄) 가장 늦게 닫히는 것이다. 그 밖은 null(줄 수 없음 하나).
+  // 함정: 시각은 frontDoorInputSource와 같이 조회 전후로 읽고 늦은 쪽으로 다시 판정한다. 무효 시각은 clock_unavailable(모름)이다.
+  // 함정: 자리의 바이트가 이 등록의 것인지는 이 읽기가 보지 않는다. 결과 보관소의 readReply가 머리의 종류·자리·소유·digest를 다시 대조한다.
+  frontDoorSelfCandidate(query: { recipient: string; candidateDigest: string }): FrontDoorSelfCandidateRead {
+    const v = exact(query, ["recipient", "candidateDigest"], "frontDoorSelfCandidate");
+    const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
+    const candidate = str(v.candidateDigest, SHA256, "candidateDigest");
+    if (this.#closed) return { known: false, reason: "closed" };
+    const clockNow = (): number | null => {
+      let value: unknown;
+      try {
+        value = this.#clock();
+      } catch {
+        return null;
+      }
+      return Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : null;
+    };
+    const at = clockNow();
+    if (at === null) return { known: false, reason: "clock_unavailable" };
+    const read = this.#read(() => {
+      if (!this.#replyCandidates) return null;
+      const row = this.#db
+        .query(
+          `SELECT c.stored_ref, c.job_id, c.input_job_id, o.stop_generation, MIN(c.expires_at, i.source_expires_at) AS closes_at
+           FROM frontdoor_reply_candidates c
+           JOIN frontdoor_sent_outputs o ON o.recipient = c.recipient AND o.job_id = c.job_id AND o.action = 'reply_candidate' AND o.candidate_digest = c.candidate_digest
+           JOIN frontdoor_sent_jobs s ON s.recipient = o.recipient AND s.job_id = o.job_id AND s.action = o.action
+           JOIN frontdoor_received_jobs r ON r.sender = c.recipient AND r.job_id = c.input_job_id AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued'
+           JOIN inputs i ON i.request_id = c.input_job_id
+           JOIN stop_state t ON t.id = 1 AND t.stopped = 0 AND t.generation = o.stop_generation
+           JOIN run_epoch e ON e.id = 1 AND e.generation = o.execution_generation
+           WHERE c.recipient = ? AND c.candidate_digest = ? AND i.cancelled_at IS NULL AND i.source_forgotten = 0
+             AND MIN(c.expires_at, i.source_expires_at) > ?
+             AND NOT EXISTS (SELECT 1 FROM frontdoor_prepared f WHERE f.id = 1 AND f.cleared_at IS NULL AND f.kind = 'stop' AND f.stop_generation > o.stop_generation)
+           ORDER BY closes_at DESC, c.job_id LIMIT 1`,
+        )
+        .get(recipient, candidate, at) as { stored_ref: string; job_id: string; input_job_id: string; stop_generation: number; closes_at: number } | null;
+      if (row === null) return null;
+      if (!RESULT_REF.test(row.stored_ref)) return null;
+      return {
+        ref: row.stored_ref,
+        jobId: row.job_id,
+        inputJobId: row.input_job_id,
+        stopGeneration: safe(row.stop_generation, "frontdoor_sent_outputs.stop_generation"),
+        closesAt: safe(row.closes_at, "frontdoor_reply_candidates.expires_at"),
+        checkedAt: at,
+      };
+    });
+    if (!read.known || read.value === null) return read;
+    const after = clockNow();
+    if (after === null) return { known: false, reason: "clock_unavailable" };
+    const checkedAt = Math.max(at, after);
+    if (read.value.closesAt <= checkedAt) return { known: true, value: null };
+    return { known: true, value: { ...read.value, checkedAt } };
+  }
+
+  // 자체 후보의 보존 목록(물리 삭제의 근거). 등록마다 min(등록 기한, 지금 원문 만료)와 잊음 표식을 낸다. 취소는 사용만 닫고 지우지
+  // 않으므로 여기에 싣지 않는다. 판 17 전의 장부는 빈 목록이다.
+  frontDoorReplyRetention(): Read<FrontDoorReplyRetention[]> {
+    return this.#read(() => {
+      if (!this.#replyCandidates) return [];
+      const rows = this.#db
+        .query(
+          `SELECT c.stored_ref, c.job_id, c.input_job_id, MIN(c.expires_at, i.source_expires_at) AS closes_at, i.source_forgotten
+           FROM frontdoor_reply_candidates c JOIN inputs i ON i.request_id = c.input_job_id ORDER BY c.recorded_at, c.job_id`,
+        )
+        .all() as { stored_ref: string; job_id: string; input_job_id: string; closes_at: number; source_forgotten: number }[];
+      return rows.map((row) => ({
+        ref: row.stored_ref,
+        jobId: row.job_id,
+        inputJobId: row.input_job_id,
+        closesAt: safe(row.closes_at, "frontdoor_reply_candidates.expires_at"),
+        forgotten: row.source_forgotten !== 0,
+      }));
     });
   }
 
@@ -5623,6 +5857,28 @@ function validateSignal(value: unknown, action: ReportInput["action"]): ReportSi
   const v = exact(value, ["kind", "cause", "markerDigest", "observedAt"], "recordReport.signal");
   if (v.kind !== "session_broken") throw new LedgerInputError("recordReport.signal.kind: 세션 깨짐 보고의 칸이 아니다");
   return { kind: "session_broken", cause: oneOf(v.cause, SESSION_BROKEN_CAUSES, "signal.cause"), markerDigest: str(v.markerDigest, SHA256, "signal.markerDigest"), observedAt: time(v.observedAt, "signal.observedAt") };
+}
+
+// 결과 보관소의 참조(result-store.ts의 refOf). 자체 후보의 자리는 이 꼴뿐이다.
+const RESULT_REF = /^results\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+interface SelfCandidate {
+  inputJobId: string;
+  storedRef: string;
+  expiresAt: number;
+  producerKind: ReplyProducerKind;
+  dedupeKey: string;
+}
+
+function selfCandidateInput(value: unknown): SelfCandidate {
+  const v = exact(value, ["inputJobId", "storedRef", "expiresAt", "producerKind", "dedupeKey"], "selfCandidate");
+  return {
+    inputJobId: str(v.inputJobId, UUID, "selfCandidate.inputJobId"),
+    storedRef: str(v.storedRef, RESULT_REF, "selfCandidate.storedRef"),
+    expiresAt: time(v.expiresAt, "selfCandidate.expiresAt"),
+    producerKind: oneOf(v.producerKind, REPLY_PRODUCER_KINDS, "selfCandidate.producerKind"),
+    dedupeKey: str(v.dedupeKey, UUID, "selfCandidate.dedupeKey"),
+  };
 }
 
 function validateFrom(from: EnvelopeFrom): EnvelopeFrom {

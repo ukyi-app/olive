@@ -1,5 +1,6 @@
 // 감독의 출력 효과(답·카드·게시·진행 후보)를 현관에 내는 송신기. 출력을 부르는 생산자(도구 request_reply·request_approval·
-// request_publication과 진행 단계)는 O10이다(D-223): 이 모듈은 포트이고 src/의 생산자가 부르지 않는다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
+// request_publication과 진행 단계)는 O10이다(D-223): 이 모듈은 포트다. src/에서 송신기를 만드는 곳은 감독이 만든 답 글의 내부 연산
+// (reply-candidates.ts, D-233) 하나이고 그 연산을 부르는 생산자는 없다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
 //
 // 내는 차례. 하나라도 막히면 싣지 않는다.
 // 1. 장부 묶음 쓰기(recordFrontDoorOutput, 쓰기 모드 start): 낸 효과 줄과 내용 줄(게시면 게시 연결까지)을 싣기 전에 한 트랜잭션으로 적는다.
@@ -27,7 +28,7 @@ import type {
   PublicationCandidate,
   ReplyCandidate,
 } from "../../contract/v2/index.ts";
-import type { Ledger } from "../../ledger/index.ts";
+import type { FrontDoorSelfCandidateInput, Ledger } from "../../ledger/index.ts";
 import type { Random } from "../dispatch/ports.ts";
 import type { IntakeGate } from "./effects.ts";
 import type { FrontDoorLink } from "./link.ts";
@@ -45,11 +46,14 @@ export type OutputDraft =
   | { readonly action: "progress_update"; readonly fields: Fields<ProgressUpdate> };
 
 // 한 job_id의 본문. 다시 낼 때(retryStep의 resend)는 이 값을 그대로 다시 넘긴다: 같은 작업은 같은 본문이다.
+// self는 감독이 스스로 만든 답 글의 등록(장부 판 17)이고 답 글 내부 연산(reply-candidates.ts)만 싣는다. 등록은 장부 묶음 쓰기의 같은
+// 트랜잭션에 들어가고, 등록된 작업을 등록 없이 다시 내면 장부가 conflict로 막는다.
 export interface OutputAttempt {
   readonly job: JobRef;
   readonly body: Readonly<Record<string, unknown>>;
   readonly stopGeneration: number;
   readonly executionGeneration: number;
+  readonly self?: FrontDoorSelfCandidateInput;
 }
 
 // 게시 확정 답의 반영. settled·existing: 확정(과 번호)을 적었거나 이미 같게 적혀 있었다. already_confirmed: 현관의 게시 변화 사실이 다른
@@ -86,6 +90,9 @@ export interface OutputDeps {
 }
 
 export interface FrontDoorOutputs {
+  // 본문만 만든다(새 job_id와 지금의 두 세대). 장부에 적지 않고 싣지 않는다. 내용을 job_id의 자리에 먼저 보관해야 하는 답 글 내부
+  // 연산이 쓰고, 이어서 resend로 낸다.
+  prepare(draft: OutputDraft): OutputAttempt | Extract<OutputOutcome, { kind: "not_prepared" }>;
   // 출력 하나를 새 job_id로 낸다.
   issue(draft: OutputDraft): Promise<OutputOutcome>;
   // 앞서 만든 본문(같은 job_id)을 다시 낸다. 장부는 같은 본문이면 existing이다.
@@ -154,6 +161,7 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
         executionGeneration: attempt.executionGeneration,
         publication,
         now: deps.now(),
+        ...(attempt.self !== undefined ? { selfCandidate: attempt.self } : {}),
       });
     } catch {
       return "ledger_input";
@@ -228,6 +236,7 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
   }
 
   return {
+    prepare,
     issue: async (draft) => {
       const attempt = prepare(draft);
       return "kind" in attempt ? attempt : deliver(attempt);
