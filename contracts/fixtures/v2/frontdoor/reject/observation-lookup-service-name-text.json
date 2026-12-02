@@ -1,0 +1,56 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/observation-lookup-service-name-text",
+  "description": "서비스 이름 자리에 글(공백이 든 한국어). 이름은 소문자·숫자·하이픈의 좁은 꼴이다",
+  "status": "candidate",
+  "base": "accept/observation-lookup-service",
+  "changed": [
+    "message.body.target.service"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "body_malformed"
+  },
+  "keys": {
+    "supervisor": "j4r5-mAd7zYmtnGv4wPaHr77lTls3Jyh5L4VZi0_ioQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "c924d597527ecf6a19236690edcd0a1a3f3a0c3224dd774686cfe4cd5d0139bb",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "observation_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000a0",
+      "nonce": "000000000000000000000000000000a0"
+    },
+    "signature": "IhiaVTR_eiEgISowTVjo6m0pZ71v0t0RCqIVNHlj64jtojis3pBMkCib6htFSA9LINJRscIEnoHmKIqNWcaiBg",
+    "body": {
+      "view": "service",
+      "input_job_id": "00000000-0000-4000-8000-0000000000b0",
+      "target": {
+        "service": "웹 서버 상태"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"observation_lookup\",\"body_digest\":\"c924d597527ecf6a19236690edcd0a1a3f3a0c3224dd774686cfe4cd5d0139bb\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000a0\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000a0\",\"sender\":\"supervisor\"}"
+}

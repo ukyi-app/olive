@@ -27,3 +27,15 @@ export const CANDIDATE_MAX_BYTES = 1024 * 1024;
 // 조립은 조각이 이보다 많으면 거절한다. 같은 위치의 재시도는 그 위치의 결과를 바꿀 뿐 새 조각이 아니다. 감독이 마지막 조각 밖에서
 // 조각을 꽉 채워야(candidatePieceOf) 1MiB가 32조각에 든다.
 export const CANDIDATE_MAX_CHUNKS = CANDIDATE_MAX_BYTES / CANDIDATE_CHUNK_MAX_BYTES;
+
+// 관측 조회(observation_lookup·observation_reply)의 목록·이름 상한. 설계에 값이 없다. 모두 받는 쪽이 본문 해석에서 강제하는 후보이고,
+// 후보 표시를 떼면 받는 쪽 경계로 굳는다. 가장 큰 답의 봉투가 MAX_MESSAGE_BYTES 안에 드는지는 시험이 잰다(observations.test.ts).
+// 서비스 이름의 최대 글자 수. Kubernetes 이름 한 칸(DNS label)의 길이다. 후보.
+export const OBSERVATION_SERVICE_NAME_MAX = 63;
+// 서비스·배포 보기의 상태 목록 길이. 현관의 조회 템플릿이 받는 행 수 상한(200)과 같다. 후보.
+export const OBSERVATION_STATUSES_MAX = 200;
+// 경보 보기의 경보 수와 경보 하나가 가리키는 서비스 수. 넘는 경보는 현관이 최근 것부터 싣고 truncated로 알린다. 후보.
+export const OBSERVATION_ALERTS_MAX = 16;
+export const OBSERVATION_ALERT_SERVICES_MAX = 16;
+// 작업 진행 보기의 입력 수. 넘는 입력은 현관이 최근 것부터 싣고 truncated로 알린다. 후보.
+export const OBSERVATION_INPUTS_MAX = 16;

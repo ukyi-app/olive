@@ -4,7 +4,7 @@
 // 보관소에 두어 digest로만 가리킨다. 선로 형식과 검증뿐이고 장부·Discord를 다루지 않는다. 표와 이유는 v2.md "답·카드·게시·진행".
 import type { Bundle, EffectSpec, ExchangeSpec, LookupOutcome, NoAnswerCause } from "./actions.ts";
 import { type GenerationRules, generationShape } from "./generations.ts";
-import { byOutcome, effectBody, int, isPlainObject, literal, object, oneOf, type Parser, sha256, uuid } from "./schema.ts";
+import { byOutcome, effectBody, int, isPlainObject, literal, object, oneOf, type Parser, SchemaError, sha256, uuid } from "./schema.ts";
 
 // 넷 모두 받는 쪽(현관)의 지금 정지·실행 세대와 같아야 한다. 정지 준비가 현관 원장에 적힌 뒤의 옛 정지 세대 후보, 풀기 전 실행
 // 세대의 늦은 후보(정지 중에 만들어져 풀린 뒤 닿은 것)를 서명이 맞아도 거절하려면 둘 다 필요하다.
@@ -112,6 +112,15 @@ const outboundBody = (fields: Record<string, Parser<unknown>>) => effectBody({ .
 // 진행의 본문은 단계에 따라 두 닫힌 꼴 가운데 하나다. stage가 stopped가 아니면(틀린 값 포함) 이유 칸이 없는 꼴로 본다.
 const parseProgressRunning = outboundBody(PROGRESS_FIELDS);
 const parseProgressStopped = outboundBody({ ...PROGRESS_FIELDS, ...PROGRESS_STOP_FIELD });
+// PR 리뷰 후보는 관리자의 원 요청에서만 나온다: 리뷰할 PR과 리뷰 글을 보낼 곳을 현관이 그 입력에서 고르므로 input_job_id가 null이면
+// 받지 않는다. 다른 두 종류는 원 요청 없는 게시(지식 정리 등)가 있어 null을 받는다.
+const parsePublicationAny = outboundBody(PUBLICATION_FIELDS);
+const parsePublication: Parser<unknown> = (value, path) => {
+  const body = parsePublicationAny(value, path);
+  if (body.kind === "pull_request_review" && body.input_job_id === null) throw new SchemaError("malformed", `${path}.input_job_id`);
+  return body;
+};
+
 const parseProgress: Parser<unknown> = (value, path) =>
   isPlainObject(value) && value.stage === "stopped" ? parseProgressStopped(value, path) : parseProgressRunning(value, path);
 
@@ -213,7 +222,7 @@ export const EFFECTS_BUNDLE: Bundle = {
   actions: {
     reply_candidate: outboundEffect(outboundBody(REPLY_FIELDS), outcomes(["posted", "refused"])),
     approval_card_request: outboundEffect(outboundBody(CARD_FIELDS), outcomes(["shown", "refused"])),
-    publication_candidate: outboundEffect(outboundBody(PUBLICATION_FIELDS), parsePublicationResult),
+    publication_candidate: outboundEffect(parsePublication, parsePublicationResult),
     progress_update: outboundEffect(parseProgress, outcomes(["shown", "superseded", "refused"])),
     execution_generation_lookup: executionGenerationLookup,
     execution_generation_reply: executionGenerationReply,

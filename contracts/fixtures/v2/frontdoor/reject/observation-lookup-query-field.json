@@ -1,0 +1,57 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/observation-lookup-query-field",
+  "description": "묻기에 임의 질의 칸(query). 현관의 읽기 권한을 넓히는 칸은 없다",
+  "status": "candidate",
+  "base": "accept/observation-lookup-service",
+  "changed": [
+    "message.body.query"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "unknown_field"
+  },
+  "keys": {
+    "supervisor": "j4r5-mAd7zYmtnGv4wPaHr77lTls3Jyh5L4VZi0_ioQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "70b0ce862d73775b38ccedc1c67486eb8ba7f785d4a9b27415eaf9f2e51a4c6e",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "observation_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000a0",
+      "nonce": "000000000000000000000000000000a0"
+    },
+    "signature": "LWhfgo7h2K4mxuem9OGO2Zdw-mE_GW-wYRDUG3BENfhZPXPv_BrQI3Zfcpfu-P2k95jpQKvVNdyxLnYODy_tDA",
+    "body": {
+      "view": "service",
+      "input_job_id": "00000000-0000-4000-8000-0000000000b0",
+      "target": {
+        "service": "example-web"
+      },
+      "query": "up == 0"
+    }
+  },
+  "signing_input": "{\"action\":\"observation_lookup\",\"body_digest\":\"70b0ce862d73775b38ccedc1c67486eb8ba7f785d4a9b27415eaf9f2e51a4c6e\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000a0\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000a0\",\"sender\":\"supervisor\"}"
+}

@@ -10,7 +10,7 @@
     "handshake_after": "policy_mismatch"
   },
   "keys": {
-    "supervisor": "Zf-w9GaaOD0XDsZ4cbSbxNEpJO9y5YGBOXMBxyHlz1k"
+    "supervisor": "j4r5-mAd7zYmtnGv4wPaHr77lTls3Jyh5L4VZi0_ioQ"
   },
   "context": {
     "now": 1795046400000,
@@ -46,7 +46,7 @@
       "request_id": "00000000-0000-4000-8000-000000000011",
       "nonce": "00000000000000000000000000000002"
     },
-    "signature": "nBNgU8vk8praKuQ9QVBw_VF9w2NOYznlDrVx88rxZaY-kQSNeOUErVvq93oBrpGtjyI82xa08cFbeFp5sRERBg",
+    "signature": "rsB395IuWuKaPQ6tYLnN4x95-aWRdYCmOVT3cmTLUw2aI4e34uzc1ZhKgG4cYfXr0beyOQ2hmwerrw2rW0x3CA",
     "body": {
       "in_reply_to": "00000000-0000-4000-8000-000000000010",
       "policy_revision": "policy-8"

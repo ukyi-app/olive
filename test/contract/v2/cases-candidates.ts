@@ -6,8 +6,12 @@ import { accept, type Expect, type V2Case, type Variant, variant } from "./case-
 import { baseContext, type CaseContext, envelope, id, type Keys, nonceOf } from "./support.ts";
 
 const OK: Expect & { ok: true } = { ok: true, handshake_after: null };
-const CONTENT = new TextEncoder().encode("시험용으로 꾸며 낸 답 글이에요.");
-const DIGEST = candidateDigestOf(CONTENT);
+// 합성 답 하나: 출력 묶음의 답 글 후보(accept/reply-candidate)가 같은 digest를 실어, 표본만으로 출력 후보 → 내용 묻기 → 조각 답을
+// 한 번에 따라갈 수 있다.
+export const REPLY_CONTENT = new TextEncoder().encode("시험용으로 꾸며 낸 답 글이에요.");
+export const REPLY_CONTENT_DIGEST = candidateDigestOf(REPLY_CONTENT);
+const CONTENT = REPLY_CONTENT;
+const DIGEST = REPLY_CONTENT_DIGEST;
 // 상한 크기(1MiB) 후보. 메모리에서만 만들고 표본에는 마지막 1바이트 조각과 그 digest만 실린다.
 const FULL = new Uint8Array(CANDIDATE_MAX_BYTES).fill(0x61);
 const FULL_DIGEST = candidateDigestOf(FULL);

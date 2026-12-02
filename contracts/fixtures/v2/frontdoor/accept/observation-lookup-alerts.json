@@ -1,0 +1,52 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/observation-lookup-alerts",
+  "description": "현관이 받은 최근 경보를 묻는다(대상 null). 경보의 원문은 묻지도 답하지도 않는다",
+  "status": "candidate",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "supervisor": "j4r5-mAd7zYmtnGv4wPaHr77lTls3Jyh5L4VZi0_ioQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "b3a580b27e60377bd8cccab97bcb1d850a6e3cf1f3dbb046aa5979d842c9e4d3",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "observation_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000a3",
+      "nonce": "000000000000000000000000000000a3"
+    },
+    "signature": "S69KdQTHXQsJhWCTCQqc2aER0oww_EDX1icREeoz-KCeyd8sMOnPXy0H5_QXDOqL2DSy2TQ-FUZ1YY8kVaOvAA",
+    "body": {
+      "view": "alerts",
+      "input_job_id": "00000000-0000-4000-8000-0000000000b0",
+      "target": null
+    }
+  },
+  "signing_input": "{\"action\":\"observation_lookup\",\"body_digest\":\"b3a580b27e60377bd8cccab97bcb1d850a6e3cf1f3dbb046aa5979d842c9e4d3\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000a3\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000a3\",\"sender\":\"supervisor\"}"
+}
