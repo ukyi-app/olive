@@ -267,6 +267,16 @@ test("공통 규칙: 제어 문자·따옴표·역슬래시는 이스케이프�
   expect(reasonOf(checkInput(wrap("a\tb")))).toBe("raw_control");
 });
 
+test("공통 규칙: 짧은 꼴이 없는 제어 문자 U+001F는 소문자 \\u001f만 받고, 대문자 \\u001F는 지문이 맞아도 비정규라 거절한다", () => {
+  // \u000A처럼 짧은 꼴이 있는 글자는 짧은 꼴 규칙에도 걸려서, 16진 대소문자 규칙만 풀린 검사기를 가려내지 못한다.
+  const wrap = (hex: string) => utf8('{"v":1,"request":"a\\u' + hex + 'b","quoted":[]}');
+  const lower = wrap("001f");
+  const upper = wrap("001F");
+  expect([...encodeInput({ v: 1, request: "a\u001fb", quoted: [] })]).toEqual([...lower]);
+  expect(checkInput(lower, sha256(lower))).toEqual({ ok: true, value: { v: 1, request: "a\u001fb", quoted: [] } });
+  expect(reasonOf(checkInput(upper, sha256(upper)))).toBe("noncanonical_escape");
+});
+
 test("공통 규칙: LF·CRLF와 NFC·NFD를 바꾸지 않아 다른 바이트·다른 지문이 되고, 둘 다 받는다", () => {
   const lf = encodeInput({ v: 1, request: "a\nb", quoted: [] });
   const crlf = encodeInput({ v: 1, request: "a\r\nb", quoted: [] });
@@ -436,6 +446,14 @@ test("B-F04: 전송 상한(CANDIDATE_MAX_BYTES 1,048,576바이트)까지 받고 
   expect(exact.length).toBe(1_048_576);
   expect(checkReply(exact).ok).toBe(true);
   expect(refusal(() => encodeReply({ v: 1, text: "a".repeat(1_048_577 - empty) }))).toBe("too_large");
+});
+
+test("B-F04: 직렬화기를 거치지 않고 만든 1,048,577바이트 정규 답은 지문이 맞아도 받는 쪽이 too_large로 거절한다", () => {
+  // 쓰는 쪽 거절만 보면 받는 쪽 상한이 풀려도 시험이 통과한다. 바이트는 리터럴로 직접 만든다.
+  const empty = utf8('{"v":1,"text":""}').length;
+  const over = utf8('{"v":1,"text":"' + "a".repeat(1_048_577 - empty) + '"}');
+  expect(over.length).toBe(1_048_577);
+  expect(reasonOf(checkReply(over, sha256(over)))).toBe("too_large");
 });
 
 test("B-F04: B-F12 전송 표본의 합성 평문은 전송 표본 그대로이고, B-F04 답 글로는 읽히지 않는다", async () => {
