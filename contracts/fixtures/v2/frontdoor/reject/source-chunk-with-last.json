@@ -1,0 +1,73 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/source-chunk-with-last",
+  "description": "조각에 따로 끝 표시 칸(last). 끝은 offset + 길이 = total로만 정한다",
+  "status": "candidate",
+  "base": "accept/source-chunk",
+  "changed": [
+    "message.body.piece.last"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "unknown_field"
+  },
+  "keys": {
+    "front-door": "YjewtIfzfWngv75J9TBvD28UYuMfborkaVww0s4FNJI"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-0000000000c0": {
+        "action": "source_fetch",
+        "job": null,
+        "body": {
+          "input_job_id": "00000000-0000-4000-8000-000000000070",
+          "source_ref": "originals/00000000-0000-4000-8000-00000000007e",
+          "source_digest": "7b682c2aa6aeaeafe68efcbada04c2249d100f9e98a30c4f4652883eba2ff80c",
+          "offset": 0
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "5f97bf4c1a54493845674473262acf04f72db2b40679a6cf593fc814b9478a85",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "source_chunk",
+      "request_id": "00000000-0000-4000-8000-0000000000c3",
+      "nonce": "000000000000000000000000000000c3"
+    },
+    "signature": "n8cEqIa86HnDVVRj9uEu36bi8H42QahRcJ-8LUAKZ6NIfq209sl25gJeqjhs0Ao5dmzSDndr8JMS-dN1RVt3AQ",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-0000000000c0",
+      "input_job_id": "00000000-0000-4000-8000-000000000070",
+      "source_ref": "originals/00000000-0000-4000-8000-00000000007e",
+      "source_digest": "7b682c2aa6aeaeafe68efcbada04c2249d100f9e98a30c4f4652883eba2ff80c",
+      "offset": 0,
+      "piece": {
+        "state": "chunk",
+        "total": 53,
+        "chunk_b64url": "eyJ2IjoxLCJyZXF1ZXN0Ijoi65GYXG5cIuyFi1wiIiwicXVvdGVkIjpbIkEiLCLqsIAiXX0",
+        "last": true
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"source_chunk\",\"body_digest\":\"5f97bf4c1a54493845674473262acf04f72db2b40679a6cf593fc814b9478a85\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000c3\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000c3\",\"sender\":\"front-door\"}"
+}

@@ -265,7 +265,7 @@ test("내용 칸은 이 답 하나뿐이다: 금지 이름과 겹치지 않고, 
   expect(CANDIDATE_CONTENT_FIELD).toBe("chunk_b64url");
   for (const name of CANDIDATE_FIELD_NAMES) expect(forbidden.has(normalize(name)), name).toBe(false);
 
-  // 공개 표본의 통과 사례마다 내용 칸을 맨 위와 안쪽 객체에 하나씩 넣어 다시 서명한다. 정당한 자리(조각 답의 piece) 하나만 뺀다.
+  // 공개 표본의 통과 사례마다 내용 칸을 맨 위와 안쪽 객체에 하나씩 넣어 다시 서명한다. 정당한 자리(두 조각 답의 chunk 갈래 piece)만 뺀다.
   const cases = buildCases(keys).filter((c) => c.expect.ok);
   const objectPaths = (value: unknown, path: string[] = []): string[][] => {
     if (typeof value !== "object" || value === null || Array.isArray(value)) return [];

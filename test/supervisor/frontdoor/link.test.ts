@@ -13,7 +13,10 @@ import {
   type JobStatus,
   type NonceStore,
   SealError,
+  type SourceFetch,
   signingBytes,
+  sourceDigestOf,
+  sourcePieceOf,
   type VerifyContext,
 } from "../../../src/contract/v2/index.ts";
 import { type OccupancyPort, Restorer } from "../../../src/ledger/index.ts";
@@ -60,7 +63,7 @@ interface Fixture {
     handshake: HandshakeState;
     intake_open: boolean;
     generations: GenerationAuthorities;
-    awaiting: Record<string, { action: string; job: JobRef | null }>;
+    awaiting: Record<string, { action: string; job: JobRef | null; body?: unknown }>;
     spent_nonces: { sender: string; nonce: string }[];
   };
   message: Envelope;
@@ -173,7 +176,7 @@ function frontDoorContext(supervisorKey: KeyObject, handshake: HandshakeState, a
 // ---- 표본 재생 ----
 
 // 연결이 실제로 보내는 요청. 이 밖의 요청(감독이 내는 출력 효과, 현관의 후보 조회)을 기다리는 표본은 이 조각에서 그 상태를 만들 수 없다.
-const LINK_REQUESTS = new Set(["stop_record_lookup", "job_lookup"]);
+const LINK_REQUESTS = new Set(["stop_record_lookup", "job_lookup", "source_fetch"]);
 const toSupervisor = fixtures.filter((f) => f.context.expected_recipient === "supervisor");
 const needsOtherRequest = (f: Fixture) => Object.values(f.context.awaiting).some((a) => !LINK_REQUESTS.has(a.action));
 const replayable = toSupervisor.filter((f) => !needsOtherRequest(f));
@@ -197,18 +200,24 @@ async function replay(f: Fixture): Promise<{ result: Inbound; h: Harness }> {
   for (const [requestId, awaited] of Object.entries(c.awaiting)) {
     h.queueRequestId(requestId);
     if (awaited.action === "stop_record_lookup") void h.link.readStopRecord();
+    else if (awaited.action === "source_fetch") void h.link.fetchSourcePiece(awaited.body as SourceFetch);
     else void h.link.lookupJob(awaited.job!);
     await flush();
+    if (awaited.action === "source_fetch" && c.handshake !== "agreed") {
+      // 정책이 어긋난 연결에는 원문 묻기를 싣지 않는다. 기다림이 없어도 그 연결의 답은 연결 단계(policy_mismatch)에서 먼저 거절된다.
+      expect(h.sent.some((e) => e.header.request_id === requestId), f.name).toBe(false);
+      continue;
+    }
     expect(h.sent.at(-1)?.header.request_id, f.name).toBe(requestId);
   }
   trusted = fixtureKey;
   return { result: await h.link.receive(f.message), h };
 }
 
-test("표본 재생: 감독이 받는 표본 100개 가운데 연결이 상태를 만들 수 있는 77개를 연결을 거쳐 재생하면 모두 기대와 같다", async () => {
-  expect(fixtures.length).toBe(171);
-  expect(toSupervisor.length).toBe(100);
-  expect(fixtures.length - toSupervisor.length).toBe(71);
+test("표본 재생: 감독이 받는 표본 119개 가운데 연결이 상태를 만들 수 있는 96개를 연결을 거쳐 재생하면 모두 기대와 같다(원문 조각 답은 실제 fetchSourcePiece가 만든 기다림으로)", async () => {
+  expect(fixtures.length).toBe(201);
+  expect(toSupervisor.length).toBe(119);
+  expect(fixtures.length - toSupervisor.length).toBe(82);
   // 재생하지 않는 23개: 감독이 낸 출력 효과(답·카드·게시)나 정지 준비, 현관의 후보 조회, 감독의 관측 조회를 기다리는 문맥이다.
   // 그 요청은 이 조각이 보내지 않는다(관측 조회의 생산자는 오케스트레이터의 관측 도구다).
   expect(toSupervisor.filter(needsOtherRequest).map((f) => f.name).sort()).toEqual([
@@ -249,7 +258,7 @@ test("표본 재생: 감독이 받는 표본 100개 가운데 연결이 상태�
       const kind =
         action === "handshake"
           ? "handshake"
-          : action === "stop_record" || action === "job_status"
+          : action === "stop_record" || action === "job_status" || action === "source_chunk"
             ? "answered"
             : action === "job_lookup" || action === "execution_generation_lookup"
               ? "replied"
@@ -261,8 +270,8 @@ test("표본 재생: 감독이 받는 표본 100개 가운데 연결이 상태�
     }
     replayed += 1;
   }
-  expect(replayed).toBe(77);
-  expect(accepted).toBe(22);
+  expect(replayed).toBe(96);
+  expect(accepted).toBe(27);
 });
 
 test("관측 조회: 감독은 아직 observation_lookup을 내지 않으므로(생산자는 관측 도구) 현관이 보낸 observation_reply는 기다리는 요청이 없어 reply_mismatch이고, 현관이 낸 묻기는 wrong_direction이다", async () => {
@@ -730,4 +739,84 @@ test("검증하는 사이 연결이 닫힌 효과는 처리기에 넘기지 않�
   expect(await answer).toEqual({ kind: "effect", action: "input_cancel", job, status: null, sent: false });
   expect(seen).toEqual([]);
   expect(h.sent.map((e) => e.header.action)).toEqual(["handshake_reply"]);
+});
+
+// ---- 원문 조각 묻기(fetchSourcePiece, D-232) ----
+
+const SOURCE_BYTES = new TextEncoder().encode('{"v":1,"request":"꾸며 낸 요청","quoted":[]}');
+const ASKED: SourceFetch = { input_job_id: newId(), source_ref: `originals/${newId()}`, source_digest: sourceDigestOf(SOURCE_BYTES), offset: 0 };
+const chunkReply = (inReplyTo: string, over: Record<string, unknown> = {}) => ({ in_reply_to: inReplyTo, ...ASKED, piece: sourcePieceOf(SOURCE_BYTES, 0), ...over });
+
+test("원문 묻기: 보내기 전에 물은 네 칸의 얼린 사본을 기다림에 적는다. 부른 쪽이 넘긴 객체를 바꿔도 대조는 실은 값으로 하고, 네 칸이 다른 답은 reply_mismatch로 거절되어 기다림을 끝내지 않는다", async () => {
+  const h = await linked(POLICY);
+  const asked = { ...ASKED };
+  const pending = h.link.fetchSourcePiece(asked);
+  await flush();
+  const sent = h.sent.at(-1)!;
+  expect(sent.header.action).toBe("source_fetch");
+  expect(sent.body).toEqual(ASKED);
+  // 현관 쪽 검증기도 이 봉투를 받는다(감독만 묻고, 세대 칸이 없다).
+  expect((await FRONTDOOR_CONTRACT.verify(sent, frontDoorContext(h.supervisorKey, "agreed", {}))).ok).toBe(true);
+  asked.offset = 7;
+  asked.source_digest = "e".repeat(64);
+  const id = sent.header.request_id;
+  for (const over of [{ input_job_id: newId() }, { source_ref: `originals/${newId()}` }, { source_digest: "e".repeat(64) }, { offset: 1, piece: { state: "unavailable" } }]) {
+    expect(await h.link.receive(fromFrontDoor(h.front, "source_chunk", chunkReply(id, over))), JSON.stringify(over)).toEqual({ kind: "rejected", reason: "reply_mismatch" });
+  }
+  expect(await h.link.receive(fromFrontDoor(h.front, "source_chunk", chunkReply(id)))).toEqual({ kind: "answered", action: "source_chunk" });
+  const outcome = await pending;
+  expect(outcome).toEqual({ answered: true, reply: chunkReply(id) as never });
+  // 끝난 기다림에 같은 답이 다시 오면 기다림이 없어 받지 않는다.
+  expect(await h.link.receive(fromFrontDoor(h.front, "source_chunk", chunkReply(id)))).toEqual({ kind: "rejected", reason: "reply_mismatch" });
+});
+
+test("원문 묻기: 기다림은 replyWaitMs와 부른 쪽 waitMs 중 짧은 쪽이고, 지나면 timeout이며 늦은 답은 받지 않는다. 취소(signal)는 timeout으로 끝내고 기다림과 타이머를 지운다", async () => {
+  const h = await linked(POLICY);
+  const late = h.link.fetchSourcePiece(ASKED, { waitMs: 1_234 });
+  await flush();
+  const first = h.sent.at(-1)!;
+  const timer = h.timers.at(-1)!;
+  expect(timer.ms).toBe(1_234);
+  timer.fire();
+  expect(await late).toEqual({ answered: false, cause: "timeout" });
+  expect(await h.link.receive(fromFrontDoor(h.front, "source_chunk", chunkReply(first.header.request_id)))).toEqual({ kind: "rejected", reason: "reply_mismatch" });
+
+  const long = h.link.fetchSourcePiece(ASKED, { waitMs: 60_000 });
+  await flush();
+  expect(h.timers.at(-1)!.ms).toBe(5_000);
+  h.timers.at(-1)!.fire();
+  expect(await long).toEqual({ answered: false, cause: "timeout" });
+
+  const controller = new AbortController();
+  const cancelled = h.link.fetchSourcePiece(ASKED, { signal: controller.signal });
+  await flush();
+  const asked = h.sent.at(-1)!;
+  const cancelTimer = h.timers.at(-1)!;
+  controller.abort();
+  expect(await cancelled).toEqual({ answered: false, cause: "timeout" });
+  expect(cancelTimer.cancelled).toBe(true);
+  expect(await h.link.receive(fromFrontDoor(h.front, "source_chunk", chunkReply(asked.header.request_id)))).toEqual({ kind: "rejected", reason: "reply_mismatch" });
+  // 이미 취소된 signal이면 싣지 않는다.
+  const before = h.sent.length;
+  expect(await h.link.fetchSourcePiece(ASKED, { signal: controller.signal })).toEqual({ answered: false, cause: "timeout" });
+  expect(h.sent.length).toBe(before);
+});
+
+test("원문 묻기: 정책이 어긋난 연결·인사 전에는 싣지 않고 disconnected다. 연결이 닫히면 기다림은 disconnected이고, 다른 연결에 온 같은 답은 그 연결의 기다림이 아니라 받지 않는다", async () => {
+  const mismatch = await linked(OTHER_POLICY);
+  expect(await mismatch.link.fetchSourcePiece(ASKED)).toEqual({ answered: false, cause: "disconnected" });
+  expect(mismatch.sent.filter((e) => e.header.action === "source_fetch")).toEqual([]);
+  const fresh = harness();
+  expect(await fresh.link.fetchSourcePiece(ASKED)).toEqual({ answered: false, cause: "disconnected" });
+  expect(fresh.sent).toEqual([]);
+
+  const h = await linked(POLICY);
+  const waiting = h.link.fetchSourcePiece(ASKED);
+  await flush();
+  const id = h.sent.at(-1)!.header.request_id;
+  const other = await linked(POLICY);
+  h.link.close();
+  expect(await waiting).toEqual({ answered: false, cause: "disconnected" });
+  expect(await h.link.receive(fromFrontDoor(h.front, "source_chunk", chunkReply(id)))).toEqual({ kind: "closed" });
+  expect(await other.link.receive(fromFrontDoor(other.front, "source_chunk", chunkReply(id)))).toEqual({ kind: "rejected", reason: "reply_mismatch" });
 });

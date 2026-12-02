@@ -12,7 +12,7 @@
     "reason": "bad_signature"
   },
   "keys": {
-    "front-door": "mE8DxIqCjIX9j05Umvd6emFUDnsX_yIYNZw36bNPWXE"
+    "front-door": "YjewtIfzfWngv75J9TBvD28UYuMfborkaVww0s4FNJI"
   },
   "context": {
     "now": 1795046400000,
@@ -43,7 +43,7 @@
       "request_id": "00000000-0000-4000-8000-000000000010",
       "nonce": "00000000000000000000000000000001"
     },
-    "signature": "rmPRjfzqdYpNaAH-R6mbecyXXeMY2Tyzy4D8HQJeIQtz5fO7kb2yUuka-8sZqXrrSb6jZ1fY4a4K9GVPrG9iAA",
+    "signature": "rFp6k0P_xobPCgQLfAtCZuPCTOwT3t_spUWsuft485lAHsHbF0f8-GScVP5x27x06LFAkkNgJw1sCJWl2xijCg",
     "body": {
       "policy_revision": "policy-7"
     }

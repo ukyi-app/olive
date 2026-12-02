@@ -1,0 +1,53 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/source-fetch-intake-closed",
+  "description": "현관의 접수가 닫혀 있어도 묻기 봉투는 받는다(조회). 닫힌 접수에서 현관 처리기는 원문을 내주지 않는다",
+  "status": "candidate",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "supervisor": "ctfU9r9K1h_77F2x-DumtNDnxBarKgmbmcNaqolIzic"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "4d5b96d9e0e9e0c800e949331682bc6c9af24c7f0d2806ef0ccddc26d7f3124f",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "source_fetch",
+      "request_id": "00000000-0000-4000-8000-0000000000c7",
+      "nonce": "000000000000000000000000000000c7"
+    },
+    "signature": "H2o7R1DOr9MC7PWy0u68ICC7u4Q6FbTFSnVum4ZXhu0hQYx-ZYDeRT8H4u28WJIlpnT3JVAk-aHQcju4Qu1HBg",
+    "body": {
+      "input_job_id": "00000000-0000-4000-8000-000000000070",
+      "source_ref": "originals/00000000-0000-4000-8000-00000000007e",
+      "source_digest": "7b682c2aa6aeaeafe68efcbada04c2249d100f9e98a30c4f4652883eba2ff80c",
+      "offset": 0
+    }
+  },
+  "signing_input": "{\"action\":\"source_fetch\",\"body_digest\":\"4d5b96d9e0e9e0c800e949331682bc6c9af24c7f0d2806ef0ccddc26d7f3124f\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000c7\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000c7\",\"sender\":\"supervisor\"}"
+}

@@ -85,7 +85,7 @@ test("이관: 실행·현관 작업 기록·사실 줄이 있는 앞 판 장부�
   const old = ready(open(path, { migrations: BEFORE() }));
   startedWorker(old);
   must(
-    old.applyFrontDoorInput({ sender: "front-door", jobId: id(), requestDigest: digest("input"), stopGeneration: 0, source: "admin", sourceRef: { ref: `source-store/${id()}`, expiresAt: NOW + 60_000 }, now: NOW }),
+    old.applyFrontDoorInput({ sender: "front-door", jobId: id(), requestDigest: digest("input"), stopGeneration: 0, source: "admin", sourceRef: { ref: `source-store/${id()}`, digest: digest("source"), expiresAt: NOW + 60_000 }, now: NOW }),
   );
   must(old.applyFrontDoorMerge({ sender: "front-door", jobId: id(), requestDigest: digest("merge"), publicationJobId: id(), mergeCommit: "c".repeat(40), mergedAt: NOW - 1, now: NOW }));
   must(
@@ -154,7 +154,7 @@ test("트리거: 준비 칸은 지우거나 덮어 넣을 수 없고, 정지 세
   const first = stopPrepare(9);
   must(ledger.applyFrontDoorStopPrepare(first));
   const input = must(
-    ledger.applyFrontDoorInput({ sender: "front-door", jobId: id(), requestDigest: digest("input"), stopGeneration: 7, source: "admin", sourceRef: { ref: `source-store/${id()}`, expiresAt: NOW + 60_000 }, now: NOW }),
+    ledger.applyFrontDoorInput({ sender: "front-door", jobId: id(), requestDigest: digest("input"), stopGeneration: 7, source: "admin", sourceRef: { ref: `source-store/${id()}`, digest: digest("source"), expiresAt: NOW + 60_000 }, now: NOW }),
   ).job;
   const higher = stopPrepare(11);
   ledger.close();
@@ -231,7 +231,7 @@ test("트리거: 빈 장부의 첫 줄은 열린 칸이고 그 동작의 받은 
   const ledger = open(path);
   must(ledger.applyStop({ generation: 7, stopped: false, now: NOW }));
   const input = must(
-    ledger.applyFrontDoorInput({ sender: "front-door", jobId: id(), requestDigest: digest("input"), stopGeneration: 7, source: "admin", sourceRef: { ref: `source-store/${id()}`, expiresAt: NOW + 60_000 }, now: NOW }),
+    ledger.applyFrontDoorInput({ sender: "front-door", jobId: id(), requestDigest: digest("input"), stopGeneration: 7, source: "admin", sourceRef: { ref: `source-store/${id()}`, digest: digest("source"), expiresAt: NOW + 60_000 }, now: NOW }),
   ).job;
   ledger.close();
   const job = id();

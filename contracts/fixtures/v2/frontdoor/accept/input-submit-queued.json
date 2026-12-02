@@ -10,7 +10,7 @@
     "handshake_after": null
   },
   "keys": {
-    "supervisor": "j4r5-mAd7zYmtnGv4wPaHr77lTls3Jyh5L4VZi0_ioQ"
+    "supervisor": "ctfU9r9K1h_77F2x-DumtNDnxBarKgmbmcNaqolIzic"
   },
   "context": {
     "now": 1795046400000,
@@ -32,7 +32,7 @@
         "job": {
           "job_id": "00000000-0000-4000-8000-000000000070",
           "action": "input_submit",
-          "request_digest": "73a5b145d13f28b7c7dd46e4cce36c3a952cec7217287d5d5c4fedf9fca7b78c"
+          "request_digest": "ecf13a8e1c4cf8090d61b7eda35cb3aefc09fee529cfc9cec843652f3f7a3574"
         }
       }
     },
@@ -41,7 +41,7 @@
   "message": {
     "header": {
       "contract": "olive-control/v2",
-      "body_digest": "3fd987587005c2a27b13a3a7514fbe05af68f24f27d6cdf7d3019db9d1e3355e",
+      "body_digest": "b3ae7f917893a373a53ab038b97b4ca98957cb80ccfff81fcfd4c0e6bae4c86d",
       "issued_at": 1795046399000,
       "expires_at": 1795046429000,
       "sender": "supervisor",
@@ -50,12 +50,12 @@
       "request_id": "00000000-0000-4000-8000-000000000062",
       "nonce": "00000000000000000000000000000062"
     },
-    "signature": "ZQRZznQYv4uIAkwYqjObWjpIa8kGIt0FAeE85eYkCVuPGeDHhKLMOYsxrpdeUYaJz_LaDHC-qHm5Il0EFXnSDQ",
+    "signature": "incoH9Ojz5dCwuIUq7VTrx0Eo1x3AWBGNhdz065REkqbzMVFMqkaf5IFIZN58Rkex7kIOPy5yPgsNJpk-DCaAA",
     "body": {
       "in_reply_to": "00000000-0000-4000-8000-000000000060",
       "job_id": "00000000-0000-4000-8000-000000000070",
       "action": "input_submit",
-      "request_digest": "73a5b145d13f28b7c7dd46e4cce36c3a952cec7217287d5d5c4fedf9fca7b78c",
+      "request_digest": "ecf13a8e1c4cf8090d61b7eda35cb3aefc09fee529cfc9cec843652f3f7a3574",
       "status": {
         "state": "confirmed",
         "result": {
@@ -64,5 +64,5 @@
       }
     }
   },
-  "signing_input": "{\"action\":\"job_status\",\"body_digest\":\"3fd987587005c2a27b13a3a7514fbe05af68f24f27d6cdf7d3019db9d1e3355e\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000062\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000062\",\"sender\":\"supervisor\"}"
+  "signing_input": "{\"action\":\"job_status\",\"body_digest\":\"b3ae7f917893a373a53ab038b97b4ca98957cb80ccfff81fcfd4c0e6bae4c86d\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000062\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000062\",\"sender\":\"supervisor\"}"
 }

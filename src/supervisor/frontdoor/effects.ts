@@ -103,8 +103,8 @@ export function ledgerEffects(ledger: EffectLedger, now: () => number, observe?:
           requestDigest: job.request_digest,
           stopGeneration: body.stop_generation,
           source: body.source,
-          // 원문 digest는 장부 입력에 칸이 없다. 본문 digest(request_digest)가 그 값까지 묶는다.
-          sourceRef: { ref: body.source_ref.ref, expiresAt: body.source_ref.expires_at },
+          // 원문 digest는 입력 줄에 함께 적는다(판 16): 재시작 뒤 현관에 원문을 물어 받은 바이트를 대조하는 근거다.
+          sourceRef: { ref: body.source_ref.ref, digest: body.source_ref.digest, expiresAt: body.source_ref.expires_at },
           now: now(),
         });
       } else if (effect.action === "input_cancel") {

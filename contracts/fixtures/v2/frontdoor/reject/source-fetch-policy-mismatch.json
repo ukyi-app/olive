@@ -1,0 +1,55 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/source-fetch-policy-mismatch",
+  "description": "정책 revision이 어긋난 연결의 원문 묻기. 원문은 뜻이 고정된 사실이 아니라 받지 않는다",
+  "status": "candidate",
+  "base": "accept/source-fetch",
+  "changed": [
+    "context.handshake"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "policy_mismatch"
+  },
+  "keys": {
+    "supervisor": "ctfU9r9K1h_77F2x-DumtNDnxBarKgmbmcNaqolIzic"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "policy_mismatch",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "4d5b96d9e0e9e0c800e949331682bc6c9af24c7f0d2806ef0ccddc26d7f3124f",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "source_fetch",
+      "request_id": "00000000-0000-4000-8000-0000000000c0",
+      "nonce": "000000000000000000000000000000c0"
+    },
+    "signature": "NSymGNNwiV7a1zR8P4nyamVNsm1fFAFs5HTrrC3AX-XPOcQfgEP-y86iWHi6u0vWv0xWIR1MWJZOEer4IAPNDg",
+    "body": {
+      "input_job_id": "00000000-0000-4000-8000-000000000070",
+      "source_ref": "originals/00000000-0000-4000-8000-00000000007e",
+      "source_digest": "7b682c2aa6aeaeafe68efcbada04c2249d100f9e98a30c4f4652883eba2ff80c",
+      "offset": 0
+    }
+  },
+  "signing_input": "{\"action\":\"source_fetch\",\"body_digest\":\"4d5b96d9e0e9e0c800e949331682bc6c9af24c7f0d2806ef0ccddc26d7f3124f\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000c0\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000c0\",\"sender\":\"supervisor\"}"
+}

@@ -47,6 +47,8 @@ import {
   type CredentialRef,
   credentialRef,
   exact,
+  type FrontDoorSourceRef,
+  frontDoorSourceRef,
   HANDOFF_REF,
   LedgerInputError,
   oneOf,
@@ -757,15 +759,25 @@ export const SOURCE_RETENTION_MS = 168 * 3_600_000;
 const MERGE_COMMIT = /^[0-9a-f]{40}$/;
 
 // 현관 입력(input_submit) 하나의 적용. jobId는 입력의 요청 ID(inputs.request_id)이고, requestDigest는 현관 봉투의 body_digest다.
-// stopGeneration은 본문의 정지 세대, now는 받은 시각(입력의 receivedAt)이다.
+// stopGeneration은 본문의 정지 세대, now는 받은 시각(입력의 receivedAt)이다. sourceRef는 본문의 source_ref 셋(참조·원문 digest·만료)이고
+// 셋 다 있어야 한다(원문 digest는 판 16부터 입력 줄에 적는다).
 export interface FrontDoorInputSubmitInput {
   sender: string;
   jobId: string;
   requestDigest: string;
   stopGeneration: number;
   source: string;
-  sourceRef: SourceRef;
+  sourceRef: FrontDoorSourceRef;
   now: number;
+}
+
+// 원문 조회의 근거 하나(frontDoorInputSource): 현관이 queued로 확정한 입력의 원문 참조·원문 digest·지금의 유효 만료. 감독이 그 현관에
+// 원문을 묻고 받은 바이트를 대조할 때만 쓴다. 원문 자체는 장부에 없다.
+export interface FrontDoorInputSource {
+  inputJobId: string;
+  ref: string;
+  digest: string;
+  expiresAt: number;
 }
 
 // 현관 취소(input_cancel) 하나의 적용. jobId는 취소 자신의 작업 ID, inputJobId는 취소할 입력의 요청 ID다.
@@ -2158,6 +2170,9 @@ export class Ledger {
   // 판 15(0015-frontdoor-outputs)의 낸 출력 표·PR 번호 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 출력의 묶음 쓰기와 게시
   // 확정을 거절하고 낸 효과는 판 11의 쓰기(recordFrontDoorSentJob)로만 적으며 승인의 유효는 카드 대조 없이 읽는다.
   readonly #sentOutputs: boolean;
+  // 판 16(0016-input-source-digest)의 입력 원문 digest 칸. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 현관 입력은 그 판의
+  // 뜻대로(digest 없이) 적고 원문 조회의 근거(frontDoorInputSource)를 내지 않는다. 그 장부에는 이 칸을 읽는 SQL을 보내지 않는다.
+  readonly #sourceDigestColumn: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
@@ -2182,6 +2197,7 @@ export class Ledger {
     this.#frontDoorFacts = sqlOf(db, "frontdoor_approval_facts") !== null;
     this.#preparedSlot = sqlOf(db, "frontdoor_prepared") !== null;
     this.#sentOutputs = sqlOf(db, "frontdoor_sent_outputs") !== null;
+    this.#sourceDigestColumn = db.query("SELECT 1 AS x FROM pragma_table_info('inputs') WHERE name = 'source_digest'").get() !== null;
     this.#openId = crypto.randomUUID();
   }
 
@@ -4695,7 +4711,7 @@ export class Ledger {
     const digest = str(v.requestDigest, SHA256, "requestDigest");
     const stopGeneration = count(v.stopGeneration, "stopGeneration");
     const source = str(v.source, REF, "source");
-    const ref = sourceRef(v.sourceRef, "sourceRef");
+    const ref = frontDoorSourceRef(v.sourceRef, "sourceRef");
     const now = time(v.now, "now");
     return this.#write("frontdoor_input", "continue", () =>
       this.#applyFrontDoor(sender, jobId, "input_submit", digest, now, () => this.#frontDoorInput(jobId, stopGeneration, source, ref, now)),
@@ -5173,7 +5189,7 @@ export class Ledger {
     return { ok: true, outcome: "applied", job: this.#frontDoorJob(sender, jobId) as FrontDoorReceivedJob };
   }
 
-  #frontDoorInput(requestId: string, stopGeneration: number, source: string, ref: SourceRef, now: number): "queued" | "refused" {
+  #frontDoorInput(requestId: string, stopGeneration: number, source: string, ref: FrontDoorSourceRef, now: number): "queued" | "refused" {
     try {
       this.#requireIntake();
     } catch (error) {
@@ -5185,20 +5201,60 @@ export class Ledger {
     // 다른 길(enqueueInput)로 같은 요청 ID가 먼저 들어와 있으면 그 줄이 이 본문과 같을 때만 queued다. 다르면 확정하지 않는다:
     // refused(받지 않음)로 답하면 대기열에 남은 같은 ID의 입력이 실행돼 확정 결과와 어긋나고, queued로 답하면 다른 본문의 입력을
     // 이 작업의 결과라고 지어낸다. 그래서 트랜잭션을 되돌려 받은 효과 줄도 남기지 않는다(현관의 job_lookup은 unknown).
-    const existing = this.#db.query("SELECT source, source_ref, source_expires_at FROM inputs WHERE request_id = ?").get(requestId) as {
+    // 원문 digest(판 16)도 같은 규칙이다. 이미 적힌 지문이 다르면 되돌린다. 일반 접수로만 먼저 들어와 지문이 없는(NULL) 줄에는 지금
+    // 검증한 제출의 지문을 이 트랜잭션에서 한 번 적는다: 그 줄은 아직 어떤 현관 작업의 결과도 아니라 덮어쓸 확정 결과가 없다. 이미
+    // 확정된 현관 입력은 #applyFrontDoor가 existing·conflict로 먼저 끝내므로 여기에 오지 않는다(그 지문은 바뀌지 않는다).
+    const digestColumn = this.#sourceDigestColumn ? ", source_digest" : "";
+    const existing = this.#db.query(`SELECT source, source_ref, source_expires_at${digestColumn} FROM inputs WHERE request_id = ?`).get(requestId) as {
       source: string;
       source_ref: string;
       source_expires_at: number;
+      source_digest?: string | null;
     } | null;
     if (existing !== null) {
       if (existing.source !== source || existing.source_ref !== ref.ref || existing.source_expires_at !== ref.expiresAt) throw new Refuse("reference_mismatch");
+      if (this.#sourceDigestColumn) {
+        if (existing.source_digest !== null && existing.source_digest !== ref.digest) throw new Refuse("reference_mismatch");
+        if (existing.source_digest === null) this.#db.query("UPDATE inputs SET source_digest = ? WHERE request_id = ? AND source_digest IS NULL").run(ref.digest, requestId);
+      }
       return "queued";
     }
     const seq = (this.#db.query("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM inputs").get() as { seq: number }).seq;
-    this.#db
-      .query("INSERT INTO inputs (request_id, seq, source, source_ref, source_expires_at, received_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(requestId, seq, source, ref.ref, ref.expiresAt, now);
+    if (this.#sourceDigestColumn) {
+      this.#db
+        .query("INSERT INTO inputs (request_id, seq, source, source_ref, source_expires_at, received_at, source_digest) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(requestId, seq, source, ref.ref, ref.expiresAt, now, ref.digest);
+    } else {
+      this.#db
+        .query("INSERT INTO inputs (request_id, seq, source, source_ref, source_expires_at, received_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(requestId, seq, source, ref.ref, ref.expiresAt, now);
+    }
     return "queued";
+  }
+
+  // 원문 조회의 근거 한 건(D-232). 현관(sender)이 보낸 입력(inputJobId)이 그 현관의 input_submit으로 queued 확정됐고, 입력 줄에 원문
+  // digest가 있고, 취소되지 않았고, 원문 만료가 장부 시계보다 뒤일 때만 그 참조·digest·만료를 낸다. 그 밖(모르는 입력, 다른 현관,
+  // refused, 판 16 전의 입력, 취소, 만료 정각)은 null이다. 읽지 못하면 모름(known: false)이다.
+  // 함정: 만료는 부를 때마다 장부에서 다시 읽는다. 잊기(applyFrontDoorForget)가 같은 참조의 만료를 당기므로 앞서 읽은 값을 쓰면 잊은
+  // 원문을 받아 쓴다. 판 16 전 판 목록으로 연 장부는 칸을 읽는 SQL을 보내지 않고 null이다.
+  frontDoorInputSource(query: { sender: string; inputJobId: string }): Read<FrontDoorInputSource | null> {
+    const v = exact(query, ["sender", "inputJobId"], "frontDoorInputSource");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const inputJobId = str(v.inputJobId, UUID, "inputJobId");
+    return this.#read(() => {
+      if (!this.#frontDoorJobs || !this.#sourceDigestColumn) return null;
+      const row = this.#db
+        .query(
+          `SELECT i.source_ref, i.source_digest, i.source_expires_at FROM frontdoor_received_jobs r JOIN inputs i ON i.request_id = r.job_id
+           WHERE r.sender = ? AND r.job_id = ? AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued'
+             AND i.source_digest IS NOT NULL AND i.cancelled_at IS NULL AND i.source_expires_at > ?`,
+        )
+        .get(sender, inputJobId, this.#ledgerNow()) as { source_ref: string; source_digest: string; source_expires_at: number } | null;
+      if (row === null) return null;
+      // 꼴이 틀린 줄은 근거로 쓰지 않는다(닫힌 쪽). 지문은 판 16의 CHECK가, 참조는 쓰기의 검사가 이미 막는다.
+      if (!SOURCE_REF.test(row.source_ref) || !SHA256.test(row.source_digest)) return null;
+      return { inputJobId, ref: row.source_ref, digest: row.source_digest, expiresAt: safe(row.source_expires_at, "inputs.source_expires_at") };
+    });
   }
 
   frontDoorJob(query: { sender: string; jobId: string }): Read<FrontDoorReceivedJob | null> {

@@ -94,3 +94,13 @@ export function sourceRef(value: unknown, where: string): SourceRef {
   const v = exact(value, ["ref", "expiresAt"], where);
   return { ref: str(v.ref, SOURCE_REF, `${where}.ref`), expiresAt: time(v.expiresAt, `${where}.expiresAt`) };
 }
+
+// 현관 입력의 원문: 참조·만료에 원문 바이트의 SHA-256(digest)까지 셋이 다 있어야 한다. 현관 입력만 이 꼴을 받는다(일반 접수는 위의 두 칸).
+export interface FrontDoorSourceRef extends SourceRef {
+  digest: string;
+}
+
+export function frontDoorSourceRef(value: unknown, where: string): FrontDoorSourceRef {
+  const v = exact(value, ["ref", "digest", "expiresAt"], where);
+  return { ...sourceRef({ ref: v.ref, expiresAt: v.expiresAt }, where), digest: str(v.digest, SHA256, `${where}.digest`) };
+}

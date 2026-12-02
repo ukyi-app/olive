@@ -1,0 +1,53 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/source-fetch-last-byte",
+  "description": "상한 크기 원문의 마지막 바이트 위치(65,535)를 묻는다. 받는 위치의 끝이다",
+  "status": "candidate",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "supervisor": "ctfU9r9K1h_77F2x-DumtNDnxBarKgmbmcNaqolIzic"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "09cfde6b08c46e1ccdc566763cebc8014342afdf2b28eb8e3ac2f0fa6c744d97",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "source_fetch",
+      "request_id": "00000000-0000-4000-8000-0000000000c2",
+      "nonce": "000000000000000000000000000000c2"
+    },
+    "signature": "QycyonogiLRO2kfC4jvGDAeELwuTTCIBhmoqiD6Os5ybJiuMnQQFKlJ012svA0V9ftmxID9fA0XAUWy9OyfiDw",
+    "body": {
+      "input_job_id": "00000000-0000-4000-8000-0000000000d0",
+      "source_ref": "originals/00000000-0000-4000-8000-0000000000d1",
+      "source_digest": "e5803e849c014e908069ebf28b9b029a9309fab07a19ac3dfa9d6925cecd0f38",
+      "offset": 65535
+    }
+  },
+  "signing_input": "{\"action\":\"source_fetch\",\"body_digest\":\"09cfde6b08c46e1ccdc566763cebc8014342afdf2b28eb8e3ac2f0fa6c744d97\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000c2\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000c2\",\"sender\":\"supervisor\"}"
+}

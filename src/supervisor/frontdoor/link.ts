@@ -6,6 +6,7 @@
 // 검증된 현관의 효과는 처리기 포트(effects)에 넘기고, 돌려받은 작업 결과를 바로 답(job_status)으로 싣는다. 처리기가 던지면 답하지
 // 않는다(현관에는 모름). 효과를 적용하고 작업 기록을 쓰는 것은 처리기(effects.ts)의 일이다. 후보 내용 조회(candidate_fetch)에는 후보 포트
 // (candidates)의 조각으로 답한다. 감독의 출력 효과 하나를 싣고 그 바로 답을 기다리는 길(sendOutput)을 송신기(outputs.ts)에 준다.
+// 입력 원문의 조각 하나를 묻고 그 답을 기다리는 길(fetchSourcePiece)을 원문 요청기(sources.ts)에 준다. 받은 조각은 기록하지 않는다.
 // 하지 않는 것: 바이트 틀(크기 상한·중복 키)과 TLS, 재접속, 키의 출처(D-68 미정). 키와 서명은 포트로 받는다.
 //
 // 함정: 후보 판이다(D-87). 이 모듈이 있다고 실제 연결을 켜도 된다는 뜻이 아니다.
@@ -28,6 +29,9 @@ import {
   publicationLookupOf,
   type RejectReason,
   type SealInput,
+  type SourceChunkReply,
+  type SourceFetch,
+  type SourcePiece,
   type StopRecord,
   type StopRecordOutcome,
   type VerifyContext,
@@ -100,6 +104,17 @@ export interface FrontDoorLinkDeps {
   readonly replyWaitMs: number;
 }
 
+// 원문 조각 하나를 물은 결과(fetchSourcePiece). 답을 받지 못했으면(시간 초과·취소, 끊김) 원문이 없다는 뜻이 아니다. 답은 계약이 물은
+// 네 칸과 대조한 뒤의 값이다.
+export type SourcePieceOutcome = { readonly answered: true; readonly reply: SourceChunkReply } | { readonly answered: false; readonly cause: NoAnswerCause };
+
+// 원문 묻기 하나의 기다림. waitMs는 이 묻기만의 상한이고 replyWaitMs보다 길게 기다리지 않는다(남은 조립 예산을 넘기지 않게 부르는 쪽이
+// 줄인다). signal이 취소되면 기다림을 지우고 timeout(모름)으로 끝낸다.
+export interface SourceFetchOptions {
+  readonly waitMs?: number;
+  readonly signal?: AbortSignal;
+}
+
 // 받은 봉투 하나를 어떻게 했는가.
 // - rejected: 계약이 거절했다. 답하지 않는다(v2에는 거절 메시지가 없다).
 // - handshake: 인사를 받아 연결의 상태를 정했다. replied는 답 봉투를 실었는가. replied: false면 이 연결은 이미 닫혔다(close()와 같다):
@@ -138,6 +153,11 @@ export interface FrontDoorLink {
   // 연결(agreed)에서만 싣는다(출력 효과는 정책이 어긋난 연결에서 받지 않는다). 봉한 봉투의 body_digest가 job.request_digest와 다르면
   // 싣지 않는다: 장부에 적은 작업과 다른 본문을 내지 않는다. 실리지 않은 것은 disconnected다. 계약이 봉하기를 거절하면 던진다.
   sendOutput(job: JobRef, body: unknown): Promise<LookupOutcome>;
+  // 입력 원문의 조각 하나를 현관에 묻는다(source_fetch, D-232). 정책이 맞는 연결(agreed)에서만 싣고, 아니면 disconnected다. 기다림에는
+  // 물은 네 칸의 얼린 사본을 적어, 계약이 답의 네 칸을 그 사본과 대조한다(다른 입력·참조·지문·위치의 답과 묻지 않은 답은 reply_mismatch로
+  // 거절되어 이 기다림을 끝내지 않는다). 이 연결이 닫히면 기다림은 disconnected로 끝나고 다른 연결의 답은 이 기다림에 닿지 않는다.
+  // 원문을 이어 붙이고 digest를 대조하는 것은 부르는 쪽(sources.ts)의 일이다. 이 모듈은 받은 조각을 기록하지 않는다.
+  fetchSourcePiece(asked: SourceFetch, options?: SourceFetchOptions): Promise<SourcePieceOutcome>;
   // 복원 2단계의 현관 이웃 행. 인사 전이나 닫힌 뒤에는 undefined(모름)다.
   peerRow(): PeerContractAnswer | undefined;
   // 연결이 끝났다. 기다리던 물음은 모두 disconnected로 끝나고, 이 뒤에 받은 봉투는 검증하지 않는다.
@@ -145,7 +165,7 @@ export interface FrontDoorLink {
 }
 
 interface Pending {
-  readonly awaited: { readonly action: string; readonly job: JobRef | null };
+  readonly awaited: { readonly action: string; readonly job: JobRef | null; readonly body?: unknown };
   readonly settle: (outcome: { answered: true; body: unknown } | { answered: false; cause: NoAnswerCause }) => void;
 }
 
@@ -344,26 +364,39 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
     return { action: "candidate_chunk", body: { in_reply_to: inReplyTo, candidate_digest: asked.candidate_digest, offset: asked.offset, piece: copied } };
   }
 
-  // 이 모듈이 기다리는 답 동작. 감독이 보내는 요청은 stop_record_lookup, job_lookup, 출력 효과(sendOutput)이고 뒤의 둘은 답이 job_status다.
+  // 이 모듈이 기다리는 답 동작. 감독이 보내는 요청은 stop_record_lookup, job_lookup, 출력 효과(sendOutput), source_fetch이고 job_lookup과
+  // 출력 효과의 답은 job_status다.
   function isReply(action: string): boolean {
-    return action === "stop_record" || action === "job_status";
+    return action === "stop_record" || action === "job_status" || action === "source_chunk";
   }
 
-  // 기다림 하나를 적고 요청을 싣는다. 끝은 셋 중 먼저 온 것이다: 답(receive), 시간 초과, 연결 닫힘·싣기 실패.
-  // 봉하기의 계약 거절(부른 쪽의 잘못)과 난수 실패는 약속을 거절해 부른 쪽에 그대로 알린다.
-  async function request(action: string, job: JobRef | null, body: unknown, digest?: string): Promise<{ answered: true; body: unknown } | { answered: false; cause: NoAnswerCause }> {
+  // 기다림 하나를 적고 요청을 싣는다. 끝은 넷 중 먼저 온 것이다: 답(receive), 시간 초과, 취소(signal, timeout으로 끝낸다), 연결 닫힘·싣기 실패.
+  // 봉하기의 계약 거절(부른 쪽의 잘못)과 난수 실패는 약속을 거절해 부른 쪽에 그대로 알린다. awaitedBody는 답이 되풀이해야 하는 묻기의
+  // 본문(얼린 사본)이고, 그런 답이 없는 요청은 넘기지 않는다.
+  async function request(
+    action: string,
+    job: JobRef | null,
+    body: unknown,
+    digest?: string,
+    options: SourceFetchOptions & { awaitedBody?: unknown } = {},
+  ): Promise<{ answered: true; body: unknown } | { answered: false; cause: NoAnswerCause }> {
     // 인사 전에는 현관이 받지 않는다(handshake_required). 실을 연결이 없는 것과 같다.
     if (closed || state === "none") return { answered: false, cause: "disconnected" };
+    if (options.signal?.aborted === true) return { answered: false, cause: "timeout" };
+    const waitMs = options.waitMs === undefined ? deps.replyWaitMs : Math.min(deps.replyWaitMs, options.waitMs);
+    if (!Number.isSafeInteger(waitMs) || waitMs <= 0) return { answered: false, cause: "timeout" };
     const requestId = requestIdFrom(deps.random);
     return new Promise((resolve, reject) => {
       let done = false;
       let cancelTimer: () => void = () => {};
+      let unlisten: () => void = () => {};
       const entry: Pending = {
-        awaited: { action, job },
+        awaited: options.awaitedBody === undefined ? { action, job } : { action, job, body: options.awaitedBody },
         settle: (outcome) => {
           if (done) return;
           done = true;
           cancelTimer();
+          unlisten();
           resolve(outcome);
         },
       };
@@ -374,9 +407,17 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
         pending.delete(requestId);
         return true;
       };
-      cancelTimer = deps.setTimer(deps.replyWaitMs, () => {
+      cancelTimer = deps.setTimer(waitMs, () => {
         if (forget()) entry.settle({ answered: false, cause: "timeout" });
       });
+      const signal = options.signal;
+      if (signal !== undefined) {
+        const onAbort = () => {
+          if (forget()) entry.settle({ answered: false, cause: "timeout" });
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        unlisten = () => signal.removeEventListener("abort", onAbort);
+      }
       sealAndSend(action, requestId, body, digest).then(
         (sent) => {
           if (!sent && forget()) entry.settle({ answered: false, cause: "disconnected" });
@@ -386,6 +427,7 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
           if (done) return;
           done = true;
           cancelTimer();
+          unlisten();
           reject(error);
         },
       );
@@ -424,6 +466,19 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
       const outcome = await request(ref.action, ref, body, ref.request_digest);
       if (!outcome.answered) return outcome;
       return { answered: true, status: (outcome.body as { status: JobStatus }).status };
+    },
+    async fetchSourcePiece(asked, options = {}) {
+      if (closed || state !== "agreed") return { answered: false, cause: "disconnected" };
+      // 부른 쪽이 넘긴 객체를 기다림에 두지 않는다: 보낸 뒤 그 객체가 바뀌어도 대조는 실은 값으로 한다.
+      const sent: SourceFetch = Object.freeze({ input_job_id: asked.input_job_id, source_ref: asked.source_ref, source_digest: asked.source_digest, offset: asked.offset });
+      const outcome = await request("source_fetch", null, { ...sent }, undefined, { waitMs: options.waitMs, signal: options.signal, awaitedBody: sent });
+      if (!outcome.answered) return outcome;
+      const reply = outcome.body as SourceChunkReply;
+      const piece: SourcePiece = reply.piece.state === "chunk" ? { state: "chunk", total: reply.piece.total, chunk_b64url: reply.piece.chunk_b64url } : { state: "unavailable" };
+      return {
+        answered: true,
+        reply: { in_reply_to: reply.in_reply_to, input_job_id: reply.input_job_id, source_ref: reply.source_ref, source_digest: reply.source_digest, offset: reply.offset, piece },
+      };
     },
     peerRow() {
       if (closed || state === "none") return undefined;

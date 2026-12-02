@@ -1,0 +1,68 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/source-chunk-unavailable",
+  "description": "현관이 이 원문을 주지 않는다(미발행·다른 대화·다른 참조나 지문·삭제·잊음·기한 경과·정지를 가르지 않는 한 값). 답이 없는 것(모름)과는 다른 값이다",
+  "status": "candidate",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "front-door": "YjewtIfzfWngv75J9TBvD28UYuMfborkaVww0s4FNJI"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-0000000000c0": {
+        "action": "source_fetch",
+        "job": null,
+        "body": {
+          "input_job_id": "00000000-0000-4000-8000-000000000070",
+          "source_ref": "originals/00000000-0000-4000-8000-00000000007e",
+          "source_digest": "7b682c2aa6aeaeafe68efcbada04c2249d100f9e98a30c4f4652883eba2ff80c",
+          "offset": 0
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "927c4ab41c518a3258b31acbd666a75b90c01cb78187beb21adb8b64287d6a86",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "source_chunk",
+      "request_id": "00000000-0000-4000-8000-0000000000c6",
+      "nonce": "000000000000000000000000000000c6"
+    },
+    "signature": "xPxpYRwbTL7ash_S3EJRGaEhcMj88Of7k2-2knB_-6tdkKG65mgc2WzsinFK20LaIHNLsiGVikkVgyPE9UEFCg",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-0000000000c0",
+      "input_job_id": "00000000-0000-4000-8000-000000000070",
+      "source_ref": "originals/00000000-0000-4000-8000-00000000007e",
+      "source_digest": "7b682c2aa6aeaeafe68efcbada04c2249d100f9e98a30c4f4652883eba2ff80c",
+      "offset": 0,
+      "piece": {
+        "state": "unavailable"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"source_chunk\",\"body_digest\":\"927c4ab41c518a3258b31acbd666a75b90c01cb78187beb21adb8b64287d6a86\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000c6\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000c6\",\"sender\":\"front-door\"}"
+}
