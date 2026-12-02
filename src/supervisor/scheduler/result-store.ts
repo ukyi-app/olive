@@ -32,6 +32,10 @@ export interface ResultBackend {
   remove(key: string): { readonly status: "removed" } | { readonly status: "absent" } | { readonly status: "unknown" };
   has(key: string): { readonly status: "present" } | { readonly status: "absent" } | { readonly status: "unknown" };
   keys(prefix: string): { readonly status: "ok"; readonly keys: readonly string[] } | { readonly status: "unknown" };
+  // 최종 이름을 붙이기 전에 끊긴 넣기의 임시 사본(파일 백엔드의 .partial). pendingKeys는 임시 사본이 있는 키 전부, readPendingRange는
+  // 그 사본의 [offset, offset + length)다. 없는 백엔드(메모리 등)는 임시 사본이 생기지 않는다. 답 글 정리(sweepReplies)만 쓴다.
+  pendingKeys?(prefix: string): { readonly status: "ok"; readonly keys: readonly string[] } | { readonly status: "unknown" };
+  readPendingRange?(key: string, offset: number, length: number): BackendRead;
 }
 
 // 판정 포트가 받는 것. 본문·digest·소유자는 넘기지 않는다.
@@ -502,7 +506,7 @@ export function sweepStored(backend: ResultBackend, input: SweepInput): SweepAns
 // 감독이 스스로 만든 답 글 후보(B-F04 바이트)도 같은 백엔드·같은 키 꼴(result/<UUID>)에 두되 머리는 따로 닫힌 v2다. 작업자 쪽 읽기
 // (readStored·readCandidate)는 v2 머리를 해석하지 않아 남의 것·없는 것과 같고, 목록은 reply로 따로 내며 sweepStored는 지우지 않는다.
 // - 자리는 출력 job_id에서 작업자 자리와 다른 도메인 문자열로 유도한다. 같은 UUID를 실행 ID로 쓴 작업자 자리와 겹치지 않는다.
-// - 소유 표식은 그 답 글이 답하는 입력(입력 job_id)의 표식이다. 읽기는 장부 등록의 입력과 이 표식을 다시 대조한다.
+// - 입력 표식(input_tag)은 그 답 글이 답하는 입력(입력 job_id)의 표식이다. 읽기는 장부 등록의 입력과 이 표식을 다시 대조한다.
 // - 기한(expires_at)은 머리에 적고 바뀌지 않는다. 같은 자리에 다시 넣어도 앞의 기한 그대로다(같은 기한이 아니면 conflict).
 // 등록(장부 판 17)과 그 기한·입력의 판정은 부르는 쪽이 한다. 이 모듈은 머리의 종류·자리·소유·digest·기한·본문을 대조한다.
 
@@ -513,16 +517,16 @@ interface ReplyHead {
   readonly v: 2;
   readonly kind: "supervisor_reply";
   readonly output_job_id: string;
-  readonly owner_tag: string;
+  readonly input_tag: string;
   readonly digest: string;
   readonly size: number;
   readonly stored_at: number;
   readonly expires_at: number;
 }
-const REPLY_HEAD_KEYS = ["digest", "expires_at", "kind", "output_job_id", "owner_tag", "size", "stored_at", "v"];
+const REPLY_HEAD_KEYS = ["digest", "expires_at", "input_tag", "kind", "output_job_id", "size", "stored_at", "v"];
 
 const replySlotOf = (outputJobId: string) => slotFrom(`olive/result-store/v2/supervisor-reply-slot\u0000${outputJobId}`);
-const replyOwnerTagOf = (inputJobId: string) => sha256Text(`olive/result-store/v2/supervisor-reply-owner\u0000${inputJobId}`);
+const replyInputTagOf = (inputJobId: string) => sha256Text(`olive/result-store/v2/supervisor-reply-input\u0000${inputJobId}`);
 
 function parseReplyHead(bytes: Uint8Array): ReplyHead | null {
   let value: unknown;
@@ -532,7 +536,7 @@ function parseReplyHead(bytes: Uint8Array): ReplyHead | null {
     return null;
   }
   if (!isPlainObject(value) || Object.keys(value).length !== REPLY_HEAD_KEYS.length || !hasOnly(value, REPLY_HEAD_KEYS)) return null;
-  if (value.v !== 2 || value.kind !== "supervisor_reply" || !matches(value.output_job_id, UUID) || !matches(value.owner_tag, SHA256) || !matches(value.digest, SHA256)) return null;
+  if (value.v !== 2 || value.kind !== "supervisor_reply" || !matches(value.output_job_id, UUID) || !matches(value.input_tag, SHA256) || !matches(value.digest, SHA256)) return null;
   if (!isCount(value.size, 1) || (value.size as number) > REPLY_MAX_BYTES || !isCount(value.stored_at, 0) || !isCount(value.expires_at, 1)) return null;
   if ((value.expires_at as number) <= (value.stored_at as number)) return null;
   return value as unknown as ReplyHead;
@@ -541,7 +545,7 @@ function parseReplyHead(bytes: Uint8Array): ReplyHead | null {
 const splitReply = (bytes: Uint8Array) => splitWith(bytes, parseReplyHead);
 
 const sameReplyHead = (a: ReplyHead, b: ReplyHead) =>
-  a.output_job_id === b.output_job_id && a.owner_tag === b.owner_tag && a.digest === b.digest && a.size === b.size && a.stored_at === b.stored_at && a.expires_at === b.expires_at;
+  a.output_job_id === b.output_job_id && a.input_tag === b.input_tag && a.digest === b.digest && a.size === b.size && a.stored_at === b.stored_at && a.expires_at === b.expires_at;
 
 export interface ReplyStoreInput {
   // 이 답 글을 실을 출력의 job_id(송신기가 정한 값). 자리가 여기서 나온다.
@@ -571,7 +575,7 @@ export function storeReply(backend: ResultBackend, input: ReplyStoreInput): Stor
 
   const slot = replySlotOf(outputJobId);
   const key = keyOf(slot);
-  const head: ReplyHead = { v: 2, kind: "supervisor_reply", output_job_id: outputJobId, owner_tag: replyOwnerTagOf(inputJobId), digest, size: body.length, stored_at: now, expires_at: expiresAt };
+  const head: ReplyHead = { v: 2, kind: "supervisor_reply", output_job_id: outputJobId, input_tag: replyInputTagOf(inputJobId), digest, size: body.length, stored_at: now, expires_at: expiresAt };
   const put = backendStatus(() => backend.putNew(key, encodeRecord(head, body)), ["stored", "exists"] as const);
   if (put === "unknown") return { status: "unknown" };
 
@@ -592,7 +596,7 @@ export function storeReply(backend: ResultBackend, input: ReplyStoreInput): Stor
   // 작업자 결과가 그 자리에 있으면 다른 종류의 충돌이다. 어느 머리로도 해석되지 않으면 보관됨을 입증하지 못한다.
   if (record === null) return splitRecord(check.bytes) !== null ? { status: "conflict" } : { status: "unknown" };
   if (record.head.output_job_id !== outputJobId || record.body.length !== record.head.size || sha256(record.body) !== record.head.digest) return { status: "unknown" };
-  if (record.head.owner_tag !== head.owner_tag || record.head.digest !== digest || record.head.expires_at !== expiresAt) return { status: "conflict" };
+  if (record.head.input_tag !== head.input_tag || record.head.digest !== digest || record.head.expires_at !== expiresAt) return { status: "conflict" };
   return { status: "stored", ref: refOf(slot), created: false };
 }
 
@@ -611,8 +615,9 @@ export interface ReplyReadInput {
   readonly maxContentBytes: number;
 }
 
-// 등록된 답 글 하나의 조각(현관 후보 조회의 자체 갈래). 기한이 지났거나 파일이 없으면 unavailable, 등록과 머리의 종류·자리·소유·digest가
-// 어긋나거나 본문이 바뀌었으면 corrupt, 백엔드를 모르면 unknown이다. 머리의 기한과 등록의 기한 중 이른 쪽에서 닫는다.
+// 등록된 답 글 하나의 조각(현관 후보 조회의 자체 갈래). 기한이 지났거나 파일이 없거나 온전한 기록이 다른 입력의 것이면 unavailable,
+// 등록과 머리의 종류·자리·출력·digest가 어긋나거나 본문이 바뀌었으면 corrupt, 백엔드를 모르면 unknown이다. 머리의 기한과 등록의 기한 중
+// 이른 쪽에서 닫는다. 다른 입력의 기록은 손상이 아니라 이 입력으로는 줄 수 없음이다(그 입력의 답 글이 따로 온전하다).
 export function readReply(backend: ResultBackend, input: ReplyReadInput): CandidateAnswer {
   const keys = ["ref", "outputJobId", "inputJobId", "digest", "closesAt", "now", "offset", "length", "maxChunkBytes", "maxContentBytes"];
   if (!isPlainObject(input) || !hasOnly(input, keys)) return { status: "invalid" };
@@ -632,9 +637,10 @@ export function readReply(backend: ResultBackend, input: ReplyReadInput): Candid
   const record = splitReply(got.bytes);
   if (record === null) return { status: "corrupt" };
   const head = record.head;
-  if (head.output_job_id !== outputJobId || head.owner_tag !== replyOwnerTagOf(inputJobId) || head.digest !== digest) return { status: "corrupt" };
-  if (head.expires_at <= now) return { status: "unavailable" };
+  if (head.output_job_id !== outputJobId || head.digest !== digest) return { status: "corrupt" };
   if (record.body.length !== head.size || sha256(record.body) !== digest) return { status: "corrupt" };
+  if (head.input_tag !== replyInputTagOf(inputJobId)) return { status: "unavailable" };
+  if (head.expires_at <= now) return { status: "unavailable" };
   if (record.body.length > maxContentBytes) return { status: "unavailable" };
 
   const bytes = slice(record.body, offset, length);
@@ -642,52 +648,132 @@ export function readReply(backend: ResultBackend, input: ReplyReadInput): Candid
   return { status: "ok", total: record.body.length, offset, bytes };
 }
 
+// 장부 보존 목록 한 줄(장부 frontDoorReplyRetention이 내는 꼴 그대로). jobId는 그 등록의 출력이고 자리가 그 출력의 답 글 자리인지
+// 지우기 전에 대조한다.
+export interface ReplyRetentionRow {
+  readonly ref: string;
+  readonly jobId: string;
+  readonly inputJobId: string;
+  readonly closesAt: number;
+  readonly closed: boolean;
+}
+
 export interface ReplySweepInput {
-  // 장부에 등록된 답 글 전부(장부 frontDoorReplyRetention). closesAt이 now 이하이거나 잊은 입력의 것은 지운다. 나머지는 지우지 않는다.
-  readonly registered: readonly { readonly ref: string; readonly closesAt: number; readonly forgotten: boolean }[];
+  // 장부에 등록된 답 글 전부(장부 frontDoorReplyRetention의 값을 그대로). closesAt이 now 이하이거나 closed인 것은 지운다. 나머지는
+  // 지우지 않는다.
+  readonly registered: readonly ReplyRetentionRow[];
   readonly now: number;
-  // 등록되지 않은 답 글(보관 뒤 장부에 적히지 못한 고아)은 이 시각보다 먼저 보관됐거나 머리의 기한이 지났을 때 지운다.
+  // 등록되지 않은 답 글(보관 뒤 장부에 적히지 못한 고아, 최종 이름 전에 끊긴 임시 사본)은 이 시각보다 먼저 보관됐거나 머리의 기한이
+  // 지났을 때 지운다.
   readonly orphanBefore: number;
 }
 
+// deleted: 지우고 없음을 확인함. failed: 지우거나 확인하지 못함(다음 정리가 다시 본다). mismatched: 닫힌 등록의 자리가 그 출력의 답 글
+// 자리가 아니거나 그 자리의 기록이 다른 종류·다른 출력·해석 불가라 지우지 않음(장부와 보관소가 어긋났다. 사람이 본다).
 export type ReplySweepAnswer =
-  | { readonly status: "ok"; readonly deleted: readonly string[]; readonly failed: readonly string[] }
+  | { readonly status: "ok"; readonly deleted: readonly string[]; readonly failed: readonly string[]; readonly mismatched: readonly string[] }
   | { readonly status: "invalid" }
   | { readonly status: "unknown" };
 
+const REGISTERED_KEYS = ["ref", "jobId", "inputJobId", "closesAt", "closed"];
+
+// 임시 사본의 머리. 답 글 머리로 해석되고 자리가 그 출력의 자리일 때만 낸다. 못 읽으면 "unknown", 다른 것이면 null이다.
+function pendingReplyHead(backend: ResultBackend, key: string, slot: string): ReplyHead | null | "unknown" | "absent" {
+  const reader = backend.readPendingRange;
+  if (typeof reader !== "function") return "absent";
+  const prefix = backendRead(() => reader.call(backend, key, 0, HEAD_LENGTH_BYTES));
+  if (prefix.status === "absent") return "absent";
+  if (prefix.status !== "ok") return "unknown";
+  const length = headLength(prefix.bytes);
+  if (length === null || prefix.bytes.length !== HEAD_LENGTH_BYTES) return null;
+  const headBytes = backendRead(() => reader.call(backend, key, HEAD_LENGTH_BYTES, length));
+  if (headBytes.status === "absent") return "absent";
+  if (headBytes.status !== "ok") return "unknown";
+  const head = headBytes.bytes.length === length ? parseReplyHead(headBytes.bytes) : null;
+  return head !== null && replySlotOf(head.output_job_id) === slot ? head : null;
+}
+
 // 답 글의 기한 정리(잊기·만료의 물리 삭제 요청). 지우기는 그 키와 그 키의 임시 이름(.partial)을 지우고 폴더를 내린 뒤 없음을 다시
 // 확인해야 deleted다. 확인하지 못하면 failed로 남기고 다음 정리가 다시 지운다.
-// - 닫힌 등록은 목록에 없어도 지워 본다: 그 키의 임시 이름만 남았을 수 있다. 이미 없으면 답에 싣지 않는다.
-// - 등록되지 않은 답 글은 머리를 해석한 것(reply)만 지운다. 머리를 못 읽은 기록은 sweepStored의 unverified가 드러낸다.
+// - 닫힌 등록은 지우기 전에 그 자리가 등록 출력의 답 글 자리인지, 그 자리의 기록(최종 이름, 없으면 임시 사본)이 같은 출력의 답 글인지
+//   대조한다. 어긋나면 지우지 않고 mismatched다: 잘못된 등록 하나가 작업자 결과를 지우지 못하게 한다. 둘 다 없으면 답에 싣지 않는다.
+// - 등록되지 않은 답 글은 머리를 해석한 것(reply)만 지운다. 최종 이름 없이 임시 사본만 남은 답 글도 같은 조건이다. 머리를 못 읽은
+//   기록은 sweepStored의 unverified가 드러낸다.
 // - 작업자 결과는 건드리지 않는다.
 export function sweepReplies(backend: ResultBackend, input: ReplySweepInput): ReplySweepAnswer {
   if (!isPlainObject(input) || !hasOnly(input, ["registered", "now", "orphanBefore"]) || !Array.isArray(input.registered) || !isCount(input.now, 0) || !isCount(input.orphanBefore, 0)) {
     return { status: "invalid" };
   }
   const all = new Set<string>();
-  const closed = new Set<string>();
-  for (const entry of input.registered) {
-    if (!isPlainObject(entry) || !hasOnly(entry, ["ref", "closesAt", "forgotten"]) || !matches(entry.ref, REF) || !isCount(entry.closesAt, 0) || typeof entry.forgotten !== "boolean") {
+  // 닫힌 등록의 자리 → 그 등록의 출력 job_id.
+  const closed = new Map<string, string>();
+  for (const entry of input.registered as unknown[]) {
+    if (!isPlainObject(entry) || !hasOnly(entry, REGISTERED_KEYS) || Object.keys(entry).length !== REGISTERED_KEYS.length) return { status: "invalid" };
+    if (!matches(entry.ref, REF) || !matches(entry.jobId, UUID) || !matches(entry.inputJobId, UUID) || !isCount(entry.closesAt, 0) || typeof entry.closed !== "boolean") {
       return { status: "invalid" };
     }
     all.add(entry.ref);
-    if (entry.forgotten || entry.closesAt <= input.now) closed.add(entry.ref);
+    if (entry.closed || entry.closesAt <= input.now) closed.set(entry.ref, entry.jobId);
   }
   const listed = listStored(backend);
   if (listed.status !== "ok") return { status: "unknown" };
   const deleted: string[] = [];
   const failed: string[] = [];
+  const mismatched: string[] = [];
+  const slotOfRef = (ref: string) => (REF.exec(ref) as RegExpExecArray)[1] as string;
   const drop = (ref: string, quietWhenAbsent: boolean) => {
-    const removed = removeSlot(backend, (REF.exec(ref) as RegExpExecArray)[1] as string);
+    const removed = removeSlot(backend, slotOfRef(ref));
     if (removed.status === "deleted" || (removed.status === "absent" && !quietWhenAbsent)) deleted.push(ref);
     else if (removed.status !== "absent") failed.push(ref);
   };
   const seen = new Set<string>();
   for (const entry of listed.entries) {
     seen.add(entry.ref);
-    const expired = entry.state === "reply" && entry.expiresAt <= input.now;
-    if (closed.has(entry.ref) || (entry.state === "reply" && (expired || (!all.has(entry.ref) && entry.storedAt < input.orphanBefore)))) drop(entry.ref, false);
+    const registeredJob = closed.get(entry.ref);
+    if (registeredJob !== undefined) {
+      if (slotOfRef(entry.ref) !== replySlotOf(registeredJob)) mismatched.push(entry.ref);
+      else if (entry.state === "reply" && entry.outputJobId === registeredJob) drop(entry.ref, false);
+      else if (entry.state === "unknown") failed.push(entry.ref);
+      else mismatched.push(entry.ref);
+      continue;
+    }
+    if (entry.state === "reply" && (entry.expiresAt <= input.now || (!all.has(entry.ref) && entry.storedAt < input.orphanBefore))) drop(entry.ref, false);
   }
-  for (const ref of closed) if (!seen.has(ref)) drop(ref, true);
-  return { status: "ok", deleted, failed };
+  // 최종 이름이 없는 닫힌 등록: 그 자리의 임시 사본만 남았을 수 있다.
+  for (const [ref, registeredJob] of closed) {
+    if (seen.has(ref)) continue;
+    const slot = slotOfRef(ref);
+    if (slot !== replySlotOf(registeredJob)) {
+      mismatched.push(ref);
+      continue;
+    }
+    const head = pendingReplyHead(backend, keyOf(slot), slot);
+    if (head === "unknown") failed.push(ref);
+    else if (head === "absent" || (head !== null && head.output_job_id === registeredJob)) drop(ref, true);
+    else mismatched.push(ref);
+  }
+  // 등록 없이 임시 사본만 남은 답 글(최종 이름을 붙이기 전에 끊긴 넣기). 다시 해도 새 출력 job_id라 같은 자리에 다시 오지 않는다.
+  const pending = typeof backend.pendingKeys === "function" ? backendKeys(() => (backend.pendingKeys as NonNullable<ResultBackend["pendingKeys"]>).call(backend, KEY_PREFIX)) : [];
+  if (pending === null) return { status: "unknown" };
+  for (const key of pending) {
+    const match = KEY.exec(key);
+    if (match === null) continue;
+    const slot = match[1] as string;
+    const ref = refOf(slot);
+    if (seen.has(ref) || all.has(ref)) continue;
+    const head = pendingReplyHead(backend, key, slot);
+    if (head === "unknown") failed.push(ref);
+    else if (head !== null && head !== "absent" && (head.expires_at <= input.now || head.stored_at < input.orphanBefore)) drop(ref, false);
+  }
+  return { status: "ok", deleted, failed, mismatched };
+}
+
+function backendKeys(call: () => unknown): readonly string[] | null {
+  try {
+    const answer = call();
+    if (!isPlainObject(answer) || answer.status !== "ok" || !Array.isArray(answer.keys)) return null;
+    return (answer.keys as unknown[]).filter((key): key is string => typeof key === "string");
+  } catch {
+    return null;
+  }
 }

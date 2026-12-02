@@ -10,7 +10,7 @@ import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontd
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink, linkRecoveryQueries } from "../../../src/supervisor/frontdoor/link.ts";
 import { createFrontDoorOutputs, type OutputAttempt, type OutputDraft, type OutputOutcome, retryStep } from "../../../src/supervisor/frontdoor/outputs.ts";
 import { recoveryPorts } from "../../../src/supervisor/frontdoor/recovery.ts";
-import { list, readText } from "../../files.ts";
+import { symbolUses, usesInSrc } from "./symbol-uses.ts";
 import { clock, digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath } from "../../ledger/helpers.ts";
 
 const POLICY = "policy-7";
@@ -350,27 +350,19 @@ test("복원 포트: 링크의 조회 답이 실은 pr_number를 옮기고, 번�
   await expect(zero.publications.lookup(jobId)).rejects.toThrow("invalid_reply");
 });
 
-test("정적(D-223·D-233): src/에서 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리이고, 송신기를 만드는 곳은 답 글 내부 연산 하나이며, 그 연산과 답 글 보관을 부르는 생산자는 없다", async () => {
-  const writers: string[] = [];
-  const writeCalls: number[] = [];
-  const users: string[] = [];
-  const replyUsers: string[] = [];
-  const replyStores: string[] = [];
-  for (const path of await list("src/**/*.ts")) {
-    const source = await readText(path);
-    const calls = source.match(/\.(recordFrontDoorSentJob|recordFrontDoorOutput)\s*\(/g) ?? [];
-    if (calls.length > 0) {
-      writers.push(path);
-      writeCalls.push(calls.length);
-    }
-    if (path !== "src/supervisor/frontdoor/outputs.ts" && /frontdoor\/outputs(\.ts)?["']|\.\/outputs(\.ts)?["']|createFrontDoorOutputs/.test(source)) users.push(path);
-    if (path !== "src/supervisor/frontdoor/reply-candidates.ts" && /reply-candidates(\.ts)?["']|createReplyCandidates/.test(source)) replyUsers.push(path);
-    if (/\bstoreReply\s*\(/.test(source)) replyStores.push(path);
-  }
-  expect(writers).toEqual(["src/supervisor/frontdoor/outputs.ts"]);
-  expect(writeCalls).toEqual([1]);
-  expect(users).toEqual(["src/supervisor/frontdoor/reply-candidates.ts"]);
-  expect(replyUsers).toEqual([]);
-  // 정의(result-store.ts)와 내부 연산 한 곳만 storeReply를 부른다.
-  expect(replyStores.sort()).toEqual(["src/supervisor/frontdoor/reply-candidates.ts", "src/supervisor/scheduler/result-store.ts"]);
+test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산 하나, 그 연산을 부르는 생산자는 없고 답 글 보관은 그 연산만 부른다", async () => {
+  // 수는 실행 코드에서 이름이 나온 수다(정의·import·호출·장부 입력 검사의 이름표). 장부의 두 쓰기 메서드는 따로 센다.
+  expect(await usesInSrc("recordFrontDoorOutput")).toEqual({ "src/ledger/ledger.ts": 2, "src/supervisor/frontdoor/outputs.ts": 1 });
+  expect(await usesInSrc("recordFrontDoorSentJob")).toEqual({ "src/ledger/ledger.ts": 2 });
+  expect(await usesInSrc("createFrontDoorOutputs")).toEqual({ "src/supervisor/frontdoor/outputs.ts": 1, "src/supervisor/frontdoor/reply-candidates.ts": 2 });
+  expect(await usesInSrc("createReplyCandidates")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 1 });
+  expect(await usesInSrc("storeReply")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 2, "src/supervisor/scheduler/result-store.ts": 1 });
+});
+
+test("정적 시험의 회귀 표본: 별칭 import 호출, 정의 파일 안 두 번째 호출, 구조 분해 별칭은 쓰임 수를 바꾸고, 타입만 쓴 것은 세지 않는다", () => {
+  expect(symbolUses('import { createReplyCandidates as make } from "./reply-candidates.ts";\nexport const x = make({} as never);', "createReplyCandidates")).toBe(2);
+  expect(symbolUses('import * as rc from "./reply-candidates.ts";\nexport const x = rc.createReplyCandidates({} as never);', "createReplyCandidates")).toBe(1);
+  expect(symbolUses("export function createFrontDoorOutputs(d: unknown) { return d; }\nexport const again = createFrontDoorOutputs({});", "createFrontDoorOutputs")).toBe(2);
+  expect(symbolUses("export function f(ledger: any) { const { recordFrontDoorOutput: w } = ledger; return w({}); }", "recordFrontDoorOutput")).toBe(2);
+  expect(symbolUses('import type { createReplyCandidates } from "./x.ts";\nexport type T = typeof createReplyCandidates;', "createReplyCandidates")).toBe(0);
 });

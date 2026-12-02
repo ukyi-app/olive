@@ -2,7 +2,8 @@
 // 저장·등록·송신하고, 작업자 보고 없이 현관의 candidate_fetch가 같은 후보를 읽어 B-F04 벡터(37바이트)로 조립되는지. 줄 수 없음·답하지
 // 않음의 갈래(파일만 있음, 결과 보고만 있음, 다른 입력 연계, 만료 입력, 고아·손상·장애, 같은 고정 문구를 A·B에 낸 뒤 잊기, 등록 없는
 // 파일, 거짓 결과 보고 0건)와 중단·재시도(최초 저장 전, 등록 전, 등록 뒤 송신 전, 다시 연 장부, 같은 호출 키 중복)에서 파일·출력·송신
-// 수를 대조한다. 현관 쪽은 계약 공개 면으로 봉한 봉투로 흉내 낸다. ID·시각은 이 시험이 지어낸 값이다.
+// 수를 대조한다. 송신 경계(조각 읽기·장부 커밋 중 정각), 시계 후퇴 뒤의 닫힘, 같은 digest의 다음 등록, 낸 본문과 등록 입력의 대조, 다른
+// 입력의 기록·손상·접수 문 장애의 응답을 따로 본다. 현관 쪽은 계약 공개 면으로 봉한 봉투로 흉내 낸다. ID·시각은 이 시험이 지어낸 값이다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
@@ -14,7 +15,7 @@ import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
 import { type CandidateNote, ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
 import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontdoor/effects.ts";
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
-import { createReplyCandidates, type ReplyRequest, replyContent } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
+import { createReplyCandidates, type ReplyLedger, type ReplyRequest, replyContent, replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { type ResultBackend, storeReply, storeResult, sweepReplies } from "../../../src/supervisor/scheduler/result-store.ts";
 import { digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempDir, tempPath } from "../../ledger/helpers.ts";
@@ -33,7 +34,8 @@ interface World {
   link: FrontDoorLink;
   replies: ReturnType<typeof createReplyCandidates>;
   sent: Envelope[];
-  gate: { open: boolean; stop: number | null };
+  gate: { open: boolean; stop: number | null; fail?: boolean };
+  intake: IntakeGate;
   respond: { effect: (e: Envelope) => JobStatus | null; lookup: (e: Envelope) => JobStatus | null };
   fault: Partial<ResultBackend>;
   backend: ResultBackend;
@@ -57,14 +59,22 @@ async function world(options: { path?: string; dir?: string; clock?: { now: numb
     remove: (k) => (fault.remove ?? real.remove)(k),
     has: (k) => (fault.has ?? real.has)(k),
     keys: (p) => (fault.keys ?? real.keys)(p),
+    pendingKeys: (p) => real.pendingKeys(p),
+    readPendingRange: (k, o, l) => real.readPendingRange(k, o, l),
   };
   const supervisor = generateKeyPairSync("ed25519");
   const front = generateKeyPairSync("ed25519");
   const sent: Envelope[] = [];
-  const gate = { open: true, stop: 0 as number | null };
+  const gate: World["gate"] = { open: true, stop: 0 };
   const respond: World["respond"] = { effect: () => POSTED, lookup: () => ({ state: "unknown" }) };
   const notes: CandidateNote[] = [];
-  const intake: IntakeGate = { intakeOpen: () => gate.open, stopGeneration: () => gate.stop };
+  const intake: IntakeGate = {
+    intakeOpen: () => {
+      if (gate.fail === true) throw new Error("문 읽기 실패");
+      return gate.open;
+    },
+    stopGeneration: () => gate.stop,
+  };
   const fromFront = (action: string, body: unknown): Envelope =>
     FRONTDOOR_CONTRACT.seal({ sender: "front-door", recipient: "supervisor", action, request_id: id(), issued_at: NOW, nonce: randomBytes(16).toString("hex"), body }, front.privateKey);
   let link!: FrontDoorLink;
@@ -105,7 +115,7 @@ async function world(options: { path?: string; dir?: string; clock?: { now: numb
     const chunk = sent.slice(before).find((e) => e.header.action === "candidate_chunk");
     return chunk === undefined ? undefined : (chunk.body as { piece: CandidatePiece }).piece;
   };
-  return { ledger, dir, link, replies, sent, gate, respond, fault, backend, notes, clock, fetch };
+  return { ledger, dir, link, replies, sent, gate, intake, respond, fault, backend, notes, clock, fetch };
 }
 
 function input(ledger: Ledger, over: Partial<FrontDoorInputSubmitInput> = {}): FrontDoorInputSubmitInput {
@@ -200,7 +210,7 @@ test("줄 수 없음(unavailable): 등록 없는 파일만 있음, 결과 보고
   expect(w.notes).toEqual([]);
 });
 
-test("기한·취소·정지: 입력의 원문 만료 1ms 전은 주고 정각은 unavailable, 취소된 입력·접수 닫힘·정지 세대가 다른 문은 unavailable이다", async () => {
+test("기한·취소·정지: 입력의 원문 만료 1ms 전은 주고 정각은 unavailable이다. 정각에 본 닫힘은 남아 시계를 되돌려도 unavailable이고, 취소된 입력·접수 닫힘·정지 세대가 다른 문은 unavailable이다", async () => {
   const w = await world();
   const s = input(w.ledger);
   expect(await w.replies.answer(ask(s.jobId))).toMatchObject({ kind: "answered" });
@@ -209,31 +219,96 @@ test("기한·취소·정지: 입력의 원문 만료 1ms 전은 주고 정각�
   w.clock.now = NOW + HOUR;
   expect(await w.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
   w.clock.now = NOW;
-  expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk" });
-  w.gate.open = false;
   expect(await w.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
-  w.gate.open = true;
-  w.gate.stop = 1;
+  expect(w.notes).toEqual([]);
+
+  const u = await world();
+  const t = input(u.ledger);
+  expect(await u.replies.answer(ask(t.jobId))).toMatchObject({ kind: "answered" });
+  expect(await u.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk" });
+  u.gate.open = false;
+  expect(await u.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
+  u.gate.open = true;
+  u.gate.stop = 1;
+  expect(await u.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
+  u.gate.stop = 0;
+  must(u.ledger.applyFrontDoorCancel({ sender: "front-door", jobId: id(), requestDigest: digest("cancel"), inputJobId: t.jobId, now: NOW }));
+  expect(await u.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
+  expect(u.notes).toEqual([]);
+});
+
+test("재시작과 시계 후퇴: 정각에 닫힌 것을 본 뒤 파일을 둔 채 더 이른 시계로 장부·접수를 다시 열어도 조회는 닫혀 있다", async () => {
+  const path = tempPath();
+  const clock = { now: NOW };
+  const w = await world({ path, clock });
+  const s = input(w.ledger);
+  expect(await w.replies.answer(ask(s.jobId))).toMatchObject({ kind: "answered" });
+  clock.now = NOW + HOUR;
   expect(await w.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
-  w.gate.stop = 0;
-  must(w.ledger.applyFrontDoorCancel({ sender: "front-door", jobId: id(), requestDigest: digest("cancel"), inputJobId: s.jobId, now: NOW }));
+  w.ledger.close();
+  const again = await world({ path, dir: w.dir, clock: { now: NOW + HOUR - 1 } });
+  expect(files(again.dir).length).toBe(1);
+  expect(await again.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
+  // 등록된 작업을 다시 내지도 않는다.
+  expect(await again.replies.answer(ask(s.jobId))).toEqual({ kind: "withheld", reason: "input_closed" });
+  expect(again.notes).toEqual([]);
+});
+
+test("송신 경계(조각): 파일 읽기를 기한 1ms 전에 시작해 정각에 끝내면 본문 0바이트(unavailable)이고 묻기 횟수를 더 세지 않는다", async () => {
+  const w = await world();
+  const s = input(w.ledger);
+  expect(await w.replies.answer(ask(s.jobId))).toMatchObject({ kind: "answered" });
+  w.clock.now = NOW + HOUR - 1;
+  w.fault.read = (key) => {
+    delete w.fault.read;
+    const got = w.backend.read(key);
+    w.clock.now = NOW + HOUR;
+    return got;
+  };
+  const before = w.sent.length;
   expect(await w.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
+  expect(w.sent.slice(before).filter((e) => e.header.action === "candidate_chunk").map((e) => (e.body as { piece: CandidatePiece }).piece)).toEqual([{ state: "unavailable" }]);
   expect(w.notes).toEqual([]);
 });
 
-test("다른 입력 연계·손상·장애는 답하지 않는다: 등록의 입력과 파일의 소유 표식이 다름, 본문 바이트가 바뀜, 보관소를 읽지 못함, 장부 시계 무효. 같은 digest라도 작업자 갈래로 되살리지 않는다", async () => {
+test("송신 경계(출력): 장부 커밋을 기한 1ms 전에 시작해 정각에 끝내면 새 출력 요청은 실리지 않는다(input_closed). 다시 불러도 싣지 않는다", async () => {
+  const w = await world();
+  const s = input(w.ledger);
+  w.clock.now = NOW + HOUR - 1;
+  const l = w.ledger;
+  const ledger: ReplyLedger = {
+    recordFrontDoorOutput: (i) => {
+      const written = l.recordFrontDoorOutput(i);
+      w.clock.now = NOW + HOUR;
+      return written;
+    },
+    settleFrontDoorPublication: (i) => l.settleFrontDoorPublication(i),
+    runEpoch: () => l.runEpoch(),
+    frontDoorInputSource: (q) => l.frontDoorInputSource(q),
+    frontDoorReplyCandidate: (q) => l.frontDoorReplyCandidate(q),
+    frontDoorSelfCandidateOpen: (q) => l.frontDoorSelfCandidateOpen(q),
+  };
+  const replies = createReplyCandidates({ ledger, gate: w.intake, current: () => w.link, now: () => w.clock.now, random: { bytes: (n) => new Uint8Array(randomBytes(n)) }, backend: w.backend });
+  expect(await replies.answer(ask(s.jobId))).toMatchObject({ kind: "not_sent", reason: "input_closed" });
+  expect(sends(w)).toBe(0);
+  expect(await replies.answer(ask(s.jobId))).toEqual({ kind: "withheld", reason: "input_closed" });
+  expect(sends(w)).toBe(0);
+});
+
+test("응답 구분: 등록 입력과 다른 입력의 온전한 기록은 unavailable이고, 실제 본문 손상은 답하지 않는다", async () => {
   const w = await world();
   const s = input(w.ledger);
   const other = input(w.ledger);
-  // 다른 입력(other)의 소유로 보관한 파일을 s의 등록으로 적는다(장부 묶음 쓰기를 직접 부른다).
-  const prepared = { jobId: id() };
-  const stored = storeReply(w.backend, { outputJobId: prepared.jobId, inputJobId: other.jobId, digest: VECTOR.sha256, body: VECTOR_BYTES, now: NOW, expiresAt: NOW + HOUR }) as { ref: string };
+  // 다른 입력(other)의 표식으로 보관한 온전한 파일을 s의 등록으로 적는다(낸 본문은 s의 정상 본문).
+  const jobId = id();
+  const stored = storeReply(w.backend, { outputJobId: jobId, inputJobId: other.jobId, digest: VECTOR.sha256, body: VECTOR_BYTES, now: NOW, expiresAt: NOW + HOUR }) as { ref: string };
+  const requestDigest = replyRequestDigest({ inputJobId: s.jobId, candidateDigest: VECTOR.sha256, jobId, stopGeneration: 0, executionGeneration: 1 }) as string;
   must(
     w.ledger.recordFrontDoorOutput({
       recipient: "front-door",
-      jobId: prepared.jobId,
+      jobId,
       action: "reply_candidate",
-      requestDigest: digest("crafted"),
+      requestDigest,
       candidateDigest: VECTOR.sha256,
       stopGeneration: 0,
       executionGeneration: 1,
@@ -242,20 +317,12 @@ test("다른 입력 연계·손상·장애는 답하지 않는다: 등록의 입
       selfCandidate: { inputJobId: s.jobId, storedRef: stored.ref, expiresAt: NOW + HOUR, producerKind: "tool", dedupeKey: id() },
     }),
   );
-  expect(await w.fetch(VECTOR.sha256)).toBeUndefined();
-  expect(w.notes.at(-1)).toEqual({ kind: "unknown", cause: "corrupt" });
+  expect(await w.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
+  expect(w.notes).toEqual([]);
 
   const v = await world();
   const t = input(v.ledger);
   expect(await v.replies.answer(ask(t.jobId))).toMatchObject({ kind: "answered" });
-  v.fault.read = () => ({ status: "unknown" });
-  expect(await v.fetch(VECTOR.sha256)).toBeUndefined();
-  expect(v.notes.at(-1)).toEqual({ kind: "unknown", cause: "store" });
-  delete v.fault.read;
-  v.clock.now = Number.NaN;
-  expect(await v.fetch(VECTOR.sha256)).toBeUndefined();
-  expect(v.notes.at(-1)).toEqual({ kind: "unknown", cause: "clock" });
-  v.clock.now = NOW;
   const [name] = files(v.dir);
   const bytes = readFileSync(join(v.dir, name as string));
   bytes[bytes.length - 1] ^= 1;
@@ -263,6 +330,71 @@ test("다른 입력 연계·손상·장애는 답하지 않는다: 등록의 입
   writeFileSync(join(v.dir, name as string), bytes);
   expect(await v.fetch(VECTOR.sha256)).toBeUndefined();
   expect(v.notes.at(-1)).toEqual({ kind: "unknown", cause: "corrupt" });
+});
+
+test("응답 구분: 정상으로 닫힌 접수 문은 unavailable이고, 접수 문을 읽지 못하면(판정 불능) 답하지 않는다. 보관소 장애·장부 시계 무효도 답하지 않는다", async () => {
+  const w = await world();
+  const s = input(w.ledger);
+  expect(await w.replies.answer(ask(s.jobId))).toMatchObject({ kind: "answered" });
+  w.gate.open = false;
+  expect(await w.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
+  w.gate.open = true;
+  w.gate.fail = true;
+  expect(await w.fetch(VECTOR.sha256)).toBeUndefined();
+  expect(w.notes.at(-1)).toEqual({ kind: "unknown", cause: "gate" });
+  w.gate.fail = false;
+  w.fault.read = () => ({ status: "unknown" });
+  expect(await w.fetch(VECTOR.sha256)).toBeUndefined();
+  expect(w.notes.at(-1)).toEqual({ kind: "unknown", cause: "store" });
+  delete w.fault.read;
+  w.clock.now = Number.NaN;
+  expect(await w.fetch(VECTOR.sha256)).toBeUndefined();
+  expect(w.notes.at(-1)).toEqual({ kind: "unknown", cause: "clock" });
+  w.clock.now = NOW;
+  expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk" });
+});
+
+test("낸 본문과 등록 입력의 대조: 등록과 파일은 입력 B를 가리키지만 낸 효과 줄의 request_digest가 입력 A의 본문이면 본문 0바이트다. A가 닫히고 B가 열려 있어도 같다", async () => {
+  const w = await world();
+  const a = input(w.ledger);
+  const b = input(w.ledger);
+  const jobId = id();
+  const stored = storeReply(w.backend, { outputJobId: jobId, inputJobId: b.jobId, digest: VECTOR.sha256, body: VECTOR_BYTES, now: NOW, expiresAt: NOW + HOUR }) as { ref: string };
+  const ofA = replyRequestDigest({ inputJobId: a.jobId, candidateDigest: VECTOR.sha256, jobId, stopGeneration: 0, executionGeneration: 1 }) as string;
+  must(
+    w.ledger.recordFrontDoorOutput({
+      recipient: "front-door",
+      jobId,
+      action: "reply_candidate",
+      requestDigest: ofA,
+      candidateDigest: VECTOR.sha256,
+      stopGeneration: 0,
+      executionGeneration: 1,
+      publication: null,
+      now: NOW,
+      selfCandidate: { inputJobId: b.jobId, storedRef: stored.ref, expiresAt: NOW + HOUR, producerKind: "tool", dedupeKey: id() },
+    }),
+  );
+  must(w.ledger.applyFrontDoorCancel({ sender: "front-door", jobId: id(), requestDigest: digest("cancel a"), inputJobId: a.jobId, now: NOW }));
+  expect(await w.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
+  expect(w.notes).toEqual([]);
+});
+
+test("같은 digest의 자체 등록 둘: 기한이 긴 B의 파일이 확정 부재면 A의 파일로 주고, B를 읽다 장애면 답하지 않는다", async () => {
+  const w = await world();
+  const a = input(w.ledger);
+  const b = input(w.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("b"), expiresAt: NOW + 2 * HOUR } });
+  expect(await w.replies.answer(ask(a.jobId))).toMatchObject({ kind: "answered" });
+  expect(await w.replies.answer(ask(b.jobId))).toMatchObject({ kind: "answered" });
+  const regB = w.ledger.frontDoorReplyCandidate({ producerKind: "test_reply", dedupeKey: b.jobId });
+  if (!regB.known || regB.value === null) throw new Error("등록 없음");
+  const keyB = `result/${regB.value.storedRef.slice(8)}`;
+  expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk" });
+  w.fault.read = (key) => (key === keyB ? { status: "absent" } : (delete w.fault.read, w.backend.read(key)));
+  expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk", total: 37 });
+  w.fault.read = (key) => (key === keyB ? { status: "unknown" } : { status: "absent" });
+  expect(await w.fetch(VECTOR.sha256)).toBeUndefined();
+  expect(w.notes.at(-1)).toEqual({ kind: "unknown", cause: "store" });
 });
 
 test("같은 고정 문구를 대화 A·B에 낸다: A만 잊으면 B로 여전히 주고, 둘 다 잊으면 unavailable이다. 보존 정리는 잊은 둘의 파일을 지우고 폴더가 빈다", async () => {
@@ -274,10 +406,11 @@ test("같은 고정 문구를 대화 A·B에 낸다: A만 잊으면 B로 여전�
   expect(files(w.dir).length).toBe(2);
   must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget a"), sourceRef: a.sourceRef.ref, now: NOW }));
   expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk" });
+  // 장부의 보존 목록을 고치지 않고 그대로 넘긴다.
   const retention = () => {
     const read = w.ledger.frontDoorReplyRetention();
     if (!read.known) throw new Error("보존 목록 모름");
-    return read.value.map(({ ref, closesAt, forgotten }) => ({ ref, closesAt, forgotten }));
+    return read.value;
   };
   const first = sweepReplies(w.backend, { registered: retention(), now: NOW, orphanBefore: NOW - HOUR });
   expect(first).toMatchObject({ status: "ok", failed: [] });
@@ -301,6 +434,8 @@ test("내지 않음: 이 현관의 queued 입력이 아님·잊음·취소, 빈 
   expect(await w.replies.answer(ask(s.jobId, ""))).toEqual({ kind: "refused", reason: "invalid_request" });
   expect(await w.replies.answer(ask(s.jobId, "가".repeat(6000)))).toEqual({ kind: "refused", reason: "too_large" });
   expect(await w.replies.answer({ ...ask(s.jobId), callKey: { producer: "test_reply", key: "자유 문자열" } })).toEqual({ kind: "refused", reason: "invalid_request" });
+  // 시험 고정 답은 입력마다 하나: 키가 그 입력 job_id가 아니면 받지 않는다.
+  expect(await w.replies.answer(ask(s.jobId, TEXT, id()))).toEqual({ kind: "refused", reason: "invalid_request" });
   expect(await w.replies.answer({ ...ask(s.jobId), callKey: { producer: "operator", key: id() } } as never)).toEqual({ kind: "refused", reason: "invalid_request" });
   expect(await w.replies.answer({ ...ask(s.jobId), webhook: "https://example.invalid" } as never)).toEqual({ kind: "refused", reason: "invalid_request" });
   expect(files(w.dir)).toEqual([]);
@@ -353,10 +488,14 @@ test("중단: 등록 뒤 송신 전(접수 문 닫힘)은 파일 1·출력 1·�
   expect(files(again.dir).length).toBe(1);
   // 같은 호출 키에 다른 내용은 충돌이다.
   expect(await again.replies.answer(ask(s.jobId, "다른 답"))).toEqual({ kind: "refused", reason: "conflict" });
-  expect(await again.replies.answer({ ...ask(input(again.ledger).jobId), callKey: { producer: "test_reply", key: s.jobId } })).toEqual({ kind: "refused", reason: "conflict" });
+  expect(await again.replies.answer({ ...ask(input(again.ledger).jobId), callKey: { producer: "test_reply", key: s.jobId } })).toEqual({ kind: "refused", reason: "invalid_request" });
+  // 대화 도구의 같은 호출 키를 다른 입력에 쓰면 충돌이다.
+  const toolKey = id();
+  expect(await again.replies.answer({ inputJobId: s.jobId, callKey: { producer: "tool", key: toolKey }, text: "도구 답" })).toMatchObject({ kind: "answered" });
+  expect(await again.replies.answer({ inputJobId: input(again.ledger).jobId, callKey: { producer: "tool", key: toolKey }, text: "도구 답" })).toEqual({ kind: "refused", reason: "conflict" });
   expect(await again.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk" });
   again.ledger.close();
-  expect(tableCounts(path)).toEqual({ outputs: 1, replies: 1, reports: 0 });
+  expect(tableCounts(path)).toEqual({ outputs: 2, replies: 2, reports: 0 });
 });
 
 test("재시도의 문: 등록된 작업은 세대가 바뀌었거나 입력이 닫혔거나 파일이 없으면 다시 내지 않고 새 job_id도 만들지 않는다", async () => {

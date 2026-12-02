@@ -7,6 +7,8 @@
 //    본문의 두 세대가 장부의 지금 정지 세대·실행 세대인지는 장부가 그 트랜잭션 안에서 닫는다(계약 출력 넷의 세대 규칙은 둘 다 current).
 // 2. 조립의 접수 문(IntakeGate): 열려 있고 그 정지 세대가 본문의 것과 같아야 한다. 계약은 닫힌 접수에서 출력을 받지 않는다(intake_closed).
 //    장부 쓰기와 문 사이에 조립의 래치가 닫혔을 수 있어 장부의 허가만 믿지 않는다.
+// 2a. 자체 후보 등록을 실은 답 글(attempt.self)은 그 등록이 지금 장부 시각으로도 열려 있는지 다시 본다(selfOpen). 장부 쓰기가 걸린 사이
+//    입력의 기한이 지났을 수 있다. 닫혔으면 input_closed, 확인하지 못하면 eligibility_unknown으로 싣지 않는다.
 // 3. 봉하기·싣기: 지금 링크(current)의 sendOutput. 봉투의 body_digest가 장부에 적은 request_digest와 같을 때만 싣는다.
 // 4. 바로 답(job_status) 반영. 게시의 확정 답이면 확정과 PR 번호를 settleFrontDoorPublication 한 번으로 적는다. 답을 잃으면(시간 초과·
 //    끊김·답 거절, 또는 싣지 못함) 같은 job_id·request_digest로 job_lookup을 한 번 하고 같은 길로 반영한다.
@@ -65,13 +67,14 @@ export type PublicationSettle =
 // 한 번 내기의 결과.
 // - not_prepared: 본문을 만들지 못했다(세대를 모름, 난수 없음). 장부에 적지 않았다.
 // - not_recorded: 장부가 적지 않았다(접수 닫힘·세대 어긋남·장부 고장, 또는 같은 job_id에 다른 본문 conflict). 싣지 않았다.
-// - not_sent: 적었지만 싣기 전에 멈췄다(접수 문이 닫힘·세대 바뀜, 봉하기 거절).
+// - not_sent: 적었지만 싣기 전에 멈췄다(접수 문이 닫힘·세대 바뀜, 봉하기 거절, 자체 후보 등록의 입력이 닫힘(input_closed)이나 그
+//   확인을 못 함(eligibility_unknown)).
 // - answered: 바로 답이나 job_lookup의 답을 받았다(via). publication은 게시의 확정 답을 적은 결과이고 그 밖은 null이다.
 // - unanswered: 실었을 수도 있지만 바로 답도 조회 답도 받지 못했다(no_link: 물을 지금 링크가 없음).
 export type OutputOutcome =
   | { readonly kind: "not_prepared"; readonly reason: "generation_unknown" | "random_unavailable" | "body_malformed" }
   | { readonly kind: "not_recorded"; readonly attempt: OutputAttempt; readonly reason: string }
-  | { readonly kind: "not_sent"; readonly attempt: OutputAttempt; readonly reason: "intake_closed" | "seal_refused" }
+  | { readonly kind: "not_sent"; readonly attempt: OutputAttempt; readonly reason: "intake_closed" | "seal_refused" | "input_closed" | "eligibility_unknown" }
   | { readonly kind: "answered"; readonly attempt: OutputAttempt; readonly via: "reply" | "lookup"; readonly status: JobStatus; readonly publication: PublicationSettle | null }
   | { readonly kind: "unanswered"; readonly attempt: OutputAttempt; readonly cause: NoAnswerCause | "no_link" };
 
@@ -87,6 +90,8 @@ export interface OutputDeps {
   readonly now: () => number;
   // CSPRNG. job_id가 여기서 온다.
   readonly random: Random;
+  // 자체 후보 등록(attempt.self)을 실은 출력의 마지막 자격 확인. 장부에 적은 뒤 싣기 직전에 부른다. 없으면 그런 출력은 싣지 않는다.
+  readonly selfOpen?: (attempt: OutputAttempt) => "open" | "closed" | "unknown";
 }
 
 export interface FrontDoorOutputs {
@@ -170,6 +175,16 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
     return written.outcome === "conflict" ? "conflict" : null;
   }
 
+  function selfOpen(attempt: OutputAttempt): "open" | "closed" | "unknown" {
+    if (deps.selfOpen === undefined) return "closed";
+    try {
+      const answer = deps.selfOpen(attempt);
+      return answer === "open" || answer === "closed" ? answer : "unknown";
+    } catch {
+      return "unknown";
+    }
+  }
+
   // 2. 조립의 접수 문. 읽다 던지면 닫힘이다.
   function gateOpen(attempt: OutputAttempt): boolean {
     try {
@@ -220,6 +235,11 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
     const refused = record(attempt);
     if (refused !== null) return { kind: "not_recorded", attempt, reason: refused };
     if (!gateOpen(attempt)) return { kind: "not_sent", attempt, reason: "intake_closed" };
+    // 자체 후보 답 글은 장부 쓰기(커밋)가 걸린 사이 입력이 닫혔을 수 있다. 장부 시각으로 다시 보고, 여기서 싣기까지 기다림이 없다.
+    if (attempt.self !== undefined) {
+      const eligible = selfOpen(attempt);
+      if (eligible !== "open") return { kind: "not_sent", attempt, reason: eligible === "closed" ? "input_closed" : "eligibility_unknown" };
+    }
     const link = deps.current();
     if (link !== undefined) {
       let sent: LookupOutcome;
@@ -255,6 +275,7 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
 // - discard: 세대가 바뀌었다. 옛 세대의 본문은 현관이 generation_mismatch로 닫으므로 그 후보를 버린다(새 세대에서 다시 낼지는 생산자가 정한다).
 //   같은 job_id에 다른 본문(conflict)도 버린다: 한 job_id는 한 본문이다. 같은 본문이 늘 같은 거절을 받는 실패(봉하기 거절 seal_refused,
 //   digest를 내지 못한 본문 body_malformed, 장부 입력의 꼴 ledger_input)도 버린다: 세대·접수와 상관없이 다시 내면 같은 자리에서 끝없이 돈다.
+//   자체 후보 등록의 입력이 닫힌 것(input_closed)도 버린다: 취소·잊음·만료·닫힘 관측은 되돌아가지 않는다.
 export type RetryStep = "done" | "lookup" | "resend" | "new_job" | "wait" | "discard";
 
 export interface RetryNow {
@@ -265,7 +286,7 @@ export interface RetryNow {
 
 function failsAgain(previous: OutputOutcome): boolean {
   if (previous.kind === "not_recorded") return previous.reason === "conflict" || previous.reason === "ledger_input";
-  if (previous.kind === "not_sent") return previous.reason === "seal_refused";
+  if (previous.kind === "not_sent") return previous.reason === "seal_refused" || previous.reason === "input_closed";
   return previous.kind === "not_prepared" && previous.reason === "body_malformed";
 }
 

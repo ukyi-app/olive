@@ -1,9 +1,10 @@
 // 결과 보관소의 감독 답 글 기록(v2 머리, D-233) 시험: 실제 파일 백엔드에서 보관(배타 생성·다시 읽어 대조)·같은 자리 재보관·충돌,
-// 작업자 결과와 다른 자리·다른 종류의 충돌을 덮거나 지우지 않음, 조각 읽기의 대조(종류·자리·소유·digest·기한), 작업자 쪽 읽기·목록·
-// 고아 정리가 답 글을 작업자 결과로 내거나 지우지 않음, 답 글 정리(닫힌 등록·고아·.partial). ID·digest·시각·내용은 이 시험이 지어낸 값이다.
+// 작업자 결과와 다른 자리·다른 종류의 충돌을 덮거나 지우지 않음, 조각 읽기의 대조(종류·자리·입력·digest·기한), 작업자 쪽 읽기·목록·
+// 고아 정리가 답 글을 작업자 결과로 내거나 지우지 않음, 답 글 정리(닫힌 등록·고아·.partial·등록 없는 임시 사본·자리 검증).
+// ID·digest·시각·내용은 이 시험이 지어낸 값이다.
 import { expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import {
@@ -65,9 +66,9 @@ test("보관: 닫힌 v2 머리로 한 벌 두고 다시 읽어 맞을 때만 참
   const raw = b.read(`result/${ref.slice(8)}`) as { status: "ok"; bytes: Uint8Array };
   const headLength = new DataView(raw.bytes.buffer, raw.bytes.byteOffset, 4).getUint32(0);
   const head = JSON.parse(new TextDecoder().decode(raw.bytes.subarray(4, 4 + headLength)));
-  expect(Object.keys(head).sort()).toEqual(["digest", "expires_at", "kind", "output_job_id", "owner_tag", "size", "stored_at", "v"]);
+  expect(Object.keys(head).sort()).toEqual(["digest", "expires_at", "input_tag", "kind", "output_job_id", "size", "stored_at", "v"]);
   expect(head).toMatchObject({ v: 2, kind: "supervisor_reply", output_job_id: r.outputJobId, digest: r.digest, size: r.body.length, stored_at: NOW, expires_at: NOW + HOUR });
-  expect(head.owner_tag).not.toBe(r.inputJobId);
+  expect(head.input_tag).toBe(sha(new TextEncoder().encode(`olive/result-store/v2/supervisor-reply-input\u0000${r.inputJobId}`)));
 
   // 재보관: 늦은 시각이어도 같은 자리·같은 기한(늘리지 않는다).
   expect(storeReply(b, { ...r, now: NOW + 5 })).toEqual({ status: "stored", ref, created: false });
@@ -118,7 +119,7 @@ test("자리: 같은 UUID라도 작업자 결과(실행 ID)와 답 글(출력 jo
   expect(readReply(probe.backend, readInput(target, probeStored.ref))).toEqual({ status: "corrupt" });
 });
 
-test("읽기: 종류·자리·소유·digest가 등록과 다르면 corrupt, 기한(등록과 머리 중 이른 쪽)은 정각부터 unavailable, 파일이 없으면 unavailable, 백엔드 장애는 unknown", () => {
+test("읽기: 종류·자리·digest가 등록과 다르면 corrupt, 온전한 기록이 다른 입력의 것이면 unavailable, 기한(등록과 머리 중 이른 쪽)은 정각부터 unavailable, 파일이 없으면 unavailable, 백엔드 장애는 unknown", () => {
   const { backend: b, dir } = backend();
   const r = reply();
   const ref = (storeReply(b, r) as { ref: string }).ref;
@@ -129,7 +130,7 @@ test("읽기: 종류·자리·소유·digest가 등록과 다르면 corrupt, 기
   expect(readReply(b, readInput(r, ref, { closesAt: NOW + 10, now: NOW + 10 }))).toEqual({ status: "unavailable" });
   // 등록이 머리보다 늦게 닫혀도 머리의 기한에서 닫힌다.
   expect(readReply(b, readInput(r, ref, { closesAt: NOW + 2 * HOUR, now: NOW + HOUR }))).toEqual({ status: "unavailable" });
-  expect(readReply(b, readInput(r, ref, { inputJobId: id() }))).toEqual({ status: "corrupt" });
+  expect(readReply(b, readInput(r, ref, { inputJobId: id() }))).toEqual({ status: "unavailable" });
   expect(readReply(b, readInput(r, ref, { digest: "a".repeat(64) }))).toEqual({ status: "corrupt" });
   expect(readReply(b, readInput(r, ref, { outputJobId: id() }))).toEqual({ status: "corrupt" });
   expect(readReply(b, readInput(r, ref, { offset: r.body.length }))).toEqual({ status: "invalid" });
@@ -162,45 +163,83 @@ test("작업자 쪽: readStored·readCandidate는 답 글을 작업자 결과로
   expect(listStored(b)).toMatchObject({ status: "ok", entries: [{ ref }] });
 });
 
-test("답 글 정리: 닫힌 등록(기한·잊음)은 키와 그 .partial을 지우고 폴더를 내린 뒤 없음을 확인한다. 유효한 등록은 남기고, 등록 없는 답 글은 유예 전이거나 머리 기한이 지난 것만 지운다. 작업자 결과는 건드리지 않는다", () => {
+// 장부 보존 목록 한 줄과 같은 꼴(frontDoorReplyRetention).
+const row = (r: ReturnType<typeof reply>, ref: string, closesAt: number, closed = false) => ({ ref, jobId: r.outputJobId, inputJobId: r.inputJobId, closesAt, closed });
+
+test("답 글 정리: 닫힌 등록(기한·닫힘 표식)은 키와 그 .partial을 지우고 폴더를 내린 뒤 없음을 확인한다. 유효한 등록은 남기고, 등록 없는 답 글은 유예 전이거나 머리 기한이 지난 것만 지운다. 작업자 결과는 건드리지 않는다", () => {
   const { backend: b, dir } = backend();
   const open = reply();
   const expired = reply({ expiresAt: NOW + 10 });
   const forgotten = reply();
   const orphanOld = reply({ now: NOW - HOUR });
   const orphanFresh = reply();
+  const ghost = reply();
   const refs = Object.fromEntries(
-    Object.entries({ open, expired, forgotten, orphanOld, orphanFresh }).map(([name, r]) => [name, (storeReply(b, r) as { ref: string }).ref]),
+    Object.entries({ open, expired, forgotten, orphanOld, orphanFresh, ghost }).map(([name, r]) => [name, (storeReply(b, r) as { ref: string }).ref]),
   ) as Record<string, string>;
   const worker = text("작업자");
   const workerRef = (storeResult(b, { runId: id(), owner: id(), digest: sha(worker), body: worker, now: NOW - 2 * HOUR }) as { ref: string }).ref;
   // 등록됐지만 키가 이미 없고 임시 이름만 남은 자리(끊긴 넣기의 찌꺼기).
-  const ghost = `results/${id()}`;
-  writeFileSync(join(dir, `.${ghost.slice(8)}.partial`), "x");
+  renameSync(join(dir, refs.ghost!.slice(8)), join(dir, `.${refs.ghost!.slice(8)}.partial`));
   // 닫힌 등록의 키에도 임시 이름이 남아 있다.
   writeFileSync(join(dir, `.${refs.expired!.slice(8)}.partial`), "x");
   const answer = sweepReplies(b, {
-    registered: [
-      { ref: refs.open!, closesAt: NOW + HOUR, forgotten: false },
-      { ref: refs.expired!, closesAt: NOW + 10, forgotten: false },
-      { ref: refs.forgotten!, closesAt: NOW + HOUR, forgotten: true },
-      { ref: ghost, closesAt: NOW + 1, forgotten: false },
-    ],
+    registered: [row(open, refs.open!, NOW + HOUR), row(expired, refs.expired!, NOW + 10), row(forgotten, refs.forgotten!, NOW + HOUR, true), row(ghost, refs.ghost!, NOW + 1)],
     now: NOW + 10,
     orphanBefore: NOW - 1,
   });
-  expect(answer).toMatchObject({ status: "ok", failed: [] });
+  expect(answer).toMatchObject({ status: "ok", failed: [], mismatched: [] });
   // 키가 없던 닫힌 등록(ghost)은 임시 이름만 지우고 답에 싣지 않는다(백엔드의 지우기는 그 둘을 가르지 않는다).
   expect([...(answer as unknown as { deleted: string[] }).deleted].sort()).toEqual([refs.expired!, refs.forgotten!, refs.orphanOld!].sort());
   const left = readdirSync(dir).sort();
   expect(left).toEqual([refs.open!.slice(8), refs.orphanFresh!.slice(8), workerRef.slice(8)].sort());
-  expect(existsSync(join(dir, `.${ghost.slice(8)}.partial`))).toBe(false);
+  expect(existsSync(join(dir, `.${refs.ghost!.slice(8)}.partial`))).toBe(false);
   // 다시 돌려도 지울 것이 없다(이미 없는 닫힌 등록은 답에 싣지 않는다).
-  expect(sweepReplies(b, { registered: [{ ref: refs.expired!, closesAt: NOW, forgotten: false }], now: NOW + 10, orphanBefore: NOW - 1 })).toEqual({ status: "ok", deleted: [], failed: [] });
+  expect(sweepReplies(b, { registered: [row(expired, refs.expired!, NOW)], now: NOW + 10, orphanBefore: NOW - 1 })).toEqual({ status: "ok", deleted: [], failed: [], mismatched: [] });
   // 지우기를 확인하지 못하면 failed로 남긴다.
   const stuck: ResultBackend = { ...b, has: () => ({ status: "present" }) };
-  expect(sweepReplies(stuck, { registered: [{ ref: refs.open!, closesAt: NOW, forgotten: false }], now: NOW + 10, orphanBefore: 0 })).toEqual({ status: "ok", deleted: [], failed: [refs.open!] });
+  expect(sweepReplies(stuck, { registered: [row(open, refs.open!, NOW)], now: NOW + 10, orphanBefore: 0 })).toEqual({ status: "ok", deleted: [], failed: [refs.open!], mismatched: [] });
   // 목록을 못 읽으면 아무것도 지우지 않는다.
   expect(sweepReplies({ ...b, keys: () => ({ status: "unknown" }) }, { registered: [], now: NOW, orphanBefore: NOW })).toEqual({ status: "unknown" });
-  expect(sweepReplies(b, { registered: [{ ref: "x", closesAt: 1, forgotten: false }], now: NOW, orphanBefore: NOW })).toEqual({ status: "invalid" });
+  for (const bad of [{ ...row(open, "x", 1) }, { ...row(open, refs.open!, 1), jobId: "x" }, { ref: refs.open!, closesAt: 1, forgotten: false }, { ...row(open, refs.open!, 1), extra: 1 }]) {
+    expect(sweepReplies(b, { registered: [bad as never], now: NOW, orphanBefore: NOW })).toEqual({ status: "invalid" });
+  }
+});
+
+test("답 글 정리: 최종 이름을 붙이기 전에 끊긴 넣기(온전한 v2 머리의 임시 사본만 있고 등록 없음)는 머리 기한이 지나면 지운다. 기한 전·작업자 임시 사본·해석 못 하는 임시 사본은 남긴다", () => {
+  const { backend: b, dir } = backend();
+  const pending = reply({ expiresAt: NOW + 10 });
+  const fresh = reply({ expiresAt: NOW + HOUR });
+  const toPartial = (ref: string) => renameSync(join(dir, ref.slice(8)), join(dir, `.${ref.slice(8)}.partial`));
+  const pendingRef = (storeReply(b, pending) as { ref: string }).ref;
+  const freshRef = (storeReply(b, fresh) as { ref: string }).ref;
+  const worker = text("작업자");
+  const workerRef = (storeResult(b, { runId: id(), owner: id(), digest: sha(worker), body: worker, now: NOW - 2 * HOUR }) as { ref: string }).ref;
+  for (const ref of [pendingRef, freshRef, workerRef]) toPartial(ref);
+  writeFileSync(join(dir, `.${id()}.partial`), "x");
+  expect(listStored(b)).toEqual({ status: "ok", entries: [] });
+  const answer = sweepReplies(b, { registered: [], now: NOW + 10, orphanBefore: NOW - HOUR });
+  expect(answer).toEqual({ status: "ok", deleted: [pendingRef], failed: [], mismatched: [] });
+  expect(existsSync(join(dir, `.${pendingRef.slice(8)}.partial`))).toBe(false);
+  expect(readdirSync(dir).filter((name) => name.endsWith(".partial")).length).toBe(3);
+  // 기한이 지나면 남은 답 글 임시 사본도 지운다(작업자·해석 못 하는 것은 그대로).
+  expect(sweepReplies(b, { registered: [], now: NOW + HOUR, orphanBefore: NOW - HOUR })).toEqual({ status: "ok", deleted: [freshRef], failed: [], mismatched: [] });
+  expect(readdirSync(dir).filter((name) => name.endsWith(".partial")).length).toBe(2);
+});
+
+test("답 글 정리의 자리 검증: 닫힌 등록의 자리가 작업자 결과를 가리키거나 다른 출력의 답 글이면 지우지 않고 mismatched로 알린다", () => {
+  const { backend: b, dir } = backend();
+  const worker = text("작업자 결과");
+  const workerRef = (storeResult(b, { runId: id(), owner: id(), digest: sha(worker), body: worker, now: NOW }) as { ref: string }).ref;
+  const mine = reply();
+  const mineRef = (storeReply(b, mine) as { ref: string }).ref;
+  const other = reply();
+  const otherRef = (storeReply(b, other) as { ref: string }).ref;
+  const answer = sweepReplies(b, {
+    registered: [row(mine, workerRef, NOW, true), row(mine, otherRef, NOW, true), { ...row(other, mineRef, NOW, true) }],
+    now: NOW + 1,
+    orphanBefore: 0,
+  });
+  expect(answer).toEqual({ status: "ok", deleted: [], failed: [], mismatched: [workerRef, otherRef, mineRef].sort() });
+  expect(readdirSync(dir).sort()).toEqual([workerRef.slice(8), mineRef.slice(8), otherRef.slice(8)].sort());
 });

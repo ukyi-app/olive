@@ -764,24 +764,30 @@ export interface FrontDoorReplyCandidate {
 }
 
 // 후보 내용 조회의 자체 갈래가 내는 근거. closesAt은 min(등록 기한, 입력의 지금 원문 만료)이고 checkedAt은 판정에 쓴 장부 시각이다.
+// requestDigest와 두 세대는 낸 효과 줄의 값이다: 부르는 쪽이 정상 생성자의 본문을 다시 만들어 이 등록의 입력과 대조한다.
 export interface FrontDoorSelfCandidate {
   ref: string;
   jobId: string;
   inputJobId: string;
+  candidateDigest: string;
+  requestDigest: string;
   stopGeneration: number;
+  executionGeneration: number;
   closesAt: number;
   checkedAt: number;
 }
 
-export type FrontDoorSelfCandidateRead = Read<FrontDoorSelfCandidate | null> | { known: false; reason: "clock_unavailable" };
+export type FrontDoorSelfCandidateRead = Read<FrontDoorSelfCandidate[]> | { known: false; reason: "clock_unavailable" };
+export type FrontDoorSelfCandidateOpenRead = Read<FrontDoorSelfCandidate | null> | { known: false; reason: "clock_unavailable" };
 
-// 자체 후보의 보존 목록 한 줄. forgotten은 입력의 원문을 잊었다는 표식이다(시계를 되돌려도 다시 열리지 않는다).
+// 자체 후보의 보존 목록 한 줄(결과 보관소 sweepReplies의 입력 꼴 그대로). closed는 입력의 원문을 잊었거나 닫힘 관측이 있다는
+// 표식이다(시계를 되돌려도 다시 열리지 않는다).
 export interface FrontDoorReplyRetention {
   ref: string;
   jobId: string;
   inputJobId: string;
   closesAt: number;
-  forgotten: boolean;
+  closed: boolean;
 }
 
 // 낸 출력의 내용(판 15의 frontdoor_sent_outputs 한 줄과 게시의 PR 번호). 같은 키의 낸 효과 줄이 있는 줄만 읽는다.
@@ -2232,8 +2238,8 @@ export class Ledger {
   // 판 16(0016-input-source-digest)의 입력 원문 digest 칸. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 현관 입력은 그 판의
   // 뜻대로(digest 없이) 적고 원문 조회의 근거(frontDoorInputSource)를 내지 않는다. 그 장부에는 이 칸을 읽는 SQL을 보내지 않는다.
   readonly #sourceDigestColumn: boolean;
-  // 판 17(0017-frontdoor-reply-candidates)의 자체 후보 등록 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 등록을 싣는
-  // 출력 쓰기를 거절하고 등록이 없는 것으로 읽는다(작업자 갈래는 그대로다).
+  // 판 17(0017-frontdoor-reply-candidates)의 자체 후보 등록 표와 닫힘 관측 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서,
+  // 등록을 싣는 출력 쓰기를 거절하고 등록이 없는 것으로 읽는다(작업자 갈래는 그대로다).
   readonly #replyCandidates: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
@@ -5443,6 +5449,8 @@ export class Ledger {
   // - 같은 job_id가 이미 있으면 등록까지 모두 같아야 existing이다. 등록 없이 낸 출력에 등록을 싣거나, 등록된 출력을 등록 없이 다시
   //   내면 conflict다(한 job_id는 한 본문, 한 갈래다).
   // 함정: 등록의 입력 대조는 이 트랜잭션 안에서 장부 시계로 다시 한다. 부르는 쪽이 앞서 읽은 입력은 그 사이에 취소·잊음·만료될 수 있다.
+  // 적는 시각(min(now, 장부 시각))과 따로, 자격은 트랜잭션 안의 장부 시각 그대로로 본다. 이른 쪽으로 보면 부르는 쪽이 정각 1ms 전에
+  // 읽은 now가 정각에 닫힌 입력을 통과시킨다. 장부 시각이 무효면 닫힌 것이다(input_expired).
   recordFrontDoorOutput(input: FrontDoorOutputInput): { ok: true; outcome: "created" | "existing" | "conflict"; job: FrontDoorSentJob; output: FrontDoorSentOutput | null } | Refused {
     const v = exact(input, ["recipient", "jobId", "action", "requestDigest", "candidateDigest", "stopGeneration", "executionGeneration", "publication", "now", "selfCandidate"], "recordFrontDoorOutput");
     const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
@@ -5489,7 +5497,11 @@ export class Ledger {
       this.#requireStopGeneration(stopGeneration);
       if (this.#epoch() !== executionGeneration) throw new Refuse("run_generation_mismatch");
       const at = Math.min(now, this.#ledgerNow());
-      if (self !== null) this.#requireReplyInput(recipient, self, at);
+      if (self !== null) {
+        const eligibleAt = this.#validClock();
+        if (eligibleAt === null) throw new Refuse("input_expired");
+        this.#requireReplyInput(recipient, self, eligibleAt);
+      }
       if (action === "publication_candidate") {
         const link = this.#publication(jobId);
         if (link === null) {
@@ -5651,82 +5663,130 @@ export class Ledger {
     return this.#read(() => (this.#replyCandidates ? this.#replyCandidate("c.producer_kind = ? AND c.dedupe_key = ?", producerKind, dedupeKey) : null));
   }
 
+  // 무효·던짐이면 null인 장부 시각. #ledgerNow와 달리 무효를 "모든 기한이 지남"으로 바꾸지 않는다: 부르는 쪽이 모름과 닫힘을 가른다.
+  #validClock(): number | null {
+    let value: unknown;
+    try {
+      value = this.#clock();
+    } catch {
+      return null;
+    }
+    return Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : null;
+  }
+
+  // 자체 후보 등록 중 조건(where)에 드는 것을 트랜잭션 안의 장부 시각 at으로 판정한다. 먼저 기한이 지난 등록에 닫힘 관측을 적고, 그
+  // 관측이 없고 다른 조건이 모두 맞는 등록을 늦게 닫히는 차례로 낸다. 닫힘 관측을 적은 등록은 뒤에 시계가 물러나도 다시 나오지 않는다.
+  #openSelfCandidates(at: number, where: string, params: string[]): FrontDoorSelfCandidate[] {
+    this.#db
+      .query(
+        `INSERT INTO frontdoor_reply_closures (recipient, job_id, closed_at)
+         SELECT c.recipient, c.job_id, ? FROM frontdoor_reply_candidates c JOIN inputs i ON i.request_id = c.input_job_id
+         WHERE ${where} AND MIN(c.expires_at, i.source_expires_at) <= ?
+           AND NOT EXISTS (SELECT 1 FROM frontdoor_reply_closures k WHERE k.recipient = c.recipient AND k.job_id = c.job_id)`,
+      )
+      .run(at, ...params, at);
+    const rows = this.#db
+      .query(
+        `SELECT c.stored_ref, c.job_id, c.input_job_id, c.candidate_digest, s.request_digest, o.stop_generation, o.execution_generation,
+                MIN(c.expires_at, i.source_expires_at) AS closes_at
+         FROM frontdoor_reply_candidates c
+         JOIN frontdoor_sent_outputs o ON o.recipient = c.recipient AND o.job_id = c.job_id AND o.action = 'reply_candidate' AND o.candidate_digest = c.candidate_digest
+         JOIN frontdoor_sent_jobs s ON s.recipient = o.recipient AND s.job_id = o.job_id AND s.action = o.action
+         JOIN frontdoor_received_jobs r ON r.sender = c.recipient AND r.job_id = c.input_job_id AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued'
+         JOIN inputs i ON i.request_id = c.input_job_id
+         JOIN stop_state t ON t.id = 1 AND t.stopped = 0 AND t.generation = o.stop_generation
+         JOIN run_epoch e ON e.id = 1 AND e.generation = o.execution_generation
+         WHERE ${where} AND i.cancelled_at IS NULL AND i.source_forgotten = 0
+           AND MIN(c.expires_at, i.source_expires_at) > ?
+           AND NOT EXISTS (SELECT 1 FROM frontdoor_reply_closures k WHERE k.recipient = c.recipient AND k.job_id = c.job_id)
+           AND NOT EXISTS (SELECT 1 FROM frontdoor_prepared f WHERE f.id = 1 AND f.cleared_at IS NULL AND f.kind = 'stop' AND f.stop_generation > o.stop_generation)
+         ORDER BY closes_at DESC, c.job_id`,
+      )
+      .all(...params, at) as {
+      stored_ref: string;
+      job_id: string;
+      input_job_id: string;
+      candidate_digest: string;
+      request_digest: string;
+      stop_generation: number;
+      execution_generation: number;
+      closes_at: number;
+    }[];
+    return rows
+      .filter((row) => RESULT_REF.test(row.stored_ref))
+      .map((row) => ({
+        ref: row.stored_ref,
+        jobId: row.job_id,
+        inputJobId: row.input_job_id,
+        candidateDigest: row.candidate_digest,
+        requestDigest: row.request_digest,
+        stopGeneration: safe(row.stop_generation, "frontdoor_sent_outputs.stop_generation"),
+        executionGeneration: safe(row.execution_generation, "frontdoor_sent_outputs.execution_generation"),
+        closesAt: safe(row.closes_at, "frontdoor_reply_candidates.expires_at"),
+        checkedAt: at,
+      }));
+  }
+
+  // 자체 후보 판정의 공통 틀. 닫힘 관측을 적을 수 있게 쓰기 트랜잭션(continue: 닫는 쪽 기록이라 장부 실패 뒤에도 시도한다)이고, 판정
+  // 시각은 그 트랜잭션 안에서 읽은 장부 시각이다. 무효 시각이면 clock_unavailable(모름)이고 고장으로 표시하지 않는다.
+  #selfCandidateWrite<T>(point: string, empty: T, judge: (at: number) => T): Read<T> | { known: false; reason: "clock_unavailable" } {
+    if (this.#closed) return { known: false, reason: "closed" };
+    if (!this.#replyCandidates) return this.#read(() => empty);
+    let clockBad = false;
+    const written = this.#write(point, "continue", () => {
+      const at = this.#validClock();
+      if (at === null) {
+        clockBad = true;
+        return { value: empty };
+      }
+      return { value: judge(at) };
+    });
+    if (clockBad) return { known: false, reason: "clock_unavailable" };
+    if ("ok" in written) return { known: false, reason: this.#broken ?? "db_error" };
+    return { known: true, value: written.value };
+  }
+
   // 후보 내용 조회의 자체 갈래(D-233). 묻는 현관 + digest → 그 현관의 자체 등록 → 바로 그 현관·job_id·답 글·digest의 낸 출력과 낸 효과
-  // → 그 입력의 원 현관 input_submit이 confirmed·queued이고 취소·잊음이 없고 min(등록 기한, 지금 원문 만료)가 장부 시각보다 뒤 → 낸
-  // 출력의 두 세대가 지금 정지 세대(정지 아님, 더 큰 정지 준비 없음)·실행 세대와 같음. 모두 맞는 등록 하나의 자리를 낸다. 같은
-  // digest의 등록이 여럿이면(같은 고정 문구를 다른 대화에 냄) 가장 늦게 닫히는 것이다. 그 밖은 null(줄 수 없음 하나).
-  // 함정: 시각은 frontDoorInputSource와 같이 조회 전후로 읽고 늦은 쪽으로 다시 판정한다. 무효 시각은 clock_unavailable(모름)이다.
-  // 함정: 자리의 바이트가 이 등록의 것인지는 이 읽기가 보지 않는다. 결과 보관소의 readReply가 머리의 종류·자리·소유·digest를 다시 대조한다.
+  // → 그 입력의 원 현관 input_submit이 confirmed·queued이고 취소·잊음이 없고 min(등록 기한, 지금 원문 만료)가 장부 시각보다 뒤이고 닫힘
+  // 관측이 없음 → 낸 출력의 두 세대가 지금 정지 세대(정지 아님, 더 큰 정지 준비 없음)·실행 세대와 같음. 모두 맞는 등록을 늦게 닫히는
+  // 차례로 모두 낸다(같은 고정 문구를 다른 대화에 내면 여럿이다). 앞 등록의 파일이 없으면 부르는 쪽이 다음 등록을 본다.
+  // 함정: 자리의 바이트가 이 등록의 것인지는 이 읽기가 보지 않는다. 결과 보관소의 readReply가 머리의 종류·자리·입력·digest를 다시 대조한다.
   frontDoorSelfCandidate(query: { recipient: string; candidateDigest: string }): FrontDoorSelfCandidateRead {
     const v = exact(query, ["recipient", "candidateDigest"], "frontDoorSelfCandidate");
     const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
     const candidate = str(v.candidateDigest, SHA256, "candidateDigest");
-    if (this.#closed) return { known: false, reason: "closed" };
-    const clockNow = (): number | null => {
-      let value: unknown;
-      try {
-        value = this.#clock();
-      } catch {
-        return null;
-      }
-      return Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : null;
-    };
-    const at = clockNow();
-    if (at === null) return { known: false, reason: "clock_unavailable" };
-    const read = this.#read(() => {
-      if (!this.#replyCandidates) return null;
-      const row = this.#db
-        .query(
-          `SELECT c.stored_ref, c.job_id, c.input_job_id, o.stop_generation, MIN(c.expires_at, i.source_expires_at) AS closes_at
-           FROM frontdoor_reply_candidates c
-           JOIN frontdoor_sent_outputs o ON o.recipient = c.recipient AND o.job_id = c.job_id AND o.action = 'reply_candidate' AND o.candidate_digest = c.candidate_digest
-           JOIN frontdoor_sent_jobs s ON s.recipient = o.recipient AND s.job_id = o.job_id AND s.action = o.action
-           JOIN frontdoor_received_jobs r ON r.sender = c.recipient AND r.job_id = c.input_job_id AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued'
-           JOIN inputs i ON i.request_id = c.input_job_id
-           JOIN stop_state t ON t.id = 1 AND t.stopped = 0 AND t.generation = o.stop_generation
-           JOIN run_epoch e ON e.id = 1 AND e.generation = o.execution_generation
-           WHERE c.recipient = ? AND c.candidate_digest = ? AND i.cancelled_at IS NULL AND i.source_forgotten = 0
-             AND MIN(c.expires_at, i.source_expires_at) > ?
-             AND NOT EXISTS (SELECT 1 FROM frontdoor_prepared f WHERE f.id = 1 AND f.cleared_at IS NULL AND f.kind = 'stop' AND f.stop_generation > o.stop_generation)
-           ORDER BY closes_at DESC, c.job_id LIMIT 1`,
-        )
-        .get(recipient, candidate, at) as { stored_ref: string; job_id: string; input_job_id: string; stop_generation: number; closes_at: number } | null;
-      if (row === null) return null;
-      if (!RESULT_REF.test(row.stored_ref)) return null;
-      return {
-        ref: row.stored_ref,
-        jobId: row.job_id,
-        inputJobId: row.input_job_id,
-        stopGeneration: safe(row.stop_generation, "frontdoor_sent_outputs.stop_generation"),
-        closesAt: safe(row.closes_at, "frontdoor_reply_candidates.expires_at"),
-        checkedAt: at,
-      };
-    });
-    if (!read.known || read.value === null) return read;
-    const after = clockNow();
-    if (after === null) return { known: false, reason: "clock_unavailable" };
-    const checkedAt = Math.max(at, after);
-    if (read.value.closesAt <= checkedAt) return { known: true, value: null };
-    return { known: true, value: { ...read.value, checkedAt } };
+    return this.#selfCandidateWrite("frontdoor_reply_lookup", [] as FrontDoorSelfCandidate[], (at) =>
+      this.#openSelfCandidates(at, "c.recipient = ? AND c.candidate_digest = ?", [recipient, candidate]),
+    );
   }
 
-  // 자체 후보의 보존 목록(물리 삭제의 근거). 등록마다 min(등록 기한, 지금 원문 만료)와 잊음 표식을 낸다. 취소는 사용만 닫고 지우지
-  // 않으므로 여기에 싣지 않는다. 판 17 전의 장부는 빈 목록이다.
+  // 등록 하나(출력 job_id)의 같은 판정. 송신 경계의 마지막 확인(조각을 봉하기 직전, 등록된 답 글을 싣기 직전)이 쓴다. 묻기 횟수와
+  // 상관없는 장부 읽기이고, 닫혀 있으면 null이다.
+  frontDoorSelfCandidateOpen(query: { recipient: string; jobId: string }): FrontDoorSelfCandidateOpenRead {
+    const v = exact(query, ["recipient", "jobId"], "frontDoorSelfCandidateOpen");
+    const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
+    const jobId = str(v.jobId, UUID, "jobId");
+    return this.#selfCandidateWrite("frontdoor_reply_check", null as FrontDoorSelfCandidate | null, (at) => this.#openSelfCandidates(at, "c.recipient = ? AND c.job_id = ?", [recipient, jobId])[0] ?? null);
+  }
+
+  // 자체 후보의 보존 목록(물리 삭제의 근거). 등록마다 min(등록 기한, 지금 원문 만료)와 닫힘 표식(잊음 또는 닫힘 관측)을 낸다. 취소는
+  // 사용만 닫고 지우지 않으므로 여기에 싣지 않는다. 판 17 전의 장부는 빈 목록이다.
   frontDoorReplyRetention(): Read<FrontDoorReplyRetention[]> {
     return this.#read(() => {
       if (!this.#replyCandidates) return [];
       const rows = this.#db
         .query(
-          `SELECT c.stored_ref, c.job_id, c.input_job_id, MIN(c.expires_at, i.source_expires_at) AS closes_at, i.source_forgotten
+          `SELECT c.stored_ref, c.job_id, c.input_job_id, MIN(c.expires_at, i.source_expires_at) AS closes_at,
+                  (i.source_forgotten <> 0 OR EXISTS (SELECT 1 FROM frontdoor_reply_closures k WHERE k.recipient = c.recipient AND k.job_id = c.job_id)) AS closed
            FROM frontdoor_reply_candidates c JOIN inputs i ON i.request_id = c.input_job_id ORDER BY c.recorded_at, c.job_id`,
         )
-        .all() as { stored_ref: string; job_id: string; input_job_id: string; closes_at: number; source_forgotten: number }[];
+        .all() as { stored_ref: string; job_id: string; input_job_id: string; closes_at: number; closed: number }[];
       return rows.map((row) => ({
         ref: row.stored_ref,
         jobId: row.job_id,
         inputJobId: row.input_job_id,
         closesAt: safe(row.closes_at, "frontdoor_reply_candidates.expires_at"),
-        forgotten: row.source_forgotten !== 0,
+        closed: row.closed !== 0,
       }));
     });
   }
@@ -5870,15 +5930,18 @@ interface SelfCandidate {
   dedupeKey: string;
 }
 
+// test_reply의 호출 키는 그 입력 job_id여야 한다(시험 고정 답은 입력마다 하나, 판 17의 CHECK와 같다).
 function selfCandidateInput(value: unknown): SelfCandidate {
   const v = exact(value, ["inputJobId", "storedRef", "expiresAt", "producerKind", "dedupeKey"], "selfCandidate");
-  return {
+  const self: SelfCandidate = {
     inputJobId: str(v.inputJobId, UUID, "selfCandidate.inputJobId"),
     storedRef: str(v.storedRef, RESULT_REF, "selfCandidate.storedRef"),
     expiresAt: time(v.expiresAt, "selfCandidate.expiresAt"),
     producerKind: oneOf(v.producerKind, REPLY_PRODUCER_KINDS, "selfCandidate.producerKind"),
     dedupeKey: str(v.dedupeKey, UUID, "selfCandidate.dedupeKey"),
   };
+  if (self.producerKind === "test_reply" && self.dedupeKey !== self.inputJobId) throw new LedgerInputError("selfCandidate.dedupeKey: 시험 고정 답의 키는 그 입력 job_id다");
+  return self;
 }
 
 function validateFrom(from: EnvelopeFrom): EnvelopeFrom {

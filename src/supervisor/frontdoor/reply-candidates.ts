@@ -11,7 +11,8 @@
 // 3. 장부로 입력을 확인한다(frontDoorInputSource). 등록 기한은 그 입력의 원문 만료다(입력보다 오래 두지 않는다).
 // 4. 송신기의 prepare가 새 job_id와 지금의 두 세대를 정한다.
 // 5. 결과 보관소에 그 job_id의 자리로 보관한다(storeReply: 배타 생성, 파일·폴더 fsync, 다시 읽어 대조한 뒤에만 참조).
-// 6. 송신기가 장부 묶음 쓰기 한 IMMEDIATE 트랜잭션(입력 재검사, 낸 출력·등록·낸 효과) → 접수 문 → 봉하기·싣기를 한다. 장부가 적지 않았으면
+// 6. 송신기가 장부 묶음 쓰기 한 IMMEDIATE 트랜잭션(입력 재검사, 낸 출력·등록·낸 효과) → 접수 문 → 그 등록의 마지막 자격 확인(장부
+//    frontDoorSelfCandidateOpen, 장부 시각) → 봉하기·싣기를 한다. 장부가 적지 않았으면
 //    싣지 않고, 이 호출이 새로 만든 파일은 장부에 그 자리의 등록이 없음을 다시 읽어 확인한 뒤에만 지운다(확인하지 못하면 기한 정리에 맡긴다).
 // 2~6의 장부 쓰기까지 await가 없다: 같은 프로세스에서 같은 호출 키가 그 사이에 끼어 두 번째 job_id를 만들지 못한다.
 //
@@ -30,7 +31,8 @@ import { createFrontDoorOutputs, type OutputAttempt, type OutputDeps, type Outpu
 const FRONT_DOOR = "front-door";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-// 호출 키. test_reply는 시험 고정 답(키 = 입력 job_id, 입력마다 하나), tool은 대화 도구(키 = 도구 호출 ID)다.
+// 호출 키. test_reply는 시험 고정 답이고 키는 반드시 그 입력 job_id다(입력마다 하나, 장부 판 17도 같은 CHECK). tool은 대화 도구(키 =
+// 도구 호출 ID)다.
 export interface ReplyCallKey {
   readonly producer: ReplyProducerKind;
   readonly key: string;
@@ -53,7 +55,7 @@ export type ReplyOutcome =
   | { readonly kind: "withheld"; readonly reason: "generation_changed" | "input_closed" | "stored_unavailable" }
   | OutputOutcome;
 
-export type ReplyLedger = OutputLedger & Pick<Ledger, "frontDoorInputSource" | "frontDoorReplyCandidate">;
+export type ReplyLedger = OutputLedger & Pick<Ledger, "frontDoorInputSource" | "frontDoorReplyCandidate" | "frontDoorSelfCandidateOpen">;
 
 export type ReplyDeps = Omit<OutputDeps, "ledger"> & {
   readonly ledger: ReplyLedger;
@@ -83,11 +85,41 @@ function parse(request: unknown): { inputJobId: string; producer: ReplyProducerK
   if (!isPlainObject(callKey) || !onlyKeys(callKey, ["producer", "key"])) return null;
   const { producer, key } = callKey;
   if (!(REPLY_PRODUCER_KINDS as readonly unknown[]).includes(producer) || typeof key !== "string" || !UUID.test(key)) return null;
+  if (producer === "test_reply" && key !== inputJobId) return null;
   return { inputJobId, producer: producer as ReplyProducerKind, key, text };
 }
 
+// 정상 생성자가 만드는 답 글 출력 본문의 request_digest. 고정 필드(입력·purpose·digest)와 job_id·두 세대만으로 다시 만든다. 후보 조회는
+// 장부의 낸 효과 줄과 이 값을 대조해, 등록의 입력이 실제로 낸 본문의 입력과 같을 때만 그 등록을 근거로 쓴다. 만들지 못하면 null이다.
+export function replyRequestDigest(fields: { inputJobId: string; candidateDigest: string; jobId: string; stopGeneration: number; executionGeneration: number }): string | null {
+  try {
+    return digestOf(replyBody(fields));
+  } catch {
+    return null;
+  }
+}
+
+function replyBody(fields: { inputJobId: string; candidateDigest: string; jobId: string; stopGeneration: number; executionGeneration: number }) {
+  return {
+    input_job_id: fields.inputJobId,
+    purpose: "answer",
+    candidate_digest: fields.candidateDigest,
+    job_id: fields.jobId,
+    stop_generation: fields.stopGeneration,
+    execution_generation: fields.executionGeneration,
+  };
+}
+
 export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
-  const outputs = createFrontDoorOutputs({ ledger: deps.ledger, gate: deps.gate, current: deps.current, now: deps.now, random: deps.random });
+  // 송신 경계의 마지막 확인: 장부에 적힌 그 등록이 지금 장부 시각으로도 열려 있고 같은 자리·입력인가.
+  const selfOpen = (attempt: OutputAttempt): "open" | "closed" | "unknown" => {
+    const self = attempt.self;
+    if (self === undefined) return "closed";
+    const read = deps.ledger.frontDoorSelfCandidateOpen({ recipient: FRONT_DOOR, jobId: attempt.job.job_id });
+    if (!read.known) return "unknown";
+    return read.value !== null && read.value.ref === self.storedRef && read.value.inputJobId === self.inputJobId ? "open" : "closed";
+  };
+  const outputs = createFrontDoorOutputs({ ledger: deps.ledger, gate: deps.gate, current: deps.current, now: deps.now, random: deps.random, selfOpen });
 
   // 장부의 입력 확인. null이면 닫힘(근거 없음), "unknown"이면 모름.
   function activeInput(inputJobId: string): { expiresAt: number; checkedAt: number } | null | "unknown" {
@@ -112,16 +144,21 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
     }
     if (!epoch.known) return { kind: "unknown", stage: "ledger" };
     if (stop !== found.stopGeneration || epoch.value !== found.executionGeneration) return { kind: "withheld", reason: "generation_changed" };
-    const input = activeInput(found.inputJobId);
-    if (input === "unknown") return { kind: "unknown", stage: "ledger" };
-    if (input === null) return { kind: "withheld", reason: "input_closed" };
+    let open: ReturnType<ReplyLedger["frontDoorSelfCandidateOpen"]>;
+    try {
+      open = deps.ledger.frontDoorSelfCandidateOpen({ recipient: FRONT_DOOR, jobId: found.jobId });
+    } catch {
+      return { kind: "unknown", stage: "ledger" };
+    }
+    if (!open.known) return { kind: "unknown", stage: "ledger" };
+    if (open.value === null || open.value.ref !== found.storedRef) return { kind: "withheld", reason: "input_closed" };
     const check = readReply(deps.backend, {
       ref: found.storedRef,
       outputJobId: found.jobId,
       inputJobId: found.inputJobId,
       digest: found.candidateDigest,
-      closesAt: Math.min(found.expiresAt, input.expiresAt),
-      now: input.checkedAt,
+      closesAt: open.value.closesAt,
+      now: open.value.checkedAt,
       offset: 0,
       length: REPLY_MAX_BYTES,
       maxChunkBytes: REPLY_MAX_BYTES,
@@ -134,20 +171,10 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
 
   async function again(found: FrontDoorReplyCandidate, inputJobId: string, digest: string): Promise<ReplyOutcome> {
     if (found.inputJobId !== inputJobId || found.candidateDigest !== digest) return { kind: "refused", reason: "conflict" };
-    const body = {
-      input_job_id: inputJobId,
-      purpose: "answer",
-      candidate_digest: digest,
-      job_id: found.jobId,
-      stop_generation: found.stopGeneration,
-      execution_generation: found.executionGeneration,
-    };
-    let requestDigest: string;
-    try {
-      requestDigest = digestOf(body);
-    } catch {
-      return { kind: "unknown", stage: "ledger" };
-    }
+    const fields = { inputJobId, candidateDigest: digest, jobId: found.jobId, stopGeneration: found.stopGeneration, executionGeneration: found.executionGeneration };
+    const body = replyBody(fields);
+    const requestDigest = replyRequestDigest(fields);
+    if (requestDigest === null) return { kind: "unknown", stage: "ledger" };
     // 장부에 적은 원 요청과 다시 만든 본문이 다르면 같은 작업이 아니다. 다른 본문을 같은 job_id로 싣지 않는다.
     if (requestDigest !== found.requestDigest) return { kind: "unknown", stage: "ledger" };
     const self: FrontDoorSelfCandidateInput = {

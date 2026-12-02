@@ -4,7 +4,7 @@
 // 대신한다. ID·digest·시각은 이 시험이 지어낸 값이다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { type FrontDoorInputSubmitInput, type Ledger, LedgerInputError, loadMigrations, openLedger } from "../../src/ledger/index.ts";
+import { type FrontDoorInputSubmitInput, type FrontDoorSelfCandidate, type Ledger, LedgerInputError, loadMigrations, openLedger } from "../../src/ledger/index.ts";
 import { clock, digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath } from "./helpers.ts";
 
 const FILE = "0017-frontdoor-reply-candidates.sql";
@@ -14,6 +14,10 @@ const BEFORE = () => loadMigrations().slice(0, VERSION - 1);
 const THROUGH = () => loadMigrations().slice(0, VERSION);
 const HOUR = 3_600_000;
 const NEW_OBJECTS = [
+  "frontdoor_reply_closures",
+  "frontdoor_reply_closures_fixed",
+  "frontdoor_reply_closures_permanent",
+  "frontdoor_reply_closures_proven",
   "frontdoor_reply_candidates",
   "frontdoor_reply_candidates_digest",
   "frontdoor_reply_candidates_fixed",
@@ -101,7 +105,12 @@ function output(ledger: Ledger, selfCandidate: ReturnType<typeof self> | null, o
   };
 }
 
-const selfRead = (ledger: Ledger, candidateDigest = CONTENT) => ledger.frontDoorSelfCandidate({ recipient: "front-door", candidateDigest });
+const selfAll = (ledger: Ledger, candidateDigest = CONTENT) => ledger.frontDoorSelfCandidate({ recipient: "front-door", candidateDigest });
+// 가장 늦게 닫히는 등록 하나(없으면 null). 여럿의 차례는 selfAll로 본다.
+const selfRead = (ledger: Ledger, candidateDigest = CONTENT): { known: true; value: FrontDoorSelfCandidate | null } | { known: false; reason: string } => {
+  const read = selfAll(ledger, candidateDigest);
+  return read.known ? { known: true, value: read.value[0] ?? null } : read;
+};
 const workerRead = (ledger: Ledger, candidateDigest = CONTENT) => ledger.frontDoorCandidateRef({ recipient: "front-door", candidateDigest });
 const counts = (path: string) =>
   rows(path, "SELECT (SELECT COUNT(*) FROM frontdoor_sent_outputs) AS outputs, (SELECT COUNT(*) FROM frontdoor_reply_candidates) AS replies, (SELECT COUNT(*) FROM frontdoor_sent_jobs) AS jobs")[0];
@@ -189,7 +198,7 @@ test("쓰기: 등록을 실은 답 글은 한 트랜잭션에서 낸 출력·등
   expect(must(ledger.recordFrontDoorOutput(withoutKey)).outcome).toBe("conflict");
   // 등록 없이 낸 작업자 갈래 출력에 뒤늦게 등록을 실을 수 없다.
   const worker = sendOutput(ledger, "reply_candidate", { candidateDigest: CONTENT });
-  expect(must(ledger.recordFrontDoorOutput({ ...output(ledger, self(s, { dedupeKey: id() })), jobId: worker.job.jobId, requestDigest: worker.job.requestDigest })).outcome).toBe("conflict");
+  expect(must(ledger.recordFrontDoorOutput({ ...output(ledger, self(s, { producerKind: "tool", dedupeKey: id() })), jobId: worker.job.jobId, requestDigest: worker.job.requestDigest })).outcome).toBe("conflict");
   expect(ledger.frontDoorReplyCandidate({ producerKind: "test_reply", dedupeKey: s.jobId })).toEqual({
     known: true,
     value: {
@@ -229,8 +238,8 @@ test("쓰기 거절: 등록은 이 현관이 queued로 확정한 입력에만, �
   const forgotten = input(ledger);
   must(ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget"), sourceRef: forgotten.sourceRef.ref, now: NOW }));
   const cases: [string, ReturnType<typeof self>][] = [
-    ["reference_mismatch", self(s, { inputJobId: id() })],
-    ["reference_mismatch", self(s, { inputJobId: plain })],
+    ["reference_mismatch", self(s, { inputJobId: id(), producerKind: "tool" })],
+    ["reference_mismatch", self(s, { inputJobId: plain, producerKind: "tool" })],
     ["reference_mismatch", self(refusedInput)],
     ["input_cancelled", self(cancelled)],
     ["input_expired", self(forgotten)],
@@ -248,7 +257,7 @@ test("쓰기 거절: 등록은 이 현관이 queued로 확정한 입력에만, �
   const found = ledger.frontDoorReplyCandidate({ producerKind: "test_reply", dedupeKey: s.jobId });
   if (!found.known || found.value === null) throw new Error("등록 없음");
   const taken = found.value.storedRef;
-  expect(ledger.recordFrontDoorOutput(output(ledger, self(s, { dedupeKey: id(), storedRef: taken })))).toEqual({ ok: false, reason: "reference_mismatch" });
+  expect(ledger.recordFrontDoorOutput(output(ledger, self(s, { producerKind: "tool", dedupeKey: id(), storedRef: taken })))).toEqual({ ok: false, reason: "reference_mismatch" });
   // 꼴: 답 글이 아닌 출력, 자리·키·생산자의 꼴은 트랜잭션 전에 거른다.
   expect(() => ledger.recordFrontDoorOutput(output(ledger, self(s), { action: "approval_card_request" }))).toThrow(LedgerInputError);
   for (const bad of [{ storedRef: "result/x" }, { storedRef: `source-store/${id()}` }, { dedupeKey: "자유 문자열" }, { producerKind: "operator" }, { quote: "x" }]) {
@@ -342,19 +351,41 @@ test("자체 갈래: 묻는 현관의 등록 + 그 낸 출력 + 입력의 원 �
   must(ledger.recordFrontDoorOutput(outA));
   // B의 등록 기한은 원문 만료보다 이르다(등록 기한에서 닫힌다).
   must(ledger.recordFrontDoorOutput(output(ledger, { ...regB, expiresAt: NOW + 90 * 60_000 })));
-  expect(selfRead(ledger)).toEqual({ known: true, value: { ref: regB.storedRef, jobId: expect.any(String), inputJobId: b.jobId, stopGeneration: 0, closesAt: NOW + 90 * 60_000, checkedAt: NOW } });
+  const jobB = (selfRead(ledger) as { value: { jobId: string } }).value.jobId;
+  expect(selfRead(ledger)).toEqual({
+    known: true,
+    value: {
+      ref: regB.storedRef,
+      jobId: jobB,
+      inputJobId: b.jobId,
+      candidateDigest: CONTENT,
+      requestDigest: digest(`reply ${jobB}`),
+      stopGeneration: 0,
+      executionGeneration: 1,
+      closesAt: NOW + 90 * 60_000,
+      checkedAt: NOW,
+    },
+  });
+  // 같은 digest의 등록 둘은 늦게 닫히는 차례로 모두 나온다(앞 등록의 파일이 없으면 부르는 쪽이 다음을 본다).
+  expect(selfAll(ledger)).toMatchObject({ known: true, value: [{ inputJobId: b.jobId }, { inputJobId: a.jobId, closesAt: NOW + HOUR }] });
+  expect(ledger.frontDoorSelfCandidateOpen({ recipient: "front-door", jobId: outA.jobId })).toMatchObject({ known: true, value: { inputJobId: a.jobId } });
+  expect(ledger.frontDoorSelfCandidateOpen({ recipient: "front-door", jobId: id() })).toEqual({ known: true, value: null });
   expect(selfRead(ledger, digest("모르는 글"))).toEqual({ known: true, value: null });
   expect(() => ledger.frontDoorSelfCandidate({ recipient: "supervisor", candidateDigest: CONTENT })).toThrow(LedgerInputError);
   now = NOW + 90 * 60_000 - 1;
   expect(selfRead(ledger)).toMatchObject({ known: true, value: { inputJobId: b.jobId } });
-  now = NOW + 90 * 60_000;
-  expect(selfRead(ledger)).toEqual({ known: true, value: null });
   now = NOW;
   // A만 잊는다: 남은 것은 B다.
   now = NOW + 1;
   must(ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget a"), sourceRef: a.sourceRef.ref, now: NOW + 1 }));
   now = NOW;
-  expect(selfRead(ledger)).toMatchObject({ known: true, value: { inputJobId: b.jobId } });
+  expect(selfAll(ledger)).toMatchObject({ known: true, value: [{ inputJobId: b.jobId }] });
+  // B의 등록 기한 정각에 닫히고, 그 관측이 남아 시계를 되돌려도 다시 열리지 않는다.
+  now = NOW + 90 * 60_000;
+  expect(selfRead(ledger)).toEqual({ known: true, value: null });
+  now = NOW;
+  expect(selfRead(ledger)).toEqual({ known: true, value: null });
+  expect(ledger.frontDoorSelfCandidateOpen({ recipient: "front-door", jobId: jobB })).toEqual({ known: true, value: null });
   must(ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget b"), sourceRef: b.sourceRef.ref, now: NOW + 1 }));
   expect(selfRead(ledger)).toEqual({ known: true, value: null });
   // 시계를 되돌려도(다시 연 장부) 잊은 입력의 등록은 다시 열리지 않는다.
@@ -364,8 +395,8 @@ test("자체 갈래: 묻는 현관의 등록 + 그 낸 출력 + 입력의 원 �
   expect(earlier.frontDoorReplyRetention()).toEqual({
     known: true,
     value: expect.arrayContaining([
-      { ref: regA.storedRef, jobId: outA.jobId, inputJobId: a.jobId, closesAt: NOW + 1, forgotten: true },
-      { ref: regB.storedRef, jobId: expect.any(String), inputJobId: b.jobId, closesAt: NOW, forgotten: true },
+      { ref: regA.storedRef, jobId: outA.jobId, inputJobId: a.jobId, closesAt: NOW + 1, closed: true },
+      { ref: regB.storedRef, jobId: jobB, inputJobId: b.jobId, closesAt: NOW, closed: true },
     ]),
   });
 });
@@ -392,7 +423,7 @@ test("자체 갈래: 취소, 정지(세대 바뀜), 열린 정지 준비는 닫�
   must(other.applyFrontDoorCancel({ sender: "front-door", jobId: id(), requestDigest: digest("cancel"), inputJobId: t.jobId, now: NOW }));
   expect(selfRead(other)).toEqual({ known: true, value: null });
   // 취소는 사용만 닫고 보존 목록의 기한은 그대로다(물리 삭제는 기한·잊음에서).
-  expect(other.frontDoorReplyRetention()).toMatchObject({ known: true, value: [{ inputJobId: t.jobId, closesAt: NOW + HOUR, forgotten: false }] });
+  expect(other.frontDoorReplyRetention()).toMatchObject({ known: true, value: [{ inputJobId: t.jobId, closesAt: NOW + HOUR, closed: false }] });
 });
 
 test("자체 갈래의 방어(원 SQL로 만든 장부): 입력이 그 현관의 queued 작업이 아니거나, 입력의 원문 만료가 등록보다 일찍 닫히면 내지 않는다", () => {
@@ -432,5 +463,110 @@ test("자체 갈래의 방어(원 SQL로 만든 장부): 입력이 그 현관의
   expect(selfRead(l)).toMatchObject({ known: true, value: { closesAt: NOW + 10 } });
   now = NOW + 10;
   expect(selfRead(l)).toEqual({ known: true, value: null });
-  expect(l.frontDoorReplyRetention()).toMatchObject({ known: true, value: expect.arrayContaining([{ ref: reg.storedRef, jobId: expect.any(String), inputJobId: s.jobId, closesAt: NOW + 10, forgotten: false }]) });
+  // 정각에 본 닫힘이 남아 보존 목록에도 닫힘이고, 시계를 되돌려도 다시 열리지 않는다.
+  expect(l.frontDoorReplyRetention()).toMatchObject({ known: true, value: expect.arrayContaining([{ ref: reg.storedRef, jobId: expect.any(String), inputJobId: s.jobId, closesAt: NOW + 10, closed: true }]) });
+  now = NOW + 9;
+  expect(selfRead(l)).toEqual({ known: true, value: null });
+});
+
+test("트리거(유일 키 셋): 원 SQL의 INSERT OR REPLACE가 다른 출력 키로 이미 쓰인 자리나 호출 키를 다시 쓰면 기존 등록을 지우지 않고 거절한다. UPDATE OR REPLACE도 막힌다", () => {
+  const path = tempPath();
+  const ledger = ready(open(path));
+  const s = input(ledger);
+  const t = input(ledger);
+  const reg = self(s);
+  must(ledger.recordFrontDoorOutput(output(ledger, reg)));
+  ledger.close();
+  const all = () => rows(path, "SELECT * FROM frontdoor_reply_candidates ORDER BY job_id");
+  const before = all();
+  const REPLACE =
+    "INSERT OR REPLACE INTO frontdoor_reply_candidates (recipient, job_id, input_job_id, candidate_digest, stored_ref, expires_at, producer_kind, dedupe_key, recorded_at) VALUES ('front-door', ?, ?, ?, ?, ?, ?, ?, ?)";
+  raw(path, (db) => {
+    // SQLite 기본값: 지우는 트리거가 REPLACE의 삭제에 돌지 않는다. 그래서 INSERT 트리거가 셋 모두를 본다.
+    expect(db.query("PRAGMA recursive_triggers").get()).toEqual({ recursive_triggers: 0 });
+    const fresh = () => {
+      const job = id();
+      db.run("INSERT INTO frontdoor_sent_outputs (recipient, job_id, action, candidate_digest, stop_generation, execution_generation, recorded_at) VALUES ('front-door', ?, 'reply_candidate', ?, 0, 1, ?)", [job, CONTENT, NOW]);
+      return job;
+    };
+    // 자리 충돌(다른 출력 키, 다른 호출 키).
+    expect(() => db.run(REPLACE, [fresh(), t.jobId, CONTENT, reg.storedRef, NOW + 10, "tool", id(), NOW])).toThrow("frontdoor_reply_fixed");
+    // 호출 키 충돌(다른 출력 키, 다른 자리).
+    expect(() => db.run(REPLACE, [fresh(), s.jobId, CONTENT, `results/${id()}`, NOW + 10, "test_reply", s.jobId, NOW])).toThrow("frontdoor_reply_fixed");
+    expect(() => db.run("UPDATE OR REPLACE frontdoor_reply_candidates SET stored_ref = stored_ref")).toThrow("frontdoor_reply_fixed");
+  });
+  expect(all()).toEqual(before);
+  expect(counts(path)).toMatchObject({ replies: 1 });
+});
+
+test("칸의 꼴: UUID 칸은 하이픈 자리까지 포트 문법과 같고, 시험 고정 답의 호출 키는 그 입력 job_id다(원 SQL과 쓰기 포트 모두)", () => {
+  const path = tempPath();
+  const ledger = ready(open(path));
+  const s = input(ledger);
+  expect(() => ledger.recordFrontDoorOutput(output(ledger, self(s, { dedupeKey: id() })))).toThrow(LedgerInputError);
+  ledger.close();
+  const shifted = (u: string) => `${u.slice(0, 7)}-${u.slice(7, 8)}${u.slice(9)}`;
+  expect(shifted(id())).toHaveLength(36);
+  const INSERT = "INSERT INTO frontdoor_reply_candidates (recipient, job_id, input_job_id, candidate_digest, stored_ref, expires_at, producer_kind, dedupe_key, recorded_at) VALUES ('front-door', ?, ?, ?, ?, ?, ?, ?, ?)";
+  raw(path, (db) => {
+    const fresh = () => {
+      const job = id();
+      db.run("INSERT INTO frontdoor_sent_outputs (recipient, job_id, action, candidate_digest, stop_generation, execution_generation, recorded_at) VALUES ('front-door', ?, 'reply_candidate', ?, 0, 1, ?)", [job, CONTENT, NOW]);
+      return job;
+    };
+    const cases: [string, (string | number)[]][] = [
+      ["dedupe hyphen", [fresh(), s.jobId, CONTENT, `results/${id()}`, NOW + 10, "tool", shifted(id()), NOW]],
+      ["ref hyphen", [fresh(), s.jobId, CONTENT, `results/${shifted(id())}`, NOW + 10, "tool", id(), NOW]],
+      ["test_reply other key", [fresh(), s.jobId, CONTENT, `results/${id()}`, NOW + 10, "test_reply", id(), NOW]],
+    ];
+    for (const [name, values] of cases) expect(() => db.run(INSERT, values), name).toThrow();
+    db.run(INSERT, [fresh(), s.jobId, CONTENT, `results/${id()}`, NOW + 10, "test_reply", s.jobId, NOW]);
+  });
+  expect(counts(path)).toMatchObject({ replies: 1 });
+});
+
+test("쓰기의 자격 시각: 부르는 쪽의 now가 원문 만료 1ms 전이어도 트랜잭션 안 장부 시각이 정각이면 닫혀 셋 다 0이고, 장부 시각이 무효면 닫힌다", () => {
+  let now: number = NOW + HOUR;
+  const path = tempPath();
+  const ledger = ready(open(path, { clock: () => now }));
+  now = NOW;
+  const s = input(ledger);
+  now = NOW + HOUR;
+  expect(ledger.recordFrontDoorOutput(output(ledger, self(s), { now: NOW + HOUR - 1 }))).toEqual({ ok: false, reason: "input_expired" });
+  now = Number.NaN;
+  expect(ledger.recordFrontDoorOutput(output(ledger, self(s), { now: NOW }))).toMatchObject({ ok: false });
+  now = NOW + HOUR - 1;
+  // 기록 시각은 그대로 min(now, 장부 시각)이다.
+  must(ledger.recordFrontDoorOutput(output(ledger, self(s), { now: NOW + 5 })));
+  ledger.close();
+  expect(counts(path)).toEqual({ outputs: 1, replies: 1, jobs: 1 });
+  expect(rows(path, "SELECT recorded_at FROM frontdoor_reply_candidates")).toEqual([{ recorded_at: NOW + 5 }]);
+});
+
+test("닫힘 관측: 장부 시각으로 기한 정각에 본 닫힘은 남아, 다시 연 장부의 더 이른 시계로도 등록이 열리지 않는다. 관측 줄은 기한 전 시각으로 넣을 수 없고 고치거나 지울 수 없다", () => {
+  let now = NOW;
+  const path = tempPath();
+  const ledger = ready(open(path, { clock: () => now }));
+  const s = input(ledger);
+  const t = input(ledger);
+  must(ledger.recordFrontDoorOutput(output(ledger, self(s))));
+  const other = output(ledger, self(t), { candidateDigest: digest("다른 답") });
+  must(ledger.recordFrontDoorOutput(other));
+  now = NOW + HOUR;
+  expect(selfRead(ledger)).toEqual({ known: true, value: null });
+  ledger.close();
+  expect(rows(path, "SELECT closed_at FROM frontdoor_reply_closures")).toEqual([{ closed_at: NOW + HOUR }]);
+  const earlier = ready(open(path, { clock: () => NOW }));
+  expect(selfRead(earlier)).toEqual({ known: true, value: null });
+  // 관측하지 않은 다른 digest의 등록은 그대로 열려 있다.
+  expect(selfRead(earlier, digest("다른 답"))).toMatchObject({ known: true, value: { inputJobId: t.jobId } });
+  expect(earlier.frontDoorReplyRetention()).toMatchObject({ known: true, value: expect.arrayContaining([expect.objectContaining({ inputJobId: s.jobId, closed: true }), expect.objectContaining({ inputJobId: t.jobId, closed: false })]) });
+  earlier.close();
+  raw(path, (db) => {
+    expect(() => db.run("INSERT INTO frontdoor_reply_closures (recipient, job_id, closed_at) VALUES ('front-door', ?, ?)", [other.jobId, NOW + 1])).toThrow("frontdoor_reply_closure_unproven");
+    expect(() => db.run("UPDATE frontdoor_reply_closures SET closed_at = closed_at + 1")).toThrow("frontdoor_reply_fixed");
+    expect(() => db.run("DELETE FROM frontdoor_reply_closures")).toThrow("frontdoor_reply_fixed");
+    expect(() => db.run("INSERT OR REPLACE INTO frontdoor_reply_closures (recipient, job_id, closed_at) SELECT recipient, job_id, closed_at + 1 FROM frontdoor_reply_closures")).toThrow("frontdoor_reply_closure_unproven");
+  });
+  expect(rows(path, "SELECT COUNT(*) AS n FROM frontdoor_reply_closures")).toEqual([{ n: 1 }]);
 });
