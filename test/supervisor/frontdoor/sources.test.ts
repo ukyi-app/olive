@@ -18,7 +18,7 @@ import { createSourceReader, SOURCE_ASSEMBLY_BUDGET_MS, type SourceRead } from "
 import { list, readText } from "../../files.ts";
 import { FULL_SOURCE } from "../../contract/v2/cases-sources.ts";
 import { SOURCE_CONTENT } from "../../contract/v2/cases-inputs.ts";
-import { digest, NOW, open, ready, tempPath } from "../../ledger/helpers.ts";
+import { digest, NOW, open, ready, tempDir, tempPath } from "../../ledger/helpers.ts";
 
 const POLICY = "policy-7";
 const HOUR = 3_600_000;
@@ -367,8 +367,8 @@ test("마지막 재확인: 답 직후 첫 장부 읽기는 만료 1ms 전, 다�
   let expiresAt = 0;
   await connect(w, (f, ww) => {
     answered = true;
-    // 답 뒤 첫 장부 시계 읽기만 만료 1ms 전이고, 그 뒤는 만료 정각이다.
-    ww.clockQueue.push(expiresAt - 1);
+    // 답 뒤 첫 장부 읽기(조회 전후로 시계를 두 번 읽는다)만 만료 1ms 전이고, 그 뒤는 만료 정각이다.
+    ww.clockQueue.push(expiresAt - 1, expiresAt - 1);
     ww.now = expiresAt;
     return reply(ww, f, sourcePieceOf(SOURCE_CONTENT, askedOf(f).offset));
   });
@@ -386,6 +386,49 @@ test("마지막 재확인: 답 직후 첫 장부 읽기는 만료 1ms 전, 다�
   expect(deliveredBytes(result)).toBe(0);
   expect(consume(result, SOURCE_CONTENT)).toBe("no_source");
   expect(fetches(w)).toEqual([0]);
+});
+
+test("조회 뒤 시각: 장부를 읽는 데 걸린 시간은 원문 수명에서 빠진다. 수명 5ms에서 답 뒤 둘째 장부 읽기에 6ms가 걸리면(조회 안이든 돌아오는 길이든) 다음 위치를 묻지 않고, 한 조각 원문은 반환 바이트 0이다", async () => {
+  // during: 장부 시계가 조회 전후로 다른 값(조회 안에서 시간이 흐름). after: 장부가 답한 뒤 시간이 흐름(장부 시각은 그대로).
+  const cases = [
+    ["during", FULL_SOURCE, "no_source"],
+    ["after", FULL_SOURCE, "unknown:budget"],
+    ["during", SOURCE_CONTENT, "no_source"],
+    ["after", SOURCE_CONTENT, "unknown:budget"],
+  ] as const;
+  for (const [when, content, expected] of cases) {
+    const w = world();
+    let answered = false;
+    await connect(w, (f, ww) => {
+      answered = true;
+      return reply(ww, f, sourcePieceOf(content, askedOf(f).offset));
+    });
+    const input = await submit(w, content, { expiresAt: w.now + 5 });
+    let reads = 0;
+    const slow: Pick<Ledger, "frontDoorInputSource"> = {
+      frontDoorInputSource: (query) => {
+        const second = answered && ++reads === 2;
+        if (second && when === "during") {
+          w.clockQueue.push(w.now);
+          w.now += 6;
+          w.elapsed += 6;
+        }
+        const read = w.ledger.frontDoorInputSource(query);
+        if (second && when === "after") {
+          w.now += 6;
+          w.elapsed += 6;
+        }
+        return read;
+      },
+    };
+    const result = await readerOf(w, slow).read(input.jobId);
+    const label = `${when} ${content.length}`;
+    expect(reads, label).toBe(2);
+    expect(w.now - input.expiresAt, label).toBe(1);
+    expect(fetches(w), label).toEqual([0]);
+    expect(deliveredBytes(result), label).toBe(0);
+    expect(consume(result, content), label).toBe(expected);
+  }
 });
 
 test("재개방: 서명된 제출을 queued로 받은 장부를 닫고 같은 SQLite를 다시 열면, request_digest로는 같은 작업 결과, 원문 digest로는 새 연결에서 조립이 성공한다. 같은 길이 한 바이트 변조와 바뀐 지문의 재제출로는 조립하지 않는다", async () => {
@@ -458,6 +501,13 @@ test("사본 없음: 성공·거절 경로 모두에서 합성 표식(평문, �
   const w = world();
   const outcomes: string[] = [];
   const thrown: string[] = [];
+  // 시험 결과 폴더: 감독이 결과 보관소로 받는 환경(OLIVE_RESULT_DIR)을 이 시험의 빈 폴더로 둔다. 요청기가 그 값을 읽어 무엇을 남기면 아래
+  // 폴더 검사가 잡는다.
+  const resultDir = tempDir();
+  const savedResultDir = process.env.OLIVE_RESULT_DIR;
+  process.env.OLIVE_RESULT_DIR = resultDir;
+  const walk = (dir: string): string[] => readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? walk(join(dir, name)) : [join(dir, name)]));
+  expect(walk(resultDir)).toEqual([]);
   try {
     await connect(w, serve(content));
     const input = await submit(w, content);
@@ -484,13 +534,16 @@ test("사본 없음: 성공·거절 경로 모두에서 합성 표식(평문, �
     methods.forEach((m, i) => {
       console[m] = saved[i]!;
     });
+    if (savedResultDir === undefined) delete process.env.OLIVE_RESULT_DIR;
+    else process.env.OLIVE_RESULT_DIR = savedResultDir;
   }
   w.ledger.close();
-  // 시험 결과 폴더(이 시험의 장부가 있는 임시 폴더) 전체.
-  const walk = (dir: string): string[] => readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? walk(join(dir, name)) : [join(dir, name)]));
+  // 장부가 있는 임시 폴더 전체와 시험 결과 폴더 전체. 결과 폴더는 읽기 전처럼 비어 있어야 하고, 무엇이 생겼으면 표식부터 보인다.
   const files = walk(dirname(w.path));
   expect(files.length).toBeGreaterThan(0);
-  for (const file of files) expect(leaks(readFileSync(file).toString("latin1")), file).toEqual([]);
+  const results = walk(resultDir);
+  for (const file of [...files, ...results]) expect(leaks(readFileSync(file).toString("latin1")), file).toEqual([]);
+  expect(results).toEqual([]);
   for (const envelope of w.sent) expect(leaks(JSON.stringify(envelope))).toEqual([]);
   expect(leaks(logged.join("\n"))).toEqual([]);
   expect(leaks(thrown.join("\n"))).toEqual([]);

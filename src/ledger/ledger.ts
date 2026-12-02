@@ -772,8 +772,8 @@ export interface FrontDoorInputSubmitInput {
 }
 
 // 원문 조회의 근거 하나(frontDoorInputSource): 현관이 queued로 확정한 입력의 원문 참조·원문 digest·지금의 유효 만료와, 그 판정에 쓴 장부
-// 시각(checkedAt). 감독이 그 현관에 원문을 묻고 받은 바이트를 대조할 때만 쓴다. 원문 자체는 장부에 없다. 남은 수명은
-// expiresAt − checkedAt(1 이상)이다: 요청기가 조각 대기를 원문 만료에서 끊을 때 쓴다.
+// 시각(checkedAt, 조회가 끝난 뒤의 장부 시계). 감독이 그 현관에 원문을 묻고 받은 바이트를 대조할 때만 쓴다. 원문 자체는 장부에 없다.
+// 남은 수명은 expiresAt − checkedAt(1 이상)이다: 요청기가 조각 대기를 원문 만료에서 끊을 때 쓰고, 답을 받은 뒤 흐른 시간을 따로 뺀다.
 export interface FrontDoorInputSource {
   inputJobId: string;
   ref: string;
@@ -5251,21 +5251,26 @@ export class Ledger {
   // 함정: 만료는 부를 때마다 장부에서 다시 읽는다. 잊기(applyFrontDoorForget)가 같은 참조의 만료를 당기므로 앞서 읽은 값을 쓰면 잊은
   // 원문을 받아 쓴다. 판 16 전 판 목록으로 연 장부는 칸을 읽는 SQL을 보내지 않고 null이다.
   // 함정: 시각은 #ledgerNow를 쓰지 않는다. 그 함수는 무효 시각을 "모든 기한이 지남"으로 바꿔, 유효한 입력을 근거 없음(null)으로 확정한다.
-  // 여기서는 시계를 한 번 읽어 무효·던짐이면 clock_unavailable(다시 물을 수 있는 모름)이다.
+  // 여기서는 시계를 읽어 무효·던짐이면 clock_unavailable(다시 물을 수 있는 모름)이다.
+  // 함정: 유효성과 checkedAt은 조회가 끝난 뒤의 시각으로 정한다. 조회 전에 읽은 시각을 쓰면 조회하는 사이 지난 만료를 유효로 내고, 부르는
+  // 쪽은 이미 끝난 수명을 남은 수명으로 잰다. 조회 전 시각은 SQL의 거르기에만 쓰고, 두 시각 중 늦은 쪽으로 다시 판정한다.
   frontDoorInputSource(query: { sender: string; inputJobId: string }): FrontDoorInputSourceRead {
     const v = exact(query, ["sender", "inputJobId"], "frontDoorInputSource");
     const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
     const inputJobId = str(v.inputJobId, UUID, "inputJobId");
     if (this.#closed) return { known: false, reason: "closed" };
-    let checkedAt: unknown;
-    try {
-      checkedAt = this.#clock();
-    } catch {
-      return { known: false, reason: "clock_unavailable" };
-    }
-    if (!Number.isSafeInteger(checkedAt) || (checkedAt as number) <= 0) return { known: false, reason: "clock_unavailable" };
-    const at = checkedAt as number;
-    return this.#read(() => {
+    const clockNow = (): number | null => {
+      let value: unknown;
+      try {
+        value = this.#clock();
+      } catch {
+        return null;
+      }
+      return Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : null;
+    };
+    const at = clockNow();
+    if (at === null) return { known: false, reason: "clock_unavailable" };
+    const read = this.#read(() => {
       if (!this.#frontDoorJobs || !this.#sourceDigestColumn) return null;
       const row = this.#db
         .query(
@@ -5279,6 +5284,12 @@ export class Ledger {
       if (!SOURCE_REF.test(row.source_ref) || !SHA256.test(row.source_digest)) return null;
       return { inputJobId, ref: row.source_ref, digest: row.source_digest, expiresAt: safe(row.source_expires_at, "inputs.source_expires_at"), checkedAt: at };
     });
+    if (!read.known || read.value === null) return read;
+    const after = clockNow();
+    if (after === null) return { known: false, reason: "clock_unavailable" };
+    const checkedAt = Math.max(at, after);
+    if (read.value.expiresAt <= checkedAt) return { known: true, value: null };
+    return { known: true, value: { ...read.value, checkedAt } };
   }
 
   frontDoorJob(query: { sender: string; jobId: string }): Read<FrontDoorReceivedJob | null> {

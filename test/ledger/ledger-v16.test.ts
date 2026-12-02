@@ -47,7 +47,7 @@ test("이관: 빈 장부는 이 판까지 적용하고 입력 표에 원문 dige
   expect((rows(path, "SELECT name FROM pragma_table_info('inputs')") as { name: string }[]).map((r) => r.name).slice(-2)).toEqual(["source_digest", "source_forgotten"]);
 });
 
-test("이관: 입력이 있는 앞 판 장부를 올리면 기존 줄은 그대로이고 지문은 NULL(근거 없음)이며 일괄로 채우지 않는다. 올린 장부는 앞 판 코드로 열지 않는다(too_new)", () => {
+test("이관: 입력이 있는 앞 판 장부를 올리면 기존 줄은 그대로이고 지문은 NULL(근거 없음)이며 일괄로 채우지 않는다. 기존 줄은 잊음 표식 1이다. 올린 장부는 앞 판 코드로 열지 않는다(too_new)", () => {
   const path = tempPath();
   const old = ready(open(path, { migrations: BEFORE() }));
   const front = submit();
@@ -67,8 +67,8 @@ test("이관: 입력이 있는 앞 판 장부를 올리면 기존 줄은 그대�
   const after = rows(path, "SELECT * FROM inputs ORDER BY seq") as Record<string, unknown>[];
   expect(after.map(({ source_digest: _d, source_forgotten: _f, ...rest }) => rest)).toEqual(before as Record<string, unknown>[]);
   expect(after.map((r) => [r.source_digest, r.source_forgotten])).toEqual([
-    [null, 0],
-    [null, 0],
+    [null, 1],
+    [null, 1],
   ]);
 
   const back = openLedger(path, { clock, mode: "reopen", migrations: BEFORE() });
@@ -210,6 +210,47 @@ test("잊음 표식: 일반 접수로만 있던 입력을 잊은 뒤에는 같�
   expect(sourceOf(ledger, s.jobId)).toEqual({ known: true, value: null });
   ledger.close();
   expect(rows(path, "SELECT source_digest, source_forgotten FROM inputs WHERE request_id = ?", s.jobId)).toEqual([{ source_digest: null, source_forgotten: 1 }]);
+});
+
+test("이관 잊음 표식: 판 15에서 잊은 일반 입력은 올린 뒤 시계를 되돌려 현관이 처음 적용해도(queued) 지문을 붙이지 않아 근거가 없다. 판 15에서 잊지 않은 일반 입력도 같다", () => {
+  let now = NOW;
+  const path = tempPath();
+  const old = ready(open(path, { migrations: BEFORE(), clock: () => now }));
+  // 원래 만료가 잊는 시각보다 이르면 판 15의 잊기는 아무 칸도 바꾸지 않는다: 잊었는지 올린 뒤에는 알 수 없다.
+  const forgotten = submit({ sourceRef: { ref: `source-store/${id()}`, digest: digest("forgotten"), expiresAt: NOW + 5 } });
+  const kept = submit();
+  for (const s of [forgotten, kept]) must(old.enqueueInput({ requestId: s.jobId, source: s.source, sourceRef: { ref: s.sourceRef.ref, expiresAt: s.sourceRef.expiresAt }, receivedAt: NOW }));
+  now = NOW + 10;
+  must(old.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget legacy"), sourceRef: forgotten.sourceRef.ref, now: NOW + 10 }));
+  old.close();
+  now = NOW;
+  const upgraded = ready(open(path, { clock: () => now }));
+  for (const s of [forgotten, kept]) {
+    expect(must(upgraded.applyFrontDoorInput(s)).job.outcome).toBe("queued");
+    expect(sourceOf(upgraded, s.jobId)).toEqual({ known: true, value: null });
+  }
+  upgraded.close();
+  expect(rows(path, "SELECT source_digest, source_forgotten FROM inputs ORDER BY seq")).toEqual([
+    { source_digest: null, source_forgotten: 1 },
+    { source_digest: null, source_forgotten: 1 },
+  ]);
+});
+
+test("조회 뒤 시각: 유효성과 checkedAt은 조회가 끝난 뒤의 장부 시계로 정한다. 조회 안에서 만료가 지나면 근거가 없고, 지나지 않으면 늦은 시각을 낸다. 조회 뒤 시계가 무효면 모름이다", () => {
+  const queue: unknown[] = [];
+  const ledger = ready(open(tempPath(), { clock: () => (queue.length > 0 ? queue.shift() : NOW) as number }));
+  const s = submit({ sourceRef: { ref: `source-store/${id()}`, digest: digest("timed"), expiresAt: NOW + 5 } });
+  must(ledger.applyFrontDoorInput(s));
+  queue.push(NOW, NOW + 3);
+  expect(sourceOf(ledger, s.jobId)).toMatchObject({ known: true, value: { expiresAt: NOW + 5, checkedAt: NOW + 3 } });
+  queue.push(NOW, NOW + 5);
+  expect(sourceOf(ledger, s.jobId)).toEqual({ known: true, value: null });
+  // 시계가 뒤로 가도 앞서 읽은 시각보다 이르게 판정하지 않는다.
+  queue.push(NOW + 4, NOW + 1);
+  expect(sourceOf(ledger, s.jobId)).toMatchObject({ known: true, value: { checkedAt: NOW + 4 } });
+  queue.push(NOW, Number.NaN);
+  expect(sourceOf(ledger, s.jobId)).toEqual({ known: false, reason: "clock_unavailable" });
+  expect(ledger.health()).toEqual({ writable: true });
 });
 
 test("시각: 이 조회가 믿을 장부 시각을 얻지 못하면(무효 값·던짐) 근거 없음이 아니라 모름(clock_unavailable)이고 장부를 고장으로 표시하지 않는다. 시계가 돌아오면 같은 근거다", () => {

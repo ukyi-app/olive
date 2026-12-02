@@ -39,6 +39,7 @@ export interface SourceReaderDeps {
 }
 
 // 모름의 이유. 앞의 셋은 링크의 답 없음 그대로, 나머지는 요청기가 멈춘 이유다. 모두 원문이 없다는 증거가 아니라 다시 물을 수 있다.
+// budget은 조립 예산·부른 쪽의 시한이나, 요청기가 경과 시간으로 어림한 원문의 남은 수명이 끝난 것이다(어림이라 만료의 확정이 아니다).
 export type SourceUnknownCause = "timeout" | "disconnected" | "reply_rejected" | "ledger" | "intake_closed" | "link_changed" | "budget" | "cancelled";
 // 받은 조각이 한 원문으로 이어지지 않거나 대조에 지면 그 시도의 바이트를 버린다.
 export const SOURCE_FAULTS = ["other_source", "order", "size_mismatch", "overflow", "short_chunk", "too_many_chunks", "digest_mismatch", "content_malformed"] as const;
@@ -68,9 +69,18 @@ export interface SourceReader {
 const unknown = (cause: SourceUnknownCause): SourceRead => ({ kind: "unknown", cause });
 const rejected = (fault: SourceFault): SourceRead => ({ kind: "rejected", fault });
 
+// 장부의 근거와, 그 원문 수명이 경과 시간 시계에서 끝나는 때(sourceEnd).
+interface Live {
+  readonly value: FrontDoorInputSource;
+  readonly sourceEnd: number;
+}
+
 export function createSourceReader(deps: SourceReaderDeps): SourceReader {
   // 장부의 지금 근거. 부를 때마다 읽는다: 잊기가 같은 참조의 만료를 당기므로 앞서 읽은 만료를 쓰면 잊은 원문을 받아 쓴다.
-  function evidence(inputJobId: string): FrontDoorInputSource | SourceRead {
+  // 남은 수명은 장부를 부르기 직전의 경과 시각에서 잰다. checkedAt은 그 뒤에 읽은 장부 시각이라 이 어림은 실제 끝보다 늦지 않고, 장부가
+  // 답한 뒤 흐른 시간(돌아오는 길, 다른 확인)도 수명에서 빠진다.
+  function evidence(inputJobId: string): Live | SourceRead {
+    const asked = deps.elapsed();
     let read: FrontDoorInputSourceRead;
     try {
       read = deps.ledger.frontDoorInputSource({ sender: FRONT_DOOR_PEER, inputJobId });
@@ -83,9 +93,9 @@ export function createSourceReader(deps: SourceReaderDeps): SourceReader {
     const { expiresAt, checkedAt } = read.value;
     // 남은 수명을 잴 수 없는 근거는 쓰지 않는다(모름).
     if (!Number.isSafeInteger(expiresAt) || !Number.isSafeInteger(checkedAt) || expiresAt <= checkedAt) return unknown("ledger");
-    return read.value;
+    return { value: read.value, sourceEnd: asked + (expiresAt - checkedAt) };
   }
-  const isEvidence = (value: FrontDoorInputSource | SourceRead): value is FrontDoorInputSource => !Object.hasOwn(value, "kind");
+  const isEvidence = (value: Live | SourceRead): value is Live => !Object.hasOwn(value, "kind");
 
   function permit(): object | null {
     try {
@@ -106,8 +116,9 @@ export function createSourceReader(deps: SourceReaderDeps): SourceReader {
 
       // 시작할 때 근거·연결·접수 허가를 고정한다. 정지 뒤 풀림이나 재접속은 다른 시도다: 연결이나 허가가 바뀌면 이 시도를 끝내고 다음
       // 시도가 0부터 다시 묻는다.
-      const pinned = evidence(inputJobId);
-      if (!isEvidence(pinned)) return pinned;
+      const live = evidence(inputJobId);
+      if (!isEvidence(live)) return live;
+      const pinned = live.value;
       const link = deps.link();
       if (link === undefined || link.handshake() !== "agreed") return unknown("disconnected");
       const granted = permit();
@@ -123,14 +134,17 @@ export function createSourceReader(deps: SourceReaderDeps): SourceReader {
         return result;
       };
       // 다음 조각을 묻기 직전과 모든 await 뒤에 본다. 닫힌 접수나 바뀐 허가에서 도착한 바이트는 쓰지 않는다. 통과하면 장부의 지금 근거다.
-      const recheck = (): FrontDoorInputSource | SourceRead => {
+      const recheck = (): Live | SourceRead => {
         if (signal?.aborted === true) return unknown("cancelled");
         if (deps.elapsed() >= end) return unknown("budget");
         if (deps.link() !== link || link.handshake() !== "agreed") return unknown("link_changed");
         if (permit() !== granted) return unknown("intake_closed");
         const now = evidence(inputJobId);
         if (!isEvidence(now)) return now;
-        if (now.ref !== pinned.ref || now.digest !== pinned.digest) return { kind: "no_source" };
+        if (now.value.ref !== pinned.ref || now.value.digest !== pinned.digest) return { kind: "no_source" };
+        // 장부를 읽는 사이에도 시간이 간다. 부른 쪽의 시한과 원문의 남은 수명을 장부가 답한 뒤의 경과 시각으로 다시 본다.
+        const at = deps.elapsed();
+        if (at >= end || at >= now.sourceEnd) return unknown("budget");
         return now;
       };
 
@@ -143,9 +157,9 @@ export function createSourceReader(deps: SourceReaderDeps): SourceReader {
         if (!isEvidence(before)) return discard(before);
         // 서로 다른 위치는 SOURCE_MAX_CHUNKS개까지다. 같은 위치의 재시도는 새 위치로 세지 않는다.
         if (positions >= limits.SOURCE_MAX_CHUNKS) return discard(rejected("too_many_chunks"));
-        // 이 묻기의 기다림: 남은 예산(경과 시간)과 원문의 남은 수명(장부 시계, 방금 읽은 근거) 중 이른 쪽. 0이면 묻지 않는다. 원문 만료에서
-        // 기다림이 끝나면 다음 확인이 장부의 null을 보고 받아 둔 조각을 지운다.
-        const waitMs = Math.floor(Math.min(end - deps.elapsed(), before.expiresAt - before.checkedAt));
+        // 이 묻기의 기다림: 남은 예산과 원문의 남은 수명(방금 읽은 근거를 경과 시간으로 옮긴 끝) 중 이른 쪽을 보내기 직전의 경과 시각에서
+        // 잰다. 0이면 묻지 않는다. 원문 만료에서 기다림이 끝나면 다음 확인이 받아 둔 조각을 지운다.
+        const waitMs = Math.floor(Math.min(end, before.sourceEnd) - deps.elapsed());
         if (!(waitMs > 0)) return discard(unknown("budget"));
         attempts += 1;
         const asked: SourceFetch = { input_job_id: inputJobId, source_ref: pinned.ref, source_digest: pinned.digest, offset };
