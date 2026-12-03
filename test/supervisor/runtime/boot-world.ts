@@ -230,8 +230,8 @@ export function capturingMakers(captured: Captured, trace: Trace, over: Partial<
         return assignAndStartTick(ports, policy, now);
       },
     },
-    frontDoorEffects: (ledger, now, observe) => {
-      const value = ledgerEffects(ledger, now, observe);
+    frontDoorEffects: (ledger, now, observe, testReplyMark) => {
+      const value = ledgerEffects(ledger, now, observe, testReplyMark);
       (captured.frontEffects ??= []).push({ value, now });
       return value;
     },

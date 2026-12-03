@@ -1,6 +1,7 @@
 // 감독의 출력 효과(답·카드·게시·진행 후보)를 현관에 내는 송신기. 출력을 부르는 생산자(도구 request_reply·request_approval·
 // request_publication과 진행 단계)는 O10이다(D-223): 이 모듈은 포트다. src/에서 송신기를 만드는 곳은 감독이 만든 답 글의 내부 연산
-// (reply-candidates.ts, D-233) 하나이고 그 연산을 부르는 생산자는 없다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
+// (reply-candidates.ts, D-233) 하나이고 그 연산을 부르는 생산자는 시험 클러스터의 고정 답 도구(test-reply.ts) 하나다
+// (test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
 //
 // 내는 차례. 하나라도 막히면 싣지 않는다.
 // 1. 장부 묶음 쓰기(recordFrontDoorOutput, 쓰기 모드 start): 낸 효과 줄과 내용 줄(게시면 게시 연결까지)을 싣기 전에 한 트랜잭션으로 적는다.
@@ -104,8 +105,9 @@ export type SelfOpen = { readonly state: "open"; readonly closesAt: number } | {
 
 export interface FrontDoorOutputs {
   // 본문만 만든다(새 job_id와 지금의 두 세대). 장부에 적지 않고 싣지 않는다. 내용을 job_id의 자리에 먼저 보관해야 하는 답 글 내부
-  // 연산이 쓰고, 이어서 resend로 낸다.
-  prepare(draft: OutputDraft): OutputAttempt | Extract<OutputOutcome, { kind: "not_prepared" }>;
+  // 연산이 쓰고, 이어서 resend로 낸다. assignedJobId는 시험 고정 답의 대기 표식(장부 판 18)이 이미 배정한 job_id다: 그 값으로 만들고 새로
+  // 뽑지 않는다(중단 뒤 다시 낼 때 다른 작업이 생기지 않게). 꼴이 틀리면 random_unavailable처럼 만들지 않는다.
+  prepare(draft: OutputDraft, assignedJobId?: string): OutputAttempt | Extract<OutputOutcome, { kind: "not_prepared" }>;
   // 출력 하나를 새 job_id로 낸다.
   issue(draft: OutputDraft): Promise<OutputOutcome>;
   // 앞서 만든 본문(같은 job_id)을 다시 낸다. 장부는 같은 본문이면 existing이다.
@@ -132,10 +134,13 @@ function jobIdFrom(random: Random): string | null {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
+// 배정된 job_id의 꼴(소문자 UUID). 장부의 UUID 칸과 같다.
+const ASSIGNED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 const isGeneration = (value: unknown, min: number): value is number => Number.isSafeInteger(value) && (value as number) >= min;
 
 export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
-  function prepare(draft: OutputDraft): OutputAttempt | Extract<OutputOutcome, { kind: "not_prepared" }> {
+  function prepare(draft: OutputDraft, assignedJobId?: string): OutputAttempt | Extract<OutputOutcome, { kind: "not_prepared" }> {
     let stop: number | null;
     let epoch: ReturnType<OutputLedger["runEpoch"]>;
     try {
@@ -145,7 +150,7 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
       return { kind: "not_prepared", reason: "generation_unknown" };
     }
     if (!isGeneration(stop, 0) || !epoch.known || !isGeneration(epoch.value, 1)) return { kind: "not_prepared", reason: "generation_unknown" };
-    const jobId = jobIdFrom(deps.random);
+    const jobId = assignedJobId === undefined ? jobIdFrom(deps.random) : ASSIGNED.test(assignedJobId) ? assignedJobId : null;
     if (jobId === null) return { kind: "not_prepared", reason: "random_unavailable" };
     const body: Record<string, unknown> = { ...draft.fields, job_id: jobId, stop_generation: stop, execution_generation: epoch.value };
     let requestDigest: string;

@@ -437,7 +437,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 환경
 
-빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 아홉 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`)만 없어도 된다. 뒤의 셋은 실제 현관을 고를 때만 읽고 그때는 필수다.
+빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 열 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`)만 없어도 된다. 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
 
 | 이름 | 뜻 | 출처 | 없을 때 |
 |---|---|---|---|
@@ -461,6 +461,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_FRONTDOOR_NAMESPACE` | 받을 현관의 네임스페이스. 현관 인증서 URI(`spiffe://olive.internal/ns/<ns>/front-door`)의 ns와 글자까지 대조한다 | 차트 짝(O08 F4) | 실제 현관일 때만 읽는다. 그때 없거나 네임스페이스 꼴이 아니면 91 |
 | `OLIVE_FRONTDOOR_KEY_FILE` | 현관의 효과 서명 공개 키 파일(Ed25519 공개 키 PEM, D-200) | 차트 짝(공개 키는 차트 값, O08 F4) | 실제 현관일 때만 읽는다. 그때 없거나 상대 경로면 91, 파일을 읽지 못하거나 비었거나 Ed25519 공개 키 PEM이 아니면(개인 키 PEM 포함) 91 |
 | `OLIVE_V2_SIGNING_KEY_FILE` | 감독의 v2 효과 서명 개인 키 파일(Ed25519 개인 키 PEM, D-200). v1 서명 키(`OLIVE_SIGNING_KEY_DIR`)와 따로인 새 키다 | 차트 짝(Infisical → Secret 마운트, O08 F4) | 실제 현관일 때만 읽는다. 그때 없거나 상대 경로면 91, 파일을 읽지 못하거나 비었거나 Ed25519 개인 키가 아니면 91 |
+| `OLIVE_TEST_REPLY` | 시험 고정 답(D-233). `on`이면 실제 현관에서 새로 queued로 확정한 `admin` 입력마다 고정 문구의 답 글 하나를 낸다(아래 "시험 고정 답"). 없거나 빈 값·`off`면 꺼짐이고 표식 배정·처리 루프를 만들지 않는다. **`on`은 `OLIVE_ENVIRONMENT`가 `vm`과 글자까지 같고 `OLIVE_LIVE_FRONTDOOR=on`이며 시험 현관 대역이 꺼졌을 때만 받는다.** `OLIVE_TEST_JOBS`를 요구하지도 켜지도 않는다 | 차트(VM 값에서만. 운영 값에서 켠 것을 거절하는 CI는 homelab의 일) | 꺼짐. `on`·`off` 밖의 값, 그리고 조건 밖의 `on`은 91 |
 
 서명 키는 경로만 환경에서 읽고 PEM 값은 감독에만 붙인 Secret 파일에서 읽는다(아래 "공개 저장소"). 실제 현관의 키 둘도 같다: 환경은 파일 경로만 주고, 키 내용은 기록·오류 글에 싣지 않는다.
 
@@ -485,8 +486,25 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **조립에 넘기는 것:** 필수 이웃은 현관 하나(`front-door`, D-222. 관측 중계가 감독에 붙는 길이 생기면 그 조각에서 다시 넣는다), 배정의 출처는 계약의 출처 이름 둘(`admin`·`alert`, `frontDoorOriginOf`), 현관 네임스페이스(`OLIVE_FRONTDOOR_NAMESPACE`, 연결 서버의 현관 신원 대조).
 - **현관 답 기다림:** 링크가 현관에 묻는 답(정지 기록·작업 조회)은 복원 단계 기한(30초)보다 5초 짧은 25초까지 기다린다. 붙었지만 답하지 않는 현관이면 1단계(정지 기록)는 모름이고 다음 주기에 같은 단계를 다시 부른다(재시작 없음). 4단계(작업 조회)는 답 없는 게시를 `unknown`으로 적고 넘어가며, 게시 여럿이 기한 하나를 나눠 쓰므로 둘 이상이 멎으면 단계 기한을 넘겨 96이다(`boot.md` "현관(O08)").
 - **차트 짝은 아직 없다:** 현관 Certificate·키 Secret과 공개 키 값·NetworkPolicy는 homelab O08 F4의 일이다. 그 전에는 운영 배포 값으로 켜지지 않는다.
-- **출력 생산자는 없다:** 출력 송신기(`src/supervisor/frontdoor/outputs.ts`)와 감독이 스스로 만든 답 글을 저장·등록하는 내부 연산(`src/supervisor/frontdoor/reply-candidates.ts`, D-233, 장부 판 17)은 포트로만 있다. 운영·시험 클러스터 어디서도 부르지 않는다(`test/supervisor/frontdoor/outputs.test.ts`의 정적 시험). 현관의 후보 내용 조회는 자체 등록 갈래와 작업자 결과 보고 갈래 둘로 판정한다(`src/contract/v2.md` "후보 내용 조회", `boot.md`).
+- **출력 생산자는 시험 고정 답 하나다:** 출력 송신기(`src/supervisor/frontdoor/outputs.ts`)와 감독이 스스로 만든 답 글을 저장·등록하는 내부 연산(`src/supervisor/frontdoor/reply-candidates.ts`, D-233, 장부 판 17)을 부르는 곳은 시험 클러스터의 고정 답 도구(아래 "시험 고정 답") 하나이고, 운영 생산자(O10)는 없다(`test/supervisor/frontdoor/outputs.test.ts`의 정적 시험). 현관의 후보 내용 조회는 자체 등록 갈래와 작업자 결과 보고 갈래 둘로 판정한다(`src/contract/v2.md` "후보 내용 조회", `boot.md`).
 - **함정:** 시험 현관 대역을 쓰던 장부를 실제 현관과 쓰지 않는다(위 "시험 현관 대역"의 함정).
+
+### 시험 고정 답
+
+시험 클러스터에서 실제 현관이 감독의 답 글을 끝까지(후보 조회 → 봇의 조립·발송) 확인하게 하는 시험 도구다(D-233). 코드는 진입점(`settingsFromEnv`의 `OLIVE_TEST_REPLY`), 도구(`src/supervisor/frontdoor/test-reply.ts`), 조립(`boot.ts`의 `testReplyOn`), 장부 판 18(`0018-frontdoor-test-reply-marks`)이다.
+
+- **켜기:** `OLIVE_TEST_REPLY=on`이고 `OLIVE_ENVIRONMENT`가 시험 클러스터 이름 **`vm`**과 글자까지 같고 실제 현관(`OLIVE_LIVE_FRONTDOOR=on`)이며 시험 현관 대역이 꺼졌을 때만이다. 하나라도 아니면 아무 파일도 읽기 전에 **91**이다. `OLIVE_TEST_JOBS`를 요구하지도 켜지도 않고 관리 소켓 명령도 그대로다(`test-reply` 명령은 없다). 켜졌는지는 기동 기록 `test_reply mode=on|off`에 남는다. F14가 실제 현관의 `vm` 제한을 풀어도 이 값의 제한은 따로 남는다.
+- **하는 일:** 허용 기간에 실제 현관에서 새로 `queued`로 확정된 `admin` 입력 한 건마다 고정 문구 하나(`{"v":1,"text":"시험 답입니다."}`, 37바이트)의 답 글을 그 입력에 낸다. 자유 문구·목적지·작업자·모델을 받지 않는다. 입력을 적용하는 트랜잭션에 대기 표식(판 18: 그때의 두 세대, 호출 키, 한 번 배정한 출력 `job_id`)을 함께 적고, 수신 처리는 바로 `job_status`로 답한다. 링크 밖의 처리 루프(박자 주기, 한 바퀴 4건까지)가 표식으로 답 글 내부 연산을 부른다. 허용 전에 받은 입력(과거 대기열)·`alert` 입력·재전달·`refused`에는 표식이 없다.
+- **내는 조건:** 지금 링크가 인증·`agreed`이고 조립의 접수 문이 열려 있을 때(복원 완료·정지 없음·끝내는 중 아님)만이다. 실행 직전에 입력(같은 현관·기한·취소·잊음)과 두 세대가 표식 그대로인지 다시 본다. 세대가 바뀌었거나(정지·풀기 뒤) 입력이 닫혔으면 내지 않는다. 다시 낼 때는 표식의 `job_id`로 묻고(`job_lookup`) 현관이 모를 때만 같은 본문을 다시 싣는다. 현관이 확정하지 않았거나(`pending`) 답이 없으면 그 표식의 다음 조회와 기록 줄을 1, 2, 4, … 박자 간격(상한 64박자, 운영 박자로 약 1분)으로 미루고, 결과 갈래가 바뀌면 1박자부터 다시 센다. 재시작 뒤 첫 조회는 바로 한다. 재시작 뒤에도 허용과 링크가 모두 유효할 때만 같은 표식을 이어 간다.
+- **함정:** 장부 판 18은 한 방향이다. 판 18 장부를 예전 이미지로 열지 않는다(`too_new`). 시험 허용을 끌 때는 판 18을 아는 이미지에서 값만 끈다.
+
+**제거 순서(운영 절차).**
+
+1. VM 전용 이미지 digest와 `OLIVE_TEST_REPLY=on`을 사람 PR로 VM 값에만 적용한다(운영 값에서 켠 것을 거절하는 차트 CI는 homelab의 일).
+2. 합성 입력 → 고정 답 → 봇의 후보 조회·발송 영수증, 정지·재시작에서의 동작을 기록한다.
+3. VM 값에서 `OLIVE_TEST_REPLY`를 지우거나 `off`로 바꾸는 사람 PR을 적용한다. **끈 감독은 남은 미완료 표식을 읽지 않을 뿐 봉인하지 않는다**(장부 줄은 지우지 않고, 끈 구간을 가르는 칸도 없다). 입력 원문 만료(최대 168시간) 전에 같은 세대로 다시 켜면 새 감독이 그 열린 표식을 이어 늦은 답 글을 낸다(정지·풀기로 세대가 바뀐 표식은 내지 않는다). 그래서 이 단계 뒤에는 되돌리기 PR을 포함해 다시 켜지 않거나, 다시 켤 때 그 늦은 답을 받아들인다. 재접속·재개방 뒤 새 시험 출력(`reply_candidate`·`job_lookup`)이 0인지 확인한다.
+4. 그 뒤의 olive PR에서 이 도구(`test-reply.ts`), 환경 이름, 조립의 두 호출, 차트 값과 그 허용 경로를 지운다. 판 18의 표와 이관은 남긴다(판은 되돌리지 않는다). 공용 저장·등록·조회·이관·기존 작업 대조와 만료 정리는 O10이 이어 쓴다.
+5. 이관된 장부에는 예전 이미지를 되돌려 열지 않는다. 판 18을 이해하는 이미지에서 스위치를 끈 상태로 계속 쓴다. 후보 해제·운영 연결 PR과 시험 권한 제거는 따로 확인한다.
 
 ### 시험 배정 값
 
@@ -612,7 +630,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 - **차트 짝(homelab):** `/tmp` emptyDir는 감독 컨테이너에만 붙이고(다른 컨테이너가 같은 볼륨을 붙이면 그 컨테이너가 소켓에 닿는다), 감독 컨테이너는 uid 하나로 돈다. `/tmp`를 읽기 전용으로 바꾸지 않는다(듣지 못하면 상태가 늘 1이다). 소켓 파일의 권한은 bind 때 umask로 정해지고 `0600`은 그 뒤라, 컨테이너의 umask는 그룹·기타의 쓰기를 막는 값(기본 022)으로 둔다.
 - **homelab CLI:** 지금 CLI는 0이 아닌 코드를 모두 "감독 관리 진입점이 실패했다(exit N)"로 낸다. 3을 "복원 전이라 상태 모름"으로, 1을 "감독에 닿지 못함·읽지 못함"으로 보이는 일은 CLI 쪽 작업이다. stdout은 0일 때만 읽는다.
-- **차트 짝(homelab), 시험 작업:** `OLIVE_TEST_JOBS`는 시험 클러스터의 값에서만 `on`으로 둔다. **운영 값에서 `on`이면 CI가 거절한다**(차트 쪽 확인은 그 PR의 일이다. 이 저장소의 기본은 꺼짐이고, `on`·`off` 밖의 값은 감독이 91로 뜨지 않는다). 소유자 입력은 현관(O08)이나 시험 현관 대역이 장부에 접수한 것만 쓴다: 이 명령이 입력을 만들지 않으므로 현관도 대역도 없는 클러스터에서는 한 바퀴를 볼 수 없다. `OLIVE_TEST_FRONTDOOR`도 같은 규칙이다: 시험 값에서만 `on`, 운영 값에서 `on`이면 CI가 거절한다. 감독은 그 `on`을 `OLIVE_ENVIRONMENT`가 `vm`일 때만 받으므로(D-125), 차트 쪽은 VM 값의 `registry.environment`를 `vm`으로 두고, CI가 대역 켜짐과 그 이름을 함께 대조한다(둘 다 뒤 homelab PR의 일).
+- **차트 짝(homelab), 시험 작업:** `OLIVE_TEST_JOBS`는 시험 클러스터의 값에서만 `on`으로 둔다. **운영 값에서 `on`이면 CI가 거절한다**(차트 쪽 확인은 그 PR의 일이다. 이 저장소의 기본은 꺼짐이고, `on`·`off` 밖의 값은 감독이 91로 뜨지 않는다). 소유자 입력은 현관(O08)이나 시험 현관 대역이 장부에 접수한 것만 쓴다: 이 명령이 입력을 만들지 않으므로 현관도 대역도 없는 클러스터에서는 한 바퀴를 볼 수 없다. `OLIVE_TEST_FRONTDOOR`도 같은 규칙이다: 시험 값에서만 `on`, 운영 값에서 `on`이면 CI가 거절한다. 감독은 그 `on`을 `OLIVE_ENVIRONMENT`가 `vm`일 때만 받으므로(D-125), 차트 쪽은 VM 값의 `registry.environment`를 `vm`으로 두고, CI가 대역 켜짐과 그 이름을 함께 대조한다(둘 다 뒤 homelab PR의 일). `OLIVE_TEST_REPLY`(위 "시험 고정 답")도 VM 값에서만 `on`이고, 운영 값에서 켠 것을 거절하는 CI는 homelab의 일이다. 감독은 그 `on`을 `vm` + 실제 현관 + 대역 꺼짐에서만 받는다.
 - **homelab CLI, 시험 작업:** `homelab olive`의 시험 작업 명령은 `bun src/main/admin.ts test-job …`을 같은 exec로 부르고 0일 때만 stdout의 `olive-test-job/v1` 한 줄을 읽는다. `write_unknown`·`timeout`이면 같은 키로 다시 부르기 전에 `status`의 `queued`를 본다(위 "같은 키로 다시 부르기").
 - **homelab CLI, 자리 풀기(`homelab olive release`, D-160):** `holds`를 읽어 실행마다 다음 행동과 절차를 보이고, 쓰기 전에 `holds`를 다시 읽어 맞는 명령 하나만 부른다. 0일 때만 stdout의 `olive-holds/v2`·`olive-release/v1` 한 줄을 읽고 모르는 판은 해석하지 않는다. 결과 포기(`abandon_result`)를 안내할 때 `checkingSince`부터 지금까지를 기다린 시간으로 보인다. 1이면 stderr의 `ledger_refused:<이름>`으로 장부의 거절 이름을 그대로 보인다(`pod_started_too_early`는 파드를 한 번 더 바꾸고, `start_may_launch`는 `closableAt`과 지시 이력으로 "기다린 뒤 파드 교체"와 "기다려도 안 됨"을 가른다, ledger.md "관리자 닫기를 부르는 쪽". 확정 멈춤(장부 판 10)의 거절 `reference_mismatch`(넘긴 실행기가 그 실행의 지정 실행기가 아님)·`not_operator_closed`·`waiver_exists`(이 실행에 멈춤 근거가 이미 있음, 이번 요청의 근거라는 뜻은 아님)·`finalize_not_due`의 다음 행동은 ledger.md "판 10의 확정 멈춤을 부르는 쪽"). 확정 멈춤의 `executorId`는 그 실행을 닫을 때 holds에서 본 그 실행의 `executorId`를 넘긴다. **배포 차례는 CLI가 먼저다:** `waive-finalize`와 장부 판 10의 새 거절 이름 셋·`waived`를 읽는 CLI를 판 10 이미지(digest)보다 먼저 배포한다(CLI는 목록 밖 거절 이름이 붙은 답을 해석하지 않는다. 판 9 이미지의 관리 진입점은 이 명령을 사용법 오류(64)로 거절한다). `released`와 `slotFree`를 두 줄로 따로 보이고, 실행기 쪽 출구가 들어가기 전에는 "감독 쪽 자리가 풀려도 실행기가 새 시작을 거절할 수 있다"를 함께 보인다. 파드 이름과 뜬 시각은 쿠버네티스에서 새 파드의 것을 읽어 넘기고 지어내지 않는다(D-97). 결과 포기의 사유는 사람이 고르고, 종료 영수증 ID는 `holds`의 값을 그대로 넘긴다. `write_unknown`·`timeout`이면 다시 쓰기 전에 `holds`를 읽는다. 확정 멈춤만은 `holds`로 확인할 수 없어 같은 근거로 다시 요청하고, `waived`·`waiver_exists`면 멈춘 것으로, `finalize_not_due`면 근거 줄 없이 멈출 것이 없는 것으로 보인다(위 "장부의 거절").
 

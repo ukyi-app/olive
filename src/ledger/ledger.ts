@@ -828,7 +828,22 @@ export interface FrontDoorInputSubmitInput {
   source: string;
   sourceRef: FrontDoorSourceRef;
   now: number;
+  // 시험 고정 답의 대기 표식(판 18). 시험 허용인 감독만 싣는다. 이 적용이 새 admin 입력을 queued로 확정할 때만 같은 트랜잭션에 적고,
+  // 그 밖(재전달·refused·다른 출처·앞서 들어온 입력)은 적지 않는다. replyJobId는 그 답 글 출력에 한 번 배정한 job_id다.
+  testReplyMark?: { replyJobId: string };
 }
+
+// 시험 고정 답의 대기 표식 한 줄(판 18). 두 세대는 입력을 적용한 순간의 장부 값이다.
+export interface FrontDoorTestReplyMark {
+  sender: FrontDoorParty;
+  inputJobId: string;
+  stopGeneration: number;
+  executionGeneration: number;
+  replyJobId: string;
+  markedAt: number;
+}
+
+export type FrontDoorTestReplyMarksRead = Read<FrontDoorTestReplyMark[]> | { known: false; reason: "clock_unavailable" };
 
 // 원문 조회의 근거 하나(frontDoorInputSource): 현관이 queued로 확정한 입력의 원문 참조·원문 digest·지금의 유효 만료와, 그 판정에 쓴 장부
 // 시각(checkedAt, 조회가 끝난 뒤의 장부 시계). 감독이 그 현관에 원문을 묻고 받은 바이트를 대조할 때만 쓴다. 원문 자체는 장부에 없다.
@@ -2241,6 +2256,9 @@ export class Ledger {
   // 판 17(0017-frontdoor-reply-candidates)의 자체 후보 등록 표와 닫힘 관측 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서,
   // 등록을 싣는 출력 쓰기를 거절하고 등록이 없는 것으로 읽는다(작업자 갈래는 그대로다).
   readonly #replyCandidates: boolean;
+  // 판 18(0018-frontdoor-test-reply-marks)의 시험 고정 답 대기 표식 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 표식을
+  // 싣는 입력 적용을 거절하고 표식이 없는 것으로 읽는다.
+  readonly #testReplyMarkTable: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
@@ -2267,6 +2285,7 @@ export class Ledger {
     this.#sentOutputs = sqlOf(db, "frontdoor_sent_outputs") !== null;
     this.#sourceDigestColumn = db.query("SELECT 1 AS x FROM pragma_table_info('inputs') WHERE name = 'source_digest'").get() !== null;
     this.#replyCandidates = sqlOf(db, "frontdoor_reply_candidates") !== null;
+    this.#testReplyMarkTable = sqlOf(db, "frontdoor_test_reply_marks") !== null;
     this.#openId = crypto.randomUUID();
   }
 
@@ -4773,8 +4792,11 @@ export class Ledger {
   // 현관 입력 하나. 처음이면 적용 직전에 다시 본다: 접수 전제(#requireIntake), 본문의 정지 세대 = 장부의 지금 세대, 원문 만료가 now보다
   // 뒤이고 now + SOURCE_RETENTION_MS 이하. 하나라도 어긋나면 입력을 넣지 않고 refused로 확정한다(계약의 검증은 받는 순간의 대조라
   // 그 뒤에 허가가 버려졌을 수 있다). 장부가 실패했으면 허가가 버려져 있어 refused다(닫힌 쪽).
+  // 시험 고정 답의 대기 표식(testReplyMark, 판 18)을 실으면, 이 적용이 처음 확정한 queued이고 입력 줄을 이 트랜잭션에서 새로 넣었고
+  // 출처가 admin일 때만 같은 트랜잭션에 표식을 적는다(세대는 그 순간의 장부 값). 표식을 적지 못하면 입력 적용 전체를 되돌린다: 접수만
+  // 남고 표식이 없으면 그 입력의 고정 답을 잃는다. 판 18 전의 판 목록으로 연 장부는 표식을 싣는 적용을 transition_denied로 거절한다.
   applyFrontDoorInput(input: FrontDoorInputSubmitInput): FrontDoorApplied {
-    const v = exact(input, ["sender", "jobId", "requestDigest", "stopGeneration", "source", "sourceRef", "now"], "applyFrontDoorInput");
+    const v = exact(input, ["sender", "jobId", "requestDigest", "stopGeneration", "source", "sourceRef", "now", "testReplyMark"], "applyFrontDoorInput");
     const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
     const jobId = str(v.jobId, UUID, "jobId");
     const digest = str(v.requestDigest, SHA256, "requestDigest");
@@ -4782,9 +4804,28 @@ export class Ledger {
     const source = str(v.source, REF, "source");
     const ref = frontDoorSourceRef(v.sourceRef, "sourceRef");
     const now = time(v.now, "now");
-    return this.#write("frontdoor_input", "continue", () =>
-      this.#applyFrontDoor(sender, jobId, "input_submit", digest, now, () => this.#frontDoorInput(jobId, stopGeneration, source, ref, now)),
-    );
+    let mark: string | null = null;
+    if (v.testReplyMark !== undefined) {
+      mark = str(exact(v.testReplyMark, ["replyJobId"], "testReplyMark").replyJobId, UUID, "testReplyMark.replyJobId");
+      if (mark === jobId) throw new LedgerInputError("testReplyMark.replyJobId: 입력 job_id와 같다");
+    }
+    return this.#write("frontdoor_input", "continue", () => {
+      let inserted = false;
+      const applied = this.#applyFrontDoor(sender, jobId, "input_submit", digest, now, () => {
+        const result = this.#frontDoorInput(jobId, stopGeneration, source, ref, now);
+        inserted = result.inserted;
+        return result.outcome;
+      });
+      if (mark !== null && applied.ok && applied.outcome === "applied" && applied.job.outcome === "queued" && inserted && source === "admin") {
+        if (!this.#testReplyMarkTable) throw new Refuse("transition_denied");
+        this.#db
+          .query(
+            "INSERT INTO frontdoor_test_reply_marks (sender, input_job_id, stop_generation, execution_generation, producer_kind, dedupe_key, reply_job_id, marked_at) VALUES (?, ?, ?, ?, 'test_reply', ?, ?, ?)",
+          )
+          .run(sender, jobId, stopGeneration, this.#epoch(), jobId, mark, now);
+      }
+      return applied;
+    });
   }
 
   // 현관 취소 하나. 입력에 취소 시각을 적으면 cancelled(이미 취소된 입력도 같다), 그 요청 ID의 입력이 없으면 not_found다. 이미 도는
@@ -5261,15 +5302,17 @@ export class Ledger {
     return { ok: true, outcome: "applied", job: this.#frontDoorJob(sender, jobId) as FrontDoorReceivedJob };
   }
 
-  #frontDoorInput(requestId: string, stopGeneration: number, source: string, ref: FrontDoorSourceRef, now: number): "queued" | "refused" {
+  // inserted는 입력 줄을 이 호출에서 새로 넣었는가다(다른 길로 먼저 들어온 같은 요청 ID면 거짓).
+  #frontDoorInput(requestId: string, stopGeneration: number, source: string, ref: FrontDoorSourceRef, now: number): { outcome: "queued" | "refused"; inserted: boolean } {
+    const refused = { outcome: "refused", inserted: false } as const;
     try {
       this.#requireIntake();
     } catch (error) {
-      if (error instanceof Refuse) return "refused";
+      if (error instanceof Refuse) return refused;
       throw error;
     }
-    if ((this.#stopRow() as StopRecord).generation !== stopGeneration) return "refused";
-    if (ref.expiresAt <= now || ref.expiresAt - now > SOURCE_RETENTION_MS) return "refused";
+    if ((this.#stopRow() as StopRecord).generation !== stopGeneration) return refused;
+    if (ref.expiresAt <= now || ref.expiresAt - now > SOURCE_RETENTION_MS) return refused;
     // 다른 길(enqueueInput)로 같은 요청 ID가 먼저 들어와 있으면 그 줄이 이 본문과 같을 때만 queued다. 다르면 확정하지 않는다:
     // refused(받지 않음)로 답하면 대기열에 남은 같은 ID의 입력이 실행돼 확정 결과와 어긋나고, queued로 답하면 다른 본문의 입력을
     // 이 작업의 결과라고 지어낸다. 그래서 트랜잭션을 되돌려 받은 효과 줄도 남기지 않는다(현관의 job_lookup은 unknown).
@@ -5293,7 +5336,7 @@ export class Ledger {
           this.#db.query("UPDATE inputs SET source_digest = ? WHERE request_id = ? AND source_digest IS NULL AND source_forgotten = 0").run(ref.digest, requestId);
         }
       }
-      return "queued";
+      return { outcome: "queued", inserted: false };
     }
     const seq = (this.#db.query("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM inputs").get() as { seq: number }).seq;
     if (this.#sourceDigestColumn) {
@@ -5305,7 +5348,7 @@ export class Ledger {
         .query("INSERT INTO inputs (request_id, seq, source, source_ref, source_expires_at, received_at) VALUES (?, ?, ?, ?, ?, ?)")
         .run(requestId, seq, source, ref.ref, ref.expiresAt, now);
     }
-    return "queued";
+    return { outcome: "queued", inserted: true };
   }
 
   // 원문 조회의 근거 한 건(D-232). 현관(sender)이 보낸 입력(inputJobId)이 그 현관의 input_submit으로 queued 확정됐고, 입력 줄에 원문
@@ -5866,6 +5909,36 @@ export class Ledger {
       if (!this.#replyCandidates) return false;
       const row = this.#db.query("SELECT 1 AS hit FROM frontdoor_reply_candidates WHERE stored_ref = ? LIMIT 1").get(storedRef);
       return row !== null && row !== undefined;
+    });
+  }
+
+  // 시험 고정 답의 대기 표식 중 입력이 아직 열린 것(판 18). 그 현관의 입력이 취소·잊음이 없고 원문 만료가 장부 시각보다 뒤인 줄만
+  // 표식을 적은 차례로 낸다. 닫힌 입력의 표식은 다시 열리지 않으므로 내지 않는다. 판 18 전의 장부는 빈 목록이다.
+  // 함정: 시각은 #ledgerNow를 쓰지 않는다(무효를 "모든 기한이 지남"으로 바꿔 열린 표식을 빈 목록으로 확정한다). 시계가 무효면 clock_unavailable이다.
+  frontDoorTestReplyMarks(query: { sender: string }): FrontDoorTestReplyMarksRead {
+    const v = exact(query, ["sender"], "frontDoorTestReplyMarks");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    if (this.#closed) return { known: false, reason: "closed" };
+    const at = this.#validClock();
+    if (at === null) return { known: false, reason: "clock_unavailable" };
+    return this.#read(() => {
+      if (!this.#testReplyMarkTable) return [];
+      const rows = this.#db
+        .query(
+          `SELECT m.sender, m.input_job_id, m.stop_generation, m.execution_generation, m.reply_job_id, m.marked_at
+           FROM frontdoor_test_reply_marks m JOIN inputs i ON i.request_id = m.input_job_id
+           WHERE m.sender = ? AND i.cancelled_at IS NULL AND i.source_forgotten = 0 AND i.source_expires_at > ?
+           ORDER BY m.marked_at, m.input_job_id`,
+        )
+        .all(sender, at) as { sender: FrontDoorParty; input_job_id: string; stop_generation: number; execution_generation: number; reply_job_id: string; marked_at: number }[];
+      return rows.map((row) => ({
+        sender: row.sender,
+        inputJobId: row.input_job_id,
+        stopGeneration: safe(row.stop_generation, "frontdoor_test_reply_marks.stop_generation"),
+        executionGeneration: safe(row.execution_generation, "frontdoor_test_reply_marks.execution_generation"),
+        replyJobId: row.reply_job_id,
+        markedAt: safe(row.marked_at, "frontdoor_test_reply_marks.marked_at"),
+      }));
     });
   }
 

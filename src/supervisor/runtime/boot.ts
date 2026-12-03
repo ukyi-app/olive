@@ -52,6 +52,7 @@ import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.t
 import { ledgerCandidates } from "../frontdoor/candidates.ts";
 import { type LedgerEffects, ledgerAuthority, ledgerEffects } from "../frontdoor/effects.ts";
 import { createFrontDoorLink, FRONT_DOOR_PEER, type FrontDoorLink, type Inbound, linkFrontPeers, linkRecoveryQueries } from "../frontdoor/link.ts";
+import { createTestReply, type TestReply, testReplyMarks } from "../frontdoor/test-reply.ts";
 import { recoveryPorts } from "../frontdoor/recovery.ts";
 import type { ConnectionSettings } from "../transport/connections.ts";
 import { createFrontDoorReceiver, type FrontDoorReceiver } from "../transport/frontdoor-socket.ts";
@@ -172,6 +173,9 @@ export interface SupervisorSettings {
   // 시험 배정 값(O-D). 참일 때만 배정 전 사실을 시험 공급자(test-assign.ts)로 채운다. 없으면 사실은 모두 모름이다. 운영 값에서는 켜지 않는다
   // (README "시험 배정 값"). 실행 계획·요청 한도는 assign 칸에 진입점이 넣는다.
   readonly testAssign?: boolean;
+  // 시험 고정 답(D-233, frontdoor/test-reply.ts). 참이고 실제 현관일 때만 표식 배정과 처리 루프를 조립한다. 없으면 꺼짐이다. 진입점은
+  // OLIVE_ENVIRONMENT=vm, 실제 현관, 대역 꺼짐일 때만 참을 넘긴다(README "시험 고정 답"). 실제 현관이 아닌데 참이면 설정 오류다.
+  readonly testReply?: boolean;
   // 결과 기다림 경보(D-151)의 한도(ms, 양의 정수). checking에 이만큼 머문 실행마다 감독 로그에 경보 한 줄을 남긴다. 판정은 하지 않는다.
   // 없으면 잠정 기본값 RESULT_WAIT_ALERT_MS다(T1 다음 바퀴 실측 뒤 정한다).
   readonly resultWaitAlertMs?: number;
@@ -448,6 +452,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     if (frontDoorPairProblem(true, liveFront.namespace) !== null) return fail("config", SUPERVISOR_EXIT.config, "frontDoor.namespace");
     if (timing.restoreStepWaitMs <= FRONT_REPLY_MARGIN_MS) return fail("config", SUPERVISOR_EXIT.config, "timing.restoreStepWaitMs");
   }
+  // 시험 고정 답은 실제 현관에서만 연다. 현관 없음·대역에서 참이면 조용히 끄지 않고 설정 오류로 끝낸다(켜는 사람이 원인을 찾게).
+  if (settings.testReply === true && liveFront === null) return fail("config", SUPERVISOR_EXIT.config, "testReply");
+  const testReplyOn = settings.testReply === true && liveFront !== null;
   const waitAlarm = createResultWaitAlarm(waitLimit);
   // 결과 없음 판정의 근거(실행기의 failed_stopped 답, D-147). 답 줄이 적고 결과 검사 박자가 읽는다. 프로세스에 하나다.
   const stoppedAnswers = createStoppedAnswerBook();
@@ -595,7 +602,15 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       : { ...recoveryPorts(linkRecoveryQueries(currentLink, ledgerPublicationRequests(ledger))), peers: linkFrontPeers(currentLink) };
   let restorer: Restorer;
   try {
-    if (liveFront !== null) frontEffects = make.frontDoorEffects(ledger, ledgerClock, (note) => log("frontdoor_release_refused", { action: note.action, reason: note.reason }));
+    if (liveFront !== null) {
+      frontEffects = make.frontDoorEffects(
+        ledger,
+        ledgerClock,
+        (note) => log("frontdoor_release_refused", { action: note.action, reason: note.reason }),
+        // 시험 고정 답의 표식 배정. 시험 허용일 때만 넘긴다(없으면 처리기는 장부에 표식을 싣지 않는다).
+        testReplyOn ? testReplyMarks(deps.random) : undefined,
+      );
+    }
     const ports: RestorePorts = {
       stopAuthority: { latestStop: () => inStep(() => front.stopAuthority.latestStop()) },
       publications: { lookup: (frontJobId) => inStep(() => front.publications.lookup(frontJobId)) },
@@ -864,6 +879,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 프로세스에 하나인 처리기다. 링크마다 풀기 확정의 끝을 지켜본다(watchRestart).
   // 풀기 확정 신호가 있고 그 효과의 receive가 돌아왔다(바로 답 쓰기가 끝났거나 실을 길이 없다). 주기가 다음 차례에 100으로 끝낸다.
   let frontRestartReady = false;
+  // 시험 고정 답의 처리 루프(시험 허용일 때만). 수신 처리는 기다리지 않고, 입력을 받은 뒤 한 바퀴를 깨우기만 한다.
+  let testReply: TestReply | null = null;
   const noteRestart = (inbound: Inbound | null) => {
     const signal = frontEffects?.restart() ?? null;
     if (signal === null || frontRestartReady) return;
@@ -881,6 +898,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         return inbound;
       } finally {
         noteRestart(inbound);
+        if (inbound?.kind === "effect" && inbound.action === "input_submit") testReply?.kick();
       }
     },
     handshake: () => link.handshake(),
@@ -905,6 +923,21 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         now: ledgerClock,
         observe: (note) => log("frontdoor_candidate", note.kind === "limited" ? { kind: note.kind } : { kind: note.kind, cause: note.cause }),
       });
+      // 시험 고정 답. 문은 출력 송신기와 같은 조립의 접수 문(intake), 링크는 지금 링크, 결과 보관소는 후보 조회와 같은 백엔드다.
+      // 주기는 서버가 선 뒤에 시작한다(아래 8).
+      if (testReplyOn) {
+        testReply = createTestReply({
+          ledger,
+          backend: backend.backend,
+          gate: intake,
+          current: currentLink,
+          now: ledgerClock,
+          random: deps.random,
+          everyMs: timing.beatEveryMs,
+          setTimer: deps.setTimer,
+          observe: (note) => log("test_reply", note.kind === "skipped" ? { kind: note.kind, reason: note.reason } : { kind: note.kind, outcome: note.outcome, reason: note.reason }),
+        });
+      }
       receiver = make.frontDoorReceiver({
         createLink: (send) =>
           watchRestart(
@@ -1057,6 +1090,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     return fail("server", SUPERVISOR_EXIT.server, "wiring");
   }
   log("boot_step", { step: "server", port: live.port });
+  testReply?.start();
 
   // 8. 주기와 끝 차례.
   const answerLines: AnswerLines = lines;
@@ -1124,6 +1158,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         fatalLogged = true;
         log("fatal", { reason: known });
       }
+      // 시험 고정 답의 바퀴가 장부를 쓰는 중일 수 있다. 새 바퀴를 막고 도는 바퀴를 끝 차례의 기한 안에서 기다린 뒤 장부를 닫는다.
+      const reply = testReply;
+      if (reply !== null) await runBy(limit, () => reply.stop());
       if (!closeLedger()) exitCode = SUPERVISOR_EXIT.fatal;
       // 마지막 장부 닫기(동기)도 끝 차례의 상한 안에 든다. 반드시 할 닫기를 모두 마친 뒤의 시각으로 판정한다. 발급 닫기가 이미 만료면
       // 그 기록이 있으므로 다시 적지 않는다.

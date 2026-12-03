@@ -70,6 +70,9 @@ export const SUPERVISOR_ENV = [
 // OLIVE_FRONTDOOR_KEY_FILE: 현관의 효과 서명 공개 키(PEM) 파일 경로(차트 값). OLIVE_V2_SIGNING_KEY_FILE: 감독의 v2 효과 서명 개인 키(PEM) 파일
 // 경로(Infisical에서 오는 Secret, v1 서명 키와 따로인 새 키, D-200). 이 셋은 실제 현관을 고를 때만 읽고, 그때 없거나 꼴이 틀리면 91이다.
 // 그 밖에서는 읽지 않는다(값이 있어도 보지 않는다).
+// OLIVE_TEST_REPLY: 시험 고정 답(D-233, frontdoor/test-reply.ts). 값의 규칙은 OLIVE_TEST_JOBS와 같고, "on"은 OLIVE_ENVIRONMENT가 시험 클러스터
+// 이름과 글자까지 같고 실제 현관(OLIVE_LIVE_FRONTDOOR=on)이며 대역이 꺼졌을 때만 받는다. 그 밖의 on은 91이다. OLIVE_TEST_JOBS를 요구하거나
+// 켜지 않는다(관리 명령·시험 배정과 따로다). 운영 값에서 켠 것을 거절하는 차트 CI는 homelab의 일이다.
 export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_ACCOUNT_NAME",
   "OLIVE_ACCOUNT_REVISION",
@@ -80,6 +83,7 @@ export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_FRONTDOOR_NAMESPACE",
   "OLIVE_FRONTDOOR_KEY_FILE",
   "OLIVE_V2_SIGNING_KEY_FILE",
+  "OLIVE_TEST_REPLY",
 ] as const;
 
 // 파일 이름. 폴더는 환경이 주고 이름은 코드가 정한다. 장부 파일 이름은 장부 초기화 진입점과 함께 쓴다(ledger-path.ts).
@@ -193,6 +197,10 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
     live = { namespace, keyFiles: { frontDoorKey: env.OLIVE_FRONTDOOR_KEY_FILE!, seal: env.OLIVE_V2_SIGNING_KEY_FILE! } };
   }
   const frontDoor: FrontDoorChoice = live !== null ? "live" : testFrontDoor === "on" ? "test_double" : "absent";
+  // 시험 고정 답: 시험 클러스터 이름 + 실제 현관 + 대역 꺼짐일 때만 on을 받는다. 이름 대조는 대역·실제 현관과 같은 상수·같은 글자 비교다.
+  const testReply = env.OLIVE_TEST_REPLY ?? "";
+  if (testReply !== "" && testReply !== "on" && testReply !== "off") return invalid("OLIVE_TEST_REPLY");
+  if (testReply === "on" && (registry.environment !== TEST_FRONT_DOOR_ENVIRONMENT || frontDoor !== "live" || testFrontDoor === "on")) return invalid("OLIVE_TEST_REPLY");
   // 시험 배정 값(O-D)은 시험 작업 넣기와 같은 시험 값에서만 쓴다. 운영 값에서는 null이고 실행 계획 없음·요청 한도 0·사실 모름이다.
   const testAssign = testJobs === "on" ? testAssignPolicy() : null;
   const assignment = assignmentFrom(targets, profileRevisions.value, policyRevision);
@@ -248,6 +256,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       timing: TIMING,
       testJobs: testJobs === "on",
       testAssign: testAssign !== null,
+      testReply: testReply === "on",
     },
     frontDoor,
     live,
@@ -386,6 +395,8 @@ async function main(): Promise<never> {
   // 시험 배정 값의 요약. 운영 값이면 mode=off·실행 계획 0·요청 한도 0이고 배정 전 사실은 모두 모름이다(README "시험 배정 값").
   const { plans, queue } = parsed.settings.assign;
   productionDeps.log("test_assign", { mode: parsed.settings.testAssign === true ? "on" : "off", plans: plans.length, requestBudget: `admin:${queue.requestBudget.admin},alert:${queue.requestBudget.alert}` });
+  // 시험 고정 답이 켜졌는지. 켜졌으면 이 감독이 새 admin 입력마다 고정 문구 하나를 낸다는 것을 기록만 보고도 알게.
+  productionDeps.log("test_reply", { mode: parsed.settings.testReply === true ? "on" : "off" });
   // 실제 현관은 키 두 파일을 읽어야 만든다. 읽기·꼴 실패는 설정 오류(91)다: 빈 키로 뜨지 않는다.
   let frontDoor: FrontDoorSource = frontDoorFor(parsed.frontDoor);
   if (parsed.live !== null) {

@@ -11,8 +11,8 @@ import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontd
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink, linkRecoveryQueries } from "../../../src/supervisor/frontdoor/link.ts";
 import { createFrontDoorOutputs, type OutputAttempt, type OutputDraft, type OutputOutcome, retryStep } from "../../../src/supervisor/frontdoor/outputs.ts";
 import { recoveryPorts } from "../../../src/supervisor/frontdoor/recovery.ts";
-import { list, root } from "../../files.ts";
-import { extractedUses, extractionsInSrc, SCRIPT_EXTENSIONS, symbolUses, usesInSrc } from "./symbol-uses.ts";
+import { list, readText, root } from "../../files.ts";
+import { extractedUses, extractionsInSrc, importedModules, importersInSrc, SCRIPT_EXTENSIONS, symbolUses, usesInSrc } from "./symbol-uses.ts";
 import { clock, digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath } from "../../ledger/helpers.ts";
 
 const POLICY = "policy-7";
@@ -306,6 +306,30 @@ test("다시 낼 때의 규칙(retryStep): 적지 못한 출력은 다시 열리
   expect(retryStep({ kind: "not_prepared", reason: "generation_unknown" }, { ...same, intakeOpen: false })).toBe("wait");
 });
 
+test("배정 job_id(prepare의 둘째 인자): 꼴이 틀린 값은 지어낸 ID로 바꾸지 않고 random_unavailable이고, 소문자 UUID면 난수 없이 그 job_id로 본문을 만든다", () => {
+  let draws = 0;
+  const random = {
+    bytes: (n: number) => {
+      draws += 1;
+      return new Uint8Array(randomBytes(n));
+    },
+  };
+  const outputs = createFrontDoorOutputs({ ledger: ready(open(tempPath())), gate: { intakeOpen: () => true, stopGeneration: () => 0 }, current: () => undefined, now: () => NOW, random });
+  for (const bad of [id().toUpperCase(), id().slice(0, 35), "", `${id()}\n`]) {
+    expect({ bad, made: outputs.prepare(reply(), bad) }).toEqual({ bad, made: { kind: "not_prepared", reason: "random_unavailable" } });
+  }
+  const jobId = id();
+  expect(outputs.prepare(reply(), jobId)).toMatchObject({
+    job: { job_id: jobId, action: "reply_candidate" },
+    body: { job_id: jobId, stop_generation: 0, execution_generation: 1 },
+    stopGeneration: 0,
+    executionGeneration: 1,
+  });
+  expect(draws).toBe(0);
+  expect(outputs.prepare(reply())).toMatchObject({ job: { action: "reply_candidate" } });
+  expect(draws).toBe(1);
+});
+
 test("복원 4단계: 현관의 조회 답이 실은 PR 번호를 확정과 한 트랜잭션에 적는다. 판 15 묶음 쓰기로 내지 않은 게시는 확정만 적는다", async () => {
   const ledger = ready(open(tempPath()));
   const issued = sendOutput(ledger, "publication_candidate").job.jobId;
@@ -373,17 +397,33 @@ test("복원 포트: 링크의 조회 답이 실은 pr_number를 옮기고, 번�
   await expect(zero.publications.lookup(jobId)).rejects.toThrow("invalid_reply");
 });
 
-test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산 하나, 그 연산을 부르는 생산자는 없고 답 글 보관은 그 연산만 부른다", async () => {
+test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산 하나, 그 연산을 부르는 생산자는 시험 고정 답 도구 하나이고, 조립은 시험 허용 조건 안에서 그 도구의 팩터리 둘만 부른다", async () => {
   // 수는 실행 코드에서 이름이 나온 수다(정의·import·호출·장부 입력 검사의 이름표). 장부의 두 쓰기 메서드는 따로 센다.
   expect(await usesInSrc("recordFrontDoorOutput")).toEqual({ "src/ledger/ledger.ts": 2, "src/supervisor/frontdoor/outputs.ts": 1 });
   expect(await usesInSrc("recordFrontDoorSentJob")).toEqual({ "src/ledger/ledger.ts": 2 });
   expect(await usesInSrc("createFrontDoorOutputs")).toEqual({ "src/supervisor/frontdoor/outputs.ts": 1, "src/supervisor/frontdoor/reply-candidates.ts": 2 });
-  expect(await usesInSrc("createReplyCandidates")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 1 });
+  // 내부 연산을 부르는 생산자는 시험 고정 답 도구 하나다(정의·import·호출).
+  expect(await usesInSrc("createReplyCandidates")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 1, "src/supervisor/frontdoor/test-reply.ts": 2 });
+  // 그 도구의 팩터리 둘(처리 루프, 표식 배정)은 조립만 부른다(정의, import·호출).
+  expect(await usesInSrc("createTestReply")).toEqual({ "src/supervisor/frontdoor/test-reply.ts": 1, "src/supervisor/runtime/boot.ts": 2 });
+  expect(await usesInSrc("testReplyMarks")).toEqual({ "src/supervisor/frontdoor/test-reply.ts": 1, "src/supervisor/runtime/boot.ts": 2 });
   expect(await usesInSrc("storeReply")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 2, "src/supervisor/scheduler/result-store.ts": 1 });
   // 수는 이름이 나온 수라, 허용 위치에서 메서드를 꺼내 두 번 불러도 같은 수다. 그래서 운영 코드 어디서도 꺼내지 않는다.
-  for (const symbol of ["recordFrontDoorOutput", "recordFrontDoorSentJob", "createFrontDoorOutputs", "createReplyCandidates", "storeReply"]) {
+  for (const symbol of ["recordFrontDoorOutput", "recordFrontDoorSentJob", "createFrontDoorOutputs", "createReplyCandidates", "createTestReply", "testReplyMarks", "storeReply"]) {
     expect({ symbol, found: await extractionsInSrc(symbol) }).toEqual({ symbol, found: {} });
   }
+  // 두 모듈을 실행 시 들이는 파일(정적·동적 import, export … from, require). 쓰임 수는 이름을 세므로 모듈째 들여 이름을 이어 붙여 꺼내는
+  // 길을 못 잡는다: 들이는 파일 자체를 정확히 고정한다. candidates.ts는 낸 본문 대조용 replyRequestDigest 하나를 들인다.
+  expect(await importersInSrc("src/supervisor/frontdoor/test-reply.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
+  expect(await importersInSrc("src/supervisor/frontdoor/reply-candidates.ts")).toEqual(["src/supervisor/frontdoor/candidates.ts", "src/supervisor/frontdoor/test-reply.ts"]);
+  // 조립의 두 호출은 시험 허용 조건(설정 참 + 실제 현관) 안에만 있다.
+  const boot = await readText("src/supervisor/runtime/boot.ts");
+  const count = (needle: string) => boot.split(needle).length - 1;
+  expect(count("const testReplyOn = settings.testReply === true && liveFront !== null;")).toBe(1);
+  expect(count("testReplyOn ? testReplyMarks(deps.random) : undefined")).toBe(1);
+  expect(count("if (testReplyOn) {\n        testReply = createTestReply({")).toBe(1);
+  expect(count("testReplyMarks(")).toBe(1);
+  expect(count("createTestReply(")).toBe(1);
 });
 
 test("정적 시험의 범위: 운영 코드(이미지가 싣는 src/) 밖의 저장소 최상위 폴더에 스크립트 파일이 없다", async () => {
@@ -443,4 +483,21 @@ test("정적 시험의 회귀 표본: 별칭 import 호출, 정의 파일 안 �
   expect(symbolUses("export function createFrontDoorOutputs(d: unknown) { return d; }\nexport const again = createFrontDoorOutputs({});", "createFrontDoorOutputs")).toBe(2);
   expect(symbolUses("export function f(ledger: any) { const { recordFrontDoorOutput: w } = ledger; return w({}); }", "recordFrontDoorOutput")).toBe(2);
   expect(symbolUses('import type { createReplyCandidates } from "./x.ts";\nexport type T = typeof createReplyCandidates;', "createReplyCandidates")).toBe(0);
+});
+
+test("정적 시험의 회귀 표본: 모듈째 들이는 길(import * as 뒤 이어 붙인 이름, 동적 import 결과를 값으로 훑기, 다시 내보냄, 상수끼리 이어 붙인 지정 문자열, require)은 들인 파일로 잡고, 타입만 들인 것은 잡지 않는다", () => {
+  const from = "src/supervisor/frontdoor/zz-new.ts";
+  const target = "src/supervisor/frontdoor/test-reply";
+  for (const source of [
+    'import * as T from "./test-reply.ts";\nexport const make = (T as Record<string, unknown>)["create" + "TestReply"];',
+    'export const all = Object.values(await import("./test-reply.ts"));',
+    'export * from "./test-reply";',
+    'export { createTestReply as make } from "../frontdoor/test-reply.js";',
+    'export const m = await import("./test-" + "reply.ts");',
+    'export const m = require("./test-reply.ts");',
+    'import "./test-reply.ts";',
+  ]) {
+    expect({ source, found: importedModules(source, from).includes(target) }).toEqual({ source, found: true });
+  }
+  expect(importedModules('import type { TestReply } from "./test-reply.ts";\nexport type T = TestReply;', from)).toEqual([]);
 });
