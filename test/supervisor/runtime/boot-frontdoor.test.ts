@@ -7,6 +7,9 @@ import { describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { type Envelope, FRONTDOOR_CONTRACT } from "../../../src/contract/v2/index.ts";
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
+import { replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
+import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
+import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { type LiveFrontDoor, type RunningSupervisor, SUPERVISOR_EXIT } from "../../../src/supervisor/runtime/boot.ts";
 import type { FrontDoorReceiver, FrontDoorSend } from "../../../src/supervisor/transport/frontdoor-socket.ts";
 import { type World, world } from "./boot-world.ts";
@@ -438,4 +441,58 @@ describe("풀기 거절의 까닭과 D-222", () => {
       expect(f.w.trace.filter((item) => item.startsWith("read:"))).toEqual([]);
     }
   });
+});
+
+test("후보 조회의 접수 문(실제 조립): 복원기의 허가 읽기가 던지면 확정 답(unavailable)을 보내지 않고 답하지 않는다. 다음 박자가 intake_unreadable로 끝낸다", async () => {
+  const f = frontWorld();
+  f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend };
+  const run = await started(f);
+  await untilOpen(f.w);
+  const ledger = f.w.opened;
+  if (ledger === null) throw new Error("장부를 열지 않았다");
+  const jobId = randomUUID();
+  const inputJobId = randomUUID();
+  const stopGeneration = 3;
+  const epoch = ledger.runEpoch();
+  if (!epoch.known) throw new Error("실행 세대 모름");
+  const executionGeneration = epoch.value;
+  const body = new TextEncoder().encode('{"v":1,"text":"x"}');
+  const digest = createHash("sha256").update(body).digest("hex");
+  const expiresAt = f.w.wall + 60_000;
+  const submit = { job_id: inputJobId, stop_generation: stopGeneration, source: "admin", source_ref: { ref: `sources/${randomUUID()}`, digest, expires_at: expiresAt } };
+  expect(await f.effect("input_submit", submit)).toMatchObject({ status: { result: { outcome: "queued" } } });
+  const made = createFileResultBackend({ dir: f.w.settings.resultDir, maxRecordBytes: 20_480 });
+  if (made.status !== "ok") throw new Error("보관소");
+  const stored = storeReply(made.backend, { outputJobId: jobId, inputJobId, digest, body, now: f.w.wall, expiresAt });
+  if (stored.status !== "stored") throw new Error("보관 실패");
+  const requestDigest = replyRequestDigest({ inputJobId, candidateDigest: digest, jobId, stopGeneration, executionGeneration });
+  if (requestDigest === null) throw new Error("본문 digest");
+  expect(
+    ledger.recordFrontDoorOutput({
+      recipient: "front-door",
+      jobId,
+      action: "reply_candidate",
+      requestDigest,
+      candidateDigest: digest,
+      stopGeneration,
+      executionGeneration,
+      publication: null,
+      now: f.w.wall,
+      selfCandidate: { inputJobId, storedRef: stored.ref, expiresAt, producerKind: "tool", dedupeKey: randomUUID() },
+    }),
+  ).toMatchObject({ ok: true });
+  const ask = () => f.effect("candidate_fetch", { candidate_digest: digest, offset: 0 });
+  expect(await ask()).toMatchObject({ kind: "replied", sent: true });
+  expect((f.sent.at(-1)?.body as { piece?: { state?: string } }).piece?.state).toBe("chunk");
+  const restorer = f.w.captured.restorer?.value;
+  if (restorer === undefined) throw new Error("복원기 없음");
+  restorer.intakeOpen = () => {
+    throw new Error("허가 읽기 실패");
+  };
+  const before = f.sent.length;
+  expect(await ask()).toEqual({ kind: "replied", action: "candidate_fetch", sent: false });
+  expect(f.sent.slice(before).filter((e) => e.header.action === "candidate_chunk")).toEqual([]);
+  await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+  expect(fatal(f.w)).toMatchObject({ reason: "intake_unreadable" });
+  expect(await run.stop()).toBe(96);
 });

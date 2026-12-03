@@ -10,6 +10,7 @@ const FILE = "0016-input-source-digest.sql";
 const VERSION = loadMigrations().findIndex((m) => m.name === FILE) + 1;
 const PREVIOUS = loadMigrations()[VERSION - 2]?.name;
 const BEFORE = () => loadMigrations().slice(0, VERSION - 1);
+const THROUGH = () => loadMigrations().slice(0, VERSION);
 const HOUR = 3_600_000;
 
 function rows(path: string, sql: string, ...params: (string | number)[]): unknown[] {
@@ -39,7 +40,7 @@ const sourceOf = (ledger: ReturnType<typeof open>, inputJobId: string, sender = 
 test("이관: 빈 장부는 이 판까지 적용하고 입력 표에 원문 digest 칸과 잊음 표식 칸이 더해진다. 판은 바로 앞 판 다음이다", () => {
   expect(VERSION).toBe(Number.parseInt(FILE, 10));
   const path = tempPath();
-  open(path).close();
+  open(path, { migrations: THROUGH() }).close();
   expect(rows(path, "SELECT version, name FROM ledger_migrations WHERE version >= ? ORDER BY version", VERSION - 1)).toEqual([
     { version: VERSION - 1, name: PREVIOUS },
     { version: VERSION, name: FILE },

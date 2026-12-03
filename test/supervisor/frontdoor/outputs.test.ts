@@ -3,6 +3,7 @@
 // 복원 4단계의 PR 번호, 생산자 0(D-223). 현관 쪽은 계약 공개 면으로 봉한 봉투로 흉내 낸다. ID·digest·시각은 이 시험이 지어낸 값이다.
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { type Envelope, FRONTDOOR_CONTRACT, type JobStatus } from "../../../src/contract/v2/index.ts";
 import { type Ledger, Restorer } from "../../../src/ledger/index.ts";
 import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
@@ -10,7 +11,8 @@ import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontd
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink, linkRecoveryQueries } from "../../../src/supervisor/frontdoor/link.ts";
 import { createFrontDoorOutputs, type OutputAttempt, type OutputDraft, type OutputOutcome, retryStep } from "../../../src/supervisor/frontdoor/outputs.ts";
 import { recoveryPorts } from "../../../src/supervisor/frontdoor/recovery.ts";
-import { list, readText } from "../../files.ts";
+import { list, root } from "../../files.ts";
+import { extractedUses, extractionsInSrc, SCRIPT_EXTENSIONS, symbolUses, usesInSrc } from "./symbol-uses.ts";
 import { clock, digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath } from "../../ledger/helpers.ts";
 
 const POLICY = "policy-7";
@@ -246,6 +248,27 @@ test("정책이 어긋난 링크에는 출력 효과를 싣지 않는다: 인사
   expect(w.sent.map((e) => e.header.action)).not.toContain("reply_candidate");
 });
 
+test("시계 장애: 장부 쓰기 직전에 시계를 읽지 못하면 장부에 적지 않고 clock_unavailable이다. 버리지 않고 다시 낸다(new_job)", async () => {
+  let writes = 0;
+  const ledger = {
+    recordFrontDoorOutput: () => {
+      writes += 1;
+      throw new Error("불리면 안 된다");
+    },
+    settleFrontDoorPublication: () => {
+      throw new Error("불리면 안 된다");
+    },
+    runEpoch: () => ({ known: true as const, value: 1 }),
+  } as unknown as Parameters<typeof createFrontDoorOutputs>[0]["ledger"];
+  for (const broken of [() => Number.NaN, () => { throw new Error("시계 장애"); }]) {
+    const outputs = createFrontDoorOutputs({ ledger, gate: { intakeOpen: () => true, stopGeneration: () => 0 }, current: () => undefined, now: broken, random: { bytes: (n) => new Uint8Array(randomBytes(n)) } });
+    const outcome = await outputs.issue({ action: "progress_update", fields: { run_id: id(), seq: 1, phase: "started" } } as unknown as OutputDraft);
+    expect(outcome).toMatchObject({ kind: "not_recorded", reason: "clock_unavailable" });
+    expect(retryStep(outcome, { intakeOpen: true, stopGeneration: 0, executionGeneration: 1 })).toBe("new_job");
+  }
+  expect(writes).toBe(0);
+});
+
 test("다시 낼 때의 규칙(retryStep): 같은 본문이 늘 같은 거절을 받는 실패는 세대·접수가 그대로여도 버린다", () => {
   const attempt: OutputAttempt = { job: { job_id: id(), action: "reply_candidate", request_digest: digest("본문") }, body: {}, stopGeneration: 3, executionGeneration: 2 };
   const same = { intakeOpen: true, stopGeneration: 3, executionGeneration: 2 };
@@ -350,14 +373,74 @@ test("복원 포트: 링크의 조회 답이 실은 pr_number를 옮기고, 번�
   await expect(zero.publications.lookup(jobId)).rejects.toThrow("invalid_reply");
 });
 
-test("정적(D-223): src/에서 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 하나이고, 송신기를 부르는 생산자는 없다", async () => {
-  const writers: string[] = [];
-  const users: string[] = [];
-  for (const path of await list("src/**/*.ts")) {
-    const source = await readText(path);
-    if (/\.(recordFrontDoorSentJob|recordFrontDoorOutput)\s*\(/.test(source)) writers.push(path);
-    if (path !== "src/supervisor/frontdoor/outputs.ts" && /frontdoor\/outputs(\.ts)?["']|\.\/outputs(\.ts)?["']|createFrontDoorOutputs/.test(source)) users.push(path);
+test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산 하나, 그 연산을 부르는 생산자는 없고 답 글 보관은 그 연산만 부른다", async () => {
+  // 수는 실행 코드에서 이름이 나온 수다(정의·import·호출·장부 입력 검사의 이름표). 장부의 두 쓰기 메서드는 따로 센다.
+  expect(await usesInSrc("recordFrontDoorOutput")).toEqual({ "src/ledger/ledger.ts": 2, "src/supervisor/frontdoor/outputs.ts": 1 });
+  expect(await usesInSrc("recordFrontDoorSentJob")).toEqual({ "src/ledger/ledger.ts": 2 });
+  expect(await usesInSrc("createFrontDoorOutputs")).toEqual({ "src/supervisor/frontdoor/outputs.ts": 1, "src/supervisor/frontdoor/reply-candidates.ts": 2 });
+  expect(await usesInSrc("createReplyCandidates")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 1 });
+  expect(await usesInSrc("storeReply")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 2, "src/supervisor/scheduler/result-store.ts": 1 });
+  // 수는 이름이 나온 수라, 허용 위치에서 메서드를 꺼내 두 번 불러도 같은 수다. 그래서 운영 코드 어디서도 꺼내지 않는다.
+  for (const symbol of ["recordFrontDoorOutput", "recordFrontDoorSentJob", "createFrontDoorOutputs", "createReplyCandidates", "storeReply"]) {
+    expect({ symbol, found: await extractionsInSrc(symbol) }).toEqual({ symbol, found: {} });
   }
-  expect(writers).toEqual(["src/supervisor/frontdoor/outputs.ts"]);
-  expect(users).toEqual([]);
+});
+
+test("정적 시험의 범위: 운영 코드(이미지가 싣는 src/) 밖의 저장소 최상위 폴더에 스크립트 파일이 없다", async () => {
+  const outside: string[] = [];
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (["src", "test", "node_modules"].includes(entry.name) || entry.name.startsWith(".")) continue;
+    if (entry.isDirectory()) outside.push(...(await list(`${entry.name}/**/*.${SCRIPT_EXTENSIONS}`)));
+    else if (new Bun.Glob(`*.${SCRIPT_EXTENSIONS}`).match(entry.name)) outside.push(entry.name);
+  }
+  expect(outside).toEqual([]);
+});
+
+test("정적 시험의 회귀 표본: 메서드를 호출식 밖으로 꺼내면(바인딩·로컬 참조·구조 분해·별칭·값으로 넘김·계산된 접근) 꺼낸 자리로 잡고, 호출·정의·이름표 문자열은 잡지 않는다", () => {
+  const name = "recordFrontDoorOutput";
+  expect(extractedUses("export function a(o: any) { return o.recordFrontDoorOutput(1); }", name)).toEqual([]);
+  expect(extractedUses("export function a(o: any) { return o.recordFrontDoorOutput?.(1); }", name)).toEqual([]);
+  expect(extractedUses('export class L { recordFrontDoorOutput(i: unknown) { return exact(i, [], "recordFrontDoorOutput"); } }\nfunction exact(...a: unknown[]) { return a; }', name)).toEqual([]);
+  for (const extracted of [
+    "export function a(o: any) { const write = o.recordFrontDoorOutput.bind(o); write(1); write(2); }",
+    "export function a(o: any) { const write = o.recordFrontDoorOutput; write.call(o, 1); }",
+    "export function a(o: any) { const { recordFrontDoorOutput } = o; recordFrontDoorOutput(1); }",
+    "export function a(o: any) { const { recordFrontDoorOutput: w } = o; w(1); }",
+    "export function a(o: any, f: (x: unknown) => void) { f(o.recordFrontDoorOutput); }",
+    'export function a(o: any) { const w = o["recordFrontDoorOutput"]; w(1); }',
+    'import { recordFrontDoorOutput as w } from "./x.ts";\nexport const b = w(1);',
+    'export function a(o: any) { const key = "recordFrontDoorOutput" as const; const w = o[key].bind(o); w(1); return w(2); }',
+    'export function a(o: any) { const name = "recordFrontDoorOutput"; return [o[name](1), o[name](2)]; }',
+    'export function a(o: any) { return label(o, "recordFrontDoorOutput"); }\nfunction label(...a: unknown[]) { return a; }',
+  ]) {
+    expect({ extracted, found: extractedUses(extracted, name).length > 0 }).toEqual({ extracted, found: true });
+  }
+});
+
+test("정적 시험의 회귀 표본: 실제 송신기 원문의 장부 쓰기 호출을 문자열 상수로 꺼내 두 번 부르는 것으로 바꾸면 꺼낸 자리로 잡는다(쓰임 수는 그대로라 수만으로는 못 잡는다)", async () => {
+  const name = "recordFrontDoorOutput";
+  const source = await Bun.file("src/supervisor/frontdoor/outputs.ts").text();
+  const call = "written = deps.ledger.recordFrontDoorOutput({";
+  expect(source.split(call)).toHaveLength(2);
+  const twice = source.replace(
+    call,
+    `const key = "recordFrontDoorOutput" as const;
+      const write = deps.ledger[key].bind(deps.ledger);
+      const again = (i: Parameters<typeof write>[0]) => {
+        write(i);
+        return write(i);
+      };
+      written = again({`,
+  );
+  expect(symbolUses(twice, name)).toBe(symbolUses(source, name));
+  expect(extractedUses(source, name)).toEqual([]);
+  expect(extractedUses(twice, name).length).toBeGreaterThan(0);
+});
+
+test("정적 시험의 회귀 표본: 별칭 import 호출, 정의 파일 안 두 번째 호출, 구조 분해 별칭은 쓰임 수를 바꾸고, 타입만 쓴 것은 세지 않는다", () => {
+  expect(symbolUses('import { createReplyCandidates as make } from "./reply-candidates.ts";\nexport const x = make({} as never);', "createReplyCandidates")).toBe(2);
+  expect(symbolUses('import * as rc from "./reply-candidates.ts";\nexport const x = rc.createReplyCandidates({} as never);', "createReplyCandidates")).toBe(1);
+  expect(symbolUses("export function createFrontDoorOutputs(d: unknown) { return d; }\nexport const again = createFrontDoorOutputs({});", "createFrontDoorOutputs")).toBe(2);
+  expect(symbolUses("export function f(ledger: any) { const { recordFrontDoorOutput: w } = ledger; return w({}); }", "recordFrontDoorOutput")).toBe(2);
+  expect(symbolUses('import type { createReplyCandidates } from "./x.ts";\nexport type T = typeof createReplyCandidates;', "createReplyCandidates")).toBe(0);
 });

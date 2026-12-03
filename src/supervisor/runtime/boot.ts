@@ -700,6 +700,21 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     },
     stopGeneration: (): number | null => restorer.stopGeneration(),
   };
+  // 후보 내용 조회(candidates.ts)의 접수 문. 같은 판정 하나에서 허가를 한 번 읽되 셋을 가른다: 열림은 true, 닫힘(복원 전, 현관의 정지·
+  // 풀기로 닫힘)은 false, 판정 불능(장부 건강·허가를 읽지 못함 등 끝낼 사유, 끝내는 중, 박자 기한 지남)은 던진다. 후보 포트는 던짐을
+  // 답하지 않음(모름)으로 옮긴다. 함정: 판정 불능을 false로 넘기면 줄 수 있는 후보를 unavailable로 확정해 보낸다. 감독이 곧 끝나도 이미
+  // 보낸 확정 답은 회수되지 않는다.
+  const candidateIntake = {
+    intakeOpen: (): boolean => {
+      if (exitCode !== 0) throw new Error("intake_unknown");
+      const view = look();
+      if (typeof view.seen === "string") throw new Error("intake_unknown");
+      if (view.seen !== null) return false;
+      if (beatLimit !== null && pastLimit(deps, beatLimit)) throw new Error("intake_unknown");
+      return view.open;
+    },
+    stopGeneration: (): number | null => restorer.stopGeneration(),
+  };
   // D-90 박자의 관측 문. 닫기마다 이 칸을 다시 보므로(unreceived.ts의 readGate) 효과의 문이 닫히면 다음 닫기를 적지 않는다.
   const unreceivedSettled = (): boolean => observationsSettled() && effectsOpen();
   // D-90 박자가 새 인사를 부르려고 연결 하나를 닫는 포트. 기억은 프로세스에 하나다: 박자마다 새로 만들면 같은 연결을 박자마다 닫는다.
@@ -871,7 +886,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     handshake: () => link.handshake(),
     readStopRecord: () => link.readStopRecord(),
     lookupJob: (job) => link.lookupJob(job),
-    sendOutput: (job, body) => link.sendOutput(job, body),
+    sendOutput: (job, body, options) => link.sendOutput(job, body, options),
     fetchSourcePiece: (asked, options) => link.fetchSourcePiece(asked, options),
     peerRow: () => link.peerRow(),
     close: () => link.close(),
@@ -886,6 +901,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       const candidates = ledgerCandidates({
         ledger,
         backend: backend.backend,
+        gate: candidateIntake,
         now: ledgerClock,
         observe: (note) => log("frontdoor_candidate", note.kind === "limited" ? { kind: note.kind } : { kind: note.kind, cause: note.cause }),
       });

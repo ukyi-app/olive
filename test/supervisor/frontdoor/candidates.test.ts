@@ -35,7 +35,7 @@ function stored(content: Uint8Array) {
 
 function port(ledger: Ledger, backend: ResultBackend, now: () => number = () => NOW) {
   const notes: CandidateNote[] = [];
-  return { candidates: ledgerCandidates({ ledger, backend, now, observe: (note) => notes.push(note) }), notes };
+  return { candidates: ledgerCandidates({ ledger, backend, gate: { intakeOpen: () => true, stopGeneration: () => 0 }, now, observe: (note) => notes.push(note) }), notes };
 }
 
 test("장부 판정(frontDoorCandidateRef): 이 현관에 낸 출력의 후보 digest이고 그 digest를 보관한 자리가 있을 때만 자리를 낸다", () => {

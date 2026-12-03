@@ -85,6 +85,9 @@ export interface FileResultBackend extends ResultBackend {
   remove(key: string): { readonly status: "removed" } | { readonly status: "absent" } | FileUnknown;
   has(key: string): { readonly status: "present" } | { readonly status: "absent" } | FileUnknown;
   keys(prefix: string): { readonly status: "ok"; readonly keys: readonly string[] } | FileUnknown;
+  pendingKeys(prefix: string): { readonly status: "ok"; readonly keys: readonly string[] } | FileUnknown;
+  readPendingRange(key: string, offset: number, length: number): Exclude<BackendRead, { status: "unknown" }> | FileUnknown;
+  sync(): { readonly status: "ok" } | FileUnknown;
 }
 
 export interface FileBackendOptions {
@@ -112,6 +115,7 @@ const NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const KEY_PREFIX = "result/";
 // 임시 이름은 점으로 시작해 NAME에 맞지 않는다. 그래서 keys에 나오지 않는다.
 const tempNameOf = (name: string) => `.${name}.partial`;
+const PENDING_NAME = /^\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.partial$/;
 
 const CHUNK = 64 * 1024;
 const NEW_FILE = open.O_CREAT | open.O_EXCL | open.O_WRONLY | open.O_NOFOLLOW;
@@ -292,13 +296,13 @@ export function createFileResultBackend(options: FileBackendOptions): FileBacken
     return durable({ status: "stored" } as const);
   }
 
-  // 키의 파일을 열어 크기를 확인한 뒤 [offset, end)를 읽는다. end는 크기에서 자른다.
-  function readSpan(name: string, offset: number, length: number | null): BackendRead | FileUnknown {
+  // 키의 파일(pending이면 그 키의 임시 이름)을 열어 크기를 확인한 뒤 [offset, end)를 읽는다. end는 크기에서 자른다.
+  function readSpan(name: string, offset: number, length: number | null, pending = false): BackendRead | FileUnknown {
     const fault = dirFault();
     if (fault !== null) return fault;
     let fd: number;
     try {
-      fd = files.open(at(name), READ_FILE);
+      fd = files.open(at(pending ? tempNameOf(name) : name), READ_FILE);
     } catch (error) {
       if (codeOf(error) === "ENOENT") return missing();
       // ELOOP: 그 이름이 심볼릭 링크다. 따라가지 않는다.
@@ -407,6 +411,43 @@ export function createFileResultBackend(options: FileBackendOptions): FileBacken
     return { status: "ok", keys: out.sort() };
   }
 
+  // 임시 이름이 남은 키. 최종 이름을 붙이기 전에 끊긴 넣기의 사본이고, 같은 키를 다시 넣지 않으면 남는다. 판단의 답 글 정리가
+  // 머리를 읽어 기한이 지난 것만 remove로 지운다. 종류는 보지 않는다(키 목록과 같다).
+  function pendingKeys(prefix: string): ReturnType<FileResultBackend["pendingKeys"]> {
+    if (typeof prefix !== "string") return unknown("invalid_input");
+    const state = dirStateOf(files, dir);
+    if (state !== "dir") return unknown(state);
+    let names: readonly string[];
+    try {
+      names = files.readdir(dir);
+    } catch (error) {
+      return codeOf(error) === "ENOENT" || codeOf(error) === "ENOTDIR" ? unknown("no_dir") : unknown("io");
+    }
+    if (!Array.isArray(names)) return unknown("io");
+    const out: string[] = [];
+    for (const name of names) {
+      const match = typeof name === "string" ? PENDING_NAME.exec(name) : null;
+      if (match === null) continue;
+      const key = `${KEY_PREFIX}${match[1] as string}`;
+      if (key.startsWith(prefix)) out.push(key);
+    }
+    return { status: "ok", keys: out.sort() };
+  }
+
+  function readPendingRange(key: string, offset: number, length: number): ReturnType<FileResultBackend["readPendingRange"]> {
+    const name = nameOf(key);
+    if (name === null) return unknown("invalid_key");
+    if (!isCount(offset) || !isCount(length)) return unknown("invalid_input");
+    return readSpan(name, offset, length, true) as ReturnType<FileResultBackend["readPendingRange"]>;
+  }
+
+  // 폴더를 내린다. 앞선 지우기가 이름을 지운 뒤 폴더를 내리지 못하고 끝났을 수 있다.
+  function sync(): ReturnType<FileResultBackend["sync"]> {
+    const fault = dirFault();
+    if (fault !== null) return fault;
+    return durable({ status: "ok" } as const);
+  }
+
   // 메서드 안에서 예상하지 못한 것이 던져도 밖으로 내보내지 않는다.
   const guard =
     <A extends unknown[], R>(call: (...args: A) => R) =>
@@ -424,6 +465,9 @@ export function createFileResultBackend(options: FileBackendOptions): FileBacken
     remove: guard(remove),
     has: guard(has),
     keys: guard(keys),
+    pendingKeys: guard(pendingKeys),
+    readPendingRange: guard(readPendingRange),
+    sync: guard(sync),
   };
   return { status: "ok", backend };
 }

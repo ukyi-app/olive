@@ -195,7 +195,7 @@ const FRONT_DOOR_LINK_IMPORTS = [
 ];
 // 봉하는 줄은 v2 키 포트를 부르는 이 한 줄이고 한 번만 나온다(같은 줄을 되풀이해도 seal_count로 드러난다).
 const FRONT_DOOR_LINK_SEALS = [
-  'const envelope = deps.seal({ sender: "supervisor", recipient: "front-door", action, request_id: requestId, issued_at: deps.now(), nonce: nonceFrom(deps.random), body });',
+  'const envelope = deps.seal({ sender: "supervisor", recipient: "front-door", action, request_id: requestId, issued_at: issuedAt, nonce: nonceFrom(deps.random), body });',
 ];
 // 줄 목록과 따로 파일 어디에서든 금지하는 글자: v1 서명에 닿는 모듈의 경로, ports.ts 밖의 배정 모듈, 동적 import·require,
 // 시작 봉투·송신 포트·표식의 이름.
