@@ -1,5 +1,5 @@
 // 감독이 스스로 만든 답 글 후보를 저장·등록해 현관에 내는 내부 연산(D-233). O10의 대화 도구와 시험 클러스터의 고정 답 도구가 이 연산
-// 하나를 부를 자리다. 지금 src/에서 부르는 곳은 없다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
+// 하나를 부를 자리다. 지금 src/에서 부르는 곳은 시험 고정 답 도구(test-reply.ts) 하나다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
 //
 // 받는 것은 셋뿐이다: 입력 job_id(장부가 이 현관이 queued로 확정한, 취소·잊음·만료가 없는 입력 한 건인지 확인한다), 호출 키(생산자와
 // UUID), 답 글 텍스트. 받는 쪽(front-door)과 purpose("answer")는 여기서 고정한다. 원문·인용·채널·webhook·파일 경로·자격은 받지 않는다:
@@ -38,10 +38,19 @@ export interface ReplyCallKey {
   readonly key: string;
 }
 
+// assigned: 시험 고정 답의 대기 표식(장부 판 18)이 이미 정한 출력 job_id와 그때의 두 세대. test_reply 호출만 싣는다. 실으면 새 job_id를
+// 뽑지 않고, 지금 세대가 표식과 다르면 보관·장부 쓰기 전에 내지 않으며(withheld generation_changed), 호출 키의 등록이 다른 job_id면 conflict다.
 export interface ReplyRequest {
   readonly inputJobId: string;
   readonly callKey: ReplyCallKey;
   readonly text: string;
+  readonly assigned?: ReplyAssigned;
+}
+
+export interface ReplyAssigned {
+  readonly jobId: string;
+  readonly stopGeneration: number;
+  readonly executionGeneration: number;
 }
 
 // 한 번 부른 결과. 송신기의 결과(OutputOutcome)에 더해:
@@ -89,15 +98,24 @@ const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const onlyKeys = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).every((key) => keys.includes(key));
 
-function parse(request: unknown): { inputJobId: string; producer: ReplyProducerKind; key: string; text: string } | null {
-  if (!isPlainObject(request) || !onlyKeys(request, ["inputJobId", "callKey", "text"])) return null;
+function parse(request: unknown): { inputJobId: string; producer: ReplyProducerKind; key: string; text: string; assigned: ReplyAssigned | null } | null {
+  if (!isPlainObject(request) || !onlyKeys(request, ["inputJobId", "callKey", "text", "assigned"])) return null;
   const { inputJobId, callKey, text } = request;
   if (typeof inputJobId !== "string" || !UUID.test(inputJobId) || typeof text !== "string") return null;
   if (!isPlainObject(callKey) || !onlyKeys(callKey, ["producer", "key"])) return null;
   const { producer, key } = callKey;
   if (!(REPLY_PRODUCER_KINDS as readonly unknown[]).includes(producer) || typeof key !== "string" || !UUID.test(key)) return null;
   if (producer === "test_reply" && key !== inputJobId) return null;
-  return { inputJobId, producer: producer as ReplyProducerKind, key, text };
+  let assigned: ReplyAssigned | null = null;
+  if (request.assigned !== undefined) {
+    const given = request.assigned;
+    if (producer !== "test_reply" || !isPlainObject(given) || !onlyKeys(given, ["jobId", "stopGeneration", "executionGeneration"])) return null;
+    const { jobId, stopGeneration, executionGeneration } = given;
+    if (typeof jobId !== "string" || !UUID.test(jobId) || jobId === inputJobId) return null;
+    if (!Number.isSafeInteger(stopGeneration) || (stopGeneration as number) < 0 || !Number.isSafeInteger(executionGeneration) || (executionGeneration as number) < 1) return null;
+    assigned = { jobId, stopGeneration: stopGeneration as number, executionGeneration: executionGeneration as number };
+  }
+  return { inputJobId, producer: producer as ReplyProducerKind, key, text, assigned };
 }
 
 // 정상 생성자가 만드는 답 글 출력 본문의 request_digest. 고정 필드(입력·purpose·digest)와 job_id·두 세대만으로 다시 만든다. 후보 조회는
@@ -187,8 +205,9 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
     return { kind: "unknown", stage: "store" };
   }
 
-  async function again(found: FrontDoorReplyCandidate, inputJobId: string, digest: string): Promise<ReplyOutcome> {
+  async function again(found: FrontDoorReplyCandidate, inputJobId: string, digest: string, assigned: ReplyAssigned | null): Promise<ReplyOutcome> {
     if (found.inputJobId !== inputJobId || found.candidateDigest !== digest) return { kind: "refused", reason: "conflict" };
+    if (assigned !== null && found.jobId !== assigned.jobId) return { kind: "refused", reason: "conflict" };
     const fields = { inputJobId, candidateDigest: digest, jobId: found.jobId, stopGeneration: found.stopGeneration, executionGeneration: found.executionGeneration };
     const body = replyBody(fields);
     const requestDigest = replyRequestDigest(fields);
@@ -236,7 +255,7 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
       if (parsed === null || bytes === null) return { kind: "refused", reason: "invalid_request" };
       if (bytes.length > REPLY_MAX_BYTES) return { kind: "refused", reason: "too_large" };
       const digest = sha256(bytes);
-      const { inputJobId, producer, key } = parsed;
+      const { inputJobId, producer, key, assigned } = parsed;
 
       let found: ReturnType<ReplyLedger["frontDoorReplyCandidate"]>;
       try {
@@ -245,13 +264,18 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
         return { kind: "unknown", stage: "ledger" };
       }
       if (!found.known) return { kind: "unknown", stage: "ledger" };
-      if (found.value !== null) return again(found.value, inputJobId, digest);
+      if (found.value !== null) return again(found.value, inputJobId, digest, assigned);
 
       const input = activeInput(inputJobId);
       if (input === "unknown") return { kind: "unknown", stage: "ledger" };
       if (input === null) return { kind: "refused", reason: "input_closed" };
-      const prepared = outputs.prepare({ action: "reply_candidate", fields: { input_job_id: inputJobId, purpose: "answer", candidate_digest: digest } });
+      const draft = { action: "reply_candidate", fields: { input_job_id: inputJobId, purpose: "answer", candidate_digest: digest } } as const;
+      const prepared = assigned === null ? outputs.prepare(draft) : outputs.prepare(draft, assigned.jobId);
       if ("kind" in prepared) return prepared;
+      // 표식의 세대와 지금 세대가 다르면(정지·풀기 뒤) 옛 표식의 답을 새 세대의 작업으로 내지 않는다. 보관·장부 쓰기 전이다.
+      if (assigned !== null && (prepared.stopGeneration !== assigned.stopGeneration || prepared.executionGeneration !== assigned.executionGeneration)) {
+        return { kind: "withheld", reason: "generation_changed" };
+      }
       const stored = storeReply(deps.backend, { outputJobId: prepared.job.job_id, inputJobId, digest, body: bytes, now: input.checkedAt, expiresAt: input.expiresAt });
       if (stored.status !== "stored") return { kind: "unknown", stage: "store" };
       // resend는 장부 묶음 쓰기까지 기다림 없이 한다(위 2~6).

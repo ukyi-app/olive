@@ -11,7 +11,7 @@ import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontd
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink, linkRecoveryQueries } from "../../../src/supervisor/frontdoor/link.ts";
 import { createFrontDoorOutputs, type OutputAttempt, type OutputDraft, type OutputOutcome, retryStep } from "../../../src/supervisor/frontdoor/outputs.ts";
 import { recoveryPorts } from "../../../src/supervisor/frontdoor/recovery.ts";
-import { list, root } from "../../files.ts";
+import { list, readText, root } from "../../files.ts";
 import { extractedUses, extractionsInSrc, SCRIPT_EXTENSIONS, symbolUses, usesInSrc } from "./symbol-uses.ts";
 import { clock, digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath } from "../../ledger/helpers.ts";
 
@@ -373,17 +373,29 @@ test("복원 포트: 링크의 조회 답이 실은 pr_number를 옮기고, 번�
   await expect(zero.publications.lookup(jobId)).rejects.toThrow("invalid_reply");
 });
 
-test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산 하나, 그 연산을 부르는 생산자는 없고 답 글 보관은 그 연산만 부른다", async () => {
+test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산 하나, 그 연산을 부르는 생산자는 시험 고정 답 도구 하나이고, 조립은 시험 허용 조건 안에서 그 도구의 팩터리 둘만 부른다", async () => {
   // 수는 실행 코드에서 이름이 나온 수다(정의·import·호출·장부 입력 검사의 이름표). 장부의 두 쓰기 메서드는 따로 센다.
   expect(await usesInSrc("recordFrontDoorOutput")).toEqual({ "src/ledger/ledger.ts": 2, "src/supervisor/frontdoor/outputs.ts": 1 });
   expect(await usesInSrc("recordFrontDoorSentJob")).toEqual({ "src/ledger/ledger.ts": 2 });
   expect(await usesInSrc("createFrontDoorOutputs")).toEqual({ "src/supervisor/frontdoor/outputs.ts": 1, "src/supervisor/frontdoor/reply-candidates.ts": 2 });
-  expect(await usesInSrc("createReplyCandidates")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 1 });
+  // 내부 연산을 부르는 생산자는 시험 고정 답 도구 하나다(정의·import·호출).
+  expect(await usesInSrc("createReplyCandidates")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 1, "src/supervisor/frontdoor/test-reply.ts": 2 });
+  // 그 도구의 팩터리 둘(처리 루프, 표식 배정)은 조립만 부른다(정의, import·호출).
+  expect(await usesInSrc("createTestReply")).toEqual({ "src/supervisor/frontdoor/test-reply.ts": 1, "src/supervisor/runtime/boot.ts": 2 });
+  expect(await usesInSrc("testReplyMarks")).toEqual({ "src/supervisor/frontdoor/test-reply.ts": 1, "src/supervisor/runtime/boot.ts": 2 });
   expect(await usesInSrc("storeReply")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 2, "src/supervisor/scheduler/result-store.ts": 1 });
   // 수는 이름이 나온 수라, 허용 위치에서 메서드를 꺼내 두 번 불러도 같은 수다. 그래서 운영 코드 어디서도 꺼내지 않는다.
-  for (const symbol of ["recordFrontDoorOutput", "recordFrontDoorSentJob", "createFrontDoorOutputs", "createReplyCandidates", "storeReply"]) {
+  for (const symbol of ["recordFrontDoorOutput", "recordFrontDoorSentJob", "createFrontDoorOutputs", "createReplyCandidates", "createTestReply", "testReplyMarks", "storeReply"]) {
     expect({ symbol, found: await extractionsInSrc(symbol) }).toEqual({ symbol, found: {} });
   }
+  // 조립의 두 호출은 시험 허용 조건(설정 참 + 실제 현관) 안에만 있다.
+  const boot = await readText("src/supervisor/runtime/boot.ts");
+  const count = (needle: string) => boot.split(needle).length - 1;
+  expect(count("const testReplyOn = settings.testReply === true && liveFront !== null;")).toBe(1);
+  expect(count("testReplyOn ? testReplyMarks(deps.random) : undefined")).toBe(1);
+  expect(count("if (testReplyOn) {\n        testReply = createTestReply({")).toBe(1);
+  expect(count("testReplyMarks(")).toBe(1);
+  expect(count("createTestReply(")).toBe(1);
 });
 
 test("정적 시험의 범위: 운영 코드(이미지가 싣는 src/) 밖의 저장소 최상위 폴더에 스크립트 파일이 없다", async () => {

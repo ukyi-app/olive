@@ -68,6 +68,8 @@ export {
   type FrontDoorSelfCandidateInput,
   type FrontDoorSelfCandidateRead,
   type FrontDoorSentOutput,
+  type FrontDoorTestReplyMark,
+  type FrontDoorTestReplyMarksRead,
   type FrontDoorSignals,
   type InputEntry,
   type InputRecord,

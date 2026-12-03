@@ -85,7 +85,15 @@ function stopOf(action: string, outcome: string | null): boolean {
 // now는 장부 시계(Unix epoch 밀리초)다. 입력의 받은 시각과 원문 만료의 재검사, 잊기가 당기는 원문 만료가 이 값을 쓴다. 잊기가 당기는
 // 시각은 장부가 이 값과 장부 시계 중 이른 쪽으로 닫으므로, 이 값이 늦어도 시작 전 검사를 지나가지 않는다.
 // observe는 기록용이고 던져도 무시한다(답에 영향을 주지 않는다).
-export function ledgerEffects(ledger: EffectLedger, now: () => number, observe?: (note: EffectsNote) => void): LedgerEffects {
+// testReplyMark는 시험 고정 답의 표식 배정(test-reply.ts의 testReplyMarks)이고 시험 허용인 조립만 넘긴다. 있으면 입력마다 그 출처로 부르고,
+// 값이 있으면 장부의 입력 적용에 실어 같은 트랜잭션에 대기 표식을 남긴다(장부가 새 admin 입력의 queued일 때만 적는다). 던지면 그 효과에
+// 답하지 않는다.
+export function ledgerEffects(
+  ledger: EffectLedger,
+  now: () => number,
+  observe?: (note: EffectsNote) => void,
+  testReplyMark?: (source: string) => { replyJobId: string } | null,
+): LedgerEffects {
   let restart: FrontDoorRestart | null = null;
   let stops = 0;
   return {
@@ -97,6 +105,7 @@ export function ledgerEffects(ledger: EffectLedger, now: () => number, observe?:
       let applied: FrontDoorApplied;
       if (effect.action === "input_submit") {
         const body = effect.body as InputSubmit;
+        const mark = testReplyMark?.(body.source) ?? null;
         applied = ledger.applyFrontDoorInput({
           sender: FRONT_DOOR,
           jobId: job.job_id,
@@ -106,6 +115,7 @@ export function ledgerEffects(ledger: EffectLedger, now: () => number, observe?:
           // 원문 digest는 입력 줄에 함께 적는다(판 16): 재시작 뒤 현관에 원문을 물어 받은 바이트를 대조하는 근거다.
           sourceRef: { ref: body.source_ref.ref, digest: body.source_ref.digest, expiresAt: body.source_ref.expires_at },
           now: now(),
+          ...(mark !== null ? { testReplyMark: { replyJobId: mark.replyJobId } } : {}),
         });
       } else if (effect.action === "input_cancel") {
         const body = effect.body as InputCancel;
