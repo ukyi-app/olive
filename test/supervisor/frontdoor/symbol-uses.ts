@@ -22,9 +22,30 @@ export function symbolUses(source: string, symbol: string): number {
   return count;
 }
 
-// 심벌을 호출식 밖으로 꺼낸 자리(바인딩, 로컬 변수·인자로 넘김, 구조 분해, 별칭 import, 다시 내보냄). 쓰임 수는 이름이 나온 수라 꺼낸
-// 참조를 여러 번 불러도 한 번으로 센다: 그래서 꺼내는 것 자체를 거절한다. 받는 꼴은 셋이다: 이름 바로 뒤가 여는 괄호(호출·정의,
-// 선택 호출 ?.( 포함), 이름만 담은 문자열, 별칭 없는 import 지정자. 낸 값은 그 자리의 앞뒤 글자다(비면 꺼낸 곳이 없다).
+// 장부 입력 검사의 이름표 자리: 문자열이 `exact(...)` 호출의 마지막 인자다. 문자열을 연 따옴표의 위치(quote)에서 닫는 따옴표 뒤가 바로
+// 닫는 괄호이고, 거슬러 올라가 짝이 되는 여는 괄호 앞의 이름이 exact일 때만 참이다. 함정: 이름만 담은 문자열을 모두 받으면 문자열
+// 상수로 메서드를 꺼내(o[key]) 여러 번 불러도 쓰임 수가 그대로다.
+function isLedgerLabel(code: string, quote: number, symbol: string): boolean {
+  if (!/^\s*\)/.test(code.slice(quote + symbol.length + 2))) return false;
+  let depth = 0;
+  for (let i = quote - 1; i >= 0; i -= 1) {
+    const c = code[i] as string;
+    if (c === ")" || c === "]" || c === "}") depth += 1;
+    else if (c === "(" || c === "[" || c === "{") {
+      if (depth > 0) {
+        depth -= 1;
+        continue;
+      }
+      return c === "(" && /(?<![\w$.])exact\s*$/.test(code.slice(Math.max(0, i - 16), i));
+    }
+  }
+  return false;
+}
+
+// 심벌을 호출식 밖으로 꺼낸 자리(바인딩, 로컬 변수·인자로 넘김, 구조 분해, 별칭 import, 다시 내보냄, 문자열 키로 꺼냄). 쓰임 수는 이름이
+// 나온 수라 꺼낸 참조를 여러 번 불러도 한 번으로 센다: 그래서 꺼내는 것 자체를 거절한다. 받는 꼴은 셋이다: 이름 바로 뒤가 여는 괄호
+// (호출·정의, 선택 호출 ?.( 포함), 장부 입력 검사의 이름표(exact의 마지막 인자인 문자열), 별칭 없는 import 지정자. 낸 값은 그 자리의
+// 앞뒤 글자다(비면 꺼낸 곳이 없다).
 export function extractedUses(source: string, symbol: string): string[] {
   const found: string[] = [];
   const name = new RegExp(`(?<![\\w$])${escape(symbol)}(?![\\w$])`);
@@ -40,8 +61,8 @@ export function extractedUses(source: string, symbol: string): string[] {
     const before = code[at - 1] ?? "";
     const after = code.slice(at + symbol.length);
     if (/^\s*(?:\?\.)?\(/.test(after)) continue;
-    // 이름만 담은 문자열(장부 입력 검사의 이름표 등). 계산된 멤버 접근(o["이름"])은 꺼냄으로 본다.
-    if ((before === '"' || before === "'" || before === "`") && after[0] === before && !/^.\s*\]/.test(after)) continue;
+    // 장부 입력 검사의 이름표만 받는다. 다른 자리의 문자열(상수, 계산된 멤버 접근 o["이름"])은 꺼냄으로 본다.
+    if ((before === '"' || before === "'" || before === "`") && after[0] === before && isLedgerLabel(code, at - 1, symbol)) continue;
     found.push(code.slice(Math.max(0, at - 24), at + symbol.length + 24));
   }
   return found;

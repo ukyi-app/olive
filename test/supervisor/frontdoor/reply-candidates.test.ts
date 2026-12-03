@@ -15,6 +15,7 @@ import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
 import { type CandidateNote, ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
 import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontdoor/effects.ts";
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
+import { type OutputOutcome, retryStep } from "../../../src/supervisor/frontdoor/outputs.ts";
 import { createReplyCandidates, ledgerReplyClosures, type ReplyLedger, type ReplyRequest, replyContent, replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { type ResultBackend, storeReply, storeResult, sweepReplies } from "../../../src/supervisor/scheduler/result-store.ts";
@@ -293,6 +294,7 @@ test("송신 경계(출력): 장부 커밋을 기한 1ms 전에 시작해 정각
     frontDoorReplyCandidate: (q) => l.frontDoorReplyCandidate(q),
     frontDoorReplyRefRegistered: (q) => l.frontDoorReplyRefRegistered(q),
     frontDoorSelfCandidateOpen: (q) => l.frontDoorSelfCandidateOpen(q),
+    closeExpiredFrontDoorReplies: (q) => l.closeExpiredFrontDoorReplies(q),
   };
   const replies = createReplyCandidates({ ledger, gate: w.intake, current: () => w.link, now: () => w.clock.now, random: { bytes: (n) => new Uint8Array(randomBytes(n)) }, backend: w.backend });
   expect(await replies.answer(ask(s.jobId))).toMatchObject({ kind: "not_sent", reason: "input_closed" });
@@ -537,25 +539,34 @@ test("같은 호출 키를 기다리지 않고 두 번 부르면 출력·등록�
   expect(tableCounts(path)).toEqual({ outputs: 1, replies: 1, reports: 0 });
 });
 
-test("송신 경계(마지막 장부 확인): 확인 트랜잭션을 기한 1ms 전에 시작해 커밋 직전에 정각이 되면 출력 요청 0건, 후보 본문 0바이트다", async () => {
+test("송신 경계(마지막 장부 확인): 확인 트랜잭션을 기한 1ms 전에 시작해 커밋 직전에 정각이 되면 링크가 그 닫힘을 장부에 적는다. 출력 요청 0건, 조각 묻기는 본문 없는 unavailable이고, 더 이른 시계로 다시 열어도 본문 0바이트다", async () => {
   // 출력: 묶음 쓰기는 기한 전, 마지막 확인(frontdoor_reply_check)이 커밋하는 사이 정각이 된다.
   const hook = { at: (_point: string) => {} };
-  const w = await world({ at: (point) => hook.at(point) });
+  const path = tempPath();
+  const w = await world({ path, at: (point) => hook.at(point) });
   const end = NOW + 20;
   const s = input(w.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("synthetic"), expiresAt: end } });
   w.clock.now = end - 1;
   hook.at = (point) => {
     if (point === "frontdoor_reply_check:before_commit") w.clock.now = end;
   };
-  expect(await w.replies.answer(ask(s.jobId))).toMatchObject({ kind: "not_sent", reason: "input_closed" });
+  const issued = await w.replies.answer(ask(s.jobId));
+  expect(issued).toMatchObject({ kind: "not_sent", reason: "input_closed" });
   hook.at = () => {};
   expect(sends(w)).toBe(0);
   expect(sends(w, "job_lookup")).toBe(0);
   expect(w.sent).toEqual([]);
+  expect(retryStep(issued as OutputOutcome, { intakeOpen: true, stopGeneration: 0, executionGeneration: 1 })).toBe("discard");
+  expect(w.ledger.frontDoorReplyRetention()).toMatchObject({ known: true, value: [{ closed: true }] });
+  w.ledger.close();
+  const restarted = await world({ path, dir: w.dir, clock: { now: end - 1 } });
+  expect(restarted.ledger.frontDoorSelfCandidate({ recipient: "front-door", candidateDigest: VECTOR.sha256 })).toEqual({ known: true, value: [] });
+  expect(await restarted.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
 
-  // 조각: 등록·송신은 기한 전에 끝났고, 묻기의 마지막 확인이 커밋하는 사이 정각이 된다.
+  // 조각: 등록·송신은 기한 전에 끝났고, 묻기의 마지막 확인이 커밋하는 사이 정각이 된다. 처음부터 정각에 시작한 묻기와 같은 답이다.
   const hook2 = { at: (_point: string) => {} };
-  const v = await world({ at: (point) => hook2.at(point) });
+  const path2 = tempPath();
+  const v = await world({ path: path2, at: (point) => hook2.at(point) });
   const t = input(v.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("synthetic"), expiresAt: end } });
   expect(await v.replies.answer(ask(t.jobId))).toMatchObject({ kind: "answered" });
   v.clock.now = end - 1;
@@ -563,9 +574,13 @@ test("송신 경계(마지막 장부 확인): 확인 트랜잭션을 기한 1ms 
     if (point === "frontdoor_reply_check:before_commit") v.clock.now = end;
   };
   const before = v.sent.length;
-  expect(await v.fetch(VECTOR.sha256)).toBeUndefined();
+  expect(await v.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
   hook2.at = () => {};
-  expect(v.sent.slice(before)).toEqual([]);
+  expect(v.sent.slice(before).map((e) => e.header.action)).toEqual(["candidate_chunk"]);
+  expect(v.ledger.frontDoorReplyRetention()).toMatchObject({ known: true, value: [{ closed: true }] });
+  v.ledger.close();
+  const reopened = await world({ path: path2, dir: v.dir, clock: { now: end - 1 } });
+  expect(await reopened.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
   // 같은 사례에서 기한 전에 끝나면 37바이트를 준다(위 거절이 기한 대조 때문임을 보인다).
   const hook3 = { at: (_point: string) => {} };
   const u = await world({ at: (point) => hook3.at(point) });
@@ -576,6 +591,85 @@ test("송신 경계(마지막 장부 확인): 확인 트랜잭션을 기한 1ms 
     if (point === "frontdoor_reply_check:before_commit") u.clock.now = end - 1;
   };
   expect(await u.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk", total: 37 });
+});
+
+test("송신 경계: 같은 digest의 등록이 둘이면 링크가 본 만료로 앞 등록만 닫고 같은 묻기에 다음 등록의 조각을 준다", async () => {
+  const hook = { at: (_point: string) => {} };
+  const w = await world({ at: (point) => hook.at(point) });
+  const end = NOW + 20;
+  const a = input(w.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("a"), expiresAt: end } });
+  const b = input(w.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("b"), expiresAt: end + HOUR } });
+  expect(await w.replies.answer(ask(a.jobId))).toMatchObject({ kind: "answered" });
+  expect(await w.replies.answer(ask(b.jobId))).toMatchObject({ kind: "answered" });
+  // 늦게 닫히는 b가 먼저다. b를 읽지 못하게 해 a가 처음 고른 조각이 되게 한다.
+  const kept = w.ledger.frontDoorReplyRetention();
+  if (!kept.known) throw new Error("보존 목록 모름");
+  const refB = kept.value.find((row) => row.inputJobId === b.jobId)?.ref as string;
+  w.clock.now = end - 1;
+  let checks = 0;
+  const made = createFileResultBackend({ dir: w.dir, maxRecordBytes: 64 * 1024 });
+  if (made.status !== "ok") throw new Error("backend");
+  const direct = made.backend;
+  let hidden = true;
+  w.fault.read = (key) => (hidden && key.endsWith(refB.slice("results/".length)) ? { status: "absent" } : direct.read(key));
+  // a의 마지막 확인이 커밋하는 사이 정각이 되고, 그 뒤로는 b를 읽을 수 있다.
+  hook.at = (point) => {
+    if (point !== "frontdoor_reply_check:before_commit") return;
+    checks += 1;
+    if (checks === 1) {
+      w.clock.now = end;
+      hidden = false;
+    }
+  };
+  expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk", total: 37 });
+  hook.at = () => {};
+  const after = w.ledger.frontDoorReplyRetention();
+  if (!after.known) throw new Error("보존 목록 모름");
+  expect(after.value.map((row) => [row.inputJobId, row.closed]).sort()).toEqual([[a.jobId, true], [b.jobId, false]].sort());
+});
+
+test("송신 경계의 시계 장애: 마지막 확인 뒤 봉하기 직전 시계만 무효이면 만료로 확정하지 않는다. 출력은 eligibility_unknown(다시 냄), 조각 묻기는 답하지 않음이고 등록은 열린 채다", async () => {
+  const hook = { at: (_point: string) => {} };
+  const w = await world({ at: (point) => hook.at(point) });
+  const s = input(w.ledger);
+  hook.at = (point) => {
+    if (point === "frontdoor_reply_check:before_commit") w.clock.now = Number.NaN;
+  };
+  const issued = await w.replies.answer(ask(s.jobId));
+  hook.at = () => {};
+  w.clock.now = NOW;
+  expect(issued).toMatchObject({ kind: "not_sent", reason: "eligibility_unknown" });
+  expect(w.sent).toEqual([]);
+  expect(retryStep(issued as OutputOutcome, { intakeOpen: true, stopGeneration: 0, executionGeneration: 1 })).toBe("resend");
+  expect(w.ledger.frontDoorReplyRetention()).toMatchObject({ known: true, value: [{ closed: false }] });
+  expect(await w.replies.answer(ask(s.jobId))).toMatchObject({ kind: "answered" });
+
+  hook.at = (point) => {
+    if (point === "frontdoor_reply_check:before_commit") w.clock.now = Number.NaN;
+  };
+  const before = w.sent.length;
+  expect(await w.fetch(VECTOR.sha256)).toBeUndefined();
+  hook.at = () => {};
+  w.clock.now = NOW;
+  expect(w.sent.slice(before)).toEqual([]);
+  expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk", total: 37 });
+});
+
+test("송신 경계: 링크가 본 만료의 닫힘을 장부가 적지 못하면 출력은 eligibility_unknown, 조각 묻기는 답하지 않는다", async () => {
+  const hook = { at: (_point: string) => {} };
+  const w = await world({ at: (point) => hook.at(point) });
+  const end = NOW + 20;
+  const s = input(w.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("synthetic"), expiresAt: end } });
+  expect(await w.replies.answer(ask(s.jobId))).toMatchObject({ kind: "answered" });
+  w.clock.now = end - 1;
+  hook.at = (point) => {
+    if (point === "frontdoor_reply_check:before_commit") w.clock.now = end;
+    if (point === "frontdoor_reply_expire:before_commit") throw new Error("주입한 실패");
+  };
+  const before = w.sent.length;
+  expect(await w.fetch(VECTOR.sha256)).toBeUndefined();
+  expect(w.sent.slice(before)).toEqual([]);
+  expect(w.notes.at(-1)).toEqual({ kind: "unknown", cause: "ledger" });
 });
 
 test("만료 정리: 정리기가 기한 경과를 판정하면 지우기 전에 닫힘 관측을 장부에 적는다. 지우기가 실패한 뒤 더 이른 시계로 다시 열어도 닫혀 있다", async () => {
@@ -618,6 +712,44 @@ test("만료 정리: 장부가 닫힘을 적지 않으면(장부 시각으로 �
   expect(sweepReplies(w.backend, { registered: list.value, now: end, orphanBefore: 0 }, { close: () => null })).toEqual({ status: "ok", deleted: [], failed: [ref], mismatched: [] });
   expect(sweepReplies(w.backend, { registered: list.value, now: end, orphanBefore: 0 }, { close: () => { throw new Error("장부 장애"); } })).toEqual({ status: "ok", deleted: [], failed: [ref], mismatched: [] });
   expect(files(w.dir).length).toBe(1);
+  expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk", total: 37 });
+});
+
+test("만료 정리: 폴더 동기화나 파일 목록 읽기가 실패해도 그 전에 본 만료의 닫힘은 장부에 적혀 있다. 더 이른 시계로 다시 열어도 본문 0바이트다", async () => {
+  for (const broken of ["sync", "keys"] as const) {
+    const path = tempPath();
+    const w = await world({ path });
+    const end = NOW + 20;
+    const s = input(w.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("synthetic"), expiresAt: end } });
+    expect(await w.replies.answer(ask(s.jobId))).toMatchObject({ kind: "answered" });
+    w.clock.now = end;
+    const list = w.ledger.frontDoorReplyRetention();
+    if (!list.known) throw new Error("보존 목록 모름");
+    const backend: ResultBackend = { ...w.backend, [broken]: () => ({ status: "unknown" }) };
+    expect({ broken, swept: sweepReplies(backend, { registered: list.value, now: end, orphanBefore: 0 }, ledgerReplyClosures(w.ledger)) }).toEqual({ broken, swept: { status: "unknown" } });
+    expect(w.ledger.frontDoorReplyRetention()).toMatchObject({ known: true, value: [{ closed: true }] });
+    expect(files(w.dir).length).toBe(1);
+    w.ledger.close();
+    const again = await world({ path, dir: w.dir, clock: { now: end - 1 } });
+    expect({ broken, piece: await again.fetch(VECTOR.sha256) }).toEqual({ broken, piece: { state: "unavailable" } });
+  }
+});
+
+test("후보 조회의 접수 문: 열려 있는데 정지 세대를 읽지 못하면(null) 세대 어긋남으로 보지 않고 답하지 않는다. 등록된 답 글의 다시 내기도 거두지 않고 모름이다", async () => {
+  const w = await world();
+  const s = input(w.ledger);
+  expect(await w.replies.answer(ask(s.jobId))).toMatchObject({ kind: "answered" });
+  w.gate.stop = null;
+  const before = w.sent.length;
+  expect(await w.fetch(VECTOR.sha256)).toBeUndefined();
+  expect(w.sent.slice(before)).toEqual([]);
+  expect(w.notes.at(-1)).toEqual({ kind: "unknown", cause: "gate" });
+  expect(await w.replies.answer(ask(s.jobId))).toEqual({ kind: "unknown", stage: "ledger" });
+  // 닫힌 문은 세대를 보지 않고 줄 수 없음이다.
+  w.gate.open = false;
+  expect(await w.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
+  w.gate.open = true;
+  w.gate.stop = 0;
   expect(await w.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk", total: 37 });
 });
 
@@ -681,6 +813,7 @@ test("고아 정리: 등록을 읽지 못하면 지우지 않는다(기한 정�
     frontDoorInputSource: (q: Parameters<Ledger["frontDoorInputSource"]>[0]) => l.frontDoorInputSource(q),
     frontDoorReplyCandidate: (q: Parameters<Ledger["frontDoorReplyCandidate"]>[0]) => l.frontDoorReplyCandidate(q),
     frontDoorSelfCandidateOpen: (q: Parameters<Ledger["frontDoorSelfCandidateOpen"]>[0]) => l.frontDoorSelfCandidateOpen(q),
+    closeExpiredFrontDoorReplies: (q: Parameters<Ledger["closeExpiredFrontDoorReplies"]>[0]) => l.closeExpiredFrontDoorReplies(q),
   };
   const unknown: ReplyLedger = { ...base, frontDoorReplyRefRegistered: () => ({ known: false, reason: "db_error" }) };
   const make = (ledger: ReplyLedger) => createReplyCandidates({ ledger, gate: w.intake, current: () => w.link, now: () => w.clock.now, random: { bytes: (n) => new Uint8Array(randomBytes(n)) }, backend: w.backend });

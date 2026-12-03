@@ -4,7 +4,8 @@
 //   min(등록 기한, 입력의 원문 만료) 전, 닫힘 관측 없음, 낸 출력의 두 세대 = 지금 세대, 낸 본문 = 등록 입력으로 다시 만든 본문일 때만
 //   결과 보관소의 v2 기록(readReply)을 준다. 조립의 접수 문(IntakeGate)이 열려 있고 그 정지 세대가 같아야 한다. 기한은 정각부터 닫히고,
 //   조각을 읽은 뒤 같은 판정을 한 번 더 하며, 그 판정이 쓴 기한(closesAt)을 조각과 함께 링크에 넘긴다. 링크는 봉하기 직전에 읽은
-//   issued_at이 그 기한 이상이면 싣지 않는다(마지막 판정이 걸린 시간도 기한 안에 든다).
+//   issued_at이 그 기한 이상이면 싣지 않는다(마지막 판정이 걸린 시간도 기한 안에 든다). 그 issued_at이 유효하면 링크가 조각의 expired를
+//   불러 이 모듈이 그 등록의 닫힘을 장부에 적은 뒤 같은 묻기를 다시 판정한다(다음 등록, 작업자 갈래, 없으면 unavailable).
 // - 작업자 갈래(장부 frontDoorCandidateRef): 이 현관에 낸 출력(자체 등록이 달린 출력 제외)의 후보 digest와 같은 digest의 결과 보고 자리.
 //   보관 기한은 새로 정하지 않는다(D-80 미정): 결과 보관소에 남아 있는 동안만 주고, 보관소의 지우기가 지우면 unavailable이다. 그래서
 //   판정 포트(ReadGate)는 보관된 것을 늘 읽을 수 있다고 답한다.
@@ -28,12 +29,15 @@ export const CANDIDATE_FETCH_MAX_PER_WINDOW = 128;
 
 const FRONT_DOOR = "front-door";
 
-export type CandidateLedger = Pick<Ledger, "frontDoorCandidateRef" | "frontDoorSelfCandidate" | "frontDoorSelfCandidateOpen">;
+export type CandidateLedger = Pick<Ledger, "frontDoorCandidateRef" | "frontDoorSelfCandidate" | "frontDoorSelfCandidateOpen" | "closeExpiredFrontDoorReplies">;
 
-// 접수 문 읽기. 던지면 null(판정 불능)이다: 닫힘으로 바꾸면 줄 수 있는 후보를 unavailable로 확정한다.
-function gateOf(gate: IntakeGate): { open: boolean; stop: number | null } | null {
+// 접수 문 읽기. 던지거나, 열려 있는데 정지 세대를 읽지 못하면(null) null(판정 불능)이다: 닫힘이나 세대 어긋남으로 바꾸면 줄 수 있는
+// 후보를 unavailable로 확정한다. 닫힌 문은 세대를 보지 않는다.
+function gateOf(gate: IntakeGate): { open: false } | { open: true; stop: number } | null {
   try {
-    return { open: gate.intakeOpen() === true, stop: gate.stopGeneration() };
+    if (gate.intakeOpen() !== true) return { open: false };
+    const stop = gate.stopGeneration();
+    return Number.isSafeInteger(stop) ? { open: true, stop: stop as number } : null;
   } catch {
     return null;
   }
@@ -95,10 +99,15 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
     if (gate === null) return "gate";
     return gate.open && gate.stop === again.value.stopGeneration ? again.value.closesAt : false;
   };
+  // 링크가 봉하기 직전에 유효한 시각(observedAt)으로 이 등록의 기한이 지났음을 봤다. 닫힘을 장부에 커밋했다고 읽힐 때만 true다.
+  const expire = (jobId: string, observedAt: number): boolean => {
+    const read = deps.ledger.closeExpiredFrontDoorReplies({ recipient: FRONT_DOOR, jobIds: [jobId], observedAt });
+    return read.known && read.value.includes(jobId);
+  };
   // 자체 갈래. null이면 이 갈래로는 줄 수 없음(작업자 갈래를 본다), 문자열이면 답하지 않는다(그 갈래의 모름).
   // 같은 digest의 등록이 여럿이면 늦게 닫히는 차례로 본다. 한 등록으로 줄 수 없음(파일 없음, 다른 입력의 기록, 기한, 낸 본문의 입력이
   // 등록과 다름, 접수 닫힘)이면 다음 등록을 본다. 손상·장애는 다음으로 넘어가지 않고 답하지 않는다.
-  const selfPiece = (candidateDigest: string, offset: number): { answer: CandidateAnswer; closesAt: number | null } | null | "ledger" | "clock" | "gate" => {
+  const selfPiece = (candidateDigest: string, offset: number): { answer: CandidateAnswer; closesAt: number | null; jobId: string } | null | "ledger" | "clock" | "gate" => {
     const found = deps.ledger.frontDoorSelfCandidate({ recipient: FRONT_DOOR, candidateDigest });
     if (!found.known) return found.reason === "clock_unavailable" ? "clock" : "ledger";
     if (found.value.length === 0) return null;
@@ -122,58 +131,76 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
         maxContentBytes: limits.CANDIDATE_MAX_BYTES,
       });
       if (answer.status === "unavailable") continue;
-      if (answer.status !== "ok") return { answer, closesAt: null };
+      if (answer.status !== "ok") return { answer, closesAt: null, jobId: self.jobId };
       const open = stillOpen(self);
-      if (typeof open === "number") return { answer, closesAt: open };
+      if (typeof open === "number") return { answer, closesAt: open, jobId: self.jobId };
       if (open !== false) return open;
     }
     return null;
   };
+  // 묻기 하나의 판정(묻기 상한은 부르는 쪽이 센다). 자체 갈래의 조각에는 링크가 기한 경과를 봤을 때 부를 다시 판정(expired)을 단다:
+  // 닫힘을 커밋한 뒤 같은 판정을 다시 해 다른 등록이나 작업자 갈래, 없으면 unavailable을 낸다. 커밋하지 못하면 답하지 않는다.
+  const decide = (candidateDigest: string, offset: number): CandidateReply | undefined => {
+    const found = selfPiece(candidateDigest, offset);
+    if (found === "ledger" || found === "clock" || found === "gate") {
+      note({ kind: "unknown", cause: found });
+      return undefined;
+    }
+    const self = found === null ? null : found.answer;
+    if (found !== null && found.answer.status === "ok" && found.closesAt !== null) {
+      const jobId = found.jobId;
+      return {
+        state: "chunk",
+        total: found.answer.total,
+        chunk_b64url: Buffer.from(found.answer.bytes).toString("base64url"),
+        closesAt: found.closesAt,
+        expired: (observedAt) => {
+          if (!expire(jobId, observedAt)) {
+            note({ kind: "unknown", cause: "ledger" });
+            return undefined;
+          }
+          return decide(candidateDigest, offset);
+        },
+      };
+    }
+    if (self !== null && self.status === "invalid") return { state: "unavailable" };
+    if (self !== null && self.status !== "unavailable") {
+      note({ kind: "unknown", cause: self.status === "corrupt" ? "corrupt" : "store" });
+      return undefined;
+    }
+    let ledgerUnknown = false;
+    const answer = readCandidate(
+      {
+        backend: deps.backend,
+        gate: STORED_IS_READABLE,
+        candidates: {
+          candidate: (digest) => {
+            const read = deps.ledger.frontDoorCandidateRef({ recipient: FRONT_DOOR, candidateDigest: digest });
+            if (!read.known) ledgerUnknown = true;
+            return read.known ? { known: true, value: read.value } : read;
+          },
+        },
+      },
+      {
+        digest: candidateDigest,
+        offset,
+        length: limits.CANDIDATE_CHUNK_MAX_BYTES,
+        maxChunkBytes: limits.CANDIDATE_CHUNK_MAX_BYTES,
+        maxContentBytes: limits.CANDIDATE_MAX_BYTES,
+      },
+    );
+    if (answer.status === "ok") {
+      return { state: "chunk", total: answer.total, chunk_b64url: Buffer.from(answer.bytes).toString("base64url") };
+    }
+    // invalid는 물은 위치가 내용 밖이다(계약 해석기가 digest·위치의 꼴은 이미 보았다). 낸 후보라도 그 위치의 조각은 없으므로 줄 수 없음이다.
+    if (answer.status === "unavailable" || answer.status === "invalid") return { state: "unavailable" };
+    note({ kind: "unknown", cause: answer.status === "corrupt" ? "corrupt" : ledgerUnknown ? "ledger" : "store" });
+    return undefined;
+  };
   return {
     piece(candidateDigest: string, offset: number): CandidateReply | undefined {
       if (!admit()) return undefined;
-      const found = selfPiece(candidateDigest, offset);
-      if (found === "ledger" || found === "clock" || found === "gate") {
-        note({ kind: "unknown", cause: found });
-        return undefined;
-      }
-      const self = found === null ? null : found.answer;
-      if (found !== null && found.answer.status === "ok" && found.closesAt !== null) {
-        return { state: "chunk", total: found.answer.total, chunk_b64url: Buffer.from(found.answer.bytes).toString("base64url"), closesAt: found.closesAt };
-      }
-      if (self !== null && self.status === "invalid") return { state: "unavailable" };
-      if (self !== null && self.status !== "unavailable") {
-        note({ kind: "unknown", cause: self.status === "corrupt" ? "corrupt" : "store" });
-        return undefined;
-      }
-      let ledgerUnknown = false;
-      const answer = readCandidate(
-        {
-          backend: deps.backend,
-          gate: STORED_IS_READABLE,
-          candidates: {
-            candidate: (digest) => {
-              const read = deps.ledger.frontDoorCandidateRef({ recipient: FRONT_DOOR, candidateDigest: digest });
-              if (!read.known) ledgerUnknown = true;
-              return read.known ? { known: true, value: read.value } : read;
-            },
-          },
-        },
-        {
-          digest: candidateDigest,
-          offset,
-          length: limits.CANDIDATE_CHUNK_MAX_BYTES,
-          maxChunkBytes: limits.CANDIDATE_CHUNK_MAX_BYTES,
-          maxContentBytes: limits.CANDIDATE_MAX_BYTES,
-        },
-      );
-      if (answer.status === "ok") {
-        return { state: "chunk", total: answer.total, chunk_b64url: Buffer.from(answer.bytes).toString("base64url") };
-      }
-      // invalid는 물은 위치가 내용 밖이다(계약 해석기가 digest·위치의 꼴은 이미 보았다). 낸 후보라도 그 위치의 조각은 없으므로 줄 수 없음이다.
-      if (answer.status === "unavailable" || answer.status === "invalid") return { state: "unavailable" };
-      note({ kind: "unknown", cause: answer.status === "corrupt" ? "corrupt" : ledgerUnknown ? "ledger" : "store" });
-      return undefined;
+      return decide(candidateDigest, offset);
     },
   };
 }

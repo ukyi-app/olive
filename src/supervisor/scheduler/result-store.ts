@@ -709,7 +709,8 @@ function pendingReplyHead(backend: ResultBackend, key: string, slot: string): Re
 // - 장부에 아직 닫힘이 없는 등록(closed가 아니고 closesAt이 now 이하)은 지우기 요청 전에 closures로 만료 관측을 적고, 장부가 닫혔다고
 //   낸 것만 지운다. 함정: 관측 없이 파일만 지웠다가 지우기가 실패하면, 더 이른 시각으로 다시 연 장부가 그 등록을 열린 것으로 읽고 남은
 //   파일을 준다. 등록된 답 글은 이 길로만 지운다(머리의 기한으로 지우지 않는다).
-// - 시작할 때 보관소를 내린다(sync). 앞선 정리가 이름을 지운 뒤 폴더를 내리지 못했으면 그 이름은 목록에 없어 다시 지울 수 없다.
+// - 만료 관측은 보관소의 어떤 I/O(sync·목록·지우기)보다 먼저 적는다. 그 I/O가 실패해 unknown으로 끝나도 본 만료는 장부에 남는다.
+// - 그다음 보관소를 내린다(sync). 앞선 정리가 이름을 지운 뒤 폴더를 내리지 못했으면 그 이름은 목록에 없어 다시 지울 수 없다.
 //   내리지 못하면 unknown이다.
 // - 등록되지 않은 답 글은 머리를 해석한 것(reply)만 지운다. 최종 이름 없이 임시 사본만 남은 답 글도 같은 조건이다. 머리를 못 읽은
 //   기록은 sweepStored의 unverified가 드러낸다.
@@ -733,20 +734,7 @@ export function sweepReplies(backend: ResultBackend, input: ReplySweepInput, clo
     if (entry.closed) closed.set(entry.ref, entry.jobId);
     else if (entry.closesAt <= input.now) expiring.set(entry.jobId, entry.ref);
   }
-  if (typeof backend.sync === "function") {
-    let synced: unknown;
-    try {
-      synced = backend.sync();
-    } catch {
-      synced = null;
-    }
-    if (!isPlainObject(synced) || synced.status !== "ok") return { status: "unknown" };
-  }
-  const listed = listStored(backend);
-  if (listed.status !== "ok") return { status: "unknown" };
-  const deleted: string[] = [];
   const failed: string[] = [];
-  const mismatched: string[] = [];
   // 지우기 요청 전에 만료 관측을 장부에 적는다. 장부가 닫혔다고 낸 등록만 지우고, 나머지는 지우지 않고 failed로 남긴다.
   if (expiring.size > 0) {
     let confirmed: unknown;
@@ -761,6 +749,19 @@ export function sweepReplies(backend: ResultBackend, input: ReplySweepInput, clo
       else failed.push(ref);
     }
   }
+  if (typeof backend.sync === "function") {
+    let synced: unknown;
+    try {
+      synced = backend.sync();
+    } catch {
+      synced = null;
+    }
+    if (!isPlainObject(synced) || synced.status !== "ok") return { status: "unknown" };
+  }
+  const listed = listStored(backend);
+  if (listed.status !== "ok") return { status: "unknown" };
+  const deleted: string[] = [];
+  const mismatched: string[] = [];
   const slotOfRef = (ref: string) => (REF.exec(ref) as RegExpExecArray)[1] as string;
   const drop = (ref: string, quietWhenAbsent: boolean) => {
     const removed = removeSlot(backend, slotOfRef(ref));

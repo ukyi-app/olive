@@ -9,8 +9,9 @@
 //    장부 쓰기와 문 사이에 조립의 래치가 닫혔을 수 있어 장부의 허가만 믿지 않는다.
 // 2a. 자체 후보 등록을 실은 답 글(attempt.self)은 그 등록이 지금 장부 시각으로도 열려 있는지 다시 본다(selfOpen). 장부 쓰기가 걸린 사이
 //    입력의 기한이 지났을 수 있다. 닫혔으면 input_closed, 확인하지 못하면 eligibility_unknown으로 싣지 않는다. 열려 있으면 그 확인이 쓴
-//    기한(closesAt)을 링크에 넘겨, 봉하기 직전에 읽은 issued_at이 그 기한 이상이면 싣지 않는다(input_closed). 확인 트랜잭션 자체가
-//    걸린 시간도 기한 안에 든다.
+//    기한(closesAt)을 링크에 넘겨, 봉하기 직전에 읽은 issued_at이 그 기한 이상이면 싣지 않는다. 확인 트랜잭션 자체가 걸린 시간도 기한
+//    안에 든다. 링크가 유효한 시각으로 만료를 보면 그 닫힘을 장부에 커밋(selfExpired)한 뒤에만 input_closed이고, 시계가 무효이거나
+//    커밋하지 못하면 eligibility_unknown이다(다시 낼 수 있다).
 // 3. 봉하기·싣기: 지금 링크(current)의 sendOutput. 봉투의 body_digest가 장부에 적은 request_digest와 같을 때만 싣는다.
 // 4. 바로 답(job_status) 반영. 게시의 확정 답이면 확정과 PR 번호를 settleFrontDoorPublication 한 번으로 적는다. 답을 잃으면(시간 초과·
 //    끊김·답 거절, 또는 싣지 못함) 같은 job_id·request_digest로 job_lookup을 한 번 하고 같은 길로 반영한다.
@@ -35,7 +36,7 @@ import type {
 import type { FrontDoorSelfCandidateInput, Ledger } from "../../ledger/index.ts";
 import type { Random } from "../dispatch/ports.ts";
 import type { IntakeGate } from "./effects.ts";
-import { type FrontDoorLink, SendDeadlinePassed } from "./link.ts";
+import { type FrontDoorLink, SendDeadlinePassed, SendDeadlineUnknown } from "./link.ts";
 
 const FRONT_DOOR = "front-door";
 
@@ -95,6 +96,8 @@ export interface OutputDeps {
   // 자체 후보 등록(attempt.self)을 실은 출력의 마지막 자격 확인. 장부에 적은 뒤 싣기 직전에 부른다. 없으면 그런 출력은 싣지 않는다.
   // 열려 있으면 그 등록이 닫히는 시각(closesAt, Unix epoch 밀리초)을 낸다.
   readonly selfOpen?: (attempt: OutputAttempt) => SelfOpen;
+  // 링크가 봉하기 직전에 유효한 시각(observedAt)으로 그 등록의 기한이 지났음을 봤을 때, 그 닫힘을 장부에 커밋한다. 커밋했으면 true.
+  readonly selfExpired?: (attempt: OutputAttempt, observedAt: number) => boolean;
 }
 
 export type SelfOpen = { readonly state: "open"; readonly closesAt: number } | { readonly state: "closed" | "unknown" };
@@ -159,6 +162,14 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
     const action = attempt.job.action;
     const candidate = action === "progress_update" ? null : (attempt.body.candidate_digest as string);
     const publication = action === "publication_candidate" ? { runId: attempt.body.run_id as string | null } : null;
+    // 시계를 읽지 못하면 적지 않고 다시 낼 수 있는 결과로 끝낸다. 장부 입력 검사(ledger_input)로 넘기면 같은 본문을 영구히 버린다.
+    let now: number;
+    try {
+      now = deps.now();
+    } catch {
+      now = Number.NaN;
+    }
+    if (!Number.isSafeInteger(now) || now <= 0) return "clock_unavailable";
     let written: ReturnType<OutputLedger["recordFrontDoorOutput"]>;
     try {
       written = deps.ledger.recordFrontDoorOutput({
@@ -170,7 +181,7 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
         stopGeneration: attempt.stopGeneration,
         executionGeneration: attempt.executionGeneration,
         publication,
-        now: deps.now(),
+        now,
         ...(attempt.self !== undefined ? { selfCandidate: attempt.self } : {}),
       });
     } catch {
@@ -252,10 +263,16 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
     if (link !== undefined) {
       let sent: LookupOutcome;
       try {
-        sent = await link.sendOutput({ ...attempt.job }, attempt.body, closesAt === undefined ? undefined : { closesAt });
+        sent = await link.sendOutput(
+          { ...attempt.job },
+          attempt.body,
+          closesAt === undefined ? undefined : { closesAt, expire: (observedAt) => deps.selfExpired?.(attempt, observedAt) === true },
+        );
       } catch (error) {
-        // 마지막 확인이 쓴 기한이 봉하기 직전에 지났다. 실리지 않았고 입력은 닫혔다.
+        // 마지막 확인이 쓴 기한이 봉하기 직전에 지났고 그 닫힘을 장부에 적었다. 실리지 않았고 입력은 닫혔다.
         if (error instanceof SendDeadlinePassed) return { kind: "not_sent", attempt, reason: "input_closed" };
+        // 봉하기 직전의 시계가 무효이거나 본 만료를 적지 못했다. 실리지 않았고 자격은 모른다(다시 낼 수 있다).
+        if (error instanceof SendDeadlineUnknown) return { kind: "not_sent", attempt, reason: "eligibility_unknown" };
         // 계약이 봉하기를 거절했다(본문의 꼴). 실리지 않았다.
         return { kind: "not_sent", attempt, reason: "seal_refused" };
       }

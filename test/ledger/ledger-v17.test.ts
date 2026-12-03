@@ -5,6 +5,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { type FrontDoorInputSubmitInput, type FrontDoorSelfCandidate, type Ledger, LedgerInputError, loadMigrations, openLedger } from "../../src/ledger/index.ts";
+import { createSharedClock } from "../../src/supervisor/runtime/shared-clock.ts";
 import { clock, digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath } from "./helpers.ts";
 
 const FILE = "0017-frontdoor-reply-candidates.sql";
@@ -569,4 +570,45 @@ test("닫힘 관측: 장부 시각으로 기한 정각에 본 닫힘은 남아, 
     expect(() => db.run("INSERT OR REPLACE INTO frontdoor_reply_closures (recipient, job_id, closed_at) SELECT recipient, job_id, closed_at + 1 FROM frontdoor_reply_closures")).toThrow("frontdoor_reply_closure_unproven");
   });
   expect(rows(path, "SELECT COUNT(*) AS n FROM frontdoor_reply_closures")).toEqual([{ n: 1 }]);
+});
+
+test("만료 관측: 조회가 읽기에서 유효한 시각으로 만료를 본 뒤 쓰기 안의 시각만 무효이면 그 닫힘을 적고 clock_unavailable이다. 더 이른 시계로 다시 열어도 열린 등록이 없다", () => {
+  const path = tempPath();
+  const end = NOW + HOUR;
+  let next: number[] = [];
+  const shared = createSharedClock({ now: () => next.shift() ?? NOW });
+  const l = ready(open(path, { clock: () => shared.now() }));
+  const s = input(l);
+  must(l.recordFrontDoorOutput(output(l, self(s))));
+  next = [end, Number.NaN];
+  expect(selfAll(l)).toEqual({ known: false, reason: "clock_unavailable" });
+  expect(l.frontDoorReplyRetention()).toMatchObject({ known: true, value: [{ closed: true }] });
+  l.close();
+  const restarted = ready(open(path, { clock: () => end - 1 }));
+  expect(selfAll(restarted)).toEqual({ known: true, value: [] });
+  restarted.close();
+});
+
+test("만료 관측(closeExpiredFrontDoorReplies): 부르는 쪽이 유효한 시계로 본 시각(observedAt)과 장부 시각 중 늦은 쪽으로 닫고, 장부 시각만 무효이면 observedAt으로 확정되는 닫힘만 적고 clock_unavailable이다. 열린 등록은 닫지 않는다", () => {
+  let at = NOW;
+  const l = ready(open(tempPath(), { clock: () => at }));
+  const early = input(l, { sourceRef: { ref: `source-store/${id()}`, digest: digest("early"), expiresAt: NOW + 10 } });
+  const late = input(l);
+  const outEarly = output(l, self(early));
+  const outLate = output(l, self(late));
+  must(l.recordFrontDoorOutput(outEarly));
+  must(l.recordFrontDoorOutput(outLate));
+  const jobIds = [outEarly.jobId, outLate.jobId];
+  // 장부 시각으로는 아직 열려 있다.
+  at = NOW + 9;
+  expect(l.closeExpiredFrontDoorReplies({ recipient: "front-door", jobIds })).toEqual({ known: true, value: [] });
+  at = Number.NaN;
+  expect(l.closeExpiredFrontDoorReplies({ recipient: "front-door", jobIds })).toEqual({ known: false, reason: "clock_unavailable" });
+  expect(l.frontDoorReplyRetention()).toMatchObject({ known: true, value: [{ closed: false }, { closed: false }] });
+  expect(l.closeExpiredFrontDoorReplies({ recipient: "front-door", jobIds, observedAt: NOW + 10 })).toEqual({ known: false, reason: "clock_unavailable" });
+  at = NOW + 9;
+  expect(l.closeExpiredFrontDoorReplies({ recipient: "front-door", jobIds, observedAt: NOW + 10 })).toEqual({ known: true, value: [outEarly.jobId] });
+  const kept = l.frontDoorReplyRetention();
+  if (!kept.known) throw new Error("보존 목록 모름");
+  expect(kept.value.map((row) => [row.jobId, row.closed]).sort()).toEqual([[outEarly.jobId, true], [outLate.jobId, false]].sort());
 });

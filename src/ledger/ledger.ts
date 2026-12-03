@@ -5750,7 +5750,15 @@ export class Ledger {
 
   // 자체 후보 판정의 공통 틀. 닫힘 관측을 적을 수 있게 쓰기 트랜잭션(continue: 닫는 쪽 기록이라 장부 실패 뒤에도 시도한다)이고, 판정
   // 시각은 그 트랜잭션 안에서 읽은 장부 시각이다. 무효 시각이면 clock_unavailable(모름)이고 고장으로 표시하지 않는다.
-  #selfCandidateWrite<T>(point: string, empty: T, judge: (at: number) => T): Read<T> | { known: false; reason: "clock_unavailable" } {
+  // trusted는 부르는 쪽이 이 트랜잭션 전에 유효한 시계로 본 시각이다. 판정은 그 시각과 트랜잭션 안의 시각 중 늦은 쪽으로 한다. 트랜잭션
+  // 안의 시각만 무효이면 그 시각으로 확정되는 닫힘(persist)만 적고 clock_unavailable이다: 앞서 본 만료를 잃으면 더 이른 시계로 다시
+  // 연 장부가 그 등록을 열린 것으로 읽는다.
+  #selfCandidateWrite<T>(
+    point: string,
+    empty: T,
+    judge: (at: number) => T,
+    trusted?: { readonly at: number; readonly persist: (at: number) => void },
+  ): Read<T> | { known: false; reason: "clock_unavailable" } {
     if (this.#closed) return { known: false, reason: "closed" };
     if (!this.#replyCandidates) return this.#read(() => empty);
     let clockBad = false;
@@ -5758,9 +5766,10 @@ export class Ledger {
       const at = this.#validClock();
       if (at === null) {
         clockBad = true;
+        trusted?.persist(trusted.at);
         return { value: empty };
       }
-      return { value: judge(at) };
+      return { value: judge(trusted === undefined ? at : Math.max(at, trusted.at)) };
     });
     if (clockBad) return { known: false, reason: "clock_unavailable" };
     if ("ok" in written) return { known: false, reason: this.#broken ?? "db_error" };
@@ -5784,6 +5793,7 @@ export class Ledger {
     if (this.#closed) return { known: false, reason: "closed" };
     if (!this.#replyCandidates) return this.#read(() => [] as FrontDoorSelfCandidate[]);
     let clockBad = false;
+    let seenAt = 0;
     const seen = this.#read((): FrontDoorSelfCandidate[] | "write" => {
       const any = this.#db.query("SELECT 1 AS hit FROM frontdoor_reply_candidates WHERE recipient = ? AND candidate_digest = ? LIMIT 1").get(recipient, candidate);
       if (any === null || any === undefined) return [];
@@ -5792,11 +5802,16 @@ export class Ledger {
         clockBad = true;
         return [];
       }
+      seenAt = at;
       return this.#hasUnrecordedExpiry(at, where, params) ? "write" : this.#selectOpenSelfCandidates(at, where, params);
     });
     if (clockBad) return { known: false, reason: "clock_unavailable" };
     if (!seen.known || seen.value !== "write") return seen as FrontDoorSelfCandidateRead;
-    return this.#selfCandidateWrite("frontdoor_reply_lookup", [] as FrontDoorSelfCandidate[], (at) => this.#openSelfCandidates(at, where, params));
+    // 읽기에서 본 시각(seenAt)으로 이미 만료가 확정됐다. 쓰기 안의 시각이 무효여도 그 닫힘은 적는다.
+    return this.#selfCandidateWrite("frontdoor_reply_lookup", [] as FrontDoorSelfCandidate[], (at) => this.#openSelfCandidates(at, where, params), {
+      at: seenAt,
+      persist: (at) => this.#closeExpiredReplies(at, where, params),
+    });
   }
 
   // 등록 하나(출력 job_id)의 같은 판정. 송신 경계의 마지막 확인(조각을 봉하기 직전, 등록된 답 글을 싣기 직전)이 쓴다. 묻기 횟수와
@@ -5808,28 +5823,38 @@ export class Ledger {
     return this.#selfCandidateWrite("frontdoor_reply_check", null as FrontDoorSelfCandidate | null, (at) => this.#openSelfCandidates(at, "c.recipient = ? AND c.job_id = ?", [recipient, jobId])[0] ?? null);
   }
 
-  // 정리기가 기한이 지났다고 본 등록(출력 job_id)의 만료 관측을 지우기 요청 전에 적는다. 트랜잭션 안의 장부 시각으로 min(등록 기한, 지금
-  // 원문 만료)가 지난 등록에 닫힘 관측을 적고, 닫힌(잊음 또는 닫힘 관측) 등록의 job_id만 낸다. 아직 열린 등록과 모르는 job_id는 내지
-  // 않는다. 정리기는 낸 것만 지운다: 관측 없이 파일만 지웠다가 지우기가 실패하면, 더 이른 시각으로 다시 연 장부가 그 등록을 열린
-  // 것으로 읽어 남은 파일을 준다. 닫는 쪽 기록이라 장부 실패 뒤에도 시도한다(continue).
-  closeExpiredFrontDoorReplies(query: { jobIds: readonly string[] }): Read<string[]> | { known: false; reason: "clock_unavailable" } {
-    const v = exact(query, ["jobIds"], "closeExpiredFrontDoorReplies");
+  // 기한이 지났다고 본 등록(출력 job_id)의 만료 관측을 응답·파일 I/O 전에 적는다. 정리기(지우기 요청 전)와 송신 경계(봉하기 직전에 기한
+  // 경과를 본 링크)가 부른다. 트랜잭션 안의 장부 시각으로 min(등록 기한, 지금 원문 만료)가 지난 등록에 닫힘 관측을 적고, 닫힌(잊음 또는
+  // 닫힘 관측) 등록의 job_id만 낸다. 아직 열린 등록과 모르는 job_id는 내지 않는다. observedAt은 부르는 쪽이 유효한 시계로 본 시각이고,
+  // 판정은 그 시각과 장부 시각 중 늦은 쪽으로 한다. 장부 시각만 무효이면 observedAt으로 확정되는 닫힘만 적고 clock_unavailable이다.
+  // 함정: 관측 없이 파일만 지우거나 답만 막으면, 더 이른 시각으로 다시 연 장부가 그 등록을 열린 것으로 읽어 남은 파일을 준다. 닫는 쪽
+  // 기록이라 장부 실패 뒤에도 시도한다(continue). 조건에 recipient를 넣어 등록·닫힘 표의 복합 기본 키로 찾는다(등록 수만큼 훑지 않게).
+  closeExpiredFrontDoorReplies(query: { recipient: string; jobIds: readonly string[]; observedAt?: number }): Read<string[]> | { known: false; reason: "clock_unavailable" } {
+    const v = exact(query, ["recipient", "jobIds", "observedAt"], "closeExpiredFrontDoorReplies");
+    const recipient = oneOf(v.recipient, FRONTDOOR_PARTIES, "recipient");
     if (!Array.isArray(v.jobIds)) throw new LedgerInputError("jobIds: 배열이 아니다");
     const jobIds = [...new Set((v.jobIds as unknown[]).map((jobId) => str(jobId, UUID, "jobIds")))];
-    return this.#selfCandidateWrite("frontdoor_reply_expire", [] as string[], (at) => {
-      const closed: string[] = [];
-      for (const jobId of jobIds) {
-        this.#closeExpiredReplies(at, "c.job_id = ?", [jobId]);
-        const row = this.#db
-          .query(
-            `SELECT 1 AS hit FROM frontdoor_reply_candidates c JOIN inputs i ON i.request_id = c.input_job_id
-             WHERE c.job_id = ? AND (i.source_forgotten <> 0 OR EXISTS (SELECT 1 FROM frontdoor_reply_closures k WHERE k.recipient = c.recipient AND k.job_id = c.job_id)) LIMIT 1`,
-          )
-          .get(jobId);
-        if (row !== null && row !== undefined) closed.push(jobId);
-      }
-      return closed;
-    });
+    const observedAt = v.observedAt === undefined ? undefined : time(v.observedAt, "observedAt");
+    const where = "c.recipient = ? AND c.job_id = ?";
+    const closeAll = (at: number) => {
+      for (const jobId of jobIds) this.#closeExpiredReplies(at, where, [recipient, jobId]);
+    };
+    return this.#selfCandidateWrite(
+      "frontdoor_reply_expire",
+      [] as string[],
+      (at) => {
+        closeAll(at);
+        const confirm = this.#db.query(
+          `SELECT 1 AS hit FROM frontdoor_reply_candidates c JOIN inputs i ON i.request_id = c.input_job_id
+           WHERE ${where} AND (i.source_forgotten <> 0 OR EXISTS (SELECT 1 FROM frontdoor_reply_closures k WHERE k.recipient = c.recipient AND k.job_id = c.job_id)) LIMIT 1`,
+        );
+        return jobIds.filter((jobId) => {
+          const row = confirm.get(recipient, jobId);
+          return row !== null && row !== undefined;
+        });
+      },
+      observedAt === undefined ? undefined : { at: observedAt, persist: closeAll },
+    );
   }
 
   // 저장 참조 하나를 가리키는 등록이 있는가(어느 호출의 것이든, 다른 표와 잇지 않는 등록 표 하나의 읽기). 장부가 적지 않은 출력의

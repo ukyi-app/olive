@@ -248,6 +248,27 @@ test("정책이 어긋난 링크에는 출력 효과를 싣지 않는다: 인사
   expect(w.sent.map((e) => e.header.action)).not.toContain("reply_candidate");
 });
 
+test("시계 장애: 장부 쓰기 직전에 시계를 읽지 못하면 장부에 적지 않고 clock_unavailable이다. 버리지 않고 다시 낸다(new_job)", async () => {
+  let writes = 0;
+  const ledger = {
+    recordFrontDoorOutput: () => {
+      writes += 1;
+      throw new Error("불리면 안 된다");
+    },
+    settleFrontDoorPublication: () => {
+      throw new Error("불리면 안 된다");
+    },
+    runEpoch: () => ({ known: true as const, value: 1 }),
+  } as unknown as Parameters<typeof createFrontDoorOutputs>[0]["ledger"];
+  for (const broken of [() => Number.NaN, () => { throw new Error("시계 장애"); }]) {
+    const outputs = createFrontDoorOutputs({ ledger, gate: { intakeOpen: () => true, stopGeneration: () => 0 }, current: () => undefined, now: broken, random: { bytes: (n) => new Uint8Array(randomBytes(n)) } });
+    const outcome = await outputs.issue({ action: "progress_update", fields: { run_id: id(), seq: 1, phase: "started" } } as unknown as OutputDraft);
+    expect(outcome).toMatchObject({ kind: "not_recorded", reason: "clock_unavailable" });
+    expect(retryStep(outcome, { intakeOpen: true, stopGeneration: 0, executionGeneration: 1 })).toBe("new_job");
+  }
+  expect(writes).toBe(0);
+});
+
 test("다시 낼 때의 규칙(retryStep): 같은 본문이 늘 같은 거절을 받는 실패는 세대·접수가 그대로여도 버린다", () => {
   const attempt: OutputAttempt = { job: { job_id: id(), action: "reply_candidate", request_digest: digest("본문") }, body: {}, stopGeneration: 3, executionGeneration: 2 };
   const same = { intakeOpen: true, stopGeneration: 3, executionGeneration: 2 };
@@ -388,9 +409,32 @@ test("정적 시험의 회귀 표본: 메서드를 호출식 밖으로 꺼내면
     "export function a(o: any, f: (x: unknown) => void) { f(o.recordFrontDoorOutput); }",
     'export function a(o: any) { const w = o["recordFrontDoorOutput"]; w(1); }',
     'import { recordFrontDoorOutput as w } from "./x.ts";\nexport const b = w(1);',
+    'export function a(o: any) { const key = "recordFrontDoorOutput" as const; const w = o[key].bind(o); w(1); return w(2); }',
+    'export function a(o: any) { const name = "recordFrontDoorOutput"; return [o[name](1), o[name](2)]; }',
+    'export function a(o: any) { return label(o, "recordFrontDoorOutput"); }\nfunction label(...a: unknown[]) { return a; }',
   ]) {
     expect({ extracted, found: extractedUses(extracted, name).length > 0 }).toEqual({ extracted, found: true });
   }
+});
+
+test("정적 시험의 회귀 표본: 실제 송신기 원문의 장부 쓰기 호출을 문자열 상수로 꺼내 두 번 부르는 것으로 바꾸면 꺼낸 자리로 잡는다(쓰임 수는 그대로라 수만으로는 못 잡는다)", async () => {
+  const name = "recordFrontDoorOutput";
+  const source = await Bun.file("src/supervisor/frontdoor/outputs.ts").text();
+  const call = "written = deps.ledger.recordFrontDoorOutput({";
+  expect(source.split(call)).toHaveLength(2);
+  const twice = source.replace(
+    call,
+    `const key = "recordFrontDoorOutput" as const;
+      const write = deps.ledger[key].bind(deps.ledger);
+      const again = (i: Parameters<typeof write>[0]) => {
+        write(i);
+        return write(i);
+      };
+      written = again({`,
+  );
+  expect(symbolUses(twice, name)).toBe(symbolUses(source, name));
+  expect(extractedUses(source, name)).toEqual([]);
+  expect(extractedUses(twice, name).length).toBeGreaterThan(0);
 });
 
 test("정적 시험의 회귀 표본: 별칭 import 호출, 정의 파일 안 두 번째 호출, 구조 분해 별칭은 쓰임 수를 바꾸고, 타입만 쓴 것은 세지 않는다", () => {

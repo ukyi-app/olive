@@ -55,7 +55,8 @@ export type ReplyOutcome =
   | { readonly kind: "withheld"; readonly reason: "generation_changed" | "input_closed" | "stored_unavailable" }
   | OutputOutcome;
 
-export type ReplyLedger = OutputLedger & Pick<Ledger, "frontDoorInputSource" | "frontDoorReplyCandidate" | "frontDoorReplyRefRegistered" | "frontDoorSelfCandidateOpen">;
+export type ReplyLedger = OutputLedger &
+  Pick<Ledger, "frontDoorInputSource" | "frontDoorReplyCandidate" | "frontDoorReplyRefRegistered" | "frontDoorSelfCandidateOpen" | "closeExpiredFrontDoorReplies">;
 
 export type ReplyDeps = Omit<OutputDeps, "ledger"> & {
   readonly ledger: ReplyLedger;
@@ -67,11 +68,11 @@ export interface ReplyCandidates {
   answer(request: ReplyRequest): Promise<ReplyOutcome>;
 }
 
-// 답 글 정리(sweepReplies)의 만료 관측 포트를 장부에 잇는다. 장부가 답하지 못하면(모름·시계 무효) null이다.
+// 답 글 정리(sweepReplies)의 만료 관측 포트를 장부에 잇는다. 장부가 답하지 못하면(모름·시계 무효) null이다. 판정 시각은 장부 시각이다.
 export function ledgerReplyClosures(ledger: Pick<Ledger, "closeExpiredFrontDoorReplies">): ReplyClosures {
   return {
     close(jobIds) {
-      const read = ledger.closeExpiredFrontDoorReplies({ jobIds });
+      const read = ledger.closeExpiredFrontDoorReplies({ recipient: FRONT_DOOR, jobIds });
       return read.known ? read.value : null;
     },
   };
@@ -130,7 +131,12 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
     if (!read.known) return { state: "unknown" };
     return read.value !== null && read.value.ref === self.storedRef && read.value.inputJobId === self.inputJobId ? { state: "open", closesAt: read.value.closesAt } : { state: "closed" };
   };
-  const outputs = createFrontDoorOutputs({ ledger: deps.ledger, gate: deps.gate, current: deps.current, now: deps.now, random: deps.random, selfOpen });
+  // 링크가 봉하기 직전에 본 만료의 닫힘을 장부에 적는다. 적혔다고 읽힐 때만 true다.
+  const selfExpired = (attempt: OutputAttempt, observedAt: number): boolean => {
+    const read = deps.ledger.closeExpiredFrontDoorReplies({ recipient: FRONT_DOOR, jobIds: [attempt.job.job_id], observedAt });
+    return read.known && read.value.includes(attempt.job.job_id);
+  };
+  const outputs = createFrontDoorOutputs({ ledger: deps.ledger, gate: deps.gate, current: deps.current, now: deps.now, random: deps.random, selfOpen, selfExpired });
 
   // 장부의 입력 확인. null이면 닫힘(근거 없음), "unknown"이면 모름.
   function activeInput(inputJobId: string): { expiresAt: number; checkedAt: number } | null | "unknown" {
@@ -153,7 +159,8 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
     } catch {
       return { kind: "unknown", stage: "ledger" };
     }
-    if (!epoch.known) return { kind: "unknown", stage: "ledger" };
+    // 정지 세대를 읽지 못한 것(null)은 세대가 바뀐 것이 아니다. 바뀜으로 보면 다시 낼 수 있는 답 글을 영구히 거둔다.
+    if (!epoch.known || !Number.isSafeInteger(stop)) return { kind: "unknown", stage: "ledger" };
     if (stop !== found.stopGeneration || epoch.value !== found.executionGeneration) return { kind: "withheld", reason: "generation_changed" };
     let open: ReturnType<ReplyLedger["frontDoorSelfCandidateOpen"]>;
     try {
