@@ -5,7 +5,8 @@
 -- 줄은 그때의 두 세대와 한 번 배정한 출력 job_id를 고정한다: 중단 뒤 다시 낼 때 새 job_id를 뽑지 않고, 세대가 바뀌면(정지·풀기) 내지 않는다.
 -- 본문·문구·목적지 칸은 없다(문구는 코드의 상수 하나다).
 -- 더하기만 한다: 앞 판의 표·트리거는 다시 만들지 않는다. 올라간 장부의 새 표는 비어 있다(허용 전에 받은 입력은 대상이 아니다).
--- 줄은 지우거나 고치지 않는다(트리거). 허용을 끈 감독은 이 표를 읽지 않으므로 남은 줄은 쓰이지 않는다.
+-- 줄은 지우거나 고치지 않는다(트리거). 허용을 끈 감독은 이 표를 읽지 않을 뿐이다: 입력 원문 만료 전에 같은 세대로 다시 켜면 그 감독이
+-- 남은 열린 표식을 이어 낸다(끈 구간을 가르는 칸이 없다).
 --
 -- - sender: 입력을 보낸 현관. input_job_id: 그 input_submit의 job_id(= inputs.request_id). 입력마다 한 줄이다.
 -- - stop_generation·execution_generation: 입력을 적용한 순간 장부의 지금 정지 세대·실행 세대.
@@ -30,15 +31,18 @@ CREATE TABLE frontdoor_test_reply_marks (
   FOREIGN KEY (input_job_id) REFERENCES inputs (request_id)
 ) STRICT, WITHOUT ROWID;
 
--- 표식은 같은 쓰기가 막 확정한 새 admin 입력에만 붙는다: 그 현관의 input_submit이 queued로 확정됐고, 받은 효과 줄과 입력 줄이 이 표식과
--- 같은 시각에 처음 적혔다(앞서 다른 길로 들어온 입력·과거 대기열에는 붙지 않는다). 세대는 장부의 지금 값이어야 하고, 출력 job_id는 아직
--- 어떤 낸 효과에도 쓰이지 않았어야 한다.
+-- 표식은 지금 가장 최근에 넣은 입력(inputs.seq 최대)에만 붙는다: 그 현관의 input_submit이 queued로 확정됐고, 받은 효과 줄과 입력 줄이
+-- 이 표식과 같은 시각에 처음 적혔고, 출처가 admin이고 취소되지 않았다. 세대는 장부의 지금 값이어야 하고, 출력 job_id는 아직 어떤 낸
+-- 효과에도 쓰이지 않았어야 한다. 코드(ledger.ts applyFrontDoorInput)는 입력 줄을 넣은 바로 그 트랜잭션에서 표식을 적으므로 이 조건을
+-- 늘 만족한다(같은 밀리초의 여러 입력도 각자 자기 차례에 최대다). 그래서 뒤에 다른 입력이 들어온 과거 입력에는 원 SQL로도 붙지 않는다.
+-- 함정: "같은 쓰기"를 증명하지는 못한다. 가장 최근 입력이 같은 시각에 다른 길(일반 접수 뒤의 현관 확정, 허용 꺼짐 때의 접수)로
+-- 들어왔다면, 그 뒤 다른 입력이 오기 전까지는 원 SQL 표식을 받는다. 코드는 표식을 그 입력 줄을 넣은 트랜잭션에서만 적어 이 길을 쓰지 않는다.
 CREATE TRIGGER frontdoor_test_reply_marks_proven BEFORE INSERT ON frontdoor_test_reply_marks
 WHEN NOT EXISTS (
     SELECT 1 FROM frontdoor_received_jobs r JOIN inputs i ON i.request_id = r.job_id
     WHERE r.sender = NEW.sender AND r.job_id = NEW.input_job_id AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued'
       AND r.received_at = NEW.marked_at AND r.updated_at = NEW.marked_at AND i.received_at = NEW.marked_at
-      AND i.source = 'admin' AND i.cancelled_at IS NULL
+      AND i.source = 'admin' AND i.cancelled_at IS NULL AND i.seq = (SELECT MAX(seq) FROM inputs)
   )
   OR NOT EXISTS (SELECT 1 FROM stop_state s WHERE s.id = 1 AND s.generation = NEW.stop_generation)
   OR NOT EXISTS (SELECT 1 FROM run_epoch e WHERE e.id = 1 AND e.generation = NEW.execution_generation)

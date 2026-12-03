@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { JobRef, JobStatus, LookupOutcome } from "../../../src/contract/v2/index.ts";
 import type { FrontDoorInputSubmitInput, Ledger } from "../../../src/ledger/index.ts";
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
-import { createTestReply, ROUND_MAX, TEST_REPLY_TEXT, type TestReplyNote, testReplyMarks } from "../../../src/supervisor/frontdoor/test-reply.ts";
+import { BACKOFF_MAX_BEATS, createTestReply, ROUND_MAX, TEST_REPLY_TEXT, type TestReplyNote, testReplyMarks } from "../../../src/supervisor/frontdoor/test-reply.ts";
 import { replyContent } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
 import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
@@ -214,4 +214,113 @@ test("등록 뒤 답을 잃은 중단(끊김): 재시작한 루프는 같은 job
   expect(second.sent.map((e) => e.job.job_id)).toEqual([first.sent[0]?.job.job_id]);
   expect(second.sent[0]?.body).toEqual(first.sent[0]?.body);
   expect(files(r.dir)).toBe(1);
+});
+
+test("허용을 끈 동안 남은 표식은 읽히지 않을 뿐이다: 입력 원문 만료 전에 같은 세대로 다시 켠 감독(새 루프)은 그 표식을 이어 출력 하나를 낸다", async () => {
+  const r = rig();
+  const s = r.input();
+  // 허용 꺼짐 기간에는 루프가 없다. 30분 뒤(원문 만료 1시간 전) 다시 켠다.
+  r.setWall(NOW + 30 * 60_000);
+  const front = fakeLink();
+  expect(await r.round(front.link, {}, 1)).toEqual([{ kind: "called", outcome: "answered", reason: "confirmed" }]);
+  expect(front.sent.length).toBe(1);
+  expect(front.sent[0]?.body).toMatchObject({ input_job_id: s.jobId });
+});
+
+// 답을 바꿀 수 있는 흉내 링크. 싣기와 묻기가 같은 답을 준다.
+function switchable() {
+  const state: { reply: LookupOutcome } = { reply: { answered: true, status: { state: "pending" } } };
+  const sent: JobRef[] = [];
+  const looked: JobRef[] = [];
+  const link = {
+    handshake: () => "agreed",
+    async sendOutput(job: JobRef): Promise<LookupOutcome> {
+      sent.push({ ...job });
+      return state.reply;
+    },
+    async lookupJob(job: JobRef): Promise<LookupOutcome> {
+      looked.push({ ...job });
+      return state.reply;
+    },
+  };
+  return { link: link as unknown as FrontDoorLink, state, sent, looked };
+}
+
+// 주기 박자를 손으로 부르는 루프. 내부 연산을 부른 박자 번호를 모은다(kick의 0ms 타이머는 따로 쥔다).
+function ticking(r: ReturnType<typeof rig>, link: FrontDoorLink) {
+  const timers: (() => void)[] = [];
+  const kicks: (() => void)[] = [];
+  const calls: number[] = [];
+  let at = 0;
+  const loop = createTestReply({
+    ledger: r.ledger,
+    backend: r.backend,
+    gate: { intakeOpen: () => true, stopGeneration: () => 0 },
+    current: () => link,
+    now: () => NOW,
+    random,
+    everyMs: 1_000,
+    setTimer: (ms, fire) => {
+      (ms === 0 ? kicks : timers).push(fire);
+      return () => {};
+    },
+    observe: (note) => {
+      if (note.kind === "called") calls.push(at);
+    },
+  });
+  loop.start();
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 1));
+  const tick = async (to: number) => {
+    while (at < to) {
+      const fire = timers.shift();
+      if (fire === undefined) throw new Error("박자 타이머 없음");
+      at += 1;
+      fire();
+      await settle();
+    }
+  };
+  const kick = async () => {
+    loop.kick();
+    for (const fire of kicks.splice(0)) fire();
+    await settle();
+  };
+  return { loop, calls, tick, kick };
+}
+
+test("물러남: 현관이 확정하지 않으면(pending) 같은 job_id의 조회·기록이 1, 2, 4, … 박자 간격으로 줄고, 결과 갈래가 바뀌면(답 없음) 1박자부터 다시 세며, 확정되면 멈춘다. 입력 직후의 kick은 앞당기지 않는다", async () => {
+  const r = rig();
+  r.input();
+  const front = switchable();
+  const t = ticking(r, front.link);
+  await t.tick(10);
+  expect(t.calls).toEqual([1, 2, 4, 8]);
+  await t.kick();
+  expect(t.calls).toEqual([1, 2, 4, 8]);
+  front.state.reply = { answered: false, cause: "disconnected" };
+  await t.tick(20);
+  expect(t.calls).toEqual([1, 2, 4, 8, 16, 17, 19]);
+  front.state.reply = { answered: true, status: { state: "confirmed", result: { outcome: "posted" } } };
+  await t.tick(40);
+  expect(t.calls).toEqual([1, 2, 4, 8, 16, 17, 19, 23]);
+  await t.loop.stop();
+  expect(front.sent.length).toBe(1);
+  expect(front.looked.length).toBe(7);
+  expect(new Set([...front.sent, ...front.looked].map((j) => j.job_id)).size).toBe(1);
+  expect(files(r.dir)).toBe(1);
+});
+
+test("물러남의 상한은 BACKOFF_MAX_BEATS 박자이고, 재시작한 루프의 첫 조회는 첫 박자에 바로 한다", async () => {
+  expect(BACKOFF_MAX_BEATS).toBe(64);
+  const r = rig();
+  r.input();
+  const front = switchable();
+  const t = ticking(r, front.link);
+  await t.tick(300);
+  await t.loop.stop();
+  expect(t.calls).toEqual([1, 2, 4, 8, 16, 32, 64, 128, 192, 256]);
+  const restarted = ticking(r, front.link);
+  await restarted.tick(1);
+  await restarted.loop.stop();
+  expect(restarted.calls).toEqual([1]);
+  expect([front.sent.length, front.looked.length]).toEqual([1, 10]);
 });

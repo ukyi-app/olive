@@ -1,7 +1,8 @@
 // 정적 시험의 심벌 쓰임 세기. 타입·주석을 지운 실행 코드(Bun 변환)에서 심벌 이름이 나온 수와, 그 파일이 별칭으로 들인 이름(import·
 // export·구조 분해의 `이름 as 별칭`, `이름: 별칭`)이 쓰인 수를 더한다. 정의·import·점 호출·문자열 키 모두 한 번씩 센다. 그래서 허용
 // 위치마다 정확한 수를 단언하면 별칭 호출과 정의 파일 안의 두 번째 호출이 수를 바꾼다.
-// 함정: 이름을 문자열로 조립해 부르는 것(`obj["make" + "X"]`)은 세지 못한다. 그런 코드는 리뷰가 막는다.
+// 함정: 이름을 문자열로 조립해 부르는 것(`obj["make" + "X"]`)은 세지 못한다. 그 길은 모듈째 들이는 파일 열거(importersInSrc)로 막는다.
+import { posix } from "node:path";
 import { list, readText } from "../../files.ts";
 
 // 운영 코드의 범위. 이미지가 싣는 코드는 src/ 하나이고(Dockerfile의 COPY src), 스크립트 확장자를 모두 본다.
@@ -74,6 +75,35 @@ export async function extractionsInSrc(symbol: string): Promise<Record<string, s
   for (const path of await list(PRODUCTION_GLOB)) {
     const found = extractedUses(await readText(path), symbol);
     if (found.length > 0) out[path] = found;
+  }
+  return out;
+}
+
+// 모듈 지정 문자열의 확장자를 뗀 경로. "./x"·"./x.ts"·"./x.js"를 같은 파일로 본다.
+const moduleKey = (path: string) => path.replace(/\.(?:[cm]?[jt]s|[jt]sx)$/, "");
+
+// from(저장소 기준 경로) 파일이 실행 시 들이는 모듈의 저장소 기준 경로(확장자 뗌). 정적 import, export … from, 동적 import()를 모두
+// 지정 문자열로 읽고(Bun의 scan), 타입만 들인 것은 싣지 않는다. 이름을 거치지 않고 모듈째 들이는 길(import * as T 뒤의
+// T["make" + "X"], Object.values(await import("./x.ts")))도 여기서는 들인 파일로 나온다. 상수끼리 이어 붙인 지정 문자열도 읽는다.
+// 함정: 실행 중에 만든 지정 문자열(변수·함수 결과를 이어 붙인 import(dir + "x.ts"))은 읽지 못한다. 그런 코드는 리뷰가 막는다.
+export function importedModules(source: string, from: string): string[] {
+  const specifiers = transpiler.scan(source).imports.map((entry) => entry.path);
+  // scan은 ES 모듈 안의 require()·import.meta.require()를 내지 않는다. 문자열 하나를 받는 호출은 변환한 코드에서 따로 읽는다.
+  for (const m of transpiler.transformSync(source).matchAll(/(?<![\w$])require\s*\(\s*(["'`])([^"'`$]+)\1\s*\)/g)) specifiers.push(m[2] as string);
+  const out = new Set<string>();
+  for (const specifier of specifiers) {
+    const path = specifier.startsWith(".") ? posix.normalize(posix.join(posix.dirname(from), specifier)) : specifier;
+    out.add(moduleKey(path));
+  }
+  return [...out].sort();
+}
+
+// 운영 코드에서 target(저장소 기준 경로)을 실행 시 들이는 파일 목록(정렬).
+export async function importersInSrc(target: string): Promise<string[]> {
+  const key = moduleKey(target);
+  const out: string[] = [];
+  for (const path of (await list(PRODUCTION_GLOB)).sort()) {
+    if (path !== target && importedModules(await readText(path), path).includes(key)) out.push(path);
   }
   return out;
 }

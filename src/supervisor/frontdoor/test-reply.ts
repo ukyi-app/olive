@@ -12,7 +12,7 @@
 // 아님을 그 문이 함께 본다). 실행 직전에 입력(같은 현관·기한·취소·잊음)과 두 세대가 표식 그대로인지 다시 본다. 세대가 바뀐 표식과 닫힌
 // 입력의 표식은 이 프로세스에서 다시 보지 않는다(되돌아가지 않는다).
 // 다시 낼 때는 표식의 job_id로만 한다: 내부 연산이 같은 호출 키의 등록을 찾아 같은 작업을 묻고(job_lookup) 현관이 모를 때만 같은 본문을
-// 다시 싣는다. 새 job_id를 만들지 않는다.
+// 다시 싣는다. 새 job_id를 만들지 않는다. 확정 전이거나 답이 없으면 다음 조회까지 물러난다(BACKOFF_MAX_BEATS).
 // 함정: 답 글 처리를 수신 처리(link.ts의 receive, 효과 처리기의 apply) 안에서 기다리면 그 답을 받을 다음 봉투가 막힌다. 그래서 표식만
 // 트랜잭션에 남기고 일은 이 루프가 한다.
 import type { FrontDoorTestReplyMark, Ledger } from "../../ledger/index.ts";
@@ -26,6 +26,13 @@ export const TEST_REPLY_TEXT = "시험 답입니다.";
 
 // 한 바퀴에 내부 연산을 부르는 표식 수의 상한. 묻기·싣기가 한 번에 하나씩이라 한 바퀴의 길이를 이 수로 묶는다.
 export const ROUND_MAX = 4;
+
+// 현관이 아직 확정하지 않았거나(pending 등) 답을 받지 못한 표식은 다음 조회까지 박자 수를 1, 2, 4, …로 두 배씩 늘려 물러난다. 상한
+// 64박자는 운영 박자 1초에서 약 1분이다: 봇이 확정을 미루는 동안(발송 실패, 답 글 소비 전) 표식 하나가 박자마다 조회 한 건과 기록 한
+// 줄(하루 86,400줄)을 내지 않게 하면서, 1분 안에는 다시 묻는다. 결과 갈래가 바뀌면 1박자부터 다시 세고, 확정되면 더 보지 않는다.
+// 물러남은 이 프로세스의 메모리에만 있어 재시작 뒤 첫 조회는 바로 한다. 입력을 받은 직후의 바퀴(kick)는 박자를 세지 않으므로 물러나는
+// 표식을 앞당기지 않는다.
+export const BACKOFF_MAX_BEATS = 64;
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -80,6 +87,11 @@ function finished(outcome: ReplyOutcome): boolean {
   return outcome.kind === "not_prepared" && outcome.reason === "body_malformed";
 }
 
+// 같은 job_id로 다시 물어도 곧 달라지지 않을 결과: 현관이 받았지만 확정하지 않았거나, 답을 받지 못했다. 물러남의 대상이다.
+function waiting(outcome: ReplyOutcome): boolean {
+  return (outcome.kind === "answered" && outcome.status.state !== "confirmed") || outcome.kind === "unanswered";
+}
+
 function reasonOf(outcome: ReplyOutcome): string | null {
   if (outcome.kind === "refused" || outcome.kind === "withheld" || outcome.kind === "not_recorded" || outcome.kind === "not_sent" || outcome.kind === "not_prepared") return outcome.reason;
   if (outcome.kind === "unknown") return outcome.stage;
@@ -102,6 +114,9 @@ export function createTestReply(deps: TestReplyDeps): TestReply {
   // 차지하면 뒤의 표식이 내도록 차례가 오지 않는다.
   const tried = new Map<string, number>();
   let turn = 0;
+  // 주기 박자 수와, 물러나는 표식마다 그 결과 갈래·지금 간격·다음에 부를 수 있는 박자.
+  let beat = 0;
+  const waits = new Map<string, { readonly key: string; readonly delay: number; readonly due: number }>();
 
   const note = (value: TestReplyNote) => {
     try {
@@ -149,7 +164,7 @@ export function createTestReply(deps: TestReplyDeps): TestReply {
       return;
     }
     turn += 1;
-    const order = marks.filter((mark) => !settled.has(mark.inputJobId)).sort((a, b) => (tried.get(a.inputJobId) ?? 0) - (tried.get(b.inputJobId) ?? 0));
+    const order = marks.filter((mark) => !settled.has(mark.inputJobId) && (waits.get(mark.inputJobId)?.due ?? 0) <= beat).sort((a, b) => (tried.get(a.inputJobId) ?? 0) - (tried.get(b.inputJobId) ?? 0));
     let calls = 0;
     for (const mark of order) {
       if (stopped || calls >= ROUND_MAX) return;
@@ -173,7 +188,17 @@ export function createTestReply(deps: TestReplyDeps): TestReply {
       } catch {
         outcome = { kind: "unknown", stage: "ledger" };
       }
-      if (finished(outcome)) settled.add(mark.inputJobId);
+      if (finished(outcome)) {
+        settled.add(mark.inputJobId);
+        waits.delete(mark.inputJobId);
+      } else if (waiting(outcome)) {
+        const key = `${outcome.kind}:${reasonOf(outcome)}`;
+        const last = waits.get(mark.inputJobId);
+        const delay = last !== undefined && last.key === key ? Math.min(last.delay * 2, BACKOFF_MAX_BEATS) : 1;
+        waits.set(mark.inputJobId, { key, delay, due: beat + delay });
+      } else {
+        waits.delete(mark.inputJobId);
+      }
       note({ kind: "called", outcome: outcome.kind, reason: reasonOf(outcome) });
     }
   }
@@ -199,6 +224,7 @@ export function createTestReply(deps: TestReplyDeps): TestReply {
   function tick(): void {
     cancelTimer = null;
     if (stopped) return;
+    beat += 1;
     run();
     cancelTimer = deps.setTimer(deps.everyMs, tick);
   }

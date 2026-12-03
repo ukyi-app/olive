@@ -527,6 +527,51 @@ test("재시도의 문: 등록된 작업은 세대가 바뀌었거나 입력이 
   expect(tableCounts(path)).toEqual({ outputs: 1, replies: 1, reports: 0 });
 });
 
+test("배정 job_id의 좁은 경로(assigned): test_reply만 싣고, 꼴이 틀리거나 입력과 같은 job_id는 받지 않으며, 표식 세대가 지금과 다르면 보관·장부 쓰기 전에 withheld, 등록이 다른 job_id면 conflict다", async () => {
+  const path = tempPath();
+  const w = await world({ path });
+  const s = input(w.ledger);
+  let reads = 0;
+  let draws = 0;
+  const counted = new Proxy(w.ledger, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key === "frontDoorReplyCandidate") reads += 1;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as Ledger;
+  const random = {
+    bytes: (n: number) => {
+      draws += 1;
+      return new Uint8Array(randomBytes(n));
+    },
+  };
+  const replies = createReplyCandidates({ ledger: counted, gate: w.intake, current: () => w.link, now: () => w.clock.now, random, backend: w.backend });
+  const assigned = (jobId: string = id(), stopGeneration = 0, executionGeneration = 1) => ({ jobId, stopGeneration, executionGeneration });
+  // 대화 도구(tool)는 job_id를 정해 넘기지 못한다. 장부를 읽기 전에 거절한다.
+  expect(await replies.answer({ inputJobId: s.jobId, callKey: { producer: "tool", key: id() }, text: TEXT, assigned: assigned() })).toEqual({ kind: "refused", reason: "invalid_request" });
+  for (const jobId of [id().toUpperCase(), id().slice(0, 35), `${id()}\n`, s.jobId]) {
+    expect({ jobId, outcome: await replies.answer({ ...ask(s.jobId), assigned: assigned(jobId) }) }).toEqual({ jobId, outcome: { kind: "refused", reason: "invalid_request" } });
+  }
+  expect(reads).toBe(0);
+  // 표식의 세대가 지금 세대(정지 0, 실행 1)와 다르면 옛 표식의 답을 새 세대의 작업으로 내지 않는다.
+  expect(await replies.answer({ ...ask(s.jobId), assigned: assigned(id(), 1, 1) })).toEqual({ kind: "withheld", reason: "generation_changed" });
+  expect(await replies.answer({ ...ask(s.jobId), assigned: assigned(id(), 0, 2) })).toEqual({ kind: "withheld", reason: "generation_changed" });
+  expect(files(w.dir)).toEqual([]);
+  expect(w.sent).toEqual([]);
+  // 배정 job_id로 처음 내면 난수를 쓰지 않고 그 job_id로 낸다.
+  const first = assigned();
+  expect(await replies.answer({ ...ask(s.jobId), assigned: first })).toMatchObject({ kind: "answered", attempt: { job: { job_id: first.jobId } } });
+  expect(draws).toBe(0);
+  // 같은 호출 키의 등록이 다른 job_id면 묻기·싣기 없이 conflict다.
+  const before = w.sent.length;
+  expect(await replies.answer({ ...ask(s.jobId), assigned: assigned() })).toEqual({ kind: "refused", reason: "conflict" });
+  expect(w.sent.length).toBe(before);
+  expect(files(w.dir).length).toBe(1);
+  w.ledger.close();
+  expect(tableCounts(path)).toEqual({ outputs: 1, replies: 1, reports: 0 });
+});
+
 test("같은 호출 키를 기다리지 않고 두 번 부르면 출력·등록·파일은 한 벌이다", async () => {
   const path = tempPath();
   const w = await world({ path });

@@ -204,6 +204,88 @@ test("트리거: 원 SQL로는 확정된 새 admin 입력과 같은 쓰기가 �
   expect((marks(path) as unknown[]).length).toBe(1);
 });
 
+// 원 SQL로 표식 한 줄을 넣는다(코드 밖 쓰기). 트리거만이 막는다.
+const rawMark = (path: string, inputJobId: string, at: number) =>
+  raw(path, (db) =>
+    db
+      .query("INSERT INTO frontdoor_test_reply_marks (sender, input_job_id, stop_generation, execution_generation, producer_kind, dedupe_key, reply_job_id, marked_at) VALUES ('front-door', ?, 0, 1, 'test_reply', ?, ?, ?)")
+      .run(inputJobId, inputJobId, id(), at),
+  );
+
+test("트리거: 같은 시각이라도 뒤에 다른 입력이 들어온 과거 입력(허용 꺼짐 때 접수, 일반 접수 뒤 현관 확정)에는 원 SQL 표식을 넣지 못하고 장부 읽기도 내지 않는다", () => {
+  let now = NOW;
+  const path = tempPath();
+  const ledger = ready(open(path, { clock: () => now }));
+  const past = submit();
+  expect(must(ledger.applyFrontDoorInput(past)).job.outcome).toBe("queued");
+  const earlier = marked();
+  must(ledger.enqueueInput({ requestId: earlier.jobId, source: "admin", sourceRef: { ref: earlier.sourceRef.ref, expiresAt: earlier.sourceRef.expiresAt }, receivedAt: NOW }));
+  expect(must(ledger.applyFrontDoorInput(earlier)).job.outcome).toBe("queued");
+  for (let i = 0; i < 3; i += 1) must(ledger.applyFrontDoorInput(submit({ now: NOW + 1000 + i })));
+  ledger.close();
+  expect(() => rawMark(path, past.jobId, NOW)).toThrow("frontdoor_test_reply_unproven");
+  expect(() => rawMark(path, earlier.jobId, NOW)).toThrow("frontdoor_test_reply_unproven");
+  expect(marks(path)).toEqual([]);
+  now = NOW + 5000;
+  const again = ready(open(path, { clock: () => now }));
+  expect(openMarks(again)).toEqual({ known: true, value: [] });
+  again.close();
+});
+
+test("트리거의 남는 길: 가장 최근 입력이 같은 시각에 일반 접수로 먼저 들어왔으면 코드는 표식을 적지 않지만 원 SQL 표식은 그 뒤 다른 입력이 오기 전까지 들어간다", () => {
+  const path = tempPath();
+  const ledger = ready(open(path));
+  const earlier = marked();
+  must(ledger.enqueueInput({ requestId: earlier.jobId, source: "admin", sourceRef: { ref: earlier.sourceRef.ref, expiresAt: earlier.sourceRef.expiresAt }, receivedAt: NOW }));
+  expect(must(ledger.applyFrontDoorInput(earlier)).job.outcome).toBe("queued");
+  ledger.close();
+  expect(marks(path)).toEqual([]);
+  rawMark(path, earlier.jobId, NOW);
+  expect((marks(path) as { input_job_id: string }[]).map((m) => m.input_job_id)).toEqual([earlier.jobId]);
+});
+
+test("트리거는 정상 경로를 막지 않는다: 같은 밀리초의 여러 새 입력은 각자 표식을 받고, 재전달은 표식을 바꾸지 않으며, 처음 적용이 되돌려진 입력은 그 사이 다른 입력이 들어와도 재전달이 입력과 표식을 함께 적는다", () => {
+  const path = tempPath();
+  let fail = true;
+  const ledger = ready(
+    open(path, {
+      faults: {
+        at(point: string) {
+          if (fail && point === "frontdoor_input:before_commit") throw new Error("주입한 실패");
+        },
+      },
+    }),
+  );
+  const rolled = marked();
+  expect(ledger.applyFrontDoorInput(rolled).ok).toBe(false);
+  ledger.close();
+  fail = false;
+  const again = ready(open(path));
+  const same = [marked(), marked(), marked()];
+  for (const s of same) expect(must(again.applyFrontDoorInput(s)).job.outcome).toBe("queued");
+  expect(must(again.applyFrontDoorInput({ ...same[0]!, testReplyMark: { replyJobId: id() } })).outcome).toBe("existing");
+  expect(must(again.applyFrontDoorInput(rolled)).job.outcome).toBe("queued");
+  again.close();
+  const rows = marks(path) as { input_job_id: string; reply_job_id: string; marked_at: number }[];
+  expect(rows.map((m) => m.input_job_id).sort()).toEqual([...same, rolled].map((s) => s.jobId).sort());
+  expect(rows.every((m) => m.marked_at === NOW)).toBe(true);
+  expect(rows.find((m) => m.input_job_id === same[0]!.jobId)?.reply_job_id).toBe(same[0]!.testReplyMark?.replyJobId);
+});
+
+test("트리거 거절: 표식 INSERT가 트리거에 걸리면 장부 고장이 아니라 invariant_violation 거절이고 입력 적용 전체가 되돌려진다. 장부는 계속 쓰고, 표식 없는 같은 적용은 queued다", () => {
+  const path = tempPath();
+  const ledger = ready(open(path));
+  const s = submit();
+  // 받은 효과 줄을 앞 시각에 pending으로 따로 적어 두면(src에서 부르는 곳 없는 공개 메서드) 표식의 "같은 시각" 조건이 어긋난다.
+  must(ledger.recordFrontDoorJob({ sender: "front-door", jobId: s.jobId, action: "input_submit", requestDigest: s.requestDigest, now: NOW - 1 }));
+  expect(ledger.applyFrontDoorInput({ ...s, testReplyMark: { replyJobId: id() } })).toEqual({ ok: false, reason: "invariant_violation" });
+  expect(ledger.frontDoorInputSource({ sender: "front-door", inputJobId: s.jobId })).toMatchObject({ known: true, value: null });
+  expect(must(ledger.applyFrontDoorInput(marked())).job.outcome).toBe("queued");
+  expect(must(ledger.applyFrontDoorInput(s)).job.outcome).toBe("queued");
+  ledger.close();
+  expect((marks(path) as unknown[]).length).toBe(1);
+});
+
 test("읽기: 열린 표식만 적은 차례로 낸다. 취소·잊음·만료(정각 포함)는 내지 않고, 시계가 무효면 clock_unavailable이다", () => {
   let now = NOW;
   const ledger = ready(open(tempPath(), { clock: () => now }));
