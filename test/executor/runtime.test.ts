@@ -19,6 +19,9 @@ import {
 } from "../../src/executor/runtime.ts";
 import { ExecutorStore, type StoredRunState } from "../../src/executor/store.ts";
 import { WorkerExecutor } from "../../src/executor/worker.ts";
+import { DEFAULT_EXIT_WAIT_MS } from "../../src/executor/launcher.ts";
+import { RoleAgent } from "../../src/agent/agent.ts";
+import { FakeLauncher, FakeRuntime, FakeSpace, FakeWorkspace } from "../agent/support.ts";
 import { settingsFromEnv } from "../../src/main/executor.ts";
 import { startTlsServer } from "../../src/supervisor/transport/tls-server.ts";
 import { createFrameDecoder, encodeFrame } from "../../src/transport/framing.ts";
@@ -820,22 +823,25 @@ test("REVISION은 계약 v1 스키마(hello의 두 revision 칸)의 꼴과 같�
   expect(REVISION.flags).toBe(CONTRACT_REVISION.flags);
 });
 
+// 제품 진입점이 읽는 환경(값은 시험용).
+const productEnv = () => ({
+  OLIVE_ROLE: "diagnosis",
+  OLIVE_INSTANCE: "worker-1",
+  OLIVE_POLICY_REVISION: "policy-r1",
+  OLIVE_SUPERVISOR_ADDR: "127.0.0.1:9",
+  OLIVE_SUPERVISOR_SERVER_NAME: SUPERVISOR_DNS,
+  OLIVE_SUPERVISOR_URI: SUPERVISOR_URI,
+  OLIVE_STORE_DIR: scratch(),
+  OLIVE_TLS_DIR: "/olive/tls",
+  OLIVE_TRUST_DIR: "/olive/trust",
+  OLIVE_SIGNING_KEY_FILE: FILES.signingKey,
+  OLIVE_PROFILE_FILE: FILES.profile,
+  OLIVE_AGENT_SOCKET: "/olive/link/agent.sock",
+  OLIVE_POD_UID: POD_UID,
+});
+
 test("제품 설정의 응답 상한은 10초이고 worker의 exitWaitMs와 원격의 replyWaitMs에 같은 값으로 들어간다", async () => {
-  const parsed = settingsFromEnv({
-    OLIVE_ROLE: "diagnosis",
-    OLIVE_INSTANCE: "worker-1",
-    OLIVE_POLICY_REVISION: "policy-r1",
-    OLIVE_SUPERVISOR_ADDR: "127.0.0.1:9",
-    OLIVE_SUPERVISOR_SERVER_NAME: SUPERVISOR_DNS,
-    OLIVE_SUPERVISOR_URI: SUPERVISOR_URI,
-    OLIVE_STORE_DIR: scratch(),
-    OLIVE_TLS_DIR: "/olive/tls",
-    OLIVE_TRUST_DIR: "/olive/trust",
-    OLIVE_SIGNING_KEY_FILE: FILES.signingKey,
-    OLIVE_PROFILE_FILE: FILES.profile,
-    OLIVE_AGENT_SOCKET: "/olive/link/agent.sock",
-    OLIVE_POD_UID: POD_UID,
-  });
+  const parsed = settingsFromEnv(productEnv());
   if (!parsed.ok) throw new Error(parsed.name);
   expect(parsed.settings.timing.replyWaitMs).toBe(10_000);
   // 다시 붙기 전 앞 지시와 기동 단계의 상한: 종료·계수 상한 둘(각 replyWaitMs)보다 길다.
@@ -844,6 +850,24 @@ test("제품 설정의 응답 상한은 10초이고 worker의 exitWaitMs와 원�
   if (!result.ok) throw new Error(result.reason);
   expect(optionsOf(result.running.worker).exitWaitMs).toBe(10_000);
   expect(optionsOf(result.running.remote).replyWaitMs).toBe(10_000);
+});
+
+// 대리는 제어의 설정을 받지 않는다. 대리의 기본 집행 여유가 제어의 끝내기·세기 상한 둘(각 replyWaitMs)에 5초를 더한 값보다 짧으면
+// 제어가 실행을 닫기 전에 대리가 lease_expired(76)로 끝나 그 실행이 모름으로 남는다. 대리가 프로그램의 끝을 기다리는 상한도 같은 값이다.
+test("대리의 기본 집행 여유와 끝 기다림은 제품 설정의 응답 상한을 따른다", async () => {
+  const parsed = settingsFromEnv(productEnv());
+  if (!parsed.ok) throw new Error(parsed.name);
+  const agent = await RoleAgent.prepare(new FakeRuntime(), { selfPid: 1, harden: () => true, record: async () => new FakeSpace(), launcher: new FakeLauncher(), workspace: new FakeWorkspace() });
+  if (agent === null) throw new Error("agent");
+  expect(optionsOf(agent).enforceGraceMs).toBeGreaterThanOrEqual(2 * parsed.settings.timing.replyWaitMs + 5_000);
+  expect(optionsOf(agent).exitWaitMs).toBe(parsed.settings.timing.replyWaitMs);
+});
+
+// launcher.ts는 계약을 import하지 않아 이 값을 글자로 둔다. 훅이 상한을 주지 않을 때 원격(remote-agent.ts)도 이 값을 쓴다.
+test("launcher의 기본 끝 기다림은 제품 설정의 응답 상한과 같다", () => {
+  const parsed = settingsFromEnv(productEnv());
+  if (!parsed.ok) throw new Error(parsed.name);
+  expect(DEFAULT_EXIT_WAIT_MS).toBe(parsed.settings.timing.replyWaitMs);
 });
 
 // 루프백의 실제 상호 TLS 감독 흉내에 붙어 맞춤과 인사까지 마친 실행기. connects는 TLS 클라이언트의 connect 호출(TCP를 열기 전) 수다.

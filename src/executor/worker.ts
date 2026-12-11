@@ -44,6 +44,7 @@ import {
   launchPlan,
   type RoleProfile,
 } from "./profile.ts";
+import { REPLY_WAIT_MS } from "./reply-wait.ts";
 import {
   type CleanupIntent,
   type ExecutorStore,
@@ -598,7 +599,7 @@ export class WorkerExecutor {
   }
 
   private exitWaitMs(): number {
-    return this.options.exitWaitMs ?? limits.STOP_GRACE_MS + 5_000;
+    return this.options.exitWaitMs ?? REPLY_WAIT_MS;
   }
 
   // 결과는 모델이 쓴 믿지 않는 입력이다. 계약의 모양·크기(report_result 본문 검사)를 지나지 못하면 실패 결과로 바꾼다.
@@ -827,7 +828,7 @@ export class WorkerExecutor {
 
   // ---- 시간 ----
 
-  // 진입점이 주기로 부른다(뒤 작업). 기한과 임대를 넘긴 실행을 스스로 닫고, 받음 확인이 없는 영수증을 다시 보내고,
+  // 진입점(runtime.ts의 startExecutor)이 tickMs마다 부른다. 기한과 임대를 넘긴 실행을 스스로 닫고, 받음 확인이 없는 영수증을 다시 보내고,
   // 저장 장애가 남았으면 다시 적어 본다.
   tick(): void {
     const now = this.now();
