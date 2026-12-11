@@ -1,6 +1,7 @@
 // 입력 묶음(src/contract/v2/inputs.ts·events.ts)의 표본 사례. cases.ts의 buildCases가 정지 묶음 사례 뒤에 붙인다.
 // 감독 쪽 세대: 정지 세대 7(받아 둔 준비 없음), 실행 세대 3. 요청 ID·nonce는 0x60~0x6f, 작업 ID와 참조 ID는 0x70~0x7f를 쓴다
-// (공통부 0x10대, 정지 묶음 0x20~0x3f).
+// (공통부 0x10대, 정지 묶음 0x20~0x3f). 출력 묶음(cases-effects.ts)과 같은 범위라 같은 ID가 두 묶음에서 다른 것을 가리킨다.
+// 사례는 하나씩 따로 검증되므로 판정에는 닿지 않는다.
 import type { Envelope } from "../../../src/contract/v2/contract.ts";
 import type { GenerationAuthorities } from "../../../src/contract/v2/generations.ts";
 import { sourceDigestOf } from "../../../src/contract/v2/sources.ts";

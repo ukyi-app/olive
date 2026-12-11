@@ -3,6 +3,7 @@ import { ACTION_SPECS } from "../../src/contract/v1/actions.ts";
 import { HOOK_EVENTS, SESSION_BROKEN_CAUSES, STOP_FAILURE_ERRORS } from "../../src/contract/v1/report.ts";
 import { RESULT_MAX_BYTES } from "../../src/contract/v1/limits.ts";
 import { resultDigest } from "../../src/contract/v1/result.ts";
+import { sealEnvelope } from "../../src/contract/v1/envelope.ts";
 import { buildCases, freshKeys, hash } from "./cases.ts";
 import { verifyCase, withBody } from "./support.ts";
 
@@ -39,14 +40,23 @@ test("receipt: 종료 확인은 남은 프로세스 0개일 때만", async () =>
   expect(await reason("receipt-stopped", (b) => void (b.remaining_processes = 1))).toBe("body_malformed");
 });
 
-test("receipt: 같은 영수증은 같은 id와 같은 digest다(다시 담아도 본문이 같다)", () => {
-  for (const name of ["receipt-accepted", "receipt-started", "receipt-stopped", "receipt-cleaned", "receipt-session-takeover"]) {
+test("receipt: 같은 영수증은 같은 id와 같은 digest다(다시 담아도 본문이 같다)", async () => {
+  const ids = [
+    ...["receipt-accepted", "receipt-started", "receipt-stopped", "receipt-cleaned", "receipt-session-takeover"].map((name) => [name, "receipt_id"] as const),
+    ...["report-session-broken", "report-rule-check", "report-hook-event", "report-result"].map((name) => [name, "report_id"] as const),
+  ];
+  for (const [name, field] of ids) {
     const c = cases.find((x) => x.name === `accept/${name}`)!;
-    expect(typeof (c.message.body as { receipt_id?: unknown }).receipt_id, name).toBe("string");
-  }
-  for (const name of ["report-session-broken", "report-rule-check", "report-hook-event", "report-result"]) {
-    const c = cases.find((x) => x.name === `accept/${name}`)!;
-    expect(typeof (c.message.body as { report_id?: unknown }).report_id, name).toBe("string");
+    const h = c.message.header;
+    // 다시 보내는 쪽처럼 같은 본문을 새 nonce의 새 봉투에 담는다(봉하는 길이 본문에서 digest를 다시 계산한다).
+    const nonce = h.nonce === "f".repeat(32) ? "e".repeat(32) : "f".repeat(32);
+    const input = { sender: h.sender, recipient: h.recipient, action: h.action, request_id: h.request_id, stop_generation: h.stop_generation, run_generation: h.run_generation, issued_at: h.issued_at, nonce, body: structuredClone(c.message.body) };
+    const again = sealEnvelope(input as never, keys[h.sender]!.privateKey);
+    const [a, b] = [await verifyCase(c), await verifyCase({ ...c, message: again })];
+    if (!a.ok || !b.ok) throw new Error(`${name}: 통과해야 한다`);
+    expect(b.header.nonce, name).not.toBe(a.header.nonce);
+    expect((b.body as Record<string, unknown>)[field], name).toBe((a.body as Record<string, unknown>)[field]);
+    expect(b.header.body_digest, name).toBe(a.header.body_digest);
   }
 });
 
