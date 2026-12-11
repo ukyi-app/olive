@@ -5,6 +5,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { type FrontDoorInputSubmitInput, type FrontDoorSelfCandidate, type Ledger, LedgerInputError, loadMigrations, openLedger } from "../../src/ledger/index.ts";
+import { deleteStored, type ResultBackend } from "../../src/supervisor/scheduler/result-store.ts";
 import { createSharedClock } from "../../src/supervisor/runtime/shared-clock.ts";
 import { clock, digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath } from "./helpers.ts";
 
@@ -611,4 +612,44 @@ test("만료 관측(closeExpiredFrontDoorReplies): 부르는 쪽이 유효한 �
   const kept = l.frontDoorReplyRetention();
   if (!kept.known) throw new Error("보존 목록 모름");
   expect(kept.value.map((row) => [row.jobId, row.closed]).sort()).toEqual([[outEarly.jobId, true], [outLate.jobId, false]].sort());
+});
+
+// 장부는 결과 보관소의 참조 꼴을 따로 적어 둔다(src/ledger/에서 감독 코드를 import하지 않는다). 두 꼴이 갈리면 보관소가 만든 참조를
+// 장부가 거절하거나 보관소가 받지 않는 참조를 장부가 등록한다. 보관소 쪽은 참조 꼴만 보고 invalid를 내는 deleteStored로 잰다.
+test("자체 후보의 저장 참조 꼴은 결과 보관소(result-store.ts)의 참조 꼴과 같다", () => {
+  const backend: ResultBackend = {
+    putNew: () => ({ status: "unknown" }),
+    read: () => ({ status: "absent" }),
+    readRange: () => ({ status: "absent" }),
+    remove: () => ({ status: "absent" }),
+    has: () => ({ status: "absent" }),
+    keys: () => ({ status: "ok", keys: [] }),
+  };
+  const ledger = ready(open(tempPath()));
+  const slot = id();
+  const samples = [
+    `results/${slot}`,
+    `results/${slot.toUpperCase()}`,
+    `result/${slot}`,
+    `results/${slot}x`,
+    `xresults/${slot}`,
+    `results/${slot.replaceAll("-", "")}`,
+    `results/${slot}\n`,
+    `results//${slot}`,
+    "results/",
+    "",
+  ];
+  const ledgerTakes = (ref: string) => {
+    try {
+      ledger.frontDoorReplyRefRegistered({ storedRef: ref });
+      return true;
+    } catch (error) {
+      if (error instanceof LedgerInputError) return false;
+      throw error;
+    }
+  };
+  const storeTakes = (ref: string) => deleteStored(backend, ref).status !== "invalid";
+  expect(storeTakes(samples[0] as string)).toBe(true);
+  expect(samples.map((ref) => [ref, ledgerTakes(ref)])).toEqual(samples.map((ref) => [ref, storeTakes(ref)]));
+  ledger.close();
 });
