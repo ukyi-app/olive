@@ -28,10 +28,11 @@ export const parseReceiptStarted = object({
   started_at: time,
 });
 
+// 종료 확인 영수증(receipt_stopped)의 exit 값.
+export const STOP_EXITS = ["completed", "cancelled", "deadline", "failed"] as const;
+
 // 종료 확인(작업자 실행기만): 남은 프로세스 0개를 확인했다. 0이 아니면 이 영수증을 낼 수 없고 상태는 unknown_running이다.
 // 세션 실행기는 본체의 후손을 볼 수 없어 이 영수증을 내지 않는다(D-50). 그 자리는 receipt_session_takeover다.
-// 종료 확인의 exit. 장부(src/ledger/)가 실행 줄의 stop_exit로 이 목록을 그대로 읽는다.
-export const STOP_EXITS = ["completed", "cancelled", "deadline", "failed"] as const;
 export const parseReceiptStopped = object({
   receipt_id: uuid,
   run_id: uuid,

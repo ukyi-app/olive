@@ -40,12 +40,9 @@ test("receipt: 종료 확인은 남은 프로세스 0개일 때만", async () =>
   expect(await reason("receipt-stopped", (b) => void (b.remaining_processes = 1))).toBe("body_malformed");
 });
 
-test("receipt: 같은 영수증은 같은 id와 같은 digest다(다시 담아도 본문이 같다)", async () => {
-  const ids = [
-    ...["receipt-accepted", "receipt-started", "receipt-stopped", "receipt-cleaned", "receipt-session-takeover"].map((name) => [name, "receipt_id"] as const),
-    ...["report-session-broken", "report-rule-check", "report-hook-event", "report-result"].map((name) => [name, "report_id"] as const),
-  ];
-  for (const [name, field] of ids) {
+test("receipt: 같은 영수증은 새 nonce의 새 봉투에 다시 담아도 digest가 같다(digest는 본문에서만 나온다)", async () => {
+  const names = ["receipt-accepted", "receipt-started", "receipt-stopped", "receipt-cleaned", "receipt-session-takeover", "report-session-broken", "report-rule-check", "report-hook-event", "report-result"];
+  for (const name of names) {
     const c = cases.find((x) => x.name === `accept/${name}`)!;
     const h = c.message.header;
     // 다시 보내는 쪽처럼 같은 본문을 새 nonce의 새 봉투에 담는다(봉하는 길이 본문에서 digest를 다시 계산한다).
@@ -55,7 +52,6 @@ test("receipt: 같은 영수증은 같은 id와 같은 digest다(다시 담아�
     const [a, b] = [await verifyCase(c), await verifyCase({ ...c, message: again })];
     if (!a.ok || !b.ok) throw new Error(`${name}: 통과해야 한다`);
     expect(b.header.nonce, name).not.toBe(a.header.nonce);
-    expect((b.body as Record<string, unknown>)[field], name).toBe((a.body as Record<string, unknown>)[field]);
     expect(b.header.body_digest, name).toBe(a.header.body_digest);
   }
 });
