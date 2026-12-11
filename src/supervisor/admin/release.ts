@@ -45,7 +45,7 @@ import {
 } from "./protocol.ts";
 import { type AdminSources, readStatus } from "./status.ts";
 
-// 감독 로그 admin_release 한 줄의 칸. result는 답의 갈래(closed·abandoned·hold_released, 아니면 refused·unknown), reason은 거절·모름의
+// 감독 로그 admin_release 한 줄의 칸. result는 답의 갈래(closed·abandoned·hold_released·waived, 아니면 refused·unknown), reason은 거절·모름의
 // 사유(장부가 거절했으면 장부의 거절 이름), runId는 칸 검사를 지난 요청의 실행 ID다(꼴이 틀린 요청은 null).
 // 기록 포트(LogFields)에 그대로 넘기도록 interface가 아니라 객체 타입이다(암묵 색인 서명).
 export type ReleaseNote = {

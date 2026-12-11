@@ -8,8 +8,8 @@ import type { Faults, Ledger } from "../../../src/ledger/index.ts";
 import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
 import { type FrontDoorRestart, frontDoorOriginOf, ledgerAuthority, ledgerEffects } from "../../../src/supervisor/frontdoor/effects.ts";
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink, type VerifiedEffect } from "../../../src/supervisor/frontdoor/link.ts";
-import { list, readText } from "../../files.ts";
-import { usesInSrc } from "./symbol-uses.ts";
+import { readText } from "../../files.ts";
+import { extractionsInSrc, symbolUses, usesInSrc } from "./symbol-uses.ts";
 import { digest, id, must, NOW, open, ready, sendOutput, tempPath } from "../../ledger/helpers.ts";
 
 const HOUR = 3_600_000;
@@ -581,13 +581,16 @@ test("연결: 정책이 어긋난 연결에서는 풀기 준비·확정을 받�
 });
 
 test("정적(pending 경로 0): src/에서 recordFrontDoorJob·settleFrontDoorJob을 부르는 곳이 없고, 처리기는 묶음 연산 열을 한 번씩만 부른다", async () => {
-  const callers: string[] = [];
-  for (const path of await list("src/**/*.ts")) {
-    const source = await readText(path);
-    if (/\.(recordFrontDoorJob|settleFrontDoorJob)\s*\(/.test(source)) callers.push(path);
+  // 정의 파일(장부) 밖의 운영 코드 어디에도 이름이 나오지 않는다. 운영 코드의 모든 스크립트 파일을 보고, 점 호출이 아닌 길(구조 분해·별칭·
+  // bind·o["이름"])도 이름이 나온 수로 센다. 정의 파일의 수는 세지 않는다: 정의·입력 검사의 이름표·오류 문구가 함께 세어져 호출과 가를 수 없다.
+  for (const symbol of ["recordFrontDoorJob", "settleFrontDoorJob"]) {
+    const outside = (found: Record<string, unknown>) => Object.keys(found).filter((path) => path !== "src/ledger/ledger.ts");
+    expect({ symbol, uses: outside(await usesInSrc(symbol)), extracted: outside(await extractionsInSrc(symbol)) }).toEqual({ symbol, uses: [], extracted: [] });
   }
-  expect(callers).toEqual([]);
+  // 정의 파일 안에서도 다른 메서드가 두 연산을 점 호출로 따로 부르지 않는다(따로 부르면 그 사이에 죽은 작업이 pending으로 남는다, ledger.md).
+  expect((await readText("src/ledger/ledger.ts")).match(/\.(recordFrontDoorJob|settleFrontDoorJob)\s*\(/g)).toBeNull();
   const effects = await readText("src/supervisor/frontdoor/effects.ts");
   expect(effects.match(/\.applyFrontDoor\w*\s*\(/g)).toEqual([".applyFrontDoorInput(", ".applyFrontDoorCancel(", ".applyFrontDoorMerge(", ".applyFrontDoorForget(", ".applyFrontDoorApproval(", ".applyFrontDoorPublication(", ".applyFrontDoorStopPrepare(", ".applyFrontDoorStopCommit(", ".applyFrontDoorReleasePrepare(", ".applyFrontDoorReleaseCommit("]);
-  expect(effects).not.toMatch(/pending/);
+  // 처리기의 실행 코드(주석 뺌)에 pending이 없다.
+  expect(symbolUses(effects, "pending")).toBe(0);
 });

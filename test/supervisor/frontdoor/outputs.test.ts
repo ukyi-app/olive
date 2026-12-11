@@ -276,6 +276,7 @@ test("다시 낼 때의 규칙(retryStep): 같은 본문이 늘 같은 거절을
     { kind: "not_sent", attempt, reason: "seal_refused" },
     { kind: "not_prepared", reason: "body_malformed" },
     { kind: "not_recorded", attempt, reason: "ledger_input" },
+    { kind: "not_recorded", attempt, reason: "reference_mismatch" },
   ] satisfies OutputOutcome[]) {
     expect(retryStep(failed, same), failed.reason).toBe("discard");
     expect(retryStep(failed, { ...same, intakeOpen: false }), failed.reason).toBe("discard");
@@ -417,11 +418,16 @@ test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 
   expect(await importersInSrc("src/supervisor/frontdoor/test-reply.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
   expect(await importersInSrc("src/supervisor/frontdoor/reply-candidates.ts")).toEqual(["src/supervisor/frontdoor/candidates.ts", "src/supervisor/frontdoor/test-reply.ts"]);
   // 조립의 두 호출은 시험 허용 조건(설정 참 + 실제 현관) 안에만 있다.
-  const boot = await readText("src/supervisor/runtime/boot.ts");
+  // 주석 줄을 빼고 공백을 하나로 접어 센다: 들여쓰기·줄바꿈만 바꾼 같은 코드에는 수가 그대로다.
+  const boot = (await readText("src/supervisor/runtime/boot.ts"))
+    .split("\n")
+    .filter((line) => !/^\s*\/\//.test(line))
+    .join("\n")
+    .replace(/\s+/g, " ");
   const count = (needle: string) => boot.split(needle).length - 1;
   expect(count("const testReplyOn = settings.testReply === true && liveFront !== null;")).toBe(1);
   expect(count("testReplyOn ? testReplyMarks(deps.random) : undefined")).toBe(1);
-  expect(count("if (testReplyOn) {\n        testReply = createTestReply({")).toBe(1);
+  expect(count("if (testReplyOn) { testReply = createTestReply({")).toBe(1);
   expect(count("testReplyMarks(")).toBe(1);
   expect(count("createTestReply(")).toBe(1);
 });

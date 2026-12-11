@@ -306,7 +306,8 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
 // - wait: 접수가 닫혀 있거나 지금 세대를 모른다. 다시 열리면 다시 본다.
 // - discard: 세대가 바뀌었다. 옛 세대의 본문은 현관이 generation_mismatch로 닫으므로 그 후보를 버린다(새 세대에서 다시 낼지는 생산자가 정한다).
 //   같은 job_id에 다른 본문(conflict)도 버린다: 한 job_id는 한 본문이다. 같은 본문이 늘 같은 거절을 받는 실패(봉하기 거절 seal_refused,
-//   digest를 내지 못한 본문 body_malformed, 장부 입력의 꼴 ledger_input)도 버린다: 세대·접수와 상관없이 다시 내면 같은 자리에서 끝없이 돈다.
+//   digest를 내지 못한 본문 body_malformed, 장부 입력의 꼴 ledger_input, 자체 후보 등록의 참조 어긋남 reference_mismatch)도 버린다: 세대·접수와
+//   상관없이 다시 내면 같은 자리에서 끝없이 돈다.
 //   자체 후보 등록의 입력이 닫힌 것(input_closed)도 버린다: 취소·잊음·만료·닫힘 관측은 되돌아가지 않는다.
 export type RetryStep = "done" | "lookup" | "resend" | "new_job" | "wait" | "discard";
 
@@ -316,8 +317,10 @@ export interface RetryNow {
   readonly executionGeneration: number | null;
 }
 
-function failsAgain(previous: OutputOutcome): boolean {
-  if (previous.kind === "not_recorded") return previous.reason === "conflict" || previous.reason === "ledger_input";
+// 같은 본문을 다시 내도 늘 같은 거절을 받는 결과(위 discard의 실패들). 시험 고정 답의 처리 루프(test-reply.ts)도 이 판정으로 표식을 끝낸다.
+// reference_mismatch는 장부가 같은 입력에 늘 같은 거절을 낸다(src/ledger/ledger.md "자체 후보 등록").
+export function failsAgain(previous: OutputOutcome): boolean {
+  if (previous.kind === "not_recorded") return previous.reason === "conflict" || previous.reason === "ledger_input" || previous.reason === "reference_mismatch";
   if (previous.kind === "not_sent") return previous.reason === "seal_refused" || previous.reason === "input_closed";
   return previous.kind === "not_prepared" && previous.reason === "body_malformed";
 }
