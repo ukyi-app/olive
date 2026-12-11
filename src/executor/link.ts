@@ -1,4 +1,4 @@
-// 감독과의 연결 하나의 수명. 실제 소켓·TLS·바이트 틀은 뒤 작업이고, 여기는 연결이 열리고 닫히는 순서만 다룬다.
+// 감독과의 연결 하나의 수명. 실제 소켓·TLS·바이트 틀은 socket.ts가 맡고, 여기는 연결이 열리고 닫히는 순서만 다룬다.
 //
 //   연결이 열린다 → 새 challenge(암호학적 난수 16바이트)로 stop_sync_request를 한 번 싣는다(hello보다 먼저)
 //   → 이 연결의 challenge를 담은 stop_sync_reply를 받는다 → 세대를 저장소에 적는다 → hello → 받음 확인 못 받은 영수증을 다시 보낸다
@@ -24,7 +24,7 @@ import type { Outlet, WorkerExecutor } from "./worker.ts";
 // 제때 받은 맞춤 답의 세대 저장을 기다리는 로컬 상한. 답을 받는 경계(25초)와는 다른 운영 값이다.
 const ADOPT_WAIT_MS = limits.STOP_SYNC_WAIT_MS;
 
-// 연결 하나의 보내기와 닫기. 실제 구현(mTLS 위의 바이트 틀)은 뒤 작업이다.
+// 연결 하나의 보내기와 닫기. 실제 구현(mTLS 위의 바이트 틀)은 socket.ts의 Wire다.
 export interface Transport {
   send(envelope: Envelope): void;
   close(): void;
@@ -88,7 +88,7 @@ export class ExecutorLink implements Outlet {
     this.current?.close();
   }
 
-  // 진입점이 주기로 부른다(뒤 작업). 맞춤 기한이 된 연결과 세대 저장이 멈춘 연결을 닫는다.
+  // 진입점(runtime.ts의 startExecutor)이 tickMs마다 부른다. 맞춤 기한이 된 연결과 세대 저장이 멈춘 연결을 닫는다.
   tick(): void {
     this.current?.expireIfDue();
   }

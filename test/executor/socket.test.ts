@@ -1240,7 +1240,7 @@ test("미리 다시 붙기: 남은 기간이 24h 아래이고 실행이 없으�
   expect(closedReasons(s)).toEqual(["renew_idle"]);
   expect(s.r.link.live()).toBe(false);
   expect(s.timer.waits.map((w) => w.ms)).toEqual([100]);
-  // 같은 감독 인증서로 다시 붙는다(감독 쪽 다시 읽기는 아직 없다). 같은 판단이 다시 나지 않고 1h 전까지 기다린다.
+  // 같은 감독 인증서로 다시 붙는다(감독이 새 인증서를 내지 않은 경우). 같은 판단이 다시 나지 않고 1h 전까지 기다린다.
   s.timer.waits[0]!.fire();
   await syncPeer(s, 1);
   await until(() => kinds(s).filter((k) => k === "synced").length === 2);

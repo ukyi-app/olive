@@ -3,7 +3,8 @@
 #   ARG TARGETARCH를 기본값 없이 선언한다. 기본값이 있으면 그것이 플랫폼 인자를 이긴다.
 # - test 단계가 있어야 한다. app-build가 --target test로 시험을 돌린다. 공용 빌드는 마지막 단계를 이미지로 낸다.
 # - 비root uid 65532. 루트 파일시스템은 읽기 전용이고, 쓰기는 파드가 컨테이너마다 붙인 마운트에서만 된다: 모든 컨테이너의 /tmp,
-#   init 컨테이너의 /opt/olive-agent(emptyDir agent-bin, 대리 설치 대상). 듣는 포트를 이미지에 적지 않는다.
+#   init 컨테이너의 /opt/olive-agent(emptyDir agent-bin, 대리 설치 대상)와 /opt/olive-generation(세대 표식), 작업자 실행기 제어 컨테이너의
+#   저장소 폴더(OLIVE_STORE_DIR)와 링크 폴더(대리 소켓), 감독의 장부·결과 폴더(README "이미지 계약"). 듣는 포트를 이미지에 적지 않는다.
 # - hc 실행 파일과 /etc/claude-code가 없다(D-37). 모델 CLI를 넣지 않는다.
 # - 들이는 실행 파일은 대리 하나다: /opt/olive/olive-agent(src/main/role-agent.ts를 컴파일한 glibc 동적 링크 파일, D-107).
 #   이 이미지에서는 돌지 않고, init 컨테이너가 bun src/main/agent-install.ts로 공유 볼륨에 놓아 역할 컨테이너(glibc 계열)가 돌린다(D-103).
