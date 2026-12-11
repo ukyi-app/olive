@@ -106,8 +106,8 @@ CredentialSendPorts = {
 
 ## 이 모듈에 없는 것
 
-- 이 모듈을 부르는 곳(박자 순환기, 감독 진입점). 지금 `src/`에서 `createCredentialSender`를 부르는 곳은 없다.
-- 실행기 쪽 받기(섞어 받는 디코더를 실행기 소켓에 붙이기, `CredentialSource.take`의 구현).
+- 이 모듈을 만들고 부르는 조립. 발급 조립(`src/supervisor/runtime/issuance.ts`)이 `createCredentialSender`로 만든다.
+- 실행기 쪽 받기. 실행기 소켓(`src/executor/socket.ts`)이 값 틀을 봉투와 갈라 우편함(`src/executor/credential-inbox.ts`, `CredentialSource.take`)에 넘긴다.
 - 서버를 닫는 동안 새 발급을 막는 것(조립의 일, `server.md`).
 
 ## 뒤 조각이 지켜야 할 것

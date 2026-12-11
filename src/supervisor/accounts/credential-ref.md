@@ -98,11 +98,11 @@ CREDENTIAL_BORROW_REFUSALS  // 거절 사유 열셋
 
 거절 사유는 `resolveCredentialRef`와 같은 이름(`policy_invalid`, `account_malformed`, `method_unknown`, `method_not_configured`, `missing`, `not_a_file`, `outside_account`, `read_failed`, `empty`, `too_large`)에 셋을 더한다: `limit_above_frame`, `digest_malformed`(참조의 지문이 소문자 16진 64자가 아님, 읽지 않는다), `digest_mismatch`. `revision_unknown`은 없다(`revisionOf`를 부르지 않는다).
 
-## 이 PR에 없는 것
+## 이 모듈이 하지 않는 것
 
-- 값을 실행기에 나르는 일(계약 v1에 값을 나르는 메시지가 없다, `v1.md` "credential"). 실행기의 `CredentialSource` 구현.
+- 값을 실행기에 나르는 일. 감독 쪽은 `src/supervisor/dispatch/credential-send.ts`(D-95, 같은 연결의 자격 값 틀)가 `borrowCredentialValue`로 다시 읽어 보내고, 실행기 쪽 받기는 `src/executor/credential-inbox.ts`의 우편함(`CredentialSource`)이다.
 - 계정의 선택·순서·전환(O17), 사용량·한도 판단. 계정은 `selectAccount`가 고른 것을 그대로 받는다.
-- 배정 순환(`assign-loop.ts`)에 이 포트를 붙이는 일(진입점 조각).
+- 배정 순환에 이 포트를 붙이는 일. 조립(`src/supervisor/runtime/boot.ts`)이 `credentialPort`를 만들어 배정 박자(`assign-loop.ts`)의 `credentials`로 넘긴다.
 - 값이 실행기의 `credentialText` 규칙(UTF-8, NUL 없음)에 맞는지의 사전 검사. 맞지 않는 값은 실행기가 시작하지 않는다.
 
 ## 뒤 조각이 지켜야 할 것

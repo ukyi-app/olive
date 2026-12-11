@@ -45,7 +45,6 @@ export type StartMarker = Pick<Ledger, "markStartDispatch">;
 
 // 고른 계정(selectAccount의 account·method)에 지금 쓸 자격의 revision과 digest를 붙인다. 값은 싣지 않는다.
 // 모르면 known: false이고 배정기는 그 실행을 시작하지 않는다(값을 지어내지 않는다).
-// 아직 쓰는 곳이 없다. 배정·시작 순환이 붙일 때 꼴을 다시 본다.
 export interface CredentialPort {
   reference(choice: { account: string; method: string }): Promise<{ known: true; credential: CredentialRef } | { known: false }>;
 }
