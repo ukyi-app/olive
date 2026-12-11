@@ -1,6 +1,6 @@
 # 내보내기 포트와 연결 문 (`sink.ts`)
 
-박자 넷(배정·시작, 재전송, 취소, 수명)이 실행기에 지시를 싣는 포트(`dispatch/ports.ts`의 `InstructionSink`)와, 박자 셋이 지시를 만들기 전에 묻는 연결 문(`mayIssue`), 영수증 처리기가 장부 호출마다 묻는 답의 연결 확인(`dispatch/receipts.ts`의 `AnswerLinks`), 그리고 ack 쓰기를 감독 연결 서버의 쓰기 면(`transport/server.md` "틀 쓰기 면") 위에 만든다. 서버에서는 `recognized`와 `writeFrame`만 쓰고 소켓에는 닿지 않는다. 시계·복원기·맡기지 않을 실행기·조회 등록부는 포트로 받는다. 이 포트를 조립하는 곳(박자 순환기, 감독 진입점)은 아직 없다.
+박자 넷(배정·시작, 재전송, 취소, 수명)이 실행기에 지시를 싣는 포트(`dispatch/ports.ts`의 `InstructionSink`)와, 박자 셋이 지시를 만들기 전에 묻는 연결 문(`mayIssue`), 영수증 처리기가 장부 호출마다 묻는 답의 연결 확인(`dispatch/receipts.ts`의 `AnswerLinks`), 그리고 ack 쓰기를 감독 연결 서버의 쓰기 면(`transport/server.md` "틀 쓰기 면") 위에 만든다. 서버에서는 `recognized`와 `writeFrame`만 쓰고 소켓에는 닿지 않는다. 시계·복원기·맡기지 않을 실행기·조회 등록부·발급 깃발은 포트로 받는다. 이 포트를 만들어 박자와 답 줄에 넘기는 곳은 조립(`boot.ts`, `boot.md`)이다.
 
 ## 보장 넷
 
@@ -21,7 +21,7 @@
 | `WireSink.answers` | `AnswerLinks`(`current(connection, executorId)`). 영수증 처리기의 `links` |
 | `WireSink.writeAck(connection, envelope)` | ack 봉투를 그 영수증이 온 연결에 쓴다. 동기이고 `AckOutcome`을 돌려준다 |
 | `AckOutcome` | `sent`, `no_connection`, `too_late_to_send`, `unsendable`(ack가 아니거나 틀로 만들지 못함, 서버를 부르지 않음), `unknown`(송달 모름) |
-| `SINK_REFUSALS` | 두 확인이 내는 이름. `finalCheck`: `clock_unavailable`, `too_late`, `deadline`. `lastCheck`: `stop_generation_unknown`, `stop_generation`, `intake_closed`, `withheld`, `withheld_unknown`. 둘 다: `check_threw` |
+| `SINK_REFUSALS` | 두 확인이 내는 이름. `finalCheck`: `clock_unavailable`, `too_late`, `deadline`. `lastCheck`: `issuance_closed`(발급 깃발, 지시·ack 모두), `stop_generation_unknown`, `stop_generation`, `intake_closed`, `withheld`, `withheld_unknown`. 둘 다: `check_threw` |
 | `UNSENDABLE` | 서버까지 가지 않은 까닭: `envelope_unreadable`, `frame_empty`, `frame_too_large`, `not_ack`(writeAck에 ack 아닌 봉투), `ack_on_sink`(sink에 ack) |
 | `SinkNote` | 기록: `not_sent`(동작·요청 ID·받는 쪽·옮긴 결과·실제 이름), `unsendable`, `delivery_unknown`(`write_unknown`, `port_threw`, `result_malformed`), `query_withdraw_failed` |
 
@@ -113,7 +113,7 @@
 - **막힌 이유가 박자 결과에는 "연결 없음"으로 보인다.** 정지·접수 닫힘·맡기지 않을 실행기·시계 모름도 박자에는 `no_connection`이고 실제 이름은 기록에만 있다.
 - **갱신의 앞 임대 끝과 실행의 업무 기한은 싣는 순간에 다시 보지 못한다.** 봉투에 없다. 수명 박자가 포트를 부르기 직전에 재고, 그 뒤 싣기까지는 이 포트와 서버가 기다리지 않는다는 것으로만 지킨다. 그 사이의 선점과 서버의 동기 확인에 걸린 시간은 재지 못한다(`dispatch/life-loop.md` "뒤 조각이 지킬 것"의 `notAfter`).
 - **`finalCheck`의 시계 읽기와 `write` 호출 사이의 선점은 막지 못한다.** 그 사이에 외부 코드는 없고 서버 자기 기록의 확인뿐이다(서버의 "틀 쓰기 면" 2와 같다). 실행기가 받는 시각까지의 전달은 여유 11,000ms(전달 10,000ms + 시계 차 1,000ms)가 맡는다.
-- **서버를 닫는 동안의 새 발급은 막지 않는다.** `close()`가 연결을 하나씩 닫는 사이 아직 닫히지 않은 연결에는 쓸 수 있다. 먼저 막는 것은 조립의 일이다.
+- **서버를 닫기 전의 새 발급은 발급 깃발이 막지만, 이미 `lastCheck`를 지난 틀은 막지 못한다.** 조립이 순서기의 깃발(`issuanceOpen`)을 이 포트에 넘기고 `lastCheck`가 맨 앞에서 본다(`issuanceOpen`이 참이 아니거나 던지면 `issuance_closed`). 깃발이 서기 전에 `lastCheck`를 지난 틀은 나간다(`issuance.md` "발급 깃발이 닿는 자리").
 
 ## 이 모듈에 없는 것
 

@@ -2,7 +2,7 @@
 
 연결 서버(`transport/server.ts`)가 넘긴 출력(`deliver`)을 받아, 실행기마다 답(인사의 `full` 점유, 대조할 상태 보고, 저장되지 않은 밀린 사본)을 받은 차례로 줄 세우고 그 차례로 영수증 처리기(`dispatch/receipts.ts`의 `handleForward`·`replayBacklog`)와 인사 처리기(`dispatch/hello-answers.ts`의 `passHelloAnswer`·`retryHelloAnswer`)에 넘긴다. 영수증·보고는 줄에 넣지 않고 곧바로 영수증 처리기에 넘기고, 장부가 받은 것의 ack 초안만 봉해 내보내기 포트의 `writeAck`로 그 영수증이 온 연결에 쓴다. 조회 등록부는 내보내기 포트(`sink.ts`)의 `QueryBook` 꼴의 구현이고 처리기의 `pendingQueries`를 낸다.
 
-처리기의 판단을 다시 만들지 않는다. 처리기 결과의 정해진 칸(`backlog`, `retry`, `withhold`, `held`, `sighting`)을 줄의 상태로 옮기기만 한다. 인정이 끝난 연결의 "안다"는 답은 처리기가 관측만 장부에 적고(`recordAnswerSightings`), 답 줄은 그 결과가 `saved`일 때만 그 답을 놓는다(아래 "인정이 끝난 연결의 답"). 시계·난수·소켓·타이머를 직접 쓰지 않고, 모든 흐름이 동기다. 장부가 받은 영수증과 연결 철회는 자격 값 보내기(`credentials` 포트, 조립은 `issuance.md`)에 넘긴다. 이 둘을 부르는 곳(감독 진입점)은 아직 없다.
+처리기의 판단을 다시 만들지 않는다. 처리기 결과의 정해진 칸(`backlog`, `retry`, `withhold`, `held`, `sighting`)을 줄의 상태로 옮기기만 한다. 인정이 끝난 연결의 "안다"는 답은 처리기가 관측만 장부에 적고(`recordAnswerSightings`), 답 줄은 그 결과가 `saved`일 때만 그 답을 놓는다(아래 "인정이 끝난 연결의 답"). 시계·난수·소켓·타이머를 직접 쓰지 않고, 모든 흐름이 동기다. 장부가 받은 영수증과 연결 철회는 자격 값 보내기(`credentials` 포트, 조립은 `issuance.md`)에 넘긴다. 이 둘을 만들어 서버·박자에 잇는 곳은 조립(`boot.ts`)이다.
 
 ## 공개 면
 

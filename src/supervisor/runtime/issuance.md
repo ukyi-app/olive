@@ -1,6 +1,6 @@
 # 발급 문과 종료 차례 (`issuance.ts`)
 
-자격 값 보내기(`dispatch/credential-send.ts`)를 같은 서버·장부·시계로 한 번 만들어 답 줄(`answers.ts`)에 잇고, 순서기의 발급 깃발(`cycle.ts`의 `issuanceOpen`)을 내보내기 포트(`sink.ts`)와 자격 값 보내기의 마지막 확인(`lastCheck`)에 잇고, 감독의 종료를 "발급 닫기 → 서버 닫기" 차례로 하는 조립 하나다. 시계·난수·타이머·소켓을 직접 쓰지 않는다. 이것을 부르는 곳(감독 진입점, N5)은 아직 없다.
+자격 값 보내기(`dispatch/credential-send.ts`)를 같은 서버·장부·시계로 한 번 만들어 답 줄(`answers.ts`)에 잇고, 순서기의 발급 깃발(`cycle.ts`의 `issuanceOpen`)을 내보내기 포트(`sink.ts`)와 자격 값 보내기의 마지막 확인(`lastCheck`)에 잇고, 감독의 종료를 "발급 닫기 → 서버 닫기" 차례로 하는 조립 하나다. 시계·난수·타이머·소켓을 직접 쓰지 않는다. 이것을 부르는 곳은 조립(`boot.ts`)이다.
 
 ## 공개 면
 
@@ -30,12 +30,12 @@ IssuancePorts = {
 
 1. 서버가 영수증 `forward`를 답 줄의 `deliver`로 넘긴다.
 2. 답 줄의 `passReceipt`가 `handleForward`를 부른다(장부 쓰기).
-3. 결과가 장부가 받아들인 것(`ack`·`applied_without_ack`. 장부의 `delivery`가 `new`든 `duplicate`든)이면 **기록보다 먼저** 같은 `forward`와 결과를 `credentials.onReceipt`에 넘긴다(`answers.ts:277`~`:283`). 거절·실패한 영수증은 넘기지 않는다.
+3. 결과가 장부가 받아들인 것(`ack`·`applied_without_ack`. 장부의 `delivery`가 `new`든 `duplicate`든)이면 **기록보다 먼저** 같은 `forward`와 결과를 `credentials.onReceipt`에 넘긴다(`answers.ts`의 `ports.credentials?.onReceipt` 호출). 거절·실패한 영수증은 넘기지 않는다.
 4. `credentials.onReceipt`는 송신기의 `onReceipt`를 부르고 기다리지 않는다. 송신기가 `receipt_accepted`·`task_start`인지, (연결, 실행)마다 처음인지를 고르고, 계정 파일을 읽은 뒤 그 연결로 값 틀 하나를 쓴다. 결과는 `attempt` 기록으로 남는다.
 
 **횟수의 보장:** 장부가 받아들인 접수 영수증마다 `onReceipt`를 부른다. 같은 본문을 같은 연결로 두 번 받으면 `onReceipt`도 두 번이다. 계정 읽기와 값 틀 송신은 (연결, 실행)마다 각각 최대 1회다(송신기가 두 번째를 `already_sent`로 막는다). 훅을 영수증마다 1회로 줄이지 않는 이유: 새 연결에 처음 온 `duplicate`(재접속 뒤의 재전송)까지 빼면 그 연결에서 값을 받을 기회가 없어진다.
 5. 결과가 `ack`이면 답 줄이 ack를 봉해 내보내기 포트의 `writeAck`로 그 연결에 쓴다. 값 틀은 계정 파일 읽기(기다림) 뒤라 실제로는 ack 뒤에 나간다.
-6. 연결이 철회되면(서버가 인사를 마친 연결을 닫을 때도 `withdrawn`이 온다) 답 줄이 등록부 정리보다 먼저 `credentials.forgetConnection`을 부른다(`answers.ts:533`~`:540`, 이 파일의 `credentials.forgetConnection`).
+6. 연결이 철회되면(서버가 인사를 마친 연결을 닫을 때도 `withdrawn`이 온다) 답 줄이 등록부 정리보다 먼저 `credentials.forgetConnection`을 부른다(`answers.ts`의 `ports.credentials?.forgetConnection` 호출, 이 파일의 `credentials.forgetConnection`).
 
 ## 발급 깃발이 닿는 자리
 
@@ -98,4 +98,3 @@ IssuancePorts = {
 - **종료는 진행 중인 자격 값 보내기의 끝을 기다리지 않는다.** 계정 파일 읽기가 멈춘 채면 그 약속은 감독이 끝날 때까지 남는다. 넘긴 바이트는 0이다(위 "종료 차례").
 - **깃발 뒤에 온 영수증도 장부에는 적힌다.** ack가 나가지 않으므로 실행기는 영수증을 다시 보내고, 다음 감독이 받는다.
 - **자격 값 쪽의 깃발 거절 이름은 `intake_closed`다(세대 모름·바뀜이 겹치면 그 이름이 앞선다).** 송신기의 거절 목록에 깃발 이름이 없어서다. 진짜 접수 닫힘과 기록만으로는 가르지 못한다. `shutdown` 기록의 차례로도 가를 수 없다: 깃발은 `shutdown()`을 부른 순간 서고 `issuance_closed` 기록은 진행 중인 박자를 기다린 뒤에 남으므로, 그 사이의 `intake_closed`는 어느 쪽 원인이든 `issuance_closed`보다 먼저 보인다. 원인을 가르려면 `shutdown()`을 부른 시점을 부르는 쪽(N5)이 따로 남긴다.
-- **`sink.md`·`cycle.md`의 해당 문구는 이 조립 전의 상태를 적고 있다**(`sink.md` "남는 한계"의 "서버를 닫는 동안의 새 발급은 막지 않는다", 포트 표, `cycle.md`의 "그 전까지 진행 중이던 박자 함수 안의 발급은 포트가 막지 않는다"). 이 문서가 지금의 동작이다.
