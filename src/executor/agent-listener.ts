@@ -37,7 +37,8 @@ export type UnixListen = (path: string, handlers: UnixHandlers) => UnixListening
 export interface AgentListenerOptions {
   // 절대 경로. abstract 이름과 상대 경로는 받지 않는다.
   path: string;
-  // 듣기 시작한 뒤 소켓 파일에 줄 권한(예: 0o660). 대리의 uid가 그룹으로 붙을 수 있어야 한다.
+  // 듣기 시작한 뒤 소켓 파일에 줄 권한. 대리의 uid가 이 권한으로 붙을 수 있어야 한다(운영 값과 그 까닭은
+  // src/main/executor.ts의 AGENT_SOCKET_MODE: 역할 컨테이너가 제어와 그룹을 나누지 않아 기타 권한으로 붙는다).
   mode: number;
   chmod(path: string, mode: number): void;
   listen?: UnixListen;

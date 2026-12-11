@@ -11,7 +11,7 @@ async function make(options: Parameters<typeof rig>[0] = {}) {
   rigs.push(r);
   return r;
 }
-// 시험이 띄운 프로세스는 기록한 pid로만 끝낸다.
+// 시험이 띄운 프로세스는 그 자식의 핸들로만 끝낸다(support.ts의 FakeCleanup). 숫자 PID로 보내지 않는다.
 afterEach(async () => {
   for (const r of rigs.splice(0)) {
     await r.cleanup.terminate();

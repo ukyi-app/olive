@@ -3,6 +3,8 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { REVISION as CONTRACT_REVISION } from "../src/contract/v1/schema.ts";
+import { REVISION as SUPERVISOR_REVISION } from "../src/main/supervisor.ts";
 import { readText, root } from "./files.ts";
 
 const pkg = JSON.parse(await readText("package.json"));
@@ -15,6 +17,12 @@ function run(entry: string) {
     timeout: 10_000,
   });
 }
+
+// 감독 진입점이 OLIVE_POLICY_REVISION을 보는 꼴은 계약 스키마의 손 사본이다. 계약 꼴만 바뀌면 모든 실행기의 정책 대조가 mismatch가 된다.
+test("entrypoints: supervisor의 REVISION은 계약 v1 스키마(hello의 revision 칸)의 꼴과 같다", () => {
+  expect(SUPERVISOR_REVISION.source).toBe(CONTRACT_REVISION.source);
+  expect(SUPERVISOR_REVISION.flags).toBe(CONTRACT_REVISION.flags);
+});
 
 // 감독 진입점은 환경이 없으면 아무 파일도 읽기 전에 91로 끝난다. 환경마다의 경우는 test/supervisor/runtime/entry.test.ts가 본다.
 // 두 역할 진입점이 모두 조립을 갖춰 자리 진입점(69)을 쓰는 역할은 없다.
