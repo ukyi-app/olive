@@ -538,5 +538,4 @@ test("R16 깊이 상한 안에서 자격이 깊이 숨어 있어도 찾아 원�
   await r.worker.idle();
   expect(JSON.stringify(r.transport.sent)).not.toContain(secret);
   expect(r.transport.of("report_result")[0]!.body.result).toMatchObject({ outcome: "failed", items: [], refs: [] });
-  expect(new FakeTransport().sent).toEqual([]);
 });
