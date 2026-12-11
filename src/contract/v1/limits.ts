@@ -52,7 +52,7 @@ export const STOP_GRACE_MS = 5_000;
 export const RUN_LEASE_MAX_MS = 30_000;
 
 // 크기. 모두 v1에 고정. 본문의 크기는 스키마(글자 수·개수 상한)와 결과 상한이 묶는다. 계약에 맞는 본문은 모두 이 틀 안에 든다.
-// 봉투 하나(머리·서명·본문)의 바이트 틀 상한. 바이트 틀을 만드는 뒤 작업이 해석 전에 이것으로 자른다.
+// 봉투 하나(머리·서명·본문)의 바이트 틀 상한. 바이트 틀(src/transport/framing.ts)이 해석 전에 이것으로 자른다.
 export const MAX_MESSAGE_BYTES = 64 * 1024;
 export const MAX_DEPTH = 16;
 
