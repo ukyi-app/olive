@@ -705,15 +705,17 @@ function readBacklog(value: unknown, sender: string): ExecutorAnswerCopy[] | nul
 
 const isPair = (item: unknown): boolean => isRecord(item) && isText(item.runId) && Number.isSafeInteger(item.runGeneration);
 
-const DEFERRED_WHY: readonly unknown[] = ["start_may_arrive", "answer_time_unknown"] as const satisfies readonly DeferredLoss["why"][];
+// 장부가 보류에 붙이는 사유 전부. Record라 장부(DeferredLoss)가 사유를 더하거나 빼면 타입 검사가 여기서 실패한다.
+const DEFERRED_WHY: Record<DeferredLoss["why"], true> = { start_may_arrive: true, answer_time_unknown: true };
 // 보류는 "같은 실행 ID를 다시 조회하라"는 뜻이라 꼴이 틀린 보류를 성공으로 세면 양성 사본을 버리고도 반영된 것으로 보인다.
-// 사유는 장부가 정한 두 값, 상태는 장부의 실행 상태, 세대는 1 이상만 받는다.
+// 사유는 장부가 정한 값(DEFERRED_WHY), 상태는 장부의 실행 상태, 세대는 1 이상만 받는다.
 const isDeferred = (item: unknown): boolean =>
   isPair(item) &&
   isRecord(item) &&
   (item.runGeneration as number) >= 1 &&
   (LEDGER_RUN_STATES as readonly unknown[]).includes(item.state) &&
-  DEFERRED_WHY.includes(item.why);
+  typeof item.why === "string" &&
+  Object.hasOwn(DEFERRED_WHY, item.why);
 
 const skipped = (why: SightingSkip): SightingOutcome => ({ sighting: "skipped", why });
 

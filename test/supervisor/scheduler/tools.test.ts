@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ROLES, type Role } from "../../../src/contract/v1/index.ts";
+import { parseResult } from "../../../src/contract/v1/result.ts";
 import { SHA256 as CONTRACT_SHA256, UUID as CONTRACT_UUID } from "../../../src/contract/v1/schema.ts";
 import { SHA256 as LEDGER_SHA256, SOURCE_REF as LEDGER_SOURCE_REF, UUID as LEDGER_UUID } from "../../../src/ledger/input.ts";
 import {
@@ -613,12 +614,72 @@ describe("정적", () => {
     expect(new Set(TOOL_REFUSALS).size).toBe(TOOL_REFUSALS.length);
   });
 
+  test("결과 꼴 검사는 계약의 parseResult와 같은 값을 받는다", () => {
+    const w = world();
+    const p = fakePorts(w);
+    const ref = startedRef(handleToolCall("start_worker", startArgs(), ctx(), p.ports));
+    const source = RESULT.refs[0]!;
+    const candidates: [string, unknown][] = [
+      ...["completed", "needs_input", "failed", "done", "Completed"].map((outcome): [string, unknown] => [`outcome ${outcome}`, { ...RESULT, outcome }]),
+      ...["finding", "next_step", "risk", "question", "log", "Finding"].map((kind): [string, unknown] => [`items[].kind ${kind}`, { ...RESULT, items: [{ kind, text: "x" }] }]),
+      ...["artifact", "commit", "pull_request", "path", "url", "PATH"].map((kind): [string, unknown] => [`refs[].kind ${kind}`, { ...RESULT, refs: [{ kind, ref: "a/b", digest: D1 }] }]),
+      ...["", "a", "!", "~", "a b", "a\x7f", "a\x20", "é", "a".repeat(256), "a".repeat(257)].map((value): [string, unknown] => [
+        `refs[].ref ${JSON.stringify(value)}`,
+        { ...RESULT, refs: [{ ...source, ref: value }] },
+      ]),
+    ];
+    const verdicts: boolean[] = [];
+    for (const [name, result] of candidates) {
+      w.results[ref] = { state: "settled", checksPassed: true, valid: true, cleanupPending: false, result: result as never };
+      const tool = handleToolCall("worker_result", { ref }, ctx(), p.ports).outcome === "ok";
+      let contract = true;
+      try {
+        parseResult(result, "result");
+      } catch {
+        contract = false;
+      }
+      verdicts.push(contract);
+      expect([name, tool]).toEqual([name, contract]);
+    }
+    // 후보에 계약이 받는 값과 거절하는 값이 함께 있어야 대조가 양쪽을 본다.
+    expect(new Set(verdicts)).toEqual(new Set([true, false]));
+  });
+
   test("tools.ts는 상태·시계·난수·환경·입출력을 두지 않는다", async () => {
     const source = await readText("src/supervisor/scheduler/tools.ts");
     const code = source.replace(/\/\/.*$/gm, "");
-    expect(code).not.toMatch(/^(let|var)\s/m);
+    expect(moduleStateSites(source)).toEqual([]);
     expect(code).not.toMatch(/Date\.now|new Date|Math\.random|randomUUID|performance\.now|process\.|setTimeout|setInterval|Bun\.|node:/);
     const imports = [...code.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]);
     expect(imports.sort()).toEqual(["../../contract/v1/index.ts", "../../ledger/index.ts"]);
   });
+
+  test("대조군: 모듈 상태를 더하면 상태 자리 목록이 달라진다", async () => {
+    const source = await readText("src/supervisor/scheduler/tools.ts");
+    expect(moduleStateSites(`${source}\nconst cache = new Map<string, number>();\nexport const remember = (key: string) => cache.get(key);\n`)).toEqual(["new cache"]);
+    expect(moduleStateSites(`${source}\nconst seen: string[] = [];\nexport const note = (key: string) => { seen.push(key); };\n`)).toEqual(["seen.push("]);
+    expect(moduleStateSites(`${source}\nexport const forget = (key: string) => FORBIDDEN.delete(key);\n`)).toEqual(["FORBIDDEN.delete("]);
+    expect(moduleStateSites(`${source}\nconst box = { count: 0 };\nexport const bump = () => { box.count += 1; };\n`)).toEqual(["box.count +="]);
+    expect(moduleStateSites(`${source}\nlet calls = 0;\nexport const count = () => calls;\n`)).toEqual(["let calls"]);
+  });
 });
+
+const transpiler = new Bun.Transpiler({ loader: "ts" });
+
+// 모듈 상태가 될 수 있는 자리. 타입·주석을 지운 실행 코드(Bun 변환)에서 최상위 let·var, 최상위 const의 캐시 그릇(Map·WeakMap·WeakSet·
+// WeakRef), 최상위 const 이름을 고치는 자리(대입·증감·바꾸는 메서드 호출)를 낸다. 조회 표로 쓰는 Set·배열·객체는 고치는 자리로만 본다.
+// 함정: 최상위 값을 지역 이름에 옮겨 고치거나 Object.assign·Reflect.set으로 고치는 것은 잡지 못한다. 그래서 캐시 그릇은 만드는 자리에서 막는다.
+function moduleStateSites(source: string): string[] {
+  const code = transpiler.transformSync(source);
+  const sites: string[] = [];
+  for (const m of code.matchAll(/^(?:export\s+)?(let|var)\s+([\w$]+)/gm)) sites.push(`${m[1]} ${m[2]}`);
+  for (const m of code.matchAll(/^(?:export\s+)?const\s+([\w$]+)\s*=\s*(.*)$/gm)) {
+    const name = m[1] as string;
+    if (/^new\s+(?:Map|WeakMap|WeakSet|WeakRef)\b/.test(m[2] as string)) sites.push(`new ${name}`);
+    const head = `(?<![\\w$.])(?<!\\bconst\\s+)${name.replace(/[$]/g, "\\$")}(?:\\.[\\w$]+|\\[[^\\]]*\\])*`;
+    const change = new RegExp(`${head}\\s*(?:(?:[-+*/%&|^]|\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?)?=(?![=>])|\\+\\+|--|\\.(?:push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|set|add|delete|clear)\\()`, "g");
+    for (const site of code.matchAll(change)) sites.push(site[0].replace(/\s+/g, " "));
+    for (const site of code.matchAll(new RegExp(`(?:\\+\\+|--)\\s*${head}`, "g"))) sites.push(site[0].replace(/\s+/g, " "));
+  }
+  return sites;
+}
