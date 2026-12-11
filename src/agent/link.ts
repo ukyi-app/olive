@@ -143,8 +143,8 @@ function envelope(message: object): Uint8Array {
 
 // 제어가 보낼 봉투 틀. 보내기 전에 받는 쪽과 같은 꼴 검사를 지난다.
 // start 바로 뒤에는 같은 실행 ID·지문의 값 틀(framing.ts의 encodeCredentialFrame)을 이어 보낸다. 이 파일은 값 틀을 만들지 않는다:
-// src/에서 값 틀을 만드는 자리는 감독의 credential-send.ts 하나로 묶여 있다(test/supervisor/dispatch/credential-send.test.ts).
-// 제어 쪽(O-b)이 값을 대리에게 넘기는 자리를 둘 때 그 규칙을 같은 변경에서 다시 정한다.
+// src/에서 값 틀을 만드는 자리는 감독의 credential-send.ts와 제어의 src/executor/remote-agent.ts 둘로 묶여 있다
+// (test/supervisor/dispatch/credential-send.test.ts).
 export function encodeControl(message: ControlMessage): Uint8Array {
   refuseUnless(checkControl({ v: LINK_VERSION, ...message }));
   return envelope(message);
@@ -171,14 +171,16 @@ export function outputMessages(runId: RunId, stdout: Uint8Array): AgentMessage[]
 }
 
 export function digestMatches(value: Uint8Array, digest: string): boolean {
-  if (!/^[0-9a-f]{64}$/.test(digest)) return false;
+  if (!DIGEST.test(digest)) return false;
   return timingSafeEqual(createHash("sha256").update(value).digest(), Buffer.from(digest, "hex"));
 }
 
 // ---- 꼴 검사 ----
 
-const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const DIGEST = /^[0-9a-f]{64}$/;
+// 계약 v1 스키마(src/contract/v1/schema.ts)의 UUID·SHA256과 같은 꼴이다. src/는 계약을 index.ts로만 import하고 그 공개 면이
+// 이 정규식을 내지 않아 여기 다시 둔다. 둘이 갈리면 test/agent/link.test.ts의 대조 사례가 걸린다.
+export const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const DIGEST = /^[0-9a-f]{64}$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 

@@ -5,14 +5,23 @@ import {
   AgentDecoder,
   ControlDecoder,
   CredentialValue,
+  DIGEST,
   encodeAgent,
   encodeControl,
   LinkError,
   OUTPUT_CHUNK_BYTES,
   outputMessages,
+  RUN_ID,
 } from "../../src/agent/link.ts";
+import { SHA256, UUID } from "../../src/contract/v1/schema.ts";
 import { CREDENTIAL_MAX_BYTES, encodeCredentialFrame, encodeFrame } from "../../src/transport/framing.ts";
 import { RUN, RUN2, SECRET, SECRET_DIGEST, secretBytes, startBytes, startMessage, T0 } from "./support.ts";
+
+// 대리 링크의 실행 ID·지문 꼴은 계약 스키마의 손 사본이다. 계약 꼴만 바뀌면 제어가 보낸 start를 대리가 계약 밖으로 거절하거나 그 반대가 된다.
+test("링크: 실행 ID·지문 꼴은 계약 v1 스키마의 UUID·SHA256과 같다", () => {
+  expect([RUN_ID.source, DIGEST.source]).toEqual([UUID.source, SHA256.source]);
+  expect([RUN_ID.flags, DIGEST.flags]).toEqual([UUID.flags, SHA256.flags]);
+});
 
 const json = (value: unknown) => {
   const encoded = encodeFrame(new TextEncoder().encode(JSON.stringify(value)));
@@ -216,9 +225,21 @@ test("자격: 디코딩한 값과 거절·오류의 진단에 값의 글이 실�
     expect((error as LinkError).code).toBe("link_credential_mismatch");
     for (const shown of [String(error), JSON.stringify(error), Bun.inspect(error), (error as Error).stack ?? ""]) expect(shown.includes(SECRET)).toBe(false);
   }
-  // 거절과 같은 step에서 앞서 짝지은 start의 값은 내보내지 않고 0으로 채운다.
+  // 거절과 같은 step에서 앞서 짝지은 start의 값은 내보내지 않고 0으로 채운다. 값 배열의 fill을 가로채 그 배열이 0이 됐는지 본다.
   const mixed = new ControlDecoder();
-  expect(codeOf(() => mixed.push(concat(startBytes(), json({ v: 1, type: "nope" }))))).toBe("link_unknown_message");
+  const filled: Uint8Array[] = [];
+  const original = Uint8Array.prototype.fill;
+  Uint8Array.prototype.fill = function (this: Uint8Array, ...args: Parameters<Uint8Array["fill"]>) {
+    if (this.length === secretBytes().length && new TextDecoder().decode(this) === SECRET) filled.push(this);
+    return original.apply(this, args);
+  };
+  try {
+    expect(codeOf(() => mixed.push(concat(startBytes(), json({ v: 1, type: "nope" }))))).toBe("link_unknown_message");
+  } finally {
+    Uint8Array.prototype.fill = original;
+  }
+  expect(filled.length).toBeGreaterThan(0);
+  expect(filled.every((bytes) => bytes.every((byte) => byte === 0))).toBe(true);
 });
 
 test("링크(정리): clean·cleaned의 꼴과 seq. cleaned의 left는 0 이상의 정수나 null이고, terminated·counted와 seq를 함께 쓴다", () => {
