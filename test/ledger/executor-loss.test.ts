@@ -36,7 +36,9 @@ function times(ledger: Ledger, runId: string) {
   return read.value;
 }
 
-// lease-trust.test.ts의 조립과 같은 규칙이다. 장부가 임대 끝을 모르면 lease=null이다.
+// nextIntent의 입력을 이 시험이 손으로 조립한다. 운영 조립(src/supervisor/dispatch/life-loop.ts의 viewOf)과 같지 않다: 결과 보관의
+// 반영(resultSettled)을 늘 false로, 취소(cancelRequested)를 늘 false로, 싣지 못한 갱신을 보지 않는다. 이 시험이 보는 것은 장부가 내는 임대 끝과 지시 시각이 판단에
+// 닿는 길뿐이다. 장부가 임대 끝을 모르면 lease=null이다.
 function lifecycle(ledger: Ledger, runId: string, now: number): LifecycleView {
   const got = ledger.getRun(runId);
   if (!got.known || got.value === null) throw new Error("실행을 읽지 못함");
@@ -167,7 +169,7 @@ test("보장 1: 실행 세대로 좁히지 않는다(실행 세대가 오른 뒤
   const first = open(path);
   const live = trustedRunning(first);
   first.close();
-  // 실행 세대를 올리는 공개 연산은 아직 없어 장부 파일에서 직접 올린다(트리거가 허락하는 오름).
+  // 실행 세대를 올리는 공개 연산(applyFrontDoorReleaseCommit)은 현관의 풀기 확정을 거쳐야 해서, 이 시험은 장부 파일에서 직접 올린다(트리거가 허락하는 오름).
   const raw = new Database(path);
   raw.run("UPDATE run_epoch SET generation = 2 WHERE id = 1");
   raw.close();

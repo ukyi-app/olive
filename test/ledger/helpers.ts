@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AdmitRunInput, type EnvelopeFrom, type FrontDoorSentAction, type Ledger, openLedger, type OpenOptions } from "../../src/ledger/index.ts";
 import { RESTORE_KEY } from "../../src/ledger/ledger.ts";
+import { createToolPorts, type ToolAdapterDeps } from "../../src/supervisor/runtime/tools-adapter.ts";
+import type { ToolLedgerPort } from "../../src/supervisor/scheduler/tools.ts";
 
 const dirs: string[] = [];
 const ledgers: Ledger[] = [];
@@ -125,4 +127,26 @@ export function sendOutput(
 export function must<T extends { ok: boolean }>(result: T): Extract<T, { ok: true }> {
   if (!result.ok) throw new Error(`실패: ${JSON.stringify(result)}`);
   return result as Extract<T, { ok: true }>;
+}
+
+// 처리기의 장부 포트 셋(조회 둘과 기록)은 감독 조립의 도구 어댑터(src/supervisor/runtime/tools-adapter.ts의 createToolPorts)가 만든
+// 것을 그대로 쓴다. 어댑터는 새 줄의 참조 후보를 난수 16바이트로 만들므로, 그 바이트를 nextRef가 낸 UUID에서 꺼내 준다(v4 꼴의 값만
+// 같은 글로 돌아온다). 취소(requestCancel)는 어댑터 안에서 지시 송신까지 묶여 있어 여기서 내지 않는다.
+export function adapterToolPorts(ledger: Ledger, nextRef: () => string = randomUUID): Pick<ToolLedgerPort, "findByRetryKey" | "readOwnedWork" | "recordStart"> {
+  const random = {
+    bytes(length: number): Uint8Array {
+      const hex = nextRef().replaceAll("-", "");
+      if (length !== 16 || !/^[0-9a-f]{32}$/.test(hex)) throw new Error(`참조 후보로 쓸 수 없는 값: ${length}`);
+      return Uint8Array.from(Buffer.from(hex, "hex"));
+    },
+  };
+  const port = createToolPorts({
+    ledger,
+    policy: { judge: () => "allowed" },
+    config: { purposeBriefMaxChars: 200 },
+    random,
+    // 취소 어댑터는 만들 때 관측 포트만 본다. 나머지는 취소를 부를 때만 쓰이고 이 묶음은 취소를 내지 않는다.
+    cancel: { observe: () => {} } as unknown as ToolAdapterDeps["cancel"],
+  }).ledger;
+  return { findByRetryKey: port.findByRetryKey, readOwnedWork: port.readOwnedWork, recordStart: port.recordStart };
 }
