@@ -587,6 +587,8 @@ test("정적(pending 경로 0): src/에서 recordFrontDoorJob·settleFrontDoorJo
     const outside = (found: Record<string, unknown>) => Object.keys(found).filter((path) => path !== "src/ledger/ledger.ts");
     expect({ symbol, uses: outside(await usesInSrc(symbol)), extracted: outside(await extractionsInSrc(symbol)) }).toEqual({ symbol, uses: [], extracted: [] });
   }
+  // 정의 파일 안에서도 다른 메서드가 두 연산을 점 호출로 따로 부르지 않는다(따로 부르면 그 사이에 죽은 작업이 pending으로 남는다, ledger.md).
+  expect((await readText("src/ledger/ledger.ts")).match(/\.(recordFrontDoorJob|settleFrontDoorJob)\s*\(/g)).toBeNull();
   const effects = await readText("src/supervisor/frontdoor/effects.ts");
   expect(effects.match(/\.applyFrontDoor\w*\s*\(/g)).toEqual([".applyFrontDoorInput(", ".applyFrontDoorCancel(", ".applyFrontDoorMerge(", ".applyFrontDoorForget(", ".applyFrontDoorApproval(", ".applyFrontDoorPublication(", ".applyFrontDoorStopPrepare(", ".applyFrontDoorStopCommit(", ".applyFrontDoorReleasePrepare(", ".applyFrontDoorReleaseCommit("]);
   // 처리기의 실행 코드(주석 뺌)에 pending이 없다.
