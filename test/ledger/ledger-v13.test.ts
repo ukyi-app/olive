@@ -26,26 +26,11 @@ const NEW_OBJECTS = [
   "frontdoor_publication_facts_proven",
   "frontdoor_publication_facts_settle",
 ].sort();
-// 앞 판까지의 업무 표 전부(이 판이 바꾸지 않아야 하는 줄).
-const TABLES = [
-  "runs",
-  "instructions",
-  "deliveries",
-  "slot_holds",
-  "stop_state",
-  "run_epoch",
-  "inputs",
-  "publications",
-  "operator_closures",
-  "unreceived_closures",
-  "run_sightings",
-  "result_abandons",
-  "slot_hold_releases",
-  "finalize_waivers",
-  "frontdoor_received_jobs",
-  "frontdoor_sent_jobs",
-  "frontdoor_merge_facts",
-];
+// 앞 판까지의 업무 표 전부(이 판이 바꾸지 않아야 하는 줄). 올리기 전 장부의 sqlite_master에서 읽어, 앞 판이 더한 표를 손 목록이
+// 빠뜨리지 않게 한다. 이관 기록 표(ledger_migrations)는 새 판 한 줄이 늘므로 뺀다.
+function tablesOf(path: string): string[] {
+  return (rows(path, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'ledger_migrations' ORDER BY name") as { name: string }[]).map((t) => t.name);
+}
 
 function rows(path: string, sql: string, ...params: (string | number)[]): unknown[] {
   const raw = new Database(path, { readonly: true });
@@ -95,7 +80,10 @@ test("이관: 실행·입력·게시 연결·현관 작업 기록이 있는 앞 
   ).toEqual({ ok: false, reason: "transition_denied" });
   expect(old.frontDoorJob({ sender: "front-door", jobId: fact })).toEqual({ known: true, value: null });
   old.close();
-  const kept = () => TABLES.map((table) => rows(path, `SELECT * FROM ${table} ORDER BY 1`));
+  // 읽기가 빈 목록이면 아래 비교가 빈 것끼리가 된다.
+  const tables = tablesOf(path);
+  expect(tables).toContain("runs");
+  const kept = () => tables.map((table) => rows(path, `SELECT * FROM ${table} ORDER BY 1`));
   const objects = () => new Map((rows(path, "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL") as { name: string; sql: string }[]).map((o) => [o.name, o.sql]));
   const before = kept();
   const previous = objects();
