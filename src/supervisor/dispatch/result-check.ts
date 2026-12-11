@@ -20,7 +20,15 @@
 //    종료 영수증 ID가 실행기의 failed_stopped 답(StoppedAnswer)의 낸 쪽·세대·last_receipt_id와 모두 같을 때만 부른다. 기한·연결 시각은
 //    보지 않는다. 장부는 결과 없음 판정 때 그 실행의 반영 전 결과 보고를 반영된 것으로 닫으므로(ledger.ts markResult) 보고가 있으면 늘 보고
 //    쪽 판정(2·3번)이 먼저다.
-import { LEDGER_RUN_STATES, type Ledger, REFUSALS as LEDGER_REFUSALS, type LedgerRunState, type Refusal as LedgerRefusal, type Restorer } from "../../ledger/index.ts";
+import {
+  LEDGER_RUN_STATES,
+  type Ledger,
+  REFUSALS as LEDGER_REFUSALS,
+  type LedgerRunState,
+  type PendingReport,
+  type Refusal as LedgerRefusal,
+  type Restorer,
+} from "../../ledger/index.ts";
 import type { ReceiptOutcome } from "./receipts.ts";
 import { callAfterGate, holdBeatValid } from "./send-gate.ts";
 
@@ -108,8 +116,9 @@ export type ResultVerdict =
   // 서로 다른 digest의 보고가 함께 있다. 판정하지 않는다. digests는 서로 다른 digest의 수다.
   | { readonly kind: "conflict"; readonly digests: number };
 
-// 결과 검사의 판정 자리. 관리자 결정을 기다리는 세 가지가 모두 여기서 갈린다:
-// - 보고가 없는 checking(Q-H3): 기다린다. 기한과 결과 없음 판정은 정하지 않았다.
+// 결과 검사의 판정 자리. 관리자 결정 셋(Q-H1·Q-H3·Q-H5)이 여기서 갈린다:
+// - 보고가 없는 checking(Q-H3, D-147·D-151): 이 자리는 기다림을 낸다. 결과 없음 판정은 위 7번의 실행기 failed_stopped 답으로만 하고,
+//   오래 머문 실행은 결과 기다림 경보로만 알린다.
 // - 감독이 직접 검사할 범위(Q-H1): 반영 전 결과 보고가 정확히 한 digest인지만 본다.
 // - 결과 outcome이 failed·needs_input인 결과(Q-H5): 장부의 보고 줄에는 outcome이 없고 이 박자는 보관소 본문을 읽지 않으므로,
 //   digest가 있는 결과는 모두 통과다. outcome으로 가르려면 보관소 읽기 포트가 함께 필요하다.
@@ -140,7 +149,7 @@ export type ResultCheckHalt =
 export type ResultCheckOutcome =
   // 장부가 판정을 적었다고 답했다. state는 답의 실행 줄 상태다.
   | { readonly runId: string; readonly outcome: "judged"; readonly reportId: string; readonly resultDigest: string; readonly state: LedgerRunState }
-  // 반영 전 결과 보고가 없다(Q-H3 대기). 장부를 부르지 않았다.
+  // 반영 전 결과 보고가 없고 결과 없음 판정(7번)의 조건도 아니다. 장부를 부르지 않았다.
   | { readonly runId: string; readonly outcome: "waiting" }
   // 서로 다른 digest의 반영 전 결과 보고가 있다. 장부를 부르지 않았다. 조립이 감독 기록에 경보 한 줄을 남긴다.
   | { readonly runId: string; readonly outcome: "digest_conflict"; readonly digests: number; readonly reports: number }
@@ -167,9 +176,24 @@ export type ResultCheckTickResult =
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
-const REPORT_ACTIONS: readonly unknown[] = ["report_result", "report_session_broken", "report_hook_event"];
-// 판정이 끝난 실행의 상태. 장부는 판정이 끝난 실행에 같은 digest와 reportId로 부르면 상태를 되돌리지 않고 보고만 마친다.
-const JUDGED: readonly unknown[] = ["ready_result", "cleanup_pending", "finalized"];
+// 장부가 적는 보고 동작 전부. Record라 장부(PendingReport)가 동작을 더하거나 빼면 타입 검사가 여기서 실패한다.
+const REPORT_ACTIONS: Record<PendingReport["action"], true> = { report_result: true, report_session_broken: true, report_hook_event: true };
+// 판정이 끝난 실행의 상태. 장부(ledger.ts markResult)는 판정이 끝난 실행에 같은 digest와 reportId로 부르면 상태를 되돌리지 않고
+// 보고만 마친다. 실행 상태마다 값을 적으므로 장부가 상태를 더하거나 빼면 타입 검사가 여기서 실패한다.
+const JUDGED: Record<LedgerRunState, boolean> = {
+  queued: false,
+  preparing: false,
+  running: false,
+  stopping: false,
+  checking: false,
+  ready_result: true,
+  finalized: true,
+  not_started: false,
+  failed_stopped: true,
+  unknown_running: false,
+  cleanup_pending: true,
+};
+const isReportAction = (value: unknown): value is PendingReport["action"] => typeof value === "string" && Object.hasOwn(REPORT_ACTIONS, value);
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 const isTime = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 const isUuid = (value: unknown): value is string => typeof value === "string" && UUID.test(value);
@@ -288,7 +312,7 @@ function readPending(ports: ResultCheckPorts): Map<string, PendingResult[]> | nu
       if (!isObject(row)) return null;
       const reportId: unknown = row.reportId;
       const action: unknown = row.action;
-      if (!isUuid(reportId) || !REPORT_ACTIONS.includes(action) || seen.has(reportId)) return null;
+      if (!isUuid(reportId) || !isReportAction(action) || seen.has(reportId)) return null;
       seen.add(reportId);
       if (action !== "report_result") continue;
       const runId: unknown = row.runId;
@@ -486,7 +510,7 @@ function mark(ports: ResultCheckPorts, runId: string, verdict: Extract<ResultVer
     const answeredId: unknown = run.runId;
     const state: unknown = run.state;
     const digest: unknown = run.resultDigest;
-    if (answeredId !== runId || digest !== resultDigest || !isState(state) || !JUDGED.includes(state)) return failed("malformed_answer");
+    if (answeredId !== runId || digest !== resultDigest || !isState(state) || !JUDGED[state]) return failed("malformed_answer");
     return { outcome: { runId, outcome: "judged", reportId, resultDigest, state }, halt: null };
   } catch {
     return failed("malformed_answer");

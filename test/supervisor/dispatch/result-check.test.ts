@@ -305,6 +305,19 @@ describe("판정", () => {
       expect([name, w.marks.length]).toEqual([name, 1]);
     }
   });
+
+  test("장부가 판정이 끝난 상태(ledger.ts markResult의 판정 목록)로 답하면 judged로 받는다", () => {
+    for (const state of ["ready_result", "failed_stopped", "cleanup_pending", "finalized"] as const) {
+      const w = world();
+      const one = checking(w.ledger);
+      const r1 = report(w.ledger, one, "하나");
+      w.wrap({ markResult: (input) => ({ ok: true, run: { runId: input.runId, state, resultDigest: input.resultDigest } }) as never });
+      expect([state, resultCheckTick(w.ports, AT)]).toEqual([
+        state,
+        { kind: "ran", runs: [{ runId: one.runId, outcome: "judged", reportId: r1.reportId, resultDigest: r1.resultDigest, state }], halted: null, haltedAt: null },
+      ]);
+    }
+  });
 });
 
 describe("판정하지 않는 때", () => {

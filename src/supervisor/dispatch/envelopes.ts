@@ -154,8 +154,8 @@ export interface StartDraftInput {
   requestId: string;
   stopGeneration: number;
   // 장부가 시작 트랜잭션에서 정한 발행 시각(instructionTimes(runId).lease.issuedAt). 모르면 null.
-  // 함정: 그 실행에 갱신이 적히면 lease.issuedAt은 갱신의 시각이 된다. 갱신 뒤에 시작 지시를 다시 만들려면 지시마다의 발행 시각을
-  // 장부가 내줘야 한다(지금은 없다). 이 값과 다른 시각을 실으면 실행기가 정하는 임대 끝과 장부가 계산하는 임대 끝이 갈라진다.
+  // 함정: 그 실행에 갱신이 적히면 lease.issuedAt은 갱신의 시각이 된다. 갱신 뒤에 시작 지시를 다시 만들 때는 그 지시 줄의 발행 시각
+  // (장부 unansweredInstructions 항목의 issuedAt)을 넘긴다. 다른 시각을 실으면 실행기가 정하는 임대 끝과 장부가 계산하는 임대 끝이 갈라진다.
   issuedAt: number | null | undefined;
 }
 

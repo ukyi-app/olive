@@ -150,7 +150,9 @@ export type ResendTickResult =
     };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const ACTIONS: readonly UnansweredInstruction["action"][] = ["task_start", "session_start", "task_cancel", "session_stop", "result_finalize"];
+// 장부가 적는 미응답 지시의 동작 전부. Record라 장부(UnansweredInstruction)가 동작을 더하거나 빼면 타입 검사가 여기서 실패한다.
+const ACTIONS: Record<UnansweredInstruction["action"], true> = { task_start: true, session_start: true, task_cancel: true, session_stop: true, result_finalize: true };
+const isAction = (value: unknown): value is UnansweredInstruction["action"] => typeof value === "string" && Object.hasOwn(ACTIONS, value);
 const isTime = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 const isGeneration = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -229,8 +231,8 @@ function snapshotItem(raw: unknown): Entry {
     const id = requestId;
     const bad = (field: string): Entry => ({ requestId: id, field });
     const { action, runId, runGeneration, executorId, runState, stopGeneration, issuedAt, rebuild } = raw;
-    const known = ACTIONS.find((a) => a === action);
-    if (known === undefined) return bad("action");
+    if (!isAction(action)) return bad("action");
+    const known = action;
     if (typeof runId !== "string" || !UUID.test(runId)) return bad("runId");
     if (!Number.isSafeInteger(runGeneration) || (runGeneration as number) < 1) return bad("runGeneration");
     if (!isText(executorId)) return bad("executorId");

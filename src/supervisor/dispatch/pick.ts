@@ -68,7 +68,7 @@ export interface PickInput {
   readonly assignment: AssignmentContext;
   // 배포가 주입한 계정 참조. 고르는 것은 selectAccount(부탁의 역할로)다.
   readonly accounts: readonly AccountRef[];
-  // 고른 계정의 자격 revision·digest. 주는 쪽이 아직 없다. null이면 모름.
+  // 고른 계정의 자격 revision·digest. 배정 박자가 CredentialPort로 얻어 넘긴다. null이면 모름.
   readonly credential: CredentialRef | null;
   readonly plans: readonly RunPlan[];
   readonly facts: PreAssignFacts;
