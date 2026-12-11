@@ -24,7 +24,7 @@
   - 역할 컨테이너의 대리(PID 1): `/opt/olive-agent/olive-agent`(`src/main/role-agent.ts`를 컴파일한 파일). 역할 컨테이너는 다른 이미지(glibc 계열)이고 대리를 init이 놓는다(D-103·D-107).
   - 기본 명령(`src/main/no-role.ts`)은 역할을 고르라고 찍고 64로 끝난다. 이미지의 `ENTRYPOINT`는 비어 있어 `command`가 그대로 돈다.
 - **종료 코드:** 64는 역할을 고르지 않음, 69는 자리 진입점(지금 쓰는 역할 없음). 감독의 91~97·99·100은 아래 "감독 진입점", 실행기의 81~89, 대리의 75~82, 대리 설치의 90~93은 아래 "작업자 실행기 진입점", 결과 폴더 준비의 98은 아래 "결과 보관 폴더 준비".
-- **사용자와 파일시스템:** 비root uid·gid 65532. 루트 파일시스템은 읽기 전용 전제이고, 쓰기는 파드가 역할마다 붙인 볼륨에서만 된다: 모든 컨테이너의 `/tmp`(emptyDir), 작업자 실행기 파드 init 컨테이너의 `/opt/olive-agent`(emptyDir `agent-bin`, 대리 설치 대상. 역할 컨테이너에는 읽기 전용), 감독의 장부 폴더(`OLIVE_LEDGER_DIR`, PVC. SQLite 장부를 쓴다)와 결과 보관 폴더(`OLIVE_RESULT_DIR`, 감독 uid 소유·0700. 감독 파드의 init 컨테이너가 같은 PVC를 붙여 맞춘다).
+- **사용자와 파일시스템:** 비root uid·gid 65532. 루트 파일시스템은 읽기 전용 전제이고, 쓰기는 파드가 역할마다 붙인 볼륨에서만 된다: 모든 컨테이너의 `/tmp`(emptyDir), 작업자 실행기 파드 init 컨테이너의 `/opt/olive-agent`(emptyDir `agent-bin`, 대리 설치 대상. 역할 컨테이너에는 읽기 전용)와 `/opt/olive-generation`(제어 전용 볼륨, init이 세대 표식을 쓴다. 아래 "회복"), 작업자 실행기 제어 컨테이너의 저장소 폴더(`OLIVE_STORE_DIR`, 실행기마다의 PVC 아래)와 링크 폴더(`OLIVE_AGENT_SOCKET`이 든 emptyDir, 제어가 대리 소켓 파일을 만든다. 역할 컨테이너에는 읽기 전용), 감독의 장부 폴더(`OLIVE_LEDGER_DIR`, PVC. SQLite 장부를 쓴다)와 결과 보관 폴더(`OLIVE_RESULT_DIR`, 감독 uid 소유·0700. 감독 파드의 init 컨테이너가 같은 PVC를 붙여 맞춘다).
 - **포트:** 이미지에 듣는 포트를 적지 않는다(`EXPOSE`·`PORT` 없음). 실행기는 TCP 포트를 듣지 않는다. 듣는 곳은 역할 컨테이너의 대리가 붙는 경로 유닉스 소켓 하나(`src/executor/agent-listener.ts`, D-102)뿐이고 abstract 소켓도 쓰지 않는다.
 - **들이지 않는 것:** hc 실행 파일, `/etc/claude-code`(관리 설정), 모델 CLI. 앞의 둘은 빌드가 확인한다.
 - **들이는 것: 대리 실행 파일 하나, glibc(D-107).** `/opt/olive/olive-agent`는 `src/main/role-agent.ts`를 `bun build --compile --target=bun-linux-x64`로 Bun 런타임째 묶은 파일이다(약 104MiB, 이미지가 그만큼 커진다). glibc 동적 링크(`/lib64/ld-linux-x86-64.so.2`)라 Alpine 같은 musl 이미지에서는 돌지 않는다. 실행 폴더의 `.env`·`bunfig.toml`을 읽지 않게 컴파일한다(대리는 역할 컨테이너의 작업 폴더에서 prepare 전에 뜬다). 이 이미지 안에서는 돌리지 않는다.
@@ -68,7 +68,7 @@ bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단�
 - 결과 파일이 없다(Bun은 실행된 시험이 0개면 결과 파일을 쓰지 않는다).
 - 실행된 시험이 0개다.
 - 허용 꼴의 시험 파일 가운데 실행된 시험이 0개인 파일이 있다.
-- skip·todo로 남은 시험이 있다.
+- skip·todo로 남은 시험이나 통과로 읽을 수 없는 시험(`<skipped>`·`<failure>`·`<error>` 밖의 모르는 자식)이 있다. 결과는 containment 검사와 같은 규칙(`test/junit.ts`)으로 XML 문서로 읽고, 형식이 다르면(모르는 요소, 맨 위 합계와 testcase 수의 어긋남) 세지 않고 실패한다.
 
 훑는 범위는 Bun과 같다. 이름이 점으로 시작하는 폴더와 `node_modules`에는 들어가지 않는다(Bun도 그 안의 시험을 읽지 않는다).
 
@@ -231,7 +231,7 @@ v1을 바꾸지 않고 실행기가 정한 동작이다. 감독 작업은 이것
 
 감독 TLS 붙기 자체(`tls-client`의 connect)와 연결이 열린 동안의 지시 처리는 이 표 밖이다. 이 조립은 그 둘에 기한을 두지 않는다.
 
-같은 응답 상한(10초, `limits.STOP_GRACE_MS` 5초 + 5초) 하나를 worker의 `exitWaitMs`와 원격의 `replyWaitMs`에 넘기고, 원격의 `runtime.now`에는 worker의 상한 타이머(전역 `setTimeout`)와 시간 기준이 같은 `performance.now`를 넘긴다. worker·link·저장소·TLS의 시계는 벽시계다. 대리의 `runtime.now`도 벽시계다(`start`의 기한·임대 끝과 바로 견준다).
+같은 응답 상한(10초, `limits.STOP_GRACE_MS` 5초 + 5초) 하나를 worker의 `exitWaitMs`와 원격의 `replyWaitMs`에 넘기고(대리의 기본 집행 여유 25초와 함께 `src/executor/reply-wait.ts` 한 곳에서 정한다. 대리는 이 설정을 받지 않는다), 원격의 `runtime.now`에는 worker의 상한 타이머(전역 `setTimeout`)와 시간 기준이 같은 `performance.now`를 넘긴다. worker·link·저장소·TLS의 시계는 벽시계다. 대리의 `runtime.now`도 벽시계다(`start`의 기한·임대 끝과 바로 견준다).
 
 운영 숫자는 `executor.ts`의 임시값이다: hello 상한 30초, tick 1초, 멈춤 상한 10초, 기동 단계·다시 붙기 전 앞 지시의 상한 25초, 다시 붙기 1초에서 15초까지 2배씩(흔들림 20%는 기준값에서 덜어 간격은 최대 15초, 그 값에서 12~15초로 감독의 2단계 앞 기다림 25초 안), 받아 둘 양 1MiB. 실측 뒤 바꾼다.
 
