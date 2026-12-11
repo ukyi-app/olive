@@ -71,8 +71,9 @@ export type TestJobOutcome = (typeof TEST_JOB_OUTCOMES)[number];
 // 관리 진입점이 시험 작업을 받았을 때 stdout에 쓰는 한 줄의 판. 칸을 바꾸면 판을 올린다.
 export const TEST_JOB_SCHEMA = "olive-test-job/v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-// 실행기 ID의 꼴. 장부의 REF(ledger/input.ts)와 같다(시험이 대조한다).
-const EXECUTOR_REF = /^[A-Za-z0-9][A-Za-z0-9._:/@+=-]{0,199}$/;
+// 실행기 ID의 꼴. 장부의 REF(ledger/input.ts)와 같아야 한다: 다르면 holds 답이 장부가 받은 실행기 ID를 거절한다. 이 파일은 장부를
+// import하지 않으므로 사본을 두고, release.test.ts "실행기 ID의 꼴은 장부의 REF와 같다"가 정규식 원문과 깃발을 대조한다.
+export const EXECUTOR_REF = /^[A-Za-z0-9][A-Za-z0-9._:/@+=-]{0,199}$/;
 
 // 관리 진입점이 holds·자리 풀기를 받았을 때 stdout에 쓰는 한 줄의 판. 칸을 바꾸면 판을 올린다(CLI는 따로 배포된다).
 export const HOLDS_SCHEMA = "olive-holds/v2";
