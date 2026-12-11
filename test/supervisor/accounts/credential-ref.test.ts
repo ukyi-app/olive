@@ -212,7 +212,19 @@ describe("값은 결과·거절에 실리지 않는다", () => {
   test("모듈은 로그를 남기지 않고, 파일 시스템은 실제 구현 한 자리에서만 연다", async () => {
     const source = await readText("src/supervisor/accounts/credential-ref.ts");
     expect(/\bconsole\.|process\.(stdout|stderr|env)/.test(source)).toBe(false);
-    expect(source.match(/\bopen\(/g)?.length).toBe(1);
+    const found = fsUses(source);
+    // 실제 구현이 쓰는 이름을 찾았어야 본문 밖이 비었다는 말에 뜻이 있다.
+    expect(found.names).toContain("open");
+    expect(found.outside).toEqual([]);
+  });
+
+  test("대조군: 실제 구현 밖에서 파일 시스템에 닿으면 그 이름이 나온다", async () => {
+    const source = await readText("src/supervisor/accounts/credential-ref.ts");
+    expect(fsUses(`${source}\nimport { readFileSync } from "node:fs";\nexport const peek = (path: string) => readFileSync(path);\n`).outside).toEqual(["readFileSync"]);
+    expect(fsUses(`${source}\nimport * as files from "node:fs/promises";\nexport const peek = (path: string) => files.readFile(path);\n`).outside).toEqual(["files"]);
+    expect(fsUses(`${source}\nexport const peek = (path: string) => stat(path);\n`).outside).toEqual(["stat"]);
+    expect(fsUses(`${source}\nexport const peek = (path: string) => Bun.file(path).text();\n`).outside).toEqual(["Bun"]);
+    expect(fsUses(`${source}\nexport const peek = (path: string) => import("node:fs");\n`).outside).toEqual(["import("]);
   });
 });
 
@@ -312,3 +324,50 @@ describe("모르면 닫는다", () => {
     );
   });
 });
+
+const FS_MODULES = new Set(["fs", "node:fs", "fs/promises", "node:fs/promises"]);
+const transpiler = new Bun.Transpiler({ loader: "ts" });
+
+// import 절이 만드는 지역 이름(기본, * as, { a as b }).
+function importBindings(clause: string): string[] {
+  const names: string[] = [];
+  const braces = /\{([^}]*)\}/.exec(clause);
+  for (const part of braces?.[1]?.split(",") ?? []) {
+    const local = part.trim().split(/\s+as\s+/).pop();
+    if (local) names.push(local);
+  }
+  const rest = clause.replace(/\{[^}]*\}/, "").split(",").map((part) => part.trim()).filter((part) => part !== "");
+  for (const part of rest) names.push(part.replace(/^\*\s+as\s+/, ""));
+  return names;
+}
+
+// 파일 시스템에 닿는 이름이 쓰인 자리. 타입·주석을 지운 실행 코드(Bun 변환)에서 fs 모듈이 들인 이름, Bun 전역, require·동적 import를
+// 찾고, nodeCredentialFiles 선언의 중괄호 안이 아닌 자리의 이름을 outside로 낸다(이름마다 한 번, 나온 차례).
+// 함정: 다른 운영 모듈이 대신 파일을 여는 함수를 내보내면 그 함수의 이름은 잡지 못한다.
+function fsUses(source: string): { names: string[]; outside: string[] } {
+  const names: string[] = [];
+  // import 줄은 같은 길이의 공백으로 지워 자리 번호를 지킨다.
+  const code = transpiler.transformSync(source).replace(/^import\s+([^;]*?)\s+from\s*"([^"]+)";?/gm, (whole, clause: string, from: string) => {
+    if (FS_MODULES.has(from)) names.push(...importBindings(clause));
+    return " ".repeat(whole.length);
+  });
+  const head = /\bconst\s+nodeCredentialFiles\s*=\s*\{/.exec(code);
+  if (head === null) throw new Error("nodeCredentialFiles 선언을 찾지 못했다");
+  const start = head.index + head[0].length - 1;
+  let end = start;
+  for (let depth = 0; end < code.length; end += 1) {
+    if (code[end] === "{") depth += 1;
+    else if (code[end] === "}" && --depth === 0) break;
+  }
+  const outside = new Set<string>();
+  const patterns: [string, RegExp][] = [
+    ...names.map((name): [string, RegExp] => [name, new RegExp(`(?<![\\w$.])${name.replace(/[$]/g, "\\$")}(?![\\w$])`, "g")]),
+    ["Bun", /(?<![\w$.])Bun(?![\w$])/g],
+    ["require(", /(?<![\w$.])require\s*\(/g],
+    ["import(", /(?<![\w$.])import\s*\(/g],
+  ];
+  for (const [name, pattern] of patterns) {
+    for (const m of code.matchAll(pattern)) if (m.index < start || m.index > end) outside.add(name);
+  }
+  return { names, outside: [...outside] };
+}
