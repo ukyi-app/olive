@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync, getRandomValues } from "node:crypto";
 import { type Envelope, sealEnvelope } from "../../../src/contract/v1/index.ts";
-import type { Ledger } from "../../../src/ledger/index.ts";
+import type { Ledger, LedgerRunState } from "../../../src/ledger/index.ts";
 import { RESTORE_KEY } from "../../../src/ledger/ledger.ts";
 import { lifeTick } from "../../../src/supervisor/dispatch/life-loop.ts";
 import {
@@ -293,6 +293,8 @@ describe("판정", () => {
       ["다른 실행", () => ({ ok: true, run: { runId: id(), state: "ready_result", resultDigest: null } })],
       ["상태가 판정 뒤가 아님", (input: { runId: string; resultDigest: string | null }) => ({ ok: true, run: { runId: input.runId, state: "checking", resultDigest: input.resultDigest } })],
       ["digest 다름", (input: { runId: string }) => ({ ok: true, run: { runId: input.runId, state: "ready_result", resultDigest: digest("other") } })],
+      // 장부는 failed_stopped 줄에 digest를 두지 않는다(아래 "장부 대조: failed_stopped"). digest를 준 판정에 이 상태로 답했다면 장부가 아니다.
+      ["failed_stopped에 digest", (input: { runId: string; resultDigest: string | null }) => ({ ok: true, run: { runId: input.runId, state: "failed_stopped", resultDigest: input.resultDigest } })],
     ] as const) {
       const w = world();
       const one = checking(w.ledger);
@@ -306,17 +308,58 @@ describe("판정", () => {
     }
   });
 
-  test("장부가 판정이 끝난 상태(ledger.ts markResult의 판정 목록)로 답하면 judged로 받는다", () => {
-    for (const state of ["ready_result", "failed_stopped", "cleanup_pending", "finalized"] as const) {
+  test("장부가 digest를 지닌 판정 뒤 상태의 실행 줄로 답하면 judged로 받는다(실제 장부로 옮긴 줄)", () => {
+    // 판정이 끝난 실행에 장부(ledger.ts markResult)가 내는 답은 그 실행 줄이다. 실제 장부로 판정한 뒤 그 상태까지 옮긴 줄로 답한다.
+    const moves: [LedgerRunState, (ledger: Ledger, run: { runId: string; from: { sender: string; runGeneration: number } }) => void][] = [
+      ["ready_result", () => {}],
+      ["cleanup_pending", (ledger, run) => must(ledger.markCleanupPending({ runId: run.runId, now: NOW + 3 }))],
+      [
+        "finalized",
+        (ledger, run) => {
+          const requestId = id();
+          must(ledger.recordFinalizeInstruction({ runId: run.runId, requestId, stopGeneration: 0, now: NOW + 3 }));
+          must(ledger.applyReceipt({ action: "receipt_cleaned", receiptId: id(), runId: run.runId, instructionRequestId: requestId, bodyDigest: digest(`cleaned:${run.runId}`), now: NOW + 4 }, run.from));
+        },
+      ],
+    ];
+    for (const [state, move] of moves) {
       const w = world();
       const one = checking(w.ledger);
       const r1 = report(w.ledger, one, "하나");
-      w.wrap({ markResult: (input) => ({ ok: true, run: { runId: input.runId, state, resultDigest: input.resultDigest } }) as never });
+      w.wrap({
+        markResult: ((input: Parameters<Ledger["markResult"]>[0]) => {
+          must(w.ledger.markResult(input));
+          move(w.ledger, one);
+          const read = w.ledger.getRun(input.runId);
+          return { ok: true, run: read.known ? read.value : null };
+        }) as never,
+      });
       expect([state, resultCheckTick(w.ports, AT)]).toEqual([
         state,
         { kind: "ran", runs: [{ runId: one.runId, outcome: "judged", reportId: r1.reportId, resultDigest: r1.resultDigest, state }], halted: null, haltedAt: null },
       ]);
     }
+  });
+
+  test("장부 대조: failed_stopped 실행 줄에는 digest가 없고, digest를 준 판정은 장부가 거절한다", () => {
+    // 결과 없음 판정으로 간 줄.
+    const judged = world();
+    const one = checking(judged.ledger);
+    report(judged.ledger, one, "하나");
+    must(judged.ledger.markResult({ runId: one.runId, resultDigest: null, now: NOW + 3 }));
+    expect(judged.ledger.getRun(one.runId)).toMatchObject({ known: true, value: { state: "failed_stopped", resultDigest: null } });
+    // 실패 종료 영수증으로 간 줄. 그 전에 받은 결과 보고가 반영 전으로 남아, 장부는 판정이 끝난 실행의 길에서 digest를 대조한다.
+    const stopped = world();
+    const run = must(stopped.ledger.admitRun(worker())).run;
+    const requestId = id();
+    must(stopped.ledger.startRun({ runId: run.runId, requestId, stopGeneration: 0, now: NOW }));
+    const sender = from(run);
+    must(stopped.ledger.applyReceipt({ action: "receipt_accepted", instruction: "task_start", receiptId: id(), runId: run.runId, instructionRequestId: requestId, bodyDigest: digest(`accepted:${run.runId}`), now: NOW }, sender));
+    const early = report(stopped.ledger, { runId: run.runId, from: sender }, "하나", NOW + 1);
+    must(stopped.ledger.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId: run.runId, exit: "failed", bodyDigest: digest(`stopped:${run.runId}`), now: NOW + 2 }, sender));
+    expect(stopped.ledger.getRun(run.runId)).toMatchObject({ known: true, value: { state: "failed_stopped", resultDigest: null } });
+    expect(stopped.ledger.markResult({ runId: run.runId, resultDigest: early.resultDigest, reportId: early.reportId, now: NOW + 3 })).toEqual({ ok: false, reason: "transition_denied" });
+    expect(pendingIds(stopped.ledger)).toEqual([early.reportId]);
   });
 });
 
