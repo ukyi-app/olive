@@ -153,7 +153,7 @@ class Server implements TlsServer {
   }
 
   // 차례: 바이트 비교 → 시계 → 판정(prepareMaterial) → 새 TLS 문맥 → 받아들이기 재료. 마지막 둘 사이에 다른 일이 없다.
-  // setSecureContext가 던지면 Bun 1.4.4는 옛 문맥을 그대로 두므로(실측) 받아들이기 재료도 옛 것으로 둔다. 문맥만 옛 것이고 재료만
+  // setSecureContext가 던지면 Bun 1.4.5는 옛 문맥을 그대로 두므로(실측) 받아들이기 재료도 옛 것으로 둔다. 문맥만 옛 것이고 재료만
   // 새 것(또는 그 반대)이면 상대는 한 재료로 맺고 이 서버는 다른 재료로 판정한다.
   // 바꾼 순간 진행 중이던 핸드셰이크는 옛 문맥으로 끝나도 admit이 새 신뢰 묶음으로 판정한다(빠진 발급 기관의 leaf는 chain_unverified).
   replaceMaterial(raw: RawTlsMaterial): MaterialSwap {
@@ -194,7 +194,7 @@ class Server implements TlsServer {
   }
 }
 
-// 시작과 교체가 같은 값을 넘긴다. 함정: Bun 1.4.4의 setSecureContext는 넘기지 않은 칸을 서버의 처음 값으로 두지 않는다.
+// 시작과 교체가 같은 값을 넘긴다. 함정: Bun 1.4.5의 setSecureContext는 넘기지 않은 칸을 서버의 처음 값으로 두지 않는다.
 // 인증서·키·묶음만 넘기면 TLS 1.2 연결을 받는다(실측). 그래서 요구·검증·판 하한을 교체 때도 함께 넘긴다.
 function contextOptions(material: TlsMaterial): tls.TlsOptions {
   return {

@@ -11,7 +11,7 @@ import { countRun } from "./run-count.ts";
 
 // 이 저장소가 받는 시험 파일 이름 꼴은 이것 하나다(점으로 시작하지 않는 소문자 `*.test.ts`).
 const allowedName = /^[^.][^/]*\.test\.ts$/;
-// Bun 1.4.4가 시험 파일로 고를 수 있는 이름보다 넓게 잡는다. Bun은 이름을 소문자로 바꿔
+// Bun 1.4.5가 시험 파일로 고를 수 있는 이름보다 넓게 잡는다. Bun은 이름을 소문자로 바꿔
 // 확장자 앞이 .test·_test·.spec·_spec으로 끝나는지 보고, 숨김 파일(`.x.test.ts`)도 고른다.
 // 확장자가 JS 계열인지는 로더 설정에 달려 있어 확장자는 따지지 않는다.
 const bunCandidate = /(\.test|_test|\.spec|_spec)\.[^./]+$/;

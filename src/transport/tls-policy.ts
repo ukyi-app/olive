@@ -5,7 +5,7 @@
 // 이 판정이 통과시킨 것은 "올리브 발급 기관이 이 배포 대상에 낸 인증서"까지다. 등록된 실행기라는 뜻이 아니다.
 // 등록표 대조(인스턴스·저장소·Ed25519 키)는 뒤 작업이고, TLS 키는 계약 olive-control/v1의 서명 키가 아니다.
 //
-// Bun 1.4.4(BoringSSL)이 핸드셰이크에서 스스로 막는 것: 다른 발급 기관, 만료, 상대 인증서 없음, 확장 용도 칸이 있는데 반대 용도만 있는 것.
+// Bun 1.4.5(BoringSSL)이 핸드셰이크에서 스스로 막는 것: 다른 발급 기관, 만료, 상대 인증서 없음, 확장 용도 칸이 있는데 반대 용도만 있는 것.
 // 스스로 막지 않는 것(이 파일이 막는다): 확장 용도 칸이 없거나 server·client를 함께 가진 것, URI SAN의 수와 꼴, 서버가 이름 확인을 끈 경우.
 import { X509Certificate, createPrivateKey, createPublicKey } from "node:crypto";
 
@@ -358,7 +358,7 @@ export class TlsMaterialError extends Error {
 }
 
 // 이 재료로 시작해도 되는가. 셋 가운데 하나라도 틀리면 받지 않는다.
-// 빈 신뢰 묶음을 거절하는 이유: node:tls에 빈 ca를 주면 오류 없이 받는다(Bun 1.4.4 실측). 시스템 기본 신뢰로 대신 검증하는 길을 막는다.
+// 빈 신뢰 묶음을 거절하는 이유: node:tls에 빈 ca를 주면 오류 없이 받는다(Bun 1.4.5 실측). 시스템 기본 신뢰로 대신 검증하는 길을 막는다.
 // DNS SAN도 상대 판정(checkPeer)과 같은 규칙으로 본다: 감독 leaf는 정확히 하나, 실행기 leaf는 없음. 상대가 반드시 거절할 재료로 시작하지 않는다.
 // supervisorDnsName: 감독 역할에서 자기 DNS 이름을 아는 쪽이 주면 값까지 본다. 주지 않으면 개수만 본다.
 export function prepareMaterial(raw: RawTlsMaterial, role: "supervisor" | "executor", now: number, supervisorDnsName?: string): MaterialCheck {

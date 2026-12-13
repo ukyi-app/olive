@@ -21,7 +21,7 @@ function closedDatabase(): { db: Database; cached: ReturnType<Database["query"]>
   return { db, cached };
 }
 
-// 기대 메시지는 Bun 1.4.4에서 본 값이다. 판이 바뀌어 문구가 달라지면 이 단언이 먼저 실패해 errors.ts의 목록을 고칠 자리를 알린다.
+// 기대 메시지는 Bun 1.4.5에서 본 값이다. 판이 바뀌어 문구가 달라지면 이 단언이 먼저 실패해 errors.ts의 목록을 고칠 자리를 알린다.
 const CASES: [label: string, fn: (c: ReturnType<typeof closedDatabase>) => unknown, message: string][] = [
   ["query", ({ db }) => db.query("SELECT 1"), "Cannot use a closed database"],
   ["prepare", ({ db }) => db.prepare("SELECT 1"), "Cannot use a closed database"],

@@ -29,7 +29,7 @@ export class LedgerUnavailableError extends Error {
 
 // bun:sqlite가 닫힌 Database에 쓰면 던지는 오류의 message. code가 없고 클래스도 RangeError·Error뿐이며, Database에는 던지지 않고
 // 닫힘을 알리는 속성도 없어서(inTransaction도 "Database has closed"를 던진다) 메시지 말고는 가를 값이 없다. 부분 일치는 SQLite가
-// 낸 오류("no such table: closed database")까지 잡으므로 code 없는 오류의 정확한 문구만 받는다. Bun 1.4.4에서 본 문구이고, 판이
+// 낸 오류("no such table: closed database")까지 잡으므로 code 없는 오류의 정확한 문구만 받는다. Bun 1.4.5에서 본 문구이고, 판이
 // 바뀌어 달라지면 test/ledger/errors.test.ts가 실제로 닫은 연결로 실패한다.
 const CLOSED_DATABASE_MESSAGES: readonly string[] = [
   "Cannot use a closed database", // query·prepare·transaction (RangeError)
@@ -37,7 +37,7 @@ const CLOSED_DATABASE_MESSAGES: readonly string[] = [
   "Can't do this on a closed database", // serialize·loadExtension
 ];
 
-// SQLite 오류 코드(bun:sqlite의 SQLiteError.code, 예: "SQLITE_BUSY")를 이유로 바꾼다. Bun 1.4.4·SQLite 3.53.4에서
+// SQLite 오류 코드(bun:sqlite의 SQLiteError.code, 예: "SQLITE_BUSY")를 이유로 바꾼다. Bun 1.4.5·SQLite 3.54.1에서
 // 잠긴 장부는 SQLITE_BUSY, max_page_count를 넘으면 SQLITE_FULL, SQLite가 아닌 파일은 SQLITE_NOTADB였다.
 export function classify(error: unknown): UnavailableReason {
   if (error instanceof LedgerUnavailableError) return error.reason;
