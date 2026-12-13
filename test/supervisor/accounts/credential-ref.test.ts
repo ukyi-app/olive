@@ -228,14 +228,26 @@ describe("값은 결과·거절에 실리지 않는다", () => {
     expect(fsUses(`${source}\nexport const peek = (path: string) => globalThis.Bun.file(path).text();\n`).outside).toEqual(["globalThis"]);
   });
 
-  test("대조군: 실제 구현이 fs 이름을 별칭으로 들여도 본문 안의 쓰임으로 센다", async () => {
+  test("대조군: 실제 구현이 fs 이름을 별칭으로 들여도 본문 안의 쓰임으로 센다", () => {
+    // 운영 파일의 import 꼴에 묶이지 않게 자체 import와 호출을 가진 고정 표본을 쓴다.
+    const sample = [
+      'import { open as openFile } from "node:fs/promises";',
+      "export const nodeCredentialFiles = {",
+      "  async read(path: string) {",
+      '    const handle = await openFile(path, "r");',
+      "    return handle.readFile();",
+      "  },",
+      "};",
+      "",
+    ].join("\n");
+    expect(fsUses(sample)).toEqual({ names: ["openFile"], inside: ["openFile"], outside: [] });
+  });
+
+  test("대조군: 전역 객체를 거쳐도 파일 시스템에 닿지 않는 이름은 잡지 않는다", async () => {
     const source = await readText("src/supervisor/accounts/credential-ref.ts");
-    const aliased = source.replace(/\bopen\b(?=,\s*realpath)/, "open as openFile").replace(/\bawait open\(/, "await openFile(");
-    // 바꿀 자리가 없으면 대조군이 아무것도 바꾸지 않은 채 통과한다.
-    expect(aliased.match(/\bopenFile\b/g)?.length).toBe(2);
-    const found = fsUses(aliased);
-    expect(found.inside).toContain("openFile");
-    expect(found.outside).toEqual([]);
+    expect(fsUses(`${source}\nexport const whole = (value: unknown) => globalThis.Number.isSafeInteger(value);\n`).outside).toEqual([]);
+    // 대괄호로 고르면 무엇에 닿는지 모르므로 잡는다.
+    expect(fsUses(`${source}\nexport const peek = (name: string) => globalThis[name];\n`).outside).toEqual(["globalThis"]);
   });
 });
 
@@ -354,7 +366,8 @@ function importBindings(clause: string): string[] {
 
 // 파일 시스템에 닿는 이름이 쓰인 자리. 타입·주석을 지운 실행 코드(Bun 변환)에서 fs 모듈이 들인 이름, Bun 전역, 전역 객체(globalThis·
 // global·self, 이를 거치면 Bun·require에 닿는다), require·동적 import를 찾아 nodeCredentialFiles 선언의 중괄호 안이면 inside,
-// 밖이면 outside로 낸다(이름마다 한 번, 나온 차례).
+// 밖이면 outside로 낸다(이름마다 한 번, 나온 차례). 전역 객체 뒤에 점과 이름이 오면 그 이름을 바로 쓴 것과 같게 본다: Bun·require·
+// 전역 객체면 잡고, 그 밖(globalThis.Number 등)은 잡지 않는다. 대괄호·별칭·?. 같은 다른 쓰임은 무엇에 닿는지 몰라 잡는다.
 // 함정: 다른 운영 모듈이 대신 파일을 여는 함수를 내보내면 그 함수의 이름은 잡지 못한다.
 function fsUses(source: string): { names: string[]; inside: string[]; outside: string[] } {
   const names: string[] = [];
@@ -376,7 +389,10 @@ function fsUses(source: string): { names: string[]; inside: string[]; outside: s
   const patterns: [string, RegExp][] = [
     ...names.map((name): [string, RegExp] => [name, new RegExp(`(?<![\\w$.])${name.replace(/[$]/g, "\\$")}(?![\\w$])`, "g")]),
     ["Bun", /(?<![\w$.])Bun(?![\w$])/g],
-    ...["globalThis", "global", "self"].map((name): [string, RegExp] => [name, new RegExp(`(?<![\\w$.])${name}(?![\\w$])`, "g")]),
+    ...["globalThis", "global", "self"].map((name): [string, RegExp] => [
+      name,
+      new RegExp(`(?<![\\w$.])${name}(?![\\w$])(?!\\s*\\.\\s*(?!(?:Bun|require|globalThis|global|self)(?![\\w$]))[A-Za-z_$])`, "g"),
+    ]),
     ["require(", /(?<![\w$.])require\s*\(/g],
     ["import(", /(?<![\w$.])import\s*\(/g],
   ];
