@@ -9,7 +9,8 @@
 // 2. 잇기는 pickAssignment가 assign을 낸 부탁만, 난수 포트에서 만든 새 실행 ID로 한다. 한 부탁의 보류·거절·실패는 그 부탁만 건너뛴다.
 // 3. 시작은 planNext의 작업자 후보만 startRun에 넘기고, 장부의 성공 답(issuedAt)을 받은 뒤에만 초안 → 봉하기 → 송신 표식 → 내보내기를 한다.
 //    표식과 내보내기는 send-gate.ts의 sendInstruction 하나로만 하고, 표식이 ok가 아니면 싣지 않는다(D-90 자동 닫기의 전제).
-// 4. 내보내지 못하면 그 실행을 장부에 적힌 그대로 두고, 새 실행 ID·새 요청 ID로 다시 만들지 않는다(다시 보내기는 뒤 조각).
+// 4. 내보내지 못하면 그 실행을 장부에 적힌 그대로 두고, 새 실행 ID·새 요청 ID로 다시 만들지 않는다(다시 보내기는 resend.ts의 재전송 박자가
+//    장부의 미응답 지시로 한다).
 // 5. 맡기지 않을 실행기(withheld)에는 새 부탁을 잇지 않고, 그 실행기에 이미 배정된 대기 실행도 startRun 직전에 막는다.
 //    후보에서 빼기만 하면 이미 배정된 대기 실행은 장부 목록에서 따로 골라 시작되므로 두 자리 모두에서 본다.
 //
@@ -137,7 +138,7 @@ export type NotSentReason =
 export type StartOutcome =
   | { readonly runId: string; readonly outcome: "sent"; readonly requestId: string; readonly issuedAt: number; readonly executorId: string }
   // 장부에는 시작(preparing, task_start 지시)이 적혔고 전송 성공은 확인하지 못했다. 연결에 실렸는지는 delivery로 읽는다.
-  // 다시 보내는 쪽(뒤 조각)이 쓸 식별값을 싣는다.
+  // 그 실행과 지시를 가리키는 식별값을 싣는다. 다시 보내기는 재전송 박자(resend.ts)가 장부의 미응답 지시로 한다.
   // issuedAt·executorId는 장부의 답에서 읽지 못했으면 null이다.
   | {
       readonly runId: string;

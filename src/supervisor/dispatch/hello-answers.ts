@@ -209,13 +209,15 @@ function lostRun(item: Record<string, unknown>): LostRun | null {
   return { runId, runGeneration, before, after };
 }
 
-const DEFER_WHY: readonly unknown[] = ["start_may_arrive", "answer_time_unknown"] satisfies DeferredLoss["why"][];
+// 장부가 보류에 붙이는 사유 전부. Record라 장부(DeferredLoss)가 사유를 더하거나 빼면 타입 검사가 여기서 실패한다.
+const DEFER_WHY: Record<DeferredLoss["why"], true> = { start_may_arrive: true, answer_time_unknown: true };
+const isDeferWhy = (value: unknown): value is DeferredLoss["why"] => typeof value === "string" && Object.hasOwn(DEFER_WHY, value);
 
 function deferredLoss(item: Record<string, unknown>): DeferredLoss | null {
   if (Object.keys(item).length !== 4) return null;
   const { runId, runGeneration, state, why } = item;
-  if (!isRunId(runId) || !isGeneration(runGeneration) || !isLedgerState(state) || !DEFER_WHY.includes(why)) return null;
-  return { runId, runGeneration, state, why: why as DeferredLoss["why"] };
+  if (!isRunId(runId) || !isGeneration(runGeneration) || !isLedgerState(state) || !isDeferWhy(why)) return null;
+  return { runId, runGeneration, state, why };
 }
 
 function isRunId(value: unknown): value is string {

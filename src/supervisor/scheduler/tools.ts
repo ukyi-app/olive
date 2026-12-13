@@ -424,9 +424,12 @@ function workerResult(args: RunRefArgs, ctx: ToolCallContext, ports: ToolPorts):
   return { outcome: "ok", tool: "worker_result", ref: record.ref, result: summary };
 }
 
-const RESULT_OUTCOMES: readonly unknown[] = ["completed", "needs_input", "failed"];
-const ITEM_KINDS: readonly unknown[] = ["finding", "next_step", "risk", "question"];
-const REF_KINDS: readonly unknown[] = ["artifact", "commit", "pull_request", "path"];
+// 계약 v1 결과 꼴의 값 집합. Record라 계약(Result)이 값을 더하거나 빼면 타입 검사가 여기서 실패한다.
+const RESULT_OUTCOMES: Record<Result["outcome"], true> = { completed: true, needs_input: true, failed: true };
+const ITEM_KINDS: Record<Result["items"][number]["kind"], true> = { finding: true, next_step: true, risk: true, question: true };
+const REF_KINDS: Record<Result["refs"][number]["kind"], true> = { artifact: true, commit: true, pull_request: true, path: true };
+const isKeyOf = (set: Readonly<Record<string, true>>, value: unknown): boolean => typeof value === "string" && Object.hasOwn(set, value);
+// 계약의 refs[].ref 꼴. 계약이 이 패턴을 내보내지 않아 사본이다: tools.test.ts "결과 꼴 검사는 계약의 parseResult와 같은 값을 받는다"가 대조한다.
 const RESULT_REF = /^[\x21-\x7e]{1,256}$/;
 const hasExactly = (value: Record<string, unknown>, keys: readonly string[]) => {
   const own = Object.keys(value);
@@ -438,7 +441,7 @@ const hasExactly = (value: Record<string, unknown>, keys: readonly string[]) => 
 // 전체 바이트 상한과 내용의 검증은 결과 쪽(S6) 몫이다.
 function publicResult(value: unknown): ResultSummary | null {
   if (!isPlainObject(value) || !hasExactly(value, ["role", "outcome", "summary", "items", "refs"])) return null;
-  if (!(ROLES as readonly unknown[]).includes(value.role) || !RESULT_OUTCOMES.includes(value.outcome)) return null;
+  if (!(ROLES as readonly unknown[]).includes(value.role) || !isKeyOf(RESULT_OUTCOMES, value.outcome)) return null;
   if (!isText(value.summary, limits.RESULT_SUMMARY_MAX_CHARS)) return null;
   const { items, refs } = value;
   if (!Array.isArray(items) || items.length > limits.RESULT_MAX_ITEMS) return null;
@@ -446,13 +449,13 @@ function publicResult(value: unknown): ResultSummary | null {
   const outItems: Result["items"][number][] = [];
   for (const item of items) {
     if (!isPlainObject(item) || !hasExactly(item, ["kind", "text"])) return null;
-    if (!ITEM_KINDS.includes(item.kind) || !isText(item.text, limits.RESULT_ITEM_MAX_CHARS)) return null;
+    if (!isKeyOf(ITEM_KINDS, item.kind) || !isText(item.text, limits.RESULT_ITEM_MAX_CHARS)) return null;
     outItems.push({ kind: item.kind as Result["items"][number]["kind"], text: item.text });
   }
   const outRefs: Result["refs"][number][] = [];
   for (const ref of refs) {
     if (!isPlainObject(ref) || !hasExactly(ref, ["kind", "ref", "digest"])) return null;
-    if (!REF_KINDS.includes(ref.kind) || !matches(ref.ref, RESULT_REF)) return null;
+    if (!isKeyOf(REF_KINDS, ref.kind) || !matches(ref.ref, RESULT_REF)) return null;
     if (ref.digest !== null && !matches(ref.digest, PATTERNS.sha256)) return null;
     if (ref.kind === "artifact" && ref.digest === null) return null;
     outRefs.push({ kind: ref.kind as Result["refs"][number]["kind"], ref: ref.ref, digest: ref.digest });

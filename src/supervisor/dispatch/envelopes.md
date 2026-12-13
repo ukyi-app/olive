@@ -51,7 +51,7 @@
 | `Random` | `bytes(length): Uint8Array` | 암호학적 난수(CSPRNG). 요청 ID·nonce·실행 ID가 모두 여기서 온다 |
 | `Signer` | `seal(input: SealInput): Envelope` | 감독의 개인 키로 계약의 `sealEnvelope`를 그대로 부른다. 키는 이 구현만 쥔다. 모듈은 서명의 꼴은 보고, 서명의 진위는 보지 않는다 |
 | `InstructionSink` | `send(envelope): Promise<"sent" \| "no_connection" \| "too_late_to_send">` | 실제로 싣는 시각에 연결, 봉투 시한과 (시작이면) 작업 기한의 여유를 다시 본다. `sent`는 받았다는 뜻이 아니다 |
-| `CredentialPort` | `reference({ account, method })` | 자격의 revision·digest를 붙인다. 아직 쓰는 곳이 없다 |
+| `CredentialPort` | `reference({ account, method })` | 자격의 revision·digest를 붙인다. 배정 박자(`assign-loop.ts`)가 고른 계정마다 부르고, 조립은 `credential-ref.ts`의 `credentialPort`를 넘긴다 |
 
 ## 만들지 않는 것
 

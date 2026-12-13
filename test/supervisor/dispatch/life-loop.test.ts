@@ -1184,10 +1184,9 @@ test("이 모듈은 시계·난수·소켓·타이머를 직접 부르지 않고
   for (const banned of ["Date.now", "new Date", "performance.now", "Math.random", "randomUUID", "getRandomValues", "setTimeout", "setInterval", "node:", "bun:", "Bun.", "process.", "scheduler/tools"]) {
     expect(source).not.toContain(banned);
   }
-  // 확정은 finalizeOne 한 자리에서만 적고 봉한다: 장부 기록은 callAfterGate 안, 초안은 기록 뒤.
+  // 확정은 finalizeOne 한 자리에서만 적고 봉한다. 장부 기록이 callAfterGate 안의 그 줄인 것은 start-send.test.ts의 GATED_LINES가 본다.
   expect(source.split("finalizeDraft(").length - 1).toBe(1);
   expect(source.split("ledger.recordFinalizeInstruction").length - 1).toBe(1);
-  expect(source).toContain("fn: ledger.recordFinalizeInstruction, args: [finalizeInput] }; }, () => beatValid(ctx.ports));");
 });
 
 describe("박자 유효 문(beatValid): 장부에 적기 직전, 마지막 시계 읽기 뒤에 본다", () => {

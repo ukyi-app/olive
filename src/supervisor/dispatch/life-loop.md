@@ -8,7 +8,8 @@
 lifeTick(ports: LifeLoopPorts, policy: LifecyclePolicy, input: LifeTickInput): Promise<LifeTickResult>
 
 LifeLoopPorts = {
-  ledger: Pick<Ledger, "listRuns" | "listInputs" | "instructionTimes" | "settledResult" | "recordRenewInstruction" | "recordStopInstruction" | "recordFinalizeInstruction">
+  ledger: Pick<Ledger, "listRuns" | "listInputs" | "instructionTimes" | "settledResult" | "failedStop" | "unansweredInstructions" | "recordRenewInstruction" | "recordStopInstruction" | "recordFinalizeInstruction">
+          & Partial<Pick<Ledger, "closedRunFinalizes">>   // LifeLoopLedger. closedRunFinalizes가 없으면 관리자가 닫은 실행에 아무것도 하지 않는다
   intake: Pick<Restorer, "intakeOpen" | "stopGeneration">
   links: LinkGate       // { mayIssue(executorId, "run_renew"): { ok: true } | { ok: false, reason } }, 동기
   clock: Clock          // ports.ts. 장부 시계와 같은 시계

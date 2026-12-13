@@ -705,15 +705,18 @@ function readBacklog(value: unknown, sender: string): ExecutorAnswerCopy[] | nul
 
 const isPair = (item: unknown): boolean => isRecord(item) && isText(item.runId) && Number.isSafeInteger(item.runGeneration);
 
-const DEFERRED_WHY: readonly unknown[] = ["start_may_arrive", "answer_time_unknown"] as const satisfies readonly DeferredLoss["why"][];
+// 장부가 보류에 붙이는 사유 전부. Record라 장부(DeferredLoss)가 사유를 더하거나 빼면 타입 검사가 여기서 실패한다.
+const DEFERRED_WHY: Record<DeferredLoss["why"], true> = { start_may_arrive: true, answer_time_unknown: true };
 // 보류는 "같은 실행 ID를 다시 조회하라"는 뜻이라 꼴이 틀린 보류를 성공으로 세면 양성 사본을 버리고도 반영된 것으로 보인다.
-// 사유는 장부가 정한 두 값, 상태는 장부의 실행 상태, 세대는 1 이상만 받는다.
-const isDeferred = (item: unknown): boolean =>
-  isPair(item) &&
-  isRecord(item) &&
-  (item.runGeneration as number) >= 1 &&
-  (LEDGER_RUN_STATES as readonly unknown[]).includes(item.state) &&
-  DEFERRED_WHY.includes(item.why);
+// 사유는 장부가 정한 값(DEFERRED_WHY), 상태는 장부의 실행 상태, 세대는 1 이상만 받는다. 칸마다 한 번 읽고 검사한 그 값으로 사본을
+// 만든다: 다시 읽으면 접근자가 검사 때와 다른 값을 낼 수 있다. 꼴이 틀리면 null.
+function readDeferred(item: unknown): DeferredLoss | null {
+  if (!isRecord(item)) return null;
+  const { runId, runGeneration, state, why } = item;
+  if (!isText(runId) || !Number.isSafeInteger(runGeneration) || (runGeneration as number) < 1 || !isRunState(state)) return null;
+  if (typeof why !== "string" || !Object.hasOwn(DEFERRED_WHY, why)) return null;
+  return { runId, runGeneration: runGeneration as number, state, why: why as DeferredLoss["why"] };
+}
 
 const skipped = (why: SightingSkip): SightingOutcome => ({ sighting: "skipped", why });
 
@@ -781,13 +784,20 @@ function readExecutorAnswer(answer: unknown, copy: ExecutorAnswerCopy): AnswerSe
     if (answer.ok === true) {
       const { moved, deferred, outsideLedger } = answer;
       if (!Array.isArray(moved) || !moved.every((m) => isPair(m) && isText(m.before) && isText(m.after))) return null;
-      if (!Array.isArray(deferred) || !deferred.every(isDeferred)) return null;
+      if (!Array.isArray(deferred)) return null;
+      // 칸은 번호로 읽고 배열의 메서드(map 등)를 부르지 않는다: 메서드를 바꿔 끼운 배열은 칸을 하나도 검사하지 않고 지나갈 수 있다.
+      const deferredCopies: DeferredLoss[] = [];
+      for (let i = 0, count = deferred.length; i < count; i += 1) {
+        const copy = readDeferred(deferred[i]);
+        if (copy === null) return null;
+        deferredCopies.push(copy);
+      }
       if (!Array.isArray(outsideLedger) || !outsideLedger.every(isPair)) return null;
       return {
         settled: "applied",
         answer: copy,
         moved: moved.map((m) => ({ runId: m.runId, runGeneration: m.runGeneration, before: m.before, after: m.after })),
-        deferred: deferred.map((d) => ({ runId: d.runId, runGeneration: d.runGeneration, state: d.state, why: d.why })),
+        deferred: deferredCopies,
         outsideLedger: outsideLedger.map((o) => ({ runId: o.runId, runGeneration: o.runGeneration })),
         ...readAnswerAlarms(answer),
       };

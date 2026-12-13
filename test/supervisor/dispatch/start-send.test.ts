@@ -348,9 +348,9 @@ test("대조군: D-90 닫기 박자에 시작 봉투·송신·표식의 글자�
 test("대조군: D-90 닫기 박자에 Reflect.apply 별칭의 여덟째 호출을 더하면 송신 자리 목록이 달라진다", () => {
   const base = sendSites(src(UNRECEIVED));
   expect(base.filter((site) => site === "reflect_alias_call").length).toBe(7);
-  const fifth = sendSites(`${src(UNRECEIVED)}\nanswer = apply(close, receiver, closing);`);
-  expect([fifth.filter((site) => site === "reflect_alias_call").length, fifth.length]).toEqual([8, base.length + 1]);
-  // 허용한 줄과 글자가 같은 다섯째 호출도 목록의 수가 잡는다(같은 줄의 반복은 위 줄 목록만으로는 드러나지 않는다).
+  const eighth = sendSites(`${src(UNRECEIVED)}\nanswer = apply(close, receiver, closing);`);
+  expect([eighth.filter((site) => site === "reflect_alias_call").length, eighth.length]).toEqual([8, base.length + 1]);
+  // 허용한 줄과 글자가 같은 여덟째 호출도 목록의 수가 잡는다(같은 줄의 반복은 위 줄 목록만으로는 드러나지 않는다).
   expect(unreceivedReach(`${src(UNRECEIVED)}\nanswer = apply(close, receiver, closing);`)).toEqual([]);
 });
 
