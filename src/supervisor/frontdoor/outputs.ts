@@ -70,7 +70,7 @@ export type PublicationSettle =
 
 // 한 번 내기의 결과.
 // - not_prepared: 본문을 만들지 못했다(세대를 모름, 난수 없음). 장부에 적지 않았다.
-// - not_recorded: 장부가 적지 않았다(접수 닫힘·세대 어긋남·장부 고장, 또는 같은 job_id에 다른 본문 conflict). 싣지 않았다.
+// - not_recorded: 장부가 적지 않았다(접수 닫힘·세대 어긋남·장부 고장, 또는 같은 job_id에 다른 본문·다른 자체 후보 등록 conflict). 싣지 않았다.
 // - not_sent: 적었지만 싣기 전에 멈췄다(접수 문이 닫힘·세대 바뀜, 봉하기 거절, 자체 후보 등록의 입력이 닫힘(input_closed)이나 그
 //   확인을 못 함(eligibility_unknown)).
 // - answered: 바로 답이나 job_lookup의 답을 받았다(via). publication은 게시의 확정 답을 적은 결과이고 그 밖은 null이다.
@@ -305,7 +305,7 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
 // - new_job: 장부가 적지 않았다(접수가 닫혀 있었다 등). 다시 열렸고 세대가 그대로면 새 job_id로 낸다. 후보는 결과 보관소에 그대로 있다.
 // - wait: 접수가 닫혀 있거나 지금 세대를 모른다. 다시 열리면 다시 본다.
 // - discard: 세대가 바뀌었다. 옛 세대의 본문은 현관이 generation_mismatch로 닫으므로 그 후보를 버린다(새 세대에서 다시 낼지는 생산자가 정한다).
-//   같은 job_id에 다른 본문(conflict)도 버린다: 한 job_id는 한 본문이다. 같은 본문이 늘 같은 거절을 받는 실패(봉하기 거절 seal_refused,
+//   같은 job_id에 다른 본문이나 다른 자체 후보 등록(conflict)도 버린다: 한 job_id는 한 본문·한 등록이다(본문이 같아도 등록이 다르면 conflict). 같은 본문이 늘 같은 거절을 받는 실패(봉하기 거절 seal_refused,
 //   digest를 내지 못한 본문 body_malformed, 장부 입력의 꼴 ledger_input, 자체 후보 등록의 참조 어긋남 reference_mismatch)도 버린다: 세대·접수와
 //   상관없이 다시 내면 같은 자리에서 끝없이 돈다.
 //   자체 후보 등록의 입력이 닫힌 것(input_closed)도 버린다: 취소·잊음·만료·닫힘 관측은 되돌아가지 않는다.
