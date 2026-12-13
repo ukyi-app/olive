@@ -25,7 +25,7 @@ const RUNTIME_SET: readonly (readonly [SocketOptionName, number])[] = [
   ["SO_KEEPALIVE", 1],
   ["TCP_KEEPIDLE", KEEPALIVE_INITIAL_DELAY_MS / 1_000],
 ];
-// 이 모듈이 넣는 값. Bun 1.4.4의 setKeepAlive는 TCP_KEEPINTVL 1초·TCP_KEEPCNT 10을 넣고 TCP_USER_TIMEOUT은 넣지 않는다.
+// 이 모듈이 넣는 값. Bun 1.4.5의 setKeepAlive는 TCP_KEEPINTVL 1초·TCP_KEEPCNT 10을 넣고 TCP_USER_TIMEOUT은 넣지 않는다.
 const TUNED: readonly (readonly [SocketOptionName, number])[] = [
   ["TCP_KEEPINTVL", KEEPALIVE_INTERVAL_MS / 1_000],
   ["TCP_KEEPCNT", KEEPALIVE_PROBES],

@@ -13,7 +13,7 @@
 # 기반 이미지는 digest로 고정하고 Renovate가 올린다. 두 FROM, .bun-version, @types/bun은 같은 Bun 버전이다.
 
 # 셸이 있는 slim 단계. 고정 파일과 기반 이미지 안의 실제 Bun 버전이 다르면 여기서 멈춘다.
-FROM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS deps
+FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS deps
 WORKDIR /app
 COPY .bun-version package.json bun.lock ./
 RUN test "$(bun --version)" = "$(cat .bun-version)" \
@@ -30,7 +30,7 @@ RUN bun build --compile --target=bun-linux-x64 --no-compile-autoload-dotenv --no
   src/main/role-agent.ts --outfile /out/olive-agent
 
 # 최종 이미지의 파일 내용. 마지막 단계는 이 위에 실행 설정만 얹는다.
-FROM oven/bun:1.4.4-distroless@sha256:153a951ae40106e125898103e6e990ee0f38e6aee7f561029e26cf9fbed23470 AS runtime-files
+FROM oven/bun:1.4.5-distroless@sha256:3a210956422ad81cf7532e1fc1f2eb9275d6ef4c2337a9d25d530f798e80726a AS runtime-files
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
