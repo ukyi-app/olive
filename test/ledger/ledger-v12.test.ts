@@ -88,7 +88,7 @@ test("이관: 현관 작업 기록이 있는 앞 판 장부를 올리면 기존 
   expect(rows(path, "PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
 
   // 올린 장부: 앞 판에서 낸 게시 요청에 병합을 적용할 수 있다.
-  const ledger = ready(open(path));
+  const ledger = ready(open(path, { migrations: THROUGH() }));
   expect(await reuse(ledger)).toBe(false);
   expect(must(ledger.applyFrontDoorMerge(early)).outcome).toBe("applied");
   expect(ledger.frontDoorMerges()).toMatchObject({ known: true, value: [{ publicationJobId: publication, disposition: "applied" }] });

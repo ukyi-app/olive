@@ -102,7 +102,7 @@ test("이관: 실행·현관 작업 기록·사실 줄이 있는 앞 판 장부�
   expect(rows(path, "PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
 
   // 올린 장부: 정지 준비를 적을 수 있다.
-  const ledger = open(path);
+  const ledger = open(path, { migrations: THROUGH() });
   expect(await reuse(ledger)).toBe(false);
   expect(grant(ledger)).toBe(true);
   expect(must(ledger.applyFrontDoorStopPrepare(stopPrepare(1))).job.outcome).toBe("prepared");
