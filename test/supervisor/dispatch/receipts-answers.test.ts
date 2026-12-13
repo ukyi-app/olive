@@ -341,6 +341,34 @@ describe("보장 2: 장부의 답을 그대로 구별해 돌려준다", () => {
     expect(outcome.backlog).toEqual([]);
   });
 
+  test("보류 항목의 사유는 검사한 그 값만 싣는다(읽을 때마다 다른 값을 내는 접근자)", async () => {
+    const runId = id();
+    const pending = query([runId]);
+    const v = await report(WORKER_EXECUTOR, pending.requestId, [status(runId, "running")], NOW);
+    const LEDGER_WHY: Record<DeferredLoss["why"], true> = { start_may_arrive: true, answer_time_unknown: true };
+    // 읽은 차례마다 낼 사유. 어느 차례의 값을 검사하든, 검사를 지나지 않은 값을 실으면 틀렸다.
+    for (const sequence of [
+      ["start_may_arrive", "undefined_reason"],
+      ["undefined_reason", "start_may_arrive", "undefined_reason"],
+    ]) {
+      let reads = 0;
+      const deferred = {
+        runId,
+        runGeneration: 1,
+        state: "running",
+        get why(): string {
+          reads += 1;
+          return sequence[Math.min(reads, sequence.length) - 1]!;
+        },
+      };
+      const outcome = matched(handleForward(input(v, [pending]), { ledger: answerSpy([{ ok: true, moved: [], outsideLedger: [], deferred: [deferred] }]).ledger, random }));
+      const settled = outcome.settled[0]!;
+      const refused = settled.settled === "ledger_failed" && settled.failure === "malformed_answer";
+      const whys = settled.settled === "applied" ? settled.deferred.map((d) => d.why) : [];
+      expect([sequence, settled.settled === "applied" || refused, whys.filter((why) => !Object.hasOwn(LEDGER_WHY, why))]).toEqual([sequence, true, []]);
+    }
+  });
+
   test("양성 항목이 없는 답의 실패는 밀린 답으로 남기지 않는다(붙들 관측이 없다)", async () => {
     const runId = id();
     const pending = query([runId]);
