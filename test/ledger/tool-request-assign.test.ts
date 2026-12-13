@@ -1,5 +1,5 @@
 // 작업 부탁을 실행 줄에 잇는 배정(assignToolRequest)과 이은 뒤의 읽기·취소. 실제 장부 파일에 적고, 처리기
-// (src/supervisor/scheduler/tools.ts)의 장부 포트는 이 시험 안의 얇은 어댑터로 채워 실제 처리기 + 실제 장부로 돌린다.
+// (src/supervisor/scheduler/tools.ts)의 장부 포트는 감독 조립의 도구 어댑터(취소만 장부에 직접 잇는다)로 채워 실제 처리기 + 실제 장부로 돌린다.
 // 세션 증거·입력 고정·결과 보관 포트는 다른 조각의 일이라 대역을 둔다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
@@ -10,12 +10,11 @@ import {
   LedgerInputError,
   type LedgerRunState,
   TOOL_REQUEST_RUN_PHASES,
-  type ToolRequest,
   type ToolRequestInput,
 } from "../../src/ledger/index.ts";
 import { RESTORE_KEY } from "../../src/ledger/ledger.ts";
-import { type Answer, handleToolCall, PHASES, type ToolAnswer, type ToolCallContext, type ToolPorts, type WorkRecord } from "../../src/supervisor/scheduler/tools.ts";
-import { digest, from, id, must, NOW, open, ready, tempPath, worker } from "./helpers.ts";
+import { handleToolCall, PHASES, type ToolAnswer, type ToolCallContext, type ToolPorts } from "../../src/supervisor/scheduler/tools.ts";
+import { adapterToolPorts, digest, from, id, must, NOW, open, ready, tempPath, worker } from "./helpers.ts";
 
 // ID와 digest는 이 시험이 고른 값이다. 운영값이 아니다.
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -29,44 +28,16 @@ const MISSING = "eeeeeeee-0000-4000-8000-00000000000e";
 // 처리기가 만드는 재시도 키와 같은 꼴(tools.ts의 retryKeyOf).
 const keyOf = (owner: string, purpose = "diagnose") => `start_worker:${owner}:${purpose}`;
 
-// ---- 어댑터: 처리기의 장부 포트를 장부 함수로 채운다(test/ledger/tool-requests.test.ts와 같은 옮김) ----
+// ---- 어댑터: 처리기의 장부 포트 ----
 
-const work = (r: ToolRequest): WorkRecord => ({
-  ref: r.ref,
-  owner: r.owner,
-  retryKey: r.dedupeKey,
-  content: { role: r.role, purpose: r.purpose, sourceRef: r.sourceRef, inputDigest: r.inputDigest },
-  phase: r.phase,
-});
-
+// 조회 둘과 기록은 감독 조립의 도구 어댑터를 그대로 쓴다(helpers.ts의 adapterToolPorts). 취소는 어댑터 안에서 지시 송신까지 묶여 있어,
+// 장부의 cancelToolRequest에 이름만 옮겨 잇는다.
 function ports(ledger: Ledger): ToolPorts {
-  const read = (answer: ReturnType<Ledger["readToolRequest"]>): Answer<WorkRecord | null> =>
-    answer.known ? { known: true, value: answer.value === null ? null : work(answer.value) } : { known: false };
   return {
     config: { purposeBriefMaxChars: 200 },
     policy: { judge: (role, purpose) => (role === "diagnosis" && purpose === "diagnose" ? "allowed" : "purpose_not_allowed") },
     ledger: {
-      findByRetryKey: (q) => read(ledger.findToolRequest({ owner: q.owner, dedupeKey: q.retryKey })),
-      readOwnedWork: (q) => read(ledger.readToolRequest({ owner: q.owner, ref: q.ref })),
-      recordStart: (input) => {
-        const c = input.content;
-        const written = ledger.recordToolRequest({
-          ref: id(),
-          owner: input.owner,
-          dedupeKey: input.retryKey,
-          role: c.role,
-          purpose: c.purpose,
-          sourceRef: c.sourceRef,
-          inputDigest: c.inputDigest,
-          sessionId: input.sessionId,
-          callId: input.callId,
-          now: input.now,
-        });
-        if (written.ok) return { known: true, value: { ok: true, record: work(written.request) } };
-        if (written.reason === "stopped") return { known: true, value: { ok: false, reason: "stopped" } };
-        if (written.reason === "intake_closed" || written.reason === "snapshot_hold") return { known: true, value: { ok: false, reason: "intake_closed" } };
-        return { known: false };
-      },
+      ...adapterToolPorts(ledger),
       requestCancel: (input) => {
         const written = ledger.cancelToolRequest({ owner: input.owner, ref: input.ref, sessionId: input.sessionId, callId: input.callId, now: input.now });
         if (written.ok) return { known: true, value: { ok: true, phase: written.phase } };

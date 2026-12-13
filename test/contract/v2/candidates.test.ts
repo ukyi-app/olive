@@ -305,7 +305,7 @@ test("상한: 가장 큰 조각의 봉투가 봉투 하나의 틀 안에 들고,
   const fetch = fromFront("candidate_fetch", { candidate_digest: digest, offset: 0 });
   const biggest = fromSupervisor("candidate_chunk", { in_reply_to: fetch.header.request_id, candidate_digest: digest, offset: 0, piece: candidatePieceOf(FULL, 0) });
   expect((await at(biggest, "front-door", { awaiting: awaitingFetch(fetch) })).ok).toBe(true);
-  // 선로의 바이트는 바이트 틀이 정한다(아직 없음). 정규 직렬화와 일반 직렬화 중 큰 쪽으로 잰다.
+  // 선로의 바이트는 바이트 틀(`src/transport/framing.ts`)이 정한다. 정규 직렬화와 일반 직렬화 중 큰 쪽으로 잰다.
   const wire = Math.max(encode(canonicalJson(biggest as never)).length, encode(JSON.stringify(biggest)).length);
   expect(wire).toBeLessThanOrEqual(limits.MAX_MESSAGE_BYTES);
   // 한 단계 큰 2의 거듭제곱(48KiB는 2의 거듭제곱이 아니지만 그 사이 값)도 base64url만으로 틀을 채운다.

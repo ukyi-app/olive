@@ -4,7 +4,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { loadMigrations, openLedger } from "../../src/ledger/index.ts";
-import { clock, digest, id, must, NOW, open, ready, startedWorker, tempPath } from "./helpers.ts";
+import { clock, consumedNonce, digest, id, must, NOW, open, ready, startedWorker, tempPath } from "./helpers.ts";
 
 const FILE = "0012-frontdoor-merges.sql";
 const VERSION = loadMigrations().findIndex((m) => m.name === FILE) + 1;
@@ -19,25 +19,11 @@ const NEW_OBJECTS = [
   "frontdoor_merge_facts_permanent",
   "frontdoor_merge_facts_proven",
 ].sort();
-// 앞 판까지의 업무 표 전부(이 판이 바꾸지 않아야 하는 줄).
-const TABLES = [
-  "runs",
-  "instructions",
-  "deliveries",
-  "slot_holds",
-  "stop_state",
-  "run_epoch",
-  "inputs",
-  "publications",
-  "operator_closures",
-  "unreceived_closures",
-  "run_sightings",
-  "result_abandons",
-  "slot_hold_releases",
-  "finalize_waivers",
-  "frontdoor_received_jobs",
-  "frontdoor_sent_jobs",
-];
+// 앞 판까지의 업무 표 전부(이 판이 바꾸지 않아야 하는 줄). 올리기 전 장부의 sqlite_master에서 읽어, 앞 판이 더한 표를 손 목록이
+// 빠뜨리지 않게 한다. 이관 기록 표(ledger_migrations)는 새 판 한 줄이 늘므로 뺀다.
+function tablesOf(path: string): string[] {
+  return (rows(path, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'ledger_migrations' ORDER BY name") as { name: string }[]).map((t) => t.name);
+}
 
 function rows(path: string, sql: string, ...params: (string | number)[]): unknown[] {
   const raw = new Database(path, { readonly: true });
@@ -69,7 +55,7 @@ test("이관: 빈 장부는 병합 사실 판까지 적용하고 새 표는 비�
   expect(facts(path)).toEqual([{ n: 0 }]);
 });
 
-test("이관: 현관 작업 기록이 있는 앞 판 장부를 올리면 기존 줄과 정의는 그대로이고 새 이름만 더해진다. 올린 장부는 앞 판 코드로 열지 않는다(too_new)", () => {
+test("이관: 현관 작업 기록이 있는 앞 판 장부를 올리면 기존 줄과 정의는 그대로이고 새 이름만 더해진다. 올린 장부는 앞 판 코드로 열지 않는다(too_new)", async () => {
   const path = tempPath();
   const old = ready(open(path, { migrations: BEFORE() }));
   startedWorker(old);
@@ -81,8 +67,12 @@ test("이관: 현관 작업 기록이 있는 앞 판 장부를 올리면 기존 
   const early = { sender: "front-door", jobId: id(), requestDigest: digest("merge"), publicationJobId: publication, mergeCommit: "c".repeat(40), mergedAt: NOW - 1, now: NOW };
   expect(old.applyFrontDoorMerge(early)).toEqual({ ok: false, reason: "transition_denied" });
   expect(old.frontDoorMerges()).toEqual({ known: true, value: [] });
+  const reuse = await consumedNonce(old);
   old.close();
-  const kept = () => TABLES.map((table) => rows(path, `SELECT * FROM ${table} ORDER BY 1`));
+  // 읽기가 빈 목록이면 아래 비교가 빈 것끼리가 된다.
+  const tables = tablesOf(path);
+  expect(tables).toContain("runs");
+  const kept = () => tables.map((table) => rows(path, `SELECT * FROM ${table} ORDER BY 1`));
   const objects = () => new Map((rows(path, "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL") as { name: string; sql: string }[]).map((o) => [o.name, o.sql]));
   const before = kept();
   const previous = objects();
@@ -98,7 +88,8 @@ test("이관: 현관 작업 기록이 있는 앞 판 장부를 올리면 기존 
   expect(rows(path, "PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
 
   // 올린 장부: 앞 판에서 낸 게시 요청에 병합을 적용할 수 있다.
-  const ledger = ready(open(path));
+  const ledger = ready(open(path, { migrations: THROUGH() }));
+  expect(await reuse(ledger)).toBe(false);
   expect(must(ledger.applyFrontDoorMerge(early)).outcome).toBe("applied");
   expect(ledger.frontDoorMerges()).toMatchObject({ known: true, value: [{ publicationJobId: publication, disposition: "applied" }] });
   ledger.close();

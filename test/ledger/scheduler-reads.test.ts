@@ -39,7 +39,10 @@ function assemble(ledger: Ledger, now: number): SchedulerView {
   return { runs, inputs: known, slotHolds: holds.value, now };
 }
 
-// nextIntent의 입력. 임대 끝을 모르면 lease=null, 지시 이력을 읽지 못하면 lastInstructionAt="unknown"이다.
+// nextIntent의 입력을 이 시험이 손으로 조립한다. 운영 조립(src/supervisor/dispatch/life-loop.ts의 viewOf)과 같지 않다: 결과 보관의
+// 반영(resultSettled)을 늘 false로, 싣지 못한 갱신을 보지 않는다. 이 시험이 보는 것은 장부가 내는 임대 끝과 지시 시각이 판단에
+// 닿는 길뿐이다. 장부가 임대 끝을 모르면 lease=null이다.
+// 지시 이력을 읽지 못하면 lastInstructionAt="unknown"이다.
 function lifecycle(ledger: Ledger, runId: string, now: number): LifecycleView {
   const got = ledger.getRun(runId);
   if (!got.known || got.value === null) throw new Error("실행을 읽지 못함");

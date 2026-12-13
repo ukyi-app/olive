@@ -1,4 +1,4 @@
-// 끊김 시험의 자식 프로세스. 장부 트랜잭션의 정해진 지점에서 "READY"를 찍고 멈춘다. 부모가 이 프로세스의 pid에 SIGKILL을 보낸다.
+// 끊김 시험의 자식 프로세스. 장부 트랜잭션의 정해진 지점에서 "READY"를 찍고 멈춘다. 부모가 이 프로세스의 핸들로 SIGKILL을 보낸다.
 // 쓰기는 fs.writeSync로 한다: console.log는 파이프에서 비동기로 버퍼링돼 멈추기 전에 나가지 않을 수 있다.
 import { randomUUID } from "node:crypto";
 import { writeSync } from "node:fs";

@@ -1,11 +1,13 @@
 // 장부 시험의 공용 도구. 장부 파일은 시험마다 임시 폴더에 만들고 지운다(저장소에 남기지 않는다).
 import { afterEach } from "bun:test";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AdmitRunInput, type EnvelopeFrom, type FrontDoorSentAction, type Ledger, openLedger, type OpenOptions } from "../../src/ledger/index.ts";
 import { RESTORE_KEY } from "../../src/ledger/ledger.ts";
+import { createToolPorts, type ToolAdapterDeps } from "../../src/supervisor/runtime/tools-adapter.ts";
+import type { ToolLedgerPort } from "../../src/supervisor/scheduler/tools.ts";
 
 const dirs: string[] = [];
 const ledgers: Ledger[] = [];
@@ -85,6 +87,16 @@ export function from(run: { executorId: string; runGeneration: number }): Envelo
 export const WORKER_EXECUTOR = "executor/diagnosis/0/store-a";
 export const SESSION_EXECUTOR = "executor/session/0/store-s";
 
+// nonce 하나를 써서 nonces 표에 줄을 남긴다. 이관 시험의 보존 비교가 이 표를 빈 것끼리 비교하지 않게 한다. 돌려준 함수는 같은
+// (낸 쪽, nonce)를 다른 장부 핸들로 다시 써 보고, 기록이 남아 있으면 재사용으로 거절돼 false다.
+// NonceStore.consume은 Promise로 답해도 되므로 두 번 다 기다린 값을 본다.
+export async function consumedNonce(ledger: Ledger): Promise<(later: Ledger) => Promise<boolean>> {
+  const nonce = randomBytes(16).toString("hex");
+  const expiresAt = NOW + 60_000;
+  if ((await ledger.nonceStore().consume(WORKER_EXECUTOR, nonce, expiresAt)) !== true) throw new Error("새 nonce를 쓰지 못함");
+  return async (later) => await later.nonceStore().consume(WORKER_EXECUTOR, nonce, expiresAt);
+}
+
 // 정지 세대 0(정지 아님)을 적고 작업자 실행을 preparing까지 올린다.
 export function startedWorker(ledger: Ledger, overrides: Partial<AdmitRunInput> = {}) {
   ready(ledger);
@@ -125,4 +137,26 @@ export function sendOutput(
 export function must<T extends { ok: boolean }>(result: T): Extract<T, { ok: true }> {
   if (!result.ok) throw new Error(`실패: ${JSON.stringify(result)}`);
   return result as Extract<T, { ok: true }>;
+}
+
+// 처리기의 장부 포트 셋(조회 둘과 기록)은 감독 조립의 도구 어댑터(src/supervisor/runtime/tools-adapter.ts의 createToolPorts)가 만든
+// 것을 그대로 쓴다. 어댑터는 새 줄의 참조 후보를 난수 16바이트로 만들므로, 그 바이트를 nextRef가 낸 UUID에서 꺼내 준다(v4 꼴의 값만
+// 같은 글로 돌아온다). 취소(requestCancel)는 어댑터 안에서 지시 송신까지 묶여 있어 여기서 내지 않는다.
+export function adapterToolPorts(ledger: Ledger, nextRef: () => string = randomUUID): Pick<ToolLedgerPort, "findByRetryKey" | "readOwnedWork" | "recordStart"> {
+  const random = {
+    bytes(length: number): Uint8Array {
+      const hex = nextRef().replaceAll("-", "");
+      if (length !== 16 || !/^[0-9a-f]{32}$/.test(hex)) throw new Error(`참조 후보로 쓸 수 없는 값: ${length}`);
+      return Uint8Array.from(Buffer.from(hex, "hex"));
+    },
+  };
+  const port = createToolPorts({
+    ledger,
+    policy: { judge: () => "allowed" },
+    config: { purposeBriefMaxChars: 200 },
+    random,
+    // 취소 어댑터는 만들 때 관측 포트만 본다. 나머지는 취소를 부를 때만 쓰이고 이 묶음은 취소를 내지 않는다.
+    cancel: { observe: () => {} } as unknown as ToolAdapterDeps["cancel"],
+  }).ledger;
+  return { findByRetryKey: port.findByRetryKey, readOwnedWork: port.readOwnedWork, recordStart: port.recordStart };
 }

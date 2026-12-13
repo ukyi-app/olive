@@ -23,7 +23,7 @@ export { advancesStopGeneration, INSTRUCTIONS, type InstructionAction, SESSION_S
 export * as limits from "./limits.ts";
 export { CONTRACT } from "./limits.ts";
 export { executorName, parsePrincipal, type Principal } from "./principal.ts";
-export { RECEIPTS, type ReceiptAction } from "./receipt.ts";
+export { RECEIPTS, type ReceiptAction, STOP_EXITS } from "./receipt.ts";
 export { HOOK_EVENTS, REPORTS, type ReportAction, SESSION_BROKEN_CAUSES, STOP_FAILURE_ERRORS } from "./report.ts";
 export { type Result, resultDigest } from "./result.ts";
 export { type Role, ROLES } from "./role.ts";

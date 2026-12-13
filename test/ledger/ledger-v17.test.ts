@@ -5,6 +5,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { type FrontDoorInputSubmitInput, type FrontDoorSelfCandidate, type Ledger, LedgerInputError, loadMigrations, openLedger } from "../../src/ledger/index.ts";
+import { deleteStored, type ResultBackend, storeReply } from "../../src/supervisor/scheduler/result-store.ts";
 import { createSharedClock } from "../../src/supervisor/runtime/shared-clock.ts";
 import { clock, digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath } from "./helpers.ts";
 
@@ -611,4 +612,61 @@ test("만료 관측(closeExpiredFrontDoorReplies): 부르는 쪽이 유효한 �
   const kept = l.frontDoorReplyRetention();
   if (!kept.known) throw new Error("보존 목록 모름");
   expect(kept.value.map((row) => [row.jobId, row.closed]).sort()).toEqual([[outEarly.jobId, true], [outLate.jobId, false]].sort());
+});
+
+// 장부는 결과 보관소의 참조 꼴을 따로 적어 둔다(src/ledger/에서 감독 코드를 import하지 않는다). 두 꼴이 갈리면 보관소가 만든 참조를
+// 장부가 거절하거나 보관소가 받지 않는 참조를 장부가 등록한다. 보관소 쪽은 참조 꼴만 보고 invalid를 내는 deleteStored로 잰다.
+// 표본의 바탕은 보관소가 storeReply로 실제 낸 참조다. 그 자리는 randomUUID(v4)가 아니라 보관소가 해시로 짓는 꼴이라, 장부가 v4만
+// 받게 좁아져도 여기서 갈린다. 출력 job_id를 고정해 참조도 고정이고, 대문자 표본이 원래 참조와 다름을 함께 확인한다.
+test("자체 후보의 저장 참조 꼴은 결과 보관소(result-store.ts)의 참조 꼴과 같다", () => {
+  const records = new Map<string, Uint8Array>();
+  const backend: ResultBackend = {
+    putNew: (key, bytes) => {
+      if (records.has(key)) return { status: "exists" };
+      records.set(key, bytes.slice());
+      return { status: "stored" };
+    },
+    read: (key) => {
+      const bytes = records.get(key);
+      return bytes === undefined ? { status: "absent" } : { status: "ok", bytes: bytes.slice() };
+    },
+    readRange: () => ({ status: "absent" }),
+    remove: () => ({ status: "absent" }),
+    has: () => ({ status: "absent" }),
+    keys: () => ({ status: "ok", keys: [] }),
+  };
+  const body = new TextEncoder().encode("답 글");
+  const stored = storeReply(backend, { outputJobId: "6f1c2a4e-9b3d-4c8a-a2e1-0d5f7b9c3e81", inputJobId: id(), digest: digest("답 글"), body, now: NOW, expiresAt: NOW + 60_000 });
+  if (stored.status !== "stored") throw new Error(`보관소가 참조를 내지 않음: ${stored.status}`);
+  const issued = stored.ref;
+  expect(issued.toUpperCase()).not.toBe(issued);
+  const slot = issued.slice(issued.indexOf("/") + 1);
+  const ledger = ready(open(tempPath()));
+  const samples = [
+    issued,
+    issued.toUpperCase(),
+    `results/${slot.toUpperCase()}`,
+    `results/${id()}`,
+    `result/${slot}`,
+    `results/${slot}x`,
+    `xresults/${slot}`,
+    `results/${slot.replaceAll("-", "")}`,
+    `results/${slot}\n`,
+    `results//${slot}`,
+    "results/",
+    "",
+  ];
+  const ledgerTakes = (ref: string) => {
+    try {
+      ledger.frontDoorReplyRefRegistered({ storedRef: ref });
+      return true;
+    } catch (error) {
+      if (error instanceof LedgerInputError) return false;
+      throw error;
+    }
+  };
+  const storeTakes = (ref: string) => deleteStored(backend, ref).status !== "invalid";
+  expect(storeTakes(samples[0] as string)).toBe(true);
+  expect(samples.map((ref) => [ref, ledgerTakes(ref)])).toEqual(samples.map((ref) => [ref, storeTakes(ref)]));
+  ledger.close();
 });

@@ -1,6 +1,7 @@
 // 출력 묶음(src/contract/v2/effects.ts)의 표본 사례. cases.ts의 buildCases가 앞 묶음 사례 뒤에 붙인다.
 // 현관의 권위 값은 정지 묶음 사례가 끝난 뒤의 값이다: 정지 세대 8(현관 원장), 실행 세대 4(마지막 풀기 확정).
-// 요청 ID·nonce는 0x60~0x6f, 작업·입력 ID는 0x70~0x7f를 쓴다(공통부 0x10대, 정지 묶음 0x20~0x3f).
+// 요청 ID·nonce는 0x60~0x6f, 작업·입력 ID는 0x70~0x7f를 쓴다(공통부 0x10대, 정지 묶음 0x20~0x3f). 입력 묶음(cases-inputs.ts)과 같은
+// 범위라 같은 ID가 두 묶음에서 다른 것을 가리킨다. 사례는 하나씩 따로 검증되므로 판정에는 닿지 않는다.
 import type { Envelope } from "../../../src/contract/v2/contract.ts";
 import type { GenerationAuthorities, GenerationAuthority } from "../../../src/contract/v2/generations.ts";
 import { accept, type Expect, type V2Case, type Variant, variant } from "./case-kit.ts";

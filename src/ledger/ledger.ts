@@ -26,6 +26,7 @@ import {
   type InstructionAction,
   INSTRUCTIONS,
   limits,
+  NONCE,
   type NonceStore,
   parsePrincipal,
   type Role,
@@ -37,9 +38,11 @@ import {
   SESSION_BROKEN_CAUSES,
   SESSION_STOP_REASONS,
   stateAfterLoss,
+  STOP_EXITS,
   STOP_FAILURE_ERRORS,
   TASK_CANCEL_REASONS,
 } from "../contract/v1/index.ts";
+import { MERGE_COMMIT } from "../contract/v2/index.ts";
 import { classify, describe, type Faults, LedgerUnavailableError, NO_FAULTS, type UnavailableReason } from "./errors.ts";
 import {
   bool,
@@ -814,9 +817,6 @@ export interface FrontDoorPublicationSettleInput {
 // 원문을 둘 수 있는 가장 긴 시간(D-22, 168시간). 현관 입력의 원문 만료가 받는 시각에서 이보다 멀면 받지 않는다.
 export const SOURCE_RETENTION_MS = 168 * 3_600_000;
 
-// 병합 커밋의 꼴: 소문자 16진 40자(계약 events.ts의 MERGE_COMMIT, 판 12의 CHECK와 같다).
-const MERGE_COMMIT = /^[0-9a-f]{40}$/;
-
 // 현관 입력(input_submit) 하나의 적용. jobId는 입력의 요청 ID(inputs.request_id)이고, requestDigest는 현관 봉투의 body_digest다.
 // stopGeneration은 본문의 정지 세대, now는 받은 시각(입력의 receivedAt)이다. sourceRef는 본문의 source_ref 셋(참조·원문 digest·만료)이고
 // 셋 다 있어야 한다(원문 digest는 판 16부터 입력 줄에 적는다).
@@ -1126,7 +1126,8 @@ export type ReceiptInput =
       bodyDigest: string;
       now: number;
     };
-export const STOP_EXITS = ["completed", "cancelled", "deadline", "failed"] as const;
+// 종료 확인의 exit는 계약(receipt_stopped)의 목록 그대로다.
+export { STOP_EXITS };
 export type StopExit = (typeof STOP_EXITS)[number];
 
 export interface RuleCheckInput {
@@ -1204,7 +1205,7 @@ export interface FailedStop {
   exit: StopExit | null;
 }
 
-// 받아 적은 세션 증거. 이 PR은 적고 읽기까지만 하고, 세션 시작의 근거로 소비하지 않는다(ledger.md "세션 증거").
+// 받아 적은 세션 증거. 적고 읽기까지만 하고 세션 시작의 근거로 소비하지 않는다: 세션 시작은 session_start_closed로 닫혀 있다(ledger.md "세션 증거").
 export interface TakeoverEvidence {
   receiptId: string;
   previousRunId: string;
@@ -6013,7 +6014,7 @@ export class Ledger {
     return {
       consume: (sender: string, nonce: string, expiresAt: number): boolean => {
         const who = str(sender, REF, "sender");
-        const value = str(nonce, /^[0-9a-f]{32}$/, "nonce");
+        const value = str(nonce, NONCE, "nonce");
         const until = time(expiresAt, "expiresAt");
         const result = this.#write("nonce", "continue", () => {
           this.#db.query("DELETE FROM nonces WHERE expires_at < ?").run(this.#clock() - limits.NONCE_RETENTION_MS);
@@ -6092,7 +6093,8 @@ function validateSignal(value: unknown, action: ReportInput["action"]): ReportSi
   return { kind: "session_broken", cause: oneOf(v.cause, SESSION_BROKEN_CAUSES, "signal.cause"), markerDigest: str(v.markerDigest, SHA256, "signal.markerDigest"), observedAt: time(v.observedAt, "signal.observedAt") };
 }
 
-// 결과 보관소의 참조(result-store.ts의 refOf). 자체 후보의 자리는 이 꼴뿐이다.
+// 결과 보관소의 참조(result-store.ts의 refOf). 자체 후보의 자리는 이 꼴뿐이다. 보관소의 꼴과 같은지는
+// test/ledger/ledger-v17.test.ts "자체 후보의 저장 참조 꼴은 결과 보관소(result-store.ts)의 참조 꼴과 같다"가 본다.
 const RESULT_REF = /^results\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 interface SelfCandidate {

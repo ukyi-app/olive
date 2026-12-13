@@ -1,5 +1,5 @@
 // 감독 재시작 시험: 트랜잭션 도중에 프로세스가 끊긴 뒤 같은 파일을 다시 연다.
-// 신호는 이 시험이 띄우고 pid를 기록한 자식 프로세스 하나에만 보낸다.
+// 신호는 이 시험이 띄운 자식 프로세스 하나에만 그 자식의 핸들(child.kill)로 보낸다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
@@ -8,7 +8,6 @@ import { clock, NOW, open, tempPath } from "./helpers.ts";
 
 async function crashAt(path: string, scenario: string): Promise<Record<string, string>> {
   const child = Bun.spawn([process.execPath, join(import.meta.dir, "crash-child.ts"), path, scenario], { stdout: "pipe", stderr: "pipe" });
-  const pid = child.pid;
   const reader = child.stdout.getReader();
   let text = "";
   while (!text.includes("\n")) {
@@ -20,7 +19,7 @@ async function crashAt(path: string, scenario: string): Promise<Record<string, s
     child.kill("SIGKILL");
     throw new Error(`자식이 멈춘 지점에 닿지 않음: ${text} ${await new Response(child.stderr).text()}`);
   }
-  process.kill(pid, "SIGKILL");
+  child.kill("SIGKILL");
   await child.exited;
   expect(child.signalCode).toBe("SIGKILL");
   return JSON.parse(text.slice("READY ".length).trim());

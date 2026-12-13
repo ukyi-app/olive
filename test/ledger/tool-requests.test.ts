@@ -3,11 +3,10 @@
 // 일이라 대역을 둔다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { type Ledger, LedgerInputError, loadMigrations, openLedger, TOOL_REQUEST_PHASES, type ToolRequest, type ToolRequestInput } from "../../src/ledger/index.ts";
+import { type Ledger, LedgerInputError, loadMigrations, openLedger, TOOL_REQUEST_PHASES, type ToolRequestInput } from "../../src/ledger/index.ts";
 import { REF } from "../../src/ledger/input.ts";
 import { PURPOSE } from "../../src/ledger/ledger.ts";
 import {
-  type Answer,
   handleToolCall,
   PATTERNS,
   PHASES,
@@ -15,9 +14,8 @@ import {
   type ToolCallContext,
   type ToolLedgerPort,
   type ToolPorts,
-  type WorkRecord,
 } from "../../src/supervisor/scheduler/tools.ts";
-import { clock, digest, id, must, NOW, open, ready, tempPath, worker } from "./helpers.ts";
+import { adapterToolPorts, clock, digest, id, must, NOW, open, ready, tempPath, worker } from "./helpers.ts";
 
 // ID와 digest는 이 시험이 고른 값이다. 운영값이 아니다.
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -44,47 +42,15 @@ function refs(prefix = "cccccccc"): () => string {
   return () => `${prefix}-0000-4000-8000-${String(++n).padStart(12, "0")}`;
 }
 
-// ---- 어댑터: 처리기의 장부 포트 넷을 장부 함수 넷으로 채운다 ----
+// ---- 어댑터: 처리기의 장부 포트 넷 ----
 
-// 이름만 옮긴다. 장부의 입력 칸은 정적 시험(test/ledger/static.test.ts)이 막는 조각을 쓰지 않으므로 retryKey는 dedupeKey,
-// content는 네 칸으로 펼친다. 새 참조는 장부가 난수를 부르지 않아 주입한 생성기의 후보를 넘긴다. 같은 키의 줄이 이미 있으면
-// 장부가 그 줄의 참조를 돌려주고 후보는 쓰이지 않는다.
-const work = (r: ToolRequest): WorkRecord => ({
-  ref: r.ref,
-  owner: r.owner,
-  retryKey: r.dedupeKey,
-  content: { role: r.role, purpose: r.purpose, sourceRef: r.sourceRef, inputDigest: r.inputDigest },
-  phase: r.phase,
-});
-
+// 조회 둘과 기록은 감독 조립의 도구 어댑터를 그대로 쓴다(helpers.ts의 adapterToolPorts). 같은 키의 줄이 이미 있으면 장부가 그 줄의
+// 참조를 돌려주고 참조 후보는 쓰이지 않는다. 취소는 어댑터 안에서 지시 송신까지 묶여 있어, 장부의 cancelToolRequest에 이름만 옮겨 잇는다.
 type LedgerPort = Pick<ToolLedgerPort, "findByRetryKey" | "readOwnedWork" | "recordStart" | "requestCancel">;
 
 function ledgerPort(ledger: Ledger, nextRef: () => string): LedgerPort {
-  const read = (answer: ReturnType<Ledger["readToolRequest"]>): Answer<WorkRecord | null> =>
-    answer.known ? { known: true, value: answer.value === null ? null : work(answer.value) } : { known: false };
   return {
-    findByRetryKey: (q) => read(ledger.findToolRequest({ owner: q.owner, dedupeKey: q.retryKey })),
-    readOwnedWork: (q) => read(ledger.readToolRequest({ owner: q.owner, ref: q.ref })),
-    recordStart: (input) => {
-      const c = input.content;
-      const written = ledger.recordToolRequest({
-        ref: nextRef(),
-        owner: input.owner,
-        dedupeKey: input.retryKey,
-        role: c.role,
-        purpose: c.purpose,
-        sourceRef: c.sourceRef,
-        inputDigest: c.inputDigest,
-        sessionId: input.sessionId,
-        callId: input.callId,
-        now: input.now,
-      });
-      // 내용이 다른 같은 키(conflict)도 그 줄을 넘긴다. 충돌의 판정은 처리기가 돌려받은 줄의 내용을 대조해 한다.
-      if (written.ok) return { known: true, value: { ok: true, record: work(written.request) } };
-      if (written.reason === "stopped") return { known: true, value: { ok: false, reason: "stopped" } };
-      if (written.reason === "intake_closed" || written.reason === "snapshot_hold" || written.reason === "stop_preparing") return { known: true, value: { ok: false, reason: "intake_closed" } };
-      return { known: false };
-    },
+    ...adapterToolPorts(ledger, nextRef),
     requestCancel: (input) => {
       const written = ledger.cancelToolRequest({ owner: input.owner, ref: input.ref, sessionId: input.sessionId, callId: input.callId, now: input.now });
       if (written.ok) return { known: true, value: { ok: true, phase: written.phase } };
@@ -444,7 +410,7 @@ test("표: 원문·자격·모델 이름·실행기 ID·경로 칸이 없고, �
   expect(columns.filter((c) => /executor|account|credential|model|path|brief|auth|deadline|budget/.test(c))).toEqual([]);
 });
 
-test("이관 전 판(지금 main)으로 만든 장부를 열면 판이 올라가고 기존 기록은 그대로다", () => {
+test("이관 전 판(도구 요청 판의 바로 앞 판)으로 만든 장부를 열면 판이 올라가고 기존 기록은 그대로다", () => {
   expect(TOOL_REQUEST_VERSION).toBeGreaterThan(1);
   const before = loadMigrations().slice(0, TOOL_REQUEST_VERSION - 1);
   const path = tempPath();

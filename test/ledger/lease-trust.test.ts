@@ -12,7 +12,9 @@ const LIFE: LifecyclePolicy = { renewEveryMs: limits.RENEW_INTERVAL_MS, answerTi
 // 여유 없이 낼 수 있는 마지막 발행 시각: 시작 임대(NOW, NOW + MAX)의 끝보다 여유만큼 앞.
 const LAST_TIMELY = NOW + MAX - RENEW_MARGIN_MS;
 
-// nextIntent의 입력. 장부가 임대 끝을 모르면 lease=null이다. scheduler-reads.test.ts의 조립과 같은 규칙이다.
+// nextIntent의 입력을 이 시험이 손으로 조립한다. 운영 조립(src/supervisor/dispatch/life-loop.ts의 viewOf)과 같지 않다: 결과 보관의
+// 반영(resultSettled)을 늘 false로, 싣지 못한 갱신을 보지 않는다. 이 시험이 보는 것은 장부가 내는 임대 끝과 지시 시각이 판단에
+// 닿는 길뿐이다. 장부가 임대 끝을 모르면 lease=null이다.
 function lifecycle(ledger: Ledger, runId: string, now: number): LifecycleView {
   const got = ledger.getRun(runId);
   if (!got.known || got.value === null) throw new Error("실행을 읽지 못함");
@@ -134,7 +136,8 @@ function passesTimeChecks(p: Delivery): boolean {
   if (p.expiresAt <= checked) return false;
   return checked < p.prevEnd;
 }
-// 뒤 조각(배정기)이 지킬 송신 규칙(ledger.md "스케줄러"): 싣는 순간 앞 임대의 끝과 봉투 시한 가운데 이른 것까지 여유 이상 남았을 때만 싣는다.
+// 송신 규칙(ledger.md "스케줄러")을 이 계산에 옮긴 식. 운영에서는 수명 박자(src/supervisor/dispatch/life-loop.ts의 renew_margin_lost)가 지킨다:
+// 싣는 순간 앞 임대의 끝과 봉투 시한 가운데 이른 것까지 여유 이상 남았을 때만 싣는다.
 const maySendRenew = (sendAt: number, prevEnd: number, expiresAt: number) => Math.min(prevEnd, expiresAt) - sendAt >= RENEW_MARGIN_MS;
 
 test("가정의 경계(충분조건 계산): 장부가 믿는 마지막 갱신은 전달 상한 1ms 전·시계 오차 상한·처리 허용치 끝에서도 실행기의 시간 검사를 통과하고, 가정을 1ms 넘으면 통과하지 않는다", () => {
