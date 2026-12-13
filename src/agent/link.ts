@@ -293,10 +293,12 @@ function strip(m: Fields): Fields {
 // terminate·count·clean은 seq 하나를 함께 쓰고 오름차순이다. 같거나 작은 seq는 효과(정리, 답) 전에 여기서 거절한다.
 // 실행의 차례(실행 중의 start, 실행이 없는 renew)는 대리의 상태라 agent.ts가 본다.
 export class ControlDecoder {
-  private readonly frames: MixedFrameDecoder = createMixedFrameDecoder();
   private pending: StartMessage | null = null;
   private lastSeq = 0;
   private failed: LinkError | null = null;
+
+  // frames: 바이트 틀 디코더. 시험이 실제 디코더를 감싸 넘긴 값 배열의 원본을 볼 때만 준다.
+  constructor(private readonly frames: MixedFrameDecoder = createMixedFrameDecoder()) {}
 
   // 조각을 넣고 완성된 메시지를 받는다. 거절하면 LinkError를 던지고, 그 뒤로는 같은 오류를 던진다.
   push(chunk: Uint8Array): ReceivedControl[] {
