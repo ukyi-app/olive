@@ -658,7 +658,7 @@ describe("정적", () => {
     const source = await readText("src/supervisor/scheduler/tools.ts");
     expect(moduleStateSites(`${source}\nconst cache = new Map<string, number>();\nexport const remember = (key: string) => cache.get(key);\n`)).toEqual(["new cache"]);
     expect(moduleStateSites(`${source}\nconst seen: string[] = [];\nexport const note = (key: string) => { seen.push(key); };\n`)).toEqual(["seen.push("]);
-    expect(moduleStateSites(`${source}\nexport const forget = (key: string) => FORBIDDEN.delete(key);\n`)).toEqual(["FORBIDDEN.delete("]);
+    expect(moduleStateSites(`${source}\nconst blocked = new Set<string>(["a"]);\nexport const forget = (key: string) => blocked.delete(key);\n`)).toEqual(["blocked.delete("]);
     expect(moduleStateSites(`${source}\nconst box = { count: 0 };\nexport const bump = () => { box.count += 1; };\n`)).toEqual(["box.count +="]);
     expect(moduleStateSites(`${source}\nlet calls = 0;\nexport const count = () => calls;\n`)).toEqual(["let calls"]);
   });
