@@ -828,8 +828,9 @@ export class WorkerExecutor {
 
   // ---- 시간 ----
 
-  // 진입점(runtime.ts의 startExecutor)이 tickMs마다 부른다. 기한과 임대를 넘긴 실행을 스스로 닫고, 받음 확인이 없는 영수증을 다시 보내고,
-  // 저장 장애가 남았으면 다시 적어 본다.
+  // 진입점(runtime.ts의 startExecutor)이 tickMs마다 부른다
+  // (test/executor/runtime.test.ts의 "tick: link.tick과 worker.tick을 tickMs마다 한 번씩 부르고, 멈춘 뒤에는 부르지 않는다").
+  // 기한과 임대를 넘긴 실행을 스스로 닫고, 받음 확인이 없는 영수증을 다시 보내고, 저장 장애가 남았으면 다시 적어 본다.
   tick(): void {
     const now = this.now();
     const active = this.active;

@@ -180,7 +180,7 @@ TLS는 맺을 때만 감독 인증서의 기간을 보므로(`tls-client.ts`의 
 
 ## 이 소켓 밖에 있는 것
 
-- **실행기 진입점과 기동 순서**(저장소 열기 → 프로필·키 → 기동 대조 → `recover` → 연결)와 `link.tick`·`worker.tick`의 주기 호출은 `runtime.ts`의 `startExecutor`다.
+- **실행기 진입점과 기동 순서**(재료(프로필·키·TLS 파일) 읽기 → 저장소 열기 → 기동 대조 → 대리 듣기·`hello` → `recover` → 연결. 재료가 틀리면 저장소를 열기 전에 82로 끝난다)와 `link.tick`·`worker.tick`의 주기 호출은 `runtime.ts`의 `startExecutor`다(`test/executor/runtime.test.ts`의 "기동 순서: …" 시험).
 - **간격과 받아 둘 양의 운영 값**은 `src/main/executor.ts`가 주입하는 임시값이다.
 - **감독이 자격 값을 보내는 일**은 `src/supervisor/dispatch/credential-send.ts`다.
 - **감독 쪽 서버 조립, 재료 다시 읽기와 신뢰 묶음이 좁아졌을 때 닫기**(D-208·D-210·D-211)는 `src/supervisor/runtime/boot.ts`·`material-reload.ts`와 `src/supervisor/transport/server.ts`다.

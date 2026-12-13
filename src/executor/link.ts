@@ -88,7 +88,9 @@ export class ExecutorLink implements Outlet {
     this.current?.close();
   }
 
-  // 진입점(runtime.ts의 startExecutor)이 tickMs마다 부른다. 맞춤 기한이 된 연결과 세대 저장이 멈춘 연결을 닫는다.
+  // 진입점(runtime.ts의 startExecutor)이 tickMs마다 부른다
+  // (test/executor/runtime.test.ts의 "tick: link.tick과 worker.tick을 tickMs마다 한 번씩 부르고, 멈춘 뒤에는 부르지 않는다").
+  // 맞춤 기한이 된 연결과 세대 저장이 멈춘 연결을 닫는다.
   tick(): void {
     this.current?.expireIfDue();
   }
