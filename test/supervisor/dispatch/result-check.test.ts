@@ -308,21 +308,25 @@ describe("판정", () => {
     }
   });
 
-  test("장부가 digest를 지닌 판정 뒤 상태의 실행 줄로 답하면 judged로 받는다(실제 장부로 옮긴 줄)", () => {
-    // 판정이 끝난 실행에 장부(ledger.ts markResult)가 내는 답은 그 실행 줄이다. 실제 장부로 판정한 뒤 그 상태까지 옮긴 줄로 답한다.
-    const moves: [LedgerRunState, (ledger: Ledger, run: { runId: string; from: { sender: string; runGeneration: number } }) => void][] = [
-      ["ready_result", () => {}],
-      ["cleanup_pending", (ledger, run) => must(ledger.markCleanupPending({ runId: run.runId, now: NOW + 3 }))],
-      [
-        "finalized",
-        (ledger, run) => {
-          const requestId = id();
-          must(ledger.recordFinalizeInstruction({ runId: run.runId, requestId, stopGeneration: 0, now: NOW + 3 }));
-          must(ledger.applyReceipt({ action: "receipt_cleaned", receiptId: id(), runId: run.runId, instructionRequestId: requestId, bodyDigest: digest(`cleaned:${run.runId}`), now: NOW + 4 }, run.from));
-        },
-      ],
-    ];
-    for (const [state, move] of moves) {
+  // 판정한 실행을 판정 뒤 상태까지 실제 장부로 옮기는 길.
+  const judgedMoves: [LedgerRunState, (ledger: Ledger, run: { runId: string; from: { sender: string; runGeneration: number } }) => void][] = [
+    ["ready_result", () => {}],
+    ["cleanup_pending", (ledger, run) => must(ledger.markCleanupPending({ runId: run.runId, now: NOW + 3 }))],
+    [
+      "finalized",
+      (ledger, run) => {
+        const requestId = id();
+        must(ledger.recordFinalizeInstruction({ runId: run.runId, requestId, stopGeneration: 0, now: NOW + 3 }));
+        must(ledger.applyReceipt({ action: "receipt_cleaned", receiptId: id(), runId: run.runId, instructionRequestId: requestId, bodyDigest: digest(`cleaned:${run.runId}`), now: NOW + 4 }, run.from));
+      },
+    ],
+  ];
+
+  test("답 읽기: digest가 같은 판정 뒤 상태(ready_result·cleanup_pending·finalized)의 실행 줄이면 judged로 받는다(지은 답)", () => {
+    // 이 답은 지은 것이다. 실제 장부는 판정이 끝난 실행에 성공 답을 공개 연산으로 내지 못한다: 판정이 그 실행의 미반영 결과 보고를 모두
+    // 마치고, 판정 뒤에 온 같은 결과는 적자마자 마친다(test/ledger/restore.test.ts R11). 실제 장부의 답은 아래 "판정 사이에" 시험이 본다.
+    // 실행 줄의 꼴만 실제 장부로 그 상태까지 옮긴 줄에서 읽는다.
+    for (const [state, move] of judgedMoves) {
       const w = world();
       const one = checking(w.ledger);
       const r1 = report(w.ledger, one, "하나");
@@ -341,13 +345,35 @@ describe("판정", () => {
     }
   });
 
+  test("판정 사이에: 목록을 읽은 뒤 같은 실행이 먼저 판정돼 판정 뒤 상태로 갔으면 실제 장부의 거절(reference_mismatch)을 refused로 받는다", () => {
+    for (const [state, move] of judgedMoves) {
+      const w = world();
+      const one = checking(w.ledger);
+      const r1 = report(w.ledger, one, "하나");
+      w.wrap({
+        markResult: ((input: Parameters<Ledger["markResult"]>[0]) => {
+          // 다른 판정이 이 박자의 호출보다 먼저 장부에 닿았다. 박자의 입력은 바꾸지 않고 실제 장부에 넘겨 그 답을 그대로 돌려준다.
+          must(w.ledger.markResult({ runId: input.runId, resultDigest: input.resultDigest, now: NOW + 2 }));
+          move(w.ledger, one);
+          return w.ledger.markResult(input);
+        }) as never,
+      });
+      expect([state, resultCheckTick(w.ports, AT)]).toEqual([
+        state,
+        { kind: "ran", runs: [{ runId: one.runId, outcome: "refused", reportId: r1.reportId, reason: "reference_mismatch" }], halted: null, haltedAt: null },
+      ]);
+      expect([state, stateOf(w.ledger, one.runId)]).toEqual([state, state]);
+    }
+  });
   test("장부 대조: failed_stopped 실행 줄에는 digest가 없고, digest를 준 판정은 장부가 거절한다", () => {
     // 결과 없음 판정으로 간 줄.
     const judged = world();
     const one = checking(judged.ledger);
-    report(judged.ledger, one, "하나");
+    const applied = report(judged.ledger, one, "하나");
     must(judged.ledger.markResult({ runId: one.runId, resultDigest: null, now: NOW + 3 }));
     expect(judged.ledger.getRun(one.runId)).toMatchObject({ known: true, value: { state: "failed_stopped", resultDigest: null } });
+    // 결과 없음 판정이 마친 보고에 digest를 주면 보고 대조가 먼저 거절한다.
+    expect(judged.ledger.markResult({ runId: one.runId, resultDigest: applied.resultDigest, reportId: applied.reportId, now: NOW + 4 })).toEqual({ ok: false, reason: "reference_mismatch" });
     // 실패 종료 영수증으로 간 줄. 그 전에 받은 결과 보고가 반영 전으로 남아, 장부는 판정이 끝난 실행의 길에서 digest를 대조한다.
     const stopped = world();
     const run = must(stopped.ledger.admitRun(worker())).run;
@@ -360,6 +386,17 @@ describe("판정", () => {
     expect(stopped.ledger.getRun(run.runId)).toMatchObject({ known: true, value: { state: "failed_stopped", resultDigest: null } });
     expect(stopped.ledger.markResult({ runId: run.runId, resultDigest: early.resultDigest, reportId: early.reportId, now: NOW + 3 })).toEqual({ ok: false, reason: "transition_denied" });
     expect(pendingIds(stopped.ledger)).toEqual([early.reportId]);
+    // 관리자 결과 포기(abandonResult)로 간 줄. 포기는 미반영 결과 보고가 없는 checking만 옮긴다.
+    const abandoned = world();
+    const left = must(abandoned.ledger.admitRun(worker())).run;
+    const leftRequest = id();
+    const stopReceiptId = id();
+    must(abandoned.ledger.startRun({ runId: left.runId, requestId: leftRequest, stopGeneration: 0, now: NOW }));
+    const leftSender = from(left);
+    must(abandoned.ledger.applyReceipt({ action: "receipt_accepted", instruction: "task_start", receiptId: id(), runId: left.runId, instructionRequestId: leftRequest, bodyDigest: digest(`accepted:${left.runId}`), now: NOW }, leftSender));
+    must(abandoned.ledger.applyReceipt({ action: "receipt_stopped", receiptId: stopReceiptId, runId: left.runId, exit: "completed", bodyDigest: digest(`stopped:${left.runId}`), now: NOW + 1 }, leftSender));
+    must(abandoned.ledger.abandonResult({ runId: left.runId, reason: "no_answer", stopReceiptId, now: NOW + 3 }));
+    expect(abandoned.ledger.getRun(left.runId)).toMatchObject({ known: true, value: { state: "failed_stopped", resultDigest: null } });
   });
 });
 

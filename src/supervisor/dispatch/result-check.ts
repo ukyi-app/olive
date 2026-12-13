@@ -180,8 +180,10 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const REPORT_ACTIONS: Record<PendingReport["action"], true> = { report_result: true, report_session_broken: true, report_hook_event: true };
 // digest를 준 판정(mark)의 답으로 받는 상태. 장부(ledger.ts markResult)는 checking을 ready_result로 옮기고, 판정이 끝난 실행에는
 // 실행 줄의 result_digest가 같을 때만 상태를 되돌리지 않고 보고만 마친다. result_digest는 ready_result 판정 때만 생겨 cleanup_pending·
-// finalized에 남고, failed_stopped 줄에는 없어 digest를 준 판정은 transition_denied다(test/ledger/restore.test.ts R11, 결과 검사 시험
-// "장부 대조: failed_stopped"). 그래서 failed_stopped는 결과 없음 판정(markStopped)의 답으로만 받는다.
+// finalized에 남는다. failed_stopped로 가는 길(결과 없음 판정, 실패 종료 영수증, 관리자 결과 포기 abandonResult)은 모두 digest를 남기지
+// 않아, failed_stopped 실행에 digest를 준 판정은 성공하지 못한다: 넘긴 보고가 이미 반영됐으면 reference_mismatch, 미반영이면
+// transition_denied다(test/ledger/restore.test.ts R11, 결과 검사 시험 "장부 대조: failed_stopped"). 그래서 failed_stopped는 결과 없음
+// 판정(markStopped)의 답으로만 받는다.
 // 실행 상태마다 값을 적으므로 장부가 상태를 더하거나 빼면 타입 검사가 여기서 실패한다.
 const JUDGED: Record<LedgerRunState, boolean> = {
   queued: false,
