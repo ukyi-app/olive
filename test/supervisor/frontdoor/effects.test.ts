@@ -588,12 +588,13 @@ test("정적(pending 경로 0): src/에서 recordFrontDoorJob·settleFrontDoorJo
     expect({ symbol, uses: outside(await usesInSrc(symbol)), extracted: outside(await extractionsInSrc(symbol)) }).toEqual({ symbol, uses: [], extracted: [] });
   }
   // 정의 파일 안에서도 다른 메서드가 두 연산을 따로 부르지 않는다(따로 부르면 그 사이에 죽은 작업이 pending으로 남는다, ledger.md).
-  // 실행 코드(주석 뺌)에서 본다. 이름이 나와도 되는 자리는 메서드 정의, 입력 검사의 이름표(exact의 마지막 인자), 오류 문구의 머리("이름: …")
-  // 셋이다. 점 호출은 점 뒤의 이름으로, 그 밖의 길(this["이름"](…), bind, 구조 분해)은 꺼낸 자리로 잡는다.
-  const ledgerSource = await readText("src/ledger/ledger.ts");
-  expect(executableCode(ledgerSource).match(/\.\s*(?:recordFrontDoorJob|settleFrontDoorJob)(?![\w$])/g)).toBeNull();
+  // 실행 코드(주석 뺌)에서 본다. 이름이 나와도 되는 자리는 메서드 정의, 입력 검사의 이름표(exact의 마지막 인자), 오류 생성자(new …Error)의
+  // 첫 인자인 문자열 셋이다. 점 호출은 점 뒤의 이름으로, 그 밖의 길(this["이름"](…), bind, 구조 분해)은 꺼낸 자리로 잡는다.
+  // 오류 문구는 문자열 안에서 이름 뒤에 무엇이 오든(콜론·공백 유무) 메시지다. 이름만 담은 문자열이 다른 자리에 있으면 계산된 접근으로 본다.
+  const ledgerCode = executableCode(await readText("src/ledger/ledger.ts"));
+  expect(ledgerCode.match(/\.\s*(?:recordFrontDoorJob|settleFrontDoorJob)(?![\w$])/g)).toBeNull();
   for (const symbol of ["recordFrontDoorJob", "settleFrontDoorJob"]) {
-    const withoutMessages = ledgerSource.replaceAll(new RegExp(`(["'\`])${symbol}: `, "g"), "$1오류: ");
+    const withoutMessages = ledgerCode.replaceAll(new RegExp(`(new\\s+[A-Za-z_$][\\w$]*Error\\s*\\(\\s*["'\`])${symbol}(?![\\w$])`, "g"), "$1오류");
     expect({ symbol, extracted: extractedUses(withoutMessages, symbol) }).toEqual({ symbol, extracted: [] });
   }
   const effects = await readText("src/supervisor/frontdoor/effects.ts");

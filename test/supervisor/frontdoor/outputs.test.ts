@@ -418,14 +418,22 @@ test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 
   expect(await importersInSrc("src/supervisor/frontdoor/test-reply.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
   expect(await importersInSrc("src/supervisor/frontdoor/reply-candidates.ts")).toEqual(["src/supervisor/frontdoor/candidates.ts", "src/supervisor/frontdoor/test-reply.ts"]);
   // 조립의 두 호출은 시험 허용 조건(설정 참 + 실제 현관) 안에만 있다.
-  // 실행 코드(Bun 변환: 주석·타입 뺌, 변환기가 다시 쓴 배치)의 공백을 하나로 접어 센다: 주석·들여쓰기·괄호 안 공백만 다른 같은 코드는 수가 같다.
+  // 실행 코드(Bun 변환: 주석·타입 뺌, 변환기가 다시 쓴 배치)의 공백을 하나로 접어 본다: 주석·들여쓰기·괄호 안 공백만 다른 같은 코드는 같다.
+  // 표식 배정은 인자 하나가 통째로 `이름 ? testReplyMarks(deps.random) : undefined`여야 한다(앞이 `(`·`,`, 뒤가 `)`·`,`라 `!이름`이나
+  // `a || 이름`이 끼면 맞지 않는다). 처리 루프는 조건이 이름 하나뿐인 if 블록의 첫 문장이다. 두 이름이 같고, 그 이름의 선언이 하나이며
+  // 그 선언이 시험 허용 조건 그대로면 이름이 무엇이든 받는다.
+  // 함정: 선언은 const·let·var만 센다. 같은 이름의 함수 인자나 구조 분해로 가리는 것은 못 잡는다.
   const boot = executableCode(await readText("src/supervisor/runtime/boot.ts")).replace(/\s+/g, " ");
-  const count = (needle: string) => boot.split(needle).length - 1;
-  expect(count("const testReplyOn = settings.testReply === true && liveFront !== null;")).toBe(1);
-  expect(count("testReplyOn ? testReplyMarks(deps.random) : undefined")).toBe(1);
-  expect(count("if (testReplyOn) { testReply = createTestReply({")).toBe(1);
-  expect(count("testReplyMarks(")).toBe(1);
-  expect(count("createTestReply(")).toBe(1);
+  const count = (pattern: string) => boot.match(new RegExp(pattern, "g"))?.length ?? 0;
+  const marksGates = [...boot.matchAll(/[(,] ?([A-Za-z_$][\w$]*) \? testReplyMarks\(deps\.random\) : undefined ?[,)]/g)].map((m) => m[1]);
+  const loopGates = [...boot.matchAll(/(?<![\w$.])if \(([A-Za-z_$][\w$]*)\) \{ testReply = createTestReply\(\{/g)].map((m) => m[1]);
+  expect(marksGates).toHaveLength(1);
+  const gate = (marksGates[0] as string).replace(/[$]/g, "\\$");
+  expect(loopGates).toEqual(marksGates);
+  expect(count(`(?<![\\w$])(?:const|let|var) ${gate}(?![\\w$])`)).toBe(1);
+  expect(count(`(?<![\\w$])const ${gate} = settings\\.testReply === true && liveFront !== null;`)).toBe(1);
+  expect(count("testReplyMarks\\(")).toBe(1);
+  expect(count("createTestReply\\(")).toBe(1);
 });
 
 test("정적 시험의 범위: 운영 코드(이미지가 싣는 src/) 밖의 저장소 최상위 폴더에 스크립트 파일이 없다", async () => {
