@@ -10,6 +10,12 @@ export const SCRIPT_EXTENSIONS = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 export const PRODUCTION_GLOB = `src/**/*.${SCRIPT_EXTENSIONS}`;
 
 const transpiler = new Bun.Transpiler({ loader: "ts" });
+
+// 타입·주석을 지운 실행 코드. 감독을 실행하는 Bun의 변환기로 읽으므로 원문의 주석·줄 배치는 결과에 남지 않는다.
+export function executableCode(source: string): string {
+  return transpiler.transformSync(source);
+}
+
 const escape = (name: string) => name.replace(/[$]/g, "\\$");
 
 export function symbolUses(source: string, symbol: string): number {
