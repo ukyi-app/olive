@@ -1,4 +1,4 @@
-// Bun JUnit 결과(bun test --reporter=junit)를 XML 문서로 읽는 한 규칙. test/run.ts(파일마다 실행된 시험 수)와
+// Bun JUnit 결과(bun test --reporter=junit)를 XML 문서로 읽는 한 규칙. test/run.ts의 판정(test/run-count.ts, 파일마다 실행된 시험 수)과
 // test/containment-junit.ts(격리 사례의 이름)가 함께 쓴다. 두 곳이 다른 규칙으로 읽으면 한쪽만 건너뛴 시험을 통과로 센다.
 import { XML } from "bun";
 

@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { root } from "./files.ts";
-import { readJunit } from "./junit.ts";
+import { countRun } from "./run-count.ts";
 
 // 이 저장소가 받는 시험 파일 이름 꼴은 이것 하나다(점으로 시작하지 않는 소문자 `*.test.ts`).
 const allowedName = /^[^.][^/]*\.test\.ts$/;
@@ -79,25 +79,7 @@ try {
 if (exitCode !== 0) process.exit(exitCode);
 if (xml === undefined) fail("bun test가 JUnit 결과 파일을 남기지 않았다.");
 
-// 결과는 test/containment-junit.ts와 같은 규칙(junit.ts)으로 XML 문서로 읽는다. 형식 문제(모르는 요소·글자, 맨 위 합계와 testcase 수의
-// 어긋남)가 하나라도 있으면 Bun의 결과 형식이 바뀐 것이라 세지 않고 멈춘다.
-const read = readJunit(xml);
-if (!read.ok) fail(read.problem);
-if (read.shape.length > 0) fail(`${read.shape.join("; ")}. Bun의 JUnit 형식을 다시 확인한다.`);
-
-// 자식이 없는 testcase만 실행되어 통과한 시험으로 센다. skipped(skip·todo)·failure·error와 모르는 자식·글자가 있으면 세지 않는다.
-const ran = new Map<string, number>(discovered.map((path) => [path, 0]));
-const notRun: string[] = [];
-for (const testcase of read.cases) {
-  if (!ran.has(testcase.file)) fail(`발견하지 못한 파일의 시험이 결과에 있다: ${testcase.file === "" ? "(file 속성 없음)" : testcase.file}`);
-  if (testcase.status === "passed") ran.set(testcase.file, ran.get(testcase.file)! + 1);
-  else notRun.push(`[${testcase.status}] ${testcase.file}: ${testcase.name}`);
-}
-
-const total = [...ran.values()].reduce((a, b) => a + b, 0);
-if (total === 0) fail("실행된 시험이 0개다.");
-const empty = [...ran].filter(([, count]) => count === 0).map(([path]) => path);
-if (empty.length > 0) fail(`실행된 시험이 0개인 파일: ${empty.join(", ")}`);
-if (notRun.length > 0) fail(`실행되지 않았거나 통과로 읽을 수 없는 시험(skip·todo·모르는 상태)이 ${notRun.length}개 있다: ${notRun.join(", ")}`);
-
-console.error(`시험 수 확인: 파일 ${discovered.length}개, 실행 ${total}개, 건너뜀 0개`);
+// 판정(JUnit 결과 읽기, 형식 문제, 파일마다의 통과 수, skip·todo·모르는 상태)은 run-count.ts의 countRun이다.
+const counted = countRun(xml, discovered);
+if (!counted.ok) fail(counted.problem);
+console.error(`시험 수 확인: 파일 ${discovered.length}개, 실행 ${counted.total}개, 건너뜀 0개`);
