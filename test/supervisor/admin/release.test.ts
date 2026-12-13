@@ -16,6 +16,7 @@ import {
   type AdminReply,
   encodeReply,
   encodeRequest,
+  EXECUTOR_REF,
   HOLDS_SCHEMA,
   LEDGER_REFUSALS,
   type LedgerRefusal,
@@ -210,8 +211,13 @@ describe("말의 꼴", () => {
     ]) {
       expect(parseReply(bad), bad).toBeNull();
     }
-    // 실행기 ID의 꼴은 장부의 REF와 같다.
+    // 표본이 장부의 REF에서도 받는 값·거절하는 값인지 본다(꼴 자체의 대조는 아래 시험).
     expect(REF.test(WORKER_EXECUTOR) && !REF.test("-bad")).toBe(true);
+  });
+
+  test("실행기 ID의 꼴은 장부의 REF와 같다", () => {
+    expect(EXECUTOR_REF.source).toBe(REF.source);
+    expect(EXECUTOR_REF.flags).toBe(REF.flags);
   });
 
   test("종료 코드: 자리 풀기·holds는 0이면 stdout 한 줄뿐, 장부 거절은 1이고 stderr에 ledger_refused:<이름>, 복원 전 3, 적혔는지 모름 1", () => {

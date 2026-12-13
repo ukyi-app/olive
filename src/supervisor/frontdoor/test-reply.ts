@@ -17,6 +17,7 @@
 // 트랜잭션에 남기고 일은 이 루프가 한다.
 import type { FrontDoorTestReplyMark, Ledger } from "../../ledger/index.ts";
 import type { Random } from "../dispatch/ports.ts";
+import { failsAgain } from "./outputs.ts";
 import { createReplyCandidates, type ReplyDeps, type ReplyOutcome } from "./reply-candidates.ts";
 
 const FRONT_DOOR = "front-door";
@@ -77,14 +78,14 @@ export interface TestReply {
   stop(): Promise<void>;
 }
 
-// 이 프로세스에서 그 표식을 더 볼 필요가 없는 결과. 현관이 확정했거나, 내부 연산이 영구히 내지 않는 결과다. 그 밖(모름, 싣지 못함,
-// 현관이 받았지만 아직 확정 전)은 다음 바퀴에 같은 job_id로 다시 본다.
+// 이 프로세스에서 그 표식을 더 볼 필요가 없는 결과. 현관이 확정했거나, 내부 연산이 영구히 내지 않는 결과다. 송신기 결과의 영구 실패는
+// 송신기의 다시 내기 규칙과 같은 판정(outputs.ts의 failsAgain)을 쓴다. 그 밖(모름, 싣지 못함, 현관이 받았지만 아직 확정 전)은 다음 바퀴에
+// 같은 job_id로 다시 본다.
 function finished(outcome: ReplyOutcome): boolean {
   if (outcome.kind === "answered") return outcome.status.state === "confirmed";
   if (outcome.kind === "refused" || outcome.kind === "withheld") return true;
-  if (outcome.kind === "not_recorded") return outcome.reason === "conflict" || outcome.reason === "ledger_input" || outcome.reason === "reference_mismatch";
-  if (outcome.kind === "not_sent") return outcome.reason === "seal_refused" || outcome.reason === "input_closed";
-  return outcome.kind === "not_prepared" && outcome.reason === "body_malformed";
+  if (outcome.kind === "unknown") return false;
+  return failsAgain(outcome);
 }
 
 // 같은 job_id로 다시 물어도 곧 달라지지 않을 결과: 현관이 받았지만 확정하지 않았거나, 답을 받지 못했다. 물러남의 대상이다.

@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import type { JobRef, JobStatus, LookupOutcome } from "../../../src/contract/v2/index.ts";
+import type { HandshakeState, JobRef, JobStatus, LookupOutcome } from "../../../src/contract/v2/index.ts";
 import type { FrontDoorInputSubmitInput, Ledger } from "../../../src/ledger/index.ts";
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
 import { BACKOFF_MAX_BEATS, createTestReply, ROUND_MAX, TEST_REPLY_TEXT, type TestReplyNote, testReplyMarks } from "../../../src/supervisor/frontdoor/test-reply.ts";
@@ -17,13 +17,13 @@ const HOUR = 3_600_000;
 const random = { bytes: (n: number) => crypto.getRandomValues(new Uint8Array(n)) };
 
 // 흉내 낸 링크. 싣기·묻기를 세고, 정해 둔 답을 준다. lost면 싣기·묻기 모두 답을 잃는다(끊김).
-function fakeLink(over: { handshake?: string; answer?: JobStatus; lookup?: JobStatus; lost?: boolean } = {}) {
+function fakeLink(over: { handshake?: HandshakeState; answer?: JobStatus; lookup?: JobStatus; lost?: boolean } = {}) {
   const sent: { job: JobRef; body: unknown }[] = [];
   const looked: JobRef[] = [];
   const answer = over.answer ?? { state: "confirmed", result: { outcome: "posted" } };
   const lost: LookupOutcome = { answered: false, cause: "disconnected" };
   const link = {
-    handshake: () => over.handshake ?? "agreed",
+    handshake: (): HandshakeState => over.handshake ?? "agreed",
     async sendOutput(job: JobRef, body: unknown): Promise<LookupOutcome> {
       sent.push({ job: { ...job }, body });
       return over.lost ? lost : { answered: true, status: answer };
@@ -80,6 +80,7 @@ function rig() {
   // 루프를 만들어 한 바퀴를 돌고 끝낸다. 주기 타이머는 쓰지 않고 kick의 0ms 타이머만 손으로 부른다.
   const round = async (link: FrontDoorLink | undefined, gate: { intakeOpen?: () => boolean; stopGeneration?: () => number | null } = {}, expected = 0) => {
     const notes: TestReplyNote[] = [];
+    let reached: (() => void) | null = null;
     const pending: (() => void)[] = [];
     const loop = createTestReply({
       ledger: counted,
@@ -93,14 +94,17 @@ function rig() {
         if (ms === 0) pending.push(fire);
         return () => {};
       },
-      observe: (note) => notes.push(note),
+      observe: (note) => {
+        notes.push(note);
+        if (notes.length >= expected) reached?.();
+      },
     });
     loop.kick();
     for (const fire of pending.splice(0)) fire();
-    // 기대한 수의 기록이 나올 때까지(그리고 조금 더) 기다린 뒤 멈춘다. 멈춤은 남은 표식을 더 부르지 않는다.
-    const until = Date.now() + 2_000;
-    while (notes.length < expected && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 1));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // 기대한 수의 기록이 나올 때까지 기록 자체를 기다리고(벽시계 상한 없음, 오지 않으면 시험 기한에서 실패) 멈춘다. 바퀴는 표식마다
+    // 재확인과 내부 연산 호출을 동기로 시작하고 stop은 도는 바퀴의 끝을 기다리므로, 기대보다 많이 부른 호출도 멈추기 전에 기록·세기에 든다.
+    // 멈춤은 그 뒤의 표식을 더 부르지 않는다.
+    if (notes.length < expected) await new Promise<void>((resolve) => (reached = resolve));
     await loop.stop();
     return notes;
   };
@@ -129,10 +133,12 @@ test("낼 수 있으면 표식의 job_id·두 세대로 고정 문구 하나를 
   expect(files(r.dir)).toBe(1);
 });
 
-test("낼 수 없는 조건(링크 없음, 정책 어긋남, 접수 닫힘, 정지 세대 모름, 취소, 만료, alert 입력)에서는 내부 연산을 부르지 않고 파일·싣기·묻기가 0이다", async () => {
+test("낼 수 없는 조건(링크 없음, 정책 어긋남, 인사 전, 접수 닫힘, 정지 세대 모름, 취소, 만료, alert 입력)에서는 내부 연산을 부르지 않고 파일·싣기·묻기가 0이다", async () => {
   const cases: [string, (r: ReturnType<typeof rig>, s: FrontDoorInputSubmitInput, front: ReturnType<typeof fakeLink>) => Promise<unknown>][] = [
     ["no_link", (r) => r.round(undefined)],
-    ["mismatch", (r) => r.round(fakeLink({ handshake: "mismatch" }).link)],
+    // 인사가 정책 어긋남이거나 아직 없는 링크. 세는 것은 같은 가짜(f)의 싣기·묻기다.
+    ["policy_mismatch", (r, _s, f) => r.round({ ...f.link, handshake: (): HandshakeState => "policy_mismatch" })],
+    ["handshake_none", (r, _s, f) => r.round({ ...f.link, handshake: (): HandshakeState => "none" })],
     ["intake_closed", (r, _s, f) => r.round(f.link, { intakeOpen: () => false })],
     ["stop_unknown", (r, _s, f) => r.round(f.link, { stopGeneration: () => null })],
     [

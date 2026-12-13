@@ -259,7 +259,7 @@ export interface RunningSupervisor {
   readonly admin: AdminSources;
   // 관리 통로의 시험 작업 넣기 포트(장부 쓰기 recordToolRequest 하나와 그 문). 설정(testJobs)이 켜졌을 때만 있고, 꺼져 있으면 null이다.
   readonly testJob: TestJobPorts | null;
-  // 관리 통로의 자리 풀기 포트(장부 쓰기 셋, 고장을 표시하지 않는 holds 읽기, 그 문, 기록). 설정 없이 늘 있다(운영 관리 기능, D-91).
+  // 관리 통로의 자리 풀기 포트(장부 쓰기 closeRunByOperator·abandonResult·releaseSlotHold·waiveFinalize, 고장을 표시하지 않는 읽기, 그 문, 기록). 설정 없이 늘 있다(운영 관리 기능, D-91).
   readonly release: ReleasePorts;
 }
 
@@ -1438,7 +1438,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     view: (cap: number) => restorer.statusView(cap),
     now: () => shared.peek(),
   });
-  // 시험 작업 넣기의 쓰기 포트. 설정이 켜졌을 때만 만든다: 설정이 끄는 것은 관리 통로의 recordToolRequest 쓰기 하나다(자리 풀기의 쓰기 셋은
+  // 시험 작업 넣기의 쓰기 포트. 설정이 켜졌을 때만 만든다: 설정이 끄는 것은 관리 통로의 recordToolRequest 쓰기 하나다(자리 풀기의 장부 쓰기는
   // 아래 const release가 설정과 무관하게 늘 연다). 장부 객체를 넘기지 않고
   // 쓰기 recordToolRequest 하나와, 소유자 입력과 대기 부탁이 배정될 수 있는지 볼 읽기 둘(listInputs·listWaitingToolRequests)만 담는다. 문은 조립의 변수·박자 기한·요청 기한만 본다: look()·haltReason()을 부르지 않고(래치를 움직이지 않는다)
   // 장부를 읽지 않는다. 접수 허가·정지는 장부가 쓰기 트랜잭션 안에서 다시 본다(쓰기 모드 start).
