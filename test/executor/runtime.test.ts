@@ -864,17 +864,20 @@ test("대리의 기본 집행 여유와 끝 기다림은 제품 설정의 응답
   const agent = await RoleAgent.prepare(runtime, { selfPid: 1, harden: () => true, record: async () => new FakeSpace(), launcher, workspace: new FakeWorkspace() });
   if (agent === null) throw new Error("agent");
   agent.attach(new Wire());
-  agent.receive(startBytes());
+  // 제어가 실제로 보내는 꼴: 작업 폴더와 HOME이 작업 공간(/tmp) 아래다(제어가 그 밖의 프로필은 82로 거절한다).
+  const over = { cwd: "/tmp/work", env: { HOME: "/tmp/home" } };
+  agent.receive(startBytes(over));
   await settle();
   expect(launcher.calls).toHaveLength(1);
+  expect(launcher.calls[0]!.plan.cwd).toBe("/tmp/work");
   expect(launcher.calls[0]!.hooks.exitWaitMs).toBe(replyWaitMs);
   // 기한·임대 끝 가운데 이른 쪽에서 끝내기·세기 상한 둘과 5초가 지나기 전에는 스스로 끝내지 않는다.
-  const start = startMessage();
+  const start = startMessage(over);
   runtime.advance(Math.min(start.deadline_at, start.lease_until) - runtime.now() + 2 * replyWaitMs + 5_000 - 1);
   await settle();
   expect(runtime.exits).toEqual([]);
-  // 집행 타이머는 걸려 있다. 더 지나면 lease_expired로 끝난다.
-  runtime.advance(60 * 60_000);
+  // 그 정각(1ms 뒤)에 lease_expired로 끝난다.
+  runtime.advance(1);
   await settle();
   expect(runtime.exits).toEqual([AGENT_EXIT.lease_expired]);
 });
