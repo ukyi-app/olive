@@ -62,7 +62,7 @@ test("이관: 빈 장부는 이 판까지 적용하고 새 사실 표 둘은 비
   expect(counts(path)).toEqual([[{ n: 0 }], [{ n: 0 }]]);
 });
 
-test("이관: 실행·입력·게시 연결·현관 작업 기록이 있는 앞 판 장부를 올리면 기존 줄과 정의는 그대로이고 새 이름만 더해진다. 올린 장부는 앞 판 코드로 열지 않는다(too_new)", () => {
+test("이관: 실행·입력·게시 연결·현관 작업 기록이 있는 앞 판 장부를 올리면 기존 줄과 정의는 그대로이고 새 이름만 더해진다. 올린 장부는 앞 판 코드로 열지 않는다(too_new)", async () => {
   const path = tempPath();
   const old = ready(open(path, { migrations: BEFORE() }));
   startedWorker(old);
@@ -79,7 +79,7 @@ test("이관: 실행·입력·게시 연결·현관 작업 기록이 있는 앞 
     old.applyFrontDoorApproval({ sender: "front-door", jobId: fact, requestDigest: digest("fact"), stopGeneration: 0, cardJobId: card, candidateDigest: digest("candidate"), seq: 1, state: "approved", now: NOW }),
   ).toEqual({ ok: false, reason: "transition_denied" });
   expect(old.frontDoorJob({ sender: "front-door", jobId: fact })).toEqual({ known: true, value: null });
-  const reuse = consumedNonce(old);
+  const reuse = await consumedNonce(old);
   old.close();
   // 읽기가 빈 목록이면 아래 비교가 빈 것끼리가 된다.
   const tables = tablesOf(path);
@@ -102,7 +102,7 @@ test("이관: 실행·입력·게시 연결·현관 작업 기록이 있는 앞 
 
   // 올린 장부: 앞 판에서 낸 카드·게시에 사실이 적용된다. 이 판까지의 목록으로 연다(뒤 판은 낸 카드의 내용 줄과도 대조한다).
   const ledger = ready(open(path, { migrations: THROUGH() }));
-  expect(reuse(ledger)).toBe(false);
+  expect(await reuse(ledger)).toBe(false);
   must(ledger.applyFrontDoorApproval({ sender: "front-door", jobId: fact, requestDigest: digest("fact"), stopGeneration: 0, cardJobId: card, candidateDigest: digest("candidate"), seq: 1, state: "approved", now: NOW + 1 }));
   expect(ledger.frontDoorApproval({ sender: "front-door", cardJobId: card })).toMatchObject({ known: true, value: { fact: { disposition: "applied" }, valid: true } });
   must(ledger.applyFrontDoorPublication({ sender: "front-door", jobId: id(), requestDigest: digest("p"), publicationJobId: publication, candidateDigest: digest("candidate"), seq: 1, state: "posted", now: NOW + 1 }));

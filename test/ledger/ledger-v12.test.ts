@@ -55,7 +55,7 @@ test("이관: 빈 장부는 병합 사실 판까지 적용하고 새 표는 비�
   expect(facts(path)).toEqual([{ n: 0 }]);
 });
 
-test("이관: 현관 작업 기록이 있는 앞 판 장부를 올리면 기존 줄과 정의는 그대로이고 새 이름만 더해진다. 올린 장부는 앞 판 코드로 열지 않는다(too_new)", () => {
+test("이관: 현관 작업 기록이 있는 앞 판 장부를 올리면 기존 줄과 정의는 그대로이고 새 이름만 더해진다. 올린 장부는 앞 판 코드로 열지 않는다(too_new)", async () => {
   const path = tempPath();
   const old = ready(open(path, { migrations: BEFORE() }));
   startedWorker(old);
@@ -67,7 +67,7 @@ test("이관: 현관 작업 기록이 있는 앞 판 장부를 올리면 기존 
   const early = { sender: "front-door", jobId: id(), requestDigest: digest("merge"), publicationJobId: publication, mergeCommit: "c".repeat(40), mergedAt: NOW - 1, now: NOW };
   expect(old.applyFrontDoorMerge(early)).toEqual({ ok: false, reason: "transition_denied" });
   expect(old.frontDoorMerges()).toEqual({ known: true, value: [] });
-  const reuse = consumedNonce(old);
+  const reuse = await consumedNonce(old);
   old.close();
   // 읽기가 빈 목록이면 아래 비교가 빈 것끼리가 된다.
   const tables = tablesOf(path);
@@ -89,7 +89,7 @@ test("이관: 현관 작업 기록이 있는 앞 판 장부를 올리면 기존 
 
   // 올린 장부: 앞 판에서 낸 게시 요청에 병합을 적용할 수 있다.
   const ledger = ready(open(path));
-  expect(reuse(ledger)).toBe(false);
+  expect(await reuse(ledger)).toBe(false);
   expect(must(ledger.applyFrontDoorMerge(early)).outcome).toBe("applied");
   expect(ledger.frontDoorMerges()).toMatchObject({ known: true, value: [{ publicationJobId: publication, disposition: "applied" }] });
   ledger.close();

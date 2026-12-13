@@ -63,7 +63,7 @@ test("이관: 빈 장부는 이 판까지 적용하고 준비 칸은 비어 있�
   expect(slotRows(path)).toEqual([]);
 });
 
-test("이관: 실행·현관 작업 기록·사실 줄이 있는 앞 판 장부를 올리면 기존 줄과 정의는 그대로이고 새 이름만 더해진다. 올린 장부는 앞 판 코드로 열지 않는다(too_new)", () => {
+test("이관: 실행·현관 작업 기록·사실 줄이 있는 앞 판 장부를 올리면 기존 줄과 정의는 그대로이고 새 이름만 더해진다. 올린 장부는 앞 판 코드로 열지 않는다(too_new)", async () => {
   const path = tempPath();
   const old = ready(open(path, { migrations: BEFORE() }));
   startedWorker(old);
@@ -80,7 +80,7 @@ test("이관: 실행·현관 작업 기록·사실 줄이 있는 앞 판 장부�
   // 앞 판 코드(칸 없음)는 정지 준비를 거절하고 준비가 없는 것으로 읽는다.
   expect(old.applyFrontDoorStopPrepare(stopPrepare(1))).toEqual({ ok: false, reason: "transition_denied" });
   expect(old.frontDoorPrepared()).toEqual({ known: true, value: null });
-  const reuse = consumedNonce(old);
+  const reuse = await consumedNonce(old);
   old.close();
   // 읽기가 빈 목록이면 아래 비교가 빈 것끼리가 된다.
   const tables = tablesOf(path);
@@ -103,7 +103,7 @@ test("이관: 실행·현관 작업 기록·사실 줄이 있는 앞 판 장부�
 
   // 올린 장부: 정지 준비를 적을 수 있다.
   const ledger = open(path);
-  expect(reuse(ledger)).toBe(false);
+  expect(await reuse(ledger)).toBe(false);
   expect(grant(ledger)).toBe(true);
   expect(must(ledger.applyFrontDoorStopPrepare(stopPrepare(1))).job.outcome).toBe("prepared");
   ledger.close();

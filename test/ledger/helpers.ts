@@ -89,11 +89,12 @@ export const SESSION_EXECUTOR = "executor/session/0/store-s";
 
 // nonce 하나를 써서 nonces 표에 줄을 남긴다. 이관 시험의 보존 비교가 이 표를 빈 것끼리 비교하지 않게 한다. 돌려준 함수는 같은
 // (낸 쪽, nonce)를 다른 장부 핸들로 다시 써 보고, 기록이 남아 있으면 재사용으로 거절돼 false다.
-export function consumedNonce(ledger: Ledger): (later: Ledger) => boolean | Promise<boolean> {
+// NonceStore.consume은 Promise로 답해도 되므로 두 번 다 기다린 값을 본다.
+export async function consumedNonce(ledger: Ledger): Promise<(later: Ledger) => Promise<boolean>> {
   const nonce = randomBytes(16).toString("hex");
   const expiresAt = NOW + 60_000;
-  if (ledger.nonceStore().consume(WORKER_EXECUTOR, nonce, expiresAt) !== true) throw new Error("새 nonce를 쓰지 못함");
-  return (later) => later.nonceStore().consume(WORKER_EXECUTOR, nonce, expiresAt);
+  if ((await ledger.nonceStore().consume(WORKER_EXECUTOR, nonce, expiresAt)) !== true) throw new Error("새 nonce를 쓰지 못함");
+  return async (later) => await later.nonceStore().consume(WORKER_EXECUTOR, nonce, expiresAt);
 }
 
 // 정지 세대 0(정지 아님)을 적고 작업자 실행을 preparing까지 올린다.
