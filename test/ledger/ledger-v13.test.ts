@@ -4,7 +4,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { loadMigrations, openLedger } from "../../src/ledger/index.ts";
-import { clock, digest, id, must, NOW, open, ready, startedWorker, tempPath } from "./helpers.ts";
+import { clock, consumedNonce, digest, id, must, NOW, open, ready, startedWorker, tempPath } from "./helpers.ts";
 
 const FILE = "0013-frontdoor-facts.sql";
 const VERSION = loadMigrations().findIndex((m) => m.name === FILE) + 1;
@@ -79,6 +79,7 @@ test("이관: 실행·입력·게시 연결·현관 작업 기록이 있는 앞 
     old.applyFrontDoorApproval({ sender: "front-door", jobId: fact, requestDigest: digest("fact"), stopGeneration: 0, cardJobId: card, candidateDigest: digest("candidate"), seq: 1, state: "approved", now: NOW }),
   ).toEqual({ ok: false, reason: "transition_denied" });
   expect(old.frontDoorJob({ sender: "front-door", jobId: fact })).toEqual({ known: true, value: null });
+  const reuse = consumedNonce(old);
   old.close();
   // 읽기가 빈 목록이면 아래 비교가 빈 것끼리가 된다.
   const tables = tablesOf(path);
@@ -101,6 +102,7 @@ test("이관: 실행·입력·게시 연결·현관 작업 기록이 있는 앞 
 
   // 올린 장부: 앞 판에서 낸 카드·게시에 사실이 적용된다. 이 판까지의 목록으로 연다(뒤 판은 낸 카드의 내용 줄과도 대조한다).
   const ledger = ready(open(path, { migrations: THROUGH() }));
+  expect(reuse(ledger)).toBe(false);
   must(ledger.applyFrontDoorApproval({ sender: "front-door", jobId: fact, requestDigest: digest("fact"), stopGeneration: 0, cardJobId: card, candidateDigest: digest("candidate"), seq: 1, state: "approved", now: NOW + 1 }));
   expect(ledger.frontDoorApproval({ sender: "front-door", cardJobId: card })).toMatchObject({ known: true, value: { fact: { disposition: "applied" }, valid: true } });
   must(ledger.applyFrontDoorPublication({ sender: "front-door", jobId: id(), requestDigest: digest("p"), publicationJobId: publication, candidateDigest: digest("candidate"), seq: 1, state: "posted", now: NOW + 1 }));

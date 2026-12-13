@@ -1,6 +1,6 @@
 // 장부 시험의 공용 도구. 장부 파일은 시험마다 임시 폴더에 만들고 지운다(저장소에 남기지 않는다).
 import { afterEach } from "bun:test";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -86,6 +86,15 @@ export function from(run: { executorId: string; runGeneration: number }): Envelo
 
 export const WORKER_EXECUTOR = "executor/diagnosis/0/store-a";
 export const SESSION_EXECUTOR = "executor/session/0/store-s";
+
+// nonce 하나를 써서 nonces 표에 줄을 남긴다. 이관 시험의 보존 비교가 이 표를 빈 것끼리 비교하지 않게 한다. 돌려준 함수는 같은
+// (낸 쪽, nonce)를 다른 장부 핸들로 다시 써 보고, 기록이 남아 있으면 재사용으로 거절돼 false다.
+export function consumedNonce(ledger: Ledger): (later: Ledger) => boolean {
+  const nonce = randomBytes(16).toString("hex");
+  const expiresAt = NOW + 60_000;
+  if (!ledger.nonceStore().consume(WORKER_EXECUTOR, nonce, expiresAt)) throw new Error("새 nonce를 쓰지 못함");
+  return (later) => later.nonceStore().consume(WORKER_EXECUTOR, nonce, expiresAt);
+}
 
 // 정지 세대 0(정지 아님)을 적고 작업자 실행을 preparing까지 올린다.
 export function startedWorker(ledger: Ledger, overrides: Partial<AdmitRunInput> = {}) {

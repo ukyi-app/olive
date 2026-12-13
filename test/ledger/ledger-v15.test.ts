@@ -5,7 +5,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { loadMigrations, openLedger } from "../../src/ledger/index.ts";
-import { clock, digest, grant, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath } from "./helpers.ts";
+import { clock, consumedNonce, digest, grant, id, must, NOW, open, ready, sendOutput, startedWorker, tempPath } from "./helpers.ts";
 
 const FILE = "0015-frontdoor-outputs.sql";
 const VERSION = loadMigrations().findIndex((m) => m.name === FILE) + 1;
@@ -110,6 +110,7 @@ test("이관: 실행·입력·판 11~14의 현관 줄이 있는 앞 판 장부�
   expect(old.frontDoorSentOutput({ recipient: "front-door", jobId: card })).toEqual({ known: true, value: null });
   // 준비 칸 줄(판 14)은 마지막에 연다: 열린 정지 준비는 새 일을 닫는다.
   must(old.applyFrontDoorStopPrepare({ sender: "front-door", jobId: id(), requestDigest: digest("stop_prepare"), stopGeneration: 1, now: NOW }));
+  const reuse = consumedNonce(old);
   old.close();
   // 읽기가 빈 목록이면 아래 비교가 빈 것끼리가 된다.
   const tables = tablesOf(path);
@@ -133,6 +134,7 @@ test("이관: 실행·입력·판 11~14의 현관 줄이 있는 앞 판 장부�
 
   // 올린 장부: 앞 판에서 낸 카드는 내용 줄이 없어 그 승인이 무효이고, 정지를 확정·푼 뒤 새 출력을 낼 수 있다.
   const ledger = open(path, { migrations: THROUGH() });
+  expect(reuse(ledger)).toBe(false);
   expect(ledger.frontDoorApproval({ sender: "front-door", cardJobId: card })).toMatchObject({ known: true, value: { fact: { jobId: approval.jobId }, valid: false, card: null } });
   must(ledger.applyFrontDoorStopCommit({ sender: "front-door", jobId: id(), requestDigest: digest("stop_commit"), stopGeneration: 1, now: NOW }));
   must(ledger.releaseStop({ generation: 1, now: NOW }));

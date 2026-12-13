@@ -3,7 +3,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { loadMigrations, openLedger } from "../../src/ledger/index.ts";
-import { clock, digest, id, must, NOW, open, ready, startedWorker, tempPath } from "./helpers.ts";
+import { clock, consumedNonce, digest, id, must, NOW, open, ready, startedWorker, tempPath } from "./helpers.ts";
 
 const FILE = "0011-frontdoor-jobs.sql";
 const VERSION = loadMigrations().findIndex((m) => m.name === FILE) + 1;
@@ -67,6 +67,7 @@ test("이관: 실행·입력·게시 연결이 있는 판 10 장부를 판 11로
   // 판 10 코드(표 없음)는 작업 기록을 거절하고 기록이 없는 것으로 읽는다.
   expect(old.recordFrontDoorJob({ sender: "front-door", jobId: input, action: "input_submit", requestDigest: digest("input"), now: NOW })).toEqual({ ok: false, reason: "transition_denied" });
   expect(old.frontDoorSentJob({ recipient: "front-door", jobId: publication })).toEqual({ known: true, value: null });
+  const reuse = consumedNonce(old);
   old.close();
   // 읽기가 빈 목록이면 아래 비교가 빈 것끼리가 된다.
   const tables = tablesOf(path);
@@ -88,6 +89,7 @@ test("이관: 실행·입력·게시 연결이 있는 판 10 장부를 판 11로
 
   // 올린 장부: 판 10의 입력과 게시 연결에 작업 기록을 이을 수 있다. 이 판까지의 목록으로 연다(뒤 판은 낸 효과를 다른 쓰기로 적는다).
   const ledger = ready(open(path, { migrations: THROUGH() }));
+  expect(reuse(ledger)).toBe(false);
   expect(must(ledger.recordFrontDoorJob({ sender: "front-door", jobId: input, action: "input_submit", requestDigest: digest("input"), now: NOW + 1 })).outcome).toBe("created");
   expect(must(ledger.recordFrontDoorSentJob({ recipient: "front-door", jobId: publication, action: "publication_candidate", requestDigest: digest("publication"), now: NOW + 1 })).outcome).toBe("created");
   ledger.close();

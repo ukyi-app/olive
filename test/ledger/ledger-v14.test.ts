@@ -5,7 +5,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { loadMigrations, openLedger } from "../../src/ledger/index.ts";
-import { clock, digest, grant, id, must, NOW, open, ready, startedWorker, tempPath } from "./helpers.ts";
+import { clock, consumedNonce, digest, grant, id, must, NOW, open, ready, startedWorker, tempPath } from "./helpers.ts";
 
 const FILE = "0014-frontdoor-prepared.sql";
 const VERSION = loadMigrations().findIndex((m) => m.name === FILE) + 1;
@@ -80,6 +80,7 @@ test("이관: 실행·현관 작업 기록·사실 줄이 있는 앞 판 장부�
   // 앞 판 코드(칸 없음)는 정지 준비를 거절하고 준비가 없는 것으로 읽는다.
   expect(old.applyFrontDoorStopPrepare(stopPrepare(1))).toEqual({ ok: false, reason: "transition_denied" });
   expect(old.frontDoorPrepared()).toEqual({ known: true, value: null });
+  const reuse = consumedNonce(old);
   old.close();
   // 읽기가 빈 목록이면 아래 비교가 빈 것끼리가 된다.
   const tables = tablesOf(path);
@@ -102,6 +103,7 @@ test("이관: 실행·현관 작업 기록·사실 줄이 있는 앞 판 장부�
 
   // 올린 장부: 정지 준비를 적을 수 있다.
   const ledger = open(path);
+  expect(reuse(ledger)).toBe(false);
   expect(grant(ledger)).toBe(true);
   expect(must(ledger.applyFrontDoorStopPrepare(stopPrepare(1))).job.outcome).toBe("prepared");
   ledger.close();
