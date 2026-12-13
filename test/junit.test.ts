@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { root } from "./files.ts";
+import { EXPECTED, FILE } from "./containment-junit.ts";
 import { readJunit } from "./junit.ts";
 import { countRun } from "./run-count.ts";
 
@@ -106,12 +107,28 @@ async function containmentCheck(xml: string): Promise<{ code: number; lines: str
   }
 }
 
-test("containment-junit: 맨 위 합계의 어긋남과 모르는 자식을 실패 사유로 내고 1로 끝난다", async () => {
-  const real = (body: string) => `<testcase name="실제 프로세스 x" file="test/executor/containment.test.ts">${body}</testcase>`;
-  const shape = await containmentCheck(doc(suite(real("")), 2));
+// 기대 이름이 모두 한 번씩 통과한 결과를 대조군으로 두고 합계나 자식 하나만 바꾼다. 실패 사유 줄 전체를 견줘
+// 그 바꿈 하나의 사유만 나오는지 본다(다른 위반에 묻어 통과하지 않게).
+test("containment-junit: 기대 이름이 모두 통과하면 0, 맨 위 합계만 어긋나거나 자식 하나만 모르면 그 사유만으로 1로 끝난다", async () => {
+  const real = (name: string, body = "") => `<testcase name="${name}" file="${FILE}">${body}</testcase>`;
+  // 사유의 차례는 계약이 아니라 정렬해 견준다.
+  const failures = (lines: string[]) => lines.filter((line) => line.startsWith("격리 사례 확인 실패: ")).sort();
+  const all = EXPECTED.map((name) => real(name)).join("\n");
+
+  const control = await containmentCheck(doc(suite(all), EXPECTED.length));
+  expect(failures(control.lines)).toEqual([]);
+  expect(control.code).toBe(0);
+
+  const shape = await containmentCheck(doc(suite(all), EXPECTED.length + 1));
+  expect(failures(shape.lines)).toEqual([
+    `격리 사례 확인 실패: 형식: 맨 위 합계(tests="${EXPECTED.length + 1}")와 해석한 testcase 수(${EXPECTED.length})가 다르다(Bun의 JUnit 형식을 다시 확인한다)`,
+  ]);
   expect(shape.code).toBe(1);
-  expect(shape.lines).toContain('격리 사례 확인 실패: 형식: 맨 위 합계(tests="2")와 해석한 testcase 수(1)가 다르다(Bun의 JUnit 형식을 다시 확인한다)');
-  const unknown = await containmentCheck(doc(suite(real("<flaky />")), 1));
+
+  const [first, ...rest] = EXPECTED;
+  const unknown = await containmentCheck(doc(suite([real(first!, "<flaky />"), ...rest.map((name) => real(name))].join("\n")), EXPECTED.length));
+  expect(failures(unknown.lines)).toEqual(
+    [`격리 사례 확인 실패: 통과하지 않음(모르는 자식 <flaky>): ${first}`, `격리 사례 확인 실패: 빠진 이름(통과 기록 없음): ${first}`].sort(),
+  );
   expect(unknown.code).toBe(1);
-  expect(unknown.lines).toContain("격리 사례 확인 실패: 통과하지 않음(모르는 자식 <flaky>): 실제 프로세스 x");
 });
