@@ -20,8 +20,8 @@ import {
 import { ExecutorStore, type StoredRunState } from "../../src/executor/store.ts";
 import { WorkerExecutor } from "../../src/executor/worker.ts";
 import { DEFAULT_EXIT_WAIT_MS } from "../../src/executor/launcher.ts";
-import { RoleAgent } from "../../src/agent/agent.ts";
-import { FakeLauncher, FakeRuntime, FakeSpace, FakeWorkspace } from "../agent/support.ts";
+import { AGENT_EXIT, RoleAgent } from "../../src/agent/agent.ts";
+import { FakeLauncher, FakeRuntime, FakeSpace, FakeWorkspace, settle, startBytes, startMessage, Wire } from "../agent/support.ts";
 import { settingsFromEnv } from "../../src/main/executor.ts";
 import { startTlsServer } from "../../src/supervisor/transport/tls-server.ts";
 import { createFrameDecoder, encodeFrame } from "../../src/transport/framing.ts";
@@ -854,13 +854,29 @@ test("제품 설정의 응답 상한은 10초이고 worker의 exitWaitMs와 원�
 
 // 대리는 제어의 설정을 받지 않는다. 대리의 기본 집행 여유가 제어의 끝내기·세기 상한 둘(각 replyWaitMs)에 5초를 더한 값보다 짧으면
 // 제어가 실행을 닫기 전에 대리가 lease_expired(76)로 끝나 그 실행이 모름으로 남는다. 대리가 프로그램의 끝을 기다리는 상한도 같은 값이다.
+// 저장된 옵션이 아니라 대리가 실제로 하는 일(launcher에 넘긴 훅, 가짜 시계에서 스스로 끝내는 시각)로 본다.
 test("대리의 기본 집행 여유와 끝 기다림은 제품 설정의 응답 상한을 따른다", async () => {
   const parsed = settingsFromEnv(productEnv());
   if (!parsed.ok) throw new Error(parsed.name);
-  const agent = await RoleAgent.prepare(new FakeRuntime(), { selfPid: 1, harden: () => true, record: async () => new FakeSpace(), launcher: new FakeLauncher(), workspace: new FakeWorkspace() });
+  const replyWaitMs = parsed.settings.timing.replyWaitMs;
+  const runtime = new FakeRuntime();
+  const launcher = new FakeLauncher();
+  const agent = await RoleAgent.prepare(runtime, { selfPid: 1, harden: () => true, record: async () => new FakeSpace(), launcher, workspace: new FakeWorkspace() });
   if (agent === null) throw new Error("agent");
-  expect(optionsOf(agent).enforceGraceMs).toBeGreaterThanOrEqual(2 * parsed.settings.timing.replyWaitMs + 5_000);
-  expect(optionsOf(agent).exitWaitMs).toBe(parsed.settings.timing.replyWaitMs);
+  agent.attach(new Wire());
+  agent.receive(startBytes());
+  await settle();
+  expect(launcher.calls).toHaveLength(1);
+  expect(launcher.calls[0]!.hooks.exitWaitMs).toBe(replyWaitMs);
+  // 기한·임대 끝 가운데 이른 쪽에서 끝내기·세기 상한 둘과 5초가 지나기 전에는 스스로 끝내지 않는다.
+  const start = startMessage();
+  runtime.advance(Math.min(start.deadline_at, start.lease_until) - runtime.now() + 2 * replyWaitMs + 5_000 - 1);
+  await settle();
+  expect(runtime.exits).toEqual([]);
+  // 집행 타이머는 걸려 있다. 더 지나면 lease_expired로 끝난다.
+  runtime.advance(60 * 60_000);
+  await settle();
+  expect(runtime.exits).toEqual([AGENT_EXIT.lease_expired]);
 });
 
 // launcher.ts는 계약을 import하지 않아 이 값을 글자로 둔다. 훅이 상한을 주지 않을 때 원격(remote-agent.ts)도 이 값을 쓴다.
