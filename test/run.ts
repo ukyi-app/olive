@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { root } from "./files.ts";
+import { countRun } from "./run-count.ts";
 
 // 이 저장소가 받는 시험 파일 이름 꼴은 이것 하나다(점으로 시작하지 않는 소문자 `*.test.ts`).
 const allowedName = /^[^.][^/]*\.test\.ts$/;
@@ -18,16 +19,6 @@ const bunCandidate = /(\.test|_test|\.spec|_spec)\.[^./]+$/;
 function fail(message: string): never {
   console.error(`시험 수 확인 실패: ${message}`);
   process.exit(1);
-}
-
-function attr(attrs: string, name: string): string | undefined {
-  const raw = new RegExp(String.raw`\s${name}="([^"]*)"`).exec(attrs)?.[1];
-  return raw
-    ?.replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&apos;", "'")
-    .replaceAll("&amp;", "&");
 }
 
 if (process.argv.length > 2) fail("인자를 받지 않는다. 일부만 돌리려면 `bun test <이름>`을 쓴다(파일 대조가 맞지 않는다).");
@@ -88,28 +79,7 @@ try {
 if (exitCode !== 0) process.exit(exitCode);
 if (xml === undefined) fail("bun test가 JUnit 결과 파일을 남기지 않았다.");
 
-// 시험 이름에 `>`가 들어가도 끊기지 않도록 속성 값은 따옴표 단위로 건너뛴다.
-// 자식이 없는 testcase는 통과, <skipped>(skip·todo)·<failure>·<error>가 있으면 실행되지 않았거나 실패한 시험이다.
-const cases = [...xml.matchAll(/<testcase((?:\s+[\w:-]+="[^"]*")*)\s*(?:\/>|>([\s\S]*?)<\/testcase>)/g)];
-const declared = Number(attr(/<testsuites\b((?:\s+[\w:-]+="[^"]*")*)/.exec(xml)?.[1] ?? "", "tests"));
-// Bun의 결과 형식이 바뀌어 이 해석이 시험을 놓치면, 맨 위 합계와 어긋나 여기서 멈춘다.
-if (!Number.isInteger(declared) || declared !== cases.length) {
-  fail(`결과의 합계(tests="${declared}")와 읽은 testcase 수(${cases.length})가 다르다. Bun의 JUnit 형식을 다시 확인한다.`);
-}
-
-const ran = new Map<string, number>(discovered.map((path) => [path, 0]));
-let skipped = 0;
-for (const [, attrs = "", body = ""] of cases) {
-  const path = attr(attrs, "file");
-  if (path === undefined || !ran.has(path)) fail(`발견하지 못한 파일의 시험이 결과에 있다: ${path ?? "(file 속성 없음)"}`);
-  if (/<(skipped|failure|error)\b/.test(body)) skipped++;
-  else ran.set(path, ran.get(path)! + 1);
-}
-
-const total = [...ran.values()].reduce((a, b) => a + b, 0);
-if (total === 0) fail("실행된 시험이 0개다.");
-const empty = [...ran].filter(([, count]) => count === 0).map(([path]) => path);
-if (empty.length > 0) fail(`실행된 시험이 0개인 파일: ${empty.join(", ")}`);
-if (skipped > 0) fail(`실행되지 않은 시험(skip·todo)이 ${skipped}개 있다.`);
-
-console.error(`시험 수 확인: 파일 ${discovered.length}개, 실행 ${total}개, 건너뜀 0개`);
+// 판정(JUnit 결과 읽기, 형식 문제, 파일마다의 통과 수, skip·todo·모르는 상태)은 run-count.ts의 countRun이다.
+const counted = countRun(xml, discovered);
+if (!counted.ok) fail(counted.problem);
+console.error(`시험 수 확인: 파일 ${discovered.length}개, 실행 ${counted.total}개, 건너뜀 0개`);

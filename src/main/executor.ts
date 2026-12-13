@@ -5,9 +5,10 @@ import { chmodSync, lstatSync, unlinkSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import pkg from "../../package.json" with { type: "json" };
-import { limits, parsePrincipal, type Role } from "../contract/v1/index.ts";
+import { parsePrincipal, type Role } from "../contract/v1/index.ts";
 import { listenForAgent, type UnixListening } from "../executor/agent-listener.ts";
 import type { RemoteAgent } from "../executor/remote-agent.ts";
+import { REPLY_WAIT_MS } from "../executor/reply-wait.ts";
 import { EXECUTOR_EXIT, type ExecutorDeps, type ExecutorSettings, isRole, REVISION, type RunningExecutor, startExecutor } from "../executor/runtime.ts";
 import { ExecutorStore, POD_UID } from "../executor/store.ts";
 import { createTlsClient } from "../transport/tls-client.ts";
@@ -32,8 +33,7 @@ export const EXECUTOR_ENV = [
 ] as const;
 
 // 운영 숫자의 임시값. socket.md가 기본값을 두지 않은 정책을 여기서 정한다. 실측 뒤 바꾼다.
-// worker의 기본 exitWaitMs와 같은 값. worker와 원격에 이 하나를 함께 넘긴다.
-const REPLY_WAIT_MS = limits.STOP_GRACE_MS + 5_000;
+// 응답 상한은 대리의 집행 여유와 함께 reply-wait.ts에서만 바꾼다(대리는 이 설정을 받지 않는다). worker와 원격에 이 하나를 함께 넘긴다.
 const TIMING: ExecutorSettings["timing"] = {
   replyWaitMs: REPLY_WAIT_MS,
   helloWaitMs: 30_000,

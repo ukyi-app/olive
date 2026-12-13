@@ -19,7 +19,7 @@ import { createHash } from "node:crypto";
 import { AgentDecoder, type AgentMessage, encodeControl, OUTPUT_MAX_BYTES, type RunId, type StartMessage } from "../agent/link.ts";
 import { encodeCredentialFrame } from "../transport/framing.ts";
 import type { ProcessCleanup } from "./containment.ts";
-import { ExitUnconfirmed, LaunchFailed, type Launcher, type LaunchHooks, type LaunchOutcome, type SpawnedChild } from "./launcher.ts";
+import { DEFAULT_EXIT_WAIT_MS, ExitUnconfirmed, LaunchFailed, type Launcher, type LaunchHooks, type LaunchOutcome, type SpawnedChild } from "./launcher.ts";
 import type { LaunchPlan } from "./profile.ts";
 import type { RunSpace } from "./worker.ts";
 
@@ -60,9 +60,6 @@ export interface RemoteAgentOptions {
   // 함정: 받는 처리 안에서 불린다. 이 안에서 원격을 다시 부르지 않는다(받은 쪽은 마이크로태스크로 미룬다).
   onDistrust?: (reason: DistrustReason) => void;
 }
-
-// 중단 뒤 끝을 기다리는 상한을 launcher 훅이 주지 않았을 때의 값(bunLauncher와 같다). worker는 언제나 값을 넘긴다.
-const DEFAULT_EXIT_WAIT_MS = 10_000;
 
 export type DistrustReason =
   | "inherited_unverified"
@@ -497,6 +494,7 @@ export class RemoteAgent {
       // 중단되면 대리에게 끝내기를 보내고, 상한(exitWaitMs) 안에 끝을 듣지 못하면 확인하지 못한 채 돌아간다. 그 실행의 단계는 그대로 남는다.
       const stop = () => {
         void hooks.terminate().catch(() => {});
+        // 훅이 상한을 주지 않으면 bunLauncher와 같은 기본값이다. worker는 언제나 값을 넘긴다.
         giveUp ??= this.options.runtime.setTimer(hooks.exitWaitMs ?? DEFAULT_EXIT_WAIT_MS, () => finish(new ExitUnconfirmed()));
       };
       this.phase = phase;

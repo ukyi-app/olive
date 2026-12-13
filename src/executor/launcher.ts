@@ -4,7 +4,9 @@
 import type { LaunchPlan } from "./profile.ts";
 
 // exitWaitMs를 주지 않았을 때의 상한. 실행기는 언제나 값을 넘긴다(정지 유예 + 여유).
-const DEFAULT_EXIT_WAIT_MS = 10_000;
+// 이 파일은 계약을 import하지 않아(test/executor/static.test.ts) reply-wait.ts의 REPLY_WAIT_MS를 글자로 다시 둔다.
+// 둘이 갈리면 test/executor/runtime.test.ts의 "launcher의 기본 끝 기다림은 제품 설정의 응답 상한과 같다"가 걸린다.
+export const DEFAULT_EXIT_WAIT_MS = 10_000;
 
 // 프로세스가 생기기 전에 끝났다(이미 중단됨, 정리 중, 실행 파일·작업 폴더 없음).
 export class LaunchFailed extends Error {

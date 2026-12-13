@@ -32,6 +32,13 @@ import {
   until,
 } from "./support.ts";
 
+// 94는 homelab 차트의 제어 컨테이너 restartPolicyRules(exitCodes values [94] → RestartAllContainers)와 짝인 계약 값이다
+// (README "회복의 차트"). 아래 사례는 기호로 견주므로 번호가 바뀌어도 통과한다. 바뀌면 차트 규칙이 걸리지 않아 제어만 다시 떠
+// 같은 코드를 되풀이하고 그 실행이 닫히지 않으니, 번호는 여기서 글자로 고정한다.
+test("회복: 파드 전체 재시작 코드(restart_all)는 94다", () => {
+  expect(EXECUTOR_EXIT.restart_all).toBe(94);
+});
+
 const pki = makePki();
 const leaf = pki.executor();
 const pem = (key: { export(options: { type: "pkcs8" | "spki"; format: "pem" }): string | Buffer }, type: "pkcs8" | "spki") => String(key.export({ type, format: "pem" }));

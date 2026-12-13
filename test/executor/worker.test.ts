@@ -9,7 +9,6 @@ import { signUnchecked } from "../../src/contract/v1/envelope.ts";
 import { ExecutorStore } from "../../src/executor/store.ts";
 import {
   credentialValue,
-  FakeTransport,
   fromSupervisor,
   reconnect,
   rig,
@@ -28,7 +27,7 @@ async function make(options: Parameters<typeof rig>[0] = {}) {
   rigs.push(r);
   return r;
 }
-// 시험이 띄운 프로세스는 기록한 pid로만 끝낸다.
+// 시험이 띄운 프로세스는 그 자식의 핸들로만 끝낸다(support.ts의 FakeCleanup). 숫자 PID로 보내지 않는다.
 afterEach(async () => {
   for (const r of rigs.splice(0)) {
     await r.cleanup.terminate();
@@ -610,7 +609,6 @@ test("맞춤: 맞춤 답(새 세대)도 hello도 시작·자격의 근거가 아
   expect(r.credentials.calls).toHaveLength(0);
   expect(r.launcher.spawned).toBe(0);
   expect(r.store.runs()).toHaveLength(0);
-  expect(new FakeTransport().sent).toHaveLength(0);
   // 맞춘 뒤 다른 challenge의 답, 같은 답의 재생은 처리하지 않는다.
   await r.connection.receive(syncReply(r, 9, "f".repeat(32)));
   expect(r.store.stopGeneration()).toBe(7);

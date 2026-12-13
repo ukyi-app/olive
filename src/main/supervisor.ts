@@ -62,7 +62,8 @@ export const SUPERVISOR_ENV = [
 // 읽히지 않게. 운영 값에서 켜면 차트의 CI가 거절한다(차트 짝의 일, README "감독 관리 통로"). "on"이면 시험 배정 값(runtime/test-assign.ts)도 쓴다.
 // OLIVE_TEST_FRONTDOOR: 시험 현관 대역(D-109). 값의 규칙은 OLIVE_TEST_JOBS와 같고, 더해 "on"은 OLIVE_TEST_JOBS도 "on"이고 OLIVE_ENVIRONMENT가
 // 시험 클러스터 이름(test-double.ts의 TEST_FRONT_DOOR_ENVIRONMENT, "vm")과 글자까지 같을 때만 받는다(D-125). 감독이 아는 "시험 값"의 표시는 이 둘이고,
-// 하나라도 아니면 운영 값으로 보고 91이다. 운영 값에서 켠 것을 거절하는 차트 CI(대역 켜짐과 그 이름을 함께 대조)는 뒤 homelab PR의 일이고 아직 없다.
+// 하나라도 아니면 운영 값으로 보고 91이다. 운영 값에서 켠 것은 homelab 차트 CI(tools/ci/olive.ts의 checkTestEnv)도 대역 켜짐과 그 이름을
+// 함께 대조해 거절한다(D-125, 감독·차트 CI 이중).
 // OLIVE_LIVE_FRONTDOOR: 실제 현관(O08, D-202). 값의 규칙은 OLIVE_TEST_FRONTDOOR와 같고, "on"은 OLIVE_ENVIRONMENT가 시험 클러스터 이름과 글자까지
 // 같을 때만 받는다. 시험 현관 대역과 함께 켜면 91이다(현관은 하나다). OLIVE_TEST_JOBS는 보지 않는다: 실제 현관은 지어낸 값이 아니라 클러스터만 가른다.
 // 함정: 계약 v2가 후보(D-87)인 동안의 제한이다. 후보 표시를 떼는 PR(F14)에서 이 이름 대조를 푼다.
@@ -113,8 +114,9 @@ const LIFE: SupervisorSettings["life"] = { renewEveryMs: limits.RUN_LEASE_MAX_MS
 const CYCLE: SupervisorSettings["cycle"] = { judgeMs: limits.DISCONNECT_JUDGE_MS, resendEveryMs: 5_000, assignCallsPerBeat: 4 };
 
 // 계약 v1 hello의 revision 칸 꼴(contract/v1/schema.ts의 REVISION과 같다). 계약은 index.ts로만 import하므로 같은 꼴을 여기 둔다.
+// 둘이 갈리면 test/entrypoints.test.ts의 대조 사례가 걸린다.
 // 꼴이 틀린 값으로 뜨면 모든 실행기의 정책 대조가 mismatch가 되어 접수가 늘 닫힌다.
-const REVISION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const REVISION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 // frontDoor: 진입점이 조립에 넘길 현관. absent(현관 전, 늘 모름)가 기본이고 test_double은 시험 현관 대역(frontDoorFor), live는 실제 현관이다.
 // live: 실제 현관일 때만 그 배포 값(네임스페이스, 키 파일 경로 둘). 키는 아직 읽지 않았다(liveFrontDoorFrom).

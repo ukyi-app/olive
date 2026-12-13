@@ -143,8 +143,8 @@ function envelope(message: object): Uint8Array {
 
 // 제어가 보낼 봉투 틀. 보내기 전에 받는 쪽과 같은 꼴 검사를 지난다.
 // start 바로 뒤에는 같은 실행 ID·지문의 값 틀(framing.ts의 encodeCredentialFrame)을 이어 보낸다. 이 파일은 값 틀을 만들지 않는다:
-// src/에서 값 틀을 만드는 자리는 감독의 credential-send.ts 하나로 묶여 있다(test/supervisor/dispatch/credential-send.test.ts).
-// 제어 쪽(O-b)이 값을 대리에게 넘기는 자리를 둘 때 그 규칙을 같은 변경에서 다시 정한다.
+// src/에서 값 틀을 만드는 자리는 감독의 credential-send.ts와 제어의 src/executor/remote-agent.ts 둘로 묶여 있다
+// (test/supervisor/dispatch/credential-send.test.ts).
 export function encodeControl(message: ControlMessage): Uint8Array {
   refuseUnless(checkControl({ v: LINK_VERSION, ...message }));
   return envelope(message);
@@ -171,14 +171,16 @@ export function outputMessages(runId: RunId, stdout: Uint8Array): AgentMessage[]
 }
 
 export function digestMatches(value: Uint8Array, digest: string): boolean {
-  if (!/^[0-9a-f]{64}$/.test(digest)) return false;
+  if (!DIGEST.test(digest)) return false;
   return timingSafeEqual(createHash("sha256").update(value).digest(), Buffer.from(digest, "hex"));
 }
 
 // ---- 꼴 검사 ----
 
-const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const DIGEST = /^[0-9a-f]{64}$/;
+// 계약 v1 스키마(src/contract/v1/schema.ts)의 UUID·SHA256과 같은 꼴이다. src/는 계약을 index.ts로만 import하고 그 공개 면이
+// 이 정규식을 내지 않아 여기 다시 둔다. 둘이 갈리면 test/agent/link.test.ts의 대조 사례가 걸린다.
+export const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const DIGEST = /^[0-9a-f]{64}$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
@@ -291,10 +293,12 @@ function strip(m: Fields): Fields {
 // terminate·count·clean은 seq 하나를 함께 쓰고 오름차순이다. 같거나 작은 seq는 효과(정리, 답) 전에 여기서 거절한다.
 // 실행의 차례(실행 중의 start, 실행이 없는 renew)는 대리의 상태라 agent.ts가 본다.
 export class ControlDecoder {
-  private readonly frames: MixedFrameDecoder = createMixedFrameDecoder();
   private pending: StartMessage | null = null;
   private lastSeq = 0;
   private failed: LinkError | null = null;
+
+  // frames: 바이트 틀 디코더. 시험이 실제 디코더를 감싸 넘긴 값 배열의 원본을 볼 때만 준다.
+  constructor(private readonly frames: MixedFrameDecoder = createMixedFrameDecoder()) {}
 
   // 조각을 넣고 완성된 메시지를 받는다. 거절하면 LinkError를 던지고, 그 뒤로는 같은 오류를 던진다.
   push(chunk: Uint8Array): ReceivedControl[] {

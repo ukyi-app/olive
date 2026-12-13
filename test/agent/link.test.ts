@@ -5,14 +5,23 @@ import {
   AgentDecoder,
   ControlDecoder,
   CredentialValue,
+  DIGEST,
   encodeAgent,
   encodeControl,
   LinkError,
   OUTPUT_CHUNK_BYTES,
   outputMessages,
+  RUN_ID,
 } from "../../src/agent/link.ts";
-import { CREDENTIAL_MAX_BYTES, encodeCredentialFrame, encodeFrame } from "../../src/transport/framing.ts";
+import { SHA256, UUID } from "../../src/contract/v1/schema.ts";
+import { CREDENTIAL_MAX_BYTES, createMixedFrameDecoder, encodeCredentialFrame, encodeFrame, type MixedFrameDecoder } from "../../src/transport/framing.ts";
 import { RUN, RUN2, SECRET, SECRET_DIGEST, secretBytes, startBytes, startMessage, T0 } from "./support.ts";
+
+// 대리 링크의 실행 ID·지문 꼴은 계약 스키마의 손 사본이다. 계약 꼴만 바뀌면 제어가 보낸 start를 대리가 계약 밖으로 거절하거나 그 반대가 된다.
+test("링크: 실행 ID·지문 꼴은 계약 v1 스키마의 UUID·SHA256과 같다", () => {
+  expect([RUN_ID.source, DIGEST.source]).toEqual([UUID.source, SHA256.source]);
+  expect([RUN_ID.flags, DIGEST.flags]).toEqual([UUID.flags, SHA256.flags]);
+});
 
 const json = (value: unknown) => {
   const encoded = encodeFrame(new TextEncoder().encode(JSON.stringify(value)));
@@ -216,10 +225,32 @@ test("자격: 디코딩한 값과 거절·오류의 진단에 값의 글이 실�
     expect((error as LinkError).code).toBe("link_credential_mismatch");
     for (const shown of [String(error), JSON.stringify(error), Bun.inspect(error), (error as Error).stack ?? ""]) expect(shown.includes(SECRET)).toBe(false);
   }
-  // 거절과 같은 step에서 앞서 짝지은 start의 값은 내보내지 않고 0으로 채운다.
-  const mixed = new ControlDecoder();
+  // 거절과 같은 step에서 앞서 짝지은 start의 값은 내보내지 않고 0으로 채운다. 판정은 바이트 틀 디코더가 넘긴 값 배열 그 자체로 한다:
+  // 사본만 지우는 구현은 원본이 남아 여기서 걸리고, 지우는 방법(fill·set 등)은 묻지 않는다.
+  const { decoder: mixed, handed } = observedDecoder();
   expect(codeOf(() => mixed.push(concat(startBytes(), json({ v: 1, type: "nope" }))))).toBe("link_unknown_message");
+  expect(handed.map(({ wasSecret }) => wasSecret)).toEqual([true]);
+  expect(handed.every(({ value }) => value.every((byte) => byte === 0))).toBe(true);
 });
+
+// 실제 바이트 틀 디코더를 감싸 ControlDecoder에 주고, 그 디코더가 넘긴 값 배열의 참조를 모은다.
+// wasSecret: 받을 때 그 배열이 SECRET이었는지. 실패 진단에 값이 실리지 않게 불리언으로 둔다.
+function observedDecoder(): { decoder: ControlDecoder; handed: { value: Uint8Array; wasSecret: boolean }[] } {
+  const real = createMixedFrameDecoder();
+  const handed: { value: Uint8Array; wasSecret: boolean }[] = [];
+  const collect = (step: ReturnType<MixedFrameDecoder["push"]>) => {
+    for (const frame of step.frames) {
+      if (frame.kind === "credential") handed.push({ value: frame.credential.value, wasSecret: new TextDecoder().decode(frame.credential.value) === SECRET });
+    }
+    return step;
+  };
+  const frames: MixedFrameDecoder = {
+    push: (chunk) => collect(real.push(chunk)),
+    end: () => collect(real.end()),
+    heldBytes: () => real.heldBytes(),
+  };
+  return { decoder: new ControlDecoder(frames), handed };
+}
 
 test("링크(정리): clean·cleaned의 꼴과 seq. cleaned의 left는 0 이상의 정수나 null이고, terminated·counted와 seq를 함께 쓴다", () => {
   expect(new ControlDecoder().push(encodeControl({ type: "clean", seq: 1 }))).toEqual([{ type: "clean", seq: 1 }]);

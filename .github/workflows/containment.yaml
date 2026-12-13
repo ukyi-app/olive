@@ -154,7 +154,7 @@ jobs:
           OLIVE_REQUIRE_BWRAP: "1"
         run: bun test ./test/executor/containment.test.ts -t '^실제 프로세스' --reporter=junit --reporter-outfile="$RUNNER_TEMP/containment.xml"
 
-      - name: 성공 증거(23개 통과 기록)
+      - name: 성공 증거(기대 이름 목록의 통과 기록)
         # 앞 단계가 실패해도 돈다. 무엇이 빠졌는지 찍고 job을 실패로 끝낸다.
         if: ${{ !cancelled() }}
         run: |

@@ -15,6 +15,7 @@ import { limits } from "../contract/v1/index.ts";
 import { PidSpace, type PidSpaceTiming, type ProcessCleanup } from "../executor/containment.ts";
 import { bunLauncher, LaunchFailed, type Launcher } from "../executor/launcher.ts";
 import { credentialText, type LaunchPlan } from "../executor/profile.ts";
+import { AGENT_ENFORCE_GRACE_MS, REPLY_WAIT_MS } from "../executor/reply-wait.ts";
 import { rootWorkspace, type RunWorkspace, WORKSPACE_ROOT } from "../executor/workspace.ts";
 import { makeNonDumpable } from "./dumpable.ts";
 import {
@@ -70,7 +71,7 @@ export interface AgentOptions {
   // 중단을 보낸 뒤 프로그램의 끝을 기다리는 상한(launcher의 exitWaitMs).
   exitWaitMs?: number;
   // 열린 실행의 min(기한, 임대 끝) 뒤로 제어에게 주는 여유. 제어는 이 사이에 끝내기와 세기를 마쳐 실행을 닫는다.
-  // 기본값은 제어의 끝내기·세기 상한 둘(각각 STOP_GRACE_MS + 5초)에 5초를 더했다.
+  // 기본값은 제어의 끝내기·세기 상한 둘(각각 REPLY_WAIT_MS)에 5초를 더한 AGENT_ENFORCE_GRACE_MS다(reply-wait.ts).
   enforceGraceMs?: number;
   // 스스로 집행에서 정리를 기다리는 상한. 넘으면 정리를 기다리지 않고 끝난다(PID 1의 끝이 나머지를 끝낸다).
   enforceWaitMs?: number;
@@ -116,8 +117,8 @@ export class RoleAgent {
   ) {
     this.options = {
       drainMs: options.drainMs ?? 200,
-      exitWaitMs: options.exitWaitMs ?? limits.STOP_GRACE_MS + 5_000,
-      enforceGraceMs: options.enforceGraceMs ?? 2 * (limits.STOP_GRACE_MS + 5_000) + 5_000,
+      exitWaitMs: options.exitWaitMs ?? REPLY_WAIT_MS,
+      enforceGraceMs: options.enforceGraceMs ?? AGENT_ENFORCE_GRACE_MS,
       enforceWaitMs: options.enforceWaitMs ?? limits.STOP_GRACE_MS + 5_000,
     };
   }
