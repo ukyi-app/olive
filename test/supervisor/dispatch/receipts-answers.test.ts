@@ -335,6 +335,12 @@ describe("보장 2: 장부의 답을 그대로 구별해 돌려준다", () => {
       expect(outcome.settled.map((s) => (s.settled === "ledger_failed" ? s.failure : s.settled))).toEqual(["malformed_answer"]);
       expect(outcome.backlog.map((b) => b.runs)).toEqual([[status(runId, "running")]]);
     }
+    // 칸을 건너뛰는 메서드를 바꿔 끼운 배열이어도 칸마다 검사한다.
+    const skipping = { map: () => [], some: () => false, every: () => true, filter: () => [], forEach: () => {}, *[Symbol.iterator]() {} };
+    const swapped = { ok: true, moved: [], outsideLedger: [], deferred: Object.assign([{ ...good, why: "undefined_reason" }], skipping) };
+    const refused = matched(handleForward(input(v, [pending]), { ledger: answerSpy([swapped]).ledger, random }));
+    expect(refused.settled.map((s) => (s.settled === "ledger_failed" ? s.failure : s.settled))).toEqual(["malformed_answer"]);
+    expect(refused.backlog.map((b) => b.runs)).toEqual([[status(runId, "running")]]);
     // 대조군: 장부가 정한 값이면 그대로 싣는다.
     const outcome = matched(handleForward(input(v, [pending]), { ledger: answerSpy([ok(good)]).ledger, random }));
     expect(outcome.settled.map((s) => s.settled === "applied" && s.deferred)).toEqual([[good] as unknown as DeferredLoss[]]);

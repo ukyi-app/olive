@@ -785,14 +785,19 @@ function readExecutorAnswer(answer: unknown, copy: ExecutorAnswerCopy): AnswerSe
       const { moved, deferred, outsideLedger } = answer;
       if (!Array.isArray(moved) || !moved.every((m) => isPair(m) && isText(m.before) && isText(m.after))) return null;
       if (!Array.isArray(deferred)) return null;
-      const deferredCopies = deferred.map(readDeferred);
-      if (deferredCopies.some((d) => d === null)) return null;
+      // 칸은 번호로 읽고 배열의 메서드(map 등)를 부르지 않는다: 메서드를 바꿔 끼운 배열은 칸을 하나도 검사하지 않고 지나갈 수 있다.
+      const deferredCopies: DeferredLoss[] = [];
+      for (let i = 0, count = deferred.length; i < count; i += 1) {
+        const copy = readDeferred(deferred[i]);
+        if (copy === null) return null;
+        deferredCopies.push(copy);
+      }
       if (!Array.isArray(outsideLedger) || !outsideLedger.every(isPair)) return null;
       return {
         settled: "applied",
         answer: copy,
         moved: moved.map((m) => ({ runId: m.runId, runGeneration: m.runGeneration, before: m.before, after: m.after })),
-        deferred: deferredCopies as DeferredLoss[],
+        deferred: deferredCopies,
         outsideLedger: outsideLedger.map((o) => ({ runId: o.runId, runGeneration: o.runGeneration })),
         ...readAnswerAlarms(answer),
       };
