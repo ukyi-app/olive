@@ -1,0 +1,293 @@
+// 세션 실행기(세션 파드의 제어 컨테이너)의 기동 조립. 환경을 읽지 않는다: 진입점(src/main/session-executor.ts)이 환경을 값(SessionSettings)으로
+// 바꾸고 실제 파일·시계·타이머·소켓을 SessionDeps로 넘긴다. 시험은 같은 자리에 가짜를 넣는다.
+//
+// 기동 순서(감독 소켓 start 전의 단계가 실패하면 감독에 붙기 전에 EXECUTOR_EXIT의 같은 뜻의 코드로 끝난다):
+//   재료(서명 키·감독 공개 키·TLS 파일, 82) → 저장소 열기(83) → SessionPeer → ExecutorLink 하나 → TLS 클라이언트(88) → 감독 소켓 하나 start(88)
+//   → link.tick 주기
+//
+// - 실행기가 감독에 먼저 붙는다(D-55). 듣는 곳이 없다.
+// - 다시 붙기 정책은 작업자 실행기와 같은 값(설정의 reconnect, 간격 최대 15초, D-197)이고 소켓(src/executor/socket.ts)이 집행한다.
+// - 자격 값 틀은 받지 않는다: 받은 값은 그 자리에서 0으로 채워 버린다(아래 refuseCredentials).
+// - 연결 뒤 지시 처리(Connection.receive)가 던지거나, 소켓이 받는 처리의 실패·타이머 고장을 알리면 89로 끝나 컨테이너 재시작에 맡긴다.
+// - 끝낼 때 소켓 stop()을 상한(stopWaitMs) 안에서 기다린 뒤 TLS 클라이언트를 닫는다.
+import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
+import { ExecutorLink } from "../executor/link.ts";
+import { EXECUTOR_EXIT, PUBLIC_KEY_PEM } from "../executor/runtime.ts";
+import { createExecutorSocket, type ExecutorSocket, type SocketEvent } from "../executor/socket.ts";
+import type { ExecutorStore } from "../executor/store.ts";
+import type { TlsClient, TlsClientOptions } from "../transport/tls-client.ts";
+import type { RawTlsMaterial } from "../transport/tls-policy.ts";
+import type { SessionSettings } from "./config.ts";
+import { SessionPeer } from "./peer.ts";
+
+export type SessionStartStep = "material" | "store" | "peer" | "link" | "tls" | "socket";
+
+export interface SessionDeps {
+  readText(path: string): Promise<string>;
+  openStore(dir: string, now: () => number): Promise<ExecutorStore>;
+  // 재료가 틀리면 던진다(TlsMaterialError).
+  createTlsClient(options: TlsClientOptions): Pick<TlsClient, "connect" | "close">;
+  // 벽시계(에포크 ms). 저장소·peer·link·TLS 기간에 쓴다.
+  wallNow(): number;
+  // ms 뒤에 한 번 부른다. 돌려준 함수로 취소한다. 다시 붙기·인증서 만료·tick이 이 하나로 걸린다.
+  setTimer(ms: number, fire: () => void): () => void;
+  // [0, 1). 다시 붙기 간격의 흔들림.
+  random(): number;
+  // 사유 이름과 단계만 넘긴다. 값(키, 자격, 메시지)은 넘기지 않는다.
+  log(line: string): void;
+  // 시험이 기동 차례를 보는 자리.
+  onStep?(step: SessionStartStep): void;
+}
+
+export interface RunningSession {
+  // 끝날 때의 종료 코드로 풀린다. 소켓 stop()과 클라이언트 닫기가 끝난 뒤다.
+  readonly done: Promise<number>;
+  // 요청된 멈춤. done과 같은 약속을 돌려준다(코드 0).
+  stop(): Promise<number>;
+  readonly link: ExecutorLink;
+  readonly peer: SessionPeer;
+}
+
+export type SessionStartResult =
+  | { readonly ok: true; readonly running: RunningSession }
+  | { readonly ok: false; readonly step: SessionStartStep; readonly code: number; readonly reason: string };
+
+interface Material {
+  readonly signingKey: KeyObject;
+  readonly supervisorKey: KeyObject;
+  readonly tls: RawTlsMaterial;
+}
+
+class MaterialError extends Error {}
+
+const reasonOf = (error: unknown) => (error instanceof Error ? error.message || error.name : "unknown");
+
+function ed25519(key: KeyObject, name: string): KeyObject {
+  if (key.asymmetricKeyType !== "ed25519") throw new MaterialError(`${name}_not_ed25519`);
+  return key;
+}
+
+async function readMaterial(settings: SessionSettings, readText: SessionDeps["readText"]): Promise<Material> {
+  const files = settings.files;
+  const read = (path: string, name: string) =>
+    readText(path).catch(() => {
+      throw new MaterialError(`${name}_unreadable`);
+    });
+  const [signingPem, supervisorPem, certificatePem, privateKeyPem, trustBundlePem] = await Promise.all([
+    read(files.signingKey, "signing_key"),
+    read(files.supervisorKey, "supervisor_key"),
+    read(files.certificate, "certificate"),
+    read(files.privateKey, "private_key"),
+    read(files.trustBundle, "trust_bundle"),
+  ]);
+  let signingKey: KeyObject;
+  let supervisorKey: KeyObject;
+  try {
+    signingKey = createPrivateKey(signingPem);
+  } catch {
+    throw new MaterialError("signing_key_invalid");
+  }
+  try {
+    supervisorKey = createPublicKey(supervisorPem);
+  } catch {
+    throw new MaterialError("supervisor_key_invalid");
+  }
+  // createPublicKey는 개인 키나 인증서에서도 공개 부분을 꺼낸다. 공개 형식 PEM 한 덩이만 받는다(작업자 실행기와 같은 규칙).
+  if (!PUBLIC_KEY_PEM.test(supervisorPem)) throw new MaterialError("supervisor_key_not_public");
+  return {
+    signingKey: ed25519(signingKey, "signing_key"),
+    supervisorKey: ed25519(supervisorKey, "supervisor_key"),
+    tls: { certificatePem, privateKeyPem, trustBundlePem },
+  };
+}
+
+// 소켓이 맞춘 연결에서 받은 자격 값 틀. 이 실행기는 아직 자격을 쓰는 일이 없어 받은 값을 바로 0으로 채워 버린다.
+const refuseCredentials = {
+  offer: (_epoch: number, credential: { readonly value: Uint8Array }) => {
+    credential.value.fill(0);
+    return "discarded" as const;
+  },
+  dropEpoch: () => {},
+};
+
+export async function startSessionExecutor(settings: SessionSettings, deps: SessionDeps, stop?: AbortSignal): Promise<SessionStartResult> {
+  const step = (name: SessionStartStep) => deps.onStep?.(name);
+  const fail = (at: SessionStartStep, code: number, error: unknown): SessionStartResult => {
+    const reason = reasonOf(error);
+    deps.log(`기동 단계 ${at}에서 멈춘다(${reason})`);
+    return { ok: false, step: at, code, reason };
+  };
+  // 요청된 멈춤은 감독에 붙기 전이면 0으로 끝난다.
+  const stopped = (at: SessionStartStep): SessionStartResult => ({ ok: false, step: at, code: 0, reason: "stopped" });
+
+  step("material");
+  let material: Material;
+  try {
+    material = await readMaterial(settings, deps.readText);
+  } catch (error) {
+    return fail("material", EXECUTOR_EXIT.material, error);
+  }
+  if (stop?.aborted) return stopped("material");
+
+  step("store");
+  let store: ExecutorStore;
+  try {
+    store = await deps.openStore(settings.storeDir, deps.wallNow);
+  } catch (error) {
+    return fail("store", EXECUTOR_EXIT.store, error);
+  }
+  if (stop?.aborted) return stopped("store");
+
+  step("peer");
+  let peer: SessionPeer;
+  try {
+    peer = new SessionPeer({
+      instance: settings.instance,
+      policyRevision: settings.policyRevision,
+      profileRevision: settings.profileRevision,
+      store,
+      signingKey: material.signingKey,
+      supervisorKey: material.supervisorKey,
+      now: deps.wallNow,
+      log: deps.log,
+    });
+  } catch (error) {
+    return fail("peer", EXECUTOR_EXIT.startup_audit, error);
+  }
+
+  step("link");
+  const link = new ExecutorLink(peer, { now: deps.wallNow });
+
+  step("tls");
+  let client: Pick<TlsClient, "connect" | "close">;
+  try {
+    client = deps.createTlsClient({
+      address: settings.supervisor.address,
+      port: settings.supervisor.port,
+      supervisorDnsName: settings.supervisor.serverName,
+      supervisorUri: settings.supervisor.uri,
+      now: deps.wallNow,
+      material: material.tls,
+    });
+  } catch (error) {
+    return fail("tls", EXECUTOR_EXIT.supervisor_setup, error);
+  }
+
+  step("socket");
+  let resolveDone!: (code: number) => void;
+  const done = new Promise<number>((resolve) => (resolveDone = resolve));
+  let ending: Promise<number> | undefined;
+  let cancelTick: () => void = () => {};
+  let socket: ExecutorSocket | undefined;
+  let fatalReason: string | null = null;
+
+  const shutdown = (code: number, reason: string): Promise<number> => {
+    ending ??= (async () => {
+      try {
+        cancelTick();
+      } catch {
+        // 다음 tick은 ending을 보고 돌지 않는다
+      }
+      deps.log(`세션 실행기를 멈춘다(${reason}), 코드 ${code}`);
+      if (socket !== undefined) {
+        let cancel: () => void = () => {};
+        let stopping: Promise<"done" | "lapsed">;
+        try {
+          stopping = Promise.race([
+            socket.stop().then(() => "done" as const),
+            new Promise<"lapsed">((resolve) => (cancel = deps.setTimer(settings.timing.stopWaitMs, () => resolve("lapsed")))),
+          ]);
+        } catch {
+          stopping = Promise.resolve("lapsed");
+        }
+        const outcome = await stopping.catch(() => "lapsed" as const);
+        cancel();
+        if (outcome !== "done") deps.log("감독 소켓이 상한 안에 멈추지 않아 기다리지 않고 닫는다");
+      }
+      try {
+        client.close();
+      } catch {
+        // 닫기의 실패가 종료를 막지 않는다
+      }
+      resolveDone(code);
+      return code;
+    })();
+    return ending;
+  };
+
+  // 부른 자리(소켓 사건, 지시 처리의 거절) 밖의 마이크로태스크에서 끝낸다(socket.md: onEvent 안에서 소켓을 부르지 않는다).
+  const fatal = (reason: string) => {
+    if (fatalReason !== null) return;
+    fatalReason = reason;
+    queueMicrotask(() => void shutdown(EXECUTOR_EXIT.fatal, reason));
+  };
+
+  const onEvent = (event: SocketEvent) => {
+    const detail = "reason" in event ? `(${event.reason})` : "delayMs" in event ? `(${event.delayMs}ms)` : "";
+    deps.log(`감독 소켓: ${event.kind}${detail}`);
+    if (event.kind === "closed" && event.reason === "receive_failed") fatal("receive_failed");
+    if (event.kind === "retry_unavailable") fatal("retry_unavailable");
+  };
+
+  // 연결마다 지시 처리의 거절을 fatal로 잇는다. 연결이 먼저 닫혔으면 소켓의 receive_failed 닫힘은 다시 나오지 않으므로 여기서 직접 잇는다.
+  const guardedLink: Pick<ExecutorLink, "open" | "isCurrent" | "epoch"> = {
+    open: (transport) => {
+      if (fatalReason !== null || ending !== undefined) throw new Error("executor_stopping");
+      const connection = link.open(transport);
+      const receive = connection.receive.bind(connection);
+      connection.receive = (raw) => {
+        const handled = receive(raw);
+        handled.catch(() => fatal("receive_failed"));
+        return handled;
+      };
+      return connection;
+    },
+    isCurrent: (connection) => link.isCurrent(connection),
+    epoch: () => link.epoch(),
+  };
+
+  const socketTimer = {
+    set: (callback: () => void, ms: number) => deps.setTimer(ms, callback),
+    clear: (handle: unknown) => (handle as () => void)(),
+  };
+  const created = createExecutorSocket({
+    client,
+    link: guardedLink,
+    inbox: refuseCredentials,
+    policy: settings.reconnect,
+    receive: settings.receive,
+    timer: socketTimer,
+    random: deps.random,
+    // tls-client에 넘긴 now와 같은 벽시계다(감독 인증서의 peerNotAfter와 견준다).
+    expiry: { now: deps.wallNow, timer: socketTimer },
+    onEvent,
+  });
+  if (!created.ok) {
+    client.close();
+    return { ok: false, step: "socket", code: EXECUTOR_EXIT.supervisor_setup, reason: created.reason };
+  }
+  if (stop?.aborted) {
+    client.close();
+    return stopped("socket");
+  }
+  socket = created.socket;
+  socket.start();
+
+  // 다음 tick을 걸지 못하는 것도 tick의 실패다: 걸리지 않은 채 두면 맞춤 기한을 보지 않는 실행기가 살아남는다.
+  const tick = () => {
+    if (ending !== undefined) return;
+    try {
+      link.tick();
+      cancelTick = deps.setTimer(settings.timing.tickMs, tick);
+    } catch {
+      void shutdown(EXECUTOR_EXIT.fatal, "tick_failed");
+    }
+  };
+  try {
+    cancelTick = deps.setTimer(settings.timing.tickMs, tick);
+  } catch {
+    fatal("tick_failed");
+  }
+
+  return { ok: true, running: { done, stop: () => shutdown(0, "requested"), link, peer } };
+}

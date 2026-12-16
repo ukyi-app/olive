@@ -58,10 +58,12 @@ test("정적: 실행기 코드에 지시 본문에서 명령·argv·환경을 �
   ]);
 });
 
+const SPAWNS = /\bBun\.spawn(Sync)?\b|child_process|\bexecFile\b|\bBun\.\$/;
+
 test("정적: 띄우는 곳은 launcher.ts 하나이고, 그 계획은 프로필에서만 만든다. 실행기 자신의 환경을 읽지 않는다", async () => {
   for (const file of files) {
     const source = await code(file);
-    const spawns = /\bBun\.spawn(Sync)?\b|child_process|\bexecFile\b|\bBun\.\$/.test(source);
+    const spawns = SPAWNS.test(source);
     expect(spawns, file).toBe(file === "src/executor/launcher.ts");
     expect(/\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/.test(source), file).toBe(false);
   }
@@ -138,4 +140,22 @@ test("정적: 실행기 코드는 agent-listener.ts의 경로 유닉스 소켓 �
     "abstract·상대 경로를 거르지 않는다",
   ]);
   expect(SOCKET_APIS.test('Bun.listen({ unix: "\\0olive" })')).toBe(true);
+});
+
+// 세션 실행기(src/session/)와 그 진입점도 같은 규칙을 따른다: 프로세스를 띄우지 않고, 듣지 않고(감독에 먼저 붙는다, D-55),
+// 지시 본문은 정한 칸만 읽는다. 환경은 진입점의 sessionSettingsFromEnv(process.env) 한 곳에서만 읽는다.
+const SESSION_ENTRY = "src/main/session-executor.ts";
+
+test("정적: 세션 실행기 코드와 진입점은 프로세스를 띄우지 않고 듣지 않으며, 환경은 진입점 한 곳에서만 읽는다", async () => {
+  const sessionFiles = await list("src/session/**/*.ts");
+  expect(sessionFiles).toEqual(["src/session/config.ts", "src/session/peer.ts", "src/session/runtime.ts"]);
+  for (const file of [...sessionFiles, SESSION_ENTRY]) {
+    const source = await code(file);
+    expect(SPAWNS.test(source), file).toBe(false);
+    expect(SOCKET_APIS.test(source), file).toBe(false);
+    expect(bodyReads(source), file).toEqual([]);
+    const envReads = [...source.matchAll(/\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/g)].map((m) => m[0]);
+    expect(envReads, file).toEqual(file === SESSION_ENTRY ? ["process.env"] : []);
+  }
+  expect(await code(SESSION_ENTRY)).toContain("sessionSettingsFromEnv(process.env)");
 });

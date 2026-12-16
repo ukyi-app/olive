@@ -2,7 +2,7 @@
 
 올리브의 감독과 작업자 실행기다. 감독은 모델이 아닌 프로세스로, 서명된 지시로 역할별 파드의 실행기에 작업자를 띄우게 하고 예산과 동시 실행 상한을 집행한다. 실행기는 감독에 먼저 붙어 연결을 유지하고 그 위로 지시를 받는다. 듣는 쪽은 감독이다.
 
-감독 진입점, 작업자 실행기의 진입점(제어 컨테이너), 역할 컨테이너의 대리 진입점은 조립을 갖췄다. 감독은 현관(O08)이 없어 접수를 열지 못하고(아래 "감독 진입점"), 운영 차트가 환경을 아직 다 주지 않아 운영에서는 연결 전에 정한 코드로 끝난다(아래 "감독 진입점"·"작업자 실행기 진입점").
+감독 진입점, 작업자 실행기의 진입점(제어 컨테이너), 역할 컨테이너의 대리 진입점은 조립을 갖췄다. 세션 실행기 진입점은 감독에 붙어 맞춤·인사까지만 하는 뼈대다(아래 "세션 실행기 진입점"). 감독은 현관(O08)이 없어 접수를 열지 못하고(아래 "감독 진입점"), 운영 차트가 환경을 아직 다 주지 않아 운영에서는 연결 전에 정한 코드로 끝난다(아래 "감독 진입점"·"작업자 실행기 진입점").
 
 설계와 결정은 homelab 저장소의 `docs/plans/2026-11-13-olive/`에 있다. 저장소 배치는 `spec.md` §4.1, 파드 배치는 `supervisor.md` §1.1, 이 저장소의 첫 일은 `issues/O09-supervisor.md`다.
 
@@ -23,7 +23,7 @@
   - 대리 설치(작업자 실행기 파드의 init 컨테이너): `["bun", "src/main/agent-install.ts"]`. 이미지의 `/opt/olive/olive-agent`를 공유 볼륨의 `/opt/olive-agent/olive-agent`에 놓는다(아래 "대리 설치").
   - 역할 컨테이너의 대리(PID 1): `/opt/olive-agent/olive-agent`(`src/main/role-agent.ts`를 컴파일한 파일). 역할 컨테이너는 다른 이미지(glibc 계열)이고 대리를 init이 놓는다(D-103·D-107).
   - 기본 명령(`src/main/no-role.ts`)은 역할을 고르라고 찍고 64로 끝난다. 이미지의 `ENTRYPOINT`는 비어 있어 `command`가 그대로 돈다.
-- **종료 코드:** 64는 역할을 고르지 않음, 69는 자리 진입점(지금 쓰는 역할 없음). 감독의 91~97·99·100은 아래 "감독 진입점", 실행기의 81~89, 대리의 75~82, 대리 설치의 90~93은 아래 "작업자 실행기 진입점", 결과 폴더 준비의 98은 아래 "결과 보관 폴더 준비".
+- **종료 코드:** 64는 역할을 고르지 않음, 69는 자리 진입점(지금 쓰는 역할 없음). 감독의 91~97·99·100은 아래 "감독 진입점", 실행기의 81~89, 대리의 75~82, 대리 설치의 90~93은 아래 "작업자 실행기 진입점"(세션 실행기의 81~83·88·89는 같은 뜻, 아래 "세션 실행기 진입점"), 결과 폴더 준비의 98은 아래 "결과 보관 폴더 준비".
 - **사용자와 파일시스템:** 비root uid·gid 65532. 루트 파일시스템은 읽기 전용 전제이고, 쓰기는 파드가 역할마다 붙인 볼륨에서만 된다: 감독 컨테이너, 장부 초기화 일회성 파드, 작업자 실행기 제어 컨테이너의 `/tmp`(emptyDir. init 컨테이너에는 붙이지 않으므로 대리 설치·결과 폴더 준비 진입점은 `/tmp`를 쓰지 않는다), 작업자 실행기 파드 init 컨테이너의 `/opt/olive-agent`(emptyDir `agent-bin`, 대리 설치 대상. 역할 컨테이너에는 읽기 전용)와 `/opt/olive-generation`(제어 전용 볼륨, init이 세대 표식을 쓴다. 아래 "회복"), 작업자 실행기 제어 컨테이너의 저장소 폴더(`OLIVE_STORE_DIR`, 실행기마다의 PVC 아래)와 링크 폴더(`OLIVE_AGENT_SOCKET`이 든 emptyDir, 제어가 대리 소켓 파일을 만든다. 역할 컨테이너에는 읽기 전용), 감독의 장부 폴더(`OLIVE_LEDGER_DIR`, PVC. SQLite 장부를 쓴다)와 결과 보관 폴더(`OLIVE_RESULT_DIR`, 감독 uid 소유·0700. 감독 파드의 init 컨테이너가 같은 PVC를 붙여 맞춘다).
 - **포트:** 이미지에 듣는 포트를 적지 않는다(`EXPOSE`·`PORT` 없음). 실행기는 TCP 포트를 듣지 않는다. 듣는 곳은 역할 컨테이너의 대리가 붙는 경로 유닉스 소켓 하나(`src/executor/agent-listener.ts`, D-102)뿐이고 abstract 소켓도 쓰지 않는다.
 - **들이지 않는 것:** hc 실행 파일, `/etc/claude-code`(관리 설정), 모델 CLI. 앞의 둘은 빌드가 확인한다.
@@ -60,7 +60,7 @@ bun run check   # 타입 검사
 bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단계와 같은 명령)
 ```
 
-`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 다섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`).
+`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 여섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기(`session/`).
 
 **`bun test`가 아니라 `bun run test`다.** `bun test`는 시험이 0개인 파일(빈 파일, 블록 주석으로 감싼 파일)을 결과에서 빼고 0으로 끝난다. `bun run test`는 `test/run.ts`를 돌린다. 이것이 `bun test --reporter=junit`의 결과 파일을 읽어 다음이면 실패한다.
 
@@ -108,6 +108,7 @@ src/main/
 ├── result-dir-init.ts # 결과 보관 폴더 준비 진입점(D-177): 감독 파드 init 컨테이너에서 결과 폴더를 이 uid 소유·0700으로 맞춘다(감독과 같은 환경 이름 하나만 읽는다)
 ├── admin.ts        # 감독 관리 진입점: 감독 컨테이너에서 kubectl exec로 status(관리 소켓에 붙는다, 환경을 읽지 않고 듣지 않는다)
 ├── executor.ts     # 작업자 실행기(제어 컨테이너) 진입점: 환경 → 조립(src/executor/runtime.ts)
+├── session-executor.ts # 세션 실행기(세션 파드 제어 컨테이너) 진입점: 환경 → 조립(src/session/runtime.ts)
 ├── role-agent.ts   # 역할 컨테이너의 대리 진입점: 환경 → prepare → 제어 소켓에 붙음
 ├── agent-install.ts # init 컨테이너의 대리 설치(이미지의 대리 → 공유 볼륨)와 새 세대 표식(환경을 읽지 않는다)
 ├── no-role.ts      # 이미지 기본 명령: 역할을 고르지 않으면 실패
@@ -118,11 +119,12 @@ src/executor/       # 작업자 실행기의 핵심(환경을 읽지 않는다. 
 ├── runtime.ts      # 기동 조립: 재료 → 저장소 → worker → (회복 대조) → 대리 hello → recover → 감독 소켓 하나, 붙은 뒤 잠금이면 회복 요청과 94
 ├── store.ts        # 지속 상태: 저장소 ID, 정지 세대, nonce, 실행 상태와 사건의 전이(commit), 연산별 저장 장애, 장부 대조와 표식, 회복 요청
 ├── worker.ts       # 지시 처리, 효과 직전 확인, 영수증·결과 보고, 재시작 뒤 대조
-├── link.ts         # 연결 하나의 수명: 정지 세대 맞춤 → hello → 재전송
+├── link.ts         # 연결 하나의 수명: 정지 세대 맞춤 → hello → 재전송(맞은편은 LinkPeer: 작업자·세션 실행기)
 ├── profile.ts      # 역할 프로필, 허용 목록 환경, 자격 digest 대조
 ├── launcher.ts     # 역할 프로그램 띄우기(띄우는 곳은 여기 하나)
 ├── containment.ts  # 실제 전체 신호 능력을 만드는 제품 입구(PidSpace.record 한 자리)
 └── containment-core.ts # PID 공간의 스캔·종료·세기 알고리즘(신호 능력을 스스로 만들지 않는다)
+src/session/        # 세션 실행기의 뼈대(환경을 읽지 않는다): 설정(config.ts), LinkPeer 구현(peer.ts), 기동 조립(runtime.ts)
 src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tmp/olive-admin.sock, 0600)의 읽기 전용 상태 조회와 시험 작업 넣기(시험 값에서만), 설명은 아래 "감독 관리 통로"
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
@@ -329,6 +331,30 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
     - **`pod_uid`가 없는 의도**(이 칸을 쓰기 전의 판이 적은 것)는 어느 파드에서 적혔는지 몰라 이 길을 쓰지 않고 대리에게 묻는다.
     - **전제:** UID가 바뀐 것은 새 파드 객체가 생겼다는 사실이지 옛 컨테이너가 끝났다는 증거가 아니다. 두 파드가 겹치지 않는 교체(위 "회복"의 `Recreate`·replicas 0·1, 옛 파드의 끝을 확인한 뒤 1)에 기댄다.
   - **확인하지 않은 것(VM):** 역할 컨테이너가 `/dev/shm`·`/dev/termination-log` 같은 `/tmp` 밖 자리에 쓸 수 있는지(쓸 수 있으면 정리 범위 밖에 남는다), 실제 역할 이미지에서 대리가 뜰 때 `/tmp`에 아무것도 쓰지 않는지(쓰면 첫 실행부터 `space_not_clean`).
+
+## 세션 실행기 진입점
+
+세션 파드의 제어 컨테이너는 `bun src/main/session-executor.ts`다. 지금은 뼈대다: 감독에 먼저 붙어(D-55) 정지 세대를 맞추고 `executor/session/<인스턴스>/<저장소 ID>` 이름으로 인사한 뒤, 받은 지시는 기록 한 줄(`지시를 받았고 처리하지 않는다(<동작>, 요청 <request_id>)`)만 남기고 처리하지 않는다. 영수증·보고를 내지 않고, 자격 값 틀은 받는 즉시 0으로 채워 버린다. 이 진입점을 띄우는 차트는 없다. 환경을 읽는 곳은 이 파일 하나이고(`test/entrypoints.test.ts`), 조립(`src/session/runtime.ts`)과 `src/session/`은 환경을 읽지 않고 프로세스를 띄우지 않으며 듣지 않는다(`test/executor/static.test.ts`).
+
+맞춤·인사·재전송의 차례는 작업자 실행기와 같은 `ExecutorLink`(`src/executor/link.ts`)가 정하고, 세션 쪽은 그 맞은편 `LinkPeer`를 `src/session/peer.ts`에서 구현한다. 다시 붙기 정책(1초에서 두 배씩, 최대 15초, D-197)·수신 상한·tick·멈춤 상한은 작업자 진입점(`src/main/executor.ts`의 `RECONNECT`·`RECEIVE`·`TIMING`)에서, 종료 코드는 `src/executor/runtime.ts`의 `EXECUTOR_EXIT`에서 가져온다. 저장소는 작업자와 같은 `ExecutorStore`(저장소 ID·정지 세대·nonce)를 `OLIVE_STORE_DIR`에 연다.
+
+### 기동 순서와 종료 코드
+
+1. 환경 읽기(`src/session/config.ts`의 `sessionSettingsFromEnv`). 없거나 빈 값이거나 틀리면 **81**, 그 이름 하나를 찍는다. 인스턴스는 `executor/session/<인스턴스>/<저장소 ID>`의 칸(계약의 `parsePrincipal`), 두 revision은 v1 revision 꼴, 주소·감독 DNS 이름·감독 URI는 작업자 진입점과 같은 규칙이다.
+2. 재료 읽기: 효과 서명 개인 키(Ed25519 PEM), 감독 공개 키(Ed25519, 공개 형식 PEM만), TLS 인증서·키·신뢰 묶음. **82**.
+3. 저장소 열기. **83**. 2·3에는 작업자와 달리 기다림 상한이 없다.
+4. `SessionPeer`(이름은 저장소 ID로 만든다. 꼴이 틀리면 **84**), `ExecutorLink` 하나, TLS 클라이언트, 감독 소켓 하나 `start`. 클라이언트(재료)나 소켓(정책)을 만들지 못하면 **88**. TLS 재료를 다시 읽지 않고(D-210), 미리 다시 붙기(D-209)도 하지 않는다: 감독 인증서의 만료 정각에만 닫는다.
+5. `link.tick`을 1초마다 부른다. 붙은 뒤 지시 처리가 던지거나 tick이 던지거나 다음 tick·다시 붙기 타이머를 걸지 못하면 **89**.
+6. SIGTERM·SIGINT면 **0**. 기동을 마친 뒤면 소켓 `stop()`을 기다린 뒤(상한 10초) TLS 클라이언트를 닫는다.
+
+### 환경
+
+빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 81이다. 파일 이름(`tls.crt`·`tls.key`·`ca-bundle.pem`·`supervisor-signing.pub`)은 작업자 실행기와 같다.
+
+| 이름 | 뜻 | 없을 때 |
+|---|---|---|
+| `OLIVE_INSTANCE`·`OLIVE_POLICY_REVISION`·`OLIVE_SUPERVISOR_ADDR`·`OLIVE_SUPERVISOR_SERVER_NAME`·`OLIVE_SUPERVISOR_URI`·`OLIVE_STORE_DIR`·`OLIVE_TLS_DIR`·`OLIVE_TRUST_DIR`·`OLIVE_SIGNING_KEY_FILE` | 작업자 실행기 진입점의 같은 이름과 같은 뜻 | 81(파일이 없으면 82) |
+| `OLIVE_PROFILE_REVISION` | 인사의 `profile_revision`(세션 실행기에는 역할 프로필 파일이 없다) | 81 |
 
 ## 감독 진입점
 

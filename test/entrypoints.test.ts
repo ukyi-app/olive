@@ -227,6 +227,14 @@ test("entrypoints: executor는 환경이 없으면 첫 이름을 한 줄 찍고 
   expect(result.stderr.toString()).toBe(`olive executor ${pkg.version}: 환경 OLIVE_ROLE이(가) 없다\n`);
 });
 
+// 세션 실행기 진입점은 환경이 없으면 감독에 붙기 전에 작업자 실행기와 같은 81로 끝난다. 환경마다의 경우는 test/session/config.test.ts가 본다.
+test("entrypoints: session-executor는 환경이 없으면 첫 이름을 한 줄 찍고 81로 끝난다", () => {
+  const result = run("src/main/session-executor.ts");
+  expect(result.exitCode).toBe(81);
+  expect(result.stdout.toString()).toBe("");
+  expect(result.stderr.toString()).toBe(`olive session-executor ${pkg.version}: 환경 OLIVE_INSTANCE이(가) 없다\n`);
+});
+
 // 대리 진입점(역할 컨테이너의 PID 1)은 링크 소켓 경로가 없으면 무엇도 하기 전에 81로 끝난다.
 test("entrypoints: role-agent는 OLIVE_AGENT_SOCKET이 없으면 한 줄 찍고 81로 끝난다", () => {
   const result = run("src/main/role-agent.ts");
@@ -328,9 +336,9 @@ test("entrypoints: 결과 폴더 준비 진입점에서 닿는 코드에 듣는 
   expect(files.size).toBe(1);
 });
 
-// 환경을 읽는 곳은 다섯 진입점뿐이다(장부 초기화와 결과 폴더 준비는 감독과 같은 이름 하나씩만 읽는다). 조립(src/executor/runtime.ts, src/supervisor/runtime/boot.ts)과 핵심(src/executor/, src/agent/,
+// 환경을 읽는 곳은 여섯 진입점뿐이다(장부 초기화와 결과 폴더 준비는 감독과 같은 이름 하나씩만 읽는다). 조립(src/executor/runtime.ts, src/supervisor/runtime/boot.ts)과 핵심(src/executor/, src/agent/,
 // src/supervisor/)은 값으로만 받는다.
-test("entrypoints: src/에서 환경을 읽는 파일은 src/main/executor.ts·src/main/ledger-init.ts·src/main/result-dir-init.ts·src/main/role-agent.ts·src/main/supervisor.ts 다섯뿐이다", async () => {
+test("entrypoints: src/에서 환경을 읽는 파일은 src/main/executor.ts·src/main/ledger-init.ts·src/main/result-dir-init.ts·src/main/role-agent.ts·src/main/session-executor.ts·src/main/supervisor.ts 여섯뿐이다", async () => {
   const readsEnv = /\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/;
   // 대조군: 세 꼴을 모두 잡고, 주석 줄은 빼고 본다(아래 필터).
   expect(["process.env.PORT", "Bun.env.PORT", "import.meta.env.PORT"].every((sample) => readsEnv.test(sample))).toBe(true);
@@ -342,7 +350,14 @@ test("entrypoints: src/에서 환경을 읽는 파일은 src/main/executor.ts·s
       .join("\n");
     if (readsEnv.test(code)) found.push(file);
   }
-  expect(found).toEqual(["src/main/executor.ts", "src/main/ledger-init.ts", "src/main/result-dir-init.ts", "src/main/role-agent.ts", "src/main/supervisor.ts"]);
+  expect(found).toEqual([
+    "src/main/executor.ts",
+    "src/main/ledger-init.ts",
+    "src/main/result-dir-init.ts",
+    "src/main/role-agent.ts",
+    "src/main/session-executor.ts",
+    "src/main/supervisor.ts",
+  ]);
 });
 
 // 감독이 듣는 TCP는 실행기를 받는 연결 서버 하나(tls-server.ts)뿐이다. 감독 진입점에서 닿는 로컬 모듈 전체를 본다.
