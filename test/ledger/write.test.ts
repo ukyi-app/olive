@@ -140,21 +140,28 @@ test("R15 증거: 영수증이 가리키는 지시와 쓴 허가는 저장 뒤 �
 });
 
 test("R16 세션: 인계 참조는 저장소가 낸 불투명 ID만 받고 digest와 짝을 이룬다", () => {
-  const ledger = ready(open(tempPath()));
+  const path = tempPath();
+  const ledger = ready(open(path));
   const run = must(ledger.admitRun(session())).run;
   const marker = digest("marker");
   const check = id();
   must(ledger.applyRuleCheck({ reportId: check, outcome: "rule_present", firstMarkerDigest: digest("m0"), restartedMarkerDigest: marker, startPermitId: id(), checkedAt: NOW, bodyDigest: digest("rc"), now: NOW }, S));
-  const input = { runId: run.runId, requestId: id(), stopGeneration: 0, now: NOW, sessionId: id(), generationMarkerDigest: marker, takeoverReceiptId: null, ruleCheckId: check };
+  const sessionId = id();
+  const input = { runId: run.runId, requestId: id(), stopGeneration: 0, now: NOW, sessionId, generationMarkerDigest: marker, takeoverReceiptId: null, ruleCheckId: check };
   for (const handoffRef of ["https://user:secret@store.example/handoff/1", "s3://bucket/handoff", "user:secret@host/x", "handoffs/not-a-uuid"]) {
     expect(() => ledger.startSession({ ...input, handoffRef, handoffDigest: digest("handoff") }), handoffRef).toThrow(LedgerInputError);
   }
   expect(() => ledger.startSession({ ...input, handoffRef: `handoffs/${id()}`, handoffDigest: null })).toThrow(LedgerInputError);
   expect(() => ledger.startSession({ ...input, handoffRef: null, handoffDigest: digest("handoff") })).toThrow(LedgerInputError);
   expect(ledger.getRun(run.runId)).toMatchObject({ value: { state: "queued" } });
-  // 꼴이 맞는 입력도 세션 시작이 닫혀 있어 시작하지 않는다.
-  expect(ledger.startSession({ ...input, handoffRef: `handoffs/${id()}`, handoffDigest: digest("handoff") })).toEqual({ ok: false, reason: "session_start_closed" });
-  expect(ledger.getRun(run.runId)).toMatchObject({ value: { state: "queued" } });
+  // 꼴이 맞는 참조는 받고 세션 줄에 그 참조·digest를 그대로 적는다.
+  const handoffRef = `handoffs/${id()}`;
+  must(ledger.startSession({ ...input, handoffRef, handoffDigest: digest("handoff") }));
+  expect(ledger.getRun(run.runId)).toMatchObject({ value: { state: "preparing" } });
+  ledger.close();
+  const raw = new Database(path);
+  expect(raw.query("SELECT handoff_ref, handoff_digest FROM sessions WHERE session_id = ?").get(sessionId)).toEqual({ handoff_ref: handoffRef, handoff_digest: digest("handoff") });
+  raw.close();
 });
 
 test("쓰기: 허용되지 않은 상태 전이는 거절(코드와 장부의 트리거 둘 다)", () => {
@@ -421,7 +428,7 @@ test("쓰기: 장부의 정수는 안전 정수다(쓰기 함수와 STRICT 열)"
   raw.close();
 });
 
-test("세션: 인수와 규칙 확인은 어느 순서로 와도 적기만 하고, 앞 세션을 끝내거나 다음 세션을 시작하지 않으며 같은 허가의 다른 인수는 받지 않는다", () => {
+test("세션: 인수와 규칙 확인은 어느 순서로 와도 적기만 하고, 시작하지 않은 앞 실행의 인수로는 앞 세션을 끝내거나 다음 세션을 시작하지 않으며 같은 허가의 다른 인수는 받지 않는다", () => {
   const ledger = ready(open(tempPath()));
   const s1 = must(ledger.admitRun(session())).run;
   const s2 = must(ledger.admitRun(session())).run;
@@ -438,9 +445,16 @@ test("세션: 인수와 규칙 확인은 어느 순서로 와도 적기만 하�
   expect(ledger.sessionEvidence({ executorId: SESSION_EXECUTOR, previousRunId: s1.runId })).toMatchObject({ known: true, value: { takeovers: [{ receiptId: takeover.receiptId }] } });
   expect(state(ledger, s1.runId)).toBe("queued");
   expect(ledger.slotFree("session")).toEqual({ known: true, value: true });
-  // 표식·허가·규칙 확인이 모두 맞아도 다음 세션은 시작하지 않는다.
-  expect(ledger.startSession({ ...base, runId: s2.runId, requestId: id(), sessionId: id(), generationMarkerDigest: marker, takeoverReceiptId: takeover.receiptId, ruleCheckId: check })).toEqual({ ok: false, reason: "session_start_closed" });
+  // 표식·허가·규칙 확인이 맞아도 같은 실행기의 대기 세션 실행이 둘이면 시작하지 않는다.
+  const opening = { ...base, runId: s2.runId, requestId: id(), sessionId: id(), generationMarkerDigest: marker, takeoverReceiptId: takeover.receiptId, ruleCheckId: check };
+  expect(ledger.startSession(opening)).toEqual({ ok: false, reason: "session_candidate_ambiguous" });
   expect(state(ledger, s2.runId)).toBe("queued");
+  // 대기 실행이 하나가 돼도, 인수의 앞 실행(s1)은 세션 줄이 없는(시작한 적 없는) 실행이라 그 인수를 소비하지 않는다.
+  const cancelled = must(ledger.recordStopInstruction({ runId: s1.runId, requestId: id(), action: "session_stop", stopGeneration: 0, now: NOW }));
+  expect(cancelled.run.state).toBe("not_started");
+  expect(ledger.startSession(opening)).toEqual({ ok: false, reason: "takeover_not_latest" });
+  expect(state(ledger, s2.runId)).toBe("queued");
+  expect(ledger.slotFree("session")).toEqual({ known: true, value: true });
   // 이미 적힌 허가를 실은 다른 인수 영수증은 받지 않는다.
   const reused = { ...takeover, receiptId: id(), previousRunId: s2.runId, newGenerationMarkerDigest: digest("marker-3"), bodyDigest: digest("tk3") };
   expect(ledger.applyReceipt(reused, from(s2))).toEqual({ ok: false, reason: "permit_used" });

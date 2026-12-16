@@ -100,7 +100,7 @@ test("처리된 입력의 취소가 실행에서 보임", () => {
   const requestId = enqueue(first, "admin-dm", NOW);
   const runId = must(first.admitRun(worker({ inputRequestId: requestId }))).run.runId;
   must(first.startRun({ runId, requestId: id(), stopGeneration: 0, now: NOW }));
-  // 세션 줄은 지금의 공개 쓰기로 만들 수 없다(startSession이 닫혀 있다). 처리 위치를 올리려고 규칙 확인과 세션 실행을 API로 적고
+  // 처리 위치만 보는 시험이라 세션 시작의 증거(재시작 뒤 표식·허가)를 다 만들지 않는다. 규칙 확인과 세션 실행을 API로 적고
   // 세션 줄 하나만 파일에 직접 넣는다.
   const check = id();
   must(

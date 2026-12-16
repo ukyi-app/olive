@@ -1,4 +1,4 @@
-// 파일 소유권, 실행 ID의 퇴역, 닫힌 세션 시작, 5단계의 한 시각, 증거 행의 보호를 경계 순서로 만든다.
+// 파일 소유권, 실행 ID의 퇴역, 세션 시작의 증거 소비, 5단계의 한 시각, 증거 행의 보호를 경계 순서로 만든다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { existsSync, linkSync, lstatSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
@@ -134,14 +134,16 @@ function takeoverOf(previousRunId: string, marker: string, permit: string) {
   return { action: "receipt_session_takeover" as const, receiptId, previousRunId, newGenerationMarkerDigest: marker, startPermitId: permit, takenOverAt: NOW, bodyDigest: digest(`tk:${receiptId}`), now: NOW };
 }
 
-// 앞 세션을 열고(열 수 있으면) 종료를 지시한 뒤, 다음 세대의 인수와 규칙 확인을 받아 적는다.
-function handover(ledger: Ledger) {
+// 첫 세션을 열고 종료를 지시한 뒤(앞 세션은 stopping), 다음 세대의 인수와 규칙 확인을 받아 적는다. admitNext면 인수를 받기 전에
+// 같은 실행기의 다음 세션 실행 하나를 접수해 둔다(첫 세션을 연 뒤라 그 시작의 후보를 흐리지 않는다).
+function handover(ledger: Ledger, admitNext = false) {
   const previous = must(ledger.admitRun(session())).run;
   const firstMarker = digest("marker-first");
   const firstCheck = ruleCheck(firstMarker, id());
   must(ledger.applyRuleCheck(firstCheck, { sender: SESSION }));
-  ledger.startSession({ ...opening, runId: previous.runId, requestId: id(), sessionId: id(), generationMarkerDigest: firstMarker, takeoverReceiptId: null, ruleCheckId: firstCheck.reportId });
-  must(ledger.recordStopInstruction({ runId: previous.runId, requestId: id(), action: "session_stop", stopGeneration: 0, now: NOW }));
+  must(ledger.startSession({ ...opening, runId: previous.runId, requestId: id(), sessionId: id(), generationMarkerDigest: firstMarker, takeoverReceiptId: null, ruleCheckId: firstCheck.reportId }));
+  must(ledger.recordStopInstruction({ runId: previous.runId, requestId: id(), action: "session_stop", stopGeneration: 0, now: NOW, reason: "daily_rotation" }));
+  const next = admitNext ? must(ledger.admitRun(session())).run : null;
   const marker = digest("marker-next");
   const permit = id();
   const takeover = takeoverOf(previous.runId, marker, permit);
@@ -149,44 +151,64 @@ function handover(ledger: Ledger) {
   must(ledger.applyReceipt(takeover, { sender: SESSION, runGeneration: previous.runGeneration }));
   must(ledger.applyRuleCheck(check, { sender: SESSION }));
   const startInput = { ...opening, requestId: id(), sessionId: id(), generationMarkerDigest: marker, takeoverReceiptId: takeover.receiptId, ruleCheckId: check.reportId };
-  return { previous, takeover, check, startInput };
+  return { previous, next, takeover, check, startInput };
 }
 
 test("G03 세션: 인수를 받은 뒤 접수한 같은 실행기의 다른 실행은 그 인수로 자격 참조를 받지 못한다", () => {
   const ledger = ready(open(tempPath()));
-  must(ledger.admitRun(session()));
-  const { startInput } = handover(ledger);
+  const { previous, next, startInput } = handover(ledger, true);
   const credential = { account: "acct-c", method: "api_key", revision: "cred-9", digest: digest("other credential") };
   const late = must(ledger.admitRun(session({ credential }))).run;
-  expect(ledger.startSession({ ...startInput, runId: late.runId })).toEqual({ ok: false, reason: "session_start_closed" });
+  // 인수에는 다음 실행 ID가 없다. 대기 실행이 둘이면 늦게 접수한 쪽도, 먼저 접수한 쪽도 그 인수로 시작하지 않는다.
+  expect(ledger.startSession({ ...startInput, runId: late.runId })).toEqual({ ok: false, reason: "session_candidate_ambiguous" });
+  expect(ledger.startSession({ ...startInput, runId: (next as { runId: string }).runId })).toEqual({ ok: false, reason: "session_candidate_ambiguous" });
   expect(stateOf(ledger, late.runId)).toBe("queued");
+  expect(stateOf(ledger, previous.runId)).toBe("stopping");
+  expect((ledger.getRun(previous.runId) as { value: { stopReceiptId: string | null } }).value.stopReceiptId).toBeNull();
 });
 
-test("G04 세션: 인수를 ack한 뒤 재시작해도 그 증거로 다음 세션의 자격 참조를 내지 않는다", async () => {
+test("G04 세션: 인수를 ack한 뒤 재시작해도 증거만으로 앞 세션을 끝내지 않고, 다시 대조한 시작 한 번만 자격 참조를 낸다", async () => {
   const path = tempPath();
   let ledger = ready(open(path));
-  const next = must(ledger.admitRun(session())).run;
-  const { startInput } = handover(ledger);
+  const { previous, next, takeover, startInput } = handover(ledger, true);
+  const nextRun = next as { runId: string };
   ledger.close();
   ledger = open(path);
   await restore(ledger);
-  expect(ledger.startSession({ ...startInput, runId: next.runId })).toEqual({ ok: false, reason: "session_start_closed" });
-  expect(stateOf(ledger, next.runId)).toBe("queued");
+  // 다시 연 것만으로 증거를 소비하지 않는다.
+  expect(stateOf(ledger, nextRun.runId)).toBe("queued");
+  expect((ledger.getRun(previous.runId) as { value: { stopReceiptId: string | null } }).value.stopReceiptId).toBeNull();
+  // 재시작 뒤에도 표식을 다시 대조한다.
+  expect(ledger.startSession({ ...startInput, runId: nextRun.runId, generationMarkerDigest: digest("marker-other") })).toEqual({ ok: false, reason: "marker_mismatch" });
+  expect(stateOf(ledger, nextRun.runId)).toBe("queued");
+  const started = must(ledger.startSession({ ...startInput, runId: nextRun.runId }));
+  expect(started.credential).toEqual(session().credential);
+  expect(stateOf(ledger, previous.runId)).toBe("finalized");
+  expect((ledger.getRun(previous.runId) as { value: { stopReceiptId: string | null } }).value.stopReceiptId).toBe(takeover.receiptId);
+  // 같은 시작을 다시 불러도, 그 뒤 접수한 실행에 같은 인수를 써도 자격 참조가 다시 나오지 않는다.
+  expect(ledger.startSession({ ...startInput, runId: nextRun.runId })).toEqual({ ok: false, reason: "transition_denied" });
+  const later = must(ledger.admitRun(session())).run;
+  expect(ledger.startSession({ ...startInput, runId: later.runId, requestId: id(), sessionId: id() })).toEqual({ ok: false, reason: "takeover_used" });
+  expect(stateOf(ledger, later.runId)).toBe("queued");
 });
 
-test("G04 세션: 앞 세션이 없는 첫 세션의 시작도 닫혀 있고 슬롯과 지시를 남기지 않는다", () => {
+test("G04 세션: 앞 세션이 없는 첫 세션은 맞는 규칙 확인으로만 시작하고, 거절은 슬롯과 지시를 남기지 않으며 시작은 지시·허가 사용을 하나씩 남긴다", () => {
   const path = tempPath();
   const ledger = ready(open(path));
   const run = must(ledger.admitRun(session())).run;
   const marker = digest("marker");
-  const check = ruleCheck(marker, id());
+  const permit = id();
+  const check = ruleCheck(marker, permit);
   must(ledger.applyRuleCheck(check, { sender: SESSION }));
-  expect(ledger.startSession({ ...opening, runId: run.runId, requestId: id(), sessionId: id(), generationMarkerDigest: marker, takeoverReceiptId: null, ruleCheckId: check.reportId })).toEqual({ ok: false, reason: "session_start_closed" });
+  const input = { ...opening, runId: run.runId, requestId: id(), sessionId: id(), generationMarkerDigest: marker, takeoverReceiptId: null, ruleCheckId: check.reportId };
+  expect(ledger.startSession({ ...input, generationMarkerDigest: digest("marker-other") })).toEqual({ ok: false, reason: "marker_mismatch" });
   expect(ledger.slotFree("session")).toEqual({ known: true, value: true });
+  must(ledger.startSession(input));
+  expect(ledger.slotFree("session")).toEqual({ known: true, value: false });
   ledger.close();
   const raw = new Database(path);
-  expect(raw.query("SELECT COUNT(*) AS n FROM instructions").get()).toEqual({ n: 0 });
-  expect(raw.query("SELECT COUNT(*) AS n FROM start_permit_uses").get()).toEqual({ n: 0 });
+  expect(raw.query("SELECT run_id, action FROM instructions").all()).toEqual([{ run_id: run.runId, action: "session_start" }]);
+  expect(raw.query("SELECT start_permit_id, run_id FROM start_permit_uses").all()).toEqual([{ start_permit_id: permit, run_id: run.runId }]);
   raw.close();
 });
 

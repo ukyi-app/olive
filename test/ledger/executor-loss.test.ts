@@ -1,5 +1,5 @@
 // 운영 중 실행기 하나의 연결 상실(markLostFor). 실제 장부 파일에 적고, 옮긴 뒤의 수명은 공개 읽기로 조립한 입력으로 실제 판단(nextIntent)을 불러 본다.
-// 작업자 슬롯은 하나뿐이고 세션 시작(startSession)은 닫혀 있어서, 다른 실행기의 진행 중 실행은 세션 줄을 장부 파일에서 직접 preparing으로 올려 만든다.
+// 작업자 슬롯은 하나뿐이어서 다른 실행기의 진행 중 실행은 세션 실행으로 만든다. 세션 시작의 증거를 만들지 않으려고 그 줄을 장부 파일에서 직접 preparing으로 올린다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { limits } from "../../src/contract/v1/index.ts";
