@@ -7,9 +7,12 @@
 // 문맥(세션 ID·세대, 그 세션에 건넨 현관 입력의 job_id, 호출 ID)은 세션 포트로만 받는다. 세션 계약(O09) 전의 포트는 CLOSED_REPLY_SESSION이고
 // 늘 모름이라, 그 포트로 만든 처리기는 장부를 한 번도 부르지 않고 unknown으로 답한다.
 //
-// 순서: 문맥 → 정지 → 인자 → 살아 있는 세션 → 처리 중인 입력 → 답 글 내부 연산(reply-candidates.ts). 틀리는 방향은 늘 닫는 쪽이다.
+// 순서: 문맥 → 정지 → 살아 있는 세션 → 처리 중인 입력(admit) → 인자 → 답 글 내부 연산(reply-candidates.ts). 틀리는 방향은 늘 닫는 쪽이다.
 // - 포트가 모르거나 던지거나 꼴 밖의 값을 내면 unknown이다. 빈 성공으로 바꾸지 않는다.
 // - 정지 중과 정지를 모를 때는 문맥만으로 거절해 장부를 부르지 않는다(§4 공통 "정지 중에는 모든 새 호출을 거절").
+// - 다시 내기 루프(follow)의 처음 걸음(fresh)은 장부에 새 등록을 낼 수 있는 걸음이라 call과 같은 admit을 그 시점에 다시 거친다. 첫 호출이
+//   장부 모름으로 끝난 뒤 세션이 바뀌었거나 정지됐으면 새로 등록하지 않고 멈춘다(halt). 등록이 있는 걸음(같은 job_id로 묻기, 같은 본문
+//   다시 내기)은 다시 거치지 않는다: 내부 연산이 등록의 세대·입력을 싣기 직전에 다시 본다.
 // - 같은 호출 ID의 같은 결과는 내부 연산의 호출 키(생산자 tool, 키 = 호출 ID)가 지킨다: 장부 등록이 있으면 새 job_id를 만들지 않고 같은
 //   작업을 묻는다. 같은 호출 ID에 다른 텍스트는 retry_conflict다.
 // 송신기를 잇는 값(gate·current·now·random)은 내부 연산의 의존(ReplyDeps)으로 받는다. gate는 링크의 authority와 같은 조립의 접수 문이어야
@@ -75,6 +78,8 @@ export const REPLY_TOOL_REFUSALS = [
   "too_large",
   // 입력이 닫혔다(취소·잊음·만료, 또는 이 현관의 queued 입력이 아님).
   "input_closed",
+  // 현관이 답 글을 받고 올리지 않기로 확정했다(job_status confirmed, 결과 outcome refused). 같은 호출 ID로 다시 불러도 같은 답이다.
+  "front_door_refused",
   // 같은 호출 ID에 다른 입력·텍스트.
   "retry_conflict",
   // 이미 등록된 작업을 다시 내지 않았다(정지·풀기로 세대가 바뀜, 보관된 답 글을 줄 수 없음).
@@ -83,16 +88,19 @@ export const REPLY_TOOL_REFUSALS = [
 ] as const;
 export type ReplyToolRefusal = (typeof REPLY_TOOL_REFUSALS)[number];
 
-// ok는 현관이 그 job_id를 받았다는 답이다(confirmed: 확정, pending: 받았고 확정 전). 그 밖(싣지 못함, 답 없음, 현관이 모름)은 unknown이고
-// 같은 호출 ID로 다시 부르면 같은 작업을 묻는다.
+// ok는 현관이 그 job_id를 받았다는 답이다(confirmed: 올렸다고 확정(결과 posted), pending: 받았고 확정 전). 현관이 올리지 않기로 확정한 것은
+// front_door_refused 거절이다. 그 밖(싣지 못함, 답 없음, 현관이 모름, 계약 밖의 결과 꼴)은 unknown이고 같은 호출 ID로 다시 부르면 같은
+// 작업을 묻는다.
 export type ReplyToolAnswer =
   | { readonly outcome: "ok"; readonly tool: typeof REQUEST_REPLY; readonly job_id: string; readonly delivery: "confirmed" | "pending" }
   | { readonly outcome: "refused"; readonly tool: typeof REQUEST_REPLY; readonly reason: ReplyToolRefusal; readonly field: string | null }
   | { readonly outcome: "unknown"; readonly tool: typeof REQUEST_REPLY };
 
-// 한 호출의 결과. answer는 모델에게 주는 값, outcome·request는 다시 내기 루프(follow)에 넘기는 값이다(내부 연산을 부르지 않았으면 null).
+// 한 호출의 결과. answer는 모델에게 주는 값, handle·outcome·request는 다시 내기 루프(follow)에 넘기는 값이다(내부 연산을 부르지 않았으면
+// outcome·request는 null). handle은 call이 받은 호출 그대로이고 follow가 문맥을 다시 읽는 데 쓴다.
 export interface ReplyToolResult {
   readonly answer: ReplyToolAnswer;
+  readonly handle: unknown;
   readonly outcome: ReplyOutcome | null;
   readonly request: ReplyRequest | null;
 }
@@ -113,7 +121,8 @@ const matches = (value: unknown, pattern: RegExp): value is string => typeof val
 const isGeneration = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
 const UNKNOWN = { outcome: "unknown", tool: REQUEST_REPLY } as const;
-const refuse = (reason: ReplyToolRefusal, field: string | null = null): ReplyToolAnswer => ({ outcome: "refused", tool: REQUEST_REPLY, reason, field });
+const refuseOnly = (reason: ReplyToolRefusal, field: string | null = null) => ({ outcome: "refused", tool: REQUEST_REPLY, reason, field }) as const;
+const refuse = (reason: ReplyToolRefusal, field: string | null = null): ReplyToolAnswer => refuseOnly(reason, field);
 
 // 포트 호출 하나. 던지거나 Answer 꼴이 아니면 모름(undefined)이다.
 function ask<T>(call: () => Answer<T>): { value: T } | undefined {
@@ -154,9 +163,16 @@ function toAnswer(outcome: ReplyOutcome): ReplyToolAnswer {
       return outcome.reason === "conflict" ? refuse("retry_conflict") : UNKNOWN;
     case "not_sent":
       return outcome.reason === "input_closed" ? refuse("input_closed") : UNKNOWN;
-    case "answered":
-      if (outcome.status.state === "unknown") return UNKNOWN;
-      return { outcome: "ok", tool: REQUEST_REPLY, job_id: outcome.attempt.job.job_id, delivery: outcome.status.state };
+    case "answered": {
+      const ok = (delivery: "confirmed" | "pending"): ReplyToolAnswer => ({ outcome: "ok", tool: REQUEST_REPLY, job_id: outcome.attempt.job.job_id, delivery });
+      if (outcome.status.state === "pending") return ok("pending");
+      if (outcome.status.state !== "confirmed") return UNKNOWN;
+      // 결과 꼴은 계약의 ReplyResult(src/contract/v2/effects.ts)다. 링크가 이미 계약 파서로 읽었지만 여기서도 posted만 성공으로 본다.
+      const result: unknown = outcome.status.result;
+      if (isPlainObject(result) && result.outcome === "posted") return ok("confirmed");
+      if (isPlainObject(result) && result.outcome === "refused") return refuse("front_door_refused");
+      return UNKNOWN;
+    }
     default:
       return UNKNOWN;
   }
@@ -169,31 +185,43 @@ function toRetry(outcome: ReplyOutcome): RetryInput {
   return outcome;
 }
 
+// 이 호출이 지금 새 답 글을 낼 수 있는지 본다: 문맥 → 정지 → 살아 있는 세션 → 처리 중인 입력. 장부를 부르지 않는다. call과 follow의 처음
+// 걸음이 같이 쓴다.
+type NotAdmitted = Extract<ReplyToolAnswer, { outcome: "refused" | "unknown" }>;
+type Admission = { readonly ctx: ReplyCallContext } | { readonly refused: NotAdmitted };
+
+function admit(ports: ReplyToolPorts, handle: unknown): Admission {
+  const no = (answer: NotAdmitted): Admission => ({ refused: answer });
+  const context = ask(() => ports.session.context(handle));
+  if (context === undefined) return no(UNKNOWN);
+  const ctx = context.value;
+  if (!validContext(ctx)) return no(refuseOnly("context_invalid"));
+  const stop = readStop(ports.stop);
+  if (stop !== "running") return no(refuseOnly(stop === "stopped" ? "stopped" : "stop_unknown"));
+  const live = ask(() => ports.session.liveSession());
+  if (live === undefined) return no(UNKNOWN);
+  if (live.value === null) return no(refuseOnly("session_retired"));
+  if (!isPlainObject(live.value) || typeof live.value.id !== "string" || !isGeneration(live.value.generation)) return no(UNKNOWN);
+  if (live.value.id !== ctx.session.id || live.value.generation !== ctx.session.generation) return no(refuseOnly("session_retired"));
+  const processing = ask(() => ports.session.processingInput(ctx.session));
+  if (processing === undefined) return no(UNKNOWN);
+  if (processing.value !== null && typeof processing.value !== "string") return no(UNKNOWN);
+  if (processing.value !== ctx.inputJobId) return no(refuseOnly("not_own_input"));
+  return { ctx };
+}
+
 export function createRequestReply(ports: ReplyToolPorts): RequestReply {
   const replies = createReplyCandidates(ports.replies);
 
   async function call(handle: unknown, args: unknown): Promise<ReplyToolResult> {
-    const done = (answer: ReplyToolAnswer): ReplyToolResult => ({ answer, outcome: null, request: null });
-    const context = ask(() => ports.session.context(handle));
-    if (context === undefined) return done(UNKNOWN);
-    const ctx = context.value;
-    if (!validContext(ctx)) return done(refuse("context_invalid"));
-    const stop = readStop(ports.stop);
-    if (stop !== "running") return done(refuse(stop === "stopped" ? "stopped" : "stop_unknown"));
+    const done = (answer: ReplyToolAnswer): ReplyToolResult => ({ answer, handle, outcome: null, request: null });
+    const admitted = admit(ports, handle);
+    if ("refused" in admitted) return done(admitted.refused);
+    const ctx = admitted.ctx;
 
     if (!isPlainObject(args)) return done(refuse("malformed_argument"));
     for (const key of Object.keys(args)) if (key !== "text") return done(refuse("unknown_field", key));
     if (typeof args.text !== "string") return done(refuse("malformed_argument", "text"));
-
-    const live = ask(() => ports.session.liveSession());
-    if (live === undefined) return done(UNKNOWN);
-    if (live.value === null) return done(refuse("session_retired"));
-    if (!isPlainObject(live.value) || typeof live.value.id !== "string" || !isGeneration(live.value.generation)) return done(UNKNOWN);
-    if (live.value.id !== ctx.session.id || live.value.generation !== ctx.session.generation) return done(refuse("session_retired"));
-    const processing = ask(() => ports.session.processingInput(ctx.session));
-    if (processing === undefined) return done(UNKNOWN);
-    if (processing.value !== null && typeof processing.value !== "string") return done(UNKNOWN);
-    if (processing.value !== ctx.inputJobId) return done(refuse("not_own_input"));
 
     const request: ReplyRequest = { inputJobId: ctx.inputJobId, callKey: { producer: "tool", key: ctx.callId }, text: args.text };
     let outcome: ReplyOutcome;
@@ -202,11 +230,11 @@ export function createRequestReply(ports: ReplyToolPorts): RequestReply {
     } catch {
       outcome = { kind: "unknown", stage: "ledger" };
     }
-    return { answer: toAnswer(outcome), outcome, request };
+    return { answer: toAnswer(outcome), handle, outcome, request };
   }
 
   async function follow(result: ReplyToolResult, pace: Pick<RetryPorts, "pause" | "observe">): Promise<RetryEnd | null> {
-    const { outcome, request } = result;
+    const { handle, outcome, request } = result;
     if (outcome === null || request === null) return null;
     const again = async (): Promise<RetryInput> => {
       try {
@@ -215,10 +243,17 @@ export function createRequestReply(ports: ReplyToolPorts): RequestReply {
         return { kind: "unknown", stage: "ledger" };
       }
     };
+    // 거절은 끝(halt), 모름은 기다린 뒤 다시 본다. 다시 읽은 문맥이 이 요청의 입력·호출 ID가 아니면 감독 쪽 결함이라 끝낸다.
+    const fresh = async (): Promise<RetryInput> => {
+      const admitted = admit(ports, handle);
+      if ("refused" in admitted) return admitted.refused.outcome === "refused" ? { kind: "halt", reason: admitted.refused.reason } : { kind: "unknown", stage: "session" };
+      if (admitted.ctx.inputJobId !== request.inputJobId || admitted.ctx.callId !== request.callKey.key) return { kind: "halt", reason: "context_invalid" };
+      return again();
+    };
     return runOutputRetry(toRetry(outcome), {
       lookup: again,
       resend: again,
-      fresh: again,
+      fresh,
       now: gateRetryNow(ports.replies.gate, ports.replies.ledger),
       pause: pace.pause,
       ...(pace.observe === undefined ? {} : { observe: pace.observe }),

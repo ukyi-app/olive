@@ -1,6 +1,7 @@
 // request_reply 처리기 후보(reply-tool.ts) 시험: 실제 장부·파일 결과 보관소·현관 링크 위에서 거절 갈래(세션 문맥 모름, 문맥 꼴, 정지·정지 모름,
-// 인자 꼴 밖, 지난 세션, 남의 입력)는 장부를 한 번도 부르지 않고, 같은 호출 ID는 같은 job_id이며, 정지 중 계속(접수 닫힘)에서는 출력이
-// 나가지 않고, 다시 열리면 다시 내기 루프가 같은 job_id로 낸다. 현관 쪽은 계약 공개 면으로 봉한 봉투로 흉내 낸다. ID·시각은 지어낸 값이다.
+// 인자 꼴 밖, 지난 세션, 남의 입력)는 장부를 한 번도 부르지 않고, 같은 호출 ID는 새 처리기에서도 같은 job_id이며, 현관의 확정 거절은 성공과
+// 다른 거절이고, 정지 중 계속(접수 닫힘)에서는 출력이 나가지 않고, 다시 열리면 다시 내기 루프가 같은 job_id로 낸다. 첫 호출이 장부 모름이면
+// 루프의 처음 걸음이 세션·정지·입력을 다시 본다. 현관 쪽은 계약 공개 면으로 봉한 봉투로 흉내 낸다. ID·시각은 지어낸 값이다.
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { type Envelope, FRONTDOOR_CONTRACT, type JobStatus } from "../../../src/contract/v2/index.ts";
@@ -9,7 +10,7 @@ import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
 import { ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
 import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontdoor/effects.ts";
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
-import { CLOSED_REPLY_SESSION, createRequestReply, type ReplyCallContext, type ReplySessionPort, type ReplyStop, type ReplyToolRefusal } from "../../../src/supervisor/frontdoor/reply-tool.ts";
+import { CLOSED_REPLY_SESSION, createRequestReply, type ReplyCallContext, type ReplySession, type ReplySessionPort, type ReplyStop, type ReplyToolRefusal } from "../../../src/supervisor/frontdoor/reply-tool.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { digest, id, must, NOW, open, ready, tempDir, tempPath } from "../../ledger/helpers.ts";
 
@@ -22,9 +23,17 @@ async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort) 
   const real = ready(open(tempPath()));
   // 처리기가 장부를 부른 수. 거절 갈래는 0이어야 한다.
   const calls: string[] = [];
+  // once가 켜져 있으면 다음 등록 조회 한 번이 던진다(처리기가 장부 모름으로 끝나는 첫 호출).
+  const fail = { once: false };
   const ledger = new Proxy(real, {
     get(target, prop) {
       const value = Reflect.get(target, prop, target);
+      if (fail.once && prop === "frontDoorReplyCandidate") {
+        return () => {
+          fail.once = false;
+          throw new Error("장부");
+        };
+      }
       return typeof value === "function" ? (...args: unknown[]) => (calls.push(String(prop)), value.apply(target, args)) : value;
     },
   }) as Ledger;
@@ -87,18 +96,22 @@ async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort) 
   ).toBe("queued");
   const ctx: ReplyCallContext = { session: SESSION, inputJobId, callId: id() };
   const stop: { value: () => ReplyStop } = { value: () => ({ known: true, stopped: false }) };
+  const live: { session: ReplySession | null; input: string | null } = { session: SESSION, input: inputJobId };
   const port = sessionPort?.(ctx) ?? {
     context: () => ({ known: true, value: ctx }),
-    liveSession: () => ({ known: true, value: SESSION }),
-    processingInput: () => ({ known: true, value: inputJobId }),
+    liveSession: () => ({ known: true, value: live.session }),
+    processingInput: () => ({ known: true, value: live.input }),
   };
-  const tool = createRequestReply({
-    session: port,
-    stop: () => stop.value(),
-    replies: { ledger, gate: intake, current: () => link, now: () => NOW, random: { bytes: (n) => new Uint8Array(randomBytes(n)) }, backend },
-  });
+  // 같은 장부·링크·포트 위의 새 처리기. 처리기가 상태를 갖지 않음을 보는 데 쓴다.
+  const make = () =>
+    createRequestReply({
+      session: port,
+      stop: () => stop.value(),
+      replies: { ledger, gate: intake, current: () => link, now: () => NOW, random: { bytes: (n) => new Uint8Array(randomBytes(n)) }, backend },
+    });
+  const tool = make();
   const replySends = () => sent.filter((e) => e.header.action === "reply_candidate").length;
-  return { ledger: real, calls, sent, gate, respond, ctx, stop, tool, replySends };
+  return { ledger: real, calls, fail, sent, gate, respond, ctx, stop, live, tool, make, replySends };
 }
 
 test("세션 문맥 모름(세션 계약 전의 닫힌 포트): unknown이고 장부 호출·송신이 0이다", async () => {
@@ -171,11 +184,15 @@ test("같은 호출 ID 두 번: 같은 job_id이고 답 글 출력은 한 번만
   const w = await world();
   const first = await w.tool.call({}, { text: "답" });
   expect(first.answer).toMatchObject({ outcome: "ok", delivery: "confirmed" });
+  // 거절 갈래의 "장부 호출 0" 단언이 뜻을 갖는 근거: 성공 길에서는 같은 세는 장치가 센다.
+  expect(w.calls.length).toBeGreaterThan(0);
   w.respond.lookup = () => CONFIRMED;
-  const second = await w.tool.call({}, { text: "답" });
+  // 새 처리기로 먼저 부른다: 같은 job_id의 근거는 처리기의 기억이 아니라 장부의 등록(생산자 tool, 키 = 호출 ID)이다.
+  const second = await w.make().call({}, { text: "답" });
   expect(second.answer).toEqual(first.answer);
+  expect((await w.tool.call({}, { text: "답" })).answer).toEqual(first.answer);
   expect(w.replySends()).toBe(1);
-  expect(w.sent.map((e) => e.header.action)).toEqual(["reply_candidate", "job_lookup"]);
+  expect(w.sent.map((e) => e.header.action)).toEqual(["reply_candidate", "job_lookup", "job_lookup"]);
   expect((await w.tool.call({}, { text: "다른 답" })).answer).toMatchObject({ outcome: "refused", reason: "retry_conflict" });
   expect(w.replySends()).toBe(1);
 });
@@ -207,4 +224,38 @@ test("follow: 내부 연산을 부르지 않은 결과(거절·모름)는 따라
   const w = await world(() => CLOSED_REPLY_SESSION);
   const result = await w.tool.call({}, { text: "답" });
   expect(await w.tool.follow(result, { pause: async () => true })).toBeNull();
+});
+
+test("현관이 답 글을 확정 거절(confirmed, 결과 refused): 성공이 아니라 front_door_refused 거절이고, 같은 호출 ID로 다시 불러도 같다", async () => {
+  const w = await world();
+  const refused: JobStatus = { state: "confirmed", result: { outcome: "refused" } };
+  w.respond.effect = () => refused;
+  const first = await w.tool.call({}, { text: "답" });
+  expect(first.answer).toEqual({ outcome: "refused", tool: "request_reply", reason: "front_door_refused", field: null });
+  w.respond.lookup = () => refused;
+  expect((await w.tool.call({}, { text: "답" })).answer).toEqual(first.answer);
+  // 현관이 확정한 결과라 루프는 다시 내지 않는다.
+  expect(await w.tool.follow(first, { pause: async () => true })).toMatchObject({ kind: "done" });
+  expect(w.replySends()).toBe(1);
+});
+
+test("follow의 처음 걸음(첫 호출이 장부 모름): 세션이 바뀌었거나 정지·남의 입력이면 새로 등록하지 않고 멈춘다. 그대로면 같은 호출로 낸다", async () => {
+  const variants: [string, (w: Awaited<ReturnType<typeof world>>) => void, object][] = [
+    ["그대로", () => undefined, { kind: "done" }],
+    ["세션 세대 바뀜", (w) => (w.live.session = { ...SESSION, generation: 4 }), { kind: "halted", reason: "session_retired" }],
+    ["정지", (w) => (w.stop.value = () => ({ known: true, stopped: true })), { kind: "halted", reason: "stopped" }],
+    ["정지 모름", (w) => (w.stop.value = () => ({ known: false })), { kind: "halted", reason: "stop_unknown" }],
+    ["처리 중 입력 바뀜", (w) => (w.live.input = id()), { kind: "halted", reason: "not_own_input" }],
+  ];
+  for (const [name, change, expected] of variants) {
+    const w = await world();
+    w.fail.once = true;
+    const first = await w.tool.call({}, { text: "답" });
+    expect(first.answer).toEqual({ outcome: "unknown", tool: "request_reply" });
+    expect(first.outcome).toEqual({ kind: "unknown", stage: "ledger" });
+    change(w);
+    const end = await w.tool.follow(first, { pause: async (_step, round) => round <= 3 });
+    expect({ name, end }).toMatchObject({ name, end: expected });
+    expect({ name, sends: w.replySends() }).toEqual({ name, sends: name === "그대로" ? 1 : 0 });
+  }
 });
