@@ -4,7 +4,8 @@
 // ExecutorStore(base)가 그대로 맡고, 파일 쓰기의 내구성(임시 파일 → fsync → rename → 폴더 fsync)은 store.ts의 writeDurable을 쓴다.
 // base의 runs/·outbox/는 세션 실행기에서 비어 있다. 세션 쪽 사실은 session.json 한 파일에 둔다:
 //   rule       이 파드의 규칙 확인(D-51): 파드 UID, 첫 세대 표식의 digest, 결과(null이면 전체 재시작을 기다리는 중), 낸 보고 ID
-//   runs       session_stop을 받은 실행(이 저장소가 몰랐던 실행 포함, I7): 실행 ID, 실행 세대, 받은 정지 요청, 낸 인수 영수증 ID
+//   runs       session_start를 접수했거나 session_stop을 받은 실행(이 저장소가 몰랐던 실행 포함, I7): 실행 ID, 실행 세대, 받은 정지 요청,
+//              낸 인수 영수증 ID, 접수한 시작(요청·본문 digest·접수한 세대·자격 지문·접수·시작 영수증 ID·깨짐 보고 ID). 자격 값은 없다.
 //   takeovers  인수 영수증을 낸 세대(표식 digest). 한 세대에 인수는 하나다: 그 세대의 시작 허가는 인수 하나에만 실린다.
 //   outbox     낸 영수증·보고(순번, 동작, 머리의 실행 세대, 본문, 받음 확인)
 //
@@ -19,7 +20,7 @@ import { ExecutorStore, POD_UID, StoreError, type StoreOptions, writeDurable } f
 
 export type SessionStopReason = (typeof SESSION_STOP_REASONS)[number];
 export type RuleOutcome = "rule_present" | "rule_missing";
-export type SessionEventAction = "receipt_accepted" | "receipt_session_takeover" | "report_rule_check";
+export type SessionEventAction = "receipt_accepted" | "receipt_started" | "receipt_session_takeover" | "report_rule_check" | "report_session_broken";
 
 export interface RuleState {
   readonly pod_uid: string;
@@ -37,11 +38,23 @@ export interface StopSeen {
   readonly marker_digest: string;
 }
 
+// 접수한 session_start 하나. marker_digest는 접수한 세대, credential_digest는 시작 봉투의 자격 지문이다(값이 아니다).
+export interface StartSeen {
+  readonly request_id: string;
+  readonly digest: string;
+  readonly marker_digest: string;
+  readonly credential_digest: string;
+  readonly receipt_id: string;
+  readonly started_receipt_id: string | null;
+  readonly broken_report_id: string | null;
+}
+
 export interface SessionRun {
   readonly run_id: string;
   readonly run_generation: number;
   readonly stops: readonly StopSeen[];
   readonly takeover_receipt_id: string | null;
+  readonly start: StartSeen | null;
 }
 
 export interface SessionEvent {
@@ -84,7 +97,16 @@ function checkEvent(event: NewSessionEvent): boolean {
     switch (event.action) {
       case "receipt_accepted": {
         const receipt = parseBody(event.action, event.body);
-        return receipt.receipt_id === event.id && receipt.run_id === event.run_id && receipt.instruction === ("session_stop" satisfies InstructionAction) && event.run_generation >= 1;
+        const instructions: readonly InstructionAction[] = ["session_stop", "session_start"];
+        return receipt.receipt_id === event.id && receipt.run_id === event.run_id && instructions.includes(receipt.instruction as InstructionAction) && event.run_generation >= 1;
+      }
+      case "receipt_started": {
+        const receipt = parseBody(event.action, event.body);
+        return receipt.receipt_id === event.id && receipt.run_id === event.run_id && event.run_generation >= 1;
+      }
+      case "report_session_broken": {
+        const report = parseBody(event.action, event.body);
+        return report.report_id === event.id && report.run_id === event.run_id && event.run_generation >= 1;
       }
       case "receipt_session_takeover": {
         const receipt = parseBody(event.action, event.body);
@@ -124,13 +146,23 @@ function parseDoc(text: string): SessionDoc {
     SESSION_STOP_REASONS.includes(stop.reason) &&
     isUuid(stop.receipt_id) &&
     isSha(stop.marker_digest);
+  const startOk = (start: StartSeen) =>
+    keysAre(start, ["request_id", "digest", "marker_digest", "credential_digest", "receipt_id", "started_receipt_id", "broken_report_id"]) &&
+    isUuid(start.request_id) &&
+    isSha(start.digest) &&
+    isSha(start.marker_digest) &&
+    isSha(start.credential_digest) &&
+    isUuid(start.receipt_id) &&
+    (start.started_receipt_id === null || isUuid(start.started_receipt_id)) &&
+    (start.broken_report_id === null || isUuid(start.broken_report_id));
   const runOk = (run: SessionRun) =>
-    keysAre(run, ["run_id", "run_generation", "stops", "takeover_receipt_id"]) &&
+    keysAre(run, ["run_id", "run_generation", "stops", "takeover_receipt_id", "start"]) &&
     isUuid(run.run_id) &&
     isGeneration(run.run_generation, 1) &&
     Array.isArray(run.stops) &&
-    run.stops.length >= 1 &&
+    (run.stops.length >= 1 || run.start !== null) &&
     run.stops.every(stopOk) &&
+    (run.start === null || startOk(run.start)) &&
     (run.takeover_receipt_id === null || isUuid(run.takeover_receipt_id));
   const eventOk = (event: SessionEvent) =>
     keysAre(event, ["id", "seq", "action", "run_id", "run_generation", "body", "acked"]) &&
@@ -195,7 +227,7 @@ export class SessionStore {
     return run === undefined ? undefined : structuredClone(run);
   }
 
-  // 검증 맥락의 runGeneration. 정지를 받은 실행만 안다.
+  // 검증 맥락의 runGeneration. 접수했거나 정지를 받은 실행만 안다.
   runGeneration(runId: string): number | undefined {
     return this.doc.runs.find((r) => r.run_id === runId)?.run_generation;
   }
