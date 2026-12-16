@@ -1539,7 +1539,7 @@ export interface UnansweredInstruction {
   // 이 지시 줄에 적힌 발행 시각. 시작 지시는 머리의 issued_at에 그대로 싣는다(갱신 뒤의 instructionTimes.lease.issuedAt은 갱신의 시각이다).
   // 취소·세션 정지·확정의 머리 issued_at은 봉하는 때의 시각이라 이 값과 다를 수 있다.
   issuedAt: number;
-  // 본문을 다시 만들 칸. null이면 장부가 그 본문을 다시 만들 수 없다: 판 4 전에 적힌 줄, 칸을 넘기지 않고 적힌 줄, 세션 시작.
+  // 본문을 다시 만들 칸. null이면 장부가 그 본문을 다시 만들 수 없다: 판 4 전에 적힌 줄, 칸을 넘기지 않고 적힌 줄, 세션 줄이 없는 세션 시작.
   rebuild: InstructionRebuild | null;
 }
 
@@ -1554,6 +1554,17 @@ export type InstructionRebuild =
       inputDigest: string;
       deadlineAt: number;
       budgetLeft: number;
+      credential: CredentialRef;
+    }
+  // 세션 시작은 revision 둘·자격 참조(실행 줄)와 세션 근거 넷(sessions 줄)이다. 둘 다 startSession이 한 트랜잭션에서 적는다.
+  | {
+      action: "session_start";
+      profileRevision: string;
+      policyRevision: string;
+      generationMarkerDigest: string;
+      takeoverReceiptId: string | null;
+      ruleCheckId: string;
+      handoffDigest: string | null;
       credential: CredentialRef;
     }
   | { action: "task_cancel"; reason: TaskCancelReason }
@@ -1590,8 +1601,17 @@ interface UnansweredRow {
   stored_at: number | null;
 }
 
+// 세션 시작 본문의 세션 근거 칸(sessions 줄). 이 넷은 startSession의 INSERT만 적고 그 뒤 쓰기(처리 위치·교체 시각)는 건드리지 않는다.
+interface SessionBodyRow {
+  generation_marker_digest: string;
+  takeover_receipt_id: string | null;
+  rule_check_id: string;
+  handoff_digest: string | null;
+}
+
 // 칸이 모자라거나 계약 밖의 값이면 null이다(다시 만들 수 없음). 비어 있는 칸을 실행 줄의 지금 값이나 기본값으로 채우지 않는다.
-function rebuildOf(row: UnansweredRow, run: RunRow): InstructionRebuild | null {
+// session은 그 실행의 sessions 줄이다(세션 시작이 아니거나 줄이 없으면 null).
+function rebuildOf(row: UnansweredRow, run: RunRow, session: SessionBodyRow | null): InstructionRebuild | null {
   switch (row.action) {
     case "task_start":
       if (row.budget_left === null || run.kind !== "worker" || run.role === null || run.snapshot_digest === null || run.input_digest === null) return null;
@@ -1620,7 +1640,17 @@ function rebuildOf(row: UnansweredRow, run: RunRow): InstructionRebuild | null {
       return { action: "result_finalize", outcome, resultDigest: row.result_digest, storedAt: safe(row.stored_at, "instructions.stored_at") };
     }
     case "session_start":
-      return null;
+      if (run.kind !== "session" || session === null) return null;
+      return {
+        action: "session_start",
+        profileRevision: run.profile_revision,
+        policyRevision: run.policy_revision,
+        generationMarkerDigest: session.generation_marker_digest,
+        takeoverReceiptId: session.takeover_receipt_id,
+        ruleCheckId: session.rule_check_id,
+        handoffDigest: session.handoff_digest,
+        credential: toRun(run).credential,
+      };
   }
 }
 
@@ -2385,6 +2415,12 @@ export class Ledger {
 
   #runRow(runId: string): RunRow | null {
     return (this.#db.query("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | null) ?? null;
+  }
+
+  #sessionBodyRow(runId: string): SessionBodyRow | null {
+    return (
+      (this.#db.query("SELECT generation_marker_digest, takeover_receipt_id, rule_check_id, handoff_digest FROM sessions WHERE run_id = ?").get(runId) as SessionBodyRow | null) ?? null
+    );
   }
 
   #stopRow(): StopRecord | null {
@@ -4067,7 +4103,7 @@ export class Ledger {
           runState: run.state,
           stopGeneration: safe(row.stop_generation, "instructions.stop_generation"),
           issuedAt: safe(row.issued_at, "instructions.issued_at"),
-          rebuild: rebuildOf(row, run),
+          rebuild: rebuildOf(row, run, row.action === "session_start" ? this.#sessionBodyRow(row.run_id) : null),
         };
       });
       return { stopGeneration: this.#stopRow()?.generation ?? null, instructions };
@@ -4129,7 +4165,7 @@ export class Ledger {
             runState: run.state,
             stopGeneration: safe(row.stop_generation, "instructions.stop_generation"),
             issuedAt: safe(row.issued_at, "instructions.issued_at"),
-            rebuild: rebuildOf(row, run),
+            rebuild: rebuildOf(row, run, null),
           });
         }
       }

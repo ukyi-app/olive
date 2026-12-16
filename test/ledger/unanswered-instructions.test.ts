@@ -17,9 +17,9 @@ import {
   type UnansweredInstruction,
   type UnansweredInstructions,
 } from "../../src/ledger/index.ts";
-import { type Drafted, type DraftAction, finalizeDraft, sealDraft, startDraft, stopDraft } from "../../src/supervisor/dispatch/envelopes.ts";
+import { type Drafted, type DraftAction, finalizeDraft, sealDraft, sessionStartDraft, startDraft, stopDraft } from "../../src/supervisor/dispatch/envelopes.ts";
 import type { Random, Signer } from "../../src/supervisor/dispatch/ports.ts";
-import { digest, from, id, must, NOW, open, ready, tempPath, worker } from "./helpers.ts";
+import { digest, from, id, must, NOW, open, ready, ruleCheckInput, session, tempPath, worker } from "./helpers.ts";
 
 // ID·digest·키는 이 시험이 고른 값이다. 운영값이 아니다.
 const REBUILD_FILE = "0004-instruction-rebuild.sql";
@@ -100,6 +100,10 @@ function redraft(item: UnansweredInstruction): Drafted<DraftAction> {
     case "task_start": {
       const { action: _, ...fields } = rebuild;
       return startDraft({ run: { ...run, kind: "worker", ...fields }, ...head, issuedAt: item.issuedAt });
+    }
+    case "session_start": {
+      const { action: _, profileRevision, policyRevision, credential, ...fields } = rebuild;
+      return sessionStartDraft({ run: { ...run, kind: "session", profileRevision, policyRevision, credential }, session: fields, ...head, issuedAt: item.issuedAt });
     }
     case "task_cancel":
       return stopDraft({ action: "task_cancel", run, ...head, reason: rebuild.reason });
@@ -527,3 +531,57 @@ test("정적: 판 4의 허용 값 목록은 계약 v1의 목록과 같다", () =
   expect(listIn(/action = 'session_stop' AND reason IN \(([^)]*)\)/)).toEqual([...SESSION_STOP_REASONS].sort());
   expect(listIn(/outcome IN \(([^)]*)\)/)).toEqual([...FINALIZE_OUTCOMES].sort());
 });
+
+// 세션 시작의 본문(계약 v1 session_start)은 실행 줄의 revision 둘·자격 참조와 세션 줄의 근거 넷이다. 기대값은 접수·규칙 확인·시작에
+// 넘긴 입력에서 정한다(장부가 읽어 낸 값으로 기대를 만들지 않는다).
+test("세션 시작: 다시 연 장부의 읽기만으로 처음 봉투와 같은 요청·같은 발행 시각의 봉투를 다시 만든다", () => {
+  const path = tempPath();
+  const ledger = openAt(path);
+  const admit = session();
+  const run = must(ledger.admitRun(admit)).run;
+  const marker = digest(`marker:${run.runId}`);
+  const check = ruleCheckInput(marker, id());
+  must(ledger.applyRuleCheck(check, { sender: admit.executorId }));
+  const handoffDigest = digest("handoff");
+  const input = {
+    runId: run.runId,
+    requestId: id(),
+    stopGeneration: 0,
+    now: NOW,
+    sessionId: id(),
+    generationMarkerDigest: marker,
+    takeoverReceiptId: null,
+    ruleCheckId: check.reportId,
+    handoffRef: `handoffs/${id()}`,
+    handoffDigest,
+  };
+  const answer = must(ledger.startSession(input));
+  const evidence = { generationMarkerDigest: marker, takeoverReceiptId: null, ruleCheckId: check.reportId, handoffDigest };
+  const first = sealed(sessionStartDraft({ run: answer.run, session: evidence, requestId: input.requestId, stopGeneration: 0, issuedAt: answer.issuedAt }), NOW, 1);
+  ledger.close();
+
+  const reopened = openAt(path);
+  const [item, ...rest] = unanswered(reopened).instructions;
+  expect(rest).toEqual([]);
+  expect(item).toEqual({
+    requestId: input.requestId,
+    action: "session_start",
+    runId: run.runId,
+    runGeneration: run.runGeneration,
+    executorId: admit.executorId,
+    runState: "preparing",
+    stopGeneration: 0,
+    issuedAt: NOW,
+    rebuild: { action: "session_start", profileRevision: admit.profileRevision, policyRevision: admit.policyRevision, ...evidence, credential: admit.credential },
+  });
+  // 세션 시작은 작업 시작처럼 장부의 발행 시각을 그대로 싣는다: 다시 봉해도 issued_at·expires_at이 처음과 같다.
+  const again = sealed(redraft(item as UnansweredInstruction), NOW + 5_000, 2);
+  expectSameRequest(first, again);
+  expect([again.header.issued_at, again.header.expires_at]).toEqual([first.header.issued_at, first.header.expires_at]);
+  expect(again.header.issued_at).toBe(NOW);
+  // 그 실행의 영수증이 하나라도 오면 시작을 받은 것이라 읽기에서 빠진다(작업 시작과 같은 판정).
+  must(reopened.applyReceipt(accepted(run.runId, input.requestId, "session_start"), { sender: admit.executorId, runGeneration: run.runGeneration }));
+  expect(unanswered(reopened).instructions).toEqual([]);
+  reopened.close();
+});
+

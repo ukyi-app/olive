@@ -24,14 +24,14 @@ import type { Random, Signer } from "./ports.ts";
 
 export const SUPERVISOR = "supervisor";
 
-// 이 모듈이 만드는 감독의 메시지. 감독이 내는 v1 동작 가운데 session_start(세션 계약, 장부가 닫아 둠)와
-// stop_sync_reply(연결의 첫 단계, challenge를 받은 연결이 답함)는 여기서 만들지 않는다.
-export const DRAFT_ACTIONS = ["task_start", "run_renew", "task_cancel", "session_stop", "result_finalize", "status_query", "ack"] as const;
+// 이 모듈이 만드는 감독의 메시지. 감독이 내는 v1 동작 가운데 stop_sync_reply(연결의 첫 단계, challenge를 받은 연결이 답함)는
+// 여기서 만들지 않는다.
+export const DRAFT_ACTIONS = ["task_start", "session_start", "run_renew", "task_cancel", "session_stop", "result_finalize", "status_query", "ack"] as const;
 export type DraftAction = (typeof DRAFT_ACTIONS)[number];
 
 // 장부가 정한 발행 시각을 그대로 싣는 동작. 봉하는 때의 now로 채우지 않는다(sealDraft).
-const PINNED_ACTIONS: readonly DraftAction[] = ["task_start", "run_renew"];
-type PinnedAction = "task_start" | "run_renew";
+const PINNED_ACTIONS: readonly DraftAction[] = ["task_start", "session_start", "run_renew"];
+type PinnedAction = "task_start" | "session_start" | "run_renew";
 
 interface DraftOf<A extends DraftAction> {
   action: A;
@@ -57,6 +57,7 @@ export const REFUSAL_REASONS = [
   "run_generation_invalid",
   "lease_unknown",
   "not_worker_run",
+  "not_session_run",
   "recipient_invalid",
   "role_mismatch",
   "budget_exhausted",
@@ -191,6 +192,51 @@ export function startDraft(input: StartDraftInput): Drafted<"task_start"> {
       budget_tokens: run.budgetLeft,
       // method는 장부에서 문자열이다. 계약 밖의 값이면 봉할 때 계약이 body_malformed로 거절한다.
       credential: { ...run.credential } as Bodies["task_start"]["credential"],
+    },
+  });
+}
+
+export interface SessionStartDraftInput {
+  // startSession이 돌려준 실행 줄.
+  run: Pick<Run, "runId" | "runGeneration" | "kind" | "profileRevision" | "policyRevision" | "executorId" | "credential">;
+  // startSession에 넘긴 세션 근거(장부 sessions 줄의 값). 첫 세션이면 takeoverReceiptId가 null, 인계가 없으면 handoffDigest가 null이다.
+  session: { generationMarkerDigest: string; takeoverReceiptId: string | null; ruleCheckId: string; handoffDigest: string | null };
+  // startSession에 넘긴 요청 ID와 정지 세대.
+  requestId: string;
+  stopGeneration: number;
+  // 장부가 시작 트랜잭션에서 정한 발행 시각(startSession 답의 issuedAt, 다시 낼 때는 unansweredInstructions 항목의 issuedAt). 모르면 null.
+  issuedAt: number | null | undefined;
+}
+
+// 세션 시작. 자격은 작업 시작과 같은 틀로 싣는다: 실행 줄의 참조 네 칸(계정·방식·revision·digest)만이고 값은 담지 않는다.
+// 근거 넷의 실재·세대·허가 사용은 장부(startSession)가 대조한 값이라 여기서는 꼴만 본다(없으면 missing_field). null을 채우지 않는다.
+export function sessionStartDraft(input: SessionStartDraftInput): Drafted<"session_start"> {
+  if (!isRecord(input)) return refuse("input_malformed", { field: "input" });
+  const { run, session } = input;
+  if (!isRecord(run)) return refuse("input_malformed", { field: "run" });
+  if (!isRecord(session)) return refuse("input_malformed", { field: "session" });
+  if (missing(input.issuedAt)) return refuse("issued_at_unknown");
+  if (run.kind !== "session") return refuse("not_session_run");
+  for (const field of ["generationMarkerDigest", "ruleCheckId"] as const) if (missing(session[field])) return refuse("missing_field", { field });
+  for (const field of ["takeoverReceiptId", "handoffDigest"] as const) if (session[field] === undefined) return refuse("missing_field", { field });
+  if (!recipientFits("session_start", run.executorId)) return refuse("recipient_invalid");
+  return finish({
+    action: "session_start",
+    recipient: run.executorId,
+    requestId: input.requestId,
+    stopGeneration: input.stopGeneration,
+    runGeneration: run.runGeneration,
+    issuedAt: input.issuedAt as number,
+    body: {
+      run_id: run.runId,
+      generation_marker_digest: session.generationMarkerDigest,
+      takeover_receipt_id: session.takeoverReceiptId,
+      rule_check_id: session.ruleCheckId,
+      profile_revision: run.profileRevision,
+      policy_revision: run.policyRevision,
+      handoff_digest: session.handoffDigest,
+      // method는 장부에서 문자열이다. 계약 밖의 값이면 봉할 때 계약이 body_malformed로 거절한다.
+      credential: { ...run.credential } as Bodies["session_start"]["credential"],
     },
   });
 }

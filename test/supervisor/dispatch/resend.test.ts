@@ -1,12 +1,12 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync, getRandomValues } from "node:crypto";
-import { type Envelope, sealEnvelope } from "../../../src/contract/v1/index.ts";
+import { type Envelope, limits, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import type { Ledger, StartDispatchInput, UnansweredInstructions } from "../../../src/ledger/index.ts";
-import { type Drafted, type DraftAction, finalizeDraft, sealDraft, startDraft, stopDraft } from "../../../src/supervisor/dispatch/envelopes.ts";
+import { type Drafted, type DraftAction, finalizeDraft, sealDraft, sessionStartDraft, startDraft, stopDraft } from "../../../src/supervisor/dispatch/envelopes.ts";
 import type { Random, SendOutcome, Signer } from "../../../src/supervisor/dispatch/ports.ts";
 import { type ResendOutcome, type ResendPorts, type ResendTickResult, resendTick, START_LAST_SEAL_MS, type Withheld } from "../../../src/supervisor/dispatch/resend.ts";
-import { digest, from, id, must, NOW, open, ready, startedWorker, tempPath, WORKER_EXECUTOR, worker } from "../../ledger/helpers.ts";
+import { digest, from, id, must, NOW, open, ready, ruleCheckInput, session, startedWorker, tempPath, WORKER_EXECUTOR, worker } from "../../ledger/helpers.ts";
 
 // 간격·키·digest는 이 시험이 지어 넣는 자료다. 운영값이 아니다.
 const EVERY = 5_000;
@@ -1134,5 +1134,121 @@ describe("시작의 마지막 판정: 표식 뒤 박자 유효 문 → 시작 �
       if (mode === "closed") expect(item).toEqual({ requestId: s.requestId, runId: s.runId, action: "task_start", outcome: "withheld", reason: "beat_closed" });
       expect([mode, gates, entries, marks(w).length]).toEqual([mode, 2, mode === "within" ? [last] : [], 1]);
     }
+  });
+});
+
+describe("세션 시작: 작업 시작과 같은 시한 규칙으로 같은 요청을 다시 내고, 송신 표식은 쓰지 않는다", () => {
+  // 계약 v1의 내는 쪽 기본 수명과 봉투 모듈의 여유(전달 상한 + 시계 오차)에서 정한 마지막 봉하기 거리.
+  const LAST = limits.MESSAGE_TTL_MS - limits.DELIVERY_MAX_MS - limits.CLOCK_SKEW_MS;
+
+  // 첫 세션 하나를 NOW에 연다(session_start 발행 시각 NOW). 세션 박자가 할 것처럼 그 답과 세션 근거로 처음 봉투를 NOW에 봉한다.
+  function startedSession(w: World) {
+    w.setClock(NOW);
+    const admit = session();
+    const run = must(w.ledger.admitRun(admit)).run;
+    const marker = digest(`marker:${run.runId}`);
+    const check = ruleCheckInput(marker, id());
+    must(w.ledger.applyRuleCheck(check, { sender: admit.executorId }));
+    const requestId = id();
+    const evidence = { generationMarkerDigest: marker, takeoverReceiptId: null, ruleCheckId: check.reportId, handoffDigest: null };
+    const answer = must(w.ledger.startSession({ runId: run.runId, requestId, stopGeneration: 0, now: NOW, sessionId: id(), handoffRef: null, ...evidence }));
+    const first = seal(sessionStartDraft({ run: answer.run, session: evidence, requestId, stopGeneration: 0, issuedAt: answer.issuedAt }), NOW);
+    return { runId: run.runId, requestId, executorId: admit.executorId, first };
+  }
+
+  test("같은 요청 ID·본문·세대·발행 시각으로 다시 내고, 표식은 작업 시작에만 적는다", async () => {
+    const w = world();
+    const job = started(w);
+    const s = startedSession(w);
+    const asked: string[] = [];
+    w.setLink((executorId, action) => (asked.push(`${executorId} ${action}`), { ok: true }));
+    const marked: string[] = [];
+    w.wrapMark((input, real) => (marked.push(input.requestId), real()));
+    w.setClock(NOW + 6_000);
+    expect(outcomes(await tick(w))).toEqual([
+      { requestId: job.requestId, runId: job.runId, action: "task_start", outcome: "resent", executorId: job.run.executorId, sealedAt: NOW + 6_000, at: NOW + 6_000 },
+      { requestId: s.requestId, runId: s.runId, action: "session_start", outcome: "resent", executorId: s.executorId, sealedAt: NOW + 6_000, at: NOW + 6_000 },
+    ]);
+    const again = w.sent[1] as Envelope;
+    expectSameRequest(s.first, again);
+    expect([again.header.issued_at, again.header.expires_at]).toEqual([NOW, NOW + limits.MESSAGE_TTL_MS]);
+    expect(asked).toEqual([`${job.run.executorId} task_start`, `${s.executorId} session_start`]);
+    expect(marked).toEqual([job.requestId]);
+    // 장부를 닫고 읽으므로 마지막에 본다.
+    expect(marks(w).map((m) => [m.run_id, m.request_id])).toEqual([[job.runId, job.requestId]]);
+  });
+
+  test("발행 + 19000ms까지만 봉하고, 그 뒤는 start_expired이며 포트에 닿지 않는다", async () => {
+    const w = world();
+    const s = startedSession(w);
+    w.setClock(NOW + LAST);
+    expect(outcomes(await tick(w))).toEqual([{ requestId: s.requestId, runId: s.runId, action: "session_start", outcome: "resent", executorId: s.executorId, sealedAt: NOW + LAST, at: NOW + LAST }]);
+    w.log.length = 0;
+    w.setClock(NOW + LAST + 1);
+    expect(outcomes(await tick(w, [], 1))).toEqual([{ requestId: s.requestId, runId: s.runId, action: "session_start", outcome: "start_expired", issuedAt: NOW, expiresAt: NOW + limits.MESSAGE_TTL_MS }]);
+    expect(w.log).toEqual([]);
+  });
+
+  test("내보내기 포트의 send를 얻는 동안 한도가 지나면 마지막 확인이 막아 포트에 닿지 않는다(표식 없이)", async () => {
+    const w = world();
+    const s = startedSession(w);
+    const last = NOW + LAST;
+    const real = w.ports.sink;
+    const ports = {
+      ...w.ports,
+      sink: {
+        get send() {
+          w.setClock(last + 1);
+          return real.send;
+        },
+      },
+    } as ResendPorts;
+    w.setClock(last);
+    expect(outcomes(await resendTick(ports, { resendEveryMs: EVERY }, { lastResends: [] }))).toEqual([
+      { requestId: s.requestId, runId: s.runId, action: "session_start", outcome: "start_expired", issuedAt: NOW, expiresAt: NOW + limits.MESSAGE_TTL_MS },
+    ]);
+    expect([w.log, w.sent, marks(w)]).toEqual([["seal"], [], []]);
+  });
+
+  test("모른다고 옮긴 세션 실행의 시작은 다시 내지 않는다(run_unknown, D-92)", async () => {
+    const w = world();
+    const s = startedSession(w);
+    expect(must(w.ledger.markLostFor({ executorId: s.executorId, now: NOW + 1_000 })).runs).toEqual([expect.objectContaining({ runId: s.runId, after: "unknown_running" })]);
+    w.setClock(NOW + 6_000);
+    expect(outcomes(await tick(w))).toEqual([{ requestId: s.requestId, runId: s.runId, action: "session_start", outcome: "withheld", reason: "run_unknown" }]);
+    expect([w.log, w.sent.length]).toEqual([[], 0]);
+  });
+
+  test("session_stop이 적힌 실행의 시작은 stop_recorded, session_stop 자체는 다시 내지 않는다(session_run)", async () => {
+    const w = world();
+    const s = startedSession(w);
+    const stopId = id();
+    must(w.ledger.recordStopInstruction({ runId: s.runId, requestId: stopId, action: "session_stop", stopGeneration: 0, now: NOW + 1_000, reason: "daily_rotation" }));
+    w.setClock(NOW + 7_000);
+    expect(outcomes(await tick(w))).toEqual([
+      { requestId: s.requestId, runId: s.runId, action: "session_start", outcome: "withheld", reason: "stop_recorded" },
+      { requestId: stopId, runId: s.runId, action: "session_stop", outcome: "withheld", reason: "session_run" },
+    ]);
+    expect([w.log, w.sent.length]).toEqual([[], 0]);
+  });
+
+  test("접수가 닫히면 세션 시작을 다시 내지 않는다(intake_closed)", async () => {
+    const w = world();
+    const s = startedSession(w);
+    w.setIntake(false);
+    w.setClock(NOW + 6_000);
+    expect(outcomes(await tick(w))).toEqual([{ requestId: s.requestId, runId: s.runId, action: "session_start", outcome: "withheld", reason: "intake_closed" }]);
+    expect(w.log).toEqual([]);
+  });
+
+  test("결과에는 세션 시작의 자격 참조·표식 digest·서명·nonce가 없다", async () => {
+    const w = world();
+    const s = startedSession(w);
+    w.setClock(NOW + 6_000);
+    const json = JSON.stringify(await tick(w));
+    const envelope = w.sent[0] as Envelope;
+    const body = envelope.body as { credential: { digest: string }; generation_marker_digest: string };
+    for (const secret of [body.credential.digest, body.generation_marker_digest, envelope.signature, envelope.header.nonce]) expect(json).not.toContain(secret);
+    expect(s.first.header.action).toBe("session_start");
   });
 });

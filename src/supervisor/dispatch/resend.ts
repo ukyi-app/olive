@@ -1,6 +1,8 @@
 // 답을 받지 못한 지시를 같은 요청으로 다시 내보내는 한 박자. 장부의 unansweredInstructions()가 낸 지시마다, 그 항목의 값만으로
-// 초안을 다시 만들어 봉하고 지정 실행기의 연결에 싣는다. 장부에 쓰는 것은 시작의 송신 표식(markStartDispatch) 하나뿐이고,
-// 그것도 이 모듈이 아니라 공유 함수(send-gate.ts의 sendInstruction)가 싣기 직전에 적는다. 지시 줄·실행 줄은 쓰지 않는다.
+// 초안을 다시 만들어 봉하고 지정 실행기의 연결에 싣는다. 장부에 쓰는 것은 작업 시작(task_start)의 송신 표식(markStartDispatch)
+// 하나뿐이고, 그것도 이 모듈이 아니라 공유 함수(send-gate.ts의 sendInstruction)가 싣기 직전에 적는다. 지시 줄·실행 줄은 쓰지 않는다.
+// 세션 시작(session_start)은 작업 시작과 같은 시한 규칙으로 다시 내되 표식을 쓰지 않는다: 표식이 받치는 D-90 자동 닫기는 작업자
+// 실행만 닫는다(send-gate.md "세션 시작"). 세션 정지(session_stop)는 다시 내지 않는다(resend.md "이 박자가 하지 않는 것").
 // 장부·접수·연결·시계·난수·서명·내보내기는 포트로, 정책과 앞 박자들의 기억(지시마다 마지막으로 내보낸 시각)은 인자로 받는다.
 // 소켓·타이머·시계·난수를 직접 부르지 않는다. 쥐는 것은 같은 장부 포트로 박자가 진행 중이라는 표시 하나다(돌아오면 지운다).
 //
@@ -24,7 +26,7 @@
 //    withheld(clock_unavailable)다.
 import { ACTION_SPECS, type Envelope, limits } from "../../contract/v1/index.ts";
 import { LEDGER_RUN_STATES, type Ledger, type Restorer, type UnansweredInstruction } from "../../ledger/index.ts";
-import { type Drafted, type DraftAction, finalizeDraft, type RefusalReason as DraftRefusalReason, sealDraft, startDraft, stopDraft } from "./envelopes.ts";
+import { type Drafted, type DraftAction, finalizeDraft, type RefusalReason as DraftRefusalReason, sealDraft, sessionStartDraft, startDraft, stopDraft } from "./envelopes.ts";
 import type { Clock, InstructionSink, Random, Signer } from "./ports.ts";
 import { type MarkFailure, sendInstruction } from "./send-gate.ts";
 
@@ -37,8 +39,8 @@ export type ResendLedger = Pick<Ledger, "unansweredInstructions" | "markStartDis
 // 접수. 시작을 다시 낼 때만 본다(새 일을 여는 지시다). 종료·확정은 정지 중에도 접수가 닫혀도 다시 낸다.
 export type ResendIntake = Pick<Restorer, "intakeOpen">;
 
-// 이 박자가 다시 내는 동작. 세션의 시작·정지는 세션 계약 작업이 연다.
-export type ResendAction = "task_start" | "task_cancel" | "result_finalize";
+// 이 박자가 다시 내는 동작. 세션 정지는 내지 않는다(withheld session_run).
+export type ResendAction = "task_start" | "session_start" | "task_cancel" | "result_finalize";
 
 // 지정 실행기의 연결이 지금 그 지시를 낼 수 있는가(계약 v1의 mayIssue). 조립은 그 실행기의 Link와 부르는 순간의 시각(장부와 같은
 // 시계)으로 mayIssue(action, link, now)를 불러 답을 돌려준다. 동기여야 한다: 이 답과 봉하기·싣기 사이에 await가 없다.
@@ -76,16 +78,22 @@ export interface ResendTickInput {
   readonly lastResends: readonly { readonly requestId: string; readonly at: number }[];
 }
 
-// 시작을 다시 봉할 수 있는 마지막 시각의 발행 뒤 거리. 봉투 모듈의 규칙(시한 - (DELIVERY_MAX_MS + CLOCK_SKEW_MS))과 같은 값이다(19000ms).
-// 그 모듈이 이보다 일찍 거절하면(too_late_to_send) 그 답도 시한이 지난 시작으로 읽으므로, 둘이 어긋나도 늦은 시작이 나가지 않는다.
-const START_LIFETIME_MS = ACTION_SPECS.task_start.lifetimeMs ?? limits.MESSAGE_TTL_MS;
-export const START_LAST_SEAL_MS = START_LIFETIME_MS - limits.DELIVERY_MAX_MS - limits.CLOCK_SKEW_MS;
+// 시작(작업·세션)을 다시 봉할 수 있는 마지막 시각의 발행 뒤 거리. 봉투 모듈의 규칙(시한 - (DELIVERY_MAX_MS + CLOCK_SKEW_MS))과 같은
+// 값이다(둘 다 19000ms). 그 모듈이 이보다 일찍 거절하면(too_late_to_send) 그 답도 시한이 지난 시작으로 읽으므로, 둘이 어긋나도 늦은
+// 시작이 나가지 않는다. 시한은 동작마다 계약의 내는 쪽 기본 수명에서 읽는다.
+type Opening = "task_start" | "session_start";
+const lifetimeOf = (action: Opening): number => ACTION_SPECS[action].lifetimeMs ?? limits.MESSAGE_TTL_MS;
+export const LAST_SEAL_MS: Readonly<Record<Opening, number>> = {
+  task_start: lifetimeOf("task_start") - limits.DELIVERY_MAX_MS - limits.CLOCK_SKEW_MS,
+  session_start: lifetimeOf("session_start") - limits.DELIVERY_MAX_MS - limits.CLOCK_SKEW_MS,
+};
+export const START_LAST_SEAL_MS = LAST_SEAL_MS.task_start;
 
 type Head = { readonly requestId: string; readonly runId: string; readonly action: UnansweredInstruction["action"] };
 
 // 다시 내지 않은 이유. 모두 내보내기 포트를 부르지 않았다는 뜻이다. 대부분 봉하기 전의 것이고, clock_unavailable은
 // 시작의 마지막 시계 읽기(서명 뒤)에서도 나며 그때는 이미 서명한 봉투를 버린다.
-// session_run: 세션 실행의 지시. run_unknown: 장부가 모른다고 옮긴(unknown_running) 실행의 시작(조회만 한다, D-92).
+// session_run: 세션 정지(session_stop). run_unknown: 장부가 모른다고 옮긴(unknown_running) 실행의 시작(조회만 한다, D-92).
 // stop_recorded: 같은 실행에 종료가 적힌 시작(열자마자 닫힐 실행을 열지 않는다).
 // read_unknown: 싣기 직전의 다시 읽기가 모름이거나 같은 요청 ID의 칸(머리 칸과 본문을 다시 만들 칸)이 처음 읽은 것과 다르다.
 // beat_closed: 공유 함수 안에서 본 박자 유효 문이 닫혀 싣지 않았다. 표식 앞의 문이면 표식이 없고, 시작의 표식 뒤 마지막 판정의 문이면
@@ -206,6 +214,24 @@ function copyRebuild(raw: Record<string, unknown>, action: Item["action"]): Rebu
         credential: { account: account as string, method: method as string, revision: revision as string, digest: digest as string },
       };
     }
+    case "session_start": {
+      const { profileRevision, policyRevision, generationMarkerDigest, takeoverReceiptId, ruleCheckId, handoffDigest, credential } = raw;
+      if (![profileRevision, policyRevision, generationMarkerDigest, ruleCheckId].every(isText)) return null;
+      if (!(takeoverReceiptId === null || isText(takeoverReceiptId)) || !(handoffDigest === null || isText(handoffDigest))) return null;
+      if (!isObject(credential)) return null;
+      const { account, method, revision, digest } = credential;
+      if (![account, method, revision, digest].every(isText)) return null;
+      return {
+        action,
+        profileRevision: profileRevision as string,
+        policyRevision: policyRevision as string,
+        generationMarkerDigest: generationMarkerDigest as string,
+        takeoverReceiptId: takeoverReceiptId as string | null,
+        ruleCheckId: ruleCheckId as string,
+        handoffDigest: handoffDigest as string | null,
+        credential: { account: account as string, method: method as string, revision: revision as string, digest: digest as string },
+      };
+    }
     case "task_cancel":
     case "session_stop": {
       const { reason } = raw;
@@ -216,8 +242,6 @@ function copyRebuild(raw: Record<string, unknown>, action: Item["action"]): Rebu
       if (!isText(outcome) || !(resultDigest === null || isText(resultDigest)) || !isTime(storedAt)) return null;
       return { action, outcome, resultDigest, storedAt } as Rebuild;
     }
-    case "session_start":
-      return null;
   }
 }
 
@@ -370,6 +394,10 @@ function redraft(item: Item, rebuild: Rebuild): Drafted<DraftAction> {
       const { action: _, ...fields } = rebuild;
       return startDraft({ run: { ...run, kind: "worker", ...fields }, ...head, issuedAt: item.issuedAt });
     }
+    case "session_start": {
+      const { action: _, profileRevision, policyRevision, credential, ...session } = rebuild;
+      return sessionStartDraft({ run: { ...run, kind: "session", profileRevision, policyRevision, credential }, session, ...head, issuedAt: item.issuedAt });
+    }
     case "task_cancel":
       return stopDraft({ action: "task_cancel", run, ...head, reason: rebuild.reason });
     case "session_stop":
@@ -460,21 +488,25 @@ async function resendOne(ctx: Context, planned: Item, trace: Trace): Promise<Res
   const item = entry.item;
   if (!sameInstruction(planned, item)) return withheld("read_unknown");
 
-  if (item.action === "session_start" || item.action === "session_stop") return withheld("session_run");
+  // 세션 정지는 다시 내지 않는다(resend.md "이 박자가 하지 않는 것").
+  if (item.action === "session_stop") return withheld("session_run");
   const rebuild = item.rebuild;
   if (rebuild === null) return { ...head, outcome: "not_rebuildable" };
   const action = item.action;
+  // 시작(작업·세션)의 재전송 창: 발행 + 마지막 봉하기 거리, 그리고 그 시작의 모든 봉투가 갖는 시한. 시작이 아니면 null이다.
+  const opening: Opening | null = action === "task_start" || action === "session_start" ? action : null;
+  const startWindow = opening === null ? null : { last: item.issuedAt + LAST_SEAL_MS[opening], expiresAt: item.issuedAt + lifetimeOf(opening) };
 
   const at = readClock(ctx.ports, ctx.floor);
   if (at === null) return withheld("clock_unavailable");
   ctx.floor = at;
   // 시작은 장부의 발행 시각을 그대로 싣는다. 한도가 지나면 새 시각으로 다시 만들지 않는다(D-90의 "더 보내지 않음"의 재료).
-  const expired = (): ResendOutcome => ({ ...head, outcome: "start_expired", issuedAt: item.issuedAt, expiresAt: item.issuedAt + START_LIFETIME_MS });
-  if (action === "task_start" && at > item.issuedAt + START_LAST_SEAL_MS) return expired();
+  const expired = (open: { readonly expiresAt: number }): ResendOutcome => ({ ...head, outcome: "start_expired", issuedAt: item.issuedAt, expiresAt: open.expiresAt });
+  if (startWindow !== null && at > startWindow.last) return expired(startWindow);
   if (fresh.stopGeneration !== item.stopGeneration) {
     return { ...head, outcome: "stop_generation_mismatch", stopGeneration: item.stopGeneration, currentStopGeneration: fresh.stopGeneration };
   }
-  if (action === "task_start") {
+  if (startWindow !== null) {
     // 끊김(markLostFor)이나 복원 3단계(markLost)가 모른다고 옮긴 실행은 되살리지 않고 같은 실행 ID로 조회만 한다(D-92).
     // 처음 봉투를 받지 못한 실행기가 새 연결로 받으면 쓸모없는 실행을 연다. 조회는 수명 박자의 일이다.
     // 함정: 이 판정은 시한 판정(start_expired) 뒤에 둔다. 본문을 다시 만들 수 있고 유효한 시각으로 시한 판정에 닿은 시작은
@@ -499,15 +531,15 @@ async function resendOne(ctx: Context, planned: Item, trace: Trace): Promise<Res
   // 시작은 판단한 뒤에도 연결·서명 포트 안에서 시각이 흐른다. 봉하기 직전과 내보내기 직전에 다시 읽어 발행 + 한도를 다시 본다.
   // 함정: 이 읽기는 작업 기한의 여유를 보지 않는다(sealDraft만 그 규칙을 갖고, 다시 부르면 다시 서명한다). 그 여유와
   // 마지막으로 읽은 뒤에 흐른 시간은 실제로 싣는 순간의 내보내기 포트가 본다(InstructionSink의 조건).
-  const startStillSealable = (): ResendOutcome | number => {
+  const startStillSealable = (open: { readonly last: number; readonly expiresAt: number }): ResendOutcome | number => {
     const checked = readClock(ctx.ports, ctx.floor);
     if (checked === null) return withheld("clock_unavailable");
     ctx.floor = checked;
-    return checked > item.issuedAt + START_LAST_SEAL_MS ? expired() : checked;
+    return checked > open.last ? expired(open) : checked;
   };
   let sealAt = at;
-  if (action === "task_start") {
-    const checked = startStillSealable();
+  if (startWindow !== null) {
+    const checked = startStillSealable(startWindow);
     if (typeof checked !== "number") return checked;
     sealAt = checked;
   }
@@ -524,7 +556,7 @@ async function resendOne(ctx: Context, planned: Item, trace: Trace): Promise<Res
       return { ...head, outcome: "not_sealed", reason: "seal_threw" };
     }
     if (!sealed.ok) {
-      if (action === "task_start" && sealed.reason === "too_late_to_send") return expired();
+      if (startWindow !== null && sealed.reason === "too_late_to_send") return expired(startWindow);
       return {
         ...head,
         outcome: "not_sealed",
@@ -562,7 +594,7 @@ async function resendOne(ctx: Context, planned: Item, trace: Trace): Promise<Res
   // 시작인데 얻지 못했으면 표식을 적지 않고 clock_unavailable이다: 마지막 확인이 시각을 읽을 수 없으니 싣지 않을 것이 정해졌다.
   // 취소·확정은 마지막 확인이 없으므로 얻지 않는다.
   let heldNow: (() => unknown) | null = null;
-  if (action === "task_start") {
+  if (startWindow !== null) {
     try {
       const clock = ctx.ports.clock;
       heldNow = clock.now.bind(clock);
@@ -584,11 +616,18 @@ async function resendOne(ctx: Context, planned: Item, trace: Trace): Promise<Res
     }
     if (checked === null) return refuse(withheld("clock_unavailable"));
     ctx.floor = checked;
-    return checked > item.issuedAt + START_LAST_SEAL_MS ? refuse(expired()) : null;
+    return startWindow !== null && checked > startWindow.last ? refuse(expired(startWindow)) : null;
   };
   // 시작의 표식은 장부 쓰기다. 박자 유효 문(ctx.ports.beatValid)은 공유 함수가 포트의 수신 객체와 send를 얻은 뒤, 표식과 송신
   // 바로 앞에서 본다(send-gate.ts의 차례). 여기서 먼저 보면 그 접근자 안에서 흐른 시간을 보지 못한다.
-  const gate = await sendInstruction(ctx.ports, envelope, action === "task_start" ? { marker: ledger, at: ctx.floor, lastCheck, stops } : null);
+  // 세션 시작은 표식 없이 같은 마지막 확인을 시작이 아닌 봉투의 확인(plain)으로 넘긴다: 공유 함수는 task_start만 표식이 필요한
+  // 시작으로 읽는다(send-gate.md "세션 시작"). 그래서 차례는 포트 얻기 → 박자 유효 문 → 마지막 확인 → 포트 호출로 작업 시작과 같다.
+  const gate = await sendInstruction(
+    ctx.ports,
+    envelope,
+    action === "task_start" ? { marker: ledger, at: ctx.floor, lastCheck, stops } : null,
+    action === "session_start" ? { check: lastCheck, stops } : null,
+  );
   if (gate.kind === "stopped") return gate.value;
   if (gate.kind === "check_malformed") return withheld("check_malformed");
   if (gate.kind === "beat_closed") return withheld("beat_closed");
