@@ -358,7 +358,8 @@ function activeExecutors(content: Uint8Array): string[] {
 function sessionSummary(result: SessionTickResult | null): LogFields {
   if (result === null) return { kind: "threw" };
   if (result.kind === "started") return { kind: result.start.kind, ...("reason" in result.start ? { reason: result.start.reason } : {}) };
-  if (result.kind === "stopped") return { kind: "stopped", stops: result.stops.map((s) => s.outcome).join(",") };
+  if (result.kind === "stopped") return { kind: "stopped", stops: result.stops.map((s) => `${s.cause}:${s.outcome}`).join(","), settles: result.settles.map((s) => s.outcome).join(",") };
+  if (result.kind === "reports_settled") return { kind: "reports_settled", settles: result.settles.map((s) => s.outcome).join(",") };
   return { kind: result.kind, reason: result.reason };
 }
 

@@ -1,6 +1,6 @@
 # 세션 박자 (`session-loop.ts`)
 
-세션 실행기 하나에 세션 실행을 접수하고, 장부가 받은 증거로 `startSession`을 부른 뒤 그 답으로 `session_start`를 낸다. 닿지 않은 세션 시작과 모른다고 옮긴 세션 실행에는 `session_stop`을 적는다. 상태를 갖지 않아 감독이 다시 떠도 장부만 읽어 이어 간다.
+세션 실행기 하나에 세션 실행을 접수하고, 장부가 받은 증거로 `startSession`을 부른 뒤 그 답으로 `session_start`를 낸다. 닿지 않은 세션 시작, 모른다고 옮긴 세션 실행, 깨짐 보고를 받은 세션 실행(D-52), 하루 교체 시각을 지난 세션 실행에는 `session_stop`을 적는다. 상태를 갖지 않아 감독이 다시 떠도 장부만 읽어 이어 간다.
 
 ## 켜지는 조건
 
@@ -18,9 +18,13 @@
 ## 한 박자의 차례
 
 1. **정책·접수.** 정책이 `null`이면 어떤 포트도 읽지 않고 `no_session_target`. 접수가 닫혔거나 정지 세대를 모르면 쓰지 않는다.
-2. **정지(I7).** 이 실행기의 세션 실행 가운데 아래에 `session_stop`(사유 `session_broken`)을 적고 한 번 내보낸다. 정지를 하나라도 시도한 박자는 시작하지 않는다.
-   - `preparing`이고 그 `session_start`가 아직 답을 받지 못했고(미응답 목록에 있음) 발행 + `SESSION_START_UNREACHED_MS`가 지났다. 그 값은 `session_start` 봉투 수명 + 시계 차이라, 지나면 어느 실행기도 그 봉투를 받을 수 없다. 접수 영수증이 있으면 닿은 시작이라 정지하지 않는다.
-   - `unknown_running`이고 종료 지시가 적힌 적이 없다(`instructionTimes`의 `lastStopAt`). 정지 뒤 다시 끊긴 실행에는 두 번째 정지를 적지 않는다.
+2. **정지와 깨짐 보고(I7, D-52).** 이 실행기의 세션 실행 가운데 아래에 `session_stop`을 적고 한 번 내보낸다. 한 실행에 정지는 하나다: 종료 지시가 이미 적힌 실행(`instructionTimes`의 `lastStopAt`)에는 어떤 까닭으로도 다시 적지 않는다. 위에서부터 처음 맞는 까닭 하나를 쓴다(결과의 `cause`). 정지를 하나라도 시도한 박자는 시작하지 않는다.
+   - `broken_report`(사유 `session_broken`): `preparing`·`running`·`unknown_running`이고 그 실행의 반영 전 깨짐 보고(`pendingReports`의 `report_session_broken`)가 있다. 접수됐지만 시작되지 않은 `preparing`도 여기서 정지한다.
+   - `unknown_running`(사유 `session_broken`): 실행기 쪽 세션을 모른다.
+   - `daily_rotation`(사유 `daily_rotation`): `running`이고 아래 "하루 교체"의 때가 됐다.
+   - `start_unreached`(사유 `session_broken`): `preparing`이고 그 `session_start`가 아직 답을 받지 못했고(미응답 목록에 있음) 발행 + `SESSION_START_UNREACHED_MS`가 지났다. 그 값은 `session_start` 봉투 수명 + 시계 차이라, 지나면 어느 실행기도 그 봉투를 받을 수 없다. 접수 영수증이 있으면 닿은 시작이라 이 까닭으로는 정지하지 않는다.
+
+   깨짐 보고는 그 실행에 정지가 장부에 적힌 뒤에만 `settleReport`로 마친다(내보내지 못했어도 적혔으면 마친다). 정지를 적지 못하면 보고를 남겨 다음 박자가 다시 정지를 시도한다. 이미 정지가 적혔거나 열린 상태가 아닌 실행의 보고는 정지 없이 마치기만 한다(결과 `reports_settled`, 그 박자도 시작하지 않는다). 보고의 표식 digest는 대조하지 않는다: 장부가 지정 실행기·세대가 맞는 보고만 받고, 표식이 다르다고 무시하면 깨진 세션이 남는다. 잘못된 정지의 비용은 전체 재시작 한 번이다.
 3. **자리.** 세션 자리를 쥔 실행(`preparing`·`running`·`stopping`·`unknown_running`)이 `preparing`·`running`이면 `idle`. 다른 실행기의 것이면 `slot_other_executor`. `stopping`·`unknown_running`이면 그 실행이 교체의 앞 실행이다. 없으면 첫 세션이다.
 4. **연결·증거.** 연결 후보에 그 세션 실행기의 인사가 있어야 하고(없으면 `executor_not_linked`), 인사의 정책 revision이 기대값과 같아야 한다(`policy_mismatch`). 증거는 `sessionEvidence`로 읽는다.
    - 첫 세션: 그 실행기의 **가장 늦은** 규칙 확인이 `rule_present`이고 재시작 표식·허가를 실었을 때만 쓴다. 가장 늦은 확인이 `rule_missing`이면 앞의 `rule_present`로 되돌아가지 않는다(D-51).
@@ -28,6 +32,17 @@
    - "가장 늦은"은 그 줄의 시각(규칙 확인의 `checkedAt`, 인수의 `takenOverAt`)으로만 정한다. 가장 늦은 시각을 둘 이상이 나누거나 시각이 읽히지 않으면 고르지 않고 `rule_check_order_unknown`·`takeover_order_unknown`으로 보류한다. 장부 읽기의 줄 순서는 쓰지 않는다: 시각이 같은 줄 사이의 차례는 무작위 ID라, 그것으로 고르면 같은 밀리초의 늦은 `rule_missing`이 `rule_present`에 가려질 수 있다. 출구는 실행기가 더 늦은 시각의 증거를 내는 것이다.
 5. **대기 실행.** 이 실행기의 `queued` 세션 실행이 하나면 그것을 쓰고(감독 재시작 뒤 남은 것 포함), 없으면 접수한다(`admitRun` kind `session`). 둘 이상이면 `queued_ambiguous`로 보류한다(장부의 `session_candidate_ambiguous`). 접수는 증거와 연결이 있을 때만 해서 대기 실행이 쌓이지 않는다.
 6. **시작.** `startSession`(인계는 없음) → 성공 답의 실행 줄·`issuedAt`과 넘긴 근거로 `sessionStartDraft` → 봉하기 → `sendInstruction`(표식 없음). 내보내지 못하면 장부에 적힌 그대로 두고 재전송 박자가 다시 낸다.
+
+## 하루 교체
+
+때는 `session-loop.ts`의 `DAILY_ROTATION` 한 곳에 있다: 매일 04:00 Asia/Seoul, 진행 중인 턴에 최대 5분. 관리자가 아직 정하지 않은 기본값이다(homelab `supervisor.md` §6·§11, O10 할 일 6).
+
+- **경계.** `rotationBoundaryAt(now)`는 `now` 이하에서 가장 늦은 그날 04:00 Asia/Seoul이다. 시간대는 UTC와의 차이(+09:00)로 계산하고 서버의 로컬 시간대(`TZ`)를 읽지 않는다. Asia/Seoul은 서머타임이 없다. 서머타임이 있는 시간대로 바꾸려면 날짜마다 차이를 구하는 계산이 필요하다.
+- **판단.** `running` 세션 실행의 시작 시각(장부의 `session_start` 발행 시각, `instructionTimes`의 `lease.issuedAt`. 세션 실행에는 갱신이 없다)이 경계보다 앞이고 `now` ≥ 경계 + 5분이면 정지를 적는다. 경계 뒤에 시작한 세션은 다음 경계까지 교체하지 않으므로 같은 날 두 번 교체하지 않는다. 장부와 `now`만 보므로 감독이 경계 동안 꺼져 있었어도 다시 뜬 감독이 같은 판단을 하고, 정지가 적힌 뒤에는 다시 적지 않는다.
+- **턴 기다림.** 감독은 진행 중인 턴의 끝을 판단에 쓰지 않는다. 그 근거가 될 훅 보고(`report_hook_event`의 턴 사건)는 장부가 받아 적을 수 있지만 이 박자는 읽지 않는다. 그래서 턴이 일찍 끝나도 기다리고 늘 경계 + 5분에 정지를 적는다. 기다림 없이 경계에 바로 자르지 않고 상한을 다 쓰는 쪽이다. 훅 보고가 생기면 "턴이 끝났거나 5분이 지났거나 먼저 오는 때"로 좁힐 수 있다.
+- **`preparing`.** 교체하지 않는다. 시작이 끝나 `running`이 되면 같은 규칙으로 본다(경계 전에 시작했으면 곧 교체된다).
+- **하지 않는 것.** 교체 예정 기록(장부 `planRotation`)과 새 입력의 대기는 하지 않는다. 입력 전달(D-232)이 아직 없어 기다릴 입력이 없다. 원문 만료·잊음·비상 정지는 이 박자와 무관하게 그대로다.
+- **세션 실행 기한과의 관계.** `runtime/assign-policy.ts`의 `SESSION_RUN_DEADLINE_MS`(24시간)는 접수한 대기 세션 실행이 시작될 수 있는 기한(장부의 `deadline_passed`)이고 `running` 세션의 수명이 아니다. 수명 박자는 세션 실행을 건너뛴다. 교체는 이 기한을 읽지 않고, 기한은 교체의 때를 정하지 않는다.
 
 ## 장부 거절마다 다음 동작
 
@@ -43,8 +58,8 @@
 
 - **세션 시작의 자격 값 송신(D-95).** 이 박자가 아니라 답 줄 뒤의 자격 값 송신기(`credential-send.md`)가 한다: 장부가 받은 `session_start`의 접수 영수증마다 그 영수증이 온 연결로 값 틀 하나를 보낸다. 근거는 `startSession` 성공 답의 `credential`(접수 때 적은 참조)이고 봉투에는 참조만 있다.
 - **`session_stop`의 재전송.** 이 박자는 정지를 적고 처음 한 번만 낸다. 닿지 않은 정지는 재전송 박자가 같은 요청으로 다시 낸다(`resend.md` "세션 정지").
-- **접수됐지만 시작되지 않는 세션의 정지.** `preparing`이고 접수 영수증은 있는데 `receipt_started`가 오지 않는 실행에는 정지를 적지 않는다. 시한의 근거(자격 값을 받은 뒤 본체가 뜨기까지의 실측, 세션 실행기의 자격 기다림 상한)가 아직 없다. 세션 실행기가 그 사이 깨짐 보고를 내면 그 반영(D-52)이 출구다.
+- **접수됐지만 시작되지 않는 세션의 시한 정지.** `preparing`이고 접수 영수증은 있는데 `receipt_started`가 오지 않는 실행에 시간만으로는 정지를 적지 않는다. 시한의 근거(자격 값을 받은 뒤 본체가 뜨기까지의 실측, 세션 실행기의 자격 기다림 상한)가 아직 없다. 세션 실행기가 그 사이 깨짐 보고를 내면 위 2의 `broken_report`로 정지한다.
 - **세션 실행기 자신의 끊김 판정.** 끊김 박자는 세션 실행기를 판정하지 않는다(`link-loss.md`). 이 박자는 이미 `unknown_running`인 실행(복원 3단계 등)만 정지한다.
-- **하루 교체·깨짐 보고 반영(D-52).** 살아 있는 세션에 정지를 내는 판단은 하지 않는다.
-- **인계.** `handoffRef`·`handoffDigest`는 늘 `null`이다.
+- **인계.** `handoffRef`·`handoffDigest`는 늘 `null`이다. 교체와 깨짐 뒤의 새 세션도 인계 묶음 없이 연다.
+- **기동 실패 한도.** 깨짐 보고가 되풀이돼도 정지를 셈하지 않는다. 반복 재시작의 상한과 멈춘 모양은 정하지 않았다(homelab `spec.md` §5.3).
 - **세션 실행의 프로필 revision 기대값.** 감독 설정에 세션 실행기의 기대 프로필이 없어 인사의 `profile_revision`을 그대로 실행 줄에 적는다.

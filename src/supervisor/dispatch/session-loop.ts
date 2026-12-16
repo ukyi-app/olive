@@ -1,7 +1,9 @@
 // 세션 박자: 세션 실행기 하나에 세션 실행을 접수하고, 장부가 받은 증거(규칙 확인, 교체면 인수)로 startSession을 부른 뒤
-// 그 성공 답으로만 session_start를 내보낸다. 닿지 않은 세션 시작과 모른다고 옮긴 세션 실행에는 session_stop을 적고 한 번 내보낸다.
+// 그 성공 답으로만 session_start를 내보낸다. 닿지 않은 세션 시작, 모른다고 옮긴 세션 실행, 깨짐 보고를 받은 세션 실행(D-52),
+// 하루 교체 시각을 지난 세션 실행에는 session_stop을 적고 한 번 내보낸다. 받은 깨짐 보고는 정지가 적힌 뒤에 마친다(settleReport).
 // 상태를 갖지 않는다: 장부·접수·연결 후보·자격 참조·난수·서명·내보내기는 포트로, 정책과 지금 시각은 인자로 받는다.
-// 감독이 다시 떠도 장부만 다시 읽어 이어 간다(대기 세션 실행을 다시 쓰고, 적힌 시작·정지를 새로 만들지 않는다).
+// 감독이 다시 떠도 장부만 다시 읽어 이어 간다(대기 세션 실행을 다시 쓰고, 적힌 시작·정지를 새로 만들지 않는다). 하루 교체도
+// 장부의 세션 시작 발행 시각과 지금 시각만으로 정하므로 재시작 뒤에도 같은 판단이다.
 //
 // 지키는 것:
 // 1. 세션 대상이 없으면(정책 null) 어떤 포트도 읽지 않는다. 지금 배포에는 세션 대상이 없다(session-loop.md "켜지는 조건").
@@ -10,8 +12,9 @@
 //    작업자 실행만 닫는다(send-gate.md "세션 시작"). 내보내지 못하면 장부에 적힌 그대로 두고 재전송 박자(resend.ts)가 다시 낸다.
 // 4. 대기 세션 실행은 실행기마다 하나만 둔다. 둘이면 장부가 어느 쪽의 근거인지 정하지 못해(session_candidate_ambiguous) 영영 보류된다.
 // 5. 세션 실행의 출구는 다음 세대의 인수뿐이고, 장부는 session_stop이 적힌 앞 실행만 인수로 끝낸다(session_stop_missing).
-//    그래서 닿지 않은 시작과 unknown_running에는 이 박자가 session_stop을 적는다. 정지를 적은 박자는 시작하지 않는다(다음 박자가 본다).
-import { ACTION_SPECS, type Envelope, executorName, limits, parsePrincipal } from "../../contract/v1/index.ts";
+//    그래서 정지가 필요한 실행에는 이 박자가 session_stop을 적는다. 정지를 적은 박자는 시작하지 않는다(다음 박자가 본다).
+// 6. 한 실행에 정지는 하나다: 종료 지시가 이미 적힌 실행(instructionTimes의 lastStopAt)에는 어떤 이유로도 다시 적지 않는다.
+import { ACTION_SPECS, type Envelope, executorName, limits, parsePrincipal, type SESSION_STOP_REASONS } from "../../contract/v1/index.ts";
 import { type CredentialRef, type Ledger, REFUSALS as LEDGER_REFUSALS, type Refusal as LedgerRefusal, type Restorer, type Run, type SessionEvidence } from "../../ledger/index.ts";
 import type { AccountRef } from "../accounts/fixed.ts";
 import type { CandidateSource } from "./assign-loop.ts";
@@ -19,7 +22,10 @@ import { newUuid, sealDraft, sessionStartDraft, stopDraft } from "./envelopes.ts
 import type { CredentialPort, InstructionSink, Random, Signer } from "./ports.ts";
 import { callAfterGate, holdBeatValid, sendInstruction } from "./send-gate.ts";
 
-export type SessionLoopLedger = Pick<Ledger, "listRuns" | "instructionTimes" | "unansweredInstructions" | "sessionEvidence" | "admitRun" | "startSession" | "recordStopInstruction">;
+export type SessionLoopLedger = Pick<
+  Ledger,
+  "listRuns" | "instructionTimes" | "unansweredInstructions" | "pendingReports" | "sessionEvidence" | "admitRun" | "startSession" | "recordStopInstruction" | "settleReport"
+>;
 
 export interface SessionLoopPorts {
   readonly ledger: SessionLoopLedger;
@@ -50,10 +56,43 @@ export interface SessionLoopPolicy {
 // 접수 영수증이 이미 있으면 닿은 것이라 이 시간으로 정지하지 않는다.
 export const SESSION_START_UNREACHED_MS = (ACTION_SPECS.session_start.lifetimeMs ?? limits.MESSAGE_TTL_MS) + limits.CLOCK_SKEW_MS;
 
-// 이 박자가 적는 정지의 사유. 시작이 닿지 않았거나 실행기 쪽 세션을 모르는 것은 세션이 깨진 것과 같은 전체 재시작으로 푼다(D-52).
-export const SESSION_STOP_REASON = "session_broken";
+// 정지를 적는 까닭과 그 session_stop의 사유. 시작이 닿지 않았거나 실행기 쪽 세션을 모르는 것은 세션이 깨진 것과 같은 전체 재시작으로
+// 푼다(D-52). 시작할 수 없게 된 대기 실행을 닫는 정지는 지시 없이 not_started로 끝나 사유가 실행기에 닿지 않는다.
+export type StopCause = "broken_report" | "start_unreached" | "unknown_running" | "daily_rotation" | "queued_unstartable";
+export const STOP_REASONS: Readonly<Record<StopCause, (typeof SESSION_STOP_REASONS)[number]>> = {
+  broken_report: "session_broken",
+  start_unreached: "session_broken",
+  unknown_running: "session_broken",
+  daily_rotation: "daily_rotation",
+  queued_unstartable: "session_broken",
+};
 
-export const SESSION_READS = ["runs", "instruction_times", "unanswered", "candidates", "evidence"] as const;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+// 하루 교체의 때. 관리자가 아직 정하지 않은 기본값(supervisor.md §6·§11, O10 할 일 6): 매일 04:00 Asia/Seoul, 진행 중인 턴에 최대 5분.
+// 시간대는 UTC와의 차이로 적는다. Asia/Seoul은 서머타임이 없어 늘 +09:00이고, 서버의 로컬 시간대는 읽지 않는다. 서머타임이 있는
+// 시간대로 바꾸려면 이 차이 대신 날짜마다 차이를 구하는 계산이 필요하다.
+// 이 박자는 턴 상태를 판단에 쓰지 않는다(턴의 끝을 알리는 보고를 읽지 않는다). 그래서 턴이 일찍 끝나도 기다리고, 늘 경계 + 최대
+// 기다림에 정지를 적는다. 턴을 자르는 쪽이 아니라 기다림의 상한을 다 쓰는 쪽이다.
+export const DAILY_ROTATION = { utcOffsetMs: 9 * HOUR_MS, hour: 4, turnWaitMs: 5 * MINUTE_MS } as const;
+
+// now 이하에서 가장 늦은 교체 경계(그 시간대의 그날 hour시 정각, UTC ms).
+export function rotationBoundaryAt(now: number): number {
+  const local = now + DAILY_ROTATION.utcOffsetMs;
+  const boundary = Math.floor(local / DAY_MS) * DAY_MS + DAILY_ROTATION.hour * HOUR_MS - DAILY_ROTATION.utcOffsetMs;
+  return boundary > now ? boundary - DAY_MS : boundary;
+}
+
+// 세션 시작(발행 시각 startedAt)이 가장 늦은 경계보다 앞이고 그 경계 + 기다림이 지났으면 교체한다. 경계 뒤에 시작한 세션은 다음
+// 경계까지 교체하지 않으므로 같은 날 두 번 교체하지 않는다.
+export function rotationDue(startedAt: number, now: number): boolean {
+  const boundary = rotationBoundaryAt(now);
+  return startedAt < boundary && now >= boundary + DAILY_ROTATION.turnWaitMs;
+}
+
+export const SESSION_READS = ["runs", "instruction_times", "unanswered", "reports", "candidates", "evidence"] as const;
 export type SessionRead = (typeof SESSION_READS)[number];
 
 // 시작하지 않고 기다리는 이유. 장부에 아무것도 쓰지 않았다.
@@ -97,14 +136,21 @@ const NEXT: Partial<Record<LedgerRefusal, NextStep>> = {
 };
 export const nextStepOf = (reason: LedgerRefusal): NextStep => NEXT[reason] ?? "hold";
 
-export type StopOutcome =
+export type StopOutcome = { readonly cause: StopCause } & (
   | { readonly runId: string; readonly outcome: "stop_sent"; readonly requestId: string }
   // 대기 실행이라 지시 없이 not_started로 닫았다(장부 #recordStop). 내보낼 것이 없다.
   | { readonly runId: string; readonly outcome: "queued_closed" }
   // 장부에 session_stop을 적었고 내보내지 못했다. 이 박자는 다시 내지 않고 재전송 박자가 같은 요청으로 낸다(resend.md "세션 정지").
   | { readonly runId: string; readonly outcome: "stop_recorded_not_sent"; readonly requestId: string; readonly reason: NotSentReason }
   | { readonly runId: string; readonly outcome: "stop_refused"; readonly reason: LedgerRefusal }
-  | { readonly runId: string; readonly outcome: "stop_failed"; readonly failure: "random_unavailable" | "threw" | "malformed_answer" };
+  | { readonly runId: string; readonly outcome: "stop_failed"; readonly failure: "random_unavailable" | "threw" | "malformed_answer" }
+);
+
+// 깨짐 보고를 마친 결과. 마치지 못한 보고는 장부에 반영 전으로 남아 다음 박자가 다시 마친다.
+export type SettleOutcome =
+  | { readonly reportId: string; readonly outcome: "settled" }
+  | { readonly reportId: string; readonly outcome: "settle_refused"; readonly reason: LedgerRefusal }
+  | { readonly reportId: string; readonly outcome: "settle_failed"; readonly failure: "threw" | "malformed_answer" };
 
 export type StartOutcome =
   | { readonly kind: "sent"; readonly runId: string; readonly requestId: string; readonly sessionId: string; readonly generation: number }
@@ -117,8 +163,10 @@ export type StartOutcome =
 export type SessionTickResult =
   | { readonly kind: "not_run"; readonly reason: "no_session_target" | "malformed_now" | "intake_closed" | "stop_generation_unknown" | "beat_closed" }
   | { readonly kind: "not_run"; readonly reason: "read_unknown"; readonly read: SessionRead }
-  // 정지를 하나라도 시도한 박자. 시작은 다음 박자가 본다.
-  | { readonly kind: "stopped"; readonly stops: readonly StopOutcome[] }
+  // 정지를 하나라도 시도한 박자. 시작은 다음 박자가 본다. settles는 같은 박자에 마친 깨짐 보고다.
+  | { readonly kind: "stopped"; readonly stops: readonly StopOutcome[]; readonly settles: readonly SettleOutcome[] }
+  // 정지 없이 깨짐 보고만 마친 박자(이미 정지가 적혔거나 끝난 실행의 보고). 시작은 다음 박자가 본다.
+  | { readonly kind: "reports_settled"; readonly settles: readonly SettleOutcome[] }
   | { readonly kind: "idle"; readonly reason: "session_live"; readonly runId: string }
   | { readonly kind: "held"; readonly reason: HeldReason }
   | { readonly kind: "started"; readonly start: StartOutcome };
@@ -183,42 +231,84 @@ function seal(ports: SessionLoopPorts, drafted: ReturnType<typeof stopDraft> | R
   }
 }
 
-// 정지가 필요한 우리 세션 실행. 둘 다 읽지 못하면 모름이다(정지하지도 시작하지도 않는다).
-// - preparing: 그 session_start가 아직 답(접수 영수증)을 받지 못했고 발행 + SESSION_START_UNREACHED_MS가 지났다. 답을 받은 지시는
-//   미응답 목록에서 빠지므로 목록에 없으면 닿은 시작이다.
-// - unknown_running: 그 실행에 종료 지시가 적힌 적이 없다(instructionTimes의 lastStopAt). 정지 뒤 다시 끊긴 실행에 두 번째 정지를 적지 않는다.
-function needsStop(ports: SessionLoopPorts, run: Run, now: number, unanswered: () => readonly { runId: string; action: string; issuedAt: number }[] | null): boolean | "instruction_times" | "unanswered" {
-  if (run.state === "unknown_running") {
-    const times = read<{ lastStopAt: number | null } | null>(() => ports.ledger.instructionTimes(run.runId));
+// 우리 세션 실행에 정지를 적을 까닭. 없으면 null, 판단에 필요한 읽기를 못 하면 그 읽기 이름이다(정지하지도 시작하지도 않는다).
+// 종료 지시가 이미 적힌 실행(lastStopAt)은 어떤 까닭으로도 다시 정지하지 않는다. 그 밖의 차례:
+// - 깨짐 보고(D-52): preparing·running·unknown_running이고 반영 전 깨짐 보고가 있다. 접수됐지만 시작되지 않은 preparing도 포함한다.
+// - unknown_running: 실행기 쪽 세션을 모른다.
+// - 하루 교체: running이고 세션 시작 발행 시각(instructionTimes의 lease.issuedAt, 세션 실행에는 갱신이 없다)이 교체 경계보다 앞이며
+//   경계 + 기다림이 지났다(rotationDue). preparing은 교체하지 않는다: 시작이 끝나 running이 된 뒤 같은 규칙으로 본다.
+// - 닿지 않은 시작: preparing이고 그 session_start가 아직 답(접수 영수증)을 받지 못했고 발행 + SESSION_START_UNREACHED_MS가 지났다.
+//   답을 받은 지시는 미응답 목록에서 빠지므로 목록에 없으면 닿은 시작이다.
+function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boolean, unanswered: () => readonly { runId: string; action: string; issuedAt: number }[] | null): StopCause | null | "instruction_times" | "unanswered" {
+  if (run.state !== "preparing" && run.state !== "running" && run.state !== "unknown_running") return null;
+  let startedAt: unknown = null;
+  if (run.state !== "preparing" || broken) {
+    const times = read<{ lastStopAt: number | null; lease: { issuedAt: number } | null } | null>(() => ports.ledger.instructionTimes(run.runId));
     if (!isObject(times) || (times.lastStopAt !== null && !isTime(times.lastStopAt))) return "instruction_times";
-    return times.lastStopAt === null;
+    if (times.lastStopAt !== null) return null;
+    startedAt = isObject(times.lease) ? times.lease.issuedAt : null;
   }
-  if (run.state !== "preparing" || run.acceptedReceiptId !== null) return false;
+  if (broken) return "broken_report";
+  if (run.state === "unknown_running") return "unknown_running";
+  if (run.state === "running") {
+    if (!isTime(startedAt)) return "instruction_times";
+    return rotationDue(startedAt, now) ? "daily_rotation" : null;
+  }
+  if (run.acceptedReceiptId !== null) return null;
   const items = unanswered();
   if (items === null) return "unanswered";
   const start = items.find((item) => item.runId === run.runId && item.action === "session_start");
-  if (start === undefined) return false;
+  if (start === undefined) return null;
   if (!isTime(start.issuedAt)) return "unanswered";
-  return now - start.issuedAt >= SESSION_START_UNREACHED_MS;
+  return now - start.issuedAt >= SESSION_START_UNREACHED_MS ? "start_unreached" : null;
 }
 
-async function stopOne(ports: SessionLoopPorts, run: Run, stopGeneration: number, now: number): Promise<StopOutcome | "beat_closed"> {
+async function stopOne(ports: SessionLoopPorts, run: Run, stopGeneration: number, now: number, cause: StopCause): Promise<StopOutcome | "beat_closed"> {
   const runId = run.runId;
+  const reason = STOP_REASONS[cause];
   const requestId = uuid(ports.random);
-  if (requestId === null) return { runId, outcome: "stop_failed", failure: "random_unavailable" };
-  const stopInput = { runId, requestId, action: "session_stop" as const, stopGeneration, now, reason: SESSION_STOP_REASON };
+  if (requestId === null) return { cause, runId, outcome: "stop_failed", failure: "random_unavailable" };
+  const stopInput = { runId, requestId, action: "session_stop" as const, stopGeneration, now, reason };
   const call = callAfterGate(() => { const ledger = ports.ledger; return { receiver: ledger, fn: ledger.recordStopInstruction, args: [stopInput] }; }, () => beatValid(ports));
   const answer = answerOf(call);
   if (answer === "closed") return "beat_closed";
-  if (answer === "threw" || answer === "malformed") return { runId, outcome: "stop_failed", failure: answer === "threw" ? "threw" : "malformed_answer" };
-  if (!answer.ok) return { runId, outcome: "stop_refused", reason: answer.reason };
+  if (answer === "threw" || answer === "malformed") return { cause, runId, outcome: "stop_failed", failure: answer === "threw" ? "threw" : "malformed_answer" };
+  if (!answer.ok) return { cause, runId, outcome: "stop_refused", reason: answer.reason };
   const after = answer.value.run;
-  if (!isObject(after) || after.runId !== runId) return { runId, outcome: "stop_failed", failure: "malformed_answer" };
-  if (after.state === "not_started") return { runId, outcome: "queued_closed" };
-  const sealed = seal(ports, stopDraft({ action: "session_stop", run, requestId, stopGeneration, reason: SESSION_STOP_REASON }), now);
-  if (typeof sealed === "string") return { runId, outcome: "stop_recorded_not_sent", requestId, reason: sealed };
+  if (!isObject(after) || after.runId !== runId) return { cause, runId, outcome: "stop_failed", failure: "malformed_answer" };
+  if (after.state === "not_started") return { cause, runId, outcome: "queued_closed" };
+  const sealed = seal(ports, stopDraft({ action: "session_stop", run, requestId, stopGeneration, reason }), now);
+  if (typeof sealed === "string") return { cause, runId, outcome: "stop_recorded_not_sent", requestId, reason: sealed };
   const notSent = await deliver(ports, sealed);
-  return notSent === null ? { runId, outcome: "stop_sent", requestId } : { runId, outcome: "stop_recorded_not_sent", requestId, reason: notSent };
+  return notSent === null ? { cause, runId, outcome: "stop_sent", requestId } : { cause, runId, outcome: "stop_recorded_not_sent", requestId, reason: notSent };
+}
+
+// 정지가 장부에 적혔다(내보냈든 못 했든, 대기 실행을 닫았든). 이때만 그 실행의 깨짐 보고를 마친다.
+const STOP_RECORDED: readonly StopOutcome["outcome"][] = ["stop_sent", "stop_recorded_not_sent", "queued_closed"];
+
+// 반영 전 깨짐 보고를 우리 세션 실행마다 모은다(보고 ID 목록, 장부의 차례). 한 줄이라도 꼴이 틀리면 목록 전체가 모름(null)이다.
+// 보고의 표식 digest는 대조하지 않는다: 깨짐 보고는 지정 실행기·세대가 맞아야 장부에 적히고(recordReport), 맞지 않는 표식이라고
+// 무시하면 깨진 세션이 남는다. 잘못된 정지의 비용은 전체 재시작 한 번이다.
+function brokenReports(ports: SessionLoopPorts, runIds: ReadonlySet<string>): Map<string, string[]> | null {
+  const value = read<unknown>(() => ports.ledger.pendingReports());
+  if (!Array.isArray(value)) return null;
+  const byRun = new Map<string, string[]>();
+  for (const row of value as unknown[]) {
+    if (!isObject(row) || typeof row.reportId !== "string" || typeof row.action !== "string" || typeof row.runId !== "string") return null;
+    if (row.action !== "report_session_broken" || !runIds.has(row.runId)) continue;
+    const list = byRun.get(row.runId) ?? [];
+    list.push(row.reportId);
+    byRun.set(row.runId, list);
+  }
+  return byRun;
+}
+
+function settleOne(ports: SessionLoopPorts, reportId: string, now: number): SettleOutcome | "beat_closed" {
+  const input = { reportId, now };
+  const answer = answerOf(callAfterGate(() => { const ledger = ports.ledger; return { receiver: ledger, fn: ledger.settleReport, args: [input] }; }, () => beatValid(ports)));
+  if (answer === "closed") return "beat_closed";
+  if (answer === "threw" || answer === "malformed") return { reportId, outcome: "settle_failed", failure: answer === "threw" ? "threw" : "malformed_answer" };
+  return answer.ok ? { reportId, outcome: "settled" } : { reportId, outcome: "settle_refused", reason: answer.reason };
 }
 
 type Chosen = { marker: string; ruleCheckId: string; takeoverReceiptId: string | null };
@@ -321,8 +411,11 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
   if (all === null || !Array.isArray(all) || !all.every(isObject)) return { kind: "not_run", reason: "read_unknown", read: "runs" };
   const sessions = all.filter((r) => r.kind === "session");
 
-  // 1. 정지. 판단을 모두 읽은 뒤에 쓴다(하나라도 모르면 이 박자는 쓰지 않는다).
+  // 1. 정지와 깨짐 보고 마치기. 판단을 모두 읽은 뒤에 쓴다(하나라도 모르면 이 박자는 쓰지 않는다).
   // 미응답 지시는 처음 필요할 때 한 번만 읽는다.
+  const mine = sessions.filter((r) => r.executorId === executorId);
+  const broken = mine.length === 0 ? new Map<string, string[]>() : brokenReports(ports, new Set(mine.map((r) => r.runId)));
+  if (broken === null) return { kind: "not_run", reason: "read_unknown", read: "reports" };
   let items: readonly { runId: string; action: string; issuedAt: number }[] | null | undefined;
   const unanswered = () => {
     if (items === undefined) {
@@ -331,21 +424,33 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
     }
     return items;
   };
-  const toStop: Run[] = [];
-  for (const run of sessions) {
-    if (run.executorId !== executorId) continue;
-    const need = needsStop(ports, run, now, unanswered);
-    if (typeof need === "string") return { kind: "not_run", reason: "read_unknown", read: need };
-    if (need) toStop.push(run);
+  const plans: { run: Run; cause: StopCause | null; reports: readonly string[] }[] = [];
+  for (const run of mine) {
+    const reports = broken.get(run.runId) ?? [];
+    const cause = stopCause(ports, run, now, reports.length > 0, unanswered);
+    if (cause === "instruction_times" || cause === "unanswered") return { kind: "not_run", reason: "read_unknown", read: cause };
+    if (cause !== null || reports.length > 0) plans.push({ run, cause, reports });
   }
-  if (toStop.length > 0) {
+  if (plans.length > 0) {
     const stops: StopOutcome[] = [];
-    for (const run of toStop) {
-      const outcome = await stopOne(ports, run, generation, now);
-      if (outcome === "beat_closed") return stops.length === 0 ? { kind: "not_run", reason: "beat_closed" } : { kind: "stopped", stops };
-      stops.push(outcome);
+    const settles: SettleOutcome[] = [];
+    const done = (): SessionTickResult =>
+      stops.length > 0 ? { kind: "stopped", stops, settles } : settles.length > 0 ? { kind: "reports_settled", settles } : { kind: "not_run", reason: "beat_closed" };
+    for (const plan of plans) {
+      if (plan.cause !== null) {
+        const outcome = await stopOne(ports, plan.run, generation, now, plan.cause);
+        if (outcome === "beat_closed") return done();
+        stops.push(outcome);
+        // 정지가 적히지 않았으면 보고를 남겨 다음 박자가 다시 정지를 시도하게 한다.
+        if (!STOP_RECORDED.includes(outcome.outcome)) continue;
+      }
+      for (const reportId of plan.reports) {
+        const settled = settleOne(ports, reportId, now);
+        if (settled === "beat_closed") return done();
+        settles.push(settled);
+      }
     }
-    return { kind: "stopped", stops };
+    return done();
   }
 
   // 2. 자리. 세션 자리를 쥔 실행은 많아야 하나다(runs_one_per_slot).
@@ -415,7 +520,7 @@ async function startOne(ports: SessionLoopPorts, run: Run, chosen: Chosen, stopG
   if (!answer.ok) {
     const next = nextStepOf(answer.reason);
     // 시작할 수 없게 된 대기 실행은 닫는다(queued → not_started, 지시 없음). 닫지 못하면 다음 박자가 같은 거절로 다시 닫는다.
-    const closing = next === "close_queued" ? await stopOne(ports, run, stopGeneration, now) : null;
+    const closing = next === "close_queued" ? await stopOne(ports, run, stopGeneration, now, "queued_unstartable") : null;
     const closed = closing !== null && closing !== "beat_closed" && closing.outcome === "queued_closed";
     return { kind: "start_refused", runId, reason: answer.reason, next, closed };
   }
