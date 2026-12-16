@@ -1,5 +1,5 @@
 // 대리 코드의 정적 확인: 띄우기·신호·/proc은 실행기의 한 자리(launcher.ts, containment.ts)를 거치고,
-// 소켓을 열거나 듣지 않고, 환경·시계·타이머·끝내기를 직접 부르지 않는다. bun:ffi는 src/ 전체에서 dumpable.ts와 transport/keepalive-ffi.ts 두 곳이다.
+// 소켓을 열거나 듣지 않고, 환경·시계·타이머·끝내기를 직접 부르지 않는다. bun:ffi는 src/ 전체에서 dumpable.ts, transport/keepalive-ffi.ts, session/credential-socket.ts 세 곳이다.
 // libc 기호는 파일마다 하나뿐인 dlopen 호출에 넘긴 객체의 모든 키로 센다. 해석할 수 없는 꼴로 적으면 실패한다.
 import { expect, test } from "bun:test";
 import { list, readText } from "../files.ts";
@@ -90,14 +90,16 @@ function dlopenSymbols(source: string): string[] | null {
 }
 
 // keepalive-ffi.ts는 감독·실행기 연결의 keepalive 간격·횟수·TCP_USER_TIMEOUT을 넣고 되읽고, 넣기 전에 fd의 양 끝 주소를 읽는다(src/transport/keepalive.ts).
-test("정적: bun:ffi는 dumpable.ts(prctl 하나)와 transport/keepalive-ffi.ts(getpeername·getsockname·getsockopt·setsockopt 넷) 두 곳에서만 libc를 연다", async () => {
+// session/credential-socket.ts는 세션 실행기의 자격 소켓에 붙은 상대의 uid를 SO_PEERCRED로 읽는다(J7).
+test("정적: bun:ffi는 dumpable.ts(prctl 하나), transport/keepalive-ffi.ts(getpeername·getsockname·getsockopt·setsockopt 넷), session/credential-socket.ts(getsockopt 하나) 세 곳에서만 libc를 연다", async () => {
   const users: string[] = [];
   for (const file of await list("src/**/*.ts")) if (/bun:ffi/.test(await code(file))) users.push(file);
-  expect(users).toEqual(["src/agent/dumpable.ts", "src/transport/keepalive-ffi.ts"]);
+  expect(users).toEqual(["src/agent/dumpable.ts", "src/session/credential-socket.ts", "src/transport/keepalive-ffi.ts"]);
   const opened = async (file: string) => {
     const source = await code(file);
     return { dlopen: dlopenUses(source).length, libc: [...source.matchAll(/\bdlopen\s*\(\s*"libc\.so\.6"\s*,\s*\{/g)].length, symbols: dlopenSymbols(source) };
   };
   expect(await opened("src/agent/dumpable.ts")).toEqual({ dlopen: 1, libc: 1, symbols: ["prctl"] });
   expect(await opened("src/transport/keepalive-ffi.ts")).toEqual({ dlopen: 1, libc: 1, symbols: ["getpeername", "getsockname", "getsockopt", "setsockopt"] });
+  expect(await opened("src/session/credential-socket.ts")).toEqual({ dlopen: 1, libc: 1, symbols: ["getsockopt"] });
 });

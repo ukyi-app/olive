@@ -1,7 +1,7 @@
 // 세션 실행기 설정의 계약: 환경 이름마다 없음·틀림을 그 이름 하나로 돌려주고, 작업자 실행기와 함께 바뀌어야 하는 값은 같은 원천의 값이다.
 import { expect, test } from "bun:test";
 import { RECEIVE, RECONNECT, settingsFromEnv, TIMING } from "../../src/main/executor.ts";
-import { SESSION_ENV, sessionSettingsFromEnv } from "../../src/session/config.ts";
+import { SESSION_BODY, SESSION_BODY_ENV, SESSION_ENV, sessionSettingsFromEnv } from "../../src/session/config.ts";
 import { SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
 
 const ENV: Record<(typeof SESSION_ENV)[number], string> = {
@@ -73,4 +73,32 @@ test("세션 설정: 다시 붙기·수신 정책과 tick·멈춤 상한은 작�
   expect(s.files.trustBundle).toBe(worker.settings.files.trustBundle);
   expect(s.podUid).toBe(worker.settings.podUid);
   expect(s.generationMarker).toBe(worker.settings.generationMarker);
+});
+
+// 본체 포트 스위치(기본 꺼짐). 기대값의 근거: 작업 계약 4(설정으로 닫아 둠), 설계 2.1(본체 uid 10002)·2.3의 6(자격 소켓 300초), J3(SIGTERM 뒤 5초).
+const BODY = { OLIVE_HC_BIN: "/opt/hc/hc", OLIVE_RELAY_DIR: "/run/olive/relay", OLIVE_SESSION_DIR: "/var/lib/olive/sessions" };
+
+test("세션 설정: 본체 포트 스위치가 없거나 off면 body는 null이고 본체 경로는 읽지 않는다", () => {
+  for (const value of [undefined, "", "off"]) {
+    const parsed = sessionSettingsFromEnv({ ...ENV, OLIVE_SESSION_BODY: value, OLIVE_HC_BIN: "relative" });
+    if (!parsed.ok) throw new Error(`${value}: ${parsed.name}`);
+    expect(parsed.settings.body, String(value)).toBeNull();
+  }
+});
+
+test("세션 설정: 스위치가 on이면 세 경로를 받고, on·off 밖의 값은 invalid, 빠진 경로는 missing, 상대 경로는 invalid다", () => {
+  const on = sessionSettingsFromEnv({ ...ENV, ...BODY, OLIVE_SESSION_BODY: "on" });
+  if (!on.ok) throw new Error(on.name);
+  expect(on.settings.body).toEqual({ hcBin: "/opt/hc/hc", relayDir: "/run/olive/relay", sessionDir: "/var/lib/olive/sessions" });
+  for (const value of ["ON", "1", "true", "yes"]) {
+    expect(sessionSettingsFromEnv({ ...ENV, ...BODY, OLIVE_SESSION_BODY: value }), value).toEqual({ ok: false, name: "OLIVE_SESSION_BODY", problem: "invalid" });
+  }
+  expect(SESSION_BODY_ENV).toEqual(["OLIVE_HC_BIN", "OLIVE_RELAY_DIR", "OLIVE_SESSION_DIR"]);
+  for (const name of SESSION_BODY_ENV) {
+    for (const value of [undefined, ""]) {
+      expect(sessionSettingsFromEnv({ ...ENV, ...BODY, OLIVE_SESSION_BODY: "on", [name]: value }), name).toEqual({ ok: false, name, problem: "missing" });
+    }
+    expect(sessionSettingsFromEnv({ ...ENV, ...BODY, OLIVE_SESSION_BODY: "on", [name]: "relative/path" }), name).toEqual({ ok: false, name, problem: "invalid" });
+  }
+  expect(SESSION_BODY).toEqual({ uid: 10002, handoffMs: 300_000, graceMs: 5_000 });
 });

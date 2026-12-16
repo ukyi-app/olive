@@ -11,6 +11,7 @@ import { type Envelope, verifyEnvelope } from "../../src/contract/v1/index.ts";
 import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
 import { type SessionSettings, sessionSettingsFromEnv } from "../../src/session/config.ts";
 import { markerDigest, settleGeneration } from "../../src/session/generation.ts";
+import { createBodyProcessPort } from "../../src/session/body-port.ts";
 import { type SessionDeps, startSessionExecutor } from "../../src/session/runtime.ts";
 import type { BodyLaunch, BodyPort } from "../../src/session/start.ts";
 import { SessionStore } from "../../src/session/store.ts";
@@ -19,6 +20,7 @@ import { createFrameDecoder, encodeCredentialFrame, encodeFrame } from "../../sr
 import { createTlsClient } from "../../src/transport/tls-client.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
 import { Clock, fromSupervisor, POD_UID, scratch, sha256, supervisorKeys, until } from "../executor/support.ts";
+import { installFakes, spawnFakeBody, startOf } from "./fake-body.ts";
 
 const pki = makePki();
 const leaf = pki.executor();
@@ -103,7 +105,7 @@ function fakeBody(answer: "started" | "failed" | "hang" = "started") {
     launch: ({ runId, credential, signal }) => {
       launches.push({ runId, bytes: new TextDecoder().decode(credential), given: credential, signal });
       if (answer === "hang") return new Promise<BodyLaunch>((resolve) => signal.addEventListener("abort", () => resolve({ kind: "failed", reason: "aborted" })));
-      return Promise.resolve(answer === "started" ? { kind: "started" } : { kind: "failed", reason: "fake_exit" });
+      return Promise.resolve(answer === "started" ? { kind: "started" } : { kind: "failed", reason: "child_exited" });
     },
   };
   return { port, launches };
@@ -424,7 +426,7 @@ test("본체: 띄우지 못하면 깨짐을 보고하고, 같은 세대의 다�
   await until(() => after(peer, "receipt_accepted").length === 1);
   peer.socket.write(credentialFrame(runId, sha256(SECRET), SECRET_BYTES()));
   await until(() => after(peer, "report_session_broken").length === 1);
-  expect(r.logs).toContain("본체를 띄우지 못했다(fake_exit)");
+  expect(r.logs).toContain("본체를 띄우지 못했다(child_exited)");
   expect(r.logs).toContain(`세션 실행 ${runId}: 띄우지 못했다(body_failed)`);
   expect(body.launches[0]!.given.every((byte) => byte === 0)).toBe(true);
   const second = sendStart(r, randomUUID());
@@ -461,4 +463,78 @@ test("session_stop: 자격을 기다리는 실행에 정지가 오면 띄우지 
   expect(body.launches).toHaveLength(0);
   expect(after(peer, "report_session_broken")).toHaveLength(0);
   expect(r.store().run(runId)?.stops).toHaveLength(1);
+});
+
+// 실제 본체 포트(src/session/body-port.ts)를 가짜 hc·가짜 본체 프로세스와 실제 경로 유닉스 소켓으로 잇는다. 상대 uid는 이 시험 프로세스의 uid다.
+function realBody(bodyUid = process.getuid!()) {
+  const root = scratch("olive-session-body-");
+  const { hcBin, bodyScript } = installFakes(root);
+  const relayDir = join(root, "relay");
+  const spawned: { pid: number; start: string | null }[] = [];
+  const logs: string[] = [];
+  const port = createBodyProcessPort({
+    hcBin,
+    sessionDir: join(root, "sessions"),
+    relayDir,
+    bodyUid,
+    handoffMs: 10_000,
+    graceMs: 5_000,
+    setTimer: (ms, fire) => {
+      const handle = setTimeout(fire, ms);
+      return () => clearTimeout(handle);
+    },
+    log: (line) => logs.push(line),
+    onSpawned: (pid) => spawned.push({ pid, start: startOf(pid) }),
+  });
+  cleanups.push(() => port.stop());
+  const body = () => {
+    const fake = spawnFakeBody(bodyScript, relayDir);
+    cleanups.push(async () => fake.kill());
+    return fake;
+  };
+  return { root, port, spawned, logs, body };
+}
+
+test("session_start: 실제 본체 포트로 자격을 넘기면 receipt_started를 내고, 자격은 저장소·두 폴더·로그·core의 argv·환경에 없다. 정지 뒤 94에 core가 끝난다", async () => {
+  const real = realBody();
+  const r = await boot(real.port);
+  const peer = r.peers[0]!;
+  const fake = real.body();
+  const runId = randomUUID();
+  sendStart(r, runId);
+  await until(() => after(peer, "receipt_accepted").length === 1);
+  peer.socket.write(credentialFrame(runId, sha256(SECRET), SECRET_BYTES()));
+  await until(() => after(peer, "receipt_started").length === 1, 10_000);
+  expect(await fake.result).toEqual({ sha: sha256(SECRET), bytes: SECRET_BYTES().length });
+  expect(after(peer, "report_session_broken")).toHaveLength(0);
+
+  expect(real.spawned).toHaveLength(1);
+  const core = real.spawned[0]!;
+  expect(startOf(core.pid)).toBe(core.start);
+  for (const name of ["cmdline", "environ"]) expect(readFileSync(`/proc/${core.pid}/${name}`).includes(SECRET), name).toBe(false);
+  expect(hits(r.dir, SECRET)).toBe(0);
+  expect(hits(real.root, SECRET)).toBe(0);
+  expect([...r.logs, ...real.logs].some((line) => line.includes(SECRET))).toBe(false);
+
+  peer.socket.write(frame(fromSupervisor(r.clock, r.name, "session_stop", { run_id: runId, reason: "daily_rotation" }, { stop_generation: 0, run_generation: 4 })));
+  expect(await r.running.done).toBe(94);
+  expect(startOf(core.pid)).not.toBe(core.start);
+});
+
+test("session_start: 실제 본체 포트의 자격 소켓 상대가 본체 uid가 아니면 값을 넘기지 않고 report_session_broken(main_exited)을 낸다", async () => {
+  const real = realBody(process.getuid!() + 1);
+  const r = await boot(real.port);
+  const peer = r.peers[0]!;
+  const fake = real.body();
+  const runId = randomUUID();
+  sendStart(r, runId);
+  await until(() => after(peer, "receipt_accepted").length === 1);
+  peer.socket.write(credentialFrame(runId, sha256(SECRET), SECRET_BYTES()));
+  await until(() => after(peer, "report_session_broken").length === 1, 10_000);
+  const report = await asSupervisor(r.name, after(peer, "report_session_broken")[0]!, { [runId]: 4 });
+  expect(report.ok && report.body).toMatchObject({ run_id: runId, cause: "main_exited", generation_marker_digest: markerDigest(r.marker) });
+  expect(after(peer, "receipt_started")).toHaveLength(0);
+  expect((await fake.result).bytes).toBe(0);
+  expect(r.logs).toContain("본체를 띄우지 못했다(peer_mismatch)");
+  expect(startOf(real.spawned[0]!.pid)).not.toBe(real.spawned[0]!.start);
 });
