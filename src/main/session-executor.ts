@@ -1,6 +1,7 @@
 // 세션 실행기(세션 파드의 제어 컨테이너)의 진입점. 환경을 값으로 바꾸고 실제 파일·시계·타이머·소켓을 src/session/runtime.ts의 조립에 넘긴다.
 // 환경을 읽는 곳은 이 파일의 sessionSettingsFromEnv(process.env) 호출 하나다. 환경이 하나라도 없거나 틀리면 감독에 붙기 전에 81로 끝난다(작업자 실행기와 같은 뜻).
 // 실행기는 감독에 먼저 붙는 쪽이고 듣는 곳이 없다. 처리하는 세션 지시는 session_stop과 ack이고 나머지는 기록만 한다(src/session/peer.ts).
+// 본체 포트(SessionDeps.bodyPort)를 넘기지 않으므로 session_start도 기록만 하고 자격 값은 받는 즉시 0으로 채워 버린다.
 import { readFile } from "node:fs/promises";
 import pkg from "../../package.json" with { type: "json" };
 import { sessionSettingsFromEnv } from "../session/config.ts";

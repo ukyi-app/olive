@@ -6,7 +6,9 @@
 //   같은 요청 ID·같은 본문 digest의 정지가 다시 오면 앞서 낸 접수 영수증을 다시 보내고 재시작을 더 부르지 않는다.
 //   같은 요청 ID에 다른 본문이면 영수증 없이 기록 한 줄만 남긴다. 실행 하나에 재시작을 부르는 것은 그 실행의 첫 정지뿐이다.
 // - ack: 그 id의 사건을 다시 보내지 않게 표시한다. 기다리던 보고(rule_missing)가 확인되면 onAcked로 알린다.
-// - 다른 지시는 기록 한 줄만 남기고 처리하지 않는다(session_start·run_renew·status_query는 뒤 조각).
+// - session_start: 본체 포트(options.start)가 있으면 SessionStarter(src/session/start.ts)가 처리한다. 없으면 기록 한 줄만 남긴다.
+//   인사의 runs는 지금 세대에 접수하고 정지를 받지 않은 실행이다(본체가 떴으면 running, 그 전이면 preparing).
+// - 다른 지시는 기록 한 줄만 남기고 처리하지 않는다(run_renew·status_query는 뒤 조각).
 // - 정지 세대를 올리는 지시(비상 정지의 session_stop)를 받으면 세대를 먼저 적는다. 그 세대를 적지 못하면 그 연결을 닫되 정지는 계속 처리한다.
 import { randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import {
@@ -22,6 +24,7 @@ import {
 } from "../contract/v1/index.ts";
 import type { LinkPeer } from "../executor/link.ts";
 import type { Outlet } from "../executor/worker.ts";
+import { SessionStarter, type SessionStarterOptions } from "./start.ts";
 import type { NewSessionEvent, SessionEvent, SessionStore } from "./store.ts";
 
 export interface SessionPeerOptions {
@@ -40,6 +43,8 @@ export interface SessionPeerOptions {
   readonly onRestart: (reason: string) => void;
   // 받음 확인이 온 사건 ID들(저장소에 표시한 뒤).
   readonly onAcked?: (ids: readonly string[]) => void;
+  // session_start를 처리할 재료. 없으면 session_start는 기록 한 줄만 남긴다.
+  readonly start?: Pick<SessionStarterOptions, "bodyPort" | "credentials" | "timing" | "setTimer">;
 }
 
 const NO_OUTLET: Outlet = { epoch: () => null, send: () => {}, drop: () => {}, dropCurrent: () => {} };
@@ -56,6 +61,7 @@ function stopHint(raw: unknown): { runId: string; generation: number } | null {
 
 export class SessionPeer implements LinkPeer {
   readonly name: string;
+  readonly starter: SessionStarter | null;
   private outlet: Outlet = NO_OUTLET;
   private incoming: unknown = undefined;
   // 정지는 하나씩 처리한다: 같은 요청의 두 봉투가 겹쳐 와도 영수증을 하나만 만든다.
@@ -65,6 +71,21 @@ export class SessionPeer implements LinkPeer {
     this.name = executorName("session", options.instance, options.store.storageId);
     // nonce 기록의 로컬 장애: 거절된 봉투가 무엇이었는지 모르므로 그 연결을 닫는다(맞춤 중인 연결 포함).
     options.store.base.onNonceFault(() => this.outlet.dropCurrent());
+    const start = options.start;
+    this.starter =
+      start === undefined
+        ? null
+        : new SessionStarter({
+            ...start,
+            store: options.store,
+            markerDigest: options.markerDigest,
+            policyRevision: options.policyRevision,
+            profileRevision: options.profileRevision,
+            now: options.now,
+            log: options.log,
+            epoch: () => this.outlet.epoch(),
+            send: (event, epoch) => this.emit(this.sealEvent(event), epoch),
+          });
   }
 
   attach(outlet: Outlet): void {
@@ -90,7 +111,7 @@ export class SessionPeer implements LinkPeer {
       publicKeyFor: (sender) => (sender === "supervisor" ? supervisorKey : undefined),
       stopGeneration: store.base.stopGeneration(),
       stopSyncChallenge: pending,
-      // 아는 실행은 정지를 받은 실행이다. 모르는 실행의 session_stop은 그 봉투의 세대로 받는다(I7: 모르는 실행도 정지 뒤 인수한다).
+      // 아는 실행은 접수했거나 정지를 받은 실행이다. 모르는 실행의 session_stop은 그 봉투의 세대로 받는다(I7: 모르는 실행도 정지 뒤 인수한다).
       // 다른 지시의 모르는 실행은 그대로 unknown_run이다.
       runGeneration: (runId) => store.runGeneration(runId) ?? (hint?.runId === runId ? hint.generation : undefined),
       nonces: store.base,
@@ -112,14 +133,20 @@ export class SessionPeer implements LinkPeer {
     return this.options.store.base.ledgerHeld();
   }
 
-  // 쥔 실행(띄운 세션)이 없으므로 runs는 비어 있다. 정지를 받은 실행은 쥔 실행이 아니다(다음 세대의 인수가 그 출구다).
+  // 쥔 실행은 지금 세대에 접수하고 정지를 받지 않은 세션 실행이다. 정지를 받은 실행은 쥔 실행이 아니다(다음 세대의 인수가 그 출구다).
   hello(): Envelope {
+    const runs = (this.starter?.held() ?? []).map((run) => ({
+      run_id: run.run_id,
+      state: run.start!.started_receipt_id === null ? ("preparing" as const) : ("running" as const),
+      run_generation: run.run_generation,
+      last_receipt_id: run.start!.started_receipt_id ?? run.start!.receipt_id,
+    }));
     return this.seal(
       "hello",
       {
         profile_revision: this.options.profileRevision,
         policy_revision: this.options.policyRevision,
-        runs: [],
+        runs,
         unacked_ids: this.options.store
           .unacked()
           .map((event) => event.id)
@@ -149,6 +176,7 @@ export class SessionPeer implements LinkPeer {
       this.options.onAcked?.(ids);
       return;
     }
+    if (verified.action === "session_start" && this.starter !== null) return this.starter.handle(verified.header, verified.body, epoch);
     this.options.log(`지시를 받았고 처리하지 않는다(${verified.action}, 요청 ${verified.header.request_id})`);
   }
 
@@ -184,7 +212,7 @@ export class SessionPeer implements LinkPeer {
         ...doc,
         runs:
           known === undefined
-            ? [...doc.runs, { run_id: runId, run_generation: verified.header.run_generation, stops: [stop], takeover_receipt_id: null }]
+            ? [...doc.runs, { run_id: runId, run_generation: verified.header.run_generation, stops: [stop], takeover_receipt_id: null, start: null }]
             : doc.runs.map((run) => (run.run_id === runId ? { ...run, stops: [...run.stops, stop] } : run)),
       },
       events: [event],
@@ -193,7 +221,10 @@ export class SessionPeer implements LinkPeer {
     const written = store.event(receiptId);
     if (written !== undefined) this.emit(this.sealEvent(written), epoch);
     this.options.log(`session_stop을 적었다(${verified.body.reason}, 요청 ${requestId}, ${known === undefined ? "모르던 실행" : "아는 실행"})`);
-    if (known === undefined) this.options.onRestart("session_stop");
+    if ((known?.stops.length ?? 0) === 0) {
+      this.starter?.abort();
+      this.options.onRestart("session_stop");
+    }
   }
 
   // 감독에 싣는 한 자리. epoch가 있으면 그 연결이 지금 연결일 때만 싣는다(앞 연결에서 받은 지시의 영수증을 새 연결에 싣지 않는다, 다음 연결은 재전송이 맡는다).

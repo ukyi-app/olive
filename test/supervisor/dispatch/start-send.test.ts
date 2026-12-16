@@ -77,6 +77,8 @@ test("정적: src/의 송신 자리는 이 목록뿐이다. 새 송신 자리를
     "src/executor/worker.ts": ["method_call", "method_call"],
     // 세션 실행기 → 감독 연결(영수증·보고를 싣는 한 자리). 감독 모듈을 import하지 않음을 아래 시험이 본다.
     "src/session/peer.ts": ["method_call"],
+    // 세션 시작 처리가 영수증·보고를 넘기는 콜백(peer.ts의 송신 한 자리로 간다). 봉하지 않고 감독 모듈을 import하지 않는다.
+    "src/session/start.ts": ["method_call", "method_call", "method_call"],
     // 박자 순서기가 만들 때 쥔 박자 함수를 그 수신자로 부르는 한 자리(함수의 name·length를 읽지 않으려고 bind 대신 쓴다).
     // 송신 포트를 받거나 시작 봉투를 만들 수 없음을 아래 시험이 본다.
     "src/supervisor/runtime/cycle.ts": ["reflect"],
