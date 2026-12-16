@@ -1,7 +1,7 @@
 // 감독의 출력 효과(답·카드·게시·진행 후보)를 현관에 내는 송신기. 출력을 부르는 생산자(도구 request_reply·request_approval·
 // request_publication과 진행 단계)는 O10이다(D-223): 이 모듈은 포트다. src/에서 송신기를 만드는 곳은 감독이 만든 답 글의 내부 연산
-// (reply-candidates.ts, D-233) 하나이고 그 연산을 부르는 생산자는 시험 클러스터의 고정 답 도구(test-reply.ts) 하나다
-// (test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
+// (reply-candidates.ts, D-233) 하나이고 그 연산을 부르는 생산자는 시험 클러스터의 고정 답 도구(test-reply.ts)와 request_reply 처리기
+// 후보(reply-tool.ts) 둘이다. 조립은 처리기 후보를 만들지 않는다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
 //
 // 내는 차례. 하나라도 막히면 싣지 않는다.
 // 1. 장부 묶음 쓰기(recordFrontDoorOutput, 쓰기 모드 start): 낸 효과 줄과 내용 줄(게시면 게시 연결까지)을 싣기 전에 한 트랜잭션으로 적는다.
@@ -20,7 +20,8 @@
 // 장부에 적었지만 싣지 못한 줄(문이 닫힘, 지금 링크 없음, 싣기 실패)은 그대로 둔다. 낸 효과 줄은 고치거나 지울 수 없고(판 15 트리거),
 // 그 줄은 "현관에 내기로 한 것"이지 "현관이 받은 것"이 아니다. 같은 세대 안이면 같은 본문(같은 job_id)으로 다시 낸다(계약 "다시 보낼 때는
 // 같은 본문", 장부는 existing). 게시는 게시 연결이 확정 전으로 남아 재시작 복원 4단계가 현관에 묻는다: 현관이 모르면 unknown으로 남아 그
-// 자리만 막고 접수는 닫지 않는다(ledger.md 4단계). 다시 낼 때의 규칙은 retryStep 하나다(자동 재시도 루프는 생산자와 함께 O10이 둔다).
+// 자리만 막고 접수는 닫지 않는다(ledger.md 4단계). 다시 낼 때의 규칙은 retryStep 하나다. 그 규칙을 걸음마다 따라가는 루프는 output-retry.ts의 runOutputRetry이고, 시험 고정 답은
+// 자기 표식 루프에서 같은 판정(failsAgain)을 쓴다.
 //
 // 함정: 후보 내용·본문을 기록에 싣지 않는다. 결과의 갈래 이름과 job_id만 낸다.
 import { digestOf } from "../../contract/v1/index.ts";
