@@ -4,7 +4,7 @@
 import { executorName, type Role, ROLES } from "../../contract/v1/index.ts";
 import { ACCOUNT_NAME, type AccountRef } from "../accounts/fixed.ts";
 import { type AssignmentContext, type Registration, REVISION } from "../roles/assign.ts";
-import type { RegistryState, RegistryTarget } from "../transport/registry.ts";
+import { type RegistryState, type RegistryTarget, SESSION_SLOT } from "../transport/registry.ts";
 
 export type EnvValue<T> = { readonly ok: true; readonly value: T } | { readonly ok: false };
 
@@ -67,7 +67,12 @@ export function assignmentFrom(
   const mapped: Role[] = ROLES.filter((role) => Object.hasOwn(profiles, role));
   const values = [...new Set(mapped.map((role) => profiles[role] as string))];
   const profile: ProfileUse = values.length === 0 ? "none" : values.length === 1 ? "single" : "split";
-  const allowed = targets.map((t) => ({ target: t.target, roles: profile === "single" ? t.roles.filter((role) => mapped.includes(role)) : t.roles }));
+  // 허용 표에는 작업자 역할만 넘긴다. 대상 표의 session 자리는 배정 판단의 역할이 아니고, 판단은 모르는 역할이 든 허용 표를
+  // 입력 거절(unknown_role)로 보아 모든 연결을 후보에서 뺀다.
+  const allowed = targets.map((t) => {
+    const roles = t.roles.filter(isWorkerRole);
+    return { target: t.target, roles: profile === "single" ? roles.filter((role) => mapped.includes(role)) : roles };
+  });
   const expected = { profile_revision: profile === "single" ? (values[0] as string) : "", policy_revision: policyRevision };
   return { context: { allowed, registrations: [], expected }, profile };
 }
@@ -78,6 +83,8 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true });
 // (그 적용이 BOM·중복 키·꼴을 이미 걸렀다). keyId는 그 상태의 keyFor가 답한 값만 쓴다: 연결 표가 서명을 확인할 때 적는 keyId와 같은 원천이다.
 // 무엇이든 어긋나면(해석 실패, 활성 행인데 상태가 그 주체의 키를 믿지 않음, 던짐) 행을 골라 받지 않고 빈 목록이다.
 // 그러면 어느 연결도 등록되지 않은 것이라 배정이 보류된다(not_registered). 비활성 행은 넣지 않는다: 그 키의 연결은 연결 표가 닫아 후보에 오르지 않는다.
+// 세션 실행기 행(role session)도 넣지 않고 건너뛴다: 세션 실행기는 작업자 일을 맡지 않는다(배정 판단도 그 주체를 principal_not_worker로 보류한다).
+// 건너뛸 뿐 목록을 비우지 않는다. 비우면 세션 실행기를 등록한 것만으로 모든 작업자 배정이 보류된다.
 export function registrationsFrom(content: Uint8Array, registry: RegistryState, targets: readonly RegistryTarget[]): readonly Registration[] {
   try {
     const doc: unknown = JSON.parse(UTF8.decode(content));
@@ -87,6 +94,7 @@ export function registrationsFrom(content: Uint8Array, registry: RegistryState, 
     for (const item of executors as unknown[]) {
       const { target, role, instance, storage, active } = item as Record<string, unknown>;
       if (active !== true) continue;
+      if (role === SESSION_SLOT) continue;
       if (typeof target !== "string" || typeof instance !== "string" || typeof storage !== "string" || !(ROLES as readonly unknown[]).includes(role)) return [];
       const namespace = targets.find((entry) => entry.target === target)?.namespace;
       if (namespace === undefined) return [];
@@ -99,4 +107,8 @@ export function registrationsFrom(content: Uint8Array, registry: RegistryState, 
   } catch {
     return [];
   }
+}
+
+function isWorkerRole(slot: string): slot is Role {
+  return (ROLES as readonly string[]).includes(slot);
 }

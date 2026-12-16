@@ -268,12 +268,23 @@ export function supervisorKeyPem(): string {
   return generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 }
 
-export function registryDoc(executors: { publicKeyRaw: string; active?: boolean }[] = []): Uint8Array {
+// 줄의 자리를 주지 않으면 reader 대상의 diagnosis 줄이다. 세션 줄(slot "session")은 SESSION_TARGET 대상에 둔다.
+// 세션 실행기의 배포 대상. 등록표 설정의 대상 표에 더해야 세션 줄이 적용된다.
+export const SESSION_TARGET = { target: "session", namespace: "olive-session", roles: ["session"] } as const;
+
+export function registryDoc(executors: { publicKeyRaw: string; active?: boolean; slot?: "session" }[] = []): Uint8Array {
   return new TextEncoder().encode(
     JSON.stringify({
       environment: "home",
       revision: 1,
-      executors: executors.map((row, i) => ({ target: "reader", role: "diagnosis", instance: `${i}`, storage: "store-a", public_key: row.publicKeyRaw, active: row.active ?? true })),
+      executors: executors.map((row, i) => ({
+        target: row.slot === "session" ? SESSION_TARGET.target : "reader",
+        role: row.slot ?? "diagnosis",
+        instance: `${i}`,
+        storage: "store-a",
+        public_key: row.publicKeyRaw,
+        active: row.active ?? true,
+      })),
     }),
   );
 }

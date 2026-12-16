@@ -1,10 +1,13 @@
 // 복원 2단계의 PeersPort(ledger/restore.ts). 현관·관측 중계의 행은 현관 포트에서, 실행기의 행은 연결 표에서 만든다. 설명 문서는 boot.md다.
 //
-// 실행기 행은 연결 표의 candidates(지금의 복원기)만 쓴다. 그 행은 TLS로 확인한 배포 신원에 등록된 키로 서명이 맞은 인사의 낸 쪽이고
+// 실행기 행은 연결 표의 candidates(지금의 복원기)만 쓴다. 작업자 실행기와 세션 실행기 둘 다 낸다: 복원기는 등록표의 활성 실행기를
+// 모두 필수 이웃으로 세므로(boot.ts의 requiredPeers), 한쪽을 빼면 그 실행기는 붙어 있어도 늘 빠진 이웃이다.
+// 이웃 이름은 계약의 executorName 하나로 만든다(필수 이웃 목록을 만드는 boot.ts와 같은 함수).
+// 그 행은 TLS로 확인한 배포 신원에 등록된 키로 서명이 맞은 인사의 낸 쪽이고
 // (connections.ts), 같은 복원기로 맞춘 뒤 받은 인사다. 그래서 "인증 연결의 신원과 검증한 인사의 낸 쪽을 맞춘 것만" 이웃으로 센다.
 // 같은 실행기의 연결이 둘이면 행도 둘이다: 겹침은 복원기가 duplicatePeers로 닫는다(여기서 하나로 줄이지 않는다).
 // 계약 판은 그 연결이 실제로 쓰는 v1이다. v2 대조를 통과했다는 것이 v2로 연결을 켜도 된다는 뜻은 아니다(현관 행은 현관 포트의 몫).
-import { CONTRACT, executorName } from "../../contract/v1/index.ts";
+import { CONTRACT, executorName, type Principal } from "../../contract/v1/index.ts";
 import type { PeerContractAnswer, PeerPolicy, PeersPort } from "../../ledger/index.ts";
 import type { Connections, StopGenerationSource } from "../transport/connections.ts";
 
@@ -31,12 +34,19 @@ export function createPeers(source: PeersSource): PeersPort {
       // 연결 표는 현관의 답을 받은 뒤에 읽는다. 기다리는 동안 붙은 실행기도, 그동안 끊긴 실행기의 빠짐도 그 순간의 표로 센다.
       const rows: PeerContractAnswer[] = [];
       for (const candidate of source.table().candidates(source.restorer)) {
-        const principal = candidate.principal;
-        if (principal.kind !== "worker_executor") continue;
+        const peer = peerName(candidate.principal);
+        if (peer === null) continue;
         const policy: PeerPolicy = source.expectedPolicy === null ? "unknown" : candidate.hello.policy_revision === source.expectedPolicy ? "match" : "mismatch";
-        rows.push({ peer: executorName(principal.role, principal.instance, principal.storage), contract: CONTRACT, policy });
+        rows.push({ peer, contract: CONTRACT, policy });
       }
       return [...front, ...rows];
     },
   };
+}
+
+// 실행기 주체의 이웃 이름. 실행기가 아닌 주체(감독, 현관)는 null이다.
+function peerName(principal: Principal): string | null {
+  if (principal.kind === "worker_executor") return executorName(principal.role, principal.instance, principal.storage);
+  if (principal.kind === "session_executor") return executorName("session", principal.instance, principal.storage);
+  return null;
 }
