@@ -1,16 +1,19 @@
 // 도구 어댑터(src/supervisor/runtime/tools-adapter.ts). 실제 임시 장부(공개 함수로만)와 실제 처리기(handleToolCall)·실제 취소 어댑터로 돈다.
 // 장부가 던지거나 꼴이 틀린 줄을 주는 칸만 장부의 같은 함수를 감싼 대역으로 만든다(실제 장부는 손상 없이 그런 답을 내지 않는다).
-// 닫힌 포트 둘(liveSession, inputPinned)을 여는 것은 시험의 대역이다: 이 공장은 그 둘을 늘 모름으로 둔다.
+// 닫힌 포트 inputPinned를 여는 것은 시험의 대역이다: 이 공장은 그것을 늘 모름으로 둔다. liveSession은 장부에 이었지만, 다른 포트를
+// 보는 시험은 장부에 세션을 열지 않고 그 칸만 대역(SESSION)으로 둔다. liveSession을 장부로 지나는 길은 "지금 세션" 묶음이 실제 장부의
+// 세션 시작(startSession)으로 본다.
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, getRandomValues } from "node:crypto";
 import { type Envelope, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import { type Ledger, REFUSALS } from "../../../src/ledger/index.ts";
 import { RESTORE_KEY } from "../../../src/ledger/ledger.ts";
 import type { CancelDelivery } from "../../../src/supervisor/dispatch/cancel.ts";
-import { CLOSED_PORTS, createToolPorts, LINKED_PORTS, type ToolAdapterDeps, type ToolLedger } from "../../../src/supervisor/runtime/tools-adapter.ts";
+import type { ReplySessionPort } from "../../../src/supervisor/frontdoor/reply-tool.ts";
+import { CLOSED_PORTS, createToolPorts, LINKED_PORTS, liveSessionPort, type ToolAdapterDeps, type ToolLedger } from "../../../src/supervisor/runtime/tools-adapter.ts";
 import { handleToolCall, type ToolAnswer, type ToolCallContext, type ToolLedgerPort, type ToolPorts } from "../../../src/supervisor/scheduler/tools.ts";
 import { readText } from "../../files.ts";
-import { digest, id, must, NOW, open, ready, tempPath, worker } from "../../ledger/helpers.ts";
+import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, session, tempPath, worker } from "../../ledger/helpers.ts";
 
 // ID·digest·키는 이 시험이 고른 값이다. 운영값이 아니다.
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -23,7 +26,7 @@ const D1 = digest("input one");
 const SESSION = { id: "session-1", generation: 1 };
 const MISSING = "eeeeeeee-0000-4000-8000-00000000000e";
 const keys = generateKeyPairSync("ed25519");
-const NAMES = ["findToolRequest", "readToolRequest", "recordToolRequest", "cancelToolRequest", "unansweredInstructions"] as const;
+const NAMES = ["liveSession", "findToolRequest", "readToolRequest", "recordToolRequest", "cancelToolRequest", "unansweredInstructions"] as const;
 type Name = (typeof NAMES)[number];
 type Fn = (...args: never[]) => unknown;
 
@@ -42,9 +45,9 @@ interface World {
   bytes: Uint8Array[];
 }
 
-// prepare: 장부를 연 뒤 할 일. 기본은 복원을 다 거친 장부에 소유자 둘(A, B)을 접수한다.
-function world(prepare: (ledger: Ledger) => void = withOwners): World {
-  const ledger = open(tempPath());
+// prepare: 장부를 연 뒤 할 일. 기본은 복원을 다 거친 장부에 소유자 둘(A, B)을 접수한다. options는 장부 열기의 선택(결함 주입 등)이다.
+function world(prepare: (ledger: Ledger) => void = withOwners, options: Parameters<typeof open>[1] = {}): World {
+  const ledger = open(tempPath(), options);
   prepare(ledger);
   const calls: Name[] = [];
   const over: Partial<Record<Name, Fn>> = {};
@@ -90,7 +93,8 @@ function withOwners(ledger: Ledger): void {
   must(ledger.enqueueInput({ requestId: B, source: "admin-dm", sourceRef: { ref: SRC_B, expiresAt: NOW + 3_600_000 }, receivedAt: NOW }));
 }
 
-// 닫힌 포트 둘을 연 처리기 포트. 세션 계약(U6)과 입력 고정 연산이 생긴 뒤의 모습을 시험하려는 대역이고, 나머지 포트는 공장의 것 그대로다.
+// 세션을 SESSION으로 두고 닫힌 입력 고정을 연 처리기 포트. 세션 뒤의 포트와 입력 고정 연산이 생긴 뒤의 모습을 시험하려는 대역이고,
+// 나머지 포트는 공장의 것 그대로다.
 function opened(ports: ToolPorts, over: Partial<ToolLedgerPort> = {}): ToolPorts {
   return {
     ...ports,
@@ -175,40 +179,14 @@ const row = (over: Record<string, unknown> = {}) => ({
 
 // ---- 닫힌 포트 ----
 
-test("닫힌 포트: 공장이 돌려준 포트 그대로는 네 도구 모두 unknown이고 장부를 읽지도 쓰지도 않는다", () => {
+test("닫힌 포트: 둘은 늘 known: false이고, 이은 다섯과 합쳐 처리기의 장부 포트 일곱을 빠짐없이 나눈다", () => {
   const w = world();
   const own = waiting(w.ledger, A);
-  const before = written(w.ledger);
-  const answers = [
-    handleToolCall("start_worker", startArgs(SRC_A), ctx(A), w.ports),
-    handleToolCall("worker_status", refArgs(own), ctx(A), w.ports),
-    handleToolCall("worker_result", refArgs(own), ctx(A), w.ports),
-    handleToolCall("cancel_worker", refArgs(own), ctx(A), w.ports),
-  ];
-  expect(answers).toEqual(["start_worker", "worker_status", "worker_result", "cancel_worker"].map(unknown));
-  expect(w.calls).toEqual([]);
-  expect(w.events).toEqual([]);
-  expect(written(w.ledger)).toBe(before);
-});
-
-test("닫힌 포트: 셋은 늘 known: false이고, 이은 넷과 합쳐 처리기의 장부 포트 일곱을 빠짐없이 나눈다", () => {
-  const w = world();
-  const own = waiting(w.ledger, A);
-  expect(w.ports.ledger.liveSession()).toEqual({ known: false });
   expect(w.ports.ledger.inputPinned({ owner: A, sourceRef: SRC_A, inputDigest: D1 })).toEqual({ known: false });
   expect(w.ports.ledger.readResult(own)).toEqual({ known: false });
   expect([...CLOSED_PORTS, ...LINKED_PORTS].map(String).sort()).toEqual(Object.keys(w.ports.ledger).sort());
   expect(Object.keys(w.ports.ledger)).toHaveLength(7);
   expect(w.calls).toEqual([]);
-});
-
-test("닫힌 포트: 세션만 열면 입력 고정이 모름이라 start_worker는 unknown이고 재시도 키 조회도 기록도 부르지 않는다", () => {
-  const w = world();
-  const before = written(w.ledger);
-  const ports = { ...w.ports, ledger: { ...w.ports.ledger, liveSession: () => ({ known: true as const, value: SESSION }) } };
-  expect(handleToolCall("start_worker", startArgs(SRC_A), ctx(A), ports)).toEqual(unknown("start_worker"));
-  expect(w.calls).toEqual([]);
-  expect(written(w.ledger)).toBe(before);
 });
 
 test("닫힌 포트: worker_result는 자기 부탁이면 결과를 모름(unknown), 없는 부탁과 남의 부탁은 같은 not_found다", () => {
@@ -220,6 +198,176 @@ test("닫힌 포트: worker_result는 자기 부탁이면 결과를 모름(unkno
   expect(handleToolCall("worker_result", refArgs(MISSING), ctx(A), ports)).toEqual(refused("worker_result", "not_found"));
   expect(handleToolCall("worker_result", refArgs(others), ctx(A), ports)).toEqual(refused("worker_result", "not_found"));
   expect(w.calls).toEqual(["readToolRequest", "readToolRequest", "readToolRequest"]);
+});
+
+// ---- 지금 세션(liveSession) ----
+
+// 실제 장부에 첫 세션을 연다(preparing). 증거는 세션 실행기의 규칙 확인 하나다(ledger.md "세션 시작"). 첫 세션의 세대는 1이다(start_seq).
+function openSession(ledger: Ledger) {
+  const run = must(ledger.admitRun(session())).run;
+  const marker = digest(`marker:${run.runId}`);
+  const check = ruleCheckInput(marker, id());
+  must(ledger.applyRuleCheck(check, { sender: SESSION_EXECUTOR }));
+  const requestId = id();
+  const sessionId = id();
+  must(
+    ledger.startSession({ runId: run.runId, requestId, stopGeneration: 0, now: NOW, sessionId, generationMarkerDigest: marker, takeoverReceiptId: null, ruleCheckId: check.reportId, handoffRef: null, handoffDigest: null }),
+  );
+  return { run, requestId, sessionId };
+}
+
+// 세션 실행기의 시작 영수증으로 preparing → running.
+function started(ledger: Ledger, opening: ReturnType<typeof openSession>): void {
+  must(
+    ledger.applyReceipt(
+      { action: "receipt_started", receiptId: id(), runId: opening.run.runId, instructionRequestId: opening.requestId, bodyDigest: digest("started"), now: NOW },
+      { sender: SESSION_EXECUTOR, runGeneration: opening.run.runGeneration },
+    ),
+  );
+}
+
+const stateOf = (ledger: Ledger, runId: string) => (ledger.getRun(runId) as { value: { state: string } }).value.state;
+const TOOLS = ["start_worker", "worker_status", "worker_result", "cancel_worker"] as const;
+const argsOf = (tool: string, ref: string) => (tool === "start_worker" ? startArgs(SRC_A) : refArgs(ref));
+
+test("지금 세션: 세션이 없는 장부에서 공장 그대로의 네 도구는 모두 session_retired이고 장부는 liveSession만 읽는다", () => {
+  const w = world();
+  const own = waiting(w.ledger, A);
+  const before = written(w.ledger);
+  expect(w.ports.ledger.liveSession()).toEqual({ known: true, value: null });
+  w.calls.length = 0;
+  expect(TOOLS.map((tool) => handleToolCall(tool, argsOf(tool, own), ctx(A), w.ports))).toEqual(TOOLS.map((tool) => refused(tool, "session_retired")));
+  expect(w.calls).toEqual(["liveSession", "liveSession", "liveSession", "liveSession"]);
+  expect(w.events).toEqual([]);
+  expect(written(w.ledger)).toBe(before);
+});
+
+test("지금 세션: preparing·running 세션은 장부의 세션 ID·세대로 옮기고, 같은 문맥의 호출은 다음 포트로 간다(실제 장부)", () => {
+  const w = world();
+  const own = waiting(w.ledger, A);
+  const opening = openSession(w.ledger);
+  const live = { known: true, value: { id: opening.sessionId, generation: 1 } };
+  const call = ctx(A, { session: { id: opening.sessionId, generation: 1 } });
+  // request_reply 처리기 후보의 세션 포트도 같은 함수로 만든다(꼴은 tsc가, 답은 아래 대조가 본다).
+  const reply: ReplySessionPort["liveSession"] = liveSessionPort(w.ledger);
+  const check = (state: string) => {
+    expect(stateOf(w.ledger, opening.run.runId)).toBe(state);
+    expect(w.ports.ledger.liveSession(), state).toEqual(live);
+    expect(reply(), state).toEqual(live);
+    w.calls.length = 0;
+    expect(handleToolCall("worker_status", refArgs(own), call, w.ports), state).toMatchObject({ outcome: "ok", tool: "worker_status", phase: "waiting_assignment" });
+    expect(w.calls, state).toEqual(["liveSession", "readToolRequest"]);
+    // 입력 고정은 닫혀 있어 start_worker는 세션을 지난 뒤 unknown이고 아무것도 적지 않는다.
+    const before = written(w.ledger);
+    w.calls.length = 0;
+    expect(handleToolCall("start_worker", startArgs(SRC_A), call, w.ports), state).toEqual(unknown("start_worker"));
+    expect(w.calls, state).toEqual(["liveSession"]);
+    expect(written(w.ledger), state).toBe(before);
+  };
+  check("preparing");
+  started(w.ledger, opening);
+  check("running");
+});
+
+test("지금 세션: 문맥의 세대나 세션 ID가 장부의 지금 세션과 다르면 session_retired이고 다음 포트를 부르지 않는다", () => {
+  const w = world();
+  const own = waiting(w.ledger, A);
+  const opening = openSession(w.ledger);
+  const others = [
+    ["다음 세대", { id: opening.sessionId, generation: 2 }],
+    ["앞 세대", { id: opening.sessionId, generation: 0 }],
+    ["다른 세션 ID", { id: id(), generation: 1 }],
+  ] as const;
+  for (const [name, other] of others) {
+    const before = written(w.ledger);
+    w.calls.length = 0;
+    for (const tool of TOOLS) expect(handleToolCall(tool, argsOf(tool, own), ctx(A, { session: other }), w.ports), `${name} ${tool}`).toEqual(refused(tool, "session_retired"));
+    expect(w.calls, name).toEqual(["liveSession", "liveSession", "liveSession", "liveSession"]);
+    expect(written(w.ledger), name).toBe(before);
+  }
+});
+
+test("지금 세션: session_stop을 적은 세션(stopping)과 모른다고 옮긴 세션(unknown_running)은 같은 문맥이어도 session_retired다", () => {
+  for (const [state, end] of [
+    ["stopping", (ledger: Ledger, runId: string) => must(ledger.recordStopInstruction({ runId, requestId: id(), action: "session_stop", stopGeneration: 0, now: NOW, reason: "daily_rotation" }))],
+    ["unknown_running", (ledger: Ledger) => must(ledger.markLost(NOW))],
+  ] as const) {
+    const w = world();
+    const own = waiting(w.ledger, A);
+    const opening = openSession(w.ledger);
+    started(w.ledger, opening);
+    const call = ctx(A, { session: { id: opening.sessionId, generation: 1 } });
+    end(w.ledger, opening.run.runId);
+    expect(stateOf(w.ledger, opening.run.runId)).toBe(state);
+    expect(w.ports.ledger.liveSession(), state).toEqual({ known: true, value: null });
+    const before = written(w.ledger);
+    w.calls.length = 0;
+    expect(TOOLS.map((tool) => handleToolCall(tool, argsOf(tool, own), call, w.ports)), state).toEqual(TOOLS.map((tool) => refused(tool, "session_retired")));
+    expect(w.calls, state).toEqual(["liveSession", "liveSession", "liveSession", "liveSession"]);
+    expect(written(w.ledger), state).toBe(before);
+  }
+});
+
+test("지금 세션: 장부 읽기 실패와 닫힌 장부는 모름이라 살아 있는 세션의 문맥이어도 네 도구 모두 unknown이고 다음 포트를 부르지 않는다(실제 장부)", () => {
+  let fail = false;
+  const faults = {
+    at: (point: string) => {
+      if (fail && point === "read") throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
+    },
+  };
+  const w = world(withOwners, { faults });
+  const own = waiting(w.ledger, A);
+  const opening = openSession(w.ledger);
+  const call = ctx(A, { session: { id: opening.sessionId, generation: 1 } });
+  expect(w.ports.ledger.liveSession()).toEqual({ known: true, value: { id: opening.sessionId, generation: 1 } });
+  fail = true;
+  expect(w.ports.ledger.liveSession()).toEqual({ known: false });
+  w.calls.length = 0;
+  expect(TOOLS.map((tool) => handleToolCall(tool, argsOf(tool, own), call, w.ports))).toEqual(TOOLS.map(unknown));
+  expect(w.calls).toEqual(["liveSession", "liveSession", "liveSession", "liveSession"]);
+  fail = false;
+  w.ledger.close();
+  expect(w.ports.ledger.liveSession()).toEqual({ known: false });
+  expect(handleToolCall("worker_status", refArgs(own), call, w.ports)).toEqual(unknown("worker_status"));
+  expect(w.events).toEqual([]);
+});
+
+test("지금 세션: 장부의 답이 던지거나 Read 꼴이 아니거나 세션 꼴이 틀리면 null이 아니라 모름이고 처리기는 unknown이다(대역)", () => {
+  const w = world();
+  const own = waiting(w.ledger, A);
+  const call = ctx(A);
+  const as = (value: unknown) => () => ({ known: true, value });
+  const cases: [string, Fn][] = [
+    [
+      "던짐",
+      () => {
+        throw new Error("장부");
+      },
+    ],
+    ["undefined", () => undefined],
+    ["known 칸이 true가 아님", () => ({ known: "true", value: null })],
+    ["value 칸 없음", () => ({ known: true })],
+    ["value가 문자열", as(SESSION.id)],
+    ["value가 배열", as([SESSION.id, 1])],
+    ["세션 ID 없음", as({ generation: 1, runId: id() })],
+    ["포트 꼴(id)로 답함", as({ id: SESSION.id, generation: 1, runId: id() })],
+    ["세션 ID가 빈 문자열", as({ sessionId: "", generation: 1, runId: id() })],
+    ["세션 ID가 숫자", as({ sessionId: 1, generation: 1, runId: id() })],
+    ["세대가 음수", as({ sessionId: SESSION.id, generation: -1, runId: id() })],
+    ["세대가 정수가 아님", as({ sessionId: SESSION.id, generation: 1.5, runId: id() })],
+    ["세대가 문자열", as({ sessionId: SESSION.id, generation: "1", runId: id() })],
+    ["세대가 안전 정수 밖", as({ sessionId: SESSION.id, generation: 2 ** 53, runId: id() })],
+  ];
+  for (const [name, answer] of cases) {
+    w.over.liveSession = answer;
+    expect(w.ports.ledger.liveSession(), name).toEqual({ known: false });
+    w.calls.length = 0;
+    expect(handleToolCall("worker_status", refArgs(own), call, w.ports), name).toEqual(unknown("worker_status"));
+    expect(w.calls, name).toEqual(["liveSession"]);
+  }
+  // 같은 대역 길에서 꼴이 맞으면 지난다: 위의 모름은 꼴 때문이다.
+  w.over.liveSession = as({ sessionId: SESSION.id, generation: SESSION.generation, runId: id() });
+  expect(handleToolCall("worker_status", refArgs(own), call, w.ports)).toMatchObject({ outcome: "ok", phase: "waiting_assignment" });
 });
 
 // ---- start_worker ----
@@ -661,6 +809,8 @@ test("조립: 취소 관측 포트·장부 함수가 없으면 만들 때 던지
   const bound = Object.fromEntries(NAMES.map((name) => [name, (w.ledger[name] as Fn).bind(w.ledger)]));
   expect(() => createToolPorts({ ...base, ledger: bound as unknown as ToolLedger })).not.toThrow();
   expect(() => createToolPorts({ ...base, ledger: { ...bound, findToolRequest: undefined } as unknown as ToolLedger })).toThrow(TypeError);
+  expect(() => createToolPorts({ ...base, ledger: { ...bound, liveSession: undefined } as unknown as ToolLedger })).toThrow(TypeError);
+  expect(() => liveSessionPort({} as never)).toThrow(TypeError);
   const ports = createToolPorts(base);
   expect(Object.isFrozen(ports) && Object.isFrozen(ports.ledger) && Object.isFrozen(ports.config)).toBe(true);
 });

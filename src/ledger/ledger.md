@@ -531,7 +531,7 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없다. 그래
 
 ## 지금 세션
 
-`liveSession()`은 `Read<{ sessionId, generation, runId } | null>`이다. 가장 최근에 시작한 세션 줄(`start_seq` 최대)의 실행이 `preparing`·`running`일 때만 그 세션을 내고, 세대는 그 줄의 `start_seq`다. 세션 줄이 없거나 그 실행이 다른 상태(`stopping`·`unknown_running`·`finalized`)면 `null`이다: `session_stop`을 적은 순간 그 세션은 호출권을 잃고, 모른다고 옮긴 실행은 되살리지 않는다(D-92). 최신 줄만 본다. 읽기가 실패하면 `{ known: false }`이고 장부를 고장으로 표시한다(다른 읽기와 같다). 부르는 곳은 아직 없다(`src`에서 부르지 않는다).
+`liveSession()`은 `Read<{ sessionId, generation, runId } | null>`이다. 가장 최근에 시작한 세션 줄(`start_seq` 최대)의 실행이 `preparing`·`running`일 때만 그 세션을 내고, 세대는 그 줄의 `start_seq`다. 세션 줄이 없거나 그 실행이 다른 상태(`stopping`·`unknown_running`·`finalized`)면 `null`이다: `session_stop`을 적은 순간 그 세션은 호출권을 잃고, 모른다고 옮긴 실행은 되살리지 않는다(D-92). 최신 줄만 본다. 읽기가 실패하면 `{ known: false }`이고 장부를 고장으로 표시한다(다른 읽기와 같다). 이 답을 처리기 포트의 꼴(`{ id, generation } | null`)로 옮기는 곳은 도구 어댑터의 `liveSessionPort`(`src/supervisor/runtime/tools-adapter.ts`) 하나다.
 
 ## 사본
 
@@ -742,4 +742,4 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없다. 그래
 
 ## 이 작업 밖
 
-R2 전송과 그 일정·보존 기간, 사본을 되가져오는 실행 절차, 보류를 푸는 관리 명령(D-56의 남은 일), 스케줄러·역할 표·작업자 API, 세션 계약의 감독 쪽(증거를 골라 `startSession`을 부르는 박자, `session_start` 봉투와 재전송, 도구 처리기의 `liveSession` 잇기), 현관 계약의 감독 쪽(현관만 내는 효과 열 밖의 일: 감독이 내는 출력, 정지 뒤 실행 종료), 실제 연결과 진입점(처리기의 재시작 신호로 프로세스를 끝내는 것 포함), 포트의 실제 구현, 확인 단계를 올리는 쪽은 뒤 작업이다.
+R2 전송과 그 일정·보존 기간, 사본을 되가져오는 실행 절차, 보류를 푸는 관리 명령(D-56의 남은 일), 스케줄러·역할 표·작업자 API, 세션 계약의 감독 쪽(증거를 골라 `startSession`을 부르는 박자, `session_start` 봉투와 재전송), 현관 계약의 감독 쪽(현관만 내는 효과 열 밖의 일: 감독이 내는 출력, 정지 뒤 실행 종료), 실제 연결과 진입점(처리기의 재시작 신호로 프로세스를 끝내는 것 포함), 포트의 실제 구현, 확인 단계를 올리는 쪽은 뒤 작업이다.
