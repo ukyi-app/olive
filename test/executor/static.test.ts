@@ -166,6 +166,7 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
     "src/session/credential-socket.ts",
     "src/session/generation.ts",
     "src/session/peer.ts",
+    "src/session/relay-layout.ts",
     "src/session/runtime.ts",
     "src/session/start.ts",
     "src/session/store.ts",
@@ -192,4 +193,41 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
   expect([...port.matchAll(/\bspawnChild\(/g)]).toHaveLength(1);
   expect(port).toContain('{ program: options.hcBin, argv: ["serve"], cwd: home, env: { PATH: CORE_PATH, HOME: home, TMPDIR: tmp } }');
   expect([...port.matchAll(/\bofferCredential\(/g)]).toHaveLength(1);
+});
+
+// 본체 init(src/body/)과 그 진입점: 띄우는 곳은 program.ts 한 파일(Claude를 PTY에서), 그 계획은 init.ts 한 자리에서 고정 argv(CLAUDE_ARGV)와
+// 설정 값으로만 만든다. 소켓은 socket.ts 한 파일에서 경로 유닉스 소켓에 붙기만 하고(Bun.connect 둘, unix 경로만) 듣지 않는다(D-250).
+// 환경을 읽지 않는다. 상대 uid는 세션 쪽 credential-socket.ts의 peerOfSocket을 가져다 쓰고 bun:ffi를 따로 열지 않으며, 세션 쪽의 띄우기·듣기
+// 함수(spawnChild·offerCredential)는 부르지 않는다.
+const BODY_ENTRY = "src/main/body-init.ts";
+const BODY_SPAWN = "src/body/program.ts";
+const BODY_SOCKET = "src/body/socket.ts";
+const BODY_INIT = "src/body/init.ts";
+const LISTENS = /\bBun\.(serve|listen|udpSocket)\b|\bcreateServer\b|\.listen\(/;
+
+test("정적: 본체 init은 program.ts 한 곳에서만 띄우고 socket.ts의 경로 유닉스 소켓 붙기만 쓰며 듣지 않고 환경을 읽지 않는다", async () => {
+  const bodyFiles = await list("src/body/**/*.ts");
+  expect(bodyFiles).toEqual(["src/body/config.ts", "src/body/exit.ts", "src/body/init.ts", "src/body/program.ts", "src/body/socket.ts"]);
+  for (const file of [...bodyFiles, BODY_ENTRY]) {
+    const source = await code(file);
+    expect(SPAWNS.test(source), file).toBe(file === BODY_SPAWN);
+    expect(SOCKET_APIS.test(source), file).toBe(file === BODY_SOCKET);
+    expect(LISTENS.test(source), file).toBe(false);
+    expect(FFI.test(source), file).toBe(false);
+    expect(/\b(spawnChild|offerCredential)\(/.test(source), file).toBe(false);
+    expect(/\bspawnProgram\(/.test(source), file).toBe(file === BODY_INIT || file === BODY_SPAWN);
+    expect(/\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/.test(source), file).toBe(false);
+  }
+  // 붙는 한 파일: Bun.connect 둘, 둘 다 넘긴 경로의 unix 칸만 쓴다(TCP 주소 칸 없음).
+  const socket = await code(BODY_SOCKET);
+  expect([...socket.matchAll(/\bBun\.connect\b/g)]).toHaveLength(2);
+  expect([...socket.matchAll(/\bBun\.connect<undefined>\(\{\n\s*unix: path,\n\s*socket: \{/g)]).toHaveLength(2);
+  expect(/\b(hostname|port|tls)\s*:/.test(socket)).toBe(false);
+  // 띄우는 한 파일: Bun.spawn 한 번, 프로그램·argv는 넘긴 계획에서만 온다. 계획은 init.ts 한 자리에서 고정 argv로 만든다.
+  const spawner = await code(BODY_SPAWN);
+  expect([...spawner.matchAll(/\bBun\.spawn\(/g)]).toHaveLength(1);
+  expect(spawner).toContain("Bun.spawn([plan.program, ...plan.argv], {");
+  const init = await code(BODY_INIT);
+  expect([...init.matchAll(/\bspawnProgram\(/g)]).toHaveLength(1);
+  expect(init).toContain("{ program: options.claudeBin, argv: CLAUDE_ARGV, cwd: work, env, ...PTY_SIZE }");
 });
