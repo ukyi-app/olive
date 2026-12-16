@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync, type KeyObject } from "node:crypto";
-import { type Envelope, limits, type NonceStore, rawPublicKey, type RunStatus, sealEnvelope, verifyEnvelope } from "../../../src/contract/v1/index.ts";
+import { type Envelope, limits, type NonceStore, rawPublicKey, type RejectReason, type RunStatus, SESSION_BROKEN_CAUSES, sealEnvelope, verifyEnvelope } from "../../../src/contract/v1/index.ts";
 import {
   type Checked,
   CLOSE_REASONS,
@@ -853,5 +853,123 @@ describe("처리량 제한의 자리(값은 미확정)", () => {
   test("틀린 설정은 시작할 때 던진다", () => {
     expect(() => Connections.start({ maxConnections: 0 })).toThrow(TypeError);
     expect(() => Connections.start({ reconnect: { windowMs: 1_000, max: 0 } })).toThrow(TypeError);
+  });
+});
+
+describe("세션 실행기의 맞춤과 인사", () => {
+  const KS = newKeys();
+  const KS2 = newKeys();
+  const S1 = "executor/session/o1/s1";
+  const S2 = "executor/session/o2/s2";
+  const SESSION: ExecutorPeer = { kind: "executor", namespace: "olive-session", target: "session", uri: "spiffe://olive.internal/ns/olive-session/executor/session" };
+  const withSession: RegistrySettings = { ...registrySettings, targets: [...registrySettings.targets, { target: "session", namespace: "olive-session", roles: ["session"] }] };
+  const sessionRow = (keys: Keys, instance: string, storage: string, over: Record<string, unknown> = {}) => row(keys, instance, storage, { target: "session", role: "session", ...over });
+  const SESSION_ROWS = [...ROWS, sessionRow(KS, "o1", "s1"), sessionRow(KS2, "o2", "s2")];
+  const sessionWorld = () => {
+    const w = new World();
+    w.registry = applyDoc(RegistryState.start(withSession), 1, SESSION_ROWS);
+    return w;
+  };
+  const brokenReport = (keys: Keys, sender: string, generation: number, at: number): Envelope =>
+    sealEnvelope(
+      {
+        sender,
+        recipient: "supervisor",
+        action: "report_session_broken",
+        request_id: uuid(),
+        stop_generation: generation,
+        run_generation: 1,
+        issued_at: at,
+        nonce: hex32(),
+        body: { report_id: uuid(), run_id: RUN, cause: SESSION_BROKEN_CAUSES[0], generation_marker_digest: "a".repeat(64), observed_at: at },
+      },
+      keys.privateKey,
+    );
+
+  test("등록된 세션 실행기는 작업자와 같은 순서로 맞추고 인사해 full 행과 후보가 된다", async () => {
+    const w = sessionWorld();
+    const id = w.open(SESSION, T);
+    const challenge = hex32();
+    const synced = await w.receive(id, syncRequest(KS, S1, T, challenge), T);
+    expect(kinds(synced)).toEqual(["send_reply"]);
+    const reply = synced[0]!.kind === "send_reply" ? synced[0]!.envelope : null;
+    expect(reply!.header.recipient).toBe(S1);
+    const accepted = await executorVerifies(reply!, S1, challenge, T, T + 1);
+    expect(accepted.ok && accepted.adoptedStopGeneration).toBe(0);
+    expect(w.table.get(id)?.sync?.role).toBe("session");
+    expect(w.step({ kind: "reply_sent", connection: id, at: T }, T)).toEqual([]);
+    const out = await w.receive(id, hello(KS, S1, 0, T + 1, [running]), T + 1);
+    const keyId = w.registry.keyFor(SESSION, S1)!.keyId;
+    expect(out).toEqual([
+      { kind: "occupancy", connection: id, answer: { executorId: S1, coverage: "full", runs: [running] }, issuedAt: T + 1 },
+      {
+        kind: "candidate",
+        connection: id,
+        candidate: { connection: id, target: "session", principal: { kind: "session_executor", instance: "o1", storage: "s1" }, keyId, hello: { profile_revision: "profile-1", policy_revision: "policy-1" } },
+      },
+    ]);
+    expect(w.table.greetedCounts(w.stop)).toEqual(new Map([[S1, 1]]));
+    expect(w.table.occupancy(w.stop)).toEqual([{ executorId: S1, coverage: "full", runs: [running] }]);
+  });
+
+  test("인사한 세션 실행기의 세션 보고와 status_report는 작업자와 같은 출력으로 낸다", async () => {
+    const w = sessionWorld();
+    const id = await w.greet(SESSION, KS, S1, T);
+    const report = await w.receive(id, brokenReport(KS, S1, 0, T + 2), T + 2);
+    expect(report.map((o) => (o.kind === "forward" ? [o.kind, o.connection, o.verified.action, o.verified.header.sender] : [o.kind]))).toEqual([["forward", id, "report_session_broken", S1]]);
+    const status = await w.receive(id, statusReport(KS, S1, 0, T + 3, [running]), T + 3);
+    expect(kinds(status)).toEqual(["occupancy", "forward"]);
+    expect(status[0]).toEqual({ kind: "occupancy", connection: id, answer: { executorId: S1, coverage: "partial", runs: [running] } });
+    expect(w.table.get(id)?.phase).toBe("greeted");
+  });
+
+  test("세션 실행기의 후보는 배정 판단이 작업자가 아니라며 보류한다", async () => {
+    const w = sessionWorld();
+    await w.greet(SESSION, KS, S1, T);
+    const ctx: AssignmentContext = {
+      allowed: [{ target: "reader", roles: ["isolated_reader"] }],
+      registrations: [{ target: "reader", role: "isolated_reader", instance: "r1", storage: "s1", keyId: "k1", active: true }],
+      expected: { profile_revision: "profile-1", policy_revision: "policy-1" },
+    };
+    expect(eligibleConnections({ role: "isolated_reader" }, w.table.candidates(w.stop), ctx)).toEqual([]);
+  });
+
+  test("대상 표에 세션 자리가 없으면 세션 실행기의 맞춤 요청은 검증이 거절한다", async () => {
+    const w = new World();
+    const id = w.open(SESSION, T);
+    expect(await w.receive(id, syncRequest(KS, S1, T), T)).toEqual([{ kind: "close", connection: id, reason: "rejected", reject: "unknown_sender" }]);
+  });
+
+  test("배포 대상·키·주체 이름이 등록행과 어긋난 세션 맞춤은 거절한다", async () => {
+    const cases: [string, ExecutorPeer, Keys, string, RejectReason][] = [
+      ["세션 키·세션 이름을 작업자 대상의 TLS 신원으로", READER, KS, S1, "unknown_sender"],
+      ["작업자 키·작업자 이름을 세션 대상의 TLS 신원으로", SESSION, K1, R1, "unknown_sender"],
+      ["세션 키로 작업자 역할 이름", SESSION, KS, "executor/isolated_reader/o1/s1", "unknown_sender"],
+      // 그 이름의 등록 키가 따로 있어 키는 찾지만 서명이 맞지 않는다.
+      ["세션 키로 다른 세션 인스턴스 이름", SESSION, KS, S2, "bad_signature"],
+    ];
+    for (const [name, peer, keys, sender, reject] of cases) {
+      const w = sessionWorld();
+      const id = w.open(peer, T);
+      expect([name, await w.receive(id, syncRequest(keys, sender, T), T)]).toEqual([name, [{ kind: "close", connection: id, reason: "rejected", reject }]]);
+    }
+  });
+
+  test("맞춘 세션 주체와 다른 세션 주체가 서명한 hello는 principal_mismatch로 닫는다", async () => {
+    const w = sessionWorld();
+    const { id } = await w.sync(SESSION, KS, S1, T);
+    expect(await w.receive(id, hello(KS2, S2, 0, T + 1), T + 1)).toEqual([{ kind: "close", connection: id, reason: "principal_mismatch" }]);
+  });
+
+  test("세션 줄이 비활성이 된 판을 적용하면 인사한 세션 연결을 닫는다", async () => {
+    const w = sessionWorld();
+    const s = await w.greet(SESSION, KS, S1, T);
+    const r = await w.greet(READER, K1, R1, T);
+    w.registry = applyDoc(w.registry, 2, [...ROWS, sessionRow(KS, "o1", "s1", { active: false }), sessionRow(KS2, "o2", "s2")]);
+    expect(w.step({ kind: "registry" }, T + 5)).toEqual([
+      { kind: "withdrawn", connection: s, principal: S1 },
+      { kind: "close", connection: s, reason: "registry" },
+    ]);
+    expect(w.table.candidates(w.stop).map((c) => c.connection)).toEqual([r]);
   });
 });

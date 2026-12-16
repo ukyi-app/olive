@@ -84,7 +84,7 @@ export type ExecutorOutcome =
   // 연결이 없지만 판정 시간 안이다.
   | { readonly executorId: string; readonly outcome: "within_judge"; readonly absentSince: number }
   | { readonly executorId: string; readonly outcome: "unknown"; readonly reason: LinkLossUnknown }
-  // 세션 실행기. 연결 표가 세션 실행기의 연결을 아직 인정하지 않는다(맞춤은 작업자 주체만 받는다).
+  // 세션 실행기. 이 박자는 작업자 실행기만 판정한다.
   | { readonly executorId: string; readonly outcome: "not_worker" }
   // markLostFor가 옮겼다. runs는 장부의 답(진행 중 상태에서 unknown_running으로 옮긴 실행. 빈 목록이면 부르는 사이 옮길 실행이 없었다).
   // at은 장부에 넘긴 벽시계 시각이다.

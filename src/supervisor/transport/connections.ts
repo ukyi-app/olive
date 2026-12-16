@@ -30,10 +30,12 @@
 //   영수증·보고    greeted인 연결에서만. forward.
 // 인정되지 않은 연결의 status_report는 새 출력이 없다: 맞춤·인사 전은 검증 없이 out_of_order로 닫고, 옛 복원기로 맞춘 연결은
 // restore_changed로 닫고, 닫혔거나(닫는 중 포함) 지운 연결·밀려난 연결의 것은 버린다.
-// 맞춤 요청은 작업자 실행기 주체만 받는다(syncRequest). 세션 실행기의 영수증·보고·status_report는 지금 이 판단을 지나 forward로 오지 않는다.
-import { type Bodies, type Envelope, limits, type NonceStore, parsePrincipal, type Principal, RECEIPTS, type RejectReason, REPORTS, type Role, type RunStatus, type SealInput, type Verified, verifyEnvelope } from "../../contract/v1/index.ts";
+// 맞춤 요청은 실행기 주체(작업자·세션)만 받는다(syncRequest). 세션 실행기도 같은 순서·같은 시한으로 맞추고 인사하며, 인사 뒤의 것도 같은 forward로
+// 낸다. 어느 실행기가 어느 동작을 낼 수 있는지는 이 표가 아니라 계약 v1의 검증(ACTION_SPECS의 from)이 가른다. 세션 실행기의 candidate도
+// 배정 권한이 아니다: roles/assign.ts가 작업자 실행기 주체가 아닌 후보를 보류한다(principal_not_worker).
+import { type Bodies, type Envelope, limits, type NonceStore, parsePrincipal, type Principal, RECEIPTS, type RejectReason, REPORTS, type RunStatus, type SealInput, type Verified, verifyEnvelope } from "../../contract/v1/index.ts";
 import type { OccupancyAnswer, Restorer } from "../../ledger/index.ts";
-import type { ExecutorPeer, RegistryState } from "./registry.ts";
+import { type ExecutorPeer, type ExecutorSlot, type RegistryState, SESSION_SLOT } from "./registry.ts";
 
 // 감독의 정지 세대를 답하는 곳. 감독 진입점에서는 이번 복원의 Restorer다. null은 모름(1단계 전, 장부 실패 뒤)이고 0은 알려진 세대다.
 // 답에 쓴 복원기와 같은 객체일 때만 그 연결의 hello를 "이번 복원의 인사"로 센다(객체 동일성으로 가른다).
@@ -88,7 +90,8 @@ export type CloseReason = (typeof CLOSE_REASONS)[number];
 export interface SyncRecord {
   // 맞춤 요청 봉투에서 검증한 낸 쪽 주체와 그 키의 식별(등록표의 keyId).
   readonly principal: string;
-  readonly role: Role;
+  // 작업자 실행기는 그 역할, 세션 실행기는 SESSION_SLOT(주체 이름의 자리 칸과 같은 값).
+  readonly role: ExecutorSlot;
   readonly keyId: string;
   readonly challenge: string;
   readonly requestId: string;
@@ -423,7 +426,7 @@ class Draft {
     if (conn.phase !== "awaiting_sync") return this.close(conn, "out_of_order");
     const principal = result.header.sender;
     const parsed = parsePrincipal(principal);
-    if (parsed?.kind !== "worker_executor") return this.close(conn, "principal_mismatch");
+    if (parsed?.kind !== "worker_executor" && parsed?.kind !== "session_executor") return this.close(conn, "principal_mismatch");
     // 같은 주체의 더 나중 연결이 이미 맞춤 답을 받았으면(그 연결이 그 뒤 닫혔어도) 이 연결이 옛 연결이다.
     const holderId = this.holder.get(principal);
     if (holderId !== undefined && holderId > conn.id) return this.close(conn, "superseded");
@@ -455,7 +458,7 @@ class Draft {
     this.holder.set(principal, conn.id);
     const sync: SyncRecord = Object.freeze({
       principal,
-      role: parsed.role,
+      role: parsed.kind === "session_executor" ? SESSION_SLOT : parsed.role,
       keyId,
       challenge: result.body.challenge,
       requestId: result.header.request_id,
