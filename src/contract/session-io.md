@@ -1,0 +1,64 @@
+# 계약 `olive-control/v3` 세션 입출력 (후보)
+
+감독과 세션 실행기가 세션에 입력 한 건을 넣고, 모델의 도구 호출과 그 답을 나르는 동작 다섯이다. 코드는 `src/contract/session-io/`이고 다른 코드는 `index.ts`만 import한다. **판 이름 `olive-control/v3`은 관리자가 정할 값이다**(README "판 규칙"). 이름은 `limits.ts`의 `CONTRACT` 한 곳에 있다.
+
+**후보다.** 관리자 결정 N1(세션 입력·도구 호출을 나를 계약) 전이라, 이 판은 추천안 "새 실행기 계약 판 + 서명 메타 + 값 틀"을 가정해 둔 것이다. 이 판으로 실제 연결을 켜지 않는다.
+
+## v1과의 관계
+
+- **v1을 바꾸지 않고 동작만 더한다.** 인사(`hello`), 정지 세대 맞춤, `session_start`·`session_stop`, 영수증·보고, `ack`, `status_*`는 v1 그대로다. 같은 연결에 v1 봉투와 이 판의 봉투가 섞여 온다.
+- **받는 쪽은 머리의 `contract`로 검증기를 고른다.** v1 `verifyEnvelope`는 이 판의 봉투를, 이 판의 `verifySessionEnvelope`는 v1 봉투를 `contract_mismatch`로 거절한다(`test/contract/session-io.test.ts`).
+- **인사로 판을 고르지 않는다.** v1 `hello`에는 판을 고르는 칸이 없고, 칸을 더하면 v1이 바뀐다. 대신 방향 표가 정한다: 이 판의 동작은 감독과 **세션 실행기** 사이에서만 오가고, 작업자 실행기로 가거나 오면 `wrong_direction`이다. 작업자 실행기 연결은 이 판을 모른 채 그대로다.
+- **같은 검증 맥락을 쓴다.** `VerifyContext`·`NonceStore`는 v1의 것이다. 같은 연결의 v1 봉투와 nonce 기록(보낸 쪽마다 한 번), 정지 세대, 실행 세대를 함께 쓴다.
+- **경계는 v1과 같다.** 봉투 수명 상한 30초, 시계 오차 1초, 봉투 바이트 틀 64KiB, 금지 칸 이름, 정규 직렬화·digest, 주체 이름. 검증 순서와 거절 사유도 v1과 같다(새 거절 사유 없음).
+
+## 동작
+
+| 동작 | 방향 | 본문(서명된 메타) | 값 틀 |
+|---|---|---|---|
+| `session_input` | 감독 → 세션 실행기 | `run_id`, `input_id`, `input_job_id`, `value_digest`, `value_length`, `expires_at` | 식별자 `input_id`, 값 = B-F05 입력 바이트 |
+| `session_input_withdraw` | 감독 → 세션 실행기 | `run_id`, `input_id` | 없음 |
+| `receipt_input` | 세션 실행기 → 감독 | `receipt_id`, `run_id`, `input_id`, `outcome`(inserted·refused), `refusal`, `decided_at` | 없음 |
+| `tool_call` | 세션 실행기 → 감독 | `call_id`, `run_id`, `input_job_id`(없으면 null), `tool`, `value_digest`, `value_length` | 식별자 `call_id`, 값 = 모델 인자의 JSON 바이트 |
+| `tool_result` | 감독 → 세션 실행기 | `call_id`, `run_id`, `value_digest`, `value_length` | 식별자 `call_id`, 값 = 모델에게 줄 결과의 JSON 바이트 |
+
+- **실행에 묶인다.** 다섯 모두 본문 `run_id`, 머리 `run_generation`이 받는 쪽이 아는 그 실행의 세대와 같아야 한다(모르면 `unknown_run`, 다르면 `run_generation_mismatch`). 새 실행을 여는 동작은 없다. 정지 세대는 정확 일치이고 올리는 동작은 없다.
+- **`input_id`와 `input_job_id`.** `input_id`는 이 전달 하나의 식별자이고 영수증·철회·값 틀이 가리킨다. 같은 전달의 재전송은 같은 본문이다. `input_job_id`는 현관 입력의 `job_id`(장부 inputs의 요청 ID)이고, 실행기는 넣은 입력의 이것을 "처리 중인 입력"으로 `tool_call`에 싣는다. 감독의 답 도구(`reply-tool.ts`의 `ReplyCallContext.inputJobId`)가 이 값을 쓴다.
+- **`expires_at`.** 입력의 절대 만료(밀리초). 발급 시각 이하면 `body_malformed`(감독 쪽 결함). 받을 때 지났어도 봉투는 거절하지 않는다: 실행기가 넣기 직전에 보고 `refused(expired)` 영수증으로 답한다(봉투 거절에는 영수증이 없어 감독이 결과를 모른다).
+- **철회.** 아직 넣지 않은 입력만 막는다. 이미 넣은 입력은 되돌리지 않는다. 철회에는 따로 영수증이 없고 결과는 그 입력의 `receipt_input`(`withdrawn` 또는 `inserted`)이다. 아직 받지 않은 `input_id`에도 보낼 수 있다(뒤에 온 그 입력은 `withdrawn`).
+- **`tool`.** 꼴만 본다(`^[a-z][a-z0-9_]{0,63}$`). 도구 면(`scheduler/tools.ts`, `frontdoor/reply-tool.ts`)이 후보라 이름 목록을 이 판에 굳히지 않는다. 모르는 이름은 감독 처리기가 거절한다.
+- **세션 ID·세대는 싣지 않는다.** 감독이 연결의 주체와 장부의 지금 세션(`liveSession`)에서 채운다. 모델 인자에서도 오지 않는다.
+
+### `receipt_input`의 거절 이름
+
+감독의 다음 동작이 갈리는 대로 나눴다. `inserted`면 `refusal`은 null, `refused`면 아래 하나다.
+
+| `refusal` | 때 | 감독 |
+|---|---|---|
+| `expired` | 넣기 직전에 본 `expires_at`이 지났다(정각 포함) | 다시 보내지 않는다 |
+| `busy` | 본체가 입력을 받을 수 없다(바쁨, 시작 전) | 새 전달로 다시 보낼 수 있다 |
+| `stopping` | 그 실행이 `session_stop`을 받았거나 깨짐을 보고했다 | 다시 보내지 않는다(그 세대는 끝) |
+| `withdrawn` | 넣기 전에 철회를 받았다 | 다시 보내지 않는다 |
+| `value_missing` | 메타는 받았지만 그 봉투의 시한 안에 같은 연결로 값 틀이 오지 않았다 | 새 전달로 다시 보낸다 |
+| `value_mismatch` | 값 틀이 메타와 맞지 않았다(`checkValue`) | 새 전달로 다시 보낸다 |
+
+## 값 틀과 원문
+
+- **원문은 서명 메타에 없다.** 세션에 넣는 입력, 모델의 도구 인자, 도구 결과는 같은 연결의 값 틀(`src/transport/framing.md`의 `0x02`)로만 온다. 메타에는 식별자·digest·길이·만료·실행·닫힌 이름·시각만 있고, 글 칸은 모두 UUID·SHA-256·닫힌 이름이라 자유 글이 들어갈 칸이 없다(시험이 칸마다 원문 표지를 넣어 거절을 본다). 장부는 지시를 봉투의 머리·메타로 적으므로 원문 사본이 생기지 않는다(D-232, 시험이 장부 지시 표의 칸을 본다).
+- **`value_digest`.** 값 바이트 그대로의 SHA-256(소문자 16진 64자)이다. 정규화하지 않는다. 입력이면 장부의 원문 digest(B-F05 바이트의 SHA-256)와 같은 값이다.
+- **짝짓기.** 메타가 먼저, 값 틀이 뒤에 같은 연결로 온다. 받는 쪽은 검증을 지난 메타를 `valueMetaOf`로 기다리는 값(식별자·digest·길이)으로 두고, 온 값 틀을 `checkValue`로 대조한다. 식별자가 다르면 `value_id_mismatch`(그 메타는 계속 기다린다), 길이가 다르면 `value_length_mismatch`, 틀의 지문 칸이나 값 바이트의 SHA-256이 메타와 다르면 `value_digest_mismatch`다. 거절은 이름만 돌려주고 값을 싣지 않는다.
+- **값 상한 `VALUE_MAX_BYTES` = 65,536.** `value_length`의 받는 쪽 상한이고 바이트 틀도 같은 상수로 자른다. 근거: 가장 큰 값은 입력 원문(B-F05 입력 자료, 65,536바이트, v2 `SOURCE_MAX_BYTES`와 같음을 시험이 본다). 답 글(B-F04 `REPLY_MAX_BYTES` 16,384)과 v1 결과(16KiB)는 이 안에 든다. 바꾸면 새 판이다.
+
+## 구현이 지킬 것(뒤 조각)
+
+- **값 틀은 맞춘 연결에서만 받고 봉투 검증으로 넘기지 않는다.** 메타 없이 온 값 틀, 대조에 진 값, 다른 연결의 값은 0으로 채워 버린다.
+- **원문을 로그·장부·저장소·outbox·재전송·진단에 두지 않는다.** 거절을 적을 때는 이름만 쓴다. 영수증은 outbox로 재전송하지만 영수증에는 원문이 없다. 입력 원문은 다시 보낼 일이 있으면 감독이 장부의 근거로 현관에 다시 묻는다(`sources.ts`).
+- **실행기는 넣기 직전에 다시 본다:** `expires_at` > 지금, 실행이 running이고 `session_stop`을 받지 않음, 철회 없음, 연결이 메타를 받은 그 연결. 하나라도 틀리면 그 이유로 `refused`.
+- **도구 호출은 연결을 넘지 않는다.** `tool_call`의 답(`tool_result`)은 같은 연결에서만 받는다. 연결이 끊기면 실행기는 모델에게 바로 "unavailable"을 돌려주고 같은 `call_id`를 다른 연결로 다시 보내지 않는다(감독의 답 도구가 같은 호출 ID의 같은 결과를 지키므로, 모델이 다시 부르면 새 `call_id`다).
+- **`receipt_input`은 v1 `ack`로 받음을 확인한다**(`ack`의 ID 목록은 판과 무관한 UUID다).
+
+## 정하지 않은 것
+
+- 판 이름·번호(관리자).
+- `report_session_broken`의 원인에 `policy_violation`(D-250 수신점 발견)을 더하는 일은 이 판에 넣지 않았다. 그 동작은 v1의 것이라 원인을 더하면 v1이 바뀌고, 이 판에 같은 이름의 동작을 다시 두면 받는 쪽이 판마다 뜻이 다른 동작 하나를 갖게 된다. 실행기는 설계대로 `relay_lost`로 보고하고 원인을 로그에 남긴다.
+- 값 틀이 메타 뒤 얼마 안에 와야 하는지의 숫자(위 `value_missing`은 메타 봉투의 시한을 쓴다).
