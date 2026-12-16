@@ -137,7 +137,7 @@ test("대조군: 박자 순서기에 시작 봉투·송신 포트의 글자나 �
 });
 
 test("정적: 시작 봉투를 만드는 모듈은 배정·시작 박자와 재전송 박자뿐이고, 둘 다 포트를 직접 부르지 않고 sendInstruction을 한 번 부른다", () => {
-  // 자격 값 보내기는 task_start 글자를 쓰지만 시작 봉투를 만들거나 봉하거나 싣거나 송신 표식을 적는 자리가 될 수 없다.
+  // 자격 값 보내기는 task_start·session_start 글자를 쓰지만 시작 봉투를 만들거나 봉하거나 싣거나 송신 표식을 적는 자리가 될 수 없다.
   const credentialSend = src("src/supervisor/dispatch/credential-send.ts");
   expect([
     startDraftCalls(credentialSend),
@@ -145,14 +145,21 @@ test("정적: 시작 봉투를 만드는 모듈은 배정·시작 박자와 재�
     sendSites(credentialSend),
     [...credentialSend.matchAll(/\bmarkStartDispatch\b/g)].length,
   ]).toEqual([0, 0, [], 0]);
-  // task_start 글자는 받은 영수증의 instruction 칸을 견주는 한 줄에만 있다. 초안을 펼쳐 action·recipient를 손으로 꾸미는 함수는 이 글자를 더 써야 하므로 여기서 걸린다.
+  // task_start 글자는 받은 영수증의 instruction 칸을 실행 종류와 짝짓는 표 한 줄에만 있다. 초안을 펼쳐 action·recipient를 손으로 꾸미는 함수는
+  // 이 글자를 더 써야 하므로 여기서 걸린다. session_start 글자도 같은 한 줄에만 있다(세션 시작 봉투를 손으로 꾸미는 자리를 같은 식으로 막는다).
   expect([
     startLiterals(credentialSend),
     credentialSend
       .split("\n")
       .filter((line) => /["'`]task_start["'`]/.test(line))
       .map((line) => line.trim()),
-  ]).toEqual([1, ['if (body.instruction !== "task_start") return "not_task_start";']]);
+  ]).toEqual([1, ['const startRunKind = (instruction: unknown): Run["kind"] | null => (instruction === "task_start" ? "worker" : instruction === "session_start" ? "session" : null);']]);
+  expect(
+    credentialSend
+      .split("\n")
+      .filter((line) => /["'`]session_start["'`]/.test(line))
+      .map((line) => line.trim()),
+  ).toEqual(['const startRunKind = (instruction: unknown): Run["kind"] | null => (instruction === "task_start" ? "worker" : instruction === "session_start" ? "session" : null);']);
   const drafting = files.filter((file) => startDraftCalls(src(file)) > 0);
   expect(drafting).toEqual(["src/supervisor/dispatch/assign-loop.ts", "src/supervisor/dispatch/resend.ts"]);
   for (const file of drafting) {

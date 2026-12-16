@@ -101,7 +101,7 @@ export type StopOutcome =
   | { readonly runId: string; readonly outcome: "stop_sent"; readonly requestId: string }
   // 대기 실행이라 지시 없이 not_started로 닫았다(장부 #recordStop). 내보낼 것이 없다.
   | { readonly runId: string; readonly outcome: "queued_closed" }
-  // 장부에 session_stop을 적었고 내보내지 못했다. 다시 내지 않는다(resend.md "이 박자가 하지 않는 것").
+  // 장부에 session_stop을 적었고 내보내지 못했다. 이 박자는 다시 내지 않고 재전송 박자가 같은 요청으로 낸다(resend.md "세션 정지").
   | { readonly runId: string; readonly outcome: "stop_recorded_not_sent"; readonly requestId: string; readonly reason: NotSentReason }
   | { readonly runId: string; readonly outcome: "stop_refused"; readonly reason: LedgerRefusal }
   | { readonly runId: string; readonly outcome: "stop_failed"; readonly failure: "random_unavailable" | "threw" | "malformed_answer" };

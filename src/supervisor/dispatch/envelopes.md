@@ -30,7 +30,7 @@
 - `task_cancel`·`result_finalize`: 그 요청 ID로 이미 낸 영수증(취소는 `receipt_accepted`, 확정은 `receipt_cleaned`)이 있고 본문이 같으면 그 영수증을 다시 보낸다. 같은 요청 ID에 다른 본문이면 답하지 않는다.
 - `status_query`: 받을 때마다 그때의 상태로 새 `status_report`를 만들고 `in_reply_to`에 조회의 요청 ID를 싣는다. 같은 조회를 두 번 보내면 보고가 둘이고 내용이 다를 수 있다.
 - `ack`: 아직 표시하지 않은 영수증·보고만 받음으로 표시하고 답하지 않는다. 다시 보내도 오는 것이 없다.
-- `session_stop`: 세션 실행기 쪽의 처리는 확인하지 않았다(세션 실행기 구현 전). 그래서 재전송 박자는 세션 정지를 다시 내지 않는다(`resend.md` "이 박자가 하지 않는 것").
+- `session_stop`: 세션 실행기는 같은 요청 ID·같은 본문 digest의 `session_stop`에 앞서 낸 접수 영수증을 다시 내고 재시작하지 않는다(세션 실행기 쪽 시험 `test/session/runtime.test.ts`). 그래서 재전송 박자는 세션 정지를 취소와 같은 규칙으로 다시 낸다(`resend.md` "세션 정지").
 
 ## 거절
 

@@ -1,8 +1,10 @@
-// 접수된 작업 시작마다 그 접수 영수증이 온 연결로 자격 값 틀을 한 번 보낸다(D-95). 모델 계정의 토큰 값이 감독 밖으로 나가는 유일한 길이다.
+// 접수된 시작(작업 시작 task_start, 세션 시작 session_start)마다 그 접수 영수증이 온 연결로 자격 값 틀을 한 번 보낸다(D-95).
+// 모델 계정의 토큰 값이 감독 밖으로 나가는 유일한 길이다.
 // 소켓·시계·파일·장부는 포트로만 닿는다. 타이머와 난수를 쓰지 않는다. 차례와 근거는 credential-send.md에 있다.
 //
 // 지키는 것:
-// 1. 검증되고 장부가 받은 receipt_accepted(instruction: task_start)에만, (연결, 실행)마다 많아야 한 번 보낸다. 기억에는 읽기 전에 넣는다.
+// 1. 검증되고 장부가 받은 시작의 receipt_accepted에만, (연결, 실행)마다 많아야 한 번 보낸다. 기억에는 읽기 전에 넣는다.
+//    접수한 지시와 실행 줄의 종류가 짝이어야 한다(task_start는 작업자 실행, session_start는 세션 실행).
 // 2. 쓰기 바로 앞(lastCheck)에서 계정 파일 읽기의 await 뒤에 바뀌었을 수 있는 것(정지 세대, 접수, 실행 줄, 시계와 기한)을 다시 본다.
 //    연결이 아직 그 주체의 인정된 연결인지는 서버가 본다.
 // 3. 값은 계정 파일을 다시 읽어 얻고 실행 줄의 지문과 같을 때만 보낸다(borrowCredentialValue). 읽기 상한은 정책의 maxBytes(≤ CREDENTIAL_MAX_BYTES).
@@ -40,7 +42,7 @@ export const CREDENTIAL_SEND_IGNORED = [
   "ledger_not_accepted",
   // receipt_accepted가 아니다.
   "not_accepted_receipt",
-  // 접수한 지시가 task_start가 아니다(run_renew 등).
+  // 접수한 지시가 시작(task_start·session_start)이 아니다(run_renew 등).
   "not_task_start",
   // 장부의 결과와 받은 봉투가 같은 영수증이 아니다.
   "outcome_mismatch",
@@ -60,7 +62,10 @@ export const CREDENTIAL_SEND_BLOCKS = [
   "ledger_unavailable",
   "run_unknown",
   "not_assigned",
+  // 접수한 지시가 task_start인데 실행 줄이 작업자 실행이 아니다.
   "not_worker",
+  // 접수한 지시가 session_start인데 실행 줄이 세션 실행이 아니다.
+  "not_session",
   "not_preparing",
   "not_accepted",
   "run_ended",
@@ -115,15 +120,20 @@ export interface CredentialSender {
   forgetConnection(connection: number): void;
 }
 
+// 자격 값을 받는 시작과 그 실행 줄의 종류. 장부는 task_start를 작업자 실행에만, session_start를 세션 실행에만 적는다(ledger.md "답을 받지 못한 지시").
+// 시작이 아니면 null이다.
+const startRunKind = (instruction: unknown): Run["kind"] | null => (instruction === "task_start" ? "worker" : instruction === "session_start" ? "session" : null);
+
 interface Target {
   readonly connection: number;
   readonly executorId: string;
   readonly runId: string;
+  readonly kind: Run["kind"];
 }
 
 const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 
-// 검증되고 장부가 받은 task_start의 접수 영수증만 고른다. 봉투의 값은 이미 계약 검증과 장부를 지났고, 여기서는 꼴만 본다.
+// 검증되고 장부가 받은 시작의 접수 영수증만 고른다. 봉투의 값은 이미 계약 검증과 장부를 지났고, 여기서는 꼴만 본다.
 function acceptedStart(forward: ForwardInput["forward"], outcome: ReceiptOutcome): Target | CredentialSendIgnored {
   try {
     const verdict = outcome.outcome;
@@ -134,13 +144,14 @@ function acceptedStart(forward: ForwardInput["forward"], outcome: ReceiptOutcome
       return "not_accepted_receipt";
     }
     const body = verified.body as { receipt_id?: unknown; run_id?: unknown; instruction?: unknown };
-    if (body.instruction !== "task_start") return "not_task_start";
+    const kind = startRunKind(body.instruction);
+    if (kind === null) return "not_task_start";
     if (body.receipt_id !== outcome.id) return "outcome_mismatch";
     const connection = forward.connection;
     const executorId = verified.header.sender;
     const runId = body.run_id;
     if (!Number.isSafeInteger(connection) || connection < 0 || !isText(executorId) || !isText(runId)) return "malformed";
-    return { connection, executorId, runId };
+    return { connection, executorId, runId, kind };
   } catch {
     return "malformed";
   }
@@ -160,7 +171,7 @@ function runBlock(ledger: CredentialSendLedger, target: Target): { readonly run:
   const run = read.value;
   if (run === null) return { block: "run_unknown" };
   if (run.executorId !== target.executorId) return { block: "not_assigned" };
-  if (run.kind !== "worker") return { block: "not_worker" };
+  if (run.kind !== target.kind) return { block: target.kind === "worker" ? "not_worker" : "not_session" };
   if (run.state !== "preparing") return { block: "not_preparing" };
   if (run.acceptedReceiptId === null) return { block: "not_accepted" };
   if (run.stopReceiptId !== null || run.cleanedReceiptId !== null || run.resultDigest !== null) return { block: "run_ended" };

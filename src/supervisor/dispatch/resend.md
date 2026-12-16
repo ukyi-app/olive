@@ -1,6 +1,6 @@
 # 답을 받지 못한 지시의 재전송 (`resend.ts`)
 
-배정기 순환의 한 박자다. 장부의 `unansweredInstructions()`가 낸 지시(작업 시작·세션 시작, 취소, 확정)와 `closedRunFinalizes()`가 낸 닫힌 실행의 확정(아래 "닫힌 실행의 확정")마다 그 항목의 값만으로 초안을 다시 만들어 봉하고 지정 실행기의 연결에 싣는다. **장부에 쓰는 것은 작업 시작(`task_start`)의 송신 표식(`markStartDispatch`) 하나뿐이다**: 지시 줄·실행 줄은 쓰지 않고, 표식도 공유 함수 `sendInstruction`(`send-gate.md`)이 싣기 직전에 적는다. 새 요청 ID를 만들지 않는다. 실행기는 같은 요청 ID·같은 본문의 재전송에 이미 낸 영수증을 다시 보내므로(`src/ledger/ledger.md` "답을 받지 못한 지시"), 답이 오면 그 지시는 읽기에서 사라지고 재전송은 저절로 멈춘다.
+배정기 순환의 한 박자다. 장부의 `unansweredInstructions()`가 낸 지시(작업 시작·세션 시작, 취소·세션 정지, 확정)와 `closedRunFinalizes()`가 낸 닫힌 실행의 확정(아래 "닫힌 실행의 확정")마다 그 항목의 값만으로 초안을 다시 만들어 봉하고 지정 실행기의 연결에 싣는다. **장부에 쓰는 것은 작업 시작(`task_start`)의 송신 표식(`markStartDispatch`) 하나뿐이다**: 지시 줄·실행 줄은 쓰지 않고, 표식도 공유 함수 `sendInstruction`(`send-gate.md`)이 싣기 직전에 적는다. 새 요청 ID를 만들지 않는다. 실행기는 같은 요청 ID·같은 본문의 재전송에 이미 낸 영수증을 다시 보내므로(`src/ledger/ledger.md` "답을 받지 못한 지시"), 답이 오면 그 지시는 읽기에서 사라지고 재전송은 저절로 멈춘다.
 
 장부·접수·연결·시계·난수·서명·내보내기는 포트로, 정책과 앞 박자들의 기억(지시마다 마지막으로 내보낸 시각)은 인자로 받는다. 소켓·타이머·시계·난수를 직접 부르지 않는다(시험이 소스를 읽어 지킨다). 쥐는 것은 같은 장부 포트로 박자가 진행 중이라는 표시 하나다.
 
@@ -12,7 +12,7 @@ resendTick(ports: ResendPorts, policy: ResendPolicy, input: ResendTickInput): Pr
 ResendPorts = {
   ledger: Pick<Ledger, "unansweredInstructions" | "markStartDispatch"> & Partial<Pick<Ledger, "closedRunFinalizes">>  // 표식은 그 항목을 다시 읽은 이 객체로 적는다
   intake: Pick<Restorer, "intakeOpen">        // 시작을 다시 낼 때만 본다
-  links: ResendLinkGate                        // { mayIssue(executorId, "task_start" | "session_start" | "task_cancel" | "result_finalize"): { ok: true } | { ok: false, reason } }, 동기
+  links: ResendLinkGate                        // { mayIssue(executorId, "task_start" | "session_start" | "task_cancel" | "session_stop" | "result_finalize"): { ok: true } | { ok: false, reason } }, 동기
   clock: Clock                                 // 장부 시계와 같은 시계
   random: Random                               // nonce만
   signer: Signer
@@ -40,7 +40,7 @@ START_LAST_SEAL_MS = LAST_SEAL_MS.task_start
 | `not_rebuildable` | 장부가 본문을 다시 만들 수 없다(`rebuild: null`). 부르는 쪽은 같은 실행 ID를 조회한다 |
 | `start_expired` + `issuedAt`, `expiresAt` | 시작의 재전송 한도(발행 + 19000ms)가 지났다. `expiresAt`은 그 시작의 모든 봉투가 갖는 시한(발행 + 30000ms) |
 | `stop_generation_mismatch` + `stopGeneration`, `currentStopGeneration` | 항목의 정지 세대가 장부의 지금 세대와 다르다 |
-| `withheld` + `reason` | 내보내기 포트를 부르지 않았다. 대부분 봉하기 전이고, 시작의 마지막 시계 읽기(아래 순서 12·14)에서 난 `clock_unavailable`은 이미 서명한 봉투를 버린 것이다(12에서 시계 함수를 얻지 못했으면 이번 시도의 표식 호출 0이고(같은 열기의 앞선 시도가 적은 행은 남을 수 있다), 14의 읽기가 던지거나 무효면 송신 표식은 남는다): `session_run`(세션 정지 `session_stop`), `run_unknown`(장부가 모른다고 옮긴 `unknown_running` 실행의 시작), `stop_recorded`(종료가 적힌 실행의 시작), `intake_closed`(시작만), `no_connection`(연결 포트가 문자열 `reason`과 함께 거절), `link_unknown`(연결 포트가 던지거나 답이 정의 밖), `clock_unavailable`(시계가 던지거나, 양의 안전 정수가 아니거나, 앞서 읽은 시각보다 이름), `read_unknown`(싣기 직전의 다시 읽기가 모름이거나 같은 요청 ID의 칸이 처음과 다름. 대조하는 칸은 동작·실행 ID·실행 세대·지정 실행기·정지 세대·발행 시각과 본문을 다시 만들 칸 전부), `check_malformed`(시작의 마지막 확인 답이 `null`도 이 박자의 거절도 아님. 공유 함수가 싣지 않는다. 이 박자의 확인은 늘 둘 중 하나를 내므로 계약 밖 입력의 결과다), `beat_closed`(공유 함수 안에서 본 박자 유효 문이 닫힘. 서명한 봉투를 버린다. 시작이면 표식 앞의 문(13)에서 닫히면 **이번 시도의 표식 호출 0**이고, 표식 뒤 마지막 판정의 문(14)에서 닫히면 **이번 시도의 표식 호출 1회·송신 0**이다. 그 호출이 새로 쓴 행은 `created: true`면 1, 같은 열기의 앞선 시도(예: 연결이 없어 싣지 못한 첫 송신)가 이미 적어 `created: false`면 0이고 이미 있는 행이 1이다. 어느 쪽이든 같은 열기의 앞선 시도가 적은 표식 행은 그대로 남을 수 있다: 표식은 열기마다 처음 한 번만 적는다. 취소·확정은 15 앞의 문에서 닫히며 표식과 무관하다) |
+| `withheld` + `reason` | 내보내기 포트를 부르지 않았다. 대부분 봉하기 전이고, 시작의 마지막 시계 읽기(아래 순서 12·14)에서 난 `clock_unavailable`은 이미 서명한 봉투를 버린 것이다(12에서 시계 함수를 얻지 못했으면 이번 시도의 표식 호출 0이고(같은 열기의 앞선 시도가 적은 행은 남을 수 있다), 14의 읽기가 던지거나 무효면 송신 표식은 남는다): `run_unknown`(장부가 모른다고 옮긴 `unknown_running` 실행의 시작), `stop_recorded`(종료가 적힌 실행의 시작), `intake_closed`(시작만), `no_connection`(연결 포트가 문자열 `reason`과 함께 거절), `link_unknown`(연결 포트가 던지거나 답이 정의 밖), `clock_unavailable`(시계가 던지거나, 양의 안전 정수가 아니거나, 앞서 읽은 시각보다 이름), `read_unknown`(싣기 직전의 다시 읽기가 모름이거나 같은 요청 ID의 칸이 처음과 다름. 대조하는 칸은 동작·실행 ID·실행 세대·지정 실행기·정지 세대·발행 시각과 본문을 다시 만들 칸 전부), `check_malformed`(시작의 마지막 확인 답이 `null`도 이 박자의 거절도 아님. 공유 함수가 싣지 않는다. 이 박자의 확인은 늘 둘 중 하나를 내므로 계약 밖 입력의 결과다), `beat_closed`(공유 함수 안에서 본 박자 유효 문이 닫힘. 서명한 봉투를 버린다. 시작이면 표식 앞의 문(13)에서 닫히면 **이번 시도의 표식 호출 0**이고, 표식 뒤 마지막 판정의 문(14)에서 닫히면 **이번 시도의 표식 호출 1회·송신 0**이다. 그 호출이 새로 쓴 행은 `created: true`면 1, 같은 열기의 앞선 시도(예: 연결이 없어 싣지 못한 첫 송신)가 이미 적어 `created: false`면 0이고 이미 있는 행이 1이다. 어느 쪽이든 같은 열기의 앞선 시도가 적은 표식 행은 그대로 남을 수 있다: 표식은 열기마다 처음 한 번만 적는다. 취소·확정은 15 앞의 문에서 닫히며 표식과 무관하다) |
 | `not_sealed` + `reason`(`field`, `sealReason`) | 초안·봉하기의 거절 이름, `draft_threw`, `seal_threw`. 실리지 않았다 |
 | `not_sent` + `reason`, `delivery`, `executorId`, `sealedAt` (+ `at`, `markReason`) | `no_connection`·`too_late_to_send`(포트가 싣지 않았다고 답함), `sink_unavailable`(`sink`나 `sink.send`를 얻다 던지거나 함수가 아니어서 포트를 부르지 않음. 이번 시도는 새 표식을 쓰지 않았다. 앞선 시도의 표식은 남아 있을 수 있다), `start_unmarked`(시작의 송신 표식이 `ok`가 아니어서 포트를 부르지 않음. `markReason`에 장부의 거절 이름·`threw`·`malformed_answer`·`envelope_unreadable`. 실제 장부를 표식 포트로 쓰면 이번 시도의 표식은 없지만, 주입한 표식 포트가 커밋한 뒤 던지면 표식 한 줄이 남는다: `send-gate.md` "표식 뒤에 싣지 않고 돌아가는 길"). 이 넷은 `delivery: "not_sent"`, `at` 없음. `send_threw`·`send_answer_malformed`(`delivery: "unknown"`: 실렸을 수 있다. `at`은 `resent`와 같은 규칙) |
 | `malformed` + `field` | 항목의 칸을 읽을 수 없다(`requestId`를 읽지 못했으면 `null`). 같은 요청 ID의 항목이 둘 이상이면 모두 `malformed`(`requestId`) |
@@ -55,7 +55,7 @@ START_LAST_SEAL_MS = LAST_SEAL_MS.task_start
 | 차례 | 보는 것 | 걸리면 |
 |---|---|---|
 | 1 | 다시 읽기: 장부를 다시 읽어 같은 요청 ID의 항목을 찾는다. 판단은 모두 이 읽기의 값으로 한다 | `withheld`(`read_unknown`), `answered`, `malformed` |
-| 2 | 세션 정지 | `withheld`(`session_run`) |
+| 2 | (비어 있음. 세션 정지도 취소와 같은 차례로 간다, 아래 "세션 정지") | - |
 | 3 | 본문 칸 | `not_rebuildable` |
 | 4 | 시계(박자 처음과 앞 항목의 시각보다 이르지 않음) | `withheld`(`clock_unavailable`) |
 | 5 | 시작: 시각이 발행 + 19000ms 이하 | `start_expired` |
@@ -102,6 +102,15 @@ START_LAST_SEAL_MS = LAST_SEAL_MS.task_start
 - **모른다고 옮긴 세션 실행의 시작도 다시 내지 않는다(D-92와 같다).** 그 실행은 감독이 이미 잃은 것으로 본 실행이다. 다시 붙은 세션 실행기가 그 시작을 받으면 감독이 정지·인수로 끝내려는 세션을 새로 연다. 그 실행의 출구는 `session_stop`과 다음 세대의 인수다(`src/ledger/ledger.md` "세션 시작").
 - **`start_expired`의 뜻이 작업 시작과 다르다.** 세션에는 D-90 닫기가 없어 이 결과로 자리가 풀리지 않는다. 세션 실행은 `session_start`가 끝내 닿지 않아도 `preparing`으로 세션 자리를 쥔다. 이 결과는 "더 보내지 않음"의 재료이고, 그 실행에 `session_stop`을 적는 일은 세션 박자의 몫이다(아래 "뒤 조각이 지킬 것").
 
+## 세션 정지
+
+장부가 적은 `session_stop`을 취소(`task_cancel`)와 같은 규칙으로 다시 낸다: 같은 요청 ID·본문, 다시 봉하는 때의 시각(`issued_at`·`expires_at`이 새것), 정지 세대가 다르면 `stop_generation_mismatch`, 연결이 지시를 낼 수 없으면 `no_connection`, 간격 `resendEveryMs`. 접수가 닫혀도 다시 낸다(종료는 새 일을 열지 않는다).
+
+- **근거.** 세션 실행기는 같은 요청 ID·같은 본문 digest의 `session_stop`에 앞서 낸 접수 영수증을 다시 내고 재시작하지 않는다(세션 실행기 쪽 시험 `test/session/runtime.test.ts`). 그 보장이 없으면 다시 받은 정지가 이미 정지를 받아 새로 뜬 세대를 또 재시작시킬 수 있다. **세션 실행기 쪽 보장이 이 재전송보다 먼저 병합돼야 한다.**
+- **모른다고 옮긴 실행(`unknown_running`)의 정지도 다시 낸다.** 시작과 달리(`run_unknown`) 정지는 새 일을 열지 않고, 그 실행의 출구가 정지와 다음 세대의 인수뿐이다(`src/ledger/ledger.md` "세션 시작"의 `session_stop_missing`). 세션 실행기는 저장소에 없는 실행의 정지도 받아 인수한다(설계 I7).
+- **시한이 없다.** 정지는 다음 세대의 인수로 앞 실행이 끝날 때까지 쓸모가 있다. 시작처럼 "늦으면 해로운" 지시가 아니라서 발행 뒤 거리로 끊지 않는다. 두드리지 않는 것은 간격과 연결 문이 맡는다: 끊긴 실행기에는 싣지 않고 쌓아 두지도 않는다.
+- **멈춤.** 아래 셋 가운데 하나면 읽기에서 빠져 더 내지 않는다(`src/ledger/ledger.md` "답을 받지 못한 지시"의 판정): 그 요청 ID를 가리키는 `receipt_accepted`를 장부가 받음, 다음 세션의 시작이 인수 영수증으로 앞 실행을 `finalized`로 끝냄(종료 확인 칸에 인수 영수증이 적힌다), 그 밖에 실행이 `not_started`로 끝남. 정지 세대가 바뀌면 읽기에는 남지만 `stop_generation_mismatch`라 봉하지 않는다.
+
 ## 정지 세대
 
 항목의 `stopGeneration`(그 지시를 적을 때의 세대)이 다시 읽은 장부의 `stopGeneration`과 다르면 봉하지 않는다. 실행기가 새 세대를 적용한 뒤에는 옛 세대의 지시를 받지 않고, 적용하기 전이면 장부가 이미 넘어선 세대의 지시가 실행된다(`ledger.md` "항목의 정지 세대가 장부의 지금 세대와 다르면 보내지 않는다"). 세대를 맞춘 뒤 종료는 새 세대의 비상 종료로 다른 조각이 낸다. 확정은 수명 박자가 지금 세대·새 요청 ID로 한 건 내고, 본문은 옛 확정 지시 줄의 세 칸 그대로다(`life-loop.md` "정지 세대를 건넌 확정"). 이 박자는 그 새 확정을 같은 요청 ID로 다시 내고, 장부에 남은 옛 세대의 확정은 계속 `stop_generation_mismatch`다.
@@ -145,7 +154,7 @@ START_LAST_SEAL_MS = LAST_SEAL_MS.task_start
 
 ## 이 박자가 하지 않는 것
 
-갱신의 재전송(읽기가 내지 않는다. 갱신에는 영수증이 없다), 세션 정지의 재전송(`session_run`. 세션 실행기가 `session_stop`의 재전송을 같은 요청으로 처리하는지 확인할 실행기 구현이 아직 없다. 세션 정지를 처음 내는 세션 박자와 함께 정한다), 새 요청 ID의 지시, 송신 표식 밖의 장부 쓰기, 조회(`not_rebuildable`·`stop_generation_mismatch` 뒤의 조회는 수명 박자나 부르는 쪽의 일), 받은 적 없는 실행의 자리 풀기(D-90), 본체의 도구 처리기의 취소 포트 어댑터.
+갱신의 재전송(읽기가 내지 않는다. 갱신에는 영수증이 없다), 새 요청 ID의 지시, 송신 표식 밖의 장부 쓰기, 조회(`not_rebuildable`·`stop_generation_mismatch` 뒤의 조회는 수명 박자나 부르는 쪽의 일), 받은 적 없는 실행의 자리 풀기(D-90), 본체의 도구 처리기의 취소 포트 어댑터.
 
 ## 뒤 조각이 지킬 것
 
@@ -166,7 +175,7 @@ START_LAST_SEAL_MS = LAST_SEAL_MS.task_start
 - **`halted`를 본다.** `threw`이면 이미 돌려받은 항목을 반영하고, 결과 목록에 없는 지시를 다음 박자가 다시 본다(장부는 그대로다). 조립은 포트 묶음의 속성 접근이 던지지 않게 만든다(평범한 객체).
 - **간격을 정한다.** 시작을 한 번이라도 다시 내려면 `resendEveryMs <= 19000`이어야 한다. 운영 값은 정해지지 않았다.
 - **세션 시작이 닿지 않은 실행을 세션 박자가 닫는다.** `start_expired`·`run_unknown`으로 끝난 세션 시작은 다시 나가지 않고 그 실행은 세션 자리를 쥔다. 세션 박자가 그 실행에 `session_stop`을 적고 다음 세대의 인수로 끝낸다(`src/ledger/ledger.md` "세션 시작"의 `session_stop_missing`).
-- **세션 시작의 자격 값은 따로 보낸다.** 봉투에는 참조만 있다. 값을 보내는 `credential-send.ts`는 `task_start`의 접수 영수증에만 보내므로 세션 시작의 접수에도 보내게 하는 일은 세션 박자의 몫이다.
+- **세션 시작의 자격 값은 따로 보낸다.** 봉투에는 참조만 있다. 값은 자격 값 송신기(`credential-send.md`)가 `session_start`의 접수 영수증이 온 연결로 보낸다. 재전송한 시작은 영수증이 오기 전이라 값과 무관하다.
 
 ## 남는 한계
 

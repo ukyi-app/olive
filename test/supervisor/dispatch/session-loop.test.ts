@@ -204,6 +204,26 @@ test("교체: 인수의 새 표식을 실은 규칙 확인이 없으면 옛 세�
   expect(sessionRuns(w)).toHaveLength(1);
 });
 
+// 같은 파드 안의 교체가 이어지는 경우. 세션 실행기는 인수하는 세대마다 그 세대의 표식을 실은 rule_present 하나를 인수와 함께 낸다
+// (세션 실행기 쪽 계약, handover가 그 쌍을 적는다). 그 가정에서 감독의 교체 경로가 둘째·셋째 교체까지 막히지 않음을 본다.
+test("교체가 이어져도 인수마다 새 표식의 규칙 확인으로 둘째·셋째 세션을 연다", async () => {
+  const w = world();
+  ruleCheck(w);
+  expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "sent", generation: 1 } });
+  let previous = sessionRuns(w)[0]!.runId;
+  for (const generation of [2, 3]) {
+    must(w.ledger.recordStopInstruction({ runId: previous, requestId: id(), action: "session_stop", stopGeneration: 0, now: NOW, reason: "daily_rotation" }));
+    expect(await w.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+    const h = handover(w, previous);
+    expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "sent", generation } });
+    const next = sessionRuns(w).find((r) => r.state === "preparing")!;
+    expect([stateOf(w, previous), next.runId === previous]).toEqual(["finalized", false]);
+    expect(w.sent.at(-1)!.body).toMatchObject({ run_id: next.runId, takeover_receipt_id: h.takeover.receiptId, rule_check_id: h.check.reportId, generation_marker_digest: h.marker });
+    previous = next.runId;
+  }
+  expect(sessionRuns(w).map((r) => r.state)).toEqual(["finalized", "finalized", "preparing"]);
+});
+
 test("닿지 않은 시작: 시한 전에는 기다리고, 지나면 session_stop(session_broken)을 한 번 적어 다음 세대의 인수로 풀린다", async () => {
   const w = world();
   ruleCheck(w);

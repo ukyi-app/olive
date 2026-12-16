@@ -1,13 +1,13 @@
 # 자격 값 보내기 (`credential-send.ts`)
 
-감독이 접수된 작업 시작마다 그 접수 영수증이 온 연결로 자격 값 틀(`src/transport/framing.ts`의 `encodeCredentialFrame`)을 한 번 보낸다. 모델 계정의 토큰 값이 감독 밖으로 나가는 유일한 길이다(D-95: 같은 상호 TLS 연결에 값만 담는 틀, 실행기는 서명된 시작 지시의 지문과 맞을 때만 쓴다). 소켓·시계·계정 파일·장부는 포트로만 닿고, 타이머와 난수를 쓰지 않는다. 연결에 쓰는 것은 감독 연결 서버의 `writeFrame` 하나다(`src/supervisor/transport/server.md` "틀 쓰기 면").
+감독이 접수된 시작(작업 시작 `task_start`, 세션 시작 `session_start`)마다 그 접수 영수증이 온 연결로 자격 값 틀(`src/transport/framing.ts`의 `encodeCredentialFrame`)을 한 번 보낸다. 모델 계정의 토큰 값이 감독 밖으로 나가는 유일한 길이다(D-95: 같은 상호 TLS 연결에 값만 담는 틀, 실행기는 서명된 시작 지시의 지문과 맞을 때만 쓴다). 소켓·시계·계정 파일·장부는 포트로만 닿고, 타이머와 난수를 쓰지 않는다. 연결에 쓰는 것은 감독 연결 서버의 `writeFrame` 하나다(`src/supervisor/transport/server.md` "틀 쓰기 면").
 
 ## 보장 넷
 
 이 모듈이 주장하는 것은 아래 넷뿐이다. 시험은 `test/supervisor/dispatch/credential-send.test.ts`(가짜 서버·장부·계정 파일, 그리고 실제 서버의 루프백 하나)와 `test/supervisor/accounts/credential-borrow.test.ts`다.
 
-1. **그 연결에서 검증되고 장부가 받은 접수 영수증(`receipt_accepted`, `instruction: "task_start"`)에만, (연결, 실행)마다 많아야 한 번 보낸다.** 장부의 결과가 `ack`·`applied_without_ack`가 아니거나, 영수증이 `receipt_accepted`가 아니거나, 접수한 지시가 `task_start`가 아니거나, 결과의 영수증 ID가 받은 봉투의 `receipt_id`와 다르면 기억도 읽기도 하지 않는다(`ignored`). (연결, 실행)의 기억에는 계정 파일을 읽기 **전에** 넣는다: 같은 연결의 두 영수증이 읽기를 기다리는 동안 겹쳐도 하나만 읽고 하나만 넘긴다. 그 연결이 지금 그 주체의 인정된 연결인지는 서버가 쓰기 앞에서 본다(아니면 넘긴 바이트 0).
-2. **쓰기 바로 앞(`lastCheck`)에서, 계정 파일 읽기의 `await` 뒤에 바뀌었을 수 있는 것을 모두 다시 본다.** 정지 세대(읽기 앞에서 본 값과 같고 `null`이 아님), 접수(`intakeOpen() === true`), 장부 실행 줄(동기로 다시 읽어 지정 실행기가 이 주체, 작업자 실행, `preparing`, 접수 영수증 있음, 종료·정리 영수증과 결과 없음, 지문이 읽은 값의 지문과 같음), 시계와 작업 기한(지금 < `deadlineAt`). 하나라도 아니면 그 이름을 돌려주고 서버는 넘기지 않는다(넘긴 바이트 0). 연결의 인정은 서버가 `lastCheck` 앞뒤로 본다.
+1. **그 연결에서 검증되고 장부가 받은 시작의 접수 영수증(`receipt_accepted`, `instruction`이 `task_start`·`session_start`)에만, (연결, 실행)마다 많아야 한 번 보낸다.** 장부의 결과가 `ack`·`applied_without_ack`가 아니거나, 영수증이 `receipt_accepted`가 아니거나, 접수한 지시가 시작이 아니거나(사유 이름 `not_task_start`), 결과의 영수증 ID가 받은 봉투의 `receipt_id`와 다르면 기억도 읽기도 하지 않는다(`ignored`). (연결, 실행)의 기억에는 계정 파일을 읽기 **전에** 넣는다: 같은 연결의 두 영수증이 읽기를 기다리는 동안 겹쳐도 하나만 읽고 하나만 넘긴다. 그 연결이 지금 그 주체의 인정된 연결인지는 서버가 쓰기 앞에서 본다(아니면 넘긴 바이트 0).
+2. **쓰기 바로 앞(`lastCheck`)에서, 계정 파일 읽기의 `await` 뒤에 바뀌었을 수 있는 것을 모두 다시 본다.** 정지 세대(읽기 앞에서 본 값과 같고 `null`이 아님), 접수(`intakeOpen() === true`), 장부 실행 줄(동기로 다시 읽어 지정 실행기가 이 주체, 접수한 지시와 짝인 실행 종류, `preparing`, 접수 영수증 있음, 종료·정리 영수증과 결과 없음, 지문이 읽은 값의 지문과 같음), 시계와 작업 기한(지금 < `deadlineAt`). 하나라도 아니면 그 이름을 돌려주고 서버는 넘기지 않는다(넘긴 바이트 0). 연결의 인정은 서버가 `lastCheck` 앞뒤로 본다.
 3. **값은 계정 파일을 다시 읽어 얻고, 실행 줄의 지문(`credential.digest`)과 같을 때만 보낸다.** 읽기는 `credential-ref.ts`의 `borrowCredentialValue` 하나이고, 참조를 만들 때와 같은 포트·같은 경로 규칙(그 계정 폴더 안의 그 방식의 키)으로 소속을 본다. 상한은 정책의 `maxBytes`이고, 그 값이 `CREDENTIAL_MAX_BYTES`(16,384)보다 크면 읽지 않는다(`limit_above_frame`).
 4. **값과 틀 원문은 결과·관측·장부·재전송·예외 메시지에 없고, 넘긴 틀은 `settled` 뒤에 값과 틀을 0으로 채운다.** 넘기지 못한 길에서는 그 자리에서 채운다. 정리는 한 번 가드를 지나 한 번이다. 결과와 관측 타입에는 바이트 칸이 없다(정적 시험). 포트(서버·장부·복원기·시계·계정 파일·관측)가 던지거나 포트가 준 객체의 칸을 읽다 던져도 이름으로 끝내고, 던진 예외의 문구를 결과·관측에 싣지 않는다. 포트가 준 객체의 칸(실행 줄의 `credential`·`deadlineAt`, 파일 답의 `kind`·`bytes`, 서버 답의 `kind`·`reason`·`refusal`)은 보호된 블록 안에서 한 번씩 꺼낸다. 이 조건에서 `onReceipt`는 던지지 않고 거절된 약속을 내지 않는다. `ports`와 `policy` 객체 자체, `forward`·`outcome`을 뺀 인자는 조립이 만든 평범한 값이어야 한다.
 
@@ -52,7 +52,7 @@ CredentialSendPorts = {
 
 `onReceipt` 하나가 이 차례로 돈다. `await`는 3의 하나뿐이다(정적 시험이 파일의 `await`를 센다).
 
-1. **고르기.** 장부의 결과와 forward에서 보낼 대상(연결, 주체 = 봉투 머리의 `sender`, 실행 ID)을 꺼낸다. 아니면 `ignored`.
+1. **고르기.** 장부의 결과와 forward에서 보낼 대상(연결, 주체 = 봉투 머리의 `sender`, 실행 ID, 접수한 지시와 짝인 실행 종류)을 꺼낸다. 아니면 `ignored`.
 2. **기억 → 읽기 앞의 확인.** `(연결, 실행)`이 기억에 있으면 `already_sent`. 없으면 **넣고**(`credential-send.ts`의 `runs.add`), 그다음 아래 "확인"을 기준 없이 한 번 돌려 정지 세대와 실행 줄의 지문을 기준으로 잡는다. 막히면 `blocked`(계정 파일을 열지 않는다).
 3. **`await` 계정 파일 읽기.** `borrowCredentialValue(files, policy, 실행 줄의 credential)`. 거절이면 `unreadable`.
 4. **틀 만들기.** `encodeCredentialFrame(실행 ID, 지문, 값)`. 실패(던짐 포함)면 값을 0으로 채우고 `frame_failed`.
@@ -62,7 +62,7 @@ CredentialSendPorts = {
 **확인**(읽기 앞과 `lastCheck`가 같은 함수를 쓴다. 차례도 같다):
 
 1. 복원기의 `stopGeneration()`과 `intakeOpen()`. 던지면 `gate_failed`, 세대가 `null`이면 `stop_generation_unknown`, 기준과 다르면 `stop_generation_changed`, 접수가 `true`가 아니면 `intake_closed`.
-2. 장부 `getRun(실행 ID)`(동기). 모름·던짐 `ledger_unavailable`, 없음 `run_unknown`, 지정 실행기가 다름 `not_assigned`, 세션 실행 `not_worker`, `preparing` 아님 `not_preparing`, 접수 영수증 없음 `not_accepted`, 종료·정리 영수증이나 결과가 있음 `run_ended`, 지문이 기준과 다름 `credential_changed`.
+2. 장부 `getRun(실행 ID)`(동기). 모름·던짐 `ledger_unavailable`, 없음 `run_unknown`, 지정 실행기가 다름 `not_assigned`, `task_start`인데 작업자 실행이 아님 `not_worker`, `session_start`인데 세션 실행이 아님 `not_session`, `preparing` 아님 `not_preparing`, 접수 영수증 없음 `not_accepted`, 종료·정리 영수증이나 결과가 있음 `run_ended`, 지문이 기준과 다름 `credential_changed`.
 3. 시계. 던지거나 안전 정수가 아니면 `clock_failed`, 작업 기한 정각부터 `deadline_passed`. 시계를 마지막에 읽는다: 기한을 `write`에 가장 가까운 시각으로 본다.
 
 ## 0으로 채우는 자리
@@ -103,6 +103,13 @@ CredentialSendPorts = {
 4. **기억의 수명.** 메모리에만 둔다. `forgetConnection(연결)`이 그 연결의 기억을 통째로 지운다(연결이 `withdrawn`·닫힘일 때 조립이 부른다). 연결 번호는 서버 객체가 사는 동안 다시 쓰이지 않으므로 지운 번호의 영수증은 다시 오지 않는다. 서버를 새로 시작하면 번호가 1부터이므로 **이 객체를 서버 객체와 함께 새로 만든다**(조립의 책임, 아래). 감독이 다시 뜨면 기억과 연결이 함께 사라진다.
 5. **revision은 대조하지 않는다.** 값의 정체는 지문이 정하고 실행기도 지문으로만 대조한다. 계정·방식으로 고른 파일의 소속은 `borrowCredentialValue`가 본다.
 6. **관측의 이름.** `attempt`와 `wiped` 둘이고 사유 이름·연결 번호·실행 ID만 싣는다.
+
+## 세션 시작
+
+세션 실행의 값도 같은 차례로 보낸다. 다른 것은 실행 종류의 짝뿐이다(`task_start` ↔ 작업자 실행, `session_start` ↔ 세션 실행. 장부는 `session_start`를 세션 실행에만 적는다). 지문은 `startSession` 성공 답의 `credential`과 같은 실행 줄의 참조(접수 때 고정 계정에서 받은 것)이고, 세션 시작 봉투에도 그 참조만 실린다. 시험은 `test/supervisor/dispatch/credential-send-session.test.ts`(실제 임시 장부에 세션 박자로 시작한 세션, 가짜 세션 실행기 연결).
+
+- **받는 쪽.** 세션 실행기의 값 받기(같은 연결에서만 받고, 시작 봉투의 지문과 맞을 때만 쓰고, 쓰지 않은 값을 0으로 채우기)는 세션 실행기 쪽의 일이다. 위 "정한 것" 2의 `duplicate` 이유(연결이 바뀐 실행은 띄우지 않음)도 세션 실행기 쪽이 같은 규칙을 지킬 때만 성립한다.
+- **세션 정지가 먼저 적히면 보내지 않는다.** 정지가 적힌 세션 실행은 `stopping`이라 읽기 앞이나 `lastCheck`에서 `not_preparing`으로 막힌다.
 
 ## 이 모듈에 없는 것
 
