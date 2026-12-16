@@ -61,7 +61,7 @@
 - **자격은 작업 시작과 같은 틀이다(D-95).** 실행 줄의 참조 네 칸(계정·방식·revision·digest)만 싣고 값은 싣지 않는다. 값은 같은 연결로 따로 가고, 실행기는 값의 SHA-256이 이 digest와 같을 때만 쓴다(`src/contract/v1/instruction.ts`). 시험이 같은 참조에서 만든 두 시작 본문의 `credential`이 같음을 본다.
 - **근거의 대조는 장부가 한다.** 인수·규칙 확인의 실재, 같은 실행기·세대, 허가 한 번은 `startSession`이 한 트랜잭션에서 본다(`src/ledger/ledger.md` "세션 시작"). 이 함수는 꼴만 본다: 표식·규칙 확인이 비면 `missing_field`, 인수·인계는 `null`을 받지만 칸이 빠지면(`undefined`) `missing_field`다. `null`로 채우지 않는다.
 - **작업 기한이 없다.** 본문에 `deadline_at`이 없어 봉할 때의 기한 여유(`deadline_passed`·`deadline_too_close`)는 보지 않는다. 시한 여유(`too_late_to_send`)는 같다.
-- **부르는 곳.** `src`에서 이 함수를 부르는 모듈은 재전송 박자(`resend.ts`, 장부가 적은 지시 줄을 다시 냄) 하나이고 시험이 그 목록을 지킨다. 장부의 `startSession`을 지나지 않은 세션 시작 봉투가 새 길로 생기면 그 목록 시험이 실패한다. 세션 시작을 처음 내는 박자를 더할 때 그 목록을 함께 고친다.
+- **부르는 곳.** `src`에서 이 함수를 부르는 모듈은 재전송 박자(`resend.ts`, 장부가 적은 지시 줄을 다시 냄)와 세션 박자(`session-loop.ts`, `startSession`의 성공 답으로 처음 냄) 둘이고 시험이 그 목록을 지킨다. 장부의 `startSession`을 지나지 않은 세션 시작 봉투가 새 길로 생기면 그 목록 시험이 실패한다.
 
 ## 만들지 않는 것
 

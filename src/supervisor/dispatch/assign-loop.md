@@ -55,7 +55,7 @@ HaltedAt = { step: "start", runId: string } | { step: "assign", ref: string }
 | `start_refused` + `reason` | 장부가 거절했다. 지시를 만들지 않았다 |
 | `start_failed` + `failure` | `random_unavailable`(장부를 부르지 않음), `threw`, `malformed_answer`. 적혔는지 모르므로 지시를 만들지 않았다 |
 | `withheld` + `reason`, `executorId` | 이 호출은 `startRun`을 부르지 않았다(장부 쓰기·난수·송신 0, 그 실행을 `queued`에서 바꾸지 않았다). `listed`: 지정 실행기가 맡기지 않을 실행기다(`executorId`가 그 이름). `executor_unknown`: 실행 줄의 지정 실행기가 작업자 실행기 주체 이름으로 읽히지 않았다(집합이 비어 있어도). `withheld_unknown`: `startRun` 직전에 다시 읽은 집합이 모름이다. 뒤 둘은 `executorId: null` |
-| `not_worker` | 세션 후보다. 세션 시작은 장부가 닫아 두었고(`session_start_closed`) 이 박자가 내지 않는다 |
+| `not_worker` | 세션 후보다. 세션 실행의 시작은 세션 박자(`session-loop.md`)가 장부의 `startSession`으로 하고 이 박자는 내지 않는다 |
 
 결과에는 원문·자격 참조의 값·봉투·서명·nonce가 없다(시험이 결과의 JSON에 자격 digest와 서명이 없음을 본다). 부르는 쪽은 이 목록으로 기록과 지표를 만든다.
 
@@ -156,7 +156,7 @@ HaltedAt = { step: "start", runId: string } | { step: "assign", ref: string }
 - **내보내는 포트는 실제로 싣는 시점에 정지 세대와 접수를 다시 본다.** 이 박자는 `startRun` 직전에 접수를 다시 보지만, 내보내기 포트가 비동기로 기다리는 동안 정지가 들어오면 옛 세대의 봉투가 실린다(실행기는 새 세대에서 `stop_generation_mismatch`로 거절한다). 싣기 직전에 대조하거나, 대조부터 싣기까지를 동기적으로 끝낸다. 지정 실행기의 살아 있는 연결과 봉투·작업 기한의 남은 여유도 이 시점에 잰다.
 - **작업 자리는 종료 근거로만 푼다.** 시작을 받은 적 없는 실행을 D-90으로 풀려면 접수 영수증 없음, 추가 시작 송신 중단과 마지막 봉투의 만료, 그 뒤 전체 점유에서 부재가 함께 성립해야 한다. 재시작 뒤 미응답 지시는 재전송 박자(`resend.ts`)가 장부의 `unansweredInstructions`로 다시 보낸다. 기한 지난 대기 실행의 마감은 뒤 조각이다.
 - **`now`는 장부 시계와 같은 시계에서 박자마다 한 번 읽은 값이고 후퇴하지 않는다**(`planNext`의 조건).
-- **세션 후보(`not_worker`)는 세션 계약 작업이 연다.** 그 전에는 세션 대기 실행이 후보로 남아도 이 박자는 부르지 않는다.
+- **세션 후보(`not_worker`)는 세션 박자가 시작한다(`session-loop.md`).** 이 박자는 세션 대기 실행이 후보로 남아도 `startRun`·`startSession`을 부르지 않는다.
 - **조립은 인사 처리기의 `withhold`를 실행기 전체 이름으로 모아 `withheld` 포트로 넘긴다.** `passHelloAnswer`·`retryHelloAnswer`가 `withhold`를 낸 실행기(`held`, `ledger_unsaved`, `ledger_failed`)를 넣는다. 포트는 부를 때마다(박자 처음과 박자 중의 다시 읽기마다) 그 순간의 최신 집합을 낸다. 읽기를 보장할 수 없으면 `known: false`를 내고 빈 배열로 대신하지 않는다(빈 배열은 "없음"이라 그 실행기에게 시작이 나간다). `listed`와 `no_executor`를 구별하려면 후보 포트(`connections`)에는 집합으로 거르기 전의 연결을 넘긴다(후보 포트가 미리 거르면 맞는 실행기가 맡기지 않을 실행기뿐인 부탁이 `no_executor`로 나온다).
 - **집합에서 빼는 때는 그 실행기의 붙든 답이 모두 반영되고 지금 연결의 인사가 반영된 뒤다.** 그 실행기의 붙든 답(`held`, `retry`가 있는 실패)을 받은 차례로 `applied`가 되게 하거나 `not_current`로 버리고, 그 뒤 그 실행기의 **현재 연결 인사**가 `applied`가 될 때까지 뺀다. 옛 연결의 `retry` 한 건이 성공해도 풀지 않는다. `input_rejected`(다시 넘길 값 없음)면 계속 뺀다. 마지막 `held`의 재처리를 현재 연결 인사의 반영으로 셀 조건은 조립이 명시한다(`hello-answers.md` "뒤 조각이 지켜야 할 것").
 - **영수증 처리기 쪽의 같은 종류의 실패를 같은 집합에 넣을지는 조립이 정한다.** 상태 보고(`forward`)를 장부에 반영하지 못한 실행기도 장부가 그 실행기의 점유를 모르는 상태다. 이 박자는 집합에 든 이름만 보고 그 이름이 어디서 왔는지 가리지 않는다.

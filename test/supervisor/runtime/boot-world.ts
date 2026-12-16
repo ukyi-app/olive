@@ -19,6 +19,7 @@ import { assignAndStartTick } from "../../../src/supervisor/dispatch/assign-loop
 import { lifeTick } from "../../../src/supervisor/dispatch/life-loop.ts";
 import { linkLossTick } from "../../../src/supervisor/dispatch/link-loss.ts";
 import { resendTick } from "../../../src/supervisor/dispatch/resend.ts";
+import { sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { resultCheckTick } from "../../../src/supervisor/dispatch/result-check.ts";
 import { unreceivedTick } from "../../../src/supervisor/dispatch/unreceived.ts";
 import { createIssuance, type IssuancePorts } from "../../../src/supervisor/runtime/issuance.ts";
@@ -146,7 +147,9 @@ export interface Captured {
   sink?: { value: ReturnType<typeof createWireSink>; ports: WireSinkPorts };
   lines?: { value: AnswerLines; ports: AnswerLinePorts };
   // 박자마다 마지막으로 넘긴 포트 묶음(박자 유효 문의 같은 객체 단언).
-  beatPorts?: Partial<Record<"linkLoss" | "resultCheck" | "life" | "resend" | "unreceived" | "assign", { readonly beatValid?: () => boolean }>>;
+  beatPorts?: Partial<Record<"linkLoss" | "resultCheck" | "life" | "resend" | "unreceived" | "assign" | "session", { readonly beatValid?: () => boolean }>>;
+  // 세션 박자를 부른 횟수. 세션 대상이 없는 설정(이 세계의 기본)에서는 0이어야 한다.
+  sessionCalls?: number;
   pumps: number;
   delivers: number;
   // 실제 현관의 처리기·권위 값·수신·링크(만든 차례대로).
@@ -228,6 +231,11 @@ export function capturingMakers(captured: Captured, trace: Trace, over: Partial<
       assign: (ports, policy, now) => {
         (captured.beatPorts ??= {}).assign = ports;
         return assignAndStartTick(ports, policy, now);
+      },
+      session: (ports, policy, now) => {
+        captured.sessionCalls = (captured.sessionCalls ?? 0) + 1;
+        (captured.beatPorts ??= {}).session = ports;
+        return sessionTick(ports, policy, now);
       },
     },
     frontDoorEffects: (ledger, now, observe, testReplyMark) => {

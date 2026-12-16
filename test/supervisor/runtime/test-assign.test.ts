@@ -14,6 +14,7 @@ import { answerLine, createAdminHandlers } from "../../../src/supervisor/admin/c
 import { ADMIN_LIMITS, parseReply, type TestJobRequest } from "../../../src/supervisor/admin/protocol.ts";
 import { TEST_JOB_PURPOSE } from "../../../src/supervisor/admin/test-job.ts";
 import { type AssignLoopLedger, type AssignLoopPolicy, type AssignLoopPorts, assignAndStartTick, type TickResult } from "../../../src/supervisor/dispatch/assign-loop.ts";
+import { sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { lifeTick } from "../../../src/supervisor/dispatch/life-loop.ts";
 import { linkLossTick } from "../../../src/supervisor/dispatch/link-loss.ts";
 import { pickAssignment, PRE_ASSIGN_FACTS, type PreAssignFact, type PreAssignFacts } from "../../../src/supervisor/dispatch/pick.ts";
@@ -584,6 +585,7 @@ async function bootT1(assign: Pick<SupervisorSettings, "testAssign"> & Pick<Assi
         life: lifeTick,
         resend: resendTick,
         unreceived: unreceivedTick,
+        session: sessionTick,
         assign: async (ports, policy, now) => {
           seenPorts = ports;
           const result = await assignAndStartTick(ports, policy, now);

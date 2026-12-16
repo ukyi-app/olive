@@ -264,12 +264,13 @@ describe("보장 4: 만든 봉투는 계약 v1의 검증기를 통과한다", ()
   });
 
   // 세션 시작 봉투는 장부의 startSession이 증거를 대조해 적은 지시 줄에서만 나와야 한다. src에서 초안을 만드는 자리는 그 줄을 다시 내는
-  // 재전송 박자 하나다. 세션 시작을 처음 내는 박자를 더하면 이 목록이 먼저 실패하므로 그 박자가 startSession의 답으로만 만드는지 함께 본다.
-  test("세션 시작 초안을 부르는 src 모듈은 재전송 박자뿐이다", () => {
+  // 재전송 박자와, startSession의 성공 답으로만 처음 내는 세션 박자 둘이다. 자리를 더하면 이 목록이 먼저 실패하므로 그 자리가
+  // startSession의 답이나 장부의 지시 줄로만 만드는지 함께 본다.
+  test("세션 시작 초안을 부르는 src 모듈은 재전송 박자와 세션 박자뿐이다", () => {
     const root = new URL("../../../src/", import.meta.url);
     const files = (readdirSync(root, { recursive: true }) as string[]).filter((file) => file.endsWith(".ts")).sort();
     const callers = files.filter((file) => /\bsessionStartDraft\s*\(/.test(readFileSync(new URL(file, root), "utf8").replace(/\/\/.*$/gm, "").replace(/function sessionStartDraft\(/g, "")));
-    expect(callers).toEqual(["supervisor/dispatch/resend.ts"]);
+    expect(callers).toEqual(["supervisor/dispatch/resend.ts", "supervisor/dispatch/session-loop.ts"]);
   });
 
   test("세션 시작: 모자란 입력은 구별된 거절이다", () => {

@@ -8,7 +8,7 @@ import { credentialPort } from "../../../src/supervisor/accounts/credential-ref.
 import { type AssignLoopPolicy, type AssignLoopPorts, assignAndStartTick } from "../../../src/supervisor/dispatch/assign-loop.ts";
 import { PRE_ASSIGN_FACTS } from "../../../src/supervisor/dispatch/pick.ts";
 import { type AuthenticatedConnection, judgeAssignment } from "../../../src/supervisor/roles/assign.ts";
-import { accountFromEnv, accountRevisionFromEnv, assignmentFrom, profileRevisionsFromEnv, registrationsFrom } from "../../../src/supervisor/runtime/assign-policy.ts";
+import { accountFromEnv, accountRevisionFromEnv, assignmentFrom, profileRevisionsFromEnv, registrationsFrom, SESSION_RUN_DEADLINE_MS, sessionPolicyFrom } from "../../../src/supervisor/runtime/assign-policy.ts";
 import { RegistryState, type RegistryTarget } from "../../../src/supervisor/transport/registry.ts";
 import { executorKey, FILES, world } from "./boot-world.ts";
 
@@ -257,6 +257,7 @@ async function capturedAssign(over: Parameters<typeof world>[0], content?: Uint8
         life: () => { throw new Error("x"); },
         resend: () => { throw new Error("x"); },
         unreceived: () => { throw new Error("x"); },
+        session: () => { throw new Error("x"); },
         assign: async (ports, policy) => {
           box.seen = { ports: ports as never, policy };
           return { kind: "not_run", reason: "intake_closed" } as never;
@@ -427,4 +428,41 @@ test("진입점 정책: 별칭과 판이 함께 있어야 자격 파일을 읽�
     expect([env, result as unknown]).toEqual([env, { kind: "ran", starts: [], requests: [{ ref: "00000000-0000-4000-8000-000000000001", ...(outcome as object) }], halted: null, haltedAt: null }]);
     expect([env, reads, writes]).toEqual([env, expectedReads, expectedWrites]);
   }
+});
+
+// 세션 박자의 정책은 적용한 등록표의 활성 세션 실행기 줄이 정확히 하나이고, 대상 표에 그 session 자리가 있고, 고정 계정이 하나일 때만 있다.
+// 하나라도 빠지면 null이고 조립은 세션 박자를 부르지 않는다(지금 배포: 대상 표에 session 자리가 없다).
+test("세션 박자 정책: 세션 대상·활성 세션 줄 하나·계정 하나일 때만 내고, 그 밖은 null이다", () => {
+  const account = { account: "acct-a", method: "subscription" as const };
+  const targets: RegistryTarget[] = [...TARGETS, { target: "session", namespace: "olive-session", roles: ["session"] }];
+  const apply = (rows: Record<string, unknown>[], on: RegistryTarget[]) => {
+    const content = new TextEncoder().encode(JSON.stringify({ environment: "home", revision: 1, executors: rows }));
+    const result = RegistryState.start({ environment: "home", targets: on }).apply({ kind: "content", content });
+    if (result.kind !== "applied") throw new Error(`등록표 적용 실패: ${result.kind}`);
+    return { content, state: result.state };
+  };
+  const worker = { target: "diagnosis", role: "diagnosis", instance: "d1", storage: "s1", public_key: executorKey().raw, active: true };
+  const sessionRow = (instance: string) => ({ target: "session", role: "session", instance, storage: "s1", public_key: executorKey().raw, active: true });
+
+  // 지금 배포의 모양: 대상 표에 session 자리가 없고 등록표에 세션 줄이 없다.
+  const today = apply([worker], TARGETS);
+  expect(sessionPolicyFrom(today.content, today.state, TARGETS, [account], "policy-1")).toBeNull();
+
+  const one = apply([sessionRow("o1"), worker], targets);
+  expect(sessionPolicyFrom(one.content, one.state, targets, [account], "policy-1")).toEqual({
+    executorId: "executor/session/o1/s1",
+    account,
+    policyRevision: "policy-1",
+    deadlineMs: SESSION_RUN_DEADLINE_MS,
+  });
+  // 계정이 없거나 둘이면 null.
+  expect(sessionPolicyFrom(one.content, one.state, targets, [], "policy-1")).toBeNull();
+  expect(sessionPolicyFrom(one.content, one.state, targets, [account, { account: "acct-b", method: "subscription" }], "policy-1")).toBeNull();
+  // 같은 바이트라도 대상 표에서 session 자리를 빼면 null(키를 믿는 상태와 대상 표가 어긋남).
+  expect(sessionPolicyFrom(one.content, one.state, TARGETS, [account], "policy-1")).toBeNull();
+  // 활성 세션 줄이 둘이면 어느 쪽에 열지 정할 수 없어 null, 비활성 줄은 세지 않는다.
+  const two = apply([sessionRow("o1"), sessionRow("o2")], targets);
+  expect(sessionPolicyFrom(two.content, two.state, targets, [account], "policy-1")).toBeNull();
+  const inactive = apply([sessionRow("o1"), { ...sessionRow("o2"), active: false }], targets);
+  expect(sessionPolicyFrom(inactive.content, inactive.state, targets, [account], "policy-1")?.executorId).toBe("executor/session/o1/s1");
 });
