@@ -7,24 +7,30 @@ import { parsePrincipal, type RunStatus } from "../../../src/contract/v1/index.t
 import type { OccupancyAnswer } from "../../../src/ledger/index.ts";
 import type { LogFields, RunningSupervisor } from "../../../src/supervisor/runtime/boot.ts";
 import { open } from "../../ledger/helpers.ts";
-import { EXECUTOR, executorKey, FILES, FRONT_ROWS, registryDoc, WALL, type World, world } from "./boot-world.ts";
+import { EXECUTOR, executorKey, FILES, FRONT_ROWS, registryDoc, SESSION_TARGET, WALL, type World, world } from "./boot-world.ts";
 
 const WAIT_MS = 25_000;
 const BEAT_EVERY_MS = 100;
 const CLOSED_BY_PEER = "peer_unconfirmed,occupancy_unconfirmed";
 const WORKER_B = "executor/diagnosis/1/store-a";
+// 등록표의 첫 줄을 세션 줄로 둔 arrange의 그 실행기(인스턴스는 줄 차례).
+const SESSION = "executor/session/0/store-a";
 // 장부에 없는 실행. 2단계가 실행기의 답에서 이것을 보면 점유 차단(slot_holds)을 쓴다.
 const GHOST: RunStatus = { run_id: "cba41caf-f9a6-4d38-b1e7-5953b22896a0", state: "running", run_generation: 1, last_receipt_id: null };
 
 // 등록표의 활성 실행기 executors개(EXECUTOR, WORKER_B 차례). links에 있는 실행기만 연결 표에 인사한 연결(전체 점유 하나)로 보인다.
 // greetedCounts는 실제 연결 표의 같은 이름 함수처럼 주체별 연결 수만 낸다(실행 목록 없음).
-function arrange(executors: number, restoreStepWaitMs = 30_000, ledgerPath: string | null = null) {
-  const w = world({ settings: { timing: { beatEveryMs: BEAT_EVERY_MS, beatWaitMs: 1_000, restoreStepWaitMs, startupWaitMs: 500, stopWaitMs: 10_000 } } });
+// firstSlot이 "session"이면 첫 줄을 세션 줄로 두고 대상 표에 세션 대상을 더한다(나머지 줄은 그대로 작업자 줄).
+function arrange(executors: number, restoreStepWaitMs = 30_000, ledgerPath: string | null = null, firstSlot: "session" | null = null) {
+  const timing = { beatEveryMs: BEAT_EVERY_MS, beatWaitMs: 1_000, restoreStepWaitMs, startupWaitMs: 500, stopWaitMs: 10_000 };
+  const registry = { environment: "home", targets: [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis" as const] }, SESSION_TARGET] };
+  const w = world({ settings: firstSlot === null ? { timing } : { timing, registry } });
   if (ledgerPath !== null) {
     w.settings = { ...w.settings, ledgerPath };
     (w as { ledgerPath: string }).ledgerPath = ledgerPath;
   }
-  w.files.set(FILES.registry, () => Promise.resolve(registryDoc(Array.from({ length: executors }, () => ({ publicKeyRaw: executorKey().raw })))));
+  const rows = Array.from({ length: executors }, (_, i) => ({ publicKeyRaw: executorKey().raw, ...(i === 0 && firstSlot !== null ? { slot: firstSlot } : {}) }));
+  w.files.set(FILES.registry, () => Promise.resolve(registryDoc(rows)));
   const links = new Map<number, { who: string; runs: RunStatus[] }>();
   const server = w.fake.server as unknown as Record<string, unknown>;
   server.recognized = (who: string) => [...links].find(([, link]) => link.who === who)?.[0] ?? null;
@@ -377,6 +383,41 @@ describe("필수 실행기가 돌아오면 감독이 다시 뜬다(D-197)", () =
       expect(t.named("shutdown_incomplete").map((e) => e.fields)).toEqual([{ kind }]);
       expect(t.fatal()).toBeNull();
       expect(end.code).toBe(96);
+    });
+  }
+});
+
+// O10이 세션 실행기를 등록할 때 D-197이 세션 실행기에도 걸리는가. 2단계의 이웃 행(peers.ts)이 세션 실행기를 내지 않으면
+// 첫 기동의 99까지는 같지만, 다음 기동이 붙어 있는 세션 실행기를 빠진 이웃(peer_unconfirmed)으로 닫고 끝내지도 않는다.
+describe("세션 실행기가 빠졌다 다시 붙으면 감독이 다시 뜨고, 다음 기동은 그 실행기를 세어 연다(D-197, O10)", () => {
+  for (const executors of [1, 2]) {
+    test(`S1 필수 실행기 ${executors}개(첫 줄이 세션 실행기)`, async () => {
+      const t = arrange(executors, 30_000, null, "session");
+      if (executors === 2) t.connect(2, WORKER_B);
+      const running = await started(t);
+      const end = watchEnd(running);
+      await until(t.w, () => t.judged(5) !== undefined);
+      expect(t.judged(5)!.fields).toEqual({ step: 5, intakeMayOpen: false, closedBecause: CLOSED_BY_PEER });
+      await t.w.time.advance(5_000);
+      expect(end.code).toBeNull();
+      t.connect(1, SESSION);
+      await t.w.time.advance(2_000);
+      expect(ending(t)).toEqual({ reason: [REJOINED], stopped: [99] });
+      expect(t.fatal()).toBeNull();
+      expect(end.code).toBe(99);
+
+      // 쿠버네티스가 다시 띄운 다음 기동: 같은 장부, 세션 실행기(와 작업자)가 붙어 있다.
+      const t2 = arrange(executors, 30_000, t.w.ledgerPath, "session");
+      t2.connect(1, SESSION);
+      if (executors === 2) t2.connect(2, WORKER_B);
+      const second = await started(t2);
+      const end2 = watchEnd(second);
+      await until(t2.w, () => t2.judged(5) !== undefined);
+      await t2.w.time.advance(5_000);
+      expect(t2.judged(5)!.fields).toEqual({ step: 5, intakeMayOpen: true, closedBecause: "" });
+      expect(t2.named("restore_rejoin_armed")).toEqual([]);
+      expect(end2.code).toBeNull();
+      expect(await second.stop()).toBe(0);
     });
   }
 });

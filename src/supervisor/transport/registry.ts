@@ -15,14 +15,20 @@
 //     "environment": "<클러스터 이름>",
 //     "revision": <판 번호, 1 이상의 안전 정수를 소수점·지수 없이 쓴 숫자>,
 //     "executors": [
-//       { "target": "<배포 대상 id>", "role": "<계약 v1 작업자 역할>", "instance": "<인스턴스 ID>",
+//       { "target": "<배포 대상 id>", "role": "<계약 v1 작업자 역할 또는 session>", "instance": "<인스턴스 ID>",
 //         "storage": "<실제 저장소 ID>", "public_key": "<Ed25519 32바이트의 base64url>", "active": true }
 //     ]
 //   }
+// role 칸은 계약 v1 주체 이름(executor/<자리>/<인스턴스>/<저장소>)의 자리다. 작업자 역할이면 작업자 실행기, session이면 세션 실행기 한 줄이다.
+// 세션 실행기 줄도 작업자 줄과 같은 규칙을 따른다: 대상 표가 그 대상에 session을 허용해야 하고, 같은 키·주체·활성 인스턴스를 다른 줄과 나누지 못한다.
 import { createHash, type KeyObject } from "node:crypto";
-import { digestOf, limits, parsePrincipal, publicKeyFromRaw, type Role, ROLES } from "../../contract/v1/index.ts";
+import { digestOf, executorName, limits, parsePrincipal, publicKeyFromRaw, type Role, ROLES } from "../../contract/v1/index.ts";
 import { createFrameDecoder, encodeFrame, type FrameRejectReason } from "../../transport/framing.ts";
 import type { CertifiedExecutorConnection } from "./tls-server.ts";
+
+// 등록표 줄의 자리(role 칸의 값): 계약 v1의 작업자 역할이나 세션. 계약이 실행기 이름을 만드는 함수의 인자 타입 그대로다.
+export type ExecutorSlot = Parameters<typeof executorName>[0];
+export const SESSION_SLOT = "session" satisfies ExecutorSlot;
 
 // [후보] 칸 이름.
 export const REGISTRY_FIELDS = ["environment", "revision", "executors"] as const;
@@ -41,8 +47,9 @@ export interface RegistryTarget {
   readonly target: string;
   // 그 대상의 네임스페이스. TLS 신원의 네임스페이스와 정확히 같아야 그 연결의 행을 찾는다.
   readonly namespace: string;
-  // 그 대상이 맡을 수 있는 계약 역할. 비어 있으면 그 대상에는 어떤 행도 등록할 수 없다.
-  readonly roles: readonly Role[];
+  // 그 대상이 맡을 수 있는 자리(계약 역할 또는 session). 비어 있으면 그 대상에는 어떤 행도 등록할 수 없다.
+  // session과 작업자 역할을 한 대상에 함께 두면 설정이 틀린 것이다(bad_settings): 세션 파드와 작업자 파드는 다른 배포 대상이다.
+  readonly roles: readonly ExecutorSlot[];
 }
 
 export interface RegistrySettings {
@@ -78,7 +85,7 @@ export const REGISTRY_REJECT_REASONS = [
   "bad_public_key",
   "too_many_rows",
   "wrong_environment",
-  // 계약 v1 작업자 역할이 아니다(session 포함).
+  // 계약 v1 작업자 역할도 세션 자리(session)도 아니다.
   "unknown_role",
   // 주입한 대상 표에 없는 배포 대상이다.
   "unknown_target",
@@ -138,7 +145,7 @@ export interface RegistryReadout {
 
 interface Row {
   readonly target: string;
-  readonly role: Role;
+  readonly role: ExecutorSlot;
   readonly principal: string;
   readonly active: boolean;
   readonly key: KeyObject;
@@ -156,7 +163,7 @@ interface Table {
 interface Settings {
   readonly environment: string;
   readonly namespaceOf: ReadonlyMap<string, string>;
-  readonly rolesOf: ReadonlyMap<string, readonly Role[]>;
+  readonly rolesOf: ReadonlyMap<string, readonly ExecutorSlot[]>;
   readonly maxBytes: number;
   readonly maxRows: number;
 }
@@ -223,7 +230,8 @@ export class RegistryState {
     if (!settings || !table) return undefined;
     if (!isObject(peer) || peer.kind !== "executor" || typeof peer.target !== "string" || typeof peer.namespace !== "string") return undefined;
     if (settings.namespaceOf.get(peer.target) !== peer.namespace) return undefined;
-    if (typeof sender !== "string" || parsePrincipal(sender)?.kind !== "worker_executor") return undefined;
+    const kind = typeof sender === "string" ? parsePrincipal(sender)?.kind : undefined;
+    if (kind !== "worker_executor" && kind !== "session_executor") return undefined;
     const row = table.byPrincipal.get(sender);
     if (!row || !row.active || row.target !== peer.target) return undefined;
     return { key: row.key, keyId: row.keyId };
@@ -270,11 +278,12 @@ function readSettings(raw: RegistrySettings): Settings | null {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > DEFAULT_MAX_BYTES) return null;
   if (maxRows !== Number.POSITIVE_INFINITY && (!Number.isSafeInteger(maxRows) || maxRows < 0)) return null;
   const namespaceOf = new Map<string, string>();
-  const rolesOf = new Map<string, readonly Role[]>();
+  const rolesOf = new Map<string, readonly ExecutorSlot[]>();
   for (const entry of raw.targets) {
     if (!isObject(entry) || typeof entry.target !== "string" || !LABEL.test(entry.target)) return null;
     if (typeof entry.namespace !== "string" || !LABEL.test(entry.namespace) || !Array.isArray(entry.roles)) return null;
-    if (!entry.roles.every(isRole) || namespaceOf.has(entry.target)) return null;
+    if (!entry.roles.every(isSlot) || namespaceOf.has(entry.target)) return null;
+    if (entry.roles.includes(SESSION_SLOT) && entry.roles.some(isRole)) return null;
     namespaceOf.set(entry.target, entry.namespace);
     // 부르는 쪽이 뒤에 표를 바꿔도 이 상태가 보는 표는 바뀌지 않게 복사한다.
     rolesOf.set(entry.target, Object.freeze([...entry.roles]));
@@ -307,7 +316,7 @@ function parseDocument(content: unknown, settings: Settings): Parsed {
   const rows: Row[] = [];
   const normalized: Record<string, unknown>[] = [];
   const byPrincipal = new Map<string, Row>();
-  const keyOwner = new Map<string, { target: string; role: Role }>();
+  const keyOwner = new Map<string, { target: string; role: ExecutorSlot }>();
   const activeInstances = new Set<string>();
   for (let i = 0; i < executors.length; i++) {
     const item: unknown = executors[i];
@@ -316,11 +325,9 @@ function parseDocument(content: unknown, settings: Settings): Parsed {
     const { target, role, instance, storage, public_key: publicKey, active } = item as Record<string, unknown>;
     if (typeof target !== "string" || typeof role !== "string" || typeof instance !== "string" || typeof storage !== "string") return fail("bad_field", i);
     if (typeof publicKey !== "string" || typeof active !== "boolean") return fail("bad_field", i);
-    if (!isRole(role)) return fail("unknown_role", i);
-    const principal = `executor/${role}/${instance}/${storage}`;
-    const parsed = parsePrincipal(principal);
-    // 인스턴스·저장소 ID에 '/'가 들면 칸이 밀려 다른 이름으로 읽힐 수 있다. 다시 나눈 값이 같을 때만 받는다.
-    if (parsed?.kind !== "worker_executor" || parsed.instance !== instance || parsed.storage !== storage) return fail("bad_field", i);
+    if (!isSlot(role)) return fail("unknown_role", i);
+    const principal = principalOf(role, instance, storage);
+    if (principal === undefined) return fail("bad_field", i);
     const key = readKey(publicKey);
     if (!key) return fail("bad_public_key", i);
     const allowed = settings.rolesOf.get(target);
@@ -345,6 +352,21 @@ function parseDocument(content: unknown, settings: Settings): Parsed {
   const sorted = normalized.map((row) => digestOf(row)).sort();
   const digest = digestOf({ environment, revision, executors: sorted });
   return { ok: true, table: Object.freeze({ revision: revision as number, digest, rows: Object.freeze(rows), byPrincipal }) };
+}
+
+// 줄의 자리·인스턴스·저장소로 만든 계약 v1 실행기 이름. 인스턴스·저장소 ID에 '/'가 들면 칸이 밀려 다른 이름으로 읽힐 수 있어,
+// 계약 파서가 다시 나눈 자리·인스턴스·저장소가 줄의 값과 모두 같을 때만 그 이름이다. 아니면 undefined.
+function principalOf(slot: ExecutorSlot, instance: string, storage: string): string | undefined {
+  let name: string;
+  try {
+    name = executorName(slot, instance, storage);
+  } catch {
+    return undefined;
+  }
+  const parsed = parsePrincipal(name);
+  if (parsed?.kind !== "session_executor" && parsed?.kind !== "worker_executor") return undefined;
+  const parsedSlot = parsed.kind === "session_executor" ? SESSION_SLOT : parsed.role;
+  return parsedSlot === slot && parsed.instance === instance && parsed.storage === storage ? name : undefined;
 }
 
 type Decoded = { ok: true; value: unknown; text: string } | { ok: false; reason: RegistryRejectReason; row: null };
@@ -555,6 +577,10 @@ function keyIdOf(raw: string): string {
 
 function isRole(value: unknown): value is Role {
   return typeof value === "string" && (ROLES as readonly string[]).includes(value);
+}
+
+function isSlot(value: unknown): value is ExecutorSlot {
+  return value === SESSION_SLOT || isRole(value);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

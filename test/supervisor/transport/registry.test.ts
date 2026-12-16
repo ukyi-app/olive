@@ -297,7 +297,7 @@ describe("엄격한 해석", () => {
     ["키 비정규 표기", doc(1, [row(a, { public_key: nonCanonical })]), "bad_public_key", 0],
     ["키 표준 base64", doc(1, [row(a, { public_key: Buffer.from(a.raw, "base64url").toString("base64") })]), "bad_public_key", 0],
     ["모르는 역할", doc(1, [row(a, { role: "reader" })]), "unknown_role", 0],
-    ["세션 역할", doc(1, [row(a, { role: "session" })]), "unknown_role", 0],
+    ["세션 자리를 허용하지 않은 대상의 세션 줄", doc(1, [row(a, { role: "session" })]), "role_not_allowed", 0],
     ["모르는 대상", doc(1, [row(a, { target: "writer" })]), "unknown_target", 0],
     ["깊이 초과", doc(1, [good], { environment: JSON.parse("[".repeat(20) + "]".repeat(20)) }), "not_json", null],
   ];
@@ -323,6 +323,7 @@ describe("엄격한 해석", () => {
       { ...settings, environment: "Home" },
       { ...settings, targets: [...settings.targets, { target: "reader", namespace: "olive-reader", roles: [] }] },
       { ...settings, targets: [{ target: "reader", namespace: "olive-reader", roles: ["reader" as never] }] },
+      { ...settings, targets: [{ target: "session", namespace: "olive-session", roles: ["session", "diagnosis"] }] },
       undefined as never,
     ];
     for (const value of bad) expect(rejected(RegistryState.start(value).apply(content(doc(1, [good])))).reason).toBe("bad_settings");
@@ -442,9 +443,57 @@ describe("Ed25519 공개 키의 점", () => {
   }
 });
 
+describe("세션 실행기 줄(O10)", () => {
+  const withSession: RegistrySettings = { ...settings, targets: [...settings.targets, { target: "session", namespace: "olive-session", roles: ["session"] }] };
+  const SESSION: ExecutorPeer = { kind: "executor", namespace: "olive-session", target: "session", uri: "spiffe://olive.internal/ns/olive-session/executor/session" };
+  const S1 = "executor/session/o1/s1";
+  const sessionRow = (keys: Keys, over: RowInput = {}) => row(keys, { target: "session", role: "session", instance: "o1", storage: "s1", ...over });
+
+  test("세션 줄 하나가 판독을 통과하고 그 연결의 서명만 그 키로 확인한다", async () => {
+    const a = newKeys();
+    const s = newKeys();
+    const outcome = RegistryState.start(withSession).apply(content(doc(1, [row(a), sessionRow(s)])));
+    expect(outcome.kind).toBe("applied");
+    const state = outcome.state;
+    expect(state.readout()).toMatchObject({ revision: 1, rows: 2, activeRows: 2 });
+    expect(await verifyFrom(state, SESSION, S1, s.privateKey)).toBe("ok");
+    expect(await verifyFrom(state, READER, R1, a.privateKey)).toBe("ok");
+    // 세션 키로 작업자 역할을 주장하거나, 다른 대상의 연결이 세션 주체를 주장한다.
+    expect(await verifyFrom(state, SESSION, "executor/isolated_reader/o1/s1", s.privateKey)).toBe("unknown_sender");
+    expect(await verifyFrom(state, READER, S1, s.privateKey)).toBe("unknown_sender");
+    expect(state.keyFor({ ...SESSION, namespace: "olive-reader" }, S1)).toBeUndefined();
+    // 세션 줄을 비활성으로 바꾼 판에서는 옛 연결을 믿지 않는다.
+    const keyId = state.keyFor(SESSION, S1)!.keyId;
+    expect(state.stillTrusts(SESSION, S1, keyId)).toBe(true);
+    const next = applied(state, doc(2, [row(a), sessionRow(s, { active: false })]));
+    expect(next.stillTrusts(SESSION, S1, keyId)).toBe(false);
+  });
+
+  test("같은 키·같은 활성 인스턴스를 세션과 작업자 줄에 함께 쓰면 거절한다", () => {
+    const a = newKeys();
+    const cases: [string, unknown[], RegistryRejectReason][] = [
+      ["작업자 → 세션, 같은 키", [row(a), sessionRow(a)], "key_in_two_roles"],
+      ["세션 → 작업자, 같은 키", [sessionRow(a), row(a)], "key_in_two_roles"],
+      ["같은 활성 인스턴스", [row(a, { instance: "o1" }), sessionRow(newKeys())], "duplicate_identity"],
+    ];
+    for (const [name, rows, reason] of cases) expect([name, rejected(RegistryState.start(withSession).apply(content(doc(1, rows))))]).toEqual([name, { reason, row: 1 }]);
+  });
+
+  test("대상 표가 허용한 자리만 받고, 다시 나눈 이름이 줄과 다르면 거절한다", () => {
+    const a = newKeys();
+    const cases: [string, unknown, RegistryRejectReason][] = [
+      ["reader 대상의 세션 줄", sessionRow(a, { target: "reader" }), "role_not_allowed"],
+      ["세션 대상의 작업자 줄", row(a, { target: "session" }), "role_not_allowed"],
+      ["인스턴스에 /", sessionRow(a, { instance: "o1/x" }), "bad_field"],
+      ["대문자 자리", sessionRow(a, { role: "Session" }), "unknown_role"],
+    ];
+    for (const [name, item, reason] of cases) expect([name, rejected(RegistryState.start(withSession).apply(content(doc(1, [item]))))]).toEqual([name, { reason, row: 0 }]);
+  });
+});
+
 describe("값과 공개 면", () => {
   test("명단을 채우는 길은 apply 하나다(hello·인증서 지문으로 채우는 함수가 없다)", () => {
-    expect(Object.keys(registry).sort()).toEqual(["DEFAULT_MAX_BYTES", "REGISTRY_FIELDS", "REGISTRY_REJECT_REASONS", "ROW_FIELDS", "RegistryState"]);
+    expect(Object.keys(registry).sort()).toEqual(["DEFAULT_MAX_BYTES", "REGISTRY_FIELDS", "REGISTRY_REJECT_REASONS", "ROW_FIELDS", "RegistryState", "SESSION_SLOT"]);
     expect(Object.getOwnPropertyNames(RegistryState.prototype).sort()).toEqual(["apply", "constructor", "keyFor", "publicKeyFor", "readout", "stillTrusts"]);
     expect(Object.getOwnPropertyNames(RegistryState).filter((name) => typeof (RegistryState as unknown as Record<string, unknown>)[name] === "function")).toEqual(["start"]);
     expect(REGISTRY_REJECT_REASONS).toContain("unreadable");

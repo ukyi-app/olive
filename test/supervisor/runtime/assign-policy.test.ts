@@ -2,7 +2,7 @@
 // 값이 없거나 맞지 않으면 채우기 전의 닫힌 값과 같고(보류·모름), 맞으면 등록표·판 값이 배정 판단과 자격 참조에 그대로 닿는지 본다.
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { type Role } from "../../../src/contract/v1/index.ts";
+import { type Role, ROLES } from "../../../src/contract/v1/index.ts";
 import { SUPERVISOR_ENV, settingsFromEnv } from "../../../src/main/supervisor.ts";
 import { credentialPort } from "../../../src/supervisor/accounts/credential-ref.ts";
 import { type AssignLoopPolicy, type AssignLoopPorts, assignAndStartTick } from "../../../src/supervisor/dispatch/assign-loop.ts";
@@ -185,6 +185,40 @@ test("등록행: 적용한 문서의 활성 행만, keyId는 등록표 상태가
   const { context } = assignmentFrom(TARGETS, { diagnosis: "prof-1" }, "policy-1");
   const judged = judgeAssignment({ role: "diagnosis" }, connection("diagnosis", "d1", "s1", rows[0]!.keyId, "prof-1"), { ...context, registrations: rows });
   expect(judged.kind).toBe("candidate");
+});
+
+test("세션 실행기: 등록행과 허용 표에 들지 않고 작업자 배정 후보가 되지 않는다. 작업자 줄의 배정은 그대로다", () => {
+  const targets: RegistryTarget[] = [...TARGETS, { target: "session", namespace: "olive-session", roles: ["session"] }];
+  const a = executorKey();
+  const s = executorKey();
+  const executors = [
+    { target: "session", role: "session", instance: "o1", storage: "s1", public_key: s.raw, active: true },
+    { target: "diagnosis", role: "diagnosis", instance: "d1", storage: "s1", public_key: a.raw, active: true },
+  ];
+  const content = new TextEncoder().encode(JSON.stringify({ environment: "home", revision: 1, executors }));
+  const result = RegistryState.start({ environment: "home", targets }).apply({ kind: "content", content });
+  if (result.kind !== "applied") throw new Error(`등록표 적용 실패: ${result.kind}`);
+  const state = result.state;
+  const sessionKey = state.keyFor({ kind: "executor", target: "session", namespace: "olive-session", uri: "" }, "executor/session/o1/s1")?.keyId;
+  expect(typeof sessionKey).toBe("string");
+  const rows = registrationsFrom(content, state, targets);
+  expect(rows.map((row) => [row.role, row.instance])).toEqual([["diagnosis", "d1"]]);
+  const session: AuthenticatedConnection = {
+    target: "session",
+    principal: { kind: "session_executor", instance: "o1", storage: "s1" },
+    keyId: sessionKey!,
+    hello: { profile_revision: "prof-1", policy_revision: "policy-1" },
+  };
+  // 허용 표에는 프로필 칸의 모양(없음·한 값·여러 값)과 무관하게 session이 들지 않는다.
+  for (const profiles of [{}, { diagnosis: "prof-1" }, { diagnosis: "prof-1", isolated_reader: "prof-2" }]) {
+    expect(assignmentFrom(targets, profiles, "policy-1").context.allowed.find((entry) => entry.target === "session")?.roles).toEqual([]);
+  }
+  const { context } = assignmentFrom(targets, { diagnosis: "prof-1" }, "policy-1");
+  const ctx = { ...context, registrations: rows };
+  expect(judgeAssignment({ role: "diagnosis" }, connection("diagnosis", "d1", "s1", rows[0]!.keyId, "prof-1"), ctx).kind).toBe("candidate");
+  // 어느 역할의 일에도 세션 연결은 후보가 아니다(고정 대상이 없는 역할은 그 앞의 사유로 보류된다).
+  for (const role of ROLES) expect([role, judgeAssignment({ role }, session, ctx).kind]).toEqual([role, "held"]);
+  expect(judgeAssignment({ role: "diagnosis" }, session, ctx)).toEqual({ kind: "held", reason: "principal_not_worker" });
 });
 
 test("등록행: 문서·상태가 어긋나거나 던지면 행을 골라 받지 않고 빈 목록이다", () => {
