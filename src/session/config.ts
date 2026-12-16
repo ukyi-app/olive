@@ -4,6 +4,8 @@
 import { isAbsolute, join } from "node:path";
 import { parsePrincipal } from "../contract/v1/index.ts";
 import { REVISION, type ExecutorSettings, type SupervisorTarget } from "../executor/runtime.ts";
+import { POD_UID } from "../executor/store.ts";
+import { GENERATION_TARGET } from "../main/agent-install.ts";
 import { DNS_NAME, RECEIVE, RECONNECT, supervisorAddress, TIMING } from "../main/executor.ts";
 import { parseIdentityUri } from "../transport/tls-policy.ts";
 
@@ -19,6 +21,7 @@ export const SESSION_ENV = [
   "OLIVE_TLS_DIR",
   "OLIVE_TRUST_DIR",
   "OLIVE_SIGNING_KEY_FILE",
+  "OLIVE_POD_UID",
 ] as const;
 
 export interface SessionFiles {
@@ -38,6 +41,10 @@ export interface SessionSettings {
   readonly profileRevision: string;
   readonly supervisor: SupervisorTarget;
   readonly storeDir: string;
+  // 이 파드의 UID(차트가 downward API metadata.uid로 넘김). 저장소의 규칙 확인이 다른 파드의 것이면 새 파드다(D-51).
+  readonly podUid: string;
+  // init이 쓴 세대 표식의 경로. 작업자 실행기와 같은 상수다(agent-install.ts의 GENERATION_TARGET).
+  readonly generationMarker: string;
   readonly files: SessionFiles;
   readonly timing: Pick<ExecutorSettings["timing"], "tickMs" | "stopWaitMs">;
   readonly reconnect: ExecutorSettings["reconnect"];
@@ -66,6 +73,7 @@ export function sessionSettingsFromEnv(env: Readonly<Record<string, string | und
   for (const name of ["OLIVE_STORE_DIR", "OLIVE_TLS_DIR", "OLIVE_TRUST_DIR", "OLIVE_SIGNING_KEY_FILE"] as const) {
     if (!isAbsolute(value(name))) return invalid(name);
   }
+  if (!POD_UID.test(value("OLIVE_POD_UID"))) return invalid("OLIVE_POD_UID");
   const tlsDir = value("OLIVE_TLS_DIR");
   const trustDir = value("OLIVE_TRUST_DIR");
   return {
@@ -76,6 +84,8 @@ export function sessionSettingsFromEnv(env: Readonly<Record<string, string | und
       profileRevision: value("OLIVE_PROFILE_REVISION"),
       supervisor: { address: addr.address, port: addr.port, serverName: value("OLIVE_SUPERVISOR_SERVER_NAME"), uri: value("OLIVE_SUPERVISOR_URI") },
       storeDir: value("OLIVE_STORE_DIR"),
+      podUid: value("OLIVE_POD_UID"),
+      generationMarker: GENERATION_TARGET,
       // 파일 이름은 작업자 실행기 진입점과 같다(같은 차트 ConfigMap·Secret 꼴).
       files: {
         signingKey: value("OLIVE_SIGNING_KEY_FILE"),

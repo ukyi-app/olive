@@ -15,6 +15,7 @@ const ENV: Record<(typeof SESSION_ENV)[number], string> = {
   OLIVE_TLS_DIR: "/etc/olive/tls",
   OLIVE_TRUST_DIR: "/etc/olive/trust",
   OLIVE_SIGNING_KEY_FILE: "/etc/olive/signing/key.pem",
+  OLIVE_POD_UID: "0f0f0f0f-0000-4000-8000-000000000001",
 };
 
 test("세션 설정: 이름마다 없거나 빈 값이면 그 이름을 missing으로 돌려준다", () => {
@@ -39,6 +40,8 @@ test("세션 설정: 꼴이 틀린 값은 그 이름을 invalid로 돌려준다"
     ["OLIVE_TLS_DIR", "tls"],
     ["OLIVE_TRUST_DIR", "trust"],
     ["OLIVE_SIGNING_KEY_FILE", "key.pem"],
+    ["OLIVE_POD_UID", "0F0F0F0F-0000-4000-8000-000000000001"],
+    ["OLIVE_POD_UID", "pod-1"],
   ];
   for (const [name, value] of cases) expect(sessionSettingsFromEnv({ ...ENV, [name]: value }), `${name}=${value}`).toEqual({ ok: false, name, problem: "invalid" });
 });
@@ -67,4 +70,6 @@ test("세션 설정: 다시 붙기·수신 정책과 tick·멈춤 상한은 작�
   expect(s.files.certificate).toBe(worker.settings.files.certificate);
   expect(s.files.supervisorKey).toBe(worker.settings.files.supervisorKey);
   expect(s.files.trustBundle).toBe(worker.settings.files.trustBundle);
+  expect(s.podUid).toBe(worker.settings.podUid);
+  expect(s.generationMarker).toBe(worker.settings.generationMarker);
 });

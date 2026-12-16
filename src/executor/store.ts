@@ -173,7 +173,8 @@ const NEW_FILE = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | con
 const SUBDIRS = ["runs", "outbox", "nonces"] as const;
 const HOLD_FILE = "ledger-hold";
 
-async function writeDurable(path: string, data: string): Promise<void> {
+// 세션 저장소(src/session/store.ts)도 같은 내구성 규칙으로 쓰려고 내보낸다.
+export async function writeDurable(path: string, data: string): Promise<void> {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temporary, NEW_FILE, 0o600);

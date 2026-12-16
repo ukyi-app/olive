@@ -75,6 +75,8 @@ test("정적: src/의 송신 자리는 이 목록뿐이다. 새 송신 자리를
     // 실행기 → 감독 연결. 감독 모듈을 import하지 않음을 아래 시험이 본다.
     "src/executor/link.ts": ["method_call", "method_call"],
     "src/executor/worker.ts": ["method_call", "method_call"],
+    // 세션 실행기 → 감독 연결(영수증·보고를 싣는 한 자리). 감독 모듈을 import하지 않음을 아래 시험이 본다.
+    "src/session/peer.ts": ["method_call"],
     // 박자 순서기가 만들 때 쥔 박자 함수를 그 수신자로 부르는 한 자리(함수의 name·length를 읽지 않으려고 bind 대신 쓴다).
     // 송신 포트를 받거나 시작 봉투를 만들 수 없음을 아래 시험이 본다.
     "src/supervisor/runtime/cycle.ts": ["reflect"],
@@ -358,11 +360,12 @@ test("정적: 공유 함수 밖의 송신 자리는 시작 봉투를 만들 수 
   for (const file of files) {
     if (file === GATE || sendSites(src(file)).length === 0) continue;
     const source = src(file);
-    expect([file, startDraftCalls(source), sealCalls(source)]).toEqual([file, 0, file.startsWith("src/executor/") || file === FRONT_DOOR_LINK ? sealCalls(source) : 0]);
+    const executor = file.startsWith("src/executor/") || file.startsWith("src/session/");
+    expect([file, startDraftCalls(source), sealCalls(source)]).toEqual([file, 0, executor || file === FRONT_DOOR_LINK ? sealCalls(source) : 0]);
     if (file === FRONT_DOOR_LINK) {
       // v2 공개 면과 고정한 타입 import만 읽고 v1 서명·배정 모듈(초안·표식·서명 포트)에 닿지 않는다("현관 연결" 시험과 같은 판별).
       expect([file, linkReach(source)]).toEqual([file, []]);
-    } else if (file.startsWith("src/executor/")) {
+    } else if (executor) {
       // 실행기는 자기 키로 봉하고 감독의 초안·서명 포트를 import하지 않는다.
       expect([file, /from\s+["'][^"']*\/supervisor\//.test(source)]).toEqual([file, false]);
     } else {

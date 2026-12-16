@@ -1,73 +1,106 @@
 // 세션 실행기의 연결 맞은편(LinkPeer). 맞춤·인사·재전송의 차례는 작업자 실행기와 같은 ExecutorLink(src/executor/link.ts)가 정한다.
 //
 // - 이름은 executor/session/<인스턴스>/<저장소 ID>다. 저장소 ID는 저장소가 처음 열릴 때 정해진다.
-// - 받은 세션 지시는 기록 한 줄만 남기고 처리하지 않는다. 영수증·보고를 만들지 않으므로 다시 보낼 것도 없다.
-// - 정지 세대를 올리는 지시(비상 정지의 session_stop)를 받으면 세대만 적는다. 그 세대를 적지 못하면 그 연결을 닫는다(맞춤은 새 연결에서).
+// - session_stop: 받은 정지를 저장소에 적고(실행 기록 + 접수 영수증 receipt_accepted를 한 commit으로) 영수증을 보낸 뒤 전체 재시작(94)을 부른다.
+//   다음 세대가 그 실행의 인수 영수증을 낸다(src/session/generation.ts). 이 저장소가 모르는 실행이어도 같다(I7).
+//   같은 요청 ID·같은 본문 digest의 정지가 다시 오면 앞서 낸 접수 영수증을 다시 보내고 재시작을 더 부르지 않는다.
+//   같은 요청 ID에 다른 본문이면 영수증 없이 기록 한 줄만 남긴다. 실행 하나에 재시작을 부르는 것은 그 실행의 첫 정지뿐이다.
+// - ack: 그 id의 사건을 다시 보내지 않게 표시한다. 기다리던 보고(rule_missing)가 확인되면 onAcked로 알린다.
+// - 다른 지시는 기록 한 줄만 남기고 처리하지 않는다(session_start·run_renew·status_query는 뒤 조각).
+// - 정지 세대를 올리는 지시(비상 정지의 session_stop)를 받으면 세대를 먼저 적는다. 그 세대를 적지 못하면 그 연결을 닫되 정지는 계속 처리한다.
 import { randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import {
   type Action,
   type Bodies,
   type Envelope,
   executorName,
+  limits,
   type PendingStopSync,
   sealEnvelope,
   type Verified,
   type VerifyContext,
 } from "../contract/v1/index.ts";
 import type { LinkPeer } from "../executor/link.ts";
-import type { ExecutorStore } from "../executor/store.ts";
 import type { Outlet } from "../executor/worker.ts";
+import type { NewSessionEvent, SessionEvent, SessionStore } from "./store.ts";
 
 export interface SessionPeerOptions {
   readonly instance: string;
   readonly policyRevision: string;
   readonly profileRevision: string;
-  readonly store: ExecutorStore;
+  readonly store: SessionStore;
+  // 지금 세대 표식의 digest. 받은 정지에 그 세대를 적는다.
+  readonly markerDigest: string;
   readonly signingKey: KeyObject;
   readonly supervisorKey: KeyObject;
   readonly now: () => number;
   // 판정 근거를 남기는 한 줄. 값(자격, 본문)은 넘기지 않는다.
   readonly log: (line: string) => void;
+  // 받은 정지를 적은 뒤 파드 전체 재시작을 부른다(조립이 94로 끝난다).
+  readonly onRestart: (reason: string) => void;
+  // 받음 확인이 온 사건 ID들(저장소에 표시한 뒤).
+  readonly onAcked?: (ids: readonly string[]) => void;
 }
 
 const NO_OUTLET: Outlet = { epoch: () => null, send: () => {}, drop: () => {}, dropCurrent: () => {} };
 
+// 검증 전 봉투에서 session_stop의 실행 ID와 머리의 실행 세대를 꺼낸다. 서명 전의 값이라 판단에 쓰지 않는다:
+// verifyEnvelope가 서명·본문 digest를 확인한 뒤에만 runGeneration을 부르므로, 그때 이 값은 서명된 값과 같다.
+function stopHint(raw: unknown): { runId: string; generation: number } | null {
+  const envelope = raw as { header?: { action?: unknown; run_generation?: unknown }; body?: { run_id?: unknown } } | null;
+  const generation = envelope?.header?.run_generation;
+  const runId = envelope?.body?.run_id;
+  if (envelope?.header?.action !== "session_stop" || typeof runId !== "string" || !Number.isSafeInteger(generation) || (generation as number) < 1) return null;
+  return { runId, generation: generation as number };
+}
+
 export class SessionPeer implements LinkPeer {
   readonly name: string;
   private outlet: Outlet = NO_OUTLET;
+  private incoming: unknown = undefined;
+  // 정지는 하나씩 처리한다: 같은 요청의 두 봉투가 겹쳐 와도 영수증을 하나만 만든다.
+  private stops: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: SessionPeerOptions) {
     this.name = executorName("session", options.instance, options.store.storageId);
     // nonce 기록의 로컬 장애: 거절된 봉투가 무엇이었는지 모르므로 그 연결을 닫는다(맞춤 중인 연결 포함).
-    options.store.onNonceFault(() => this.outlet.dropCurrent());
+    options.store.base.onNonceFault(() => this.outlet.dropCurrent());
   }
 
   attach(outlet: Outlet): void {
     this.outlet = outlet;
   }
 
+  // 조립이 받은 봉투를 link에 넘기기 직전에 부른다. link는 같은 동기 구간에서 verifyContext를 부른다(link.ts의 Connection.receive).
+  expect(raw: unknown): void {
+    this.incoming = raw;
+  }
+
   syncRequest(challenge: string): Envelope {
-    return this.seal("stop_sync_request", { challenge });
+    return this.seal("stop_sync_request", { challenge }, 0);
   }
 
   verifyContext(pending: PendingStopSync | null): VerifyContext {
     const { store, supervisorKey } = this.options;
+    const hint = stopHint(this.incoming);
+    this.incoming = undefined;
     return {
       now: this.options.now(),
       expectedRecipient: this.name,
       publicKeyFor: (sender) => (sender === "supervisor" ? supervisorKey : undefined),
-      stopGeneration: store.stopGeneration(),
+      stopGeneration: store.base.stopGeneration(),
       stopSyncChallenge: pending,
-      // 이 실행기는 실행 기록을 두지 않는다. 실행을 여는 지시 밖의 실행 지시는 모르는 실행으로 거절된다.
-      runGeneration: () => undefined,
-      nonces: store,
+      // 아는 실행은 정지를 받은 실행이다. 모르는 실행의 session_stop은 그 봉투의 세대로 받는다(I7: 모르는 실행도 정지 뒤 인수한다).
+      // 다른 지시의 모르는 실행은 그대로 unknown_run이다.
+      runGeneration: (runId) => store.runGeneration(runId) ?? (hint?.runId === runId ? hint.generation : undefined),
+      nonces: store.base,
     };
   }
 
   async syncTo(generation: number): Promise<boolean> {
-    const { store } = this.options;
-    const { saved } = await store.adoptStopGeneration(generation);
-    return saved && store.stopGeneration() === generation && store.durableStopGeneration() === generation;
+    const { base } = this.options.store;
+    const { saved } = await base.adoptStopGeneration(generation);
+    return saved && base.stopGeneration() === generation && base.durableStopGeneration() === generation;
   }
 
   // 세대 저장이 멈췄다. 맞춤을 다시 하는 것은 새 연결이고 저장소가 쓰기를 차례로 하므로 여기서 따로 막을 것이 없다.
@@ -76,39 +109,111 @@ export class SessionPeer implements LinkPeer {
   }
 
   helloWithheld(): boolean {
-    return this.options.store.ledgerHeld();
+    return this.options.store.base.ledgerHeld();
   }
 
-  // 쥔 실행이 없으므로 runs는 비어 있다. 받음 확인을 기다리는 사건도 만들지 않는다.
+  // 쥔 실행(띄운 세션)이 없으므로 runs는 비어 있다. 정지를 받은 실행은 쥔 실행이 아니다(다음 세대의 인수가 그 출구다).
   hello(): Envelope {
-    return this.seal("hello", {
-      profile_revision: this.options.profileRevision,
-      policy_revision: this.options.policyRevision,
-      runs: [],
-      unacked_ids: [],
-    });
+    return this.seal(
+      "hello",
+      {
+        profile_revision: this.options.profileRevision,
+        policy_revision: this.options.policyRevision,
+        runs: [],
+        unacked_ids: this.options.store
+          .unacked()
+          .map((event) => event.id)
+          .slice(0, limits.ACK_MAX_IDS),
+      },
+      0,
+    );
   }
 
-  resendUnacked(): void {}
+  resendUnacked(): void {
+    for (const event of this.options.store.unacked()) this.emit(this.sealEvent(event), null);
+  }
 
   async handle(verified: Verified, epoch: number): Promise<void> {
     if (this.outlet.epoch() !== epoch) return;
     if (verified.adoptedStopGeneration !== null && verified.action !== "stop_sync_reply") {
-      const { saved } = await this.options.store.adoptStopGeneration(verified.adoptedStopGeneration);
+      const { saved } = await this.options.store.base.adoptStopGeneration(verified.adoptedStopGeneration);
       if (!saved) this.outlet.drop(epoch);
+    }
+    if (verified.action === "session_stop") {
+      const run = (this.stops = this.stops.then(() => this.stop(verified as Verified & { action: "session_stop" }, epoch)));
+      return run;
+    }
+    if (verified.action === "ack") {
+      const ids = verified.body.ids;
+      await this.options.store.ack(ids);
+      this.options.onAcked?.(ids);
+      return;
     }
     this.options.log(`지시를 받았고 처리하지 않는다(${verified.action}, 요청 ${verified.header.request_id})`);
   }
 
-  private seal<A extends Action>(action: A, body: Bodies[A]): Envelope {
+  // 적지 못하면 던진다: 조립이 지시 처리의 거절로 보고 89로 끝난다(정지를 적지 못한 채 재시작하면 다음 세대가 인수할 근거가 없다).
+  private async stop(verified: Verified & { action: "session_stop" }, epoch: number): Promise<void> {
+    const { store, markerDigest } = this.options;
+    const runId = verified.body.run_id;
+    const requestId = verified.header.request_id;
+    const digest = verified.header.body_digest;
+    const known = store.run(runId);
+    const seen = known?.stops.find((stop) => stop.request_id === requestId);
+    if (seen !== undefined) {
+      if (seen.digest !== digest) {
+        this.options.log(`같은 요청 ID에 다른 본문의 session_stop을 받았다(요청 ${requestId}). 영수증을 내지 않는다`);
+        return;
+      }
+      const receipt = store.event(seen.receipt_id);
+      if (receipt !== undefined) this.emit(this.sealEvent(receipt), epoch);
+      this.options.log(`같은 session_stop을 다시 받았다(요청 ${requestId}). 같은 접수 영수증을 다시 내고 재시작을 더 부르지 않는다`);
+      return;
+    }
+    const receiptId = randomUUID();
+    const event: NewSessionEvent = {
+      id: receiptId,
+      action: "receipt_accepted",
+      run_id: runId,
+      run_generation: known?.run_generation ?? verified.header.run_generation,
+      body: { receipt_id: receiptId, run_id: runId, instruction_request_id: requestId, instruction: "session_stop" },
+    };
+    const stop = { request_id: requestId, digest, reason: verified.body.reason, receipt_id: receiptId, marker_digest: markerDigest };
+    const saved = await store.commit((doc) => ({
+      doc: {
+        ...doc,
+        runs:
+          known === undefined
+            ? [...doc.runs, { run_id: runId, run_generation: verified.header.run_generation, stops: [stop], takeover_receipt_id: null }]
+            : doc.runs.map((run) => (run.run_id === runId ? { ...run, stops: [...run.stops, stop] } : run)),
+      },
+      events: [event],
+    }));
+    if (!saved) throw new Error("session_stop_unsaved");
+    const written = store.event(receiptId);
+    if (written !== undefined) this.emit(this.sealEvent(written), epoch);
+    this.options.log(`session_stop을 적었다(${verified.body.reason}, 요청 ${requestId}, ${known === undefined ? "모르던 실행" : "아는 실행"})`);
+    if (known === undefined) this.options.onRestart("session_stop");
+  }
+
+  // 감독에 싣는 한 자리. epoch가 있으면 그 연결이 지금 연결일 때만 싣는다(앞 연결에서 받은 지시의 영수증을 새 연결에 싣지 않는다, 다음 연결은 재전송이 맡는다).
+  private emit(envelope: Envelope, epoch: number | null): void {
+    if (epoch === null || this.outlet.epoch() === epoch) this.outlet.send(envelope);
+  }
+
+  private sealEvent(event: SessionEvent): Envelope {
+    return this.seal(event.action, event.body as Bodies[typeof event.action], event.run_generation);
+  }
+
+  private seal<A extends Action>(action: A, body: Bodies[A], runGeneration: number): Envelope {
     return sealEnvelope(
       {
         sender: this.name,
         recipient: "supervisor",
         action,
         request_id: randomUUID(),
-        stop_generation: action === "stop_sync_request" ? 0 : (this.options.store.stopGeneration() ?? 0),
-        run_generation: 0,
+        stop_generation: action === "stop_sync_request" ? 0 : (this.options.store.base.stopGeneration() ?? 0),
+        run_generation: runGeneration,
         issued_at: this.options.now(),
         nonce: randomBytes(16).toString("hex"),
         body,

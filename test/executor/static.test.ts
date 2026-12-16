@@ -148,7 +148,7 @@ const SESSION_ENTRY = "src/main/session-executor.ts";
 
 test("정적: 세션 실행기 코드와 진입점은 프로세스를 띄우지 않고 듣지 않으며, 환경은 진입점 한 곳에서만 읽는다", async () => {
   const sessionFiles = await list("src/session/**/*.ts");
-  expect(sessionFiles).toEqual(["src/session/config.ts", "src/session/peer.ts", "src/session/runtime.ts"]);
+  expect(sessionFiles).toEqual(["src/session/config.ts", "src/session/generation.ts", "src/session/peer.ts", "src/session/runtime.ts", "src/session/store.ts"]);
   for (const file of [...sessionFiles, SESSION_ENTRY]) {
     const source = await code(file);
     expect(SPAWNS.test(source), file).toBe(false);

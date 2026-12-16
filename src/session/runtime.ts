@@ -1,9 +1,13 @@
 // 세션 실행기(세션 파드의 제어 컨테이너)의 기동 조립. 환경을 읽지 않는다: 진입점(src/main/session-executor.ts)이 환경을 값(SessionSettings)으로
 // 바꾸고 실제 파일·시계·타이머·소켓을 SessionDeps로 넘긴다. 시험은 같은 자리에 가짜를 넣는다.
 //
-// 기동 순서(감독 소켓 start 전의 단계가 실패하면 감독에 붙기 전에 EXECUTOR_EXIT의 같은 뜻의 코드로 끝난다):
-//   재료(서명 키·감독 공개 키·TLS 파일, 82) → 저장소 열기(83) → SessionPeer → ExecutorLink 하나 → TLS 클라이언트(88) → 감독 소켓 하나 start(88)
-//   → link.tick 주기
+// 기동 순서(감독 소켓 start 전의 단계가 실패하면 감독에 붙기 전에 SESSION_EXIT의 코드로 끝난다):
+//   재료(서명 키·감독 공개 키·TLS 파일, 82) → 저장소 열기(83) → 세대 판단(표식 70, 재시작 94, 적지 못함 83, src/session/generation.ts)
+//   → SessionPeer → ExecutorLink 하나 → TLS 클라이언트(88) → 감독 소켓 하나 start(88) → link.tick 주기
+//
+// - 세대 판단이 rule_missing이면 붙어서 그 보고를 보내고, 감독의 ack를 받으면 71로 끝난다(재시작 규칙이 없는 파드는 자격을 받지 않는다).
+//   그 보고가 이미 확인됐으면 붙지 않고 바로 71이다. 71과 70은 kubelet의 재시작 지연에 맡긴다(J6).
+// - 받은 session_stop을 적으면 94로 끝나 파드 전체 재시작을 부른다(peer.onRestart).
 //
 // - 실행기가 감독에 먼저 붙는다(D-55). 듣는 곳이 없다.
 // - 다시 붙기 정책은 작업자 실행기와 같은 값(설정의 reconnect, 간격 최대 15초, D-197)이고 소켓(src/executor/socket.ts)이 집행한다.
@@ -14,17 +18,36 @@ import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { ExecutorLink } from "../executor/link.ts";
 import { EXECUTOR_EXIT, PUBLIC_KEY_PEM } from "../executor/runtime.ts";
 import { createExecutorSocket, type ExecutorSocket, type SocketEvent } from "../executor/socket.ts";
-import type { ExecutorStore } from "../executor/store.ts";
+import { GENERATION_MARKER } from "../executor/store.ts";
 import type { TlsClient, TlsClientOptions } from "../transport/tls-client.ts";
 import type { RawTlsMaterial } from "../transport/tls-policy.ts";
 import type { SessionSettings } from "./config.ts";
+import { markerDigest, settleGeneration } from "./generation.ts";
 import { SessionPeer } from "./peer.ts";
+import type { SessionStore } from "./store.ts";
 
-export type SessionStartStep = "material" | "store" | "peer" | "link" | "tls" | "socket";
+// 종료 코드. 작업자 실행기와 같은 뜻의 코드는 EXECUTOR_EXIT에서 그대로 가져온다(사본 없음). 세션 전용은 70·71이다:
+// 64·69(placeholder.ts), 75~80(대리), 81~89·94(실행기), 90~93·95·96(init), 97·99·100(감독), 98(result-dir-init)과 겹치지 않는다
+// (test/session/generation.test.ts가 대조한다). 차트의 RestartAllContainers 규칙은 94 하나에만 건다.
+export const SESSION_EXIT = {
+  config: EXECUTOR_EXIT.config,
+  material: EXECUTOR_EXIT.material,
+  store: EXECUTOR_EXIT.store,
+  startup_audit: EXECUTOR_EXIT.startup_audit,
+  supervisor_setup: EXECUTOR_EXIT.supervisor_setup,
+  fatal: EXECUTOR_EXIT.fatal,
+  restart_all: EXECUTOR_EXIT.restart_all,
+  // 세대 표식을 읽지 못했거나 꼴이 틀렸다(init이 돌지 않았거나 제어 전용 볼륨이 붙지 않았다).
+  generation: 70,
+  // 규칙 확인(D-51)이 rule_missing이다: 의도한 전체 재시작 뒤에도 표식이 같았다. 보고를 감독이 확인한 뒤 끝난다.
+  rule_missing: 71,
+} as const;
+
+export type SessionStartStep = "material" | "store" | "generation" | "peer" | "link" | "tls" | "socket";
 
 export interface SessionDeps {
   readText(path: string): Promise<string>;
-  openStore(dir: string, now: () => number): Promise<ExecutorStore>;
+  openStore(dir: string, now: () => number): Promise<SessionStore>;
   // 재료가 틀리면 던진다(TlsMaterialError).
   createTlsClient(options: TlsClientOptions): Pick<TlsClient, "connect" | "close">;
   // 벽시계(에포크 ms). 저장소·peer·link·TLS 기간에 쓴다.
@@ -46,6 +69,7 @@ export interface RunningSession {
   stop(): Promise<number>;
   readonly link: ExecutorLink;
   readonly peer: SessionPeer;
+  readonly store: SessionStore;
 }
 
 export type SessionStartResult =
@@ -125,18 +149,40 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
   try {
     material = await readMaterial(settings, deps.readText);
   } catch (error) {
-    return fail("material", EXECUTOR_EXIT.material, error);
+    return fail("material", SESSION_EXIT.material, error);
   }
   if (stop?.aborted) return stopped("material");
 
   step("store");
-  let store: ExecutorStore;
+  let store: SessionStore;
   try {
     store = await deps.openStore(settings.storeDir, deps.wallNow);
   } catch (error) {
-    return fail("store", EXECUTOR_EXIT.store, error);
+    return fail("store", SESSION_EXIT.store, error);
   }
   if (stop?.aborted) return stopped("store");
+
+  step("generation");
+  let marker: string;
+  try {
+    marker = await deps.readText(settings.generationMarker);
+  } catch {
+    return fail("generation", SESSION_EXIT.generation, new Error("generation_unreadable"));
+  }
+  if (!GENERATION_MARKER.test(marker)) return fail("generation", SESSION_EXIT.generation, new Error("generation_malformed"));
+  const verdict = await settleGeneration(store, { marker, podUid: settings.podUid, now: deps.wallNow() });
+  if (verdict.kind === "unsaved") return fail("generation", SESSION_EXIT.store, new Error(`${verdict.step}_unsaved`));
+  if (verdict.kind === "restart") {
+    deps.log(`세대 판단: 파드 전체 재시작을 부른다(${verdict.reason})`);
+    return { ok: false, step: "generation", code: SESSION_EXIT.restart_all, reason: verdict.reason };
+  }
+  const missingReport = verdict.kind === "rule_missing" ? verdict.reportId : null;
+  if (missingReport !== null && store.event(missingReport)?.acked === true) {
+    return fail("generation", SESSION_EXIT.rule_missing, new Error("rule_missing"));
+  }
+  if (stop?.aborted) return stopped("generation");
+  // peer가 부르는 끝내기. shutdown은 아래에서 정해진다. 부른 자리(지시 처리) 밖의 마이크로태스크에서 끝낸다.
+  let requestExit: (code: number, reason: string) => void = () => {};
 
   step("peer");
   let peer: SessionPeer;
@@ -146,13 +192,18 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
       policyRevision: settings.policyRevision,
       profileRevision: settings.profileRevision,
       store,
+      markerDigest: markerDigest(marker),
       signingKey: material.signingKey,
       supervisorKey: material.supervisorKey,
       now: deps.wallNow,
       log: deps.log,
+      onRestart: (reason) => requestExit(SESSION_EXIT.restart_all, reason),
+      onAcked: (ids) => {
+        if (missingReport !== null && ids.includes(missingReport)) requestExit(SESSION_EXIT.rule_missing, "rule_missing");
+      },
     });
   } catch (error) {
-    return fail("peer", EXECUTOR_EXIT.startup_audit, error);
+    return fail("peer", SESSION_EXIT.startup_audit, error);
   }
 
   step("link");
@@ -170,7 +221,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
       material: material.tls,
     });
   } catch (error) {
-    return fail("tls", EXECUTOR_EXIT.supervisor_setup, error);
+    return fail("tls", SESSION_EXIT.supervisor_setup, error);
   }
 
   step("socket");
@@ -219,8 +270,9 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
   const fatal = (reason: string) => {
     if (fatalReason !== null) return;
     fatalReason = reason;
-    queueMicrotask(() => void shutdown(EXECUTOR_EXIT.fatal, reason));
+    queueMicrotask(() => void shutdown(SESSION_EXIT.fatal, reason));
   };
+  requestExit = (code, reason) => queueMicrotask(() => void shutdown(code, reason));
 
   const onEvent = (event: SocketEvent) => {
     const detail = "reason" in event ? `(${event.reason})` : "delayMs" in event ? `(${event.delayMs}ms)` : "";
@@ -236,7 +288,10 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
       const connection = link.open(transport);
       const receive = connection.receive.bind(connection);
       connection.receive = (raw) => {
+        // link는 같은 동기 구간에서 peer.verifyContext를 부른다. 남은 값은 다음 봉투에 쓰이지 않게 바로 비운다.
+        peer.expect(raw);
         const handled = receive(raw);
+        peer.expect(undefined);
         handled.catch(() => fatal("receive_failed"));
         return handled;
       };
@@ -264,7 +319,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
   });
   if (!created.ok) {
     client.close();
-    return { ok: false, step: "socket", code: EXECUTOR_EXIT.supervisor_setup, reason: created.reason };
+    return { ok: false, step: "socket", code: SESSION_EXIT.supervisor_setup, reason: created.reason };
   }
   if (stop?.aborted) {
     client.close();
@@ -280,7 +335,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
       link.tick();
       cancelTick = deps.setTimer(settings.timing.tickMs, tick);
     } catch {
-      void shutdown(EXECUTOR_EXIT.fatal, "tick_failed");
+      void shutdown(SESSION_EXIT.fatal, "tick_failed");
     }
   };
   try {
@@ -289,5 +344,5 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
     fatal("tick_failed");
   }
 
-  return { ok: true, running: { done, stop: () => shutdown(0, "requested"), link, peer } };
+  return { ok: true, running: { done, stop: () => shutdown(0, "requested"), link, peer, store } };
 }
