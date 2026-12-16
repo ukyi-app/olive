@@ -99,6 +99,25 @@ test("교체: 한 커밋에서 앞 실행을 그 인수로 끝내고 인수를 �
   expect(started.run).toMatchObject({ runId: r.next.runId, state: "preparing" });
   expect(ledger.getRun(r.first.run.runId)).toMatchObject({ value: { state: "finalized", stopReceiptId: r.takeover.receiptId } });
   expect(ledger.liveSession()).toEqual({ known: true, value: { sessionId: r.input.sessionId, generation: 2, runId: r.next.runId } });
+  // 다시 낼 session_start는 다음 실행의 것 하나이고 그 본문은 소비한 인수·규칙 확인·새 표식을 싣는다. 끝난 앞 실행의 지시는 읽기에 없다.
+  const read = ledger.unansweredInstructions();
+  if (!read.known) throw new Error("답 없는 지시를 읽지 못함");
+  expect(read.value.instructions.map((i) => [i.runId, i.action, i.rebuild])).toEqual([
+    [
+      r.next.runId,
+      "session_start",
+      {
+        action: "session_start",
+        profileRevision: r.next.profileRevision,
+        policyRevision: r.next.policyRevision,
+        generationMarkerDigest: r.marker,
+        takeoverReceiptId: r.takeover.receiptId,
+        ruleCheckId: r.check.reportId,
+        handoffDigest: null,
+        credential: r.next.credential,
+      },
+    ],
+  ]);
   ledger.close();
   const raw = new Database(path);
   expect(raw.query("SELECT confirmed_at, rule_check_id, next_run_id FROM session_takeovers WHERE receipt_id = ?").get(r.takeover.receiptId)).toEqual({

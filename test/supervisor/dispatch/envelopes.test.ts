@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import {
   ACTION_SPECS,
   ACTIONS,
@@ -23,6 +23,8 @@ import {
   renewDraft,
   type SealPorts,
   sealDraft,
+  sessionStartDraft,
+  type SessionStartDraftInput,
   startDraft,
   type StartDraftInput,
   statusQueryDraft,
@@ -75,6 +77,17 @@ const run: StartDraftInput["run"] = {
   credential: { account: "acct-1", method: "subscription", revision: "r1", digest: "c".repeat(64) },
 };
 const facts = { runId: RUN_ID, runGeneration: 1, executorId: WORKER } satisfies Pick<Run, "runId" | "runGeneration" | "executorId">;
+// 세션 실행 줄과 장부 sessions 줄의 근거 넷. 자격 참조는 작업 시작과 같은 값을 쓴다(같은 틀인지 본문으로 견준다).
+const sessionRun: SessionStartDraftInput["run"] = {
+  runId: RUN_ID,
+  runGeneration: 1,
+  kind: "session",
+  profileRevision: "p1",
+  policyRevision: "q1",
+  executorId: SESSION,
+  credential: run.credential,
+};
+const evidence: SessionStartDraftInput["session"] = { generationMarkerDigest: DIGEST, takeoverReceiptId: null, ruleCheckId: RECEIPT_ID, handoffDigest: null };
 
 // 받는 실행기의 검증 맥락. 시작 지시는 아직 모르는 실행이고, 나머지는 세대 1의 아는 실행이다.
 function ctx(recipient: string, now: number, knows: boolean): VerifyContext {
@@ -103,6 +116,11 @@ function sealed(draft: Draft, now: number, p: SealPorts = ports()): Envelope {
 const startIssuedAt = NOW - 2_000;
 const drafts = (): Record<(typeof DRAFT_ACTIONS)[number], { draft: Draft; recipient: string; knows: boolean }> => ({
   task_start: { draft: ok(startDraft({ run, requestId: REQ_ID, stopGeneration: STOP_GEN, issuedAt: startIssuedAt })), recipient: WORKER, knows: false },
+  session_start: {
+    draft: ok(sessionStartDraft({ run: sessionRun, session: evidence, requestId: REQ_ID, stopGeneration: STOP_GEN, issuedAt: startIssuedAt })),
+    recipient: SESSION,
+    knows: false,
+  },
   run_renew: {
     draft: ok(renewDraft({ run: facts, requestId: REQ_ID, stopGeneration: STOP_GEN, now: NOW - 1_000, leaseUntil: NOW - 1_000 + limits.RUN_LEASE_MAX_MS })),
     recipient: WORKER,
@@ -159,8 +177,8 @@ describe("보장 2: 같은 지시에서 다시 만든 봉투는 같은 요청이
       expect(restB).toEqual(restA);
       expect(b.body).toEqual(a.body);
       expect(nb).not.toBe(na);
-      // 시작·갱신은 장부의 발행 시각에 묶여 다시 봉해도 시각이 같다. 나머지는 봉하는 때의 now다.
-      const pinned = action === "task_start" || action === "run_renew";
+      // 시작(작업·세션)·갱신은 장부의 발행 시각에 묶여 다시 봉해도 시각이 같다. 나머지는 봉하는 때의 now다.
+      const pinned = action === "task_start" || action === "session_start" || action === "run_renew";
       expect(ib === ia).toBe(pinned);
       expect(eb - ib).toBe(ea - ia);
       // 다시 봉한 봉투도 받는 쪽이 받는다(같은 맥락에서 연달아: nonce가 달라 replayed가 아니다).
@@ -176,11 +194,12 @@ describe("보장 2: 같은 지시에서 다시 만든 봉투는 같은 요청이
     });
   }
 
-  test("시작 지시의 재전송은 장부 발행 시각의 시한 안에서만 된다(시한을 앞으로 옮기지 않는다)", () => {
-    const draft = drafts().task_start.draft;
+  test("시작 지시(작업·세션)의 재전송은 장부 발행 시각의 시한 안에서만 된다(시한을 앞으로 옮기지 않는다)", () => {
     const lastSendable = startIssuedAt + limits.MESSAGE_TTL_MS - limits.DELIVERY_MAX_MS - limits.CLOCK_SKEW_MS;
-    expect(sealDraft(draft, lastSendable, ports()).ok).toBe(true);
-    expect(sealDraft(draft, lastSendable + 1, ports())).toEqual({ ok: false, reason: "too_late_to_send" });
+    for (const draft of [drafts().task_start.draft, drafts().session_start.draft]) {
+      expect(sealDraft(draft, lastSendable, ports()).ok).toBe(true);
+      expect(sealDraft(draft, lastSendable + 1, ports())).toEqual({ ok: false, reason: "too_late_to_send" });
+    }
   });
 });
 
@@ -219,9 +238,56 @@ describe("보장 3: 난수와 시각은 포트와 인자에서만 온다", () =>
 });
 
 describe("보장 4: 만든 봉투는 계약 v1의 검증기를 통과한다", () => {
-  test("감독이 내는 v1 동작 가운데 만들지 않는 것은 session_start와 stop_sync_reply뿐이다", () => {
+  test("감독이 내는 v1 동작 가운데 만들지 않는 것은 stop_sync_reply뿐이다", () => {
     const fromSupervisor = ACTIONS.filter((a) => (ACTION_SPECS[a].from as readonly string[]).includes("supervisor"));
-    expect<string[]>([...fromSupervisor].sort()).toEqual([...DRAFT_ACTIONS, "session_start", "stop_sync_reply"].sort());
+    expect<string[]>([...fromSupervisor].sort()).toEqual([...DRAFT_ACTIONS, "stop_sync_reply"].sort());
+  });
+
+  test("세션 시작: 계약 v1 본문 여덟 칸을 싣고, 자격은 작업 시작과 같은 참조 네 칸이다", () => {
+    const body = (drafts().session_start.draft as Draft<"session_start">).body;
+    expect(body).toEqual({
+      run_id: RUN_ID,
+      generation_marker_digest: DIGEST,
+      takeover_receipt_id: null,
+      rule_check_id: RECEIPT_ID,
+      profile_revision: "p1",
+      policy_revision: "q1",
+      handoff_digest: null,
+      credential: { account: "acct-1", method: "subscription", revision: "r1", digest: "c".repeat(64) },
+    });
+    expect(body.credential).toEqual((drafts().task_start.draft as Draft<"task_start">).body.credential);
+    // 교체(인수 있음)와 인계 digest도 그대로 싣는다.
+    const handover = ok(
+      sessionStartDraft({ run: sessionRun, session: { ...evidence, takeoverReceiptId: REQ_ID, handoffDigest: "d".repeat(64) }, requestId: REQ_ID, stopGeneration: STOP_GEN, issuedAt: startIssuedAt }),
+    );
+    expect([handover.body.takeover_receipt_id, handover.body.handoff_digest]).toEqual([REQ_ID, "d".repeat(64)]);
+  });
+
+  // 세션 시작 봉투는 장부의 startSession이 증거를 대조해 적은 지시 줄에서만 나와야 한다. src에서 초안을 만드는 자리는 그 줄을 다시 내는
+  // 재전송 박자 하나다. 세션 시작을 처음 내는 박자를 더하면 이 목록이 먼저 실패하므로 그 박자가 startSession의 답으로만 만드는지 함께 본다.
+  test("세션 시작 초안을 부르는 src 모듈은 재전송 박자뿐이다", () => {
+    const root = new URL("../../../src/", import.meta.url);
+    const files = (readdirSync(root, { recursive: true }) as string[]).filter((file) => file.endsWith(".ts")).sort();
+    const callers = files.filter((file) => /\bsessionStartDraft\s*\(/.test(readFileSync(new URL(file, root), "utf8").replace(/\/\/.*$/gm, "").replace(/function sessionStartDraft\(/g, "")));
+    expect(callers).toEqual(["supervisor/dispatch/resend.ts"]);
+  });
+
+  test("세션 시작: 모자란 입력은 구별된 거절이다", () => {
+    const base = { run: sessionRun, session: evidence, requestId: REQ_ID, stopGeneration: STOP_GEN, issuedAt: startIssuedAt };
+    expect(sessionStartDraft({ ...base, issuedAt: null })).toEqual({ ok: false, reason: "issued_at_unknown" });
+    expect(sessionStartDraft({ ...base, issuedAt: undefined })).toEqual({ ok: false, reason: "issued_at_unknown" });
+    expect(sessionStartDraft({ ...base, run: { ...sessionRun, kind: "worker" } })).toEqual({ ok: false, reason: "not_session_run" });
+    expect(sessionStartDraft({ ...base, run: { ...sessionRun, executorId: WORKER } })).toEqual({ ok: false, reason: "recipient_invalid" });
+    expect(sessionStartDraft({ ...base, session: null as never })).toEqual({ ok: false, reason: "input_malformed", field: "session" });
+    for (const field of ["generationMarkerDigest", "ruleCheckId"] as const) {
+      expect(sessionStartDraft({ ...base, session: { ...evidence, [field]: null } as never })).toEqual({ ok: false, reason: "missing_field", field });
+    }
+    // 인수·인계는 null(첫 세션, 인계 없음)을 받고 빠진 칸(undefined)은 null로 채우지 않는다.
+    for (const field of ["takeoverReceiptId", "handoffDigest"] as const) {
+      const { [field]: _, ...rest } = evidence;
+      expect(sessionStartDraft({ ...base, session: rest as never })).toEqual({ ok: false, reason: "missing_field", field });
+    }
+    expect(sessionStartDraft({ ...base, run: { ...sessionRun, runGeneration: 0 } })).toEqual({ ok: false, reason: "run_generation_invalid" });
   });
 
   for (const action of DRAFT_ACTIONS) {
@@ -374,7 +440,11 @@ describe("보낼 수 있다고 낸 봉투는 전달 상한 안에서 받는 쪽�
 
   test("타입도 시작·갱신 초안의 발행 시각을 요구한다", () => {
     const start = drafts().task_start.draft as Draft<"task_start">;
+    const sessionStart = drafts().session_start.draft as Draft<"session_start">;
     const renew = drafts().run_renew.draft as Draft<"run_renew">;
+    // @ts-expect-error 세션 시작 초안의 issuedAt도 number다.
+    const sessionEmpty: Draft<"session_start"> = { ...sessionStart, issuedAt: null };
+    expect(sealDraft(sessionEmpty, NOW, ports())).toEqual({ ok: false, reason: "issued_at_unknown" });
     // @ts-expect-error 시작 초안의 issuedAt은 number다.
     const startEmpty: Draft<"task_start"> = { ...start, issuedAt: null };
     // @ts-expect-error 갱신 초안의 issuedAt은 number다.
@@ -398,7 +468,7 @@ describe("보낼 수 있다고 낸 봉투는 전달 상한 안에서 받는 쪽�
   test("공개 초안을 직접 봉해도 세대의 꼴을 본다", () => {
     const all = drafts();
     const refused = { ok: false, reason: "run_generation_invalid" } as const;
-    for (const action of ["task_start", "run_renew", "task_cancel", "session_stop", "result_finalize"] as const) {
+    for (const action of ["task_start", "session_start", "run_renew", "task_cancel", "session_stop", "result_finalize"] as const) {
       expect(sealDraft({ ...all[action].draft, runGeneration: 0 }, NOW, ports())).toEqual(refused);
     }
     // 실행에 묶이지 않은 조회·ack는 0이어야 한다.

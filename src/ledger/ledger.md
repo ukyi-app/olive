@@ -394,11 +394,11 @@
 
 - **시작은 접수 영수증만 보지 않는다.** 실행기는 시작 지시로만 실행을 알게 되므로 그 실행의 영수증·보고가 하나라도 있으면 시작을 받은 것이다. 접수 영수증만 보면 그것이 늦게 오는 동안 이미 도는 실행을 "받은 적 없음"으로 읽는다. 그래서 이 읽기에 시작이 나오면 그 실행의 접수 영수증도 한 번도 없었다(반대는 아니다: 접수 영수증만 빠진 실행은 나오지 않는다).
 - **순서:** 실행의 대기 순번, 그 안에서 시작 → 종료 → 확정, 발행 시각, 요청 ID. 종료의 발행 시각이 시작보다 일러도 같은 실행에서는 시작이 앞이다.
-- **본문 칸(`rebuild`):** 시작은 `role`·`profileRevision`·`policyRevision`·`snapshotDigest`·`inputDigest`·`deadlineAt`·`credential`(실행 줄, 시작 뒤 바뀌지 않음)과 `budgetLeft`(지시 줄, 시작 때의 남은 예산)다. 종료는 `reason`, 확정은 `outcome`·`resultDigest`·`storedAt`이다. 실행 ID·세대·지정 실행기·정지 세대·발행 시각은 항목에 있다. 자격은 참조 네 칸만이고 값·원문은 없다. 봉투 모듈(`src/supervisor/dispatch/envelopes.ts`)의 초안 입력으로는 시작이 `startDraft({ run: { runId, runGeneration, executorId, kind: "worker", ...rebuild }, requestId, stopGeneration, issuedAt })`, 종료가 `stopDraft({ action, run, requestId, stopGeneration, reason })`, 확정이 `finalizeDraft({ run, requestId, stopGeneration, outcome, resultDigest, storedAt })`다.
+- **본문 칸(`rebuild`):** 시작은 `role`·`profileRevision`·`policyRevision`·`snapshotDigest`·`inputDigest`·`deadlineAt`·`credential`(실행 줄, 시작 뒤 바뀌지 않음)과 `budgetLeft`(지시 줄, 시작 때의 남은 예산)다. 세션 시작은 `profileRevision`·`policyRevision`·`credential`(실행 줄)과 `generationMarkerDigest`·`takeoverReceiptId`(첫 세션이면 `null`)·`ruleCheckId`·`handoffDigest`(인계가 없으면 `null`)(그 실행의 `sessions` 줄)다. 두 줄 모두 `startSession`이 한 트랜잭션에서 적고, `sessions` 줄의 이 네 칸은 그 INSERT만 쓴다(뒤 쓰기는 처리 위치·교체 시각 칸뿐이다. 바뀌지 않음을 막는 트리거는 없다). 종료는 `reason`, 확정은 `outcome`·`resultDigest`·`storedAt`이다. 실행 ID·세대·지정 실행기·정지 세대·발행 시각은 항목에 있다. 자격은 참조 네 칸만이고 값·원문은 없다. 봉투 모듈(`src/supervisor/dispatch/envelopes.ts`)의 초안 입력으로는 시작이 `startDraft({ run: { runId, runGeneration, executorId, kind: "worker", ...rebuild }, requestId, stopGeneration, issuedAt })`, 세션 시작이 `sessionStartDraft({ run: { runId, runGeneration, executorId, kind: "session", profileRevision, policyRevision, credential }, session: { 세션 근거 넷 }, requestId, stopGeneration, issuedAt })`, 종료가 `stopDraft({ action, run, requestId, stopGeneration, reason })`, 확정이 `finalizeDraft({ run, requestId, stopGeneration, outcome, resultDigest, storedAt })`다.
 - **다시 봉한 봉투:** 위 초안으로 다시 봉한 봉투는 모든 동작에서 처음 봉투와 받는 쪽·요청 ID·본문 digest·본문·머리의 두 세대(정지·실행)가 같고 nonce·서명은 새것이다. 머리의 두 시각은 봉투 모듈의 시각 규칙(`src/supervisor/dispatch/envelopes.md`)대로 동작마다 다르다. **시작**은 항목의 `issuedAt`(지시 줄의 발행 시각)으로 봉하므로 `issued_at`·`expires_at`도 처음과 같다. **취소·세션 정지·확정**은 다시 봉하는 때의 시각으로 봉하므로 `issued_at`·`expires_at`이 달라진다(처음 발행 +3000ms, 다시 연 뒤 +60000ms에 봉하면 시한이 +33000ms에서 +90000ms로 옮는다). 실행기는 취소·확정의 재전송을 요청 ID와 본문 digest로 대조해 같으면 앞서 낸 영수증을 다시 보내므로(봉투 모듈 문서의 "종료·확정·조회·ack의 시각을 새로 두는 이유") 새 시각의 봉투도 같은 요청이다. 세션 실행기가 `session_stop`의 재전송을 같은 요청으로 처리하는지는 확인하지 않았다(봉투 모듈 문서와 같다). 시험은 `test/ledger/unanswered-instructions.test.ts`.
 - **같은 요청 ID로 다시 적기:** 지시 줄은 적은 뒤 바뀌지 않는다(`instructions_fixed`·`instructions_no_replace`). 같은 요청 ID의 줄을 다시 넣으려는 기록은 거절되고 기존 줄과 칸은 그대로다. 거절 사유는 상태 검사가 먼저 걸리는지에 따른다: 같은 실행의 `startRun` 재호출과, 종료가 확인됐거나 끝난 실행에 이은 부탁의 취소(`cancelToolRequest`)는 `transition_denied`이고, 중복 INSERT까지 닿은 직접 취소·이은 부탁 취소·확정은 `invariant_violation`이다. 그래서 빼고 적은 본문 칸을 같은 요청 ID로 나중에 채울 수 없다.
 - **지시마다의 발행 시각:** 항목의 `issuedAt`은 그 지시 줄의 값이다. 갱신이 적힌 뒤의 `instructionTimes(runId).lease.issuedAt`은 갱신의 시각이라 시작 지시를 다시 만드는 데 쓰지 않는다.
-- **다시 만들 수 없음(`rebuild: null`):** 판 4 전에 적힌 줄, 본문 칸을 넘기지 않고 적힌 줄(위 "쓰기 규칙"의 "지시의 본문 칸"), 세션 시작(`session_start`의 본문을 장부에서 다시 만드는 일은 아직 없다), 칸의 값이 계약 밖인 줄. 결과 digest는 있는지만 보고 형식은 다시 보지 않는다(공개 쓰기가 형식을 검사한 줄만 있다는 전제다. 이관의 CHECK는 형식을 보지 않는다). 비어 있는 칸을 실행 줄의 지금 값(예: 줄어든 예산)이나 기본값으로 채우지 않는다.
+- **다시 만들 수 없음(`rebuild: null`):** 판 4 전에 적힌 줄, 본문 칸을 넘기지 않고 적힌 줄(위 "쓰기 규칙"의 "지시의 본문 칸"), 그 실행의 `sessions` 줄이 없는 세션 시작(공개 쓰기로는 생기지 않는다), 칸의 값이 계약 밖인 줄. 결과 digest는 있는지만 보고 형식은 다시 보지 않는다(공개 쓰기가 형식을 검사한 줄만 있다는 전제다. 이관의 CHECK는 형식을 보지 않는다). 비어 있는 칸을 실행 줄의 지금 값(예: 줄어든 예산)이나 기본값으로 채우지 않는다.
 - **모름:** 읽기가 실패하면 `{ known: false }`이고 장부를 바꾸지 않는다(다른 읽기처럼 건강 상태만 "쓸 수 없음"이 된다).
 - **필요한 판:** 판 4. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에서는 지시를 판 4 전의 꼴로 적고 이 읽기는 모든 항목을 다시 만들 수 없음으로 낸다.
 
@@ -500,7 +500,7 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없다. 그래
 **병합된 판의 낡은 주석.** 판 파일은 고치지 않으므로(위 "마이그레이션") 아래 주석은 지금 코드와 다르다. 트리거·제약의 동작은 그대로 맞다.
 
 - `0001-core.sql`의 `session_takeovers` 머리 주석 "지금은 받은 인수를 적기만 한다. confirmed_at·rule_check_id·next_run_id는 … 아직 비어 있다": 그 세 칸은 `startSession`이 교체 시작 때 채운다.
-- `0004-instruction-rebuild.sql` 머리 주석의 "세션 시작은 적히지 않는다": `startSession`이 `session_start` 지시를 적는다. 그 줄의 본문 칸(`budget_left`·`reason`·`outcome` 등)은 비어 있고 다시 만들기는 `null`이다(아래 "답을 받지 못한 지시").
+- `0004-instruction-rebuild.sql` 머리 주석의 "세션 시작은 적히지 않는다": `startSession`이 `session_start` 지시를 적는다. 그 줄의 본문 칸(`budget_left`·`reason`·`outcome` 등)은 비어 있고, 본문은 실행 줄과 `sessions` 줄에서 다시 만든다(위 "답을 받지 못한 지시").
 - `0007-operator-closure.sql`의 "startSession은 지시를 적지 않는다": `startSession`은 세션 실행에만 `session_start`를 적는다. 작업자 실행의 정상 이력에 `session_start`가 없다는 결론과 관리자 닫기의 거절은 그대로다.
 
 ## 세션 시작
@@ -742,4 +742,4 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없다. 그래
 
 ## 이 작업 밖
 
-R2 전송과 그 일정·보존 기간, 사본을 되가져오는 실행 절차, 보류를 푸는 관리 명령(D-56의 남은 일), 스케줄러·역할 표·작업자 API, 세션 계약의 감독 쪽(증거를 골라 `startSession`을 부르는 박자, `session_start` 봉투와 재전송), 현관 계약의 감독 쪽(현관만 내는 효과 열 밖의 일: 감독이 내는 출력, 정지 뒤 실행 종료), 실제 연결과 진입점(처리기의 재시작 신호로 프로세스를 끝내는 것 포함), 포트의 실제 구현, 확인 단계를 올리는 쪽은 뒤 작업이다.
+R2 전송과 그 일정·보존 기간, 사본을 되가져오는 실행 절차, 보류를 푸는 관리 명령(D-56의 남은 일), 스케줄러·역할 표·작업자 API, 세션 계약의 감독 쪽(증거를 골라 `startSession`을 부르고 `session_start`를 처음 내는 박자, `session_stop`의 재전송), 현관 계약의 감독 쪽(현관만 내는 효과 열 밖의 일: 감독이 내는 출력, 정지 뒤 실행 종료), 실제 연결과 진입점(처리기의 재시작 신호로 프로세스를 끝내는 것 포함), 포트의 실제 구현, 확인 단계를 올리는 쪽은 뒤 작업이다.
