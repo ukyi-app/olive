@@ -1,5 +1,5 @@
-// 감독이 스스로 만든 답 글 후보를 저장·등록해 현관에 내는 내부 연산(D-233). O10의 대화 도구와 시험 클러스터의 고정 답 도구가 이 연산
-// 하나를 부를 자리다. 지금 src/에서 부르는 곳은 시험 고정 답 도구(test-reply.ts) 하나다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
+// 감독이 스스로 만든 답 글 후보를 저장·등록해 현관에 내는 내부 연산(D-233). src/에서 부르는 곳은 시험 클러스터의 고정 답 도구(test-reply.ts)와
+// 대화 도구 request_reply의 처리기 후보(reply-tool.ts) 둘이다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
 //
 // 받는 것은 셋뿐이다: 입력 job_id(장부가 이 현관이 queued로 확정한, 취소·잊음·만료가 없는 입력 한 건인지 확인한다), 호출 키(생산자와
 // UUID), 답 글 텍스트. 받는 쪽(front-door)과 purpose("answer")는 여기서 고정한다. 원문·인용·채널·webhook·파일 경로·자격은 받지 않는다:
