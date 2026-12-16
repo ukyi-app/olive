@@ -31,7 +31,7 @@ LinkLossTickResult =
 | `linked` | 인정된 연결이 있다 |
 | `within_judge` + `absentSince` | 연결이 없지만 판정 시간 안이다(정각 포함). `absentSince`는 단조 시각이다 |
 | `unknown` + `reason` | 판정하지 않았다: `never_seen`(이 프로세스가 그 연결을 본 적이 없다), `clock_regressed`(단조 시계가 `absentSince`보다 이르다), `read_unknown`(그 실행기의 실행 줄의 꼴이 틀리다) |
-| `not_worker` | 세션 실행기. 연결 표가 세션 실행기의 연결을 아직 인정하지 않는다(맞춤 요청은 작업자 주체만 받는다) |
+| `not_worker` | 세션 실행기. 이 박자는 작업자 실행기만 판정한다 |
 | `moved` + `absentSince`, `at`, `runs` | `markLostFor`가 옮겼다. `runs`는 장부의 답(`runId`, `runGeneration`, `before`, `after`)이고 `before`는 진행 중 상태(`preparing`·`running`·`stopping`), `after`는 `unknown_running`이다. 빈 목록이면 부르는 순간 옮길 실행이 없었다. `at`은 장부에 넘긴 벽시계 시각이다 |
 | `beat_closed` + `absentSince` | `markLostFor` 바로 앞에서 본 박자 유효 문이 닫혔다. 부르지 않았다 |
 | `ledger_failed` + `absentSince`, `reason` | 옮김으로 세지 않는다. 장부의 거절 이름(`ledger_unwritable` 등), `threw`(장부 포트가 던짐), `malformed_answer`(답이 정의 밖). 뒤의 둘은 옮겼는지 모른다 |
