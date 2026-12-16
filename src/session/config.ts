@@ -8,6 +8,7 @@ import { POD_UID } from "../executor/store.ts";
 import { GENERATION_TARGET } from "../main/agent-install.ts";
 import { DNS_NAME, RECEIVE, RECONNECT, supervisorAddress, TIMING } from "../main/executor.ts";
 import { parseIdentityUri } from "../transport/tls-policy.ts";
+import { STOP_GRACE_MS } from "./child.ts";
 
 // 읽는 환경. 출처와 없을 때의 동작은 README "세션 실행기 진입점"의 표와 같아야 한다.
 export const SESSION_ENV = [
@@ -23,6 +24,22 @@ export const SESSION_ENV = [
   "OLIVE_SIGNING_KEY_FILE",
   "OLIVE_POD_UID",
 ] as const;
+
+// 본체 포트 스위치와 그것이 켜졌을 때만 읽는 환경. 스위치가 없거나 off면 본체 포트를 넘기지 않는다(기본 꺼짐).
+export const SESSION_BODY_SWITCH = "OLIVE_SESSION_BODY";
+export const SESSION_BODY_ENV = ["OLIVE_HC_BIN", "OLIVE_RELAY_DIR", "OLIVE_SESSION_DIR"] as const;
+
+// 본체 포트의 고정 값(설계 2.1·2.3의 6).
+// - uid: 본체 컨테이너의 uid/gid 10002. 자격 소켓은 이 uid의 연결에만 값을 넘긴다.
+// - handoffMs: 자격 소켓이 본체의 연결을 기다리는 상한 300초. 함정: 부르는 쪽(start.ts)이 launch 전체를 bodyStartWaitMs(120초)로 먼저 끊는다.
+// - graceMs: core를 끝낼 때 SIGTERM 뒤 SIGKILL까지 5초(J3).
+export const SESSION_BODY = { uid: 10002, handoffMs: 300_000, graceMs: STOP_GRACE_MS } as const;
+
+export interface SessionBodySettings {
+  readonly hcBin: string;
+  readonly relayDir: string;
+  readonly sessionDir: string;
+}
 
 export interface SessionFiles {
   // 효과 서명 개인 키(Ed25519 PEM).
@@ -52,6 +69,8 @@ export interface SessionSettings {
   // init이 쓴 세대 표식의 경로. 작업자 실행기와 같은 상수다(agent-install.ts의 GENERATION_TARGET).
   readonly generationMarker: string;
   readonly files: SessionFiles;
+  // 본체 포트를 켤 때의 경로. null이면 진입점이 본체 포트를 넘기지 않는다.
+  readonly body: SessionBodySettings | null;
   readonly timing: Pick<ExecutorSettings["timing"], "tickMs" | "stopWaitMs"> & { readonly credentialWaitMs: number; readonly bodyStartWaitMs: number };
   readonly reconnect: ExecutorSettings["reconnect"];
   readonly receive: ExecutorSettings["receive"];
@@ -80,6 +99,18 @@ export function sessionSettingsFromEnv(env: Readonly<Record<string, string | und
     if (!isAbsolute(value(name))) return invalid(name);
   }
   if (!POD_UID.test(value("OLIVE_POD_UID"))) return invalid("OLIVE_POD_UID");
+  // 스위치는 on·off 둘만 받는다. 다른 값은 켜지도 꺼지지도 않은 채 넘어가지 않고 81이다.
+  const bodySwitch = env[SESSION_BODY_SWITCH] ?? "";
+  if (bodySwitch !== "" && bodySwitch !== "on" && bodySwitch !== "off") return invalid(SESSION_BODY_SWITCH);
+  let body: SessionBodySettings | null = null;
+  if (bodySwitch === "on") {
+    for (const name of SESSION_BODY_ENV) {
+      const path = env[name] ?? "";
+      if (path === "") return { ok: false, name, problem: "missing" };
+      if (!isAbsolute(path)) return invalid(name);
+    }
+    body = { hcBin: env.OLIVE_HC_BIN!, relayDir: env.OLIVE_RELAY_DIR!, sessionDir: env.OLIVE_SESSION_DIR! };
+  }
   const tlsDir = value("OLIVE_TLS_DIR");
   const trustDir = value("OLIVE_TRUST_DIR");
   return {
@@ -100,6 +131,7 @@ export function sessionSettingsFromEnv(env: Readonly<Record<string, string | und
         privateKey: join(tlsDir, "tls.key"),
         trustBundle: join(trustDir, "ca-bundle.pem"),
       },
+      body,
       timing: { tickMs: TIMING.tickMs, stopWaitMs: TIMING.stopWaitMs, ...SESSION_START_TIMING },
       reconnect: RECONNECT,
       receive: RECEIVE,

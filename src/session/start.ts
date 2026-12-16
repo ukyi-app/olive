@@ -16,13 +16,36 @@ import { credentialMatches } from "../executor/profile.ts";
 import type { DecodedCredential } from "../transport/framing.ts";
 import type { NewSessionEvent, SessionEvent, SessionRun, SessionStore } from "./store.ts";
 
-// 본체를 띄우는 포트. 실제 구현(hc core·중계·본체 init·Claude)은 뒤 조각이다.
+// 본체를 띄우는 포트. 제어 쪽 구현은 body-port.ts다(본체 init·Claude·첫 idle 확인은 뒤 조각).
 // launch는 자격 값을 본체에 넘기고 Claude가 첫 입력을 받을 수 있게 된 뒤 started로 풀린다. 값 배열의 소유는 부른 쪽에 남는다:
 // 포트는 돌아오기 전에 쓸 것을 쓰고 참조를 남기지 않는다. 부른 쪽은 돌아온 뒤(또는 상한·중단 때) 그 배열을 0으로 채운다.
-// failed의 reason은 이름만 싣는다(값·화면을 싣지 않는다).
-export type BodyLaunch = { readonly kind: "started" } | { readonly kind: "failed"; readonly reason: string };
+// failed의 reason은 이름만 싣는다(값·화면을 싣지 않는다). 이름마다 호출자의 다음 동작은 같고(report_session_broken(main_exited)) 로그에서 가른다.
+export type BodyFailure =
+  // 부른 쪽이 끊었다(정지·멈춤·상한).
+  | "aborted"
+  // 앞선 launch가 아직 돌거나 띄운 core가 살아 있다.
+  | "busy"
+  // 실행 폴더를 만들지 못했다.
+  | "prepare_failed"
+  // 프로세스를 띄우지 못했다.
+  | "spawn_failed"
+  // 자격 소켓을 듣거나 쓰지 못했다.
+  | "socket_failed"
+  // 자격 소켓이 상한 안에 본체의 연결을 받지 못했다.
+  | "handoff_timeout"
+  // 띄운 자식이 값을 다 넘기기 전에 끝났다.
+  | "child_exited"
+  // 자격 소켓의 첫 상대가 본체 uid가 아니다.
+  | "peer_mismatch"
+  // 자격 소켓의 상대를 확인하지 못했다.
+  | "peer_unverified"
+  // 상대가 값을 다 받기 전에 닫았다.
+  | "peer_closed";
+export type BodyLaunch = { readonly kind: "started" } | { readonly kind: "failed"; readonly reason: BodyFailure };
 export interface BodyPort {
   launch(input: { readonly runId: string; readonly credential: Uint8Array; readonly signal: AbortSignal }): Promise<BodyLaunch>;
+  // 띄운 것을 끝낸다. 실행기가 멈출 때 부른다(runtime.ts).
+  stop?(): Promise<void>;
 }
 
 export interface StartTiming {

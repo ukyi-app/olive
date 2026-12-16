@@ -1,0 +1,81 @@
+// 세션 실행기가 프로세스를 띄우는 단 한 자리(test/executor/static.test.ts). 띄우는 계획은 설정에서 온 고정 값으로만 만든다(body-port.ts):
+// 지시 본문에서 명령·argv·환경을 읽지 않는다.
+//
+// - 환경은 넘긴 표만 준다. Bun.spawn은 env를 주면 그 객체만 넘기고 부모 환경과 섞지 않는다. 자격 값은 환경·argv에 넣지 않는다.
+// - 표준 입출력은 모두 버린다. 자식의 출력이 실행기 로그로 흘러 들지 않는다.
+// - 끝내기(J3): SIGTERM을 보내고 유예(STOP_GRACE_MS) 안에 끝나지 않으면 SIGKILL을 보낸 뒤 끝을 기다린다. 신호는 띄운 핸들로만 보내고
+//   끝났다고 안 자식에는 보내지 않는다(회수된 번호를 받은 다른 프로세스가 맞지 않는다).
+// - 함정: 신호는 그 자식 하나에만 간다. 자식이 따로 띄운 후손은 이 파일이 정리하지 않는다(컨테이너가 끝날 때 함께 끝난다).
+
+// SIGTERM 뒤 SIGKILL까지의 유예(J3: 끝내기는 종료 요청, 5초 뒤 강제).
+export const STOP_GRACE_MS = 5_000;
+
+export interface ChildPlan {
+  readonly program: string;
+  readonly argv: readonly string[];
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+}
+
+export interface ChildExit {
+  readonly code: number | null;
+  readonly signal: string | null;
+}
+
+export interface SessionChild {
+  readonly pid: number;
+  // 그 자식이 끝나면 풀린다.
+  readonly exited: Promise<ChildExit>;
+  running(): boolean;
+  // SIGTERM → 유예 → SIGKILL → 끝. 이미 끝났으면 그 끝을 돌려준다. 여러 번 불러도 같은 약속이다.
+  stop(): Promise<ChildExit>;
+}
+
+export interface ChildOptions {
+  readonly graceMs: number;
+  readonly setTimer: (ms: number, fire: () => void) => () => void;
+}
+
+export type SpawnResult = { readonly ok: true; readonly child: SessionChild } | { readonly ok: false };
+
+export function spawnChild(plan: ChildPlan, options: ChildOptions): SpawnResult {
+  let proc: ReturnType<typeof Bun.spawn<"ignore", "ignore", "ignore">>;
+  try {
+    proc = Bun.spawn([plan.program, ...plan.argv], { cwd: plan.cwd, env: { ...plan.env }, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  } catch {
+    return { ok: false };
+  }
+  let ended = false;
+  const exited = proc.exited.then(
+    (): ChildExit => {
+      ended = true;
+      return { code: proc.exitCode, signal: proc.signalCode === null ? null : String(proc.signalCode) };
+    },
+    (): ChildExit => {
+      ended = true;
+      return { code: null, signal: null };
+    },
+  );
+  const alive = () => !ended && proc.exitCode === null && proc.signalCode === null;
+  const signalChild = (signal: "SIGTERM" | "SIGKILL") => {
+    if (!alive()) return;
+    try {
+      proc.kill(signal);
+    } catch {
+      // 그 사이 끝난 자식
+    }
+  };
+  let stopping: Promise<ChildExit> | undefined;
+  const stop = () =>
+    (stopping ??= (async () => {
+      if (!alive()) return exited;
+      signalChild("SIGTERM");
+      let cancel: () => void = () => {};
+      const lapsed = new Promise<"lapsed">((resolve) => (cancel = options.setTimer(options.graceMs, () => resolve("lapsed"))));
+      const first = await Promise.race([exited, lapsed]);
+      cancel();
+      if (first === "lapsed") signalChild("SIGKILL");
+      return exited;
+    })());
+  return { ok: true, child: { pid: proc.pid, exited, running: alive, stop } };
+}

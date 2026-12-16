@@ -147,20 +147,49 @@ test("정적: 실행기 코드는 agent-listener.ts의 경로 유닉스 소켓 �
   expect(SOCKET_APIS.test('Bun.listen({ unix: "\\0olive" })')).toBe(true);
 });
 
-// 세션 실행기(src/session/)와 그 진입점도 같은 규칙을 따른다: 프로세스를 띄우지 않고, 듣지 않고(감독에 먼저 붙는다, D-55),
-// 지시 본문은 정한 칸만 읽는다. 환경은 진입점의 sessionSettingsFromEnv(process.env) 한 곳에서만 읽는다.
+// 세션 실행기(src/session/)와 그 진입점도 같은 규칙을 따른다: 감독에 먼저 붙고(D-55), 지시 본문은 정한 칸만 읽고,
+// 환경은 진입점의 sessionSettingsFromEnv(process.env) 한 곳에서만 읽는다.
+// 예외 둘(J7): 띄우는 곳은 child.ts 한 파일이고 그 계획을 만드는 곳은 body-port.ts 한 자리다. 듣는 곳은 credential-socket.ts의 경로 유닉스 소켓
+// 하나(본체 init에게 자격을 한 번 넘긴다)이고 실행기 쪽 듣기와 같은 규칙(listenerProblems)을 지킨다. 상대 uid를 읽는 bun:ffi도 그 한 파일에서만 쓴다.
 const SESSION_ENTRY = "src/main/session-executor.ts";
+const SESSION_SPAWN = "src/session/child.ts";
+const SESSION_LISTENER = "src/session/credential-socket.ts";
+const SESSION_PORT = "src/session/body-port.ts";
+const FFI = /\bbun:ffi\b|\bdlopen\b/;
 
-test("정적: 세션 실행기 코드와 진입점은 프로세스를 띄우지 않고 듣지 않으며, 환경은 진입점 한 곳에서만 읽는다", async () => {
+test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 띄우고 credential-socket.ts의 경로 유닉스 소켓 하나만 들으며, 환경은 진입점 한 곳에서만 읽는다", async () => {
   const sessionFiles = await list("src/session/**/*.ts");
-  expect(sessionFiles).toEqual(["src/session/config.ts", "src/session/generation.ts", "src/session/peer.ts", "src/session/runtime.ts", "src/session/start.ts", "src/session/store.ts"]);
+  expect(sessionFiles).toEqual([
+    "src/session/body-port.ts",
+    "src/session/child.ts",
+    "src/session/config.ts",
+    "src/session/credential-socket.ts",
+    "src/session/generation.ts",
+    "src/session/peer.ts",
+    "src/session/runtime.ts",
+    "src/session/start.ts",
+    "src/session/store.ts",
+  ]);
   for (const file of [...sessionFiles, SESSION_ENTRY]) {
     const source = await code(file);
-    expect(SPAWNS.test(source), file).toBe(false);
-    expect(SOCKET_APIS.test(source), file).toBe(false);
+    expect(SPAWNS.test(source), file).toBe(file === SESSION_SPAWN);
+    if (file === SESSION_LISTENER) expect(listenerProblems(source), file).toEqual([]);
+    else expect(SOCKET_APIS.test(source), file).toBe(false);
+    expect(FFI.test(source), file).toBe(file === SESSION_LISTENER);
+    // 띄우기·듣기 함수를 부르는 곳은 본체 포트 한 파일이다.
+    expect(/\bspawnChild\(/.test(source), file).toBe(file === SESSION_PORT || file === SESSION_SPAWN);
+    expect(/\bofferCredential\(/.test(source), file).toBe(file === SESSION_PORT || file === SESSION_LISTENER);
     expect(bodyReads(source), file).toEqual([]);
     const envReads = [...source.matchAll(/\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/g)].map((m) => m[0]);
     expect(envReads, file).toEqual(file === SESSION_ENTRY ? ["process.env"] : []);
   }
   expect(await code(SESSION_ENTRY)).toContain("sessionSettingsFromEnv(process.env)");
+  // 띄우는 한 파일: Bun.spawn 한 번, 프로그램·argv는 넘긴 계획에서만 온다. 본체 포트는 그 계획을 한 자리에서 설정 값과 고정 argv로 만든다.
+  const spawner = await code(SESSION_SPAWN);
+  expect([...spawner.matchAll(/\bBun\.spawn\(/g)]).toHaveLength(1);
+  expect(spawner).toContain("Bun.spawn([plan.program, ...plan.argv],");
+  const port = await code(SESSION_PORT);
+  expect([...port.matchAll(/\bspawnChild\(/g)]).toHaveLength(1);
+  expect(port).toContain('{ program: options.hcBin, argv: ["serve"], cwd: home, env: { PATH: CORE_PATH, HOME: home, TMPDIR: tmp } }');
+  expect([...port.matchAll(/\bofferCredential\(/g)]).toHaveLength(1);
 });
