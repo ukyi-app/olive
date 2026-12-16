@@ -218,7 +218,6 @@ export const LEDGER_REFUSALS = [
   "publication_conflict",
   "reference_mismatch",
   "permit_used",
-  "session_start_closed",
   "snapshot_hold",
   "invariant_violation",
   "answer_time_unknown",
@@ -246,6 +245,17 @@ export const LEDGER_REFUSALS = [
   "waiver_exists",
   "finalize_not_due",
   "stop_preparing",
+  "session_candidate_ambiguous",
+  "rule_check_unproven",
+  "session_id_used",
+  "takeover_required",
+  "marker_mismatch",
+  "takeover_unknown",
+  "takeover_used",
+  "takeover_other_executor",
+  "takeover_not_latest",
+  "previous_session_live",
+  "session_stop_missing",
 ] as const;
 export type LedgerRefusal = (typeof LEDGER_REFUSALS)[number];
 

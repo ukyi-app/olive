@@ -134,6 +134,18 @@ export function sendOutput(
   );
 }
 
+// 세션 실행기의 규칙 확인 보고(D-51). marker는 재시작 뒤 표식, permit은 그 세대의 시작 허가다.
+export function ruleCheckInput(marker: string | null, permit: string | null, outcome: "rule_present" | "rule_missing" = "rule_present") {
+  const reportId = id();
+  return { reportId, outcome, firstMarkerDigest: digest(`first:${reportId}`), restartedMarkerDigest: marker, startPermitId: permit, checkedAt: NOW, bodyDigest: digest(`rc:${reportId}`), now: NOW };
+}
+
+// 다음 세대 세션 실행기의 인수 영수증(D-50). 낸 쪽은 applyReceipt의 from으로 따로 넘긴다.
+export function takeoverInput(previousRunId: string, marker: string, permit: string) {
+  const receiptId = id();
+  return { action: "receipt_session_takeover" as const, receiptId, previousRunId, newGenerationMarkerDigest: marker, startPermitId: permit, takenOverAt: NOW, bodyDigest: digest(`tk:${receiptId}`), now: NOW };
+}
+
 export function must<T extends { ok: boolean }>(result: T): Extract<T, { ok: true }> {
   if (!result.ok) throw new Error(`실패: ${JSON.stringify(result)}`);
   return result as Extract<T, { ok: true }>;

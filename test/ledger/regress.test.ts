@@ -283,7 +283,7 @@ function takeoverOf(previous: Run, marker: string, permit: string) {
 }
 const stateOf = (ledger: Ledger, runId: string) => (ledger.getRun(runId) as { value: { state: string } }).value.state;
 
-test("R07 세션: B의 인수와 규칙 확인이 있어도 B와 C 어느 쪽도 시작하지 못한다", () => {
+test("R07 세션: B의 인수와 규칙 확인이 있어도 B와 C 어느 쪽도 그 증거로 시작하지 못한다", () => {
   const ledger = ready(open(tempPath()));
   const a = must(ledger.admitRun(session({ executorId: SESSION_A }))).run;
   const b = must(ledger.admitRun(session({ executorId: SESSION_B }))).run;
@@ -296,24 +296,34 @@ test("R07 세션: B의 인수와 규칙 확인이 있어도 B와 C 어느 쪽도
   must(ledger.applyRuleCheck(check, { sender: SESSION_B }));
   expect(stateOf(ledger, a.runId)).toBe("queued");
   const opening = { ...base, requestId: id(), sessionId: id(), generationMarkerDigest: marker, takeoverReceiptId: takeover.receiptId, ruleCheckId: check.reportId };
-  expect(ledger.startSession({ ...opening, runId: c.runId })).toEqual({ ok: false, reason: "session_start_closed" });
+  // C는 B가 낸 규칙 확인을 쓰지 못하고, 자기 규칙 확인이 있어도 B의 인수를 쓰지 못한다.
+  expect(ledger.startSession({ ...opening, runId: c.runId })).toEqual({ ok: false, reason: "rule_check_unproven" });
+  const checkC = ruleCheck(marker, id());
+  must(ledger.applyRuleCheck(checkC, { sender: SESSION_C }));
+  expect(ledger.startSession({ ...opening, runId: c.runId, ruleCheckId: checkC.reportId })).toEqual({ ok: false, reason: "takeover_other_executor" });
   expect(stateOf(ledger, c.runId)).toBe("queued");
-  expect(ledger.startSession({ ...opening, runId: b.runId })).toEqual({ ok: false, reason: "session_start_closed" });
+  // B는 자기 인수와 규칙 확인이 있어도 다른 실행기(A)에 배정된 앞 실행을 그 인수로 끝내지 못한다.
+  expect(ledger.startSession({ ...opening, runId: b.runId })).toEqual({ ok: false, reason: "takeover_other_executor" });
   expect(stateOf(ledger, b.runId)).toBe("queued");
+  expect(stateOf(ledger, a.runId)).toBe("queued");
+  expect(ledger.slotFree("session")).toEqual({ known: true, value: true });
+  expect(ledger.liveSession()).toEqual({ known: true, value: null });
 });
 
-test("R07 세션: 첫 세션은 자기 실행기가 낸 규칙 확인이 있어도 시작하지 않는다", () => {
+test("R07 세션: 첫 세션은 다른 실행기가 낸 규칙 확인으로 시작하지 않고 자기 실행기의 규칙 확인으로만 시작한다", () => {
   const ledger = ready(open(tempPath()));
   const c = must(ledger.admitRun(session({ executorId: SESSION_C }))).run;
   const marker = digest("marker-c");
   const foreign = ruleCheck(marker, id());
   must(ledger.applyRuleCheck(foreign, { sender: SESSION_B }));
   const opening = { ...base, runId: c.runId, requestId: id(), sessionId: id(), generationMarkerDigest: marker, takeoverReceiptId: null };
-  expect(ledger.startSession({ ...opening, ruleCheckId: foreign.reportId })).toEqual({ ok: false, reason: "session_start_closed" });
+  expect(ledger.startSession({ ...opening, ruleCheckId: foreign.reportId })).toEqual({ ok: false, reason: "rule_check_unproven" });
+  expect(stateOf(ledger, c.runId)).toBe("queued");
+  expect(ledger.slotFree("session")).toEqual({ known: true, value: true });
   const own = ruleCheck(marker, id());
   must(ledger.applyRuleCheck(own, { sender: SESSION_C }));
-  expect(ledger.startSession({ ...opening, ruleCheckId: own.reportId })).toEqual({ ok: false, reason: "session_start_closed" });
-  expect(stateOf(ledger, c.runId)).toBe("queued");
+  expect(ledger.startSession({ ...opening, ruleCheckId: own.reportId })).toMatchObject({ ok: true, run: { runId: c.runId, state: "preparing" }, session: { id: opening.sessionId, generation: 1 } });
+  expect(ledger.liveSession()).toEqual({ known: true, value: { sessionId: opening.sessionId, generation: 1, runId: c.runId } });
 });
 
 test("R07 세션: 인수와 규칙 확인은 낸 실행기별로 따로 읽히고 다른 실행기의 확인과 섞이지 않는다", () => {
@@ -350,14 +360,19 @@ test("R07 세션: 같은 앞 세션에 인수가 둘 와도 둘 다 증거로 �
   expect(ledger.applyRuleCheck(checkC, { sender: SESSION_C })).toMatchObject({ ok: true, delivery: "new" });
   expect(stateOf(ledger, a.runId)).toBe("queued");
   expect((ledger.getRun(a.runId) as { value: { stopReceiptId: string | null } }).value.stopReceiptId).toBeNull();
+  // 두 인수 모두 A의 지정 실행기가 낸 것이 아니라 어느 쪽도 A를 끝내지 못하고 다음 세션을 열지 못한다. 같은 실행기의 두 번째 인수는
+  // session-start.test.ts가 본다.
   expect(ledger.startSession({ ...base, runId: c.runId, requestId: id(), sessionId: id(), generationMarkerDigest: markerC, takeoverReceiptId: takeoverC.receiptId, ruleCheckId: checkC.reportId })).toEqual({
     ok: false,
-    reason: "session_start_closed",
+    reason: "takeover_other_executor",
   });
   expect(ledger.startSession({ ...base, runId: b.runId, requestId: id(), sessionId: id(), generationMarkerDigest: markerB, takeoverReceiptId: takeoverB.receiptId, ruleCheckId: checkB.reportId })).toEqual({
     ok: false,
-    reason: "session_start_closed",
+    reason: "takeover_other_executor",
   });
+  expect(stateOf(ledger, a.runId)).toBe("queued");
+  expect((ledger.getRun(a.runId) as { value: { stopReceiptId: string | null } }).value.stopReceiptId).toBeNull();
+  expect(ledger.slotFree("session")).toEqual({ known: true, value: true });
   // 재전송은 처음 낸 쪽만 다시 ack를 받는다.
   expect(ledger.applyReceipt(takeoverB, { sender: SESSION_B, runGeneration: a.runGeneration })).toMatchObject({ ok: true, delivery: "duplicate" });
   expect(ledger.applyReceipt(takeoverB, { sender: SESSION_C, runGeneration: a.runGeneration })).toEqual({ ok: false, reason: "sender_mismatch" });

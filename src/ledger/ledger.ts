@@ -172,7 +172,6 @@ export const REFUSALS = [
   "publication_conflict",
   "reference_mismatch",
   "permit_used",
-  "session_start_closed",
   "snapshot_hold",
   "invariant_violation",
   // closeUnreceivedRun(D-90 닫기)만 내는 거절. 조건마다 하나다(ledger.md "받은 적 없는 실행의 닫기").
@@ -215,6 +214,29 @@ export const REFUSALS = [
   "finalize_not_due",
   // 판 14의 거절: 받아 둔 현관의 정지 준비가 있어 새 일을 열지 않는다(계약의 prepared는 "새 일을 닫았다"이다, ledger.md "현관 작업 기록").
   "stop_preparing",
+  // startSession만 내는 거절. 조건마다 하나다(ledger.md "세션 시작"). 나머지는 위의 이름을 같은 뜻으로 쓴다(permit_used 등).
+  // 같은 실행기·지금 실행 세대의 대기 세션 실행이 그 하나가 아니다. 인수·규칙 확인에 다음 실행 ID가 없어 근거를 어느 쪽에 쓸지 정할 수 없다.
+  "session_candidate_ambiguous",
+  // 규칙 확인이 없거나, 다음 실행의 지정 실행기가 낸 것이 아니거나, rule_present가 아니다(D-51).
+  "rule_check_unproven",
+  // 같은 세션 ID의 세션 줄이 이미 있다.
+  "session_id_used",
+  // 인수 없이 시작하려는데 끝나지 않은 세션 실행이 있다.
+  "takeover_required",
+  // 표식이 증거와 다르다: 첫 세션은 규칙 확인의 재시작 뒤 표식·허가, 교체는 인수의 새 표식과 다르거나 앞 세션 줄의 표식과 같다.
+  "marker_mismatch",
+  // 그 ID의 인수가 장부에 없다.
+  "takeover_unknown",
+  // 그 인수는 이미 확정돼 다른 시작에 쓰였다.
+  "takeover_used",
+  // 인수를 낸 쪽, 앞 실행의 지정 실행기, 다음 실행의 지정 실행기가 같지 않다.
+  "takeover_other_executor",
+  // 인수의 앞 실행이 가장 최근 세션 줄의 실행이 아니다.
+  "takeover_not_latest",
+  // 앞 세션 실행이 아직 preparing·running이다. session_stop을 먼저 적는다.
+  "previous_session_live",
+  // 앞 세션 실행에 session_stop 지시가 적힌 적이 없다.
+  "session_stop_missing",
 ] as const;
 export type Refusal = (typeof REFUSALS)[number];
 export type Refused = { ok: false; reason: Refusal };
@@ -1075,6 +1097,22 @@ export interface StartSessionInput extends StartRunInput {
   handoffDigest: string | null;
 }
 
+// startSession의 성공 답. startRun의 답에 연 세션을 더한다. generation은 그 세션 줄의 start_seq다.
+export interface SessionStarted {
+  ok: true;
+  run: Run;
+  credential: CredentialRef;
+  issuedAt: number;
+  session: { id: string; generation: number };
+}
+
+// 지금 호출권을 가진 세션(liveSession). start_seq가 가장 큰 세션 줄이고 그 실행이 preparing·running일 때만 있다.
+export interface LiveSession {
+  sessionId: string;
+  generation: number;
+  runId: string;
+}
+
 export type TaskCancelReason = (typeof TASK_CANCEL_REASONS)[number];
 export type SessionStopReason = (typeof SESSION_STOP_REASONS)[number];
 export const FINALIZE_OUTCOMES = ["succeeded", "failed", "cancelled"] as const;
@@ -1206,7 +1244,7 @@ export interface FailedStop {
   exit: StopExit | null;
 }
 
-// 받아 적은 세션 증거. 적고 읽기까지만 하고 세션 시작의 근거로 소비하지 않는다: 세션 시작은 session_start_closed로 닫혀 있다(ledger.md "세션 증거").
+// 받아 적은 세션 증거. 읽기는 확정 여부와 무관하게 낸다. 시작의 근거로 소비하는 곳은 startSession 하나다(ledger.md "세션 증거").
 export interface TakeoverEvidence {
   receiptId: string;
   previousRunId: string;
@@ -2395,7 +2433,7 @@ export class Ledger {
 
   // 갱신 밖의 지시 줄을 적는 자리. 본문 칸은 그 지시를 적는 트랜잭션 안에서 함께 적고, 줄은 그 뒤 바뀌지 않는다(instructions_fixed).
   #insertInstruction(
-    head: { requestId: string; runId: string; action: "task_start" | "task_cancel" | "session_stop" | "result_finalize"; stopGeneration: number; issuedAt: number },
+    head: { requestId: string; runId: string; action: "task_start" | "session_start" | "task_cancel" | "session_stop" | "result_finalize"; stopGeneration: number; issuedAt: number },
     fields: { budgetLeft?: number; reason?: string | null; outcome?: string | null; resultDigest?: string | null; storedAt?: number | null } = {},
   ): void {
     const values = [head.requestId, head.runId, head.action, head.stopGeneration, head.issuedAt] as const;
@@ -3200,30 +3238,109 @@ export class Ledger {
     });
   }
 
-  // 세션 시작은 닫혀 있다. v1의 인수와 규칙 확인에는 다음 실행 ID가 없어, 어느 대기 실행의 시작 근거인지 장부가 정할 수 없다.
-  // 세션 계약 작업이 앞 실행·유일하게 예약한 다음 실행·실행기·표식·허가·규칙 확인·영수증을 한 기록에 함께 커밋한 뒤에 연다(ledger.md "세션 증거").
-  // 입력의 꼴과 새 업무의 공통 전제는 지금도 확인한다. 어떤 입력에도 시작 지시와 자격 참조를 내지 않는다.
-  startSession(input: StartSessionInput): Refused {
+  // 세션 시작(D-50·D-51). 부르는 쪽이 고른 다음 실행·규칙 확인·인수를 장부의 줄로 다시 대조하고, 맞으면 한 쓰기 트랜잭션에서
+  // (교체면) 앞 실행 끝내기·인수 확정 → 허가 사용 → 세션 줄 → 다음 실행 preparing → session_start 지시를 함께 적는다. 거절이면 아무것도
+  // 적지 않는다. v1의 인수·규칙 확인에는 다음 실행 ID가 없어서, 그 실행기의 지금 세대 대기 세션 실행이 정확히 하나일 때만 연다.
+  // 검사 차례와 조건마다 하나인 거절 이름은 ledger.md "세션 시작"에 있다.
+  // 돌려준 credential이 자격 발급의 근거이고 issuedAt은 session_start 지시의 발행 시각(장부 시계)이다. session.generation은 세션 줄의
+  // start_seq이고 liveSession이 내는 세대와 같다.
+  startSession(input: StartSessionInput): SessionStarted | Refused {
     const v = exact(
       input,
       ["runId", "requestId", "stopGeneration", "now", "sessionId", "generationMarkerDigest", "takeoverReceiptId", "ruleCheckId", "handoffRef", "handoffDigest"],
       "startSession",
     );
-    str(v.runId, UUID, "runId");
-    str(v.requestId, UUID, "requestId");
-    count(v.stopGeneration, "stopGeneration");
+    const runId = str(v.runId, UUID, "runId");
+    const requestId = str(v.requestId, UUID, "requestId");
+    const stopGeneration = count(v.stopGeneration, "stopGeneration");
     time(v.now, "now");
-    str(v.sessionId, UUID, "sessionId");
-    str(v.generationMarkerDigest, SHA256, "generationMarkerDigest");
-    strOrNull(v.takeoverReceiptId, UUID, "takeoverReceiptId");
-    str(v.ruleCheckId, UUID, "ruleCheckId");
+    const sessionId = str(v.sessionId, UUID, "sessionId");
+    const marker = str(v.generationMarkerDigest, SHA256, "generationMarkerDigest");
+    const takeoverId = strOrNull(v.takeoverReceiptId, UUID, "takeoverReceiptId");
+    const ruleCheckId = str(v.ruleCheckId, UUID, "ruleCheckId");
     const handoffRef = strOrNull(v.handoffRef, HANDOFF_REF, "handoffRef");
     const handoffDigest = strOrNull(v.handoffDigest, SHA256, "handoffDigest");
     if ((handoffRef === null) !== (handoffDigest === null)) throw new LedgerInputError("startSession: 인계 참조와 digest는 함께 있거나 함께 없다");
-    return this.#write<never>("start_session", "start", () => {
-      throw new Refuse("session_start_closed");
+    return this.#write("start_session", "start", () => {
+      this.#requireStopGeneration(stopGeneration);
+      const now = this.#ledgerNow();
+      const row = this.#requireStartable(this.#runRow(runId), "session", now);
+      if (parsePrincipal(row.executor_id)?.kind !== "session_executor") throw new Refuse("not_startable");
+      // 인수·규칙 확인은 실행기 이름만 싣는다. 같은 실행기의 대기 세션 실행이 둘이면 어느 쪽의 근거인지 정할 수 없다.
+      const candidates = this.#db
+        .query("SELECT COUNT(*) AS n FROM runs WHERE kind = 'session' AND state = 'queued' AND executor_id = ? AND run_generation = ?")
+        .get(row.executor_id, row.run_generation) as { n: number };
+      if (candidates.n !== 1) throw new Refuse("session_candidate_ambiguous");
+      const check = this.#db.query("SELECT sender, outcome, restarted_marker_digest, start_permit_id FROM rule_checks WHERE report_id = ?").get(ruleCheckId) as {
+        sender: string;
+        outcome: string;
+        restarted_marker_digest: string | null;
+        start_permit_id: string | null;
+      } | null;
+      if (check === null || check.sender !== row.executor_id || check.outcome !== "rule_present") throw new Refuse("rule_check_unproven");
+      if (this.#db.query("SELECT 1 AS x FROM sessions WHERE session_id = ?").get(sessionId) !== null) throw new Refuse("session_id_used");
+      const latest = this.#db.query("SELECT session_id, run_id, generation_marker_digest FROM sessions ORDER BY start_seq DESC LIMIT 1").get() as {
+        session_id: string;
+        run_id: string;
+        generation_marker_digest: string;
+      } | null;
+      let permit: string;
+      let takeover: { receiptId: string; previous: RunRow; previousSession: string } | null = null;
+      if (takeoverId === null) {
+        // 첫 세션: 끝나지 않은 세션 실행이 하나라도 있으면 그 실행을 인수로 끝내야 한다(세션 실행의 출구는 다음 세대의 인수뿐이다).
+        const open = this.#db
+          .query("SELECT 1 AS x FROM sessions s JOIN runs r ON r.run_id = s.run_id WHERE r.state NOT IN ('finalized', 'not_started') LIMIT 1")
+          .get();
+        if (open !== null) throw new Refuse("takeover_required");
+        if (check.restarted_marker_digest !== marker || check.start_permit_id === null) throw new Refuse("marker_mismatch");
+        permit = check.start_permit_id;
+      } else {
+        const found = this.#db
+          .query("SELECT previous_run_id, sender, new_generation_marker_digest, start_permit_id, confirmed_at, next_run_id FROM session_takeovers WHERE receipt_id = ?")
+          .get(takeoverId) as {
+          previous_run_id: string;
+          sender: string;
+          new_generation_marker_digest: string;
+          start_permit_id: string;
+          confirmed_at: number | null;
+          next_run_id: string | null;
+        } | null;
+        if (found === null) throw new Refuse("takeover_unknown");
+        if (found.confirmed_at !== null || found.next_run_id !== null) throw new Refuse("takeover_used");
+        const previous = this.#runRow(found.previous_run_id);
+        if (previous === null) throw new Refuse("invariant_violation");
+        // 다른 실행기(다른 저장소)의 새 표식은 앞 실행을 띄운 파드의 본체가 끝났다는 증거가 아니다. 장부는 그런 인수도 받아 적지만
+        // (#requireTakeoverSender) 여기서 소비하지 않는다.
+        if (found.sender !== row.executor_id || previous.executor_id !== row.executor_id) throw new Refuse("takeover_other_executor");
+        if (latest === null || latest.run_id !== previous.run_id) throw new Refuse("takeover_not_latest");
+        if (previous.state === "preparing" || previous.state === "running") throw new Refuse("previous_session_live");
+        if (previous.state !== "stopping" && previous.state !== "unknown_running") throw new Refuse("transition_denied");
+        if (this.#db.query("SELECT 1 AS x FROM instructions WHERE run_id = ? AND action = 'session_stop' LIMIT 1").get(previous.run_id) === null) throw new Refuse("session_stop_missing");
+        if (found.new_generation_marker_digest !== marker || marker === latest.generation_marker_digest) throw new Refuse("marker_mismatch");
+        permit = found.start_permit_id;
+        takeover = { receiptId: takeoverId, previous, previousSession: latest.session_id };
+      }
+      if (this.#db.query("SELECT 1 AS x FROM start_permit_uses WHERE start_permit_id = ?").get(permit) !== null) throw new Refuse("permit_used");
+      // 쓰기 차례: 앞 실행이 자리를 놓은 뒤에 다음 실행이 자리를 잡는다(runs_one_per_slot). 세션 줄은 인수 확정 뒤에 넣는다(외래 키).
+      if (takeover !== null) {
+        this.#setState(takeover.previous, "finalized", now, { stop_receipt_id: takeover.receiptId });
+        this.#db.query("UPDATE sessions SET rotated_at = COALESCE(rotated_at, ?) WHERE session_id = ?").run(now, takeover.previousSession);
+        this.#db.query("UPDATE session_takeovers SET confirmed_at = ?, rule_check_id = ?, next_run_id = ? WHERE receipt_id = ?").run(now, ruleCheckId, runId, takeover.receiptId);
+      }
+      this.#db.query("INSERT INTO start_permit_uses (start_permit_id, run_id, used_at) VALUES (?, ?, ?)").run(permit, runId, now);
+      const seq = (this.#db.query("SELECT COALESCE(MAX(start_seq), 0) + 1 AS seq FROM sessions").get() as { seq: number }).seq;
+      this.#db
+        .query(
+          "INSERT INTO sessions (session_id, run_id, start_seq, generation_marker_digest, takeover_receipt_id, rule_check_id, handoff_ref, handoff_digest) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(sessionId, runId, seq, marker, takeoverId, ruleCheckId, handoffRef, handoffDigest);
+      this.#setState(row, "preparing", now);
+      this.#insertInstruction({ requestId, runId, action: "session_start", stopGeneration, issuedAt: now });
+      const after = toRun(this.#runRow(runId) as RunRow);
+      return { ok: true as const, run: after, credential: after.credential, issuedAt: now, session: { id: sessionId, generation: safe(seq, "sessions.start_seq") } };
     });
   }
+
 
   // 종료·취소 지시. 정지 중에도, 접수가 닫혀도, 장부가 실패한 뒤에도 시도한다. 아직 지시를 내지 않은 대기 실행은 not_started로 닫는다.
   // 지시의 정지 세대는 장부의 지금 값과 같아야 한다. 장부를 쓸 수 없어 이 기록이 실패해도 호출자는 최선 노력의 종료를 보낼 수 있지만,
@@ -3657,7 +3774,7 @@ export class Ledger {
   // 접수 영수증이 없는 실행, D-90이 닫을 수 있는 실행도 받는다(D-94). 관리자가 닫으면 늘 실패이고 예산은 시작한 줄로 세므로, 두 닫기
   // 가운데 먼저 된 쪽에 따라 본체가 보는 단계와 같은 입력의 다음 배정이 다르다.
   // 그 실행의 task_start 지시가 없거나 session_start 지시가 있거나(작업자의 정상 이력에는 없다: startRun은 task_start만 적고 startSession은
-  // 지시를 적지 않는다), now가 그 실행의 task_start·run_renew 지시의 발행 최댓값 + OPERATOR_CLOSE_AFTER_MS 전이면 닫지 않는다
+  // 세션 실행에만 적는다), now가 그 실행의 task_start·run_renew 지시의 발행 최댓값 + OPERATOR_CLOSE_AFTER_MS 전이면 닫지 않는다
   // (start_may_launch). podStartedAt ≤ now를 먼저 요구하므로 now가 한도 전이면 그 파드도 한도 전에 떴고, 같은 파드로는 기다려도
   // 닫히지 않는다: 이력이 맞으면 한도까지 기다린 뒤 파드를 교체하고, 새 파드가 뜬 시각을 다시 읽어 닫는다. podStartedAt이 같은 한도 전이면 pod_started_too_early다(새 파드가 그 시작을 받을 수 있었다: 파드를
   // 한 번 더 바꾼다). 장부는 사람이 언제 확인했는지, 넘긴 파드의 시각이 맞는지 모른다(부르는 쪽이 지킬 조건).
@@ -4393,7 +4510,7 @@ export class Ledger {
         return;
       case "receipt_session_takeover": {
         if (row.kind !== "session") throw new Refuse("invariant_violation");
-        // 증거로만 적는다. 앞 세션의 상태·종료 지시·표식의 대조와 앞 세션을 끝내는 일은 이 기록을 소비하는 세션 계약 작업이 한다.
+        // 증거로만 적는다. 앞 세션의 상태·종료 지시·표식의 대조와 앞 세션을 끝내는 일은 이 기록을 소비하는 startSession이 한다.
         if (this.#db.query("SELECT 1 AS x FROM session_takeovers WHERE start_permit_id = ?").get(r.startPermitId)) throw new Refuse("permit_used");
         this.#db
           .query("INSERT INTO session_takeovers (receipt_id, previous_run_id, sender, new_generation_marker_digest, start_permit_id, taken_over_at) VALUES (?, ?, ?, ?, ?, ?)")
@@ -4597,6 +4714,19 @@ export class Ledger {
   }
 
   // ---- 세션 ----
+
+  // 지금 호출권을 가진 세션. 가장 최근에 시작한 세션 줄(start_seq 최대)의 실행이 preparing·running일 때만 내고, 세션 줄이 없거나
+  // 그 실행이 다른 상태면 null이다. session_stop을 적은 실행(stopping)과 모른다고 옮긴 실행(unknown_running)은 되살리지 않는다.
+  // 최신 줄만 본다: 그 줄이 끝났으면 더 앞선 줄이 살아 있어도 null이다(교체는 앞 실행을 같은 커밋에서 끝내므로 정상 이력에는 없다).
+  liveSession(): Read<LiveSession | null> {
+    return this.#read(() => {
+      const row = this.#db
+        .query("SELECT s.session_id, s.start_seq, s.run_id, r.state FROM sessions s JOIN runs r ON r.run_id = s.run_id ORDER BY s.start_seq DESC LIMIT 1")
+        .get() as { session_id: string; start_seq: number; run_id: string; state: LedgerRunState } | null;
+      if (row === null || (row.state !== "preparing" && row.state !== "running")) return null;
+      return { sessionId: row.session_id, generation: safe(row.start_seq, "sessions.start_seq"), runId: row.run_id };
+    });
+  }
 
   // 받아 적은 세션 증거를 실행기 기준으로 읽는다. previousRunId를 주면 인수와 보고를 그 실행의 것으로 좁힌다(규칙 확인은 실행에 속하지 않는다).
   // ack를 낸 뒤 재시작해도 여기서 다시 읽는다. 읽었다고 시작의 근거가 되지는 않는다.
