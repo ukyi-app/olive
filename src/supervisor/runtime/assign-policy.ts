@@ -4,6 +4,7 @@
 import { executorName, type Role, ROLES } from "../../contract/v1/index.ts";
 import { ACCOUNT_NAME, type AccountRef } from "../accounts/fixed.ts";
 import { type AssignmentContext, type Registration, REVISION } from "../roles/assign.ts";
+import type { SessionLoopPolicy } from "../dispatch/session-loop.ts";
 import { type RegistryState, type RegistryTarget, SESSION_SLOT } from "../transport/registry.ts";
 
 export type EnvValue<T> = { readonly ok: true; readonly value: T } | { readonly ok: false };
@@ -106,6 +107,39 @@ export function registrationsFrom(content: Uint8Array, registry: RegistryState, 
     return Object.freeze(rows);
   } catch {
     return [];
+  }
+}
+
+// 세션 실행 줄의 기한(접수 시각부터). 장부의 시작 불가 판정(deadline_passed)에만 쓰이고 수명 박자는 세션 실행을 갱신·취소하지 않는다.
+// 하루 교체(A7)가 교체 시각을 정하기 전의 잠정 값이다. 대기 세션 실행이 이 시간을 넘기면 세션 박자가 닫고 다시 접수한다.
+export const SESSION_RUN_DEADLINE_MS = 24 * 60 * 60 * 1000;
+
+// 세션 박자의 정책. 적용한 등록표의 활성 세션 실행기 행이 정확히 하나이고, 그 대상이 대상 표의 session 자리이며, 상태가 그 주체의 키를
+// 믿고, 고정 계정이 하나일 때만 낸다. 그 밖은 null(세션 대상 없음)이고 조립은 세션 박자를 부르지 않는다. content는 registrationsFrom과
+// 같은 적용한 바이트다. 세션 실행기 행이 둘 이상이면 어느 쪽에 세션을 열지 정할 수 없어 null이다.
+export function sessionPolicyFrom(
+  content: Uint8Array,
+  registry: RegistryState,
+  targets: readonly RegistryTarget[],
+  accounts: readonly AccountRef[],
+  policyRevision: string,
+): SessionLoopPolicy | null {
+  try {
+    const doc: unknown = JSON.parse(UTF8.decode(content));
+    const executors = (doc as { executors?: unknown } | null)?.executors;
+    if (!Array.isArray(executors)) return null;
+    const rows = (executors as Record<string, unknown>[]).filter((item) => item?.active === true && item.role === SESSION_SLOT);
+    if (rows.length !== 1 || accounts.length !== 1) return null;
+    const { target, instance, storage } = rows[0] as Record<string, unknown>;
+    if (typeof target !== "string" || typeof instance !== "string" || typeof storage !== "string") return null;
+    const entry = targets.find((t) => t.target === target);
+    if (entry === undefined || !entry.roles.includes(SESSION_SLOT)) return null;
+    const executorId = executorName(SESSION_SLOT, instance, storage);
+    if (registry.keyFor({ kind: "executor", target, namespace: entry.namespace, uri: "" }, executorId) === undefined) return null;
+    const account = accounts[0] as AccountRef;
+    return Object.freeze({ executorId, account: Object.freeze({ account: account.account, method: account.method }), policyRevision, deadlineMs: SESSION_RUN_DEADLINE_MS });
+  } catch {
+    return null;
   }
 }
 

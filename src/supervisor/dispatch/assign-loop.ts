@@ -159,7 +159,7 @@ export type StartOutcome =
   // 맡기지 않을 실행기에 배정된 대기 실행이거나 그것을 가리지 못했다. 이 호출은 startRun을 부르지 않았다(그 실행을 queued에서 바꾸지 않았다).
   // executorId는 listed일 때의 지정 실행기이고 나머지는 null이다.
   | { readonly runId: string; readonly outcome: "withheld"; readonly reason: WithheldReason; readonly executorId: string | null }
-  // 세션 후보. 세션 시작은 장부가 닫아 두었고(session_start_closed) 이 조각이 내지 않는다.
+  // 세션 후보. 세션 실행의 시작은 증거 대조가 필요해 세션 박자(session-loop.ts)가 startSession으로 한다. 이 박자는 내지 않는다.
   | { readonly runId: string; readonly outcome: "not_worker" };
 
 // 박자가 멈춘 자리: 보통 결과를 내지 못한 첫 항목(시작 후보의 실행, 또는 대기 부탁).

@@ -43,6 +43,7 @@ import { linkLossTick } from "../dispatch/link-loss.ts";
 import type { Random } from "../dispatch/ports.ts";
 import type { AnswerSettlement, LedgerAlarm } from "../dispatch/receipts.ts";
 import { resendTick } from "../dispatch/resend.ts";
+import { type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts";
 import { checkingRunIds, createResultWaitAlarm, createStoppedAnswerBook, RESULT_WAIT_ALERT_MS, type ResultCheckTickResult, resultCheckTick } from "../dispatch/result-check.ts";
 import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult, unreceivedTick } from "../dispatch/unreceived.ts";
 import type { LifecyclePolicy } from "../scheduler/lifecycle.ts";
@@ -60,7 +61,7 @@ import { frontDoorPairProblem } from "../transport/tls-server.ts";
 import { type ExecutorSlot, RegistryState, type RegistrySettings } from "../transport/registry.ts";
 import type { ConnectionServer, ConnectionServerOptions, Delivered, StartResult } from "../transport/server.ts";
 import { type AnswerLines, type AnswerNote, createAnswerEvidenceBook, createAnswerLines } from "./answers.ts";
-import { registrationsFrom } from "./assign-policy.ts";
+import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
 import { createIssuance, type Issuance } from "./issuance.ts";
@@ -191,6 +192,8 @@ export interface BeatTicks {
   readonly resend: typeof resendTick;
   readonly unreceived: typeof unreceivedTick;
   readonly assign: typeof assignAndStartTick;
+  // 세션 박자. 순서기의 박자가 아니라 배정 박자 뒤에 같은 자리에서 부른다(세션 대상이 있을 때만).
+  readonly session: typeof sessionTick;
 }
 
 // 같은 객체가 넘어가는지 시험이 보려고 바꿔 끼우는 생성자. 운영은 넘기지 않는다(기본값이 실제 생성자다).
@@ -218,7 +221,7 @@ const MAKERS: SupervisorMakers = {
   issuance: createIssuance,
   sink: createWireSink,
   lines: createAnswerLines,
-  ticks: { linkLoss: linkLossTick, resultCheck: resultCheckTick, life: lifeTick, resend: resendTick, unreceived: unreceivedTick, assign: assignAndStartTick },
+  ticks: { linkLoss: linkLossTick, resultCheck: resultCheckTick, life: lifeTick, resend: resendTick, unreceived: unreceivedTick, assign: assignAndStartTick, session: sessionTick },
   frontDoorEffects: ledgerEffects,
   frontDoorAuthority: ledgerAuthority,
   frontDoorReceiver: createFrontDoorReceiver,
@@ -351,6 +354,14 @@ function activeExecutors(content: Uint8Array): string[] {
 }
 
 // 박자 보고의 요약. 결과 객체(실행 ID·상태가 든다)를 그대로 싣지 않고 갈래 이름만 싣는다.
+// 세션 박자 결과의 한 줄. 이름과 사유만 싣는다(증거·자격 값 없음). null은 박자 함수가 던진 것이다.
+function sessionSummary(result: SessionTickResult | null): LogFields {
+  if (result === null) return { kind: "threw" };
+  if (result.kind === "started") return { kind: result.start.kind, ...("reason" in result.start ? { reason: result.start.reason } : {}) };
+  if (result.kind === "stopped") return { kind: "stopped", stops: result.stops.map((s) => s.outcome).join(",") };
+  return { kind: result.kind, reason: result.reason };
+}
+
 function summarize(report: BeatReport): LogFields {
   if (report.kind === "skipped") return { kind: "skipped", reason: report.reason };
   const step = (value: { kind: string; reason?: string }) => (value.kind === "skipped" ? `skipped:${value.reason}` : value.kind);
@@ -535,6 +546,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     assignment: { ...settings.assign.assignment, registrations: registrationsFrom(registryRead.value, registry, settings.registry.targets) },
   };
   log("assign_policy", { registrations: assignPolicy.assignment.registrations.length });
+  // 세션 박자의 정책도 같은 적용한 바이트에서만 만든다. 대상 표에 session 자리가 없거나 활성 세션 실행기 행이 하나가 아니면 null이고
+  // 세션 박자를 부르지 않는다(장부 쓰기·송신 0).
+  const sessionPolicy = sessionPolicyFrom(registryRead.value, registry, settings.registry.targets, settings.assign.accounts, settings.expectedPolicyRevision);
 
   // 4. 공유 시계 하나, 장부 열기 하나(reopen만), 결과 보관, 복원기 하나(단계는 아직 부르지 않아 세대 null).
   if (signal.aborted) return aborted("ledger");
@@ -822,7 +836,19 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       const answered = need(lines);
       return make.ticks.unreceived({ ledger, evidence: answered.evidence, withheld: answered.withheld, intake, observationsSettled: unreceivedSettled, beatValid: effectsOpen, rehello }, now);
     },
-    assign: (now) => make.ticks.assign(assignPorts(), assignPolicy, now),
+    assign: async (now) => {
+      const result = await make.ticks.assign(assignPorts(), assignPolicy, now);
+      if (sessionPolicy !== null) {
+        let session: SessionTickResult | null = null;
+        try {
+          session = await make.ticks.session(sessionPorts(), sessionPolicy, now);
+        } catch {
+          session = null;
+        }
+        log("session_beat", sessionSummary(session));
+      }
+      return result;
+    },
   };
   // 세대를 모르면 "후보 없음"이 아니라 모름이다(assign-loop.ts의 CandidateSource).
   const candidates: CandidateSource = {
@@ -841,6 +867,16 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     connections: candidates,
     withheld: need(lines).withheld,
     facts,
+    credentials,
+    random: deps.random,
+    signer: signing.signer,
+    sink: need(wire).sink,
+    beatValid: effectsOpen,
+  });
+  const sessionPorts = () => ({
+    ledger,
+    intake,
+    connections: candidates,
     credentials,
     random: deps.random,
     signer: signing.signer,

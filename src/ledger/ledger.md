@@ -648,7 +648,7 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없다. 그래
 1. **실제 연결이 `from`을 서명 검증 결과에서 뽑는다.** 장부의 `from`은 평범한 값이라 그 출처를 스스로 증명하지 못한다. `applyReceipt`·`recordReport`·`applyRuleCheck`에는 봉투 검증을 통과한 낸 쪽 주체와 머리의 `run_generation`만 넘긴다. 실행기별 전체 점유(`coverage: "full"`)의 출처와 신선도, 종료 증명의 수집도 이 작업이 정한다.
 2. **기동이 `reopen`을 고르고 필수 이웃을 설정한다.** 운영의 보통 기동은 `mode: "reopen"`이다. `not_initialized`면 장부를 잃은 것이고 첫 설치로 넘어가지 않는다. `requiredPeers`에 현관·관측 중계·실행기를 실제로 넣어야 빠진 응답이 접수를 닫는다.
 3. **R2 전송과 현관.** 사본을 R2로 보내는 일(자격, 일정, 보존 기간, 되가져오는 절차)과 현관 계약의 감독 쪽은 아직 없다. 보내는 쪽이 지킬 조건은 아래 "R2로 보내는 쪽이 지킬 것"에 있다.
-4. **세션 계약.** 장부의 시작·소비는 `startSession`, 지금 세션의 읽기는 `liveSession`이다("세션 시작"·"지금 세션"). 증거를 골라 `startSession`을 부르고 `session_start`·자격·`session_stop`을 내는 감독 쪽은 아직 없다.
+4. **세션 계약.** 장부의 시작·소비는 `startSession`, 지금 세션의 읽기는 `liveSession`이다("세션 시작"·"지금 세션"). 증거를 골라 `startSession`을 부르고 `session_start`·`session_stop`을 내는 감독 쪽은 세션 박자(`src/supervisor/dispatch/session-loop.ts`)이고, 세션 대상이 대상 표에 있을 때만 조립이 부른다. 세션 시작의 자격 값 송신과 `session_stop`의 재전송은 아직 없다.
 
 - **실제 연결:** 세션 인수 영수증의 낸 쪽은 앞 세션의 지정 실행기이거나 대기 중인 세션 실행의 지정 실행기여야 한다. 규칙 확인은 `applyRuleCheck(input, { sender })`로 낸 쪽을 함께 넘긴다. 훅·세션 깨짐 보고는 `recordReport`의 `signal`에 v1 본문의 구조화 칸을 옮겨 넣는다. `clearSlotHold`는 그 실행기가 그 세대의 그 실행을 더는 쥐지 않는다고 재대조했거나 종료를 증명했을 때, `slotHolds()`나 2단계가 돌려준 세대와 관측 번호를 함께 넘겨 부른다. 슬롯만 돌아오고 그 실행 ID는 다시 시작할 수 없다. 무엇을 증명으로 볼지(`not_known`은 종료의 증거가 아니다)는 그 작업이 정한다. 맞춤 답의 세대는 `Restorer.stopGeneration()`이고 `null`이면 맞춤에 답하지 않는다.
 - **스케줄러:** 새 업무는 `Restorer.intakeOpen()`이 true일 때만 시도하고, 장부의 거절(`snapshot_hold`, `intake_closed`, `stopped`, `stop_preparing`, `slot_busy`, `run_blocked`, `input_cancelled`, `input_expired`, `deadline_passed`, `run_generation_stale`, `not_startable`, 세션 시작이면 "세션 시작"의 이름들)을 그대로 따른다. 복원 5단계의 `queued`는 시작 후보이고 시작의 보장이 아니다. `run_blocked`인 일을 다시 하려면 새 실행 ID로 접수한다. 허가가 버려졌으면(`intake_closed`) 새 `Restorer`로 1단계부터 다시 복원한다. 재시작 뒤 결과 검사는 3단계의 `resumeChecks`·`pendingReports`에서 다시 꺼낸다. 새 세션은 5단계의 `inputs.pending`을 순서대로 한 번씩 전한다. 갱신 지시는 `recordRenewInstruction`이 돌려준 `leaseUntil`을 본문 `lease_until`에, 넘긴 `now`를 머리 `issued_at`에 싣는다. 그 `now`는 장부 시계와 같은 시계에서 읽는다: 시작 지시의 발행 시각은 장부 시계이고, 그보다 늦지 않은 갱신은 끝을 적지 않아 발급 기록의 끝이 모름이 된다. 기록·송신·실행기의 적용은 서로 다른 시점이고, 장부는 기록한 `now`로 여유를 재어 끝을 믿는다("스케줄러가 쓰는 읽기"의 "갱신 뒤의 임대"). 그래서 갱신은 아래를 지킨다.
@@ -742,4 +742,4 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없다. 그래
 
 ## 이 작업 밖
 
-R2 전송과 그 일정·보존 기간, 사본을 되가져오는 실행 절차, 보류를 푸는 관리 명령(D-56의 남은 일), 스케줄러·역할 표·작업자 API, 세션 계약의 감독 쪽(증거를 골라 `startSession`을 부르고 `session_start`를 처음 내는 박자, `session_stop`의 재전송), 현관 계약의 감독 쪽(현관만 내는 효과 열 밖의 일: 감독이 내는 출력, 정지 뒤 실행 종료), 실제 연결과 진입점(처리기의 재시작 신호로 프로세스를 끝내는 것 포함), 포트의 실제 구현, 확인 단계를 올리는 쪽은 뒤 작업이다.
+R2 전송과 그 일정·보존 기간, 사본을 되가져오는 실행 절차, 보류를 푸는 관리 명령(D-56의 남은 일), 스케줄러·역할 표·작업자 API, 세션 계약의 감독 쪽 나머지(세션 시작의 자격 값 송신, `session_stop`의 재전송, 하루 교체), 현관 계약의 감독 쪽(현관만 내는 효과 열 밖의 일: 감독이 내는 출력, 정지 뒤 실행 종료), 실제 연결과 진입점(처리기의 재시작 신호로 프로세스를 끝내는 것 포함), 포트의 실제 구현, 확인 단계를 올리는 쪽은 뒤 작업이다.

@@ -8,6 +8,7 @@ import { linkLossTick } from "../../../src/supervisor/dispatch/link-loss.ts";
 import { resendTick } from "../../../src/supervisor/dispatch/resend.ts";
 import { resultCheckTick } from "../../../src/supervisor/dispatch/result-check.ts";
 import { assignAndStartTick } from "../../../src/supervisor/dispatch/assign-loop.ts";
+import { sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { type UnreceivedPorts, unreceivedTick } from "../../../src/supervisor/dispatch/unreceived.ts";
 import type { BootResult, RunningSupervisor } from "../../../src/supervisor/runtime/boot.ts";
 import type { Delivered } from "../../../src/supervisor/transport/server.ts";
@@ -51,6 +52,7 @@ async function prepared(during?: { call: number; act: () => void }): Promise<Pre
         life: lifeTick,
         resend: resendTick,
         assign: assignAndStartTick,
+        session: sessionTick,
         unreceived: (ports: UnreceivedPorts, now: number) => {
           const ledger = ports.ledger;
           settledCalls = 0;

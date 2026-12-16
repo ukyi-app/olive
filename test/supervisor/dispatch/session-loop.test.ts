@@ -1,0 +1,293 @@
+// 세션 박자(session-loop.ts). 실제 임시 장부에 증거를 공개 쓰기로 적고, 연결 후보·자격 참조·내보내기는 가짜 실행기 연결로 둔다.
+// 기대값은 장부의 세션 시작 규칙(ledger.md "세션 시작"), 계약 v1의 session_start·session_stop 본문, 설계 불변 조건(I1·I2·I7·I8)에서 정한다.
+import { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import { generateKeyPairSync, getRandomValues } from "node:crypto";
+import { type Envelope, parsePrincipal, sealEnvelope } from "../../../src/contract/v1/index.ts";
+import type { Ledger } from "../../../src/ledger/index.ts";
+import type { SendOutcome } from "../../../src/supervisor/dispatch/ports.ts";
+import { SESSION_START_UNREACHED_MS, type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
+import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, session, takeoverInput, tempPath } from "../../ledger/helpers.ts";
+
+const keys = generateKeyPairSync("ed25519");
+const POLICY: SessionLoopPolicy = { executorId: SESSION_EXECUTOR, account: { account: "acct-a", method: "subscription" }, policyRevision: "policy-1", deadlineMs: 600_000 };
+const CREDENTIAL = { account: "acct-a", method: "subscription", revision: "cred-3", digest: digest("credential bytes") };
+
+function world(path = tempPath()) {
+  let at = NOW;
+  let linked = true;
+  let outcome: SendOutcome = "sent";
+  const sent: Envelope[] = [];
+  const ledger: Ledger = ready(open(path, { clock: () => at }));
+  const ports: SessionLoopPorts = {
+    ledger,
+    intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
+    connections: {
+      candidates: () => ({
+        known: true,
+        value: linked ? [{ connection: 1, target: "session", principal: parsePrincipal(SESSION_EXECUTOR)!, keyId: "k", hello: { profile_revision: "profile-1", policy_revision: "policy-1" } }] : [],
+      }),
+    },
+    credentials: { reference: async () => ({ known: true, credential: CREDENTIAL }) },
+    random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
+    signer: { seal: (input) => sealEnvelope(input, keys.privateKey) },
+    sink: {
+      send: async (envelope) => {
+        if (outcome === "sent") sent.push(envelope);
+        return outcome;
+      },
+    },
+  };
+  return {
+    path,
+    ledger,
+    ports,
+    sent,
+    tick: () => sessionTick(ports, POLICY, at),
+    setTime: (next: number) => void (at = next),
+    setLinked: (next: boolean) => void (linked = next),
+    setOutcome: (next: SendOutcome) => void (outcome = next),
+  };
+}
+
+type World = ReturnType<typeof world>;
+const sessionRuns = (w: World) => (w.ledger.listRuns() as { value: { runId: string; kind: string; state: string; stopReceiptId: string | null }[] }).value.filter((r) => r.kind === "session");
+const stateOf = (w: World, runId: string) => (w.ledger.getRun(runId) as { value: { state: string } }).value.state;
+
+// 실행기의 규칙 확인(재시작 표식·허가)을 장부에 적는다. 영수증 처리기(PR4)가 하는 쓰기와 같다.
+// at: 보고의 확인 시각(checkedAt)·보고 ID를 바꿀 때.
+function ruleCheck(w: World, marker = digest(`marker:${id()}`), permit = id(), outcome: "rule_present" | "rule_missing" = "rule_present", at: { checkedAt?: number; reportId?: string } = {}) {
+  const check = { ...ruleCheckInput(marker, permit, outcome), ...at };
+  must(w.ledger.applyRuleCheck(check, { sender: SESSION_EXECUTOR }));
+  return { check, marker, permit };
+}
+
+// 다음 세대의 인수 영수증과 그 세대의 규칙 확인.
+function handover(w: World, previousRunId: string) {
+  const previous = w.ledger.getRun(previousRunId) as { value: { runGeneration: number } };
+  const marker = digest(`marker:${id()}`);
+  const permit = id();
+  const takeover = takeoverInput(previousRunId, marker, permit);
+  must(w.ledger.applyReceipt(takeover, { sender: SESSION_EXECUTOR, runGeneration: previous.value.runGeneration }));
+  return { takeover, ...ruleCheck(w, marker, permit) };
+}
+
+// 장부가 다시 낼 수 있는 지시(답을 받지 못한 것)와 그 사유. 장부를 연 채로 파일을 직접 열지 않는다(잠금).
+function instructions(w: World) {
+  const read = w.ledger.unansweredInstructions();
+  if (!read.known) throw new Error("미응답 지시를 읽지 못함");
+  return read.value.instructions.map((i) => ({ run_id: i.runId, action: i.action, reason: (i.rebuild as { reason?: string } | null)?.reason ?? null }));
+}
+
+test("세션 대상 없음: 정책이 null이면 어떤 포트도 건드리지 않는다", async () => {
+  const touched: string[] = [];
+  const ports = new Proxy({} as SessionLoopPorts, { get: (_, key) => (touched.push(String(key)), undefined) });
+  expect(await sessionTick(ports, null, NOW)).toEqual({ kind: "not_run", reason: "no_session_target" });
+  expect(touched).toEqual([]);
+});
+
+test("증거 없음·실행기 연결 없음: 접수도 시작도 하지 않는다", async () => {
+  const w = world();
+  expect(await w.tick()).toEqual({ kind: "held", reason: "rule_check_missing" });
+  w.setLinked(false);
+  ruleCheck(w);
+  expect(await w.tick()).toEqual({ kind: "held", reason: "executor_not_linked" });
+  // 가장 늦은 확인이 rule_missing이면 앞의 rule_present로 되돌아가지 않는다(D-51).
+  w.setLinked(true);
+  ruleCheck(w, digest("m2"), id(), "rule_missing", { checkedAt: NOW + 1 });
+  expect(await w.tick()).toEqual({ kind: "held", reason: "rule_check_unproven" });
+  expect(sessionRuns(w)).toEqual([]);
+  expect(w.sent).toEqual([]);
+  expect(instructions(w)).toEqual([]);
+});
+
+// 같은 시각의 증거 둘. 장부의 읽기는 시각이 같으면 ID 순이라, ID를 골라 늦은 쪽처럼 보일 줄을 정한다(ID는 무작위라 순서의 근거가 아니다).
+const LOW = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const HIGH = (n: number) => `ffffffff-ffff-4fff-bfff-${String(n).padStart(12, "0")}`;
+
+test("첫 세션: 가장 늦은 시각의 규칙 확인이 둘이면 어느 쪽도 쓰지 않고, 더 늦은 확인이 오면 그것으로 시작한다(D-51)", async () => {
+  // ID 순으로 rule_present가 뒤에 오는 경우와 앞에 오는 경우, 둘 다 rule_present인 경우.
+  const cases: ["rule_present" | "rule_missing", "rule_present" | "rule_missing"][] = [["rule_missing", "rule_present"], ["rule_present", "rule_missing"], ["rule_present", "rule_present"]];
+  for (const [low, high] of cases) {
+    const w = world();
+    ruleCheck(w, digest("m-low"), id(), low, { reportId: LOW(1) });
+    ruleCheck(w, digest("m-high"), id(), high, { reportId: HIGH(1) });
+    expect(await w.tick()).toEqual({ kind: "held", reason: "rule_check_order_unknown" });
+    expect(sessionRuns(w)).toEqual([]);
+    expect(w.sent).toEqual([]);
+    const later = ruleCheck(w, digest("m-later"), id(), "rule_present", { checkedAt: NOW + 1 });
+    expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "sent", generation: 1 } });
+    expect(w.sent[0]!.body).toMatchObject({ generation_marker_digest: digest("m-later"), rule_check_id: later.check.reportId });
+  }
+});
+
+test("교체: 가장 늦은 시각의 인수가 둘이거나, 그 표식의 가장 늦은 규칙 확인이 둘이면 시작하지 않는다", async () => {
+  const w = world();
+  ruleCheck(w);
+  await w.tick();
+  const first = sessionRuns(w)[0]!.runId;
+  must(w.ledger.recordStopInstruction({ runId: first, requestId: id(), action: "session_stop", stopGeneration: 0, now: NOW, reason: "daily_rotation" }));
+  const generation = (w.ledger.getRun(first) as { value: { runGeneration: number } }).value.runGeneration;
+  const takeover = (receiptId: string, marker: string, takenOverAt = NOW) =>
+    must(w.ledger.applyReceipt({ ...takeoverInput(first, marker, id()), receiptId, takenOverAt }, { sender: SESSION_EXECUTOR, runGeneration: generation }));
+  // 같은 시각의 인수 둘: 각 표식에 rule_present가 있어도 어느 세대가 늦은지 모른다.
+  takeover(LOW(2), digest("tk-low"));
+  takeover(HIGH(2), digest("tk-high"));
+  ruleCheck(w, digest("tk-low"), id(), "rule_present", { checkedAt: NOW + 1 });
+  ruleCheck(w, digest("tk-high"), id(), "rule_present", { checkedAt: NOW + 1 });
+  expect(await w.tick()).toEqual({ kind: "held", reason: "takeover_order_unknown" });
+  // 더 늦은 인수의 표식에 같은 시각의 확인 둘(ID 순으로 rule_present가 뒤): 늦은 rule_missing을 가릴 수 있으니 쓰지 않는다.
+  takeover(LOW(3), digest("tk-later"), NOW + 1);
+  ruleCheck(w, digest("tk-later"), id(), "rule_missing", { checkedAt: NOW + 2, reportId: LOW(4) });
+  ruleCheck(w, digest("tk-later"), id(), "rule_present", { checkedAt: NOW + 2, reportId: HIGH(4) });
+  expect(await w.tick()).toEqual({ kind: "held", reason: "rule_check_order_unknown" });
+  expect(stateOf(w, first)).toBe("stopping");
+  expect(sessionRuns(w)).toHaveLength(1);
+  expect(w.sent).toHaveLength(1);
+  // 그 표식의 더 늦은 확인이 오면 그 인수와 확인으로 교체한다.
+  const later = ruleCheck(w, digest("tk-later"), id(), "rule_present", { checkedAt: NOW + 3 });
+  expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "sent", generation: 2 } });
+  expect(w.sent.at(-1)!.body).toMatchObject({ takeover_receipt_id: LOW(3), rule_check_id: later.check.reportId, generation_marker_digest: digest("tk-later") });
+});
+
+test("첫 세션: 규칙 확인으로 세션 실행을 접수·시작하고 장부의 답으로 만든 session_start 하나를 표식 없이 낸다", async () => {
+  const w = world();
+  const { check, marker } = ruleCheck(w);
+  const result = await w.tick();
+  expect(result).toMatchObject({ kind: "started", start: { kind: "sent", generation: 1 } });
+  const runs = sessionRuns(w);
+  expect(runs.map((r) => r.state)).toEqual(["preparing"]);
+  const live = w.ledger.liveSession() as { value: { runId: string; generation: number } };
+  expect(live.value).toMatchObject({ runId: runs[0]!.runId, generation: 1 });
+  expect(w.sent.map((e) => [e.header.action, e.header.recipient])).toEqual([["session_start", SESSION_EXECUTOR]]);
+  expect(w.sent[0]!.body).toMatchObject({ run_id: runs[0]!.runId, generation_marker_digest: marker, takeover_receipt_id: null, rule_check_id: check.reportId, handoff_digest: null, credential: CREDENTIAL });
+  // 살아 있는 세션이 있으면 다음 박자는 아무것도 하지 않는다.
+  expect(await w.tick()).toEqual({ kind: "idle", reason: "session_live", runId: runs[0]!.runId });
+  expect(w.sent).toHaveLength(1);
+  expect(sessionRuns(w)).toHaveLength(1);
+  // 송신 표식은 task_start에만 있다(세션은 D-90 밖).
+  w.ledger.close();
+  const raw = new Database(w.path);
+  expect((raw.query("SELECT COUNT(*) AS n FROM start_dispatches").get() as { n: number }).n).toBe(0);
+  raw.close();
+});
+
+test("교체: 정지 → 인수·규칙 확인 → 같은 커밋에서 앞 실행을 끝내고 다음 세션을 연다", async () => {
+  const w = world();
+  ruleCheck(w);
+  await w.tick();
+  const first = sessionRuns(w)[0]!.runId;
+  must(w.ledger.recordStopInstruction({ runId: first, requestId: id(), action: "session_stop", stopGeneration: 0, now: NOW, reason: "daily_rotation" }));
+  // 인수가 오기 전에는 기다린다.
+  expect(await w.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+  const h = handover(w, first);
+  const result = await w.tick();
+  expect(result).toMatchObject({ kind: "started", start: { kind: "sent", generation: 2 } });
+  const next = sessionRuns(w).find((r) => r.runId !== first)!;
+  expect(sessionRuns(w).map((r) => [r.runId, r.state, r.stopReceiptId])).toEqual([
+    [first, "finalized", h.takeover.receiptId],
+    [next.runId, "preparing", null],
+  ]);
+  expect(w.sent.at(-1)!.body).toMatchObject({ run_id: next.runId, takeover_receipt_id: h.takeover.receiptId, rule_check_id: h.check.reportId, generation_marker_digest: h.marker });
+});
+
+test("교체: 인수의 새 표식을 실은 규칙 확인이 없으면 옛 세대의 확인으로 시작하지 않는다", async () => {
+  const w = world();
+  ruleCheck(w);
+  await w.tick();
+  const first = sessionRuns(w)[0]!.runId;
+  must(w.ledger.recordStopInstruction({ runId: first, requestId: id(), action: "session_stop", stopGeneration: 0, now: NOW, reason: "daily_rotation" }));
+  const previous = w.ledger.getRun(first) as { value: { runGeneration: number } };
+  must(w.ledger.applyReceipt(takeoverInput(first, digest("new-marker"), id()), { sender: SESSION_EXECUTOR, runGeneration: previous.value.runGeneration }));
+  expect(await w.tick()).toEqual({ kind: "held", reason: "rule_check_missing" });
+  expect(stateOf(w, first)).toBe("stopping");
+  expect(sessionRuns(w)).toHaveLength(1);
+});
+
+test("닿지 않은 시작: 시한 전에는 기다리고, 지나면 session_stop(session_broken)을 한 번 적어 다음 세대의 인수로 풀린다", async () => {
+  const w = world();
+  ruleCheck(w);
+  w.setOutcome("no_connection");
+  expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "recorded_not_sent", reason: "no_connection" } });
+  const first = sessionRuns(w)[0]!.runId;
+  w.setTime(NOW + SESSION_START_UNREACHED_MS - 1);
+  expect(await w.tick()).toEqual({ kind: "idle", reason: "session_live", runId: first });
+  w.setTime(NOW + SESSION_START_UNREACHED_MS);
+  w.setOutcome("sent");
+  expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ runId: first, outcome: "stop_sent" }] });
+  expect(stateOf(w, first)).toBe("stopping");
+  expect(w.sent.map((e) => [e.header.action, (e.body as { reason?: string }).reason])).toEqual([["session_stop", "session_broken"]]);
+  // 다음 박자는 정지를 다시 적지 않는다.
+  expect(await w.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+  expect(instructions(w).filter((i) => i.action === "session_stop")).toEqual([{ run_id: first, action: "session_stop", reason: "session_broken" }]);
+  handover(w, first);
+  expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "sent", generation: 2 } });
+  expect(stateOf(w, first)).toBe("finalized");
+});
+
+test("접수 영수증이 있는 시작은 시한이 지나도 정지하지 않는다(닿은 시작)", async () => {
+  const w = world();
+  ruleCheck(w);
+  await w.tick();
+  const run = sessionRuns(w)[0]!;
+  const read = w.ledger.unansweredInstructions();
+  if (!read.known) throw new Error("미응답 지시를 읽지 못함");
+  const requestId = read.value.instructions.find((i) => i.runId === run.runId && i.action === "session_start")!.requestId;
+  const generation = (w.ledger.getRun(run.runId) as { value: { runGeneration: number } }).value.runGeneration;
+  must(w.ledger.applyReceipt({ action: "receipt_accepted", instruction: "session_start", receiptId: id(), runId: run.runId, instructionRequestId: requestId, bodyDigest: digest("acc"), now: NOW }, { sender: SESSION_EXECUTOR, runGeneration: generation }));
+  w.setTime(NOW + SESSION_START_UNREACHED_MS + 60_000);
+  expect(await w.tick()).toEqual({ kind: "idle", reason: "session_live", runId: run.runId });
+});
+
+test("unknown_running: session_stop이 없으면 적고, 있으면 다시 적지 않는다", async () => {
+  const w = world();
+  ruleCheck(w);
+  await w.tick();
+  const first = sessionRuns(w)[0]!.runId;
+  must(w.ledger.markLost(NOW));
+  expect(stateOf(w, first)).toBe("unknown_running");
+  expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ runId: first, outcome: "stop_sent" }] });
+  expect(stateOf(w, first)).toBe("stopping");
+  // 정지 뒤 다시 끊겨 unknown_running이 돼도 정지는 하나다.
+  must(w.ledger.markLost(NOW));
+  expect(stateOf(w, first)).toBe("unknown_running");
+  expect(await w.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+  expect(instructions(w).filter((i) => i.action === "session_stop")).toHaveLength(1);
+});
+
+test("감독 재시작 뒤 이어가기: 남은 대기 세션 실행을 다시 쓰고, 살아 있는 세션에는 새로 접수·시작하지 않는다", async () => {
+  const path = tempPath();
+  const before = world(path);
+  // 접수 뒤 시작 전에 끊긴 감독: 대기 세션 실행 하나가 남았다.
+  const queued = must(before.ledger.admitRun(session({ executorId: SESSION_EXECUTOR }))).run;
+  ruleCheck(before);
+  before.ledger.close();
+  const after = world(path);
+  expect(await after.tick()).toMatchObject({ kind: "started", start: { kind: "sent", runId: queued.runId } });
+  expect(sessionRuns(after).map((r) => [r.runId, r.state])).toEqual([[queued.runId, "preparing"]]);
+  after.ledger.close();
+  const again = world(path);
+  expect(await again.tick()).toEqual({ kind: "idle", reason: "session_live", runId: queued.runId });
+  expect(again.sent).toEqual([]);
+  expect(sessionRuns(again)).toHaveLength(1);
+});
+
+test("시작할 수 없게 된 대기 세션 실행(기한 지남)은 지시 없이 닫고 다음 박자에 새로 접수한다", async () => {
+  const w = world();
+  const stale = must(w.ledger.admitRun(session({ executorId: SESSION_EXECUTOR, deadlineAt: NOW + 1_000 }))).run;
+  ruleCheck(w);
+  w.setTime(NOW + 2_000);
+  expect(await w.tick()).toEqual({ kind: "started", start: { kind: "start_refused", runId: stale.runId, reason: "deadline_passed", next: "close_queued", closed: true } });
+  expect(stateOf(w, stale.runId)).toBe("not_started");
+  expect(instructions(w)).toEqual([]);
+  expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "sent" } });
+});
+
+test("같은 실행기의 대기 세션 실행이 둘이면 시작하지 않는다", async () => {
+  const w = world();
+  must(w.ledger.admitRun(session({ executorId: SESSION_EXECUTOR })));
+  must(w.ledger.admitRun(session({ executorId: SESSION_EXECUTOR })));
+  ruleCheck(w);
+  expect(await w.tick()).toEqual({ kind: "held", reason: "queued_ambiguous" });
+  expect(instructions(w)).toEqual([]);
+});

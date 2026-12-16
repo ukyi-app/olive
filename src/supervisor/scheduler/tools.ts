@@ -148,7 +148,8 @@ export type ResultView =
       readonly result: Result | null;
     };
 
-// 장부가 내줘야 하는 연산. 지금 장부(src/ledger)에 그대로 있는 것은 없다(PR 본문 "장부가 더 내줘야 하는 연산").
+// 장부가 내줘야 하는 연산. 조립은 감독 런타임의 도구 어댑터(src/supervisor/runtime/tools-adapter.ts)가 장부 연산에 잇고, 어느 포트가
+// 장부에 이어졌고 어느 포트가 늘 모름인지는 그 어댑터 문서(tools-adapter.md)에 있다.
 export interface ToolLedgerPort {
   // 지금 호출권을 가진 세션과 그 세대. 없으면 null.
   liveSession(): Answer<{ readonly id: string; readonly generation: number } | null>;

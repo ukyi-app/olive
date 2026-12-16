@@ -581,3 +581,19 @@ describe("정적 규칙: 한 자리와 재개방 없음(S33·S34 해당 없음)"
     expect(direct.test("const t = setTimeout(f, 1);")).toBe(true);
   });
 });
+
+describe("세션 박자 조립", () => {
+  // 지금 배포처럼 대상 표에 session 자리가 없으면 세션 박자를 한 번도 부르지 않는다: 장부 쓰기·송신이 0이고 기록 줄도 없다.
+  test("세션 대상이 없으면 배정 박자가 돌아도 세션 박자를 부르지 않는다", async () => {
+    const w = world();
+    const running = await started(w);
+    await untilOpen(w);
+    for (let i = 0; i < 5; i += 1) await w.time.advance(w.settings.timing.beatEveryMs);
+    const beats = w.events.filter((e) => e.event === "beat" && typeof e.fields.assign === "string" && !String(e.fields.assign).startsWith("skipped"));
+    expect(beats.length).toBeGreaterThan(0);
+    expect(w.captured.sessionCalls ?? 0).toBe(0);
+    expect(w.captured.beatPorts?.session).toBeUndefined();
+    expect(w.events.filter((e) => e.event === "session_beat")).toEqual([]);
+    await running.stop();
+  });
+});
