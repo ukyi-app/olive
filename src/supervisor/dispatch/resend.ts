@@ -2,7 +2,8 @@
 // 초안을 다시 만들어 봉하고 지정 실행기의 연결에 싣는다. 장부에 쓰는 것은 작업 시작(task_start)의 송신 표식(markStartDispatch)
 // 하나뿐이고, 그것도 이 모듈이 아니라 공유 함수(send-gate.ts의 sendInstruction)가 싣기 직전에 적는다. 지시 줄·실행 줄은 쓰지 않는다.
 // 세션 시작(session_start)은 작업 시작과 같은 시한 규칙으로 다시 내되 표식을 쓰지 않는다: 표식이 받치는 D-90 자동 닫기는 작업자
-// 실행만 닫는다(send-gate.md "세션 시작"). 세션 정지(session_stop)는 다시 내지 않는다(resend.md "이 박자가 하지 않는 것").
+// 실행만 닫는다(send-gate.md "세션 시작"). 세션 정지(session_stop)는 취소와 같은 규칙으로 다시 낸다: 세션 실행기가 같은 요청 ID·같은
+// 본문의 session_stop에 앞서 낸 접수 영수증을 다시 내고 재시작하지 않는 것에 기댄다(resend.md "세션 정지").
 // 장부·접수·연결·시계·난수·서명·내보내기는 포트로, 정책과 앞 박자들의 기억(지시마다 마지막으로 내보낸 시각)은 인자로 받는다.
 // 소켓·타이머·시계·난수를 직접 부르지 않는다. 쥐는 것은 같은 장부 포트로 박자가 진행 중이라는 표시 하나다(돌아오면 지운다).
 //
@@ -39,8 +40,8 @@ export type ResendLedger = Pick<Ledger, "unansweredInstructions" | "markStartDis
 // 접수. 시작을 다시 낼 때만 본다(새 일을 여는 지시다). 종료·확정은 정지 중에도 접수가 닫혀도 다시 낸다.
 export type ResendIntake = Pick<Restorer, "intakeOpen">;
 
-// 이 박자가 다시 내는 동작. 세션 정지는 내지 않는다(withheld session_run).
-export type ResendAction = "task_start" | "session_start" | "task_cancel" | "result_finalize";
+// 이 박자가 다시 내는 동작. 장부가 미응답으로 내는 지시 전부다(갱신은 읽기에 없다).
+export type ResendAction = "task_start" | "session_start" | "task_cancel" | "session_stop" | "result_finalize";
 
 // 지정 실행기의 연결이 지금 그 지시를 낼 수 있는가(계약 v1의 mayIssue). 조립은 그 실행기의 Link와 부르는 순간의 시각(장부와 같은
 // 시계)으로 mayIssue(action, link, now)를 불러 답을 돌려준다. 동기여야 한다: 이 답과 봉하기·싣기 사이에 await가 없다.
@@ -93,12 +94,12 @@ type Head = { readonly requestId: string; readonly runId: string; readonly actio
 
 // 다시 내지 않은 이유. 모두 내보내기 포트를 부르지 않았다는 뜻이다. 대부분 봉하기 전의 것이고, clock_unavailable은
 // 시작의 마지막 시계 읽기(서명 뒤)에서도 나며 그때는 이미 서명한 봉투를 버린다.
-// session_run: 세션 정지(session_stop). run_unknown: 장부가 모른다고 옮긴(unknown_running) 실행의 시작(조회만 한다, D-92).
+// run_unknown: 장부가 모른다고 옮긴(unknown_running) 실행의 시작(조회만 한다, D-92).
 // stop_recorded: 같은 실행에 종료가 적힌 시작(열자마자 닫힐 실행을 열지 않는다).
 // read_unknown: 싣기 직전의 다시 읽기가 모름이거나 같은 요청 ID의 칸(머리 칸과 본문을 다시 만들 칸)이 처음 읽은 것과 다르다.
 // beat_closed: 공유 함수 안에서 본 박자 유효 문이 닫혀 싣지 않았다. 표식 앞의 문이면 표식이 없고, 시작의 표식 뒤 마지막 판정의 문이면
 // 표식이 남는다.
-export type Withheld = "session_run" | "run_unknown" | "stop_recorded" | "intake_closed" | "no_connection" | "link_unknown" | "clock_unavailable" | "read_unknown" | "beat_closed" | "check_malformed";
+export type Withheld = "run_unknown" | "stop_recorded" | "intake_closed" | "no_connection" | "link_unknown" | "clock_unavailable" | "read_unknown" | "beat_closed" | "check_malformed";
 
 export type ResendOutcome =
   // 같은 요청을 새 봉투에 담아 실었다(sent는 받았다는 뜻이 아니다). sealedAt은 봉할 때 읽은 시각이다.
@@ -488,8 +489,6 @@ async function resendOne(ctx: Context, planned: Item, trace: Trace): Promise<Res
   const item = entry.item;
   if (!sameInstruction(planned, item)) return withheld("read_unknown");
 
-  // 세션 정지는 다시 내지 않는다(resend.md "이 박자가 하지 않는 것").
-  if (item.action === "session_stop") return withheld("session_run");
   const rebuild = item.rebuild;
   if (rebuild === null) return { ...head, outcome: "not_rebuildable" };
   const action = item.action;

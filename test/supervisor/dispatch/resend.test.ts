@@ -1219,17 +1219,81 @@ describe("세션 시작: 작업 시작과 같은 시한 규칙으로 같은 요�
     expect([w.log, w.sent.length]).toEqual([[], 0]);
   });
 
-  test("session_stop이 적힌 실행의 시작은 stop_recorded, session_stop 자체는 다시 내지 않는다(session_run)", async () => {
+  // 세션 정지를 NOW + 1000에 적고, 세션 박자가 할 것처럼 처음 봉투를 그 시각에 봉한다.
+  function stoppedSession(w: World, s: ReturnType<typeof startedSession>) {
+    const stopId = id();
+    must(w.ledger.recordStopInstruction({ runId: s.runId, requestId: stopId, action: "session_stop", stopGeneration: 0, now: NOW + 1_000, reason: "session_broken" }));
+    const runGeneration = (w.ledger.getRun(s.runId) as { value: { runGeneration: number } }).value.runGeneration;
+    const run = { runId: s.runId, runGeneration, executorId: s.executorId };
+    const first = seal(stopDraft({ action: "session_stop", run, requestId: stopId, stopGeneration: 0, reason: "session_broken" }), NOW + 1_000);
+    return { stopId, runGeneration, first };
+  }
+
+  test("session_stop이 적힌 실행의 시작은 stop_recorded이고, session_stop은 같은 요청 ID·본문으로 간격마다 다시 낸다", async () => {
     const w = world();
     const s = startedSession(w);
-    const stopId = id();
-    must(w.ledger.recordStopInstruction({ runId: s.runId, requestId: stopId, action: "session_stop", stopGeneration: 0, now: NOW + 1_000, reason: "daily_rotation" }));
-    w.setClock(NOW + 7_000);
+    const stop = stoppedSession(w, s);
+    const asked: string[] = [];
+    w.setLink((executorId, action) => (asked.push(`${executorId} ${action}`), { ok: true }));
+    // 간격(5000ms)은 정지의 발행 시각(NOW + 1000)부터 센다.
+    w.setClock(NOW + 5_999);
     expect(outcomes(await tick(w))).toEqual([
       { requestId: s.requestId, runId: s.runId, action: "session_start", outcome: "withheld", reason: "stop_recorded" },
-      { requestId: stopId, runId: s.runId, action: "session_stop", outcome: "withheld", reason: "session_run" },
+      { requestId: stop.stopId, runId: s.runId, action: "session_stop", outcome: "held", lastAt: NOW + 1_000 },
     ]);
-    expect([w.log, w.sent.length]).toEqual([[], 0]);
+    w.setClock(NOW + 6_000);
+    expect(outcomes(await tick(w))).toEqual([
+      { requestId: s.requestId, runId: s.runId, action: "session_start", outcome: "withheld", reason: "stop_recorded" },
+      { requestId: stop.stopId, runId: s.runId, action: "session_stop", outcome: "resent", executorId: s.executorId, sealedAt: NOW + 6_000, at: NOW + 6_000 },
+    ]);
+    expect(w.sent).toHaveLength(1);
+    expectSameRequest(stop.first, w.sent[0] as Envelope);
+    // 취소·정지는 다시 봉하는 때의 시각으로 봉한다(envelopes.md).
+    expect((w.sent[0] as Envelope).header.issued_at).toBe(NOW + 6_000);
+    expect(asked).toEqual([`${s.executorId} session_stop`]);
+    // 넘긴 마지막 송신 시각부터 간격이 지나야 다시 낸다.
+    w.setClock(NOW + 10_999);
+    expect(outcomes(await tick(w, [{ requestId: stop.stopId, at: NOW + 6_000 }])).at(-1)).toEqual({ requestId: stop.stopId, runId: s.runId, action: "session_stop", outcome: "held", lastAt: NOW + 6_000 });
+    // 시한이 없다: 정지는 다음 세대의 인수로 끝날 때까지 쓸모가 있어, 발행 뒤 한참 지나도 다시 낸다.
+    w.setClock(NOW + 3_600_000);
+    expect(outcomes(await tick(w, [{ requestId: stop.stopId, at: NOW + 6_000 }])).at(-1)).toMatchObject({ requestId: stop.stopId, outcome: "resent" });
+  });
+
+  test("session_stop은 연결이 없으면 봉하지도 싣지도 않는다(no_connection)", async () => {
+    const w = world();
+    const s = startedSession(w);
+    const stop = stoppedSession(w, s);
+    w.setLink(() => ({ ok: false, reason: "no_connection" }));
+    w.setClock(NOW + 6_000);
+    expect(outcomes(await tick(w)).at(-1)).toEqual({ requestId: stop.stopId, runId: s.runId, action: "session_stop", outcome: "withheld", reason: "no_connection" });
+    expect(w.sent).toEqual([]);
+  });
+
+  test("정지 뒤 모른다고 옮긴(unknown_running) 세션 실행의 session_stop도 다시 낸다(그 실행의 출구는 정지와 다음 세대의 인수다)", async () => {
+    const w = world();
+    const s = startedSession(w);
+    const stop = stoppedSession(w, s);
+    // 정지를 적으면 stopping이 되고, 그 뒤 끊김이 unknown_running으로 옮긴다.
+    must(w.ledger.markLostFor({ executorId: s.executorId, now: NOW + 1_500 }));
+    expect((w.ledger.getRun(s.runId) as { value: { state: string } }).value.state).toBe("unknown_running");
+    w.setClock(NOW + 6_000);
+    expect(outcomes(await tick(w)).at(-1)).toEqual({ requestId: stop.stopId, runId: s.runId, action: "session_stop", outcome: "resent", executorId: s.executorId, sealedAt: NOW + 6_000, at: NOW + 6_000 });
+    expectSameRequest(stop.first, w.sent[0] as Envelope);
+  });
+
+  test("멈춤: 그 session_stop을 가리키는 접수 영수증을 장부가 받으면 다시 내지 않는다", async () => {
+    const w = world();
+    const s = startedSession(w);
+    const stop = stoppedSession(w, s);
+    must(
+      w.ledger.applyReceipt(
+        { action: "receipt_accepted", instruction: "session_stop", receiptId: id(), runId: s.runId, instructionRequestId: stop.stopId, bodyDigest: digest("stop-accepted"), now: NOW + 2_000 },
+        { sender: s.executorId, runGeneration: stop.runGeneration },
+      ),
+    );
+    w.setClock(NOW + 6_000);
+    expect(outcomes(await tick(w))).toEqual([]);
+    expect(w.sent).toEqual([]);
   });
 
   test("접수가 닫히면 세션 시작을 다시 내지 않는다(intake_closed)", async () => {
