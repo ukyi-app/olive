@@ -6,7 +6,18 @@ import { generateKeyPairSync, getRandomValues } from "node:crypto";
 import { type Envelope, parsePrincipal, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import type { SendOutcome } from "../../../src/supervisor/dispatch/ports.ts";
-import { rotationBoundaryAt, SESSION_START_UNREACHED_MS, type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
+import { limits } from "../../../src/contract/v1/index.ts";
+import { SESSION_START_TIMING } from "../../../src/session/config.ts";
+import {
+  rotationBoundaryAt,
+  SESSION_ACCEPTED_START_MS,
+  SESSION_ACCEPTED_STOP_AFTER_MS,
+  SESSION_EXECUTOR_START_WAIT,
+  SESSION_START_UNREACHED_MS,
+  type SessionLoopPolicy,
+  type SessionLoopPorts,
+  sessionTick,
+} from "../../../src/supervisor/dispatch/session-loop.ts";
 import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, session, takeoverInput, tempPath } from "../../ledger/helpers.ts";
 
 const keys = generateKeyPairSync("ed25519");
@@ -469,4 +480,119 @@ test("깨짐 보고: 정지를 적지 못하면 보고를 마치지 않고 남�
   expect(pendingBroken(w)).toEqual([reportId]);
   (w.ports as { random: unknown }).random = random;
   expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "broken_report", outcome: "stop_sent" }], settles: [{ reportId, outcome: "settled" }] });
+});
+
+// 접수됐지만 시작되지 않은 세션 실행의 시한. 기대 시각은 세션 실행기의 상한(src/session/config.ts SESSION_START_TIMING)과 계약의
+// 전달 상한, 봉투 시한(session_start 발행 + 수명 + 시계 차이 안에서만 접수된다)에서 정한다.
+const startRequestOf = (w: World, runId: string) => {
+  const read = w.ledger.unansweredInstructions();
+  if (!read.known) throw new Error("미응답 지시를 읽지 못함");
+  return read.value.instructions.find((i) => i.runId === runId && i.action === "session_start")!.requestId;
+};
+const senderOf = (w: World, runId: string) => ({ sender: SESSION_EXECUTOR, runGeneration: (w.ledger.getRun(runId) as { value: { runGeneration: number } }).value.runGeneration });
+
+// NOW에 session_start를 내고, 실행기의 접수 영수증을 장부가 at에 받은 세션 실행. 시작 지시의 요청 ID도 돌려준다(접수 뒤에는 미응답 목록에서 빠진다).
+async function acceptedSession(w: World, at: number) {
+  ruleCheck(w);
+  expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "sent" } });
+  const runId = sessionRuns(w)[0]!.runId;
+  const requestId = startRequestOf(w, runId);
+  must(w.ledger.applyReceipt({ action: "receipt_accepted", instruction: "session_start", receiptId: id(), runId, instructionRequestId: requestId, bodyDigest: digest(`acc:${runId}`), now: at }, senderOf(w, runId)));
+  return { runId, requestId };
+}
+
+const started = (w: World, runId: string, requestId: string, at: number) =>
+  w.ledger.applyReceipt({ action: "receipt_started", receiptId: id(), runId, instructionRequestId: requestId, bodyDigest: digest(`started:${runId}`), now: at }, senderOf(w, runId));
+
+test("접수 뒤 시한: 세션 실행기의 상한 사본이 원본과 같고, 접수부터의 시한은 30초 + 120초 + 전달 10초 + 여유 20초 = 180초다", () => {
+  expect(SESSION_EXECUTOR_START_WAIT).toEqual(SESSION_START_TIMING);
+  expect(SESSION_ACCEPTED_START_MS).toBe(SESSION_START_TIMING.credentialWaitMs + SESSION_START_TIMING.bodyStartWaitMs + limits.DELIVERY_MAX_MS + 20_000);
+  expect(SESSION_ACCEPTED_START_MS).toBe(180_000);
+  // 발행 시각에서 재는 때는 가장 늦은 접수(봉투 시한 30초 + 시계 차이 1초)에서도 180초 뒤다.
+  expect(SESSION_START_UNREACHED_MS).toBe(limits.MESSAGE_TTL_MS + limits.CLOCK_SKEW_MS);
+  expect(SESSION_ACCEPTED_STOP_AFTER_MS).toBe(31_000 + 180_000);
+});
+
+test("접수 뒤 시한: 가장 늦게 접수한 세션도 접수 + 180초 전에는 기다리고, 그때 session_stop(session_broken) 하나를 적는다", async () => {
+  const w = world();
+  const acceptedAt = NOW + SESSION_START_UNREACHED_MS;
+  const { runId } = await acceptedSession(w, acceptedAt);
+  w.setTime(acceptedAt + 180_000 - 1);
+  expect(await w.tick()).toEqual({ kind: "idle", reason: "session_live", runId });
+  w.setTime(acceptedAt + 180_000);
+  expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "accepted_not_started", runId, outcome: "stop_sent" }], settles: [] });
+  expect(stateOf(w, runId)).toBe("stopping");
+  expect(stopReasons(w)).toEqual([[runId, "session_broken"]]);
+  expect(w.ledger.liveSession()).toEqual({ known: true, value: null });
+  // 한 실행에 정지는 하나다.
+  w.setTime(acceptedAt + 180_000 + 60_000);
+  expect(await w.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+  expect(instructions(w).filter((i) => i.action === "session_stop")).toEqual([{ run_id: runId, action: "session_stop", reason: "session_broken" }]);
+});
+
+test("접수 뒤 시한의 근거는 session_start 발행 시각(instructions.issued_at)이다: 일찍 받은 접수 영수증도 같은 때에 정지한다", async () => {
+  const w = world();
+  const { runId } = await acceptedSession(w, NOW + 1);
+  w.setTime(NOW + SESSION_ACCEPTED_STOP_AFTER_MS - 1);
+  expect(await w.tick()).toEqual({ kind: "idle", reason: "session_live", runId });
+  w.setTime(NOW + SESSION_ACCEPTED_STOP_AFTER_MS);
+  expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "accepted_not_started", runId, outcome: "stop_sent" }] });
+});
+
+test("접수 뒤 시한: 감독이 다시 떠도 장부에서 같은 때를 계산하고, 정지를 적은 뒤의 재시작은 다시 적지 않는다", async () => {
+  const path = tempPath();
+  const before = world(path);
+  const { runId } = await acceptedSession(before, NOW + 1_000);
+  before.ledger.close();
+  const after = world(path);
+  after.setTime(NOW + SESSION_ACCEPTED_STOP_AFTER_MS - 1);
+  expect(await after.tick()).toEqual({ kind: "idle", reason: "session_live", runId });
+  after.ledger.close();
+  const again = world(path);
+  again.setTime(NOW + SESSION_ACCEPTED_STOP_AFTER_MS);
+  expect(await again.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "accepted_not_started", runId, outcome: "stop_sent" }] });
+  again.ledger.close();
+  const later = world(path);
+  later.setTime(NOW + SESSION_ACCEPTED_STOP_AFTER_MS + 60 * 60_000);
+  expect(await later.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+  expect(later.sent).toEqual([]);
+  expect(instructions(later).filter((i) => i.action === "session_stop")).toEqual([{ run_id: runId, action: "session_stop", reason: "session_broken" }]);
+});
+
+test("접수 뒤 시한: 시한 전에 시작 영수증이 오면 running이 되어 정지하지 않는다", async () => {
+  const w = world();
+  const { runId, requestId } = await acceptedSession(w, NOW + 1_000);
+  must(started(w, runId, requestId, NOW + SESSION_ACCEPTED_STOP_AFTER_MS - 1));
+  w.setTime(NOW + SESSION_ACCEPTED_STOP_AFTER_MS);
+  expect(await w.tick()).toEqual({ kind: "idle", reason: "session_live", runId });
+  expect(stateOf(w, runId)).toBe("running");
+  expect(stopReasons(w)).toEqual([]);
+});
+
+test("접수 뒤 시한: 정지를 적은 뒤 늦게 온 시작 영수증은 받아 적기만 하고 stopping을 되돌리지 않으며, 다음 세대의 인수로 풀린다", async () => {
+  const w = world();
+  const { runId, requestId } = await acceptedSession(w, NOW + 1_000);
+  w.setTime(NOW + SESSION_ACCEPTED_STOP_AFTER_MS);
+  expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "accepted_not_started", runId, outcome: "stop_sent" }] });
+  w.setTime(NOW + SESSION_ACCEPTED_STOP_AFTER_MS + 1);
+  expect(started(w, runId, requestId, NOW + SESSION_ACCEPTED_STOP_AFTER_MS + 1)).toMatchObject({ ok: true });
+  const run = (w.ledger.getRun(runId) as { value: { state: string; startedReceiptId: string | null } }).value;
+  expect([run.state, run.startedReceiptId !== null]).toEqual(["stopping", true]);
+  expect(w.ledger.liveSession()).toEqual({ known: true, value: null });
+  expect(await w.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+  expect(stopReasons(w)).toEqual([[runId, "session_broken"]]);
+  handover(w, runId);
+  expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "sent", generation: 2 } });
+  expect(stateOf(w, runId)).toBe("finalized");
+});
+
+test("접수 뒤 시한: 세션 대상이 없으면(정책 null) 시한이 지난 실행이 있어도 아무것도 적지 않는다", async () => {
+  const w = world();
+  const { runId } = await acceptedSession(w, NOW + 1_000);
+  const late = NOW + SESSION_ACCEPTED_STOP_AFTER_MS + 60_000;
+  w.setTime(late);
+  expect(await sessionTick(w.ports, null, late)).toEqual({ kind: "not_run", reason: "no_session_target" });
+  expect(stateOf(w, runId)).toBe("preparing");
+  expect(instructions(w).filter((i) => i.action === "session_stop")).toEqual([]);
+  expect(w.sent.filter((e) => e.header.action === "session_stop")).toEqual([]);
 });
