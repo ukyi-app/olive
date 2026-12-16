@@ -98,6 +98,14 @@ bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단�
 - **표본.** `contracts/fixtures/v2/frontdoor/accept/`와 `reject/`(통과 66, 거절 135). `bun run fixtures:v2`로 다시 만든다. v1 생성기(`bun run fixtures`)와 따로이고 v1 폴더에는 쓰지 않는다. 개인 키를 남기지 않는 것과 늘 전부 다시 만드는 것은 v1 표본과 같다.
 - **내용 벡터.** `contracts/fixtures/v2/content/`에 비서명 바이트 벡터 둘(B-F05 입력 자료 `b-f05-input-v1.json`, B-F04 답 글 내용 `b-f04-reply-v1.json`, 규칙은 `v2.md`). 봉투 표본이 아니라 위 수에 들지 않고 `fixtures:v2`가 만들지 않는다. 다른 구현은 바이트 그대로 복사해 대조한다.
 
+## 계약 `olive-control/v3` 세션 입출력 (후보)
+
+감독과 세션 실행기 사이에서 세션에 입력 한 건을 넣고 모델의 도구 호출·답을 나르는 동작 다섯(`session_input`, `session_input_withdraw`, `receipt_input`, `tool_call`, `tool_result`)이다. 코드는 `src/contract/session-io/`이고 다른 코드는 `index.ts`만 import한다. 요약은 `src/contract/session-io.md`.
+
+- **후보다.** 관리자 결정 N1 전에 추천안(새 판 + 서명 메타 + 값 틀)을 가정해 둔 것이다. 판 이름 `olive-control/v3`은 관리자가 정할 값이고 `limits.ts`의 `CONTRACT` 한 곳에 있다. 이 판으로 실제 연결을 켜지 않는다. 후보인 동안은 main에 있어도 고칠 수 있고(v2와 같은 규칙), 후보 표시를 떼면 v1의 판 규칙이 같다.
+- **v1 위에 동작만 더한다.** 인사·맞춤·세션 지시·영수증·`ack`는 v1 그대로이고 같은 연결에 두 판의 봉투가 섞인다. 받는 쪽은 머리의 `contract`로 검증기를 고른다(서로 상대 판의 봉투를 `contract_mismatch`로 거절). 인사로 판을 고르지 않는다: v1 `hello`에 칸을 더하면 v1이 바뀐다. 이 판의 동작은 방향 표에서 감독과 세션 실행기 사이로만 정해져 있어 작업자 실행기 연결은 그대로다.
+- **원문은 봉투에 없다.** 입력 원문·도구 인자·도구 결과는 같은 연결의 값 틀(`src/transport/framing.md`의 `0x02`)로 오고, 서명된 메타는 식별자·digest·길이·만료만 싣는다(D-232, D-95와 같은 꼴). 값 상한은 65,536바이트(B-F05 입력 자료의 상한)다.
+
 ## 폴더
 
 ```text
