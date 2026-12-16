@@ -21,7 +21,7 @@
 //    닫기(연결 하나 닫기)는 발급 깃발과 박자 유효 문을 함께 본다(서버는 발급 깃발을 모른다). 박자 여섯은
 //    장부에 쓰기 직전(마지막 외부 호출 뒤의 같은 동기 구간)에 박자 유효 문을 다시 본다(beatValid 포트).
 import type { KeyObject } from "node:crypto";
-import { executorName, parsePrincipal, type Role } from "../../contract/v1/index.ts";
+import { executorName, parsePrincipal } from "../../contract/v1/index.ts";
 import type { Envelope, SealInput } from "../../contract/v2/index.ts";
 import {
   type InputRecord,
@@ -57,7 +57,7 @@ import { recoveryPorts } from "../frontdoor/recovery.ts";
 import type { ConnectionSettings } from "../transport/connections.ts";
 import { createFrontDoorReceiver, type FrontDoorReceiver } from "../transport/frontdoor-socket.ts";
 import { frontDoorPairProblem } from "../transport/tls-server.ts";
-import { RegistryState, type RegistrySettings } from "../transport/registry.ts";
+import { type ExecutorSlot, RegistryState, type RegistrySettings } from "../transport/registry.ts";
 import type { ConnectionServer, ConnectionServerOptions, Delivered, StartResult } from "../transport/server.ts";
 import { type AnswerLines, type AnswerNote, createAnswerEvidenceBook, createAnswerLines } from "./answers.ts";
 import { registrationsFrom } from "./assign-policy.ts";
@@ -346,7 +346,7 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 // 등록표 문서의 활성 행을 실행기 이름으로. 적용(RegistryState.apply)이 받아들인 같은 바이트에서만 부른다.
 function activeExecutors(content: Uint8Array): string[] {
-  const doc = JSON.parse(UTF8.decode(content)) as { executors: { role: Role; instance: string; storage: string; active: boolean }[] };
+  const doc = JSON.parse(UTF8.decode(content)) as { executors: { role: ExecutorSlot; instance: string; storage: string; active: boolean }[] };
   return doc.executors.filter((row) => row.active === true).map((row) => executorName(row.role, row.instance, row.storage));
 }
 
