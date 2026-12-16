@@ -10,7 +10,7 @@ const code = async (file: string) =>
     .filter((line) => !line.trimStart().startsWith("//"))
     .join("\n");
 
-// 실행기가 읽는 본문 칸. 지시(task_start·task_cancel·run_renew·result_finalize·status_query·ack)와 자기가 낸 영수증·보고의 칸뿐이다.
+// 실행기가 읽는 본문 칸. 지시(task_start·task_cancel·run_renew·result_finalize·status_query·ack·session_start·session_stop)와 자기가 낸 영수증·보고의 칸뿐이다.
 const READABLE = new Set([
   // 지시의 칸
   "run_id",
@@ -24,6 +24,9 @@ const READABLE = new Set([
   "ids",
   "outcome",
   "result_digest",
+  "generation_marker_digest",
+  "rule_check_id",
+  "takeover_receipt_id",
   // 자기가 낸 영수증·보고의 칸(재전송 대조, 정리 사실, 성공 확정의 결과 대조, 종료 값 대조)
   "instruction",
   "receipt_id",
@@ -32,6 +35,8 @@ const READABLE = new Set([
   "cleaned_at",
   "result",
   "exit",
+  "restarted_marker_digest",
+  "new_generation_marker_digest",
 ]);
 
 function bodyReads(source: string): string[] {
@@ -148,7 +153,7 @@ const SESSION_ENTRY = "src/main/session-executor.ts";
 
 test("정적: 세션 실행기 코드와 진입점은 프로세스를 띄우지 않고 듣지 않으며, 환경은 진입점 한 곳에서만 읽는다", async () => {
   const sessionFiles = await list("src/session/**/*.ts");
-  expect(sessionFiles).toEqual(["src/session/config.ts", "src/session/generation.ts", "src/session/peer.ts", "src/session/runtime.ts", "src/session/store.ts"]);
+  expect(sessionFiles).toEqual(["src/session/config.ts", "src/session/generation.ts", "src/session/peer.ts", "src/session/runtime.ts", "src/session/start.ts", "src/session/store.ts"]);
   for (const file of [...sessionFiles, SESSION_ENTRY]) {
     const source = await code(file);
     expect(SPAWNS.test(source), file).toBe(false);

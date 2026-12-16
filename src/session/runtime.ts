@@ -11,12 +11,14 @@
 //
 // - 실행기가 감독에 먼저 붙는다(D-55). 듣는 곳이 없다.
 // - 다시 붙기 정책은 작업자 실행기와 같은 값(설정의 reconnect, 간격 최대 15초, D-197)이고 소켓(src/executor/socket.ts)이 집행한다.
-// - 자격 값 틀은 받지 않는다: 받은 값은 그 자리에서 0으로 채워 버린다(아래 refuseCredentials).
+// - 본체 포트(deps.bodyPort)가 있으면 session_start를 처리하고(src/session/start.ts) 자격 값 틀을 그 처리의 문을 거쳐 우편함에 넣는다.
+//   없으면 session_start는 기록만 하고 받은 자격 값은 그 자리에서 0으로 채워 버린다(아래 refuseCredentials).
 // - 연결 뒤 지시 처리(Connection.receive)가 던지거나, 소켓이 받는 처리의 실패·타이머 고장을 알리면 89로 끝나 컨테이너 재시작에 맡긴다.
 // - 끝낼 때 소켓 stop()을 상한(stopWaitMs) 안에서 기다린 뒤 TLS 클라이언트를 닫는다.
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { ExecutorLink } from "../executor/link.ts";
 import { EXECUTOR_EXIT, PUBLIC_KEY_PEM } from "../executor/runtime.ts";
+import { createCredentialInbox } from "../executor/credential-inbox.ts";
 import { createExecutorSocket, type ExecutorSocket, type SocketEvent } from "../executor/socket.ts";
 import { GENERATION_MARKER } from "../executor/store.ts";
 import type { TlsClient, TlsClientOptions } from "../transport/tls-client.ts";
@@ -24,6 +26,7 @@ import type { RawTlsMaterial } from "../transport/tls-policy.ts";
 import type { SessionSettings } from "./config.ts";
 import { markerDigest, settleGeneration } from "./generation.ts";
 import { SessionPeer } from "./peer.ts";
+import type { BodyPort } from "./start.ts";
 import type { SessionStore } from "./store.ts";
 
 // 종료 코드. 작업자 실행기와 같은 뜻의 코드는 EXECUTOR_EXIT에서 그대로 가져온다(사본 없음). 세션 전용은 70·71이다:
@@ -60,6 +63,8 @@ export interface SessionDeps {
   log(line: string): void;
   // 시험이 기동 차례를 보는 자리.
   onStep?(step: SessionStartStep): void;
+  // 본체를 띄우는 포트. 없으면 session_start를 처리하지 않는다.
+  readonly bodyPort?: BodyPort;
 }
 
 export interface RunningSession {
@@ -183,6 +188,8 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
   if (stop?.aborted) return stopped("generation");
   // peer가 부르는 끝내기. shutdown은 아래에서 정해진다. 부른 자리(지시 처리) 밖의 마이크로태스크에서 끝낸다.
   let requestExit: (code: number, reason: string) => void = () => {};
+  // 우편함이 읽는 지금 연결의 번호. link는 아래에서 만든다(우편함은 offer·take 안에서만 읽는다).
+  let currentEpoch: () => number | null = () => null;
 
   step("peer");
   let peer: SessionPeer;
@@ -201,6 +208,16 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
       onAcked: (ids) => {
         if (missingReport !== null && ids.includes(missingReport)) requestExit(SESSION_EXIT.rule_missing, "rule_missing");
       },
+      ...(deps.bodyPort === undefined
+        ? {}
+        : {
+            start: {
+              bodyPort: deps.bodyPort,
+              credentials: createCredentialInbox({ epoch: () => currentEpoch() }),
+              timing: { credentialWaitMs: settings.timing.credentialWaitMs, bodyStartWaitMs: settings.timing.bodyStartWaitMs },
+              setTimer: deps.setTimer,
+            },
+          }),
     });
   } catch (error) {
     return fail("peer", SESSION_EXIT.startup_audit, error);
@@ -208,6 +225,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
 
   step("link");
   const link = new ExecutorLink(peer, { now: deps.wallNow });
+  currentEpoch = () => link.epoch();
 
   step("tls");
   let client: Pick<TlsClient, "connect" | "close">;
@@ -240,6 +258,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
         // 다음 tick은 ending을 보고 돌지 않는다
       }
       deps.log(`세션 실행기를 멈춘다(${reason}), 코드 ${code}`);
+      peer.starter?.abort();
       if (socket !== undefined) {
         let cancel: () => void = () => {};
         let stopping: Promise<"done" | "lapsed">;
@@ -308,7 +327,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
   const created = createExecutorSocket({
     client,
     link: guardedLink,
-    inbox: refuseCredentials,
+    inbox: peer.starter?.sink ?? refuseCredentials,
     policy: settings.reconnect,
     receive: settings.receive,
     timer: socketTimer,

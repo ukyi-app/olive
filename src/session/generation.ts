@@ -92,7 +92,8 @@ export async function settleGeneration(store: SessionStore, input: GenerationInp
   if (settled.outcome === "rule_missing") return { kind: "rule_missing", reportId: settled.report_id! };
 
   if (!store.tookOverIn(digest)) {
-    const target = store.runs().find((run) => run.takeover_receipt_id === null);
+    // 인수 대상은 정지를 받은 실행이다. 접수만 한 실행은 감독이 정지를 적은 뒤에 인수한다(장부가 session_stop 없는 인수를 쓰지 않는다).
+    const target = store.runs().find((run) => run.takeover_receipt_id === null && run.stops.length > 0);
     if (target !== undefined) {
       const at = checkTime(store, input.now);
       const events: NewSessionEvent[] = [];

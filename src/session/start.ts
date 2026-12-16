@@ -1,0 +1,296 @@
+// session_start 처리(세션 실행기 쪽 2.3): 대조 → 접수 기록과 receipt_accepted → 같은 연결의 자격 값 → 본체 띄우기(BodyPort)
+// → receipt_started 또는 report_session_broken.
+//
+// - 한 세대에 세션 실행은 하나다. 접수는 지금 세대의 표식·규칙 확인·인수·revision이 모두 맞고, 그 실행과 지금 세대에 정지가 없을 때만 한다.
+//   맞지 않으면 영수증 없이 기록 한 줄만 남긴다(작업자 실행기의 verifyContext와 같은 태도).
+// - 같은 요청 ID·같은 본문의 재수신은 앞서 낸 접수 영수증을 다시 보내고 두 번째로 띄우지 않는다.
+// - 자격 값은 접수를 적은 그 연결에서, 접수한 실행의 값만 받는다. 접수 전에 온 값, 다른 실행·다른 연결의 값, 지문이 바이트와 맞지 않는
+//   값은 0으로 채워 버린다. 값은 메모리에만 있고 저장소·로그에 쓰지 않는다. 띄우든 띄우지 않든 끝나면 0으로 채운다.
+// - 처리는 지시 처리(handle)와 따로 돈다: 자격·본체를 기다리는 동안에도 같은 연결의 session_stop을 처리해야 한다.
+// - 띄우지 못하면(자격 기다림 상한, 연결이 바뀜, 지문 틀림, 본체 실패·상한) report_session_broken(main_exited)을 내고 스스로 끝나지 않는다.
+//   감독의 session_stop(session_broken)이 전체 재시작으로 정리한다(D-52).
+import { randomUUID } from "node:crypto";
+import type { Bodies, Header } from "../contract/v1/index.ts";
+import type { CredentialInbox } from "../executor/credential-inbox.ts";
+import { credentialMatches } from "../executor/profile.ts";
+import type { DecodedCredential } from "../transport/framing.ts";
+import type { NewSessionEvent, SessionEvent, SessionRun, SessionStore } from "./store.ts";
+
+// 본체를 띄우는 포트. 실제 구현(hc core·중계·본체 init·Claude)은 뒤 조각이다.
+// launch는 자격 값을 본체에 넘기고 Claude가 첫 입력을 받을 수 있게 된 뒤 started로 풀린다. 값 배열의 소유는 부른 쪽에 남는다:
+// 포트는 돌아오기 전에 쓸 것을 쓰고 참조를 남기지 않는다. 부른 쪽은 돌아온 뒤(또는 상한·중단 때) 그 배열을 0으로 채운다.
+// failed의 reason은 이름만 싣는다(값·화면을 싣지 않는다).
+export type BodyLaunch = { readonly kind: "started" } | { readonly kind: "failed"; readonly reason: string };
+export interface BodyPort {
+  launch(input: { readonly runId: string; readonly credential: Uint8Array; readonly signal: AbortSignal }): Promise<BodyLaunch>;
+}
+
+export interface StartTiming {
+  // 접수 영수증을 낸 뒤 자격 값을 기다리는 상한.
+  readonly credentialWaitMs: number;
+  // 본체 launch의 상한.
+  readonly bodyStartWaitMs: number;
+}
+
+export interface SessionStarterOptions {
+  readonly store: SessionStore;
+  readonly markerDigest: string;
+  readonly policyRevision: string;
+  readonly profileRevision: string;
+  readonly bodyPort: BodyPort;
+  readonly credentials: CredentialInbox;
+  readonly timing: StartTiming;
+  readonly setTimer: (ms: number, fire: () => void) => () => void;
+  readonly now: () => number;
+  readonly log: (line: string) => void;
+  // 지금 맞춘 연결의 번호(없으면 null).
+  readonly epoch: () => number | null;
+  // 사건을 봉해 감독에 싣는다(peer의 송신 한 자리). epoch가 있으면 그 연결이 지금 연결일 때만 싣는다.
+  readonly send: (event: SessionEvent, epoch: number | null) => void;
+}
+
+// 접수하지 않은 이유. 모두 영수증 없이 기록 한 줄이다.
+export type StartRefusal =
+  | "request_conflict"
+  | "run_known"
+  | "stop_recorded"
+  | "stopping"
+  | "busy"
+  | "marker_mismatch"
+  | "rule_check_unknown"
+  | "takeover_unknown"
+  | "revision_mismatch"
+  | "connection_changed"
+  | "unsaved";
+
+// 접수한 실행이 어떻게 끝났는가. started 밖은 aborted(정지·멈춤이 끊음)만 보고가 없다.
+export type StartEnd =
+  | "started"
+  | "aborted"
+  | "credential_timeout"
+  | "credential_closed"
+  | "credential_mismatch"
+  | "body_failed"
+  | "body_timeout";
+
+interface Active {
+  readonly runId: string;
+  readonly epoch: number;
+  readonly controller: AbortController;
+  // 접수를 적었다. 이때부터 그 실행의 자격 값을 받는다.
+  accepted: boolean;
+}
+
+type Wait<T> = { readonly kind: "done"; readonly value: T } | { readonly kind: "lapsed" } | { readonly kind: "aborted" };
+
+export class SessionStarter {
+  private active: Active | undefined;
+  // 처리 중인 실행 하나의 끝. 시험이 기다린다.
+  private work: Promise<StartEnd | null> = Promise.resolve(null);
+
+  constructor(private readonly options: SessionStarterOptions) {}
+
+  // 소켓이 맞춘 지금 연결에서 받은 자격 값 틀. 접수를 적은 실행의 값이 아니면 우편함에 넣지 않고 0으로 채워 버린다.
+  readonly sink = {
+    offer: (epoch: number, credential: DecodedCredential) => {
+      const active = this.active;
+      if (active === undefined || !active.accepted || active.runId !== credential.runId || active.epoch !== epoch) {
+        credential.value.fill(0);
+        return "discarded" as const;
+      }
+      return this.options.credentials.offer(epoch, credential);
+    },
+    dropEpoch: (epoch: number) => this.options.credentials.dropEpoch(epoch),
+  };
+
+  settled(): Promise<StartEnd | null> {
+    return this.work;
+  }
+
+  // 정지·멈춤: 기다리던 자격·본체를 끊는다. 받아 둔 값은 우편함과 끝의 finally가 0으로 채운다.
+  abort(): void {
+    this.active?.controller.abort();
+  }
+
+  // 쥔 세션 실행(인사의 runs): 지금 세대에 접수했고 정지를 받지 않은 실행.
+  held(): SessionRun[] {
+    return this.options.store.runs().filter((run) => run.start?.marker_digest === this.options.markerDigest && run.stops.length === 0);
+  }
+
+  async handle(header: Header, body: Bodies["session_start"], epoch: number): Promise<void> {
+    const { store, log } = this.options;
+    const runId = body.run_id;
+    const known = store.run(runId);
+    if (known?.start != null && known.start.request_id === header.request_id) {
+      if (known.start.digest !== header.body_digest) return this.refuse("request_conflict", header);
+      const receipt = store.event(known.start.receipt_id);
+      if (receipt !== undefined) this.options.send(receipt, epoch);
+      log(`같은 session_start를 다시 받았다(요청 ${header.request_id}). 같은 접수 영수증을 다시 내고 다시 띄우지 않는다`);
+      return;
+    }
+    const refusal = this.refusal(body, known, epoch);
+    if (refusal !== null) return this.refuse(refusal, header);
+    // 첫 await 전에 자리를 잡는다. 같은 때 온 다른 시작이 함께 지나가지 않는다.
+    const active: Active = { runId, epoch, controller: new AbortController(), accepted: false };
+    this.active = active;
+    const receiptId = randomUUID();
+    const event: NewSessionEvent = {
+      id: receiptId,
+      action: "receipt_accepted",
+      run_id: runId,
+      run_generation: header.run_generation,
+      body: { receipt_id: receiptId, run_id: runId, instruction_request_id: header.request_id, instruction: "session_start" },
+    };
+    const start = {
+      request_id: header.request_id,
+      digest: header.body_digest,
+      marker_digest: this.options.markerDigest,
+      credential_digest: body.credential.digest,
+      receipt_id: receiptId,
+      started_receipt_id: null,
+      broken_report_id: null,
+    };
+    const saved = await store.commit((doc) => ({
+      doc: { ...doc, runs: [...doc.runs, { run_id: runId, run_generation: header.run_generation, stops: [], takeover_receipt_id: null, start }] },
+      events: [event],
+    }));
+    if (!saved) {
+      this.active = undefined;
+      return this.refuse("unsaved", header);
+    }
+    active.accepted = true;
+    const written = store.event(receiptId);
+    if (written !== undefined) this.options.send(written, epoch);
+    log(`session_start를 접수했다(요청 ${header.request_id})`);
+    this.work = this.proceed(active, body.credential.digest)
+      .then(
+        (end) => this.finish(active, end),
+        () => this.finish(active, "body_failed"),
+      )
+      .catch(() => null);
+  }
+
+  private refusal(body: Bodies["session_start"], known: SessionRun | undefined, epoch: number): StartRefusal | null {
+    const { store, markerDigest } = this.options;
+    if (known?.start != null) return "run_known";
+    if (known !== undefined) return "stop_recorded";
+    if (store.runs().some((run) => run.stops.some((stop) => stop.marker_digest === markerDigest))) return "stopping";
+    if (this.active !== undefined || this.held().length > 0) return "busy";
+    if (body.generation_marker_digest !== markerDigest) return "marker_mismatch";
+    const check = store.event(body.rule_check_id);
+    if (check?.action !== "report_rule_check" || check.body.outcome !== "rule_present" || check.body.restarted_marker_digest !== markerDigest) {
+      return "rule_check_unknown";
+    }
+    if (body.takeover_receipt_id !== null) {
+      const takeover = store.event(body.takeover_receipt_id);
+      if (takeover?.action !== "receipt_session_takeover" || takeover.body.new_generation_marker_digest !== markerDigest) return "takeover_unknown";
+    }
+    if (body.profile_revision !== this.options.profileRevision || body.policy_revision !== this.options.policyRevision) return "revision_mismatch";
+    if (this.options.epoch() !== epoch) return "connection_changed";
+    return null;
+  }
+
+  private refuse(refusal: StartRefusal, header: Header): void {
+    this.options.log(`session_start를 접수하지 않는다(${refusal}, 요청 ${header.request_id})`);
+  }
+
+  // 띄우기 직전의 확인: 끊김(정지·멈춤), 그 실행·지금 세대의 정지.
+  private blocked(active: Active): boolean {
+    if (active.controller.signal.aborted) return true;
+    const { store, markerDigest } = this.options;
+    return store.runs().some((run) => run.stops.some((stop) => run.run_id === active.runId || stop.marker_digest === markerDigest));
+  }
+
+  private async proceed(active: Active, digest: string): Promise<StartEnd> {
+    const { credentials, timing, bodyPort } = this.options;
+    let value: Uint8Array | null = null;
+    try {
+      // 접수를 적는 사이 연결이 바뀌었으면 그 실행의 값은 받지 않는다(감독은 접수 영수증이 온 연결로 값을 보낸다).
+      if (this.options.epoch() !== active.epoch) return "credential_closed";
+      const got = await this.bounded(timing.credentialWaitMs, active, (signal) => credentials.take(active.runId, digest, signal));
+      if (got.kind === "aborted") return "aborted";
+      if (got.kind === "lapsed") return "credential_timeout";
+      value = got.value;
+      if (value === null) return active.controller.signal.aborted ? "aborted" : "credential_closed";
+      if (!credentialMatches(value, digest)) return "credential_mismatch";
+      if (this.blocked(active)) return "aborted";
+      const credential = value;
+      const launched = await this.bounded(timing.bodyStartWaitMs, active, (signal) => bodyPort.launch({ runId: active.runId, credential, signal }));
+      if (launched.kind === "aborted") return "aborted";
+      if (launched.kind === "lapsed") return "body_timeout";
+      if (launched.value.kind === "failed") {
+        this.options.log(`본체를 띄우지 못했다(${launched.value.reason})`);
+        return "body_failed";
+      }
+      return this.blocked(active) ? "aborted" : "started";
+    } finally {
+      value?.fill(0);
+      try {
+        credentials.forget(active.runId);
+      } catch {
+        // 우편함의 실패가 끝을 막지 않는다
+      }
+    }
+  }
+
+  // 상한과 실행의 끊김 안에서 기다린다. 상한·끊김이면 그 기다림에 넘긴 신호를 끊는다.
+  // 함정: 다 된 기다림의 신호는 끊지 않는다. 우편함은 take의 신호가 끊기면 내준 값을 0으로 채운다(아직 대조하기 전의 값이다).
+  private async bounded<T>(ms: number, active: Active, work: (signal: AbortSignal) => Promise<T>): Promise<Wait<T>> {
+    const inner = new AbortController();
+    const parent = active.controller.signal;
+    let cancel: () => void = () => {};
+    let onAbort: () => void = () => {};
+    const stopped = new Promise<Wait<T>>((resolve) => {
+      onAbort = () => resolve({ kind: "aborted" });
+      parent.addEventListener("abort", onAbort, { once: true });
+      cancel = this.options.setTimer(ms, () => resolve({ kind: "lapsed" }));
+    });
+    let outcome: Wait<T> = { kind: "aborted" };
+    try {
+      if (parent.aborted) return outcome;
+      outcome = await Promise.race([work(inner.signal).then((value) => ({ kind: "done" as const, value })), stopped]);
+      return outcome;
+    } finally {
+      if (outcome.kind !== "done") inner.abort();
+      cancel();
+      parent.removeEventListener("abort", onAbort);
+    }
+  }
+
+  // 끝을 적고 보낸다. started면 receipt_started, 그 밖(aborted 빼고)은 report_session_broken(main_exited)이다.
+  private async finish(active: Active, end: StartEnd): Promise<StartEnd> {
+    if (this.active === active) this.active = undefined;
+    const { store, log, now } = this.options;
+    const run = store.run(active.runId);
+    if (end === "aborted" || run?.start == null) {
+      log(`세션 실행 ${active.runId}의 띄우기를 멈췄다(${end})`);
+      return end;
+    }
+    const id = randomUUID();
+    const event: NewSessionEvent =
+      end === "started"
+        ? {
+            id,
+            action: "receipt_started",
+            run_id: active.runId,
+            run_generation: run.run_generation,
+            body: { receipt_id: id, run_id: active.runId, instruction_request_id: run.start.request_id, started_at: now() },
+          }
+        : {
+            id,
+            action: "report_session_broken",
+            run_id: active.runId,
+            run_generation: run.run_generation,
+            body: { report_id: id, run_id: active.runId, cause: "main_exited", generation_marker_digest: this.options.markerDigest, observed_at: now() },
+          };
+    const field = end === "started" ? "started_receipt_id" : "broken_report_id";
+    const saved = await store.commit((doc) => ({
+      doc: { ...doc, runs: doc.runs.map((r) => (r.run_id === active.runId && r.start !== null ? { ...r, start: { ...r.start, [field]: id } } : r)) },
+      events: [event],
+    }));
+    const written = saved ? store.event(id) : undefined;
+    if (written !== undefined) this.options.send(written, null);
+    log(`세션 실행 ${active.runId}: ${end === "started" ? "본체가 떴다" : `띄우지 못했다(${end})`}${saved ? "" : ", 기록을 적지 못했다"}`);
+    return end;
+  }
+}
