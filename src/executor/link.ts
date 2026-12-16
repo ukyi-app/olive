@@ -18,8 +18,8 @@
 // - 맞춘 연결에서 서명이 맞는 세대 불일치가 오면 연결을 닫는다. 다시 맞추는 것은 새 연결에서다.
 // - 장부 전체를 설명할 수 없거나 지금의 점유·보류가 hello의 상한을 넘으면 세대만 적고 hello 없이 닫는다. 완전한 목록인 것처럼 인사하지 않는다.
 import { randomBytes } from "node:crypto";
-import { type Envelope, limits, type PendingStopSync, verifyEnvelope } from "../contract/v1/index.ts";
-import type { Outlet, WorkerExecutor } from "./worker.ts";
+import { type Envelope, limits, type PendingStopSync, type Verified, type VerifyContext, verifyEnvelope } from "../contract/v1/index.ts";
+import type { Outlet } from "./worker.ts";
 
 // 제때 받은 맞춤 답의 세대 저장을 기다리는 로컬 상한. 답을 받는 경계(25초)와는 다른 운영 값이다.
 const ADOPT_WAIT_MS = limits.STOP_SYNC_WAIT_MS;
@@ -28,6 +28,29 @@ const ADOPT_WAIT_MS = limits.STOP_SYNC_WAIT_MS;
 export interface Transport {
   send(envelope: Envelope): void;
   close(): void;
+}
+
+// 연결 하나의 순서에서 link가 실행기에게 묻는 것. 작업자 실행기(worker.ts)와 세션 실행기(src/session/peer.ts)가 구현한다.
+// link는 이 메서드만 부르므로 맞춤·인사·재전송의 차례는 두 실행기가 같다.
+export interface LinkPeer {
+  // link를 송신처로 건다. link 생성자가 한 번 부른다.
+  attach(outlet: Outlet): void;
+  // 이 연결의 challenge를 담은 stop_sync_request 봉투.
+  syncRequest(challenge: string): Envelope;
+  // 받은 봉투를 검증할 맥락. pending은 맞춤 답을 기다릴 때의 challenge이고, 맞춘 뒤에는 null이다.
+  verifyContext(pending: PendingStopSync | null): VerifyContext;
+  // 맞춤 답의 세대를 적는다. 파일·메모리가 모두 그 세대가 되었을 때만 true다.
+  syncTo(generation: number): Promise<boolean>;
+  // 맞춤의 세대 저장이 상한 안에 끝나지 않았다(link가 연결을 닫는다).
+  adoptionStalled(): void;
+  // true면 세대만 적고 hello 없이 연결을 닫는다(완전한 목록인 것처럼 인사하지 않는다).
+  helloWithheld(): boolean;
+  // 맞춤 뒤 첫 메시지.
+  hello(): Envelope;
+  // 받음 확인을 못 받은 영수증·보고를 다시 보낸다. hello 바로 뒤에 부른다.
+  resendUnacked(): void;
+  // 맞춘 연결에서 검증을 통과한 봉투 하나. epoch는 그 봉투를 받은 연결이다.
+  handle(verified: Verified, epoch: number): Promise<void>;
 }
 
 export interface LinkOptions {
@@ -47,12 +70,12 @@ export class ExecutorLink implements Outlet {
   private readonly challenge: () => string;
 
   constructor(
-    readonly worker: WorkerExecutor,
+    readonly peer: LinkPeer,
     options: LinkOptions = {},
   ) {
     this.now = options.now ?? Date.now;
     this.challenge = options.challenge ?? (() => randomBytes(16).toString("hex"));
-    worker.attach(this);
+    peer.attach(this);
   }
 
   // 인증된 연결이 새로 열렸을 때 부른다. 앞 연결의 대기값은 여기서 버린다.
@@ -88,7 +111,7 @@ export class ExecutorLink implements Outlet {
     this.current?.close();
   }
 
-  // 진입점(runtime.ts의 startExecutor)이 tickMs마다 부른다
+  // 조립(runtime.ts의 startExecutor, src/session/runtime.ts의 startSessionExecutor)이 tickMs마다 부른다
   // (test/executor/runtime.test.ts의 "tick: link.tick과 worker.tick을 tickMs마다 한 번씩 부르고, 멈춘 뒤에는 부르지 않는다").
   // 맞춤 기한이 된 연결과 세대 저장이 멈춘 연결을 닫는다.
   tick(): void {
@@ -118,7 +141,7 @@ export class Connection {
   begin(challenge: string): void {
     if (this.requested) return;
     this.requested = true;
-    const request = this.link.worker.syncRequest(challenge);
+    const request = this.link.peer.syncRequest(challenge);
     // sentAt은 실제로 싣는 순간의 시각이다. 봉투의 발급 시각이나 다른 요청의 시각을 다시 쓰지 않는다.
     const sentAt = this.now();
     try {
@@ -144,7 +167,7 @@ export class Connection {
     if (this.state !== "adopting" || this.adoptingSince === null) return;
     const elapsed = this.now() - this.adoptingSince;
     if (elapsed >= 0 && elapsed < ADOPT_WAIT_MS) return;
-    this.link.worker.adoptionStalled();
+    this.link.peer.adoptionStalled();
     this.close();
   }
 
@@ -164,13 +187,13 @@ export class Connection {
   async receive(raw: unknown): Promise<void> {
     this.expireIfDue();
     if (!this.link.isCurrent(this)) return;
-    const worker = this.link.worker;
+    const peer = this.link.peer;
     // 맞춘 세대를 적는 동안은 아무것도 처리하지 않는다(다른 답도, 일반 지시도).
     if (this.state === "adopting") return;
     if (this.state === "syncing") {
       const pending = this.pendingSync;
       if (actionOf(raw) !== "stop_sync_reply" || pending === null) return;
-      const result = await verifyEnvelope(raw, worker.verifyContext(pending));
+      const result = await verifyEnvelope(raw, peer.verifyContext(pending));
       // 검증(nonce I/O)에서 돌아온 시점에 다시 본다: 이 연결이 지금 연결이고, 같은 대기값을 아직 아무 답도 차지하지 않았고, 기한 안이다.
       if (!this.link.isCurrent(this) || this.state !== "syncing" || this.pendingSync !== pending) return;
       const waited = this.now() - pending.sentAt;
@@ -179,26 +202,26 @@ export class Connection {
       this.pendingSync = null;
       this.state = "adopting";
       this.adoptingSince = this.now();
-      const saved = await worker.syncTo(result.header.stop_generation);
+      const saved = await peer.syncTo(result.header.stop_generation);
       if (!this.link.isCurrent(this) || this.state !== "adopting") return;
       // 저장이 상한을 넘겨 끝났으면 tick이 보기 전이어도 그 사실만으로 닫는다.
       this.expireIfDue();
       if (this.state !== "adopting") return;
       this.adoptingSince = null;
       // 적지 못했으면 이 연결로는 일하지 않는다. 다시 맞추는 것은 새 연결에서다.
-      if (!saved || worker.helloWithheld()) return this.close();
+      if (!saved || peer.helloWithheld()) return this.close();
       this.state = "synced";
-      this.transmit(worker.hello());
-      worker.resendUnacked();
+      this.transmit(peer.hello());
+      peer.resendUnacked();
       return;
     }
     if (actionOf(raw) === "stop_sync_reply") return;
-    const result = await verifyEnvelope(raw, worker.verifyContext(null));
+    const result = await verifyEnvelope(raw, peer.verifyContext(null));
     if (!this.link.isCurrent(this) || this.state !== "synced") return;
     if (!result.ok) {
       if (result.reason === "stop_generation_mismatch") this.close();
       return;
     }
-    await worker.handle(result, this.epoch);
+    await peer.handle(result, this.epoch);
   }
 }

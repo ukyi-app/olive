@@ -34,6 +34,7 @@ import {
 } from "../contract/v1/index.ts";
 import type { ProcessCleanup } from "./containment.ts";
 import { bunLauncher, type Launcher, type LaunchOutcome } from "./launcher.ts";
+import type { LinkPeer } from "./link.ts";
 import {
   assertLaunchSafe,
   type CredentialSource,
@@ -165,7 +166,7 @@ function mentions(root: unknown, secret: string): boolean {
   return false;
 }
 
-export class WorkerExecutor {
+export class WorkerExecutor implements LinkPeer {
   readonly name: string;
   readonly profile: RoleProfile;
   private outlet: Outlet = { epoch: () => null, send: () => {}, drop: () => {}, dropCurrent: () => {} };

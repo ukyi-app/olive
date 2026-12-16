@@ -220,7 +220,7 @@ export const REVISION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 // 감독 공개 키 파일은 공개 형식 PEM(SubjectPublicKeyInfo) 한 덩이만 받는다. createPublicKey는 개인 키나 인증서에서도
 // 공개 부분을 꺼내므로, 그 꼴로 잘못 넣은 파일도 기동하게 된다.
-const PUBLIC_KEY_PEM = /^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----\r?\n?$/;
+export const PUBLIC_KEY_PEM = /^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----\r?\n?$/;
 
 // worker가 원격에 넘기는 실행마다의 출력 상한(start의 output_bytes). 프로필 검사(LINK_PROBE)도 이 값으로 start를 인코딩한다.
 // 링크가 받는 최댓값(OUTPUT_MAX_BYTES, 6자리)으로 재면 실제 start(5자리)에는 실리는 경계 프로필을 거절한다.

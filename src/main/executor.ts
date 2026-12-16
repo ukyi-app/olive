@@ -34,7 +34,7 @@ export const EXECUTOR_ENV = [
 
 // 운영 숫자의 임시값. socket.md가 기본값을 두지 않은 정책을 여기서 정한다. 실측 뒤 바꾼다.
 // 응답 상한은 대리의 집행 여유와 함께 reply-wait.ts에서만 바꾼다(대리는 이 설정을 받지 않는다). worker와 원격에 이 하나를 함께 넘긴다.
-const TIMING: ExecutorSettings["timing"] = {
+export const TIMING: ExecutorSettings["timing"] = {
   replyWaitMs: REPLY_WAIT_MS,
   helloWaitMs: 30_000,
   helloPollMs: 50,
@@ -48,8 +48,8 @@ const TIMING: ExecutorSettings["timing"] = {
 };
 // 흔들림은 기준값에서 덜어 내므로(socket.ts) 간격은 최대 15초(이 값에서 12~15초)다. 이 값이 감독의 2단계 앞 기다림(25초, boot.ts의
 // PEER_WAIT_MS)보다 짧아야, 다시 뜬 감독의 그 기다림 안에 살아 있는 실행기가 붙는다(D-197). 맞춤 전에는 간격이 1초로 되돌지 않으므로(socket.ts) 감독이 뜨는 동안 간격은 이 값까지 자란다.
-const RECONNECT: ExecutorSettings["reconnect"] = { initialDelayMs: 1_000, maxDelayMs: 15_000, multiplier: 2, jitterRatio: 0.2 };
-const RECEIVE: ExecutorSettings["receive"] = { maxQueuedBytes: 1_048_576 };
+export const RECONNECT: ExecutorSettings["reconnect"] = { initialDelayMs: 1_000, maxDelayMs: 15_000, multiplier: 2, jitterRatio: 0.2 };
+export const RECEIVE: ExecutorSettings["receive"] = { maxQueuedBytes: 1_048_576 };
 // 대리 소켓 파일의 권한. 경로 유닉스 소켓에 붙으려면 그 파일의 쓰기 권한이 있어야 한다. D-103으로 역할 컨테이너(uid·gid 10002)는
 // 제어(65532)와 그룹을 나누지 않으므로(fsGroup 없음) 기타(other)에 읽기·쓰기를 준다. 역할 컨테이너 안의 무엇이든 붙을 수 있는 것은
 // 그룹으로 열어도 같다(대리와 역할 프로그램이 같은 uid). 두 번째 연결은 원격이 잠근다. bind 때는 umask로 소유자만 열어 두고 듣기 뒤에 이 값으로 연다.
@@ -68,7 +68,15 @@ const isIpv4 = (host: string) => {
 // 감독 인증서의 DNS SAN(SNI로도 보낸다). RFC 1123 호스트 이름의 꼴이다. 이 꼴이 아니면 감독 인증서의 DNS SAN과 같을 수 없어
 // TLS 상대 확인에서 매번 거절된다. 함정: 대문자를 막지 않는다. TLS 정책(tls-policy.ts)은 설정 문자열을 인증서 SAN과 글자 그대로 견주므로
 // 대문자가 섞인 SAN의 인증서에는 같은 대문자 설정이 맞는다. 값은 바꾸지 않고(소문자로 접지 않고) 그대로 넘긴다.
-const DNS_NAME = /^(?=.{1,253}$)[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?)*$/i;
+export const DNS_NAME = /^(?=.{1,253}$)[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?)*$/i;
+// 감독 주소 IPv4:port 하나. IPv6 리터럴과 이름은 받지 않는다. 꼴이 틀리면 null이다. 세션 실행기 설정(src/session/config.ts)도 이 규칙을 쓴다.
+export function supervisorAddress(value: string): { readonly address: string; readonly port: number } | null {
+  const addr = /^([^:\s]+):(\d{1,5})$/.exec(value);
+  const port = addr === null ? 0 : Number(addr[2]);
+  if (addr === null || !isIpv4(addr[1]!) || port < 1 || port > 65_535) return null;
+  return { address: addr[1]!, port };
+}
+
 // 인스턴스 이름은 실행기 이름(executor/<역할>/<인스턴스>/<저장소 ID>)의 한 칸이다. 저장소 ID 자리에 꼴이 맞는 자리값을 넣고 계약의 규칙(parsePrincipal)으로 본다.
 // 저장소를 만들기 전에 거른다: worker가 이름을 만들 때 걸리면 그 전에 저장소 ID가 이미 생긴다.
 const instanceOk = (role: Role, instance: string) => parsePrincipal(`executor/${role}/${instance}/0`)?.kind === "worker_executor";
@@ -85,10 +93,8 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
   if (!isRole(role)) return invalid("OLIVE_ROLE");
   if (!instanceOk(role, value("OLIVE_INSTANCE"))) return invalid("OLIVE_INSTANCE");
   if (!REVISION.test(value("OLIVE_POLICY_REVISION"))) return invalid("OLIVE_POLICY_REVISION");
-  // 주소는 IPv4:port 하나다. IPv6 리터럴과 이름은 받지 않는다.
-  const addr = /^([^:\s]+):(\d{1,5})$/.exec(value("OLIVE_SUPERVISOR_ADDR"));
-  const port = addr === null ? 0 : Number(addr[2]);
-  if (addr === null || !isIpv4(addr[1]!) || port < 1 || port > 65_535) return invalid("OLIVE_SUPERVISOR_ADDR");
+  const addr = supervisorAddress(value("OLIVE_SUPERVISOR_ADDR"));
+  if (addr === null) return invalid("OLIVE_SUPERVISOR_ADDR");
   if (!DNS_NAME.test(value("OLIVE_SUPERVISOR_SERVER_NAME"))) return invalid("OLIVE_SUPERVISOR_SERVER_NAME");
   if (parseIdentityUri(value("OLIVE_SUPERVISOR_URI"))?.kind !== "supervisor") return invalid("OLIVE_SUPERVISOR_URI");
   // 파드 교체의 증거(D-155). 꼴이 틀린 값이 정리 의도에 적히면 다음 기동의 저장소 열기가 그 기록을 store_corrupt(83)로 거절하므로 여기서 거른다.
@@ -104,7 +110,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       role,
       instance: value("OLIVE_INSTANCE"),
       policyRevision: value("OLIVE_POLICY_REVISION"),
-      supervisor: { address: addr[1]!, port, serverName: value("OLIVE_SUPERVISOR_SERVER_NAME"), uri: value("OLIVE_SUPERVISOR_URI") },
+      supervisor: { address: addr.address, port: addr.port, serverName: value("OLIVE_SUPERVISOR_SERVER_NAME"), uri: value("OLIVE_SUPERVISOR_URI") },
       storeDir: value("OLIVE_STORE_DIR"),
       agentSocket: value("OLIVE_AGENT_SOCKET"),
       podUid: value("OLIVE_POD_UID"),
