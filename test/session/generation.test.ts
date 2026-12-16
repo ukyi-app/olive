@@ -89,6 +89,7 @@ test("세대: 정지를 받은 실행이 둘이어도 한 세대에는 인수 �
     run_generation: generation,
     stops: [{ request_id: randomUUID(), digest: digest(runId), reason: "session_broken" as const, receipt_id: randomUUID(), marker_digest: digest(m2) }],
     takeover_receipt_id: null,
+    start: null,
   });
   expect(await store.commit((doc) => ({ doc: { ...doc, runs: [stop(r1, 2), stop(r2, 5)] } }))).toBe(true);
   // 정지를 받은 세대 그대로면 재시작이 아직 없었다.
@@ -162,6 +163,7 @@ async function stoppedInPod(m1: string, m2: string, now = 1_800_000_000_000) {
     run_generation: 4,
     stops: [{ request_id: randomUUID(), digest: digest(runId), reason: "daily_rotation" as const, receipt_id: randomUUID(), marker_digest: digest(m2) }],
     takeover_receipt_id: null,
+    start: null,
   };
   expect(await store.commit((doc) => ({ doc: { ...doc, runs: [run] } }))).toBe(true);
   return { dir, runId };
@@ -223,7 +225,7 @@ test("세대: 표식이 바뀌지 않았으면 rule_present도 인수도 내지 
   const { store } = await settle(missingDir, n1);
   const runId = randomUUID();
   const stop = { request_id: randomUUID(), digest: digest(runId), reason: "session_broken" as const, receipt_id: randomUUID(), marker_digest: digest(marker()) };
-  expect(await store.commit((doc) => ({ doc: { ...doc, runs: [{ run_id: runId, run_generation: 1, stops: [stop], takeover_receipt_id: null }] } }))).toBe(true);
+  expect(await store.commit((doc) => ({ doc: { ...doc, runs: [{ run_id: runId, run_generation: 1, stops: [stop], takeover_receipt_id: null, start: null }] } }))).toBe(true);
   const later = await settle(missingDir, marker());
   expect(later.verdict.kind).toBe("rule_missing");
   expect(later.store.outboxAll().map((e) => e.action)).toEqual(["report_rule_check"]);
@@ -242,4 +244,32 @@ test("세대: 규칙 확인의 시각은 앞서 낸 확인보다 늘 늦다(뒤�
   expect(parseReceiptSessionTakeover(takeover.body, "body").taken_over_at).toBe(T + 1);
   const max = Math.max(...times3);
   expect(times3.filter((t) => t === max)).toHaveLength(1);
+});
+
+test("세대: 접수만 하고 정지를 받지 않은 실행은 다음 세대가 인수하지 않는다. 그 실행이 정지를 받은 뒤의 세대가 인수한다", async () => {
+  const dir = scratch("olive-session-gen-");
+  const [m1, m2, m3, m4] = [marker(), marker(), marker(), marker()];
+  await settle(dir, m1);
+  const { store } = await settle(dir, m2);
+  const runId = randomUUID();
+  const start = {
+    request_id: randomUUID(),
+    digest: digest("start"),
+    marker_digest: digest(m2),
+    credential_digest: digest("credential"),
+    receipt_id: randomUUID(),
+    started_receipt_id: null,
+    broken_report_id: null,
+  };
+  expect(await store.commit((doc) => ({ doc: { ...doc, runs: [{ run_id: runId, run_generation: 4, stops: [], takeover_receipt_id: null, start }] } }))).toBe(true);
+  // 파드가 다시 떴다(새 표식): 정지가 없는 실행이라 인수 영수증이 없다(장부는 session_stop 없는 앞 실행의 인수로 시작하지 않는다).
+  const next = await settle(dir, m3);
+  expect(next.verdict).toEqual({ kind: "ready" });
+  expect(next.store.outboxAll().filter((e) => e.action === "receipt_session_takeover")).toHaveLength(0);
+  // 감독이 그 실행에 정지를 적어 보냈다(I7과 같은 길). 정지를 받은 세대(m3) 다음 세대가 인수한다.
+  const stop = { request_id: randomUUID(), digest: digest("stop"), reason: "session_broken" as const, receipt_id: randomUUID(), marker_digest: digest(m3) };
+  expect(await next.store.commit((doc) => ({ doc: { ...doc, runs: doc.runs.map((run) => ({ ...run, stops: [stop] })) } }))).toBe(true);
+  const after = await settle(dir, m4);
+  const takeovers = after.store.outboxAll().filter((e) => e.action === "receipt_session_takeover");
+  expect(takeovers.map((e) => parseReceiptSessionTakeover(e.body, "body").previous_run_id)).toEqual([runId]);
 });

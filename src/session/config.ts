@@ -2,7 +2,7 @@
 // 작업자 실행기와 함께 바뀌어야 하는 규칙(감독 주소·이름의 꼴, revision 꼴, 재접속·수신 정책, 시각 값)은 src/main/executor.ts와
 // src/executor/runtime.ts에서 가져온다. 사본을 두지 않는다.
 import { isAbsolute, join } from "node:path";
-import { parsePrincipal } from "../contract/v1/index.ts";
+import { limits, parsePrincipal } from "../contract/v1/index.ts";
 import { REVISION, type ExecutorSettings, type SupervisorTarget } from "../executor/runtime.ts";
 import { POD_UID } from "../executor/store.ts";
 import { GENERATION_TARGET } from "../main/agent-install.ts";
@@ -34,6 +34,12 @@ export interface SessionFiles {
   readonly trustBundle: string;
 }
 
+// session_start 뒤의 기다림 상한(src/session/start.ts).
+// - 자격: 감독은 접수 영수증을 받은 그 연결로 값을 보낸다. 영수증의 전달과 값 틀의 전달이 각각 DELIVERY_MAX_MS(10초) 안이고,
+//   감독의 처리 여유 10초(기본값, 관리자 미확정)를 더한다.
+// - 본체: 자격을 넘긴 뒤 Claude가 첫 입력을 받을 수 있게 되기까지(설계 2.3의 8, 기본값, 관리자 미확정. 실측은 본체 조각).
+export const SESSION_START_TIMING = { credentialWaitMs: 2 * limits.DELIVERY_MAX_MS + 10_000, bodyStartWaitMs: 120_000 } as const;
+
 export interface SessionSettings {
   readonly instance: string;
   readonly policyRevision: string;
@@ -46,7 +52,7 @@ export interface SessionSettings {
   // init이 쓴 세대 표식의 경로. 작업자 실행기와 같은 상수다(agent-install.ts의 GENERATION_TARGET).
   readonly generationMarker: string;
   readonly files: SessionFiles;
-  readonly timing: Pick<ExecutorSettings["timing"], "tickMs" | "stopWaitMs">;
+  readonly timing: Pick<ExecutorSettings["timing"], "tickMs" | "stopWaitMs"> & { readonly credentialWaitMs: number; readonly bodyStartWaitMs: number };
   readonly reconnect: ExecutorSettings["reconnect"];
   readonly receive: ExecutorSettings["receive"];
 }
@@ -94,7 +100,7 @@ export function sessionSettingsFromEnv(env: Readonly<Record<string, string | und
         privateKey: join(tlsDir, "tls.key"),
         trustBundle: join(trustDir, "ca-bundle.pem"),
       },
-      timing: { tickMs: TIMING.tickMs, stopWaitMs: TIMING.stopWaitMs },
+      timing: { tickMs: TIMING.tickMs, stopWaitMs: TIMING.stopWaitMs, ...SESSION_START_TIMING },
       reconnect: RECONNECT,
       receive: RECEIVE,
     },
