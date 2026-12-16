@@ -320,16 +320,18 @@ describe("보장 1: 판정은 시간으로 한다", () => {
     expect(state(w.ledger, s.runId)).toBe("running");
   });
 
-  test("작업자 실행기 주체로 읽히지 않는 연결 행은 표 전체를 모름으로 두고, 기억의 이름도 같은 꼴이어야 한다", () => {
+  test("작업자·세션 실행기 주체로 읽히지 않는 연결 행은 표 전체를 모름으로 두고, 기억의 이름은 작업자 실행기여야 한다", () => {
     const w = world();
     const s = running(w);
     w.setLinked([WORKER_EXECUTOR]);
     const seen = ran(tick(w, []));
     expect(seen.watch).toEqual([{ executorId: WORKER_EXECUTOR, absentSince: null }]);
     // 실제로는 인정된 채인데 포트의 답만 주체가 아닌 이름 한 행이다. 그것을 A가 없다는 증거로 쓰지 않는다.
+    // 세션 실행기 행이 함께 있어도 같다: 건너뛰는 것은 세션 실행기 주체로 읽히는 이름뿐이다.
     const original = w.ports.connections;
-    for (const executorId of [" ", SESSION_EXECUTOR, "executor/diagnosis/0", "supervisor"]) {
-      (w.ports as { connections: unknown }).connections = { occupancy: () => [{ executorId, coverage: "full", runs: [] }] };
+    for (const executorId of [" ", "executor/diagnosis/0", "executor/session/0", "supervisor"]) {
+      const names = [SESSION_EXECUTOR, executorId];
+      (w.ports as { connections: unknown }).connections = { occupancy: () => names.map((name) => ({ executorId: name, coverage: "full", runs: [] })) };
       w.setClock(NOW + 1);
       expect(tick(w, [...seen.watch])).toEqual({ kind: "not_run", reason: "links_unknown" });
       w.setClock(NOW + 1 + JUDGE + 1);
@@ -341,6 +343,55 @@ describe("보장 1: 판정은 시간으로 한다", () => {
     }
     expect(w.calls).toEqual([]);
     expect(state(w.ledger, s.runId)).toBe("running");
+  });
+
+  test("세션 실행기 행이 섞인 연결 표에서도 작업자 실행기의 끊김을 판정하고, 세션 실행기는 not_worker로 두며 기억에 담지 않는다", () => {
+    const w = world();
+    const live = running(w);
+    const sessionRun = must(w.ledger.admitRun(session())).run.runId;
+    w.ledger.close();
+    const raw = new Database(w.path);
+    // 세션 시작(startSession)은 규칙 확인·인수 증거를 갖춰야 해서, 이 시험은 진행 중 세션 실행을 파일을 직접 고쳐 만든다.
+    raw.query("UPDATE runs SET state = 'preparing' WHERE run_id = ?").run(sessionRun);
+    raw.close();
+    w.ledger = ready(open(w.path, { clock: () => NOW }));
+    const ledger = w.ledger;
+    w.wrap({ listRuns: () => ledger.listRuns(), markLostFor: (input) => ledger.markLostFor(input) });
+
+    w.setLinked([WORKER_EXECUTOR, SESSION_EXECUTOR]);
+    const seen = ran(tick(w, []));
+    expect(seen.executors).toEqual([
+      { executorId: WORKER_EXECUTOR, outcome: "linked" },
+      { executorId: SESSION_EXECUTOR, outcome: "not_worker" },
+    ]);
+    // 세션 실행기 이름이 기억에 들어가면 다음 박자가 input_malformed로 멈춘다.
+    expect(seen.watch).toEqual([{ executorId: WORKER_EXECUTOR, absentSince: null }]);
+
+    // 세션 실행기만 남은 표: 작업자 실행기의 없음을 세기 시작한다.
+    w.setLinked([SESSION_EXECUTOR]);
+    w.setClock(NOW + 1);
+    const gone = ran(tick(w, [...seen.watch]));
+    expect(gone.executors).toEqual([
+      { executorId: WORKER_EXECUTOR, outcome: "within_judge", absentSince: NOW + 1 },
+      { executorId: SESSION_EXECUTOR, outcome: "not_worker" },
+    ]);
+    expect(gone.watch).toEqual([{ executorId: WORKER_EXECUTOR, absentSince: NOW + 1 }]);
+
+    w.setClock(NOW + 1 + JUDGE + 1);
+    const judged = ran(tick(w, [...gone.watch]));
+    expect(judged.executors.map((e) => [e.executorId, e.outcome])).toEqual([
+      [WORKER_EXECUTOR, "moved"],
+      [SESSION_EXECUTOR, "not_worker"],
+    ]);
+    expect(state(ledger, live.runId)).toBe("unknown_running");
+
+    // 세션 실행기의 연결이 사라져 판정 시간을 넘겨도 세션 실행은 옮기지 않는다.
+    w.setLinked([]);
+    w.setClock(NOW + 2 * (JUDGE + 2));
+    const later = ran(tick(w, [...judged.watch]));
+    expect(later.executors).toEqual([{ executorId: SESSION_EXECUTOR, outcome: "not_worker" }]);
+    expect(w.calls).toEqual([WORKER_EXECUTOR]);
+    expect(state(ledger, sessionRun)).toBe("preparing");
   });
 });
 

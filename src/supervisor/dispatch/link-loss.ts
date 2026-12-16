@@ -113,6 +113,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 const isRefusal = (value: unknown): value is LedgerRefusal => (LEDGER_REFUSALS as readonly unknown[]).includes(value);
 const isState = (value: unknown): value is LostRun["before"] => (LEDGER_RUN_STATES as readonly unknown[]).includes(value);
 const isWorkerName = (value: unknown): value is string => parsePrincipal(value)?.kind === "worker_executor";
+const isSessionName = (value: unknown): boolean => parsePrincipal(value)?.kind === "session_executor";
 const LOST: LedgerRunState = "unknown_running";
 // markLostFor가 옮기는 상태(종료 확인이 없을 때). 장부는 #moveLost의 집합을 내보내지 않으므로 장부의 전이표에서
 // unknown_running으로 갈 수 있는 상태를 고른다(preparing·running·stopping: 그 집합과 같다). 이 박자는 작업자 실행기만 옮긴다.
@@ -180,7 +181,9 @@ function readGeneration(ports: LinkLossPorts): number | null {
 
 // 인정된 연결의 주체 이름. 세대를 모르거나 행의 꼴이 틀리면 null(모름): 그때 연결 표는 아무도 인정하지 않으므로 없음으로 읽으면 안 된다.
 // 연결 표는 조회 안에서 세대를 다시 읽고 모르면 빈 목록을 낸다. 그래서 표를 읽은 뒤 세대가 그대로인지 다시 본다.
-// 작업자 실행기 주체로 읽히지 않는 이름이 한 행이라도 있으면 표 전체를 모름으로 둔다(그 표를 다른 실행기가 없다는 증거로 쓰지 않는다).
+// 세션 실행기 주체의 행은 건너뛴다: 이 박자는 세션 실행기를 판정하지 않고(not_worker), 기억(watch)도 작업자 실행기 이름만 받는다.
+// 작업자·세션 실행기 주체 어느 쪽으로도 읽히지 않는 이름이 한 행이라도 있으면 표 전체를 모름으로 둔다(그 표를 다른 실행기가 없다는
+// 증거로 쓰지 않는다).
 function readLinked(ports: LinkLossPorts): Set<string> | null {
   try {
     const generation = readGeneration(ports);
@@ -191,6 +194,7 @@ function readLinked(ports: LinkLossPorts): Set<string> | null {
     for (const row of rows as unknown[]) {
       if (!isObject(row)) return null;
       const executorId: unknown = row.executorId;
+      if (isSessionName(executorId)) continue;
       if (!isWorkerName(executorId)) return null;
       linked.add(executorId);
     }
