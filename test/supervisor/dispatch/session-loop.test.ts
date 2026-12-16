@@ -6,7 +6,7 @@ import { generateKeyPairSync, getRandomValues } from "node:crypto";
 import { type Envelope, parsePrincipal, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import type { SendOutcome } from "../../../src/supervisor/dispatch/ports.ts";
-import { SESSION_START_UNREACHED_MS, type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
+import { rotationBoundaryAt, SESSION_START_UNREACHED_MS, type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, session, takeoverInput, tempPath } from "../../ledger/helpers.ts";
 
 const keys = generateKeyPairSync("ed25519");
@@ -310,4 +310,163 @@ test("같은 실행기의 대기 세션 실행이 둘이면 시작하지 않는�
   ruleCheck(w);
   expect(await w.tick()).toEqual({ kind: "held", reason: "queued_ambiguous" });
   expect(instructions(w)).toEqual([]);
+});
+
+// ---- 하루 교체와 깨짐 보고(D-52) ----
+// 기대 시각은 달력에서 정한다: 교체 기본값은 매일 04:00 Asia/Seoul(+09:00, 서머타임 없음)이고 진행 중인 턴에 최대 5분이다
+// (supervisor.md §6·§11). NOW는 2027-01-15 08:00 UTC = 17:00 KST이고, 그 뒤 첫 경계는 2027-01-16 04:00 KST = 2027-01-15 19:00 UTC다.
+const BOUNDARY = Date.UTC(2027, 0, 15, 19, 0, 0);
+const WAIT = 5 * 60_000;
+const DAY = 24 * 60 * 60_000;
+
+// 세션 실행기가 낼 접수·시작 영수증을 적어 그 세션 실행을 running으로 올린다.
+function makeRunning(w: World, runId: string, at: number) {
+  const read = w.ledger.unansweredInstructions();
+  if (!read.known) throw new Error("미응답 지시를 읽지 못함");
+  const requestId = read.value.instructions.find((i) => i.runId === runId && i.action === "session_start")!.requestId;
+  const sender = { sender: SESSION_EXECUTOR, runGeneration: (w.ledger.getRun(runId) as { value: { runGeneration: number } }).value.runGeneration };
+  must(w.ledger.applyReceipt({ action: "receipt_accepted", instruction: "session_start", receiptId: id(), runId, instructionRequestId: requestId, bodyDigest: digest(`acc:${runId}`), now: at }, sender));
+  must(w.ledger.applyReceipt({ action: "receipt_started", receiptId: id(), runId, instructionRequestId: requestId, bodyDigest: digest(`started:${runId}`), now: at }, sender));
+  expect(stateOf(w, runId)).toBe("running");
+}
+
+// 세션 실행기의 깨짐 보고를 영수증 처리기(receipts.ts)와 같은 쓰기로 적는다.
+function brokenReport(w: World, runId: string, at = NOW) {
+  const reportId = id();
+  const runGeneration = (w.ledger.getRun(runId) as { value: { runGeneration: number } }).value.runGeneration;
+  const signal = { kind: "session_broken" as const, cause: "main_exited" as const, markerDigest: digest(`marker:${runId}`), observedAt: at };
+  must(w.ledger.recordReport({ reportId, action: "report_session_broken", runId, bodyDigest: digest(`broken:${reportId}`), storedRef: null, resultDigest: null, signal, now: at }, { sender: SESSION_EXECUTOR, runGeneration }));
+  return reportId;
+}
+
+const pendingBroken = (w: World) => (w.ledger.pendingReports() as { value: { reportId: string; action: string }[] }).value.filter((r) => r.action === "report_session_broken").map((r) => r.reportId);
+const stopReasons = (w: World) => w.sent.filter((e) => e.header.action === "session_stop").map((e) => [(e.body as { run_id: string }).run_id, (e.body as { reason: string }).reason]);
+
+async function runningSession(w: World) {
+  ruleCheck(w);
+  expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "sent" } });
+  const runId = sessionRuns(w)[0]!.runId;
+  makeRunning(w, runId, NOW);
+  return runId;
+}
+
+test("교체 경계: 04:00 Asia/Seoul을 UTC 차이로 계산하고 서버의 로컬 시간대(TZ)와 무관하다", () => {
+  expect(new Date(NOW).toISOString()).toBe("2027-01-15T08:00:00.000Z");
+  const saved = process.env.TZ;
+  try {
+    for (const tz of ["UTC", "America/Los_Angeles", "Asia/Seoul", "Pacific/Kiritimati"]) {
+      process.env.TZ = tz;
+      expect([rotationBoundaryAt(NOW), rotationBoundaryAt(BOUNDARY - 1), rotationBoundaryAt(BOUNDARY), rotationBoundaryAt(BOUNDARY + DAY - 1)]).toEqual([
+        BOUNDARY - DAY,
+        BOUNDARY - DAY,
+        BOUNDARY,
+        BOUNDARY,
+      ]);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  }
+});
+
+test("하루 교체: 경계 전에 시작한 running 세션은 경계 + 5분에 session_stop(daily_rotation) 하나를 적고, 새 세션은 같은 날 다시 교체하지 않는다", async () => {
+  const w = world();
+  const first = await runningSession(w);
+  for (const at of [BOUNDARY - 1, BOUNDARY, BOUNDARY + WAIT - 1]) {
+    w.setTime(at);
+    expect(await w.tick()).toEqual({ kind: "idle", reason: "session_live", runId: first });
+  }
+  expect(stopReasons(w)).toEqual([]);
+  w.setTime(BOUNDARY + WAIT);
+  expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "daily_rotation", runId: first, outcome: "stop_sent" }], settles: [] });
+  expect(stopReasons(w)).toEqual([[first, "daily_rotation"]]);
+  expect(await w.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+  expect(instructions(w).filter((i) => i.action === "session_stop")).toEqual([{ run_id: first, action: "session_stop", reason: "daily_rotation" }]);
+  // 다음 세대: 경계 뒤에 시작한 세션은 그날 밤까지 교체하지 않고 다음 경계 + 5분에 교체한다.
+  handover(w, first);
+  expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "sent", generation: 2 } });
+  const second = sessionRuns(w).find((r) => r.state === "preparing")!.runId;
+  makeRunning(w, second, BOUNDARY + WAIT);
+  for (const at of [BOUNDARY + WAIT, BOUNDARY + 12 * 60 * 60_000, BOUNDARY + DAY + WAIT - 1]) {
+    w.setTime(at);
+    expect(await w.tick()).toEqual({ kind: "idle", reason: "session_live", runId: second });
+  }
+  w.setTime(BOUNDARY + DAY + WAIT);
+  expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "daily_rotation", runId: second, outcome: "stop_sent" }] });
+  expect(stopReasons(w)).toEqual([
+    [first, "daily_rotation"],
+    [second, "daily_rotation"],
+  ]);
+});
+
+test("하루 교체: 감독이 경계 동안 꺼져 있었어도 다시 뜬 감독이 장부에서 같은 판단을 하고, 정지를 적은 뒤의 재시작은 다시 적지 않는다", async () => {
+  const path = tempPath();
+  const before = world(path);
+  const first = await runningSession(before);
+  before.ledger.close();
+  const after = world(path);
+  after.setTime(BOUNDARY + 3 * 60 * 60_000);
+  expect(await after.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "daily_rotation", runId: first, outcome: "stop_sent" }] });
+  after.ledger.close();
+  const again = world(path);
+  again.setTime(BOUNDARY + 3 * 60 * 60_000 + 1);
+  expect(await again.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+  expect(again.sent).toEqual([]);
+  expect(instructions(again).filter((i) => i.action === "session_stop")).toEqual([{ run_id: first, action: "session_stop", reason: "daily_rotation" }]);
+});
+
+test("깨짐 보고: running 세션에 session_stop(session_broken)을 적고 그 뒤에 보고를 마친다. 감독 재시작 뒤에도 장부의 반영 전 보고로 같은 일을 한다", async () => {
+  const path = tempPath();
+  const before = world(path);
+  const first = await runningSession(before);
+  const reportId = brokenReport(before, first);
+  before.ledger.close();
+  const w = world(path);
+  expect(pendingBroken(w)).toEqual([reportId]);
+  expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "broken_report", runId: first, outcome: "stop_sent" }], settles: [{ reportId, outcome: "settled" }] });
+  expect(stopReasons(w)).toEqual([[first, "session_broken"]]);
+  expect(pendingBroken(w)).toEqual([]);
+  expect(await w.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+  expect(instructions(w).filter((i) => i.action === "session_stop")).toHaveLength(1);
+});
+
+test("깨짐 보고: 접수됐지만 시작되지 않은 preparing 세션도 정지한다", async () => {
+  const w = world();
+  ruleCheck(w);
+  await w.tick();
+  const run = sessionRuns(w)[0]!.runId;
+  const read = w.ledger.unansweredInstructions();
+  if (!read.known) throw new Error("미응답 지시를 읽지 못함");
+  const requestId = read.value.instructions.find((i) => i.runId === run && i.action === "session_start")!.requestId;
+  const generation = (w.ledger.getRun(run) as { value: { runGeneration: number } }).value.runGeneration;
+  must(w.ledger.applyReceipt({ action: "receipt_accepted", instruction: "session_start", receiptId: id(), runId: run, instructionRequestId: requestId, bodyDigest: digest("acc"), now: NOW }, { sender: SESSION_EXECUTOR, runGeneration: generation }));
+  expect(await w.tick()).toEqual({ kind: "idle", reason: "session_live", runId: run });
+  const reportId = brokenReport(w, run);
+  expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "broken_report", runId: run, outcome: "stop_sent" }], settles: [{ reportId, outcome: "settled" }] });
+  expect(stateOf(w, run)).toBe("stopping");
+});
+
+test("깨짐 보고: 이미 정지가 적힌 세션의 보고는 정지를 더 적지 않고 마치기만 한다", async () => {
+  const w = world();
+  const first = await runningSession(w);
+  w.setTime(BOUNDARY + WAIT);
+  expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "daily_rotation" }] });
+  const reportId = brokenReport(w, first, BOUNDARY + WAIT);
+  expect(await w.tick()).toEqual({ kind: "reports_settled", settles: [{ reportId, outcome: "settled" }] });
+  expect(pendingBroken(w)).toEqual([]);
+  expect(stopReasons(w)).toEqual([[first, "daily_rotation"]]);
+  expect(await w.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+});
+
+test("깨짐 보고: 정지를 적지 못하면 보고를 마치지 않고 남겨 다음 박자가 다시 정지한다", async () => {
+  const w = world();
+  const first = await runningSession(w);
+  const reportId = brokenReport(w, first);
+  // 난수를 못 얻으면 정지를 적지 못한다(stop_failed).
+  const random = w.ports.random;
+  (w.ports as { random: unknown }).random = { bytes: () => { throw new Error("난수 없음"); } };
+  expect(await w.tick()).toEqual({ kind: "stopped", stops: [{ cause: "broken_report", runId: first, outcome: "stop_failed", failure: "random_unavailable" }], settles: [] });
+  expect(pendingBroken(w)).toEqual([reportId]);
+  (w.ports as { random: unknown }).random = random;
+  expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "broken_report", outcome: "stop_sent" }], settles: [{ reportId, outcome: "settled" }] });
 });

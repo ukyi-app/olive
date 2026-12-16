@@ -445,6 +445,7 @@ const GATED_LINES = [
   "src/supervisor/dispatch/result-check.ts: import { callAfterGate, holdBeatValid } from \"./send-gate.ts\";",
   "src/supervisor/dispatch/send-gate.ts: const marking = callAfterGate(() => ({ receiver: mark?.receiver, fn: mark?.fn, args: [input] }), gate);",
   "src/supervisor/dispatch/session-loop.ts: const admitted = answerOf(callAfterGate(() => { const ledger = ports.ledger; return { receiver: ledger, fn: ledger.admitRun, args: [admitInput] }; }, () => beatValid(ports)));",
+  "src/supervisor/dispatch/session-loop.ts: const answer = answerOf(callAfterGate(() => { const ledger = ports.ledger; return { receiver: ledger, fn: ledger.settleReport, args: [input] }; }, () => beatValid(ports)));",
   "src/supervisor/dispatch/session-loop.ts: const call = callAfterGate(() => { const ledger = ports.ledger; return { receiver: ledger, fn: ledger.recordStopInstruction, args: [stopInput] }; }, () => beatValid(ports));",
   "src/supervisor/dispatch/session-loop.ts: const call = callAfterGate(() => { const ledger = ports.ledger; return { receiver: ledger, fn: ledger.startSession, args: [startInput] }; }, () => beatValid(ports));",
   "src/supervisor/dispatch/session-loop.ts: import { callAfterGate, holdBeatValid, sendInstruction } from \"./send-gate.ts\";"

@@ -111,7 +111,8 @@ export function registrationsFrom(content: Uint8Array, registry: RegistryState, 
 }
 
 // 세션 실행 줄의 기한(접수 시각부터). 장부의 시작 불가 판정(deadline_passed)에만 쓰이고 수명 박자는 세션 실행을 갱신·취소하지 않는다.
-// 하루 교체(A7)가 교체 시각을 정하기 전의 잠정 값이다. 대기 세션 실행이 이 시간을 넘기면 세션 박자가 닫고 다시 접수한다.
+// 대기 세션 실행이 이 시간을 넘기면 세션 박자가 닫고 다시 접수한다. running 세션의 수명이 아니다: 세션을 끝내는 때는 하루 교체
+// (session-loop.ts의 DAILY_ROTATION)가 정하고, 교체는 이 기한을 읽지 않는다. 값은 근거 없이 둔 것이다(관리자가 정한 값이 아니다).
 export const SESSION_RUN_DEADLINE_MS = 24 * 60 * 60 * 1000;
 
 // 세션 박자의 정책. 적용한 등록표의 활성 세션 실행기 행이 정확히 하나이고, 그 대상이 대상 표의 session 자리이며, 상태가 그 주체의 키를
