@@ -1,0 +1,260 @@
+// 세션 실행기의 지속 상태 저장소(파일). 파드가 다시 떠도 남는 볼륨의 폴더 하나(OLIVE_STORE_DIR)를 이 실행기만 쓴다(replicas 1).
+//
+// 작업자 실행기와 함께 바뀌어야 하는 규칙은 사본을 두지 않는다. 저장소 ID·정지 세대·nonce·장부 보류 표식은 같은 폴더에 연
+// ExecutorStore(base)가 그대로 맡고, 파일 쓰기의 내구성(임시 파일 → fsync → rename → 폴더 fsync)은 store.ts의 writeDurable을 쓴다.
+// base의 runs/·outbox/는 세션 실행기에서 비어 있다. 세션 쪽 사실은 session.json 한 파일에 둔다:
+//   rule       이 파드의 규칙 확인(D-51): 파드 UID, 첫 세대 표식의 digest, 결과(null이면 전체 재시작을 기다리는 중), 낸 보고 ID
+//   runs       session_stop을 받은 실행(이 저장소가 몰랐던 실행 포함, I7): 실행 ID, 실행 세대, 받은 정지 요청, 낸 인수 영수증 ID
+//   takeovers  인수 영수증을 낸 세대(표식 digest). 한 세대에 인수는 하나다: 그 세대의 시작 허가는 인수 하나에만 실린다.
+//   outbox     낸 영수증·보고(순번, 동작, 머리의 실행 세대, 본문, 받음 확인)
+//
+// commit은 이 파일을 통째로 다시 쓴다. 그래서 실행 기록과 그 사건은 함께 적히거나 함께 적히지 않는다. 적지 못하면 메모리도 바꾸지 않고
+// false를 돌려준다(부르는 쪽은 그 사건을 보내지 않는다). 쓰기는 한 줄로 차례로 한다.
+// ack는 다시 보내기를 멈추는 표시일 뿐 기록을 지우지 않는다: 같은 지시가 다시 오면 같은 영수증을 낸다(작업자 저장소와 같은 규칙).
+// 본문은 적기 전과 읽을 때 모두 계약 파서(ACTION_SPECS의 parse: receipt.ts·report.ts)를 지난다. 읽을 때 틀리면 store_corrupt(83)다.
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { ACTION_SPECS, type InstructionAction, SESSION_STOP_REASONS } from "../contract/v1/index.ts";
+import { ExecutorStore, POD_UID, StoreError, type StoreOptions, writeDurable } from "../executor/store.ts";
+
+export type SessionStopReason = (typeof SESSION_STOP_REASONS)[number];
+export type RuleOutcome = "rule_present" | "rule_missing";
+export type SessionEventAction = "receipt_accepted" | "receipt_session_takeover" | "report_rule_check";
+
+export interface RuleState {
+  readonly pod_uid: string;
+  readonly first_marker_digest: string;
+  readonly outcome: RuleOutcome | null;
+  readonly report_id: string | null;
+}
+
+// 받은 session_stop 하나. marker_digest는 받은 때의 세대다. 그 세대가 지금 세대와 같으면 정지 뒤의 전체 재시작이 아직 일어나지 않았다.
+export interface StopSeen {
+  readonly request_id: string;
+  readonly digest: string;
+  readonly reason: SessionStopReason;
+  readonly receipt_id: string;
+  readonly marker_digest: string;
+}
+
+export interface SessionRun {
+  readonly run_id: string;
+  readonly run_generation: number;
+  readonly stops: readonly StopSeen[];
+  readonly takeover_receipt_id: string | null;
+}
+
+export interface SessionEvent {
+  readonly id: string;
+  readonly seq: number;
+  readonly action: SessionEventAction;
+  // 실행에 묶이지 않는 보고(report_rule_check)는 null이고 머리의 run_generation은 0이다.
+  readonly run_id: string | null;
+  readonly run_generation: number;
+  readonly body: Readonly<Record<string, unknown>>;
+  readonly acked: boolean;
+}
+
+export type NewSessionEvent = Omit<SessionEvent, "seq" | "acked">;
+
+interface SessionDoc {
+  rule: RuleState | null;
+  runs: SessionRun[];
+  takeovers: string[];
+  outbox: SessionEvent[];
+}
+
+const FILE = "session.json";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+const EMPTY: SessionDoc = { rule: null, runs: [], takeovers: [], outbox: [] };
+
+const keysAre = (value: unknown, keys: readonly string[]) =>
+  typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).sort().join() === [...keys].sort().join();
+const isUuid = (value: unknown) => typeof value === "string" && UUID.test(value);
+const isSha = (value: unknown) => typeof value === "string" && SHA256.test(value);
+const isGeneration = (value: unknown, min: number) => Number.isSafeInteger(value) && (value as number) >= min;
+
+// 세 동작의 파서는 받는 맥락을 쓰지 않는다(actions.ts의 plain). 맥락을 쓰는 파서로 바뀌면 던지고, 아래 대조가 false가 되어 적지 않는다.
+const parseBody = (action: SessionEventAction, body: unknown) => ACTION_SPECS[action].parse(body, undefined as never) as Record<string, unknown>;
+
+// 사건 본문의 계약 대조. 동작마다 그 동작의 파서를 지나고, 사건의 id·실행이 본문과 같아야 한다.
+function checkEvent(event: NewSessionEvent): boolean {
+  try {
+    switch (event.action) {
+      case "receipt_accepted": {
+        const receipt = parseBody(event.action, event.body);
+        return receipt.receipt_id === event.id && receipt.run_id === event.run_id && receipt.instruction === ("session_stop" satisfies InstructionAction) && event.run_generation >= 1;
+      }
+      case "receipt_session_takeover": {
+        const receipt = parseBody(event.action, event.body);
+        return receipt.receipt_id === event.id && receipt.previous_run_id === event.run_id && event.run_generation >= 1;
+      }
+      case "report_rule_check": {
+        const report = parseBody(event.action, event.body);
+        return report.report_id === event.id && event.run_id === null && event.run_generation === 0;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function parseDoc(text: string): SessionDoc {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new StoreError("store_corrupt");
+  }
+  const doc = value as SessionDoc;
+  const rule = doc?.rule as RuleState | null | undefined;
+  const ruleOk =
+    rule === null ||
+    (keysAre(rule, ["pod_uid", "first_marker_digest", "outcome", "report_id"]) &&
+      typeof rule!.pod_uid === "string" &&
+      POD_UID.test(rule!.pod_uid) &&
+      isSha(rule!.first_marker_digest) &&
+      (rule!.outcome === null ? rule!.report_id === null : ["rule_present", "rule_missing"].includes(rule!.outcome) && isUuid(rule!.report_id)));
+  const stopOk = (stop: StopSeen) =>
+    keysAre(stop, ["request_id", "digest", "reason", "receipt_id", "marker_digest"]) &&
+    isUuid(stop.request_id) &&
+    isSha(stop.digest) &&
+    SESSION_STOP_REASONS.includes(stop.reason) &&
+    isUuid(stop.receipt_id) &&
+    isSha(stop.marker_digest);
+  const runOk = (run: SessionRun) =>
+    keysAre(run, ["run_id", "run_generation", "stops", "takeover_receipt_id"]) &&
+    isUuid(run.run_id) &&
+    isGeneration(run.run_generation, 1) &&
+    Array.isArray(run.stops) &&
+    run.stops.length >= 1 &&
+    run.stops.every(stopOk) &&
+    (run.takeover_receipt_id === null || isUuid(run.takeover_receipt_id));
+  const eventOk = (event: SessionEvent) =>
+    keysAre(event, ["id", "seq", "action", "run_id", "run_generation", "body", "acked"]) &&
+    isGeneration(event.seq, 1) &&
+    typeof event.acked === "boolean" &&
+    isGeneration(event.run_generation, 0) &&
+    checkEvent(event);
+  const ok =
+    keysAre(value, ["rule", "runs", "takeovers", "outbox"]) &&
+    ruleOk &&
+    Array.isArray(doc.runs) &&
+    doc.runs.every(runOk) &&
+    new Set(doc.runs.map((run) => run.run_id)).size === doc.runs.length &&
+    Array.isArray(doc.takeovers) &&
+    doc.takeovers.every(isSha) &&
+    Array.isArray(doc.outbox) &&
+    doc.outbox.every(eventOk) &&
+    new Set(doc.outbox.map((event) => event.id)).size === doc.outbox.length;
+  if (!ok) throw new StoreError("store_corrupt");
+  return doc;
+}
+
+export class SessionStore {
+  private queue: Promise<unknown> = Promise.resolve();
+
+  private constructor(
+    readonly base: ExecutorStore,
+    private readonly path: string,
+    private doc: SessionDoc,
+    private readonly write: (path: string, data: string) => Promise<void>,
+  ) {}
+
+  // base를 먼저 연다(저장소 ID·정지 세대·nonce). session.json이 없으면 빈 기록이다. 읽지 못하면 store_unavailable, 꼴이 틀리면 store_corrupt다.
+  static async open(dir: string, options: StoreOptions = {}): Promise<SessionStore> {
+    const base = await ExecutorStore.open(dir, options);
+    const path = join(dir, FILE);
+    let text: string | null;
+    try {
+      text = await readFile(path, "utf8");
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code !== "ENOENT") throw new StoreError("store_unavailable");
+      text = null;
+    }
+    const doc = text === null ? structuredClone(EMPTY) : parseDoc(text);
+    return new SessionStore(base, path, doc, options.io?.writeDurable ?? writeDurable);
+  }
+
+  get storageId(): string {
+    return this.base.storageId;
+  }
+
+  rule(): RuleState | null {
+    return this.doc.rule === null ? null : { ...this.doc.rule };
+  }
+
+  runs(): SessionRun[] {
+    return structuredClone(this.doc.runs);
+  }
+
+  run(runId: string): SessionRun | undefined {
+    const run = this.doc.runs.find((r) => r.run_id === runId);
+    return run === undefined ? undefined : structuredClone(run);
+  }
+
+  // 검증 맥락의 runGeneration. 정지를 받은 실행만 안다.
+  runGeneration(runId: string): number | undefined {
+    return this.doc.runs.find((r) => r.run_id === runId)?.run_generation;
+  }
+
+  tookOverIn(markerDigest: string): boolean {
+    return this.doc.takeovers.includes(markerDigest);
+  }
+
+  event(id: string): SessionEvent | undefined {
+    const event = this.doc.outbox.find((e) => e.id === id);
+    return event === undefined ? undefined : structuredClone(event);
+  }
+
+  outboxAll(): SessionEvent[] {
+    return structuredClone(this.doc.outbox);
+  }
+
+  // 이 저장소가 낸 규칙 확인의 재시작 표식 digest(rule_missing이면 null)와 시각. 자기가 낸 보고 본문만 읽는다.
+  ruleChecks(): { restarted: string | null; checkedAt: number }[] {
+    return this.doc.outbox
+      .filter((event) => event.action === "report_rule_check")
+      .map((event) => {
+        const report = parseBody(event.action, event.body);
+        return { restarted: report.restarted_marker_digest as string | null, checkedAt: report.checked_at as number };
+      });
+  }
+
+  // 다시 보낼 것: 받음 확인이 없는 사건(순번 차례).
+  unacked(): SessionEvent[] {
+    return this.doc.outbox.filter((event) => !event.acked).map((event) => structuredClone(event));
+  }
+
+  // 지속 전이의 한 자리. change가 새 기록과 새 사건을 정하고, 사건은 순번을 받아 같은 파일에 함께 적힌다.
+  // 계약에 맞지 않는 사건이 있으면 아무것도 적지 않고 false다. 파일에 적었을 때만 메모리를 바꾼다.
+  commit(change: (doc: SessionDoc) => { doc: SessionDoc; events?: readonly NewSessionEvent[] }): Promise<boolean> {
+    return this.serial(async () => {
+      const { doc, events = [] } = change(structuredClone(this.doc));
+      if (!events.every(checkEvent)) return false;
+      let seq = this.doc.outbox.reduce((max, event) => Math.max(max, event.seq), 0);
+      const next: SessionDoc = { ...doc, outbox: [...doc.outbox, ...events.map((event) => ({ ...structuredClone(event), seq: ++seq, acked: false }))] };
+      if (new Set(next.outbox.map((event) => event.id)).size !== next.outbox.length) return false;
+      try {
+        await this.write(this.path, JSON.stringify(next));
+      } catch {
+        return false;
+      }
+      this.doc = next;
+      return true;
+    });
+  }
+
+  // 받음 확인. 모르는 id는 건너뛴다. 표시를 적지 못해도 장애로 두지 않는다: 다시 뜬 뒤 한 번 더 보낼 뿐이다.
+  ack(ids: readonly string[]): Promise<boolean> {
+    return this.commit((doc) => ({ doc: { ...doc, outbox: doc.outbox.map((event) => (ids.includes(event.id) ? { ...event, acked: true } : event)) } }));
+  }
+
+  private serial<T>(step: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(step, step);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+}
