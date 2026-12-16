@@ -61,6 +61,7 @@ function injecting(ledger: Ledger, field: "alarm" | "alarms", inject: Inject): R
   return {
     applyReceipt: (receipt, from) => (field === "alarm" ? inject({ ...ledger.applyReceipt(receipt, from) }) : ledger.applyReceipt(receipt, from)) as ReturnType<Ledger["applyReceipt"]>,
     recordReport: (report, from) => ledger.recordReport(report, from),
+    applyRuleCheck: (check, from) => ledger.applyRuleCheck(check, from),
     applyExecutorAnswer: (answer, from) =>
       (field === "alarms" ? inject({ ...ledger.applyExecutorAnswer(answer, from) }) : ledger.applyExecutorAnswer(answer, from)) as ReturnType<Ledger["applyExecutorAnswer"]>,
     recordAnswerSightings: (answer, from) => ledger.recordAnswerSightings(answer, from),

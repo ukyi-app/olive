@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { generateKeyPairSync, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject, sign } from "node:crypto";
 import {
   type Action,
   ACTION_SPECS,
   ACTIONS,
   type Bodies,
+  type Envelope,
   executorName,
   type RunStatus,
   sealEnvelope,
+  signingBytes,
   type Verified,
   verifyEnvelope,
 } from "../../../src/contract/v1/index.ts";
@@ -26,9 +28,11 @@ import { digest, id, must, NOW, open, ready, SESSION_EXECUTOR, session, startedW
 
 // 실행기 이름·키·실행 줄은 이 시험이 지어 넣는 자료다. 키는 실행마다 새로 만든다.
 // WORKER_EXECUTOR는 장부 도우미가 실행 줄의 지정 실행기로 적는 이름이고, OTHER는 같은 역할의 다른 인스턴스다.
+// OTHER_SESSION은 다른 세션 실행기 인스턴스다(규칙 확인의 낸 쪽 대조).
 const OTHER = executorName("diagnosis", "1", "store-b");
+const OTHER_SESSION = executorName("session", "1", "store-t");
 const keys = new Map<string, { privateKey: KeyObject; publicKey: KeyObject }>(
-  [WORKER_EXECUTOR, OTHER, SESSION_EXECUTOR].map((name) => [name, generateKeyPairSync("ed25519")] as const),
+  [WORKER_EXECUTOR, OTHER, SESSION_EXECUTOR, OTHER_SESSION].map((name) => [name, generateKeyPairSync("ed25519")] as const),
 );
 
 // 가짜 난수: 부를 때마다 다음 바이트. 부른 횟수를 센다.
@@ -85,6 +89,9 @@ const untouchable: ReceiptLedger = {
   recordReport: () => {
     throw new Error("recordReport를 부르면 안 된다");
   },
+  applyRuleCheck: () => {
+    throw new Error("applyRuleCheck를 부르면 안 된다");
+  },
   applyExecutorAnswer: () => {
     throw new Error("applyExecutorAnswer를 부르면 안 된다");
   },
@@ -94,8 +101,9 @@ const untouchable: ReceiptLedger = {
 };
 
 // 받은 입력·from을 적고 정한 답을 돌려주는 장부.
+type RuleCheckInput = Parameters<Ledger["applyRuleCheck"]>[0];
 function spyLedger(answer: (id: string) => unknown = (x) => ({ ok: true, delivery: "new", ack: x })) {
-  const calls: { op: "applyReceipt" | "recordReport"; input: ReceiptInput | ReportInput; from: EnvelopeFrom }[] = [];
+  const calls: { op: "applyReceipt" | "recordReport" | "applyRuleCheck"; input: ReceiptInput | ReportInput | RuleCheckInput; from: EnvelopeFrom | { sender: string } }[] = [];
   const ledger = {
     calls,
     applyReceipt(input: ReceiptInput, from: EnvelopeFrom) {
@@ -105,6 +113,10 @@ function spyLedger(answer: (id: string) => unknown = (x) => ({ ok: true, deliver
     recordReport(input: ReportInput, from: EnvelopeFrom) {
       calls.push({ op: "recordReport", input, from });
       return answer(input.reportId) as ReturnType<Ledger["recordReport"]>;
+    },
+    applyRuleCheck(input: RuleCheckInput, from: { sender: string }) {
+      calls.push({ op: "applyRuleCheck", input, from });
+      return answer(input.reportId) as ReturnType<Ledger["applyRuleCheck"]>;
     },
     applyExecutorAnswer: untouchable.applyExecutorAnswer,
     recordAnswerSightings: untouchable.recordAnswerSightings,
@@ -449,6 +461,158 @@ describe("보장 4: 결과 보고는 보관 포트 없이 받지 않는다(보�
   });
 });
 
+describe("규칙 확인(report_rule_check, D-51): 장부의 applyRuleCheck로 넘긴다", () => {
+  // rule_present 본문. 재시작 뒤 표식이 앞 표식과 다르고 시작 허가가 있다(계약의 parseRuleCheck).
+  const ruleBody = (reportId: string, overrides: Partial<Bodies["report_rule_check"]> = {}): Bodies["report_rule_check"] => ({
+    report_id: reportId,
+    outcome: "rule_present",
+    first_marker_digest: digest("m0"),
+    restarted_marker_digest: digest("m1"),
+    start_permit_id: id(),
+    checked_at: NOW,
+    ...overrides,
+  });
+  // 규칙 확인은 실행에 속하지 않아 머리의 run_generation이 0이다.
+  const ruleCheck = (sender: string, body: Bodies["report_rule_check"]) => verified("report_rule_check", sender, body, 0, () => undefined);
+  const ruleRows = (ledger: Ledger, sender: string) => {
+    const read = ledger.sessionEvidence({ executorId: sender, previousRunId: null });
+    if (!read.known) throw new Error("세션 증거를 읽지 못했다");
+    return read.value.ruleChecks;
+  };
+
+  test("세션 실행기의 규칙 확인은 장부에 한 줄로 남고 낸 쪽에 ack가 나간다(실제 장부)", async () => {
+    const ledger = open(tempPath());
+    const reportId = id();
+    const body = ruleBody(reportId);
+    expectAck(handleForward(forward(await ruleCheck(SESSION_EXECUTOR, body)), { ledger, random: fakeRandom() }), reportId, SESSION_EXECUTOR, "new");
+    expect(ruleRows(ledger, SESSION_EXECUTOR)).toEqual([
+      {
+        reportId,
+        sender: SESSION_EXECUTOR,
+        outcome: "rule_present",
+        firstMarkerDigest: body.first_marker_digest,
+        restartedMarkerDigest: body.restarted_marker_digest,
+        startPermitId: body.start_permit_id,
+        checkedAt: NOW,
+      },
+    ]);
+  });
+
+  test("같은 보고의 재전송은 duplicate로 ack를 다시 만들고 장부의 줄은 그대로 하나다(실제 장부)", async () => {
+    const ledger = open(tempPath());
+    const reportId = id();
+    const body = ruleBody(reportId);
+    expectAck(handleForward(forward(await ruleCheck(SESSION_EXECUTOR, body)), { ledger, random: fakeRandom() }), reportId, SESSION_EXECUTOR, "new");
+    const first = ruleRows(ledger, SESSION_EXECUTOR);
+    expectAck(handleForward(forward(await ruleCheck(SESSION_EXECUTOR, body)), { ledger, random: fakeRandom() }), reportId, SESSION_EXECUTOR, "duplicate");
+    expect(ruleRows(ledger, SESSION_EXECUTOR)).toEqual(first);
+    expect(first).toHaveLength(1);
+  });
+
+  test("같은 ID의 다른 본문은 receipt_conflict로 거절되고 ack·난수가 없으며 처음 줄이 그대로다(실제 장부)", async () => {
+    const ledger = open(tempPath());
+    const reportId = id();
+    const body = ruleBody(reportId);
+    expectAck(handleForward(forward(await ruleCheck(SESSION_EXECUTOR, body)), { ledger, random: fakeRandom() }), reportId, SESSION_EXECUTOR, "new");
+    const first = ruleRows(ledger, SESSION_EXECUTOR);
+    const random = fakeRandom();
+    const other = await ruleCheck(SESSION_EXECUTOR, { ...body, checked_at: NOW + 1 });
+    expect(handleForward(forward(other), { ledger, random })).toEqual({ outcome: "ledger_refused", action: "report_rule_check", id: reportId, reason: "receipt_conflict" });
+    expect(random.calls).toBe(0);
+    expect(ruleRows(ledger, SESSION_EXECUTOR)).toEqual(first);
+  });
+
+  test("다른 세션 실행기가 같은 ID로 내면 sender_mismatch이고 처음 낸 쪽의 줄만 남는다(실제 장부)", async () => {
+    const ledger = open(tempPath());
+    const reportId = id();
+    const body = ruleBody(reportId);
+    expectAck(handleForward(forward(await ruleCheck(SESSION_EXECUTOR, body)), { ledger, random: fakeRandom() }), reportId, SESSION_EXECUTOR, "new");
+    const random = fakeRandom();
+    const outcome = handleForward(forward(await ruleCheck(OTHER_SESSION, body)), { ledger, random });
+    expect(outcome).toEqual({ outcome: "ledger_refused", action: "report_rule_check", id: reportId, reason: "sender_mismatch" });
+    expect(random.calls).toBe(0);
+    expect(ruleRows(ledger, OTHER_SESSION)).toEqual([]);
+    expect(ruleRows(ledger, SESSION_EXECUTOR).map((row) => row.sender)).toEqual([SESSION_EXECUTOR]);
+  });
+
+  test("작업자 주체의 규칙 확인은 계약 검증이 wrong_direction으로 거절하고, 검증을 거치지 않고 닿아도 장부가 sender_mismatch로 거절한다", async () => {
+    // 작업자 키로 바르게 서명한 봉투: 서명은 맞고 방향만 틀리다.
+    const sealed = sealEnvelope(
+      { sender: SESSION_EXECUTOR, recipient: "supervisor", action: "report_rule_check", request_id: id(), stop_generation: 0, run_generation: 0, issued_at: NOW, nonce: nonce(), body: ruleBody(id()) },
+      keys.get(SESSION_EXECUTOR)!.privateKey,
+    );
+    const header = { ...sealed.header, sender: WORKER_EXECUTOR };
+    const byWorker: Envelope = { ...sealed, header, signature: sign(null, signingBytes(header), keys.get(WORKER_EXECUTOR)!.privateKey).toString("base64url") };
+    const checked = await verifyEnvelope(byWorker, {
+      now: NOW + 1,
+      expectedRecipient: "supervisor",
+      publicKeyFor: (name) => keys.get(name)?.publicKey,
+      stopGeneration: 0,
+      runGeneration: () => undefined,
+      nonces: { consume: () => true },
+    });
+    expect(checked).toEqual({ ok: false, reason: "wrong_direction" });
+
+    const ledger = open(tempPath());
+    const reportId = id();
+    const v = await ruleCheck(SESSION_EXECUTOR, ruleBody(reportId));
+    const forged = { ...v, header: { ...v.header, sender: WORKER_EXECUTOR } } as Verified;
+    const random = fakeRandom();
+    expect(handleForward(forward(forged), { ledger, random })).toEqual({ outcome: "ledger_refused", action: "report_rule_check", id: reportId, reason: "sender_mismatch" });
+    expect(random.calls).toBe(0);
+    expect(ruleRows(ledger, WORKER_EXECUTOR)).toEqual([]);
+    expect(ruleRows(ledger, SESSION_EXECUTOR)).toEqual([]);
+  });
+
+  test("장부를 쓸 수 없으면 ledger_refused·ledger_unwritable, 장부가 던지면 ledger_failed이고 둘 다 ack가 없다", async () => {
+    const v = await ruleCheck(SESSION_EXECUTOR, ruleBody(id()));
+    const closed = open(tempPath());
+    closed.close();
+    const refused = handleForward(forward(v), { ledger: closed, random: fakeRandom() });
+    expect(refused).toMatchObject({ outcome: "ledger_refused", reason: "ledger_unwritable" });
+    expectNoAck(refused);
+    const throwing = spyLedger(() => {
+      throw new Error("장부 실패");
+    });
+    const failed = handleForward(forward(v), { ledger: throwing, random: fakeRandom() });
+    expect(failed).toMatchObject({ outcome: "ledger_failed", failure: "threw" });
+    expectNoAck(failed);
+  });
+
+  test("applyRuleCheck만 부르고, 본문 칸을 그대로 옮기며 낸 쪽은 머리의 sender 하나다(가짜 장부)", async () => {
+    const reportId = id();
+    const v = await ruleCheck(SESSION_EXECUTOR, ruleBody(reportId, { outcome: "rule_missing", restarted_marker_digest: null, start_permit_id: null }));
+    // 본문이 다른 낸 쪽·세대를 주장해도 장부의 from은 머리의 값이다.
+    const forged = { ...v, body: { ...v.body, sender: OTHER_SESSION, run_generation: 9 } } as unknown as Verified;
+    const spy = spyLedger();
+    expect(handleForward(forward(forged), { ledger: spy, random: fakeRandom() }).outcome).toBe("ack");
+    expect(spy.calls).toEqual([
+      {
+        op: "applyRuleCheck",
+        input: {
+          reportId,
+          outcome: "rule_missing",
+          firstMarkerDigest: digest("m0"),
+          restartedMarkerDigest: null,
+          startPermitId: null,
+          checkedAt: NOW,
+          bodyDigest: v.header.body_digest,
+          now: NOW + 2,
+        },
+        from: { sender: SESSION_EXECUTOR },
+      },
+    ]);
+  });
+
+  test("꼴이 틀린 본문 칸은 장부를 부르지 않는 body_malformed다", async () => {
+    const v = await ruleCheck(SESSION_EXECUTOR, ruleBody(id()));
+    const opts = { ledger: untouchable, random: fakeRandom() };
+    expect(handleForward(forward({ ...v, body: { ...v.body, outcome: 1 } } as unknown as Verified), opts)).toEqual({ outcome: "rejected", reason: "body_malformed", field: "outcome" });
+    expect(handleForward(forward({ ...v, body: { ...v.body, start_permit_id: 7 } } as unknown as Verified), opts)).toEqual({ outcome: "rejected", reason: "body_malformed", field: "start_permit_id" });
+    expect(handleForward(forward({ ...v, body: { ...v.body, checked_at: 0 } } as unknown as Verified), opts)).toEqual({ outcome: "rejected", reason: "body_malformed", field: "checked_at" });
+  });
+});
+
 describe("동작별 처리 표와 구별된 거절", () => {
   test("표는 계약 v1에서 감독이 받는 동작 전부와 정확히 같다", () => {
     const toSupervisor = ACTIONS.filter((action) => ACTION_SPECS[action].to.includes("supervisor")).sort();
@@ -464,14 +628,6 @@ describe("동작별 처리 표와 구별된 거절", () => {
     expect(handleForward(forward(as("receipt_eaten")), { ledger: untouchable, random: fakeRandom() })).toEqual({ outcome: "rejected", reason: "unknown_action" });
     expect(handleForward(forward(as("hello")), { ledger: untouchable, random: fakeRandom() })).toEqual({ outcome: "rejected", reason: "connection_layer" });
     expect(handleForward(forward(as("stop_sync_request")), { ledger: untouchable, random: fakeRandom() })).toEqual({ outcome: "rejected", reason: "connection_layer" });
-    const rule = await verified(
-      "report_rule_check",
-      SESSION_EXECUTOR,
-      { report_id: id(), outcome: "rule_missing", first_marker_digest: digest("m"), restarted_marker_digest: null, start_permit_id: null, checked_at: NOW },
-      0,
-      () => undefined,
-    );
-    expect(handleForward(forward(rule), { ledger: untouchable, random: fakeRandom() })).toEqual({ outcome: "rejected", reason: "rule_check_not_supported" });
   });
 
   test("꼴이 틀린 본문·입력은 예외가 아니라 구별된 거절이고 장부를 부르지 않는다", async () => {

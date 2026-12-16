@@ -6,7 +6,7 @@
 
 이 모듈이 주장하는 것은 아래 넷뿐이다.
 
-1. **낸 쪽과 세대는 검증 결과에서만 온다.** 장부에 넘기는 `from`은 검증된 봉투 머리의 `sender`와 `run_generation`이다. 본문의 값(본문이 주장하는 실행기 이름이나 세대)으로 대신하지 않는다. 낸 쪽이 받아들여지는지, 세대가 맞는지는 장부가 본다(`sender_mismatch`, `run_generation_mismatch`). 장부의 규칙은 이렇다: 일반 영수증·보고는 그 실행의 지정 실행기만 낼 수 있다. 세션 인수 영수증(`receipt_session_takeover`)은 앞 세션의 지정 실행기이거나 대기 중인 세션 실행의 지정 실행기가 낼 수 있고, 같은 인수의 재전송은 처음 낸 쪽만 ack를 받는다(`src/ledger/ledger.md` "세션 증거"). 인수의 ack는 인수 증거를 저장했다는 확인일 뿐이고, 앞 세션의 종료나 다음 세션의 시작을 허가하지 않는다. 영수증과 다른 보고에서 이 모듈은 그 검사를 복사하지 않는다. 결과 보고만 보관 전에 장부의 읽기로 같은 것을 먼저 보고(본문을 맡지 않으려고), 장부가 기록할 때 다시 본다. ack의 받는 쪽도 같은 머리의 `sender`다.
+1. **낸 쪽과 세대는 검증 결과에서만 온다.** 장부에 넘기는 `from`은 검증된 봉투 머리의 `sender`와 `run_generation`이다. 본문의 값(본문이 주장하는 실행기 이름이나 세대)으로 대신하지 않는다. 낸 쪽이 받아들여지는지, 세대가 맞는지는 장부가 본다(`sender_mismatch`, `run_generation_mismatch`). 장부의 규칙은 이렇다: 일반 영수증·보고는 그 실행의 지정 실행기만 낼 수 있다. 세션 인수 영수증(`receipt_session_takeover`)은 앞 세션의 지정 실행기이거나 대기 중인 세션 실행의 지정 실행기가 낼 수 있고, 같은 인수의 재전송은 처음 낸 쪽만 ack를 받는다(`src/ledger/ledger.md` "세션 증거"). 인수의 ack는 인수 증거를 저장했다는 확인일 뿐이고, 앞 세션의 종료나 다음 세션의 시작을 허가하지 않는다. 규칙 확인(`report_rule_check`)은 실행에 속하지 않아 `from`이 머리의 `sender` 하나뿐이고(머리의 `run_generation`은 계약이 0으로 묶는다), 세션 실행기 주체만 낼 수 있으며 같은 보고의 재전송은 처음 낸 쪽만 ack를 받는다(장부의 `applyRuleCheck`). 영수증과 다른 보고에서 이 모듈은 그 검사를 복사하지 않는다. 결과 보고만 보관 전에 장부의 읽기로 같은 것을 먼저 보고(본문을 맡지 않으려고), 장부가 기록할 때 다시 본다. ack의 받는 쪽도 같은 머리의 `sender`다.
 2. **장부가 받은 것에만 ack.** 장부가 `ok`를 돌려준 영수증·보고에만, 장부가 돌려준 그 id로 ack 초안을 만든다. 장부가 거절했거나, 던졌거나, 답이 꼴에 맞지 않으면(`ok`인데 `delivery`가 `new`·`duplicate`가 아니거나 `ack`가 넘긴 id와 다름, 거절 사유가 장부의 `REFUSALS` 밖, 답의 칸을 읽다 던짐) ack가 없어 실행기가 다시 보낸다. 답의 칸(`ok`·`delivery`·`ack`·`reason`)은 예외 경계 안에서 한 번씩만 읽어 그 지역 값으로만 판단하고, 읽다 던진 예외의 문구는 결과에 싣지 않는다(고정 사유 `malformed_answer`). 판정은 첫 읽기의 값으로 한다. 장부의 답이 읽을 때마다 같으면, 칸을 한 번씩 읽어도 칸을 다시 읽는 구현과 ack가 만들어지는 경우가 같다. 읽을 때마다 다른 값을 내는 답(접근자. 첫 읽기가 `duplicate`이고 다음 읽기가 다른 값이거나 던짐)에서는 첫 읽기의 값을 따르므로, 칸을 다시 읽는 구현에서는 없을 `duplicate` ack가 만들어질 수 있다. 그때도 장부의 줄은 그대로다. 실제 장부의 답은 평범한 값 객체라 읽을 때마다 같다. 이 경계는 영수증·보고·결과 보고가 함께 지나는 `settle`에 있다. 재전송은 장부가 `delivery: "duplicate"`(이미 반영함)로 받고, 그때 부르는 쪽이 감독의 정지 세대를 알고(`null`이 아님) `ackDraft`가 초안을 만들면 ack를 다시 만든다: 앞의 ack가 유실됐을 수 있다. 정지 세대가 계속 `null`이면 재전송에도 계속 ack가 없다. 한 `forward` 안에서 장부 호출이 먼저이고, `ackDraft`(난수 포트를 쓰는 유일한 자리)는 장부가 `ok`를 돌려준 뒤에만 불린다.
 3. **`status_report`는 감독이 그 연결에 낸 조회의 답이고 지금 인정된 연결에서 왔을 때만 장부의 `applyExecutorAnswer`에 넘긴다.** 부르는 쪽이 넘긴 "답을 기다리는 조회" 목록에서 `in_reply_to`가 그 요청 ID인 것을 찾고, 그 조회를 받은 실행기(초안의 `recipient`)가 서명한 보고만 받는다. 답의 실행 ID 집합이 물은 실행 ID 집합과 같아야 하고, 답이 온 연결(`forward.connection`)이 그 조회를 실제로 실은 연결(항목의 `connection`)과 같아야 한다. 아니면 `status_unmatched`이고 장부를 부르지 않는다. 대조된 답은 **장부를 부를 때마다 그 직전에** 그 답이 온 연결이 지금도 낸 쪽의 인정된 연결인지 포트(`links`)에 묻고, 맞을 때만 장부의 `applyExecutorAnswer`에 `partial`로 넘긴다. 그 실행기의 밀린 답이 있으면 받은 순서대로 먼저 넘기고, 밀린 답마다 그 답이 온 연결을 같은 방식으로 본다(아래 "운영 중 상태 보고의 장부 반영"). 대조됐지만 인정이 끝난 연결의 답은 임대를 바꾸지 않고 "안다"는 항목만 관측으로 적는다(아래 "인정이 끝난 연결의 답: 관측만 적기").
 4. **결과 보고는 보관 → 장부 → ack이고 그 사이에 `await`가 없다.** `report_result`는 장부의 읽기로 먼저 거르고, 결과 보관소의 판단(`src/supervisor/scheduler/result-store.ts`의 `storeResult`)이 참조를 낸 뒤에만 그 참조와 결과 digest로 `recordReport`를 부르고, 장부가 받은 뒤에만 ack 초안을 만든다. 처리기 전체가 동기 함수다(아래 "결과 보고"). 보관이 모름이거나 거절이거나 장부가 받지 않으면 ack가 없다. 예외 하나: 관리자가 결과를 버린 실행(장부 판 9의 결과 포기 근거)의 보고는 보관소에 넣지 않고 `recordAbandonedReport`로 받은 기록만 커밋한 뒤 ack한다(D-169, 아래 "결과 보고"의 "결과를 버린 실행").
@@ -25,13 +25,13 @@
 | `report_session_broken` | 세션 | 없음 | `ledger_report` | `recordReport`(`signal`: 원인, 표식 digest, 관측 시각) | 장부가 `ok`일 때 |
 | `report_hook_event` | 세션 | 없음 | `ledger_report` | `recordReport`(`signal`: 사건, `session_id`, 턴 ID = `prompt_id`, 오류 종류, 관측 시각) | 장부가 `ok`일 때 |
 | `report_result` | 작업자 | **있음** | `ledger_result` | `getRun`(실행이 `not_started`면 `instructionTimes`도)으로 거른 뒤, 보관소가 참조를 낸 때만 `recordReport`(`storedRef`: 보관 참조, `resultDigest`: 결과 digest, `signal`: `null`). 결과를 버린 실행이면 보관 없이 `recordAbandonedReport`(`bodyDigest`: 머리의 본문 digest) | 장부가 `ok`일 때 |
-| `report_rule_check` | 세션 | 없음 | 거절 `rule_check_not_supported` | 부르지 않음(`recordReport`가 받는 꼴이 아니다. 장부의 `applyRuleCheck`, 세션 계약의 몫) | 없음 |
+| `report_rule_check` | 세션(재전송은 처음 낸 쪽) | 없음 | `ledger_rule_check` | `applyRuleCheck`(본문 칸 그대로, `from`: `{ sender: 머리의 sender }`) | 장부가 `ok`일 때. 규칙 확인 증거의 저장만 확인한다 |
 | `status_report` | 둘 다 | 없음 | `status_reply` | 대조되고 연결이 맞을 때만 `applyExecutorAnswer`(`partial`) | 없음(상태 보고에는 id가 없고 실행기가 다시 보내지 않는다) |
 | `hello`, `stop_sync_request` | 둘 다 | 없음 | 거절 `connection_layer` | 부르지 않음 | 없음 |
 | 감독이 내는 동작(지시 여섯, `status_query`, `ack`, `stop_sync_reply`) | 감독 | | 거절 `not_executor_action` | 부르지 않음 | 없음 |
 | 계약에 없는 이름 | | | 거절 `unknown_action` | 부르지 않음 | 없음 |
 
-본문에서 읽는 칸의 타입이 틀리면 `rejected`·`body_malformed`(`field`에 칸 이름), `forward`·머리가 틀리면 `rejected`·`input_malformed`다. `now`는 장부에 쓸 동작(영수증 다섯, 훅·세션 깨짐 보고, 결과 보고)과, `status_report`에서는 대조되고 연결이 맞아 장부를 부르기 직전에만 검사하고 틀리면 `input_malformed`다. 그래서 `now`가 틀려도 맞지 않은 상태 보고는 `status_unmatched`다. 결과 보고는 `report_id`·`run_id`·`result`(객체) 다음에 `now`를 보고, 그 뒤에 결과 포트를 본다. `status_report`의 `forward.connection`은 요청 ID·실행기·실행 집합이 맞은 뒤 조회의 연결과 견주기 직전에 보고(안전 정수가 아니면 `input_malformed`·`forward.connection`), `backlog`(아래 "밀린 답". 틀리면 `input_malformed`·`backlog`)는 대조되고 연결이 맞은 뒤에만 본다. 어느 거절도 장부를 부르지 않는다. 본문 전체의 v1 형식 검사는 연결 판단이 이미 끝냈고, 이 모듈은 분기마다 필요한 칸만 읽는다. 예외를 던지지 않는다. 값의 꼴(UUID, digest 등)은 계약 검증과 장부가 다시 본다. 장부가 입력을 거부하며 던진 것(`LedgerInputError`)은 `ledger_failed`·`threw`다.
+본문에서 읽는 칸의 타입이 틀리면 `rejected`·`body_malformed`(`field`에 칸 이름), `forward`·머리가 틀리면 `rejected`·`input_malformed`다. `now`는 장부에 쓸 동작(영수증 다섯, 훅·세션 깨짐 보고, 규칙 확인, 결과 보고)과, `status_report`에서는 대조되고 연결이 맞아 장부를 부르기 직전에만 검사하고 틀리면 `input_malformed`다. 그래서 `now`가 틀려도 맞지 않은 상태 보고는 `status_unmatched`다. 결과 보고는 `report_id`·`run_id`·`result`(객체) 다음에 `now`를 보고, 그 뒤에 결과 포트를 본다. `status_report`의 `forward.connection`은 요청 ID·실행기·실행 집합이 맞은 뒤 조회의 연결과 견주기 직전에 보고(안전 정수가 아니면 `input_malformed`·`forward.connection`), `backlog`(아래 "밀린 답". 틀리면 `input_malformed`·`backlog`)는 대조되고 연결이 맞은 뒤에만 본다. 어느 거절도 장부를 부르지 않는다. 본문 전체의 v1 형식 검사는 연결 판단이 이미 끝냈고, 이 모듈은 분기마다 필요한 칸만 읽는다. 예외를 던지지 않는다. 값의 꼴(UUID, digest 등)은 계약 검증과 장부가 다시 본다. 장부가 입력을 거부하며 던진 것(`LedgerInputError`)은 `ledger_failed`·`threw`다.
 
 장부 입력으로 옮기지 않는 본문 칸: `started_at`, `stopped_at`, `remaining_processes`(계약이 0만 받는다), `cleaned_at`. 장부의 `ReceiptInput`에 그 칸이 없다. `bodyDigest`는 머리의 `body_digest`이고 `now`는 부르는 쪽이 넘긴 값이다.
 
@@ -52,7 +52,7 @@
 | `readAnswerAlarms(answer)` | `applyExecutorAnswer`의 성공 답 → `{ alarms? }`. 인사 처리기도 같은 함수로 읽는다 |
 | `SightingOutcome` | `saved`, `unsaved`(장부의 `reason`·`unsavedSightings` 그대로), `ledger_failed`(`threw`·`malformed_answer`), `skipped`(`why`: `SIGHTING_SKIPS`) |
 | `ReceiptPorts` | `ledger: ReceiptLedger`, `random: Random`(`ports.ts`), `results?: ResultPorts`(결과 보고에만 쓴다. 없으면 결과 보고는 `result_unknown`·`ports`) |
-| `ReceiptLedger` | `Pick<Ledger, "applyReceipt" \| "recordReport" \| "applyExecutorAnswer" \| "recordAnswerSightings">`. 실제 장부가 그대로 맞는다 |
+| `ReceiptLedger` | `Pick<Ledger, "applyReceipt" \| "recordReport" \| "applyRuleCheck" \| "applyExecutorAnswer" \| "recordAnswerSightings">`. 실제 장부가 그대로 맞는다 |
 | `ResultPorts` | `backend: ResultBackend`(`result-store.ts`의 포트, 동기), `ledger: Pick<Ledger, "getRun" \| "instructionTimes" \| "recordReport">`와 선택 칸 `resultAbandon`·`recordAbandonedReport`(`instructionTimes`는 실행이 `not_started`일 때만, 선택 칸 둘은 결과를 버린 실행이 있을 수 있는 상태일 때만 부른다). 결과 보고의 거르기와 기록을 같은 장부 객체로 한다. 선택 칸은 그 상태의 결과 보고까지 가지 않는 가짜 장부가 그대로 맞게 하려는 것이고, 조립은 실제 장부를 넘겨 늘 있다 |
 | `EXECUTOR_ACTION_HANDLING` | 위 표의 동작 → 처리 |
 | `REJECT_REASONS`, `STATUS_UNMATCHED_REASONS`, `RESULT_REFUSALS`, `SIGHTING_SKIPS` | 구별된 거절·건너뜀의 이름 |
@@ -156,7 +156,8 @@
 - **`status_not_current`는 앞 밀린 사본이 없을 때만 그 자리에서 적는다.** 있으면 목록 끝에 서서 받은 차례로 적힌다. 장부의 관측은 첫 줄만 남으므로 차례가 뒤바뀌면 뒤 답의 관측이 첫 줄이 된다.
 - **밀린 답은 입력으로 받고, 새 답 없는 재시도는 `replayBacklog` 하나로 한다.** 순서를 부르는 쪽의 규율에만 맡기지 않으려고 `handleForward`가 밀린 답을 이번 답 앞에 넘긴다.
 - **상태 보고는 실행 ID 집합까지 대조한다.** 실행기는 물은 실행 ID마다 하나씩 답한다(`src/executor/worker.ts`의 `onStatus`). 다른 집합이면 그 조회의 답으로 보지 않는다.
-- **`report_rule_check`는 받지 않는다.** 장부의 `recordReport`가 받는 꼴이 아니고(`applyRuleCheck`, `from`도 낸 쪽 이름 하나뿐), 그 증거를 쓰는 세션 계약 작업이 아직 없다. 지금 연결 판단은 작업자 실행기의 맞춤 요청만 받는다(`connections.ts`의 `syncRequest`).
+- **`report_rule_check`는 `recordReport`가 아니라 `applyRuleCheck`로 넘긴다.** 장부 입력의 꼴이 다르고(`report_id`·`outcome`·두 표식 digest·시작 허가·`checked_at`, 실행 ID 없음) `from`도 낸 쪽 이름 하나뿐이다. 다른 보고와 같이 `settle`을 지나므로 재전송(`duplicate` ack), 같은 ID의 다른 본문(`ledger_refused`·`receipt_conflict`), 낸 쪽이 다름(`ledger_refused`·`sender_mismatch`), 장부를 쓸 수 없음(`ledger_refused`·`ledger_unwritable`), 장부가 던짐(`ledger_failed`)이 영수증·보고와 같은 꼴이다.
+- **규칙 확인의 낸 쪽 주체는 이 모듈이 다시 보지 않는다.** 세션 실행기 주체만 받는다는 규칙은 두 곳이 이미 본다: 계약 검증이 방향 표(`ACTION_SPECS.report_rule_check.from`은 세션 실행기뿐)로 다른 주체의 봉투를 `wrong_direction`으로 거절하고, 장부가 쓰기 트랜잭션 안에서 낸 쪽이 세션 실행기 주체인지와 처음 낸 쪽인지를 보고 `sender_mismatch`로 거절한다. 여기서 세 번째 사본을 두면 규칙이 갈릴 때 어느 쪽이 맞는지 모르게 된다. 시험은 검증을 거치지 않고 작업자 주체의 머리로 닿은 봉투도 장부가 거절함을 본다.
 - **결과 포트는 선택 칸이다.** 결과 보고 밖의 처리만 쓰는 쪽(상태 보고 대조 등)이 그대로 맞게 하려는 것이다. 빠지면 결과 보고는 닫는 쪽(`result_unknown`·`ports`, ack 없음)이다.
 - **결과 보고는 장부를 먼저 읽어 거른다.** 장부의 `recordReport`가 같은 검사를 다시 하지만, 장부가 받지 않을 보고의 본문을 보관소에 맡기면 고아가 생긴다. 거르는 것은 재전송의 `duplicate`와 상관없이 장부가 받을 수 없음이 확정되는 경우뿐이다(위 "결과 보고").
 - **보관 뒤 장부가 받지 않아도 본문을 지우지 않는다.** 장부가 적었는지 모르는 경우(`ledger_failed`)에 지우면 장부의 참조가 없는 본문을 가리키게 된다. 남은 본문은 같은 보고의 재전송이 같은 참조로 잇거나 고아 정리가 치운다.
@@ -164,7 +165,7 @@
 
 ## 이 모듈에 없는 것
 
-순환(언제 부르고 결과를 어디로 보내는가), 소켓과 ack의 봉하기·싣기, 기다리는 조회 목록의 보관과 만료, 조회 항목에 실은 연결의 번호를 붙이는 일, 밀린 답의 보관, 다시 조회하기(이 처리기는 조회를 내지 않는다), `links` 포트의 구현, 운영 중 `hello`의 `full` 답, 자리를 푸는 판단(D-90), 결과 검사와 판정(`markResult`), 결과의 확정, 보관 백엔드의 조립, 고아 정리와 보관의 만료·삭제, 본체가 결과를 읽는 길, 규칙 확인의 반영.
+순환(언제 부르고 결과를 어디로 보내는가), 소켓과 ack의 봉하기·싣기, 기다리는 조회 목록의 보관과 만료, 조회 항목에 실은 연결의 번호를 붙이는 일, 밀린 답의 보관, 다시 조회하기(이 처리기는 조회를 내지 않는다), `links` 포트의 구현, 운영 중 `hello`의 `full` 답, 자리를 푸는 판단(D-90), 결과 검사와 판정(`markResult`), 결과의 확정, 보관 백엔드의 조립, 고아 정리와 보관의 만료·삭제, 본체가 결과를 읽는 길, 규칙 확인을 세션 시작의 근거로 고르고 쓰는 일(장부의 `sessionEvidence`·`startSession`).
 
 ## 남는 한계
 
@@ -191,6 +192,7 @@
 - **`status_not_current`의 답은 관측이 적히지 않았으면 버리지 않고, "안다"는 항목이 있으면 그 실행기의 밀린 목록 끝에 넣는다.** 그 사본은 다시 넘겨도 `not_current`이므로 다시 넘길 때마다 관측만 적기를 다시 시도하고, 적히기 전까지 그 실행기의 뒤 답은 그 뒤에 줄 선다(`held`, 위 "밀린 답"). 목록에 넣지 않고 따로 들고만 있으면 뒤 답은 막히지 않는다: 같은 실행을 지금의 연결로 다시 물으면 새 답이 장부에 닿아 새 답의 내용만 남는다(새 답이 `not_known`이면 임대를 거두고 관측은 0행이다). 그러면 앞 답의 "안다"는 사실은 위 "남는 한계"의 공백으로 남는다.
 - **관측 쓰기가 실패한 답의 실행기는 D-90에서 뺀다.** 상태 보고의 사본은 밀린 목록에 남아 대기로 보이고, 인사는 답 줄이 오염으로 남긴다(`src/supervisor/runtime/answers.md` "오염·대기·고장의 규칙").
 - **연결 번호는 밀린 사본이 살아 있는 동안 유효해야 한다.** 같은 연결 표를 이어 쓰면 닫은 번호를 다시 쓰지 않는다. 연결 표를 새로 시작하는 조립에서는 같은 실행기의 첫 연결 번호가 다시 처음 값이 될 수 있으므로, 밀린 사본이 살아 있는 동안 번호 발급을 이어 가거나 사본과 조회에 표의 식별을 묶는다.
+- **규칙 확인의 ack는 증거 저장의 확인일 뿐이다.** 세션 시작을 허가하지 않는다. 시작의 근거로 쓰는 시작 트랜잭션이 `rule_present`인지, 낸 쪽이 다음 실행의 지정 실행기인지, 시작 허가가 쓰이지 않았는지를 다시 대조한다(D-51, `src/ledger/ledger.md` "세션 증거"). `rule_missing` 기록도 같은 길로 ack된다: 그 기록은 자격을 0회로 두는 증거다.
 - **ack는 장부가 받은 것만 싣는다.** `ack` 결과의 초안만 봉해서 보낸다. `applied_without_ack`·`ledger_refused`·`ledger_failed`에 대해 ack를 따로 만들지 않는다. ack는 재전송을 멈추라는 뜻일 뿐이고 종료·정리·실행 허가가 아니다.
 - **`now`와 정지 세대는 장부와 같은 시계·같은 복원기에서 읽는다.** 정지 세대는 이 처리기를 부르는 순간의 값이다. 연결 판단이 봉투를 받아들인 때의 값을 다시 쓰지 않는다.
 - **결과 포트를 늘 넘긴다.** `results`가 없으면 결과 보고는 ack 없이 끝나 실행기가 무기한 다시 보낸다. `results.backend`는 동기 백엔드(파일 백엔드의 조건은 `src/supervisor/scheduler/result-store-file.md` "뒤 조각이 지켜야 할 것": 실제 폴더, 링크 없는 경로, 바뀌지 않는 상위 폴더, 감독 하나, 기록 상한), `results.ledger`는 `ledger`와 같은 장부다. 이 처리기를 부르는 흐름에도 `await`를 두지 않는다(같은 프로세스의 고아 정리를 같은 흐름 안에서 부르지 않는다).

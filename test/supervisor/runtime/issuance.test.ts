@@ -219,6 +219,9 @@ function harness(options: { life?: () => Promise<void> } = {}) {
     recordReport: () => {
       throw new Error("recordReport를 부르면 안 된다");
     },
+    applyRuleCheck: () => {
+      throw new Error("applyRuleCheck를 부르면 안 된다");
+    },
     applyExecutorAnswer: () => ({ ok: true, moved: [], deferred: [], outsideLedger: [] }) as never,
     recordAnswerSightings: () => {
       throw new Error("recordAnswerSightings를 부르면 안 된다");

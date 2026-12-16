@@ -71,6 +71,9 @@ function answerSpy(answers: unknown[] = [], sightAnswers: unknown[] = []) {
     recordReport: () => {
       throw new Error("recordReport를 부르면 안 된다");
     },
+    applyRuleCheck: () => {
+      throw new Error("applyRuleCheck를 부르면 안 된다");
+    },
     applyExecutorAnswer(input, from) {
       calls.push({ input: structuredClone(input), from: { ...from } });
       const next = answers.length > 0 ? answers.shift() : { ok: true, moved: [], deferred: [], outsideLedger: [] };
@@ -119,6 +122,7 @@ function recordingLedger(ledger: Ledger, order: string[], after: (answer: Return
   return {
     applyReceipt: (i, f) => ledger.applyReceipt(i, f),
     recordReport: (i, f) => ledger.recordReport(i, f),
+    applyRuleCheck: (i, f) => ledger.applyRuleCheck(i, f),
     applyExecutorAnswer(i, f) {
       order.push(i.runs.map((r) => r.state).join(","));
       const answer = ledger.applyExecutorAnswer(i, f);
@@ -468,6 +472,7 @@ describe("보장 3: 저장에 실패한 답은 같은 값으로 먼저 다시 �
     const recording: ReceiptLedger = {
       applyReceipt: (i, f) => ledger.applyReceipt(i, f),
       recordReport: (i, f) => ledger.recordReport(i, f),
+    applyRuleCheck: (i, f) => ledger.applyRuleCheck(i, f),
       applyExecutorAnswer(i, f) {
         order.push(i.runs.map((r) => r.state).join(","));
         return ledger.applyExecutorAnswer(i, f);

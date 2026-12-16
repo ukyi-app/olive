@@ -94,6 +94,7 @@ test("루프백: 접수 영수증 뒤 자격 값 틀 하나가 그 연결의 실
   const ledger: ReceiptLedger = {
     applyReceipt: (i, f) => real.applyReceipt(i, f),
     recordReport: (i, f) => real.recordReport(i, f),
+    applyRuleCheck: (i, f) => real.applyRuleCheck(i, f),
     applyExecutorAnswer: (i, f) => real.applyExecutorAnswer(i, f),
     recordAnswerSightings: (i, f) => real.recordAnswerSightings(i, f),
   };
