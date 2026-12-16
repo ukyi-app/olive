@@ -111,6 +111,7 @@ test("루프백: 인사 → 상태 보고 → 밀린 사본이 받은 차례로 
   const ledger: ReceiptLedger = {
     applyReceipt: (i, f) => real.applyReceipt(i, f),
     recordReport: (i, f) => real.recordReport(i, f),
+    applyRuleCheck: (i, f) => real.applyRuleCheck(i, f),
     applyExecutorAnswer(i, f) {
       order.push(`${i.coverage}:${i.runs.map((r) => r.state).join(",")}@${i.answeredAt}`);
       const result = real.applyExecutorAnswer(i, f);

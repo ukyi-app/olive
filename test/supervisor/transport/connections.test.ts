@@ -701,6 +701,10 @@ describe("조회의 답은 영수증 처리기가 대조할 수 있는 꼴로도
         ledgerCalls.push("recordReport");
         throw new Error("상태 보고가 보고 연산을 불렀다");
       },
+      applyRuleCheck: () => {
+        ledgerCalls.push("applyRuleCheck");
+        throw new Error("상태 보고가 규칙 확인 연산을 불렀다");
+      },
       applyExecutorAnswer: (input, from) => {
         answers.push({ input, from });
         return { ok: true, moved: [], deferred: [], outsideLedger: [] };

@@ -6,6 +6,8 @@
 // 1. 장부에 넘기는 from(낸 쪽, 실행 세대)은 검증된 봉투의 머리에서만 만든다. 본문의 값으로 대신하지 않는다.
 //    낸 쪽·세대의 대조는 장부가 한다(결과 보고만 본문을 맡기 전에 장부의 읽기로 먼저 본다). 일반 영수증·보고는 그 실행의 지정 실행기만,
 //    세션 인수 영수증은 앞 세션 또는 대기 중인 세션 실행의 지정 실행기도 낼 수 있다(인수의 ack는 증거 저장의 확인일 뿐이다).
+//    규칙 확인 보고는 실행에 속하지 않아 낸 쪽 이름만 넘긴다(머리의 run_generation은 계약이 0으로 묶는다). 세션 실행기 주체만,
+//    같은 보고의 재전송은 처음 낸 쪽만 받는 것도 장부가 본다(applyRuleCheck의 sender_mismatch). ack는 증거 저장의 확인일 뿐이다.
 // 2. 장부가 ok를 돌려준 것에만, 장부가 돌려준 id로 ack 초안을 만든다. 거절·예외·꼴이 틀린 답이면 ack가 없어 실행기가 다시 보낸다.
 //    장부가 duplicate를 돌려주면(이미 반영함) 정지 세대를 알고 초안 생성에 성공할 때 ack를 다시 만든다: 앞의 ack가 유실됐을 수 있다.
 //    장부가 답에 실은 닫힌 실행의 경보(영수증의 alarm, 답의 alarms)는 결과에 옮기기만 한다. 경보 칸이 이상해도 ack·반영 결과는 그대로다.
@@ -48,7 +50,7 @@ import type { Random } from "./ports.ts";
 
 // 장부 포트. 실제 장부(openLedger가 연 Ledger)가 그대로 맞는 꼴이다. 시험은 가짜로도 돌린다.
 // recordAnswerSightings는 인정이 끝난 연결의 "안다"는 답에만 부른다(recordSighting). 임대·상태·자리를 바꾸지 않는 연산이다.
-export type ReceiptLedger = Pick<Ledger, "applyReceipt" | "recordReport" | "applyExecutorAnswer" | "recordAnswerSightings">;
+export type ReceiptLedger = Pick<Ledger, "applyReceipt" | "recordReport" | "applyRuleCheck" | "applyExecutorAnswer" | "recordAnswerSightings">;
 
 // 답이 온 연결이 지금도 그 실행기의 인정된 연결인가. 이 모듈은 연결 표를 들여다보지 않고 이 포트에만 묻는다.
 // 조립은 부르는 순간에 쥔 연결 표와 지금의 복원기로 답한다(receipts.md "옛 연결의 답"). 동기여야 한다: 이 답과 장부 호출 사이에
@@ -205,8 +207,8 @@ export const EXECUTOR_ACTION_HANDLING = Object.freeze({
   report_hook_event: "ledger_report",
   // 결과 본문을 싣는 보고. 보관소가 낸 참조와 digest로만 장부의 storedRef·resultDigest를 채운다.
   report_result: "ledger_result",
-  // 장부의 recordReport가 받는 꼴이 아니다(applyRuleCheck, 세션 계약의 증거). 이 처리기는 받지 않는다.
-  report_rule_check: "rule_check_not_supported",
+  // 세션 계약의 증거(D-51). recordReport가 받는 꼴이 아니어서 장부의 applyRuleCheck로 따로 넘긴다.
+  report_rule_check: "ledger_rule_check",
   status_report: "status_reply",
   // 연결 판단이 처리한다. forward로 오지 않는다.
   hello: "connection_layer",
@@ -222,8 +224,6 @@ export const REJECT_REASONS = [
   "not_executor_action",
   // 연결 판단의 몫(hello, stop_sync_request)
   "connection_layer",
-  // 장부의 recordReport가 받는 꼴이 아닌 보고(report_rule_check)
-  "rule_check_not_supported",
   // forward·머리·now가 꼴에 맞지 않음
   "input_malformed",
   // 본문에서 읽는 칸이 꼴에 맞지 않음
@@ -379,6 +379,21 @@ function receiptInput(action: string, read: Reader, bodyDigest: string, now: num
         now,
       };
   }
+}
+
+// 규칙 확인 보고 → 장부 입력. 본문에 낸 쪽 칸이 없고, 낸 쪽은 부르는 쪽이 머리에서만 만든다.
+// outcome과 두 nullable 칸의 짝(rule_present면 표식·허가가 있음)은 계약의 parseRuleCheck가 이미 봤고 장부가 꼴을 다시 본다.
+function ruleCheckInput(read: Reader, bodyDigest: string, now: number): Parameters<Ledger["applyRuleCheck"]>[0] {
+  return {
+    reportId: read.text("report_id"),
+    outcome: read.text("outcome") as Parameters<Ledger["applyRuleCheck"]>[0]["outcome"],
+    firstMarkerDigest: read.text("first_marker_digest"),
+    restartedMarkerDigest: read.nullableText("restarted_marker_digest"),
+    startPermitId: read.nullableText("start_permit_id"),
+    checkedAt: read.time("checked_at"),
+    bodyDigest,
+    now,
+  };
 }
 
 // 훅·세션 깨짐 보고 → 장부 입력. 업무를 잇는 구조화 칸(signal)을 v1 본문에서 옮긴다(ledger.md "실제 연결"). 훅의 턴 ID는 prompt_id다.
@@ -905,7 +920,6 @@ export function handleForward(input: ForwardInput, ports: ReceiptPorts): Receipt
   if (!Object.hasOwn(EXECUTOR_ACTION_HANDLING, action)) return reject(fromSupervisor(action) ? "not_executor_action" : "unknown_action");
   const handling = EXECUTOR_ACTION_HANDLING[action as ExecutorAction];
   if (handling === "connection_layer") return reject("connection_layer");
-  if (handling === "rule_check_not_supported") return reject("rule_check_not_supported");
   const body = verified.body as unknown;
   if (!isRecord(body)) return reject("body_malformed", "body");
   if (handling === "status_reply") return handleStatus(input, header.sender, header.issued_at, body, ports.ledger);
@@ -920,6 +934,11 @@ export function handleForward(input: ForwardInput, ports: ReceiptPorts): Receipt
       const receipt = receiptInput(action, read, header.body_digest, input.now);
       const runId = receipt.action === "receipt_session_takeover" ? receipt.previousRunId : receipt.runId;
       return settle(action, receipt.receiptId, () => ledger.applyReceipt(receipt, from), header.sender, input.stopGeneration, ports.random, runId);
+    }
+    if (handling === "ledger_rule_check") {
+      const check = ruleCheckInput(read, header.body_digest, input.now);
+      const sender = header.sender;
+      return settle(action, check.reportId, () => ledger.applyRuleCheck(check, { sender }), sender, input.stopGeneration, ports.random);
     }
     const report = reportInput(action as "report_session_broken" | "report_hook_event", read, header.body_digest, input.now);
     return settle(action, report.reportId, () => ledger.recordReport(report, from), header.sender, input.stopGeneration, ports.random);

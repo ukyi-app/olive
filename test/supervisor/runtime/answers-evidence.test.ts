@@ -130,6 +130,7 @@ function world(options: { book?: AnswerEvidenceBook; results?: boolean } = {}) {
   const ledger: ReceiptLedger = {
     applyReceipt: (input, from) => real.applyReceipt(input, from),
     recordReport: (input, from) => real.recordReport(input, from),
+    applyRuleCheck: (input, from) => real.applyRuleCheck(input, from),
     applyExecutorAnswer(input, from) {
       answerCalls.push(`${input.coverage}:${input.runs.map((r) => r.state).join(",")}`);
       hooks.beforeAnswer?.(input.coverage);

@@ -93,6 +93,9 @@ function harness(options: { settled?: boolean; intake?: boolean; sightings?: "sa
     recordReport: () => {
       throw new Error("recordReport를 부르면 안 된다");
     },
+    applyRuleCheck: () => {
+      throw new Error("applyRuleCheck를 부르면 안 된다");
+    },
     applyExecutorAnswer(input, from) {
       calls.push({ kind: input.coverage as Call["kind"], sender: from.sender, states: input.runs.map((r) => r.state).join(","), answeredAt: input.answeredAt });
       const next = answers.length > 0 ? answers.shift() : { ok: true, moved: [], deferred: [], outsideLedger: [] };
