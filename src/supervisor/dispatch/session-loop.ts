@@ -1,6 +1,6 @@
 // 세션 박자: 세션 실행기 하나에 세션 실행을 접수하고, 장부가 받은 증거(규칙 확인, 교체면 인수)로 startSession을 부른 뒤
 // 그 성공 답으로만 session_start를 내보낸다. 닿지 않은 세션 시작, 모른다고 옮긴 세션 실행, 깨짐 보고를 받은 세션 실행(D-52),
-// 하루 교체 시각을 지난 세션 실행에는 session_stop을 적고 한 번 내보낸다. 받은 깨짐 보고는 정지가 적힌 뒤에 마친다(settleReport).
+// 하루 교체 시각을 지난 세션 실행, 접수됐지만 시한 안에 시작되지 않은 세션 실행에는 session_stop을 적고 한 번 내보낸다. 받은 깨짐 보고는 정지가 적힌 뒤에 마친다(settleReport).
 // 상태를 갖지 않는다: 장부·접수·연결 후보·자격 참조·난수·서명·내보내기는 포트로, 정책과 지금 시각은 인자로 받는다.
 // 감독이 다시 떠도 장부만 다시 읽어 이어 간다(대기 세션 실행을 다시 쓰고, 적힌 시작·정지를 새로 만들지 않는다). 하루 교체도
 // 장부의 세션 시작 발행 시각과 지금 시각만으로 정하므로 재시작 뒤에도 같은 판단이다.
@@ -58,14 +58,33 @@ export const SESSION_START_UNREACHED_MS = (ACTION_SPECS.session_start.lifetimeMs
 
 // 정지를 적는 까닭과 그 session_stop의 사유. 시작이 닿지 않았거나 실행기 쪽 세션을 모르는 것은 세션이 깨진 것과 같은 전체 재시작으로
 // 푼다(D-52). 시작할 수 없게 된 대기 실행을 닫는 정지는 지시 없이 not_started로 끝나 사유가 실행기에 닿지 않는다.
-export type StopCause = "broken_report" | "start_unreached" | "unknown_running" | "daily_rotation" | "queued_unstartable";
+export type StopCause = "broken_report" | "start_unreached" | "accepted_not_started" | "unknown_running" | "daily_rotation" | "queued_unstartable";
 export const STOP_REASONS: Readonly<Record<StopCause, (typeof SESSION_STOP_REASONS)[number]>> = {
   broken_report: "session_broken",
   start_unreached: "session_broken",
+  accepted_not_started: "session_broken",
   unknown_running: "session_broken",
   daily_rotation: "daily_rotation",
   queued_unstartable: "session_broken",
 };
+
+// 세션 실행기가 session_start를 접수한 뒤 시작 영수증이나 깨짐 보고를 적기까지 기다리는 상한의 사본(src/session/config.ts의
+// SESSION_START_TIMING: 자격 값 기다림, 본체 기동). 감독이 세션 실행기 모듈(그 설정이 끌어오는 실행기 런타임)을 import하지 않으려고
+// 따로 두고, 두 값이 갈라지면 test/supervisor/dispatch/session-loop.test.ts의 대조가 실패한다.
+export const SESSION_EXECUTOR_START_WAIT = { credentialWaitMs: 2 * limits.DELIVERY_MAX_MS + 10_000, bodyStartWaitMs: 120_000 } as const;
+// 감독의 여유(박자 간격과 처리). 기본값이다.
+export const SESSION_ACCEPTED_MARGIN_MS = 20_000;
+// 접수부터 시작 영수증·깨짐 보고가 감독에 닿기까지 기다리는 시간: 실행기의 두 상한 + 그 보고의 전달 상한 + 여유 = 180초.
+// 실행기가 그 사이 죽으면 아무 보고도 오지 않으므로 이 시한이 그 실행의 유일한 출구다.
+export const SESSION_ACCEPTED_START_MS =
+  SESSION_EXECUTOR_START_WAIT.credentialWaitMs + SESSION_EXECUTOR_START_WAIT.bodyStartWaitMs + limits.DELIVERY_MAX_MS + SESSION_ACCEPTED_MARGIN_MS;
+// 접수됐지만 시작되지 않은 세션 실행에 정지를 적는 때(session_start 발행 시각부터). 접수 영수증을 받은 시각(deliveries.received_at)은
+// 장부의 공개 읽기에 없어서 발행 시각(instructions.issued_at)을 근거로 쓴다. 실행기는 봉투 시한(발행 + 수명) + 시계 차이 안에서만 접수할
+// 수 있고 재전송도 같은 발행 시각을 실으므로(envelopes.ts sealDraft), 실행기의 접수는 늦어도 발행 + SESSION_START_UNREACHED_MS다. 그래서
+// 이 때는 실행기가 접수한 때에서 SESSION_ACCEPTED_START_MS 이상 뒤다. 대신 일찍 접수한 실행은 그만큼(최대 SESSION_START_UNREACHED_MS)
+// 늦게 정지한다. 함정: 접수 영수증이 끊김으로 늦게 닿으면 감독이 받은 때부터는 180초보다 짧을 수 있다(그때 실행기는 연결이 바뀌는 즉시
+// 깨짐 보고를 낸다).
+export const SESSION_ACCEPTED_STOP_AFTER_MS = SESSION_START_UNREACHED_MS + SESSION_ACCEPTED_START_MS;
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -237,12 +256,15 @@ function seal(ports: SessionLoopPorts, drafted: ReturnType<typeof stopDraft> | R
 // - unknown_running: 실행기 쪽 세션을 모른다.
 // - 하루 교체: running이고 세션 시작 발행 시각(instructionTimes의 lease.issuedAt, 세션 실행에는 갱신이 없다)이 교체 경계보다 앞이며
 //   경계 + 기다림이 지났다(rotationDue). preparing은 교체하지 않는다: 시작이 끝나 running이 된 뒤 같은 규칙으로 본다.
+// - 접수됐지만 시작되지 않음: preparing이고 접수 영수증이 있고 session_start 발행 + SESSION_ACCEPTED_STOP_AFTER_MS가 지났다. 시작
+//   영수증이 오면 running이 되어 여기에 닿지 않는다. 정지를 적은 뒤 늦게 온 시작 영수증은 장부가 받아 적기만 하고 stopping을 되돌리지
+//   않으므로, 그 실행은 정지·인수의 길을 그대로 간다.
 // - 닿지 않은 시작: preparing이고 그 session_start가 아직 답(접수 영수증)을 받지 못했고 발행 + SESSION_START_UNREACHED_MS가 지났다.
 //   답을 받은 지시는 미응답 목록에서 빠지므로 목록에 없으면 닿은 시작이다.
 function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boolean, unanswered: () => readonly { runId: string; action: string; issuedAt: number }[] | null): StopCause | null | "instruction_times" | "unanswered" {
   if (run.state !== "preparing" && run.state !== "running" && run.state !== "unknown_running") return null;
   let startedAt: unknown = null;
-  if (run.state !== "preparing" || broken) {
+  if (run.state !== "preparing" || broken || run.acceptedReceiptId !== null) {
     const times = read<{ lastStopAt: number | null; lease: { issuedAt: number } | null } | null>(() => ports.ledger.instructionTimes(run.runId));
     if (!isObject(times) || (times.lastStopAt !== null && !isTime(times.lastStopAt))) return "instruction_times";
     if (times.lastStopAt !== null) return null;
@@ -254,7 +276,10 @@ function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boole
     if (!isTime(startedAt)) return "instruction_times";
     return rotationDue(startedAt, now) ? "daily_rotation" : null;
   }
-  if (run.acceptedReceiptId !== null) return null;
+  if (run.acceptedReceiptId !== null) {
+    if (!isTime(startedAt)) return "instruction_times";
+    return now - startedAt >= SESSION_ACCEPTED_STOP_AFTER_MS ? "accepted_not_started" : null;
+  }
   const items = unanswered();
   if (items === null) return "unanswered";
   const start = items.find((item) => item.runId === run.runId && item.action === "session_start");
