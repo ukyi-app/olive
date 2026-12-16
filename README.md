@@ -2,7 +2,7 @@
 
 올리브의 감독과 작업자 실행기다. 감독은 모델이 아닌 프로세스로, 서명된 지시로 역할별 파드의 실행기에 작업자를 띄우게 하고 예산과 동시 실행 상한을 집행한다. 실행기는 감독에 먼저 붙어 연결을 유지하고 그 위로 지시를 받는다. 듣는 쪽은 감독이다.
 
-감독 진입점, 작업자 실행기의 진입점(제어 컨테이너), 역할 컨테이너의 대리 진입점은 조립을 갖췄다. 세션 실행기 진입점은 감독에 붙어 맞춤·인사, 규칙 확인(D-51), `session_stop`과 다음 세대의 인수(D-50)까지만 한다. 세션을 띄우지 않는다: `session_start` 처리와 자격 받기는 본체 포트를 받은 조립에만 있고 진입점은 그 포트를 넘기지 않는다(아래 "세션 실행기 진입점"). 감독은 현관(O08)이 없어 접수를 열지 못하고(아래 "감독 진입점"), 운영 차트가 환경을 아직 다 주지 않아 운영에서는 연결 전에 정한 코드로 끝난다(아래 "감독 진입점"·"작업자 실행기 진입점").
+감독 진입점, 작업자 실행기의 진입점(제어 컨테이너), 역할 컨테이너의 대리 진입점은 조립을 갖췄다. 세션 실행기 진입점은 감독에 붙어 맞춤·인사, 규칙 확인(D-51), `session_stop`과 다음 세대의 인수(D-50)까지 한다. 기본으로는 세션을 띄우지 않는다: `session_start` 처리와 자격 받기는 본체 포트를 받은 조립에만 있고 진입점은 `OLIVE_SESSION_BODY=on`일 때만 그 포트를 넘긴다(아래 "세션 실행기 진입점"). 감독은 현관(O08)이 없어 접수를 열지 못하고(아래 "감독 진입점"), 운영 차트가 환경을 아직 다 주지 않아 운영에서는 연결 전에 정한 코드로 끝난다(아래 "감독 진입점"·"작업자 실행기 진입점").
 
 설계와 결정은 homelab 저장소의 `docs/plans/2026-11-13-olive/`에 있다. 저장소 배치는 `spec.md` §4.1, 파드 배치는 `supervisor.md` §1.1, 이 저장소의 첫 일은 `issues/O09-supervisor.md`다.
 
@@ -60,7 +60,7 @@ bun run check   # 타입 검사
 bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단계와 같은 명령)
 ```
 
-`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 여섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기(가짜 본체 포트, `session/`).
+`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 여섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기(가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`).
 
 **`bun test`가 아니라 `bun run test`다.** `bun test`는 시험이 0개인 파일(빈 파일, 블록 주석으로 감싼 파일)을 결과에서 빼고 0으로 끝난다. `bun run test`는 `test/run.ts`를 돌린다. 이것이 `bun test --reporter=junit`의 결과 파일을 읽어 다음이면 실패한다.
 
@@ -124,7 +124,7 @@ src/executor/       # 작업자 실행기의 핵심(환경을 읽지 않는다. 
 ├── launcher.ts     # 역할 프로그램 띄우기(띄우는 곳은 여기 하나)
 ├── containment.ts  # 실제 전체 신호 능력을 만드는 제품 입구(PidSpace.record 한 자리)
 └── containment-core.ts # PID 공간의 스캔·종료·세기 알고리즘(신호 능력을 스스로 만들지 않는다)
-src/session/        # 세션 실행기(환경을 읽지 않는다): 설정(config.ts), 저장소(store.ts), 세대 판단(generation.ts), LinkPeer 구현(peer.ts), 기동 조립(runtime.ts)
+src/session/        # 세션 실행기(환경을 읽지 않는다): 설정(config.ts), 저장소(store.ts), 세대 판단(generation.ts), LinkPeer 구현(peer.ts), 기동 조립(runtime.ts), session_start(start.ts), 본체 포트(body-port.ts·child.ts·credential-socket.ts)
 src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tmp/olive-admin.sock, 0600)의 읽기 전용 상태 조회와 시험 작업 넣기(시험 값에서만), 설명은 아래 "감독 관리 통로"
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
@@ -334,7 +334,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ## 세션 실행기 진입점
 
-세션 파드의 제어 컨테이너는 `bun src/main/session-executor.ts`다. 감독에 먼저 붙어(D-55) 정지 세대를 맞추고 `executor/session/<인스턴스>/<저장소 ID>` 이름으로 인사한다. 기동 때 세대 표식으로 규칙 확인(D-51)과 인수(D-50)를 판단하고(아래 "세대 판단"), 받은 지시 가운데 `session_stop`과 `ack`만 처리한다. 다른 지시(`session_start`·`run_renew`·`status_query`)는 기록 한 줄(`지시를 받았고 처리하지 않는다(<동작>, 요청 <request_id>)`)만 남긴다. 세션(hc·Claude)을 띄우지 않고, 자격 값 틀은 받는 즉시 0으로 채워 버린다. 조립은 본체 포트(`SessionDeps.bodyPort`)를 받으면 `session_start`를 처리하지만(아래 "`session_start`와 자격") 진입점은 넘기지 않는다: 포트의 실제 구현(hc core·중계·본체 init)이 아직 없다. 이 진입점을 띄우는 차트는 없다. 환경을 읽는 곳은 이 파일 하나이고(`test/entrypoints.test.ts`), 조립(`src/session/runtime.ts`)과 `src/session/`은 환경을 읽지 않고 프로세스를 띄우지 않으며 듣지 않는다(`test/executor/static.test.ts`).
+세션 파드의 제어 컨테이너는 `bun src/main/session-executor.ts`다. 감독에 먼저 붙어(D-55) 정지 세대를 맞추고 `executor/session/<인스턴스>/<저장소 ID>` 이름으로 인사한다. 기동 때 세대 표식으로 규칙 확인(D-51)과 인수(D-50)를 판단하고(아래 "세대 판단"), 받은 지시 가운데 `session_stop`과 `ack`만 처리한다. 다른 지시(`run_renew`·`status_query`, 본체 포트가 없을 때의 `session_start`)는 기록 한 줄(`지시를 받았고 처리하지 않는다(<동작>, 요청 <request_id>)`)만 남긴다. 본체 포트가 없으면 세션(hc·Claude)을 띄우지 않고 자격 값 틀은 받는 즉시 0으로 채워 버린다. 조립은 본체 포트(`SessionDeps.bodyPort`)를 받으면 `session_start`를 처리하고(아래 "`session_start`와 자격"), 진입점은 `OLIVE_SESSION_BODY=on`일 때만 제어 쪽 구현(아래 "본체 포트(제어 쪽)")을 넘긴다. 기본은 꺼짐이다. 이 진입점을 띄우는 차트는 없다. 환경을 읽는 곳은 이 파일 하나이고(`test/entrypoints.test.ts`), 조립(`src/session/runtime.ts`)과 `src/session/`은 환경을 읽지 않는다. `src/session/`이 프로세스를 띄우는 곳은 `child.ts` 하나, 듣는 곳은 `credential-socket.ts`의 경로 유닉스 소켓 하나다(J7, `test/executor/static.test.ts`).
 
 맞춤·인사·재전송의 차례는 작업자 실행기와 같은 `ExecutorLink`(`src/executor/link.ts`)가 정하고, 세션 쪽은 그 맞은편 `LinkPeer`를 `src/session/peer.ts`에서 구현한다. 다시 붙기 정책(1초에서 두 배씩, 최대 15초, D-197)·수신 상한·tick·멈춤 상한은 작업자 진입점(`src/main/executor.ts`의 `RECONNECT`·`RECEIVE`·`TIMING`)에서, 같은 뜻의 종료 코드는 `src/executor/runtime.ts`의 `EXECUTOR_EXIT`에서 가져온다(`src/session/runtime.ts`의 `SESSION_EXIT`). 저장소(`src/session/store.ts`)는 `OLIVE_STORE_DIR`에 작업자와 같은 `ExecutorStore`(저장소 ID·정지 세대·nonce·보류 표식)를 열고, 세션 쪽 사실(규칙 확인, 정지를 받은 실행, 인수한 세대, 영수증·보고 outbox)은 같은 폴더의 `session.json` 한 파일에 같은 내구성 규칙(임시 파일 → fsync → rename → 폴더 fsync)으로 통째로 쓴다. 본문은 적기 전과 읽을 때 계약 파서를 지나고, 읽을 때 틀리면 83이다.
 
@@ -346,7 +346,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 4. 세대 표식(`/opt/olive-generation/marker`, 작업자와 같은 init이 쓰는 64자)을 읽는다. 읽지 못하거나 꼴이 틀리면 **70**. 그다음 세대 판단(아래). 전체 재시작이 필요하면 감독에 붙지 않고 **94**, 판단의 기록을 적지 못하면 **83**, 이미 감독이 확인한 rule_missing이면 붙지 않고 **71**.
 5. `SessionPeer`(이름은 저장소 ID로 만든다. 꼴이 틀리면 **84**), `ExecutorLink` 하나, TLS 클라이언트, 감독 소켓 하나 `start`. 클라이언트(재료)나 소켓(정책)을 만들지 못하면 **88**. TLS 재료를 다시 읽지 않고(D-210), 미리 다시 붙기(D-209)도 하지 않는다: 감독 인증서의 만료 정각에만 닫는다.
 6. `link.tick`을 1초마다 부른다. 붙은 뒤 지시 처리가 던지거나(받은 `session_stop`을 저장소에 적지 못함 포함) tick이 던지거나 다음 tick·다시 붙기 타이머를 걸지 못하면 **89**. 받은 `session_stop`을 적으면 **94**, rule_missing 보고의 ack를 받으면 **71**이다.
-7. SIGTERM·SIGINT면 **0**. 기동을 마친 뒤면 소켓 `stop()`을 기다린 뒤(상한 10초) TLS 클라이언트를 닫는다.
+7. SIGTERM·SIGINT면 **0**. 기동을 마친 뒤면 본체 포트가 띄운 core를 끝내고(SIGTERM, 5초 뒤 SIGKILL) 소켓 `stop()`을 기다린 뒤(상한 10초) TLS 클라이언트를 닫는다. 94·71·89로 끝날 때도 같다.
 
 ### 환경
 
@@ -357,6 +357,8 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_INSTANCE`·`OLIVE_POLICY_REVISION`·`OLIVE_SUPERVISOR_ADDR`·`OLIVE_SUPERVISOR_SERVER_NAME`·`OLIVE_SUPERVISOR_URI`·`OLIVE_STORE_DIR`·`OLIVE_TLS_DIR`·`OLIVE_TRUST_DIR`·`OLIVE_SIGNING_KEY_FILE` | 작업자 실행기 진입점의 같은 이름과 같은 뜻 | 81(파일이 없으면 82) |
 | `OLIVE_PROFILE_REVISION` | 인사의 `profile_revision`(세션 실행기에는 역할 프로필 파일이 없다) | 81 |
 | `OLIVE_POD_UID` | 이 파드의 UID(소문자 UUID). 저장소의 규칙 확인이 다른 파드의 것이면 새 파드로 본다(D-51) | 81 |
+| `OLIVE_SESSION_BODY` | 본체 포트 스위치. `on`이면 본체 포트를 넘긴다. `on`·`off` 밖의 값은 81 | 꺼짐 |
+| `OLIVE_HC_BIN`·`OLIVE_RELAY_DIR`·`OLIVE_SESSION_DIR` | 스위치가 `on`일 때만 읽는다. hc 실행 파일, 본체에 읽기 전용으로 붙는 중계 폴더, 제어 전용 실행 폴더(모두 절대 경로) | 스위치가 `on`이면 81 |
 
 ### 세대 판단(D-50·D-51)
 
@@ -381,13 +383,24 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### `session_start`와 자격(본체 포트가 있을 때)
 
-`src/session/start.ts`의 `SessionStarter`가 처리한다. 본체 포트(`BodyPort.launch`)는 자격 값을 본체에 넘기고 Claude가 첫 입력을 받을 수 있게 되면 `started`로 풀린다. 실제 구현은 뒤 조각이고 시험은 가짜 포트를 쓴다(`test/session/start.test.ts`).
+`src/session/start.ts`의 `SessionStarter`가 처리한다. 본체 포트(`BodyPort.launch`)는 자격 값을 본체에 넘기고 Claude가 첫 입력을 받을 수 있게 되면 `started`로 풀린다. 제어 쪽 구현은 아래 "본체 포트(제어 쪽)"이고, 시험은 가짜 포트와 그 구현을 함께 쓴다(`test/session/start.test.ts`).
 
 1. **대조(영수증 없이 기록 한 줄, `session_start를 접수하지 않는다(<이유>, 요청 <id>)`):** 같은 요청 ID에 다른 본문(`request_conflict`), 이미 접수한 실행의 다른 요청(`run_known`), 정지가 적힌 실행(`stop_recorded`), 지금 세대에 받은 정지(`stopping`), 이 세대에 이미 접수한 실행(`busy`, 한 세대에 하나), `generation_marker_digest`가 지금 표식 digest가 아님(`marker_mismatch`), `rule_check_id`가 이 저장소가 낸 `rule_present`이고 재시작 표식이 지금 표식인 보고가 아님(`rule_check_unknown`), `takeover_receipt_id`가 이 저장소가 지금 세대에 낸 인수가 아님(`takeover_unknown`), 두 revision이 환경과 다름(`revision_mismatch`), 받은 연결이 지금 연결이 아님(`connection_changed`), 기록을 적지 못함(`unsaved`). 시한이 지난 봉투는 계약 검증(`expired`)에서 먼저 거절된다.
 2. **접수:** 실행 기록(요청 ID, 본문 digest, 접수한 세대, 자격 지문)과 `receipt_accepted`(`instruction: "session_start"`)를 한 번에 적고 그 연결로 보낸다. 같은 요청 ID·같은 본문이 다시 오면 같은 접수 영수증을 다시 내고 다시 띄우지 않는다.
 3. **자격:** 접수를 적은 그 연결에서, 그 실행의 값 틀만 우편함(`src/executor/credential-inbox.ts`)에 넣는다. 접수 전에 온 값, 다른 실행·다른 연결·다른 지문 글의 값은 0으로 채워 버린다. 받은 바이트의 SHA-256이 시작 봉투의 `credential.digest`와 다르면 쓰지 않는다. 값은 메모리에만 있고 저장소·로그에 쓰지 않으며, 띄우든 띄우지 않든 끝나면 0으로 채운다. 기다림 상한은 **30초**(영수증과 값 틀의 전달 상한 10초씩 + 감독 처리 여유 10초, `SESSION_START_TIMING.credentialWaitMs`).
 4. **본체:** 띄우기 직전에 끊김·정지를 다시 본다. 상한은 **120초**(`bodyStartWaitMs`, 기본값). `started`면 `receipt_started`를 적고 보낸다.
-5. **띄우지 못함:** 자격 기다림 상한(`credential_timeout`), 연결이 바뀜(`credential_closed`), 바이트 지문 틀림(`credential_mismatch`), 본체 실패(`body_failed`)·상한(`body_timeout`)이면 `report_session_broken`(`cause: "main_exited"`, 지금 표식 digest)을 적고 보낸다. 스스로 끝나지 않는다: 감독의 `session_stop`이 전체 재시작으로 정리한다(D-52). 정지·멈춤이 끊은 것은 보고하지 않는다.
+5. **띄우지 못함:** 자격 기다림 상한(`credential_timeout`), 연결이 바뀜(`credential_closed`), 바이트 지문 틀림(`credential_mismatch`), 본체 실패(`body_failed`, 포트가 돌려준 이름은 로그 `본체를 띄우지 못했다(<이름>)`)·상한(`body_timeout`)이면 `report_session_broken`(`cause: "main_exited"`, 지금 표식 digest)을 적고 보낸다. 스스로 끝나지 않는다: 감독의 `session_stop`이 전체 재시작으로 정리한다(D-52). 정지·멈춤이 끊은 것은 보고하지 않는다.
+
+### 본체 포트(제어 쪽)
+
+`src/session/body-port.ts`의 `createBodyProcessPort`가 `BodyPort`를 구현한다. 본체 init·Claude·중계 터미널의 첫 idle 확인은 아직 없다(뒤 조각).
+
+1. **폴더:** 실행마다 새 이름(16바이트 난수)으로 `OLIVE_SESSION_DIR/<이름>/{home,tmp}`(0700)과 `OLIVE_RELAY_DIR/<이름>/`(0755)을 만든다. 지우지 않는다(앞 세대 폴더를 지울 때는 정하지 않았다, 설계 N3).
+2. **core:** `OLIVE_HC_BIN serve`를 그 home에서 띄운다(`src/session/child.ts`). 환경은 `PATH=/usr/local/bin:/usr/bin:/bin`·`HOME`·`TMPDIR` 셋뿐이고 자격이 없다. 표준 입출력은 버린다.
+3. **자격:** `OLIVE_RELAY_DIR/<이름>/credential.sock`(0606)을 듣는다(`src/session/credential-socket.ts`). 첫 연결의 uid(SO_PEERCRED, bun:ffi로 libc `getsockopt`)가 본체 uid **10002**면 값을 다 쓰고 닫는다. 다르면 `peer_mismatch`, 읽지 못하면 `peer_unverified`로 값을 쓰지 않고 끝난다. 둘째 연결부터는 곧바로 닫는다. 끝나면 듣기를 멈추고 소켓 파일을 지운다. 기다림 상한은 **300초**(`handoff_timeout`)이고, 부르는 쪽이 launch 전체를 120초(`bodyStartWaitMs`)로 먼저 끊는다.
+4. **started:** 값을 다 넘겼고 core가 살아 있다. 그 밖은 core를 끝내고 이름 하나로 돌려준다: `prepare_failed`·`spawn_failed`·`socket_failed`·`handoff_timeout`·`child_exited`·`peer_mismatch`·`peer_unverified`·`peer_closed`·`aborted`·`busy`(`src/session/start.ts`의 `BodyFailure`).
+5. **끝내기(J3):** SIGTERM, **5초** 안에 끝나지 않으면 SIGKILL, 그 뒤 끝을 기다린다. 신호는 띄운 핸들로만 보낸다. core가 따로 띄운 후손은 정리하지 않는다(컨테이너가 끝날 때 함께 끝난다).
+6. **자격 값의 자리:** 메모리와 소켓뿐이다. 디스크·로그·argv·환경에 쓰지 않는다. 로그에는 결과 이름과 상대 pid·uid만 남긴다(`test/session/body-port.test.ts`·`test/session/start.test.ts`가 정확 일치 0을 본다).
 
 ## 감독 진입점
 

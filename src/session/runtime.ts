@@ -259,6 +259,8 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
       }
       deps.log(`세션 실행기를 멈춘다(${reason}), 코드 ${code}`);
       peer.starter?.abort();
+      // 띄운 core를 끝낸다(SIGTERM, 유예 뒤 SIGKILL). 포트 안에서 상한이 있다.
+      await deps.bodyPort?.stop?.().catch(() => {});
       if (socket !== undefined) {
         let cancel: () => void = () => {};
         let stopping: Promise<"done" | "lapsed">;
