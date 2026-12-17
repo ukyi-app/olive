@@ -117,7 +117,7 @@ bun run check   # 타입 검사
 bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단계와 같은 명령)
 ```
 
-`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 여섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·본체 init·연결기의 musl 컴파일과 자리(연결기는 관리 설정의 `command`와 대조)·배포본 고정 값과 받은 파일의 크기·sha256 대조(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`).
+`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 여섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·본체 init·연결기의 musl 컴파일과 자리(연결기는 관리 설정의 `command`와 대조)·배포본 고정 값과 받은 파일의 크기·sha256 대조(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`), 실제 감독 조립과 세션 실행기 조립·본체 init·MCP 연결기 프로세스를 가짜 hc·가짜 모델·가짜 현관과 함께 돌린 세션 한 바퀴(`e2e/`).
 
 **`bun test`가 아니라 `bun run test`다.** `bun test`는 시험이 0개인 파일(빈 파일, 블록 주석으로 감싼 파일)을 결과에서 빼고 0으로 끝난다. `bun run test`는 `test/run.ts`를 돌린다. 이것이 `bun test --reporter=junit`의 결과 파일을 읽어 다음이면 실패한다.
 
@@ -200,7 +200,7 @@ images/body/        # 세션 파드 본체 이미지: Containerfile, 배포본 �
 config/claude/      # 본체 이미지의 /etc/claude-code에 들어가는 관리 설정 둘
 contracts/fixtures/v2/frontdoor/  # v2 표본(accept/, reject/, 후보)
 contracts/fixtures/v2/content/    # v2 내용 바이트 벡터(B-F05·B-F04, 비서명, 후보)
-test/               # 시험(*.test.ts)과 시험 명령(run.ts). test/contract/는 계약 시험과 fixture 생성, test/executor/는 실행기 시험과 가짜 역할 프로그램
+test/               # 시험(*.test.ts)과 시험 명령(run.ts). test/contract/는 계약 시험과 fixture 생성, test/executor/는 실행기 시험과 가짜 역할 프로그램, test/e2e/는 세션 한 바퀴 종단 시험
 ```
 
 ### 실행기 시험의 실제 프로세스
@@ -492,7 +492,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 1. **도구 소켓:** 제어 쪽 포트는 started 뒤 `<중계 폴더>/<실행 이름>/tool.sock`(0606)을 듣고(`src/session/tool-socket.ts`) core가 끝나거나 멈출 때 닫고 지운다. 앞 실행 폴더의 `tool.sock`은 지운다. 연결마다 상대 uid가 본체 uid일 때만 요청을 읽는다. 연결 하나에 요청 하나·답 하나이고(틀은 `src/session/tool-wire.ts`: 길이 4바이트 + 내용), 연결기가 먼저 쓰고 제어는 요청을 다 받은 뒤 답을 쓰고 연결기가 닫는다(제어는 5초 기다린 뒤 닫는다). 이 차례에서는 쓰고 곧바로 닫는 쪽이 없다(자격 소켓에서 본 Bun의 경합).
 2. **보내기:** 이름이 도구 목록(`TOOLS`, 감독 처리기와 대조: `test/session/tool-wire.test.ts`)에 있고, 인자가 JSON 객체이고 65,536바이트(`VALUE_MAX_BYTES`) 이하이고, 이 세대에 시작된 실행(첫 idle을 봄, 깨짐 보고·정지 없음)이 있고, 감독에 맞춘 연결이 있을 때만 보낸다. 메타의 `run_id`는 그 실행, `input_job_id`는 그 실행에 마지막으로 넣은 입력(없으면 null)이고 모델 인자에서 오지 않는다.
-3. **기다림:** 답은 보낸 연결의 `tool_result`만 받는다. **60초**(`TOOL_WAIT_MS`) 안에 오지 않으면 `timeout`, 그 연결이 끊기면 `supervisor_unavailable`이고 같은 `call_id`를 다시 보내지 않는다. 감독은 지금 `tool_call`에 답하지 않으므로 모든 호출이 60초 뒤 `timeout`이다. 답을 기다리는 호출은 8개까지(`busy`).
+3. **기다림:** 답은 보낸 연결의 `tool_result`만 받는다. **60초**(`TOOL_WAIT_MS`) 안에 오지 않으면 `timeout`, 그 연결이 끊기면 `supervisor_unavailable`이고 같은 `call_id`를 다시 보내지 않는다. 감독이 답하지 않는 호출(메타 시한 안에 값 틀이 오지 않음 등, `src/supervisor/dispatch/tool-calls.md`)이 이 한도에서 끝난다. 답을 기다리는 호출은 8개까지(`busy`).
 4. **실패 이름:** 모델에게 도구 오류(`isError`, 글 `{"error":<이름>}`)로 돌려준다. `control_unavailable`(도구 소켓에 붙지 못함), `supervisor_unavailable`, `timeout`, `not_running`, `stopping`(실행기가 멈추는 중이거나 그 세대가 정지를 받음), `unknown_tool`, `bad_arguments`, `too_large`, `busy`, `bad_result`(답 값이 메타와 맞지 않거나 JSON이 아님). 감독 처리기의 거절은 감독이 낸 결과 JSON 그대로다.
 5. **원문의 자리:** 인자·결과는 값 틀과 메모리에만 있다. 메타·저장소·outbox·로그에 없다(`test/session/tools.test.ts`가 정확 일치 0을 본다). 보낸 뒤 인자 배열, 답을 쓴 뒤 결과 배열을 0으로 채운다.
 

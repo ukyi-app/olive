@@ -13,7 +13,7 @@ import type { DecodedValue } from "../transport/framing.ts";
 import type { SessionStore } from "./store.ts";
 import { TOOL_NAMES, type ToolError, type ToolReply } from "./tool-wire.ts";
 
-// 감독의 답을 기다리는 상한. 감독은 지금 tool_call에 답하지 않으므로(답 처리기 전) 이 한도가 모델이 기다리는 시간의 끝이다.
+// 감독의 답을 기다리는 상한. 감독이 답하지 않는 호출(메타 시한 안에 값 틀이 오지 않음 등)은 이 한도가 모델이 기다리는 시간의 끝이다.
 // 답 도구는 현관에 답 글을 맡기고 받았다는 답까지 기다리므로 원문 요청 예산(30초)보다 넉넉히 잡은 값이다.
 export const TOOL_WAIT_MS = 60_000;
 // 답을 기다리는 호출의 상한. 넘는 호출은 busy다.
