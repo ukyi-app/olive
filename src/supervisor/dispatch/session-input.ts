@@ -39,7 +39,7 @@ export interface SessionInputPorts {
   readonly ledger: SessionInputLedger;
   readonly gate: Pick<Restorer, "stopGeneration" | "intakeOpen">;
   // 입력 원문 요청기(frontdoor/sources.ts의 createSourceReader가 만드는 것). 장부의 원문 digest로 대조한 바이트만 complete로 준다.
-  // 그 모듈을 import하지 않는다: 요청기의 운영 호출처를 정적 시험(test/supervisor/frontdoor/sources.test.ts)이 0으로 지킨다.
+  // 그 모듈을 import하지 않는다: 요청기를 import하고 만드는 곳은 조립(runtime/boot.ts) 한 자리이고 정적 시험(test/supervisor/frontdoor/sources.test.ts)이 지킨다.
   readonly source: SessionInputSource;
   readonly signer: SessionSigner;
   // ack(v1 동작)를 봉하는 v1 서명 포트.

@@ -155,11 +155,11 @@ bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단�
 - **표본.** `contracts/fixtures/v2/frontdoor/accept/`와 `reject/`(통과 66, 거절 135). `bun run fixtures:v2`로 다시 만든다. v1 생성기(`bun run fixtures`)와 따로이고 v1 폴더에는 쓰지 않는다. 개인 키를 남기지 않는 것과 늘 전부 다시 만드는 것은 v1 표본과 같다.
 - **내용 벡터.** `contracts/fixtures/v2/content/`에 비서명 바이트 벡터 둘(B-F05 입력 자료 `b-f05-input-v1.json`, B-F04 답 글 내용 `b-f04-reply-v1.json`, 규칙은 `v2.md`). 봉투 표본이 아니라 위 수에 들지 않고 `fixtures:v2`가 만들지 않는다. 다른 구현은 바이트 그대로 복사해 대조한다.
 
-## 계약 `olive-control/v3` 세션 입출력 (후보)
+## 계약 `olive-control/v3` 세션 입출력
 
 감독과 세션 실행기 사이에서 세션에 입력 한 건을 넣고 모델의 도구 호출·답을 나르는 동작 다섯(`session_input`, `session_input_withdraw`, `receipt_input`, `tool_call`, `tool_result`)이다. 코드는 `src/contract/session-io/`이고 다른 코드는 `index.ts`만 import한다. 요약은 `src/contract/session-io.md`.
 
-- **후보다.** 관리자 결정 N1 전에 추천안(새 판 + 서명 메타 + 값 틀)을 가정해 둔 것이다. 판 이름 `olive-control/v3`은 관리자가 정할 값이고 `limits.ts`의 `CONTRACT` 한 곳에 있다. 이 판으로 실제 연결을 켜지 않는다. 후보인 동안은 main에 있어도 고칠 수 있고(v2와 같은 규칙), 후보 표시를 떼면 v1의 판 규칙이 같다.
+- **정해진 판이다(D-262).** 새 판 + 서명 메타 + 값 틀과 판 이름 `olive-control/v3`은 관리자 결정 D-262다. 이름은 `limits.ts`의 `CONTRACT` 한 곳에 있다. 판 규칙은 v1과 같다: 칸, 동작, 받는 쪽 거절 경계를 바꾸려면 새 판을 만든다. 감독(`src/supervisor/dispatch/session-input.ts`·`tool-calls.ts`)과 세션 실행기(`src/session/input.ts`·`tools.ts`)가 이 판으로 입력과 도구 호출을 나른다.
 - **v1 위에 동작만 더한다.** 인사·맞춤·세션 지시·영수증·`ack`는 v1 그대로이고 같은 연결에 두 판의 봉투가 섞인다. 받는 쪽은 머리의 `contract`로 검증기를 고른다(서로 상대 판의 봉투를 `contract_mismatch`로 거절). 인사로 판을 고르지 않는다: v1 `hello`에 칸을 더하면 v1이 바뀐다. 이 판의 동작은 방향 표에서 감독과 세션 실행기 사이로만 정해져 있어 작업자 실행기 연결은 그대로다.
 - **원문은 봉투에 없다.** 입력 원문·도구 인자·도구 결과는 같은 연결의 값 틀(`src/transport/framing.md`의 `0x02`)로 오고, 서명된 메타는 식별자·digest·길이·만료만 싣는다(D-232, D-95와 같은 꼴). 값 상한은 65,536바이트(B-F05 입력 자료의 상한)다.
 
@@ -404,7 +404,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ## 세션 실행기 진입점
 
-세션 파드의 제어 컨테이너는 `bun src/main/session-executor.ts`다. 감독에 먼저 붙어(D-55) 정지 세대를 맞추고 `executor/session/<인스턴스>/<저장소 ID>` 이름으로 인사한다. 기동 때 세대 표식으로 규칙 확인(D-51)과 인수(D-50)를 판단하고(아래 "세대 판단"), 받은 지시 가운데 `session_stop`과 `ack`만 처리한다. 다른 지시(`run_renew`·`status_query`, 본체 포트가 없을 때의 `session_start`)는 기록 한 줄(`지시를 받았고 처리하지 않는다(<동작>, 요청 <request_id>)`)만 남긴다. 본체 포트가 없으면 세션(hc·Claude)을 띄우지 않고 자격 값 틀은 받는 즉시 0으로 채워 버린다. 조립은 본체 포트(`SessionDeps.bodyPort`)를 받으면 `session_start`를 처리하고(아래 "`session_start`와 자격"), 진입점은 `OLIVE_SESSION_BODY=on`일 때만 제어 쪽 구현(아래 "본체 포트(제어 쪽)")을 넘긴다. 기본은 꺼짐이다. 이 진입점을 띄우는 차트는 없다. 환경을 읽는 곳은 이 파일 하나이고(`test/entrypoints.test.ts`), 조립(`src/session/runtime.ts`)과 `src/session/`은 환경을 읽지 않는다. `src/session/`이 프로세스를 띄우는 곳은 `child.ts` 하나, 듣는 곳은 중계 폴더의 경로 유닉스 소켓 셋이다: `credential-socket.ts`(자격, J7), hc 중계 터미널 안의 `relay-socket.ts`(중계, D-259), `tool-socket.ts`(도구 호출, 설계 2.5). 셋 다 상대의 uid를 본체 uid와 대조한다(자격·중계는 첫 상대, 도구는 연결마다, `test/executor/static.test.ts`).
+세션 파드의 제어 컨테이너는 `bun src/main/session-executor.ts`다. 감독에 먼저 붙어(D-55) 정지 세대를 맞추고 `executor/session/<인스턴스>/<저장소 ID>` 이름으로 인사한다. 기동 때 세대 표식으로 규칙 확인(D-51)과 인수(D-50)를 판단하고(아래 "세대 판단"), 받은 지시 가운데 `session_stop`과 `ack`만 처리한다. 다른 지시(`run_renew`·`status_query`, 본체 포트가 없을 때의 `session_start`)는 기록 한 줄(`지시를 받았고 처리하지 않는다(<동작>, 요청 <request_id>)`)만 남긴다. 본체 포트가 없으면 세션(hc·Claude)을 띄우지 않고 자격 값 틀은 받는 즉시 0으로 채워 버린다. 조립은 본체 포트(`SessionDeps.bodyPort`)를 받으면 `session_start`를 처리하고(아래 "`session_start`와 자격"), 진입점은 `OLIVE_SESSION_BODY=on`일 때만 제어 쪽 구현(아래 "본체 포트(제어 쪽)")을 넘긴다. 기본은 꺼짐이다. 이 진입점은 homelab 세션 파드 차트(`platform/olive`의 `session` 값)가 띄우고, `OLIVE_SESSION_BODY`는 그 차트의 `session.bodyPort` 값이다. 환경을 읽는 곳은 이 파일 하나이고(`test/entrypoints.test.ts`), 조립(`src/session/runtime.ts`)과 `src/session/`은 환경을 읽지 않는다. `src/session/`이 프로세스를 띄우는 곳은 `child.ts` 하나, 듣는 곳은 중계 폴더의 경로 유닉스 소켓 셋이다: `credential-socket.ts`(자격, J7), hc 중계 터미널 안의 `relay-socket.ts`(중계, D-259), `tool-socket.ts`(도구 호출, 설계 2.5). 셋 다 상대의 uid를 본체 uid와 대조한다(자격·중계는 첫 상대, 도구는 연결마다, `test/executor/static.test.ts`).
 
 맞춤·인사·재전송의 차례는 작업자 실행기와 같은 `ExecutorLink`(`src/executor/link.ts`)가 정하고, 세션 쪽은 그 맞은편 `LinkPeer`를 `src/session/peer.ts`에서 구현한다. 다시 붙기 정책(1초에서 두 배씩, 최대 15초, D-197)·수신 상한·tick·멈춤 상한은 작업자 진입점(`src/main/executor.ts`의 `RECONNECT`·`RECEIVE`·`TIMING`)에서, 같은 뜻의 종료 코드는 `src/executor/runtime.ts`의 `EXECUTOR_EXIT`에서 가져온다(`src/session/runtime.ts`의 `SESSION_EXIT`). 저장소(`src/session/store.ts`)는 `OLIVE_STORE_DIR`에 작업자와 같은 `ExecutorStore`(저장소 ID·정지 세대·nonce·보류 표식)를 열고, 세션 쪽 사실(규칙 확인, 정지를 받은 실행, 인수한 세대, 영수증·보고 outbox)은 같은 폴더의 `session.json` 한 파일에 같은 내구성 규칙(임시 파일 → fsync → rename → 폴더 fsync)으로 통째로 쓴다. 본문은 적기 전과 읽을 때 계약 파서를 지나고, 읽을 때 틀리면 83이다.
 
@@ -571,7 +571,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### MCP 연결기(본체 쪽)
 
-본체의 Claude가 관리 설정(`config/claude/managed-mcp.json`)으로 인자·환경 없이 띄우는 stdio MCP 서버는 `src/main/body-mcp.ts`(`src/body/mcp.ts`)다. 이 진입점을 이미지의 `/opt/olive/olive-body-mcp`로 넣는 줄은 아직 없다(뒤 조각). 환경을 읽지 않는다.
+본체의 Claude가 관리 설정(`config/claude/managed-mcp.json`)으로 인자·환경 없이 띄우는 stdio MCP 서버는 `src/main/body-mcp.ts`(`src/body/mcp.ts`)다. 본체 이미지에는 `/opt/olive/olive-body-mcp`로 들어 있다(위 "본체 이미지"). 환경을 읽지 않는다.
 
 - **중계 폴더:** 고정 경로 `/run/olive/relay`(`BODY_RELAY_DIR`, `src/session/relay-layout.ts`). 본체 init의 중계 폴더 인자도 이 값이어야 한다. 시험은 인자 하나(절대 경로)로 다른 폴더를 준다. 호출마다 실행 폴더 가운데 `tool.sock`이 있는 것을 찾고, 하나가 아니면 붙지 않는다(`control_unavailable`).
 - **프로토콜:** MCP 명세 2025-06-18의 가장 작은 부분: 줄 하나에 JSON-RPC 2.0 메시지 하나, `initialize`(요청한 판이 `2025-06-18`·`2025-03-26`·`2024-11-05`면 그 판, 아니면 `2025-06-18`), `ping`, `tools/list`(도구 다섯), `tools/call`. 알림은 답하지 않는다. 모르는 메서드 -32601, 깨진 줄 -32700, 모르는 도구·객체가 아닌 인자 -32602. 인자가 65,536바이트를 넘으면 보내지 않고 `too_large`.
