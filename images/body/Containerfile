@@ -1,8 +1,9 @@
-# 세션 파드 본체 컨테이너의 이미지(D-256). Alpine(musl) 위에 sha256으로 확인한 Claude Code musl 배포본과 관리 설정을 둔다.
+# 세션 파드 본체 컨테이너의 이미지(D-256). Alpine(musl) 위에 본체 init·MCP 연결기와 관리 설정을 둔다.
 # 빌드 문맥은 저장소 뿌리다: podman build -f images/body/Containerfile .
-# - amd64 단일 빌드. 배포본이 linux-x64-musl 하나다(images/body/claude-code.release).
-# - 배포본의 판·URL·sha256·크기는 claude-code.release 한 파일에만 있고 claude-code.sh 하나가 읽는다. 받은 파일의 크기나 sha256이
-#   다르면 claude-fetch 단계가 실패하고, 최종 파일 내용에서 image-check가 한 번 더 대조한다.
+# - amd64 단일 빌드. 본체가 띄우는 Claude Code는 linux-x64-musl 배포본이다.
+# - Claude Code 배포본은 이 이미지에 없다. /opt/claude는 root 소유 0755의 빈 폴더(붙일 자리)이고, 세션 파드 차트의 init이 판·url·sha256·
+#   크기로 고정한 배포본을 받아 대조한 뒤 /opt/claude/claude로 읽기 전용으로 붙인다(고정 값의 원천은 차트 값, README "본체 이미지").
+#   image-check가 그 폴더가 비었고 이름이 claude인 파일이 없는지 본다.
 # - 비root uid·gid 10002(세션 실행기의 자격 소켓이 SO_PEERCRED로 대조하는 본체 uid). 이 uid가 쓸 수 있는 곳은 /b(세션 폴더의 뿌리,
 #   파드가 디스크 emptyDir을 붙인다) 하나다. /tmp·/var/tmp도 쓰기를 닫는다. 루트 파일시스템은 읽기 전용 전제다.
 # - /etc/claude-code에 config/claude/의 관리 설정 둘을 그대로 둔다(root 소유, 읽기 전용). olive 이미지(Dockerfile)는 반대로
@@ -10,11 +11,7 @@
 # - 본체 init(/opt/olive/olive-body-init, 본체 PID 1)과 MCP 연결기(/opt/olive/olive-body-mcp, managed-mcp.json이 띄운다)는 src/main/의
 #   두 진입점을 Bun 런타임째 묶은 musl 실행 파일이다. 둘이 요구하는 libstdc++·libgcc_s는 컴파일한 Bun 이미지의 파일을 그대로 옮긴다.
 # - 기본 명령은 인자 없는 본체 init이라 81(설정)로 끝난다. 파드가 argv 넷을 준다(README "본체 이미지").
-# - 듣는 포트를 적지 않는다. Alpine 단계는 같은 기반 이미지 digest를 쓰고, Bun 단계는 .bun-version과 같은 판이다. Renovate가 올린다.
-
-FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS claude-fetch
-COPY images/body/claude-code.release images/body/claude-code.sh /build/
-RUN sh /build/claude-code.sh fetch /build/claude-code.release /out/claude
+# - 듣는 포트를 적지 않는다. Alpine 단계는 태그와 digest로 고정하고, Bun 단계는 .bun-version과 같은 판이다. Renovate가 올린다.
 
 # 본체 init과 MCP 연결기를 musl 대상으로 컴파일한다. 빌드 호스트(Alpine)와 같은 대상이라 이 bun 자신을 담고 내려받지 않는다.
 # - 판은 대입 한 줄로 받아 비교를 따로 &&로 잇는다. test "$(명령)" = "…"는 명령이 실패해도 찍은 문자열만 맞으면 통과한다.
@@ -35,7 +32,6 @@ RUN expected="$(cat .bun-version)" && test -n "$expected" \
 # - 공유 라이브러리는 판이 박힌 실제 파일을 로더가 찾는 이름으로 옮긴다. Bun 판을 올려 파일 이름이 바뀌면 COPY가 실패해 빌드가 멈춘다.
 # - 큰 파일의 모드는 COPY --chmod로 준다. 뒤 RUN에서 chmod하면 파일 전체가 새 층에 다시 적혀 이미지가 그만큼 커진다.
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime-files
-COPY --from=claude-fetch /out/claude /opt/claude/claude
 COPY --from=body-build --chmod=0555 /out/olive-body-init /opt/olive/olive-body-init
 COPY --from=body-build --chmod=0555 /out/olive-body-mcp /opt/olive/olive-body-mcp
 COPY --from=body-build --chmod=0444 /usr/lib/libstdc++.so.6.0.34 /usr/lib/libstdc++.so.6
@@ -43,17 +39,22 @@ COPY --from=body-build --chmod=0444 /usr/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so.
 COPY config/claude/managed-settings.json config/claude/managed-mcp.json /etc/claude-code/
 RUN chmod 0755 /etc/claude-code /tmp /var/tmp /opt/olive \
   && chmod 0444 /etc/claude-code/managed-settings.json /etc/claude-code/managed-mcp.json \
+  && mkdir -m 0755 /opt/claude \
   && mkdir -m 0700 /b && chown 10002:10002 /b
 
 # 최종 이미지의 파일 내용을 이어받아 검사한다. 이 단계에서 더한 파일은 최종 이미지에 들어가지 않는다.
 # 모든 검사는 RUN마다 && 사슬 하나다. ;로 끊기면 앞 검사의 실패가 결과 파일 만들기를 막지 못한다.
 FROM runtime-files AS image-check
-COPY .bun-version images/body/claude-code.release images/body/claude-code.sh /build/
-# root로 본다: 배포본이 고정 값과 같은 일반 파일(root 소유 0555)이고, 본체 init·연결기가 root 소유 0555, 옮긴 라이브러리가 root 소유
-# 0444, 관리 설정 폴더와 두 파일이 root 소유 읽기 전용이고, uid·gid 10002나 모두가 쓸 수 있는 파일·폴더가 /b(10002 소유 0700) 하나뿐이다.
-# 장치·커널 폴더는 보지 않는다.
-RUN sh /build/claude-code.sh verify /build/claude-code.release /opt/claude/claude \
-  && test "$(stat -c '%u:%g:%a' /opt/claude/claude)" = "0:0:555" \
+COPY .bun-version /build/
+# root로 본다: 붙일 자리 /opt/claude가 root 소유 0755의 빈 폴더이고 이름이 claude인 파일·폴더가 그 폴더 자신 밖에는 없고(배포본 0개),
+# 본체 init·연결기가 root 소유 0555, 옮긴 라이브러리가 root 소유 0444, 관리 설정 폴더와 두 파일이 root 소유 읽기 전용이고,
+# uid·gid 10002나 모두가 쓸 수 있는 파일·폴더가 /b(10002 소유 0700) 하나뿐이다. 장치·커널 폴더는 보지 않는다.
+# 빈 폴더와 이름 검사는 대입으로 받아 비교한다: ls·find가 실패해도 빈 문자열이 찍혀 test -z가 통과하는 일을 막는다.
+RUN test -d /opt/claude && test ! -L /opt/claude \
+  && test "$(stat -c '%u:%g:%a' /opt/claude)" = "0:0:755" \
+  && opt_claude="$(ls -A /opt/claude)" && test -z "$opt_claude" \
+  && named="$(find / -xdev \( -path /proc -o -path /sys -o -path /dev \) -prune -o -name claude ! -path /opt/claude -print)" \
+  && test -z "$named" \
   && test "$(stat -c '%u:%g:%a' /opt/olive)" = "0:0:755" \
   && test "$(stat -c '%u:%g:%a' /opt/olive/olive-body-init)" = "0:0:555" \
   && test "$(stat -c '%u:%g:%a' /opt/olive/olive-body-mcp)" = "0:0:555" \
@@ -65,17 +66,12 @@ RUN sh /build/claude-code.sh verify /build/claude-code.release /opt/claude/claud
   && test "$(stat -c '%u:%g:%a' /b)" = "10002:10002:700" \
   && writable="$(find / -xdev \( -path /proc -o -path /sys -o -path /dev \) -prune -o \( -type f -o -type d \) \( -perm -0002 -o -user 10002 -o -group 10002 \) -print)" \
   && test "$writable" = "/b"
-# uid 10002로 띄워 본다(로그인하지 않는다). HOME은 이 단계에서만 쓰는 /b 아래다.
-# - 배포본: 판만 찍는다.
+# uid 10002로 띄워 본다.
 # - 본체 init·연결기: BUN_BE_BUN=1이면 진입점 대신 내장 bun으로 돌아 그 판을 찍는다(.bun-version과 같은지). 그다음 진입점을 탄다:
 #   인자 없는 본체 init은 81(설정), 상대 경로 인자의 연결기는 2(인자), 빈 표준 입력의 연결기는 0(입력 끝)이다. 이 이미지에서 로더가
 #   라이브러리를 찾지 못하면 셋 다 다른 코드로 끝난다.
 USER 10002:10002
-RUN expected="$(sh /build/claude-code.sh version /build/claude-code.release)" && test -n "$expected" \
-  && mkdir /b/check \
-  && version="$(env -i HOME=/b/check PATH=/usr/bin:/bin DISABLE_AUTOUPDATER=1 /opt/claude/claude --version)" \
-  && test "$version" = "$expected (Claude Code)" \
-  && bun_expected="$(cat /build/.bun-version)" && test -n "$bun_expected" \
+RUN bun_expected="$(cat /build/.bun-version)" && test -n "$bun_expected" \
   && init_bun="$(env -i BUN_BE_BUN=1 /opt/olive/olive-body-init --version)" && test "$init_bun" = "$bun_expected" \
   && mcp_bun="$(env -i BUN_BE_BUN=1 /opt/olive/olive-body-mcp --version)" && test "$mcp_bun" = "$bun_expected" \
   && { env -i /opt/olive/olive-body-init; test "$?" -eq 81; } \
