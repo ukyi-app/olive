@@ -170,7 +170,7 @@ src/main/
 ├── supervisor.ts   # 감독 진입점: 환경 → 조립(src/supervisor/runtime/boot.ts), 기동 뒤 관리 통로 소켓을 듣는다
 ├── ledger-init.ts  # 장부 초기화 진입점(D-110): 빈 장부 볼륨에 감독 장부를 create로 한 번 만든다(감독과 같은 환경 이름 하나만 읽는다)
 ├── ledger-path.ts  # 감독과 장부 초기화가 함께 쓰는 장부 자리(환경 이름, 파일 이름)
-├── ledger-copy.ts  # 장부 사본 작업 진입점(D-266): 감독에 사본 작업 신원으로 붙어 장부 사본 하나를 받고 대조한다(src/ledger-copy/, 듣지 않는다)
+├── ledger-copy.ts  # 장부 사본 작업 진입점(D-266): 감독에 사본 작업 신원으로 붙어 장부 사본 하나를 받고 대조해 R2에 올리고 14일 지난 것을 지운다(src/ledger-copy/, 듣지 않는다)
 ├── result-dir-init.ts # 결과 보관 폴더 준비 진입점(D-177): 감독 파드 init 컨테이너에서 결과 폴더를 이 uid 소유·0700으로 맞춘다(감독과 같은 환경 이름 하나만 읽는다)
 ├── admin.ts        # 감독 관리 진입점: 감독 컨테이너에서 kubectl exec로 status(관리 소켓에 붙는다, 환경을 읽지 않고 듣지 않는다)
 ├── executor.ts     # 작업자 실행기(제어 컨테이너) 진입점: 환경 → 조립(src/executor/runtime.ts)
@@ -196,7 +196,7 @@ src/session/        # 세션 실행기(환경을 읽지 않는다): 설정(confi
 src/body/           # 본체 init과 MCP 연결기(환경을 읽지 않는다): 자격·중계·도구 소켓에 붙기(socket.ts), Claude를 PTY에서 띄우기(program.ts), 차례(init.ts), 종료 코드(exit.ts), stdio MCP 서버(mcp.ts), PID 1의 고아 거두기(reap.ts), 앞 실행 폴더 지우기(sweep.ts)
 src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tmp/olive-admin.sock, 0600)의 읽기 전용 상태 조회와 시험 작업 넣기(시험 값에서만), 설명은 아래 "감독 관리 통로"
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
-src/ledger-copy/    # 장부 사본 작업: 감독과의 바이트 꼴(wire.ts, 양쪽의 원천), 받기·대조(fetch.ts), 한 바퀴와 종료 코드(job.ts)
+src/ledger-copy/    # 장부 사본 작업: 감독과의 바이트 꼴(wire.ts, 양쪽의 원천), 받기·대조(fetch.ts), R2 객체 이름·보관 판정(objects.ts), R2 포트(store.ts), 올리기·되읽기·지우기(upload.ts), 한 바퀴와 종료 코드(job.ts)
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
 images/body/        # 세션 파드 본체 이미지의 Containerfile(Claude Code 배포본은 세션 파드 차트가 붙인다)
 config/claude/      # 본체 이미지의 /etc/claude-code에 들어가는 관리 설정 둘
@@ -892,18 +892,26 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **기본 꺼짐:** 감독은 `OLIVE_LEDGER_COPY_NAMESPACE`가 있을 때만 사본 작업 갈래를 연다. 없으면 사본 작업 인증서(`spiffe://olive.internal/ns/<ns>/ledger-copy`, 클라이언트 용도, DNS SAN 없음)는 실행기 판정으로 가서 `identity_mismatch`로 끊긴다.
 - **계약 판 밖이다:** 두 끝이 같은 이미지에 들고, 사본 작업에는 서명 키가 없어 신원은 상호 TLS뿐이다. 바이트 꼴은 `src/ledger-copy/wire.ts` 하나가 원천이다(`olive-ledger-copy/1`: 요청 한 줄, 머리 한 줄, 사본 바이트).
 - **감독이 하는 일:** 한 번에 하나, 요청 기한 10초, 전송 기한 600초. 장부의 `snapshotImage`(`createSnapshot`과 같은 그림을 디스크 없이 메모리로)로 사본을 떠서 보내고 놓는다. 감독 쪽에 지울 로컬 사본이 없다. **사본을 뜨는 동안 감독의 다른 일이 모두 기다린다**(상한 없음, `src/ledger/ledger.md` "사본"). 사본 상한은 128MiB [가정]이다(`LEDGER_COPY_MAX_BYTES`).
-- **작업이 하는 일:** 바이트 수·sha256·SQLite 사본 기록(식별·장부·시각)·`quick_check`를 대조한 뒤 올리기에 넘기고, 끝에 작업 폴더(`TMPDIR` 아래 새 폴더)를 지운다. 기록은 stdout JSON 한 줄(식별·크기·해시·사유만)이다.
-- **아직 없는 것:** R2 올리기·14일 보관 지우기(다음 조각). 그래서 지금 진입점은 사본을 받고 대조한 뒤 `upload`(115)로 끝난다. 사본에서 뜬 장부의 보류를 푸는 관리 명령도 따로다.
+- **작업이 하는 일:** 바이트 수·sha256·SQLite 사본 기록(식별·장부·시각)·`quick_check`를 대조한 뒤 R2에 올리고(아래), 끝에 작업 폴더(`TMPDIR` 아래 새 폴더)를 지운다. 기록은 stdout JSON 한 줄(식별·크기·해시·객체 이름·사유·수)이다. 자격 값·R2 endpoint(계정 ID가 든다)·사본 바이트는 기록·argv·오류 글에 싣지 않는다.
+- **R2 자격과 설정:** 차트가 주는 env `OLIVE_LEDGER_COPY_R2_DIR`(절대 경로. 그 안의 파일 `R2_ACCESS_KEY_ID`·`R2_SECRET_ACCESS_KEY`·`R2_ENDPOINT`), `OLIVE_LEDGER_COPY_BUCKET`(S3 버킷 이름 꼴), `OLIVE_LEDGER_COPY_RETENTION_DAYS`(1 이상 정수, 차트는 14, D-204). 자격 파일은 감독에 붙기 전에 읽는다(못 읽으면 `r2_unreadable`, 꼴이 틀리면 `r2_invalid`, 둘 다 111). endpoint는 https origin만 받는다.
+- **R2 클라이언트:** 새 의존성 없이 Bun 내장 `Bun.S3Client`(SigV4, 지역 `auto`, path-style)를 쓴다(`src/ledger-copy/store.ts`). 목록 응답의 XML도 Bun이 읽는다.
+- **객체 이름(D-267의 전용 버킷 안):** 사본 하나에 객체 둘, `ledger/<YYYYMMDDTHHMMSS.mmmZ>-<snapshotId>.db`(사본 그대로, D-268로 암호화 없음)와 같은 이름의 `.json`(짝 기록: `{"protocol":"olive-ledger-copy-object/1","snapshotId","ledgerId","takenAt","bytes","sha256"}` 한 줄). 시각은 감독이 사본을 뜬 때(UTC)이고 폭이 고정이라 이름 순이 시각 순이다. snapshotId는 사본마다 새 값이라 같은 날 다시 돌려도 앞 사본을 덮지 않는다. 원천은 `src/ledger-copy/objects.ts`다.
+- **올리기와 대조:** 작업 폴더의 사본을 메모리로 다시 읽어 머리와 대조 → 사본 PUT 한 번 → 되읽어 크기·sha256 대조 → 짝 기록 PUT → 되읽어 대조. 대조가 끝나기 전에는 0이 아니다. **짝 기록이 있는 사본만 온전한 사본이다**(짝 기록은 사본 대조 뒤에만 올린다). 실패하면 이번 키(이번 snapshotId의 둘)만 짝 기록, 사본 차례로 지운다(기록의 `cleanup`: `none`·`removed`·`failed`).
+- **PUT 한 번만 쓴다(multipart 없음):** R2의 PUT 한 번 상한 5GiB보다 사본 상한 128MiB가 작다. 넘는 머리는 받기에서 거절되고, 올리기도 `too_large`로 멈춘다. PUT 한 번은 다 받거나 객체가 없어서 부분 업로드가 남지 않는다. **함정:** Bun 1.4.5는 `Bun.file`을 넘기면 5MiB(기본 partSize)를 넘는 파일을 multipart로 올린다. 그래서 바이트로 넘긴다(시험이 가짜 수신점에서 POST·질의 붙은 PUT이 없음을 본다).
+- **보관 지우기(14일, D-204·D-267):** 올려 대조한 뒤에만 `ledger/` 목록을 끝까지 읽어 지운다. 지우는 것은 이 작업의 이름 꼴이면서 이름의 시각이 지금보다 보관 일수를 넘게 오래된 객체뿐이다. **이번 사본과 짝 기록이 있는 가장 새 사본은 나이와 상관없이 남긴다.** 다른 접두사·다른 이름 꼴은 건드리지 않는다. 방금 올린 사본이 목록에 없으면 아무것도 지우지 않는다(`missing_new`). 같은 사본은 짝 기록을 먼저 지우고, 짝 기록을 못 지우면 사본도 남긴다. 목록·지우기 실패는 올리기 성공을 뒤집지 않고 116으로 드러난다.
+- **기한:** 받기 660초, 그 뒤 R2 전체(올리기·되읽기·목록·지우기) 900초. 합(1560초)이 차트의 `activeDeadlineSeconds` 1800보다 짧아 기록 한 줄이 남는다. 기한을 넘긴 단계는 `timeout`이다.
+- **따로인 것:** 사본에서 뜬 장부의 보류를 푸는 관리 명령.
 
 | 코드 | 이름 | 뜻 |
 |---|---|---|
-| 0 | `ok` | 받고 대조하고 올렸다 |
-| 110 | `settings` | 환경이 없거나 꼴이 틀렸다(`OLIVE_SUPERVISOR_ADDR`(IPv4:포트)·`OLIVE_SUPERVISOR_SERVER_NAME`·`OLIVE_SUPERVISOR_URI`·`OLIVE_TLS_DIR`·`OLIVE_TRUST_DIR`) |
-| 111 | `material` | 인증서·키·신뢰 묶음을 읽지 못했거나 사본 작업 꼴이 아니다 |
+| 0 | `ok` | 받고 대조하고 R2에 올려 되읽어 대조했고, 보관 지우기도 끝났다(`object`·`deleted`·`kept`) |
+| 110 | `settings` | 환경이 없거나 꼴이 틀렸다(`OLIVE_SUPERVISOR_ADDR`(IPv4:포트)·`OLIVE_SUPERVISOR_SERVER_NAME`·`OLIVE_SUPERVISOR_URI`·`OLIVE_TLS_DIR`·`OLIVE_TRUST_DIR`·`OLIVE_LEDGER_COPY_R2_DIR`·`OLIVE_LEDGER_COPY_BUCKET`·`OLIVE_LEDGER_COPY_RETENTION_DAYS`) |
+| 111 | `material` | 인증서·키·신뢰 묶음·R2 자격 파일을 읽지 못했거나 꼴이 틀렸다(`reason`: `unreadable`·`certificate_shape` 등, `r2_unreadable`·`r2_invalid`). 감독에 붙기 전이다 |
 | 112 | `unreachable` | 감독에 붙지 못했다(감독이 꺼진 동안은 새 사본이 없다, D-266) |
 | 113 | `refused` | 감독이 거절했다(`busy`·`bad_request`·`snapshot_hold`·`too_large` 등, 기록의 `reason`) |
 | 114 | `transfer` | 머리·바이트 수·해시·사본 기록이 맞지 않거나 작업 폴더에 쓰지 못했다. 감독이 이 신원을 받지 않을 때(TLS 1.3에서 거절이 붙은 뒤에 온다)도 머리 전에 닫혀 여기다 |
-| 115 | `upload` | 받았지만 올리지 못했다(올리기 조각 없음 포함) |
+| 115 | `upload` | 받았지만 R2에 올려 대조하지 못했다. `step`(`read_source`·`put_copy`·`verify_copy`·`put_manifest`·`verify_manifest`), `reason`(`auth`·`no_bucket`·`not_found`·`network`·`timeout`·`other`·`mismatch`·`source_mismatch`·`io`·`name`·`too_large`), `cleanup` |
+| 116 | `prune` | 새 사본은 R2에 올려 대조했지만 보관 지우기가 실패했다. `step`(`list`·`delete`), `reason`(목록·지우기의 실패 이름 또는 `missing_new`), `deleted`·`failed`(객체 수) |
 
 ### 이 진입점에 없는 것
 
