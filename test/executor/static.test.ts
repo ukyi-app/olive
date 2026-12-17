@@ -177,6 +177,7 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
     "src/session/credential-socket.ts",
     "src/session/generation.ts",
     "src/session/input.ts",
+    "src/session/listeners.ts",
     "src/session/peer.ts",
     "src/session/relay-layout.ts",
     "src/session/relay-serve.ts",
@@ -228,6 +229,8 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
   expect(port).toContain("command(HC_GET, HC_STATUS_MAX_BYTES)");
   expect([...port.matchAll(/\bofferCredential\(/g)]).toHaveLength(1);
   expect([...port.matchAll(/\bserveTools\(/g)]).toHaveLength(1);
+  // 수신점 검사(D-250)는 진입점이 늘 켠다(시험 밖에서 꺼진 채 넘어가지 않는다).
+  expect(await code(SESSION_ENTRY)).toContain("listeners: { procNet: PROC_NET, everyMs: SESSION_BODY.listenerScanMs },");
   // 도구 소켓은 연결마다 상대 uid를 본체 uid와 대조한다(첫 연결 뒤에도 듣는다).
   const tool = await code(SESSION_TOOL_LISTENER);
   expect(tool).toContain("if (peer === null || peer.uid !== options.uid) {");

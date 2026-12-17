@@ -14,6 +14,8 @@
 // - 실행 폴더는 실행 중에 지우지 않는다. 앞 세대의 폴더는 새 세대가 처음 뜰 때 조립이 sweep으로 지운다(sweep.ts, 설계 4.2).
 // - 깨짐 감시(watch.ts): started 뒤 core의 끝과 중계 프로그램이 남긴 relay.end를 보고 그 근거를 started의 broken으로 돌려준다.
 //   stop은 core를 끝내기 전에 감시를 먼저 거둔다(스스로 끝낸 core를 깨짐으로 보지 않는다).
+//   options.listeners가 있으면 그 간격으로 파드 네트워크의 수신점도 본다(D-250, listeners.ts). 찾았거나 확인하지 못하면 core를 끝내
+//   중계 터미널을 끊는다(넣기·도구 호출도 함께 닫힌다).
 // - 입력 넣기(insert, 설계 2.4): started 뒤 같은 core에 hc connect를 띄우고 표준 입력으로 JSON-RPC 한 줄(terminal.send, if idle)을 쓴다.
 //   hc 0.1.23의 send 명령은 글을 argv로만 받아(hc send --help) 원문이 /proc의 cmdline에 남으므로 쓰지 않는다. connect의 argv는 고정이고
 //   원문은 표준 입력에만 있다. 답 한 줄의 result면 inserted, hc가 넣지 않았다고 답한 오류는 refused, 그 밖(답 없음·읽지 못한 답·끊김)은
@@ -29,6 +31,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ChildExit, type SessionChild, spawnChild } from "./child.ts";
 import { type HandOff, offerCredential, type PeerOf } from "./credential-socket.ts";
+import { createListenerCheck } from "./listeners.ts";
 import { CREDENTIAL_SOCKET, RELAY_END, RELAY_SOCKET, RUN_NAME, TOOL_SOCKET } from "./relay-layout.ts";
 import type { BodyFailure, BodyLaunch, BodyPort, InsertOutcome, ToolHandler } from "./start.ts";
 import { type SweepResult, sweepRuns } from "./sweep.ts";
@@ -122,6 +125,8 @@ export interface BodyProcessOptions {
   readonly peerOf?: PeerOf;
   // 시험이 띄운 core의 pid를 보는 자리.
   readonly onSpawned?: (pid: number) => void;
+  // 수신점 검사(D-250): 읽을 net 폴더와 간격. 진입점은 늘 넘긴다(/proc/self/net, 10초). 없으면 보지 않는다(호스트 네트워크에서 도는 시험).
+  readonly listeners?: { readonly procNet: string; readonly everyMs: number };
 }
 
 export interface BodyProcessPort extends BodyPort {
@@ -289,8 +294,22 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
     if (result.kind === "started" && !signal.aborted && core.running()) {
       attached = { core, connect: (request) => hc(HC_CONNECT, HC_STATUS_MAX_BYTES, request) };
       await openTools(core, relay, id);
-      const watch = watchBody({ coreExited: core.exited, endFile: join(relay, RELAY_END), pollMs: options.pollMs, setTimer: options.setTimer });
+      const scan = options.listeners;
+      const watch = watchBody({
+        coreExited: core.exited,
+        endFile: join(relay, RELAY_END),
+        pollMs: options.pollMs,
+        setTimer: options.setTimer,
+        ...(scan === undefined
+          ? {}
+          : { listeners: { check: createListenerCheck({ procNet: scan.procNet, allowedRoots: [options.sessionDir, options.relayDir] }), everyMs: scan.everyMs } }),
+      });
       watching = watch;
+      void watch.broken.then((found) => {
+        if (found === null || (found.reason !== "listener_found" && found.reason !== "listener_unverified") || current !== core) return;
+        options.log(`제어가 열지 않은 수신점 때문에 중계 터미널을 끊는다(${found.reason}${found.detail === undefined ? "" : `, ${found.detail}`})`);
+        void core.stop();
+      });
       return { kind: "started", broken: watch.broken };
     }
     await core.stop();

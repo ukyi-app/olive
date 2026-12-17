@@ -9,6 +9,7 @@ import { GENERATION_TARGET } from "../main/agent-install.ts";
 import { DNS_NAME, RECEIVE, RECONNECT, supervisorAddress, TIMING } from "../main/executor.ts";
 import { parseIdentityUri } from "../transport/tls-policy.ts";
 import { STOP_GRACE_MS } from "./child.ts";
+import { LISTENER_SCAN_MS } from "./listeners.ts";
 
 // 읽는 환경. 출처와 없을 때의 동작은 README "세션 실행기 진입점"의 표와 같아야 한다.
 export const SESSION_ENV = [
@@ -33,8 +34,9 @@ export const SESSION_BODY_ENV = ["OLIVE_HC_BIN", "OLIVE_RELAY_DIR", "OLIVE_SESSI
 // - uid: 본체 컨테이너의 uid/gid 10002. 자격·중계 소켓은 이 uid의 연결에만 값을 넘기고 바이트를 잇는다.
 // - pollMs: 중계 소켓이 생겼는지와 hc get의 상태를 다시 보는 간격 0.5초.
 // - graceMs: core·hc 명령을 끝낼 때 SIGTERM 뒤 SIGKILL까지 5초(J3).
+// - listenerScanMs: 시작된 실행 동안 파드 네트워크의 수신점을 보는 간격(D-250, listeners.ts).
 // 본체 포트에는 따로 상한이 없다. 자격 넘기기부터 첫 idle까지 전체를 SESSION_START_TIMING.bodyStartWaitMs 하나가 끊는다.
-export const SESSION_BODY = { uid: 10002, pollMs: 500, graceMs: STOP_GRACE_MS } as const;
+export const SESSION_BODY = { uid: 10002, pollMs: 500, graceMs: STOP_GRACE_MS, listenerScanMs: LISTENER_SCAN_MS } as const;
 
 export interface SessionBodySettings {
   readonly hcBin: string;

@@ -112,7 +112,7 @@ bun run check   # 타입 검사
 bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단계와 같은 명령)
 ```
 
-`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 여섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·배포본 고정 값과 받은 파일의 크기·sha256 대조(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`).
+`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 여섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출·깨짐 감시와 수신점 검사·앞 세대 폴더 지우기·종료 코드 표(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·배포본 고정 값과 받은 파일의 크기·sha256 대조(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`).
 
 **`bun test`가 아니라 `bun run test`다.** `bun test`는 시험이 0개인 파일(빈 파일, 블록 주석으로 감싼 파일)을 결과에서 빼고 0으로 끝난다. `bun run test`는 `test/run.ts`를 돌린다. 이것이 `bun test --reporter=junit`의 결과 파일을 읽어 다음이면 실패한다.
 
@@ -515,11 +515,13 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | core(`hc serve`)가 끝났다(중계 터미널은 그 자식) | `relay_lost` | `core_exited` |
 | 중계 프로그램이 `relay.end`에 `peer_closed`를 남겼다(본체 쪽이 중계 연결을 닫음. 본체 init은 Claude가 끝나면 끝나고 중계가 끊겨도 스스로 닫지 않는다) | `main_exited` | `relay_peer_closed` |
 | `relay.end`의 다른 끝(쓰기 실패·쌓임 상한·소켓 오류 `closed`, 터미널이 닫히거나 SIGTERM·SIGHUP `stopped`) 또는 읽지 못한 꼴 | `relay_lost` | `relay_closed`·`relay_stopped`·`relay_refused`·`relay_end_unreadable` |
+| 파드 네트워크에 제어가 열지 않은 수신점이 있다(D-250, 아래) 또는 표를 읽지 못했다 | `relay_lost` | `listener_found`·`listener_unverified`(표 이름과 inode만) |
 
 - **`relay.end`:** 중계 프로그램(`src/session/relay-serve.ts`)이 끝날 때 중계 소켓과 같은 폴더(`OLIVE_RELAY_DIR/<이름>/relay.end`)에 끝의 이름 한 줄(`{"end":<이름>}`)을 임시 파일 → rename으로 남긴다. 감시는 0.5초마다 읽는다. 값·화면은 싣지 않는다.
 - **`main_restarted_alone`은 내지 않는다:** 본체 컨테이너만 다시 떠도 제어 쪽에서는 앞 본체 init이 중계를 닫은 것과 같게 보인다(`main_exited`). 계약 v1의 원인 이름을 바꾸지 않는다.
 - **보고하지 않는 때:** 정지·멈춤으로 끊은 뒤(`session_stop`·SIGTERM, 본체 포트는 core를 끝내기 전에 감시를 먼저 거둔다), 시작 영수증을 적기 전, 그 실행이나 지금 세대에 정지가 적혔을 때(정지·교체 중), 그 실행에 깨짐 보고가 이미 있을 때(되풀이하지 않음). 정지·보고의 확인은 보고를 적는 commit 안에서 한다.
 - **보낸 뒤:** 보고는 outbox에 있어 ack가 올 때까지 연결마다 다시 보낸다. 스스로 재시작하지 않고 감독의 `session_stop(session_broken)`을 기다린다(D-52).
+- **수신점 검사(D-250, `src/session/listeners.ts`):** 파드의 컨테이너는 네트워크 namespace를 함께 쓰므로 시작된 실행 동안 **10초**마다(`SESSION_BODY.listenerScanMs`) `/proc/self/net`의 `tcp`·`tcp6`·`udp`·`udp6`·`unix`를 읽는다. TCP LISTEN(상태 `0A`)은 하나라도, 유닉스 수신점(플래그 `0x10000`)은 경로가 `OLIVE_SESSION_DIR`·`OLIVE_RELAY_DIR` 아래가 아니면(abstract·이름 없음 포함), 묶인 UDP(상태 `07`, 지역 포트 ≠ 0)는 같은 inode가 연이은 두 검사에 보이면 찾은 것이다. `tcp6`·`udp6`가 없으면 빈 표, 그 밖에 읽지 못하거나 꼴이 틀리면 확인 못 함으로 보고 같은 보고를 낸다. 찾으면 core를 끝내 중계 터미널을 끊는다(넣기·도구 호출도 닫힌다). 계약 v1의 원인에 정책 위반이 없어 `relay_lost`를 쓴다(`src/contract/session-io.md`). 진입점은 늘 켜고(`test/executor/static.test.ts`), 호스트 네트워크에서 도는 시험만 끈다. 시험은 `bwrap --unshare-net`의 새 namespace를 읽는다(`test/session/listeners.test.ts`).
 
 ### 앞 세대 폴더 지우기
 
