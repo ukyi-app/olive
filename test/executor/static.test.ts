@@ -184,9 +184,11 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
     "src/session/runtime.ts",
     "src/session/start.ts",
     "src/session/store.ts",
+    "src/session/sweep.ts",
     "src/session/tool-socket.ts",
     "src/session/tool-wire.ts",
     "src/session/tools.ts",
+    "src/session/watch.ts",
   ]);
   for (const file of [...sessionFiles, SESSION_ENTRY]) {
     const source = await code(file);

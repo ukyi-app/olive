@@ -23,7 +23,7 @@
   - 대리 설치(작업자 실행기 파드의 init 컨테이너): `["bun", "src/main/agent-install.ts"]`. 이미지의 `/opt/olive/olive-agent`를 공유 볼륨의 `/opt/olive-agent/olive-agent`에 놓는다(아래 "대리 설치").
   - 역할 컨테이너의 대리(PID 1): `/opt/olive-agent/olive-agent`(`src/main/role-agent.ts`를 컴파일한 파일). 역할 컨테이너는 다른 이미지(glibc 계열)이고 대리를 init이 놓는다(D-103·D-107).
   - 기본 명령(`src/main/no-role.ts`)은 역할을 고르라고 찍고 64로 끝난다. 이미지의 `ENTRYPOINT`는 비어 있어 `command`가 그대로 돈다.
-- **종료 코드:** 64는 역할을 고르지 않음, 69는 자리 진입점(지금 쓰는 역할 없음). 감독의 91~97·99·100은 아래 "감독 진입점", 실행기의 81~89, 대리의 75~82, 대리 설치의 90~93은 아래 "작업자 실행기 진입점"(세션 실행기의 81~84·88·89·94는 같은 뜻이고 세션 전용 70·71이 있다, 아래 "세션 실행기 진입점"), 결과 폴더 준비의 98은 아래 "결과 보관 폴더 준비".
+- **종료 코드:** 64는 역할을 고르지 않음, 69는 자리 진입점(지금 쓰는 역할 없음). 감독의 91~97·99·100은 아래 "감독 진입점", 실행기의 81~89, 대리의 75~82, 대리 설치의 90~93은 아래 "작업자 실행기 진입점"(세션 실행기의 81~84·88·89·94는 같은 뜻이고 세션 전용 70~72가 있다, 아래 "세션 실행기 진입점"), 결과 폴더 준비의 98은 아래 "결과 보관 폴더 준비".
 - **사용자와 파일시스템:** 비root uid·gid 65532. 루트 파일시스템은 읽기 전용 전제이고, 쓰기는 파드가 역할마다 붙인 볼륨에서만 된다: 감독 컨테이너, 장부 초기화 일회성 파드, 작업자 실행기 제어 컨테이너의 `/tmp`(emptyDir. init 컨테이너에는 붙이지 않으므로 대리 설치·결과 폴더 준비 진입점은 `/tmp`를 쓰지 않는다), 작업자 실행기 파드 init 컨테이너의 `/opt/olive-agent`(emptyDir `agent-bin`, 대리 설치 대상. 역할 컨테이너에는 읽기 전용)와 `/opt/olive-generation`(제어 전용 볼륨, init이 세대 표식을 쓴다. 아래 "회복"), 작업자 실행기 제어 컨테이너의 저장소 폴더(`OLIVE_STORE_DIR`, 실행기마다의 PVC 아래)와 링크 폴더(`OLIVE_AGENT_SOCKET`이 든 emptyDir, 제어가 대리 소켓 파일을 만든다. 역할 컨테이너에는 읽기 전용), 감독의 장부 폴더(`OLIVE_LEDGER_DIR`, PVC. SQLite 장부를 쓴다)와 결과 보관 폴더(`OLIVE_RESULT_DIR`, 감독 uid 소유·0700. 감독 파드의 init 컨테이너가 같은 PVC를 붙여 맞춘다).
 - **포트:** 이미지에 듣는 포트를 적지 않는다(`EXPOSE`·`PORT` 없음). 실행기는 TCP 포트를 듣지 않는다. 듣는 곳은 역할 컨테이너의 대리가 붙는 경로 유닉스 소켓 하나(`src/executor/agent-listener.ts`, D-102)뿐이고 abstract 소켓도 쓰지 않는다.
 - **들이지 않는 것:** hc 실행 파일, `/etc/claude-code`(관리 설정), 모델 CLI. 앞의 둘은 빌드가 확인한다. 관리 설정과 Claude Code는 세션 파드 본체의 다른 이미지에 있다(아래 "본체 이미지").
@@ -408,10 +408,25 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 1. 환경 읽기(`src/session/config.ts`의 `sessionSettingsFromEnv`). 없거나 빈 값이거나 틀리면 **81**, 그 이름 하나를 찍는다. 인스턴스는 `executor/session/<인스턴스>/<저장소 ID>`의 칸(계약의 `parsePrincipal`), 두 revision은 v1 revision 꼴, 주소·감독 DNS 이름·감독 URI는 작업자 진입점과 같은 규칙이다.
 2. 재료 읽기: 효과 서명 개인 키(Ed25519 PEM), 감독 공개 키(Ed25519, 공개 형식 PEM만), TLS 인증서·키·신뢰 묶음. **82**.
 3. 저장소 열기. **83**. 2·3에는 작업자와 달리 기다림 상한이 없다.
-4. 세대 표식(`/opt/olive-generation/marker`, 작업자와 같은 init이 쓰는 64자)을 읽는다. 읽지 못하거나 꼴이 틀리면 **70**. 그다음 세대 판단(아래). 전체 재시작이 필요하면 감독에 붙지 않고 **94**, 판단의 기록을 적지 못하면 **83**, 이미 감독이 확인한 rule_missing이면 붙지 않고 **71**.
-5. `SessionPeer`(이름은 저장소 ID로 만든다. 꼴이 틀리면 **84**). 본체 포트가 있으면 접수만 된 실행의 깨짐 보고를 적는다(아래 "다시 뜬 제어와 접수만 된 실행", 적지 못하면 **83**). `ExecutorLink` 하나, TLS 클라이언트, 감독 소켓 하나 `start`. 클라이언트(재료)나 소켓(정책)을 만들지 못하면 **88**. TLS 재료를 다시 읽지 않고(D-210), 미리 다시 붙기(D-209)도 하지 않는다: 감독 인증서의 만료 정각에만 닫는다.
+4. 세대 표식(`/opt/olive-generation/marker`, 작업자와 같은 init이 쓰는 64자)을 읽는다. 읽지 못하거나 꼴이 틀리면 **70**. 그다음 세대 판단(아래). 전체 재시작이 필요하면 감독에 붙지 않고 **94**, 판단의 기록을 적지 못하면 **83**, 이미 감독이 확인한 rule_missing이면 붙지 않고 **71**. 본체 포트가 있고 지금 세대에 접수한 실행이 없으면 앞 세대의 실행 폴더를 지운다(아래 "앞 세대 폴더 지우기"). 지우지 못하면 감독에 붙지 않고 **72**.
+5. `SessionPeer`(이름은 저장소 ID로 만든다. 꼴이 틀리면 **84**). 본체 포트가 있으면 접수만 됐거나 시작된 실행의 깨짐 보고를 적는다(아래 "다시 뜬 제어와 접수만 된 실행", 적지 못하면 **83**). `ExecutorLink` 하나, TLS 클라이언트, 감독 소켓 하나 `start`. 클라이언트(재료)나 소켓(정책)을 만들지 못하면 **88**. TLS 재료를 다시 읽지 않고(D-210), 미리 다시 붙기(D-209)도 하지 않는다: 감독 인증서의 만료 정각에만 닫는다.
 6. `link.tick`을 1초마다 부른다. 붙은 뒤 지시 처리가 던지거나(받은 `session_stop`을 저장소에 적지 못함 포함) tick이 던지거나 다음 tick·다시 붙기 타이머를 걸지 못하면 **89**. 받은 `session_stop`을 적으면 **94**, rule_missing 보고의 ack를 받으면 **71**이다.
 7. SIGTERM·SIGINT면 **0**. 기동을 마친 뒤면 본체 포트가 띄운 core를 끝내고(SIGTERM, 5초 뒤 SIGKILL) 소켓 `stop()`을 기다린 뒤(상한 10초) TLS 클라이언트를 닫는다. 94·71·89로 끝날 때도 같다.
+
+종료 코드(`src/session/runtime.ts`의 `SESSION_EXIT`, 이 표와 같아야 한다: `test/session/exit.test.ts`). 세션 전용 코드는 70~74(D-258)에서 고르고 다른 진입점과 겹치지 않으며, 세션 전용 기동 실패는 kubelet 재시작 지연에 맡긴다(J6). 차트의 `RestartAllContainers` 규칙은 94에만 건다.
+
+| 코드 | 이름 | 뜻 |
+|---|---|---|
+| 81 | `config` | 환경이 없거나 틀렸다(작업자와 같은 뜻) |
+| 82 | `material` | 재료(키·TLS 파일)를 읽지 못했거나 꼴이 틀렸다 |
+| 83 | `store` | 저장소를 열거나 판단·보고 기록을 적지 못했다 |
+| 84 | `startup_audit` | 실행기 이름을 만들지 못했다 |
+| 88 | `supervisor_setup` | TLS 클라이언트나 감독 소켓을 만들지 못했다 |
+| 89 | `fatal` | 붙은 뒤 지시 처리·tick·타이머가 실패했다 |
+| 94 | `restart_all` | 파드 전체 재시작을 부른다(규칙 확인, 받은 `session_stop`) |
+| 70 | `generation` | 세대 표식을 읽지 못했거나 꼴이 틀렸다 |
+| 71 | `rule_missing` | 규칙 확인이 rule_missing이고 감독이 그 보고를 확인했다 |
+| 72 | `session_dir` | 앞 세대의 세션 폴더를 지우지 못했다 |
 
 ### 환경
 
@@ -460,7 +475,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 `src/session/body-port.ts`의 `createBodyProcessPort`가 `BodyPort`를 구현한다. hc 명령은 넷(`serve`, 중계 터미널 `run`, `get`, 입력 넣기의 `connect`)뿐이고 모두 `src/session/child.ts`로 띄운다. 기다림은 0.5초 간격(`SESSION_BODY.pollMs`)으로 다시 보고, 전체 상한은 부르는 쪽의 120초다.
 
-1. **폴더:** 실행마다 새 이름(16바이트 난수)으로 `OLIVE_SESSION_DIR/<이름>/{home,tmp,rt}`(0700)과 `OLIVE_RELAY_DIR/<이름>/`(0755)을 만든다. 지우지 않는다(앞 세대 폴더를 지울 때는 정하지 않았다, 설계 N3).
+1. **폴더:** 실행마다 새 이름(16바이트 난수)으로 `OLIVE_SESSION_DIR/<이름>/{home,tmp,rt}`(0700)과 `OLIVE_RELAY_DIR/<이름>/`(0755)을 만든다. 실행 중에는 지우지 않는다. 앞 세대의 폴더는 새 세대의 첫 기동이 지운다(아래 "앞 세대 폴더 지우기").
 2. **core:** `OLIVE_HC_BIN serve`를 그 home에서 띄운다. 환경은 `PATH=/usr/local/bin:/usr/bin:/bin`·`HOME`·`TMPDIR`·`XDG_RUNTIME_DIR=<이름>/rt`·`HC_SESSION=olive`뿐이고 자격이 없다. 표준 입출력은 버린다. core 소켓 `rt/herdr-core/olive.sock`이 생길 때까지 기다린다(측정 차트 o10m과 같은 자리. hc 명령은 core가 없으면 core를 새로 띄울 수 있어 그 전에는 다른 hc 명령을 부르지 않는다).
 3. **중계 터미널:** `hc run --bg --name body -- <bun> src/session/relay-serve.ts <중계 폴더>/<이름>/relay.sock <본체 uid>`. 0이 아닌 코드면 `relay_failed`. 그 프로그램이 `relay.sock`(0606)을 듣고(`src/session/relay-socket.ts`, D-259) 첫 연결의 uid가 본체 uid일 때만 그 연결과 터미널의 바이트를 잇는다. 다르거나 읽지 못하면 아무 바이트도 잇지 않고 끝난다. 상대를 받으면 듣기를 멈추고 소켓 파일을 지운다. 표준 입력이 닫히면(터미널이 닫힘, core가 끝남) 끝난다. 화면 상태를 내지 않으므로 hc가 이 터미널에서 본 상태는 본체가 낸 바이트에서만 온다. `relay.sock`이 생길 때까지 기다린 뒤에 자격을 연다(본체 init은 자격을 받은 뒤 30초 안에 중계를 찾는다).
 4. **자격:** `OLIVE_RELAY_DIR/<이름>/credential.sock`(0606)을 듣는다(`src/session/credential-socket.ts`). 첫 연결의 uid(SO_PEERCRED, bun:ffi로 libc `getsockopt`)가 본체 uid **10002**면, 상대가 준비 바이트(아무 바이트)를 보낸 뒤에 값을 다 쓰고 닫는다(본체 쪽 Bun이 연결 완료를 처리하기 전에 쓰고 닫으면 값이 버려진다). 다르면 `peer_mismatch`, 읽지 못하면 `peer_unverified`로 값을 쓰지 않고 끝난다. 둘째 연결부터는 곧바로 닫는다. 끝나면 듣기를 멈추고 소켓 파일을 지운다. 준비 바이트가 오지 않는 연결은 부르는 쪽의 120초(`bodyStartWaitMs`)로 끝난다.
@@ -491,9 +506,32 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 4. **실패 이름:** 모델에게 도구 오류(`isError`, 글 `{"error":<이름>}`)로 돌려준다. `control_unavailable`(도구 소켓에 붙지 못함), `supervisor_unavailable`, `timeout`, `not_running`, `stopping`(실행기가 멈추는 중이거나 그 세대가 정지를 받음), `unknown_tool`, `bad_arguments`, `too_large`, `busy`, `bad_result`(답 값이 메타와 맞지 않거나 JSON이 아님). 감독 처리기의 거절은 감독이 낸 결과 JSON 그대로다.
 5. **원문의 자리:** 인자·결과는 값 틀과 메모리에만 있다. 메타·저장소·outbox·로그에 없다(`test/session/tools.test.ts`가 정확 일치 0을 본다). 보낸 뒤 인자 배열, 답을 쓴 뒤 결과 배열을 0으로 채운다.
 
+### 깨짐 감시(시작된 실행)
+
+본체 포트는 `started`와 함께 깨짐 감시(`src/session/watch.ts`)를 돌려주고, `SessionStarter`가 `receipt_started`를 적은 뒤에 건다(설계 2.6, D-52). 제어 컨테이너에서 보이는 것만 본다.
+
+| 본 것 | 원인 | 로그의 근거 |
+|---|---|---|
+| core(`hc serve`)가 끝났다(중계 터미널은 그 자식) | `relay_lost` | `core_exited` |
+| 중계 프로그램이 `relay.end`에 `peer_closed`를 남겼다(본체 쪽이 중계 연결을 닫음. 본체 init은 Claude가 끝나면 끝나고 중계가 끊겨도 스스로 닫지 않는다) | `main_exited` | `relay_peer_closed` |
+| `relay.end`의 다른 끝(쓰기 실패·쌓임 상한·소켓 오류 `closed`, 터미널이 닫히거나 SIGTERM·SIGHUP `stopped`) 또는 읽지 못한 꼴 | `relay_lost` | `relay_closed`·`relay_stopped`·`relay_refused`·`relay_end_unreadable` |
+
+- **`relay.end`:** 중계 프로그램(`src/session/relay-serve.ts`)이 끝날 때 중계 소켓과 같은 폴더(`OLIVE_RELAY_DIR/<이름>/relay.end`)에 끝의 이름 한 줄(`{"end":<이름>}`)을 임시 파일 → rename으로 남긴다. 감시는 0.5초마다 읽는다. 값·화면은 싣지 않는다.
+- **`main_restarted_alone`은 내지 않는다:** 본체 컨테이너만 다시 떠도 제어 쪽에서는 앞 본체 init이 중계를 닫은 것과 같게 보인다(`main_exited`). 계약 v1의 원인 이름을 바꾸지 않는다.
+- **보고하지 않는 때:** 정지·멈춤으로 끊은 뒤(`session_stop`·SIGTERM, 본체 포트는 core를 끝내기 전에 감시를 먼저 거둔다), 시작 영수증을 적기 전, 그 실행이나 지금 세대에 정지가 적혔을 때(정지·교체 중), 그 실행에 깨짐 보고가 이미 있을 때(되풀이하지 않음). 정지·보고의 확인은 보고를 적는 commit 안에서 한다.
+- **보낸 뒤:** 보고는 outbox에 있어 ack가 올 때까지 연결마다 다시 보낸다. 스스로 재시작하지 않고 감독의 `session_stop(session_broken)`을 기다린다(D-52).
+
+### 앞 세대 폴더 지우기
+
+새 세대(지금 세대에 접수한 실행이 없는 기동)에서 본체 포트가 있으면 조립이 감독에 붙기 전에 `OLIVE_SESSION_DIR`와 `OLIVE_RELAY_DIR` 바로 아래의 실행 폴더를 지운다(`src/session/sweep.ts`, 설계 4.2·D-264, CronJob 없음). 한 세대에 띄우기는 한 번이고 그 전에 접수를 적으므로 그때 뿌리 아래의 실행 폴더는 모두 앞 세대의 것이다. 지금 세대에 접수한 실행이 있으면(제어만 다시 뜸) 지우지 않는다.
+
+- **지우는 것:** 이름이 실행 이름(소문자 16진수 32자)이고 링크가 아닌 실제 폴더뿐이다. 다른 이름은 두고, 폴더 안의 링크는 따라가지 않고 링크 자체만 지운다. 뿌리가 없으면 지울 것이 없다.
+- **멈추는 것(72):** 뿌리가 링크·폴더가 아님(`root_not_directory`), 뿌리를 읽지 못함(`root_unreadable`), 실행 이름의 항목이 링크(`symlink`)·폴더가 아님(`not_directory`), 지우지 못함(`remove_failed`). 링크는 따라가지도 지우지도 않는다. 멈추기 전에 본 항목은 이미 지웠을 수 있다.
+- **본체 쪽 폴더(`<본체 폴더>/<실행 이름>`)는 지우지 않는다:** 본체 init의 몫이고 아직 없다.
+
 ### 다시 뜬 제어와 접수만 된 실행
 
-접수만 된 실행은 지금 세대에 `receipt_accepted`를 냈고 `receipt_started`·`report_session_broken` 어느 것도 내지 않았으며 정지를 받지 않은 실행이다. 표식이 같은 기동(제어 컨테이너만 다시 뜸)에서 본체 포트가 있으면 조립이 감독에 붙기 전에 그런 실행마다 `report_session_broken`(`cause: "main_exited"`, 지금 표식 digest)을 적는다(`src/session/start.ts`의 `recover`). 앞 프로세스의 띄우기는 그 자식(core·중계 터미널)과 함께 끊겼고, 한 세대에 띄우기는 한 번이라 다시 띄우지 않는다. 감독의 `session_stop(session_broken)`이 전체 재시작으로 정리한다(D-52). 보내기는 붙은 뒤 재전송이 맡는다. 다시 떠도 더 내지 않는다(실행 기록의 `broken_report_id`). 앞 세대에 접수만 된 실행은 보고하지 않는다: 감독이 발행 + 211초에 `session_stop`을 내고 다음 세대가 인수한다. 이미 `receipt_started`를 낸 실행이 제어 재시작으로 끊긴 경우(중계 끊김)는 여기서 다루지 않는다(깨짐 감시 SE4).
+접수만 된 실행은 지금 세대에 `receipt_accepted`를 냈고 `receipt_started`·`report_session_broken` 어느 것도 내지 않았으며 정지를 받지 않은 실행이다. 표식이 같은 기동(제어 컨테이너만 다시 뜸)에서 본체 포트가 있으면 조립이 감독에 붙기 전에 그런 실행마다 `report_session_broken`(`cause: "main_exited"`, 지금 표식 digest)을 적는다(`src/session/start.ts`의 `recover`). 앞 프로세스의 띄우기는 그 자식(core·중계 터미널)과 함께 끊겼고, 한 세대에 띄우기는 한 번이라 다시 띄우지 않는다. 감독의 `session_stop(session_broken)`이 전체 재시작으로 정리한다(D-52). 보내기는 붙은 뒤 재전송이 맡는다. 다시 떠도 더 내지 않는다(실행 기록의 `broken_report_id`). 앞 세대에 접수만 된 실행은 보고하지 않는다: 감독이 발행 + 211초에 `session_stop`을 내고 다음 세대가 인수한다. 이미 `receipt_started`를 냈고 깨짐 보고가 없는 실행은 같은 때 `report_session_broken`(`cause: "relay_lost"`)을 적는다: core와 중계 터미널이 앞 프로세스와 함께 끝나 본체의 중계가 끊겼다.
 
 ### 본체 init(본체 쪽)
 

@@ -9,6 +9,10 @@
 // - 처리는 지시 처리(handle)와 따로 돈다: 자격·본체를 기다리는 동안에도 같은 연결의 session_stop을 처리해야 한다.
 // - 띄우지 못하면(자격 기다림 상한, 연결이 바뀜, 지문 틀림, 본체 실패·상한) report_session_broken(main_exited)을 내고 스스로 끝나지 않는다.
 //   감독의 session_stop(session_broken)이 전체 재시작으로 정리한다(D-52).
+// - 띄운 뒤의 깨짐(설계 2.6): 포트가 started와 함께 준 broken이 근거(watch.ts)로 풀리면 그 원인으로 report_session_broken을 낸다.
+//   내지 않는 때: 정지·멈춤으로 끊었다(abort 뒤), 시작 영수증을 적지 못했다(시작 전, 감시를 걸지 않는다), 지금 세대에 정지가 적혔다(정지·교체 중),
+//   그 실행에 깨짐 보고가 이미 있다(되풀이하지 않음). 정지·보고의 확인은 보고를 적는 commit 안에서 한다(사이에 적힌 정지를 놓치지 않는다).
+//   보고는 outbox에 있어 ack가 올 때까지 연결마다 다시 보낸다(peer의 resendUnacked).
 import { randomUUID } from "node:crypto";
 import type { Bodies, Header } from "../contract/v1/index.ts";
 import type { CredentialInbox } from "../executor/credential-inbox.ts";
@@ -16,6 +20,8 @@ import { credentialMatches } from "../executor/profile.ts";
 import type { DecodedCredential } from "../transport/framing.ts";
 import type { NewSessionEvent, SessionEvent, SessionRun, SessionStore } from "./store.ts";
 import type { ToolReply } from "./tool-wire.ts";
+import type { SweepResult } from "./sweep.ts";
+import type { BodyBreak, BrokenCause } from "./watch.ts";
 
 // 본체를 띄우는 포트. 제어 쪽 구현은 body-port.ts, 본체 쪽은 본체 init(src/body/)이다.
 // launch는 자격 값을 본체에 넘기고 Claude가 첫 입력을 받을 수 있게 된 뒤(hc가 본 첫 idle) started로 풀린다. 값 배열의 소유는 부른 쪽에 남는다:
@@ -42,7 +48,8 @@ export type BodyFailure =
   | "peer_unverified"
   // 상대가 값을 다 받기 전에 닫았다.
   | "peer_closed";
-export type BodyLaunch = { readonly kind: "started" } | { readonly kind: "failed"; readonly reason: BodyFailure };
+// started의 broken: 띄운 본체가 깨지면 그 근거로, 포트가 스스로 거두면(stop) null로 풀린다. 없으면 깨짐을 감시하지 않는다.
+export type BodyLaunch = { readonly kind: "started"; readonly broken?: Promise<BodyBreak | null> } | { readonly kind: "failed"; readonly reason: BodyFailure };
 // 입력 한 건을 넣은 결과(src/session/input.ts가 부른다). refused는 넣지 않은 것이 확실하고, unconfirmed는 넣었는지 모른다.
 // 이름은 로그에만 남기고 값(원문)을 싣지 않는다.
 export type InsertOutcome =
@@ -56,6 +63,8 @@ export interface BodyPort {
   insert?(input: { readonly text: string; readonly signal: AbortSignal }): Promise<InsertOutcome>;
   // 띄운 것을 끝낸다. 실행기가 멈출 때 부른다(runtime.ts).
   stop?(): Promise<void>;
+  // 앞 세대의 실행 폴더를 지운다(sweep.ts). 조립이 지금 세대에 접수한 실행이 없을 때 기동 중 한 번 부른다. 없으면 지우지 않는다.
+  sweep?(): Promise<SweepResult>;
   // 도구 호출 처리기를 건다(runtime.ts가 기동 때 한 번). 포트는 started인 본체 동안 도구 소켓을 열어 호출을 이 처리기에 넘긴다. 없으면 도구 호출을 받지 않는다.
   attachTools?(handler: ToolHandler): void;
 }
@@ -117,6 +126,8 @@ interface Active {
   readonly controller: AbortController;
   // 접수를 적었다. 이때부터 그 실행의 자격 값을 받는다.
   accepted: boolean;
+  // 포트가 started와 함께 준 깨짐 감시.
+  broken?: Promise<BodyBreak | null>;
 }
 
 type Wait<T> = { readonly kind: "done"; readonly value: T } | { readonly kind: "lapsed" } | { readonly kind: "aborted" };
@@ -125,6 +136,10 @@ export class SessionStarter {
   private active: Active | undefined;
   // 처리 중인 실행 하나의 끝. 시험이 기다린다.
   private work: Promise<StartEnd | null> = Promise.resolve(null);
+  // 정지·멈춤으로 끊었다. 이 뒤의 깨짐은 보고하지 않는다(끝낸 쪽이 이쪽이다).
+  private halted = false;
+  // 띄운 뒤의 깨짐을 적은 끝. 시험이 기다린다.
+  private watched: Promise<BodyBreak | null> = Promise.resolve(null);
 
   constructor(private readonly options: SessionStarterOptions) {}
 
@@ -147,7 +162,13 @@ export class SessionStarter {
 
   // 정지·멈춤: 기다리던 자격·본체를 끊는다. 받아 둔 값은 우편함과 끝의 finally가 0으로 채운다.
   abort(): void {
+    this.halted = true;
     this.active?.controller.abort();
+  }
+
+  // 띄운 뒤 깨짐을 보고 적었으면 그 근거, 적지 않았으면 null로 풀린다.
+  brokenSettled(): Promise<BodyBreak | null> {
+    return this.watched;
   }
 
   // 쥔 세션 실행(인사의 runs): 지금 세대에 접수했고 정지를 받지 않은 실행.
@@ -260,6 +281,7 @@ export class SessionStarter {
         this.options.log(`본체를 띄우지 못했다(${launched.value.reason})`);
         return "body_failed";
       }
+      if (launched.value.broken !== undefined) active.broken = launched.value.broken;
       return this.blocked(active) ? "aborted" : "started";
     } finally {
       value?.fill(0);
@@ -304,34 +326,61 @@ export class SessionStarter {
       log(`세션 실행 ${active.runId}의 띄우기를 멈췄다(${end})`);
       return end;
     }
-    const saved = await this.record(active.runId, end === "started" ? "started" : "broken");
+    const saved = (await this.record(active.runId, end === "started" ? { kind: "started" } : { kind: "broken", cause: "main_exited" })) === "saved";
     log(`세션 실행 ${active.runId}: ${end === "started" ? "본체가 떴다" : `띄우지 못했다(${end})`}${saved ? "" : ", 기록을 적지 못했다"}`);
+    const broken = active.broken;
+    if (end === "started" && saved && broken !== undefined) {
+      this.watched = broken.then((found) => (found === null ? null : this.reportBroken(active.runId, found))).catch(() => null);
+    }
     return end;
   }
 
-  // 제어가 다시 뜬 뒤 접수만 된 실행을 끝낸다. 기동 때 감독에 붙기 전에 한 번 부른다(runtime.ts).
+  // 띄운 뒤 본 깨짐 하나를 보고한다. 적었으면 그 근거, 내지 않았거나 적지 못했으면 null이다.
+  private async reportBroken(runId: string, found: BodyBreak): Promise<BodyBreak | null> {
+    const { log } = this.options;
+    if (this.halted) {
+      log(`세션 실행 ${runId}의 깨짐(${found.reason})을 보고하지 않는다(멈추는 중)`);
+      return null;
+    }
+    const outcome = await this.record(runId, { kind: "broken", cause: found.cause, afterStart: true });
+    log(
+      outcome === "saved"
+        ? `세션 실행 ${runId}이 깨졌다(${found.cause}, 근거 ${found.reason}). report_session_broken을 낸다`
+        : outcome === "skipped"
+          ? `세션 실행 ${runId}의 깨짐(${found.reason})을 보고하지 않는다(정지를 받았거나 이미 보고했다)`
+          : `세션 실행 ${runId}의 깨짐(${found.reason})을 적지 못했다`,
+    );
+    return outcome === "saved" ? found : null;
+  }
+
+  // 제어가 다시 뜬 뒤 접수만 됐거나 시작된 실행을 깨짐으로 적는다. 기동 때 감독에 붙기 전에 한 번 부른다(runtime.ts).
   // 접수만 된 실행: 지금 세대에 접수 영수증을 냈고 시작·깨짐 어느 것도 내지 않았으며 정지를 받지 않았다. 표식이 같으니 제어 컨테이너만
   // 다시 떴고, 그 띄우기는 앞 프로세스와 함께 끊겼다(core·중계 터미널은 그 프로세스의 자식이다). 한 세대에 띄우기는 한 번이라(busy)
   // 다시 띄우지 않고 report_session_broken(main_exited)을 적는다. 감독의 session_stop(session_broken)이 전체 재시작으로 정리한다(D-52).
+  // 시작된 실행(시작 영수증을 냈고 깨짐 보고가 없음)도 같은 까닭으로 core와 중계 터미널이 앞 프로세스와 함께 끝났다(본체의 중계가 끊겼다).
+  // 그 실행은 report_session_broken(relay_lost)을 적는다(설계 2.6의 중계 끊김).
   // 앞 세대에 접수만 된 실행은 이 세대가 보고하지 않는다: 감독이 발행 + 211초에 정지를 내고 다음 세대가 인수한다.
   // 적은 보고의 수를 돌려준다. 적지 못하면 null이다(부른 쪽은 저장소 장애로 끝난다). 보내기는 연결 뒤 재전송이 맡는다.
   async recover(): Promise<number | null> {
-    const stale = this.held().filter((run) => run.start!.started_receipt_id === null && run.start!.broken_report_id === null);
+    const stale = this.held().filter((run) => run.start!.broken_report_id === null);
     for (const run of stale) {
-      if (!(await this.record(run.run_id, "broken"))) return null;
-      this.options.log(`접수만 된 세션 실행 ${run.run_id}을 깨짐으로 보고한다(제어가 다시 떴다)`);
+      const cause: BrokenCause = run.start!.started_receipt_id === null ? "main_exited" : "relay_lost";
+      if ((await this.record(run.run_id, { kind: "broken", cause })) !== "saved") return null;
+      this.options.log(`${cause === "main_exited" ? "접수만 된" : "시작된"} 세션 실행 ${run.run_id}을 깨짐(${cause})으로 보고한다(제어가 다시 떴다)`);
     }
     return stale.length;
   }
 
-  // 시작 영수증 또는 깨짐 보고(main_exited)를 실행 기록과 한 commit으로 적고, 적었으면 보낸다. 적지 못하면 false다.
-  private async record(runId: string, kind: "started" | "broken"): Promise<boolean> {
-    const { store, now } = this.options;
+  // 시작 영수증 또는 깨짐 보고를 실행 기록과 한 commit으로 적고, 적었으면 보낸다. 적지 못하면 unsaved다.
+  // afterStart면 그 commit 안에서 깨짐 보고와 지금 세대의 정지가 없을 때만 적고, 아니면 아무것도 적지 않고 skipped다.
+  // 시작 전에는 부르지 않는다: 감시는 시작 영수증을 적은 뒤에만 건다(finish).
+  private async record(runId: string, kind: { readonly kind: "started" } | { readonly kind: "broken"; readonly cause: BrokenCause; readonly afterStart?: boolean }): Promise<"saved" | "skipped" | "unsaved"> {
+    const { store, now, markerDigest } = this.options;
     const run = store.run(runId);
-    if (run?.start == null) return false;
+    if (run?.start == null) return "unsaved";
     const id = randomUUID();
     const event: NewSessionEvent =
-      kind === "started"
+      kind.kind === "started"
         ? {
             id,
             action: "receipt_started",
@@ -344,15 +393,30 @@ export class SessionStarter {
             action: "report_session_broken",
             run_id: runId,
             run_generation: run.run_generation,
-            body: { report_id: id, run_id: runId, cause: "main_exited", generation_marker_digest: this.options.markerDigest, observed_at: now() },
+            body: { report_id: id, run_id: runId, cause: kind.cause, generation_marker_digest: markerDigest, observed_at: now() },
           };
-    const field = kind === "started" ? "started_receipt_id" : "broken_report_id";
-    const saved = await store.commit((doc) => ({
-      doc: { ...doc, runs: doc.runs.map((r) => (r.run_id === runId && r.start !== null ? { ...r, start: { ...r.start, [field]: id } } : r)) },
-      events: [event],
-    }));
-    const written = saved ? store.event(id) : undefined;
+    const field = kind.kind === "started" ? "started_receipt_id" : "broken_report_id";
+    const guarded = kind.kind === "broken" && kind.afterStart === true;
+    let skipped = false;
+    const saved = await store.commit((doc) => {
+      const at = doc.runs.find((r) => r.run_id === runId);
+      if (guarded) {
+        // 그 실행의 정지도 받은 세대(지금 세대)의 표식으로 적히므로 세대의 정지 확인이 그것까지 덮는다.
+        const live = at?.start != null && at.start.broken_report_id === null && !doc.runs.some((r) => r.stops.some((stop) => stop.marker_digest === markerDigest));
+        if (!live) {
+          skipped = true;
+          return { doc };
+        }
+      }
+      return {
+        doc: { ...doc, runs: doc.runs.map((r) => (r.run_id === runId && r.start !== null ? { ...r, start: { ...r.start, [field]: id } } : r)) },
+        events: [event],
+      };
+    });
+    if (!saved) return "unsaved";
+    if (skipped) return "skipped";
+    const written = store.event(id);
     if (written !== undefined) this.options.send(written, null);
-    return saved;
+    return "saved";
   }
 }

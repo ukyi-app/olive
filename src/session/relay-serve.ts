@@ -3,11 +3,13 @@
 // 이 프로그램은 화면 상태를 내지 않는다: hc가 이 터미널에서 본 상태(OSC 7501)는 본체가 낸 바이트에서만 온다.
 //
 // - 표준 입력이 닫히면(hc가 터미널을 닫음, core가 끝남) 중계를 닫고 끝난다. 그래서 core가 끝나면 이 프로그램도 남지 않는다.
+// - SIGTERM·SIGHUP도 터미널이 닫힌 것과 같다(중계를 닫고 끝난다).
+// - 끝날 때 중계 소켓과 같은 폴더에 relay.end(끝의 이름)를 남긴다(제어 쪽 깨짐 감시 watch.ts가 읽는다). 남기지 못해도 종료 코드는 같다.
 // - 종료 코드: 0 이은 연결이 닫혔거나 터미널이 닫힘, 1 상대가 본체가 아님·확인 못 함·듣지 못함, 2 인자가 틀림.
 // - 함정: 터미널이 줄 편집·에코를 하면 본체 쪽 PTY와 겹친다. 표준 입력이 터미널이면 날 바이트 모드로 둔다.
-import { chmodSync, unlinkSync } from "node:fs";
-import { isAbsolute } from "node:path";
-import { RELAY_SOCKET } from "./relay-layout.ts";
+import { chmodSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
+import { RELAY_END, RELAY_SOCKET } from "./relay-layout.ts";
 import { type RelayEnd, serveRelay } from "./relay-socket.ts";
 
 // 중계 소켓 파일의 권한: 본체 uid는 제어와 그룹을 나누지 않아 기타 권한으로 붙는다. 누가 이어지는지는 상대 uid 확인이 가른다.
@@ -17,7 +19,19 @@ const UID = /^(0|[1-9][0-9]{0,9})$/;
 export const RELAY_EXIT = { closed: 0, refused: 1, usage: 2 } as const;
 
 export function relayExit(end: RelayEnd): number {
-  return end.kind === "closed" || end.kind === "stopped" ? RELAY_EXIT.closed : RELAY_EXIT.refused;
+  return end.kind === "peer_closed" || end.kind === "closed" || end.kind === "stopped" ? RELAY_EXIT.closed : RELAY_EXIT.refused;
+}
+
+// 끝의 이름을 임시 파일에 쓰고 rename한다(감시가 반쯤 쓴 파일을 읽지 않는다).
+export function writeRelayEnd(socketPath: string, end: RelayEnd): boolean {
+  const target = join(dirname(socketPath), RELAY_END);
+  try {
+    writeFileSync(`${target}.tmp`, `${JSON.stringify({ end: end.kind })}\n`, { mode: 0o644 });
+    renameSync(`${target}.tmp`, target);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function runRelay(argv: readonly string[]): Promise<number> {
@@ -35,7 +49,9 @@ export async function runRelay(argv: readonly string[]): Promise<number> {
   process.stdin.on("data", (chunk: Uint8Array) => relay.write(chunk));
   process.stdin.on("end", () => relay.close());
   process.stdin.on("error", () => relay.close());
+  for (const signal of ["SIGTERM", "SIGHUP"] as const) process.on(signal, () => relay.close());
   const end = await relay.done;
+  writeRelayEnd(path!, end);
   process.stderr.write(`olive relay: ${end.kind}\n`);
   return relayExit(end);
 }
