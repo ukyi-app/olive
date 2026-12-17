@@ -7,41 +7,80 @@
 #   파드가 디스크 emptyDir을 붙인다) 하나다. /tmp·/var/tmp도 쓰기를 닫는다. 루트 파일시스템은 읽기 전용 전제다.
 # - /etc/claude-code에 config/claude/의 관리 설정 둘을 그대로 둔다(root 소유, 읽기 전용). olive 이미지(Dockerfile)는 반대로
 #   /etc/claude-code가 없어야 한다.
-# - 기본 명령은 실패한다(/bin/false). 파드가 command로 본체 PID 1을 고른다. 이 이미지 안에 본체 PID 1은 아직 없다(README "본체 이미지").
-# - 듣는 포트를 적지 않는다. 모든 단계가 같은 기반 이미지 digest를 쓰고 Renovate가 올린다.
+# - 본체 init(/opt/olive/olive-body-init, 본체 PID 1)과 MCP 연결기(/opt/olive/olive-body-mcp, managed-mcp.json이 띄운다)는 src/main/의
+#   두 진입점을 Bun 런타임째 묶은 musl 실행 파일이다. 둘이 요구하는 libstdc++·libgcc_s는 컴파일한 Bun 이미지의 파일을 그대로 옮긴다.
+# - 기본 명령은 인자 없는 본체 init이라 81(설정)로 끝난다. 파드가 argv 넷을 준다(README "본체 이미지").
+# - 듣는 포트를 적지 않는다. Alpine 단계는 같은 기반 이미지 digest를 쓰고, Bun 단계는 .bun-version과 같은 판이다. Renovate가 올린다.
 
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS claude-fetch
 COPY images/body/claude-code.release images/body/claude-code.sh /build/
 RUN sh /build/claude-code.sh fetch /build/claude-code.release /out/claude
 
+# 본체 init과 MCP 연결기를 musl 대상으로 컴파일한다. 빌드 호스트(Alpine)와 같은 대상이라 이 bun 자신을 담고 내려받지 않는다.
+# - 판은 대입 한 줄로 받아 비교를 따로 &&로 잇는다. test "$(명령)" = "…"는 명령이 실패해도 찍은 문자열만 맞으면 통과한다.
+# - autoload 끔: 컴파일 파일은 기본으로 실행 폴더의 .env와 bunfig.toml(preload 포함)을 읽는다. 연결기는 Claude의 작업 폴더(/b 아래,
+#   본체 uid가 쓰는 곳)에서 뜨므로, 끄지 않으면 그 폴더에 파일을 둘 수 있는 쪽이 연결기의 환경을 바꾸거나 코드를 먼저 돌릴 수 있다.
+FROM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS body-build
+WORKDIR /app
+COPY .bun-version ./
+COPY src ./src
+RUN expected="$(cat .bun-version)" && test -n "$expected" \
+  && version="$(bun --version)" && test "$version" = "$expected" \
+  && bun build --compile --target=bun-linux-x64-musl --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+    src/main/body-init.ts --outfile /out/olive-body-init \
+  && bun build --compile --target=bun-linux-x64-musl --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+    src/main/body-mcp.ts --outfile /out/olive-body-mcp
+
 # 최종 이미지의 파일 내용. 마지막 단계는 이 위에 실행 설정만 얹는다.
+# - 공유 라이브러리는 판이 박힌 실제 파일을 로더가 찾는 이름으로 옮긴다. Bun 판을 올려 파일 이름이 바뀌면 COPY가 실패해 빌드가 멈춘다.
+# - 큰 파일의 모드는 COPY --chmod로 준다. 뒤 RUN에서 chmod하면 파일 전체가 새 층에 다시 적혀 이미지가 그만큼 커진다.
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime-files
 COPY --from=claude-fetch /out/claude /opt/claude/claude
+COPY --from=body-build --chmod=0555 /out/olive-body-init /opt/olive/olive-body-init
+COPY --from=body-build --chmod=0555 /out/olive-body-mcp /opt/olive/olive-body-mcp
+COPY --from=body-build --chmod=0444 /usr/lib/libstdc++.so.6.0.34 /usr/lib/libstdc++.so.6
+COPY --from=body-build --chmod=0444 /usr/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so.1
 COPY config/claude/managed-settings.json config/claude/managed-mcp.json /etc/claude-code/
-RUN chmod 0755 /etc/claude-code /tmp /var/tmp \
+RUN chmod 0755 /etc/claude-code /tmp /var/tmp /opt/olive \
   && chmod 0444 /etc/claude-code/managed-settings.json /etc/claude-code/managed-mcp.json \
   && mkdir -m 0700 /b && chown 10002:10002 /b
 
 # 최종 이미지의 파일 내용을 이어받아 검사한다. 이 단계에서 더한 파일은 최종 이미지에 들어가지 않는다.
 # 모든 검사는 RUN마다 && 사슬 하나다. ;로 끊기면 앞 검사의 실패가 결과 파일 만들기를 막지 못한다.
 FROM runtime-files AS image-check
-COPY images/body/claude-code.release images/body/claude-code.sh /build/
-# root로 본다: 배포본이 고정 값과 같은 일반 파일(root 소유 0555)이고, 관리 설정 폴더와 두 파일이 root 소유 읽기 전용이고,
-# uid·gid 10002나 모두가 쓸 수 있는 파일·폴더가 /b(10002 소유 0700) 하나뿐이다. 장치·커널 폴더는 보지 않는다.
+COPY .bun-version images/body/claude-code.release images/body/claude-code.sh /build/
+# root로 본다: 배포본이 고정 값과 같은 일반 파일(root 소유 0555)이고, 본체 init·연결기가 root 소유 0555, 옮긴 라이브러리가 root 소유
+# 0444, 관리 설정 폴더와 두 파일이 root 소유 읽기 전용이고, uid·gid 10002나 모두가 쓸 수 있는 파일·폴더가 /b(10002 소유 0700) 하나뿐이다.
+# 장치·커널 폴더는 보지 않는다.
 RUN sh /build/claude-code.sh verify /build/claude-code.release /opt/claude/claude \
   && test "$(stat -c '%u:%g:%a' /opt/claude/claude)" = "0:0:555" \
+  && test "$(stat -c '%u:%g:%a' /opt/olive)" = "0:0:755" \
+  && test "$(stat -c '%u:%g:%a' /opt/olive/olive-body-init)" = "0:0:555" \
+  && test "$(stat -c '%u:%g:%a' /opt/olive/olive-body-mcp)" = "0:0:555" \
+  && test "$(stat -c '%u:%g:%a' /usr/lib/libstdc++.so.6)" = "0:0:444" \
+  && test "$(stat -c '%u:%g:%a' /usr/lib/libgcc_s.so.1)" = "0:0:444" \
   && test "$(stat -c '%u:%g:%a' /etc/claude-code)" = "0:0:755" \
   && test "$(stat -c '%u:%g:%a' /etc/claude-code/managed-settings.json)" = "0:0:444" \
   && test "$(stat -c '%u:%g:%a' /etc/claude-code/managed-mcp.json)" = "0:0:444" \
   && test "$(stat -c '%u:%g:%a' /b)" = "10002:10002:700" \
   && writable="$(find / -xdev \( -path /proc -o -path /sys -o -path /dev \) -prune -o \( -type f -o -type d \) \( -perm -0002 -o -user 10002 -o -group 10002 \) -print)" \
   && test "$writable" = "/b"
-# uid 10002로 배포본을 띄워 판만 찍는다(로그인하지 않는다). HOME은 이 단계에서만 쓰는 /b 아래다.
+# uid 10002로 띄워 본다(로그인하지 않는다). HOME은 이 단계에서만 쓰는 /b 아래다.
+# - 배포본: 판만 찍는다.
+# - 본체 init·연결기: BUN_BE_BUN=1이면 진입점 대신 내장 bun으로 돌아 그 판을 찍는다(.bun-version과 같은지). 그다음 진입점을 탄다:
+#   인자 없는 본체 init은 81(설정), 상대 경로 인자의 연결기는 2(인자), 빈 표준 입력의 연결기는 0(입력 끝)이다. 이 이미지에서 로더가
+#   라이브러리를 찾지 못하면 셋 다 다른 코드로 끝난다.
 USER 10002:10002
 RUN expected="$(sh /build/claude-code.sh version /build/claude-code.release)" && test -n "$expected" \
   && mkdir /b/check \
   && version="$(env -i HOME=/b/check PATH=/usr/bin:/bin DISABLE_AUTOUPDATER=1 /opt/claude/claude --version)" \
   && test "$version" = "$expected (Claude Code)" \
+  && bun_expected="$(cat /build/.bun-version)" && test -n "$bun_expected" \
+  && init_bun="$(env -i BUN_BE_BUN=1 /opt/olive/olive-body-init --version)" && test "$init_bun" = "$bun_expected" \
+  && mcp_bun="$(env -i BUN_BE_BUN=1 /opt/olive/olive-body-mcp --version)" && test "$mcp_bun" = "$bun_expected" \
+  && { env -i /opt/olive/olive-body-init; test "$?" -eq 81; } \
+  && { env -i /opt/olive/olive-body-mcp relative; test "$?" -eq 2; } \
+  && env -i /opt/olive/olive-body-mcp < /dev/null \
   && touch /b/image-check.ok
 
 # 검사 결과 파일을 붙여 보기만 하므로 최종 이미지는 image-check가 통과한 뒤에만 만들어진다. 붙인 파일은 이미지에 남지 않는다.
@@ -49,4 +88,4 @@ FROM runtime-files
 RUN --mount=type=bind,from=image-check,source=/b/image-check.ok,target=/run/image-check.ok test -f /run/image-check.ok
 USER 10002:10002
 ENTRYPOINT []
-CMD ["/bin/false"]
+CMD ["/opt/olive/olive-body-init"]

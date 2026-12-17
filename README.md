@@ -48,11 +48,14 @@ Dockerfile 단계는 `deps` → `agent-build` → `runtime-files` → `image-che
 podman build -f images/body/Containerfile .
 ```
 
-- **기반:** `alpine:<x.y.z>@sha256:…` 하나(musl). 두 FROM이 같은 태그와 digest다. 패키지를 더하지 않는다: 배포본이 요구하는 공유 라이브러리는 musl libc 하나다(`scanelf -n`의 NEEDED가 `libc.musl-x86_64.so.1`뿐).
-- **들이는 것:** Claude Code 공식 musl 배포본 `/opt/claude/claude`(root 소유 0555)와 관리 설정 둘 `/etc/claude-code/managed-settings.json`·`managed-mcp.json`(`config/claude/`의 파일 그대로, root 소유 0444, 폴더 0755). 이미지 크기는 약 314MB이고 그 가운데 배포본이 305,579,144바이트다.
+- **기반:** `alpine:<x.y.z>@sha256:…` 하나(musl). 두 Alpine FROM이 같은 태그와 digest다. 컴파일 단계는 `oven/bun:<.bun-version>-alpine@sha256:…`다. apk 패키지를 더하지 않는다: 배포본이 요구하는 공유 라이브러리는 musl libc 하나이고(`scanelf -n`의 NEEDED가 `libc.musl-x86_64.so.1`뿐), 컴파일한 두 파일이 더 요구하는 `libstdc++.so.6`·`libgcc_s.so.1`은 컴파일 단계의 파일을 그대로 옮긴다.
+- **들이는 것:** Claude Code 공식 musl 배포본 `/opt/claude/claude`(root 소유 0555), 본체 init `/opt/olive/olive-body-init`과 MCP 연결기 `/opt/olive/olive-body-mcp`(`src/main/body-init.ts`·`body-mcp.ts`를 `bun build --compile --target=bun-linux-x64-musl`로 Bun 런타임째 묶은 파일, root 소유 0555, 각 약 98MiB), 옮긴 라이브러리 둘(root 소유 0444), 관리 설정 둘 `/etc/claude-code/managed-settings.json`·`managed-mcp.json`(`config/claude/`의 파일 그대로, root 소유 0444, 폴더 0755).
+- **본체 init의 자리:** `/opt/olive/olive-body-init`. 세션 파드 차트가 본체 컨테이너 `command`의 첫 자리로 준다(homelab `session.body.initPath`). 인자 넷은 중계 폴더(`/run/olive/relay`, `src/session/relay-layout.ts`의 `BODY_RELAY_DIR`과 같아야 한다. 연결기는 인자 없이 이 값으로 찾는다), 본체 폴더 `/b`, Claude 실행 파일 `/opt/claude/claude`, 제어 uid다(`src/body/config.ts`).
+- **연결기의 자리:** `managed-mcp.json`의 `command`와 Containerfile이 놓는 경로가 같아야 한다. Containerfile은 JSON을 읽지 못해 경로를 따로 적으므로 `test/images/body-image.test.ts`가 둘을 견준다.
+- **autoload와 환경:** 두 파일은 실행 폴더의 `.env`·`bunfig.toml`을 읽지 않게 컴파일한다(연결기는 본체 uid가 쓰는 Claude 작업 폴더에서 뜬다). `BUN_OPTIONS`·`BUN_BE_BUN`·`LD_PRELOAD`는 컴파일 플래그로 끌 수 없다: 본체 init의 환경은 차트가 빈 값으로 덮고, 연결기는 본체 init이 정한 Claude 환경(`src/body/config.ts`)을 물려받아 그 이름이 없다.
 - **사용자와 쓰기:** 비root uid·gid **10002**(세션 실행기의 자격 소켓이 SO_PEERCRED로 대조하는 본체 uid). 이 uid나 모두가 쓸 수 있는 파일·폴더는 `/b`(10002 소유 0700, 세션 폴더의 뿌리. 파드가 디스크 emptyDir을 붙인다) 하나다. `/tmp`·`/var/tmp`도 0755로 닫는다. 루트 파일시스템은 읽기 전용 전제다.
-- **기본 명령:** `/bin/false`(1로 끝남). `ENTRYPOINT`는 비어 있다. 파드가 `command`로 본체 PID 1을 고른다.
-- **아직 없는 것:** 본체 PID 1(본체 init 실행 파일)과 MCP 연결기 `/opt/olive/olive-body-mcp`(`managed-mcp.json`이 가리키는 자리)는 이 이미지에 없다. 둘이 들어오기 전에는 이 이미지로 세션을 띄우지 못한다. 넣을 때는 `runtime-files` 단계에 musl 대상으로 컴파일한 파일을 더하고 기본 명령을 바꾼다.
+- **기본 명령:** 인자 없는 본체 init(`["/opt/olive/olive-body-init"]`)이라 81(설정)로 끝난다. `ENTRYPOINT`는 비어 있다. 파드가 `command`로 argv 전체를 준다.
+- **PID 1의 고아:** 본체 init(Bun)은 자기가 띄운 Claude만 거둔다. Claude의 후손이 부모를 잃으면 PID 1에 붙고, 끝난 뒤 좀비로 남는다(로컬 실행에서 확인). 본체 컨테이너가 끝나면 함께 사라진다.
 - **포트:** 적지 않는다(`EXPOSE` 없음). 바깥에서 파일을 들이는 길은 아래 받기 하나다(`ADD` 없음).
 
 ### 배포본 고정 값
@@ -65,11 +68,12 @@ podman build -f images/body/Containerfile .
 
 ### 빌드가 확인하는 것
 
-단계는 `claude-fetch` → `runtime-files` → `image-check` → 최종 단계다.
+단계는 `claude-fetch` → `body-build` → `runtime-files` → `image-check` → 최종 단계다.
 
 - `claude-fetch`: `claude-code.sh fetch`가 url에서 받은 파일의 크기와 sha256이 고정 값과 같을 때만 `/out/claude`에 둔다. 다르면 이 단계가 실패해 빌드가 멈춘다. 받은 파일의 무결성은 TLS가 아니라 이 대조가 지킨다.
-- `runtime-files`: 최종 이미지의 파일 내용(배포본, 관리 설정, 모드, `/b`).
-- `image-check`: root로 배포본을 다시 대조하고(`verify`), 배포본·관리 설정·`/b`의 소유와 모드, 10002나 모두가 쓸 수 있는 곳이 `/b` 하나인지 본다. 이어 uid 10002로 배포본을 `--version`으로만 띄워(로그인하지 않는다) `<판> (Claude Code)`가 찍히는지 본다.
+- `body-build`: 기반 이미지의 `bun --version`이 `.bun-version`과 같은지 본 뒤 두 진입점을 musl 대상으로 컴파일한다. 빌드 호스트와 같은 대상이라 런타임을 내려받지 않는다.
+- `runtime-files`: 최종 이미지의 파일 내용(배포본, 본체 init·연결기, 옮긴 라이브러리, 관리 설정, 모드, `/b`).
+- `image-check`: root로 배포본을 다시 대조하고(`verify`), 배포본·본체 init·연결기·라이브러리·관리 설정·`/b`의 소유와 모드, 10002나 모두가 쓸 수 있는 곳이 `/b` 하나인지 본다. 이어 uid 10002로 배포본을 `--version`으로만 띄워(로그인하지 않는다) `<판> (Claude Code)`가 찍히는지 보고, 두 파일의 내장 bun 판(`BUN_BE_BUN=1 … --version`)이 `.bun-version`과 같은지, 진입점이 이 이미지에서 떠서 정한 코드로 끝나는지(본체 init 인자 없음 81, 연결기 상대 경로 인자 2, 빈 표준 입력 0) 본다.
 - 최종 단계: `image-check`의 결과 파일을 bind로 붙여 보는 `RUN` 하나 뒤에 uid와 기본 명령만 얹는다. 그래서 `--target` 없이 빌드해도 검사가 먼저 돈다. 붙인 파일은 이미지에 남지 않는다.
 
 ### CI
@@ -97,7 +101,8 @@ homelab 공용 빌드(`app-build`)는 저장소 하나에 이미지 하나(`Dock
 | Bun | `.bun-version`, Dockerfile의 두 FROM(태그와 digest), `package.json`의 `@types/bun` |
 | npm 패키지 | `package.json`의 정확한 버전, `bun.lock` |
 | 공용 빌드 | `.github/workflows/build.yaml`의 `app-build-vX.Y.Z` 태그 ref(SHA로 바꾸지 않는다, 파일 주석) |
-| 본체 이미지의 Alpine | `images/body/Containerfile`의 두 FROM(같은 태그와 digest) |
+| 본체 이미지의 Alpine | `images/body/Containerfile`의 두 Alpine FROM(같은 태그와 digest) |
+| 본체 이미지의 컴파일 Bun | `images/body/Containerfile`의 `body-build` FROM(`.bun-version` 판의 alpine 태그와 digest. Renovate의 bun 묶음이 함께 올린다) |
 | 본체의 Claude Code | `images/body/claude-code.release`(판을 바꾸면 측정을 다시 한다, 위 "배포본 고정 값") |
 
 Renovate가 PR을 연다(자동 병합 없음). Bun 묶음(두 FROM, `.bun-version`, `@types/bun`)은 한 PR로 온다. 손으로 올릴 때는 네 자리를 함께 바꾸고 `bun install`로 `bun.lock`을 맞춘다. digest는 레지스트리에서 태그의 이미지 인덱스 digest를 읽는다. 어긋나면 `test/pins.test.ts`와 빌드의 버전 확인이 실패한다.
@@ -112,7 +117,7 @@ bun run check   # 타입 검사
 bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단계와 같은 명령)
 ```
 
-`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 여섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·배포본 고정 값과 받은 파일의 크기·sha256 대조(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`).
+`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 여섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·본체 init·연결기의 musl 컴파일과 자리(연결기는 관리 설정의 `command`와 대조)·배포본 고정 값과 받은 파일의 크기·sha256 대조(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`).
 
 **`bun test`가 아니라 `bun run test`다.** `bun test`는 시험이 0개인 파일(빈 파일, 블록 주석으로 감싼 파일)을 결과에서 빼고 0으로 끝난다. `bun run test`는 `test/run.ts`를 돌린다. 이것이 `bun test --reporter=junit`의 결과 파일을 읽어 다음이면 실패한다.
 
