@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { RELAY_SOCKET, TOOL_SOCKET } from "../../src/session/relay-layout.ts";
 import { callTool } from "../../src/body/socket.ts";
 import { encodeToolRequest } from "../../src/session/tool-wire.ts";
-import { type BodyProcessOptions, createBodyProcessPort, CREDENTIAL_SOCKET, firstIdle, HC_CONNECT, HC_GET, sendOutcome } from "../../src/session/body-port.ts";
+import { type BodyProcessOptions, createBodyProcessPort, CREDENTIAL_SOCKET, firstIdle, HC_CONNECT, HC_GET, HC_SERVER_STOP, sendOutcome, SERVER_STOP_WAIT_MS } from "../../src/session/body-port.ts";
 import { type PeerCredentials, peerOfSocket } from "../../src/session/credential-socket.ts";
 import type { BodyLaunch } from "../../src/session/start.ts";
 import { scratch, sha256, until } from "../executor/support.ts";
@@ -143,13 +143,16 @@ test("본체 포트: core 소켓이 생긴 뒤 중계 터미널을 열고 본체
   expect(await h.launch()).toEqual({ kind: "failed", reason: "busy" });
   expect(h.spawned).toHaveLength(1);
 
-  // 멈춤: SIGTERM에 끝나는 core는 유예(5초)를 기다리지 않는다. core가 끝나면 중계 프로그램도 남지 않고 본체 쪽 중계가 닫힌다.
+  // 멈춤: hc server stop으로 core·holder·중계 프로그램이 함께 끝나고 본체 쪽 중계가 닫힌다. 유예(5초)를 기다리지 않는다.
+  // hc 0.1.23은 core에 SIGTERM만 보내면 holder와 중계 프로그램을 남긴다(가짜 hc도 같다).
   const began = Date.now();
   await h.port.stop();
   expect(Date.now() - began).toBeLessThan(2_000);
   expect(gone(core)).toBe(true);
+  expect(hc.calls().at(-1)).toEqual([...HC_SERVER_STOP]);
   await until(() => relayGone(relayPid, relayStart));
   await body.exited;
+  expect(h.logs.filter((line) => line.startsWith("hc server stop으로 core가 끝나지 않아"))).toEqual([]);
 });
 
 test("본체 포트: 자격을 넘겼어도 hc가 첫 idle을 보기 전에는 started가 아니다. 중단이면 aborted이고 core·중계 프로그램이 남지 않는다", async () => {
@@ -166,7 +169,9 @@ test("본체 포트: 자격을 넘겼어도 hc가 첫 idle을 보기 전에는 s
   controller.abort();
   expect(await launching).toEqual({ kind: "failed", reason: "aborted" });
   expect(gone(h.spawned[0]!)).toBe(true);
+  expect(h.hcHome()!.calls().at(-1)).toEqual([...HC_SERVER_STOP]);
   await until(() => relayGone(relayPid, relayStart));
+  await body.exited;
   expect(h.logs).not.toContain("본체의 첫 idle을 봤다");
 });
 
@@ -205,7 +210,8 @@ test("본체 포트: hc가 중계 터미널을 띄우지 못하면 relay_failed�
   expect(await h.launch()).toEqual({ kind: "failed", reason: "relay_failed" });
   expect(gone(h.spawned[0]!)).toBe(true);
   expect(h.sockets()).toEqual([]);
-  expect(h.hcHome()!.calls().map((c) => c[0])).toEqual(["serve", "run"]);
+  // 실패 뒤 core 끝내기는 core 소켓이 생긴 뒤라 hc server stop부터다.
+  expect(h.hcHome()!.calls().map((c) => c[0])).toEqual(["serve", "run", "server"]);
   expect(h.logs).toContain("hc 중계 터미널을 띄우지 못했다(code 4)");
 });
 
@@ -237,8 +243,11 @@ test("본체 포트: 중단 신호면 aborted, core를 끝낸다. 이미 끊긴 
   expect(gone(h.spawned[0]!)).toBe(true);
 });
 
-test("본체 포트: SIGTERM을 무시하는 core는 유예 뒤 SIGKILL로 끝난다", async () => {
-  const h = harness({ hc: "stubborn", graceMs: 400 });
+test("본체 포트: hc server stop과 SIGTERM을 무시하는 core는 server stop 상한(1초)과 SIGTERM 유예를 기다린 뒤 SIGKILL로 끝나고, 중계 터미널이 남을 수 있다고 로그를 남긴다", async () => {
+  // 유예(3초)가 server stop 상한보다 길다: server stop 뒤 기다림이 유예만큼이면 6초, 상한이면 4초다.
+  const graceMs = 3_000;
+  expect(SERVER_STOP_WAIT_MS).toBe(1_000);
+  const h = harness({ hc: "stubborn", graceMs });
   const body = h.body();
   expect(await h.launch()).toMatchObject({ kind: "started" });
   const core = h.spawned[0]!;
@@ -246,11 +255,18 @@ test("본체 포트: SIGTERM을 무시하는 core는 유예 뒤 SIGKILL로 끝�
   const relayStart = startOf(relayPid);
   const began = Date.now();
   await h.port.stop();
-  expect(Date.now() - began).toBeGreaterThanOrEqual(390);
+  // server stop 상한 + SIGTERM 뒤 유예.
+  const took = Date.now() - began;
+  expect(took).toBeGreaterThanOrEqual(SERVER_STOP_WAIT_MS + graceMs - 10);
+  expect(took).toBeLessThan(graceMs + graceMs - 500);
   expect(gone(core)).toBe(true);
+  expect(h.hcHome()!.calls().at(-1)).toEqual([...HC_SERVER_STOP]);
+  expect(h.logs).toContain("hc server stop으로 core가 끝나지 않아 신호로 끝냈다(중계 터미널이 남았을 수 있다)");
+  // core만 끝나면 holder가 쥔 중계 프로그램은 남는다(hc 0.1.23 실측과 같은 가짜). 본체를 끝내면 중계가 닫혀 끝난다.
+  expect(relayGone(relayPid, relayStart)).toBe(false);
+  body.kill();
   await until(() => relayGone(relayPid, relayStart));
-  await body.exited;
-});
+}, 15_000);
 
 test("본체 포트 도구 소켓: 처리기를 걸었으면 started 뒤 지금 실행 폴더에만 tool.sock을 듣고(앞 실행의 것은 지움), 멈추면 닫고 지운다", async () => {
   const h = harness();

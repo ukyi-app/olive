@@ -9,13 +9,17 @@
 // - 중계는 자격보다 먼저 연다: 본체 init은 자격을 받은 뒤 중계 소켓을 상한(BODY_TIMING.relayWaitMs) 안에 찾는다.
 // - started: 본체 uid가 값을 다 받았고, hc가 중계 터미널에서 본체가 낸 첫 idle을 봤고(firstIdle), core가 살아 있다.
 //   이 포트에는 자체 상한이 없다. 부른 쪽(start.ts)이 bodyStartWaitMs로 signal을 끊는다.
-// - 띄우지 못하면 core를 끝내고(SIGTERM, 유예 뒤 SIGKILL) 서로 다른 이름(BodyFailure)으로 돌려준다. 부른 쪽은 모두 같은
+// - 띄우지 못하면 core를 끝내고(아래 "core 끝내기") 서로 다른 이름(BodyFailure)으로 돌려준다. 부른 쪽은 모두 같은
 //   report_session_broken(main_exited)로 잇고 이름은 로그에만 남긴다.
 // - 실행 폴더는 실행 중에 지우지 않는다. 앞 세대의 폴더는 새 세대가 처음 뜰 때 조립이 sweep으로 지운다(sweep.ts, 설계 4.2).
 // - 깨짐 감시(watch.ts): started 뒤 core의 끝과 중계 프로그램이 남긴 relay.end를 보고 그 근거를 started의 broken으로 돌려준다.
 //   stop은 core를 끝내기 전에 감시를 먼저 거둔다(스스로 끝낸 core를 깨짐으로 보지 않는다).
 //   options.listeners가 있으면 그 간격으로 파드 네트워크의 수신점도 본다(D-250, listeners.ts). 찾았거나 확인하지 못하면 core를 끝내
 //   중계 터미널을 끊는다(넣기·도구 호출도 함께 닫힌다).
+// - core 끝내기(endCore): core 소켓이 생긴 뒤 core가 살아 있으면 먼저 hc server stop을 띄우고 SERVER_STOP_WAIT_MS 안에 core가 끝나기를 기다린다. hc 0.1.23은
+//   core(hc serve)가 SIGTERM으로 끝나도 터미널을 쥔 holder(herdr-core hold)와 그 프로그램(중계)을 남기고, server stop이면 core·holder·
+//   프로그램이 함께 끝난다(실측, README "본체 포트(제어 쪽)"). server stop을 띄우지 못했거나 유예 안에 core가 끝나지 않으면 띄운 핸들로
+//   SIGTERM, 유예 뒤 SIGKILL이고 이때는 중계 터미널이 남을 수 있다(로그로 가른다). 이미 끝난 core에는 hc 명령을 부르지 않는다.
 // - 입력 넣기(insert, 설계 2.4): started 뒤 같은 core에 hc connect를 띄우고 표준 입력으로 JSON-RPC 한 줄(terminal.send, if idle)을 쓴다.
 //   hc 0.1.23의 send 명령은 글을 argv로만 받아(hc send --help) 원문이 /proc의 cmdline에 남으므로 쓰지 않는다. connect의 argv는 고정이고
 //   원문은 표준 입력에만 있다. 답 한 줄의 result면 inserted, hc가 넣지 않았다고 답한 오류는 refused, 그 밖(답 없음·읽지 못한 답·끊김)은
@@ -51,8 +55,12 @@ export const HC_SESSION = "olive";
 export const HC_SERVE = ["serve"] as const;
 export const HC_GET = ["get", HC_TERMINAL, "--json"] as const;
 export const HC_CONNECT = ["connect"] as const;
+export const HC_SERVER_STOP = ["server", "stop"] as const;
 const RELAY_PROGRAM = fileURLToPath(new URL("./relay-serve.ts", import.meta.url));
 export const hcRelayArgv = (socket: string, bodyUid: number): readonly string[] => ["run", "--bg", "--name", HC_TERMINAL, "--", process.execPath, RELAY_PROGRAM, socket, String(bodyUid)];
+// hc server stop 뒤 core가 끝나기를 기다리는 상한(graceMs가 더 짧으면 그 값). 실측 답은 수 ms다. 짧게 두는 이유: 멈춘 core는 그 뒤
+// SIGTERM 유예(graceMs)까지 더 기다리므로, 둘을 더해도 세션 파드의 종료 유예(homelab session-deployment.yaml) 안에 끝나야 한다.
+export const SERVER_STOP_WAIT_MS = 1_000;
 // hc get 답의 상한. 넘으면 그 답은 idle이 아닌 것으로 본다.
 export const HC_STATUS_MAX_BYTES = 65_536;
 
@@ -118,7 +126,7 @@ export interface BodyProcessOptions {
   readonly bodyUid: number;
   // 중계 소켓이 생겼는지, hc get의 상태를 다시 보는 간격.
   readonly pollMs: number;
-  // core를 끝낼 때 SIGTERM 뒤 SIGKILL까지의 유예.
+  // core를 끝낼 때 SIGTERM 뒤 SIGKILL까지의 유예. hc server stop 뒤 기다림은 이 값과 SERVER_STOP_WAIT_MS 중 짧은 쪽이다.
   readonly graceMs: number;
   readonly setTimer: (ms: number, fire: () => void) => () => void;
   readonly log: (line: string) => void;
@@ -137,6 +145,33 @@ export interface BodyProcessPort extends BodyPort {
 
 const failed = (reason: BodyFailure): BodyLaunch => ({ kind: "failed", reason });
 
+// core를 끝낸 길. server_stopped만 중계 터미널까지 끝났다고 본다(머리 주석 "core 끝내기"). signalled_unready는 core 소켓이 생기기 전이라
+// 중계 터미널이 아직 없다(hc run은 그 뒤에만 부른다).
+type CoreEnd = "already_exited" | "server_stopped" | "signalled" | "signalled_unready";
+
+// serverStop이 null이면(core 소켓이 아직 없다) hc 명령을 부르지 않고 신호로 끝낸다.
+async function endCore(core: SessionChild, serverStop: (() => ReturnType<typeof spawnChild>) | null, graceMs: number, setTimer: BodyProcessOptions["setTimer"]): Promise<CoreEnd> {
+  if (!core.running()) {
+    await core.exited;
+    return "already_exited";
+  }
+  if (serverStop === null) {
+    await core.stop();
+    return "signalled_unready";
+  }
+  const stopping = serverStop();
+  if (stopping.ok) {
+    let cancel: () => void = () => {};
+    const lapsed = new Promise<"lapsed">((resolve) => (cancel = setTimer(Math.min(graceMs, SERVER_STOP_WAIT_MS), () => resolve("lapsed"))));
+    const first = await Promise.race([core.exited.then(() => "exited" as const), lapsed]);
+    cancel();
+    await stopping.child.stop();
+    if (first === "exited") return "server_stopped";
+  }
+  await core.stop();
+  return "signalled";
+}
+
 // 기다림을 끊는 것: 부른 쪽의 중단, core의 끝남.
 type Halt = { readonly halt: "aborted" | "child_exited" };
 
@@ -147,6 +182,11 @@ function handOffFailure(outcome: Exclude<HandOff, { kind: "delivered" }>): BodyF
 
 export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessPort {
   let current: SessionChild | null = null;
+  // 지금 core를 끝내는 함수(그 core의 폴더로 hc server stop을 띄운다). current와 함께 바뀐다.
+  let endCurrent: (() => Promise<CoreEnd>) | null = null;
+  const logEnd = (end: CoreEnd) => {
+    if (end === "signalled") options.log("hc server stop으로 core가 끝나지 않아 신호로 끝냈다(중계 터미널이 남았을 수 있다)");
+  };
   let launching = false;
   // started인 core에 붙는 hc 명령 하나(입력 넣기). 그 core가 끝나거나 멈추면 쓰지 않는다.
   let attached: { readonly core: SessionChild; readonly connect: (request: Uint8Array) => ReturnType<typeof spawnChild> } | null = null;
@@ -209,7 +249,12 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
     const spawned = hc(HC_SERVE);
     if (!spawned.ok) return failed("spawn_failed");
     const core = spawned.child;
+    // core 소켓이 생긴 뒤에만 hc server stop을 부른다(머리 주석의 함정: hc 명령은 core가 없으면 core를 새로 띄울 수 있다).
+    let coreListening = false;
+    let ending: Promise<CoreEnd> | undefined;
+    const end = () => (ending ??= endCore(core, coreListening ? () => hc(HC_SERVER_STOP) : null, options.graceMs, options.setTimer).then((how) => (logEnd(how), how)));
     current = core;
+    endCurrent = end;
     options.onSpawned?.(core.pid);
 
     let onAbort: () => void = () => {};
@@ -250,6 +295,7 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
     const stages = async (): Promise<BodyLaunch> => {
       const coreReady = await socketAt(join(rt, "herdr-core", `${HC_SESSION}.sock`));
       if (coreReady !== null) return failed(coreReady.halt);
+      coreListening = true;
       const relaySocket = join(relay, RELAY_SOCKET);
       const run = await command(hcRelayArgv(relaySocket, options.bodyUid));
       if ("halt" in run) return failed(run.halt);
@@ -308,12 +354,15 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
       void watch.broken.then((found) => {
         if (found === null || (found.reason !== "listener_found" && found.reason !== "listener_unverified") || current !== core) return;
         options.log(`제어가 열지 않은 수신점 때문에 중계 터미널을 끊는다(${found.reason}${found.detail === undefined ? "" : `, ${found.detail}`})`);
-        void core.stop();
+        void end();
       });
       return { kind: "started", broken: watch.broken };
     }
-    await core.stop();
-    if (current === core) current = null;
+    await end();
+    if (current === core) {
+      current = null;
+      endCurrent = null;
+    }
     return result.kind === "started" ? failed(signal.aborted ? "aborted" : "child_exited") : result;
   };
 
@@ -361,13 +410,14 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
     },
     sweep: () => sweepRuns([options.sessionDir, options.relayDir]),
     stop: async () => {
-      const child = current;
+      const ending = endCurrent;
       current = null;
+      endCurrent = null;
       attached = null;
       watching?.cancel();
       watching = null;
       await closeTools();
-      if (child !== null) await child.stop();
+      if (ending !== null) await ending();
     },
   };
 }

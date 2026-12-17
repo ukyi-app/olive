@@ -3,7 +3,7 @@
 // session-entry.ts), 본체 init 진입점 프로세스(src/main/body-init.ts), MCP 연결기 진입점 프로세스(src/main/body-mcp.ts), 경로 유닉스 소켓 셋.
 // 가짜와 그 이유:
 // - hc: 실제 hc를 쓰지 않는다(작업 범위). test/session/fake-body.ts의 가짜 hc(deliver 모드: 넣은 글을 중계 터미널 표준 입력에 쓴다).
-// - Claude: 가짜 모델(fake-model.ts). 입력 줄을 호출 계획으로 읽어 실제 MCP 연결기를 부른다.
+// - Claude: 가짜 모델(fake-model.ts). 입력 줄을 호출 계획으로 읽어 실제 MCP 연결기를 부른다. 뜰 때 받은 환경(이름, 출구 프록시 값)을 남긴다.
 // - 현관: 루프백 TLS로 붙는 가짜 현관. 계약 v2의 공개 면(FRONTDOOR_CONTRACT.seal, 바이트 틀, assembleCandidate)만 쓴다.
 // - 세션 실행기 진입점 파일: 세대 표식 경로·본체 uid·수신점 검사의 net 폴더가 고정이라 같은 조립을 그 세 값만 바꿔 띄운다
 //   (session-entry.ts 머리 주석). net 폴더는 수신점이 없는 고정 표다. 호스트의 /proc/self/net에는 이 시험의 감독이 듣는 TCP가 보인다.
@@ -25,7 +25,7 @@ import { createFileResultBackend } from "../../src/supervisor/scheduler/result-s
 import { startConnectionServer } from "../../src/supervisor/transport/server.ts";
 import { createFrameDecoder, encodeFrame } from "../../src/transport/framing.ts";
 import { scratch } from "../executor/support.ts";
-import { fakeHcFiles, installFakes } from "../session/fake-body.ts";
+import { fakeHcFiles, installFakes, startOf } from "../session/fake-body.ts";
 import { writeNetDir } from "../session/proc-net-fixture.ts";
 import { baseSettings, capturingMakers, type Captured, FILES, installedLedger, loopbackTime, resultDir, SESSION_TARGET } from "../supervisor/runtime/boot-world.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
@@ -42,6 +42,13 @@ const SESSION_ENTRY = join(import.meta.dir, "session-entry.ts");
 const BODY_ENTRY = join(import.meta.dir, "../../src/main/body-init.ts");
 // 시험용 가짜 자격(진짜 토큰이 아니다).
 const SECRET = `fake-oauth-${randomUUID()}`;
+// 차트가 본체 컨테이너에 주는 출구 프록시(homelab olive.sessionEgress.proxyURL = http://<clusterIP>:<port>, values.yaml 10.43.0.31:3128).
+// 시험에서는 아무도 그 주소로 나가지 않는다(가짜 모델은 네트워크를 쓰지 않는다).
+const CHART_PROXY = "http://10.43.0.31:3128";
+// 본체 컨테이너 환경에 섞여 있어도 모델에게 가면 안 되는 이름(다른 꼴의 프록시, 자격 계열).
+const BODY_DECOYS = { https_proxy: "http://192.0.2.1:9", ANTHROPIC_API_KEY: "decoy-key", CLAUDE_CODE_OAUTH_TOKEN: "decoy-oauth" };
+// 본체 init이 모델에게 주는 환경 이름(src/body/init.ts, README "본체 init(본체 쪽)" 4).
+const MODEL_ENV_KEYS = ["CLAUDE_CODE_OAUTH_TOKEN", "COLUMNS", "DISABLE_AUTOUPDATER", "HOME", "HTTPS_PROXY", "LINES", "PATH", "TERM", "TMPDIR"];
 const ME = process.getuid!();
 
 const cleanups: (() => unknown)[] = [];
@@ -167,7 +174,11 @@ function sessionExecutor(w: World, port: number) {
 }
 
 function bodyInit(w: World) {
-  const proc = Bun.spawn([process.execPath, BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME)], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "" } });
+  const proc = Bun.spawn([process.execPath, BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME)], {
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { PATH: process.env.PATH ?? "", HTTPS_PROXY: CHART_PROXY, ...BODY_DECOYS },
+  });
   const log: string[] = [];
   lines(proc.stderr, log);
   lines(proc.stdout, log);
@@ -330,7 +341,9 @@ const modelResults = (w: World) =>
     .filter((l) => l !== "")
     .map((l) => JSON.parse(l) as ModelNote);
 interface ModelNote {
-  readonly source: "input" | "plan";
+  readonly source: "env" | "input" | "plan";
+  readonly keys?: string[];
+  readonly proxy?: string | null;
   readonly sha?: string;
   readonly name?: string;
   readonly answer?: { result?: { content: { type: string; text: string }[]; isError: boolean }; error?: { code: number; message: string } };
@@ -393,6 +406,9 @@ test("세션 한 바퀴: session_start → 접수·자격 → 첫 idle 뒤 시�
   const runDir = (await readdir(w.dirs.sessions))[0]!;
   const hc = fakeHcFiles(join(w.dirs.sessions, runDir, "home"));
   for (const where of [exec.log.join("\n"), body.log.join("\n"), hc.screen(), JSON.stringify(supLog())]) expect(where.includes(SECRET)).toBe(false);
+  // 모델은 차트의 출구 프록시를 받았고, 본체 init 환경의 다른 프록시·자격 이름은 받지 않았다.
+  const modelEnv = modelResults(w).filter((r) => r.source === "env");
+  expect(modelEnv).toEqual([{ source: "env", keys: MODEL_ENV_KEYS, proxy: CHART_PROXY }]);
 
   // 2. 입력: 현관 입력 하나 → 감독이 현관에 원문을 묻고 session_input + 값 틀 → 실행기가 hc connect로 본체에 한 번 넣고 receipt_input(inserted)
   //    → 감독이 처리 위치를 적고 ack. 모델은 그 줄을 호출 계획으로 읽는다.
@@ -471,4 +487,32 @@ test("세션 한 바퀴: session_start → 접수·자격 → 첫 idle 뒤 시�
   for (const log of [supLog(), sup2.log.all()]) expect(log.filter((e) => e.event === "fatal")).toEqual([]);
   // 한 바퀴 내내 깨짐 감시(본체 끝남·중계 끊김·수신점)는 보고하지 않았다. 정지는 감독의 session_stop 하나로 왔다.
   expect(exec.log.filter((l) => l.includes("이 깨졌다(") || l.includes("의 깨짐("))).toEqual([]);
+}, 60_000);
+
+test("세션 깨짐: 시작된 실행 동안 파드 네트워크에 수신점이 생기면 중계 터미널이 실제로 끝나고(hc server stop) 본체 쪽 중계가 닫히며 report_session_broken(relay_lost)을 낸다", async () => {
+  const w = world();
+  const probe = sessionExecutor(w, 9);
+  expect(await probe.proc.exited).toBe(94);
+  const storeId = readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim();
+  const sup = await supervisor(w, storeId);
+  const body = bodyInit(w);
+  const exec = sessionExecutor(w, sup.port);
+  const execSaid = (text: string) => count(exec.log, (l) => l.includes(text));
+  await sup.log.next((e) => e.event === "session_input" && e.fields.reason === "no_pending_input", "running이 된 세션", 15_000);
+  expect(modelResults(w).filter((r) => r.source === "env")).toEqual([{ source: "env", keys: MODEL_ENV_KEYS, proxy: CHART_PROXY }]);
+  const hc = fakeHcFiles(join(w.dirs.sessions, (await readdir(w.dirs.sessions))[0]!, "home"));
+  const relayPid = hc.relayPid()!;
+  const relayStart = startOf(relayPid);
+  expect(relayStart).not.toBeNull();
+
+  // 제어의 뿌리 밖 경로에 유닉스 수신점이 생긴다(본체가 수신점을 연 변형). 감시는 10초(SESSION_BODY.listenerScanMs)마다 본다.
+  writeNetDir(w.procNet, [{ kind: "unix_listen", inode: "64540053", path: join(w.root, "late.sock") }]);
+  await until(() => execSaid("근거 listener_found") === 1, "수신점 깨짐의 보고", 25_000);
+  expect(execSaid("제어가 열지 않은 수신점 때문에 중계 터미널을 끊는다(listener_found, unix inode 64540053")).toBe(1);
+  // 중계 터미널이 실제로 끝났다: 중계 프로그램이 없고, 본체 init은 중계가 닫힌 것을 보았다(Claude는 살려 둔다, 정리는 감독의 session_stop).
+  await until(() => startOf(relayPid) !== relayStart, "중계 프로그램의 끝");
+  expect(hc.calls().at(-1)).toEqual(["server", "stop"]);
+  await until(() => body.log.includes("olive body-init: 중계가 닫혔다. Claude는 살려 둔다"), "본체 쪽 중계 닫힘");
+  expect(execSaid("hc server stop으로 core가 끝나지 않아")).toBe(0);
+  expect(body.proc.exitCode).toBeNull();
 }, 60_000);
