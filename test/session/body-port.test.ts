@@ -1,16 +1,18 @@
 // 본체 포트의 제어 쪽 구현(src/session/body-port.ts)을 실제 프로세스(임시 폴더의 가짜 hc·가짜 본체)와 실제 경로 유닉스 소켓으로 본다.
-// 기대값의 근거: 설계 2.3의 5·6(core 환경은 PATH·HOME·TMPDIR, 자격은 본체 uid의 연결 하나에 한 번, 준 뒤 소켓을 지움, 상한),
+// 기대값의 근거: 설계 2.3의 5~8(core 환경은 PATH·HOME·TMPDIR, 중계 터미널을 자격보다 먼저, 자격은 본체 uid의 연결 하나에 한 번, 준 뒤 소켓을 지움,
+// started는 hc가 본 첫 idle 뒤), D-259(중계 소켓은 경로 유닉스 소켓, 상대 uid 대조),
 // D-95(자격 값은 디스크·로그·argv·환경에 없음), J3(끝내기는 SIGTERM, 5초 유예 뒤 SIGKILL), 작업 계약 3(실패마다 서로 다른 값).
 // 가짜 hc·가짜 본체는 fake-body.ts. 남은 자식은 띄운 pid의 /proc 시작 시각으로만 본다(시험이 그 pid에 신호를 보내지 않는다).
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { type BodyProcessOptions, createBodyProcessPort, CREDENTIAL_SOCKET } from "../../src/session/body-port.ts";
+import { RELAY_SOCKET } from "../../src/session/relay-layout.ts";
+import { type BodyProcessOptions, createBodyProcessPort, CREDENTIAL_SOCKET, firstIdle, HC_GET } from "../../src/session/body-port.ts";
 import { type PeerCredentials, peerOfSocket } from "../../src/session/credential-socket.ts";
 import type { BodyLaunch } from "../../src/session/start.ts";
 import { scratch, sha256, until } from "../executor/support.ts";
-import { type FAKE_HC, installFakes, spawnFakeBody, startOf } from "./fake-body.ts";
+import { FAKE_IDLE_OSC, type FakeBodyMode, type FakeHc, fakeHcFiles, installFakes, spawnFakeBody, startOf } from "./fake-body.ts";
 
 // 시험용 가짜 자격(진짜 토큰이 아니다). 정확 일치를 찾을 값이다.
 const SECRET = `fake-oauth-${randomUUID()}`;
@@ -44,7 +46,7 @@ interface Spawned {
   readonly start: string | null;
 }
 
-function harness(options: { hc?: keyof typeof FAKE_HC | "missing"; uid?: number; handoffMs?: number; graceMs?: number; peerOf?: BodyProcessOptions["peerOf"] } = {}) {
+function harness(options: { hc?: FakeHc | "missing"; uid?: number; graceMs?: number; peerOf?: BodyProcessOptions["peerOf"] } = {}) {
   const root = scratch("olive-body-port-");
   const { hcBin, bodyScript } = installFakes(root, options.hc);
   const sessionDir = join(root, "sessions");
@@ -58,7 +60,7 @@ function harness(options: { hc?: keyof typeof FAKE_HC | "missing"; uid?: number;
     sessionDir,
     relayDir,
     bodyUid: options.uid ?? ME,
-    handoffMs: options.handoffMs ?? 10_000,
+    pollMs: 50,
     graceMs: options.graceMs ?? 5_000,
     setTimer: realTimer,
     log: (line) => logs.push(line),
@@ -71,52 +73,99 @@ function harness(options: { hc?: keyof typeof FAKE_HC | "missing"; uid?: number;
   });
   cleanups.push(() => port.stop());
   // 가짜 본체 하나를 띄운다. 끝나면 찍은 줄을 돌려준다.
-  const body = () => {
-    const fake = spawnFakeBody(bodyScript, relayDir);
+  const body = (mode: FakeBodyMode = "idle") => {
+    const fake = spawnFakeBody(bodyScript, relayDir, mode);
     cleanups.push(fake.kill);
     return fake;
   };
   const launch = (signal = new AbortController().signal): Promise<BodyLaunch> => port.launch({ runId: randomUUID(), credential: secretBytes(), signal });
   const sockets = () => (existsSync(relayDir) ? readdirSync(relayDir).filter((d) => existsSync(join(relayDir, d, CREDENTIAL_SOCKET))) : []);
-  return { root, port, logs, spawned, peers, body, launch, sockets };
+  // core의 HOME(실행 폴더 하나). 가짜 hc의 기록이 그 아래에 있다.
+  const hcHome = () => {
+    const runs = existsSync(sessionDir) ? readdirSync(sessionDir) : [];
+    return runs.length === 1 ? fakeHcFiles(join(sessionDir, runs[0]!, "home")) : null;
+  };
+  return { root, relayDir, port, logs, spawned, peers, body, launch, sockets, hcHome };
 }
 
 const gone = (child: Spawned) => startOf(child.pid) !== child.start;
+const relayGone = (pid: number | null | undefined, start: string | null) => pid == null || startOf(pid) !== start;
 
-test("본체 포트: 본체 uid의 연결 하나에 자격을 한 번 넘기고 started다. core의 argv·환경·폴더·로그에 자격이 없고 환경은 PATH·HOME·TMPDIR뿐이다", async () => {
+test("본체 포트: core 소켓이 생긴 뒤 중계 터미널을 열고 본체 uid의 연결 하나에 자격을 한 번 넘긴 뒤, hc가 본 첫 idle에 started다. core·hc 명령의 argv·환경·폴더·로그에 자격이 없다", async () => {
   const h = harness();
   const body = h.body();
   const launched = await h.launch();
   expect(launched).toEqual({ kind: "started" });
   expect(await body.result).toEqual({ sha: sha256(SECRET), bytes: secretBytes().length });
-  // 실제 SO_PEERCRED가 본 상대는 그 가짜 본체 프로세스다.
+  // 실제 SO_PEERCRED가 본 상대는 그 가짜 본체 프로세스다(자격 소켓, 이 프로세스에서 본 것만).
   expect(h.peers.map((p) => [p.pid, p.uid])).toEqual([[body.pid, ME]]);
   expect(h.spawned).toHaveLength(1);
   const core = h.spawned[0]!;
   expect(core.start).not.toBeNull();
   expect(gone(core)).toBe(false);
 
+  // hc 명령 차례: serve → 중계 터미널(run, 고정 argv: 이 bun, relay-serve.ts, 중계 소켓, 본체 uid) → get(첫 idle까지).
+  const hc = h.hcHome()!;
+  const calls = hc.calls();
+  const relayRun = calls[1]!;
+  expect(calls[0]).toEqual(["serve"]);
+  expect(relayRun.slice(0, 6)).toEqual(["run", "--bg", "--name", "body", "--", process.execPath]);
+  expect(relayRun[6]!.endsWith("/src/session/relay-serve.ts")).toBe(true);
+  expect(relayRun[7]!.startsWith(h.relayDir) && relayRun[7]!.endsWith(`/${RELAY_SOCKET}`)).toBe(true);
+  expect(relayRun.slice(8)).toEqual([String(ME)]);
+  expect(calls.slice(2).length).toBeGreaterThanOrEqual(1);
+  for (const call of calls.slice(2)) expect(call).toEqual([...HC_GET]);
+  // hc가 받은 화면은 본체가 중계로 보낸 바이트다.
+  expect(hc.screen()).toContain(FAKE_IDLE_OSC);
+  expect(h.logs).toContain("본체의 첫 idle을 봤다");
+
   const environ = readProc(core.pid, "environ").toString().split("\0").filter((e) => e !== "");
-  expect(environ.map((e) => e.split("=")[0]).sort()).toEqual(["HOME", "PATH", "TMPDIR"]);
+  expect(environ.map((e) => e.split("=")[0]).sort()).toEqual(["HC_SESSION", "HOME", "PATH", "TMPDIR", "XDG_RUNTIME_DIR"]);
+  expect(environ).toContain("HC_SESSION=olive");
   const home = environ.find((e) => e.startsWith("HOME="))!.slice(5);
   expect(home.startsWith(join(h.root, "sessions"))).toBe(true);
   expect(statSync(home).mode & 0o777).toBe(0o700);
   expect(readProc(core.pid, "environ").includes(SECRET)).toBe(false);
   expect(readProc(core.pid, "cmdline").includes(SECRET)).toBe(false);
+  const relayPid = hc.relayPid()!;
+  const relayStart = startOf(relayPid);
+  expect(readProc(relayPid, "cmdline").includes(SECRET)).toBe(false);
+  expect(readProc(relayPid, "environ").includes(SECRET)).toBe(false);
   expect(hits(h.root, SECRET)).toBe(0);
   expect(h.logs.some((line) => line.includes(SECRET))).toBe(false);
-  // 준 뒤 소켓 파일을 지운다.
+  // 준 뒤 자격 소켓 파일을 지운다. 중계 소켓은 상대를 받은 뒤 지운다.
   expect(h.sockets()).toEqual([]);
+  expect(existsSync(relayRun[7]!)).toBe(false);
 
   // 한 번에 하나: 살아 있는 core가 있으면 둘째 launch는 busy이고 띄우지 않는다.
   expect(await h.launch()).toEqual({ kind: "failed", reason: "busy" });
   expect(h.spawned).toHaveLength(1);
 
-  // 멈춤: SIGTERM에 끝나는 core는 유예(5초)를 기다리지 않는다.
+  // 멈춤: SIGTERM에 끝나는 core는 유예(5초)를 기다리지 않는다. core가 끝나면 중계 프로그램도 남지 않고 본체 쪽 중계가 닫힌다.
   const began = Date.now();
   await h.port.stop();
   expect(Date.now() - began).toBeLessThan(2_000);
   expect(gone(core)).toBe(true);
+  await until(() => relayGone(relayPid, relayStart));
+  await body.exited;
+});
+
+test("본체 포트: 자격을 넘겼어도 hc가 첫 idle을 보기 전에는 started가 아니다. 중단이면 aborted이고 core·중계 프로그램이 남지 않는다", async () => {
+  const h = harness();
+  const body = h.body("quiet");
+  const controller = new AbortController();
+  let settled: BodyLaunch | null = null;
+  const launching = h.launch(controller.signal).then((r) => (settled = r));
+  expect(await body.result).toEqual({ sha: sha256(SECRET), bytes: secretBytes().length });
+  await until(() => (h.hcHome()?.calls().filter((c) => c[0] === "get").length ?? 0) >= 3);
+  expect(settled).toBeNull();
+  const relayPid = h.hcHome()!.relayPid()!;
+  const relayStart = startOf(relayPid);
+  controller.abort();
+  expect(await launching).toEqual({ kind: "failed", reason: "aborted" });
+  expect(gone(h.spawned[0]!)).toBe(true);
+  await until(() => relayGone(relayPid, relayStart));
+  expect(h.logs).not.toContain("본체의 첫 idle을 봤다");
 });
 
 test("본체 포트: 첫 상대의 uid가 본체 uid가 아니면 값을 쓰지 않고 peer_mismatch, core를 끝낸다", async () => {
@@ -138,11 +187,24 @@ test("본체 포트: 상대를 확인하지 못하면 값을 쓰지 않고 peer_
   expect(gone(h.spawned[0]!)).toBe(true);
 });
 
-test("본체 포트: 본체가 상한 안에 붙지 않으면 handoff_timeout, core를 끝내고 소켓 파일을 지운다", async () => {
-  const h = harness({ handoffMs: 300 });
-  expect(await h.launch()).toEqual({ kind: "failed", reason: "handoff_timeout" });
+test("본체 포트: 본체가 붙지 않으면 부른 쪽이 끊을 때까지 기다리고 aborted, core를 끝내고 소켓 파일을 지운다", async () => {
+  const h = harness();
+  const controller = new AbortController();
+  const launching = h.launch(controller.signal);
+  await until(() => h.sockets().length === 1);
+  controller.abort();
+  expect(await launching).toEqual({ kind: "failed", reason: "aborted" });
   expect(gone(h.spawned[0]!)).toBe(true);
   expect(h.sockets()).toEqual([]);
+});
+
+test("본체 포트: hc가 중계 터미널을 띄우지 못하면 relay_failed이고 자격 소켓을 열지 않는다", async () => {
+  const h = harness({ hc: "norun" });
+  expect(await h.launch()).toEqual({ kind: "failed", reason: "relay_failed" });
+  expect(gone(h.spawned[0]!)).toBe(true);
+  expect(h.sockets()).toEqual([]);
+  expect(h.hcHome()!.calls().map((c) => c[0])).toEqual(["serve", "run"]);
+  expect(h.logs).toContain("hc 중계 터미널을 띄우지 못했다(code 4)");
 });
 
 test("본체 포트: core가 값을 넘기기 전에 끝나면 child_exited다", async () => {
@@ -175,11 +237,34 @@ test("본체 포트: 중단 신호면 aborted, core를 끝낸다. 이미 끊긴 
 
 test("본체 포트: SIGTERM을 무시하는 core는 유예 뒤 SIGKILL로 끝난다", async () => {
   const h = harness({ hc: "stubborn", graceMs: 400 });
-  h.body();
+  const body = h.body();
   expect(await h.launch()).toEqual({ kind: "started" });
   const core = h.spawned[0]!;
+  const relayPid = h.hcHome()!.relayPid()!;
+  const relayStart = startOf(relayPid);
   const began = Date.now();
   await h.port.stop();
   expect(Date.now() - began).toBeGreaterThanOrEqual(390);
   expect(gone(core)).toBe(true);
+  await until(() => relayGone(relayPid, relayStart));
+  await body.exited;
+});
+
+test("첫 idle 판정: 보고가 있고 최상위와 하위 기록이 모두 idle일 때만 참이다", () => {
+  const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  expect(firstIdle(json({ reported: true, status: { state: "idle" } }))).toBe(true);
+  expect(firstIdle(json({ reported: true, status: { state: "idle" }, records: [] }))).toBe(true);
+  expect(firstIdle(json({ reported: true, status: { state: "idle" }, records: { a: { state: "idle" } } }))).toBe(true);
+  // 보고 없음·다른 상태·막힘·하위 기록 하나라도 idle이 아님·읽지 못한 답은 거짓이다.
+  expect(firstIdle(json({ reported: false, status: { state: "idle" } }))).toBe(false);
+  expect(firstIdle(json({ status: { state: "idle" } }))).toBe(false);
+  for (const state of ["working", "done", "blocked", "error", undefined]) expect(firstIdle(json({ reported: true, status: { state } })), String(state)).toBe(false);
+  expect(firstIdle(json({ reported: true, status: { state: "blocked", kind: "auth" } }))).toBe(false);
+  expect(firstIdle(json({ reported: true, status: { state: "idle" }, records: [{ state: "working" }] }))).toBe(false);
+  expect(firstIdle(json({ reported: true, status: { state: "idle" }, records: "x" }))).toBe(false);
+  expect(firstIdle(json({ reported: true, status: null }))).toBe(false);
+  expect(firstIdle(json([{ reported: true, status: { state: "idle" } }]))).toBe(false);
+  expect(firstIdle(new TextEncoder().encode("idle"))).toBe(false);
+  expect(firstIdle(new Uint8Array([0xff, 0xfe]))).toBe(false);
+  expect(firstIdle(null)).toBe(false);
 });

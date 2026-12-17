@@ -1,19 +1,27 @@
-// 본체 포트(start.ts의 BodyPort)의 실제 구현 중 제어 컨테이너 쪽: 실행마다 새 폴더를 만들고, hc core를 정리한 환경으로 띄우고,
-// 중계 폴더의 자격 소켓으로 본체 init에게 자격 값을 한 번 넘긴다(설계 2.3의 4~6, J7).
+// 본체 포트(start.ts의 BodyPort)의 실제 구현 중 제어 컨테이너 쪽(설계 2.3의 4~8, J7, D-259). 차례:
+//   실행 폴더 → hc core(hc serve) → core 소켓이 생김 → 중계 터미널(hc run, 프로그램은 relay-serve.ts) → 중계 소켓이 생김 → 자격 소켓으로 본체 init에게
+//   자격 값 한 번 → hc get으로 그 터미널의 첫 idle을 봄 → started.
 //
-// - 띄우는 계획은 설정 값(hc 실행 파일 경로, 폴더)과 이 파일의 고정 값으로만 만든다. core의 환경은 PATH·HOME·TMPDIR 셋뿐이고 자격이 없다.
-// - 자격 값은 소켓으로만 나간다. 디스크·로그·argv·환경에 쓰지 않는다. 로그에는 결과 이름과 상대 pid·uid만 남긴다.
-// - started: 본체 uid의 연결이 값을 다 받았고 core가 살아 있다. 뒤 조각이 여기에 중계 터미널의 첫 idle 확인을 더한다(설계 2.3의 8).
+// - hc 명령의 계획은 설정 값(hc 실행 파일 경로, 폴더)과 이 파일의 고정 argv로만 만든다. 환경은 PATH·HOME·TMPDIR과 core 소켓 자리를
+//   정하는 XDG_RUNTIME_DIR·HC_SESSION뿐이고 자격이 없다. core 소켓은 <XDG_RUNTIME_DIR>/herdr-core/<HC_SESSION>.sock이다(측정 차트 o10m의 lib.sh).
+//   중계 터미널의 argv는 중계 소켓 경로와 본체 uid만 싣는다(hc가 terminals.json에 남긴다).
+// - 자격 값은 자격 소켓으로만 나간다. 디스크·로그·argv·환경에 쓰지 않는다. 로그에는 결과 이름과 상대 pid·uid만 남긴다.
+// - 중계는 자격보다 먼저 연다: 본체 init은 자격을 받은 뒤 중계 소켓을 상한(BODY_TIMING.relayWaitMs) 안에 찾는다.
+// - started: 본체 uid가 값을 다 받았고, hc가 중계 터미널에서 본체가 낸 첫 idle을 봤고(firstIdle), core가 살아 있다.
+//   이 포트에는 자체 상한이 없다. 부른 쪽(start.ts)이 bodyStartWaitMs로 signal을 끊는다.
 // - 띄우지 못하면 core를 끝내고(SIGTERM, 유예 뒤 SIGKILL) 서로 다른 이름(BodyFailure)으로 돌려준다. 부른 쪽은 모두 같은
 //   report_session_broken(main_exited)로 잇고 이름은 로그에만 남긴다.
 // - 함정: 실행 폴더는 지우지 않는다. 앞 세대의 폴더를 언제 지울지는 정하지 않았다(설계 N3).
+// - 함정: hc 명령은 core가 없으면 core를 새로 띄울 수 있다(O10 기록). 그래서 core 소켓이 생긴 뒤에만 hc run을 부르고, core가 끝나면
+//   곧바로 child_exited로 멈추고 hc get을 더 부르지 않는다.
 import { randomBytes } from "node:crypto";
 import { chmodSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { type SessionChild, spawnChild } from "./child.ts";
+import { fileURLToPath } from "node:url";
+import { type ChildExit, type SessionChild, spawnChild } from "./child.ts";
 import { type HandOff, offerCredential, type PeerOf } from "./credential-socket.ts";
-import { CREDENTIAL_SOCKET } from "./relay-layout.ts";
+import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "./relay-layout.ts";
 import type { BodyFailure, BodyLaunch, BodyPort } from "./start.ts";
 
 // core에 주는 PATH. 실행기 자신의 PATH를 물려주지 않는다.
@@ -22,6 +30,36 @@ export { CREDENTIAL_SOCKET } from "./relay-layout.ts";
 // 자격 소켓 파일의 권한: 본체 uid는 제어와 그룹을 나누지 않아 기타 권한으로 붙는다. 누가 받는지는 상대 uid 확인이 가른다.
 const CREDENTIAL_SOCKET_MODE = 0o606;
 
+// hc의 고정 argv. 중계 터미널 이름은 하나다(설계 2.1). 중계 터미널의 꼴은 측정 차트 o10m이 쓴 "run --bg --name"이다.
+export const HC_TERMINAL = "body";
+export const HC_SESSION = "olive";
+export const HC_SERVE = ["serve"] as const;
+export const HC_GET = ["get", HC_TERMINAL, "--json"] as const;
+const RELAY_PROGRAM = fileURLToPath(new URL("./relay-serve.ts", import.meta.url));
+export const hcRelayArgv = (socket: string, bodyUid: number): readonly string[] => ["run", "--bg", "--name", HC_TERMINAL, "--", process.execPath, RELAY_PROGRAM, socket, String(bodyUid)];
+// hc get 답의 상한. 넘으면 그 답은 idle이 아닌 것으로 본다.
+export const HC_STATUS_MAX_BYTES = 65_536;
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+// hc get --json 답에서 첫 idle을 가른다. 가장 보수적인 판정이다: 그 터미널의 프로그램이 상태를 보고했고(reported true), 최상위 상태가 idle이며,
+// 하위 기록(records)이 있으면 모두 idle이다. 막힘(blocked: 로그인·승인·질문)·working·보고 없음·읽지 못한 답은 idle이 아니다.
+// 상태는 본체가 스스로 낸 OSC 7501이라 "입력을 받을 수 있다"의 증거일 뿐 본체 동작의 증거가 아니다(spec §6-2).
+export function firstIdle(output: Uint8Array | null): boolean {
+  if (output === null) return false;
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(output));
+  } catch {
+    return false;
+  }
+  if (!isRecord(value) || value.reported !== true || !isRecord(value.status) || value.status.state !== "idle") return false;
+  const records = value.records;
+  if (records === undefined || records === null) return true;
+  const list = Array.isArray(records) ? records : isRecord(records) ? Object.values(records) : null;
+  return list !== null && list.every((record) => isRecord(record) && record.state === "idle");
+}
+
 export interface BodyProcessOptions {
   readonly hcBin: string;
   // 제어 전용 실행 폴더의 뿌리(core의 HOME·TMPDIR이 그 아래에 실행마다 생긴다).
@@ -29,8 +67,8 @@ export interface BodyProcessOptions {
   // 본체에 읽기 전용으로 붙는 중계 폴더의 뿌리(자격 소켓이 그 아래에 실행마다 생긴다).
   readonly relayDir: string;
   readonly bodyUid: number;
-  // 자격 소켓이 본체의 연결을 기다리는 상한.
-  readonly handoffMs: number;
+  // 중계 소켓이 생겼는지, hc get의 상태를 다시 보는 간격.
+  readonly pollMs: number;
   // core를 끝낼 때 SIGTERM 뒤 SIGKILL까지의 유예.
   readonly graceMs: number;
   readonly setTimer: (ms: number, fire: () => void) => () => void;
@@ -47,19 +85,12 @@ export interface BodyProcessPort extends BodyPort {
 
 const failed = (reason: BodyFailure): BodyLaunch => ({ kind: "failed", reason });
 
-type Outcome = HandOff | { readonly kind: "child_exited" } | { readonly kind: "handoff_timeout" } | { readonly kind: "aborted" };
+// 기다림을 끊는 것: 부른 쪽의 중단, core의 끝남.
+type Halt = { readonly halt: "aborted" | "child_exited" };
 
-// 값을 넘겼어도 core가 그 사이 끝났으면 child_exited다. 부른 쪽의 중단(close 포함)은 aborted다.
-function reasonOf(outcome: Outcome, aborted: boolean): BodyFailure {
-  switch (outcome.kind) {
-    case "delivered":
-      return aborted ? "aborted" : "child_exited";
-    case "closed":
-    case "aborted":
-      return "aborted";
-    default:
-      return outcome.kind;
-  }
+// 값을 다 넘기지 못한 끝. 부른 쪽의 close(중단)는 aborted다.
+function handOffFailure(outcome: Exclude<HandOff, { kind: "delivered" }>): BodyFailure {
+  return outcome.kind === "closed" ? "aborted" : outcome.kind;
 }
 
 export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessPort {
@@ -70,55 +101,110 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
     const id = randomBytes(16).toString("hex");
     const home = join(options.sessionDir, id, "home");
     const tmp = join(options.sessionDir, id, "tmp");
+    const rt = join(options.sessionDir, id, "rt");
     const relay = join(options.relayDir, id);
     try {
       await mkdir(home, { recursive: true, mode: 0o700 });
       await mkdir(tmp, { recursive: true, mode: 0o700 });
+      await mkdir(rt, { recursive: true, mode: 0o700 });
       await mkdir(relay, { recursive: true, mode: 0o755 });
     } catch {
       return failed("prepare_failed");
     }
     // 폴더 준비의 await 뒤 띄우기 직전에 중단을 다시 본다.
     if (signal.aborted) return failed("aborted");
-    const spawned = spawnChild(
-      { program: options.hcBin, argv: ["serve"], cwd: home, env: { PATH: CORE_PATH, HOME: home, TMPDIR: tmp } },
-      { graceMs: options.graceMs, setTimer: options.setTimer },
-    );
+    const env = { PATH: CORE_PATH, HOME: home, TMPDIR: tmp, XDG_RUNTIME_DIR: rt, HC_SESSION };
+    const hc = (argv: readonly string[], captureBytes?: number) =>
+      spawnChild({ program: options.hcBin, argv, cwd: home, env }, { graceMs: options.graceMs, setTimer: options.setTimer, ...(captureBytes === undefined ? {} : { captureBytes }) });
+    const spawned = hc(HC_SERVE);
     if (!spawned.ok) return failed("spawn_failed");
-    const child = spawned.child;
-    current = child;
-    options.onSpawned?.(child.pid);
-    const path = join(relay, CREDENTIAL_SOCKET);
-    const offer = offerCredential({ path, mode: CREDENTIAL_SOCKET_MODE, uid: options.bodyUid, value: credential, chmod: chmodSync, ...(options.peerOf === undefined ? {} : { peerOf: options.peerOf }) });
-    let cancel: () => void = () => {};
+    const core = spawned.child;
+    current = core;
+    options.onSpawned?.(core.pid);
+
     let onAbort: () => void = () => {};
-    let outcome: Outcome;
-    try {
-      outcome = await Promise.race<Outcome>([
-        offer.done,
-        child.exited.then(() => ({ kind: "child_exited" as const })),
-        new Promise<Outcome>((resolve) => (cancel = options.setTimer(options.handoffMs, () => resolve({ kind: "handoff_timeout" })))),
-        new Promise<Outcome>((resolve) => {
-          onAbort = () => resolve({ kind: "aborted" });
-          if (signal.aborted) onAbort();
-          else signal.addEventListener("abort", onAbort, { once: true });
-        }),
-      ]);
-    } finally {
-      cancel();
-      signal.removeEventListener("abort", onAbort);
-      offer.close();
-      await rm(path, { force: true }).catch(() => {});
-    }
-    if (outcome.kind === "delivered" && child.running() && !signal.aborted) {
-      options.log(`자격 값을 본체에 넘겼다(상대 pid ${outcome.peer.pid}, uid ${outcome.peer.uid})`);
+    const halted = new Promise<Halt>((resolve) => {
+      onAbort = () => resolve({ halt: "aborted" });
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+      void core.exited.then(() => resolve({ halt: "child_exited" }));
+    });
+    const within = <T>(work: Promise<T>): Promise<{ readonly value: T } | Halt> => Promise.race([work.then((value) => ({ value })), halted]);
+    const pause = (ms: number) => {
+      let cancel: () => void = () => {};
+      return within(new Promise<void>((resolve) => (cancel = options.setTimer(ms, resolve)))).finally(() => cancel());
+    };
+    // hc 명령 하나를 띄워 끝을 기다린다. 끊기면 그 명령을 끝낸다.
+    const command = async (argv: readonly string[], captureBytes?: number): Promise<{ readonly value: { readonly exit: ChildExit | null; readonly output: Uint8Array | null } } | Halt> => {
+      const started = hc(argv, captureBytes);
+      if (!started.ok) return { value: { exit: null, output: null } };
+      const got = await within(Promise.all([started.child.exited, started.child.output]));
+      if ("halt" in got) {
+        await started.child.stop();
+        return got;
+      }
+      return { value: { exit: got.value[0], output: got.value[1] } };
+    };
+
+    // 경로에 소켓 파일이 생길 때까지 pollMs마다 본다.
+    const socketAt = async (path: string): Promise<Halt | null> => {
+      for (;;) {
+        const found = await within(stat(path).then((s) => s.isSocket(), () => false));
+        if ("halt" in found) return found;
+        if (found.value) return null;
+        const waited = await pause(options.pollMs);
+        if ("halt" in waited) return waited;
+      }
+    };
+
+    const stages = async (): Promise<BodyLaunch> => {
+      const coreReady = await socketAt(join(rt, "herdr-core", `${HC_SESSION}.sock`));
+      if (coreReady !== null) return failed(coreReady.halt);
+      const relaySocket = join(relay, RELAY_SOCKET);
+      const run = await command(hcRelayArgv(relaySocket, options.bodyUid));
+      if ("halt" in run) return failed(run.halt);
+      if (run.value.exit?.code !== 0) {
+        options.log(`hc 중계 터미널을 띄우지 못했다(code ${run.value.exit?.code ?? "spawn_failed"})`);
+        return failed("relay_failed");
+      }
+      const relayReady = await socketAt(relaySocket);
+      if (relayReady !== null) return failed(relayReady.halt);
+      const path = join(relay, CREDENTIAL_SOCKET);
+      const offer = offerCredential({ path, mode: CREDENTIAL_SOCKET_MODE, uid: options.bodyUid, value: credential, chmod: chmodSync, ...(options.peerOf === undefined ? {} : { peerOf: options.peerOf }) });
+      let handed: { readonly value: HandOff } | Halt;
+      try {
+        handed = await within(offer.done);
+      } finally {
+        offer.close();
+        await rm(path, { force: true }).catch(() => {});
+      }
+      if ("halt" in handed) return failed(handed.halt);
+      if (handed.value.kind !== "delivered") {
+        if (handed.value.kind === "peer_mismatch") options.log(`자격 소켓의 상대가 본체가 아니다(pid ${handed.value.peer.pid}, uid ${handed.value.peer.uid})`);
+        return failed(handOffFailure(handed.value));
+      }
+      options.log(`자격 값을 본체에 넘겼다(상대 pid ${handed.value.peer.pid}, uid ${handed.value.peer.uid})`);
+      for (;;) {
+        const status = await command(HC_GET, HC_STATUS_MAX_BYTES);
+        if ("halt" in status) return failed(status.halt);
+        if (status.value.exit?.code === 0 && firstIdle(status.value.output)) break;
+        const waited = await pause(options.pollMs);
+        if ("halt" in waited) return failed(waited.halt);
+      }
+      options.log("본체의 첫 idle을 봤다");
       return { kind: "started" };
+    };
+
+    let result: BodyLaunch;
+    try {
+      result = await stages();
+    } finally {
+      signal.removeEventListener("abort", onAbort);
     }
-    const reason = reasonOf(outcome, signal.aborted);
-    if (outcome.kind === "peer_mismatch") options.log(`자격 소켓의 상대가 본체가 아니다(pid ${outcome.peer.pid}, uid ${outcome.peer.uid})`);
-    await child.stop();
-    if (current === child) current = null;
-    return failed(reason);
+    if (result.kind === "started" && !signal.aborted && core.running()) return result;
+    await core.stop();
+    if (current === core) current = null;
+    return result.kind === "started" ? failed(signal.aborted ? "aborted" : "child_exited") : result;
   };
 
   return {

@@ -100,5 +100,5 @@ test("세션 설정: 스위치가 on이면 세 경로를 받고, on·off 밖의 
     }
     expect(sessionSettingsFromEnv({ ...ENV, ...BODY, OLIVE_SESSION_BODY: "on", [name]: "relative/path" }), name).toEqual({ ok: false, name, problem: "invalid" });
   }
-  expect(SESSION_BODY).toEqual({ uid: 10002, handoffMs: 300_000, graceMs: 5_000 });
+  expect(SESSION_BODY).toEqual({ uid: 10002, pollMs: 500, graceMs: 5_000 });
 });

@@ -48,7 +48,7 @@ async function main(): Promise<never> {
           bodyPort: createBodyProcessPort({
             ...bodyPaths,
             bodyUid: SESSION_BODY.uid,
-            handoffMs: SESSION_BODY.handoffMs,
+            pollMs: SESSION_BODY.pollMs,
             graceMs: SESSION_BODY.graceMs,
             setTimer: productionDeps.setTimer,
             log: productionDeps.log,

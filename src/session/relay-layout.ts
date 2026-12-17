@@ -8,3 +8,6 @@
 export const RUN_NAME = /^[0-9a-f]{32}$/;
 export const CREDENTIAL_SOCKET = "credential.sock";
 export const RELAY_SOCKET = "relay.sock";
+
+// 중계의 한 쪽이 상대에게 아직 쓰지 못한 바이트의 상한. 넘으면 상대가 읽지 않는 것으로 보고 중계를 닫는다(두 쪽 같은 값).
+export const RELAY_PENDING_MAX = 8 * 1024 * 1024;

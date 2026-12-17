@@ -3,7 +3,7 @@
 //
 // 기동 순서(감독 소켓 start 전의 단계가 실패하면 감독에 붙기 전에 SESSION_EXIT의 코드로 끝난다):
 //   재료(서명 키·감독 공개 키·TLS 파일, 82) → 저장소 열기(83) → 세대 판단(표식 70, 재시작 94, 적지 못함 83, src/session/generation.ts)
-//   → SessionPeer → ExecutorLink 하나 → TLS 클라이언트(88) → 감독 소켓 하나 start(88) → link.tick 주기
+//   → SessionPeer → 접수만 된 실행의 깨짐 보고(본체 포트가 있을 때, 적지 못함 83) → ExecutorLink 하나 → TLS 클라이언트(88) → 감독 소켓 하나 start(88) → link.tick 주기
 //
 // - 세대 판단이 rule_missing이면 붙어서 그 보고를 보내고, 감독의 ack를 받으면 71로 끝난다(재시작 규칙이 없는 파드는 자격을 받지 않는다).
 //   그 보고가 이미 확인됐으면 붙지 않고 바로 71이다. 71과 70은 kubelet의 재시작 지연에 맡긴다(J6).
@@ -222,6 +222,10 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
   } catch (error) {
     return fail("peer", SESSION_EXIT.startup_audit, error);
   }
+
+  // 제어만 다시 떴으면 앞 프로세스가 접수만 하고 끊긴 실행을 깨짐으로 적는다(start.ts의 recover). 보내기는 연결 뒤 재전송이 맡는다.
+  if ((await peer.starter?.recover()) === null) return fail("peer", SESSION_EXIT.store, new Error("recover_unsaved"));
+  if (stop?.aborted) return stopped("peer");
 
   step("link");
   const link = new ExecutorLink(peer, { now: deps.wallNow });

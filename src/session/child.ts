@@ -2,7 +2,8 @@
 // 지시 본문에서 명령·argv·환경을 읽지 않는다.
 //
 // - 환경은 넘긴 표만 준다. Bun.spawn은 env를 주면 그 객체만 넘기고 부모 환경과 섞지 않는다. 자격 값은 환경·argv에 넣지 않는다.
-// - 표준 입출력은 모두 버린다. 자식의 출력이 실행기 로그로 흘러 들지 않는다.
+// - 표준 입출력은 버린다. 자식의 출력이 실행기 로그로 흘러 들지 않는다. 예외로 부른 쪽이 captureBytes를 주면 표준 출력을 그 상한까지만
+//   모아 output으로 돌려준다(hc get의 JSON 답). 넘으면 null이다.
 // - 끝내기(J3): SIGTERM을 보내고 유예(STOP_GRACE_MS) 안에 끝나지 않으면 SIGKILL을 보낸 뒤 끝을 기다린다. 신호는 띄운 핸들로만 보내고
 //   끝났다고 안 자식에는 보내지 않는다(회수된 번호를 받은 다른 프로세스가 맞지 않는다).
 // - 함정: 신호는 그 자식 하나에만 간다. 자식이 따로 띄운 후손은 이 파일이 정리하지 않는다(컨테이너가 끝날 때 함께 끝난다).
@@ -24,6 +25,8 @@ export interface ChildExit {
 
 export interface SessionChild {
   readonly pid: number;
+  // captureBytes를 준 자식의 표준 출력. 출력이 끝나면 풀린다. 상한을 넘었거나 읽지 못하면 null, captureBytes가 없으면 null이다.
+  readonly output: Promise<Uint8Array | null>;
   // 그 자식이 끝나면 풀린다.
   readonly exited: Promise<ChildExit>;
   running(): boolean;
@@ -33,18 +36,46 @@ export interface SessionChild {
 
 export interface ChildOptions {
   readonly graceMs: number;
+  readonly captureBytes?: number;
   readonly setTimer: (ms: number, fire: () => void) => () => void;
 }
 
 export type SpawnResult = { readonly ok: true; readonly child: SessionChild } | { readonly ok: false };
 
-export function spawnChild(plan: ChildPlan, options: ChildOptions): SpawnResult {
-  let proc: ReturnType<typeof Bun.spawn<"ignore", "ignore", "ignore">>;
+// 표준 출력을 상한까지만 모은다. 넘으면 읽기를 멈추고 null이다.
+async function collect(stream: ReadableStream<Uint8Array>, max: number): Promise<Uint8Array | null> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
   try {
-    proc = Bun.spawn([plan.program, ...plan.argv], { cwd: plan.cwd, env: { ...plan.env }, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    for await (const chunk of stream) {
+      size += chunk.length;
+      if (size > max) {
+        await stream.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(chunk);
+    }
+  } catch {
+    return null;
+  }
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+export function spawnChild(plan: ChildPlan, options: ChildOptions): SpawnResult {
+  let proc: ReturnType<typeof Bun.spawn<"ignore", "pipe" | "ignore", "ignore">>;
+  const capture = options.captureBytes;
+  try {
+    proc = Bun.spawn([plan.program, ...plan.argv], { cwd: plan.cwd, env: { ...plan.env }, stdin: "ignore", stdout: capture === undefined ? "ignore" : "pipe", stderr: "ignore" });
   } catch {
     return { ok: false };
   }
+  const output = capture === undefined || !(proc.stdout instanceof ReadableStream) ? Promise.resolve(null) : collect(proc.stdout, capture);
   let ended = false;
   const exited = proc.exited.then(
     (): ChildExit => {
@@ -77,5 +108,5 @@ export function spawnChild(plan: ChildPlan, options: ChildOptions): SpawnResult 
       if (first === "lapsed") signalChild("SIGKILL");
       return exited;
     })());
-  return { ok: true, child: { pid: proc.pid, exited, running: alive, stop } };
+  return { ok: true, child: { pid: proc.pid, output, exited, running: alive, stop } };
 }

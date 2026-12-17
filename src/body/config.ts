@@ -29,7 +29,8 @@ export const CREDENTIAL_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
 // - pollMs: 자격·중계 소켓이 생겼는지 다시 보는 간격.
 // - relayWaitMs: 자격을 받은 뒤 중계 소켓을 기다리는 상한. 제어는 중계를 자격보다 먼저 연다(설계 2.3의 5·6).
 // - stopGraceMs: SIGTERM 뒤 Claude에 SIGKILL을 보내기까지. 본체 init 전체가 5초 안에 끝나야 해서(J3) 남은 1초를 회수·끝내기에 둔다.
-// 자격 소켓은 상한 없이 기다린다: session_start가 언제 올지는 감독이 정하고, 제어 쪽 자격 소켓에는 상한(300초)이 있다.
+// 자격 소켓은 상한 없이 기다린다: session_start가 언제 올지는 감독이 정하고, 제어 쪽은 자격 넘기기부터 첫 idle까지를 120초
+// (src/session/config.ts의 bodyStartWaitMs)로 끊는다.
 export const BODY_TIMING = { pollMs: 200, relayWaitMs: 30_000, stopGraceMs: 4_000 } as const;
 
 const UID = /^(0|[1-9][0-9]{0,9})$/;

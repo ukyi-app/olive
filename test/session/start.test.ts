@@ -477,7 +477,7 @@ function realBody(bodyUid = process.getuid!()) {
     sessionDir: join(root, "sessions"),
     relayDir,
     bodyUid,
-    handoffMs: 10_000,
+    pollMs: 50,
     graceMs: 5_000,
     setTimer: (ms, fire) => {
       const handle = setTimeout(fire, ms);
