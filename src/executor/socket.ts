@@ -653,6 +653,16 @@ class Wire implements Transport {
     }
   }
 
+  // 값 틀 하나를 그대로 싣는다(세션 실행기의 tool_call 값, 틀은 부른 쪽이 만든다). 메타 봉투를 send로 먼저 실은 뒤에 부른다.
+  sendValue(frame: Uint8Array): void {
+    if (this.closed) return;
+    try {
+      this.socket.write(frame);
+    } catch {
+      this.owner.shut(this, "socket_error");
+    }
+  }
+
   // link가 이 연결을 닫는다.
   close(): void {
     this.owner.shut(this, "link_closed");

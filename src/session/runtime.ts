@@ -12,7 +12,8 @@
 // - 실행기가 감독에 먼저 붙는다(D-55). 듣는 곳이 없다.
 // - 다시 붙기 정책은 작업자 실행기와 같은 값(설정의 reconnect, 간격 최대 15초, D-197)이고 소켓(src/executor/socket.ts)이 집행한다.
 // - 본체 포트(deps.bodyPort)가 있으면 session_start를 처리하고(src/session/start.ts) 자격 값 틀을 그 처리의 문을 거쳐 우편함에 넣는다.
-//   그 포트에 insert가 있으면 세션 입출력 판의 봉투(머리 contract로 가른다)와 값 틀을 src/session/input.ts에 넘긴다. 없으면 그 판의 봉투는
+//   그 포트에 insert가 있으면 세션 입출력 판의 봉투(머리 contract로 가른다)와 값 틀을 src/session/input.ts에 넘긴다. attachTools도 있으면
+//   도구 호출(src/session/tools.ts)을 걸어 tool_call을 그 연결에 싣고, tool_result 메타와 그 값 틀을 tools로 넘긴다. 없으면 그 판의 봉투는
 //   link의 v1 검증이 contract_mismatch로 버리고, 값 틀은 소켓이 frame_unknown_kind로 연결을 닫는다.
 //   없으면 session_start는 기록만 하고 받은 자격 값은 그 자리에서 0으로 채워 버린다(아래 refuseCredentials).
 // - 연결 뒤 지시 처리(Connection.receive)가 던지거나, 소켓이 받는 처리의 실패·타이머 고장을 알리면 89로 끝나 컨테이너 재시작에 맡긴다.
@@ -31,6 +32,9 @@ import { isSessionIo, SessionInputs } from "./input.ts";
 import { SessionPeer } from "./peer.ts";
 import type { BodyPort } from "./start.ts";
 import type { SessionStore } from "./store.ts";
+import { SessionTools } from "./tools.ts";
+import { type DecodedValue, encodeValueFrame } from "../transport/framing.ts";
+import type { Transport } from "../executor/link.ts";
 
 // 종료 코드. 작업자 실행기와 같은 뜻의 코드는 EXECUTOR_EXIT에서 그대로 가져온다(사본 없음). 세션 전용은 70·71이다:
 // 64·69(placeholder.ts), 75~80(대리), 81~89·94(실행기), 90~93·95·96(init), 97·99·100(감독), 98(result-dir-init)과 겹치지 않는다
@@ -226,6 +230,31 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
     return fail("peer", SESSION_EXIT.startup_audit, error);
   }
 
+  // 지금 맞춘 연결의 보내기(값 틀을 싣는 tool_call용). guardedLink.open이 연결마다 바꾼다.
+  let wire: { readonly epoch: number; readonly transport: Transport & { sendValue?(frame: Uint8Array): void } } | null = null;
+  const attachTools = deps.bodyPort?.attachTools?.bind(deps.bodyPort);
+  const tools =
+    attachTools === undefined || deps.bodyPort?.insert === undefined
+      ? null
+      : new SessionTools({
+          store,
+          markerDigest: markerDigest(marker),
+          setTimer: deps.setTimer,
+          log: deps.log,
+          epoch: () => peer.epoch(),
+          // 메타는 peer의 송신 한 자리로, 값 틀은 바로 뒤에 같은 연결(wire)로 싣는다. 두 쓰기는 같은 동기 구간이라 차례가 섞이지 않는다.
+          transmit: (epoch, call, runGeneration, value) => {
+            const at = wire;
+            if (at === null || at.epoch !== epoch || peer.epoch() !== epoch || at.transport.sendValue === undefined) return false;
+            const framed = encodeValueFrame(call.call_id, call.value_digest, value);
+            if (!framed.ok) return false;
+            peer.deliverIo("tool_call", call, runGeneration, epoch);
+            at.transport.sendValue(framed.frame);
+            return true;
+          },
+        });
+  if (tools !== null) attachTools!((name, args, signal) => tools.call(name, args, signal));
+
   const insert = deps.bodyPort?.insert?.bind(deps.bodyPort);
   const inputs =
     insert === undefined
@@ -240,6 +269,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
           epoch: () => peer.epoch(),
           send: (event, epoch) => peer.deliver(event, epoch),
           verifyContext: () => peer.verifyContext(null),
+          ...(tools === null ? {} : { onToolResult: (body, epoch) => tools.result(body, epoch) }),
         });
 
   // 제어만 다시 떴으면 앞 프로세스가 접수만 하고 끊긴 실행을 깨짐으로 적는다(start.ts의 recover). 보내기는 연결 뒤 재전송이 맡는다.
@@ -283,6 +313,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
       deps.log(`세션 실행기를 멈춘다(${reason}), 코드 ${code}`);
       peer.starter?.abort();
       inputs?.stop();
+      tools?.stop();
       // 띄운 core를 끝낸다(SIGTERM, 유예 뒤 SIGKILL). 포트 안에서 상한이 있다.
       await deps.bodyPort?.stop?.().catch(() => {});
       if (socket !== undefined) {
@@ -322,6 +353,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
   const onEvent = (event: SocketEvent) => {
     const detail = "reason" in event ? `(${event.reason})` : "delayMs" in event ? `(${event.delayMs}ms)` : "";
     deps.log(`감독 소켓: ${event.kind}${detail}`);
+    if (event.kind === "closed") tools?.disconnected();
     if (event.kind === "closed" && event.reason === "receive_failed") fatal("receive_failed");
     if (event.kind === "retry_unavailable") fatal("retry_unavailable");
   };
@@ -331,6 +363,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
     open: (transport) => {
       if (fatalReason !== null || ending !== undefined) throw new Error("executor_stopping");
       const connection = link.open(transport);
+      wire = { epoch: connection.epoch, transport };
       const receive = connection.receive.bind(connection);
       connection.receive = (raw) => {
         if (inputs !== null && isSessionIo(raw)) {
@@ -359,7 +392,8 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
     client,
     link: guardedLink,
     inbox: peer.starter?.sink ?? refuseCredentials,
-    ...(inputs === null ? {} : { values: inputs }),
+    // 값 틀은 메타를 받은 도구 호출의 것이면 tools로, 그 밖은 입력으로 간다(입력은 기다리지 않는 값을 0으로 채워 버린다).
+    ...(inputs === null ? {} : { values: { offer: (epoch: number, value: DecodedValue) => (tools?.expects(value.id) === true ? tools.offer(epoch, value) : inputs.offer(epoch, value)) } }),
     policy: settings.reconnect,
     receive: settings.receive,
     timer: socketTimer,

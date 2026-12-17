@@ -1,4 +1,4 @@
-// 본체 init이 소켓을 쓰는 단 한 자리: 제어 컨테이너가 연 경로 유닉스 소켓 둘(자격·중계)에 붙기만 하고 듣지 않는다(J7, D-250).
+// 본체가 소켓을 쓰는 단 한 자리: 제어 컨테이너가 연 경로 유닉스 소켓 셋(본체 init의 자격·중계, MCP 연결기의 도구)에 붙기만 하고 듣지 않는다(J7, D-250).
 // 붙은 직후 상대의 uid(SO_PEERCRED)가 제어 uid인지 본다. 자격 소켓에는 그 확인을 지난 뒤 준비 바이트 하나를 보낸다(제어는 그 뒤에만 값을 쓴다). 중계 폴더는 본체에 읽기 전용이라 본체 안의 다른 프로그램이 그 자리에
 // 소켓을 만들 수는 없지만, 확인을 두 겹으로 둔다. 상대 pid는 쓰지 않는다: 다른 컨테이너(다른 PID 공간)에서는 0으로 온다.
 //
@@ -8,6 +8,7 @@
 // - Bun의 socket.write는 다 쓰지 못하면 쓴 만큼만 돌려준다. 중계는 남은 바이트를 줄에 두고 drain에서 이어 쓴다.
 import { type PeerCredentials, type PeerOf, peerOfSocket } from "../session/credential-socket.ts";
 import { RELAY_PENDING_MAX } from "../session/relay-layout.ts";
+import { decodeToolReply, TOOL_REPLY_MAX_BYTES, ToolFrameReader, type ToolReply } from "../session/tool-wire.ts";
 import { CREDENTIAL_MAX_BYTES } from "../transport/framing.ts";
 
 type PeerCheck = { readonly kind: "ok" } | { readonly kind: "peer_mismatch"; readonly peer: PeerCredentials } | { readonly kind: "peer_unverified" };
@@ -204,5 +205,60 @@ export function attachRelay(path: string, uid: number, handlers: { onData(bytes:
         connectError: () => settle({ kind: "absent" }),
       },
     }).catch(() => settle({ kind: "absent" }));
+  });
+}
+
+// 도구 소켓에 붙어 요청 틀 하나를 쓰고 답 틀 하나를 읽은 뒤 닫는다(차례는 src/session/tool-wire.ts). 붙지 못했거나 답 전에 닫히면
+// control_unavailable, 답 틀이 틀리면 bad_result다. 요청 배열은 다 쓴 뒤 0으로 채운다.
+// 상대 uid는 보지 않는다: 연결기는 인자·환경 없이 떠서 제어 uid를 모른다. 중계 폴더는 제어 소유이고 본체에 읽기 전용이라 본체 안의
+// 프로그램은 그 자리에 소켓을 만들 수 없다. 이 연결로 나가는 것은 모델 인자뿐이고 자격은 없다.
+export function callTool(path: string, request: Uint8Array): Promise<ToolReply> {
+  return new Promise((resolve) => {
+    const reader = new ToolFrameReader(TOOL_REPLY_MAX_BYTES);
+    let offset = 0;
+    let settled = false;
+    const settle = (reply: ToolReply) => {
+      if (settled) return;
+      settled = true;
+      reader.wipe();
+      request.fill(0);
+      resolve(reply);
+    };
+    const unavailable = () => settle({ kind: "error", code: "control_unavailable" });
+    const flush = (socket: { write(bytes: Uint8Array): number; end(): void }) => {
+      while (offset < request.length) {
+        let wrote: number;
+        try {
+          wrote = socket.write(request.subarray(offset));
+        } catch {
+          wrote = -1;
+        }
+        if (wrote < 0) {
+          end(socket);
+          return unavailable();
+        }
+        if (wrote === 0) return;
+        offset += wrote;
+      }
+    };
+    Bun.connect<undefined>({
+      unix: path,
+      socket: {
+        open: (socket) => flush(socket),
+        data: (socket, chunk) => {
+          const got = settled ? null : reader.push(chunk);
+          chunk.fill(0);
+          if (got === null) return;
+          const reply = typeof got === "string" ? null : decodeToolReply(got);
+          // 답을 다 읽었으니 이쪽이 닫는다(제어는 이 닫힘을 기다린다). 끝을 먼저 정한다: end()는 같은 자리에서 close 처리기를 부를 수 있다.
+          settle(reply ?? { kind: "error", code: "bad_result" });
+          end(socket);
+        },
+        drain: (socket) => flush(socket),
+        close: unavailable,
+        error: unavailable,
+        connectError: unavailable,
+      },
+    }).catch(unavailable);
   });
 }

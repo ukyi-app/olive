@@ -31,6 +31,8 @@ const READABLE = new Set([
   "input_id",
   "input_job_id",
   "expires_at",
+  // 도구 답(세션 입출력 판 tool_result)의 칸. 결과 원문은 본문이 아니라 값 틀로 온다.
+  "call_id",
   // 자기가 낸 영수증·보고의 칸(재전송 대조, 정리 사실, 성공 확정의 결과 대조, 종료 값 대조)
   "instruction",
   "receipt_id",
@@ -153,18 +155,20 @@ test("정적: 실행기 코드는 agent-listener.ts의 경로 유닉스 소켓 �
 
 // 세션 실행기(src/session/)와 그 진입점도 같은 규칙을 따른다: 감독에 먼저 붙고(D-55), 지시 본문은 정한 칸만 읽고,
 // 환경은 진입점의 sessionSettingsFromEnv(process.env) 한 곳에서만 읽는다.
-// 예외(J7·D-259): 띄우는 곳은 child.ts 한 파일이고 그 계획을 만드는 곳은 body-port.ts 한 자리다. 듣는 곳은 경로 유닉스 소켓 둘이고 각각 한 파일이다:
-// credential-socket.ts(본체 init에게 자격을 한 번 넘긴다)와 relay-socket.ts(hc 중계 터미널 안에서 본체 init의 중계 연결 하나를 받는다).
-// 둘 다 실행기 쪽 듣기와 같은 규칙(listenerProblems)을 지키고 첫 상대의 uid를 본체 uid와 대조한다. 상대 uid를 읽는 bun:ffi는
-// credential-socket.ts 한 파일에서만 쓰고 relay-socket.ts는 그 peerOfSocket을 가져다 쓴다.
+// 예외(J7·D-259): 띄우는 곳은 child.ts 한 파일이고 그 계획을 만드는 곳은 body-port.ts 한 자리다. 듣는 곳은 경로 유닉스 소켓 셋이고 각각 한 파일이다:
+// credential-socket.ts(본체 init에게 자격을 한 번 넘긴다), relay-socket.ts(hc 중계 터미널 안에서 본체 init의 중계 연결 하나를 받는다),
+// tool-socket.ts(본체의 MCP 연결기가 도구 호출마다 붙는다). 셋 다 실행기 쪽 듣기와 같은 규칙(listenerProblems)을 지키고 상대의 uid를
+// 본체 uid와 대조한다(자격·중계는 첫 상대, 도구는 연결마다). 상대 uid를 읽는 bun:ffi는 credential-socket.ts 한 파일에서만 쓰고
+// 나머지 둘은 그 peerOfSocket을 가져다 쓴다.
 const SESSION_ENTRY = "src/main/session-executor.ts";
 const SESSION_SPAWN = "src/session/child.ts";
 const SESSION_LISTENER = "src/session/credential-socket.ts";
 const SESSION_RELAY_LISTENER = "src/session/relay-socket.ts";
+const SESSION_TOOL_LISTENER = "src/session/tool-socket.ts";
 const SESSION_PORT = "src/session/body-port.ts";
 const FFI = /\bbun:ffi\b|\bdlopen\b/;
 
-test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 띄우고 credential-socket.ts·relay-socket.ts의 경로 유닉스 소켓만 들으며, 환경은 진입점 한 곳에서만 읽는다", async () => {
+test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 띄우고 credential-socket.ts·relay-socket.ts·tool-socket.ts의 경로 유닉스 소켓만 들으며, 환경은 진입점 한 곳에서만 읽는다", async () => {
   const sessionFiles = await list("src/session/**/*.ts");
   expect(sessionFiles).toEqual([
     "src/session/body-port.ts",
@@ -180,17 +184,21 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
     "src/session/runtime.ts",
     "src/session/start.ts",
     "src/session/store.ts",
+    "src/session/tool-socket.ts",
+    "src/session/tool-wire.ts",
+    "src/session/tools.ts",
   ]);
   for (const file of [...sessionFiles, SESSION_ENTRY]) {
     const source = await code(file);
     expect(SPAWNS.test(source), file).toBe(file === SESSION_SPAWN);
-    if (file === SESSION_LISTENER || file === SESSION_RELAY_LISTENER) expect(listenerProblems(source), file).toEqual([]);
+    if (file === SESSION_LISTENER || file === SESSION_RELAY_LISTENER || file === SESSION_TOOL_LISTENER) expect(listenerProblems(source), file).toEqual([]);
     else expect(SOCKET_APIS.test(source), file).toBe(false);
     expect(FFI.test(source), file).toBe(file === SESSION_LISTENER);
     // 띄우기·듣기 함수를 부르는 곳은 본체 포트 한 파일이다.
     expect(/\bspawnChild\(/.test(source), file).toBe(file === SESSION_PORT || file === SESSION_SPAWN);
     expect(/\bofferCredential\(/.test(source), file).toBe(file === SESSION_PORT || file === SESSION_LISTENER);
     expect(/\bserveRelay\(/.test(source), file).toBe(file === "src/session/relay-serve.ts" || file === SESSION_RELAY_LISTENER);
+    expect(/\bserveTools\(/.test(source), file).toBe(file === SESSION_PORT || file === SESSION_TOOL_LISTENER);
     expect(bodyReads(source), file).toEqual([]);
     const envReads = [...source.matchAll(/\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/g)].map((m) => m[0]);
     expect(envReads, file).toEqual(file === SESSION_ENTRY ? ["process.env"] : []);
@@ -217,13 +225,19 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
   expect(port).toContain("command(hcRelayArgv(relaySocket, options.bodyUid))");
   expect(port).toContain("command(HC_GET, HC_STATUS_MAX_BYTES)");
   expect([...port.matchAll(/\bofferCredential\(/g)]).toHaveLength(1);
+  expect([...port.matchAll(/\bserveTools\(/g)]).toHaveLength(1);
+  // 도구 소켓은 연결마다 상대 uid를 본체 uid와 대조한다(첫 연결 뒤에도 듣는다).
+  const tool = await code(SESSION_TOOL_LISTENER);
+  expect(tool).toContain("if (peer === null || peer.uid !== options.uid) {");
 });
 
-// 본체 init(src/body/)과 그 진입점: 띄우는 곳은 program.ts 한 파일(Claude를 PTY에서), 그 계획은 init.ts 한 자리에서 고정 argv(CLAUDE_ARGV)와
-// 설정 값으로만 만든다. 소켓은 socket.ts 한 파일에서 경로 유닉스 소켓에 붙기만 하고(Bun.connect 둘, unix 경로만) 듣지 않는다(D-250).
+// 본체 init(src/body/)과 MCP 연결기(src/body/mcp.ts), 그 진입점 둘: 띄우는 곳은 program.ts 한 파일(Claude를 PTY에서), 그 계획은 init.ts 한 자리에서
+// 고정 argv(CLAUDE_ARGV)와 설정 값으로만 만든다. 소켓은 socket.ts 한 파일에서 경로 유닉스 소켓에 붙기만 하고(Bun.connect 셋: 자격·중계·도구,
+// unix 경로만) 듣지 않는다(D-250).
 // 환경을 읽지 않는다. 상대 uid는 세션 쪽 credential-socket.ts의 peerOfSocket을 가져다 쓰고 bun:ffi를 따로 열지 않으며, 세션 쪽의 띄우기·듣기
 // 함수(spawnChild·offerCredential)는 부르지 않는다.
 const BODY_ENTRY = "src/main/body-init.ts";
+const BODY_MCP_ENTRY = "src/main/body-mcp.ts";
 const BODY_SPAWN = "src/body/program.ts";
 const BODY_SOCKET = "src/body/socket.ts";
 const BODY_INIT = "src/body/init.ts";
@@ -231,21 +245,21 @@ const LISTENS = /\bBun\.(serve|listen|udpSocket)\b|\bcreateServer\b|\.listen\(/;
 
 test("정적: 본체 init은 program.ts 한 곳에서만 띄우고 socket.ts의 경로 유닉스 소켓 붙기만 쓰며 듣지 않고 환경을 읽지 않는다", async () => {
   const bodyFiles = await list("src/body/**/*.ts");
-  expect(bodyFiles).toEqual(["src/body/config.ts", "src/body/exit.ts", "src/body/init.ts", "src/body/program.ts", "src/body/socket.ts"]);
-  for (const file of [...bodyFiles, BODY_ENTRY]) {
+  expect(bodyFiles).toEqual(["src/body/config.ts", "src/body/exit.ts", "src/body/init.ts", "src/body/mcp.ts", "src/body/program.ts", "src/body/socket.ts"]);
+  for (const file of [...bodyFiles, BODY_ENTRY, BODY_MCP_ENTRY]) {
     const source = await code(file);
     expect(SPAWNS.test(source), file).toBe(file === BODY_SPAWN);
     expect(SOCKET_APIS.test(source), file).toBe(file === BODY_SOCKET);
     expect(LISTENS.test(source), file).toBe(false);
     expect(FFI.test(source), file).toBe(false);
-    expect(/\b(spawnChild|offerCredential)\(/.test(source), file).toBe(false);
+    expect(/\b(spawnChild|offerCredential|serveTools)\(/.test(source), file).toBe(false);
     expect(/\bspawnProgram\(/.test(source), file).toBe(file === BODY_INIT || file === BODY_SPAWN);
     expect(/\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/.test(source), file).toBe(false);
   }
   // 붙는 한 파일: Bun.connect 둘, 둘 다 넘긴 경로의 unix 칸만 쓴다(TCP 주소 칸 없음).
   const socket = await code(BODY_SOCKET);
-  expect([...socket.matchAll(/\bBun\.connect\b/g)]).toHaveLength(2);
-  expect([...socket.matchAll(/\bBun\.connect<undefined>\(\{\n\s*unix: path,\n\s*socket: \{/g)]).toHaveLength(2);
+  expect([...socket.matchAll(/\bBun\.connect\b/g)]).toHaveLength(3);
+  expect([...socket.matchAll(/\bBun\.connect<undefined>\(\{\n\s*unix: path,\n\s*socket: \{/g)]).toHaveLength(3);
   expect(/\b(hostname|port|tls)\s*:/.test(socket)).toBe(false);
   // 띄우는 한 파일: Bun.spawn 한 번, 프로그램·argv는 넘긴 계획에서만 온다. 계획은 init.ts 한 자리에서 고정 argv로 만든다.
   const spawner = await code(BODY_SPAWN);

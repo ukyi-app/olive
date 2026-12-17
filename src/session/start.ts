@@ -15,6 +15,7 @@ import type { CredentialInbox } from "../executor/credential-inbox.ts";
 import { credentialMatches } from "../executor/profile.ts";
 import type { DecodedCredential } from "../transport/framing.ts";
 import type { NewSessionEvent, SessionEvent, SessionRun, SessionStore } from "./store.ts";
+import type { ToolReply } from "./tool-wire.ts";
 
 // 본체를 띄우는 포트. 제어 쪽 구현은 body-port.ts, 본체 쪽은 본체 init(src/body/)이다.
 // launch는 자격 값을 본체에 넘기고 Claude가 첫 입력을 받을 수 있게 된 뒤(hc가 본 첫 idle) started로 풀린다. 값 배열의 소유는 부른 쪽에 남는다:
@@ -55,7 +56,12 @@ export interface BodyPort {
   insert?(input: { readonly text: string; readonly signal: AbortSignal }): Promise<InsertOutcome>;
   // 띄운 것을 끝낸다. 실행기가 멈출 때 부른다(runtime.ts).
   stop?(): Promise<void>;
+  // 도구 호출 처리기를 건다(runtime.ts가 기동 때 한 번). 포트는 started인 본체 동안 도구 소켓을 열어 호출을 이 처리기에 넘긴다. 없으면 도구 호출을 받지 않는다.
+  attachTools?(handler: ToolHandler): void;
 }
+
+// 본체의 도구 호출 하나. signal은 연결기가 답 전에 닫으면 끊긴다.
+export type ToolHandler = (name: string, args: Uint8Array, signal: AbortSignal) => Promise<ToolReply>;
 
 export interface StartTiming {
   // 접수 영수증을 낸 뒤 자격 값을 기다리는 상한.
