@@ -29,11 +29,12 @@ export const SESSION_ENV = [
 export const SESSION_BODY_SWITCH = "OLIVE_SESSION_BODY";
 export const SESSION_BODY_ENV = ["OLIVE_HC_BIN", "OLIVE_RELAY_DIR", "OLIVE_SESSION_DIR"] as const;
 
-// 본체 포트의 고정 값(설계 2.1·2.3의 6).
-// - uid: 본체 컨테이너의 uid/gid 10002. 자격 소켓은 이 uid의 연결에만 값을 넘긴다.
-// - handoffMs: 자격 소켓이 본체의 연결을 기다리는 상한 300초. 함정: 부르는 쪽(start.ts)이 launch 전체를 bodyStartWaitMs(120초)로 먼저 끊는다.
-// - graceMs: core를 끝낼 때 SIGTERM 뒤 SIGKILL까지 5초(J3).
-export const SESSION_BODY = { uid: 10002, handoffMs: 300_000, graceMs: STOP_GRACE_MS } as const;
+// 본체 포트의 고정 값(설계 2.1·2.3의 5~8).
+// - uid: 본체 컨테이너의 uid/gid 10002. 자격·중계 소켓은 이 uid의 연결에만 값을 넘기고 바이트를 잇는다.
+// - pollMs: 중계 소켓이 생겼는지와 hc get의 상태를 다시 보는 간격 0.5초.
+// - graceMs: core·hc 명령을 끝낼 때 SIGTERM 뒤 SIGKILL까지 5초(J3).
+// 본체 포트에는 따로 상한이 없다. 자격 넘기기부터 첫 idle까지 전체를 SESSION_START_TIMING.bodyStartWaitMs 하나가 끊는다.
+export const SESSION_BODY = { uid: 10002, pollMs: 500, graceMs: STOP_GRACE_MS } as const;
 
 export interface SessionBodySettings {
   readonly hcBin: string;
@@ -54,7 +55,7 @@ export interface SessionFiles {
 // session_start 뒤의 기다림 상한(src/session/start.ts).
 // - 자격: 감독은 접수 영수증을 받은 그 연결로 값을 보낸다. 영수증의 전달과 값 틀의 전달이 각각 DELIVERY_MAX_MS(10초) 안이고,
 //   감독의 처리 여유 10초(기본값, 관리자 미확정)를 더한다.
-// - 본체: 자격을 넘긴 뒤 Claude가 첫 입력을 받을 수 있게 되기까지(설계 2.3의 8, 기본값, 관리자 미확정. 실측은 본체 조각).
+// - 본체: core를 띄우고 자격을 넘긴 뒤 hc가 본체의 첫 idle을 보기까지(설계 2.3의 8의 120초. 실제 Claude의 기동 시간은 미실측).
 export const SESSION_START_TIMING = { credentialWaitMs: 2 * limits.DELIVERY_MAX_MS + 10_000, bodyStartWaitMs: 120_000 } as const;
 
 export interface SessionSettings {

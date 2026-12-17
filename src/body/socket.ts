@@ -7,10 +7,8 @@
 // - 자격 값의 상한은 감독 값 틀의 상한(CREDENTIAL_MAX_BYTES)과 같다. 넘으면 받은 것을 버리고 연결을 닫는다.
 // - Bun의 socket.write는 다 쓰지 못하면 쓴 만큼만 돌려준다. 중계는 남은 바이트를 줄에 두고 drain에서 이어 쓴다.
 import { type PeerCredentials, type PeerOf, peerOfSocket } from "../session/credential-socket.ts";
+import { RELAY_PENDING_MAX } from "../session/relay-layout.ts";
 import { CREDENTIAL_MAX_BYTES } from "../transport/framing.ts";
-
-// 중계에 아직 쓰지 못한 바이트의 상한. 넘으면 제어 쪽이 읽지 않는 것으로 보고 중계를 닫는다(Claude는 살려 둔다).
-export const RELAY_PENDING_MAX = 8 * 1024 * 1024;
 
 type PeerCheck = { readonly kind: "ok" } | { readonly kind: "peer_mismatch"; readonly peer: PeerCredentials } | { readonly kind: "peer_unverified" };
 
@@ -170,6 +168,7 @@ export function attachRelay(path: string, uid: number, handlers: { onData(bytes:
         pending.shift();
       }
     };
+    // 중계에 아직 쓰지 못한 바이트가 RELAY_PENDING_MAX를 넘으면 중계를 닫는다(Claude는 살려 둔다).
     const relay: Relay = {
       write: (bytes) => {
         if (closed || bytes.length === 0) return;

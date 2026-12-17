@@ -149,15 +149,18 @@ test("정적: 실행기 코드는 agent-listener.ts의 경로 유닉스 소켓 �
 
 // 세션 실행기(src/session/)와 그 진입점도 같은 규칙을 따른다: 감독에 먼저 붙고(D-55), 지시 본문은 정한 칸만 읽고,
 // 환경은 진입점의 sessionSettingsFromEnv(process.env) 한 곳에서만 읽는다.
-// 예외 둘(J7): 띄우는 곳은 child.ts 한 파일이고 그 계획을 만드는 곳은 body-port.ts 한 자리다. 듣는 곳은 credential-socket.ts의 경로 유닉스 소켓
-// 하나(본체 init에게 자격을 한 번 넘긴다)이고 실행기 쪽 듣기와 같은 규칙(listenerProblems)을 지킨다. 상대 uid를 읽는 bun:ffi도 그 한 파일에서만 쓴다.
+// 예외(J7·D-259): 띄우는 곳은 child.ts 한 파일이고 그 계획을 만드는 곳은 body-port.ts 한 자리다. 듣는 곳은 경로 유닉스 소켓 둘이고 각각 한 파일이다:
+// credential-socket.ts(본체 init에게 자격을 한 번 넘긴다)와 relay-socket.ts(hc 중계 터미널 안에서 본체 init의 중계 연결 하나를 받는다).
+// 둘 다 실행기 쪽 듣기와 같은 규칙(listenerProblems)을 지키고 첫 상대의 uid를 본체 uid와 대조한다. 상대 uid를 읽는 bun:ffi는
+// credential-socket.ts 한 파일에서만 쓰고 relay-socket.ts는 그 peerOfSocket을 가져다 쓴다.
 const SESSION_ENTRY = "src/main/session-executor.ts";
 const SESSION_SPAWN = "src/session/child.ts";
 const SESSION_LISTENER = "src/session/credential-socket.ts";
+const SESSION_RELAY_LISTENER = "src/session/relay-socket.ts";
 const SESSION_PORT = "src/session/body-port.ts";
 const FFI = /\bbun:ffi\b|\bdlopen\b/;
 
-test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 띄우고 credential-socket.ts의 경로 유닉스 소켓 하나만 들으며, 환경은 진입점 한 곳에서만 읽는다", async () => {
+test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 띄우고 credential-socket.ts·relay-socket.ts의 경로 유닉스 소켓만 들으며, 환경은 진입점 한 곳에서만 읽는다", async () => {
   const sessionFiles = await list("src/session/**/*.ts");
   expect(sessionFiles).toEqual([
     "src/session/body-port.ts",
@@ -167,6 +170,8 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
     "src/session/generation.ts",
     "src/session/peer.ts",
     "src/session/relay-layout.ts",
+    "src/session/relay-serve.ts",
+    "src/session/relay-socket.ts",
     "src/session/runtime.ts",
     "src/session/start.ts",
     "src/session/store.ts",
@@ -174,12 +179,13 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
   for (const file of [...sessionFiles, SESSION_ENTRY]) {
     const source = await code(file);
     expect(SPAWNS.test(source), file).toBe(file === SESSION_SPAWN);
-    if (file === SESSION_LISTENER) expect(listenerProblems(source), file).toEqual([]);
+    if (file === SESSION_LISTENER || file === SESSION_RELAY_LISTENER) expect(listenerProblems(source), file).toEqual([]);
     else expect(SOCKET_APIS.test(source), file).toBe(false);
     expect(FFI.test(source), file).toBe(file === SESSION_LISTENER);
     // 띄우기·듣기 함수를 부르는 곳은 본체 포트 한 파일이다.
     expect(/\bspawnChild\(/.test(source), file).toBe(file === SESSION_PORT || file === SESSION_SPAWN);
     expect(/\bofferCredential\(/.test(source), file).toBe(file === SESSION_PORT || file === SESSION_LISTENER);
+    expect(/\bserveRelay\(/.test(source), file).toBe(file === "src/session/relay-serve.ts" || file === SESSION_RELAY_LISTENER);
     expect(bodyReads(source), file).toEqual([]);
     const envReads = [...source.matchAll(/\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/g)].map((m) => m[0]);
     expect(envReads, file).toEqual(file === SESSION_ENTRY ? ["process.env"] : []);
@@ -191,7 +197,16 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
   expect(spawner).toContain("Bun.spawn([plan.program, ...plan.argv],");
   const port = await code(SESSION_PORT);
   expect([...port.matchAll(/\bspawnChild\(/g)]).toHaveLength(1);
-  expect(port).toContain('{ program: options.hcBin, argv: ["serve"], cwd: home, env: { PATH: CORE_PATH, HOME: home, TMPDIR: tmp } }');
+  expect(port).toContain("spawnChild({ program: options.hcBin, argv, cwd: home, env }, {");
+  expect(port).toContain("const env = { PATH: CORE_PATH, HOME: home, TMPDIR: tmp, XDG_RUNTIME_DIR: rt, HC_SESSION };");
+  // hc에 넘기는 argv는 고정 셋(serve, 중계 터미널, get)뿐이다: hc(는 serve와 command 안의 한 자리, command(는 중계 터미널과 get.
+  // 중계 터미널의 argv는 중계 소켓 경로와 본체 uid만 싣는다.
+  expect([...port.matchAll(/\bhc\(/g)]).toHaveLength(2);
+  expect(port).toContain("const started = hc(argv, captureBytes);");
+  expect([...port.matchAll(/\bcommand\(/g)]).toHaveLength(2);
+  expect(port).toContain("hc(HC_SERVE)");
+  expect(port).toContain("command(hcRelayArgv(relaySocket, options.bodyUid))");
+  expect(port).toContain("command(HC_GET, HC_STATUS_MAX_BYTES)");
   expect([...port.matchAll(/\bofferCredential\(/g)]).toHaveLength(1);
 });
 

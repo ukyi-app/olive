@@ -16,8 +16,8 @@ import { credentialMatches } from "../executor/profile.ts";
 import type { DecodedCredential } from "../transport/framing.ts";
 import type { NewSessionEvent, SessionEvent, SessionRun, SessionStore } from "./store.ts";
 
-// 본체를 띄우는 포트. 제어 쪽 구현은 body-port.ts다(본체 init·Claude·첫 idle 확인은 뒤 조각).
-// launch는 자격 값을 본체에 넘기고 Claude가 첫 입력을 받을 수 있게 된 뒤 started로 풀린다. 값 배열의 소유는 부른 쪽에 남는다:
+// 본체를 띄우는 포트. 제어 쪽 구현은 body-port.ts, 본체 쪽은 본체 init(src/body/)이다.
+// launch는 자격 값을 본체에 넘기고 Claude가 첫 입력을 받을 수 있게 된 뒤(hc가 본 첫 idle) started로 풀린다. 값 배열의 소유는 부른 쪽에 남는다:
 // 포트는 돌아오기 전에 쓸 것을 쓰고 참조를 남기지 않는다. 부른 쪽은 돌아온 뒤(또는 상한·중단 때) 그 배열을 0으로 채운다.
 // failed의 reason은 이름만 싣는다(값·화면을 싣지 않는다). 이름마다 호출자의 다음 동작은 같고(report_session_broken(main_exited)) 로그에서 가른다.
 export type BodyFailure =
@@ -31,9 +31,9 @@ export type BodyFailure =
   | "spawn_failed"
   // 자격 소켓을 듣거나 쓰지 못했다.
   | "socket_failed"
-  // 자격 소켓이 상한 안에 본체의 연결을 받지 못했다.
-  | "handoff_timeout"
-  // 띄운 자식이 값을 다 넘기기 전에 끝났다.
+  // hc 중계 터미널을 띄우지 못했다(hc run이 0이 아닌 코드로 끝났거나 띄우지 못함).
+  | "relay_failed"
+  // 띄운 core가 started 전에 끝났다.
   | "child_exited"
   // 자격 소켓의 첫 상대가 본체 uid가 아니다.
   | "peer_mismatch"
@@ -283,37 +283,61 @@ export class SessionStarter {
   // 끝을 적고 보낸다. started면 receipt_started, 그 밖(aborted 빼고)은 report_session_broken(main_exited)이다.
   private async finish(active: Active, end: StartEnd): Promise<StartEnd> {
     if (this.active === active) this.active = undefined;
-    const { store, log, now } = this.options;
+    const { store, log } = this.options;
     const run = store.run(active.runId);
     if (end === "aborted" || run?.start == null) {
       log(`세션 실행 ${active.runId}의 띄우기를 멈췄다(${end})`);
       return end;
     }
+    const saved = await this.record(active.runId, end === "started" ? "started" : "broken");
+    log(`세션 실행 ${active.runId}: ${end === "started" ? "본체가 떴다" : `띄우지 못했다(${end})`}${saved ? "" : ", 기록을 적지 못했다"}`);
+    return end;
+  }
+
+  // 제어가 다시 뜬 뒤 접수만 된 실행을 끝낸다. 기동 때 감독에 붙기 전에 한 번 부른다(runtime.ts).
+  // 접수만 된 실행: 지금 세대에 접수 영수증을 냈고 시작·깨짐 어느 것도 내지 않았으며 정지를 받지 않았다. 표식이 같으니 제어 컨테이너만
+  // 다시 떴고, 그 띄우기는 앞 프로세스와 함께 끊겼다(core·중계 터미널은 그 프로세스의 자식이다). 한 세대에 띄우기는 한 번이라(busy)
+  // 다시 띄우지 않고 report_session_broken(main_exited)을 적는다. 감독의 session_stop(session_broken)이 전체 재시작으로 정리한다(D-52).
+  // 앞 세대에 접수만 된 실행은 이 세대가 보고하지 않는다: 감독이 발행 + 211초에 정지를 내고 다음 세대가 인수한다.
+  // 적은 보고의 수를 돌려준다. 적지 못하면 null이다(부른 쪽은 저장소 장애로 끝난다). 보내기는 연결 뒤 재전송이 맡는다.
+  async recover(): Promise<number | null> {
+    const stale = this.held().filter((run) => run.start!.started_receipt_id === null && run.start!.broken_report_id === null);
+    for (const run of stale) {
+      if (!(await this.record(run.run_id, "broken"))) return null;
+      this.options.log(`접수만 된 세션 실행 ${run.run_id}을 깨짐으로 보고한다(제어가 다시 떴다)`);
+    }
+    return stale.length;
+  }
+
+  // 시작 영수증 또는 깨짐 보고(main_exited)를 실행 기록과 한 commit으로 적고, 적었으면 보낸다. 적지 못하면 false다.
+  private async record(runId: string, kind: "started" | "broken"): Promise<boolean> {
+    const { store, now } = this.options;
+    const run = store.run(runId);
+    if (run?.start == null) return false;
     const id = randomUUID();
     const event: NewSessionEvent =
-      end === "started"
+      kind === "started"
         ? {
             id,
             action: "receipt_started",
-            run_id: active.runId,
+            run_id: runId,
             run_generation: run.run_generation,
-            body: { receipt_id: id, run_id: active.runId, instruction_request_id: run.start.request_id, started_at: now() },
+            body: { receipt_id: id, run_id: runId, instruction_request_id: run.start.request_id, started_at: now() },
           }
         : {
             id,
             action: "report_session_broken",
-            run_id: active.runId,
+            run_id: runId,
             run_generation: run.run_generation,
-            body: { report_id: id, run_id: active.runId, cause: "main_exited", generation_marker_digest: this.options.markerDigest, observed_at: now() },
+            body: { report_id: id, run_id: runId, cause: "main_exited", generation_marker_digest: this.options.markerDigest, observed_at: now() },
           };
-    const field = end === "started" ? "started_receipt_id" : "broken_report_id";
+    const field = kind === "started" ? "started_receipt_id" : "broken_report_id";
     const saved = await store.commit((doc) => ({
-      doc: { ...doc, runs: doc.runs.map((r) => (r.run_id === active.runId && r.start !== null ? { ...r, start: { ...r.start, [field]: id } } : r)) },
+      doc: { ...doc, runs: doc.runs.map((r) => (r.run_id === runId && r.start !== null ? { ...r, start: { ...r.start, [field]: id } } : r)) },
       events: [event],
     }));
     const written = saved ? store.event(id) : undefined;
     if (written !== undefined) this.options.send(written, null);
-    log(`세션 실행 ${active.runId}: ${end === "started" ? "본체가 떴다" : `띄우지 못했다(${end})`}${saved ? "" : ", 기록을 적지 못했다"}`);
-    return end;
+    return saved;
   }
 }
