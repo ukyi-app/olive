@@ -606,7 +606,12 @@ describe("세션 박자 조립", () => {
     expect(w.captured.sessionInputs ?? 0).toBe(0);
     expect(w.captured.sessionInputTicks ?? 0).toBe(0);
     expect(w.fake.options!.sessionTargets).toBeUndefined();
-    expect(w.events.filter((e) => e.event === "session_input" || e.event === "session_receipt" || e.event === "session_io_unhandled")).toEqual([]);
+    // 도구 호출도 같은 조건이다: 도구 호출 모듈·request_reply 처리기를 만들지 않고 서버에 값 틀을 받는 쪽을 넘기지 않는다.
+    expect(w.captured.toolCalls ?? 0).toBe(0);
+    expect(w.fake.options!.values).toBeUndefined();
+    expect(
+      w.events.filter((e) => ["session_input", "session_receipt", "session_io_unhandled", "tool_call", "reply_follow"].includes(e.event)),
+    ).toEqual([]);
     await running.stop();
   });
 
@@ -618,5 +623,23 @@ describe("세션 박자 조립", () => {
     expect(boot.match(/\bmake\.sessionInput\(/g)).toHaveLength(1);
     expect(boot).toContain("if (sessionPolicy !== null && liveFront !== null) {");
     expect(boot.match(/\.tick\(\{ executorId \}\)/g)).toHaveLength(1);
+  });
+
+  // 도구 호출 모듈과 request_reply 처리기는 송신기와 같은 블록에서만 만들고, 서버의 값 틀 받는 쪽도 같은 조건이다.
+  test("도구 호출 모듈과 request_reply 처리기를 만드는 자리는 송신기와 같은 블록 하나이고, 값 틀 받는 쪽은 같은 조건에서만 넘긴다", async () => {
+    const boot = (await readText("src/supervisor/runtime/boot.ts"))
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("//"))
+      .join("\n");
+    expect(boot.match(/\bmake\.toolCalls\(/g)).toHaveLength(1);
+    expect(boot.match(/\bcreateReplyWiring\(/g)).toHaveLength(1);
+    const start = boot.indexOf("if (sessionPolicy !== null && liveFront !== null) {");
+    const end = boot.indexOf("\n    }\n", start);
+    const block = boot.slice(start, end);
+    expect(block).toContain("make.sessionInput(");
+    expect(block).toContain("make.toolCalls(");
+    expect(block).toContain("createReplyWiring(");
+    expect(boot.match(/\bvalues: \(connection/g)).toHaveLength(1);
+    expect(boot).toContain("...(sessionPolicy !== null && liveFront !== null\n        ? {\n            values:");
   });
 });

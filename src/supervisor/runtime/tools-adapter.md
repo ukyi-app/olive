@@ -139,11 +139,11 @@ LINKED_PORTS = ["liveSession", "findByRetryKey", "readOwnedWork", "recordStart",
 
 ## 이 모듈에 없는 것
 
-처리기를 부르는 곳(감독 진입점 N5, 박자 잇기, 관리 통로), request_reply 처리기 후보의 세션 포트 조립(`context`·`processingInput`과 `liveSessionPort`를 잇는 일), 입력 고정의 장부 연산, 결과 읽기(R2와 결과 보관소의 판정 규칙), 같은 호출 ID의 답 재생, 정책 표(역할·목적 분류의 허용 조합)의 값.
+처리기를 부르는 곳(감독 진입점 N5, 박자 잇기, 관리 통로), 입력 고정의 장부 연산, 결과 읽기(R2와 결과 보관소의 판정 규칙), 같은 호출 ID의 답 재생, 정책 표(역할·목적 분류의 허용 조합)의 값.
 
 ## 뒤 조각이 지켜야 할 것
 
-- **request_reply 처리기 후보를 조립에 잇는 쪽:** `ReplySessionPort.liveSession`은 `liveSessionPort(ledger)`로 만들고, 장부는 도구 처리기의 포트와 같은 열기의 객체를 쓴다. 같은 옮김을 따로 쓰지 않는다.
+- **request_reply 처리기 후보를 잇는 쪽(`runtime/reply-tool-wiring.ts`):** `ReplySessionPort.liveSession`은 `liveSessionPort(ledger)`로 만들고, 장부는 도구 처리기의 포트와 같은 열기의 객체를 쓴다. 같은 옮김을 따로 쓰지 않는다.
 - **U6(세션 계약):** 같은 호출 ID의 답 재생(저장의 담당, 범위, 보존 기간)을 정한다. 그 전까지 시작한 실행의 같은 취소를 다시 보내면 지시가 한 줄씩 더 적힌다(`cancel.md` "세션 재호출").
 - **입력 고정 연산:** 접수한 입력의 digest(또는 그것을 대조할 근거)를 장부에 두고 `(owner, sourceRef, inputDigest)`가 그 소유자의 고정된 입력인지 답하는 읽기를 낸 뒤 `inputPinned`에 잇는다. 모르면 모름이다(거짓으로 바꾸지 않는다). 장부의 원문 digest(`inputs.source_digest`)를 근거로 쓰려면 먼저 도구 인자의 `input_digest`가 같은 B-F05 원문 바이트의 SHA-256이라는 규칙을 정하고, 그 칸이 `NULL`인 입력(일반 접수, 판 16 전, 잊음)의 답도 함께 정한다.
 - **R2·결과 읽기:** 부탁 참조(소유자 대조 뒤)에서 이은 실행의 결과 참조·digest·검사 통과·정리 대기를 읽는 장부 연산과 `ReadGate`의 규칙을 정한 뒤 `readResult`를 `readStored`에 잇는다. 확정 전(결과 참조 없음)이면 `none`, 읽기 실패·판정 모름이면 모름이다. `readResult(ref)`는 소유자를 받지 않으므로 그 읽기가 소유자를 다시 대조할 근거를 함께 줘야 한다.

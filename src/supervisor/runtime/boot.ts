@@ -44,6 +44,7 @@ import type { Random } from "../dispatch/ports.ts";
 import type { AnswerSettlement, LedgerAlarm } from "../dispatch/receipts.ts";
 import { resendTick } from "../dispatch/resend.ts";
 import { createSessionInput, type SessionInputSender, type SessionInputTick, type SessionReceiptResult } from "../dispatch/session-input.ts";
+import { createToolCalls, type ToolCalls } from "../dispatch/tool-calls.ts";
 import { type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts";
 import { checkingRunIds, createResultWaitAlarm, createStoppedAnswerBook, RESULT_WAIT_ALERT_MS, type ResultCheckTickResult, resultCheckTick } from "../dispatch/result-check.ts";
 import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult, unreceivedTick } from "../dispatch/unreceived.ts";
@@ -55,7 +56,7 @@ import { ledgerCandidates } from "../frontdoor/candidates.ts";
 import { type LedgerEffects, ledgerAuthority, ledgerEffects } from "../frontdoor/effects.ts";
 import { createFrontDoorLink, FRONT_DOOR_PEER, type FrontDoorLink, type Inbound, linkFrontPeers, linkRecoveryQueries } from "../frontdoor/link.ts";
 import { createSourceReader } from "../frontdoor/sources.ts";
-import { createTestReply, type TestReply, testReplyMarks } from "../frontdoor/test-reply.ts";
+import { BACKOFF_MAX_BEATS, createTestReply, type TestReply, testReplyMarks } from "../frontdoor/test-reply.ts";
 import { recoveryPorts } from "../frontdoor/recovery.ts";
 import type { ConnectionSettings } from "../transport/connections.ts";
 import { createFrontDoorReceiver, type FrontDoorReceiver } from "../transport/frontdoor-socket.ts";
@@ -74,6 +75,7 @@ import { createSigning, SigningKeyError, type SupervisorSigning } from "./signer
 import { createWireSink, type WireSink } from "./sink.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
 import { createToolPorts } from "./tools-adapter.ts";
+import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
 import type { AdminSources } from "../admin/status.ts";
 import type { ReleaseNote, ReleasePorts } from "../admin/release.ts";
 import type { TestJobPorts } from "../admin/test-job.ts";
@@ -215,6 +217,8 @@ export interface SupervisorMakers {
   readonly frontDoorLink: typeof createFrontDoorLink;
   // 세션 정책과 실제 현관이 함께 있을 때만 부른다(프로세스에 하나).
   readonly sessionInput: typeof createSessionInput;
+  // 세션 입력 송신기와 같은 조건에서만 부른다(프로세스에 하나).
+  readonly toolCalls: typeof createToolCalls;
 }
 
 const MAKERS: SupervisorMakers = {
@@ -231,6 +235,7 @@ const MAKERS: SupervisorMakers = {
   frontDoorReceiver: createFrontDoorReceiver,
   frontDoorLink: createFrontDoorLink,
   sessionInput: createSessionInput,
+  toolCalls: createToolCalls,
 };
 
 export interface SupervisorDeps {
@@ -838,6 +843,10 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 세션 입력 송신기(아래 7에서 만든다). 세션 정책과 실제 현관이 함께 있을 때만 있다: 입력 원문은 현관에만 있고(원문 요청기),
   // 정책이 없으면 세션 실행기가 없다. 없으면 보내기·영수증 반영이 모두 0이다.
   let sessionInput: SessionInputSender | null = null;
+  // 세션 실행기의 도구 호출(dispatch/tool-calls.ts)과 그 request_reply 처리기(runtime/reply-tool-wiring.ts). 송신기와 같은 조건에서만
+  // 아래 7에서 만든다. 값 틀은 서버가 받은 차례대로 도구 호출 모듈에 넘긴다(만들기 전이면 0으로 채워 버린다).
+  let toolCalls: ToolCalls | null = null;
+  let replyWiring: ReplyWiring | null = null;
   // 박자는 보내기를 깨우기만 하고 기다리지 않는다: 원문 요청기의 묻기(SOURCE_ASSEMBLY_BUDGET_MS까지)를 박자 기한에 넣지 않는다.
   // 겹친 깨우기는 송신기가 tick_running으로 건너뛴다. 끝 차례가 시작되면 깨우지 않는다.
   const kickSessionInput = (executorId: string): void => {
@@ -1079,6 +1088,15 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       maxPendingWriteBytes: settings.maxPendingWriteBytes,
       ...(frontReceiver !== null && liveFront !== null ? { frontDoor: frontReceiver, frontDoorNamespace: liveFront.namespace } : {}),
       ...(sessionTargets.length > 0 ? { sessionTargets } : {}),
+      ...(sessionPolicy !== null && liveFront !== null
+        ? {
+            values: (connection: number, value: { readonly value: Uint8Array; readonly id: string; readonly digest: string }) => {
+              const calls = toolCalls;
+              if (calls !== null) calls.onValue(connection, value);
+              else value.value.fill(0);
+            },
+          }
+        : {}),
       })),
     signal,
   );
@@ -1175,15 +1193,35 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         clock: shared,
         random: deps.random,
       });
+      // request_reply의 내부 연산 의존은 시험 고정 답과 같은 값이다(문은 접수 문, 링크는 지금 링크, 결과 보관소는 같은 백엔드).
+      // 다시 내기 루프의 쉼은 시험 고정 답의 쉼과 같은 값(박자 주기, 두 배씩, 상한 BACKOFF_MAX_BEATS 박자)이다. 관리자가 정할 값(J9)이다.
+      replyWiring = createReplyWiring({
+        ledger,
+        replies: { ledger, backend: backend.backend, gate: intake, current: currentLink, now: ledgerClock, random: deps.random },
+        pace: { everyMs: timing.beatEveryMs, maxBeats: BACKOFF_MAX_BEATS, setTimer: deps.setTimer },
+        observe: (note) => log("reply_follow", note),
+      });
+      toolCalls = make.toolCalls({
+        ledger,
+        gate: intake,
+        signer: signing.session,
+        wire: live,
+        clock: shared,
+        random: deps.random,
+        handlers: replyWiring.handlers,
+        observe: (note) => log("tool_call", note),
+      });
     }
     const ready = lines;
     const sessionIo = sessionInput;
+    const calls = toolCalls;
     deliver = (output) => {
       if (output.kind !== "session_io") return ready.deliver(output);
-      // 세션 입출력 판. receipt_input은 송신기가 처리 위치에 반영하고 ack한다. tool_call은 처리기가 없어 답하지 않고 연결도 그대로 둔다
-      // (boot.md "세션 입출력 받기·보내기"). 송신기가 없으면(정책 또는 현관 없음) 보낸 입력이 없으므로 영수증도 반영하지 않는다.
+      // 세션 입출력 판. receipt_input은 송신기가 처리 위치에 반영하고 ack한다. tool_call은 도구 호출 모듈이 값 틀을 기다려 처리기에 넘기고
+      // 같은 연결로 답한다(boot.md "세션 입출력 받기·보내기"). 송신기·도구 호출 모듈이 없으면(정책 또는 현관 없음) 기록 한 줄만 남긴다.
       const action = output.verified.action;
       if (action === "receipt_input" && sessionIo !== null) return log("session_receipt", sessionReceiptSummary(sessionIo.onReceipt(output.connection, output.verified)));
+      if (action === "tool_call" && calls !== null) return calls.onCall(output.connection, output.verified);
       log("session_io_unhandled", { action, connection: output.connection });
     };
   } catch {
@@ -1266,6 +1304,15 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 시험 고정 답의 바퀴가 장부를 쓰는 중일 수 있다. 새 바퀴를 막고 도는 바퀴를 끝 차례의 기한 안에서 기다린 뒤 장부를 닫는다.
       const reply = testReply;
       if (reply !== null) await runBy(limit, () => reply.stop());
+      // 도구 호출의 처리기와 request_reply의 다시 내기 루프도 장부를 쓰는 중일 수 있다. 새 호출을 막고(도구 호출 먼저: 새 루프가 생기지 않게)
+      // 도는 일을 같은 기한 안에서 기다린다.
+      const calls = toolCalls;
+      const wiring = replyWiring;
+      if (calls !== null || wiring !== null)
+        await runBy(limit, async () => {
+          await calls?.stop();
+          await wiring?.stop();
+        });
       if (!closeLedger()) exitCode = SUPERVISOR_EXIT.fatal;
       // 마지막 장부 닫기(동기)도 끝 차례의 상한 안에 든다. 반드시 할 닫기를 모두 마친 뒤의 시각으로 판정한다. 발급 닫기가 이미 만료면
       // 그 기록이 있으므로 다시 적지 않는다.
