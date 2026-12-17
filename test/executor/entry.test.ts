@@ -1,7 +1,8 @@
 // 실행기 진입점(src/main/executor.ts)을 실제 프로세스로 띄운다. 환경이 하나라도 없거나 틀리면, 또는 재료 파일이 없으면 감독에 붙기 전에
 // 정한 코드로 끝난다. 감독 주소는 이 시험이 듣는 루프백 TCP이고, 받아들인 연결 수가 0인지 본다.
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AGENT_EXIT } from "../../src/agent/agent.ts";
@@ -11,6 +12,7 @@ import { EXECUTOR_ENV, listenAgentSocket, settingsFromEnv } from "../../src/main
 import { connectUnix, runRoleAgent } from "../../src/main/role-agent.ts";
 import { FakeLauncher, FakeRuntime, FakeSpace, FakeWorkspace } from "../agent/support.ts";
 import { root } from "../files.ts";
+import { makePki } from "../transport/certs.ts";
 import { until } from "./support.ts";
 
 const accepted = { count: 0 };
@@ -131,6 +133,58 @@ test("실행기 진입점: 환경이 다 있어도 재료 파일이 없으면 82
   expect(accepted.count).toBe(0);
   expect(await Bun.file(join(FULL.OLIVE_STORE_DIR, "storage-id")).exists()).toBe(false);
 });
+
+// 운영자가 kubectl logs로 읽어 등록표 줄의 storage 칸에 넣는 기동 기록 줄(README "저장소 ID 기록 줄"). 기대 꼴은 README의 꼴이고
+// 값은 저장소 폴더의 storage-id 파일에서 읽는다. 재료가 다 있으면 저장소를 열고 대리 hello를 기다리므로(감독에 붙기 전) 줄이 보이면 SIGTERM으로 끝낸다.
+test("실행기 진입점: 저장소를 연 직후 감독에 붙기 전에 store_opened storage=<저장소 ID> 한 줄을 남기고, 그 값은 storage-id 파일과 같으며 키 재료는 기록에 없다", async () => {
+  const base = mkdtempSync(join(tmpdir(), "olive-entry-id-"));
+  // 이 폴더에는 시험이 만든 개인 키 PEM이 들어 있다. 실패해도 남기지 않는다.
+  try {
+    for (const sub of ["tls", "trust", "link"]) mkdirSync(join(base, sub));
+    const env: Record<(typeof EXECUTOR_ENV)[number], string> = {
+      ...FULL,
+      OLIVE_STORE_DIR: join(base, "store"),
+      OLIVE_TLS_DIR: join(base, "tls"),
+      OLIVE_TRUST_DIR: join(base, "trust"),
+      OLIVE_SIGNING_KEY_FILE: join(base, "signing.pem"),
+      OLIVE_PROFILE_FILE: join(base, "profile.json"),
+      OLIVE_AGENT_SOCKET: join(base, "link", "agent.sock"),
+    };
+    const pki = makePki();
+    const leaf = pki.executor();
+    const signingPem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const supervisorPub = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+    writeFileSync(env.OLIVE_SIGNING_KEY_FILE, signingPem);
+    writeFileSync(env.OLIVE_PROFILE_FILE, JSON.stringify({ role: "diagnosis", revision: "profile-r1", program: "/usr/bin/true", argv: [], cwd: "/tmp", env: {}, credentialEnv: "OLIVE_CREDENTIAL" }));
+    writeFileSync(join(env.OLIVE_TRUST_DIR, "supervisor-signing.pub"), supervisorPub);
+    writeFileSync(join(env.OLIVE_TRUST_DIR, "ca-bundle.pem"), pki.ca.pem);
+    writeFileSync(join(env.OLIVE_TLS_DIR, "tls.crt"), leaf.pem);
+    writeFileSync(join(env.OLIVE_TLS_DIR, "tls.key"), leaf.keyPem);
+
+    const connectedBefore = accepted.count;
+    const proc = Bun.spawn([process.execPath, "src/main/executor.ts"], { cwd: root, env: { PATH: process.env.PATH ?? "", ...env }, stdout: "pipe", stderr: "pipe" });
+    let stderr = "";
+    const decoder = new TextDecoder();
+    const drained = (async () => {
+      for await (const chunk of proc.stderr) stderr += decoder.decode(chunk, { stream: true });
+    })();
+    await until(() => stderr.includes("store_opened") || proc.exitCode !== null, 10_000);
+    const connectedAtLine = accepted.count - connectedBefore;
+    proc.kill("SIGTERM");
+    const code = await proc.exited;
+    await drained;
+
+    const id = readFileSync(join(env.OLIVE_STORE_DIR, "storage-id"), "utf8").trim();
+    expect(stderr.split("\n").filter((line) => line.includes("store_opened"))).toEqual([`olive executor: store_opened storage=${id}`]);
+    // 기동 중의 멈춤 요청은 감독에 붙지 않고 0으로 끝난다(main의 신호 처리). 줄이 보인 때까지 감독 연결은 없었다.
+    expect(code).toBe(0);
+    expect(connectedAtLine).toBe(0);
+    expect(await new Response(proc.stdout).text()).toBe("");
+    for (const material of [signingPem, leaf.keyPem, "PRIVATE KEY"]) expect(stderr).not.toContain(material);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}, 15_000);
 
 test("실제 경로 유닉스 소켓: 제어의 듣기(umask를 되돌림, 0606, 지난 소켓 파일 처리)에 대리 진입점의 실제 연결이 붙어 hello가 닿고, 끊기면 대리가 75로 끝난다", async () => {
   const linkDir = mkdtempSync(join(tmpdir(), "olive-link-"));
