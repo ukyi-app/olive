@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync, type KeyObject } from "node:crypto";
+import { sealSessionEnvelope } from "../../../src/contract/session-io/index.ts";
 import { type Envelope, limits, type NonceStore, rawPublicKey, type RejectReason, type RunStatus, SESSION_BROKEN_CAUSES, sealEnvelope, verifyEnvelope } from "../../../src/contract/v1/index.ts";
 import {
   type Checked,
@@ -814,8 +815,8 @@ describe("조회의 답은 영수증 처리기가 대조할 수 있는 꼴로도
 });
 
 describe("맞춤과 인사는 권한이 아니다", () => {
-  test("낼 것의 종류는 답·닫기·점유 행·후보 표시·후보 빠짐·넘기기뿐이다", async () => {
-    expect([...OUTPUT_KINDS]).toEqual(["send_reply", "close", "occupancy", "candidate", "withdrawn", "forward"]);
+  test("낼 것의 종류는 답·닫기·점유 행·후보 표시·후보 빠짐·넘기기·세션 입출력 넘기기뿐이다", async () => {
+    expect([...OUTPUT_KINDS]).toEqual(["send_reply", "close", "occupancy", "candidate", "withdrawn", "forward", "session_io"]);
     const w = new World();
     const id = await w.greet(READER, K1, R1, T, [running]);
     await w.receive(id, statusReport(K1, R1, 0, T + 2, [running]), T + 2);
@@ -823,6 +824,34 @@ describe("맞춤과 인사는 권한이 아니다", () => {
     w.step({ kind: "closed", connection: id }, T + 4);
     expect(new Set(kinds(w.all))).toEqual(new Set(["send_reply", "occupancy", "candidate", "forward", "withdrawn"]));
     expect(CLOSE_REASONS).not.toContain("intake");
+  });
+});
+
+describe("세션 입출력 판", () => {
+  // 그 판의 방향 표: 작업자 실행기는 이 판의 동작을 보내지도 받지도 않는다(src/contract/session-io.md "v1과의 관계").
+  test("작업자 실행기 연결의 세션 입출력 판 봉투는 서명·nonce에 닿지 않고 rejected(wrong_direction)로 닫는다", async () => {
+    const w = new World();
+    const id = await w.greet(READER, K1, R1, T);
+    const spent = w.nonces.size();
+    const envelope = sealSessionEnvelope(
+      {
+        sender: "executor/session/0/store-s",
+        recipient: "supervisor",
+        action: "receipt_input",
+        request_id: uuid(),
+        stop_generation: 0,
+        run_generation: 1,
+        issued_at: T + 2,
+        nonce: "c".repeat(32),
+        body: { receipt_id: uuid(), run_id: RUN, input_id: uuid(), outcome: "inserted", refusal: null, decided_at: T + 2 },
+      },
+      K1.privateKey,
+    );
+    expect(await w.receive(id, envelope, T + 2)).toEqual([
+      { kind: "withdrawn", connection: id, principal: R1 },
+      { kind: "close", connection: id, reason: "rejected", reject: "wrong_direction" },
+    ]);
+    expect(w.nonces.size()).toBe(spent);
   });
 });
 

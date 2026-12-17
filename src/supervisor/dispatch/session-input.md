@@ -2,7 +2,7 @@
 
 지금 세션이 `running`이면 장부의 대기 입력 가운데 맨 앞의 한 건을 세션 입출력 판(`olive-control/v3` 후보, `src/contract/session-io.md`)의 `session_input`(서명 메타)과 값 틀(0x02, 원문)로 세션 실행기에 보내고, `receipt_input`을 받아 장부의 처리 위치에 반영한다. 받는 쪽의 판 고르기(`checkSessionIo`)도 여기에 있다. 시험은 `test/supervisor/dispatch/session-input.test.ts`(실제 임시 장부, 가짜 세션 실행기 연결, 가짜 시계)다.
 
-**조립되지 않았다.** 감독 코드에서 `createSessionInput`·`checkSessionIo`를 부르는 곳은 0이고(같은 시험의 마지막 사례가 지킨다), 연결 판단(`transport/connections.ts`)은 v1 `verifyEnvelope`만 불러 이 판의 봉투를 `out_of_order`로 닫는다. 그래서 병합해도 감독의 동작은 같다. 잇는 일은 아래 "잇는 조각이 할 일"이다.
+**잇는 자리.** 판 고르기(`checkSessionIo`)는 연결 판단(`transport/connections.ts`)이 인사 뒤 세션 실행기 연결의 봉투에 부르고, 송신기(`createSessionInput`)는 조립(`runtime/boot.ts`)이 세션 정책과 실제 현관이 함께 있을 때만 하나 만든다(`runtime/boot.md` "세션 입출력 받기·보내기"). 이 밖의 호출처는 없다(같은 시험의 정적 사례가 지킨다). 실제 TLS 위의 한 바퀴는 `test/supervisor/dispatch/session-input-loopback.test.ts`다.
 
 ## 보낼지 정하기(`tick(policy)`)
 
@@ -45,8 +45,17 @@
 - **원문 근거가 없는 입력(현관 밖 접수, 판 16 전 입력)은 맨 앞에서 멈춘다**(`no_source`). 건너뛰는 길은 장부의 새 쓰기가 필요하다.
 - **다시 보내지 않는 거절은 이 프로세스에서만 기억한다.** 다시 뜬 감독은 장부가 그 입력을 취소·만료로 거를 때까지 한 번 더 보낼 수 있다.
 
-## 잇는 조각이 할 일
+## 세션 실행기에 넘길 계약
 
-- **수신.** `connections.ts`의 `check`가 인사 뒤(`greeted`) 이 판의 봉투를 `checkSessionIo`로 고르고, `step`이 검증된 `receipt_input`을 새 출력으로 내고, 서버의 `Delivered`와 조립의 `deliver`가 그것을 `onReceipt`에 넘긴다. 세션 실행기 연결의 디코더는 `createSessionFrameDecoder({ credential: false })`여야 `tool_call`의 값 틀을 받는다(작업자 연결은 그대로).
-- **조립.** `sessionPolicyFrom`이 정책을 낼 때만 세션 박자 뒤에서 `tick`을 부르고, 원문 요청기(`createSourceReader`)와 이 판의 서명 포트(`sealSessionEnvelope`, 감독 키)를 넘긴다. 서버 객체를 새로 만들면 이 객체도 새로 만든다(연결 번호를 다시 쓴다).
+감독은 아래를 기대한다. 세션 실행기(SE5)가 지키지 않으면 같은 입력이 세션에 두 번 들어가거나 모델의 도구 호출이 끝나지 않는다.
+
+- **같은 `input_job_id`는 한 번만 넣는다.** 이미 넣은 `input_job_id`의 새 전달(다른 `input_id`)이 오면 다시 넣지 않고 그 전달에 `inserted`로 답한다. 감독은 다시 뜨거나, 연결이 바뀌거나, `INPUT_RECEIPT_WAIT_MS` 안에 답이 없으면 같은 입력을 새 `input_id`로 다시 보낸다(위 "남는 한계" 첫 둘).
+- **영수증은 ack까지 같은 `receipt_id`로 다시 보낸다.** 감독은 장부에 처리 위치를 적은 뒤에만 v1 `ack`(`ids` = 그 `receipt_id`)를 보낸다. 모르는 `input_id`의 영수증에도 ack는 오고 반영은 없다.
+- **`tool_call`에는 지금 답이 없다.** 감독은 검증한 `tool_call`을 기록만 하고 `tool_result`를 보내지 않으며 연결도 닫지 않는다(값 틀은 0으로 채워 버린다). 실행기는 `call_id`마다 답 기다림의 한도를 두고, 지나면 연결이 끊긴 때와 같이 모델에게 "unavailable"을 돌려준다. 같은 `call_id`를 다시 보내지 않는다.
+- **이 판의 봉투는 인사 뒤에만 보낸다.** 인사 전에 보낸 이 판의 봉투는 그 연결을 닫는다(`out_of_order`).
+
+## 뒤 조각이 할 일
+
 - **철회.** 입력이 취소·잊힘으로 장부에서 빠지면 답을 기다리는 전달에 `session_input_withdraw`를 보낸다(지금은 보내지 않는다).
+- **도구 호출.** `tool_call` 처리기와 `tool_result` 송신. 받는 값 틀은 메타와 받은 차례대로 짝지어야 한다(`transport/server.md` "세션 대상 연결").
+- **서버를 새로 만들면 송신기도 새로 만든다**(연결 번호를 다시 쓴다). 지금 조립은 서버를 프로세스에 하나만 만든다.

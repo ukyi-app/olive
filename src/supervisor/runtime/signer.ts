@@ -1,10 +1,12 @@
-// 감독의 서명 키 하나로 박자·답 줄의 Signer(dispatch/ports.ts)와 연결 서버의 ReplyTools(connections.ts)를 만든다. 설명 문서는 boot.md다.
+// 감독의 서명 키 하나로 박자·답 줄의 Signer(dispatch/ports.ts), 연결 서버의 ReplyTools(connections.ts), 세션 입력 송신기의 SessionSigner를 만든다. 설명 문서는 boot.md다.
 // 키는 진입점이 한 번 읽은 PEM 바이트로 받아 여기서 KeyObject로 바꾸고, 그 객체는 이 모듈의 닫힘 안에만 둔다(내보내지 않는다).
 // 요청 ID·nonce는 주입받은 CSPRNG(Random)에서만 만든다. 난수를 직접 부르지 않는다.
 import { createPrivateKey, type KeyObject } from "node:crypto";
+import { sealSessionEnvelope } from "../../contract/session-io/index.ts";
 import { sealEnvelope } from "../../contract/v1/index.ts";
 import { newUuid } from "../dispatch/envelopes.ts";
 import type { Random, Signer } from "../dispatch/ports.ts";
+import type { SessionSigner } from "../dispatch/session-input.ts";
 import type { ReplyTools } from "../transport/connections.ts";
 
 export class SigningKeyError extends Error {
@@ -17,6 +19,8 @@ export class SigningKeyError extends Error {
 export interface SupervisorSigning {
   readonly signer: Signer;
   readonly reply: ReplyTools;
+  // 세션 입출력 판(session_input)의 봉하기. 같은 키다.
+  readonly session: SessionSigner;
 }
 
 const NONCE_BYTES = 16;
@@ -47,5 +51,6 @@ export function createSigning(privateKeyPem: string, random: Random): Supervisor
       return hex(bytes);
     },
   };
-  return { signer, reply };
+  const session: SessionSigner = { seal: (input) => sealSessionEnvelope(input, key) };
+  return { signer, reply, session };
 }
