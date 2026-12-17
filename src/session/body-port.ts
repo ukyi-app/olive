@@ -13,12 +13,12 @@ import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { type SessionChild, spawnChild } from "./child.ts";
 import { type HandOff, offerCredential, type PeerOf } from "./credential-socket.ts";
+import { CREDENTIAL_SOCKET } from "./relay-layout.ts";
 import type { BodyFailure, BodyLaunch, BodyPort } from "./start.ts";
 
 // core에 주는 PATH. 실행기 자신의 PATH를 물려주지 않는다.
 const CORE_PATH = "/usr/local/bin:/usr/bin:/bin";
-// 실행마다 만드는 중계 하위 폴더 안의 자격 소켓 이름.
-export const CREDENTIAL_SOCKET = "credential.sock";
+export { CREDENTIAL_SOCKET } from "./relay-layout.ts";
 // 자격 소켓 파일의 권한: 본체 uid는 제어와 그룹을 나누지 않아 기타 권한으로 붙는다. 누가 받는지는 상대 uid 확인이 가른다.
 const CREDENTIAL_SOCKET_MODE = 0o606;
 

@@ -1,0 +1,292 @@
+// 본체 init(src/body/, src/main/body-init.ts)을 실제 프로세스(진입점, 임시 폴더의 가짜 Claude)와 실제 경로 유닉스 소켓으로 본다.
+// 제어 쪽 자격 소켓은 제어 컨테이너가 쓰는 그 구현(src/session/credential-socket.ts의 offerCredential)이고, 중계 소켓은 시험이 듣는다.
+// 기대값의 근거: 설계 2.1·2.3의 6·7(자격은 제어 uid의 소켓에서 한 번, Claude는 고정 argv `--tools ""`로 PTY에서, 환경은 정한 이름뿐),
+// D-95(자격 값은 디스크·로그·argv·이 프로세스 환경에 없음), J3(SIGTERM이면 5초 안에 끝남), J6(실패마다 다른 종료 코드, BODY_EXIT).
+// 시험은 자기가 띄운 진입점에만 그 핸들로 신호를 보낸다. 가짜 Claude가 남았는지는 그 pid의 /proc 시작 시각으로만 본다.
+import { afterEach, expect, test } from "bun:test";
+import { randomBytes, randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { BODY_TIMING, bodySettingsFromArgv, CLAUDE_ARGV, CREDENTIAL_ENV, PTY_SIZE } from "../../src/body/config.ts";
+import { BODY_EXIT } from "../../src/body/exit.ts";
+import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
+import { type HandOff, offerCredential, type PeerOf, peerOfSocket } from "../../src/session/credential-socket.ts";
+import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "../../src/session/relay-layout.ts";
+import { CREDENTIAL_MAX_BYTES } from "../../src/transport/framing.ts";
+import { scratch, sha256, until } from "../executor/support.ts";
+import { startOf } from "../session/fake-body.ts";
+import { type FakeClaude, factsIn, installFakeClaude } from "./fake-claude.ts";
+
+// 시험용 가짜 자격(진짜 토큰이 아니다). 정확 일치를 찾을 값이다.
+const SECRET = `fake-oauth-${randomUUID()}`;
+const ME = process.getuid!();
+const ENTRY = join(import.meta.dir, "../../src/main/body-init.ts");
+// 진입점의 Bun.connect 직후 이벤트 루프를 50ms 막는 preload(부하가 걸린 노드에서 늦게 도는 본체 init).
+const SLOW_CONNECT = join(import.meta.dir, "slow-connect.ts");
+// 설계 2.3의 7과 o10m의 본체 프로그램 환경(PATH·HOME·TMPDIR·TERM·LINES·COLUMNS·DISABLE_AUTOUPDATER + 자격).
+const CLAUDE_ENV_KEYS = ["CLAUDE_CODE_OAUTH_TOKEN", "COLUMNS", "DISABLE_AUTOUPDATER", "HOME", "LINES", "PATH", "TERM", "TMPDIR"];
+
+const cleanups: (() => Promise<unknown> | unknown)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+const realTimer = (ms: number, fire: () => void) => {
+  const handle = setTimeout(fire, ms);
+  return () => clearTimeout(handle);
+};
+
+function hits(dir: string, value: string): number {
+  let count = 0;
+  for (const entry of readdirSync(dir, { recursive: true }) as string[]) {
+    const path = join(dir, entry);
+    const stat = statSync(path, { throwIfNoEntry: false });
+    if (stat?.isFile() && readFileSync(path).includes(value)) count++;
+  }
+  return count;
+}
+
+// 임시 폴더 하나: 중계 폴더(실행 이름 하나), 본체 폴더, 가짜 Claude.
+function layout(claude: FakeClaude | "missing" = "idle") {
+  const root = scratch("olive-body-init-");
+  const relayDir = join(root, "relay");
+  const bodyDir = join(root, "body");
+  const run = randomBytes(16).toString("hex");
+  mkdirSync(join(relayDir, run), { recursive: true });
+  const claudeBin = claude === "missing" ? join(root, "no-claude") : installFakeClaude(root, claude);
+  return { root, relayDir, bodyDir, run, claudeBin, credentialPath: join(relayDir, run, CREDENTIAL_SOCKET), relayPath: join(relayDir, run, RELAY_SOCKET) };
+}
+
+// 제어 쪽 자격 소켓(제어 컨테이너가 쓰는 구현, 기대 uid = 이 시험의 uid).
+function offer(path: string, value = new TextEncoder().encode(SECRET)) {
+  const socket = offerCredential({ path, mode: 0o600, uid: ME, value, chmod: chmodSync });
+  cleanups.push(() => socket.close());
+  return socket;
+}
+
+// 시험이 듣는 중계 소켓: 받은 화면을 모으고, 붙은 연결에 키 입력을 쓴다.
+function relayServer(path: string) {
+  const state = { screen: "", connections: 0, closed: false, socket: null as { write(data: string): number } | null };
+  const decoder = new TextDecoder();
+  const listener = Bun.listen<undefined>({
+    unix: path,
+    socket: {
+      open: (socket) => {
+        state.connections++;
+        state.socket = socket;
+      },
+      data: (_socket, chunk) => {
+        state.screen += decoder.decode(chunk, { stream: true });
+      },
+      close: () => {
+        state.closed = true;
+      },
+    },
+  });
+  cleanups.push(() => listener.stop(true));
+  return state;
+}
+
+function options(at: ReturnType<typeof layout>, extra: Partial<BodyInitOptions> = {}) {
+  const logs: string[] = [];
+  const controller = new AbortController();
+  const settings: BodyInitOptions = {
+    relayDir: at.relayDir,
+    bodyDir: at.bodyDir,
+    claudeBin: at.claudeBin,
+    controlUid: ME,
+    timing: { pollMs: 20, relayWaitMs: 2_000, stopGraceMs: 1_000 },
+    signal: controller.signal,
+    setTimer: realTimer,
+    log: (line) => logs.push(line),
+    ...extra,
+  };
+  cleanups.push(() => controller.abort());
+  return { settings, logs, controller };
+}
+
+// 진입점을 실제 프로세스로 띄운다. 신호는 이 핸들로만 보낸다.
+function spawnEntry(at: ReturnType<typeof layout>, controlUid = ME, preload?: string) {
+  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), ENTRY, at.relayDir, at.bodyDir, at.claudeBin, String(controlUid)], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "" } });
+  cleanups.push(() => {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+  });
+  const output = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]).then(([out, err]) => out + err);
+  return { proc, output };
+}
+
+test("본체 init: 제어 uid의 자격 소켓에서 값을 한 번 받고, 중계에 붙어 Claude를 PTY에서 고정 argv·정한 환경으로 띄운다. SIGTERM이면 5초 안에 0으로 끝나고 Claude가 남지 않는다", async () => {
+  const at = layout("idle");
+  const handoff = offer(at.credentialPath);
+  const relay = relayServer(at.relayPath);
+  const { proc, output } = spawnEntry(at);
+  await until(() => factsIn(relay.screen) !== null, 10_000);
+  const facts = factsIn(relay.screen)!;
+  // Claude가 받은 자격은 보낸 값 그대로이고, PTY에서 PTY_SIZE로, 고정 argv·작업 폴더·정한 환경 이름으로 떴다.
+  expect(facts.sha).toBe(sha256(SECRET));
+  expect(facts.tty).toBe(true);
+  expect(facts.argv).toEqual(["--tools", ""]);
+  expect(CLAUDE_ARGV).toEqual(["--tools", ""]);
+  expect(facts.keys).toEqual(CLAUDE_ENV_KEYS);
+  expect(facts.keys).toContain(CREDENTIAL_ENV);
+  expect(facts.cwd).toBe(join(at.bodyDir, at.run, "work"));
+  expect(PTY_SIZE).toEqual({ cols: 200, rows: 50 });
+  for (const dir of ["home", "work", "tmp"]) expect(statSync(join(at.bodyDir, at.run, dir)).mode & 0o777).toBe(0o700);
+  expect((await handoff.done).kind).toBe<HandOff["kind"]>("delivered");
+  expect(relay.connections).toBe(1);
+  // 중계의 키 입력이 PTY로 들어간다.
+  relay.socket!.write("ping\n");
+  await until(() => relay.screen.includes("got:ping"), 5_000);
+  // 본체 init 자신의 argv·환경과 Claude의 argv에 자격이 없다(Claude의 환경에만 있다, 설계 그대로).
+  for (const name of ["cmdline", "environ"]) expect(readFileSync(`/proc/${proc.pid}/${name}`).includes(SECRET), name).toBe(false);
+  expect(readFileSync(`/proc/${facts.pid}/cmdline`).includes(SECRET)).toBe(false);
+  const claudeStart = startOf(facts.pid);
+  expect(claudeStart).not.toBeNull();
+  const sent = Date.now();
+  proc.kill("SIGTERM");
+  expect(await proc.exited).toBe(BODY_EXIT.stopped);
+  expect(Date.now() - sent).toBeLessThan(5_000);
+  expect(startOf(facts.pid)).not.toBe(claudeStart);
+  // 자격 값의 정확 일치: 화면·로그·임시 폴더 전체 0.
+  const logs = await output;
+  expect(logs).toContain("Claude를 띄웠다");
+  expect(logs.includes(SECRET)).toBe(false);
+  expect(relay.screen.includes(SECRET)).toBe(false);
+  expect(hits(at.root, SECRET)).toBe(0);
+});
+
+test("본체 init: SIGTERM을 무시하는 Claude는 유예(4초) 뒤 SIGKILL로 끝내고 5초 안에 0으로 끝난다", async () => {
+  const at = layout("stubborn");
+  offer(at.credentialPath);
+  const relay = relayServer(at.relayPath);
+  const { proc } = spawnEntry(at);
+  await until(() => factsIn(relay.screen) !== null, 10_000);
+  const facts = factsIn(relay.screen)!;
+  const claudeStart = startOf(facts.pid);
+  const sent = Date.now();
+  proc.kill("SIGTERM");
+  expect(await proc.exited).toBe(BODY_EXIT.stopped);
+  const took = Date.now() - sent;
+  expect(took).toBeGreaterThanOrEqual(BODY_TIMING.stopGraceMs - 100);
+  expect(took).toBeLessThan(5_000);
+  expect(startOf(facts.pid)).not.toBe(claudeStart);
+}, 15_000);
+
+test("본체 init: connect 직후 늦게 돌아도(제어가 받자마자 쓰고 닫을 수 있는 틈) 자격을 잃지 않고 받아 Claude를 띄운다", async () => {
+  const at = layout("idle");
+  const handoff = offer(at.credentialPath);
+  const relay = relayServer(at.relayPath);
+  const { proc, output } = spawnEntry(at, ME, SLOW_CONNECT);
+  await until(() => factsIn(relay.screen) !== null || proc.exitCode !== null, 10_000);
+  expect((await handoff.done).kind).toBe<HandOff["kind"]>("delivered");
+  expect(factsIn(relay.screen)?.sha).toBe(sha256(SECRET));
+  proc.kill("SIGTERM");
+  expect(await proc.exited).toBe(BODY_EXIT.stopped);
+  expect((await output).includes(SECRET)).toBe(false);
+}, 15_000);
+
+test("본체 init: 자격 소켓에 붙는 중에 제어가 연결을 끊으면(ECONNRESET) 다시 찾지 않고 109로 끝나며 Claude를 띄우지 않는다", async () => {
+  const at = layout("idle");
+  // 받자마자 닫는 제어 쪽. 진입점이 늦게 돌아 연결 완료 전에 닫힘을 본다.
+  const listener = Bun.listen<undefined>({ unix: at.credentialPath, socket: { open: (socket) => void socket.end(), data: () => {} } });
+  cleanups.push(() => listener.stop(true));
+  const relay = relayServer(at.relayPath);
+  const { proc, output } = spawnEntry(at, ME, SLOW_CONNECT);
+  await until(() => proc.exitCode !== null, 5_000);
+  expect(proc.exitCode).toBe(BODY_EXIT.credential_reset);
+  expect(await output).toContain("자격 소켓에 붙는 중에 제어가 연결을 끊었다(ECONNRESET)");
+  expect(relay.connections).toBe(0);
+});
+
+test("본체 init: 자격 소켓을 연 쪽이 제어 uid가 아니면 값을 쓰지 않고 102, Claude를 띄우지 않는다", async () => {
+  const at = layout("idle");
+  offer(at.credentialPath);
+  const relay = relayServer(at.relayPath);
+  const { proc, output } = spawnEntry(at, ME + 1);
+  expect(await proc.exited).toBe(BODY_EXIT.credential_peer);
+  expect(relay.connections).toBe(0);
+  expect(await output).toContain(`자격 소켓의 상대가 제어가 아니다(uid ${ME})`);
+  expect(hits(at.root, SECRET)).toBe(0);
+});
+
+test("본체 init: 인자가 넷이 아니거나 꼴이 틀리면 81이다", async () => {
+  const run = Bun.spawnSync([process.execPath, ENTRY, "/relay", "/body", "/claude"], { env: { PATH: process.env.PATH ?? "" } });
+  expect(run.exitCode).toBe(BODY_EXIT.config);
+  expect(bodySettingsFromArgv(["/r", "/b", "/c", "65532"])).toEqual({ ok: true, settings: { relayDir: "/r", bodyDir: "/b", claudeBin: "/c", controlUid: 65532 } });
+  expect(bodySettingsFromArgv(["r", "/b", "/c", "1"])).toEqual({ ok: false, problem: "relay_dir" });
+  expect(bodySettingsFromArgv(["/r", "b", "/c", "1"])).toEqual({ ok: false, problem: "body_dir" });
+  expect(bodySettingsFromArgv(["/r", "/b", "c", "1"])).toEqual({ ok: false, problem: "claude_bin" });
+  for (const uid of ["", "-1", "01", "1.5", "4294967295", "x"]) expect(bodySettingsFromArgv(["/r", "/b", "/c", uid]), uid).toEqual({ ok: false, problem: "control_uid" });
+});
+
+test("본체 init: Claude가 스스로 끝나면 108이다", async () => {
+  const at = layout("quits");
+  offer(at.credentialPath);
+  const relay = relayServer(at.relayPath);
+  const { settings, logs } = options(at);
+  expect(await runBodyInit(settings)).toBe(BODY_EXIT.main_exited);
+  expect(factsIn(relay.screen)?.sha).toBe(sha256(SECRET));
+  expect(logs.some((line) => line.startsWith("Claude가 스스로 끝났다(code 5"))).toBe(true);
+});
+
+test("본체 init: Claude 실행 파일이 없으면 107이다", async () => {
+  const at = layout("missing");
+  offer(at.credentialPath);
+  relayServer(at.relayPath);
+  const { settings } = options(at);
+  expect(await runBodyInit(settings)).toBe(BODY_EXIT.spawn_failed);
+});
+
+test("본체 init: 받은 값이 0바이트·상한 초과·쓸 수 없는 바이트면 103이고 Claude를 띄우지 않는다", async () => {
+  // 0바이트: 준비 바이트를 받고 값을 쓰지 않고 닫는 제어 쪽(넘기기 거절).
+  const empty = layout("idle");
+  const listener = Bun.listen<undefined>({ unix: empty.credentialPath, socket: { data: (socket) => void socket.end() } });
+  cleanups.push(() => listener.stop(true));
+  const emptyRelay = relayServer(empty.relayPath);
+  const emptyRun = options(empty);
+  expect(await runBodyInit(emptyRun.settings)).toBe(BODY_EXIT.credential_refused);
+  expect(emptyRun.logs).toContain("자격 값을 받지 못했다(empty)");
+  expect(emptyRelay.connections).toBe(0);
+  for (const value of [new Uint8Array(CREDENTIAL_MAX_BYTES + 1).fill(0x41), new TextEncoder().encode("has space")]) {
+    const at = layout("idle");
+    offer(at.credentialPath, value);
+    const relay = relayServer(at.relayPath);
+    expect(await runBodyInit(options(at).settings)).toBe(BODY_EXIT.credential_refused);
+    expect(relay.connections).toBe(0);
+  }
+});
+
+test("본체 init: 자격 소켓이 둘 이상이면 고르지 않고 101이다", async () => {
+  const at = layout("idle");
+  offer(at.credentialPath);
+  const other = join(at.relayDir, randomBytes(16).toString("hex"));
+  mkdirSync(other);
+  offer(join(other, CREDENTIAL_SOCKET));
+  expect(await runBodyInit(options(at).settings)).toBe(BODY_EXIT.credential_ambiguous);
+});
+
+test("본체 init: 자격을 받은 뒤 상한 안에 중계 소켓이 없으면 104, 중계를 연 쪽이 제어 uid가 아니면 105다", async () => {
+  const missing = layout("idle");
+  offer(missing.credentialPath);
+  expect(await runBodyInit(options(missing, { timing: { pollMs: 20, relayWaitMs: 200, stopGraceMs: 1_000 } }).settings)).toBe(BODY_EXIT.relay_missing);
+  // 자격 소켓의 상대는 제어 uid로, 중계 소켓의 상대만 다른 uid로 보이게 한다.
+  const wrong = layout("idle");
+  offer(wrong.credentialPath);
+  const relay = relayServer(wrong.relayPath);
+  let calls = 0;
+  const peerOf: PeerOf = (fd) => {
+    const peer = peerOfSocket(fd);
+    return peer === null || ++calls === 1 ? peer : { ...peer, uid: ME + 1 };
+  };
+  expect(await runBodyInit(options(wrong, { peerOf }).settings)).toBe(BODY_EXIT.relay_peer);
+  expect(factsIn(relay.screen)).toBeNull();
+});
+
+test("본체 init: 자격 소켓을 기다리는 동안 멈추면 0이다", async () => {
+  const at = layout("idle");
+  const { settings, controller } = options(at);
+  const running = runBodyInit(settings);
+  await Bun.sleep(100);
+  controller.abort();
+  expect(await running).toBe(BODY_EXIT.stopped);
+});
