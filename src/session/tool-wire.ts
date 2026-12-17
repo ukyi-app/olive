@@ -1,0 +1,151 @@
+// 본체의 MCP 연결기(src/body/mcp.ts)와 제어의 도구 소켓(tool-socket.ts)이 함께 쓰는 것: 도구 목록, 도구 소켓의 틀, 도구 오류 이름.
+// 두 쪽은 다른 컨테이너의 다른 실행 파일이라 이 값을 사본 없이 이 한 파일에서 가져온다.
+//
+// 틀: 길이 4바이트(빅 엔디언) + 내용. 연결 하나에 요청 하나, 답 하나다.
+//   요청 내용 = 이름 길이 1바이트 + 도구 이름(ASCII) + 모델 인자의 JSON 바이트
+//   답 내용   = 종류 1바이트(0 결과, 1 오류) + 결과의 JSON 바이트 또는 오류 이름(ASCII)
+// 연결기가 붙어 요청을 쓰고, 제어는 요청을 다 받은 뒤에만 답을 쓰고, 답을 다 읽은 연결기가 닫는다.
+// 함정: Bun은 붙는 쪽이 연결 완료를 처리하기 전에 온 바이트를 버리고 ECONNRESET을 낼 수 있다(자격 소켓에서 본 경합). 이 차례에서는
+// 붙는 쪽이 먼저 쓰므로 답이 올 때 연결은 이미 완료됐고, 답을 쓴 쪽(제어)은 상대가 닫기를 기다리므로 쓰고 곧바로 닫는 일이 없다.
+import { TOOL_NAME, VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
+
+// 감독에 처리기가 있는 도구(src/supervisor/frontdoor/reply-tool.ts의 REQUEST_REPLY, src/supervisor/scheduler/tools.ts의 TOOL_NAMES)와
+// 그 인자 꼴. 본체 실행 파일에 감독 코드를 넣지 않으려고 따로 두고, 이름·칸이 감독 처리기와 같은지는 test/session/tool-wire.test.ts가 대조한다.
+// 인자의 세부 꼴(UUID·digest·글 길이)은 감독 처리기가 본다. 여기 스키마는 모델에게 보이는 칸 이름과 필수 여부다.
+const text = { type: "string" } as const;
+const ref = { type: "object", properties: { ref: text }, required: ["ref"], additionalProperties: false } as const;
+export const TOOLS = [
+  {
+    name: "request_reply",
+    description: "지금 처리 중인 입력에 대한 답 글을 현관에 부탁한다. 보낼 곳은 그 입력이 정한다.",
+    inputSchema: { type: "object", properties: { text }, required: ["text"], additionalProperties: false },
+  },
+  {
+    name: "start_worker",
+    description: "작업자 실행을 하나 부탁한다. 돌려받은 ref로 상태·결과를 묻는다.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        role: text,
+        task: {
+          type: "object",
+          properties: { purpose: text, brief: text, source_ref: text, input_digest: text },
+          required: ["purpose", "brief", "source_ref"],
+          additionalProperties: false,
+        },
+      },
+      required: ["role", "task"],
+      additionalProperties: false,
+    },
+  },
+  { name: "worker_status", description: "작업자 실행의 지금 단계를 묻는다.", inputSchema: ref },
+  { name: "worker_result", description: "끝난 작업자 실행의 결과를 받는다.", inputSchema: ref },
+  { name: "cancel_worker", description: "작업자 실행의 취소를 부탁한다.", inputSchema: ref },
+] as const;
+export type ToolName = (typeof TOOLS)[number]["name"];
+export const TOOL_NAMES: readonly string[] = TOOLS.map((tool) => tool.name);
+
+// 모델에게 도구 오류로 돌려주는 이름. 모델(과 사람)이 다음 행동을 가를 수 있게 원인마다 다르다.
+export const TOOL_ERRORS = [
+  // 연결기가 도구 소켓에 붙지 못했다(시작된 실행이 없거나 제어가 멈췄다).
+  "control_unavailable",
+  // 제어가 감독에 붙어 있지 않거나, 답을 기다리는 동안 그 연결이 끊겼다. 같은 호출은 다시 보내지 않는다.
+  "supervisor_unavailable",
+  // 감독의 답이 기다림 한도 안에 오지 않았다(src/session/tools.ts의 TOOL_WAIT_MS).
+  "timeout",
+  // 이 세대에 시작된 실행이 없다(아직 첫 idle 전이거나 깨짐을 보고했다).
+  "not_running",
+  // 실행기가 멈추는 중이거나 그 세대가 session_stop을 받았다.
+  "stopping",
+  "unknown_tool",
+  // 인자가 JSON 객체가 아니거나 요청 틀이 틀렸다.
+  "bad_arguments",
+  // 인자가 VALUE_MAX_BYTES를 넘는다.
+  "too_large",
+  // 답을 기다리는 호출이 상한(TOOL_CALLS_MAX)만큼 있다.
+  "busy",
+  // 감독의 답 값이 메타와 맞지 않거나 JSON이 아니다.
+  "bad_result",
+] as const;
+export type ToolError = (typeof TOOL_ERRORS)[number];
+
+export type ToolReply = { readonly kind: "result"; readonly value: Uint8Array } | { readonly kind: "error"; readonly code: ToolError };
+
+const PREFIX_BYTES = 4;
+// 틀 내용의 상한(접두 빼고). 요청은 이름 64바이트까지, 결과는 값 틀 하나의 상한까지.
+export const TOOL_REQUEST_MAX_BYTES = 1 + 64 + VALUE_MAX_BYTES;
+export const TOOL_REPLY_MAX_BYTES = 1 + VALUE_MAX_BYTES;
+
+function framed(parts: readonly Uint8Array[]): Uint8Array {
+  const size = parts.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(PREFIX_BYTES + size);
+  new DataView(out.buffer).setUint32(0, size, false);
+  let offset = PREFIX_BYTES;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+const ascii = (value: string) => new TextEncoder().encode(value);
+const decodeAscii = (bytes: Uint8Array) => (bytes.every((byte) => byte < 0x80) ? new TextDecoder().decode(bytes) : null);
+
+// 요청 틀 하나. 이름은 TOOL_NAME 꼴이어야 한다(부르는 쪽이 이미 본다).
+export function encodeToolRequest(name: string, args: Uint8Array): Uint8Array {
+  return framed([Uint8Array.of(name.length), ascii(name), args]);
+}
+
+export function decodeToolRequest(content: Uint8Array): { readonly name: string; readonly args: Uint8Array } | null {
+  const length = content[0];
+  if (length === undefined || length === 0 || content.length < 1 + length) return null;
+  const name = decodeAscii(content.subarray(1, 1 + length));
+  if (name === null || !TOOL_NAME.test(name)) return null;
+  return { name, args: content.subarray(1 + length) };
+}
+
+export function encodeToolReply(reply: ToolReply): Uint8Array {
+  return reply.kind === "result" ? framed([Uint8Array.of(0), reply.value]) : framed([Uint8Array.of(1), ascii(reply.code)]);
+}
+
+export function decodeToolReply(content: Uint8Array): ToolReply | null {
+  if (content[0] === 0) return { kind: "result", value: content.subarray(1) };
+  if (content[0] !== 1) return null;
+  const code = decodeAscii(content.subarray(1));
+  return code !== null && (TOOL_ERRORS as readonly string[]).includes(code) ? { kind: "error", code: code as ToolError } : null;
+}
+
+// 틀 하나를 모은다. 다 모이면 내용(새 배열)을, 상한을 넘으면 "too_large"를, 틀 뒤에 바이트가 더 오면 "invalid"를, 아직이면 null을 돌려준다.
+// 받은 조각은 복사하므로 조각을 0으로 채우는 것은 부른 쪽의 일이다. 버리는 바이트는 여기서 0으로 채운다.
+export class ToolFrameReader {
+  private buffer = new Uint8Array(0);
+
+  constructor(private readonly max: number) {}
+
+  push(chunk: Uint8Array): Uint8Array | "too_large" | "invalid" | null {
+    const next = new Uint8Array(this.buffer.length + chunk.length);
+    next.set(this.buffer);
+    next.set(chunk, this.buffer.length);
+    this.buffer.fill(0);
+    this.buffer = next;
+    if (next.length < PREFIX_BYTES) return null;
+    const length = new DataView(next.buffer).getUint32(0, false);
+    if (length > this.max) return this.drop("too_large");
+    if (next.length > PREFIX_BYTES + length) return this.drop("invalid");
+    if (next.length < PREFIX_BYTES + length) return null;
+    const content = next.slice(PREFIX_BYTES);
+    this.wipe();
+    return content;
+  }
+
+  // 모은 바이트를 0으로 채우고 놓는다.
+  wipe(): void {
+    this.buffer.fill(0);
+    this.buffer = new Uint8Array(0);
+  }
+
+  private drop<T>(reason: T): T {
+    this.wipe();
+    return reason;
+  }
+}

@@ -240,6 +240,11 @@ export class SessionPeer implements LinkPeer {
     this.emit(this.sealEvent(event), epoch);
   }
 
+  // 저장소에 적지 않는 세션 입출력 판의 봉투 하나를 싣는다(tools.ts의 tool_call). epoch는 emit과 같다.
+  deliverIo(action: "tool_call", body: IoBodies["tool_call"], runGeneration: number, epoch: number): void {
+    this.emit(this.sealIo(action, body, runGeneration), epoch);
+  }
+
   // 지금 맞춘 연결의 번호(없으면 null).
   epoch(): number | null {
     return this.outlet.epoch();
@@ -247,23 +252,26 @@ export class SessionPeer implements LinkPeer {
 
   // 판이 다른 봉투도 모양은 같다(머리·서명·본문). 연결은 판과 무관하게 봉투를 정규 직렬화해 싣는다.
   private sealEvent(event: SessionEvent): Envelope {
-    if (event.action === "receipt_input") {
-      return sealSessionEnvelope(
-        {
-          sender: this.name,
-          recipient: "supervisor",
-          action: "receipt_input",
-          request_id: randomUUID(),
-          stop_generation: this.options.store.base.stopGeneration() ?? 0,
-          run_generation: event.run_generation,
-          issued_at: this.options.now(),
-          nonce: randomBytes(16).toString("hex"),
-          body: event.body as unknown as IoBodies["receipt_input"],
-        },
-        this.options.signingKey,
-      ) as unknown as Envelope;
-    }
+    if (event.action === "receipt_input") return this.sealIo("receipt_input", event.body as unknown as IoBodies["receipt_input"], event.run_generation);
     return this.seal(event.action, event.body as Bodies[typeof event.action], event.run_generation);
+  }
+
+  // 세션 입출력 판의 봉투(실행기가 보내는 둘: receipt_input, tool_call). tool_call은 저장소에 적지 않고 이 봉투만 싣는다(tools.ts).
+  sealIo<A extends "receipt_input" | "tool_call">(action: A, body: IoBodies[A], runGeneration: number): Envelope {
+    return sealSessionEnvelope(
+      {
+        sender: this.name,
+        recipient: "supervisor",
+        action,
+        request_id: randomUUID(),
+        stop_generation: this.options.store.base.stopGeneration() ?? 0,
+        run_generation: runGeneration,
+        issued_at: this.options.now(),
+        nonce: randomBytes(16).toString("hex"),
+        body,
+      },
+      this.options.signingKey,
+    ) as unknown as Envelope;
   }
 
   private seal<A extends Action>(action: A, body: Bodies[A], runGeneration: number): Envelope {

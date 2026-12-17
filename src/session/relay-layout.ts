@@ -8,6 +8,12 @@
 export const RUN_NAME = /^[0-9a-f]{32}$/;
 export const CREDENTIAL_SOCKET = "credential.sock";
 export const RELAY_SOCKET = "relay.sock";
+// <중계 폴더>/<실행 이름>/tool.sock: 도구 소켓(제어가 시작된 실행 동안 듣고, 본체의 MCP 연결기가 도구 호출마다 붙는다).
+export const TOOL_SOCKET = "tool.sock";
+
+// 본체 컨테이너에 중계 폴더가 붙는 고정 경로. 본체의 MCP 연결기는 Claude가 인자·환경 없이 띄우므로(config/claude/managed-mcp.json)
+// 이 값으로 중계 폴더를 찾는다. 본체 init의 중계 폴더 인자도 이 값이어야 한다(이미지·차트가 넘긴다).
+export const BODY_RELAY_DIR = "/run/olive/relay";
 
 // 중계의 한 쪽이 상대에게 아직 쓰지 못한 바이트의 상한. 넘으면 상대가 읽지 않는 것으로 보고 중계를 닫는다(두 쪽 같은 값).
 export const RELAY_PENDING_MAX = 8 * 1024 * 1024;

@@ -276,6 +276,12 @@ export class SessionStore {
     return input === undefined ? undefined : { ...input };
   }
 
+  // 그 실행에 마지막으로 넣었거나 넣으려 한 입력의 input_job_id(tool_call의 처리 중 입력). 없으면 null이다.
+  latestInput(runId: string): string | null {
+    const inputs = this.doc.inputs.filter((i) => i.run_id === runId);
+    return inputs.at(-1)?.input_job_id ?? null;
+  }
+
   // 그 전달(input_id)에 낸 영수증.
   inputReceipt(inputId: string): SessionEvent | undefined {
     const event = this.doc.outbox.find((e) => e.action === "receipt_input" && e.body.input_id === inputId);

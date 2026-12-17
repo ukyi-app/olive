@@ -5,9 +5,11 @@
 // 가짜 hc·가짜 본체는 fake-body.ts. 남은 자식은 띄운 pid의 /proc 시작 시각으로만 본다(시험이 그 pid에 신호를 보내지 않는다).
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { RELAY_SOCKET } from "../../src/session/relay-layout.ts";
+import { RELAY_SOCKET, TOOL_SOCKET } from "../../src/session/relay-layout.ts";
+import { callTool } from "../../src/body/socket.ts";
+import { encodeToolRequest } from "../../src/session/tool-wire.ts";
 import { type BodyProcessOptions, createBodyProcessPort, CREDENTIAL_SOCKET, firstIdle, HC_CONNECT, HC_GET, sendOutcome } from "../../src/session/body-port.ts";
 import { type PeerCredentials, peerOfSocket } from "../../src/session/credential-socket.ts";
 import type { BodyLaunch } from "../../src/session/start.ts";
@@ -248,6 +250,39 @@ test("본체 포트: SIGTERM을 무시하는 core는 유예 뒤 SIGKILL로 끝�
   expect(gone(core)).toBe(true);
   await until(() => relayGone(relayPid, relayStart));
   await body.exited;
+});
+
+test("본체 포트 도구 소켓: 처리기를 걸었으면 started 뒤 지금 실행 폴더에만 tool.sock을 듣고(앞 실행의 것은 지움), 멈추면 닫고 지운다", async () => {
+  const h = harness();
+  const calls: string[] = [];
+  h.port.attachTools!(async (name, args) => {
+    calls.push(`${name} ${new TextDecoder().decode(args)}`);
+    return { kind: "result", value: new TextEncoder().encode('{"ok":true}') };
+  });
+  // 앞 세대가 지우지 못하고 남긴 도구 소켓 자리.
+  const stale = join(h.relayDir, "f".repeat(32));
+  mkdirSync(stale, { recursive: true });
+  writeFileSync(join(stale, TOOL_SOCKET), "");
+  h.body();
+  expect(await h.launch()).toEqual({ kind: "started" });
+  const tools = readdirSync(h.relayDir).filter((d) => existsSync(join(h.relayDir, d, TOOL_SOCKET)));
+  expect(tools).toHaveLength(1);
+  const path = join(h.relayDir, tools[0]!, TOOL_SOCKET);
+  expect(statSync(path).isSocket()).toBe(true);
+  expect(statSync(path).mode & 0o777).toBe(0o606);
+  const reply = await callTool(path, encodeToolRequest("worker_status", new TextEncoder().encode('{"ref":"r"}')));
+  expect(reply.kind === "result" && new TextDecoder().decode(reply.value)).toBe('{"ok":true}');
+  expect(calls).toEqual(['worker_status {"ref":"r"}']);
+  await h.port.stop();
+  expect(existsSync(path)).toBe(false);
+  expect(await callTool(path, encodeToolRequest("worker_status", new TextEncoder().encode("{}")))).toEqual({ kind: "error", code: "control_unavailable" });
+});
+
+test("본체 포트 도구 소켓: 처리기가 없으면 started여도 tool.sock을 열지 않는다", async () => {
+  const h = harness();
+  h.body();
+  expect(await h.launch()).toEqual({ kind: "started" });
+  expect(readdirSync(h.relayDir).filter((d) => existsSync(join(h.relayDir, d, TOOL_SOCKET)))).toEqual([]);
 });
 
 test("첫 idle 판정: 보고가 있고 최상위와 하위 기록이 모두 idle일 때만 참이다", () => {
