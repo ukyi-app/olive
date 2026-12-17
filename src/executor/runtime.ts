@@ -2,7 +2,7 @@
 // 실제 파일·시계·타이머·소켓을 ExecutorDeps로 넘긴다. 시험은 같은 자리에 가짜를 넣는다.
 //
 // 기동 순서(감독 소켓 start 전의 단계가 실패하면 감독에 붙기 전에 EXECUTOR_EXIT의 정한 코드로 끝난다):
-//   재료(프로필·서명 키·감독 공개 키·TLS 파일) → 저장소 열기 → WorkerExecutor(기동 대조) → [회복 요청이 있으면 회복 대조]
+//   재료(프로필·서명 키·감독 공개 키·TLS 파일) → 저장소 열기(연 직후 저장소 ID 줄 storageIdLine) → WorkerExecutor(기동 대조) → [회복 요청이 있으면 회복 대조]
 //   → 대리 소켓 듣기 → 대리 hello 기다림 → recover → ExecutorLink 하나 → TLS 클라이언트 → 감독 소켓 하나 start → link.tick·worker.tick 주기
 //
 // 회복(D-104): 감독 소켓 start 뒤(첫 TLS 연결 성공 전 포함) 원격이 잠기면(실행 중 끊김, 두 번째 연결, 계약 밖의 말) 저장소에 회복 요청(그때 읽은 세대 표식, 끝을 맺지 못한
@@ -221,6 +221,12 @@ export const REVISION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 // 감독 공개 키 파일은 공개 형식 PEM(SubjectPublicKeyInfo) 한 덩이만 받는다. createPublicKey는 개인 키나 인증서에서도
 // 공개 부분을 꺼내므로, 그 꼴로 잘못 넣은 파일도 기동하게 된다.
 export const PUBLIC_KEY_PEM = /^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----\r?\n?$/;
+
+// 기동 기록의 저장소 ID 줄(감독 기록과 같은 `<사건> <칸>=<값>` 꼴). 칸 이름 storage는 등록표 줄의 칸(registry.ts의 ROW_FIELDS)과 같다.
+// 운영자가 kubectl logs로 이 값을 읽어 등록표에 넣으므로, 두 실행기 조립이 저장소를 연 직후 감독에 붙기 전에 이 줄 하나를 남긴다.
+// 등록표에 없어 감독이 거절하는 실행기도 이 줄은 남긴다. 저장소를 열지 못하면 남기지 않는다(그때는 기동 단계 store의 실패다).
+// 저장소 ID는 비밀이 아니다: 실행기 주체 이름의 마지막 칸이라 감독에 보내는 모든 봉투의 sender에 실린다(store.ts 머리 주석).
+export const storageIdLine = (storageId: string) => `store_opened storage=${storageId}`;
 
 // worker가 원격에 넘기는 실행마다의 출력 상한(start의 output_bytes). 프로필 검사(LINK_PROBE)도 이 값으로 start를 인코딩한다.
 // 링크가 받는 최댓값(OUTPUT_MAX_BYTES, 6자리)으로 재면 실제 start(5자리)에는 실리는 경계 프로필을 거절한다.
@@ -583,6 +589,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
   } catch (error) {
     return fail("store", EXECUTOR_EXIT.store, error);
   }
+  deps.log(storageIdLine(store.storageId));
   if (stop?.aborted) return stopped("store");
 
   let link: ExecutorLink | undefined;

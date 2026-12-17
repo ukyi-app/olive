@@ -5,6 +5,8 @@
 // 같은 저장소 폴더로 조립을 여러 번 돌리며 세대 표식(init이 쓰는 파일)을 바꾸거나 그대로 둔다.
 import { afterEach, expect, test } from "bun:test";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type * as tls from "node:tls";
 import { type Envelope, parsePrincipal, verifyEnvelope } from "../../src/contract/v1/index.ts";
 import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
@@ -82,9 +84,11 @@ const frame = (value: unknown) => {
   return made.frame;
 };
 
-// 감독 흉내에 붙은 세션 실행기. hangUp이면 감독 흉내가 받은 연결을 곧바로 끊는다. 타이머는 시험이 부를 때만 돈다(가짜 시계).
+// 감독 흉내에 붙은 세션 실행기. hangUp이면 감독 흉내가 받은 연결을 곧바로 끊는다. refuse면 첫 봉투를 받은 뒤 끊는다: 등록표에 없는
+// 실행기의 맞춤 요청을 감독 검증이 unknown_sender로 거절하고 그 연결을 닫는 것(transport/connections.ts의 close)과 실행기가 보는 끝이 같다.
+// 타이머는 시험이 부를 때만 돈다(가짜 시계).
 // dir·marker를 주지 않으면 규칙 확인을 마친 새 저장소다. 기동이 붙기 전에 끝나면(94·71 등) started.ok가 false다.
-async function launch(options: { hangUp?: boolean; dir?: string; marker?: string } = {}) {
+async function launch(options: { hangUp?: boolean; refuse?: boolean; dir?: string; marker?: string } = {}) {
   const prepared = options.dir === undefined ? await preparedStore() : { dir: options.dir, marker: options.marker! };
   const supervisorLeaf = pki.supervisor();
   const peers: Peer[] = [];
@@ -98,6 +102,7 @@ async function launch(options: { hangUp?: boolean; dir?: string; marker?: string
       const peer: Peer = { socket: c.socket, got: [] };
       c.socket.on("data", (chunk: Uint8Array) => {
         for (const e of decoder.push(chunk).envelopes) peer.got.push(e.value as Envelope);
+        if (options.refuse && peer.got.length > 0) c.socket.destroy();
       });
       peers.push(peer);
       if (options.hangUp) c.socket.destroy();
@@ -133,7 +138,7 @@ async function launch(options: { hangUp?: boolean; dir?: string; marker?: string
   return { started, server, peers, timers, logs, settings, dir: prepared.dir, marker: prepared.marker, store: () => store! };
 }
 
-async function boot(options: { hangUp?: boolean; dir?: string; marker?: string } = {}) {
+async function boot(options: { hangUp?: boolean; refuse?: boolean; dir?: string; marker?: string } = {}) {
   const r = await launch(options);
   if (!r.started.ok) throw new Error(r.started.reason);
   const running: RunningSession = r.started.running;
@@ -178,6 +183,22 @@ test("세션 실행기: 감독에 먼저 붙어 맞춤 요청과 인사를 execu
   const forged = await verifyEnvelope(hello, context(generateKeyPairSync("ed25519").publicKey));
   expect(forged.ok).toBe(false);
   expect(r.running.link.live()).toBe(true);
+});
+
+// 운영자가 kubectl logs로 읽어 등록표 줄의 storage 칸에 넣는 기동 기록 줄(README "저장소 ID 기록 줄"). 등록표에 넣기 전의 실행기는
+// 감독이 거절하므로, 거절이 되풀이되어도 줄은 감독에 붙기 전에 한 번만 나와야 한다. 기대 값은 저장소 폴더의 storage-id 파일에서 읽는다.
+test("세션 실행기: 등록표에 없어 감독이 맞춤 요청마다 연결을 닫아도 store_opened storage=<저장소 ID>가 감독 소켓 기록보다 먼저 한 번만 나온다", async () => {
+  const r = await boot({ refuse: true });
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await until(() => r.peers.length === attempt && r.peers[attempt - 1]!.socket.destroyed && retries(r.logs).length === attempt);
+    r.timers.findLast((t) => !t.done && t.ms === retries(r.logs)[attempt - 1])!.fire();
+  }
+  await until(() => r.peers.length === 4);
+  expect(r.peers.every((peer) => peer.got.length > 0 && peer.got[0]!.header.action === "stop_sync_request")).toBe(true);
+  const id = readFileSync(join(r.dir, "storage-id"), "utf8").trim();
+  expect(r.logs.filter((line) => line.includes("store_opened"))).toEqual([`store_opened storage=${id}`]);
+  expect(r.logs.indexOf(`store_opened storage=${id}`)).toBeLessThan(r.logs.findIndex((line) => line.startsWith("감독 소켓:")));
+  expect(parsePrincipal(r.peers[0]!.got[0]!.header.sender)).toEqual({ kind: "session_executor", instance: "session", storage: id });
 });
 
 test("세션 실행기: 맞추기 전에 끊기면 다시 붙기 간격이 1초에서 두 배씩 자라 15초에서 멈추고, 간격마다 다시 붙는다(가짜 시계)", async () => {

@@ -2,7 +2,7 @@
 // 바꾸고 실제 파일·시계·타이머·소켓을 SessionDeps로 넘긴다. 시험은 같은 자리에 가짜를 넣는다.
 //
 // 기동 순서(감독 소켓 start 전의 단계가 실패하면 감독에 붙기 전에 SESSION_EXIT의 코드로 끝난다):
-//   재료(서명 키·감독 공개 키·TLS 파일, 82) → 저장소 열기(83) → 세대 판단(표식 70, 재시작 94, 적지 못함 83, src/session/generation.ts)
+//   재료(서명 키·감독 공개 키·TLS 파일, 82) → 저장소 열기(83, 연 직후 저장소 ID 줄 storageIdLine) → 세대 판단(표식 70, 재시작 94, 적지 못함 83, src/session/generation.ts)
 //   → 앞 세대 폴더 지우기(본체 포트에 sweep이 있고 지금 세대에 접수한 실행이 없을 때, 실패 72, src/session/sweep.ts) → SessionPeer → 접수만 된 실행의 깨짐 보고(본체 포트가 있을 때, 적지 못함 83) → ExecutorLink 하나 → TLS 클라이언트(88) → 감독 소켓 하나 start(88) → link.tick 주기
 //
 // - 세대 판단이 rule_missing이면 붙어서 그 보고를 보내고, 감독의 ack를 받으면 71로 끝난다(재시작 규칙이 없는 파드는 자격을 받지 않는다).
@@ -20,7 +20,7 @@
 // - 끝낼 때 소켓 stop()을 상한(stopWaitMs) 안에서 기다린 뒤 TLS 클라이언트를 닫는다.
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { ExecutorLink } from "../executor/link.ts";
-import { EXECUTOR_EXIT, PUBLIC_KEY_PEM } from "../executor/runtime.ts";
+import { EXECUTOR_EXIT, PUBLIC_KEY_PEM, storageIdLine } from "../executor/runtime.ts";
 import { createCredentialInbox } from "../executor/credential-inbox.ts";
 import { createExecutorSocket, type ExecutorSocket, type SocketEvent } from "../executor/socket.ts";
 import { GENERATION_MARKER } from "../executor/store.ts";
@@ -175,6 +175,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
   } catch (error) {
     return fail("store", SESSION_EXIT.store, error);
   }
+  deps.log(storageIdLine(store.storageId));
   if (stop?.aborted) return stopped("store");
 
   step("generation");
