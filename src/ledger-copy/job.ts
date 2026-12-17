@@ -1,22 +1,21 @@
-// 장부 사본 작업 한 바퀴(D-266): 감독에 붙어 사본을 받고 대조한 뒤 올리기에 넘긴다. 진입점은 src/main/ledger-copy.ts다.
-// 환경·파일·시계·작업 폴더·올리기는 포트로 받는다. 결과는 종료 코드와 기록 한 줄이고, 기록에는 식별·크기·해시·사유만 싣는다
-// (사본의 바이트, 작업 폴더 경로, 자격 값은 싣지 않는다).
-//
-// 함정: 올리기(R2, D-267)는 다음 조각이다. upload가 null이면 받고 대조한 사본을 지우고 upload_unavailable(115)로 끝난다.
-// 0으로 끝내지 않는 까닭: 차트를 켰을 때 사본이 R2에 없는데 작업이 성공으로 보이면 안 된다.
+// 장부 사본 작업 한 바퀴(D-266): 감독에 붙어 사본을 받고 대조한 뒤 R2에 올려 되읽어 대조하고, 그 뒤에 보관 기간이 지난 사본을 지운다.
+// 진입점은 src/main/ledger-copy.ts다. 환경·파일·시계·작업 폴더·R2 포트는 포트로 받는다. 결과는 종료 코드와 기록 한 줄이고,
+// 기록에는 식별·크기·해시·객체 이름·사유·수만 싣는다(사본의 바이트, 작업 폴더 경로, 자격 값, R2 endpoint는 싣지 않는다).
 import { isIP } from "node:net";
 import { join } from "node:path";
 import { createTlsClient, TlsConnectError } from "../transport/tls-client.ts";
 import { TlsMaterialError } from "../transport/tls-policy.ts";
 import { type FetchFailure, fetchSnapshot } from "./fetch.ts";
-import type { CopyHeader } from "./wire.ts";
+import { DAY_MS } from "./objects.ts";
+import { type ObjectStore, type R2Config, R2_FILES, r2ConfigOf } from "./store.ts";
+import { pruneCopies, uploadCopy } from "./upload.ts";
 
 // 0 밖의 코드는 다른 진입점의 표와 겹치지 않는다(test/ledger-copy/copy.test.ts). 차트의 실패 Job에서 코드로 원인을 가른다.
 export const LEDGER_COPY_EXIT = {
   ok: 0,
   // 환경이 없거나 꼴이 틀렸다. 감독에 붙기 전이다.
   settings: 110,
-  // 인증서·키·신뢰 묶음을 읽지 못했거나 판정에서 떨어졌다.
+  // 인증서·키·신뢰 묶음·R2 자격 파일을 읽지 못했거나 판정·꼴에서 떨어졌다. 감독에 붙기 전이다.
   material: 111,
   // 감독에 붙지 못했다(꺼짐, 주소, 감독 인증서 판정). 감독이 꺼진 동안은 새 사본이 없다(D-266의 "건너뜀").
   unreachable: 112,
@@ -24,14 +23,31 @@ export const LEDGER_COPY_EXIT = {
   refused: 113,
   // 머리·바이트 수·해시·SQLite 대조가 맞지 않았거나 작업 폴더에 쓰지 못했다.
   transfer: 114,
-  // 사본은 받았지만 올리지 못했다(올리기 조각 없음 포함).
+  // 사본은 받았지만 R2에 올려 대조하지 못했다. 기록의 step·reason·cleanup이 어디서 왜인지와 이번 키를 지웠는지다.
   upload: 115,
+  // 올려 대조했지만(새 사본은 R2에 있다) 보관 기간이 지난 사본의 목록·지우기가 실패했다.
+  prune: 116,
 } as const;
 
-export const LEDGER_COPY_ENV = ["OLIVE_SUPERVISOR_ADDR", "OLIVE_SUPERVISOR_SERVER_NAME", "OLIVE_SUPERVISOR_URI", "OLIVE_TLS_DIR", "OLIVE_TRUST_DIR"] as const;
+export const LEDGER_COPY_ENV = [
+  "OLIVE_SUPERVISOR_ADDR",
+  "OLIVE_SUPERVISOR_SERVER_NAME",
+  "OLIVE_SUPERVISOR_URI",
+  "OLIVE_TLS_DIR",
+  "OLIVE_TRUST_DIR",
+  "OLIVE_LEDGER_COPY_R2_DIR",
+  "OLIVE_LEDGER_COPY_BUCKET",
+  "OLIVE_LEDGER_COPY_RETENTION_DAYS",
+] as const;
 
 // 감독의 기한(transport/ledger-copy-socket.ts의 DEFAULT_TRANSFER_WAIT_MS 600초)보다 조금 길게 둔다. 감독이 먼저 끊으면 transfer로 갈린다.
 const FETCH_WAIT_MS = 660_000;
+// 받은 뒤 올리기·되읽기·목록·지우기 전체의 기한. 받기 기한과 더해(1560초) 차트 CronJob의 activeDeadlineSeconds 1800보다 짧아,
+// 파드가 끊기기 전에 기록 한 줄과 종료 코드가 남는다.
+const R2_WAIT_MS = 900_000;
+
+// S3 버킷 이름 꼴(소문자·숫자·하이픈, 3~63자).
+const BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 
 export interface JobSettings {
   readonly address: string;
@@ -39,6 +55,11 @@ export interface JobSettings {
   readonly serverName: string;
   readonly supervisorUri: string;
   readonly files: { readonly certificate: string; readonly privateKey: string; readonly trustBundle: string };
+  readonly r2: {
+    readonly files: { readonly accessKeyId: string; readonly secretAccessKey: string; readonly endpoint: string };
+    readonly bucket: string;
+    readonly retentionMs: number;
+  };
 }
 
 export type JobEnv = { readonly ok: true; readonly settings: JobSettings } | { readonly ok: false; readonly name: string; readonly problem: "missing" | "invalid" };
@@ -50,7 +71,11 @@ export function jobSettingsFromEnv(env: Readonly<Record<string, string | undefin
   const match = /^([^:]+):(\d{1,5})$/.exec(env.OLIVE_SUPERVISOR_ADDR!);
   const port = match ? Number(match[2]) : 0;
   if (!match || isIP(match[1]!) !== 4 || port < 1 || port > 65_535) return invalid("OLIVE_SUPERVISOR_ADDR");
-  for (const name of ["OLIVE_TLS_DIR", "OLIVE_TRUST_DIR"] as const) if (!env[name]!.startsWith("/")) return invalid(name);
+  for (const name of ["OLIVE_TLS_DIR", "OLIVE_TRUST_DIR", "OLIVE_LEDGER_COPY_R2_DIR"] as const) if (!env[name]!.startsWith("/")) return invalid(name);
+  if (!BUCKET.test(env.OLIVE_LEDGER_COPY_BUCKET!)) return invalid("OLIVE_LEDGER_COPY_BUCKET");
+  // 차트는 14(D-204)를 준다. 0이면 새 사본 말고 모두 지우게 되어 받지 않는다.
+  if (!/^[1-9]\d{0,3}$/.test(env.OLIVE_LEDGER_COPY_RETENTION_DAYS!)) return invalid("OLIVE_LEDGER_COPY_RETENTION_DAYS");
+  const r2Dir = env.OLIVE_LEDGER_COPY_R2_DIR!;
   return {
     ok: true,
     settings: {
@@ -63,11 +88,18 @@ export function jobSettingsFromEnv(env: Readonly<Record<string, string | undefin
         privateKey: join(env.OLIVE_TLS_DIR!, "tls.key"),
         trustBundle: join(env.OLIVE_TRUST_DIR!, "ca-bundle.pem"),
       },
+      r2: {
+        files: {
+          accessKeyId: join(r2Dir, R2_FILES.accessKeyId),
+          secretAccessKey: join(r2Dir, R2_FILES.secretAccessKey),
+          endpoint: join(r2Dir, R2_FILES.endpoint),
+        },
+        bucket: env.OLIVE_LEDGER_COPY_BUCKET!,
+        retentionMs: Number(env.OLIVE_LEDGER_COPY_RETENTION_DAYS) * DAY_MS,
+      },
     },
   };
 }
-
-export type UploadResult = { readonly ok: true } | { readonly ok: false; readonly detail: string };
 
 export interface JobDeps {
   readonly readText: (path: string) => Promise<string>;
@@ -76,7 +108,9 @@ export interface JobDeps {
   // 이 작업만 쓰는 빈 폴더를 만들고, 끝에 그 폴더를 (안의 사본과 함께) 지운다.
   readonly makeWorkDir: () => string;
   readonly removeWorkDir: (dir: string) => void;
-  readonly upload: ((path: string, header: CopyHeader) => Promise<UploadResult>) | null;
+  // 작업 폴더의 사본을 올리기 직전에 다시 읽는다.
+  readonly readBytes: (path: string) => Promise<Uint8Array>;
+  readonly openStore: (config: R2Config) => ObjectStore;
 }
 
 export type JobLine = Readonly<Record<string, string | number>>;
@@ -97,6 +131,22 @@ export async function runCopyJob(settings: JobSettings, deps: JobDeps): Promise<
     };
   } catch {
     return out(LEDGER_COPY_EXIT.material, { result: "material", reason: "unreadable" });
+  }
+  // R2 자격은 감독에 붙기 전에 읽는다. 사본을 뜨는 동안 감독 쓰기가 막히므로, 올리지 못할 실행은 감독에 닿지 않는다.
+  const r2Files = settings.r2.files;
+  let r2Values: { accessKeyId: string; secretAccessKey: string; endpoint: string };
+  try {
+    r2Values = { accessKeyId: await deps.readText(r2Files.accessKeyId), secretAccessKey: await deps.readText(r2Files.secretAccessKey), endpoint: await deps.readText(r2Files.endpoint) };
+  } catch {
+    return out(LEDGER_COPY_EXIT.material, { result: "material", reason: "r2_unreadable" });
+  }
+  const r2Config = r2ConfigOf(r2Values, settings.r2.bucket);
+  let store: ObjectStore;
+  try {
+    if (r2Config === null) throw new Error("r2_invalid");
+    store = deps.openStore(r2Config);
+  } catch {
+    return out(LEDGER_COPY_EXIT.material, { result: "material", reason: "r2_invalid" });
   }
   let client: ReturnType<typeof createTlsClient>;
   try {
@@ -124,10 +174,19 @@ export async function runCopyJob(settings: JobSettings, deps: JobDeps): Promise<
     const fetched = await fetchSnapshot({ socket, dir, setTimer: deps.setTimer, waitMs: FETCH_WAIT_MS });
     if (!fetched.ok) return failed(fetched.failure);
     const { snapshotId, bytes, sha256 } = fetched.header;
-    if (deps.upload === null) return out(LEDGER_COPY_EXIT.upload, { result: "upload", reason: "upload_unavailable", snapshotId, bytes, sha256 });
-    const uploaded = await deps.upload(fetched.path, fetched.header);
-    if (!uploaded.ok) return out(LEDGER_COPY_EXIT.upload, { result: "upload", reason: "upload_failed", detail: uploaded.detail, snapshotId, bytes, sha256 });
-    return out(LEDGER_COPY_EXIT.ok, { result: "ok", snapshotId, bytes, sha256 });
+    const r2 = { store, readBytes: deps.readBytes, now: deps.now, setTimer: deps.setTimer };
+    const deadlineAt = deps.now() + R2_WAIT_MS;
+    const uploaded = await uploadCopy(r2, fetched.path, fetched.header, deadlineAt);
+    if (!uploaded.ok) {
+      const { step, reason, cleanup } = uploaded;
+      return out(LEDGER_COPY_EXIT.upload, { result: "upload", step, reason, cleanup, snapshotId, bytes, sha256 });
+    }
+    const object = uploaded.keys.copy;
+    const pruned = await pruneCopies(r2, uploaded.keys, settings.r2.retentionMs, deadlineAt);
+    if (!pruned.ok) {
+      return out(LEDGER_COPY_EXIT.prune, { result: "prune", step: pruned.step, reason: pruned.reason, deleted: pruned.deleted, failed: pruned.failed, object, snapshotId, bytes, sha256 });
+    }
+    return out(LEDGER_COPY_EXIT.ok, { result: "ok", object, deleted: pruned.deleted, kept: pruned.kept, snapshotId, bytes, sha256 });
   } finally {
     client.close();
     deps.removeWorkDir(dir);
