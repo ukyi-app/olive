@@ -5,10 +5,14 @@ test("repo: CODEOWNERS는 `* @ukkiee` 한 줄이다(줄을 더하면 homelab 자
   expect(await readText(".github/CODEOWNERS")).toBe("* @ukkiee\n");
 });
 
-test("repo: build.yaml은 공용 빌드를 SHA가 아닌 app-build 태그 ref로 부른다", async () => {
+// olive 이미지와 본체 이미지가 공용 빌드를 한 번씩 부른다. 태그가 갈리면 두 이미지가 다른 빌드 규칙으로 나온다.
+test("repo: build.yaml의 두 job은 공용 빌드를 SHA가 아닌 같은 app-build 태그 ref로 부른다", async () => {
   const uses = [...(await readText(".github/workflows/build.yaml")).matchAll(/^\s*uses:\s*(\S+)/gm)].map((m) => m[1]);
-  expect(uses).toHaveLength(1);
-  expect(uses[0]).toMatch(/^ukyi-app\/homelab\/\.github\/workflows\/app-build\.yaml@app-build-v\d+\.\d+\.\d+$/);
+  expect(uses).toHaveLength(2);
+  for (const ref of uses) {
+    expect(ref).toMatch(/^ukyi-app\/homelab\/\.github\/workflows\/app-build\.yaml@app-build-v\d+\.\d+\.\d+$/);
+  }
+  expect(new Set(uses).size).toBe(1);
 });
 
 test("repo: Renovate는 자동 병합을 끄고 이미지를 digest로 고정한다", async () => {
