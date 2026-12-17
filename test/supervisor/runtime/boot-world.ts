@@ -19,6 +19,7 @@ import { assignAndStartTick } from "../../../src/supervisor/dispatch/assign-loop
 import { lifeTick } from "../../../src/supervisor/dispatch/life-loop.ts";
 import { linkLossTick } from "../../../src/supervisor/dispatch/link-loss.ts";
 import { resendTick } from "../../../src/supervisor/dispatch/resend.ts";
+import { createSessionInput } from "../../../src/supervisor/dispatch/session-input.ts";
 import { sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { resultCheckTick } from "../../../src/supervisor/dispatch/result-check.ts";
 import { unreceivedTick } from "../../../src/supervisor/dispatch/unreceived.ts";
@@ -150,6 +151,9 @@ export interface Captured {
   beatPorts?: Partial<Record<"linkLoss" | "resultCheck" | "life" | "resend" | "unreceived" | "assign" | "session", { readonly beatValid?: () => boolean }>>;
   // 세션 박자를 부른 횟수. 세션 대상이 없는 설정(이 세계의 기본)에서는 0이어야 한다.
   sessionCalls?: number;
+  // 세션 입력 송신기를 만든 횟수와 그 tick을 부른 횟수. 세션 정책이나 실제 현관이 없으면 둘 다 0이어야 한다.
+  sessionInputs?: number;
+  sessionInputTicks?: number;
   pumps: number;
   delivers: number;
   // 실제 현관의 처리기·권위 값·수신·링크(만든 차례대로).
@@ -257,6 +261,17 @@ export function capturingMakers(captured: Captured, trace: Trace, over: Partial<
       const value = createFrontDoorLink(deps);
       (captured.frontLinks ??= []).push({ value, deps });
       return value;
+    },
+    sessionInput: (ports) => {
+      captured.sessionInputs = (captured.sessionInputs ?? 0) + 1;
+      const real = createSessionInput(ports);
+      return {
+        tick: (policy) => {
+          captured.sessionInputTicks = (captured.sessionInputTicks ?? 0) + 1;
+          return real.tick(policy);
+        },
+        onReceipt: (connection, verified) => real.onReceipt(connection, verified),
+      };
     },
     ...over,
   };

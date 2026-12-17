@@ -665,7 +665,11 @@ const SOURCE_NAMES = /\b(?:fetchSourcePiece|createSourceReader)\b/;
 const ALLOWED_SOURCE_REFERENCES: Readonly<Record<string, readonly string[]>> = {
   "src/supervisor/frontdoor/link.ts": ["fetchSourcePiece(asked: SourceFetch, options?: SourceFetchOptions): Promise<SourcePieceOutcome>;", "async fetchSourcePiece(asked, options = {}) {"],
   "src/supervisor/frontdoor/sources.ts": ["export function createSourceReader(deps: SourceReaderDeps): SourceReader {", "outcome = await link.fetchSourcePiece(asked, { waitMs, signal });"],
-  "src/supervisor/runtime/boot.ts": ["fetchSourcePiece: (asked, options) => link.fetchSourcePiece(asked, options),"],
+  "src/supervisor/runtime/boot.ts": [
+    "fetchSourcePiece: (asked, options) => link.fetchSourcePiece(asked, options),",
+    'import { createSourceReader } from "../frontdoor/sources.ts";',
+    "source: createSourceReader({",
+  ],
 };
 
 function strayReferences(file: string, text: string): string[] {
@@ -703,7 +707,7 @@ test("검사기: 허용된 자리 밖의 값 참조는 별칭·구조 분해·�
   expect(strayReferences("src/supervisor/runtime/boot.ts", `${wrapper}\n${wrapper}`)).toHaveLength(1);
 });
 
-test("운영 호출처가 없다: src에서 요청기를 import하거나 만드는 곳이 없고, fetchSourcePiece는 링크·조립의 감싸기·요청기에서만 부른다. 기동·복원·입력 접수는 원문을 묻지 않는다", async () => {
+test("운영 호출처는 조립의 세션 입력 송신기 하나다: src에서 요청기를 import하고 만드는 곳은 boot.ts 한 자리이고, fetchSourcePiece는 링크·조립의 감싸기·요청기에서만 부른다. 기동·복원·입력 접수는 원문을 묻지 않는다", async () => {
   const sources = await list("src/**/*.ts");
   const importers: string[] = [];
   const stray: string[] = [];
@@ -714,7 +718,7 @@ test("운영 호출처가 없다: src에서 요청기를 import하거나 만드�
     if (file !== "src/supervisor/frontdoor/sources.ts" && (/["'`][^"'`]*frontdoor\/sources(?:\.ts)?["'`]/.test(text) || sameFolder)) importers.push(file);
     stray.push(...strayReferences(file, text));
   }
-  expect(importers).toEqual([]);
+  expect(importers).toEqual(["src/supervisor/runtime/boot.ts"]);
   expect(stray).toEqual([]);
   const boot = await readText("src/supervisor/runtime/boot.ts");
   expect(boot.match(/\.fetchSourcePiece\(/g)).toHaveLength(1);

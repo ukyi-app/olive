@@ -596,4 +596,27 @@ describe("세션 박자 조립", () => {
     expect(w.events.filter((e) => e.event === "session_beat")).toEqual([]);
     await running.stop();
   });
+
+  // 세션 입력 보내기·받기도 같은 조건이다: 정책이 null이면 송신기를 만들지 않고, 서버에 세션 대상을 넘기지 않아 모든 연결이 봉투만 받는다.
+  test("세션 대상이 없으면 세션 입력 송신기를 만들지 않고 tick도 0번이며, 서버에 sessionTargets를 넘기지 않는다", async () => {
+    const w = world();
+    const running = await started(w);
+    await untilOpen(w);
+    for (let i = 0; i < 5; i += 1) await w.time.advance(w.settings.timing.beatEveryMs);
+    expect(w.captured.sessionInputs ?? 0).toBe(0);
+    expect(w.captured.sessionInputTicks ?? 0).toBe(0);
+    expect(w.fake.options!.sessionTargets).toBeUndefined();
+    expect(w.events.filter((e) => e.event === "session_input" || e.event === "session_receipt" || e.event === "session_io_unhandled")).toEqual([]);
+    await running.stop();
+  });
+
+  test("세션 입력 송신기를 만드는 자리는 조립에 하나이고 세션 정책과 실제 현관이 함께 있을 때만이다", async () => {
+    const boot = (await readText("src/supervisor/runtime/boot.ts"))
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("//"))
+      .join("\n");
+    expect(boot.match(/\bmake\.sessionInput\(/g)).toHaveLength(1);
+    expect(boot).toContain("if (sessionPolicy !== null && liveFront !== null) {");
+    expect(boot.match(/\.tick\(\{ executorId \}\)/g)).toHaveLength(1);
+  });
 });
