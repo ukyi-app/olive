@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "olive": {
+      "type": "stdio",
+      "command": "/opt/olive/olive-body-mcp"
+    }
+  }
+}

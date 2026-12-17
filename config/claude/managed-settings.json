@@ -1,0 +1,54 @@
+{
+  "allowManagedPermissionRulesOnly": true,
+  "allowManagedHooksOnly": true,
+  "permissions": {
+    "allow": [
+      "mcp__olive__request_reply",
+      "mcp__olive__start_worker",
+      "mcp__olive__worker_status",
+      "mcp__olive__worker_result",
+      "mcp__olive__cancel_worker"
+    ],
+    "deny": [
+      "Bash",
+      "PowerShell",
+      "Monitor",
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit",
+      "Write",
+      "MultiEdit",
+      "NotebookEdit",
+      "WebFetch",
+      "WebSearch",
+      "Agent",
+      "Task",
+      "Workflow",
+      "Skill",
+      "Artifact",
+      "RemoteTrigger",
+      "CronCreate",
+      "PushNotification",
+      "SendMessage",
+      "SendUserFile",
+      "SendFeedback",
+      "ShareOnboardingGuide"
+    ],
+    "denyInsteadOfPrompting": true,
+    "disableBypassPermissionsMode": "disable"
+  },
+  "allowedMcpServers": [
+    {
+      "serverName": "olive"
+    }
+  ],
+  "env": {
+    "DISABLE_AUTOUPDATER": "1"
+  },
+  "autoMemoryEnabled": false,
+  "promptSuggestionEnabled": false,
+  "awaySummaryEnabled": false,
+  "idleCompaction": false,
+  "autoContinueAtUsageLimit": false
+}

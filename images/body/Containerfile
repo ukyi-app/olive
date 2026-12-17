@@ -1,0 +1,52 @@
+# 세션 파드 본체 컨테이너의 이미지(D-256). Alpine(musl) 위에 sha256으로 확인한 Claude Code musl 배포본과 관리 설정을 둔다.
+# 빌드 문맥은 저장소 뿌리다: podman build -f images/body/Containerfile .
+# - amd64 단일 빌드. 배포본이 linux-x64-musl 하나다(images/body/claude-code.release).
+# - 배포본의 판·URL·sha256·크기는 claude-code.release 한 파일에만 있고 claude-code.sh 하나가 읽는다. 받은 파일의 크기나 sha256이
+#   다르면 claude-fetch 단계가 실패하고, 최종 파일 내용에서 image-check가 한 번 더 대조한다.
+# - 비root uid·gid 10002(세션 실행기의 자격 소켓이 SO_PEERCRED로 대조하는 본체 uid). 이 uid가 쓸 수 있는 곳은 /b(세션 폴더의 뿌리,
+#   파드가 디스크 emptyDir을 붙인다) 하나다. /tmp·/var/tmp도 쓰기를 닫는다. 루트 파일시스템은 읽기 전용 전제다.
+# - /etc/claude-code에 config/claude/의 관리 설정 둘을 그대로 둔다(root 소유, 읽기 전용). olive 이미지(Dockerfile)는 반대로
+#   /etc/claude-code가 없어야 한다.
+# - 기본 명령은 실패한다(/bin/false). 파드가 command로 본체 PID 1을 고른다. 이 이미지 안에 본체 PID 1은 아직 없다(README "본체 이미지").
+# - 듣는 포트를 적지 않는다. 모든 단계가 같은 기반 이미지 digest를 쓰고 Renovate가 올린다.
+
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS claude-fetch
+COPY images/body/claude-code.release images/body/claude-code.sh /build/
+RUN sh /build/claude-code.sh fetch /build/claude-code.release /out/claude
+
+# 최종 이미지의 파일 내용. 마지막 단계는 이 위에 실행 설정만 얹는다.
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime-files
+COPY --from=claude-fetch /out/claude /opt/claude/claude
+COPY config/claude/managed-settings.json config/claude/managed-mcp.json /etc/claude-code/
+RUN chmod 0755 /etc/claude-code /tmp /var/tmp \
+  && chmod 0444 /etc/claude-code/managed-settings.json /etc/claude-code/managed-mcp.json \
+  && mkdir -m 0700 /b && chown 10002:10002 /b
+
+# 최종 이미지의 파일 내용을 이어받아 검사한다. 이 단계에서 더한 파일은 최종 이미지에 들어가지 않는다.
+# 모든 검사는 RUN마다 && 사슬 하나다. ;로 끊기면 앞 검사의 실패가 결과 파일 만들기를 막지 못한다.
+FROM runtime-files AS image-check
+COPY images/body/claude-code.release images/body/claude-code.sh /build/
+# root로 본다: 배포본이 고정 값과 같은 일반 파일(root 소유 0555)이고, 관리 설정 폴더와 두 파일이 root 소유 읽기 전용이고,
+# uid·gid 10002나 모두가 쓸 수 있는 파일·폴더가 /b(10002 소유 0700) 하나뿐이다. 장치·커널 폴더는 보지 않는다.
+RUN sh /build/claude-code.sh verify /build/claude-code.release /opt/claude/claude \
+  && test "$(stat -c '%u:%g:%a' /opt/claude/claude)" = "0:0:555" \
+  && test "$(stat -c '%u:%g:%a' /etc/claude-code)" = "0:0:755" \
+  && test "$(stat -c '%u:%g:%a' /etc/claude-code/managed-settings.json)" = "0:0:444" \
+  && test "$(stat -c '%u:%g:%a' /etc/claude-code/managed-mcp.json)" = "0:0:444" \
+  && test "$(stat -c '%u:%g:%a' /b)" = "10002:10002:700" \
+  && writable="$(find / -xdev \( -path /proc -o -path /sys -o -path /dev \) -prune -o \( -type f -o -type d \) \( -perm -0002 -o -user 10002 -o -group 10002 \) -print)" \
+  && test "$writable" = "/b"
+# uid 10002로 배포본을 띄워 판만 찍는다(로그인하지 않는다). HOME은 이 단계에서만 쓰는 /b 아래다.
+USER 10002:10002
+RUN expected="$(sh /build/claude-code.sh version /build/claude-code.release)" && test -n "$expected" \
+  && mkdir /b/check \
+  && version="$(env -i HOME=/b/check PATH=/usr/bin:/bin DISABLE_AUTOUPDATER=1 /opt/claude/claude --version)" \
+  && test "$version" = "$expected (Claude Code)" \
+  && touch /b/image-check.ok
+
+# 검사 결과 파일을 붙여 보기만 하므로 최종 이미지는 image-check가 통과한 뒤에만 만들어진다. 붙인 파일은 이미지에 남지 않는다.
+FROM runtime-files
+RUN --mount=type=bind,from=image-check,source=/b/image-check.ok,target=/run/image-check.ok test -f /run/image-check.ok
+USER 10002:10002
+ENTRYPOINT []
+CMD ["/bin/false"]

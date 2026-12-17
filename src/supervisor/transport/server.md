@@ -91,7 +91,7 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 | `SendEnd` | `flushed`(로컬 쓰기가 오류 없이 끝남), `failed`(로컬 쓰기 오류 또는 `write`가 던짐, 연결은 `send_failed`로 닫힘), `closed`(완료 전에 연결이 닫힘) |
 | `WriteFrameResult` | `written`(틀 전부를 한 번의 `write`로 넘겼다. 상대가 받았다는 뜻이 아니다), `not_written`(넘긴 바이트 0: `reason`이 `NOT_WRITTEN_REASONS` 가운데 하나, `refused`면 `refusal`에 `lastCheck`나 `finalCheck`의 이름), `unknown`(`write`가 던졌다. 연결을 닫았고, 돌아오기 전에 `settled`를 이미 한 번 불렀다) |
 | `NOT_WRITTEN_REASONS` | `not_recognized`(`lastCheck`가 쓴다고 답한 뒤의 재확인에서 인정을 잃은 때도 여기다. 이때 `lastCheck`는 불렸고 `finalCheck`는 불리지 않았다), `closed`, `backlog`(그 연결을 `send_backlog`로 닫았다), `refused`(`lastCheck` 또는 `finalCheck`의 이름), `check_failed`(둘 가운데 하나가 던졌거나 꼴 아닌 값), `reentered`. `backlog` 밖에는 연결을 닫지 않는다 |
-| `Delivered` | 부르는 쪽에 넘기는 출력 넷(`occupancy`·`candidate`·`withdrawn`·`forward`), 연결 판단의 `Output` 그대로 |
+| `Delivered` | 부르는 쪽에 넘기는 출력 다섯(`occupancy`·`candidate`·`withdrawn`·`forward`·`session_io`), 연결 판단의 `Output` 그대로 |
 | `ServerNote` | 기록용: `opened`, `rejected_tls`(TLS 판정 사유. 판정 뒤 판단에 열기 전 서버가 읽은 시각이 상대 인증서의 만료 정각 이후여도 `expired`로 여기에 남는다), `keepalive_failed`(keepalive를 켜거나 그 값을 넣고 되읽지 못해 판단에 열지 않고 닫음), `closed`(`cause`, 틀 거절이면 `frame`), `reply_not_sent`(`deadline`, `at`), `reply_written`(`at`은 넘긴 시각, `done`은 완료를 안 시각), `late_dropped` |
 | `LINK_CLOSE_CAUSES` | `judgment`, `peer`, `frame`, `before_reply`, `check_failed`, `judgment_failed`, `write_failed`, `write_busy`(답을 넘기려는 때 쓰기 버퍼가 비지 않았거나 묶였다. 넘긴 바이트 0), `write_late`, `reply_late`, `deliver_failed`, `clock_failed`, `send_backlog`(`writeFrame`이 넘기려는 때 묶였거나 대기량이 상한을 넘었다. 그 틀은 넘기지 않았다), `send_failed`(`writeFrame`으로 넘긴 틀의 로컬 쓰기가 오류로 끝났거나 `write`가 던졌다), `shutdown`, `requested`(부르는 쪽이 `closeConnection`으로 닫았다), `peer_expired`(상대 인증서의 만료 정각이 지났다. 아래 "상대 인증서의 기간"), `trust_changed`(자기 재료를 바꾼 새 신뢰 묶음에 상대 leaf를 낸 발급 기관이 없다. 아래 "자기 재료 바꾸기와 신뢰 변경") |
 
@@ -109,6 +109,7 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 | `settings` | `ConnectionSettings` | `Connections.start`에 그대로(동시 연결 상한, 재접속 제한, hello 대기) |
 | `deliver` | `(Delivered) => void` | 아래 표. 던지면 그 연결을 `deliver_failed`로 닫고, 같은 출력 묶음에서 그 연결의 남은 `occupancy`·`candidate`·`forward`는 넘기지 않는다(닫힘의 `withdrawn`과 다른 연결의 출력은 넘긴다) |
 | `observe` | `(ServerNote) => void` | 기록. 던져도 무시한다 |
+| `sessionTargets` | `readonly string[]`(선택) | 세션 틀 디코더를 쓸 배포 대상. 아래 "세션 대상 연결" |
 | `maxPendingWriteBytes` | 1부터 `Number.MAX_SAFE_INTEGER`까지의 정수(바이트) | `writeFrame`의 대기량 상한. 기본값이 없다(진입점이 넣는다). 범위 밖이거나 빠지면 서버가 `Connections.start`보다 먼저 `bad_settings`로 거절한다. 시작할 때 한 번 읽은 그 값으로 비교한다(뒤에 칸을 바꿔도 적용되지 않는다. 바꾸려면 서버를 다시 시작한다) |
 
 시계를 읽는 자리(던지면 닫히는 것):
@@ -137,8 +138,15 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 | `candidate` | 부르는 쪽 | 배정 후보 표시(권한 아님). 끊김 박자의 기억에 더하는 것은 `dispatch/link-loss.md`의 조건 |
 | `withdrawn` | 부르는 쪽 | 그 연결의 주체가 후보에서 빠짐 |
 | `forward` | 부르는 쪽 | `dispatch/receipts.ts`의 `handleForward` |
+| `session_io` | 부르는 쪽 | 인사 뒤 세션 실행기 연결의 세션 입출력 판 봉투(`receipt_input`·`tool_call`). 조립이 `receipt_input`을 `dispatch/session-input.ts`의 `onReceipt`로 넘기고 `tool_call`은 기록만 한다(`runtime/boot.md` "세션 입출력 받기·보내기") |
 
 서버가 판단에 넣는 사건: 인증된 연결마다 `open`, 봉투마다 `check` → `envelope`, 답의 로컬 쓰기가 끝난 뒤 `reply_sent`, `tick()`과 늦은 답마다 `tick`, 닫힘마다(`closeConnection` 포함) `closed`, `applyRegistry`마다 `registry`.
+
+## 세션 대상 연결
+
+- **값 틀을 받는 디코더는 세션 대상 연결에만 둔다.** `sessionTargets`에 든 배포 대상의 TLS 신원으로 맺은 연결은 `createSessionFrameDecoder({ credential: false })`(봉투와 값 틀 0x02)를, 그 밖의 연결은 봉투만 받는 디코더를 쓴다. 등록표는 세션 대상에 세션 실행기 행만 받으므로(`registry.ts`, `session` 자리와 작업자 역할을 한 대상에 섞지 않는다) 세션 대상 연결의 주체는 세션 실행기뿐이다. 작업자 연결은 지금처럼 값 틀의 첫 바이트에서 `frame`으로 닫힌다. 자격 틀은 감독 → 실행기로만 가므로 어느 연결에서도 받지 않는다.
+- **받은 값 틀은 판단에 넘기지 않고 바로 0으로 채워 버린다**(기록 `value_dropped`, 식별자·지문·값 없음). 감독이 값 틀을 받는 동작은 `tool_call`뿐이고 그 처리기가 없다. 계약도 짝 없는 값 틀은 0으로 채워 버리라고 한다(`src/contract/session-io.md` "구현이 지킬 것"). 연결은 닫지 않는다. `tool_call` 처리기를 넣는 조각은 값 틀을 받은 차례대로 메타와 짝지어야 한다(지금은 봉투가 검증을 기다리는 동안 값 틀을 먼저 버린다).
+- **봉투의 판 고르기는 연결 판단의 일이다.** 머리 `contract`가 세션 입출력 판이면 `connections.ts`가 인사 뒤 세션 실행기 연결에서만 검증해 `session_io`를 낸다. 작업자 연결은 `rejected`(`wrong_direction`), 인사 전은 `out_of_order`로 닫고 둘 다 서명·nonce에 닿지 않는다.
 
 ## 정한 것
 
