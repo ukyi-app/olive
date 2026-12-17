@@ -27,6 +27,10 @@ const READABLE = new Set([
   "generation_marker_digest",
   "rule_check_id",
   "takeover_receipt_id",
+  // 세션 입력(세션 입출력 판 session_input·session_input_withdraw)의 칸. 원문은 본문이 아니라 값 틀로 온다.
+  "input_id",
+  "input_job_id",
+  "expires_at",
   // 자기가 낸 영수증·보고의 칸(재전송 대조, 정리 사실, 성공 확정의 결과 대조, 종료 값 대조)
   "instruction",
   "receipt_id",
@@ -168,6 +172,7 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
     "src/session/config.ts",
     "src/session/credential-socket.ts",
     "src/session/generation.ts",
+    "src/session/input.ts",
     "src/session/peer.ts",
     "src/session/relay-layout.ts",
     "src/session/relay-serve.ts",
@@ -199,10 +204,14 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
   expect([...port.matchAll(/\bspawnChild\(/g)]).toHaveLength(1);
   expect(port).toContain("spawnChild({ program: options.hcBin, argv, cwd: home, env }, {");
   expect(port).toContain("const env = { PATH: CORE_PATH, HOME: home, TMPDIR: tmp, XDG_RUNTIME_DIR: rt, HC_SESSION };");
-  // hc에 넘기는 argv는 고정 셋(serve, 중계 터미널, get)뿐이다: hc(는 serve와 command 안의 한 자리, command(는 중계 터미널과 get.
-  // 중계 터미널의 argv는 중계 소켓 경로와 본체 uid만 싣는다.
-  expect([...port.matchAll(/\bhc\(/g)]).toHaveLength(2);
+  // hc에 넘기는 argv는 고정 넷(serve, 중계 터미널, get, connect)뿐이다: hc(는 serve와 command 안의 한 자리와 입력 넣기의 connect,
+  // command(는 중계 터미널과 get. 중계 터미널의 argv는 중계 소켓 경로와 본체 uid만 싣는다. 입력 원문은 connect의 표준 입력에만 싣고
+  // argv로 글을 받는 hc send는 쓰지 않는다(원문이 /proc의 cmdline에 남는다).
+  expect([...port.matchAll(/\bhc\(/g)]).toHaveLength(3);
   expect(port).toContain("const started = hc(argv, captureBytes);");
+  expect(port).toContain("connect: (request) => hc(HC_CONNECT, HC_STATUS_MAX_BYTES, request)");
+  expect(port).toContain('export const HC_CONNECT = ["connect"] as const;');
+  expect(port).not.toMatch(/["']send["']/);
   expect([...port.matchAll(/\bcommand\(/g)]).toHaveLength(2);
   expect(port).toContain("hc(HC_SERVE)");
   expect(port).toContain("command(hcRelayArgv(relaySocket, options.bodyUid))");

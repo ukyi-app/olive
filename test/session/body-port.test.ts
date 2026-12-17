@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { RELAY_SOCKET } from "../../src/session/relay-layout.ts";
-import { type BodyProcessOptions, createBodyProcessPort, CREDENTIAL_SOCKET, firstIdle, HC_GET } from "../../src/session/body-port.ts";
+import { type BodyProcessOptions, createBodyProcessPort, CREDENTIAL_SOCKET, firstIdle, HC_CONNECT, HC_GET, sendOutcome } from "../../src/session/body-port.ts";
 import { type PeerCredentials, peerOfSocket } from "../../src/session/credential-socket.ts";
 import type { BodyLaunch } from "../../src/session/start.ts";
 import { scratch, sha256, until } from "../executor/support.ts";
@@ -267,4 +267,51 @@ test("첫 idle 판정: 보고가 있고 최상위와 하위 기록이 모두 idl
   expect(firstIdle(new TextEncoder().encode("idle"))).toBe(false);
   expect(firstIdle(new Uint8Array([0xff, 0xfe]))).toBe(false);
   expect(firstIdle(null)).toBe(false);
+});
+
+test("본체 포트 insert: started인 core에 hc connect(고정 argv)를 띄워 표준 입력의 terminal.send(if idle) 한 줄로 넣는다. 원문은 argv·폴더·로그에 없고, hc 답의 종류마다 다른 끝이다", async () => {
+  const h = harness();
+  const signal = () => new AbortController().signal;
+  const text = `세션 입력 원문 표지 ${randomUUID()}`;
+  // 띄운 core가 없으면 넣지 않는다.
+  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "refused", reason: "unavailable" });
+  const body = h.body();
+  expect(await h.launch()).toEqual({ kind: "started" });
+  const hc = h.hcHome()!;
+
+  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "inserted" });
+  expect(hc.calls().at(-1)).toEqual([...HC_CONNECT]);
+  expect(hc.sends()).toEqual([{ method: "terminal.send", id: 1, terminal: "body", if: "idle", keys: ["if", "terminal", "text"], sha: sha256(text) }]);
+
+  hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "status_mismatch", data: { kind: "status_mismatch" } } }));
+  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "refused", reason: "not_idle" });
+  hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "blocked", data: { kind: "blocked" } } }));
+  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "refused", reason: "blocked" });
+  hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "cancelled", data: { kind: "cancelled" } } }));
+  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "unconfirmed", reason: "hc_error" });
+
+  // 원문은 hc의 argv(calls.log)·실행 폴더 전체·로그에 없다.
+  expect(hc.calls().filter((call) => call.join(" ").includes(text))).toEqual([]);
+  expect(hits(h.root, text)).toBe(0);
+  expect(h.logs.some((line) => line.includes(text))).toBe(false);
+
+  // 멈춘 뒤에는 넣지 않는다.
+  await h.port.stop();
+  await body.exited;
+  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "refused", reason: "unavailable" });
+  expect(hc.sends()).toHaveLength(4);
+});
+
+test("본체 포트 sendOutcome: result면 inserted, hc가 넣지 않았다고 답한 종류는 refused, 그 밖은 넣었는지 모르는 unconfirmed다", () => {
+  const line = (value: unknown) => new TextEncoder().encode(`${JSON.stringify(value)}\n`);
+  const error = (kind: string) => line({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: kind, data: { kind } } });
+  expect(sendOutcome(line({ jsonrpc: "2.0", id: 1, result: { turn: 3 } }))).toEqual({ kind: "inserted" });
+  for (const kind of ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "config"]) expect(sendOutcome(error(kind)), kind).toEqual({ kind: "refused", reason: "unavailable" });
+  expect(sendOutcome(error("status_mismatch"))).toEqual({ kind: "refused", reason: "not_idle" });
+  expect(sendOutcome(error("blocked"))).toEqual({ kind: "refused", reason: "blocked" });
+  expect(sendOutcome(error("cancelled"))).toEqual({ kind: "unconfirmed", reason: "hc_error" });
+  expect(sendOutcome(error("something_new"))).toEqual({ kind: "unconfirmed", reason: "hc_error" });
+  expect(sendOutcome(null)).toEqual({ kind: "unconfirmed", reason: "no_answer" });
+  expect(sendOutcome(new TextEncoder().encode("not json\n"))).toEqual({ kind: "unconfirmed", reason: "bad_answer" });
+  expect(sendOutcome(line({ jsonrpc: "2.0", id: 2, result: {} }))).toEqual({ kind: "unconfirmed", reason: "bad_answer" });
 });
