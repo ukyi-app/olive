@@ -1,0 +1,180 @@
+// 도구 목록과 도구 소켓의 틀(src/session/tool-wire.ts), 도구 소켓의 상대 확인(tool-socket.ts), MCP 연결기 진입점의 기본 메시지.
+// 기대값의 근거: 감독 처리기(src/supervisor/frontdoor/reply-tool.ts의 REQUEST_REPLY와 인자 검사, src/supervisor/scheduler/tools.ts의
+// TOOL_NAMES와 parseStart·parseRef), 본체 관리 설정의 허용 목록(config/claude/managed-settings.json), 계약의 값 상한(VALUE_MAX_BYTES),
+// MCP 명세 2025-06-18(initialize의 판 협상, ping, tools/list, JSON-RPC 오류 코드). 도구 목록은 본체 실행 파일에 감독 코드를 넣지 않으려고
+// 따로 두므로, 감독 처리기와 이름·칸이 갈라지면 이 파일이 실패한다.
+import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { VALUE_MAX_BYTES } from "../../src/contract/session-io/index.ts";
+import { callTool } from "../../src/body/socket.ts";
+import { PROTOCOL_VERSIONS } from "../../src/body/mcp.ts";
+import { createRequestReply, REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
+import { handleToolCall, TOOL_NAMES as SUPERVISOR_TOOLS } from "../../src/supervisor/scheduler/tools.ts";
+import { serveTools } from "../../src/session/tool-socket.ts";
+import {
+  decodeToolReply,
+  decodeToolRequest,
+  encodeToolReply,
+  encodeToolRequest,
+  TOOL_ERRORS,
+  TOOL_REQUEST_MAX_BYTES,
+  ToolFrameReader,
+  TOOLS,
+} from "../../src/session/tool-wire.ts";
+import { readText } from "../files.ts";
+import { scratch } from "../executor/support.ts";
+
+const ME = process.getuid!();
+const ROOT = join(import.meta.dir, "../..");
+const cleanups: (() => Promise<unknown> | unknown)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+const realTimer = (ms: number, fire: () => void) => {
+  const handle = setTimeout(fire, ms);
+  return () => clearTimeout(handle);
+};
+
+test("도구 목록: 이름은 감독에 처리기가 있는 다섯이고 관리 설정의 허용 목록과 같다", async () => {
+  const names: string[] = TOOLS.map((tool) => tool.name);
+  expect(names.toSorted()).toEqual([REQUEST_REPLY, ...SUPERVISOR_TOOLS].toSorted());
+  const settings = JSON.parse(await readText("config/claude/managed-settings.json")) as { permissions: { allow: string[] } };
+  expect(settings.permissions.allow.toSorted()).toEqual(names.map((name) => `mcp__olive__${name}`).toSorted());
+});
+
+// 감독 처리기가 인자를 거절한 이유와 칸. 문맥은 처리기가 인자를 보기 전의 확인을 모두 지나는 값이다.
+const UUID = "00000000-0000-4000-8000-000000000001";
+async function refusal(tool: string, args: Record<string, unknown>): Promise<{ reason: string; field: string | null } | null> {
+  if (tool === REQUEST_REPLY) {
+    const reply = createRequestReply({
+      session: {
+        context: () => ({ known: true, value: { session: { id: "s1", generation: 1 }, inputJobId: UUID, callId: UUID } }),
+        liveSession: () => ({ known: true, value: { id: "s1", generation: 1 } }),
+        processingInput: () => ({ known: true, value: UUID }),
+      },
+      stop: () => ({ known: true, stopped: false }),
+      replies: {} as never,
+    });
+    const answer = (await reply.call({}, args)).answer;
+    return answer.outcome === "refused" ? { reason: answer.reason, field: answer.field } : null;
+  }
+  const answer = handleToolCall(
+    tool,
+    args,
+    { session: { id: "s1", generation: 1 }, requestId: UUID, callId: UUID, now: Date.now(), stop: { known: true, stopped: false } },
+    { ledger: {} as never, policy: { judge: () => ({ known: false }) } as never, config: { purposeBriefMaxChars: 100 } as never },
+  );
+  return answer.outcome === "refused" ? { reason: answer.reason, field: answer.field } : null;
+}
+
+interface Schema {
+  readonly properties: Record<string, Schema | { type: string }>;
+  readonly required: readonly string[];
+}
+// 스키마의 칸을 모두 채운 인자(글 칸은 "x"). 감독의 세부 꼴 검사에서 거절되지만 칸 이름 검사는 지난다.
+const filled = (schema: Schema): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(schema.properties).map(([key, inner]) => [key, "properties" in inner ? filled(inner) : "x"]));
+
+test("도구 목록: 각 도구의 필수 칸·닫힌 객체가 감독 처리기의 인자 검사와 같다", async () => {
+  for (const tool of TOOLS) {
+    const schema = tool.inputSchema as unknown as Schema;
+    const objects: { path: string; schema: Schema }[] = [{ path: "", schema }];
+    for (const [key, inner] of Object.entries(schema.properties)) if ("properties" in inner) objects.push({ path: key, schema: inner });
+    for (const { path, schema: object } of objects) {
+      const at = (key: string) => (path === "" ? key : `${path}.${key}`);
+      const place = (args: Record<string, unknown>, value: Record<string, unknown>) => (path === "" ? value : { ...args, [path]: value });
+      const base = filled(schema);
+      const inner = (path === "" ? base : base[path]) as Record<string, unknown>;
+      // 스키마의 필수 칸을 빼면 감독도 그 칸으로 거절한다.
+      for (const key of object.required) {
+        const { [key]: _, ...rest } = inner;
+        expect(await refusal(tool.name, place(base, rest)), `${tool.name} ${at(key)}`).toEqual({ reason: "malformed_argument", field: at(key) });
+      }
+      // 스키마 밖의 칸은 감독도 모르는 칸으로 거절한다(additionalProperties false).
+      expect(await refusal(tool.name, place(base, { ...inner, zz_extra: "x" })), `${tool.name} ${at("zz_extra")}`).toEqual({ reason: "unknown_field", field: at("zz_extra") });
+      expect((object as unknown as { additionalProperties: unknown }).additionalProperties).toBe(false);
+      // 스키마의 칸은 모두 감독이 아는 칸이다(채운 인자는 모르는 칸으로 거절되지 않는다).
+      expect((await refusal(tool.name, base))?.reason, tool.name).not.toBe("unknown_field");
+    }
+  }
+});
+
+test("도구 소켓 틀: 요청·답이 왕복하고, 상한·꼴이 틀린 틀은 받지 않는다", () => {
+  const args = new TextEncoder().encode('{"ref":"x"}');
+  const request = encodeToolRequest("worker_status", args);
+  const reader = new ToolFrameReader(TOOL_REQUEST_MAX_BYTES);
+  expect(reader.push(request.subarray(0, 3))).toBeNull();
+  const body = reader.push(request.subarray(3));
+  expect(body).toBeInstanceOf(Uint8Array);
+  const decoded = decodeToolRequest(body as Uint8Array)!;
+  expect(decoded.name).toBe("worker_status");
+  expect(new TextDecoder().decode(decoded.args)).toBe('{"ref":"x"}');
+  // 이름 꼴(계약 TOOL_NAME)이 아니면 null.
+  expect(decodeToolRequest(encodeToolRequest("Bad-Name", args).subarray(4))).toBeNull();
+  // 길이 칸이 상한을 넘으면 too_large, 틀 뒤에 바이트가 더 오면 invalid.
+  const big = new Uint8Array(4);
+  new DataView(big.buffer).setUint32(0, TOOL_REQUEST_MAX_BYTES + 1, false);
+  expect(new ToolFrameReader(TOOL_REQUEST_MAX_BYTES).push(big)).toBe("too_large");
+  expect(new ToolFrameReader(TOOL_REQUEST_MAX_BYTES).push(Uint8Array.of(...request, 0))).toBe("invalid");
+  expect(TOOL_REQUEST_MAX_BYTES).toBe(1 + 64 + VALUE_MAX_BYTES);
+  for (const code of TOOL_ERRORS) expect(decodeToolReply(encodeToolReply({ kind: "error", code }).subarray(4))).toEqual({ kind: "error", code });
+  expect(decodeToolReply(Uint8Array.of(1, ...new TextEncoder().encode("nope")))).toBeNull();
+  expect(new Set(TOOL_ERRORS).size).toBe(TOOL_ERRORS.length);
+});
+
+test("도구 소켓: 상대 uid가 본체 uid가 아니면 요청을 읽지 않고 아무 바이트도 쓰지 않고 닫는다", async () => {
+  const dir = scratch("olive-tool-socket-");
+  const path = join(dir, "tool.sock");
+  const calls: string[] = [];
+  const refused: string[] = [];
+  const socket = serveTools({
+    path,
+    mode: 0o600,
+    uid: ME + 1,
+    chmod: chmodSync,
+    setTimer: realTimer,
+    onCall: async (name) => {
+      calls.push(name);
+      return { kind: "error", code: "busy" };
+    },
+    onRefused: (reason) => refused.push(reason),
+  });
+  cleanups.push(() => socket.close());
+  expect(await callTool(path, encodeToolRequest("worker_status", new TextEncoder().encode("{}")))).toEqual({ kind: "error", code: "control_unavailable" });
+  expect(calls).toEqual([]);
+  expect(refused).toEqual(["peer_mismatch"]);
+});
+
+test("MCP 연결기: 판 협상·ping·도구 목록·알림 무답·모르는 메서드·깨진 줄, 도구 소켓이 없으면 control_unavailable", async () => {
+  const relay = scratch("olive-body-mcp-");
+  mkdirSync(join(relay, "0".repeat(32)));
+  const proc = Bun.spawn([process.execPath, join(ROOT, "src/main/body-mcp.ts"), relay], { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: {} });
+  const lines = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "0" } } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    { jsonrpc: "2.0", id: 2, method: "ping" },
+    { jsonrpc: "2.0", id: 3, method: "tools/list" },
+    { jsonrpc: "2.0", id: 4, method: "resources/list" },
+    { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "worker_status", arguments: { ref: randomUUID() } } },
+    { jsonrpc: "2.0", id: 6, method: "initialize", params: { protocolVersion: "1999-01-01" } },
+  ].map((line) => JSON.stringify(line));
+  proc.stdin.write(`${lines.join("\n")}\n{broken\n`);
+  proc.stdin.end();
+  expect(await proc.exited).toBe(0);
+  const out = (await new Response(proc.stdout).text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const byId = new Map(out.map((message) => [message.id, message]));
+  // 알림 하나에는 답이 없다: 요청 여섯 + 깨진 줄 하나.
+  expect(out).toHaveLength(7);
+  expect(byId.get(1)!.result).toEqual({ protocolVersion: "2024-11-05", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "olive", version: "1" } });
+  expect(byId.get(2)!.result).toEqual({});
+  expect(JSON.parse(JSON.stringify((byId.get(3)!.result as { tools: unknown }).tools))).toEqual(JSON.parse(JSON.stringify(TOOLS)));
+  expect(byId.get(4)!.error).toMatchObject({ code: -32601 });
+  expect(byId.get(5)!.result).toEqual({ content: [{ type: "text", text: '{"error":"control_unavailable"}' }], isError: true });
+  expect((byId.get(6)!.result as { protocolVersion: string }).protocolVersion).toBe(PROTOCOL_VERSIONS[0]);
+  expect(byId.get(null)!.error).toMatchObject({ code: -32700 });
+});

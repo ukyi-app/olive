@@ -12,7 +12,7 @@
 // - 원문은 메모리에만 있다. 받은 값 배열은 글로 읽은 뒤 0으로 채우고, 저장소·로그·영수증에는 ID·이름만 쓴다. 함정: JS 문자열은 지울 수 없다.
 // - 철회는 메모리에만 둔다(WITHDRAWN_MAX개까지). 제어가 다시 뜨면 잊는다: 감독도 전달 기록을 메모리에만 두어 다시 뜬 뒤에는 새 전달로 보낸다.
 import { randomUUID } from "node:crypto";
-import { checkValue, CONTRACT, type Header, type InputRefusal, type SessionInput, type ValueMeta, valueMetaOf, verifySessionEnvelope } from "../contract/session-io/index.ts";
+import { checkValue, CONTRACT, type Header, type InputRefusal, type SessionInput, type ToolResult, type ValueMeta, valueMetaOf, verifySessionEnvelope } from "../contract/session-io/index.ts";
 import type { VerifyContext } from "../contract/v1/index.ts";
 import type { DecodedValue } from "../transport/framing.ts";
 import type { BodyPort, InsertOutcome } from "./start.ts";
@@ -38,6 +38,8 @@ export interface SessionInputsOptions {
   readonly send: (event: SessionEvent, epoch: number | null) => void;
   // 맞춘 뒤의 검증 맥락(peer.verifyContext(null)).
   readonly verifyContext: () => VerifyContext;
+  // 검증을 지난 tool_result 메타(tools.ts). 없으면 기록 한 줄만 남긴다.
+  readonly onToolResult?: (body: ToolResult, epoch: number) => void;
 }
 
 // 봉투를 받은 연결(link의 Connection).
@@ -97,6 +99,7 @@ export class SessionInputs {
     }
     if (result.action === "session_input") return this.meta(result.header, result.body, connection.epoch);
     if (result.action === "session_input_withdraw") return this.withdraw(result.body.input_id);
+    if (result.action === "tool_result" && this.options.onToolResult !== undefined) return this.options.onToolResult(result.body, connection.epoch);
     this.options.log(`세션 입출력 동작을 처리하지 않는다(${result.action}, 요청 ${result.header.request_id})`);
   }
 

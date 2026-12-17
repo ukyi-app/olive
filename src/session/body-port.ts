@@ -16,23 +16,27 @@
 //   hc 0.1.23의 send 명령은 글을 argv로만 받아(hc send --help) 원문이 /proc의 cmdline에 남으므로 쓰지 않는다. connect의 argv는 고정이고
 //   원문은 표준 입력에만 있다. 답 한 줄의 result면 inserted, hc가 넣지 않았다고 답한 오류는 refused, 그 밖(답 없음·읽지 못한 답·끊김)은
 //   넣었는지 모르는 unconfirmed다. 방법 이름·오류 종류는 hc schema(0.1.23)의 terminal.send에서 왔다.
+// - 도구 소켓(설계 2.5): runtime.ts가 처리기를 걸었으면(attachTools) started 뒤 <중계 폴더>/<이름>/tool.sock을 듣고(tool-socket.ts) core가
+//   끝나거나 멈출 때 닫고 지운다. 앞 실행 폴더의 tool.sock은 지운다(본체의 연결기는 하나만 있을 때 붙는다).
 // - 함정: hc 명령은 core가 없으면 core를 새로 띄울 수 있다(O10 기록). 그래서 core 소켓이 생긴 뒤에만 hc run을 부르고, core가 끝나면
 //   곧바로 child_exited로 멈추고 hc get을 더 부르지 않는다.
 import { randomBytes } from "node:crypto";
 import { chmodSync } from "node:fs";
-import { mkdir, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ChildExit, type SessionChild, spawnChild } from "./child.ts";
 import { type HandOff, offerCredential, type PeerOf } from "./credential-socket.ts";
-import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "./relay-layout.ts";
-import type { BodyFailure, BodyLaunch, BodyPort, InsertOutcome } from "./start.ts";
+import { CREDENTIAL_SOCKET, RELAY_SOCKET, RUN_NAME, TOOL_SOCKET } from "./relay-layout.ts";
+import type { BodyFailure, BodyLaunch, BodyPort, InsertOutcome, ToolHandler } from "./start.ts";
+import { serveTools, type ToolSocket } from "./tool-socket.ts";
 
 // core에 주는 PATH. 실행기 자신의 PATH를 물려주지 않는다.
 const CORE_PATH = "/usr/local/bin:/usr/bin:/bin";
 export { CREDENTIAL_SOCKET } from "./relay-layout.ts";
-// 자격 소켓 파일의 권한: 본체 uid는 제어와 그룹을 나누지 않아 기타 권한으로 붙는다. 누가 받는지는 상대 uid 확인이 가른다.
+// 자격·도구 소켓 파일의 권한: 본체 uid는 제어와 그룹을 나누지 않아 기타 권한으로 붙는다. 누가 받는지는 상대 uid 확인이 가른다.
 const CREDENTIAL_SOCKET_MODE = 0o606;
+const TOOL_SOCKET_MODE = 0o606;
 
 // hc의 고정 argv. 중계 터미널 이름은 하나다(설계 2.1). 중계 터미널의 꼴은 측정 차트 o10m이 쓴 "run --bg --name"이다.
 export const HC_TERMINAL = "body";
@@ -136,6 +140,35 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
   let launching = false;
   // started인 core에 붙는 hc 명령 하나(입력 넣기). 그 core가 끝나거나 멈추면 쓰지 않는다.
   let attached: { readonly core: SessionChild; readonly connect: (request: Uint8Array) => ReturnType<typeof spawnChild> } | null = null;
+  // 도구 호출 처리기(runtime.ts가 건다)와 started인 core 동안 연 도구 소켓.
+  let toolHandler: ToolHandler | null = null;
+  let tools: { readonly socket: ToolSocket; readonly path: string } | null = null;
+  const closeTools = async () => {
+    const open = tools;
+    tools = null;
+    if (open === null) return;
+    open.socket.close();
+    await rm(open.path, { force: true }).catch(() => {});
+  };
+  // 도구 소켓은 지금 실행 폴더에 하나만 둔다: 앞 실행(제어가 지우지 못하고 끝난 세대)의 소켓 파일을 지운다. 연결기는 하나만 있을 때 붙는다.
+  const openTools = async (core: SessionChild, relayDir: string, id: string) => {
+    if (toolHandler === null) return;
+    const names = await readdir(options.relayDir).catch(() => [] as string[]);
+    for (const name of names) if (RUN_NAME.test(name) && name !== id) await rm(join(options.relayDir, name, TOOL_SOCKET), { force: true }).catch(() => {});
+    const path = join(relayDir, TOOL_SOCKET);
+    const socket = serveTools({
+      path,
+      mode: TOOL_SOCKET_MODE,
+      uid: options.bodyUid,
+      chmod: chmodSync,
+      onCall: toolHandler,
+      onRefused: (reason) => options.log(`도구 소켓의 연결을 받지 않았다(${reason})`),
+      setTimer: options.setTimer,
+      ...(options.peerOf === undefined ? {} : { peerOf: options.peerOf }),
+    });
+    tools = { socket, path };
+    void core.exited.then(() => (tools?.socket === socket ? closeTools() : undefined));
+  };
 
   const launch = async (credential: Uint8Array, signal: AbortSignal): Promise<BodyLaunch> => {
     const id = randomBytes(16).toString("hex");
@@ -248,6 +281,7 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
     }
     if (result.kind === "started" && !signal.aborted && core.running()) {
       attached = { core, connect: (request) => hc(HC_CONNECT, HC_STATUS_MAX_BYTES, request) };
+      await openTools(core, relay, id);
       return result;
     }
     await core.stop();
@@ -294,10 +328,14 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
         signal.removeEventListener("abort", onAbort);
       }
     },
+    attachTools: (handler) => {
+      toolHandler = handler;
+    },
     stop: async () => {
       const child = current;
       current = null;
       attached = null;
+      await closeTools();
       if (child !== null) await child.stop();
     },
   };

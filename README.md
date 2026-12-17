@@ -112,7 +112,7 @@ bun run check   # 타입 검사
 bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단계와 같은 명령)
 ```
 
-`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 여섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기(가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·배포본 고정 값과 받은 파일의 크기·sha256 대조(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`).
+`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 여섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·배포본 고정 값과 받은 파일의 크기·sha256 대조(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`).
 
 **`bun test`가 아니라 `bun run test`다.** `bun test`는 시험이 0개인 파일(빈 파일, 블록 주석으로 감싼 파일)을 결과에서 빼고 0으로 끝난다. `bun run test`는 `test/run.ts`를 돌린다. 이것이 `bun test --reporter=junit`의 결과 파일을 읽어 다음이면 실패한다.
 
@@ -170,6 +170,7 @@ src/main/
 ├── executor.ts     # 작업자 실행기(제어 컨테이너) 진입점: 환경 → 조립(src/executor/runtime.ts)
 ├── session-executor.ts # 세션 실행기(세션 파드 제어 컨테이너) 진입점: 환경 → 조립(src/session/runtime.ts)
 ├── body-init.ts    # 본체 init(세션 파드 본체 컨테이너 PID 1) 진입점: 고정 인자 넷 → src/body/init.ts(환경을 읽지 않는다)
+├── body-mcp.ts     # 본체의 MCP 연결기(stdio) 진입점: 표준 입출력 → src/body/mcp.ts(환경을 읽지 않는다)
 ├── role-agent.ts   # 역할 컨테이너의 대리 진입점: 환경 → prepare → 제어 소켓에 붙음
 ├── agent-install.ts # init 컨테이너의 대리 설치(이미지의 대리 → 공유 볼륨)와 새 세대 표식(환경을 읽지 않는다)
 ├── no-role.ts      # 이미지 기본 명령: 역할을 고르지 않으면 실패
@@ -185,8 +186,8 @@ src/executor/       # 작업자 실행기의 핵심(환경을 읽지 않는다. 
 ├── launcher.ts     # 역할 프로그램 띄우기(띄우는 곳은 여기 하나)
 ├── containment.ts  # 실제 전체 신호 능력을 만드는 제품 입구(PidSpace.record 한 자리)
 └── containment-core.ts # PID 공간의 스캔·종료·세기 알고리즘(신호 능력을 스스로 만들지 않는다)
-src/session/        # 세션 실행기(환경을 읽지 않는다): 설정(config.ts), 저장소(store.ts), 세대 판단(generation.ts), LinkPeer 구현(peer.ts), 기동 조립(runtime.ts), session_start(start.ts), 세션 입력(input.ts), 본체 포트(body-port.ts·child.ts·credential-socket.ts), 중계 터미널 프로그램(relay-serve.ts·relay-socket.ts), 중계 폴더의 꼴(relay-layout.ts)
-src/body/           # 본체 init(환경을 읽지 않는다): 자격·중계 소켓에 붙기(socket.ts), Claude를 PTY에서 띄우기(program.ts), 차례(init.ts), 종료 코드(exit.ts)
+src/session/        # 세션 실행기(환경을 읽지 않는다): 설정(config.ts), 저장소(store.ts), 세대 판단(generation.ts), LinkPeer 구현(peer.ts), 기동 조립(runtime.ts), session_start(start.ts), 세션 입력(input.ts), 도구 호출(tools.ts·tool-socket.ts·tool-wire.ts), 본체 포트(body-port.ts·child.ts·credential-socket.ts), 중계 터미널 프로그램(relay-serve.ts·relay-socket.ts), 중계 폴더의 꼴(relay-layout.ts)
+src/body/           # 본체 init과 MCP 연결기(환경을 읽지 않는다): 자격·중계·도구 소켓에 붙기(socket.ts), Claude를 PTY에서 띄우기(program.ts), 차례(init.ts), 종료 코드(exit.ts), stdio MCP 서버(mcp.ts)
 src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tmp/olive-admin.sock, 0600)의 읽기 전용 상태 조회와 시험 작업 넣기(시험 값에서만), 설명은 아래 "감독 관리 통로"
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
@@ -398,7 +399,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ## 세션 실행기 진입점
 
-세션 파드의 제어 컨테이너는 `bun src/main/session-executor.ts`다. 감독에 먼저 붙어(D-55) 정지 세대를 맞추고 `executor/session/<인스턴스>/<저장소 ID>` 이름으로 인사한다. 기동 때 세대 표식으로 규칙 확인(D-51)과 인수(D-50)를 판단하고(아래 "세대 판단"), 받은 지시 가운데 `session_stop`과 `ack`만 처리한다. 다른 지시(`run_renew`·`status_query`, 본체 포트가 없을 때의 `session_start`)는 기록 한 줄(`지시를 받았고 처리하지 않는다(<동작>, 요청 <request_id>)`)만 남긴다. 본체 포트가 없으면 세션(hc·Claude)을 띄우지 않고 자격 값 틀은 받는 즉시 0으로 채워 버린다. 조립은 본체 포트(`SessionDeps.bodyPort`)를 받으면 `session_start`를 처리하고(아래 "`session_start`와 자격"), 진입점은 `OLIVE_SESSION_BODY=on`일 때만 제어 쪽 구현(아래 "본체 포트(제어 쪽)")을 넘긴다. 기본은 꺼짐이다. 이 진입점을 띄우는 차트는 없다. 환경을 읽는 곳은 이 파일 하나이고(`test/entrypoints.test.ts`), 조립(`src/session/runtime.ts`)과 `src/session/`은 환경을 읽지 않는다. `src/session/`이 프로세스를 띄우는 곳은 `child.ts` 하나, 듣는 곳은 중계 폴더의 경로 유닉스 소켓 둘이다: `credential-socket.ts`(자격, J7)와 hc 중계 터미널 안의 `relay-socket.ts`(중계, D-259). 둘 다 첫 상대의 uid를 본체 uid와 대조한다(`test/executor/static.test.ts`).
+세션 파드의 제어 컨테이너는 `bun src/main/session-executor.ts`다. 감독에 먼저 붙어(D-55) 정지 세대를 맞추고 `executor/session/<인스턴스>/<저장소 ID>` 이름으로 인사한다. 기동 때 세대 표식으로 규칙 확인(D-51)과 인수(D-50)를 판단하고(아래 "세대 판단"), 받은 지시 가운데 `session_stop`과 `ack`만 처리한다. 다른 지시(`run_renew`·`status_query`, 본체 포트가 없을 때의 `session_start`)는 기록 한 줄(`지시를 받았고 처리하지 않는다(<동작>, 요청 <request_id>)`)만 남긴다. 본체 포트가 없으면 세션(hc·Claude)을 띄우지 않고 자격 값 틀은 받는 즉시 0으로 채워 버린다. 조립은 본체 포트(`SessionDeps.bodyPort`)를 받으면 `session_start`를 처리하고(아래 "`session_start`와 자격"), 진입점은 `OLIVE_SESSION_BODY=on`일 때만 제어 쪽 구현(아래 "본체 포트(제어 쪽)")을 넘긴다. 기본은 꺼짐이다. 이 진입점을 띄우는 차트는 없다. 환경을 읽는 곳은 이 파일 하나이고(`test/entrypoints.test.ts`), 조립(`src/session/runtime.ts`)과 `src/session/`은 환경을 읽지 않는다. `src/session/`이 프로세스를 띄우는 곳은 `child.ts` 하나, 듣는 곳은 중계 폴더의 경로 유닉스 소켓 셋이다: `credential-socket.ts`(자격, J7), hc 중계 터미널 안의 `relay-socket.ts`(중계, D-259), `tool-socket.ts`(도구 호출, 설계 2.5). 셋 다 상대의 uid를 본체 uid와 대조한다(자격·중계는 첫 상대, 도구는 연결마다, `test/executor/static.test.ts`).
 
 맞춤·인사·재전송의 차례는 작업자 실행기와 같은 `ExecutorLink`(`src/executor/link.ts`)가 정하고, 세션 쪽은 그 맞은편 `LinkPeer`를 `src/session/peer.ts`에서 구현한다. 다시 붙기 정책(1초에서 두 배씩, 최대 15초, D-197)·수신 상한·tick·멈춤 상한은 작업자 진입점(`src/main/executor.ts`의 `RECONNECT`·`RECEIVE`·`TIMING`)에서, 같은 뜻의 종료 코드는 `src/executor/runtime.ts`의 `EXECUTOR_EXIT`에서 가져온다(`src/session/runtime.ts`의 `SESSION_EXIT`). 저장소(`src/session/store.ts`)는 `OLIVE_STORE_DIR`에 작업자와 같은 `ExecutorStore`(저장소 ID·정지 세대·nonce·보류 표식)를 열고, 세션 쪽 사실(규칙 확인, 정지를 받은 실행, 인수한 세대, 영수증·보고 outbox)은 같은 폴더의 `session.json` 한 파일에 같은 내구성 규칙(임시 파일 → fsync → rename → 폴더 fsync)으로 통째로 쓴다. 본문은 적기 전과 읽을 때 계약 파서를 지나고, 읽을 때 틀리면 83이다.
 
@@ -480,6 +481,16 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 6. **원문의 자리:** 받은 값 배열은 글로 읽은 뒤 0으로 채우고, hc 요청 배열도 쓴 뒤 0으로 채운다. 저장소·outbox·로그·argv·환경에 원문이 없다(`test/session/input.test.ts`·`test/session/body-port.test.ts`가 정확 일치 0을 본다). 남는 곳은 hc core의 화면 상태(본체에 넣은 글이 터미널에 보인다)와 지울 수 없는 JS 문자열이다.
 7. **만료 최솟값:** 저장소의 `earliestInputExpiry(세대)`가 그 세대에 넣은 입력의 가장 이른 만료를 낸다(설계 2.9·4.2). 감독에 싣는 칸은 계약에 아직 없다(`status_report`는 `in_reply_to`·`runs`뿐).
 
+### 도구 호출(본체 포트에 attachTools가 있을 때)
+
+`src/session/tools.ts`의 `SessionTools`가 본체의 MCP 연결기에서 온 도구 호출을 계약 `olive-control/v3`의 `tool_call`(서명 메타)과 같은 연결의 값 틀(인자 JSON 바이트)로 감독에 보내고, `tool_result` 메타와 그 값 틀을 대조해 모델에게 돌려준다(설계 2.5). 조립은 본체 포트에 `insert`와 `attachTools`가 모두 있을 때만 이것을 만든다(진입점은 `OLIVE_SESSION_BODY=on`일 때만 본체 포트를 넘긴다).
+
+1. **도구 소켓:** 제어 쪽 포트는 started 뒤 `<중계 폴더>/<실행 이름>/tool.sock`(0606)을 듣고(`src/session/tool-socket.ts`) core가 끝나거나 멈출 때 닫고 지운다. 앞 실행 폴더의 `tool.sock`은 지운다. 연결마다 상대 uid가 본체 uid일 때만 요청을 읽는다. 연결 하나에 요청 하나·답 하나이고(틀은 `src/session/tool-wire.ts`: 길이 4바이트 + 내용), 연결기가 먼저 쓰고 제어는 요청을 다 받은 뒤 답을 쓰고 연결기가 닫는다(제어는 5초 기다린 뒤 닫는다). 이 차례에서는 쓰고 곧바로 닫는 쪽이 없다(자격 소켓에서 본 Bun의 경합).
+2. **보내기:** 이름이 도구 목록(`TOOLS`, 감독 처리기와 대조: `test/session/tool-wire.test.ts`)에 있고, 인자가 JSON 객체이고 65,536바이트(`VALUE_MAX_BYTES`) 이하이고, 이 세대에 시작된 실행(첫 idle을 봄, 깨짐 보고·정지 없음)이 있고, 감독에 맞춘 연결이 있을 때만 보낸다. 메타의 `run_id`는 그 실행, `input_job_id`는 그 실행에 마지막으로 넣은 입력(없으면 null)이고 모델 인자에서 오지 않는다.
+3. **기다림:** 답은 보낸 연결의 `tool_result`만 받는다. **60초**(`TOOL_WAIT_MS`) 안에 오지 않으면 `timeout`, 그 연결이 끊기면 `supervisor_unavailable`이고 같은 `call_id`를 다시 보내지 않는다. 감독은 지금 `tool_call`에 답하지 않으므로 모든 호출이 60초 뒤 `timeout`이다. 답을 기다리는 호출은 8개까지(`busy`).
+4. **실패 이름:** 모델에게 도구 오류(`isError`, 글 `{"error":<이름>}`)로 돌려준다. `control_unavailable`(도구 소켓에 붙지 못함), `supervisor_unavailable`, `timeout`, `not_running`, `stopping`(실행기가 멈추는 중이거나 그 세대가 정지를 받음), `unknown_tool`, `bad_arguments`, `too_large`, `busy`, `bad_result`(답 값이 메타와 맞지 않거나 JSON이 아님). 감독 처리기의 거절은 감독이 낸 결과 JSON 그대로다.
+5. **원문의 자리:** 인자·결과는 값 틀과 메모리에만 있다. 메타·저장소·outbox·로그에 없다(`test/session/tools.test.ts`가 정확 일치 0을 본다). 보낸 뒤 인자 배열, 답을 쓴 뒤 결과 배열을 0으로 채운다.
+
 ### 다시 뜬 제어와 접수만 된 실행
 
 접수만 된 실행은 지금 세대에 `receipt_accepted`를 냈고 `receipt_started`·`report_session_broken` 어느 것도 내지 않았으며 정지를 받지 않은 실행이다. 표식이 같은 기동(제어 컨테이너만 다시 뜸)에서 본체 포트가 있으면 조립이 감독에 붙기 전에 그런 실행마다 `report_session_broken`(`cause: "main_exited"`, 지금 표식 digest)을 적는다(`src/session/start.ts`의 `recover`). 앞 프로세스의 띄우기는 그 자식(core·중계 터미널)과 함께 끊겼고, 한 세대에 띄우기는 한 번이라 다시 띄우지 않는다. 감독의 `session_stop(session_broken)`이 전체 재시작으로 정리한다(D-52). 보내기는 붙은 뒤 재전송이 맡는다. 다시 떠도 더 내지 않는다(실행 기록의 `broken_report_id`). 앞 세대에 접수만 된 실행은 보고하지 않는다: 감독이 발행 + 211초에 `session_stop`을 내고 다음 세대가 인수한다. 이미 `receipt_started`를 낸 실행이 제어 재시작으로 끊긴 경우(중계 끊김)는 여기서 다루지 않는다(깨짐 감시 SE4).
@@ -510,6 +521,15 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | 107 | `spawn_failed` | Claude를 띄우지 못했다 |
 | 108 | `main_exited` | Claude가 스스로 끝났다 |
 | 109 | `credential_reset` | 자격 소켓에 붙는 중에 제어가 연결을 끊었다(ECONNRESET) |
+
+### MCP 연결기(본체 쪽)
+
+본체의 Claude가 관리 설정(`config/claude/managed-mcp.json`)으로 인자·환경 없이 띄우는 stdio MCP 서버는 `src/main/body-mcp.ts`(`src/body/mcp.ts`)다. 이 진입점을 이미지의 `/opt/olive/olive-body-mcp`로 넣는 줄은 아직 없다(뒤 조각). 환경을 읽지 않는다.
+
+- **중계 폴더:** 고정 경로 `/run/olive/relay`(`BODY_RELAY_DIR`, `src/session/relay-layout.ts`). 본체 init의 중계 폴더 인자도 이 값이어야 한다. 시험은 인자 하나(절대 경로)로 다른 폴더를 준다. 호출마다 실행 폴더 가운데 `tool.sock`이 있는 것을 찾고, 하나가 아니면 붙지 않는다(`control_unavailable`).
+- **프로토콜:** MCP 명세 2025-06-18의 가장 작은 부분: 줄 하나에 JSON-RPC 2.0 메시지 하나, `initialize`(요청한 판이 `2025-06-18`·`2025-03-26`·`2024-11-05`면 그 판, 아니면 `2025-06-18`), `ping`, `tools/list`(도구 다섯), `tools/call`. 알림은 답하지 않는다. 모르는 메서드 -32601, 깨진 줄 -32700, 모르는 도구·객체가 아닌 인자 -32602. 인자가 65,536바이트를 넘으면 보내지 않고 `too_large`.
+- **상대 uid:** 보지 않는다(연결기는 제어 uid를 모른다). 중계 폴더는 제어 소유이고 본체에 읽기 전용이라 본체 안의 프로그램이 그 자리에 소켓을 만들 수 없다. 나가는 것은 모델 인자뿐이다.
+- 표준 출력은 MCP 메시지만 싣고 기록은 표준 오류에 쓴다(인자·결과 없이). 표준 입력이 끝나면 하던 호출을 마치고 0으로, 인자가 틀리면 2로 끝난다.
 
 ## 감독 진입점
 
