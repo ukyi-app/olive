@@ -468,7 +468,7 @@ test("판 고르기: 세션 입출력 판은 세션 실행기 연결에서만 �
   expect(await checkSessionIo({ header: { contract: "olive-control/v9" } }, SESSION_EXECUTOR, verifyCtx(w, "supervisor", "executor"))).toEqual({ kind: "refused", reason: "unknown_contract" });
 });
 
-test("병합해도 운영 동작이 같다: 감독 코드에서 이 모듈을 부르는 곳이 없고, 감독의 수신 경로는 세션 입출력 판을 아직 받지 않는다", () => {
+test("이 모듈을 쓰는 감독 코드는 연결 판단(판 고르기)·조립(송신기 하나)·서명 포트의 꼴 셋뿐이다", () => {
   const root = new URL("../../../", import.meta.url).pathname;
   const files = new Bun.Glob("src/**/*.ts").scanSync({ cwd: root });
   const users: string[] = [];
@@ -477,15 +477,21 @@ test("병합해도 운영 동작이 같다: 감독 코드에서 이 모듈을 �
     const text = readFileSync(root + file, "utf8");
     if (/session-input\.ts|createSessionInput|checkSessionIo/.test(text)) users.push(file);
   }
-  expect(users).toEqual([]);
+  expect(users.sort()).toEqual(["src/supervisor/runtime/boot.ts", "src/supervisor/runtime/signer.ts", "src/supervisor/transport/connections.ts"]);
+  const code = (file: string) =>
+    readFileSync(root + file, "utf8")
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("//"))
+      .join("\n");
+  // 판 고르기는 연결 판단 한 자리, 송신기는 조립의 생성자 자리 하나, 서명 포트는 타입만 쓴다.
+  expect(code("src/supervisor/transport/connections.ts").match(/\bcheckSessionIo\(/g)).toHaveLength(1);
+  // import·생성자 표의 타입·기본 생성자 세 자리. 부르는 곳은 boot.test.ts가 make.sessionInput 한 자리로 고정한다.
+  expect(code("src/supervisor/runtime/boot.ts").match(/\bcreateSessionInput\b/g)).toHaveLength(3);
+  expect(code("src/supervisor/runtime/signer.ts")).toContain('import type { SessionSigner } from "../dispatch/session-input.ts";');
   // 원문을 읽는 await 하나 밖에 기다림이 없다(그 뒤 쓰기까지 사이에 다른 await가 없어 lastCheck의 재확인이 낡지 않는다). 자격 틀은 만들지 않는다.
   const self = readFileSync(root + "src/supervisor/dispatch/session-input.ts", "utf8").split("\n").filter((line) => !line.trim().startsWith("//")).join("\n");
   const tickBody = self.slice(self.indexOf("async function tickOnce("), self.indexOf("function ack("));
   expect(tickBody.match(/\bawait\b/g)).toEqual(["await"]);
   expect(tickBody.includes("await ports.source.read(")).toBe(true);
   expect(self.includes("encodeCredentialFrame")).toBe(false);
-  // 연결 판단은 v1 verifyEnvelope만 부르고 인사 뒤 받는 동작 표에 이 판의 동작이 없다(오면 out_of_order로 닫는다).
-  const connections = readFileSync(root + "src/supervisor/transport/connections.ts", "utf8");
-  expect(connections.includes("session-io")).toBe(false);
-  expect(connections.includes("receipt_input")).toBe(false);
 });

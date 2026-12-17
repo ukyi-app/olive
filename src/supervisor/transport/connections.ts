@@ -28,6 +28,10 @@
 //   status_report  greeted인 연결에서만. occupancy(partial) + forward(검증된 봉투 그대로). 조회 대조는 forward를 받은
 //                  handleForward가 한다. status_report는 인사의 runs를 바꾸지 않으므로 full 행·candidates·occupancy(source)에 들어가지 않는다.
 //   영수증·보고    greeted인 연결에서만. forward.
+//   세션 입출력 판 greeted인 세션 실행기 연결에서만. 머리 contract가 그 판이면 v1 표 대신 dispatch/session-input.ts의 checkSessionIo로
+//                  검증하고(같은 nonce 저장소·정지 세대·실행 세대), 맞춤 때의 주체·키·복원기와 같을 때 session_io를 낸다. 어느 동작을 받는지는
+//                  그 판의 방향 표가 가른다(receipt_input·tool_call). 인사 전이면 검증 없이 out_of_order, 작업자 실행기 연결이면 서명·nonce에
+//                  닿지 않고 wrong_direction으로 닫는다(src/contract/session-io.md "v1과의 관계").
 // 인정되지 않은 연결의 status_report는 새 출력이 없다: 맞춤·인사 전은 검증 없이 out_of_order로 닫고, 옛 복원기로 맞춘 연결은
 // restore_changed로 닫고, 닫혔거나(닫는 중 포함) 지운 연결·밀려난 연결의 것은 버린다.
 // 맞춤 요청은 실행기 주체(작업자·세션)만 받는다(syncRequest). 세션 실행기도 같은 순서·같은 시한으로 맞추고 인사하며, 인사 뒤의 것도 같은 forward로
@@ -35,6 +39,8 @@
 // 배정 권한이 아니다: roles/assign.ts가 작업자 실행기 주체가 아닌 후보를 보류한다(principal_not_worker).
 import { type Bodies, type Envelope, limits, type NonceStore, parsePrincipal, type Principal, RECEIPTS, type RejectReason, REPORTS, type RunStatus, type SealInput, type Verified, verifyEnvelope } from "../../contract/v1/index.ts";
 import type { OccupancyAnswer, Restorer } from "../../ledger/index.ts";
+import { CONTRACT as SESSION_CONTRACT, type Header as SessionHeader, type Verified as SessionVerified } from "../../contract/session-io/index.ts";
+import { checkSessionIo, type SessionIoCheck } from "../dispatch/session-input.ts";
 import { type ExecutorPeer, type ExecutorSlot, type RegistryState, SESSION_SLOT } from "./registry.ts";
 
 // 감독의 정지 세대를 답하는 곳. 감독 진입점에서는 이번 복원의 Restorer다. null은 모름(1단계 전, 장부 실패 뒤)이고 0은 알려진 세대다.
@@ -64,7 +70,7 @@ export const CLOSE_REASONS = [
   // 그 단계에서 받을 수 없는 동작(맞춤 전의 hello·영수증·보고, 두 번째 맞춤 요청, 두 번째 hello, 감독이 내는 동작),
   // 답을 실은 시각보다 먼저 받은 hello
   "out_of_order",
-  // 계약 v1의 검증이 거절했다(사유는 reject에 싣는다)
+  // 계약 v1이나 세션 입출력 판의 검증이 거절했다(사유는 reject에 싣는다). 작업자 실행기 연결의 세션 입출력 판 봉투는 검증 없이 wrong_direction이다
   "rejected",
   // 감독의 정지 세대를 모른다(복원 1단계 전이거나 장부 실패 뒤)
   "unknown_generation",
@@ -135,7 +141,7 @@ export interface Candidate {
   readonly hello: { readonly profile_revision: string; readonly policy_revision: string };
 }
 
-export const OUTPUT_KINDS = ["send_reply", "close", "occupancy", "candidate", "withdrawn", "forward"] as const;
+export const OUTPUT_KINDS = ["send_reply", "close", "occupancy", "candidate", "withdrawn", "forward", "session_io"] as const;
 
 // 낼 것. 모두 그 연결 하나와 그 연결의 주체에 대한 것이다.
 export type Output =
@@ -153,7 +159,9 @@ export type Output =
   | { readonly kind: "withdrawn"; readonly connection: number; readonly principal: string }
   // hello 뒤에 온 검증된 영수증·보고·status_report. 내용 처리(장부 반영, ack, 조회 대조)는 dispatch/receipts.ts의 handleForward가 한다.
   // verified를 그대로 실으므로 머리의 낸 쪽·실행 세대와 본문(status_report의 in_reply_to)이 모두 남는다.
-  | { readonly kind: "forward"; readonly connection: number; readonly verified: Verified };
+  | { readonly kind: "forward"; readonly connection: number; readonly verified: Verified }
+  // hello 뒤 세션 실행기 연결에서 온 검증된 세션 입출력 판 봉투(receipt_input·tool_call). 처리(장부 반영, ack)는 받는 쪽이 한다.
+  | { readonly kind: "session_io"; readonly connection: number; readonly verified: SessionVerified };
 
 // check의 결과. step에 envelope 사건으로 넘긴다.
 export type Checked =
@@ -167,6 +175,14 @@ export type Checked =
       readonly at: number;
       readonly result: Verified | { ok: false; reason: RejectReason };
       // 검증에 쓴 등록표 상태에서 그 낸 쪽의 키 식별. 거절이면 null.
+      readonly keyId: string | null;
+    }
+  | {
+      readonly kind: "session_io";
+      readonly connection: number;
+      readonly seq: number;
+      readonly at: number;
+      readonly result: Exclude<SessionIoCheck, { kind: "v1" }>;
       readonly keyId: string | null;
     };
 
@@ -306,7 +322,9 @@ export class Connections {
   async check(id: number, raw: unknown, ctx: CheckContext): Promise<Checked> {
     const conn = this.#inner.byId.get(id);
     if (!conn || conn.phase === "closed") return { kind: "ignored", connection: id };
-    const action = (raw as { header?: { action?: unknown } } | null)?.header?.action;
+    const header = (raw as { header?: { action?: unknown; contract?: unknown } } | null)?.header;
+    if (header?.contract === SESSION_CONTRACT) return this.#checkSession(conn, raw, ctx);
+    const action = header?.action;
     if (typeof action !== "string" || !(EXECUTOR_ACTIONS[conn.phase] as readonly string[]).includes(action)) {
       return { kind: "out_of_order", connection: id, seq: conn.seq };
     }
@@ -325,6 +343,25 @@ export class Connections {
     });
     const keyId = result.ok ? (registry.keyFor(conn.peer, result.header.sender)?.keyId ?? null) : null;
     return { kind: "verified", connection: id, seq: conn.seq, at: ctx.now, result, keyId };
+  }
+
+  // 세션 입출력 판의 봉투. 인사 전이면 검증하지 않는다(nonce를 쓰지 않는다). 연결의 주체는 맞춤 때 검증한 것이다.
+  async #checkSession(conn: ConnectionState, raw: unknown, ctx: CheckContext): Promise<Checked> {
+    if (conn.phase !== "greeted" || conn.sync === null) return { kind: "out_of_order", connection: conn.id, seq: conn.seq };
+    const registry = ctx.registry;
+    const result = await checkSessionIo(raw, conn.sync.principal, {
+      now: ctx.now,
+      expectedRecipient: "supervisor",
+      publicKeyFor: registry.publicKeyFor(conn.peer),
+      stopGeneration: ctx.stop.stopGeneration(),
+      stopSyncChallenge: null,
+      runGeneration: ctx.runGeneration,
+      nonces: ctx.nonces,
+    });
+    // 머리 contract로 이 갈래에 왔으므로 v1은 나오지 않는다. 나오면 판이 섞인 것이라 거절로 다룬다.
+    if (result.kind === "v1") return { kind: "session_io", connection: conn.id, seq: conn.seq, at: ctx.now, result: { kind: "refused", reason: "unknown_contract" }, keyId: null };
+    const keyId = result.kind === "verified" ? (registry.keyFor(conn.peer, result.verified.header.sender)?.keyId ?? null) : null;
+    return { kind: "session_io", connection: conn.id, seq: conn.seq, at: ctx.now, result, keyId };
   }
 
   step(event: Event, ctx: StepContext, tools?: ReplyTools): Step {
@@ -390,20 +427,16 @@ class Draft {
     // 검증하는 사이에 같은 연결의 다른 봉투가 단계를 옮겼다: 같은 단계의 두 번째 것이다.
     if (checked.seq !== conn.seq || checked.kind === "out_of_order") return this.close(conn, "out_of_order");
     if (checked.kind === "unknown_generation") return this.close(conn, "unknown_generation");
+    if (checked.kind === "session_io") return this.sessionEnvelope(conn, checked, ctx);
     const result = checked.result;
     if (!result.ok) return this.close(conn, "rejected", result.reason);
     if (checked.keyId === null || !ctx.registry.stillTrusts(conn.peer, result.header.sender, checked.keyId)) return this.close(conn, "registry");
     if (result.action === "stop_sync_request") return this.syncRequest(conn, result, checked.keyId, checked.at, ctx, tools);
-    const sync = conn.sync;
-    if (sync === null) return this.close(conn, "out_of_order");
-    if (result.header.sender !== sync.principal) return this.close(conn, "principal_mismatch");
-    if (checked.keyId !== sync.keyId) return this.close(conn, "registry");
-    // 이번 복원의 복원기가 지금 아는 세대와 봉투의 세대가 같아야 한다(검증하는 사이에 세대가 바뀐 것도 쓰지 않는다).
-    const current = ctx.stop.stopGeneration();
-    if (ctx.stop !== sync.source || current === null || result.header.stop_generation !== current) return this.close(conn, "restore_changed");
+    const sync = this.bound(conn, result.header, checked.keyId, ctx);
+    if (sync === null) return;
     if (result.action === "hello") {
       // hello는 이 연결에서 답한 세대 그대로여야 한다. 인사한 뒤 새 정지로 오른 세대는 비상 종료로 옮겨 가므로 막지 않는다.
-      if (current !== sync.generation) return this.close(conn, "restore_changed");
+      if (result.header.stop_generation !== sync.generation) return this.close(conn, "restore_changed");
       return this.hello(conn, sync, result.body, result.header.issued_at, checked.at, ctx.now);
     }
     if (conn.phase !== "greeted") return this.close(conn, "out_of_order");
@@ -413,6 +446,33 @@ class Draft {
       this.outputs.push({ kind: "occupancy", connection: conn.id, answer: { executorId: sync.principal, coverage: "partial", runs: copyRuns(result.body.runs) } });
     }
     this.outputs.push({ kind: "forward", connection: conn.id, verified: result });
+  }
+
+  // 맞춤 뒤의 봉투가 맞춤 때의 주체·키와 이번 복원의 세대로 왔는가. 아니면 그 연결을 닫고 null이다. v1과 세션 입출력 판이 함께 쓴다.
+  private bound(conn: ConnectionState, header: Pick<SessionHeader, "sender" | "stop_generation">, keyId: string, ctx: StepContext): SyncRecord | null {
+    const sync = conn.sync;
+    if (sync === null) return (this.close(conn, "out_of_order"), null);
+    if (header.sender !== sync.principal) return (this.close(conn, "principal_mismatch"), null);
+    if (keyId !== sync.keyId) return (this.close(conn, "registry"), null);
+    // 이번 복원의 복원기가 지금 아는 세대와 봉투의 세대가 같아야 한다(검증하는 사이에 세대가 바뀐 것도 쓰지 않는다).
+    const current = ctx.stop.stopGeneration();
+    if (ctx.stop !== sync.source || current === null || header.stop_generation !== current) return (this.close(conn, "restore_changed"), null);
+    return sync;
+  }
+
+  // 세션 입출력 판의 봉투. 작업자 실행기 연결의 것(not_session_executor)은 그 판의 방향 거절 이름으로 닫는다.
+  private sessionEnvelope(conn: ConnectionState, checked: Extract<Checked, { kind: "session_io" }>, ctx: StepContext): void {
+    const got = checked.result;
+    if (got.kind === "refused") {
+      if (got.reason === "principal_mismatch") return this.close(conn, "principal_mismatch");
+      return this.close(conn, "rejected", got.reason === "not_session_executor" ? "wrong_direction" : "contract_mismatch");
+    }
+    if (got.kind === "rejected") return this.close(conn, "rejected", got.reason);
+    const verified = got.verified;
+    if (checked.keyId === null || !ctx.registry.stillTrusts(conn.peer, verified.header.sender, checked.keyId)) return this.close(conn, "registry");
+    if (this.bound(conn, verified.header, checked.keyId, ctx) === null) return;
+    if (conn.phase !== "greeted") return this.close(conn, "out_of_order");
+    this.outputs.push({ kind: "session_io", connection: conn.id, verified });
   }
 
   private syncRequest(

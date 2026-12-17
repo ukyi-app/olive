@@ -172,7 +172,7 @@ export type AnswerNote =
   | { readonly kind: "fault"; readonly where: "deliver" | "drain" };
 
 export interface AnswerLines {
-  // 연결 서버 옵션의 deliver. 던지지 않는다.
+  // 연결 서버 옵션의 deliver. 던지지 않는다. 세션 입출력 판(session_io)은 받지 않는다: 조립이 그 앞에서 세션 입력 송신기로 넘긴다(boot.ts).
   deliver(output: Delivered): void;
   // 쥔 답(복원 대기, 접수 대기의 인사, 실패한 인사, 밀린 사본)을 다시 넘겨 본다. 박자마다 부른다.
   pump(): void;
@@ -872,6 +872,9 @@ export function createAnswerLines(ports: AnswerLinePorts): AnswerLines {
         passReceipt(output, isText(sender) ? sender : null);
         return null;
       }
+      // 세션 입출력 판은 v1 영수증 처리기(handleForward)의 것이 아니다. 줄·장부·증거를 바꾸지 않는다.
+      case "session_io":
+        return null;
     }
   };
 

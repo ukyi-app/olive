@@ -11,7 +11,7 @@ SUPERVISOR_EXIT = { config: 91, material: 92, registry: 93, ledger: 94, server: 
 SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { kind: "live"; namespace; seal; frontDoorKey } (정한 것 12)
 ```
 
-함께 쓰는 두 파일: `peers.ts`(복원 2단계의 `PeersPort`), `signer.ts`(감독 서명 키 하나로 `Signer`와 `ReplyTools`).
+함께 쓰는 두 파일: `peers.ts`(복원 2단계의 `PeersPort`), `signer.ts`(감독 서명 키 하나로 `Signer`, `ReplyTools`, 세션 입출력 판의 `SessionSigner`).
 
 ## 정한 것
 
@@ -56,6 +56,15 @@ SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { 
    - **풀기 확정만 100(D-217·D-221):** 처리기가 풀기 확정(`released`)을 적용하면 신호를 붙잡는다. 조립은 링크마다 `receive`를 감싸(`watchRestart`) 그 효과(같은 동작·작업 ID)의 `receive`가 돌아온 뒤, 곧 바로 답(`job_status`)의 로컬 쓰기가 끝났거나 실을 길이 없을 때(연결 닫힘, `receive`가 던짐)에만 끝낼 표시를 세운다. 다른 봉투(다른 연결의 인사 등)의 `receive`가 돌아온 것은 끝이 아니다. `receive`가 던진 갈래는 어느 링크의 봉투인지 보지 않는다: `link.ts`의 `receive`가 처리 중 예외를 `Inbound`로 바꿔 던지지 않는다는 전제이고, 그 전제가 바뀌면 그 링크로 좁힌다. 주기는 박자 전 끝낼 사유 확인 뒤 그 표시를 보고 `finish("frontdoor_restart")`로 끝 차례를 밟는다. 99와 같은 꼴로 치명 기록(`fatal`)이 없고 `shutdown_called`에 `reason: frontdoor_restart`·`cause`·`action`을 싣는다(작업 ID는 싣지 않는다). 끝 차례 안의 실패는 96으로 덮고, 먼저 온 정지 요청은 0 그대로다. 다시 여는 것은 재시작한 프로세스의 새 복원 시도다(정한 것 6).
    - **풀기 거절의 까닭:** 장부가 풀기 준비·확정을 `refused`로 확정하면 처음 걸린 조건(`refusedBecause`)을 처리기가 알리고 조립이 `frontdoor_release_refused`(`action`, `reason`) 한 줄로 남긴다. 계약 결과는 `refused` 그대로다(`src/ledger/ledger.md` "효과의 적용(풀기 묶음)").
    - **기록:** 수신의 연결 사건은 `front_door_link`(`kind`, `connection`, 닫힘이면 `cause`·`frame`, 거절이면 `reason`) 한 줄씩이다. 봉투 본문·키·작업 ID를 싣지 않는다.
+
+## 세션 입출력 받기·보내기
+
+세션 입력 송신기(`dispatch/session-input.ts`, 설명은 그 옆 `.md`)는 **세션 정책(`sessionPolicyFrom`)과 실제 현관이 함께 있을 때만** 7단계에서 하나 만든다(`make.sessionInput`). 입력 원문은 현관에만 있고(원문 요청기 `frontdoor/sources.ts`의 `createSourceReader`, 링크는 `currentLink`), 정책이 없으면 세션 실행기가 없다. 없으면 보내기·영수증 반영이 모두 0이다(`boot.test.ts` "세션 대상이 없으면 세션 입력 송신기를 만들지 않고").
+
+- **보내기.** 배정 박자 함수가 세션 박자 뒤에 `kickSessionInput`으로 `tick`을 깨우고 기다리지 않는다. 원문 요청기의 묻기(최대 `SOURCE_ASSEMBLY_BUDGET_MS` 30초)를 박자 기한에 넣으면 박자가 기한을 넘겨 96으로 끝나기 때문이다. 겹친 깨우기는 송신기가 `tick_running`으로 건너뛰고, 끝 차례가 시작되면(`stopping`) 깨우지 않는다. 결과는 `session_input` 한 줄(종류·사유·입력 ID, 원문 없음).
+- **문.** 송신기의 문은 접수 문 `intake`(새 입력을 세션에 넣는 일이라 새 일의 문), 원문 요청기의 허가는 `intake`가 열렸을 때의 복원기 객체다(이 프로세스에서 버려진 허가는 다시 열리지 않는다). 서명은 `signer.ts`의 `session`(같은 감독 키), ack는 `signer`, 쓰기는 연결 서버의 `writeFrame`이다.
+- **받기.** 서버의 `deliver`는 `session_io`만 답 줄 앞에서 가로챈다. `receipt_input`은 송신기의 `onReceipt`(처리 위치 `setProcessedSeq`와 v1 ack)로 가고 결과는 `session_receipt` 한 줄이다. `tool_call`(그리고 송신기가 없을 때의 `receipt_input`)은 `session_io_unhandled`(동작, 연결 번호) 한 줄만 남긴다. **`tool_call`에는 답하지 않고 연결도 닫지 않는다.** 계약에 거절 답의 꼴이 없고(`tool_result`는 모델에게 줄 결과 JSON이라 감독이 지어낼 칸이 없다), 연결을 닫으면 그 연결의 세션 입력 전달까지 끊기기 때문이다(`src/contract/session-io.md` "도구 호출은 연결을 넘지 않는다"). 실행기가 답 기다림을 스스로 끝내야 한다(`session-input.md` "세션 실행기에 넘길 계약").
+- **디코더.** 정책이 있을 때만 대상 표의 `session` 자리 대상을 서버의 `sessionTargets`로 넘긴다. 그 연결만 값 틀을 받아 바로 0으로 채워 버린다(`transport/server.md` "세션 대상 연결").
 
 ## 효과와 그 직전 확인
 

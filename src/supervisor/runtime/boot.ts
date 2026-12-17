@@ -43,6 +43,7 @@ import { linkLossTick } from "../dispatch/link-loss.ts";
 import type { Random } from "../dispatch/ports.ts";
 import type { AnswerSettlement, LedgerAlarm } from "../dispatch/receipts.ts";
 import { resendTick } from "../dispatch/resend.ts";
+import { createSessionInput, type SessionInputSender, type SessionInputTick, type SessionReceiptResult } from "../dispatch/session-input.ts";
 import { type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts";
 import { checkingRunIds, createResultWaitAlarm, createStoppedAnswerBook, RESULT_WAIT_ALERT_MS, type ResultCheckTickResult, resultCheckTick } from "../dispatch/result-check.ts";
 import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult, unreceivedTick } from "../dispatch/unreceived.ts";
@@ -53,12 +54,13 @@ import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.t
 import { ledgerCandidates } from "../frontdoor/candidates.ts";
 import { type LedgerEffects, ledgerAuthority, ledgerEffects } from "../frontdoor/effects.ts";
 import { createFrontDoorLink, FRONT_DOOR_PEER, type FrontDoorLink, type Inbound, linkFrontPeers, linkRecoveryQueries } from "../frontdoor/link.ts";
+import { createSourceReader } from "../frontdoor/sources.ts";
 import { createTestReply, type TestReply, testReplyMarks } from "../frontdoor/test-reply.ts";
 import { recoveryPorts } from "../frontdoor/recovery.ts";
 import type { ConnectionSettings } from "../transport/connections.ts";
 import { createFrontDoorReceiver, type FrontDoorReceiver } from "../transport/frontdoor-socket.ts";
 import { frontDoorPairProblem } from "../transport/tls-server.ts";
-import { type ExecutorSlot, RegistryState, type RegistrySettings } from "../transport/registry.ts";
+import { type ExecutorSlot, RegistryState, type RegistrySettings, SESSION_SLOT } from "../transport/registry.ts";
 import type { ConnectionServer, ConnectionServerOptions, Delivered, StartResult } from "../transport/server.ts";
 import { type AnswerLines, type AnswerNote, createAnswerEvidenceBook, createAnswerLines } from "./answers.ts";
 import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
@@ -211,6 +213,8 @@ export interface SupervisorMakers {
   readonly frontDoorAuthority: typeof ledgerAuthority;
   readonly frontDoorReceiver: typeof createFrontDoorReceiver;
   readonly frontDoorLink: typeof createFrontDoorLink;
+  // 세션 정책과 실제 현관이 함께 있을 때만 부른다(프로세스에 하나).
+  readonly sessionInput: typeof createSessionInput;
 }
 
 const MAKERS: SupervisorMakers = {
@@ -226,6 +230,7 @@ const MAKERS: SupervisorMakers = {
   frontDoorAuthority: ledgerAuthority,
   frontDoorReceiver: createFrontDoorReceiver,
   frontDoorLink: createFrontDoorLink,
+  sessionInput: createSessionInput,
 };
 
 export interface SupervisorDeps {
@@ -355,6 +360,25 @@ function activeExecutors(content: Uint8Array): string[] {
 
 // 박자 보고의 요약. 결과 객체(실행 ID·상태가 든다)를 그대로 싣지 않고 갈래 이름만 싣는다.
 // 세션 박자 결과의 한 줄. 이름과 사유만 싣는다(증거·자격 값 없음). null은 박자 함수가 던진 것이다.
+// 세션 입력 보내기의 결과. 이름·ID만 싣는다(원문 없음).
+function sessionInputSummary(result: SessionInputTick): LogFields {
+  if (result.kind === "skipped") return { kind: result.kind, reason: result.reason };
+  if (result.kind === "sent") return { kind: result.kind, inputJobId: result.inputJobId, runId: result.runId };
+  return { kind: result.kind, inputJobId: result.inputJobId, reason: result.reason };
+}
+
+function sessionReceiptSummary(result: SessionReceiptResult): LogFields {
+  switch (result.kind) {
+    case "ignored":
+    case "ledger_refused":
+      return { kind: result.kind, reason: result.reason };
+    case "applied":
+      return { kind: result.kind, inputJobId: result.inputJobId, processedSeq: result.processedSeq, ack: result.ack };
+    case "refused":
+      return { kind: result.kind, refusal: result.refusal, resend: result.resend, ack: result.ack };
+  }
+}
+
 function sessionSummary(result: SessionTickResult | null): LogFields {
   if (result === null) return { kind: "threw" };
   if (result.kind === "started") return { kind: result.start.kind, ...("reason" in result.start ? { reason: result.start.reason } : {}) };
@@ -550,6 +574,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 세션 박자의 정책도 같은 적용한 바이트에서만 만든다. 대상 표에 session 자리가 없거나 활성 세션 실행기 행이 하나가 아니면 null이고
   // 세션 박자를 부르지 않는다(장부 쓰기·송신 0).
   const sessionPolicy = sessionPolicyFrom(registryRead.value, registry, settings.registry.targets, settings.assign.accounts, settings.expectedPolicyRevision);
+  // 세션 틀 디코더(값 틀을 받는 디코더)를 쓸 배포 대상. 정책이 없으면 비어 모든 연결이 봉투만 받는다(transport/server.ts의 sessionTargets).
+  const sessionTargets = sessionPolicy === null ? [] : settings.registry.targets.filter((entry) => entry.roles.includes(SESSION_SLOT)).map((entry) => entry.target);
 
   // 4. 공유 시계 하나, 장부 열기 하나(reopen만), 결과 보관, 복원기 하나(단계는 아직 부르지 않아 세대 null).
   if (signal.aborted) return aborted("ledger");
@@ -809,6 +835,19 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 5. 순서기를 서버보다 먼저 만든다: 정책이 범위 밖이면 소켓을 열기 전에 끝낸다. 박자 여섯은 아래에서 만드는 객체에 부를 때 위임한다.
   let wire: WireSink | null = null;
   let lines: AnswerLines | null = null;
+  // 세션 입력 송신기(아래 7에서 만든다). 세션 정책과 실제 현관이 함께 있을 때만 있다: 입력 원문은 현관에만 있고(원문 요청기),
+  // 정책이 없으면 세션 실행기가 없다. 없으면 보내기·영수증 반영이 모두 0이다.
+  let sessionInput: SessionInputSender | null = null;
+  // 박자는 보내기를 깨우기만 하고 기다리지 않는다: 원문 요청기의 묻기(SOURCE_ASSEMBLY_BUDGET_MS까지)를 박자 기한에 넣지 않는다.
+  // 겹친 깨우기는 송신기가 tick_running으로 건너뛴다. 끝 차례가 시작되면 깨우지 않는다.
+  const kickSessionInput = (executorId: string): void => {
+    const sender = sessionInput;
+    if (sender === null || stopping) return;
+    void sender.tick({ executorId }).then(
+      (result) => log("session_input", sessionInputSummary(result)),
+      () => log("session_input", { kind: "threw" }),
+    );
+  };
   const need = <T>(value: T | null): T => {
     if (value === null) throw new Error("not_wired");
     return value;
@@ -847,6 +886,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           session = null;
         }
         log("session_beat", sessionSummary(session));
+        kickSessionInput(sessionPolicy.executorId);
       }
       return result;
     },
@@ -1038,6 +1078,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       observe: (note) => log("server", note.kind === "closed" ? { kind: note.kind, cause: note.cause } : note.kind === "rejected_tls" ? { kind: note.kind, reason: note.reason } : { kind: note.kind }),
       maxPendingWriteBytes: settings.maxPendingWriteBytes,
       ...(frontReceiver !== null && liveFront !== null ? { frontDoor: frontReceiver, frontDoorNamespace: liveFront.namespace } : {}),
+      ...(sessionTargets.length > 0 ? { sessionTargets } : {}),
       })),
     signal,
   );
@@ -1116,8 +1157,35 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       credentials: issuance.credentials,
     });
     holder.lines = lines;
+    if (sessionPolicy !== null && liveFront !== null) {
+      sessionInput = make.sessionInput({
+        ledger,
+        // 새 일의 문(접수 문)이다. 보내기는 새 입력을 세션에 넣는 일이다.
+        gate: intake,
+        source: createSourceReader({
+          ledger,
+          link: currentLink,
+          // 이 프로세스의 복원기 하나가 허가를 낸다. 버려진 허가는 이 프로세스에서 다시 열리지 않으므로(look의 halted·closedByFront) 같은 객체로 충분하다.
+          intakePermit: () => (intake.intakeOpen() ? restorer : null),
+          elapsed: () => deps.monoNow(),
+        }),
+        signer: signing.session,
+        ackSigner: signing.signer,
+        wire: live,
+        clock: shared,
+        random: deps.random,
+      });
+    }
     const ready = lines;
-    deliver = (output) => ready.deliver(output);
+    const sessionIo = sessionInput;
+    deliver = (output) => {
+      if (output.kind !== "session_io") return ready.deliver(output);
+      // 세션 입출력 판. receipt_input은 송신기가 처리 위치에 반영하고 ack한다. tool_call은 처리기가 없어 답하지 않고 연결도 그대로 둔다
+      // (boot.md "세션 입출력 받기·보내기"). 송신기가 없으면(정책 또는 현관 없음) 보낸 입력이 없으므로 영수증도 반영하지 않는다.
+      const action = output.verified.action;
+      if (action === "receipt_input" && sessionIo !== null) return log("session_receipt", sessionReceiptSummary(sessionIo.onReceipt(output.connection, output.verified)));
+      log("session_io_unhandled", { action, connection: output.connection });
+    };
   } catch {
     // 발급 문을 만들었으면 그 문으로 닫는다(깃발 → 서버). 만들기 전에 실패했으면 서버를 직접 닫는다. 닫기는 시각을 읽지 못해도 부른다.
     const made = madeIssuance;

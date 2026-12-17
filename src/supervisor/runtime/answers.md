@@ -10,7 +10,7 @@
 |---|---|
 | `createQueryBook()` | → `QueryRegistry`. `add`·`remove`(내보내기 포트가 부름), `pending()`(처리기의 `pendingQueries`. 등록 차례이고 원소는 등록부가 쥔 동결한 항목 그 자체), `settle(entry)`(그 항목 하나), `dropConnection(connection, keep?)`(`keep`은 남길 항목) |
 | `createAnswerLines(ports)` | `AnswerLinePorts` → `AnswerLines` |
-| `AnswerLines.deliver(output)` | 연결 서버 옵션의 `deliver`. 던지지 않는다 |
+| `AnswerLines.deliver(output)` | 연결 서버 옵션의 `deliver`. 던지지 않는다. 세션 입출력 판(`session_io`)은 버린다: 조립이 그 앞에서 세션 입력 송신기로 넘긴다(`boot.md` "세션 입출력 받기·보내기") |
 | `AnswerLines.pump()` | 쥔 답(복원 관측 대기, 접수 대기의 인사, 실패한 인사, 밀린 사본)을 다시 넘겨 보고, 끝내지 못한 등록 항목, 정리를 마치지 못한 철회된 연결, 내리지 못한 맡기지 않음을 다시 본다. 박자마다 부른다 |
 | `AnswerLines.withheld` | `WithheldSource`(`dispatch/assign-loop.ts`). 배정 박자와 내보내기 포트가 읽는 맡기지 않을 실행기 집합 |
 | `AnswerLines.backlog(executorId)` | 그 실행기의 밀린 사본(받은 차례). 원소는 동결한 값이다 |
@@ -32,6 +32,7 @@
 | `forward`(`status_report`) | 받은 때 등록돼 있던 같은 요청 ID의 항목을 답에 묶어 낸 쪽 실행기의 줄 끝에 넣는다. 그때 등록부를 읽지 못하면 묶을 항목 없이(`null`) 넣는다 |
 | `forward`(그 밖: 영수증·보고·결과 보고) | 곧바로 `handleForward`. 장부가 받아들인 결과(`ack`·`applied_without_ack`. `delivery`가 `new`든 `duplicate`든)면 기록하기 전에 같은 `forward`와 그 결과를 `credentials.onReceipt`에 넘긴다. 같은 본문의 재전송이면 그만큼 다시 넘긴다. 무엇에 보낼지와 계정 읽기·값 틀 송신을 (연결, 실행)마다 각각 최대 1회로 막는 것은 송신기가 한다. 결과가 `ack`일 때만 초안을 봉해 `writeAck(forward.connection, …)` |
 | `candidate` | 순서기의 `noteCandidate(작업자 실행기 이름)` |
+| `session_io` | 버린다. 줄·장부·증거·오염을 바꾸지 않는다(v1 영수증 처리기의 것이 아니다) |
 | `withdrawn` | 그 연결을 정리할 목록에 적고, `credentials.forgetConnection(연결)`을 부른 뒤 등록부의 그 연결 항목을 끝낸다. 지금 처리기에 넘긴 답이 쓰는 항목과, 철회 전에 받아 줄에 선 그 연결의 답마다 그 답이 대조될 수 있는 항목 하나씩(받은 차례로 앞 항목부터. 처리기와 같은 비교: 받는 쪽이 낸 쪽이고 물은 실행 집합과 답한 실행 집합이 같다)만 남긴다. 남긴 항목이 있거나 정리 중 등록부가 던지면 그 연결은 목록에 남고, 그 연결의 답을 처리할 때마다, 어느 실행기든 줄 처리(`drain`)가 끝날 때마다, `pump()`마다 같은 기준으로 다시 정리한다 |
 
 줄에 넣은 뒤 그 실행기의 줄을 곧바로 돌린다(같은 동기 구간). 처리 중에 다시 들어온 출력은 줄에 넣기만 하고 바깥 처리가 이어서 돈다.
