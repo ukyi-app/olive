@@ -186,7 +186,8 @@ test("정적: 시작 봉투를 만드는 모듈은 배정·시작 박자와 재�
   // 봉투를 만들거나 싣지 않는다(아래 SIGNER 단언). 봉투가 만들어지는 자리는 그대로 봉투 모듈과 정지 동기화의 답이다.
   const sealing = files.filter((file) => file.startsWith("src/supervisor/") && sealCalls(src(file)) > 0);
   // 세션 입력 보내기는 세션 입출력 판의 session_input 하나를 그 판의 서명 포트로 봉한다(시작 봉투가 아니다: 위의 task_start·startDraft 단언에 걸리지 않는다).
-  expect(sealing).toEqual(["src/supervisor/dispatch/envelopes.ts", "src/supervisor/dispatch/session-input.ts", FRONT_DOOR_KEYS, FRONT_DOOR_LINK, SIGNER, "src/supervisor/transport/connections.ts"]);
+  // 도구 호출 모듈도 같은 판의 tool_result 하나를 같은 서명 포트로 봉한다(dispatch/tool-calls.md).
+  expect(sealing).toEqual(["src/supervisor/dispatch/envelopes.ts", "src/supervisor/dispatch/session-input.ts", "src/supervisor/dispatch/tool-calls.ts", FRONT_DOOR_KEYS, FRONT_DOOR_LINK, SIGNER, "src/supervisor/transport/connections.ts"]);
   expect(src("src/supervisor/transport/connections.ts")).toContain('seal(input: SealInput<"stop_sync_reply">): Envelope;');
   expect(signerReach(src(SIGNER))).toEqual([]);
 });

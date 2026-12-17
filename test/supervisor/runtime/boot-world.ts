@@ -20,6 +20,7 @@ import { lifeTick } from "../../../src/supervisor/dispatch/life-loop.ts";
 import { linkLossTick } from "../../../src/supervisor/dispatch/link-loss.ts";
 import { resendTick } from "../../../src/supervisor/dispatch/resend.ts";
 import { createSessionInput } from "../../../src/supervisor/dispatch/session-input.ts";
+import { createToolCalls } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { resultCheckTick } from "../../../src/supervisor/dispatch/result-check.ts";
 import { unreceivedTick } from "../../../src/supervisor/dispatch/unreceived.ts";
@@ -154,6 +155,8 @@ export interface Captured {
   // 세션 입력 송신기를 만든 횟수와 그 tick을 부른 횟수. 세션 정책이나 실제 현관이 없으면 둘 다 0이어야 한다.
   sessionInputs?: number;
   sessionInputTicks?: number;
+  // 도구 호출 모듈을 만든 횟수. 세션 입력 송신기와 같은 조건이다.
+  toolCalls?: number;
   pumps: number;
   delivers: number;
   // 실제 현관의 처리기·권위 값·수신·링크(만든 차례대로).
@@ -272,6 +275,10 @@ export function capturingMakers(captured: Captured, trace: Trace, over: Partial<
         },
         onReceipt: (connection, verified) => real.onReceipt(connection, verified),
       };
+    },
+    toolCalls: (ports) => {
+      captured.toolCalls = (captured.toolCalls ?? 0) + 1;
+      return createToolCalls(ports);
     },
     ...over,
   };

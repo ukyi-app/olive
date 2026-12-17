@@ -357,7 +357,7 @@ export function ackDraft(input: { recipient: string; stopGeneration: number; ids
 // v1은 실행기 시계가 감독보다 CLOCK_SKEW_MS까지 앞서는 것을 막지 않는다(not_yet_valid는 반대 방향만 본다). 전달이 DELIVERY_MAX_MS
 // 미만이면 실행기 시계의 받는 시각은 now + DELIVERY_MAX_MS + CLOCK_SKEW_MS보다 이르므로, 정확히 이만큼 남으면 충분하다.
 // 계약의 maySend(DELIVERY_MAX_MS만 봄)보다 넓다. 발행 시각이 고정된 시작·갱신의 마지막 재전송은 issued_at + 19000ms다.
-const SEND_MARGIN_MS = limits.DELIVERY_MAX_MS + limits.CLOCK_SKEW_MS;
+export const SEND_MARGIN_MS = limits.DELIVERY_MAX_MS + limits.CLOCK_SKEW_MS;
 
 export interface SealPorts {
   random: Random;

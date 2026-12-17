@@ -710,8 +710,8 @@ describe("정적", () => {
   });
 
   test("src/에서 writeFrame을 부르는 파일은 credential-send.ts와 runtime/sink.ts, 세션 입력 보내기(session-input.ts)뿐이다", async () => {
-    // 세션 입력 보내기는 자격 틀을 만들지 않는다(값 틀 0x02와 봉투만, 같은 시험 파일 session-input.test.ts).
-    const allowed = new Set(["src/supervisor/dispatch/credential-send.ts", "src/supervisor/runtime/sink.ts", "src/supervisor/dispatch/session-input.ts"]);
+    // 세션 입력 보내기와 도구 호출 모듈은 자격 틀을 만들지 않는다(값 틀 0x02와 봉투만, session-input.test.ts·tool-calls.test.ts).
+    const allowed = new Set(["src/supervisor/dispatch/credential-send.ts", "src/supervisor/runtime/sink.ts", "src/supervisor/dispatch/session-input.ts", "src/supervisor/dispatch/tool-calls.ts"]);
     const users: string[] = [];
     for (const file of await list("src/**/*.ts")) {
       const source = strip(await readText(file));

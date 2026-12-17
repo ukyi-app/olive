@@ -1,6 +1,6 @@
 // 오케스트레이터 도구 request_reply(현관에 답 글을 부탁한다)를 받는 감독 쪽 처리기. 후보다(O10이 소비하기 전): 입력·반환의 세부는 O09·O10이
-// 계약 파일로 정한다(supervisor.md §4). 조립(runtime/boot.ts·main/)은 이 처리기를 만들지 않는다(test/supervisor/frontdoor/outputs.test.ts의
-// 정적 시험).
+// 계약 파일로 정한다(supervisor.md §4). 이 처리기를 만드는 곳은 잇기 조각(runtime/reply-tool-wiring.ts) 하나이고, 조립은 세션 정책과 실제
+// 현관이 함께 있을 때만 그 조각을 부른다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
 //
 // 모델이 보내는 인자는 답 글 텍스트 하나({ text })다. URL·경로·목적지·채널·계정·입력 ID를 받지 않는다: 보낼 곳은 현관이 그 입력에서 고르고,
 // 어느 입력의 답인지는 인자 밖의 문맥이 정한다. 모르는 칸은 거절한다.

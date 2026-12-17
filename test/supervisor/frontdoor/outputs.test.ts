@@ -398,7 +398,7 @@ test("복원 포트: 링크의 조회 답이 실은 pr_number를 옮기고, 번�
   await expect(zero.publications.lookup(jobId)).rejects.toThrow("invalid_reply");
 });
 
-test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산 하나, 그 연산을 부르는 생산자는 시험 고정 답 도구와 request_reply 처리기 후보 둘이고, 조립은 시험 허용 조건 안에서 시험 도구의 팩터리 둘만 부르며 운영 생산자(처리기 후보·다시 내기 루프)는 부르지 않는다", async () => {
+test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산 하나, 그 연산을 부르는 생산자는 시험 고정 답 도구와 request_reply 처리기 후보 둘이고, 조립은 시험 허용 조건 안에서 시험 도구의 팩터리 둘을 부르며, 처리기 후보는 그 잇기 조각(runtime/reply-tool-wiring.ts) 하나만 만들고 다시 내기 루프는 처리기 후보만 부른다", async () => {
   // 수는 실행 코드에서 이름이 나온 수다(정의·import·호출·장부 입력 검사의 이름표). 장부의 두 쓰기 메서드는 따로 센다.
   expect(await usesInSrc("recordFrontDoorOutput")).toEqual({ "src/ledger/ledger.ts": 2, "src/supervisor/frontdoor/outputs.ts": 1 });
   expect(await usesInSrc("recordFrontDoorSentJob")).toEqual({ "src/ledger/ledger.ts": 2 });
@@ -409,11 +409,13 @@ test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 
     "src/supervisor/frontdoor/reply-tool.ts": 2,
     "src/supervisor/frontdoor/test-reply.ts": 2,
   });
-  // 운영 생산자(request_reply 처리기 후보)와 다시 내기 루프는 조립(runtime/·main/)을 포함해 src/ 어디서도 만들지 않는다. 루프를 부르는 곳은
-  // 처리기 후보 하나다. 조립에 잇는 PR은 이 단언과 README·AGENTS.md의 생산자 문장을 함께 고친다.
-  expect(await usesInSrc("createRequestReply")).toEqual({ "src/supervisor/frontdoor/reply-tool.ts": 1 });
+  // 운영 생산자(request_reply 처리기 후보)를 만드는 곳은 잇기 조각(runtime/reply-tool-wiring.ts) 하나다(import·호출). 조립(boot.ts)은 그 조각을
+  // 세션 정책과 실제 현관이 함께 있을 때만 부른다(boot.test.ts의 정적 시험). 다시 내기 루프를 부르는 곳은 처리기 후보 하나다. 새 호출처를
+  // 더하는 PR은 이 단언과 README·AGENTS.md의 생산자 문장을 함께 고친다.
+  expect(await usesInSrc("createRequestReply")).toEqual({ "src/supervisor/frontdoor/reply-tool.ts": 1, "src/supervisor/runtime/reply-tool-wiring.ts": 2 });
   expect(await usesInSrc("runOutputRetry")).toEqual({ "src/supervisor/frontdoor/output-retry.ts": 1, "src/supervisor/frontdoor/reply-tool.ts": 2 });
-  expect(await importersInSrc("src/supervisor/frontdoor/reply-tool.ts")).toEqual([]);
+  expect(await importersInSrc("src/supervisor/frontdoor/reply-tool.ts")).toEqual(["src/supervisor/runtime/reply-tool-wiring.ts"]);
+  expect(await importersInSrc("src/supervisor/runtime/reply-tool-wiring.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
   expect(await importersInSrc("src/supervisor/frontdoor/output-retry.ts")).toEqual(["src/supervisor/frontdoor/reply-tool.ts"]);
   // 그 도구의 팩터리 둘(처리 루프, 표식 배정)은 조립만 부른다(정의, import·호출).
   expect(await usesInSrc("createTestReply")).toEqual({ "src/supervisor/frontdoor/test-reply.ts": 1, "src/supervisor/runtime/boot.ts": 2 });
