@@ -8,7 +8,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
-import { BODY_TIMING, bodySettingsFromArgv, CLAUDE_ARGV, CREDENTIAL_ENV, PTY_SIZE } from "../../src/body/config.ts";
+import { BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CLAUDE_ARGV, CREDENTIAL_ENV, PROXY_ENV, PTY_SIZE } from "../../src/body/config.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
 import { type HandOff, offerCredential, type PeerOf, peerOfSocket } from "../../src/session/credential-socket.ts";
@@ -26,6 +26,9 @@ const ENTRY = join(import.meta.dir, "../../src/main/body-init.ts");
 const SLOW_CONNECT = join(import.meta.dir, "slow-connect.ts");
 // 설계 2.3의 7과 o10m의 본체 프로그램 환경(PATH·HOME·TMPDIR·TERM·LINES·COLUMNS·DISABLE_AUTOUPDATER + 자격).
 const CLAUDE_ENV_KEYS = ["CLAUDE_CODE_OAUTH_TOKEN", "COLUMNS", "DISABLE_AUTOUPDATER", "HOME", "LINES", "PATH", "TERM", "TMPDIR"];
+// 차트가 본체 컨테이너에 주는 출구 프록시(homelab platform/olive/templates/_helpers.tpl olive.sessionEgress.proxyURL, values.yaml sessionEgress의
+// clusterIP·port). 이름은 HTTPS_PROXY 하나다(session-deployment.yaml의 body env).
+const CHART_PROXY = "http://10.43.0.31:3128";
 
 const cleanups: (() => Promise<unknown> | unknown)[] = [];
 afterEach(async () => {
@@ -107,8 +110,8 @@ function options(at: ReturnType<typeof layout>, extra: Partial<BodyInitOptions> 
 }
 
 // 진입점을 실제 프로세스로 띄운다. 신호는 이 핸들로만 보낸다.
-function spawnEntry(at: ReturnType<typeof layout>, controlUid = ME, preload?: string) {
-  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), ENTRY, at.relayDir, at.bodyDir, at.claudeBin, String(controlUid)], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "" } });
+function spawnEntry(at: ReturnType<typeof layout>, controlUid = ME, preload?: string, env: Record<string, string> = {}) {
+  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), ENTRY, at.relayDir, at.bodyDir, at.claudeBin, String(controlUid)], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "", ...env } });
   cleanups.push(() => {
     if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
   });
@@ -130,6 +133,7 @@ test("본체 init: 제어 uid의 자격 소켓에서 값을 한 번 받고, 중�
   expect(CLAUDE_ARGV).toEqual(["--tools", ""]);
   expect(facts.keys).toEqual(CLAUDE_ENV_KEYS);
   expect(facts.keys).toContain(CREDENTIAL_ENV);
+  expect(facts.proxy).toBeNull();
   expect(facts.cwd).toBe(join(at.bodyDir, at.run, "work"));
   expect(PTY_SIZE).toEqual({ cols: 200, rows: 50 });
   for (const dir of ["home", "work", "tmp"]) expect(statSync(join(at.bodyDir, at.run, dir)).mode & 0o777).toBe(0o700);
@@ -151,9 +155,68 @@ test("본체 init: 제어 uid의 자격 소켓에서 값을 한 번 받고, 중�
   // 자격 값의 정확 일치: 화면·로그·임시 폴더 전체 0.
   const logs = await output;
   expect(logs).toContain("Claude를 띄웠다");
+  expect(logs).toContain(`출구 프록시 환경(${PROXY_ENV})이 없어 Claude에 넘기지 않는다`);
   expect(logs.includes(SECRET)).toBe(false);
   expect(relay.screen.includes(SECRET)).toBe(false);
   expect(hits(at.root, SECRET)).toBe(0);
+});
+
+test("본체 init: 차트가 준 출구 프록시(HTTPS_PROXY)만 Claude에 넘기고, 본체 init 환경의 다른 프록시·자격 이름은 넘기지 않는다", async () => {
+  const at = layout("idle");
+  offer(at.credentialPath);
+  const relay = relayServer(at.relayPath);
+  // 본체 컨테이너 환경에 차트 값과 함께 다른 꼴의 프록시·자격 이름이 있어도 Claude의 환경은 정한 이름뿐이다.
+  // 소문자 https_proxy는 Claude Code가 HTTPS_PROXY보다 먼저 읽으므로 넘어가면 차트 값을 가린다.
+  const decoys = { https_proxy: "http://192.0.2.1:9", HTTP_PROXY: "http://192.0.2.1:9", NO_PROXY: "*", ANTHROPIC_API_KEY: "decoy-key", ANTHROPIC_AUTH_TOKEN: "decoy-token", [CREDENTIAL_ENV]: "decoy-oauth" };
+  const { proc, output } = spawnEntry(at, ME, undefined, { [PROXY_ENV]: CHART_PROXY, ...decoys });
+  await until(() => factsIn(relay.screen) !== null, 10_000);
+  const facts = factsIn(relay.screen)!;
+  expect(facts.proxy).toBe(CHART_PROXY);
+  expect(facts.keys).toEqual([...CLAUDE_ENV_KEYS, "HTTPS_PROXY"].sort());
+  // 자격은 소켓으로 받은 값이고 본체 init 환경의 같은 이름이 아니다.
+  expect(facts.sha).toBe(sha256(SECRET));
+  proc.kill("SIGTERM");
+  expect(await proc.exited).toBe(BODY_EXIT.stopped);
+  const logs = await output;
+  expect(logs).not.toContain("출구 프록시 환경");
+  for (const value of Object.values(decoys)) expect(logs.includes(value), value).toBe(false);
+});
+
+test("본체 init: 출구 프록시 값에 자격·경로가 있거나 꼴이 틀리면 Claude를 띄우지 않고 81이며 값은 로그에 없다", async () => {
+  const at = layout("idle");
+  const handoff = offer(at.credentialPath);
+  const { proc, output } = spawnEntry(at, ME, undefined, { [PROXY_ENV]: "http://olive:proxy-pass@10.43.0.31:3128" });
+  expect(await proc.exited).toBe(BODY_EXIT.config);
+  const logs = await output;
+  expect(logs).toContain(`출구 프록시 환경(${PROXY_ENV})이 틀렸다(credentials)`);
+  expect(logs.includes("proxy-pass")).toBe(false);
+  // 자격 소켓에 붙지 않았다(값을 받기 전에 끝났다).
+  handoff.close();
+  expect((await handoff.done).kind).toBe<HandOff["kind"]>("closed");
+  expect(existsSync(join(at.bodyDir, at.run))).toBe(false);
+});
+
+test("출구 프록시 판정: 차트 꼴(http://호스트:포트)만 set이고, 없음은 absent, 자격·경로·질의·다른 scheme·공백은 이름이 다른 refused다", () => {
+  expect(bodyProxyFromEnv({})).toEqual({ kind: "absent" });
+  expect(bodyProxyFromEnv({ https_proxy: CHART_PROXY })).toEqual({ kind: "absent" });
+  expect(bodyProxyFromEnv({ [PROXY_ENV]: CHART_PROXY })).toEqual({ kind: "set", url: CHART_PROXY });
+  expect(bodyProxyFromEnv({ [PROXY_ENV]: `${CHART_PROXY}/` })).toEqual({ kind: "set", url: CHART_PROXY });
+  const refused: [string, Extract<BodyProxy, { kind: "refused" }>["problem"]][] = [
+    ["", "unparsable"],
+    [" http://10.43.0.31:3128", "unparsable"],
+    ["http://10.43.0.31:3128\n", "unparsable"],
+    ["10.43.0.31:3128", "unparsable"],
+    ["proxy.internal:3128", "scheme"],
+    ["https://10.43.0.31:3128", "scheme"],
+    ["socks5://10.43.0.31:1080", "scheme"],
+    ["http://user:pass@10.43.0.31:3128", "credentials"],
+    ["http://user@10.43.0.31:3128", "credentials"],
+    ["http://@10.43.0.31:3128", "credentials"],
+    ["http://10.43.0.31:3128/path", "path"],
+    ["http://10.43.0.31:3128/?a=b", "path"],
+    ["http://10.43.0.31:3128#x", "path"],
+  ];
+  for (const [value, problem] of refused) expect(bodyProxyFromEnv({ [PROXY_ENV]: value }), JSON.stringify(value)).toEqual({ kind: "refused", problem });
 });
 
 test("본체 init: SIGTERM을 무시하는 Claude는 유예(4초) 뒤 SIGKILL로 끝내고 5초 안에 0으로 끝난다", async () => {

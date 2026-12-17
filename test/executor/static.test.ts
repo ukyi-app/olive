@@ -215,10 +215,13 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
   expect([...port.matchAll(/\bspawnChild\(/g)]).toHaveLength(1);
   expect(port).toContain("spawnChild({ program: options.hcBin, argv, cwd: home, env }, {");
   expect(port).toContain("const env = { PATH: CORE_PATH, HOME: home, TMPDIR: tmp, XDG_RUNTIME_DIR: rt, HC_SESSION };");
-  // hc에 넘기는 argv는 고정 넷(serve, 중계 터미널, get, connect)뿐이다: hc(는 serve와 command 안의 한 자리와 입력 넣기의 connect,
+  // hc에 넘기는 argv는 고정 다섯(serve, 중계 터미널, get, connect, server stop)뿐이다: hc(는 serve와 command 안의 한 자리와 입력 넣기의 connect,
+  // core 끝내기의 server stop,
   // command(는 중계 터미널과 get. 중계 터미널의 argv는 중계 소켓 경로와 본체 uid만 싣는다. 입력 원문은 connect의 표준 입력에만 싣고
   // argv로 글을 받는 hc send는 쓰지 않는다(원문이 /proc의 cmdline에 남는다).
-  expect([...port.matchAll(/\bhc\(/g)]).toHaveLength(3);
+  expect([...port.matchAll(/\bhc\(/g)]).toHaveLength(4);
+  expect(port).toContain('export const HC_SERVER_STOP = ["server", "stop"] as const;');
+  expect(port).toContain("coreListening ? () => hc(HC_SERVER_STOP) : null");
   expect(port).toContain("const started = hc(argv, captureBytes);");
   expect(port).toContain("connect: (request) => hc(HC_CONNECT, HC_STATUS_MAX_BYTES, request)");
   expect(port).toContain('export const HC_CONNECT = ["connect"] as const;');
@@ -239,7 +242,7 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
 // 본체 init(src/body/)과 MCP 연결기(src/body/mcp.ts), 그 진입점 둘: 띄우는 곳은 program.ts 한 파일(Claude를 PTY에서), 그 계획은 init.ts 한 자리에서
 // 고정 argv(CLAUDE_ARGV)와 설정 값으로만 만든다. 소켓은 socket.ts 한 파일에서 경로 유닉스 소켓에 붙기만 하고(Bun.connect 셋: 자격·중계·도구,
 // unix 경로만) 듣지 않는다(D-250).
-// 환경을 읽지 않는다. 상대 uid는 세션 쪽 credential-socket.ts의 peerOfSocket을 가져다 쓴다. bun:ffi는 PID 1의 고아 거두기(waitpid)를 위해
+// 환경은 진입점이 출구 프록시 이름 하나만 bodyProxyFromEnv(process.env)로 읽는다. 상대 uid는 세션 쪽 credential-socket.ts의 peerOfSocket을 가져다 쓴다. bun:ffi는 PID 1의 고아 거두기(waitpid)를 위해
 // reap.ts 한 파일만 연다. 세션 쪽의 띄우기·듣기 함수(spawnChild·offerCredential)는 부르지 않는다.
 const BODY_ENTRY = "src/main/body-init.ts";
 const BODY_MCP_ENTRY = "src/main/body-mcp.ts";
@@ -249,7 +252,7 @@ const BODY_INIT = "src/body/init.ts";
 const BODY_REAP = "src/body/reap.ts";
 const LISTENS = /\bBun\.(serve|listen|udpSocket)\b|\bcreateServer\b|\.listen\(/;
 
-test("정적: 본체 init은 program.ts 한 곳에서만 띄우고 socket.ts의 경로 유닉스 소켓 붙기만 쓰며 듣지 않고 환경을 읽지 않는다", async () => {
+test("정적: 본체 init은 program.ts 한 곳에서만 띄우고 socket.ts의 경로 유닉스 소켓 붙기만 쓰며 듣지 않고 환경은 진입점 한 곳에서 출구 프록시만 읽는다", async () => {
   const bodyFiles = await list("src/body/**/*.ts");
   expect(bodyFiles).toEqual(["src/body/config.ts", "src/body/exit.ts", "src/body/init.ts", "src/body/mcp.ts", "src/body/program.ts", "src/body/reap.ts", "src/body/socket.ts", "src/body/sweep.ts"]);
   for (const file of [...bodyFiles, BODY_ENTRY, BODY_MCP_ENTRY]) {
@@ -260,8 +263,10 @@ test("정적: 본체 init은 program.ts 한 곳에서만 띄우고 socket.ts의 
     expect(FFI.test(source), file).toBe(file === BODY_REAP);
     expect(/\b(spawnChild|offerCredential|serveTools)\(/.test(source), file).toBe(false);
     expect(/\bspawnProgram\(/.test(source), file).toBe(file === BODY_INIT || file === BODY_SPAWN);
-    expect(/\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/.test(source), file).toBe(false);
+    const envReads = [...source.matchAll(/\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/g)].map((m) => m[0]);
+    expect(envReads, file).toEqual(file === BODY_ENTRY ? ["process.env"] : []);
   }
+  expect(await code(BODY_ENTRY)).toContain("bodyProxyFromEnv(process.env)");
   // 붙는 한 파일: Bun.connect 둘, 둘 다 넘긴 경로의 unix 칸만 쓴다(TCP 주소 칸 없음).
   const socket = await code(BODY_SOCKET);
   expect([...socket.matchAll(/\bBun\.connect\b/g)]).toHaveLength(3);

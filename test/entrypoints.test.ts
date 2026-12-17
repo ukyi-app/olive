@@ -351,9 +351,9 @@ test("entrypoints: 결과 폴더 준비 진입점에서 닿는 코드에 듣는 
   expect(files.size).toBe(1);
 });
 
-// 환경을 읽는 곳은 일곱 진입점뿐이다(장부 초기화와 결과 폴더 준비는 감독과 같은 이름 하나씩만 읽는다). 조립(src/executor/runtime.ts, src/supervisor/runtime/boot.ts)과 핵심(src/executor/, src/agent/,
+// 환경을 읽는 곳은 여덟 진입점뿐이다(장부 초기화와 결과 폴더 준비는 감독과 같은 이름 하나씩만, 본체 init은 출구 프록시 이름 하나만 읽는다). 조립(src/executor/runtime.ts, src/supervisor/runtime/boot.ts)과 핵심(src/executor/, src/agent/,
 // src/supervisor/)은 값으로만 받는다.
-test("entrypoints: src/에서 환경을 읽는 파일은 src/main/executor.ts·src/main/ledger-copy.ts·src/main/ledger-init.ts·src/main/result-dir-init.ts·src/main/role-agent.ts·src/main/session-executor.ts·src/main/supervisor.ts 일곱뿐이다", async () => {
+test("entrypoints: src/에서 환경을 읽는 파일은 src/main/body-init.ts·src/main/executor.ts·src/main/ledger-copy.ts·src/main/ledger-init.ts·src/main/result-dir-init.ts·src/main/role-agent.ts·src/main/session-executor.ts·src/main/supervisor.ts 여덟뿐이다", async () => {
   const readsEnv = /\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/;
   // 대조군: 세 꼴을 모두 잡고, 주석 줄은 빼고 본다(아래 필터).
   expect(["process.env.PORT", "Bun.env.PORT", "import.meta.env.PORT"].every((sample) => readsEnv.test(sample))).toBe(true);
@@ -366,6 +366,7 @@ test("entrypoints: src/에서 환경을 읽는 파일은 src/main/executor.ts·s
     if (readsEnv.test(code)) found.push(file);
   }
   expect(found).toEqual([
+    "src/main/body-init.ts",
     "src/main/executor.ts",
     "src/main/ledger-copy.ts",
     "src/main/ledger-init.ts",

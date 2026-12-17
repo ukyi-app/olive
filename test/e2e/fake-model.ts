@@ -4,7 +4,8 @@
 // - 표준 입력(PTY)의 줄 하나가 세션 입력 한 건이다. B-F05 입력 자료(JSON)의 request를 호출 계획 { calls: [[도구, 인자], ...] }으로 읽어
 //   실제 MCP 연결기(src/main/body-mcp.ts)를 stdio로 띄우고 initialize 뒤 tools/call을 차례로 부른다. 끝나면 다시 idle 바이트를 낸다.
 // - plans 폴더에 시험이 넣은 *.json 계획도 같은 방법으로 부른다(입력 없이 부르는 호출, 예: session_stop 뒤).
-// 관측은 results 파일(한 줄 JSON)에 남긴다: 받은 입력 줄의 SHA-256과 MCP 답 그대로. 중계·hc 화면이 끊긴 뒤에도 시험이 읽을 수 있게 파일로 둔다.
+// 관측은 results 파일(한 줄 JSON)에 남긴다: 뜰 때 받은 환경의 이름과 출구 프록시 값(source env, 자격 값은 남기지 않는다), 받은 입력 줄의
+// SHA-256과 MCP 답 그대로. 중계·hc 화면이 끊긴 뒤에도 시험이 읽을 수 있게 파일로 둔다.
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FAKE_IDLE_OSC } from "../session/fake-body.ts";
@@ -47,6 +48,7 @@ async function mcp(calls, source) {
 }
 let turn = Promise.resolve();
 const run = (calls, source) => (turn = turn.then(() => mcp(calls, source)).catch((error) => note({ source, error: String(error) })).then(() => process.stdout.write(IDLE)));
+note({ source: "env", keys: Object.keys(process.env).sort(), proxy: process.env.HTTPS_PROXY ?? null });
 process.stdout.write("model ready\\n" + IDLE);
 setInterval(() => {
   for (const name of readdirSync(PLANS).filter((n) => n.endsWith(".json"))) {

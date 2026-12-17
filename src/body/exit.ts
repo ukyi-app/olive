@@ -5,7 +5,7 @@
 export const BODY_EXIT = {
   // SIGTERM·SIGINT로 끝냈다(Claude를 띄웠으면 SIGTERM, 유예 뒤 SIGKILL로 끝낸 뒤).
   stopped: 0,
-  // 인자가 없거나 틀렸다.
+  // 인자가 없거나 틀렸거나, 출구 프록시 환경의 꼴이 틀렸다.
   config: 81,
   // 중계 폴더에 자격 소켓이 둘 이상이다.
   credential_ambiguous: 101,

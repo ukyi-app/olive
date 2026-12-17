@@ -1,7 +1,8 @@
 // 시작된 본체의 깨짐 감시(설계 2.6, D-52). body-port.ts가 started 뒤에 걸고, 처리(start.ts)가 그 끝을 report_session_broken으로 잇는다.
 //
 // 무엇을 보고 깨졌다고 보는가(제어 컨테이너에서 보이는 것만 본다. 본체 컨테이너의 프로세스는 보이지 않는다):
-// - core(hc serve)가 끝났다 → relay_lost. 중계 터미널은 core의 자식이라 core와 함께 끝난다.
+// - core(hc serve)가 끝났다 → relay_lost. 중계 터미널은 holder가 쥐어 남을 수 있다(relay-serve.ts 머리 주석). 끝난 core에는 hc 명령을 부르지
+//   않으므로(core를 새로 띄울 수 있다) 남은 터미널은 감독의 session_stop 뒤 파드 전체 재시작이 거둔다.
 // - 중계 프로그램(relay-serve.ts)이 relay.end를 남겼다(중계 터미널의 프로그램이 끝났다):
 //   - peer_closed(본체 쪽이 중계 연결을 닫음) → main_exited. 본체 init은 중계가 끊겨도 스스로 닫지 않고, Claude가 끝나면 끝난다(src/body/init.ts).
 //   - 그 밖(쓰기 실패·쌓임 상한·소켓 오류·터미널이 닫힘·모르는 꼴) → relay_lost.

@@ -11,11 +11,11 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createBodyProcessPort } from "../../src/session/body-port.ts";
+import { createBodyProcessPort, HC_SERVER_STOP } from "../../src/session/body-port.ts";
 import { createListenerCheck, type ListenerKind } from "../../src/session/listeners.ts";
 import { watchBody } from "../../src/session/watch.ts";
 import { scratch, until } from "../executor/support.ts";
-import { installFakes, spawnFakeBody, startOf } from "./fake-body.ts";
+import { fakeHcFiles, installFakes, spawnFakeBody, startOf } from "./fake-body.ts";
 import { NET_HEADERS, type NetRow, netLine, rowShape, writeNetDir } from "./proc-net-fixture.ts";
 
 const HELPER = join(import.meta.dir, "listener-helper.ts");
@@ -139,8 +139,16 @@ test("본체 포트(고정 표): 시작된 실행 동안 파드 네트워크에 
   // 빈 표를 여러 번 읽는 동안에는 풀리지 않는다.
   expect(early).toBe("pending");
   writeNetDir(procNet, [{ kind: "unix_listen", inode: "64540053", path: join(root, "late.sock") }]);
+  const hc = fakeHcFiles(join(sessionDir, readdirSync(sessionDir)[0]!, "home"));
+  const relayPid = hc.relayPid()!;
+  const relayStart = startOf(relayPid);
   expect(await launched.broken).toEqual({ cause: "relay_lost", reason: "listener_found", detail: "unix inode 64540053" });
   await until(() => startOf(cores[0]!.pid) !== cores[0]!.start);
+  // 중계 터미널이 실제로 끊긴다: hc server stop으로 중계 프로그램이 끝나고 본체 쪽 중계가 닫힌다(core에 SIGTERM만 보내면 남는다).
+  expect(hc.calls().at(-1)).toEqual([...HC_SERVER_STOP]);
+  await until(() => startOf(relayPid) !== relayStart);
+  await body.exited;
+  expect(logs.filter((line) => line.startsWith("hc server stop으로 core가 끝나지 않아"))).toEqual([]);
   expect(logs.some((line) => line.startsWith("제어가 열지 않은 수신점 때문에 중계 터미널을 끊는다(listener_found, unix inode 64540053"))).toBe(true);
   expect(readdirSync(sessionDir)).toHaveLength(1);
 });
