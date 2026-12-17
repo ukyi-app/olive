@@ -422,10 +422,11 @@ test("세션 한 바퀴: session_start → 접수·자격 → 첫 idle 뒤 시�
   expect(assembled.kind).toBe("complete");
   if (assembled.kind === "complete") expect(JSON.parse(new TextDecoder().decode(assembled.bytes))).toEqual({ v: 1, text: "안녕하세요" });
 
-  // 갈래 1. 거절: 감독 처리기가 없는 도구(worker_status)는 감독이 tool-calls.ts의 거절 꼴로 답하고, 모델에게는 그 JSON이 isError: false인
-  //    결과로 보인다. MCP 연결기의 도구 목록에 없는 이름(no_such_tool)은 감독에 닿지 않고 JSON-RPC -32602다.
+  // 갈래 1. 거절: 감독 처리기가 없는 도구(worker_status)는 감독이 tool-calls.ts의 거절 꼴로 답하고, 모델에게는 그 JSON 그대로
+  //    isError: true인 결과로 보인다(src/body/mcp.ts의 SUPERVISOR_FAILURES). MCP 연결기의 도구 목록에 없는 이름(no_such_tool)은 감독에
+  //    닿지 않고 JSON-RPC -32602다.
   const refused = results.find((r) => r.name === "worker_status");
-  expect(refused!.answer!.result!.isError).toBe(false);
+  expect(refused!.answer!.result!.isError).toBe(true);
   expect(textOf(refused)).toEqual({ outcome: "refused", tool: "worker_status", reason: "unknown_tool", field: null });
   expect(results.find((r) => r.name === "no_such_tool")!.answer).toMatchObject({ error: { code: -32602 } });
   expect(supLog().filter((e) => e.event === "tool_call" && e.fields.kind === "call").map((e) => e.fields.tool)).toEqual(["request_reply", "worker_status"]);
