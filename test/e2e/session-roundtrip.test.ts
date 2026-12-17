@@ -5,7 +5,8 @@
 // - hc: 실제 hc를 쓰지 않는다(작업 범위). test/session/fake-body.ts의 가짜 hc(deliver 모드: 넣은 글을 중계 터미널 표준 입력에 쓴다).
 // - Claude: 가짜 모델(fake-model.ts). 입력 줄을 호출 계획으로 읽어 실제 MCP 연결기를 부른다.
 // - 현관: 루프백 TLS로 붙는 가짜 현관. 계약 v2의 공개 면(FRONTDOOR_CONTRACT.seal, 바이트 틀, assembleCandidate)만 쓴다.
-// - 세션 실행기 진입점 파일: 세대 표식 경로와 본체 uid가 고정이라 같은 조립을 두 값만 바꿔 띄운다(session-entry.ts 머리 주석).
+// - 세션 실행기 진입점 파일: 세대 표식 경로·본체 uid·수신점 검사의 net 폴더가 고정이라 같은 조립을 그 세 값만 바꿔 띄운다
+//   (session-entry.ts 머리 주석). net 폴더는 수신점이 없는 고정 표다. 호스트의 /proc/self/net에는 이 시험의 감독이 듣는 TCP가 보인다.
 // - 시계: 실제 시계다. 세션 실행기는 별도 프로세스라 가짜 시계를 나눌 수 없다.
 import { afterEach, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, type KeyObject, randomBytes, randomUUID } from "node:crypto";
@@ -25,6 +26,7 @@ import { startConnectionServer } from "../../src/supervisor/transport/server.ts"
 import { createFrameDecoder, encodeFrame } from "../../src/transport/framing.ts";
 import { scratch } from "../executor/support.ts";
 import { fakeHcFiles, installFakes } from "../session/fake-body.ts";
+import { writeNetDir } from "../session/proc-net-fixture.ts";
 import { baseSettings, capturingMakers, type Captured, FILES, installedLedger, loopbackTime, resultDir, SESSION_TARGET } from "../supervisor/runtime/boot-world.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
 import { installFakeModel } from "./fake-model.ts";
@@ -121,7 +123,9 @@ function world() {
   const results = resultDir();
   const marker = join(root, "marker");
   const podUid = randomUUID();
-  return { root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid };
+  // 수신점 검사가 읽는 net 폴더: 다섯 표의 머리 줄만 있다(수신점 0).
+  const procNet = writeNetDir(join(root, "net"), []);
+  return { root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
 }
 type World = ReturnType<typeof world>;
 
@@ -149,6 +153,7 @@ function sessionExecutor(w: World, port: number) {
       OLIVE_RELAY_DIR: w.dirs.relay,
       OLIVE_SESSION_DIR: w.dirs.sessions,
       OLIVE_E2E_MARKER: w.marker,
+      OLIVE_E2E_PROC_NET: w.procNet,
     },
   });
   const log: string[] = [];
@@ -463,4 +468,6 @@ test("세션 한 바퀴: session_start → 접수·자격 → 첫 idle 뒤 시�
   expect(sup2.front.received.all().filter((e) => e.header.action === "reply_candidate")).toEqual([]);
   expect(hc.sends()).toHaveLength(2);
   for (const log of [supLog(), sup2.log.all()]) expect(log.filter((e) => e.event === "fatal")).toEqual([]);
+  // 한 바퀴 내내 깨짐 감시(본체 끝남·중계 끊김·수신점)는 보고하지 않았다. 정지는 감독의 session_stop 하나로 왔다.
+  expect(exec.log.filter((l) => l.includes("이 깨졌다(") || l.includes("의 깨짐("))).toEqual([]);
 }, 60_000);
