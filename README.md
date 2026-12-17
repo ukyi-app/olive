@@ -112,7 +112,7 @@ bun run check   # 타입 검사
 bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단계와 같은 명령)
 ```
 
-`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 여섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기(가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·배포본 고정 값과 받은 파일의 크기·sha256 대조(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`).
+`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 여섯 진입점(`executor`·`ledger-init`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기(가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·배포본 고정 값과 받은 파일의 크기·sha256 대조(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`).
 
 **`bun test`가 아니라 `bun run test`다.** `bun test`는 시험이 0개인 파일(빈 파일, 블록 주석으로 감싼 파일)을 결과에서 빼고 0으로 끝난다. `bun run test`는 `test/run.ts`를 돌린다. 이것이 `bun test --reporter=junit`의 결과 파일을 읽어 다음이면 실패한다.
 
@@ -185,7 +185,7 @@ src/executor/       # 작업자 실행기의 핵심(환경을 읽지 않는다. 
 ├── launcher.ts     # 역할 프로그램 띄우기(띄우는 곳은 여기 하나)
 ├── containment.ts  # 실제 전체 신호 능력을 만드는 제품 입구(PidSpace.record 한 자리)
 └── containment-core.ts # PID 공간의 스캔·종료·세기 알고리즘(신호 능력을 스스로 만들지 않는다)
-src/session/        # 세션 실행기(환경을 읽지 않는다): 설정(config.ts), 저장소(store.ts), 세대 판단(generation.ts), LinkPeer 구현(peer.ts), 기동 조립(runtime.ts), session_start(start.ts), 본체 포트(body-port.ts·child.ts·credential-socket.ts), 중계 터미널 프로그램(relay-serve.ts·relay-socket.ts), 중계 폴더의 꼴(relay-layout.ts)
+src/session/        # 세션 실행기(환경을 읽지 않는다): 설정(config.ts), 저장소(store.ts), 세대 판단(generation.ts), LinkPeer 구현(peer.ts), 기동 조립(runtime.ts), session_start(start.ts), 세션 입력(input.ts), 본체 포트(body-port.ts·child.ts·credential-socket.ts), 중계 터미널 프로그램(relay-serve.ts·relay-socket.ts), 중계 폴더의 꼴(relay-layout.ts)
 src/body/           # 본체 init(환경을 읽지 않는다): 자격·중계 소켓에 붙기(socket.ts), Claude를 PTY에서 띄우기(program.ts), 차례(init.ts), 종료 코드(exit.ts)
 src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tmp/olive-admin.sock, 0600)의 읽기 전용 상태 조회와 시험 작업 넣기(시험 값에서만), 설명은 아래 "감독 관리 통로"
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
@@ -457,7 +457,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 본체 포트(제어 쪽)
 
-`src/session/body-port.ts`의 `createBodyProcessPort`가 `BodyPort`를 구현한다. hc 명령은 셋(`serve`, 중계 터미널 `run`, `get`)뿐이고 모두 `src/session/child.ts`로 띄운다. 기다림은 0.5초 간격(`SESSION_BODY.pollMs`)으로 다시 보고, 전체 상한은 부르는 쪽의 120초다.
+`src/session/body-port.ts`의 `createBodyProcessPort`가 `BodyPort`를 구현한다. hc 명령은 넷(`serve`, 중계 터미널 `run`, `get`, 입력 넣기의 `connect`)뿐이고 모두 `src/session/child.ts`로 띄운다. 기다림은 0.5초 간격(`SESSION_BODY.pollMs`)으로 다시 보고, 전체 상한은 부르는 쪽의 120초다.
 
 1. **폴더:** 실행마다 새 이름(16바이트 난수)으로 `OLIVE_SESSION_DIR/<이름>/{home,tmp,rt}`(0700)과 `OLIVE_RELAY_DIR/<이름>/`(0755)을 만든다. 지우지 않는다(앞 세대 폴더를 지울 때는 정하지 않았다, 설계 N3).
 2. **core:** `OLIVE_HC_BIN serve`를 그 home에서 띄운다. 환경은 `PATH=/usr/local/bin:/usr/bin:/bin`·`HOME`·`TMPDIR`·`XDG_RUNTIME_DIR=<이름>/rt`·`HC_SESSION=olive`뿐이고 자격이 없다. 표준 입출력은 버린다. core 소켓 `rt/herdr-core/olive.sock`이 생길 때까지 기다린다(측정 차트 o10m과 같은 자리. hc 명령은 core가 없으면 core를 새로 띄울 수 있어 그 전에는 다른 hc 명령을 부르지 않는다).
@@ -467,6 +467,18 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 6. **실패:** core를 끝내고 이름 하나로 돌려준다: `prepare_failed`·`spawn_failed`·`relay_failed`·`socket_failed`·`child_exited`(core가 started 전에 끝남)·`peer_mismatch`·`peer_unverified`·`peer_closed`·`aborted`·`busy`(`src/session/start.ts`의 `BodyFailure`).
 7. **끝내기(J3):** core·hc 명령 모두 SIGTERM, **5초** 안에 끝나지 않으면 SIGKILL, 그 뒤 끝을 기다린다. 신호는 띄운 핸들로만 보낸다. core가 따로 띄운 후손은 정리하지 않는다(중계 프로그램은 표준 입력이 닫혀 끝나고, 나머지는 컨테이너가 끝날 때 함께 끝난다).
 8. **자격 값의 자리:** 메모리와 자격 소켓뿐이다. 디스크·로그·argv·환경·중계·hc 화면에 쓰지 않는다. 로그에는 결과 이름과 상대 pid·uid만 남긴다(`test/session/body-port.test.ts`·`test/session/relay.test.ts`·`test/session/start.test.ts`가 정확 일치 0을 본다).
+
+### 세션 입력(본체 포트에 insert가 있을 때)
+
+`src/session/input.ts`의 `SessionInputs`가 계약 `olive-control/v3`의 `session_input`·`session_input_withdraw`와 값 틀(0x02)을 받아 본체에 넣고 `receipt_input`을 낸다(설계 2.4, `src/contract/session-io.md`). 조립(`runtime.ts`)은 본체 포트에 `insert`가 있을 때만 이것을 만든다. 없으면 이 판의 봉투는 link의 v1 검증이 `contract_mismatch`로 버리고 값 틀은 소켓이 `frame_unknown_kind`로 연결을 닫는다.
+
+1. **받기:** 조립이 머리의 `contract`로 갈라 이 판의 봉투를 link 대신 `receive`에 넘긴다. link와 같은 문이다: 맞춘 지금 연결에서만 v1과 같은 검증 맥락(nonce·정지 세대·실행 세대)으로 검증하고, 정지 세대가 다르면 연결을 닫는다. 값 틀은 소켓(`src/executor/socket.ts`의 `values`)이 봉투와 같은 줄에 받은 차례대로 세워 앞 봉투의 처리 뒤에, 맞춘 지금 연결일 때만 넘긴다.
+2. **짝짓기:** 메타는 값 틀을 메타 봉투의 시한까지 기다린다. 넘으면 `refused(value_missing)`, `checkValue`에 지거나 UTF-8 글이 아니면 `refused(value_mismatch)`. 기다리는 메타가 없거나 연결이 다른 값 틀은 0으로 채워 버린다.
+3. **넣기 직전 다시 보기:** `expires_at`이 지났으면 `expired`, 철회를 받았으면 `withdrawn`, 그 실행이나 지금 세대에 정지가 있거나 깨짐을 보고했으면 `stopping`, 첫 idle 전이거나 메타를 받은 연결이 지금 연결이 아니면 `busy`.
+4. **넣기:** 넣기 전에 저장소 `inputs`에 `input_job_id`·실행·만료·세대를 적고, 적는 await 뒤 다시 본 다음 본체 포트 `insert`를 부른다(상한 **30초**, `INSERT_WAIT_MS`). 제어 쪽 구현은 started인 core에 `hc connect`(argv 고정)를 띄우고 표준 입력에 JSON-RPC 한 줄 `terminal.send`(`terminal: "body"`, `if: "idle"`)를 쓴다. hc 0.1.23의 `hc send`는 글을 argv로만 받아 원문이 `/proc`의 cmdline에 남으므로 쓰지 않는다. 답이 `result`면 `inserted`. hc가 넣지 않았다고 답한 종류(`status_mismatch`·`blocked`·`not_found`·`finished`·`unavailable` 등)는 적은 기록을 영수증과 한 commit으로 지우고 `refused(busy)`다. 답 없음·읽지 못한 답·`cancelled`·모르는 종류·상한은 넣었는지 모르는 끝이라 **넣은 것으로 본다**(두 번 넣지 않는 쪽, 로그 `넣었는지 모른다`).
+5. **멱등:** 같은 `input_job_id`는 많아야 한 번 넣는다. 적힌 `input_job_id`의 새 전달은 넣지 않고 `inserted`다. 같은 전달(`input_id`)의 메타가 다시 오면 앞서 낸 영수증을 같은 `receipt_id`로 다시 낸다. 영수증은 outbox에 있어 `ack`까지 다시 보내고 인사의 `unacked_ids`에 실린다. 제어가 다시 떠도 저장소로 같은 판단을 한다. 철회는 메모리에만 둔다(1,024개까지).
+6. **원문의 자리:** 받은 값 배열은 글로 읽은 뒤 0으로 채우고, hc 요청 배열도 쓴 뒤 0으로 채운다. 저장소·outbox·로그·argv·환경에 원문이 없다(`test/session/input.test.ts`·`test/session/body-port.test.ts`가 정확 일치 0을 본다). 남는 곳은 hc core의 화면 상태(본체에 넣은 글이 터미널에 보인다)와 지울 수 없는 JS 문자열이다.
+7. **만료 최솟값:** 저장소의 `earliestInputExpiry(세대)`가 그 세대에 넣은 입력의 가장 이른 만료를 낸다(설계 2.9·4.2). 감독에 싣는 칸은 계약에 아직 없다(`status_report`는 `in_reply_to`·`runs`뿐).
 
 ### 다시 뜬 제어와 접수만 된 실행
 

@@ -1,0 +1,478 @@
+// 세션 입력(src/session/input.ts, 조립 runtime.ts, 소켓 values)을 루프백의 실제 상호 TLS 감독 흉내에 붙여 본다. 본체는 가짜 포트다.
+// 기대값의 근거: 계약 src/contract/session-io.md(동작 표, receipt_input의 거절 이름 표, "구현이 지킬 것"), 감독 쪽 기록이 세션 실행기에 요구한
+// 문장(같은 input_job_id는 한 번만 넣고 다시 오면 inserted, 영수증은 ack까지 같은 receipt_id, 이 판의 봉투는 인사 뒤), 설계 2.4·2.9(원문은
+// 저장소에 없고 세대별 만료 최솟값을 남긴다). 영수증은 감독 쪽 규칙(verifySessionEnvelope)으로 검증한다.
+import { afterEach, expect, test } from "bun:test";
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import type * as tls from "node:tls";
+import { type Envelope as IoEnvelope, sealSessionEnvelope, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
+import type { Envelope } from "../../src/contract/v1/index.ts";
+import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
+import { type SessionSettings, sessionSettingsFromEnv } from "../../src/session/config.ts";
+import { markerDigest, settleGeneration } from "../../src/session/generation.ts";
+import { INSERT_WAIT_MS } from "../../src/session/input.ts";
+import { type SessionDeps, startSessionExecutor } from "../../src/session/runtime.ts";
+import type { BodyPort, InsertOutcome } from "../../src/session/start.ts";
+import { SessionStore } from "../../src/session/store.ts";
+import { startTlsServer, type TlsServer } from "../../src/supervisor/transport/tls-server.ts";
+import { createFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame } from "../../src/transport/framing.ts";
+import { createTlsClient } from "../../src/transport/tls-client.ts";
+import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
+import { Clock, fromSupervisor, POD_UID, scratch, sha256, supervisorKeys, until } from "../executor/support.ts";
+
+const pki = makePki();
+const leaf = pki.executor();
+const signing = generateKeyPairSync("ed25519");
+const pemOf = (key: { export(options: { type: "pkcs8" | "spki"; format: "pem" }): string | Buffer }, type: "pkcs8" | "spki") =>
+  String(key.export({ type, format: "pem" }));
+const FILES = new Map([
+  ["/olive/signing.pem", pemOf(signing.privateKey, "pkcs8")],
+  ["/olive/trust/supervisor-signing.pub", pemOf(supervisorKeys.publicKey, "spki")],
+  ["/olive/tls/tls.crt", leaf.pem],
+  ["/olive/tls/tls.key", leaf.keyPem],
+  ["/olive/trust/ca-bundle.pem", pki.ca.pem],
+]);
+const ENV = {
+  OLIVE_INSTANCE: "session",
+  OLIVE_POLICY_REVISION: "policy-r1",
+  OLIVE_PROFILE_REVISION: "session-profile-r1",
+  OLIVE_SUPERVISOR_ADDR: "127.0.0.1:1",
+  OLIVE_SUPERVISOR_SERVER_NAME: SUPERVISOR_DNS,
+  OLIVE_SUPERVISOR_URI: SUPERVISOR_URI,
+  OLIVE_STORE_DIR: "/olive/store",
+  OLIVE_TLS_DIR: "/olive/tls",
+  OLIVE_TRUST_DIR: "/olive/trust",
+  OLIVE_SIGNING_KEY_FILE: "/olive/signing.pem",
+  OLIVE_POD_UID: POD_UID,
+};
+const SECRET = `fake-oauth-${randomUUID()}`;
+const RUN_GENERATION = 4;
+const HOUR = 3_600_000;
+
+interface Peer {
+  socket: tls.TLSSocket;
+  got: Envelope[];
+}
+interface Timer {
+  ms: number;
+  fire: () => void;
+  done: boolean;
+}
+
+const cleanups: (() => Promise<unknown>)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+const frame = (value: unknown) => {
+  const made = encodeFrame(new TextEncoder().encode(JSON.stringify(value)));
+  if (!made.ok) throw new Error(made.reason);
+  return made.frame;
+};
+
+// 시험용 원문. 정확 일치를 찾을 표지가 들어 있다.
+const textOf = () => `세션 입력 원문 표지 ${randomUUID()}`;
+
+async function prepared() {
+  const dir = scratch("olive-session-input-");
+  const marker = sha256(randomUUID());
+  const store = await SessionStore.open(dir);
+  await settleGeneration(store, { marker: sha256(randomUUID()), podUid: POD_UID, now: Date.now() });
+  await settleGeneration(store, { marker, podUid: POD_UID, now: Date.now() });
+  const ruleCheckId = store.outboxAll().find((event) => event.action === "report_rule_check")!.id;
+  await store.ack(store.unacked().map((event) => event.id));
+  return { dir, marker, ruleCheckId };
+}
+
+// 본체 포트: launch는 곧 started, insert는 answers를 차례로 낸다(없으면 inserted). 넣은 글을 모은다.
+function fakeBody(answers: InsertOutcome[] = []) {
+  const inserted: string[] = [];
+  const port: BodyPort = {
+    launch: () => Promise.resolve({ kind: "started" }),
+    insert: ({ text }) => {
+      inserted.push(text);
+      return Promise.resolve(answers.shift() ?? { kind: "inserted" });
+    },
+  };
+  return { port, inserted };
+}
+
+type Prepared = Awaited<ReturnType<typeof prepared>>;
+
+async function boot(body: BodyPort, p: Prepared) {
+  const supervisorLeaf = pki.supervisor();
+  const peers: Peer[] = [];
+  const server: TlsServer = await startTlsServer({
+    host: "127.0.0.1",
+    port: 0,
+    material: { certificatePem: supervisorLeaf.pem, privateKeyPem: supervisorLeaf.keyPem, trustBundlePem: pki.ca.pem },
+    now: Date.now,
+    onConnection: (c) => {
+      const decoder = createFrameDecoder();
+      const peer: Peer = { socket: c.socket, got: [] };
+      c.socket.on("data", (chunk: Uint8Array) => {
+        for (const e of decoder.push(chunk).envelopes) peer.got.push(e.value as Envelope);
+      });
+      peers.push(peer);
+    },
+  });
+  const parsed = sessionSettingsFromEnv({ ...ENV, OLIVE_SUPERVISOR_ADDR: `127.0.0.1:${server.port}` });
+  if (!parsed.ok) throw new Error(parsed.name);
+  const settings: SessionSettings = { ...parsed.settings, storeDir: p.dir, timing: { ...parsed.settings.timing, tickMs: 60_001 } };
+  const timers: Timer[] = [];
+  const logs: string[] = [];
+  let store: SessionStore | undefined;
+  const deps: SessionDeps = {
+    readText: async (path) => {
+      const text = path === GENERATION_TARGET ? p.marker : FILES.get(path);
+      if (text === undefined) throw new Error("ENOENT");
+      return text;
+    },
+    openStore: async (dir, now) => (store = await SessionStore.open(dir, { now })),
+    createTlsClient,
+    wallNow: Date.now,
+    setTimer: (ms, fire) => {
+      const timer: Timer = { ms, fire, done: false };
+      timers.push(timer);
+      return () => (timer.done = true);
+    },
+    random: () => 0,
+    log: (line) => logs.push(line),
+    bodyPort: body,
+  };
+  const started = await startSessionExecutor(settings, deps);
+  if (!started.ok) throw new Error(started.reason);
+  const running = started.running;
+  let stopped = false;
+  const stop = async () => {
+    if (stopped) return;
+    stopped = true;
+    await running.stop();
+    await server.close();
+  };
+  cleanups.push(stop);
+  await until(() => peers.length === 1);
+  const clock = new Clock(Date.now());
+  const name = running.peer.name;
+  const peer = peers[0]!;
+  await until(() => peer.got.some((e) => e.header.action === "stop_sync_request"));
+  const request = peer.got.find((e) => e.header.action === "stop_sync_request")!;
+  peer.socket.write(frame(fromSupervisor(clock, name, "stop_sync_reply", { challenge: (request.body as { challenge: string }).challenge }, { stop_generation: 0 })));
+  await until(() => peer.got.some((e) => e.header.action === "hello"));
+  return { ...p, running, peer, timers, logs, clock, name, stop, store: () => store! };
+}
+
+type Booted = Awaited<ReturnType<typeof boot>>;
+
+// session_start와 같은 연결의 자격 값으로 실행 하나를 시작 영수증까지 띄운다.
+async function startRun(r: Booted): Promise<string> {
+  const runId = randomUUID();
+  const start = fromSupervisor(
+    r.clock,
+    r.name,
+    "session_start",
+    {
+      run_id: runId,
+      generation_marker_digest: markerDigest(r.marker),
+      takeover_receipt_id: null,
+      rule_check_id: r.ruleCheckId,
+      profile_revision: "session-profile-r1",
+      policy_revision: "policy-r1",
+      handoff_digest: null,
+      credential: { account: "main", method: "subscription", revision: "account-r1", digest: sha256(SECRET) },
+    },
+    { stop_generation: 0, run_generation: RUN_GENERATION },
+  );
+  r.peer.socket.write(frame(start));
+  await until(() => r.peer.got.some((e) => e.header.action === "receipt_accepted"));
+  const credential = encodeCredentialFrame(runId, sha256(SECRET), new TextEncoder().encode(SECRET));
+  if (!credential.ok) throw new Error(credential.reason);
+  r.peer.socket.write(credential.frame);
+  await until(() => r.peer.got.some((e) => e.header.action === "receipt_started"));
+  return runId;
+}
+
+interface Delivery {
+  runId: string;
+  inputId: string;
+  jobId: string;
+  text: string;
+  expiresAt: number;
+}
+
+const delivery = (runId: string, change: Partial<Delivery> = {}): Delivery => ({
+  runId,
+  inputId: randomUUID(),
+  jobId: randomUUID(),
+  text: textOf(),
+  expiresAt: Date.now() + 168 * HOUR,
+  ...change,
+});
+
+function metaOf(r: Booted, d: Delivery, options: { issuedAt?: number; digest?: string } = {}): IoEnvelope {
+  const bytes = new TextEncoder().encode(d.text);
+  return sealSessionEnvelope(
+    {
+      sender: "supervisor",
+      recipient: r.name,
+      action: "session_input",
+      request_id: randomUUID(),
+      stop_generation: 0,
+      run_generation: RUN_GENERATION,
+      issued_at: options.issuedAt ?? Date.now(),
+      nonce: randomBytes(16).toString("hex"),
+      body: { run_id: d.runId, input_id: d.inputId, input_job_id: d.jobId, value_digest: options.digest ?? valueDigestOf(bytes), value_length: bytes.length, expires_at: d.expiresAt },
+    },
+    supervisorKeys.privateKey,
+  );
+}
+
+function valueFrame(id: string, text: string) {
+  const bytes = new TextEncoder().encode(text);
+  const made = encodeValueFrame(id, valueDigestOf(bytes), bytes);
+  if (!made.ok) throw new Error(made.reason);
+  return made.frame;
+}
+
+function send(r: Booted, d: Delivery, options: { value?: string | null; issuedAt?: number } = {}) {
+  r.peer.socket.write(frame(metaOf(r, d, options.issuedAt === undefined ? {} : { issuedAt: options.issuedAt })));
+  if (options.value !== null) r.peer.socket.write(valueFrame(d.inputId, options.value ?? d.text));
+}
+
+function withdraw(r: Booted, runId: string, inputId: string) {
+  const envelope = sealSessionEnvelope(
+    {
+      sender: "supervisor",
+      recipient: r.name,
+      action: "session_input_withdraw",
+      request_id: randomUUID(),
+      stop_generation: 0,
+      run_generation: RUN_GENERATION,
+      issued_at: Date.now(),
+      nonce: randomBytes(16).toString("hex"),
+      body: { run_id: runId, input_id: inputId },
+    },
+    supervisorKeys.privateKey,
+  );
+  r.peer.socket.write(frame(envelope));
+}
+
+const receipts = (r: Booted) => r.peer.got.filter((e) => (e.header.action as string) === "receipt_input");
+
+// 감독 쪽 규칙으로 영수증을 검증하고 본문을 돌려준다.
+async function asSupervisor(r: Booted, envelope: Envelope, runId: string) {
+  const verified = await verifySessionEnvelope(envelope, {
+    now: Date.now(),
+    expectedRecipient: "supervisor",
+    publicKeyFor: (sender: string) => (sender === r.name ? signing.publicKey : undefined),
+    stopGeneration: 0,
+    stopSyncChallenge: null,
+    runGeneration: (id: string) => (id === runId ? RUN_GENERATION : undefined),
+    nonces: { consume: () => true },
+  });
+  if (!verified.ok || verified.action !== "receipt_input") throw new Error(verified.ok ? verified.action : verified.reason);
+  return verified.body;
+}
+
+async function receiptFor(r: Booted, inputId: string, runId: string, nth = 1) {
+  await until(() => receipts(r).filter((e) => (e.body as { input_id: string }).input_id === inputId).length >= nth);
+  const found = receipts(r).filter((e) => (e.body as { input_id: string }).input_id === inputId);
+  return asSupervisor(r, found[nth - 1]!, runId);
+}
+
+function hits(dir: string, value: string): number {
+  let count = 0;
+  for (const entry of readdirSync(dir, { recursive: true }) as string[]) {
+    const path = join(dir, entry);
+    if (statSync(path).isFile() && readFileSync(path).includes(value)) count++;
+  }
+  return count;
+}
+
+test("세션 입력: 메타와 값 틀을 받아 본체에 한 번 넣고 inserted 영수증을 낸다. 같은 전달은 같은 영수증, 같은 input_job_id의 새 전달은 넣지 않고 inserted다", async () => {
+  const p = await prepared();
+  const body = fakeBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  const d = delivery(runId);
+  send(r, d);
+  const first = await receiptFor(r, d.inputId, runId);
+  expect(first).toMatchObject({ run_id: runId, input_id: d.inputId, outcome: "inserted", refusal: null });
+  expect(body.inserted).toEqual([d.text]);
+
+  // 같은 전달의 메타가 다시 온다(감독의 재전송: 같은 본문, 새 봉투). 같은 receipt_id를 다시 내고 넣지 않는다.
+  send(r, d);
+  const again = await receiptFor(r, d.inputId, runId, 2);
+  expect(again.receipt_id).toBe(first.receipt_id);
+
+  // 같은 입력의 새 전달(다른 input_id, 같은 input_job_id): 넣지 않고 새 영수증 inserted.
+  const resent = { ...d, inputId: randomUUID() };
+  send(r, resent);
+  const second = await receiptFor(r, resent.inputId, runId);
+  expect(second).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(second.receipt_id).not.toBe(first.receipt_id);
+  expect(body.inserted).toEqual([d.text]);
+
+  // 원문은 저장소·로그에 없다. 저장소에는 그 입력의 ID·만료만 있다.
+  expect(hits(r.dir, d.text)).toBe(0);
+  expect(r.logs.filter((line) => line.includes(d.text))).toEqual([]);
+  expect(r.store().input(d.jobId)).toEqual({ input_job_id: d.jobId, run_id: runId, expires_at: d.expiresAt, marker_digest: markerDigest(r.marker) });
+  expect(r.store().earliestInputExpiry(markerDigest(r.marker))).toBe(d.expiresAt);
+});
+
+test("세션 입력: 영수증은 ack 전까지 outbox에 남아 다시 뜬 제어가 같은 receipt_id로 다시 보내고, 다시 뜬 제어도 그 input_job_id를 다시 넣지 않는다", async () => {
+  const p = await prepared();
+  const first = fakeBody();
+  const r1 = await boot(first.port, p);
+  const runId = await startRun(r1);
+  const d = delivery(runId);
+  send(r1, d);
+  const receipt = await receiptFor(r1, d.inputId, runId);
+  await r1.stop();
+
+  const second = fakeBody();
+  const r2 = await boot(second.port, p);
+  const resentReceipt = await receiptFor(r2, d.inputId, runId);
+  expect(resentReceipt).toEqual(receipt);
+  // 인사의 받지 못한 목록에도 그 영수증이 있다.
+  const hello = r2.peer.got.find((e) => e.header.action === "hello")!;
+  expect((hello.body as { unacked_ids: string[] }).unacked_ids).toContain(receipt.receipt_id);
+
+  const resent = { ...d, inputId: randomUUID() };
+  send(r2, resent);
+  expect(await receiptFor(r2, resent.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(second.inserted).toEqual([]);
+
+  // ack를 받으면 다시 보내지 않는다.
+  r2.peer.socket.write(frame(fromSupervisor(r2.clock, r2.name, "ack", { ids: [receipt.receipt_id] }, { stop_generation: 0 })));
+  await until(() => r2.store().event(receipt.receipt_id)?.acked === true);
+});
+
+test("세션 입력: 넣기 직전에 지난 만료는 expired, 넣기 전 철회는 withdrawn, 값이 메타와 다르면 value_mismatch, 본체가 idle이 아니면 busy이고 그 입력은 새 전달로 넣을 수 있다", async () => {
+  const p = await prepared();
+  const body = fakeBody([{ kind: "refused", reason: "not_idle" }]);
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+
+  const expired = delivery(runId, { expiresAt: Date.now() + 200 });
+  send(r, expired, { issuedAt: Date.now() - 100, value: null });
+  await Bun.sleep(400);
+  r.peer.socket.write(valueFrame(expired.inputId, expired.text));
+  expect(await receiptFor(r, expired.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "expired" });
+
+  const withdrawn = delivery(runId);
+  send(r, withdrawn, { value: null });
+  withdraw(r, runId, withdrawn.inputId);
+  expect(await receiptFor(r, withdrawn.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "withdrawn" });
+  // 철회 뒤에 온 값은 버린다.
+  r.peer.socket.write(valueFrame(withdrawn.inputId, withdrawn.text));
+
+  // 아직 받지 않은 전달의 철회: 뒤에 온 그 입력은 withdrawn이다(계약 "철회").
+  const early = delivery(runId);
+  withdraw(r, runId, early.inputId);
+  send(r, early);
+  expect(await receiptFor(r, early.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "withdrawn" });
+
+  const mismatched = delivery(runId);
+  send(r, mismatched, { value: `${mismatched.text}!` });
+  expect(await receiptFor(r, mismatched.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "value_mismatch" });
+
+  const busy = delivery(runId);
+  send(r, busy);
+  expect(await receiptFor(r, busy.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "busy" });
+  // 넣지 않은 것이 확실하므로 그 입력의 기록이 없다. 새 전달은 넣는다.
+  expect(r.store().input(busy.jobId)).toBeUndefined();
+  const retry = { ...busy, inputId: randomUUID() };
+  send(r, retry);
+  expect(await receiptFor(r, retry.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(body.inserted).toEqual([busy.text, busy.text]);
+  expect(receipts(r).filter((e) => (e.body as { input_id: string }).input_id === withdrawn.inputId)).toHaveLength(1);
+});
+
+test("세션 입력: 메타 봉투의 시한까지 값 틀이 오지 않으면 value_missing이고, 넣었는지 모르는 끝은 넣은 것으로 보아 다시 넣지 않는다", async () => {
+  const p = await prepared();
+  const body = fakeBody([{ kind: "unconfirmed", reason: "no_answer" }]);
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+
+  const missing = delivery(runId);
+  const before = r.timers.length;
+  send(r, missing, { value: null });
+  await until(() => r.timers.slice(before).some((t) => !t.done && t.ms > 29_000 && t.ms <= 30_000));
+  r.timers.slice(before).find((t) => !t.done && t.ms > 29_000 && t.ms <= 30_000)!.fire();
+  expect(await receiptFor(r, missing.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "value_missing" });
+
+  const unsure = delivery(runId);
+  send(r, unsure);
+  expect(await receiptFor(r, unsure.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(r.logs).toContain(`세션 입력 ${unsure.inputId}: 넣었는지 모른다(no_answer). 넣은 것으로 본다`);
+  const resent = { ...unsure, inputId: randomUUID() };
+  send(r, resent);
+  expect(await receiptFor(r, resent.inputId, runId)).toMatchObject({ outcome: "inserted" });
+  expect(body.inserted).toEqual([unsure.text]);
+  // 넣기 한 번의 상한 타이머가 걸렸다.
+  expect(r.timers.some((t) => t.ms === INSERT_WAIT_MS)).toBe(true);
+});
+
+test("세션 입력: session_stop을 받은 실행의 입력은 stopping이고 넣지 않는다", async () => {
+  const p = await prepared();
+  const body = fakeBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  // 같은 처리 자리에서 정지를 적는다(조립은 정지를 적으면 94로 끝나므로 저장소에 직접 적는다).
+  const store = r.store();
+  await store.commit((doc) => ({
+    doc: {
+      ...doc,
+      runs: doc.runs.map((run) =>
+        run.run_id === runId ? { ...run, stops: [{ request_id: randomUUID(), digest: sha256("stop"), reason: "session_broken" as const, receipt_id: randomUUID(), marker_digest: markerDigest(r.marker) }] } : run,
+      ),
+    },
+  }));
+  const stopped = delivery(runId);
+  send(r, stopped);
+  expect(await receiptFor(r, stopped.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "stopping" });
+  expect(body.inserted).toEqual([]);
+});
+
+test("세션 입력: 접수했지만 첫 idle 전인 실행의 입력은 busy이고 넣지 않는다", async () => {
+  const p = await prepared();
+  const inserted: string[] = [];
+  const port: BodyPort = {
+    launch: ({ signal }) => new Promise((resolve) => signal.addEventListener("abort", () => resolve({ kind: "failed", reason: "aborted" }))),
+    insert: ({ text }) => {
+      inserted.push(text);
+      return Promise.resolve({ kind: "inserted" });
+    },
+  };
+  const r = await boot(port, p);
+  const runId = randomUUID();
+  r.peer.socket.write(
+    frame(
+      fromSupervisor(
+        r.clock,
+        r.name,
+        "session_start",
+        {
+          run_id: runId,
+          generation_marker_digest: markerDigest(r.marker),
+          takeover_receipt_id: null,
+          rule_check_id: r.ruleCheckId,
+          profile_revision: "session-profile-r1",
+          policy_revision: "policy-r1",
+          handoff_digest: null,
+          credential: { account: "main", method: "subscription", revision: "account-r1", digest: sha256(SECRET) },
+        },
+        { stop_generation: 0, run_generation: RUN_GENERATION },
+      ),
+    ),
+  );
+  await until(() => r.peer.got.some((e) => e.header.action === "receipt_accepted"));
+  const d = delivery(runId);
+  send(r, d);
+  expect(await receiptFor(r, d.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "busy" });
+  expect(inserted).toEqual([]);
+  expect(r.store().input(d.jobId)).toBeUndefined();
+});

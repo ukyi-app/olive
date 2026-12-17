@@ -17,6 +17,9 @@
 //   아니면(link의 조회가 던져도) 값을 0으로 채우고 연결을 닫는다(credential_not_synced). 줄에 넣으면 닫힐 때 줄 안의 값을 찾아
 //   지우는 길이 하나 더 생긴다. 그래서 값은 같은 조각에서 그보다 앞에 받은 봉투의 처리를 기다리지 않는다.
 //   연결이 끝나면 우편함이 그 연결의 값을 버린다.
+// - values를 주면(세션 실행기) 값 틀(0x02)도 받는다. 값 틀은 봉투와 같은 줄에 받은 차례대로 서고, 앞 봉투의 receive가 끝난 뒤
+//   그 연결이 맞춘 지금 연결일 때만 values에 넘긴다(메타 봉투의 검증이 값보다 먼저 끝난다). 아니면 0으로 채워 버린다.
+//   주지 않으면 값 틀은 frame_unknown_kind로 그 연결을 닫는다(작업자 실행기).
 // - 받은 바이트의 사본은 소켓이 끝낸다. 소켓의 data 조각은 이 연결의 Wire만 소비하고(다른 data 리스너를 달지 않는다), 디코더에
 //   넘긴 뒤 0으로 채운다. 연결이 어느 길로 닫히든 디코더를 끝내 조립 중이던 값을 0으로 채운다.
 // - 소켓이 끝나면 그 연결의 Connection을 바로 닫는다. 기다리는 challenge는 이때 버려지고(계약 v1 "버리는 때"의 (2)),
@@ -31,13 +34,15 @@
 import { canonicalJson, type Envelope } from "../contract/v1/index.ts";
 import {
   createMixedFrameDecoder,
+  createSessionFrameDecoder,
   type DecodedCredential,
-  type DecodedFrame,
+  type DecodedValue,
   encodeFrame,
   FRAME_MAX_BODY_BYTES,
   FRAME_PREFIX_BYTES,
-  type MixedFrameDecoder,
-  type MixedFrameRejectReason,
+  type SessionDecodedFrame,
+  type SessionDecodeStep,
+  type SessionFrameRejectReason,
 } from "../transport/framing.ts";
 import { enableKeepAlive } from "../transport/keepalive.ts";
 import { type ConnectFailure, type TlsClient, TlsConnectError, type VerifiedSupervisorConnection } from "../transport/tls-client.ts";
@@ -110,7 +115,7 @@ export type CloseReason =
   // 이른 만료까지 RENEW_FORCED_MS 아래라 실행이 있어도 미리 닫았다.
   | "renew_forced"
   | "stopped"
-  | MixedFrameRejectReason;
+  | SessionFrameRejectReason;
 
 export type SocketEvent =
   | { readonly kind: "connecting"; readonly attempt: number }
@@ -131,6 +136,8 @@ export interface ExecutorSocketOptions {
   readonly link: Pick<ExecutorLink, "open" | "isCurrent" | "epoch">;
   // 받은 자격 값을 넘길 우편함. 작업자의 credentials와 같은 객체여야 한다.
   readonly inbox: Pick<CredentialInbox, "offer" | "dropEpoch">;
+  // 받은 값 틀을 넘길 곳(세션 실행기). 넘긴 뒤 값의 소유는 받은 쪽에 있다. 주지 않으면 값 틀을 받지 않는다.
+  readonly values?: ValueSink;
   readonly policy: ReconnectPolicy;
   readonly receive: ReceivePolicy;
   readonly timer: SocketTimer;
@@ -148,6 +155,10 @@ export interface ExecutorSocketOptions {
 export interface RenewOptions {
   // 임대 중 실행(또는 그 실행을 바꿀 수 있는 처리)이 있는가. 던지면 있는 것으로 본다(미루는 쪽). 끝을 알리지 않으므로 RENEW_RECHECK_MS마다 다시 묻는다.
   readonly busy: () => boolean;
+}
+
+export interface ValueSink {
+  offer(epoch: number, value: DecodedValue): void;
 }
 
 export type SocketPhase = "idle" | "connecting" | "open" | "waiting" | "stopped";
@@ -193,9 +204,12 @@ type RawSocket = VerifiedSupervisorConnection["socket"];
 
 const UTF8 = new TextEncoder();
 
-// 넘기지 않는 자격 값을 0으로 채운다. 그 값의 소유는 받은 쪽(이 소켓)에 있다(framing.md "거절").
-function wipeCredentials(frames: readonly DecodedFrame[]): void {
-  for (const frame of frames) if (frame.kind === "credential") frame.credential.value.fill(0);
+// 넘기지 않는 자격·값 틀의 값을 0으로 채운다. 그 값의 소유는 받은 쪽(이 소켓)에 있다(framing.md "거절").
+function wipeCredentials(frames: readonly SessionDecodedFrame[]): void {
+  for (const frame of frames) {
+    if (frame.kind === "credential") frame.credential.value.fill(0);
+    else if (frame.kind === "value") frame.value.value.fill(0);
+  }
 }
 
 class Socket implements ExecutorSocket {
@@ -503,6 +517,26 @@ class Socket implements ExecutorSocket {
     return true;
   }
 
+  takesValues(): boolean {
+    return this.options.values !== undefined;
+  }
+
+  // 값 틀 하나. 자격 값과 같은 조건(맞춘 지금 연결, 같은 연결 번호)일 때만 넘기고, 아니면 0으로 채워 버린다. 연결은 닫지 않는다:
+  // 값 틀에는 비밀이 없고, 메타 없이 온 값은 받는 쪽이 버린다(계약 session-io.md "구현이 지킬 것").
+  offerValue(wire: Wire, value: DecodedValue): void {
+    const connection = wire.connection;
+    const sink = this.options.values;
+    if (sink === undefined || connection === null || !this.accepts(wire, connection)) {
+      value.value.fill(0);
+      return;
+    }
+    try {
+      sink.offer(connection.epoch, value);
+    } catch {
+      value.value.fill(0);
+    }
+  }
+
   // 주입받은 link의 조회가 던지면 받을 수 없는 것으로 본다. 던짐이 data 콜백 밖으로 나가면 값의 정리와 닫힘을 모두 건너뛴다.
   private accepts(wire: Wire, connection: Connection): boolean {
     if (wire.closed || !wire.synced || this.current !== wire) return false;
@@ -570,9 +604,9 @@ class Wire implements Transport {
   expiry: { readonly handle: unknown } | null = null;
   // 걸어 둔 미리 다시 붙기의 기다림. 위와 같다.
   renew: { readonly handle: unknown } | null = null;
-  private readonly decoder: MixedFrameDecoder = createMixedFrameDecoder();
-  // 받았지만 아직 receive에 넘기지 않은 틀과 그 바이트 수(접두 포함)의 합.
-  private readonly queue: { readonly value: unknown; readonly bytes: number }[] = [];
+  private readonly decoder: { push(chunk: Uint8Array): SessionDecodeStep; end(): SessionDecodeStep };
+  // 받았지만 아직 넘기지 않은 틀(봉투는 receive, 값 틀은 values)과 그 바이트 수(접두 포함)의 합.
+  private readonly queue: ({ readonly value: unknown; readonly bytes: number } | { readonly framed: DecodedValue; readonly bytes: number })[] = [];
   private queuedBytes = 0;
   private draining = false;
 
@@ -588,6 +622,7 @@ class Wire implements Transport {
     // tls-client가 핸드셰이크까지 건 error 처리는 한 번뿐이다. 붙은 뒤의 error가 처리 없이 던져지지 않게 바로 건다.
     socket.on("error", () => this.owner.shut(this, "socket_error"));
     socket.on("close", () => this.owner.shut(this, "socket_closed"));
+    this.decoder = owner.takesValues() ? createSessionFrameDecoder({ credential: true }) : createMixedFrameDecoder();
   }
 
   // 받은 바이트와 상대의 끝을 따라가기 시작한다. connection을 쥔 뒤에만 부른다.
@@ -627,6 +662,7 @@ class Wire implements Transport {
   // 모든 닫힘이 여기를 지나므로 디코더도 여기서 끝낸다. 상대의 끝 없이 닫히면(stop, link의 닫기, 오류) 조립 중이던 값이 디코더에
   // 남기 때문이다. end는 덜 온 값을 0으로 채우고 놓는다. 그 거절 이름은 쓰지 않는다(닫힘 이유는 이미 정해졌다).
   release(): void {
+    for (const item of this.queue) if ("framed" in item) item.framed.value.fill(0);
     this.queue.length = 0;
     this.queuedBytes = 0;
     try {
@@ -667,6 +703,12 @@ class Wire implements Transport {
         wipeCredentials(step.frames.slice(i + 1));
         return this.owner.shut(this, "credential_not_synced");
       }
+      if (frame.kind === "value") {
+        const bytes = FRAME_PREFIX_BYTES + frame.value.value.length;
+        this.queue.push({ framed: frame.value, bytes });
+        this.queuedBytes += bytes;
+        continue;
+      }
       const bytes = FRAME_PREFIX_BYTES + frame.envelope.bytes.length;
       this.queue.push({ value: frame.envelope.value, bytes });
       this.queuedBytes += bytes;
@@ -683,6 +725,10 @@ class Wire implements Transport {
     while (!this.closed && this.queue.length > 0) {
       const next = this.queue.shift()!;
       this.queuedBytes -= next.bytes;
+      if ("framed" in next) {
+        this.owner.offerValue(this, next.framed);
+        continue;
+      }
       try {
         await this.connection!.receive(next.value);
       } catch {

@@ -12,6 +12,10 @@
 // - 띄우지 못하면 core를 끝내고(SIGTERM, 유예 뒤 SIGKILL) 서로 다른 이름(BodyFailure)으로 돌려준다. 부른 쪽은 모두 같은
 //   report_session_broken(main_exited)로 잇고 이름은 로그에만 남긴다.
 // - 함정: 실행 폴더는 지우지 않는다. 앞 세대의 폴더를 언제 지울지는 정하지 않았다(설계 N3).
+// - 입력 넣기(insert, 설계 2.4): started 뒤 같은 core에 hc connect를 띄우고 표준 입력으로 JSON-RPC 한 줄(terminal.send, if idle)을 쓴다.
+//   hc 0.1.23의 send 명령은 글을 argv로만 받아(hc send --help) 원문이 /proc의 cmdline에 남으므로 쓰지 않는다. connect의 argv는 고정이고
+//   원문은 표준 입력에만 있다. 답 한 줄의 result면 inserted, hc가 넣지 않았다고 답한 오류는 refused, 그 밖(답 없음·읽지 못한 답·끊김)은
+//   넣었는지 모르는 unconfirmed다. 방법 이름·오류 종류는 hc schema(0.1.23)의 terminal.send에서 왔다.
 // - 함정: hc 명령은 core가 없으면 core를 새로 띄울 수 있다(O10 기록). 그래서 core 소켓이 생긴 뒤에만 hc run을 부르고, core가 끝나면
 //   곧바로 child_exited로 멈추고 hc get을 더 부르지 않는다.
 import { randomBytes } from "node:crypto";
@@ -22,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import { type ChildExit, type SessionChild, spawnChild } from "./child.ts";
 import { type HandOff, offerCredential, type PeerOf } from "./credential-socket.ts";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "./relay-layout.ts";
-import type { BodyFailure, BodyLaunch, BodyPort } from "./start.ts";
+import type { BodyFailure, BodyLaunch, BodyPort, InsertOutcome } from "./start.ts";
 
 // core에 주는 PATH. 실행기 자신의 PATH를 물려주지 않는다.
 const CORE_PATH = "/usr/local/bin:/usr/bin:/bin";
@@ -35,10 +39,44 @@ export const HC_TERMINAL = "body";
 export const HC_SESSION = "olive";
 export const HC_SERVE = ["serve"] as const;
 export const HC_GET = ["get", HC_TERMINAL, "--json"] as const;
+export const HC_CONNECT = ["connect"] as const;
 const RELAY_PROGRAM = fileURLToPath(new URL("./relay-serve.ts", import.meta.url));
 export const hcRelayArgv = (socket: string, bodyUid: number): readonly string[] => ["run", "--bg", "--name", HC_TERMINAL, "--", process.execPath, RELAY_PROGRAM, socket, String(bodyUid)];
 // hc get 답의 상한. 넘으면 그 답은 idle이 아닌 것으로 본다.
 export const HC_STATUS_MAX_BYTES = 65_536;
+
+// hc connect에 쓰는 요청 한 줄. 받은 쪽(부른 쪽)이 쓴 뒤 0으로 채운다.
+export function sendRequest(text: string): Uint8Array {
+  return new TextEncoder().encode(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "terminal.send", params: { terminal: HC_TERMINAL, text, if: "idle" } })}\n`);
+}
+
+// hc가 글을 넣지 않고 돌려준 오류 종류(hc schema 0.1.23의 terminal.send errors). cancelled와 모르는 종류는 넣었는지 모르는 쪽이다.
+const NOT_SENT: Readonly<Record<string, "not_idle" | "blocked" | "unavailable">> = {
+  status_mismatch: "not_idle",
+  blocked: "blocked",
+  not_found: "unavailable",
+  machine_unknown: "unavailable",
+  finished: "unavailable",
+  unavailable: "unavailable",
+  invalid_params: "unavailable",
+  config: "unavailable",
+};
+
+// hc connect 답의 첫 줄을 가른다.
+export function sendOutcome(output: Uint8Array | null): InsertOutcome {
+  if (output === null) return { kind: "unconfirmed", reason: "no_answer" };
+  let answer: unknown;
+  try {
+    answer = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(output).split("\n")[0]!);
+  } catch {
+    return { kind: "unconfirmed", reason: "bad_answer" };
+  }
+  if (!isRecord(answer) || answer.id !== 1) return { kind: "unconfirmed", reason: "bad_answer" };
+  if (isRecord(answer.result)) return { kind: "inserted" };
+  const kind = isRecord(answer.error) && isRecord(answer.error.data) ? answer.error.data.kind : undefined;
+  if (typeof kind === "string" && Object.hasOwn(NOT_SENT, kind)) return { kind: "refused", reason: NOT_SENT[kind]! };
+  return { kind: "unconfirmed", reason: typeof kind === "string" ? "hc_error" : "bad_answer" };
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -96,6 +134,8 @@ function handOffFailure(outcome: Exclude<HandOff, { kind: "delivered" }>): BodyF
 export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessPort {
   let current: SessionChild | null = null;
   let launching = false;
+  // started인 core에 붙는 hc 명령 하나(입력 넣기). 그 core가 끝나거나 멈추면 쓰지 않는다.
+  let attached: { readonly core: SessionChild; readonly connect: (request: Uint8Array) => ReturnType<typeof spawnChild> } | null = null;
 
   const launch = async (credential: Uint8Array, signal: AbortSignal): Promise<BodyLaunch> => {
     const id = randomBytes(16).toString("hex");
@@ -114,8 +154,13 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
     // 폴더 준비의 await 뒤 띄우기 직전에 중단을 다시 본다.
     if (signal.aborted) return failed("aborted");
     const env = { PATH: CORE_PATH, HOME: home, TMPDIR: tmp, XDG_RUNTIME_DIR: rt, HC_SESSION };
-    const hc = (argv: readonly string[], captureBytes?: number) =>
-      spawnChild({ program: options.hcBin, argv, cwd: home, env }, { graceMs: options.graceMs, setTimer: options.setTimer, ...(captureBytes === undefined ? {} : { captureBytes }) });
+    const hc = (argv: readonly string[], captureBytes?: number, stdin?: Uint8Array) =>
+      spawnChild({ program: options.hcBin, argv, cwd: home, env }, {
+        graceMs: options.graceMs,
+        setTimer: options.setTimer,
+        ...(captureBytes === undefined ? {} : { captureBytes }),
+        ...(stdin === undefined ? {} : { stdin }),
+      });
     const spawned = hc(HC_SERVE);
     if (!spawned.ok) return failed("spawn_failed");
     const core = spawned.child;
@@ -201,7 +246,10 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
     } finally {
       signal.removeEventListener("abort", onAbort);
     }
-    if (result.kind === "started" && !signal.aborted && core.running()) return result;
+    if (result.kind === "started" && !signal.aborted && core.running()) {
+      attached = { core, connect: (request) => hc(HC_CONNECT, HC_STATUS_MAX_BYTES, request) };
+      return result;
+    }
     await core.stop();
     if (current === core) current = null;
     return result.kind === "started" ? failed(signal.aborted ? "aborted" : "child_exited") : result;
@@ -218,9 +266,38 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
         launching = false;
       }
     },
+    insert: async ({ text, signal }) => {
+      const at = attached;
+      if (at === null || current !== at.core || !at.core.running() || signal.aborted) return { kind: "refused", reason: "unavailable" };
+      const request = sendRequest(text);
+      let spawned: ReturnType<typeof spawnChild>;
+      try {
+        spawned = at.connect(request);
+      } finally {
+        request.fill(0);
+      }
+      if (!spawned.ok) return { kind: "refused", reason: "unavailable" };
+      const child = spawned.child;
+      let onAbort: () => void = () => {};
+      const aborted = new Promise<"aborted">((resolve) => {
+        onAbort = () => resolve("aborted");
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      try {
+        const got = await Promise.race([Promise.all([child.exited, child.output]), aborted]);
+        if (got === "aborted") {
+          await child.stop();
+          return { kind: "unconfirmed", reason: "aborted" };
+        }
+        return sendOutcome(got[1]);
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+      }
+    },
     stop: async () => {
       const child = current;
       current = null;
+      attached = null;
       if (child !== null) await child.stop();
     },
   };

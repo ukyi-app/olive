@@ -12,6 +12,8 @@
 // - 실행기가 감독에 먼저 붙는다(D-55). 듣는 곳이 없다.
 // - 다시 붙기 정책은 작업자 실행기와 같은 값(설정의 reconnect, 간격 최대 15초, D-197)이고 소켓(src/executor/socket.ts)이 집행한다.
 // - 본체 포트(deps.bodyPort)가 있으면 session_start를 처리하고(src/session/start.ts) 자격 값 틀을 그 처리의 문을 거쳐 우편함에 넣는다.
+//   그 포트에 insert가 있으면 세션 입출력 판의 봉투(머리 contract로 가른다)와 값 틀을 src/session/input.ts에 넘긴다. 없으면 그 판의 봉투는
+//   link의 v1 검증이 contract_mismatch로 버리고, 값 틀은 소켓이 frame_unknown_kind로 연결을 닫는다.
 //   없으면 session_start는 기록만 하고 받은 자격 값은 그 자리에서 0으로 채워 버린다(아래 refuseCredentials).
 // - 연결 뒤 지시 처리(Connection.receive)가 던지거나, 소켓이 받는 처리의 실패·타이머 고장을 알리면 89로 끝나 컨테이너 재시작에 맡긴다.
 // - 끝낼 때 소켓 stop()을 상한(stopWaitMs) 안에서 기다린 뒤 TLS 클라이언트를 닫는다.
@@ -25,6 +27,7 @@ import type { TlsClient, TlsClientOptions } from "../transport/tls-client.ts";
 import type { RawTlsMaterial } from "../transport/tls-policy.ts";
 import type { SessionSettings } from "./config.ts";
 import { markerDigest, settleGeneration } from "./generation.ts";
+import { isSessionIo, SessionInputs } from "./input.ts";
 import { SessionPeer } from "./peer.ts";
 import type { BodyPort } from "./start.ts";
 import type { SessionStore } from "./store.ts";
@@ -223,6 +226,22 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
     return fail("peer", SESSION_EXIT.startup_audit, error);
   }
 
+  const insert = deps.bodyPort?.insert?.bind(deps.bodyPort);
+  const inputs =
+    insert === undefined
+      ? null
+      : new SessionInputs({
+          store,
+          markerDigest: markerDigest(marker),
+          insert,
+          now: deps.wallNow,
+          setTimer: deps.setTimer,
+          log: deps.log,
+          epoch: () => peer.epoch(),
+          send: (event, epoch) => peer.deliver(event, epoch),
+          verifyContext: () => peer.verifyContext(null),
+        });
+
   // 제어만 다시 떴으면 앞 프로세스가 접수만 하고 끊긴 실행을 깨짐으로 적는다(start.ts의 recover). 보내기는 연결 뒤 재전송이 맡는다.
   if ((await peer.starter?.recover()) === null) return fail("peer", SESSION_EXIT.store, new Error("recover_unsaved"));
   if (stop?.aborted) return stopped("peer");
@@ -263,6 +282,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
       }
       deps.log(`세션 실행기를 멈춘다(${reason}), 코드 ${code}`);
       peer.starter?.abort();
+      inputs?.stop();
       // 띄운 core를 끝낸다(SIGTERM, 유예 뒤 SIGKILL). 포트 안에서 상한이 있다.
       await deps.bodyPort?.stop?.().catch(() => {});
       if (socket !== undefined) {
@@ -313,6 +333,11 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
       const connection = link.open(transport);
       const receive = connection.receive.bind(connection);
       connection.receive = (raw) => {
+        if (inputs !== null && isSessionIo(raw)) {
+          const io = inputs.receive(raw, connection, () => link.isCurrent(connection));
+          io.catch(() => fatal("receive_failed"));
+          return io;
+        }
         // link는 같은 동기 구간에서 peer.verifyContext를 부른다. 남은 값은 다음 봉투에 쓰이지 않게 바로 비운다.
         peer.expect(raw);
         const handled = receive(raw);
@@ -334,6 +359,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
     client,
     link: guardedLink,
     inbox: peer.starter?.sink ?? refuseCredentials,
+    ...(inputs === null ? {} : { values: inputs }),
     policy: settings.reconnect,
     receive: settings.receive,
     timer: socketTimer,

@@ -7,7 +7,9 @@
 //   runs       session_start를 접수했거나 session_stop을 받은 실행(이 저장소가 몰랐던 실행 포함, I7): 실행 ID, 실행 세대, 받은 정지 요청,
 //              낸 인수 영수증 ID, 접수한 시작(요청·본문 digest·접수한 세대·자격 지문·접수·시작 영수증 ID·깨짐 보고 ID). 자격 값은 없다.
 //   takeovers  인수 영수증을 낸 세대(표식 digest). 한 세대에 인수는 하나다: 그 세대의 시작 허가는 인수 하나에만 실린다.
-//   outbox     낸 영수증·보고(순번, 동작, 머리의 실행 세대, 본문, 받음 확인)
+//   inputs     본체에 넣었거나 넣으려 한 세션 입력(input_job_id, 실행 ID, 만료, 넣은 세대의 표식 digest). 원문은 없다.
+//              넣기 전에 적고, hc가 넣지 않았다고 답했을 때만 지운다. 그래서 같은 input_job_id는 많아야 한 번 넣는다(제어가 다시 떠도).
+//   outbox     낸 영수증·보고(순번, 동작, 머리의 실행 세대, 본문, 받음 확인). receipt_input은 세션 입출력 판의 동작이고 나머지는 v1이다.
 //
 // commit은 이 파일을 통째로 다시 쓴다. 그래서 실행 기록과 그 사건은 함께 적히거나 함께 적히지 않는다. 적지 못하면 메모리도 바꾸지 않고
 // false를 돌려준다(부르는 쪽은 그 사건을 보내지 않는다). 쓰기는 한 줄로 차례로 한다.
@@ -15,12 +17,13 @@
 // 본문은 적기 전과 읽을 때 모두 계약 파서(ACTION_SPECS의 parse: receipt.ts·report.ts)를 지난다. 읽을 때 틀리면 store_corrupt(83)다.
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { ACTION_SPECS as SESSION_IO_SPECS } from "../contract/session-io/index.ts";
 import { ACTION_SPECS, type InstructionAction, SESSION_STOP_REASONS } from "../contract/v1/index.ts";
 import { ExecutorStore, POD_UID, StoreError, type StoreOptions, writeDurable } from "../executor/store.ts";
 
 export type SessionStopReason = (typeof SESSION_STOP_REASONS)[number];
 export type RuleOutcome = "rule_present" | "rule_missing";
-export type SessionEventAction = "receipt_accepted" | "receipt_started" | "receipt_session_takeover" | "report_rule_check" | "report_session_broken";
+export type SessionEventAction = "receipt_accepted" | "receipt_started" | "receipt_session_takeover" | "report_rule_check" | "report_session_broken" | "receipt_input";
 
 export interface RuleState {
   readonly pod_uid: string;
@@ -57,6 +60,14 @@ export interface SessionRun {
   readonly start: StartSeen | null;
 }
 
+// 넣었거나 넣으려 한 세션 입력 하나. marker_digest는 넣은 세대다(설계 2.9의 세대별 만료 최솟값의 재료).
+export interface InputSeen {
+  readonly input_job_id: string;
+  readonly run_id: string;
+  readonly expires_at: number;
+  readonly marker_digest: string;
+}
+
 export interface SessionEvent {
   readonly id: string;
   readonly seq: number;
@@ -74,13 +85,14 @@ interface SessionDoc {
   rule: RuleState | null;
   runs: SessionRun[];
   takeovers: string[];
+  inputs: InputSeen[];
   outbox: SessionEvent[];
 }
 
 const FILE = "session.json";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
-const EMPTY: SessionDoc = { rule: null, runs: [], takeovers: [], outbox: [] };
+const EMPTY: SessionDoc = { rule: null, runs: [], takeovers: [], inputs: [], outbox: [] };
 
 const keysAre = (value: unknown, keys: readonly string[]) =>
   typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).sort().join() === [...keys].sort().join();
@@ -88,8 +100,10 @@ const isUuid = (value: unknown) => typeof value === "string" && UUID.test(value)
 const isSha = (value: unknown) => typeof value === "string" && SHA256.test(value);
 const isGeneration = (value: unknown, min: number) => Number.isSafeInteger(value) && (value as number) >= min;
 
+const parseReceiptInput = (body: unknown) => SESSION_IO_SPECS.receipt_input.parse(body, "body", undefined as never) as Record<string, unknown>;
+
 // 세 동작의 파서는 받는 맥락을 쓰지 않는다(actions.ts의 plain). 맥락을 쓰는 파서로 바뀌면 던지고, 아래 대조가 false가 되어 적지 않는다.
-const parseBody = (action: SessionEventAction, body: unknown) => ACTION_SPECS[action].parse(body, undefined as never) as Record<string, unknown>;
+const parseBody = (action: Exclude<SessionEventAction, "receipt_input">, body: unknown) => ACTION_SPECS[action].parse(body, undefined as never) as Record<string, unknown>;
 
 // 사건 본문의 계약 대조. 동작마다 그 동작의 파서를 지나고, 사건의 id·실행이 본문과 같아야 한다.
 function checkEvent(event: NewSessionEvent): boolean {
@@ -116,6 +130,10 @@ function checkEvent(event: NewSessionEvent): boolean {
         const report = parseBody(event.action, event.body);
         return report.report_id === event.id && event.run_id === null && event.run_generation === 0;
       }
+      case "receipt_input": {
+        const receipt = parseReceiptInput(event.body);
+        return receipt.receipt_id === event.id && receipt.run_id === event.run_id && event.run_generation >= 1;
+      }
     }
   } catch {
     return false;
@@ -130,6 +148,8 @@ function parseDoc(text: string): SessionDoc {
   } catch {
     throw new StoreError("store_corrupt");
   }
+  // inputs가 없는 파일은 입력을 받기 전에 적힌 기록이다. 빈 목록으로 읽는다.
+  if (keysAre(value, ["rule", "runs", "takeovers", "outbox"])) (value as SessionDoc).inputs = [];
   const doc = value as SessionDoc;
   const rule = doc?.rule as RuleState | null | undefined;
   const ruleOk =
@@ -170,14 +190,23 @@ function parseDoc(text: string): SessionDoc {
     typeof event.acked === "boolean" &&
     isGeneration(event.run_generation, 0) &&
     checkEvent(event);
+  const inputOk = (input: InputSeen) =>
+    keysAre(input, ["input_job_id", "run_id", "expires_at", "marker_digest"]) &&
+    isUuid(input.input_job_id) &&
+    isUuid(input.run_id) &&
+    isGeneration(input.expires_at, 1) &&
+    isSha(input.marker_digest);
   const ok =
-    keysAre(value, ["rule", "runs", "takeovers", "outbox"]) &&
+    keysAre(value, ["rule", "runs", "takeovers", "inputs", "outbox"]) &&
     ruleOk &&
     Array.isArray(doc.runs) &&
     doc.runs.every(runOk) &&
     new Set(doc.runs.map((run) => run.run_id)).size === doc.runs.length &&
     Array.isArray(doc.takeovers) &&
     doc.takeovers.every(isSha) &&
+    Array.isArray(doc.inputs) &&
+    doc.inputs.every(inputOk) &&
+    new Set(doc.inputs.map((input) => input.input_job_id)).size === doc.inputs.length &&
     Array.isArray(doc.outbox) &&
     doc.outbox.every(eventOk) &&
     new Set(doc.outbox.map((event) => event.id)).size === doc.outbox.length;
@@ -241,6 +270,24 @@ export class SessionStore {
     return event === undefined ? undefined : structuredClone(event);
   }
 
+  // 넣었거나 넣으려 한 입력(input_job_id로).
+  input(inputJobId: string): InputSeen | undefined {
+    const input = this.doc.inputs.find((i) => i.input_job_id === inputJobId);
+    return input === undefined ? undefined : { ...input };
+  }
+
+  // 그 전달(input_id)에 낸 영수증.
+  inputReceipt(inputId: string): SessionEvent | undefined {
+    const event = this.doc.outbox.find((e) => e.action === "receipt_input" && e.body.input_id === inputId);
+    return event === undefined ? undefined : structuredClone(event);
+  }
+
+  // 그 세대에 넣은 입력의 가장 이른 만료(설계 2.9·4.2). 없으면 null이다. 세션 폴더는 이 시각 전에 교체돼야 한다.
+  earliestInputExpiry(markerDigest: string): number | null {
+    const times = this.doc.inputs.filter((i) => i.marker_digest === markerDigest).map((i) => i.expires_at);
+    return times.length === 0 ? null : Math.min(...times);
+  }
+
   outboxAll(): SessionEvent[] {
     return structuredClone(this.doc.outbox);
   }
@@ -250,7 +297,7 @@ export class SessionStore {
     return this.doc.outbox
       .filter((event) => event.action === "report_rule_check")
       .map((event) => {
-        const report = parseBody(event.action, event.body);
+        const report = parseBody("report_rule_check", event.body);
         return { restarted: report.restarted_marker_digest as string | null, checkedAt: report.checked_at as number };
       });
   }
