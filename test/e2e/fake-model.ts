@@ -1,0 +1,76 @@
+// 종단 시험의 가짜 모델: 실제 본체 init이 Claude 자리에 PTY로 띄우는 스크립트다. 시험 임시 폴더에 쓰고 이 bun을 shebang으로 쓴다.
+// 실제 Claude가 하는 일 가운데 이 시험이 보는 셋만 흉내 낸다.
+// - 뜨면 가짜 hc가 idle로 읽는 바이트(FAKE_IDLE_OSC)를 낸다(첫 idle).
+// - 표준 입력(PTY)의 줄 하나가 세션 입력 한 건이다. B-F05 입력 자료(JSON)의 request를 호출 계획 { calls: [[도구, 인자], ...] }으로 읽어
+//   실제 MCP 연결기(src/main/body-mcp.ts)를 stdio로 띄우고 initialize 뒤 tools/call을 차례로 부른다. 끝나면 다시 idle 바이트를 낸다.
+// - plans 폴더에 시험이 넣은 *.json 계획도 같은 방법으로 부른다(입력 없이 부르는 호출, 예: session_stop 뒤).
+// 관측은 results 파일(한 줄 JSON)에 남긴다: 받은 입력 줄의 SHA-256과 MCP 답 그대로. 중계·hc 화면이 끊긴 뒤에도 시험이 읽을 수 있게 파일로 둔다.
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { FAKE_IDLE_OSC } from "../session/fake-body.ts";
+
+export const MCP_ENTRY = join(import.meta.dir, "../../src/main/body-mcp.ts");
+
+const script = (o: { readonly relayDir: string; readonly results: string; readonly plans: string }) => `#!${process.execPath}
+import { createHash } from "node:crypto";
+import { appendFileSync, readdirSync, readFileSync, renameSync } from "node:fs";
+const IDLE = ${JSON.stringify(FAKE_IDLE_OSC)};
+const RESULTS = ${JSON.stringify(o.results)};
+const PLANS = ${JSON.stringify(o.plans)};
+const note = (value) => appendFileSync(RESULTS, JSON.stringify(value) + "\\n");
+async function mcp(calls, source) {
+  const proc = Bun.spawn([${JSON.stringify(process.execPath)}, ${JSON.stringify(MCP_ENTRY)}, ${JSON.stringify(o.relayDir)}], { stdin: "pipe", stdout: "pipe", stderr: "ignore", env: { PATH: "/usr/bin:/bin" } });
+  const waiting = new Map();
+  (async () => {
+    let buffer = "";
+    const decoder = new TextDecoder();
+    for await (const chunk of proc.stdout) {
+      buffer += decoder.decode(chunk, { stream: true });
+      for (let at = buffer.indexOf("\\n"); at >= 0; at = buffer.indexOf("\\n")) {
+        const message = JSON.parse(buffer.slice(0, at));
+        buffer = buffer.slice(at + 1);
+        waiting.get(message.id)?.(message);
+      }
+    }
+  })();
+  const ask = (id, method, params) => new Promise((resolve) => {
+    waiting.set(id, resolve);
+    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\\n");
+    proc.stdin.flush();
+  });
+  await ask(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-model", version: "1" } });
+  proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\\n");
+  let id = 2;
+  for (const [name, args] of calls) note({ source, name, answer: await ask(id++, "tools/call", { name, arguments: args }) });
+  proc.stdin.end();
+  await proc.exited;
+}
+let turn = Promise.resolve();
+const run = (calls, source) => (turn = turn.then(() => mcp(calls, source)).catch((error) => note({ source, error: String(error) })).then(() => process.stdout.write(IDLE)));
+process.stdout.write("model ready\\n" + IDLE);
+setInterval(() => {
+  for (const name of readdirSync(PLANS).filter((n) => n.endsWith(".json"))) {
+    renameSync(PLANS + "/" + name, PLANS + "/" + name + ".taken");
+    run(JSON.parse(readFileSync(PLANS + "/" + name + ".taken", "utf8")).calls, "plan");
+  }
+}, 20);
+for await (const line of console) {
+  note({ source: "input", sha: createHash("sha256").update(line).digest("hex") });
+  let calls = [];
+  try {
+    calls = JSON.parse(JSON.parse(line).request).calls;
+  } catch {}
+  run(calls, "input");
+}
+`;
+
+export function installFakeModel(root: string, relayDir: string) {
+  const path = join(root, "fake-model");
+  const results = join(root, "model-results.jsonl");
+  const plans = join(root, "model-plans");
+  mkdirSync(plans, { recursive: true });
+  writeFileSync(results, "");
+  writeFileSync(path, script({ relayDir, results, plans }));
+  chmodSync(path, 0o755);
+  return { path, results, plans };
+}

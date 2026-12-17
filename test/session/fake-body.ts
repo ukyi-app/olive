@@ -9,7 +9,9 @@
 // - run --bg --name body -- <argv...>: core 소켓이 없으면 5, 있으면 run.json을 쓰고 0으로 끝난다. serve는 0.2초 뒤 그 프로그램을 띄운다.
 // - get body --json: state.json을 찍는다. 없으면 1이다.
 // - connect: 표준 입력의 첫 줄(JSON-RPC 요청)을 읽어 방법·터미널·if·칸 이름과 글의 SHA-256만 sends.log에 남기고(글은 남기지 않는다),
-//   send-answer.json이 있으면 그 줄을, 없으면 result 한 줄을 답한다. 받은 글을 터미널에 넣지는 않는다.
+//   send-answer.json이 있으면 그 줄을, 없으면 result 한 줄을 답한다. 받은 글을 터미널에 넣지는 않는다. 모드 deliver만 그 글을 inject-* 파일로
+//   serve에 넘기고, serve가 글 + CR을 중계 터미널 프로그램의 표준 입력에 쓴다(실제 hc가 터미널에 글을 치고 Enter를 누르는 자리).
+//   deliver에서 hold-connect 파일이 있으면 글을 넘긴 뒤 그 파일이 지워질 때까지 답하지 않는다(넣기가 끝나지 않은 사이를 시험이 붙든다).
 // 명령마다 argv를 calls.log에 한 줄 JSON으로 남긴다.
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,10 +20,10 @@ import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "../../src/session/relay-layout.
 // 시험 안의 약속: 가짜 Claude·가짜 본체가 내고 가짜 hc가 idle로 읽는 바이트. 실제 OSC 7501의 꼴은 hc가 읽고 olive는 hc get의 답만 본다.
 export const FAKE_IDLE_OSC = "\u001b]7501;idle\u0007";
 
-export type FakeHc = "idle" | "stubborn" | "quits" | "norun";
+export type FakeHc = "idle" | "stubborn" | "quits" | "norun" | "deliver";
 
 const fakeHc = (mode: FakeHc) => `#!${process.execPath}
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 const IDLE = "${FAKE_IDLE_OSC}";
 const dir = process.env.HOME + "/fake-hc";
 mkdirSync(dir, { recursive: true });
@@ -63,6 +65,15 @@ if (cmd === "serve") {
       }
     })();
   }, 20);
+  ${mode === "deliver" ? `setInterval(() => {
+    if (child === null || child === true) return;
+    for (const name of readdirSync(dir).filter((n) => n.startsWith("inject-")).sort()) {
+      const text = readFileSync(dir + "/" + name, "utf8");
+      rmSync(dir + "/" + name);
+      child.stdin.write(text + "\\r");
+      child.stdin.flush();
+    }
+  }, 20);` : ""}
 } else if (cmd === "run") {
   ${mode === "norun" ? "process.exit(4);" : ""}
   // core 소켓이 없으면 실제 hc는 core를 따로 띄울 수 있다. 가짜는 그 자리에서 5로 끝난다.
@@ -76,6 +87,7 @@ if (cmd === "serve") {
   const request = JSON.parse((await new Response(Bun.stdin.stream()).text()).split("\\n")[0]);
   const params = request.params ?? {};
   appendFileSync(dir + "/sends.log", JSON.stringify({ method: request.method, id: request.id, terminal: params.terminal, if: params.if, keys: Object.keys(params).sort(), sha: createHash("sha256").update(String(params.text)).digest("hex") }) + "\\n");
+  ${mode === "deliver" ? 'writeFileSync(dir + "/inject.tmp", String(params.text)); renameSync(dir + "/inject.tmp", dir + "/inject-" + Date.now() + "-" + process.pid); while (existsSync(dir + "/hold-connect")) await Bun.sleep(20);' : ""}
   const answer = existsSync(dir + "/send-answer.json") ? readFileSync(dir + "/send-answer.json", "utf8") : JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { turn: 1, status: "idle", started: true } });
   process.stdout.write(answer.trim() + "\\n");
 } else if (cmd === "get") {
