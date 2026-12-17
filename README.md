@@ -192,7 +192,7 @@ src/executor/       # 작업자 실행기의 핵심(환경을 읽지 않는다. 
 ├── containment.ts  # 실제 전체 신호 능력을 만드는 제품 입구(PidSpace.record 한 자리)
 └── containment-core.ts # PID 공간의 스캔·종료·세기 알고리즘(신호 능력을 스스로 만들지 않는다)
 src/session/        # 세션 실행기(환경을 읽지 않는다): 설정(config.ts), 저장소(store.ts), 세대 판단(generation.ts), LinkPeer 구현(peer.ts), 기동 조립(runtime.ts), session_start(start.ts), 세션 입력(input.ts), 도구 호출(tools.ts·tool-socket.ts·tool-wire.ts), 본체 포트(body-port.ts·child.ts·credential-socket.ts), 중계 터미널 프로그램(relay-serve.ts·relay-socket.ts), 중계 폴더의 꼴(relay-layout.ts)
-src/body/           # 본체 init과 MCP 연결기(환경을 읽지 않는다): 자격·중계·도구 소켓에 붙기(socket.ts), Claude를 PTY에서 띄우기(program.ts), 차례(init.ts), 종료 코드(exit.ts), stdio MCP 서버(mcp.ts)
+src/body/           # 본체 init과 MCP 연결기(환경을 읽지 않는다): 자격·중계·도구 소켓에 붙기(socket.ts), Claude를 PTY에서 띄우기(program.ts), 차례(init.ts), 종료 코드(exit.ts), stdio MCP 서버(mcp.ts), PID 1의 고아 거두기(reap.ts), 앞 실행 폴더 지우기(sweep.ts)
 src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tmp/olive-admin.sock, 0600)의 읽기 전용 상태 조회와 시험 작업 넣기(시험 값에서만), 설명은 아래 "감독 관리 통로"
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
@@ -502,14 +502,16 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 본체 init(본체 쪽)
 
-세션 파드 본체 컨테이너의 PID 1은 `src/main/body-init.ts`(`src/body/`)다. 환경을 읽지 않고 고정 인자 넷 `<중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid>`(절대 경로 셋, 10진수 uid)를 받는다. 이 진입점을 띄우는 이미지·차트는 없다(본체 이미지 IMG1, 차트 HC1).
+세션 파드 본체 컨테이너의 PID 1은 `src/main/body-init.ts`(`src/body/`)다. 환경을 읽지 않고 고정 인자 넷 `<중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid>`(절대 경로 셋, 10진수 uid)를 받는다. 인자는 homelab 차트가 본체 컨테이너의 `command`로 준다.
 
 1. **자격:** 중계 폴더에서 `credential.sock`이 있는 실행 폴더(16진수 32자, `src/session/relay-layout.ts`)를 0.2초마다 찾는다. 상한은 없다(`session_start`가 언제 올지는 감독이 정하고, 제어 쪽은 자격 넘기기부터 첫 idle까지를 120초로 끊는다). 붙은 직후 상대 uid(SO_PEERCRED)가 제어 uid인지 보고, 준비 바이트 하나를 보낸 뒤 닫힐 때까지 읽는다(틀 없음, 상한 16,384바이트 = `CREDENTIAL_MAX_BYTES`). 값은 공백·제어 문자 없는 ASCII여야 한다. 붙는 중에 제어가 연결을 끊으면(ECONNRESET) 다시 찾지 않고 109로 끝난다(제어는 한 번만 넘긴다). 상대 pid는 쓰지 않는다(다른 컨테이너에서는 0으로 온다).
-2. **폴더:** `<본체 폴더>/<실행 이름>/{home,work,tmp}`(0700). 지우지 않는다(설계 N3).
+2. **폴더:** `<본체 폴더>/<실행 이름>/{home,work,tmp}`(0700). 만들기 전에 본체 폴더 바로 아래에서 지금 실행(자격 소켓이 있던 실행 폴더 이름)이 아닌 실행 이름 폴더를 지운다(D-264의 본체 쪽, `src/body/sweep.ts`). 판단은 제어 쪽 지우기와 같다: 실행 이름인 실제 폴더만 지우고, 다른 이름은 남기고, 뿌리나 실행 이름 항목이 링크이거나 폴더가 아니면 더 지우지 않고 멈춘다. 폴더 안의 링크는 따라가지 않는다. 지우지 못해도 로그만 남기고 이어 간다(종료 코드는 그대로).
 3. **중계:** 같은 실행 폴더의 `relay.sock`에 붙는다(상대 uid 확인 같음, 상한 30초). 중계가 끊겨도 Claude를 끝내지 않고 다시 붙지 않는다(끊김 보고는 제어 쪽, SE4).
 4. **Claude:** `<Claude 실행 파일> --tools ""`(고정 argv)를 PTY 200×50에서 `work` 폴더로 띄우고(`src/body/program.ts`, 본체 쪽 유일한 띄우기) PTY와 중계의 바이트를 잇는다. 환경은 `PATH=/usr/local/bin:/usr/bin:/bin`·`HOME`·`TMPDIR`·`TERM=xterm-256color`·`LINES=50`·`COLUMNS=200`·`DISABLE_AUTOUPDATER=1`·`CLAUDE_CODE_OAUTH_TOKEN`(받은 값)뿐이다. 띄운 뒤 받은 바이트 배열을 0으로 채운다.
 5. **자격 값의 자리:** 메모리·소켓·Claude의 환경뿐이다. 디스크·로그·본체 init의 argv·환경에 두지 않는다(`test/body/init.test.ts`가 정확 일치 0을 본다).
 6. **끝내기(J3):** SIGTERM·SIGINT면 Claude에 SIGTERM, **4초** 안에 끝나지 않으면 SIGKILL, 그 뒤 0으로 끝난다. 본체 init 전체가 5초 안에 끝난다. 신호는 띄운 핸들로만 보낸다.
+7. **마지막 화면:** Claude가 끝난 뒤(스스로든 끝내기든) 중계에 아직 쓰지 못한 바이트를 **0.5초**(`BODY_TIMING.flushMs`) 안에서 마저 쓰고 닫는다. 그 안에 중계가 읽지 않으면 남은 바이트를 버리고 닫으며 로그를 남긴다.
+8. **고아 거두기:** PID 1일 때만 SIGCHLD마다 `/proc`에서 부모가 자신인 좀비를 찾아 그 pid 하나씩 `waitpid(WNOHANG)`로 거둔다(`src/body/reap.ts`, libc는 `bun:ffi`로 연다). 띄운 Claude의 pid는 거두지 않는다(Claude의 종료 코드는 Bun이 받는다). `waitpid(-1)`은 쓰지 않는다. PID 1이 아니면(시험·로컬) 켜지 않는다.
 
 종료 코드(`src/body/exit.ts`의 `BODY_EXIT`, 이 표와 같아야 한다: `test/body/exit.test.ts`). 기동 실패는 코드로 가르고 다시 띄우기는 kubelet 재시작 지연에 맡긴다(J6). 81 밖의 코드는 다른 진입점과 겹치지 않는다.
 

@@ -1,21 +1,73 @@
 // 본체 init 시험의 가짜 Claude: 시험 임시 폴더에 쓰는 스크립트이고 이 bun을 shebang으로 쓴다.
-// 뜨면 한 줄 JSON(PTY 여부, pid, 받은 자격 환경의 SHA-256, 환경 이름, argv, 작업 폴더)을 찍는다. 자격 값은 찍지 않는다.
+// 뜨면 한 줄 JSON(PTY 여부, pid, 부모 pid, 받은 자격 환경의 SHA-256, 환경 이름, argv, 작업 폴더)을 찍는다. 자격 값은 찍지 않는다.
 // 그 뒤 표준 입력의 줄마다 "got:<줄>"을 찍는다. osc는 첫 줄 뒤 가짜 hc가 idle로 읽는 바이트(FAKE_IDLE_OSC)를 낸다.
+// flood는 첫 줄 뒤 "#" FLOOD_BYTES개와 FLOOD_END 줄을 동기로 다 쓴 뒤 5로 끝난다(끝날 때 중계에 남은 화면).
+// orphan은 뜨자마자 0.2초 뒤 끝나는 손자(sleep)를 떼어 놓고(부모 sh가 먼저 끝난다) 그 pid를 첫 줄의 orphan에 싣는다.
+// 줄 "check"에는 그 손자의 /proc 상태 글자(없으면 gone)를 "orphan:<글자>"로, 줄 "quit"에는 5로 끝난다.
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CREDENTIAL_ENV } from "../../src/body/config.ts";
 import { FAKE_IDLE_OSC } from "../session/fake-body.ts";
 
-export type FakeClaude = "idle" | "osc" | "stubborn" | "quits";
+export type FakeClaude = "idle" | "osc" | "stubborn" | "quits" | "flood" | "orphan";
+
+export const FLOOD_BYTES = 1024 * 1024;
+export const FLOOD_END = "flood-end";
+
+const flood = `
+const fs = await import("node:fs");
+const put = (bytes) => {
+  for (let offset = 0; offset < bytes.length; ) {
+    try {
+      offset += fs.writeSync(1, bytes, offset);
+    } catch (error) {
+      if (error.code !== "EAGAIN") throw error;
+      Bun.sleepSync(1);
+    }
+  }
+};
+put(new Uint8Array(${FLOOD_BYTES}).fill(0x23));
+put(new TextEncoder().encode("\\n${FLOOD_END}\\n"));
+process.exit(5);
+`;
+
+const orphanStart = `
+const spawned = Bun.spawnSync(["/bin/sh", "-c", "sleep 0.2 >/dev/null 2>&1 </dev/null & echo $!"]);
+const orphan = Number(new TextDecoder().decode(spawned.stdout).trim());
+`;
+
+const orphanLoop = `
+const { readFileSync } = await import("node:fs");
+const stateOf = (pid) => {
+  try {
+    const stat = readFileSync("/proc/" + pid + "/stat", "latin1");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0];
+  } catch {
+    return "gone";
+  }
+};
+for await (const line of console) {
+  if (line === "quit") process.exit(5);
+  if (line === "check") process.stdout.write("orphan:" + stateOf(orphan) + "\\n");
+}
+`;
+
+const tail = (mode: FakeClaude) => {
+  if (mode === "quits") return "process.exit(5);";
+  if (mode === "flood") return flood;
+  if (mode === "orphan") return orphanLoop;
+  return 'for await (const line of console) process.stdout.write("got:" + line + "\\n");';
+};
 
 const script = (mode: FakeClaude) => `#!${process.execPath}
 import { createHash } from "node:crypto";
 ${mode === "stubborn" ? 'process.on("SIGTERM", () => {});' : ""}
+${mode === "orphan" ? orphanStart : "const orphan = null;"}
 const token = process.env.${CREDENTIAL_ENV} ?? "";
-const facts = { ready: true, tty: process.stdin.isTTY === true, pid: process.pid, sha: createHash("sha256").update(token).digest("hex"), keys: Object.keys(process.env).sort(), argv: process.argv.slice(2), cwd: process.cwd() };
+const facts = { ready: true, tty: process.stdin.isTTY === true, pid: process.pid, ppid: process.ppid, sha: createHash("sha256").update(token).digest("hex"), keys: Object.keys(process.env).sort(), argv: process.argv.slice(2), cwd: process.cwd(), orphan };
 process.stdout.write(JSON.stringify(facts) + "\\n");
 ${mode === "osc" ? `process.stdout.write(${JSON.stringify(FAKE_IDLE_OSC)});` : ""}
-${mode === "quits" ? "process.exit(5);" : 'for await (const line of console) process.stdout.write("got:" + line + "\\n");'}
+${tail(mode)}
 `;
 
 export function installFakeClaude(root: string, mode: FakeClaude): string {
@@ -29,10 +81,12 @@ export interface Facts {
   readonly ready: true;
   readonly tty: boolean;
   readonly pid: number;
+  readonly ppid: number;
   readonly sha: string;
   readonly keys: string[];
   readonly argv: string[];
   readonly cwd: string;
+  readonly orphan: number | null;
 }
 
 // 중계로 받은 화면에서 가짜 Claude의 첫 줄을 꺼낸다. 아직 없으면 null이다.

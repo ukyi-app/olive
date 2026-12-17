@@ -5,7 +5,8 @@
 // 시험은 자기가 띄운 진입점에만 그 핸들로 신호를 보낸다. 가짜 Claude가 남았는지는 그 pid의 /proc 시작 시각으로만 본다.
 import { afterEach, expect, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { BODY_TIMING, bodySettingsFromArgv, CLAUDE_ARGV, CREDENTIAL_ENV, PTY_SIZE } from "../../src/body/config.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
@@ -15,7 +16,7 @@ import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "../../src/session/relay-layout.
 import { CREDENTIAL_MAX_BYTES } from "../../src/transport/framing.ts";
 import { scratch, sha256, until } from "../executor/support.ts";
 import { startOf } from "../session/fake-body.ts";
-import { type FakeClaude, factsIn, installFakeClaude } from "./fake-claude.ts";
+import { type FakeClaude, FLOOD_BYTES, FLOOD_END, factsIn, installFakeClaude } from "./fake-claude.ts";
 
 // 시험용 가짜 자격(진짜 토큰이 아니다). 정확 일치를 찾을 값이다.
 const SECRET = `fake-oauth-${randomUUID()}`;
@@ -95,7 +96,7 @@ function options(at: ReturnType<typeof layout>, extra: Partial<BodyInitOptions> 
     bodyDir: at.bodyDir,
     claudeBin: at.claudeBin,
     controlUid: ME,
-    timing: { pollMs: 20, relayWaitMs: 2_000, stopGraceMs: 1_000 },
+    timing: { pollMs: 20, relayWaitMs: 2_000, stopGraceMs: 1_000, flushMs: 2_000 },
     signal: controller.signal,
     setTimer: realTimer,
     log: (line) => logs.push(line),
@@ -219,17 +220,117 @@ test("본체 init: 인자가 넷이 아니거나 꼴이 틀리면 81이다", asy
   for (const uid of ["", "-1", "01", "1.5", "4294967295", "x"]) expect(bodySettingsFromArgv(["/r", "/b", "/c", uid]), uid).toEqual({ ok: false, problem: "control_uid" });
 });
 
-test("본체 init: Claude가 스스로 끝나면 108이다", async () => {
+test("본체 init: Claude가 스스로 끝나면 108이다. 띄운 직후 Claude의 pid를 onSpawned로 한 번 알린다", async () => {
   const at = layout("quits");
   offer(at.credentialPath);
   const relay = relayServer(at.relayPath);
-  const { settings, logs } = options(at);
+  const spawnedPids: number[] = [];
+  const { settings, logs } = options(at, { onSpawned: (pid) => spawnedPids.push(pid) });
   expect(await runBodyInit(settings)).toBe(BODY_EXIT.main_exited);
   // 본체 init이 중계 소켓에 쓴 바이트를 시험의 중계 서버가 읽는 것은 같은 이벤트 루프의 다음 차례다. 본체 init이 돌아온 그 순간에는
   // 아직 화면에 없을 수 있으므로 도착을 기다린다. 본체 init이 마지막 화면을 버리면 여기서 시간이 다 된다.
   await until(() => factsIn(relay.screen) !== null, 5_000);
   expect(factsIn(relay.screen)?.sha).toBe(sha256(SECRET));
+  expect(spawnedPids).toEqual([factsIn(relay.screen)!.pid]);
   expect(logs.some((line) => line.startsWith("Claude가 스스로 끝났다(code 5"))).toBe(true);
+});
+
+test("본체 init: Claude가 끝날 때 중계가 읽지 않아 막혀 있어도, 아직 중계에 쓰지 못한 화면을 버리지 않고 중계가 다시 읽으면 마저 쓴 뒤 닫는다", async () => {
+  const at = layout("flood");
+  offer(at.credentialPath);
+  // 붙자마자 읽기를 멈춰(pause) 본체 init의 쓰기가 커널 버퍼에서 막히게 한다. Claude가 끝났다는 로그를 본 뒤에 다시 읽는다.
+  let peer: Socket | null = null;
+  const received: Buffer[] = [];
+  let ended = false;
+  const server = createServer((socket) => {
+    peer = socket;
+    socket.pause();
+    socket.on("data", (chunk: Buffer) => received.push(chunk));
+    socket.on("end", () => (ended = true));
+    socket.on("error", () => {});
+  });
+  await new Promise<void>((resolve) => server.listen(at.relayPath, resolve));
+  cleanups.push(() => {
+    peer?.destroy();
+    server.close();
+  });
+  const logs: string[] = [];
+  const { settings } = options(at, {
+    log: (line) => {
+      logs.push(line);
+      if (line.startsWith("Claude가 스스로 끝났다")) peer?.resume();
+    },
+  });
+  expect(await runBodyInit(settings)).toBe(BODY_EXIT.main_exited);
+  await until(() => ended, 5_000);
+  const screen = Buffer.concat(received).toString("latin1");
+  expect([...screen.matchAll(/#/g)]).toHaveLength(FLOOD_BYTES);
+  expect(screen).toContain(FLOOD_END);
+  expect(logs.some((line) => line.startsWith("Claude가 스스로 끝났다(code 5"))).toBe(true);
+}, 15_000);
+
+test("본체 init: 끝날 때 중계가 끝내 읽지 않으면 상한(flushMs)에서 남은 화면을 버리고 닫으며 그렇게 로그를 남긴다", async () => {
+  const at = layout("flood");
+  offer(at.credentialPath);
+  let peer: Socket | null = null;
+  const server = createServer((socket) => {
+    peer = socket;
+    socket.pause();
+    socket.on("error", () => {});
+  });
+  await new Promise<void>((resolve) => server.listen(at.relayPath, resolve));
+  cleanups.push(() => {
+    peer?.destroy();
+    server.close();
+  });
+  const flushMs = 300;
+  const logs: string[] = [];
+  let exitedAt = 0;
+  const { settings } = options(at, {
+    timing: { pollMs: 20, relayWaitMs: 2_000, stopGraceMs: 1_000, flushMs },
+    log: (line) => {
+      logs.push(line);
+      if (line.startsWith("Claude가 스스로 끝났다")) exitedAt = Date.now();
+    },
+  });
+  expect(await runBodyInit(settings)).toBe(BODY_EXIT.main_exited);
+  const took = Date.now() - exitedAt;
+  expect(took).toBeGreaterThanOrEqual(flushMs - 50);
+  expect(took).toBeLessThan(flushMs + 1_000);
+  expect(logs).toContain("중계가 읽지 않아 남은 화면을 버리고 닫았다");
+}, 15_000);
+
+test("본체 init: 자격을 받으면 본체 폴더에서 지금 실행이 아닌 실행 폴더만 지우고, 실행 이름이 아닌 항목과 지금 실행은 남긴다", async () => {
+  const at = layout("quits");
+  const earlier = join(at.bodyDir, randomBytes(16).toString("hex"));
+  mkdirSync(join(earlier, "work", "deep"), { recursive: true });
+  writeFileSync(join(earlier, "work", "deep", "file"), "old");
+  const other = join(at.bodyDir, "lost+found");
+  mkdirSync(other, { recursive: true });
+  offer(at.credentialPath);
+  relayServer(at.relayPath);
+  const { settings, logs } = options(at);
+  expect(await runBodyInit(settings)).toBe(BODY_EXIT.main_exited);
+  expect(existsSync(earlier)).toBe(false);
+  expect(existsSync(other)).toBe(true);
+  expect(statSync(join(at.bodyDir, at.run, "work")).isDirectory()).toBe(true);
+  expect(logs).toContain("앞 실행의 폴더 1개를 지웠다");
+});
+
+test("본체 init: 앞 실행 폴더를 지우지 못해도(링크) 로그만 남기고 Claude를 띄운다", async () => {
+  const at = layout("quits");
+  const outside = join(at.root, "outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "keep"), "keep");
+  mkdirSync(at.bodyDir, { recursive: true });
+  symlinkSync(outside, join(at.bodyDir, randomBytes(16).toString("hex")));
+  offer(at.credentialPath);
+  const relay = relayServer(at.relayPath);
+  const { settings, logs } = options(at);
+  expect(await runBodyInit(settings)).toBe(BODY_EXIT.main_exited);
+  await until(() => factsIn(relay.screen) !== null, 5_000);
+  expect(logs).toContain("앞 실행의 폴더를 지우지 못했다(symlink)");
+  expect(readFileSync(join(outside, "keep"), "utf8")).toBe("keep");
 });
 
 test("본체 init: Claude 실행 파일이 없으면 107이다", async () => {
@@ -271,7 +372,7 @@ test("본체 init: 자격 소켓이 둘 이상이면 고르지 않고 101이다"
 test("본체 init: 자격을 받은 뒤 상한 안에 중계 소켓이 없으면 104, 중계를 연 쪽이 제어 uid가 아니면 105다", async () => {
   const missing = layout("idle");
   offer(missing.credentialPath);
-  expect(await runBodyInit(options(missing, { timing: { pollMs: 20, relayWaitMs: 200, stopGraceMs: 1_000 } }).settings)).toBe(BODY_EXIT.relay_missing);
+  expect(await runBodyInit(options(missing, { timing: { pollMs: 20, relayWaitMs: 200, stopGraceMs: 1_000, flushMs: 2_000 } }).settings)).toBe(BODY_EXIT.relay_missing);
   // 자격 소켓의 상대는 제어 uid로, 중계 소켓의 상대만 다른 uid로 보이게 한다.
   const wrong = layout("idle");
   offer(wrong.credentialPath);
