@@ -1709,6 +1709,12 @@ export type SnapshotResult =
   | { ok: true; snapshotId: string; ledgerId: string; takenAt: number; path: string; bytes: number; sha256: string; blockedMs: number }
   | { ok: false; reason: SnapshotFailure; detail: string };
 
+// 파일 대신 메모리로 받는 사본(snapshotImage). image는 createSnapshot이 파일에 쓰는 바이트와 같은 꼴이다(사본 기록·경계·처음 여는 사본의 표식).
+// 거절 사유는 SnapshotFailure 가운데 자리에 관한 둘(target_exists·target_refused)을 뺀 것이다.
+export type SnapshotImageResult =
+  | { ok: true; snapshotId: string; ledgerId: string; takenAt: number; image: Uint8Array; bytes: number; sha256: string; blockedMs: number }
+  | { ok: false; reason: SnapshotFailure; detail: string };
+
 export interface OpenOptions {
   // 장부에 적는 시각, nonce 정리, 시작 직전의 기한 확인에 쓰는 시계(밀리초).
   clock: () => number;
@@ -2762,7 +2768,28 @@ export class Ledger {
   createSnapshot(input: SnapshotRequest): SnapshotResult {
     const v = exact(input, ["path", "maxBytes"], "createSnapshot");
     if (typeof v.path !== "string" || v.path === "") throw new LedgerInputError("createSnapshot.path: 경로가 아니다");
-    const maxBytes = count(v.maxBytes, "maxBytes");
+    const made = this.#snapshot(count(v.maxBytes, "maxBytes"), v.path);
+    if (!made.ok) return made;
+    const { image: _image, target, ...rest } = made;
+    return { ...rest, path: target! };
+  }
+
+  // createSnapshot과 같은 그림을 디스크에 쓰지 않고 돌려준다. 감독이 장부 사본 작업(D-266)에 연결로 흘려 보낼 때 쓴다.
+  // 막히는 정도는 createSnapshot에서 파일 쓰기·fsync를 뺀 것이고, 돌려준 image는 부르는 쪽이 놓을 때까지 메모리에 남는다.
+  snapshotImage(input: { maxBytes: number }): SnapshotImageResult {
+    const v = exact(input, ["maxBytes"], "snapshotImage");
+    const made = this.#snapshot(count(v.maxBytes, "maxBytes"), null);
+    if (!made.ok) return made;
+    const { target: _target, ...rest } = made;
+    return rest;
+  }
+
+  #snapshot(
+    maxBytes: number,
+    path: string | null,
+  ):
+    | { ok: true; snapshotId: string; ledgerId: string; takenAt: number; target: string | null; image: Uint8Array; bytes: number; sha256: string; blockedMs: number }
+    | { ok: false; reason: SnapshotFailure; detail: string } {
     const refused = (reason: SnapshotFailure, detail: string) => ({ ok: false as const, reason, detail });
     if (this.#closed || this.#broken !== null) return refused("ledger_unwritable", "장부를 쓸 수 없다");
     if (this.#db.inTransaction) return refused("in_transaction", "열린 트랜잭션 안에서는 사본을 만들지 않는다");
@@ -2776,7 +2803,7 @@ export class Ledger {
     }
     if (!Number.isSafeInteger(takenAt) || takenAt <= 0) return refused("ledger_unwritable", "시계의 값이 안전한 시각이 아니다");
     try {
-      const target = snapshotTarget(v.path, this.#path);
+      const target = path === null ? null : snapshotTarget(path, this.#path);
       let image: Uint8Array;
       let ledgerId: string;
       try {
@@ -2796,9 +2823,9 @@ export class Ledger {
       const snapshotId = crypto.randomUUID();
       const sealed = sealSnapshot(image, { snapshotId, ledgerId, takenAt });
       if (sealed.length > maxBytes) return refused("too_large", `사본 ${sealed.length}바이트 > 상한 ${maxBytes}바이트`);
-      publishSnapshot(target, sealed, this.#faults);
+      if (target !== null) publishSnapshot(target, sealed, this.#faults);
       const sha256 = new Bun.CryptoHasher("sha256").update(sealed).digest("hex");
-      return { ok: true, snapshotId, ledgerId, takenAt, path: target, bytes: sealed.length, sha256, blockedMs: (Bun.nanoseconds() - startedAt) / 1e6 };
+      return { ok: true, snapshotId, ledgerId, takenAt, target, image: sealed, bytes: sealed.length, sha256, blockedMs: (Bun.nanoseconds() - startedAt) / 1e6 };
     } catch (error) {
       if (error instanceof SnapshotRefused) return refused(error.reason, error.detail);
       return refused("io", describe(error));

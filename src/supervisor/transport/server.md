@@ -224,6 +224,18 @@ TLS는 맺을 때만 상대 인증서의 기간을 본다. 맺은 연결은 그 
 
 시험은 `test/transport/tls-front-door.test.ts`(신원·가르기)와 `test/supervisor/transport/frontdoor-socket.test.ts`(어댑터·이 서버의 잇기)다.
 
+## 장부 사본 내주기 (`ledgerCopy`)
+
+장부 사본 작업(D-266, `src/main/ledger-copy.ts`)이 같은 TLS 포트로 붙어 장부 사본 하나를 받는다. 수신은 `ledger-copy-socket.ts`, 바이트 꼴은 `src/ledger-copy/wire.ts`다. 계약 판(`src/contract/`)이 아니다: 사본 작업에는 서명 키가 없고 신원은 상호 TLS의 사본 작업 URI(`spiffe://olive.internal/ns/<ns>/ledger-copy`) 하나다.
+
+- **기본 꺼짐.** `ledgerCopy`와 `ledgerCopyNamespace`가 함께 있을 때만 `tls-server.ts`가 사본 작업 갈래를 연다(하나만 있으면 `bad_settings`). 없으면 사본 작업 인증서는 실행기 판정으로 가서 `identity_mismatch`다. 조립은 감독 환경 `OLIVE_LEDGER_COPY_NAMESPACE`가 있을 때만 준다.
+- **가르기.** 갈래는 URI SAN 하나의 주장으로 고르고, 판정은 사본 작업 규칙 전부(체인·기간·클라이언트 용도 하나·URI 하나·DNS SAN 없음)와 네임스페이스 대조다. 사본 작업 인증서는 실행기·현관 갈래에, 실행기·현관 인증서는 사본 작업 갈래에 들어가지 못한다.
+- **한 번에 하나.** 앞 연결이 끝나기 전에 온 연결은 `busy` 머리 한 줄로 닫고 장부를 부르지 않는다. 요청 줄은 10초, 사본 전체는 600초 안에 끝나야 한다(넘기면 파기한다).
+- **사본은 메모리로만.** 장부의 `snapshotImage`가 낸 그림을 보내고 놓는다. 감독 쪽에 로컬 사본 파일이 생기지 않아 지울 것도 없다. 보내기는 쓰기 버퍼가 차면 `drain`까지 기다린다.
+- **연결 판단과 닿지 않는다.** 등록표·정지 세대·nonce·`writeFrame`을 쓰지 않는다. 종료(`close`)만 같은 자리에서 알린다. 박자·재료 교체는 보내지 않는다: 연결이 전송 기한 동안만 산다.
+- **기록.** 조립은 `ledger_copy` 기록 한 줄씩을 남긴다(`sent`의 식별·크기·해시·막힌 시간, `refused`의 사유, `aborted`·`dropped`의 까닭). 사본의 바이트는 싣지 않는다.
+- **남는 한계.** 사본을 뜨는 동안(`snapshotImage`) 감독의 다른 일이 모두 기다리고 상한이 없다. 전송 중 상대 인증서가 만료되거나 신뢰 묶음이 바뀌어도 그 연결은 전송 기한까지 산다.
+
 ## 이 모듈에 없는 것
 
 - 계약 메시지나 받은 바이트로 재는 유휴 시간. 계약 v1에 살아 있음 확인 메시지가 없어 받은 바이트로만 재면 일 없는 실행기를 끊는다. 반쯤 열린 연결은 위 TCP keepalive가 운영체제 기한 뒤 닫는다.

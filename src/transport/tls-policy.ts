@@ -16,23 +16,26 @@ export const EKU_CLIENT_AUTH = "1.3.6.1.5.5.7.3.2";
 //   spiffe://olive.internal/ns/<네임스페이스>/supervisor
 //   spiffe://olive.internal/ns/<네임스페이스>/executor/<대상 id>
 //   spiffe://olive.internal/ns/<네임스페이스>/front-door (현관. 클라이언트 인증 용도, DNS 이름 없음)
+//   spiffe://olive.internal/ns/<네임스페이스>/ledger-copy (장부 사본 작업, D-266. 클라이언트 인증 용도, DNS 이름 없음)
 // 두 칸의 글자 규칙은 Kubernetes 네임스페이스 이름(RFC 1123 label)과 homelab CI의 대상 id 규칙(같은 꼴)이다.
 // 함정: executor/front-door는 대상 id가 front-door인 실행기 신원이다. 현관 신원은 네임스페이스 바로 아래의 front-door 하나뿐이다.
 const LABEL = "[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?";
-const IDENTITY_URI = new RegExp(`^spiffe://olive\\.internal/ns/(${LABEL})/(?:(supervisor)|(front-door)|executor/(${LABEL}))$`);
+const IDENTITY_URI = new RegExp(`^spiffe://olive\\.internal/ns/(${LABEL})/(?:(supervisor)|(front-door)|(ledger-copy)|executor/(${LABEL}))$`);
 
 // 인증서가 증명하는 배포 신원. 등록된 실행기가 아니다(등록표 대조 전).
 export type TlsDeploymentIdentity =
   | { readonly kind: "supervisor"; readonly namespace: string; readonly uri: string }
   | { readonly kind: "executor"; readonly namespace: string; readonly target: string; readonly uri: string }
-  | { readonly kind: "front_door"; readonly namespace: string; readonly uri: string };
+  | { readonly kind: "front_door"; readonly namespace: string; readonly uri: string }
+  | { readonly kind: "ledger_copy"; readonly namespace: string; readonly uri: string };
 
 export function parseIdentityUri(uri: string): TlsDeploymentIdentity | undefined {
   const match = IDENTITY_URI.exec(uri);
   if (!match) return undefined;
-  const [, namespace, supervisor, frontDoor, target] = match;
+  const [, namespace, supervisor, frontDoor, ledgerCopy, target] = match;
   if (supervisor) return { kind: "supervisor", namespace: namespace!, uri };
   if (frontDoor) return { kind: "front_door", namespace: namespace!, uri };
+  if (ledgerCopy) return { kind: "ledger_copy", namespace: namespace!, uri };
   return { kind: "executor", namespace: namespace!, target: target!, uri };
 }
 
@@ -273,7 +276,9 @@ export type PeerExpectation =
   // 감독이 실행기를 볼 때: 실행기 꼴의 URI 하나. 어느 대상인지는 결과의 신원으로 넘기고 등록표 대조는 뒤 작업이 한다.
   | { readonly role: "executor" }
   // 감독이 현관을 볼 때: 현관 꼴의 URI 하나, 클라이언트 용도, DNS SAN 없음. 실행기 꼴이나 감독 꼴은 identity_mismatch다.
-  | { readonly role: "front_door" };
+  | { readonly role: "front_door" }
+  // 감독이 장부 사본 작업을 볼 때: 사본 작업 꼴의 URI 하나, 클라이언트 용도, DNS SAN 없음.
+  | { readonly role: "ledger_copy" };
 
 export type PeerCheck = { readonly ok: true; readonly identity: TlsDeploymentIdentity } | { readonly ok: false; readonly reason: PeerRejectReason };
 
@@ -361,7 +366,7 @@ export class TlsMaterialError extends Error {
 // 빈 신뢰 묶음을 거절하는 이유: node:tls에 빈 ca를 주면 오류 없이 받는다(Bun 1.4.5 실측). 시스템 기본 신뢰로 대신 검증하는 길을 막는다.
 // DNS SAN도 상대 판정(checkPeer)과 같은 규칙으로 본다: 감독 leaf는 정확히 하나, 실행기 leaf는 없음. 상대가 반드시 거절할 재료로 시작하지 않는다.
 // supervisorDnsName: 감독 역할에서 자기 DNS 이름을 아는 쪽이 주면 값까지 본다. 주지 않으면 개수만 본다.
-export function prepareMaterial(raw: RawTlsMaterial, role: "supervisor" | "executor", now: number, supervisorDnsName?: string): MaterialCheck {
+export function prepareMaterial(raw: RawTlsMaterial, role: "supervisor" | "executor" | "ledger_copy", now: number, supervisorDnsName?: string): MaterialCheck {
   const fail = (reason: MaterialRejectReason): MaterialCheck => ({ ok: false, reason });
   const trustBlocks = pemCertificates(raw.trustBundlePem);
   if (!trustBlocks) return fail("trust_unreadable");

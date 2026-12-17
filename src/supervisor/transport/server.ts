@@ -50,9 +50,11 @@ import {
 } from "./connections.ts";
 import type { ApplyOutcome, RegistryInput, RegistryState } from "./registry.ts";
 import type { FrontDoorReceiver } from "./frontdoor-socket.ts";
+import type { LedgerCopyReceiver } from "./ledger-copy-socket.ts";
 import {
   type CertifiedExecutorConnection,
   frontDoorPairProblem,
+  ledgerCopyPairProblem,
   type MaterialSwapRefusal,
   type ServerRejectReason,
   startTlsServer,
@@ -100,6 +102,11 @@ export interface ConnectionServerOptions {
   readonly values?: (connection: number, value: DecodedValue) => void;
   // 받을 현관의 네임스페이스(tls-server.ts의 frontDoorNamespace). frontDoor와 짝이다: 둘 중 하나만 있거나 꼴이 틀리면 시작하지 않는다(bad_settings).
   readonly frontDoorNamespace?: string;
+  // 장부 사본 내주기(ledger-copy-socket.ts, D-266). 없으면 사본 작업 인증서는 identity_mismatch로 거절된다. 연결 판단·등록표와 닿지 않는다.
+  // 종료(close)만 같은 자리에서 알린다. 박자·재료 교체는 보내지 않는다(연결이 사본 하나의 전송 기한 동안만 산다).
+  readonly ledgerCopy?: LedgerCopyReceiver;
+  // 받을 사본 작업의 네임스페이스(tls-server.ts의 ledgerCopyNamespace). ledgerCopy와 짝이고 규칙은 frontDoorNamespace와 같다.
+  readonly ledgerCopyNamespace?: string;
 }
 
 // writeFrame에 넘기는 부르는 쪽의 함수. lastCheck와 settled는 꼭, finalCheck는 골라서 넘긴다.
@@ -274,7 +281,9 @@ export interface ConnectionServer {
 export async function startConnectionServer(options: ConnectionServerOptions): Promise<StartResult> {
   const limit = options.maxPendingWriteBytes;
   if (!Number.isSafeInteger(limit) || limit <= 0) return { ok: false, failure: { kind: "bad_settings", message: "maxPendingWriteBytes는 양의 정수다" } };
-  const pair = frontDoorPairProblem(options.frontDoor !== undefined, options.frontDoorNamespace);
+  const pair =
+    frontDoorPairProblem(options.frontDoor !== undefined, options.frontDoorNamespace) ??
+    ledgerCopyPairProblem(options.ledgerCopy !== undefined, options.ledgerCopyNamespace);
   if (pair !== null) return { ok: false, failure: { kind: "bad_settings", message: pair } };
   let table: Connections;
   try {
@@ -284,6 +293,7 @@ export async function startConnectionServer(options: ConnectionServerOptions): P
   }
   const server = new Server(options, table, limit);
   const frontDoor = options.frontDoor;
+  const ledgerCopy = options.ledgerCopy;
   try {
     server.attach(
       await startTlsServer({
@@ -293,6 +303,7 @@ export async function startConnectionServer(options: ConnectionServerOptions): P
         now: options.clock,
         onConnection: (connection) => server.admit(connection),
         ...(frontDoor !== undefined ? { onFrontDoor: (connection) => frontDoor.admit(connection), frontDoorNamespace: options.frontDoorNamespace } : {}),
+        ...(ledgerCopy !== undefined ? { onLedgerCopy: (connection) => ledgerCopy.admit(connection), ledgerCopyNamespace: options.ledgerCopyNamespace } : {}),
         onRejected: (reason) => server.note({ kind: "rejected_tls", reason }),
       }),
     );
@@ -835,6 +846,7 @@ class Server implements ConnectionServer {
     this.stopping = true;
     for (const link of [...this.links.values()]) this.closeLink(link, "shutdown");
     this.options.frontDoor?.close();
+    this.options.ledgerCopy?.close();
     await this.tls?.close();
   }
 }

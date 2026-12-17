@@ -121,6 +121,7 @@ export {
   type SnapshotOrigin,
   type SnapshotRequest,
   type SnapshotResult,
+  type SnapshotImageResult,
   SOURCE_RETENTION_MS,
   type StartBar,
   type StartDispatchInput,

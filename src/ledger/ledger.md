@@ -539,6 +539,8 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없다. 그래
 
 **방법.** 장부를 쥔 연결의 `serialize()`로 커밋된 그림을 메모리에 받고, 그 그림을 메모리 DB로 열어 사본 기록을 넣은 뒤(판 6부터는 같은 그림에 사본의 경계 `snapshot_run_bounds`(그 그림의 `runs.queue_seq` 최댓값)도 넣는다. 경계 INSERT가 오류 없이 0줄로 끝나면 `snapshot_unsupported`, 예외를 내면(판의 트리거가 `RAISE(ABORT)`로 막는 때 등) `io`다. 어느 쪽이든 사본 파일은 생기지 않는다), 그 바이트를 임시 이름에 쓰고 fsync하고 `link`로 최종 이름을 붙인다. 사본 기록이 없는 온전한 장부가 디스크에 놓이는 순간이 없다. 다른 연결은 `locking_mode=EXCLUSIVE`인 장부를 읽지도 못하므로(`SQLITE_BUSY`) 장부를 쥔 연결이 만들어야 한다.
 
+**파일 없이 받기(`snapshotImage({ maxBytes })`).** 같은 그림(사본 기록·경계·처음 여는 사본의 표식)을 디스크에 쓰지 않고 `image` 바이트로 돌려준다. 거절 사유와 판정 차례는 `createSnapshot`과 같고 자리에 관한 둘(`target_exists`·`target_refused`)만 나오지 않는다. 감독이 장부 사본 작업(D-266)에 연결로 흘려 보낼 때 쓴다(`src/supervisor/transport/ledger-copy-socket.ts`). 막히는 시간은 `createSnapshot`에서 파일 쓰기·fsync를 뺀 것이고, 돌려준 `image`는 부르는 쪽이 놓을 때까지 메모리에 남는다.
+
 **버린 방법.** 파일 복사는 살아 있는 장부의 FD를 열었다 닫아 잠금을 푼다. `VACUUM INTO`는 이미 있는 빈 파일을 덮고 끊어진 링크를 따라가며, 끝난 파일에 사본 기록을 넣기 전까지 원본과 구별되지 않는 파일이 디스크에 남는다. 온라인 백업 API는 `bun:sqlite`에 없다.
 
 | 실패 사유 | 뜻 |

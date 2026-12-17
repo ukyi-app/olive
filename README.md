@@ -170,6 +170,7 @@ src/main/
 ├── supervisor.ts   # 감독 진입점: 환경 → 조립(src/supervisor/runtime/boot.ts), 기동 뒤 관리 통로 소켓을 듣는다
 ├── ledger-init.ts  # 장부 초기화 진입점(D-110): 빈 장부 볼륨에 감독 장부를 create로 한 번 만든다(감독과 같은 환경 이름 하나만 읽는다)
 ├── ledger-path.ts  # 감독과 장부 초기화가 함께 쓰는 장부 자리(환경 이름, 파일 이름)
+├── ledger-copy.ts  # 장부 사본 작업 진입점(D-266): 감독에 사본 작업 신원으로 붙어 장부 사본 하나를 받고 대조한다(src/ledger-copy/, 듣지 않는다)
 ├── result-dir-init.ts # 결과 보관 폴더 준비 진입점(D-177): 감독 파드 init 컨테이너에서 결과 폴더를 이 uid 소유·0700으로 맞춘다(감독과 같은 환경 이름 하나만 읽는다)
 ├── admin.ts        # 감독 관리 진입점: 감독 컨테이너에서 kubectl exec로 status(관리 소켓에 붙는다, 환경을 읽지 않고 듣지 않는다)
 ├── executor.ts     # 작업자 실행기(제어 컨테이너) 진입점: 환경 → 조립(src/executor/runtime.ts)
@@ -195,6 +196,7 @@ src/session/        # 세션 실행기(환경을 읽지 않는다): 설정(confi
 src/body/           # 본체 init과 MCP 연결기(환경을 읽지 않는다): 자격·중계·도구 소켓에 붙기(socket.ts), Claude를 PTY에서 띄우기(program.ts), 차례(init.ts), 종료 코드(exit.ts), stdio MCP 서버(mcp.ts), PID 1의 고아 거두기(reap.ts), 앞 실행 폴더 지우기(sweep.ts)
 src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tmp/olive-admin.sock, 0600)의 읽기 전용 상태 조회와 시험 작업 넣기(시험 값에서만), 설명은 아래 "감독 관리 통로"
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
+src/ledger-copy/    # 장부 사본 작업: 감독과의 바이트 꼴(wire.ts, 양쪽의 원천), 받기·대조(fetch.ts), 한 바퀴와 종료 코드(job.ts)
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
 images/body/        # 세션 파드 본체 이미지의 Containerfile(Claude Code 배포본은 세션 파드 차트가 붙인다)
 config/claude/      # 본체 이미지의 /etc/claude-code에 들어가는 관리 설정 둘
@@ -685,7 +687,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 환경
 
-빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 열 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`)만 없어도 된다. 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
+빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 열한 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`)만 없어도 된다. 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
 
 | 이름 | 뜻 | 출처 | 없을 때 |
 |---|---|---|---|
@@ -710,6 +712,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_FRONTDOOR_KEY_FILE` | 현관의 효과 서명 공개 키 파일(Ed25519 공개 키 PEM, D-200) | 차트 짝(공개 키는 차트 값, O08 F4) | 실제 현관일 때만 읽는다. 그때 없거나 상대 경로면 91, 파일을 읽지 못하거나 비었거나 Ed25519 공개 키 PEM이 아니면(개인 키 PEM 포함) 91 |
 | `OLIVE_V2_SIGNING_KEY_FILE` | 감독의 v2 효과 서명 개인 키 파일(Ed25519 개인 키 PEM, D-200). v1 서명 키(`OLIVE_SIGNING_KEY_DIR`)와 따로인 새 키다 | 차트 짝(Infisical → Secret 마운트, O08 F4) | 실제 현관일 때만 읽는다. 그때 없거나 상대 경로면 91, 파일을 읽지 못하거나 비었거나 Ed25519 개인 키가 아니면 91 |
 | `OLIVE_TEST_REPLY` | 시험 고정 답(D-233). `on`이면 실제 현관에서 새로 queued로 확정한 `admin` 입력마다 고정 문구의 답 글 하나를 낸다(아래 "시험 고정 답"). 없거나 빈 값·`off`면 꺼짐이고 표식 배정·처리 루프를 만들지 않는다. **`on`은 `OLIVE_ENVIRONMENT`가 `vm`과 글자까지 같고 `OLIVE_LIVE_FRONTDOOR=on`이며 시험 현관 대역이 꺼졌을 때만 받는다.** `OLIVE_TEST_JOBS`를 요구하지도 켜지도 않는다 | 차트(VM 값에서만. 운영 값에서 켠 것을 거절하는 CI는 homelab의 일) | 꺼짐. `on`·`off` 밖의 값, 그리고 조건 밖의 `on`은 91 |
+| `OLIVE_LEDGER_COPY_NAMESPACE` | 장부 사본 작업(D-266)의 네임스페이스. 사본 작업 인증서 URI(`spiffe://olive.internal/ns/<ns>/ledger-copy`)의 ns와 글자까지 대조하고, 있을 때만 같은 TLS 포트에서 사본을 내준다(아래 "장부 사본 작업") | 차트 짝(homelab, 사본 작업을 켜는 PR. 아직 없다) | 사본 내주기 없음: 사본 작업 인증서는 `identity_mismatch`로 끊긴다. 네임스페이스 꼴이 아니면 91 |
 
 서명 키는 경로만 환경에서 읽고 PEM 값은 감독에만 붙인 Secret 파일에서 읽는다(아래 "공개 저장소"). 실제 현관의 키 둘도 같다: 환경은 파일 경로만 주고, 키 내용은 기록·오류 글에 싣지 않는다.
 
@@ -881,6 +884,26 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **차트 짝(homelab), 시험 작업:** `OLIVE_TEST_JOBS`는 시험 클러스터의 값에서만 `on`으로 둔다. **운영 값에서 `on`이면 CI가 거절한다**(차트 쪽 확인은 그 PR의 일이다. 이 저장소의 기본은 꺼짐이고, `on`·`off` 밖의 값은 감독이 91로 뜨지 않는다). 소유자 입력은 현관(O08)이나 시험 현관 대역이 장부에 접수한 것만 쓴다: 이 명령이 입력을 만들지 않으므로 현관도 대역도 없는 클러스터에서는 한 바퀴를 볼 수 없다. `OLIVE_TEST_FRONTDOOR`도 같은 규칙이다: 시험 값에서만 `on`, 운영 값에서 `on`이면 CI가 거절한다. 감독은 그 `on`을 `OLIVE_ENVIRONMENT`가 `vm`일 때만 받으므로(D-125), 차트 쪽은 VM 값의 `registry.environment`를 `vm`으로 두고, CI가 대역 켜짐과 그 이름을 함께 대조한다(둘 다 뒤 homelab PR의 일). `OLIVE_TEST_REPLY`(위 "시험 고정 답")도 VM 값에서만 `on`이고, 운영 값에서 켠 것을 거절하는 CI는 homelab의 일이다. 감독은 그 `on`을 `vm` + 실제 현관 + 대역 꺼짐에서만 받는다.
 - **homelab CLI, 시험 작업:** `homelab olive`의 시험 작업 명령은 `bun src/main/admin.ts test-job …`을 같은 exec로 부르고 0일 때만 stdout의 `olive-test-job/v1` 한 줄을 읽는다. `write_unknown`·`timeout`이면 같은 키로 다시 부르기 전에 `status`의 `queued`를 본다(위 "같은 키로 다시 부르기").
 - **homelab CLI, 자리 풀기(`homelab olive release`, D-160):** `holds`를 읽어 실행마다 다음 행동과 절차를 보이고, 쓰기 전에 `holds`를 다시 읽어 맞는 명령 하나만 부른다. 0일 때만 stdout의 `olive-holds/v2`·`olive-release/v1` 한 줄을 읽고 모르는 판은 해석하지 않는다. 결과 포기(`abandon_result`)를 안내할 때 `checkingSince`부터 지금까지를 기다린 시간으로 보인다. 1이면 stderr의 `ledger_refused:<이름>`으로 장부의 거절 이름을 그대로 보인다(`pod_started_too_early`는 파드를 한 번 더 바꾸고, `start_may_launch`는 `closableAt`과 지시 이력으로 "기다린 뒤 파드 교체"와 "기다려도 안 됨"을 가른다, ledger.md "관리자 닫기를 부르는 쪽". 확정 멈춤(장부 판 10)의 거절 `reference_mismatch`(넘긴 실행기가 그 실행의 지정 실행기가 아님)·`not_operator_closed`·`waiver_exists`(이 실행에 멈춤 근거가 이미 있음, 이번 요청의 근거라는 뜻은 아님)·`finalize_not_due`의 다음 행동은 ledger.md "판 10의 확정 멈춤을 부르는 쪽"). 확정 멈춤의 `executorId`는 그 실행을 닫을 때 holds에서 본 그 실행의 `executorId`를 넘긴다. **배포 차례는 CLI가 먼저다:** `waive-finalize`와 장부 판 10의 새 거절 이름 셋·`waived`를 읽는 CLI를 판 10 이미지(digest)보다 먼저 배포한다(CLI는 목록 밖 거절 이름이 붙은 답을 해석하지 않는다. 판 9 이미지의 관리 진입점은 이 명령을 사용법 오류(64)로 거절한다). `released`와 `slotFree`를 두 줄로 따로 보이고, 실행기 쪽 출구가 들어가기 전에는 "감독 쪽 자리가 풀려도 실행기가 새 시작을 거절할 수 있다"를 함께 보인다. 파드 이름과 뜬 시각은 쿠버네티스에서 새 파드의 것을 읽어 넘기고 지어내지 않는다(D-97). 결과 포기의 사유는 사람이 고르고, 종료 영수증 ID는 `holds`의 값을 그대로 넘긴다. `write_unknown`·`timeout`이면 다시 쓰기 전에 `holds`를 읽는다. 확정 멈춤만은 `holds`로 확인할 수 없어 같은 근거로 다시 요청하고, `waived`·`waiver_exists`면 멈춘 것으로, `finalize_not_due`면 근거 줄 없이 멈출 것이 없는 것으로 보인다(위 "장부의 거절").
+
+### 장부 사본 작업
+
+감독 장부의 하루 한 번 사본을 R2에 둔다(D-204·D-266~D-269). 장부는 감독만 열 수 있어서, 별도 네임스페이스의 CronJob(`bun src/main/ledger-copy.ts`)이 감독 포트에 붙어 사본을 받는다. 감독 쪽은 `src/supervisor/transport/ledger-copy-socket.ts`, 설명은 `src/supervisor/transport/server.md` "장부 사본 내주기"다.
+
+- **기본 꺼짐:** 감독은 `OLIVE_LEDGER_COPY_NAMESPACE`가 있을 때만 사본 작업 갈래를 연다. 없으면 사본 작업 인증서(`spiffe://olive.internal/ns/<ns>/ledger-copy`, 클라이언트 용도, DNS SAN 없음)는 실행기 판정으로 가서 `identity_mismatch`로 끊긴다.
+- **계약 판 밖이다:** 두 끝이 같은 이미지에 들고, 사본 작업에는 서명 키가 없어 신원은 상호 TLS뿐이다. 바이트 꼴은 `src/ledger-copy/wire.ts` 하나가 원천이다(`olive-ledger-copy/1`: 요청 한 줄, 머리 한 줄, 사본 바이트).
+- **감독이 하는 일:** 한 번에 하나, 요청 기한 10초, 전송 기한 600초. 장부의 `snapshotImage`(`createSnapshot`과 같은 그림을 디스크 없이 메모리로)로 사본을 떠서 보내고 놓는다. 감독 쪽에 지울 로컬 사본이 없다. **사본을 뜨는 동안 감독의 다른 일이 모두 기다린다**(상한 없음, `src/ledger/ledger.md` "사본"). 사본 상한은 128MiB [가정]이다(`LEDGER_COPY_MAX_BYTES`).
+- **작업이 하는 일:** 바이트 수·sha256·SQLite 사본 기록(식별·장부·시각)·`quick_check`를 대조한 뒤 올리기에 넘기고, 끝에 작업 폴더(`TMPDIR` 아래 새 폴더)를 지운다. 기록은 stdout JSON 한 줄(식별·크기·해시·사유만)이다.
+- **아직 없는 것:** R2 올리기·14일 보관 지우기(다음 조각). 그래서 지금 진입점은 사본을 받고 대조한 뒤 `upload`(115)로 끝난다. 사본에서 뜬 장부의 보류를 푸는 관리 명령도 따로다.
+
+| 코드 | 이름 | 뜻 |
+|---|---|---|
+| 0 | `ok` | 받고 대조하고 올렸다 |
+| 110 | `settings` | 환경이 없거나 꼴이 틀렸다(`OLIVE_SUPERVISOR_ADDR`(IPv4:포트)·`OLIVE_SUPERVISOR_SERVER_NAME`·`OLIVE_SUPERVISOR_URI`·`OLIVE_TLS_DIR`·`OLIVE_TRUST_DIR`) |
+| 111 | `material` | 인증서·키·신뢰 묶음을 읽지 못했거나 사본 작업 꼴이 아니다 |
+| 112 | `unreachable` | 감독에 붙지 못했다(감독이 꺼진 동안은 새 사본이 없다, D-266) |
+| 113 | `refused` | 감독이 거절했다(`busy`·`bad_request`·`snapshot_hold`·`too_large` 등, 기록의 `reason`) |
+| 114 | `transfer` | 머리·바이트 수·해시·사본 기록이 맞지 않거나 작업 폴더에 쓰지 못했다. 감독이 이 신원을 받지 않을 때(TLS 1.3에서 거절이 붙은 뒤에 온다)도 머리 전에 닫혀 여기다 |
+| 115 | `upload` | 받았지만 올리지 못했다(올리기 조각 없음 포함) |
 
 ### 이 진입점에 없는 것
 

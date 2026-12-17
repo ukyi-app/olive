@@ -60,7 +60,8 @@ import { BACKOFF_MAX_BEATS, createTestReply, type TestReply, testReplyMarks } fr
 import { recoveryPorts } from "../frontdoor/recovery.ts";
 import type { ConnectionSettings } from "../transport/connections.ts";
 import { createFrontDoorReceiver, type FrontDoorReceiver } from "../transport/frontdoor-socket.ts";
-import { frontDoorPairProblem } from "../transport/tls-server.ts";
+import { createLedgerCopyReceiver, DEFAULT_REQUEST_WAIT_MS, DEFAULT_TRANSFER_WAIT_MS } from "../transport/ledger-copy-socket.ts";
+import { frontDoorPairProblem, ledgerCopyPairProblem } from "../transport/tls-server.ts";
 import { type ExecutorSlot, RegistryState, type RegistrySettings, SESSION_SLOT } from "../transport/registry.ts";
 import type { ConnectionServer, ConnectionServerOptions, Delivered, StartResult } from "../transport/server.ts";
 import { type AnswerLines, type AnswerNote, createAnswerEvidenceBook, createAnswerLines } from "./answers.ts";
@@ -184,6 +185,9 @@ export interface SupervisorSettings {
   // 결과 기다림 경보(D-151)의 한도(ms, 양의 정수). checking에 이만큼 머문 실행마다 감독 로그에 경보 한 줄을 남긴다. 판정은 하지 않는다.
   // 없으면 잠정 기본값 RESULT_WAIT_ALERT_MS다(T1 다음 바퀴 실측 뒤 정한다).
   readonly resultWaitAlertMs?: number;
+  // 장부 사본 작업(D-266)의 네임스페이스. 있을 때만 연결 서버에 사본 내주기(transport/ledger-copy-socket.ts)를 잇는다. 없으면 사본 작업
+  // 인증서는 identity_mismatch로 거절된다(기본 꺼짐). 꼴이 틀리면 설정 오류다.
+  readonly ledgerCopyNamespace?: string;
 }
 
 export type LogFields = Readonly<Record<string, string | number | boolean | null>>;
@@ -495,6 +499,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   }
   // 시험 고정 답은 실제 현관에서만 연다. 현관 없음·대역에서 참이면 조용히 끄지 않고 설정 오류로 끝낸다(켜는 사람이 원인을 찾게).
   if (settings.testReply === true && liveFront === null) return fail("config", SUPERVISOR_EXIT.config, "testReply");
+  const ledgerCopyNamespace = settings.ledgerCopyNamespace;
+  if (ledgerCopyNamespace !== undefined && ledgerCopyPairProblem(true, ledgerCopyNamespace) !== null) return fail("config", SUPERVISOR_EXIT.config, "ledgerCopyNamespace");
   const testReplyOn = settings.testReply === true && liveFront !== null;
   const waitAlarm = createResultWaitAlarm(waitLimit);
   // 결과 없음 판정의 근거(실행기의 failed_stopped 답, D-147). 답 줄이 적고 결과 검사 박자가 읽는다. 프로세스에 하나다.
@@ -1064,6 +1070,18 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   }
   const frontReceiver = receiver;
 
+  // 사본 내주기는 장부의 snapshotImage 하나만 쓴다(송신·래치·복원기와 닿지 않는다).
+  const ledgerCopy =
+    ledgerCopyNamespace === undefined
+      ? null
+      : createLedgerCopyReceiver({
+          snapshot: (maxBytes) => ledger.snapshotImage({ maxBytes }),
+          setTimer: deps.setTimer,
+          requestWaitMs: DEFAULT_REQUEST_WAIT_MS,
+          transferWaitMs: DEFAULT_TRANSFER_WAIT_MS,
+          observe: (note) => log("ledger_copy", { ...note }),
+        });
+
   // 6. 서버. 답 줄이 서기 전의 deliver는 던져 그 연결을 닫는다. 1단계 전이라 맞춤에 답하지 않으므로 실제로는 오지 않는다.
   let deliver: (output: Delivered) => void = () => {
     throw new Error("not_ready");
@@ -1087,6 +1105,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       observe: (note) => log("server", note.kind === "closed" ? { kind: note.kind, cause: note.cause } : note.kind === "rejected_tls" ? { kind: note.kind, reason: note.reason } : { kind: note.kind }),
       maxPendingWriteBytes: settings.maxPendingWriteBytes,
       ...(frontReceiver !== null && liveFront !== null ? { frontDoor: frontReceiver, frontDoorNamespace: liveFront.namespace } : {}),
+      ...(ledgerCopy !== null ? { ledgerCopy, ledgerCopyNamespace } : {}),
       ...(sessionTargets.length > 0 ? { sessionTargets } : {}),
       ...(sessionPolicy !== null && liveFront !== null
         ? {
