@@ -97,6 +97,9 @@ async function takeCredential(options: BodyInitOptions): Promise<Received> {
         case "broken":
           log(`자격 값을 받지 못했다(${got.kind})`);
           return { kind: "exit", code: BODY_EXIT.credential_refused };
+        case "reset":
+          log("자격 소켓에 붙는 중에 제어가 연결을 끊었다(ECONNRESET)");
+          return { kind: "exit", code: BODY_EXIT.credential_reset };
         case "absent":
           break;
       }

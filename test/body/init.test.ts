@@ -21,6 +21,8 @@ import { type FakeClaude, factsIn, installFakeClaude } from "./fake-claude.ts";
 const SECRET = `fake-oauth-${randomUUID()}`;
 const ME = process.getuid!();
 const ENTRY = join(import.meta.dir, "../../src/main/body-init.ts");
+// 진입점의 Bun.connect 직후 이벤트 루프를 50ms 막는 preload(부하가 걸린 노드에서 늦게 도는 본체 init).
+const SLOW_CONNECT = join(import.meta.dir, "slow-connect.ts");
 // 설계 2.3의 7과 o10m의 본체 프로그램 환경(PATH·HOME·TMPDIR·TERM·LINES·COLUMNS·DISABLE_AUTOUPDATER + 자격).
 const CLAUDE_ENV_KEYS = ["CLAUDE_CODE_OAUTH_TOKEN", "COLUMNS", "DISABLE_AUTOUPDATER", "HOME", "LINES", "PATH", "TERM", "TMPDIR"];
 
@@ -104,8 +106,8 @@ function options(at: ReturnType<typeof layout>, extra: Partial<BodyInitOptions> 
 }
 
 // 진입점을 실제 프로세스로 띄운다. 신호는 이 핸들로만 보낸다.
-function spawnEntry(at: ReturnType<typeof layout>, controlUid = ME) {
-  const proc = Bun.spawn([process.execPath, ENTRY, at.relayDir, at.bodyDir, at.claudeBin, String(controlUid)], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "" } });
+function spawnEntry(at: ReturnType<typeof layout>, controlUid = ME, preload?: string) {
+  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), ENTRY, at.relayDir, at.bodyDir, at.claudeBin, String(controlUid)], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "" } });
   cleanups.push(() => {
     if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
   });
@@ -170,6 +172,32 @@ test("본체 init: SIGTERM을 무시하는 Claude는 유예(4초) 뒤 SIGKILL로
   expect(startOf(facts.pid)).not.toBe(claudeStart);
 }, 15_000);
 
+test("본체 init: connect 직후 늦게 돌아도(제어가 받자마자 쓰고 닫을 수 있는 틈) 자격을 잃지 않고 받아 Claude를 띄운다", async () => {
+  const at = layout("idle");
+  const handoff = offer(at.credentialPath);
+  const relay = relayServer(at.relayPath);
+  const { proc, output } = spawnEntry(at, ME, SLOW_CONNECT);
+  await until(() => factsIn(relay.screen) !== null || proc.exitCode !== null, 10_000);
+  expect((await handoff.done).kind).toBe<HandOff["kind"]>("delivered");
+  expect(factsIn(relay.screen)?.sha).toBe(sha256(SECRET));
+  proc.kill("SIGTERM");
+  expect(await proc.exited).toBe(BODY_EXIT.stopped);
+  expect((await output).includes(SECRET)).toBe(false);
+}, 15_000);
+
+test("본체 init: 자격 소켓에 붙는 중에 제어가 연결을 끊으면(ECONNRESET) 다시 찾지 않고 109로 끝나며 Claude를 띄우지 않는다", async () => {
+  const at = layout("idle");
+  // 받자마자 닫는 제어 쪽. 진입점이 늦게 돌아 연결 완료 전에 닫힘을 본다.
+  const listener = Bun.listen<undefined>({ unix: at.credentialPath, socket: { open: (socket) => void socket.end(), data: () => {} } });
+  cleanups.push(() => listener.stop(true));
+  const relay = relayServer(at.relayPath);
+  const { proc, output } = spawnEntry(at, ME, SLOW_CONNECT);
+  await until(() => proc.exitCode !== null, 5_000);
+  expect(proc.exitCode).toBe(BODY_EXIT.credential_reset);
+  expect(await output).toContain("자격 소켓에 붙는 중에 제어가 연결을 끊었다(ECONNRESET)");
+  expect(relay.connections).toBe(0);
+});
+
 test("본체 init: 자격 소켓을 연 쪽이 제어 uid가 아니면 값을 쓰지 않고 102, Claude를 띄우지 않는다", async () => {
   const at = layout("idle");
   offer(at.credentialPath);
@@ -210,9 +238,9 @@ test("본체 init: Claude 실행 파일이 없으면 107이다", async () => {
 });
 
 test("본체 init: 받은 값이 0바이트·상한 초과·쓸 수 없는 바이트면 103이고 Claude를 띄우지 않는다", async () => {
-  // 0바이트: 값을 쓰지 않고 닫는 제어 쪽(넘기기 거절).
+  // 0바이트: 준비 바이트를 받고 값을 쓰지 않고 닫는 제어 쪽(넘기기 거절).
   const empty = layout("idle");
-  const listener = Bun.listen<undefined>({ unix: empty.credentialPath, socket: { open: (socket) => void socket.end(), data: () => {} } });
+  const listener = Bun.listen<undefined>({ unix: empty.credentialPath, socket: { data: (socket) => void socket.end() } });
   cleanups.push(() => listener.stop(true));
   const emptyRelay = relayServer(empty.relayPath);
   const emptyRun = options(empty);

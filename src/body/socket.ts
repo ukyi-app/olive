@@ -1,5 +1,5 @@
 // 본체 init이 소켓을 쓰는 단 한 자리: 제어 컨테이너가 연 경로 유닉스 소켓 둘(자격·중계)에 붙기만 하고 듣지 않는다(J7, D-250).
-// 붙은 직후 상대의 uid(SO_PEERCRED)가 제어 uid인지 본다. 중계 폴더는 본체에 읽기 전용이라 본체 안의 다른 프로그램이 그 자리에
+// 붙은 직후 상대의 uid(SO_PEERCRED)가 제어 uid인지 본다. 자격 소켓에는 그 확인을 지난 뒤 준비 바이트 하나를 보낸다(제어는 그 뒤에만 값을 쓴다). 중계 폴더는 본체에 읽기 전용이라 본체 안의 다른 프로그램이 그 자리에
 // 소켓을 만들 수는 없지만, 확인을 두 겹으로 둔다. 상대 pid는 쓰지 않는다: 다른 컨테이너(다른 PID 공간)에서는 0으로 온다.
 //
 // 함정:
@@ -18,6 +18,8 @@ export type CredentialReceipt =
   | { readonly kind: "received"; readonly value: Uint8Array }
   // 붙지 못했다(아직 없거나, 그 사이 제어가 지웠다). 부른 쪽은 다시 찾는다.
   | { readonly kind: "absent" }
+  // 붙는 중에 제어가 연결을 끊었다(ECONNRESET). 없음이 아니다: 제어는 한 번만 넘기므로 다시 찾아도 받을 값이 없다.
+  | { readonly kind: "reset" }
   | { readonly kind: "peer_mismatch"; readonly peer: PeerCredentials }
   | { readonly kind: "peer_unverified" }
   // 0바이트로 닫혔다(제어가 넘기기를 거절했다).
@@ -47,6 +49,13 @@ function checkPeer(socket: unknown, uid: number, peerOf: PeerOf): PeerCheck {
   if (peer === null) return { kind: "peer_unverified" };
   return peer.uid === uid ? { kind: "ok" } : { kind: "peer_mismatch", peer };
 }
+
+// 준비 바이트. 값은 뜻이 없고, 제어는 이 연결에서 첫 바이트를 받은 뒤에만 자격 값을 쓴다.
+const READY = new Uint8Array([0x01]);
+
+// 자격 소켓에 붙지 못한 이유. 소켓이 없거나 듣지 않거나 권한이 아직 없으면 다시 찾는다.
+const connectFailure = (error: unknown): CredentialReceipt =>
+  (error as { readonly code?: unknown } | null)?.code === "ECONNRESET" ? { kind: "reset" } : { kind: "absent" };
 
 const end = (socket: Endable) => {
   try {
@@ -86,8 +95,18 @@ export function receiveCredential(path: string, uid: number, peerOf: PeerOf = pe
       socket: {
         open: (socket) => {
           const check = checkPeer(socket, uid, peerOf);
-          if (check.kind === "ok") return;
-          verdict = check;
+          if (check.kind !== "ok") {
+            verdict = check;
+            return end(socket);
+          }
+          let wrote: number;
+          try {
+            wrote = socket.write(READY);
+          } catch {
+            wrote = -1;
+          }
+          if (wrote === READY.length) return;
+          verdict = { kind: "broken" };
           end(socket);
         },
         data: (socket, chunk) => {
@@ -105,9 +124,9 @@ export function receiveCredential(path: string, uid: number, peerOf: PeerOf = pe
           verdict ??= { kind: "broken" };
           finish();
         },
-        connectError: () => settle({ kind: "absent" }),
+        connectError: (_socket, error) => settle(connectFailure(error)),
       },
-    }).catch(() => settle({ kind: "absent" }));
+    }).catch((error: unknown) => settle(connectFailure(error)));
   });
 }
 

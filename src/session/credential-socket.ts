@@ -1,15 +1,17 @@
 // 세션 실행기가 듣는 단 한 자리(J7): 중계 폴더의 경로 유닉스 소켓 하나로 본체 컨테이너의 init에게 자격 값을 한 번 넘긴다(설계 2.3의 6).
 // TCP·abstract 소켓은 쓰지 않는다. 경로는 "/"로 시작해야 하고 NUL을 담지 못한다(abstract 이름은 NUL로 시작한다).
 //
-// - 첫 연결 하나만 본다. 그 상대의 uid(SO_PEERCRED)가 본체 uid일 때만 값을 다 쓰고 닫는다. 상대가 다르거나 확인하지 못하면 값을 쓰지 않고
+// - 첫 연결 하나만 본다. 그 상대의 uid(SO_PEERCRED)가 본체 uid이고 상대가 준비 바이트(아무 바이트)를 보낸 뒤에만 값을 다 쓰고 닫는다. 상대가 다르거나 확인하지 못하면 값을 쓰지 않고
 //   그 결과로 끝난다(다음 연결을 기다리지 않는다: 파드 안에서 본체 밖의 연결은 그 자체로 이상하다). 둘째 연결부터는 곧바로 닫는다.
 // - 값 배열은 부른 쪽 소유다. 이 파일은 사본을 만들지 않고 쓰다 만 자리(offset)만 쥔다. 끝나면 듣기를 멈추고 배열을 놓는다.
-// - 기다림 상한·중단은 부른 쪽이 close()로 건다(body-port.ts).
+// - 기다림 상한·중단은 부른 쪽이 close()로 건다(body-port.ts). 준비 바이트가 오지 않는 연결도 그 상한(handoff_timeout)으로 끝난다.
 //
 // 함정:
 // - 소켓 파일은 bind 때 umask로 권한이 정해지고 chmod는 그 뒤다. 그 틈에 붙은 연결도 상대 uid 확인을 지나야 값을 받는다.
 // - 경로에 파일이 이미 있으면 듣지 못한다(지우지 않는다). 소켓 파일을 지우는 일은 부른 쪽이 한다.
 // - Bun의 socket.write는 다 쓰지 못하면 쓴 만큼만 돌려준다. 나머지는 drain에서 이어 쓴다.
+// - 값을 쓰고 곧바로 닫으면, 본체 쪽 Bun이 연결 완료를 아직 처리하지 않았을 때 받은 바이트를 버리고 ECONNRESET을 낸다(커널은 값을
+//   전한다). 준비 바이트는 본체가 연결 완료를 처리했다는 표시라서, 그 뒤에 쓰고 닫으면 이 경합이 없다.
 // - SO_PEERCRED는 Bun이 내주지 않아 libc의 getsockopt를 bun:ffi로 부른다(glibc 이름 libc.so.6). 열지 못하면 확인하지 못한 것으로 본다.
 import { dlopen, FFIType, ptr } from "bun:ffi";
 
@@ -88,6 +90,7 @@ export function offerCredential(options: CredentialSocketOptions): CredentialSoc
   let value: Uint8Array | null = options.value;
   let offset = 0;
   let served = false;
+  let ready = false;
   let target: { readonly socket: Writable; readonly peer: PeerCredentials } | null = null;
 
   const finish = (result: HandOff) => {
@@ -111,7 +114,7 @@ export function offerCredential(options: CredentialSocketOptions): CredentialSoc
   };
   const pump = () => {
     const current = target;
-    if (current === null || value === null) return;
+    if (current === null || value === null || !ready) return;
     while (offset < value.length) {
       let wrote: number;
       try {
@@ -156,8 +159,11 @@ export function offerCredential(options: CredentialSocketOptions): CredentialSoc
           target = { socket, peer };
           pump();
         },
-        data: (_socket, chunk) => {
+        data: (socket, chunk) => {
           chunk.fill(0);
+          if (target?.socket !== socket || ready) return;
+          ready = true;
+          pump();
         },
         drain: (socket) => {
           if (target?.socket === socket) pump();

@@ -13,7 +13,7 @@ export const FAKE_HC = {
   quits: `#!${process.execPath}\nprocess.exit(3);\n`,
 };
 
-// 가짜 본체 init: 중계 폴더에서 자격 소켓을 찾아 붙고, 닫힐 때까지 읽은 바이트의 SHA-256과 길이만 찍는다(값은 찍지 않는다).
+// 가짜 본체 init: 중계 폴더에서 자격 소켓을 찾아 붙어 준비 바이트 하나를 보내고, 닫힐 때까지 읽은 바이트의 SHA-256과 길이만 찍는다(값은 찍지 않는다).
 const FAKE_BODY = `
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
@@ -25,7 +25,7 @@ for (let i = 0; i < 1000 && path === undefined; i++) {
   if (path === undefined) await Bun.sleep(10);
 }
 const chunks = [];
-await new Promise((resolve) => Bun.connect({ unix: path, socket: { data: (_s, c) => { chunks.push(new Uint8Array(c)); }, close: resolve, error: resolve } }).catch(resolve));
+await new Promise((resolve) => Bun.connect({ unix: path, socket: { open: (s) => { s.write(new Uint8Array([1])); }, data: (_s, c) => { chunks.push(new Uint8Array(c)); }, close: resolve, error: resolve } }).catch(resolve));
 const all = Buffer.concat(chunks);
 console.log(JSON.stringify({ sha: createHash("sha256").update(all).digest("hex"), bytes: all.length }));
 `;

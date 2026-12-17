@@ -407,7 +407,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 1. **폴더:** 실행마다 새 이름(16바이트 난수)으로 `OLIVE_SESSION_DIR/<이름>/{home,tmp}`(0700)과 `OLIVE_RELAY_DIR/<이름>/`(0755)을 만든다. 지우지 않는다(앞 세대 폴더를 지울 때는 정하지 않았다, 설계 N3).
 2. **core:** `OLIVE_HC_BIN serve`를 그 home에서 띄운다(`src/session/child.ts`). 환경은 `PATH=/usr/local/bin:/usr/bin:/bin`·`HOME`·`TMPDIR` 셋뿐이고 자격이 없다. 표준 입출력은 버린다.
-3. **자격:** `OLIVE_RELAY_DIR/<이름>/credential.sock`(0606)을 듣는다(`src/session/credential-socket.ts`). 첫 연결의 uid(SO_PEERCRED, bun:ffi로 libc `getsockopt`)가 본체 uid **10002**면 값을 다 쓰고 닫는다. 다르면 `peer_mismatch`, 읽지 못하면 `peer_unverified`로 값을 쓰지 않고 끝난다. 둘째 연결부터는 곧바로 닫는다. 끝나면 듣기를 멈추고 소켓 파일을 지운다. 기다림 상한은 **300초**(`handoff_timeout`)이고, 부르는 쪽이 launch 전체를 120초(`bodyStartWaitMs`)로 먼저 끊는다.
+3. **자격:** `OLIVE_RELAY_DIR/<이름>/credential.sock`(0606)을 듣는다(`src/session/credential-socket.ts`). 첫 연결의 uid(SO_PEERCRED, bun:ffi로 libc `getsockopt`)가 본체 uid **10002**면, 상대가 준비 바이트(아무 바이트)를 보낸 뒤에 값을 다 쓰고 닫는다(본체 쪽 Bun이 연결 완료를 처리하기 전에 쓰고 닫으면 값이 버려진다). 다르면 `peer_mismatch`, 읽지 못하면 `peer_unverified`로 값을 쓰지 않고 끝난다. 둘째 연결부터는 곧바로 닫는다. 끝나면 듣기를 멈추고 소켓 파일을 지운다. 기다림 상한은 **300초**(`handoff_timeout`)이고, 부르는 쪽이 launch 전체를 120초(`bodyStartWaitMs`)로 먼저 끊는다.
 4. **started:** 값을 다 넘겼고 core가 살아 있다. 그 밖은 core를 끝내고 이름 하나로 돌려준다: `prepare_failed`·`spawn_failed`·`socket_failed`·`handoff_timeout`·`child_exited`·`peer_mismatch`·`peer_unverified`·`peer_closed`·`aborted`·`busy`(`src/session/start.ts`의 `BodyFailure`).
 5. **끝내기(J3):** SIGTERM, **5초** 안에 끝나지 않으면 SIGKILL, 그 뒤 끝을 기다린다. 신호는 띄운 핸들로만 보낸다. core가 따로 띄운 후손은 정리하지 않는다(컨테이너가 끝날 때 함께 끝난다).
 6. **자격 값의 자리:** 메모리와 소켓뿐이다. 디스크·로그·argv·환경에 쓰지 않는다. 로그에는 결과 이름과 상대 pid·uid만 남긴다(`test/session/body-port.test.ts`·`test/session/start.test.ts`가 정확 일치 0을 본다).
@@ -416,7 +416,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 세션 파드 본체 컨테이너의 PID 1은 `src/main/body-init.ts`(`src/body/`)다. 환경을 읽지 않고 고정 인자 넷 `<중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid>`(절대 경로 셋, 10진수 uid)를 받는다. 이 진입점을 띄우는 이미지·차트는 없다(본체 이미지 IMG1, 차트 HC1). 제어 쪽에 중계 소켓을 여는 코드도 아직 없어, 지금 이 진입점은 자격을 받은 뒤 30초 안에 104로 끝난다.
 
-1. **자격:** 중계 폴더에서 `credential.sock`이 있는 실행 폴더(16진수 32자, `src/session/relay-layout.ts`)를 0.2초마다 찾는다. 상한은 없다(`session_start`가 언제 올지는 감독이 정하고, 제어 쪽 소켓에 300초 상한이 있다). 붙은 직후 상대 uid(SO_PEERCRED)가 제어 uid인지 보고, 닫힐 때까지 읽는다(틀 없음, 상한 16,384바이트 = `CREDENTIAL_MAX_BYTES`). 값은 공백·제어 문자 없는 ASCII여야 한다. 상대 pid는 쓰지 않는다(다른 컨테이너에서는 0으로 온다).
+1. **자격:** 중계 폴더에서 `credential.sock`이 있는 실행 폴더(16진수 32자, `src/session/relay-layout.ts`)를 0.2초마다 찾는다. 상한은 없다(`session_start`가 언제 올지는 감독이 정하고, 제어 쪽 소켓에 300초 상한이 있다). 붙은 직후 상대 uid(SO_PEERCRED)가 제어 uid인지 보고, 준비 바이트 하나를 보낸 뒤 닫힐 때까지 읽는다(틀 없음, 상한 16,384바이트 = `CREDENTIAL_MAX_BYTES`). 값은 공백·제어 문자 없는 ASCII여야 한다. 붙는 중에 제어가 연결을 끊으면(ECONNRESET) 다시 찾지 않고 109로 끝난다(제어는 한 번만 넘긴다). 상대 pid는 쓰지 않는다(다른 컨테이너에서는 0으로 온다).
 2. **폴더:** `<본체 폴더>/<실행 이름>/{home,work,tmp}`(0700). 지우지 않는다(설계 N3).
 3. **중계:** 같은 실행 폴더의 `relay.sock`에 붙는다(상대 uid 확인 같음, 상한 30초). 중계가 끊겨도 Claude를 끝내지 않고 다시 붙지 않는다(끊김 보고는 제어 쪽, SE4).
 4. **Claude:** `<Claude 실행 파일> --tools ""`(고정 argv)를 PTY 200×50에서 `work` 폴더로 띄우고(`src/body/program.ts`, 본체 쪽 유일한 띄우기) PTY와 중계의 바이트를 잇는다. 환경은 `PATH=/usr/local/bin:/usr/bin:/bin`·`HOME`·`TMPDIR`·`TERM=xterm-256color`·`LINES=50`·`COLUMNS=200`·`DISABLE_AUTOUPDATER=1`·`CLAUDE_CODE_OAUTH_TOKEN`(받은 값)뿐이다. 띄운 뒤 받은 바이트 배열을 0으로 채운다.
@@ -437,6 +437,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | 106 | `prepare_failed` | 실행 폴더를 만들지 못했다 |
 | 107 | `spawn_failed` | Claude를 띄우지 못했다 |
 | 108 | `main_exited` | Claude가 스스로 끝났다 |
+| 109 | `credential_reset` | 자격 소켓에 붙는 중에 제어가 연결을 끊었다(ECONNRESET) |
 
 ## 감독 진입점
 
