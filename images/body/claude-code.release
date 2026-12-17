@@ -1,0 +1,9 @@
+# 세션 파드 본체가 쓰는 Claude Code 공식 배포본의 고정 값. 판·URL·sha256·크기는 이 파일 한 곳에만 둔다.
+# 읽는 쪽은 claude-code.sh 하나다(본체 이미지 빌드와 시험이 같은 파일을 부른다). 꼴은 그 파일 머리에 있다.
+# - 판은 2.1.348로 고정한다(D-257). D-249~D-251의 판정은 이 판에서 잰 사실에만 묶이므로, 판을 바꾸면 같은 측정을 그 판으로 다시 한다.
+# - url은 version·platform으로 정해지는 배포처 주소와 같아야 한다(다르면 빌드가 실패한다). 네 값은 함께 바꾼다.
+version=2.1.348
+platform=linux-x64-musl
+url=https://downloads.claude.ai/claude-code-releases/2.1.348/linux-x64-musl/claude
+sha256=2d9b5290f3441c2d61791f203172c5691ab391b4b588feb3d41013863ab17351
+size=305579144
