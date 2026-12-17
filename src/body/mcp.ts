@@ -7,7 +7,8 @@
 // 모두 받고 무시한다. 묶음(배열)·resources·prompts·로그·진행 알림·목록 바뀜 알림은 두지 않는다. 저장소에 MCP 구현·시험이 없어 이 명세가 근거다.
 // - initialize: 요청한 판이 PROTOCOL_VERSIONS에 있으면 그 판, 없으면 첫째(가장 새 판)로 답한다(명세의 판 협상).
 // - tools/call: 모르는 도구·객체가 아닌 인자는 JSON-RPC 오류 -32602(명세 "Error Handling"의 protocol error). 그 밖의 실패는 도구 오류
-//   결과(isError true, 글은 {"error":<TOOL_ERRORS 이름>})이고 감독의 답은 그 JSON 그대로 글 하나다.
+//   결과(isError true, 글은 {"error":<TOOL_ERRORS 이름>})이고 감독의 답은 그 JSON 그대로 글 하나다. 감독의 답이 거절·모름 꼴
+//   (SUPERVISOR_FAILURES)이면 같은 글을 isError true로 싣는다(명세 "Error Handling"의 tool execution error).
 // - 함정: 표준 출력은 MCP 메시지만 싣는다. 기록은 부른 쪽이 표준 오류로 보낸다. 인자·결과를 기록에 넣지 않는다.
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -35,6 +36,23 @@ const isId = (value: unknown): value is Id => typeof value === "string" || (type
 
 const toolError = (code: ToolError) => ({ content: [{ type: "text", text: JSON.stringify({ error: code }) }], isError: true });
 
+// 감독 처리기가 거절하거나 판단하지 못한 답의 outcome(src/supervisor/dispatch/tool-calls.md "거절의 꼴",
+// src/supervisor/frontdoor/reply-tool.ts의 ReplyToolAnswer). 감독 쪽 이름과 갈라지면 test/body/mcp.test.ts가 실패한다.
+export const SUPERVISOR_FAILURES = ["refused", "unknown"] as const;
+export type SupervisorFailure = (typeof SUPERVISOR_FAILURES)[number];
+
+// 감독의 답 글이 거절·모름 꼴인지. JSON이 아니거나 객체가 아니거나 outcome 칸이 없으면 성공으로 둔다: 계약(olive-control/v3)은
+// tool_result 값을 "모델에게 줄 결과의 JSON"으로만 정하고 오류 표시 칸이 없으므로, 연결기가 실패로 읽는 것은 감독이 정한 그 꼴뿐이다.
+export function supervisorFailed(text: string): boolean {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  return isRecord(value) && (SUPERVISOR_FAILURES as readonly unknown[]).includes(value.outcome);
+}
+
 export function createMcpServer(deps: McpDeps) {
   const answer = (id: Id | null, result: unknown) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, result }));
   const error = (id: Id | null, code: number, message: string) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }));
@@ -57,7 +75,7 @@ export function createMcpServer(deps: McpDeps) {
     }
     const text = new TextDecoder().decode(reply.value);
     reply.value.fill(0);
-    answer(id, { content: [{ type: "text", text }], isError: false });
+    answer(id, { content: [{ type: "text", text }], isError: supervisorFailed(text) });
   }
 
   // 받은 줄 하나. tools/call은 답을 기다리는 동안 다음 줄을 막지 않도록 부른 쪽이 기다리지 않아도 된다.

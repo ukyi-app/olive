@@ -508,7 +508,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 1. **도구 소켓:** 제어 쪽 포트는 started 뒤 `<중계 폴더>/<실행 이름>/tool.sock`(0606)을 듣고(`src/session/tool-socket.ts`) core가 끝나거나 멈출 때 닫고 지운다. 앞 실행 폴더의 `tool.sock`은 지운다. 연결마다 상대 uid가 본체 uid일 때만 요청을 읽는다. 연결 하나에 요청 하나·답 하나이고(틀은 `src/session/tool-wire.ts`: 길이 4바이트 + 내용), 연결기가 먼저 쓰고 제어는 요청을 다 받은 뒤 답을 쓰고 연결기가 닫는다(제어는 5초 기다린 뒤 닫는다). 이 차례에서는 쓰고 곧바로 닫는 쪽이 없다(자격 소켓에서 본 Bun의 경합).
 2. **보내기:** 이름이 도구 목록(`TOOLS`, 감독 처리기와 대조: `test/session/tool-wire.test.ts`)에 있고, 인자가 JSON 객체이고 65,536바이트(`VALUE_MAX_BYTES`) 이하이고, 이 세대에 시작된 실행(첫 idle을 봄, 깨짐 보고·정지 없음)이 있고, 감독에 맞춘 연결이 있을 때만 보낸다. 메타의 `run_id`는 그 실행, `input_job_id`는 그 실행에 마지막으로 넣은 입력(없으면 null)이고 모델 인자에서 오지 않는다.
 3. **기다림:** 답은 보낸 연결의 `tool_result`만 받는다. **60초**(`TOOL_WAIT_MS`) 안에 오지 않으면 `timeout`, 그 연결이 끊기면 `supervisor_unavailable`이고 같은 `call_id`를 다시 보내지 않는다. 감독은 지금 `tool_call`에 답하지 않으므로 모든 호출이 60초 뒤 `timeout`이다. 답을 기다리는 호출은 8개까지(`busy`).
-4. **실패 이름:** 모델에게 도구 오류(`isError`, 글 `{"error":<이름>}`)로 돌려준다. `control_unavailable`(도구 소켓에 붙지 못함), `supervisor_unavailable`, `timeout`, `not_running`, `stopping`(실행기가 멈추는 중이거나 그 세대가 정지를 받음), `unknown_tool`, `bad_arguments`, `too_large`, `busy`, `bad_result`(답 값이 메타와 맞지 않거나 JSON이 아님). 감독 처리기의 거절은 감독이 낸 결과 JSON 그대로다.
+4. **실패 이름:** 모델에게 도구 오류(`isError`, 글 `{"error":<이름>}`)로 돌려준다. `control_unavailable`(도구 소켓에 붙지 못함), `supervisor_unavailable`, `timeout`, `not_running`, `stopping`(실행기가 멈추는 중이거나 그 세대가 정지를 받음), `unknown_tool`, `bad_arguments`, `too_large`, `busy`, `bad_result`(답 값이 메타와 맞지 않거나 JSON이 아님). 감독 처리기의 거절은 감독이 낸 결과 JSON 그대로 싣고, 그 JSON의 `outcome`이 `refused`·`unknown`(`src/supervisor/dispatch/tool-calls.md` "거절의 꼴")이면 연결기가 `isError: true`로 싣는다(`src/body/mcp.ts`의 `SUPERVISOR_FAILURES`). 그 밖의 답(객체가 아니거나 `outcome` 칸이 없는 JSON 포함)은 `isError: false`다.
 5. **원문의 자리:** 인자·결과는 값 틀과 메모리에만 있다. 메타·저장소·outbox·로그에 없다(`test/session/tools.test.ts`가 정확 일치 0을 본다). 보낸 뒤 인자 배열, 답을 쓴 뒤 결과 배열을 0으로 채운다.
 
 ### 깨짐 감시(시작된 실행)
@@ -530,11 +530,11 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 앞 세대 폴더 지우기
 
-새 세대(지금 세대에 접수한 실행이 없는 기동)에서 본체 포트가 있으면 조립이 감독에 붙기 전에 `OLIVE_SESSION_DIR`와 `OLIVE_RELAY_DIR` 바로 아래의 실행 폴더를 지운다(`src/session/sweep.ts`, 설계 4.2·D-264, CronJob 없음). 한 세대에 띄우기는 한 번이고 그 전에 접수를 적으므로 그때 뿌리 아래의 실행 폴더는 모두 앞 세대의 것이다. 지금 세대에 접수한 실행이 있으면(제어만 다시 뜸) 지우지 않는다.
+새 세대(지금 세대에 접수한 실행이 없는 기동)에서 본체 포트가 있으면 조립이 감독에 붙기 전에 `OLIVE_SESSION_DIR`와 `OLIVE_RELAY_DIR` 바로 아래의 실행 폴더를 지운다(`src/session/sweep.ts`의 `sweepRuns`, 설계 4.2·D-264, CronJob 없음). 판단 규칙은 같은 파일의 `sweepRoot` 하나이고 본체 쪽 지우기(아래 "본체 init(본체 쪽)" 2)도 그것을 쓴다. 한 세대에 띄우기는 한 번이고 그 전에 접수를 적으므로 그때 뿌리 아래의 실행 폴더는 모두 앞 세대의 것이다. 지금 세대에 접수한 실행이 있으면(제어만 다시 뜸) 지우지 않는다.
 
 - **지우는 것:** 이름이 실행 이름(소문자 16진수 32자)이고 링크가 아닌 실제 폴더뿐이다. 다른 이름은 두고, 폴더 안의 링크는 따라가지 않고 링크 자체만 지운다. 뿌리가 없으면 지울 것이 없다.
 - **멈추는 것(72):** 뿌리가 링크·폴더가 아님(`root_not_directory`), 뿌리를 읽지 못함(`root_unreadable`), 실행 이름의 항목이 링크(`symlink`)·폴더가 아님(`not_directory`), 지우지 못함(`remove_failed`). 링크는 따라가지도 지우지도 않는다. 멈추기 전에 본 항목은 이미 지웠을 수 있다.
-- **본체 쪽 폴더(`<본체 폴더>/<실행 이름>`)는 지우지 않는다:** 본체 init의 몫이고 아직 없다.
+- **본체 쪽 폴더(`<본체 폴더>/<실행 이름>`)는 지우지 않는다:** 본체 init의 몫이다.
 
 ### 다시 뜬 제어와 접수만 된 실행
 
@@ -545,7 +545,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 세션 파드 본체 컨테이너의 PID 1은 `src/main/body-init.ts`(`src/body/`)다. 환경을 읽지 않고 고정 인자 넷 `<중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid>`(절대 경로 셋, 10진수 uid)를 받는다. 인자는 homelab 차트가 본체 컨테이너의 `command`로 준다.
 
 1. **자격:** 중계 폴더에서 `credential.sock`이 있는 실행 폴더(16진수 32자, `src/session/relay-layout.ts`)를 0.2초마다 찾는다. 상한은 없다(`session_start`가 언제 올지는 감독이 정하고, 제어 쪽은 자격 넘기기부터 첫 idle까지를 120초로 끊는다). 붙은 직후 상대 uid(SO_PEERCRED)가 제어 uid인지 보고, 준비 바이트 하나를 보낸 뒤 닫힐 때까지 읽는다(틀 없음, 상한 16,384바이트 = `CREDENTIAL_MAX_BYTES`). 값은 공백·제어 문자 없는 ASCII여야 한다. 붙는 중에 제어가 연결을 끊으면(ECONNRESET) 다시 찾지 않고 109로 끝난다(제어는 한 번만 넘긴다). 상대 pid는 쓰지 않는다(다른 컨테이너에서는 0으로 온다).
-2. **폴더:** `<본체 폴더>/<실행 이름>/{home,work,tmp}`(0700). 만들기 전에 본체 폴더 바로 아래에서 지금 실행(자격 소켓이 있던 실행 폴더 이름)이 아닌 실행 이름 폴더를 지운다(D-264의 본체 쪽, `src/body/sweep.ts`). 판단은 제어 쪽 지우기와 같다: 실행 이름인 실제 폴더만 지우고, 다른 이름은 남기고, 뿌리나 실행 이름 항목이 링크이거나 폴더가 아니면 더 지우지 않고 멈춘다. 폴더 안의 링크는 따라가지 않는다. 지우지 못해도 로그만 남기고 이어 간다(종료 코드는 그대로).
+2. **폴더:** `<본체 폴더>/<실행 이름>/{home,work,tmp}`(0700). 만들기 전에 본체 폴더 바로 아래에서 지금 실행(자격 소켓이 있던 실행 폴더 이름)이 아닌 실행 이름 폴더를 지운다(D-264의 본체 쪽, `src/body/sweep.ts`). 판단은 제어 쪽 지우기와 같은 `sweepRoot`(`src/session/sweep.ts`)이고 지금 실행만 남길 이름으로 넘긴다: 실행 이름인 실제 폴더만 지우고, 다른 이름은 남기고, 뿌리나 실행 이름 항목이 링크이거나 폴더가 아니면 더 지우지 않고 멈춘다. 폴더 안의 링크는 따라가지 않는다. 지우지 못해도 로그만 남기고 이어 간다(종료 코드는 그대로).
 3. **중계:** 같은 실행 폴더의 `relay.sock`에 붙는다(상대 uid 확인 같음, 상한 30초). 중계가 끊겨도 Claude를 끝내지 않고 다시 붙지 않는다(끊김 보고는 제어 쪽, SE4).
 4. **Claude:** `<Claude 실행 파일> --tools ""`(고정 argv)를 PTY 200×50에서 `work` 폴더로 띄우고(`src/body/program.ts`, 본체 쪽 유일한 띄우기) PTY와 중계의 바이트를 잇는다. 환경은 `PATH=/usr/local/bin:/usr/bin:/bin`·`HOME`·`TMPDIR`·`TERM=xterm-256color`·`LINES=50`·`COLUMNS=200`·`DISABLE_AUTOUPDATER=1`·`CLAUDE_CODE_OAUTH_TOKEN`(받은 값)뿐이다. 띄운 뒤 받은 바이트 배열을 0으로 채운다.
 5. **자격 값의 자리:** 메모리·소켓·Claude의 환경뿐이다. 디스크·로그·본체 init의 argv·환경에 두지 않는다(`test/body/init.test.ts`가 정확 일치 0을 본다).

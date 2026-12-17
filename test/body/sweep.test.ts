@@ -83,3 +83,9 @@ test("지우기: 실행 폴더 안의 링크는 따라가지 않고 링크 자�
   expect(await sweepEarlierRuns(root, current)).toEqual({ ok: true, removed: 2, kept: 1 });
   expect(readFileSync(join(outside, "keep"), "utf8")).toBe("keep");
 });
+
+test("정적: 본체 쪽은 지우기 판단을 따로 두지 않고 제어 쪽과 같은 규칙(src/session/sweep.ts의 sweepRoot)을 쓴다", async () => {
+  const source = await Bun.file("src/body/sweep.ts").text();
+  expect(source).toContain('import { type RootSweepResult, sweepRoot } from "../session/sweep.ts";');
+  expect(/node:fs|\b(lstat|readdir|rm|unlink|rmdir)\(/.test(source)).toBe(false);
+});
