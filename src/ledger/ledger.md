@@ -495,7 +495,7 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없다. 그래
 
 중복·충돌의 분류와 ack는 다른 영수증과 같다: 같은 id·같은 digest는 처음 낸 쪽만 다시 ack를 받고, 같은 id의 다른 digest는 `receipt_conflicts`에 한 줄 남기고 `receipt_conflict`다. 앞 세션의 상태, `session_stop` 지시, 표식의 대조는 증거를 소비할 때의 일이라 받을 때 보지 않는다.
 
-**쓰지 않는 칸:** `sessions.rotation_planned_at`(`planRotation`만 적는다). 세션 줄이 없는 장부에서 `setProcessedSeq`·`planRotation`은 `unknown_run`이고 입력의 처리 위치는 0이다.
+**쓰지 않는 칸:** `sessions.rotation_planned_at`(`planRotation`만 적는다). 세션 줄이 없는 장부에서 `setProcessedSeq`·`planRotation`은 `unknown_run`이고 입력의 처리 위치는 0이다. 처리 위치를 올리는 코드는 세션 입력 보내기(`src/supervisor/dispatch/session-input.md`)가 세션 실행기의 `inserted` 영수증을 받을 때 하나다(그 모듈의 조립 여부는 같은 문서).
 
 **병합된 판의 낡은 주석.** 판 파일은 고치지 않으므로(위 "마이그레이션") 아래 주석은 지금 코드와 다르다. 트리거·제약의 동작은 그대로 맞다.
 

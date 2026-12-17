@@ -1,0 +1,491 @@
+// 세션 입력 보내기(session-input.ts). 실제 임시 장부에 세션 박자(session-loop.ts)로 세션을 열어 running으로 올리고, 현관 입력은 장부의
+// 현관 적용으로 넣는다. 세션 실행기 연결은 서버의 쓰기 면을 흉내 낸 가짜이고, 넘긴 틀은 실제 세션 디코더와 계약 검증기로 읽는다.
+// 기대값은 세션 입출력 판(src/contract/session-io.md의 동작 표와 receipt_input 거절 표), 장부 문서(ledger.md "지금 세션"·처리 위치),
+// D-232(원문 사본 없음)에서 정한다.
+import { expect, test } from "bun:test";
+import { createHash, generateKeyPairSync, getRandomValues } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { checkValue, type Envelope as SessionEnvelope, type InputRefusal, sealSessionEnvelope, valueMetaOf, verifySessionEnvelope } from "../../../src/contract/session-io/index.ts";
+import { type Envelope, parsePrincipal, sealEnvelope, verifyEnvelope } from "../../../src/contract/v1/index.ts";
+import type { FrontDoorInputSubmitInput, Ledger } from "../../../src/ledger/index.ts";
+import type { SourceReader } from "../../../src/supervisor/frontdoor/sources.ts";
+import { checkSessionIo, createSessionInput, INPUT_RECEIPT_WAIT_MS, type SessionInputNote, type SessionInputPolicy, type SessionInputSource, type SessionInputSourceRead } from "../../../src/supervisor/dispatch/session-input.ts";
+import { type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
+import type { SendEnd, WriteFrameOptions, WriteFrameResult } from "../../../src/supervisor/transport/server.ts";
+import { createSessionFrameDecoder } from "../../../src/transport/framing.ts";
+import { MemoryNonces } from "../../contract/support.ts";
+import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, tempPath, WORKER_EXECUTOR, worker } from "../../ledger/helpers.ts";
+
+// 원문 표본. 이름·UUID·digest 어디에도 나올 수 없는 꼴이다. 새는지는 불리언으로만 단언한다(실패 진단문에 표본이 실리지 않게).
+const SAMPLE = "INPUT-ZQ8V-M3KT-W7RD-C5HX";
+const HOUR = 3_600_000;
+const supervisorKeys = generateKeyPairSync("ed25519");
+const executorKeys = generateKeyPairSync("ed25519");
+const POLICY: SessionInputPolicy = { executorId: SESSION_EXECUTOR };
+const LOOP_POLICY: SessionLoopPolicy = { executorId: SESSION_EXECUTOR, account: { account: "acct-a", method: "subscription" }, policyRevision: "policy-1", deadlineMs: 600_000 };
+const CREDENTIAL = { account: "acct-a", method: "subscription", revision: "cred-3", digest: digest("cred") };
+
+const forms = (text: string) => [text, Buffer.from(text).toString("hex"), Buffer.from(text).toString("base64"), Buffer.from(text).toString("base64url")];
+const leaks = (value: unknown, sample = SAMPLE): boolean => {
+  const text = JSON.stringify(value, (_k, v: unknown) => (ArrayBuffer.isView(v) ? Buffer.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)).toString("latin1") : v)) ?? "";
+  return forms(sample).some((form) => text.includes(form));
+};
+
+interface Handed {
+  readonly connection: number;
+  readonly copy: Uint8Array;
+  readonly frame: Uint8Array;
+  readonly settled: (end: SendEnd) => void;
+}
+
+function world(path = tempPath()) {
+  const state = { now: NOW };
+  const ledger: Ledger = ready(open(path, { clock: () => state.now }));
+  const sentV1: Envelope[] = [];
+  const loopPorts: SessionLoopPorts = {
+    ledger,
+    intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
+    connections: {
+      candidates: () => ({
+        known: true,
+        value: [{ connection: 1, target: "session", principal: parsePrincipal(SESSION_EXECUTOR)!, keyId: "k", hello: { profile_revision: "profile-1", policy_revision: "policy-1" } }],
+      }),
+    },
+    credentials: { reference: async () => ({ known: true, credential: CREDENTIAL }) },
+    random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
+    signer: { seal: (input) => sealEnvelope(input, supervisorKeys.privateKey) },
+    sink: { send: async (envelope) => (sentV1.push(envelope), "sent") },
+  };
+  const wire = {
+    connection: 1 as number | null,
+    handed: [] as Handed[],
+    refusals: [] as string[],
+    // 쓰기 직전(lastCheck 앞)에 부를 함수. 원문 읽기 await 뒤의 변화를 흉내 낸다.
+    beforeCheck: null as (() => void) | null,
+    recognized: (principal: string) => (principal === SESSION_EXECUTOR ? wire.connection : null),
+    writeFrame(connection: number, principal: string, frame: Uint8Array, options: WriteFrameOptions): WriteFrameResult {
+      if (principal !== SESSION_EXECUTOR || connection !== wire.connection) return { kind: "not_written", reason: "not_recognized" };
+      wire.beforeCheck?.();
+      const verdict = options.lastCheck() ?? options.finalCheck?.() ?? null;
+      if (verdict !== null) {
+        wire.refusals.push(verdict);
+        return { kind: "not_written", reason: "refused", refusal: verdict };
+      }
+      wire.handed.push({ connection, copy: frame.slice(), frame, settled: options.settled });
+      return { kind: "written" };
+    },
+  };
+  const lent: Uint8Array[] = [];
+  const reads: string[] = [];
+  const sources = new Map<string, string>();
+  let sourceHook: (() => void) | null = null;
+  const notes: SessionInputNote[] = [];
+  const intake = { open: true, generation: 0 as number | null };
+  const make = () =>
+    createSessionInput({
+      ledger,
+      gate: { stopGeneration: () => intake.generation, intakeOpen: () => intake.open && ledger.intakeOpen() },
+      source: {
+        async read(inputJobId: string): Promise<SessionInputSourceRead> {
+          reads.push(inputJobId);
+          sourceHook?.();
+          const text = sources.get(inputJobId);
+          if (text === undefined) return { kind: "no_source" };
+          const bytes = new TextEncoder().encode(text);
+          lent.push(bytes);
+          return { kind: "complete", bytes };
+        },
+      },
+      signer: { seal: (input) => sealSessionEnvelope(input, supervisorKeys.privateKey) },
+      ackSigner: { seal: (input) => sealEnvelope(input, supervisorKeys.privateKey) },
+      wire,
+      clock: { now: () => state.now },
+      random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
+      observe: (note) => notes.push(note),
+    });
+  return {
+    path,
+    state,
+    ledger,
+    sentV1,
+    wire,
+    lent,
+    reads,
+    notes,
+    intake,
+    sender: make(),
+    make,
+    sourceHook: (hook: (() => void) | null) => (sourceHook = hook),
+    sources: (jobId: string, text: string) => void sources.set(jobId, text),
+    loop: () => sessionTick(loopPorts, LOOP_POLICY, state.now),
+    // 현관이 확정한 입력 한 건(원문 digest를 장부에 적는다). 원문은 원문 요청기 흉내가 준다.
+    submit(text = SAMPLE, over: Partial<FrontDoorInputSubmitInput> = {}) {
+      const jobId = id();
+      const sourceDigest = createHash("sha256").update(text).digest("hex");
+      must(
+        ledger.applyFrontDoorInput({
+          sender: "front-door",
+          jobId,
+          requestDigest: digest(`input_submit ${jobId}`),
+          stopGeneration: 0,
+          source: "admin",
+          sourceRef: { ref: `source-store/${id()}`, digest: sourceDigest, expiresAt: state.now + HOUR },
+          now: state.now,
+          ...over,
+        }),
+      );
+      sources.set(jobId, text);
+      return jobId;
+    },
+  };
+}
+type World = ReturnType<typeof world>;
+
+// 원문 요청기 포트의 꼴이 실제 요청기와 갈라지면 타입 검사(bun run check)가 여기서 실패한다.
+export const realReaderFits = (reader: SourceReader): SessionInputSource => reader;
+
+// 규칙 확인으로 첫 세션을 열고 세션 실행기의 접수·시작 영수증으로 running까지 올린다.
+async function runningSession(w: World) {
+  must(w.ledger.applyRuleCheck(ruleCheckInput(digest(`marker:${id()}`), id()), { sender: SESSION_EXECUTOR }));
+  expect(await w.loop()).toMatchObject({ kind: "started", start: { kind: "sent" } });
+  const start = w.sentV1.at(-1)!;
+  const runId = (start.body as { run_id: string }).run_id;
+  const runGeneration = start.header.run_generation as number;
+  const from = { sender: SESSION_EXECUTOR, runGeneration };
+  const requestId = start.header.request_id as string;
+  must(w.ledger.applyReceipt({ action: "receipt_accepted", instruction: "session_start", receiptId: id(), runId, instructionRequestId: requestId, bodyDigest: digest(`acc:${runId}`), now: w.state.now }, from));
+  expect(w.ledger.liveSession()).toMatchObject({ known: true, value: { runId } });
+  return { runId, runGeneration, requestId, from };
+}
+function makeRunning(w: World, s: { runId: string; requestId: string; from: { sender: string; runGeneration: number } }) {
+  must(w.ledger.applyReceipt({ action: "receipt_started", receiptId: id(), runId: s.runId, instructionRequestId: s.requestId, bodyDigest: digest(`started:${s.runId}`), now: w.state.now }, s.from));
+  expect(w.ledger.getRun(s.runId)).toMatchObject({ known: true, value: { state: "running" } });
+}
+async function running(w: World) {
+  const s = await runningSession(w);
+  makeRunning(w, s);
+  return s;
+}
+
+const pendingIds = (w: World) => {
+  const view = w.ledger.queueView();
+  if (!view.known) throw new Error("대기열을 읽지 못함");
+  return view.value.inputs.pending.map((p) => p.requestId);
+};
+
+// 가짜 세션 실행기: 넘긴 틀을 실제 세션 디코더(자격 틀도 받는 쪽)로 읽고 봉투를 계약 검증기로 검증한다.
+async function executorReads(w: World, from = 0) {
+  const decoder = createSessionFrameDecoder({ credential: true });
+  const out: { envelope: { raw: unknown; action: string; body: Record<string, unknown>; header: Record<string, unknown> }[]; values: { id: string; digest: string; value: Uint8Array }[] } = { envelope: [], values: [] };
+  for (const h of w.wire.handed.slice(from)) {
+    const step = decoder.push(h.copy);
+    expect(step.rejected).toBeNull();
+    for (const frame of step.frames) {
+      if (frame.kind === "value") out.values.push(frame.value);
+      else if (frame.kind === "envelope") {
+        const raw = frame.envelope.value as { header: Record<string, unknown>; body: Record<string, unknown> };
+        out.envelope.push({ raw, action: raw.header.action as string, body: raw.body, header: raw.header });
+      }
+    }
+  }
+  return out;
+}
+
+const verifyCtx = (w: World, recipient: string, key: "supervisor" | "executor", nonces = new MemoryNonces()) => ({
+  now: w.state.now,
+  expectedRecipient: recipient,
+  publicKeyFor: (sender: string) => (key === "supervisor" ? (sender === "supervisor" ? supervisorKeys.publicKey : undefined) : sender === SESSION_EXECUTOR || sender === WORKER_EXECUTOR ? executorKeys.publicKey : undefined),
+  stopGeneration: 0,
+  stopSyncChallenge: null,
+  runGeneration: (runId: string) => {
+    const run = w.ledger.getRun(runId);
+    return run.known && run.value !== null ? run.value.runGeneration : undefined;
+  },
+  nonces,
+});
+
+// 세션 실행기가 낼 receipt_input을 봉하고 감독의 판 고르기·검증(checkSessionIo)을 지나게 한다.
+async function receipt(w: World, s: { runId: string; runGeneration: number }, inputId: string, outcome: "inserted" | InputRefusal, over: { receiptId?: string; runId?: string } = {}) {
+  const envelope = sealSessionEnvelope(
+    {
+      sender: SESSION_EXECUTOR,
+      recipient: "supervisor",
+      action: "receipt_input",
+      request_id: id(),
+      stop_generation: 0,
+      run_generation: s.runGeneration,
+      issued_at: w.state.now,
+      nonce: Buffer.from(getRandomValues(new Uint8Array(16))).toString("hex"),
+      body: { receipt_id: over.receiptId ?? id(), run_id: over.runId ?? s.runId, input_id: inputId, outcome: outcome === "inserted" ? "inserted" : "refused", refusal: outcome === "inserted" ? null : outcome, decided_at: w.state.now },
+    },
+    executorKeys.privateKey,
+  );
+  const checked = await checkSessionIo(envelope, SESSION_EXECUTOR, verifyCtx(w, "supervisor", "executor"));
+  if (checked.kind !== "verified") throw new Error(`receipt_input 검증 실패: ${checked.kind}`);
+  return w.sender.onReceipt(1, checked.verified);
+}
+
+const inputIdOf = (result: Awaited<ReturnType<World["sender"]["tick"]>>) => {
+  if (result.kind !== "sent") throw new Error(`보내지 않음: ${result.kind}`);
+  return result.inputId;
+};
+
+test("세션 정책이 null이면 어떤 포트도 읽지 않고 쓰지 않는다", async () => {
+  const touched: string[] = [];
+  const trap = new Proxy({}, { get: (_t, key) => (touched.push(String(key)), () => { throw new Error("닿음"); }) });
+  const sender = createSessionInput({ ledger: trap as never, gate: trap as never, source: trap as never, signer: trap as never, ackSigner: trap as never, wire: trap as never, clock: trap as never, random: trap as never, observe: () => touched.push("observe") });
+  expect(await sender.tick(null)).toEqual({ kind: "skipped", reason: "no_session_target" });
+  expect(touched).toEqual([]);
+});
+
+test("running인 지금 세션에 첫 대기 입력을 session_input 메타와 값 틀로 보낸다. 메타에는 원문이 없고 값 틀은 메타와 맞는다", async () => {
+  const w = world();
+  const s = await running(w);
+  const jobId = w.submit();
+  // 기록 출구(console)를 붙잡아 원문 정확 일치가 0건인지 본다.
+  const logged: string[] = [];
+  const methods = ["log", "info", "warn", "error", "debug"] as const;
+  const saved = methods.map((m) => console[m]);
+  for (const m of methods) console[m] = (...args: unknown[]) => void logged.push(args.map((a) => (typeof a === "string" ? a : Bun.inspect(a))).join(" "));
+  let result: Awaited<ReturnType<World["sender"]["tick"]>>;
+  try {
+    result = await w.sender.tick(POLICY);
+    await receipt(w, s, result.kind === "sent" ? result.inputId : id(), "busy");
+  } finally {
+    methods.forEach((m, i) => (console[m] = saved[i]!));
+  }
+  expect(logged.filter((line) => leaks(line)).length).toBe(0);
+  expect(result).toMatchObject({ kind: "sent", inputJobId: jobId, runId: s.runId });
+  const got = await executorReads(w);
+  expect(got.envelope.map((e) => e.action)).toEqual(["session_input", "ack"]);
+  const meta = got.envelope[0]!;
+  // 세션 실행기 쪽 계약 검증을 지난다: 받는 쪽 이름·정지 세대·실행 세대(장부의 그 실행)·서명.
+  const verified = await verifySessionEnvelope(meta.raw, verifyCtx(w, SESSION_EXECUTOR, "supervisor"));
+  expect(verified.ok).toBe(true);
+  expect(meta.header.run_generation).toBe(s.runGeneration);
+  const expected = createHash("sha256").update(SAMPLE).digest("hex");
+  expect(meta.body).toEqual({ run_id: s.runId, input_id: inputIdOf(result), input_job_id: jobId, value_digest: expected, value_length: SAMPLE.length, expires_at: NOW + HOUR });
+  expect(got.values).toHaveLength(1);
+  expect(checkValue(valueMetaOf("session_input", meta.body as never), got.values[0]!)).toEqual({ ok: true });
+  // 원문은 값 틀에만 있다: 메타 틀의 바이트·결과·기록에 어느 표기로도 없다.
+  expect(leaks(Buffer.from(w.wire.handed[0]!.copy).toString("latin1"))).toBe(false);
+  expect(leaks(result)).toBe(false);
+  expect(leaks(w.notes)).toBe(false);
+  expect(Buffer.from(w.wire.handed[1]!.copy).toString("latin1").includes(SAMPLE)).toBe(true);
+  // 값 틀과 빌린 원문은 settled 뒤에 0으로 채운다.
+  expect(w.lent[0]!.some((b) => b !== 0)).toBe(true);
+  w.wire.handed[1]!.settled("flushed");
+  expect(w.lent[0]!.every((b) => b === 0)).toBe(true);
+  expect(w.wire.handed[1]!.frame.every((b) => b === 0)).toBe(true);
+});
+
+test("inserted 영수증은 장부의 처리 위치를 그 입력까지 올리고 ack한다. 같은 영수증을 다시 받아도 같고, 다음 tick은 다음 입력을 보낸다", async () => {
+  const w = world();
+  const s = await running(w);
+  const first = w.submit();
+  const second = w.submit("second input body");
+  const inputId = inputIdOf(await w.sender.tick(POLICY));
+  // 답을 기다리는 동안은 다음 입력을 보내지 않는다(한 번에 한 건).
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "awaiting_receipt" });
+  const receiptId = id();
+  expect(await receipt(w, s, inputId, "inserted", { receiptId })).toEqual({ kind: "applied", inputJobId: first, processedSeq: 1, ack: "written" });
+  expect(pendingIds(w)).toEqual([second]);
+  // ack는 v1 ack이고 그 영수증 ID를 싣는다. 세션 실행기 쪽 v1 검증을 지난다.
+  const handedBefore = w.wire.handed.length;
+  const ackFrame = await executorReads(w, handedBefore - 1);
+  expect(ackFrame.envelope.map((e) => [e.action, e.body])).toEqual([["ack", { ids: [receiptId] }]]);
+  expect((await verifyEnvelope(ackFrame.envelope[0]!.raw, { ...verifyCtx(w, SESSION_EXECUTOR, "supervisor"), runGeneration: () => undefined })).ok).toBe(true);
+  // 재전송된 같은 영수증: 처리 위치는 뒤로 가지 않고 다시 ack한다.
+  expect(await receipt(w, s, inputId, "inserted", { receiptId })).toMatchObject({ kind: "applied", processedSeq: 1 });
+  expect(pendingIds(w)).toEqual([second]);
+  expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: second });
+});
+
+for (const refusal of ["busy", "value_missing", "value_mismatch"] as const) {
+  test(`${refusal} 거절은 같은 입력을 새 input_id의 새 전달로 다시 보낸다`, async () => {
+    const w = world();
+    const s = await running(w);
+    const jobId = w.submit();
+    const firstId = inputIdOf(await w.sender.tick(POLICY));
+    expect(await receipt(w, s, firstId, refusal)).toMatchObject({ kind: "refused", refusal, resend: true, ack: "written" });
+    expect(pendingIds(w)).toEqual([jobId]);
+    const again = await w.sender.tick(POLICY);
+    expect(again).toMatchObject({ kind: "sent", inputJobId: jobId });
+    expect(inputIdOf(again)).not.toBe(firstId);
+    const got = await executorReads(w);
+    const metas = got.envelope.filter((e) => e.action === "session_input");
+    expect(metas.map((e) => e.body.input_job_id)).toEqual([jobId, jobId]);
+    expect(got.values.map((v) => v.id)).toEqual([firstId, inputIdOf(again)]);
+  });
+}
+
+for (const refusal of ["expired", "stopping", "withdrawn"] as const) {
+  test(`${refusal} 거절을 받은 입력은 이 감독에서 다시 보내지 않고 처리 위치도 올리지 않는다`, async () => {
+    const w = world();
+    const s = await running(w);
+    const jobId = w.submit();
+    const firstId = inputIdOf(await w.sender.tick(POLICY));
+    expect(await receipt(w, s, firstId, refusal)).toMatchObject({ kind: "refused", refusal, resend: false });
+    expect(await w.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "refused_hold" });
+    expect(pendingIds(w)).toEqual([jobId]);
+  });
+}
+
+test("답이 없으면 기다림 한도가 지난 뒤에만 새 전달을 보낸다. 연결이 바뀌면 바로 새 연결로 보낸다", async () => {
+  const w = world();
+  await running(w);
+  const jobId = w.submit();
+  const firstId = inputIdOf(await w.sender.tick(POLICY));
+  w.state.now = NOW + INPUT_RECEIPT_WAIT_MS - 1;
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "awaiting_receipt" });
+  w.state.now = NOW + INPUT_RECEIPT_WAIT_MS;
+  const second = await w.sender.tick(POLICY);
+  expect(second).toMatchObject({ kind: "sent", inputJobId: jobId });
+  expect(inputIdOf(second)).not.toBe(firstId);
+  w.wire.connection = 2;
+  const third = await w.sender.tick(POLICY);
+  expect(third).toMatchObject({ kind: "sent", inputJobId: jobId });
+  expect(w.wire.handed.at(-1)!.connection).toBe(2);
+});
+
+test("감독이 다시 뜨면 장부만으로 같은 판단을 한다: 반영한 입력은 다시 보내지 않고, 반영 전 입력은 같은 입력을 새 전달로 보낸다", async () => {
+  const w = world();
+  const s = await running(w);
+  const first = w.submit();
+  const second = w.submit("second input body");
+  const firstId = inputIdOf(await w.sender.tick(POLICY));
+  expect(await receipt(w, s, firstId, "inserted")).toMatchObject({ kind: "applied" });
+  const secondId = inputIdOf(await w.sender.tick(POLICY));
+
+  // 다시 뜬 감독: 같은 장부 파일을 다시 열고 메모리가 빈 새 송신기.
+  w.ledger.close();
+  const again = world(w.path);
+  again.state.now = w.state.now;
+  again.sources(first, SAMPLE);
+  again.sources(second, "second input body");
+  const result = await again.sender.tick(POLICY);
+  expect(result).toMatchObject({ kind: "sent", inputJobId: second, runId: s.runId });
+  expect(inputIdOf(result)).not.toBe(secondId);
+  expect(again.reads).toEqual([second]);
+  // 다시 뜨기 전 전달의 영수증은 반영하지 않고 ack만 한다(처리 위치 그대로).
+  const late = await (async () => {
+    const envelope = sealSessionEnvelope(
+      {
+        sender: SESSION_EXECUTOR,
+        recipient: "supervisor",
+        action: "receipt_input",
+        request_id: id(),
+        stop_generation: 0,
+        run_generation: s.runGeneration,
+        issued_at: again.state.now,
+        nonce: Buffer.from(getRandomValues(new Uint8Array(16))).toString("hex"),
+        body: { receipt_id: id(), run_id: s.runId, input_id: secondId, outcome: "inserted", refusal: null, decided_at: again.state.now },
+      },
+      executorKeys.privateKey,
+    );
+    const checked = await checkSessionIo(envelope, SESSION_EXECUTOR, verifyCtx(again, "supervisor", "executor"));
+    if (checked.kind !== "verified") throw new Error(checked.kind);
+    return again.sender.onReceipt(1, checked.verified);
+  })();
+  expect(late).toEqual({ kind: "ignored", reason: "unknown_input" });
+  expect(pendingIds(again)).toEqual([second]);
+});
+
+test("running이 아닌 세션(접수만 된 preparing, session_stop을 적은 stopping)에는 보내지 않는다", async () => {
+  const w = world();
+  const s = await runningSession(w);
+  w.submit();
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "run_not_running" });
+  makeRunning(w, s);
+  must(w.ledger.recordStopInstruction({ runId: s.runId, requestId: id(), action: "session_stop", stopGeneration: 0, now: w.state.now, reason: "session_broken" }));
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "no_live_session" });
+  expect(w.wire.handed).toEqual([]);
+  expect(w.reads).toEqual([]);
+});
+
+test("원문을 읽는 사이 세션에 session_stop이 적히면 쓰기 직전의 확인이 막고 원문을 0으로 채운다", async () => {
+  const w = world();
+  const s = await running(w);
+  w.submit();
+  w.sourceHook(() => must(w.ledger.recordStopInstruction({ runId: s.runId, requestId: id(), action: "session_stop", stopGeneration: 0, now: w.state.now, reason: "daily_rotation" })));
+  expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "not_sent", reason: "session_changed" });
+  expect(w.wire.handed).toEqual([]);
+  expect(w.lent[0]!.every((b) => b === 0)).toBe(true);
+});
+
+test("요청기가 준 원문이 장부의 원문 digest와 다르면 보내지 않고 원문을 0으로 채운다", async () => {
+  const w = world();
+  await running(w);
+  const jobId = w.submit();
+  w.sources(jobId, "different body than the ledger digest");
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "value_mismatch" });
+  expect(w.wire.handed).toEqual([]);
+  expect(w.lent[0]!.every((b) => b === 0)).toBe(true);
+});
+
+test("다른 실행의 영수증은 반영하지 않는다. 다른 실행기의 세션, 정지 세대를 모름, 접수 닫힘, 연결 없음, 대기 입력 없음은 보내지 않는다", async () => {
+  const w = world();
+  const s = await running(w);
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "no_pending_input" });
+  const jobId = w.submit();
+  expect(await w.sender.tick({ executorId: "executor/session/0/store-other" })).toEqual({ kind: "skipped", reason: "other_executor" });
+  w.intake.generation = null;
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "stop_generation_unknown" });
+  w.intake.generation = 0;
+  w.intake.open = false;
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "intake_closed" });
+  w.intake.open = true;
+  w.wire.connection = null;
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "not_linked" });
+  w.wire.connection = 1;
+  const inputId = inputIdOf(await w.sender.tick(POLICY));
+  // 같은 입력 ID를 다른 실행 ID로 답한 영수증(장부가 아는 다른 실행이라 검증은 지난다)은 반영하지 않는다.
+  const other = must(w.ledger.admitRun(worker()));
+  const otherGen = other.run.runGeneration;
+  const result = await receipt(w, { runId: other.run.runId, runGeneration: otherGen }, inputId, "inserted");
+  expect(result).toEqual({ kind: "ignored", reason: "run_mismatch" });
+  expect(pendingIds(w)).toEqual([jobId]);
+  expect(w.ledger.getRun(s.runId)).toMatchObject({ known: true, value: { state: "running" } });
+});
+
+test("판 고르기: 세션 입출력 판은 세션 실행기 연결에서만 검증하고(nonce를 쓰지 않고 거절), v1 봉투는 v1 경로로 넘긴다", async () => {
+  const w = world();
+  const s = await running(w);
+  const body = { receipt_id: id(), run_id: s.runId, input_id: id(), outcome: "inserted" as const, refusal: null, decided_at: NOW };
+  const head = { recipient: "supervisor", action: "receipt_input" as const, request_id: id(), stop_generation: 0, run_generation: s.runGeneration, issued_at: NOW, body };
+  const fromSession = sealSessionEnvelope({ ...head, sender: SESSION_EXECUTOR, nonce: "a".repeat(32) }, executorKeys.privateKey);
+  const nonces = new MemoryNonces();
+  // 작업자 실행기 연결로 온 세션 입출력 판 봉투: 서명·nonce에 닿지 않고 거절.
+  expect(await checkSessionIo(fromSession, WORKER_EXECUTOR, verifyCtx(w, "supervisor", "executor", nonces))).toEqual({ kind: "refused", reason: "not_session_executor" });
+  expect(nonces.spent.size).toBe(0);
+  // 다른 세션 실행기 이름의 연결로 온 봉투.
+  expect(await checkSessionIo(fromSession, "executor/session/0/store-other", verifyCtx(w, "supervisor", "executor", nonces))).toMatchObject({ kind: "refused", reason: "principal_mismatch" });
+  // 세션 실행기 연결: 검증한다.
+  expect(await checkSessionIo(fromSession, SESSION_EXECUTOR, verifyCtx(w, "supervisor", "executor", new MemoryNonces()))).toMatchObject({ kind: "verified", verified: { action: "receipt_input" } });
+  // 감독이 내는 동작(session_input)을 세션 실행기가 보내면 계약이 wrong_direction으로 거절한다.
+  // v1 봉투와 모르는 판.
+  expect(await checkSessionIo(w.sentV1[0], SESSION_EXECUTOR, verifyCtx(w, "supervisor", "executor"))).toEqual({ kind: "v1" });
+  expect(await checkSessionIo({ header: { contract: "olive-control/v9" } }, SESSION_EXECUTOR, verifyCtx(w, "supervisor", "executor"))).toEqual({ kind: "refused", reason: "unknown_contract" });
+});
+
+test("병합해도 운영 동작이 같다: 감독 코드에서 이 모듈을 부르는 곳이 없고, 감독의 수신 경로는 세션 입출력 판을 아직 받지 않는다", () => {
+  const root = new URL("../../../", import.meta.url).pathname;
+  const files = new Bun.Glob("src/**/*.ts").scanSync({ cwd: root });
+  const users: string[] = [];
+  for (const file of files) {
+    if (file === "src/supervisor/dispatch/session-input.ts") continue;
+    const text = readFileSync(root + file, "utf8");
+    if (/session-input\.ts|createSessionInput|checkSessionIo/.test(text)) users.push(file);
+  }
+  expect(users).toEqual([]);
+  // 원문을 읽는 await 하나 밖에 기다림이 없다(그 뒤 쓰기까지 사이에 다른 await가 없어 lastCheck의 재확인이 낡지 않는다). 자격 틀은 만들지 않는다.
+  const self = readFileSync(root + "src/supervisor/dispatch/session-input.ts", "utf8").split("\n").filter((line) => !line.trim().startsWith("//")).join("\n");
+  const tickBody = self.slice(self.indexOf("async function tickOnce("), self.indexOf("function ack("));
+  expect(tickBody.match(/\bawait\b/g)).toEqual(["await"]);
+  expect(tickBody.includes("await ports.source.read(")).toBe(true);
+  expect(self.includes("encodeCredentialFrame")).toBe(false);
+  // 연결 판단은 v1 verifyEnvelope만 부르고 인사 뒤 받는 동작 표에 이 판의 동작이 없다(오면 out_of_order로 닫는다).
+  const connections = readFileSync(root + "src/supervisor/transport/connections.ts", "utf8");
+  expect(connections.includes("session-io")).toBe(false);
+  expect(connections.includes("receipt_input")).toBe(false);
+});
