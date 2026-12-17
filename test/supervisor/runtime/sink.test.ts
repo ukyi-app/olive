@@ -821,7 +821,9 @@ describe("정적", () => {
       if (count > 0) callers[file] = count;
     }
     expect(callers[SINK]).toBe(1);
-    expect(Object.keys(callers).filter((file) => file !== SINK && file !== "src/supervisor/dispatch/credential-send.ts")).toEqual([]);
+    // 세션 입력 보내기는 세션 입출력 판의 메타 틀·값 틀과 그 영수증의 ack를 넘기는 세 자리다(dispatch/session-input.md).
+    expect(callers["src/supervisor/dispatch/session-input.ts"]).toBe(3);
+    expect(Object.keys(callers).filter((file) => file !== SINK && file !== "src/supervisor/dispatch/credential-send.ts" && file !== "src/supervisor/dispatch/session-input.ts")).toEqual([]);
     // 대조군: 선언은 세지 않고 호출은 센다.
     expect(writeFrameCalls("  writeFrame(connection: number, principal: string, frame: Uint8Array, options: WriteFrameOptions): WriteFrameResult {")).toBe(0);
     expect(writeFrameCalls("ports.server.writeFrame(connection, head.recipient, head.frame, { lastCheck, settled });")).toBe(1);
