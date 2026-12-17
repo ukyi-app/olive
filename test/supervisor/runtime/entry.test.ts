@@ -80,6 +80,15 @@ test("OLIVE_TEST_JOBS: 없음·빈 값·off는 꺼짐, on은 켬, 그 밖의 값
   expect(settingsFromEnv({ ...FULL, OLIVE_SUPERVISOR_PORT: "", OLIVE_TEST_JOBS: "x" })).toEqual({ ok: false, name: "OLIVE_SUPERVISOR_PORT", problem: "missing" });
 });
 
+test("OLIVE_LEDGER_COPY_NAMESPACE: 없음·빈 값은 사본 내주기 없음, 네임스페이스 꼴이면 그 값, 그 밖은 그 이름으로 invalid다", () => {
+  const copy = (value?: string) => {
+    const parsed = settingsFromEnv(value === undefined ? FULL : { ...FULL, OLIVE_LEDGER_COPY_NAMESPACE: value });
+    return parsed.ok ? (parsed.settings.ledgerCopyNamespace ?? null) : parsed;
+  };
+  expect([copy(), copy(""), copy("olive-ledger-copy")]).toEqual([null, null, "olive-ledger-copy"]);
+  for (const bad of ["Olive", "-x", "a/b", "olive_ledger"]) expect(copy(bad), bad).toEqual({ ok: false, name: "OLIVE_LEDGER_COPY_NAMESPACE", problem: "invalid" });
+});
+
 test("README의 감독 환경 표는 진입점이 읽는 이름(필수, 그 뒤 선택)과 같은 차례다", async () => {
   const readme = await readText("README.md");
   const section = readme.slice(readme.indexOf("## 감독 진입점"), readme.indexOf("## 공개 저장소"));

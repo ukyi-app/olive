@@ -72,6 +72,9 @@ test("정적: src/의 송신 자리는 이 목록뿐이다. 새 송신 자리를
     // 현관 소켓 어댑터. 링크가 이미 봉한 v2 봉투를 그 현관 소켓에 틀로 싣는 한 자리(링크에 넘기는 send 포트)다. 봉하지 않고 시작 봉투·
     // 송신 포트·v1 서명에 닿지 않음을 아래 "현관 소켓 어댑터" 시험이 본다.
     [FRONT_DOOR_SOCKET]: ["bare_call"],
+    // 장부 사본 내주기(D-266). 요청 줄을 받은 뒤 사본 바이트를 그 소켓에 흘리는 한 자리(자기 안의 send 함수)다. 봉투를 봉하지 않고 시작 봉투·
+    // 송신 포트·계약에 닿지 않음을 아래 "장부 사본 내주기" 시험이 본다.
+    [LEDGER_COPY_SOCKET]: ["bare_call"],
     // 실행기 → 감독 연결. 감독 모듈을 import하지 않음을 아래 시험이 본다.
     "src/executor/link.ts": ["method_call", "method_call"],
     "src/executor/worker.ts": ["method_call", "method_call"],
@@ -120,6 +123,12 @@ const sendCapable = (source: string) => [
 ];
 const CYCLE = "src/supervisor/runtime/cycle.ts";
 const FRONT_DOOR_SOCKET = "src/supervisor/transport/frontdoor-socket.ts";
+const LEDGER_COPY_SOCKET = "src/supervisor/transport/ledger-copy-socket.ts";
+
+test("정적: 장부 사본 내주기는 봉하지 않고, 시작 봉투·송신 포트·계약(src/contract/)에 닿는 글자가 없다", () => {
+  expect(sendCapable(src(LEDGER_COPY_SOCKET))).toEqual([]);
+  expect(/contract\//.test(src(LEDGER_COPY_SOCKET))).toBe(false);
+});
 
 test("정적: 현관 소켓 어댑터는 봉하지 않고, 시작 봉투·송신 포트·v1 계약에 닿는 글자가 없다", () => {
   expect(sendCapable(src(FRONT_DOOR_SOCKET))).toEqual([]);

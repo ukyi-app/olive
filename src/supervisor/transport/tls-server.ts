@@ -10,6 +10,8 @@
 // 들어가지 못한다. onFrontDoor가 없으면 현관 인증서도 실행기 판정으로 가서 identity_mismatch다.
 // 현관 갈래는 판정 뒤 인증서의 네임스페이스를 배포 값 하나(frontDoorNamespace)와 대조하고, 다르면 identity_mismatch다. 발급 기관은 어느
 // 네임스페이스의 요청에도 현관 꼴을 서명할 수 있어서(좁히는 것은 발급 규칙뿐) 실행기 쪽 등록표의 네임스페이스 대조와 같은 겹을 여기 둔다.
+// 장부 사본 작업(D-266)도 같은 규칙이다: onLedgerCopy와 ledgerCopyNamespace가 함께 있을 때만 사본 작업 갈래를 열고, 없으면 사본 작업
+// 인증서는 실행기 판정으로 가서 identity_mismatch다(기본 꺼짐).
 import * as tls from "node:tls";
 import {
   type MaterialRejectReason,
@@ -39,6 +41,10 @@ export interface TlsServerOptions {
   // 시작하지 않는다(TypeError). 대조는 받는 쪽(onFrontDoor)에 넘기기 전에 하므로, 다른 네임스페이스의 현관 꼴 인증서는 인사 전 연결을
   // 밀어내지 못한다.
   readonly frontDoorNamespace?: string;
+  // 사본 작업 판정을 통과하고 네임스페이스가 ledgerCopyNamespace인 연결만 온다. 없으면 사본 작업을 받지 않는다.
+  readonly onLedgerCopy?: (connection: CertifiedLedgerCopyConnection) => void;
+  // 받을 사본 작업의 네임스페이스 하나(배포 값). onLedgerCopy와 짝이고 규칙은 frontDoorNamespace와 같다.
+  readonly ledgerCopyNamespace?: string;
   // 핸드셰이크 뒤 판정에서 버린 연결의 사유(기록용). 핸드셰이크 자체에서 끊긴 것은 tlsClientError로만 보인다.
   readonly onRejected?: (reason: ServerRejectReason) => void;
 }
@@ -59,6 +65,13 @@ export interface CertifiedFrontDoorConnection {
   readonly frontDoor: Extract<TlsDeploymentIdentity, { kind: "front_door" }>;
   readonly peerNotAfter: number;
   readonly peerCertificate: Uint8Array;
+}
+
+// 인증서가 증명한 장부 사본 작업과 그 연결. 연결은 사본 하나를 보내는 동안만 살아 있어 만료·재료 교체 뒤 다시 판정하지 않는다
+// (받는 쪽, ledger-copy-socket.ts의 전송 기한이 그 길이를 묶는다).
+export interface CertifiedLedgerCopyConnection {
+  readonly socket: tls.TLSSocket;
+  readonly ledgerCopy: Extract<TlsDeploymentIdentity, { kind: "ledger_copy" }>;
 }
 
 export type ServerRejectReason = PeerRejectReason | "no_material";
@@ -89,7 +102,9 @@ export interface TlsServer {
 }
 
 export async function startTlsServer(options: TlsServerOptions): Promise<TlsServer> {
-  const pair = frontDoorPairProblem(options.onFrontDoor !== undefined, options.frontDoorNamespace);
+  const pair =
+    frontDoorPairProblem(options.onFrontDoor !== undefined, options.frontDoorNamespace) ??
+    ledgerCopyPairProblem(options.onLedgerCopy !== undefined, options.ledgerCopyNamespace);
   if (pair !== null) throw new TypeError(pair);
   const first = prepareMaterial(options.material, "supervisor", options.now());
   if (!first.ok) throw new TlsMaterialError(first.reason);
@@ -145,6 +160,14 @@ class Server implements TlsServer {
       if (door.identity.kind !== "front_door") return this.refuse(socket, "identity_mismatch");
       if (door.identity.namespace !== this.options.frontDoorNamespace) return this.refuse(socket, "identity_mismatch");
       return onFrontDoor({ socket, frontDoor: door.identity, peerNotAfter: peer.facts!.notAfter, peerCertificate: leaf! });
+    }
+    const onLedgerCopy = this.options.onLedgerCopy;
+    if (onLedgerCopy !== undefined && claims(peer.facts?.uris, "ledger_copy")) {
+      const copy = checkPeer(peer, { role: "ledger_copy" }, now);
+      if (!copy.ok) return this.refuse(socket, copy.reason);
+      if (copy.identity.kind !== "ledger_copy") return this.refuse(socket, "identity_mismatch");
+      if (copy.identity.namespace !== this.options.ledgerCopyNamespace) return this.refuse(socket, "identity_mismatch");
+      return onLedgerCopy({ socket, ledgerCopy: copy.identity });
     }
     const verdict = checkPeer(peer, { role: "executor" }, now);
     if (!verdict.ok) return this.refuse(socket, verdict.reason);
@@ -217,9 +240,22 @@ export function frontDoorPairProblem(enabled: boolean, namespace: unknown): stri
   return null;
 }
 
+// 사본 작업 수신의 짝. 규칙은 frontDoorPairProblem과 같다. 진입점(main/supervisor.ts)도 환경 값을 이것으로 본다.
+export function ledgerCopyPairProblem(enabled: boolean, namespace: unknown): string | null {
+  if (!enabled) return namespace === undefined ? null : "ledgerCopyNamespace는 사본 작업 수신과 함께만 준다";
+  if (typeof namespace !== "string") return "사본 작업 수신에는 ledgerCopyNamespace가 있어야 한다";
+  const parsed = parseIdentityUri(`spiffe://olive.internal/ns/${namespace}/ledger-copy`);
+  if (parsed?.kind !== "ledger_copy" || parsed.namespace !== namespace) return "ledgerCopyNamespace는 네임스페이스 이름(RFC 1123 label)이다";
+  return null;
+}
+
 // URI SAN이 정확히 하나이고 현관 꼴인가. 갈래를 고르는 데만 쓴다: 이 주장은 판정 전이라 믿지 않고, 고른 갈래의 checkPeer가 모두 다시 본다.
 function claimsFrontDoor(uris: readonly string[] | undefined): boolean {
-  return uris !== undefined && uris.length === 1 && parseIdentityUri(uris[0]!)?.kind === "front_door";
+  return claims(uris, "front_door");
+}
+
+function claims(uris: readonly string[] | undefined, kind: TlsDeploymentIdentity["kind"]): boolean {
+  return uris !== undefined && uris.length === 1 && parseIdentityUri(uris[0]!)?.kind === kind;
 }
 
 function rawOf(cert: tls.PeerCertificate | object | null | undefined): Uint8Array | undefined {

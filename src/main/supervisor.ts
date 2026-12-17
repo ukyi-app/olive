@@ -27,7 +27,7 @@ import { frontDoorOriginOf } from "../supervisor/frontdoor/effects.ts";
 import { createFrontDoorKeys, FrontDoorKeyError, type FrontDoorKeyName } from "../supervisor/frontdoor/keys.ts";
 import { FRONT_DOOR_PEER } from "../supervisor/frontdoor/link.ts";
 import { TEST_FRONT_DOOR_ENVIRONMENT, testFrontDoorPorts, testOriginOf } from "../supervisor/frontdoor/test-double.ts";
-import { frontDoorPairProblem } from "../supervisor/transport/tls-server.ts";
+import { frontDoorPairProblem, ledgerCopyPairProblem } from "../supervisor/transport/tls-server.ts";
 import { accountFromEnv, accountRevisionFromEnv, assignmentFrom, type ProfileUse, profileRevisionsFromEnv } from "../supervisor/runtime/assign-policy.ts";
 import { testAssignPolicy } from "../supervisor/runtime/test-assign.ts";
 import { RENEW_MARGIN_MS } from "../supervisor/scheduler/lifecycle.ts";
@@ -74,6 +74,8 @@ export const SUPERVISOR_ENV = [
 // OLIVE_TEST_REPLY: 시험 고정 답(D-233, frontdoor/test-reply.ts). 값의 규칙은 OLIVE_TEST_JOBS와 같고, "on"은 OLIVE_ENVIRONMENT가 시험 클러스터
 // 이름과 글자까지 같고 실제 현관(OLIVE_LIVE_FRONTDOOR=on)이며 대역이 꺼졌을 때만 받는다. 그 밖의 on은 91이다. OLIVE_TEST_JOBS를 요구하거나
 // 켜지 않는다(관리 명령·시험 배정과 따로다). 운영 값에서 켠 것을 거절하는 차트 CI는 homelab의 일이다.
+// OLIVE_LEDGER_COPY_NAMESPACE: 장부 사본 작업(D-266)의 네임스페이스(배포 값). 사본 작업 신원 URI의 ns와 글자까지 대조한다(tls-server.ts의
+// ledgerCopyNamespace). 없거나 빈 값이면 사본 내주기를 열지 않는다(기본 꺼짐). 꼴이 틀리면 91이다.
 export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_ACCOUNT_NAME",
   "OLIVE_ACCOUNT_REVISION",
@@ -85,6 +87,7 @@ export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_FRONTDOOR_KEY_FILE",
   "OLIVE_V2_SIGNING_KEY_FILE",
   "OLIVE_TEST_REPLY",
+  "OLIVE_LEDGER_COPY_NAMESPACE",
 ] as const;
 
 // 파일 이름. 폴더는 환경이 주고 이름은 코드가 정한다. 장부 파일 이름은 장부 초기화 진입점과 함께 쓴다(ledger-path.ts).
@@ -203,6 +206,8 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
   const testReply = env.OLIVE_TEST_REPLY ?? "";
   if (testReply !== "" && testReply !== "on" && testReply !== "off") return invalid("OLIVE_TEST_REPLY");
   if (testReply === "on" && (registry.environment !== TEST_FRONT_DOOR_ENVIRONMENT || frontDoor !== "live" || testFrontDoor === "on")) return invalid("OLIVE_TEST_REPLY");
+  const ledgerCopyNamespace = env.OLIVE_LEDGER_COPY_NAMESPACE ?? "";
+  if (ledgerCopyNamespace !== "" && ledgerCopyPairProblem(true, ledgerCopyNamespace) !== null) return invalid("OLIVE_LEDGER_COPY_NAMESPACE");
   // 시험 배정 값(O-D)은 시험 작업 넣기와 같은 시험 값에서만 쓴다. 운영 값에서는 null이고 실행 계획 없음·요청 한도 0·사실 모름이다.
   const testAssign = testJobs === "on" ? testAssignPolicy() : null;
   const assignment = assignmentFrom(targets, profileRevisions.value, policyRevision);
@@ -259,6 +264,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       testJobs: testJobs === "on",
       testAssign: testAssign !== null,
       testReply: testReply === "on",
+      ...(ledgerCopyNamespace !== "" ? { ledgerCopyNamespace } : {}),
     },
     frontDoor,
     live,

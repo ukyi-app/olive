@@ -28,6 +28,8 @@ export interface TlsClientOptions {
   readonly supervisorUri: string;
   readonly material: RawTlsMaterial;
   readonly now: () => number;
+  // 자기 leaf를 판정할 역할. 없으면 실행기다. 장부 사본 작업(src/main/ledger-copy.ts)만 ledger_copy를 준다.
+  readonly role?: "executor" | "ledger_copy";
 }
 
 // 이 끝이 감독의 인증서를 확인한 연결.
@@ -72,7 +74,7 @@ export interface TlsClient {
 }
 
 export function createTlsClient(options: TlsClientOptions): TlsClient {
-  const first = prepareMaterial(options.material, "executor", options.now());
+  const first = prepareMaterial(options.material, options.role ?? "executor", options.now());
   if (!first.ok) throw new TlsMaterialError(first.reason);
   return new Client(options, first.material);
 }

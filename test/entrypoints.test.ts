@@ -329,6 +329,21 @@ test("entrypoints: 장부 초기화 진입점에서 닿는 코드에 듣는 API�
   expect(files.size).toBeGreaterThan(1);
 });
 
+// 장부 사본 작업(D-266)은 감독에 먼저 붙는 쪽이다. 듣는 곳이 없다.
+test("entrypoints: 장부 사본 작업 진입점에서 닿는 코드에 듣는 API가 없다", async () => {
+  const files = await reachable("src/main/ledger-copy.ts");
+  for (const [file, source] of files) expect(listening.test(source), relative(root, file)).toBe(false);
+  expect(files.size).toBeGreaterThan(1);
+});
+
+// 장부 사본 작업은 환경이 없으면 감독에 붙기 전에 settings(110)로 끝난다. 환경이 있을 때의 경우는 test/ledger-copy/copy.test.ts가 본다.
+test("entrypoints: ledger-copy는 환경이 없으면 첫 이름을 한 줄 찍고 110으로 끝난다", () => {
+  const result = run("src/main/ledger-copy.ts");
+  expect(result.exitCode).toBe(110);
+  expect(result.stdout.toString()).toBe("");
+  expect(result.stderr.toString()).toBe(`olive ledger-copy ${pkg.version}: 환경 OLIVE_SUPERVISOR_ADDR이(가) 없다\n`);
+});
+
 // 결과 폴더 준비는 init 컨테이너에서 한 번 돌고 끝나는 명령이다. 듣는 곳이 없다.
 test("entrypoints: 결과 폴더 준비 진입점에서 닿는 코드에 듣는 API가 없다", async () => {
   const files = await reachable("src/main/result-dir-init.ts");
@@ -336,9 +351,9 @@ test("entrypoints: 결과 폴더 준비 진입점에서 닿는 코드에 듣는 
   expect(files.size).toBe(1);
 });
 
-// 환경을 읽는 곳은 여섯 진입점뿐이다(장부 초기화와 결과 폴더 준비는 감독과 같은 이름 하나씩만 읽는다). 조립(src/executor/runtime.ts, src/supervisor/runtime/boot.ts)과 핵심(src/executor/, src/agent/,
+// 환경을 읽는 곳은 일곱 진입점뿐이다(장부 초기화와 결과 폴더 준비는 감독과 같은 이름 하나씩만 읽는다). 조립(src/executor/runtime.ts, src/supervisor/runtime/boot.ts)과 핵심(src/executor/, src/agent/,
 // src/supervisor/)은 값으로만 받는다.
-test("entrypoints: src/에서 환경을 읽는 파일은 src/main/executor.ts·src/main/ledger-init.ts·src/main/result-dir-init.ts·src/main/role-agent.ts·src/main/session-executor.ts·src/main/supervisor.ts 여섯뿐이다", async () => {
+test("entrypoints: src/에서 환경을 읽는 파일은 src/main/executor.ts·src/main/ledger-copy.ts·src/main/ledger-init.ts·src/main/result-dir-init.ts·src/main/role-agent.ts·src/main/session-executor.ts·src/main/supervisor.ts 일곱뿐이다", async () => {
   const readsEnv = /\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/;
   // 대조군: 세 꼴을 모두 잡고, 주석 줄은 빼고 본다(아래 필터).
   expect(["process.env.PORT", "Bun.env.PORT", "import.meta.env.PORT"].every((sample) => readsEnv.test(sample))).toBe(true);
@@ -352,6 +367,7 @@ test("entrypoints: src/에서 환경을 읽는 파일은 src/main/executor.ts·s
   }
   expect(found).toEqual([
     "src/main/executor.ts",
+    "src/main/ledger-copy.ts",
     "src/main/ledger-init.ts",
     "src/main/result-dir-init.ts",
     "src/main/role-agent.ts",
