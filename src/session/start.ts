@@ -42,8 +42,17 @@ export type BodyFailure =
   // 상대가 값을 다 받기 전에 닫았다.
   | "peer_closed";
 export type BodyLaunch = { readonly kind: "started" } | { readonly kind: "failed"; readonly reason: BodyFailure };
+// 입력 한 건을 넣은 결과(src/session/input.ts가 부른다). refused는 넣지 않은 것이 확실하고, unconfirmed는 넣었는지 모른다.
+// 이름은 로그에만 남기고 값(원문)을 싣지 않는다.
+export type InsertOutcome =
+  | { readonly kind: "inserted" }
+  // not_idle: 본체가 idle이 아니다. blocked: 본체가 막혔다(로그인·승인·질문). unavailable: 띄운 본체가 없거나 hc가 넣지 않고 끝났다.
+  | { readonly kind: "refused"; readonly reason: "not_idle" | "blocked" | "unavailable" }
+  | { readonly kind: "unconfirmed"; readonly reason: "no_answer" | "bad_answer" | "hc_error" | "aborted" };
 export interface BodyPort {
   launch(input: { readonly runId: string; readonly credential: Uint8Array; readonly signal: AbortSignal }): Promise<BodyLaunch>;
+  // started인 본체에 글 한 건을 넣는다. 없으면 세션 입력을 받지 않는다(runtime.ts).
+  insert?(input: { readonly text: string; readonly signal: AbortSignal }): Promise<InsertOutcome>;
   // 띄운 것을 끝낸다. 실행기가 멈출 때 부른다(runtime.ts).
   stop?(): Promise<void>;
 }

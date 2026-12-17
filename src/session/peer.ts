@@ -9,6 +9,8 @@
 // - session_start: 본체 포트(options.start)가 있으면 SessionStarter(src/session/start.ts)가 처리한다. 없으면 기록 한 줄만 남긴다.
 //   인사의 runs는 지금 세대에 접수하고 정지를 받지 않은 실행이다(본체가 떴으면 running, 그 전이면 preparing).
 // - 다른 지시는 기록 한 줄만 남기고 처리하지 않는다(run_renew·status_query는 뒤 조각).
+// - 세션 입출력 판(olive-control/v3)의 봉투는 link를 거치지 않고 src/session/input.ts가 받는다(runtime.ts가 가른다). 그 영수증
+//   receipt_input도 저장소의 같은 outbox에 있고, 여기서 그 판의 봉투로 봉해 같은 자리(emit)로 싣는다.
 // - 정지 세대를 올리는 지시(비상 정지의 session_stop)를 받으면 세대를 먼저 적는다. 그 세대를 적지 못하면 그 연결을 닫되 정지는 계속 처리한다.
 import { randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import {
@@ -22,6 +24,7 @@ import {
   type Verified,
   type VerifyContext,
 } from "../contract/v1/index.ts";
+import { type Bodies as IoBodies, sealSessionEnvelope } from "../contract/session-io/index.ts";
 import type { LinkPeer } from "../executor/link.ts";
 import type { Outlet } from "../executor/worker.ts";
 import { SessionStarter, type SessionStarterOptions } from "./start.ts";
@@ -232,7 +235,34 @@ export class SessionPeer implements LinkPeer {
     if (epoch === null || this.outlet.epoch() === epoch) this.outlet.send(envelope);
   }
 
+  // 저장소에 적은 사건 하나를 싣는다(input.ts의 영수증). epoch는 emit과 같다.
+  deliver(event: SessionEvent, epoch: number | null): void {
+    this.emit(this.sealEvent(event), epoch);
+  }
+
+  // 지금 맞춘 연결의 번호(없으면 null).
+  epoch(): number | null {
+    return this.outlet.epoch();
+  }
+
+  // 판이 다른 봉투도 모양은 같다(머리·서명·본문). 연결은 판과 무관하게 봉투를 정규 직렬화해 싣는다.
   private sealEvent(event: SessionEvent): Envelope {
+    if (event.action === "receipt_input") {
+      return sealSessionEnvelope(
+        {
+          sender: this.name,
+          recipient: "supervisor",
+          action: "receipt_input",
+          request_id: randomUUID(),
+          stop_generation: this.options.store.base.stopGeneration() ?? 0,
+          run_generation: event.run_generation,
+          issued_at: this.options.now(),
+          nonce: randomBytes(16).toString("hex"),
+          body: event.body as unknown as IoBodies["receipt_input"],
+        },
+        this.options.signingKey,
+      ) as unknown as Envelope;
+    }
     return this.seal(event.action, event.body as Bodies[typeof event.action], event.run_generation);
   }
 

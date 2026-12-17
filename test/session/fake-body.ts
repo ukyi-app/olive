@@ -7,6 +7,8 @@
 //   serve가 끝나면 파이프가 닫혀 중계 프로그램은 표준 입력의 끝을 보고 끝난다.
 // - run --bg --name body -- <argv...>: core 소켓이 없으면 5, 있으면 run.json을 쓰고 0으로 끝난다. serve는 0.2초 뒤 그 프로그램을 띄운다.
 // - get body --json: state.json을 찍는다. 없으면 1이다.
+// - connect: 표준 입력의 첫 줄(JSON-RPC 요청)을 읽어 방법·터미널·if·칸 이름과 글의 SHA-256만 sends.log에 남기고(글은 남기지 않는다),
+//   send-answer.json이 있으면 그 줄을, 없으면 result 한 줄을 답한다. 받은 글을 터미널에 넣지는 않는다.
 // 명령마다 argv를 calls.log에 한 줄 JSON으로 남긴다.
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -60,6 +62,14 @@ if (cmd === "serve") {
   if (rest[0] !== "--bg" || rest[1] !== "--name" || rest[2] !== "body" || rest[3] !== "--") process.exit(2);
   writeFileSync(dir + "/run.tmp", JSON.stringify(rest.slice(4)));
   renameSync(dir + "/run.tmp", dir + "/run.json");
+} else if (cmd === "connect") {
+  if (rest.length !== 0) process.exit(2);
+  const { createHash } = await import("node:crypto");
+  const request = JSON.parse((await new Response(Bun.stdin.stream()).text()).split("\\n")[0]);
+  const params = request.params ?? {};
+  appendFileSync(dir + "/sends.log", JSON.stringify({ method: request.method, id: request.id, terminal: params.terminal, if: params.if, keys: Object.keys(params).sort(), sha: createHash("sha256").update(String(params.text)).digest("hex") }) + "\\n");
+  const answer = existsSync(dir + "/send-answer.json") ? readFileSync(dir + "/send-answer.json", "utf8") : JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { turn: 1, status: "idle", started: true } });
+  process.stdout.write(answer.trim() + "\\n");
 } else if (cmd === "get") {
   if (rest.join(" ") !== "body --json" || !existsSync(dir + "/state.json")) process.exit(1);
   process.stdout.write(readFileSync(dir + "/state.json"));
@@ -148,6 +158,8 @@ export function fakeHcFiles(home: string) {
       return pid === null ? null : Number(pid);
     },
     screen: () => read("screen.log") ?? "",
+    sends: () => (read("sends.log") ?? "").split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as Record<string, unknown>),
+    answer: (line: string) => writeFileSync(join(dir, "send-answer.json"), line),
   };
 }
 
