@@ -225,6 +225,9 @@ test("본체 init: Claude가 스스로 끝나면 108이다", async () => {
   const relay = relayServer(at.relayPath);
   const { settings, logs } = options(at);
   expect(await runBodyInit(settings)).toBe(BODY_EXIT.main_exited);
+  // 본체 init이 중계 소켓에 쓴 바이트를 시험의 중계 서버가 읽는 것은 같은 이벤트 루프의 다음 차례다. 본체 init이 돌아온 그 순간에는
+  // 아직 화면에 없을 수 있으므로 도착을 기다린다. 본체 init이 마지막 화면을 버리면 여기서 시간이 다 된다.
+  await until(() => factsIn(relay.screen) !== null, 5_000);
   expect(factsIn(relay.screen)?.sha).toBe(sha256(SECRET));
   expect(logs.some((line) => line.startsWith("Claude가 스스로 끝났다(code 5"))).toBe(true);
 });
