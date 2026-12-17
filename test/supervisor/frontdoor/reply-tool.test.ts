@@ -259,3 +259,60 @@ test("follow의 처음 걸음(첫 호출이 장부 모름): 세션이 바뀌었�
     expect({ name, sends: w.replySends() }).toEqual({ name, sends: name === "그대로" ? 1 : 0 });
   }
 });
+
+// follow의 처음 걸음에서 다시 거치는 admit의 두 갈래(reply-tool.ts의 fresh): 세션 포트가 모르면 끝내지 않고 기다렸다가 다시 보고,
+// 다시 읽은 문맥이 첫 요청의 입력·호출 ID가 아니면 감독 쪽 결함이라 새로 등록하지 않고 끝낸다.
+test("follow의 처음 걸음: 세션 포트 모름은 halt가 아니라 기다림(다시 봄)이고, 다시 읽은 문맥이 요청과 다르면 context_invalid로 끝난다", async () => {
+  // 모름 → 기다림: 첫 쉼 뒤 포트가 돌아오면 같은 호출로 낸다.
+  const w = await world();
+  w.fail.once = true;
+  const first = await w.tool.call({}, { text: "답" });
+  expect(first.outcome).toEqual({ kind: "unknown", stage: "ledger" });
+  let liveAnswers = 0;
+  const unknownOnce = { on: true };
+  const steps: string[] = [];
+  const tool = createRequestReply({
+    session: {
+      context: () => ({ known: true, value: w.ctx }),
+      liveSession: () => {
+        liveAnswers += 1;
+        if (unknownOnce.on) {
+          unknownOnce.on = false;
+          return { known: false };
+        }
+        return { known: true, value: SESSION };
+      },
+      processingInput: () => ({ known: true, value: w.ctx.inputJobId }),
+    },
+    stop: () => ({ known: true, stopped: false }),
+    replies: { ledger: w.ledger, gate: { intakeOpen: () => true, stopGeneration: () => 0 }, current: () => undefined, now: () => NOW, random: { bytes: (n) => new Uint8Array(randomBytes(n)) }, backend: makeBackendFor() },
+  });
+  const end = await tool.follow(first, { pause: async (_step, round) => round <= 3, observe: (note) => void (note.kind === "step" && steps.push(`${note.step}:${note.outcome}:${note.reason}`)) });
+  // 첫 걸음은 unknown(장부) → wait. 다시 본 admit이 세션 모름이면 unknown(session) → wait(halt가 아님). 그다음 admit이 지나 내부 연산으로 간다.
+  expect(steps.slice(0, 2)).toEqual(["wait:unknown:ledger", "wait:unknown:session"]);
+  expect(liveAnswers).toBeGreaterThanOrEqual(2);
+  expect(end).not.toMatchObject({ kind: "halted" });
+
+  // 문맥 바뀜 → context_invalid: 다시 읽은 문맥의 입력이나 호출 ID가 첫 요청과 다르면 끝낸다.
+  for (const change of [(c: ReplyCallContext) => ({ ...c, inputJobId: id() }), (c: ReplyCallContext) => ({ ...c, callId: id() })]) {
+    const v = await world();
+    v.fail.once = true;
+    const once = await v.tool.call({}, { text: "답" });
+    expect(once.outcome).toEqual({ kind: "unknown", stage: "ledger" });
+    const changed = change(v.ctx);
+    v.live.input = changed.inputJobId;
+    const moved = createRequestReply({
+      session: { context: () => ({ known: true, value: changed }), liveSession: () => ({ known: true, value: SESSION }), processingInput: () => ({ known: true, value: changed.inputJobId }) },
+      stop: () => ({ known: true, stopped: false }),
+      replies: { ledger: v.ledger, gate: { intakeOpen: () => true, stopGeneration: () => 0 }, current: () => undefined, now: () => NOW, random: { bytes: (n) => new Uint8Array(randomBytes(n)) }, backend: makeBackendFor() },
+    });
+    expect(await moved.follow(once, { pause: async (_step, round) => round <= 3 })).toEqual({ kind: "halted", reason: "context_invalid" });
+    expect(v.replySends()).toBe(0);
+  }
+});
+
+function makeBackendFor() {
+  const made = createFileResultBackend({ dir: tempDir(), maxRecordBytes: 64 * 1024 });
+  if (made.status !== "ok") throw new Error("backend");
+  return made.backend;
+}
