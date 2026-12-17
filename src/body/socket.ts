@@ -5,7 +5,8 @@
 // 함정:
 // - 받은 조각(chunk)은 복사한 뒤 0으로 채운다. 자격 값은 부른 쪽이 쓴 뒤 0으로 채운다.
 // - 자격 값의 상한은 감독 값 틀의 상한(CREDENTIAL_MAX_BYTES)과 같다. 넘으면 받은 것을 버리고 연결을 닫는다.
-// - Bun의 socket.write는 다 쓰지 못하면 쓴 만큼만 돌려준다. 중계는 남은 바이트를 줄에 두고 drain에서 이어 쓴다.
+// - Bun의 socket.write는 다 쓰지 못하면 쓴 만큼만 돌려준다. 중계는 남은 바이트를 줄에 두고 drain에서 이어 쓴다. 그 줄은 이 프로세스의
+//   메모리에만 있어 닫으면 사라진다. 끝낼 때는 close 대신 finish로 상한 안에서 줄을 비운 뒤 닫는다.
 import { type PeerCredentials, type PeerOf, peerOfSocket } from "../session/credential-socket.ts";
 import { RELAY_PENDING_MAX } from "../session/relay-layout.ts";
 import { decodeToolReply, TOOL_REPLY_MAX_BYTES, ToolFrameReader, type ToolReply } from "../session/tool-wire.ts";
@@ -27,9 +28,16 @@ export type CredentialReceipt =
   // 다 받기 전에 연결 오류가 났다.
   | { readonly kind: "broken" };
 
+// finish의 끝: 줄을 다 쓰고 닫았다(flushed), 상한이 지나 남은 바이트를 버리고 닫았다(lapsed), 그 전에 이미 닫혀 있었거나 쓰는 중에
+// 연결이 끊겼다(closed).
+export type RelayFinish = "flushed" | "lapsed" | "closed";
+
 export interface Relay {
   write(bytes: Uint8Array): void;
+  // 줄에 남은 바이트를 버리고 바로 닫는다.
   close(): void;
+  // 줄에 남은 바이트를 limitMs 안에서 마저 쓴 뒤 닫는다. 상한이 지나면 남은 바이트를 버리고 닫는다.
+  finish(limitMs: number, setTimer: (ms: number, fire: () => void) => () => void): Promise<RelayFinish>;
 }
 
 export type RelayAttach =
@@ -142,6 +150,8 @@ export function attachRelay(path: string, uid: number, handlers: { onData(bytes:
     let pending: Uint8Array[] = [];
     let pendingBytes = 0;
     let closed = false;
+    // finish가 기다리는 동안만 있다.
+    let settleFinish: ((result: RelayFinish) => void) | null = null;
     const close = () => {
       if (closed) return;
       closed = true;
@@ -150,6 +160,7 @@ export function attachRelay(path: string, uid: number, handlers: { onData(bytes:
       if (live !== null) end(live);
       live = null;
       handlers.onClose();
+      settleFinish?.("closed");
     };
     const flush = () => {
       while (live !== null && pending.length > 0) {
@@ -168,6 +179,7 @@ export function attachRelay(path: string, uid: number, handlers: { onData(bytes:
         }
         pending.shift();
       }
+      if (pending.length === 0) settleFinish?.("flushed");
     };
     // 중계에 아직 쓰지 못한 바이트가 RELAY_PENDING_MAX를 넘으면 중계를 닫는다(Claude는 살려 둔다).
     const relay: Relay = {
@@ -179,6 +191,20 @@ export function attachRelay(path: string, uid: number, handlers: { onData(bytes:
         flush();
       },
       close,
+      finish: (limitMs, setTimer) => {
+        if (closed) return Promise.resolve<RelayFinish>("closed");
+        return new Promise<RelayFinish>((resolve) => {
+          let cancel: () => void = () => {};
+          settleFinish = (result) => {
+            settleFinish = null;
+            cancel();
+            close();
+            resolve(result);
+          };
+          cancel = setTimer(limitMs, () => settleFinish?.("lapsed"));
+          flush();
+        });
+      },
     };
     Bun.connect<undefined>({
       unix: path,

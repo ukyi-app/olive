@@ -91,10 +91,11 @@ function dlopenSymbols(source: string): string[] | null {
 
 // keepalive-ffi.ts는 감독·실행기 연결의 keepalive 간격·횟수·TCP_USER_TIMEOUT을 넣고 되읽고, 넣기 전에 fd의 양 끝 주소를 읽는다(src/transport/keepalive.ts).
 // session/credential-socket.ts는 세션 실행기의 자격 소켓에 붙은 상대의 uid를 SO_PEERCRED로 읽는다(J7).
-test("정적: bun:ffi는 dumpable.ts(prctl 하나), transport/keepalive-ffi.ts(getpeername·getsockname·getsockopt·setsockopt 넷), session/credential-socket.ts(getsockopt 하나) 세 곳에서만 libc를 연다", async () => {
+// body/reap.ts는 본체 init이 PID 1일 때 물려받은 고아 좀비를 pid를 지정해 거둔다.
+test("정적: bun:ffi는 dumpable.ts(prctl 하나), transport/keepalive-ffi.ts(getpeername·getsockname·getsockopt·setsockopt 넷), session/credential-socket.ts(getsockopt 하나), body/reap.ts(waitpid 하나) 네 곳에서만 libc를 연다", async () => {
   const users: string[] = [];
   for (const file of await list("src/**/*.ts")) if (/bun:ffi/.test(await code(file))) users.push(file);
-  expect(users).toEqual(["src/agent/dumpable.ts", "src/session/credential-socket.ts", "src/transport/keepalive-ffi.ts"]);
+  expect(users).toEqual(["src/agent/dumpable.ts", "src/body/reap.ts", "src/session/credential-socket.ts", "src/transport/keepalive-ffi.ts"]);
   const opened = async (file: string) => {
     const source = await code(file);
     return { dlopen: dlopenUses(source).length, libc: [...source.matchAll(/\bdlopen\s*\(\s*"libc\.so\.6"\s*,\s*\{/g)].length, symbols: dlopenSymbols(source) };
@@ -102,4 +103,5 @@ test("정적: bun:ffi는 dumpable.ts(prctl 하나), transport/keepalive-ffi.ts(g
   expect(await opened("src/agent/dumpable.ts")).toEqual({ dlopen: 1, libc: 1, symbols: ["prctl"] });
   expect(await opened("src/transport/keepalive-ffi.ts")).toEqual({ dlopen: 1, libc: 1, symbols: ["getpeername", "getsockname", "getsockopt", "setsockopt"] });
   expect(await opened("src/session/credential-socket.ts")).toEqual({ dlopen: 1, libc: 1, symbols: ["getsockopt"] });
+  expect(await opened("src/body/reap.ts")).toEqual({ dlopen: 1, libc: 1, symbols: ["waitpid"] });
 });
