@@ -138,14 +138,14 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 | `candidate` | 부르는 쪽 | 배정 후보 표시(권한 아님). 끊김 박자의 기억에 더하는 것은 `dispatch/link-loss.md`의 조건 |
 | `withdrawn` | 부르는 쪽 | 그 연결의 주체가 후보에서 빠짐 |
 | `forward` | 부르는 쪽 | `dispatch/receipts.ts`의 `handleForward` |
-| `session_io` | 부르는 쪽 | 인사 뒤 세션 실행기 연결의 세션 입출력 판 봉투(`receipt_input`·`tool_call`). 조립이 `receipt_input`을 `dispatch/session-input.ts`의 `onReceipt`로 넘기고 `tool_call`은 기록만 한다(`runtime/boot.md` "세션 입출력 받기·보내기") |
+| `session_io` | 부르는 쪽 | 인사 뒤 세션 실행기 연결의 세션 입출력 판 봉투(`receipt_input`·`tool_call`). 조립이 `receipt_input`을 `dispatch/session-input.ts`의 `onReceipt`로, `tool_call`을 `dispatch/tool-calls.ts`의 `onCall`로 넘긴다(`runtime/boot.md` "세션 입출력 받기·보내기") |
 
 서버가 판단에 넣는 사건: 인증된 연결마다 `open`, 봉투마다 `check` → `envelope`, 답의 로컬 쓰기가 끝난 뒤 `reply_sent`, `tick()`과 늦은 답마다 `tick`, 닫힘마다(`closeConnection` 포함) `closed`, `applyRegistry`마다 `registry`.
 
 ## 세션 대상 연결
 
 - **값 틀을 받는 디코더는 세션 대상 연결에만 둔다.** `sessionTargets`에 든 배포 대상의 TLS 신원으로 맺은 연결은 `createSessionFrameDecoder({ credential: false })`(봉투와 값 틀 0x02)를, 그 밖의 연결은 봉투만 받는 디코더를 쓴다. 등록표는 세션 대상에 세션 실행기 행만 받으므로(`registry.ts`, `session` 자리와 작업자 역할을 한 대상에 섞지 않는다) 세션 대상 연결의 주체는 세션 실행기뿐이다. 작업자 연결은 지금처럼 값 틀의 첫 바이트에서 `frame`으로 닫힌다. 자격 틀은 감독 → 실행기로만 가므로 어느 연결에서도 받지 않는다.
-- **받은 값 틀은 판단에 넘기지 않고 바로 0으로 채워 버린다**(기록 `value_dropped`, 식별자·지문·값 없음). 감독이 값 틀을 받는 동작은 `tool_call`뿐이고 그 처리기가 없다. 계약도 짝 없는 값 틀은 0으로 채워 버리라고 한다(`src/contract/session-io.md` "구현이 지킬 것"). 연결은 닫지 않는다. `tool_call` 처리기를 넣는 조각은 값 틀을 받은 차례대로 메타와 짝지어야 한다(지금은 봉투가 검증을 기다리는 동안 값 틀을 먼저 버린다).
+- **받은 값 틀은 판단에 넘기지 않는다.** 값 틀 받는 쪽(`values`)이 있으면 값 틀을 봉투와 같은 줄에 받은 차례대로 세우고, 그 앞 봉투의 판단과 전달(`deliver`)이 끝난 뒤 받는 쪽에 넘긴다. 봉투가 검증을 기다리는 동안 뒤에 온 값 틀이 먼저 넘어가지 않으므로, 받는 쪽은 메타(`session_io`)를 먼저 받고 값을 뒤에 받는다(짝짓기는 받는 쪽, `dispatch/tool-calls.md`). 넘긴 값 바이트는 받는 쪽이 0으로 채우고, 받는 쪽이 던지면 서버가 채운다. 닫힌 연결의 줄에 남은 값도 서버가 채운다. 받는 쪽이 없으면 바로 0으로 채워 버린다(기록 `value_dropped`, 식별자·지문·값 없음). 계약도 짝 없는 값 틀은 0으로 채워 버리라고 한다(`src/contract/session-io.md` "구현이 지킬 것"). 어느 쪽이든 연결은 닫지 않는다.
 - **봉투의 판 고르기는 연결 판단의 일이다.** 머리 `contract`가 세션 입출력 판이면 `connections.ts`가 인사 뒤 세션 실행기 연결에서만 검증해 `session_io`를 낸다. 작업자 연결은 `rejected`(`wrong_direction`), 인사 전은 `out_of_order`로 닫고 둘 다 서명·nonce에 닿지 않는다.
 
 ## 정한 것

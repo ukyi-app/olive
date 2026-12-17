@@ -28,13 +28,14 @@
 //   withdrawn 하나로 알므로, 다른 길로 닫으면 옛 연결의 답·값이 지금 연결의 것으로 남는다.
 //
 // - 세션 대상(sessionTargets)의 TLS 신원으로 맺은 연결만 값 틀(0x02)을 받는 세션 틀 디코더를 쓰고(자격 틀은 받지 않는다), 받은 값 틀은
-//   판단에 넘기지 않고 그 자리에서 0으로 채워 버린다(value_dropped). 감독이 값 틀을 받는 동작은 tool_call뿐이고 그 처리기가 없다.
-//   그 밖의 연결은 봉투만 받는 디코더 그대로라 값 틀의 첫 바이트에서 frame으로 닫힌다.
+//   판단에 넘기지 않는다. 받는 쪽(values)이 있으면 봉투와 같은 줄에 받은 차례대로 세워, 앞 봉투의 판단과 전달이 끝난 뒤 넘긴다(메타 → 값
+//   짝짓기는 받는 쪽의 일). 없으면 그 자리에서 0으로 채워 버린다(value_dropped). 그 밖의 연결은 봉투만 받는 디코더 그대로라 값 틀의 첫
+//   바이트에서 frame으로 닫힌다.
 //
 // 타이머를 두지 않는다. 시간이 흘러 생기는 판단(답·hello의 기한, 복원기가 바뀜)은 부르는 쪽이 tick()을 불러야 일어난다.
 import type * as tls from "node:tls";
 import type { NonceStore } from "../../contract/v1/index.ts";
-import { createFrameDecoder, createSessionFrameDecoder, encodeFrame, type SessionFrameRejectReason } from "../../transport/framing.ts";
+import { createFrameDecoder, createSessionFrameDecoder, type DecodedValue, encodeFrame, type SessionFrameRejectReason } from "../../transport/framing.ts";
 import { enableKeepAlive } from "../../transport/keepalive.ts";
 import { issuedByTrust, type MaterialRejectReason, type RawTlsMaterial, TlsMaterialError } from "../../transport/tls-policy.ts";
 import {
@@ -94,6 +95,9 @@ export interface ConnectionServerOptions {
   // 세션 실행기를 받는 배포 대상(등록표 설정의 targets 가운데 session 자리를 가진 것). 이 대상의 TLS 신원으로 맺은 연결만 세션 틀 디코더를 쓴다.
   // 없으면 모든 연결이 봉투만 받는다. 시작할 때 한 번 읽는다.
   readonly sessionTargets?: readonly string[];
+  // 세션 대상 연결의 값 틀을 받는 쪽. 받은 차례대로, 그 앞에 받은 봉투의 판단과 전달(deliver)이 끝난 뒤 부른다. 넘긴 값 바이트는 받는 쪽이
+  // 쓰고 0으로 채운다(던지면 이 서버가 채운다). 없으면 받는 즉시 0으로 채워 버린다(value_dropped). 닫힌 연결의 줄에 남은 값은 이 서버가 채운다.
+  readonly values?: (connection: number, value: DecodedValue) => void;
   // 받을 현관의 네임스페이스(tls-server.ts의 frontDoorNamespace). frontDoor와 짝이다: 둘 중 하나만 있거나 꼴이 틀리면 시작하지 않는다(bad_settings).
   readonly frontDoorNamespace?: string;
 }
@@ -202,7 +206,7 @@ export type ServerNote =
   // TLS 판정을 통과한 연결에 keepalive를 켜거나 그 값을 넣고 되읽지 못해 판단에 열지 않고 닫았다.
   | { readonly kind: "keepalive_failed" }
   | { readonly kind: "closed"; readonly connection: number; readonly cause: LinkCloseCause; readonly frame?: SessionFrameRejectReason }
-  // 세션 대상 연결에서 받은 값 틀을 0으로 채워 버렸다(받는 처리기가 없다). 식별자·지문·값은 싣지 않는다.
+  // 세션 대상 연결에서 받은 값 틀을 0으로 채워 버렸다(값 틀 받는 쪽 values가 없다). 식별자·지문·값은 싣지 않는다.
   | { readonly kind: "value_dropped"; readonly connection: number }
   // 판단이 낸 답을 기한이 지나 싣지 않았다.
   | { readonly kind: "reply_not_sent"; readonly connection: number; readonly deadline: number; readonly at: number }
@@ -307,9 +311,15 @@ interface Frame {
   readonly index: number;
 }
 
-// 연결 하나의 바이트 틀 디코더. 봉투만 내고, 값 틀을 받는 디코더면 받은 값의 수를 dropped로 낸다(값은 이미 0으로 채웠다).
+// 줄에 서는 값 틀. 봉투(Frame)와 받은 차례를 지키려고 같은 줄에 선다.
+interface QueuedValue {
+  readonly kind: "value";
+  readonly value: DecodedValue;
+}
+
+// 연결 하나의 바이트 틀 디코더. 봉투와 (값 틀을 받는 디코더면) 값 틀을 받은 차례대로 낸다.
 interface LinkDecoder {
-  push(chunk: Uint8Array): { readonly envelopes: readonly unknown[]; readonly dropped: number; readonly rejected: SessionFrameRejectReason | null };
+  push(chunk: Uint8Array): { readonly items: readonly ({ readonly kind: "envelope"; readonly value: unknown } | QueuedValue)[]; readonly rejected: SessionFrameRejectReason | null };
 }
 
 function envelopeDecoder(): LinkDecoder {
@@ -317,7 +327,7 @@ function envelopeDecoder(): LinkDecoder {
   return {
     push(chunk) {
       const step = decoder.push(chunk);
-      return { envelopes: step.envelopes.map((envelope) => envelope.value), dropped: 0, rejected: step.rejected };
+      return { items: step.envelopes.map((envelope) => ({ kind: "envelope" as const, value: envelope.value })), rejected: step.rejected };
     },
   };
 }
@@ -328,17 +338,14 @@ function sessionDecoder(): LinkDecoder {
   return {
     push(chunk) {
       const step = decoder.push(chunk);
-      const envelopes: unknown[] = [];
-      let dropped = 0;
+      const items: ({ readonly kind: "envelope"; readonly value: unknown } | QueuedValue)[] = [];
       for (const frame of step.frames) {
-        if (frame.kind === "envelope") envelopes.push(frame.envelope.value);
-        else {
-          // 값 틀(그리고 받지 않게 만든 자격 틀이 나와도)은 판단에 넘기지 않고 바로 0으로 채운다.
-          (frame.kind === "value" ? frame.value.value : frame.credential.value).fill(0);
-          dropped += 1;
-        }
+        if (frame.kind === "envelope") items.push({ kind: "envelope", value: frame.envelope.value });
+        else if (frame.kind === "value") items.push({ kind: "value", value: frame.value });
+        // 받지 않게 만든 자격 틀이 나와도 판단에 넘기지 않고 바로 0으로 채운다.
+        else frame.credential.value.fill(0);
       }
-      return { envelopes, dropped, rejected: step.rejected };
+      return { items, rejected: step.rejected };
     },
   };
 }
@@ -347,7 +354,7 @@ interface Link {
   readonly id: number;
   readonly socket: tls.TLSSocket;
   readonly decoder: LinkDecoder;
-  readonly queue: Frame[];
+  readonly queue: (Frame | QueuedValue)[];
   received: number;
   // 답을 소켓에 넘긴 때까지 받은 봉투의 수. 차례가 이보다 작은 봉투는 답을 넘기기 전에 받은 것이다. 넘기기 전이면 null.
   replyMark: number | null;
@@ -477,8 +484,14 @@ class Server implements ConnectionServer {
     // 만료 정각 이후에 온 바이트는 틀로 자르지 않는다(판단에도 nonce에도 닿지 않는다). 그 전에 받아 줄에 선 봉투는 받은 시각이 기간 안이다.
     if (!(at < link.peerNotAfter)) return this.closeLink(link, "peer_expired");
     const step = link.decoder.push(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
-    for (const value of step.envelopes) link.queue.push({ value, at, index: link.received++ });
-    for (let i = 0; i < step.dropped; i += 1) this.note({ kind: "value_dropped", connection: link.id });
+    for (const item of step.items) {
+      if (item.kind === "envelope") link.queue.push({ value: item.value, at, index: link.received++ });
+      else if (this.options.values !== undefined) link.queue.push(item);
+      else {
+        item.value.value.fill(0);
+        this.note({ kind: "value_dropped", connection: link.id });
+      }
+    }
     // 틀이 어긋난 연결은 닫는다. 같은 조각에서 앞서 자른 봉투도 판단에 넘기지 않는다(닫힌 연결의 봉투는 판단이 쓰지 않는다).
     if (step.rejected !== null) return this.closeLink(link, "frame", step.rejected);
     void this.pump(link);
@@ -492,6 +505,10 @@ class Server implements ConnectionServer {
     try {
       while (!link.dead && link.writing === null && link.queue.length > 0) {
         const frame = link.queue.shift()!;
+        if ("kind" in frame) {
+          this.handValue(link, frame.value);
+          continue;
+        }
         if (link.replyMark !== null && frame.index < link.replyMark) return this.closeLink(link, "before_reply");
         let checked: Checked;
         try {
@@ -514,6 +531,15 @@ class Server implements ConnectionServer {
       }
     } finally {
       link.busy = false;
+    }
+  }
+
+  // 줄에서 꺼낸 값 틀을 받는 쪽에 넘긴다. 받는 쪽이 던지면 그 값을 여기서 0으로 채운다(연결은 그대로).
+  private handValue(link: Link, value: DecodedValue): void {
+    try {
+      this.options.values!(link.id, value);
+    } catch {
+      value.value.fill(0);
     }
   }
 
@@ -658,6 +684,7 @@ class Server implements ConnectionServer {
   private closeLink(link: Link, cause: LinkCloseCause, frame?: SessionFrameRejectReason): void {
     if (link.dead) return;
     link.dead = true;
+    for (const item of link.queue) if ("kind" in item) item.value.value.fill(0);
     link.queue.length = 0;
     this.links.delete(link.id);
     const unsettled = [...link.sends].filter((send) => claim(link, send));
