@@ -1,5 +1,6 @@
-// 제어가 다시 뜬 뒤 접수만 된 세션 실행(src/session/start.ts의 recover, 조립은 src/session/runtime.ts)을 실제 파일 저장소로 본다.
+// 제어가 다시 뜬 뒤 접수만 됐거나 시작된 세션 실행(src/session/start.ts의 recover, 조립은 src/session/runtime.ts)을 실제 파일 저장소로 본다.
 // 기대값의 근거: 작업 계약 (다)와 설계 2.6·D-52(띄우지 못하면 report_session_broken(main_exited)을 내고 감독의 session_stop을 기다린다),
+// 설계 2.6의 중계 끊김(제어가 다시 뜨면 core와 중계 터미널이 앞 프로세스와 함께 끝나 시작된 실행은 relay_lost),
 // 설계 2.7 불변 조건 4(한 세대에 띄우기는 한 번: 다시 띄우지 않는다), store.ts의 계약 파서(보고 본문).
 // 앞 세대에 접수만 된 실행은 감독이 발행 + 211초에 정지를 내고 다음 세대가 인수하므로 이 세대는 보고하지 않는다.
 import { expect, test } from "bun:test";
@@ -74,7 +75,7 @@ function starter(store: SessionStore, marker: string) {
 
 const brokenFor = (store: SessionStore, runId: string) => store.outboxAll().filter((e) => e.action === "report_session_broken" && e.run_id === runId);
 
-test("다시 뜬 제어: 지금 세대에 접수만 된 실행 하나에 report_session_broken(main_exited)을 적고, 시작·정지·앞 세대의 실행과 두 번째 부름에는 내지 않는다", async () => {
+test("다시 뜬 제어: 지금 세대에 접수만 된 실행에 report_session_broken(main_exited), 시작된 실행에 relay_lost를 적고, 정지·앞 세대의 실행과 두 번째 부름에는 내지 않는다", async () => {
   const p = await prepared();
   const stale = await accepted(p.store, p.marker);
   const started = await accepted(p.store, p.marker, { started: true });
@@ -85,7 +86,7 @@ test("다시 뜬 제어: 지금 세대에 접수만 된 실행 하나에 report_
   const stoppedRun = await accepted(q.store, q.marker, { stopped: true });
 
   const s = starter(p.store, p.marker);
-  expect(await s.made.recover()).toBe(1);
+  expect(await s.made.recover()).toBe(2);
   const reports = brokenFor(p.store, stale);
   expect(reports).toHaveLength(1);
   const report = reports[0]!;
@@ -93,8 +94,12 @@ test("다시 뜬 제어: 지금 세대에 접수만 된 실행 하나에 report_
   expect(report.run_generation).toBe(4);
   expect(report.acked).toBe(false);
   expect(p.store.run(stale)!.start!.broken_report_id).toBe(report.id);
-  expect(s.sent.map((e) => e.id)).toEqual([report.id]);
-  for (const runId of [started, previous]) expect(brokenFor(p.store, runId), runId).toEqual([]);
+  const lost = brokenFor(p.store, started);
+  expect(lost).toHaveLength(1);
+  expect(lost[0]!.body).toEqual({ report_id: lost[0]!.id, run_id: started, cause: "relay_lost", generation_marker_digest: markerDigest(p.marker), observed_at: 1_800_000_000_000 });
+  expect(p.store.run(started)!.start!.broken_report_id).toBe(lost[0]!.id);
+  expect(s.sent.map((e) => e.id).sort()).toEqual([report.id, lost[0]!.id].sort());
+  expect(brokenFor(p.store, previous)).toEqual([]);
   // 다시 띄우지 않는다: 같은 세대에는 접수한 실행이 남아 있어 새 시작은 busy다.
   expect(s.made.held().map((run) => run.run_id).sort()).toEqual([stale, started].sort());
 
@@ -102,6 +107,7 @@ test("다시 뜬 제어: 지금 세대에 접수만 된 실행 하나에 report_
   const again = starter(await SessionStore.open(p.dir), p.marker);
   expect(await again.made.recover()).toBe(0);
   expect(brokenFor(p.store, stale)).toHaveLength(1);
+  expect(brokenFor(p.store, started)).toHaveLength(1);
 
   const t = starter(q.store, q.marker);
   expect(await t.made.recover()).toBe(0);

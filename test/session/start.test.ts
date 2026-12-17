@@ -7,8 +7,9 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type * as tls from "node:tls";
-import { type Envelope, verifyEnvelope } from "../../src/contract/v1/index.ts";
+import { type Envelope, SESSION_STOP_REASONS, verifyEnvelope } from "../../src/contract/v1/index.ts";
 import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
+import { RECONNECT } from "../../src/main/executor.ts";
 import { type SessionSettings, sessionSettingsFromEnv } from "../../src/session/config.ts";
 import { markerDigest, settleGeneration } from "../../src/session/generation.ts";
 import { createBodyProcessPort } from "../../src/session/body-port.ts";
@@ -20,7 +21,8 @@ import { createFrameDecoder, encodeCredentialFrame, encodeFrame } from "../../sr
 import { createTlsClient } from "../../src/transport/tls-client.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
 import { Clock, fromSupervisor, POD_UID, scratch, sha256, supervisorKeys, until } from "../executor/support.ts";
-import { installFakes, spawnFakeBody, startOf } from "./fake-body.ts";
+import type { BodyBreak } from "../../src/session/watch.ts";
+import { fakeHcFiles, installFakes, spawnFakeBody, startOf } from "./fake-body.ts";
 
 const pki = makePki();
 const leaf = pki.executor();
@@ -537,4 +539,188 @@ test("session_start: 실제 본체 포트의 자격 소켓 상대가 본체 uid�
   expect((await fake.result).bytes).toBe(0);
   expect(r.logs).toContain("본체를 띄우지 못했다(peer_mismatch)");
   expect(startOf(real.spawned[0]!.pid)).not.toBe(real.spawned[0]!.start);
+});
+
+
+// 띄운 뒤의 깨짐 감시(설계 2.6, D-52, src/session/watch.ts). 근거: 원인 이름은 계약 v1의 report_session_broken,
+// 보고하지 않는 때는 작업 계약 2(정지 중·교체 중·시작 전·이미 보고함), 재전송은 outbox(ack까지 연결마다).
+
+// 시작 영수증까지 간 실행 하나.
+async function startedRun(r: Booted) {
+  const peer = r.peers[0]!;
+  const runId = randomUUID();
+  sendStart(r, runId);
+  await until(() => after(peer, "receipt_accepted").length === 1);
+  peer.socket.write(credentialFrame(runId, sha256(SECRET), SECRET_BYTES()));
+  await until(() => after(peer, "receipt_started").length === 1, 10_000);
+  return runId;
+}
+
+// 다음 다시 붙기 타이머를 불러 새 연결로 인사까지 한다.
+async function reconnect(r: Booted) {
+  const count = r.peers.length;
+  // 끊긴 뒤 새로 걸린 다시 붙기 타이머만 부른다(앞서 부른 타이머는 done이 아니어도 다시 부르지 않는다).
+  const from = r.timers.length;
+  r.peers.at(-1)!.socket.destroy();
+  await until(() => r.timers.slice(from).some((t) => !t.done && t.ms === RECONNECT.initialDelayMs));
+  r.timers.slice(from).find((t) => !t.done && t.ms === RECONNECT.initialDelayMs)!.fire();
+  await until(() => r.peers.length === count + 1);
+  const peer = r.peers.at(-1)!;
+  return { peer, hello: await greet(peer, r.name, r.clock) };
+}
+
+// started와 함께 시험이 푸는 깨짐 감시를 돌려주는 가짜 포트.
+function watchedBody() {
+  let resolve!: (value: BodyBreak | null) => void;
+  const broken = new Promise<BodyBreak | null>((r) => (resolve = r));
+  const port: BodyPort = { launch: () => Promise.resolve<BodyLaunch>({ kind: "started", broken }) };
+  return { port, resolve };
+}
+
+const brokenIn = (r: Booted, runId: string) => r.store().outboxAll().filter((e) => e.action === "report_session_broken" && e.run_id === runId);
+
+test("깨짐 감시: 실제 본체 포트로 시작한 뒤 본체가 끝나면 report_session_broken(main_exited)을 한 번 내고 스스로 끝나지 않는다. ack 전에는 다시 붙을 때마다 다시 보내고 ack 뒤에는 보내지 않는다", async () => {
+  const real = realBody();
+  const r = await boot(real.port);
+  const fake = real.body();
+  const runId = await startedRun(r);
+  await Bun.sleep(300);
+  expect(after(r.peers[0]!, "report_session_broken")).toHaveLength(0);
+
+  fake.kill();
+  await until(() => after(r.peers[0]!, "report_session_broken").length === 1, 10_000);
+  const sent = after(r.peers[0]!, "report_session_broken")[0]!;
+  const report = await asSupervisor(r.name, sent, { [runId]: 4 });
+  expect(report.ok && report.body).toMatchObject({ run_id: runId, cause: "main_exited", generation_marker_digest: markerDigest(r.marker) });
+  expect(r.logs).toContain(`세션 실행 ${runId}이 깨졌다(main_exited, 근거 relay_peer_closed). report_session_broken을 낸다`);
+  // 시작 영수증 뒤에만 적는다.
+  expect(r.store().outboxAll().filter((e) => e.run_id === runId).map((e) => e.action)).toEqual(["receipt_accepted", "receipt_started", "report_session_broken"]);
+  // 스스로 재시작하지 않는다(D-52): core가 살아 있고 실행기가 돈다.
+  expect(startOf(real.spawned[0]!.pid)).toBe(real.spawned[0]!.start);
+  let ended = false;
+  void r.running.done.then(() => (ended = true));
+  await Bun.sleep(100);
+  expect(ended).toBe(false);
+
+  const reportId = (sent.body as { report_id: string }).report_id;
+  const second = await reconnect(r);
+  expect((second.hello.body as { unacked_ids: string[] }).unacked_ids).toContain(reportId);
+  await until(() => after(second.peer, "report_session_broken").length === 1);
+  expect(after(second.peer, "report_session_broken")[0]!.body).toEqual(sent.body);
+  second.peer.socket.write(frame(fromSupervisor(r.clock, r.name, "ack", { ids: [reportId] }, { stop_generation: 0 })));
+  await until(() => r.store().event(reportId)?.acked === true);
+
+  const third = await reconnect(r);
+  expect((third.hello.body as { unacked_ids: string[] }).unacked_ids).not.toContain(reportId);
+  await Bun.sleep(200);
+  expect(after(third.peer, "report_session_broken")).toHaveLength(0);
+  expect(brokenIn(r, runId)).toHaveLength(1);
+}, 30_000);
+
+test("깨짐 감시: 실제 본체 포트의 core(hc serve)가 끝나면 report_session_broken(relay_lost)이다", async () => {
+  const real = realBody();
+  const r = await boot(real.port);
+  real.body();
+  const runId = await startedRun(r);
+  const sessions = join(real.root, "sessions");
+  fakeHcFiles(join(sessions, readdirSync(sessions)[0]!, "home")).die();
+  await until(() => after(r.peers[0]!, "report_session_broken").length === 1, 10_000);
+  const report = await asSupervisor(r.name, after(r.peers[0]!, "report_session_broken")[0]!, { [runId]: 4 });
+  expect(report.ok && report.body).toMatchObject({ run_id: runId, cause: "relay_lost" });
+  expect(r.logs).toContain(`세션 실행 ${runId}이 깨졌다(relay_lost, 근거 core_exited). report_session_broken을 낸다`);
+});
+
+test("깨짐 감시: 시작 전에 이미 풀린 깨짐도 receipt_started를 적은 뒤에만 보고한다", async () => {
+  const body = watchedBody();
+  body.resolve({ cause: "main_exited", reason: "relay_peer_closed" });
+  const r = await boot(body.port);
+  const runId = await startedRun(r);
+  expect(await r.running.peer.starter!.brokenSettled()).toEqual({ cause: "main_exited", reason: "relay_peer_closed" });
+  expect(r.store().outboxAll().filter((e) => e.run_id === runId).map((e) => e.action)).toEqual(["receipt_accepted", "receipt_started", "report_session_broken"]);
+});
+
+test("깨짐 감시: 그 실행에 정지가 적힌 뒤에 온 깨짐은 보고하지 않는다(정지·교체 중)", async () => {
+  const body = watchedBody();
+  const r = await boot(body.port);
+  const runId = await startedRun(r);
+  // 정지를 적는 commit과 깨짐 보고가 엇갈린 때: 저장소에 정지가 먼저 있다.
+  expect(
+    await r.store().commit((doc) => ({
+      doc: {
+        ...doc,
+        runs: doc.runs.map((run) =>
+          run.run_id === runId
+            ? { ...run, stops: [{ request_id: randomUUID(), digest: sha256("stop"), reason: "daily_rotation" as const, receipt_id: randomUUID(), marker_digest: markerDigest(r.marker) }] }
+            : run,
+        ),
+      },
+    })),
+  ).toBe(true);
+  body.resolve({ cause: "main_exited", reason: "relay_peer_closed" });
+  expect(await r.running.peer.starter!.brokenSettled()).toBeNull();
+  expect(r.logs).toContain(`세션 실행 ${runId}의 깨짐(relay_peer_closed)을 보고하지 않는다(정지를 받았거나 이미 보고했다)`);
+  expect(brokenIn(r, runId)).toEqual([]);
+  expect(after(r.peers[0]!, "report_session_broken")).toHaveLength(0);
+});
+
+test("깨짐 감시: session_stop을 받아 멈춘 뒤에 온 깨짐은 보고하지 않는다", async () => {
+  const body = watchedBody();
+  const r = await boot(body.port);
+  const runId = await startedRun(r);
+  r.peers[0]!.socket.write(frame(fromSupervisor(r.clock, r.name, "session_stop", { run_id: runId, reason: "daily_rotation" }, { stop_generation: 0, run_generation: 4 })));
+  expect(await r.running.done).toBe(94);
+  body.resolve({ cause: "relay_lost", reason: "core_exited" });
+  expect(await r.running.peer.starter!.brokenSettled()).toBeNull();
+  expect(r.logs).toContain(`세션 실행 ${runId}의 깨짐(core_exited)을 보고하지 않는다(멈추는 중)`);
+  expect(brokenIn(r, runId)).toEqual([]);
+});
+
+for (const reason of SESSION_STOP_REASONS) {
+  test(`session_stop(${reason}): 실제 본체 포트로 시작한 실행에 정지가 오면 접수 영수증을 내고 94로 끝나며 core가 끝나고 깨짐을 보고하지 않는다`, async () => {
+    const real = realBody();
+    const r = await boot(real.port);
+    real.body();
+    const runId = await startedRun(r);
+    const stop = fromSupervisor(r.clock, r.name, "session_stop", { run_id: runId, reason }, { stop_generation: 0, run_generation: 4 });
+    r.peers[0]!.socket.write(frame(stop));
+    expect(await r.running.done).toBe(94);
+    const receipts = after(r.peers[0]!, "receipt_accepted").filter((e) => (e.body as { instruction: string }).instruction === "session_stop");
+    expect(receipts.map((e) => (e.body as { instruction_request_id: string }).instruction_request_id)).toEqual([stop.header.request_id]);
+    expect(r.store().run(runId)!.stops.map((s) => s.reason)).toEqual([reason]);
+    expect(startOf(real.spawned[0]!.pid)).not.toBe(real.spawned[0]!.start);
+    expect(await r.running.peer.starter!.brokenSettled()).toBeNull();
+    expect(brokenIn(r, runId)).toEqual([]);
+  });
+}
+
+test("깨짐 감시: 지금 세대에 다른 실행의 정지가 적혔으면(교체 중) 그 뒤에 온 깨짐은 보고하지 않는다", async () => {
+  const body = watchedBody();
+  const r = await boot(body.port);
+  const runId = await startedRun(r);
+  const other = randomUUID();
+  expect(
+    await r.store().commit((doc) => ({
+      doc: {
+        ...doc,
+        runs: [
+          ...doc.runs,
+          { run_id: other, run_generation: 3, stops: [{ request_id: randomUUID(), digest: sha256("stop"), reason: "account_switch" as const, receipt_id: randomUUID(), marker_digest: markerDigest(r.marker) }], takeover_receipt_id: null, start: null },
+        ],
+      },
+    })),
+  ).toBe(true);
+  body.resolve({ cause: "relay_lost", reason: "relay_closed" });
+  expect(await r.running.peer.starter!.brokenSettled()).toBeNull();
+  expect(brokenIn(r, runId)).toEqual([]);
+});
+
+test("깨짐 감시: 요청된 멈춤(SIGTERM) 뒤에 온 깨짐은 보고하지 않는다", async () => {
+  const body = watchedBody();
+  const r = await boot(body.port);
+  const runId = await startedRun(r);
+  expect(await r.running.stop()).toBe(0);
+  body.resolve({ cause: "relay_lost", reason: "core_exited" });
+  expect(await r.running.peer.starter!.brokenSettled()).toBeNull();
+  expect(r.logs).toContain(`세션 실행 ${runId}의 깨짐(core_exited)을 보고하지 않는다(멈추는 중)`);
+  expect(brokenIn(r, runId)).toEqual([]);
 });

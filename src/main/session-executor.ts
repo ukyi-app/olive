@@ -7,6 +7,7 @@ import { readFile } from "node:fs/promises";
 import pkg from "../../package.json" with { type: "json" };
 import { createBodyProcessPort } from "../session/body-port.ts";
 import { SESSION_BODY, sessionSettingsFromEnv } from "../session/config.ts";
+import { PROC_NET } from "../session/listeners.ts";
 import { type RunningSession, SESSION_EXIT, type SessionDeps, startSessionExecutor } from "../session/runtime.ts";
 import { SessionStore } from "../session/store.ts";
 import { createTlsClient } from "../transport/tls-client.ts";
@@ -50,6 +51,7 @@ async function main(): Promise<never> {
             bodyUid: SESSION_BODY.uid,
             pollMs: SESSION_BODY.pollMs,
             graceMs: SESSION_BODY.graceMs,
+            listeners: { procNet: PROC_NET, everyMs: SESSION_BODY.listenerScanMs },
             setTimer: productionDeps.setTimer,
             log: productionDeps.log,
           }),

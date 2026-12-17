@@ -100,5 +100,6 @@ test("세션 설정: 스위치가 on이면 세 경로를 받고, on·off 밖의 
     }
     expect(sessionSettingsFromEnv({ ...ENV, ...BODY, OLIVE_SESSION_BODY: "on", [name]: "relative/path" }), name).toEqual({ ok: false, name, problem: "invalid" });
   }
-  expect(SESSION_BODY).toEqual({ uid: 10002, pollMs: 500, graceMs: 5_000 });
+  // 수신점 검사 간격은 설계 2.6의 10초다.
+  expect(SESSION_BODY).toEqual({ uid: 10002, pollMs: 500, graceMs: 5_000, listenerScanMs: 10_000 });
 });
