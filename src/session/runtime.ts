@@ -3,7 +3,7 @@
 //
 // 기동 순서(감독 소켓 start 전의 단계가 실패하면 감독에 붙기 전에 SESSION_EXIT의 코드로 끝난다):
 //   재료(서명 키·감독 공개 키·TLS 파일, 82) → 저장소 열기(83) → 세대 판단(표식 70, 재시작 94, 적지 못함 83, src/session/generation.ts)
-//   → SessionPeer → 접수만 된 실행의 깨짐 보고(본체 포트가 있을 때, 적지 못함 83) → ExecutorLink 하나 → TLS 클라이언트(88) → 감독 소켓 하나 start(88) → link.tick 주기
+//   → 앞 세대 폴더 지우기(본체 포트에 sweep이 있고 지금 세대에 접수한 실행이 없을 때, 실패 72, src/session/sweep.ts) → SessionPeer → 접수만 된 실행의 깨짐 보고(본체 포트가 있을 때, 적지 못함 83) → ExecutorLink 하나 → TLS 클라이언트(88) → 감독 소켓 하나 start(88) → link.tick 주기
 //
 // - 세대 판단이 rule_missing이면 붙어서 그 보고를 보내고, 감독의 ack를 받으면 71로 끝난다(재시작 규칙이 없는 파드는 자격을 받지 않는다).
 //   그 보고가 이미 확인됐으면 붙지 않고 바로 71이다. 71과 70은 kubelet의 재시작 지연에 맡긴다(J6).
@@ -36,9 +36,10 @@ import { SessionTools } from "./tools.ts";
 import { type DecodedValue, encodeValueFrame } from "../transport/framing.ts";
 import type { Transport } from "../executor/link.ts";
 
-// 종료 코드. 작업자 실행기와 같은 뜻의 코드는 EXECUTOR_EXIT에서 그대로 가져온다(사본 없음). 세션 전용은 70·71이다:
-// 64·69(placeholder.ts), 75~80(대리), 81~89·94(실행기), 90~93·95·96(init), 97·99·100(감독), 98(result-dir-init)과 겹치지 않는다
-// (test/session/generation.test.ts가 대조한다). 차트의 RestartAllContainers 규칙은 94 하나에만 건다.
+// 종료 코드. 이 표가 한 원천이고 README "세션 실행기 진입점"의 종료 코드 표가 같아야 한다(test/session/exit.test.ts).
+// 작업자 실행기와 같은 뜻의 코드는 EXECUTOR_EXIT에서 그대로 가져온다(사본 없음). 세션 전용 코드는 70~74(D-258)에서 고르고
+// 다른 진입점의 코드와 겹치지 않는다(같은 시험이 대조한다). 세션 전용 기동 실패는 kubelet의 재시작 지연에 맡긴다(J6).
+// 차트의 RestartAllContainers 규칙은 94 하나에만 건다.
 export const SESSION_EXIT = {
   config: EXECUTOR_EXIT.config,
   material: EXECUTOR_EXIT.material,
@@ -51,9 +52,11 @@ export const SESSION_EXIT = {
   generation: 70,
   // 규칙 확인(D-51)이 rule_missing이다: 의도한 전체 재시작 뒤에도 표식이 같았다. 보고를 감독이 확인한 뒤 끝난다.
   rule_missing: 71,
+  // 앞 세대의 세션 폴더를 지우지 못했다(링크·폴더가 아닌 항목·읽기·지우기 실패). 남은 폴더에는 앞 세대에 넣은 입력이 있을 수 있다(D-264).
+  session_dir: 72,
 } as const;
 
-export type SessionStartStep = "material" | "store" | "generation" | "peer" | "link" | "tls" | "socket";
+export type SessionStartStep = "material" | "store" | "generation" | "sweep" | "peer" | "link" | "tls" | "socket";
 
 export interface SessionDeps {
   readText(path: string): Promise<string>;
@@ -193,6 +196,23 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
     return fail("generation", SESSION_EXIT.rule_missing, new Error("rule_missing"));
   }
   if (stop?.aborted) return stopped("generation");
+
+  // 지금 세대에 접수한 실행이 없으면 아직 실행 폴더를 만들지 않았으므로 뿌리 아래의 실행 폴더는 모두 앞 세대의 것이다(sweep.ts).
+  // 접수한 실행이 있으면(제어만 다시 뜸) 지금 세대의 폴더가 있을 수 있어 지우지 않는다. 앞 세대의 것은 이 세대의 첫 기동이 이미 지웠다.
+  const sweep = deps.bodyPort?.sweep?.bind(deps.bodyPort);
+  const thisMarker = markerDigest(marker);
+  if (sweep !== undefined && !store.runs().some((run) => run.start?.marker_digest === thisMarker)) {
+    step("sweep");
+    let swept: Awaited<ReturnType<typeof sweep>>;
+    try {
+      swept = await sweep();
+    } catch {
+      swept = { ok: false, reason: "remove_failed", root: "" };
+    }
+    if (!swept.ok) return fail("sweep", SESSION_EXIT.session_dir, new Error(`sweep_${swept.reason}`));
+    deps.log(`앞 세대의 실행 폴더 ${swept.removed}개를 지웠다(실행 이름이 아닌 항목 ${swept.kept}개는 두었다)`);
+    if (stop?.aborted) return stopped("sweep");
+  }
   // peer가 부르는 끝내기. shutdown은 아래에서 정해진다. 부른 자리(지시 처리) 밖의 마이크로태스크에서 끝낸다.
   let requestExit: (code: number, reason: string) => void = () => {};
   // 우편함이 읽는 지금 연결의 번호. link는 아래에서 만든다(우편함은 offer·take 안에서만 읽는다).

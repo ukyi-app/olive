@@ -75,7 +75,7 @@ function relayAt(uid: number, peerOf?: PeerOf) {
   return { root, path, screen, relay };
 }
 
-test("중계 수신점: 본체 uid의 첫 연결 하나와 두 방향 바이트를 잇고, 받은 뒤 소켓 파일을 지워 둘째 연결은 붙지 못한다. 상대가 닫으면 closed다", async () => {
+test("중계 수신점: 본체 uid의 첫 연결 하나와 두 방향 바이트를 잇고, 받은 뒤 소켓 파일을 지워 둘째 연결은 붙지 못한다. 상대가 닫으면 peer_closed다", async () => {
   const r = relayAt(ME);
   expect(statSync(r.path).mode & 0o777).toBe(0o600);
   const body = await connectBody(r.path);
@@ -87,7 +87,7 @@ test("중계 수신점: 본체 uid의 첫 연결 하나와 두 방향 바이트�
   const second = await connectBody(r.path);
   expect(second.refused).toBe(true);
   body.socket!.end();
-  expect(await r.relay.done).toEqual({ kind: "closed" });
+  expect(await r.relay.done).toEqual({ kind: "peer_closed" });
 });
 
 test("중계 수신점: 첫 상대의 uid가 본체 uid가 아니거나 확인하지 못하면 아무 바이트도 잇지 않고 그 결과로 끝난다", async () => {
@@ -148,7 +148,7 @@ test("첫 idle: 실제 본체 init이 자격을 받고 중계에 붙어 띄운 C
   const entryOutput = Promise.all([new Response(entry.stdout).text(), new Response(entry.stderr).text()]);
 
   const launched = await port.launch({ runId: randomUUID(), credential: new TextEncoder().encode(SECRET), signal: new AbortController().signal });
-  expect(launched).toEqual({ kind: "started" });
+  expect(launched).toMatchObject({ kind: "started" });
   const hc = fakeHcFiles(join(sessionDir, readdirSync(sessionDir)[0]!, "home"));
   // hc가 받은 화면은 Claude가 PTY에 낸 바이트다: 받은 자격 환경의 SHA-256이 보낸 값과 같고, idle 바이트가 그 뒤에 있다.
   const screen = hc.screen();

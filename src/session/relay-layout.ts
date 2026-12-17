@@ -10,6 +10,9 @@ export const CREDENTIAL_SOCKET = "credential.sock";
 export const RELAY_SOCKET = "relay.sock";
 // <중계 폴더>/<실행 이름>/tool.sock: 도구 소켓(제어가 시작된 실행 동안 듣고, 본체의 MCP 연결기가 도구 호출마다 붙는다).
 export const TOOL_SOCKET = "tool.sock";
+// <중계 폴더>/<실행 이름>/relay.end: 중계 프로그램(relay-serve.ts)이 끝날 때 남기는 끝의 이름 한 줄(JSON {"end": <RelayEnd의 kind>}).
+// 제어 쪽 깨짐 감시(watch.ts)가 읽는다. 값·화면은 싣지 않는다.
+export const RELAY_END = "relay.end";
 
 // 본체 컨테이너에 중계 폴더가 붙는 고정 경로. 본체의 MCP 연결기는 Claude가 인자·환경 없이 띄우므로(config/claude/managed-mcp.json)
 // 이 값으로 중계 폴더를 찾는다. 본체 init의 중계 폴더 인자도 이 값이어야 한다(이미지·차트가 넘긴다).

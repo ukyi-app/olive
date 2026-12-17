@@ -13,7 +13,9 @@ import { type PeerCredentials, type PeerOf, peerOfSocket } from "./credential-so
 import { RELAY_PENDING_MAX } from "./relay-layout.ts";
 
 export type RelayEnd =
-  // 이은 연결이 닫혔다(본체 쪽이 닫았거나 쓰기가 실패했다).
+  // 본체 쪽이 이은 연결을 닫았다(본체 init이 끝났다).
+  | { readonly kind: "peer_closed" }
+  // 이은 연결이 이쪽 사정으로 끊겼다(쓰기 실패, 상대가 읽지 않아 쌓인 바이트가 상한을 넘음, 소켓 오류).
   | { readonly kind: "closed" }
   | { readonly kind: "peer_mismatch"; readonly peer: PeerCredentials }
   | { readonly kind: "peer_unverified" }
@@ -140,7 +142,7 @@ export function serveRelay(options: RelaySocketOptions): RelaySocket {
           if (live === socket) flush();
         },
         close: (socket) => {
-          if (live === socket) finish({ kind: "closed" });
+          if (live === socket) finish({ kind: "peer_closed" });
         },
         error: (socket) => {
           if (live === socket) finish({ kind: "closed" });

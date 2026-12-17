@@ -97,7 +97,7 @@ test("본체 포트: core 소켓이 생긴 뒤 중계 터미널을 열고 본체
   const h = harness();
   const body = h.body();
   const launched = await h.launch();
-  expect(launched).toEqual({ kind: "started" });
+  expect(launched).toMatchObject({ kind: "started" });
   expect(await body.result).toEqual({ sha: sha256(SECRET), bytes: secretBytes().length });
   // 실제 SO_PEERCRED가 본 상대는 그 가짜 본체 프로세스다(자격 소켓, 이 프로세스에서 본 것만).
   expect(h.peers.map((p) => [p.pid, p.uid])).toEqual([[body.pid, ME]]);
@@ -240,7 +240,7 @@ test("본체 포트: 중단 신호면 aborted, core를 끝낸다. 이미 끊긴 
 test("본체 포트: SIGTERM을 무시하는 core는 유예 뒤 SIGKILL로 끝난다", async () => {
   const h = harness({ hc: "stubborn", graceMs: 400 });
   const body = h.body();
-  expect(await h.launch()).toEqual({ kind: "started" });
+  expect(await h.launch()).toMatchObject({ kind: "started" });
   const core = h.spawned[0]!;
   const relayPid = h.hcHome()!.relayPid()!;
   const relayStart = startOf(relayPid);
@@ -264,7 +264,7 @@ test("본체 포트 도구 소켓: 처리기를 걸었으면 started 뒤 지금 
   mkdirSync(stale, { recursive: true });
   writeFileSync(join(stale, TOOL_SOCKET), "");
   h.body();
-  expect(await h.launch()).toEqual({ kind: "started" });
+  expect(await h.launch()).toMatchObject({ kind: "started" });
   const tools = readdirSync(h.relayDir).filter((d) => existsSync(join(h.relayDir, d, TOOL_SOCKET)));
   expect(tools).toHaveLength(1);
   const path = join(h.relayDir, tools[0]!, TOOL_SOCKET);
@@ -281,7 +281,7 @@ test("본체 포트 도구 소켓: 처리기를 걸었으면 started 뒤 지금 
 test("본체 포트 도구 소켓: 처리기가 없으면 started여도 tool.sock을 열지 않는다", async () => {
   const h = harness();
   h.body();
-  expect(await h.launch()).toEqual({ kind: "started" });
+  expect(await h.launch()).toMatchObject({ kind: "started" });
   expect(readdirSync(h.relayDir).filter((d) => existsSync(join(h.relayDir, d, TOOL_SOCKET)))).toEqual([]);
 });
 
@@ -311,7 +311,7 @@ test("본체 포트 insert: started인 core에 hc connect(고정 argv)를 띄워
   // 띄운 core가 없으면 넣지 않는다.
   expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "refused", reason: "unavailable" });
   const body = h.body();
-  expect(await h.launch()).toEqual({ kind: "started" });
+  expect(await h.launch()).toMatchObject({ kind: "started" });
   const hc = h.hcHome()!;
 
   expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "inserted" });

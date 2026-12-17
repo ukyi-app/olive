@@ -5,6 +5,7 @@
 // - serve: 오래 산다. 뜬 지 0.2초 뒤 core 소켓을 듣는다. $HOME/fake-hc/run.json(중계 터미널 요청)이 생기면 그 argv를 표준 입출력 파이프로 띄운다. 그 프로그램의 출력을
 //   screen.log에 쌓고(hc의 화면 상태 자리), FAKE_IDLE_OSC를 보면 state.json을 idle 보고로 바꾼다. 띄운 프로그램의 pid는 relay.pid.
 //   serve가 끝나면 파이프가 닫혀 중계 프로그램은 표준 입력의 끝을 보고 끝난다.
+//   시험이 $HOME/fake-hc/die를 만들면 serve가 스스로 끝나고(core 끝남), close-terminal을 만들면 띄운 프로그램의 표준 입력을 닫는다(hc가 터미널을 닫음).
 // - run --bg --name body -- <argv...>: core 소켓이 없으면 5, 있으면 run.json을 쓰고 0으로 끝난다. serve는 0.2초 뒤 그 프로그램을 띄운다.
 // - get body --json: state.json을 찍는다. 없으면 1이다.
 // - connect: 표준 입력의 첫 줄(JSON-RPC 요청)을 읽어 방법·터미널·if·칸 이름과 글의 SHA-256만 sends.log에 남기고(글은 남기지 않는다),
@@ -36,6 +37,13 @@ if (cmd === "serve") {
   mkdirSync(process.env.XDG_RUNTIME_DIR + "/herdr-core", { recursive: true });
   Bun.listen({ unix: process.env.XDG_RUNTIME_DIR + "/herdr-core/" + process.env.HC_SESSION + ".sock", socket: { data: () => {} } });
   let child = null;
+  setInterval(() => {
+    if (existsSync(dir + "/die")) process.exit(0);
+    if (child !== null && child !== true && existsSync(dir + "/close-terminal")) {
+      rmSync(dir + "/close-terminal");
+      child.stdin.end();
+    }
+  }, 20);
   setInterval(async () => {
     const req = dir + "/run.json";
     if (child !== null || !existsSync(req)) return;
@@ -172,6 +180,10 @@ export function fakeHcFiles(home: string) {
     screen: () => read("screen.log") ?? "",
     sends: () => (read("sends.log") ?? "").split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as Record<string, unknown>),
     answer: (line: string) => writeFileSync(join(dir, "send-answer.json"), line),
+    // core(serve)가 스스로 끝나게 한다.
+    die: () => writeFileSync(join(dir, "die"), ""),
+    // core가 띄운 중계 터미널 프로그램의 표준 입력을 닫는다.
+    closeTerminal: () => writeFileSync(join(dir, "close-terminal"), ""),
   };
 }
 
