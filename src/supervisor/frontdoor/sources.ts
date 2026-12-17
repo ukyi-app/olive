@@ -5,8 +5,9 @@
 // 부르는 쪽이 넘기는 것은 입력 ID와 취소·시한뿐이다. 참조·digest·세션·받는 콜백을 바깥에서 지정하는 길을 두지 않는다: 무엇을 물을지는
 // 장부의 근거(frontDoorInputSource)가 정한다.
 //
-// 함정: 운영 호출처가 아직 없다. 부를 자리는 O09 세션 전달의 주입 직전이고, 그때 인증된 지금 세션과 입력 한 건을 묶고 전달 직전에
-// 만료·잊음·세션 교체를 다시 본다. 기동·복원·입력 접수에서 부르지 않는다(test/supervisor/frontdoor/sources.test.ts가 지킨다).
+// 운영 호출처는 조립(runtime/boot.ts)이 만드는 세션 입력 송신기 하나이고, 세션에 넣기 직전에 부른다.
+// 부르는 쪽은 인증된 지금 세션과 입력 한 건을 묶고 전달 직전에 만료·잊음·세션 교체를 다시 본다. 기동·복원·입력 접수에서 부르지 않는다
+// (test/supervisor/frontdoor/sources.test.ts가 지킨다).
 import { isInputContent, limits, type SourceFetch, sourceDigestOf } from "../../contract/v2/index.ts";
 import type { FrontDoorInputSource, FrontDoorInputSourceRead } from "../../ledger/index.ts";
 import { FRONT_DOOR_PEER, type FrontDoorLink, type SourcePieceOutcome } from "./link.ts";

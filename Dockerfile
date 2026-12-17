@@ -20,8 +20,9 @@ RUN test "$(bun --version)" = "$(cat .bun-version)" \
   && bun install --frozen-lockfile --production
 
 # 역할 컨테이너의 대리를 Bun 런타임째 파일 하나로 만든다. deps가 이미 대조한 bun을 쓰므로 내장 판이 .bun-version과 같다.
-# - --target=bun-linux-x64: 빌드 호스트와 같은 대상이라 이 bun 자신을 담고 내려받지 않는다. musl 대상은 런타임을 내려받고,
-#   dumpable.ts가 libc.so.6을 열어 musl에서는 prepare가 실패한다. 그래서 역할 이미지는 glibc 계열로 한정한다(D-107).
+# - --target=bun-linux-x64: 빌드 호스트와 같은 대상이라 이 bun 자신을 담고 내려받지 않는다(musl 대상은 이 glibc 단계에서 런타임을 내려받는다).
+#   Bun에는 정적 리눅스 대상이 없어 이 파일은 glibc 로더에 묶이므로 역할 이미지는 glibc 계열로 한정한다(D-107).
+#   dumpable.ts가 여는 "libc.so.6"은 musl에서도 열린다(src/body/reap.ts). 이 한정은 libc 이름 때문이 아니다.
 # - autoload 끔: 컴파일 파일은 기본으로 실행 폴더의 .env와 bunfig.toml(preload 포함)을 읽는다. 대리는 역할 컨테이너의 작업 폴더에서
 #   prepare 전에 뜨므로, 끄지 않으면 그 폴더에 파일을 둘 수 있는 쪽이 대리의 환경을 바꾸거나 코드를 먼저 돌릴 수 있다.
 FROM deps AS agent-build
