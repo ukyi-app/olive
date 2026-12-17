@@ -239,24 +239,25 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
 // 본체 init(src/body/)과 MCP 연결기(src/body/mcp.ts), 그 진입점 둘: 띄우는 곳은 program.ts 한 파일(Claude를 PTY에서), 그 계획은 init.ts 한 자리에서
 // 고정 argv(CLAUDE_ARGV)와 설정 값으로만 만든다. 소켓은 socket.ts 한 파일에서 경로 유닉스 소켓에 붙기만 하고(Bun.connect 셋: 자격·중계·도구,
 // unix 경로만) 듣지 않는다(D-250).
-// 환경을 읽지 않는다. 상대 uid는 세션 쪽 credential-socket.ts의 peerOfSocket을 가져다 쓰고 bun:ffi를 따로 열지 않으며, 세션 쪽의 띄우기·듣기
-// 함수(spawnChild·offerCredential)는 부르지 않는다.
+// 환경을 읽지 않는다. 상대 uid는 세션 쪽 credential-socket.ts의 peerOfSocket을 가져다 쓴다. bun:ffi는 PID 1의 고아 거두기(waitpid)를 위해
+// reap.ts 한 파일만 연다. 세션 쪽의 띄우기·듣기 함수(spawnChild·offerCredential)는 부르지 않는다.
 const BODY_ENTRY = "src/main/body-init.ts";
 const BODY_MCP_ENTRY = "src/main/body-mcp.ts";
 const BODY_SPAWN = "src/body/program.ts";
 const BODY_SOCKET = "src/body/socket.ts";
 const BODY_INIT = "src/body/init.ts";
+const BODY_REAP = "src/body/reap.ts";
 const LISTENS = /\bBun\.(serve|listen|udpSocket)\b|\bcreateServer\b|\.listen\(/;
 
 test("정적: 본체 init은 program.ts 한 곳에서만 띄우고 socket.ts의 경로 유닉스 소켓 붙기만 쓰며 듣지 않고 환경을 읽지 않는다", async () => {
   const bodyFiles = await list("src/body/**/*.ts");
-  expect(bodyFiles).toEqual(["src/body/config.ts", "src/body/exit.ts", "src/body/init.ts", "src/body/mcp.ts", "src/body/program.ts", "src/body/socket.ts"]);
+  expect(bodyFiles).toEqual(["src/body/config.ts", "src/body/exit.ts", "src/body/init.ts", "src/body/mcp.ts", "src/body/program.ts", "src/body/reap.ts", "src/body/socket.ts", "src/body/sweep.ts"]);
   for (const file of [...bodyFiles, BODY_ENTRY, BODY_MCP_ENTRY]) {
     const source = await code(file);
     expect(SPAWNS.test(source), file).toBe(file === BODY_SPAWN);
     expect(SOCKET_APIS.test(source), file).toBe(file === BODY_SOCKET);
     expect(LISTENS.test(source), file).toBe(false);
-    expect(FFI.test(source), file).toBe(false);
+    expect(FFI.test(source), file).toBe(file === BODY_REAP);
     expect(/\b(spawnChild|offerCredential|serveTools)\(/.test(source), file).toBe(false);
     expect(/\bspawnProgram\(/.test(source), file).toBe(file === BODY_INIT || file === BODY_SPAWN);
     expect(/\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/.test(source), file).toBe(false);

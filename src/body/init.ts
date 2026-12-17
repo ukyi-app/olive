@@ -7,6 +7,8 @@
 // - 중계가 끊겨도 Claude를 끝내지 않고 다시 붙지도 않는다. 끊김은 제어 쪽이 보고한다(relay_lost, SE4). Claude가 스스로 끝나면
 //   main_exited로 끝난다: 컨테이너가 혼자 다시 뜨면 자격 소켓이 없어 새 값을 받지 못한다.
 // - 실패마다 다른 종료 코드다(BODY_EXIT, J6). 다시 띄우기는 kubelet에 맡긴다.
+// - 자격을 받으면 본체 폴더에서 지금 실행이 아닌 실행 폴더를 지운다(sweep.ts, D-264). 지우지 못해도 로그만 남기고 이어 간다: 남은 폴더는
+//   다음 실행이 다시 지운다.
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { PeerOf } from "../session/credential-socket.ts";
@@ -15,14 +17,17 @@ import { BODY_EXIT, type BodyExitCode } from "./exit.ts";
 import { CLAUDE_ARGV, CLAUDE_PATH, CREDENTIAL_ENV, PTY_SIZE, type BodySettings } from "./config.ts";
 import { type BodyProgram, spawnProgram } from "./program.ts";
 import { attachRelay, receiveCredential, type Relay } from "./socket.ts";
+import { sweepEarlierRuns } from "./sweep.ts";
 
 export interface BodyInitOptions extends BodySettings {
-  readonly timing: { readonly pollMs: number; readonly relayWaitMs: number; readonly stopGraceMs: number };
+  readonly timing: { readonly pollMs: number; readonly relayWaitMs: number; readonly stopGraceMs: number; readonly flushMs: number };
   // SIGTERM·SIGINT.
   readonly signal: AbortSignal;
   readonly setTimer: (ms: number, fire: () => void) => () => void;
   readonly log: (line: string) => void;
   readonly peerOf?: PeerOf;
+  // Claude를 띄운 직후 같은 차례에서 그 pid로 부른다(PID 1의 고아 거두기가 Claude를 지킬 pid로 더한다, reap.ts).
+  readonly onSpawned?: (pid: number) => void;
 }
 
 // 자격 값으로 쓸 수 있는 바이트: 공백·제어 문자가 없는 ASCII(환경 값에 실린다).
@@ -143,6 +148,9 @@ export async function runBodyInit(options: BodyInitOptions): Promise<BodyExitCod
   let program: BodyProgram | null = null;
   try {
     log("자격 값을 받았다");
+    const swept = await sweepEarlierRuns(options.bodyDir, received.run);
+    if (!swept.ok) log(`앞 실행의 폴더를 지우지 못했다(${swept.reason})`);
+    else if (swept.removed > 0) log(`앞 실행의 폴더 ${swept.removed}개를 지웠다`);
     const home = join(options.bodyDir, received.run, "home");
     const work = join(options.bodyDir, received.run, "work");
     const tmp = join(options.bodyDir, received.run, "tmp");
@@ -184,6 +192,7 @@ export async function runBodyInit(options: BodyInitOptions): Promise<BodyExitCod
       return BODY_EXIT.spawn_failed;
     }
     const started = spawned.program;
+    options.onSpawned?.(started.pid);
     program = started;
     log(`Claude를 띄웠다(pid ${started.pid})`);
     let onAbort: () => void = () => {};
@@ -204,6 +213,7 @@ export async function runBodyInit(options: BodyInitOptions): Promise<BodyExitCod
   } finally {
     value?.fill(0);
     if (program?.running() === true) await program.stop();
-    relay?.close();
+    // Claude가 끝나는 순간 중계가 막혀 있으면 마지막 화면(끝난 이유)이 줄에 남아 있다.
+    if (relay !== null && (await relay.finish(options.timing.flushMs, options.setTimer)) === "lapsed") log("중계가 읽지 않아 남은 화면을 버리고 닫았다");
   }
 }
