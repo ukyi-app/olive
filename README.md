@@ -9,7 +9,7 @@
 ## 배포
 
 - homelab `apps/`에 등록하지 않는다. 감독은 모델 자격을 모두 쥐므로 main을 자동으로 따라가지 않는다(D-18).
-- main에 병합하면 homelab 공용 빌드(`app-build`)가 이미지를 `ghcr.io/ukyi-app/olive`(공개 패키지)에 올린다. 배포 PR은 만들지 않는다.
+- main에 병합하면 homelab 공용 빌드(`app-build`)가 olive 이미지를 `ghcr.io/ukyi-app/olive`(공개 패키지)에, 본체 이미지(아래 "본체 이미지")를 `ghcr.io/ukyi-app/olive-body`에 올린다(`.github/workflows/build.yaml`의 `build`·`body` job). 배포 PR은 만들지 않는다: `build` job은 homelab main에 `apps/olive/image.yaml`이 없어 미등록 앱 요약만 남기고, `body` job은 배포 PR 단계를 끈다(`deploy-pr: false`).
 - 배포는 homelab `platform/`의 값에 이미지 digest를 적는 사람 PR로만 한다.
 - main은 PR과 code owner 리뷰로만 바뀐다. `.github/CODEOWNERS`는 `* @ukkiee` 한 줄만 둔다.
 
@@ -78,7 +78,11 @@ podman build -f images/body/Containerfile .
 
 ### CI
 
-homelab 공용 빌드(`app-build`)는 저장소 하나에 이미지 하나(`Dockerfile`)만 만든다. **이 이미지는 CI에서 빌드하거나 올리지 않는다.** CI의 `bun run test`(olive 이미지의 `test` 단계)는 Containerfile의 단계와 확인 줄(배포본을 받거나 `/opt/claude` 아래로 복사하는 줄이 없음 포함)과 관리 설정의 키·값을 본다. 이미지를 올리고 digest를 내려면 공용 빌드를 넓히는 homelab 변경이 따로 필요하다.
+`.github/workflows/build.yaml`의 `body` job이 homelab 공용 빌드를 `image-suffix: -body`, `file: images/body/Containerfile`, `context: .`, `test-target: ""`, `deploy-pr: false`로 부른다.
+
+- **PR:** `docker buildx build --platform linux/amd64 --file images/body/Containerfile .`로 빌드만 해 본다(검사 `body / test`). Containerfile에 `test` 단계가 없어 시험 단계는 건너뛰고, 검사는 빌드 안의 `image-check`가 한다.
+- **main push:** 캐시 없이 다시 빌드해 `ghcr.io/ukyi-app/olive-body:sha-<커밋>`로 올리고 GitHub attestation을 만든다. 배포 PR은 없다. 세션 파드 차트 값(homelab `session.body.image`)은 사람 PR로 바꾼다.
+- **시험:** olive 이미지의 `bun run test`(`test` 단계)가 Containerfile의 단계와 확인 줄(배포본을 받거나 `/opt/claude` 아래로 복사하는 줄이 없음 포함)과 관리 설정의 키·값을 본다.
 
 ### 관리 설정(`config/claude/`)
 
@@ -100,7 +104,7 @@ homelab 공용 빌드(`app-build`)는 저장소 하나에 이미지 하나(`Dock
 |---|---|
 | Bun | `.bun-version`, Dockerfile의 두 FROM(태그와 digest), `package.json`의 `@types/bun` |
 | npm 패키지 | `package.json`의 정확한 버전, `bun.lock` |
-| 공용 빌드 | `.github/workflows/build.yaml`의 `app-build-vX.Y.Z` 태그 ref(SHA로 바꾸지 않는다, 파일 주석) |
+| 공용 빌드 | `.github/workflows/build.yaml`의 두 job(`build`·`body`)이 같은 `app-build-vX.Y.Z` 태그 ref(SHA로 바꾸지 않는다, 파일 주석) |
 | 본체 이미지의 Alpine | `images/body/Containerfile`의 `runtime-files` FROM(태그와 digest) |
 | 본체 이미지의 컴파일 Bun | `images/body/Containerfile`의 `body-build` FROM(`.bun-version` 판의 alpine 태그와 digest. Renovate의 bun 묶음이 함께 올린다) |
 | 본체의 Claude Code | homelab 세션 파드 차트 값(이 저장소에 사본 없음. 판을 바꾸면 측정을 다시 한다, 위 "Claude Code 배포본") |
