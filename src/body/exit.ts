@@ -17,7 +17,7 @@ export const BODY_EXIT = {
   relay_missing: 104,
   // 중계 소켓을 연 쪽의 uid가 제어 uid가 아니거나 확인하지 못했다.
   relay_peer: 105,
-  // 실행 폴더(home·work·tmp)를 만들지 못했다.
+  // 실행 폴더(home·work·tmp)를 만들지 못했거나 HOME에 Claude 첫 실행 상태 파일(config.ts CLAUDE_STATE_FILE)을 쓰지 못했다.
   prepare_failed: 106,
   // Claude를 띄우지 못했다.
   spawn_failed: 107,

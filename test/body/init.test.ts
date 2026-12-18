@@ -135,6 +135,10 @@ test("본체 init: 제어 uid의 자격 소켓에서 값을 한 번 받고, 중�
   expect(facts.keys).toContain(CREDENTIAL_ENV);
   expect(facts.proxy).toBeNull();
   expect(facts.cwd).toBe(join(at.bodyDir, at.run, "work"));
+  // Claude가 뜬 순간 HOME에 첫 실행 상태가 있다: 온보딩을 마침과 작업 폴더의 신뢰뿐이다(빈 HOME의 온보딩은 출구 프록시가 막는
+  // platform.claude.com을 확인하다 code 1로 끝나고, 신뢰가 없으면 확인 화면에서 멈춘다. README "본체 init(본체 쪽)" 2).
+  expect(facts.state).toEqual({ hasCompletedOnboarding: true, projects: { [facts.cwd]: { hasTrustDialogAccepted: true } } });
+  expect(statSync(join(at.bodyDir, at.run, "home", ".claude.json")).mode & 0o777).toBe(0o600);
   expect(PTY_SIZE).toEqual({ cols: 200, rows: 50 });
   for (const dir of ["home", "work", "tmp"]) expect(statSync(join(at.bodyDir, at.run, dir)).mode & 0o777).toBe(0o700);
   expect((await handoff.done).kind).toBe<HandOff["kind"]>("delivered");
@@ -421,6 +425,22 @@ test("본체 init: 받은 값이 0바이트·상한 초과·쓸 수 없는 바�
     expect(await runBodyInit(options(at).settings)).toBe(BODY_EXIT.credential_refused);
     expect(relay.connections).toBe(0);
   }
+});
+
+test("본체 init: HOME에 첫 실행 상태 파일이 이미 있으면(링크) 따라가 쓰지 않고 106이며 Claude를 띄우지 않는다", async () => {
+  const at = layout("idle");
+  const outside = join(at.root, "outside.json");
+  writeFileSync(outside, "keep");
+  const home = join(at.bodyDir, at.run, "home");
+  mkdirSync(home, { recursive: true });
+  symlinkSync(outside, join(home, ".claude.json"));
+  offer(at.credentialPath);
+  const relay = relayServer(at.relayPath);
+  const { settings, logs } = options(at);
+  expect(await runBodyInit(settings)).toBe(BODY_EXIT.prepare_failed);
+  expect(logs).toContain("Claude 첫 실행 상태 파일을 쓰지 못했다");
+  expect(readFileSync(outside, "utf8")).toBe("keep");
+  expect(relay.connections).toBe(0);
 });
 
 test("본체 init: 자격 소켓이 둘 이상이면 고르지 않고 101이다", async () => {

@@ -18,6 +18,17 @@ export type BodyArgvResult = { readonly ok: true; readonly settings: BodySetting
 // Claude의 고정 argv(P/supervisor.md §5: 기본 도구를 끈다). 중계·지시에서 받지 않는다.
 export const CLAUDE_ARGV = ["--tools", ""] as const;
 
+// Claude가 HOME에서 읽는 첫 실행 상태 파일(본체 init이 띄우기 전에 새로 쓴다).
+// - 빈 HOME의 Claude Code는 온보딩에 들어가고, 온보딩은 platform.claude.com 연결을 먼저 확인한다. 출구 프록시가 그 호스트를 막으면
+//   화면에 "Unable to connect to Anthropic services"를 내고 1초 안에 code 1로 끝난다(2.1.348 실측). 온보딩을 마쳤다고 적으면 그 확인과
+//   테마 화면을 건너뛴다.
+// - 작업 폴더 신뢰를 적지 않으면 신뢰 확인 화면에서 입력을 기다려 첫 idle이 오지 않는다. 키는 Claude의 작업 폴더 경로 그대로다.
+// - 계정·자격은 넣지 않는다. 자격은 CREDENTIAL_ENV 하나로만 간다.
+export const CLAUDE_STATE_FILE = ".claude.json";
+export function claudeFirstRunState(work: string) {
+  return { hasCompletedOnboarding: true, projects: { [work]: { hasTrustDialogAccepted: true } } };
+}
+
 // Claude의 화면 크기(고정, 설계 2.1의 중계 터미널 200×50).
 export const PTY_SIZE = { cols: 200, rows: 50 } as const;
 
