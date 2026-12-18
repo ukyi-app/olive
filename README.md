@@ -570,6 +570,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 1. **자격:** 중계 폴더에서 `credential.sock`이 있는 실행 폴더(16진수 32자, `src/session/relay-layout.ts`)를 0.2초마다 찾는다. 상한은 없다(`session_start`가 언제 올지는 감독이 정하고, 제어 쪽은 자격 넘기기부터 첫 idle까지를 120초로 끊는다). 붙은 직후 상대 uid(SO_PEERCRED)가 제어 uid인지 보고, 준비 바이트 하나를 보낸 뒤 닫힐 때까지 읽는다(틀 없음, 상한 16,384바이트 = `CREDENTIAL_MAX_BYTES`). 값은 공백·제어 문자 없는 ASCII여야 한다. 붙는 중에 제어가 연결을 끊으면(ECONNRESET) 다시 찾지 않고 109로 끝난다(제어는 한 번만 넘긴다). 상대 pid는 쓰지 않는다(다른 컨테이너에서는 0으로 온다).
 2. **폴더:** `<본체 폴더>/<실행 이름>/{home,work,tmp}`(0700). 만들기 전에 본체 폴더 바로 아래에서 지금 실행(자격 소켓이 있던 실행 폴더 이름)이 아닌 실행 이름 폴더를 지운다(D-264의 본체 쪽, `src/body/sweep.ts`). 판단은 제어 쪽 지우기와 같은 `sweepRoot`(`src/session/sweep.ts`)이고 지금 실행만 남길 이름으로 넘긴다: 실행 이름인 실제 폴더만 지우고, 다른 이름은 남기고, 뿌리나 실행 이름 항목이 링크이거나 폴더가 아니면 더 지우지 않고 멈춘다. 폴더 안의 링크는 따라가지 않는다. 지우지 못해도 로그만 남기고 이어 간다(종료 코드는 그대로).
+   - **첫 실행 상태:** 폴더를 만든 뒤 `home/.claude.json`(0600)을 새로 쓴다. 내용은 온보딩을 마침(`hasCompletedOnboarding`)과 `work` 폴더의 신뢰(`projects.<work>.hasTrustDialogAccepted`) 둘뿐이고 계정·자격은 없다(`src/body/config.ts`의 `claudeFirstRunState`). 빈 HOME의 Claude Code는 온보딩이 `platform.claude.com` 연결을 확인하다 출구 프록시의 거절을 보고 1초 안에 code 1로 끝나고(2.1.348 실측), 신뢰가 없으면 신뢰 확인 화면에서 멈춰 첫 idle이 오지 않는다. 파일이 이미 있거나(링크 포함) 쓰지 못하면 Claude를 띄우지 않고 106이다.
 3. **중계:** 같은 실행 폴더의 `relay.sock`에 붙는다(상대 uid 확인 같음, 상한 30초). 중계가 끊겨도 Claude를 끝내지 않고 다시 붙지 않는다(끊김 보고는 제어 쪽, SE4).
 4. **Claude:** `<Claude 실행 파일> --tools ""`(고정 argv)를 PTY 200×50에서 `work` 폴더로 띄우고(`src/body/program.ts`, 본체 쪽 유일한 띄우기) PTY와 중계의 바이트를 잇는다. 환경은 `PATH=/usr/local/bin:/usr/bin:/bin`·`HOME`·`TMPDIR`·`TERM=xterm-256color`·`LINES=50`·`COLUMNS=200`·`DISABLE_AUTOUPDATER=1`·`CLAUDE_CODE_OAUTH_TOKEN`(받은 값)과 출구 프록시 `HTTPS_PROXY`(있을 때)뿐이다. 본체 init 환경의 다른 이름(다른 꼴의 프록시, API 키 등 자격 계열)은 넘기지 않는다. 띄운 뒤 받은 바이트 배열을 0으로 채운다.
    - **출구 프록시:** 세션 ns에는 DNS가 없고 바깥 길은 세션 전용 출구 프록시(CONNECT, 허용 목록)뿐이다. 차트는 본체 컨테이너에 `HTTPS_PROXY=http://<clusterIP>:<port>` 하나를 준다(homelab `olive.sessionEgress.proxyURL`). 진입점이 그 값을 한 번 읽어(`bodyProxyFromEnv`, `src/body/config.ts`) `http://<호스트>[:<포트>]` 꼴만 받고 URL 파서로 맞춘 그 값을 넘긴다. 자격(`user:pass@`)·경로·질의·조각·`http` 밖 scheme·공백이 있으면 Claude를 띄우지 않고 **81**이며 값은 로그에 남기지 않는다. 없으면 넘기지 않고 로그를 남긴 뒤 이어 간다(세션 ns 밖의 시험·로컬). Claude Code는 `https_proxy`·`HTTPS_PROXY`·`http_proxy`·`HTTP_PROXY` 차례로 처음 있는 값을 쓰고(공식 문서 network-config, 2.1.347 배포본에서 같은 차례 확인) 루프백 WebSocket은 프록시로 보내지 않는다. 본체 쪽 연결은 경로 유닉스 소켓과 MCP 연결기의 stdio뿐이라 `NO_PROXY`는 넘기지 않는다.
@@ -589,7 +590,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | 103 | `credential_refused` | 자격 값을 받지 못했다(0바이트, 상한 초과, 쓸 수 없는 바이트, 연결 오류) |
 | 104 | `relay_missing` | 자격을 받은 뒤 30초 안에 중계 소켓에 붙지 못했다 |
 | 105 | `relay_peer` | 중계 소켓을 연 쪽이 제어 uid가 아니거나 확인하지 못했다 |
-| 106 | `prepare_failed` | 실행 폴더를 만들지 못했다 |
+| 106 | `prepare_failed` | 실행 폴더를 만들지 못했거나 첫 실행 상태 파일을 쓰지 못했다 |
 | 107 | `spawn_failed` | Claude를 띄우지 못했다 |
 | 108 | `main_exited` | Claude가 스스로 끝났다 |
 | 109 | `credential_reset` | 자격 소켓에 붙는 중에 제어가 연결을 끊었다(ECONNRESET) |

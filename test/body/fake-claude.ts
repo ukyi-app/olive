@@ -1,5 +1,6 @@
 // 본체 init 시험의 가짜 Claude: 시험 임시 폴더에 쓰는 스크립트이고 이 bun을 shebang으로 쓴다.
-// 뜨면 한 줄 JSON(PTY 여부, pid, 부모 pid, 받은 자격 환경의 SHA-256, 환경 이름, 출구 프록시 환경의 값, argv, 작업 폴더)을 찍는다. 자격 값은 찍지 않는다.
+// 뜨면 한 줄 JSON(PTY 여부, pid, 부모 pid, 받은 자격 환경의 SHA-256, 환경 이름, 출구 프록시 환경의 값, argv, 작업 폴더, 뜬 순간 HOME의
+// .claude.json 내용(없거나 읽지 못하면 null))을 찍는다. 자격 값은 찍지 않는다.
 // 그 뒤 표준 입력의 줄마다 "got:<줄>"을 찍는다. osc는 첫 줄 뒤 가짜 hc가 idle로 읽는 바이트(FAKE_IDLE_OSC)를 낸다.
 // flood는 첫 줄 뒤 "#" FLOOD_BYTES개와 FLOOD_END 줄을 동기로 다 쓴 뒤 5로 끝난다(끝날 때 중계에 남은 화면).
 // orphan은 뜨자마자 0.2초 뒤 끝나는 손자(sleep)를 떼어 놓고(부모 sh가 먼저 끝난다) 그 pid를 첫 줄의 orphan에 싣는다.
@@ -64,7 +65,11 @@ import { createHash } from "node:crypto";
 ${mode === "stubborn" ? 'process.on("SIGTERM", () => {});' : ""}
 ${mode === "orphan" ? orphanStart : "const orphan = null;"}
 const token = process.env.${CREDENTIAL_ENV} ?? "";
-const facts = { ready: true, tty: process.stdin.isTTY === true, pid: process.pid, ppid: process.ppid, sha: createHash("sha256").update(token).digest("hex"), keys: Object.keys(process.env).sort(), proxy: process.env.${PROXY_ENV} ?? null, argv: process.argv.slice(2), cwd: process.cwd(), orphan };
+let state = null;
+try {
+  state = JSON.parse((await import("node:fs")).readFileSync((process.env.HOME ?? "") + "/.claude.json", "utf8"));
+} catch {}
+const facts = { ready: true, tty: process.stdin.isTTY === true, pid: process.pid, ppid: process.ppid, sha: createHash("sha256").update(token).digest("hex"), keys: Object.keys(process.env).sort(), proxy: process.env.${PROXY_ENV} ?? null, argv: process.argv.slice(2), cwd: process.cwd(), orphan, state };
 process.stdout.write(JSON.stringify(facts) + "\\n");
 ${mode === "osc" ? `process.stdout.write(${JSON.stringify(FAKE_IDLE_OSC)});` : ""}
 ${tail(mode)}
@@ -88,6 +93,7 @@ export interface Facts {
   readonly argv: string[];
   readonly cwd: string;
   readonly orphan: number | null;
+  readonly state: unknown;
 }
 
 // 중계로 받은 화면에서 가짜 Claude의 첫 줄을 꺼낸다. 아직 없으면 null이다.

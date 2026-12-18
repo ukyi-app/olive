@@ -10,12 +10,12 @@
 // - 실패마다 다른 종료 코드다(BODY_EXIT, J6). 다시 띄우기는 kubelet에 맡긴다.
 // - 자격을 받으면 본체 폴더에서 지금 실행이 아닌 실행 폴더를 지운다(sweep.ts, D-264). 지우지 못해도 로그만 남기고 이어 간다: 남은 폴더는
 //   다음 실행이 다시 지운다.
-import { mkdir, readdir, stat } from "node:fs/promises";
+import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PeerOf } from "../session/credential-socket.ts";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET, RUN_NAME } from "../session/relay-layout.ts";
 import { BODY_EXIT, type BodyExitCode } from "./exit.ts";
-import { CLAUDE_ARGV, CLAUDE_PATH, CREDENTIAL_ENV, PROXY_ENV, PTY_SIZE, type BodySettings } from "./config.ts";
+import { CLAUDE_ARGV, CLAUDE_PATH, CLAUDE_STATE_FILE, CREDENTIAL_ENV, PROXY_ENV, PTY_SIZE, claudeFirstRunState, type BodySettings } from "./config.ts";
 import { type BodyProgram, spawnProgram } from "./program.ts";
 import { attachRelay, receiveCredential, type Relay } from "./socket.ts";
 import { sweepEarlierRuns } from "./sweep.ts";
@@ -161,6 +161,13 @@ export async function runBodyInit(options: BodyInitOptions): Promise<BodyExitCod
       for (const dir of [home, work, tmp]) await mkdir(dir, { recursive: true, mode: 0o700 });
     } catch {
       log("실행 폴더를 만들지 못했다");
+      return BODY_EXIT.prepare_failed;
+    }
+    // 자격은 실행마다 한 번 오므로 이 파일은 늘 새로 만든다. 이미 있으면(링크 포함, wx는 따라가지 않는다) 쓰지 않고 멈춘다.
+    try {
+      await writeFile(join(home, CLAUDE_STATE_FILE), JSON.stringify(claudeFirstRunState(work)), { flag: "wx", mode: 0o600 });
+    } catch {
+      log("Claude 첫 실행 상태 파일을 쓰지 못했다");
       return BODY_EXIT.prepare_failed;
     }
     // Claude가 뜨기 전에 온 키 입력은 버린다. 화면은 중계가 붙은 뒤에만 나간다.
