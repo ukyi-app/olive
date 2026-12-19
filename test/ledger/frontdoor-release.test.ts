@@ -6,7 +6,7 @@ import { expect, test } from "bun:test";
 import { type FrontDoorReleaseCommitInput, type FrontDoorReleasePrepareInput, type Ledger, LedgerInputError, loadMigrations } from "../../src/ledger/index.ts";
 import { RESTORE_KEY } from "../../src/ledger/ledger.ts";
 import { jobStatusFrom, ledgerAnswers } from "../../src/supervisor/frontdoor/answers.ts";
-import { digest, grant, id, must, NOW, open, ready, startedWorker, tempPath, WORKER_EXECUTOR, worker } from "./helpers.ts";
+import { digest, from, grant, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, session, startedWorker, tempPath, WORKER_EXECUTOR, worker } from "./helpers.ts";
 
 const FRONT_DOOR = "front-door";
 
@@ -236,7 +236,7 @@ function stoppedWithEndedRunIn(state: "checking" | "ready_result" | "failed_stop
   return ledger;
 }
 
-test("풀기를 막는 실행: 종료 확인 없이 자리를 쥔 실행(preparing·running·stopping·unknown_running)과 holds_slot 관측만 준비·확정을 막는다. 종료가 확인된 실행(checking·ready_result·failed_stopped·cleanup_pending)은 막지 않고 실행 줄은 그대로다", () => {
+test("풀기를 막는 실행: 종료 확인 없이 자리를 쥔 작업자 실행(preparing·running·stopping·unknown_running)과 holds_slot 관측만 준비·확정을 막는다. 종료가 확인된 실행(checking·ready_result·failed_stopped·cleanup_pending)은 막지 않고 실행 줄은 그대로다", () => {
   for (const state of ["preparing", "running", "stopping", "unknown_running"]) {
     const ledger = stoppedWithRunIn(state);
     expect(must(ledger.applyFrontDoorReleasePrepare(releasePrepare(1))).job, state).toMatchObject({ outcome: "refused", executionGeneration: null });
@@ -260,6 +260,57 @@ test("풀기를 막는 실행: 종료 확인 없이 자리를 쥔 실행(prepari
   const observed = stoppedWithEndedRunIn("checking");
   must(observed.holdSlots(RESTORE_KEY, [{ executorId: WORKER_EXECUTOR, runId: id(), kind: "worker", runGeneration: 1, holdsSlot: true, why: "outside_ledger" }], NOW));
   expect(must(observed.applyFrontDoorReleasePrepare(releasePrepare(1))).job).toMatchObject({ outcome: "refused", executionGeneration: null });
+});
+
+// 정지 세대 0에서 첫 세션(규칙 확인)을 공개 쓰기로 열어 state까지 옮긴 뒤 현관이 정지 세대 1로 정지한 장부. withWorker면 그 전에
+// 종료 확인 없는 작업자 실행(preparing) 하나를 함께 둔다.
+function stoppedWithSessionIn(state: "preparing" | "running" | "stopping" | "unknown_running", withWorker = false): { ledger: Ledger; runId: string } {
+  const ledger = ready(open(tempPath()));
+  if (withWorker) startedWorker(ledger);
+  const run = must(ledger.admitRun(session())).run;
+  const marker = digest(`marker:${run.runId}`);
+  const check = ruleCheckInput(marker, id());
+  must(ledger.applyRuleCheck(check, { sender: SESSION_EXECUTOR }));
+  const requestId = id();
+  must(ledger.startSession({ runId: run.runId, requestId, stopGeneration: 0, now: NOW, sessionId: id(), generationMarkerDigest: marker, takeoverReceiptId: null, ruleCheckId: check.reportId, handoffRef: null, handoffDigest: null }));
+  if (state !== "preparing") {
+    must(ledger.applyReceipt({ action: "receipt_accepted", instruction: "session_start", receiptId: id(), runId: run.runId, instructionRequestId: requestId, bodyDigest: digest(`acc:${run.runId}`), now: NOW }, from(run)));
+    must(ledger.applyReceipt({ action: "receipt_started", receiptId: id(), runId: run.runId, instructionRequestId: requestId, bodyDigest: digest(`started:${run.runId}`), now: NOW }, from(run)));
+  }
+  if (state === "stopping") must(ledger.recordStopInstruction({ runId: run.runId, requestId: id(), action: "session_stop", stopGeneration: 0, now: NOW, reason: "daily_rotation" }));
+  // 감독이 다시 뜬 복원 3단계와 같은 쓰기다.
+  if (state === "unknown_running") must(ledger.markLost(NOW));
+  stopByFrontDoor(ledger, 1);
+  expect(ledger.getRun(run.runId), state).toMatchObject({ known: true, value: { kind: "session", state } });
+  return { ledger, runId: run.runId };
+}
+
+test("세션 실행은 풀기를 막지 않는다: preparing·running·stopping·unknown_running 세션이 있어도 준비·확정이 지나 실행 세대가 오르고, 세션 줄은 상태 그대로 세션 자리를 쥔다", () => {
+  for (const state of ["preparing", "running", "stopping", "unknown_running"] as const) {
+    const { ledger, runId } = stoppedWithSessionIn(state);
+    const prepared = must(ledger.applyFrontDoorReleasePrepare(releasePrepare(1)));
+    expect(prepared.job, state).toMatchObject({ outcome: "prepared", executionGeneration: 2 });
+    expect(prepared.refusedBecause, state).toBeUndefined();
+    const committed = must(ledger.applyFrontDoorReleaseCommit(releaseCommit(1, 2)));
+    expect(committed.job.outcome, state).toBe("released");
+    expect(committed.refusedBecause, state).toBeUndefined();
+    expect(epochOf(ledger), state).toBe(2);
+    expect(stopOf(ledger), state).toMatchObject({ generation: 1, stopped: false });
+    expect(ledger.getRun(runId), state).toMatchObject({ known: true, value: { state, runGeneration: 1 } });
+    expect(ledger.slotFree("session"), state).toEqual({ known: true, value: false });
+  }
+});
+
+test("세션 실행이 함께 있어도 종료 확인 없는 작업자 실행은 풀기 준비·확정을 blocking_run으로 막는다", () => {
+  const { ledger } = stoppedWithSessionIn("unknown_running", true);
+  const prepared = must(ledger.applyFrontDoorReleasePrepare(releasePrepare(1)));
+  expect(prepared.job).toMatchObject({ outcome: "refused", executionGeneration: null });
+  expect(prepared.refusedBecause).toBe("blocking_run");
+  const committed = must(ledger.applyFrontDoorReleaseCommit(releaseCommit(1, 2)));
+  expect(committed.job.outcome).toBe("refused");
+  expect(committed.refusedBecause).toBe("blocking_run");
+  expect(epochOf(ledger)).toBe(1);
+  expect(stopOf(ledger)).toMatchObject({ generation: 1, stopped: true });
 });
 
 test("풀기 확정의 재검사: 준비 없음, 칸과 다른 정지·실행 세대, 실행 세대가 이미 E, 준비 뒤 생긴 점유 관측, 장부 실패면 refused이고 실행 세대·정지·칸은 그대로다", () => {
