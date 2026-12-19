@@ -215,15 +215,16 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
   expect([...port.matchAll(/\bspawnChild\(/g)]).toHaveLength(1);
   expect(port).toContain("spawnChild({ program: options.hcBin, argv, cwd: home, env }, {");
   expect(port).toContain("const env = { PATH: CORE_PATH, HOME: home, TMPDIR: tmp, XDG_RUNTIME_DIR: rt, HC_SESSION };");
-  // hc에 넘기는 argv는 고정 다섯(serve, 중계 터미널, get, connect, server stop)뿐이다: hc(는 serve와 command 안의 한 자리와 입력 넣기의 connect,
-  // core 끝내기의 server stop,
+  // hc에 넘기는 argv는 고정 다섯(serve, 중계 터미널, get, connect, server stop)뿐이다: hc(는 serve와 command 안의 한 자리와 입력 넣기의
+  // get(넣기 직전 상태 읽기)·connect, core 끝내기의 server stop,
   // command(는 중계 터미널과 get. 중계 터미널의 argv는 중계 소켓 경로와 본체 uid만 싣는다. 입력 원문은 connect의 표준 입력에만 싣고
   // argv로 글을 받는 hc send는 쓰지 않는다(원문이 /proc의 cmdline에 남는다).
-  expect([...port.matchAll(/\bhc\(/g)]).toHaveLength(4);
+  expect([...port.matchAll(/\bhc\(/g)]).toHaveLength(5);
   expect(port).toContain('export const HC_SERVER_STOP = ["server", "stop"] as const;');
   expect(port).toContain("coreListening ? () => hc(HC_SERVER_STOP) : null");
   expect(port).toContain("const started = hc(argv, captureBytes);");
   expect(port).toContain("connect: (request) => hc(HC_CONNECT, HC_STATUS_MAX_BYTES, request)");
+  expect(port).toContain("status: () => hc(HC_GET, HC_STATUS_MAX_BYTES)");
   expect(port).toContain('export const HC_CONNECT = ["connect"] as const;');
   expect(port).not.toMatch(/["']send["']/);
   expect([...port.matchAll(/\bcommand\(/g)]).toHaveLength(2);

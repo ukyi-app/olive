@@ -452,6 +452,8 @@ test("세션 한 바퀴: session_start → 접수·자격 → 첫 idle 뒤 시�
 
   // 갈래 3. 넣는 중에 감독 연결이 끊김: hc가 글을 받은 뒤 답하기 전에 연결을 끊는다. 다시 붙은 연결로 감독이 같은 입력을 새 전달(새 input_id)로
   //    보내도 실행기는 저장소에 적힌 input_job_id라 넣지 않고 inserted로 답한다. 본체에 들어간 것은 한 번이다.
+  //    첫 턴을 마친 모델은 done을 내고 그대로 둔다(실제 Claude Code의 순서, fake-model.ts). 둘째 입력은 그 상태에서 들어간다.
+  await until(() => hc.state()?.status?.state === "done", "첫 턴 뒤 done");
   writeFileSync(join(hc.dir, "hold-connect"), "");
   const second = await sup.front.submit([]);
   await until(() => hc.sends().length === 2, "둘째 입력의 hc connect");
@@ -462,6 +464,8 @@ test("세션 한 바퀴: session_start → 접수·자격 → 첫 idle 뒤 시�
   await sup.log.next((e) => e.event === "session_receipt" && e.fields.inputJobId === second.jobId && e.fields.kind === "applied", "둘째 입력의 반영");
   await until(() => modelResults(w).filter((r) => r.sha === sha256(second.bytes)).length === 1, "둘째 입력의 모델 도착");
   expect(hc.sends().map((s) => s.sha)).toEqual([sha256(input.bytes), sha256(second.bytes)]);
+  // 첫 입력은 idle을 읽어 if idle로, 둘째 입력은 done을 읽어 if 없이 넣었다(hc 0.1.23의 if는 idle·working만 받는다).
+  expect(hc.sends().map((s) => s.keys)).toEqual([["if", "terminal", "text"], ["terminal", "text"]]);
   // 원문은 전달마다 현관에 다시 묻는다(sources.ts: 사본을 두지 않는다). 첫 입력 하나 + 둘째 입력의 전달 수.
   expect(count(sup.front.received.all(), (e) => e.header.action === "source_fetch")).toBe(1 + sentSecond());
   // 감독은 다시 붙은 연결로 한 번 더 보냈고(전달 둘), 실행기는 그 전달을 원래 넣기의 결과 뒤에 판단해 넣지 않았다.

@@ -54,8 +54,10 @@ export type BodyLaunch = { readonly kind: "started"; readonly broken?: Promise<B
 // 이름은 로그에만 남기고 값(원문)을 싣지 않는다.
 export type InsertOutcome =
   | { readonly kind: "inserted" }
-  // not_idle: 본체가 idle이 아니다. blocked: 본체가 막혔다(로그인·승인·질문). unavailable: 띄운 본체가 없거나 hc가 넣지 않고 끝났다.
-  | { readonly kind: "refused"; readonly reason: "not_idle" | "blocked" | "unavailable" }
+  // not_idle: 본체가 일하는 중이다(working). blocked: 본체가 막혔다(로그인·승인·질문). error: 본체가 오류 상태를 냈다.
+  // status_unknown: 상태 보고가 없거나 모르는 낱말이다. status_unreadable: 상태를 읽지 못했다(hc get 실패·읽지 못한 답).
+  // unavailable: 띄운 본체가 없거나 hc가 넣지 않고 끝났다.
+  | { readonly kind: "refused"; readonly reason: "not_idle" | "blocked" | "error" | "status_unknown" | "status_unreadable" | "unavailable" }
   | { readonly kind: "unconfirmed"; readonly reason: "no_answer" | "bad_answer" | "hc_error" | "aborted" };
 export interface BodyPort {
   launch(input: { readonly runId: string; readonly credential: Uint8Array; readonly signal: AbortSignal }): Promise<BodyLaunch>;
