@@ -26,7 +26,7 @@ import type { NewSessionEvent, SessionEvent, SessionStore } from "./store.ts";
 
 // 상태 읽기(insert.read) 한 번의 상한. hc get은 core에 한 번 묻는 읽기라 보내기처럼 조용함을 기다리지 않는다. 넘으면 아직 아무것도
 // 적지 않았으므로 보내지 않은 거절(busy)이고 감독이 새 전달로 다시 보낸다.
-// 읽기와 보내기 상한의 합을 감독의 영수증 기다림(src/supervisor/dispatch/session-input.ts의 INPUT_RECEIPT_WAIT_MS)보다 짧게 두어, 전달과
+// 읽기와 보내기 상한의 합을 감독의 영수증 기다림(감독 송신기의 INPUT_RECEIPT_WAIT_MS)보다 짧게 두어, 전달과
 // 저장이 빠르면 감독이 다시 보내기 전에 영수증이 닿는다(test/session/input.test.ts가 이 관계를 지킨다). 전달·저장이 늦어 다시 보낸 전달이
 // 겹쳐도 같은 입력을 두 번 넣지 않는다: 넣기는 한 줄(enqueue)로 돌고, 뒤 전달은 앞 전달이 남긴 넣기 전 기록을 보고 넣지 않고 inserted다.
 export const INSERT_READ_WAIT_MS = 5_000;
