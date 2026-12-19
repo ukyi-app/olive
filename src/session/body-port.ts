@@ -46,6 +46,7 @@ import { fileURLToPath } from "node:url";
 import { type ChildExit, type SessionChild, spawnChild } from "./child.ts";
 import { type HandOff, offerCredential, type PeerOf } from "./credential-socket.ts";
 import { createListenerCheck } from "./listeners.ts";
+import { quietLog } from "./quiet-log.ts";
 import { CREDENTIAL_SOCKET, RELAY_END, RELAY_SOCKET, RUN_NAME, TOOL_SOCKET } from "./relay-layout.ts";
 import type { BodyFailure, BodyLaunch, BodyPort, InsertOutcome, InsertReadiness, InsertTicket, ToolHandler } from "./start.ts";
 import { type SweepResult, sweepRuns } from "./sweep.ts";
@@ -430,6 +431,8 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
     return result.kind === "started" ? failed(signal.aborted ? "aborted" : "child_exited") : result;
   };
 
+  // 넣기의 진단 로그. 넣기의 판정(거절·넣음)은 hc의 답에서 이미 정해졌으므로 로그가 던져도 그 판정을 그대로 돌려준다.
+  const insertLog = quietLog(options.log);
   // 넣기의 hc 명령이 붙는 core가 지금 started인 그 core이고 살아 있으며 부른 쪽이 끊지 않았다.
   const usable = (at: Attached, signal: AbortSignal) => current === at.core && at.core.running() && !signal.aborted;
   // read가 낸 ticket마다 읽은 core와 보내기 조건. send가 한 번 쓰고 지운다.
@@ -474,7 +477,7 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
         if (status === null || !usable(at, signal)) return { kind: "refused", reason: "unavailable" };
         const readiness = status.exit.code === 0 ? bodyReadiness(status.output) : bodyReadiness(null);
         if (readiness.kind === "not_ready") {
-          options.log(`넣기 전 본체 상태가 ${stateLabel(readiness)}라 넣지 않는다(${readiness.reason})`);
+          insertLog(`넣기 전 본체 상태가 ${stateLabel(readiness)}라 넣지 않는다(${readiness.reason})`);
           return { kind: "refused", reason: readiness.reason };
         }
         const ticket = Object.freeze({}) as InsertTicket;
@@ -499,9 +502,9 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
         if (sent === null) return { kind: "unconfirmed", reason: "aborted" };
         const read = readSendAnswer(sent.output);
         const before = held.condition ?? "done";
-        if (read.outcome.kind === "refused") options.log(`hc가 넣지 않았다(${read.outcome.reason}, 넣기 전 본체 상태 ${before})`);
+        if (read.outcome.kind === "refused") insertLog(`hc가 넣지 않았다(${read.outcome.reason}, 넣기 전 본체 상태 ${before})`);
         if (read.outcome.kind === "inserted" && read.sentState !== undefined && read.sentState !== null && STATE_VERDICT[read.sentState] !== "ready") {
-          options.log(`넣을 때 본체 상태가 ${read.sentState}였다(넣기 전 ${before})`);
+          insertLog(`넣을 때 본체 상태가 ${read.sentState}였다(넣기 전 ${before})`);
         }
         return read.outcome;
       },

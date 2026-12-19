@@ -179,6 +179,7 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
     "src/session/input.ts",
     "src/session/listeners.ts",
     "src/session/peer.ts",
+    "src/session/quiet-log.ts",
     "src/session/relay-layout.ts",
     "src/session/relay-serve.ts",
     "src/session/relay-socket.ts",

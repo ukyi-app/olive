@@ -21,10 +21,18 @@ import { checkValue, CONTRACT, type Header, type InputRefusal, type SessionInput
 import type { VerifyContext } from "../contract/v1/index.ts";
 import type { DecodedValue } from "../transport/framing.ts";
 import type { BodyPort, InsertOutcome, InsertReadiness } from "./start.ts";
+import { quietLog } from "./quiet-log.ts";
 import type { NewSessionEvent, SessionEvent, SessionStore } from "./store.ts";
 
-// 넣기 한 번(상태 읽기부터 보낸 답까지)의 상한. hc는 사람의 입력 초안이 없으면 약 3초의 조용함 뒤에 넣는다(hc schema 0.1.23의 terminal.send).
-// hc connect를 띄우기 전에 넘으면 보내지 않은 거절이라(기록이 있으면 지우고) busy로 답해 감독이 다시 보낼 수 있고, 띄운 뒤에 넘으면 넣었는지 모르는 끝이다.
+// 상태 읽기(insert.read) 한 번의 상한. hc get은 core에 한 번 묻는 읽기라 보내기처럼 조용함을 기다리지 않는다. 넘으면 아직 아무것도
+// 적지 않았으므로 보내지 않은 거절(busy)이고 감독이 새 전달로 다시 보낸다.
+// 읽기와 보내기 상한의 합을 감독의 영수증 기다림(src/supervisor/dispatch/session-input.ts의 INPUT_RECEIPT_WAIT_MS)보다 짧게 두어, 전달과
+// 저장이 빠르면 감독이 다시 보내기 전에 영수증이 닿는다(test/session/input.test.ts가 이 관계를 지킨다). 전달·저장이 늦어 다시 보낸 전달이
+// 겹쳐도 같은 입력을 두 번 넣지 않는다: 넣기는 한 줄(enqueue)로 돌고, 뒤 전달은 앞 전달이 남긴 넣기 전 기록을 보고 넣지 않고 inserted다.
+export const INSERT_READ_WAIT_MS = 5_000;
+// 보내기(insert.send) 한 번의 상한. 보내기 직전부터 잰다: 읽기와 기록 저장에 쓴 시간이 hc connect를 띄운 직후의 중단으로 번지지 않게 한다.
+// hc는 사람의 입력 초안이 없으면 약 3초의 조용함 뒤에 넣는다(hc schema 0.1.23의 terminal.send).
+// hc connect를 띄우기 전에 넘으면 보내지 않은 거절이라(기록을 지우고) busy로 답해 감독이 다시 보낼 수 있고, 띄운 뒤에 넘으면 넣었는지 모르는 끝이다.
 export const INSERT_WAIT_MS = 30_000;
 // 기억하는 철회의 수. 넘으면 오래된 것부터 잊는다.
 export const WITHDRAWN_MAX = 1_024;
@@ -78,8 +86,12 @@ export class SessionInputs {
   private work: Promise<void> = Promise.resolve();
   private inserting: AbortController | null = null;
   private stopped = false;
+  // 판정 뒤에 남기는 진단 로그. 던져도 영수증·기록 삭제와 넣기 줄을 멈추지 않는다.
+  private readonly log: (line: string) => void;
 
-  constructor(private readonly options: SessionInputsOptions) {}
+  constructor(private readonly options: SessionInputsOptions) {
+    this.log = quietLog(options.log);
+  }
 
   // 줄에 선 넣기가 모두 끝나면 풀린다. 시험이 기다린다.
   settled(): Promise<void> {
@@ -99,14 +111,14 @@ export class SessionInputs {
     const result = await verifySessionEnvelope(raw, this.options.verifyContext());
     if (!isCurrent() || connection.state !== "synced") return;
     if (!result.ok) {
-      this.options.log(`세션 입출력 봉투를 받지 않는다(${result.reason})`);
+      this.log(`세션 입출력 봉투를 받지 않는다(${result.reason})`);
       if (result.reason === "stop_generation_mismatch") connection.close();
       return;
     }
     if (result.action === "session_input") return this.meta(result.header, result.body, connection.epoch);
     if (result.action === "session_input_withdraw") return this.withdraw(result.body.input_id);
     if (result.action === "tool_result" && this.options.onToolResult !== undefined) return this.options.onToolResult(result.body, connection.epoch);
-    this.options.log(`세션 입출력 동작을 처리하지 않는다(${result.action}, 요청 ${result.header.request_id})`);
+    this.log(`세션 입출력 동작을 처리하지 않는다(${result.action}, 요청 ${result.header.request_id})`);
   }
 
   // 소켓이 넘긴 값 틀. 받은 뒤 값의 소유는 여기에 있다.
@@ -114,7 +126,7 @@ export class SessionInputs {
     const pending = this.pending.get(value.id);
     if (pending === undefined || pending.epoch !== epoch) {
       value.value.fill(0);
-      this.options.log("기다리는 메타가 없는 값 틀을 버린다");
+      this.log("기다리는 메타가 없는 값 틀을 버린다");
       return;
     }
     const checked = checkValue(pending.meta, value);
@@ -128,7 +140,7 @@ export class SessionInputs {
     try {
       if (checked.ok) text = new TextDecoder("utf-8", { fatal: true }).decode(value.value);
     } catch {
-      this.options.log(`세션 입력 ${pending.body.input_id}의 값이 UTF-8 글이 아니다`);
+      this.log(`세션 입력 ${pending.body.input_id}의 값이 UTF-8 글이 아니다`);
     } finally {
       value.value.fill(0);
     }
@@ -139,7 +151,7 @@ export class SessionInputs {
     const receipt = this.options.store.inputReceipt(body.input_id);
     if (receipt !== undefined) {
       this.options.send(receipt, epoch);
-      this.options.log(`같은 세션 입력 전달을 다시 받았다(${body.input_id}). 같은 영수증을 다시 낸다`);
+      this.log(`같은 세션 입력 전달을 다시 받았다(${body.input_id}). 같은 영수증을 다시 낸다`);
       return;
     }
     // 같은 전달의 메타 재전송이면 앞 메타가 값을 기다린다.
@@ -168,7 +180,7 @@ export class SessionInputs {
   }
 
   private enqueue(step: () => Promise<void>): void {
-    this.work = this.work.then(step).catch(() => this.options.log("세션 입력 처리가 던졌다"));
+    this.work = this.work.then(step).catch(() => this.log("세션 입력 처리가 던졌다"));
   }
 
   // 넣기 직전 다시 보기(계약 "구현이 지킬 것"). null이면 넣어도 된다.
@@ -186,7 +198,8 @@ export class SessionInputs {
   }
 
   private async decide(pending: Pending, text: string): Promise<void> {
-    const { store, log } = this.options;
+    const { store } = this.options;
+    const log = this.log;
     const { body, epoch } = pending;
     const earlier = store.inputReceipt(body.input_id);
     if (earlier !== undefined) return this.options.send(earlier, epoch);
@@ -196,27 +209,44 @@ export class SessionInputs {
     }
     const before = this.recheck(body, epoch);
     if (before !== null) return this.answer(body, epoch, refused(before));
+    // stop()이 끊는 신호. 읽기·보내기는 저마다의 상한과 함께 이 신호를 받는다.
     const controller = new AbortController();
     this.inserting = controller;
-    const cancel = this.options.setTimer(INSERT_WAIT_MS, () => controller.abort());
     try {
       return await this.put(pending, text, controller.signal);
     } finally {
-      cancel();
       if (this.inserting === controller) this.inserting = null;
     }
   }
 
-  private async put(pending: Pending, text: string, signal: AbortSignal): Promise<void> {
-    const { store, log, insert } = this.options;
+  // run에 정지(stop)와 ms 상한 중 먼저 오는 쪽에 끊기는 신호를 넘긴다. 상한은 run을 부르기 직전부터 잰다.
+  // run은 await 없이 곧바로 부른다: send가 hc connect를 띄우기까지 await가 없다는 차례를 지킨다.
+  private async capped<T>(ms: number, stop: AbortSignal, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const phase = new AbortController();
+    const onStop = () => phase.abort();
+    stop.addEventListener("abort", onStop, { once: true });
+    if (stop.aborted) phase.abort();
+    const cancel = this.options.setTimer(ms, () => phase.abort());
+    try {
+      return await run(phase.signal);
+    } finally {
+      cancel();
+      stop.removeEventListener("abort", onStop);
+    }
+  }
+
+  private async put(pending: Pending, text: string, stop: AbortSignal): Promise<void> {
+    const { store, insert } = this.options;
+    const log = this.log;
     const { body, epoch } = pending;
     let readiness: InsertReadiness;
     try {
-      readiness = await insert.read({ signal });
+      readiness = await this.capped(INSERT_READ_WAIT_MS, stop, (signal) => insert.read({ signal }));
     } catch {
       readiness = { kind: "refused", reason: "unavailable" };
     }
-    // 읽는 사이 온 만료·철회·정지·깨짐 보고·연결 바뀜이 본체 상태보다 먼저다(정지 접수나 core 종료가 읽기를 끊은 경우 포함). 아직 아무것도 적지 않았다.
+    // 읽기가 끝난 때 이미 온 만료·철회·정지·저장된 깨짐 보고·연결 바뀜이 본체 상태보다 먼저다(stop()이 읽기를 끊은 경우 포함). 아직 아무것도 적지 않았다.
+    // 함정: core 종료는 진행 중인 읽기를 끊지 않는다. 깨짐 보고가 저장되기 전에 읽기가 끝나면 stopping이 아니라 상태 판정(대개 busy)을 따른다.
     const afterRead = this.recheck(body, epoch);
     if (afterRead !== null) return this.answer(body, epoch, refused(afterRead));
     if (readiness.kind === "refused") {
@@ -234,7 +264,7 @@ export class SessionInputs {
     if (after !== null) return this.answer(body, epoch, refused(after), true);
     let outcome: InsertOutcome;
     try {
-      outcome = await insert.send({ ticket: readiness.ticket, text, signal });
+      outcome = await this.capped(INSERT_WAIT_MS, stop, (signal) => insert.send({ ticket: readiness.ticket, text, signal }));
     } catch {
       outcome = { kind: "unconfirmed", reason: "aborted" };
     }
@@ -248,7 +278,8 @@ export class SessionInputs {
 
   // 영수증을 적고 보낸다. unclaim이면 넣으려 함의 기록을 같은 commit으로 지운다(넣지 않은 것이 확실할 때만).
   private async answer(body: SessionInput, epoch: number, decision: Decision, unclaim = false): Promise<void> {
-    const { store, now, log } = this.options;
+    const { store, now } = this.options;
+    const log = this.log;
     const runGeneration = store.runGeneration(body.run_id);
     if (runGeneration === undefined) return;
     const id = randomUUID();

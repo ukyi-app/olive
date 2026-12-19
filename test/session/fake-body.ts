@@ -21,7 +21,7 @@
 //   status_mismatch, 상태가 blocked이고 force가 없으면 blocked, 그 밖은 result(status는 그 상태)다. 받은 글을 터미널에 넣지는 않는다.
 //   모드 deliver만 받은 글을 inject-* 파일로 holder에 넘기고, holder가 글 + CR을 중계 터미널 프로그램의 표준 입력에 쓴다(실제 hc가 터미널에
 //   글을 치고 Enter를 누르는 자리).
-//   deliver에서 hold-connect 파일이 있으면 글을 넘긴 뒤 그 파일이 지워질 때까지 답하지 않는다(넣기가 끝나지 않은 사이를 시험이 붙든다).
+//   hold-connect 파일이 있으면 sends.log에 남기고(deliver면 글을 넘긴 뒤) 그 파일이 지워질 때까지 답하지 않는다(넣기가 끝나지 않은 사이를 시험이 붙든다).
 // - 모드 stubborn의 serve는 SIGTERM과 server stop을 모두 무시한다(멈춘 core).
 // 명령마다 argv를 calls.log에 한 줄 JSON으로 남긴다(holder 자신은 남기지 않는다).
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -152,7 +152,8 @@ if (cmd === "serve") {
   };
   if (params.if != null && state !== params.if) refuse("status_mismatch", "body is " + state + ", not " + params.if);
   if (state === "blocked" && params.force !== true) refuse("blocked", "body is blocked");
-  ${mode === "deliver" ? 'writeFileSync(dir + "/inject.tmp", String(params.text)); renameSync(dir + "/inject.tmp", dir + "/inject-" + Date.now() + "-" + process.pid); while (existsSync(dir + "/hold-connect")) await Bun.sleep(20);' : ""}
+  ${mode === "deliver" ? 'writeFileSync(dir + "/inject.tmp", String(params.text)); renameSync(dir + "/inject.tmp", dir + "/inject-" + Date.now() + "-" + process.pid);' : ""}
+  while (existsSync(dir + "/hold-connect")) await Bun.sleep(20);
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { turn: 1, status: state, started: true } }) + "\\n");
 } else if (cmd === "get") {
   if (existsSync(dir + "/hold-get")) {
@@ -267,6 +268,9 @@ export function fakeHcFiles(home: string) {
     },
     getHeld: () => existsSync(join(dir, "get-held")),
     releaseGet: () => rmSync(join(dir, "hold-get"), { force: true }),
+    // 다음 hc connect들이 요청을 sends.log에 남긴 뒤 답하기 전에 멈추게 한다. releaseConnect가 푼다.
+    holdConnect: () => writeFileSync(join(dir, "hold-connect"), ""),
+    releaseConnect: () => rmSync(join(dir, "hold-connect"), { force: true }),
     // core(serve)가 스스로 끝나게 한다.
     die: () => writeFileSync(join(dir, "die"), ""),
     // core가 띄운 중계 터미널 프로그램의 표준 입력을 닫는다.

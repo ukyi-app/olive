@@ -13,10 +13,11 @@ import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
 import { type SessionSettings, sessionSettingsFromEnv } from "../../src/session/config.ts";
 import { createBodyProcessPort } from "../../src/session/body-port.ts";
 import { markerDigest, settleGeneration } from "../../src/session/generation.ts";
-import { INSERT_WAIT_MS } from "../../src/session/input.ts";
+import { INSERT_READ_WAIT_MS, INSERT_WAIT_MS } from "../../src/session/input.ts";
 import { type SessionDeps, startSessionExecutor } from "../../src/session/runtime.ts";
 import type { BodyPort, InsertOutcome, InsertTicket, ToolHandler } from "../../src/session/start.ts";
 import { SessionStore } from "../../src/session/store.ts";
+import { INPUT_RECEIPT_WAIT_MS } from "../../src/supervisor/dispatch/session-input.ts";
 import { startTlsServer, type TlsServer } from "../../src/supervisor/transport/tls-server.ts";
 import { createSessionFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame } from "../../src/transport/framing.ts";
 import { createTlsClient } from "../../src/transport/tls-client.ts";
@@ -61,6 +62,8 @@ interface Timer {
   ms: number;
   fire: () => void;
   done: boolean;
+  // advance가 흘린 가짜 시간.
+  elapsed: number;
 }
 
 const cleanups: (() => Promise<unknown>)[] = [];
@@ -128,7 +131,8 @@ function heldBody() {
 
 type Prepared = Awaited<ReturnType<typeof prepared>>;
 
-async function boot(body: BodyPort, p: Prepared) {
+// failLog가 참인 줄은 로그가 던진다(진단 로그 실패 주입).
+async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: string) => boolean } = {}) {
   const supervisorLeaf = pki.supervisor();
   const peers: Peer[] = [];
   const server: TlsServer = await startTlsServer({
@@ -162,12 +166,15 @@ async function boot(body: BodyPort, p: Prepared) {
     createTlsClient,
     wallNow: Date.now,
     setTimer: (ms, fire) => {
-      const timer: Timer = { ms, fire, done: false };
+      const timer: Timer = { ms, fire, done: false, elapsed: 0 };
       timers.push(timer);
       return () => (timer.done = true);
     },
     random: () => 0,
-    log: (line) => logs.push(line),
+    log: (line) => {
+      logs.push(line);
+      if (options.failLog?.(line) === true) throw new Error("주입한 로그 실패");
+    },
     bodyPort: body,
   };
   const started = await startSessionExecutor(settings, deps);
@@ -577,7 +584,7 @@ test("세션 입력: 본체 상태를 읽는 사이 메타를 받은 연결이 �
 
 
 // 실제 본체 포트(src/session/body-port.ts)를 가짜 hc·가짜 본체 프로세스에 잇는다(start.test.ts의 realBody와 같은 조립).
-function realBody() {
+function realBody(options: { failLog?: (line: string) => boolean } = {}) {
   const root = scratch("olive-session-input-body-");
   const { hcBin, bodyScript } = installFakes(root);
   const sessionDir = join(root, "sessions");
@@ -594,7 +601,10 @@ function realBody() {
       const handle = setTimeout(fire, ms);
       return () => clearTimeout(handle);
     },
-    log: (line) => logs.push(line),
+    log: (line) => {
+      logs.push(line);
+      if (options.failLog?.(line) === true) throw new Error("주입한 로그 실패");
+    },
   });
   cleanups.push(() => port.stop());
   const fake = spawnFakeBody(bodyScript, relayDir);
@@ -610,6 +620,27 @@ async function heldAtRead(r: Booted, hc: ReturnType<typeof fakeHcFiles>, runId: 
   send(r, d);
   await until(hc.getHeld, 10_000);
   return d;
+}
+
+// 가짜 시계: from 뒤에 걸린 넣기 상한 타이머(읽기·보내기)마다 ms만큼 시간을 흘리고, 다 찬 것을 부른다. 걸린 뒤 흘린 만큼만 센다.
+function advance(r: Booted, from: number, ms: number) {
+  for (const timer of r.timers.slice(from)) {
+    if (timer.done || (timer.ms !== INSERT_READ_WAIT_MS && timer.ms !== INSERT_WAIT_MS)) continue;
+    timer.elapsed += ms;
+    if (timer.elapsed >= timer.ms) {
+      timer.done = true;
+      timer.fire();
+    }
+  }
+}
+
+// 감독이 같은 입력을 새 전달로 다시 보내고, 실행기가 그 값 틀까지 받아 넣기 줄에 세운 뒤에 돌아온다(값을 받으면 메타 시한 타이머가 거둬진다).
+async function resend(r: Booted, d: Delivery): Promise<Delivery> {
+  const again = { ...d, inputId: randomUUID() };
+  const from = r.timers.length;
+  send(r, again);
+  await until(() => r.timers.slice(from).some((t) => t.done && t.ms > 29_000 && t.ms <= 30_000), 10_000);
+  return again;
 }
 
 test("세션 입력(실제 본체 포트): 상태를 읽는 사이 session_stop을 접수해 읽기가 끊기면 보내지 않고 stopping 영수증을 적으며 넣기 전 기록을 남기지 않는다", async () => {
@@ -725,10 +756,10 @@ test("세션 입력(실제 본체 포트): 상태를 읽는 사이 넣기 상한
   expect(await receiptFor(r, anchor.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
   expect(hc.sends().map((s) => s.sha)).toEqual([sha256(anchor.text)]);
 
-  // 상한: SessionInputs가 이 넣기에 건 INSERT_WAIT_MS 타이머를 부른다.
+  // 상한: SessionInputs가 이 읽기에 건 INSERT_READ_WAIT_MS 타이머를 부른다.
   const from = r.timers.length;
   const capped = await heldAtRead(r, hc, runId);
-  r.timers.slice(from).find((t) => !t.done && t.ms === INSERT_WAIT_MS)!.fire();
+  r.timers.slice(from).find((t) => !t.done && t.ms === INSERT_READ_WAIT_MS)!.fire();
   expect(await receiptFor(r, capped.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "busy" });
   expect(r.store().input(capped.jobId)).toBeUndefined();
   hc.releaseGet();
@@ -754,4 +785,105 @@ test("세션 입력(실제 본체 포트): 상태를 읽는 사이 넣기 상한
   send(r, resent);
   expect(await receiptFor(r, resent.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
   expect(hc.sends().map((s) => s.sha)).toEqual([sha256(anchor.text), sha256(thrown.text)]);
+}, 30_000);
+
+
+// 리뷰 재현: 상태 읽기가 그 상한 가까이 걸리고 보내기도 조금 늦게 끝난다. 보내기 상한은 보내기 직전부터 재므로 hc connect를 끊지 않고
+// hc의 답을 받는다. 읽기부터 한 상한으로 재면 둘의 합이 그 상한을 넘겨 hc connect를 띄운 직후 끊고, 넣었는지 모르는 채 inserted가 된다.
+test("세션 입력(실제 본체 포트): 상태 읽기에 쓴 시간이 보내기 상한을 깎지 않아, 읽기가 상한 가까이 걸리고 보내기가 늦어도 hc의 답을 받아 inserted다", async () => {
+  const p = await prepared();
+  const body = realBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  const hc = body.hc();
+  const from = r.timers.length;
+  hc.holdConnect();
+  const d = await heldAtRead(r, hc, runId);
+  advance(r, from, INSERT_READ_WAIT_MS - 1);
+  hc.releaseGet();
+  await until(() => hc.sends().length === 1, 10_000);
+  // 읽기와 보내기를 합치면 INSERT_WAIT_MS를 1초 넘는다. 보내기만으로는 넘지 않는다.
+  advance(r, from, INSERT_WAIT_MS - INSERT_READ_WAIT_MS + 1_000);
+  hc.releaseConnect();
+  expect(await receiptFor(r, d.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(r.logs.filter((line) => line.includes("넣었는지 모른다"))).toEqual([]);
+  expect(r.store().input(d.jobId)).toBeDefined();
+  expect(hc.sends().map((s) => s.sha)).toEqual([sha256(d.text)]);
+}, 30_000);
+
+test("세션 입력(실제 본체 포트): 보내는 중에 session_stop을 접수하면 정지가 hc connect를 끊어 넣었는지 모르는 끝이 된다", async () => {
+  const p = await prepared();
+  const body = realBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  const hc = body.hc();
+  hc.holdConnect();
+  cleanups.push(async () => hc.releaseConnect());
+  const d = delivery(runId);
+  send(r, d);
+  await until(() => hc.sends().length === 1, 10_000);
+  r.peer.socket.write(frame(fromSupervisor(r.clock, r.name, "session_stop", { run_id: runId, reason: "daily_rotation" }, { stop_generation: 0, run_generation: RUN_GENERATION })));
+  expect(await r.running.done).toBe(94);
+  await until(() => r.logs.includes(`세션 입력 ${d.inputId}: 넣었는지 모른다(aborted). 넣은 것으로 본다`), 10_000);
+}, 30_000);
+
+// 읽기와 보내기 상한의 합이 감독의 영수증 기다림보다 짧아도, 전달·저장이 늦으면 감독이 같은 입력을 새 전달로 다시 보낸다. 그 전달이 앞 전달의
+// 상태 읽기나 보내기와 겹쳐도 넣기는 한 줄로 돌고 뒤 전달은 앞 전달의 넣기 전 기록을 보므로, 본체에는 한 번만 들어간다.
+test("세션 입력(실제 본체 포트): 감독의 다시 보내기가 앞 전달의 상태 읽기·보내기와 겹쳐도 같은 입력을 한 번만 넣는다", async () => {
+  expect(INSERT_READ_WAIT_MS + INSERT_WAIT_MS).toBeLessThan(INPUT_RECEIPT_WAIT_MS);
+  const p = await prepared();
+  const body = realBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  const hc = body.hc();
+  const gets = () => hc.calls().filter((call) => call[0] === "get").length;
+
+  // 상태 읽기와 겹침: 뒤 전달은 앞 전달의 읽기가 끝나기 전에 상태를 읽지 않는다.
+  const reading = await heldAtRead(r, hc, runId);
+  const readGets = gets();
+  const duringRead = await resend(r, reading);
+  expect(gets()).toBe(readGets);
+  hc.releaseGet();
+  expect(await receiptFor(r, reading.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(await receiptFor(r, duringRead.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(r.logs).toContain(`세션 입력 ${duringRead.inputId}: 이미 넣은 입력이다(input_job_id ${reading.jobId}). 다시 넣지 않는다`);
+  expect(hc.sends().map((s) => s.sha)).toEqual([sha256(reading.text)]);
+
+  // 보내기와 겹침: 앞 전달이 hc의 답을 기다리는 사이 온 전달도 넣지 않는다.
+  hc.holdConnect();
+  const sending = delivery(runId);
+  send(r, sending);
+  await until(() => hc.sends().length === 2, 10_000);
+  const duringSend = await resend(r, sending);
+  hc.releaseConnect();
+  expect(await receiptFor(r, sending.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(await receiptFor(r, duringSend.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(hc.sends().map((s) => s.sha)).toEqual([sha256(reading.text), sha256(sending.text)]);
+  expect(hc.calls().filter((call) => call[0] === "connect")).toHaveLength(2);
+}, 30_000);
+
+test("세션 입력(실제 본체 포트): hc가 넣지 않았다고 답한 뒤 포트와 실행기의 진단 로그가 던져도 busy이고 넣기 전 기록을 지워, 새 전달이 다시 보낸다", async () => {
+  const p = await prepared();
+  let thrown = 0;
+  const failLog = (line: string) => {
+    const fail = line.startsWith("hc가 넣지 않았다(") || line.includes("본체가 받지 않았다(");
+    if (fail) thrown++;
+    return fail;
+  };
+  const body = realBody({ failLog });
+  const r = await boot(body.port, p, { failLog });
+  const runId = await startRun(r);
+  const hc = body.hc();
+  hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "body is working, not idle", data: { kind: "status_mismatch" } } }));
+  const d = delivery(runId);
+  send(r, d);
+  expect(await receiptFor(r, d.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "busy" });
+  expect(r.store().input(d.jobId)).toBeUndefined();
+  const again = { ...d, inputId: randomUUID() };
+  send(r, again);
+  expect(await receiptFor(r, again.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "busy" });
+  expect(r.store().input(d.jobId)).toBeUndefined();
+  expect(hc.calls().filter((call) => call[0] === "connect")).toHaveLength(2);
+  // 전달마다 포트의 거절 로그와 실행기의 거절 로그가 하나씩 던졌다.
+  expect(thrown).toBe(4);
 }, 30_000);

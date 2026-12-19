@@ -312,7 +312,7 @@ test("첫 idle 판정: 보고가 있고 최상위와 하위 기록이 모두 입
   expect(firstIdle(json({ reported: true, status: { state: "idle" }, records: [] }))).toBe(true);
   expect(firstIdle(json({ reported: true, status: { state: "idle" }, records: { a: { state: "idle" } } }))).toBe(true);
   expect(firstIdle(json({ reported: true, status: { state: "done" }, records: [{ state: "idle" }] }))).toBe(true);
-  // 보고 없음·다른 상태·막힘·하위 기록 하나라도 idle이 아님·읽지 못한 답은 거짓이다.
+  // 보고 없음·다른 상태·막힘·하위 기록 하나라도 idle·done 밖의 상태·읽지 못한 답은 거짓이다.
   expect(firstIdle(json({ reported: false, status: { state: "idle" } }))).toBe(false);
   expect(firstIdle(json({ status: { state: "idle" } }))).toBe(false);
   for (const state of ["working", "blocked", "error", "Idle", undefined]) expect(firstIdle(json({ reported: true, status: { state } })), String(state)).toBe(false);
