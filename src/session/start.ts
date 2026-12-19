@@ -50,17 +50,31 @@ export type BodyFailure =
   | "peer_closed";
 // started의 broken: 띄운 본체가 깨지면 그 근거로, 포트가 스스로 거두면(stop) null로 풀린다. 없으면 깨짐을 감시하지 않는다.
 export type BodyLaunch = { readonly kind: "started"; readonly broken?: Promise<BodyBreak | null> } | { readonly kind: "failed"; readonly reason: BodyFailure };
-// 입력 한 건을 넣은 결과(src/session/input.ts가 부른다). refused는 넣지 않은 것이 확실하고, unconfirmed는 넣었는지 모른다.
-// 이름은 로그에만 남기고 값(원문)을 싣지 않는다.
+// 넣기 전 본체 상태 읽기의 결과(BodyInsert.read). ready의 ticket은 읽은 본체와 그 상태로 정한 보내기 조건을 담은 불투명한 값이라 send에만 넘긴다.
+// refused는 아무것도 보내지 않았다: not_idle(working), blocked(로그인·승인·질문), error(본체의 오류 상태), status_unknown(보고 없음·모르는 낱말),
+// status_unreadable(hc get 실패·읽지 못한 답), unavailable(띄운 본체가 없거나 읽는 중에 끊김: 상한·중단·본체 끝남).
+declare const insertTicket: unique symbol;
+export type InsertTicket = { readonly [insertTicket]: true };
+export type InsertReadiness =
+  | { readonly kind: "ready"; readonly ticket: InsertTicket }
+  | { readonly kind: "refused"; readonly reason: "not_idle" | "blocked" | "error" | "status_unknown" | "status_unreadable" | "unavailable" };
+// 입력 한 건을 보낸 결과(BodyInsert.send). refused는 넣지 않은 것이 확실하고, unconfirmed는 넣었는지 모른다. 이름은 로그에만 남기고 값(원문)을 싣지 않는다.
 export type InsertOutcome =
   | { readonly kind: "inserted" }
-  // not_idle: 본체가 idle이 아니다. blocked: 본체가 막혔다(로그인·승인·질문). unavailable: 띄운 본체가 없거나 hc가 넣지 않고 끝났다.
+  // not_idle: hc가 칠 때 상태가 if 조건과 달랐다(status_mismatch: idle을 읽은 뒤 done·working 등으로 바뀐 경우 포함). blocked: 본체가 막혔다.
+  // unavailable: 읽은 본체가 지금 본체가 아니거나 끝났거나, 중단됐거나, hc가 넣지 않고 끝났다.
   | { readonly kind: "refused"; readonly reason: "not_idle" | "blocked" | "unavailable" }
   | { readonly kind: "unconfirmed"; readonly reason: "no_answer" | "bad_answer" | "hc_error" | "aborted" };
+// 입력 넣기의 두 단계(src/session/input.ts가 부른다). read는 본체 상태를 읽어 기다리고, send는 그 결과로 요청을 동기로 띄운 뒤에야 답을 기다린다.
+// 부른 쪽은 read를 넣기 전 기록보다 먼저 부르고, 기록 뒤의 넣기 직전 검사와 send를 await 없이 잇는다(사이에 await를 두면 검사가 낡는다).
+export interface BodyInsert {
+  read(input: { readonly signal: AbortSignal }): Promise<InsertReadiness>;
+  send(input: { readonly ticket: InsertTicket; readonly text: string; readonly signal: AbortSignal }): Promise<InsertOutcome>;
+}
 export interface BodyPort {
   launch(input: { readonly runId: string; readonly credential: Uint8Array; readonly signal: AbortSignal }): Promise<BodyLaunch>;
-  // started인 본체에 글 한 건을 넣는다. 없으면 세션 입력을 받지 않는다(runtime.ts).
-  insert?(input: { readonly text: string; readonly signal: AbortSignal }): Promise<InsertOutcome>;
+  // started인 본체에 글을 넣는다. 없으면 세션 입력을 받지 않는다(runtime.ts).
+  readonly insert?: BodyInsert;
   // 띄운 것을 끝낸다. 실행기가 멈출 때 부른다(runtime.ts).
   stop?(): Promise<void>;
   // 앞 세대의 실행 폴더를 지운다(sweep.ts). 조립이 지금 세대에 접수한 실행이 없을 때 기동 중 한 번 부른다. 없으면 지우지 않는다.

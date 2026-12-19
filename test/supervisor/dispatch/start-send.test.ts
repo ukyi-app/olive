@@ -82,8 +82,9 @@ test("정적: src/의 송신 자리는 이 목록뿐이다. 새 송신 자리를
     "src/session/peer.ts": ["method_call"],
     // 세션 시작 처리가 영수증·보고를 넘기는 콜백(peer.ts의 송신 한 자리로 간다). 봉하지 않고 감독 모듈을 import하지 않는다.
     "src/session/start.ts": ["method_call", "method_call", "method_call"],
-    // 세션 입력 처리가 receipt_input을 넘기는 콜백(peer.ts의 deliver를 거쳐 송신 한 자리로 간다). 봉하지 않고 감독 모듈을 import하지 않는다.
-    "src/session/input.ts": ["method_call", "method_call", "method_call"],
+    // 세션 입력 처리가 receipt_input을 넘기는 콜백(peer.ts의 deliver를 거쳐 송신 한 자리로 간다) 셋과, 본체 포트의 insert.send(hc connect로
+    // 본체 터미널에 글을 넣는 자리, 감독 쪽 송신이 아니다) 하나. 봉하지 않고 감독 모듈을 import하지 않는다.
+    "src/session/input.ts": ["method_call", "method_call", "method_call", "method_call"],
     // 송신 자리가 아니다: hc connect에 쓰는 JSON-RPC 방법 이름 글자 "terminal.send"(본체에 입력을 넣는 hc 요청)다.
     "src/session/body-port.ts": ["read"],
     // 박자 순서기가 만들 때 쥔 박자 함수를 그 수신자로 부르는 한 자리(함수의 name·length를 읽지 않으려고 bind 대신 쓴다).

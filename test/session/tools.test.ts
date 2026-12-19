@@ -15,7 +15,7 @@ import { type SessionSettings, sessionSettingsFromEnv } from "../../src/session/
 import { markerDigest, settleGeneration } from "../../src/session/generation.ts";
 import { TOOL_SOCKET } from "../../src/session/relay-layout.ts";
 import { type SessionDeps, startSessionExecutor } from "../../src/session/runtime.ts";
-import type { BodyPort, ToolHandler } from "../../src/session/start.ts";
+import type { BodyPort, InsertTicket, ToolHandler } from "../../src/session/start.ts";
 import { SessionStore } from "../../src/session/store.ts";
 import { serveTools, type ToolSocket } from "../../src/session/tool-socket.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
@@ -96,7 +96,7 @@ function toolBody(relayDir: string) {
       socket = serveTools({ path: join(runDir, TOOL_SOCKET), mode: 0o600, uid: ME, chmod: chmodSync, onCall: handler!, setTimer: realTimer });
       return { kind: "started" };
     },
-    insert: () => Promise.resolve({ kind: "inserted" }),
+    insert: { read: () => Promise.resolve({ kind: "ready", ticket: Object.freeze({}) as InsertTicket }), send: () => Promise.resolve({ kind: "inserted" }) },
     attachTools: (h) => (handler = h),
     stop: async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
