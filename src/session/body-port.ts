@@ -21,7 +21,8 @@
 //   프로그램이 함께 끝난다(실측, README "본체 포트(제어 쪽)"). server stop을 띄우지 못했거나 유예 안에 core가 끝나지 않으면 띄운 핸들로
 //   SIGTERM, 유예 뒤 SIGKILL이고 이때는 중계 터미널이 남을 수 있다(로그로 가른다). 이미 끝난 core에는 hc 명령을 부르지 않는다.
 // - 입력 넣기(insert, 설계 2.4): started 뒤 같은 core에서 hc get으로 본체 상태를 읽고(bodyReadiness), 받을 수 있는 상태일 때만 hc connect를
-//   띄워 표준 입력으로 JSON-RPC 한 줄(terminal.send)을 쓴다. idle을 읽었으면 if idle을 싣고, done을 읽었으면 if 없이 보낸다(아래 "읽기와
+//   띄워 표준 입력으로 JSON-RPC 한 줄(terminal.send)을 쓴다. 상태 읽기의 await 뒤 connect를 띄우기 직전에 부른 쪽의 beforeSend를 동기로 보고
+//   false면 보내지 않는다(declined). idle을 읽었으면 if idle을 싣고, done을 읽었으면 if 없이 보낸다(아래 "읽기와
 //   넣기 사이"). hc 0.1.23의 send 명령은 글을 argv로만 받아(hc send --help) 원문이 /proc의 cmdline에 남으므로 쓰지 않는다. connect의 argv는
 //   고정이고 원문은 표준 입력에만 있다. 답 한 줄의 result면 inserted, hc가 넣지 않았다고 답한 오류는 refused, 그 밖(답 없음·읽지 못한 답·
 //   끊김)은 넣었는지 모르는 unconfirmed다. 방법 이름·오류 종류는 hc schema(0.1.23)의 terminal.send에서 왔다.
@@ -136,6 +137,7 @@ export function sendRequest(text: string, condition: "idle" | null): Uint8Array 
 }
 
 // hc가 글을 넣지 않고 돌려준 오류 종류(hc schema 0.1.23의 terminal.send errors). cancelled와 모르는 종류는 넣었는지 모르는 쪽이다.
+// status_mismatch는 if 조건과 칠 때의 상태가 다르다는 뜻이라, 읽은 뒤 idle에서 done 등으로 바뀐 경우도 not_idle이다.
 const NOT_SENT: Readonly<Record<string, "not_idle" | "blocked" | "unavailable">> = {
   status_mismatch: "not_idle",
   blocked: "blocked",
@@ -434,7 +436,7 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
         launching = false;
       }
     },
-    insert: async ({ text, signal }) => {
+    insert: async ({ text, signal, beforeSend }) => {
       const at = attached;
       const usable = () => at !== null && current === at.core && at.core.running() && !signal.aborted;
       if (at === null || !usable()) return { kind: "refused", reason: "unavailable" };
@@ -462,6 +464,8 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
       const status = await answer(at.status());
       // 읽기의 await 뒤 넣기 직전에 다시 본다. 아직 아무것도 치지 않았으므로 넣지 않은 것이 확실하다.
       if (status === null || !usable()) return { kind: "refused", reason: "unavailable" };
+      // 부른 쪽의 넣기 직전 검사(만료·철회·정지·깨짐·연결)도 읽기의 await 뒤에 다시 본다. 여기부터 connect까지 await가 없다.
+      if (!beforeSend()) return { kind: "refused", reason: "declined" };
       const readiness = status.exit.code === 0 ? bodyReadiness(status.output) : bodyReadiness(null);
       if (readiness.kind === "not_ready") {
         options.log(`넣기 전 본체 상태가 ${stateLabel(readiness)}라 넣지 않는다(${readiness.reason})`);

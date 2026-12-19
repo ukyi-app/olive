@@ -99,6 +99,23 @@ function fakeBody(answers: InsertOutcome[] = []) {
   return { port, inserted };
 }
 
+// 본체 포트: insert는 상태 읽기 자리에서 멈췄다가 시험이 풀면 부른 쪽의 넣기 직전 검사(beforeSend)를 보고, 통과할 때만 보낸다
+// (body-port.ts의 차례: hc get의 await 뒤 beforeSend, 그다음 hc connect).
+function heldBody() {
+  const sent: string[] = [];
+  const waiting: (() => void)[] = [];
+  const port: BodyPort = {
+    launch: () => Promise.resolve({ kind: "started" }),
+    insert: async ({ text, beforeSend }) => {
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      if (!beforeSend()) return { kind: "refused", reason: "declined" };
+      sent.push(text);
+      return { kind: "inserted" };
+    },
+  };
+  return { port, sent, reading: () => waiting.length > 0, release: () => waiting.shift()!() };
+}
+
 type Prepared = Awaited<ReturnType<typeof prepared>>;
 
 async function boot(body: BodyPort, p: Prepared) {
@@ -475,4 +492,69 @@ test("세션 입력: 접수했지만 첫 idle 전인 실행의 입력은 busy이
   expect(await receiptFor(r, d.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "busy" });
   expect(inserted).toEqual([]);
   expect(r.store().input(d.jobId)).toBeUndefined();
+});
+
+
+test("세션 입력: 본체 상태를 읽는 사이 만료·철회·깨짐 보고가 오면 보내지 않고 각각 expired·withdrawn·stopping이며 넣기 전 기록을 지운다", async () => {
+  const p = await prepared();
+  const body = heldBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  const reach = async (d: Delivery) => {
+    send(r, d);
+    await until(body.reading);
+    // 상태를 읽는 중이면 넣기 전 기록은 이미 적혀 있다.
+    expect(r.store().input(d.jobId)).toBeDefined();
+  };
+
+  const anchor = delivery(runId);
+  await reach(anchor);
+  body.release();
+  expect(await receiptFor(r, anchor.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+
+  const expiring = delivery(runId, { expiresAt: Date.now() + 1_000 });
+  await reach(expiring);
+  await Bun.sleep(Math.max(0, expiring.expiresAt - Date.now()) + 50);
+  body.release();
+  expect(await receiptFor(r, expiring.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "expired" });
+  expect(r.store().input(expiring.jobId)).toBeUndefined();
+
+  const withdrawing = delivery(runId);
+  await reach(withdrawing);
+  withdraw(r, runId, withdrawing.inputId);
+  // 같은 연결의 봉투는 차례대로 처리된다: 뒤에 보낸 앞 전달의 메타가 같은 영수증을 다시 내면 철회도 처리됐다.
+  send(r, anchor, { value: null });
+  await receiptFor(r, anchor.inputId, runId, 2);
+  body.release();
+  expect(await receiptFor(r, withdrawing.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "withdrawn" });
+  expect(r.store().input(withdrawing.jobId)).toBeUndefined();
+
+  const breaking = delivery(runId);
+  await reach(breaking);
+  await r.store().commit((doc) => ({
+    doc: { ...doc, runs: doc.runs.map((run) => (run.run_id === runId && run.start !== null ? { ...run, start: { ...run.start, broken_report_id: randomUUID() } } : run)) },
+  }));
+  body.release();
+  expect(await receiptFor(r, breaking.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "stopping" });
+  expect(r.store().input(breaking.jobId)).toBeUndefined();
+
+  expect(body.sent).toEqual([anchor.text]);
+});
+
+test("세션 입력: 본체 상태를 읽는 사이 메타를 받은 연결이 끊기면 보내지 않고 busy 영수증을 적으며 넣기 전 기록을 지운다", async () => {
+  const p = await prepared();
+  const body = heldBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  const d = delivery(runId);
+  send(r, d);
+  await until(body.reading);
+  r.peer.socket.destroy();
+  await until(() => r.running.peer.epoch() === null);
+  body.release();
+  // 지금 연결이 없어 영수증은 저장소(outbox)에만 있고 다음 연결의 재전송이 싣는다.
+  await until(() => r.store().inputReceipt(d.inputId) !== undefined);
+  expect(r.store().inputReceipt(d.inputId)!.body).toMatchObject({ input_id: d.inputId, outcome: "refused", refusal: "busy" });
+  expect(r.store().input(d.jobId)).toBeUndefined();
+  expect(body.sent).toEqual([]);
 });

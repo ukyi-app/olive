@@ -23,7 +23,7 @@
 //   deliver에서 hold-connect 파일이 있으면 글을 넘긴 뒤 그 파일이 지워질 때까지 답하지 않는다(넣기가 끝나지 않은 사이를 시험이 붙든다).
 // - 모드 stubborn의 serve는 SIGTERM과 server stop을 모두 무시한다(멈춘 core).
 // 명령마다 argv를 calls.log에 한 줄 JSON으로 남긴다(holder 자신은 남기지 않는다).
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "../../src/session/relay-layout.ts";
 
@@ -40,6 +40,12 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 const MARKS = [["idle", "${FAKE_IDLE_OSC}"], ["working", "${FAKE_WORKING_OSC}"], ["done", "${FAKE_DONE_OSC}"]];
 const dir = process.env.HOME + "/fake-hc";
 mkdirSync(dir, { recursive: true });
+// 상태 보고는 같은 폴더의 임시 파일에 다 쓴 뒤 rename으로 바꾼다. 다른 프로세스(get·connect·시험)가 쓰는 도중의 JSON을 읽지 않게 한다.
+const putState = (value) => {
+  const tmp = dir + "/state-" + process.pid + ".tmp";
+  writeFileSync(tmp, JSON.stringify(value));
+  renameSync(tmp, dir + "/state.json");
+};
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd !== "hold") appendFileSync(dir + "/calls.log", JSON.stringify([cmd, ...rest]) + "\\n");
 const coreSocket = process.env.XDG_RUNTIME_DIR + "/herdr-core/" + process.env.HC_SESSION + ".sock";
@@ -67,7 +73,7 @@ if (cmd === "serve") {
     if (holder || !existsSync(dir + "/run.json")) return;
     holder = true;
     renameSync(dir + "/run.json", dir + "/hold.json");
-    writeFileSync(dir + "/state.json", JSON.stringify({ reported: false, status: null }));
+    putState({ reported: false, status: null });
     Bun.spawn([process.execPath, process.argv[1], "hold"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: process.env }).unref();
   }, 20);
 } else if (cmd === "hold") {
@@ -109,7 +115,7 @@ if (cmd === "serve") {
       const at = screen.lastIndexOf(mark);
       if (at >= 0 && (last === null || at > last.at)) last = { state, at };
     }
-    if (last !== null) writeFileSync(dir + "/state.json", JSON.stringify({ reported: true, status: { state: last.state }, records: [] }));
+    if (last !== null) putState({ reported: true, status: { state: last.state }, records: [] });
   }
 } else if (cmd === "run") {
   ${mode === "norun" ? "process.exit(4);" : ""}
@@ -238,7 +244,13 @@ export function fakeHcFiles(home: string) {
     sends: () => (read("sends.log") ?? "").split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as Record<string, unknown>),
     answer: (line: string) => writeFileSync(join(dir, "send-answer.json"), line),
     // hc get이 찍는 상태 보고(가짜 holder가 다음 화면 바이트를 받으면 덮어쓴다). null이면 지워 hc get이 1로 끝나게 한다.
-    setState: (value: unknown) => (value === null ? rmSync(join(dir, "state.json"), { force: true }) : writeFileSync(join(dir, "state.json"), JSON.stringify(value))),
+    // 가짜 hc와 같이 임시 파일에 쓴 뒤 rename으로 바꾼다(읽는 쪽이 반쯤 쓴 JSON을 보지 않는다).
+    setState: (value: unknown) => {
+      if (value === null) return rmSync(join(dir, "state.json"), { force: true });
+      const tmp = join(dir, `state-test-${process.pid}.tmp`);
+      writeFileSync(tmp, JSON.stringify(value));
+      renameSync(tmp, join(dir, "state.json"));
+    },
     state: () => {
       const text = read("state.json");
       return text === null ? null : (JSON.parse(text) as { reported?: boolean; status?: { state?: string } | null });

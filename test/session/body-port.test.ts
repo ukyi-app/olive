@@ -326,21 +326,21 @@ test("본체 포트 insert: started인 core에 hc connect(고정 argv)를 띄워
   const signal = () => new AbortController().signal;
   const text = `세션 입력 원문 표지 ${randomUUID()}`;
   // 띄운 core가 없으면 넣지 않는다.
-  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "refused", reason: "unavailable" });
+  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "refused", reason: "unavailable" });
   const body = h.body();
   expect(await h.launch()).toMatchObject({ kind: "started" });
   const hc = h.hcHome()!;
 
-  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "inserted" });
+  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "inserted" });
   expect(hc.calls().at(-1)).toEqual([...HC_CONNECT]);
   expect(hc.sends()).toEqual([{ method: "terminal.send", id: 1, terminal: "body", if: "idle", keys: ["if", "terminal", "text"], sha: sha256(text) }]);
 
   hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "status_mismatch", data: { kind: "status_mismatch" } } }));
-  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "refused", reason: "not_idle" });
+  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "refused", reason: "not_idle" });
   hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "blocked", data: { kind: "blocked" } } }));
-  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "refused", reason: "blocked" });
+  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "refused", reason: "blocked" });
   hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "cancelled", data: { kind: "cancelled" } } }));
-  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "unconfirmed", reason: "hc_error" });
+  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "unconfirmed", reason: "hc_error" });
 
   // 원문은 hc의 argv(calls.log)·실행 폴더 전체·로그에 없다.
   expect(hc.calls().filter((call) => call.join(" ").includes(text))).toEqual([]);
@@ -350,7 +350,7 @@ test("본체 포트 insert: started인 core에 hc connect(고정 argv)를 띄워
   // 멈춘 뒤에는 넣지 않는다.
   await h.port.stop();
   await body.exited;
-  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "refused", reason: "unavailable" });
+  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "refused", reason: "unavailable" });
   expect(hc.sends()).toHaveLength(4);
 });
 
@@ -366,10 +366,10 @@ test("본체 포트 insert: 넣기 직전 hc get으로 본 상태가 idle이면 
 
   // 첫 턴을 마친 Claude는 done을 내고 다음 입력까지 그대로 둔다(실측). 그 상태에서 둘째 입력이 들어간다.
   report("done");
-  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "inserted" });
+  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "inserted" });
   expect(hc.sends()).toEqual([{ method: "terminal.send", id: 1, terminal: "body", keys: ["terminal", "text"], sha: sha256(text) }]);
   report("idle");
-  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "inserted" });
+  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "inserted" });
   expect(hc.sends().at(-1)).toEqual({ method: "terminal.send", id: 1, terminal: "body", if: "idle", keys: ["if", "terminal", "text"], sha: sha256(text) });
   const sent = hc.sends().length;
 
@@ -386,7 +386,7 @@ test("본체 포트 insert: 넣기 직전 hc get으로 본 상태가 idle이면 
   for (const [set, reason, word] of refusals) {
     set();
     const before = h.logs.length;
-    expect(await h.port.insert!({ text, signal: signal() }), reason).toEqual({ kind: "refused", reason });
+    expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true }), reason).toEqual({ kind: "refused", reason });
     expect(h.logs.slice(before), reason).toEqual([`넣기 전 본체 상태가 ${word}라 넣지 않는다(${reason})`]);
   }
   expect(hc.sends()).toHaveLength(sent);
@@ -395,7 +395,7 @@ test("본체 포트 insert: 넣기 직전 hc get으로 본 상태가 idle이면 
   report("idle");
   hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "body is working, not idle", data: { kind: "status_mismatch" } } }));
   const before = h.logs.length;
-  expect(await h.port.insert!({ text, signal: signal() })).toEqual({ kind: "refused", reason: "not_idle" });
+  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "refused", reason: "not_idle" });
   expect(h.logs.slice(before)).toEqual(["hc가 넣지 않았다(not_idle, 넣기 전 본체 상태 idle)"]);
 
   // 원문과 모델이 쓴 글(status.msg)은 로그에 없다.
@@ -414,4 +414,29 @@ test("본체 포트 sendOutcome: result면 inserted, hc가 넣지 않았다고 �
   expect(sendOutcome(null)).toEqual({ kind: "unconfirmed", reason: "no_answer" });
   expect(sendOutcome(new TextEncoder().encode("not json\n"))).toEqual({ kind: "unconfirmed", reason: "bad_answer" });
   expect(sendOutcome(line({ jsonrpc: "2.0", id: 2, result: {} }))).toEqual({ kind: "unconfirmed", reason: "bad_answer" });
+});
+
+
+test("본체 포트 insert: 상태를 읽은 뒤 hc connect를 띄우기 직전에 부른 쪽의 넣기 직전 검사(beforeSend)를 보고, 통과하지 못하면 요청을 만들지 않고 declined다", async () => {
+  const h = harness();
+  h.body();
+  expect(await h.launch()).toMatchObject({ kind: "started" });
+  const hc = h.hcHome()!;
+  const text = `세션 입력 원문 표지 ${randomUUID()}`;
+  const gets = () => hc.calls().filter((call) => call[0] === "get").length;
+  const before = gets();
+  const atCheck: { gets: number | null } = { gets: null };
+  const outcome = await h.port.insert!({
+    text,
+    signal: new AbortController().signal,
+    beforeSend: () => {
+      atCheck.gets = gets();
+      return false;
+    },
+  });
+  expect(outcome).toEqual({ kind: "refused", reason: "declined" });
+  expect(hc.sends()).toEqual([]);
+  expect(hc.calls().filter((call) => call[0] === "connect")).toEqual([]);
+  // 검사는 이 넣기의 상태 읽기(hc get 한 번)가 끝난 뒤에 불렸다.
+  expect(atCheck.gets).toBe(before + 1);
 });

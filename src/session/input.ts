@@ -1,5 +1,6 @@
 // 세션 입력 한 건을 받아 본체에 넣고 receipt_input을 낸다(설계 2.4, 계약 src/contract/session-io.md).
-//   session_input(서명 메타) → 같은 연결의 값 틀(0x02) 대조 → 넣기 직전 다시 보기 → 넣으려 함을 적음 → 본체 포트 insert → 영수증을 적고 보냄
+//   session_input(서명 메타) → 같은 연결의 값 틀(0x02) 대조 → 넣기 직전 다시 보기 → 넣으려 함을 적음 → 다시 보기 → 본체 포트 insert(상태 읽기 →
+//   보내기 직전 다시 보기 → 보냄) → 영수증을 적고 보냄
 //
 // - 봉투는 link를 거치지 않는다(link는 v1만 검증한다). runtime.ts가 머리의 contract로 갈라 receive에 넘기고, link와 같은 문을 지킨다:
 //   맞춘 지금 연결에서만 검증하고, 검증(nonce I/O)에서 돌아온 뒤 다시 보며, 정지 세대가 다르면 그 연결을 닫는다. 검증 맥락은 v1과 같은 것이다.
@@ -199,7 +200,10 @@ export class SessionInputs {
     // 적는 await 뒤 넣기 직전에 다시 본다.
     const after = this.recheck(body, epoch);
     if (after !== null) return this.answer(body, epoch, refused(after), true);
-    const outcome = await this.insert(text);
+    // 포트는 상태를 읽는 await 뒤 보내기 직전에 같은 검사를 다시 부른다. 걸리면 보내지 않았으므로 그 이유로 기록을 지운다.
+    const late: { refusal: InputRefusal | null } = { refusal: null };
+    const outcome = await this.insert(text, () => (late.refusal = this.recheck(body, epoch)) === null);
+    if (outcome.kind === "refused" && late.refusal !== null) return this.answer(body, epoch, refused(late.refusal), true);
     if (outcome.kind === "refused") {
       log(`세션 입력 ${body.input_id}: 본체가 받지 않았다(${outcome.reason})`);
       return this.answer(body, epoch, refused("busy"), true);
@@ -208,12 +212,12 @@ export class SessionInputs {
     return this.answer(body, epoch, inserted);
   }
 
-  private async insert(text: string): Promise<InsertOutcome> {
+  private async insert(text: string, beforeSend: () => boolean): Promise<InsertOutcome> {
     const controller = new AbortController();
     this.inserting = controller;
     const cancel = this.options.setTimer(INSERT_WAIT_MS, () => controller.abort());
     try {
-      return await this.options.insert({ text, signal: controller.signal });
+      return await this.options.insert({ text, signal: controller.signal, beforeSend });
     } catch {
       return { kind: "unconfirmed", reason: "aborted" };
     } finally {
