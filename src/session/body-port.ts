@@ -20,15 +20,17 @@
 //   core(hc serve)가 SIGTERM으로 끝나도 터미널을 쥔 holder(herdr-core hold)와 그 프로그램(중계)을 남기고, server stop이면 core·holder·
 //   프로그램이 함께 끝난다(실측, README "본체 포트(제어 쪽)"). server stop을 띄우지 못했거나 유예 안에 core가 끝나지 않으면 띄운 핸들로
 //   SIGTERM, 유예 뒤 SIGKILL이고 이때는 중계 터미널이 남을 수 있다(로그로 가른다). 이미 끝난 core에는 hc 명령을 부르지 않는다.
-// - 입력 넣기(insert, 설계 2.4): started 뒤 같은 core에서 hc get으로 본체 상태를 읽고(bodyReadiness), 받을 수 있는 상태일 때만 hc connect를
-//   띄워 표준 입력으로 JSON-RPC 한 줄(terminal.send)을 쓴다. 상태 읽기의 await 뒤 connect를 띄우기 직전에 부른 쪽의 beforeSend를 동기로 보고
-//   false면 보내지 않는다(declined). idle을 읽었으면 if idle을 싣고, done을 읽었으면 if 없이 보낸다(아래 "읽기와
+// - 입력 넣기(insert, 설계 2.4)는 두 단계다. read: started 뒤 같은 core에서 hc get으로 본체 상태를 읽고(bodyReadiness), 받을 수 있는 상태면
+//   그 core와 보내기 조건을 담은 ticket을 돌려준다. send: ticket의 core가 지금 core이고 살아 있는지 동기로 다시 본 뒤 곧바로 hc connect를
+//   띄워 표준 입력으로 JSON-RPC 한 줄(terminal.send)을 쓴다. send는 connect를 띄우기 전에 await하지 않으므로 부른 쪽의 넣기 직전 검사와
+//   같은 동기 구간에서 친다. idle을 읽었으면 if idle을 싣고, done을 읽었으면 if 없이 보낸다(아래 "읽기와
 //   넣기 사이"). hc 0.1.23의 send 명령은 글을 argv로만 받아(hc send --help) 원문이 /proc의 cmdline에 남으므로 쓰지 않는다. connect의 argv는
 //   고정이고 원문은 표준 입력에만 있다. 답 한 줄의 result면 inserted, hc가 넣지 않았다고 답한 오류는 refused, 그 밖(답 없음·읽지 못한 답·
 //   끊김)은 넣었는지 모르는 unconfirmed다. 방법 이름·오류 종류는 hc schema(0.1.23)의 terminal.send에서 왔다.
 //   넣지 않은 때는 로그에 상태 낱말(표에 있는 낱말만)을 남긴다. status.msg는 모델이 쓴 글이라 남기지 않는다.
-// - 읽기와 넣기 사이: 제어가 본체를 working으로 만드는 길은 넣기뿐이고 넣기는 SessionInputs가 한 번에 하나만 부른다(input.ts의 work).
-//   본체가 스스로 턴을 여는 기능(제안·자리 비움 요약·유휴 압축 등)은 관리 설정이 끈다(config/claude/managed-settings.json).
+// - 읽기와 넣기 사이: 부른 쪽이 read와 send 사이에 넣기 전 기록을 한 번 저장한다(input.ts). 제어가 본체를 working으로 만드는 길은 넣기뿐이고
+//   넣기는 SessionInputs가 한 번에 하나만 부른다(input.ts의 work). 본체가 스스로 턴을 여는 기능(제안·자리 비움 요약·유휴 압축 등)은 관리 설정이
+//   끈다(config/claude/managed-settings.json). 그 사이 core가 끝났거나 바뀌었으면 send가 보내지 않는다(unavailable).
 //   idle을 읽었으면 if idle로 hc가 칠 때 다시 보게 해 그 사이 바뀐 상태를 status_mismatch(not_idle)로 거절받는다. done은 hc 0.1.23의 if가
 //   받지 않아(idle·working만) 조건 없이 보낸다. 그 사이 막힘이 되면 hc가 force 없는 send를 blocked로 거절한다(schema의 send 설명).
 //   남는 틈은 done을 읽은 뒤 본체가 스스로 working·error가 되는 경우이고, 그때 hc 답의 result.status를 로그에 남긴다.
@@ -45,7 +47,7 @@ import { type ChildExit, type SessionChild, spawnChild } from "./child.ts";
 import { type HandOff, offerCredential, type PeerOf } from "./credential-socket.ts";
 import { createListenerCheck } from "./listeners.ts";
 import { CREDENTIAL_SOCKET, RELAY_END, RELAY_SOCKET, RUN_NAME, TOOL_SOCKET } from "./relay-layout.ts";
-import type { BodyFailure, BodyLaunch, BodyPort, InsertOutcome, ToolHandler } from "./start.ts";
+import type { BodyFailure, BodyLaunch, BodyPort, InsertOutcome, InsertReadiness, InsertTicket, ToolHandler } from "./start.ts";
 import { type SweepResult, sweepRuns } from "./sweep.ts";
 import { serveTools, type ToolSocket } from "./tool-socket.ts";
 import { type BodyWatch, watchBody } from "./watch.ts";
@@ -235,6 +237,13 @@ function handOffFailure(outcome: Exclude<HandOff, { kind: "delivered" }>): BodyF
   return outcome.kind === "closed" ? "aborted" : outcome.kind;
 }
 
+// started인 core에 붙는 hc 명령(입력 넣기).
+interface Attached {
+  readonly core: SessionChild;
+  readonly status: () => ReturnType<typeof spawnChild>;
+  readonly connect: (request: Uint8Array) => ReturnType<typeof spawnChild>;
+}
+
 export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessPort {
   let current: SessionChild | null = null;
   // 지금 core를 끝내는 함수(그 core의 폴더로 hc server stop을 띄운다). current와 함께 바뀐다.
@@ -244,11 +253,7 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
   };
   let launching = false;
   // started인 core에 붙는 hc 명령 하나(입력 넣기). 그 core가 끝나거나 멈추면 쓰지 않는다.
-  let attached: {
-    readonly core: SessionChild;
-    readonly status: () => ReturnType<typeof spawnChild>;
-    readonly connect: (request: Uint8Array) => ReturnType<typeof spawnChild>;
-  } | null = null;
+  let attached: Attached | null = null;
   // 도구 호출 처리기(runtime.ts가 건다)와 started인 core 동안 연 도구 소켓.
   let toolHandler: ToolHandler | null = null;
   let tools: { readonly socket: ToolSocket; readonly path: string } | null = null;
@@ -425,6 +430,31 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
     return result.kind === "started" ? failed(signal.aborted ? "aborted" : "child_exited") : result;
   };
 
+  // 넣기의 hc 명령이 붙는 core가 지금 started인 그 core이고 살아 있으며 부른 쪽이 끊지 않았다.
+  const usable = (at: Attached, signal: AbortSignal) => current === at.core && at.core.running() && !signal.aborted;
+  // read가 낸 ticket마다 읽은 core와 보내기 조건. send가 한 번 쓰고 지운다.
+  const tickets = new WeakMap<InsertTicket, { readonly at: Attached; readonly condition: "idle" | null }>();
+  // 띄운 hc 명령 하나의 답을 중단과 겨룬다. 중단되면 그 명령을 끝내고 null이다.
+  const answer = async (spawned: ReturnType<typeof spawnChild>, signal: AbortSignal): Promise<{ readonly exit: ChildExit; readonly output: Uint8Array | null } | null> => {
+    if (!spawned.ok) return { exit: { code: null, signal: null }, output: null };
+    const child = spawned.child;
+    let onAbort: () => void = () => {};
+    const aborted = new Promise<"aborted">((resolve) => {
+      onAbort = () => resolve("aborted");
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      const got = await Promise.race([Promise.all([child.exited, child.output]), aborted]);
+      if (got === "aborted") {
+        await child.stop();
+        return null;
+      }
+      return { exit: got[0], output: got[1] };
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  };
+
   return {
     launch: async ({ credential, signal }) => {
       if (signal.aborted) return failed("aborted");
@@ -436,67 +466,45 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
         launching = false;
       }
     },
-    insert: async ({ text, signal, beforeSend }) => {
-      const at = attached;
-      const usable = () => at !== null && current === at.core && at.core.running() && !signal.aborted;
-      if (at === null || !usable()) return { kind: "refused", reason: "unavailable" };
-      // 띄운 hc 명령 하나의 답을 중단과 겨룬다. 중단되면 그 명령을 끝내고 null이다.
-      const answer = async (spawned: ReturnType<typeof spawnChild>): Promise<{ readonly exit: ChildExit; readonly output: Uint8Array | null } | null> => {
-        if (!spawned.ok) return { exit: { code: null, signal: null }, output: null };
-        const child = spawned.child;
-        let onAbort: () => void = () => {};
-        const aborted = new Promise<"aborted">((resolve) => {
-          onAbort = () => resolve("aborted");
-          signal.addEventListener("abort", onAbort, { once: true });
-        });
-        try {
-          const got = await Promise.race([Promise.all([child.exited, child.output]), aborted]);
-          if (got === "aborted") {
-            await child.stop();
-            return null;
-          }
-          return { exit: got[0], output: got[1] };
-        } finally {
-          signal.removeEventListener("abort", onAbort);
+    insert: {
+      read: async ({ signal }): Promise<InsertReadiness> => {
+        const at = attached;
+        if (at === null || !usable(at, signal)) return { kind: "refused", reason: "unavailable" };
+        const status = await answer(at.status(), signal);
+        if (status === null || !usable(at, signal)) return { kind: "refused", reason: "unavailable" };
+        const readiness = status.exit.code === 0 ? bodyReadiness(status.output) : bodyReadiness(null);
+        if (readiness.kind === "not_ready") {
+          options.log(`넣기 전 본체 상태가 ${stateLabel(readiness)}라 넣지 않는다(${readiness.reason})`);
+          return { kind: "refused", reason: readiness.reason };
         }
-      };
-
-      const status = await answer(at.status());
-      // 읽기의 await 뒤 부른 쪽의 넣기 직전 검사(만료·철회·정지·깨짐·연결)를 중단·core 생존보다 먼저 본다. 정지 접수(중단)나 core 종료(깨짐 보고)가
-      // 읽기를 끊었을 때 부른 쪽이 그 이유(stopping)로 답하게 하려는 차례다. 여기부터 connect까지 await가 없다.
-      // 검사가 던져도 아직 요청을 만들지 않았으므로 넣지 않은 것이 확실하다.
-      let pass: boolean;
-      try {
-        pass = beforeSend();
-      } catch {
-        options.log("넣기 직전 검사가 던져 넣지 않는다");
-        return { kind: "refused", reason: "unavailable" };
-      }
-      if (!pass) return { kind: "refused", reason: "declined" };
-      // 아직 아무것도 치지 않았으므로 넣지 않은 것이 확실하다.
-      if (status === null || !usable()) return { kind: "refused", reason: "unavailable" };
-      const readiness = status.exit.code === 0 ? bodyReadiness(status.output) : bodyReadiness(null);
-      if (readiness.kind === "not_ready") {
-        options.log(`넣기 전 본체 상태가 ${stateLabel(readiness)}라 넣지 않는다(${readiness.reason})`);
-        return { kind: "refused", reason: readiness.reason };
-      }
-      const request = sendRequest(text, readiness.condition);
-      let spawned: ReturnType<typeof spawnChild>;
-      try {
-        spawned = at.connect(request);
-      } finally {
-        request.fill(0);
-      }
-      if (!spawned.ok) return { kind: "refused", reason: "unavailable" };
-      const sent = await answer(spawned);
-      if (sent === null) return { kind: "unconfirmed", reason: "aborted" };
-      const read = readSendAnswer(sent.output);
-      const before = readiness.condition ?? "done";
-      if (read.outcome.kind === "refused") options.log(`hc가 넣지 않았다(${read.outcome.reason}, 넣기 전 본체 상태 ${before})`);
-      if (read.outcome.kind === "inserted" && read.sentState !== undefined && read.sentState !== null && STATE_VERDICT[read.sentState] !== "ready") {
-        options.log(`넣을 때 본체 상태가 ${read.sentState}였다(넣기 전 ${before})`);
-      }
-      return read.outcome;
+        const ticket = Object.freeze({}) as InsertTicket;
+        tickets.set(ticket, { at, condition: readiness.condition });
+        return { kind: "ready", ticket };
+      },
+      // async지만 connect를 띄우기 전에는 await가 없다: 부른 쪽의 동기 구간 안에서 친다.
+      send: async ({ ticket, text, signal }): Promise<InsertOutcome> => {
+        const held = tickets.get(ticket);
+        tickets.delete(ticket);
+        // 읽은 core가 지금도 started인 그 core인지 본다(그 사이 교체·종료·멈춤). 아직 아무것도 치지 않았으므로 넣지 않은 것이 확실하다.
+        if (held === undefined || !usable(held.at, signal)) return { kind: "refused", reason: "unavailable" };
+        const request = sendRequest(text, held.condition);
+        let spawned: ReturnType<typeof spawnChild>;
+        try {
+          spawned = held.at.connect(request);
+        } finally {
+          request.fill(0);
+        }
+        if (!spawned.ok) return { kind: "refused", reason: "unavailable" };
+        const sent = await answer(spawned, signal);
+        if (sent === null) return { kind: "unconfirmed", reason: "aborted" };
+        const read = readSendAnswer(sent.output);
+        const before = held.condition ?? "done";
+        if (read.outcome.kind === "refused") options.log(`hc가 넣지 않았다(${read.outcome.reason}, 넣기 전 본체 상태 ${before})`);
+        if (read.outcome.kind === "inserted" && read.sentState !== undefined && read.sentState !== null && STATE_VERDICT[read.sentState] !== "ready") {
+          options.log(`넣을 때 본체 상태가 ${read.sentState}였다(넣기 전 ${before})`);
+        }
+        return read.outcome;
+      },
     },
     attachTools: (handler) => {
       toolHandler = handler;

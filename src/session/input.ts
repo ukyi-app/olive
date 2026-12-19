@@ -1,13 +1,15 @@
 // 세션 입력 한 건을 받아 본체에 넣고 receipt_input을 낸다(설계 2.4, 계약 src/contract/session-io.md).
-//   session_input(서명 메타) → 같은 연결의 값 틀(0x02) 대조 → 넣기 직전 다시 보기 → 넣으려 함을 적음 → 다시 보기 → 본체 포트 insert(상태 읽기 →
-//   보내기 직전 다시 보기 → 보냄) → 영수증을 적고 보냄
+//   session_input(서명 메타) → 같은 연결의 값 틀(0x02) 대조 → 넣기 직전 다시 보기 → 본체 상태 읽기(insert.read) → 다시 보기 → 넣으려 함을 적음 →
+//   다시 보기 → 보냄(insert.send) → 영수증을 적고 보냄
+// - 상태 읽기는 넣기 전 기록보다 앞에 둔다. 기록부터 보내기까지에는 그 기록의 저장 한 번 말고 await가 없다: 기록만 남은 채 실행기가 끝나
+//   다음 세대가 그 입력을 넣은 것으로 건너뛰는 구간과, 도구 호출(store.latestInput)이 아직 보내지 않은 입력의 ID를 싣는 구간을 줄이려는 차례다.
 //
 // - 봉투는 link를 거치지 않는다(link는 v1만 검증한다). runtime.ts가 머리의 contract로 갈라 receive에 넘기고, link와 같은 문을 지킨다:
 //   맞춘 지금 연결에서만 검증하고, 검증(nonce I/O)에서 돌아온 뒤 다시 보며, 정지 세대가 다르면 그 연결을 닫는다. 검증 맥락은 v1과 같은 것이다.
 // - 값 틀은 소켓이 앞 봉투의 처리 뒤에 받은 차례대로 넘긴다(socket.ts의 values). 메타를 기다리는 전달이 없거나 연결이 다르면 0으로 채워 버린다.
 //   메타 봉투의 시한(expires_at)까지 값이 오지 않으면 refused(value_missing), 대조에 지면 refused(value_mismatch)다.
 // - 같은 input_job_id는 많아야 한 번 넣는다. 넣기 전에 저장소에 적고(inputs), 넣지 않은 것이 확실할 때만 그 기록을 영수증과 한 commit으로 지운다:
-//   본체 포트가 hc connect를 띄우기 전에 거절했거나(상태 읽기 중 상한·중단, 넣기 직전 검사에 걸림), hc가 넣지 않았다고 답했을 때다.
+//   기록 뒤 넣기 직전 검사에 걸렸거나, 본체 포트가 hc connect를 띄우지 않았거나(읽은 core가 끝남·바뀜, 상한·중단), hc가 넣지 않았다고 답했을 때다.
 //   그 밖의 넣었는지 모르는 끝(hc connect를 띄운 뒤의 답 없음·끊김, 제어가 다시 뜸)은 넣은 것으로 본다(두 번 넣지 않는 쪽).
 //   이미 적힌 input_job_id의 새 전달은 넣지 않고 inserted다.
 // - 같은 전달(input_id)의 메타가 다시 오면 앞서 낸 영수증을 다시 보낸다(같은 receipt_id). 영수증은 outbox에 있어 ack까지 다시 보낸다(peer).
@@ -18,11 +20,11 @@ import { randomUUID } from "node:crypto";
 import { checkValue, CONTRACT, type Header, type InputRefusal, type SessionInput, type ToolResult, type ValueMeta, valueMetaOf, verifySessionEnvelope } from "../contract/session-io/index.ts";
 import type { VerifyContext } from "../contract/v1/index.ts";
 import type { DecodedValue } from "../transport/framing.ts";
-import type { BodyPort, InsertOutcome } from "./start.ts";
+import type { BodyPort, InsertOutcome, InsertReadiness } from "./start.ts";
 import type { NewSessionEvent, SessionEvent, SessionStore } from "./store.ts";
 
-// 넣기 한 번의 상한. hc는 사람의 입력 초안이 없으면 약 3초의 조용함 뒤에 넣는다(hc schema 0.1.23의 terminal.send). 상태 읽기 중에 넘으면 보내기 전
-// 거절이라 기록을 지우고 busy로 답해 감독이 다시 보낼 수 있고, hc connect를 띄운 뒤에 넘으면 넣었는지 모르는 끝이다.
+// 넣기 한 번(상태 읽기부터 보낸 답까지)의 상한. hc는 사람의 입력 초안이 없으면 약 3초의 조용함 뒤에 넣는다(hc schema 0.1.23의 terminal.send).
+// hc connect를 띄우기 전에 넘으면 보내지 않은 거절이라(기록이 있으면 지우고) busy로 답해 감독이 다시 보낼 수 있고, 띄운 뒤에 넘으면 넣었는지 모르는 끝이다.
 export const INSERT_WAIT_MS = 30_000;
 // 기억하는 철회의 수. 넘으면 오래된 것부터 잊는다.
 export const WITHDRAWN_MAX = 1_024;
@@ -194,40 +196,54 @@ export class SessionInputs {
     }
     const before = this.recheck(body, epoch);
     if (before !== null) return this.answer(body, epoch, refused(before));
+    const controller = new AbortController();
+    this.inserting = controller;
+    const cancel = this.options.setTimer(INSERT_WAIT_MS, () => controller.abort());
+    try {
+      return await this.put(pending, text, controller.signal);
+    } finally {
+      cancel();
+      if (this.inserting === controller) this.inserting = null;
+    }
+  }
+
+  private async put(pending: Pending, text: string, signal: AbortSignal): Promise<void> {
+    const { store, log, insert } = this.options;
+    const { body, epoch } = pending;
+    let readiness: InsertReadiness;
+    try {
+      readiness = await insert.read({ signal });
+    } catch {
+      readiness = { kind: "refused", reason: "unavailable" };
+    }
+    // 읽는 사이 온 만료·철회·정지·깨짐 보고·연결 바뀜이 본체 상태보다 먼저다(정지 접수나 core 종료가 읽기를 끊은 경우 포함). 아직 아무것도 적지 않았다.
+    const afterRead = this.recheck(body, epoch);
+    if (afterRead !== null) return this.answer(body, epoch, refused(afterRead));
+    if (readiness.kind === "refused") {
+      log(`세션 입력 ${body.input_id}: 본체가 받지 않았다(${readiness.reason})`);
+      return this.answer(body, epoch, refused("busy"));
+    }
     const claim = { input_job_id: body.input_job_id, run_id: body.run_id, expires_at: body.expires_at, marker_digest: this.options.markerDigest };
     if (!(await store.commit((doc) => ({ doc: { ...doc, inputs: [...doc.inputs, claim] } })))) {
       // 영수증을 내지 않는다: 감독은 기다림 한도 뒤 새 전달로 다시 보낸다.
       log(`세션 입력 ${body.input_id}: 넣기 전 기록을 적지 못해 넣지 않는다`);
       return;
     }
-    // 적는 await 뒤 넣기 직전에 다시 본다.
+    // 적는 await 뒤 넣기 직전에 다시 보고, 여기부터 send가 hc connect를 띄우기까지 await가 없다.
     const after = this.recheck(body, epoch);
     if (after !== null) return this.answer(body, epoch, refused(after), true);
-    // 포트는 상태를 읽는 await 뒤 보내기 직전에 같은 검사를 다시 부른다. 걸리면 보내지 않았으므로 그 이유로 기록을 지운다.
-    // 멈춘 뒤(stop)에 불려도 this.stopped가 stopping을 낸다. 검사가 던지면 late.refusal은 null이고 포트의 unavailable이 busy가 된다.
-    const late: { refusal: InputRefusal | null } = { refusal: null };
-    const outcome = await this.insert(text, () => (late.refusal = this.recheck(body, epoch)) === null);
-    if (outcome.kind === "refused" && late.refusal !== null) return this.answer(body, epoch, refused(late.refusal), true);
+    let outcome: InsertOutcome;
+    try {
+      outcome = await insert.send({ ticket: readiness.ticket, text, signal });
+    } catch {
+      outcome = { kind: "unconfirmed", reason: "aborted" };
+    }
     if (outcome.kind === "refused") {
       log(`세션 입력 ${body.input_id}: 본체가 받지 않았다(${outcome.reason})`);
       return this.answer(body, epoch, refused("busy"), true);
     }
     if (outcome.kind === "unconfirmed") log(`세션 입력 ${body.input_id}: 넣었는지 모른다(${outcome.reason}). 넣은 것으로 본다`);
     return this.answer(body, epoch, inserted);
-  }
-
-  private async insert(text: string, beforeSend: () => boolean): Promise<InsertOutcome> {
-    const controller = new AbortController();
-    this.inserting = controller;
-    const cancel = this.options.setTimer(INSERT_WAIT_MS, () => controller.abort());
-    try {
-      return await this.options.insert({ text, signal: controller.signal, beforeSend });
-    } catch {
-      return { kind: "unconfirmed", reason: "aborted" };
-    } finally {
-      cancel();
-      if (this.inserting === controller) this.inserting = null;
-    }
   }
 
   // 영수증을 적고 보낸다. unclaim이면 넣으려 함의 기록을 같은 commit으로 지운다(넣지 않은 것이 확실할 때만).

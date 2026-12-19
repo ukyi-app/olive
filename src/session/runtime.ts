@@ -276,7 +276,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
         });
   if (tools !== null) attachTools!((name, args, signal) => tools.call(name, args, signal));
 
-  const insert = deps.bodyPort?.insert?.bind(deps.bodyPort);
+  const insert = deps.bodyPort?.insert;
   const inputs =
     insert === undefined
       ? null

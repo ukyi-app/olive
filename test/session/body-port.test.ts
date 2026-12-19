@@ -12,7 +12,7 @@ import { callTool } from "../../src/body/socket.ts";
 import { encodeToolRequest } from "../../src/session/tool-wire.ts";
 import { type BodyProcessOptions, createBodyProcessPort, CREDENTIAL_SOCKET, firstIdle, HC_CONNECT, HC_GET, HC_SERVER_STOP, sendOutcome, SERVER_STOP_WAIT_MS } from "../../src/session/body-port.ts";
 import { type PeerCredentials, peerOfSocket } from "../../src/session/credential-socket.ts";
-import type { BodyLaunch, InsertOutcome } from "../../src/session/start.ts";
+import type { BodyLaunch, InsertOutcome, InsertReadiness } from "../../src/session/start.ts";
 import { scratch, sha256, until } from "../executor/support.ts";
 import { FAKE_IDLE_OSC, type FakeBodyMode, type FakeHc, fakeHcFiles, installFakes, spawnFakeBody, startOf } from "./fake-body.ts";
 
@@ -87,7 +87,12 @@ function harness(options: { hc?: FakeHc | "missing"; uid?: number; graceMs?: num
     const runs = existsSync(sessionDir) ? readdirSync(sessionDir) : [];
     return runs.length === 1 ? fakeHcFiles(join(sessionDir, runs[0]!, "home")) : null;
   };
-  return { root, relayDir, port, logs, spawned, peers, body, launch, sockets, hcHome };
+  // 넣기 두 단계를 잇는다: 상태를 읽고 ready면 그 ticket으로 보낸다.
+  const put = async (text: string, signal = new AbortController().signal): Promise<InsertReadiness | InsertOutcome> => {
+    const read = await port.insert!.read({ signal });
+    return read.kind === "ready" ? port.insert!.send({ ticket: read.ticket, text, signal }) : read;
+  };
+  return { root, relayDir, port, logs, spawned, peers, body, launch, sockets, hcHome, put };
 }
 
 const gone = (child: Spawned) => startOf(child.pid) !== child.start;
@@ -326,21 +331,21 @@ test("본체 포트 insert: started인 core에 hc connect(고정 argv)를 띄워
   const signal = () => new AbortController().signal;
   const text = `세션 입력 원문 표지 ${randomUUID()}`;
   // 띄운 core가 없으면 넣지 않는다.
-  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "refused", reason: "unavailable" });
+  expect(await h.put(text)).toEqual({ kind: "refused", reason: "unavailable" });
   const body = h.body();
   expect(await h.launch()).toMatchObject({ kind: "started" });
   const hc = h.hcHome()!;
 
-  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "inserted" });
+  expect(await h.put(text)).toEqual({ kind: "inserted" });
   expect(hc.calls().at(-1)).toEqual([...HC_CONNECT]);
   expect(hc.sends()).toEqual([{ method: "terminal.send", id: 1, terminal: "body", if: "idle", keys: ["if", "terminal", "text"], sha: sha256(text) }]);
 
   hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "status_mismatch", data: { kind: "status_mismatch" } } }));
-  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "refused", reason: "not_idle" });
+  expect(await h.put(text)).toEqual({ kind: "refused", reason: "not_idle" });
   hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "blocked", data: { kind: "blocked" } } }));
-  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "refused", reason: "blocked" });
+  expect(await h.put(text)).toEqual({ kind: "refused", reason: "blocked" });
   hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "cancelled", data: { kind: "cancelled" } } }));
-  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "unconfirmed", reason: "hc_error" });
+  expect(await h.put(text)).toEqual({ kind: "unconfirmed", reason: "hc_error" });
 
   // 원문은 hc의 argv(calls.log)·실행 폴더 전체·로그에 없다.
   expect(hc.calls().filter((call) => call.join(" ").includes(text))).toEqual([]);
@@ -350,7 +355,7 @@ test("본체 포트 insert: started인 core에 hc connect(고정 argv)를 띄워
   // 멈춘 뒤에는 넣지 않는다.
   await h.port.stop();
   await body.exited;
-  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "refused", reason: "unavailable" });
+  expect(await h.put(text)).toEqual({ kind: "refused", reason: "unavailable" });
   expect(hc.sends()).toHaveLength(4);
 });
 
@@ -366,15 +371,15 @@ test("본체 포트 insert: 넣기 직전 hc get으로 본 상태가 idle이면 
 
   // 첫 턴을 마친 Claude는 done을 내고 다음 입력까지 그대로 둔다(실측). 그 상태에서 둘째 입력이 들어간다.
   report("done");
-  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "inserted" });
+  expect(await h.put(text)).toEqual({ kind: "inserted" });
   expect(hc.sends()).toEqual([{ method: "terminal.send", id: 1, terminal: "body", keys: ["terminal", "text"], sha: sha256(text) }]);
   report("idle");
-  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "inserted" });
+  expect(await h.put(text)).toEqual({ kind: "inserted" });
   expect(hc.sends().at(-1)).toEqual({ method: "terminal.send", id: 1, terminal: "body", if: "idle", keys: ["if", "terminal", "text"], sha: sha256(text) });
   const sent = hc.sends().length;
 
   // 넣지 않는 상태: hc connect를 띄우지 않고, 상태 낱말을 로그에 남긴다.
-  const refusals: [() => void, Extract<InsertOutcome, { kind: "refused" }>["reason"], string][] = [
+  const refusals: [() => void, Extract<InsertReadiness, { kind: "refused" }>["reason"], string][] = [
     [() => report("working"), "not_idle", "working"],
     [() => report("done", [{ state: "working" }]), "not_idle", "done"],
     [() => report("blocked"), "blocked", "blocked"],
@@ -386,7 +391,7 @@ test("본체 포트 insert: 넣기 직전 hc get으로 본 상태가 idle이면 
   for (const [set, reason, word] of refusals) {
     set();
     const before = h.logs.length;
-    expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true }), reason).toEqual({ kind: "refused", reason });
+    expect(await h.put(text), reason).toEqual({ kind: "refused", reason });
     expect(h.logs.slice(before), reason).toEqual([`넣기 전 본체 상태가 ${word}라 넣지 않는다(${reason})`]);
   }
   expect(hc.sends()).toHaveLength(sent);
@@ -395,7 +400,7 @@ test("본체 포트 insert: 넣기 직전 hc get으로 본 상태가 idle이면 
   report("idle");
   hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "body is working, not idle", data: { kind: "status_mismatch" } } }));
   const before = h.logs.length;
-  expect(await h.port.insert!({ text, signal: signal(), beforeSend: () => true })).toEqual({ kind: "refused", reason: "not_idle" });
+  expect(await h.put(text)).toEqual({ kind: "refused", reason: "not_idle" });
   expect(h.logs.slice(before)).toEqual(["hc가 넣지 않았다(not_idle, 넣기 전 본체 상태 idle)"]);
 
   // 원문과 모델이 쓴 글(status.msg)은 로그에 없다.
@@ -417,26 +422,33 @@ test("본체 포트 sendOutcome: result면 inserted, hc가 넣지 않았다고 �
 });
 
 
-test("본체 포트 insert: 상태를 읽은 뒤 hc connect를 띄우기 직전에 부른 쪽의 넣기 직전 검사(beforeSend)를 보고, 통과하지 못하면 요청을 만들지 않고 declined다", async () => {
+test("본체 포트 insert: 상태를 읽은 뒤 그 core가 멈췄거나 바뀌었으면 send는 요청을 만들지 않고 unavailable이고, ticket은 한 번만 쓴다", async () => {
   const h = harness();
+  const signal = () => new AbortController().signal;
+  const text = `세션 입력 원문 표지 ${randomUUID()}`;
   h.body();
   expect(await h.launch()).toMatchObject({ kind: "started" });
   const hc = h.hcHome()!;
-  const text = `세션 입력 원문 표지 ${randomUUID()}`;
-  const gets = () => hc.calls().filter((call) => call[0] === "get").length;
-  const before = gets();
-  const atCheck: { gets: number | null } = { gets: null };
-  const outcome = await h.port.insert!({
-    text,
-    signal: new AbortController().signal,
-    beforeSend: () => {
-      atCheck.gets = gets();
-      return false;
-    },
-  });
-  expect(outcome).toEqual({ kind: "refused", reason: "declined" });
-  expect(hc.sends()).toEqual([]);
-  expect(hc.calls().filter((call) => call[0] === "connect")).toEqual([]);
-  // 검사는 이 넣기의 상태 읽기(hc get 한 번)가 끝난 뒤에 불렸다.
-  expect(atCheck.gets).toBe(before + 1);
+  const connects = () => hc.calls().filter((call) => call[0] === "connect").length;
+
+  const used = await h.port.insert!.read({ signal: signal() });
+  if (used.kind !== "ready") throw new Error(used.reason);
+  expect(await h.port.insert!.send({ ticket: used.ticket, text, signal: signal() })).toEqual({ kind: "inserted" });
+  expect(await h.port.insert!.send({ ticket: used.ticket, text, signal: signal() })).toEqual({ kind: "refused", reason: "unavailable" });
+  expect(connects()).toBe(1);
+
+  // 중단된 신호로는 보내지 않는다.
+  const cut = await h.port.insert!.read({ signal: signal() });
+  if (cut.kind !== "ready") throw new Error(cut.reason);
+  const aborted = new AbortController();
+  aborted.abort();
+  expect(await h.port.insert!.send({ ticket: cut.ticket, text, signal: aborted.signal })).toEqual({ kind: "refused", reason: "unavailable" });
+
+  // 읽은 뒤 core가 멈췄다.
+  const stale = await h.port.insert!.read({ signal: signal() });
+  if (stale.kind !== "ready") throw new Error(stale.reason);
+  await h.port.stop();
+  expect(await h.port.insert!.send({ ticket: stale.ticket, text, signal: signal() })).toEqual({ kind: "refused", reason: "unavailable" });
+  expect(connects()).toBe(1);
+  expect(hc.sends()).toHaveLength(1);
 });

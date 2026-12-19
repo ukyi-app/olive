@@ -4,7 +4,7 @@
 // 저장소에 없고 세대별 만료 최솟값을 남긴다). 영수증은 감독 쪽 규칙(verifySessionEnvelope)으로 검증한다.
 import { afterEach, expect, test } from "bun:test";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type * as tls from "node:tls";
 import { type Envelope as IoEnvelope, sealSessionEnvelope, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
@@ -15,10 +15,10 @@ import { createBodyProcessPort } from "../../src/session/body-port.ts";
 import { markerDigest, settleGeneration } from "../../src/session/generation.ts";
 import { INSERT_WAIT_MS } from "../../src/session/input.ts";
 import { type SessionDeps, startSessionExecutor } from "../../src/session/runtime.ts";
-import type { BodyPort, InsertOutcome } from "../../src/session/start.ts";
+import type { BodyPort, InsertOutcome, InsertTicket, ToolHandler } from "../../src/session/start.ts";
 import { SessionStore } from "../../src/session/store.ts";
 import { startTlsServer, type TlsServer } from "../../src/supervisor/transport/tls-server.ts";
-import { createFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame } from "../../src/transport/framing.ts";
+import { createSessionFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame } from "../../src/transport/framing.ts";
 import { createTlsClient } from "../../src/transport/tls-client.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
 import { Clock, fromSupervisor, POD_UID, scratch, sha256, supervisorKeys, until } from "../executor/support.ts";
@@ -88,31 +88,39 @@ async function prepared() {
   return { dir, marker, ruleCheckId };
 }
 
-// 본체 포트: launch는 곧 started, insert는 answers를 차례로 낸다(없으면 inserted). 넣은 글을 모은다.
+const TICKET = Object.freeze({}) as InsertTicket;
+
+// 본체 포트: launch는 곧 started, 상태 읽기는 곧 ready, 보내기는 answers를 차례로 낸다(없으면 inserted). 보낸 글을 모은다.
 function fakeBody(answers: InsertOutcome[] = []) {
   const inserted: string[] = [];
   const port: BodyPort = {
     launch: () => Promise.resolve({ kind: "started" }),
-    insert: ({ text }) => {
-      inserted.push(text);
-      return Promise.resolve(answers.shift() ?? { kind: "inserted" });
+    insert: {
+      read: () => Promise.resolve({ kind: "ready", ticket: TICKET }),
+      send: ({ text }) => {
+        inserted.push(text);
+        return Promise.resolve(answers.shift() ?? { kind: "inserted" });
+      },
     },
   };
   return { port, inserted };
 }
 
-// 본체 포트: insert는 상태 읽기 자리에서 멈췄다가 시험이 풀면 부른 쪽의 넣기 직전 검사(beforeSend)를 보고, 통과할 때만 보낸다
-// (body-port.ts의 차례: hc get의 await 뒤 beforeSend, 그다음 hc connect).
+// 본체 포트: 상태 읽기가 멈췄다가 시험이 풀면 ready다. 보내기는 곧 inserted다.
 function heldBody() {
   const sent: string[] = [];
   const waiting: (() => void)[] = [];
   const port: BodyPort = {
     launch: () => Promise.resolve({ kind: "started" }),
-    insert: async ({ text, beforeSend }) => {
-      await new Promise<void>((resolve) => waiting.push(resolve));
-      if (!beforeSend()) return { kind: "refused", reason: "declined" };
-      sent.push(text);
-      return { kind: "inserted" };
+    insert: {
+      read: async () => {
+        await new Promise<void>((resolve) => waiting.push(resolve));
+        return { kind: "ready", ticket: TICKET };
+      },
+      send: ({ text }) => {
+        sent.push(text);
+        return Promise.resolve({ kind: "inserted" });
+      },
     },
   };
   return { port, sent, reading: () => waiting.length > 0, release: () => waiting.shift()!() };
@@ -129,10 +137,11 @@ async function boot(body: BodyPort, p: Prepared) {
     material: { certificatePem: supervisorLeaf.pem, privateKeyPem: supervisorLeaf.keyPem, trustBundlePem: pki.ca.pem },
     now: Date.now,
     onConnection: (c) => {
-      const decoder = createFrameDecoder();
+      // 도구 호출(tool_call)은 메타 뒤에 값 틀이 따라오므로 값 틀을 받는 해독기로 읽고 봉투만 모은다.
+      const decoder = createSessionFrameDecoder({ credential: false });
       const peer: Peer = { socket: c.socket, got: [] };
       c.socket.on("data", (chunk: Uint8Array) => {
-        for (const e of decoder.push(chunk).envelopes) peer.got.push(e.value as Envelope);
+        for (const f of decoder.push(chunk).frames) if (f.kind === "envelope") peer.got.push(f.envelope.value as Envelope);
       });
       peers.push(peer);
     },
@@ -205,11 +214,13 @@ async function startRun(r: Booted): Promise<string> {
     { stop_generation: 0, run_generation: RUN_GENERATION },
   );
   r.peer.socket.write(frame(start));
-  await until(() => r.peer.got.some((e) => e.header.action === "receipt_accepted"));
+  // 앞 세대의 영수증이 outbox에서 다시 올 수 있어 이 실행의 것만 본다.
+  const ofRun = (action: string) => r.peer.got.some((e) => e.header.action === action && (e.body as { run_id?: string }).run_id === runId);
+  await until(() => ofRun("receipt_accepted"));
   const credential = encodeCredentialFrame(runId, sha256(SECRET), new TextEncoder().encode(SECRET));
   if (!credential.ok) throw new Error(credential.reason);
   r.peer.socket.write(credential.frame);
-  await until(() => r.peer.got.some((e) => e.header.action === "receipt_started"));
+  await until(() => ofRun("receipt_started"));
   return runId;
 }
 
@@ -461,9 +472,12 @@ test("세션 입력: 접수했지만 첫 idle 전인 실행의 입력은 busy이
   const inserted: string[] = [];
   const port: BodyPort = {
     launch: ({ signal }) => new Promise((resolve) => signal.addEventListener("abort", () => resolve({ kind: "failed", reason: "aborted" }))),
-    insert: ({ text }) => {
-      inserted.push(text);
-      return Promise.resolve({ kind: "inserted" });
+    insert: {
+      read: () => Promise.resolve({ kind: "ready", ticket: TICKET }),
+      send: ({ text }) => {
+        inserted.push(text);
+        return Promise.resolve({ kind: "inserted" });
+      },
     },
   };
   const r = await boot(port, p);
@@ -497,7 +511,7 @@ test("세션 입력: 접수했지만 첫 idle 전인 실행의 입력은 busy이
 });
 
 
-test("세션 입력: 본체 상태를 읽는 사이 만료·철회·깨짐 보고가 오면 보내지 않고 각각 expired·withdrawn·stopping이며 넣기 전 기록을 지운다", async () => {
+test("세션 입력: 본체 상태를 읽는 사이 만료·철회·깨짐 보고가 오면 보내지 않고 각각 expired·withdrawn·stopping이며 넣기 전 기록을 남기지 않는다", async () => {
   const p = await prepared();
   const body = heldBody();
   const r = await boot(body.port, p);
@@ -505,8 +519,8 @@ test("세션 입력: 본체 상태를 읽는 사이 만료·철회·깨짐 보�
   const reach = async (d: Delivery) => {
     send(r, d);
     await until(body.reading);
-    // 상태를 읽는 중이면 넣기 전 기록은 이미 적혀 있다.
-    expect(r.store().input(d.jobId)).toBeDefined();
+    // 상태를 읽는 중에는 넣기 전 기록을 아직 적지 않았다.
+    expect(r.store().input(d.jobId)).toBeUndefined();
   };
 
   const anchor = delivery(runId);
@@ -543,7 +557,7 @@ test("세션 입력: 본체 상태를 읽는 사이 만료·철회·깨짐 보�
   expect(body.sent).toEqual([anchor.text]);
 });
 
-test("세션 입력: 본체 상태를 읽는 사이 메타를 받은 연결이 끊기면 보내지 않고 busy 영수증을 적으며 넣기 전 기록을 지운다", async () => {
+test("세션 입력: 본체 상태를 읽는 사이 메타를 받은 연결이 끊기면 보내지 않고 busy 영수증을 적으며 넣기 전 기록을 남기지 않는다", async () => {
   const p = await prepared();
   const body = heldBody();
   const r = await boot(body.port, p);
@@ -590,17 +604,15 @@ function realBody() {
   return { port, logs, hc };
 }
 
-// 가짜 hc의 다음 상태 읽기(hc get)를 붙든 채 입력 하나를 보내, 넣기 전 기록을 적고 포트가 상태를 읽는 자리까지 오게 한다.
-async function heldAtRead(r: Booted, hc: ReturnType<typeof fakeHcFiles>, runId: string): Promise<Delivery> {
+// 가짜 hc의 다음 상태 읽기(hc get)를 붙든 채 입력 하나를 보내, 포트가 상태를 읽는 자리까지 오게 한다.
+async function heldAtRead(r: Booted, hc: ReturnType<typeof fakeHcFiles>, runId: string, d: Delivery = delivery(runId)): Promise<Delivery> {
   hc.holdGet();
-  const d = delivery(runId);
   send(r, d);
   await until(hc.getHeld, 10_000);
-  expect(r.store().input(d.jobId)).toBeDefined();
   return d;
 }
 
-test("세션 입력(실제 본체 포트): 상태를 읽는 사이 session_stop을 접수해 읽기가 끊기면 보내지 않고 stopping 영수증을 적으며 넣기 전 기록을 지운다", async () => {
+test("세션 입력(실제 본체 포트): 상태를 읽는 사이 session_stop을 접수해 읽기가 끊기면 보내지 않고 stopping 영수증을 적으며 넣기 전 기록을 남기지 않는다", async () => {
   const p = await prepared();
   const body = realBody();
   const r = await boot(body.port, p);
@@ -616,7 +628,7 @@ test("세션 입력(실제 본체 포트): 상태를 읽는 사이 session_stop�
   expect(hc.calls().filter((call) => call[0] === "connect")).toEqual([]);
 }, 30_000);
 
-test("세션 입력(실제 본체 포트): 상태를 읽는 사이 core가 끝나 깨짐 보고를 적었으면 보내지 않고 stopping 영수증을 적으며 넣기 전 기록을 지운다", async () => {
+test("세션 입력(실제 본체 포트): 상태를 읽는 사이 core가 끝나 깨짐 보고를 적었으면 보내지 않고 stopping 영수증을 적으며 넣기 전 기록을 남기지 않는다", async () => {
   const p = await prepared();
   const body = realBody();
   const r = await boot(body.port, p);
@@ -631,7 +643,77 @@ test("세션 입력(실제 본체 포트): 상태를 읽는 사이 core가 끝�
   expect(hc.calls().filter((call) => call[0] === "connect")).toEqual([]);
 }, 30_000);
 
-test("세션 입력(실제 본체 포트): 상태를 읽는 사이 넣기 상한만 지나면 busy이고, 넣기 직전 검사가 던지면 보내지 않고 busy다. 둘 다 넣기 전 기록을 지운다", async () => {
+// 리뷰 재현: 상태 읽기를 풀지 않은 채 core가 끝나고(깨짐 보고) 감독의 정지로 실행기가 끝난다. 운영 진입점은 running.done에 곧바로 끝나므로
+// 그 순간의 저장소를 복사해 다음 세대가 그 복사본으로 뜬다(끝난 뒤의 영수증 저장은 운영에서 일어나지 않는다).
+test("세션 입력(실제 본체 포트): 상태를 읽는 사이 core가 끝나고 정지로 실행기가 끝나도 그 입력의 넣기 전 기록이 남지 않아, 다음 세대가 같은 입력을 본체에 정확히 한 번 넣는다", async () => {
+  const p = await prepared();
+  const body = realBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  const hc = body.hc();
+  const first = delivery(runId);
+  send(r, first);
+  expect(await receiptFor(r, first.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+
+  const d = await heldAtRead(r, hc, runId);
+  const snapshot = join(scratch("olive-session-input-exit-"), "store");
+  const exited = r.running.done.then((code) => {
+    cpSync(p.dir, snapshot, { recursive: true });
+    return code;
+  });
+  hc.die();
+  await until(() => (r.store().run(runId)?.start?.broken_report_id ?? null) !== null, 10_000);
+  r.peer.socket.write(frame(fromSupervisor(r.clock, r.name, "session_stop", { run_id: runId, reason: "session_broken" }, { stop_generation: 0, run_generation: RUN_GENERATION })));
+  expect(await exited).toBe(94);
+  await r.stop();
+  const left = await SessionStore.open(snapshot);
+  expect(left.inputReceipt(d.inputId) !== undefined || left.input(d.jobId) === undefined).toBe(true);
+  expect(hc.calls().filter((call) => call[0] === "connect")).toHaveLength(1);
+
+  // 다음 세대: 감독이 같은 입력(같은 input_job_id)을 새 실행에 새 전달로 보낸다.
+  const nextBody = realBody();
+  const r2 = await boot(nextBody.port, { ...p, dir: snapshot, marker: sha256(randomUUID()) });
+  const ruleCheckId = r2.store().outboxAll().filter((event) => event.action === "report_rule_check").at(-1)!.id;
+  const runId2 = await startRun({ ...r2, ruleCheckId });
+  const again = { ...d, runId: runId2, inputId: randomUUID() };
+  send(r2, again);
+  expect(await receiptFor(r2, again.inputId, runId2)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(nextBody.hc().sends().map((s) => s.sha)).toEqual([sha256(d.text)]);
+}, 60_000);
+
+// 리뷰 재현: 첫 입력을 처리 중인 모델이 둘째 입력의 상태 읽기 중에 request_reply를 부른다. 그 tool_call은 첫 입력의 input_job_id를 싣는다
+// (감독은 처리 위치와 다른 input_job_id의 답을 not_own_input으로 거절한다: src/supervisor/frontdoor/reply-tool.ts).
+test("세션 입력(실제 본체 포트): 둘째 입력의 상태를 읽는 사이 부른 도구 호출은 첫 입력의 input_job_id를 싣고, 둘째 입력은 그 뒤에 한 번 넣는다", async () => {
+  const p = await prepared();
+  const body = realBody();
+  let handler: ToolHandler | null = null;
+  const port: BodyPort = {
+    ...body.port,
+    attachTools: (h) => {
+      handler = h;
+      body.port.attachTools!(h);
+    },
+  };
+  const r = await boot(port, p);
+  const runId = await startRun(r);
+  const hc = body.hc();
+  const first = delivery(runId);
+  send(r, first);
+  expect(await receiptFor(r, first.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+
+  const second = await heldAtRead(r, hc, runId);
+  void handler!("request_reply", new TextEncoder().encode(JSON.stringify({ text: "첫 턴의 답" })), new AbortController().signal);
+  await until(() => r.peer.got.some((e) => (e.header.action as string) === "tool_call"));
+  const call = r.peer.got.find((e) => (e.header.action as string) === "tool_call")!;
+  expect((call.body as { input_job_id: string | null }).input_job_id).toBe(first.jobId);
+  expect(hc.sends().map((s) => s.sha)).toEqual([sha256(first.text)]);
+
+  hc.releaseGet();
+  expect(await receiptFor(r, second.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(hc.sends().map((s) => s.sha)).toEqual([sha256(first.text), sha256(second.text)]);
+}, 30_000);
+
+test("세션 입력(실제 본체 포트): 상태를 읽는 사이 넣기 상한만 지나면 busy이고, 읽은 뒤 넣기 직전 검사가 던지면 보내지 않고 기록도 남기지 않아 새 전달로 넣는다", async () => {
   const p = await prepared();
   const body = realBody();
   const r = await boot(body.port, p);
@@ -651,7 +733,8 @@ test("세션 입력(실제 본체 포트): 상태를 읽는 사이 넣기 상한
   expect(r.store().input(capped.jobId)).toBeUndefined();
   hc.releaseGet();
 
-  // 검사의 예외: 읽는 사이부터 저장소의 runs()(recheck가 부른다)가 던지게 한다.
+  // 검사의 예외: 읽는 사이부터 저장소의 runs()(recheck가 부른다)가 던지게 한다. 아직 아무것도 적지 않았으므로 영수증 없이 끝나고,
+  // 감독의 새 전달이 그 입력을 넣는다.
   const thrown = await heldAtRead(r, hc, runId);
   const store = r.store();
   const runs = store.runs.bind(store);
@@ -660,11 +743,15 @@ test("세션 입력(실제 본체 포트): 상태를 읽는 사이 넣기 상한
     if (throwing) throw new Error("주입한 예외");
     return runs();
   };
+  const failures = r.logs.filter((line) => line === "세션 입력 처리가 던졌다").length;
   hc.releaseGet();
-  const receipt = await receiptFor(r, thrown.inputId, runId);
+  await until(() => r.logs.filter((line) => line === "세션 입력 처리가 던졌다").length > failures);
   throwing = false;
-  expect(receipt).toMatchObject({ outcome: "refused", refusal: "busy" });
+  expect(store.inputReceipt(thrown.inputId)).toBeUndefined();
   expect(store.input(thrown.jobId)).toBeUndefined();
   expect(hc.sends().map((s) => s.sha)).toEqual([sha256(anchor.text)]);
-  expect(body.logs).toContain("넣기 직전 검사가 던져 넣지 않는다");
+  const resent = { ...thrown, inputId: randomUUID() };
+  send(r, resent);
+  expect(await receiptFor(r, resent.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(hc.sends().map((s) => s.sha)).toEqual([sha256(anchor.text), sha256(thrown.text)]);
 }, 30_000);
