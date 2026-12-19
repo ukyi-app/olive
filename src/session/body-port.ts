@@ -462,10 +462,19 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
       };
 
       const status = await answer(at.status());
-      // 읽기의 await 뒤 넣기 직전에 다시 본다. 아직 아무것도 치지 않았으므로 넣지 않은 것이 확실하다.
+      // 읽기의 await 뒤 부른 쪽의 넣기 직전 검사(만료·철회·정지·깨짐·연결)를 중단·core 생존보다 먼저 본다. 정지 접수(중단)나 core 종료(깨짐 보고)가
+      // 읽기를 끊었을 때 부른 쪽이 그 이유(stopping)로 답하게 하려는 차례다. 여기부터 connect까지 await가 없다.
+      // 검사가 던져도 아직 요청을 만들지 않았으므로 넣지 않은 것이 확실하다.
+      let pass: boolean;
+      try {
+        pass = beforeSend();
+      } catch {
+        options.log("넣기 직전 검사가 던져 넣지 않는다");
+        return { kind: "refused", reason: "unavailable" };
+      }
+      if (!pass) return { kind: "refused", reason: "declined" };
+      // 아직 아무것도 치지 않았으므로 넣지 않은 것이 확실하다.
       if (status === null || !usable()) return { kind: "refused", reason: "unavailable" };
-      // 부른 쪽의 넣기 직전 검사(만료·철회·정지·깨짐·연결)도 읽기의 await 뒤에 다시 본다. 여기부터 connect까지 await가 없다.
-      if (!beforeSend()) return { kind: "refused", reason: "declined" };
       const readiness = status.exit.code === 0 ? bodyReadiness(status.output) : bodyReadiness(null);
       if (readiness.kind === "not_ready") {
         options.log(`넣기 전 본체 상태가 ${stateLabel(readiness)}라 넣지 않는다(${readiness.reason})`);

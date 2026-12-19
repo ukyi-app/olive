@@ -4,13 +4,14 @@
 // 저장소에 없고 세대별 만료 최솟값을 남긴다). 영수증은 감독 쪽 규칙(verifySessionEnvelope)으로 검증한다.
 import { afterEach, expect, test } from "bun:test";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type * as tls from "node:tls";
 import { type Envelope as IoEnvelope, sealSessionEnvelope, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
 import type { Envelope } from "../../src/contract/v1/index.ts";
 import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
 import { type SessionSettings, sessionSettingsFromEnv } from "../../src/session/config.ts";
+import { createBodyProcessPort } from "../../src/session/body-port.ts";
 import { markerDigest, settleGeneration } from "../../src/session/generation.ts";
 import { INSERT_WAIT_MS } from "../../src/session/input.ts";
 import { type SessionDeps, startSessionExecutor } from "../../src/session/runtime.ts";
@@ -21,6 +22,7 @@ import { createFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFram
 import { createTlsClient } from "../../src/transport/tls-client.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
 import { Clock, fromSupervisor, POD_UID, scratch, sha256, supervisorKeys, until } from "../executor/support.ts";
+import { fakeHcFiles, installFakes, spawnFakeBody } from "./fake-body.ts";
 
 const pki = makePki();
 const leaf = pki.executor();
@@ -558,3 +560,111 @@ test("세션 입력: 본체 상태를 읽는 사이 메타를 받은 연결이 �
   expect(r.store().input(d.jobId)).toBeUndefined();
   expect(body.sent).toEqual([]);
 });
+
+
+// 실제 본체 포트(src/session/body-port.ts)를 가짜 hc·가짜 본체 프로세스에 잇는다(start.test.ts의 realBody와 같은 조립).
+function realBody() {
+  const root = scratch("olive-session-input-body-");
+  const { hcBin, bodyScript } = installFakes(root);
+  const sessionDir = join(root, "sessions");
+  const relayDir = join(root, "relay");
+  const logs: string[] = [];
+  const port = createBodyProcessPort({
+    hcBin,
+    sessionDir,
+    relayDir,
+    bodyUid: process.getuid!(),
+    pollMs: 50,
+    graceMs: 5_000,
+    setTimer: (ms, fire) => {
+      const handle = setTimeout(fire, ms);
+      return () => clearTimeout(handle);
+    },
+    log: (line) => logs.push(line),
+  });
+  cleanups.push(() => port.stop());
+  const fake = spawnFakeBody(bodyScript, relayDir);
+  cleanups.push(async () => fake.kill());
+  // 실행 폴더는 launch가 만든다. startRun 뒤에 부른다.
+  const hc = () => fakeHcFiles(join(sessionDir, readdirSync(sessionDir)[0]!, "home"));
+  return { port, logs, hc };
+}
+
+// 가짜 hc의 다음 상태 읽기(hc get)를 붙든 채 입력 하나를 보내, 넣기 전 기록을 적고 포트가 상태를 읽는 자리까지 오게 한다.
+async function heldAtRead(r: Booted, hc: ReturnType<typeof fakeHcFiles>, runId: string): Promise<Delivery> {
+  hc.holdGet();
+  const d = delivery(runId);
+  send(r, d);
+  await until(hc.getHeld, 10_000);
+  expect(r.store().input(d.jobId)).toBeDefined();
+  return d;
+}
+
+test("세션 입력(실제 본체 포트): 상태를 읽는 사이 session_stop을 접수해 읽기가 끊기면 보내지 않고 stopping 영수증을 적으며 넣기 전 기록을 지운다", async () => {
+  const p = await prepared();
+  const body = realBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  const hc = body.hc();
+  const d = await heldAtRead(r, hc, runId);
+  r.peer.socket.write(frame(fromSupervisor(r.clock, r.name, "session_stop", { run_id: runId, reason: "daily_rotation" }, { stop_generation: 0, run_generation: RUN_GENERATION })));
+  expect(await r.running.done).toBe(94);
+  await until(() => r.store().inputReceipt(d.inputId) !== undefined, 10_000);
+  expect(r.store().inputReceipt(d.inputId)!.body).toMatchObject({ input_id: d.inputId, outcome: "refused", refusal: "stopping" });
+  expect(r.store().input(d.jobId)).toBeUndefined();
+  expect(existsSync(hc.dir)).toBe(true);
+  expect(hc.calls().filter((call) => call[0] === "connect")).toEqual([]);
+}, 30_000);
+
+test("세션 입력(실제 본체 포트): 상태를 읽는 사이 core가 끝나 깨짐 보고를 적었으면 보내지 않고 stopping 영수증을 적으며 넣기 전 기록을 지운다", async () => {
+  const p = await prepared();
+  const body = realBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  const hc = body.hc();
+  const d = await heldAtRead(r, hc, runId);
+  hc.die();
+  await until(() => (r.store().run(runId)?.start?.broken_report_id ?? null) !== null, 10_000);
+  hc.releaseGet();
+  expect(await receiptFor(r, d.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "stopping" });
+  expect(r.store().input(d.jobId)).toBeUndefined();
+  expect(hc.calls().filter((call) => call[0] === "connect")).toEqual([]);
+}, 30_000);
+
+test("세션 입력(실제 본체 포트): 상태를 읽는 사이 넣기 상한만 지나면 busy이고, 넣기 직전 검사가 던지면 보내지 않고 busy다. 둘 다 넣기 전 기록을 지운다", async () => {
+  const p = await prepared();
+  const body = realBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  const hc = body.hc();
+  // 이 조립이 실제로 넣는 것을 먼저 본다.
+  const anchor = delivery(runId);
+  send(r, anchor);
+  expect(await receiptFor(r, anchor.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(hc.sends().map((s) => s.sha)).toEqual([sha256(anchor.text)]);
+
+  // 상한: SessionInputs가 이 넣기에 건 INSERT_WAIT_MS 타이머를 부른다.
+  const from = r.timers.length;
+  const capped = await heldAtRead(r, hc, runId);
+  r.timers.slice(from).find((t) => !t.done && t.ms === INSERT_WAIT_MS)!.fire();
+  expect(await receiptFor(r, capped.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "busy" });
+  expect(r.store().input(capped.jobId)).toBeUndefined();
+  hc.releaseGet();
+
+  // 검사의 예외: 읽는 사이부터 저장소의 runs()(recheck가 부른다)가 던지게 한다.
+  const thrown = await heldAtRead(r, hc, runId);
+  const store = r.store();
+  const runs = store.runs.bind(store);
+  let throwing = true;
+  store.runs = () => {
+    if (throwing) throw new Error("주입한 예외");
+    return runs();
+  };
+  hc.releaseGet();
+  const receipt = await receiptFor(r, thrown.inputId, runId);
+  throwing = false;
+  expect(receipt).toMatchObject({ outcome: "refused", refusal: "busy" });
+  expect(store.input(thrown.jobId)).toBeUndefined();
+  expect(hc.sends().map((s) => s.sha)).toEqual([sha256(anchor.text)]);
+  expect(body.logs).toContain("넣기 직전 검사가 던져 넣지 않는다");
+}, 30_000);

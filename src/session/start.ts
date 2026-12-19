@@ -57,14 +57,14 @@ export type InsertOutcome =
   // not_idle: 읽은 상태가 working이었거나, hc가 칠 때 상태가 if 조건과 달랐다(status_mismatch: idle을 읽은 뒤 done·working 등으로 바뀐 경우 포함).
   // blocked: 본체가 막혔다(로그인·승인·질문). error: 본체가 오류 상태를 냈다.
   // status_unknown: 상태 보고가 없거나 모르는 낱말이다. status_unreadable: 상태를 읽지 못했다(hc get 실패·읽지 못한 답).
-  // unavailable: 띄운 본체가 없거나, 상태를 읽는 중에 끊겼거나(상한·중단), hc가 넣지 않고 끝났다. declined: 부른 쪽의 beforeSend가 거절했다.
+  // unavailable: 띄운 본체가 없거나, 상태를 읽는 중에 끊겼거나(상한·중단), beforeSend가 던졌거나, hc가 넣지 않고 끝났다. declined: 부른 쪽의 beforeSend가 거절했다.
   | { readonly kind: "refused"; readonly reason: "not_idle" | "blocked" | "error" | "status_unknown" | "status_unreadable" | "unavailable" | "declined" }
   | { readonly kind: "unconfirmed"; readonly reason: "no_answer" | "bad_answer" | "hc_error" | "aborted" };
 export interface BodyPort {
   launch(input: { readonly runId: string; readonly credential: Uint8Array; readonly signal: AbortSignal }): Promise<BodyLaunch>;
   // started인 본체에 글 한 건을 넣는다. 없으면 세션 입력을 받지 않는다(runtime.ts).
-  // beforeSend: 부른 쪽의 넣기 직전 검사(input.ts의 recheck). 포트는 마지막 await(상태 읽기) 뒤, 본체에 보내기 직전에 동기로 부르고
-  // false면 보내지 않고 declined다. 그 사이에 await를 두면 검사가 낡는다.
+  // beforeSend: 부른 쪽의 넣기 직전 검사(input.ts의 recheck). 포트는 마지막 await(상태 읽기) 뒤, 중단·본체 생존·상태 판정보다 먼저 동기로 부르고
+  // false면 보내지 않고 declined, 던지면 보내지 않고 unavailable이다. 그 사이에 await를 두면 검사가 낡는다.
   insert?(input: { readonly text: string; readonly signal: AbortSignal; readonly beforeSend: () => boolean }): Promise<InsertOutcome>;
   // 띄운 것을 끝낸다. 실행기가 멈출 때 부른다(runtime.ts).
   stop?(): Promise<void>;

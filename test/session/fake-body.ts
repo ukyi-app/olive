@@ -12,7 +12,8 @@
 //   close-terminal을 보면 프로그램의 표준 입력을 닫고(hc가 터미널을 닫음), server stop의 끊기를 보면 표준 입력을 닫고 SIGHUP을 띄운 핸들로 보낸다.
 //   남은 holder가 시험 프로세스보다 오래 살지 않게 120초 뒤에는 프로그램을 SIGKILL로 끝내고 끝난다.
 // - run --bg --name body -- <argv...>: core 소켓이 없으면 5, 있으면 run.json을 쓰고 0으로 끝난다. holder는 0.2초 뒤 그 프로그램을 띄운다.
-// - get body --json: state.json을 찍는다. 없으면 1이다.
+// - get body --json: state.json을 찍는다. 없으면 1이다. hold-get 파일이 있으면 get-held를 만들고 그 파일이 지워질 때까지 답하지 않는다
+//   (상태 읽기의 await 사이를 시험이 붙든다).
 // - server stop: core 소켓이 없으면 {"stopped":false}로 0(실제 hc처럼 core를 새로 띄우지 않는다). 있으면 server-stop을 쓰고 core 소켓이
 //   사라질 때까지(3초까지) 기다린 뒤 {"stopped":true}로 0이다.
 // - connect: 표준 입력의 첫 줄(JSON-RPC 요청)을 읽어 방법·터미널·if·칸 이름과 글의 SHA-256만 sends.log에 남기고(글은 남기지 않는다),
@@ -23,7 +24,7 @@
 //   deliver에서 hold-connect 파일이 있으면 글을 넘긴 뒤 그 파일이 지워질 때까지 답하지 않는다(넣기가 끝나지 않은 사이를 시험이 붙든다).
 // - 모드 stubborn의 serve는 SIGTERM과 server stop을 모두 무시한다(멈춘 core).
 // 명령마다 argv를 calls.log에 한 줄 JSON으로 남긴다(holder 자신은 남기지 않는다).
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "../../src/session/relay-layout.ts";
 
@@ -154,6 +155,10 @@ if (cmd === "serve") {
   ${mode === "deliver" ? 'writeFileSync(dir + "/inject.tmp", String(params.text)); renameSync(dir + "/inject.tmp", dir + "/inject-" + Date.now() + "-" + process.pid); while (existsSync(dir + "/hold-connect")) await Bun.sleep(20);' : ""}
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { turn: 1, status: state, started: true } }) + "\\n");
 } else if (cmd === "get") {
+  if (existsSync(dir + "/hold-get")) {
+    writeFileSync(dir + "/get-held", "");
+    while (existsSync(dir + "/hold-get")) await Bun.sleep(20);
+  }
   if (rest.join(" ") !== "body --json" || !existsSync(dir + "/state.json")) process.exit(1);
   process.stdout.write(readFileSync(dir + "/state.json"));
 } else process.exit(2);
@@ -255,6 +260,13 @@ export function fakeHcFiles(home: string) {
       const text = read("state.json");
       return text === null ? null : (JSON.parse(text) as { reported?: boolean; status?: { state?: string } | null });
     },
+    // 다음 hc get이 답하기 전에 멈추게 한다. getHeld는 그 get이 멈춘 자리에 왔는지, releaseGet은 풀기다.
+    holdGet: () => {
+      rmSync(join(dir, "get-held"), { force: true });
+      writeFileSync(join(dir, "hold-get"), "");
+    },
+    getHeld: () => existsSync(join(dir, "get-held")),
+    releaseGet: () => rmSync(join(dir, "hold-get"), { force: true }),
     // core(serve)가 스스로 끝나게 한다.
     die: () => writeFileSync(join(dir, "die"), ""),
     // core가 띄운 중계 터미널 프로그램의 표준 입력을 닫는다.
