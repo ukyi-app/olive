@@ -985,7 +985,7 @@ export type FrontDoorApplied = { ok: true; outcome: "applied" | "existing" | "co
 
 // 풀기 묶음이 refused로 확정할 때 처음 걸린 조건. 감독이 기록 한 줄로만 남긴다(운영자가 막는 것을 찾는 실마리).
 // ledger_failed: 장부 실패. stop_mismatch: 정지 기록이 없거나 세대가 G가 아니거나 정지 중이 아님. snapshot_hold: 사본 대조 전.
-// blocking_run: 종료 확인 없이 자리를 쥔 실행. slot_hold: 자리를 막는 점유 관측. stop_preparing: 열린 정지 준비(정지가 이긴다).
+// blocking_run: 종료 확인 없이 자리를 쥔 작업자 실행. slot_hold: 자리를 막는 점유 관측(실행 종류와 무관). stop_preparing: 열린 정지 준비(정지가 이긴다).
 // epoch_exhausted: 실행 세대가 안전 정수의 끝. prepared_mismatch: 열린 칸이 G·E의 풀기 준비가 아님. epoch_mismatch: 실행 세대가 E - 1이 아님.
 export const FRONTDOOR_RELEASE_REFUSALS = [
   "ledger_failed",
@@ -2172,7 +2172,8 @@ export function openLedger(path: string, options: OpenOptions): OpenResult {
 
 // 끊김 판정·재시작에서 끝났는지 모르게 되는 상태. checking은 종료 확인이 이미 적힌 뒤라 여기 없다.
 const IN_FLIGHT: readonly LedgerRunState[] = ["preparing", "running", "stopping"];
-// 현관의 풀기를 막는 실행 상태: 종료 확인 없이 자리를 쥐어 살아 있는 프로세스가 있을 수 있는 상태다(#releaseBlocked).
+// 현관의 풀기를 막는 작업자 실행의 상태: 종료 확인 없이 자리를 쥐어 살아 있는 프로세스가 있을 수 있는 상태다. 세션 실행은 이 상태여도
+// 막지 않는다(까닭은 #releaseBlocked).
 const RELEASE_BLOCKING: readonly LedgerRunState[] = [...IN_FLIGHT, "unknown_running"];
 
 // 실행기의 답이 믿던 임대를 거둘 수 있는 장부의 상태. stopping은 이미 갱신하지 않고, unknown_running은 어떤 답으로도 되살리지 않는다.
@@ -5417,19 +5418,27 @@ export class Ledger {
   }
 
   // 풀기를 진행하지 않는 장부의 사실. 감독이 자기 장부로만 볼 수 있는 것을 본다: 장부 실패, 정지 기록이 G·정지 중이 아님, 사본
-  // 대조 전, 종료 확인 없이 자리를 쥔 실행(RELEASE_BLOCKING: preparing·running·stopping·unknown_running)과 자리를 막는 점유 관측.
+  // 대조 전, 종료 확인 없이 자리를 쥔 작업자 실행(RELEASE_BLOCKING: preparing·running·stopping·unknown_running)과 자리를 막는 점유
+  // 관측(세션 쪽 관측 포함).
   // 종료가 확인된 실행(checking·ready_result·failed_stopped·cleanup_pending)은 막지 않는다: 그 영수증·보고는 실행 줄 자신의 세대로
   // 대조하고(#requireSender), 실행 세대를 지금 값과 견주는 곳은 시작(#startBar)·접수(#admit)·갱신(preparing·running만)뿐이라 세대가
   // 올라도 결과 판정·확정·정리가 이어진다. 대기 실행(queued)도 막지 않는다: 실행 세대가 오르면 시작되지 않는다(run_generation_stale).
+  // 세션 실행은 상태와 무관하게 막지 않는다. 세션 실행이 위 상태를 떠나는 쓰기는 다음 세대의 인수를 소비하는 startSession 하나이고 그
+  // 쓰기는 접수 허가를 요구하는데, 접수는 풀린 뒤의 복원이 연다. 그래서 막으면 세션이 살아 있을 때 건 정지는 장부 초기화 말고는 풀리지
+  // 않는다(세션에는 관리자 닫기가 없다). 풀어도 안전한 근거: 옛 세션 줄은 그대로 세션 자리를 쥐고(SLOT_FREE 밖), 다음 세션은 옛 본체가
+  // 끝났다는 그 실행의 인수 증거(D-50) 없이 시작하지 못하며(startSession), 풀기 확정 뒤 감독은 다시 뜨고 복원 3단계가 종료 확인 없는
+  // 세션을 unknown_running으로 옮겨 그 세션은 호출권이 없다(liveSession). 옛 세션의 session_stop과 인수는 실행 줄 자신의 세대로
+  // 대조하므로 실행 세대가 올라도 받는다. 세션 본체 파드가 0개인지는 CLI의 풀기 사전 확인이 본다.
+  // 받아들인 대가: CLI를 거치지 않고 풀면 세션 본체가 살아 있어도 풀린다.
   // 실행 파드 0개·정책 revision은 CLI가 본다.
-  // 함정: 막는 실행은 종료 영수증, 관리자 닫기(D-91), 점유 관측 풀기로 자리를 놓기 전까지 풀기를 계속 refused로 만든다(닫힌 쪽).
+  // 함정: 막는 작업자 실행은 종료 영수증, 관리자 닫기(D-91), 점유 관측 풀기로 자리를 놓기 전까지 풀기를 계속 refused로 만든다(닫힌 쪽).
   // 돌려주는 값은 처음 걸린 조건이고 null이면 막지 않는다(차례: 장부 실패 → 정지 기록 → 사본 → 실행 → 점유 관측).
   #releaseBlocked(stop: StopRecord | null, generation: number): FrontDoorReleaseRefusal | null {
     if (this.#broken !== null) return "ledger_failed";
     if (stop === null || stop.generation !== generation || !stop.stopped) return "stop_mismatch";
     if (this.#snapshotHeld()) return "snapshot_hold";
     const blocking = RELEASE_BLOCKING.map(() => "?").join(", ");
-    if (this.#db.query(`SELECT 1 AS x FROM runs WHERE state IN (${blocking}) LIMIT 1`).get(...RELEASE_BLOCKING) !== null) return "blocking_run";
+    if (this.#db.query(`SELECT 1 AS x FROM runs WHERE kind = 'worker' AND state IN (${blocking}) LIMIT 1`).get(...RELEASE_BLOCKING) !== null) return "blocking_run";
     if (this.#db.query("SELECT 1 AS x FROM slot_holds WHERE holds_slot = 1 LIMIT 1").get() !== null) return "slot_hold";
     return null;
   }

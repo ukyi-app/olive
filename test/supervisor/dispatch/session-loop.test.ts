@@ -3,7 +3,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, getRandomValues } from "node:crypto";
-import { type Envelope, parsePrincipal, sealEnvelope } from "../../../src/contract/v1/index.ts";
+import { type Envelope, parsePrincipal, sealEnvelope, verifyEnvelope } from "../../../src/contract/v1/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import type { SendOutcome } from "../../../src/supervisor/dispatch/ports.ts";
 import { limits } from "../../../src/contract/v1/index.ts";
@@ -32,7 +32,13 @@ function world(path = tempPath()) {
   const ledger: Ledger = ready(open(path, { clock: () => at }));
   const ports: SessionLoopPorts = {
     ledger,
-    intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
+    intake: {
+      intakeOpen: () => ledger.intakeOpen(),
+      stopGeneration: () => {
+        const stop = ledger.readStop();
+        return stop.known && stop.value !== null ? stop.value.generation : null;
+      },
+    },
     connections: {
       candidates: () => ({
         known: true,
@@ -584,6 +590,66 @@ test("접수 뒤 시한: 정지를 적은 뒤 늦게 온 시작 영수증은 받
   handover(w, runId);
   expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "sent", generation: 2 } });
   expect(stateOf(w, runId)).toBe("finalized");
+});
+
+test("비상 정지 뒤 풀기: running 세션이 있을 때 건 정지도 풀리고, 다시 뜬 감독이 옛 세대의 세션을 정지·인수로 닫고 새 실행 세대의 세션을 연다", async () => {
+  const path = tempPath();
+  const frontDoor = <E extends { stopGeneration: number }>(action: string, extra: E, now: number) => {
+    const jobId = id();
+    return { sender: "front-door", jobId, requestDigest: digest(`${action} ${jobId}`), ...extra, now };
+  };
+  const live = world(path);
+  const { runId: first, requestId } = await acceptedSession(live, NOW);
+  must(started(live, first, requestId, NOW));
+  expect(stateOf(live, first)).toBe("running");
+  must(live.ledger.applyFrontDoorStopPrepare(frontDoor("stop_prepare", { stopGeneration: 1 }, NOW + 1)));
+  must(live.ledger.applyFrontDoorStopCommit(frontDoor("stop_commit", { stopGeneration: 1 }, NOW + 2)));
+  expect(await live.tick()).toEqual({ kind: "not_run", reason: "intake_closed" });
+  live.ledger.close();
+
+  // 정지 중에 감독이 다시 뜬다: 복원 3단계가 종료 확인 없는 세션을 unknown_running으로 옮기고, 정지라 접수는 열리지 않는다(world의 ready가 허가를 시도한다).
+  const stopped = world(path);
+  must(stopped.ledger.markLost(NOW + 3));
+  expect(stateOf(stopped, first)).toBe("unknown_running");
+  expect(stopped.ledger.intakeOpen()).toBe(false);
+  const prepared = must(stopped.ledger.applyFrontDoorReleasePrepare(frontDoor("release_prepare", { stopGeneration: 1 }, NOW + 4)));
+  expect(prepared.job).toMatchObject({ outcome: "prepared", executionGeneration: 2 });
+  const committed = must(stopped.ledger.applyFrontDoorReleaseCommit(frontDoor("release_commit", { stopGeneration: 1, executionGeneration: 2 }, NOW + 5)));
+  expect(committed.job.outcome).toBe("released");
+  stopped.ledger.close();
+
+  // 풀기 확정 뒤 다시 뜬 감독(100): 정지가 아니라 접수가 열린다.
+  const after = world(path);
+  after.setTime(NOW + 10);
+  expect(after.ledger.intakeOpen()).toBe(true);
+  expect(after.ledger.runEpoch()).toEqual({ known: true, value: 2 });
+  // 박자가 옛 세션에 session_stop(unknown_running)을 적어 보낸다. 머리의 실행 세대는 옛 실행의 세대 1이고, 그 실행을 세대 1로 아는
+  // 세션 실행기의 검증(정지 세대 1)을 지난다.
+  expect(await after.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "unknown_running", runId: first, outcome: "stop_sent" }] });
+  expect(stateOf(after, first)).toBe("stopping");
+  const stop = after.sent.at(-1)!;
+  expect([stop.header.action, stop.header.recipient, stop.header.run_generation, stop.header.stop_generation]).toEqual(["session_stop", SESSION_EXECUTOR, 1, 1]);
+  const verified = await verifyEnvelope(stop, {
+    now: NOW + 10,
+    expectedRecipient: SESSION_EXECUTOR,
+    publicKeyFor: (sender) => (sender === "supervisor" ? keys.publicKey : undefined),
+    stopGeneration: 1,
+    runGeneration: (runId) => (runId === first ? 1 : undefined),
+    nonces: { consume: async () => true },
+  });
+  expect(verified).toMatchObject({ ok: true, action: "session_stop" });
+  // 다음 세대가 옛 실행의 세대로 인수 영수증을 내고(src/session/generation.ts) 그 세대의 규칙 확인과 함께 오면 새 세션이 시작한다.
+  expect(await after.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+  const h = handover(after, first);
+  expect(await after.tick()).toMatchObject({ kind: "started", start: { kind: "sent", generation: 2 } });
+  const next = sessionRuns(after).find((r) => r.runId !== first)!;
+  expect(sessionRuns(after).map((r) => [r.runId, r.state, r.stopReceiptId])).toEqual([
+    [first, "finalized", h.takeover.receiptId],
+    [next.runId, "preparing", null],
+  ]);
+  expect(after.ledger.getRun(next.runId)).toMatchObject({ known: true, value: { runGeneration: 2 } });
+  expect(after.ledger.liveSession()).toMatchObject({ known: true, value: { runId: next.runId, generation: 2 } });
+  expect(after.sent.at(-1)!.header).toMatchObject({ action: "session_start", run_generation: 2, stop_generation: 1 });
 });
 
 test("접수 뒤 시한: 세션 대상이 없으면(정책 null) 시한이 지난 실행이 있어도 아무것도 적지 않는다", async () => {
