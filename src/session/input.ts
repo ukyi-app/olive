@@ -28,7 +28,8 @@ import type { NewSessionEvent, SessionEvent, SessionStore } from "./store.ts";
 // 적지 않았으므로 보내지 않은 거절(busy)이고 감독이 새 전달로 다시 보낸다.
 // 읽기와 보내기 상한의 합을 감독의 영수증 기다림(감독 송신기의 INPUT_RECEIPT_WAIT_MS)보다 짧게 두어, 전달과
 // 저장이 빠르면 감독이 다시 보내기 전에 영수증이 닿는다(test/session/input.test.ts가 이 관계를 지킨다). 전달·저장이 늦어 다시 보낸 전달이
-// 겹쳐도 같은 입력을 두 번 넣지 않는다: 넣기는 한 줄(enqueue)로 돌고, 뒤 전달은 앞 전달이 남긴 넣기 전 기록을 보고 넣지 않고 inserted다.
+// 겹쳐도 같은 입력을 두 번 넣지 않는다: 넣기는 한 줄(enqueue)로 돌고, 앞 전달의 넣기 전 기록이 남아 있을 때만 뒤 전달은 보내지 않고
+// inserted다. 앞 전달이 읽기에서 거절됐거나(기록 전) 넣지 않은 것이 확실해 기록을 지웠으면 뒤 전달이 처음부터 다시 판단한다.
 export const INSERT_READ_WAIT_MS = 5_000;
 // 보내기(insert.send) 한 번의 상한. 보내기 직전부터 잰다: 읽기와 기록 저장에 쓴 시간이 hc connect를 띄운 직후의 중단으로 번지지 않게 한다.
 // hc는 사람의 입력 초안이 없으면 약 3초의 조용함 뒤에 넣는다(hc schema 0.1.23의 terminal.send).
@@ -74,6 +75,9 @@ interface Pending {
   readonly meta: ValueMeta;
   readonly cancel: () => void;
 }
+
+// 상한을 건 한 단계의 끝. not_started는 상한 타이머를 걸지 못해 run을 부르지 않았다는 뜻이라, 부른 쪽은 보내지 않은 거절로 가른다.
+type Phase<T> = { readonly kind: "not_started" } | { readonly kind: "ran"; readonly value: T };
 
 type Decision = { readonly outcome: "inserted"; readonly refusal: null } | { readonly outcome: "refused"; readonly refusal: InputRefusal };
 const inserted: Decision = { outcome: "inserted", refusal: null };
@@ -221,17 +225,29 @@ export class SessionInputs {
 
   // run에 정지(stop)와 ms 상한 중 먼저 오는 쪽에 끊기는 신호를 넘긴다. 상한은 run을 부르기 직전부터 잰다.
   // run은 await 없이 곧바로 부른다: send가 hc connect를 띄우기까지 await가 없다는 차례를 지킨다.
-  private async capped<T>(ms: number, stop: AbortSignal, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  // 상한 타이머를 걸다 던지면 run을 부르지 않고 not_started다(상한 없이 보내지 않는다). run이 끝난 뒤 타이머를 풀다 던져도 run의 결과를
+  // 그대로 낸다: 이미 받은 hc의 답(특히 넣지 않았다는 거절)을 넣었는지 모르는 끝으로 바꾸지 않는다. run 자체가 던지면 그대로 던진다.
+  private async capped<T>(ms: number, stop: AbortSignal, run: (signal: AbortSignal) => Promise<T>): Promise<Phase<T>> {
     const phase = new AbortController();
+    let cancel: () => void;
+    try {
+      cancel = this.options.setTimer(ms, () => phase.abort());
+    } catch {
+      this.log(`넣기 단계의 ${ms}ms 상한을 걸지 못했다`);
+      return { kind: "not_started" };
+    }
     const onStop = () => phase.abort();
     stop.addEventListener("abort", onStop, { once: true });
     if (stop.aborted) phase.abort();
-    const cancel = this.options.setTimer(ms, () => phase.abort());
     try {
-      return await run(phase.signal);
+      return { kind: "ran", value: await run(phase.signal) };
     } finally {
-      cancel();
       stop.removeEventListener("abort", onStop);
+      try {
+        cancel();
+      } catch {
+        this.log(`넣기 단계의 ${ms}ms 상한을 풀지 못했다`);
+      }
     }
   }
 
@@ -241,7 +257,8 @@ export class SessionInputs {
     const { body, epoch } = pending;
     let readiness: InsertReadiness;
     try {
-      readiness = await this.capped(INSERT_READ_WAIT_MS, stop, (signal) => insert.read({ signal }));
+      const read = await this.capped(INSERT_READ_WAIT_MS, stop, (signal) => insert.read({ signal }));
+      readiness = read.kind === "ran" ? read.value : { kind: "refused", reason: "unavailable" };
     } catch {
       readiness = { kind: "refused", reason: "unavailable" };
     }
@@ -262,12 +279,17 @@ export class SessionInputs {
     // 적는 await 뒤 넣기 직전에 다시 보고, 여기부터 send가 hc connect를 띄우기까지 await가 없다.
     const after = this.recheck(body, epoch);
     if (after !== null) return this.answer(body, epoch, refused(after), true);
-    let outcome: InsertOutcome;
+    let sent: Phase<InsertOutcome>;
     try {
-      outcome = await this.capped(INSERT_WAIT_MS, stop, (signal) => insert.send({ ticket: readiness.ticket, text, signal }));
+      sent = await this.capped(INSERT_WAIT_MS, stop, (signal) => insert.send({ ticket: readiness.ticket, text, signal }));
     } catch {
-      outcome = { kind: "unconfirmed", reason: "aborted" };
+      sent = { kind: "ran", value: { kind: "unconfirmed", reason: "aborted" } };
     }
+    if (sent.kind === "not_started") {
+      log(`세션 입력 ${body.input_id}: 보내기 상한을 걸지 못해 보내지 않았다`);
+      return this.answer(body, epoch, refused("busy"), true);
+    }
+    const outcome = sent.value;
     if (outcome.kind === "refused") {
       log(`세션 입력 ${body.input_id}: 본체가 받지 않았다(${outcome.reason})`);
       return this.answer(body, epoch, refused("busy"), true);

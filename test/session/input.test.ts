@@ -155,6 +155,8 @@ async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: str
   const settings: SessionSettings = { ...parsed.settings, storeDir: p.dir, timing: { ...parsed.settings.timing, tickMs: 60_001 } };
   const timers: Timer[] = [];
   const logs: string[] = [];
+  // 타이머 예외 주입: set·cancel이 참인 ms의 타이머는 걸기·풀기가 던진다(풀기가 던진 타이머는 거둬지지 않은 채 남는다).
+  const timerFault = { set: (_ms: number) => false, cancel: (_ms: number) => false };
   let store: SessionStore | undefined;
   const deps: SessionDeps = {
     readText: async (path) => {
@@ -166,9 +168,13 @@ async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: str
     createTlsClient,
     wallNow: Date.now,
     setTimer: (ms, fire) => {
+      if (timerFault.set(ms)) throw new Error("주입한 타이머 걸기 실패");
       const timer: Timer = { ms, fire, done: false, elapsed: 0 };
       timers.push(timer);
-      return () => (timer.done = true);
+      return () => {
+        if (timerFault.cancel(ms)) throw new Error("주입한 타이머 풀기 실패");
+        timer.done = true;
+      };
     },
     random: () => 0,
     log: (line) => {
@@ -196,7 +202,7 @@ async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: str
   const request = peer.got.find((e) => e.header.action === "stop_sync_request")!;
   peer.socket.write(frame(fromSupervisor(clock, name, "stop_sync_reply", { challenge: (request.body as { challenge: string }).challenge }, { stop_generation: 0 })));
   await until(() => peer.got.some((e) => e.header.action === "hello"));
-  return { ...p, running, peer, timers, logs, clock, name, stop, store: () => store! };
+  return { ...p, running, peer, timers, timerFault, logs, clock, name, stop, store: () => store! };
 }
 
 type Booted = Awaited<ReturnType<typeof boot>>;
@@ -809,6 +815,107 @@ test("세션 입력(실제 본체 포트): 상태 읽기에 쓴 시간이 보내
   expect(r.logs.filter((line) => line.includes("넣었는지 모른다"))).toEqual([]);
   expect(r.store().input(d.jobId)).toBeDefined();
   expect(hc.sends().map((s) => s.sha)).toEqual([sha256(d.text)]);
+}, 30_000);
+
+// 경계: 기록 저장을 붙든 채 시간을 흘려도 보내기 상한은 보내기 직전부터 재므로, 보내기에서 29,999ms에는 hc의 답을 기다리고 1ms 뒤 끊는다.
+// 보내기 상한이 없거나 읽기·저장부터 재면 이 두 단언 중 하나에서 실패한다.
+test("세션 입력(실제 본체 포트): 보내기 상한은 기록 저장 뒤 보내기 직전부터 30초라, 저장에 시간을 써도 보내기 29,999ms에는 기다리고 1ms 뒤 끊는다", async () => {
+  const p = await prepared();
+  const body = realBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  const hc = body.hc();
+  // 넣기 전 기록을 적는 commit(inputs가 하나 느는 것) 하나를 시험이 풀 때까지 붙든다.
+  const store = r.store();
+  const commit = store.commit.bind(store);
+  let releaseClaim: (() => void) | null = null;
+  let armed = true;
+  store.commit = (change) => {
+    let claims = false;
+    try {
+      claims = armed && change({ inputs: [] } as unknown as Parameters<typeof change>[0]).doc.inputs.length === 1;
+    } catch {
+      claims = false;
+    }
+    if (!claims) return commit(change);
+    armed = false;
+    return new Promise<void>((resolve) => (releaseClaim = resolve)).then(() => commit(change));
+  };
+  const from = r.timers.length;
+  hc.holdConnect();
+  cleanups.push(async () => hc.releaseConnect());
+  const d = await heldAtRead(r, hc, runId);
+  advance(r, from, INSERT_READ_WAIT_MS - 1);
+  hc.releaseGet();
+  await until(() => releaseClaim !== null, 10_000);
+  // 저장에 보내기 상한만큼 시간을 쓴다.
+  advance(r, from, INSERT_WAIT_MS);
+  releaseClaim!();
+  await until(() => hc.sends().length === 1, 10_000);
+
+  advance(r, from, INSERT_WAIT_MS - 1);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(receipts(r).filter((e) => (e.body as { input_id: string }).input_id === d.inputId)).toEqual([]);
+  expect(r.logs.filter((line) => line.includes("넣었는지 모른다"))).toEqual([]);
+
+  advance(r, from, 1);
+  await until(() => r.logs.includes(`세션 입력 ${d.inputId}: 넣었는지 모른다(aborted). 넣은 것으로 본다`), 5_000);
+  expect(await receiptFor(r, d.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(hc.sends().map((s) => s.sha)).toEqual([sha256(d.text)]);
+}, 30_000);
+
+// 상한 타이머 자체의 예외. 걸기가 던지면 그 단계를 부르지 않은 것이 확실하므로 보내지 않은 거절이고, 단계가 끝난 뒤 풀기가 던져도
+// 받은 결과를 그대로 쓴다. 보내기 자체의 예외는 지금처럼 넣었는지 모르는 끝이다(위의 session_stop 시험).
+test("세션 입력(실제 본체 포트): 넣기 단계의 상한을 걸지 못하면 그 단계를 부르지 않고 busy이며, 끝난 뒤 상한을 풀지 못해도 받은 답을 그대로 쓴다", async () => {
+  const p = await prepared();
+  const body = realBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  const hc = body.hc();
+  const calls = (name: string) => hc.calls().filter((call) => call[0] === name).length;
+  // 메타 시한 타이머가 INSERT_WAIT_MS와 같은 ms로 걸리지 않게 1초 전에 낸 봉투로 보낸다.
+  const old = { issuedAt: Date.now() - 1_000 };
+  const never = () => false;
+
+  // 보내기 상한을 걸지 못함: hc connect를 띄우지 않고 넣기 전 기록을 지워 busy, 새 전달이 넣는다.
+  r.timerFault.set = (ms) => ms === INSERT_WAIT_MS;
+  const unset = delivery(runId);
+  send(r, unset, old);
+  expect(await receiptFor(r, unset.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "busy" });
+  expect(r.store().input(unset.jobId)).toBeUndefined();
+  expect(calls("connect")).toBe(0);
+  r.timerFault.set = never;
+  const again = { ...unset, inputId: randomUUID() };
+  send(r, again, old);
+  expect(await receiptFor(r, again.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(hc.sends().map((s) => s.sha)).toEqual([sha256(unset.text)]);
+
+  // 읽기 상한을 걸지 못함: hc get을 띄우지 않고 기록 없이 busy.
+  const gets = calls("get");
+  r.timerFault.set = (ms) => ms === INSERT_READ_WAIT_MS;
+  const unread = delivery(runId);
+  send(r, unread, old);
+  expect(await receiptFor(r, unread.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "busy" });
+  expect(calls("get")).toBe(gets);
+  expect(r.store().input(unread.jobId)).toBeUndefined();
+  r.timerFault.set = never;
+
+  // 넣은 답 뒤 두 상한을 풀지 못함: 넣었는지 모르는 끝이 아니라 hc의 답대로 inserted.
+  r.timerFault.cancel = (ms) => ms === INSERT_READ_WAIT_MS || ms === INSERT_WAIT_MS;
+  const placed = delivery(runId);
+  send(r, placed, old);
+  expect(await receiptFor(r, placed.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(r.logs.filter((line) => line.includes("넣었는지 모른다"))).toEqual([]);
+
+  // 넣지 않았다는 답 뒤 보내기 상한을 풀지 못함: 기록을 지우고 busy.
+  hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "body is working, not idle", data: { kind: "status_mismatch" } } }));
+  const declined = delivery(runId);
+  send(r, declined, old);
+  expect(await receiptFor(r, declined.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "busy" });
+  expect(r.store().input(declined.jobId)).toBeUndefined();
+  expect(calls("connect")).toBe(3);
+  expect(r.logs.filter((line) => line.includes("넣었는지 모른다"))).toEqual([]);
+  expect(r.logs.filter((line) => line.endsWith("상한을 풀지 못했다"))).toHaveLength(4);
 }, 30_000);
 
 test("세션 입력(실제 본체 포트): 보내는 중에 session_stop을 접수하면 정지가 hc connect를 끊어 넣었는지 모르는 끝이 된다", async () => {
