@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/source-chunk-last-byte",
   "description": "상한 크기 원문의 마지막 1바이트 조각(total = 65,536, offset + 길이 = total)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

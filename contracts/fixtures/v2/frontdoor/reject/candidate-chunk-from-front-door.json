@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/candidate-chunk-from-front-door",
   "description": "현관이 자기 키로 서명해 감독에게 낸 조각 답. 답하는 쪽은 감독뿐이다",
-  "status": "candidate",
   "base": "accept/candidate-chunk",
   "changed": [
     "message.header.sender",

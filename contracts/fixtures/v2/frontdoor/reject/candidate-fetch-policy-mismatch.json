@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/candidate-fetch-policy-mismatch",
   "description": "정책 revision이 어긋난 연결의 내용 묻기. 후보의 내용은 뜻이 고정된 사실이 아니라 받지 않는다",
-  "status": "candidate",
   "base": "accept/candidate-fetch",
   "changed": [
     "context.handshake"

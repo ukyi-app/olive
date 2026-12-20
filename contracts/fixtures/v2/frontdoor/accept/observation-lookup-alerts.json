@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/observation-lookup-alerts",
   "description": "현관이 받은 최근 경보를 묻는다(대상 null). 경보의 원문은 묻지도 답하지도 않는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

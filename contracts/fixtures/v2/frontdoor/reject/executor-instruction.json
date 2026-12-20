@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/executor-instruction",
   "description": "v1의 실행기 지시 이름(task_start)을 v2 판으로 현관의 키로 서명. v2의 동작이 아니다",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "message.header.action"

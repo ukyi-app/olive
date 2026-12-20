@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/observation-lookup-service",
   "description": "감독이 오케스트레이터의 관측 도구를 위해 서비스 하나의 상태를 묻는다. 대상은 좁은 꼴의 서비스 이름이고, 현관의 접수가 닫혀 있어도 받는다(조회)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

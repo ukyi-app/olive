@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/approval-changed-recorded-claims-approval",
   "description": "감독의 답 결과에 승인 주장 칸. 감독이 낸 본문은 승인을 말할 수 없다",
-  "status": "candidate",
   "base": "accept/approval-changed-recorded",
   "changed": [
     "message.body.status.result.approved"

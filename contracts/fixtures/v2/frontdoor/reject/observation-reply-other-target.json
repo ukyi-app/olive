@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-reply-other-target",
   "description": "물은 서비스와 다른 서비스를 되풀이한 답. 물은 대상과 다른 답은 그 묻기의 답이 아니다",
-  "status": "candidate",
   "base": "accept/observation-reply-service",
   "changed": [
     "message.body.target.service"

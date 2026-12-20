@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-reply-policy-mismatch",
   "description": "정책 revision이 어긋난 연결에 온 관측 답",
-  "status": "candidate",
   "base": "accept/observation-reply-service",
   "changed": [
     "context.handshake"

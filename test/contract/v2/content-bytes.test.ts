@@ -184,7 +184,7 @@ function checkReply(bytes: Uint8Array, digest?: string): Verdict<Reply> {
 const reasonOf = (v: Verdict<unknown>) => (v.ok ? "accepted" : v.reason);
 
 // ---- 벡터 파일 ----
-type VectorFile = { vector: string; status: string; description: string; value: unknown; bytes_b64url: string; byte_length: number; sha256: string };
+type VectorFile = { vector: string; description: string; value: unknown; bytes_b64url: string; byte_length: number; sha256: string };
 const readVector = async (name: string) => JSON.parse(await readText(CONTENT_DIR + "/" + name)) as VectorFile;
 const bytesOf = (v: VectorFile) => new Uint8Array(Buffer.from(v.bytes_b64url, "base64url"));
 
@@ -203,8 +203,8 @@ test("content 벡터: 폴더에는 두 파일뿐이고 봉투 표본 폴더(fron
 test("content 벡터: 칸이 닫혀 있고, 바이트가 정규 base64url이며, 길이·SHA-256이 고정 값과 같다", async () => {
   for (const [name, pin] of Object.entries(PINNED)) {
     const v = await readVector(name);
-    expect(Object.keys(v).sort(), name).toEqual(["byte_length", "bytes_b64url", "description", "sha256", "status", "value", "vector"]);
-    expect([v.vector, v.status, v.byte_length, v.sha256], name).toEqual([pin.vector, "candidate", pin.byte_length, pin.sha256]);
+    expect(Object.keys(v).sort(), name).toEqual(["byte_length", "bytes_b64url", "description", "sha256", "value", "vector"]);
+    expect([v.vector, v.byte_length, v.sha256], name).toEqual([pin.vector, pin.byte_length, pin.sha256]);
     expect(v.bytes_b64url, name).toMatch(/^[A-Za-z0-9_-]+$/);
     const bytes = bytesOf(v);
     expect(Buffer.from(bytes).toString("base64url"), name).toBe(v.bytes_b64url);
@@ -419,7 +419,7 @@ test("B-F05: 다중 바이트 글자가 32,768바이트 조각 경계를 걸쳐�
 });
 
 // ---- B-F04 ----
-test("B-F04: 키 순서·추가·누락·중복 칸, 빈 답(후보), 판이 다르면 거절한다", () => {
+test("B-F04: 키 순서·추가·누락·중복 칸, 빈 답, 판이 다르면 거절한다", () => {
   for (const s of [
     '{"text":"x","v":1}',
     '{"v":1,"text":"x","to":"y"}',

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-chunk-unavailable-other-ref",
   "description": "물은 참조와 다른 참조를 되풀이한 줄 수 없음 답. 그 묻기의 확정된 '줄 수 없음'이 아니다",
-  "status": "candidate",
   "base": "accept/source-chunk-unavailable",
   "changed": [
     "message.body.source_ref"

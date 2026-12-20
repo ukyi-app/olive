@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/source-chunk",
   "description": "현관이 원문(B-F05 공용 벡터 53바이트) 전체를 조각 하나로 답한다. offset + 길이 = total이라 끝이다. 감독은 그 SHA-256을 장부의 원문 digest와 대조한다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

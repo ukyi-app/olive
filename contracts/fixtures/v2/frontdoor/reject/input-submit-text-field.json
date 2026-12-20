@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/input-submit-text-field",
   "description": "입력 본문에 글 칸(text). 입력은 원문을 싣지 않는다",
-  "status": "candidate",
   "base": "accept/input-submit",
   "changed": [
     "message.body.text"

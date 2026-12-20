@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/publication-candidate-review-without-input",
   "description": "원 요청(input_job_id)이 없는 PR 리뷰 후보. 리뷰할 PR과 리뷰 글을 보낼 곳을 현관이 원 요청에서 고르므로 리뷰 종류만 null을 받지 않는다",
-  "status": "candidate",
   "base": "accept/publication-candidate",
   "changed": [
     "message.body.kind",

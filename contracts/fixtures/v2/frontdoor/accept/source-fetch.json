@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/source-fetch",
   "description": "감독이 배정할 입력 하나(accept/input-submit의 job_id)의 원문 첫 조각(offset 0)을 그 제출의 참조·원문 digest로 묻는다. 대화·경로·자격·새 만료는 싣지 않는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-chunk-from-supervisor",
   "description": "감독이 자기 키로 서명해 현관에게 낸 원문 조각. 답하는 쪽은 현관뿐이다",
-  "status": "candidate",
   "base": "accept/source-chunk",
   "changed": [
     "message.header.sender",

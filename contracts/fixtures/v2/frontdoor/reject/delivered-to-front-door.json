@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/delivered-to-front-door",
   "description": "감독 앞으로 낸 현관의 봉투가 현관에 닿음. 현관은 감독의 키만 믿으므로 현관 이름의 봉투는 서명 단계에서 거절된다",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "context.expected_recipient",

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/publication-candidate-execution-unknown",
   "description": "실행 세대를 모르는 현관(첫 설치, 기록 유실)에 온 게시 후보. 모르면 닫고 execution_generation_lookup으로 채운다",
-  "status": "candidate",
   "base": "accept/publication-candidate",
   "changed": [
     "context.generations.execution"

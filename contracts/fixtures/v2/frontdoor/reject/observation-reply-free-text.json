@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-reply-free-text",
   "description": "관측 답에 자유 글 칸(summary). 답은 모델의 맥락에 들어가므로 닫힌 값만 싣는다",
-  "status": "candidate",
   "base": "accept/observation-reply-service",
   "changed": [
     "message.body.observation.summary"

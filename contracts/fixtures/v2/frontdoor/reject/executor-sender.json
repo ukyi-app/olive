@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/executor-sender",
   "description": "실행기 이름의 낸 쪽. v2의 당사자는 현관과 감독뿐이다",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "message.header.sender"

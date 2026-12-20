@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/observation-lookup-deployment",
   "description": "서비스 하나의 배포 상태를 묻는다. 대상의 꼴은 서비스 보기와 같다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

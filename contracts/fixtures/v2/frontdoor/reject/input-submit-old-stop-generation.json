@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/input-submit-old-stop-generation",
   "description": "옛 정지 세대(6)의 입력. 정지를 건너온 입력은 서명이 맞아도 받지 않는다",
-  "status": "candidate",
   "base": "accept/input-submit",
   "changed": [
     "message.body.stop_generation"

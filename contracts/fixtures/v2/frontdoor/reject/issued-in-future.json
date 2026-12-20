@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/issued-in-future",
   "description": "발급 시각이 받는 쪽 시계보다 1초 넘게 앞섬",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "message.header.issued_at",

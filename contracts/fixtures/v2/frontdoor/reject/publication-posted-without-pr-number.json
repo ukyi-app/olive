@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/publication-posted-without-pr-number",
   "description": "게시됨(posted)인데 PR 번호가 없는 확정 답. 감독이 장애 색인에 적을 번호를 복원할 수 없으므로 받지 않는다",
-  "status": "candidate",
   "base": "accept/publication-candidate-posted",
   "changed": [
     "message.body.status.result.pr_number"

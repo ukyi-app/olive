@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-fetch-bad-ref",
   "description": "참조 칸에 저장소가 발행한 꼴(<저장소>/<UUID>)이 아닌 값",
-  "status": "candidate",
   "base": "accept/source-fetch",
   "changed": [
     "message.body.source_ref"

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/publication-changed-without-seq",
   "description": "게시 변화에 순번이 없다. 순서가 뜻을 갖는 사실은 순번을 싣는다",
-  "status": "candidate",
   "base": "accept/publication-changed",
   "changed": [
     "message.body.seq"

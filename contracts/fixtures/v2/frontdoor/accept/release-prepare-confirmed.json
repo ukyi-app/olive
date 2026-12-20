@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/release-prepare-confirmed",
   "description": "풀기 준비의 답: 확정되면 감독이 실행 세대를 4로 적는다. 현관은 이 값을 풀기 확정에 실어 서명한다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

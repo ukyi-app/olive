@@ -1,5 +1,5 @@
 // 시험 고정 답의 허용값(OLIVE_TEST_REPLY, D-233). 값의 규칙은 OLIVE_TEST_JOBS와 같고, on은 시험 클러스터 이름(vm) + 실제 현관 + 대역
-// 꺼짐에서만 받는다. settingsFromEnv는 파일을 읽지 않으므로 여기의 거절은 아무 파일도 읽기 전의 91이다.
+// 꺼짐에서만 받는다. 실제 현관을 받는 운영 이름(prod)에서도 on은 91이다(운영에 시험 길을 열지 않는다). settingsFromEnv는 파일을 읽지 않으므로 여기의 거절은 아무 파일도 읽기 전의 91이다.
 import { expect, test } from "bun:test";
 import { SUPERVISOR_ENV, settingsFromEnv } from "../../../src/main/supervisor.ts";
 
@@ -44,12 +44,14 @@ test("OLIVE_TEST_REPLY: 없음·빈 값·off는 꺼짐이고 on은 vm + 실제 �
 });
 
 test("OLIVE_TEST_REPLY=on은 운영 이름, 현관 없음, 시험 현관 대역, 실제 현관 꺼짐에서 91이다. on·off 밖의 값도 91이다", () => {
-  // 운영 이름에서는 실제 현관부터 거절되므로 그 이름의 on은 OLIVE_LIVE_FRONTDOOR 없이 본다.
+  // 운영 이름은 실제 현관을 받지만 시험 고정 답은 받지 않는다. 실제 현관이 있든 없든 91이다.
   expect(testReplyOf({ OLIVE_ENVIRONMENT: "prod", OLIVE_TEST_REPLY: "on" })).toEqual(invalid);
+  expect(testReplyOf({ OLIVE_ENVIRONMENT: "prod", ...LIVE, OLIVE_TEST_REPLY: "on" })).toEqual(invalid);
+  expect(testReplyOf({ OLIVE_ENVIRONMENT: "prod", ...LIVE })).toBe(false);
   expect(testReplyOf({ OLIVE_TEST_REPLY: "on" })).toEqual(invalid);
   expect(testReplyOf({ OLIVE_LIVE_FRONTDOOR: "off", OLIVE_TEST_REPLY: "on" })).toEqual(invalid);
   expect(testReplyOf({ OLIVE_TEST_JOBS: "on", OLIVE_TEST_FRONTDOOR: "on", OLIVE_TEST_REPLY: "on" })).toEqual(invalid);
   for (const bad of ["ON", "true", "1", "yes", " on", "on "]) expect([bad, testReplyOf({ ...LIVE, OLIVE_TEST_REPLY: bad })]).toEqual([bad, invalid]);
   // 다른 이름의 거절이 먼저다(필수 이름, 실제 현관의 조건).
-  expect(settingsFromEnv({ ...FULL, OLIVE_ENVIRONMENT: "prod", ...LIVE, OLIVE_TEST_REPLY: "on" })).toEqual({ ok: false, name: "OLIVE_LIVE_FRONTDOOR", problem: "invalid" });
+  expect(settingsFromEnv({ ...FULL, OLIVE_ENVIRONMENT: "home", ...LIVE, OLIVE_TEST_REPLY: "on" })).toEqual({ ok: false, name: "OLIVE_LIVE_FRONTDOOR", problem: "invalid" });
 });

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/publication-candidate-from-front-door",
   "description": "현관이 자기 키로 서명해 감독에게 낸 게시 후보. 후보는 감독만 낸다",
-  "status": "candidate",
   "base": "accept/publication-candidate",
   "changed": [
     "message.header.sender",

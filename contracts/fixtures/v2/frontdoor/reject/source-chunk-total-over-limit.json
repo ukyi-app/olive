@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-chunk-total-over-limit",
   "description": "전체 크기가 원문 상한 +1(65,537). 조각은 꽉 찬 첫 조각 그대로다",
-  "status": "candidate",
   "base": "accept/source-chunk-nonfinal",
   "changed": [
     "message.body.piece.total"

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/release-prepare",
   "description": "정지 세대 8의 풀기 준비(규칙 current). 감독은 8에서 정지 중이고 접수가 닫혀 있다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

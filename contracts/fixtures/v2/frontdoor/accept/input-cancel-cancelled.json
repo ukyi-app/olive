@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/input-cancel-cancelled",
   "description": "취소의 답: 확정 cancelled(입력에 취소를 적었다. 이미 도는 실행이 멈췄다는 뜻은 아니다)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

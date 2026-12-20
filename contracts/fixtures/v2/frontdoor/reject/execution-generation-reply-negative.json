@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/execution-generation-reply-negative",
   "description": "실행 세대가 음수인 답",
-  "status": "candidate",
   "base": "accept/execution-generation-reply",
   "changed": [
     "message.body.generation"

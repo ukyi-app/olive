@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/source-chunk-unavailable",
   "description": "현관이 이 원문을 주지 않는다(미발행·다른 대화·다른 참조나 지문·삭제·잊음·기한 경과·정지를 가르지 않는 한 값). 답이 없는 것(모름)과는 다른 값이다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

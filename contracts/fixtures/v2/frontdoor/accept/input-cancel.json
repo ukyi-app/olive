@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/input-cancel",
   "description": "입력 취소. 정지 중(접수 닫힘)이고 감독이 정지 세대를 모르는 복원 1단계여도 받는다(세대를 싣지 않는다)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

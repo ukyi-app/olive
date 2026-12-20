@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/merge-observed-without-merged-at",
   "description": "병합 관측에 병합 시각이 없다. 봉투의 발급 시각은 보낼 때마다 새로 정해져 병합 뒤 확인의 기준이 될 수 없다",
-  "status": "candidate",
   "base": "accept/merge-observed",
   "changed": [
     "message.body.merged_at"

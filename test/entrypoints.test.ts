@@ -75,10 +75,10 @@ test("entrypoints: supervisor는 시험 현관 대역을 운영 값에서 켜거
   }
 });
 
-// 실제 현관(D-87·D-202·D-222·D-200). 운영 이름에서 켜거나 시험 현관 대역과 함께 켜거나 값이 틀리면 아무 파일도 읽기 전에 91이다. 시험 클러스터
-// 이름(vm)이면 고른 현관을 기록 첫 줄에 남기고 키 두 파일을 읽는다: 읽지 못하면 그 환경 이름으로 91(빈 키로 뜨지 않는다), 읽으면 조립의 설정
+// 실제 현관(D-202·D-229·D-222·D-200). 목록(vm·prod) 밖 이름에서 켜거나 시험 현관 대역과 함께 켜거나 값이 틀리면 아무 파일도 읽기 전에 91이다.
+// 운영 이름(prod)에서 시험 고정 답을 함께 켜도 91이다. 목록의 이름이면 고른 현관을 기록 첫 줄에 남기고 키 두 파일을 읽는다: 읽지 못하면 그 환경 이름으로 91(빈 키로 뜨지 않는다), 읽으면 조립의 설정
 // 검사(필수 이웃이 현관 하나인가, 네임스페이스 꼴)를 지나 재료 읽기에서 92로 끝난다(경로가 없다). 값마다의 경우는 test/supervisor/runtime/entry-live.test.ts가 본다.
-test("entrypoints: supervisor는 실제 현관을 운영 이름·대역과 함께 켜면 91, 키 파일이 없으면 91, 시험 이름과 키가 있으면 조립의 설정 검사를 지나 92로 끝난다", () => {
+test("entrypoints: supervisor는 실제 현관을 목록 밖 이름·대역과 함께 켜면 91, 키 파일이 없으면 91, vm·prod 이름과 키가 있으면 조립의 설정 검사를 지나 92로 끝난다", () => {
   const env = {
     OLIVE_SUPERVISOR_PORT: "8443",
     OLIVE_LEDGER_DIR: "/olive-absent/ledger",
@@ -109,7 +109,7 @@ test("entrypoints: supervisor는 실제 현관을 운영 이름·대역과 함�
       Bun.spawnSync([process.execPath, "src/main/supervisor.ts"], { cwd: root, env: { PATH: process.env.PATH ?? "", ...env, ...extra }, timeout: 10_000 });
     const refused = `olive supervisor ${pkg.version}: 환경 OLIVE_LIVE_FRONTDOOR이(가) 틀렸다\n`;
     for (const extra of [
-      // 운영 이름(D-87): 시험 클러스터 이름이 아니면 실제 현관을 받지 않는다.
+      // 목록(vm·prod) 밖 이름이면 실제 현관을 받지 않는다.
       { ...live, OLIVE_ENVIRONMENT: "home" },
       // 시험 현관 대역과 함께(현관은 하나다).
       { ...live, OLIVE_TEST_JOBS: "on", OLIVE_TEST_FRONTDOOR: "on" },
@@ -129,12 +129,17 @@ test("entrypoints: supervisor는 실제 현관을 운영 이름·대역과 함�
       expect([line, result.exitCode, result.stdout.toString(), lines[0], lines.at(-2)]).toEqual([line, 91, "", "olive supervisor: front_door mode=live", `olive supervisor ${pkg.version}: ${line}`]);
       expect(result.stderr.toString()).not.toContain("PRIVATE KEY");
     }
-    // 시험 이름 + 실제 현관 + 키: 조립의 설정 검사(D-222의 필수 이웃 하나, 네임스페이스)를 지나 재료 읽기(92)에서 멈춘다.
-    const accepted = spawn(live);
-    const lines = accepted.stderr.toString().split("\n");
-    expect([accepted.exitCode, lines[0], lines[2]]).toEqual([92, "olive supervisor: front_door mode=live", "olive supervisor: test_assign mode=off plans=0 requestBudget=admin:0,alert:0"]);
-    expect(lines).toContain(`olive supervisor ${pkg.version}: 기동 단계 material에서 멈췄다(certificate:unreadable)`);
-    expect(accepted.stderr.toString()).not.toContain("config");
+    // 운영 이름에서 시험 고정 답을 켜면 실제 현관이 있어도 91이다(운영에 시험 길을 열지 않는다).
+    const prodReply = spawn({ ...live, OLIVE_ENVIRONMENT: "prod", OLIVE_TEST_REPLY: "on" });
+    expect([prodReply.exitCode, prodReply.stdout.toString(), prodReply.stderr.toString()]).toEqual([91, "", `olive supervisor ${pkg.version}: 환경 OLIVE_TEST_REPLY이(가) 틀렸다\n`]);
+    // 목록의 이름 + 실제 현관 + 키: 조립의 설정 검사(D-222의 필수 이웃 하나, 네임스페이스)를 지나 재료 읽기(92)에서 멈춘다.
+    for (const environment of ["vm", "prod"]) {
+      const accepted = spawn({ ...live, OLIVE_ENVIRONMENT: environment });
+      const lines = accepted.stderr.toString().split("\n");
+      expect([environment, accepted.exitCode, lines[0], lines[2]]).toEqual([environment, 92, "olive supervisor: front_door mode=live", "olive supervisor: test_assign mode=off plans=0 requestBudget=admin:0,alert:0"]);
+      expect(lines).toContain(`olive supervisor ${pkg.version}: 기동 단계 material에서 멈췄다(certificate:unreadable)`);
+      expect(accepted.stderr.toString()).not.toContain("config");
+    }
   } finally {
     rmSync(keys, { recursive: true, force: true });
   }

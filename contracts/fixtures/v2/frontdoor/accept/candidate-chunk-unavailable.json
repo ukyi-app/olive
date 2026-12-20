@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/candidate-chunk-unavailable",
   "description": "감독이 이 digest의 내용을 주지 않는다. 모르는 digest와 지워짐·만료를 가르지 않는 한 값이다. 답이 없는 것(시간 초과)과는 다른 값이다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/publication-status-unknown-as-result",
   "description": "모름을 확정 결과에 숨긴 답(outcome unknown). 게시의 확정 결과는 posted·not_posted뿐이다",
-  "status": "candidate",
   "base": "accept/publication-candidate-posted",
   "changed": [
     "message.body.status.result.outcome"

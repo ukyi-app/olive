@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/handshake-repeated",
   "description": "인사가 끝난 연결에 다시 온 인사. 정책을 바꾸려면 연결을 새로 연다",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "context.handshake"

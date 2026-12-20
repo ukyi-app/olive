@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/release-commit-policy-mismatch",
   "description": "정책 revision이 어긋난 연결에 온 풀기 확정. 받지 않는다",
-  "status": "candidate",
   "base": "accept/release-commit",
   "changed": [
     "context.handshake"

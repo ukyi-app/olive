@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/publication-candidate",
   "description": "PR 게시의 후보. job_id·candidate_digest·run_id는 감독 장부의 게시 연결(recordPublication)과 같은 식별이다. 현관이 다시 검사할 후보이고 실행 허가가 아니다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

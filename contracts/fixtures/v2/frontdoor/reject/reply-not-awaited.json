@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/reply-not-awaited",
   "description": "인사를 보내지 않은 연결에 온 인사 답",
-  "status": "candidate",
   "base": "accept/handshake-reply",
   "changed": [
     "context.awaiting"

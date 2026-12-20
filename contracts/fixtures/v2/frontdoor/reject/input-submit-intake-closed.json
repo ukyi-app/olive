@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/input-submit-intake-closed",
   "description": "감독의 접수가 닫혔을 때 온 입력(정지 중·복원 중). 새 일은 닫힌 접수에서 받지 않는다",
-  "status": "candidate",
   "base": "accept/input-submit",
   "changed": [
     "context.intake_open"

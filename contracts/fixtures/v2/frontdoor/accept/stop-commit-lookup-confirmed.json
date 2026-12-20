@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/stop-commit-lookup-confirmed",
   "description": "같은 작업 ID 조회의 답: 확정 stopped",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

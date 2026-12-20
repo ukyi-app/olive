@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/execution-generation-lookup",
   "description": "실행 세대를 모르는 현관(첫 설치, 기록 유실)이 감독의 지금 실행 세대를 묻는다. 세대 없이, 정책이 어긋난 연결과 닫힌 접수에서도 받는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

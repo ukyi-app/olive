@@ -11,7 +11,7 @@ test("정적: 계약 모듈은 자기 판 폴더 안과 node:crypto만 import한
   for (const file of files) {
     const source = await readText(file);
     for (const { path } of transpiler.scanImports(source)) {
-      // v2(후보)는 자기 폴더 안과 v1의 공개 면(index.ts) 하나만 더 읽는다. v1 파일의 규칙은 그대로다.
+      // v2는 자기 폴더 안과 v1의 공개 면(index.ts) 하나만 더 읽는다. v1 파일의 규칙은 그대로다.
       const inV2 = file.startsWith("src/contract/v2/") && (path === "../v1/index.ts" || (path.startsWith("./") && !path.includes("..")));
       // 세션 입출력 판(후보)도 v1 공개 면 하나만 더 읽는다. v2(현관 계약)는 읽지 않는다.
       const inSessionIo = file.startsWith("src/contract/session-io/") && (path === "../v1/index.ts" || (path.startsWith("./") && !path.includes("..")));

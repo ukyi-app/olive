@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/execution-generation-reply-zero",
   "description": "실행 세대가 0인 답. 감독 장부의 실행 세대는 1에서 시작하므로 0은 권위 값이 될 수 없다",
-  "status": "candidate",
   "base": "accept/execution-generation-reply",
   "changed": [
     "message.body.generation"

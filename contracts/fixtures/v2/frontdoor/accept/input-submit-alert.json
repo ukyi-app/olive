@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/input-submit-alert",
   "description": "자동 경보의 접수. 출처 이름만 다르다(장부는 이름을 분류하지 않는다)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

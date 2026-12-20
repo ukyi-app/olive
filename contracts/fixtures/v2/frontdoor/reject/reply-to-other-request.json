@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/reply-to-other-request",
   "description": "인사 답이 기다리지 않는 요청을 가리킴",
-  "status": "candidate",
   "base": "accept/handshake-reply",
   "changed": [
     "message.body.in_reply_to"

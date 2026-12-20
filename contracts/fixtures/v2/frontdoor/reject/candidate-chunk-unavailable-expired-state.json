@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/candidate-chunk-unavailable-expired-state",
   "description": "줄 수 없음을 따로 나눈 상태(expired). 상태는 chunk·unavailable 둘뿐이다",
-  "status": "candidate",
   "base": "accept/candidate-chunk-unavailable",
   "changed": [
     "message.body.piece.state"

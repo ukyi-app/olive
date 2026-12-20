@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/source-chunk-unavailable-intake-closed",
   "description": "감독의 접수가 닫혀 있어도 답 봉투는 받는다(조회). 닫힌 접수에서 감독은 도착한 바이트를 쓰지 않는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

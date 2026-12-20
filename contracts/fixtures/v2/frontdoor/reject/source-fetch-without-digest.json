@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-fetch-without-digest",
   "description": "원문 digest 없는 묻기. 현관이 자기 발행 기록과 대조할 지문이 없다",
-  "status": "candidate",
   "base": "accept/source-fetch",
   "changed": [
     "message.body.source_digest"

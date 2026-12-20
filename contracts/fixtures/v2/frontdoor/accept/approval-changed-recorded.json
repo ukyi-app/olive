@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/approval-changed-recorded",
   "description": "승인 변화의 답: 확정 recorded(감독이 그 사실을 적었다)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

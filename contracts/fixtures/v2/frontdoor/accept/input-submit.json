@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/input-submit",
   "description": "관리자 요청의 접수. 원문은 참조·digest·만료만 싣는다. 감독의 지금 정지 세대 7(규칙 current), 접수가 열려 있다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

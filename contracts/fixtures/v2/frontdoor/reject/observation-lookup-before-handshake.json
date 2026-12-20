@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-lookup-before-handshake",
   "description": "인사 전의 연결에 온 관측 묻기",
-  "status": "candidate",
   "base": "accept/observation-lookup-service",
   "changed": [
     "context.handshake"

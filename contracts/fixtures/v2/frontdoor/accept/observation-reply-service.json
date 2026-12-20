@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/observation-reply-service",
   "description": "현관이 물은 보기·대상을 되풀이하고 관측 시각과 행마다의 상태(닫힌 셋)로 답한다. 행의 자유 글은 싣지 않는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

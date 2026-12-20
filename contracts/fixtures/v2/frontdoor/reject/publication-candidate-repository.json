@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/publication-candidate-repository",
   "description": "금지 이름이 아닌 대상 칸(저장소). 후보 본문은 닫혀 있어 모델이 대상을 고를 칸이 없다",
-  "status": "candidate",
   "base": "accept/publication-candidate",
   "changed": [
     "message.body.repository"

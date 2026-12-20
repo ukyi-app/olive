@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/lifetime-over-30s",
   "description": "수명이 30초를 1밀리초 넘음",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "message.header.expires_at"

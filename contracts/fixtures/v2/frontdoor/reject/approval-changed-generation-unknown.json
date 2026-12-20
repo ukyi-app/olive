@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/approval-changed-generation-unknown",
   "description": "감독이 정지 세대를 모르는 동안(복원 1단계)의 승인 변화. 모르면 닫는다",
-  "status": "candidate",
   "base": "accept/approval-changed",
   "changed": [
     "context.generations"

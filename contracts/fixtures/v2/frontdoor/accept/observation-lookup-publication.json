@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/observation-lookup-publication",
   "description": "게시 작업(publication_candidate의 job_id) 하나의 게시 상태를 묻는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

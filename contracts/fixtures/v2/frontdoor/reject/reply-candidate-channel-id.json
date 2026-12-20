@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/reply-candidate-channel-id",
   "description": "답 글 후보에 모델이 고른 채널 칸",
-  "status": "candidate",
   "base": "accept/reply-candidate",
   "changed": [
     "message.body.channel_id"

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-chunk-short-nonfinal",
   "description": "끝(total)에 못 미치는데 32768바이트를 채우지 않은 조각. 끝 표시는 offset + 길이 = total 하나라 덜 찬 조각은 끝이어야 한다",
-  "status": "candidate",
   "base": "accept/source-chunk",
   "changed": [
     "message.body.piece.total"

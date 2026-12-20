@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/stop-prepare-generation-unknown",
   "description": "감독이 정지 세대를 모를 때(복원 1단계 전) 온 정지 준비. 모르면 닫고, 권위 조회로 합친다",
-  "status": "candidate",
   "base": "accept/stop-prepare",
   "changed": [
     "context.generations.stop"

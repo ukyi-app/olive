@@ -1,4 +1,4 @@
-// olive-control/v2(후보)의 공개 면. 감독 구현은 이 파일만 import한다. 현관과 감독 사이의 계약이고, 실행기 연결은 v1이다.
+// olive-control/v2의 공개 면. 감독 구현은 이 파일만 import한다. 현관과 감독 사이의 계약이고, 실행기 연결은 v1이다.
 import { COMMON_BUNDLE } from "./actions.ts";
 import { CANDIDATE_BUNDLE } from "./candidates.ts";
 import { defineContract } from "./contract.ts";

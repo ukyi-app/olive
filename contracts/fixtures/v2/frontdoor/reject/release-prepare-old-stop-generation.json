@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/release-prepare-old-stop-generation",
   "description": "옛 정지 세대(7)의 풀기 준비. 감독은 8에서 정지 중이다",
-  "status": "candidate",
   "base": "accept/release-prepare",
   "changed": [
     "message.body.stop_generation"

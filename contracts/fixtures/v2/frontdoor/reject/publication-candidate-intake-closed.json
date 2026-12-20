@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/publication-candidate-intake-closed",
   "description": "현관의 접수가 닫혔을 때(정지 중 게시·승인 닫힘) 온 게시 후보",
-  "status": "candidate",
   "base": "accept/publication-candidate",
   "changed": [
     "context.intake_open"

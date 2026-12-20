@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-reply-posted-without-number",
   "description": "게시됨인데 PR 번호가 null. 번호가 없는 것은 게시하지 않음뿐이다",
-  "status": "candidate",
   "base": "accept/observation-reply-publication",
   "changed": [
     "message.body.observation.pr_number"

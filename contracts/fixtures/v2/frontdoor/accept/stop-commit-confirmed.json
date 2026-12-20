@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/stop-commit-confirmed",
   "description": "정지 확정의 바로 답: 확정 stopped(감독이 정지 세대를 8로 올렸다)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

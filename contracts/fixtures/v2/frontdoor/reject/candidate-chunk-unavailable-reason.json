@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/candidate-chunk-unavailable-reason",
   "description": "줄 수 없음에 사유 칸(expired). 모르는 digest와 지워짐·만료를 가르면 내용이 한때 있었는지가 샌다",
-  "status": "candidate",
   "base": "accept/candidate-chunk-unavailable",
   "changed": [
     "message.body.piece.reason"

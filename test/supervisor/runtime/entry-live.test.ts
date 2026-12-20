@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, type KeyObject, randomBytes, randomUUID } from "node:crypto";
 import { FRONTDOOR_CONTRACT } from "../../../src/contract/v2/index.ts";
-import { type LiveFrontDoorEnv, liveFrontDoorFrom, SUPERVISOR_ENV, settingsFromEnv } from "../../../src/main/supervisor.ts";
+import { LIVE_FRONT_DOOR_ENVIRONMENTS, type LiveFrontDoorEnv, liveFrontDoorFrom, SUPERVISOR_ENV, settingsFromEnv } from "../../../src/main/supervisor.ts";
 import { frontDoorOriginOf } from "../../../src/supervisor/frontdoor/effects.ts";
 import { testOriginOf } from "../../../src/supervisor/frontdoor/test-double.ts";
 
@@ -28,21 +28,23 @@ const LIVE = {
 };
 const invalid = (name: string) => ({ ok: false, name, problem: "invalid" }) as const;
 
-test("실제 현관: 시험 클러스터 이름(vm)에서 받고, 필수 이웃은 현관 하나, 출처는 계약의 이름 둘, 네임스페이스·키 경로를 그대로 옮긴다", () => {
-  const parsed = settingsFromEnv({ ...FULL, ...LIVE });
-  if (!parsed.ok) throw new Error(`${parsed.name} ${parsed.problem}`);
-  expect(parsed.frontDoor).toBe("live");
-  expect(parsed.live).toEqual({
-    namespace: "olive-frontdoor",
-    keyFiles: { frontDoorKey: "/etc/olive/frontdoor/front-door.pub", seal: "/etc/olive/v2-signing/supervisor-v2.key" },
-  });
-  expect(parsed.settings.otherPeers).toEqual(["front-door"]);
-  expect(parsed.settings.assign.originOf).toBe(frontDoorOriginOf);
-  expect([parsed.settings.assign.originOf("admin"), parsed.settings.assign.originOf("alert"), parsed.settings.assign.originOf("test-front-door")]).toEqual(["admin", "alert", undefined]);
-  // 시험 작업 값은 보지 않는다(켜져도 꺼져도 받는다).
-  for (const jobs of ["on", "off"]) {
-    const other = settingsFromEnv({ ...FULL, ...LIVE, OLIVE_TEST_JOBS: jobs });
-    expect([jobs, other.ok && other.frontDoor]).toEqual([jobs, "live"]);
+test("실제 현관: 시험 클러스터(vm)와 운영(prod) 이름에서 받고, 필수 이웃은 현관 하나, 출처는 계약의 이름 둘, 네임스페이스·키 경로를 그대로 옮긴다", () => {
+  for (const environment of ["vm", "prod"]) {
+    const parsed = settingsFromEnv({ ...FULL, OLIVE_ENVIRONMENT: environment, ...LIVE });
+    if (!parsed.ok) throw new Error(`${environment}: ${parsed.name} ${parsed.problem}`);
+    expect(parsed.frontDoor).toBe("live");
+    expect(parsed.live).toEqual({
+      namespace: "olive-frontdoor",
+      keyFiles: { frontDoorKey: "/etc/olive/frontdoor/front-door.pub", seal: "/etc/olive/v2-signing/supervisor-v2.key" },
+    });
+    expect(parsed.settings.otherPeers).toEqual(["front-door"]);
+    expect(parsed.settings.assign.originOf).toBe(frontDoorOriginOf);
+    expect([parsed.settings.assign.originOf("admin"), parsed.settings.assign.originOf("alert"), parsed.settings.assign.originOf("test-front-door")]).toEqual(["admin", "alert", undefined]);
+    // 시험 작업 값은 보지 않는다(켜져도 꺼져도 받는다).
+    for (const jobs of ["on", "off"]) {
+      const other = settingsFromEnv({ ...FULL, OLIVE_ENVIRONMENT: environment, ...LIVE, OLIVE_TEST_JOBS: jobs });
+      expect([environment, jobs, other.ok && other.frontDoor]).toEqual([environment, jobs, "live"]);
+    }
   }
 });
 
@@ -61,12 +63,14 @@ test("실제 현관이 아니면 지금 그대로다: 필수 이웃은 현관·�
   }
 });
 
-test("D-87·D-202: 시험 클러스터 이름이 글자까지 vm이 아니면(운영 이름 포함) 실제 현관을 91로 거절한다", () => {
-  for (const environment of ["home", "prod", "vm-1", "avm", "vmx"]) {
+test("D-202·D-229: 실제 현관을 받는 이름은 닫힌 목록 vm·prod뿐이고, 글자까지 그 둘이 아닌 이름은 91로 거절한다", () => {
+  expect(LIVE_FRONT_DOOR_ENVIRONMENTS).toEqual(["vm", "prod"]);
+  expect(Object.isFrozen(LIVE_FRONT_DOOR_ENVIRONMENTS)).toBe(true);
+  for (const environment of ["home", "vm-1", "avm", "vmx", "prod-1", "preprod", "production", "staging"]) {
     expect([environment, settingsFromEnv({ ...FULL, OLIVE_ENVIRONMENT: environment, ...LIVE })]).toEqual([environment, invalid("OLIVE_LIVE_FRONTDOOR")]);
   }
   // 꼴부터 틀린 이름은 필수 이름의 꼴 검사가 먼저 거절한다(어느 쪽이든 91이고 현관은 없다).
-  for (const environment of ["VM", " vm", "vm "]) {
+  for (const environment of ["VM", " vm", "vm ", "PROD", " prod", "prod "]) {
     expect(settingsFromEnv({ ...FULL, OLIVE_ENVIRONMENT: environment, ...LIVE })).toEqual(invalid("OLIVE_ENVIRONMENT"));
   }
 });
@@ -79,6 +83,16 @@ test("시험 현관 대역과 함께 켜면 91이다(현관은 하나다). 값�
   }
   // 대역 쪽 거절(시험 작업 꺼짐)이 먼저다.
   expect(settingsFromEnv({ ...FULL, ...LIVE, OLIVE_TEST_FRONTDOOR: "on" })).toEqual(invalid("OLIVE_TEST_FRONTDOOR"));
+});
+
+test("운영 이름(prod)에서 실제 현관을 켜도 시험 현관 대역은 열리지 않는다: 대역은 시험 작업과 함께여도 91이다", () => {
+  const prod = { ...FULL, OLIVE_ENVIRONMENT: "prod" };
+  for (const extra of [{ OLIVE_TEST_JOBS: "on", OLIVE_TEST_FRONTDOOR: "on" }, { ...LIVE, OLIVE_TEST_JOBS: "on", OLIVE_TEST_FRONTDOOR: "on" }]) {
+    expect([JSON.stringify(extra), settingsFromEnv({ ...prod, ...extra })]).toEqual([JSON.stringify(extra), invalid("OLIVE_TEST_FRONTDOOR")]);
+  }
+  const live = settingsFromEnv({ ...prod, ...LIVE, OLIVE_TEST_FRONTDOOR: "off" });
+  if (!live.ok) throw new Error(live.name);
+  expect([live.frontDoor, live.settings.testReply]).toEqual(["live", false]);
 });
 
 test("실제 현관을 켜면 네임스페이스·키 경로 둘이 있어야 하고(없으면 missing), 네임스페이스 꼴·절대 경로가 아니면 invalid다", () => {
@@ -96,7 +110,7 @@ test("실제 현관을 켜면 네임스페이스·키 경로 둘이 있어야 �
   ] as const) {
     expect([name, value, settingsFromEnv({ ...FULL, ...LIVE, [name]: value })]).toEqual([name, value, invalid(name)]);
   }
-  // 운영 이름의 거절이 키 경로 검사보다 먼저다.
+  // 목록 밖 이름의 거절이 키 경로 검사보다 먼저다.
   expect(settingsFromEnv({ ...FULL, OLIVE_ENVIRONMENT: "home", OLIVE_LIVE_FRONTDOOR: "on" })).toEqual(invalid("OLIVE_LIVE_FRONTDOOR"));
 });
 

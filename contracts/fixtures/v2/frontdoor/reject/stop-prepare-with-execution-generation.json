@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/stop-prepare-with-execution-generation",
   "description": "실행 세대와 무관한 정지 준비에 실행 세대 칸. 검사되지 않는 세대 값은 받지 않는다",
-  "status": "candidate",
   "base": "accept/stop-prepare",
   "changed": [
     "message.body.execution_generation"

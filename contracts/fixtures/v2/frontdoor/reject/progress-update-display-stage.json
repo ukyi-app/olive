@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/progress-update-display-stage",
   "description": "단계 칸에 표시 문구(검증). 단계는 정해진 이름(cause, patch, verify, pull_request, done, stopped)뿐이다",
-  "status": "candidate",
   "base": "accept/progress-update",
   "changed": [
     "message.body.stage"

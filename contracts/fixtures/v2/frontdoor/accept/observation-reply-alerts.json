@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/observation-reply-alerts",
   "description": "최근 경보 묶음: 식별 digest, 상태(firing·resolved), 가리킨 서비스 이름, 갱신 시각. 경보의 이름·라벨·설명은 싣지 않는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

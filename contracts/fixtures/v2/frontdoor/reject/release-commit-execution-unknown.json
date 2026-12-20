@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/release-commit-execution-unknown",
   "description": "감독이 실행 세대를 모를 때 온 풀기 확정. 모르면 닫는다",
-  "status": "candidate",
   "base": "accept/release-commit",
   "changed": [
     "context.generations.execution"

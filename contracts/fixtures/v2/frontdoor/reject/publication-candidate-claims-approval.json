@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/publication-candidate-claims-approval",
   "description": "모델이 만든 후보에 승인 주장 칸. 승인은 현관이 검증한 관리자 이벤트에서만 생긴다",
-  "status": "candidate",
   "base": "accept/publication-candidate",
   "changed": [
     "message.body.approved"

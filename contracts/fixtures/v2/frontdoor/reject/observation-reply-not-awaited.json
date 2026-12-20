@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-reply-not-awaited",
   "description": "묻지 않은 연결에 온 관측 답. 감독의 관측 도구가 아직 없는 동안 온 답도 이것이다",
-  "status": "candidate",
   "base": "accept/observation-reply-service",
   "changed": [
     "context.awaiting"

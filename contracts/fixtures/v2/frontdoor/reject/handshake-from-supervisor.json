@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/handshake-from-supervisor",
   "description": "감독의 키로 서명한 현관 전용 동작(handshake)",
-  "status": "candidate",
   "base": "accept/handshake-reply",
   "changed": [
     "message.header.action"

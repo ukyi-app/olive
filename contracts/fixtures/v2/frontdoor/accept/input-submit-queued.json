@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/input-submit-queued",
   "description": "입력의 바로 답: 확정 queued(감독이 장부에 접수를 적었다)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

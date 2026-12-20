@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/contract-v3",
   "description": "더 높은 판으로 온 인사",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "message.header.contract"

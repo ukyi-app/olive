@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/execution-generation-reply-not-awaited",
   "description": "묻지 않은 연결에 온 실행 세대 답. 현관은 이 값을 쓰지 않는다",
-  "status": "candidate",
   "base": "accept/execution-generation-reply",
   "changed": [
     "context.awaiting"

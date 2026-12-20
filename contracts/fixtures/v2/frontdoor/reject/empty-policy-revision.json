@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/empty-policy-revision",
   "description": "정책 revision이 빈 글",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "message.body.policy_revision"

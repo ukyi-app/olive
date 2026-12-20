@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/source-forgotten",
   "description": "잊기: 원문 참조 하나만 가리킨다. 정지 중에도 받는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

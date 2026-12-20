@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/input-submit-without-digest",
   "description": "원문 참조에 digest가 없다",
-  "status": "candidate",
   "base": "accept/input-submit",
   "changed": [
     "message.body.source_ref.digest"

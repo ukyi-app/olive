@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/release-prepare-policy-mismatch",
   "description": "정책 revision이 어긋난 연결에 온 풀기 준비. 정지와 달리 풀기는 정책이 맞을 때까지 받지 않는다",
-  "status": "candidate",
   "base": "accept/release-prepare",
   "changed": [
     "context.handshake"

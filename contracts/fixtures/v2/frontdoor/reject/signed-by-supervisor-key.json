@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/signed-by-supervisor-key",
   "description": "현관 이름인데 감독의 키로 서명한 인사",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "message.signature"

@@ -1,4 +1,4 @@
-// 이벤트 묶음(후보): 현관이 알리는 사실 넷(현관 → 감독). 승인 변화, 게시 변화, 병합 관측, 잊기. 넷은 각각의 동작이라 넷 밖의
+// 이벤트 묶음: 현관이 알리는 사실 넷(현관 → 감독). 승인 변화, 게시 변화, 병합 관측, 잊기. 넷은 각각의 동작이라 넷 밖의
 // 종류는 동작 표에 없어 unknown_action이다. 선로 형식과 검증뿐이고, 같은 사실을 한 번만 적용하는 일과 늦은 순번을 버리는 일은
 // 감독의 처리기와 장부가 한다.
 // 승인은 현관이 검증한 관리자 이벤트에서만 생긴다(spec §6의 2, D-30). 그래서 승인 변화는 현관만 내고, 본문에 글 칸이 없다:
@@ -23,9 +23,9 @@ export type EventAction = (typeof EVENT_ACTIONS)[number];
 
 // 확인 카드의 상태 변화(discord.md §3): 승인(`올려`), 거절(`취소`), 24시간 만료, 내용·대상·보호 경로가 바뀌어 무효.
 export const APPROVAL_STATES = ["approved", "declined", "expired", "invalidated"] as const;
-// 게시의 상태 변화(후보): 게시함, 게시하지 않음(현관의 검사에 걸림 등), 병합 없이 닫힘. 병합은 merge_observed로 따로 온다.
+// 게시의 상태 변화: 게시함, 게시하지 않음(현관의 검사에 걸림 등), 병합 없이 닫힘. 병합은 merge_observed로 따로 온다.
 export const PUBLICATION_STATES = ["posted", "not_posted", "closed"] as const;
-// 병합 커밋: git SHA-1의 소문자 16진(후보. GitHub 저장소의 객체 이름 꼴).
+// 병합 커밋: git SHA-1의 소문자 16진(GitHub 저장소의 객체 이름 꼴).
 export const MERGE_COMMIT = /^[0-9a-f]{40}$/;
 
 // 순번은 대상(카드, 게시)마다 1부터 오른다. 같은 대상에서 적용한 것보다 크지 않은 순번은 처리기가 버린다.

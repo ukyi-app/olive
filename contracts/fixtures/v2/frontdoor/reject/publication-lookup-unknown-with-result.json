@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/publication-lookup-unknown-with-result",
   "description": "모름 답에 결과 칸(not_posted)을 붙임. 모름은 결과를 실을 수 없다",
-  "status": "candidate",
   "base": "accept/publication-lookup-unknown",
   "changed": [
     "message.body.status.result"

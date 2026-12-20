@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/input-submit-unknown-source",
   "description": "출처 이름이 목록(admin, alert) 밖",
-  "status": "candidate",
   "base": "accept/input-submit",
   "changed": [
     "message.body.source"

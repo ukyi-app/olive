@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/observation-reply-publication",
   "description": "게시 상태(posted)와 PR 번호. 게시하지 않음(not_posted)만 번호가 null이다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

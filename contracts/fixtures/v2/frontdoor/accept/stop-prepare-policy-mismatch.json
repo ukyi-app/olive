@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/stop-prepare-policy-mismatch",
   "description": "정책 revision이 어긋난 연결에 온 정지 준비. 멈추는 쪽은 늘 열어 두므로 받는다(효과 가운데 정지의 준비·확정만 예외)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-lookup-other-input",
   "description": "작업 진행의 대상이 묻기의 input_job_id와 다른 입력. 이 조회가 돕는 입력과 무관한 작업은 물을 수 없다",
-  "status": "candidate",
   "base": "accept/observation-lookup-job-progress",
   "changed": [
     "message.body.target.input_job_id"

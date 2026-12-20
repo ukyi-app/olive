@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/approval-card-shown",
   "description": "카드 요청의 바로 답: 확정 shown. 카드를 띄웠다는 것이지 승인이 아니다(승인은 현관의 이벤트로만 온다)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

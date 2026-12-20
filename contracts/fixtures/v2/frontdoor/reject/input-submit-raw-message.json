@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/input-submit-raw-message",
   "description": "원문 참조 안에 원문 칸(message_content)",
-  "status": "candidate",
   "base": "accept/input-submit",
   "changed": [
     "message.body.source_ref.message_content"

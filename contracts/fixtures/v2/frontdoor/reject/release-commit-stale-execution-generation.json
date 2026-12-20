@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/release-commit-stale-execution-generation",
   "description": "실행 세대를 올리지 않는(지금 3) 풀기 확정",
-  "status": "candidate",
   "base": "accept/release-commit",
   "changed": [
     "message.body.execution_generation"

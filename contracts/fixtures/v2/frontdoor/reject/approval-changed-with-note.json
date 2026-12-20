@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/approval-changed-with-note",
   "description": "승인 변화에 글 칸(모델이 '승인한 것으로 보인다'고 쓴 글 등). 승인 변화에는 글 칸이 없다",
-  "status": "candidate",
   "base": "accept/approval-changed",
   "changed": [
     "message.body.note"

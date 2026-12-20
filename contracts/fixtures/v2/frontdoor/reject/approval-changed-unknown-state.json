@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/approval-changed-unknown-state",
   "description": "승인 상태가 목록(approved, declined, expired, invalidated) 밖",
-  "status": "candidate",
   "base": "accept/approval-changed",
   "changed": [
     "message.body.state"

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/release-commit",
   "description": "받아 둔 풀기 준비(8)의 확정(규칙 prepared). 실행 세대는 감독의 지금 3 + 1(규칙 next)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

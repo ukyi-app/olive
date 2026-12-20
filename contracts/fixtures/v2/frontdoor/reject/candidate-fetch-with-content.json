@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/candidate-fetch-with-content",
   "description": "묻기에 내용 칸을 실음. 내용은 감독의 조각 답(piece) 한 자리로만 오간다",
-  "status": "candidate",
   "base": "accept/candidate-fetch",
   "changed": [
     "message.body.chunk_b64url"

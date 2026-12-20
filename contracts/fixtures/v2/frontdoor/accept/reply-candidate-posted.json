@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/reply-candidate-posted",
   "description": "답 글 후보의 바로 답: 확정 posted(현관이 공개 검사를 거쳐 보냈다)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

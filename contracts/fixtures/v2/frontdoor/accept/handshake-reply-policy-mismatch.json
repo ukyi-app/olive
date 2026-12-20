@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/handshake-reply-policy-mismatch",
   "description": "감독의 정책 revision이 현관과 다름. 현관 쪽 연결도 policy_mismatch",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

@@ -12,7 +12,6 @@ export type Expect = { ok: true; handshake_after: Exclude<HandshakeState, "none"
 export interface V2Case {
   name: string;
   description: string;
-  status: "candidate";
   base: string | null;
   changed: string[];
   expect: Expect;
@@ -23,7 +22,7 @@ export interface V2Case {
 }
 
 export function accept(keys: Keys, name: string, description: string, receiver: Party, context: CaseContext, message: Envelope, after: Expect & { ok: true }): V2Case {
-  return { name: `accept/${name}`, description, status: "candidate", base: null, changed: [], expect: after, keys: trustedRaw(keys, receiver), context, message };
+  return { name: `accept/${name}`, description, base: null, changed: [], expect: after, keys: trustedRaw(keys, receiver), context, message };
 }
 
 export interface Variant {
@@ -53,7 +52,6 @@ export function variant(keys: Keys, base: V2Case, v: Variant): V2Case {
   return {
     name: `reject/${v.name}`,
     description: v.description,
-    status: "candidate",
     base: base.name,
     changed: v.changed,
     expect: { ok: false, reason: v.reason },

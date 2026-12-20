@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/reflected-own-message",
   "description": "감독 이름으로 감독의 키로 서명해 감독에게 되돌린 봉투. 받는 쪽은 자기 키를 믿지 않는다",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "message.header.sender"

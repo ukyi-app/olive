@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/observation-reply-job-progress",
   "description": "입력 하나의 접수 결과(queued)와 현관이 받은 마지막 진행 단계·순번. 멈춤의 이유는 stopped 단계에만 있다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

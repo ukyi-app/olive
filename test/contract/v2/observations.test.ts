@@ -221,7 +221,7 @@ const BIGGEST_TARGET: Record<string, unknown> = {
 };
 
 test("상한: 보기마다 가장 큰 답의 봉투가 봉투 하나의 틀(64KiB) 안에 들고, 상한 +1은 body_malformed다", async () => {
-  // 상한 값(후보). 바꾸면 받는 쪽 경계가 바뀐다.
+  // 상한 값. 바꾸면 받는 쪽 경계가 바뀐다.
   expect([limits.OBSERVATION_SERVICE_NAME_MAX, limits.OBSERVATION_STATUSES_MAX, limits.OBSERVATION_ALERTS_MAX, limits.OBSERVATION_ALERT_SERVICES_MAX, limits.OBSERVATION_INPUTS_MAX]).toEqual([63, 200, 16, 16, 16]);
   expect(limits.MAX_MESSAGE_BYTES).toBe(64 * 1024);
   const sizes: Record<string, number> = {};

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/input-cancel-with-stop-generation",
   "description": "세대와 무관한 취소에 정지 세대 칸. 검사되지 않는 세대 값을 처리기에 넘기지 않는다",
-  "status": "candidate",
   "base": "accept/input-cancel",
   "changed": [
     "message.body.stop_generation"

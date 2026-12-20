@@ -1,8 +1,7 @@
 {
   "fixture": "olive-control/v2",
   "name": "accept/observation-reply-statuses-at-limit",
-  "description": "상태 목록이 상한(200행, 후보)과 같다. 현관의 조회 템플릿이 받는 행 수 상한과 같은 값이다",
-  "status": "candidate",
+  "description": "상태 목록이 상한(200행)과 같다. 현관의 조회 템플릿이 받는 행 수 상한과 같은 값이다",
   "base": null,
   "changed": [],
   "expect": {

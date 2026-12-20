@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-lookup-service-name-text",
   "description": "서비스 이름 자리에 글(공백이 든 한국어). 이름은 소문자·숫자·하이픈의 좁은 꼴이다",
-  "status": "candidate",
   "base": "accept/observation-lookup-service",
   "changed": [
     "message.body.target.service"

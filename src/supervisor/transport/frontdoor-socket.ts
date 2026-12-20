@@ -20,7 +20,7 @@
 // 그 서버의 tick·reloadMaterial·close가 이 수신의 tick·retrust·close를 부른다.
 //
 // 함정: 이 수신은 조립(runtime/boot.ts)이 실제 현관을 받았을 때만 만든다. 그 밖에는 현관 인증서의 연결이 identity_mismatch로 거절된다.
-// 후보 판(D-87)인 동안 진입점은 시험 클러스터 이름에서만 실제 현관을 고른다(D-202). 네임스페이스는 tls-server.ts가 넘기기 전에 배포 값 하나(frontDoorNamespace)와 대조한다. 그래서 다른
+// 진입점은 실제 현관을 받는 클러스터 이름의 닫힌 목록에서만 실제 현관을 고른다(main/supervisor.ts). 네임스페이스는 tls-server.ts가 넘기기 전에 배포 값 하나(frontDoorNamespace)와 대조한다. 그래서 다른
 // 네임스페이스의 현관 꼴 인증서는 이 수신에 오지 않고, 인사 전 연결을 밀어내지 못한다.
 import type * as tls from "node:tls";
 import type { Envelope } from "../../contract/v2/index.ts";
