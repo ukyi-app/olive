@@ -119,7 +119,8 @@ const CYCLE: SupervisorSettings["cycle"] = { judgeMs: limits.DISCONNECT_JUDGE_MS
 // 실제 현관(OLIVE_LIVE_FRONTDOOR=on)을 받는 클러스터 이름의 닫힌 목록(D-202·D-229): 시험 클러스터와 운영. 목록 밖 이름의 on은 91이다(잘못 켠
 // 설정을 조용히 받지 않는다). 시험 대역·시험 고정 답은 이 목록이 아니라 TEST_FRONT_DOOR_ENVIRONMENT 하나만 본다: 여기에 이름을 더해도 시험 길은
 // 그 이름에서 열리지 않는다.
-// 함정: 운영 이름은 homelab 운영 값의 cluster.olive.registryEnvironment와 같은 글자여야 한다. 한쪽만 바꾸면 운영 감독이 91로 끝난다.
+// 함정: 운영 이름은 homelab 운영 값의 cluster.olive.registryEnvironment와 같은 글자여야 한다. 실제 현관을 켜면 목록 밖 이름은 91이다.
+// vm도 목록에 있어 운영 값이 vm으로 잘못 가면 이 이름 검사는 통과한다. 그 오설정은 homelab 차트 CI가 시험 클러스터 밖 감독의 vm을 거절해 막는다.
 const PROD_ENVIRONMENT = "prod";
 export const LIVE_FRONT_DOOR_ENVIRONMENTS: readonly string[] = Object.freeze([TEST_FRONT_DOOR_ENVIRONMENT, PROD_ENVIRONMENT]);
 

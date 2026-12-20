@@ -64,7 +64,7 @@ test("실제 현관이 아니면 지금 그대로다: 필수 이웃은 현관·�
 });
 
 test("D-202·D-229: 실제 현관을 받는 이름은 닫힌 목록 vm·prod뿐이고, 글자까지 그 둘이 아닌 이름은 91로 거절한다", () => {
-  expect(LIVE_FRONT_DOOR_ENVIRONMENTS).toEqual(["vm", "prod"]);
+  expect([...LIVE_FRONT_DOOR_ENVIRONMENTS].sort()).toEqual(["prod", "vm"]);
   expect(Object.isFrozen(LIVE_FRONT_DOOR_ENVIRONMENTS)).toBe(true);
   for (const environment of ["home", "vm-1", "avm", "vmx", "prod-1", "preprod", "production", "staging"]) {
     expect([environment, settingsFromEnv({ ...FULL, OLIVE_ENVIRONMENT: environment, ...LIVE })]).toEqual([environment, invalid("OLIVE_LIVE_FRONTDOOR")]);

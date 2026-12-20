@@ -1,5 +1,5 @@
 // 시험 고정 답의 허용값(OLIVE_TEST_REPLY, D-233). 값의 규칙은 OLIVE_TEST_JOBS와 같고, on은 시험 클러스터 이름(vm) + 실제 현관 + 대역
-// 꺼짐에서만 받는다. 실제 현관을 받는 운영 이름(prod)에서도 on은 91이다(운영에 시험 길을 열지 않는다). settingsFromEnv는 파일을 읽지 않으므로 여기의 거절은 아무 파일도 읽기 전의 91이다.
+// 꺼짐에서만 받는다. 실제 현관을 받는 운영 이름에서도 on은 91이다(운영에 시험 길을 열지 않는다, 아래 단언). settingsFromEnv는 파일을 읽지 않으므로 여기의 거절은 아무 파일도 읽기 전의 91이다.
 import { expect, test } from "bun:test";
 import { SUPERVISOR_ENV, settingsFromEnv } from "../../../src/main/supervisor.ts";
 

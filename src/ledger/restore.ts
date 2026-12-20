@@ -192,7 +192,6 @@ function slotKind(executorId: string): "worker" | "session" | undefined {
 // 이웃마다 기대하는 계약 판(D-65)을 가르는 종류. 복원기가 이웃의 이름으로 가른다: 현관(`front-door`)은 v2, 그 밖은 v1이다.
 // 실행기는 v1 그대로이고, 관측 중계처럼 이름이 계약의 주체가 아닌 이웃도 v1을 기대한다(관측 중계의 계약은 아직 정하지 않았다).
 // 응답 행이 밝힌 판으로 기대를 고르지 않는다: 그러면 현관이 v1이라고 답해도 v1 이웃으로 통과한다.
-// v2는 후보다(README "계약 olive-control/v2"). 이 대조를 통과했다는 것은 v2로 실제 연결을 켜도 된다는 뜻이 아니다.
 function isFrontDoor(peer: string): boolean {
   return parsePrincipal(peer)?.kind === "front_door";
 }

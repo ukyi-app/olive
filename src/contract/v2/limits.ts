@@ -1,6 +1,6 @@
-// olive-control/v2의 한도와 시간 상수. 설계(supervisor.md §9.1)에 값이 있는 v2 숫자는 없어, 모두 v1의 같은 뜻 상한을
-// 그대로 가져왔다. v1 값을 import하지 않고 숫자로 두는 이유: v2의 경계는 v2 판에 고정되므로 v1 쪽의 표기와 따로 읽혀야 한다.
-// 같은 값인지는 시험이 지킨다(test/contract/v2/acceptance.test.ts).
+// olive-control/v2의 한도와 시간 상수. 설계(supervisor.md §9.1)에 값이 있는 v2 숫자는 없다. 공통 시간·봉투 상한(아래 첫 묶음)은 v1의
+// 같은 뜻 상한을 그대로 가져왔고, 그 밖의 값은 각 상수 위에 적은 근거를 따른다. v1 값을 import하지 않고 숫자로 두는 이유: v2의 경계는
+// v2 판에 고정되므로 v1 쪽의 표기와 따로 읽혀야 한다. 공통 시간·봉투 상한이 v1과 같은 값인지는 시험이 지킨다(test/contract/v2/table.test.ts).
 
 export const CONTRACT = "olive-control/v2";
 
@@ -32,7 +32,7 @@ export const CANDIDATE_MAX_CHUNKS = CANDIDATE_MAX_BYTES / CANDIDATE_CHUNK_MAX_BY
 // 강제하는 경계다. 가장 큰 답의 봉투가 MAX_MESSAGE_BYTES 안에 드는지는 시험이 잰다(observations.test.ts).
 // 서비스 이름의 최대 글자 수. Kubernetes 이름 한 칸(DNS label)의 길이다.
 export const OBSERVATION_SERVICE_NAME_MAX = 63;
-// 서비스·배포 보기의 상태 목록 길이. 현관의 조회 템플릿이 받는 행 수 상한(200)과 같다.
+// 서비스·배포 보기의 상태 목록 길이. 현관의 조회 템플릿이 받는 행 수 상한과 같다.
 export const OBSERVATION_STATUSES_MAX = 200;
 // 경보 보기의 경보 수와 경보 하나가 가리키는 서비스 수. 넘는 경보는 현관이 최근 것부터 싣고 truncated로 알린다.
 export const OBSERVATION_ALERTS_MAX = 16;
