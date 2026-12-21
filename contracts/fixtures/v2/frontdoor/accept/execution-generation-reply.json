@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/execution-generation-reply",
   "description": "감독이 장부의 지금 실행 세대(4)로 답한다. 현관은 이 값을 낮추지 않는 쪽으로만 받아 generations.execution에 쓴다(adoptExecutionGeneration)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

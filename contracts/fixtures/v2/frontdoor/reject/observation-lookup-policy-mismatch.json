@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-lookup-policy-mismatch",
   "description": "정책 revision이 어긋난 연결의 관측 묻기. 관측 값은 뜻이 고정된 사실이 아니라 받지 않는다(D-72)",
-  "status": "candidate",
   "base": "accept/observation-lookup-service",
   "changed": [
     "context.handshake"

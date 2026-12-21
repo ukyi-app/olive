@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/publication-candidate-old-execution-generation",
   "description": "풀기 전 실행 세대(3)의 늦은 게시 후보. 현관의 실행 세대는 4다",
-  "status": "candidate",
   "base": "accept/publication-candidate",
   "changed": [
     "message.body.execution_generation"

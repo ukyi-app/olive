@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-reply-refused-with-reason",
   "description": "답하지 않음에 사유 칸(not_registered). 정책이 열지 않음과 등록되지 않음을 가르면 현관 정책의 모양이 샌다",
-  "status": "candidate",
   "base": "accept/observation-reply-refused",
   "changed": [
     "message.body.observation.reason"

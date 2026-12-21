@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/progress-update-stopped-unlisted-cause",
   "description": "멈춤의 이유가 닫힌 목록 밖의 값(other). 뜻 없는 값은 목록에 없다",
-  "status": "candidate",
   "base": "accept/progress-update-stopped",
   "changed": [
     "message.body.stop_cause"

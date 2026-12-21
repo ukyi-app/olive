@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/publication-changed",
   "description": "게시의 변화: 현관이 게시를 마쳤다(그 게시의 첫 사실, seq 1). 바깥의 사실이라 세대를 싣지 않고 정지 중에도 받는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

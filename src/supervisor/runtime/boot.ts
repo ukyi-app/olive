@@ -125,7 +125,7 @@ export interface FrontDoorPorts {
 
 // 실제 현관(O08). 조립이 현관 수신(transport/frontdoor-socket.ts)을 연결 서버에 잇고 연결마다 현관 링크(frontdoor/link.ts)를 만들어,
 // 복원 포트·2단계 이웃 행·효과 처리기·세대 권위 값을 그 링크와 이 프로세스의 장부로 채운다. 키는 포트로만 받는다(키 파일을 읽는 것은 진입점).
-// 함정: 후보 판(D-87)인 동안 진입점은 시험 클러스터에서만 이것을 고른다(D-202). 필수 이웃은 현관 하나여야 한다(D-222, 조립이 거른다).
+// 함정: 진입점은 실제 현관을 받는 클러스터 이름의 닫힌 목록(main/supervisor.ts의 LIVE_FRONT_DOOR_ENVIRONMENTS)에서만 이것을 고른다. 필수 이웃은 현관 하나여야 한다(D-222, 조립이 거른다).
 export interface LiveFrontDoor {
   readonly kind: "live";
   // 받을 현관의 네임스페이스(배포 값). 연결 서버의 frontDoorNamespace로 넘긴다.

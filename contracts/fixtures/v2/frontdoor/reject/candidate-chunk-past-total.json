@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/candidate-chunk-past-total",
   "description": "조각이 전체 크기를 넘는다(offset + 조각 길이 > total)",
-  "status": "candidate",
   "base": "accept/candidate-chunk",
   "changed": [
     "message.body.piece.total"

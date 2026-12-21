@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/replayed-nonce",
   "description": "이미 쓴 nonce",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "context.spent_nonces"

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/progress-update",
   "description": "진행 표시: 고정된 단계 이름(verify = 검증)과 순번뿐이다. 표시 문구는 현관이 단계 이름에서 만든다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/approval-changed-from-supervisor",
   "description": "감독이 자기 키로 서명해 낸 승인 변화. 승인 사실은 현관만 낸다",
-  "status": "candidate",
   "base": "accept/approval-changed",
   "changed": [
     "message.header.sender",

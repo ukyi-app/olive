@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/source-chunk-nonfinal",
   "description": "상한 크기(65,536바이트) 원문의 첫 조각. 끝에 못 미치는 조각이라 32,768바이트를 꽉 채운다. 세 바이트 글자 하나가 이 조각의 끝을 걸친다(바이트로 자른다)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

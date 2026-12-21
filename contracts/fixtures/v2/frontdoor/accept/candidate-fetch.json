@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/candidate-fetch",
   "description": "현관이 출력 효과의 candidate_digest로 그 내용의 첫 조각(offset 0)을 묻는다. 감독의 접수가 닫혀 있어도 받는다(조회)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

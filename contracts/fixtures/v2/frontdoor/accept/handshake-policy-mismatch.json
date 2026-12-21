@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/handshake-policy-mismatch",
   "description": "정책 revision이 다른 인사. 봉투는 받지만 이 연결은 policy_mismatch(정지의 준비·확정 밖의 효과 동작을 받지 않음)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

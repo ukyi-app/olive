@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/observation-reply-refused",
   "description": "현관이 이 대상을 답하지 않는다. 정책이 열지 않음, 등록되지 않음, 이 입력과 무관함을 가르지 않는 한 값이다. 읽기 실패는 답이 없다(모름)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

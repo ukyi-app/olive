@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-chunk-not-awaited",
   "description": "묻지 않은 연결에 온 원문 조각. 감독은 이 바이트를 쓰지 않는다",
-  "status": "candidate",
   "base": "accept/source-chunk",
   "changed": [
     "context.awaiting"

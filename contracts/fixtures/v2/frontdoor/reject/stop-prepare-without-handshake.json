@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/stop-prepare-without-handshake",
   "description": "인사가 끝나지 않은 연결에 온 정지 준비. 정책이 어긋난 연결과 달리 인사 없는 연결에서는 정지도 받지 않는다",
-  "status": "candidate",
   "base": "accept/stop-prepare",
   "changed": [
     "context.handshake"

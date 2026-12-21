@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/observation-reply-deployment",
   "description": "배포 상태의 답. 꼴은 서비스 보기와 같다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

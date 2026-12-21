@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/stop-prepare-confirmed",
   "description": "정지 준비의 바로 답: 확정 prepared(감독이 준비를 적고 새 일을 닫았다)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

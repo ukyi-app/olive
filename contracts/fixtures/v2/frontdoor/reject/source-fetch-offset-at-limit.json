@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-fetch-offset-at-limit",
   "description": "원문 상한(65,536)과 같은 위치를 묻는다. 위치는 상한 미만이어야 한다",
-  "status": "candidate",
   "base": "accept/source-fetch-last-byte",
   "changed": [
     "message.body.offset"

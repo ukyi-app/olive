@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-chunk-unavailable-other-offset",
   "description": "위치 0을 물은 묻기에 위치 1을 되풀이한 줄 수 없음 답",
-  "status": "candidate",
   "base": "accept/source-chunk-unavailable",
   "changed": [
     "message.body.offset"

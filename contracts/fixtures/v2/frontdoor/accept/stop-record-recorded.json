@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/stop-record-recorded",
   "description": "현관의 원장에 정지 기록이 있음(세대 7, 정지). 감독이 정지 세대를 모르는 복원 1단계, 정책이 어긋난 연결에서도 받는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

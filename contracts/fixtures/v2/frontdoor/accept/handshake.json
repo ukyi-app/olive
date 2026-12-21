@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/handshake",
   "description": "현관의 인사. 감독의 접수가 닫혀 있어도 받는다. 정책이 같아 agreed",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

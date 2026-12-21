@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/stop-record-null",
   "description": "기록 칸이 null인 답. '기록 없음'으로 읽지 않는다(확인된 부재는 state absent뿐)",
-  "status": "candidate",
   "base": "accept/stop-record-recorded",
   "changed": [
     "message.body.record"

@@ -14,7 +14,7 @@ export const GENERATION_FIELDS: Readonly<Record<GenerationKind, string>> = Objec
   execution: "execution_generation",
 });
 
-// 고를 수 있는 규칙의 닫힌 목록. 어느 동작이 어느 규칙인지는 묶음이 정한다. 목록에 없는 전이가 필요하면 여기에 더한다(후보).
+// 고를 수 있는 규칙의 닫힌 목록. 어느 동작이 어느 규칙인지는 묶음이 정한다. 목록에 없는 전이가 필요하면 새 판에서 더한다.
 // - not_applicable: 이 세대와 무관한 동작. 칸을 싣지 않는다(실으면 body_malformed: 검사되지 않는 세대 값이 처리기에 가지 않게).
 // - current: 받는 쪽의 지금 세대와 같아야 한다. 일반 효과.
 // - next: 지금 세대 + 1이어야 한다. 새 세대를 여는 준비(예: 새 정지의 준비).

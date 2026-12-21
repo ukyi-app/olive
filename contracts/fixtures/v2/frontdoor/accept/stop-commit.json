@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/stop-commit",
   "description": "받아 둔 준비(8)의 확정(규칙 prepared)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

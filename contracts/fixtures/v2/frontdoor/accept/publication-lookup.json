@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/publication-lookup",
   "description": "게시의 답을 잃은 감독이 같은 작업 ID·동작·요청 digest로 묻는다. 정책이 어긋난 연결, 닫힌 접수에서도 받는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

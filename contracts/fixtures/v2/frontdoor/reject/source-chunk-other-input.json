@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-chunk-other-input",
   "description": "물은 입력과 다른 input_job_id를 되풀이한 조각",
-  "status": "candidate",
   "base": "accept/source-chunk",
   "changed": [
     "message.body.input_job_id"

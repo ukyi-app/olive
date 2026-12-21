@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/approval-card-request",
   "description": "보호 경로를 건드린 게시 후보에 확인 카드를 부탁한다. 카드의 문구·발급·만료는 현관이 정한다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

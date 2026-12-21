@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-chunk-with-last",
   "description": "조각에 따로 끝 표시 칸(last). 끝은 offset + 길이 = total로만 정한다",
-  "status": "candidate",
   "base": "accept/source-chunk",
   "changed": [
     "message.body.piece.last"

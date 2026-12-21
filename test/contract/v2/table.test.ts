@@ -57,7 +57,7 @@ test("표: 묶음이 공통 규칙을 어기면 표를 만들 때 던진다", ()
   expect(() => defineContract([COMMON_BUNDLE, bundle({ "Do-X": effect })])).toThrow("꼴");
 });
 
-test("상한: 설계에 값이 없는 v2 숫자는 v1의 같은 뜻 값을 따른다(후보)", () => {
+test("상한: v2의 공통 시간·봉투 상한은 v1의 같은 뜻 값과 같다", () => {
   expect(limits.CONTRACT).toBe("olive-control/v2");
   expect(limits.MESSAGE_TTL_MAX_MS).toBe(v1Limits.MESSAGE_TTL_MAX_MS);
   expect(limits.MESSAGE_TTL_MS).toBe(v1Limits.MESSAGE_TTL_MS);

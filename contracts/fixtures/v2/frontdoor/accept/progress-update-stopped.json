@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/progress-update-stopped",
   "description": "진행 표시의 멈춤: stopped 단계에만 닫힌 목록의 이유(verification_failed = 검증 실패) 하나가 반드시 있다. \"멈췄어요(이유 한 마디)\"의 문구는 현관이 만든다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/publication-candidate-destination",
   "description": "모델이 고른 최종 목적지 칸. 보낼 곳은 현관이 정한다",
-  "status": "candidate",
   "base": "accept/publication-candidate",
   "changed": [
     "message.body.destination"

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/candidate-chunk-not-awaited",
   "description": "묻지 않은 연결에 온 조각 답. 현관은 이 내용을 쓰지 않는다",
-  "status": "candidate",
   "base": "accept/candidate-chunk",
   "changed": [
     "context.awaiting"

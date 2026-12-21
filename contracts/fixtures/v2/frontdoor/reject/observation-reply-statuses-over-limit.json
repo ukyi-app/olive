@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-reply-statuses-over-limit",
   "description": "상태 목록이 상한 +1(201행)",
-  "status": "candidate",
   "base": "accept/observation-reply-statuses-at-limit",
   "changed": [
     "message.body.observation.statuses[200]"

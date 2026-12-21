@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/input-submit-text-as-ref",
   "description": "원문 참조 자리에 요청 글. 참조는 저장소가 발행한 `<저장소>/<UUID>`뿐이다",
-  "status": "candidate",
   "base": "accept/input-submit",
   "changed": [
     "message.body.source_ref.ref"

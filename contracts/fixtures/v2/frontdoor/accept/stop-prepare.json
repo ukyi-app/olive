@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/stop-prepare",
   "description": "새 정지 세대 8의 준비(감독의 지금 7, 규칙 newer). 감독의 접수가 닫혀 있어도 받는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

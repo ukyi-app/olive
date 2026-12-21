@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/source-fetch-intake-closed",
   "description": "현관의 접수가 닫혀 있어도 묻기 봉투는 받는다(조회). 닫힌 접수에서 현관 처리기는 원문을 내주지 않는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

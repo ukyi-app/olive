@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/stop-commit-lookup",
   "description": "확정의 답을 잃은 현관이 같은 작업 ID·동작·요청 digest로 묻는다. 감독은 이미 8로 올렸고, 정책이 어긋난 연결이어도 받는다(이미 보낸 작업의 결과)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

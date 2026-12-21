@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/stop-prepare-generation-missing",
   "description": "정지 세대 칸이 없는 정지 준비",
-  "status": "candidate",
   "base": "accept/stop-prepare",
   "changed": [
     "message.body.stop_generation"

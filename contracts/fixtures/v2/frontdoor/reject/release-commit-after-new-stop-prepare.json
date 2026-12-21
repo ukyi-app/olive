@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/release-commit-after-new-stop-prepare",
   "description": "새 정지(9)의 준비가 준비 칸을 덮은 뒤 늦게 온 풀기 확정. 정지가 이긴다",
-  "status": "candidate",
   "base": "accept/release-commit",
   "changed": [
     "context.generations.stop.prepared"

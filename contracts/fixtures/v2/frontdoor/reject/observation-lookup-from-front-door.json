@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-lookup-from-front-door",
   "description": "현관이 자기 키로 서명해 감독에게 낸 관측 묻기. 묻는 쪽은 감독뿐이다",
-  "status": "candidate",
   "base": "accept/observation-lookup-service",
   "changed": [
     "message.header.sender",

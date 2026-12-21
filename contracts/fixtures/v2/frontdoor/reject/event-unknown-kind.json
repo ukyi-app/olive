@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/event-unknown-kind",
   "description": "이벤트 넷(승인·게시 변화, 병합 관측, 잊기) 밖의 종류",
-  "status": "candidate",
   "base": "accept/approval-changed",
   "changed": [
     "message.header.action"

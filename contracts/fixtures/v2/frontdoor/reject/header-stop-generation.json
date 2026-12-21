@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/header-stop-generation",
   "description": "머리에 정지 세대 칸. v2의 머리에는 세대 칸이 없다",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "message.header.stop_generation"

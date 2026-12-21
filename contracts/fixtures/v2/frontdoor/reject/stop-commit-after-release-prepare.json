@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/stop-commit-after-release-prepare",
   "description": "감독이 지금 정지 세대 8에서 풀기 준비(8)만 받아 둔 때 온 정지 확정(8). 번호가 같아도 정지 확정은 정지 준비(지금보다 큰 번호)에만 묶인다",
-  "status": "candidate",
   "base": "accept/stop-commit",
   "changed": [
     "context.generations.stop.current"

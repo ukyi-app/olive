@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/source-fetch-last-byte",
   "description": "상한 크기 원문의 마지막 바이트 위치(65,535)를 묻는다. 받는 위치의 끝이다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

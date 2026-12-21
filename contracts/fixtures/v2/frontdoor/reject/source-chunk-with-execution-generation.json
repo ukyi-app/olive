@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-chunk-with-execution-generation",
   "description": "원문 조각에 실행 세대 칸. 조회는 세대를 싣지 않는다",
-  "status": "candidate",
   "base": "accept/source-chunk",
   "changed": [
     "message.body.execution_generation"

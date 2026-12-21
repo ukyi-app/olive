@@ -1,4 +1,4 @@
-// 입력 묶음(후보): 현관이 인증한 요청의 접수와 그 취소(현관 → 감독). 선로 형식과 검증뿐이고 장부에 쓰지 않는다.
+// 입력 묶음: 현관이 인증한 요청의 접수와 그 취소(현관 → 감독). 선로 형식과 검증뿐이고 장부에 쓰지 않는다.
 // 원문(Discord 글의 본문)은 싣지 않는다: 원문 저장소가 발행한 참조, 원문의 digest, 원문의 만료만 오간다(관리자 결정 2026-11-19).
 // 같은 요청의 재전달과 같은 ID 다른 본문의 충돌은 공통부의 작업 ID·request_digest로 보이고, 가르는 일은 장부가 한다.
 import type { Bundle, EffectSpec } from "./actions.ts";
@@ -14,7 +14,7 @@ export const INPUT_GENERATIONS = {
   input_cancel: { stop: "not_applicable", execution: "not_applicable" },
 } as const satisfies Record<string, GenerationRules>;
 
-// 출처 이름(후보): 현관이 관리자·서버·채널·대화 소유자를 검사한 관리자 요청인가, 자동 경보인가. 장부 입력(inputs)의 source에
+// 출처 이름: 현관이 관리자·서버·채널·대화 소유자를 검사한 관리자 요청인가, 자동 경보인가. 장부 입력(inputs)의 source에
 // 그대로 들어가고 장부는 이름을 분류하지 않으므로, 목록을 닫아 두는 곳은 여기다(장부의 REF 꼴에 맞는지는 시험이 본다).
 export const INPUT_SOURCES = ["admin", "alert"] as const;
 export type InputSource = (typeof INPUT_SOURCES)[number];

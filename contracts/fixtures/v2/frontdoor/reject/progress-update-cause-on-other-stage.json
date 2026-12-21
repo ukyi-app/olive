@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/progress-update-cause-on-other-stage",
   "description": "멈춤이 아닌 단계(verify)에 이유 칸. 이유는 stopped 단계에만 있다",
-  "status": "candidate",
   "base": "accept/progress-update",
   "changed": [
     "message.body.stop_cause"

@@ -220,7 +220,7 @@ TLS는 맺을 때만 상대 인증서의 기간을 본다. 맺은 연결은 그 
 - **어댑터(`frontdoor-socket.ts`).** 소켓 하나에 링크(`../frontdoor/link.ts`) 하나. 틀은 이 서버와 같은 봉투 디코더·인코더(64KiB, 해석 전 자름, 중복 키 거절), 받은 봉투는 차례대로 하나씩 `receive`, 인사의 답을 싣지 못하면 닫음. 현관 연결은 하나: 인사에 답받은 연결이 지금 연결(`current()`)이 되고 옛 지금 연결을 `superseded`로 닫는다. 인사 전 연결도 하나만 둔다. 보내기는 틀 하나를 한 번의 `write`로, 묶였거나 대기량 상한을 넘으면 넘기지 않고 `send_backlog`로 닫는다.
 - **닫기 규칙.** 이 서버의 `tick()`이 같은 박자 시각으로 현관의 만료 정각을 보고(`peer_expired`), `reloadMaterial`이 바꿨으면 현관 연결도 새 신뢰 묶음으로 다시 본다(`trust_changed`, `closed` 수에 든다). `close()`는 현관 연결도 `shutdown`으로 닫는다. 실행기 연결과 같은 규칙이다.
 - **함정: 시계 하나.** 현관 수신의 `clock`은 이 서버의 `clock`과 같은 시계여야 한다. 박자의 만료 비교는 이 서버의 시계 값으로, 바이트가 온 때의 비교는 수신의 시계로 하므로 다르면 둘이 어긋난다. 코드로 막지 않고 조립이 지킨다.
-- **조립.** 조립(`src/supervisor/runtime/boot.ts`)은 실제 현관을 고른 감독에서만 `frontDoor`와 `frontDoorNamespace`를 넘긴다. 링크를 만드는 포트(키·권위·처리기), 복원 포트의 `current`, 풀기 확정 뒤의 종료(D-217)도 조립이 잇는다(`runtime/boot.md`). 진입점은 후보 판(D-87)인 동안 시험 클러스터에서만 실제 현관을 고른다(D-202).
+- **조립.** 조립(`src/supervisor/runtime/boot.ts`)은 실제 현관을 고른 감독에서만 `frontDoor`와 `frontDoorNamespace`를 넘긴다. 링크를 만드는 포트(키·권위·처리기), 복원 포트의 `current`, 풀기 확정 뒤의 종료(D-217)도 조립이 잇는다(`runtime/boot.md`). 진입점은 실제 현관을 받는 클러스터 이름의 닫힌 목록에서만 실제 현관을 고른다(D-202·D-229, README "실제 현관").
 
 시험은 `test/transport/tls-front-door.test.ts`(신원·가르기)와 `test/supervisor/transport/frontdoor-socket.test.ts`(어댑터·이 서버의 잇기)다.
 

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/reply-candidate",
   "description": "답 글의 후보. 글 대신 감독 쪽 결과 보관소의 digest만 싣고, 보낼 곳은 현관이 입력(input_job_id)에서 고른다. 정지·실행 세대는 현관의 지금 값(8, 4)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

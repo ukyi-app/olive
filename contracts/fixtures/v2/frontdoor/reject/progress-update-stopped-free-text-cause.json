@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/progress-update-stopped-free-text-cause",
   "description": "멈춤의 이유에 자유로운 글. 이유는 목록의 이름 하나뿐이고 표시 문구는 현관이 만든다",
-  "status": "candidate",
   "base": "accept/progress-update-stopped",
   "changed": [
     "message.body.stop_cause"

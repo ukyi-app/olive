@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-reply-from-supervisor",
   "description": "감독이 자기 키로 서명해 현관에게 낸 관측 답. 답하는 쪽은 현관뿐이다",
-  "status": "candidate",
   "base": "accept/observation-reply-service",
   "changed": [
     "message.header.sender",

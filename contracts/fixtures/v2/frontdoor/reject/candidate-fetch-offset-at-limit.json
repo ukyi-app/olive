@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/candidate-fetch-offset-at-limit",
   "description": "전체 상한(1,048,576)과 같은 위치를 묻는다. 위치는 상한 미만이어야 한다",
-  "status": "candidate",
   "base": "accept/candidate-fetch-last-byte",
   "changed": [
     "message.body.offset"

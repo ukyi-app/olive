@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/approval-changed",
   "description": "확인 카드의 승인(현관이 글자를 대조한 관리자 이벤트). 그 카드의 두 번째 사실(seq 2), 감독의 지금 정지 세대 7. 접수가 닫혀도 받는다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

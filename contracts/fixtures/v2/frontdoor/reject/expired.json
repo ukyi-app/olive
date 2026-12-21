@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/expired",
   "description": "만료 시각 정각",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "message.header.issued_at",

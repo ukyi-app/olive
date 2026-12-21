@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/candidate-chunk-last-byte",
   "description": "1MiB 후보의 마지막 1바이트 조각(total = 1,048,576, offset + 길이 = total). 32번째 조각의 끝이다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

@@ -64,9 +64,9 @@ export const SUPERVISOR_ENV = [
 // 시험 클러스터 이름(test-double.ts의 TEST_FRONT_DOOR_ENVIRONMENT, "vm")과 글자까지 같을 때만 받는다(D-125). 감독이 아는 "시험 값"의 표시는 이 둘이고,
 // 하나라도 아니면 운영 값으로 보고 91이다. 운영 값에서 켠 것은 homelab 차트 CI(tools/ci/olive.ts의 checkTestEnv)도 대역 켜짐과 그 이름을
 // 함께 대조해 거절한다(D-125, 감독·차트 CI 이중).
-// OLIVE_LIVE_FRONTDOOR: 실제 현관(O08, D-202). 값의 규칙은 OLIVE_TEST_FRONTDOOR와 같고, "on"은 OLIVE_ENVIRONMENT가 시험 클러스터 이름과 글자까지
-// 같을 때만 받는다. 시험 현관 대역과 함께 켜면 91이다(현관은 하나다). OLIVE_TEST_JOBS는 보지 않는다: 실제 현관은 지어낸 값이 아니라 클러스터만 가른다.
-// 함정: 계약 v2가 후보(D-87)인 동안의 제한이다. 후보 표시를 떼는 PR(F14)에서 이 이름 대조를 푼다.
+// OLIVE_LIVE_FRONTDOOR: 실제 현관(O08, D-202·D-229). 값의 규칙은 OLIVE_TEST_FRONTDOOR와 같고, "on"은 OLIVE_ENVIRONMENT가 실제 현관을 받는
+// 클러스터 이름의 닫힌 목록(LIVE_FRONT_DOOR_ENVIRONMENTS, 시험 클러스터와 운영)의 하나와 글자까지 같을 때만 받는다. 목록 밖 이름의 "on"은 91이다.
+// 시험 현관 대역과 함께 켜면 91이다(현관은 하나다). OLIVE_TEST_JOBS는 보지 않는다: 실제 현관은 지어낸 값이 아니라 클러스터만 가른다.
 // OLIVE_FRONTDOOR_NAMESPACE: 받을 현관의 네임스페이스(배포 값). 현관 신원 URI의 ns와 글자까지 대조한다(tls-server.ts의 frontDoorNamespace).
 // OLIVE_FRONTDOOR_KEY_FILE: 현관의 효과 서명 공개 키(PEM) 파일 경로(차트 값). OLIVE_V2_SIGNING_KEY_FILE: 감독의 v2 효과 서명 개인 키(PEM) 파일
 // 경로(Infisical에서 오는 Secret, v1 서명 키와 따로인 새 키, D-200). 이 셋은 실제 현관을 고를 때만 읽고, 그때 없거나 꼴이 틀리면 91이다.
@@ -115,6 +115,14 @@ const TIMING: SupervisorSettings["timing"] = {
 // 갱신을 낼 수 있는 구간을 7,000ms로 둔다(lifecycle.ts의 LifecyclePolicy 설명).
 const LIFE: SupervisorSettings["life"] = { renewEveryMs: limits.RUN_LEASE_MAX_MS - RENEW_MARGIN_MS - 7_000, answerTimeoutMs: 20_000 };
 const CYCLE: SupervisorSettings["cycle"] = { judgeMs: limits.DISCONNECT_JUDGE_MS, resendEveryMs: 5_000, assignCallsPerBeat: 4 };
+
+// 실제 현관(OLIVE_LIVE_FRONTDOOR=on)을 받는 클러스터 이름의 닫힌 목록(D-202·D-229): 시험 클러스터와 운영. 목록 밖 이름의 on은 91이다(잘못 켠
+// 설정을 조용히 받지 않는다). 시험 대역·시험 고정 답은 이 목록이 아니라 TEST_FRONT_DOOR_ENVIRONMENT 하나만 본다: 여기에 이름을 더해도 시험 길은
+// 그 이름에서 열리지 않는다.
+// 함정: 운영 이름은 homelab 운영 값의 cluster.olive.registryEnvironment와 같은 글자여야 한다. 실제 현관을 켜면 목록 밖 이름은 91이다.
+// vm도 목록에 있어 운영 값이 vm으로 잘못 가면 이 이름 검사는 통과한다. 그 오설정은 homelab 차트 CI가 시험 클러스터 밖 감독의 vm을 거절해 막는다.
+const PROD_ENVIRONMENT = "prod";
+export const LIVE_FRONT_DOOR_ENVIRONMENTS: readonly string[] = Object.freeze([TEST_FRONT_DOOR_ENVIRONMENT, PROD_ENVIRONMENT]);
 
 // 계약 v1 hello의 revision 칸 꼴(contract/v1/schema.ts의 REVISION과 같다). 계약은 index.ts로만 import하므로 같은 꼴을 여기 둔다.
 // 둘이 갈리면 test/entrypoints.test.ts의 대조 사례가 걸린다.
@@ -187,10 +195,10 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
   if (testFrontDoor !== "" && testFrontDoor !== "on" && testFrontDoor !== "off") return invalid("OLIVE_TEST_FRONTDOOR");
   // 이름은 글자까지 비교한다. "VM"·" vm"처럼 꼴부터 틀린 이름은 이 줄에 오기 전에 위 꼴 검사가 OLIVE_ENVIRONMENT로 거절한다(필수 이름이 먼저다).
   if (testFrontDoor === "on" && (testJobs !== "on" || registry.environment !== TEST_FRONT_DOOR_ENVIRONMENT)) return invalid("OLIVE_TEST_FRONTDOOR");
-  // 실제 현관(D-87·D-202): 시험 클러스터 이름에서만, 대역과 함께가 아닐 때만 받는다. 이름 대조는 대역과 같은 상수·같은 글자 비교다.
+  // 실제 현관(D-202·D-229): 목록의 이름에서만, 대역과 함께가 아닐 때만 받는다. 이름은 대역과 같은 글자 비교다(고쳐 읽지 않는다).
   const liveFrontDoor = env.OLIVE_LIVE_FRONTDOOR ?? "";
   if (liveFrontDoor !== "" && liveFrontDoor !== "on" && liveFrontDoor !== "off") return invalid("OLIVE_LIVE_FRONTDOOR");
-  if (liveFrontDoor === "on" && (registry.environment !== TEST_FRONT_DOOR_ENVIRONMENT || testFrontDoor === "on")) return invalid("OLIVE_LIVE_FRONTDOOR");
+  if (liveFrontDoor === "on" && (!LIVE_FRONT_DOOR_ENVIRONMENTS.includes(registry.environment) || testFrontDoor === "on")) return invalid("OLIVE_LIVE_FRONTDOOR");
   let live: LiveFrontDoorEnv | null = null;
   if (liveFrontDoor === "on") {
     for (const name of ["OLIVE_FRONTDOOR_NAMESPACE", "OLIVE_FRONTDOOR_KEY_FILE", "OLIVE_V2_SIGNING_KEY_FILE"] as const) {
@@ -202,7 +210,8 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
     live = { namespace, keyFiles: { frontDoorKey: env.OLIVE_FRONTDOOR_KEY_FILE!, seal: env.OLIVE_V2_SIGNING_KEY_FILE! } };
   }
   const frontDoor: FrontDoorChoice = live !== null ? "live" : testFrontDoor === "on" ? "test_double" : "absent";
-  // 시험 고정 답: 시험 클러스터 이름 + 실제 현관 + 대역 꺼짐일 때만 on을 받는다. 이름 대조는 대역·실제 현관과 같은 상수·같은 글자 비교다.
+  // 시험 고정 답: 시험 클러스터 이름 + 실제 현관 + 대역 꺼짐일 때만 on을 받는다. 이름 대조는 대역과 같은 상수(시험 클러스터 하나)·같은 글자
+  // 비교다. 실제 현관의 목록을 쓰지 않는다: 운영 이름에서 시험 길을 열지 않는다.
   const testReply = env.OLIVE_TEST_REPLY ?? "";
   if (testReply !== "" && testReply !== "on" && testReply !== "off") return invalid("OLIVE_TEST_REPLY");
   if (testReply === "on" && (registry.environment !== TEST_FRONT_DOOR_ENVIRONMENT || frontDoor !== "live" || testFrontDoor === "on")) return invalid("OLIVE_TEST_REPLY");

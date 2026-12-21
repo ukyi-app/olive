@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/candidate-chunk-padded",
   "description": "조각이 패딩이 붙은 base64. 같은 바이트의 표기를 하나로 고정하려고 패딩 없는 base64url만 받는다",
-  "status": "candidate",
   "base": "accept/candidate-chunk",
   "changed": [
     "message.body.piece.chunk_b64url"

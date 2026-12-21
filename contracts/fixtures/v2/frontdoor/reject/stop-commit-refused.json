@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/stop-commit-refused",
   "description": "정지 확정의 결과가 refused. 정지에는 거절 결과가 없다(적지 못하면 확정하지 않는다)",
-  "status": "candidate",
   "base": "accept/stop-commit-confirmed",
   "changed": [
     "message.body.status.result.outcome"

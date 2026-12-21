@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/progress-update-stopped-without-cause",
   "description": "멈춤 단계인데 이유 칸이 없다. stopped에서는 이유가 필수다",
-  "status": "candidate",
   "base": "accept/progress-update-stopped",
   "changed": [
     "message.body.stop_cause"

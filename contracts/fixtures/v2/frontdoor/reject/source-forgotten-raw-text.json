@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-forgotten-raw-text",
   "description": "잊기에 원문 칸(raw_text). 잊기는 참조만 가리킨다",
-  "status": "candidate",
   "base": "accept/source-forgotten",
   "changed": [
     "message.body.raw_text"

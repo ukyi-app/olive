@@ -1,8 +1,7 @@
 {
   "fixture": "olive-control/v2",
   "name": "reject/observation-lookup-service-name-too-long",
-  "description": "서비스 이름이 상한(63자, 후보) +1자",
-  "status": "candidate",
+  "description": "서비스 이름이 상한(63자) +1자",
   "base": "accept/observation-lookup-service",
   "changed": [
     "message.body.target.service"

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/candidate-chunk-total-over-limit",
   "description": "전체 크기가 상한 +1(1,048,577). 상한을 넘는 후보는 옮기지 않는다",
-  "status": "candidate",
   "base": "accept/candidate-chunk-last-byte",
   "changed": [
     "message.body.piece.total"

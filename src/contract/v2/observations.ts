@@ -1,11 +1,11 @@
-// 관측 조회 묶음(후보): 감독이 오케스트레이터의 관측 도구(read_observation)를 위해 현관에 닫힌 보기 다섯 가운데 하나를 묻고, 현관이
+// 관측 조회 묶음: 감독이 오케스트레이터의 관측 도구(read_observation)를 위해 현관에 닫힌 보기(OBSERVATION_VIEWS) 가운데 하나를 묻고, 현관이
 // 자기 읽기 권한으로 모델 없이 답한다(관리자 결정 D-203). 선로 형식과 검증뿐이고, 무엇을 읽어 어떻게 답할지는 현관 처리기의 일이다.
 // 답은 모델의 맥락에 들어가므로 자유 글 칸이 없다: 닫힌 목록의 값, 시각, 개수, 좁은 꼴의 이름과 식별자만 싣는다. 표는 v2.md "관측 조회".
 import type { Awaited, Bundle, ExchangeSpec } from "./actions.ts";
 import { OBSERVATION_ALERT_SERVICES_MAX, OBSERVATION_ALERTS_MAX, OBSERVATION_INPUTS_MAX, OBSERVATION_SERVICE_NAME_MAX, OBSERVATION_STATUSES_MAX } from "./limits.ts";
 import { int, isPlainObject, literal, object, oneOf, type Parser, pattern, SchemaError, sha256, time, uuid } from "./schema.ts";
 
-// 보기 다섯(닫힌 목록, 후보). 목록 밖의 보기는 body_malformed다. 임의의 질의·URL·명령을 싣는 보기는 없다.
+// 보기(닫힌 목록). 목록 밖의 보기는 body_malformed다. 임의의 질의·URL·명령을 싣는 보기는 없다.
 export const OBSERVATION_VIEWS = ["service", "deployment", "job_progress", "alerts", "publication"] as const;
 export type ObservationView = (typeof OBSERVATION_VIEWS)[number];
 

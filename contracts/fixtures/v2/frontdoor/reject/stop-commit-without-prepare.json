@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/stop-commit-without-prepare",
   "description": "받아 둔 준비가 없는 감독에게 온 정지 확정",
-  "status": "candidate",
   "base": "accept/stop-commit",
   "changed": [
     "context.generations.stop.prepared"

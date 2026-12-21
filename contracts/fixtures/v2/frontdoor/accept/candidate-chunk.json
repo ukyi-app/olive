@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/candidate-chunk",
   "description": "감독이 내용 바이트의 조각으로 답한다(꾸며 낸 짧은 글 하나라 조각 하나가 전체). 현관은 조각을 모아 그 SHA-256을 candidate_digest와 대조한다(assembleCandidate)",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

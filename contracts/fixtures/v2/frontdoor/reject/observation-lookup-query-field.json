@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-lookup-query-field",
   "description": "묻기에 임의 질의 칸(query). 현관의 읽기 권한을 넓히는 칸은 없다",
-  "status": "candidate",
   "base": "accept/observation-lookup-service",
   "changed": [
     "message.body.query"

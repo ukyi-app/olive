@@ -89,7 +89,7 @@ export function buildObservationCases(keys: Keys): V2Case[] {
   const fullStatuses = accept(
     keys,
     "observation-reply-statuses-at-limit",
-    `상태 목록이 상한(${OBSERVATION_STATUSES_MAX}행, 후보)과 같다. 현관의 조회 템플릿이 받는 행 수 상한과 같은 값이다`,
+    `상태 목록이 상한(${OBSERVATION_STATUSES_MAX}행)과 같다. 현관의 조회 템플릿이 받는 행 수 상한과 같은 값이다`,
     "supervisor",
     atSupervisor(serviceLookup),
     replyTo(0xab, serviceLookup, { state: "observed", observed_at: NOW - 60_000, statuses: Array.from({ length: OBSERVATION_STATUSES_MAX }, () => "healthy") }),
@@ -126,7 +126,7 @@ export function buildObservationCases(keys: Keys): V2Case[] {
     }),
     L({
       name: "observation-lookup-service-name-too-long",
-      description: `서비스 이름이 상한(${OBSERVATION_SERVICE_NAME_MAX}자, 후보) +1자`,
+      description: `서비스 이름이 상한(${OBSERVATION_SERVICE_NAME_MAX}자) +1자`,
       reason: "body_malformed",
       changed: ["message.body.target.service"],
       edit: (c) => void ((c.message.body.target as Record<string, unknown>).service = "a".repeat(OBSERVATION_SERVICE_NAME_MAX + 1)),

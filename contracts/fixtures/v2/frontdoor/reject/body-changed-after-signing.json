@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/body-changed-after-signing",
   "description": "서명 뒤 본문의 정책 revision을 바꿈(머리의 digest는 그대로)",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "message.body.policy_revision"

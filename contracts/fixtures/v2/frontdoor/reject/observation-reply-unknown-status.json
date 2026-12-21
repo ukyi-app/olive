@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-reply-unknown-status",
   "description": "상태 목록 밖의 값(down). 상태는 healthy·degraded·unknown 셋이다",
-  "status": "candidate",
   "base": "accept/observation-reply-service",
   "changed": [
     "message.body.observation.statuses[0]"

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/supervisor-claims-approval",
   "description": "감독이 낸 본문에 승인 주장 칸",
-  "status": "candidate",
   "base": "accept/handshake-reply",
   "changed": [
     "message.body.approved"

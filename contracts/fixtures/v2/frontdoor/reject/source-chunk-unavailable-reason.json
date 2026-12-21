@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-chunk-unavailable-reason",
   "description": "줄 수 없음에 사유 칸(expired). 사유를 가르면 다른 대화의 입력이 있었는지가 샌다",
-  "status": "candidate",
   "base": "accept/source-chunk-unavailable",
   "changed": [
     "message.body.piece.reason"

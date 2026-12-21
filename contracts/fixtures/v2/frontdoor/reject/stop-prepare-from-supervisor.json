@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/stop-prepare-from-supervisor",
   "description": "감독이 자기 키로 서명해 현관에 낸 정지 준비. 정지·풀기는 현관만 낸다",
-  "status": "candidate",
   "base": "accept/stop-prepare",
   "changed": [
     "message.header.sender",

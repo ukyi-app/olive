@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/source-fetch-with-stop-generation",
   "description": "원문 묻기에 정지 세대 칸. 조회는 세대를 싣지 않는다",
-  "status": "candidate",
   "base": "accept/source-fetch",
   "changed": [
     "message.body.stop_generation"

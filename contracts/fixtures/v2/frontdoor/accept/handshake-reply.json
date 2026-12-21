@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/handshake-reply",
   "description": "감독의 인사 답. 현관이 보내고 기다리는 인사를 가리킨다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

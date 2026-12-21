@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "accept/release-commit-confirmed",
   "description": "풀기 확정의 답: released. 답이 실행 세대 4를 실은 본문의 digest에 묶이므로 현관은 이 확정으로 실행 세대 4를 권위 값으로 쓴다",
-  "status": "candidate",
   "base": null,
   "changed": [],
   "expect": {

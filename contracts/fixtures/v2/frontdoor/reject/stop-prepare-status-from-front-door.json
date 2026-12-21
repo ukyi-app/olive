@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/stop-prepare-status-from-front-door",
   "description": "현관이 감독에게 낸 정지 준비의 결과 답. 정지 작업은 현관이 낸 것이라 그 결과는 감독만 답한다",
-  "status": "candidate",
   "base": "accept/stop-prepare-confirmed",
   "changed": [
     "message.header.sender",

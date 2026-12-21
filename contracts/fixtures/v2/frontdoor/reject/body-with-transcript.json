@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/body-with-transcript",
   "description": "본문에 금지 칸(원문 기록)",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "message.body.transcript"

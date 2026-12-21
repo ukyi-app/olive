@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/contract-v1",
   "description": "실행기 계약의 판으로 온 인사. 판이 다르면 인사가 성립하지 않는다",
-  "status": "candidate",
   "base": "accept/handshake",
   "changed": [
     "message.header.contract"

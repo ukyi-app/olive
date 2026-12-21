@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/release-prepare-execution-generation-one",
   "description": "풀기 준비의 답이 약속한 다음 실행 세대가 1. 감독 장부의 실행 세대는 1에서 시작하고 풀기가 1 올리므로 2 이상만 받는다",
-  "status": "candidate",
   "base": "accept/release-prepare-confirmed",
   "changed": [
     "message.body.status.result.execution_generation"

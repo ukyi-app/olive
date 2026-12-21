@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/observation-reply-other-view",
   "description": "서비스 보기를 물었는데 배포 보기로 답함(대상·관측의 꼴은 같다)",
-  "status": "candidate",
   "base": "accept/observation-reply-service",
   "changed": [
     "message.body.view"

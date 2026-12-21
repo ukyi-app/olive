@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/stop-prepare-below-prepared",
   "description": "더 높은 정지 준비(10)를 이미 받아 둔 감독에게 늦게 온 낮은 정지 준비(8). 받으면 준비 칸이 낮아져 10의 확정이 막힌다",
-  "status": "candidate",
   "base": "accept/stop-prepare",
   "changed": [
     "context.generations.stop.prepared"

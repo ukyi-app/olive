@@ -1,5 +1,5 @@
 // v2 표본 재생: 모든 사례를 읽어 공개 면의 검증기에 넣고 기대와 대조한다. 다른 구현(현관)이 같은 파일을 재생할 수 있게
-// 서명 입력, 공개 키의 꼴, 후보 표시도 본다.
+// 서명 입력, 공개 키의 꼴도 본다.
 import { expect, test } from "bun:test";
 import { canonicalJson } from "../../../src/contract/v1/index.ts";
 import { afterHandshake, FRONTDOOR_CONTRACT, REJECT_REASONS } from "../../../src/contract/v2/index.ts";
@@ -38,14 +38,14 @@ const WITHOUT_EFFECT: { reasons: readonly string[]; actions: readonly string[] }
 // (table.test.ts). 표본에 두면 올바른 구현이 표본의 키 지도를 흉내 내야 기대 사유가 나오므로 공개 표본에서 뺀다.
 const UNREACHABLE_WITH_PEER_KEY: readonly string[] = ["wrong_recipient"];
 
-test("fixture v2: 파일 이름과 사례 이름이 같고, accept·reject 두 폴더뿐이며 모두 후보다", () => {
+test("fixture v2: 파일 이름과 사례 이름이 같고, accept·reject 두 폴더뿐이며 후보 표시(status 칸)가 없다", () => {
   expect(files.length).toBeGreaterThan(0);
   for (const file of files) {
     const name = file.slice(FIXTURE_DIR.length + 1).replace(/\.json$/, "");
     expect(name).toMatch(/^(accept|reject)\/[a-z0-9-]+$/);
     const fixture = fixtures.get(name);
     expect(fixture?.fixture, file).toBe(FIXTURE_TAG);
-    expect(fixture?.status, file).toBe("candidate");
+    expect(fixture !== undefined && Object.hasOwn(fixture, "status"), file).toBe(false);
   }
 });
 

@@ -2,7 +2,6 @@
   "fixture": "olive-control/v2",
   "name": "reject/stop-record-not-awaited",
   "description": "묻지 않은 연결에 온 정지 기록 답",
-  "status": "candidate",
   "base": "accept/stop-record-recorded",
   "changed": [
     "context.awaiting"
