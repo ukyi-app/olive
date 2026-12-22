@@ -1,4 +1,4 @@
-// 기한이 있는 기다림. 작업자 실행기의 기동·다시 붙기(runtime.ts)와 두 실행기의 TLS 재료 다시 읽기(tls-reload.ts)가 함께 쓴다.
+// 기한이 있는 기다림. 두 실행기의 조립(runtime.ts, src/session/runtime.ts), 다시 붙기의 문(reconnect-gate.ts), TLS 재료 다시 읽기(tls-reload.ts)가 함께 쓴다.
 export interface DeadlineClock {
   // 단조 시계(ms). setTimer와 같은 시간 기준이어야 한다.
   monoNow(): number;

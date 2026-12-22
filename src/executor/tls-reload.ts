@@ -35,13 +35,14 @@ export function materialReason(error: unknown): string {
   return typeof code === "string" && /^[a-z_]{1,40}$/.test(code) ? code : "threw";
 }
 
-// TLS 파일 셋을 읽는다. 읽기 오류는 그 파일의 사유 이름으로 바꾼다(경로를 남기지 않는다).
-export async function readTlsMaterial(files: TlsFiles, readText: ReloadDeps["readText"]): Promise<RawTlsMaterial> {
-  const [certificatePem, privateKeyPem, trustBundlePem] = await Promise.all([
-    readNamed(readText, files.certificate, "certificate"),
-    readNamed(readText, files.privateKey, "private_key"),
-    readNamed(readText, files.trustBundle, "trust_bundle"),
-  ]);
+// TLS 파일 셋의 읽기(인증서, 키, 신뢰 묶음 차례). 함정: 다른 재료와 함께 읽는 기동은 이 셋을 펼쳐 한 Promise.all로 기다린다. 셋을 먼저
+// 묶어 기다리면 그 실패가 한 차례 늦게 전해져, 잇달아 실패한 읽기 가운데 나중 것이 사유가 된다.
+export function tlsReads(files: TlsFiles, readText: ReloadDeps["readText"]): [Promise<string>, Promise<string>, Promise<string>] {
+  return [readNamed(readText, files.certificate, "certificate"), readNamed(readText, files.privateKey, "private_key"), readNamed(readText, files.trustBundle, "trust_bundle")];
+}
+
+async function readTlsMaterial(files: TlsFiles, readText: ReloadDeps["readText"]): Promise<RawTlsMaterial> {
+  const [certificatePem, privateKeyPem, trustBundlePem] = await Promise.all(tlsReads(files, readText));
   return { certificatePem, privateKeyPem, trustBundlePem };
 }
 

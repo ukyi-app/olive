@@ -23,7 +23,7 @@
 // - 연결 뒤 지시 처리(Connection.receive)가 던지면(첫 접수·재정리 종료 영수증의 로컬 서명 실패 등) 이 WorkerExecutor를 더 쓰지 않는다.
 //   프로세스 안에서 다시 열지 않고 소켓을 멈춘 뒤 fatal 코드로 끝내 컨테이너 재시작에 맡긴다(같은 저장소를 두 객체가 쥐지 않는다).
 //   그 거절은 연결의 닫힘 사유와 따로 끝내기로 잇는다(아래 fatal). 끝내기는 예약기(setTimer)에 기대지 않는다.
-//   앞 연결에서 시작한 지시 처리가 끝나기 전에는 다시 붙지 않는다(아래 gatedClient): 그 결과가 거절이면 끝내야 할 worker다.
+//   앞 연결에서 시작한 지시 처리가 끝나기 전에는 다시 붙지 않는다(reconnect-gate.ts): 그 결과가 거절이면 끝내야 할 worker다.
 //   그 기다림은 settleWaitMs에 묶는다. 넘으면 다시 붙지 않고 fatal로 끝낸다.
 // - 기동의 기다림(재료 읽기·저장소 열기·recover)도 하나마다 settleWaitMs에 묶는다. 넘으면 그 단계의 코드로 끝난다(사유 timed_out).
 // - 감독에 다시 붙을 때마다(no_material 뒤 포함) TLS 파일 셋을 다시 읽어 바뀌었으면 새 클라이언트로 붙는다(tls-reload.ts의 reloadingClient).
@@ -44,10 +44,11 @@ import { untilDeadline } from "./deadline.ts";
 import type { Launcher } from "./launcher.ts";
 import { ExecutorLink } from "./link.ts";
 import { fixProfile, ProfileError, type RoleProfile } from "./profile.ts";
+import { createReconnectGate } from "./reconnect-gate.ts";
 import { type AgentLinkSession, type AgentLinkTransport, type DistrustReason, RemoteAgent, type RemoteAgentOptions } from "./remote-agent.ts";
 import { createExecutorSocket, type ExecutorSocket, type ReceivePolicy, type ReconnectPolicy, type SocketEvent } from "./socket.ts";
 import { type ExecutorStore, GENERATION_MARKER, type RunRecord, type StoredRunState } from "./store.ts";
-import { MaterialError, materialReason, readNamed, readTlsMaterial, reloadingClient } from "./tls-reload.ts";
+import { MaterialError, materialReason, readNamed, reloadingClient, tlsReads } from "./tls-reload.ts";
 import { type RunSpace, WorkerExecutor } from "./worker.ts";
 import { insideWorkspace } from "./workspace.ts";
 
@@ -309,11 +310,11 @@ function ed25519(key: KeyObject, name: string): KeyObject {
 
 async function readMaterial(settings: ExecutorSettings, readText: ExecutorDeps["readText"]): Promise<Material> {
   const files = settings.files;
-  const [profileText, signingPem, supervisorPem, tls] = await Promise.all([
+  const [profileText, signingPem, supervisorPem, certificatePem, privateKeyPem, trustBundlePem] = await Promise.all([
     readNamed(readText, files.profile, "profile"),
     readNamed(readText, files.signingKey, "signing_key"),
     readNamed(readText, files.supervisorKey, "supervisor_key"),
-    readTlsMaterial(files, readText),
+    ...tlsReads(files, readText),
   ]);
   const profile = parseProfile(profileText);
   if (profile.role !== settings.role) throw new MaterialError("profile_role_mismatch");
@@ -334,7 +335,7 @@ async function readMaterial(settings: ExecutorSettings, readText: ExecutorDeps["
     profile,
     signingKey: ed25519(signingKey, "signing_key"),
     supervisorKey: ed25519(supervisorKey, "supervisor_key"),
-    tls,
+    tls: { certificatePem, privateKeyPem, trustBundlePem },
   };
 }
 
@@ -714,8 +715,6 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
   let cancelTick: () => void = () => {};
   let socket: ExecutorSocket | undefined;
   let fatalReason: string | null = null;
-  // 감독 연결에서 시작해 아직 끝나지 않은 지시 처리(Connection.receive)의 끝. 거절이면 fatal을 정한 뒤에 풀리므로 이 약속 자체는 거절되지 않는다.
-  const inFlight = new Set<Promise<void>>();
 
   // 닫는 쪽 효과는 하나가 실패해도 나머지를 막지 않는다. 예약기가 고장 나 상한을 걸지 못하면 stop을 기다리지 않고 닫는다
   // (끝나지 않을 수 있는 stop에 프로세스를 묶지 않는다).
@@ -811,73 +810,38 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
     if (event.kind === "retry_unavailable") fatal("retry_unavailable");
   };
 
-  // 감독 소켓이 여는 연결마다 지시 처리(Connection.receive)의 거절을 fatal로 바로 잇는다. 소켓도 그 거절을 receive_failed 닫힘으로 알리지만,
-  // 연결이 먼저 닫혔으면(상대가 끊음 등) 그 연결의 닫힘 사건은 이미 나갔고 다시 나오지 않는다(socket.ts의 shut은 한 연결에 한 번).
+  const halting = () => fatalReason !== null || ending !== undefined;
+  const gate = createReconnectGate({ client, waitMs: timing.settleWaitMs, clock: deps, halting, fatal, log: (line) => deps.log(line) });
+
+  // 감독 소켓이 여는 연결마다 지시 처리(Connection.receive)를 문에 센다(거절이면 fatal, 다시 붙기는 그 끝을 기다린다).
   // 연결 객체는 감싸지 않는다: 소켓이 link.isCurrent로 같은 객체인지 본다. 거절 반응은 소켓의 await보다 먼저 걸리므로 fatal의 끝내기는
-  // 소켓이 그 거절을 처리한 뒤에 돈다. 처리마다 끝을 inFlight에 두어 다시 붙기가 기다린다(아래 gatedClient).
+  // 소켓이 그 거절을 처리한 뒤에 돈다.
   const guardedLink: Pick<ExecutorLink, "open" | "isCurrent" | "epoch"> = {
     open: (transport) => {
-      if (fatalReason !== null || ending !== undefined) throw new Error("executor_stopping");
+      if (halting()) throw new Error("executor_stopping");
       const connection = current.open(transport);
       const receive = connection.receive.bind(connection);
-      connection.receive = (raw) => {
-        const handled = receive(raw);
-        const settled = handled.then(
-          () => {},
-          () => fatal("receive_failed"),
-        );
-        inFlight.add(settled);
-        void settled.then(() => inFlight.delete(settled));
-        return handled;
-      };
+      connection.receive = (raw) => gate.track(receive(raw));
       return connection;
     },
     isCurrent: (connection) => current.isCurrent(connection),
     epoch: () => current.epoch(),
   };
 
-  // 감독 소켓이 붙을 때마다(처음과 다시 붙기) 앞 연결에서 시작한 지시 처리가 모두 끝난 뒤에만 TCP를 연다. 그 처리가 거절되면 fatal이
-  // 정해져 붙지 않는다. 함정: 소켓은 연결이 닫히면 그 연결의 처리를 기다리지 않고 다시 붙기를 건다. 기다리지 않으면 재정리 응답이 다시 붙기
-  // 간격보다 늦고 응답 상한보다 이를 때, 곧 끝낼 worker가 감독과 다시 맞추고 인사·영수증 재전송을 한 뒤에야 89로 끝난다.
-  // 함정: 처리 안의 저장소 쓰기(맞춤 답의 정지 세대 쓰기, 검증의 nonce, 영수증·실행 기록)에는 상한이 없다. 그 쓰기가 돌아오지 않으면
-  // 이 기다림도 끝나지 않아, 실행기가 살아 있는 채 다시 붙지도 끝나지도 않는다. 그래서 기다림마다 settleWaitMs를 걸고, 넘으면 다시 붙지
-  // 않고 fatal로 끝내 컨테이너 재시작에 맡긴다. 저장소는 쓰기를 차례로 하므로 멈춘 쓰기 뒤에서는 새 연결의 맞춤도 끝나지 않는다.
-  // 소켓의 멈춤(중단 신호)이면 기다리지 않고 거절한다. 처리의 끝을 받아들이는 때에도 시각을 본다(untilDeadline): 기한 정각 이후에 끝난
-  // 처리는 상한 타이머보다 먼저 처리돼도 lapsed라, 새 TCP를 열기 전에 fatal이 정해진다. 상한을 걸지 못해도 기다리지 않고 lapsed다
-  // (끝나지 않을 수 있는 처리에 다시 붙기를 묶지 않는다).
-  const settledInFlight = async (signal: AbortSignal | undefined, limit: number): Promise<"settled" | "aborted" | "lapsed"> => {
-    const waited = await untilDeadline(Promise.all([...inFlight]), limit, deps, signal);
-    if (waited.kind === "done") return "settled";
-    return waited.kind === "aborted" ? "aborted" : "lapsed";
-  };
-  const gatedClient: Pick<TlsClient, "connect" | "close"> = {
-    connect: async (signal) => {
-      const limit = deps.monoNow() + timing.settleWaitMs;
-      while (inFlight.size > 0 && !signal?.aborted && fatalReason === null) {
-        deps.log("앞 연결의 지시 처리가 끝나기를 기다린 뒤 다시 붙는다");
-        if ((await settledInFlight(signal, limit)) === "lapsed") fatal("in_flight_stalled");
-      }
-      if (signal?.aborted) throw new Error("connect_aborted");
-      if (fatalReason !== null || ending !== undefined) throw new Error("executor_stopping");
-      return client.connect(signal);
-    },
-    close: () => client.close(),
-  };
-
   // 미리 다시 붙기(D-209)가 "실행 있음"으로 보는 것. 둘 가운데 하나라도 있으면 실행이 있다:
   // - 장부(메모리)에 끝을 맺지 못한 실행(UNFINISHED: 준비·실행·종료 중·확인 중·모름). 임대(lease_until)를 가진 기록이고, 감독은 그
   //   종료 영수증을 받기 전 끊김 판정(30초) 안에 다시 인정되지 않으면 그 실행을 모름으로 둔다(D-92).
-  // - 처리 중인 지시(inFlight). 시작 지시는 슬롯을 잡은 뒤 실행 기록이 장부에 들기까지(store.beginRun의 파일 쓰기) 처리 안에만 있다.
-  // 함정: 맞춤 답의 처리도 inFlight에 든다. 그 끝은 소켓이 맞춤을 판단한 뒤 한 차례 늦게 빠지므로 맞춘 직후의 판단은 "있음"이고,
+  // - 처리 중인 지시(gate.busy). 시작 지시는 슬롯을 잡은 뒤 실행 기록이 장부에 들기까지(store.beginRun의 파일 쓰기) 처리 안에만 있다.
+  // 함정: 맞춤 답의 처리도 처리 중인 지시에 든다(reconnect-gate.ts의 busy). 맞춘 직후의 판단은 "있음"이고,
   // 실행이 없어도 renew_idle은 다음에 깰 때(RENEW_RECHECK_MS 뒤)다. renew_forced는 실행 유무를 묻지 않아 맞춘 직후에 난다.
-  const renewBusy = () => inFlight.size > 0 || store.runs().some((run) => UNFINISHED.includes(run.state));
+  const renewBusy = () => gate.busy() || store.runs().some((run) => UNFINISHED.includes(run.state));
 
   const socketTimer = {
     set: (callback: () => void, ms: number) => deps.setTimer(ms, callback),
     clear: (handle: unknown) => (handle as () => void)(),
   };
   const created = createExecutorSocket({
-    client: gatedClient,
+    client: gate.client,
     link: guardedLink,
     inbox,
     policy: settings.reconnect,

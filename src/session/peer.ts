@@ -28,7 +28,7 @@ import { type Bodies as IoBodies, sealSessionEnvelope } from "../contract/sessio
 import type { LinkPeer } from "../executor/link.ts";
 import type { Outlet } from "../executor/worker.ts";
 import { SessionStarter, type SessionStarterOptions } from "./start.ts";
-import type { NewSessionEvent, SessionEvent, SessionStore } from "./store.ts";
+import type { NewSessionEvent, SessionEvent, SessionRun, SessionStore } from "./store.ts";
 
 export interface SessionPeerOptions {
   readonly instance: string;
@@ -189,8 +189,7 @@ export class SessionPeer implements LinkPeer {
     const runId = verified.body.run_id;
     const requestId = verified.header.request_id;
     const digest = verified.header.body_digest;
-    const known = store.run(runId);
-    const seen = known?.stops.find((stop) => stop.request_id === requestId);
+    const seen = store.run(runId)?.stops.find((stop) => stop.request_id === requestId);
     if (seen !== undefined) {
       if (seen.digest !== digest) {
         this.options.log(`같은 요청 ID에 다른 본문의 session_stop을 받았다(요청 ${requestId}). 영수증을 내지 않는다`);
@@ -202,29 +201,30 @@ export class SessionPeer implements LinkPeer {
       return;
     }
     const receiptId = randomUUID();
-    const event: NewSessionEvent = {
-      id: receiptId,
-      action: "receipt_accepted",
-      run_id: runId,
-      run_generation: known?.run_generation ?? verified.header.run_generation,
-      body: { receipt_id: receiptId, run_id: runId, instruction_request_id: requestId, instruction: "session_stop" },
-    };
     const stop = { request_id: requestId, digest, reason: verified.body.reason, receipt_id: receiptId, marker_digest: markerDigest };
-    const saved = await store.commit((doc) => ({
-      doc: {
-        ...doc,
-        runs:
-          known === undefined
-            ? [...doc.runs, { run_id: runId, run_generation: verified.header.run_generation, stops: [stop], takeover_receipt_id: null, start: null }]
-            : doc.runs.map((run) => (run.run_id === runId ? { ...run, stops: [...run.stops, stop] } : run)),
-      },
-      events: [event],
-    }));
+    // 함정: 행을 더할지는 쓰는 차례가 온 때의 기록으로 정한다. 위에서 읽은 뒤에도 앞서 줄에 선 시작이 같은 실행의 행을 더할 수 있고,
+    // 같은 실행 ID가 두 행이면 다음 기동이 저장소를 store_corrupt로 거절한다.
+    let before: SessionRun | undefined;
+    const saved = await store.commit((doc) => {
+      before = doc.runs.find((run) => run.run_id === runId);
+      const event: NewSessionEvent = {
+        id: receiptId,
+        action: "receipt_accepted",
+        run_id: runId,
+        run_generation: before?.run_generation ?? verified.header.run_generation,
+        body: { receipt_id: receiptId, run_id: runId, instruction_request_id: requestId, instruction: "session_stop" },
+      };
+      const runs =
+        before === undefined
+          ? [...doc.runs, { run_id: runId, run_generation: verified.header.run_generation, stops: [stop], takeover_receipt_id: null, start: null }]
+          : doc.runs.map((run) => (run.run_id === runId ? { ...run, stops: [...run.stops, stop] } : run));
+      return { doc: { ...doc, runs }, events: [event] };
+    });
     if (!saved) throw new Error("session_stop_unsaved");
     const written = store.event(receiptId);
     if (written !== undefined) this.emit(this.sealEvent(written), epoch);
-    this.options.log(`session_stop을 적었다(${verified.body.reason}, 요청 ${requestId}, ${known === undefined ? "모르던 실행" : "아는 실행"})`);
-    if ((known?.stops.length ?? 0) === 0) {
+    this.options.log(`session_stop을 적었다(${verified.body.reason}, 요청 ${requestId}, ${before === undefined ? "모르던 실행" : "아는 실행"})`);
+    if ((before?.stops.length ?? 0) === 0) {
       this.starter?.abort();
       this.options.onRestart("session_stop");
     }

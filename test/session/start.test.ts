@@ -7,7 +7,8 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type * as tls from "node:tls";
-import { type Envelope, SESSION_STOP_REASONS, verifyEnvelope } from "../../src/contract/v1/index.ts";
+import { type Envelope, SESSION_STOP_REASONS, type Verified, verifyEnvelope } from "../../src/contract/v1/index.ts";
+import { type StoreError, writeDurable } from "../../src/executor/store.ts";
 import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
 import { RECONNECT } from "../../src/main/executor.ts";
 import { type SessionSettings, sessionSettingsFromEnv } from "../../src/session/config.ts";
@@ -20,7 +21,7 @@ import { startTlsServer, type TlsServer } from "../../src/supervisor/transport/t
 import { createFrameDecoder, encodeCredentialFrame, encodeFrame } from "../../src/transport/framing.ts";
 import { createTlsClient } from "../../src/transport/tls-client.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
-import { Clock, fromSupervisor, POD_UID, scratch, sha256, supervisorKeys, until } from "../executor/support.ts";
+import { Clock, fromSupervisor, gate, pause, POD_UID, scratch, sha256, supervisorKeys, until } from "../executor/support.ts";
 import type { BodyBreak } from "../../src/session/watch.ts";
 import { fakeHcFiles, installFakes, spawnFakeBody, startOf } from "./fake-body.ts";
 
@@ -113,7 +114,7 @@ function fakeBody(answer: "started" | "failed" | "hang" = "started") {
   return { port, launches };
 }
 
-async function boot(body: BodyPort | undefined = fakeBody().port) {
+async function boot(body: BodyPort | undefined = fakeBody().port, writeFile: typeof writeDurable = writeDurable) {
   const p = await prepared();
   const supervisorLeaf = pki.supervisor();
   const peers: Peer[] = [];
@@ -143,7 +144,7 @@ async function boot(body: BodyPort | undefined = fakeBody().port) {
       if (text === undefined) throw new Error("ENOENT");
       return text;
     },
-    openStore: async (dir, now) => (store = await SessionStore.open(dir, { now })),
+    openStore: async (dir, now) => (store = await SessionStore.open(dir, { now, io: { writeDurable: writeFile } })),
     createTlsClient,
     wallNow: Date.now,
     monoNow: () => performance.now(),
@@ -342,6 +343,53 @@ test("session_start: 정지가 적힌 실행과 정지를 받은 세대의 시�
   await Bun.sleep(100);
   expect(after(peer, "receipt_accepted")).toHaveLength(0);
   expect(body.launches).toHaveLength(0);
+});
+
+// 두 처리의 겹침: 둘째가 저장소를 볼 때 첫째의 쓰기는 아직 끝나지 않았다. 행을 더할지는 쓰는 차례가 온 때의 기록으로 정해야 한다:
+// 앞서 본 기록으로 정하면 같은 실행 ID가 두 행이 되고, 다음 기동이 그 저장소를 store_corrupt로 거절한다.
+test.each([
+  ["시작을 적는 중에 같은 실행의 정지", ["start", "stop"], [["run", true, 1]], []],
+  ["정지를 적는 중에 같은 실행의 시작", ["stop", "start"], [["run", false, 1]], ["stop_recorded"]],
+  ["다른 실행의 정지를 적는 중에 시작", ["stop_other", "start"], [["other", false, 1]], ["stopping"]],
+] as const)("저장의 겹침(%s): 실행마다 한 행이고 정지가 먼저 적힌 시작은 접수하지 않으며, 94로 끝난 저장소가 다시 열린다", async (_, order, rows, refusals) => {
+  const held = gate();
+  const write = { armed: false, entered: false };
+  const r = await boot(fakeBody().port, async (path, data) => {
+    if (write.armed && path.endsWith("/session.json")) {
+      write.armed = false;
+      write.entered = true;
+      await held.wait;
+    }
+    return writeDurable(path, data);
+  });
+  const ids = { run: randomUUID(), other: randomUUID() };
+  const { peer } = r.running;
+  const epoch = r.running.link.epoch()!;
+  const generations = { stop_generation: 0, run_generation: 4 };
+  const envelopes = {
+    start: () => fromSupervisor(r.clock, r.name, "session_start", startBody(r, ids.run) as never, generations),
+    stop: () => fromSupervisor(r.clock, r.name, "session_stop", { run_id: ids.run, reason: "session_broken" }, generations),
+    stop_other: () => fromSupervisor(r.clock, r.name, "session_stop", { run_id: ids.other, reason: "session_broken" }, generations),
+  };
+  const handle = (kind: keyof typeof envelopes) => {
+    const { header, body } = envelopes[kind]();
+    return peer.handle({ action: header.action, header, body, adoptedStopGeneration: null } as unknown as Verified, epoch);
+  };
+  write.armed = true;
+  const first = handle(order[0]);
+  await until(() => write.entered);
+  const second = handle(order[1]);
+  // 둘째 처리가 저장소를 보고 쓰기 줄에 서기까지는 마이크로태스크뿐이다.
+  await pause();
+  held.open();
+  await Promise.all([first, second]);
+  expect(await r.running.done).toBe(94);
+  expect(r.logs.flatMap((line) => /^session_start를 접수하지 않는다\((\w+),/.exec(line)?.[1] ?? [])).toEqual([...refusals]);
+  const reopened = await SessionStore.open(r.dir).then(
+    (store) => store.runs().map((run) => [run.run_id, run.start !== null, run.stops.length]),
+    (error: StoreError) => error.code,
+  );
+  expect(reopened).toEqual(rows.map(([id, started, stops]) => [ids[id], started, stops]));
 });
 
 test("자격: 접수 전에 온 값, 다른 실행·다른 지문의 값은 0으로 채워 버리고 넘기지 않는다. 기다림 상한이 오면 report_session_broken(main_exited)을 내고 끝나지 않는다", async () => {

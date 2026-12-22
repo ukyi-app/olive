@@ -193,7 +193,8 @@ src/executor/       # 작업자 실행기의 핵심(환경을 읽지 않는다. 
 ├── worker.ts       # 지시 처리, 효과 직전 확인, 영수증·결과 보고, 재시작 뒤 대조
 ├── link.ts         # 연결 하나의 수명: 정지 세대 맞춤 → hello → 재전송(맞은편은 LinkPeer: 작업자·세션 실행기)
 ├── tls-reload.ts   # TLS 파일 셋 읽기와 다시 붙을 때마다 다시 읽는 클라이언트(작업자·세션 실행기가 함께 쓴다)
-├── deadline.ts     # 단조 시계의 절대 기한으로 판정하는 기다림(runtime.ts와 tls-reload.ts가 함께 쓴다)
+├── reconnect-gate.ts # 앞 연결의 지시 처리가 끝난 뒤에만 다시 붙는 문(작업자·세션 실행기가 함께 쓴다)
+├── deadline.ts     # 단조 시계의 절대 기한으로 판정하는 기다림(두 실행기의 조립, tls-reload.ts, reconnect-gate.ts가 함께 쓴다)
 ├── profile.ts      # 역할 프로필, 허용 목록 환경, 자격 digest 대조
 ├── launcher.ts     # 역할 프로그램 띄우기(띄우는 곳은 여기 하나)
 ├── containment.ts  # 실제 전체 신호 능력을 만드는 제품 입구(PidSpace.record 한 자리)
@@ -318,9 +319,9 @@ kubectl -n "$ns" logs deploy/executor -c executor | grep -m1 'store_opened stora
 |---|---|---|---|---|
 | 재료 읽기·저장소 열기·`recover`(2·3·7) | 25초, 단계를 부르기 전 | `bounded` → `untilDeadline`의 결과 반응 | `untilDeadline`의 `accept`와 타이머 콜백 | 82·83·87(`timed_out`), 연결 0. 멈춤 요청이 먼저면 0 |
 | 대리 `hello`(6, 7 뒤 다시 기다림) | 30초, 듣기 직후(다시 기다려도 같은 기한) | `GreetedRemote`가 받은 때의 시각을 적고 `waitForHello`가 확인 | `waitForHello`: 받은 시각 `< 기한`, 확인 때 `monoNow() >= 기한` | 86, 연결 0 |
-| 다시 붙기의 TLS 재료 읽기(8. 세션 실행기도 같다) | 25초, 읽기를 부르기 전 | `reloadingClient` → `untilDeadline`의 결과 반응 | `untilDeadline`의 `accept`와 타이머 콜백 | 옛 재료로 붙고 `경보:` 줄(`timed_out`) |
-| 다시 붙기 전 앞 지시(10) | 25초, `gatedClient.connect`에 든 때 | `settledInFlight` → `untilDeadline`의 결과 반응 | `untilDeadline`의 `accept`와 타이머 콜백 | 89, 새 TCP 0 |
-| 멈춤의 소켓 `stop()`(10·11) | 10초, 끝내기를 시작한 때 | `untilDeadline`의 결과 반응 | 같음 | 기다리지 않고 클라이언트·대리 소켓 닫기(코드는 그대로) |
+| 다시 붙기의 TLS 재료 읽기(8. 세션 실행기도 같다) | 25초, 세 파일 읽기를 부른 직후(부르는 동기 구간의 시간은 들지 않는다) | `reloadingClient` → `untilDeadline`의 결과 반응 | `untilDeadline`의 `accept`와 타이머 콜백 | 옛 재료로 붙고 `경보:` 줄(`timed_out`) |
+| 다시 붙기 전 앞 지시(10. 세션 실행기도 같다) | 25초, 문(`reconnect-gate.ts`)의 `connect`에 든 때 | `createReconnectGate` → `untilDeadline`의 결과 반응 | `untilDeadline`의 `accept`와 타이머 콜백 | 89, 새 TCP 0 |
+| 멈춤의 소켓 `stop()`(10·11. 세션 실행기도 같다) | 10초, 끝내기를 시작한 때(세션은 소켓을 멈추기 시작한 뒤 본체 정리가 끝난 때) | `untilDeadline`의 결과 반응 | 같음 | 기다리지 않고 클라이언트·대리 소켓 닫기(코드는 그대로) |
 | 세대 표식 읽기(4의 회복 대조, 10의 회복 요청) | 25초, 읽기를 부르기 전 | `readGeneration` → `bounded` | `untilDeadline`의 `accept`와 타이머 콜백 | 회복 대조면 모름으로 94·연결 0, 회복 요청이면 요청 없이 89 |
 | 회복 대조의 닫기·실행 기록 맞춤·요청 지우기(4) | 각 25초, 부르기 전 | `bounded`의 결과 반응 | 같음 | 87(`timed_out`), 연결 0. 닫기·맞춤에서면 요청은 남는다. 지우기에서면 unlink가 이미 끝났으면 요청이 없다 |
 | 회복 요청 쓰기(10) | 25초, 쓰기를 부르기 전 | `bounded`의 결과 반응 | 같음 | 89. rename이 이미 끝났으면 요청이 남는다 |
@@ -433,7 +434,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 세션 파드의 제어 컨테이너는 `bun src/main/session-executor.ts`다. 감독에 먼저 붙어(D-55) 정지 세대를 맞추고 `executor/session/<인스턴스>/<저장소 ID>` 이름으로 인사한다. 기동 때 세대 표식으로 규칙 확인(D-51)과 인수(D-50)를 판단하고(아래 "세대 판단"), 받은 지시 가운데 `session_stop`과 `ack`만 처리한다. 다른 지시(`run_renew`·`status_query`, 본체 포트가 없을 때의 `session_start`)는 기록 한 줄(`지시를 받았고 처리하지 않는다(<동작>, 요청 <request_id>)`)만 남긴다. 본체 포트가 없으면 세션(hc·Claude)을 띄우지 않고 자격 값 틀은 받는 즉시 0으로 채워 버린다. 조립은 본체 포트(`SessionDeps.bodyPort`)를 받으면 `session_start`를 처리하고(아래 "`session_start`와 자격"), 진입점은 `OLIVE_SESSION_BODY=on`일 때만 제어 쪽 구현(아래 "본체 포트(제어 쪽)")을 넘긴다. 기본은 꺼짐이다. 이 진입점은 homelab 세션 파드 차트(`platform/olive`의 `session` 값)가 띄우고, `OLIVE_SESSION_BODY`는 그 차트의 `session.bodyPort` 값이다. 환경을 읽는 곳은 이 파일 하나이고(`test/entrypoints.test.ts`), 조립(`src/session/runtime.ts`)과 `src/session/`은 환경을 읽지 않는다. `src/session/`이 프로세스를 띄우는 곳은 `child.ts` 하나, 듣는 곳은 중계 폴더의 경로 유닉스 소켓 셋이다: `credential-socket.ts`(자격, J7), hc 중계 터미널 안의 `relay-socket.ts`(중계, D-259), `tool-socket.ts`(도구 호출, 설계 2.5). 셋 다 상대의 uid를 본체 uid와 대조한다(자격·중계는 첫 상대, 도구는 연결마다, `test/executor/static.test.ts`).
 
-맞춤·인사·재전송의 차례는 작업자 실행기와 같은 `ExecutorLink`(`src/executor/link.ts`)가 정하고, 세션 쪽은 그 맞은편 `LinkPeer`를 `src/session/peer.ts`에서 구현한다. 다시 붙기 정책(1초에서 두 배씩, 최대 15초, D-197)·수신 상한·tick·멈춤 상한·TLS 재료 다시 읽기의 상한은 작업자 진입점(`src/main/executor.ts`의 `RECONNECT`·`RECEIVE`·`TIMING`)에서, 같은 뜻의 종료 코드는 `src/executor/runtime.ts`의 `EXECUTOR_EXIT`에서 가져온다(`src/session/runtime.ts`의 `SESSION_EXIT`). 저장소(`src/session/store.ts`)는 `OLIVE_STORE_DIR`에 작업자와 같은 `ExecutorStore`(저장소 ID·정지 세대·nonce·보류 표식)를 열고, 세션 쪽 사실(규칙 확인, 정지를 받은 실행, 인수한 세대, 영수증·보고 outbox)은 같은 폴더의 `session.json` 한 파일에 같은 내구성 규칙(임시 파일 → fsync → rename → 폴더 fsync)으로 통째로 쓴다. 본문은 적기 전과 읽을 때 계약 파서를 지나고, 읽을 때 틀리면 83이다.
+맞춤·인사·재전송의 차례는 작업자 실행기와 같은 `ExecutorLink`(`src/executor/link.ts`)가 정하고, 세션 쪽은 그 맞은편 `LinkPeer`를 `src/session/peer.ts`에서 구현한다. 다시 붙기 정책(1초에서 두 배씩, 최대 15초, D-197)·수신 상한·tick·멈춤 상한·다시 붙기의 기다림 상한(`settleWaitMs`: 앞 연결의 지시 처리, TLS 재료 다시 읽기)은 작업자 진입점(`src/main/executor.ts`의 `RECONNECT`·`RECEIVE`·`TIMING`)에서, 같은 뜻의 종료 코드는 `src/executor/runtime.ts`의 `EXECUTOR_EXIT`에서 가져온다(`src/session/runtime.ts`의 `SESSION_EXIT`). 저장소(`src/session/store.ts`)는 `OLIVE_STORE_DIR`에 작업자와 같은 `ExecutorStore`(저장소 ID·정지 세대·nonce·보류 표식)를 열고, 세션 쪽 사실(규칙 확인, 정지를 받은 실행, 인수한 세대, 영수증·보고 outbox)은 같은 폴더의 `session.json` 한 파일에 같은 내구성 규칙(임시 파일 → fsync → rename → 폴더 fsync)으로 통째로 쓴다. 본문은 적기 전과 읽을 때 계약 파서를 지나고, 읽을 때 틀리면 83이다.
 
 ### 기동 순서와 종료 코드
 
@@ -441,9 +442,9 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 2. 재료 읽기: 효과 서명 개인 키(Ed25519 PEM), 감독 공개 키(Ed25519, 공개 형식 PEM만), TLS 인증서·키·신뢰 묶음. **82**. 두 서명 재료는 이때 한 번만 읽는다(바뀌면 다시 떠야 쓴다). TLS 셋은 다시 붙을 때마다 다시 읽는다(5).
 3. 저장소 열기. **83**. 2·3에는 작업자와 달리 기다림 상한이 없다. 열면 곧바로 작업자와 같은 저장소 ID 줄을 남긴다(위 "저장소 ID 기록 줄").
 4. 세대 표식(`/opt/olive-generation/marker`, 작업자와 같은 init이 쓰는 64자)을 읽는다. 읽지 못하거나 꼴이 틀리면 **70**. 그다음 세대 판단(아래). 전체 재시작이 필요하면 감독에 붙지 않고 **94**, 판단의 기록을 적지 못하면 **83**, 이미 감독이 확인한 rule_missing이면 붙지 않고 **71**. 본체 포트가 있고 지금 세대에 접수한 실행이 없으면 앞 세대의 실행 폴더를 지운다(아래 "앞 세대 폴더 지우기"). 지우지 못하면 감독에 붙지 않고 **72**.
-5. `SessionPeer`(이름은 저장소 ID로 만든다. 꼴이 틀리면 **84**). 본체 포트가 있으면 접수만 됐거나 시작된 실행의 깨짐 보고를 적는다(아래 "다시 뜬 제어와 접수만 된 실행", 적지 못하면 **83**). `ExecutorLink` 하나, TLS 클라이언트, 감독 소켓 하나 `start`. 클라이언트(재료)나 소켓(정책)을 만들지 못하면 **88**. 다시 붙을 때마다 작업자와 같은 코드(`src/executor/tls-reload.ts`)로 TLS 파일 셋을 다시 읽어(25초 `tlsReadWaitMs`) 바뀌었고 한 벌로 맞으면 새 재료로 붙고, 아니면 옛 재료로 붙으며 `경보:` 줄을 남긴다(D-210·D-211). 맞춘 연결은 감독 인증서와 자기 leaf 가운데 이른 만료까지 24h 아래이고 진행 중인 일이 없으면, 1h 아래면 있어도 미리 닫고 다시 붙는다(D-209). 진행 중인 일은 지시 처리, 접수부터 본체가 뜨기까지, 영수증 전의 입력, 답을 기다리는 도구 호출이고, 시작된 세션 실행이 있다는 것만으로는 세지 않는다(`src/executor/socket.md` 보장 6).
-6. `link.tick`을 1초마다 부른다. 붙은 뒤 지시 처리가 던지거나(받은 `session_stop`을 저장소에 적지 못함 포함) tick이 던지거나 다음 tick·다시 붙기 타이머를 걸지 못하면 **89**. 받은 `session_stop`을 적으면 **94**, rule_missing 보고의 ack를 받으면 **71**이다.
-7. SIGTERM·SIGINT면 **0**. 기동을 마친 뒤면 본체 포트가 띄운 core를 끝내고(SIGTERM, 5초 뒤 SIGKILL) 소켓 `stop()`을 기다린 뒤(상한 10초) TLS 클라이언트를 닫는다. 94·71·89로 끝날 때도 같다.
+5. `SessionPeer`(이름은 저장소 ID로 만든다. 꼴이 틀리면 **84**). 본체 포트가 있으면 접수만 됐거나 시작된 실행의 깨짐 보고를 적는다(아래 "다시 뜬 제어와 접수만 된 실행", 적지 못하면 **83**). `ExecutorLink` 하나, TLS 클라이언트, 감독 소켓 하나 `start`. 클라이언트(재료)나 소켓(정책)을 만들지 못하면 **88**. 다시 붙을 때마다 작업자와 같은 코드(`src/executor/tls-reload.ts`)로 TLS 파일 셋을 다시 읽는다(25초 `settleWaitMs`). 앞서 쓰던 셋과 같으면 경보 없이 그 클라이언트로 붙고, 바뀌었고 한 벌로 맞으면 새 재료로 붙는다. 읽지 못하거나 25초를 넘기거나 새 셋이 재료 검사에 걸리면 옛 재료로 붙고 `경보:` 줄을 남긴다(D-210·D-211). 맞춘 연결은 감독 인증서와 자기 leaf 가운데 이른 만료까지 24h 아래이고 진행 중인 일이 없으면, 1h 아래면 있어도 미리 닫고 다시 붙는다(D-209). 진행 중인 일은 지시 처리, 접수부터 본체가 뜨기까지, 영수증 전의 입력, 답을 기다리는 도구 호출이고, 시작된 세션 실행이 있다는 것만으로는 세지 않는다(`src/executor/socket.md` 보장 6).
+6. `link.tick`을 1초마다 부른다. 붙은 뒤 지시 처리가 던지거나(받은 `session_stop`을 저장소에 적지 못함 포함) tick이 던지거나 다음 tick·다시 붙기 타이머를 걸지 못하면 **89**. 앞 연결에서 시작한 지시 처리가 끝나기 전에는 작업자와 같은 문(`src/executor/reconnect-gate.ts`)이 다시 붙기를 미룬다(연결을 닫는 때는 늦추지 않는다). 그 처리가 거절되거나 25초(`settleWaitMs`) 안에 끝나지 않으면 새 연결을 열지 않고 **89**다. 받은 `session_stop`을 적으면 **94**, rule_missing 보고의 ack를 받으면 **71**이다.
+7. SIGTERM·SIGINT면 **0**. 기동을 마친 뒤면 소켓을 먼저 멈추고(이때부터 다시 붙지 않는다) 본체 포트가 띄운 core를 끝낸 뒤(SIGTERM, 5초 뒤 SIGKILL), 소켓 `stop()`의 끝을 기다리고(상한 10초) TLS 클라이언트를 닫는다. 94·71·89로 끝날 때도 같다.
 
 종료 코드(`src/session/runtime.ts`의 `SESSION_EXIT`, 이 표와 같아야 한다: `test/session/exit.test.ts`). 세션 전용 코드는 70~74(D-258)에서 고르고 다른 진입점과 겹치지 않으며, 세션 전용 기동 실패는 kubelet 재시작 지연에 맡긴다(J6). 차트의 `RestartAllContainers` 규칙은 94에만 건다.
 
@@ -454,7 +455,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | 83 | `store` | 저장소를 열거나 판단·보고 기록을 적지 못했다 |
 | 84 | `startup_audit` | 실행기 이름을 만들지 못했다 |
 | 88 | `supervisor_setup` | TLS 클라이언트나 감독 소켓을 만들지 못했다 |
-| 89 | `fatal` | 붙은 뒤 지시 처리·tick·타이머가 실패했다 |
+| 89 | `fatal` | 붙은 뒤 지시 처리·tick·타이머가 실패했거나, 앞 연결의 지시 처리가 25초 안에 끝나지 않아 다시 붙지 못했다 |
 | 94 | `restart_all` | 파드 전체 재시작을 부른다(규칙 확인, 받은 `session_stop`) |
 | 70 | `generation` | 세대 표식을 읽지 못했거나 꼴이 틀렸다 |
 | 71 | `rule_missing` | 규칙 확인이 rule_missing이고 감독이 그 보고를 확인했다 |
