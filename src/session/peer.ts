@@ -4,7 +4,7 @@
 // - session_stop: 받은 정지를 저장소에 적고(실행 기록 + 접수 영수증 receipt_accepted를 한 commit으로) 영수증을 보낸 뒤 전체 재시작(94)을 부른다.
 //   다음 세대가 그 실행의 인수 영수증을 낸다(src/session/generation.ts). 이 저장소가 모르는 실행이어도 같다(I7).
 //   같은 요청 ID·같은 본문 digest의 정지가 다시 오면 앞서 낸 접수 영수증을 다시 보내고 재시작을 더 부르지 않는다.
-//   같은 요청 ID에 다른 본문이면 영수증 없이 기록 한 줄만 남긴다. 실행 하나에 재시작을 부르는 것은 그 실행의 첫 정지뿐이다.
+//   같은 요청 ID에 다른 본문이거나, 적을 때 그 실행의 행이 다른 실행 세대면 영수증 없이 기록 한 줄만 남긴다. 실행 하나에 재시작을 부르는 것은 그 실행의 첫 정지뿐이다.
 // - ack: 그 id의 사건을 다시 보내지 않게 표시한다. 기다리던 보고(rule_missing)가 확인되면 onAcked로 알린다.
 // - session_start: 본체 포트(options.start)가 있으면 SessionStarter(src/session/start.ts)가 처리한다. 없으면 기록 한 줄만 남긴다.
 //   인사의 runs는 지금 세대에 접수하고 정지를 받지 않은 실행이다(본체가 떴으면 running, 그 전이면 preparing).
@@ -204,23 +204,33 @@ export class SessionPeer implements LinkPeer {
     const stop = { request_id: requestId, digest, reason: verified.body.reason, receipt_id: receiptId, marker_digest: markerDigest };
     // 함정: 행을 더할지는 쓰는 차례가 온 때의 기록으로 정한다. 위에서 읽은 뒤에도 앞서 줄에 선 시작이 같은 실행의 행을 더할 수 있고,
     // 같은 실행 ID가 두 행이면 다음 기동이 저장소를 store_corrupt로 거절한다.
+    // 그 행의 실행 세대가 이 정지의 것과 다르면 적지 않는다: 정지를 검증할 때 행이 없어 지나갔을 뿐, 계약 검증의 run_generation_mismatch다
+    // (test/session/start.test.ts "저장의 겹침"이 같은 정지를 verifyEnvelope에 다시 넣어 대조한다).
+    const generation = verified.header.run_generation;
     let before: SessionRun | undefined;
+    let mismatched = false;
     const saved = await store.commit((doc) => {
       before = doc.runs.find((run) => run.run_id === runId);
+      mismatched = before !== undefined && before.run_generation !== generation;
+      if (mismatched) return "unchanged";
       const event: NewSessionEvent = {
         id: receiptId,
         action: "receipt_accepted",
         run_id: runId,
-        run_generation: before?.run_generation ?? verified.header.run_generation,
+        run_generation: generation,
         body: { receipt_id: receiptId, run_id: runId, instruction_request_id: requestId, instruction: "session_stop" },
       };
       const runs =
         before === undefined
-          ? [...doc.runs, { run_id: runId, run_generation: verified.header.run_generation, stops: [stop], takeover_receipt_id: null, start: null }]
+          ? [...doc.runs, { run_id: runId, run_generation: generation, stops: [stop], takeover_receipt_id: null, start: null }]
           : doc.runs.map((run) => (run.run_id === runId ? { ...run, stops: [...run.stops, stop] } : run));
       return { doc: { ...doc, runs }, events: [event] };
     });
     if (!saved) throw new Error("session_stop_unsaved");
+    if (mismatched) {
+      this.options.log(`session_stop을 접수하지 않는다(run_generation_mismatch, 요청 ${requestId})`);
+      return;
+    }
     const written = store.event(receiptId);
     if (written !== undefined) this.emit(this.sealEvent(written), epoch);
     this.options.log(`session_stop을 적었다(${verified.body.reason}, 요청 ${requestId}, ${before === undefined ? "모르던 실행" : "아는 실행"})`);

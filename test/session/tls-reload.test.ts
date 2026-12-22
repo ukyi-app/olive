@@ -215,13 +215,17 @@ async function boot(options: { leaf?: Issued; supervisorLeaf?: Issued; body?: Bo
     fire(await nextRetry());
     await until(() => peers.length > before.peers || count("감독 소켓: connect_failed") > before.failed);
   };
-  // 그 연결의 맞춤에 답하고 인사를 기다린다.
+  // 그 연결의 맞춤에 답하고 인사를 기다린다. 맞추자마자 닫히면 상한까지 기다리지 않고 그 사유로 실패한다.
   const sync = async (i: number) => {
+    const closes = () => logs.filter((line) => line.startsWith("감독 소켓: closed"));
+    const earlier = closes().length;
     await until(() => peers[i]?.got.some((e) => actionOf(e) === "stop_sync_request") ?? false);
     const peer = peers[i]!;
     const { challenge } = peer.got[0]!.body as { challenge: string };
     peer.socket.write(frame(fromSupervisor(new Clock(deps.wallNow()), name, "stop_sync_reply", { challenge }, { stop_generation: 0 })));
-    await until(() => peer.got.some((e) => actionOf(e) === "hello") && running.link.live());
+    await until(() => closes().length > earlier || (peer.got.some((e) => actionOf(e) === "hello") && running.link.live()));
+    expect(closes().slice(earlier)).toEqual([]);
+    expect(running.link.live()).toBe(true);
   };
   await until(() => peers.length === 1);
   await sync(0);
@@ -673,7 +677,11 @@ test.each(Object.keys(GIVE_UP))("세션 다시 붙기: 앞 연결의 정지를 �
 test.each(["다시 붙기 타이머가 깨기 직전", "인증서를 다시 읽는 중"])("세션 종료: 본체 정리가 끝나지 않았어도 종료를 요청한 뒤에는 새 재료를 받거나 다시 붙지 않는다(%s)", async (when) => {
   const stopHeld = gate();
   const readHeld = gate();
-  const r = await boot({ body: fakeBody({ stop: stopHeld.wait }).port });
+  // boot가 실패해도 문을 연다. 닫힌 채면 정리의 running.stop()이 본체 정리를 기다리다 상한까지 간다.
+  const r = await boot({ body: fakeBody({ stop: stopHeld.wait }).port }).catch((error) => {
+    stopHeld.open();
+    throw error;
+  });
   cleanups.push(stopHeld.open);
   install(r, pki.executor());
   const read = r.deps.readText;

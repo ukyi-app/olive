@@ -235,7 +235,7 @@ export class SessionStarter {
     let late: StartRefusal | null = null;
     const saved = await store.commit((doc) => {
       late = this.stopRecorded(doc.runs, runId);
-      if (late !== null) return { doc };
+      if (late !== null) return "unchanged";
       return {
         doc: { ...doc, runs: [...doc.runs, { run_id: runId, run_generation: header.run_generation, stops: [], takeover_receipt_id: null, start }] },
         events: [event],
