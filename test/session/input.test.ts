@@ -167,6 +167,7 @@ async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: str
     openStore: async (dir, now) => (store = await SessionStore.open(dir, { now })),
     createTlsClient,
     wallNow: Date.now,
+    monoNow: () => performance.now(),
     setTimer: (ms, fire) => {
       if (timerFault.set(ms)) throw new Error("주입한 타이머 걸기 실패");
       const timer: Timer = { ms, fire, done: false, elapsed: 0 };

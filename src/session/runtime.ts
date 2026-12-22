@@ -11,6 +11,8 @@
 //
 // - 실행기가 감독에 먼저 붙는다(D-55). 듣는 곳이 없다.
 // - 다시 붙기 정책은 작업자 실행기와 같은 값(설정의 reconnect, 간격 최대 15초, D-197)이고 소켓(src/executor/socket.ts)이 집행한다.
+// - 다시 붙을 때마다 TLS 파일 셋을 다시 읽고(D-210·D-211) 만료 전에 미리 다시 붙는다(D-209). 규칙은 작업자 실행기와 같은 코드다
+//   (src/executor/tls-reload.ts, socket.ts의 renew). 여기서 주는 것은 진행 중인 일의 유무(아래 renewBusy)다. 서명 키와 감독 공개 키는 기동 때 한 번 읽는다.
 // - 본체 포트(deps.bodyPort)가 있으면 session_start를 처리하고(src/session/start.ts) 자격 값 틀을 그 처리의 문을 거쳐 우편함에 넣는다.
 //   그 포트에 insert가 있으면 세션 입출력 판의 봉투(머리 contract로 가른다)와 값 틀을 src/session/input.ts에 넘긴다. attachTools도 있으면
 //   도구 호출(src/session/tools.ts)을 걸어 tool_call을 그 연결에 싣고, tool_result 메타와 그 값 틀을 tools로 넘긴다. 없으면 그 판의 봉투는
@@ -24,6 +26,7 @@ import { EXECUTOR_EXIT, PUBLIC_KEY_PEM, storageIdLine } from "../executor/runtim
 import { createCredentialInbox } from "../executor/credential-inbox.ts";
 import { createExecutorSocket, type ExecutorSocket, type SocketEvent } from "../executor/socket.ts";
 import { GENERATION_MARKER } from "../executor/store.ts";
+import { MaterialError, readNamed, readTlsMaterial, reloadingClient } from "../executor/tls-reload.ts";
 import type { TlsClient, TlsClientOptions } from "../transport/tls-client.ts";
 import type { RawTlsMaterial } from "../transport/tls-policy.ts";
 import type { SessionSettings } from "./config.ts";
@@ -65,6 +68,8 @@ export interface SessionDeps {
   createTlsClient(options: TlsClientOptions): Pick<TlsClient, "connect" | "close">;
   // 벽시계(에포크 ms). 저장소·peer·link·TLS 기간에 쓴다.
   wallNow(): number;
+  // 단조 시계(ms). TLS 재료 다시 읽기의 기한에 쓴다. setTimer와 같은 시간 기준이어야 한다.
+  monoNow(): number;
   // ms 뒤에 한 번 부른다. 돌려준 함수로 취소한다. 다시 붙기·인증서 만료·tick이 이 하나로 걸린다.
   setTimer(ms: number, fire: () => void): () => void;
   // [0, 1). 다시 붙기 간격의 흔들림.
@@ -97,8 +102,6 @@ interface Material {
   readonly tls: RawTlsMaterial;
 }
 
-class MaterialError extends Error {}
-
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message || error.name : "unknown");
 
 function ed25519(key: KeyObject, name: string): KeyObject {
@@ -108,16 +111,10 @@ function ed25519(key: KeyObject, name: string): KeyObject {
 
 async function readMaterial(settings: SessionSettings, readText: SessionDeps["readText"]): Promise<Material> {
   const files = settings.files;
-  const read = (path: string, name: string) =>
-    readText(path).catch(() => {
-      throw new MaterialError(`${name}_unreadable`);
-    });
-  const [signingPem, supervisorPem, certificatePem, privateKeyPem, trustBundlePem] = await Promise.all([
-    read(files.signingKey, "signing_key"),
-    read(files.supervisorKey, "supervisor_key"),
-    read(files.certificate, "certificate"),
-    read(files.privateKey, "private_key"),
-    read(files.trustBundle, "trust_bundle"),
+  const [signingPem, supervisorPem, tls] = await Promise.all([
+    readNamed(readText, files.signingKey, "signing_key"),
+    readNamed(readText, files.supervisorKey, "supervisor_key"),
+    readTlsMaterial(files, readText),
   ]);
   let signingKey: KeyObject;
   let supervisorKey: KeyObject;
@@ -136,7 +133,7 @@ async function readMaterial(settings: SessionSettings, readText: SessionDeps["re
   return {
     signingKey: ed25519(signingKey, "signing_key"),
     supervisorKey: ed25519(supervisorKey, "supervisor_key"),
-    tls: { certificatePem, privateKeyPem, trustBundlePem },
+    tls,
   };
 }
 
@@ -304,14 +301,15 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
   step("tls");
   let client: Pick<TlsClient, "connect" | "close">;
   try {
-    client = deps.createTlsClient({
+    const target = {
       address: settings.supervisor.address,
       port: settings.supervisor.port,
       supervisorDnsName: settings.supervisor.serverName,
       supervisorUri: settings.supervisor.uri,
       now: deps.wallNow,
-      material: material.tls,
-    });
+    };
+    const first = deps.createTlsClient({ ...target, material: material.tls });
+    client = reloadingClient(first, material.tls, target, { files: settings.files, readWaitMs: settings.timing.tlsReadWaitMs }, deps);
   } catch (error) {
     return fail("tls", SESSION_EXIT.supervisor_setup, error);
   }
@@ -379,7 +377,18 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
     if (event.kind === "retry_unavailable") fatal("retry_unavailable");
   };
 
+  // 끝나지 않은 지시 처리의 수(맞춤 답 포함, 앞 연결에서 시작한 것 포함). 처리의 끝보다 한 차례 늦게 뺀다(아래 renewBusy의 함정).
+  let handling = 0;
   // 연결마다 지시 처리의 거절을 fatal로 잇는다. 연결이 먼저 닫혔으면 소켓의 receive_failed 닫힘은 다시 나오지 않으므로 여기서 직접 잇는다.
+  const track = (handled: Promise<void>): Promise<void> => {
+    handling++;
+    const settled = handled.then(
+      () => {},
+      () => fatal("receive_failed"),
+    );
+    void settled.then(() => handling--);
+    return handled;
+  };
   const guardedLink: Pick<ExecutorLink, "open" | "isCurrent" | "epoch"> = {
     open: (transport) => {
       if (fatalReason !== null || ending !== undefined) throw new Error("executor_stopping");
@@ -387,23 +396,26 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
       wire = { epoch: connection.epoch, transport };
       const receive = connection.receive.bind(connection);
       connection.receive = (raw) => {
-        if (inputs !== null && isSessionIo(raw)) {
-          const io = inputs.receive(raw, connection, () => link.isCurrent(connection));
-          io.catch(() => fatal("receive_failed"));
-          return io;
-        }
+        if (inputs !== null && isSessionIo(raw)) return track(inputs.receive(raw, connection, () => link.isCurrent(connection)));
         // link는 같은 동기 구간에서 peer.verifyContext를 부른다. 남은 값은 다음 봉투에 쓰이지 않게 바로 비운다.
         peer.expect(raw);
         const handled = receive(raw);
         peer.expect(undefined);
-        handled.catch(() => fatal("receive_failed"));
-        return handled;
+        return track(handled);
       };
       return connection;
     },
     isCurrent: (connection) => link.isCurrent(connection),
     epoch: () => link.epoch(),
   };
+
+  // 미리 다시 붙기(D-209)가 "실행 있음"으로 보는 것: 연결이 끊기면 결과가 바뀌는 진행 중인 일이다(지시 처리, 띄우는 중인 실행, 입력, 도구 호출).
+  // 시작된 세션 실행 자체는 들지 않는다. 세션 실행은 며칠씩 살아 그것을 바쁨으로 보면 1시간 전 강제 다시 붙기만 남고, 그때는 진행 중인
+  // 입력·도구 호출이 끊긴다. 시작된 실행은 연결을 넘어 이어진다: 다시 맞춘 뒤의 인사가 그 실행을 다시 알린다.
+  // 남는 틈: 본체가 턴을 도는지는 여기서 모른다. 다시 맞추는 사이에 새로 부른 도구 호출은 supervisor_unavailable로 끝난다.
+  // 함정: 맞춤 답의 처리도 handling에 든다. 소켓은 그 처리가 끝난 바로 다음에 맞춤을 판단하므로 handling을 한 차례 늦게 빼야 맞춘 직후의
+  // 판단이 "있음"이다(다음에 깰 때 다시 본다). 같은 차례에 빼면 24시간 아래에서 맞추자마자, 밀린 지시를 받기 전에 끊는다.
+  const renewBusy = () => handling > 0 || peer.starter?.starting() === true || inputs?.busy() === true || tools?.busy() === true;
 
   const socketTimer = {
     set: (callback: () => void, ms: number) => deps.setTimer(ms, callback),
@@ -421,6 +433,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
     random: deps.random,
     // tls-client에 넘긴 now와 같은 벽시계다(감독 인증서의 peerNotAfter와 견준다).
     expiry: { now: deps.wallNow, timer: socketTimer },
+    renew: { busy: renewBusy },
     onEvent,
   });
   if (!created.ok) {

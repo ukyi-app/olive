@@ -64,6 +64,11 @@ export class SessionTools {
     for (const pending of [...this.pending.values()]) pending.settle(fail("stopping"));
   }
 
+  // 감독의 답을 기다리는 호출이 있는가. 그동안 연결이 끊기면 그 호출은 supervisor_unavailable로 끝난다(disconnected).
+  busy(): boolean {
+    return this.pending.size > 0;
+  }
+
   // 감독 연결이 바뀌었다(소켓의 closed). 다른 연결로 보낸 호출은 그 답을 받을 수 없다.
   disconnected(): void {
     const epoch = this.options.epoch();

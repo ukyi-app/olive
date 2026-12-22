@@ -124,6 +124,7 @@ async function launch(options: { hangUp?: boolean; refuse?: boolean; dir?: strin
     openStore: async (dir, now) => (store = await SessionStore.open(dir, { now })),
     createTlsClient,
     wallNow: Date.now,
+    monoNow: () => performance.now(),
     setTimer: (ms, fire) => {
       const timer: Timer = { ms, fire, done: false };
       timers.push(timer);

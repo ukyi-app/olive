@@ -146,6 +146,7 @@ async function boot(body: BodyPort | undefined = fakeBody().port) {
     openStore: async (dir, now) => (store = await SessionStore.open(dir, { now })),
     createTlsClient,
     wallNow: Date.now,
+    monoNow: () => performance.now(),
     setTimer: (ms, fire) => {
       const timer: Timer = { ms, fire, done: false };
       timers.push(timer);

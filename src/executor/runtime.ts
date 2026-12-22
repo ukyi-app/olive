@@ -26,7 +26,7 @@
 //   앞 연결에서 시작한 지시 처리가 끝나기 전에는 다시 붙지 않는다(아래 gatedClient): 그 결과가 거절이면 끝내야 할 worker다.
 //   그 기다림은 settleWaitMs에 묶는다. 넘으면 다시 붙지 않고 fatal로 끝낸다.
 // - 기동의 기다림(재료 읽기·저장소 열기·recover)도 하나마다 settleWaitMs에 묶는다. 넘으면 그 단계의 코드로 끝난다(사유 timed_out).
-// - 감독에 다시 붙을 때마다(no_material 뒤 포함) TLS 파일 셋을 다시 읽어 바뀌었으면 새 클라이언트로 붙는다(아래 reloadingClient).
+// - 감독에 다시 붙을 때마다(no_material 뒤 포함) TLS 파일 셋을 다시 읽어 바뀌었으면 새 클라이언트로 붙는다(tls-reload.ts의 reloadingClient).
 //   새 재료가 서로 맞지 않거나 읽지 못하면 옛 클라이언트를 통째로 쓰고 경보 줄을 남긴다(D-210·D-211). 미리 다시 붙기(D-209)는 소켓이 하고,
 //   실행 유무는 여기서 준다(아래 renewBusy).
 // - 끝낼 때 소켓 stop()을 기다린 뒤 TLS 클라이언트를 닫는다. stop이 상한(stopWaitMs) 안에 끝나지 않거나 상한을 걸지 못하면 기다리지 않고 닫는다.
@@ -40,12 +40,14 @@ import type { RawTlsMaterial } from "../transport/tls-policy.ts";
 import type { UnixListening } from "./agent-listener.ts";
 import type { ProcessCleanup } from "./containment.ts";
 import { createCredentialInbox } from "./credential-inbox.ts";
+import { untilDeadline } from "./deadline.ts";
 import type { Launcher } from "./launcher.ts";
 import { ExecutorLink } from "./link.ts";
 import { fixProfile, ProfileError, type RoleProfile } from "./profile.ts";
 import { type AgentLinkSession, type AgentLinkTransport, type DistrustReason, RemoteAgent, type RemoteAgentOptions } from "./remote-agent.ts";
 import { createExecutorSocket, type ExecutorSocket, type ReceivePolicy, type ReconnectPolicy, type SocketEvent } from "./socket.ts";
 import { type ExecutorStore, GENERATION_MARKER, type RunRecord, type StoredRunState } from "./store.ts";
+import { MaterialError, materialReason, readNamed, readTlsMaterial, reloadingClient } from "./tls-reload.ts";
 import { type RunSpace, WorkerExecutor } from "./worker.ts";
 import { insideWorkspace } from "./workspace.ts";
 
@@ -193,8 +195,6 @@ const RESTART_EVIDENCE: ProcessCleanup = {
   busy: () => false,
 };
 
-class MaterialError extends Error {}
-
 // 세대 표식을 판단에 쓸 수 없다(읽지 못함·상한 초과·꼴 틀림). 모름이다: 닫지도 요청을 적지도 않는다.
 class GenerationUnknown extends Error {
   constructor(
@@ -309,17 +309,11 @@ function ed25519(key: KeyObject, name: string): KeyObject {
 
 async function readMaterial(settings: ExecutorSettings, readText: ExecutorDeps["readText"]): Promise<Material> {
   const files = settings.files;
-  const read = (path: string, name: string) =>
-    readText(path).catch(() => {
-      throw new MaterialError(`${name}_unreadable`);
-    });
-  const [profileText, signingPem, supervisorPem, certificatePem, privateKeyPem, trustBundlePem] = await Promise.all([
-    read(files.profile, "profile"),
-    read(files.signingKey, "signing_key"),
-    read(files.supervisorKey, "supervisor_key"),
-    read(files.certificate, "certificate"),
-    read(files.privateKey, "private_key"),
-    read(files.trustBundle, "trust_bundle"),
+  const [profileText, signingPem, supervisorPem, tls] = await Promise.all([
+    readNamed(readText, files.profile, "profile"),
+    readNamed(readText, files.signingKey, "signing_key"),
+    readNamed(readText, files.supervisorKey, "supervisor_key"),
+    readTlsMaterial(files, readText),
   ]);
   const profile = parseProfile(profileText);
   if (profile.role !== settings.role) throw new MaterialError("profile_role_mismatch");
@@ -340,86 +334,7 @@ async function readMaterial(settings: ExecutorSettings, readText: ExecutorDeps["
     profile,
     signingKey: ed25519(signingKey, "signing_key"),
     supervisorKey: ed25519(supervisorKey, "supervisor_key"),
-    tls: { certificatePem, privateKeyPem, trustBundlePem },
-  };
-}
-
-// TLS 파일 셋만 다시 읽는다(프로필·서명 키는 기동 때 한 번이다). 읽기 오류는 그 파일의 사유 이름으로 바꾼다(경로를 남기지 않는다).
-async function readTlsMaterial(files: MaterialFiles, readText: ExecutorDeps["readText"]): Promise<RawTlsMaterial> {
-  const read = (path: string, name: string) =>
-    readText(path).catch(() => {
-      throw new MaterialError(`${name}_unreadable`);
-    });
-  const [certificatePem, privateKeyPem, trustBundlePem] = await Promise.all([
-    read(files.certificate, "certificate"),
-    read(files.privateKey, "private_key"),
-    read(files.trustBundle, "trust_bundle"),
-  ]);
-  return { certificatePem, privateKeyPem, trustBundlePem };
-}
-
-const sameMaterial = (a: RawTlsMaterial, b: RawTlsMaterial) =>
-  a.certificatePem === b.certificatePem && a.privateKeyPem === b.privateKeyPem && a.trustBundlePem === b.trustBundlePem;
-
-// 붙을 때마다 TLS 파일 셋을 다시 읽는 클라이언트. 바뀌었고 새 셋이 한 벌로 맞으면(createTlsClient의 재료 검사: 키↔leaf 짝, leaf가 그 묶음의
-// 발급 기관에게 직접 서명받음, 기간·꼴) 새 클라이언트로 바꾸고 옛 것을 닫는다. 아니면 옛 클라이언트를 통째로 쓰고 경보 줄을 남긴다(D-210).
-// 묶음 파일의 내용이 그 순간의 신뢰 집합이다(D-211): 세대 표식은 없고, 셋이 맞지 않으면(Secret과 ConfigMap이 따로 갱신되는 사이) 다음 붙기에 다시 읽는다.
-// 옛 재료가 만료됐으면 옛 클라이언트가 no_material로 거절하고, 다음 붙기가 다시 읽는다.
-// 첫 붙기는 기동 때 방금 읽은 재료로 곧바로 한다(같은 파일을 또 읽지 않고, 기동 직후의 붙기를 읽기 뒤로 미루지 않는다).
-// 함정: 닫은 뒤(끝내는 중)나 붙기가 중단된 뒤에는 읽은 결과로 바꾸지 않는다. 바꾸면 끝낼 때 닫은 클라이언트 밖에 새 클라이언트가 남는다.
-// 읽기는 settleWaitMs에 묶는다: 멈춘 볼륨에 다시 붙기를 묶지 않는다(넘으면 옛 재료로 붙는다).
-function reloadingClient(
-  first: Pick<TlsClient, "connect" | "close">,
-  firstMaterial: RawTlsMaterial,
-  base: Omit<TlsClientOptions, "material">,
-  settings: ExecutorSettings,
-  deps: ExecutorDeps,
-): Pick<TlsClient, "connect" | "close"> {
-  let current = { client: first, material: firstMaterial };
-  let closed = false;
-  let fresh = true;
-  const reload = async (signal: AbortSignal | undefined): Promise<void> => {
-    let reading: Promise<RawTlsMaterial>;
-    try {
-      reading = readTlsMaterial(settings.files, deps.readText);
-    } catch (error) {
-      reading = Promise.reject(error);
-    }
-    const waited = await untilDeadline(reading, deps.monoNow() + settings.timing.settleWaitMs, deps, signal);
-    if (closed || signal?.aborted || waited.kind === "aborted") return;
-    if (waited.kind !== "done") {
-      const reason = waited.kind === "failed" ? reasonOf(waited.error) : waited.kind === "lapsed" ? "timed_out" : "bound_unavailable";
-      deps.log(`경보: TLS 재료를 다시 읽지 못해 옛 재료로 붙는다(${reason})`);
-      return;
-    }
-    if (sameMaterial(waited.value, current.material)) return;
-    let next: Pick<TlsClient, "connect" | "close">;
-    try {
-      next = deps.createTlsClient({ ...base, material: waited.value });
-    } catch (error) {
-      deps.log(`경보: 새 TLS 재료가 한 벌로 맞지 않아 받지 않고 옛 재료로 붙는다(${reasonOf(error)})`);
-      return;
-    }
-    const old = current.client;
-    current = { client: next, material: waited.value };
-    try {
-      old.close();
-    } catch {
-      // 옛 클라이언트에 열린 연결은 없다(소켓은 앞 연결이 닫힌 뒤에만 붙는다). 닫기의 실패가 새 재료로 붙기를 막지 않는다
-    }
-    deps.log("TLS 재료가 바뀌어 새 클라이언트로 붙는다");
-  };
-  return {
-    connect: async (signal) => {
-      if (fresh) fresh = false;
-      else if (!closed && !signal?.aborted) await reload(signal);
-      if (signal?.aborted) throw new TlsConnectError({ kind: "aborted" });
-      return current.client.connect(signal);
-    },
-    close: () => {
-      closed = true;
-      current.client.close();
-    },
+    tls,
   };
 }
 
@@ -427,52 +342,6 @@ class StepTimeout extends Error {
   constructor(readonly code: "timed_out" | "bound_unavailable") {
     super(code);
   }
-}
-
-type Waited<T> =
-  | { readonly kind: "done"; readonly value: T }
-  | { readonly kind: "failed"; readonly error: unknown }
-  // 기한 정각 이후에 결과를 받았거나 상한 타이머가 기한에 닿았다.
-  | { readonly kind: "lapsed" }
-  // 상한 타이머를 걸지 못했다(기다리지 않는다).
-  | { readonly kind: "unarmed" }
-  | { readonly kind: "aborted" };
-
-// 기한이 있는 기다림 하나. 기한(limit)은 단조 시계(monoNow)의 절대 시각이다. 판정은 시각이 한다: 결과(성공·거절)를 받아들이는 때
-// monoNow가 기한 정각 이후면 콜백 차례와 상관없이 lapsed다. 타이머는 깨우는 수단이라 정각 전에 불리면 시각을 다시 보고 남은 시간으로
-// 다시 건다(올림, 최소 1ms라 실제 시계에서 끝난다).
-// 함정: 정각에 결과와 상한 타이머가 같은 차례에 서면 이벤트 루프가 고른 쪽이 이긴다. 결과 쪽에서 시각을 보지 않으면 기한이 지난 결과로
-// 다음 단계(기동, 다시 붙기)에 들어간다. 진행 중인 작업 자체는 취소하지 않는다. 늦게 끝난 결과는 버린다.
-function untilDeadline<T>(work: Promise<T>, limit: number, deps: Pick<ExecutorDeps, "monoNow" | "setTimer">, signal?: AbortSignal): Promise<Waited<T>> {
-  return new Promise((resolve) => {
-    let ended = false;
-    let cancel: () => void = () => {};
-    const end = (outcome: Waited<T>) => {
-      if (ended) return;
-      ended = true;
-      resolve(outcome);
-      try {
-        cancel();
-      } catch {
-        // 취소하지 못한 상한 타이머가 늦게 불려도 이미 정해진 결과는 바뀌지 않는다
-      }
-    };
-    const accept = (outcome: Waited<T>) => end(deps.monoNow() >= limit ? { kind: "lapsed" } : outcome);
-    const arm = () => {
-      try {
-        cancel = deps.setTimer(Math.max(1, Math.ceil(limit - deps.monoNow())), () => (deps.monoNow() >= limit ? end({ kind: "lapsed" }) : arm()));
-      } catch {
-        end({ kind: "unarmed" });
-      }
-    };
-    work.then(
-      (value) => accept({ kind: "done", value }),
-      (error: unknown) => accept({ kind: "failed", error }),
-    );
-    if (signal?.aborted) return end({ kind: "aborted" });
-    signal?.addEventListener("abort", () => end({ kind: "aborted" }), { once: true });
-    arm();
-  });
 }
 
 // 기동의 기다림 하나. 기한은 단계를 부르기 전에 잰다: 단계의 동기 부분이 쓴 시간도 상한에 든다. 정각 이후에 받은 결과는 성공이든 실패든
@@ -494,10 +363,7 @@ async function bounded<T>(begin: () => Promise<T>, ms: number, deps: Pick<Execut
 
 // 오류에서 사유 이름만 꺼낸다. 메시지에는 경로나 값이 들 수 있어 쓰지 않는다.
 function reasonOf(error: unknown): string {
-  if (error instanceof MaterialError) return error.message;
-  if (error instanceof ProfileError) return `profile_${error.code}`;
-  const code = (error as { code?: unknown; reason?: unknown } | null)?.code ?? (error as { reason?: unknown } | null)?.reason;
-  return typeof code === "string" && /^[a-z_]{1,40}$/.test(code) ? code : "threw";
+  return error instanceof ProfileError ? `profile_${error.code}` : materialReason(error);
 }
 
 // 대리의 hello를 받은 때(단조 시계)와 그 연결 세대를 적는 원격. 원격에는 hello를 알리는 훅이 없어, 받은 조각을 넘긴 직후 상태를 본다.
@@ -835,7 +701,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
   };
   let client: Pick<TlsClient, "connect" | "close">;
   try {
-    client = reloadingClient(deps.createTlsClient({ ...target, material: material.tls }), material.tls, target, settings, deps);
+    client = reloadingClient(deps.createTlsClient({ ...target, material: material.tls }), material.tls, target, { files: settings.files, readWaitMs: timing.settleWaitMs }, deps);
   } catch (error) {
     listener.stop();
     return fail("tls", EXECUTOR_EXIT.supervisor_setup, error);

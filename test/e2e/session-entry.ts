@@ -20,6 +20,7 @@ const deps: SessionDeps = {
   openStore: (dir, now) => SessionStore.open(dir, { now }),
   createTlsClient,
   wallNow: Date.now,
+  monoNow: () => performance.now(),
   setTimer: (ms, fire) => {
     const handle = setTimeout(fire, ms);
     return () => clearTimeout(handle);

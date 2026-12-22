@@ -110,7 +110,7 @@ export type CloseReason =
   | "peer_expired"
   // 감독 인증서의 만료를 지켜볼 수 없다: 만료를 지켜보는 시계가 던졌거나 NaN을 냈거나, 타이머가 기다림을 받지 않았다.
   | "expiry_unwatched"
-  // 이른 만료까지 RENEW_IDLE_MS 아래이고 실행이 없어 미리 닫았다. 다시 붙으면 새로 읽은 재료로 붙는다(runtime.ts).
+  // 이른 만료까지 RENEW_IDLE_MS 아래이고 실행이 없어 미리 닫았다. 다시 붙으면 새로 읽은 재료로 붙는다(tls-reload.ts).
   | "renew_idle"
   // 이른 만료까지 RENEW_FORCED_MS 아래라 실행이 있어도 미리 닫았다.
   | "renew_forced"

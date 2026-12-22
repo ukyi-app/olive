@@ -52,8 +52,8 @@ test("세션 설정: 다시 붙기·수신 정책과 tick·멈춤 상한은 작�
   const s = parsed.settings;
   expect(s.reconnect).toBe(RECONNECT);
   expect(s.receive).toBe(RECEIVE);
-  // 자격 기다림 30초(영수증·값 틀의 전달 상한 10초씩 + 감독 처리 여유 10초), 본체 기동 120초(설계 2.3의 8).
-  expect(s.timing).toEqual({ tickMs: TIMING.tickMs, stopWaitMs: TIMING.stopWaitMs, credentialWaitMs: 30_000, bodyStartWaitMs: 120_000 });
+  // TLS 재료 다시 읽기 25초(작업자 실행기와 같은 상한), 자격 기다림 30초(영수증·값 틀의 전달 상한 10초씩 + 감독 처리 여유 10초), 본체 기동 120초(설계 2.3의 8).
+  expect(s.timing).toEqual({ tickMs: TIMING.tickMs, stopWaitMs: TIMING.stopWaitMs, tlsReadWaitMs: 25_000, credentialWaitMs: 30_000, bodyStartWaitMs: 120_000 });
   // D-197: 간격의 상한은 15초다.
   expect(RECONNECT.maxDelayMs).toBe(15_000);
   expect(s.supervisor).toEqual({ address: "10.43.0.10", port: 7443, serverName: SUPERVISOR_DNS, uri: SUPERVISOR_URI });

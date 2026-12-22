@@ -74,7 +74,12 @@ export interface SessionSettings {
   readonly files: SessionFiles;
   // 본체 포트를 켤 때의 경로. null이면 진입점이 본체 포트를 넘기지 않는다.
   readonly body: SessionBodySettings | null;
-  readonly timing: Pick<ExecutorSettings["timing"], "tickMs" | "stopWaitMs"> & { readonly credentialWaitMs: number; readonly bodyStartWaitMs: number };
+  readonly timing: Pick<ExecutorSettings["timing"], "tickMs" | "stopWaitMs"> & {
+    readonly credentialWaitMs: number;
+    readonly bodyStartWaitMs: number;
+    // 다시 붙을 때 TLS 파일 셋을 읽는 상한(단조 시계). 넘으면 옛 재료로 붙는다.
+    readonly tlsReadWaitMs: number;
+  };
   readonly reconnect: ExecutorSettings["reconnect"];
   readonly receive: ExecutorSettings["receive"];
 }
@@ -135,7 +140,7 @@ export function sessionSettingsFromEnv(env: Readonly<Record<string, string | und
         trustBundle: join(trustDir, "ca-bundle.pem"),
       },
       body,
-      timing: { tickMs: TIMING.tickMs, stopWaitMs: TIMING.stopWaitMs, ...SESSION_START_TIMING },
+      timing: { tickMs: TIMING.tickMs, stopWaitMs: TIMING.stopWaitMs, tlsReadWaitMs: TIMING.settleWaitMs, ...SESSION_START_TIMING },
       reconnect: RECONNECT,
       receive: RECEIVE,
     },

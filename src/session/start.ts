@@ -174,6 +174,12 @@ export class SessionStarter {
     return this.work;
   }
 
+  // 접수부터 본체가 뜨기까지의 처리가 진행 중인가. 그동안 연결이 끊기면 우편함이 그 연결의 자격 값을 (본체에 내준 것까지) 0으로 채워
+  // 그 실행이 깨진다. 시작된 뒤의 실행은 연결을 넘어 이어지므로 들지 않는다.
+  starting(): boolean {
+    return this.active !== undefined;
+  }
+
   // 정지·멈춤: 기다리던 자격·본체를 끊는다. 받아 둔 값은 우편함과 끝의 finally가 0으로 채운다.
   abort(): void {
     this.halted = true;
