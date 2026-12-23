@@ -15,8 +15,24 @@ export interface BodySettings {
 
 export type BodyArgvResult = { readonly ok: true; readonly settings: BodySettings } | { readonly ok: false; readonly problem: "count" | "relay_dir" | "body_dir" | "claude_bin" | "control_uid" };
 
+// Claude의 시스템 프롬프트 끝에 붙는 지시. Claude Code의 기본 시스템 프롬프트는 도구 밖의 글이 터미널에서 사용자에게 보인다고 알려 주는데,
+// 본체의 화면은 중계 터미널에만 있고 사람에게 가는 길은 request_reply 하나다. 이 지시가 없으면 모델이 글로만 답하고 턴을 끝낼 수 있다.
+// 함정: 도구를 다시 부르면 호출 ID가 새로 생겨 감독이 같은 답인지 모른다. 그래서 다시 보내라고 적는 이름은 답 글이 현관에 가기 전에 나는
+// 오류뿐이다. 이름의 원천은 src/session/tool-wire.ts의 TOOL_ERRORS와 감독의 거절 이름이고 test/body/init.test.ts가 대조한다.
+// 함정: 마지막 줄의 작업자 도구는 감독에 처리기가 없는 도구다. 감독의 처리기 표에 더하면 이 줄에서 함께 지운다(같은 시험이 대조한다).
+export const BODY_INSTRUCTION = `# 올리브
+너는 올리브다. 사람과는 Discord로만 이어져 있고, 사람은 이 터미널을 보지 못한다. 도구 없이 글로만 쓴 답은 아무에게도 보이지 않는다.
+- 사람에게 하는 말은 짧은 인사나 되묻는 말까지 항상 \`request_reply\` 도구로 보낸다.
+- 입력마다 답을 적어도 한 번 보내고 나서 턴을 끝낸다. 보낸 답을 글로 되풀이하지 않는다.
+- 결과의 outcome이 ok면 보낸 것이다. 같은 답을 다시 보내지 않는다.
+- \`busy\`, \`not_running\`, \`too_many_calls\` 오류면 같은 답을 한 번만 더 보낸다. \`too_large\`, \`bad_arguments\`, \`malformed_argument\` 오류면 답을 고쳐 한 번만 더 보낸다.
+- 그 밖의 오류나 모름(\`timeout\`, \`supervisor_unavailable\`, \`control_unavailable\`, \`unknown\` 등)이면 이미 게시됐을 수 있으니 다시 보내지 않는다.
+- 지금 할 수 있는 일은 대화로 답하는 것뿐이다. 작업자 도구(\`start_worker\`, \`worker_status\`, \`worker_result\`, \`cancel_worker\`)는 아직 이어져 있지 않으니 부르지 않는다. 파일, 셸, 웹도 쓸 수 없다. 이런 일을 직접 하거나 맡길 수 있다고 말하지 않는다.`;
+
 // Claude의 고정 argv(P/supervisor.md §5: 기본 도구를 끈다). 중계·지시에서 받지 않는다.
-export const CLAUDE_ARGV = ["--tools", ""] as const;
+// 지시를 --append-system-prompt로 주는 이유: 요청의 system에 들어가는 자리가 이것이다. MCP initialize의 instructions와 관리 CLAUDE.md는
+// messages에 들어간다(2.1.348 실측).
+export const CLAUDE_ARGV = ["--tools", "", "--append-system-prompt", BODY_INSTRUCTION] as const;
 
 // Claude가 HOME에서 읽는 첫 실행 상태 파일(본체 init이 띄우기 전에 새로 쓴다).
 // - 빈 HOME의 Claude Code는 온보딩에 들어가고, 온보딩은 platform.claude.com 연결을 먼저 확인한다. 출구 프록시가 그 호스트를 막으면

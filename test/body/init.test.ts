@@ -1,6 +1,6 @@
 // 본체 init(src/body/, src/main/body-init.ts)을 실제 프로세스(진입점, 임시 폴더의 가짜 Claude)와 실제 경로 유닉스 소켓으로 본다.
 // 제어 쪽 자격 소켓은 제어 컨테이너가 쓰는 그 구현(src/session/credential-socket.ts의 offerCredential)이고, 중계 소켓은 시험이 듣는다.
-// 기대값의 근거: 설계 2.1·2.3의 6·7(자격은 제어 uid의 소켓에서 한 번, Claude는 고정 argv `--tools ""`로 PTY에서, 환경은 정한 이름뿐),
+// 기대값의 근거: 설계 2.1·2.3의 6·7(자격은 제어 uid의 소켓에서 한 번, Claude는 고정 argv로 PTY에서, 환경은 정한 이름뿐),
 // D-95(자격 값은 디스크·로그·argv·이 프로세스 환경에 없음), J3(SIGTERM이면 5초 안에 끝남), J6(실패마다 다른 종료 코드, BODY_EXIT).
 // 시험은 자기가 띄운 진입점에만 그 핸들로 신호를 보낸다. 가짜 Claude가 남았는지는 그 pid의 /proc 시작 시각으로만 본다.
 import { afterEach, expect, test } from "bun:test";
@@ -8,13 +8,18 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
-import { BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CLAUDE_ARGV, CREDENTIAL_ENV, PROXY_ENV, PTY_SIZE } from "../../src/body/config.ts";
+import { BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CREDENTIAL_ENV, PROXY_ENV, PTY_SIZE } from "../../src/body/config.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
 import { type HandOff, offerCredential, type PeerOf, peerOfSocket } from "../../src/session/credential-socket.ts";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "../../src/session/relay-layout.ts";
+import { TOOL_ERRORS, TOOL_NAMES } from "../../src/session/tool-wire.ts";
+import { TOOL_CALL_REFUSALS } from "../../src/supervisor/dispatch/tool-calls.ts";
+import { REPLY_TOOL_REFUSALS, REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
+import { createReplyWiring, type ReplyWiringDeps } from "../../src/supervisor/runtime/reply-tool-wiring.ts";
 import { CREDENTIAL_MAX_BYTES } from "../../src/transport/framing.ts";
 import { scratch, sha256, until } from "../executor/support.ts";
+import { readText } from "../files.ts";
 import { startOf } from "../session/fake-body.ts";
 import { type FakeClaude, FLOOD_BYTES, FLOOD_END, factsIn, installFakeClaude } from "./fake-claude.ts";
 
@@ -129,8 +134,8 @@ test("본체 init: 제어 uid의 자격 소켓에서 값을 한 번 받고, 중�
   // Claude가 받은 자격은 보낸 값 그대로이고, PTY에서 PTY_SIZE로, 고정 argv·작업 폴더·정한 환경 이름으로 떴다.
   expect(facts.sha).toBe(sha256(SECRET));
   expect(facts.tty).toBe(true);
-  expect(facts.argv).toEqual(["--tools", ""]);
-  expect(CLAUDE_ARGV).toEqual(["--tools", ""]);
+  // 기본 도구는 끄고, 지시는 요청의 system에 들어가는 자리로 준다.
+  expect(facts.argv).toEqual(["--tools", "", "--append-system-prompt", BODY_INSTRUCTION]);
   expect(facts.keys).toEqual(CLAUDE_ENV_KEYS);
   expect(facts.keys).toContain(CREDENTIAL_ENV);
   expect(facts.proxy).toBeNull();
@@ -163,6 +168,31 @@ test("본체 init: 제어 uid의 자격 소켓에서 값을 한 번 받고, 중�
   expect(logs.includes(SECRET)).toBe(false);
   expect(relay.screen.includes(SECRET)).toBe(false);
   expect(hits(at.root, SECRET)).toBe(0);
+});
+
+test("본체 지시: 답 도구를 부르게 하고, 적힌 오류 이름은 모두 실제로 오는 이름이며, 이미 게시됐을 수 있는 오류를 다시 보내라고 하지 않는다", () => {
+  const named = (text: string) => [...text.matchAll(/`([a-z_]+)`/g)].map((match) => match[1]!);
+  const names = named(BODY_INSTRUCTION);
+  expect(names).toContain(REQUEST_REPLY);
+  // "unknown"은 감독이 판단하지 못한 답의 outcome이다(ReplyToolAnswer).
+  const real: readonly string[] = [...TOOL_NAMES, "unknown", ...TOOL_ERRORS, ...TOOL_CALL_REFUSALS, ...REPLY_TOOL_REFUSALS];
+  expect(names.filter((name) => !real.includes(name))).toEqual([]);
+  // 다시 보내도 되는 오류는 답 글이 현관에 가기 전의 거절뿐이다: 제어가 싣기 전(src/session/tools.ts의 forward), 감독이 처리기를 부르기 전
+  // (tool-calls.ts), 처리기가 장부에 적기 전(reply-tool.ts). timeout·supervisor_unavailable·control_unavailable·bad_result는 실은 뒤에도 난다.
+  const resend = BODY_INSTRUCTION.split("\n").filter((line) => line.includes("더 보낸다"));
+  expect(resend).toHaveLength(1);
+  expect(named(resend[0]!).sort()).toEqual(["bad_arguments", "busy", "malformed_argument", "not_running", "too_large", "too_many_calls"]);
+});
+
+test("본체 지시: 아직 이어져 있지 않다고 적은 도구는 모델에게 보이는 도구 가운데 감독의 처리기 표에 없는 것과 같다", async () => {
+  const line = BODY_INSTRUCTION.split("\n").filter((text) => text.includes("아직 이어져 있지 않"));
+  const closed = line.flatMap((text) => [...text.matchAll(/`([a-z_]+)`/g)].map((match) => match[1]!));
+  // 표의 이름만 읽는다. 처리기를 부르지 않으므로 의존은 만들 때 보는 장부 함수 하나만 둔다.
+  const { handlers } = createReplyWiring({ ledger: { liveSession: () => ({ known: false }) }, replies: {}, pace: {} } as unknown as ReplyWiringDeps);
+  expect(closed.sort()).toEqual(TOOL_NAMES.filter((name) => !Object.hasOwn(handlers, name)).sort());
+  // 조립이 도구 호출 모듈에 넘기는 표는 위의 표 하나다. 다른 처리기를 섞으면 여기서 멈춰 위의 대조와 지시를 함께 고치게 한다.
+  const boot = await readText("src/supervisor/runtime/boot.ts");
+  expect([...boot.matchAll(/^\s*handlers\b.*$/gm)].map((match) => match[0].trim())).toEqual(["handlers: replyWiring.handlers,"]);
 });
 
 test("본체 init: 차트가 준 출구 프록시(HTTPS_PROXY)만 Claude에 넘기고, 본체 init 환경의 다른 프록시·자격 이름은 넘기지 않는다", async () => {
@@ -331,7 +361,8 @@ test("본체 init: Claude가 끝날 때 중계가 읽지 않아 막혀 있어도
   expect(await runBodyInit(settings)).toBe(BODY_EXIT.main_exited);
   await until(() => ended, 5_000);
   const screen = Buffer.concat(received).toString("latin1");
-  expect([...screen.matchAll(/#/g)]).toHaveLength(FLOOD_BYTES);
+  // 첫 줄에는 argv(지시 본문)가 있어 그 뒤만 센다.
+  expect([...screen.slice(screen.indexOf("\n")).matchAll(/#/g)]).toHaveLength(FLOOD_BYTES);
   expect(screen).toContain(FLOOD_END);
   expect(logs.some((line) => line.startsWith("Claude가 스스로 끝났다(code 5"))).toBe(true);
 }, 15_000);
