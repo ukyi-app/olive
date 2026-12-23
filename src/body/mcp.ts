@@ -9,12 +9,30 @@
 // - tools/call: 모르는 도구·객체가 아닌 인자는 JSON-RPC 오류 -32602(명세 "Error Handling"의 protocol error). 그 밖의 실패는 도구 오류
 //   결과(isError true, 글은 {"error":<TOOL_ERRORS 이름>})이고 감독의 답은 그 JSON 그대로 글 하나다. 감독의 답이 거절·모름 꼴
 //   (SUPERVISOR_FAILURES)이면 같은 글을 isError true로 싣는다(명세 "Error Handling"의 tool execution error).
-// - 함정: 표준 출력은 MCP 메시지만 싣는다. 기록은 부른 쪽이 표준 오류로 보낸다. 인자·결과를 기록에 넣지 않는다.
+// - 함정: 표준 출력은 MCP 메시지만 싣는다. 기록은 부른 쪽이 보낼 곳을 정한다(src/main/body-mcp.ts). 인자·결과와 모델이 고른 글자(모르는
+//   도구 이름)를 기록에 넣지 않는다.
+//
+// 턴 표시: 모델이 글로만 답하면 사람에게 아무것도 가지 않는다. 턴의 끝은 관리 훅(config/claude/managed-settings.json)이, 답 도구를
+// 불렀는지는 이 연결기가 알므로 훅이 이 연결기의 숨은 도구 둘을 부른다.
+// - TURN_START(UserPromptSubmit): prompt_id가 바뀌었으면 답 호출 수와 되돌림 표시를 지운다. 사람이 끊은 턴에는 Stop이 오지 않아 끝에서만
+//   지우면 다음 턴으로 샌다. 이 훅이 실패하면 앞 턴의 호출이 남아 되돌리지 않는 쪽으로 틀린다.
+//   함정: 끊긴 턴 뒤에 줄 서 있던 턴이 이 훅 없이 시작해 답하고, 끝나기 전에 입력이 또 들어오면 그때 처음 본 id를 새 턴으로 알고 방금 한 답
+//   호출을 지워 두 번 답한다. 제어는 본체가 idle·done일 때만 넣고 턴을 끊지 않아(src/session/body-port.ts) 사람이 터미널에서 직접 할 때의
+//   일이다. 제어가 도는 턴에 넣거나 끊게 하려면 이 규칙부터 고친다.
+//   함정: 도는 턴에 들어온 입력도 이 훅을 부르고, 그때 prompt_id는 도는 턴의 것이다(2.1.348 실측). id를 보지 않고 지우면 이미 답한 턴을
+//   되돌려 두 번 답한다.
+//   함정: 도구의 답이 120초를 넘으면 Claude Code는 그 호출을 뒤로 돌리고 턴을 끝낸 뒤, 답이 오면 사람의 입력 없이 새 prompt_id의 턴을 연다.
+//   그 턴은 되돌림 대상이 되므로 제어의 기다림 상한(TOOL_WAIT_MS)이 그보다 짧아야 한다.
+// - TURN_END(Stop): 이번 턴의 답 호출이 0번이고 아직 되돌리지 않았으면 block으로 한 번 되돌린다. 호출은 답을 받은 때가 아니라 온 때 센다:
+//   실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리면 두 번 답한다. StopFailure의 답은 Claude Code가 무시하므로 이름만 남긴다.
+//   함정: 턴 도중에 연결기가 죽으면 Claude Code는 이 훅을 부르며 새로 띄우고(2.1.348 실측), 새 연결기는 앞 호출을 모른다. 그래서 뜬 뒤 턴의
+//   시작도 끝도 보지 못했으면 되돌리지 않는다. 새 연결기가 그 턴에 또 들어온 입력의 TURN_START를 받으면 시작을 본 것으로 알아 되돌릴 수 있다.
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
+import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
-import { encodeToolRequest, TOOL_NAMES, TOOLS, type ToolError, type ToolReply } from "../session/tool-wire.ts";
+import { encodeToolRequest, TOOL_NAMES, TOOLS, type ToolError, type ToolName, type ToolReply } from "../session/tool-wire.ts";
 import { callTool } from "./socket.ts";
 
 export const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -31,6 +49,14 @@ export interface McpDeps {
 }
 
 type Id = string | number;
+// 관리 훅만 부르는 도구. tools/list에 없어 모델에게 보이지 않는다. 모델의 호출에는 _meta의 MODEL_CALL_META가 있고 훅의 호출에는 없어
+// (2.1.348 실측) 모델이 이름을 대고 부르면 모르는 도구로 거절한다. 훅의 서버·도구 이름이 갈라지면 test/config/claude-managed.test.ts가 실패한다.
+export const TURN_START = "turn_start";
+export const TURN_END = "turn_end";
+export const MODEL_CALL_META = "claudecode/toolUseId";
+const REPLY_TOOL = "request_reply" satisfies ToolName;
+export const NUDGE = "방금 쓴 글은 사람에게 보이지 않는다. 그 답을 request_reply 도구로 보내라.";
+
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isId = (value: unknown): value is Id => typeof value === "string" || (typeof value === "number" && Number.isInteger(value));
 
@@ -41,27 +67,89 @@ const toolError = (code: ToolError) => ({ content: [{ type: "text", text: JSON.s
 export const SUPERVISOR_FAILURES = ["refused", "unknown"] as const;
 export type SupervisorFailure = (typeof SUPERVISOR_FAILURES)[number];
 
-// 감독의 답 글이 거절·모름 꼴인지. JSON이 아니거나 객체가 아니거나 outcome 칸이 없으면 성공으로 둔다: 계약(olive-control/v3)은
+// 감독의 답 글이 거절·모름 꼴이면 그 이름, 아니면 null. JSON이 아니거나 객체가 아니거나 outcome 칸이 없으면 성공으로 둔다: 계약(olive-control/v3)은
 // tool_result 값을 "모델에게 줄 결과의 JSON"으로만 정하고 오류 표시 칸이 없으므로, 연결기가 실패로 읽는 것은 감독이 정한 그 꼴뿐이다.
-export function supervisorFailed(text: string): boolean {
+export function supervisorFailure(text: string): SupervisorFailure | null {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    return false;
+    return null;
   }
-  return isRecord(value) && (SUPERVISOR_FAILURES as readonly unknown[]).includes(value.outcome);
+  return isRecord(value) ? (SUPERVISOR_FAILURES.find((name) => name === value.outcome) ?? null) : null;
 }
 
 export function createMcpServer(deps: McpDeps) {
   const answer = (id: Id | null, result: unknown) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, result }));
   const error = (id: Id | null, code: number, message: string) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }));
 
+  // 이번 턴의 prompt_id(훅이 아직 알리지 않았으면 undefined), 마지막으로 끝난 턴의 prompt_id, 이번 턴에 온 답 호출 수, 되돌렸는지.
+  let turn: unknown;
+  let ended: unknown;
+  let replies = 0;
+  let nudged = false;
+  const clearTurn = () => {
+    replies = 0;
+    nudged = false;
+  };
+  // 줄 서 있던 입력의 턴은 TURN_START 없이 이어서 시작한다. 그래서 끝날 때 지우고, 다음 턴의 id는 처음 온 훅에서 안다.
+  const endTurn = (args: Record<string, unknown>) => {
+    clearTurn();
+    ended = args.prompt_id;
+    turn = undefined;
+  };
+
+  // 이번 턴의 앞부분을 이 연결기가 보지 못했다(턴 도중에 떴거나 첫 TURN_START가 닿지 않았다). 앞의 답 호출이 있었는지 모른다.
+  const blind = () => turn === undefined && ended === undefined;
+  const counted = () => (blind() ? `턴의 시작을 보지 못해 앞의 답 호출은 모름, 본 답 호출 ${replies}번` : `답 호출 ${replies}번`);
+
+  // 훅의 답은 글 하나의 JSON이다. 빈 객체는 "그대로 간다"이다.
+  const hookAnswer = (id: Id, value: object) => answer(id, { content: [{ type: "text", text: JSON.stringify(value) }], isError: false });
+
+  function turnStart(id: Id, args: Record<string, unknown>): void {
+    const prompt = args.prompt_id;
+    if (prompt !== ended) {
+      if (turn !== undefined && prompt !== turn) clearTurn();
+      turn = prompt;
+    }
+    hookAnswer(id, {});
+  }
+
+  function turnEnd(id: Id, args: Record<string, unknown>): void {
+    if (args.event === "StopFailure") {
+      const known = STOP_FAILURE_ERRORS.find((name) => name === args.error) ?? "모르는 이름";
+      deps.log(`턴이 오류로 끝났다(StopFailure ${known}, ${counted()})`);
+      endTurn(args);
+      return hookAnswer(id, {});
+    }
+    // 함정: 훅 설정의 ${stop_hook_active}는 글자 "true"로 올 수 있다.
+    const active = String(args.stop_hook_active) === "true";
+    if (replies === 0 && !nudged && !active && !blind()) {
+      nudged = true;
+      turn = args.prompt_id;
+      deps.log("답 호출 없이 턴이 끝나 한 번 되돌린다");
+      return hookAnswer(id, { decision: "block", reason: NUDGE });
+    }
+    deps.log(`턴을 놓아준다(${counted()}${nudged || active ? ", 되돌린 뒤" : ""})`);
+    endTurn(args);
+    hookAnswer(id, {});
+  }
+
   async function callTool(id: Id, params: Record<string, unknown>): Promise<void> {
     const name = params.name;
-    if (typeof name !== "string" || !TOOL_NAMES.includes(name)) return error(id, RPC.params, "unknown tool");
     const args = params.arguments ?? {};
-    if (!isRecord(args)) return error(id, RPC.params, "arguments must be an object");
+    if ((name === TURN_START || name === TURN_END) && isRecord(args) && !(isRecord(params._meta) && MODEL_CALL_META in params._meta)) {
+      return name === TURN_START ? turnStart(id, args) : turnEnd(id, args);
+    }
+    if (typeof name !== "string" || !TOOL_NAMES.includes(name)) {
+      deps.log("모르는 도구 호출을 거절했다");
+      return error(id, RPC.params, "unknown tool");
+    }
+    if (name === REPLY_TOOL) replies += 1;
+    if (!isRecord(args)) {
+      deps.log(`도구 ${name}: 인자가 객체가 아니다`);
+      return error(id, RPC.params, "arguments must be an object");
+    }
     const bytes = new TextEncoder().encode(JSON.stringify(args));
     if (bytes.length > VALUE_MAX_BYTES) {
       bytes.fill(0);
@@ -75,7 +163,9 @@ export function createMcpServer(deps: McpDeps) {
     }
     const text = new TextDecoder().decode(reply.value);
     reply.value.fill(0);
-    answer(id, { content: [{ type: "text", text }], isError: supervisorFailed(text) });
+    const failure = supervisorFailure(text);
+    deps.log(`도구 ${name}: ${failure === null ? "답을 받았다" : `감독의 답이 ${failure}다`}`);
+    answer(id, { content: [{ type: "text", text }], isError: failure !== null });
   }
 
   // 받은 줄 하나. tools/call은 답을 기다리는 동안 다음 줄을 막지 않도록 부른 쪽이 기다리지 않아도 된다.

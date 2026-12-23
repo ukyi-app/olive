@@ -90,10 +90,11 @@ podman build -f images/body/Containerfile .
 
 - `managed-mcp.json`: 서버 `olive` 하나(stdio, 고정 실행 파일 `/opt/olive/olive-body-mcp`, 인자·환경 없음). 이 파일이 있으면 사용자·프로젝트·플러그인의 MCP가 막힌다(`supervisor.md` §4·§5.1).
 - `managed-settings.json`:
-  - 관리 규칙·훅만 쓴다: `allowManagedPermissionRulesOnly`·`allowManagedHooksOnly` true(§5.1). 관리 훅은 아직 없다.
+  - 관리 규칙·훅만 쓴다: `allowManagedPermissionRulesOnly`·`allowManagedHooksOnly` true(§5.1). 관리 훅은 셋이고 모두 연결기의 숨은 도구를 부른다(`mcp_tool`, 제한 10초. 아래 "MCP 연결기"의 턴 표시).
   - `permissions.allow`: 감독에 처리기가 있는 olive 도구의 정확한 이름(`mcp__olive__request_reply`와 작업자 도구 넷). 시험이 `REQUEST_REPLY`·`TOOL_NAMES`에서 만든 목록과 견준다. `denyInsteadOfPrompting` true라 목록 밖 호출은 묻지 않고 거절된다.
   - `permissions.deny`: 내장 실행·파일·웹·하위 에이전트 도구(§5.2). 본체 PID 1은 Claude를 `--tools ""`로 띄워 기본 도구를 따로 끈다(§5.2).
   - `permissions.disableBypassPermissionsMode`: 문자열 `"disable"`.
+  - `permissions.disableAutoMode`: 문자열 `"disable"`. 끄지 않으면 터미널의 기본 모드가 auto라서, 목록 밖 호출이 거절되지 않고 분류 모델로 가고 턴 뒤에 선택 화면("Teach auto mode about your environment?")이 뜰 수 있다. 그때도 hc 상태는 `done`이라 다음 입력의 글과 Enter가 그 화면의 선택이 된다.
   - `allowedMcpServers`: `olive` 하나.
   - `env`: `DISABLE_AUTOUPDATER=1` 하나(D-48. 판은 세션 파드 차트 값에 고정하고 자체 업데이터는 끈다).
   - 끄는 것: `autoMemoryEnabled`(spec §9.2), `promptSuggestionEnabled`·`awaySummaryEnabled`·`idleCompaction`·`autoContinueAtUsageLimit`(B-09). 같은 기능을 켜는 환경변수(`CLAUDE_CODE_ENABLE_AWAY_SUMMARY` 등)는 설정을 이기므로, 본체 PID 1이 Claude에 넘기는 환경 허용 목록에 넣지 않아야 한다(§5.1).
@@ -607,7 +608,8 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **중계 폴더:** 고정 경로 `/run/olive/relay`(`BODY_RELAY_DIR`, `src/session/relay-layout.ts`). 본체 init의 중계 폴더 인자도 이 값이어야 한다. 시험은 인자 하나(절대 경로)로 다른 폴더를 준다. 호출마다 실행 폴더 가운데 `tool.sock`이 있는 것을 찾고, 하나가 아니면 붙지 않는다(`control_unavailable`).
 - **프로토콜:** MCP 명세 2025-06-18의 가장 작은 부분: 줄 하나에 JSON-RPC 2.0 메시지 하나, `initialize`(요청한 판이 `2025-06-18`·`2025-03-26`·`2024-11-05`면 그 판, 아니면 `2025-06-18`), `ping`, `tools/list`(도구 다섯), `tools/call`. 알림은 답하지 않는다. 모르는 메서드 -32601, 깨진 줄 -32700, 모르는 도구·객체가 아닌 인자 -32602. 인자가 65,536바이트를 넘으면 보내지 않고 `too_large`.
 - **상대 uid:** 보지 않는다(연결기는 제어 uid를 모른다). 중계 폴더는 제어 소유이고 본체에 읽기 전용이라 본체 안의 프로그램이 그 자리에 소켓을 만들 수 없다. 나가는 것은 모델 인자뿐이다.
-- 표준 출력은 MCP 메시지만 싣고 기록은 표준 오류에 쓴다(인자·결과 없이). 표준 입력이 끝나면 하던 호출을 마치고 0으로, 인자가 틀리면 2로 끝난다.
+- **턴 표시:** 글로만 답한 턴은 사람에게 아무것도 보내지 않으므로, 관리 훅이 숨은 도구 `turn_start`(`UserPromptSubmit`)와 `turn_end`(`Stop`·`StopFailure`)를 부른다. `request_reply` 호출이 0번인 채 `Stop`이 오면 한 번만 되돌린다. 실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리지 않는다. 연결기가 턴 도중에 다시 떠 그 턴의 시작을 보지 못했을 때도 앞의 호출을 몰라 되돌리지 않고, 로그에 따로 적는다. 턴은 `prompt_id`로 가른다. 두 도구는 `tools/list`에 없고 모델이 부르면 -32602다. 훅의 동작은 Claude Code 판에 묶이므로 판을 바꾸면 다시 잰다.
+- 표준 출력은 MCP 메시지만 싣는다. 기록(도구마다의 결과 이름, 되돌림·놓아줌, `StopFailure` 오류 이름. 인자·결과 없이)은 PID 1의 표준 오류(`/proc/1/fd/2`, 파드 로그)에 쓰고, 쓰지 못하면(가득 찬 파이프 포함. 기다리지 않는다) 자기 표준 오류에 쓴다. 표준 입력이 끝나면 하던 호출을 마치고 0으로, 인자가 틀리면 2로 끝난다.
 
 ## 감독 진입점
 

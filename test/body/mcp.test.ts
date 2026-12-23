@@ -1,13 +1,19 @@
 // 본체 MCP 연결기(src/body/mcp.ts)가 감독의 답을 모델에게 싣는 꼴. 기대값의 근거: MCP 명세 2025-06-18 server/tools "Error Handling"
 // (도구 실행 실패는 isError true), 감독의 거절 꼴(src/supervisor/dispatch/tool-calls.md "거절의 꼴", frontdoor/reply-tool.ts의 ReplyToolAnswer).
 // 실제 도구 소켓을 거치는 한 바퀴는 test/session/tools.test.ts다.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { generateKeyPairSync, getRandomValues } from "node:crypto";
-import { createMcpServer, SUPERVISOR_FAILURES, type SupervisorFailure } from "../../src/body/mcp.ts";
+import { closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createMcpServer, MODEL_CALL_META, NUDGE, SUPERVISOR_FAILURES, type SupervisorFailure, TURN_END, TURN_START } from "../../src/body/mcp.ts";
+import { podLog } from "../../src/main/body-mcp.ts";
 import { sealSessionEnvelope, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
 import type { ToolReply } from "../../src/session/tool-wire.ts";
+import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
 import { createToolCalls, type ToolCallNote, type ToolHandler } from "../../src/supervisor/dispatch/tool-calls.ts";
 import type { ReplyToolAnswer } from "../../src/supervisor/frontdoor/reply-tool.ts";
+import { readText } from "../files.ts";
 import { id, NOW, SESSION_EXECUTOR } from "../ledger/helpers.ts";
 
 type McpResult = { content: { type: string; text: string }[]; isError: boolean };
@@ -116,3 +122,239 @@ test("대조: 감독 tool-calls.ts가 실제로 낸 거절·모름의 outcome은
   expect(labels).toEqual(["refused:unknown_tool", "unknown"]);
   for (const label of labels) expect(SUPERVISOR_FAILURES as readonly string[]).toContain(label.split(":")[0]!);
 });
+
+// ---- 턴 표시(관리 훅) ----
+
+type HookSettings = { hooks: Record<string, { hooks: { tool: string; input: Record<string, string> }[] }[]> };
+const { hooks } = JSON.parse(await readText("config/claude/managed-settings.json")) as HookSettings;
+const said = (value: object): ToolReply => ({ kind: "result", value: new TextEncoder().encode(JSON.stringify(value)) });
+const BLOCK = { decision: "block", reason: NUDGE };
+
+// 훅은 이미지에 실리는 관리 설정의 도구 이름과 인자 틀로 부른다: 설정과 연결기의 이름·칸이 갈라지면 아래 시험이 실패한다.
+// Claude Code 2.1.348은 틀의 ${칸}을 글자로 바꿔 보낸다.
+function connector(call: () => Promise<ToolReply> = async () => said({ outcome: "ok" })) {
+  const logs: string[] = [];
+  const lines: string[] = [];
+  const server = createMcpServer({ call, write: (line) => lines.push(line), log: (line) => logs.push(line) });
+  let next = 0;
+  const send = async (method: string, params: object) => {
+    const rpc = ++next;
+    await server.handle(JSON.stringify({ jsonrpc: "2.0", id: rpc, method, params }));
+    return lines.map((line) => JSON.parse(line) as { id: number; result?: McpResult; error?: { code: number } }).find((message) => message.id === rpc)!;
+  };
+  const model = (name: string, args: unknown = {}) => send("tools/call", { name, arguments: args, _meta: { [MODEL_CALL_META]: "toolu_1", progressToken: 1 } });
+  const hook = async (event: string, values: Record<string, unknown>) => {
+    const { tool, input } = hooks[event]![0]!.hooks[0]!;
+    const args = Object.fromEntries(Object.entries(input).map(([key, value]) => [key, value.replace(/\$\{(\w+)\}/g, (_, name: string) => String(values[name]))]));
+    const { result } = await send("tools/call", { name: tool, arguments: args });
+    expect(result!.isError).toBe(false);
+    return JSON.parse(result!.content[0]!.text) as unknown;
+  };
+  const submit = (prompt_id: string) => hook("UserPromptSubmit", { prompt_id });
+  const stop = (prompt_id: string, stop_hook_active = false) => hook("Stop", { prompt_id, stop_hook_active });
+  return { logs, send, model, hook, submit, stop };
+}
+
+test("턴 끝: 답 호출이 0번이면 한 번만 되돌리고, 다음 턴에는 다시 센다", async () => {
+  const c = connector();
+  expect(await c.submit("p1")).toEqual({});
+  await c.model("worker_status", { ref: "r" });
+  expect(await c.stop("p1")).toEqual(BLOCK);
+  expect(await c.stop("p1", true)).toEqual({});
+  await c.submit("p2");
+  expect(await c.stop("p2")).toEqual(BLOCK);
+  // stop_hook_active가 오지 않아도 같은 턴을 두 번 되돌리지 않는다.
+  expect(await c.stop("p2")).toEqual({});
+  await c.submit("p3");
+  expect(await c.stop("p3", true)).toEqual({});
+});
+
+test("턴 끝: 답 호출이 있었으면 성공·거절·모름·실패·틀린 인자 모두 되돌리지 않는다", async () => {
+  for (const reply of [said({ outcome: "ok" }), said({ outcome: "refused" }), said({ outcome: "unknown" }), { kind: "error", code: "timeout" }, { kind: "error", code: "control_unavailable" }] as const) {
+    const c = connector(async () => reply);
+    await c.submit("p1");
+    await c.model("request_reply", { text: "답" });
+    expect(await c.stop("p1"), JSON.stringify(reply)).toEqual({});
+  }
+  const c = connector();
+  await c.submit("p1");
+  expect((await c.model("request_reply", "글")).error).toMatchObject({ code: -32602 });
+  expect(await c.stop("p1")).toEqual({});
+});
+
+test("턴 끝: 아직 답을 기다리는 답 호출이 있으면 되돌리지 않는다", async () => {
+  const pending = Promise.withResolvers<ToolReply>();
+  const c = connector(() => pending.promise);
+  await c.submit("p1");
+  const waiting = c.model("request_reply", { text: "답" });
+  expect(await c.stop("p1")).toEqual({});
+  pending.resolve({ kind: "error", code: "timeout" });
+  await waiting;
+});
+
+test("턴 표시: 제어의 도구 기다림 상한은 Claude Code가 호출을 뒤로 돌리는 120초(2.1.348 실측)보다 짧다", () => {
+  expect(TOOL_WAIT_MS).toBeLessThan(120_000);
+});
+
+test("턴 표시: 끊긴 턴(Stop 없음)의 답 호출과 되돌림은 새 prompt_id로 지워진다", async () => {
+  const c = connector();
+  await c.submit("p1");
+  await c.model("request_reply", { text: "답" });
+  await c.submit("p2");
+  expect(await c.stop("p2")).toEqual(BLOCK);
+  await c.submit("p3");
+  expect(await c.stop("p3")).toEqual(BLOCK);
+});
+
+test("턴 표시: 도는 턴에 들어온 입력(같은 prompt_id)은 답 호출과 되돌림을 지우지 않는다", async () => {
+  const c = connector();
+  await c.submit("p1");
+  await c.model("request_reply", { text: "답" });
+  await c.submit("p1");
+  expect(await c.stop("p1")).toEqual({});
+  // 줄 서 있던 입력의 턴은 TURN_START 없이 새 prompt_id로 끝난다. 앞 턴의 호출을 물려받지 않는다.
+  expect(await c.stop("p2")).toEqual(BLOCK);
+  await c.submit("p2");
+  expect(await c.stop("p2")).toEqual({});
+});
+
+test("턴 표시: TURN_START 없이 시작한 턴이 답한 뒤 또 입력이 들어와도 그 답 호출을 지우지 않는다", async () => {
+  const c = connector();
+  await c.submit("p1");
+  await c.model("request_reply", { text: "1" });
+  expect(await c.stop("p1")).toEqual({});
+  // Stop 훅이 답한 직후, 턴이 닫히기 전에 들어온 입력은 아직 끝난 턴의 id로 온다.
+  await c.submit("p1");
+  await c.model("request_reply", { text: "2" });
+  await c.submit("p2");
+  expect(await c.stop("p2")).toEqual({});
+  await c.submit("p3");
+  expect(await c.stop("p3")).toEqual(BLOCK);
+});
+
+test("턴 표시: TURN_START 없이 시작한 턴이 되돌려진 뒤 끊겨도 그 되돌림은 다음 턴으로 새지 않는다", async () => {
+  const c = connector();
+  await c.submit("p1");
+  await c.model("request_reply", { text: "답" });
+  expect(await c.stop("p1")).toEqual({});
+  expect(await c.stop("p2")).toEqual(BLOCK);
+  await c.submit("p3");
+  expect(await c.stop("p3")).toEqual(BLOCK);
+});
+
+test("턴 표시: 답한 뒤 StopFailure로 끝난 턴의 답 호출은 이어서 시작한 턴으로 새지 않는다", async () => {
+  const c = connector();
+  await c.submit("p1");
+  await c.model("request_reply", { text: "답" });
+  await c.hook("StopFailure", { prompt_id: "p1", error: "rate_limit" });
+  expect(await c.stop("p2")).toEqual(BLOCK);
+});
+
+test("턴 표시: 턴 도중에 다시 뜬 연결기는 그 턴을 되돌리지 않고 답 호출 0번과 다른 기록을 남기며, 다음 턴부터 되돌린다", async () => {
+  const known = connector();
+  await known.submit("p0");
+  await known.stop("p0", true);
+  // 앞 연결기가 받은 답 호출을 모르는 새 연결기. 다음 턴은 새 입력으로도, 줄 서 있던 입력(TURN_START 없음)으로도 시작한다.
+  for (const queued of [false, true]) {
+    const c = connector();
+    expect(await c.stop("p1")).toEqual({});
+    expect(c.logs).toHaveLength(1);
+    expect(c.logs[0]).toContain("모름");
+    expect(known.logs[0]).not.toContain("모름");
+    if (!queued) await c.submit("p2");
+    expect(await c.stop("p2")).toEqual(BLOCK);
+  }
+  const failed = connector();
+  await failed.hook("StopFailure", { prompt_id: "p1", error: "rate_limit" });
+  expect(failed.logs[0]).toContain("모름");
+  expect(await failed.stop("p2")).toEqual(BLOCK);
+});
+
+test("턴 표시: 모델은 훅 도구를 보지 못하고, 이름을 대고 불러도 거절되며 표시가 바뀌지 않는다", async () => {
+  const c = connector();
+  const listed = (await c.send("tools/list", {})).result as unknown as { tools: { name: string }[] };
+  for (const name of [TURN_START, TURN_END]) expect(listed.tools.map((tool) => tool.name)).not.toContain(name);
+  await c.submit("p1");
+  await c.model("request_reply", { text: "답" });
+  expect((await c.model(TURN_START, { prompt_id: "p2" })).error).toMatchObject({ code: -32602 });
+  expect((await c.model(TURN_END, { event: "Stop", prompt_id: "p1" })).error).toMatchObject({ code: -32602 });
+  expect(await c.stop("p1")).toEqual({});
+});
+
+test("턴 끝: StopFailure는 되돌리지 않고 정한 오류 이름만 남긴다", async () => {
+  const c = connector();
+  await c.submit("p1");
+  expect(await c.hook("StopFailure", { prompt_id: "p1", error: "rate_limit" })).toEqual({});
+  expect(await c.hook("StopFailure", { prompt_id: "p2", error: "새 이름 비밀" })).toEqual({});
+  expect(c.logs).toHaveLength(2);
+  expect(c.logs[0]).toContain("rate_limit");
+  expect(c.logs.join()).not.toContain("비밀");
+});
+
+test("기록: 도구마다 결과 이름 한 줄이고 인자·결과·모델이 고른 이름은 싣지 않는다", async () => {
+  const replies: ToolReply[] = [
+    { kind: "result", value: new TextEncoder().encode('{"outcome":"ok","note":"비밀"}') },
+    { kind: "result", value: new TextEncoder().encode('{"outcome":"refused","note":"비밀"}') },
+    { kind: "error", code: "control_unavailable" },
+  ];
+  const c = connector(async () => replies.shift()!);
+  for (let n = 0; n < 3; n += 1) await c.model("request_reply", { text: "비밀" });
+  await c.model("비밀");
+  await c.model("request_reply", "비밀");
+  expect(c.logs).toEqual([
+    "도구 request_reply: 답을 받았다",
+    "도구 request_reply: 감독의 답이 refused다",
+    "도구 request_reply: control_unavailable",
+    "모르는 도구 호출을 거절했다",
+    "도구 request_reply: 인자가 객체가 아니다",
+  ]);
+});
+
+test("기록: podLog는 준 자리에 덧붙이고, 쓰지 못하면 파일을 만들지 않고 자기 표준 오류에 쓴다", () => {
+  const dir = mkdtempSync(join(tmpdir(), "olive-pod-log-"));
+  const stderr = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const path = join(dir, "stderr");
+    writeFileSync(path, "앞 줄\n");
+    podLog("하나", path);
+    podLog("둘", path);
+    expect(readFileSync(path, "utf8")).toBe("앞 줄\nolive body-mcp: 하나\nolive body-mcp: 둘\n");
+    expect(stderr).not.toHaveBeenCalled();
+    const absent = join(dir, "absent");
+    podLog("셋", absent);
+    expect(existsSync(absent)).toBe(false);
+    expect(stderr.mock.calls).toEqual([["olive body-mcp: 셋"]]);
+  } finally {
+    stderr.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 멈추는 결함은 동기 쓰기라 이 프로세스에서 부르면 시험의 제한 시간도 듣지 않는다. 그래서 자식에서 부르고 자식의 제한 시간으로 가른다.
+test("기록: podLog는 아무도 읽지 않아 가득 찬 파이프에서 멈추지 않고 자기 표준 오류에 쓰며, 자리가 나면 다시 파이프에 쓴다", () => {
+  const dir = mkdtempSync(join(tmpdir(), "olive-pod-log-pipe-"));
+  const path = join(dir, "pipe");
+  expect(Bun.spawnSync(["mkfifo", path]).exitCode).toBe(0);
+  const pipe = openSync(path, constants.O_RDWR | constants.O_NONBLOCK);
+  const log = (line: string) => {
+    const script = `import { podLog } from ${JSON.stringify(join(import.meta.dir, "../../src/main/body-mcp.ts"))}; podLog(${JSON.stringify(line)}, ${JSON.stringify(path)});`;
+    const child = Bun.spawnSync([process.execPath, "-e", script], { env: { PATH: process.env.PATH ?? "" }, timeout: 10_000 });
+    return { exitCode: child.exitCode, stderr: child.stderr.toString() };
+  };
+  const chunk = new Uint8Array(4096);
+  try {
+    let filled = 0;
+    const fill = () => {
+      for (;;) filled += writeSync(pipe, chunk);
+    };
+    expect(fill).toThrow(expect.objectContaining({ code: "EAGAIN" }));
+    expect(filled).toBeGreaterThan(0);
+    expect(log("하나")).toEqual({ exitCode: 0, stderr: "olive body-mcp: 하나\n" });
+    for (let left = filled; left > 0; ) left -= readSync(pipe, chunk);
+    expect(log("둘")).toEqual({ exitCode: 0, stderr: "" });
+    expect(new TextDecoder().decode(chunk.subarray(0, readSync(pipe, chunk)))).toBe("olive body-mcp: 둘\n");
+  } finally {
+    closeSync(pipe);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
