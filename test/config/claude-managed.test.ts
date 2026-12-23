@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
+import { TURN_END, TURN_START } from "../../src/body/mcp.ts";
+import { HOOK_EVENTS } from "../../src/contract/v1/index.ts";
 import { REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
 import { TOOL_NAMES } from "../../src/supervisor/scheduler/tools.ts";
 import { list, readText } from "../files.ts";
 
 // 본체의 Claude Code 관리 설정(config/claude/, 이미지의 /etc/claude-code). 기대값의 근거는 homelab 설계 문서다:
 // P = docs/plans/2026-11-13-olive/. 키 여덟은 supervisor.md §5.1, 허용·거부·MCP 하나는 §5.2, 서버 이름은 §4,
-// 유휴 호출 끄기는 spec.md B-09, auto memory 끄기는 spec.md §9.2(O18), 자체 업데이터 끄기는 D-48.
+// 관리 훅은 spec.md D-254, 유휴 호출 끄기는 spec.md B-09, auto memory 끄기는 spec.md §9.2(O18), 자체 업데이터 끄기는 D-48.
 // 근거 없는 키나 오타 키가 끼어들지 못하게 키 집합을 통째로 고정한다.
 
 const settings = JSON.parse(await readText("config/claude/managed-settings.json")) as Record<string, unknown>;
@@ -22,7 +24,7 @@ test("관리 설정: config/claude/에는 이미지가 /etc/claude-code에 두�
   expect(await list("config/claude/*")).toEqual(["config/claude/managed-mcp.json", "config/claude/managed-settings.json"]);
 });
 
-test("managed-settings: 맨 위 키는 설계가 정한 열 개뿐이다", () => {
+test("managed-settings: 맨 위 키는 설계가 정한 열한 개뿐이다", () => {
   expect(keys(settings)).toEqual(
     [
       "allowManagedPermissionRulesOnly",
@@ -30,6 +32,7 @@ test("managed-settings: 맨 위 키는 설계가 정한 열 개뿐이다", () =>
       "permissions",
       "allowedMcpServers",
       "env",
+      "hooks",
       "autoMemoryEnabled",
       "promptSuggestionEnabled",
       "awaySummaryEnabled",
@@ -47,6 +50,19 @@ test("managed-settings: 관리 규칙·훅만 쓰고, 유휴 호출·자동 이�
   expect(settings.awaySummaryEnabled).toBe(false);
   expect(settings.idleCompaction).toBe(false);
   expect(settings.autoContinueAtUsageLimit).toBe(false);
+});
+
+// 훅의 서버는 managed-mcp의 서버, 도구 이름은 연결기의 상수여야 한다. 갈라지면 훅은 막지 않는 오류로 끝나 답 없는 턴이 조용히 지나간다.
+test("managed-settings: 훅은 턴의 시작과 끝을 olive 연결기의 숨은 도구로만 알린다", () => {
+  const hook = (tool: string, input: Record<string, string>) => [{ hooks: [{ type: "mcp_tool", server: SERVER, tool, input: { prompt_id: "${prompt_id}", ...input }, timeout: 10 }] }];
+  expect(keys(settings.hooks)).toEqual([...HOOK_EVENTS].sort());
+  expect(settings.hooks).toEqual({
+    UserPromptSubmit: hook(TURN_START, {}),
+    Stop: hook(TURN_END, { event: "Stop", stop_hook_active: "${stop_hook_active}" }),
+    StopFailure: hook(TURN_END, { event: "StopFailure", error: "${error}" }),
+  });
+  const { allow } = settings.permissions as { allow: string[] };
+  for (const tool of [TURN_START, TURN_END]) expect(allow).not.toContain(`mcp__${SERVER}__${tool}`);
 });
 
 test("managed-settings: env는 자체 업데이터 끄기 하나다(D-48)", () => {

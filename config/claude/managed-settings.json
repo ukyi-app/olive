@@ -46,6 +46,57 @@
   "env": {
     "DISABLE_AUTOUPDATER": "1"
   },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "olive",
+            "tool": "turn_start",
+            "input": {
+              "prompt_id": "${prompt_id}"
+            },
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "olive",
+            "tool": "turn_end",
+            "input": {
+              "event": "Stop",
+              "prompt_id": "${prompt_id}",
+              "stop_hook_active": "${stop_hook_active}"
+            },
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "olive",
+            "tool": "turn_end",
+            "input": {
+              "event": "StopFailure",
+              "prompt_id": "${prompt_id}",
+              "error": "${error}"
+            },
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
   "autoMemoryEnabled": false,
   "promptSuggestionEnabled": false,
   "awaySummaryEnabled": false,
