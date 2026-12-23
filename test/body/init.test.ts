@@ -8,15 +8,17 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
-import { BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CREDENTIAL_ENV, PROXY_ENV, PTY_SIZE } from "../../src/body/config.ts";
+import { BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CREDENTIAL_ENV, NO_RESEND_ERRORS, PROXY_ENV, PTY_SIZE, REPLY_SHORTEN_CHARS, RESEND_ERRORS } from "../../src/body/config.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
 import { type HandOff, offerCredential, type PeerOf, peerOfSocket } from "../../src/session/credential-socket.ts";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "../../src/session/relay-layout.ts";
 import { TOOL_ERRORS, TOOL_NAMES } from "../../src/session/tool-wire.ts";
 import { TOOL_CALL_REFUSALS } from "../../src/supervisor/dispatch/tool-calls.ts";
+import { replyContent } from "../../src/supervisor/frontdoor/reply-candidates.ts";
 import { REPLY_TOOL_REFUSALS, REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
 import { createReplyWiring, type ReplyWiringDeps } from "../../src/supervisor/runtime/reply-tool-wiring.ts";
+import { REPLY_MAX_BYTES } from "../../src/supervisor/scheduler/result-store.ts";
 import { CREDENTIAL_MAX_BYTES } from "../../src/transport/framing.ts";
 import { scratch, sha256, until } from "../executor/support.ts";
 import { readText } from "../files.ts";
@@ -170,18 +172,32 @@ test("본체 init: 제어 uid의 자격 소켓에서 값을 한 번 받고, 중�
   expect(hits(at.root, SECRET)).toBe(0);
 });
 
-test("본체 지시: 답 도구를 부르게 하고, 적힌 오류 이름은 모두 실제로 오는 이름이며, 이미 게시됐을 수 있는 오류를 다시 보내라고 하지 않는다", () => {
-  const named = (text: string) => [...text.matchAll(/`([a-z_]+)`/g)].map((match) => match[1]!);
-  const names = named(BODY_INSTRUCTION);
+test("본체 지시: 다시 보낼 오류와 보내지 않을 오류의 목록이 정한 이름이고, 실은 뒤에도 나는 이름은 다시 보낼 쪽에 없으며, 지시는 그 이름을 한 번씩만 적고 모두 실제로 오는 이름이다(문장의 뜻은 보지 않는다)", () => {
+  // 답 글이 현관에 가기 전의 거절: 제어가 싣기 전(src/session/tools.ts의 forward), 감독이 처리기를 부르기 전(tool-calls.ts), 처리기가 장부에
+  // 적기 전(reply-tool.ts의 인자 검사, reply-candidates.ts의 길이 검사).
+  expect(RESEND_ERRORS).toEqual({
+    same: ["busy", "not_running", "too_many_calls"],
+    shortened: ["too_large"],
+    fixed: ["bad_arguments", "malformed_argument", "unknown_field"],
+  });
+  expect(NO_RESEND_ERRORS).toEqual(["timeout", "supervisor_unavailable", "control_unavailable", "unknown"]);
+  // 실은 뒤에도 나는 이름. 위의 기대값을 고치더라도 다시 보낼 목록에 들어가면 같은 답이 두 번 게시될 수 있다.
+  const resend: readonly string[] = Object.values(RESEND_ERRORS).flat();
+  const afterSend = ["timeout", "supervisor_unavailable", "control_unavailable", "bad_result", "unknown"];
+  expect(resend.filter((name) => afterSend.includes(name))).toEqual([]);
+
+  const names = [...BODY_INSTRUCTION.matchAll(/`([a-z_]+)`/g)].map((match) => match[1]!);
   expect(names).toContain(REQUEST_REPLY);
+  // 목록 밖의 문장이 같은 이름을 다시 적어 다른 행동을 시키지 않는다.
+  expect(names.filter((name) => !TOOL_NAMES.includes(name)).sort()).toEqual([...resend, ...NO_RESEND_ERRORS].sort());
   // "unknown"은 감독이 판단하지 못한 답의 outcome이다(ReplyToolAnswer).
   const real: readonly string[] = [...TOOL_NAMES, "unknown", ...TOOL_ERRORS, ...TOOL_CALL_REFUSALS, ...REPLY_TOOL_REFUSALS];
   expect(names.filter((name) => !real.includes(name))).toEqual([]);
-  // 다시 보내도 되는 오류는 답 글이 현관에 가기 전의 거절뿐이다: 제어가 싣기 전(src/session/tools.ts의 forward), 감독이 처리기를 부르기 전
-  // (tool-calls.ts), 처리기가 장부에 적기 전(reply-tool.ts). timeout·supervisor_unavailable·control_unavailable·bad_result는 실은 뒤에도 난다.
-  const resend = BODY_INSTRUCTION.split("\n").filter((line) => line.includes("더 보낸다"));
-  expect(resend).toHaveLength(1);
-  expect(named(resend[0]!).sort()).toEqual(["bad_arguments", "busy", "malformed_argument", "not_running", "too_large", "too_many_calls"]);
+});
+
+test("본체 지시: 줄이라고 적은 글자 수는 한글로 채워도 감독의 답 글 상한에 든다", () => {
+  expect(BODY_INSTRUCTION).toContain(`${REPLY_SHORTEN_CHARS}자`);
+  expect(replyContent("가".repeat(REPLY_SHORTEN_CHARS))!.length).toBeLessThanOrEqual(REPLY_MAX_BYTES);
 });
 
 test("본체 지시: 아직 이어져 있지 않다고 적은 도구는 모델에게 보이는 도구 가운데 감독의 처리기 표에 없는 것과 같다", async () => {

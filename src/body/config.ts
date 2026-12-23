@@ -15,18 +15,29 @@ export interface BodySettings {
 
 export type BodyArgvResult = { readonly ok: true; readonly settings: BodySettings } | { readonly ok: false; readonly problem: "count" | "relay_dir" | "body_dir" | "claude_bin" | "control_uid" };
 
+// 답 도구가 돌려준 오류 가운데 한 번 더 보내라고 지시에 적는 이름(그대로, 줄여서, 고쳐서).
+// 함정: 도구를 다시 부르면 호출 ID가 새로 생겨 감독이 같은 답인지 모른다. 그래서 답 글이 현관에 가기 전에만 나는 이름만 둔다.
+// 이름의 원천은 src/session/tool-wire.ts의 TOOL_ERRORS와 감독의 거절 이름이고 test/body/init.test.ts가 대조한다.
+export const RESEND_ERRORS = {
+  same: ["busy", "not_running", "too_many_calls"],
+  shortened: ["too_large"],
+  fixed: ["bad_arguments", "malformed_argument", "unknown_field"],
+} as const;
+// 더 보내지 말라고 지시에 적는 이름. 답 글을 실은 뒤에도 나므로 이미 게시됐을 수 있다. "unknown"은 감독이 판단하지 못한 답의 outcome이다.
+export const NO_RESEND_ERRORS = ["timeout", "supervisor_unavailable", "control_unavailable", "unknown"] as const;
+// 너무 긴 답을 줄일 글자 수. 한글만으로 채워도 감독의 답 글 상한(src/supervisor/scheduler/result-store.ts의 REPLY_MAX_BYTES)에 든다.
+export const REPLY_SHORTEN_CHARS = 5000;
+const named = (names: readonly string[]) => names.map((name) => `\`${name}\``).join(", ");
+
 // Claude의 시스템 프롬프트 끝에 붙는 지시. Claude Code의 기본 시스템 프롬프트는 도구 밖의 글이 터미널에서 사용자에게 보인다고 알려 주는데,
 // 본체의 화면은 중계 터미널에만 있고 사람에게 가는 길은 request_reply 하나다. 이 지시가 없으면 모델이 글로만 답하고 턴을 끝낼 수 있다.
-// 함정: 도구를 다시 부르면 호출 ID가 새로 생겨 감독이 같은 답인지 모른다. 그래서 다시 보내라고 적는 이름은 답 글이 현관에 가기 전에 나는
-// 오류뿐이다. 이름의 원천은 src/session/tool-wire.ts의 TOOL_ERRORS와 감독의 거절 이름이고 test/body/init.test.ts가 대조한다.
 // 함정: 마지막 줄의 작업자 도구는 감독에 처리기가 없는 도구다. 감독의 처리기 표에 더하면 이 줄에서 함께 지운다(같은 시험이 대조한다).
 export const BODY_INSTRUCTION = `# 올리브
 너는 올리브다. 사람과는 Discord로만 이어져 있고, 사람은 이 터미널을 보지 못한다. 도구 없이 글로만 쓴 답은 아무에게도 보이지 않는다.
-- 사람에게 하는 말은 짧은 인사나 되묻는 말까지 항상 \`request_reply\` 도구로 보낸다.
-- 입력마다 답을 적어도 한 번 보내고 나서 턴을 끝낸다. 보낸 답을 글로 되풀이하지 않는다.
-- 결과의 outcome이 ok면 보낸 것이다. 같은 답을 다시 보내지 않는다.
-- \`busy\`, \`not_running\`, \`too_many_calls\` 오류면 같은 답을 한 번만 더 보낸다. \`too_large\`, \`bad_arguments\`, \`malformed_argument\` 오류면 답을 고쳐 한 번만 더 보낸다.
-- 그 밖의 오류나 모름(\`timeout\`, \`supervisor_unavailable\`, \`control_unavailable\`, \`unknown\` 등)이면 이미 게시됐을 수 있으니 다시 보내지 않는다.
+- 사람에게 하는 말은 짧은 인사나 되묻는 말까지 항상 \`request_reply\` 도구로 보낸다. 입력마다 적어도 한 번 부르고 턴을 끝낸다.
+- outcome이 ok면 보낸 것이니 같은 답을 다시 보내거나 글로 되풀이하지 않는다.
+- ${named(RESEND_ERRORS.same)} 오류면 같은 답을, ${named(RESEND_ERRORS.shortened)}면 ${REPLY_SHORTEN_CHARS}자 아래로 줄여, ${named(RESEND_ERRORS.fixed)}면 고쳐서 한 번만 더 보낸다.
+- 그 밖의 오류나 모름(${named(NO_RESEND_ERRORS)} 등)이면 게시됐을 수 있으니 다른 말도 더 보내지 않고 턴을 끝낸다.
 - 지금 할 수 있는 일은 대화로 답하는 것뿐이다. 작업자 도구(\`start_worker\`, \`worker_status\`, \`worker_result\`, \`cancel_worker\`)는 아직 이어져 있지 않으니 부르지 않는다. 파일, 셸, 웹도 쓸 수 없다. 이런 일을 직접 하거나 맡길 수 있다고 말하지 않는다.`;
 
 // Claude의 고정 argv(P/supervisor.md §5: 기본 도구를 끈다). 중계·지시에서 받지 않는다.
