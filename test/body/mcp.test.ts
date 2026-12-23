@@ -3,7 +3,7 @@
 // 실제 도구 소켓을 거치는 한 바퀴는 test/session/tools.test.ts다.
 import { expect, spyOn, test } from "bun:test";
 import { generateKeyPairSync, getRandomValues } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMcpServer, MODEL_CALL_META, NUDGE, SUPERVISOR_FAILURES, type SupervisorFailure, TURN_END, TURN_START } from "../../src/body/mcp.ts";
@@ -232,6 +232,44 @@ test("턴 표시: TURN_START 없이 시작한 턴이 답한 뒤 또 입력이 �
   expect(await c.stop("p3")).toEqual(BLOCK);
 });
 
+test("턴 표시: TURN_START 없이 시작한 턴이 되돌려진 뒤 끊겨도 그 되돌림은 다음 턴으로 새지 않는다", async () => {
+  const c = connector();
+  await c.submit("p1");
+  await c.model("request_reply", { text: "답" });
+  expect(await c.stop("p1")).toEqual({});
+  expect(await c.stop("p2")).toEqual(BLOCK);
+  await c.submit("p3");
+  expect(await c.stop("p3")).toEqual(BLOCK);
+});
+
+test("턴 표시: 답한 뒤 StopFailure로 끝난 턴의 답 호출은 이어서 시작한 턴으로 새지 않는다", async () => {
+  const c = connector();
+  await c.submit("p1");
+  await c.model("request_reply", { text: "답" });
+  await c.hook("StopFailure", { prompt_id: "p1", error: "rate_limit" });
+  expect(await c.stop("p2")).toEqual(BLOCK);
+});
+
+test("턴 표시: 턴 도중에 다시 뜬 연결기는 그 턴을 되돌리지 않고 답 호출 0번과 다른 기록을 남기며, 다음 턴부터 되돌린다", async () => {
+  const known = connector();
+  await known.submit("p0");
+  await known.stop("p0", true);
+  // 앞 연결기가 받은 답 호출을 모르는 새 연결기. 다음 턴은 새 입력으로도, 줄 서 있던 입력(TURN_START 없음)으로도 시작한다.
+  for (const queued of [false, true]) {
+    const c = connector();
+    expect(await c.stop("p1")).toEqual({});
+    expect(c.logs).toHaveLength(1);
+    expect(c.logs[0]).toContain("모름");
+    expect(known.logs[0]).not.toContain("모름");
+    if (!queued) await c.submit("p2");
+    expect(await c.stop("p2")).toEqual(BLOCK);
+  }
+  const failed = connector();
+  await failed.hook("StopFailure", { prompt_id: "p1", error: "rate_limit" });
+  expect(failed.logs[0]).toContain("모름");
+  expect(await failed.stop("p2")).toEqual(BLOCK);
+});
+
 test("턴 표시: 모델은 훅 도구를 보지 못하고, 이름을 대고 불러도 거절되며 표시가 바뀌지 않는다", async () => {
   const c = connector();
   const listed = (await c.send("tools/list", {})).result as unknown as { tools: { name: string }[] };
@@ -291,3 +329,32 @@ test("기록: podLog는 준 자리에 덧붙이고, 쓰지 못하면 파일을 �
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// 멈추는 결함은 동기 쓰기라 이 프로세스에서 부르면 시험의 제한 시간도 듣지 않는다. 그래서 자식에서 부르고 자식의 제한 시간으로 가른다.
+test("기록: podLog는 아무도 읽지 않아 가득 찬 파이프에서 멈추지 않고 자기 표준 오류에 쓰며, 자리가 나면 다시 파이프에 쓴다", () => {
+  const dir = mkdtempSync(join(tmpdir(), "olive-pod-log-pipe-"));
+  const path = join(dir, "pipe");
+  expect(Bun.spawnSync(["mkfifo", path]).exitCode).toBe(0);
+  const pipe = openSync(path, constants.O_RDWR | constants.O_NONBLOCK);
+  const log = (line: string) => {
+    const script = `import { podLog } from ${JSON.stringify(join(import.meta.dir, "../../src/main/body-mcp.ts"))}; podLog(${JSON.stringify(line)}, ${JSON.stringify(path)});`;
+    const child = Bun.spawnSync([process.execPath, "-e", script], { env: { PATH: process.env.PATH ?? "" }, timeout: 10_000 });
+    return { exitCode: child.exitCode, stderr: child.stderr.toString() };
+  };
+  const chunk = new Uint8Array(4096);
+  try {
+    let filled = 0;
+    const fill = () => {
+      for (;;) filled += writeSync(pipe, chunk);
+    };
+    expect(fill).toThrow(expect.objectContaining({ code: "EAGAIN" }));
+    expect(filled).toBeGreaterThan(0);
+    expect(log("하나")).toEqual({ exitCode: 0, stderr: "olive body-mcp: 하나\n" });
+    for (let left = filled; left > 0; ) left -= readSync(pipe, chunk);
+    expect(log("둘")).toEqual({ exitCode: 0, stderr: "" });
+    expect(new TextDecoder().decode(chunk.subarray(0, readSync(pipe, chunk)))).toBe("olive body-mcp: 둘\n");
+  } finally {
+    closeSync(pipe);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
