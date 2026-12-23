@@ -69,12 +69,14 @@ test("managed-settings: env는 자체 업데이터 끄기 하나다(D-48)", () =
   expect(settings.env).toEqual({ DISABLE_AUTOUPDATER: "1" });
 });
 
-test("managed-settings: permissions는 허용·거부·묻지 않고 거절·bypass 막기 넷이다", () => {
+test("managed-settings: permissions는 허용·거부·묻지 않고 거절·bypass 막기·auto mode 막기 다섯이다", () => {
   const permissions = settings.permissions as Record<string, unknown>;
-  expect(keys(permissions)).toEqual(["allow", "deny", "denyInsteadOfPrompting", "disableBypassPermissionsMode"]);
+  expect(keys(permissions)).toEqual(["allow", "deny", "denyInsteadOfPrompting", "disableAutoMode", "disableBypassPermissionsMode"]);
   expect(permissions.denyInsteadOfPrompting).toBe(true);
   // 값은 불리언이 아니라 문자열 "disable"이다(supervisor.md §5.1).
   expect(permissions.disableBypassPermissionsMode).toBe("disable");
+  // auto mode는 턴 뒤에 선택 화면을 띄울 수 있고, 그때도 hc 상태는 done이라 다음 입력의 글과 Enter가 그 화면의 선택이 된다.
+  expect(permissions.disableAutoMode).toBe("disable");
 });
 
 // 허용 목록은 감독에 처리기가 있는 도구 이름에서 만든다. 도구를 더하거나 빼면 이 시험이 관리 설정을 함께 고치게 한다.

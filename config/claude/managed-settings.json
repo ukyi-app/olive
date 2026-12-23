@@ -36,7 +36,8 @@
       "ShareOnboardingGuide"
     ],
     "denyInsteadOfPrompting": true,
-    "disableBypassPermissionsMode": "disable"
+    "disableBypassPermissionsMode": "disable",
+    "disableAutoMode": "disable"
   },
   "allowedMcpServers": [
     {

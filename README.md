@@ -94,6 +94,7 @@ podman build -f images/body/Containerfile .
   - `permissions.allow`: 감독에 처리기가 있는 olive 도구의 정확한 이름(`mcp__olive__request_reply`와 작업자 도구 넷). 시험이 `REQUEST_REPLY`·`TOOL_NAMES`에서 만든 목록과 견준다. `denyInsteadOfPrompting` true라 목록 밖 호출은 묻지 않고 거절된다.
   - `permissions.deny`: 내장 실행·파일·웹·하위 에이전트 도구(§5.2). 본체 PID 1은 Claude를 `--tools ""`로 띄워 기본 도구를 따로 끈다(§5.2).
   - `permissions.disableBypassPermissionsMode`: 문자열 `"disable"`.
+  - `permissions.disableAutoMode`: 문자열 `"disable"`. 끄지 않으면 터미널의 기본 모드가 auto라서, 목록 밖 호출이 거절되지 않고 분류 모델로 가고 턴 뒤에 선택 화면("Teach auto mode about your environment?")이 뜰 수 있다. 그때도 hc 상태는 `done`이라 다음 입력의 글과 Enter가 그 화면의 선택이 된다.
   - `allowedMcpServers`: `olive` 하나.
   - `env`: `DISABLE_AUTOUPDATER=1` 하나(D-48. 판은 세션 파드 차트 값에 고정하고 자체 업데이터는 끈다).
   - 끄는 것: `autoMemoryEnabled`(spec §9.2), `promptSuggestionEnabled`·`awaySummaryEnabled`·`idleCompaction`·`autoContinueAtUsageLimit`(B-09). 같은 기능을 켜는 환경변수(`CLAUDE_CODE_ENABLE_AWAY_SUMMARY` 등)는 설정을 이기므로, 본체 PID 1이 Claude에 넘기는 환경 허용 목록에 넣지 않아야 한다(§5.1).
