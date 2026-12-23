@@ -315,9 +315,12 @@ export class SessionStore {
 
   // 지속 전이의 한 자리. change가 새 기록과 새 사건을 정하고, 사건은 순번을 받아 같은 파일에 함께 적힌다.
   // 계약에 맞지 않는 사건이 있으면 아무것도 적지 않고 false다. 파일에 적었을 때만 메모리를 바꾼다.
-  commit(change: (doc: SessionDoc) => { doc: SessionDoc; events?: readonly NewSessionEvent[] }): Promise<boolean> {
+  // change가 "unchanged"를 돌려주면 파일을 쓰지 않고 true다(저장 실패가 아니다). 그렇게 정한 이유는 change를 넘긴 쪽이 안다.
+  commit(change: (doc: SessionDoc) => { doc: SessionDoc; events?: readonly NewSessionEvent[] } | "unchanged"): Promise<boolean> {
     return this.serial(async () => {
-      const { doc, events = [] } = change(structuredClone(this.doc));
+      const changed = change(structuredClone(this.doc));
+      if (changed === "unchanged") return true;
+      const { doc, events = [] } = changed;
       if (!events.every(checkEvent)) return false;
       let seq = this.doc.outbox.reduce((max, event) => Math.max(max, event.seq), 0);
       const next: SessionDoc = { ...doc, outbox: [...doc.outbox, ...events.map((event) => ({ ...structuredClone(event), seq: ++seq, acked: false }))] };

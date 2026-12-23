@@ -150,6 +150,7 @@ async function bootUntilTls(options: { readonly accepted: boolean; readonly body
       throw new Error("tls_stop_here");
     },
     wallNow: Date.now,
+    monoNow: () => performance.now(),
     setTimer: () => () => {},
     random: () => 0,
     log: (line) => logs.push(line),

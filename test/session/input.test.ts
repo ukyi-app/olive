@@ -167,6 +167,7 @@ async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: str
     openStore: async (dir, now) => (store = await SessionStore.open(dir, { now })),
     createTlsClient,
     wallNow: Date.now,
+    monoNow: () => performance.now(),
     setTimer: (ms, fire) => {
       if (timerFault.set(ms)) throw new Error("주입한 타이머 걸기 실패");
       const timer: Timer = { ms, fire, done: false, elapsed: 0 };
@@ -833,7 +834,8 @@ test("세션 입력(실제 본체 포트): 보내기 상한은 기록 저장 뒤
   store.commit = (change) => {
     let claims = false;
     try {
-      claims = armed && change({ inputs: [] } as unknown as Parameters<typeof change>[0]).doc.inputs.length === 1;
+      const next = armed ? change({ inputs: [] } as unknown as Parameters<typeof change>[0]) : "unchanged";
+      claims = next !== "unchanged" && next.doc.inputs.length === 1;
     } catch {
       claims = false;
     }

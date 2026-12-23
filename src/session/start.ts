@@ -174,6 +174,13 @@ export class SessionStarter {
     return this.work;
   }
 
+  // 접수부터 본체가 뜨기까지의 처리가 진행 중인가. 그동안 연결이 끊기면 그 실행이 깨질 수 있다: 자격을 기다리는 중이면 credential_closed로
+  // 끝난다. 값을 받아 본체를 띄우는 중이면 우편함이 내준 배열은 0으로 채우지만 본체가 이미 받은 값은 거두지 않으므로 본체의 결과를 따른다
+  // (떴으면 시작 영수증, 못 떴으면 깨짐 보고). 시작된 뒤의 실행은 연결을 넘어 이어지므로 들지 않는다.
+  starting(): boolean {
+    return this.active !== undefined;
+  }
+
   // 정지·멈춤: 기다리던 자격·본체를 끊는다. 받아 둔 값은 우편함과 끝의 finally가 0으로 채운다.
   abort(): void {
     this.halted = true;
@@ -223,13 +230,20 @@ export class SessionStarter {
       started_receipt_id: null,
       broken_report_id: null,
     };
-    const saved = await store.commit((doc) => ({
-      doc: { ...doc, runs: [...doc.runs, { run_id: runId, run_generation: header.run_generation, stops: [], takeover_receipt_id: null, start }] },
-      events: [event],
-    }));
-    if (!saved) {
+    // 함정: 앞서 줄에 선 정지가 위의 대조 뒤에 적힐 수 있다. 쓰는 차례가 온 때의 기록으로 다시 본다: 그 실행의 행이 이미 있으면 두 행이 되어
+    // 다음 기동이 저장소를 store_corrupt로 거절하고, 지금 세대에 정지가 적혔으면 띄우지 않을 시작에 접수 영수증을 내게 된다.
+    let late: StartRefusal | null = null;
+    const saved = await store.commit((doc) => {
+      late = this.stopRecorded(doc.runs, runId);
+      if (late !== null) return "unchanged";
+      return {
+        doc: { ...doc, runs: [...doc.runs, { run_id: runId, run_generation: header.run_generation, stops: [], takeover_receipt_id: null, start }] },
+        events: [event],
+      };
+    });
+    if (!saved || late !== null) {
       this.active = undefined;
-      return this.refuse("unsaved", header);
+      return this.refuse(late ?? "unsaved", header);
     }
     active.accepted = true;
     const written = store.event(receiptId);
@@ -246,8 +260,8 @@ export class SessionStarter {
   private refusal(body: Bodies["session_start"], known: SessionRun | undefined, epoch: number): StartRefusal | null {
     const { store, markerDigest } = this.options;
     if (known?.start != null) return "run_known";
-    if (known !== undefined) return "stop_recorded";
-    if (store.runs().some((run) => run.stops.some((stop) => stop.marker_digest === markerDigest))) return "stopping";
+    const recorded = this.stopRecorded(store.runs(), body.run_id);
+    if (recorded !== null) return recorded;
     if (this.active !== undefined || this.held().length > 0) return "busy";
     if (body.generation_marker_digest !== markerDigest) return "marker_mismatch";
     const check = store.event(body.rule_check_id);
@@ -261,6 +275,12 @@ export class SessionStarter {
     if (body.profile_revision !== this.options.profileRevision || body.policy_revision !== this.options.policyRevision) return "revision_mismatch";
     if (this.options.epoch() !== epoch) return "connection_changed";
     return null;
+  }
+
+  // 시작을 접수하지 않은 실행의 행이 있으면(정지를 받은 실행) stop_recorded, 다른 실행이라도 지금 세대에 정지가 적혔으면 stopping이다.
+  private stopRecorded(runs: readonly SessionRun[], runId: string): "stop_recorded" | "stopping" | null {
+    if (runs.some((run) => run.run_id === runId)) return "stop_recorded";
+    return runs.some((run) => run.stops.some((stop) => stop.marker_digest === this.options.markerDigest)) ? "stopping" : null;
   }
 
   private refuse(refusal: StartRefusal, header: Header): void {

@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { checkValue, type ToolCall, type ToolResult, VALUE_MAX_BYTES, valueDigestOf, type ValueMeta, valueMetaOf } from "../contract/session-io/index.ts";
 import type { DecodedValue } from "../transport/framing.ts";
 import type { SessionStore } from "./store.ts";
+import { quietLog } from "./quiet-log.ts";
 import { TOOL_NAMES, type ToolError, type ToolReply } from "./tool-wire.ts";
 
 // 감독의 답을 기다리는 상한. 감독이 답하지 않는 호출(메타 시한 안에 값 틀이 오지 않음 등)은 이 한도가 모델이 기다리는 시간의 끝이다.
@@ -55,13 +56,22 @@ const isObject = (value: unknown) => typeof value === "object" && value !== null
 export class SessionTools {
   private readonly pending = new Map<string, Pending>();
   private stopped = false;
+  // 던져도 호출의 끝(대기 항목 지우기와 답)을 막지 않는다.
+  private readonly log: (line: string) => void;
 
-  constructor(private readonly options: SessionToolsOptions) {}
+  constructor(private readonly options: SessionToolsOptions) {
+    this.log = quietLog(options.log);
+  }
 
   // 실행기가 멈춘다: 기다리는 호출은 stopping으로 끝내고 새 호출을 받지 않는다.
   stop(): void {
     this.stopped = true;
     for (const pending of [...this.pending.values()]) pending.settle(fail("stopping"));
+  }
+
+  // 감독의 답을 기다리는 호출이 있는가. 그동안 연결이 끊기면 그 호출은 supervisor_unavailable로 끝난다(disconnected).
+  busy(): boolean {
+    return this.pending.size > 0;
   }
 
   // 감독 연결이 바뀌었다(소켓의 closed). 다른 연결로 보낸 호출은 그 답을 받을 수 없다.
@@ -79,7 +89,7 @@ export class SessionTools {
   }
 
   private forward(name: string, args: Uint8Array, signal: AbortSignal): Promise<ToolReply> | ToolReply {
-    const { store, markerDigest, log } = this.options;
+    const { store, markerDigest } = this.options;
     if (this.stopped) return fail("stopping");
     if (!TOOL_NAMES.includes(name)) return fail("unknown_tool");
     if (args.length > VALUE_MAX_BYTES) return fail("too_large");
@@ -110,17 +120,28 @@ export class SessionTools {
         settle: (reply) => {
           if (this.pending.get(callId) !== pending) return;
           this.pending.delete(callId);
-          cancel();
           signal.removeEventListener("abort", onAbort);
-          log(`도구 호출 ${callId}(${name}): ${reply.kind === "result" ? "답을 받았다" : reply.code}`);
+          try {
+            cancel();
+          } catch {
+            this.log(`도구 호출 ${callId}(${name}): 기다림 상한을 풀지 못했다`);
+          }
+          this.log(`도구 호출 ${callId}(${name}): ${reply.kind === "result" ? "답을 받았다" : reply.code}`);
           resolve(reply);
         },
       };
       this.pending.set(callId, pending);
-      cancel = this.options.setTimer(TOOL_WAIT_MS, () => pending.settle(fail("timeout")));
-      if (signal.aborted) return onAbort();
-      signal.addEventListener("abort", onAbort, { once: true });
-      if (!this.options.transmit(epoch, body, run.run_generation, args)) pending.settle(fail("supervisor_unavailable"));
+      // 함정: 항목이 남으면 busy가 거짓으로 돌아오지 않아 미리 다시 붙기를 막고 TOOL_CALLS_MAX의 자리를 차지한다. 상한을 걸지 못했거나
+      // 싣다가 던진 호출도 같은 정리로 끝낸다(상한 없이 기다리지 않는다).
+      try {
+        cancel = this.options.setTimer(TOOL_WAIT_MS, () => pending.settle(fail("timeout")));
+        if (signal.aborted) return onAbort();
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (!this.options.transmit(epoch, body, run.run_generation, args)) pending.settle(fail("supervisor_unavailable"));
+      } catch {
+        this.log(`도구 호출 ${callId}(${name}): 상한을 걸거나 싣다가 던졌다`);
+        pending.settle(fail("supervisor_unavailable"));
+      }
     });
   }
 
@@ -128,7 +149,7 @@ export class SessionTools {
   result(body: ToolResult, epoch: number): void {
     const pending = this.pending.get(body.call_id);
     if (pending === undefined || pending.epoch !== epoch || pending.runId !== body.run_id || pending.meta !== null) {
-      this.options.log(`기다리지 않는 tool_result를 버린다(${body.call_id})`);
+      this.log(`기다리지 않는 tool_result를 버린다(${body.call_id})`);
       return;
     }
     pending.meta = valueMetaOf("tool_result", body);

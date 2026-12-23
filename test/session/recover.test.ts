@@ -156,6 +156,7 @@ test("다시 뜬 제어: 보고를 적지 못하면 recover는 null이고, 조�
       throw new Error("tls_stop_here");
     },
     wallNow: Date.now,
+    monoNow: () => performance.now(),
     setTimer: () => () => {},
     random: () => 0,
     log: () => {},

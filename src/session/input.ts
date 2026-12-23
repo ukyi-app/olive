@@ -88,6 +88,8 @@ export class SessionInputs {
   private readonly pending = new Map<string, Pending>();
   private readonly withdrawn = new Set<string>();
   private work: Promise<void> = Promise.resolve();
+  // 줄에 서 있거나 돌고 있는 넣기의 수.
+  private queued = 0;
   private inserting: AbortController | null = null;
   private stopped = false;
   // 판정 뒤에 남기는 진단 로그. 던져도 영수증·기록 삭제와 넣기 줄을 멈추지 않는다.
@@ -100,6 +102,11 @@ export class SessionInputs {
   // 줄에 선 넣기가 모두 끝나면 풀린다. 시험이 기다린다.
   settled(): Promise<void> {
     return this.work;
+  }
+
+  // 값 틀을 기다리거나 영수증을 아직 내지 않은 입력이 있는가. 그동안 연결이 끊기면 그 입력은 넣지 않고 busy로 끝나거나 값을 잃는다.
+  busy(): boolean {
+    return this.pending.size > 0 || this.queued > 0;
   }
 
   // 실행기가 멈춘다: 기다리는 값과 진행 중인 넣기를 끊는다.
@@ -184,7 +191,13 @@ export class SessionInputs {
   }
 
   private enqueue(step: () => Promise<void>): void {
-    this.work = this.work.then(step).catch(() => this.log("세션 입력 처리가 던졌다"));
+    this.queued++;
+    this.work = this.work
+      .then(step)
+      .catch(() => this.log("세션 입력 처리가 던졌다"))
+      .finally(() => {
+        this.queued--;
+      });
   }
 
   // 넣기 직전 다시 보기(계약 "구현이 지킬 것"). null이면 넣어도 된다.

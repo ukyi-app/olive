@@ -153,6 +153,7 @@ async function boot() {
     openStore: (d, now) => SessionStore.open(d, { now }),
     createTlsClient,
     wallNow: Date.now,
+    monoNow: () => performance.now(),
     setTimer: (ms, fire) => {
       const timer: Timer = { ms, fire, done: false };
       timers.push(timer);
@@ -389,10 +390,12 @@ test("도구 호출: 감독이 답하지 않으면 TOOL_WAIT_MS 뒤 timeout, 끊
   const c = connector(r.relayDir);
   await c.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
   // 기다림 한도: 그 호출의 타이머가 TOOL_WAIT_MS로 걸리고, 지나면 timeout이다.
+  // 함정: 소켓의 미리 다시 붙기도 같은 ms로 기다린다(RENEW_RECHECK_MS). 호출 뒤에 걸린 것만 본다.
+  const from = r.timers.length;
   const first = call(c, "worker_status", { ref: randomUUID() });
   const sent = await toolCall(r, runId);
   expect(sent.body.input_job_id).toBeNull();
-  const timer = r.timers.find((t) => t.ms === TOOL_WAIT_MS && !t.done)!;
+  const timer = r.timers.slice(from).find((t) => t.ms === TOOL_WAIT_MS && !t.done)!;
   expect(timer).toBeDefined();
   timer.fire();
   expect(errorOf(await first)).toBe("timeout");

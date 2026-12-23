@@ -7,7 +7,8 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type * as tls from "node:tls";
-import { type Envelope, SESSION_STOP_REASONS, verifyEnvelope } from "../../src/contract/v1/index.ts";
+import { type Envelope, SESSION_STOP_REASONS, type Verified, verifyEnvelope } from "../../src/contract/v1/index.ts";
+import { type StoreError, writeDurable } from "../../src/executor/store.ts";
 import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
 import { RECONNECT } from "../../src/main/executor.ts";
 import { type SessionSettings, sessionSettingsFromEnv } from "../../src/session/config.ts";
@@ -20,7 +21,7 @@ import { startTlsServer, type TlsServer } from "../../src/supervisor/transport/t
 import { createFrameDecoder, encodeCredentialFrame, encodeFrame } from "../../src/transport/framing.ts";
 import { createTlsClient } from "../../src/transport/tls-client.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
-import { Clock, fromSupervisor, POD_UID, scratch, sha256, supervisorKeys, until } from "../executor/support.ts";
+import { Clock, fromSupervisor, gate, pause, POD_UID, scratch, sha256, supervisorKeys, until } from "../executor/support.ts";
 import type { BodyBreak } from "../../src/session/watch.ts";
 import { fakeHcFiles, installFakes, spawnFakeBody, startOf } from "./fake-body.ts";
 
@@ -113,7 +114,7 @@ function fakeBody(answer: "started" | "failed" | "hang" = "started") {
   return { port, launches };
 }
 
-async function boot(body: BodyPort | undefined = fakeBody().port) {
+async function boot(body: BodyPort | undefined = fakeBody().port, writeFile: typeof writeDurable = writeDurable) {
   const p = await prepared();
   const supervisorLeaf = pki.supervisor();
   const peers: Peer[] = [];
@@ -143,9 +144,10 @@ async function boot(body: BodyPort | undefined = fakeBody().port) {
       if (text === undefined) throw new Error("ENOENT");
       return text;
     },
-    openStore: async (dir, now) => (store = await SessionStore.open(dir, { now })),
+    openStore: async (dir, now) => (store = await SessionStore.open(dir, { now, io: { writeDurable: writeFile } })),
     createTlsClient,
     wallNow: Date.now,
+    monoNow: () => performance.now(),
     setTimer: (ms, fire) => {
       const timer: Timer = { ms, fire, done: false };
       timers.push(timer);
@@ -341,6 +343,87 @@ test("session_start: 정지가 적힌 실행과 정지를 받은 세대의 시�
   await Bun.sleep(100);
   expect(after(peer, "receipt_accepted")).toHaveLength(0);
   expect(body.launches).toHaveLength(0);
+});
+
+// 두 처리의 겹침: 둘째가 저장소를 볼 때 첫째의 쓰기는 아직 끝나지 않았다. 행을 더할지는 쓰는 차례가 온 때의 기록으로 정해야 한다:
+// 앞서 본 기록으로 정하면 같은 실행 ID가 두 행이 되고, 다음 기동이 그 저장소를 store_corrupt로 거절한다.
+// 돌려준 writes()는 첫째 처리부터 센 session.json 쓰기 수다.
+async function overlap(order: readonly ["start" | "stop" | "stop_other", "start" | "stop"], stopRunGeneration = 4) {
+  const held = gate();
+  const write = { armed: false, entered: false, count: 0 };
+  const r = await boot(fakeBody().port, async (path, data) => {
+    if (path.endsWith("/session.json")) {
+      write.count++;
+      if (write.armed) {
+        write.armed = false;
+        write.entered = true;
+        await held.wait;
+      }
+    }
+    return writeDurable(path, data);
+  });
+  const ids = { run: randomUUID(), other: randomUUID() };
+  const { peer } = r.running;
+  const epoch = r.running.link.epoch()!;
+  const stop = (runId: string) => fromSupervisor(r.clock, r.name, "session_stop", { run_id: runId, reason: "session_broken" }, { stop_generation: 0, run_generation: stopRunGeneration });
+  const envelopes = {
+    start: () => fromSupervisor(r.clock, r.name, "session_start", startBody(r, ids.run) as never, { stop_generation: 0, run_generation: 4 }),
+    stop: () => stop(ids.run),
+    stop_other: () => stop(ids.other),
+  };
+  const handle = (kind: keyof typeof envelopes) => {
+    const { header, body } = envelopes[kind]();
+    return peer.handle({ action: header.action, header, body, adoptedStopGeneration: null } as unknown as Verified, epoch);
+  };
+  write.count = 0;
+  write.armed = true;
+  const first = handle(order[0]);
+  await until(() => write.entered);
+  const second = handle(order[1]);
+  // 둘째 처리가 저장소를 보고 쓰기 줄에 서기까지는 마이크로태스크뿐이다.
+  await pause();
+  held.open();
+  await Promise.all([first, second]);
+  return { r, ids, stop, writes: () => write.count };
+}
+// 저장된 접수 영수증이 답한 지시(낸 차례).
+const acceptedInstructions = (store: SessionStore) => store.outboxAll().flatMap((event) => (event.action === "receipt_accepted" ? [event.body.instruction] : []));
+
+test.each([
+  ["시작을 적는 중에 같은 실행의 정지", ["start", "stop"], [["run", true, 1]], [], ["session_start", "session_stop"]],
+  ["정지를 적는 중에 같은 실행의 시작", ["stop", "start"], [["run", false, 1]], ["stop_recorded"], ["session_stop"]],
+  ["다른 실행의 정지를 적는 중에 시작", ["stop_other", "start"], [["other", false, 1]], ["stopping"], ["session_stop"]],
+] as const)("저장의 겹침(%s): 실행마다 한 행이고 정지가 먼저 적힌 시작은 쓰기도 영수증도 없이 접수하지 않으며, 94로 끝난 저장소가 다시 열린다", async (_, order, rows, refusals, receipts) => {
+  const { r, ids, writes } = await overlap(order);
+  expect(await r.running.done).toBe(94);
+  expect(r.logs.flatMap((line) => /^session_start를 접수하지 않는다\((\w+),/.exec(line)?.[1] ?? [])).toEqual([...refusals]);
+  const reopened = await SessionStore.open(r.dir).then(
+    (store) => ({ rows: store.runs().map((run) => [run.run_id, run.start !== null, run.stops.length]), receipts: acceptedInstructions(store) }),
+    (error: StoreError) => error.code,
+  );
+  expect(reopened).toEqual({ rows: rows.map(([id, started, stops]) => [ids[id], started, stops]), receipts: [...receipts] });
+  // 접수한 지시마다 한 번만 쓴다.
+  expect(writes()).toBe(receipts.length);
+});
+
+// 정지를 검증할 때 행이 없으면 그 봉투의 세대로 통과한다. 쓰는 차례에 다른 세대의 행이 있으면 계약의 run_generation_mismatch와 같은 거절이다.
+test("저장의 겹침(실행 세대 4의 시작을 적는 중에 세대 5의 정지): 쓰기·영수증·재시작 없이 거절하고 연결과 시작은 그대로다", async () => {
+  const { r, ids, stop, writes } = await overlap(["start", "stop"], 5);
+  await until(() => after(r.peers[0]!, "receipt_accepted").length > 0);
+  // 재시작을 불렀다면 이 사이에 끝내기가 시작된다.
+  await pause();
+  const reopened = await SessionStore.open(r.dir);
+  expect(reopened.runs().map((run) => [run.run_id, run.run_generation, run.start !== null, run.stops.length])).toEqual([[ids.run, 4, true, 0]]);
+  expect(acceptedInstructions(reopened)).toEqual(["session_start"]);
+  expect(after(r.peers[0]!, "receipt_accepted").map((e) => (e.body as { instruction: string }).instruction)).toEqual(["session_start"]);
+  expect(writes()).toBe(1);
+  expect(r.logs.filter((line) => line.startsWith("session_stop을 접수하지 않는다(")).map((line) => line.split("(")[1]!.split(",")[0])).toEqual(["run_generation_mismatch"]);
+  expect(r.logs.filter((line) => line.startsWith("세션 실행기를 멈춘다"))).toEqual([]);
+  expect(r.running.link.live()).toBe(true);
+  // 행이 적힌 뒤에 온 같은 정지는 계약 검증이 같은 사유로 거절한다.
+  const again = stop(ids.run);
+  r.running.peer.expect(again);
+  expect(await verifyEnvelope(again, r.running.peer.verifyContext(null))).toMatchObject({ ok: false, reason: "run_generation_mismatch" });
 });
 
 test("자격: 접수 전에 온 값, 다른 실행·다른 지문의 값은 0으로 채워 버리고 넘기지 않는다. 기다림 상한이 오면 report_session_broken(main_exited)을 내고 끝나지 않는다", async () => {
