@@ -150,6 +150,14 @@ async function nextQuestionEnds(sup: Supervisor) {
   expect(await said(sup, next.jobId)).toContain("관찰: 파드 하나가 다시 떴다");
 }
 
+// 세션 파드를 끝내고 새 파드를 띄운다. 새 세션의 시작 지시가 나갈 때까지 기다린다.
+async function replaceSession(s: Awaited<ReturnType<typeof scene>>) {
+  for (const { proc } of s.containers) proc.kill("SIGTERM");
+  await Promise.all(s.containers.map(({ proc }) => proc.exited));
+  sessionPod({ ...s.w, podUid: crypto.randomUUID() }, s.port);
+  await until(() => beats(s.sup, "sent").length === 2, "새 세션의 session_start", 25_000);
+}
+
 test("질문 하나: 시작을 알리는 답이 먼저 나가고, 진단 프로세스가 받은 질문의 메모가 같은 턴의 답으로 나간다. 질문과 메모는 기록에 없다", async () => {
   const s = await scene();
   const brief = "정상 어제 밤 파드가 왜 다시 떴는지 찾는다";
@@ -240,10 +248,7 @@ test("진단이 도는 동안 세션이 바뀜: 새 세션에서 대화와 진�
   const s = await scene({ settings: { assignDeadlineMs: 15_000 } });
   const input = await s.sup.front.submit([ask("멈춤 질문"), RUNNING, RESULT]);
   await until(() => s.worker!.cleaner.children.size === 1 && existsSync(s.worker!.question()), "도는 진단 프로세스");
-  for (const { proc } of s.containers) proc.kill("SIGTERM");
-  await Promise.all(s.containers.map(({ proc }) => proc.exited));
-  sessionPod({ ...s.w, podUid: crypto.randomUUID() }, s.port);
-  await until(() => beats(s.sup, "sent").length === 2, "새 세션의 session_start", 25_000);
+  await replaceSession(s);
   await nextQuestionEnds(s.sup);
   expect(arrivals(s.w, input.bytes)).toBe(1);
 }, 90_000);
@@ -256,16 +261,19 @@ test("붙어 있는 진단 실행기의 정책이 모두 다르면 접수 전에
   expect(waiting(s.sup)).toEqual([]);
 }, 60_000);
 
-test("새 부탁이 input_closed로 거절되면: 까닭과 다시 부탁할 때를 알리는 답이 관리자에게 그대로 나가고, 부탁은 다시 가지 않는다", async () => {
+test("같은 대화의 앞말을 잊으면 새 부탁이 input_closed로 거절된다: 까닭과 다시 부탁할 때를 알리는 답은 나가고 부탁은 다시 가지 않으며, 세션이 바뀌면 다시 맡길 수 있다", async () => {
   const s = await scene();
-  // 답은 열린 입력으로 나가고 질문만 닫힌 갈래다. 작업자 도구가 입력의 원문 수명을 읽는 자리만 닫힌 답으로 바꾼다.
-  s.sup.ledger.inputSource = () => ({ known: true, value: { expiresAt: Date.now() + 60_000, ended: true } });
+  const before = await s.sup.front.submit([["request_reply", { text: "앞말의 답" }]]);
+  expect(await said(s.sup, before.jobId)).toBe("앞말의 답");
+  expect(await s.sup.front.statusOf({ job_id: crypto.randomUUID(), source_ref: `originals/${before.jobId}` }, "source_forgotten")).toMatchObject({ state: "confirmed" });
   const notice = `이 대화에 지운 입력이 있어 새 진단을 맡길 수 없어요. 다음 새벽 ${ASK_AGAIN_FROM.hour}시 ${ASK_AGAIN_FROM.minute}분쯤부터 다시 부탁할 수 있어요.`;
   const input = await s.sup.front.submit([ask("정상 질문"), ["request_reply", { text: notice }]]);
   expect(await said(s.sup, input.jobId)).toBe(notice);
   expect(answers(s.w, "start_worker")).toEqual([{ outcome: "refused", tool: "start_worker", reason: "input_closed", field: null }]);
   expect([waiting(s.sup), runs(s.sup), s.worker!.launcher.spawned]).toEqual([[], [], 0]);
-}, 60_000);
+  await replaceSession(s);
+  await nextQuestionEnds(s.sup);
+}, 90_000);
 
 test("붙어 있는 진단 실행기가 없으면 받되 none_attached를 싣고, 거둔 뒤 결과 없음으로 답한다", async () => {
   const s = await scene({ worker: "absent" });

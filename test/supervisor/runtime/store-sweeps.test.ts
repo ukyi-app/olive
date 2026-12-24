@@ -8,7 +8,7 @@ import { CLOCK_LEAP_MAX_MS, CLOCK_SETTLE_MS, createStoreSweeps, ORPHAN_GRACE_MS,
 import type { ClockReading } from "../../../src/supervisor/runtime/shared-clock.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { type ResultBackend, storeBrief, storeReply, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
-import { digest, id, must, NOW, open, ready, tempDir, tempPath } from "../../ledger/helpers.ts";
+import { beginSession, digest, from, id, must, NOW, open, ready, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
 
 const HOUR = 3_600_000;
 const NAMES = ["briefs", "results", "orphans", "replies"];
@@ -198,6 +198,60 @@ function living(w: ReturnType<typeof world>) {
   storeBrief(w.backend, { owner, retryKey: "start_worker:y", body, now: NOW, expiresAt });
   storeResult(w.backend, { runId: id(), owner, digest: sha(body), body, now: NOW });
 }
+
+// 만료까지 100시간 남은 입력이 지금 세션에서 부탁해 실행기에 배정된 진단(시작 전)과, 그 질문의 자리.
+function assignedDiagnosis(w: ReturnType<typeof world>, prepare: () => void = () => {}) {
+  const owner = id();
+  must(w.ledger.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest(owner), stopGeneration: 0, source: "admin", sourceRef: { ref: `source-store/${id()}`, digest: digest("source"), expiresAt: NOW + 100 * HOUR }, now: NOW }));
+  const { sessionId } = beginSession(w.ledger);
+  must(w.ledger.setProcessedSeq({ sessionId, processedSeq: 1 }));
+  const body = bytes("왜 다시 떴는지 찾는다");
+  const dedupeKey = `start_worker:${owner}:diagnose`;
+  const brief = storeBrief(w.backend, { owner, retryKey: dedupeKey, body, now: NOW, expiresAt: NOW + 100 * HOUR }) as { ref: string };
+  const { ref } = must(w.ledger.recordToolRequest({ ref: id(), owner, dedupeKey, role: "diagnosis", purpose: "diagnose", sourceRef: brief.ref, inputDigest: sha(body), sessionId, callId: id(), now: NOW })).request;
+  prepare();
+  const { profileRevision, policyRevision, executorId, credential, budgetLeft } = worker();
+  const { run } = must(w.ledger.assignToolRequest({ ref, runId: id(), snapshotDigest: digest("snapshot"), profileRevision, policyRevision, executorId, credential, deadlineAt: NOW + 50 * HOUR, budgetLeft, now: NOW }));
+  return { owner, run, brief: brief.ref.slice("results/".length) };
+}
+
+test("진단이 배정을 기다리고, 돌고, 결과를 보고해 확정을 기다리는 동안 정리 넷이 돌아도 그 질문과 결과는 바이트 그대로다", () => {
+  const w = world();
+  // 단계마다 고아의 유예보다 오래 지나게 해, 유예가 아니라 장부의 근거로 남는 것을 본다.
+  const untouched = (count: number) => {
+    const before = w.bytes();
+    expect(before.size).toBe(count);
+    expect(steady(w, ORPHAN_GRACE_MS + SWEEP_EVERY_MS)).toEqual([]);
+    expect(w.bytes()).toEqual(before);
+  };
+  const { owner, run } = assignedDiagnosis(w, () => untouched(1));
+  untouched(1);
+  const start = id();
+  must(w.ledger.startRun({ runId: run.runId, requestId: start, stopGeneration: 0, now: NOW }));
+  const receipt = { runId: run.runId, instructionRequestId: start, now: NOW };
+  must(w.ledger.applyReceipt({ ...receipt, action: "receipt_accepted", instruction: "task_start", receiptId: id(), bodyDigest: digest("accepted") }, from(run)));
+  must(w.ledger.applyReceipt({ ...receipt, action: "receipt_started", receiptId: id(), bodyDigest: digest("started") }, from(run)));
+  expect(w.ledger.getRun(run.runId)).toMatchObject({ value: { state: "running" } });
+  untouched(1);
+  const answer = bytes("메모");
+  const result = storeResult(w.backend, { runId: run.runId, owner, digest: sha(answer), body: answer, now: NOW }) as { ref: string };
+  must(w.ledger.recordReport({ reportId: id(), action: "report_result", runId: run.runId, bodyDigest: digest("report"), storedRef: result.ref, resultDigest: sha(answer), signal: null, now: NOW }, from(run)));
+  untouched(2);
+});
+
+test("시작하지 않고 닫힌 진단(옛 정책의 대기 실행)의 질문은 닫힌 때가 아니라 부탁한 입력이 만료된 뒤의 정리가 지운다", () => {
+  const w = world();
+  const { run, brief } = assignedDiagnosis(w);
+  // 배정 박자가 옛 정책의 대기 실행을 닫는 쓰기(assign-loop.ts의 closeStale)다.
+  must(w.ledger.recordStopInstruction({ runId: run.runId, requestId: id(), action: "task_cancel", stopGeneration: 0, now: NOW }));
+  expect(w.ledger.getRun(run.runId)).toMatchObject({ value: { state: "not_started" } });
+  expect(w.pass()).toEqual([]);
+  expect(steady(w, 99 * HOUR)).toEqual([]);
+  expect(w.files()).toEqual([brief]);
+  expect(steady(w, HOUR)).toMatchObject([{ sweep: "briefs", deleted: 1 }]);
+  expect(w.files()).toEqual([]);
+});
+
 const unsettled = NAMES.map((sweep) => ({ event: "store_sweep", sweep, outcome: "unknown", reason: "clock_unsettled", deleted: 0, failed: 0, held: 0, refs: null }));
 // 장부도 같은 시계를 쓴다.
 function wall(w: ReturnType<typeof world>, at: number) {
