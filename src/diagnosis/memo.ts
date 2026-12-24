@@ -49,6 +49,8 @@ export interface MemoInput {
   readonly stop: Stop | null;
   // 모델이 스스로 글을 마쳤다.
   readonly complete: boolean;
+  // 응답이 끊겨 이어지지 않은 줄을 글에서 뺐다.
+  readonly dropped?: boolean;
   // 어떤 글에도 나오면 안 되는 값.
   readonly forbidden: readonly string[];
   readonly limits: Limits;
@@ -63,8 +65,12 @@ const STOP_TEXT: Readonly<Record<Stop, (limits: Limits) => string>> = {
   usage_unknown: () => "토큰 사용량을 셀 수 없어 멈췄다.",
   tools_unexpected: () => "모델에게 조회 도구 밖의 도구가 열려 있어 시작하지 않고 멈췄다.",
   tools_missing: () => "조회 도구를 모델에게 잇지 못해 멈췄다.",
+  model_refused: () => "모델의 자격이 거절됐다.",
+  model_limited: () => "모델의 사용량 한도에 걸렸다.",
   model_unavailable: () => "모델이 답하지 않았다.",
 };
+// 메모가 없는 까닭을 이미 말한다.
+const MODEL_DOWN: ReadonlySet<Stop | null> = new Set(["model_refused", "model_limited", "model_unavailable"]);
 
 const RELAY_DOWN = new Set(["unreachable", "no_answer", "answer_unreadable", "relay_not_ready"]);
 const tally = (values: readonly string[]) => {
@@ -105,9 +111,10 @@ function limitation(queries: readonly QueryRecord[]): string {
   return unasked.length === 0 ? LIMITATION : `${LIMITATION} ${unasked.join(", ")}: 조회하지 않았다.`;
 }
 
-function ending({ stop, complete, limits }: MemoInput, written: boolean): string[] {
+function ending({ stop, complete, dropped, limits }: MemoInput, written: boolean): string[] {
   const out = stop === null ? [] : [STOP_TEXT[stop](limits)];
-  if (!complete && stop !== "model_unavailable") out.push(written ? "모델이 메모를 끝내지 못하고 멈췄다. 뒷부분이 빠졌을 수 있다." : "모델이 메모를 쓰지 못하고 끝났다.");
+  if (complete && dropped) out.push("응답의 상한에서 끊겨 이어지지 않은 줄을 뺐다.");
+  if (!complete && (written || !MODEL_DOWN.has(stop))) out.push(written ? "모델이 메모를 끝내지 못하고 멈췄다. 뒷부분이 빠졌을 수 있다." : "모델이 메모를 쓰지 못하고 끝났다.");
   return out;
 }
 

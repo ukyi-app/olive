@@ -7,11 +7,12 @@ import { join } from "node:path";
 export type Step =
   // 조회 도구를 부르는 응답 하나. times번 되풀이하고, untilClosed면 연결기가 닫았다고 할 때까지 되풀이한다.
   | { readonly ask: readonly { readonly tool: string; readonly args: object }[]; readonly input?: number; readonly output?: number; readonly times?: number; readonly untilClosed?: true; readonly pauseMs?: number }
-  // 글을 쓰는 응답 하나. open이면 응답을 끝내지 않는다.
-  | { readonly say: string; readonly input?: number; readonly output?: number; readonly open?: true }
+  // 글을 쓰는 응답 하나. open이면 응답을 끝내지 않는다. stop은 응답이 끝난 까닭이다(비우면 end_turn).
+  | { readonly say: string; readonly input?: number; readonly output?: number; readonly open?: true; readonly stop?: string }
   // 스트림에 시작이 없는 응답(진행 중에 토큰을 셀 수 없는 꼴).
   | { readonly unseen: true }
-  | { readonly apiError: string }
+  // status는 API가 준 상태 코드다. 비우면 코드를 모르는 오류다.
+  | { readonly apiError: string; readonly status?: number }
   | { readonly hang: "polite" | "stubborn" }
   | { readonly die: number | "SIGKILL" };
 
@@ -112,12 +113,12 @@ if (import.meta.main) {
       if (step.open) continue;
       stream({ type: "content_block_stop", index: 0 });
       out({ type: "assistant", message: { id, model: "claude-fake", usage: { output_tokens: 1 } } });
-      finish("end_turn", step.output ?? 50);
+      finish(step.stop ?? "end_turn", step.output ?? 50);
     } else if ("unseen" in step) {
       out({ type: "assistant", message: { id: "msg_unseen", model: "claude-fake", usage: { output_tokens: 1 } } });
     } else if ("apiError" in step) {
       out({ type: "assistant", message: { id: "synthetic", model: "<synthetic>", content: [{ type: "text", text: step.apiError }] } });
-      out({ type: "result", subtype: "success", is_error: true, result: step.apiError });
+      out({ type: "result", subtype: "success", is_error: true, api_error_status: step.status ?? null, result: step.apiError });
       process.exit(1);
     } else if ("hang" in step) {
       if (step.hang === "stubborn") process.on("SIGTERM", () => {});

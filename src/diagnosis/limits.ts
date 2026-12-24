@@ -42,5 +42,5 @@ export const MODEL = { name: "claude-sonnet-5-6", effort: "medium" } as const;
 export const tokensOfBytes = (bytes: number): number => Math.ceil(bytes / 2);
 
 // 조회를 닫는 까닭과 모델을 끝내는 까닭. 앞의 다섯은 상한이다.
-export const STOPS = ["time", "tokens", "output", "queries", "bytes", "usage_unknown", "tools_unexpected", "tools_missing", "model_unavailable"] as const;
+export const STOPS = ["time", "tokens", "output", "queries", "bytes", "usage_unknown", "tools_unexpected", "tools_missing", "model_refused", "model_limited", "model_unavailable"] as const;
 export type Stop = (typeof STOPS)[number];

@@ -4,6 +4,7 @@
 // - 함정: assistant 메시지의 output_tokens는 자리만 채운 값이다. 진짜 출력은 응답 끝의 message_delta에 온다. 그래서 --include-partial-messages가
 //   있어야 하고, 응답이 흐르는 동안의 출력은 받은 글의 크기로 어림했다가 message_delta에서 실제 값으로 바꾼다.
 import type { Limits, Stop } from "./limits.ts";
+import { parseMemo } from "./memo.ts";
 import { MODEL_TOOLS } from "./relay-routes.ts";
 
 type Json = Record<string, unknown>;
@@ -11,6 +12,9 @@ const isRecord = (value: unknown): value is Json => typeof value === "object" &&
 const count = (value: unknown): number | null => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null);
 // 한글 한 글자가 세 바이트이고 토큰 하나를 넘기도 한다.
 const outputOfBytes = (bytes: number): number => Math.ceil(bytes / 3);
+
+// 모델이 스스로 끝낸 응답. 상한이나 거절로 끝난 응답의 글은 쓰다 만 것이다.
+const FINISHED: ReadonlySet<unknown> = new Set(["end_turn", "stop_sequence", "tool_use"]);
 
 export class ModelStream {
   // 시작한 응답의 수.
@@ -21,16 +25,16 @@ export class ModelStream {
   close: Stop | null = null;
   // 모델을 곧바로 끝낼 까닭.
   halt: Stop | null = null;
-  // Claude Code가 결과를 내고 끝났다.
-  finished = false;
+  // API가 거절해 모델이 답하지 못한 까닭.
+  failure: Stop | null = null;
 
   private input = 0;
   private settledOutput = 0;
   private flowingBytes = 0;
   private largestOutput = 0;
-  // 응답이 끝까지 온 글. 마지막 도구 부름 뒤의 것만 메모다: 그 앞의 글은 조사 도중의 혼잣말이다.
-  private text = "";
-  private textEnded = true;
+  // 응답마다의 글. 마지막 도구 부름 뒤의 것만 메모다: 그 앞의 글은 조사 도중의 혼잣말이다.
+  private pieces: { text: string; finished: boolean }[] = [];
+  private piece: { text: string; finished: boolean } | null = null;
   private toolsChecked = false;
   private readonly seen = new Set<unknown>();
 
@@ -44,9 +48,38 @@ export class ModelStream {
     return this.input + this.output;
   }
 
-  // 메모로 쓸 글. 쓰다 끊긴 마지막 줄은 뜻이 뒤집힐 수 있어 버린다.
+  // 메모로 쓸 글.
   get memo(): string {
-    return this.textEnded ? this.text : this.text.slice(0, this.text.lastIndexOf("\n") + 1);
+    return this.joined().text;
+  }
+
+  // 마지막 응답의 글이 끝까지 왔다.
+  get ended(): boolean {
+    return this.pieces.at(-1)?.finished ?? true;
+  }
+
+  // 쓰다 끊긴 줄을 메모에서 뺐다.
+  get dropped(): boolean {
+    return this.joined().dropped;
+  }
+
+  // 끊긴 줄은 뜻이 뒤집힐 수 있어, 다음 응답이 그 자리부터 이어 쓴 것만 남긴다. 응답 상한에서 끊기면 Claude Code가 이어 쓰라고 시키지만
+  // 모델이 이름표나 빈 줄로 새로 시작하기도 한다. 그대로 이으면 조각에 다른 줄이 붙는다.
+  private joined(): { readonly text: string; readonly dropped: boolean } {
+    let text = "";
+    let dropped = false;
+    const dropCut = () => {
+      const at = text.lastIndexOf("\n") + 1;
+      dropped ||= text.slice(at).trim() !== "";
+      text = text.slice(0, at);
+    };
+    this.pieces.forEach((piece, at) => {
+      const first = piece.text.split("\n", 1)[0]!;
+      if (this.pieces[at - 1]?.finished === false && (first.trim() === "" || parseMemo(first) !== null)) dropCut();
+      text += piece.text;
+    });
+    if (!this.ended) dropCut();
+    return { text, dropped };
   }
 
   push(event: unknown): void {
@@ -54,7 +87,7 @@ export class ModelStream {
     if (event.type === "system" && event.subtype === "init") this.checkTools(event.tools);
     else if (event.type === "stream_event" && isRecord(event.event)) this.pushStream(event.event);
     else if (event.type === "assistant" && isRecord(event.message)) this.checkSeen(event.message);
-    else if (event.type === "result") this.finished = true;
+    else if (event.type === "result") this.checkFailure(event.api_error_status);
   }
 
   private stop(reason: Stop): void {
@@ -66,6 +99,12 @@ export class ModelStream {
     const names: readonly unknown[] = Array.isArray(tools) ? tools : [];
     if (names.some((name) => !MODEL_TOOLS.includes(name as string))) this.stop("tools_unexpected");
     else if (MODEL_TOOLS.some((name) => !names.includes(name))) this.stop("tools_missing");
+  }
+
+  // 상태 코드만 읽는다. 오류의 글에는 요청이나 계정의 값이 섞일 수 있다. 코드가 없으면 API의 거절이 아니다.
+  private checkFailure(status: unknown): void {
+    if (typeof status !== "number") return;
+    this.failure = status === 401 || status === 403 ? "model_refused" : status === 429 ? "model_limited" : "model_unavailable";
   }
 
   // 흐름에서 시작을 보지 못한 응답은 토큰을 세지 못했다. Claude Code가 지어낸 오류 글은 모델의 응답이 아니다.
@@ -88,23 +127,25 @@ export class ModelStream {
         // 앞 응답이 message_delta 없이 끊겼으면 어림한 값을 그대로 확정한다.
         this.settledOutput = this.output;
         this.flowingBytes = 0;
-        this.textEnded = true;
+        this.piece = null;
         break;
       }
       case "content_block_start": {
         const block = isRecord(event.content_block) ? event.content_block : {};
         if (block.type === "tool_use") {
-          this.text = "";
+          this.pieces = [];
+          this.piece = null;
           if (typeof block.id === "string") this.calls.push(block.id);
-        } else if (block.type === "text") {
-          this.textEnded = false;
         }
         break;
       }
       case "content_block_delta": {
         const delta = isRecord(event.delta) ? event.delta : {};
         for (const piece of [delta.text, delta.partial_json, delta.thinking]) if (typeof piece === "string") this.flowingBytes += Buffer.byteLength(piece);
-        if (delta.type === "text_delta" && typeof delta.text === "string") this.text += delta.text;
+        if (delta.type === "text_delta" && typeof delta.text === "string") {
+          if (this.piece === null) this.pieces.push((this.piece = { text: "", finished: false }));
+          this.piece.text += delta.text;
+        }
         break;
       }
       case "message_delta": {
@@ -113,11 +154,9 @@ export class ModelStream {
         this.settledOutput += output;
         this.largestOutput = Math.max(this.largestOutput, output);
         this.flowingBytes = 0;
+        if (this.piece !== null) this.piece.finished = FINISHED.has(isRecord(event.delta) ? event.delta.stop_reason : undefined);
         break;
       }
-      case "message_stop":
-        this.textEnded = true;
-        break;
     }
     if (this.used >= this.limits.tokens) this.stop("tokens");
     else if (this.output >= this.limits.outputTokens) this.stop("output");

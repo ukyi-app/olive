@@ -91,6 +91,7 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
     // 기록을 읽지 못해도 모델의 글은 낸다. 본 곳은 "없음"이 되고 요약 앞에 보지 못했다고 붙는다.
   }
   const refused = queries.find(({ outcome }) => outcome === "refused")?.code as Stop | undefined;
-  const stop = stream.halt ?? (hardStop ? "time" : null) ?? refused ?? (stream.message === 0 ? "model_unavailable" : null);
-  return buildResult({ text: stream.memo, queries, stop, complete: ok && stream.halt === null && stream.memo.trim() !== "", forbidden: [options.token], limits });
+  const stop = stream.halt ?? (hardStop ? "time" : null) ?? stream.failure ?? refused ?? (stream.message === 0 ? "model_unavailable" : null);
+  const complete = ok && stream.halt === null && stream.ended && stream.memo.trim() !== "";
+  return buildResult({ text: stream.memo, queries, stop, complete, dropped: stream.dropped, forbidden: [options.token], limits });
 }

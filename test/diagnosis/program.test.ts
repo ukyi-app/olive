@@ -250,6 +250,26 @@ test("모델 쪽 오류 글은 메모로 쓰지 않는다", async () => {
   expect([all(result).includes("401"), result.summary.includes("모델이 답하지 않았다.")]).toEqual([false, true]);
 });
 
+test("API가 거절하면 상태 코드로 까닭을 나누고 오류의 글은 싣지 않는다: 시작하자마자와 조회 뒤", async () => {
+  const REASONS = [[401, "모델의 자격이 거절됐다."], [403, "모델의 자격이 거절됐다."], [429, "모델의 사용량 한도에 걸렸다."], [529, "모델이 답하지 않았다."]] as const;
+  for (const [status, reason] of REASONS)
+    for (const before of [[], [{ ask: [PODS] }]]) {
+      const s = await stage([...before, { apiError: "API Error: fake-error-text", status }]);
+      const result = accepted(await s.run());
+      expect([status, result.summary.endsWith(`조회 ${before.length}번까지 하고 결론을 내지 못했다. ${reason}`), all(result).includes("fake-error-text")]).toEqual([status, true, false]);
+      expect(texts(result, "risk")).toContain(`멈춘 까닭: ${reason}`);
+    }
+}, 30_000);
+
+test("응답 상한에서 끊기고 이어지지 않은 줄은 메모에 없고, 뺐다고 알린다", async () => {
+  const cut = "요약: 원인은 메모리다.\n관찰: 재시작은 7번이 아니";
+  const last = accepted(await (await stage([{ ask: [PODS] }, { say: cut, stop: "max_tokens" }])).run());
+  expect([last.summary, all(last).includes("7번이 아니"), all(last).includes("뒷부분이 빠졌을 수 있다")]).toEqual(["원인은 메모리다.", false, true]);
+  const restarted = accepted(await (await stage([{ ask: [PODS] }, { say: cut, stop: "max_tokens" }, { say: "다음: 상한을 본다." }])).run());
+  expect([texts(restarted, "next_step"), all(restarted).includes("7번이 아니")]).toEqual([["다음: 상한을 본다."], false]);
+  expect(all(restarted)).toContain("응답의 상한에서 끊겨 이어지지 않은 줄을 뺐다.");
+}, 30_000);
+
 test("중계가 뒤쪽을 기다리다 낸 실패의 이름을 받을 만큼 기다린다", async () => {
   const s = await stage([{ ask: [PODS] }, { say: MEMO }]);
   // 답하지 않는 API 서버. 중계가 연결을 끊으면 놓는다.
