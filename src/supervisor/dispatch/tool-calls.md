@@ -13,8 +13,18 @@ ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null,
 
 1. **메타.** 서버의 `session_io` 가운데 `tool_call`을 조립이 `onCall`로 넘긴다. 판·방향·주체·서명·시한·`run_id`·세대·nonce는 연결 판단이 이미 검증했다(`transport/connections.ts`, `checkSessionIo`). 검증에 진 봉투는 여기 오지 않는다(연결 판단이 그 연결을 닫는다). 값을 기다리는 호출은 연결마다 `PENDING_CALLS_MAX`(8)까지이고, 넘으면 값을 기다리지 않고 `too_many_calls`로 답한다. 같은 연결·같은 `call_id`의 메타가 기다리거나 처리하는 중에 다시 오면 받지 않는다(`duplicate`).
 2. **값.** 서버가 값 틀을 받은 차례대로(앞 봉투의 판단과 전달이 끝난 뒤) `onValue`로 넘긴다(`transport/server.md` "세션 대상 연결"). 같은 연결·같은 식별자의 기다리는 메타가 없으면 0으로 채워 버린다(답 없음). 메타 봉투의 시한(정각 포함)이 지났으면 `value_missing`, `checkValue`에 지면 `value_mismatch`, UTF-8 JSON이 아니면 `malformed_argument`다. 시한이 지나도록 값이 오지 않은 메타는 다음 `onCall`에서 답 없이 거둔다(실행기는 같은 시한으로 안다).
-3. **처리.** 처리기 표에 없는 이름은 `unknown_tool`이다. 장부의 지금 세션(`liveSession`)이 모르면 `unknown`, 없거나 그 실행이 호출의 `run_id`가 아니면 `session_retired`(끝난 실행, 바뀐 세션)이고 처리기를 부르지 않는다. 지나면 세션·세대를 장부에서 채운 문맥으로 처리기를 부른다.
+3. **처리.** 처리기 표에 없는 이름은 `unknown_tool`이다. 장부의 지금 세션(`liveSession`)이 모르면 `unknown`, 없거나 그 실행이 호출의 `run_id`가 아니면 `session_retired`(끝난 실행, 바뀐 세션)이고 처리기를 부르지 않는다. 지나면 세션·세대를 장부에서 채운 문맥으로 처리기를 부른다. 호출이 실은 `input_job_id`의 영수증을 아직 받지 못했으면 그 앞에서 기다린다(아래 "영수증보다 먼저 온 호출").
 4. **답.** 결과 JSON을 `tool_result`(`call_id`, `run_id`, `value_digest`, `value_length`, 머리의 `run_generation`은 호출의 것, `stop_generation`은 지금 접수 문의 것)로 봉하고 메타 → 값 두 틀을 그 연결에 쓴다. 쓰기 직전(`lastCheck`)에 정지 세대가 같고 그 주체가 지금도 그 연결로 인정되는지 다시 본다. 다르면 싣지 않는다(`connection_changed` 등, 다른 연결로 옮기지 않는다).
+
+## 영수증보다 먼저 온 호출
+
+세션 실행기는 입력을 본체에 넣은 뒤에 `receipt_input`을 내므로, 모델의 답 호출이 그 영수증보다 먼저 닿을 수 있다. 그때 바로 처리하면 장부의 처리 위치가 아직 앞 입력이라 `not_own_input`으로 거절되고 답을 잃는다.
+
+- **기다리는 때:** 세션 입력 송신기가 그 실행에 그 입력을 보냈고 영수증을 아직 반영하지 않았을 때만이다(`watchReceipt`, `session-input.md`). 보내지 않은 입력, 다른 실행의 입력, 이미 지나간 입력은 기다리지 않고 바로 처리기가 거절한다.
+- **끝나는 때:** 영수증을 반영했을 때(`inserted`·`refused` 모두), 상한 **30초**(`RECEIPT_WAIT_MS`), 끝 차례. 기록은 `receipt_wait`(`received`·`lapsed`·`stopped`)다.
+- **판단은 처리기가 한다.** 기다림은 답을 허락하지 않는다. 끝나면 지금 세션을 다시 읽고 처리기가 처음부터 본다(정지, 세션, 처리 위치, 입력의 취소·만료). 영수증이 거절이거나 상한이 지나면 처리 위치가 그대로라 모델은 `{ outcome: "refused", tool, reason: "not_own_input", field: null }`을 받고, 그 답은 나중에도 나가지 않는다.
+- **거절이면 다시 보낸 전달을 기다리지 않는다.** 넣지 않은 입력을 가리킨 호출의 답이, 그 입력이 다시 들어간 뒤 그 입력의 답으로 나가 겹치지 않게 한다.
+- **연결이 바뀌면 처리기를 부르지 않는다.** 실행기는 끊긴 연결의 호출을 이미 `supervisor_unavailable`로 답했다.
 
 ## 거절의 꼴
 
@@ -31,9 +41,10 @@ ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null,
 
 ## 끝 차례
 
-`stop()`은 새 호출·값을 받지 않고(받은 값은 0으로 채움) 처리 중인 호출의 처리기와 답 싣기가 끝나기를 기다린다. 조립이 장부를 닫기 전에 끝 차례의 기한 안에서 부른다.
+`stop()`은 새 호출·값을 받지 않고(받은 값은 0으로 채움) 처리 중인 호출의 처리기와 답 싣기가 끝나기를 기다린다. 영수증을 기다리는 호출은 깨워 처리기 없이 `unknown`으로 끝낸다. 조립이 장부를 닫기 전에 끝 차례의 기한 안에서 부른다.
 
 ## 남는 한계
 
+- **감독이 다시 뜨면 보낸 전달을 잊는다.** 입력을 넣은 뒤 영수증을 반영하기 전에 감독이 다시 뜨면, 새 전달을 보내기 전에 온 답 호출은 기다리지 않고 `not_own_input`이다.
 - **`start_worker`·`worker_status`·`worker_result`·`cancel_worker`는 처리기 표에 없어 `unknown_tool`이다.** 처리기(`scheduler/tools.ts`)와 포트(`runtime/tools-adapter.ts`)는 있지만 역할 정책·설정 값이 정해지지 않았다(`tools-adapter.md` "남는 한계").
 - **같은 `call_id`의 답 재생은 처리기의 몫이다.** 이 모듈은 처리 중인 같은 열쇠만 막고, 끝난 뒤 같은 `call_id`가 다시 오면 처리기를 다시 부른다(`request_reply`는 장부의 호출 키로 같은 작업을 묻는다).

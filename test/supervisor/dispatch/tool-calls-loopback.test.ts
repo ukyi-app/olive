@@ -10,8 +10,9 @@ import { checkValue, sealSessionEnvelope, valueDigestOf, valueMetaOf, verifySess
 import { type Envelope, limits, parsePrincipal, rawPublicKey, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import { type Envelope as FrontEnvelope, FRONTDOOR_CONTRACT, type JobStatus } from "../../../src/contract/v2/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
+import { createSessionInput, type SessionInputSender } from "../../../src/supervisor/dispatch/session-input.ts";
 import { type SessionLoopPolicy, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
-import { createToolCalls, type ToolCallNote, type ToolCalls } from "../../../src/supervisor/dispatch/tool-calls.ts";
+import { createToolCalls, RECEIPT_WAIT_MS, type ToolCallNote, type ToolCalls } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
 import { ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
 import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontdoor/effects.ts";
@@ -158,18 +159,25 @@ interface Supervisor {
   readonly notes: (ServerNote | ToolCallNote | ReplyFollowNote)[];
   // 다시 내기 루프가 건 쉼(가짜 타이머). fire는 걸린 차례대로 하나를 깨운다.
   readonly timers: { ms: number; fire: () => void; cancelled: boolean }[];
+  // 세션 입력 송신기와 그 원문(입력 job_id → 글).
+  readonly inputs: SessionInputSender;
+  readonly texts: Map<string, string>;
+  // 도구 호출이 입력 영수증을 기다리며 건 상한(가짜 타이머).
+  readonly waits: { ms: number; fire: () => void; cancelled: boolean }[];
   close(): Promise<void>;
 }
 
 // 감독 한 프로세스의 흉내: 장부 열기 하나, 연결 서버 하나, 도구 호출 모듈 하나, request_reply 잇기 조각 하나. 조립(boot.ts)처럼 session_io의
-// tool_call을 도구 호출 모듈로, 서버의 값 틀을 그 모듈의 onValue로 넘긴다.
+// tool_call을 도구 호출 모듈로, receipt_input을 세션 입력 송신기로, 서버의 값 틀을 도구 호출 모듈의 onValue로 넘긴다.
 async function supervisor(path: string, clock: { now: number }, backend: ReturnType<typeof makeBackend>): Promise<Supervisor> {
   const ledger = ready(open(path, { clock: () => clock.now }));
   const intake: IntakeGate = { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => GEN };
   const restorer = { stopGeneration: () => GEN, intakeOpen: () => ledger.intakeOpen() };
   const notes: (ServerNote | ToolCallNote | ReplyFollowNote)[] = [];
   const timers: { ms: number; fire: () => void; cancelled: boolean }[] = [];
-  const box: { calls: ToolCalls | null } = { calls: null };
+  const waits: { ms: number; fire: () => void; cancelled: boolean }[] = [];
+  const texts = new Map<string, string>();
+  const box: { calls: ToolCalls | null; inputs: SessionInputSender | null } = { calls: null, inputs: null };
   let counter = 0;
   const started = await startConnectionServer({
     host: HOST,
@@ -190,6 +198,7 @@ async function supervisor(path: string, clock: { now: number }, backend: ReturnT
     },
     deliver: (output) => {
       if (output.kind === "session_io" && output.verified.action === "tool_call") box.calls!.onCall(output.connection, output.verified);
+      if (output.kind === "session_io" && output.verified.action === "receipt_input") box.inputs!.onReceipt(output.connection, output.verified);
     },
     values: (connection, value) => box.calls!.onValue(connection, value),
     observe: (note) => notes.push(note),
@@ -214,6 +223,22 @@ async function supervisor(path: string, clock: { now: number }, backend: ReturnT
     },
     observe: (note) => notes.push(note),
   });
+  const inputs = createSessionInput({
+    ledger,
+    gate: intake,
+    source: {
+      async read(inputJobId) {
+        const text = texts.get(inputJobId);
+        return text === undefined ? { kind: "no_source" } : { kind: "complete", bytes: new TextEncoder().encode(text) };
+      },
+    },
+    signer: { seal: (input) => sealSessionEnvelope(input, supervisorKeys.privateKey) },
+    ackSigner: { seal: (input) => sealEnvelope(input, supervisorKeys.privateKey) },
+    wire: server,
+    clock: { now: () => clock.now },
+    random,
+  });
+  box.inputs = inputs;
   box.calls = createToolCalls({
     ledger,
     gate: { stopGeneration: () => GEN },
@@ -222,6 +247,12 @@ async function supervisor(path: string, clock: { now: number }, backend: ReturnT
     clock: { now: () => clock.now },
     random,
     handlers: wiring.handlers,
+    watchReceipt: inputs.watchReceipt,
+    setTimer: (ms, fire) => {
+      const timer = { ms, fire, cancelled: false };
+      waits.push(timer);
+      return () => void (timer.cancelled = true);
+    },
     observe: (note) => notes.push(note),
   });
   let closed = false;
@@ -234,7 +265,7 @@ async function supervisor(path: string, clock: { now: number }, backend: ReturnT
     ledger.close();
   };
   cleanup.push(close);
-  return { ledger, server, front, calls: box.calls, wiring, notes, timers, close };
+  return { ledger, server, front, calls: box.calls, wiring, notes, timers, inputs, texts, waits, close };
 }
 
 interface Peer {
@@ -433,6 +464,125 @@ test("request_reply 한 바퀴: tool_call과 값 틀 → 처리기 → 현관에
   expect(lookups(w.sup.front)).toBe(1);
   expect(w.peer.closed()).toBe(false);
   expect(leaks(w.sup)).toBe(0);
+});
+
+// 다음 현관 입력을 세션 입력 송신기로 세션 실행기에 보내고 그 전달의 input_id를 낸다. 영수증은 아직 없다.
+type World = Awaited<ReturnType<typeof world>>;
+async function deliver(w: World, jobId: string): Promise<string> {
+  const from = w.peer.envelopes.length;
+  expect(await w.sup.inputs.tick({ executorId: SESSION_EXECUTOR })).toMatchObject({ kind: "sent", inputJobId: jobId });
+  const sent = () => w.peer.envelopes.slice(from).find((e) => e.header.action === "session_input" && e.body.input_job_id === jobId);
+  await until(() => sent() !== undefined, "session_input");
+  return sent()!.body.input_id as string;
+}
+async function delivered(w: World, text: string) {
+  const jobId = submit(w.sup, w.clock.now, text);
+  w.sup.texts.set(jobId, text);
+  return { jobId, inputId: await deliver(w, jobId) };
+}
+function sendReceipt(w: World, inputId: string, refusal: "busy" | null = null): void {
+  const body = { receipt_id: id(), run_id: w.run.runId, input_id: inputId, outcome: refusal === null ? ("inserted" as const) : ("refused" as const), refusal, decided_at: w.clock.now };
+  w.peer.send(
+    sealSessionEnvelope(
+      { sender: SESSION_EXECUTOR, recipient: "supervisor", action: "receipt_input", request_id: id(), stop_generation: GEN, run_generation: w.run.runGeneration, issued_at: w.clock.now, nonce: nonce(), body },
+      sessionKeys.privateKey,
+    ),
+  );
+}
+const matched = (sup: Supervisor) => sup.notes.filter((n) => n.kind === "value" && n.outcome === "matched").length;
+const reply = (w: World, jobId: string) => callTool(w.peer, w.clock.now, w.run, "request_reply", answerArgs(SECRET_TEXT), { inputJobId: jobId });
+const NOT_OWN = { outcome: "refused", tool: "request_reply", reason: "not_own_input", field: null };
+
+test("영수증보다 먼저 온 답: 보낸 입력의 답 호출은 inserted 영수증을 기다렸다가 그 입력에 한 번 나간다", async () => {
+  const w = await world();
+  const b = await delivered(w, "input-b");
+  const before = matched(w.sup);
+  const call = reply(w, b.jobId);
+  await until(() => matched(w.sup) > before, "값 짝짓기");
+  expect(replySends(w.sup.front)).toBe(0);
+  sendReceipt(w, b.inputId);
+  expect((await call).answer).toMatchObject({ outcome: "ok", delivery: "confirmed" });
+  expect(w.sup.front.sent.filter((e) => e.header.action === "reply_candidate").map((e) => (e.body as { input_job_id: string }).input_job_id)).toEqual([b.jobId]);
+  expect(w.sup.waits.map((t) => [t.ms, t.cancelled])).toEqual([[RECEIPT_WAIT_MS, true]]);
+  expect(leaks(w.sup)).toBe(0);
+});
+
+test("영수증이 거절이면 기다리던 답은 not_own_input이고, 같은 입력이 다시 들어가도 그 답은 나가지 않아 답이 겹치지 않는다", async () => {
+  const w = await world();
+  const b = await delivered(w, "input-b");
+  const call = reply(w, b.jobId);
+  await until(() => w.sup.waits.length === 1, "영수증 기다림");
+  sendReceipt(w, b.inputId, "busy");
+  expect((await call).answer).toEqual(NOT_OWN);
+  // 거절을 받고 다시 보내기 전의 호출은 기다릴 전달이 없어 바로 거절된다.
+  expect((await reply(w, b.jobId)).answer).toEqual(NOT_OWN);
+  expect(w.sup.waits).toHaveLength(1);
+  const again = await deliver(w, b.jobId);
+  sendReceipt(w, again);
+  expect((await reply(w, b.jobId)).answer).toMatchObject({ outcome: "ok" });
+  expect(replySends(w.sup.front)).toBe(1);
+});
+
+test("영수증이 상한까지 오지 않으면 not_own_input이고, 늦은 영수증이 와도 그 답은 나가지 않는다", async () => {
+  const w = await world();
+  const b = await delivered(w, "input-b");
+  const call = reply(w, b.jobId);
+  await until(() => w.sup.waits.length === 1, "영수증 기다림");
+  w.sup.waits[0]!.fire();
+  expect((await call).answer).toEqual(NOT_OWN);
+  sendReceipt(w, b.inputId);
+  expect((await reply(w, b.jobId)).answer).toMatchObject({ outcome: "ok" });
+  expect(replySends(w.sup.front)).toBe(1);
+});
+
+test("영수증을 기다리는 전달이 있어도 다른 입력의 답은 기다리지 않는다: 보내지 않은 입력·모르는 입력·앞 입력은 바로 not_own_input이다", async () => {
+  const w = await world();
+  const b = await delivered(w, "input-b");
+  sendReceipt(w, b.inputId);
+  expect((await reply(w, b.jobId)).answer).toMatchObject({ outcome: "ok" });
+  const c = await delivered(w, "input-c");
+  const unsent = submit(w.sup, w.clock.now, "input-d");
+  const waits = w.sup.waits.length;
+  for (const jobId of [unsent, id(), w.jobId]) expect((await reply(w, jobId)).answer).toEqual(NOT_OWN);
+  expect(w.sup.waits).toHaveLength(waits);
+  expect(replySends(w.sup.front)).toBe(1);
+  // 대조: 같은 때 보낸 입력의 답은 기다린다.
+  const call = reply(w, c.jobId);
+  await until(() => w.sup.waits.length === waits + 1, "영수증 기다림");
+  sendReceipt(w, c.inputId);
+  expect((await call).answer).toMatchObject({ outcome: "ok" });
+});
+
+for (const [when, change, reason] of [
+  ["입력이 취소됨", (w: World, jobId: string) => must(w.sup.ledger.applyFrontDoorCancel({ sender: "front-door", jobId: id(), requestDigest: digest("cancel"), inputJobId: jobId, now: w.clock.now })), "input_closed"],
+  ["정지됨", (w: World) => must(w.sup.ledger.applyStop({ generation: 1, stopped: true, now: w.clock.now })), "stopped"],
+  ["세션이 끝남", (w: World) => must(w.sup.ledger.recordStopInstruction({ runId: w.run.runId, requestId: id(), action: "session_stop", stopGeneration: GEN, now: w.clock.now })), "session_retired"],
+] as const) {
+  test(`영수증을 기다리는 사이 ${when}: 영수증이 와도 ${reason}으로 거절하고 답을 싣지 않는다`, async () => {
+    const w = await world();
+    const b = await delivered(w, "input-b");
+    const call = reply(w, b.jobId);
+    await until(() => w.sup.waits.length === 1, "영수증 기다림");
+    change(w, b.jobId);
+    sendReceipt(w, b.inputId);
+    expect((await call).answer).toEqual({ ...NOT_OWN, reason });
+    expect(replySends(w.sup.front)).toBe(0);
+  });
+}
+
+test("영수증을 기다리는 사이 입력이 만료되면 영수증이 와도 input_closed으로 거절하고 답을 싣지 않는다", async () => {
+  const w = await world();
+  const b = await delivered(w, "input-b");
+  // 답 봉투는 앞으로 간 시계로 봉하므로 보낸 때의 시각으로 검증하는 callTool 대신 감독의 기록에서 답의 갈래를 읽는다.
+  const call = reply(w, b.jobId).catch(() => {});
+  await until(() => w.sup.waits.length === 1, "영수증 기다림");
+  w.clock.now += HOUR;
+  sendReceipt(w, b.inputId);
+  const labels = () => w.sup.notes.flatMap((n) => (n.kind === "answer" ? [n.answer] : []));
+  await until(() => labels().length > 0, "답");
+  expect(labels()).toEqual(["refused:input_closed"]);
+  expect(replySends(w.sup.front)).toBe(0);
+  await call;
 });
 
 test("거절 꼴: 모르는 도구·처리기가 없는 도구는 unknown_tool, 처리 중 입력 없음·남의 입력은 not_own_input, 값 대조 실패는 value_mismatch, JSON이 아닌 값은 malformed_argument. 어느 것도 현관에 싣지 않고 연결을 닫지 않는다", async () => {

@@ -348,6 +348,36 @@ test("답이 없으면 기다림 한도가 지난 뒤에만 새 전달을 보낸
   expect(w.wire.handed.at(-1)!.connection).toBe(2);
 });
 
+test("영수증 지켜보기: 보냈고 영수증을 반영하지 않은 입력만 지켜볼 수 있다. 다시 보낸 뒤에 온 앞 전달의 inserted로도 한 번 풀리고, 장부에 적지 못한 영수증은 풀지 않는다", async () => {
+  const w = world();
+  const s = await running(w);
+  const job = w.submit();
+  const later = w.submit("INPUT-LATER");
+  let done = 0;
+  const watch = (runId: string, jobId: string) => w.sender.watchReceipt(runId, jobId, () => (done += 1));
+  expect(watch(s.runId, job)).toBeNull();
+  const first = inputIdOf(await w.sender.tick(POLICY));
+  expect(watch(s.runId, later)).toBeNull();
+  expect(watch(id(), job)).toBeNull();
+  const stop = watch(s.runId, job)!;
+  expect(watch(s.runId, job)).not.toBeNull();
+  stop();
+  w.state.now += INPUT_RECEIPT_WAIT_MS;
+  inputIdOf(await w.sender.tick(POLICY));
+
+  const setProcessedSeq = w.ledger.setProcessedSeq.bind(w.ledger);
+  w.ledger.setProcessedSeq = () => {
+    throw new Error("장부");
+  };
+  expect(await receipt(w, s, first, "inserted")).toMatchObject({ kind: "ledger_refused" });
+  expect(done).toBe(0);
+  w.ledger.setProcessedSeq = setProcessedSeq;
+  expect(await receipt(w, s, first, "inserted")).toMatchObject({ kind: "applied" });
+  expect(done).toBe(1);
+  // 넣은 입력에는 답 없는 둘째 전달이 남아 있어도 더 기다릴 것이 없다.
+  expect(watch(s.runId, job)).toBeNull();
+});
+
 test("감독이 다시 뜨면 장부만으로 같은 판단을 한다: 반영한 입력은 다시 보내지 않고, 반영 전 입력은 같은 입력을 새 전달로 보낸다", async () => {
   const w = world();
   const s = await running(w);

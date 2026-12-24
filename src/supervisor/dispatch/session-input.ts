@@ -144,6 +144,9 @@ interface Base {
 export interface SessionInputSender {
   tick(policy: SessionInputPolicy | null): Promise<SessionInputTick>;
   onReceipt(connection: number, verified: SessionVerified): SessionReceiptResult;
+  // 그 실행에 보낸 그 입력의 전달 가운데 영수증을 반영하지 않은 것이 있으면, 영수증을 반영한 때(inserted·refused 모두) done을 한 번 부른다.
+  // 답은 그만 기다리는 함수다. 그런 전달이 없으면 null이다.
+  watchReceipt(runId: string, inputJobId: string, done: () => void): (() => void) | null;
 }
 
 const wipe = (...buffers: (Uint8Array | null)[]): void => {
@@ -171,7 +174,23 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
   const inflight = new Map<string, Delivery>();
   // 다시 보내지 않는 거절을 받은 (실행, 입력). 이 프로세스에서만 기억한다: 다시 뜬 감독은 장부(취소·만료)가 거를 때까지 한 번 더 보낼 수 있다.
   const finals = new Set<string>();
+  // 보냈고 영수증을 반영하지 않은 전달. inflight와 달리 기다림 한도가 지나거나 연결이 바뀌어도 남는다: 그 영수증은 늦게 올 수 있다.
+  const unanswered = new Set<Delivery>();
+  const watchers = new Set<{ readonly runId: string; readonly inputJobId: string; readonly done: () => void }>();
   let running = false;
+
+  const sameInput = (a: { runId: string; inputJobId: string }, b: { runId: string; inputJobId: string }) => a.runId === b.runId && a.inputJobId === b.inputJobId;
+  // 영수증 하나를 반영했다. 넣음은 같은 입력의 다른 전달도 끝낸다(실행기는 같은 입력을 한 번만 넣는다). 거절도 기다림을 끝낸다: 그 영수증 전의
+  // 호출은 넣지 않은 입력을 가리켰으므로, 다시 보낸 전달이 들어간 뒤 그 입력의 답으로 나가면 안 된다.
+  const settleReceipt = (delivery: Delivery, inserted: boolean): void => {
+    if (!unanswered.delete(delivery)) return;
+    if (inserted) for (const other of [...unanswered]) if (sameInput(other, delivery)) unanswered.delete(other);
+    for (const watcher of [...watchers]) {
+      if (!sameInput(watcher, delivery)) continue;
+      watchers.delete(watcher);
+      watcher.done();
+    }
+  };
 
   const note = (value: SessionInputNote): void => {
     try {
@@ -310,6 +329,7 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       const delivery: Delivery = { inputId, inputJobId, seq: head.seq, sessionId, runId, executorId, connection, sentAt: issuedAt };
       sent.set(inputId, delivery);
       inflight.set(runId, delivery);
+      unanswered.add(delivery);
       const frame = valueFrame;
       const handed = ports.wire.writeFrame(connection, executorId, frame, { lastCheck, finalCheck, settled: () => wipe(bytes, frame) });
       if (handed.kind === "unknown") {
@@ -374,16 +394,25 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       // 적지 못하면 ack하지 않는다: 실행기가 같은 영수증을 다시 보내고 그때 다시 적는다.
       if (!written.ok) return done({ kind: "ledger_refused", reason: written.reason }, body.input_id);
       clearInflight();
+      settleReceipt(delivery, true);
       return done({ kind: "applied", inputJobId: delivery.inputJobId, processedSeq: delivery.seq, ack: ack(connection, sender, body.receipt_id) }, body.input_id);
     }
     const refusal = body.refusal as InputRefusal;
     const resend = RESEND.has(refusal);
     clearInflight();
+    settleReceipt(delivery, false);
     if (!resend) finals.add(`${delivery.runId}/${delivery.inputJobId}`);
     return done({ kind: "refused", refusal, resend, ack: ack(connection, sender, body.receipt_id) }, body.input_id);
   }
 
-  return { tick, onReceipt };
+  function watchReceipt(runId: string, inputJobId: string, done: () => void): (() => void) | null {
+    const watcher = { runId, inputJobId, done };
+    if (![...unanswered].some((delivery) => sameInput(delivery, watcher))) return null;
+    watchers.add(watcher);
+    return () => void watchers.delete(watcher);
+  }
+
+  return { tick, onReceipt, watchReceipt };
 }
 
 // 받는 쪽의 판 고르기. 봉투 머리의 contract로 검증기를 고른다(session-io.md). 세션 입출력 판은 세션 실행기 연결에서만 검증한다:
