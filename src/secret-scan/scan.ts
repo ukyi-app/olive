@@ -183,6 +183,7 @@ const ENDS_SECRET = /(?:(?:AKIA|ASIA)[A-Z0-9]{16}|[0-9]{8,10}:[A-Za-z0-9_-]{35}|
 
 // 보이지 않는 글자를 끼워 꼴을 깨뜨린 글도 같은 글로 본다. Cf에는 이형 선택자(U+FE0F)와 한글 채움(U+3164) 따위가 없다.
 // 칸 이름이나 값을 다른 규칙으로 보는 쪽도 이것을 먼저 거쳐야 같은 글을 본다.
+// 가린 글에서는 빠지고 clean인 글에는 남으므로, 검사한 글끼리 견주려면 양쪽에서 빼야 한다.
 export const withoutInvisible = (text: string): string =>
   text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(ANSI, (match, at: number, whole: string) => {
     const before = whole.slice(Math.max(0, at - 64), at);
@@ -193,10 +194,6 @@ export const withoutInvisible = (text: string): string =>
 
 // 이어 붙인 글에서는 흔한 낱말도 붙으므로, 머리글자가 분명한 자격만 본다.
 const SPLIT = /(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|sk-ant-[A-Za-z0-9_-]{20}|xox[abeoprs]-[0-9]{8}|tskey-[a-z]{3,10}-[A-Za-z0-9]{8}|-----BEGIN[A-Z0-9]{0,40}PRIVATEKEY)/;
-
-// 보이지 않는 글자를 끼워 꼴을 깨뜨린 글도 같은 글로 본다. Cf에는 이형 선택자(U+FE0F)와 한글 채움(U+3164) 따위가 없다.
-// 가린 글에서는 빠지고 clean인 글에는 남으므로, 검사한 글끼리 견주려면 양쪽에서 빼야 한다.
-export const withoutInvisible = (text: string): string => text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "");
 
 export function scanText(input: string): ScanResult {
   const text = withoutInvisible(input);
