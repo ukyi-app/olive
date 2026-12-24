@@ -190,6 +190,76 @@ test("relay: 객체에 심은 비밀이 응답과 기록 어디에도 없고, �
   }
 });
 
+// 글은 structured-merge-diff, apimachinery, kustomize를 실제로 돌려 얻은 것이다. 꼴이 어긋나지 않게 한 글자도 바꾸지 않는다. 패치 실패의 바깥 글만 kubectl의 형식으로 이었다.
+const APPLY_FAILURES: readonly (readonly [string, string, string])[] = [
+  ["목록 자리의 여러 줄 글", "error when serverside-apply \"/dev/shm/123\": failed to create typed patch object (web/web; apps/v1, Kind=Deployment): .containers[name=\"web\"].args: expected list, got &{set -e\nexec valkey-server --port 6379 --save hunterpw\n}", "error when serverside-apply \"/dev/shm/123\": failed to create typed patch object (web/web; apps/v1, Kind=Deployment): .containers[name=\"web\"].args: expected list, got [masked]"],
+  ["목록 자리의 여러 줄 묶음", "error when serverside-apply \"/dev/shm/123\": failed to create typed patch object (web/web; apps/v1, Kind=Deployment): .containers[name=\"web\"].env: expected list, got &{map[PIN:line1\nhunterpw\nline3]}", "error when serverside-apply \"/dev/shm/123\": failed to create typed patch object (web/web; apps/v1, Kind=Deployment): .containers[name=\"web\"].env: expected list, got [masked]"],
+  ["만들지 못한 패치", "error when applying patch \"/dev/shm/123\": creating patch with:\noriginal:\n{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"namespace\":\"web\"},\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"args\":null,\"env\":[{\"name\":\"A\",\"value\":\"old\"}],\"image\":\"ghcr.io/x/web:1\",\"name\":\"web\"}]}}}}\nmodified:\n{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"namespace\":\"web\"},\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"args\":null,\"env\":[{\"value\":\"hunterpw\"}],\"image\":\"ghcr.io/x/web:1\",\"name\":\"web\"}]}}}}\ncurrent:\n{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"namespace\":\"web\"},\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"args\":null,\"env\":[{\"name\":\"A\",\"value\":\"old\"}],\"image\":\"ghcr.io/x/web:1\",\"name\":\"web\"}]}}}}\nfor: map: map[value:hunterpw] does not contain declared merge key: name", "error when applying patch \"/dev/shm/123\": creating patch with:\n[masked]\nfor: map: [masked]does not contain declared merge key: name"],
+  ["kustomize의 읽지 못한 패치", "Error: trouble configuring builtin PatchTransformer with config: `\npatch: |-\n  spec:\n    template:\n      spec:\n        containers:\n        - name: web\n          env: [{name: PIN, value: hunterpw}]\n`: unable to parse SM or JSON patch from [patch: \"spec:\\n  template:\\n    spec:\\n      containers:\\n      - name: web\\n        env: [{name: PIN, value: hunterpw}]\"]", "Error: trouble configuring builtin PatchTransformer with config: `[masked]\n`: unable to parse SM or JSON patch from [patch: \"[masked]\"]"],
+  ["따옴표가 든 패치", "Error: trouble configuring builtin PatchTransformer with config: `\npatch: |-\n  - op: add\n    path: /spec/x\n    value: \"hunterpw\ntarget:\n  kind: Deployment\n`: unable to parse SM or JSON patch from [patch: \"- op: add\\n  path: /spec/x\\n  value: \\\"hunterpw\"]", "Error: trouble configuring builtin PatchTransformer with config: `[masked]\n`: unable to parse SM or JSON patch from [patch: \"[masked]\"]"],
+  ["kustomize의 대상 없는 패치", "Error: must specify a target for JSON patch [patch: \"- op: add\\n  path: /spec/x\\n  value: hunterpw\"]", "Error: must specify a target for JSON patch [patch: \"[masked]\"]"],
+  ["kustomize의 literal", "Error: loading KV pairs: literal sources [hunterpw]: invalid literal source hunterpw, expected key=value", "Error: loading KV pairs: literal sources [[masked]]: invalid literal source [masked], expected key=value"],
+  ["값이 없는 형 오류", "json: cannot unmarshal number into Go struct field EnvVar.spec.template.spec.containers.env.value of type string", "json: cannot unmarshal number into Go struct field EnvVar.spec.template.spec.containers.env.value of type string"],
+];
+const APPLICATION = "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications/a";
+const DEPLOYMENT = "/apis/apps/v1/namespaces/web/deployments/web";
+const POD = "/api/v1/namespaces/web/pods/web-0";
+
+test("relay: 적용과 렌더링의 실패 글이 되풀이한 매니페스트의 값을 끝까지 가리고 까닭과 칸 이름은 남긴다", async () => {
+  for (const [label, message, expected] of APPLY_FAILURES) {
+    const status = { conditions: [{ type: "ComparisonError", message }], operationState: { phase: "Failed", syncResult: { resources: [{ kind: "Deployment", name: "web", status: "SyncFailed", message }] } } };
+    api.answer = () => json({ apiVersion: "argoproj.io/v1alpha1", kind: "Application", metadata: { name: "a", namespace: "argocd" }, spec: { source: { repoURL: "https://git.example.com/x/y", path: "web" } }, status });
+    const reply = await get(APPLICATION);
+    const seen = (reply.body.object as { status: typeof status }).status;
+    expect([label, reply.status, seen.operationState.syncResult.resources[0]!.message]).toEqual([label, 200, expected]);
+    expect([label, seen.conditions[0]!.message]).toEqual([label, expected]);
+    expect([label, reply.text.includes("hunterpw")]).toEqual([label, false]);
+  }
+});
+
+test("relay: 답에 보이지 않는 옛 이미지의 조각과 호스트의 사용자 정보는 메시지에서도 지운다", async () => {
+  const applied = JSON.stringify({ apiVersion: "apps/v1", kind: "Deployment", metadata: { name: "web" }, spec: { template: { spec: { containers: [{ name: "web", image: "x/hunterpw:1", env: [{ name: "PIN", value: "hunterpw" }] }] } } } });
+  const metadata = { name: "web", namespace: "web", annotations: { "kubectl.kubernetes.io/last-applied-configuration": applied } };
+  api.answer = () => json({ apiVersion: "apps/v1", kind: "Deployment", metadata, spec: { template: { spec: { containers: [{ name: "web", image: "x/web:1" }] } } }, status: { conditions: [{ type: "Progressing", message: "boom hunterpw x, pulled x/web:1" }] } });
+  const old = await get(DEPLOYMENT);
+  expect([old.status, old.text.includes("hunterpw"), old.text.includes('"message":"boom [masked] x, pulled x/web:1"')]).toEqual([200, false, true]);
+
+  // env에는 없는 값이다. 호스트 칸만으로 메시지에서도 지워져야 한다.
+  api.answer = () => json({ apiVersion: "v1", kind: "Pod", metadata: { name: "web-0", namespace: "web" }, spec: { containers: [{ name: "web", readinessProbe: { httpGet: { host: "app:hunterpw@db", path: "/" } } }] }, status: { message: "auth failed for hunterpw at db" } });
+  const host = await get(POD);
+  expect([host.status, host.text.includes("hunterpw"), host.text.includes('"host":"[masked]@db"'), host.text.includes('"message":"auth failed for [masked] at db"')]).toEqual([200, false, true, true]);
+});
+
+test("relay: 시각과 reason은 env 값과 같은 글이 들어도 그대로 남고, 문장이 든 reason은 가린다", async () => {
+  const at = "2026-12-24T01:00:00Z";
+  const env = ["2026", "Completed", "hunterpw"].map((value, i) => ({ name: `E${i}`, value }));
+  const statusOf = (reason: string) => ({ startTime: at, reason, containerStatuses: [{ name: "web", state: { running: { startedAt: at } } }] });
+  const answer = (reason: string) => () => json({ apiVersion: "v1", kind: "Pod", metadata: { name: "web-0", namespace: "web", creationTimestamp: at }, spec: { containers: [{ name: "web", env }] }, status: statusOf(reason) });
+  api.answer = answer("Completed");
+  const { status, body } = await get(POD);
+  const seen = body.object as { metadata: { creationTimestamp: string }; status: object };
+  expect([status, seen.metadata.creationTimestamp, seen.status]).toEqual([200, at, statusOf("Completed")]);
+  api.answer = answer("denied for hunterpw");
+  expect((await get(POD)).text.includes('"reason":"denied for [masked]"')).toBe(true);
+});
+
+test("relay: 보이지 않는 글자가 든 값은 메시지에 이스케이프로 적혀도 찾아 지운다", async () => {
+  // 값과, Go의 %q나 JSON이 그 값을 적는 꼴.
+  const forms: readonly (readonly [string, string])[] = [
+    ["hunter\u00a0pw", "hunter\\u00a0pw"], ["hunter\u200bpw", "hunter\\u200bpw"], ["hunter\u0001pw", "hunter\\x01pw"], ["hunter\u0001pw", "hunter\\u0001pw"], ["hunterpw\u0001", "hunterpw\\x01"],
+    ["hunter\u0007pw", "hunter\\apw"], ["hunter\bpw", "hunter\\bpw"], ["hunter\fpw", "hunter\\fpw"], ["hunter\vpw", "hunter\\vpw"], ["hunter\u0001pw", "hunter\\\\x01pw"],
+    // 역슬래시 바로 뒤가 값의 첫 글자일 수도 있다.
+    ["bobhunterpw", "\\bobhunterpw"],
+  ];
+  for (const [value, written] of forms) {
+    const message = `saw "${written}" here`;
+    api.answer = () => json({ apiVersion: "v1", kind: "Pod", metadata: { name: "web-0", namespace: "web" }, spec: { containers: [{ name: "web", env: [{ name: "A", value }] }] }, status: { message } });
+    const { status, body } = await get(POD);
+    const seen = (body.object as { status: { message: string } }).status.message;
+    expect([written, status, seen.replace("\\[", "[")]).toEqual([written, 200, 'saw "[masked]" here']);
+  }
+});
+
 test("relay: 물은 것과 다른 종류·대상이 오면 본문 없이 막는다", async () => {
   const one = "/api/v1/namespaces/web/pods/web-0";
   const list = "/api/v1/namespaces/web/pods";

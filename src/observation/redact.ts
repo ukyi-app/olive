@@ -47,6 +47,9 @@ const SHOWN_FIELDS = new Set([
   "timezone", "schedule", "revision", "revisions", "targetrevision",
 ]);
 const SHOWN_PARENTS = new Set(["labels", "matchlabels", "commonlabels", "selector", "nodeselector"]);
+// 이름만으로는 다른 글이 들 수 있는 칸이라 값의 꼴까지 본다: Challenge의 reason은 토큰이 든 문장이다.
+const isCodeOrTime = (rawKey: string, value: unknown) =>
+  typeof value === "string" && ((rawKey === "reason" && /^[A-Z][A-Za-z]*$/.test(value)) || (/(?:At|Timestamp)$/.test(rawKey) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)));
 const isShown = (key: string, parent: string) => SHOWN_FIELDS.has(key) || SHOWN_PARENTS.has(parent) || /(?:name|policy|time)$/.test(key);
 // 키는 원인 찾기에 쓰고 값은 무엇이든 들 수 있는 이름-값 묶음.
 const VALUE_MAPS = new Set(["annotations", "commonannotations", "data", "stringdata", "binarydata", "volumeattributes"]);
@@ -80,7 +83,16 @@ export function redact(input: unknown, kind: string): Redaction {
     else if (typeof value === "number") hidden.add(String(value));
     else if (typeof value === "object" && value !== null) for (const child of Object.values(value)) hide(child, depth + 1);
   };
+  // annotation 안의 사본을 걷는 동안 참이다. 그 사본의 이름과 이미지는 답에 보이지 않는다.
+  let unseen = false;
+  const hideParts = (parts: readonly string[]): void => {
+    for (const part of parts) {
+      hide(part);
+      hide(unescaped(part));
+    }
+  };
   const show = (value: unknown): void => {
+    if (unseen) return;
     if (typeof value === "number") shown.add(String(value));
     // 이미지 주소의 태그와 이름은 메시지에 따로도 나온다.
     if (typeof value === "string") for (const part of [value, ...value.split(/[:@\/]/)]) shown.add(part);
@@ -139,6 +151,13 @@ export function redact(input: unknown, kind: string): Redaction {
   // 그대로 보이는 칸. 비밀 꼴만 가리고, 가린 값과 같은 글이어도 지우지 않는다.
   const visibleField = (value: unknown, key: string, depth: number): unknown => {
     if (Array.isArray(value)) return value.map((child) => visibleField(child, key, depth + 1));
+    if (key.toLowerCase() === "host" && typeof value === "string" && value.includes("@")) {
+      const at = value.lastIndexOf("@");
+      const [user = "", ...password] = value.slice(0, at).split(":");
+      hideParts([value.slice(0, at), user, password.join(":")]);
+      fields += 1;
+      return `${FIELD_MASK}@${visibleField(value.slice(at + 1), key, depth)}`;
+    }
     if (known === null) show(value);
     return typeof value === "string" ? text(value, false) : walk(value, key, depth + 1);
   };
@@ -152,11 +171,15 @@ export function redact(input: unknown, kind: string): Redaction {
   // annotation의 last-applied 사본에는 지금 선언에서 바뀐 옛 값이 든다. 그 사본도 같은 규칙으로 걸어 가릴 값만 모은다: 통째로 모으면 보이는 칸의 값까지 메시지에서 지워진다.
   const maskAnnotation = (value: unknown, depth: number): unknown => {
     if (known === null && typeof value === "string" && value.startsWith("{")) {
+      const outer = unseen;
+      unseen = true;
       try {
         walk(JSON.parse(value), "", depth + 1);
         return FIELD_MASK;
       } catch {
         // JSON이 아니면 보통 값이다.
+      } finally {
+        unseen = outer;
       }
     }
     return maskAll(value);
@@ -202,16 +225,13 @@ export function redact(input: unknown, kind: string): Redaction {
         return text(`${value.slice(0, query.index)}?${FIELD_MASK}`, false);
       }
     }
-    return isShown(key, parent) ? visibleField(value, rawKey, depth) : walk(value, rawKey, depth + 1);
+    return isShown(key, parent) || isCodeOrTime(rawKey, value) ? visibleField(value, rawKey, depth) : walk(value, rawKey, depth + 1);
   };
 
   const hideUrlSecrets = (value: string): void => {
     if (!URL.canParse(value)) return hide(value);
     const url = new URL(value);
-    for (const part of [url.username, url.password, url.search.slice(1), url.hash.slice(1)]) {
-      hide(part);
-      hide(unescaped(part));
-    }
+    hideParts([url.username, url.password, url.search.slice(1), url.hash.slice(1)]);
   };
 
   const walk = (value: unknown, parent: string, depth: number): unknown => {

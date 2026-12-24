@@ -33,6 +33,8 @@ const upToLast = (mark: string): Cut => (text, from) => {
   return [from, at < from ? text.length : at];
 };
 
+const toTextEnd: Cut = (text, from) => [from, text.length];
+
 const toLineEnd: Cut = (text, from) => {
   const at = text.indexOf("\n", from);
   const end = at < 0 ? text.length : at;
@@ -81,13 +83,23 @@ const ECHOES: readonly (readonly [RegExp, Cut])[] = [
   [/--set(?:-string|-json|-literal|-file)?[ =]/g, upTo(/ --(?:set(?:-string|-json|-literal|-file)?|values|api-versions|kube-version|namespace|name-template|version|include-crds|skip-crds|skip-tests|skip-schema-validation)(?=[ =`]|$)|` failed /)],
   // 서버 쪽 적용과 병합 오류. 값은 Go의 %v·%#v 꼴이다.
   [/valueUnstructured\{/g, toLineEnd],
+  // 형이 다른 값 전체를 %v로 실은 꼴이라 값의 줄바꿈이 그대로 나온다. 값이 어디서 끝나는지 글로는 알 수 없다.
+  [/\bexpected [a-z() ]{1,40}, got (?=&\{)/g, toTextEnd],
   [/\bexpected [a-z() ]{1,40}, got /g, toLineEnd],
   [/The order in patch list:\s?/g, upToLast("doesn't match $setElementOrder list")],
   [/\bmap: (?=map\[|\{)/g, upToLast("does not contain declared merge key")],
   [/\bpatch:\n/g, upToLast("\nto:\nResource:")],
-  [/\berror found in #\d+ byte of /g, (text, from) => [from, text.length]],
+  // kubectl은 패치를 만들지 못하면 옛것, 새것, 지금 것 객체 셋을 통째로 싣는다.
+  [/\bcreating patch with:\n/g, upToLast("\nfor: ")],
+  [/\berror found in #\d+ byte of /g, toTextEnd],
   [/\bcannot unmarshal !![a-z]+ `/g, upTo(/` into /)],
-  [/\bcannot unmarshal number /g, upTo(/ into /)],
+  // 값 없이 "number into …"로만 적는 꼴도 있다.
+  [/\bcannot unmarshal number (?!into )/g, upTo(/ into /)],
+  // kustomize는 인라인 패치와 literal을 통째로 싣는다.
+  [/\bwith config: `/g, upToLast("\n`: ")],
+  [/\[patch: \\*"/g, inQuotes],
+  [/\bliteral sources \[/g, upToLast("]: ")],
+  [/\bliteral source /g, upToLast(", expected key=value")],
 ];
 
 export function echoRanges(text: string): Range[] {
@@ -123,33 +135,43 @@ export function cutRanges(text: string, ranges: readonly Range[], mask: string):
 // 메시지는 값을 %q, %#v, JSON으로 옮겨 적으며 역슬래시를 겹으로 붙이고 줄을 바꾼다. 양쪽에서 공백·따옴표·이스케이프를 빼고 견주면 몇 겹이든 같은 글이 된다.
 interface Squashed {
   readonly text: string;
-  // 남은 글자마다 원문의 자리.
+  // 남은 글자마다 원문의 처음과 끝. 이스케이프 하나는 원문 여러 글자를 차지한다.
   readonly at: Uint32Array;
+  readonly to: Uint32Array;
 }
 
-const HTML_ESCAPE = /u00(?:3c|3e|26|22|27)/iy;
+const CODE_ESCAPE = /x[0-9a-f]{2}|u[0-9a-f]{4}/iy;
+const LETTER_ESCAPES: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
 const DROPPED = new Set([...' \t\r\n\v\f"\'`<>&'].map((char) => char.charCodeAt(0)));
 
-function squash(text: string): Squashed {
+// 역슬래시 뒤의 글자가 이스케이프인지 값의 첫 글자인지(CORP\bob) 글로는 가를 수 없다. narrow는 줄바꿈과 빼는 글자의 이스케이프만 푼다.
+function squash(text: string, narrow = false): Squashed {
   const kept = new Uint16Array(text.length);
   const at = new Uint32Array(text.length);
+  const to = new Uint32Array(text.length);
   let size = 0;
   for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
+    const start = i;
+    let code = text.charCodeAt(i);
     if (code === 92) {
       while (text.charCodeAt(i + 1) === 92) i += 1;
-      const next = text[i + 1];
-      HTML_ESCAPE.lastIndex = i + 1;
-      if (next === "n" || next === "r" || next === "t") i += 1;
-      else if (next === "u" && HTML_ESCAPE.test(text)) i += 5;
-      continue;
+      CODE_ESCAPE.lastIndex = i + 1;
+      const letter = LETTER_ESCAPES[text[i + 1] ?? ""];
+      const escape = letter === undefined ? CODE_ESCAPE.exec(text)?.[0] : text[i + 1];
+      if (escape === undefined) continue;
+      code = letter ?? Number.parseInt(escape.slice(1), 16);
+      if (narrow && (letter === undefined ? !DROPPED.has(code) : !"nrt".includes(escape))) continue;
+      i += escape.length;
+      // 폭 없는 글자는 redact.ts가 값에서 미리 뺀다. 이스케이프된 것도 빼야 같은 글이 된다.
+      if (/\p{Cf}/u.test(String.fromCharCode(code))) continue;
     }
     if (DROPPED.has(code)) continue;
     kept[size] = code;
-    at[size] = i;
+    at[size] = start;
+    to[size] = i + 1;
     size += 1;
   }
-  return { text: Buffer.from(kept.buffer, 0, size * 2).toString("utf16le"), at: at.subarray(0, size) };
+  return { text: Buffer.from(kept.buffer, 0, size * 2).toString("utf16le"), at: at.subarray(0, size), to: to.subarray(0, size) };
 }
 
 // 네 글자보다 짧은 값과 메시지의 고정 글에 쓰이는 낱말은 찾지 않는다. "true"나 "start"를 지우면 까닭을 읽을 수 없고, 그 낱말이 값이었다는 것은 글에서 드러나지 않는다.
@@ -206,16 +228,16 @@ export function knownValues(hidden: ReadonlySet<string>, shown: ReadonlySet<stri
   }
   if (heads.size === 0) return () => [];
 
-  return (source) => {
-    const { text, at } = squash(source);
+  const find = (source: string, narrow: boolean): Range[] => {
+    const { text, at, to } = squash(source, narrow);
     const ranges: Range[] = [];
     // 원문에서 바로 붙은 글자나 숫자가 있으면 낱말의 가운데다.
-    const glued = (index: number) => index > 0 && index < text.length && at[index - 1] === at[index]! - 1 && isWordCode(text.charCodeAt(index - 1)) && isWordCode(text.charCodeAt(index));
+    const glued = (index: number) => index > 0 && index < text.length && to[index - 1] === at[index] && isWordCode(text.charCodeAt(index - 1)) && isWordCode(text.charCodeAt(index));
     const fits = (value: string, from: number): boolean => {
       if (!text.startsWith(value, from)) return false;
       const end = from + value.length;
       if (value.length < ANYWHERE_LENGTH && (glued(from) || glued(end))) return false;
-      return value.length >= 2 * ANYWHERE_LENGTH || spaced.has(value) || !/\s/.test(source.slice(at[from], at[end - 1]! + 1));
+      return value.length >= 2 * ANYWHERE_LENGTH || spaced.has(value) || !/\s/.test(source.slice(at[from], to[end - 1]));
     };
     const lengthAt = (from: number): number => {
       let longest = 0;
@@ -224,7 +246,7 @@ export function knownValues(hidden: ReadonlySet<string>, shown: ReadonlySet<stri
         if (same === undefined) continue;
         if (same.length > MAX_SAME_HEAD) {
           let end = from + size;
-          while (end < text.length && at[end] === at[end - 1]! + 1) end += 1;
+          while (end < text.length && at[end] === to[end - 1]) end += 1;
           longest = Math.max(longest, end - from);
         } else if (size < LONGEST_HEAD) {
           for (const value of same) if (value.length > longest && fits(value, from)) longest = value.length;
@@ -241,9 +263,10 @@ export function knownValues(hidden: ReadonlySet<string>, shown: ReadonlySet<stri
     };
     for (let i = 0; i + MIN_LENGTH <= text.length; ) {
       const length = heads.has(text.slice(i, i + MIN_LENGTH)) ? lengthAt(i) : 0;
-      if (length > 0) ranges.push([at[i]!, at[i + length - 1]! + 1]);
+      if (length > 0) ranges.push([at[i]!, to[i + length - 1]!]);
       i += Math.max(1, length);
     }
     return ranges;
   };
+  return (source) => (/\\[abfvxu]/i.test(source) ? [...find(source, false), ...find(source, true)] : find(source, false));
 }
