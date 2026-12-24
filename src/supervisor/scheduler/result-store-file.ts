@@ -411,7 +411,7 @@ export function createFileResultBackend(options: FileBackendOptions): FileBacken
     return { status: "ok", keys: out.sort() };
   }
 
-  // 임시 이름이 남은 키. 최종 이름을 붙이기 전에 끊긴 넣기의 사본이고, 같은 키를 다시 넣지 않으면 남는다. 판단의 답 글 정리가
+  // 임시 이름이 남은 키. 최종 이름을 붙이기 전에 끊긴 넣기의 사본이고, 같은 키를 다시 넣지 않으면 남는다. 판단의 답 글·질문 정리가
   // 머리를 읽어 기한이 지난 것만 remove로 지운다. 종류는 보지 않는다(키 목록과 같다).
   function pendingKeys(prefix: string): ReturnType<FileResultBackend["pendingKeys"]> {
     if (typeof prefix !== "string") return unknown("invalid_input");
