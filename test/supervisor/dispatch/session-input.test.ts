@@ -9,7 +9,7 @@ import { checkValue, type Envelope as SessionEnvelope, type InputRefusal, sealSe
 import { type Envelope, parsePrincipal, sealEnvelope, verifyEnvelope } from "../../../src/contract/v1/index.ts";
 import type { FrontDoorInputSubmitInput, Ledger } from "../../../src/ledger/index.ts";
 import type { SourceReader } from "../../../src/supervisor/frontdoor/sources.ts";
-import { checkSessionIo, createSessionInput, INPUT_RECEIPT_WAIT_MS, type SessionInputNote, type SessionInputPolicy, type SessionInputSource, type SessionInputSourceRead } from "../../../src/supervisor/dispatch/session-input.ts";
+import { BUSY_REST_FIRST_MS, BUSY_REST_MAX_MS, checkSessionIo, createSessionInput, INPUT_RECEIPT_WAIT_MS, type SessionInputNote, type SessionInputPolicy, type SessionInputSource, type SessionInputSourceRead } from "../../../src/supervisor/dispatch/session-input.ts";
 import { type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
 import type { SendEnd, WriteFrameOptions, WriteFrameResult } from "../../../src/supervisor/transport/server.ts";
 import { createSessionFrameDecoder } from "../../../src/transport/framing.ts";
@@ -295,8 +295,10 @@ test("inserted 영수증은 장부의 처리 위치를 그 입력까지 올리�
   const ackFrame = await executorReads(w, handedBefore - 1);
   expect(ackFrame.envelope.map((e) => [e.action, e.body])).toEqual([["ack", { ids: [receiptId] }]]);
   expect((await verifyEnvelope(ackFrame.envelope[0]!.raw, { ...verifyCtx(w, SESSION_EXECUTOR, "supervisor"), runGeneration: () => undefined })).ok).toBe(true);
-  // 재전송된 같은 영수증: 처리 위치는 뒤로 가지 않고 다시 ack한다.
-  expect(await receipt(w, s, inputId, "inserted", { receiptId })).toMatchObject({ kind: "applied", processedSeq: 1 });
+  // 재전송된 같은 영수증: 반영한 전달은 기억하지 않으므로 장부에 다시 적지 않고 ack만 한다.
+  const acked = w.wire.handed.length;
+  expect(await receipt(w, s, inputId, "inserted", { receiptId })).toEqual({ kind: "ignored", reason: "unknown_input" });
+  expect((await executorReads(w, acked)).envelope.map((e) => [e.action, e.body])).toEqual([["ack", { ids: [receiptId] }]]);
   expect(pendingIds(w)).toEqual([second]);
   expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: second });
 });
@@ -309,6 +311,8 @@ for (const refusal of ["busy", "value_missing", "value_mismatch"] as const) {
     const firstId = inputIdOf(await w.sender.tick(POLICY));
     expect(await receipt(w, s, firstId, refusal)).toMatchObject({ kind: "refused", refusal, resend: true, ack: "written" });
     expect(pendingIds(w)).toEqual([jobId]);
+    // busy만 쉬고, 나머지 둘은 바로 다음 tick에 다시 보낸다.
+    if (refusal === "busy") w.state.now += BUSY_REST_FIRST_MS;
     const again = await w.sender.tick(POLICY);
     expect(again).toMatchObject({ kind: "sent", inputJobId: jobId });
     expect(inputIdOf(again)).not.toBe(firstId);
@@ -318,6 +322,116 @@ for (const refusal of ["busy", "value_missing", "value_mismatch"] as const) {
     expect(got.values.map((v) => v.id)).toEqual([firstId, inputIdOf(again)]);
   });
 }
+
+// 운영 박자(1초)로 턴 하나를 지난다. 턴이 도는 동안의 답은 busy, 끝난 뒤의 답은 inserted다. 낸 값은 보낸 시각(턴의 시작부터)이고 마지막이 들어간 전달이다.
+async function throughTurn(w: World, s: { runId: string; runGeneration: number }, turnMs: number): Promise<number[]> {
+  const start = w.state.now;
+  const at: number[] = [];
+  for (;;) {
+    const result = await w.sender.tick(POLICY);
+    if (result.kind === "sent") {
+      const elapsed = w.state.now - start;
+      at.push(elapsed);
+      await receipt(w, s, result.inputId, elapsed < turnMs ? "busy" : "inserted");
+      if (elapsed >= turnMs) return at;
+    } else expect(result).toEqual({ kind: "skipped", reason: "session_busy" });
+    w.state.now += 1_000;
+  }
+}
+
+test("busy가 이어지면 다시 보내기의 쉼이 늘다가 5초에서 멈추고, 턴이 끝나면 기다리던 입력이 5초 안에 한 번 들어간다", async () => {
+  const w = world();
+  const s = await running(w);
+  w.submit();
+  const at = await throughTurn(w, s, 750_000);
+  const gaps = at.slice(1).map((time, i) => time - at[i]!);
+  expect(gaps).toEqual([...gaps].sort((a, b) => a - b));
+  expect([gaps[0], gaps.at(-1)]).toEqual([1_000, 5_000]);
+  expect(at.length).toBeLessThan(160);
+  expect(at.at(-1)! - 750_000).toBeLessThanOrEqual(5_000);
+  expect(pendingIds(w)).toEqual([]);
+  // 쉬는 동안에는 현관에 원문을 묻지 않는다.
+  expect(w.reads.length).toBe(at.length);
+  // 다음 입력은 앞 입력의 쉼을 물려받지 않는다.
+  const next = w.submit("next input body");
+  expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: next });
+});
+
+// 쉼이 상한까지 자란 직후로 만든다: 지금부터 BUSY_REST_MAX_MS 동안 같은 전달은 나가지 않는다.
+async function resting(w: World) {
+  const s = await running(w);
+  const jobId = w.submit();
+  for (let i = 0; i < 6; i += 1) {
+    await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "busy");
+    if (i < 5) w.state.now += BUSY_REST_MAX_MS;
+  }
+  w.state.now += BUSY_REST_MAX_MS - 1;
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "session_busy" });
+  return { ...s, jobId };
+}
+
+test("쉬는 동안 입력이 취소되면 그 입력은 다시 나가지 않고 다음 입력이 바로 나간다. 접수가 닫히면 쉼이 끝나도 보내지 않는다", async () => {
+  const w = world();
+  const s = await resting(w);
+  const next = w.submit("next input body");
+  must(w.ledger.cancelInput(s.jobId, w.state.now));
+  w.intake.open = false;
+  w.state.now += 1;
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "intake_closed" });
+  w.intake.open = true;
+  w.state.now -= 1;
+  expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: next });
+});
+
+test("쉬는 동안 입력이 만료되면 쉼이 끝나도 보내지 않는다", async () => {
+  const w = world();
+  await resting(w);
+  const handed = w.wire.handed.length;
+  w.state.now = NOW + HOUR;
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "no_pending_input" });
+  expect(w.wire.handed.length).toBe(handed);
+});
+
+test("쉼은 새 연결, 다시 뜬 감독, 새 세션으로 넘어가지 않는다: 같은 입력을 바로 한 번 보내고 답을 기다린다", async () => {
+  const reconnected = world();
+  const a = await resting(reconnected);
+  reconnected.wire.connection = 2;
+  expect(await reconnected.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: a.jobId });
+  expect(await reconnected.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "awaiting_receipt" });
+
+  const restarted = world();
+  const b = await resting(restarted);
+  restarted.sender = restarted.make();
+  expect(await restarted.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: b.jobId });
+  expect(await restarted.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "awaiting_receipt" });
+
+  const replaced = world();
+  const c = await resting(replaced);
+  // 장부가 보는 지금 세션만 새 실행으로 바꾼다. 쉼을 정하는 것은 실행 ID다.
+  const other = id();
+  const { liveSession, getRun } = { liveSession: replaced.ledger.liveSession.bind(replaced.ledger), getRun: replaced.ledger.getRun.bind(replaced.ledger) };
+  replaced.ledger.liveSession = () => {
+    const live = liveSession();
+    return live.known && live.value !== null ? { known: true, value: { ...live.value, runId: other } } : live;
+  };
+  replaced.ledger.getRun = (runId) => getRun(runId === other ? c.runId : runId);
+  expect(await replaced.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: c.jobId, runId: other });
+  expect(await replaced.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "awaiting_receipt" });
+});
+
+test("답이 늦어 다시 보낸 뒤 앞 전달의 inserted가 오면 다음 입력을 바로 보내고, 뒤 전달의 늦은 영수증은 장부를 바꾸지 않는다", async () => {
+  const w = world();
+  const s = await running(w);
+  w.submit();
+  const next = w.submit("next input body");
+  const first = inputIdOf(await w.sender.tick(POLICY));
+  w.state.now += INPUT_RECEIPT_WAIT_MS;
+  const second = inputIdOf(await w.sender.tick(POLICY));
+  expect(await receipt(w, s, first, "inserted")).toMatchObject({ kind: "applied" });
+  expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: next });
+  expect(await receipt(w, s, second, "inserted")).toEqual({ kind: "ignored", reason: "unknown_input" });
+  expect(pendingIds(w)).toEqual([next]);
+});
 
 for (const refusal of ["expired", "stopping", "withdrawn"] as const) {
   test(`${refusal} 거절을 받은 입력은 이 감독에서 다시 보내지 않고 처리 위치도 올리지 않는다`, async () => {

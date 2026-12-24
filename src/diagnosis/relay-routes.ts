@@ -225,9 +225,12 @@ const NARROW: Readonly<Record<Family, string>> = {
   metrics: "step을 늘리거나, 창을 줄이거나, 묶어서 시계열을 줄여라",
 };
 
-// 중계의 한도(src/observation/signals-request.ts)의 사본. 둘이 갈라지면 test/diagnosis/relay-routes.test.ts가 실패한다.
+// 중계의 한도(src/observation/의 signals-request.ts와 metricsql.ts)의 사본. 둘이 갈라지면 test/diagnosis/relay-routes.test.ts가 실패한다.
 const RECENT_MS = 48 * 3_600_000;
 const LOG_WINDOW_MS = 3_600_000;
+export const MIN_STEP_SECONDS = 60;
+export const LONG_STEP_SECONDS = 300;
+export const LONG_WINDOW_SECONDS = 6 * 3_600;
 const seconds = (ms: number): string => `${new Date(ms).toISOString().slice(0, 19)}Z`;
 
 // 중계의 거절에는 시각이 없어 여기서 셈한다. 두 쪽의 시계가 조금 달라도 중계가 5분까지는 당겨 받는다.
@@ -243,12 +246,39 @@ function rangeAdvice(name: RouteName, params: Args, now: number): string {
   return `${all}. 로그의 창은 1시간까지라 끝이 ${seconds(end)}이면 시작은 ${seconds(earliest)}부터다${widened}`;
 }
 
+// 하위 질의의 간격은 로그에 없고, metrics_query에는 step이 없다. 그 길에서 고칠 수 있는 것만 말한다.
+function stepAdvice(name: RouteName): string {
+  const least = `${MIN_STEP_SECONDS}s 이상`;
+  if (familyOf(name) === "logs") return `step은 ${least}이어야 한다`;
+  const long = `${LONG_WINDOW_SECONDS / 3_600}시간을 넘으면 ${LONG_STEP_SECONDS}s 이상`;
+  const nested = `하위 질의 [창:간격]의 간격은 ${least}, 그 창이 ${long}이어야 한다`;
+  return name === "metrics_query" ? nested : `step은 ${least}, 조회하는 창이 ${long}이어야 한다. ${nested}. 간격을 비운 하위 질의는 step을 쓴다`;
+}
+
+const formAdvice = (name: RouteName): string => `받는 꼴은 ${Object.entries(ROUTES[name].params).map(([param, { description }]) => `${param}: ${description}`).join(" / ")}`;
+
+const utc = (value: string): number => (/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) ? Date.parse(value) : Number.NaN);
+
+// query_value 가운데 값의 꼴을 다시 알려도 고칠 수 없는 까닭(src/observation/signals-request.ts의 queryRefusal과 readWindow).
+// 모델이 준 값은 싣지 않는다.
+function valueProblems({ query = "", start, end }: Args, now: number): readonly string[] {
+  return [
+    ...(/%[0-9a-f]{2}/i.test(query) ? ["질의에 %XX 꼴을 쓰지 않는다. 그 자리의 %는 정규식의 .으로 찾아라"] : []),
+    ...(start !== undefined && utc(start) >= (end === undefined ? now : utc(end)) ? ["start는 end보다 앞이어야 한다. end를 비우면 지금이다"] : []),
+  ];
+}
+
 // 고쳐 물을 수 있는 실패에 붙일 방법. 없으면 빈 글이다. 중계나 상류가 준 글은 싣지 않는다: 로그 속 비밀이 섞일 수 있다.
 export function adviceFor(name: RouteName, params: Args, key: string, now: number): string {
   switch (key) {
-    case "query_value":
+    case "query_value": {
+      const problems = valueProblems(params, now);
+      return problems.length > 0 ? problems.join(". ") : formAdvice(name);
+    }
     case "query_not_allowed":
-      return `받는 꼴은 ${Object.entries(ROUTES[name].params).map(([param, { description }]) => `${param}: ${description}`).join(" / ")}`;
+      return formAdvice(name);
+    case "step_too_small":
+      return stepAdvice(name);
     case "range_exceeded":
       return rangeAdvice(name, params, now);
     case "too_large":
@@ -307,10 +337,12 @@ const instant = (value: unknown): value is string => typeof value === "string" &
 
 const fieldsOf = (row: unknown): Json => (isObject(row) && isObject(row.fields) ? row.fields : {});
 
-// | stats count()는 맞는 줄이 없어도 값이 0인 한 줄로 온다. 값이 0인 로그 줄과 가르려고 질의의 끝이 stats인지 본다.
+// | stats count()는 맞는 줄이 없어도 값이 0인 한 줄로 온다. 다른 함수와 if가 붙은 count()는 맞는 줄이 있어도 0이고, by가 있으면 묶음의 값이 0일 수 있다.
+// 따옴표 속의 | stats count()는 여기 걸리지 않는다: 닫는 따옴표가 뒤에 남는데, 끝까지 받는 글은 이름 하나뿐이다.
+const ENDS_IN_COUNT = /\|\s*stats\s+count\(\s*\)\s*(?:(?:as\s+)?(?:[^\s"'`|(),]+|"[^"\\]*"))?\s*$/;
 function countsNothing(query: string, rows: readonly unknown[]): boolean {
   const values = Object.values(fieldsOf(rows[0]));
-  return /\|\s*stats\b[^|]*$/.test(query) && rows.length === 1 && values.length > 0 && values.every((value) => value === "0");
+  return ENDS_IN_COUNT.test(query) && rows.length === 1 && values.length > 0 && values.every((value) => value === "0");
 }
 
 // VictoriaLogs v1.53.0은 파이프가 없거나 fields가 _time을 남기면 시각의 내림차순으로 자른다(app/vlselect/logsql/logsql.go의 CanReturnLastNResults).

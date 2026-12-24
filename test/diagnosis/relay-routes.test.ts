@@ -1,8 +1,9 @@
 // 중계의 길을 아는 모듈이 중계와 같은 말을 하는지, 답을 정한 크기 안에 정직하게 담는지.
 import { expect, test } from "bun:test";
 import { fetchRelay } from "../../src/diagnosis/relay-client.ts";
-import { adviceFor, buildQuery, failureKey, KUBE_PATHS, meaningOf, readAnswer, ROUTE_NAMES, type RouteName, ROUTES, toMaterial, TOOLS } from "../../src/diagnosis/relay-routes.ts";
+import { adviceFor, buildQuery, failureKey, KUBE_PATHS, LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, meaningOf, MIN_STEP_SECONDS, readAnswer, ROUTE_NAMES, type RouteName, ROUTES, toMaterial, TOOLS } from "../../src/diagnosis/relay-routes.ts";
 import { relayUrlFrom } from "../../src/diagnosis/settings.ts";
+import * as relayLimits from "../../src/observation/metricsql.ts";
 import type { Failure as RelayFailure } from "../../src/observation/relay.ts";
 import { parseRequest, type Refusal } from "../../src/observation/request.ts";
 import { apiVersionOf, RESOURCES } from "../../src/observation/resources.ts";
@@ -102,6 +103,51 @@ test("시간 범위의 거절에는 지금 받는 가장 이른 시작이 있고
   expect(old).toEqual({ key: "range_exceeded", advice: "지금 받는 시각은 2026-01-02T12:00:01Z부터 2026-01-04T12:00:00Z까지다" });
 });
 
+test("간격이 좁다는 거절에는 고칠 간격이 있고, 중계는 그 간격을 받는다", () => {
+  expect([MIN_STEP_SECONDS, LONG_STEP_SECONDS, LONG_WINDOW_SECONDS]).toEqual([relayLimits.MIN_STEP_SECONDS, relayLimits.LONG_STEP_SECONDS, relayLimits.LONG_WINDOW_SECONDS]);
+  // 지금보다 0.7초 앞에서 셈한 6시간 전이다. end와 step을 비우면 창이 6시간을 넘는다.
+  const long = { query: "up", start: "2026-01-04T06:00:00Z" };
+  const sub = (window: string) => ({ query: `max_over_time(sum(m)[${window}])` });
+  const cases: readonly (readonly [RouteName, Readonly<Record<string, string>>, Readonly<Record<string, string>>, readonly string[]])[] = [
+    ["logs_hits", { query: "x", step: "30s" }, { query: "x", step: "60s" }, ["step은 60s 이상"]],
+    ["metrics_query_range", { query: "up", step: "30s" }, { query: "up", step: "60s" }, ["step은 60s 이상"]],
+    ["metrics_query_range", long, { ...long, step: "300s" }, ["창이 6시간을 넘으면 300s 이상"]],
+    ["metrics_query_range", sub("7h:"), { ...sub("7h:"), step: "300s" }, ["간격을 비운 하위 질의는 step을 쓴다", "그 창이 6시간을 넘으면 300s 이상"]],
+    ["metrics_query", sub("1h:30s"), sub("1h:60s"), ["하위 질의 [창:간격]의 간격은 60s 이상"]],
+    ["metrics_query", sub("7h:60s"), sub("7h:300s"), ["그 창이 6시간을 넘으면 300s 이상"]],
+  ];
+  for (const [name, args, fixed, told] of cases) {
+    const { key, advice } = asked(name, args);
+    expect([name, args, key, told.filter((part) => !advice.includes(part))]).toEqual([name, args, "step_too_small", []]);
+    expect([name, fixed, asked(name, fixed).key]).toEqual([name, fixed, "ok"]);
+  }
+  // 없는 인자를 고치라고 하지 않는다.
+  expect(asked("metrics_query", sub("1h:30s")).advice.includes("step")).toBe(false);
+});
+
+test("꼴이 맞는 값의 거절에는 꼴 대신 실제 까닭만 말하고, 모델이 준 값은 싣지 않는다", () => {
+  const ENCODED = "질의에 %XX 꼴을 쓰지 않는다";
+  const ORDER = "start는 end보다 앞이어야 한다";
+  const at = (time: string) => `2026-01-04T${time}Z`;
+  const cases: readonly (readonly [RouteName, Readonly<Record<string, string>>, readonly string[]])[] = [
+    ["logs_query", { query: '"/api%2Fv1"' }, [ENCODED]],
+    ["metrics_query", { query: 'up{path="/api%2fv1"}' }, [ENCODED]],
+    ["logs_query", { query: "x", start: at("11:50:00"), end: at("11:40:00") }, [ORDER]],
+    ["metrics_query_range", { query: "up", start: at("11:40:00"), end: at("11:40:00") }, [ORDER]],
+    ["logs_hits", { query: "x", start: at("12:01:00") }, [ORDER]],
+    ["logs_query", { query: '"/api%2Fv1"', start: at("11:50:00"), end: at("11:40:00") }, [ENCODED, ORDER]],
+    // 꼴이 틀린 값은 차례를 말하지 않고 꼴을 알린다.
+    ["logs_query", { query: "x", start: "2026-01-04T21:00:00+09:00", end: at("11:40:00") }, ["받는 꼴은 "]],
+    ["logs_query", { query: "100% cpu", limit: "200" }, ["받는 꼴은 "]],
+  ];
+  for (const [name, args, told] of cases) {
+    const { key, advice } = asked(name, args);
+    expect([name, args, key, [ENCODED, ORDER, "받는 꼴은 "].filter((part) => advice.includes(part))]).toEqual([name, args, "query_value", [...told]]);
+    expect([name, args, Object.values(args).filter((value) => value.length > 3 && advice.includes(value))]).toEqual([name, args, []]);
+  }
+  expect(asked("logs_query", { query: '~"/api.2Fv1"', start: at("11:40:00"), end: at("11:50:00") }).key).toBe("ok");
+});
+
 test("로그 조회의 설명과 줄이라는 안내는 _time을 함께 고르게 한다", () => {
   for (const text of [ROUTES.logs_query.description, adviceFor("logs_query", {}, "too_large", NOW), adviceFor("logs_query", {}, "answer_too_large", NOW)]) {
     expect([text, text.includes("| fields _time, _msg"), /_time을 고르지 않으면 .*새 줄부터.*보장이 없다/.test(text)]).toEqual([text, true, true]);
@@ -193,10 +239,23 @@ const logs = (rows: readonly object[], reason: string | null = null) => ({
   untrusted: { notice: "자료", items: rows.map((fields) => ({ fields })) },
 });
 
-test("0건: 끝이 stats인 질의의 한 줄이 모두 0일 때만 센 결과가 없는 것으로 본다", () => {
+test("0건: by와 if가 없는 count() 하나로 끝난 질의의 값이 0일 때만 센 결과가 없는 것으로 본다", () => {
   const empty = (query: string, rows: readonly object[]) => given(material(logs(rows), null, undefined, undefined, { query })).empty === true;
   expect(empty("x | stats count()", [{ "count(*)": "0" }])).toBe(true);
-  expect(empty('x | fields a | stats count() as n, count_uniq(pod) as "p"', [{ n: "0", p: "0" }])).toBe(true);
+  for (const query of ["x | fields a | stats count() as n", "x | stats count() n", 'x |stats count( ) as "n"', "x | filter a:\"b|c\" | stats count() n"]) expect([query, empty(query, [{ n: "0" }])]).toEqual([query, true]);
+  expect(empty("x | stats count() n", [{ n: "3" }])).toBe(false);
+  // 맞는 줄이 있어도 값이 0일 수 있는 질의다.
+  for (const [query, row] of [
+    ["error | stats count_empty(trace_id) n", { n: "0" }],
+    ["error | stats count_uniq(nofield) n", { n: "0" }],
+    ["app:web | stats count() if (level:error) n", { n: "0" }],
+    ["app:web | stats by (exit_code) count() if (level:error) n", { exit_code: "0", n: "0" }],
+    ['x | fields exit_code | filter exit_code:!"| stats"', { exit_code: "0" }],
+    ['x | fields exit_code | filter exit_code:!"| stats count()"', { exit_code: "0" }],
+    ["x | fields exit_code | filter exit_code:!'| stats count() n'", { exit_code: "0" }],
+    ["x | stats count(trace_id) n", { n: "0" }],
+    ["x | stats count() n, count_uniq(pod) p", { n: "0", p: "0" }],
+  ] as const) expect([query, empty(query, [row])]).toEqual([query, false]);
   expect(empty("x | stats count() as n, count_uniq(pod) as p", [{ n: "3", p: "0" }])).toBe(false);
   expect(empty("x | stats by (pod) count() n", [{ pod: "web-0", n: "0" }])).toBe(false);
   expect(empty("x | stats by (code) count() n", [{ code: "0", n: "0" }, { code: "1", n: "4" }])).toBe(false);
