@@ -10,7 +10,8 @@
 import type { Ledger } from "../../ledger/index.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import type { ReplyDeps } from "../frontdoor/reply-candidates.ts";
-import { type Answer, createRequestReply, REQUEST_REPLY, type ReplySessionPort, type ReplyStop, type ReplyToolPorts, type ReplyToolResult } from "../frontdoor/reply-tool.ts";
+import { type Answer, createRequestReply, REQUEST_REPLY, type ReplySessionPort, type ReplyToolPorts, type ReplyToolResult } from "../frontdoor/reply-tool.ts";
+import { processingInputPort, stopPort } from "./session-ports.ts";
 import { liveSessionPort } from "./tools-adapter.ts";
 
 export type ReplyWiringLedger = Pick<Ledger, "liveSession" | "queueView" | "listInputs" | "readStop">;
@@ -50,26 +51,7 @@ function sessionPort(ledger: ReplyWiringLedger, issued: WeakSet<object>): ReplyS
       return known({ session: { id: facts.session.id, generation: facts.session.generation }, inputJobId: facts.inputJobId, callId: facts.callId });
     },
     liveSession: live,
-    processingInput() {
-      const view = ledger.queueView();
-      if (!view.known) return UNKNOWN;
-      const seq = view.value.inputs.processedSeq;
-      if (seq === 0) return known(null);
-      const inputs = ledger.listInputs();
-      if (!inputs.known) return UNKNOWN;
-      const entry = inputs.value.find((input) => input.seq === seq);
-      // 처리 위치의 입력이 장부에 없으면 장부가 어긋났다. 없음이 아니라 모름이다.
-      return entry === undefined ? UNKNOWN : known(entry.requestId);
-    },
-  };
-}
-
-function stopPort(ledger: ReplyWiringLedger): () => ReplyStop {
-  return () => {
-    const read = ledger.readStop();
-    // 정지 기록이 없으면 정지 여부를 모른다. 없음을 "정지 아님"으로 바꾸지 않는다.
-    if (!read.known || read.value === null) return { known: false };
-    return { known: true, stopped: read.value.stopped };
+    processingInput: processingInputPort(ledger),
   };
 }
 

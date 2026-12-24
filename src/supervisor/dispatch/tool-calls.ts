@@ -43,7 +43,8 @@ export interface ToolCallFacts {
 }
 
 // 처리기. 모델에게 줄 결과(JSON으로 옮길 수 있는 값)를 낸다. 던지면 unknown으로 답한다.
-export type ToolHandler = (facts: ToolCallFacts, args: unknown) => Promise<unknown>;
+// waitedMs는 영수증을 기다리느라 이 호출이 이미 쓴 시간이다. 답을 쥐고 기다리는 처리기는 실행기가 도구의 답을 기다리는 상한에서 이만큼을 뺀다.
+export type ToolHandler = (facts: ToolCallFacts, args: unknown, waitedMs: number) => Promise<unknown>;
 
 export interface ToolCallPorts {
   readonly ledger: Pick<Ledger, "liveSession">;
@@ -269,9 +270,14 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     if (handler === undefined) return refused(tool, "unknown_tool");
     let live = sessionOf(entry);
     if ("answer" in live) return live.answer;
+    let waitedMs = 0;
+    const from = readNow(ports.clock);
     const receipt = receiptOf(entry);
     if (receipt !== null) {
       await receipt;
+      const at = readNow(ports.clock);
+      // 시각을 읽지 못하면 가장 오래 기다린 것으로 본다.
+      waitedMs = from === null || at === null ? RECEIPT_WAIT_MS : Math.max(0, at - from);
       // 연결이 바뀌었으면 세션 실행기는 이 호출을 이미 실패로 답했다. 처리기를 부르면 모델이 모르는 답 글이 나간다.
       if (stopping || !stillConnected(entry)) return unknown(tool);
       live = sessionOf(entry);
@@ -284,7 +290,7 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
       callId: entry.body.call_id,
     };
     try {
-      return await handler(facts, args);
+      return await handler(facts, args, waitedMs);
     } catch {
       return unknown(tool);
     }

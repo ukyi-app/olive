@@ -90,6 +90,9 @@ export function withDiagnosis(base: AssignLoopPolicy, settings: DiagnosisSetting
   return { ...base, plans: Object.freeze([plan]), queue: { ...base.queue, requestBudget: Object.freeze({ admin: settings.requestTokens, alert: settings.requestTokens }) } };
 }
 
+// 질문 글의 상한(글자). UTF-8은 한 글자에 4바이트까지라 결과 보관소의 질문 상한(16,384바이트)에 늘 든다.
+export const DIAGNOSIS_BRIEF_MAX_CHARS = 4_000;
+
 // start_worker가 받는 역할과 목적.
 export const diagnosisToolPolicy: ToolPolicyPort = Object.freeze({
   judge: (role: Role, purpose: string) => (role !== DIAGNOSIS_ROLE ? "role_not_allowed" : purpose === DIAGNOSIS_PURPOSE ? "allowed" : "purpose_not_allowed"),

@@ -222,12 +222,12 @@ test("처리기는 영수증을 기다리느라 이미 쓴 시간을 받는다. 
   await settle();
   const late = world(handler);
   await held(late);
-  late.time.now += 12_000;
+  late.clock.now += 12_000;
   for (const done of [...late.receipts.watching]) done();
   await settle();
   const blind = world(handler);
   await held(blind);
-  blind.time.now = Number.NaN;
+  blind.clock.now = Number.NaN;
   for (const done of [...blind.receipts.watching]) done();
   await settle();
   expect(waited).toEqual([0, 12_000, RECEIPT_WAIT_MS]);
