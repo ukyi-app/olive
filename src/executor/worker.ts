@@ -32,6 +32,7 @@ import {
   type Verified,
   type VerifyContext,
 } from "../contract/v1/index.ts";
+import type { BriefSource } from "./brief-inbox.ts";
 import type { ProcessCleanup } from "./containment.ts";
 import { bunLauncher, type Launcher, type LaunchOutcome } from "./launcher.ts";
 import type { LinkPeer } from "./link.ts";
@@ -76,6 +77,10 @@ export interface RunSpace {
   clean(runId: string): Promise<boolean>;
 }
 
+// 접수 영수증을 낸 뒤 질문을 기다리는 상한. 감독은 시작을 적기 전에 읽어 둔 사본을 그 영수증에 바로 보내므로, 이만큼 오지 않으면 보낼 사본이
+// 없는 것이다(감독이 그 사이 다시 떴거나, 저장한 질문이 없는 작업을 질문을 받는 역할에 맡겼다). 넘으면 띄우지 않고 실패로 끝내 자리를 놓는다.
+export const BRIEF_WAIT_MS = 30_000;
+
 export interface WorkerOptions {
   instance: string;
   profile: RoleProfile;
@@ -84,6 +89,9 @@ export interface WorkerOptions {
   signingKey: KeyObject;
   supervisorKey: KeyObject;
   credentials: CredentialSource;
+  // 프로필의 stdin이 "brief"일 때만 쓴다. 그 프로필에 이것이 없으면 만들 때 던진다.
+  briefs?: BriefSource;
+  briefWaitMs?: number;
   cleanup: ProcessCleanup;
   space: RunSpace;
   // 이 파드의 UID(D-155, 진입점의 OLIVE_POD_UID). 새 정리 의도에 적고, 이어 쓰는 의도의 값과 다르면 파드가 바뀌었다고 본다(podReplaced).
@@ -183,6 +191,8 @@ export class WorkerExecutor implements LinkPeer {
   private readonly lastSent = new Map<string, number>();
   private readonly now: () => number;
   private readonly launcher: Launcher;
+  // 질문을 stdin으로 받는 역할일 때만 있다.
+  private readonly briefs: BriefSource | null = null;
   private flushing: Promise<boolean> | undefined;
 
   constructor(private readonly options: WorkerOptions) {
@@ -190,6 +200,10 @@ export class WorkerExecutor implements LinkPeer {
     this.name = executorName(this.profile.role, options.instance, options.store.storageId);
     this.now = options.now ?? Date.now;
     this.launcher = options.launcher ?? bunLauncher;
+    if (this.profile.stdin === "brief") {
+      if (options.briefs === undefined) throw new Error("brief_source_missing");
+      this.briefs = options.briefs;
+    }
     // 저장된 본문이 계약의 모양인지 서명해 보며 대조한다. 맞지 않는 본문은 다시 보낼 수 없으므로 그 사건은 보내지 않고 접수를 닫는다.
     // 대조는 임시 키로 한다. 실제 서명 키의 장애는 본문 검사 뒤의 일이고 장부의 사실이 아니다.
     // 본문을 거절한 것이 아닌 실패(시계·이름 등)는 그 본문을 끝까지 보지 못했다는 뜻이다. 걸러지지 않은 사건이 복원 증거로 남지 않게
@@ -368,6 +382,7 @@ export class WorkerExecutor implements LinkPeer {
       done: new Promise((resolve) => (release = resolve)),
     };
     this.active = active;
+    this.briefs?.expect(runId, body.input_digest, epoch);
     const finish = () => {
       if (this.active === active) this.active = undefined;
       try {
@@ -375,6 +390,7 @@ export class WorkerExecutor implements LinkPeer {
       } catch {
         // 우편함의 실패가 슬롯을 놓는 일을 막지 않는다
       }
+      this.briefs?.forget(runId);
       // 자리를 놓은 이 동기 구간에서 미룬 확정을 처리한다. 다음 시작 지시가 먼저 자리를 잡으면 미룬 실행은 짧은 실행이 이어지는 동안 계속 밀린다.
       if (this.active === undefined) this.retryDeferredFinalize();
       release();
@@ -416,6 +432,7 @@ export class WorkerExecutor implements LinkPeer {
     const signal = active.controller.signal;
     let plan: LaunchPlan;
     let credential: string;
+    let brief: Uint8Array | null = null;
     // 받은 값의 바이트. 대조와 문자열 변환이 끝나면 띄우든 띄우지 않든 아래 finally가 0으로 채운다(문자열 사본은 지울 수 없다).
     let value: Uint8Array | null = null;
     try {
@@ -426,6 +443,14 @@ export class WorkerExecutor implements LinkPeer {
       // 자격을 요청하기 직전과 받은 직후에 다시 본다(연결, 세대, 취소, 기한, 임대).
       const before = this.launchBlocked(runId, active);
       if (before !== null) return this.notStarted(runId, before);
+      const briefs = this.briefs;
+      if (briefs !== null) {
+        // 자격보다 먼저 받는다. 질문이 없으면 자격 값을 꺼내지 않는다.
+        brief = await abortable(() => bounded(briefs.take(runId), this.options.briefWaitMs ?? BRIEF_WAIT_MS, null), signal).catch(() => null);
+        const waited = this.launchBlocked(runId, active);
+        if (brief === null) return this.withoutBrief(runId, waited);
+        if (waited !== null) return this.notStarted(runId, waited);
+      }
       value = await abortable(() => this.options.credentials.take(runId, record.credential_digest, signal), signal).catch(() => null);
       const after = this.launchBlocked(runId, active);
       if (after !== null) return this.notStarted(runId, after);
@@ -443,6 +468,8 @@ export class WorkerExecutor implements LinkPeer {
     // 띄우기 직전 확인. 여기서 launcher의 spawn까지 await가 없다.
     const blocked = this.launchBlocked(runId, active);
     if (blocked !== null) return this.notStarted(runId, blocked);
+    // 자격을 기다리는 사이 둘째 질문이 왔을 수 있다.
+    if (this.briefs !== null && (brief === null || this.briefs.refusal(runId) !== null)) return this.withoutBrief(runId, null);
     let spawned = false;
     let outcome: LaunchOutcome | null = null;
     try {
@@ -457,6 +484,7 @@ export class WorkerExecutor implements LinkPeer {
           active.exitedAt ??= this.now();
         },
         outputBytes: this.options.outputBytes ?? 64 * 1024,
+        ...(brief === null ? {} : { stdin: brief }),
         drainMs: this.options.drainMs,
         exitWaitMs: this.exitWaitMs(),
       });
@@ -502,6 +530,12 @@ export class WorkerExecutor implements LinkPeer {
   private async markStarted(runId: string, requestId: string): Promise<void> {
     const event = this.event("receipt_started", runId, { run_id: runId, instruction_request_id: requestId, started_at: this.now() });
     await this.transition(runId, { state: "running" }, [event]);
+  }
+
+  // 질문을 받지 못한 실행. 계약의 끝은 failed 하나라 까닭은 기록 줄에만 남는다.
+  private withoutBrief(runId: string, blocked: ExitKind | null): Promise<void> {
+    this.options.log?.(`질문 없이 띄우지 않는다 run=${runId} reason=${this.briefs?.refusal(runId) ?? "brief_missing"}`);
+    return this.notStarted(runId, blocked ?? "failed");
   }
 
   private notStarted(runId: string, exit: ExitKind): Promise<void> {

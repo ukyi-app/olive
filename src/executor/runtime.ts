@@ -39,6 +39,7 @@ import { type TlsClient, TlsConnectError, type TlsClientOptions } from "../trans
 import type { RawTlsMaterial } from "../transport/tls-policy.ts";
 import type { UnixListening } from "./agent-listener.ts";
 import type { ProcessCleanup } from "./containment.ts";
+import { createBriefInbox } from "./brief-inbox.ts";
 import { createCredentialInbox } from "./credential-inbox.ts";
 import { untilDeadline } from "./deadline.ts";
 import type { Launcher } from "./launcher.ts";
@@ -214,6 +215,8 @@ interface Material {
 }
 
 const PROFILE_KEYS = ["argv", "credentialEnv", "cwd", "env", "program", "revision", "role"];
+// 있을 수도 없을 수도 있는 칸. 없으면 역할 프로그램의 stdin을 열지 않는다.
+const PROFILE_OPTIONAL_KEYS = ["stdin"];
 
 // 계약 v1의 revision 꼴(hello의 profile_revision·policy_revision). 계약의 공개 면이 이 정규식을 내지 않아 여기 다시 두고,
 // 계약 스키마의 것과 같은지는 시험이 대조한다. 진입점이 OLIVE_POLICY_REVISION을 볼 때도 쓴다.
@@ -259,6 +262,7 @@ function linkCarries(profile: RoleProfile): boolean {
       cwd: profile.cwd,
       env: { ...profile.env },
       credential_env: profile.credentialEnv,
+      ...(profile.stdin === "brief" ? { stdin_digest: LINK_PROBE.credential_digest } : {}),
       ...LINK_PROBE,
     });
     return true;
@@ -277,7 +281,9 @@ export function parseProfile(text: string): RoleProfile {
   }
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new MaterialError("profile_not_object");
   const value = raw as Record<string, unknown>;
-  if (Object.keys(value).sort().join(",") !== PROFILE_KEYS.join(",")) throw new MaterialError("profile_fields");
+  const required = Object.keys(value).filter((key) => !PROFILE_OPTIONAL_KEYS.includes(key));
+  if (required.sort().join(",") !== PROFILE_KEYS.join(",")) throw new MaterialError("profile_fields");
+  if (Object.hasOwn(value, "stdin") && value.stdin !== "brief") throw new MaterialError("profile_stdin");
   const strings = (items: unknown) => Array.isArray(items) && items.every((item) => typeof item === "string");
   const env = value.env;
   const envOk = typeof env === "object" && env !== null && !Array.isArray(env) && Object.values(env).every((item) => typeof item === "string");
@@ -293,6 +299,7 @@ export function parseProfile(text: string): RoleProfile {
     cwd: value.cwd,
     env: env as Record<string, string>,
     credentialEnv: value.credentialEnv,
+    ...(value.stdin === "brief" ? { stdin: "brief" as const } : {}),
   });
   if (!linkCarries(profile)) throw new MaterialError("profile_link_unencodable");
   // 대리는 실행 사이에 작업 공간(/tmp) 전체를 비운다(D-154). 작업 폴더와 HOME이 그 밖이면 모델 CLI가 쓴 파일(자격 파일 포함)이 정리 밖에 남는다.
@@ -462,6 +469,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
   let link: ExecutorLink | undefined;
   // 우편함은 소켓과 worker가 함께 쓰는 하나다. epoch는 offer·take 안에서만 읽으므로 link를 뒤에 만들어도 된다.
   const inbox = createCredentialInbox({ epoch: () => link?.epoch() ?? null });
+  const briefs = createBriefInbox();
 
   // 원격은 기동 대조 뒤에 만든다(아래). worker에는 그 원격으로 넘기는 자리를 준다. worker는 생성자에서 이 셋을 부르지 않는다
   // (프로세스 정리·공간·띄우기는 recover와 지시 처리부터 쓴다).
@@ -496,6 +504,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
       signingKey: material.signingKey,
       supervisorKey: material.supervisorKey,
       credentials: inbox,
+      briefs,
       cleanup,
       space,
       podUid: settings.podUid,
@@ -844,6 +853,8 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
     client: gate.client,
     link: guardedLink,
     inbox,
+    // 질문을 받지 않는 역할에는 넘기지 않는다: 값 틀은 지금처럼 모르는 틀이고 그 연결을 닫는다.
+    ...(material.profile.stdin === "brief" ? { briefs } : {}),
     policy: settings.reconnect,
     receive: settings.receive,
     timer: socketTimer,

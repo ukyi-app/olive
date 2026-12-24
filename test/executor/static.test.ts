@@ -17,6 +17,8 @@ const READABLE = new Set([
   "profile_revision",
   "policy_revision",
   "deadline_at",
+  // 값 틀로 온 질문의 지문과 대조한다(질문 자체는 본문에 없다).
+  "input_digest",
   "credential",
   "reason",
   "lease_until",

@@ -1,7 +1,7 @@
 // 모델 대신 도는 고정 역할 프로그램(시험용). 첫 인자가 동작을, 둘째 인자가 결과의 역할을 고른다.
 // 띄운 후손은 시험이 끝낼 수 있게 pid를 stderr가 아닌 파일(FAKE_ROLE_PIDS, 있을 때만)에 적는다.
 import { spawn } from "node:child_process";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const mode = process.argv[2];
@@ -58,6 +58,13 @@ switch (mode) {
   }
   case "print-env":
     // 받은 환경을 그대로 작업 폴더에 적는다(허용 목록 확인용).
+    writeFileSync(join(process.cwd(), "received-env.json"), JSON.stringify(process.env));
+    done();
+    break;
+  case "read-stdin":
+    // 받은 stdin의 바이트와 인자·환경을 작업 폴더에 적는다. 입력이 닫히지 않으면 끝나지 않는다.
+    writeFileSync(join(process.cwd(), "received-stdin.bin"), readFileSync(0));
+    writeFileSync(join(process.cwd(), "received-argv.json"), JSON.stringify(process.argv));
     writeFileSync(join(process.cwd(), "received-env.json"), JSON.stringify(process.env));
     done();
     break;

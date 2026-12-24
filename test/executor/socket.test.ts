@@ -6,6 +6,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type * as tls from "node:tls";
 import { type Envelope, limits } from "../../src/contract/v1/index.ts";
 import { type CredentialInbox, createCredentialInbox } from "../../src/executor/credential-inbox.ts";
+import { type BriefInbox, createBriefInbox } from "../../src/executor/brief-inbox.ts";
 import type { Connection, Transport } from "../../src/executor/link.ts";
 import type { StoreIo } from "../../src/executor/store.ts";
 import {
@@ -19,7 +20,7 @@ import {
   type SocketEvent,
 } from "../../src/executor/socket.ts";
 import { startTlsServer, type TlsServer } from "../../src/supervisor/transport/tls-server.ts";
-import { createFrameDecoder, encodeCredentialFrame, encodeFrame, FRAME_MAX_BODY_BYTES, FRAME_PREFIX_BYTES, type MixedFrameDecoder } from "../../src/transport/framing.ts";
+import { createFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame, FRAME_MAX_BODY_BYTES, FRAME_PREFIX_BYTES, type MixedFrameDecoder } from "../../src/transport/framing.ts";
 import { KEEPALIVE_INITIAL_DELAY_MS, KEEPALIVE_OPTIONS } from "../../src/transport/keepalive.ts";
 import { libcSocketOptions, type SocketOptionName } from "../../src/transport/keepalive-ffi.ts";
 import { createTlsClient, type TlsClient } from "../../src/transport/tls-client.ts";
@@ -181,6 +182,7 @@ async function setup(
     expiry?: Partial<ExecutorSocketOptions["expiry"]>;
     renew?: ExecutorSocketOptions["renew"];
     executorLeaf?: Issued;
+    briefs?: BriefInbox;
   } = {},
 ): Promise<Setup> {
   let peers: Peer[] = [];
@@ -218,6 +220,7 @@ async function setup(
       random: options.random ?? (() => 0),
       expiry: { now: () => clock.t, timer: expiryTimer, ...options.expiry },
       renew: options.renew,
+      ...(options.briefs === undefined ? {} : { briefs: options.briefs }),
       onEvent: (e) => events.push(e),
     }),
   );
@@ -486,6 +489,60 @@ test("자격 값: 주입한 link의 조회가 던지면 그 값과 같은 조각
     expect(s.offered).toHaveLength(0);
     expect(values.map((v) => wipedValue(probe.wiped, sha256(v)))).toEqual([true, true]);
   }
+});
+
+const briefFrame = (runId: string, value: Uint8Array): Uint8Array => {
+  const made = encodeValueFrame(runId, sha256(value), value);
+  if (!made.ok) throw new Error(made.reason);
+  return made.frame;
+};
+
+test("질문: 맞춘 연결의 값 틀은 우편함에 같은 바이트로 닿고, 둘째 틀은 앞 봉투의 처리가 붙들려 있어도 바로 거절로 보인다", async () => {
+  const briefs = createBriefInbox();
+  const s = await setup({ briefs });
+  s.socket.start();
+  const peer = await syncPeer(s, 0);
+  const runId = randomUUID();
+  const value = randomBytes(300);
+  briefs.expect(runId, sha256(value), s.r.link.epoch()!);
+  peer.socket.write(briefFrame(runId, value));
+  expect(sha256((await briefs.take(runId))!)).toBe(sha256(value));
+  const held = gate();
+  s.opened[0]!.hold = held.wait;
+  peer.socket.write(concat(frame(query(s, randomUUID())), briefFrame(runId, value)));
+  await until(() => briefs.refusal(runId) !== null);
+  expect([briefs.refusal(runId), s.opened[0]!.inFlight]).toEqual(["brief_duplicate", 1]);
+  held.open();
+  expect(closedReasons(s)).toEqual([]);
+});
+
+test("질문: 연결이 끝나면 기다리던 질문은 거절로 끝난다", async () => {
+  const briefs = createBriefInbox();
+  const s = await setup({ briefs });
+  s.socket.start();
+  const peer = await syncPeer(s, 0);
+  const runId = randomUUID();
+  briefs.expect(runId, sha256("질문"), s.r.link.epoch()!);
+  const taken = briefs.take(runId);
+  peer.socket.destroy();
+  expect(await taken).toBeNull();
+  expect(briefs.refusal(runId)).toBe("brief_connection_closed");
+});
+
+test("질문: 맞추기 전에 온 값 틀은 value_not_synced로, 질문을 받지 않는 실행기에 온 값 틀은 frame_unknown_kind로 그 연결을 닫는다", async () => {
+  const early = await setup({ briefs: createBriefInbox() });
+  early.socket.start();
+  await until(() => (early.peers[0]?.got.length ?? 0) >= 1);
+  early.peers[0]!.socket.write(briefFrame(randomUUID(), randomBytes(16)));
+  await until(() => closedReasons(early).length === 1);
+  expect(closedReasons(early)).toEqual(["value_not_synced"]);
+
+  const closed = await setup();
+  closed.socket.start();
+  const peer = await syncPeer(closed, 0);
+  peer.socket.write(briefFrame(randomUUID(), randomBytes(16)));
+  await until(() => closedReasons(closed).length === 1);
+  expect(closedReasons(closed)).toEqual(["frame_unknown_kind"]);
 });
 
 test("새 연결: 앞 연결이 끝나면 그 대기값과 남은 프레임을 버리고, 늦게 끝난 처리는 새 연결의 맞춤이 되지 않는다", async () => {

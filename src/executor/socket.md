@@ -62,6 +62,7 @@ ExecutorSocket = {
 | `receive_failed` | 받은 프레임의 처리(`Connection.receive`)가 던졌다. 그 지시의 결과를 모르므로 새 연결에서 다시 맞춘다 |
 | `receive_backlog` | 처리를 기다리는 받은 틀의 바이트가 `maxQueuedBytes`를 넘었다 |
 | `credential_not_synced` | 맞춘 지금 연결이 아닌 때(맞추기 전, `link`의 지금 연결이 아님, 연결 번호가 `link.epoch()`와 다름) 자격 값 틀이 왔다. 그 값은 0으로 채웠다 |
+| `value_not_synced` | 위와 같은 때 질문의 값 틀(0x02)이 왔다. `briefs`를 준 실행기만이고(`brief-inbox.md`), 주지 않은 작업자 실행기는 `frame_unknown_kind`다. 그 값은 0으로 채웠다 |
 | `peer_expired` | 감독 인증서의 만료 정각이 지났다. 받은 때 이미 지났으면 `link.open` 전에 닫는다(보장 5) |
 | `expiry_unwatched` | 감독 인증서의 만료를 지켜볼 수 없다: `expiry.now`가 던졌거나 `NaN`이거나, `expiry.timer`가 기다림을 받지 않았다(보장 5) |
 | `renew_idle` | 맞춘 연결에서 감독 인증서와 자기 leaf 가운데 이른 만료까지 24h(`RENEW_IDLE_MS`) 아래이고 임대 중 실행이 없어 미리 닫았다(보장 6) |

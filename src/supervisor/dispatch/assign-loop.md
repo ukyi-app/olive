@@ -17,6 +17,7 @@ AssignLoopPorts = {
   random: Random                // 실행 ID, 시작 지시의 요청 ID, nonce
   signer: Signer
   sink: InstructionSink
+  briefs?: Pick<BriefDesk, "prepare">  // 저장한 질문 읽기(brief-send.md). `startRun` 바로 앞에서 부른다. 빠지면 질문을 보지 않고 시작한다(조립은 반드시 넘긴다)
   beatValid?: () => boolean     // 박자 유효 문. 장부 쓰기 바로 앞, 표식·송신은 공유 함수가 바로 앞에서. 빠지면 늘 유효(조립은 반드시 넘긴다)
 }
 
@@ -52,6 +53,8 @@ HaltedAt = { step: "start", runId: string } | { step: "assign", ref: string }
 |---|---|
 | `sent` + `requestId`, `issuedAt`, `executorId` | 시작을 적고, 송신 표식을 커밋한 뒤 지시를 연결에 실었다(`sent`는 받았다는 뜻이 아니다) |
 | `recorded_not_sent` + `requestId`, `stopGeneration`, `issuedAt`, `executorId`, `reason`, `delivery` | 장부에는 시작이 적혔고 전송 성공을 확인하지 못했다. 연결에 실렸는지는 `delivery`로 읽는다(`unknown`이면 실렸을 수 있다). 표식이 `ok`가 아니어서 싣지 않았으면 `start_unmarked`(+ `markReason`). 아래 "내보내지 못했을 때" |
+| `brief_unread` | 저장한 질문을 지금 읽지 못했다. 실행은 대기 그대로이고 다음 박자가 다시 읽는다(`brief-send.md`) |
+| `brief_unusable` + `reason`, `closed` | 저장한 질문을 쓸 수 없어 시작하지 않고 대기 실행을 `not_started`로 닫았다. `closed`가 거짓이면 닫기를 적지 못했다 |
 | `start_refused` + `reason` | 장부가 거절했다. 지시를 만들지 않았다 |
 | `start_failed` + `failure` | `random_unavailable`(장부를 부르지 않음), `threw`, `malformed_answer`. 적혔는지 모르므로 지시를 만들지 않았다 |
 | `withheld` + `reason`, `executorId` | 이 호출은 `startRun`을 부르지 않았다(장부 쓰기·난수·송신 0, 그 실행을 `queued`에서 바꾸지 않았다). `listed`: 지정 실행기가 맡기지 않을 실행기다(`executorId`가 그 이름). `executor_unknown`: 실행 줄의 지정 실행기가 작업자 실행기 주체 이름으로 읽히지 않았다(집합이 비어 있어도). `withheld_unknown`: `startRun` 직전에 다시 읽은 집합이 모름이다. 뒤 둘은 `executorId: null` |

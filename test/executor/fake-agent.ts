@@ -75,8 +75,9 @@ export class FakeAgent {
         const run = { runId: message.run_id, controller: new AbortController(), stopping: false };
         this.run = run;
         if (credential === null) return this.tell({ type: "not_spawned", run_id: run.runId, reason: "refused" });
+        const input = message.stdin?.take() ?? undefined;
         const plan = { program: message.program, argv: [...message.argv], cwd: message.cwd, env: { ...message.env, [message.credential_env]: credential } };
-        void this.launch(run, plan, message.output_bytes);
+        void this.launch(run, plan, message.output_bytes, input);
         return;
       }
       case "renew":
@@ -111,7 +112,7 @@ export class FakeAgent {
     this.queue = this.queue.then(() => answer).then((message) => this.tell(message), () => {});
   }
 
-  private async launch(run: NonNullable<FakeAgent["run"]>, plan: Parameters<Launcher["run"]>[0], outputBytes: number): Promise<void> {
+  private async launch(run: NonNullable<FakeAgent["run"]>, plan: Parameters<Launcher["run"]>[0], outputBytes: number, stdin: Uint8Array | undefined): Promise<void> {
     const runId = run.runId;
     let spawned = false;
     try {
@@ -123,6 +124,7 @@ export class FakeAgent {
           this.tell({ type: "spawned", run_id: runId });
         },
         outputBytes,
+        ...(stdin === undefined ? {} : { stdin }),
         drainMs: this.options.drainMs,
         exitWaitMs: this.options.exitWaitMs,
       });

@@ -21,11 +21,12 @@ import { makeNonDumpable } from "./dumpable.ts";
 import {
   type AgentMessage,
   ControlDecoder,
-  type CredentialValue,
+  discardStart,
   encodeAgent,
   type NotSpawnedReason,
   outputMessages,
   type ReceivedControl,
+  type ReceivedStart,
   type StartMessage,
 } from "./link.ts";
 
@@ -171,13 +172,13 @@ export class RoleAgent {
 
   private handle(message: ReceivedControl): void {
     if (this.closing) {
-      if (message.type === "start") message.credential.discard();
+      if (message.type === "start") discardStart(message);
       return;
     }
     switch (message.type) {
       case "start":
         if (this.run !== null) {
-          message.credential.discard();
+          discardStart(message);
           return this.enforce("protocol");
         }
         return this.open(message);
@@ -232,7 +233,7 @@ export class RoleAgent {
     }
   }
 
-  private open(start: StartMessage & { readonly credential: CredentialValue }): void {
+  private open(start: ReceivedStart): void {
     const run: Run = {
       runId: start.run_id,
       controller: new AbortController(),
@@ -246,7 +247,7 @@ export class RoleAgent {
     // 지우는 중에 온 start는 받은 때 거절한다. 사전 계수를 기다리는 사이 정리가 끝나도 띄우지 않게 결정을 미루지 않고,
     // 자격 값은 꺼내지 않고 0으로 채워 버린다. 실행은 열린 채로 두어 다른 거절처럼 count의 0으로 닫힌다.
     if (this.clearing) {
-      start.credential.discard();
+      discardStart(start);
       return this.ended(run, { type: "not_spawned", run_id: run.runId, reason: "cleanup_busy" });
     }
     const value = start.credential.take();
@@ -257,10 +258,12 @@ export class RoleAgent {
     } finally {
       value?.fill(0);
     }
-    void this.launch(run, start, plan);
+    const input = start.stdin?.take() ?? null;
+    // 띄우기가 끝나거나 띄우지 않기로 하면 지운다. launcher는 자기 사본을 쓴다.
+    void this.launch(run, start, plan, input).finally(() => input?.fill(0));
   }
 
-  private async launch(run: Run, start: StartMessage, plan: LaunchPlan | null): Promise<void> {
+  private async launch(run: Run, start: StartMessage, plan: LaunchPlan | null, input: Uint8Array | null): Promise<void> {
     const runId = run.runId;
     const notSpawned = (reason: NotSpawnedReason) => this.ended(run, { type: "not_spawned", run_id: runId, reason });
     if (plan === null) return notSpawned("refused");
@@ -289,6 +292,7 @@ export class RoleAgent {
           this.tell({ type: "spawned", run_id: runId });
         },
         outputBytes: start.output_bytes,
+        ...(input === null ? {} : { stdin: input }),
         drainMs: this.options.drainMs,
         exitWaitMs: this.options.exitWaitMs,
       });

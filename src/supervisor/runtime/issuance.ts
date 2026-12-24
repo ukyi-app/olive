@@ -12,6 +12,7 @@
 // 시계·난수·타이머·소켓을 직접 쓰지 않는다. 모두 포트로 받는다.
 import type { CredentialFiles, CredentialRefPolicy } from "../accounts/credential-ref.ts";
 import { type CredentialSendGate, type CredentialSendLedger, type CredentialSendNote, type CredentialSendServer, createCredentialSender } from "../dispatch/credential-send.ts";
+import type { BriefDesk } from "../dispatch/brief-send.ts";
 import type { Clock } from "../dispatch/ports.ts";
 import type { ConnectionServer } from "../transport/server.ts";
 import type { AnswerCredentials } from "./answers.ts";
@@ -32,6 +33,8 @@ export interface IssuancePorts {
   readonly files: CredentialFiles;
   // 계정 폴더 정책(maxBytes ≤ CREDENTIAL_MAX_BYTES).
   readonly policy: CredentialRefPolicy;
+  // 저장한 질문 보내기. 같은 영수증에 자격 값보다 먼저 부른다. 빠지면 질문을 보내지 않는다.
+  readonly briefs?: Pick<BriefDesk, "onReceipt">;
   // 기록용. 동기 기록기여야 한다. 던져도 무시한다. 값과 틀은 싣지 않는다(이름·연결 번호·실행 ID뿐).
   readonly observe?: (note: IssuanceNote) => void;
 }
@@ -88,6 +91,7 @@ export function createIssuance(ports: IssuancePorts): Issuance {
 
   const credentials: AnswerCredentials = {
     onReceipt(forward, outcome) {
+      ports.briefs?.onReceipt(forward, outcome);
       // 기다리지 않는다. 결과는 송신기의 attempt 기록으로 남는다. 송신기는 거절하지 않지만, 거절이 처리되지 않은 채 남지 않게 받아 둔다.
       sender.onReceipt(forward, outcome).catch(() => record({ kind: "credential_rejected", connection: forward.connection }));
     },

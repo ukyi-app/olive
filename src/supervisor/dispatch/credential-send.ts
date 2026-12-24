@@ -134,7 +134,7 @@ interface Target {
 const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 
 // 검증되고 장부가 받은 시작의 접수 영수증만 고른다. 봉투의 값은 이미 계약 검증과 장부를 지났고, 여기서는 꼴만 본다.
-function acceptedStart(forward: ForwardInput["forward"], outcome: ReceiptOutcome): Target | CredentialSendIgnored {
+export function acceptedStart(forward: ForwardInput["forward"], outcome: ReceiptOutcome): Target | CredentialSendIgnored {
   try {
     const verdict = outcome.outcome;
     if (verdict !== "ack" && verdict !== "applied_without_ack") return "ledger_not_accepted";
@@ -179,10 +179,49 @@ function runBlock(ledger: CredentialSendLedger, target: Target): { readonly run:
   return { run: { credential: { account: credential.account, method: credential.method, digest: credential.digest }, deadlineAt: run.deadlineAt } };
 }
 
+// 질문 보내기(brief-send.ts)도 같은 확인을 쓴다.
+// 정지 세대·접수·실행 줄·시계와 기한. 읽기 앞에서는 기준을 잡고, lastCheck에서는 그 기준과 지금을 견준다.
+// 시계는 마지막에 읽는다: 쓰기에 가장 가까운 시각으로 기한을 본다.
+export function checkTarget(
+  ports: Pick<CredentialSendPorts, "gate" | "ledger" | "clock">,
+  target: Target,
+  expected: { readonly generation: number; readonly digest: string } | null,
+): { readonly block: CredentialSendBlock } | { readonly generation: number; readonly run: RunView } {
+  let generation: number | null;
+  let open: boolean;
+  try {
+    generation = ports.gate.stopGeneration();
+    open = ports.gate.intakeOpen();
+  } catch {
+    return { block: "gate_failed" as const };
+  }
+  if (generation === null || !Number.isSafeInteger(generation)) return { block: "stop_generation_unknown" as const };
+  if (expected !== null && generation !== expected.generation) return { block: "stop_generation_changed" as const };
+  if (open !== true) return { block: "intake_closed" as const };
+  let row: ReturnType<typeof runBlock>;
+  try {
+    row = runBlock(ports.ledger, target);
+  } catch {
+    return { block: "ledger_unavailable" as const };
+  }
+  if ("block" in row) return row;
+  if (expected !== null && row.run.credential.digest !== expected.digest) return { block: "credential_changed" as const };
+  // row.run은 runBlock이 옮긴 평범한 사본이라 아래 읽기는 던지지 않는다.
+  let now: number;
+  try {
+    now = ports.clock.now();
+  } catch {
+    return { block: "clock_failed" as const };
+  }
+  if (!Number.isSafeInteger(now)) return { block: "clock_failed" as const };
+  if (now >= row.run.deadlineAt) return { block: "deadline_passed" as const };
+  return { generation, run: row.run };
+}
+
 type WriteAnswer = { readonly kind: "written" } | { readonly kind: "unknown" } | { readonly kind: "not_written"; readonly reason: NotWrittenReason; readonly refusal: string | null };
 
 // 서버의 답에서 쓸 칸을 한 번씩 꺼낸다. 꼴이 아니거나 읽다 던지면 null이다(넘겼는지 모른다).
-function writeAnswer(result: unknown): WriteAnswer | null {
+export function writeAnswer(result: unknown): WriteAnswer | null {
   try {
     const kind = (result as { kind?: unknown } | null)?.kind;
     if (kind === "written" || kind === "unknown") return { kind };
@@ -216,39 +255,7 @@ export function createCredentialSender(ports: CredentialSendPorts): CredentialSe
     return result;
   };
 
-  // 정지 세대·접수·실행 줄·시계와 기한. 읽기 앞에서는 기준을 잡고, lastCheck에서는 그 기준과 지금을 견준다.
-  // 시계는 마지막에 읽는다: 쓰기에 가장 가까운 시각으로 기한을 본다.
-  const check = (target: Target, expected: { readonly generation: number; readonly digest: string } | null) => {
-    let generation: number | null;
-    let open: boolean;
-    try {
-      generation = ports.gate.stopGeneration();
-      open = ports.gate.intakeOpen();
-    } catch {
-      return { block: "gate_failed" as const };
-    }
-    if (generation === null || !Number.isSafeInteger(generation)) return { block: "stop_generation_unknown" as const };
-    if (expected !== null && generation !== expected.generation) return { block: "stop_generation_changed" as const };
-    if (open !== true) return { block: "intake_closed" as const };
-    let row: ReturnType<typeof runBlock>;
-    try {
-      row = runBlock(ports.ledger, target);
-    } catch {
-      return { block: "ledger_unavailable" as const };
-    }
-    if ("block" in row) return row;
-    if (expected !== null && row.run.credential.digest !== expected.digest) return { block: "credential_changed" as const };
-    // row.run은 runBlock이 옮긴 평범한 사본이라 아래 읽기는 던지지 않는다.
-    let now: number;
-    try {
-      now = ports.clock.now();
-    } catch {
-      return { block: "clock_failed" as const };
-    }
-    if (!Number.isSafeInteger(now)) return { block: "clock_failed" as const };
-    if (now >= row.run.deadlineAt) return { block: "deadline_passed" as const };
-    return { generation, run: row.run };
-  };
+  const check = (target: Target, expected: Parameters<typeof checkTarget>[2]) => checkTarget(ports, target, expected);
 
   return {
     async onReceipt(forward, outcome) {

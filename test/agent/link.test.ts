@@ -14,7 +14,7 @@ import {
   RUN_ID,
 } from "../../src/agent/link.ts";
 import { SHA256, UUID } from "../../src/contract/v1/schema.ts";
-import { CREDENTIAL_MAX_BYTES, createMixedFrameDecoder, encodeCredentialFrame, encodeFrame, type MixedFrameDecoder } from "../../src/transport/framing.ts";
+import { CREDENTIAL_MAX_BYTES, createMixedFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame, type MixedFrameDecoder } from "../../src/transport/framing.ts";
 import { RUN, RUN2, SECRET, SECRET_DIGEST, secretBytes, startBytes, startMessage, T0 } from "./support.ts";
 
 // 대리 링크의 실행 ID·지문 꼴은 계약 스키마의 손 사본이다. 계약 꼴만 바뀌면 제어가 보낸 start를 대리가 계약 밖으로 거절하거나 그 반대가 된다.
@@ -87,15 +87,15 @@ test("링크(대리 → 제어): 메시지가 같은 꼴로 돌아오고 stdout�
 
 test("링크: 모르는 메시지·다른 판·칸이 더하거나 빠진 메시지는 거절하고, 그 뒤로는 같은 오류만 낸다", () => {
   const cases: [unknown, string][] = [
-    [{ v: 1, type: "shutdown" }, "link_unknown_message"],
-    [{ v: 2, type: "count", seq: 1 }, "link_unknown_message"],
+    [{ v: 2, type: "shutdown" }, "link_unknown_message"],
+    [{ v: 1, type: "count", seq: 1 }, "link_unknown_message"],
     [[1, 2], "link_unknown_message"],
-    [{ v: 1, type: "count", seq: 1, more: 1 }, "link_bad_message"],
-    [{ v: 1, type: "count", seq: 0 }, "link_bad_message"],
-    [{ v: 1, type: "renew", run_id: "not-a-uuid", lease_until: 1 }, "link_bad_message"],
-    [{ ...startMessage({ program: "relative/path" }), v: 1 }, "link_bad_message"],
-    [{ ...startMessage({ env: { OLIVE_CREDENTIAL: "x" } }), v: 1 }, "link_bad_message"],
-    [{ ...startMessage({ output_bytes: 10 * 1024 * 1024 }), v: 1 }, "link_bad_message"],
+    [{ v: 2, type: "count", seq: 1, more: 1 }, "link_bad_message"],
+    [{ v: 2, type: "count", seq: 0 }, "link_bad_message"],
+    [{ v: 2, type: "renew", run_id: "not-a-uuid", lease_until: 1 }, "link_bad_message"],
+    [{ ...startMessage({ program: "relative/path" }), v: 2 }, "link_bad_message"],
+    [{ ...startMessage({ env: { OLIVE_CREDENTIAL: "x" } }), v: 2 }, "link_bad_message"],
+    [{ ...startMessage({ output_bytes: 10 * 1024 * 1024 }), v: 2 }, "link_bad_message"],
   ];
   for (const [value, code] of cases) {
     const decoder = new ControlDecoder();
@@ -104,7 +104,7 @@ test("링크: 모르는 메시지·다른 판·칸이 더하거나 빠진 메시
   }
   const agentSide = new AgentDecoder();
   agentSide.push(encodeAgent({ type: "hello" }));
-  expect(codeOf(() => agentSide.push(json({ v: 1, type: "exited", run_id: RUN, code: 0, signal: null, overflow: true, stdout_bytes: 3 })))).toBe(
+  expect(codeOf(() => agentSide.push(json({ v: 2, type: "exited", run_id: RUN, code: 0, signal: null, overflow: true, stdout_bytes: 3 })))).toBe(
     "link_bad_message",
   );
   // 보내는 쪽도 같은 꼴 검사를 지난다.
@@ -197,7 +197,63 @@ test("링크 크기(대리 → 제어): output 한 조각의 원 바이트는 OU
   expect(opened().push(encodeAgent(output(OUTPUT_CHUNK_BYTES - 1)))).toHaveLength(1);
   expect(opened().push(encodeAgent(output(OUTPUT_CHUNK_BYTES - 2)))).toHaveLength(1);
   expect(codeOf(() => encodeAgent(output(OUTPUT_CHUNK_BYTES + 1)))).toBe("link_bad_message");
-  expect(codeOf(() => opened().push(json({ v: 1, ...output(OUTPUT_CHUNK_BYTES + 1) })))).toBe("link_bad_message");
+  expect(codeOf(() => opened().push(json({ v: 2, ...output(OUTPUT_CHUNK_BYTES + 1) })))).toBe("link_bad_message");
+});
+
+// stdin 값 틀(0x02). 자격 값 틀 뒤에 하나만 온다.
+const INPUT = new TextEncoder().encode("\n\n질문 INPUT-MARK\n");
+const valueFrame = (id: string, digest: string, value: Uint8Array) => {
+  const made = encodeValueFrame(id, digest, value);
+  if (!made.ok) throw new Error(made.reason);
+  return made.frame;
+};
+
+test("링크 stdin: start는 자격 값과 stdin 값이 모두 온 뒤에 나오고 바이트가 같다. stdin_digest가 없으면 지금처럼 자격 값에서 나온다", () => {
+  const decoder = new ControlDecoder();
+  const out = [...startBytes({}, secretBytes(), INPUT)].flatMap((byte) => decoder.push(new Uint8Array([byte])));
+  expect(out.map((message) => message.type)).toEqual(["start"]);
+  const start = out[0]!;
+  if (start.type !== "start") throw new Error("start");
+  expect(start.stdin?.take()).toEqual(INPUT);
+  expect(start.stdin?.take()).toBeNull();
+  const [plain] = new ControlDecoder().push(startBytes());
+  expect(plain?.type === "start" && Object.hasOwn(plain, "stdin")).toBe(false);
+});
+
+test("링크 stdin: 오지 않거나, 다른 실행·다른 바이트이거나, 두 번 오거나, 알리지 않은 stdin 값은 거절한다", () => {
+  const digestOf = (value: Uint8Array) => (startBytes({}, secretBytes(), value), new Bun.CryptoHasher("sha256").update(value).digest("hex"));
+  const good = startBytes({}, secretBytes(), INPUT);
+  const tail = valueFrame(RUN, digestOf(INPUT), INPUT);
+  const head = good.subarray(0, good.length - tail.length);
+  const waiting = new ControlDecoder();
+  expect(waiting.push(head)).toEqual([]);
+  expect(codeOf(() => waiting.end())).toBe("link_out_of_order");
+  const other = new TextEncoder().encode("다른 글");
+  for (const [bytes, code] of [
+    [concat(head, encodeControl({ type: "count", seq: 1 })), "link_out_of_order"],
+    [concat(head, valueFrame(RUN2, digestOf(INPUT), INPUT)), "link_stdin_mismatch"],
+    [concat(head, valueFrame(RUN, digestOf(other), other)), "link_stdin_mismatch"],
+    [concat(head, valueFrame(RUN, digestOf(INPUT), other)), "link_stdin_mismatch"],
+    [concat(good, tail), "link_out_of_order"],
+    [concat(startBytes(), tail), "link_out_of_order"],
+    [tail, "link_out_of_order"],
+  ] as const) {
+    expect(codeOf(() => new ControlDecoder().push(bytes))).toBe(code);
+  }
+});
+
+test("링크 stdin: 받은 메시지의 진단에 질문의 글이 없다", () => {
+  const [start] = new ControlDecoder().push(startBytes({}, secretBytes(), INPUT));
+  for (const shown of [JSON.stringify(start), Bun.inspect(start)]) {
+    expect(shown.includes("INPUT-MARK")).toBe(false);
+    expect(shown.includes("[stdin]")).toBe(true);
+  }
+});
+
+test("링크 판: 앞 판의 hello와 start는 두 방향 모두 모르는 메시지로 거절한다", () => {
+  expect(codeOf(() => new AgentDecoder().push(json({ v: 1, type: "hello" })))).toBe("link_unknown_message");
+  const { ...old } = startMessage();
+  expect(codeOf(() => new ControlDecoder().push(json({ v: 1, ...old })))).toBe("link_unknown_message");
 });
 
 test("링크 인코더: 타입 밖의 종류는 두 인코더 모두 받는 쪽과 같은 사유로 거절한다", () => {
@@ -228,7 +284,7 @@ test("자격: 디코딩한 값과 거절·오류의 진단에 값의 글이 실�
   // 거절과 같은 step에서 앞서 짝지은 start의 값은 내보내지 않고 0으로 채운다. 판정은 바이트 틀 디코더가 넘긴 값 배열 그 자체로 한다:
   // 사본만 지우는 구현은 원본이 남아 여기서 걸리고, 지우는 방법(fill·set 등)은 묻지 않는다.
   const { decoder: mixed, handed } = observedDecoder();
-  expect(codeOf(() => mixed.push(concat(startBytes(), json({ v: 1, type: "nope" }))))).toBe("link_unknown_message");
+  expect(codeOf(() => mixed.push(concat(startBytes(), json({ v: 2, type: "nope" }))))).toBe("link_unknown_message");
   expect(handed.map(({ wasSecret }) => wasSecret)).toEqual([true]);
   expect(handed.every(({ value }) => value.every((byte) => byte === 0))).toBe(true);
 });
@@ -255,7 +311,7 @@ function observedDecoder(): { decoder: ControlDecoder; handed: { value: Uint8Arr
 test("링크(정리): clean·cleaned의 꼴과 seq. cleaned의 left는 0 이상의 정수나 null이고, terminated·counted와 seq를 함께 쓴다", () => {
   expect(new ControlDecoder().push(encodeControl({ type: "clean", seq: 1 }))).toEqual([{ type: "clean", seq: 1 }]);
   expect(() => encodeControl({ type: "clean", seq: 0 })).toThrow("link_bad_message");
-  expect(() => new ControlDecoder().push(json({ v: 1, type: "clean", seq: 1, run_id: RUN }))).toThrow("link_bad_message");
+  expect(() => new ControlDecoder().push(json({ v: 2, type: "clean", seq: 1, run_id: RUN }))).toThrow("link_bad_message");
   for (const left of [0, 3, null]) {
     const decoder = new AgentDecoder();
     expect(decoder.push(encodeAgent({ type: "hello" }))).toEqual([{ type: "hello" }]);

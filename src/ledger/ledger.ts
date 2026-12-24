@@ -1410,6 +1410,11 @@ const TOOL_REQUEST_SELECT = `SELECT t.ref, t.owner, t.dedupe_key, t.role, t.purp
 // 실행 줄의 중복 키. runs.dedupe_key는 소유자와 무관하게 전역 유일이라 부탁의 재시도 키를 그대로 쓰면 다른 소유자의 같은 키와
 // 부딪혀 남의 실행이 돌아온다. 참조는 표 전체에서 유일하므로 참조에서 만든 키는 부탁마다 하나다.
 const assignedRunKey = (ref: string) => `tool_request:${ref}`;
+// 위의 반대. 부탁에서 이은 실행의 중복 키가 아니면 null이다.
+export function assignedRequestRef(dedupeKey: string): string | null {
+  const ref = dedupeKey.slice(dedupeKey.indexOf(":") + 1);
+  return UUID.test(ref) && assignedRunKey(ref) === dedupeKey ? ref : null;
+}
 
 // 읽은 줄을 값으로 바꾼다. 이은 부탁의 단계는 이은 실행 줄의 지금 상태를 표(TOOL_REQUEST_RUN_PHASES)로 옮긴 값이다.
 // 이은 실행 줄이 없거나(외래 키와 runs_permanent 트리거가 막으므로 제약을 지나친 파일에서만 생긴다) 그 상태가 장부의 상태가

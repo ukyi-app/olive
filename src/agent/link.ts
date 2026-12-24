@@ -1,5 +1,6 @@
 // 제어(실행기) ↔ 대리(역할 컨테이너의 PID 1) 사이 링크의 메시지와 그 바이트. 양쪽이 이 파일 하나를 import한다.
-// 틀은 transport/framing.ts 그대로다: 메시지는 봉투 틀(길이 접두 + UTF-8 JSON), 자격 값은 start 바로 뒤의 값 틀(0x01) 하나.
+// 틀은 transport/framing.ts 그대로다: 메시지는 봉투 틀(길이 접두 + UTF-8 JSON), 자격 값은 start 바로 뒤의 자격 값 틀(0x01) 하나, 역할
+// 프로그램의 stdin에 넣을 바이트는 그 뒤의 값 틀(0x02) 하나(start에 stdin_digest가 있을 때만).
 // 메시지 표와 차례는 agent.md.
 //
 // 함정: 링크의 말에는 서명이 없다. 누가 보냈는지는 배치(제어만 듣는 소켓, 역할에 읽기 전용인 폴더)가 정하고, 이 파일은 꼴과 차례만 본다.
@@ -13,14 +14,15 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
   createFrameDecoder,
-  createMixedFrameDecoder,
+  createSessionFrameDecoder,
   encodeFrame,
   type FrameDecoder,
-  type MixedFrameDecoder,
-  type MixedFrameRejectReason,
+  type SessionDecodeStep,
+  type SessionFrameRejectReason,
 } from "../transport/framing.ts";
 
-export const LINK_VERSION = 1;
+// 메시지의 칸이나 차례가 바뀌면 올린다. 판이 다른 둘은 첫 메시지에서 서로 거절한다: 대리는 계약 밖 코드로 끝나고 제어는 link_rejected로 잠근다.
+export const LINK_VERSION = 2;
 
 // 역할 프로그램의 stdout을 실을 때 한 메시지의 원 바이트 상한. base64로 4/3배가 되어도 봉투 상한(64KiB) 안에 든다.
 export const OUTPUT_CHUNK_BYTES = 32 * 1024;
@@ -44,6 +46,8 @@ export type ControlMessage =
       readonly credential_env: string;
       // 뒤따르는 값 틀의 SHA-256(소문자 16진 64자). 디코더가 값과 대조한다.
       readonly credential_digest: string;
+      // 자격 값 틀 뒤에 오는 stdin 값 틀의 SHA-256. 칸이 없으면 그 틀도 없고 대리는 stdin을 열지 않는다.
+      readonly stdin_digest?: string;
       readonly output_bytes: number;
       // 에포크 밀리초.
       readonly deadline_at: number;
@@ -81,7 +85,7 @@ export type AgentMessage =
 const NOT_SPAWNED: readonly NotSpawnedReason[] = ["aborted", "cleanup_busy", "spawn_failed", "refused", "expired", "space_not_clean"];
 
 export type LinkErrorCode =
-  | MixedFrameRejectReason
+  | SessionFrameRejectReason
   // 이름을 모르는 메시지, 또는 판(v)이 다르다.
   | "link_unknown_message"
   // 칸이 빠지거나 더 있거나 꼴이 틀리다.
@@ -90,6 +94,8 @@ export type LinkErrorCode =
   | "link_out_of_order"
   // 값 틀이 start의 실행 ID·지문과 맞지 않거나 값이 지문과 다르다.
   | "link_credential_mismatch"
+  // stdin 값 틀이 start의 실행 ID·stdin_digest와 맞지 않거나 값이 그 지문과 다르다.
+  | "link_stdin_mismatch"
   // stdout 조각의 합이 상한을 넘거나 exited가 말하는 합과 다르다.
   | "link_output_mismatch";
 
@@ -100,12 +106,14 @@ export class LinkError extends Error {
   }
 }
 
-// 디코딩한 자격 값. 바이트는 비공개 칸에만 있고 열거·직렬화·inspect에 나오지 않는다.
+// 디코딩한 값 틀의 바이트. 비공개 칸에만 있고 열거·직렬화·inspect에 나오지 않는다.
 // take()는 한 번만 바이트를 내준다. 받은 쪽이 쓰고 나서 0으로 채운다. 쓰지 않을 값은 discard()로 0으로 채운다.
-export class CredentialValue {
+class HiddenBytes {
   #bytes: Uint8Array | null;
-  constructor(bytes: Uint8Array) {
+  readonly #label: string;
+  constructor(bytes: Uint8Array, label: string) {
     this.#bytes = bytes;
+    this.#label = label;
   }
   take(): Uint8Array | null {
     const bytes = this.#bytes;
@@ -117,19 +125,35 @@ export class CredentialValue {
     this.#bytes = null;
   }
   toJSON(): string {
-    return "[credential]";
+    return this.#label;
   }
   toString(): string {
-    return "[credential]";
+    return this.#label;
   }
   [Symbol.for("nodejs.util.inspect.custom")](): string {
-    return "[credential]";
+    return this.#label;
+  }
+}
+export class CredentialValue extends HiddenBytes {
+  constructor(bytes: Uint8Array) {
+    super(bytes, "[credential]");
+  }
+}
+export class StdinValue extends HiddenBytes {
+  constructor(bytes: Uint8Array) {
+    super(bytes, "[stdin]");
   }
 }
 
 export type StartMessage = Extract<ControlMessage, { type: "start" }>;
-// 대리 쪽 디코더가 내는 것. start는 값 틀과 짝을 맞춘 뒤에만 나온다.
-export type ReceivedControl = Exclude<ControlMessage, StartMessage> | (StartMessage & { readonly credential: CredentialValue });
+// 대리 쪽 디코더가 내는 것. start는 값 틀과 짝을 맞춘 뒤에만 나온다. stdin은 stdin_digest가 있을 때만 있다.
+export type ReceivedStart = StartMessage & { readonly credential: CredentialValue; readonly stdin?: StdinValue };
+export type ReceivedControl = Exclude<ControlMessage, StartMessage> | ReceivedStart;
+
+export function discardStart(start: ReceivedStart): void {
+  start.credential.discard();
+  start.stdin?.discard();
+}
 
 // ---- 인코딩 ----
 
@@ -208,11 +232,12 @@ function checkControl(raw: unknown): ControlMessage | "unknown" | null {
   const m = raw;
   switch (m.type) {
     case "start":
-      if (!keysAre(m, ["v", "type", "run_id", "program", "argv", "cwd", "env", "credential_env", "credential_digest", "output_bytes", "deadline_at", "lease_until"])) return null;
+      if (!keysAre(m, ["v", "type", "run_id", "program", "argv", "cwd", "env", "credential_env", "credential_digest", "output_bytes", "deadline_at", "lease_until", ...(Object.hasOwn(m, "stdin_digest") ? ["stdin_digest"] : [])])) return null;
       if (!runId(m.run_id) || !absolute(m.program) || !absolute(m.cwd)) return null;
       if (!Array.isArray(m.argv) || m.argv.length > ARGV_MAX || !m.argv.every(text)) return null;
       if (typeof m.credential_env !== "string" || !ENV_NAME.test(m.credential_env) || !envOk(m.env, m.credential_env)) return null;
       if (typeof m.credential_digest !== "string" || !DIGEST.test(m.credential_digest)) return null;
+      if (Object.hasOwn(m, "stdin_digest") && (typeof m.stdin_digest !== "string" || !DIGEST.test(m.stdin_digest))) return null;
       if (!positive(m.output_bytes) || m.output_bytes > OUTPUT_MAX_BYTES || !epochMs(m.deadline_at) || !epochMs(m.lease_until)) return null;
       return strip(m) as ControlMessage;
     case "renew":
@@ -289,16 +314,19 @@ function strip(m: Fields): Fields {
 
 // ---- 디코딩 ----
 
-// 대리가 받는 쪽(제어 → 대리). 차례 규칙: start 바로 다음 틀은 그 start의 값 틀이어야 하고, 값 틀은 그 자리 밖에 오지 않는다.
+// 대리가 받는 쪽(제어 → 대리). 차례 규칙: start 바로 다음 틀은 그 start의 자격 값 틀이어야 하고, stdin_digest가 있으면 그다음 틀은 stdin
+// 값 틀이어야 한다. 두 값 틀은 그 자리 밖에 오지 않는다.
 // terminate·count·clean은 seq 하나를 함께 쓰고 오름차순이다. 같거나 작은 seq는 효과(정리, 답) 전에 여기서 거절한다.
 // 실행의 차례(실행 중의 start, 실행이 없는 renew)는 대리의 상태라 agent.ts가 본다.
 export class ControlDecoder {
   private pending: StartMessage | null = null;
+  // 자격 값까지 짝을 맞추고 stdin 값 틀을 기다리는 start.
+  private half: ReceivedStart | null = null;
   private lastSeq = 0;
   private failed: LinkError | null = null;
 
   // frames: 바이트 틀 디코더. 시험이 실제 디코더를 감싸 넘긴 값 배열의 원본을 볼 때만 준다.
-  constructor(private readonly frames: MixedFrameDecoder = createMixedFrameDecoder()) {}
+  constructor(private readonly frames: { push(chunk: Uint8Array): SessionDecodeStep; end(): SessionDecodeStep } = createSessionFrameDecoder({ credential: true })) {}
 
   // 조각을 넣고 완성된 메시지를 받는다. 거절하면 LinkError를 던지고, 그 뒤로는 같은 오류를 던진다.
   push(chunk: Uint8Array): ReceivedControl[] {
@@ -308,20 +336,21 @@ export class ControlDecoder {
   // 입력의 끝. 틀의 중간이거나 start가 값 틀을 기다리는 중이면 거절이다.
   end(): ReceivedControl[] {
     const out = this.take(() => this.frames.end());
-    if (this.pending !== null) {
+    if (this.pending !== null || this.half !== null) {
       this.fail("link_out_of_order", out);
       throw this.failed!;
     }
     return out;
   }
 
-  private take(read: () => ReturnType<MixedFrameDecoder["push"]>): ReceivedControl[] {
+  private take(read: () => SessionDecodeStep): ReceivedControl[] {
     if (this.failed) throw this.failed;
     const step = read();
     const out: ReceivedControl[] = [];
     for (const frame of step.frames) {
       if (this.failed) {
         if (frame.kind === "credential") frame.credential.value.fill(0);
+        else if (frame.kind === "value") frame.value.value.fill(0);
         continue;
       }
       if (frame.kind === "credential") {
@@ -330,10 +359,25 @@ export class ControlDecoder {
         const { runId: id, digest, value } = frame.credential;
         if (start === null) this.fail("link_out_of_order", out, value);
         else if (id !== start.run_id || digest !== start.credential_digest || !digestMatches(value, digest)) this.fail("link_credential_mismatch", out, value);
-        else out.push({ ...start, credential: new CredentialValue(value) });
+        else {
+          const matched: ReceivedStart = { ...start, credential: new CredentialValue(value) };
+          if (start.stdin_digest === undefined) out.push(matched);
+          else this.half = matched;
+        }
         continue;
       }
-      if (this.pending !== null) {
+      if (frame.kind === "value") {
+        const start = this.half;
+        const { id, digest, value } = frame.value;
+        if (start === null) this.fail("link_out_of_order", out, value);
+        else if (id !== start.run_id || digest !== start.stdin_digest || !digestMatches(value, digest)) this.fail("link_stdin_mismatch", out, value);
+        else {
+          this.half = null;
+          out.push({ ...start, stdin: new StdinValue(value) });
+        }
+        continue;
+      }
+      if (this.pending !== null || this.half !== null) {
         this.fail("link_out_of_order", out);
         continue;
       }
@@ -356,9 +400,11 @@ export class ControlDecoder {
   // 거절과 함께 이미 꺼낸 값도 버린다(앞선 정상 start의 값이 거절된 step에 섞여 새지 않게).
   private fail(code: LinkErrorCode, out: ReceivedControl[], value?: Uint8Array): void {
     value?.fill(0);
-    for (const message of out) if (message.type === "start") message.credential.discard();
+    for (const message of out) if (message.type === "start") discardStart(message);
+    if (this.half !== null) discardStart(this.half);
     out.length = 0;
     this.pending = null;
+    this.half = null;
     this.failed = new LinkError(code);
   }
 }

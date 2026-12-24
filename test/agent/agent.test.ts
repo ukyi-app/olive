@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { AGENT_EXIT, type AgentParts, type AgentOptions, RoleAgent } from "../../src/agent/agent.ts";
 import { CredentialValue, encodeControl } from "../../src/agent/link.ts";
 import { encodeCredentialFrame, encodeFrame } from "../../src/transport/framing.ts";
-import { FakeLauncher, FakeRuntime, FakeSpace, FakeWorkspace, RUN, RUN2, SECRET, SECRET_DIGEST, secretBytes, settle, startBytes, T0, Wire } from "./support.ts";
+import { FakeLauncher, FakeRuntime, FakeSpace, FakeWorkspace, RUN, RUN2, SECRET, SECRET_DIGEST, secretBytes, settle, startBytes, startMessage, T0, Wire } from "./support.ts";
 
 async function agent(options: AgentOptions = {}, over: Partial<AgentParts> = {}) {
   const runtime = new FakeRuntime();
@@ -178,9 +178,9 @@ test("스스로 집행: 모르는 메시지·칸이 틀린 메시지·값 틀만
   const tooLarge = new Uint8Array(4);
   new DataView(tooLarge.buffer).setUint32(0, 64 * 1024 + 1, false);
   for (const bytes of [
-    json({ v: 1, type: "shutdown" }),
-    json({ v: 2, type: "count", seq: 1 }),
-    json({ v: 1, type: "count", seq: 1, extra: true }),
+    json({ v: 2, type: "shutdown" }),
+    json({ v: 1, type: "count", seq: 1 }),
+    json({ v: 2, type: "count", seq: 1, extra: true }),
     credentialOnly,
     tooLarge,
     encodeControl({ type: "renew", run_id: RUN, lease_until: T0 + 1 }),
@@ -192,6 +192,34 @@ test("스스로 집행: 모르는 메시지·칸이 틀린 메시지·값 틀만
     expect(space.terminations).toBe(1);
     expect(wire.closed).toBe(true);
   }
+});
+
+test("대리 stdin: 받은 바이트를 띄우기에만 넘기고 계획(인자·환경)에는 없다. 끝나면 0으로 채운다. 알리지 않은 start에는 넘기지 않는다", async () => {
+  const input = new TextEncoder().encode("\n질문 INPUT-MARK\n");
+  const { role, launcher } = await agent();
+  role.receive(startBytes({}, secretBytes(), input));
+  await settle();
+  const call = launcher.calls[0]!;
+  const given = call.hooks.stdin!;
+  expect(new Uint8Array(given)).toEqual(input);
+  expect(JSON.stringify(call.plan).includes("INPUT-MARK")).toBe(false);
+  launcher.finish(0, new Uint8Array());
+  await settle();
+  expect(given.every((byte) => byte === 0)).toBe(true);
+
+  const plain = await agent();
+  plain.role.receive(startBytes());
+  await settle();
+  expect(Object.hasOwn(plain.launcher.calls[0]!.hooks, "stdin")).toBe(false);
+});
+
+test("대리 판: 앞 판의 제어가 보낸 start에는 띄우지 않고 protocol 코드로 끝난다", async () => {
+  const old = encodeFrame(new TextEncoder().encode(JSON.stringify({ v: 1, ...startMessage() })));
+  if (!old.ok) throw new Error("encode");
+  const { role, launcher, runtime } = await agent();
+  role.receive(old.frame);
+  await settle();
+  expect([launcher.calls.length, runtime.exits]).toEqual([0, [AGENT_EXIT.protocol]]);
 });
 
 test("스스로 집행: 실행 중에 다른 start가 오면 계약 밖이다(실행은 한 번에 하나)", async () => {

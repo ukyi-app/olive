@@ -453,6 +453,8 @@ const GATED_LINES = [
   "src/supervisor/dispatch/assign-loop.ts: const call = callAfterGate(() => { const ledger = (held = ports.ledger); return { receiver: ledger, fn: ledger.startRun, args: [startInput] }; }, () => beatValid(ports));",
   "src/supervisor/dispatch/assign-loop.ts: const call = callAfterGate(() => { const ledger = ports.ledger; return { receiver: ledger, fn: ledger.assignToolRequest, args: [assignInput] }; }, () => beatValid(ports));",
   "src/supervisor/dispatch/assign-loop.ts: import { callAfterGate, holdBeatValid, type MarkFailure, sendInstruction } from \"./send-gate.ts\";",
+  "src/supervisor/dispatch/brief-send.ts: const call = callAfterGate(() => { const ledger = ports.ledger; return { receiver: ledger, fn: ledger.recordStopInstruction, args: [stopInput] }; }, beatValid);",
+  "src/supervisor/dispatch/brief-send.ts: import { callAfterGate } from \"./send-gate.ts\";",
   "src/supervisor/dispatch/life-loop.ts: const call = callAfterGate(() => { const ledger = ctx.ports.ledger; return { receiver: ledger, fn: ledger.recordFinalizeInstruction, args: [finalizeInput] }; }, () => beatValid(ctx.ports));",
   "src/supervisor/dispatch/life-loop.ts: const call = callAfterGate(() => { const ledger = ctx.ports.ledger; return { receiver: ledger, fn: ledger.recordRenewInstruction, args: [renewInput] }; }, () => beatValid(ctx.ports));",
   "src/supervisor/dispatch/life-loop.ts: const call = callAfterGate(() => { const ledger = ctx.ports.ledger; return { receiver: ledger, fn: ledger.recordStopInstruction, args: [stopInput] }; }, () => beatValid(ctx.ports));",
