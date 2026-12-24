@@ -16,6 +16,7 @@ import { readdir } from "node:fs/promises";
 import * as net from "node:net";
 import { join } from "node:path";
 import * as tls from "node:tls";
+import { CONNECTOR_WATCH } from "../../src/body/config.ts";
 import { rawPublicKey } from "../../src/contract/v1/index.ts";
 import { assembleCandidate, type CandidateChunkReply, type Envelope, FRONTDOOR_CONTRACT } from "../../src/contract/v2/index.ts";
 import { openLedger } from "../../src/ledger/index.ts";
@@ -666,7 +667,7 @@ for (const [when, plan] of [
     const expected = first === null ? [second.jobId] : [first.jobId, second.jobId];
     await until(() => answers().length === expected.length, "다음 말의 답", 20_000);
     // 새 세션이 열린 뒤에도 감시 간격과 유예보다 오래 두어, 되풀이해 끝내거나 앞 말을 다시 넣지 않는지 본다.
-    await Bun.sleep(4_000);
+    await Bun.sleep(CONNECTOR_WATCH.watchEveryMs + CONNECTOR_WATCH.settleMs + 1_000);
     expect(answers().map(textOf)).toEqual(expected.map(() => expect.objectContaining({ outcome: "ok" })));
     expect(outputs()).toEqual(expected);
     if (first !== null) expect(arrivals(w, first.bytes)).toBe(1);
