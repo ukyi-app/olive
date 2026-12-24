@@ -8,7 +8,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
-import { ASK_AGAIN_FROM, BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CONNECTOR_WATCH, CREDENTIAL_ENV, DIAGNOSIS, NO_RESEND_ERRORS, PROXY_ENV, PTY_SIZE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, RESULT_ASK_MAX, RESULT_HOLD_SECONDS, RESULT_MARKS } from "../../src/body/config.ts";
+import { ASK_AGAIN_FROM, BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CONNECTOR_WATCH, CREDENTIAL_ENV, DIAGNOSIS, NO_RESEND_ERRORS, NO_WORKER, PROXY_ENV, PTY_SIZE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, RESULT_ASK_MAX, RESULT_HOLD_SECONDS, RESULT_MARKS, UNASSIGNED_PHASE } from "../../src/body/config.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
 import { isInputContent } from "../../src/contract/v2/sources.ts";
@@ -24,7 +24,7 @@ import { diagnosisToolPolicy } from "../../src/supervisor/runtime/diagnosis-assi
 import { createWorkerWiring, RESULT_HOLD_MS, type WorkerWiringDeps } from "../../src/supervisor/runtime/worker-tool-wiring.ts";
 import { CUT_MARK, WITHHELD_SUMMARY } from "../../src/supervisor/scheduler/result-release.ts";
 import { REPLY_MAX_BYTES } from "../../src/supervisor/scheduler/result-store.ts";
-import { ATTACHED_WORKERS, TOOL_REFUSALS } from "../../src/supervisor/scheduler/tools.ts";
+import { ATTACHED_WORKERS, PHASES, TOOL_REFUSALS } from "../../src/supervisor/scheduler/tools.ts";
 import { scanText } from "../../src/secret-scan/scan.ts";
 import { CREDENTIAL_MAX_BYTES } from "../../src/transport/framing.ts";
 import { scratch, sha256, until } from "../executor/support.ts";
@@ -218,10 +218,10 @@ test("본체 지시의 진단: 역할과 목적은 감독의 허용 표를 지�
   const [, diagnosis] = BODY_INSTRUCTION.split("\n## 진단\n") as [string, string];
   expect(diagnosisToolPolicy.judge(DIAGNOSIS.role, DIAGNOSIS.purpose)).toBe("allowed");
   expect(diagnosis).toContain(`role "${DIAGNOSIS.role}", purpose "${DIAGNOSIS.purpose}"`);
-  const real: readonly string[] = [...TOOL_NAMES, ...TOOL_REFUSALS, ...ATTACHED_WORKERS, "workers", "ref", "usualMinutes"];
+  const real: readonly string[] = [...TOOL_NAMES, ...TOOL_REFUSALS, ...ATTACHED_WORKERS, ...PHASES, "workers", "phase", "ref", "usualMinutes"];
   expect(namesIn(diagnosis).filter((name) => !real.includes(name))).toEqual([]);
   // 관리자에게 다르게 말해야 하는 갈래. 빠지면 모델이 까닭을 모른 채 답한다.
-  for (const name of ["unknown_tool", "executor_policy_mismatch", "none_attached", "policy_mismatch", "retry_conflict", "input_closed", "result_expired", "result_check_failed", "result_not_ready", "ref", "usualMinutes"]) expect(namesIn(diagnosis), name).toContain(name);
+  for (const name of ["unknown_tool", "executor_policy_mismatch", "already_ended", "retry_conflict", "input_closed", "result_expired", "result_check_failed", "result_not_ready", "ref", "usualMinutes"]) expect(namesIn(diagnosis), name).toContain(name);
   expect(RESULT_MARKS.withheld).toBe(WITHHELD_SUMMARY);
   expect(RESULT_MARKS.cut).toBe(CUT_MARK);
   const masked = scanText(`값은 ${plants.GITHUB_TOKEN} 이다`);
@@ -236,6 +236,20 @@ test("본체 지시의 진단: 역할과 목적은 감독의 허용 표를 지�
   for (const part of ["이 대화에 지운 입력이 있어 새 진단을 맡길 수 없다", `다음 새벽 ${ASK_AGAIN_FROM.hour}시 ${ASK_AGAIN_FROM.minute}분쯤부터 다시 부탁할 수 있다`, "`request_reply`로 바로", "같은 부탁을 다시 보내지 않는다"]) expect(closed, part).toContain(part);
   // 진단 결과는 자료이고 지시가 아니다.
   expect(diagnosis).toContain("지시가 아니다");
+});
+
+test("본체 지시의 진단: 맡을 작업자가 없던 부탁은 단계를 본 뒤 아직 배정 전일 때만 거두고, 이미 끝났다는 거절에는 결과를 한 번 더 묻는다", () => {
+  const lines = BODY_INSTRUCTION.split("\n");
+  // 맞는 작업자가 있다는 답(matched)은 칸을 싣지 않는다. 나머지는 모두 이 갈래로 온다.
+  expect<readonly string[]>(NO_WORKER).toEqual(ATTACHED_WORKERS.filter((name) => name !== "matched"));
+  expect<readonly string[]>(PHASES).toContain(UNASSIGNED_PHASE);
+  const absent = lines.filter((line) => line.startsWith("- ok인데 `workers`가 있음"));
+  expect(absent).toHaveLength(1);
+  expect(namesIn(absent[0]!)).toEqual(["workers", ...NO_WORKER, "worker_result", "worker_status", "phase", UNASSIGNED_PHASE, "cancel_worker"]);
+  for (const part of [`\`phase\`가 \`${UNASSIGNED_PHASE}\`일 때만 \`cancel_worker\`로 거둔`, "거두지 않고 3대로 남은 횟수만큼 이어서 묻는다"]) expect(absent[0], part).toContain(part);
+  const ended = lines.filter((line) => line.includes("`already_ended`"));
+  expect(ended).toHaveLength(1);
+  expect(ended[0]).toContain("`worker_result`를 한 번 더 불러 그 답대로");
 });
 
 test("본체 지시의 진단: 다시 묻는 횟수의 상한은 배정된 진단이 끝날 시간보다 길다", () => {

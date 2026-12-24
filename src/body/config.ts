@@ -31,6 +31,11 @@ export const REPLY_SHORTEN_CHARS = 5000;
 // 원천은 src/supervisor/runtime/diagnosis-assign.ts와 src/supervisor/scheduler/result-release.ts이고 test/body/init.test.ts가 대조한다.
 export const DIAGNOSIS = { role: "diagnosis", purpose: "diagnose" } as const;
 export const RESULT_MARKS = { withheld: "비밀로 보이는 글이 있어 내주지 않음", cut: "…[뒤가 잘림]", masked: "[masked:" } as const;
+// 부탁은 받았지만 맡을 작업자가 없다는 답(workers 칸)과, 아직 아무도 맡지 않은 단계(phase 칸). 단계가 이것일 때만 부탁을 거둔다: worker_result는 배정을
+// 기다리는 것과 도는 것을 똑같이 result_not_ready로 답하므로, 단계를 보지 않고 거두면 늦게 붙은 작업자가 하던 조사를 버린다.
+// 원천은 src/supervisor/scheduler/tools.ts의 ATTACHED_WORKERS와 PHASES이고 같은 시험이 대조한다.
+export const NO_WORKER = ["none_attached", "policy_mismatch", "profile_mismatch"] as const;
+export const UNASSIGNED_PHASE = "waiting_assignment";
 // 닫힌 대화에서 진단을 다시 부탁할 수 있다고 말하는 시각(Asia/Seoul). 감독은 교체 정각이 아니라 진행 중인 턴을 기다린 뒤에 세션을 새로 열고, 그
 // 전의 부탁은 또 거절된다. 그래서 정각에 그 기다림을 더한 때보다 늦어야 한다. 원천은 src/supervisor/dispatch/session-loop.ts의
 // DAILY_ROTATION이고 같은 시험이 대조한다.
@@ -72,7 +77,8 @@ export const BODY_INSTRUCTION = `# 올리브
 진단을 받지 못했을 때(지어내지 말고 까닭을 답한다):
 - \`unknown_tool\`: 지금은 진단을 쓸 수 없다. 대화로 아는 만큼만 답한다.
 - \`executor_policy_mismatch\`: 진단 작업자의 설정이 감독과 맞지 않아 시작하지 않았고, 다시 배포해야 풀린다. 다시 부르지 않는다.
-- ok인데 \`workers\`가 \`none_attached\`나 \`policy_mismatch\`: 받아 두었지만 지금 일할 수 있는 진단 작업자가 없다. 2의 알림 대신 그렇게 알리고, \`worker_result\`를 두 번 불러 그래도 없으면 \`cancel_worker\`로 거둔 뒤 작업자가 붙으면 다시 말해 달라고 답한다.
+- ok인데 \`workers\`가 있음(${named(NO_WORKER)}): 받아 두었지만 지금 일할 수 있는 진단 작업자가 없다. 2의 알림 대신 그렇게 알리고 \`worker_result\`를 두 번 부른다. 그래도 아직이면 \`worker_status\`를 부른다. \`phase\`가 \`${UNASSIGNED_PHASE}\`일 때만 \`cancel_worker\`로 거둔 뒤 작업자가 붙으면 다시 말해 달라고 답한다. 그 밖이면 작업자가 이미 맡은 것이니 거두지 않고 3대로 남은 횟수만큼 이어서 묻는다.
+- \`cancel_worker\`가 \`already_ended\`: 이미 끝나 거둘 것이 없다. \`worker_result\`를 한 번 더 불러 그 답대로 하고, 그래도 아직이면 끝내 결과를 받지 못했다고 답한다.
 - \`retry_conflict\`: 이 입력에서 이미 다른 질문을 맡겼다. 답에 실린 \`ref\`의 작업을 3대로 이어서 묻는다.
 - \`result_check_failed\`: 조사가 실패했거나 시간 안에 끝나지 못해 결과가 없다.
 - \`start_worker\`가 \`input_closed\`: 이 대화에 지운 입력이 있어 새 진단을 맡길 수 없다. \`request_reply\`로 바로 이 까닭과, 다음 새벽 ${ASK_AGAIN_FROM.hour}시 ${ASK_AGAIN_FROM.minute}분쯤부터 다시 부탁할 수 있다는 것을 알리고 턴을 끝낸다. 같은 부탁을 다시 보내지 않는다. 그 답까지 \`input_closed\`로 거절되면 이 말이 취소됐거나 기한이 지난 것이니 더 답하지 않고 턴을 끝낸다.
