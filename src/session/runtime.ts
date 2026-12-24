@@ -293,8 +293,10 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
           ...(tools === null ? {} : { onToolResult: (body, epoch) => tools.result(body, epoch) }),
         });
 
-  // 제어만 다시 떴으면 앞 프로세스가 접수만 하고 끊긴 실행을 깨짐으로 적는다(start.ts의 recover). 보내기는 연결 뒤 재전송이 맡는다.
-  if ((await peer.starter?.recover()) === null) return fail("peer", SESSION_EXIT.store, new Error("recover_unsaved"));
+  // 앞 프로세스나 앞 세대가 정지 없이 남긴 실행을 깨짐으로 적는다(start.ts의 recover). 보내기는 연결 뒤 재전송이 맡는다.
+  // rule_missing이면 적지 않는다: 보고가 부르는 정지는 전체 재시작(94)으로 정리되는데 이 파드에는 그 재시작 규칙이 없다.
+  // 남은 실행은 규칙이 있는 다음 파드가 보고한다.
+  if (missingReport === null && (await peer.starter?.recover()) === null) return fail("peer", SESSION_EXIT.store, new Error("recover_unsaved"));
   if (stop?.aborted) return stopped("peer");
 
   step("link");
