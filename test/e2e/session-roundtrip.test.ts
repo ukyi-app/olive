@@ -40,6 +40,7 @@ const ACCOUNT = { account: "acct-a", method: "subscription" } as const;
 const STOP_GENERATION = 3;
 const SESSION_ENTRY = join(import.meta.dir, "session-entry.ts");
 const BODY_ENTRY = join(import.meta.dir, "../../src/main/body-init.ts");
+const SHORT_CONNECTOR_LIMIT = join(import.meta.dir, "../body/short-connector-limit.ts");
 // 시험용 가짜 자격(진짜 토큰이 아니다).
 const SECRET = `fake-oauth-${randomUUID()}`;
 // 차트가 본체 컨테이너에 주는 출구 프록시(homelab olive.sessionEgress.proxyURL = http://<clusterIP>:<port>, values.yaml 10.43.0.31:3128).
@@ -173,8 +174,8 @@ function sessionExecutor(w: World, port: number) {
   return { proc, log };
 }
 
-function bodyInit(w: World) {
-  const proc = Bun.spawn([process.execPath, BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME)], {
+function bodyInit(w: World, preload?: string) {
+  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME)], {
     stdout: "pipe",
     stderr: "pipe",
     env: { PATH: process.env.PATH ?? "", HTTPS_PROXY: CHART_PROXY, ...BODY_DECOYS },
@@ -187,6 +188,35 @@ function bodyInit(w: World) {
     await proc.exited;
   });
   return { proc, log };
+}
+
+// 세션 파드 하나를 kubelet 대신 돌린다: 본체가 먼저 끝나면 본체 컨테이너만 다시 띄우고, 제어가 94로 끝나면(재시작 규칙) 파드 전체를 다시 띄운다.
+function sessionPod(w: World, port: number, bodyPreload?: string) {
+  const state = { over: false, bodyExits: [] as (number | null)[], controlExits: [] as (number | null)[], log: [] as string[] };
+  cleanups.push(() => (state.over = true));
+  void (async () => {
+    while (!state.over) {
+      const control = sessionExecutor(w, port);
+      let current: ReturnType<typeof bodyInit>;
+      let up = true;
+      const bodies = (async () => {
+        while (up && !state.over) {
+          current = bodyInit(w, bodyPreload);
+          await current.proc.exited;
+          state.log.push(...current.log);
+          if (up && !state.over) state.bodyExits.push(current.proc.exitCode);
+        }
+      })();
+      await control.proc.exited;
+      up = false;
+      state.controlExits.push(control.proc.exitCode);
+      state.log.push(...control.log);
+      if (current!.proc.exitCode === null) current!.proc.kill();
+      await bodies;
+      if (control.proc.exitCode !== 94) return;
+    }
+  })();
+  return state;
 }
 
 // 등록표: 세션 실행기 한 줄(저장소 ID는 세션 실행기가 처음 열 때 만든 값).
@@ -520,3 +550,48 @@ test("세션 깨짐: 시작된 실행 동안 파드 네트워크에 수신점이
   expect(execSaid("hc server stop으로 core가 끝나지 않아")).toBe(0);
   expect(body.proc.exitCode).toBeNull();
 }, 60_000);
+
+// 연결기를 잃는 시점 셋. 앞의 둘은 첫 답을 받은 뒤 연결기만 죽는다: 세션이 뜨자마자 온 첫 말에 답한 직후와 한참 지켜본 뒤다.
+// 마지막은 연결기가 끝내 뜨지 못한 세션이라 첫 말을 넣지 않고 새 세션을 기다린다.
+for (const [when, plan] of [
+  ["뜨자마자 답하고 죽음", { settleMs: 0, file: "kill-connector" }],
+  ["지켜보던 중에 죽음", { settleMs: 2_500, file: "kill-connector" }],
+  ["한 번도 뜨지 않음", { settleMs: 0, file: "no-connector" }],
+] as const) {
+  test(`연결기를 잃은 세션(${when}): 본체 init이 117로 끝나고 새 세션이 한 번 열려 다음 말에 한 번 답하며, 앞 말은 다시 들어가지 않는다`, async () => {
+    const w = world();
+    const probe = sessionExecutor(w, 9);
+    expect(await probe.proc.exited).toBe(94);
+    const storeId = readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim();
+    const sup = await supervisor(w, storeId);
+    const kills = plan.file === "kill-connector";
+    writeFileSync(join(w.model.plans, plan.file), "");
+    const pod = sessionPod(w, sup.port, kills ? undefined : SHORT_CONNECTOR_LIMIT);
+    const beats = (kind: string) => sup.log.all().filter((e) => e.event === "session_beat" && e.fields.kind === kind);
+    const replies = () => modelResults(w).filter((r) => r.name === "request_reply");
+    const outputs = () => sup.front.received.all().filter((e) => e.header.action === "reply_candidate").map((e) => (e.body as { input_job_id: string }).input_job_id);
+    const reached = (bytes: Uint8Array) => count(modelResults(w), (r) => r.sha === sha256(bytes));
+    await sup.log.next((e) => e.event === "session_input" && e.fields.reason === "no_pending_input", "running이 된 세션");
+    await Bun.sleep(plan.settleMs);
+    const first = kills ? await sup.front.submit([["request_reply", { text: "하나" }]]) : null;
+    if (first !== null) await until(() => replies().length === 1, "첫 답");
+
+    await until(() => beats("sent").length === 2, "새 세션", 20_000);
+    expect(pod.bodyExits).toEqual([117]);
+    expect(beats("stopped").map((e) => e.fields.stops)).toEqual(["broken_report:stop_sent"]);
+
+    const second = await sup.front.submit([["request_reply", { text: "둘" }]]);
+    const expected = first === null ? [second.jobId] : [first.jobId, second.jobId];
+    await until(() => replies().length === expected.length, "다음 말의 답", 20_000);
+    // 새 세션이 열린 뒤에도 감시 간격과 유예보다 오래 두어, 되풀이해 끝내거나 앞 말을 다시 넣지 않는지 본다.
+    await Bun.sleep(4_000);
+    expect(replies().map(textOf)).toEqual(expected.map(() => expect.objectContaining({ outcome: "ok" })));
+    expect(outputs()).toEqual(expected);
+    if (first !== null) expect(reached(first.bytes)).toBe(1);
+    expect(reached(second.bytes)).toBe(1);
+    expect(beats("sent")).toHaveLength(2);
+    expect(pod.bodyExits).toEqual([117]);
+    expect(pod.controlExits).toEqual([94]);
+    expect(count(pod.log, (l) => l.includes("이 깨졌다(main_exited"))).toBe(1);
+  }, 90_000);
+}

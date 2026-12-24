@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { AGENT_EXIT } from "../../src/agent/agent.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { EXECUTOR_EXIT } from "../../src/executor/runtime.ts";
+import { LEDGER_COPY_EXIT } from "../../src/ledger-copy/job.ts";
 import { AGENT_INSTALL_EXIT } from "../../src/main/agent-install.ts";
 import { LEDGER_INIT_EXIT } from "../../src/main/ledger-init.ts";
 import { RESULT_DIR_INIT_EXIT } from "../../src/main/result-dir-init.ts";
@@ -36,7 +37,7 @@ test("본체 init 종료 코드: 0·81 밖의 코드는 서로 다르고 다른 
   expect(BODY_EXIT.config).toBe(EXECUTOR_EXIT.config);
   // 64·69는 src/main/no-role.ts·placeholder.ts가 import 때 끝나서 값으로 적는다(README "이미지 계약").
   const others = new Set<number>([64, 69]);
-  for (const table of [AGENT_EXIT, ROLE_AGENT_EXIT, AGENT_INSTALL_EXIT, EXECUTOR_EXIT, SESSION_EXIT, SUPERVISOR_EXIT, LEDGER_INIT_EXIT, RESULT_DIR_INIT_EXIT]) {
+  for (const table of [AGENT_EXIT, ROLE_AGENT_EXIT, AGENT_INSTALL_EXIT, EXECUTOR_EXIT, SESSION_EXIT, SUPERVISOR_EXIT, LEDGER_COPY_EXIT, LEDGER_INIT_EXIT, RESULT_DIR_INIT_EXIT]) {
     for (const code of Object.values(table)) others.add(code);
   }
   for (const code of own) expect(others.has(code), String(code)).toBe(false);

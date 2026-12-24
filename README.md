@@ -201,7 +201,7 @@ src/executor/       # 작업자 실행기의 핵심(환경을 읽지 않는다. 
 ├── containment.ts  # 실제 전체 신호 능력을 만드는 제품 입구(PidSpace.record 한 자리)
 └── containment-core.ts # PID 공간의 스캔·종료·세기 알고리즘(신호 능력을 스스로 만들지 않는다)
 src/session/        # 세션 실행기(환경을 읽지 않는다): 설정(config.ts), 저장소(store.ts), 세대 판단(generation.ts), LinkPeer 구현(peer.ts), 기동 조립(runtime.ts), session_start(start.ts), 세션 입력(input.ts), 도구 호출(tools.ts·tool-socket.ts·tool-wire.ts), 본체 포트(body-port.ts·child.ts·credential-socket.ts), 중계 터미널 프로그램(relay-serve.ts·relay-socket.ts), 중계 폴더의 꼴(relay-layout.ts)
-src/body/           # 본체 init과 MCP 연결기(환경을 읽지 않는다. 출구 프록시는 진입점이 읽어 넘긴다): 자격·중계·도구 소켓에 붙기(socket.ts), Claude를 PTY에서 띄우기(program.ts), 차례(init.ts), 종료 코드(exit.ts), stdio MCP 서버(mcp.ts), PID 1의 고아 거두기(reap.ts), 앞 실행 폴더 지우기(sweep.ts)
+src/body/           # 본체 init과 MCP 연결기(환경을 읽지 않는다. 출구 프록시는 진입점이 읽어 넘긴다): 자격·중계·도구 소켓에 붙기(socket.ts), Claude를 PTY에서 띄우기(program.ts), 차례(init.ts), 종료 코드(exit.ts), stdio MCP 서버(mcp.ts), 연결기 지켜보기(connector.ts), PID 1의 고아 거두기(reap.ts), 앞 실행 폴더 지우기(sweep.ts)
 src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tmp/olive-admin.sock, 0600)의 읽기 전용 상태 조회와 시험 작업 넣기(시험 값에서만), 설명은 아래 "감독 관리 통로"
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
 src/ledger-copy/    # 장부 사본 작업: 감독과의 바이트 꼴(wire.ts, 양쪽의 원천), 받기·대조(fetch.ts), R2 객체 이름·보관 판정(objects.ts), R2 포트(store.ts), 올리기·되읽기·지우기(upload.ts), 한 바퀴와 종료 코드(job.ts)
@@ -547,7 +547,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | 본 것 | 원인 | 로그의 근거 |
 |---|---|---|
 | core(`hc serve`)가 끝났다(중계 터미널은 holder가 쥐어 남을 수 있다, 위 "본체 포트(제어 쪽)" 7) | `relay_lost` | `core_exited` |
-| 중계 프로그램이 `relay.end`에 `peer_closed`를 남겼다(본체 쪽이 중계 연결을 닫음. 본체 init은 Claude가 끝나면 끝나고 중계가 끊겨도 스스로 닫지 않는다) | `main_exited` | `relay_peer_closed` |
+| 중계 프로그램이 `relay.end`에 `peer_closed`를 남겼다(본체 쪽이 중계 연결을 닫음. 본체 init은 Claude가 끝나거나 MCP 연결기를 잃으면 끝나고 중계가 끊겨도 스스로 닫지 않는다) | `main_exited` | `relay_peer_closed` |
 | `relay.end`의 다른 끝(쓰기 실패·쌓임 상한·소켓 오류 `closed`, 터미널이 닫히거나 SIGTERM·SIGHUP `stopped`) 또는 읽지 못한 꼴 | `relay_lost` | `relay_closed`·`relay_stopped`·`relay_refused`·`relay_end_unreadable` |
 | 파드 네트워크에 제어가 열지 않은 수신점이 있다(D-250, 아래) 또는 표를 읽지 못했다 | `relay_lost` | `listener_found`·`listener_unverified`(표 이름과 inode만) |
 
@@ -584,6 +584,11 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 6. **끝내기(J3):** SIGTERM·SIGINT면 Claude에 SIGTERM, **4초** 안에 끝나지 않으면 SIGKILL, 그 뒤 0으로 끝난다. 본체 init 전체가 5초 안에 끝난다. 신호는 띄운 핸들로만 보낸다.
 7. **마지막 화면:** Claude가 끝난 뒤(스스로든 끝내기든) 중계에 아직 쓰지 못한 바이트를 **0.5초**(`BODY_TIMING.flushMs`) 안에서 마저 쓰고 닫는다. 그 안에 중계가 읽지 않으면 남은 바이트를 버리고 닫으며 로그를 남긴다.
 8. **고아 거두기:** PID 1일 때만 SIGCHLD마다 `/proc`에서 부모가 자신인 좀비를 찾아 그 pid 하나씩 `waitpid(WNOHANG)`로 거둔다(`src/body/reap.ts`, libc는 `bun:ffi`로 연다). 띄운 Claude의 pid는 거두지 않는다(Claude의 종료 코드는 Bun이 받는다). `waitpid(-1)`은 쓰지 않는다. PID 1이 아니면(시험·로컬) 켜지 않는다.
+9. **연결기 지켜보기(`src/body/connector.ts`):** Claude Code는 MCP 연결기가 한 번 죽으면 새로 띄우더라도 다음 턴부터 답 도구를 쓰지 못한다(2.1.348 실측). 그래서 본체 init이 Claude의 자식 연결기를 `/proc`에서 지켜보다가 잃으면 Claude를 끝내고 117로 끝난다. 중계가 닫히므로 제어는 `main_exited`로 보고하고 감독이 새 세션을 연다. 앞 세션의 문맥과, 이미 넣었지만 답을 받지 못한 말은 이어지지 않는다.
+   - **찾기:** 처음 보일 때까지 **0.2초**마다 부모가 Claude이고 `argv[0]`이 `CONNECTOR_PATH`(`managed-mcp.json`의 `command`와 같아야 한다)인 프로세스를 찾는다. **60초**(`CONNECTOR_WATCH.findLimitMs`) 분량의 검사에서 한 번도 보이지 않으면 잃은 것이다. 실제 Claude Code 2.1.348은 CPU 1·메모리 1GiB에서 0.2초, CPU 0.05에서 4.3초에 연결기를 띄웠다.
+   - **지켜보기:** 처음 본 하나(pid와 시작 시각)를 **1초**마다 본다. 새 연결기가 떠 있어도 처음 것이 사라졌으면 잃은 것이다. 사라진 뒤 **2초**는 Claude가 스스로 끝나는지 기다린다(Claude Code는 끝날 때 연결기를 먼저 끝낸다). 그 사이 끝나면 108, SIGTERM이 오면 0이다.
+   - **모르면 끝내지 않는다:** `/proc` 읽기 오류와 모르는 꼴은 몇 번이든 근거로 세지 않고 다시 본다. 멈췄지만 죽지 않은 연결기는 알아채지 못한다.
+   - **판을 바꾸면 다시 잰다:** 연결기를 Claude의 직접 자식으로, 뜰 때 한 번 띄운다는 것은 Claude Code 판에 묶인다. 다르게 띄우는 판에서는 멀쩡한 세션을 60초마다 끝낸다.
 
 종료 코드(`src/body/exit.ts`의 `BODY_EXIT`, 이 표와 같아야 한다: `test/body/exit.test.ts`). 기동 실패는 코드로 가르고 다시 띄우기는 kubelet 재시작 지연에 맡긴다(J6). 81 밖의 코드는 다른 진입점과 겹치지 않는다.
 
@@ -600,6 +605,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | 107 | `spawn_failed` | Claude를 띄우지 못했다 |
 | 108 | `main_exited` | Claude가 스스로 끝났다 |
 | 109 | `credential_reset` | 자격 소켓에 붙는 중에 제어가 연결을 끊었다(ECONNRESET) |
+| 117 | `connector_lost` | Claude의 MCP 연결기가 사라졌거나 60초 안에 뜨지 않아 Claude를 끝냈다 |
 
 ### MCP 연결기(본체 쪽)
 

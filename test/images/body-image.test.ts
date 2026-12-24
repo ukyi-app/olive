@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { CONNECTOR_PATH } from "../../src/body/config.ts";
 import { readText, root } from "../files.ts";
 
 // 본체 이미지(images/body/)의 계약: 기반 이미지 고정, Claude Code 배포본 없음과 붙일 자리, 본체 init·MCP 연결기의 musl 컴파일과 자리,
@@ -84,6 +85,8 @@ test("본체 이미지: 연결기는 managed-mcp.json의 command 자리에, 본�
   const managed = JSON.parse(await readText("config/claude/managed-mcp.json")) as { mcpServers: { olive: { command: string } } };
   const mcp = managed.mcpServers.olive.command;
   expect(mcp).toBe("/opt/olive/olive-body-mcp");
+  // 본체 init이 Claude의 자식 가운데 연결기를 알아보는 이름. 갈라지면 연결기를 찾지 못해 멀쩡한 세션을 상한마다 끝낸다.
+  expect(CONNECTOR_PATH).toBe(mcp);
   const all = await stages();
   const files = stage(all, "runtime-files").lines;
   expect(files).toContain(`COPY --from=body-build --chmod=0555 /out/olive-body-mcp ${mcp}`);

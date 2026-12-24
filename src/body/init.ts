@@ -7,6 +7,7 @@
 //   0으로 채운다. 로그에는 단계와 결과 이름만 남긴다.
 // - 중계가 끊겨도 Claude를 끝내지 않고 다시 붙지도 않는다. 끊김은 제어 쪽이 보고한다(relay_lost, SE4). Claude가 스스로 끝나면
 //   main_exited로 끝난다: 컨테이너가 혼자 다시 뜨면 자격 소켓이 없어 새 값을 받지 못한다.
+// - Claude의 MCP 연결기가 사라지거나 끝내 뜨지 않으면 Claude를 끝내고 connector_lost로 끝난다(connector.ts). 알리는 길은 스스로 끝난 때와 같다.
 // - 실패마다 다른 종료 코드다(BODY_EXIT, J6). 다시 띄우기는 kubelet에 맡긴다.
 // - 자격을 받으면 본체 폴더에서 지금 실행이 아닌 실행 폴더를 지운다(sweep.ts, D-264). 지우지 못해도 로그만 남기고 이어 간다: 남은 폴더는
 //   다음 실행이 다시 지운다.
@@ -16,12 +17,15 @@ import type { PeerOf } from "../session/credential-socket.ts";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET, RUN_NAME } from "../session/relay-layout.ts";
 import { BODY_EXIT, type BodyExitCode } from "./exit.ts";
 import { CLAUDE_ARGV, CLAUDE_PATH, CLAUDE_STATE_FILE, CREDENTIAL_ENV, PROXY_ENV, PTY_SIZE, claudeFirstRunState, type BodySettings } from "./config.ts";
+import { type ConnectorWatchOptions, findConnector, lookAtConnector, watchConnector } from "./connector.ts";
 import { type BodyProgram, spawnProgram } from "./program.ts";
 import { attachRelay, receiveCredential, type Relay } from "./socket.ts";
 import { sweepEarlierRuns } from "./sweep.ts";
 
 export interface BodyInitOptions extends BodySettings {
   readonly timing: { readonly pollMs: number; readonly relayWaitMs: number; readonly stopGraceMs: number; readonly flushMs: number };
+  // 진입점은 config.ts의 CONNECTOR_WATCH를 넘긴다.
+  readonly connector: ConnectorWatchOptions["timing"];
   // SIGTERM·SIGINT.
   readonly signal: AbortSignal;
   readonly setTimer: (ms: number, fire: () => void) => () => void;
@@ -212,12 +216,27 @@ export async function runBodyInit(options: BodyInitOptions): Promise<BodyExitCod
       if (signal.aborted) onAbort();
       else signal.addEventListener("abort", onAbort, { once: true });
     });
-    const first = await Promise.race([started.exited, stopped]);
+    const connector = watchConnector({
+      find: () => findConnector(started.pid),
+      look: lookAtConnector,
+      timing: options.connector,
+      setTimer: options.setTimer,
+      log,
+    });
+    const first = await Promise.race([started.exited, stopped, connector.lost]);
+    connector.cancel();
     signal.removeEventListener("abort", onAbort);
     if (first === "stopped") {
       const end = await started.stop();
       log(`Claude를 끝냈다(code ${end.code}, signal ${end.signal})`);
       return BODY_EXIT.stopped;
+    }
+    if ("kind" in first) {
+      const why = first.kind === "gone" ? `MCP 연결기가 사라졌다(pid ${first.pid})` : `MCP 연결기가 ${options.connector.findLimitMs}ms 안에 한 번도 보이지 않았다`;
+      log(`${why}. Claude를 끝낸다`);
+      const end = await started.stop();
+      log(`Claude를 끝냈다(code ${end.code}, signal ${end.signal})`);
+      return BODY_EXIT.connector_lost;
     }
     log(`Claude가 스스로 끝났다(code ${first.code}, signal ${first.signal})`);
     return BODY_EXIT.main_exited;

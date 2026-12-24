@@ -8,7 +8,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
-import { BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CREDENTIAL_ENV, NO_RESEND_ERRORS, PROXY_ENV, PTY_SIZE, REPLY_SHORTEN_CHARS, RESEND_ERRORS } from "../../src/body/config.ts";
+import { BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CONNECTOR_WATCH, CREDENTIAL_ENV, NO_RESEND_ERRORS, PROXY_ENV, PTY_SIZE, REPLY_SHORTEN_CHARS, RESEND_ERRORS } from "../../src/body/config.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
 import { type HandOff, offerCredential, type PeerOf, peerOfSocket } from "../../src/session/credential-socket.ts";
@@ -56,6 +56,9 @@ function hits(dir: string, value: string): number {
   }
   return count;
 }
+
+// 연결기 감시의 시험 값. 연결기를 띄우지 않는 가짜 Claude가 감시에 걸리지 않게 상한은 시험보다 길다.
+const CONNECTOR: BodyInitOptions["connector"] = { findEveryMs: 20, findLimitMs: 60_000, watchEveryMs: 50, settleMs: 100 };
 
 // 임시 폴더 하나: 중계 폴더(실행 이름 하나), 본체 폴더, 가짜 Claude.
 function layout(claude: FakeClaude | "missing" = "idle") {
@@ -107,6 +110,7 @@ function options(at: ReturnType<typeof layout>, extra: Partial<BodyInitOptions> 
     claudeBin: at.claudeBin,
     controlUid: ME,
     timing: { pollMs: 20, relayWaitMs: 2_000, stopGraceMs: 1_000, flushMs: 2_000 },
+    connector: CONNECTOR,
     signal: controller.signal,
     setTimer: realTimer,
     log: (line) => logs.push(line),
@@ -515,6 +519,105 @@ test("본체 init: 자격을 받은 뒤 상한 안에 중계 소켓이 없으면
   expect(await runBodyInit(options(wrong, { peerOf }).settings)).toBe(BODY_EXIT.relay_peer);
   expect(factsIn(relay.screen)).toBeNull();
 });
+
+// connector 가짜 Claude를 띄우고 연결기가 뜰 때까지 기다린다. claudeEnded는 그 Claude가 남지 않았는지 본다.
+async function withConnector(extra: Partial<BodyInitOptions> = {}) {
+  const at = layout("connector");
+  offer(at.credentialPath);
+  const relay = relayServer(at.relayPath);
+  const { settings, logs, controller } = options(at, extra);
+  const state = { code: null as number | null };
+  const done = runBodyInit(settings).then((code) => (state.code = code));
+  const pids = () => [...relay.screen.matchAll(/connector:(\d+)/g)].map((match) => Number(match[1]));
+  await until(() => factsIn(relay.screen) !== null && pids().length === 1, 10_000);
+  const claude = factsIn(relay.screen)!.pid;
+  const claudeStart = startOf(claude);
+  expect(claudeStart).not.toBeNull();
+  return { relay, logs, controller, state, done, pids, say: (line: string) => relay.socket!.write(`${line}\n`), claudeEnded: () => startOf(claude) !== claudeStart };
+}
+// 본체 init이 연결기를 처음 볼 때까지. 기다리는 시간을 정할 뿐 단언이 아니므로 로그가 없어도 넘어간다.
+const connectorSeen = (logs: readonly string[]) => until(() => logs.some((line) => line.startsWith("MCP 연결기를 찾았다(")), 3_000).catch(() => {});
+
+test("본체 init: 살아 있는 연결기는 그대로 두고, 연결기만 죽으면 Claude를 끝내고 117이다", async () => {
+  const b = await withConnector();
+  await connectorSeen(b.logs);
+  await Bun.sleep(500);
+  expect(b.state.code).toBeNull();
+  expect(b.claudeEnded()).toBe(false);
+  b.say("kill");
+  await until(() => b.state.code !== null, 5_000);
+  expect(b.state.code).toBe(BODY_EXIT.connector_lost);
+  expect(b.claudeEnded()).toBe(true);
+  expect(b.logs).toContain(`MCP 연결기가 사라졌다(pid ${b.pids()[0]}). Claude를 끝낸다`);
+}, 15_000);
+
+test("본체 init: 처음 연결기가 죽었으면 새 연결기가 떠 있어도 117이다(그 세션은 다음 턴에 답 도구가 없다)", async () => {
+  const b = await withConnector();
+  await connectorSeen(b.logs);
+  b.say("swap");
+  await until(() => b.state.code !== null, 5_000);
+  expect(b.pids()).toHaveLength(2);
+  expect(b.state.code).toBe(BODY_EXIT.connector_lost);
+  expect(b.claudeEnded()).toBe(true);
+}, 15_000);
+
+test("본체 init: 상한 안에 연결기가 한 번도 보이지 않으면 Claude를 끝내고 117이다", async () => {
+  const at = layout("idle");
+  offer(at.credentialPath);
+  const relay = relayServer(at.relayPath);
+  const { settings, logs } = options(at, { connector: { ...CONNECTOR, findLimitMs: 1_000 } });
+  const state = { code: null as number | null };
+  void runBodyInit(settings).then((code) => (state.code = code));
+  await until(() => factsIn(relay.screen) !== null, 10_000);
+  const claude = factsIn(relay.screen)!.pid;
+  const claudeStart = startOf(claude);
+  expect(claudeStart).not.toBeNull();
+  await until(() => state.code !== null, 5_000);
+  expect(state.code).toBe(BODY_EXIT.connector_lost);
+  expect(startOf(claude)).not.toBe(claudeStart);
+  expect(logs).toContain("MCP 연결기가 1000ms 안에 한 번도 보이지 않았다. Claude를 끝낸다");
+}, 15_000);
+
+test("본체 init: Claude가 연결기를 먼저 끝내고 스스로 끝나면 117이 아니라 108이다", async () => {
+  // 연결기의 끝과 Claude의 끝 사이(0.2초)에 감시가 여러 번 돈다.
+  const b = await withConnector({ connector: { ...CONNECTOR, watchEveryMs: 10, settleMs: 5_000 } });
+  await connectorSeen(b.logs);
+  b.say("leave");
+  await until(() => b.state.code !== null, 4_000);
+  expect(b.state.code).toBe(BODY_EXIT.main_exited);
+}, 15_000);
+
+test("본체 init: 연결기를 지켜보는 동안 멈추면 0이고 Claude가 남지 않는다. 연결기가 막 사라졌어도 같다", async () => {
+  for (const first of [null, "kill"]) {
+    const b = await withConnector({ connector: { ...CONNECTOR, settleMs: 5_000 } });
+    await connectorSeen(b.logs);
+    if (first !== null) {
+      b.say(first);
+      await until(() => startOf(b.pids()[0]!) === null, 5_000);
+      await Bun.sleep(200);
+    }
+    expect(b.state.code).toBeNull();
+    b.controller.abort();
+    expect(await b.done, String(first)).toBe(BODY_EXIT.stopped);
+    expect(b.claudeEnded()).toBe(true);
+  }
+}, 15_000);
+
+test("본체 init 진입점: 뜨자마자 죽은 연결기도 정한 간격으로 알아채 117로 끝난다", async () => {
+  const at = layout("connector");
+  offer(at.credentialPath);
+  const relay = relayServer(at.relayPath);
+  const { proc, output } = spawnEntry(at);
+  await until(() => relay.screen.includes("connector:"), 10_000);
+  // 1초마다 찾으면 아직 보기 전이라 상한(60초)까지 기다리게 되는 때다.
+  await Bun.sleep(600);
+  const killed = Date.now();
+  relay.socket!.write("kill\n");
+  await until(() => proc.exitCode !== null, 10_000);
+  expect(proc.exitCode).toBe(BODY_EXIT.connector_lost);
+  expect(Date.now() - killed).toBeLessThan(CONNECTOR_WATCH.watchEveryMs + CONNECTOR_WATCH.settleMs + 2_000);
+  expect(await output).toContain("MCP 연결기가 사라졌다(");
+}, 25_000);
 
 test("본체 init: 자격 소켓을 기다리는 동안 멈추면 0이다", async () => {
   const at = layout("idle");
