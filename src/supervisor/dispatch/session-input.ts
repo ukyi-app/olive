@@ -5,8 +5,8 @@
 // 지키는 것:
 // 1. 세션 대상이 없으면(정책 null) 어떤 포트도 읽지 않는다.
 // 2. 보낼지는 장부에서 다시 계산한다: 지금 세션의 실행이 running이고, 처리 위치 뒤의 첫 대기 입력이 현관 원문 근거를 가질 때만 보낸다.
-//    메모리에 두는 것은 보낸 전달(input_id → 입력·세션·순번), 실행마다 답을 기다리는 전달 하나, 다시 보내지 않는 거절을 받은 입력뿐이라,
-//    감독이 다시 떠도 장부만으로 같은 입력을 고른다.
+//    메모리에 두는 것은 영수증을 반영하지 않은 전달(input_id → 입력·세션·순번), 실행마다 답을 기다리는 전달 하나, 다시 보내지 않는 거절을 받은
+//    입력, busy를 받은 입력의 쉼 하나뿐이라, 감독이 다시 떠도 장부만으로 같은 입력을 고른다.
 // 3. 원문은 값 틀로만 간다. 봉투·결과·기록·예외 메시지에 원문이 없고, 쓰지 않은 원문과 넘긴 값 틀은 0으로 채운다.
 // 4. 원문을 읽는 await 뒤에 바뀌었을 수 있는 것(정지 세대, 접수, 지금 세션, 실행 상태, 연결)은 쓰기 직전(lastCheck)에 다시 본다.
 // 5. 장부에 쓰는 것은 inserted 영수증의 setProcessedSeq 하나다. 처리 위치는 뒤로 가지 않으므로 같은 영수증을 다시 받아도 같다.
@@ -81,6 +81,11 @@ const SEND_MARGIN_MS = limits.DELIVERY_MAX_MS + limits.CLOCK_SKEW_MS;
 // 같은 입력을 새 전달로 다시 보내는 거절과 다시 보내지 않는 거절(session-io.md의 receipt_input 표).
 const RESEND: ReadonlySet<InputRefusal> = new Set(["busy", "value_missing", "value_mismatch"]);
 
+// busy를 받은 입력을 다시 보내기까지의 쉼. 앞 전달을 보낸 때부터 재고, 거절마다 두 배로 늘려 상한에서 멈춘다. 쉼이 끝난 다음 tick이 보낸다.
+// 상한이 짧은 이유: 세션이 턴을 끝냈다고 감독에 알리는 신호가 없어, 상한이 곧 턴이 끝난 뒤 기다리던 입력이 더 기다리는 시간이다.
+export const BUSY_REST_FIRST_MS = 500;
+export const BUSY_REST_MAX_MS = 4_500;
+
 export type SkipReason =
   | "no_session_target"
   | "tick_running"
@@ -94,6 +99,7 @@ export type SkipReason =
   | "awaiting_receipt"
   | "no_pending_input"
   | "refused_hold"
+  | "session_busy"
   | "no_source"
   | "source_unavailable"
   | "source_unknown"
@@ -169,13 +175,15 @@ const readNow = (clock: Clock): number | null => {
 };
 
 export function createSessionInput(ports: SessionInputPorts): SessionInputSender {
-  // 보낸 전달 전부(늦게 온 영수증도 그 전달의 세션·순번으로 반영한다)와 실행마다 답을 기다리는 전달 하나.
+  // 보냈고 영수증을 반영하지 않은 전달. inflight와 달리 기다림 한도가 지나거나 연결이 바뀌어도 남는다: 늦게 온 영수증도 그 전달의 세션·순번으로
+  // 반영한다. 반영하면 지운다.
   const sent = new Map<string, Delivery>();
+  // 실행마다 답을 기다리는 전달 하나.
   const inflight = new Map<string, Delivery>();
   // 다시 보내지 않는 거절을 받은 (실행, 입력). 이 프로세스에서만 기억한다: 다시 뜬 감독은 장부(취소·만료)가 거를 때까지 한 번 더 보낼 수 있다.
   const finals = new Set<string>();
-  // 보냈고 영수증을 반영하지 않은 전달. inflight와 달리 기다림 한도가 지나거나 연결이 바뀌어도 남는다: 그 영수증은 늦게 올 수 있다.
-  const unanswered = new Set<Delivery>();
+  // 마지막으로 busy를 받은 전달과 그 뒤의 쉼. 실행·입력·연결이 모두 같을 때만 쉰다: 다른 입력이나 새 연결의 첫 전달은 미루지 않는다.
+  let rest: { readonly delivery: Delivery; readonly ms: number } | null = null;
   const watchers = new Set<{ readonly runId: string; readonly inputJobId: string; readonly done: () => void }>();
   let running = false;
 
@@ -183,8 +191,8 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
   // 영수증 하나를 반영했다. 넣음은 같은 입력의 다른 전달도 끝낸다(실행기는 같은 입력을 한 번만 넣는다). 거절도 기다림을 끝낸다: 그 영수증 전의
   // 호출은 넣지 않은 입력을 가리켰으므로, 다시 보낸 전달이 들어간 뒤 그 입력의 답으로 나가면 안 된다.
   const settleReceipt = (delivery: Delivery, inserted: boolean): void => {
-    if (!unanswered.delete(delivery)) return;
-    if (inserted) for (const other of [...unanswered]) if (sameInput(other, delivery)) unanswered.delete(other);
+    sent.delete(delivery.inputId);
+    if (inserted) for (const other of [...sent.values()]) if (sameInput(other, delivery)) sent.delete(other.inputId);
     for (const watcher of [...watchers]) {
       if (!sameInput(watcher, delivery)) continue;
       watchers.delete(watcher);
@@ -270,6 +278,7 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
     const inputJobId = head.requestId;
     // 앞 입력을 건너뛰고 뒤 입력을 넣으면 처리 위치가 앞 입력을 지나간다(setProcessedSeq는 최댓값). 그래서 맨 앞에서 멈춘다.
     if (finals.has(`${runId}/${inputJobId}`)) return skip("refused_hold");
+    if (rest !== null && sameInput(rest.delivery, { runId, inputJobId }) && rest.delivery.connection === connection && now - rest.delivery.sentAt < rest.ms) return skip("session_busy");
     const evidence = ports.ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId });
     if (!evidence.known) return skip("ledger_unavailable");
     if (evidence.value === null) return skip("no_source");
@@ -329,7 +338,6 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       const delivery: Delivery = { inputId, inputJobId, seq: head.seq, sessionId, runId, executorId, connection, sentAt: issuedAt };
       sent.set(inputId, delivery);
       inflight.set(runId, delivery);
-      unanswered.add(delivery);
       const frame = valueFrame;
       const handed = ports.wire.writeFrame(connection, executorId, frame, { lastCheck, finalCheck, settled: () => wipe(bytes, frame) });
       if (handed.kind === "unknown") {
@@ -375,15 +383,12 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
     const body = verified.body;
     const sender = verified.header.sender;
     const delivery = sent.get(body.input_id);
-    // 모르는 전달(다시 뜨기 전에 보낸 것)의 영수증은 반영하지 않고 ack만 한다. 반영하지 않은 입력은 다음 tick이 장부에서 다시 골라 새 전달로 보낸다.
+    // 모르는 전달(다시 뜨기 전에 보냈거나 이미 반영한 것)의 영수증은 반영하지 않고 ack만 한다. 반영하지 않은 입력은 다음 tick이 장부에서 다시 골라 새 전달로 보낸다.
     if (delivery === undefined) {
       ack(connection, sender, body.receipt_id);
       return done({ kind: "ignored", reason: "unknown_input" }, body.input_id);
     }
     if (delivery.runId !== body.run_id || delivery.executorId !== sender) return done({ kind: "ignored", reason: "run_mismatch" }, body.input_id);
-    const clearInflight = () => {
-      if (inflight.get(delivery.runId)?.inputId === delivery.inputId) inflight.delete(delivery.runId);
-    };
     if (body.outcome === "inserted") {
       let written: Awaited<ReturnType<SessionInputLedger["setProcessedSeq"]>>;
       try {
@@ -393,21 +398,27 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       }
       // 적지 못하면 ack하지 않는다: 실행기가 같은 영수증을 다시 보내고 그때 다시 적는다.
       if (!written.ok) return done({ kind: "ledger_refused", reason: written.reason }, body.input_id);
-      clearInflight();
+      // 같은 입력을 다시 보낸 전달도 함께 끝났다. 그 답을 기다리면 다음 입력이 늦어진다.
+      const waiting = inflight.get(delivery.runId);
+      if (waiting !== undefined && sameInput(waiting, delivery)) inflight.delete(delivery.runId);
       settleReceipt(delivery, true);
       return done({ kind: "applied", inputJobId: delivery.inputJobId, processedSeq: delivery.seq, ack: ack(connection, sender, body.receipt_id) }, body.input_id);
     }
     const refusal = body.refusal as InputRefusal;
     const resend = RESEND.has(refusal);
-    clearInflight();
+    if (inflight.get(delivery.runId)?.inputId === delivery.inputId) inflight.delete(delivery.runId);
     settleReceipt(delivery, false);
+    if (refusal === "busy") {
+      const longer = rest !== null && sameInput(rest.delivery, delivery) && rest.delivery.connection === delivery.connection ? rest.ms * 2 : BUSY_REST_FIRST_MS;
+      rest = { delivery, ms: Math.min(longer, BUSY_REST_MAX_MS) };
+    }
     if (!resend) finals.add(`${delivery.runId}/${delivery.inputJobId}`);
     return done({ kind: "refused", refusal, resend, ack: ack(connection, sender, body.receipt_id) }, body.input_id);
   }
 
   function watchReceipt(runId: string, inputJobId: string, done: () => void): (() => void) | null {
     const watcher = { runId, inputJobId, done };
-    if (![...unanswered].some((delivery) => sameInput(delivery, watcher))) return null;
+    if (![...sent.values()].some((delivery) => sameInput(delivery, watcher))) return null;
     watchers.add(watcher);
     return () => void watchers.delete(watcher);
   }

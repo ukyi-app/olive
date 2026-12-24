@@ -10,7 +10,7 @@ import { checkValue, sealSessionEnvelope, valueDigestOf, valueMetaOf, verifySess
 import { type Envelope, limits, parsePrincipal, rawPublicKey, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import { type Envelope as FrontEnvelope, FRONTDOOR_CONTRACT, type JobStatus } from "../../../src/contract/v2/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
-import { createSessionInput, type SessionInputSender } from "../../../src/supervisor/dispatch/session-input.ts";
+import { BUSY_REST_FIRST_MS, createSessionInput, type SessionInputSender } from "../../../src/supervisor/dispatch/session-input.ts";
 import { type SessionLoopPolicy, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { createToolCalls, RECEIPT_WAIT_MS, type ToolCallNote, type ToolCalls } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
@@ -517,6 +517,7 @@ test("영수증이 거절이면 기다리던 답은 not_own_input이고, 같은 
   // 거절을 받고 다시 보내기 전의 호출은 기다릴 전달이 없어 바로 거절된다.
   expect((await reply(w, b.jobId)).answer).toEqual(NOT_OWN);
   expect(w.sup.waits).toHaveLength(1);
+  w.clock.now += BUSY_REST_FIRST_MS;
   const again = await deliver(w, b.jobId);
   sendReceipt(w, again);
   expect((await reply(w, b.jobId)).answer).toMatchObject({ outcome: "ok" });
