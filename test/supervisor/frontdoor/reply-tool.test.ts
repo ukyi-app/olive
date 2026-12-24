@@ -204,13 +204,30 @@ test("같은 호출 ID 두 번: 같은 job_id이고 답 글 출력은 한 번만
 const contentDigest = (text: string) => createHash("sha256").update(JSON.stringify({ v: 1, text })).digest("hex");
 const sentDigests = (w: Awaited<ReturnType<typeof world>>) => w.sent.filter((e) => e.header.action === "reply_candidate").map((e) => (e.body as { candidate_digest: string }).candidate_digest);
 
-test("비밀 검사 없는 조립: 걸릴 글도 글자 그대로 나가고 답의 꼴도 그대로다", async () => {
-  for (const text of ["```ts\nconst token = await login();\n```", `${plants.EMAIL} 로 보내세요`]) {
+test("비밀 검사 없는 조립: 비밀 검사에만 걸리는 글은 글자 그대로 나가고 답의 꼴도 그대로다", async () => {
+  for (const text of ["```ts\nconst token = await login();\n```", "password=fakevalue"]) {
     expect(scanText(text).verdict).toBe("masked");
     const w = await world();
     expect((await w.tool.call({}, { text })).answer).toEqual({ outcome: "ok", tool: "request_reply", job_id: expect.any(String) as unknown as string, delivery: "confirmed" });
     expect(sentDigests(w)).toEqual([contentDigest(text)]);
   }
+});
+
+test("봇이 막을 꼴: 비밀 검사가 없는 조립에서도 그 자리만 가려 나가고, 가려도 걸리면 안내 글이 나간다", async () => {
+  const text = `파드 주소는 10.0.12.34, 담당은 ${plants.EMAIL}, token = fakevalue1234`;
+  const w = await world();
+  expect((await w.tool.call({}, { text })).answer).toMatchObject({ outcome: "ok", delivery: "confirmed", screened: "masked" });
+  expect(sentDigests(w)).toEqual([contentDigest("파드 주소는 [masked:private_ip], 담당은 [masked:email], token = fakevalue1234")]);
+
+  const linked = await world(undefined, scanText);
+  expect((await linked.tool.call({}, { text })).answer).toMatchObject({ outcome: "ok", screened: "masked" });
+  expect(sentDigests(linked)).toEqual([contentDigest("파드 주소는 [masked:private_ip], 담당은 [masked:email], token = [masked:assignment]")]);
+
+  // 가릴 때마다 다음 이름이 봇이 제목으로 보는 앞 256자의 끝에 온다(public-check.test.ts).
+  const chain = Array.from({ length: 10 }, (_, at) => `${"a".repeat(249 - at * 22)}${[".ts", ".net"].join("")}work `).join("");
+  const stuck = await world();
+  expect((await stuck.tool.call({}, { text: chain })).answer).toMatchObject({ outcome: "ok", screened: "withheld" });
+  expect(sentDigests(stuck)).toEqual([contentDigest(REPLY_WITHHELD_NOTICE)]);
 });
 
 test("비밀 검사: 평범한 답은 글자 그대로 나가고 답의 꼴도 그대로다", async () => {
