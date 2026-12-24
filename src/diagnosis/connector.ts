@@ -3,7 +3,7 @@
 //
 // 상한에 닿으면 도구 오류가 아니라 "닫혔다, 메모를 써라"는 답을 준다. 그때까지의 자료는 모델의 문맥에 남아 있다.
 import { type Limits, type Stop, tokensOfBytes } from "./limits.ts";
-import { buildQuery, type Failure, failureKey, familyOf, type LocalFailure, meaningOf, readAnswer, ROUTE_NAMES, type RouteName, SERVER_NAME, TOOLS, toMaterial } from "./relay-routes.ts";
+import { adviceFor, buildQuery, type Failure, failureKey, familyOf, type LocalFailure, meaningOf, readAnswer, ROUTE_NAMES, type RouteName, SERVER_NAME, TOOLS, toMaterial } from "./relay-routes.ts";
 import type { QueryRecord, SharedState } from "./shared.ts";
 
 const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -42,12 +42,6 @@ const CLOSED: Partial<Record<Stop, string>> = {
   output: "쓸 수 있는 글",
   queries: "조회 횟수",
   bytes: "받을 수 있는 자료의 양",
-};
-
-const NARROW: Readonly<Record<QueryRecord["family"], string>> = {
-  kube: "limit을 줄이거나 pick으로 칸을 고르거나 이름으로 하나만 물어라",
-  logs: "limit을 줄이거나, 창을 줄이거나, fields 파이프로 칸을 골라라",
-  metrics: "step을 늘리거나, 창을 줄이거나, 묶어서 시계열을 줄여라",
 };
 
 export function createConnector(deps: ConnectorDeps) {
@@ -114,8 +108,9 @@ export function createConnector(deps: ConnectorDeps) {
     }
     // 잘못 부른 것도 센다. 세지 않으면 틀린 부름을 끝없이 되풀이할 수 있다.
     asked += 1;
-    const fail = (failure: Failure, detail = "") => {
+    const fail = (failure: Failure, problem = "") => {
       const key = failureKey(failure);
+      const detail = built.ok ? adviceFor(name, built.query.params, key, deps.now()) : problem;
       note("failed", key);
       reply(id, `조회하지 못했다: ${meaningOf(key)}(${key})${detail === "" ? "" : `. ${detail}`}. 이 자리는 보지 못한 것이다. ${left(state)}`, true);
     };
@@ -132,11 +127,11 @@ export function createConnector(deps: ConnectorDeps) {
       return reply(id, `${meaningOf(key)}(${key}). ${left(state)}`);
     }
     // 기다리는 사이 나란히 부른 다른 조회의 답이 나갔을 수 있어 자리를 다시 잰다.
-    const made = toMaterial(read, built.query.pick, Math.max(0, room(state) - MIN_ANSWER_BYTES / 2));
-    if (!made.ok) return fail({ code: made.code, reason: null }, made.code === "answer_too_large" ? NARROW[place.family] : "");
+    const made = toMaterial(read, built.query, Math.max(0, room(state) - MIN_ANSWER_BYTES / 2));
+    if (!made.ok) return fail({ code: made.code, reason: null });
     const { material } = made;
-    note(material.partial ? "partial" : "ok", null, { window: material.window ?? place.window, next: material.next, ...(material.empty ? { empty: true } : {}) });
-    reply(id, `${MATERIAL_OPEN}\n${material.text}\n${MATERIAL_CLOSE}\n${material.partial ? "답의 일부다. " : ""}${left(state)}`);
+    note(material.partial ? "partial" : "ok", null, { window: material.window ?? place.window, next: material.next, ...(material.empty ? { empty: true } : {}), ...(material.newest ? { newest: true } : {}) });
+    reply(id, `${MATERIAL_OPEN}\n${material.text}\n${MATERIAL_CLOSE}\n${material.partial ? `답의 일부다. ${material.newest ? "새 줄부터 온 것이다. " : ""}` : ""}${left(state)}`);
   }
 
   async function handle(line: string): Promise<void> {
