@@ -166,6 +166,59 @@ const RESULT = {
   refs: [{ kind: "path" as const, ref: "apps/sample/deployment.yaml", digest: null }],
 };
 
+describe("붙어 있는 작업자", () => {
+  type Attached = "matched" | "none_attached" | "policy_mismatch" | "profile_mismatch";
+  const withWorkers = (ports: ToolPorts, state: Attached | "unknown" | "threw"): ToolPorts => ({
+    ...ports,
+    workers: {
+      attached: () => {
+        if (state === "threw") throw new Error("연결 표");
+        return state === "unknown" ? { known: false } : { known: true, value: state };
+      },
+    },
+  });
+
+  test("붙어 있는 작업자의 정책이 모두 다르면 질문을 저장하지도 장부에 적지도 않고 executor_policy_mismatch로 거절한다", () => {
+    const w = world();
+    const p = fakePorts(w);
+    expect(handleToolCall("start_worker", startArgs(), ctx(), withWorkers(p.ports, "policy_mismatch"))).toEqual({ outcome: "refused", tool: "start_worker", reason: "executor_policy_mismatch", field: null });
+    expect(p.writes).toEqual([]);
+    expect([w.works, w.stored]).toEqual([[], []]);
+    // 맞는 작업자가 붙은 뒤의 같은 부탁은 새 접수다.
+    expect(handleToolCall("start_worker", startArgs(), ctx(), withWorkers(p.ports, "matched")).outcome).toBe("ok");
+  });
+
+  test("하나도 붙어 있지 않거나 프로필만 다르면 받되 답에 그 사실을 싣고, 맞는 작업자가 있으면 칸이 없다", () => {
+    for (const state of ["none_attached", "profile_mismatch"] as const) {
+      const w = world({ startPhase: "waiting_assignment" });
+      const answer = handleToolCall("start_worker", startArgs(), ctx(), withWorkers(fakePorts(w).ports, state));
+      expect(answer).toEqual({ outcome: "ok", tool: "start_worker", ref: w.works[0]!.ref, phase: "waiting_assignment", workers: state });
+    }
+    const some = world({ startPhase: "waiting_assignment" });
+    expect(handleToolCall("start_worker", startArgs(), ctx(), withWorkers(fakePorts(some).ports, "matched"))).toEqual({ outcome: "ok", tool: "start_worker", ref: some.works[0]!.ref, phase: "waiting_assignment" });
+  });
+
+  test("이미 받은 같은 부탁은 거절하지 않고 그 작업을 답한다. 아직 배정 전이면 기다리는 까닭을 싣고, 배정된 뒤에는 싣지 않는다", () => {
+    const w = world({ startPhase: "waiting_assignment" });
+    const p = fakePorts(w);
+    const ref = startedRef(handleToolCall("start_worker", startArgs(), ctx(), withWorkers(p.ports, "matched")));
+    const again = (state: Attached) => handleToolCall("start_worker", startArgs(), ctx(), withWorkers(p.ports, state));
+    expect(again("policy_mismatch")).toEqual({ outcome: "ok", tool: "start_worker", ref, phase: "waiting_assignment", workers: "policy_mismatch" });
+    expect(again("none_attached")).toEqual({ outcome: "ok", tool: "start_worker", ref, phase: "waiting_assignment", workers: "none_attached" });
+    w.works[0] = { ...w.works[0]!, phase: "running" };
+    for (const state of ["policy_mismatch", "none_attached"] as const) expect(again(state)).toEqual({ outcome: "ok", tool: "start_worker", ref, phase: "running" });
+  });
+
+  test("붙어 있는 작업자를 읽지 못하면 아무것도 적지 않고 unknown이다", () => {
+    for (const state of ["unknown", "threw"] as const) {
+      const w = world();
+      const p = fakePorts(w);
+      expect(handleToolCall("start_worker", startArgs(), ctx(), withWorkers(p.ports, state)), state).toEqual({ outcome: "unknown", tool: "start_worker" });
+      expect([p.writes, w.stored]).toEqual([[], []]);
+    }
+  });
+});
+
 describe("자기 요청만", () => {
   test("남의 실행 조회·취소 거절", () => {
     const w = world();

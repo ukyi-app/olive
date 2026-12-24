@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { type Envelope, parsePrincipal, type RunStatus } from "../../../src/contract/v1/index.ts";
 import type { OccupancyAnswer } from "../../../src/ledger/index.ts";
+import type { AssignLoopPorts, TickResult } from "../../../src/supervisor/dispatch/assign-loop.ts";
 import { assignmentFrom } from "../../../src/supervisor/runtime/assign-policy.ts";
 import { TEST_T1_REQUEST, testAssignPolicy } from "../../../src/supervisor/runtime/test-assign.ts";
 import type { WriteFrameOptions } from "../../../src/supervisor/transport/server.ts";
@@ -18,15 +19,17 @@ const OTHER = "policy-2";
 const ACCOUNT = { account: "acct-a", method: "subscription" } as const;
 const RESEND_EVERY_MS = 5_000;
 
-async function boot() {
+// expected는 감독이 기대하는 정책 revision이다.
+async function boot(expected: string = SAME) {
   const plan = testAssignPolicy();
   const w = world({
     settings: {
+      expectedPolicyRevision: expected,
       registry: { environment: "home", targets: [TARGET] },
       testAssign: true,
       credentials: { dir: "/accounts", keys: { subscription: "CLAUDE_CODE_OAUTH_TOKEN" }, maxBytes: 16_384, revisionOf: () => "cred-1" },
       assign: {
-        assignment: assignmentFrom([TARGET], { diagnosis: "profile-1" }, SAME).context,
+        assignment: assignmentFrom([TARGET], { diagnosis: "profile-1" }, expected).context,
         accounts: [ACCOUNT],
         plans: plan.plans,
         queue: { alertMaxWaitMs: 60_000, requestBudget: plan.requestBudget },
@@ -37,6 +40,23 @@ async function boot() {
   });
   const row = { target: TARGET.target, role: "diagnosis", instance: "0", storage: "store-a", public_key: executorKey().raw, active: true };
   w.files.set(FILES.registry, async () => new TextEncoder().encode(JSON.stringify({ environment: "home", revision: 1, executors: [row] })));
+  // 배정 박자에 넘기는 포트와 그 결과에 시험이 끼어드는 자리.
+  const hooks = { ports: (ports: AssignLoopPorts): AssignLoopPorts => ports, result: (_result: TickResult): void => {} };
+  const ticks = w.deps.make!.ticks!;
+  w.deps = {
+    ...w.deps,
+    make: {
+      ...w.deps.make,
+      ticks: {
+        ...ticks,
+        assign: async (ports, policy, now) => {
+          const result = await ticks.assign(hooks.ports(ports), policy, now);
+          hooks.result(result);
+          return result;
+        },
+      },
+    },
+  };
   let link: { connection: number; policy: string; runs: RunStatus[] } | null = null;
   let connections = 0;
   const sent: Envelope[] = [];
@@ -63,6 +83,7 @@ async function boot() {
   if (!result.ok) throw new Error(`기동하지 못했다: ${result.step} ${result.reason}`);
   const t = {
     w,
+    hooks,
     running: result.running,
     hello(policy: string, runs: RunStatus[] = []) {
       connections += 1;
@@ -88,17 +109,18 @@ async function boot() {
     named: (event: string) => w.events.filter((e) => e.event === event).map((e) => e.fields),
     starts: () => sent.filter((e) => e.header.action === "task_start"),
     // 감독이 배정할 수 있는 진단 부탁 하나(배정 전 사실 여섯이 모두 확인되는 고정 부탁).
-    ask(): string {
+    ask(request: Pick<typeof TEST_T1_REQUEST, "owner" | "dedupeKey"> = TEST_T1_REQUEST): string {
       const ledger = w.opened!;
-      const { owner, dedupeKey, role, purpose, sourceRef, inputDigest } = TEST_T1_REQUEST;
+      const { role, purpose, sourceRef, inputDigest } = TEST_T1_REQUEST;
+      const { owner, dedupeKey } = request;
       must(ledger.enqueueInput({ requestId: owner, source: "admin-dm", sourceRef: { ref: sourceRef, expiresAt: w.wall + 3_600_000 }, receivedAt: w.wall }));
       return must(ledger.recordToolRequest({ ref: id(), owner, dedupeKey, role, purpose, sourceRef, inputDigest, sessionId: "session-1", callId: id(), now: w.wall })).request.ref;
     },
     // 부탁을 감독의 고르기 없이 이 실행기에 잇는다. 정책이 맞던 때에 배정된 대기 실행이다.
-    assigned(): string {
-      const ref = t.ask();
+    assigned(policyRevision: string = SAME, request?: Pick<typeof TEST_T1_REQUEST, "owner" | "dedupeKey">): string {
+      const ref = t.ask(request);
       const runId = id();
-      must(w.opened!.assignToolRequest({ ref, runId, snapshotDigest: digest("snapshot"), profileRevision: "profile-1", policyRevision: SAME, executorId: DIAGNOSIS, credential: { ...ACCOUNT, revision: "cred-1", digest: digest("test-credential") }, deadlineAt: w.wall + 600_000, budgetLeft: 1_000, now: w.wall }));
+      must(w.opened!.assignToolRequest({ ref, runId, snapshotDigest: digest("snapshot"), profileRevision: "profile-1", policyRevision, executorId: DIAGNOSIS, credential: { ...ACCOUNT, revision: "cred-1", digest: digest("test-credential") }, deadlineAt: w.wall + 600_000, budgetLeft: 1_000, now: w.wall }));
       return runId;
     },
     state(runId: string) {
@@ -160,6 +182,48 @@ test("이미 배정된 대기 실행: 실행기가 정책이 다른 채 붙어 �
   await t.end();
 });
 
+test("이미 배정된 대기 실행의 정책이 감독의 지금 기대와 다름: 맞는 실행기가 붙어도 옛 정책의 시작을 내지 않고 not_started로 닫아 자리를 놓는다", async () => {
+  const t = await boot(OTHER);
+  await t.open();
+  const runId = t.assigned();
+  t.hello(OTHER);
+  await t.pass(RESEND_EVERY_MS * 2);
+  expect([t.starts().length, t.state(runId)]).toEqual([0, "not_started"]);
+  expect(t.named("assign_held")).toEqual([{ runId, reason: "policy_stale", closed: true }]);
+
+  // 같은 실행기로 지금 정책의 새 실행은 시작한다: 닫힌 실행이 자리를 쥐고 있지 않다.
+  const next = t.assigned(OTHER, { owner: id(), dedupeKey: "start:next" });
+  await t.pass(1_000);
+  expect(t.starts().map((e) => (e.body as { run_id: string }).run_id)).toEqual([next]);
+  await t.end();
+});
+
+test("박자가 중간에 멈춰도 같은 까닭을 다시 적지 않는다: 접수가 닫혀 멈춘 박자를 사이에 끼운 뒤에도 assign_held는 한 줄이다", async () => {
+  const t = await boot();
+  const halted: string[] = [];
+  let stopAtFirstRequest = false;
+  t.hooks.ports = (ports) => {
+    if (!stopAtFirstRequest) return ports;
+    // 박자의 읽기는 열린 접수를 보고, 부탁 앞의 다시 보기에서 닫힌 것을 본다.
+    let reads = 0;
+    return { ...ports, intake: { stopGeneration: () => ports.intake.stopGeneration(), intakeOpen: () => (reads += 1) === 1 } };
+  };
+  t.hooks.result = (result) => {
+    if (result.kind === "ran" && result.halted !== null) halted.push(result.halted);
+  };
+  await t.open();
+  t.hello(OTHER);
+  const ref = t.ask();
+  await t.pass(1_000);
+  stopAtFirstRequest = true;
+  await t.pass(300);
+  stopAtFirstRequest = false;
+  await t.pass(1_000);
+  expect(halted.length).toBeGreaterThan(0);
+  expect(t.named("assign_held")).toEqual([{ ref, reason: "no_executor", holds: "policy_revision_mismatch=1" }]);
+  await t.end();
+});
+
 test("시작의 재전송: 시작을 낸 뒤 실행기가 다른 정책으로 다시 붙으면 다시 보내지 않고, 같은 정책으로 다시 붙으면 다시 보낸다. 막힌 시작은 자리를 쥔 채 남지 않는다", async () => {
   for (const [policy, resent] of [
     [OTHER, false],
@@ -175,6 +239,8 @@ test("시작의 재전송: 시작을 낸 뒤 실행기가 다른 정책으로 �
     t.hello(policy);
     await t.pass(RESEND_EVERY_MS * 2);
     expect([policy, t.starts().length > 1]).toEqual([policy, resent]);
+    // 막힌 시도는 재전송 박자마다 되풀이되지만 기록은 그 지시에 한 줄이다.
+    expect([policy, t.named("sink").filter((fields) => fields.reason === "withheld")]).toEqual([policy, resent ? [] : [{ kind: "not_sent", action: "task_start", reason: "withheld" }]]);
     if (policy === OTHER) {
       // 시작의 시한이 지난 뒤 받은 적 없다고 다시 인사하면, 정책이 여전히 달라도 닫혀 자리를 놓는다.
       await t.pass(60_000);

@@ -21,7 +21,7 @@
 //    닫기(연결 하나 닫기)는 발급 깃발과 박자 유효 문을 함께 본다(서버는 발급 깃발을 모른다). 박자 여섯은
 //    장부에 쓰기 직전(마지막 외부 호출 뒤의 같은 동기 구간)에 박자 유효 문을 다시 본다(beatValid 포트).
 import type { KeyObject } from "node:crypto";
-import { executorName, parsePrincipal } from "../../contract/v1/index.ts";
+import { executorName, parsePrincipal, type Role } from "../../contract/v1/index.ts";
 import type { Envelope, SealInput } from "../../contract/v2/index.ts";
 import {
   type InputRecord,
@@ -50,7 +50,8 @@ import { checkingRunIds, createResultWaitAlarm, createStoppedAnswerBook, RESULT_
 import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult, unreceivedTick } from "../dispatch/unreceived.ts";
 import type { LifecyclePolicy } from "../scheduler/lifecycle.ts";
 import type { FileBackendAnswer, FileBackendOptions } from "../scheduler/result-store-file.ts";
-import type { ToolConfig, ToolPolicyPort, ToolPorts } from "../scheduler/tools.ts";
+import type { Answer, AttachedWorkers, ToolConfig, ToolPolicyPort, ToolPorts } from "../scheduler/tools.ts";
+import { scanText } from "../../secret-scan/scan.ts";
 import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.ts";
 import { ledgerCandidates } from "../frontdoor/candidates.ts";
 import { type LedgerEffects, ledgerAuthority, ledgerEffects } from "../frontdoor/effects.ts";
@@ -67,6 +68,7 @@ import type { ConnectionServer, ConnectionServerOptions, Delivered, StartResult 
 import { type AnswerLines, type AnswerNote, createAnswerEvidenceBook, createAnswerLines } from "./answers.ts";
 import { type BriefDesk, createBriefDesk } from "../dispatch/brief-send.ts";
 import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
+import { DIAGNOSIS_BRIEF_MAX_CHARS, DIAGNOSIS_ROLE, type DiagnosisSettings, diagnosisFactSource, diagnosisToolPolicy } from "./diagnosis-assign.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
 import { createIssuance, type Issuance } from "./issuance.ts";
@@ -78,6 +80,7 @@ import { createWireSink, type WireSink } from "./sink.ts";
 import { createStoreSweeps } from "./store-sweeps.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
 import { briefReader, createToolPorts } from "./tools-adapter.ts";
+import { attachedWorkersOf, createWorkerWiring, type WorkerWiring } from "./worker-tool-wiring.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
 import type { AdminSources } from "../admin/status.ts";
 import type { ReleaseNote, ReleasePorts } from "../admin/release.ts";
@@ -181,6 +184,8 @@ export interface SupervisorSettings {
   // 시험 배정 값(O-D). 참일 때만 배정 전 사실을 시험 공급자(test-assign.ts)로 채운다. 없으면 사실은 모두 모름이다. 운영 값에서는 켜지 않는다
   // (README "시험 배정 값"). 실행 계획·요청 한도는 assign 칸에 진입점이 넣는다.
   readonly testAssign?: boolean;
+  // 진단 배정의 값(diagnosis-assign.ts). 있고 활성 진단 실행기가 등록돼 있을 때만 작업자 도구 넷을 잇는다. 없으면 대화만 된다.
+  readonly diagnosis?: DiagnosisSettings;
   // 시험 고정 답(D-233, frontdoor/test-reply.ts). 참이고 실제 현관일 때만 표식 배정과 처리 루프를 조립한다. 없으면 꺼짐이다. 진입점은
   // OLIVE_ENVIRONMENT=vm, 실제 현관, 대역 꺼짐일 때만 참을 넘긴다(README "시험 고정 답"). 실제 현관이 아닌데 참이면 설정 오류다.
   readonly testReply?: boolean;
@@ -366,11 +371,11 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true });
 // 등록표 문서의 활성 실행기 행을 실행기 이름으로. 적용(RegistryState.apply)이 받아들인 같은 바이트에서만 부른다.
 // 필수 이웃에는 세션 실행기만 넣고 작업자 실행기는 넣지 않는다: 필수 이웃이면 작업자 하나가 없거나 늦는 것만으로 대화 접수가 닫히고,
 // 필수 실행기가 둘이 되어 2단계 앞에서 세션 실행기를 기다리지도 않는다. 빠진 작업자의 앞 실행은 장부의 실행 줄이 계속 자리를 막는다(boot.md).
-function activeExecutors(content: Uint8Array): { readonly sessions: string[]; readonly workers: string[] } {
+function activeExecutors(content: Uint8Array): { readonly sessions: string[]; readonly workers: string[]; readonly diagnosis: string[] } {
   const doc = JSON.parse(UTF8.decode(content)) as { executors: { role: ExecutorSlot; instance: string; storage: string; active: boolean }[] };
   const active = doc.executors.filter((row) => row.active === true);
   const names = (rows: typeof active) => rows.map((row) => executorName(row.role, row.instance, row.storage));
-  return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)) };
+  return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)), diagnosis: names(active.filter((row) => row.role === DIAGNOSIS_ROLE)) };
 }
 
 // 배정 박자가 맡기지 못한 부탁과 시작하지 않은 실행 가운데 까닭이 작업자 실행기 쪽에 있는 것. key는 같은 항목을 박자마다 되풀이해 적지 않게 묶는 이름이다.
@@ -378,6 +383,7 @@ function executorHolds(result: Extract<TickResult, { kind: "ran" }>): { readonly
   const out: { key: string; fields: LogFields }[] = [];
   for (const start of result.starts) {
     if (start.outcome === "withheld" && start.reason === "policy_mismatch") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.reason, executor: start.executorId } });
+    if (start.outcome === "policy_stale") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
   }
   for (const request of result.requests) {
     if (request.outcome !== "skipped" || request.pick.kind !== "held" || request.pick.reason !== "no_executor") continue;
@@ -393,6 +399,11 @@ function sessionInputSummary(result: SessionInputTick): LogFields {
   if (result.kind === "skipped") return { kind: result.kind, reason: result.reason };
   if (result.kind === "sent") return { kind: result.kind, inputJobId: result.inputJobId, runId: result.runId };
   return { kind: result.kind, inputJobId: result.inputJobId, reason: result.reason };
+}
+
+// 취소의 전달 결과. 이름과 ID만 싣는다.
+function cancelSummary(note: CancelDelivery): LogFields {
+  return { outcome: note.outcome, ref: note.ref, ...("runId" in note ? { runId: note.runId } : {}), ...("reason" in note ? { reason: note.reason } : {}) };
 }
 
 function sessionReceiptSummary(result: SessionReceiptResult): LogFields {
@@ -884,6 +895,11 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
 
   // 정책 revision이 다른 작업자 실행기. 배정의 고르기와 같은 기대값으로 본다.
   const mismatched = (): ReadonlySet<string> => mismatchedWorkers(table().candidates(restorer), assignPolicy.assignment.expected.policy_revision);
+  // 그 역할의 작업자 실행기가 지금 붙어 있는가. 세대를 모르면 연결 표가 빈 후보를 내므로, 붙은 작업자가 없다는 답으로 바꾸지 않는다.
+  const attachedWorkers = (role: Role): Answer<AttachedWorkers> => {
+    if (restorer.stopGeneration() === null) return { known: false };
+    return { known: true, value: attachedWorkersOf(table().candidates(restorer), role, assignPolicy.assignment) };
+  };
   // 활성 작업자 실행기 가운데 붙지 않은 것과 정책이 다른 것. 필수 이웃이 아니라 빠지거나 어긋나도 접수는 열리므로 다른 기록에는 드러나지 않는다.
   // 5단계를 받아들인 뒤 처음 한 번과 바뀔 때만 적는다: 그 앞에는 다시 뜬 감독에 실행기가 아직 다시 붙는 중이다.
   let workersBefore: string | null = null;
@@ -917,6 +933,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 아래 7에서 만든다. 값 틀은 서버가 받은 차례대로 도구 호출 모듈에 넘긴다(만들기 전이면 0으로 채워 버린다).
   let toolCalls: ToolCalls | null = null;
   let replyWiring: ReplyWiring | null = null;
+  // 작업자 도구 넷의 잇기 조각. 진단 설정과 활성 진단 실행기까지 있을 때만 만든다. 없으면 넷은 unknown_tool이다.
+  let workerTools: WorkerWiring | null = null;
   // 박자는 보내기를 깨우기만 하고 기다리지 않는다: 원문 요청기의 묻기(SOURCE_ASSEMBLY_BUDGET_MS까지)를 박자 기한에 넣지 않는다.
   // 겹친 깨우기는 송신기가 tick_running으로 건너뛴다. 끝 차례가 시작되면 깨우지 않는다.
   const kickSessionInput = (executorId: string): void => {
@@ -982,13 +1000,15 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 고르기가 보류하고 시작하지 않는다.
   // 박자마다 새로 만들지 않는다.
   const facts: FactSource = settings.testAssign === true ? testFactSource(ledger) : { facts: () => ({}) };
+  // 진단 배정이면 저장한 질문을 확인한 진단 부탁의 사실을 채운다. 진입점은 시험 배정 값과 함께 켜지 않는다.
+  const diagnosisFacts = settings.diagnosis === undefined ? null : diagnosisFactSource(ledger, briefReader(ledger, backend.backend), ledgerClock);
   let briefs: BriefDesk | null = null;
   const assignPorts = () => ({
     ledger,
     intake,
     connections: candidates,
     withheld: need(lines).withheld,
-    facts,
+    facts: diagnosisFacts ?? facts,
     credentials,
     random: deps.random,
     signer: signing.signer,
@@ -1247,6 +1267,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         return differ.size === 0 ? held : { known: true, value: [...new Set([...held.value, ...differ])] };
       },
     };
+    // 맡기지 않을 실행기로 가는 시작은 막힌 동안 재전송 박자마다 다시 걸린다. 같은 지시의 기록은 한 줄이면 된다.
+    const withheldNoted = new Set<string>();
     wire = make.sink({
       server: live,
       restorer: published,
@@ -1254,7 +1276,13 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       withheld,
       clock: shared,
       queries,
-      observe: (note) => log("sink", note.kind === "not_sent" ? { kind: note.kind, action: note.action, reason: note.reason } : { kind: note.kind }),
+      observe: (note) => {
+        if (note.kind === "not_sent" && note.reason === "withheld") {
+          if (withheldNoted.has(note.requestId)) return;
+          withheldNoted.add(note.requestId);
+        }
+        log("sink", note.kind === "not_sent" ? { kind: note.kind, action: note.action, reason: note.reason } : { kind: note.kind });
+      },
       issuanceOpen: issuance.issuanceOpen,
     });
     lines = make.lines({
@@ -1299,11 +1327,27 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         clock: shared,
         random: deps.random,
       });
+      const { diagnosis } = settings;
+      const linked = diagnosis !== undefined && executors.diagnosis.length > 0;
+      if (diagnosis !== undefined) log("worker_tools", { linked, diagnosisExecutors: executors.diagnosis.length });
+      if (linked) {
+        const ports = createToolPorts({
+          ledger,
+          results: backend.backend,
+          policy: diagnosisToolPolicy,
+          config: { purposeBriefMaxChars: DIAGNOSIS_BRIEF_MAX_CHARS },
+          random: deps.random,
+          cancel: { links: wire.links, clock: shared, signer: signing.signer, sink: wire.sink, observe: (note) => log("worker_cancel", cancelSummary(note)) },
+        });
+        workerTools = createWorkerWiring({ ledger, ports: { ...ports, workers: { attached: attachedWorkers } }, now: ledgerClock, monoNow: () => deps.monoNow(), setTimer: deps.setTimer, programLimitMs: diagnosis.programLimitMs });
+      }
       // request_reply의 내부 연산 의존은 시험 고정 답과 같은 값이다(문은 접수 문, 링크는 지금 링크, 결과 보관소는 같은 백엔드).
       // 다시 내기 루프의 쉼은 시험 고정 답의 쉼과 같은 값(박자 주기, 두 배씩, 상한 BACKOFF_MAX_BEATS 박자)이다. 관리자가 정할 값(J9)이다.
       replyWiring = createReplyWiring({
         ledger,
         replies: { ledger, backend: backend.backend, gate: intake, current: currentLink, now: ledgerClock, random: deps.random },
+        // 진단 결과(남이 쓴 로그가 섞인 글)가 세션에 들어오는 조립에서만 답 글을 검사한다. 대화만 되는 조립의 답은 글자 그대로 나간다.
+        ...(linked ? { screen: scanText } : {}),
         pace: { everyMs: timing.beatEveryMs, maxBeats: BACKOFF_MAX_BEATS, setTimer: deps.setTimer },
         observe: (note) => log("reply_follow", note),
       });
@@ -1314,7 +1358,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         wire: live,
         clock: shared,
         random: deps.random,
-        handlers: replyWiring.handlers,
+        handlers: { ...replyWiring.handlers, ...workerTools?.handlers },
         watchReceipt: sessionInput.watchReceipt,
         setTimer: deps.setTimer,
         observe: (note) => log("tool_call", note),
@@ -1389,6 +1433,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     markFatal(why);
     stopping = true;
     reloader?.stop();
+    // 쥐고 있는 worker_result를 먼저 깨운다. 아래에서 도구 호출의 처리기가 끝나기를 기다린다.
+    workerTools?.stop();
     wake();
     ending = (async () => {
       // shutdown()을 부른 시점. 자격 값 쪽 intake_closed가 깃발 때문인지 진짜 접수 닫힘인지 가르는 기준이다.

@@ -480,6 +480,7 @@ async function t1Tick(
       listInputs: port("listInputs"),
       startRun: port("startRun"),
       markStartDispatch: port("markStartDispatch"),
+      recordStopInstruction: port("recordStopInstruction"),
     },
     intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
     connections: {

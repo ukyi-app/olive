@@ -1,11 +1,11 @@
 # 세션 실행기의 도구 호출(`tool-calls.ts`)
 
-세션 실행기가 모델의 도구 호출을 감독에 나르는 `tool_call`(서명 메타)과 값 틀(0x02, 모델 인자의 JSON 바이트)을 짝짓고, 도구 이름의 처리기에 넘긴 뒤 그 답을 `tool_result`(서명 메타)와 값 틀로 **같은 연결에** 돌려준다. 계약은 `src/contract/session-io.md`, 조립 조건은 `runtime/boot.md` "세션 입출력 받기·보내기"다. 지금 처리기는 `request_reply` 하나다(`runtime/reply-tool-wiring.ts`).
+세션 실행기가 모델의 도구 호출을 감독에 나르는 `tool_call`(서명 메타)과 값 틀(0x02, 모델 인자의 JSON 바이트)을 짝짓고, 도구 이름의 처리기에 넘긴 뒤 그 답을 `tool_result`(서명 메타)와 값 틀로 **같은 연결에** 돌려준다. 계약은 `src/contract/session-io.md`, 조립 조건은 `runtime/boot.md` "세션 입출력 받기·보내기"다. 처리기는 `request_reply`(`runtime/reply-tool-wiring.ts`)와, 진단을 켠 조립에서만 작업자 도구 넷(`runtime/worker-tool-wiring.md`)이다.
 
 ```ts
 createToolCalls(ports: ToolCallPorts): ToolCalls
 ToolCalls = { onCall(connection, verified); onValue(connection, value); stop(): Promise<void> }
-ToolHandler = (facts: ToolCallFacts, args: unknown) => Promise<unknown>   // 결과 JSON. 던지면 unknown
+ToolHandler = (facts: ToolCallFacts, args: unknown, waitedMs: number) => Promise<unknown>   // 결과 JSON. 던지면 unknown. waitedMs는 처리기 앞에서 영수증을 기다린 시간
 ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null, callId }
 ```
 
@@ -46,5 +46,5 @@ ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null,
 ## 남는 한계
 
 - **감독이 다시 뜨면 보낸 전달을 잊는다.** 입력을 넣은 뒤 영수증을 반영하기 전에 감독이 다시 뜨면, 새 전달을 보내기 전에 온 답 호출은 기다리지 않고 `not_own_input`이다.
-- **`start_worker`·`worker_status`·`worker_result`·`cancel_worker`는 처리기 표에 없어 `unknown_tool`이다.** 처리기(`scheduler/tools.ts`)와 포트(`runtime/tools-adapter.ts`)는 있지만 역할 정책·설정 값이 정해지지 않았다(`tools-adapter.md` "남는 한계").
+- **진단을 켜지 않은 조립에서 `start_worker`·`worker_status`·`worker_result`·`cancel_worker`는 처리기 표에 없어 `unknown_tool`이다.** 본체의 도구 목록에는 그대로 보인다(`runtime/worker-tool-wiring.md` "언제 잇나").
 - **같은 `call_id`의 답 재생은 처리기의 몫이다.** 이 모듈은 처리 중인 같은 열쇠만 막고, 끝난 뒤 같은 `call_id`가 다시 오면 처리기를 다시 부른다(`request_reply`는 장부의 호출 키로 같은 작업을 묻는다).

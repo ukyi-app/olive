@@ -10,7 +10,8 @@
 import type { Ledger } from "../../ledger/index.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import type { ReplyDeps } from "../frontdoor/reply-candidates.ts";
-import { type Answer, createRequestReply, REQUEST_REPLY, type ReplySessionPort, type ReplyStop, type ReplyToolResult } from "../frontdoor/reply-tool.ts";
+import { type Answer, createRequestReply, REQUEST_REPLY, type ReplySessionPort, type ReplyToolPorts, type ReplyToolResult } from "../frontdoor/reply-tool.ts";
+import { processingInputPort, stopPort } from "./session-ports.ts";
 import { liveSessionPort } from "./tools-adapter.ts";
 
 export type ReplyWiringLedger = Pick<Ledger, "liveSession" | "queueView" | "listInputs" | "readStop">;
@@ -19,6 +20,8 @@ export interface ReplyWiringDeps {
   readonly ledger: ReplyWiringLedger;
   // 답 글 내부 연산의 의존. ledger는 위와 같은 열기, gate는 조립의 접수 문이다(boot.md 정한 것 12).
   readonly replies: ReplyDeps;
+  // 답 글의 비밀 검사. 진단 도구를 함께 잇는 조립만 넘긴다(reply-tool.ts의 screen).
+  readonly screen?: ReplyToolPorts["screen"];
   // 다시 내기 루프의 쉼: round번째 걸음 앞에서 everyMs × min(2^(round−1), maxBeats)를 쉰다.
   readonly pace: { readonly everyMs: number; readonly maxBeats: number; readonly setTimer: (ms: number, fire: () => void) => () => void };
   // 기록. 갈래 이름만 싣는다. 던져도 무시한다.
@@ -48,32 +51,13 @@ function sessionPort(ledger: ReplyWiringLedger, issued: WeakSet<object>): ReplyS
       return known({ session: { id: facts.session.id, generation: facts.session.generation }, inputJobId: facts.inputJobId, callId: facts.callId });
     },
     liveSession: live,
-    processingInput() {
-      const view = ledger.queueView();
-      if (!view.known) return UNKNOWN;
-      const seq = view.value.inputs.processedSeq;
-      if (seq === 0) return known(null);
-      const inputs = ledger.listInputs();
-      if (!inputs.known) return UNKNOWN;
-      const entry = inputs.value.find((input) => input.seq === seq);
-      // 처리 위치의 입력이 장부에 없으면 장부가 어긋났다. 없음이 아니라 모름이다.
-      return entry === undefined ? UNKNOWN : known(entry.requestId);
-    },
-  };
-}
-
-function stopPort(ledger: ReplyWiringLedger): () => ReplyStop {
-  return () => {
-    const read = ledger.readStop();
-    // 정지 기록이 없으면 정지 여부를 모른다. 없음을 "정지 아님"으로 바꾸지 않는다.
-    if (!read.known || read.value === null) return { known: false };
-    return { known: true, stopped: read.value.stopped };
+    processingInput: processingInputPort(ledger),
   };
 }
 
 export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {
   const issued = new WeakSet<object>();
-  const tool = createRequestReply({ session: sessionPort(deps.ledger, issued), stop: stopPort(deps.ledger), replies: deps.replies });
+  const tool = createRequestReply({ session: sessionPort(deps.ledger, issued), stop: stopPort(deps.ledger), replies: deps.replies, ...(deps.screen === undefined ? {} : { screen: deps.screen }) });
   const running = new Set<Promise<void>>();
   // 루프가 도는 호출 ID. 같은 호출 ID의 다시 부름은 같은 작업을 묻는 루프를 하나 더 열지 않는다.
   const following = new Set<string>();

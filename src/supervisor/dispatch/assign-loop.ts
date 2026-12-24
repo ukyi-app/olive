@@ -13,6 +13,7 @@
 //    장부의 미응답 지시로 한다).
 // 5. 맡기지 않을 실행기(withheld)에는 새 부탁을 잇지 않고, 그 실행기에 이미 배정된 대기 실행도 startRun 직전에 막는다.
 //    후보에서 빼기만 하면 이미 배정된 대기 실행은 장부 목록에서 따로 골라 시작되므로 두 자리 모두에서 본다.
+// 6. 줄의 정책 revision이 지금 기대와 다른 대기 실행은 시작하지 않고 닫는다.
 //
 // 시작 판단은 쓰기 전에 읽은 장부 하나로 한다. 그래서 이번 박자에 이은 실행은 다음 박자의 읽기에서 시작 후보가 된다.
 // 잇기 뒤에 다시 읽으면 그 읽기가 모름일 때 이미 이은 박자에 "모르면 잇지 않는다"를 지킬 수 없다.
@@ -42,7 +43,7 @@ import { callAfterGate, holdBeatValid, type MarkFailure, sendInstruction } from 
 // startRun을 부른 그 장부 객체로 적는다(표식은 장부 열기마다 따로 센다).
 export type AssignLoopLedger = Pick<
   Ledger,
-  "listWaitingToolRequests" | "assignToolRequest" | "queueView" | "listRuns" | "slotHolds" | "listInputs" | "startRun" | "markStartDispatch"
+  "listWaitingToolRequests" | "assignToolRequest" | "queueView" | "listRuns" | "slotHolds" | "listInputs" | "startRun" | "markStartDispatch" | "recordStopInstruction"
 >;
 
 // 접수와 정지 세대. 실제로는 재시작 복원기(Restorer)다. 정지 세대는 startRun과 시작 지시의 머리에 싣는다.
@@ -163,6 +164,8 @@ export type StartOutcome =
   // 맡기지 않을 실행기에 배정된 대기 실행이거나 그것을 가리지 못했다. 이 호출은 startRun을 부르지 않았다(그 실행을 queued에서 바꾸지 않았다).
   // executorId는 listed일 때의 지정 실행기이고 나머지는 null이다.
   | { readonly runId: string; readonly outcome: "withheld"; readonly reason: WithheldReason; readonly executorId: string | null }
+  // 실행 줄의 정책 revision이 감독의 지금 기대와 다르다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed가 거짓이면 닫기를 적지 못했다).
+  | { readonly runId: string; readonly outcome: "policy_stale"; readonly closed: boolean }
   // 저장한 질문을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
   | { readonly runId: string; readonly outcome: "brief_unread" }
   // 저장한 질문을 쓸 수 없다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed가 거짓이면 닫기를 적지 못했다).
@@ -307,6 +310,29 @@ function startWithheld(ports: AssignLoopPorts, row: Run | undefined, mismatched:
   return mismatched().has(executorId) ? { reason: "policy_mismatch", executorId } : null;
 }
 
+// 배정 때 줄에 적은 정책 revision이 감독의 지금 기대와 다른가(정책을 올려 감독을 다시 띄운 뒤에 남은 대기 실행). 시작 지시는 줄에 적힌 값을
+// 싣고 실행기는 정책이 다른 지시를 답 없이 버리므로, 이 실행은 지금 기대에 맞는 어느 실행기로도 시작되지 않는다.
+// 값이 없거나 읽다 던지면 다르다고 볼 근거가 없다: 닫지 않고 startRun이 가른다.
+function stalePolicy(row: Run | undefined, expectedPolicy: string): boolean {
+  try {
+    const revision: unknown = row?.policyRevision;
+    return typeof revision === "string" && revision !== expectedPolicy;
+  } catch {
+    return false;
+  }
+}
+
+// 대기 실행의 취소는 지시를 내지 않고 그 자리에서 not_started로 닫고 자리를 놓는다. 시작 후보는 이 박자의 읽기에서 queued인 줄뿐이고, 그 뒤로 이
+// 순환 밖에서 시작을 적는 곳이 없다.
+function closeStale(ports: AssignLoopPorts, runId: string, stopGeneration: number, now: number): StartOutcome | "beat_closed" {
+  const requestId = freshUuid(ports.random);
+  if (requestId === null) return { runId, outcome: "policy_stale", closed: false };
+  const stopInput = { runId, requestId, action: "task_cancel" as const, stopGeneration, now };
+  const call = callAfterGate(() => { const ledger = ports.ledger; return { receiver: ledger, fn: ledger.recordStopInstruction, args: [stopInput] }; }, () => beatValid(ports));
+  if (call.kind === "closed") return "beat_closed";
+  return { runId, outcome: "policy_stale", closed: call.kind !== "threw" && isObject(call.value) && call.value.ok === true };
+}
+
 function intakeOpen(intake: IntakeSource): boolean {
   try {
     return intake.intakeOpen() === true;
@@ -429,7 +455,15 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
         continue;
       }
       if (!intakeOpen(ports.intake)) return halt("intake_closed");
-      const withheld = startWithheld(ports, snapshot.rows.get(candidate.runId), () => mismatchedWorkers(snapshot.connections, policy.assignment.expected.policy_revision));
+      const row = snapshot.rows.get(candidate.runId);
+      const expectedPolicy = policy.assignment.expected.policy_revision;
+      if (stalePolicy(row, expectedPolicy)) {
+        const stale = closeStale(ports, candidate.runId, snapshot.stopGeneration, now);
+        if (stale === "beat_closed") return halt("beat_closed");
+        starts.push(stale);
+        continue;
+      }
+      const withheld = startWithheld(ports, row, () => mismatchedWorkers(snapshot.connections, expectedPolicy));
       if (withheld !== null) {
         starts.push({ runId: candidate.runId, outcome: "withheld", ...withheld });
         continue;

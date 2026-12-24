@@ -1,0 +1,340 @@
+// 진단 질문 한 바퀴의 종단 시험: 가짜 현관의 말 → 실제 감독 → 실제 세션 실행기·본체 init·MCP 연결기 프로세스 → 가짜 모델의 start_worker →
+// 감독의 배정·자격·질문 전달 → 실제 작업자 실행기(상호 TLS) → 진단 자리의 실제 프로세스 → 결과 보고·보관 → worker_result → 현관에 나가는 답.
+// 세션 쪽의 가짜와 그 이유는 session-roundtrip.test.ts의 머리 주석에 있다. 여기서 더하는 가짜:
+// - 진단 프로그램: fake-diagnosis.ts. 모델도 관측 중계도 부르지 않는다.
+// - 프로세스 정리: 이 시험은 호스트의 PID 공간에서 돌므로 전체 신호를 보내지 않는다. 띄운 자식의 핸들로만 끝내는 가짜(executor/support.ts)를 쓴다.
+//   전체 신호를 쓰는 실제 정리는 bwrap 안의 test/executor/containment.test.ts가 본다.
+import { afterEach, expect, test } from "bun:test";
+import { createHash, createPublicKey } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { ASK_AGAIN_FROM, UNASSIGNED_PHASE } from "../../src/body/config.ts";
+import { createBriefInbox } from "../../src/executor/brief-inbox.ts";
+import { createCredentialInbox } from "../../src/executor/credential-inbox.ts";
+import { ExecutorLink } from "../../src/executor/link.ts";
+import { createExecutorSocket } from "../../src/executor/socket.ts";
+import { ExecutorStore } from "../../src/executor/store.ts";
+import { WorkerExecutor } from "../../src/executor/worker.ts";
+import { limits } from "../../src/contract/v1/index.ts";
+import { WITHHELD_SUMMARY } from "../../src/supervisor/scheduler/result-release.ts";
+import { createTlsClient } from "../../src/transport/tls-client.ts";
+import { REPLY_WITHHELD_NOTICE } from "../../src/supervisor/frontdoor/reply-tool.ts";
+import { FakeCleanup, FakeSpace, POD_UID, recordingLauncher, scratch } from "../executor/support.ts";
+import { GITHUB_TOKEN } from "../secret-scan/plants.ts";
+import { executorKey, loopbackTime } from "../supervisor/runtime/boot-world.ts";
+import { SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
+import { answered, arrivals, beats, bodyInit, cleanUp, cleanups, count, DIAGNOSIS_TARGET, HOST, modelResults, POLICY, proxy, running, sessionExecutor, sessionPod, type Supervisor, supervisor, textOf, until, type World, firstBoot, world } from "./session-world.ts";
+
+afterEach(cleanUp);
+
+const FAKE_DIAGNOSIS = join(import.meta.dir, "fake-diagnosis.ts");
+const PROFILE = "profile-1";
+const SETTINGS = { programLimitMs: 300_000, assignDeadlineMs: 420_000, runTokens: 200_000, outputTokens: 12_000, queryLimit: 60, requestTokens: 200_000, briefProfile: PROFILE };
+const NOT_YET = ["result_not_ready", "result_cleanup_pending"];
+const ask = (brief: string) => ["start_worker", { role: "diagnosis", task: { purpose: "diagnose", brief } }];
+const RESULT = ["worker_result", { ref: "$ref" }, NOT_YET];
+const SAY = ["request_reply", { text: "답: $said" }];
+const RUNNING = ["worker_status", { ref: "$ref" }, ["waiting_assignment", "assigned"]];
+
+// 실제 작업자 실행기 하나. 저장소와 키는 감독이 다시 떠도 같다.
+async function workerIdentity() {
+  const store = await ExecutorStore.open(scratch(), { now: loopbackTime().wall });
+  return { store, key: executorKey() };
+}
+type Identity = Awaited<ReturnType<typeof workerIdentity>>;
+
+function workerExecutor(w: World, port: number, { store, key }: Identity, policy = POLICY, profile = PROFILE) {
+  const time = loopbackTime();
+  const cwd = scratch("olive-diagnosis-cwd-");
+  const cleaner = new FakeCleanup();
+  const launcher = recordingLauncher(cleaner);
+  const briefs = createBriefInbox();
+  const lines: string[] = [];
+  let link: ExecutorLink | null = null;
+  const credentials = createCredentialInbox({ epoch: () => link?.epoch() ?? null });
+  const worker = new WorkerExecutor({
+    instance: "1",
+    profile: { role: "diagnosis", revision: profile, program: process.execPath, argv: [FAKE_DIAGNOSIS], cwd, env: { LANG: "C.UTF-8" }, credentialEnv: "CLAUDE_CODE_OAUTH_TOKEN", stdin: "brief" },
+    policyRevision: policy,
+    store,
+    signingKey: key.privateKey,
+    supervisorKey: createPublicKey(w.keys.v1.publicKey.export({ type: "spki", format: "pem" }).toString()),
+    credentials,
+    briefs,
+    cleanup: cleaner,
+    space: new FakeSpace(),
+    launcher,
+    podUid: POD_UID,
+    log: (line) => lines.push(line),
+    now: time.wall,
+    drainMs: 100,
+  });
+  link = new ExecutorLink(worker, { now: time.wall });
+  const own = w.pki.executor({ uris: [`spiffe://olive.internal/ns/${DIAGNOSIS_TARGET.namespace}/executor/${DIAGNOSIS_TARGET.target}`] });
+  const client = createTlsClient({ address: HOST, port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: { certificatePem: own.pem, privateKeyPem: own.keyPem, trustBundlePem: w.pki.ca.pem }, now: time.wall });
+  const timer = { set: (fire: () => void, ms: number) => time.setTimer(ms, fire), clear: (handle: unknown) => (handle as () => void)() };
+  const made = createExecutorSocket({
+    client,
+    link,
+    inbox: credentials,
+    briefs,
+    policy: { initialDelayMs: 50, maxDelayMs: 200, multiplier: 2, jitterRatio: 0 },
+    receive: { maxQueuedBytes: 262_144 },
+    timer,
+    random: () => 0,
+    expiry: { now: time.wall, timer },
+    onEvent: (event) => lines.push(JSON.stringify(event)),
+  });
+  if (!made.ok) throw new Error(made.reason);
+  cleanups.push(async () => {
+    made.socket.stop();
+    client.close();
+    for (const child of cleaner.children) child.signal("SIGKILL");
+    await Promise.all([...cleaner.children].map((child) => child.exited));
+  });
+  made.socket.start();
+  // 실제 진입점(src/executor/runtime.ts)처럼 임대, 기한, 연결의 주기 감시를 돌린다.
+  let cancelTick = () => {};
+  const tick = () => {
+    link.tick();
+    worker.tick();
+    cancelTick = time.setTimer(100, tick);
+  };
+  tick();
+  cleanups.push(() => cancelTick());
+  return { launcher, cleaner, lines, question: () => join(cwd, "received-question.bin") };
+}
+
+// 진단을 켠 감독과 세션, 진단 실행기가 모두 붙어 말을 받을 수 있는 상태.
+async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean } = {}) {
+  const w = world();
+  const storeId = await firstBoot(w);
+  const id = await workerIdentity();
+  const kind = over.worker ?? "attached";
+  const options = { settings: { ...SETTINGS, ...over.settings }, ...(kind === "unregistered" ? {} : { worker: { storeId: id.store.storageId, publicKeyRaw: id.key.raw } }) };
+  const relay = proxy();
+  const port = await relay.listening;
+  const boot = async () => {
+    const sup = await supervisor(w, storeId, options);
+    relay.target.port = sup.port;
+    return sup;
+  };
+  const sup = await boot();
+  const worker = kind === "absent" || kind === "unregistered" ? null : workerExecutor(w, port, id, kind === "other_policy" ? "policy-2" : POLICY, kind === "other_profile" ? "profile-9" : PROFILE);
+  const pod = over.pod === true ? sessionPod(w, port) : null;
+  const containers = pod === null ? [bodyInit(w), sessionExecutor(w, port)] : [];
+  await running(sup);
+  if (worker !== null) await until(() => sup.log.all().some((e) => e.event === "worker_executors" && e.fields.missing === ""), "붙은 진단 실행기");
+  return { w, sup, worker, port, boot, containers, attach: () => workerExecutor(w, port, id) };
+}
+
+const outputs = (sup: Supervisor, jobId: string) => sup.front.received.all().filter((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === jobId);
+async function said(sup: Supervisor, jobId: string, nth = 1): Promise<string> {
+  await until(() => outputs(sup, jobId).length >= nth, `${nth}번째 답`, 30_000);
+  return sup.front.textIn(outputs(sup, jobId)[nth - 1]!);
+}
+const answers = (w: World, name: string) => modelResults(w).filter((r) => r.name === name).map(textOf);
+const runs = (sup: Supervisor) => {
+  const read = sup.ledger.listRuns();
+  if (!read.known) throw new Error("실행을 읽지 못했다");
+  return read.value.filter((run) => run.role === "diagnosis");
+};
+const waiting = (sup: Supervisor) => {
+  const read = sup.ledger.listWaitingToolRequests();
+  if (!read.known) throw new Error("대기 부탁을 읽지 못했다");
+  return read.value;
+};
+// 다음 질문 하나가 끝까지 간다: 앞 실행이 진단 자리를 놓았고 대화가 이어진다.
+async function nextQuestionEnds(sup: Supervisor) {
+  const next = await sup.front.submit([ask("정상 다음 질문"), RESULT, SAY]);
+  expect(await said(sup, next.jobId)).toContain("관찰: 파드 하나가 다시 떴다");
+}
+
+// 세션 파드를 끝내고 새 파드를 띄운다. 새 세션의 시작 지시가 나갈 때까지 기다린다.
+async function replaceSession(s: Awaited<ReturnType<typeof scene>>) {
+  for (const { proc } of s.containers) proc.kill("SIGTERM");
+  await Promise.all(s.containers.map(({ proc }) => proc.exited));
+  sessionPod({ ...s.w, podUid: crypto.randomUUID() }, s.port);
+  await until(() => beats(s.sup, "sent").length === 2, "새 세션의 session_start", 25_000);
+}
+
+test("질문 하나: 시작을 알리는 답이 먼저 나가고, 진단 프로세스가 받은 질문의 메모가 같은 턴의 답으로 나간다. 질문과 메모는 기록에 없다", async () => {
+  const s = await scene();
+  const brief = "정상 어제 밤 파드가 왜 다시 떴는지 찾는다";
+  const input = await s.sup.front.submit([ask(brief), ["request_reply", { text: "조사를 시작했다" }], RESULT, SAY]);
+  expect(await said(s.sup, input.jobId, 2)).toBe("답: 관찰: 파드 하나가 다시 떴다\n추정: 메모리 상한\n못 본 것: 지난주 로그");
+  expect(await said(s.sup, input.jobId, 1)).toBe("조사를 시작했다");
+  expect(answers(s.w, "start_worker")).toEqual([{ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment", usualMinutes: 5 }]);
+  expect(readFileSync(s.worker!.question(), "utf8")).toBe(brief);
+  expect(s.worker!.launcher.spawned).toBe(1);
+  expect(runs(s.sup)).toHaveLength(1);
+  expect(s.sup.log.all().filter((e) => e.event === "worker_tools").map((e) => e.fields)).toEqual([{ linked: true, diagnosisExecutors: 1 }]);
+  for (const text of [JSON.stringify(s.sup.log.all()), s.worker!.lines.join("\n")]) expect([text.includes("다시 떴"), text.includes("메모리 상한")]).toEqual([false, false]);
+  await nextQuestionEnds(s.sup);
+  expect(arrivals(s.w, input.bytes)).toBe(1);
+}, 60_000);
+
+for (const [name, brief, settings, expected] of [
+  ["프로그램이 실패", "실패 질문", {}, "답: result_check_failed"],
+  ["프로그램이 배정 기한까지 끝나지 않음", "멈춤 질문", { assignDeadlineMs: 12_000 }, "답: result_check_failed"],
+  ["메모가 비밀로 막힘", "비밀 질문", {}, `답: ${WITHHELD_SUMMARY}`],
+] as const) {
+  test(`결과를 받지 못해도 답이 나간다(${name}): 자리를 놓고 다음 질문이 끝까지 간다`, async () => {
+    const s = await scene({ settings });
+    const input = await s.sup.front.submit([ask(brief), RESULT, SAY]);
+    expect(await said(s.sup, input.jobId)).toBe(expected);
+    await nextQuestionEnds(s.sup);
+  }, 60_000);
+}
+
+test("진단이 도는 동안 모델이 거둠: 도는 프로세스가 끝나고 결과 없음으로 답하며 다음 질문이 끝까지 간다", async () => {
+  const s = await scene();
+  const input = await s.sup.front.submit([ask("멈춤 질문"), RUNNING, ["cancel_worker", { ref: "$ref" }], RESULT, SAY]);
+  expect(await said(s.sup, input.jobId)).toBe("답: result_check_failed");
+  expect(answers(s.w, "cancel_worker")).toEqual([{ outcome: "ok", tool: "cancel_worker", ref: expect.any(String), cancel: "accepted", phase: expect.any(String) }]);
+  expect(s.worker!.cleaner.children.size).toBe(0);
+  await nextQuestionEnds(s.sup);
+}, 60_000);
+
+test("진단이 도는 동안 관리자가 그 말을 취소: 쥐고 있던 worker_result가 바로 끝나고 프로세스도 끝나며 다음 질문이 끝까지 간다", async () => {
+  const s = await scene();
+  const input = await s.sup.front.submit([ask("멈춤 질문"), RUNNING, RESULT]);
+  await until(() => s.worker!.cleaner.children.size === 1 && existsSync(s.worker!.question()), "도는 진단 프로세스");
+  const from = Date.now();
+  expect(await s.sup.front.statusOf({ job_id: crypto.randomUUID(), input_job_id: input.jobId }, "input_cancel")).toEqual({ state: "confirmed", result: { outcome: "cancelled" } });
+  await until(() => answers(s.w, "worker_result").length > 0, "끝난 기다림");
+  expect(Date.now() - from).toBeLessThan(10_000);
+  expect(answers(s.w, "worker_result")).toEqual([{ outcome: "refused", tool: "worker_result", reason: "result_expired", field: null }]);
+  await until(() => s.worker!.cleaner.children.size === 0, "끝난 진단 프로세스");
+  await nextQuestionEnds(s.sup);
+}, 60_000);
+
+test("진단이 도는 동안 정지: 쥐고 있던 worker_result가 바로 끝나고 프로세스도 끝난다. 정지를 풀면 새 감독에서 대화와 진단이 이어진다", async () => {
+  const s = await scene({ pod: true });
+  await s.sup.front.submit([ask("멈춤 질문"), RUNNING, RESULT]);
+  await until(() => s.worker!.cleaner.children.size === 1 && existsSync(s.worker!.question()), "도는 진단 프로세스");
+  s.w.stop.generation += 1;
+  s.w.stop.stopped = true;
+  const generation = { job_id: crypto.randomUUID(), stop_generation: s.w.stop.generation };
+  expect(await s.sup.front.statusOf(generation, "stop_prepare")).toEqual({ state: "confirmed", result: { outcome: "prepared" } });
+  expect(await s.sup.front.statusOf({ ...generation, job_id: crypto.randomUUID() }, "stop_commit")).toEqual({ state: "confirmed", result: { outcome: "stopped" } });
+  await until(() => answers(s.w, "worker_result").length > 0, "끝난 기다림", 10_000);
+  // 정지 중인 감독은 임대를 갱신하지 않는다. 실행기가 남은 임대(최대 RUN_LEASE_MAX_MS)가 끝날 때 스스로 끝낸다.
+  await until(() => s.worker!.cleaner.children.size === 0, "끝난 진단 프로세스", limits.RUN_LEASE_MAX_MS + 10_000);
+  // 풀기는 종료 영수증이 장부에 닿은 뒤에만 준비된다. 프로세스가 끝난 때는 그보다 앞이다.
+  await until(() => runs(s.sup).every((run) => run.state === "failed_stopped"), "장부에 적힌 종료");
+  const prepared = (await s.sup.front.statusOf({ ...generation, job_id: crypto.randomUUID() }, "release_prepare")) as { result: { execution_generation: number } };
+  expect(await s.sup.front.statusOf({ ...generation, job_id: crypto.randomUUID(), execution_generation: prepared.result.execution_generation }, "release_commit")).toMatchObject({ state: "confirmed" });
+  await s.sup.done;
+  s.w.stop.stopped = false;
+  const sup2 = await s.boot();
+  await running(sup2);
+  await nextQuestionEnds(sup2);
+}, 150_000);
+
+test("진단이 도는 동안 감독이 다시 뜸: 도는 실행이 자리를 놓고, 새 세션에서 대화와 진단이 이어진다", async () => {
+  const s = await scene({ pod: true, settings: { assignDeadlineMs: 15_000 } });
+  await s.sup.front.submit([ask("멈춤 질문"), RUNNING, RESULT]);
+  await until(() => s.worker!.cleaner.children.size === 1 && existsSync(s.worker!.question()), "도는 진단 프로세스");
+  const from = Date.now();
+  await s.sup.stop();
+  // 쥐고 있는 worker_result가 끝 차례를 붙잡지 않는다.
+  expect(Date.now() - from).toBeLessThan(5_000);
+  const sup2 = await s.boot();
+  await running(sup2);
+  await nextQuestionEnds(sup2);
+  expect(s.worker!.launcher.spawned).toBe(2);
+}, 90_000);
+
+test("진단이 도는 동안 세션이 바뀜: 새 세션에서 대화와 진단이 이어지고, 앞 질문은 다시 들어가지 않는다", async () => {
+  const s = await scene({ settings: { assignDeadlineMs: 15_000 } });
+  const input = await s.sup.front.submit([ask("멈춤 질문"), RUNNING, RESULT]);
+  await until(() => s.worker!.cleaner.children.size === 1 && existsSync(s.worker!.question()), "도는 진단 프로세스");
+  await replaceSession(s);
+  await nextQuestionEnds(s.sup);
+  expect(arrivals(s.w, input.bytes)).toBe(1);
+}, 90_000);
+
+test("붙어 있는 진단 실행기의 정책이 모두 다르면 접수 전에 거절하고, 장부에 대기로 남지 않는다", async () => {
+  const s = await scene({ worker: "other_policy" });
+  const input = await s.sup.front.submit([ask("정상 질문"), SAY]);
+  expect(await said(s.sup, input.jobId)).toBe("답: executor_policy_mismatch");
+  expect(runs(s.sup)).toEqual([]);
+  expect(waiting(s.sup)).toEqual([]);
+}, 60_000);
+
+test("같은 대화의 앞말을 잊으면 새 부탁이 input_closed로 거절된다: 까닭과 다시 부탁할 때를 알리는 답은 나가고 부탁은 다시 가지 않으며, 세션이 바뀌면 다시 맡길 수 있다", async () => {
+  const s = await scene();
+  const before = await s.sup.front.submit([["request_reply", { text: "앞말의 답" }]]);
+  expect(await said(s.sup, before.jobId)).toBe("앞말의 답");
+  expect(await s.sup.front.statusOf({ job_id: crypto.randomUUID(), source_ref: `originals/${before.jobId}` }, "source_forgotten")).toMatchObject({ state: "confirmed" });
+  const notice = `이 대화에 지운 입력이 있어 새 진단을 맡길 수 없어요. 다음 새벽 ${ASK_AGAIN_FROM.hour}시 ${ASK_AGAIN_FROM.minute}분쯤부터 다시 부탁할 수 있어요.`;
+  const input = await s.sup.front.submit([ask("정상 질문"), ["request_reply", { text: notice }]]);
+  expect(await said(s.sup, input.jobId)).toBe(notice);
+  expect(answers(s.w, "start_worker")).toEqual([{ outcome: "refused", tool: "start_worker", reason: "input_closed", field: null }]);
+  expect([waiting(s.sup), runs(s.sup), s.worker!.launcher.spawned]).toEqual([[], [], 0]);
+  await replaceSession(s);
+  await nextQuestionEnds(s.sup);
+}, 90_000);
+
+test("붙어 있는 진단 실행기가 없으면 받되 none_attached를 싣고, 거둔 뒤 결과 없음으로 답한다", async () => {
+  const s = await scene({ worker: "absent" });
+  const input = await s.sup.front.submit([ask("정상 질문"), ["cancel_worker", { ref: "$ref" }], RESULT, SAY]);
+  expect(await said(s.sup, input.jobId)).toStartWith("답: ");
+  expect(answers(s.w, "start_worker")).toEqual([{ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment", workers: "none_attached", usualMinutes: 5 }]);
+  expect(waiting(s.sup)).toEqual([]);
+}, 60_000);
+
+test("부탁한 뒤에 진단 실행기가 붙으면 단계가 배정 전에서 바뀌고, 거두지 않고 이어서 물은 결과가 답으로 나간다", async () => {
+  const s = await scene({ worker: "absent" });
+  const STATUS = ["worker_status", { ref: "$ref" }];
+  const input = await s.sup.front.submit([ask("정상 질문"), STATUS, [...STATUS, [UNASSIGNED_PHASE]], RESULT, SAY]);
+  await until(() => answers(s.w, "worker_status").length > 0, "배정 전의 단계");
+  // 본체 지시가 거둘지를 가르는 이름이 도구의 실제 답과 같다.
+  expect(answers(s.w, "worker_status")[0]).toEqual({ outcome: "ok", tool: "worker_status", ref: expect.any(String), phase: UNASSIGNED_PHASE });
+  s.attach();
+  expect(await said(s.sup, input.jobId)).toContain("관찰: 파드 하나가 다시 떴다");
+  expect(answers(s.w, "start_worker")).toEqual([expect.objectContaining({ outcome: "ok", workers: "none_attached" })]);
+  expect(answers(s.w, "worker_status").at(-1)).toEqual({ outcome: "ok", tool: "worker_status", ref: expect.any(String), phase: expect.not.stringContaining(UNASSIGNED_PHASE) });
+  expect(runs(s.sup)).toHaveLength(1);
+}, 60_000);
+
+test("붙어 있는 진단 실행기의 프로필 revision만 다르면 받되 profile_mismatch를 싣고, 거두면 대기로 남지 않는다", async () => {
+  const s = await scene({ worker: "other_profile" });
+  const input = await s.sup.front.submit([ask("정상 질문"), ["worker_status", { ref: "$ref" }], ["cancel_worker", { ref: "$ref" }], RESULT, SAY]);
+  expect(await said(s.sup, input.jobId)).toStartWith("답: ");
+  expect(answers(s.w, "start_worker")).toEqual([{ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment", workers: "profile_mismatch", usualMinutes: 5 }]);
+  expect(answers(s.w, "worker_status")).toEqual([{ outcome: "ok", tool: "worker_status", ref: expect.any(String), phase: UNASSIGNED_PHASE }]);
+  expect([waiting(s.sup), runs(s.sup)]).toEqual([[], []]);
+}, 60_000);
+
+test("이미 끝난 진단을 거두면 already_ended로 거절되고, 결과를 한 번 더 물으면 그 메모가 답으로 나간다", async () => {
+  const s = await scene();
+  const input = await s.sup.front.submit([ask("정상 질문"), RESULT, ["cancel_worker", { ref: "$ref" }], RESULT, SAY]);
+  expect(await said(s.sup, input.jobId)).toContain("관찰: 파드 하나가 다시 떴다");
+  expect(answers(s.w, "cancel_worker")).toEqual([{ outcome: "refused", tool: "cancel_worker", reason: "already_ended", field: null }]);
+}, 60_000);
+
+test("진단 실행기가 등록표에 없으면 설정이 있어도 도구 넷이 unknown_tool이고, 답 글은 검사 없이 글자 그대로 나간다", async () => {
+  const s = await scene({ worker: "unregistered" });
+  const text = `토큰은 ${GITHUB_TOKEN}`;
+  const input = await s.sup.front.submit([ask("정상 질문"), ["worker_status", { ref: "$ref" }], ["worker_result", { ref: "$ref" }], ["cancel_worker", { ref: "$ref" }], ["request_reply", { text }]]);
+  expect(await said(s.sup, input.jobId)).toBe(text);
+  for (const tool of ["start_worker", "worker_status", "worker_result", "cancel_worker"]) expect(answers(s.w, tool)).toEqual([{ outcome: "refused", tool, reason: "unknown_tool", field: null }]);
+  expect(s.sup.log.all().filter((e) => e.event === "worker_tools").map((e) => e.fields)).toEqual([{ linked: false, diagnosisExecutors: 0 }]);
+}, 60_000);
+
+test("진단을 이은 조립의 답 글: 짚은 비밀은 가리고, 짚지 못하면 안내 글이 나간다. 평범한 답은 그대로다", async () => {
+  const s = await scene();
+  // 쪼갠 자격은 가릴 자리를 짚지 못한다.
+  const split = (GITHUB_TOKEN.match(/.{1,9}/g) ?? []).map((piece) => `"${piece}"`).join(" + ");
+  const input = await s.sup.front.submit([
+    ["request_reply", { text: "안녕하세요. 오늘은 맑아요" }],
+    ["request_reply", { text: `토큰은 ${GITHUB_TOKEN} 이다` }],
+    ["request_reply", { text: `이어 붙이면 돼요: ${split}` }],
+  ]);
+  expect(await said(s.sup, input.jobId, 1)).toBe("안녕하세요. 오늘은 맑아요");
+  const masked = await said(s.sup, input.jobId, 2);
+  expect([masked.includes(GITHUB_TOKEN), masked.startsWith("토큰은 [masked:")]).toEqual([false, true]);
+  expect(await said(s.sup, input.jobId, 3)).toBe(REPLY_WITHHELD_NOTICE);
+}, 60_000);

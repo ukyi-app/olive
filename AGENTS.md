@@ -12,7 +12,8 @@
 - 버전은 정확히 고정한다: Bun은 `.bun-version`·Dockerfile 두 FROM·`@types/bun`이 같은 값, npm 패키지는 정확한 버전, 기반 이미지는 digest. 최신 안정판보다 낮게 두면 그 이유를 고정한 자리 옆에 적는다.
 - 시험은 `bun run test`로 돌린다. `bun test`는 시험이 0개인 파일을 통과시킨다. `bun run test`(`test/run.ts`)가 JUnit 결과에서 파일마다 실행된 시험 수를 확인한다. 시험 파일 이름은 점으로 시작하지 않는 소문자 `*.test.ts`만 쓴다. Bun이 시험으로 읽는 다른 이름(`.x.test.ts`, `x.TEST.ts`, `*.spec.ts` 등)은 실패한다(README "시험").
 - 세션 실행기(`src/session/`)가 프로세스를 띄우는 곳은 `src/session/child.ts` 한 파일이고, 그 계획(실행 파일·argv·환경)은 `src/session/body-port.ts` 한 자리에서 설정 값과 고정 argv로만 만든다. 지시 본문에서 명령·argv·환경을 읽지 않고 자격 값을 argv·환경·디스크·로그에 두지 않는다. 끝내기는 SIGTERM, 5초 뒤 SIGKILL이고 신호는 띄운 핸들로만 보낸다(J3, `test/executor/static.test.ts`). 진입점은 `OLIVE_SESSION_BODY=on`일 때만 본체 포트를 넘긴다(기본 꺼짐).
-- 작업자에게 맡긴 질문은 값 틀과 역할 프로그램의 stdin으로만 나른다. 인자·환경·파일·로그·오류·장부에 두지 않는다. 감독은 `src/supervisor/dispatch/brief-send.ts` 한 자리에서 읽고 보낸다(그 옆 `.md`).
+- 작업자에게 맡긴 질문은 값 틀과 역할 프로그램의 stdin으로만 나른다. 인자·환경·파일·로그·오류·장부에 두지 않는다. 감독은 `src/supervisor/dispatch/brief-send.ts` 한 자리에서 읽고 보낸다(그 옆 `.md`). 배정 전 사실(`src/supervisor/runtime/diagnosis-assign.ts`)은 digest를 확인하려고만 읽고 어디에도 싣지 않는다.
+- 작업자 도구 넷은 `src/supervisor/runtime/worker-tool-wiring.ts` 한 자리에서 세션에 잇고, 조립(`boot.ts`)은 진단 설정과 활성 진단 실행기가 함께 있을 때만 그 조각을 만든다. 진단에 셸·파일·웹 도구를 하나라도 주면 `diagnosis-assign.ts`의 `TOOLLESS_CLEAR`가 거짓이 된다.
 - 작업자 실행기(`src/executor/`)는 역할 프로필(프로그램·argv·작업 폴더·환경 이름)로만 띄운다. 지시 본문에서 명령·argv·환경을 읽는 코드, `launcher.ts` 밖의 프로세스 띄우기, `process.env` 읽기를 두지 않는다(`test/executor/static.test.ts`). 종료 확인 영수증은 남은 프로세스 0개를 센 뒤에만 낸다.
 - `kill(-1)`이나 음수 PID로 가는 신호를 호스트의 PID 공간에서 실제로 보내는 시험을 쓰지 않는다. 그 호출은 사용자의 모든 프로세스를 끝낸다. 실제 프로세스 사례는 `bwrap` PID namespace 안에서만 돌린다(README "실행기 시험의 실제 프로세스").
 - 호스트의 시험은 자기가 띄운 자식에게 그 자식의 핸들로만 신호를 보낸다. 끝난 자식의 숫자 PID에 보내지 않는다. 판정 규칙 시험은 `containment-core.ts`의 `PidSweep.establish`에 가짜 `/proc`·번호·신호 기록기를 함께 준다. 실제 전체 신호 능력은 `containment.ts`의 `PidSpace.record` 한 자리에서만 만들고, `src/`에서 `containment-core.ts`를 import하는 곳은 `containment.ts`뿐이다(`test/executor/static.test.ts`).

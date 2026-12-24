@@ -76,6 +76,8 @@ export const TOOL_REFUSALS = [
   "result_expired",
   "result_cleanup_pending",
   "already_ended",
+  // 붙어 있는 작업자의 정책 revision이 모두 감독과 다르다. 다시 배포해야 풀리므로 받아 두지 않는다.
+  "executor_policy_mismatch",
 ] as const;
 export type ToolRefusal = (typeof TOOL_REFUSALS)[number];
 
@@ -84,7 +86,8 @@ export type ToolRefusal = (typeof TOOL_REFUSALS)[number];
 export type ResultSummary = Pick<Result, "outcome" | "summary" | "items" | "refs">;
 
 export type ToolAnswer =
-  | { readonly outcome: "ok"; readonly tool: "start_worker"; readonly ref: string; readonly phase: Phase }
+  // workers는 배정을 기다리는 까닭이 작업자 쪽에 있을 때만 있다. 없으면 배정받을 수 있는 작업자가 붙어 있거나 이미 배정됐다.
+  | { readonly outcome: "ok"; readonly tool: "start_worker"; readonly ref: string; readonly phase: Phase; readonly workers?: Exclude<AttachedWorkers, "matched"> }
   | { readonly outcome: "ok"; readonly tool: "worker_status"; readonly ref: string; readonly phase: Phase }
   | { readonly outcome: "ok"; readonly tool: "worker_result"; readonly ref: string; readonly result: ResultSummary }
   // 취소 접수는 완료가 아니다. phase는 접수한 그때의 단계다.
@@ -202,11 +205,21 @@ export interface ToolConfig {
   readonly purposeBriefMaxChars: number;
 }
 
+// 이 도구가 맡기는 역할의 작업자 실행기가 지금 붙어 있는가. matched는 배정의 자격 판정을 지나는 작업자가 하나라도 붙어 있음, policy_mismatch는
+// 붙어 있는 작업자의 정책 revision이 모두 다름, profile_mismatch는 정책이 맞는 작업자는 있지만 자격을 지나는 것이 없음(프로필 revision이 다름)이다.
+export const ATTACHED_WORKERS = ["matched", "none_attached", "policy_mismatch", "profile_mismatch"] as const;
+export type AttachedWorkers = (typeof ATTACHED_WORKERS)[number];
+export interface ToolWorkersPort {
+  attached(role: Role): Answer<AttachedWorkers>;
+}
+
 export interface ToolPorts {
   readonly ledger: ToolLedgerPort;
   readonly briefs: ToolBriefPort;
   readonly policy: ToolPolicyPort;
   readonly config: ToolConfig;
+  // 없으면 작업자가 붙어 있는지 보지 않고 받는다.
+  readonly workers?: ToolWorkersPort;
 }
 
 // ---- 꼴 ----
@@ -438,7 +451,14 @@ function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPor
   if (existing !== null) {
     record = acceptExisting(existing, ctx, key, content);
     if (stopped(record)) return record;
-  } else {
+  }
+  const attached: unknown = ports.workers === undefined ? "matched" : ask(() => ports.workers!.attached(args.role));
+  if (stopped(attached)) return attached;
+  if (!(ATTACHED_WORKERS as readonly unknown[]).includes(attached)) return new Unknown();
+  if (record === null) {
+    // 질문을 저장하기 전에 거절한다: 장부의 대기 줄도 보관소의 질문도 남기지 않는다. profile_mismatch는 거절하지 않는다: 프로필을 올리는
+    // 중이면 맞는 작업자가 다시 붙어 스스로 풀린다.
+    if (attached === "policy_mismatch") return new Refuse("executor_policy_mismatch");
     const kept = storeBrief(ports, query, ctx.now, content);
     if (stopped(kept)) return kept;
     discard = kept;
@@ -467,7 +487,8 @@ function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPor
     if (record instanceof Refuse && (written.record as WorkRecord).content.sourceRef !== content.sourceRef) discard();
   }
   if (stopped(record)) return record;
-  return { outcome: "ok", tool: "start_worker", ref: record.ref, phase: record.phase };
+  const waits = attached !== "matched" && record.phase === "waiting_assignment" ? { workers: attached as Exclude<AttachedWorkers, "matched"> } : {};
+  return { outcome: "ok", tool: "start_worker", ref: record.ref, phase: record.phase, ...waits };
 }
 
 function workerStatus(args: RunRefArgs, ctx: ToolCallContext, ports: ToolPorts): Step<ToolAnswer> {

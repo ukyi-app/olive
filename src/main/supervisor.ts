@@ -29,9 +29,11 @@ import { FRONT_DOOR_PEER } from "../supervisor/frontdoor/link.ts";
 import { TEST_FRONT_DOOR_ENVIRONMENT, testFrontDoorPorts, testOriginOf } from "../supervisor/frontdoor/test-double.ts";
 import { frontDoorPairProblem, ledgerCopyPairProblem } from "../supervisor/transport/tls-server.ts";
 import { accountFromEnv, accountRevisionFromEnv, assignmentFrom, type ProfileUse, profileRevisionsFromEnv } from "../supervisor/runtime/assign-policy.ts";
+import { DIAGNOSIS_ENV, DIAGNOSIS_ROLE, diagnosisFromEnv, withDiagnosis } from "../supervisor/runtime/diagnosis-assign.ts";
 import { testAssignPolicy } from "../supervisor/runtime/test-assign.ts";
 import { RENEW_MARGIN_MS } from "../supervisor/scheduler/lifecycle.ts";
 import { createFileResultBackend } from "../supervisor/scheduler/result-store-file.ts";
+import { ROLE_POLICIES } from "../supervisor/roles/policy.ts";
 import { RegistryState, type RegistryTarget } from "../supervisor/transport/registry.ts";
 import { startConnectionServer } from "../supervisor/transport/server.ts";
 import { CREDENTIAL_MAX_BYTES } from "../transport/framing.ts";
@@ -76,6 +78,8 @@ export const SUPERVISOR_ENV = [
 // 켜지 않는다(관리 명령·시험 배정과 따로다). 운영 값에서 켠 것을 거절하는 차트 CI는 homelab의 일이다.
 // OLIVE_LEDGER_COPY_NAMESPACE: 장부 사본 작업(D-266)의 네임스페이스(배포 값). 사본 작업 신원 URI의 ns와 글자까지 대조한다(tls-server.ts의
 // ledgerCopyNamespace). 없거나 빈 값이면 사본 내주기를 열지 않는다(기본 꺼짐). 꼴이 틀리면 91이다.
+// OLIVE_DIAGNOSIS_*: 진단 배정의 숫자(runtime/diagnosis-assign.ts). 모두 비면 진단이 꺼지고, 일부만 있거나 꼴·서로의 관계가 틀리면 91이다.
+// 시험 작업(OLIVE_TEST_JOBS=on)과 함께 켜면 91이다: 같은 역할의 실행 계획이 둘이 된다.
 export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_ACCOUNT_NAME",
   "OLIVE_ACCOUNT_REVISION",
@@ -88,6 +92,7 @@ export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_V2_SIGNING_KEY_FILE",
   "OLIVE_TEST_REPLY",
   "OLIVE_LEDGER_COPY_NAMESPACE",
+  ...DIAGNOSIS_ENV,
 ] as const;
 
 // 파일 이름. 폴더는 환경이 주고 이름은 코드가 정한다. 장부 파일 이름은 장부 초기화 진입점과 함께 쓴다(ledger-path.ts).
@@ -217,6 +222,11 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
   if (testReply === "on" && (registry.environment !== TEST_FRONT_DOOR_ENVIRONMENT || frontDoor !== "live" || testFrontDoor === "on")) return invalid("OLIVE_TEST_REPLY");
   const ledgerCopyNamespace = env.OLIVE_LEDGER_COPY_NAMESPACE ?? "";
   if (ledgerCopyNamespace !== "" && ledgerCopyPairProblem(true, ledgerCopyNamespace) !== null) return invalid("OLIVE_LEDGER_COPY_NAMESPACE");
+  const diagnosis = diagnosisFromEnv(env, profileRevisions.value);
+  if (!diagnosis.ok) return diagnosis;
+  if (diagnosis.value !== null && testJobs === "on") return invalid("OLIVE_TEST_JOBS");
+  // 진단은 고정 대상 하나로만 배정된다. 그 대상이 진단 역할과 함께 대상 표에 없으면 부탁을 받아 두고 끝내 배정하지 못한다.
+  if (diagnosis.value !== null && !targets.some((t) => t.target === ROLE_POLICIES[DIAGNOSIS_ROLE].target && t.roles.includes(DIAGNOSIS_ROLE))) return invalid("OLIVE_TARGETS");
   // 시험 배정 값(O-D)은 시험 작업 넣기와 같은 시험 값에서만 쓴다. 운영 값에서는 null이고 실행 계획 없음·요청 한도 0·사실 모름이다.
   const testAssign = testJobs === "on" ? testAssignPolicy() : null;
   const assignment = assignmentFrom(targets, profileRevisions.value, policyRevision);
@@ -257,13 +267,17 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       // 운영 값에서는 셋 다 비어 있다: 요청 한도 0은 planNext가 거절해 박자가 policy_rejected로 끝난다.
       // 접수 출처는 실제 현관이면 계약의 출처 이름 둘(admin·alert)을 그대로(frontDoorOriginOf), 시험 현관 대역이면 그 대역의 출처 하나를
       // 관리자 요청으로 본다(D-109). 그 밖은 늘 모름이라 입력의 일을 보류한다.
-      assign: {
-        assignment: assignment.context,
-        accounts: account.value === null ? [] : [account.value],
-        plans: testAssign === null ? [] : testAssign.plans,
-        queue: { alertMaxWaitMs: 60_000, requestBudget: testAssign === null ? { admin: 0, alert: 0 } : testAssign.requestBudget },
-        originOf: frontDoor === "live" ? frontDoorOriginOf : frontDoor === "test_double" ? testOriginOf : () => undefined,
-      },
+      // 진단 설정이 있으면 실행 계획과 요청 한도를 그 숫자로 채운다(runtime/diagnosis-assign.ts).
+      assign: withDiagnosis(
+        {
+          assignment: assignment.context,
+          accounts: account.value === null ? [] : [account.value],
+          plans: testAssign === null ? [] : testAssign.plans,
+          queue: { alertMaxWaitMs: 60_000, requestBudget: testAssign === null ? { admin: 0, alert: 0 } : testAssign.requestBudget },
+          originOf: frontDoor === "live" ? frontDoorOriginOf : frontDoor === "test_double" ? testOriginOf : () => undefined,
+        },
+        diagnosis.value,
+      ),
       life: LIFE,
       cycle: CYCLE,
       connection: {},
@@ -274,6 +288,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       testAssign: testAssign !== null,
       testReply: testReply === "on",
       ...(ledgerCopyNamespace !== "" ? { ledgerCopyNamespace } : {}),
+      ...(diagnosis.value !== null ? { diagnosis: diagnosis.value } : {}),
     },
     frontDoor,
     live,
@@ -414,6 +429,8 @@ async function main(): Promise<never> {
   productionDeps.log("test_assign", { mode: parsed.settings.testAssign === true ? "on" : "off", plans: plans.length, requestBudget: `admin:${queue.requestBudget.admin},alert:${queue.requestBudget.alert}` });
   // 시험 고정 답이 켜졌는지. 켜졌으면 이 감독이 새 admin 입력마다 고정 문구 하나를 낸다는 것을 기록만 보고도 알게.
   productionDeps.log("test_reply", { mode: parsed.settings.testReply === true ? "on" : "off" });
+  // 진단 배정의 숫자. 꺼졌으면 적지 않는다.
+  if (parsed.settings.diagnosis !== undefined) productionDeps.log("diagnosis_assign", { ...parsed.settings.diagnosis });
   // 실제 현관은 키 두 파일을 읽어야 만든다. 읽기·꼴 실패는 설정 오류(91)다: 빈 키로 뜨지 않는다.
   let frontDoor: FrontDoorSource = frontDoorFor(parsed.frontDoor);
   if (parsed.live !== null) {

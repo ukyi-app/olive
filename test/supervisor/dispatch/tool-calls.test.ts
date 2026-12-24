@@ -211,6 +211,28 @@ test("장부의 지금 세션이 다른 실행이면(바뀐 세션) 처리기를
   expect(seen).toEqual([{ runId: RUN, session: { id: SESSION.sessionId, generation: SESSION.generation }, inputJobId: (next.body as { input_job_id: string }).input_job_id, callId: (next.body as { call_id: string }).call_id }]);
 });
 
+test("처리기는 영수증을 기다리느라 이미 쓴 시간을 받는다. 기다리지 않았으면 0이고, 시각을 읽지 못하면 기다림의 상한이다", async () => {
+  const waited: unknown[] = [];
+  const handler: ToolHandler = async (_facts, _args, waitedMs) => (waited.push(waitedMs), { outcome: "ok" });
+  const direct = world(handler);
+  const args = bytesOf("{}");
+  const call = await verifiedCall(args);
+  direct.calls.onCall(7, call);
+  direct.calls.onValue(7, { id: (call.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
+  await settle();
+  const late = world(handler);
+  await held(late);
+  late.clock.now += 12_000;
+  for (const done of [...late.receipts.watching]) done();
+  await settle();
+  const blind = world(handler);
+  await held(blind);
+  blind.clock.now = Number.NaN;
+  for (const done of [...blind.receipts.watching]) done();
+  await settle();
+  expect(waited).toEqual([0, 12_000, RECEIPT_WAIT_MS]);
+});
+
 // 영수증을 기다리는 호출 하나를 연다.
 async function held(w: ReturnType<typeof world>) {
   w.receipts.waiting = true;

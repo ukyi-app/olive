@@ -192,7 +192,7 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 
 ## 이 모듈에 없는 것
 
-처리기를 부르는 곳(감독 진입점 N5, 박자 잇기, 관리 통로), 저장한 질문을 실행기로 보내는 일, 질문과 결과의 정리를 주기로 부르는 일(`store-sweeps.md`), 같은 호출 ID의 답 재생, 정책 표(역할·목적 분류의 허용 조합)의 값.
+처리기를 부르는 곳(`worker-tool-wiring.md`), 저장한 질문을 실행기로 보내는 일(`dispatch/brief-send.md`), 질문과 결과의 정리를 주기로 부르는 일(`store-sweeps.md`), 같은 호출 ID의 답 재생, 정책 표(역할·목적 분류의 허용 조합)의 값(진단은 `diagnosis-assign.ts`의 `diagnosisToolPolicy`).
 
 ## 뒤 조각이 지켜야 할 것
 
@@ -206,8 +206,7 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 
 ## 남는 한계
 
-- **본체는 아직 작업을 맡길 수 없다.** 이 포트를 받는 처리기를 도구 줄에 잇지 않았다(`dispatch/tool-calls.md`). 이으면 `start_worker`는 대기 부탁까지 적고, 질문을 실행기로 보내는 길은 뒤 조각에서 생긴다.
 - **예산은 이 길에서 보지 않는다.** 요청 예산(`listRuns`의 `reservedBudget`, `queue.ts`의 예산 판단)은 배정·시작 때 판단한다. 예산이 다한 요청(또는 남은 몫보다 큰 요구)의 `start_worker`도 대기로 접수되어 접수 직후 단계는 `waiting_assignment`다. 배정 박자는 시작 후보와 따로 대기 부탁을 배정하므로, 배정되면 시작이 예산으로 보류된 채 `queued`로 보인다(`dispatch/assign-loop.ts`). 거짓은 아니지만 본체는 그 작업이 언제 돌지 모른다.
 - **같은 호출 ID의 재호출:** 시작한 실행의 취소를 같은 호출로 다시 보내면 지시가 한 줄 더 적히고 그 기록 시각이 수명 박자의 첫 상태 조회를 늦춘다(`cancel.md` "세션 재호출").
 - **장부 조회의 소유자 대조는 SQL에도 있어** 어댑터의 대조가 실제로 갈리는 것은 손상된 장부에서뿐이다. 그 칸(남의 줄, UUID 꼴이 아닌 소유자, 꼴이 틀린 중복 키, 읽을 때마다 바뀌는 칸)은 대역으로만 시험했다.
-- **정책 포트의 값은 이 모듈이 정하지 않는다.** 역할·목적 분류의 허용 조합은 설계에 표가 없고, 조립이 넣는 정책이 처리기에 그대로 간다.
+- **정책 포트의 값은 이 모듈이 정하지 않는다.** 조립이 넣는 정책이 처리기에 그대로 간다.

@@ -11,10 +11,11 @@
 // 고정 프로그램)을 근거로 시험 값에서 그 안전 검사 다섯을 실제로 하지 않고 건너뛴다. 하나라도 다르거나, 부탁·실행·점유를 읽지 못하면 다섯은
 // 비우고 고르기는 evidence_missing으로 보류한다.
 import type { Role } from "../../contract/v1/index.ts";
-import { LEDGER_RUN_STATES, type Ledger, type LedgerRunState } from "../../ledger/index.ts";
+import type { Ledger } from "../../ledger/index.ts";
 import type { FactSource } from "../dispatch/assign-loop.ts";
 import type { PreAssignFact, PreAssignFacts, RunPlan } from "../dispatch/pick.ts";
 import type { Origin } from "../scheduler/queue.ts";
+import { END_UNCONFIRMED, isObject, priorRunFacts, type PriorRunLedger, UNKNOWN_FACTS } from "./prior-run.ts";
 
 // T1 역할. D-118의 고정 프로그램(모델 없음)을 돌릴 역할이다. 고정 계정의 방식이 구독 하나라(OLIVE_ACCOUNT_NAME, D-126) 구독을 받는 역할이어야
 // 한다(roles/policy.ts에서 진단·작성 둘). 진단은 작성 역할(code_author)이 아니라 자기 저장소 작성(D-25)·스스로 고치는 작성(D-34)의 거절과 더 멀다.
@@ -76,62 +77,11 @@ export function testAssignPolicy(): { readonly plans: readonly RunPlan[]; readon
   return { plans: Object.freeze([plan]), requestBudget: Object.freeze({ admin: limit, alert: limit }) };
 }
 
-// 지시를 낸 뒤 종료 영수증이 아직 적히지 않은 작업자 실행의 상태(ledger/states.ts). checking부터는 종료 확인 영수증이 적힌 뒤이고,
-// queued는 아직 시작하지 않았고, not_started·finalized는 끝났다.
-export const END_UNCONFIRMED: readonly LedgerRunState[] = Object.freeze(["preparing", "running", "stopping", "unknown_running"]);
+export { END_UNCONFIRMED };
 
-export type TestFactLedger = Pick<Ledger, "listRuns" | "slotHolds" | "readToolRequest">;
+export type TestFactLedger = PriorRunLedger & Pick<Ledger, "readToolRequest">;
 
-const UNKNOWN: PreAssignFacts = Object.freeze({});
 const FIXED_T1_CLEAR: PreAssignFacts = Object.freeze(Object.fromEntries(FIXED_T1_FACTS.map((fact) => [fact, false])));
-const KINDS: readonly unknown[] = ["worker", "session"];
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
-
-// 읽기 답의 값 목록. known이 불리언 true이고 값이 배열이며 원소가 모두 객체일 때만 낸다. 길이는 한 번 읽고 그 수만큼 칸을 본다:
-// 길이가 정수가 아닌 목록을 "줄 없음"으로 읽지 않는다. 빈 자리는 undefined라 객체 검사에 걸린다.
-function rowsOf(read: () => unknown): readonly Record<string, unknown>[] | null {
-  const answer: unknown = read();
-  if (!isObject(answer) || answer.known !== true) return null;
-  const value: unknown = answer.value;
-  if (!Array.isArray(value)) return null;
-  const length: unknown = value.length;
-  if (!Number.isSafeInteger(length)) return null;
-  const rows: Record<string, unknown>[] = [];
-  for (let i = 0; i < (length as number); i += 1) {
-    const row: unknown = value[i];
-    if (!isObject(row)) return null;
-    rows.push(row);
-  }
-  return rows;
-}
-
-// 앞 실행의 종료 미확인. 작업자 실행 가운데 종료가 확인되지 않은 것이 있거나 재시작 복원이 남긴 작업자 자리의 점유 관측이 있으면 true,
-// 둘 다 없음을 끝까지 읽었으면 false다. 읽기가 모름·던짐이거나 줄의 종류·상태·점유 칸이 장부의 값이 아니면 칸을 비운다(모름).
-// 세션 실행은 보지 않는다: 작업자 자리와 세션 자리는 따로다(B-07, scheduler/queue.ts의 종류별 자리).
-function priorRunFacts(ledger: TestFactLedger): PreAssignFacts {
-  try {
-    const runs = rowsOf(() => ledger.listRuns());
-    if (runs === null) return UNKNOWN;
-    const holds = rowsOf(() => ledger.slotHolds());
-    if (holds === null) return UNKNOWN;
-    let unconfirmed = false;
-    for (const run of runs) {
-      const kind: unknown = run.kind;
-      const state: unknown = run.state;
-      if (!KINDS.includes(kind) || !(LEDGER_RUN_STATES as readonly unknown[]).includes(state)) return UNKNOWN;
-      if (kind === "worker" && END_UNCONFIRMED.includes(state as LedgerRunState)) unconfirmed = true;
-    }
-    for (const hold of holds) {
-      const kind: unknown = hold.kind;
-      const holdsSlot: unknown = hold.holdsSlot;
-      if (!KINDS.includes(kind) || typeof holdsSlot !== "boolean") return UNKNOWN;
-      if (kind === "worker" && holdsSlot) unconfirmed = true;
-    }
-    return Object.freeze({ prior_run_end_unconfirmed: unconfirmed });
-  } catch {
-    return UNKNOWN;
-  }
-}
 
 // 부탁이 고정 T1 부탁인가. 고르기와 배정이 쓰는 대기 목록의 항목(소유자·역할·digest)과 장부에서 다시 읽은 부탁 줄(재시도 키·목적·원본 참조까지)을
 // 둘 다 대조한다: 항목에는 목적·원본 참조가 없고, 줄만 보면 고르기가 쓰는 항목의 값과 어긋나도 다섯을 채운다.
@@ -169,7 +119,7 @@ export function testFactSource(ledger: TestFactLedger): FactSource {
   return {
     facts: (request) => {
       const prior = priorRunFacts(ledger);
-      if (prior === UNKNOWN) return UNKNOWN;
+      if (prior === UNKNOWN_FACTS) return UNKNOWN_FACTS;
       if (!isFixedT1(ledger, request)) return prior;
       return Object.freeze({ ...prior, ...FIXED_T1_CLEAR });
     },
