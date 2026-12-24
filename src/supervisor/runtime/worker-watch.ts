@@ -40,8 +40,9 @@ export function createWorkerWatch(ports: WorkerWatchPorts): { tick(): void } {
         if (!since.known) return;
         const now = ports.now();
         if (now.state !== "ok") return;
-        // 감독이 다시 뜬 뒤 벽시계가 시작 시각보다 뒤로 가 있을 수 있다.
-        const held = since.value === null ? 0 : Math.max(0, Math.floor((now.at - since.value) / 1_000));
+        // 감독이 다시 뜬 뒤 벽시계가 시작 시각보다 뒤로 가 있을 수 있다. 쥔 자리의 나이를 모르는 것이고, 0은 빈 자리로 읽힌다.
+        if (since.value !== null && since.value > now.at) return;
+        const held = since.value === null ? 0 : Math.floor((now.at - since.value) / 1_000);
         ports.log("worker_watch", { target: ports.role, linked: attached.value === "matched" ? 1 : 0, held_s: held });
       } catch {
         // 연결 표나 시계를 읽지 못했다. 모름이다.

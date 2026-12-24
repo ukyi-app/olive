@@ -31,7 +31,9 @@ interface Options {
 }
 
 async function boot({ rows = [{ role: "diagnosis" }], path = installedLedger().path, wall = WALL, stopped = false }: Options = {}) {
-  const faults = { armed: false };
+  // skewNextMs: 자리의 시작 시각을 읽은 바로 다음 벽시계 읽기 한 번만 이만큼 앞선다.
+  const faults = { armed: false, skewNextMs: 0 };
+  let skew = 0;
   const w = world({
     settings: {
       registry: { environment: "home", targets: [...TARGETS] },
@@ -51,11 +53,20 @@ async function boot({ rows = [{ role: "diagnosis" }], path = installedLedger().p
   const plain = w.deps.openLedger;
   w.deps = {
     ...w.deps,
+    wallNow: () => {
+      const at = w.wall + skew;
+      skew = 0;
+      return at;
+    },
     openLedger: (file, options) => {
       const result = plain(file, options);
       if (!result.ok) return result;
       const read = result.ledger.peekWorkerSlotSince.bind(result.ledger);
-      result.ledger.peekWorkerSlotSince = () => (faults.armed ? { known: false, reason: "io" } : read());
+      result.ledger.peekWorkerSlotSince = () => {
+        skew = faults.skewNextMs;
+        faults.skewNextMs = 0;
+        return faults.armed ? { known: false, reason: "io" } : read();
+      };
       return result;
     },
   };
@@ -283,6 +294,17 @@ test("장부를 읽지 못한 1분은 줄이 없고 감독은 계속 돈다. 읽
   expect(await t.running.stop()).toBe(0);
 });
 
+test("상태 줄이 읽은 시각은 공유 시계의 하한을 올리지 않는다: 그 읽기만 한 시간 앞서도 다음 줄은 제 나이다", async () => {
+  const t = await boot({ path: ledgerWithRun().path, wall: WALL + 1_860_000 });
+  t.hello();
+  t.faults.skewNextMs = 3_600_000;
+  await t.restored();
+  expect(t.lines()).toEqual(["olive supervisor: worker_watch target=diagnosis linked=1 held_s=5460"]);
+  await t.pass(MINUTE + BEAT_MS);
+  expect(t.lines().slice(1)).toEqual([expect.stringMatching(/^olive supervisor: worker_watch target=diagnosis linked=1 held_s=19[12]\d$/)]);
+  expect(await t.running.stop()).toBe(0);
+});
+
 describe("모름과 시각", () => {
   // 하나씩 바꿔 볼 포트. 그대로 두면 붙어 있고 60초째 쥔 줄이다.
   function watch(over: Partial<WorkerWatchPorts> = {}) {
@@ -325,8 +347,13 @@ describe("모름과 시각", () => {
     }
   });
 
-  test("벽시계가 시작 시각보다 뒤로 가 있으면 나이는 음수가 아니라 0이다", () => {
-    const w = watch({ now: () => ({ state: "ok", at: WALL - 5_000 }) });
+  test("벽시계가 시작 시각보다 뒤로 가 있으면 줄을 내지 않는다: 0은 빈 자리로 읽힌다", () => {
+    const clock = { at: WALL - 1 };
+    const w = watch({ now: () => ({ state: "ok", at: clock.at }) });
+    w.tick();
+    expect(w.state.lines).toEqual([]);
+    clock.at = WALL;
+    w.state.mono += WORKER_WATCH_EVERY_MS;
     w.tick();
     expect(w.state.lines).toEqual(held(0));
   });

@@ -1,8 +1,7 @@
 // 작업자 자리의 시작 시각 읽기(peekWorkerSlotSince). 감독의 상태 줄이 이 값으로 자리의 나이를 센다.
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { RESTORE_KEY } from "../../src/ledger/ledger.ts";
-import { SLOT_FREE } from "../../src/ledger/states.ts";
 import { grant, id, must, NOW, open, ready, session, SESSION_EXECUTOR, startedWorker, tempPath, worker, WORKER_EXECUTOR } from "./helpers.ts";
 
 const HOUR = 3_600_000;
@@ -84,11 +83,16 @@ test("읽지 못하면 모름이고 장부의 건강과 접수 허가는 그대�
   expect([armed, ledger.health(), ledger.intakeOpen()]).toEqual([false, { writable: true }, true]);
 });
 
-test("자리를 쥔 상태의 조건은 유일 인덱스의 조건과 같다. 갈라지면 읽기가 끝난 실행까지 훑는다", () => {
-  const { path, ledger } = moving();
-  ledger.close();
-  const db = new Database(path, { readonly: true });
-  const { sql } = db.query("SELECT sql FROM sqlite_master WHERE name = 'runs_one_per_slot'").get() as { sql: string };
-  db.close();
-  expect(sql).toEndWith(`WHERE state NOT IN (${SLOT_FREE.map((state) => `'${state}'`).join(", ")})`);
+test("실행을 찾는 질의는 자리의 부분 인덱스를 탄다: 끝난 실행까지 훑지 않는다", () => {
+  let conn!: Database;
+  const ledger = open(tempPath(), { faults: { at() {}, onOpen: (db) => (conn = db) } });
+  const plain = conn.query.bind(conn);
+  const asked: string[] = [];
+  conn.query = ((sql: string) => {
+    asked.push(sql);
+    return plain(sql);
+  }) as Database["query"];
+  expect(ledger.peekWorkerSlotSince()).toEqual(since(null));
+  const plans = asked.filter((sql) => /\bFROM runs\b/.test(sql)).map((sql) => (plain(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail).join("\n"));
+  expect(plans).toEqual([expect.stringMatching(/^SEARCH \w+ USING (?:COVERING )?INDEX runs_one_per_slot /)]);
 });

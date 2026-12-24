@@ -65,7 +65,7 @@ SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { 
    - **기록:** 5단계를 받아들인 뒤 `worker_executors` 한 줄(`missing`: 붙지 않은 활성 작업자 이름, `policyMismatch`: 정책이 다른 활성 작업자 이름. 쉼표로 잇고 없으면 빈 글), 그 뒤에는 둘 가운데 하나가 바뀔 때만. 활성 작업자 줄이 없으면 남기지 않는다. 배정이 작업자 쪽 까닭으로 멈춘 항목은 `assign_held` 한 줄이다: 부탁은 `ref`·`reason`(`no_executor`)·`holds`(붙은 후보마다의 까닭과 수, 예: `policy_revision_mismatch=1`), 대기 실행은 `runId`·`reason`(`policy_mismatch`)·`executor`. 줄에 적힌 정책이 지금 기대와 달라 닫은 실행은 `runId`·`reason`(`policy_stale`)·`closed`. 맡기지 않을 실행기라 막힌 시작의 `sink` 줄은 같은 지시에 한 번만 적는다(재전송 박자마다 다시 걸린다). 같은 항목은 까닭이 바뀔 때만 다시 적는다. 부탁의 사실이 모자라면 고르기가 실행기를 보기 전에 `evidence_missing`으로 멈춰 이 줄이 없다.
    - **1분마다의 상태 한 줄(`worker_watch`, `worker-watch.ts`):** 등록표에 활성 진단 실행기가 있을 때 `target=diagnosis linked=1 held_s=0`을 5단계 뒤 처음 한 번과 그 뒤 60초마다 적는다. 바깥의 경보가 글자로 읽는 줄이라 꼴을 `boot-worker-watch.test.ts`가 고정한다.
      - `linked`는 새 부탁을 배정받을 수 있는 진단 실행기가 붙어 있는가(`attachedWorkersOf`가 `matched`)이고, `held_s`는 작업자 자리를 쥔 가장 오래된 것의 나이(초)다(`peekWorkerSlotSince`). 작업자 자리는 하나라 다른 역할의 실행이 쥔 시간도 센다.
-     - 정지 세대, 장부, 시계 가운데 하나라도 모르면 그 1분은 줄이 없다. 0이나 1로 채우지 않는다.
+     - 정지 세대, 장부, 시계 가운데 하나라도 모르거나, 벽시계가 자리의 시작 시각보다 뒤로 가 있어 나이를 모르면 그 1분은 줄이 없다. 0이나 1로 채우지 않는다.
      - 정지 중에도 적는다. 연결과 자리는 정지와 무관하게 아는 값이고, 정지 중에 조용할지는 정지 기록을 보는 바깥의 경보가 정한다. 여기서 끄면 풀린 직후의 줄 없음과 고장의 줄 없음을 가르지 못한다.
 
 ## 세션 입출력 받기·보내기
