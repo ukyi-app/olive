@@ -356,9 +356,38 @@ test("entrypoints: 결과 폴더 준비 진입점에서 닿는 코드에 듣는 
   expect(files.size).toBe(1);
 });
 
-// 환경을 읽는 곳은 여덟 진입점뿐이다(장부 초기화와 결과 폴더 준비는 감독과 같은 이름 하나씩만, 본체 init은 출구 프록시 이름 하나만 읽는다). 조립(src/executor/runtime.ts, src/supervisor/runtime/boot.ts)과 핵심(src/executor/, src/agent/,
+// 관측 중계는 클러스터를 읽는 토큰을 쥔 채 듣는 유일한 프로세스다. 듣는 곳은 relay.ts의 HTTP 서버 하나이고, API 서버로 나가는 곳은 upstream.ts 하나다.
+test("entrypoints: 관측 중계에서 닿는 코드가 듣는 곳은 relay.ts, 나가는 곳은 upstream.ts 하나씩이고 파일 쓰기와 프로세스 띄우기가 없다", async () => {
+  const files = await reachable("src/main/observation-relay.ts");
+  const having = (pattern: RegExp) => [...files].filter(([, source]) => pattern.test(source)).map(([file]) => relative(root, file));
+  expect(having(anyListening)).toEqual(["src/observation/relay.ts"]);
+  const relay = files.get(join(root, "src/observation/relay.ts"))!;
+  expect([...relay.matchAll(/\bcreateServer\(/g), ...relay.matchAll(/\.listen\(/g)]).toHaveLength(2);
+  expect(having(/\bfetch\(|\bBun\.connect\b|\bnode:(?:https|http2|tls|dgram)\b/)).toEqual(["src/observation/upstream.ts"]);
+  expect([...files.get(join(root, "src/observation/upstream.ts"))!.matchAll(/\bfetch\(/g)]).toHaveLength(1);
+  expect(having(/\bnode:(?:fs|child_process|worker_threads)\b|\bBun\.(?:spawn|spawnSync|\$)/)).toEqual([]);
+  // 중계는 감독·실행기·계약과 따로 선다. 닿기 시작하면 중계 파드가 그 역할의 코드까지 싣게 된다.
+  expect([...files.keys()].map((file) => relative(root, file)).filter((file) => !/^src\/(?:observation|secret-scan)\//.test(file))).toEqual(["src/main/observation-relay.ts"]);
+});
+
+test("entrypoints: 다른 진입점은 관측 중계의 코드에 닿지 않는다", async () => {
+  for (const entry of await Array.fromAsync(new Bun.Glob("src/main/*.ts").scan({ cwd: root }))) {
+    if (entry === "src/main/observation-relay.ts") continue;
+    const files = [...(await reachable(entry)).keys()].map((file) => relative(root, file));
+    expect([entry, files.filter((file) => file.startsWith("src/observation/"))]).toEqual([entry, []]);
+  }
+});
+
+test("entrypoints: observation-relay는 환경이 없으면 첫 이름을 한 줄 찍고 120으로 끝난다", () => {
+  const result = run("src/main/observation-relay.ts");
+  expect(result.exitCode).toBe(120);
+  expect(result.stdout.toString()).toBe("");
+  expect(result.stderr.toString()).toBe(`olive observation-relay ${pkg.version}: 환경 OLIVE_OBSERVATION_PORT이(가) 없다\n`);
+});
+
+// 환경을 읽는 곳은 아홉 진입점뿐이다(장부 초기화와 결과 폴더 준비는 감독과 같은 이름 하나씩만, 본체 init은 출구 프록시 이름 하나만 읽는다). 조립(src/executor/runtime.ts, src/supervisor/runtime/boot.ts)과 핵심(src/executor/, src/agent/,
 // src/supervisor/)은 값으로만 받는다.
-test("entrypoints: src/에서 환경을 읽는 파일은 src/main/body-init.ts·src/main/executor.ts·src/main/ledger-copy.ts·src/main/ledger-init.ts·src/main/result-dir-init.ts·src/main/role-agent.ts·src/main/session-executor.ts·src/main/supervisor.ts 여덟뿐이다", async () => {
+test("entrypoints: src/에서 환경을 읽는 파일은 src/main/body-init.ts·src/main/executor.ts·src/main/ledger-copy.ts·src/main/ledger-init.ts·src/main/observation-relay.ts·src/main/result-dir-init.ts·src/main/role-agent.ts·src/main/session-executor.ts·src/main/supervisor.ts 아홉뿐이다", async () => {
   const readsEnv = /\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/;
   // 대조군: 세 꼴을 모두 잡고, 주석 줄은 빼고 본다(아래 필터).
   expect(["process.env.PORT", "Bun.env.PORT", "import.meta.env.PORT"].every((sample) => readsEnv.test(sample))).toBe(true);
@@ -375,6 +404,7 @@ test("entrypoints: src/에서 환경을 읽는 파일은 src/main/body-init.ts·
     "src/main/executor.ts",
     "src/main/ledger-copy.ts",
     "src/main/ledger-init.ts",
+    "src/main/observation-relay.ts",
     "src/main/result-dir-init.ts",
     "src/main/role-agent.ts",
     "src/main/session-executor.ts",

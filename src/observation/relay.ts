@@ -1,0 +1,359 @@
+// 관측 중계: 진단 작업자의 조회 도구가 부르는 HTTP 서버. 클러스터를 읽는 토큰은 이 프로세스만 쥔다.
+// 한 요청의 차례는 요청 대조(request.ts) → 자리 기다림 → API 서버(upstream.ts) → 응답의 종류·대상 대조 → 가림(redact.ts) → 크기 상한 → 남은 비밀 확인이다.
+// 앞 단계가 떨어지면 뒤 단계는 돌지 않는다: 거절한 요청은 API 서버에 닿지 않고, 확인하지 못한 응답은 본문 없이 막힌다. 답의 꼴과 코드는 observation.md가 설명한다.
+import { randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
+import { residue } from "../secret-scan/scan.ts";
+import { redact, type Redaction } from "./redact.ts";
+import { PAGE_ITEMS, parseRequest, type Place, type Query, type ReadRequest, type Refusal, type Target, upstreamPath } from "./request.ts";
+import { apiVersionOf } from "./resources.ts";
+import { createUpstream, type UpstreamFailure } from "./upstream.ts";
+
+export const READY_PATH = "/readyz";
+export const PAGE_MAX_BYTES = 256 * 1024;
+export const MAX_PAGES = 5;
+const UPSTREAM_WAIT_MS = 5_000;
+const TOTAL_WAIT_MS = 7_000;
+// API 서버의 continue 값은 etcd 정리 주기(기본 5분)가 지나면 쓸 수 없다.
+const CURSOR_TTL_MS = 5 * 60_000;
+const MAX_CURSORS = 256;
+
+export type Failure =
+  | { readonly code: "forbidden"; readonly reason: Refusal }
+  // 앞 요청이 자리를 쥐고 있어 기한 안에 보내지 못했다. API 서버에는 묻지 않았다.
+  | { readonly code: "busy" }
+  | { readonly code: "too_large"; readonly reason: "object_bytes" }
+  | { readonly code: "blocked"; readonly reason: "unexpected_kind" | "unexpected_object" | "redaction_failed" | "secret_remains" }
+  | UpstreamFailure;
+
+const STATUS: Readonly<Record<Failure["code"], number>> = {
+  forbidden: 403,
+  not_found: 404,
+  cursor_expired: 410,
+  too_large: 413,
+  upstream_rejected: 422,
+  blocked: 500,
+  upstream_failed: 502,
+  upstream_forbidden: 502,
+  busy: 503,
+  relay_not_ready: 503,
+  upstream_timeout: 504,
+};
+
+// 잘린 까닭. page_bytes는 limit을 shown으로 줄여 같은 쪽을 다시 물으면 온전히 받고, page_count는 조건을 좁혀야 한다.
+export type Truncation = { readonly reason: "page_bytes" | "page_items" | "page_count"; readonly shown: number; readonly received: number };
+
+export interface Success {
+  readonly ok: true;
+  readonly source: { readonly kind: "kubernetes"; readonly apiVersion: string; readonly resource: string; readonly namespace: string | null; readonly name: string | null };
+  readonly observedAt: string;
+  // 이 답 뒤에 남은 것이 없고 잘리지도 않았다. false면 못 본 것이 있다.
+  readonly complete: boolean;
+  readonly truncated: Truncation | null;
+  readonly continue: string | null;
+  readonly masked: { readonly fields: number; readonly findings: Redaction["findings"] };
+  readonly object: unknown;
+}
+
+export interface AuditLine {
+  readonly event: "observation";
+  readonly at: string;
+  readonly verb: "get" | "list" | null;
+  readonly resource: string | null;
+  readonly namespace: string | null;
+  readonly status: number;
+  readonly code: Failure["code"] | "ok" | "client_closed";
+  readonly reason: string | null;
+  readonly bytes: number;
+  readonly ms: number;
+}
+
+export interface RelaySettings {
+  readonly port: number;
+  // 받아들이는 Host 머리 하나("주소:포트"). 다른 이름으로 온 요청은 거절한다.
+  readonly authority: string;
+  readonly apiUrl: string;
+  readonly tokenFile: string;
+  readonly caFile: string;
+}
+
+export interface RelayDeps {
+  readonly readText: (path: string) => Promise<string>;
+  readonly audit: (line: AuditLine) => void;
+  readonly now?: () => number;
+  readonly upstreamWaitMs?: number;
+  readonly totalWaitMs?: number;
+}
+
+export interface Relay {
+  readonly port: number;
+  close(): Promise<void>;
+}
+
+interface Cursor {
+  readonly key: string;
+  readonly query: Query;
+  readonly continueToken: string;
+  // 이 커서로 읽을 쪽의 번호.
+  readonly page: number;
+  readonly expiresAt: number;
+}
+
+type Json = Record<string, unknown>;
+const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
+const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+const keyOf = ({ resource, namespace }: Target) => `${apiVersionOf(resource)}/${resource.resource}/${namespace ?? ""}`;
+
+export async function startRelay(settings: RelaySettings, deps: RelayDeps): Promise<Relay> {
+  const now = deps.now ?? Date.now;
+  const upstreamWaitMs = deps.upstreamWaitMs ?? UPSTREAM_WAIT_MS;
+  const totalWaitMs = deps.totalWaitMs ?? TOTAL_WAIT_MS;
+  const upstream = createUpstream({ ...settings, readText: deps.readText });
+  const slot = createSlot();
+  // 커서는 API 서버의 continue 값을 밖에 내지 않으려고 메모리에 둔다. 중계가 다시 뜨면 사라지고, 부른 쪽은 cursor_expired를 받아 첫 쪽부터 다시 묻는다.
+  const cursors = new Map<string, Cursor>();
+
+  const issueCursor = (cursor: Cursor): string => {
+    for (const [id, { expiresAt }] of cursors) if (expiresAt <= now() || cursors.size >= MAX_CURSORS) cursors.delete(id);
+    const id = randomUUID();
+    cursors.set(id, cursor);
+    return id;
+  };
+
+  const read = async (request: ReadRequest, signal: AbortSignal): Promise<Success | Failure> => {
+    const { target } = request;
+    const cursor = request.cursor === null ? null : cursors.get(request.cursor);
+    if (cursor !== null && (cursor === undefined || cursor.key !== keyOf(target) || cursor.expiresAt <= now())) return { code: "cursor_expired" };
+    const query = cursor?.query ?? request.query;
+    const deadline = performance.now() + totalWaitMs;
+    const release = await slot(totalWaitMs, signal);
+    if (release === null) return { code: "busy" };
+    let answer: Awaited<ReturnType<typeof upstream.get>>;
+    try {
+      const wait = AbortSignal.timeout(Math.max(1, Math.min(upstreamWaitMs, Math.ceil(deadline - performance.now()))));
+      answer = await upstream.get(upstreamPath(target, query, { limit: request.limit, continueToken: cursor?.continueToken ?? null }), AbortSignal.any([wait, signal]));
+    } finally {
+      release();
+    }
+    if (!answer.ok) return answer.failure;
+    const mismatch = shapeProblem(target, answer.body);
+    if (mismatch !== null) return { code: "blocked", reason: mismatch };
+    const page = cursor?.page ?? 1;
+    const built = target.name === null ? buildList(answer.body as Json, target, request.limit, page) : buildObject(answer.body, target);
+    if ("code" in built) return built;
+    const { continueToken, ...parts } = built;
+    const next = continueToken === null ? null : issueCursor({ key: keyOf(target), query, continueToken, page: page + 1, expiresAt: now() + CURSOR_TTL_MS });
+    return {
+      ok: true,
+      source: { kind: "kubernetes", apiVersion: apiVersionOf(target.resource), resource: target.resource.resource, namespace: target.namespace, name: target.name },
+      observedAt: new Date(now()).toISOString(),
+      complete: next === null && parts.truncated === null,
+      truncated: parts.truncated,
+      continue: next,
+      masked: parts.masked,
+      object: parts.object,
+    };
+  };
+
+  const answerRequest = async (req: IncomingMessage, reply: (status: number, body: string) => boolean, signal: AbortSignal): Promise<void> => {
+    const started = performance.now();
+    const parsed = parseRequest({ method: req.method ?? "", target: req.url ?? "", rawHeaders: req.rawHeaders }, settings.authority);
+    let place: Place;
+    let verb: AuditLine["verb"] = null;
+    let result: Success | Failure;
+    if (parsed.ok) {
+      const { target } = parsed.request;
+      place = { resource: target.resource.resource, namespace: target.namespace };
+      verb = target.name === null ? "list" : "get";
+      try {
+        result = await read(parsed.request, signal);
+      } catch {
+        // 뜻밖의 예외도 본문 없이 막는다. 예외 글에는 객체의 값이 들 수 있어 남기지 않는다.
+        result = { code: "blocked", reason: "redaction_failed" };
+      }
+    } else {
+      place = parsed.place;
+      result = { code: "forbidden", reason: parsed.reason };
+    }
+    let body = "";
+    if ("ok" in result) {
+      body = JSON.stringify(result);
+      // 칸마다의 가림이 빠뜨린 것을 다른 길로 한 번 더 본다. 남았으면 어느 칸인지 알 수 없으므로 통째로 막는다.
+      if (residue(body).length > 0) result = { code: "blocked", reason: "secret_remains" };
+    }
+    const failure = "ok" in result ? null : result;
+    if (failure !== null) body = JSON.stringify({ ok: false, error: failure });
+    const status = failure === null ? 200 : STATUS[failure.code];
+    const sent = reply(status, body);
+    deps.audit({
+      event: "observation",
+      at: new Date(now()).toISOString(),
+      verb,
+      ...place,
+      status,
+      code: sent ? (failure?.code ?? "ok") : "client_closed",
+      reason: failure !== null && "reason" in failure ? failure.reason : null,
+      bytes: sent ? Buffer.byteLength(body) : 0,
+      ms: Math.round(performance.now() - started),
+    });
+  };
+
+  const server = createServer({ maxHeaderSize: 16 * 1024 }, (req: IncomingMessage, res: ServerResponse) => {
+    // kubelet은 파드 주소를 Host로 부른다. 이 답에는 준비 여부뿐이라 Host를 보지 않는다.
+    if (req.method === "GET" && req.url === READY_PATH) {
+      void upstream.ready().then((ready) => res.writeHead(ready ? 200 : 503, { "content-type": "text/plain" }).end(ready ? "ok" : "not ready"));
+      return;
+    }
+    const gone = new AbortController();
+    res.on("close", () => gone.abort());
+    void answerRequest(
+      req,
+      (status, body) => {
+        if (gone.signal.aborted) return false;
+        res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(body);
+        return true;
+      },
+      gone.signal,
+    );
+  });
+  // 업그레이드와 CONNECT는 요청 처리기로 오지 않는다. 처리기가 없으면 연결만 끊겨 거절과 장애를 가를 수 없다.
+  const refuseSocket = (req: IncomingMessage, socket: Duplex) => {
+    socket.on("error", () => {});
+    void answerRequest(
+      req,
+      (status, body) => {
+        socket.end(`HTTP/1.1 ${status} Forbidden\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
+        return true;
+      },
+      AbortSignal.abort(),
+    );
+  };
+  server.on("upgrade", refuseSocket);
+  server.on("connect", refuseSocket);
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(settings.port, "0.0.0.0", () => resolve());
+  });
+  return {
+    port: (server.address() as AddressInfo).port,
+    close: () =>
+      new Promise((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  };
+}
+
+// 물은 것과 다른 종류나 대상이 오면 가림 규칙이 맞는지 알 수 없다(Table은 칸 이름이 없어 자리로 가릴 수 없다).
+function shapeProblem({ resource, namespace, name }: Target, body: unknown): "unexpected_kind" | "unexpected_object" | null {
+  if (!isObject(body) || body.apiVersion !== apiVersionOf(resource)) return "unexpected_kind";
+  const belongs = (item: unknown, wanted: string | null): boolean => {
+    if (!isObject(item) || !isObject(item.metadata) || typeof item.metadata.name !== "string") return false;
+    if (wanted !== null && item.metadata.name !== wanted) return false;
+    return !resource.namespaced || (typeof item.metadata.namespace === "string" && (namespace === null || item.metadata.namespace === namespace));
+  };
+  if (name !== null) return body.kind !== resource.kind ? "unexpected_kind" : belongs(body, name) ? null : "unexpected_object";
+  if (body.kind !== `${resource.kind}List` || !Array.isArray(body.items)) return "unexpected_kind";
+  for (const item of body.items) {
+    if (!belongs(item, null)) return "unexpected_object";
+    // 내장 리소스의 목록은 항목에 kind를 적지 않는다.
+    if (item.kind !== undefined && item.kind !== resource.kind) return "unexpected_kind";
+  }
+  return null;
+}
+
+interface Built {
+  readonly object: unknown;
+  readonly truncated: Truncation | null;
+  readonly continueToken: string | null;
+  readonly masked: Success["masked"];
+}
+
+function buildObject(body: unknown, { resource }: Target): Built | Failure {
+  const { value, fields, findings } = redact(body, resource.kind);
+  if (bytesOf(value) > PAGE_MAX_BYTES) return { code: "too_large", reason: "object_bytes" };
+  return { object: value, truncated: null, continueToken: null, masked: { fields, findings } };
+}
+
+function buildList(body: Json, { resource }: Target, limit: number, page: number): Built | Failure {
+  const received = body.items as readonly unknown[];
+  const metadata = isObject(body.metadata) ? body.metadata : {};
+  const items: unknown[] = [];
+  const findings: Record<string, number> = {};
+  let fields = 0;
+  let size = 0;
+  let cut: Truncation["reason"] | null = null;
+  for (const item of received) {
+    // resourceVersion=0처럼 API 서버가 limit을 지키지 않는 조회가 있다.
+    if (items.length === limit) {
+      cut = "page_items";
+      break;
+    }
+    const redacted = redact(item, resource.kind);
+    size += bytesOf(redacted.value) + 1;
+    if (size > PAGE_MAX_BYTES) {
+      cut = "page_bytes";
+      break;
+    }
+    items.push(redacted.value);
+    fields += redacted.fields;
+    for (const [kind, count] of Object.entries(redacted.findings)) findings[kind] = (findings[kind] ?? 0) + count;
+  }
+  // 첫 객체부터 상한을 넘으면 빈 목록이 된다. "없다"로 읽히지 않게 실패로 답한다.
+  if (cut === "page_bytes" && items.length === 0) return { code: "too_large", reason: "object_bytes" };
+  const continueToken = typeof metadata.continue === "string" && metadata.continue !== "" ? metadata.continue : null;
+  if (cut === null && continueToken !== null && page >= MAX_PAGES) cut = "page_count";
+  const { resourceVersion, remainingItemCount } = metadata;
+  return {
+    object: {
+      apiVersion: body.apiVersion,
+      kind: body.kind,
+      metadata: { ...(typeof resourceVersion === "string" && /^[0-9]{1,20}$/.test(resourceVersion) ? { resourceVersion } : {}), ...(typeof remainingItemCount === "number" ? { remainingItemCount } : {}) },
+      items,
+    },
+    truncated: cut === null ? null : { reason: cut, shown: items.length, received: received.length },
+    // API 서버의 커서는 받은 쪽의 끝을 가리킨다. 잘라 낸 쪽에서 이어 읽으면 못 본 객체를 건너뛴다.
+    continueToken: cut === null ? continueToken : null,
+    masked: { fields, findings },
+  };
+}
+
+type Slot = (waitMs: number, signal: AbortSignal) => Promise<(() => void) | null>;
+
+// API 서버에는 한 번에 하나만 묻는다. 기다리던 요청은 온 차례로 자리를 받고, 기한이 지나거나 부른 쪽이 끊으면 줄에서 빠진다.
+function createSlot(): Slot {
+  let held = false;
+  const waiting = new Set<() => void>();
+  const release = () => {
+    held = false;
+    const next = waiting.values().next().value;
+    next?.();
+  };
+  return (waitMs, signal) =>
+    new Promise((resolve) => {
+      const take = () => {
+        leave();
+        held = true;
+        resolve(release);
+      };
+      const give = () => {
+        leave();
+        resolve(null);
+      };
+      const timer = setTimeout(give, waitMs);
+      const leave = () => {
+        clearTimeout(timer);
+        waiting.delete(take);
+        signal.removeEventListener("abort", give);
+      };
+      if (signal.aborted) give();
+      else if (!held) take();
+      else {
+        waiting.add(take);
+        signal.addEventListener("abort", give);
+      }
+    });
+}
