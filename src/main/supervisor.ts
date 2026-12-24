@@ -29,10 +29,11 @@ import { FRONT_DOOR_PEER } from "../supervisor/frontdoor/link.ts";
 import { TEST_FRONT_DOOR_ENVIRONMENT, testFrontDoorPorts, testOriginOf } from "../supervisor/frontdoor/test-double.ts";
 import { frontDoorPairProblem, ledgerCopyPairProblem } from "../supervisor/transport/tls-server.ts";
 import { accountFromEnv, accountRevisionFromEnv, assignmentFrom, type ProfileUse, profileRevisionsFromEnv } from "../supervisor/runtime/assign-policy.ts";
-import { DIAGNOSIS_ENV, diagnosisFromEnv, withDiagnosis } from "../supervisor/runtime/diagnosis-assign.ts";
+import { DIAGNOSIS_ENV, DIAGNOSIS_ROLE, diagnosisFromEnv, withDiagnosis } from "../supervisor/runtime/diagnosis-assign.ts";
 import { testAssignPolicy } from "../supervisor/runtime/test-assign.ts";
 import { RENEW_MARGIN_MS } from "../supervisor/scheduler/lifecycle.ts";
 import { createFileResultBackend } from "../supervisor/scheduler/result-store-file.ts";
+import { ROLE_POLICIES } from "../supervisor/roles/policy.ts";
 import { RegistryState, type RegistryTarget } from "../supervisor/transport/registry.ts";
 import { startConnectionServer } from "../supervisor/transport/server.ts";
 import { CREDENTIAL_MAX_BYTES } from "../transport/framing.ts";
@@ -224,6 +225,8 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
   const diagnosis = diagnosisFromEnv(env, profileRevisions.value);
   if (!diagnosis.ok) return diagnosis;
   if (diagnosis.value !== null && testJobs === "on") return invalid("OLIVE_TEST_JOBS");
+  // 진단은 고정 대상 하나로만 배정된다. 그 대상이 진단 역할과 함께 대상 표에 없으면 부탁을 받아 두고 끝내 배정하지 못한다.
+  if (diagnosis.value !== null && !targets.some((t) => t.target === ROLE_POLICIES[DIAGNOSIS_ROLE].target && t.roles.includes(DIAGNOSIS_ROLE))) return invalid("OLIVE_TARGETS");
   // 시험 배정 값(O-D)은 시험 작업 넣기와 같은 시험 값에서만 쓴다. 운영 값에서는 null이고 실행 계획 없음·요청 한도 0·사실 모름이다.
   const testAssign = testJobs === "on" ? testAssignPolicy() : null;
   const assignment = assignmentFrom(targets, profileRevisions.value, policyRevision);

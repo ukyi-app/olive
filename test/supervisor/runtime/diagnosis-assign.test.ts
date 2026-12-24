@@ -1,6 +1,6 @@
 // 진단 배정(src/supervisor/runtime/diagnosis-assign.ts): 환경 값의 꼴과 서로의 관계, 진입점 설정, 허용 표, 배정 전 사실 공급자.
 // 기대값은 계획의 숫자(5분, 200,000토큰, 출력 12,000토큰, 조회 60회, 요청 한도 200,000)와 배정 기한의 여유 1분에서 정한다.
-// 실제 조립에서 부탁이 배정까지 가는 것은 boot-worker-tools.test.ts가 본다.
+// 실제 조립에서 부탁이 배정까지 가는 것은 test/e2e/diagnosis-roundtrip.test.ts가 본다.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { ROLES } from "../../../src/contract/v1/index.ts";
@@ -101,6 +101,9 @@ describe("환경 값", () => {
   test("시험 작업(고정 T1 부탁)과 함께 켜지 않는다: 같은 역할의 실행 계획이 둘이 된다", () => {
     expect(parse({ ...PLAN, OLIVE_TEST_JOBS: "on" })).toEqual({ ok: false, name: "OLIVE_TEST_JOBS", problem: "invalid" });
     expect(parse({ ...PLAN, OLIVE_TEST_JOBS: "off" }).ok).toBe(true);
+    // 진단의 고정 배정 대상이 대상 표에 없으면 부탁을 받고도 배정할 실행기가 없다.
+    for (const targets of [[{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] }], [{ target: "diagnosis", namespace: "olive-diagnosis", roles: [] }]])
+      expect(parse({ ...PLAN, OLIVE_TARGETS: JSON.stringify(targets) })).toEqual({ ok: false, name: "OLIVE_TARGETS", problem: "invalid" });
   });
 
   test("snapshot digest는 고정 표지의 SHA-256이다(진단 프로그램은 snapshot을 받지 않는다)", () => {
