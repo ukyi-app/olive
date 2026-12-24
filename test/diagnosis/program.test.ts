@@ -299,10 +299,10 @@ test("중계가 멈췄으면 모델이 문제없다고 써도 못 봤다가 요�
 
 test("로그 쪽만 못 봤으면 본 것은 그대로 두고 로그를 못 봤다고 적는다", async () => {
   const s = await stage([{ ask: [PODS, LOGS, LOGS] }, { say: MEMO }]);
-  // 로그 길이 없는 중계는 403으로 거절한다.
+  // 로그와 지표의 주소를 주지 않은 중계는 그 길만 닫는다.
   const result = accepted(await s.run());
   expect(result.summary).toBe("web-0이 메모리 상한에 닿아 되풀이해 죽는다.");
-  expect(texts(result, "risk").filter((text) => text.startsWith("못 본 것: 로그"))).toEqual(["못 본 것: 로그: 하나도 보지 못했다. 조회 2번이 모두 실패했다(중계가 허용하지 않는 조회 2번)."]);
+  expect(texts(result, "risk").filter((text) => text.startsWith("못 본 것: 로그"))).toEqual(["못 본 것: 로그: 하나도 보지 못했다. 조회 2번이 모두 실패했다(중계에 로그와 지표의 주소가 없음 2번)."]);
 });
 
 test("자료 속 지시문은 자료 표시를 벗어나지 못하고, 모델이 옮겨 쓴 비밀과 자격은 결과에 없다", async () => {
