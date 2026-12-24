@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { root } from "../files.ts";
 import { makePki } from "../transport/certs.ts";
-import { json, send, startFakeApi } from "./fake-api.ts";
+import { isStranger, json, send, startFakeApi } from "./fake-api.ts";
 import { lines as logLines, startFakeVmauth } from "./fake-vmauth.ts";
 import * as plants from "../secret-scan/plants.ts";
 
@@ -37,7 +37,8 @@ test("observation-relay 진입점: 파일의 토큰으로 읽고, 기록은 stdo
   writeFileSync(join(dir, "token"), `${token}\n`);
   writeFileSync(join(dir, "ca.crt"), api.ca);
   const port = freePort();
-  const authority = `127.0.0.1:${port}`;
+  // 주소로 두면 이 포트를 두드리는 다른 프로그램의 요청과 Host가 같아져 기록을 가를 수 없다.
+  const authority = `relay.test:${port}`;
   const env = {
     PATH: process.env.PATH ?? "",
     OLIVE_OBSERVATION_PORT: String(port),
@@ -63,7 +64,7 @@ test("observation-relay 진입점: 파일의 토큰으로 읽고, 기록은 stdo
     child.kill("SIGTERM");
     expect(await child.exited).toBe(0);
     const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
-    const lines = stdout.trim().split("\n").map((line) => JSON.parse(line));
+    const lines = stdout.trim().split("\n").map((line) => JSON.parse(line)).filter((line) => !isStranger(line));
     expect(lines.map(({ event, resource, status, code }) => [event, resource, status, code])).toEqual([
       ["observation", "pods", 200, "ok"],
       ["observation", "nodes", 502, "upstream_failed"],

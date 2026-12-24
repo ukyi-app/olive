@@ -21,6 +21,8 @@ export function startFakeVmauth(): FakeVmauth {
     idleTimeout: 30,
     fetch(request) {
       const url = new URL(request.url);
+      // 중계가 묻는 경로에 "/"는 없다. 새 포트를 찾아 `GET /`를 보내는 프로그램의 요청이라 세지 않는다(fake-api.ts의 isStranger).
+      if (url.pathname === "/") return new Response(null, { status: 404 });
       const seen = { method: request.method, path: url.pathname, query: Object.fromEntries(url.searchParams), headers: request.headers, signal: request.signal };
       requests.push(seen);
       return fake.answer(seen);
