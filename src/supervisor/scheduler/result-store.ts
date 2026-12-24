@@ -48,6 +48,10 @@ export interface StoredEntry {
   readonly storedAt: number;
 }
 
+// 작업자 결과를 내주는 기한. 보관한 때(머리의 storedAt)부터 세고 정각부터 닫힌다. 읽기와 정리가 이 값을 함께 써야 정리 전에도 읽히지
+// 않고, 읽을 수 있는 결과를 정리가 지우지 않는다. 결과를 부탁한 입력이 먼저 끝나면 그때 닫힌다(runtime/tools-adapter.ts).
+export const RESULT_TTL_MS = 6 * 60 * 60 * 1_000;
+
 // 지금 이 결과를 내줘도 되는가(만료, 잊기, 정리 대기). 규칙과 그 시계(D-22·O18)는 부르는 쪽이 정한다. 이 모듈은 답만 따른다.
 export interface ReadGate {
   readable(entry: StoredEntry): Answer<boolean>;
