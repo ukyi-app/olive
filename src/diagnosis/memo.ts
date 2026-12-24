@@ -1,6 +1,7 @@
 // 메모를 계약 v1의 결과로 만든다. 모델의 글에서 이름표 줄을 읽고, 모델이 쓰든 안 쓰든 드러나야 하는 것(본 곳, 못 본 것, 멈춘 까닭, 한계)은
 // 연결기의 조회 기록에서 코드가 적는다. 모델의 글이 없어도 결과가 나온다.
 import { canonicalJson, limits as contract, type Result } from "../contract/v1/index.ts";
+import { isKoreanProse } from "../secret-scan/headers.ts";
 import { residue, scanText } from "../secret-scan/scan.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { meaningOf } from "./relay-routes.ts";
@@ -20,10 +21,13 @@ const LINE = new RegExp(`^(${Object.values(MEMO_LABELS).join("|")})\\s*[::]\\s*(
 const sectionOf = (label: string) => (Object.keys(MEMO_LABELS) as Section[]).find((key) => MEMO_LABELS[key] === label)!;
 
 // 이름표 줄이 하나도 없으면 null. 이름표 없는 줄은 앞 항목에 잇는다. 첫 이름표 앞의 글은 버리지 않고 요약 앞에 둔다.
-export function parseMemo(text: string): Memo | null {
+// clean은 앞줄에 설명 줄을 잇기 전에 앞줄을 가린다. 쿠키의 값은 줄 끝까지라, 이은 뒤에만 가리면 다음 줄의 결론까지 지워진다. 설명이 아닌 줄은 값의 뒷부분일 수 있어(password="앞⏎뒤") 가리지 않고 잇는다.
+export function parseMemo(text: string, clean: (line: string) => string = (line) => line): Memo | null {
   const memo: Memo = { summary: [], observed: [], guess: [], unseen: [], next: [] };
   const lead: string[] = [];
   let section: Section | null = null;
+  // 마지막 항목에서 아직 가리지 않은 뒷부분의 자리. 줄마다 항목 전체를 다시 가리면 긴 항목에서 제곱으로 느려진다.
+  let open = 0;
   for (const raw of text.split("\n")) {
     // 모델이 붙이곤 하는 목록 표시, 제목 표시, 굵은 글씨를 벗긴다.
     const bullet = /^\s*(?:[-*•]|\d+[.)])\s+/.test(raw);
@@ -32,10 +36,20 @@ export function parseMemo(text: string): Memo | null {
     const labelled = LINE.exec(line);
     if (labelled !== null) {
       section = sectionOf(labelled[1]!);
+      open = 0;
       if (labelled[2] !== "") memo[section].push(labelled[2]!);
     } else if (section === null) lead.push(line);
-    else if (bullet || memo[section].length === 0) memo[section].push(line);
-    else memo[section].push(`${memo[section].pop()!} ${line}`);
+    else if (bullet || memo[section].length === 0) {
+      open = 0;
+      memo[section].push(line);
+    } else {
+      let before = memo[section].pop()!;
+      if (isKoreanProse(line) && !/["'`]/.test(line)) {
+        before = before.slice(0, open) + clean(before.slice(open));
+        open = before.length + 1;
+      }
+      memo[section].push(`${before} ${line}`);
+    }
   }
   if (section === null) return null;
   memo.summary.unshift(...lead);
@@ -168,7 +182,7 @@ export function buildResult(input: MemoInput): Result {
     const scanned = scanText(line);
     return scanned.verdict === "blocked" ? WITHHELD : scanned.text;
   };
-  const memo = parseMemo(input.text);
+  const memo = parseMemo(input.text, clean);
   const loose = memo === null ? clean(input.text) : "";
   const written = memo !== null || loose !== "";
   const reasons = ending(input, written);

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { redact, RedactionError } from "../../src/observation/redact.ts";
+import { fastest } from "../fastest.ts";
 import * as plants from "../secret-scan/plants.ts";
 
 const { plain } = plants;
@@ -153,6 +154,11 @@ test("redact: DB 초기화 SQL과 접속 값을 가리고 접속 대상은 남�
   );
   expect(out.includes("plainfake")).toBe(false);
   for (const kept of ["old-rw", '"max_connections":"100"', "Cluster in healthy state", '"readyInstances":1']) expect([kept, out.includes(kept)]).toEqual([kept, true]);
+});
+
+test("redact: 쿠버네티스 객체의 쿠키 설정 묶음과 toleration의 key·value는 이름이 닮아도 남긴다", () => {
+  const spec = { services: [{ sticky: { cookie: { name: "lvl1", secure: true, httpOnly: true } } }], tolerations: [{ key: "auth-node", value: "yes" }], authorization: { mode: "Webhook" } };
+  expect(redact({ spec }, "IngressRoute").value).toEqual({ spec });
 });
 
 test("redact: 이벤트 메시지, 처음 보는 칸, JSON 키의 비밀 꼴을 가리고 나머지 글은 남긴다", () => {
@@ -315,9 +321,7 @@ test("redact: 같은 표시가 되는 키와 되풀이하는 값이 많아도 �
     ...["\\", '"', 'command "', "command '", 'exec: "', "Invalid value: ", "Invalid value: x\\", "--set ", "--set a", "http://a", '"https://a?', "The order in patch list:", "Exec lifecycle hook (", "map: map[", "expected a, got "].map((unit) => [unit, { message: unit.repeat(Math.ceil(400_000 / unit.length)) }] as const),
   ];
   for (const [label, input] of inputs) {
-    const started = performance.now();
-    redact(input, "Pod");
-    expect(performance.now() - started, label).toBeLessThan(1_000);
+    expect(fastest(1_000, () => redact(input, "Pod")), label).toBeLessThan(1_000);
   }
 }, 60_000);
 

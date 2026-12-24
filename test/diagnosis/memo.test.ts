@@ -84,6 +84,18 @@ test("비밀: 가릴 수 있으면 가려 쓰고, 이어 붙여야 드러나는 
   expect([JSON.stringify(target).includes(plants.GITHUB_TOKEN), target.summary]).toEqual([false, "끝"]);
 });
 
+test("비밀: 쿠키를 가려도 다음 줄의 결론은 남고, 줄을 넘는 값은 이어서 가린다", () => {
+  const cases: readonly (readonly [string, string])[] = [
+    ["로그인 요청에 Cookie: sid=hunterplain 이 실려 온다.\n결론은 Path 설정이 틀렸다는 것이다.\n재시작은 상관없다.", "로그인 요청에 Cookie: [masked:assignment] 결론은 Path 설정이 틀렸다는 것이다. 재시작은 상관없다."],
+    ["Cookie: a=b;\nc=hunterplain\n결론은 Path다.", "Cookie: [masked:assignment] 결론은 Path다."],
+    ['password="hunter\nplain" 결론은 Path다.', 'password="[masked:assignment]" 결론은 Path다.'],
+    ['password="hunter\n비밀 plain" 결론은 Path다.', 'password="[masked:assignment]" 결론은 Path다.'],
+  ];
+  for (const [text, summary] of cases) expect([text, build({ text: `요약: ${text}` }).summary]).toEqual([text, summary]);
+  // 이은 항목끼리도 같다.
+  expect(build({ text: "요약: Cookie: sid=hunterplain\n- 원인은 Path다." }).summary).toBe("Cookie: [masked:assignment] 원인은 Path다.");
+});
+
 test("파드 이름, 이미지 지문, UID는 비밀로 보지 않는다", () => {
   const line = `관찰: web-7c9d8f6b5d-x2x4z의 이미지는 sha256:${"ab12".repeat(16)}이고 UID는 0f8fad5b-d9cb-469f-a165-70867728950e다.`;
   expect(texts({ text: `요약: 끝\n${line}` })).toContain(line);

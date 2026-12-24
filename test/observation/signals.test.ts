@@ -413,6 +413,24 @@ test("signals: 색 코드가 끼어도, 본문이 JSON이어도, 값에 따옴�
   expect(body.untrusted.items.map(({ fields }) => fields!._msg!)).toEqual([plain, quoted, '"just \\u0066ine"', '{"trace":"12345678901234567890","env":[{"name":"DB_PASSWORD","value":"[masked]"}],"msg":"fine"}', "ERROR dial db:5432"]);
 });
 
+test("signals: 쿠키와 인증 머리글은 칸으로 와도, 본문의 JSON이나 줄 글로 와도 값이 나오지 않고, 되풀이된 자리도 지운다", async () => {
+  const secret = plants.plain("cookie");
+  const rows: readonly (readonly [Record<string, string>, Record<string, string>])[] = [
+    ...["cookie", "http.request.header.cookie", "request_Cookie", "downstream_Set-Cookie", "session_id", "JSESSIONID", "connect.sid", "cookies.sid"].map((name) => [{ [name]: `a=${secret}; theme=dark`, _msg: `retry with ${secret}` }, { [name]: "[masked]", _msg: "retry with [masked]" }] as const),
+    ...["authorization", "http.request.header.authorization", "request_Proxy-Authorization"].map((name) => [{ [name]: `Token ${secret}`, _msg: `bad key ${secret}` }, { [name]: "[masked]", _msg: "bad key [masked]" }] as const),
+    [{ _msg: `GET / Cookie: session=${secret}; theme=dark` }, { _msg: "GET / Cookie: [masked:assignment]" }],
+    [{ _msg: JSON.stringify({ headers: { cookie: `a=${secret}`, Cookie: [`a=${secret}`] }, status: 500 }) }, { _msg: '{"headers":{"cookie":"[masked]","Cookie":["[masked]"]},"status":500}' }],
+    [{ _msg: JSON.stringify({ cookies: { sid: secret, path: "/" }, note: `saw ${secret}` }) }, { _msg: '{"cookies":{"sid":"[masked]","path":"/"},"note":"saw [masked]"}' }],
+    [{ _msg: JSON.stringify({ headers: [{ name: "Cookie", value: secret }], attributes: [{ key: "http.request.header.cookie", value: { stringValue: secret } }] }) }, { _msg: '{"headers":[{"name":"Cookie","value":"[masked]"}],"attributes":[{"key":"http.request.header.cookie","value":"[masked]"}]}' }],
+    // 올리브의 세션 이름과 쿠키의 설정은 남는다.
+    [{ _msg: "session_beat kind=idle reason=session_live", session: "session-5", session_line_num: "1" }, { _msg: "session_beat kind=idle reason=session_live", session: "session-5", session_line_num: "1" }],
+    [{ _msg: '{"sticky":{"cookie":{"name":"lvl1","secure":true}}}' }, { _msg: '{"sticky":{"cookie":{"name":"lvl1","secure":true}}}' }],
+  ];
+  vmauth.answer = () => lines(...rows.map(([row]) => row));
+  const { body } = await get(at(LOGS, { query: "*" }));
+  expect(body.untrusted.items.map(({ fields }) => fields)).toEqual(rows.map(([, shown]) => shown));
+});
+
 test("signals: 이름 없이 온 value 칸은 가리고, 이름이 함께 온 설정 값과 중계가 싣는 수는 남긴다", async () => {
   const secret = plants.plain("unnamed");
   const number = "73519284";
