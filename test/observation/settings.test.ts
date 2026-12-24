@@ -41,6 +41,7 @@ test("observation settings: 다섯 값이 모두 있어야 하고, 없는 첫 �
     ["OLIVE_OBSERVATION_CA_FILE", "ca.crt"],
     ["HTTPS_PROXY", "http://proxy:3128"],
     ["all_proxy", "http://proxy:3128"],
+    ["BUN_CONFIG_VERBOSE_FETCH", "curl"],
   ];
   for (const [name, value] of wrong) expect([value, relaySettingsFromEnv({ ...good, [name]: value })]).toEqual([value, { ok: false, name, problem: "invalid" }]);
 });

@@ -16,7 +16,7 @@
 | `OLIVE_OBSERVATION_TOKEN_FILE` | projected SA 토큰의 절대 경로. 요청마다 다시 읽는다 |
 | `OLIVE_OBSERVATION_CA_FILE` | API 서버 CA의 절대 경로. 요청마다 다시 읽는다 |
 
-- **프록시 환경(`HTTPS_PROXY` 등)이 있으면 뜨지 않는다.** 토큰이 든 요청이 프록시로 간다.
+- **프록시 환경(`HTTPS_PROXY` 등)이나 `BUN_CONFIG_VERBOSE_FETCH`가 있으면 뜨지 않는다.** 토큰이 든 요청이 프록시로 가거나, 토큰이 출력에 찍힌다.
 - **준비 확인:** `GET /readyz`. 토큰과 CA를 읽을 수 있으면 200, 아니면 503이다. API 서버가 답하는지는 보지 않는다.
 - **종료 코드:** 0(SIGTERM·SIGINT), 120(환경), 121(포트를 열지 못함).
 - **부르는 쪽의 신원은 확인하지 않는다.** NetworkPolicy가 진단 실행기 파드만 닿게 해야 한다.
@@ -26,7 +26,7 @@
 `GET`만 받는다. 경로는 Kubernetes API와 같고(`/api/v1/namespaces/web/pods`), 읽을 수 있는 리소스는 `resources.ts`의 표가 전부다. 조회 도구는 그 표를 import해 모델에게 알린다. 그래서 discovery 경로를 두지 않았다.
 
 - **목록의 질의:** `labelSelector`, `fieldSelector`, `limit`(1~100), `continue`, `resourceVersion`, `resourceVersionMatch`, `timeoutSeconds`(1~5). 하나 읽기는 `resourceVersion`만 받는다.
-- **다음 쪽:** 답의 `continue`를 같은 경로에 `limit`과만 함께 준다. 조건은 중계가 기억한다.
+- **다음 쪽:** 답의 `continue`를 같은 경로에 `limit`과만 함께 준다. 조건은 중계가 기억한다. `resourceVersion`과 `resourceVersionMatch`는 첫 쪽에만 쓴다(API 서버가 커서와 함께 받지 않는다).
 
 성공(200):
 
@@ -56,7 +56,7 @@
 | `cursor_expired` | 410 | 커서가 5분을 넘겼거나, 중계가 다시 떴거나, 다른 경로의 것이다. 첫 쪽부터 묻는다 |
 | `too_large` | 413 | 받은 응답(2MiB)이나 가린 뒤 객체 하나(256KiB)가 상한을 넘었다. 하나도 보여 주지 못했다 |
 | `upstream_rejected` | 422 | API 서버가 질의를 받지 않았다(셀렉터가 틀림) |
-| `blocked` | 500 | 응답의 종류·대상이 물은 것과 다르거나, 가림이 실패했거나, 가린 뒤에도 비밀 꼴이 남았다 |
+| `blocked` | 500 | 응답의 종류·대상이 물은 것과 다르거나, 남은 객체가 있다면서 이어 읽을 값이 없거나(`inconsistent_list`), 가림이 실패했거나, 가린 뒤에도 비밀 꼴이 남았다 |
 | `upstream_failed` | 502 | API 서버에 닿지 못했거나 오류·리다이렉트를 받았다 |
 | `upstream_forbidden` | 502 | 중계의 ClusterRole에 그 리소스가 없다. 배포가 표와 어긋났다 |
 | `busy` | 503 | 앞 요청이 자리를 쥐고 있어 7초 안에 보내지 못했다 |
@@ -65,15 +65,24 @@
 
 ## 가림
 
-차례는 셋이고 앞의 것이 놓친 것을 뒤의 것이 본다.
+차례는 넷이고 앞의 것이 놓친 것을 뒤의 것이 본다.
 
-1. **칸의 자리(`redact.ts`):** env 값, annotation 값, `command`·`args`, HTTP 헤더 값, Argo의 helm·kustomize·plugin 설정, ExternalSecret 템플릿, ACME 토큰 등을 값과 상관없이 `[masked]`로 바꾼다. 경로가 아니라 칸 이름에 걸어 중첩 사본에도 듣는다. `managedFields`는 없앤다.
-2. **비밀 검사(`src/secret-scan/scan.ts`):** 남은 모든 글과 JSON 키에서 자격, 이메일, tailnet 이름, Tailscale 주소를 `[masked:종류]`로 바꾼다. 자리를 짚을 수 없으면 그 칸 전체가 `[masked:blocked]`다.
-3. **마지막 확인:** 완성한 답 전체에 비밀 꼴이 남았으면 통째로 막는다(`secret_remains`).
+1. **칸의 자리(`redact.ts`):** env 값, annotation 값, `command`·`args`, HTTP 헤더 값, Argo의 helm·kustomize·plugin 설정, ExternalSecret 템플릿, ACME 토큰 등을 값과 상관없이 `[masked]`로 바꾼다. 경로가 아니라 칸 이름에 걸어 중첩 사본에도 듣는다. 처음 보는 칸도 이름의 끝말이 비밀을 뜻하면(`app.jwt_secret`, `DB_PASSWORD_PROD`) 가린다. `managedFields`는 없앤다.
+2. **메시지의 되풀이(`echoes.ts`):** 쿠버네티스와 Argo는 칸 값을 메시지에 다시 적는다. 두 겹으로 자른다.
+   - 1에서 가린 값을 모아 **같은 객체의** 다른 글에서 지운다. 따옴표·줄바꿈·이스케이프가 바뀐 꼴도 찾는다. 네 글자보다 짧은 값, 메시지의 고정 낱말(`COMMON_WORDS`), 답에 보이는 이름·포트·이미지와 같은 값은 지우지 않는다.
+   - 이벤트처럼 원래 칸이 없는 글은 알려진 앞말(`ECHOES`) 뒤를 자른다. 닫는 표시가 없으면 끝까지 자른다.
+3. **비밀 검사(`src/secret-scan/scan.ts`):** 남은 모든 글과 JSON 키에서 자격, 이메일, tailnet 이름, Tailscale 주소를 `[masked:종류]`로 바꾼다. 자리를 짚을 수 없으면 그 칸 전체가 `[masked:blocked]`다.
+4. **마지막 확인:** 완성한 답 전체에 비밀 꼴이 남았으면 통째로 막는다(`secret_remains`).
 
-**못 잡는 것:** 꼴이 없는 값이 규칙에 없는 칸이나 앱이 쓴 메시지(종료 메시지, 이벤트)에 그대로 나오면 남는다. 소문자 16진 비밀은 digest와 구별되지 않아 이름이 붙어 있을 때만 가린다.
+**가림은 넘칠 수 있다.** env에만 있는 호스트 이름처럼 비밀이 아닌 값도 같은 객체의 메시지에서 `[masked]`가 된다.
 
-쿠버네티스와 Argo가 칸 값을 되풀이하는 메시지(검증 오류의 거절한 값, 실패한 훅의 명령, 프로브 주소의 질의, helm의 `--set`)는 `redact.ts`의 `ECHOES`가 따로 가린다.
+**못 잡는 것:**
+
+- **이벤트 속 값:** 이벤트에는 원래 칸이 없다. `ECHOES`가 모르는 꼴의 메시지에 이름도 꼴도 없는 값이 나오면 남는다. 앱이 쓴 종료 메시지에서도 그 객체의 칸에 없는 값(Secret에서 읽은 값)은 같다.
+- **짧거나 흔한 값:** 네 글자보다 짧은 값과 `COMMON_WORDS`에 있는 낱말은 메시지에 남는다. 명령이나 설정 글의 일부만 되풀이되면 줄, `이름=값`, 플래그 뒤의 값까지만 찾는다.
+- **비밀을 뜻하지 않는 이름:** 규칙에 없는 칸이나 글의 `PIN=1234` 같은 값. 짧은 도구 옵션은 `curl -u`, `redis-cli -a`, `mysql -p`, `sshpass -p`만 안다.
+- **소문자 16진 비밀:** digest와 구별되지 않아 이름이 붙어 있을 때만 가린다.
+- **Issuer의 `vault.auth.appRole.roleId`:** 비밀번호가 아닌 신원 값이라 남긴다.
 
 ## 기록
 

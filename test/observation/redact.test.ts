@@ -167,10 +167,142 @@ test("redact: 메시지가 되풀이하는 칸 값(거절한 값, 훅 명령, �
     [`spec.env[1].name: Duplicate value: "${plain("d")}"`, "spec.env[1].name: Duplicate value: [masked]"],
     [`Exec lifecycle hook ([/bin/sh -c echo ${plain("e")} > /x]) for Container "web" failed - error: command '/bin/sh -c echo ${plain("e")} > /x' exited with 137: , message: ""`, `Exec lifecycle hook ([masked]) for Container "web" failed - error: command '[masked]' exited with 137: , message: ""`],
     [`Readiness probe failed: Get "http://10.42.0.9:8080/ready?key=${plain("f")}": dial tcp 10.42.0.9:8080: connect: connection refused`, 'Readiness probe failed: Get "http://10.42.0.9:8080/ready?[masked]": dial tcp 10.42.0.9:8080: connect: connection refused'],
-    [`\`helm template . --name-template web --set db.user=${plain("g")} --set-string=db.x='${plain("h")} y' --include-crds\` failed exit status 1: Error: chart not found`, "`helm template . --name-template web --set [masked] --set-string [masked] --include-crds` failed exit status 1: Error: chart not found"],
+    [`\`helm template . --name-template web --set db.user=${plain("g")} --set-string db.x=${plain("h")} y --include-crds\` failed exit status 1: Error: chart not found`, "`helm template . --name-template web --set [masked] --set-string [masked] --include-crds` failed exit status 1: Error: chart not found"],
   ];
   for (const [message, expected] of cases) expect((redact({ message }, "Event").value as { message: string }).message).toBe(expected);
 });
+
+// 원래 칸이 같은 객체에 없는 이벤트와 조건. 꼴은 kubelet, CRI 클라이언트, structured-merge-diff, apimachinery의 소스가 만드는 글이고, 값은 비밀 검사가 모르는 평범한 낱말이다.
+const messageOf = (message: string) => (redact({ message }, "Event").value as { message: string }).message;
+const PIN = "73519284";
+const SET_ORDER = "$setElementOrder list:\n[map[name:A] map[name:B]]\n";
+const ECHOED: readonly (readonly [string, string, string])[] = [
+  ["프로브 시간 초과", 'Liveness probe failed: command timed out: "sh -c valkey-cli -a hunterpw ping" timed out after 1s', 'Liveness probe failed: command timed out: "[masked]" timed out after 1s'],
+  ["따옴표가 든 명령", 'Liveness probe failed: command timed out: "sh -c \\"x\\" hunterpw \\\\" timed out after 1s', 'Liveness probe failed: command timed out: "[masked]" timed out after 1s'],
+  ["다른 메시지에 %q로 담긴 시간 초과", 'failed - error: x, message: "command timed out: \\"sh -c \\\\\\"x\\\\\\" hunterpw\\" timed out after 1s"', 'failed - error: x, message: "command timed out: \\"[masked]\\" timed out after 1s"'],
+  ["잘린 시간 초과", 'Liveness probe failed: command timed out: "sh -c valkey-cli hunterpw \\', 'Liveness probe failed: command timed out: "[masked]'],
+  ["옛 시간 초과", 'Readiness probe failed: command "sh -c hunterpw" timed out', 'Readiness probe failed: command "[masked]" timed out'],
+  ["시작 실패", 'Error: failed to start container "web": exec: "/app/run --pin hunterpw": stat /app/run --pin hunterpw: no such file or directory: unknown', 'Error: failed to start container "web": exec: "[masked]": stat [masked]: no such file or directory: unknown'],
+  ["PATH에 없음", 'exec: "hunterpw": executable file not found in $PATH: unknown', 'exec: "[masked]": executable file not found in $PATH: unknown'],
+  ["helm --set의 공백", "`helm template . --name-template web --set pw=correct horse --bad hunterpw --set-string x=y hunterpw --include-crds` failed exit status 1: Error: chart", "`helm template . --name-template web --set [masked] --set-string [masked] --include-crds` failed exit status 1: Error: chart"],
+  ["잘린 helm --set", "`helm template . --set-json a={\"b\": \"hunterpw", "`helm template . --set-json [masked]"],
+  ["서버 쪽 적용의 수", '.spec.containers[name="web"].env[name="PIN"].value: expected string, got &value.valueUnstructured{Value:' + PIN + "}", '.spec.containers[name="web"].env[name="PIN"].value: expected string, got [masked]}'],
+  ["앞말이 다른 valueUnstructured", 'invalid value.valueUnstructured{Value:map[string]interface {}{"a":"} hunterpw"}}\nnext line', "invalid value.valueUnstructured{[masked]}\nnext line"],
+  ["전략 병합의 순서", "The order in patch list:\n[map[name:A value:hunterpw] map[name:B value:x]]\n doesn't match " + SET_ORDER, "The order in patch list:\n[masked]doesn't match " + SET_ORDER],
+  ["병합 키 없음", "map: map[value:hunterpw] does not contain declared merge key: name", "map: [masked]does not contain declared merge key: name"],
+  ["YAML 형 오류", "error unmarshaling: line 3: cannot unmarshal !!str `hunterpw` into int", "error unmarshaling: line 3: cannot unmarshal !!str `[masked]` into int"],
+  ["JSON 형 오류", "json: cannot unmarshal number " + PIN + " into Go struct field EnvVar.value of type string", "json: cannot unmarshal number [masked] into Go struct field EnvVar.value of type string"],
+  ["HTTP 훅", 'HTTP lifecycle hook (/s?k=hunterpw) for Container "web" in Pod "web-0" failed - error: Get "http://10.42.0.9:80/s?k=hunterpw x": EOF', 'HTTP lifecycle hook ([masked]) for Container "web" in Pod "web-0" failed - error: Get "http://10.42.0.9:80/s?[masked]": EOF'],
+  ["닫는 글자가 든 exec 훅", 'Exec lifecycle hook ([sh -c x=(a[1]) && echo hunterpw]) for Container "web" in Pod "web-0" failed', 'Exec lifecycle hook ([masked]) for Container "web" in Pod "web-0" failed'],
+  ["닫는 글자가 든 명령", "command 'sh -c a ': hunterpw' exited with 3: ", "command '[masked]' exited with 3: "],
+  ["따옴표 없는 주소", "probe http://10.42.0.9/s?k=hunterpw: refused", "probe http://10.42.0.9/s?[masked] refused"],
+  ["패치 적용 실패", 'error when applying patch:\n{"value":"hunterpw"}\nto:\nResource: "apps/v1, Resource=deployments"', 'error when applying patch:\n[masked]\nto:\nResource: "apps/v1, Resource=deployments"'],
+  ["JSON 읽기 실패", 'ReadString: expects " or n, but found 7, error found in #10 byte of ...|,"value":73519284}|..., bigger context ...|"name":"hunterpw"|...', 'ReadString: expects " or n, but found 7, error found in #10 byte of [masked]'],
+  ["잘린 훅", 'Exec lifecycle hook ([sh -c hunterpw]) for Cont', "Exec lifecycle hook ([masked]"],
+];
+
+test("redact: 이벤트처럼 원래 칸이 없는 메시지는 앞말 뒤의 값을 가리고, 닫는 표시가 없으면 끝까지 가린다", () => {
+  for (const [label, message, expected] of ECHOED) {
+    expect([label, messageOf(message)]).toEqual([label, expected]);
+    expect([label, /hunterpw|73519284/.test(messageOf(message))]).toEqual([label, false]);
+  }
+  // 까닭을 읽는 데 쓰는 짧은 수와 이름은 남는다.
+  for (const kept of ["spec.replicas: Invalid value: -1: must be greater than or equal to 0", "failed to get secret: web/web-env2: not found", "getty@tty1.service: Failed with result 'exit-code'"]) {
+    expect(messageOf(kept)).toBe(kept);
+  }
+});
+
+// 앞말을 모르는 글이라 같은 객체에서 가린 값을 찾아 지워야만 가려진다.
+test("redact: 가린 칸의 값은 꼴이 바뀌어도 같은 객체의 다른 글에서 지운다", () => {
+  const script = 'set -e\nsay "hi" \\ <x>\nlogin hunterpw';
+  const forms: readonly (readonly [string, unknown, string])[] = [
+    ["그대로", "correct horse hunterpw", "saw correct horse hunterpw here"],
+    ["숫자", Number(PIN), "saw " + PIN + " here"],
+    ["%q", script, "saw " + JSON.stringify(script) + " here"],
+    ["JSON을 담은 %q", script, "saw " + JSON.stringify(JSON.stringify({ a: script })) + " here"],
+    ["Go의 JSON", script, "saw " + JSON.stringify(script).replace("<", "\\u003c").replace(">", "\\u003e") + " here"],
+    ["한 줄만", script, "saw login hunterpw here"],
+    ["YAML의 값만", "db:\n  pin: hunterpw\n", "saw hunterpw here"],
+    ["플래그의 값만", "run --pin hunterpw --fast", "saw hunterpw here"],
+    ["뒤가 잘린 긴 값", "x1".repeat(60) + "hunterpw", "saw " + "x1".repeat(60) + "hunt"],
+  ];
+  for (const [label, value, message] of forms) {
+    const pod = { status: { conditions: [{ message }] }, spec: { containers: [{ name: "web", env: [{ name: "A", value }] }] } };
+    const out = (redact(pod, "Pod").value as typeof pod).status.conditions[0]!.message;
+    expect([label, /hunt|73519284|x1x1|say/.test(out), out.startsWith("saw ")]).toEqual([label, false, true]);
+  }
+  for (const hidden of [{ metadata: { annotations: { note: "hunterpw" } } }, { command: ["run", "hunterpw"] }, { httpGet: { path: "/s?k=hunterpw" } }, { repoURL: "https://bot:hunterpw@git.example.com/x" }, { source: { helm: { parameters: [{ name: "a", value: "hunterpw" }] } } }]) {
+    expect([hidden, (redact({ message: "saw hunterpw", x: hidden }, "Application").value as { message: string }).message]).toEqual([hidden, "saw [masked]"]);
+  }
+});
+
+test("redact: 짧은 값, 메시지의 고정 낱말, 답에 보이는 이름과 포트는 메시지에서 지우지 않는다", () => {
+  const container = { name: "web-api", image: "ghcr.io/example/web:v1.2.3", ports: [{ containerPort: 8080 }], env: ["web", "true", "start", "web-api", "8080", "v1.2.3", "form"].map((value, i) => ({ name: "E" + i, value })) };
+  const message = 'Back-off restarting failed container web-api: failed to start "web": dial tcp 10.42.0.9:8080, image v1.2.3, true, no information';
+  expect((redact({ spec: { containers: [container] }, status: { message } }, "Pod").value as { status: object }).status).toEqual({ message });
+});
+
+test("redact: 리뷰가 찾은 Application의 --set 값은 파라미터와 메시지에서 모두 가려진다", () => {
+  const out = shown({
+    spec: { source: { helm: { parameters: [{ name: "pw", value: "correct horse hunterpw" }] } } },
+    status: { conditions: [{ type: "ComparisonError", message: "Failed to load target state: `helm template . --name-template web --set pw=correct horse hunterpw --include-crds` failed exit status 1: Error: chart not found" }] },
+  }, "Application");
+  expect(/horse|hunterpw/.test(out)).toBe(false);
+  expect(out.includes("--include-crds` failed exit status 1: Error: chart not found")).toBe(true);
+});
+
+// 칸마다 다른 값을 심는다. 같은 값이면 한 칸만 가려져도 나머지가 되풀이로 지워져, 어느 이름을 놓쳤는지 드러나지 않는다.
+test("redact: 앱과 CRD가 정한 비밀 이름의 칸을 가리고, Secret의 이름을 적는 칸은 남긴다", () => {
+  const names = ["app.jwt_secret", "db_password", "client-secret", "DB_PASSWORD", "client_secret", "api_key", "access-key", "SMTP_PASS", "DB_PASSWORD_PROD", "SECRET_KEY_BASE"];
+  const out = shown({
+    spec: {
+      postgresql: { parameters: { max_connections: "100" } },
+      plugins: [{ name: "p", parameters: Object.fromEntries(names.map((name, i) => [name, plain(`named-${i}-end`)])) }],
+      firstSeen: { password: [plain("mixed"), { value: plain("inner"), keep: "seen" }] },
+      certificates: { serverTLSSecret: "db-tls", serverCASecret: "db-ca" },
+      data: [{ secretKey: "PIN", remoteRef: { key: "/web/PIN" } }],
+      auth: { apiTokenSecretRef: { name: "dns", key: "api-token" }, tokenSecretName: "tok" },
+    },
+  }, "Cluster");
+  expect(out.match(/plainfake-[a-z0-9-]+/g)).toBe(null);
+  for (const kept of ['"max_connections":"100"', '"keep":"seen"', '"serverTLSSecret":"db-tls"', '"serverCASecret":"db-ca"', '"secretKey":"PIN"', '"key":"/web/PIN"', '"key":"api-token"', '"tokenSecretName":"tok"']) {
+    expect([kept, out.includes(kept)]).toEqual([kept, true]);
+  }
+});
+
+test("redact: 드물게 값이 드는 자리(발급 주소, 경로의 질의, rewrite 템플릿, 태그 조건, 백업 출력)를 가린다", () => {
+  const url = (label: string) => `https://acme.example.com/authz/${plain(label)}`;
+  const cases: readonly (readonly [string, object, readonly string[]])[] = [
+    ["Challenge", { spec: { url: url("a"), authorizationURL: url("b"), dnsName: "web.example.com" }, status: { reason: "failed: " + url("a") } }, ["web.example.com", '"reason":"failed: [masked]"']],
+    ["Order", { status: { url: url("c"), finalizeURL: url("d"), authorizations: [{ url: url("e"), identifier: "web.example.com" }] } }, ["web.example.com"]],
+    ["Ingress", { spec: { rules: [{ http: { paths: [{ path: `/a?k=${plain("query")}` }, { path: "/api/?(.*)" }] } }] } }, ['"path":"/a?[masked]"', '"path":"/api/?(.*)"']],
+    ["ExternalSecret", { spec: { dataFrom: [{ rewrite: [{ transform: { template: plain("rewrite") } }], find: { path: "/web", tags: { team: plain("tag") } } }] } }, ['"path":"/web"', '"team":"[masked]"']],
+    ["Backup", { status: { commandOutput: plain("output"), commandError: "exit status 1" } }, ["exit status 1"]],
+  ];
+  for (const [kind, object, kept] of cases) {
+    const out = shown(object, kind);
+    expect([kind, out.match(/plainfake-[a-z]+/g)]).toEqual([kind, null]);
+    for (const text of kept) expect([kind, text, out.includes(text)]).toEqual([kind, text, true]);
+  }
+});
+
+// 가림은 동기로 돌아 그동안 준비 확인도 답하지 못한다. 제곱으로 늘면 이 크기에서 몇십 초가 걸린다.
+test("redact: 같은 표시가 되는 키와 되풀이하는 값이 많아도 시간이 제곱으로 늘지 않는다", () => {
+  const address = (i: number) => [100, 64, i >> 8, i & 255].join(".") + "/x";
+  const many = 32_000;
+  const inputs: readonly (readonly [string, object])[] = [
+    ["같은 표시의 키", { annotations: Object.fromEntries(Array.from({ length: many }, (_, i) => [address(i), "v"])) }],
+    ["값과 글이 많음", { env: Array.from({ length: many }, (_, i) => ({ name: "E", value: "value-" + i })), message: "value-1 ".repeat(many) }],
+    ["머리가 같은 값", { env: Array.from({ length: many }, (_, i) => ({ name: "E", value: "aaaaaaa" + i })), message: "a".repeat(200_000) }],
+    ["긴 값의 앞머리", { env: Array.from({ length: 60 }, (_, i) => ({ name: "E", value: "a".repeat(10_000) + i })), message: "a".repeat(200_000) }],
+    ...["\\", '"', 'command "', "command '", 'exec: "', "Invalid value: ", "Invalid value: x\\", "--set ", "--set a", "http://a", '"https://a?', "The order in patch list:", "Exec lifecycle hook (", "map: map[", "expected a, got "].map((unit) => [unit, { message: unit.repeat(Math.ceil(400_000 / unit.length)) }] as const),
+  ];
+  for (const [label, input] of inputs) {
+    const started = performance.now();
+    redact(input, "Pod");
+    expect(performance.now() - started, label).toBeLessThan(1_000);
+  }
+}, 60_000);
 
 test("redact: Challenge의 key와 token은 상태 메시지에 되풀이돼도 가린다", () => {
   const [key, token] = [plain("challenge-key"), plain("challenge-token")];

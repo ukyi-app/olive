@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { connect } from "node:net";
 import { type AuditLine, MAX_PAGES, PAGE_MAX_BYTES, type Relay, startRelay, type Success } from "../../src/observation/relay.ts";
 import { makePki } from "../transport/certs.ts";
+import { redact } from "../../src/observation/redact.ts";
 import { type FakeApi, json, type SeenRequest, send, startFakeApi } from "./fake-api.ts";
 import * as plants from "../secret-scan/plants.ts";
 
@@ -183,7 +184,8 @@ test("relay: 객체에 심은 비밀이 응답과 기록 어디에도 없고, �
     const visible = `${text}\n${JSON.stringify(audit)}`;
     for (const secret of [...patterned, "plainfake", TOKEN]) expect([target, secret, visible.includes(secret)]).toEqual([target, secret, false]);
     for (const kept of ["Pending", "CrashLoopBackOff", "2026-01-02T03:00:00Z", `sha256:${"0a".repeat(32)}`, "DB_PASSWORD", '"name":"web-0"']) expect([target, kept, text.includes(kept)]).toEqual([target, kept, true]);
-    expect(body.masked.fields).toBe(3);
+    // annotation, env 값, command, 그리고 이름이 PRIVATE KEY로 끝나는 label의 값.
+    expect(body.masked.fields).toBe(4);
     expect(body.masked.findings.email).toBe(3);
   }
 });
@@ -298,6 +300,54 @@ test("relay: 다음 쪽은 중계의 커서로만 읽고, 조건을 이어받고
   clock += 6 * 60_000;
   expect((await errorOf(`${list}?continue=${cursors[0]}`))[2]).toBe("cursor_expired");
   expect(api.requests).toHaveLength(before);
+});
+
+test("relay: resourceVersion으로 시작한 목록의 둘째 쪽은 그 조건 없이 커서로만 묻는다", async () => {
+  // API 서버는 resourceVersion과 continue가 함께 오면 400으로 거절한다.
+  api.answer = ({ query }) => (query.continue !== undefined && (query.resourceVersion !== undefined || query.resourceVersionMatch !== undefined) ? json({}, { status: 400 }) : json(pods(1, query.continue === undefined ? { continue: "tok" } : {})));
+  const list = "/api/v1/namespaces/web/pods";
+  const first = await get(`${list}?resourceVersion=5&resourceVersionMatch=NotOlderThan&labelSelector=a&limit=1`);
+  expect(api.requests[0]!.query).toEqual({ resourceVersion: "5", resourceVersionMatch: "NotOlderThan", labelSelector: "a", limit: "1" });
+  const second = await get(`${list}?limit=1&continue=${first.body.continue}`);
+  expect([second.status, second.body.complete]).toEqual([200, true]);
+  expect(api.requests[1]!.query).toEqual({ labelSelector: "a", limit: "1", continue: "tok" });
+});
+
+test("relay: 목록의 metadata가 어긋나면 온전한 목록으로 답하지 않고 막는다", async () => {
+  const list = "/api/v1/namespaces/web/pods";
+  for (const metadata of [{ remainingItemCount: 12 }, { remainingItemCount: 12, continue: "" }, { continue: 7 }, { continue: null }, { remainingItemCount: "3", continue: "tok" }, { remainingItemCount: -1 }]) {
+    api.answer = () => json(pods(0, metadata));
+    expect([metadata, ...(await errorOf(list))]).toEqual([metadata, 500, false, "blocked", "inconsistent_list"]);
+  }
+  api.answer = () => json({ apiVersion: "v1", kind: "PodList", items: [] });
+  expect(await errorOf(list)).toEqual([500, false, "blocked", "inconsistent_list"]);
+  api.answer = () => json(pods(1, { remainingItemCount: 0 }));
+  expect((await get(list)).body.complete).toBe(true);
+});
+
+test("relay: 이름이 가림 꼴인 객체도 읽히고, 이름은 source와 객체에서 모두 가려진다", async () => {
+  api.answer = () => json({ apiVersion: "v1", kind: "Node", metadata: { name: plants.TAILSCALE_IP }, status: { phase: "Seen" } });
+  const { status, text, body } = await get(`/api/v1/nodes/${plants.TAILSCALE_IP}`);
+  expect([status, body.source.name, text.includes(plants.TAILSCALE_IP)]).toEqual([200, "[masked:tailscale_ip]", false]);
+  expect(text.includes('"phase":"Seen"')).toBe(true);
+});
+
+test("relay: 칸마다의 가림이 놓친 비밀은 마지막 확인이 본문 없이 막는다", async () => {
+  const leaky = await startRelay(settings(), { readText, audit: (line) => audit.push(line), redact: (value) => ({ value, fields: 0, findings: {} }) });
+  try {
+    for (const [message, status] of [[plants.EMAIL, 500], ["fatal:\ngit@github.com: denied", 200]] as const) {
+      api.answer = ({ path }) => json(path.endsWith("/web-0") ? { apiVersion: "v1", kind: "Pod", ...pod("web-0", { status: { message } }) } : listOf("v1", "Pod", [pod("web-0", { status: { message } })]));
+      for (const target of ["/api/v1/namespaces/web/pods/web-0", "/api/v1/namespaces/web/pods"]) {
+        const reply = await get(target, HOST, leaky.port);
+        expect([message, reply.status, reply.body.error]).toEqual([message, status, status === 500 ? ({ code: "blocked", reason: "secret_remains" } as never) : undefined]);
+        expect(reply.text.includes(plants.EMAIL)).toBe(false);
+      }
+    }
+  } finally {
+    await leaky.close();
+  }
+  // 같은 글이 실제 가림을 지나면 200이다.
+  expect(JSON.stringify(redact({ message: plants.EMAIL }, "Pod").value)).toBe('{"message":"[masked:email]"}');
 });
 
 test("relay: 상한을 넘으면 잘림을 알리고, 하나도 싣지 못하면 빈 목록이 아니라 실패다", async () => {

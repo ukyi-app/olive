@@ -19,6 +19,8 @@ export const RELAY_ENV = [
 
 // fetch는 이 환경이 있으면 요청을 그 프록시로 보낸다. 토큰이 든 요청의 상대는 API 서버 하나여야 한다.
 const PROXY_ENV = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
+// Bun은 이 환경이 있으면 fetch의 머리를 토큰째 출력에 찍는다.
+const VERBOSE_ENV = "BUN_CONFIG_VERBOSE_FETCH";
 
 export type RelayEnv = { readonly ok: true; readonly settings: RelaySettings } | { readonly ok: false; readonly name: string; readonly problem: "missing" | "invalid" };
 
@@ -37,6 +39,6 @@ export function relaySettingsFromEnv(env: Readonly<Record<string, string | undef
   if (!isOrigin(apiUrl)) return invalid("OLIVE_OBSERVATION_API_URL");
   if (!tokenFile.startsWith("/")) return invalid("OLIVE_OBSERVATION_TOKEN_FILE");
   if (!caFile.startsWith("/")) return invalid("OLIVE_OBSERVATION_CA_FILE");
-  for (const name of PROXY_ENV) if ((env[name] ?? "") !== "") return invalid(name);
+  for (const name of [...PROXY_ENV, VERBOSE_ENV]) if ((env[name] ?? "") !== "") return invalid(name);
   return { ok: true, settings: { port: Number(port), authority, apiUrl, tokenFile, caFile } };
 }

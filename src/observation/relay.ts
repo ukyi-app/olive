@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
-import { residue } from "../secret-scan/scan.ts";
+import { residue, scanText } from "../secret-scan/scan.ts";
 import { redact, type Redaction } from "./redact.ts";
 import { PAGE_ITEMS, parseRequest, type Place, type Query, type ReadRequest, type Refusal, type Target, upstreamPath } from "./request.ts";
 import { apiVersionOf } from "./resources.ts";
@@ -25,7 +25,7 @@ export type Failure =
   // 앞 요청이 자리를 쥐고 있어 기한 안에 보내지 못했다. API 서버에는 묻지 않았다.
   | { readonly code: "busy" }
   | { readonly code: "too_large"; readonly reason: "object_bytes" }
-  | { readonly code: "blocked"; readonly reason: "unexpected_kind" | "unexpected_object" | "redaction_failed" | "secret_remains" }
+  | { readonly code: "blocked"; readonly reason: "unexpected_kind" | "unexpected_object" | "inconsistent_list" | "redaction_failed" | "secret_remains" }
   | UpstreamFailure;
 
 const STATUS: Readonly<Record<Failure["code"], number>> = {
@@ -85,6 +85,8 @@ export interface RelayDeps {
   readonly now?: () => number;
   readonly upstreamWaitMs?: number;
   readonly totalWaitMs?: number;
+  // 시험이 가림의 빈틈을 흉내 내 마지막 확인만으로 막히는지 볼 때 바꾼다.
+  readonly redact?: typeof redact;
 }
 
 export interface Relay {
@@ -110,6 +112,7 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
   const now = deps.now ?? Date.now;
   const upstreamWaitMs = deps.upstreamWaitMs ?? UPSTREAM_WAIT_MS;
   const totalWaitMs = deps.totalWaitMs ?? TOTAL_WAIT_MS;
+  const mask = deps.redact ?? redact;
   const upstream = createUpstream({ ...settings, readText: deps.readText });
   const slot = createSlot();
   // 커서는 API 서버의 continue 값을 밖에 내지 않으려고 메모리에 둔다. 중계가 다시 뜨면 사라지고, 부른 쪽은 cursor_expired를 받아 첫 쪽부터 다시 묻는다.
@@ -141,13 +144,15 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
     const mismatch = shapeProblem(target, answer.body);
     if (mismatch !== null) return { code: "blocked", reason: mismatch };
     const page = cursor?.page ?? 1;
-    const built = target.name === null ? buildList(answer.body as Json, target, request.limit, page) : buildObject(answer.body, target);
+    const built = target.name === null ? buildList(mask, answer.body as Json, target, request.limit, page) : buildObject(mask, answer.body, target);
     if ("code" in built) return built;
     const { continueToken, ...parts } = built;
-    const next = continueToken === null ? null : issueCursor({ key: keyOf(target), query, continueToken, page: page + 1, expiresAt: now() + CURSOR_TTL_MS });
+    // API 서버는 resourceVersion을 continue와 함께 받지 않는다. 둘째 쪽부터의 판은 continue 값이 정한다.
+    const { resourceVersion: _version, resourceVersionMatch: _match, ...conditions } = query;
+    const next = continueToken === null ? null : issueCursor({ key: keyOf(target), query: conditions, continueToken, page: page + 1, expiresAt: now() + CURSOR_TTL_MS });
     return {
       ok: true,
-      source: { kind: "kubernetes", apiVersion: apiVersionOf(target.resource), resource: target.resource.resource, namespace: target.namespace, name: target.name },
+      source: { kind: "kubernetes", apiVersion: apiVersionOf(target.resource), resource: target.resource.resource, namespace: maskedName(target.namespace), name: maskedName(target.name) },
       observedAt: new Date(now()).toISOString(),
       complete: next === null && parts.truncated === null,
       truncated: parts.truncated,
@@ -247,6 +252,13 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
   };
 }
 
+// 노드 이름처럼 이름이 주소나 자격의 꼴인 객체가 있다. 객체 안의 이름과 같은 규칙으로 가린다.
+function maskedName(name: string | null): string | null {
+  if (name === null) return null;
+  const result = scanText(name);
+  return result.verdict === "blocked" ? "[masked:blocked]" : result.text;
+}
+
 // 물은 것과 다른 종류나 대상이 오면 가림 규칙이 맞는지 알 수 없다(Table은 칸 이름이 없어 자리로 가릴 수 없다).
 function shapeProblem({ resource, namespace, name }: Target, body: unknown): "unexpected_kind" | "unexpected_object" | null {
   if (!isObject(body) || body.apiVersion !== apiVersionOf(resource)) return "unexpected_kind";
@@ -272,15 +284,23 @@ interface Built {
   readonly masked: Success["masked"];
 }
 
-function buildObject(body: unknown, { resource }: Target): Built | Failure {
-  const { value, fields, findings } = redact(body, resource.kind);
+function buildObject(mask: typeof redact, body: unknown, { resource }: Target): Built | Failure {
+  const { value, fields, findings } = mask(body, resource.kind);
   if (bytesOf(value) > PAGE_MAX_BYTES) return { code: "too_large", reason: "object_bytes" };
   return { object: value, truncated: null, continueToken: null, masked: { fields, findings } };
 }
 
-function buildList(body: Json, { resource }: Target, limit: number, page: number): Built | Failure {
+// 남은 객체가 있다면서 이어 읽을 값이 없거나 그 값의 형이 다르면 끝까지 읽었는지 알 수 없다. 온전한 목록으로 답하지 않는다.
+function isConsistent({ continue: token, remainingItemCount: remaining }: Json): boolean {
+  if (token !== undefined && typeof token !== "string") return false;
+  if (remaining === undefined || remaining === null) return true;
+  return Number.isSafeInteger(remaining) && (remaining as number) >= 0 && (remaining === 0 || (token ?? "") !== "");
+}
+
+function buildList(mask: typeof redact, body: Json, { resource }: Target, limit: number, page: number): Built | Failure {
   const received = body.items as readonly unknown[];
-  const metadata = isObject(body.metadata) ? body.metadata : {};
+  const metadata = body.metadata;
+  if (!isObject(metadata) || !isConsistent(metadata)) return { code: "blocked", reason: "inconsistent_list" };
   const items: unknown[] = [];
   const findings: Record<string, number> = {};
   let fields = 0;
@@ -292,7 +312,7 @@ function buildList(body: Json, { resource }: Target, limit: number, page: number
       cut = "page_items";
       break;
     }
-    const redacted = redact(item, resource.kind);
+    const redacted = mask(item, resource.kind);
     size += bytesOf(redacted.value) + 1;
     if (size > PAGE_MAX_BYTES) {
       cut = "page_bytes";
