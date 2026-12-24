@@ -125,12 +125,17 @@ export function createConnector(deps: ConnectorDeps) {
     received += got.bytes;
     if (!got.ok) return fail({ code: got.code, reason: null });
     const read = readAnswer(got.status, got.text);
-    if (!read.ok) return fail(read.failure);
+    if (!read.ok) {
+      const key = failureKey(read.failure);
+      if (key !== "not_found") return fail(read.failure);
+      note("absent", key);
+      return reply(id, `${meaningOf(key)}(${key}). ${left(state)}`);
+    }
     // 기다리는 사이 나란히 부른 다른 조회의 답이 나갔을 수 있어 자리를 다시 잰다.
     const made = toMaterial(read, built.query.pick, Math.max(0, room(state) - MIN_ANSWER_BYTES / 2));
     if (!made.ok) return fail({ code: made.code, reason: null }, made.code === "answer_too_large" ? NARROW[place.family] : "");
     const { material } = made;
-    note(material.partial ? "partial" : "ok", null, { window: material.window ?? place.window, next: material.next });
+    note(material.partial ? "partial" : "ok", null, { window: material.window ?? place.window, next: material.next, ...(material.empty ? { empty: true } : {}) });
     reply(id, `${MATERIAL_OPEN}\n${material.text}\n${MATERIAL_CLOSE}\n${material.partial ? "답의 일부다. " : ""}${left(state)}`);
   }
 

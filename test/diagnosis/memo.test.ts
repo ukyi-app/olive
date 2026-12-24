@@ -35,7 +35,7 @@ test("못 본 것: 실패의 까닭과 수, 잘린 답을 적고, 이어 읽은 
   expect(
     unseenFrom([
       query(),
-      query({ outcome: "failed", code: "not_found" }),
+      query({ outcome: "failed", code: "upstream_rejected" }),
       query({ family: "metrics", outcome: "failed", code: "not_configured" }),
       query({ family: "metrics", outcome: "failed", code: "no_answer" }),
       query({ family: "metrics", outcome: "failed", code: "no_answer" }),
@@ -45,7 +45,7 @@ test("못 본 것: 실패의 까닭과 수, 잘린 답을 적고, 이어 읽은 
       query({ family: "logs", outcome: "refused", code: "queries" }),
     ]),
   ).toEqual([
-    "Kubernetes 상태 조회 4번 가운데 1번은 보지 못했다(그 이름의 대상이 없음 1번).",
+    "Kubernetes 상태 조회 4번 가운데 1번은 보지 못했다(질의가 틀림 1번).",
     "지표: 하나도 보지 못했다. 조회 3번이 모두 실패했다(관측 중계가 제때 답하지 않음 2번, 중계에 로그와 지표의 주소가 없음 1번).",
     "조회 1번은 답의 일부만 봤다: error",
   ]);
@@ -86,6 +86,18 @@ test("비밀: 가릴 수 있으면 가려 쓰고, 이어 붙여야 드러나는 
 test("파드 이름, 이미지 지문, UID는 비밀로 보지 않는다", () => {
   const line = `관찰: web-7c9d8f6b5d-x2x4z의 이미지는 sha256:${"ab12".repeat(16)}이고 UID는 0f8fad5b-d9cb-469f-a165-70867728950e다.`;
   expect(texts({ text: `요약: 끝\n${line}` })).toContain(line);
+});
+
+test("본 곳: 0건인 조회와 없는 대상을 그렇게 적고, 없다는 답은 본 것으로 센다", () => {
+  const window = { start: "2026-01-02T03:00:00Z", end: "2026-01-02T03:20:00Z" };
+  const absent = query({ target: "/api/v1/namespaces/web/pods/none", outcome: "absent", code: "not_found" });
+  const result = build({ text: "요약: 그런 파드는 없다.", queries: [absent, query({ family: "logs", target: "{app=\"wbe\"}", window, empty: true })] });
+  expect(result.summary).toBe("그런 파드는 없다.");
+  const lines = result.items.map(({ text }) => text);
+  expect(lines).toContain('본 곳: Kubernetes 상태 /api/v1/namespaces/web/pods/none (대상 없음); 로그 {app="wbe"} (2026-01-02T03:00:00Z~2026-01-02T03:20:00Z) (0건)');
+  expect(lines.filter((text) => text.startsWith("못 본 것:"))).toEqual([]);
+  // 이어 읽은 마지막 쪽이 빈 것은 자료가 없었다는 뜻이 아니다.
+  expect(texts({ queries: [query({ outcome: "partial", next: "c1" }), query({ cursor: "c1", empty: true })] })).toContain("본 곳: Kubernetes 상태 /api/v1/pods");
 });
 
 // 하나씩은 비밀의 꼴이 아니지만 다른 글과 이으면 token="…" 같은 꼴이 되는 조회문과, 그런 말이 든 조회문이다.

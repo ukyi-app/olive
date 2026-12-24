@@ -26,12 +26,14 @@ export interface QueryRecord {
   // 물은 자리. 모델이 쓴 글이라 메모에 싣기 전에 비밀 검사를 지난다.
   readonly target: string;
   readonly window: { readonly start: string; readonly end: string } | null;
-  // refused: 상한에 닿아 중계에 묻지 않았다.
-  readonly outcome: "ok" | "partial" | "failed" | "refused";
+  // absent: 그 이름의 대상이 없다는 답을 받았다. refused: 상한에 닿아 중계에 묻지 않았다.
+  readonly outcome: "ok" | "partial" | "absent" | "failed" | "refused";
   readonly code: string | null;
   // 이어 읽을 커서를 받았으면 그 값, 커서로 물었으면 그 값.
   readonly next: string | null;
   readonly cursor: string | null;
+  // 답은 온전한데 자료가 0건이다. 이름을 잘못 쓴 조회도 이렇게 온다.
+  readonly empty?: true;
 }
 
 const STATE = "state.json";

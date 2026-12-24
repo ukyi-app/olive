@@ -78,7 +78,8 @@ const tally = (values: readonly string[]) => {
   for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
   return [...counts].sort((a, b) => b[1] - a[1]).map(([value, count]) => `${value} ${count}번`).join(", ");
 };
-const seen = ({ outcome }: QueryRecord) => outcome === "ok" || outcome === "partial";
+// 없다는 답도 본 것이다.
+const seen = ({ outcome }: QueryRecord) => outcome === "ok" || outcome === "partial" || outcome === "absent";
 
 // 조회 기록에서 사람이 알아야 할 못 본 것. 모델이 적었는지와 상관없이 늘 적는다: 빠지면 보지 못한 것이 "문제없음"으로 읽힌다.
 // named가 거짓이면 조회문을 싣지 않고 수만 적는다.
@@ -103,7 +104,12 @@ export function unseenFrom(queries: readonly QueryRecord[], named = true): strin
 }
 
 function placesFrom(queries: readonly QueryRecord[]): string[] {
-  const places = queries.filter(seen).map(({ family, target, window }) => `${FAMILY[family]} ${target}${window === null ? "" : window.start === window.end ? ` (${window.start})` : ` (${window.start}~${window.end})`}`);
+  const places = queries.filter(seen).map(({ family, target, window, outcome, empty, cursor }) => {
+    const range = window === null ? "" : window.start === window.end ? ` (${window.start})` : ` (${window.start}~${window.end})`;
+    // 이어 읽은 쪽이 빈 것은 앞쪽에서 다 봤다는 뜻이다.
+    const none = outcome === "absent" ? " (대상 없음)" : empty && cursor === null ? " (0건)" : "";
+    return `${FAMILY[family]} ${target}${range}${none}`;
+  });
   return [...new Set(places)];
 }
 

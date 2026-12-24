@@ -6,7 +6,7 @@ import type { QueryRecord, SharedState } from "../../src/diagnosis/shared.ts";
 
 const body = (items: number, note = 900) => JSON.stringify({ ok: true, complete: true, truncated: null, continue: null, object: { kind: "PodList", items: Array.from({ length: items }, (_, at) => ({ name: `web-${at}`, note: "x".repeat(note) })) } });
 
-function setup(over: Partial<SharedState> = {}, answer: () => string = () => body(1)) {
+function setup(over: Partial<SharedState> = {}, answer: () => string = () => body(1), status = 200) {
   let clock = 0;
   const state: SharedState = { message: 1, calls: Array.from({ length: 100 }, (_, at) => `t${at}`), used: 1_000, context: 1_000, closed: null, closesAt: 225_000, limits: LIMITS, ...over };
   const records: QueryRecord[] = [];
@@ -17,7 +17,7 @@ function setup(over: Partial<SharedState> = {}, answer: () => string = () => bod
       asked.push(target);
       await Promise.resolve();
       const text = answer();
-      return { ok: true, status: 200, text, bytes: Buffer.byteLength(text) };
+      return { ok: true, status, text, bytes: Buffer.byteLength(text) };
     },
     state: () => state,
     record: (entry) => records.push(entry),
@@ -49,6 +49,30 @@ test("잘못된 부름만 되풀이해도 60번에서 닫힌다", async () => {
   for (let at = 0; at < 62; at += 1) await s.call(at, `t${at}`, "kube_get", { path: "/secrets" });
   expect([s.asked.length, s.records.map(({ outcome, code }) => `${outcome} ${code}`)]).toEqual([0, [...Array(60).fill("failed bad_arguments"), ...Array(2).fill("refused queries")]]);
   expect(s.text(60)).toStartWith("조회를 닫았다(조회 횟수의 상한)");
+});
+
+test("없다는 답은 실패가 아니라 본 것으로 기록하고 모델에게도 그렇게 알린다", async () => {
+  const s = setup({}, () => '{"ok":false,"error":{"code":"not_found"}}', 404);
+  await s.call(1);
+  expect([s.records[0]!.outcome, s.lines[0].result.isError, s.text(1).includes("보지 못한")]).toEqual(["absent", false, false]);
+  expect(s.text(1)).toStartWith("그 이름의 대상이 없음(not_found).");
+});
+
+// 로그 답의 꼴은 중계의 signals-answer.ts에서 옮겼다.
+test("0건인 답과 중계가 비운 줄이 있는 답을 기록에 남긴다", async () => {
+  const logs = (items: object[]) => JSON.stringify({ ok: true, source: { kind: "logs", view: "query" }, window: null, complete: true, truncated: null, masked: { fields: 0, findings: {} }, untrusted: { notice: "자료", items } });
+  const recorded = async (text: string, name = "logs_query") => {
+    const s = setup({}, () => text);
+    await s.call(1, "t1", name, name === "kube_get" ? { path: "/api/v1/pods" } : { query: "error" });
+    return [s.records[0]!.outcome, s.records[0]!.empty === true, s.text(1).includes("답의 일부다.")];
+  };
+  expect(await recorded(logs([{ fields: { _msg: "boom" } }]))).toEqual(["ok", false, false]);
+  expect(await recorded(logs([]))).toEqual(["ok", true, false]);
+  expect(await recorded(logs([{ fields: { _msg: "boom" } }, { fields: {}, blocked: true }]))).toEqual(["partial", false, true]);
+  // 센 결과가 0인 시계열은 맞는 줄이 없다는 뜻이다.
+  expect(await recorded(logs([{ fields: {}, total: 0, timestamps: [], values: [] }]), "logs_hits")).toEqual(["ok", true, false]);
+  expect(await recorded(body(0), "kube_get")).toEqual(["ok", true, false]);
+  expect(await recorded(JSON.stringify({ ...JSON.parse(body(0)), complete: false }), "kube_get")).toEqual(["partial", false, true]);
 });
 
 test("토큰: 답을 두 번 더 읽고 메모를 쓸 몫이 남는 크기까지만 준다", async () => {

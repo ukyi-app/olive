@@ -50,3 +50,7 @@ test("Claude Code의 환경 전체: 프록시는 있을 때만 더한다", () =>
   expect(claudeEnv(plan)).toEqual(env);
   expect(claudeEnv({ ...plan, proxy: "http://203.0.113.9:3128" })).toEqual({ ...env, HTTPS_PROXY: "http://203.0.113.9:3128" });
 });
+
+test("시스템 지시: 중계가 내용을 비운 줄은 보지 못한 것으로 읽게 한다", () => {
+  expect(SYSTEM_PROMPT).toContain("blocked가 true인 줄은 비밀로 보이는 글이 있어 내용을 비운 줄이다. 줄이 있었다는 것만 알고 내용은 보지 못한 것이다.");
+});

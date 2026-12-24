@@ -239,6 +239,8 @@ export interface Material {
   readonly partial: boolean;
   readonly next: string | null;
   readonly window: RelayQuery["window"];
+  // 온전한 답인데 0건이다.
+  readonly empty?: true;
 }
 
 // JSON에서 이 글자들은 문자열 안에만 온다. 글자째 이스케이프해도 뜻이 같다.
@@ -252,13 +254,19 @@ const instant = (value: unknown): value is string => typeof value === "string" &
 // - Kubernetes: 중계가 꺾쇠를 그대로 보내므로 여기서 이스케이프한다. 목록은 여러 쪽이 합쳐져 와서 크다. pick이 있거나 넘칠 때만 풀어서
 //   고른 칸과 들어가는 만큼의 앞부분을 다시 적는다.
 export function toMaterial({ body, text }: { readonly body: Json; readonly text: string }, pick: RelayQuery["pick"], maxBytes: number): { readonly ok: true; readonly material: Material } | { readonly ok: false; readonly code: LocalFailure } {
-  const made = (json: string, partial: boolean, next: string | null): ReturnType<typeof toMaterial> => ({ ok: true, material: { text: json, partial, next, window } });
+  const holder = isObject(body.untrusted) ? body.untrusted : isObject(body.object) ? body.object : {};
+  const rows: readonly unknown[] | null = Array.isArray(holder.items) ? holder.items : null;
+  // 로그 줄 수를 세는 답은 맞는 줄이 없어도 total이 0인 항목으로 올 수 있다.
+  const empty = rows !== null && rows.every((row) => isObject(row) && row.total === 0);
+  const made = (json: string, partial: boolean, next: string | null): ReturnType<typeof toMaterial> => ({ ok: true, material: { text: json, partial, next, window, ...(empty && !partial ? { empty } : {}) } });
   const tooLarge = { ok: false, code: "answer_too_large" } as const;
   const window = isObject(body.window) && instant(body.window.start) && instant(body.window.end) ? { start: body.window.start, end: body.window.end } : null;
   const partial = body.complete !== true;
   if (isObject(body.untrusted)) {
     if (/[<>\r\n]/.test(text)) return { ok: false, code: "answer_unreadable" };
-    return Buffer.byteLength(text) > maxBytes ? tooLarge : made(text, partial, null);
+    // 중계는 비밀 꼴이 남은 줄의 내용을 비우고 blocked를 붙이지만 complete는 참으로 둔다.
+    const blanked = rows !== null && rows.some((row) => isObject(row) && row.blocked === true);
+    return Buffer.byteLength(text) > maxBytes ? tooLarge : made(text, partial || blanked, null);
   }
   const next = typeof body.continue === "string" ? body.continue : null;
   const whole = escaped(text);
