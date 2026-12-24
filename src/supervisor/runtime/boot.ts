@@ -162,7 +162,7 @@ export interface SupervisorSettings {
   readonly resultDir: string;
   readonly maxResultRecordBytes: number;
   readonly registry: RegistrySettings;
-  // 실행기 밖의 필수 이웃(현관, 관측 중계). 등록표의 활성 실행기와 합쳐 복원기의 requiredPeers가 된다. 실제 현관(LiveFrontDoor)이면 현관
+  // 실행기 밖의 필수 이웃(현관, 관측 중계). 등록표의 활성 세션 실행기와 합쳐 복원기의 requiredPeers가 된다. 실제 현관(LiveFrontDoor)이면 현관
   // 하나(FRONT_DOOR_PEER)만 받는다(D-222): 현관 링크는 자기 행만 내므로 다른 이웃이 있으면 2단계가 늘 peer_unconfirmed로 닫힌다.
   readonly otherPeers: readonly string[];
   // 실행기의 인사에서 기대하는 정책 revision. 복원 2단계의 정책 대조에 쓴다.
@@ -361,10 +361,12 @@ const isPositive = (value: unknown): value is number => Number.isSafeInteger(val
 const TIMING_FIELDS = ["beatEveryMs", "beatWaitMs", "restoreStepWaitMs", "startupWaitMs", "stopWaitMs"] as const;
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
-// 등록표 문서의 활성 행을 실행기 이름으로. 적용(RegistryState.apply)이 받아들인 같은 바이트에서만 부른다.
-function activeExecutors(content: Uint8Array): string[] {
+// 등록표 문서의 활성 세션 실행기 행을 실행기 이름으로. 적용(RegistryState.apply)이 받아들인 같은 바이트에서만 부른다.
+// 작업자 실행기는 넣지 않는다: 필수 이웃이면 작업자 하나가 없거나 늦는 것만으로 대화 접수가 닫히고, 필수 실행기가 둘이 되어 2단계 앞에서
+// 세션 실행기를 기다리지도 않는다. 빠진 작업자의 앞 실행은 장부의 실행 줄이 계속 자리를 막는다(boot.md).
+function activeSessionExecutors(content: Uint8Array): string[] {
   const doc = JSON.parse(UTF8.decode(content)) as { executors: { role: ExecutorSlot; instance: string; storage: string; active: boolean }[] };
-  return doc.executors.filter((row) => row.active === true).map((row) => executorName(row.role, row.instance, row.storage));
+  return doc.executors.filter((row) => row.active === true && row.role === SESSION_SLOT).map((row) => executorName(row.role, row.instance, row.storage));
 }
 
 // 박자 보고의 요약. 결과 객체(실행 ID·상태가 든다)를 그대로 싣지 않고 갈래 이름만 싣는다.
@@ -567,7 +569,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     const applied = RegistryState.start(settings.registry).apply({ kind: "content", content: registryRead.value });
     if (applied.kind !== "applied") return fail("registry", SUPERVISOR_EXIT.registry, applied.kind === "rejected" ? `rejected:${applied.reason}` : applied.kind);
     registry = applied.state;
-    requiredPeers = [...settings.otherPeers, ...activeExecutors(registryRead.value)];
+    requiredPeers = [...settings.otherPeers, ...activeSessionExecutors(registryRead.value)];
   } catch {
     return fail("registry", SUPERVISOR_EXIT.registry, "settings_or_document");
   }

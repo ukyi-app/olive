@@ -7,7 +7,7 @@ import { SUPERVISOR_EXIT, waitUntil } from "../../../src/supervisor/runtime/boot
 import { createCycle } from "../../../src/supervisor/runtime/cycle.ts";
 import type { RunningSupervisor } from "../../../src/supervisor/runtime/boot.ts";
 import { readText } from "../../files.ts";
-import { EXECUTOR, executorKey, FILES, manualTime, registryDoc, WALL, type World, world } from "./boot-world.ts";
+import { EXECUTOR, executorKey, FILES, manualTime, registryDoc, SESSION_TARGET, WALL, type World, world } from "./boot-world.ts";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -186,13 +186,12 @@ describe("같은 객체(S1~S9)", () => {
     await running.stop();
   });
 
-  test("복원기의 필수 이웃은 현관·관측 중계와 등록표의 활성 실행기다(S21)", async () => {
-    const k1 = executorKey();
-    const k2 = executorKey();
-    const w = world();
-    w.files.set(FILES.registry, () => Promise.resolve(registryDoc([{ publicKeyRaw: k1.raw }, { publicKeyRaw: k2.raw, active: false }])));
+  test("복원기의 필수 이웃은 현관·관측 중계와 등록표의 활성 세션 실행기다(S21)", async () => {
+    const w = world({ settings: { registry: { environment: "home", targets: [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] }, SESSION_TARGET] } } });
+    const rows = [{ slot: "session" as const }, { slot: "session" as const, active: false }, { slot: "diagnosis" as const }];
+    w.files.set(FILES.registry, () => Promise.resolve(registryDoc(rows.map((row) => ({ publicKeyRaw: executorKey().raw, ...row })))));
     const running = await started(w);
-    expect(w.captured.restorer!.requiredPeers).toEqual(["front-door", "observation-relay", EXECUTOR]);
+    expect(w.captured.restorer!.requiredPeers).toEqual(["front-door", "observation-relay", "executor/session/0/store-a"]);
     await running.stop();
   });
 });
