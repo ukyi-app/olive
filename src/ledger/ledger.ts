@@ -305,6 +305,10 @@ function factOf(row: FactRow, action: FrontDoorFact["action"]): FrontDoorFact {
   };
 }
 
+// 자리를 쥔 상태의 조건. 함정: 유일 인덱스 runs_one_per_slot의 WHERE와 같은 리터럴이어야 SQLite가 그 부분 인덱스를 쓴다. 상태를 매개변수로
+// 넘기면 끝난 실행까지 모두 훑는다.
+const SLOT_HELD = `state NOT IN (${SLOT_FREE.map((state) => `'${state}'`).join(", ")})`;
+
 // 장부에서 읽은 정수가 안전 정수가 아니면 그 값으로 판단하지 않는다(스키마 CHECK를 지나친 파일).
 function safe(value: unknown, where: string): number {
   if (!Number.isSafeInteger(value)) throw new LedgerUnavailableError("corrupt", `${where}: 안전 정수가 아니다`);
@@ -2733,6 +2737,21 @@ export class Ledger {
       if (error instanceof LedgerInputError) throw error;
       return { known: false, reason: classify(error) };
     }
+  }
+
+  // 작업자 자리를 쥔 실행과 점유 관측 가운데 가장 오래된 것의 시작 시각. 자리가 비어 있으면 null이다. 감독의 상태 줄(runtime/worker-watch.ts)이
+  // 읽는 관측이라, 실패해도 장부를 고장으로 표시하지 않고 허가를 버리지 않는다.
+  // 시작은 그 실행의 첫 task_start다. 갱신(run_renew)은 세지 않고, 지시 줄은 고칠 수 없으므로 감독이 다시 떠도 같은 값이다. 점유 관측의
+  // held_at은 복원이 같은 관측을 다시 볼 때마다 새로 적히므로, 시작 지시가 장부에 있는 실행이면 그 시각을 쓴다. 장부 밖 실행은 held_at뿐이다.
+  // 함정: 나이를 지키려고 held_at에 앞 값을 남기면 안 된다. 점유 관측 풀기(releaseSlotHold)가 새 파드가 그 시각 뒤에 떴는지를 그 값으로 본다.
+  peekWorkerSlotSince(): Read<number | null> {
+    return this.#peek(() => {
+      const first = "(SELECT MIN(i.issued_at) FROM instructions i WHERE i.run_id = s.run_id AND i.action = 'task_start')";
+      const run = this.#db.query(`SELECT ${first} AS at FROM runs s WHERE s.kind = 'worker' AND s.${SLOT_HELD} LIMIT 1`).get() as { at: number | null } | null;
+      const holds = this.#db.query(`SELECT MIN(s.held_at, COALESCE(${first}, s.held_at)) AS at FROM slot_holds s WHERE s.kind = 'worker' AND s.holds_slot = 1`).all() as { at: number }[];
+      const starts = [...(run === null ? [] : [run]), ...holds].map((row) => safe(row.at, "worker_slot.since"));
+      return starts.length === 0 ? null : Math.min(...starts);
+    });
   }
 
   // 감독 관리 통로의 두 닫기가 쓰기 직전에 보는 실행 줄의 지금 상태. 없는 실행이면 null이다. peekHolds와 같이 실패해도 장부를 고장으로
