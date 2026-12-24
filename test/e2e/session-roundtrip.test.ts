@@ -7,6 +7,7 @@
 // - 현관: 루프백 TLS로 붙는 가짜 현관. 계약 v2의 공개 면(FRONTDOOR_CONTRACT.seal, 바이트 틀, assembleCandidate)만 쓴다.
 // - 세션 실행기 진입점 파일: 세대 표식 경로·본체 uid·수신점 검사의 net 폴더가 고정이라 같은 조립을 그 세 값만 바꿔 띄운다
 //   (session-entry.ts 머리 주석). net 폴더는 수신점이 없는 고정 표다. 호스트의 /proc/self/net에는 이 시험의 감독이 듣는 TCP가 보인다.
+// - kubelet: 새 파드와 94 뒤의 전체 재시작은 sessionPod가 두 컨테이너 프로세스를 다시 띄워 흉내 낸다. 재시작 지연은 없다.
 // - 시계: 실제 시계다. 세션 실행기는 별도 프로세스라 가짜 시계를 나눌 수 없다.
 import { afterEach, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, type KeyObject, randomBytes, randomUUID } from "node:crypto";
@@ -190,33 +191,41 @@ function bodyInit(w: World, preload?: string) {
   return { proc, log };
 }
 
-// 세션 파드 하나를 kubelet 대신 돌린다: 본체가 먼저 끝나면 본체 컨테이너만 다시 띄우고, 제어가 94로 끝나면(재시작 규칙) 파드 전체를 다시 띄운다.
+// kubelet 대신 세션 파드 하나를 돌린다: 본체가 먼저 끝나면 본체 컨테이너만 다시 띄우고, 제어가 94로 끝나면 둘 다 새 세대로 다시 띄운다.
+// 제어가 다른 코드로 끝나면 멈춘다. 새 파드는 w의 podUid를 새 값으로 바꿔 부른다.
 function sessionPod(w: World, port: number, bodyPreload?: string) {
-  const state = { over: false, bodyExits: [] as (number | null)[], controlExits: [] as (number | null)[], log: [] as string[] };
-  cleanups.push(() => (state.over = true));
+  const bodyExits: (number | null)[] = [];
+  const controlExits: (number | null)[] = [];
+  const logs: string[][] = [];
+  let over = false;
+  // 뒤에 넣은 정리가 먼저 돈다: 띄울 때마다 넣어, 프로세스를 끝내기 전에 다시 띄우기를 막는다.
+  const watched = <T extends { readonly log: string[] }>(container: T): T => {
+    logs.push(container.log);
+    cleanups.push(() => (over = true));
+    return container;
+  };
   void (async () => {
-    while (!state.over) {
-      const control = sessionExecutor(w, port);
-      let current: ReturnType<typeof bodyInit>;
+    while (!over) {
       let up = true;
+      let body = watched(bodyInit(w, bodyPreload));
       const bodies = (async () => {
-        while (up && !state.over) {
-          current = bodyInit(w, bodyPreload);
-          await current.proc.exited;
-          state.log.push(...current.log);
-          if (up && !state.over) state.bodyExits.push(current.proc.exitCode);
+        for (;;) {
+          await body.proc.exited;
+          if (!up || over) return;
+          bodyExits.push(body.proc.exitCode);
+          body = watched(bodyInit(w, bodyPreload));
         }
       })();
-      await control.proc.exited;
+      const control = watched(sessionExecutor(w, port));
+      const code = await control.proc.exited;
       up = false;
-      state.controlExits.push(control.proc.exitCode);
-      state.log.push(...control.log);
-      if (current!.proc.exitCode === null) current!.proc.kill();
+      controlExits.push(code);
+      if (body.proc.exitCode === null && body.proc.signalCode === null) body.proc.kill();
       await bodies;
-      if (control.proc.exitCode !== 94) return;
+      if (code !== 94) return;
     }
   })();
-  return state;
+  return { bodyExits, controlExits, said: (text: string) => count(logs.flat(), (line) => line.includes(text)) };
 }
 
 // 등록표: 세션 실행기 한 줄(저장소 ID는 세션 실행기가 처음 열 때 만든 값).
@@ -551,6 +560,81 @@ test("세션 깨짐: 시작된 실행 동안 파드 네트워크에 수신점이
   expect(body.proc.exitCode).toBeNull();
 }, 60_000);
 
+// 세션이 running이고 말 하나에 답까지 한 상태.
+async function answeredSession() {
+  const w = world();
+  expect(await sessionExecutor(w, 9).proc.exited).toBe(94);
+  const storeId = readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim();
+  const sup = await supervisor(w, storeId);
+  const relay = proxy();
+  relay.target.port = sup.port;
+  const port = await relay.listening;
+  const body = bodyInit(w);
+  const exec = sessionExecutor(w, port);
+  await running(sup);
+  const first = await sup.front.submit([["request_reply", { text: "교체 앞" }]]);
+  await answered(sup, first.jobId);
+  // 옛 파드가 끝난다. 세션 실행은 정지 지시 없이 끊긴다.
+  const removePod = async () => {
+    for (const { proc } of [exec, body]) proc.kill("SIGTERM");
+    await Promise.all([exec.proc.exited, body.proc.exited]);
+  };
+  return { w, storeId, sup, relay, port, first, removePod };
+}
+type Supervisor = Awaited<ReturnType<typeof supervisor>>;
+
+const running = (sup: Supervisor) => sup.log.next((e) => e.event === "session_input" && e.fields.reason === "no_pending_input", "running이 된 세션", 25_000);
+async function answered(sup: Supervisor, jobId: string) {
+  await sup.log.next((e) => e.event === "session_receipt" && e.fields.inputJobId === jobId && e.fields.kind === "applied", "입력의 반영", 20_000);
+  await sup.front.received.next((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === jobId, "입력의 답", 20_000);
+}
+const replies = (sup: Supervisor, jobId: string) => count(sup.front.received.all(), (e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === jobId);
+const beats = (sup: Supervisor, kind: string) => sup.log.all().filter((e) => e.event === "session_beat" && e.fields.kind === kind);
+const arrivals = (w: World, bytes: Uint8Array) => count(modelResults(w), (r) => r.source === "input" && r.sha === sha256(bytes));
+
+test("세션 파드만 교체: 감독은 그대로여도 새 세대가 앞 실행의 깨짐을 보고해 정지 하나로 새 세션이 열리고, 교체 중에 온 말은 새 세션에 한 번 가고 답도 한 번이다", async () => {
+  const s = await answeredSession();
+  expect(beats(s.sup, "sent")).toHaveLength(1);
+  await s.removePod();
+  const during = await s.sup.front.submit([["request_reply", { text: "교체 중" }]]);
+  const pod = sessionPod({ ...s.w, podUid: randomUUID() }, s.port);
+  await until(() => beats(s.sup, "sent").length === 2, "새 세션의 session_start");
+  await answered(s.sup, during.jobId);
+  // 입력은 하나씩 차례로 간다. 뒤에 낸 말의 답까지 왔으면 앞 말의 두 번째 전달도 이미 드러났다.
+  const last = await s.sup.front.submit([["request_reply", { text: "교체 뒤" }]]);
+  await answered(s.sup, last.jobId);
+
+  expect(beats(s.sup, "sent")).toHaveLength(2);
+  expect(beats(s.sup, "stopped").map((e) => e.fields.stops)).toEqual(["broken_report:stop_sent"]);
+  expect(pod.said("session_stop을 적었다(session_broken")).toBe(1);
+  for (const input of [s.first, during, last]) {
+    expect(arrivals(s.w, input.bytes)).toBe(1);
+    expect(replies(s.sup, input.jobId)).toBe(1);
+  }
+}, 60_000);
+
+test("세션 파드 교체와 감독 재시작이 겹침: 새 세대의 깨짐 보고와 복원의 unknown_running이 함께 있어도 정지는 하나이고 새 세션도 하나다", async () => {
+  const s = await answeredSession();
+  await s.removePod();
+  await s.sup.stop();
+  const pod = sessionPod({ ...s.w, podUid: randomUUID() }, s.port);
+  await until(() => pod.said("깨짐(main_exited)으로 보고한다") === 1, "새 세대가 적은 깨짐 보고");
+  const sup2 = await supervisor(s.w, s.storeId);
+  s.relay.target.port = sup2.port;
+  await running(sup2);
+  const input = await sup2.front.submit([["request_reply", { text: "겹친 뒤" }]]);
+  await answered(sup2, input.jobId);
+
+  const stops = sup2.log.all().filter((e) => e.event === "session_beat" && e.fields.kind === "stopped").map((e) => e.fields.stops);
+  expect(stops).toHaveLength(1);
+  expect(stops[0]).toMatch(/^(unknown_running|broken_report):stop_(sent|recorded_not_sent)/);
+  expect(beats(sup2, "sent")).toHaveLength(1);
+  expect(pod.said("session_stop을 적었다(session_broken")).toBe(1);
+  expect(arrivals(s.w, s.first.bytes)).toBe(1);
+  expect(arrivals(s.w, input.bytes)).toBe(1);
+  expect(replies(sup2, input.jobId)).toBe(1);
+}, 60_000);
+
 // 연결기를 잃는 시점 셋. 앞의 둘은 첫 답을 받은 뒤 연결기만 죽는다: 세션이 뜨자마자 온 첫 말에 답한 직후와 한참 지켜본 뒤다.
 // 마지막은 연결기가 끝내 뜨지 못한 세션이라 첫 말을 넣지 않고 새 세션을 기다린다.
 for (const [when, plan] of [
@@ -567,31 +651,29 @@ for (const [when, plan] of [
     const kills = plan.file === "kill-connector";
     writeFileSync(join(w.model.plans, plan.file), "");
     const pod = sessionPod(w, sup.port, kills ? undefined : SHORT_CONNECTOR_LIMIT);
-    const beats = (kind: string) => sup.log.all().filter((e) => e.event === "session_beat" && e.fields.kind === kind);
-    const replies = () => modelResults(w).filter((r) => r.name === "request_reply");
+    const answers = () => modelResults(w).filter((r) => r.name === "request_reply");
     const outputs = () => sup.front.received.all().filter((e) => e.header.action === "reply_candidate").map((e) => (e.body as { input_job_id: string }).input_job_id);
-    const reached = (bytes: Uint8Array) => count(modelResults(w), (r) => r.sha === sha256(bytes));
-    await sup.log.next((e) => e.event === "session_input" && e.fields.reason === "no_pending_input", "running이 된 세션");
+    await running(sup);
     await Bun.sleep(plan.settleMs);
     const first = kills ? await sup.front.submit([["request_reply", { text: "하나" }]]) : null;
-    if (first !== null) await until(() => replies().length === 1, "첫 답");
+    if (first !== null) await until(() => answers().length === 1, "첫 답");
 
-    await until(() => beats("sent").length === 2, "새 세션", 20_000);
+    await until(() => beats(sup, "sent").length === 2, "새 세션", 20_000);
     expect(pod.bodyExits).toEqual([117]);
-    expect(beats("stopped").map((e) => e.fields.stops)).toEqual(["broken_report:stop_sent"]);
+    expect(beats(sup, "stopped").map((e) => e.fields.stops)).toEqual(["broken_report:stop_sent"]);
 
     const second = await sup.front.submit([["request_reply", { text: "둘" }]]);
     const expected = first === null ? [second.jobId] : [first.jobId, second.jobId];
-    await until(() => replies().length === expected.length, "다음 말의 답", 20_000);
+    await until(() => answers().length === expected.length, "다음 말의 답", 20_000);
     // 새 세션이 열린 뒤에도 감시 간격과 유예보다 오래 두어, 되풀이해 끝내거나 앞 말을 다시 넣지 않는지 본다.
     await Bun.sleep(4_000);
-    expect(replies().map(textOf)).toEqual(expected.map(() => expect.objectContaining({ outcome: "ok" })));
+    expect(answers().map(textOf)).toEqual(expected.map(() => expect.objectContaining({ outcome: "ok" })));
     expect(outputs()).toEqual(expected);
-    if (first !== null) expect(reached(first.bytes)).toBe(1);
-    expect(reached(second.bytes)).toBe(1);
-    expect(beats("sent")).toHaveLength(2);
+    if (first !== null) expect(arrivals(w, first.bytes)).toBe(1);
+    expect(arrivals(w, second.bytes)).toBe(1);
+    expect(beats(sup, "sent")).toHaveLength(2);
     expect(pod.bodyExits).toEqual([117]);
     expect(pod.controlExits).toEqual([94]);
-    expect(count(pod.log, (l) => l.includes("이 깨졌다(main_exited"))).toBe(1);
+    expect(pod.said("이 깨졌다(main_exited")).toBe(1);
   }, 90_000);
 }
