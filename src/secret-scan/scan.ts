@@ -54,7 +54,6 @@ const SENSITIVE_NAME =
   `(?:_?[0-9]{1,3})?(?:_(?!${NOT_VALUE})[A-Za-z0-9]{1,16}|-(?:prod|production|dev|test|staging|base|old|new)(?![A-Za-z0-9])){0,3}`;
 // 이미 가린 값은 다시 값으로 보지 않는다. 표시 바로 뒤에 글자가 이어지면 표시를 흉내 낸 것이라 값으로 본다.
 const NOT_MASKED = "(?!\\[masked(?::[a-z_]{1,20})?\\](?:[\\s\"'&;,)}\\]\\\\]|$))";
-const QUOTED = "(?<quote>\\\\?[\"'])" + NOT_MASKED;
 // 주소의 자격 자리에서는 가린 표시 뒤에 @가 온다.
 const NOT_MASKED_USER = "(?!\\[masked(?::[a-z_]{1,20})?\\]@)";
 
@@ -76,9 +75,14 @@ const CREDENTIAL_RULES: readonly Rule[] = [
   { kind: "credential", pattern: /(?<before>\b(?:bearer|basic)\s{1,4})(?=[^\s"',]{0,64}[0-9A-Z=])[A-Za-z0-9._~+\/=-]{8,8192}/gi, accept: (match) => /\s[^\s]*[0-9A-Z=]/.test(match) },
 ];
 
+// 따옴표로 감싼 값의 글자들. 역슬래시는 뒤의 글자와 함께 읽어 값 속의 따옴표(ab\"cd)에서 멈추지 않는다. 글에 한 번 더 담긴 값(\"ab\\\"cd\")은 역슬래시도 두 개씩이다.
+const IN_QUOTES = `(?:\\\\[^\\n]|(?!\\k<quote>)[^\\n\\\\]){1,4096}`;
+const IN_ESCAPED_QUOTES = `(?:\\\\\\\\(?:\\\\[^\\n]|[^\\n\\\\])|(?!\\k<quote>)[^\\n]){1,4096}`;
+
 const ASSIGNMENT_RULES: readonly Rule[] = [
-  // 이름="값", "이름":"값", 이스케이프된 따옴표까지.
-  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}\\\\?["']?\\s?[:=]\\s?${QUOTED})(?:(?!\\k<quote>)[^\\n]){1,4096}(?=\\k<quote>)`, "gi") },
+  // 이름="값", "이름":"값", 이스케이프된 따옴표까지. 닫는 따옴표가 없으면(잘린 글) 줄 끝까지다.
+  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}\\\\?["']?\\s?[:=]\\s?(?<quote>["'])${NOT_MASKED})${IN_QUOTES}`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}\\\\?["']?\\s?[:=]\\s?(?<quote>\\\\["'])${NOT_MASKED})${IN_ESCAPED_QUOTES}`, "gi") },
   { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}\\s?=\\s?)${NOT_MASKED}[^\\s"'&;,)}\\\\]{1,4096}`, "gi") },
   // 콜론은 사람이 쓴 문장에도 나온다("invalid token: expired"). 값에 숫자가 있거나 그 줄이 "이름: 값"뿐일 때만 값으로 본다. "secret: 네임스페이스/이름: 까닭"은 Secret의 이름이다.
   { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}:\\s?)${NOT_MASKED}(?=[^\\s"',;]{0,256}[0-9])[^\\s"',;]{6,4096}`, "gi"), accept: (match) => !/^secret:\s?[a-z0-9-]+\/[a-z0-9.-]+:$/.test(match) },
@@ -170,6 +174,23 @@ function maskEncoded(text: string, counts: Map<FindingKind, number>): string {
   );
 }
 
+// 색을 입히는 ANSI 이스케이프. JSON이나 %q로 옮겨 적힌 로그에는 ESC가 글자(\u001b, \x1b, \033, \e)로 남는다.
+// 규격은 따옴표도 중간 글자로 치지만 뺀다: 글자로 적힌 꼴에서 따옴표를 넘어 지우면 JSON의 칸 경계가 사라진다.
+const ANSI = /(?:(?:\x1b|(?<!\\)\\+(?:u001b|x1b|033|e))(?:\[[0-?]*[ !#-&(-\/]*[@-~]|[()][0-9A-Z])|\x9b[0-?]*[ !#-&(-\/]*[@-~])+/gi;
+// 색이 바뀌는 자리는 비밀의 가운데일 수도, 앞뒤 낱말과의 경계일 수도 있다. 앞뒤의 글자를 보는 규칙이 있어, 경계인데 붙이면(foo + AKIA…) 비밀을 놓친다.
+const STARTS_SECRET = new RegExp(`(?:pass|${PREFIXED})`, "iy");
+const ENDS_SECRET = /(?:(?:AKIA|ASIA)[A-Z0-9]{16}|[0-9]{8,10}:[A-Za-z0-9_-]{35}|\.ts\.net)$/;
+
+// 보이지 않는 글자를 끼워 꼴을 깨뜨린 글도 같은 글로 본다. Cf에는 이형 선택자(U+FE0F)와 한글 채움(U+3164) 따위가 없다.
+// 칸 이름이나 값을 다른 규칙으로 보는 쪽도 이것을 먼저 거쳐야 같은 글을 본다.
+export const withoutInvisible = (text: string): string =>
+  text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(ANSI, (match, at: number, whole: string) => {
+    const before = whole.slice(Math.max(0, at - 64), at);
+    const next = at + match.length;
+    STARTS_SECRET.lastIndex = next;
+    return /[A-Za-z0-9_]$/.test(before) && /[A-Za-z0-9_]/.test(whole[next] ?? "") && (ENDS_SECRET.test(before) || STARTS_SECRET.test(whole)) ? " " : "";
+  });
+
 // 이어 붙인 글에서는 흔한 낱말도 붙으므로, 머리글자가 분명한 자격만 본다.
 const SPLIT = /(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|sk-ant-[A-Za-z0-9_-]{20}|xox[abeoprs]-[0-9]{8}|tskey-[a-z]{3,10}-[A-Za-z0-9]{8}|-----BEGIN[A-Z0-9]{0,40}PRIVATEKEY)/;
 
@@ -192,6 +213,6 @@ export function scanText(input: string): ScanResult {
 export function residue(json: string): readonly FindingKind[] {
   const counts = new Map<FindingKind, number>();
   // 줄바꿈 이스케이프의 글자가 뒤 낱말에 붙으면 "\ngit@host"가 이메일로 보인다.
-  applyRules(json.replace(/\\[\\nrt]/g, " "), SHAPE_RULES, counts);
+  applyRules(withoutInvisible(json).replace(/\\[\\nrt]/g, " "), SHAPE_RULES, counts);
   return [...counts.keys()];
 }

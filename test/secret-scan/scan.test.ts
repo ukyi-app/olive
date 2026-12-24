@@ -44,6 +44,11 @@ test("secret-scan: 이름 붙은 값과 주소 속 자격은 꼴이 평범해도
     [`DB_PASSWORD=${secret} DB_HOST=db`, "DB_PASSWORD=[masked:assignment] DB_HOST=db"],
     [`{"password":"${secret}","user":"app"}`, '{"password":"[masked:assignment]","user":"app"}'],
     [`{\\"api_key\\":\\"${secret}\\"}`, '{\\"api_key\\":\\"[masked:assignment]\\"}'],
+    // 값 속의 따옴표는 값의 끝이 아니다. 닫는 따옴표가 잘려 나갔으면 줄 끝까지 값이다.
+    [`{"password":"ab\\"${secret}","user":"app"}`, '{"password":"[masked:assignment]","user":"app"}'],
+    [`{"password":"ab\\\\","user":"app"}`, '{"password":"[masked:assignment]","user":"app"}'],
+    [`{\\"password\\":\\"ab\\\\\\"${secret}\\",\\"user\\":\\"app\\"}`, '{\\"password\\":\\"[masked:assignment]\\",\\"user\\":\\"app\\"}'],
+    [`{"password":"ab\\"${secret}`, '{"password":"[masked:assignment]'],
     [`password: ${secret}`, "password: [masked:assignment]"],
     [`run --token ${secret} --verbose`, "run --token [masked:assignment] --verbose"],
     [`GET /health?token=${secret}&x=1`, "GET /health?token=[masked:assignment]&x=1"],
@@ -97,6 +102,31 @@ test("secret-scan: 인코딩과 보이지 않는 글자로 감싼 비밀도 가�
     const text = `토큰 ${plants.GITHUB_TOKEN.slice(0, 8)}${hidden}${plants.GITHUB_TOKEN.slice(8)} 끝`;
     expect([hidden, scanText(text)]).toEqual([hidden, { verdict: "masked", text: "토큰 [masked:credential] 끝", findings: [{ kind: "credential", count: 1 }] }]);
   }
+});
+
+test("secret-scan: 색 코드는 실제 ESC든 글자로 적힌 것이든 빼고 보고, 색으로만 나뉜 앞뒤 낱말에 비밀이 묻히지 않는다", () => {
+  const masked = (text: string) => {
+    const result = scanText(text);
+    return result.verdict === "blocked" ? null : result.text;
+  };
+  for (const esc of ["\u001b[", "\u009b", "\\u001b[", "\\x1B[", "\\\\u001b[", "\\033[", "\\e["]) {
+    const [on, off] = [`${esc}38;5;196m`, `${esc}m`];
+    const cases: readonly (readonly [string, string])[] = [
+      [`${on}password${off}=hunterplain ok`, "password=[masked:assignment] ok"],
+      [`"${on}password${off}": "${on}hunterplain${off}"`, '"password": "[masked:assignment]"'],
+      [`key ${on}${plants.AWS_KEY}${off} ok`, "key [masked:credential] ok"],
+      // 검색어에 색을 입히면 비밀의 가운데가 나뉜다.
+      [`${plants.GITHUB_TOKEN.slice(0, 9)}${on}${plants.GITHUB_TOKEN.slice(9, 14)}${off}${plants.GITHUB_TOKEN.slice(14)} ok`, "[masked:credential] ok"],
+      [`INFO${on}${plants.AWS_KEY}${off}done`, "INFO [masked:credential] done"],
+      [`INFO${on}pass=hunterplain`, "INFO pass=[masked:assignment]"],
+      [`${esc}2K${esc}1Gpassword${esc}?25l=hunterplain`, "password=[masked:assignment]"],
+    ];
+    for (const [text, expected] of cases) expect([text, masked(text)]).toEqual([text, expected]);
+    expect([esc, residue(JSON.stringify({ a: `${on}${plants.AWS_KEY}${off}` }))]).toEqual([esc, ["credential"]]);
+  }
+  expect(masked("password\u001b(B\u001b[m=hunterplain")).toBe("password=[masked:assignment]");
+  // 이스케이프가 아닌 대괄호와 역슬래시는 건드리지 않는다.
+  expect(masked(`[0m \\n[0m C:\\x1 "\\u001b" ${plants.EMAIL}`)).toBe('[0m \\n[0m C:\\x1 "\\u001b" [masked:email]');
 });
 
 // 가릴 자리를 하나로 짚을 수 없으면 글을 돌려주지 않는다. 부르는 쪽이 masked와 다르게 다룰 수 있어야 한다.
@@ -158,7 +188,7 @@ test("secret-scan: residue는 직렬화한 응답에 남은 비밀 꼴의 종류
 // 바깥에서 온 2MiB 글 하나가 검사기를 붙잡으면 중계의 기한이 지켜지지 않는다. 제곱으로 느는 꼴이면 이 크기에서 몇 분이 걸린다.
 test("secret-scan: 상한 크기의 짓궂은 글도 정한 시간 안에 끝난다", () => {
   const size = 2 * 1024 * 1024;
-  for (const unit of ["a", "a.", "a://b:", "eyJ", "%41", "-----BEGIN ", "password", "100.64.", "aB3", `${["fd7a", "115c", "a1e0"].join(":")}:`, "a:", "a://", "-u a", "redis-cli ", "mysql -p", "{password:a", "[token:", "password:\n ", "secret_", "--pass"]) {
+  for (const unit of ["a", "a.", "a://b:", "eyJ", "%41", "-----BEGIN ", "password", "100.64.", "aB3", `${["fd7a", "115c", "a1e0"].join(":")}:`, "a:", "a://", "-u a", "redis-cli ", "mysql -p", "{password:a", "[token:", "password:\n ", "secret_", "--pass", "\u001b[", "\u001b[0", "\u001b[0m", "a\u001b[0meyJ", "\\", "\\u001b", 'password="', 'password=\\"\\\\', 'token="\\']) {
     const started = performance.now();
     scanText(unit.repeat(Math.ceil(size / unit.length)));
     expect(performance.now() - started, unit).toBeLessThan(4_000);
