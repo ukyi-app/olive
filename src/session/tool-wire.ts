@@ -29,8 +29,8 @@ export const TOOLS = [
         role: text,
         task: {
           type: "object",
-          properties: { purpose: text, brief: text, source_ref: text, input_digest: text },
-          required: ["purpose", "brief", "source_ref"],
+          properties: { purpose: text, brief: text },
+          required: ["purpose", "brief"],
           additionalProperties: false,
         },
       },

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { type AdmitRunInput, type EnvelopeFrom, type FrontDoorSentAction, type Ledger, openLedger, type OpenOptions } from "../../src/ledger/index.ts";
 import { RESTORE_KEY } from "../../src/ledger/ledger.ts";
 import { createToolPorts, type ToolAdapterDeps } from "../../src/supervisor/runtime/tools-adapter.ts";
-import type { ToolLedgerPort } from "../../src/supervisor/scheduler/tools.ts";
+import type { ToolBriefPort, ToolLedgerPort } from "../../src/supervisor/scheduler/tools.ts";
 
 const dirs: string[] = [];
 const ledgers: Ledger[] = [];
@@ -167,8 +167,17 @@ export function adapterToolPorts(ledger: Ledger, nextRef: () => string = randomU
     policy: { judge: () => "allowed" },
     config: { purposeBriefMaxChars: 200 },
     random,
+    // 질문 보관소는 이 묶음이 내는 셋에 쓰이지 않는다.
+    results: {} as ToolAdapterDeps["results"],
     // 취소 어댑터는 만들 때 관측 포트만 본다. 나머지는 취소를 부를 때만 쓰이고 이 묶음은 취소를 내지 않는다.
     cancel: { observe: () => {} } as unknown as ToolAdapterDeps["cancel"],
   }).ledger;
   return { findByRetryKey: port.findByRetryKey, readOwnedWork: port.readOwnedWork, recordStart: port.recordStart };
+}
+
+// 처리기의 질문 포트의 대역. 참조는 소유자마다 정해 둔 값이고 digest는 질문 글의 것이다. 실제 보관소로 도는 길은
+// test/supervisor/runtime/tools-adapter.test.ts가 본다.
+export function briefPort(sourceOf: (owner: string) => string): ToolBriefPort {
+  const place = (q: { owner: string; brief: string }) => ({ sourceRef: sourceOf(q.owner), inputDigest: digest(q.brief) });
+  return { place: (q) => ({ known: true, value: place(q) }), store: (q) => ({ known: true, value: { ok: true, ...place(q) } }) };
 }

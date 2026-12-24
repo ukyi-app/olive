@@ -1,12 +1,13 @@
-// 감독 도구 처리기(scheduler/tools.ts)의 포트(ToolPorts)를 실제 장부·취소 어댑터·정책·설정에 잇는 공장.
+// 감독 도구 처리기(scheduler/tools.ts)의 포트(ToolPorts)를 실제 장부·결과 보관소·취소 어댑터·정책·설정에 잇는 공장.
 // 상태를 갖지 않는다. 시계·난수·타이머·환경을 직접 부르지 않는다: 새 참조의 후보는 주입한 난수 포트로, 취소의 기록 시각은 취소
 // 어댑터가 받은 시계 포트로 만든다.
 //
 // 지키는 것:
-// 1. 지금 장부에 맞는 연산이 있는 포트 다섯만 잇는다. liveSession → liveSession(liveSessionPort), findByRetryKey → findToolRequest,
-//    readOwnedWork → readToolRequest, recordStart → recordToolRequest, requestCancel → cancelAdapter(dispatch/cancel.ts, 안에서 cancelToolRequest).
-// 2. 맞는 연산이 없는 포트 둘(inputPinned, readResult)은 지어내지 않고 늘 모름(known: false)이다. 처리기는 모름을 unknown으로 닫고
-//    그 뒤의 포트를 부르지 않는다. 그래서 start_worker는 살아 있는 세션의 호출이어도 unknown이고, worker_result는 자기 부탁에 unknown이다.
+// 1. 맞는 연산이 있는 포트만 잇는다. liveSession → liveSession(liveSessionPort), findByRetryKey → findToolRequest,
+//    readOwnedWork → readToolRequest, recordStart → recordToolRequest, requestCancel → cancelAdapter(dispatch/cancel.ts, 안에서 cancelToolRequest),
+//    inputPinned → readBrief, 질문 포트(briefs) → briefPlace·storeBrief(scheduler/result-store.ts).
+// 2. 맞는 연산이 없는 포트(readResult)는 지어내지 않고 늘 모름(known: false)이다. 처리기는 모름을 unknown으로 닫는다. 그래서
+//    worker_result는 자기 부탁에 unknown이다.
 // 3. 장부가 돌려준 줄의 소유자가 UUID 꼴이고 묻는 소유자와 다르면 없는 줄(null)로 답한다(처리기 포트의 전제). 남의 줄이 있든 없든 답이 같다.
 //    소유자를 가릴 수 없는 줄(칸 없음, 빈 문자열·다른 꼴), 꼴이 틀린 줄(중복 키 포함), 묻는 키·참조와 다른 자기 줄, 장부의 읽기 실패·던짐은 없음이 아니라 모름이다.
 //    모름을 없음으로 바꾸면 본체가 같은 작업을 다시 부르거나 있는 작업을 잃는다.
@@ -18,14 +19,18 @@
 // 6. liveSession은 장부가 읽었고 살아 있는 세션이 없다고 답했을 때만 null(처리기의 session_retired)이다. 읽기 실패·던짐·꼴 밖은 모름이다.
 //    모름을 null로 바꾸면 살아 있는 세션의 호출을 거절하고, 값을 지어내면 호출권을 잃은 세션의 호출이 통과한다.
 import { ROLES } from "../../contract/v1/index.ts";
-import type { Ledger } from "../../ledger/index.ts";
+import { type Ledger, SOURCE_RETENTION_MS } from "../../ledger/index.ts";
 // 장부의 중복 키 꼴(1~200자, 첫 글자 영숫자, 허용 문자). 장부가 쓰기에서 거르는 규칙을 다시 쓰지 않고 그대로 가져온다.
 import { REF as LEDGER_KEY } from "../../ledger/input.ts";
 import { type CancelPorts, cancelAdapter } from "../dispatch/cancel.ts";
 import { newUuid } from "../dispatch/envelopes.ts";
 import type { Random } from "../dispatch/ports.ts";
+import { briefPlace, readBrief, type ResultBackend, storeBrief } from "../scheduler/result-store.ts";
 import {
   type Answer,
+  type BriefPlace,
+  type BriefQuery,
+  type BriefWrite,
   type CancelInput,
   type CancelWrite,
   PATTERNS,
@@ -34,6 +39,7 @@ import {
   type StartContent,
   type StartRecordInput,
   type StartWrite,
+  type ToolBriefPort,
   type ToolConfig,
   type ToolLedgerPort,
   type ToolPolicyPort,
@@ -46,6 +52,8 @@ export type ToolLedger = Pick<Ledger, "liveSession" | "findToolRequest" | "readT
 
 export interface ToolAdapterDeps {
   readonly ledger: ToolLedger;
+  // 질문을 저장하고 대조하는 보관소. 저장한 질문을 실행기로 보내는 쪽과 같은 폴더의 백엔드여야 한다.
+  readonly results: ResultBackend;
   readonly policy: ToolPolicyPort;
   readonly config: ToolConfig;
   // 새 부탁 참조의 후보와 취소 지시의 요청 ID가 여기서 온다. 암호학적 난수여야 한다(ledger.md "참조": 후보가 이미 쓰인 참조면
@@ -56,8 +64,8 @@ export interface ToolAdapterDeps {
 }
 
 // 이 공장이 닫아 둔 포트. 문서·시험이 이 목록으로 대조한다.
-export const CLOSED_PORTS = ["inputPinned", "readResult"] as const satisfies readonly (keyof ToolLedgerPort)[];
-export const LINKED_PORTS = ["liveSession", "findByRetryKey", "readOwnedWork", "recordStart", "requestCancel"] as const satisfies readonly (keyof ToolLedgerPort)[];
+export const CLOSED_PORTS = ["readResult"] as const satisfies readonly (keyof ToolLedgerPort)[];
+export const LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork", "recordStart", "requestCancel"] as const satisfies readonly (keyof ToolLedgerPort)[];
 
 const UNKNOWN: { readonly known: false } = Object.freeze({ known: false });
 const NONE: Answer<null> = Object.freeze({ known: true, value: null });
@@ -214,12 +222,35 @@ export function liveSessionPort(ledger: LiveSessionLedger): () => Answer<{ reado
   });
 }
 
-// 맞는 장부 연산이 없는 포트들. 늘 모름이라 처리기는 그 도구를 unknown으로 닫고 아무것도 적지 않는다.
+// 저장한 질문의 기한. 질문을 낸 입력의 원문은 받은 시각부터 이 길이 안에 만료되고 실행은 그 만료를 넘겨 시작하지 못하므로, 질문을
+// 저장한 시각부터 재면 시작할 수 있는 작업의 질문은 늘 기한 안이다.
+export const BRIEF_TTL_MS = SOURCE_RETENTION_MS;
 
-// 원본 참조와 digest가 그 논리 요청의 고정된 입력인가: 원본 참조를 소유자로 대조해 그 digest와 함께 읽는 연산이 없다. 입력 줄의
-// 원문 digest(inputs.source_digest, 판 16)는 현관 입력에만 있고 그 뜻은 B-F05 원문 바이트의 SHA-256이다. 도구 인자의 input_digest가
-// 무엇의 digest인지는 정한 규칙이 없어 둘을 같다고 볼 근거가 없다. 참이라고 답하면 고정되지 않은 입력에 작업이 접수된다.
-const inputPinned = (_query: { readonly owner: string; readonly sourceRef: string; readonly inputDigest: string }): Answer<boolean> => UNKNOWN;
+function briefPorts(results: ResultBackend): ToolBriefPort {
+  const encode = (brief: string) => new TextEncoder().encode(brief);
+  return Object.freeze({
+    place: guarded(({ owner, retryKey, brief }: BriefQuery): Answer<BriefPlace> => {
+      const place = briefPlace({ owner, retryKey, body: encode(brief) });
+      return place === null ? UNKNOWN : { known: true, value: { sourceRef: place.ref, inputDigest: place.digest } };
+    }),
+    store: guarded(({ owner, retryKey, brief, now }: BriefQuery & { readonly now: number }): Answer<BriefWrite> => {
+      const answer = storeBrief(results, { owner, retryKey, body: encode(brief), now, expiresAt: now + BRIEF_TTL_MS });
+      if (answer.status === "stored") return { known: true, value: { ok: true, sourceRef: answer.ref, inputDigest: answer.digest } };
+      // invalid_input은 처리기가 거른 꼴이 여기 온 것이고 conflict는 그 자리에 다른 종류의 기록이 있는 것이다. 둘 다 모델의 잘못이 아니다.
+      if (answer.status === "rejected" && answer.reason !== "invalid_input") return { known: true, value: { ok: false, reason: answer.reason } };
+      return UNKNOWN;
+    }),
+  });
+}
+
+// 원본 참조와 digest가 그 논리 요청의 고정된 입력인가: 저장한 질문을 다시 읽어 소유자·digest·바이트가 모두 맞을 때만 참이다.
+// 읽지 못한 것을 거짓으로 바꾸면 잠깐의 읽기 장애가 "고정되지 않은 입력"이라는 거절이 된다.
+function inputPinned(results: ResultBackend) {
+  return guarded(({ owner, sourceRef, inputDigest }: { readonly owner: string; readonly sourceRef: string; readonly inputDigest: string }): Answer<boolean> => {
+    const { status } = readBrief(results, { ref: sourceRef, owner, digest: inputDigest });
+    return status === "unknown" ? UNKNOWN : { known: true, value: status === "ok" };
+  });
+}
 
 // 결과의 확인(검사 통과·만료·정리 대기)과 본문: 부탁 참조에서 이은 실행의 결과 참조·digest를 읽는 장부 연산이 없고, 결과 보관소의
 // 판정 규칙(ReadGate, D-22·O18)도 정하지 않았다. 없음(state: none)으로 답하면 확정된 결과가 있는 작업을 "아직"이라고 말한다.
@@ -246,6 +277,7 @@ function requireDeps(deps: ToolAdapterDeps): void {
   for (const name of ["liveSession", "findToolRequest", "readToolRequest", "recordToolRequest", "cancelToolRequest", "unansweredInstructions"] as const) {
     if (!isFunction(ledger?.[name])) throw new TypeError(`도구 어댑터: 장부에 ${name}이 없다`);
   }
+  if (typeof deps.results !== "object" || deps.results === null) throw new TypeError("도구 어댑터: 결과 보관소가 없다");
   if (!isFunction(deps.policy?.judge)) throw new TypeError("도구 어댑터: 정책에 judge가 없다");
   if (!isFunction(deps.random?.bytes)) throw new TypeError("도구 어댑터: 난수에 bytes가 없다");
   if (!isFunction(deps.cancel?.observe)) throw new TypeError("도구 어댑터: 취소 관측 포트가 없다");
@@ -253,12 +285,12 @@ function requireDeps(deps: ToolAdapterDeps): void {
 
 export function createToolPorts(deps: ToolAdapterDeps): ToolPorts {
   requireDeps(deps);
-  const { ledger, random, policy } = deps;
+  const { ledger, random, policy, results } = deps;
   // 정책의 답은 처리기가 확인한다(던짐·정한 셋 밖의 값은 unknown). this를 정책 객체에 둔다.
   const judge: ToolPolicyPort["judge"] = (role, purpose) => policy.judge(role, purpose);
   const ledgerPort: ToolLedgerPort = Object.freeze({
     liveSession: liveSessionPort(ledger),
-    inputPinned,
+    inputPinned: inputPinned(results),
     findByRetryKey: findByRetryKey(ledger),
     readOwnedWork: readOwnedWork(ledger),
     readResult,
@@ -267,6 +299,7 @@ export function createToolPorts(deps: ToolAdapterDeps): ToolPorts {
   });
   return Object.freeze({
     ledger: ledgerPort,
+    briefs: briefPorts(results),
     policy: Object.freeze({ judge }),
     // 설정은 만들 때 한 번 읽어 고정한다. 처리기는 호출마다 이 값을 검사하므로 틀린 값이면 모든 호출이 context_invalid다.
     config: Object.freeze({ purposeBriefMaxChars: deps.config?.purposeBriefMaxChars as number }),

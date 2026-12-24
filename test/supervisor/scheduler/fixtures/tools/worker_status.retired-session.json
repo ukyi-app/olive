@@ -13,7 +13,6 @@
   "world": {
     "liveSession": { "id": "session-2", "generation": 2 },
     "policy": {},
-    "pinned": [],
     "works": [
       {
         "ref": "cccccccc-0000-4000-8000-000000000001",
