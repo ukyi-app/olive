@@ -12,7 +12,8 @@ import { handleToolCall, TOOL_NAMES, type ToolAnswer, type ToolName, type ToolPo
 import { processingInputPort, stopPort } from "./session-ports.ts";
 
 // worker_result가 답을 쥐는 상한. 세션 실행기가 도구의 답을 기다리는 TOOL_WAIT_MS(src/session/tools.ts)보다 짧아야 모델이 timeout 대신
-// result_not_ready를 본다. 남는 시간은 두 방향의 전달과 답을 싣는 시간이다. worker-tool-wiring.test.ts가 관계를 지킨다.
+// result_not_ready를 본다. 남는 시간은 두 방향의 전달과 답을 싣는 시간이다. worker-tool-wiring.test.ts가 관계를 지킨다. 본체가 관리자에게 말하는
+// 가장 긴 시간도 이 값에서 나온다(src/body/config.ts의 RESULT_HOLD_SECONDS).
 export const RESULT_HOLD_MS = 50_000;
 // 쥐는 동안 장부를 다시 읽는 간격.
 export const RESULT_POLL_MS = 1_000;
@@ -25,14 +26,15 @@ export interface WorkerWiringDeps {
   // 쥐는 시간을 재는 단조 시계.
   readonly monoNow: () => number;
   readonly setTimer: (ms: number, fire: () => void) => () => void;
-  // 작업자 프로그램이 스스로 멈추는 상한. start_worker의 ok 답에 분으로 실어, 본체가 얼마나 걸리는지 말할 수 있게 한다.
+  // 작업자 프로그램이 스스로 멈추는 상한. start_worker의 ok 답에 usualMinutes(분)로 실어, 본체가 얼마나 걸리는지 말할 수 있게 한다.
+  // 배정과 시작을 기다리는 시간은 들지 않으므로 가장 긴 시간이 아니다. 그것은 다시 묻는 횟수를 정하는 본체 지시(src/body/config.ts)가 말한다.
   readonly programLimitMs: number;
 }
 
 // 처리기의 답에 더해, 처리 중인 입력의 호출이 아니라는 거절. request_reply의 같은 이름과 같은 뜻이다.
 export type WorkerToolAnswer =
   | ToolAnswer
-  | (Extract<ToolAnswer, { readonly outcome: "ok"; readonly tool: "start_worker" }> & { readonly maxMinutes: number })
+  | (Extract<ToolAnswer, { readonly outcome: "ok"; readonly tool: "start_worker" }> & { readonly usualMinutes: number })
   | { readonly outcome: "refused"; readonly tool: ToolName; readonly reason: "not_own_input"; readonly field: null };
 
 export interface WorkerWiring {
@@ -55,7 +57,7 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
       const owner = facts.inputJobId;
       if (owner === null || input.value !== owner) return { outcome: "refused", tool, reason: "not_own_input", field: null };
       const answer = handleToolCall(tool, args, { session: facts.session, requestId: owner, callId: facts.callId, now: deps.now(), stop: stopState() }, deps.ports);
-      return answer.outcome === "ok" && answer.tool === "start_worker" ? { ...answer, maxMinutes: Math.ceil(deps.programLimitMs / 60_000) } : answer;
+      return answer.outcome === "ok" && answer.tool === "start_worker" ? { ...answer, usualMinutes: Math.ceil(deps.programLimitMs / 60_000) } : answer;
     } catch {
       return { outcome: "unknown", tool };
     }

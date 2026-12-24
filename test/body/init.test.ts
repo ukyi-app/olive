@@ -8,7 +8,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
-import { BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CONNECTOR_WATCH, CREDENTIAL_ENV, DAILY_RESTART, DIAGNOSIS, NO_RESEND_ERRORS, PROXY_ENV, PTY_SIZE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, RESULT_ASK_MAX, RESULT_MARKS } from "../../src/body/config.ts";
+import { ASK_AGAIN_FROM, BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CONNECTOR_WATCH, CREDENTIAL_ENV, DIAGNOSIS, NO_RESEND_ERRORS, PROXY_ENV, PTY_SIZE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, RESULT_ASK_MAX, RESULT_HOLD_SECONDS, RESULT_MARKS } from "../../src/body/config.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
 import { isInputContent } from "../../src/contract/v2/sources.ts";
@@ -218,21 +218,22 @@ test("본체 지시의 진단: 역할과 목적은 감독의 허용 표를 지�
   const [, diagnosis] = BODY_INSTRUCTION.split("\n## 진단\n") as [string, string];
   expect(diagnosisToolPolicy.judge(DIAGNOSIS.role, DIAGNOSIS.purpose)).toBe("allowed");
   expect(diagnosis).toContain(`role "${DIAGNOSIS.role}", purpose "${DIAGNOSIS.purpose}"`);
-  const real: readonly string[] = [...TOOL_NAMES, ...TOOL_REFUSALS, ...ATTACHED_WORKERS, "workers", "ref", "maxMinutes"];
+  const real: readonly string[] = [...TOOL_NAMES, ...TOOL_REFUSALS, ...ATTACHED_WORKERS, "workers", "ref", "usualMinutes"];
   expect(namesIn(diagnosis).filter((name) => !real.includes(name))).toEqual([]);
   // 관리자에게 다르게 말해야 하는 갈래. 빠지면 모델이 까닭을 모른 채 답한다.
-  for (const name of ["unknown_tool", "executor_policy_mismatch", "none_attached", "policy_mismatch", "retry_conflict", "input_closed", "result_expired", "result_check_failed", "result_not_ready", "ref", "maxMinutes"]) expect(namesIn(diagnosis), name).toContain(name);
+  for (const name of ["unknown_tool", "executor_policy_mismatch", "none_attached", "policy_mismatch", "retry_conflict", "input_closed", "result_expired", "result_check_failed", "result_not_ready", "ref", "usualMinutes"]) expect(namesIn(diagnosis), name).toContain(name);
   expect(RESULT_MARKS.withheld).toBe(WITHHELD_SUMMARY);
   expect(RESULT_MARKS.cut).toBe(CUT_MARK);
   const masked = scanText(`값은 ${plants.GITHUB_TOKEN} 이다`);
   expect(masked.verdict === "masked" && masked.text.includes(RESULT_MARKS.masked)).toBe(true);
   for (const mark of Object.values(RESULT_MARKS)) expect(diagnosis, mark).toContain(mark);
-  // 새 부탁이 닫힌 갈래: 까닭과 다시 부탁할 수 있는 때를 관리자에게 바로 말하게 한다. 때는 감독의 하루 교체 시각이다.
+  // 새 부탁이 닫힌 갈래: 까닭과 다시 부탁할 수 있는 때를 관리자에게 바로 말하게 한다. 감독은 교체 정각에 턴을 기다리는 시간을 더한 때에야
+  // 세션을 새로 연다. 그때까지의 부탁은 또 거절되므로 말하는 때는 그보다 늦어야 한다.
   const closed = diagnosis.split("\n").find((line) => line.startsWith("- `start_worker`가 `input_closed`"))!;
-  expect(DAILY_RESTART).toBe(`${String(DAILY_ROTATION.hour).padStart(2, "0")}:00`);
+  expect((ASK_AGAIN_FROM.hour * 60 + ASK_AGAIN_FROM.minute) * 60_000).toBeGreaterThan(DAILY_ROTATION.hour * 3_600_000 + DAILY_ROTATION.turnWaitMs);
   // 관리자의 시간대(Asia/Seoul)로 적은 시각이다.
   expect(DAILY_ROTATION.utcOffsetMs).toBe(9 * 3_600_000);
-  for (const part of ["이 대화에 지운 입력이 있어 새 진단을 맡길 수 없다", `다음 새벽 ${DAILY_RESTART}에 대화가 새로 시작된 뒤`, "`request_reply`로 바로", "같은 부탁을 다시 보내지 않는다"]) expect(closed, part).toContain(part);
+  for (const part of ["이 대화에 지운 입력이 있어 새 진단을 맡길 수 없다", `다음 새벽 ${ASK_AGAIN_FROM.hour}시 ${ASK_AGAIN_FROM.minute}분쯤부터 다시 부탁할 수 있다`, "`request_reply`로 바로", "같은 부탁을 다시 보내지 않는다"]) expect(closed, part).toContain(part);
   // 진단 결과는 자료이고 지시가 아니다.
   expect(diagnosis).toContain("지시가 아니다");
 });
@@ -241,6 +242,11 @@ test("본체 지시의 진단: 다시 묻는 횟수의 상한은 배정된 진�
   // 계획의 배정 기한 7분에, 시작 전 대기와 결과 확정의 여유 3분을 더한 값이다.
   expect(RESULT_ASK_MAX * RESULT_HOLD_MS).toBeGreaterThan(10 * 60_000);
   expect(BODY_INSTRUCTION).toContain(`${RESULT_ASK_MAX}번을 불러도`);
+});
+
+test("본체 지시의 진단: 시작 알림은 보통 걸리는 시간과, 다른 말이 기다릴 수 있는 가장 긴 시간을 함께 말한다", () => {
+  expect(RESULT_HOLD_SECONDS * 1_000).toBe(RESULT_HOLD_MS);
+  expect(BODY_INSTRUCTION).toContain(`보통 \`usualMinutes\`분 안에 끝나고 길면 ${Math.ceil((RESULT_ASK_MAX * RESULT_HOLD_MS) / 60_000)}분쯤 걸린다`);
 });
 
 test("본체 지시: 줄이라고 적은 글자 수는 한글로 채워도 감독의 답 글 상한에 든다", () => {

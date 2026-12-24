@@ -8,7 +8,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash, createPublicKey } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DAILY_RESTART } from "../../src/body/config.ts";
+import { ASK_AGAIN_FROM } from "../../src/body/config.ts";
 import { createBriefInbox } from "../../src/executor/brief-inbox.ts";
 import { createCredentialInbox } from "../../src/executor/credential-inbox.ts";
 import { ExecutorLink } from "../../src/executor/link.ts";
@@ -156,7 +156,7 @@ test("질문 하나: 시작을 알리는 답이 먼저 나가고, 진단 프로�
   const input = await s.sup.front.submit([ask(brief), ["request_reply", { text: "조사를 시작했다" }], RESULT, SAY]);
   expect(await said(s.sup, input.jobId, 2)).toBe("답: 관찰: 파드 하나가 다시 떴다\n추정: 메모리 상한\n못 본 것: 지난주 로그");
   expect(await said(s.sup, input.jobId, 1)).toBe("조사를 시작했다");
-  expect(answers(s.w, "start_worker")).toEqual([{ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment", maxMinutes: 5 }]);
+  expect(answers(s.w, "start_worker")).toEqual([{ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment", usualMinutes: 5 }]);
   expect(readFileSync(s.worker!.question(), "utf8")).toBe(brief);
   expect(s.worker!.launcher.spawned).toBe(1);
   expect(runs(s.sup)).toHaveLength(1);
@@ -260,7 +260,7 @@ test("새 부탁이 input_closed로 거절되면: 까닭과 다시 부탁할 때
   const s = await scene();
   // 답은 열린 입력으로 나가고 질문만 닫힌 갈래다. 작업자 도구가 입력의 원문 수명을 읽는 자리만 닫힌 답으로 바꾼다.
   s.sup.ledger.inputSource = () => ({ known: true, value: { expiresAt: Date.now() + 60_000, ended: true } });
-  const notice = `이 대화에 지운 입력이 있어 새 진단을 맡길 수 없어요. 다음 새벽 ${DAILY_RESTART}에 대화가 새로 시작된 뒤 다시 부탁해 주세요.`;
+  const notice = `이 대화에 지운 입력이 있어 새 진단을 맡길 수 없어요. 다음 새벽 ${ASK_AGAIN_FROM.hour}시 ${ASK_AGAIN_FROM.minute}분쯤부터 다시 부탁할 수 있어요.`;
   const input = await s.sup.front.submit([ask("정상 질문"), ["request_reply", { text: notice }]]);
   expect(await said(s.sup, input.jobId)).toBe(notice);
   expect(answers(s.w, "start_worker")).toEqual([{ outcome: "refused", tool: "start_worker", reason: "input_closed", field: null }]);
@@ -271,7 +271,7 @@ test("붙어 있는 진단 실행기가 없으면 받되 none_attached를 싣고
   const s = await scene({ worker: "absent" });
   const input = await s.sup.front.submit([ask("정상 질문"), ["cancel_worker", { ref: "$ref" }], RESULT, SAY]);
   expect(await said(s.sup, input.jobId)).toStartWith("답: ");
-  expect(answers(s.w, "start_worker")).toEqual([{ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment", workers: "none_attached", maxMinutes: 5 }]);
+  expect(answers(s.w, "start_worker")).toEqual([{ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment", workers: "none_attached", usualMinutes: 5 }]);
   expect(waiting(s.sup)).toEqual([]);
 }, 60_000);
 

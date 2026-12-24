@@ -168,5 +168,5 @@ test("타이머를 걸지 못하면 쥐지 않고 그때의 답을 낸다", asyn
 test("start_worker의 ok 답에는 프로그램의 상한을 분으로 올려 싣는다", async () => {
   const w = world();
   const args = { role: "diagnosis", task: { purpose: "diagnose", brief: "왜 재시작하는지" } };
-  expect(await w.wiring.handlers.start_worker(w.facts(), args, 0)).toEqual({ outcome: "ok", tool: "start_worker", ref: w.work.ref, phase: "running", maxMinutes: 5 });
+  expect(await w.wiring.handlers.start_worker(w.facts(), args, 0)).toEqual({ outcome: "ok", tool: "start_worker", ref: w.work.ref, phase: "running", usualMinutes: 5 });
 });

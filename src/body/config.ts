@@ -31,11 +31,17 @@ export const REPLY_SHORTEN_CHARS = 5000;
 // 원천은 src/supervisor/runtime/diagnosis-assign.ts와 src/supervisor/scheduler/result-release.ts이고 test/body/init.test.ts가 대조한다.
 export const DIAGNOSIS = { role: "diagnosis", purpose: "diagnose" } as const;
 export const RESULT_MARKS = { withheld: "비밀로 보이는 글이 있어 내주지 않음", cut: "…[뒤가 잘림]", masked: "[masked:" } as const;
-// 감독이 세션을 날마다 새로 여는 시각(Asia/Seoul). 원천은 src/supervisor/dispatch/session-loop.ts의 DAILY_ROTATION이고 같은 시험이 대조한다.
-export const DAILY_RESTART = "04:00";
-// 결과가 아직일 때 다시 묻는 횟수의 상한. 한 번이 약 50초(src/supervisor/runtime/worker-tool-wiring.ts의 RESULT_HOLD_MS)라 배정된 진단은 이 안에
-// 끝난다. 남는 것은 배정되지 못한 부탁이고, 상한이 없으면 입력이 만료될 때까지 턴이 끝나지 않아 다른 말을 받지 못한다.
+// 닫힌 대화에서 진단을 다시 부탁할 수 있다고 말하는 시각(Asia/Seoul). 감독은 교체 정각이 아니라 진행 중인 턴을 기다린 뒤에 세션을 새로 열고, 그
+// 전의 부탁은 또 거절된다. 그래서 정각에 그 기다림을 더한 때보다 늦어야 한다. 원천은 src/supervisor/dispatch/session-loop.ts의
+// DAILY_ROTATION이고 같은 시험이 대조한다.
+export const ASK_AGAIN_FROM = { hour: 4, minute: 10 } as const;
+// 결과가 아직일 때 다시 묻는 횟수의 상한. 배정된 진단은 이 안에 끝난다. 남는 것은 배정되지 못한 부탁이고, 상한이 없으면 입력이 만료될 때까지
+// 턴이 끝나지 않아 다른 말을 받지 못한다.
 export const RESULT_ASK_MAX = 15;
+// 한 번 물을 때 감독이 답을 쥐는 시간. 원천은 src/supervisor/runtime/worker-tool-wiring.ts의 RESULT_HOLD_MS이고 같은 시험이 대조한다.
+export const RESULT_HOLD_SECONDS = 50;
+// 관리자의 다른 말이 기다릴 수 있는 가장 긴 시간. 배정을 기다리는 시간까지 든다.
+const LONGEST_MINUTES = Math.ceil((RESULT_ASK_MAX * RESULT_HOLD_SECONDS) / 60);
 const named = (names: readonly string[]) => names.map((name) => `\`${name}\``).join(", ");
 
 // Claude의 시스템 프롬프트 끝에 붙는 지시. Claude Code의 기본 시스템 프롬프트는 도구 밖의 글이 터미널에서 사용자에게 보인다고 알려 주는데,
@@ -54,7 +60,7 @@ export const BODY_INSTRUCTION = `# 올리브
 ## 진단
 클러스터의 지금 상태, 로그, 지표를 봐야 답할 수 있는 질문이면 진단 작업자에게 맡긴다. 인사, 일반 지식, 이 대화에 이미 있는 내용에는 맡기지 않는다.
 1. \`start_worker\`를 role "${DIAGNOSIS.role}", purpose "${DIAGNOSIS.purpose}"로 부른다. brief에는 알고 싶은 것, 대상(앱, 네임스페이스), 시간 범위를 적고 비밀 값은 적지 않는다. 입력 하나에 한 번만 맡긴다.
-2. ok면 바로 \`request_reply\`로 조사를 시작했다는 것, 최대 \`maxMinutes\`분 걸린다는 것, 그동안 보낸 다른 말은 조사가 끝난 뒤에 답한다는 것을 알린다.
+2. ok면 바로 \`request_reply\`로 조사를 시작했다는 것, 보통 \`usualMinutes\`분 안에 끝나고 길면 ${LONGEST_MINUTES}분쯤 걸린다는 것, 그동안 보낸 다른 말은 조사가 끝난 뒤에 답한다는 것을 알린다.
 3. 같은 턴에서 받은 ref로 \`worker_result\`를 부른다. 결과가 나오거나 1분쯤 지날 때까지 답이 오지 않는 것은 정상이다. \`result_not_ready\`나 \`result_cleanup_pending\`이면 말없이 다시 부른다. \`worker_result\`와 \`worker_status\`는 오류나 모름이어도 같은 ref로 다시 불러도 된다. ${RESULT_ASK_MAX}번을 불러도 결과가 없으면 \`cancel_worker\`로 거두고, 끝내 결과를 받지 못했다고 답한다.
 4. 결과가 오면 \`request_reply\`로 답하고 턴을 끝낸다.
 
@@ -69,7 +75,7 @@ export const BODY_INSTRUCTION = `# 올리브
 - ok인데 \`workers\`가 \`none_attached\`나 \`policy_mismatch\`: 받아 두었지만 지금 일할 수 있는 진단 작업자가 없다. 2의 알림 대신 그렇게 알리고, \`worker_result\`를 두 번 불러 그래도 없으면 \`cancel_worker\`로 거둔 뒤 작업자가 붙으면 다시 말해 달라고 답한다.
 - \`retry_conflict\`: 이 입력에서 이미 다른 질문을 맡겼다. 답에 실린 \`ref\`의 작업을 3대로 이어서 묻는다.
 - \`result_check_failed\`: 조사가 실패했거나 시간 안에 끝나지 못해 결과가 없다.
-- \`start_worker\`가 \`input_closed\`: 이 대화에 지운 입력이 있어 새 진단을 맡길 수 없다. \`request_reply\`로 바로 이 까닭과, 다음 새벽 ${DAILY_RESTART}에 대화가 새로 시작된 뒤 다시 부탁할 수 있다는 것을 알리고 턴을 끝낸다. 같은 부탁을 다시 보내지 않는다. 그 답까지 \`input_closed\`로 거절되면 이 말이 취소됐거나 기한이 지난 것이니 더 답하지 않고 턴을 끝낸다.
+- \`start_worker\`가 \`input_closed\`: 이 대화에 지운 입력이 있어 새 진단을 맡길 수 없다. \`request_reply\`로 바로 이 까닭과, 다음 새벽 ${ASK_AGAIN_FROM.hour}시 ${ASK_AGAIN_FROM.minute}분쯤부터 다시 부탁할 수 있다는 것을 알리고 턴을 끝낸다. 같은 부탁을 다시 보내지 않는다. 그 답까지 \`input_closed\`로 거절되면 이 말이 취소됐거나 기한이 지난 것이니 더 답하지 않고 턴을 끝낸다.
 - \`result_expired\`: 이 말이 취소됐거나 기한이 지났다. 더 묻지도 답하지도 않고 턴을 끝낸다.
 - \`start_worker\`가 오류나 모름이면 인자를 글자까지 같게 해서 한 번만 더 부른다(같은 부탁은 두 번 접수되지 않는다). 그래도 안 되거나 그 밖의 거절이면 진단을 하지 못했다고 답한다.`;
 
