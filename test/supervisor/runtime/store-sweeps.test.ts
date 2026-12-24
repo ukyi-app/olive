@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createStoreSweeps, ORPHAN_GRACE_MS, SWEEP_EVERY_MS } from "../../../src/supervisor/runtime/store-sweeps.ts";
+import { CLOCK_LEAP_MAX_MS, CLOCK_SETTLE_MS, createStoreSweeps, ORPHAN_GRACE_MS, START_GAP_MAX_MS, SWEEP_EVERY_MS } from "../../../src/supervisor/runtime/store-sweeps.ts";
 import type { ClockReading } from "../../../src/supervisor/runtime/shared-clock.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { type ResultBackend, storeBrief, storeReply, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
@@ -17,8 +17,11 @@ const sha = (body: Uint8Array) => createHash("sha256").update(body).digest("hex"
 
 function world() {
   const fault = { ledger: false, keys: false };
+  // 첫 설치는 하루 앞이다. 여기서 쓰는 글은 모두 이 장부가 생긴 뒤에 보관된 것이다.
+  const ledgerClock = { at: NOW - 24 * HOUR };
   const ledger = ready(
     open(tempPath(), {
+      clock: () => ledgerClock.at,
       faults: {
         at(point) {
           if (fault.ledger && point === "read") throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
@@ -26,6 +29,7 @@ function world() {
       },
     }),
   );
+  ledgerClock.at = NOW;
   const dir = tempDir();
   const made = createFileResultBackend({ dir, maxRecordBytes: 32_768 });
   if (made.status !== "ok") throw new Error("보관소");
@@ -35,6 +39,7 @@ function world() {
   const sweeps = createStoreSweeps({ ledger, backend, clock: { read: () => time.clock }, monoNow: () => time.mono, log: (event, fields) => void lines.push({ event, ...fields }) });
   return {
     ledger,
+    ledgerClock,
     backend: made.backend,
     fault,
     time,
@@ -173,4 +178,132 @@ test("사본에서 뜬 장부의 대조가 끝나기 전에는 장부에 없는 
   for (const _ of NAMES) sweeps.tick();
   expect(lines).toEqual([["orphans", null, 1], ["replies", null, 1]]);
   expect(w.files()).toEqual([]);
+});
+
+// 만료까지 100시간 남은 입력의 등록된 답 글, 결과, 질문. 정상 시계에서는 아무 정리도 지우지 않는다.
+function living(w: ReturnType<typeof world>) {
+  const owner = id();
+  const jobId = id();
+  const expiresAt = NOW + 100 * HOUR;
+  must(w.ledger.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest(owner), stopGeneration: 0, source: "admin", sourceRef: { ref: `source-store/${id()}`, digest: digest("source"), expiresAt }, now: NOW }));
+  const body = bytes("살아 있는 글");
+  const reply = storeReply(w.backend, { outputJobId: jobId, inputJobId: owner, digest: sha(body), body, now: NOW, expiresAt }) as { ref: string };
+  const epoch = w.ledger.runEpoch() as { value: number };
+  must(
+    w.ledger.recordFrontDoorOutput({
+      recipient: "front-door", jobId, action: "reply_candidate", requestDigest: digest(jobId), candidateDigest: sha(body), stopGeneration: 0, executionGeneration: epoch.value, publication: null, now: NOW,
+      selfCandidate: { inputJobId: owner, storedRef: reply.ref, expiresAt, producerKind: "tool", dedupeKey: id() },
+    }),
+  );
+  storeBrief(w.backend, { owner, retryKey: "start_worker:y", body, now: NOW, expiresAt });
+  storeResult(w.backend, { runId: id(), owner, digest: sha(body), body, now: NOW });
+}
+const unsettled = NAMES.map((sweep) => ({ event: "store_sweep", sweep, outcome: "unknown", reason: "clock_unsettled", deleted: 0, failed: 0, held: 0, refs: null }));
+// 장부도 같은 시계를 쓴다.
+function wall(w: ReturnType<typeof world>, at: number) {
+  w.time.clock = { state: "ok", at };
+  w.ledgerClock.at = at;
+}
+// 벽시계와 단조 시계를 함께 ms만큼 옮기고 한 주기를 돈다. pass가 스스로 옮기는 단조 시계만큼은 벽시계도 옮긴다.
+function steady(w: ReturnType<typeof world>, ms: number) {
+  if (w.time.clock.state !== "ok") throw new Error("시계");
+  wall(w, w.time.clock.at + ms);
+  w.time.mono += ms - SWEEP_EVERY_MS;
+  return w.pass();
+}
+
+test("벽시계만 앞으로 크게 뛰면 다음 주기에도 지우지 않고, 확인 시간 동안 고르게 간 뒤에만 지운다. 그사이 또 뛰면 처음부터 다시 센다", () => {
+  const w = world();
+  living(w);
+  expect(w.pass()).toEqual([]);
+  const before = w.bytes();
+  expect(before.size).toBe(3);
+  wall(w, NOW + 200 * HOUR);
+  expect(w.pass()).toEqual(unsettled);
+  expect(steady(w, SWEEP_EVERY_MS)).toEqual([]);
+  expect(steady(w, CLOCK_SETTLE_MS - 3 * SWEEP_EVERY_MS)).toEqual([]);
+  // 확인 시간이 차기 한 주기 전에 다시 뛴다(아래 pass가 한 주기를 옮긴다).
+  wall(w, NOW + 400 * HOUR);
+  w.pass();
+  expect(steady(w, CLOCK_SETTLE_MS - 1)).toEqual([]);
+  expect(w.bytes()).toEqual(before);
+  expect(steady(w, SWEEP_EVERY_MS).map((line) => [line.sweep, line.outcome])).toEqual(NAMES.map((sweep) => [sweep, "ok"]));
+  expect(w.files()).toEqual([]);
+});
+
+test("여유 안의 앞섬은 뛴 것이 아니고, 여유보다 작은 앞섬이 쌓여 넘으면 뛴 것이다", () => {
+  const w = world();
+  w.pass();
+  dead(w);
+  wall(w, NOW + SWEEP_EVERY_MS + CLOCK_LEAP_MAX_MS);
+  expect(w.pass().map((line) => [line.sweep, line.outcome, line.deleted])).toEqual(NAMES.map((sweep) => [sweep, "ok", 1]));
+  dead(w);
+  wall(w, NOW + 2 * SWEEP_EVERY_MS + CLOCK_LEAP_MAX_MS + 1);
+  expect(w.pass()).toEqual(unsettled);
+  expect(w.files()).toHaveLength(4);
+});
+
+for (const [name, seen, held] of [
+  ["여유 안이면 첫 주기에 지운다", (l) => must(l.enqueueInput({ requestId: id(), source: "admin-dm", sourceRef: { ref: `inbox/${id()}`, expiresAt: NOW + 9 * HOUR }, receivedAt: NOW - START_GAP_MAX_MS })), false],
+  ["여유보다 크면 확인 시간이 지난 뒤에 지운다", (l) => must(l.enqueueInput({ requestId: id(), source: "admin-dm", sourceRef: { ref: `inbox/${id()}`, expiresAt: NOW + 9 * HOUR }, receivedAt: NOW - START_GAP_MAX_MS - 1 })), true],
+  ["입력이 오래됐어도 실행기의 연락이 방금이면 첫 주기에 지운다", (l) => {
+    must(l.enqueueInput({ requestId: id(), source: "admin-dm", sourceRef: { ref: `inbox/${id()}`, expiresAt: NOW + 9 * HOUR }, receivedAt: NOW - 9 * HOUR }));
+    void l.nonceStore().consume("executor/session/0/store-s", "ab".repeat(16), NOW - 1_000);
+  }, false],
+] as readonly [string, (ledger: ReturnType<typeof world>["ledger"]) => void, boolean][]) {
+  test(`뜬 직후의 벽시계가 장부에 적힌 마지막 시각보다 앞선 것이 ${name}`, () => {
+    const w = world();
+    seen(w.ledger);
+    const body = bytes("글");
+    storeResult(w.backend, { runId: id(), owner: id(), digest: sha(body), body, now: NOW - ORPHAN_GRACE_MS - 1 });
+    const time = { mono: 7_000, wall: NOW };
+    const reasons: unknown[] = [];
+    const sweeps = createStoreSweeps({ ledger: w.ledger, backend: w.backend, clock: { read: () => ({ state: "ok", at: time.wall }) }, monoNow: () => time.mono, log: (_, fields) => void reasons.push(fields.reason) });
+    const pass = (ms: number) => {
+      time.mono += ms;
+      time.wall += ms;
+      for (const _ of NAMES) sweeps.tick();
+      return w.files().length;
+    };
+    // 만든 뒤 첫 주기까지 기다린 시간은 앞선 것으로 세지 않는다.
+    expect(pass(3 * HOUR)).toBe(held ? 1 : 0);
+    expect(reasons).toEqual(held ? NAMES.map(() => "clock_unsettled") : [null]);
+    expect(pass(CLOCK_SETTLE_MS - 1)).toBe(held ? 1 : 0);
+    expect(pass(SWEEP_EVERY_MS)).toBe(0);
+  });
+}
+
+test("장부의 마지막 시각을 읽지 못한 채 뜨면 확인 시간만큼 늦춰 지운다", () => {
+  const w = world();
+  dead(w);
+  w.fault.ledger = true;
+  const time = { ms: 0 };
+  const sweeps = createStoreSweeps({ ledger: w.ledger, backend: w.backend, clock: { read: () => ({ state: "ok", at: NOW + time.ms }) }, monoNow: () => time.ms, log: () => {} });
+  w.fault.ledger = false;
+  for (const _ of NAMES) sweeps.tick();
+  expect(w.files()).toHaveLength(4);
+  time.ms = CLOCK_SETTLE_MS;
+  for (const _ of NAMES) sweeps.tick();
+  expect(w.files()).toEqual([]);
+});
+
+test("장부가 생기기 전에 보관된 결과와 답 글은 유예가 지나도 지우지 않고 held로 알린다. 답 글은 머리의 기한이 지나면 지운다", () => {
+  const w = world();
+  const installedAt = NOW - 24 * HOUR;
+  const body = bytes("앞 장부의 글");
+  const store = (now: number) => [
+    storeResult(w.backend, { runId: id(), owner: id(), digest: sha(body), body, now }),
+    storeReply(w.backend, { outputJobId: id(), inputJobId: id(), digest: sha(body), body, now, expiresAt: NOW + HOUR }),
+  ].map((answer) => (answer as { ref: string }).ref.slice("results/".length));
+  const [result, reply] = store(installedAt - 1);
+  store(installedAt);
+  const lines = w.pass();
+  expect(w.files()).toEqual([result!, reply!].sort());
+  expect(lines).toEqual([
+    { event: "store_sweep", sweep: "orphans", outcome: "ok", reason: null, deleted: 1, failed: 0, held: 1, refs: `results/${result}` },
+    { event: "store_sweep", sweep: "replies", outcome: "ok", reason: null, deleted: 1, failed: 0, held: 1, refs: `results/${reply}` },
+  ]);
+  expect(w.pass()).toEqual([]);
+  expect(steady(w, HOUR)).toMatchObject([{ sweep: "replies", deleted: 1, held: 0 }]);
+  expect(w.files()).toEqual([result!]);
 });

@@ -500,13 +500,17 @@ export interface SweepInput {
   readonly keep: readonly string[];
   // 이 시각보다 먼저 보관된 것만 지운다. 기한의 길이는 부르는 쪽이 정한다.
   readonly before: number;
+  // keep을 낸 장부가 생긴 시각. 이보다 먼저 보관된 것은 다른 장부가 적은 결과일 수 있어 지우지 않고 unverified에 남긴다. 없으면 가리지 않는다.
+  readonly since?: number;
 }
 
 // 장부에 없고 보관 시각이 기한보다 앞선 것으로 확인된 기록(보관 뒤 장부에 적히지 못한 고아)만 지운다.
 // 머리를 읽지 못했거나 덜 읽혔거나 꼴이 틀려 보관 시각을 모르는 기록은 유예 안의 본문일 수 있으므로 지우지 않고 unverified에 남긴다.
 // 목록을 못 읽으면 아무것도 지우지 않는다.
 export function sweepStored(backend: ResultBackend, input: SweepInput): SweepAnswer {
-  if (!isPlainObject(input) || !hasOnly(input, ["keep", "before"]) || !Array.isArray(input.keep) || !isCount(input.before, 0)) return { status: "invalid" };
+  if (!isPlainObject(input) || !hasOnly(input, ["keep", "before", "since"]) || !Array.isArray(input.keep) || !isCount(input.before, 0)) return { status: "invalid" };
+  const since = input.since ?? 0;
+  if (!isCount(since, 0)) return { status: "invalid" };
   if (!input.keep.every((ref) => matches(ref, REF))) return { status: "invalid" };
   const keep = new Set<string>(input.keep);
   const listed = listStored(backend);
@@ -517,7 +521,7 @@ export function sweepStored(backend: ResultBackend, input: SweepInput): SweepAns
   for (const entry of listed.entries) {
     // 답 글과 질문 기록은 장부의 결과 참조 목록에 없지만 고아가 아니다(근거와 정리가 따로 있다). 지우지도, 사람이 볼 것으로 세지도 않는다.
     if (keep.has(entry.ref) || entry.state === "reply" || entry.state === "brief") continue;
-    if (entry.state !== "stored") {
+    if (entry.state !== "stored" || entry.storedAt < since) {
       unverified.push(entry.ref);
       continue;
     }
@@ -700,6 +704,9 @@ export interface ReplySweepInput {
   // 등록되지 않은 답 글(보관 뒤 장부에 적히지 못한 고아, 최종 이름 전에 끊긴 임시 사본)은 이 시각보다 먼저 보관됐거나 머리의 기한이
   // 지났을 때 지운다.
   readonly orphanBefore: number;
+  // registered를 낸 장부가 생긴 시각. 이보다 먼저 보관된 등록되지 않은 답 글은 다른 장부에 등록된 것일 수 있어 머리의 기한이 지날 때까지
+  // 지우지 않고 mismatched에 남긴다. 없으면 가리지 않는다.
+  readonly since?: number;
 }
 
 // deleted: 지우고 없음을 확인함. failed: 지우거나 확인하지 못함, 또는 기한이 지난 등록의 만료 관측을 장부에 적지 못함(다음 정리가 다시 본다). mismatched: 닫힌 등록의 자리가 그 출력의 답 글
@@ -749,9 +756,11 @@ function readHead<H>(range: (offset: number, length: number) => unknown, parse: 
 //   기록은 sweepStored의 unverified가 드러낸다.
 // - 작업자 결과는 건드리지 않는다.
 export function sweepReplies(backend: ResultBackend, input: ReplySweepInput, closures: ReplyClosures): ReplySweepAnswer {
-  if (!isPlainObject(input) || !hasOnly(input, ["registered", "now", "orphanBefore"]) || !Array.isArray(input.registered) || !isCount(input.now, 0) || !isCount(input.orphanBefore, 0)) {
+  if (!isPlainObject(input) || !hasOnly(input, ["registered", "now", "orphanBefore", "since"]) || !Array.isArray(input.registered) || !isCount(input.now, 0) || !isCount(input.orphanBefore, 0)) {
     return { status: "invalid" };
   }
+  const since = input.since ?? 0;
+  if (!isCount(since, 0)) return { status: "invalid" };
   if (!isPlainObject(closures) || typeof closures.close !== "function") return { status: "invalid" };
   const all = new Set<string>();
   // 닫힌 등록의 자리 → 그 등록의 출력 job_id.
@@ -793,6 +802,11 @@ export function sweepReplies(backend: ResultBackend, input: ReplySweepInput, clo
     if (removed.status === "deleted" || (removed.status === "absent" && !quietWhenAbsent)) deleted.push(ref);
     else if (removed.status !== "absent") failed.push(ref);
   };
+  const unregistered = (ref: string, storedAt: number, expiresAt: number) => {
+    if (expiresAt <= input.now) drop(ref, false);
+    else if (storedAt < since) mismatched.push(ref);
+    else if (storedAt < input.orphanBefore) drop(ref, false);
+  };
   const seen = new Set<string>();
   for (const entry of listed.entries) {
     seen.add(entry.ref);
@@ -804,7 +818,7 @@ export function sweepReplies(backend: ResultBackend, input: ReplySweepInput, clo
       else mismatched.push(entry.ref);
       continue;
     }
-    if (!all.has(entry.ref) && entry.state === "reply" && (entry.expiresAt <= input.now || entry.storedAt < input.orphanBefore)) drop(entry.ref, false);
+    if (!all.has(entry.ref) && entry.state === "reply") unregistered(entry.ref, entry.storedAt, entry.expiresAt);
   }
   // 최종 이름이 없는 닫힌 등록: 그 자리의 임시 사본만 남았을 수 있다.
   for (const [ref, registeredJob] of closed) {
@@ -830,7 +844,7 @@ export function sweepReplies(backend: ResultBackend, input: ReplySweepInput, clo
     if (seen.has(ref) || all.has(ref)) continue;
     const head = pendingReplyHead(backend, key, slot);
     if (head === "unknown") failed.push(ref);
-    else if (head !== null && head !== "absent" && (head.expires_at <= input.now || head.stored_at < input.orphanBefore)) drop(ref, false);
+    else if (head !== null && head !== "absent") unregistered(ref, head.stored_at, head.expires_at);
   }
   return { status: "ok", deleted, failed, mismatched };
 }

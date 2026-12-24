@@ -451,7 +451,7 @@
 - **`endedInputs`·`peekEndedInputs`:** 저장한 질문의 정리(`src/supervisor/scheduler/result-store.ts`의 `sweepBriefs`)가 머리의 기한 전에도 지울 질문의 소유자다. 부탁의 원본 참조가 아니라 입력을 낸다: 저장한 뒤 장부에 적히지 못한 질문은 부탁 줄이 없어, 참조로 내면 잊은 입력의 그 질문이 기한까지 남는다. 작업자 결과의 정리(같은 파일의 `sweepResults`)도 이 목록의 입력이 낸 결과를 지운다. 확정돼 장부에 적힌 결과도 같다.
 - **시각:** 부르는 쪽이 판정에 쓴 `now`를 받는다. 장부 시계를 따로 읽으면 두 판정의 시각이 갈린다.
 - **모름:** 읽기가 실패하면 `{ known: false }`이고 `null`이나 빈 목록이 아니다. 시험은 `test/ledger/input-source.test.ts`, 세션 전체는 `test/ledger/session-source.test.ts`.
-- **정리가 읽는 `peek` 셋(`peekEndedInputs`, `peekReportedResults()`, `peekReplyRetention()`)은 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는다.** 파일을 치우는 일의 일시 읽기 오류로 감독이 끝나지 않게 한다. `peekReportedResults`는 결과 보고가 적은 저장 참조 전부(`refs`), `peekReplyRetention`은 `frontDoorReplyRetention`과 같은 줄(`rows`)이다. 둘의 `held`가 참이면 사본에서 뜬 장부의 대조가 끝나지 않은 것이라, 목록에 없다는 것이 고아의 근거가 되지 못한다.
+- **정리가 읽는 `peek`(`peekEndedInputs`, `peekReportedResults()`, `peekReplyRetention()`, `peekInstalledAt()`, `peekLastSeenAt()`)은 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는다.** 파일을 치우는 일의 일시 읽기 오류로 감독이 끝나지 않게 한다. `peekReportedResults`는 결과 보고가 적은 저장 참조 전부(`refs`), `peekReplyRetention`은 `frontDoorReplyRetention`과 같은 줄(`rows`)이다. 둘의 `held`가 참이면 사본에서 뜬 장부의 대조가 끝나지 않은 것이라, 목록에 없다는 것이 고아의 근거가 되지 못한다. `peekInstalledAt`은 첫 설치 시각(사본도 원본의 것)이고, 이보다 먼저 보관된 글은 목록에 없어도 고아의 근거가 되지 못한다. `peekLastSeenAt`은 감독이 살아서 적은 마지막 시각의 어림(실행기 봉투의 nonce 시한, 마지막 입력, 답 글의 만료 관측 가운데 가장 늦은 것, 없으면 `null`)이고 장부를 연 직후에만 뜻이 있다.
 
 ### 배정(`assignToolRequest`)
 

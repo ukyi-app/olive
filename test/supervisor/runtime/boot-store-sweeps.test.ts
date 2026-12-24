@@ -8,7 +8,7 @@ import type { Ledger } from "../../../src/ledger/index.ts";
 import { SWEEP_EVERY_MS } from "../../../src/supervisor/runtime/store-sweeps.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { type ResultBackend, storeBrief, storeReply, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
-import { beginSession, digest, from, id, must, NOW, open, ready, worker } from "../../ledger/helpers.ts";
+import { beginSession, digest, from, id, must, NOW, open, ready, tempPath, worker } from "../../ledger/helpers.ts";
 import { world as bootWorld } from "./boot-world.ts";
 
 const HOUR = 3_600_000;
@@ -111,11 +111,18 @@ function seed(ledgerPath: string, dir: string) {
 
 const contents = (dir: string) => new Map(readdirSync(dir).map((name) => [`results/${name}`, createHash("sha256").update(readFileSync(join(dir, name))).digest("hex")]));
 
-async function booted(paths?: { ledgerPath: string; resultDir: string }, wall = NOW, front: { absent: boolean } = { absent: false }) {
+// 하루 전에 첫 설치를 마친 장부. 여기서 쓰는 글은 모두 이 장부가 생긴 뒤에 보관된 것이다.
+function installed(at = NOW - 24 * HOUR): string {
+  const path = tempPath();
+  open(path, { clock: () => at }).close();
+  return path;
+}
+
+async function booted(paths?: { ledgerPath: string; resultDir: string }, wall = NOW, front: { absent: boolean } = { absent: false }, prepare: (w: ReturnType<typeof bootWorld>) => void = () => {}) {
   const fault = { ledger: false, keys: false };
   const reads: string[] = [];
   const w = bootWorld({
-    ...(paths === undefined ? {} : { settings: paths }),
+    settings: paths ?? { ledgerPath: installed() },
     deps: {
       createResultBackend: (options) => {
         const made = createFileResultBackend(options);
@@ -130,6 +137,7 @@ async function booted(paths?: { ledgerPath: string; resultDir: string }, wall = 
   w.wall = wall;
   const peers = w.front.peers;
   w.front.peers = () => (front.absent ? Promise.reject(new Error("front_door_absent")) : peers());
+  prepare(w);
   const result = await w.boot();
   if (!result.ok) throw new Error(`기동하지 못했다: ${result.step} ${result.reason}`);
   await w.time.flush();
@@ -143,6 +151,7 @@ async function booted(paths?: { ledgerPath: string; resultDir: string }, wall = 
   }
   return {
     w,
+    running: result.running,
     ledger,
     fault,
     reads,
@@ -226,13 +235,109 @@ test("장부나 보관소를 읽지 못하는 동안 아무것도 지우지 않�
   }
 });
 
-test("복원을 마치기 전에는 아무것도 지우지 않고 장부의 정리 목록을 읽지 않으며, 마친 뒤 곧 정리한다", async () => {
+test("벽시계만 200시간 앞으로 뛰면 만료 전 글이 하나도 지워지지 않고, 시계가 돌아온 뒤 다시 띄워도 답 글이 모두 열려 있다", async () => {
+  const b = await booted();
+  await b.pass(0);
+  const before = b.files();
+  b.w.wall += 199 * HOUR;
+  // 뛴 뒤 30분 동안 고르게 간다. 그 안에 시계가 고쳐진다.
+  for (let i = 0; i < 30; i += 1) await b.pass(60_000, () => expect(b.files()).toEqual(before));
+  expect(b.sweeps().slice(-4).map((line) => [line.sweep, line.outcome, line.reason])).toEqual(["briefs", "results", "orphans", "replies"].map((sweep) => [sweep, "unknown", "clock_unsettled"]));
+  await b.stop();
+
+  const again = await booted(b.paths, NOW + HOUR / 2);
+  await again.pass(0, () => expect(again.files()).toEqual(before));
+  const retention = again.ledger.frontDoorReplyRetention();
+  expect(retention.known && retention.value.map((row) => row.closed)).toEqual(names.map(() => false));
+  await again.stop();
+});
+
+test("이미 틀린 시계로 뜨면 서버가 선 직후 실행기의 연락이 그 시계로 적혀도 첫 주기에 만료 전 글을 지우지 않는다", async () => {
+  const wrong = NOW + 200 * HOUR;
+  const b = await booted(undefined, wrong, undefined, (w) => {
+    const { startServer } = w.deps;
+    w.deps = {
+      ...w.deps,
+      startServer: async (options) => {
+        const started = await startServer(options);
+        void w.opened!.nonceStore().consume("executor/session/0/store-s", "ef".repeat(16), wrong + 30_000);
+        return started;
+      },
+    };
+  });
+  await b.pass(0, () => expect(b.files()).toEqual(b.before));
+  expect(b.sweeps().map((line) => line.reason)).toEqual(Array(4).fill("clock_unsettled"));
+  await b.stop();
+});
+
+test("오래 멈췄다 깬 감독은 시계가 두 시간 고르게 가면 만료된 글을 모두 지운다", async () => {
+  const b = await booted();
+  await b.pass(0);
+  b.w.wall += 199 * HOUR;
+  await b.pass();
+  expect(b.files().size).toBeGreaterThan(0);
+  await b.pass(2 * HOUR);
+  expect([...b.files().keys()]).toEqual([]);
+  await b.stop();
+});
+
+test("새로 만든 장부로 앞 장부의 보관소를 열면 결과와 답 글을 지우지 않고 held로 알리며, 원래 장부로 되돌리면 답 글의 파일이 그대로다", async () => {
+  const b = await booted();
+  await b.pass(0);
+  await b.stop();
+  const before = b.files();
+  // 유예는 지났고, 가장 이른 만료(두 시간)는 아직이다.
+  const fresh = await booted({ ledgerPath: installed(NOW + 60_000), resultDir: b.paths.resultDir }, NOW + 1.5 * HOUR);
+  await fresh.pass(0);
+  await fresh.pass();
+  expect(fresh.files()).toEqual(before);
+  // 끝나지 않은 입력 여섯의 결과와 답 글에 유예가 남은 고아 하나씩이다.
+  expect(fresh.sweeps().map((line) => [line.sweep, line.outcome, line.deleted, line.held])).toEqual([["orphans", "ok", 0, 7], ["replies", "ok", 0, 7]]);
+  await fresh.stop();
+
+  const again = await booted(b.paths, NOW + HOUR / 2);
+  await again.pass(0);
+  const { refs } = b.seeded!;
+  expect(names.map((name) => again.files().get(refs[name].reply))).toEqual(names.map((name) => b.before.get(refs[name].reply)));
+  await again.stop();
+});
+
+test("같은 주기의 앞일이 끝 차례를 시작하면 정리를 시작하지 않는다", async () => {
+  const stop = { armed: false, asked: 0, now: () => {} };
+  const testInput = () => {
+    if (stop.armed) {
+      stop.asked += 1;
+      stop.now();
+    }
+    throw new Error("입력 없음");
+  };
+  const b = await booted(undefined, NOW, undefined, (w) => {
+    w.deps = { ...w.deps, frontDoor: { ...w.deps.frontDoor, testInput } as never };
+  });
+  stop.now = () => void b.running.stop();
+  await b.pass();
+  await b.pass(SWEEP_EVERY_MS - 5_000);
+  const [reads, files] = [b.reads.length, b.files()];
+  expect(reads).toBeGreaterThan(0);
+  stop.armed = true;
+  await b.pass(5_000);
+  expect(stop.asked).toBe(1);
+  expect(b.reads).toHaveLength(reads);
+  expect(b.files()).toEqual(files);
+  await b.stop();
+});
+
+test("복원을 마치기 전에는 아무것도 지우지 않고 장부의 정리 목록을 읽지 않으며, 마친 뒤 시계를 확인하고 정리한다", async () => {
   const front = { absent: true };
   const b = await booted(undefined, NOW + 101 * HOUR, front);
   await b.pass(SWEEP_EVERY_MS, () => expect(b.files()).toEqual(b.before));
   expect([b.reads, b.sweeps()]).toEqual([[], []]);
   front.absent = false;
   for (let i = 0; i < 3; i += 1) await b.pass(0);
+  // 장부에 적힌 마지막 시각보다 101시간 뒤에 떴다. 오래 꺼져 있던 것인지 시계가 틀린 것인지 몰라 바로 지우지 않는다.
+  expect(b.files()).toEqual(b.before);
+  expect(b.sweeps()).toMatchObject([{ reason: "clock_unsettled" }, { reason: "clock_unsettled" }, { reason: "clock_unsettled" }, { reason: "clock_unsettled" }]);
+  await b.pass(2 * HOUR);
   expect([...b.files().keys()]).toEqual([]);
   await b.stop();
 });

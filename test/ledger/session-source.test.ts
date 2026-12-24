@@ -2,8 +2,9 @@
 // 섞일 수 있어, 그 세션에 넣은 입력 가운데 가장 이른 만료를 따르고 하나라도 잊으면 닫힌다. 실제 장부 파일에 공개 쓰기로 세션과 처리
 // 위치를 적고 본다. 두 읽기는 늘 같은 입력을 닫혔다고 해야 하므로 view가 물을 때마다 대조한다.
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import { type Ledger, LedgerInputError, loadMigrations, type SourceScope } from "../../src/ledger/index.ts";
-import { beginSession, digest, id, must, NOW, open, ready, tempPath } from "./helpers.ts";
+import { beginSession, digest, id, must, NOW, open, ready, tempDir, tempPath } from "./helpers.ts";
 
 const HOUR = 3_600_000;
 
@@ -101,6 +102,19 @@ test("넣었다는 영수증이 아직 오지 않은 입력은 지금 세션의 
   expect(w.view(b.owner, NOW)).toMatchObject({ ended: true });
 });
 
+test("영수증이 아직 오지 않은 입력은 앞서 넣은 입력이나 앞에서 기다리는 입력을 잊으면 닫힌다. 스스로는 잊지도 만료되지도 않았다", () => {
+  for (const pick of [0, 1]) {
+    const w = world();
+    const all = [w.input(NOW + 50 * HOUR), w.input(NOW + 50 * HOUR), w.input(NOW + 50 * HOUR)];
+    const s = beginSession(w.ledger);
+    inserted(w.ledger, s.sessionId, 1);
+    expect(w.view(all[2]!.owner, NOW)).toEqual({ expiresAt: NOW + 50 * HOUR, ended: false });
+    w.forget(all[pick]!.ref);
+    expect(w.view(all[2]!.owner, NOW)).toMatchObject({ ended: true });
+    expect(w.view(all[2]!.owner, NOW, "input")).toEqual({ expiresAt: NOW + 50 * HOUR, ended: false });
+  }
+});
+
 test("영수증을 잃고 세션이 바뀌어도 부탁을 낸 세션의 입력을 본다", () => {
   const w = world();
   const a = w.input(NOW + 5 * HOUR);
@@ -170,4 +184,18 @@ test("정리의 읽기 셋은 실패하면 known: false이고 장부를 고장�
   ]);
   expect(() => w.ledger.peekEndedInputs({ now: NOW, scope: "all" as never })).toThrow(LedgerInputError);
   expect(() => w.ledger.inputSource({ requestId: id(), now: NOW, scope: "all" as never })).toThrow(LedgerInputError);
+});
+
+test("첫 설치 시각은 사본에서도 원본의 것이고, 마지막 시각은 입력·실행기의 연락·만료 관측 가운데 가장 늦은 것이다. 아무것도 없으면 null이다", () => {
+  const w = world();
+  w.clock.now = NOW + HOUR;
+  expect([w.ledger.peekInstalledAt(), w.ledger.peekLastSeenAt()]).toEqual([{ known: true, value: NOW }, { known: true, value: null }]);
+  w.input(NOW + 9 * HOUR);
+  expect(w.ledger.peekLastSeenAt()).toEqual({ known: true, value: NOW });
+  void w.ledger.nonceStore().consume("executor/session/0/store-s", "cd".repeat(16), NOW + 2 * HOUR);
+  expect(w.ledger.peekLastSeenAt()).toEqual({ known: true, value: NOW + 2 * HOUR });
+  const path = join(tempDir(), "copy.db");
+  const snapshot = w.ledger.createSnapshot({ path, maxBytes: 64 * 1024 * 1024 });
+  if (!snapshot.ok) throw new Error(snapshot.reason);
+  expect(open(path, { clock: () => NOW + 5 * HOUR }).peekInstalledAt()).toEqual({ known: true, value: NOW });
 });

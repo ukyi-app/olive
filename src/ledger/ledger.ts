@@ -3245,7 +3245,7 @@ export class Ledger {
     return this.#read(() => this.#endedInputs(now));
   }
 
-  // 보관소의 주기 정리가 읽는 셋. 실패해도 장부를 고장으로 표시하지 않고 허가를 버리지 않는다: 파일을 치우는 일의 일시 읽기 오류로
+  // 보관소의 주기 정리가 읽는 것들. 실패해도 장부를 고장으로 표시하지 않고 허가를 버리지 않는다: 파일을 치우는 일의 일시 읽기 오류로
   // 접수가 닫히고 감독이 끝나면 안 된다. 이미 고장으로 표시된 장부는 알려진 값을 내지 않는다.
   #peek<T>(fn: () => T): Read<T> {
     if (this.#closed) return { known: false, reason: "closed" };
@@ -3272,6 +3272,25 @@ export class Ledger {
       refs: (this.#db.query("SELECT DISTINCT stored_ref FROM deliveries WHERE stored_ref IS NOT NULL").all() as { stored_ref: string }[]).map((row) => row.stored_ref),
       held: this.#snapshotHeld(),
     }));
+  }
+
+  // 이 장부의 첫 설치 시각. 사본도 원본의 시각을 그대로 갖는다. 이보다 먼저 보관된 글은 이 장부가 적었을 수 없는 글이다.
+  peekInstalledAt(): Read<number> {
+    return this.#peek(() => safe((this.#db.query("SELECT created_at FROM ledger_identity WHERE id = 1").get() as { created_at: number }).created_at, "ledger_identity.created_at"));
+  }
+
+  // 감독이 살아서 적은 마지막 시각의 어림. 뜬 직후의 벽시계가 크게 틀렸는지 가늠하는 데만 쓴다. 실행기의 봉투마다 적히는 nonce(시한이라
+  // 봉투의 수명만큼 뒤일 수 있다), 마지막으로 받은 입력, 답 글의 만료 관측 가운데 가장 늦은 것이고, 하나도 없으면 null이다.
+  // 함정: 뜬 뒤의 쓰기는 지금 시계로 적히므로 연 직후에 읽어야 앞 프로세스의 시각이다.
+  peekLastSeenAt(): Read<number | null> {
+    return this.#peek(() => {
+      const at = [
+        "SELECT MAX(expires_at) AS at FROM nonces",
+        "SELECT MAX(received_at) AS at FROM (SELECT received_at FROM inputs ORDER BY seq DESC LIMIT 1)",
+        ...(this.#replyCandidates ? ["SELECT MAX(closed_at) AS at FROM frontdoor_reply_closures"] : []),
+      ].flatMap((sql) => (this.#db.query(sql).get() as { at: number | null }).at ?? []);
+      return at.length === 0 ? null : safe(Math.max(...at), "last_seen_at");
+    });
   }
 
   // 답 글의 보존 목록(frontDoorReplyRetention과 같은 줄).

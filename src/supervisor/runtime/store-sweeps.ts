@@ -2,7 +2,8 @@
 // scheduler/result-store.ts가 정하고, 이 파일은 그 근거를 장부에서 읽어 넘기고 때를 정한다. 설명은 store-sweeps.md다.
 //
 // 지키는 것:
-// 1. 근거를 하나라도 모르면(시계, 장부, 보관소) 그 정리는 아무것도 지우지 않고 다음 주기에 다시 한다.
+// 1. 근거를 하나라도 모르면(시계, 장부, 보관소) 그 정리는 아무것도 지우지 않고 다음 주기에 다시 한다. 벽시계가 앞으로 크게 뛴 것도 모름이다:
+//    지운 글은 시계를 고쳐도 돌아오지 않는다.
 // 2. 한 번 부를 때 정리 하나만 끝까지 돈다. 기다림이 없어 답 글의 보관과 등록 사이에 끼지 않고, 멈춤은 정리 하나보다 오래 기다리지 않는다.
 // 3. 정리의 실패로 감독을 끝내지 않는다. 장부는 고장을 표시하지 않는 읽기로 읽는다. 쓰기는 답 글의 만료 관측 하나다.
 import type { Ledger } from "../../ledger/index.ts";
@@ -15,13 +16,23 @@ import type { SharedClock } from "./shared-clock.ts";
 export const SWEEP_EVERY_MS = 60_000;
 // 장부에 없는 기록을 고아로 보기까지의 유예. 보관과 장부 쓰기 사이가 이보다 길 수 없다.
 export const ORPHAN_GRACE_MS = 3_600_000;
+// 벽시계를 믿지 않는 조건 셋. 뒤로 간 시계는 공유 시계가 가려내므로 여기서는 앞으로 간 것만 본다.
+// 도는 동안 벽시계가 단조 시계보다 더 갈 수 있는 여유. 글이 일찍 지워질 수 있는 한도이기도 하다. 시간 동기화가 하는 보통의 맞춤(초 단위)은
+// 넘지 않게 두었다.
+export const CLOCK_LEAP_MAX_MS = 300_000;
+// 뜰 때 벽시계가 장부의 마지막 시각보다 앞설 수 있는 여유. 뛴 것과 꺼져 있던 것을 가를 수 없어, 배포나 재시작의 꺼짐은 걸리지 않게 위의
+// 여유보다 길게 둔다. 이 안의 틀린 시계는 지나가므로 글이 그만큼 일찍 지워질 수 있다.
+export const START_GAP_MAX_MS = 3_600_000;
+// 여유를 넘은 뒤 벽시계가 단조 시계와 고르게 가야 하는 시간. 시간 동기화가 틀린 시계를 되돌릴 틈이다(chrony의 기본 최대 물음 간격
+// 1,024초가 세 번 든다). 오래 멈췄다 깬 때와 오래 꺼져 있다 뜬 때에는 만료된 글이 이만큼 더 남으므로 더 늘리지 않는다.
+export const CLOCK_SETTLE_MS = 3_600_000;
 // 기록 한 줄에 싣는 참조의 수. 참조는 자리 이름일 뿐이고 글이나 소유자를 담지 않는다.
 const REFS_MAX = 5;
 
 export type StoreSweepName = "briefs" | "results" | "orphans" | "replies";
 
 export interface StoreSweepPorts {
-  readonly ledger: Pick<Ledger, "peekEndedInputs" | "peekReportedResults" | "peekReplyRetention" | "closeExpiredFrontDoorReplies">;
+  readonly ledger: Pick<Ledger, "peekEndedInputs" | "peekReportedResults" | "peekReplyRetention" | "peekInstalledAt" | "peekLastSeenAt" | "closeExpiredFrontDoorReplies">;
   readonly backend: ResultBackend;
   readonly clock: Pick<SharedClock, "read">;
   readonly monoNow: () => number;
@@ -35,16 +46,46 @@ interface Swept {
   // 지워도 되는지 확인하지 못해 남긴 것. 사람이 본다.
   readonly held: readonly string[];
 }
-// snapshot_held: 사본에서 뜬 장부의 대조가 끝나지 않아 고아를 가릴 수 없다. failed: 정리가 받지 않은 값이거나 던졌다.
-type Outcome = Swept | "clock" | "ledger" | "store" | "snapshot_held" | "failed";
+// clock_unsettled: 벽시계가 앞으로 뛰어 고르게 가는지 확인하는 중이다. snapshot_held: 사본에서 뜬 장부의 대조가 끝나지 않아 고아를 가릴 수
+// 없다. failed: 정리가 받지 않은 값이거나 던졌다.
+type Outcome = Swept | "clock" | "clock_unsettled" | "ledger" | "store" | "snapshot_held" | "failed";
 
 export interface StoreSweeps {
   // 때가 됐으면 다음 정리 하나를 돈다. 던지지 않는다. 복원을 마치고 멈춤이 아닐 때만 부른다.
   tick(): void;
 }
 
+// 벽시계를 지울 근거로 써도 되는가. 벽시계에서 단조 시계를 뺀 차이가 믿던 값보다 여유 넘게 커지면 뛴 것이고, 그때부터 CLOCK_SETTLE_MS
+// 동안 거짓이다. 한 주기만 건너뛰면 다음 주기에는 틀린 시계도 고르게 간 것으로 보인다. 믿는 값은 뛴 때 말고는 올리지 않는다: 올리면 여유보다
+// 작은 앞섬이 쌓이는 것을 놓친다.
+function clockGuard({ ledger, monoNow }: Pick<StoreSweepPorts, "ledger" | "monoNow">): (wall: number, mono: number) => boolean {
+  // 장부에 시각이 하나도 없으면 입력도 등록도 없는 장부라 견줄 것이 없다. 읽지 못했으면 뛴 것으로 본다.
+  let trusted = Number.NEGATIVE_INFINITY;
+  try {
+    const seen = ledger.peekLastSeenAt();
+    const mono = monoNow();
+    if (seen.known && Number.isFinite(mono)) trusted = seen.value === null ? Number.POSITIVE_INFINITY : seen.value - mono;
+  } catch {
+    // 모름 그대로다.
+  }
+  let slack = START_GAP_MAX_MS;
+  let first = true;
+  let settledAt = Number.NEGATIVE_INFINITY;
+  return (wall, mono) => {
+    const offset = wall - mono;
+    const leapt = offset > trusted + slack;
+    if (leapt) settledAt = mono + CLOCK_SETTLE_MS;
+    trusted = leapt || first ? offset : Math.min(trusted, offset);
+    first = false;
+    slack = CLOCK_LEAP_MAX_MS;
+    return mono >= settledAt;
+  };
+}
+
+// 장부를 연 직후, 다른 쓰기보다 먼저 만든다: 뜬 직후의 벽시계를 앞 프로세스가 장부에 적은 시각과 견준다.
 export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
   const { ledger, backend } = ports;
+  const clockSettled = clockGuard(ports);
   const closures = ledgerReplyClosures(ledger);
   const ended = (scope: "input" | "session", now: number) => ledger.peekEndedInputs({ now, scope });
 
@@ -74,7 +115,9 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
         const reported = ledger.peekReportedResults();
         if (!reported.known) return "ledger";
         if (reported.value.held) return "snapshot_held";
-        const answer = sweepStored(backend, { keep: reported.value.refs, before: orphanBefore(now) });
+        const installed = ledger.peekInstalledAt();
+        if (!installed.known) return "ledger";
+        const answer = sweepStored(backend, { keep: reported.value.refs, before: orphanBefore(now), since: installed.value });
         if (answer.status === "ok") return { deleted: answer.deleted, failed: answer.failed, held: answer.unverified };
         return answer.status === "invalid" ? "failed" : "store";
       },
@@ -85,7 +128,9 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
         const retention = ledger.peekReplyRetention();
         if (!retention.known) return "ledger";
         if (retention.value.held) return "snapshot_held";
-        const answer = sweepReplies(backend, { registered: retention.value.rows, now, orphanBefore: orphanBefore(now) }, closures);
+        const installed = ledger.peekInstalledAt();
+        if (!installed.known) return "ledger";
+        const answer = sweepReplies(backend, { registered: retention.value.rows, now, orphanBefore: orphanBefore(now), since: installed.value }, closures);
         if (answer.status === "ok") return { deleted: answer.deleted, failed: answer.failed, held: answer.mismatched };
         return answer.status === "invalid" ? "failed" : "store";
       },
@@ -121,15 +166,17 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
       const sweep = sweeps[next]!;
       let outcome: Outcome;
       try {
+        const at = ports.monoNow();
+        if (!Number.isFinite(at)) return;
         if (next === 0) {
-          const at = ports.monoNow();
-          if (!Number.isFinite(at) || at < dueAt) return;
+          if (at < dueAt) return;
           dueAt = at + SWEEP_EVERY_MS;
         }
         next = (next + 1) % sweeps.length;
         // 뒤로 간 시계로 고르면 고아의 유예가 틀리고, 하한으로 고르면 아직 오지 않은 때를 지금으로 본다. ok일 때만 지운다.
         const now = ports.clock.read();
-        outcome = now.state === "ok" ? sweep.run(now.at) : "clock";
+        if (now.state !== "ok") outcome = "clock";
+        else outcome = clockSettled(now.at, at) ? sweep.run(now.at) : "clock_unsettled";
       } catch {
         outcome = "failed";
       }

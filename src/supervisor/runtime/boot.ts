@@ -642,6 +642,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     closeLedger();
     return fail("ledger", SUPERVISOR_EXIT.ledger, `result_dir:${backend.reason}`);
   }
+  // 정리를 부르는 곳은 주기(loop)다. 여기서 만드는 까닭은 장부에 아직 아무것도 적지 않은 때의 마지막 시각을 읽어야 하기 때문이다.
+  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, clock: shared, monoNow: deps.monoNow, log });
   // 서버는 아래에서 시작한다. 복원 포트 둘(이웃, 점유)은 2단계에서만 서버를 읽고, 2단계는 서버가 선 뒤의 주기에서만 부른다.
   let server: ConnectionServer | null = null;
   const table = () => {
@@ -1610,7 +1612,6 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       }
     });
 
-  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, clock: shared, monoNow: deps.monoNow, log });
   const loop = async (): Promise<void> => {
     while (!stopping) {
       // 박자 전에 끝낼 사유를 본다: 장부 고장·허가 폐기 뒤에는 서버 tick도 박자도 부르지 않는다.
