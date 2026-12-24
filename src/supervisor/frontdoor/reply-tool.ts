@@ -17,15 +17,22 @@
 //   작업을 묻는다. 같은 호출 ID에 다른 텍스트는 retry_conflict다.
 // 송신기를 잇는 값(gate·current·now·random)은 내부 연산의 의존(ReplyDeps)으로 받는다. gate는 링크의 authority와 같은 조립의 접수 문이어야
 // 한다(runtime/boot.md 정한 것 12).
+// 비밀 검사(screen 포트)를 받으면 답 글은 보관하고 싣기 전에 그 검사를 지난다. 세션이 남이 쓴 로그가 섞인 진단 메모를 읽으면 모델이 옮겨 적은
+// 글에도 비밀이 들 수 있다. 걸리지 않은 글은 글자 그대로 나간다. 검사는 이름 붙은 값(token = …)도 가려 평범한 코드 이야기가 걸릴 수 있으므로,
+// 그런 자료가 세션에 들어오지 않는 조립에는 넘기지 않는다.
 // 함정: 답 글 텍스트를 결과·기록·예외에 싣지 않는다.
+import type { ScanResult } from "../../secret-scan/scan.ts";
 import { PATTERNS } from "../scheduler/tools.ts";
 import { gateRetryNow, type RetryEnd, type RetryInput, type RetryPorts, runOutputRetry } from "./output-retry.ts";
-import { createReplyCandidates, type ReplyDeps, type ReplyOutcome, type ReplyRequest } from "./reply-candidates.ts";
+import { createReplyCandidates, replyContent, type ReplyDeps, type ReplyOutcome, type ReplyRequest } from "./reply-candidates.ts";
 
 export const REQUEST_REPLY = "request_reply";
 
 // 모름은 known: false 하나다(scheduler/tools.ts와 같은 꼴).
 export type Answer<T> = { readonly known: true; readonly value: T } | { readonly known: false };
+
+// 비밀로 보이는 부분을 짚어 가릴 수 없는 답 대신 내는 글. 답을 거절하면 사람에게는 아무 말도 가지 않는다.
+export const REPLY_WITHHELD_NOTICE = "답에 비밀로 보이는 값이 섞여 있어 그대로 보내지 않았어요. 값을 빼고 다시 물어봐 주세요.";
 
 export interface ReplySession {
   readonly id: string;
@@ -62,6 +69,8 @@ export interface ReplyToolPorts {
   // 지금의 정지 상태. 던지거나 꼴 밖이면 모름이다.
   readonly stop: () => ReplyStop;
   readonly replies: ReplyDeps;
+  // 답 글의 비밀 검사(src/secret-scan/scan.ts의 scanText). 없으면 글을 그대로 낸다.
+  readonly screen?: (text: string) => ScanResult;
 }
 
 export const REPLY_TOOL_REFUSALS = [
@@ -91,8 +100,10 @@ export type ReplyToolRefusal = (typeof REPLY_TOOL_REFUSALS)[number];
 // ok는 현관이 그 job_id를 받았다는 답이다(confirmed: 올렸다고 확정(결과 posted), pending: 받았고 확정 전). 현관이 올리지 않기로 확정한 것은
 // front_door_refused 거절이다. 그 밖(싣지 못함, 답 없음, 현관이 모름, 계약 밖의 결과 꼴)은 unknown이고 같은 호출 ID로 다시 부르면 같은
 // 작업을 묻는다.
+export type Screened = "masked" | "withheld";
 export type ReplyToolAnswer =
-  | { readonly outcome: "ok"; readonly tool: typeof REQUEST_REPLY; readonly job_id: string; readonly delivery: "confirmed" | "pending" }
+  // screened는 비밀 검사가 글을 바꿨을 때만 있다. masked: 비밀로 보이는 자리만 가려 냈다. withheld: 글 대신 안내 글(REPLY_WITHHELD_NOTICE)을 냈다.
+  | { readonly outcome: "ok"; readonly tool: typeof REQUEST_REPLY; readonly job_id: string; readonly delivery: "confirmed" | "pending"; readonly screened?: Screened }
   | { readonly outcome: "refused"; readonly tool: typeof REQUEST_REPLY; readonly reason: ReplyToolRefusal; readonly field: string | null }
   | { readonly outcome: "unknown"; readonly tool: typeof REQUEST_REPLY };
 
@@ -210,6 +221,19 @@ function admit(ports: ReplyToolPorts, handle: unknown): Admission {
   return { ctx };
 }
 
+// 실을 글. 보낼 수 없는 꼴과 길이는 검사하지 않고 내부 연산의 거절에 맡긴다. 검사가 던지면 비밀이 없다고 볼 근거가 없어 안내 글이다.
+function screenText(scan: ReplyToolPorts["screen"], text: string): { readonly text: string; readonly screened: Screened | null } {
+  if (scan === undefined || replyContent(text) === null) return { text, screened: null };
+  try {
+    const scanned = scan(text);
+    if (scanned.verdict === "clean") return { text, screened: null };
+    if (scanned.verdict === "masked") return { text: scanned.text, screened: "masked" };
+  } catch {
+    // 아래 안내 글.
+  }
+  return { text: REPLY_WITHHELD_NOTICE, screened: "withheld" };
+}
+
 export function createRequestReply(ports: ReplyToolPorts): RequestReply {
   const replies = createReplyCandidates(ports.replies);
 
@@ -223,14 +247,16 @@ export function createRequestReply(ports: ReplyToolPorts): RequestReply {
     for (const key of Object.keys(args)) if (key !== "text") return done(refuse("unknown_field", key));
     if (typeof args.text !== "string") return done(refuse("malformed_argument", "text"));
 
-    const request: ReplyRequest = { inputJobId: ctx.inputJobId, callKey: { producer: "tool", key: ctx.callId }, text: args.text };
+    const safe = screenText(ports.screen, args.text);
+    const request: ReplyRequest = { inputJobId: ctx.inputJobId, callKey: { producer: "tool", key: ctx.callId }, text: safe.text };
     let outcome: ReplyOutcome;
     try {
       outcome = await replies.answer(request);
     } catch {
       outcome = { kind: "unknown", stage: "ledger" };
     }
-    return { answer: toAnswer(outcome), handle, outcome, request };
+    const answer = toAnswer(outcome);
+    return { answer: answer.outcome === "ok" && safe.screened !== null ? { ...answer, screened: safe.screened } : answer, handle, outcome, request };
   }
 
   async function follow(result: ReplyToolResult, pace: Pick<RetryPorts, "pause" | "observe">): Promise<RetryEnd | null> {

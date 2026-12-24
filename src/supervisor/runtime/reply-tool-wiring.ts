@@ -10,7 +10,7 @@
 import type { Ledger } from "../../ledger/index.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import type { ReplyDeps } from "../frontdoor/reply-candidates.ts";
-import { type Answer, createRequestReply, REQUEST_REPLY, type ReplySessionPort, type ReplyStop, type ReplyToolResult } from "../frontdoor/reply-tool.ts";
+import { type Answer, createRequestReply, REQUEST_REPLY, type ReplySessionPort, type ReplyStop, type ReplyToolPorts, type ReplyToolResult } from "../frontdoor/reply-tool.ts";
 import { liveSessionPort } from "./tools-adapter.ts";
 
 export type ReplyWiringLedger = Pick<Ledger, "liveSession" | "queueView" | "listInputs" | "readStop">;
@@ -19,6 +19,8 @@ export interface ReplyWiringDeps {
   readonly ledger: ReplyWiringLedger;
   // 답 글 내부 연산의 의존. ledger는 위와 같은 열기, gate는 조립의 접수 문이다(boot.md 정한 것 12).
   readonly replies: ReplyDeps;
+  // 답 글의 비밀 검사. 진단 도구를 함께 잇는 조립만 넘긴다(reply-tool.ts의 screen).
+  readonly screen?: ReplyToolPorts["screen"];
   // 다시 내기 루프의 쉼: round번째 걸음 앞에서 everyMs × min(2^(round−1), maxBeats)를 쉰다.
   readonly pace: { readonly everyMs: number; readonly maxBeats: number; readonly setTimer: (ms: number, fire: () => void) => () => void };
   // 기록. 갈래 이름만 싣는다. 던져도 무시한다.
@@ -73,7 +75,7 @@ function stopPort(ledger: ReplyWiringLedger): () => ReplyStop {
 
 export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {
   const issued = new WeakSet<object>();
-  const tool = createRequestReply({ session: sessionPort(deps.ledger, issued), stop: stopPort(deps.ledger), replies: deps.replies });
+  const tool = createRequestReply({ session: sessionPort(deps.ledger, issued), stop: stopPort(deps.ledger), replies: deps.replies, ...(deps.screen === undefined ? {} : { screen: deps.screen }) });
   const running = new Set<Promise<void>>();
   // 루프가 도는 호출 ID. 같은 호출 ID의 다시 부름은 같은 작업을 묻는 루프를 하나 더 열지 않는다.
   const following = new Set<string>();

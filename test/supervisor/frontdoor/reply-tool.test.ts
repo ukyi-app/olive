@@ -3,23 +3,25 @@
 // 다른 거절이고, 정지 중 계속(접수 닫힘)에서는 출력이 나가지 않고, 다시 열리면 다시 내기 루프가 같은 job_id로 낸다. 첫 호출이 장부 모름이면
 // 루프의 처음 걸음이 세션·정지·입력을 다시 본다. 현관 쪽은 계약 공개 면으로 봉한 봉투로 흉내 낸다. ID·시각은 지어낸 값이다.
 import { expect, test } from "bun:test";
-import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { type Envelope, FRONTDOOR_CONTRACT, type JobStatus } from "../../../src/contract/v2/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
 import { ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
 import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontdoor/effects.ts";
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
-import { CLOSED_REPLY_SESSION, createRequestReply, type ReplyCallContext, type ReplySession, type ReplySessionPort, type ReplyStop, type ReplyToolRefusal } from "../../../src/supervisor/frontdoor/reply-tool.ts";
+import { CLOSED_REPLY_SESSION, createRequestReply, REPLY_WITHHELD_NOTICE, type ReplyCallContext, type ReplySession, type ReplySessionPort, type ReplyStop, type ReplyToolRefusal } from "../../../src/supervisor/frontdoor/reply-tool.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { digest, id, must, NOW, open, ready, tempDir, tempPath } from "../../ledger/helpers.ts";
+import { type ScanResult, scanText } from "../../../src/secret-scan/scan.ts";
+import * as plants from "../../secret-scan/plants.ts";
 
 const POLICY = "policy-7";
 const HOUR = 3_600_000;
 const CONFIRMED: JobStatus = { state: "confirmed", result: { outcome: "posted" } };
 const SESSION = { id: "session-a", generation: 3 };
 
-async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort) {
+async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort, screen?: (text: string) => ScanResult) {
   const real = ready(open(tempPath()));
   // 처리기가 장부를 부른 수. 거절 갈래는 0이어야 한다.
   const calls: string[] = [];
@@ -107,6 +109,7 @@ async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort) 
     createRequestReply({
       session: port,
       stop: () => stop.value(),
+      ...(screen === undefined ? {} : { screen }),
       replies: { ledger, gate: intake, current: () => link, now: () => NOW, random: { bytes: (n) => new Uint8Array(randomBytes(n)) }, backend },
     });
   const tool = make();
@@ -195,6 +198,58 @@ test("같은 호출 ID 두 번: 같은 job_id이고 답 글 출력은 한 번만
   expect(w.sent.map((e) => e.header.action)).toEqual(["reply_candidate", "job_lookup", "job_lookup"]);
   expect((await w.tool.call({}, { text: "다른 답" })).answer).toMatchObject({ outcome: "refused", reason: "retry_conflict" });
   expect(w.replySends()).toBe(1);
+});
+
+// 현관이 받는 답 글 본문의 digest. 감독이 글을 바꾸지 않았음을 봉투만으로 견준다.
+const contentDigest = (text: string) => createHash("sha256").update(JSON.stringify({ v: 1, text })).digest("hex");
+const sentDigests = (w: Awaited<ReturnType<typeof world>>) => w.sent.filter((e) => e.header.action === "reply_candidate").map((e) => (e.body as { candidate_digest: string }).candidate_digest);
+
+test("비밀 검사 없는 조립: 걸릴 글도 글자 그대로 나가고 답의 꼴도 그대로다", async () => {
+  for (const text of ["```ts\nconst token = await login();\n```", `${plants.EMAIL} 로 보내세요`]) {
+    expect(scanText(text).verdict).toBe("masked");
+    const w = await world();
+    expect((await w.tool.call({}, { text })).answer).toEqual({ outcome: "ok", tool: "request_reply", job_id: expect.any(String) as unknown as string, delivery: "confirmed" });
+    expect(sentDigests(w)).toEqual([contentDigest(text)]);
+  }
+});
+
+test("비밀 검사: 평범한 답은 글자 그대로 나가고 답의 꼴도 그대로다", async () => {
+  for (const text of [
+    "답",
+    "비밀번호는 설정 화면에서 바꿀 수 있어요. 토큰이 만료되면 다시 로그인하세요.",
+    "`kubectl get secret web-tls -n web` 로 이름만 볼 수 있어요.\n\n- 첫째\n- 둘째 👍",
+    "https://web.example.com:8443/path?q=1 을 열어 보세요. 커밋은 4f1c9a7be0d24c6f8a3b5d7e9f1a2b3c4d5e6f70 입니다.",
+    "```ts\nconst answer = await ask(question);\n```",
+    "가\u200d나다",
+  ]) {
+    const w = await world(undefined, scanText);
+    const { answer } = await w.tool.call({}, { text });
+    expect(answer).toEqual({ outcome: "ok", tool: "request_reply", job_id: expect.any(String) as unknown as string, delivery: "confirmed" });
+    expect([text, sentDigests(w)]).toEqual([text, [contentDigest(text)]]);
+  }
+});
+
+test("비밀 검사: 비밀은 그 자리만 가려 나가고, 가릴 자리를 짚지 못한 답은 사라지지 않고 안내 글로 나간다. 답은 무엇이 바뀌었는지 알린다", async () => {
+  const masked = await world(undefined, scanText);
+  expect((await masked.tool.call({}, { text: `토큰은 ${plants.GITHUB_TOKEN} 이에요` })).answer).toMatchObject({ outcome: "ok", delivery: "confirmed", screened: "masked" });
+  expect(sentDigests(masked)).toEqual([contentDigest("토큰은 [masked:credential] 이에요")]);
+
+  const split = (plants.GITHUB_TOKEN.match(/.{1,9}/g) ?? []).map((piece) => `"${piece}"`).join(" + ");
+  const blocked = await world(undefined, scanText);
+  const call = () => blocked.tool.call({}, { text: `이어 붙이면 돼요: ${split}` });
+  const first = await call();
+  expect(first.answer).toMatchObject({ outcome: "ok", delivery: "confirmed", screened: "withheld" });
+  expect(sentDigests(blocked)).toEqual([contentDigest(REPLY_WITHHELD_NOTICE)]);
+  // 같은 호출을 다시 불러도 같은 글이라 충돌이 아니다. 따라가는 루프가 다시 내는 글도 검사한 글이다.
+  blocked.respond.lookup = () => CONFIRMED;
+  expect((await call()).answer).toEqual(first.answer);
+  expect(first.request?.text).toBe(REPLY_WITHHELD_NOTICE);
+
+  const broken = await world(undefined, () => {
+    throw new Error("검사");
+  });
+  expect((await broken.tool.call({}, { text: "답" })).answer).toMatchObject({ outcome: "ok", screened: "withheld" });
+  expect(sentDigests(broken)).toEqual([contentDigest(REPLY_WITHHELD_NOTICE)]);
 });
 
 test("정지 중 계속(접수 닫힘, 세대 앎): 출력이 나가지 않고 루프는 쉼만 되풀이한다. 다시 열리면 루프가 같은 job_id로 낸다", async () => {
