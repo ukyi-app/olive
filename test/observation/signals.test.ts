@@ -224,6 +224,9 @@ test("signals: 질의는 풀어서 8KiB까지이고, 인코딩으로 세 배가 
 
 test("signals: 시간 창을 풀거나 창 밖을 읽는 LogsQL은 입증하지 못함으로 거절한다", async () => {
   const unproven = [
+// VictoriaLogs v1.53.0 lib/logstorage/pipe_stats.go의 initStatsFuncParsers에서 수만 내는 여섯을 뺀 이름.
+const UNPROVEN_STATS = ["any", "avg", "field_max", "field_min", "histogram", "json_values", "max", "median", "min", "quantile", "rate_sum", "row_any", "row_max", "row_min", "stddev", "sum", "uniq_values", "values"];
+
     // 전역 시간 필터를 끄거나 옮기는 옵션. 하위 질의 안에도 쓸 수 있다.
     "options(ignore_global_time_filter=true) *", "OPTIONS (time_offset=30d) error", "options\n(global_filter=(x)) *", "optİons(ignore_global_time_filter=true) *",
     "user_id:in(options(ignore_global_time_filter=true) error | fields user_id)", "_stream_id:in(options(time_offset=7d) * | fields _stream_id)",
@@ -236,6 +239,12 @@ test("signals: 시간 창을 풀거나 창 밖을 읽는 LogsQL은 입증하지 
     "* | count()", "* | unknown_pipe", "* | ", "* | \"stats\" count()", "* | stats-x count()", "* | |",
     // 주석과 닫히지 않은 따옴표는 어디까지가 글인지 두 쪽이 다르게 볼 수 있다.
     "# x\n options(time_offset=7d) *", "# `\n options(time_offset=7d) * # `", "* # '\n | stream_context before 5 # '", "* # | stream_context", '"unclosed', "'unclosed", '"bad \\d escape"', '"line\nbreak"',
+    // 원문을 JSON으로 감싸거나 다른 이름으로 내주는 stats 함수. 앞의 함수나 필터에 가려도, 하위 질의 안이어도 같다.
+    ...UNPROVEN_STATS.map((name) => `* | stats ${name}(_msg) as a`),
+    "* | stats values(_msg) as a | stats values(a) as b", "* | stats by (pod) uniq_values(password) x", "* | stats(pod) max(password) as x", "* | stats count() as n, values(_msg) as a", "* | stats count(), max(password)",
+    "* | stats count() if (n:range[1, 5)) as a, values(_msg) as b", "* | stats count() if (n:range(1, 5]) as a, values(_msg) as b", "* | stats count() switch (case (n:1) as a, default b), row_any(_msg) as c", "* | stats count_uniq(pod) limit 5 as a, any(_msg) as b",
+    "x:in(* | stats values(_msg) as a | fields a)", "* | stats count() if (x:in(* | stats values(_msg) as a)) as n", "* | stats VALUES (_msg) as a", "* | stats\nvalues\n(_msg) as a", "* | stats unİq_values(_msg) as a", '* | stats "values"(_msg) as a', '* | stats "count"() as a',
+    "* | stats", "* | stats by (pod)", "* | stats by (pod", "* | stats count(", "* | stats count(), ", "* | stats new_function(_msg)", "* | stats_remote values(_msg) as a",
   ];
   for (const query of unproven) for (const route of [LOGS, HITS]) expect([query, ...(await errorOf(at(route, { query })))]).toEqual([query, 403, "forbidden", "query_unproven"]);
   expect(vmauth.requests).toEqual([]);
@@ -244,7 +253,8 @@ test("signals: 시간 창을 풀거나 창 밖을 읽는 LogsQL은 입증하지 
     "*", "error", "namespace:web AND (error OR fatal) -debug", '{namespace="web",pod=~"api-.+"} "connection refused"', '_msg:~"timeout|refused" | sort by (_time) desc | limit 10',
     // 질의 속 _time은 창과 함께 걸려 창을 넓히지 못한다.
     "_time:30d error", "_time:5m offset 7d",
-    "error | stats by (pod) count() hits | sort by (hits desc)", "error | stats count() if (user:in(_time:30d x | fields user)) n", "pod:in(error | fields pod) | uniq by (pod)", '* | filter "a | b"', '`a|b` | top 5 by (pod)', "'it\\'s' | fields _msg, _time", '"see options for this" | first 3 by (_time)', "options | limit 1", "* | field_names", "* | where x:1 | sample 10",
+    "error | stats by (pod) count() hits | sort by (hits desc)", "error | stats count() if (user:in(_time:30d x | fields user)) n", "pod:in(error | fields pod) | uniq by (pod)", '* | filter "a | b"', '`a|b` | top 5 by (pod)', "'it\\'s' | fields _msg, _time", '"see options for this" | first 3 by (_time)', "options | limit 1", "* | field_names", "* | stats count(), count_empty(user) e, count_uniq(pod) limit 5 as p, count_uniq_hash(pod), sum_len(_msg) as bytes, rate() r", "* | stats (pod, _time:5m offset 1m) COUNT() as values", "* | stats count() if (n:range[1, 5) or m:range(1, 5]) as a, count() b | limit 5",
+    "* | stats count() switch (case (level:error) as errors, default other), count() all", 'x:in(* | stats by (x) count() n | fields x) | stats by ("values(") count() "max(password)"', "* | where x:1 | sample 10",
   ];
   for (const query of bounded) expect([query, (await get(at(LOGS, { query }))).status]).toEqual([query, 200]);
   expect(vmauth.requests.map((seen) => seen.query.query!)).toEqual(bounded);
@@ -263,7 +273,7 @@ test("signals: 실제로 읽는 시각이 48시간을 넘거나 그것을 입증
       // 원시 표본을 통째로 내주는 꼴.
       "m[5m]", "m[5m:1m]", "(m[5m])", "m[5m] offset 1h",
       // 모르는 함수와, label을 바꿔 비밀의 꼴을 깨뜨리는 함수.
-      'label_replace(m, "x", "$1", "token", "ghp_(.*)")', 'label_lowercase(m, "token")', 'label_join(m, "x", "", "a")', "nope(m)", "ru(a, b)", "lаst_over_time(m)",
+      'label_replace(m, "x", "$1", "token", "ghp_(.*)")', 'label_lowercase(m, "token")', 'label_join(m, "x", "", "a")', "nope(m)", "ru(a, b)", 'k * on (i) group_left (pass) prefix "x" m', "k * on (i) group_right (pass) PREFIX 'x' m", 'k * on (i) group_left (*) prefix\n"x" m', "lаst_over_time(m)",
       "m # x", "m \\[5m]", "m[5m", "m)", '{a="x}', "m;", "r\\ate(m)",
       // 창을 적지 않은 함수를 겹치면 겹마다 5분과 간격 둘만큼 더 앞을 읽는다.
       `${"rate(".repeat(9)}m${")".repeat(9)}`,

@@ -107,6 +107,9 @@ export function metricsReach(query: string, stepSeconds: number): Reach {
         if (offset === null) return unproven;
         seconds += secondsOf(offset[1]!);
         last = "other";
+      } else if (name === "prefix") {
+        // group_left(pass) prefix "x"는 끌어온 label의 이름을 바꿔, 이름으로 찾는 가림을 지나가게 한다.
+        return unproven;
       } else if (follows(CALL)) {
         if (ROLLUPS.has(name)) opener = "rollup";
         else if (FUNCTIONS.has(name)) opener = "function";
