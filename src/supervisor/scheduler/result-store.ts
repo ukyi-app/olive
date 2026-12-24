@@ -33,11 +33,11 @@ export interface ResultBackend {
   has(key: string): { readonly status: "present" } | { readonly status: "absent" } | { readonly status: "unknown" };
   keys(prefix: string): { readonly status: "ok"; readonly keys: readonly string[] } | { readonly status: "unknown" };
   // 최종 이름을 붙이기 전에 끊긴 넣기의 임시 사본(파일 백엔드의 .partial). pendingKeys는 임시 사본이 있는 키 전부, readPendingRange는
-  // 그 사본의 [offset, offset + length)다. 없는 백엔드(메모리 등)는 임시 사본이 생기지 않는다. 답 글과 질문의 정리(sweepReplies, sweepBriefs)만 쓴다.
+  // 그 사본의 [offset, offset + length)다. 없는 백엔드(메모리 등)는 임시 사본이 생기지 않는다. 머리를 보고 지우는 정리(sweepReplies, sweepBriefs, sweepResults)만 쓴다.
   pendingKeys?(prefix: string): { readonly status: "ok"; readonly keys: readonly string[] } | { readonly status: "unknown" };
   readPendingRange?(key: string, offset: number, length: number): BackendRead;
-  // 지금까지의 이름 바꿈(넣기·지우기)을 디스크에 내린다(파일 백엔드의 폴더 fsync). 없는 백엔드(메모리 등)는 내릴 것이 없다. 답 글과
-  // 질문의 정리(sweepReplies, sweepBriefs)가 시작할 때 부른다: 앞선 지우기가 이름을 지운 뒤 내리지 못하고 끝났으면 그 이름은 목록에 다시 나오지 않는다.
+  // 지금까지의 이름 바꿈(넣기·지우기)을 디스크에 내린다(파일 백엔드의 폴더 fsync). 없는 백엔드(메모리 등)는 내릴 것이 없다. 같은
+  // 정리들이 시작할 때 부른다: 앞선 지우기가 이름을 지운 뒤 내리지 못하고 끝났으면 그 이름은 목록에 다시 나오지 않는다.
   sync?(): { readonly status: "ok" } | { readonly status: "unknown" };
 }
 
@@ -69,6 +69,7 @@ export type StoreAnswer =
   | { readonly status: "unknown" };
 
 export type ReadAnswer =
+  // digest는 실행기가 보고한 값이다. 비밀을 가려 보관한 결과의 bytes는 그 digest의 바이트가 아니다(가린 본문의 digest와 대조를 마친 것이다).
   | { readonly status: "ok"; readonly digest: string; readonly total: number; readonly offset: number; readonly bytes: Uint8Array }
   // 없음, 남의 것, 지운 것, 그 digest의 내용이 아닌 것.
   | { readonly status: "absent" }
@@ -157,7 +158,8 @@ const ownerTagOf = (owner: string) => sha256Text(`olive/result-store/v1/owner\u0
 // [머리 길이 4바이트(빅엔디언)][머리: 정규 JSON][본문]. 목록은 머리 길이 필드만큼만 조각으로 읽는다.
 // 길이 필드가 맞으면 본문에 닿지 않는다. 길이 필드가 손상돼 크면 내부 읽기가 본문 앞부분까지 받을 수 있다.
 // 어느 쪽이든 목록의 답에는 참조·상태와, 머리를 해석한 기록의 실행·보관 시각만 싣는다.
-interface Head {
+// digest는 실행기가 보고한 결과의 digest다. v1은 보고한 본문 그대로라 본문의 digest와 같고, v4는 비밀을 가린 본문이라 bodyDigest가 따로 있다.
+interface PlainHead {
   readonly v: 1;
   readonly run: string;
   readonly owner: string;
@@ -165,7 +167,14 @@ interface Head {
   readonly storedAt: number;
   readonly size: number;
 }
+interface MaskedHead extends Omit<PlainHead, "v"> {
+  readonly v: 4;
+  readonly bodyDigest: string;
+}
+type Head = PlainHead | MaskedHead;
 const HEAD_KEYS = ["digest", "owner", "run", "size", "storedAt", "v"];
+const MASKED_HEAD_KEYS = [...HEAD_KEYS, "bodyDigest"];
+const bodyDigestOf = (head: Head) => (head.v === 4 ? head.bodyDigest : head.digest);
 
 function encodeRecord(head: Head | ReplyHead | BriefHead, body: Uint8Array): Uint8Array {
   const headBytes = new TextEncoder().encode(canonicalJson(head));
@@ -188,8 +197,11 @@ function parseHead(bytes: Uint8Array): Head | null {
   } catch {
     return null;
   }
-  if (!isPlainObject(value) || Object.keys(value).length !== HEAD_KEYS.length || !hasOnly(value, HEAD_KEYS)) return null;
-  if (value.v !== 1 || !matches(value.run, UUID) || !matches(value.owner, SHA256) || !matches(value.digest, SHA256)) return null;
+  if (!isPlainObject(value) || (value.v !== 1 && value.v !== 4)) return null;
+  const keys = value.v === 4 ? MASKED_HEAD_KEYS : HEAD_KEYS;
+  if (Object.keys(value).length !== keys.length || !hasOnly(value, keys)) return null;
+  if (value.v === 4 && !matches(value.bodyDigest, SHA256)) return null;
+  if (!matches(value.run, UUID) || !matches(value.owner, SHA256) || !matches(value.digest, SHA256)) return null;
   if (!isCount(value.storedAt, 0) || !isCount(value.size, 1) || (value.size as number) > limits.RESULT_MAX_BYTES) return null;
   return value as unknown as Head;
 }
@@ -207,7 +219,7 @@ function splitWith<H>(bytes: Uint8Array, parse: (head: Uint8Array) => H | null):
   if (head === null) return null;
   return { head, body: bytes.subarray(HEAD_LENGTH_BYTES + length) };
 }
-// 작업자 결과(v1 머리)만 가른다. 답 글 기록(v2 머리)은 null이라 작업자 쪽 읽기에는 남의 것·없는 것과 같다.
+// 작업자 결과(v1·v4 머리)만 가른다. 답 글 기록(v2 머리)은 null이라 작업자 쪽 읽기에는 남의 것·없는 것과 같다.
 const splitRecord = (bytes: Uint8Array): StoredRecord | null => splitWith(bytes, parseHead);
 
 // 머리와 본문을 가른다. 본문의 길이가 머리와 다르면 null(잘린 기록).
@@ -217,10 +229,10 @@ function decodeRecord(bytes: Uint8Array): StoredRecord | null {
 }
 
 // 본문이 머리의 길이와 digest 그대로인가(잘림·바뀜).
-const intactBody = (record: StoredRecord) => record.body.length === record.head.size && sha256(record.body) === record.head.digest;
+const intactBody = (record: StoredRecord) => record.body.length === record.head.size && sha256(record.body) === bodyDigestOf(record.head);
 
 const sameHead = (a: Head, b: Head) =>
-  a.v === b.v && a.run === b.run && a.owner === b.owner && a.digest === b.digest && a.storedAt === b.storedAt && a.size === b.size;
+  a.v === b.v && a.run === b.run && a.owner === b.owner && a.digest === b.digest && a.storedAt === b.storedAt && a.size === b.size && bodyDigestOf(a) === bodyDigestOf(b);
 
 // ---- 포트 호출 ----
 
@@ -290,23 +302,29 @@ export interface StoreInput {
   readonly owner: string;
   readonly digest: string;
   readonly body: Uint8Array;
+  // 비밀을 가려 보고한 본문과 달라진 본문. 있으면 body는 digest 대조에만 쓰고 이것만 백엔드에 넘긴다.
+  readonly masked?: Uint8Array;
   readonly now: number;
 }
 
 // 본문을 보관하고 참조를 낸다. stored가 아니면 부르는 쪽은 장부에 적지 않고 ACK하지 않는다.
+// 비밀 검사는 하지 않는다. 보고를 받는 쪽은 검사를 거치는 storeScanned(result-release.ts)로 부른다.
 export function storeResult(backend: ResultBackend, input: StoreInput): StoreAnswer {
-  if (!isPlainObject(input) || !hasOnly(input, ["runId", "owner", "digest", "body", "now"])) return { status: "rejected", reason: "invalid_input" };
-  const { runId, owner, digest, body: given, now } = input;
+  if (!isPlainObject(input) || !hasOnly(input, ["runId", "owner", "digest", "body", "masked", "now"])) return { status: "rejected", reason: "invalid_input" };
+  const { runId, owner, digest, body: given, masked, now } = input;
   if (!matches(runId, UUID) || !matches(owner, UUID) || !matches(digest, SHA256) || !isCount(now, 0)) return { status: "rejected", reason: "invalid_input" };
   if (!(given instanceof Uint8Array) || given.length === 0) return { status: "rejected", reason: "invalid_input" };
-  if (given.length > limits.RESULT_MAX_BYTES) return { status: "rejected", reason: "too_large" };
+  if (masked !== undefined && (!(masked instanceof Uint8Array) || masked.length === 0)) return { status: "rejected", reason: "invalid_input" };
+  if (given.length > limits.RESULT_MAX_BYTES || (masked !== undefined && masked.length > limits.RESULT_MAX_BYTES)) return { status: "rejected", reason: "too_large" };
   // 사본에서 digest를 다시 계산하고, 넣는 것도 그 사본이다.
-  const body = given.slice();
-  if (sha256(body) !== digest) return { status: "rejected", reason: "digest_mismatch" };
+  const reported = given.slice();
+  if (sha256(reported) !== digest) return { status: "rejected", reason: "digest_mismatch" };
+  const body = masked === undefined ? reported : masked.slice();
 
   const slot = slotOf(runId);
   const key = keyOf(slot);
-  const head: Head = { v: 1, run: runId, owner: ownerTagOf(owner), digest, storedAt: now, size: body.length };
+  const plain: PlainHead = { v: 1, run: runId, owner: ownerTagOf(owner), digest, storedAt: now, size: body.length };
+  const head: Head = masked === undefined ? plain : { ...plain, v: 4, bodyDigest: sha256(body) };
   const put = backendStatus(() => backend.putNew(key, encodeRecord(head, body)), ["stored", "exists"] as const);
   if (put === "unknown") return { status: "unknown" };
 
@@ -316,14 +334,15 @@ export function storeResult(backend: ResultBackend, input: StoreInput): StoreAns
   if (put === "stored") {
     // 방금 넣은 그대로(머리 전부와 본문)여야 한다. 아니면 참조 없는 unknown이고, 넣은 것을 지워 본다.
     // 지우기의 답은 이 답을 바꾸지 않는다. 남은 기록은 같은 실행의 재보관에서 unknown으로 걸리고, 머리가 온전하면 고아 정리가 기한 뒤 지운다.
-    if (record !== null && sameHead(record.head, head) && sha256(record.body) === digest) return { status: "stored", ref: refOf(slot), created: true };
+    if (record !== null && sameHead(record.head, head) && intactBody(record)) return { status: "stored", ref: refOf(slot), created: true };
     backendStatus(() => backend.remove(key), ["removed", "absent"] as const);
     return { status: "unknown" };
   }
 
   // 이미 있는 자리: 그 기록이 온전하고 같은 내용이어야 같은 참조로 답한다. 손상된 자리는 "보관됨"을 입증하지 못한다.
   // 앞선 보관이 낸 참조가 장부에 적혔을 수 있는 자리라 여기서는 지우지 않는다.
-  if (record === null || record.head.run !== runId || sha256(record.body) !== record.head.digest) return { status: "unknown" };
+  if (record === null || record.head.run !== runId || !intactBody(record)) return { status: "unknown" };
+  // 같은 결과인지는 보고한 digest로만 가른다. 가린 본문은 검사 규칙이 바뀌면 달라질 수 있어 재전송의 대조에 쓰지 않는다.
   if (record.head.digest !== digest || record.head.owner !== head.owner) return { status: "conflict" };
   return { status: "stored", ref: refOf(slot), created: false };
 }
@@ -403,6 +422,8 @@ export function readCandidate(
   if (record === null || slotOf(record.head.run) !== slot) return { status: "corrupt" };
   // 판정 포트가 다른 내용의 자리를 가리켰다. 그 바이트를 내주지 않는다.
   if (record.head.digest !== digest) return { status: "unknown" };
+  // 가려서 보관한 결과에는 그 digest의 바이트가 없다. 손상이 아니라 줄 수 없음이 확정된 것이다.
+  if (record.head.v === 4) return { status: "unavailable" };
 
   const readable = askReadable(ports.gate, entryOf(slot, record.head));
   if (readable === "unknown") return { status: "unknown" };
@@ -991,7 +1012,7 @@ export function readBrief(backend: ResultBackend, input: BriefReadInput): BriefR
   return { status: "ok", digest, expiresAt: record.head.expires_at, bytes: new Uint8Array(record.body) };
 }
 
-// 원문을 더 쓸 수 없는 입력(취소·잊음·만료)의 논리 요청 ID(장부 endedInputs). 질문의 소유자와 같은 ID다.
+// 원문을 더 쓸 수 없는 입력(취소·잊음·만료)의 논리 요청 ID(장부 endedInputs). 질문과 작업자 결과의 소유자와 같은 ID다.
 export interface BriefEndings {
   ended(now: number): Answer<readonly string[]>;
 }
@@ -1010,12 +1031,37 @@ export type BriefSweepAnswer =
 export function sweepBriefs(backend: ResultBackend, input: { readonly now: number }, endings: BriefEndings): BriefSweepAnswer {
   if (!isPlainObject(input) || !hasOnly(input, ["now"]) || !isCount(input.now, 0)) return { status: "invalid" };
   const now = input.now;
-  const ended = askEnded(endings, now);
-  if (!syncBackend(backend)) return { status: "unknown" };
+  const ended = askEnded(endings, now, briefOwnerTagOf);
+  const swept = sweepHeads(backend, "brief", (head) => head.v === 3 && (head.expires_at <= now || ended?.has(head.owner_tag) === true));
+  return swept === null ? { status: "unknown" } : { status: "ok", ...swept, endings: ended === null ? "unknown" : "applied" };
+}
+
+export type ResultSweepAnswer =
+  // 세 목록의 뜻은 BriefSweepAnswer와 같다. unverified에는 다른 종류의 손상된 기록도 들어간다.
+  | { readonly status: "ok"; readonly deleted: readonly string[]; readonly failed: readonly string[]; readonly unverified: readonly string[] }
+  | { readonly status: "invalid" }
+  // ledger: 끝난 입력을 몰라 아무것도 지우지 않았다. store: 보관소를 내리거나 목록을 읽지 못해 아무것도 지우지 않았다.
+  | { readonly status: "unknown"; readonly cause: "ledger" | "store" };
+
+// 끝난 입력의 작업자 결과를 지운다(임시 사본 포함). 장부에 적혀 고아 정리(sweepStored)의 keep에 든 결과도, 적히지 못한 결과도 같다.
+// 결과의 머리에는 기한이 없어 끝난 입력을 모르면 지울 것을 고를 수 없다.
+// 입력이 끝난 뒤에 온 보고나 재전송은 다시 보관된다. 그 파일은 다음 정리가 지운다.
+export function sweepResults(backend: ResultBackend, input: { readonly now: number }, endings: BriefEndings): ResultSweepAnswer {
+  if (!isPlainObject(input) || !hasOnly(input, ["now"]) || !isCount(input.now, 0)) return { status: "invalid" };
+  const ended = askEnded(endings, input.now, ownerTagOf);
+  if (ended === null) return { status: "unknown", cause: "ledger" };
+  const swept = sweepHeads(backend, "stored", (head) => (head.v === 1 || head.v === 4) && ended.has(head.owner));
+  return swept === null ? { status: "unknown", cause: "store" } : { status: "ok", ...swept };
+}
+
+// 목록에서 그 상태인 기록과 임시 사본만 남은 기록의 머리를 읽어, due가 고른 것을 지운다. 보관소를 내리거나 목록을 읽지 못하면 null이고
+// 아무것도 지우지 않는다.
+function sweepHeads(backend: ResultBackend, kind: "stored" | "brief", due: (head: AnyHead) => boolean): { deleted: string[]; failed: string[]; unverified: string[] } | null {
+  if (!syncBackend(backend)) return null;
   const listed = listStored(backend);
-  if (listed.status !== "ok") return { status: "unknown" };
+  if (listed.status !== "ok") return null;
   const pending = typeof backend.pendingKeys === "function" ? backendKeys(() => (backend.pendingKeys as NonNullable<ResultBackend["pendingKeys"]>).call(backend, KEY_PREFIX)) : [];
-  if (pending === null) return { status: "unknown" };
+  if (pending === null) return null;
 
   const deleted: string[] = [];
   const failed: string[] = [];
@@ -1027,7 +1073,7 @@ export function sweepBriefs(backend: ResultBackend, input: { readonly now: numbe
       unverified.push(ref);
       return;
     }
-    if (head.v !== 3 || (head.expires_at > now && ended?.has(head.owner_tag) !== true)) return;
+    if (!due(head)) return;
     const removed = removeSlot(backend, slot);
     if (removed.status === "deleted" || removed.status === "absent") deleted.push(ref);
     else failed.push(ref);
@@ -1037,26 +1083,26 @@ export function sweepBriefs(backend: ResultBackend, input: { readonly now: numbe
     seen.add(ref);
     const slot = (REF.exec(ref) as RegExpExecArray)[1] as string;
     if (state === "damaged" || state === "unknown") unverified.push(ref);
-    else if (state === "brief") settle(slot, readHead((offset, length) => backend.readRange(keyOf(slot), offset, length), parseAnyHead, (head) => slotOfHead(head) === slot));
+    else if (state === kind) settle(slot, readHead((offset, length) => backend.readRange(keyOf(slot), offset, length), parseAnyHead, (head) => slotOfHead(head) === slot));
   }
   for (const key of pending) {
     const slot = KEY.exec(key)?.[1];
     if (slot !== undefined && !seen.has(refOf(slot))) settle(slot, pendingHead(backend, key, parseAnyHead, (head) => slotOfHead(head) === slot));
   }
-  return { status: "ok", deleted, failed, unverified, endings: ended === null ? "unknown" : "applied" };
+  return { deleted, failed, unverified };
 }
 
 type AnyHead = Head | ReplyHead | BriefHead;
 const parseAnyHead = (bytes: Uint8Array): AnyHead | null => parseHead(bytes) ?? parseReplyHead(bytes) ?? parseBriefHead(bytes);
 const slotOfHead = (head: AnyHead) =>
-  head.v === 1 ? slotOf(head.run) : head.v === 2 ? replySlotOf(head.output_job_id) : briefSlotOf(head.request_tag, head.digest);
+  head.v === 1 || head.v === 4 ? slotOf(head.run) : head.v === 2 ? replySlotOf(head.output_job_id) : briefSlotOf(head.request_tag, head.digest);
 
 // 끝난 입력의 소유자 표식. 모르면 null이다.
-function askEnded(endings: BriefEndings, now: number): ReadonlySet<string> | null {
+function askEnded(endings: BriefEndings, now: number, tagOf: (owner: string) => string): ReadonlySet<string> | null {
   try {
     const answer: unknown = endings.ended(now);
     if (!isPlainObject(answer) || answer.known !== true || !Array.isArray(answer.value)) return null;
-    return answer.value.every((owner) => matches(owner, UUID)) ? new Set((answer.value as string[]).map(briefOwnerTagOf)) : null;
+    return answer.value.every((owner) => matches(owner, UUID)) ? new Set((answer.value as string[]).map(tagOf)) : null;
   } catch {
     return null;
   }

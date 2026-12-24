@@ -92,6 +92,11 @@ test("secret-scan: 인코딩과 보이지 않는 글자로 감싼 비밀도 가�
   expect(leaks(`to=${percent}`, percent)).toBe(false);
   const zeroWidth = `${plants.GITHUB_TOKEN.slice(0, 8)}\u200b${plants.GITHUB_TOKEN.slice(8)}`;
   expect(leaks(zeroWidth, plants.GITHUB_TOKEN.slice(8))).toBe(false);
+  // 서식 문자(Cf)가 아닌데도 보이지 않는 글자: 이형 선택자, 결합 자소 이음, 한글 채움.
+  for (const hidden of ["\ufe0f", "\u034f", "\u3164"]) {
+    const text = `토큰 ${plants.GITHUB_TOKEN.slice(0, 8)}${hidden}${plants.GITHUB_TOKEN.slice(8)} 끝`;
+    expect([hidden, scanText(text)]).toEqual([hidden, { verdict: "masked", text: "토큰 [masked:credential] 끝", findings: [{ kind: "credential", count: 1 }] }]);
+  }
 });
 
 // 가릴 자리를 하나로 짚을 수 없으면 글을 돌려주지 않는다. 부르는 쪽이 masked와 다르게 다룰 수 있어야 한다.

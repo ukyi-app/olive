@@ -1302,6 +1302,15 @@ export interface InputEntry {
   cancelled: boolean;
 }
 
+// 작업 부탁에서 이은 실행의 결과로 가는 길(toolRequestResult). result는 확정한 결과(settledResult와 같은 값)이고 없으면 null이다.
+// 결과를 줘도 되는지는 phase와 함께 봐야 한다: 관리자가 실패로 닫은 실행에도 앞서 확정한 result가 남을 수 있다.
+export interface ToolRequestResult {
+  ref: string;
+  owner: string;
+  phase: ToolRequestPhase;
+  result: SettledResult | null;
+}
+
 // 입력 원문의 수명. ended는 취소·잊음·만료 가운데 하나다.
 export interface InputSource {
   expiresAt: number;
@@ -3049,6 +3058,19 @@ export class Ledger {
     });
   }
 
+  // 그 소유자의 부탁의 단계와 확정한 결과를 한 읽기에서 낸다. 둘을 따로 읽으면 그 사이의 닫기가 섞일 수 있다.
+  toolRequestResult(query: { owner: string; ref: string }): Read<ToolRequestResult | null> {
+    const v = exact(query, ["owner", "ref"], "toolRequestResult");
+    const owner = str(v.owner, UUID, "owner");
+    const ref = str(v.ref, UUID, "ref");
+    return this.#read(() => {
+      const row = this.#toolRequestRow("ref", owner, ref);
+      if (row === null) return null;
+      const { phase } = this.#toolRequest(row);
+      return { ref, owner, phase, result: row.run_id === null ? null : this.#settledResult(row.run_id) };
+    });
+  }
+
   // 배정을 기다리는 부탁 전부(대기이고 실행에 이어지지 않은 줄). 소유자를 가리지 않는 감독 안쪽의 읽기라 도구 처리기의 포트에
   // 잇지 않는다(남의 부탁의 참조가 나온다). 순서는 소유자 입력의 순번, 부탁의 기록 시각, 참조 순이다. 기록 시각은 부르는 쪽이
   // 넘긴 값이라 같거나 뒤집힐 수 있어 참조로 끝까지 가른다(표가 WITHOUT ROWID라 삽입 순서는 없다).
@@ -3107,7 +3129,8 @@ export class Ledger {
     });
   }
 
-  // 원문을 더 쓸 수 없는 입력의 요청 ID 전부. 저장한 질문의 정리(결과 보관소의 sweepBriefs)가 이 입력들의 질문을 머리의 기한 전에도 지운다.
+  // 원문을 더 쓸 수 없는 입력의 요청 ID 전부. 결과 보관소의 정리가 이 입력들의 질문(sweepBriefs)을 머리의 기한 전에도,
+  // 작업자 결과(sweepResults)를 장부에 적힌 것까지 지운다.
   // 부탁 줄의 원본 참조가 아니라 입력을 낸다: 저장한 뒤 장부에 적히지 못한 질문은 부탁 줄이 없어 참조로는 찾을 수 없다.
   endedInputs(input: { now: number }): Read<string[]> {
     const now = time(exact(input, ["now"], "endedInputs").now, "now");
@@ -4760,17 +4783,19 @@ export class Ledger {
   // 상태는 보지 않는다: result_digest는 markResult가 ready_result로 판정할 때만 생기고 그 뒤 상태(cleanup_pending·finalized)에도 남는다.
   // 같은 결과의 보고가 둘 이상이면 먼저 적은 것(받은 시각, id 차례)이다. 실행 줄과 보고를 한 읽기에서 대조한다. 장부를 바꾸지 않는다.
   settledResult(runId: string): Read<SettledResult | null> {
-    return this.#read(() => {
-      const row = this.#runRow(runId);
-      if (row === null || row.result_digest === null) return null;
-      const report = this.#db
-        .query(
-          "SELECT stored_ref, received_at FROM deliveries WHERE run_id = ? AND action = 'report_result' AND applied_at IS NOT NULL AND stored_ref IS NOT NULL AND result_digest = ? ORDER BY received_at, id LIMIT 1",
-        )
-        .get(runId, row.result_digest) as { stored_ref: string; received_at: number } | null;
-      if (report === null) return null;
-      return { runId, resultDigest: row.result_digest, storedRef: report.stored_ref, storedAt: safe(report.received_at, "deliveries.received_at") };
-    });
+    return this.#read(() => this.#settledResult(runId));
+  }
+
+  #settledResult(runId: string): SettledResult | null {
+    const row = this.#runRow(runId);
+    if (row === null || row.result_digest === null) return null;
+    const report = this.#db
+      .query(
+        "SELECT stored_ref, received_at FROM deliveries WHERE run_id = ? AND action = 'report_result' AND applied_at IS NOT NULL AND stored_ref IS NOT NULL AND result_digest = ? ORDER BY received_at, id LIMIT 1",
+      )
+      .get(runId, row.result_digest) as { stored_ref: string; received_at: number } | null;
+    if (report === null) return null;
+    return { runId, resultDigest: row.result_digest, storedRef: report.stored_ref, storedAt: safe(report.received_at, "deliveries.received_at") };
   }
 
   // failed_stopped 작업자 실행의 확정 본문을 정할 사실(FailedStop). 실행 줄, 그 종료 확인 영수증, 취소 지시를 한 읽기에서 본다.

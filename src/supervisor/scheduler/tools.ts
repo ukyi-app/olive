@@ -164,7 +164,8 @@ export interface ToolLedgerPort {
   findByRetryKey(query: { readonly owner: string; readonly retryKey: string }): Answer<WorkRecord | null>;
   // 소유자로 찾는 읽기. 처리기는 돌려받은 줄의 소유자를 다시 대조한다.
   readOwnedWork(query: { readonly owner: string; readonly ref: string }): Answer<WorkRecord | null>;
-  readResult(ref: string): Answer<ResultView>;
+  // asked는 묻는 논리 요청과 시각이다. 기한과 입력의 끝은 묻는 때마다 다시 봐야 하고, 소유자는 결과를 읽는 자리에서도 대조한다.
+  readResult(ref: string, asked: { readonly owner: string; readonly now: number }): Answer<ResultView>;
   // 배정 전 대기의 기록. 실행기·자격 참조 없이 요청을 적는다.
   recordStart(input: StartRecordInput): Answer<StartWrite>;
   requestCancel(input: CancelInput): Answer<CancelWrite>;
@@ -476,7 +477,7 @@ function workerStatus(args: RunRefArgs, ctx: ToolCallContext, ports: ToolPorts):
 function workerResult(args: RunRefArgs, ctx: ToolCallContext, ports: ToolPorts): Step<ToolAnswer> {
   const record = ownedWork(ports, ctx, args.ref);
   if (stopped(record)) return record;
-  const view = ask(() => ports.ledger.readResult(record.ref));
+  const view = ask(() => ports.ledger.readResult(record.ref, { owner: ctx.requestId, now: ctx.now }));
   if (stopped(view)) return view;
   if (!isPlainObject(view)) return new Unknown();
   if (view.state === "none") return new Refuse("result_not_ready");
@@ -497,7 +498,7 @@ const ITEM_KINDS: Record<Result["items"][number]["kind"], true> = { finding: tru
 const REF_KINDS: Record<Result["refs"][number]["kind"], true> = { artifact: true, commit: true, pull_request: true, path: true };
 const isKeyOf = (set: Readonly<Record<string, true>>, value: unknown): boolean => typeof value === "string" && Object.hasOwn(set, value);
 // 계약의 refs[].ref 꼴. 계약이 이 패턴을 내보내지 않아 사본이다: tools.test.ts "결과 꼴 검사는 계약의 parseResult와 같은 값을 받는다"가 대조한다.
-const RESULT_REF = /^[\x21-\x7e]{1,256}$/;
+export const RESULT_REF = /^[\x21-\x7e]{1,256}$/;
 const hasExactly = (value: Record<string, unknown>, keys: readonly string[]) => {
   const own = Object.keys(value);
   return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
@@ -506,7 +507,7 @@ const hasExactly = (value: Record<string, unknown>, keys: readonly string[]) => 
 // 계약 v1 결과 꼴(src/contract/v1/result.ts)의 칸·값을 다시 확인하고 공개 칸만 새로 만든다. 맞지 않으면 null.
 // 어느 깊이든 계약 밖의 칸이 있으면 결과 전체를 버린다: 그런 칸이 있다는 것은 결과 쪽 검사가 덜 됐다는 뜻이다.
 // 전체 바이트 상한과 내용의 검증은 결과 쪽(S6) 몫이다.
-function publicResult(value: unknown): ResultSummary | null {
+export function publicResult(value: unknown): ResultSummary | null {
   if (!isPlainObject(value) || !hasExactly(value, ["role", "outcome", "summary", "items", "refs"])) return null;
   if (!(ROLES as readonly unknown[]).includes(value.role) || !isKeyOf(RESULT_OUTCOMES, value.outcome)) return null;
   if (!isText(value.summary, limits.RESULT_SUMMARY_MAX_CHARS)) return null;

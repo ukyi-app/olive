@@ -1,12 +1,15 @@
 // 결과 보고(report_result)의 처리: 거르기 → 보관 → 장부 → ack. 실제 장부와 실제 파일 백엔드(임시 폴더)로 한 번, 장애를 넣은 백엔드로 한 번씩 본다.
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync, type KeyObject } from "node:crypto";
-import { type Action, type Bodies, executorName, limits, sealEnvelope, type Verified, verifyEnvelope } from "../../../src/contract/v1/index.ts";
+import { type Action, type Bodies, executorName, limits, resultDigest, sealEnvelope, type Verified, verifyEnvelope } from "../../../src/contract/v1/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import type { Random } from "../../../src/supervisor/dispatch/ports.ts";
 import { type ForwardInput, handleForward, type ReceiptOutcome, type ResultPorts } from "../../../src/supervisor/dispatch/receipts.ts";
 import { type ResultBackend, listStored } from "../../../src/supervisor/scheduler/result-store.ts";
 import { createFileResultBackend, type FilePort, nodeFilePort } from "../../../src/supervisor/scheduler/result-store-file.ts";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import * as plants from "../../secret-scan/plants.ts";
 import { id, must, NOW, open, ready, SESSION_EXECUTOR, session, startedWorker, tempDir, tempPath, WORKER_EXECUTOR, worker } from "../../ledger/helpers.ts";
 
 const OTHER = executorName("diagnosis", "1", "store-b");
@@ -177,6 +180,29 @@ describe("보장 1: 보관 → 장부 → ack, 사이에 await가 없다", () =>
     const reportId = id();
     expectAck(handleForward(forward(await resultReport(reportId, runId)), { ledger, random: countingRandom(log), results }), reportId, "new");
     expect(log).toEqual(["getRun", "putNew", "read", "recordReport", "random"]);
+  });
+
+  test("비밀이 든 결과: 보관 폴더의 어떤 파일에도 비밀이 없고, 장부에는 실행기가 보고한 digest가 적히며, 재전송은 같은 참조로 다시 ack한다", async () => {
+    const token = plants.GITHUB_TOKEN;
+    // 앞은 자리를 짚어 가릴 수 있고, 뒤는 나뉘어 있어 짚지 못한다.
+    for (const summary of [`토큰 ${token} 뒤`, `${token.slice(0, 12)} ${token.slice(12, 24)} ${token.slice(24)}`]) {
+      const { ledger, runId } = ownedRun();
+      const dir = tempDir();
+      const made = createFileResultBackend({ dir, maxRecordBytes: MAX_RECORD });
+      if (made.status !== "ok") throw new Error("백엔드");
+      const results = { backend: made.backend, ledger };
+      const result = { ...RESULT, summary };
+      const reportId = id();
+      expectAck(handleForward(forward(await resultReport(reportId, runId, result)), { ledger, random: countingRandom(), results }), reportId, "new");
+      const rows = resultRows(ledger);
+      expect(rows.map((row) => row.resultDigest)).toEqual([resultDigest(result)]);
+      expectAck(handleForward(forward(await resultReport(reportId, runId, result), { now: NOW + 9 }), { ledger, random: countingRandom(), results }), reportId, "duplicate");
+      expect(resultRows(ledger)).toEqual(rows);
+      const files = readdirSync(dir);
+      expect(files).toEqual([rows[0]!.storedRef!.slice("results/".length)]);
+      const bytes = readFileSync(join(dir, files[0]!));
+      expect([token, token.slice(0, 12), token.slice(12, 24)].filter((secret) => bytes.includes(secret)).length).toBe(0);
+    }
   });
 
   test("처리기는 동기다: 소스에 await·async·Promise·then·타이머가 없다", async () => {
