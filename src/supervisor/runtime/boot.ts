@@ -377,6 +377,7 @@ function executorHolds(result: Extract<TickResult, { kind: "ran" }>): { readonly
   const out: { key: string; fields: LogFields }[] = [];
   for (const start of result.starts) {
     if (start.outcome === "withheld" && start.reason === "policy_mismatch") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.reason, executor: start.executorId } });
+    if (start.outcome === "policy_stale") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
   }
   for (const request of result.requests) {
     if (request.outcome !== "skipped" || request.pick.kind !== "held" || request.pick.reason !== "no_executor") continue;
@@ -1244,6 +1245,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         return differ.size === 0 ? held : { known: true, value: [...new Set([...held.value, ...differ])] };
       },
     };
+    // 맡기지 않을 실행기로 가는 시작은 막힌 동안 재전송 박자마다 다시 걸린다. 같은 지시의 기록은 한 줄이면 된다.
+    const withheldNoted = new Set<string>();
     wire = make.sink({
       server: live,
       restorer: published,
@@ -1251,7 +1254,13 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       withheld,
       clock: shared,
       queries,
-      observe: (note) => log("sink", note.kind === "not_sent" ? { kind: note.kind, action: note.action, reason: note.reason } : { kind: note.kind }),
+      observe: (note) => {
+        if (note.kind === "not_sent" && note.reason === "withheld") {
+          if (withheldNoted.has(note.requestId)) return;
+          withheldNoted.add(note.requestId);
+        }
+        log("sink", note.kind === "not_sent" ? { kind: note.kind, action: note.action, reason: note.reason } : { kind: note.kind });
+      },
       issuanceOpen: issuance.issuanceOpen,
     });
     lines = make.lines({

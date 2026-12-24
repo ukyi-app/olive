@@ -184,6 +184,7 @@ function world(): World {
       listInputs: port("listInputs"),
       startRun: port("startRun"),
       markStartDispatch: port("markStartDispatch"),
+      recordStopInstruction: port("recordStopInstruction"),
     },
     intake: { intakeOpen: () => intake && ledger.intakeOpen(), stopGeneration: () => stopGeneration },
     connections: { candidates: () => ({ known: true, value: [CONNECTION] }) },
