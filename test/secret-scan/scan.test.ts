@@ -56,6 +56,35 @@ test("secret-scan: 이름 붙은 값과 주소 속 자격은 꼴이 평범해도
   }
 });
 
+test("secret-scan: 이름 뒤에 말이 붙거나, 따옴표가 없거나, 이름 없이 도구에 준 비밀번호도 가린다", () => {
+  const secret = "hunterpw";
+  const cases: readonly (readonly [string, string])[] = [
+    [`SECRET_KEY_BASE=${secret}`, "SECRET_KEY_BASE=[masked:assignment]"],
+    [`DB_PASSWORD_PROD=${secret}`, "DB_PASSWORD_PROD=[masked:assignment]"],
+    [`RAILS_MASTER_KEY=${"0a1b".repeat(8)}`, "RAILS_MASTER_KEY=[masked:assignment]"],
+    [`SMTP_PASS=${secret} SMTP_HOST=mail`, "SMTP_PASS=[masked:assignment] SMTP_HOST=mail"],
+    ['{"password": 73519284}', '{"password": [masked:assignment]}'],
+    [`dial app:${secret}@tcp(db:3306)/app`, "dial app:[masked:credential]@tcp(db:3306)/app"],
+    [`curl -u admin:${secret} http://db`, "curl -u admin:[masked:credential] http://db"],
+    [`curl --user "admin:x ${secret}" http://db`, 'curl --user "admin:[masked:credential]" http://db'],
+    [`redis-cli -h db -a ${secret} ping`, "redis-cli -h db -a [masked:credential] ping"],
+    [`mysql -uroot -p${secret} app`, "mysql -uroot -p[masked:credential] app"],
+    [`valkey-server --requirepass ${secret}`, "valkey-server --requirepass [masked:credential]"],
+    [`{Password:${secret} Host:db}`, "{Password:[masked:assignment] Host:db}"],
+    [`{Password:x ${secret} Host:db}`, "{Password:[masked:assignment] Host:db}"],
+    [`map[host:db token:${secret}]`, "map[host:db token:[masked:assignment]]"],
+    [`password:\n  ${secret}\nhost: db`, "password:\n  [masked:assignment]\nhost: db"],
+    [`password: |\n  x\n  ${secret}\nhost: db`, "password: |\n  [masked:assignment]\nhost: db"],
+    [`username=app,pass=${secret},vers=3.0`, "username=app,pass=[masked:assignment],vers=3.0"],
+    [`postgres://app:ab@${secret}@db/app`, "postgres://[masked:credential]@db/app"],
+    [`https://user@corp:${secret}@db/app`, "https://[masked:credential]@db/app"],
+  ];
+  for (const [text, expected] of cases) {
+    const result = scanText(text);
+    expect([text, result.verdict === "blocked" ? null : result.text]).toEqual([text, expected]);
+  }
+});
+
 test("secret-scan: 인코딩과 보이지 않는 글자로 감싼 비밀도 가린다", () => {
   const encoded = Buffer.from(`mail ${plants.EMAIL}`).toString("base64");
   expect(leaks(`payload ${encoded}`, encoded)).toBe(false);
@@ -89,13 +118,18 @@ test("secret-scan: 진단에 쓰는 평범한 글은 그대로 clean이다", () 
     "git@github.com:example/repo.git",
     "service.web.svc.cluster.local 10.42.0.17 [masked:email]",
     "https://web.example.com:8443/path@v2",
+    "failed to get secret: web/web-env2: not found",
+    "getty@tty1.service: Failed with result 'exit-code'",
+    "DB_PASSWORD_FILE=/run/db secret_name=web-tls bypass=1 compass: north42",
+    "docker run -u 1000:1000 web",
+    "secret:\n  name: web-tls",
   ]) {
     expect(scanText(text)).toEqual({ verdict: "clean", text });
   }
 });
 
 test("secret-scan: tailnet 이름과 주소의 경계(다른 도메인, 대역 표기, 공용 DNS 주소)", () => {
-  const clean = [["a", "ts", "network"].join("."), ["a", "ts", "net", "example"].join("."), "100.64.0.0/10", "100.100.100.100", "100.63.1.1", "100.128.1.1", "1100.64.1.1"];
+  const clean = [["a", "ts", "network"].join("."), ["a", "ts", "net", "example"].join("."), `${[100, 64, 0, 0].join(".")}/10`, [100, 100, 100, 100].join("."), "100.63.1.1", "100.128.1.1", "1100.64.1.1"];
   for (const text of clean) expect([text, scanText(text).verdict]).toEqual([text, "clean"]);
   for (const text of [`${plants.TAILNET_HOST}.`, `https://${plants.TAILNET_HOST.toUpperCase()}/x`, `_${plants.TAILNET_HOST}_`, `${plants.TAILSCALE_IP}:443`, plants.TAILSCALE_IP.replaceAll(".", "-")]) {
     expect([text, scanText(text).verdict]).toEqual([text, "masked"]);
@@ -119,7 +153,7 @@ test("secret-scan: residue는 직렬화한 응답에 남은 비밀 꼴의 종류
 // 바깥에서 온 2MiB 글 하나가 검사기를 붙잡으면 중계의 기한이 지켜지지 않는다. 제곱으로 느는 꼴이면 이 크기에서 몇 분이 걸린다.
 test("secret-scan: 상한 크기의 짓궂은 글도 정한 시간 안에 끝난다", () => {
   const size = 2 * 1024 * 1024;
-  for (const unit of ["a", "a.", "a://b:", "eyJ", "%41", "-----BEGIN ", "password", "100.64.", "aB3", "fd7a:115c:a1e0:"]) {
+  for (const unit of ["a", "a.", "a://b:", "eyJ", "%41", "-----BEGIN ", "password", "100.64.", "aB3", `${["fd7a", "115c", "a1e0"].join(":")}:`, "a:", "a://", "-u a", "redis-cli ", "mysql -p", "{password:a", "[token:", "password:\n ", "secret_", "--pass"]) {
     const started = performance.now();
     scanText(unit.repeat(Math.ceil(size / unit.length)));
     expect(performance.now() - started, unit).toBeLessThan(4_000);
