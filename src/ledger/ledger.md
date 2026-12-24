@@ -308,7 +308,7 @@
     - **등록 하나의 마지막 확인 `frontDoorSelfCandidateOpen({ recipient, jobId })`:** 같은 판정을 그 출력 하나에 쓰기 트랜잭션(`continue`, 끊김 지점 `frontdoor_reply_check:before_commit`)으로 한다(닫혔으면 `null`). 송신 경계(후보 조각을 봉하기 직전, 등록된 답 글을 싣기 직전)가 묻기 횟수와 상관없이 부르고, 열려 있으면 낸 `closesAt`을 링크에 넘긴다. 링크는 봉하기 직전에 읽은 `issued_at`이 그 값 이상이면 싣지 않는다(이 트랜잭션이 걸린 시간도 기한 안에 든다). 그때 유효한 `issued_at`이면 아래 만료 관측으로 그 등록의 닫힘을 응답 전에 적고, 시계가 무효이면 만료로 확정하지 않는다.
     - **만료 관측 `closeExpiredFrontDoorReplies({ recipient, jobIds, observedAt? })`:** `Read<string[]>`이거나 `clock_unavailable`. 쓰기 트랜잭션(`continue`, 끊김 지점 `frontdoor_reply_expire:before_commit`) 안에서 `min(등록 기한, 지금 원문 만료)`가 지난 그 등록들에 닫힘 관측을 적고, 닫힌(잊음 또는 닫힘 관측) 등록의 `job_id`만 낸다. 아직 열린 등록과 모르는 `job_id`는 내지 않는다. 판정 시각은 장부 시각과 `observedAt`(부르는 쪽이 유효한 시계로 본 시각) 중 늦은 쪽이고, 장부 시각만 무효이면 `observedAt`으로 확정되는 닫힘만 적고 `clock_unavailable`이다. 조건은 `recipient`·`job_id`로 등록·닫힘 표의 복합 기본 키를 쓴다. 결과 보관소의 `sweepReplies`가 보관소의 어떤 I/O보다 먼저 부르고 낸 것만 지운다. 송신 경계(링크가 봉하기 직전에 기한 경과를 봄)도 응답 전에 부른다. 관측 없이 파일만 지우거나 답만 막으면, 더 이른 시각으로 다시 연 장부가 그 등록을 열린 것으로 읽어 남은 파일을 준다.
     - **저장 참조의 등록 유무 `frontDoorReplyRefRegistered({ storedRef })`:** 어느 호출의 것이든 그 저장 참조를 가리키는 등록이 있는가(등록 표 하나만 읽는다). 답 글 내부 연산이 장부가 적지 않은 출력의 파일을 지우기 전에 본다. 판 17 전의 장부는 `false`.
-    - **보존 목록 `frontDoorReplyRetention()`:** 등록마다 `{ ref, jobId, inputJobId, closesAt, closed }`(`closesAt` = `min(등록 기한, 지금 원문 만료)`, `closed`는 입력의 잊음 표식 또는 닫힘 관측). 결과 보관소의 `sweepReplies`가 이 값을 그대로 받아 닫힌 등록의 파일을 지운다(`closed`가 아니고 기한이 지난 등록은 위 만료 관측을 먼저 적는다). 취소는 사용만 닫고 이 목록의 기한을 바꾸지 않는다. 판 17 전의 장부는 빈 목록.
+    - **보존 목록 `frontDoorReplyRetention()`:** 등록마다 `{ ref, jobId, inputJobId, closesAt, closed }`(`closesAt` = `min(등록 기한, 지금 원문 만료)`, `closed`는 입력의 잊음 표식 또는 닫힘 관측). 결과 보관소의 `sweepReplies`가 이 값(정리는 같은 줄을 `peekReplyRetention`으로 읽는다)을 그대로 받아 닫힌 등록의 파일을 지운다(`closed`가 아니고 기한이 지난 등록은 위 만료 관측을 먼저 적는다). 취소는 사용만 닫고 이 목록의 기한을 바꾸지 않는다. 판 17 전의 장부는 빈 목록.
   - **판 11 전의 장부:** 쓰기는 `transition_denied`, 읽기는 `null`(기록 없음). 판 13 전의 장부에서 사실 둘의 쓰기는 `transition_denied`이고 받은 효과 줄도 남지 않으며, 사실의 읽기는 `null`이다.
   - **지우지 않는다:** 보관 기한은 정하지 않았다. 지울 수 있으면 같은 ID의 다른 본문이 새 작업으로 들어가 충돌이 사라지므로, 지우는 길은 그 규칙과 함께 다음 판이 트리거를 바꿔 둔다. 그때까지 두 표는 받은·낸 효과의 수만큼 자란다.
 - **세션 증거와 시작(D-50·D-51):** 증거는 받을 때 적기만 하고, 세션 시작(`startSession`)이 한 트랜잭션에서 대조·소비한다. 아래 "세션 증거"·"세션 시작"·"지금 세션" 절.
@@ -415,8 +415,9 @@
 | `cancelToolRequest({ owner, ref, sessionId, callId, now })` | 쓰기 모드 `continue`. 대기 부탁은 `not_started`로, 이은 부탁은 그 실행의 취소로 적고 `{ ok: true, phase }`(지시를 적었으면 `instruction`도) 또는 거절 | `requestCancel` |
 | `assignToolRequest(input)` | 쓰기 모드 `start`. 대기 부탁을 새 실행 줄에 잇고 `{ ok: true, outcome, run }`(`outcome`은 `assigned`·`already_assigned`) 또는 거절 | 없음(배정기가 부른다) |
 | `listWaitingToolRequests()` | `Read<WaitingToolRequest[]>`. 대기이고 실행에 이어지지 않은 부탁 전부. 아래 "대기 부탁의 목록" | 없음(배정기가 읽는다) |
-| `inputSource({ requestId, now })` | `Read<InputSource \| null>`. 소유자 입력의 원문 만료와 끝났는지. 아래 "입력 원문의 수명" | `briefs.store`·`inputPinned`·`readResult`(결과 보관소와 함께) |
-| `endedInputs({ now })` | `Read<string[]>`. 원문을 더 쓸 수 없는 입력의 요청 ID. 같은 절 | 없음(질문과 작업자 결과의 정리가 읽는다) |
+| `inputSource({ requestId, now, scope? })` | `Read<InputSource \| null>`. 소유자 입력(`scope`가 `session`이면 그 세션에 넣은 입력 전체)의 원문 만료와 끝났는지. 아래 "입력 원문의 수명" | `briefs.store`·`inputPinned`·`readResult`(결과 보관소와 함께) |
+| `endedInputs({ now })` | `Read<string[]>`. 원문을 더 쓸 수 없는 입력의 요청 ID. 같은 절 | 없음 |
+| `peekEndedInputs({ now, scope })` | `Read<string[]>`. `inputSource`가 같은 `scope`로 끝났다고 답하는 입력 전부. 같은 절 | 없음(질문과 작업자 결과의 정리가 읽는다) |
 
 `ToolRequest`는 `ref`, `owner`, `dedupeKey`, `role`, `purpose`, `sourceRef`, `inputDigest`, `phase`다. `phase`는 이어지지 않은 부탁이면 줄의 단계, 이은 부탁이면 이은 실행 줄의 지금 상태를 옮긴 단계다(아래 "이은 뒤의 단계"). 포트의 `WorkRecord`와는 이름만 다르다(`retryKey` ↔ `dedupeKey`, `content`의 네 칸 ↔ 펼친 네 칸). 장부의 입력 칸 이름은 `test/ledger/static.test.ts`가 막는 조각(`key`로 끝나는 이름은 `dedupe_key`뿐, `content`)을 쓰지 않는다. 그래서 포트를 채우는 어댑터는 이름을 옮기고, 새 참조의 후보를 넘기고, 거절을 포트의 꼴로 옮긴다: `stopped` → `stopped`, `intake_closed`·`snapshot_hold`·`stop_preparing` → `intake_closed`, `transition_denied` → `already_ended`, 그 밖은 모름(`known: false`). 그 어댑터는 `test/ledger/tool-requests.test.ts`에 있다.
 
@@ -437,15 +438,20 @@
 - **모름:** 읽기가 실패하면 `{ known: false }`다. 소유자 입력 줄이 없거나 꼴이 어긋난 줄은 빼지 않고 `corrupt`로 닫는다. 빼면 그 부탁이 대기로 남은 채 영영 배정되지 않는다.
 - **소유자를 가리지 않는다:** 감독 안쪽(배정기)의 읽기이고 모든 소유자의 부탁을 낸다. 두 조회(`findToolRequest`·`readToolRequest`)의 소유자 대조는 그대로이고, 이 읽기를 도구 처리기(`src/supervisor/scheduler/tools.ts`)의 포트에 잇지 않는다. 이으면 본체가 남의 부탁의 참조와 존재를 알게 된다.
 
-### 입력 원문의 수명(`inputSource`·`endedInputs`)
+### 입력 원문의 수명(`inputSource`·`endedInputs`·`peekEndedInputs`)
 
-작업 질문은 소유자 입력의 원문에서 나온 사본이라 원문의 만료를 이어받고, 원문을 더 쓸 수 없으면 함께 쓸 수 없다. 두 읽기가 그 판정을 낸다. 장부를 바꾸지 않고, 원문 참조는 싣지 않는다.
+작업 질문은 소유자 입력의 원문에서 나온 사본이라 원문의 만료를 이어받고, 원문을 더 쓸 수 없으면 함께 쓸 수 없다. 세 읽기가 그 판정을 낸다. 장부를 바꾸지 않고, 원문 참조는 싣지 않는다.
 
-- **끝남(`ended`)은 셋 가운데 하나다:** 취소됨, 잊음(`source_forgotten`), 원문 만료가 `now` 이하(정각 포함). 두 읽기가 같은 식(`#sourceEnded`)을 쓴다. 잊음을 만료와 따로 보는 것은, 잊기가 만료를 당긴 시각보다 이른 시각으로 물으면 만료만으로는 다시 열리기 때문이다. 잊음 칸이 없는 앞 판에서는 당겨진 만료로만 본다.
+- **끝남(`ended`)은 셋 가운데 하나다:** 취소됨, 잊음(`source_forgotten`), 원문 만료가 `now` 이하(정각 포함). 세 읽기가 같은 식(`#sourceEnded`)을 쓴다. 잊음을 만료와 따로 보는 것은, 잊기가 만료를 당긴 시각보다 이른 시각으로 물으면 만료만으로는 다시 열리기 때문이다. 잊음 칸이 없는 앞 판에서는 당겨진 만료로만 본다.
 - **`inputSource`:** 접수하지 않은 입력이면 값이 `null`이다. `expiresAt`은 지금 적힌 만료 그대로다(잊었으면 당겨진 값).
-- **`endedInputs`:** 저장한 질문의 정리(`src/supervisor/scheduler/result-store.ts`의 `sweepBriefs`)가 머리의 기한 전에도 지울 질문의 소유자다. 부탁의 원본 참조가 아니라 입력을 낸다: 저장한 뒤 장부에 적히지 못한 질문은 부탁 줄이 없어, 참조로 내면 잊은 입력의 그 질문이 기한까지 남는다. 작업자 결과의 정리(같은 파일의 `sweepResults`)도 이 목록의 입력이 낸 결과를 지운다. 확정돼 장부에 적힌 결과도 같다.
+- **`scope: "session"`은 그 입력을 넣은 세션의 입력 전체를 본다.** 본체가 쓴 질문에는 같은 세션의 다른 입력에서 나온 내용이 섞일 수 있다. `expiresAt`은 그 가운데 가장 이른 만료이고, 부탁한 입력이 끝났거나 다른 입력 하나라도 만료됐거나 잊혔으면 끝난 것이다.
+  - **세션에 넣은 입력:** 앞 세션들의 처리 위치(`sessions.processed_seq`) 뒤부터 그 세션의 처리 위치까지의 순번이다. 처리 위치보다 뒤의 입력은 넣었다는 영수증이 아직 오지 않은 것이라 가장 최근 세션의 것으로 본다. 영수증을 잃고 세션이 바뀐 경우까지 덮으려고 부탁 줄이 적은 세션(`tool_requests.session_id`)도 함께 본다.
+  - **세지 않는 것:** 다른 입력의 취소(넣기 전에 취소한 대기 입력과 구별되지 않는다), 세션을 시작하기 전에 이미 만료된 입력(그 세션에 넣은 적이 없다). 넣지 않고 지나간 입력을 잊으면 넣은 것처럼 닫힌다: 구별할 근거가 없어 닫는 쪽을 고른다.
+  - **세션 줄이 없으면** 그 입력 하나의 수명이다.
+- **`endedInputs`·`peekEndedInputs`:** 저장한 질문의 정리(`src/supervisor/scheduler/result-store.ts`의 `sweepBriefs`)가 머리의 기한 전에도 지울 질문의 소유자다. 부탁의 원본 참조가 아니라 입력을 낸다: 저장한 뒤 장부에 적히지 못한 질문은 부탁 줄이 없어, 참조로 내면 잊은 입력의 그 질문이 기한까지 남는다. 작업자 결과의 정리(같은 파일의 `sweepResults`)도 이 목록의 입력이 낸 결과를 지운다. 확정돼 장부에 적힌 결과도 같다.
 - **시각:** 부르는 쪽이 판정에 쓴 `now`를 받는다. 장부 시계를 따로 읽으면 두 판정의 시각이 갈린다.
-- **모름:** 읽기가 실패하면 `{ known: false }`이고 `null`이나 빈 목록이 아니다. 시험은 `test/ledger/input-source.test.ts`.
+- **모름:** 읽기가 실패하면 `{ known: false }`이고 `null`이나 빈 목록이 아니다. 시험은 `test/ledger/input-source.test.ts`, 세션 전체는 `test/ledger/session-source.test.ts`.
+- **정리가 읽는 `peek` 셋(`peekEndedInputs`, `peekReportedResults()`, `peekReplyRetention()`)은 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는다.** 파일을 치우는 일의 일시 읽기 오류로 감독이 끝나지 않게 한다. `peekReportedResults`는 결과 보고가 적은 저장 참조 전부(`refs`), `peekReplyRetention`은 `frontDoorReplyRetention`과 같은 줄(`rows`)이다. 둘의 `held`가 참이면 사본에서 뜬 장부의 대조가 끝나지 않은 것이라, 목록에 없다는 것이 고아의 근거가 되지 못한다.
 
 ### 배정(`assignToolRequest`)
 

@@ -146,6 +146,26 @@ export function takeoverInput(previousRunId: string, marker: string, permit: str
   return { action: "receipt_session_takeover" as const, receiptId, previousRunId, newGenerationMarkerDigest: marker, startPermitId: permit, takenOverAt: NOW, bodyDigest: digest(`tk:${receiptId}`), now: NOW };
 }
 
+// 세션 하나를 연다. previous를 주면 그 세션에 정지를 적고 같은 실행기의 인수로 이어 연다(교체).
+export function beginSession(ledger: Ledger, options: { now?: number; previous?: { runId: string; runGeneration: number } } = {}) {
+  const { now = NOW, previous } = options;
+  if (previous !== undefined) must(ledger.recordStopInstruction({ runId: previous.runId, requestId: id(), action: "session_stop", stopGeneration: 0, now, reason: "daily_rotation" }));
+  const { runId, runGeneration } = must(ledger.admitRun(session({ now, deadlineAt: now + 600_000 }))).run;
+  const marker = digest(`marker:${runId}`);
+  const permit = id();
+  let takeoverReceiptId: string | null = null;
+  if (previous !== undefined) {
+    const takeover = { ...takeoverInput(previous.runId, marker, permit), takenOverAt: now, now };
+    must(ledger.applyReceipt(takeover, { sender: SESSION_EXECUTOR, runGeneration: previous.runGeneration }));
+    takeoverReceiptId = takeover.receiptId;
+  }
+  const check = { ...ruleCheckInput(marker, permit), checkedAt: now, now };
+  must(ledger.applyRuleCheck(check, { sender: SESSION_EXECUTOR }));
+  const sessionId = id();
+  must(ledger.startSession({ runId, requestId: id(), stopGeneration: 0, now, sessionId, generationMarkerDigest: marker, takeoverReceiptId, ruleCheckId: check.reportId, handoffRef: null, handoffDigest: null }));
+  return { sessionId, runId, runGeneration };
+}
+
 export function must<T extends { ok: boolean }>(result: T): Extract<T, { ok: true }> {
   if (!result.ok) throw new Error(`실패: ${JSON.stringify(result)}`);
   return result as Extract<T, { ok: true }>;

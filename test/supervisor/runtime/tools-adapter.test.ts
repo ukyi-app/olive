@@ -1004,6 +1004,46 @@ test("질문의 기한: 만료 정각부터, 그리고 취소하거나 잊은 �
   expect(start(last, QUESTION, NOW + WEEK - 1)).toMatchObject({ outcome: "ok" });
 });
 
+// 같은 세션에 넣은 입력 둘: 0시간에 받은 B와 23시간에 받은 A. 부탁은 A가 한다. 저마다 받은 지 168시간에 만료된다.
+const together = (ledger: Ledger) => {
+  ready(ledger);
+  must(ledger.enqueueInput({ requestId: B, source: "admin-dm", sourceRef: { ref: SRC_B, expiresAt: NOW + WEEK }, receivedAt: NOW }));
+  must(ledger.enqueueInput({ requestId: A, source: "admin-dm", sourceRef: { ref: SRC_A, expiresAt: NOW + WEEK + 23 * HOUR }, receivedAt: NOW }));
+  must(ledger.setProcessedSeq({ sessionId: openSession(ledger).sessionId, processedSeq: 2 }));
+};
+const sessionSweep = (w: World, now: number) => sweepBriefs(w.results, { now }, { ended: (at) => w.ledger.peekEndedInputs({ now: at, scope: "session" }) });
+
+test("질문의 기한: 같은 세션의 앞 입력이 만료되면 뒤 입력의 질문도 그 정각에 닫히고 지워진다. 결과는 부탁한 입력의 만료를 따른다", () => {
+  const w = world(together);
+  expect(start(w)).toMatchObject({ outcome: "ok" });
+  const line = recorded(w)!;
+  const at = (now: number) => briefReader(w.ledger, w.results)({ ref: line.sourceRef, owner: A, digest: line.inputDigest, now });
+  expect(at(NOW + WEEK - 1)).toMatchObject({ status: "ok", expiresAt: NOW + WEEK });
+  expect(at(NOW + WEEK)).toEqual({ status: "expired" });
+  expect(w.ports.ledger.inputPinned({ owner: A, sourceRef: line.sourceRef, inputDigest: line.inputDigest, now: NOW + WEEK })).toEqual({ known: true, value: "expired" });
+  expect(start(w, "다른 질문", NOW + WEEK)).toMatchObject({ outcome: "refused" });
+  const done = finished(w, A);
+  expect(askResult(w, done.ref, A, NOW + WEEK)).toMatchObject({ outcome: "ok" });
+  expect(askResult(w, done.ref, A, NOW + WEEK + 23 * HOUR)).toEqual(refused("worker_result", "result_expired"));
+  expect(sessionSweep(w, NOW + WEEK - 1)).toEqual(swept([]));
+  expect(sessionSweep(w, NOW + WEEK)).toEqual(swept([line.sourceRef]));
+});
+
+test("질문의 기한: 같은 세션의 다른 입력을 잊으면 머리의 기한 전이라도 질문이 닫히고 지워지며, 새 부탁은 input_closed다", () => {
+  const w = world(together);
+  start(w);
+  const line = recorded(w)!;
+  expect(sessionSweep(w, NOW)).toEqual(swept([]));
+  const jobId = id();
+  must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId, requestDigest: digest(jobId), sourceRef: SRC_B, now: NOW }));
+  expect(briefReader(w.ledger, w.results)({ ref: line.sourceRef, owner: A, digest: line.inputDigest, now: NOW })).toEqual({ status: "expired" });
+  expect(sessionSweep(w, NOW)).toEqual(swept([line.sourceRef]));
+  const fresh = world(together);
+  must(fresh.ledger.applyFrontDoorForget({ sender: "front-door", jobId, requestDigest: digest(jobId), sourceRef: SRC_B, now: NOW }));
+  expect(start(fresh)).toEqual(refused("start_worker", "input_closed"));
+  expect(readdirSync(fresh.dir)).toEqual([]);
+});
+
 test("질문: 조회와 쓰기 사이에 같은 키가 생겨 충돌로 답하면 이번에 쓴 파일만 지운다. 앞 줄이 가리키는 파일과, 적혔는지 모르는 질문은 남긴다", () => {
   const w = world();
   start(w, "앞 질문");

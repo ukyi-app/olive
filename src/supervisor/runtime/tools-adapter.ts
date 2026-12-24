@@ -19,7 +19,7 @@
 // 6. liveSession은 장부가 읽었고 살아 있는 세션이 없다고 답했을 때만 null(처리기의 session_retired)이다. 읽기 실패·던짐·꼴 밖은 모름이다.
 //    모름을 null로 바꾸면 살아 있는 세션의 호출을 거절하고, 값을 지어내면 호출권을 잃은 세션의 호출이 통과한다.
 import { type Result, ROLES } from "../../contract/v1/index.ts";
-import type { Ledger } from "../../ledger/index.ts";
+import type { Ledger, SourceScope } from "../../ledger/index.ts";
 // 장부의 중복 키 꼴(1~200자, 첫 글자 영숫자, 허용 문자). 장부가 쓰기에서 거르는 규칙을 다시 쓰지 않고 그대로 가져온다.
 import { REF as LEDGER_KEY } from "../../ledger/input.ts";
 import { type CancelPorts, cancelAdapter } from "../dispatch/cancel.ts";
@@ -226,9 +226,10 @@ export function liveSessionPort(ledger: LiveSessionLedger): () => Answer<{ reado
 
 export type BriefLedger = Pick<Ledger, "inputSource">;
 
-// 질문을 낸 입력의 원문 수명. none은 접수하지 않은 입력, unknown은 읽지 못함이다.
-function sourceOf(ledger: BriefLedger, requestId: string, now: number): { readonly expiresAt: number; readonly ended: boolean } | "none" | "unknown" {
-  const read: unknown = ledger.inputSource({ requestId, now });
+// 부탁한 입력의 원문 수명. none은 접수하지 않은 입력, unknown은 읽지 못함이다. 본체가 쓴 질문은 그 세션의 다른 입력에서 나온 내용을 담을
+// 수 있어 session으로, 작업자의 결과는 부탁한 입력 하나를 따라 input으로 본다.
+function sourceOf(ledger: BriefLedger, requestId: string, now: number, scope: SourceScope): { readonly expiresAt: number; readonly ended: boolean } | "none" | "unknown" {
+  const read: unknown = ledger.inputSource({ requestId, now, scope });
   if (!isPlainObject(read) || read.known !== true || !Object.hasOwn(read, "value")) return "unknown";
   if (read.value === null) return "none";
   if (!isPlainObject(read.value)) return "unknown";
@@ -236,12 +237,12 @@ function sourceOf(ledger: BriefLedger, requestId: string, now: number): { readon
   return Number.isSafeInteger(expiresAt) && typeof ended === "boolean" ? { expiresAt: expiresAt as number, ended } : "unknown";
 }
 
-// 저장한 질문을 쓰려고 읽는 길. 입력이 닫혔으면(만료·잊음·취소) 파일이 아직 있거나 이미 지워졌거나 expired다. 파일의 머리는 저장할 때의
+// 저장한 질문을 쓰려고 읽는 길. 부탁한 입력이 닫혔거나(만료·잊음·취소) 같은 세션의 다른 입력이 만료됐거나 잊혔으면 파일이 아직 있거나 이미 지워졌거나 expired다. 파일의 머리는 저장할 때의
 // 기한만 알아 그 뒤의 잊기와 취소를 모른다. 장부를 읽지 못하면 unknown이다.
 export function briefReader(ledger: BriefLedger, results: ResultBackend): (query: BriefReadInput) => BriefReadAnswer {
   return (query) => {
     try {
-      const source = sourceOf(ledger, query.owner, query.now);
+      const source = sourceOf(ledger, query.owner, query.now, "session");
       if (source === "unknown") return { status: "unknown" };
       if (source === "none") return { status: "absent" };
       return source.ended ? { status: "expired" } : readBrief(results, query);
@@ -259,10 +260,10 @@ function briefPorts(ledger: BriefLedger, results: ResultBackend): ToolBriefPort 
       return place === null ? UNKNOWN : { known: true, value: { sourceRef: place.ref, inputDigest: place.digest } };
     }),
     store: guarded(({ owner, retryKey, brief, now }: BriefQuery & { readonly now: number }): Answer<BriefWrite> => {
-      const source = sourceOf(ledger, owner, now);
+      const source = sourceOf(ledger, owner, now, "session");
       if (typeof source === "string") return UNKNOWN;
       if (source.ended) return { known: true, value: { ok: false, reason: "expired" } };
-      // 질문은 입력의 원문에서 나온 사본이라 원문의 만료를 이어받는다. 저장한 시각부터 새로 세면 원문보다 오래 남는다.
+      // 질문은 그 세션에 넣은 입력들의 원문에서 나온 사본이라 그 가운데 가장 이른 만료를 이어받는다. 저장한 시각부터 새로 세면 원문보다 오래 남는다.
       const answer = storeBrief(results, { owner, retryKey, body: encode(brief), now, expiresAt: source.expiresAt });
       if (answer.status === "stored") {
         const { ref, digest, created } = answer;
@@ -329,7 +330,7 @@ function readResult(ledger: ToolLedger, results: ResultBackend): ToolLedgerPort[
     if (rowOwner !== owner || rowRef !== ref || !(PHASES as readonly unknown[]).includes(phase)) return UNKNOWN;
     if (result !== null && !isPlainObject(result)) return UNKNOWN;
 
-    const source = sourceOf(ledger, owner, now);
+    const source = sourceOf(ledger, owner, now, "input");
     if (typeof source === "string") return UNKNOWN;
     if (source.ended) return EXPIRED;
 
