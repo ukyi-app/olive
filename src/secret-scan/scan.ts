@@ -1,5 +1,6 @@
 // 비밀 검사: 글에서 자격, 이메일, tailnet 이름, Tailscale 주소를 찾아 그 자리를 가린다. 관측 중계의 응답, 진단 메모, 현관에 내는 답이 같은 규칙을 쓴다.
 // 결과에는 종류와 수만 있고 원문이나 그 해시는 없다. 부르는 쪽은 "가려서 써도 됨"(masked)과 "글을 쓰면 안 됨"(blocked)을 verdict로 가른다.
+// 이름을 보고 가리는 규칙만 자리표시뿐인 값($TOKEN, <토큰>, ****)을 남긴다. 받는 꼴은 아래 PLACEHOLDER에 있다.
 // 꼴로 찾는 검사라 완전하지 않다. 이름도 꼴도 없는 값("login failed for hunter"), 소문자 16진 비밀(digest와 구별되지 않는다), 비밀을 뜻하지 않는 이름의 값(PIN=1234)은 못 잡는다. 그런 값은 나온 칸의 자리로 가려야 한다.
 export type FindingKind = "credential" | "assignment" | "email" | "tailnet_host" | "tailscale_ip" | "opaque" | "encoded";
 
@@ -97,6 +98,48 @@ const ASSIGNMENT_RULES: readonly Rule[] = [
   { kind: "assignment", pattern: new RegExp(`(?<before>--[a-z0-9-]{0,40}?${SENSITIVE_NAME}\\s{1,4})${NOT_MASKED}(?!-)[^\\s"']{1,4096}`, "gi") },
 ];
 
+// 자리표시로 보는 값. 새로 보이게 되는 글자가 이 꼴뿐이도록 낱말까지 닫아 둔다: "$ECRET123"이나 "<hunter2secret>" 같은 진짜 암호는 모양만으로 자리표시와 갈리지 않는다.
+// 기본값이 든 ${이름:-값}, 소문자 이름, 이름이 아닌 식(${a.b}, $(명령))은 진짜 값을 담을 수 있어 받지 않는다.
+const ENV_WORD = "(?:TOKENS?|PASSWORD|PASSWD|PASSPHRASE|PASS|PWD|PW|SECRETS?|KEY|PAT|CREDENTIALS?|CREDS|VAR|VALUE)";
+const ENV_NAME = `(?=(?:[A-Z0-9]{1,16}_){0,5}${ENV_WORD}(?![A-Z0-9]))[A-Z]{1,16}(?:_(?:[A-Z]{1,16}|[0-9]{1,2})){0,5}(?![A-Za-z0-9_])`;
+const HINT_WORDS = "your|my|the|new|real|actual|bot|api|app|access|auth|client|admin|user|db|database|secret|token|password|passwd|passphrase|pass|key|value|credentials?|placeholder|here|redacted|hidden|masked";
+const KOREAN_HINT_WORDS = "여기에|여기|실제|진짜|새|내|본인|발급받은|발급한|값|토큰|비밀번호|암호|비밀|시크릿|키|입력|봇|관리자";
+const hintOf = (words: string) => `<(?:${words})(?:[ _-](?:${words})){0,3}>`;
+const PLACEHOLDER = `(?:\\$${ENV_NAME}|\\$\\{${ENV_NAME}\\}|${hintOf(HINT_WORDS)}|${hintOf(HINT_WORDS.toUpperCase())}|${hintOf(KOREAN_HINT_WORDS)}|\\*{3,64}|\\.{3,6}|…{1,2})`;
+// 닫는 따옴표 뒤에 글자가 붙으면 셸은 한 값으로 잇는다("$TOKEN"hunter2). 조사는 글에 섞인 코드(`token=$TOKEN`을)에서 온다.
+const AFTER_QUOTE = "(?:(?:을|를|은|는|이|가|의|에|로|으로|와|과|도|만|나|이나|란|이란|처럼|같은|라고|이라고|에서|부터|까지)(?=[\\s,]|$)|(?=[\\s,;)}\\]`]|$))";
+const PLACEHOLDER_IN_QUOTES = new RegExp(`${PLACEHOLDER}(?=(?<quote>\\\\?["'])${AFTER_QUOTE})`, "y");
+const PLACEHOLDER_QUOTED = new RegExp(`(?:(?<own>["'\`])${PLACEHOLDER}\\k<own>|${PLACEHOLDER}\`)${AFTER_QUOTE}`, "y");
+const PLACEHOLDER_BARE = new RegExp(`${PLACEHOLDER}[,;)}\\]]{0,4}(?=\\s|$)`, "y");
+const LINE_BREAKS = /[ \t]*(?:\r?\n[ \t]*)+/y;
+const LINE_START = /[ \t]*(?:- +)*/y;
+
+const matchAt = (pattern: RegExp, text: string, at: number): RegExpExecArray | null => {
+  pattern.lastIndex = at;
+  return pattern.exec(text);
+};
+
+// YAML은 이름보다 깊게 들여 쓴 다음 줄을 같은 값으로 잇는다.
+function continuesBelow(text: string, nameAt: number, valueEnd: number): boolean {
+  const breaks = matchAt(LINE_BREAKS, text, valueEnd)?.[0];
+  if (breaks === undefined || valueEnd + breaks.length === text.length) return false;
+  const lineAt = nameAt === 0 ? 0 : text.lastIndexOf("\n", nameAt - 1) + 1;
+  return breaks.length - breaks.lastIndexOf("\n") - 1 > (matchAt(LINE_START, text, lineAt)?.[0].length ?? 0);
+}
+
+// 가릴 값(valueAt부터) 전체가 자리표시 하나인가. 규칙이 잡은 값은 }나 공백에서 끊기므로 글에서 다시 읽고, 읽은 자리가 값을 다 덮을 때만 참이다.
+function isPlaceholder(text: string, nameAt: number, valueAt: number, value: string, quote: string | undefined): boolean {
+  const { length } = value.trimEnd();
+  if (quote !== undefined) {
+    const inside = matchAt(PLACEHOLDER_IN_QUOTES, text, valueAt);
+    return inside !== null && inside.groups?.quote === quote && inside[0].length === length;
+  }
+  const quoted = matchAt(PLACEHOLDER_QUOTED, text, valueAt);
+  if (quoted !== null) return quoted[0].length >= length;
+  const bare = matchAt(PLACEHOLDER_BARE, text, valueAt);
+  return bare !== null && bare[0].length >= length && !continuesBelow(text, nameAt, valueAt + bare[0].length);
+}
+
 // 이 저장소의 공개 검사는 파일에 적힌 Tailscale 주소를 모두 막는다. 규칙의 상수도 조각으로 두고 실행 때 잇는다.
 const ULA_PREFIX = ["fd7a", "115c", "a1e0"].join(":");
 const SHARED_ADDRESSES: ReadonlySet<string> = new Set([`${["100", "64", "0", "0"].join(".")}/10`, Array(4).fill("100").join(".")]);
@@ -130,23 +173,29 @@ const OPAQUE_RULE: Rule = {
 const SHAPE_RULES: readonly Rule[] = [...CREDENTIAL_RULES, ...PLACE_RULES];
 const DIRECT_RULES: readonly Rule[] = [...CREDENTIAL_RULES, ...ASSIGNMENT_RULES, ...PLACE_RULES, OPAQUE_RULE];
 
-function applyRules(text: string, rules: readonly Rule[], counts: Map<FindingKind, number>): string {
+// 푼 글(base64, %40)은 토막 전체를 가리거나 남긴다. 거기서 자리표시를 봐주면 옆의 글까지 드러나므로 "mask"로 부른다.
+function applyRules(text: string, rules: readonly Rule[], counts: Map<FindingKind, number>, placeholders: "keep" | "mask"): string {
   let current = text;
   for (const { kind, pattern, accept } of rules) {
     current = current.replace(pattern, (match: string, ...rest: unknown[]) => {
       if (accept !== undefined && !accept(match)) return match;
+      const last = rest.at(-1);
+      const groups = typeof last === "object" && last !== null ? (last as { before?: string; quote?: string }) : {};
+      const before = groups.before ?? "";
+      if (placeholders === "keep" && kind === "assignment") {
+        const [at, whole] = rest.slice(-3) as [number, string];
+        if (isPlaceholder(whole, at, at + before.length, match.slice(before.length), groups.quote)) return match;
+      }
       counts.set(kind, (counts.get(kind) ?? 0) + 1);
-      const groups = rest.at(-1);
-      const before = typeof groups === "object" && groups !== null ? ((groups as { before?: string }).before ?? "") : "";
       return `${before}${maskOf(kind)}`;
     });
   }
   return current;
 }
 
-const hits = (text: string, rules: readonly Rule[]): boolean => {
+const hits = (text: string, rules: readonly Rule[], placeholders: "keep" | "mask"): boolean => {
   const counts = new Map<FindingKind, number>();
-  applyRules(text, rules, counts);
+  applyRules(text, rules, counts, placeholders);
   return counts.size > 0;
 };
 
@@ -164,7 +213,7 @@ function decodeBase64(token: string): string | null {
 // 한 겹만 푼다. 푼 글에 비밀이 있으면 감싼 토막 전체를 가린다(푼 글의 자리를 원문의 자리로 옮길 수 없다).
 function maskEncoded(text: string, counts: Map<FindingKind, number>): string {
   const mask = (token: string, decoded: string | null) => {
-    if (decoded === null || !hits(decoded, DIRECT_RULES)) return token;
+    if (decoded === null || !hits(decoded, DIRECT_RULES, "mask")) return token;
     counts.set("encoded", (counts.get("encoded") ?? 0) + 1);
     return maskOf("encoded");
   };
@@ -210,11 +259,11 @@ const SPLIT = /(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|sk-ant-[
 export function scanText(input: string): ScanResult {
   const text = withoutInvisible(input);
   const counts = new Map<FindingKind, number>();
-  const masked = maskEncoded(applyRules(text, DIRECT_RULES, counts), counts);
+  const masked = maskEncoded(applyRules(text, DIRECT_RULES, counts, "keep"), counts);
   const findings = [...counts].map(([kind, count]) => ({ kind, count }));
   if (SPLIT.test(masked.replace(/["'`+,\s\\]+/g, ""))) return { verdict: "blocked", reason: "split_credential", findings };
   if (findings.length === 0) return { verdict: "clean", text: input };
-  if (hits(masked, DIRECT_RULES)) return { verdict: "blocked", reason: "residual", findings };
+  if (hits(masked, DIRECT_RULES, "keep")) return { verdict: "blocked", reason: "residual", findings };
   return { verdict: "masked", text: masked, findings };
 }
 
@@ -222,6 +271,6 @@ export function scanText(input: string): ScanResult {
 export function residue(json: string): readonly FindingKind[] {
   const counts = new Map<FindingKind, number>();
   // 줄바꿈 이스케이프의 글자가 뒤 낱말에 붙으면 "\ngit@host"가 이메일로 보인다.
-  applyRules(withoutInvisible(json).replace(/\\[\\nrt]/g, " "), SHAPE_RULES, counts);
+  applyRules(withoutInvisible(json).replace(/\\[\\nrt]/g, " "), SHAPE_RULES, counts, "mask");
   return [...counts.keys()];
 }

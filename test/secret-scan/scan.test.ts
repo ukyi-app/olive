@@ -170,6 +170,100 @@ test("secret-scan: 색으로만 나뉜 낱말 뒤의 Bearer와 Basic 값도 가�
   expect(leaks("SECRET_\u001b[1mBASIC_AUTH=hunterplain", "hunterplain")).toBe(false);
 });
 
+const PLACEHOLDERS = ["$TOKEN", "$DB_PASSWORD", "$GITHUB_TOKEN_2", "${API_KEY}", "<token>", "<your-api-key>", "<YOUR_TOKEN>", "<값>", "<비밀번호>", "<발급받은 토큰>", "***", "********", "...", "…"];
+
+test("secret-scan: 값 전체가 자리표시 하나이면 이름이 비밀을 뜻해도 그대로 둔다", () => {
+  for (const value of PLACEHOLDERS) {
+    for (const text of [
+      `token = ${value}`,
+      `DB_PASSWORD=${value} DB_HOST=db`,
+      `export API_KEY="${value}"`,
+      `password='${value}'; run`,
+      `{"password":"${value}","user":"app"}`,
+      `{\\"password\\":\\"${value}\\",\\"user\\":\\"app\\"}`,
+      `password: ${value}\nhost: db`,
+      `- password: ${value}\n  user: app`,
+      `password:\n  ${value}\nhost: db`,
+      `run --token ${value} --verbose`,
+      `코드의 \`token = ${value}\`을 봐 주세요`,
+      `(token=${value})`,
+    ]) {
+      expect(scanText(text)).toEqual({ verdict: "clean", text });
+    }
+  }
+  // 같은 글의 진짜 값은 그대로 가린다.
+  const mixed = scanText("TOKEN=$TOKEN DB_PASSWORD=hunterpw");
+  expect(mixed.verdict === "masked" && mixed.text).toBe("TOKEN=$TOKEN DB_PASSWORD=[masked:assignment]");
+});
+
+test("secret-scan: 자리표시를 흉내 내거나 진짜 값을 섞은 값은 가린다", () => {
+  const bcrypt = ["$2b", "12", "FakeFakeFakeFakeFakeFu"].join("$");
+  // 진짜 값이 든 값. 자리표시 부분도 남지 않아야 한 덩어리로 가린 것이다.
+  const values = [
+    "$TOKENabc123", "$TOKEN-hunter2", "$TOKEN.hunter2", "$TOKEN/hunter2", "$TOKEN$ecret1", "$TOKEN:hunter2", "hunter2$TOKEN",
+    "${TOKEN}hunter2", "hunter2${TOKEN}", "${TOKEN:-hunter2}", "${TOKEN:=hunter2}", "${TOKEN-hunter2}", "${TOKEN:?hunter2}", "${hunter2}", "${TOKEN", "$${TOKEN}",
+    "<hunter2secret>", "<secret>hunter2", "<hunter2", "<secret-hunter2>", "<사과나무>", "<token><hunter2>", `<${plants.GITHUB_TOKEN}>`,
+    "****abcd", "ab****cd", "abcd****", "...abcd", "abcd…", "***...",
+    "$ecret123", "$ECRET123", "$ECRET", "$TOKEN_X7K9Q2", "$token", "$1TOKEN", "$", bcrypt,
+    // 모양만 같은 다른 글자: 전각, 키릴, 켈빈 기호, 별표와 꺾쇠를 닮은 글자.
+    "＄TOKEN", "$ＴＯＫＥＮ", "$\u0422OKEN", "$TO\u212aEN", "∗∗∗∗", "‹token›", "＜token＞", "$TOKEN\u0301",
+    ...SHAPES.flatMap(([, secret]) => [secret, `$TOKEN${secret}`, `${secret}\${TOKEN}`, `****${secret}`]),
+  ];
+  for (const value of values) {
+    for (const [text, rest] of [
+      [`DB_PASSWORD=${value} DB_HOST=db`, " DB_HOST=db"],
+      [`{"password":"${value}","user":"app"}`, '","user":"app"}'],
+      [`password: ${value}\nhost: db`, "\nhost: db"],
+    ] as const) {
+      const result = scanText(text);
+      expect([text, result.verdict]).toEqual([text, "masked"]);
+      if (result.verdict !== "masked") continue;
+      expect([text, result.text.includes(value), result.text.endsWith(rest)]).toEqual([text, false, true]);
+      expect([text, /hunter2|TOKEN|abcd|\*\*|Fake/.test(result.text)]).toEqual([text, false]);
+    }
+  }
+});
+
+test("secret-scan: 자리표시 뒤로 값이 이어질 수 있거나 다른 비밀과 섞이면 자리표시도 가린다", () => {
+  for (const text of [
+    // YAML과 셸은 다음 줄까지 한 값으로 읽는다.
+    "password: $TOKEN\n  hunter2", "password: $TOKEN\n\n  hunter2", "- password: $TOKEN_2\n    hunter2", "password:\n  $TOKEN\n  hunter2", "password: |\n  $TOKEN\n  hunter2",
+    "password=$TOKEN\\\nhunter2", 'password="$TOKEN\nhunter2"', "password=$TOKEN\\nhunter2",
+    'password="$TOKEN"hunter2', "password='$TOKEN'\"hunter2\"", 'password=$TOKEN"hunter2"', "password=$TOKEN,hunter2", "password=$TOKEN;hunter2", "password=$TOKEN)hunter2", "password=${TOKEN}}hunter2",
+    '{"password":"$TOKEN\\"hunter2"}', '{"password":"$TOKEN hunter2"}', "{Password:$TOKEN hunter2 Host:db}", '{Password:"$TOKEN", hunter2 Host:db}',
+    "https://web.example.com/?token=$TOKEN&key=hunter2", "https://web.example.com/?token=$TOKEN#hunter2", "postgres://app:$TOKEN@db/app", "postgres://app:${TOKEN}hunter2@db/app", "Server=db;Password=$TOKEN;Uid=app",
+    // 이름이 아니라 도구의 인자 자리나 주소의 자리로 가리는 규칙에는 자리표시 예외가 없다.
+    "curl -u admin:$TOKEN http://db", "redis-cli -a $TOKEN ping", "mysql -uroot -p$TOKEN app",
+  ]) {
+    const result = scanText(text);
+    expect([text, result.verdict, JSON.stringify(result).includes("TOKEN")]).toEqual([text, "masked", false]);
+  }
+  // 감싼 글은 토막 전체를 가리거나 남긴다. 자리표시라고 남기면 옆의 글이 함께 나간다.
+  for (const token of [Buffer.from("password=$TOKEN hunter2").toString("base64"), "%70assword=$TOKEN%20hunter2"]) expect([token, leaks(`x ${token} y`, token)]).toEqual([token, false]);
+});
+
+test("secret-scan: 무작위 값을 자리표시의 앞뒤에 붙이면 모두 가린다", () => {
+  const letters = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz0123456789_$*.<>{}:!#~^+-";
+  let state = 20261224;
+  const next = (bound: number) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    return Math.floor((state / 2 ** 32) * bound);
+  };
+  const missed: string[] = [];
+  for (let n = 0; n < 6_000; n += 1) {
+    const body = Array.from({ length: 6 + next(20) }, () => letters[next(letters.length)]).join("");
+    // 소문자와 숫자를 하나씩 넣어, 붙인 글이 우연히 다른 자리표시가 되지 않게 한다.
+    const random = `${body}q7`;
+    const placeholder = PLACEHOLDERS[n % PLACEHOLDERS.length]!;
+    const value = [`${placeholder}${random}`, `${random}${placeholder}`, `${placeholder}${random}${placeholder}`][next(3)]!;
+    for (const text of [`{"password":"${value}"}`, ...(value.includes(" ") ? [] : [`password: ${value}`])]) {
+      const result = scanText(text);
+      if (result.verdict === "clean" || (result.verdict === "masked" && result.text.includes(random))) missed.push(text);
+    }
+  }
+  expect(missed).toEqual([]);
+});
+
 // 가릴 자리를 하나로 짚을 수 없으면 글을 돌려주지 않는다. 부르는 쪽이 masked와 다르게 다룰 수 있어야 한다.
 test("secret-scan: 조각으로 쪼갠 자격은 blocked이고 글이 결과에 없다", () => {
   const pieces = plants.GITHUB_TOKEN.match(/.{1,10}/g)!;
@@ -229,7 +323,7 @@ test("secret-scan: residue는 직렬화한 응답에 남은 비밀 꼴의 종류
 // 바깥에서 온 2MiB 글 하나가 검사기를 붙잡으면 중계의 기한이 지켜지지 않는다. 제곱으로 느는 꼴이면 이 크기에서 몇 분이 걸린다.
 test("secret-scan: 상한 크기의 짓궂은 글도 정한 시간 안에 끝난다", () => {
   const size = 2 * 1024 * 1024;
-  for (const unit of ["a", "a.", "a://b:", "eyJ", "%41", "-----BEGIN ", "password", "100.64.", "aB3", `${["fd7a", "115c", "a1e0"].join(":")}:`, "a:", "a://", "-u a", "redis-cli ", "mysql -p", "{password:a", "[token:", "password:\n ", "secret_", "--pass", "\u001b[", "\u001b[0", "\u001b[0m", "a\u001b[0meyJ", "\\", "\\u001b", 'password="', 'password=\\"\\\\', 'token="\\', "\u001b[password", "\u001b[eyJ"]) {
+  for (const unit of ["a", "a.", "a://b:", "eyJ", "%41", "-----BEGIN ", "password", "100.64.", "aB3", `${["fd7a", "115c", "a1e0"].join(":")}:`, "a:", "a://", "-u a", "redis-cli ", "mysql -p", "{password:a", "[token:", "password:\n ", "secret_", "--pass", "\u001b[", "\u001b[0", "\u001b[0m", "a\u001b[0meyJ", "\\", "\\u001b", 'password="', 'password=\\"\\\\', 'token="\\', "\u001b[password", "\u001b[eyJ", "token=$TOKEN ", "token=$TOKEN\n", "token=$TOKEN\n\n ", "token=$A_", "token=${A_", "token=<your-", "token=<값 ", "token=***", 'token="$TOKEN",', "$TOKEN_"]) {
     const started = performance.now();
     scanText(unit.repeat(Math.ceil(size / unit.length)));
     expect(performance.now() - started, unit).toBeLessThan(4_000);
