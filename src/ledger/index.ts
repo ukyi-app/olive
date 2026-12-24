@@ -141,6 +141,7 @@ export {
   type ToolRequest,
   type ToolRequestInput,
   type ToolRequestPhase,
+  type ToolRequestResult,
   type UnansweredInstruction,
   type UnansweredInstructions,
   type UnreceivedClosureInput,
