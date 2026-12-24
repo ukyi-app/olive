@@ -1,6 +1,6 @@
 // 작업 부탁(start_worker)의 장부 기록. 실제 장부 파일에 적고, 처리기(src/supervisor/scheduler/tools.ts)의 장부 포트 넷을
-// 이 시험 안의 얇은 어댑터로 채워 실제 장부 + 실제 처리기로 돌린다. 나머지 포트 셋(세션 증거, 입력 고정, 결과 보관)은 다른 조각의
-// 일이라 대역을 둔다.
+// 이 시험 안의 얇은 어댑터로 채워 실제 장부 + 실제 처리기로 돌린다. 나머지 포트(세션 증거, 질문 저장, 입력 고정, 결과 보관)는 다른
+// 조각의 일이라 대역을 둔다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { type Ledger, LedgerInputError, loadMigrations, openLedger, TOOL_REQUEST_PHASES, type ToolRequestInput } from "../../src/ledger/index.ts";
@@ -15,13 +15,14 @@ import {
   type ToolLedgerPort,
   type ToolPorts,
 } from "../../src/supervisor/scheduler/tools.ts";
-import { adapterToolPorts, clock, digest, id, must, NOW, open, ready, tempPath, worker } from "./helpers.ts";
+import { adapterToolPorts, briefPort, clock, digest, id, must, NOW, open, ready, tempPath, worker } from "./helpers.ts";
 
 // ID와 digest는 이 시험이 고른 값이다. 운영값이 아니다.
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
 const B = "bbbbbbbb-0000-4000-8000-000000000002";
 const SRC_A = "inbox/aaaaaaaa-1111-4000-8000-000000000001";
 const SRC_B = "inbox/bbbbbbbb-1111-4000-8000-000000000002";
+// 질문 글이 다르면 digest가 다르다. D1은 startArgs의 기본 질문의 것이다.
 const D1 = digest("input one");
 const D2 = digest("input two");
 const SESSION = { id: "session-1", generation: 1 };
@@ -64,6 +65,7 @@ function ports(ledger: Ledger, nextRef: () => string, live = SESSION): ToolPorts
   return {
     config: { purposeBriefMaxChars: 200 },
     policy: { judge: (role, purpose) => (role === "diagnosis" && purpose === "diagnose" ? "allowed" : "purpose_not_allowed") },
+    briefs: briefPort((owner) => (owner === A ? SRC_A : SRC_B)),
     ledger: {
       ...ledgerPort(ledger, nextRef),
       // 다른 조각의 일(세션 증거, 입력 고정, 결과 보관)의 대역.
@@ -78,10 +80,7 @@ function ctx(owner: string, over: Partial<ToolCallContext> = {}): ToolCallContex
   return { session: SESSION, requestId: owner, callId: id(), now: NOW, stop: { known: true, stopped: false }, ...over };
 }
 
-const startArgs = (over: { source_ref?: string; input_digest?: string; brief?: string } = {}) => ({
-  role: "diagnosis",
-  task: { purpose: "diagnose", brief: over.brief ?? "파드가 재시작을 반복하는 원인을 찾는다", source_ref: over.source_ref ?? SRC_A, input_digest: over.input_digest ?? D1 },
-});
+const startArgs = (brief = "input one") => ({ role: "diagnosis", task: { purpose: "diagnose", brief } });
 
 const refused = (tool: string, reason: string): ToolAnswer => ({ outcome: "refused", tool, reason: reason as never, field: null });
 
@@ -163,7 +162,7 @@ test("다른 소유자의 중복 키 거절: 같은 재시도 키를 써도 각�
   });
   // B는 자기 키로도 정상으로 접수한다.
   const p = ports(crowded.ledger, refs("dddddddd"));
-  expect(handleToolCall("start_worker", startArgs({ source_ref: SRC_B }), ctx(B), p)).toEqual({
+  expect(handleToolCall("start_worker", startArgs(), ctx(B), p)).toEqual({
     outcome: "ok",
     tool: "start_worker",
     ref: "dddddddd-0000-4000-8000-000000000001",
@@ -181,18 +180,18 @@ test("같은 부탁은 재개방 뒤에도 같은 참조: 세션과 호출이 �
   first.close();
 
   const second = ready(open(path));
-  // 다른 후보 생성기, 다른 세션, 다른 호출 ID, 다른 자유 글. 재시도 키의 내용(역할·목적·원본·digest)은 같다.
+  // 다른 후보 생성기, 다른 세션, 다른 호출 ID. 재시도 키의 내용(역할·목적·원본·digest)은 같다.
   const later = { id: "session-2", generation: 2 };
   const p = ports(second, refs("eeeeeeee"), later);
-  expect(handleToolCall("start_worker", startArgs({ brief: "다시 묻는다" }), ctx(A, { session: later }), p)).toEqual(started);
+  expect(handleToolCall("start_worker", startArgs(), ctx(A, { session: later }), p)).toEqual(started);
   expect(handleToolCall("worker_status", { ref: "cccccccc-0000-4000-8000-000000000001" }, ctx(A, { session: later }), p)).toEqual({
     outcome: "ok",
     tool: "worker_status",
     ref: "cccccccc-0000-4000-8000-000000000001",
     phase: "waiting_assignment",
   });
-  // 같은 키에 다른 digest: 처리기는 충돌로 거절하고, 장부는 새 줄을 만들지 않고 기존 줄을 conflict로 돌려준다.
-  expect(handleToolCall("start_worker", startArgs({ input_digest: D2 }), ctx(A, { session: later }), p)).toEqual(refused("start_worker", "retry_conflict"));
+  // 같은 키에 다른 질문(다른 digest): 처리기는 충돌로 거절하고, 장부는 새 줄을 만들지 않고 기존 줄을 conflict로 돌려준다.
+  expect(handleToolCall("start_worker", startArgs("input two"), ctx(A, { session: later }), p)).toEqual(refused("start_worker", "retry_conflict"));
   const direct = must(second.recordToolRequest(request(A, keyOf(A), { inputDigest: D2 })));
   expect(direct.outcome).toBe("conflict");
   expect(direct.request).toMatchObject({ ref: "cccccccc-0000-4000-8000-000000000001", inputDigest: D1 });
@@ -269,7 +268,7 @@ test("조회와 기록 사이에 같은 키의 기록이 끼어들어도 한 줄
   expect(late).toEqual(answers[0] as ToolAnswer);
   // 앞서 읽은 빈 답으로 내용이 다른 같은 부탁을 기록하려 해도 새 줄 없이 충돌이다.
   const blind: ToolPorts = { ...base, ledger: { ...base.ledger, findByRetryKey: () => ({ known: true, value: null }) } };
-  expect(handleToolCall("start_worker", startArgs({ input_digest: D2 }), ctx(A), blind)).toEqual(refused("start_worker", "retry_conflict"));
+  expect(handleToolCall("start_worker", startArgs("input two"), ctx(A), blind)).toEqual(refused("start_worker", "retry_conflict"));
   ledger.close();
   expect(rows(path, "SELECT count(*) AS n FROM tool_requests")).toEqual([{ n: 1 }]);
 });

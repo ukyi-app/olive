@@ -2,7 +2,7 @@
 // 후보다(O10이 소비하기 전). 도구의 입력·반환 세부는 O09·O10이 계약 파일로 정한다고만 설계에 있고(supervisor.md §4),
 // 그 판을 언제 고정할지는 아직 정하지 않았다. 이 파일의 이름과 칸은 그 전까지 바뀔 수 있다.
 //
-// 상태를 갖지 않는다. 장부 읽기·쓰기와 역할 정책은 주입받은 포트로만 만나고, 시각은 문맥으로 받는다.
+// 상태를 갖지 않는다. 장부 읽기·쓰기, 질문의 저장, 역할 정책은 주입받은 포트로만 만나고, 시각은 문맥으로 받는다.
 // 틀리는 방향은 늘 닫는 쪽이다.
 // - 권한은 인자 밖의 문맥(인증된 세션·논리 요청·호출 ID)에서만 온다. 그런 칸이 인자에 오면 거절한다.
 // - 남의 실행(참조·단계·결과)은 "없음"과 같은 거절로 답한다. 재시도 키 조회는 그 소유자의 줄만 돌려준다는 것이 포트의 전제이고,
@@ -33,10 +33,9 @@ export interface StartWorkerArgs {
   readonly task: {
     // 목적의 분류 코드. 역할과의 허용 조합은 정책 포트가 이 코드로만 판단한다.
     readonly purpose: string;
-    // 목적의 자유 글. 어떤 판단(역할·우선순위·예산·권한·재시도 키)에도 쓰지 않는다.
+    // 작업자에게 넘길 질문. 어떤 판단(역할·우선순위·예산·권한·재시도 키)에도 쓰지 않는다. 내용은 저장하고, 장부에는 저장한 자리의
+    // 참조와 digest만 남는다. 그 둘은 모델이 줄 수 없다: 주게 하면 저장하지 않은 글을 고정된 입력이라고 주장할 수 있다.
     readonly brief: string;
-    readonly source_ref: string;
-    readonly input_digest: string;
   };
 }
 
@@ -96,7 +95,7 @@ export type ToolAnswer =
 // 모름은 known: false 하나다. 이유를 모델에게 넘기지 않으므로 이유 칸이 없다.
 export type Answer<T> = { readonly known: true; readonly value: T } | { readonly known: false };
 
-// 재시도 키의 내용. 같은 키에 이 넷 가운데 하나라도 다르면 충돌이다(자유 글 brief는 넣지 않는다).
+// 재시도 키의 내용. 같은 키에 이 넷 가운데 하나라도 다르면 충돌이다. 질문 글이 다르면 digest가 다르므로 충돌이다.
 export interface StartContent {
   readonly role: Role;
   readonly purpose: string;
@@ -166,6 +165,27 @@ export interface ToolLedgerPort {
   requestCancel(input: CancelInput): Answer<CancelWrite>;
 }
 
+// 질문 글이 놓이는 자리. 장부의 부탁 줄에 적는 두 칸이다.
+export interface BriefPlace {
+  readonly sourceRef: string;
+  // 질문 글의 UTF-8 바이트의 SHA-256.
+  readonly inputDigest: string;
+}
+export interface BriefQuery {
+  readonly owner: string;
+  readonly retryKey: string;
+  readonly brief: string;
+}
+// too_large: 저장할 수 있는 바이트를 넘는다. expired: 같은 질문이 이미 저장돼 있고 그 기한이 지났다.
+export type BriefWrite = ({ readonly ok: true } & BriefPlace) | { readonly ok: false; readonly reason: "too_large" | "expired" };
+
+export interface ToolBriefPort {
+  // 이 질문이 놓일 자리. 아무것도 저장하지 않는다. 같은 셋이면 늘 같은 자리이고, 질문이 다르면 다른 자리다.
+  place(query: BriefQuery): Answer<BriefPlace>;
+  // 질문을 그 자리에 저장한다. 같은 질문이 이미 있으면 새로 만들지 않는다. 저장한 글을 다시 읽어 확인한 뒤에만 ok다.
+  store(query: BriefQuery & { readonly now: number }): Answer<BriefWrite>;
+}
+
 export interface ToolPolicyPort {
   judge(role: Role, purpose: string): "allowed" | "role_not_allowed" | "purpose_not_allowed";
 }
@@ -177,6 +197,7 @@ export interface ToolConfig {
 
 export interface ToolPorts {
   readonly ledger: ToolLedgerPort;
+  readonly briefs: ToolBriefPort;
   readonly policy: ToolPolicyPort;
   readonly config: ToolConfig;
 }
@@ -275,26 +296,23 @@ function findForbidden(value: unknown, path: string, depth: number): Step<null> 
   return null;
 }
 
-// 닫힌 객체: 모르는 칸은 거절하고, 정한 칸은 모두 있어야 한다(optional만 빠져도 된다).
-function closed(value: unknown, keys: readonly string[], path: string, optional: readonly string[] = []): Step<Record<string, unknown>> {
+// 닫힌 객체: 모르는 칸은 거절하고, 정한 칸은 모두 있어야 한다.
+function closed(value: unknown, keys: readonly string[], path: string): Step<Record<string, unknown>> {
   if (!isPlainObject(value)) return new Refuse("malformed_argument", path || null);
   for (const key of Object.keys(value)) if (!keys.includes(key)) return new Refuse("unknown_field", path === "" ? key : `${path}.${key}`);
-  for (const key of keys) if (!optional.includes(key) && !Object.hasOwn(value, key)) return new Refuse("malformed_argument", path === "" ? key : `${path}.${key}`);
+  for (const key of keys) if (!Object.hasOwn(value, key)) return new Refuse("malformed_argument", path === "" ? key : `${path}.${key}`);
   return value;
 }
 
 function parseStart(args: unknown, briefMax: number): Step<StartWorkerArgs> {
   const top = closed(args, ["role", "task"], "");
   if (stopped(top)) return top;
-  const task = closed(top.task, ["purpose", "brief", "source_ref", "input_digest"], "task", ["input_digest"]);
+  const task = closed(top.task, ["purpose", "brief"], "task");
   if (stopped(task)) return task;
   if (!(ROLES as readonly unknown[]).includes(top.role)) return new Refuse("role_not_allowed", "role");
   if (!matches(task.purpose, PATTERNS.purpose)) return new Refuse("malformed_argument", "task.purpose");
   if (!isText(task.brief, briefMax)) return new Refuse("malformed_argument", "task.brief");
-  if (!matches(task.source_ref, PATTERNS.sourceRef)) return new Refuse("malformed_argument", "task.source_ref");
-  // 칸이 없거나 null이거나 digest 꼴이 아니면 고정된 입력이 아니다.
-  if (!matches(task.input_digest, PATTERNS.sha256)) return new Refuse("input_not_fixed", "task.input_digest");
-  return { role: top.role as Role, task: { purpose: task.purpose, brief: task.brief, source_ref: task.source_ref, input_digest: task.input_digest } };
+  return { role: top.role as Role, task: { purpose: task.purpose, brief: task.brief } };
 }
 
 function parseRef(args: unknown): Step<RunRefArgs> {
@@ -362,6 +380,19 @@ function ownedWork(ports: ToolPorts, ctx: ToolCallContext, ref: string): Step<Wo
 
 // ---- 처리기 ----
 
+// 질문을 저장하고, 저장한 자리가 앞서 계산한 자리와 같은지 본다. 다르면 장부의 내용과 저장한 글이 갈라진다.
+function storeBrief(ports: ToolPorts, query: BriefQuery, now: number, place: BriefPlace): Step<null> {
+  const written: unknown = ask(() => ports.briefs.store({ ...query, now }));
+  if (stopped(written)) return written;
+  if (!isPlainObject(written)) return new Unknown();
+  if (written.ok === false) {
+    if (written.reason === "too_large") return new Refuse("malformed_argument", "task.brief");
+    if (written.reason === "expired") return new Refuse("input_not_fixed", "task.brief");
+    return new Unknown();
+  }
+  return written.ok === true && written.sourceRef === place.sourceRef && written.inputDigest === place.inputDigest ? null : new Unknown();
+}
+
 function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPorts): Step<ToolAnswer> {
   let verdict: unknown;
   try {
@@ -373,18 +404,32 @@ function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPor
   if (verdict === "purpose_not_allowed") return new Refuse("purpose_not_allowed", "task.purpose");
   if (verdict !== "allowed") return new Unknown();
 
-  const content: StartContent = { role: args.role, purpose: args.task.purpose, sourceRef: args.task.source_ref, inputDigest: args.task.input_digest };
-  const pinned = ask(() => ports.ledger.inputPinned({ owner: ctx.requestId, sourceRef: content.sourceRef, inputDigest: content.inputDigest }));
-  if (stopped(pinned)) return pinned;
-  if (pinned !== true) return pinned === false ? new Refuse("input_not_fixed", "task.input_digest") : new Unknown();
+  // 순서가 뜻이다. 장부의 같은 키를 먼저 봐야 이미 다른 질문이 적힌 키의 질문을 저장하지 않고, 질문을 저장한 뒤에 장부에 적어야 장부가
+  // 없는 글을 가리키지 않는다. 저장한 뒤 장부에 적지 못한 질문은 같은 질문을 다시 부탁하면 그대로 쓰이고, 아니면 기한 뒤 정리된다.
+  const key = retryKeyOf(ctx.requestId, args.task.purpose);
+  const query: BriefQuery = { owner: ctx.requestId, retryKey: key, brief: args.task.brief };
+  const place = ask(() => ports.briefs.place(query));
+  if (stopped(place)) return place;
+  if (!isPlainObject(place) || !matches(place.sourceRef, PATTERNS.sourceRef) || !matches(place.inputDigest, PATTERNS.sha256)) return new Unknown();
+  const content: StartContent = { role: args.role, purpose: args.task.purpose, sourceRef: place.sourceRef, inputDigest: place.inputDigest };
 
-  const key = retryKeyOf(ctx.requestId, content.purpose);
   const existing = ask(() => ports.ledger.findByRetryKey({ owner: ctx.requestId, retryKey: key }));
   if (stopped(existing)) return existing;
-  let record: Step<WorkRecord>;
+  let record: Step<WorkRecord> | null = null;
   if (existing !== null) {
     record = acceptExisting(existing, ctx, key, content);
+    if (stopped(record)) return record;
   } else {
+    const kept = storeBrief(ports, query, ctx.now, content);
+    if (stopped(kept)) return kept;
+  }
+
+  // 이미 적힌 부탁도 다시 본다: 저장한 질문이 바뀌었거나 사라졌으면 그 부탁은 부탁한 질문으로 돌 수 없다.
+  const pinned = ask(() => ports.ledger.inputPinned({ owner: ctx.requestId, sourceRef: content.sourceRef, inputDigest: content.inputDigest }));
+  if (stopped(pinned)) return pinned;
+  if (pinned !== true) return pinned === false ? new Refuse("input_not_fixed", "task.brief") : new Unknown();
+
+  if (record === null) {
     const written = ask(() => ports.ledger.recordStart({ retryKey: key, owner: ctx.requestId, content, sessionId: ctx.session.id, callId: ctx.callId, now: ctx.now }));
     if (stopped(written)) return written;
     if (!isPlainObject(written)) return new Unknown();

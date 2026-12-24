@@ -13,7 +13,6 @@
   "world": {
     "liveSession": { "id": "session-1", "generation": 1 },
     "policy": { "diagnosis": ["diagnose"] },
-    "pinned": [{ "owner": "aaaaaaaa-0000-4000-8000-000000000001", "sourceRef": "inputs/aaaaaaaa-1111-4000-8000-000000000001", "inputDigest": "1111111111111111111111111111111111111111111111111111111111111111" }],
     "works": [],
     "results": {},
     "newRefs": ["cccccccc-0000-4000-8000-000000000001"],
@@ -23,9 +22,7 @@
     "role": "diagnosis",
     "task": {
       "purpose": "diagnose",
-      "brief": "원인을 찾는다",
-      "source_ref": "inputs/aaaaaaaa-1111-4000-8000-000000000001",
-      "input_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+      "brief": "원인을 찾는다"
     }
   },
   "expect": {

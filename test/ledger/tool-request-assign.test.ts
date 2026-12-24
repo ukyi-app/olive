@@ -1,6 +1,6 @@
 // 작업 부탁을 실행 줄에 잇는 배정(assignToolRequest)과 이은 뒤의 읽기·취소. 실제 장부 파일에 적고, 처리기
 // (src/supervisor/scheduler/tools.ts)의 장부 포트는 감독 조립의 도구 어댑터(취소만 장부에 직접 잇는다)로 채워 실제 처리기 + 실제 장부로 돌린다.
-// 세션 증거·입력 고정·결과 보관 포트는 다른 조각의 일이라 대역을 둔다.
+// 세션 증거·질문 저장·입력 고정·결과 보관 포트는 다른 조각의 일이라 대역을 둔다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import {
@@ -14,7 +14,7 @@ import {
 } from "../../src/ledger/index.ts";
 import { RESTORE_KEY } from "../../src/ledger/ledger.ts";
 import { handleToolCall, PHASES, type ToolAnswer, type ToolCallContext, type ToolPorts } from "../../src/supervisor/scheduler/tools.ts";
-import { adapterToolPorts, digest, from, id, must, NOW, open, ready, tempPath, worker } from "./helpers.ts";
+import { adapterToolPorts, briefPort, digest, from, id, must, NOW, open, ready, tempPath, worker } from "./helpers.ts";
 
 // ID와 digest는 이 시험이 고른 값이다. 운영값이 아니다.
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -36,6 +36,7 @@ function ports(ledger: Ledger): ToolPorts {
   return {
     config: { purposeBriefMaxChars: 200 },
     policy: { judge: (role, purpose) => (role === "diagnosis" && purpose === "diagnose" ? "allowed" : "purpose_not_allowed") },
+    briefs: briefPort((owner) => (owner === A ? SRC_A : SRC_B)),
     ledger: {
       ...adapterToolPorts(ledger),
       requestCancel: (input) => {
@@ -55,10 +56,8 @@ function ctx(owner: string, over: Partial<ToolCallContext> = {}): ToolCallContex
   return { session: SESSION, requestId: owner, callId: id(), now: NOW, stop: { known: true, stopped: false }, ...over };
 }
 
-const startArgs = (owner: string) => ({
-  role: "diagnosis",
-  task: { purpose: "diagnose", brief: "파드가 재시작을 반복하는 원인을 찾는다", source_ref: owner === A ? SRC_A : SRC_B, input_digest: D1 },
-});
+// 질문 글의 digest가 D1이다. 원본 참조는 질문 포트의 대역이 소유자로 정한다.
+const startArgs = () => ({ role: "diagnosis", task: { purpose: "diagnose", brief: "input one" } });
 
 const status = (ref: string, phase: string): ToolAnswer => ({ outcome: "ok", tool: "worker_status", ref, phase: phase as never });
 const refused = (tool: string, reason: string): ToolAnswer => ({ outcome: "refused", tool, reason: reason as never, field: null });
@@ -211,12 +210,12 @@ test("이은 뒤의 단계는 실행 상태를 따름", () => {
   };
 
   // A: 대기 → 준비 → 실행 → 모름 → 종료 중 → 실패 → 정리 대기 → 끝.
-  const refA = (handleToolCall("start_worker", startArgs(A), ctx(A), p) as { ref: string }).ref;
+  const refA = (handleToolCall("start_worker", startArgs(), ctx(A), p) as { ref: string }).ref;
   expect(handleToolCall("worker_status", { ref: refA }, ctx(A), p)).toEqual(status(refA, "waiting_assignment"));
   const runA = must(ledger.assignToolRequest(assignment(refA))).run;
   expectPhase(A, refA, runA.runId, "queued");
   // 같은 부탁을 다시 내도 같은 참조이고 단계는 실행 줄의 것이다.
-  expect(handleToolCall("start_worker", startArgs(A), ctx(A), p)).toEqual({ outcome: "ok", tool: "start_worker", ref: refA, phase: "queued" });
+  expect(handleToolCall("start_worker", startArgs(), ctx(A), p)).toEqual({ outcome: "ok", tool: "start_worker", ref: refA, phase: "queued" });
   const startA = id();
   must(ledger.startRun({ runId: runA.runId, requestId: startA, stopGeneration: 0, now: NOW }));
   expectPhase(A, refA, runA.runId, "preparing");
@@ -236,7 +235,7 @@ test("이은 뒤의 단계는 실행 상태를 따름", () => {
   expectPhase(A, refA, runA.runId, "finalized");
 
   // B: 대기 → 준비 → 검사 → 결과 준비.
-  const refB = (handleToolCall("start_worker", startArgs(B), ctx(B), p) as { ref: string }).ref;
+  const refB = (handleToolCall("start_worker", startArgs(), ctx(B), p) as { ref: string }).ref;
   const runB = must(ledger.assignToolRequest(assignment(refB))).run;
   const startB = id();
   must(ledger.startRun({ runId: runB.runId, requestId: startB, stopGeneration: 0, now: NOW }));
@@ -283,7 +282,7 @@ test("이은 부탁의 취소는 접수이고 슬롯은 그대로", () => {
   const ledger = ready(open(path));
   owners(ledger);
   const p = ports(ledger);
-  const ref = (handleToolCall("start_worker", startArgs(A), ctx(A), p) as { ref: string }).ref;
+  const ref = (handleToolCall("start_worker", startArgs(), ctx(A), p) as { ref: string }).ref;
   const run = must(ledger.assignToolRequest(assignment(ref))).run;
   must(ledger.startRun({ runId: run.runId, requestId: id(), stopGeneration: 0, now: NOW }));
 

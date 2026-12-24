@@ -64,7 +64,7 @@ async function refusal(tool: string, args: Record<string, unknown>): Promise<{ r
     tool,
     args,
     { session: { id: "s1", generation: 1 }, requestId: UUID, callId: UUID, now: Date.now(), stop: { known: true, stopped: false } },
-    { ledger: {} as never, policy: { judge: () => ({ known: false }) } as never, config: { purposeBriefMaxChars: 100 } as never },
+    { ledger: {} as never, briefs: {} as never, policy: { judge: () => ({ known: false }) } as never, config: { purposeBriefMaxChars: 100 } as never },
   );
   return answer.outcome === "refused" ? { reason: answer.reason, field: answer.field } : null;
 }

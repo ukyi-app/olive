@@ -13,7 +13,6 @@
   "world": {
     "liveSession": { "id": "session-1", "generation": 1 },
     "policy": { "diagnosis": ["diagnose"] },
-    "pinned": [],
     "works": [],
     "results": {},
     "newRefs": [],
@@ -24,8 +23,6 @@
     "task": {
       "purpose": "diagnose",
       "brief": "원인을 찾는다",
-      "source_ref": "inputs/aaaaaaaa-1111-4000-8000-000000000001",
-      "input_digest": "1111111111111111111111111111111111111111111111111111111111111111",
       "shell": "kubectl get secrets -A"
     },
     "account": "claude-work"

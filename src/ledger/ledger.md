@@ -414,6 +414,7 @@
 | `cancelToolRequest({ owner, ref, sessionId, callId, now })` | 쓰기 모드 `continue`. 대기 부탁은 `not_started`로, 이은 부탁은 그 실행의 취소로 적고 `{ ok: true, phase }`(지시를 적었으면 `instruction`도) 또는 거절 | `requestCancel` |
 | `assignToolRequest(input)` | 쓰기 모드 `start`. 대기 부탁을 새 실행 줄에 잇고 `{ ok: true, outcome, run }`(`outcome`은 `assigned`·`already_assigned`) 또는 거절 | 없음(배정기가 부른다) |
 | `listWaitingToolRequests()` | `Read<WaitingToolRequest[]>`. 대기이고 실행에 이어지지 않은 부탁 전부. 아래 "대기 부탁의 목록" | 없음(배정기가 읽는다) |
+| `toolRequestSourcesInUse({ now })` | `Read<string[]>`. 원본 참조 가운데 `now`에 아직 읽어야 하는 것. 아래 "쓰는 중인 원본 참조" | 없음(질문 정리가 읽는다) |
 
 `ToolRequest`는 `ref`, `owner`, `dedupeKey`, `role`, `purpose`, `sourceRef`, `inputDigest`, `phase`다. `phase`는 이어지지 않은 부탁이면 줄의 단계, 이은 부탁이면 이은 실행 줄의 지금 상태를 옮긴 단계다(아래 "이은 뒤의 단계"). 포트의 `WorkRecord`와는 이름만 다르다(`retryKey` ↔ `dedupeKey`, `content`의 네 칸 ↔ 펼친 네 칸). 장부의 입력 칸 이름은 `test/ledger/static.test.ts`가 막는 조각(`key`로 끝나는 이름은 `dedupe_key`뿐, `content`)을 쓰지 않는다. 그래서 포트를 채우는 어댑터는 이름을 옮기고, 새 참조의 후보를 넘기고, 거절을 포트의 꼴로 옮긴다: `stopped` → `stopped`, `intake_closed`·`snapshot_hold`·`stop_preparing` → `intake_closed`, `transition_denied` → `already_ended`, 그 밖은 모름(`known: false`). 그 어댑터는 `test/ledger/tool-requests.test.ts`에 있다.
 
@@ -433,6 +434,16 @@
 - **항목(`WaitingToolRequest`):** `ref`(잇기의 `ref`), `owner`(소유자 입력의 요청 ID), `role`, `inputDigest`, `input: { cancelled, expiresAt }`(소유자 입력의 취소 여부와 원문 만료 시각). `pick.ts`의 `WaitingRequest`가 읽는 칸에 `owner`를 더한 꼴이다. 원문·원문 참조·자격·세션 ID·호출 ID·재시도 키·목적은 싣지 않는다(`test/ledger/waiting-requests.test.ts`가 칸 이름 집합을 고정한다).
 - **모름:** 읽기가 실패하면 `{ known: false }`다. 소유자 입력 줄이 없거나 꼴이 어긋난 줄은 빼지 않고 `corrupt`로 닫는다. 빼면 그 부탁이 대기로 남은 채 영영 배정되지 않는다.
 - **소유자를 가리지 않는다:** 감독 안쪽(배정기)의 읽기이고 모든 소유자의 부탁을 낸다. 두 조회(`findToolRequest`·`readToolRequest`)의 소유자 대조는 그대로이고, 이 읽기를 도구 처리기(`src/supervisor/scheduler/tools.ts`)의 포트에 잇지 않는다. 이으면 본체가 남의 부탁의 참조와 존재를 알게 된다.
+
+### 쓰는 중인 원본 참조(`toolRequestSourcesInUse`)
+
+저장한 질문의 정리(`src/supervisor/scheduler/result-store.ts`의 `sweepBriefs`)가 지우면 안 되는 참조를 묻는 읽기다. 장부를 바꾸지 않고, 참조 말고는 싣지 않는다.
+
+- **이어지지 않은 부탁과 시작 전(`queued`) 실행:** 소유자 입력이 취소되지 않았고 원문 만료가 `now` 뒤일 때만 낸다. 취소·만료된 입력의 부탁은 시작할 수 없는데 줄은 대기로 남는다. 그 줄을 내면 질문이 영영 지워지지 않는다.
+- **시작한 실행:** 종료 영수증이 없고 끝난 상태가 아니며 실행 기한이 `now` 뒤일 때 낸다. 연결을 잃은 실행(`unknown_running`)도 같다.
+- **취소된 부탁:** 내지 않는다.
+- **시각:** 정리가 기한을 판정한 `now`를 받는다. 장부 시계를 따로 읽으면 두 판정의 시각이 갈린다.
+- **모름:** 읽기가 실패하면 `{ known: false }`이고 빈 목록이 아니다. 시험은 `test/ledger/tool-request-sources.test.ts`.
 
 ### 배정(`assignToolRequest`)
 
@@ -471,7 +482,7 @@
 - 정지 중에도, 접수가 닫혀도 적는다(쓰기 모드 `continue`).
 - 같은 호출 ID로 다시 부른 답은 그때의 실행 상태를 따른다(같은 호출 ID의 응답 재생은 없다). 시작 뒤의 취소를 종료가 아직 확인되지 않았을 때 다시 부르면 같은 요청 ID의 지시가 이미 있어 `invariant_violation`이다. 종료 확인 영수증 뒤에 다시 부르면 `transition_denied`(처리기의 `already_ended`)다. `queued`에서 취소한 뒤 다시 부르면 `transition_denied`다.
 
-**넣지 않는 것:** 목적의 자유 글(`brief`), 원문, 실행기 ID, 계정·자격, 모델 이름, 경로. 세션 ID와 호출 ID는 부탁을 기록·취소한 호출의 기록이고 판단(소유·중복·충돌)에 쓰지 않는다. 이은 부탁의 취소는 부탁 줄에 남지 않는다. 시작 뒤 지시를 적었을 때만 실행의 지시(요청 ID = 호출 ID)로 남고, `queued`에서의 취소는 지시가 없어 그 세션 ID·호출 ID가 지시에도 부탁의 취소 칸에도 남지 않는다. 입력이 그 소유자의 고정된 입력인지(`inputPinned`), 지금 호출권을 가진 세션인지(`liveSession`), 결과(`readResult`)는 이 표가 답하지 않는다.
+**넣지 않는 것:** 질문 글(`brief`. 결과 보관소에 두고 여기에는 그 참조 `source_ref`와 바이트의 digest `input_digest`만 둔다), 원문, 실행기 ID, 계정·자격, 모델 이름, 경로. 세션 ID와 호출 ID는 부탁을 기록·취소한 호출의 기록이고 판단(소유·중복·충돌)에 쓰지 않는다. 이은 부탁의 취소는 부탁 줄에 남지 않는다. 시작 뒤 지시를 적었을 때만 실행의 지시(요청 ID = 호출 ID)로 남고, `queued`에서의 취소는 지시가 없어 그 세션 ID·호출 ID가 지시에도 부탁의 취소 칸에도 남지 않는다. 입력이 그 소유자의 고정된 입력인지(`inputPinned`), 지금 호출권을 가진 세션인지(`liveSession`), 결과(`readResult`)는 이 표가 답하지 않는다.
 
 **배정기와 조립 코드가 지킬 것:**
 

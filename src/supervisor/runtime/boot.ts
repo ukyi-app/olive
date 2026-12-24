@@ -1602,7 +1602,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   );
   const wired: WireSink = wire;
   const tools: RunningSupervisor["tools"] = (policy, config, observe) => ({
-    ports: createToolPorts({ ledger, policy, config, random: deps.random, cancel: { links: wired.links, clock: shared, signer: signing.signer, sink: wired.sink, observe } }),
+    ports: createToolPorts({ ledger, results: backend.backend, policy, config, random: deps.random, cancel: { links: wired.links, clock: shared, signer: signing.signer, sink: wired.sink, observe } }),
     now: () => shared.now(),
   });
   // 관리 통로가 읽는 자리. 감독의 어떤 상태도 바꾸지 않는 읽기만 넘긴다: 조립 상태는 변수를 읽기만 하고, 장부는 복원기의 statusView

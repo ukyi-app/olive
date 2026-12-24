@@ -182,6 +182,7 @@ function toolPortsFor(w: World): ToolPorts {
   return {
     config: { purposeBriefMaxChars: 200 },
     policy: { judge: () => "allowed" },
+    briefs: { place: () => ({ known: false }), store: () => ({ known: false }) },
     ledger: {
       liveSession: () => ({ known: true, value: SESSION }),
       inputPinned: () => ({ known: true, value: true }),

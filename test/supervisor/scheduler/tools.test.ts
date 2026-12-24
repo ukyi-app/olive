@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { ROLES, type Role } from "../../../src/contract/v1/index.ts";
 import { parseResult } from "../../../src/contract/v1/result.ts";
 import { SHA256 as CONTRACT_SHA256, UUID as CONTRACT_UUID } from "../../../src/contract/v1/schema.ts";
@@ -21,12 +22,13 @@ import { list, readText } from "../../files.ts";
 // 숫자와 ID는 이 시험이 고른 값이다. 운영값이 아니다.
 const NOW = 1_800_000_000_000;
 const BRIEF_MAX = 200;
+const QUESTION = "파드가 재시작을 반복하는 원인을 찾는다";
+const OTHER_QUESTION = "인계 문서를 보고 다시 부탁한다";
 const D1 = "1".repeat(64);
 const D2 = "2".repeat(64);
 const REQ_A = "aaaaaaaa-0000-4000-8000-000000000001";
 const REQ_B = "bbbbbbbb-0000-4000-8000-000000000002";
 const SRC_A = "inputs/aaaaaaaa-1111-4000-8000-000000000001";
-const SRC_B = "inputs/bbbbbbbb-1111-4000-8000-000000000002";
 const MISSING_REF = "eeeeeeee-0000-4000-8000-00000000000e";
 
 let counter = 0;
@@ -35,7 +37,8 @@ const uuid = (prefix: string) => `${prefix}-0000-4000-8000-${String(++counter).p
 interface World {
   liveSession: { id: string; generation: number } | null | "unknown";
   policy: Partial<Record<Role, string[]>>;
-  pinned: { owner: string; sourceRef: string; inputDigest: string }[];
+  // 질문 보관소에 있는 것. 이 목록에 있는 (소유자, 참조, digest)만 고정된 입력이다.
+  stored: { owner: string; sourceRef: string; inputDigest: string }[];
   works: WorkRecord[];
   results: Record<string, ResultView>;
   newRefs: string[];
@@ -43,10 +46,19 @@ interface World {
   startPhase: Phase;
 }
 
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+// 가짜 보관소의 자리. 질문이나 부탁이 다르면 참조와 digest가 달라진다는 성질만 실제 보관소와 같다.
+function placeOf(q: { owner: string; retryKey: string; brief: string }) {
+  const h = sha(`${q.owner} ${q.retryKey} ${q.brief}`);
+  return { sourceRef: `results/${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`, inputDigest: sha(q.brief) };
+}
+
 // 장부 쪽 포트의 가짜. 일부러 포트의 소유자 전제를 지키지 않는다: 재시도 키가 같으면 소유자와 무관하게 그 줄을 돌려주고
 // (장부 admitRun의 중복 키와 같은 성질), 참조로 읽을 때도 소유자로 거르지 않는다.
 // 그래서 소유 대조를 처리기가 하지 않으면 이 가짜에서 남의 실행이 보인다.
 function fakePorts(world: World, faults: { throwOn?: string; unknownOn?: string } = {}) {
+  // 호출 표본은 보관소의 처음 내용을 적지 않는다(비어 있다).
+  world.stored ??= [];
   const calls: string[] = [];
   const writes: string[] = [];
   const answer = <T>(name: string, value: () => T): Answer<T> => {
@@ -64,6 +76,15 @@ function fakePorts(world: World, faults: { throwOn?: string; unknownOn?: string 
         return allowed.includes(purpose) ? "allowed" : "purpose_not_allowed";
       },
     },
+    briefs: {
+      place: (q) => answer("placeBrief", () => placeOf(q)),
+      store: (q) =>
+        answer("storeBrief", () => {
+          const place = placeOf(q);
+          world.stored.push({ owner: q.owner, ...place });
+          return { ok: true as const, ...place };
+        }),
+    },
     ledger: {
       liveSession: () => {
         const live = world.liveSession;
@@ -74,7 +95,7 @@ function fakePorts(world: World, faults: { throwOn?: string; unknownOn?: string 
         return answer("liveSession", () => live);
       },
       inputPinned: (q) =>
-        answer("inputPinned", () => world.pinned.some((p) => p.owner === q.owner && p.sourceRef === q.sourceRef && p.inputDigest === q.inputDigest)),
+        answer("inputPinned", () => world.stored.some((p) => p.owner === q.owner && p.sourceRef === q.sourceRef && p.inputDigest === q.inputDigest)),
       findByRetryKey: (q) => answer("findByRetryKey", () => world.works.find((w) => w.retryKey === q.retryKey) ?? null),
       // 소유자로 거르지 않는 가짜다. 처리기가 돌려받은 줄의 소유자를 대조해야 한다.
       readOwnedWork: (q) => answer("readOwnedWork", () => world.works.find((w) => w.ref === q.ref) ?? null),
@@ -109,11 +130,7 @@ function world(over: Partial<World> = {}): World {
   return {
     liveSession: { id: "session-1", generation: 1 },
     policy: { diagnosis: ["diagnose"], isolated_reader: ["read_source"], pr_review: ["review_pr"] },
-    pinned: [
-      { owner: REQ_A, sourceRef: SRC_A, inputDigest: D1 },
-      { owner: REQ_A, sourceRef: SRC_A, inputDigest: D2 },
-      { owner: REQ_B, sourceRef: SRC_B, inputDigest: D1 },
-    ],
+    stored: [],
     works: [],
     results: {},
     newRefs: [],
@@ -126,14 +143,9 @@ function ctx(over: Partial<ToolCallContext> = {}): ToolCallContext {
   return { session: { id: "session-1", generation: 1 }, requestId: REQ_A, callId: uuid("dddddddd"), now: NOW, stop: { known: true, stopped: false }, ...over };
 }
 
-const startArgs = (over: { role?: string; purpose?: string; brief?: string; source_ref?: string; input_digest?: string | null } = {}) => ({
+const startArgs = (over: { role?: string; purpose?: string; brief?: string } = {}) => ({
   role: over.role ?? "diagnosis",
-  task: {
-    purpose: over.purpose ?? "diagnose",
-    brief: over.brief ?? "파드가 재시작을 반복하는 원인을 찾는다",
-    source_ref: over.source_ref ?? SRC_A,
-    input_digest: over.input_digest === undefined ? D1 : over.input_digest,
-  },
+  task: { purpose: over.purpose ?? "diagnose", brief: over.brief ?? QUESTION },
 });
 
 function refused(answer: ToolAnswer): { reason: string; field: string | null } {
@@ -192,7 +204,9 @@ describe("자기 요청만", () => {
     expect(answer).toEqual({ outcome: "unknown", tool: "start_worker" });
     expect(JSON.stringify(answer)).not.toContain(foreign.ref);
     expect(p.writes).toEqual([]);
-    expect(p.calls).toEqual(["liveSession", "inputPinned", "findByRetryKey"]);
+    // 질문은 자기 부탁이 될 수 있음을 안 뒤에만 저장한다.
+    expect(p.calls).toEqual(["liveSession", "placeBrief", "findByRetryKey"]);
+    expect(w.stored).toEqual([]);
     // 소유자 칸이 없거나 문자열이 아닌 줄도 대조할 수 없으니 unknown이다.
     const { owner: _owner, ...ownerless } = foreign;
     for (const bad of [ownerless, { ...foreign, owner: 7 }]) {
@@ -240,26 +254,80 @@ describe("같은 호출은 같은 실행", () => {
     // 같은 세션의 재시도(다른 호출 ID)
     const again = handleToolCall("start_worker", startArgs(), ctx(), p.ports);
     expect(again).toEqual({ outcome: "ok", tool: "start_worker", ref: first, phase: "queued" });
-    // 세션이 교체된 뒤 같은 논리 요청의 같은 목적. 자유 글이 달라도 같은 실행이다.
+    // 세션이 교체된 뒤 같은 논리 요청의 같은 목적과 같은 질문.
     w.liveSession = { id: "session-2", generation: 2 };
-    const replaced = handleToolCall("start_worker", startArgs({ brief: "인계 문서를 보고 다시 부탁한다" }), ctx({ session: { id: "session-2", generation: 2 } }), p.ports);
+    const replaced = handleToolCall("start_worker", startArgs(), ctx({ session: { id: "session-2", generation: 2 } }), p.ports);
     expect(replaced).toEqual({ outcome: "ok", tool: "start_worker", ref: first, phase: "queued" });
     expect(w.works).toHaveLength(1);
     // 기존 줄을 찾으면 쓰기를 부르지 않는다.
     expect(p.writes).toEqual(["recordStart"]);
 
     const s2 = { session: { id: "session-2", generation: 2 } };
-    // 같은 재시도 키(같은 요청·같은 목적)에 내용이 다르면 충돌이다.
-    expect(refused(handleToolCall("start_worker", startArgs({ input_digest: D2 }), ctx(s2), p.ports)).reason).toBe("retry_conflict");
+    // 같은 재시도 키(같은 요청·같은 목적)에 질문이나 역할이 다르면 충돌이고, 다른 질문은 저장하지 않는다.
+    expect(refused(handleToolCall("start_worker", startArgs({ brief: OTHER_QUESTION }), ctx(s2), p.ports)).reason).toBe("retry_conflict");
     w.policy.isolated_reader = ["diagnose"];
-    w.pinned.push({ owner: REQ_A, sourceRef: SRC_A, inputDigest: D1 });
     expect(refused(handleToolCall("start_worker", startArgs({ role: "isolated_reader" }), ctx(s2), p.ports)).reason).toBe("retry_conflict");
     expect(w.works).toHaveLength(1);
+    expect(w.stored).toHaveLength(1);
 
     // 다른 목적은 다른 실행이다.
     w.policy.diagnosis = ["diagnose", "rebut"];
     const other = startedRef(handleToolCall("start_worker", startArgs({ purpose: "rebut" }), ctx(s2), p.ports));
     expect(other).not.toBe(first);
+  });
+
+  test("새 부탁은 키를 찾고, 질문을 저장하고, 저장한 것을 대조한 뒤에만 장부에 참조와 digest를 적는다", () => {
+    const w = world();
+    const p = fakePorts(w);
+    startedRef(handleToolCall("start_worker", startArgs(), ctx(), p.ports));
+    expect(p.calls).toEqual(["liveSession", "placeBrief", "findByRetryKey", "storeBrief", "inputPinned", "recordStart"]);
+    const { owner: _owner, ...place } = w.stored[0]!;
+    expect(place.inputDigest).toBe(sha(QUESTION));
+    expect(w.works[0]?.content).toEqual({ role: "diagnosis", purpose: "diagnose", ...place });
+    // 이미 적힌 같은 부탁은 다시 저장하지 않지만 저장한 질문은 다시 대조한다.
+    p.calls.length = 0;
+    startedRef(handleToolCall("start_worker", startArgs(), ctx(), p.ports));
+    expect(p.calls).toEqual(["liveSession", "placeBrief", "findByRetryKey", "inputPinned"]);
+  });
+
+  test("저장한 질문이 대조에 맞지 않으면 새 부탁도 이미 적힌 부탁도 input_not_fixed이고 장부에 적지 않는다", () => {
+    const w = world();
+    const pins = (value: boolean) => {
+      const p = fakePorts(w);
+      return { p, ports: { ...p.ports, ledger: { ...p.ports.ledger, inputPinned: () => ({ known: true as const, value }) } } };
+    };
+    const fresh = pins(false);
+    expect(refused(handleToolCall("start_worker", startArgs(), ctx(), fresh.ports))).toEqual({ reason: "input_not_fixed", field: "task.brief" });
+    expect(fresh.p.writes).toEqual([]);
+    startedRef(handleToolCall("start_worker", startArgs(), ctx(), pins(true).ports));
+    expect(refused(handleToolCall("start_worker", startArgs(), ctx(), pins(false).ports))).toEqual({ reason: "input_not_fixed", field: "task.brief" });
+  });
+
+  test("질문 저장의 답: 너무 크면 malformed_argument, 기한이 지난 질문이면 input_not_fixed, 다른 자리나 정한 꼴 밖이면 unknown이고 장부에 적지 않는다", () => {
+    const place = placeOf({ owner: REQ_A, retryKey: `start_worker:${REQ_A}:diagnose`, brief: QUESTION });
+    const refusal = (reason: string) => ({ outcome: "refused", tool: "start_worker", reason, field: "task.brief" });
+    const unknown = { outcome: "unknown", tool: "start_worker" };
+    const cases: [unknown, unknown][] = [
+      [{ ok: false, reason: "too_large" }, refusal("malformed_argument")],
+      [{ ok: false, reason: "expired" }, refusal("input_not_fixed")],
+      [{ ok: false, reason: "other" }, unknown],
+      [{ ok: true, ...place, inputDigest: D2 }, unknown],
+      [{ ok: true, ...place, sourceRef: SRC_A }, unknown],
+      [{ ok: "yes", ...place }, unknown],
+      [null, unknown],
+    ];
+    for (const [value, expected] of cases) {
+      const p = fakePorts(world());
+      const ports: ToolPorts = { ...p.ports, briefs: { ...p.ports.briefs, store: () => ({ known: true, value: value as never }) } };
+      expect(handleToolCall("start_worker", startArgs(), ctx(), ports), JSON.stringify(value)).toEqual(expected as ToolAnswer);
+      expect(p.writes).toEqual([]);
+    }
+    for (const bad of [null, { ...place, sourceRef: "/etc/passwd" }, { ...place, inputDigest: "latest" }]) {
+      const p = fakePorts(world());
+      const ports: ToolPorts = { ...p.ports, briefs: { ...p.ports.briefs, place: () => ({ known: true, value: bad as never }) } };
+      expect(handleToolCall("start_worker", startArgs(), ctx(), ports), JSON.stringify(bad)).toEqual(unknown as ToolAnswer);
+      expect(p.calls).toEqual(["liveSession"]);
+    }
   });
 
   test("쓰기가 돌려준 줄의 내용이 다르면 충돌이다", () => {
@@ -337,7 +405,7 @@ describe("권한을 주장하는 칸은 받지 않는다", () => {
     expect(refused(handleToolCall("start_worker", deep, ctx(), fakePorts(world()).ports))).toEqual({ reason: "forbidden_field", field: "extra[0].nested.shell" });
   });
 
-  test("모르는 칸과 틀린 꼴, 허용되지 않은 역할·목적, 고정되지 않은 입력은 사유와 함께 거절한다", () => {
+  test("모르는 칸과 틀린 꼴, 허용되지 않은 역할·목적은 사유와 함께 거절한다. 원본 참조와 digest는 모델이 줄 수 없는 칸이다", () => {
     const cases: [string, unknown, string, string | null][] = [
       ["start_worker", { ...startArgs(), note: "x" }, "unknown_field", "note"],
       ["start_worker", { ...startArgs(), task: { ...startArgs().task, extra: 1 } }, "unknown_field", "task.extra"],
@@ -350,16 +418,13 @@ describe("권한을 주장하는 칸은 받지 않는다", () => {
       ["start_worker", startArgs({ brief: "" }), "malformed_argument", "task.brief"],
       ["start_worker", startArgs({ brief: "가".repeat(BRIEF_MAX + 1) }), "malformed_argument", "task.brief"],
       ["start_worker", startArgs({ brief: "줄\u0000바꿈" }), "malformed_argument", "task.brief"],
-      ["start_worker", startArgs({ source_ref: "/etc/passwd" }), "malformed_argument", "task.source_ref"],
-      ["start_worker", startArgs({ source_ref: "https://example.com/x" }), "malformed_argument", "task.source_ref"],
+      ["start_worker", { ...startArgs(), task: { ...startArgs().task, source_ref: SRC_A } }, "unknown_field", "task.source_ref"],
+      ["start_worker", { ...startArgs(), task: { ...startArgs().task, input_digest: D1 } }, "unknown_field", "task.input_digest"],
+      ["start_worker", { role: "diagnosis", task: { purpose: "diagnose" } }, "malformed_argument", "task.brief"],
       ["start_worker", startArgs({ purpose: "Run This" }), "malformed_argument", "task.purpose"],
       ["start_worker", startArgs({ role: "root" }), "role_not_allowed", "role"],
       ["start_worker", startArgs({ role: "code_author" }), "role_not_allowed", "role"],
       ["start_worker", startArgs({ purpose: "patch_self" }), "purpose_not_allowed", "task.purpose"],
-      ["start_worker", startArgs({ input_digest: null }), "input_not_fixed", "task.input_digest"],
-      ["start_worker", startArgs({ input_digest: "latest" }), "input_not_fixed", "task.input_digest"],
-      // 꼴은 맞지만 이 요청에 고정된 입력이 아니다(다른 요청의 원본).
-      ["start_worker", startArgs({ source_ref: SRC_B }), "input_not_fixed", "task.input_digest"],
       ["delete_everything", {}, "unknown_tool", null],
     ];
     for (const [tool, args, reason, field] of cases) {
@@ -367,9 +432,6 @@ describe("권한을 주장하는 칸은 받지 않는다", () => {
       expect(handleToolCall(tool, args, ctx(), p.ports), `${tool} ${JSON.stringify(args)?.slice(0, 80)}`).toEqual({ outcome: "refused", tool, reason: reason as never, field });
       expect(p.writes).toEqual([]);
     }
-    // input_digest 칸이 아예 없으면 고정되지 않은 입력이다.
-    const { input_digest: _drop, ...noDigest } = startArgs().task;
-    expect(refused(handleToolCall("start_worker", { role: "diagnosis", task: noDigest }, ctx(), fakePorts(world()).ports))).toEqual({ reason: "input_not_fixed", field: "task.input_digest" });
     // 프로토타입이 있는 객체(클래스 인스턴스)나 상속된 칸으로 끼워 넣지 못한다.
     const sneaky = Object.create({ shell: "rm" });
     Object.assign(sneaky, startArgs());
@@ -395,7 +457,7 @@ describe("정지 또는 폐기된 세션", () => {
       const w = { ...base, works: [...base.works], liveSession: c.live === undefined ? base.liveSession : c.live };
       const p = fakePorts(w);
       const calls = [
-        ["start_worker", startArgs({ purpose: "diagnose", input_digest: D2 })],
+        ["start_worker", startArgs({ brief: OTHER_QUESTION })],
         ["worker_status", { ref }],
         ["worker_result", { ref }],
         ["cancel_worker", { ref }],
@@ -423,7 +485,8 @@ describe("모름은 빈 성공이 아니다", () => {
     };
     const plans: [string, string, (ref: string) => unknown][] = [
       ["liveSession", "worker_status", (ref) => ({ ref })],
-      ["inputPinned", "start_worker", () => startArgs({ input_digest: D2, purpose: "diagnose" })],
+      ["placeBrief", "start_worker", () => startArgs()],
+      ["inputPinned", "start_worker", () => startArgs()],
       ["findByRetryKey", "start_worker", () => startArgs()],
       ["readOwnedWork", "worker_status", (ref) => ({ ref })],
       ["readOwnedWork", "cancel_worker", (ref) => ({ ref })],
@@ -442,10 +505,14 @@ describe("모름은 빈 성공이 아니다", () => {
     const throwing: ToolPorts = { ...p.ports, policy: { judge: () => { throw new Error("정책 실패"); } } };
     expect(handleToolCall("start_worker", startArgs(), ctx(), throwing)).toEqual({ outcome: "unknown", tool: "start_worker" });
     expect(p.writes).toEqual([]);
-    // 새 접수의 쓰기가 모름이면 unknown이다(참조를 지어내지 않는다).
-    for (const mode of ["unknownOn", "throwOn"] as const) {
-      const p = fakePorts(world(), { [mode]: "recordStart" });
-      expect(handleToolCall("start_worker", startArgs(), ctx(), p.ports)).toEqual({ outcome: "unknown", tool: "start_worker" });
+    // 새 접수의 쓰기가 모름이면 unknown이다(참조를 지어내지 않는다). 질문 저장이 모름이면 장부에 적지 않는다.
+    for (const port of ["storeBrief", "recordStart"]) {
+      for (const mode of ["unknownOn", "throwOn"] as const) {
+        const p = fakePorts(world(), { [mode]: port });
+        expect(handleToolCall("start_worker", startArgs(), ctx(), p.ports)).toEqual({ outcome: "unknown", tool: "start_worker" });
+        expect(p.calls.includes("recordStart"), port).toBe(port === "recordStart");
+        expect(p.writes).toEqual([]);
+      }
     }
   });
 
