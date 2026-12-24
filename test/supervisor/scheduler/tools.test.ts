@@ -167,7 +167,7 @@ const RESULT = {
 };
 
 describe("붙어 있는 작업자", () => {
-  type Attached = "matched" | "none_attached" | "policy_mismatch";
+  type Attached = "matched" | "none_attached" | "policy_mismatch" | "profile_mismatch";
   const withWorkers = (ports: ToolPorts, state: Attached | "unknown" | "threw"): ToolPorts => ({
     ...ports,
     workers: {
@@ -188,10 +188,12 @@ describe("붙어 있는 작업자", () => {
     expect(handleToolCall("start_worker", startArgs(), ctx(), withWorkers(p.ports, "matched")).outcome).toBe("ok");
   });
 
-  test("하나도 붙어 있지 않으면 받되 답에 그 사실을 싣고, 맞는 작업자가 있으면 칸이 없다", () => {
-    const none = world({ startPhase: "waiting_assignment" });
-    const answer = handleToolCall("start_worker", startArgs(), ctx(), withWorkers(fakePorts(none).ports, "none_attached"));
-    expect(answer).toEqual({ outcome: "ok", tool: "start_worker", ref: none.works[0]!.ref, phase: "waiting_assignment", workers: "none_attached" });
+  test("하나도 붙어 있지 않거나 프로필만 다르면 받되 답에 그 사실을 싣고, 맞는 작업자가 있으면 칸이 없다", () => {
+    for (const state of ["none_attached", "profile_mismatch"] as const) {
+      const w = world({ startPhase: "waiting_assignment" });
+      const answer = handleToolCall("start_worker", startArgs(), ctx(), withWorkers(fakePorts(w).ports, state));
+      expect(answer).toEqual({ outcome: "ok", tool: "start_worker", ref: w.works[0]!.ref, phase: "waiting_assignment", workers: state });
+    }
     const some = world({ startPhase: "waiting_assignment" });
     expect(handleToolCall("start_worker", startArgs(), ctx(), withWorkers(fakePorts(some).ports, "matched"))).toEqual({ outcome: "ok", tool: "start_worker", ref: some.works[0]!.ref, phase: "waiting_assignment" });
   });

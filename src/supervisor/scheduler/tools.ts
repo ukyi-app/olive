@@ -86,7 +86,7 @@ export type ToolRefusal = (typeof TOOL_REFUSALS)[number];
 export type ResultSummary = Pick<Result, "outcome" | "summary" | "items" | "refs">;
 
 export type ToolAnswer =
-  // workers는 배정을 기다리는 까닭이 작업자 쪽에 있을 때만 있다. 없으면 맞는 작업자가 붙어 있거나 이미 배정됐다.
+  // workers는 배정을 기다리는 까닭이 작업자 쪽에 있을 때만 있다. 없으면 배정받을 수 있는 작업자가 붙어 있거나 이미 배정됐다.
   | { readonly outcome: "ok"; readonly tool: "start_worker"; readonly ref: string; readonly phase: Phase; readonly workers?: Exclude<AttachedWorkers, "matched"> }
   | { readonly outcome: "ok"; readonly tool: "worker_status"; readonly ref: string; readonly phase: Phase }
   | { readonly outcome: "ok"; readonly tool: "worker_result"; readonly ref: string; readonly result: ResultSummary }
@@ -205,9 +205,9 @@ export interface ToolConfig {
   readonly purposeBriefMaxChars: number;
 }
 
-// 이 도구가 맡기는 역할의 작업자 실행기가 지금 붙어 있는가. matched는 정책 revision이 맞는 작업자가 하나라도 붙어 있음, policy_mismatch는
-// 붙어 있는 작업자의 정책이 모두 다름이다.
-export const ATTACHED_WORKERS = ["matched", "none_attached", "policy_mismatch"] as const;
+// 이 도구가 맡기는 역할의 작업자 실행기가 지금 붙어 있는가. matched는 배정의 자격 판정을 지나는 작업자가 하나라도 붙어 있음, policy_mismatch는
+// 붙어 있는 작업자의 정책 revision이 모두 다름, profile_mismatch는 정책이 맞는 작업자는 있지만 자격을 지나는 것이 없음(프로필 revision이 다름)이다.
+export const ATTACHED_WORKERS = ["matched", "none_attached", "policy_mismatch", "profile_mismatch"] as const;
 export type AttachedWorkers = (typeof ATTACHED_WORKERS)[number];
 export interface ToolWorkersPort {
   attached(role: Role): Answer<AttachedWorkers>;
@@ -456,7 +456,8 @@ function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPor
   if (stopped(attached)) return attached;
   if (!(ATTACHED_WORKERS as readonly unknown[]).includes(attached)) return new Unknown();
   if (record === null) {
-    // 질문을 저장하기 전에 거절한다: 장부의 대기 줄도 보관소의 질문도 남기지 않는다.
+    // 질문을 저장하기 전에 거절한다: 장부의 대기 줄도 보관소의 질문도 남기지 않는다. profile_mismatch는 거절하지 않는다: 프로필을 올리는
+    // 중이면 맞는 작업자가 다시 붙어 스스로 풀린다.
     if (attached === "policy_mismatch") return new Refuse("executor_policy_mismatch");
     const kept = storeBrief(ports, query, ctx.now, content);
     if (stopped(kept)) return kept;

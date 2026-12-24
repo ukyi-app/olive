@@ -80,7 +80,7 @@ import { createWireSink, type WireSink } from "./sink.ts";
 import { createStoreSweeps } from "./store-sweeps.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
 import { briefReader, createToolPorts } from "./tools-adapter.ts";
-import { createWorkerWiring, type WorkerWiring } from "./worker-tool-wiring.ts";
+import { attachedWorkersOf, createWorkerWiring, type WorkerWiring } from "./worker-tool-wiring.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
 import type { AdminSources } from "../admin/status.ts";
 import type { ReleaseNote, ReleasePorts } from "../admin/release.ts";
@@ -898,13 +898,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 그 역할의 작업자 실행기가 지금 붙어 있는가. 세대를 모르면 연결 표가 빈 후보를 내므로, 붙은 작업자가 없다는 답으로 바꾸지 않는다.
   const attachedWorkers = (role: Role): Answer<AttachedWorkers> => {
     if (restorer.stopGeneration() === null) return { known: false };
-    const names = table()
-      .candidates(restorer)
-      .filter((candidate) => candidate.principal.kind === "worker_executor" && candidate.principal.role === role)
-      .map(candidateName);
-    if (names.length === 0) return { known: true, value: "none_attached" };
-    const differ = mismatched();
-    return { known: true, value: names.every((name) => name === null || differ.has(name)) ? "policy_mismatch" : "matched" };
+    return { known: true, value: attachedWorkersOf(table().candidates(restorer), role, assignPolicy.assignment) };
   };
   // 활성 작업자 실행기 가운데 붙지 않은 것과 정책이 다른 것. 필수 이웃이 아니라 빠지거나 어긋나도 접수는 열리므로 다른 기록에는 드러나지 않는다.
   // 5단계를 받아들인 뒤 처음 한 번과 바뀔 때만 적는다: 그 앞에는 다시 뜬 감독에 실행기가 아직 다시 붙는 중이다.

@@ -27,7 +27,18 @@
 
 ## 붙어 있는 작업자
 
-`start_worker`는 접수 전에 진단 실행기의 연결을 본다. 붙은 것의 정책 revision이 모두 다르면 `executor_policy_mismatch`로 거절하고 아무것도 적지 않는다. 하나도 없으면 받되 `ok` 답에 `workers: "none_attached"`를 싣는다. 이미 받은 부탁을 다시 부르면 거절하지 않고 같은 줄을 돌려준다.
+`start_worker`는 접수 전에 진단 실행기의 연결을 본다. 배정의 고르기와 같은 자격 판정(`roles/assign.ts`)과 같은 배정 정책으로 센다(`attachedWorkersOf`).
+
+| 붙어 있는 진단 실행기 | 답 |
+|---|---|
+| 자격을 지나는 것이 하나라도 있음 | `ok`, `workers` 없음 |
+| 정책 revision이 모두 다름 | `executor_policy_mismatch`로 거절하고 아무것도 적지 않는다. 다시 배포해야 풀린다 |
+| 정책이 맞는 것은 있지만 프로필 revision이 다름 | `ok`, `workers: "profile_mismatch"`. 프로필을 올리는 중이면 맞는 실행기가 다시 붙어 풀린다 |
+| 하나도 없음 | `ok`, `workers: "none_attached"` |
+
+이미 받은 부탁을 다시 부르면 거절하지 않고 같은 줄을 돌려준다. 그때 아직 배정 전이고 정책이 모두 다르면 `workers: "policy_mismatch"`다.
+
+`workers`를 받은 본체는 `worker_result`를 두 번 부른 뒤 `worker_status`를 보고, 단계가 `waiting_assignment`일 때만 거둔다. 그 사이 실행기가 붙어 맡았으면 이어서 묻는다(`src/body/config.ts`).
 
 ## 남는 한계
 

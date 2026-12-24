@@ -5,9 +5,12 @@ import { expect, test } from "bun:test";
 import type { Result } from "../../../src/contract/v1/index.ts";
 import { TOOL_WAIT_MS } from "../../../src/session/tools.ts";
 import { type ToolCallFacts } from "../../../src/supervisor/dispatch/tool-calls.ts";
-import { createWorkerWiring, RESULT_HOLD_MS } from "../../../src/supervisor/runtime/worker-tool-wiring.ts";
+import { pickAssignment, PRE_ASSIGN_FACTS } from "../../../src/supervisor/dispatch/pick.ts";
+import type { AssignmentContext } from "../../../src/supervisor/roles/assign.ts";
+import { attachedWorkersOf, createWorkerWiring, RESULT_HOLD_MS } from "../../../src/supervisor/runtime/worker-tool-wiring.ts";
 import type { ResultView, ToolPorts, WorkRecord } from "../../../src/supervisor/scheduler/tools.ts";
-import { id, NOW } from "../../ledger/helpers.ts";
+import type { Candidate } from "../../../src/supervisor/transport/connections.ts";
+import { digest, id, NOW } from "../../ledger/helpers.ts";
 
 const RESULT: Result = { role: "diagnosis", outcome: "completed", summary: "재시작을 네 번 봤다", items: [], refs: [] };
 const DONE: ResultView = { state: "settled", checksPassed: true, valid: true, cleanupPending: false, result: RESULT };
@@ -169,4 +172,48 @@ test("start_worker의 ok 답에는 프로그램의 상한을 분으로 올려 �
   const w = world();
   const args = { role: "diagnosis", task: { purpose: "diagnose", brief: "왜 재시작하는지" } };
   expect(await w.wiring.handlers.start_worker(w.facts(), args, 0)).toEqual({ outcome: "ok", tool: "start_worker", ref: w.work.ref, phase: "running", usualMinutes: 5 });
+});
+
+test("붙어 있는 작업자: matched는 배정의 고르기가 그 연결들에서 실행기를 고를 때뿐이고, 아니면 없음과 정책과 프로필을 가른다", () => {
+  const assignment: AssignmentContext = {
+    allowed: [{ target: "diagnosis", roles: ["diagnosis"] }],
+    registrations: ["1", "2"].map((instance) => ({ target: "diagnosis", role: "diagnosis", instance, storage: "s1", keyId: `key-${instance}`, active: true })),
+    expected: { profile_revision: "profile-2", policy_revision: "policy-1" },
+  };
+  const worker = (instance: "1" | "2", profile: string, policy: string): Candidate => ({
+    connection: Number(instance),
+    target: "diagnosis",
+    principal: { kind: "worker_executor", role: "diagnosis", instance, storage: "s1" },
+    keyId: `key-${instance}`,
+    hello: { profile_revision: profile, policy_revision: policy },
+  });
+  const other: Candidate = { ...worker("1", "profile-2", "policy-1"), principal: { kind: "worker_executor", role: "code_author", instance: "1", storage: "s1" } };
+  const right = worker("1", "profile-2", "policy-1");
+  const cases: [string, Candidate[], string][] = [
+    ["아무도 없음", [], "none_attached"],
+    ["다른 역할뿐", [other], "none_attached"],
+    ["맞음", [right], "matched"],
+    ["하나는 맞고 하나는 프로필이 다름", [right, worker("2", "profile-1", "policy-1")], "matched"],
+    ["하나는 맞고 하나는 정책이 다름", [right, worker("2", "profile-2", "policy-0")], "matched"],
+    ["프로필만 다름", [worker("1", "profile-1", "policy-1")], "profile_mismatch"],
+    ["하나는 프로필, 하나는 정책이 다름", [worker("1", "profile-1", "policy-1"), worker("2", "profile-2", "policy-0")], "profile_mismatch"],
+    ["정책만 다름", [worker("1", "profile-2", "policy-0")], "policy_mismatch"],
+    ["둘 다 다름", [worker("1", "profile-1", "policy-0")], "policy_mismatch"],
+  ];
+  for (const [name, connections, expected] of cases) {
+    const attached = attachedWorkersOf(connections, "diagnosis", assignment);
+    expect(attached, name).toBe(expected as typeof attached);
+    const picked = pickAssignment({
+      request: { ref: id(), role: "diagnosis", inputDigest: digest("brief"), input: { cancelled: false, expiresAt: NOW + 3_600_000 } },
+      connections,
+      assignment,
+      accounts: [{ account: "acct-a", method: "subscription" }],
+      credential: { account: "acct-a", method: "subscription", revision: "cred-1", digest: digest("credential") },
+      plans: [{ role: "diagnosis", snapshotDigest: digest("snapshot"), budgetLeft: 1_000, runDurationMs: 420_000 }],
+      facts: Object.fromEntries(PRE_ASSIGN_FACTS.map((fact) => [fact, false])),
+      intakeOpen: true,
+      now: NOW,
+    });
+    expect([name, picked.kind === "assign"]).toEqual([name, attached === "matched"]);
+  }
 });

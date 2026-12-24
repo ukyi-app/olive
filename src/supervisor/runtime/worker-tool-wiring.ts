@@ -6,9 +6,13 @@
 // - 세션과 세대는 도구 호출 모듈이 장부의 지금 세션에서 채운 값이다. 처리기가 부를 때마다 지금 세션과 다시 대조한다.
 // 답을 쥐는 동안에도 처리기를 처음부터 다시 부른다. 정지, 세션 교체, 입력의 취소와 만료, 결과 없이 끝난 실행이 따로 알림 없이 다음 읽기에서
 // 기다림을 끝낸다. 한 번의 호출은 동기라 배정 박자와 겹치지 않는다(같은 이벤트 루프).
+import type { Role } from "../../contract/v1/index.ts";
 import type { Ledger } from "../../ledger/index.ts";
+import { candidateName, mismatchedWorkers } from "../dispatch/assign-loop.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
-import { handleToolCall, TOOL_NAMES, type ToolAnswer, type ToolName, type ToolPorts } from "../scheduler/tools.ts";
+import { type AssignmentContext, eligibleConnections } from "../roles/assign.ts";
+import { type AttachedWorkers, handleToolCall, TOOL_NAMES, type ToolAnswer, type ToolName, type ToolPorts } from "../scheduler/tools.ts";
+import type { Candidate } from "../transport/connections.ts";
 import { processingInputPort, stopPort } from "./session-ports.ts";
 
 // worker_result가 답을 쥐는 상한. 세션 실행기가 도구의 답을 기다리는 TOOL_WAIT_MS(src/session/tools.ts)보다 짧아야 모델이 timeout 대신
@@ -17,6 +21,17 @@ import { processingInputPort, stopPort } from "./session-ports.ts";
 export const RESULT_HOLD_MS = 50_000;
 // 쥐는 동안 장부를 다시 읽는 간격.
 export const RESULT_POLL_MS = 1_000;
+
+// 붙어 있는 연결 가운데 그 역할의 부탁을 배정받을 작업자가 있는가. assignment는 배정 박자가 쓰는 그 값이어야 한다: 고르기(dispatch/pick.ts)와 같은
+// 자격 판정으로 세어, 여기서 맞다고 답한 부탁이 배정에서 no_executor로 남지 않게 한다.
+export function attachedWorkersOf(connections: readonly Candidate[], role: Role, assignment: AssignmentContext): AttachedWorkers {
+  const workers = connections.filter((candidate) => candidate.principal.kind === "worker_executor" && candidate.principal.role === role);
+  if (workers.length === 0) return "none_attached";
+  if (eligibleConnections({ role }, workers, assignment).length > 0) return "matched";
+  const differ = mismatchedWorkers(workers, assignment.expected.policy_revision);
+  const allDiffer = workers.map(candidateName).every((name) => name === null || differ.has(name));
+  return allDiffer ? "policy_mismatch" : "profile_mismatch";
+}
 
 export interface WorkerWiringDeps {
   readonly ledger: Pick<Ledger, "queueView" | "listInputs" | "readStop">;
