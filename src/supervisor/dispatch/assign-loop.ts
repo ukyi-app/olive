@@ -34,6 +34,7 @@ import { type Origin, planNext, type SchedulerInput, type SchedulerPolicy, type 
 import type { Candidate } from "../transport/connections.ts";
 import { newUuid, type RefusalReason as DraftRefusalReason, sealDraft, startDraft, type StartDraftInput } from "./envelopes.ts";
 import { type Pick as PickResult, pickAssignment, type PickInput, type PreAssignFacts, type RunPlan } from "./pick.ts";
+import type { BriefDesk, BriefFailure } from "./brief-send.ts";
 import type { CredentialPort, InstructionSink, Random, Signer } from "./ports.ts";
 import { callAfterGate, holdBeatValid, type MarkFailure, sendInstruction } from "./send-gate.ts";
 
@@ -81,6 +82,8 @@ export interface AssignLoopPorts {
   // 인자를 얻은 뒤 바로 앞에서, 송신 표식과 송신은 공유 함수(send-gate.ts)가 내보내기 포트의 수신 객체와 send를 얻은 뒤 바로 앞에서 본다.
   // 거짓·던짐이면 그 쓰기·송신을 부르지 않는다. 빠지면 늘 유효다(이 부품 단독의 쓰임). 조립은 반드시 넘긴다.
   readonly beatValid?: () => boolean;
+  // 저장한 질문을 startRun 앞에서 읽어 쥐는 자리(brief-send.ts). 빠지면 질문을 보지 않고 시작한다(이 부품 단독의 쓰임). 조립은 반드시 넘긴다.
+  readonly briefs?: Pick<BriefDesk, "prepare">;
 }
 
 // 배포가 넣는 값. 코드에 기본값이 없다.
@@ -159,6 +162,10 @@ export type StartOutcome =
   // 맡기지 않을 실행기에 배정된 대기 실행이거나 그것을 가리지 못했다. 이 호출은 startRun을 부르지 않았다(그 실행을 queued에서 바꾸지 않았다).
   // executorId는 listed일 때의 지정 실행기이고 나머지는 null이다.
   | { readonly runId: string; readonly outcome: "withheld"; readonly reason: WithheldReason; readonly executorId: string | null }
+  // 저장한 질문을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
+  | { readonly runId: string; readonly outcome: "brief_unread" }
+  // 저장한 질문을 쓸 수 없다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed가 거짓이면 닫기를 적지 못했다).
+  | { readonly runId: string; readonly outcome: "brief_unusable"; readonly reason: BriefFailure; readonly closed: boolean }
   // 세션 후보. 세션 실행의 시작은 증거 대조가 필요해 세션 박자(session-loop.ts)가 startSession으로 한다. 이 박자는 내지 않는다.
   | { readonly runId: string; readonly outcome: "not_worker" };
 
@@ -526,6 +533,13 @@ async function assignOne(
 async function startOne(ports: AssignLoopPorts, runId: string, stopGeneration: number, now: number): Promise<StartOutcome | "beat_closed"> {
   const requestId = freshUuid(ports.random);
   if (requestId === null) return { runId, outcome: "start_failed", failure: "random_unavailable" };
+  // 여기서 startRun까지 await가 없다: 읽어 쥔 사본과 장부에 적는 시작이 같은 때의 것이다.
+  if (ports.briefs !== undefined) {
+    const brief = ports.briefs.prepare({ runId, requestId, stopGeneration, now, beatValid: () => beatValid(ports) });
+    if (brief.kind === "beat_closed") return "beat_closed";
+    if (brief.kind === "unread") return { runId, outcome: "brief_unread" };
+    if (brief.kind === "unusable") return { runId, outcome: "brief_unusable", reason: brief.reason, closed: brief.closed };
+  }
   // 송신 표식은 startRun을 부른 이 장부 객체로 적는다(포트의 접근자가 부를 때마다 다른 객체를 내도 같은 열기에 남긴다).
   // 장부 포트 객체·메서드·인자 → 박자 유효 문 → 호출(callAfterGate). 마지막 외부 호출(난수, 장부 포트 얻기) 뒤다.
   let held: AssignLoopLedger | null = null;

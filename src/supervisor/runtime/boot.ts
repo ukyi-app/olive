@@ -65,6 +65,7 @@ import { frontDoorPairProblem, ledgerCopyPairProblem } from "../transport/tls-se
 import { type ExecutorSlot, RegistryState, type RegistrySettings, SESSION_SLOT } from "../transport/registry.ts";
 import type { ConnectionServer, ConnectionServerOptions, Delivered, StartResult } from "../transport/server.ts";
 import { type AnswerLines, type AnswerNote, createAnswerEvidenceBook, createAnswerLines } from "./answers.ts";
+import { type BriefDesk, createBriefDesk } from "../dispatch/brief-send.ts";
 import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
@@ -75,7 +76,7 @@ import { createSharedClock, type PeekableClock } from "./shared-clock.ts";
 import { createSigning, SigningKeyError, type SupervisorSigning } from "./signer.ts";
 import { createWireSink, type WireSink } from "./sink.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
-import { createToolPorts } from "./tools-adapter.ts";
+import { briefReader, createToolPorts } from "./tools-adapter.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
 import type { AdminSources } from "../admin/status.ts";
 import type { ReleaseNote, ReleasePorts } from "../admin/release.ts";
@@ -919,6 +920,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 고르기가 보류하고 시작하지 않는다.
   // 박자마다 새로 만들지 않는다.
   const facts: FactSource = settings.testAssign === true ? testFactSource(ledger) : { facts: () => ({}) };
+  let briefs: BriefDesk | null = null;
   const assignPorts = () => ({
     ledger,
     intake,
@@ -930,6 +932,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     signer: signing.signer,
     sink: need(wire).sink,
     beatValid: effectsOpen,
+    briefs: need(briefs),
   });
   const sessionPorts = () => ({
     ledger,
@@ -1147,6 +1150,15 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   let madeIssuance: Issuance | null = null;
   try {
     const queries = make.queries();
+    // 자격 값 보내기와 같은 서버·장부·시계·두 문이다.
+    briefs = createBriefDesk({
+      server: live,
+      ledger,
+      gate: { stopGeneration: () => published().stopGeneration(), intakeOpen: () => cycle.issuanceOpen() && effectsOpen() && published().intakeOpen() === true },
+      clock: shared,
+      read: briefReader(ledger, backend.backend),
+      observe: (note) => log("brief", { ...note }),
+    });
     issuance = make.issuance({
       // 발급 깃발은 순서기의 깃발에 효과의 문을 더한 것이다. 내보내기 포트의 lastCheck와 자격 값의 두 문이 이 깃발을 맨 앞에서 본다.
       // 닫기는 순서기 그대로다.
@@ -1157,6 +1169,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       clock: shared,
       files: deps.credentialFiles,
       policy: settings.credentials,
+      briefs,
       observe: (note) =>
         log("issuance", note.kind === "credential" ? { kind: note.note.kind, outcome: note.note.kind === "attempt" ? note.note.outcome : null } : note.kind === "shutdown" ? { kind: "shutdown", step: note.step } : { kind: note.kind }),
     });

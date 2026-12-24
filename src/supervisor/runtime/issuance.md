@@ -31,7 +31,7 @@ IssuancePorts = {
 1. 서버가 영수증 `forward`를 답 줄의 `deliver`로 넘긴다.
 2. 답 줄의 `passReceipt`가 `handleForward`를 부른다(장부 쓰기).
 3. 결과가 장부가 받아들인 것(`ack`·`applied_without_ack`. 장부의 `delivery`가 `new`든 `duplicate`든)이면 **기록보다 먼저** 같은 `forward`와 결과를 `credentials.onReceipt`에 넘긴다(`answers.ts`의 `ports.credentials?.onReceipt` 호출). 거절·실패한 영수증은 넘기지 않는다.
-4. `credentials.onReceipt`는 송신기의 `onReceipt`를 부르고 기다리지 않는다. 송신기가 `receipt_accepted`·`task_start`인지, (연결, 실행)마다 처음인지를 고르고, 계정 파일을 읽은 뒤 그 연결로 값 틀 하나를 쓴다. 결과는 `attempt` 기록으로 남는다.
+4. `credentials.onReceipt`는 `briefs`가 있으면 저장한 질문 보내기(`dispatch/brief-send.md`)를 먼저 부르고, 송신기의 `onReceipt`를 부르고 기다리지 않는다. 송신기가 `receipt_accepted`·`task_start`인지, (연결, 실행)마다 처음인지를 고르고, 계정 파일을 읽은 뒤 그 연결로 값 틀 하나를 쓴다. 결과는 `attempt` 기록으로 남는다.
 
 **횟수의 보장:** 장부가 받아들인 접수 영수증마다 `onReceipt`를 부른다. 같은 본문을 같은 연결로 두 번 받으면 `onReceipt`도 두 번이다. 계정 읽기와 값 틀 송신은 (연결, 실행)마다 각각 최대 1회다(송신기가 두 번째를 `already_sent`로 막는다). 훅을 영수증마다 1회로 줄이지 않는 이유: 새 연결에 처음 온 `duplicate`(재접속 뒤의 재전송)까지 빼면 그 연결에서 값을 받을 기회가 없어진다.
 5. 결과가 `ack`이면 답 줄이 ack를 봉해 내보내기 포트의 `writeAck`로 그 연결에 쓴다. 값 틀은 계정 파일 읽기(기다림) 뒤라 실제로는 ack 뒤에 나간다.
