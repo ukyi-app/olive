@@ -17,7 +17,8 @@
 //   작업을 묻는다. 같은 호출 ID에 다른 텍스트는 retry_conflict다.
 // 송신기를 잇는 값(gate·current·now·random)은 내부 연산의 의존(ReplyDeps)으로 받는다. gate는 링크의 authority와 같은 조립의 접수 문이어야
 // 한다(runtime/boot.md 정한 것 12).
-// 답 글은 보관하고 싣기 전에 봇의 공개 검사가 막을 꼴을 늘 가린다(public-check.ts). 봇은 그런 글을 통째로 버리므로 어느 조립에서든 잃는 것이 없다.
+// 답 글은 보관하고 싣기 전에 봇의 공개 검사가 막을 꼴을 늘 가린다(public-check.ts). 봇은 그런 글을 통째로 버리므로 가리지 않으면 답이 사라진다.
+// 토큰이나 개인 키처럼 비밀인 꼴이 있으면 가리지 않고 답 전체를 안내 글로 바꾼다.
 // 비밀 검사(screen 포트)를 받으면 그 앞에서 비밀 검사도 지난다. 세션이 남이 쓴 로그가 섞인 진단 메모를 읽으면 모델이 옮겨 적은
 // 글에도 비밀이 들 수 있다. 걸리지 않은 글은 글자 그대로 나간다. 검사는 이름 붙은 값(token = …)도 가려 평범한 코드 이야기가 걸릴 수 있으므로,
 // 그런 자료가 세션에 들어오지 않는 조립에는 넘기지 않는다.
@@ -71,7 +72,7 @@ export interface ReplyToolPorts {
   // 지금의 정지 상태. 던지거나 꼴 밖이면 모름이다.
   readonly stop: () => ReplyStop;
   readonly replies: ReplyDeps;
-  // 답 글의 비밀 검사(src/secret-scan/scan.ts의 scanText). 없으면 봇이 막을 꼴만 가린다.
+  // 답 글의 비밀 검사(src/secret-scan/scan.ts의 scanText). 없으면 봇이 막을 꼴만 본다.
   readonly screen?: (text: string) => ScanResult;
 }
 
@@ -232,7 +233,7 @@ function withoutSecrets(scan: ReplyToolPorts["screen"], text: string): string | 
 }
 
 // 실을 글. 보낼 수 없는 꼴과 길이는 검사하지 않고 내부 연산의 거절에 맡긴다. 검사가 던지면 비밀이 없다고 볼 근거가 없어 안내 글이다.
-// 봇의 꼴은 비밀 검사 뒤에 가린다: 앞에서 가리면 비밀 검사가 볼 이름과 값이 이미 끊겨 있다.
+// 봇의 꼴은 비밀 검사 뒤에 본다: 앞에서 가리면 비밀 검사가 볼 이름과 값이 이미 끊겨 있고, 비밀 검사가 온전히 가린 비밀(토큰, 개인 키)까지 안내 글이 된다.
 function screenText(scan: ReplyToolPorts["screen"], text: string): { readonly text: string; readonly screened: Screened | null } {
   if (replyContent(text) === null) return { text, screened: null };
   try {

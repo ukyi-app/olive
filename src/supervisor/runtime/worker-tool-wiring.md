@@ -6,7 +6,7 @@
 
 세션 정책과 실제 현관이 있고, 진단 설정(`diagnosis-assign.md`)이 있고, 등록표에 활성 진단 실행기가 있을 때만이다. 하나라도 없으면 넷은 `unknown_tool`이고 기록·답 글은 대화만 할 때와 같다. 본체의 MCP 도구 목록은 이미지에 고정이고 본체는 감독의 설정을 모르므로, 꺼짐은 목록에서 빼는 대신 이 거절로 드러난다. 본체 지시(`src/body/config.ts`)가 그때 할 말을 적는다.
 
-이은 조립에서는 답 글에도 비밀 검사를 건다(`frontdoor/reply-tool.ts`의 `screen`). 남이 쓴 로그가 섞인 메모가 세션에 들어오기 때문이다. 봇이 막을 꼴의 가리기(`frontdoor/public-check.ts`)는 잇든 안 잇든 늘 한다.
+이은 조립에서는 답 글에도 비밀 검사를 건다(`frontdoor/reply-tool.ts`의 `screen`). 남이 쓴 로그가 섞인 메모가 세션에 들어오기 때문이다. 봇이 막을 꼴의 검사(`frontdoor/public-check.ts`)는 잇든 안 잇든 늘 한다.
 
 ## 답 쥐기
 

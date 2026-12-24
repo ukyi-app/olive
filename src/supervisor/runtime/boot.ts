@@ -1346,7 +1346,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       replyWiring = createReplyWiring({
         ledger,
         replies: { ledger, backend: backend.backend, gate: intake, current: currentLink, now: ledgerClock, random: deps.random },
-        // 진단 결과(남이 쓴 로그가 섞인 글)가 세션에 들어오는 조립에서만 답 글에 비밀 검사를 건다. 대화만 되는 조립의 답은 봇이 막을 꼴만 가린다.
+        // 진단 결과(남이 쓴 로그가 섞인 글)가 세션에 들어오는 조립에서만 답 글에 비밀 검사를 건다. 대화만 되는 조립의 답은 봇이 막을 꼴만 본다.
         ...(linked ? { screen: scanText } : {}),
         pace: { everyMs: timing.beatEveryMs, maxBeats: BACKOFF_MAX_BEATS, setTimer: deps.setTimer },
         observe: (note) => log("reply_follow", note),

@@ -213,7 +213,7 @@ test("비밀 검사 없는 조립: 비밀 검사에만 걸리는 글은 글자 �
   }
 });
 
-test("봇이 막을 꼴: 비밀 검사가 없는 조립에서도 그 자리만 가려 나가고, 가려도 걸리면 안내 글이 나간다", async () => {
+test("봇이 막을 꼴: 비밀 검사가 없는 조립에서도 그 자리만 가려 나가고, 비밀 꼴이면 안내 글이 나간다", async () => {
   const text = `파드 주소는 10.0.12.34, 담당은 ${plants.EMAIL}, token = fakevalue1234`;
   const w = await world();
   expect((await w.tool.call({}, { text })).answer).toMatchObject({ outcome: "ok", delivery: "confirmed", screened: "masked" });
@@ -223,11 +223,12 @@ test("봇이 막을 꼴: 비밀 검사가 없는 조립에서도 그 자리만 �
   expect((await linked.tool.call({}, { text })).answer).toMatchObject({ outcome: "ok", screened: "masked" });
   expect(sentDigests(linked)).toEqual([contentDigest("파드 주소는 [masked:private_ip], 담당은 [masked:email], token = [masked:assignment]")]);
 
-  // 가릴 때마다 다음 이름이 봇이 제목으로 보는 앞 256자의 끝에 온다(public-check.test.ts).
-  const chain = Array.from({ length: 10 }, (_, at) => `${"a".repeat(249 - at * 22)}${[".ts", ".net"].join("")}work `).join("");
-  const stuck = await world();
-  expect((await stuck.tool.call({}, { text: chain })).answer).toMatchObject({ outcome: "ok", screened: "withheld" });
-  expect(sentDigests(stuck)).toEqual([contentDigest(REPLY_WITHHELD_NOTICE)]);
+  // 비밀 꼴이 있으면 가리지 않고 안내 글이다. 비밀 검사는 값만 가리고 이름을 남기므로 앞에서 지나도 같다.
+  for (const screen of [undefined, scanText]) {
+    const secret = await world(undefined, screen);
+    expect((await secret.tool.call({}, { text: '응답은 {"refresh_token":"fakevalue1234","scope":"read"} 이에요' })).answer).toMatchObject({ outcome: "ok", screened: "withheld" });
+    expect(sentDigests(secret)).toEqual([contentDigest(REPLY_WITHHELD_NOTICE)]);
+  }
 });
 
 test("비밀 검사: 평범한 답은 글자 그대로 나가고 답의 꼴도 그대로다", async () => {

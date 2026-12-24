@@ -317,9 +317,9 @@ test("이미 끝난 진단을 거두면 already_ended로 거절되고, 결과를
 
 test("진단 실행기가 등록표에 없으면 설정이 있어도 도구 넷이 unknown_tool이고, 답 글은 비밀 검사 없이 봇이 막을 꼴만 가려 나간다", async () => {
   const s = await scene({ worker: "unregistered" });
-  const text = `password=fakevalue, 토큰은 ${GITHUB_TOKEN}`;
+  const text = "password=fakevalue, 주소는 10.0.12.34";
   const input = await s.sup.front.submit([ask("정상 질문"), ["worker_status", { ref: "$ref" }], ["worker_result", { ref: "$ref" }], ["cancel_worker", { ref: "$ref" }], ["request_reply", { text }]]);
-  expect(await said(s.sup, input.jobId)).toBe("password=fakevalue, 토큰은 [masked:credential]");
+  expect(await said(s.sup, input.jobId)).toBe("password=fakevalue, 주소는 [masked:private_ip]");
   for (const tool of ["start_worker", "worker_status", "worker_result", "cancel_worker"]) expect(answers(s.w, tool)).toEqual([{ outcome: "refused", tool, reason: "unknown_tool", field: null }]);
   expect(s.sup.log.all().filter((e) => e.event === "worker_tools").map((e) => e.fields)).toEqual([{ linked: false, diagnosisExecutors: 0 }]);
 }, 60_000);
