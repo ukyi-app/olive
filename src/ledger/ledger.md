@@ -416,7 +416,7 @@
 | `assignToolRequest(input)` | 쓰기 모드 `start`. 대기 부탁을 새 실행 줄에 잇고 `{ ok: true, outcome, run }`(`outcome`은 `assigned`·`already_assigned`) 또는 거절 | 없음(배정기가 부른다) |
 | `listWaitingToolRequests()` | `Read<WaitingToolRequest[]>`. 대기이고 실행에 이어지지 않은 부탁 전부. 아래 "대기 부탁의 목록" | 없음(배정기가 읽는다) |
 | `inputSource({ requestId, now })` | `Read<InputSource \| null>`. 소유자 입력의 원문 만료와 끝났는지. 아래 "입력 원문의 수명" | `briefs.store`·`inputPinned`·`readResult`(결과 보관소와 함께) |
-| `endedInputs({ now })` | `Read<string[]>`. 원문을 더 쓸 수 없는 입력의 요청 ID. 같은 절 | 없음(질문 정리가 읽는다) |
+| `endedInputs({ now })` | `Read<string[]>`. 원문을 더 쓸 수 없는 입력의 요청 ID. 같은 절 | 없음(질문과 작업자 결과의 정리가 읽는다) |
 
 `ToolRequest`는 `ref`, `owner`, `dedupeKey`, `role`, `purpose`, `sourceRef`, `inputDigest`, `phase`다. `phase`는 이어지지 않은 부탁이면 줄의 단계, 이은 부탁이면 이은 실행 줄의 지금 상태를 옮긴 단계다(아래 "이은 뒤의 단계"). 포트의 `WorkRecord`와는 이름만 다르다(`retryKey` ↔ `dedupeKey`, `content`의 네 칸 ↔ 펼친 네 칸). 장부의 입력 칸 이름은 `test/ledger/static.test.ts`가 막는 조각(`key`로 끝나는 이름은 `dedupe_key`뿐, `content`)을 쓰지 않는다. 그래서 포트를 채우는 어댑터는 이름을 옮기고, 새 참조의 후보를 넘기고, 거절을 포트의 꼴로 옮긴다: `stopped` → `stopped`, `intake_closed`·`snapshot_hold`·`stop_preparing` → `intake_closed`, `transition_denied` → `already_ended`, 그 밖은 모름(`known: false`). 그 어댑터는 `test/ledger/tool-requests.test.ts`에 있다.
 
@@ -443,7 +443,7 @@
 
 - **끝남(`ended`)은 셋 가운데 하나다:** 취소됨, 잊음(`source_forgotten`), 원문 만료가 `now` 이하(정각 포함). 두 읽기가 같은 식(`#sourceEnded`)을 쓴다. 잊음을 만료와 따로 보는 것은, 잊기가 만료를 당긴 시각보다 이른 시각으로 물으면 만료만으로는 다시 열리기 때문이다. 잊음 칸이 없는 앞 판에서는 당겨진 만료로만 본다.
 - **`inputSource`:** 접수하지 않은 입력이면 값이 `null`이다. `expiresAt`은 지금 적힌 만료 그대로다(잊었으면 당겨진 값).
-- **`endedInputs`:** 저장한 질문의 정리(`src/supervisor/scheduler/result-store.ts`의 `sweepBriefs`)가 머리의 기한 전에도 지울 질문의 소유자다. 부탁의 원본 참조가 아니라 입력을 낸다: 저장한 뒤 장부에 적히지 못한 질문은 부탁 줄이 없어, 참조로 내면 잊은 입력의 그 질문이 기한까지 남는다.
+- **`endedInputs`:** 저장한 질문의 정리(`src/supervisor/scheduler/result-store.ts`의 `sweepBriefs`)가 머리의 기한 전에도 지울 질문의 소유자다. 부탁의 원본 참조가 아니라 입력을 낸다: 저장한 뒤 장부에 적히지 못한 질문은 부탁 줄이 없어, 참조로 내면 잊은 입력의 그 질문이 기한까지 남는다. 작업자 결과의 정리(같은 파일의 `sweepResults`)도 이 목록의 입력이 낸 결과를 지운다. 확정돼 장부에 적힌 결과도 같다.
 - **시각:** 부르는 쪽이 판정에 쓴 `now`를 받는다. 장부 시계를 따로 읽으면 두 판정의 시각이 갈린다.
 - **모름:** 읽기가 실패하면 `{ known: false }`이고 `null`이나 빈 목록이 아니다. 시험은 `test/ledger/input-source.test.ts`.
 

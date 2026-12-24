@@ -1,9 +1,10 @@
-// 보관한 결과의 본문을 본체에 내줄 꼴로 바꾼다: 꼴 확인 → 비밀 검사 → 자르기.
+// 결과의 본문에서 비밀을 가린다: 꼴 확인 → 비밀 검사 → 자르기. 보관하기 전(storeScanned)과 본체에 내주기 전(releaseResult)에 같은 검사를 한다.
+// 내줄 때 다시 보는 것은 검사 규칙이 보관한 뒤에 늘 수 있어서다.
 // 결과는 작업자가 쓴 글이고 남이 쓴 로그를 옮긴 글이 들 수 있어, 비밀 검사(src/secret-scan/scan.ts)를 지난 글만 나간다.
 // 자르기는 검사 뒤에만 한다. 먼저 자르면 자격의 앞 조각만 남아 꼴로 찾는 검사가 놓친다.
 import { limits, type Result } from "../../contract/v1/index.ts";
 import { scanText, type ScanResult } from "../../secret-scan/scan.ts";
-import { resultBody } from "./result-store.ts";
+import { type ResultBackend, resultBody, type StoreAnswer, type StoreInput, storeResult } from "./result-store.ts";
 import { publicResult, RESULT_REF } from "./tools.ts";
 
 // 가릴 자리를 짚지 못한 결과의 요약 자리에 싣는 글. 항목과 참조는 비운다.
@@ -26,6 +27,16 @@ export function releaseResult(body: Uint8Array, scan: (text: string) => ScanResu
   } catch {
     return { status: "unknown" };
   }
+}
+
+// 보고받은 결과를 비밀 검사에 거친 뒤에만 보관한다. 걸리지 않으면 보고한 바이트 그대로, 걸리면 가린 글이나 안내 글만 백엔드에 닿는다.
+// 검사하지 못하면 백엔드를 부르지 않고 unknown이다: 부르는 쪽이 ACK하지 않아 실행기가 다시 보낸다.
+export function storeScanned(backend: ResultBackend, input: Omit<StoreInput, "masked">, scan: (text: string) => ScanResult = scanText): StoreAnswer {
+  const released = releaseResult(input.body, scan);
+  if (released.status === "unknown") return { status: "unknown" };
+  if (released.status === "corrupt") return { status: "rejected", reason: "invalid_input" };
+  const body = resultBody(released.result);
+  return storeResult(backend, Buffer.compare(body, input.body) === 0 ? input : { ...input, masked: body });
 }
 
 function parse(body: Uint8Array): Result | null {

@@ -26,7 +26,7 @@ import { type CancelPorts, cancelAdapter } from "../dispatch/cancel.ts";
 import { newUuid } from "../dispatch/envelopes.ts";
 import type { Random } from "../dispatch/ports.ts";
 import { releaseResult } from "../scheduler/result-release.ts";
-import { type BriefReadAnswer, type BriefReadInput, briefPlace, deleteStored, readBrief, readStored, RESULT_TTL_MS, type ResultBackend, storeBrief, type StoredEntry } from "../scheduler/result-store.ts";
+import { type BriefReadAnswer, type BriefReadInput, briefPlace, deleteStored, readBrief, type ReadGate, readStored, type ResultBackend, storeBrief } from "../scheduler/result-store.ts";
 import {
   type Answer,
   type BriefPlace,
@@ -313,10 +313,12 @@ const settled = (over: { readonly checksPassed?: false; readonly valid?: false; 
 const EXPIRED = settled({ valid: false });
 const NO_RESULT = settled({ checksPassed: false });
 
-// 끝난 작업의 결과. 순서: 부탁(소유자) → 입력의 끝 → 단계 → 기한 → 정리 대기 → 보관소 → 비밀 검사와 자르기.
+// 결과의 기한은 부탁한 입력의 수명 하나이고 장부가 답한다. 보관소의 기록에서 따로 볼 기한이 없다.
+const ALWAYS_READABLE: ReadGate = { readable: () => ({ known: true, value: true }) };
+
+// 끝난 작업의 결과. 순서: 부탁(소유자) → 입력의 끝(만료 정각·잊음·취소) → 단계 → 정리 대기 → 보관소 → 비밀 검사와 자르기.
 // 그 소유자의 부탁이 아니면 남의 것이든 없는 것이든 같은 모름이다(처리기는 이 앞에서 not_found로 답한다).
-// 기한은 보관소에 닿기 전에도 본다: 정리가 이미 지운 결과가 "깨짐"으로 보이지 않게 한다. 장부가 보고를 적은 시각은 보관소에 둔 시각보다
-// 늦을 수 있어, 보관소의 시각으로 다시 본다.
+// 입력의 끝은 보관소에 닿기 전에 본다: 정리가 이미 지운 결과가 "깨짐"으로 보이지 않게 한다.
 // 확정한 결과인데 보관소에 없거나 digest가 다르면 검사를 지난 결과라고 할 수 없다(result_check_failed). 다시 물어도 같아서 모름과 가른다.
 function readResult(ledger: ToolLedger, results: ResultBackend): ToolLedgerPort["readResult"] {
   return guarded((ref: string, asked: { readonly owner: string; readonly now: number }): Answer<ResultView> => {
@@ -335,15 +337,10 @@ function readResult(ledger: ToolLedger, results: ResultBackend): ToolLedgerPort[
     if (way === "waiting" || (phase === "ready_result" && result === null)) return NOT_READY;
     if (way === "none" || result === null) return NO_RESULT;
 
-    const { storedRef, resultDigest, storedAt } = result;
-    if (typeof storedRef !== "string" || typeof resultDigest !== "string" || !Number.isSafeInteger(storedAt)) return UNKNOWN;
-    const readable = (at: number) => now < at + RESULT_TTL_MS;
-    if (!readable(storedAt as number)) return EXPIRED;
     if (phase === "cleanup_pending") return settled({ cleanupPending: true });
-
-    const gate = { readable: (entry: StoredEntry): Answer<boolean> => ({ known: true, value: readable(entry.storedAt) }) };
-    const stored = readStored({ backend: results, gate }, { ref: storedRef, owner, digest: resultDigest });
-    if (stored.status === "closed") return EXPIRED;
+    const { storedRef, resultDigest } = result;
+    if (typeof storedRef !== "string" || typeof resultDigest !== "string") return UNKNOWN;
+    const stored = readStored({ backend: results, gate: ALWAYS_READABLE }, { ref: storedRef, owner, digest: resultDigest });
     if (stored.status === "absent" || stored.status === "corrupt") return NO_RESULT;
     if (stored.status !== "ok") return UNKNOWN;
     const released = releaseResult(stored.bytes);

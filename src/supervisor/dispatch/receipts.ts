@@ -43,7 +43,8 @@ import {
   TRANSITIONS,
 } from "../../ledger/index.ts";
 import { ACTION_SPECS, isAction, parsePrincipal, type Result, resultDigest, type RunStatus, type Verified } from "../../contract/v1/index.ts";
-import { type ResultBackend, resultBody, storeResult } from "../scheduler/result-store.ts";
+import { storeScanned } from "../scheduler/result-release.ts";
+import { type ResultBackend, resultBody } from "../scheduler/result-store.ts";
 import type { Output } from "../transport/connections.ts";
 import { ackDraft, type Draft, type RefusalReason as DraftRefusalReason } from "./envelopes.ts";
 import type { Random } from "./ports.ts";
@@ -521,9 +522,9 @@ function readAbandoned(ledger: ResultPorts["ledger"], runId: string): boolean | 
   }
 }
 
-// 결과 보고: 거르기 → 보관 → 장부 → ack. 셋 사이에 await·이벤트 루프의 양보·지연 콜백의 예약이 없다(이 함수와 storeResult·settle은
+// 결과 보고: 거르기 → 보관 → 장부 → ack. 셋 사이에 await·이벤트 루프의 양보·지연 콜백의 예약이 없다(이 함수와 storeScanned·settle은
 // 동기이고, settle은 넘겨받은 콜백을 그 자리에서 부른다).
-// 장부가 보관 뒤에 거절하거나 모르면 ack가 없고 본문은 보관소에 남는다: 같은 보고가 다시 오면 storeResult가 같은 참조(created: false)를
+// 장부가 보관 뒤에 거절하거나 모르면 ack가 없고 본문은 보관소에 남는다: 같은 보고가 다시 오면 storeScanned가 같은 참조(created: false)를
 // 내고 장부가 다시 가른다. 이 처리기는 지우지 않는다. 본문은 그 저장 참조를 가리키는 커밋된 보고가 장부에 하나도 없을 때만 고아다:
 // 거절된 보고가 가리키는 자리도 앞서 받은 다른 보고가 이미 참조하고 있을 수 있다(같은 실행의 자리는 하나다).
 function handleResult(action: string, header: Record<string, unknown>, read: Reader, body: Record<string, unknown>, input: ForwardInput, ports: ReceiptPorts): ReceiptOutcome {
@@ -561,9 +562,9 @@ function handleResult(action: string, header: Record<string, unknown>, read: Rea
   }
   if (typeof gate === "string") return { outcome: "result_refused", ...base, reason: gate };
 
-  let stored: ReturnType<typeof storeResult>;
+  let stored: ReturnType<typeof storeScanned>;
   try {
-    stored = storeResult(results.backend, { runId, owner: gate.owner, digest, body: bytes, now: input.now });
+    stored = storeScanned(results.backend, { runId, owner: gate.owner, digest, body: bytes, now: input.now });
   } catch {
     return { outcome: "result_unknown", ...base, at: "store" };
   }

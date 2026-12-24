@@ -3129,7 +3129,8 @@ export class Ledger {
     });
   }
 
-  // 원문을 더 쓸 수 없는 입력의 요청 ID 전부. 저장한 질문의 정리(결과 보관소의 sweepBriefs)가 이 입력들의 질문을 머리의 기한 전에도 지운다.
+  // 원문을 더 쓸 수 없는 입력의 요청 ID 전부. 결과 보관소의 정리가 이 입력들의 질문(sweepBriefs)을 머리의 기한 전에도,
+  // 작업자 결과(sweepResults)를 장부에 적힌 것까지 지운다.
   // 부탁 줄의 원본 참조가 아니라 입력을 낸다: 저장한 뒤 장부에 적히지 못한 질문은 부탁 줄이 없어 참조로는 찾을 수 없다.
   endedInputs(input: { now: number }): Read<string[]> {
     const now = time(exact(input, ["now"], "endedInputs").now, "now");
