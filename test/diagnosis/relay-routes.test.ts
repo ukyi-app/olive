@@ -193,10 +193,23 @@ const logs = (rows: readonly object[], reason: string | null = null) => ({
   untrusted: { notice: "자료", items: rows.map((fields) => ({ fields })) },
 });
 
-test("0건: 끝이 stats인 질의의 한 줄이 모두 0일 때만 센 결과가 없는 것으로 본다", () => {
+test("0건: by와 if가 없는 count() 하나로 끝난 질의의 값이 0일 때만 센 결과가 없는 것으로 본다", () => {
   const empty = (query: string, rows: readonly object[]) => given(material(logs(rows), null, undefined, undefined, { query })).empty === true;
   expect(empty("x | stats count()", [{ "count(*)": "0" }])).toBe(true);
-  expect(empty('x | fields a | stats count() as n, count_uniq(pod) as "p"', [{ n: "0", p: "0" }])).toBe(true);
+  for (const query of ["x | fields a | stats count() as n", "x | stats count() n", 'x |stats count( ) as "n"', "x | filter a:\"b|c\" | stats count() n"]) expect([query, empty(query, [{ n: "0" }])]).toEqual([query, true]);
+  expect(empty("x | stats count() n", [{ n: "3" }])).toBe(false);
+  // 맞는 줄이 있어도 값이 0일 수 있는 질의다.
+  for (const [query, row] of [
+    ["error | stats count_empty(trace_id) n", { n: "0" }],
+    ["error | stats count_uniq(nofield) n", { n: "0" }],
+    ["app:web | stats count() if (level:error) n", { n: "0" }],
+    ["app:web | stats by (exit_code) count() if (level:error) n", { exit_code: "0", n: "0" }],
+    ['x | fields exit_code | filter exit_code:!"| stats"', { exit_code: "0" }],
+    ['x | fields exit_code | filter exit_code:!"| stats count()"', { exit_code: "0" }],
+    ["x | fields exit_code | filter exit_code:!'| stats count() n'", { exit_code: "0" }],
+    ["x | stats count(trace_id) n", { n: "0" }],
+    ["x | stats count() n, count_uniq(pod) p", { n: "0", p: "0" }],
+  ] as const) expect([query, empty(query, [row])]).toEqual([query, false]);
   expect(empty("x | stats count() as n, count_uniq(pod) as p", [{ n: "3", p: "0" }])).toBe(false);
   expect(empty("x | stats by (pod) count() n", [{ pod: "web-0", n: "0" }])).toBe(false);
   expect(empty("x | stats by (code) count() n", [{ code: "0", n: "0" }, { code: "1", n: "4" }])).toBe(false);

@@ -307,10 +307,12 @@ const instant = (value: unknown): value is string => typeof value === "string" &
 
 const fieldsOf = (row: unknown): Json => (isObject(row) && isObject(row.fields) ? row.fields : {});
 
-// | stats count()는 맞는 줄이 없어도 값이 0인 한 줄로 온다. 값이 0인 로그 줄과 가르려고 질의의 끝이 stats인지 본다.
+// | stats count()는 맞는 줄이 없어도 값이 0인 한 줄로 온다. 다른 함수와 if가 붙은 count()는 맞는 줄이 있어도 0이고, by가 있으면 묶음의 값이 0일 수 있다.
+// 따옴표 속의 | stats count()는 여기 걸리지 않는다: 닫는 따옴표가 뒤에 남는데, 끝까지 받는 글은 이름 하나뿐이다.
+const ENDS_IN_COUNT = /\|\s*stats\s+count\(\s*\)\s*(?:(?:as\s+)?(?:[^\s"'`|(),]+|"[^"\\]*"))?\s*$/;
 function countsNothing(query: string, rows: readonly unknown[]): boolean {
   const values = Object.values(fieldsOf(rows[0]));
-  return /\|\s*stats\b[^|]*$/.test(query) && rows.length === 1 && values.length > 0 && values.every((value) => value === "0");
+  return ENDS_IN_COUNT.test(query) && rows.length === 1 && values.length > 0 && values.every((value) => value === "0");
 }
 
 // VictoriaLogs v1.53.0은 파이프가 없거나 fields가 _time을 남기면 시각의 내림차순으로 자른다(app/vlselect/logsql/logsql.go의 CanReturnLastNResults).
