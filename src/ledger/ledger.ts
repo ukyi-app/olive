@@ -1302,6 +1302,12 @@ export interface InputEntry {
   cancelled: boolean;
 }
 
+// 입력 원문의 수명. ended는 취소·잊음·만료 가운데 하나다.
+export interface InputSource {
+  expiresAt: number;
+  ended: boolean;
+}
+
 // 작업 부탁(start_worker) 줄에 적는 단계: 배정 전의 둘. 처리기의 단계 이름(src/supervisor/scheduler/tools.ts의 PHASES) 안에 있다.
 // not_started는 배정 전에 취소돼 시작하지 않은 부탁이다. 이은 부탁의 줄은 waiting_assignment로 남고(CHECK), 읽기는 그 단계를
 // 이은 실행 줄의 지금 상태에서 낸다(TOOL_REQUEST_RUN_PHASES).
@@ -3074,6 +3080,33 @@ export class Ledger {
         };
       }),
     );
+  }
+
+  // 입력의 원문을 더 쓸 수 없는가: 취소, 잊음, 만료 시각 정각부터. 새 부탁의 거절과 저장한 질문의 읽기·정리가 이 식 하나를 쓴다.
+  // 잊음을 만료와 따로 보는 것은, 잊기가 만료를 당긴 시각보다 다시 뜬 뒤의 시계가 이르면 만료만으로는 다시 열리기 때문이다.
+  #sourceEnded(): string {
+    return `(cancelled_at IS NOT NULL OR source_expires_at <= ?${this.#sourceDigestColumn ? " OR source_forgotten <> 0" : ""})`;
+  }
+
+  // 입력 하나의 원문 수명. 접수하지 않은 입력이면 null이다. 그 원문에서 만든 사본의 기한은 expiresAt을 그대로 쓴다.
+  inputSource(query: { requestId: string; now: number }): Read<InputSource | null> {
+    const v = exact(query, ["requestId", "now"], "inputSource");
+    const requestId = str(v.requestId, UUID, "requestId");
+    const now = time(v.now, "now");
+    return this.#read(() => {
+      const row = this.#db.query(`SELECT source_expires_at, ${this.#sourceEnded()} AS ended FROM inputs WHERE request_id = ?`).get(now, requestId) as {
+        source_expires_at: number;
+        ended: number;
+      } | null;
+      return row === null ? null : { expiresAt: safe(row.source_expires_at, "inputs.source_expires_at"), ended: row.ended !== 0 };
+    });
+  }
+
+  // 원문을 더 쓸 수 없는 입력의 요청 ID 전부. 저장한 질문의 정리(결과 보관소의 sweepBriefs)가 이 입력들의 질문을 머리의 기한 전에도 지운다.
+  // 부탁 줄의 원본 참조가 아니라 입력을 낸다: 저장한 뒤 장부에 적히지 못한 질문은 부탁 줄이 없어 참조로는 찾을 수 없다.
+  endedInputs(input: { now: number }): Read<string[]> {
+    const now = time(exact(input, ["now"], "endedInputs").now, "now");
+    return this.#read(() => (this.#db.query(`SELECT request_id FROM inputs WHERE ${this.#sourceEnded()} ORDER BY seq`).all(now) as { request_id: string }[]).map((row) => row.request_id));
   }
 
   // 부탁의 원본 참조 가운데 now에 아직 읽어야 하는 것. 저장한 질문의 정리(결과 보관소의 sweepBriefs)가 이 목록에 없는 것만 지운다.
