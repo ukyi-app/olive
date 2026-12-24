@@ -101,7 +101,9 @@ describe("환경 값", () => {
   test("시험 작업(고정 T1 부탁)과 함께 켜지 않는다: 같은 역할의 실행 계획이 둘이 된다", () => {
     expect(parse({ ...PLAN, OLIVE_TEST_JOBS: "on" })).toEqual({ ok: false, name: "OLIVE_TEST_JOBS", problem: "invalid" });
     expect(parse({ ...PLAN, OLIVE_TEST_JOBS: "off" }).ok).toBe(true);
-    // 진단의 고정 배정 대상이 대상 표에 없으면 부탁을 받고도 배정할 실행기가 없다.
+  });
+
+  test("진단의 고정 배정 대상이 대상 표에 진단 역할과 함께 있어야 한다: 없으면 부탁을 받고도 배정할 실행기가 없다", () => {
     for (const targets of [[{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] }], [{ target: "diagnosis", namespace: "olive-diagnosis", roles: [] }]])
       expect(parse({ ...PLAN, OLIVE_TARGETS: JSON.stringify(targets) })).toEqual({ ok: false, name: "OLIVE_TARGETS", problem: "invalid" });
   });

@@ -196,6 +196,7 @@ test("진단이 도는 동안 관리자가 그 말을 취소: 쥐고 있던 work
   expect(await s.sup.front.statusOf({ job_id: crypto.randomUUID(), input_job_id: input.jobId }, "input_cancel")).toEqual({ state: "confirmed", result: { outcome: "cancelled" } });
   await until(() => answers(s.w, "worker_result").length > 0, "끝난 기다림");
   expect(Date.now() - from).toBeLessThan(10_000);
+  expect(answers(s.w, "worker_result")).toEqual([{ outcome: "refused", tool: "worker_result", reason: "result_expired", field: null }]);
   await until(() => s.worker!.cleaner.children.size === 0, "끝난 진단 프로세스");
   await nextQuestionEnds(s.sup);
 }, 60_000);
