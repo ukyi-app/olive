@@ -9,7 +9,7 @@
 ## 배포
 
 - homelab `apps/`에 등록하지 않는다. 감독은 모델 자격을 모두 쥐므로 main을 자동으로 따라가지 않는다(D-18).
-- main에 병합하면 homelab 공용 빌드(`app-build`)가 olive 이미지를 `ghcr.io/ukyi-app/olive`(공개 패키지)에, 본체 이미지(아래 "본체 이미지")를 `ghcr.io/ukyi-app/olive-body`에 올린다(`.github/workflows/build.yaml`의 `build`·`body` job). 배포 PR은 만들지 않는다: `build` job은 homelab main에 `apps/olive/image.yaml`이 없어 미등록 앱 요약만 남기고, `body` job은 배포 PR 단계를 끈다(`deploy-pr: false`).
+- main에 병합하면 homelab 공용 빌드(`app-build`)가 olive 이미지를 `ghcr.io/ukyi-app/olive`(공개 패키지)에, 본체 이미지(아래 "본체 이미지")를 `ghcr.io/ukyi-app/olive-body`에, 진단 역할 이미지(아래 "진단 역할 이미지")를 `ghcr.io/ukyi-app/olive-diagnosis`에 올린다(`.github/workflows/build.yaml`의 `build`·`body`·`diagnosis` job). 배포 PR은 만들지 않는다: `build` job은 homelab main에 `apps/olive/image.yaml`이 없어 미등록 앱 요약만 남기고, `body`·`diagnosis` job은 배포 PR 단계를 끈다(`deploy-pr: false`).
 - 배포는 homelab `platform/`의 값에 이미지 digest를 적는 사람 PR로만 한다.
 - main은 PR과 code owner 리뷰로만 바뀐다. `.github/CODEOWNERS`는 `* @ukkiee` 한 줄만 둔다.
 
@@ -100,15 +100,30 @@ podman build -f images/body/Containerfile .
   - `env`: `DISABLE_AUTOUPDATER=1` 하나(D-48. 판은 세션 파드 차트 값에 고정하고 자체 업데이터는 끈다).
   - 끄는 것: `autoMemoryEnabled`(spec §9.2), `promptSuggestionEnabled`·`awaySummaryEnabled`·`idleCompaction`·`autoContinueAtUsageLimit`(B-09). 같은 기능을 켜는 환경변수(`CLAUDE_CODE_ENABLE_AWAY_SUMMARY` 등)는 설정을 이기므로, 본체 PID 1이 Claude에 넘기는 환경 허용 목록에 넣지 않아야 한다(§5.1).
 
+## 진단 역할 이미지
+
+진단 실행기의 역할 컨테이너가 쓰는 이미지다. `images/diagnosis/Containerfile` 하나로 만들고 빌드 문맥은 저장소 뿌리다. 프로그램의 설명은 `src/diagnosis/diagnosis.md`에 있다.
+
+```bash
+podman build -f images/diagnosis/Containerfile .
+```
+
+- **기반:** Dockerfile과 같은 `oven/bun` 둘(slim은 컴파일, distroless는 glibc 바탕). bun을 지운 파일만 `scratch`로 옮긴다. 기반 이미지의 `ENV`는 지울 수 없는데, 대리는 `BUN_*`가 있는 컨테이너에서 뜨기를 거절한다.
+- **들이는 것:** `/opt/olive/olive-diagnosis`, `/opt/olive/olive-diagnosis-mcp`(root 소유 0555), `/etc/claude-code/managed-settings.json`(`config/diagnosis/`의 파일 그대로).
+- **들이지 않는 것:** Claude Code 배포본, 셸, bun, kubectl, jq. `/opt/claude`는 빈 폴더이고 차트가 대조한 배포본을 읽기 전용으로 붙인다. 본체와 달리 **glibc용(`linux-x64`) 배포본**이다.
+- **사용자와 쓰기:** 비root uid·gid **10002**. 이 uid가 쓸 수 있는 곳은 이미지에 없다. 파드가 `/tmp`에 emptyDir을 붙인다. 루트 파일시스템은 읽기 전용 전제다.
+- **빌드가 확인하는 것:** `image-check`가 없어야 할 실행 파일, 소유와 모드, 쓰기 가능한 곳 0개를 본다. `run-check`가 최종 이미지와 같은 파일 위에서 uid 10002로 두 프로그램을 띄워 판과 종료 코드를 본다. 최종 단계가 두 단계에서 파일을 옮기므로 검사가 실패하면 이미지가 나오지 않는다.
+
 ## 버전 고정
 
 | 무엇 | 고정하는 자리 |
 |---|---|
 | Bun | `.bun-version`, Dockerfile의 두 FROM(태그와 digest), `package.json`의 `@types/bun` |
 | npm 패키지 | `package.json`의 정확한 버전, `bun.lock` |
-| 공용 빌드 | `.github/workflows/build.yaml`의 두 job(`build`·`body`)이 같은 `app-build-vX.Y.Z` 태그 ref(SHA로 바꾸지 않는다, 파일 주석) |
+| 공용 빌드 | `.github/workflows/build.yaml`의 모든 job이 같은 `app-build-vX.Y.Z` 태그 ref(SHA로 바꾸지 않는다, 파일 주석) |
 | 본체 이미지의 Alpine | `images/body/Containerfile`의 `runtime-files` FROM(태그와 digest) |
 | 본체 이미지의 컴파일 Bun | `images/body/Containerfile`의 `body-build` FROM(`.bun-version` 판의 alpine 태그와 digest. Renovate의 bun 묶음이 함께 올린다) |
+| 진단 역할 이미지의 Bun | `images/diagnosis/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest. `test/images/diagnosis-image.test.ts`가 견준다) |
 | 본체의 Claude Code | homelab 세션 파드 차트 값(이 저장소에 사본 없음. 판을 바꾸면 측정을 다시 한다, 위 "Claude Code 배포본") |
 
 Renovate가 PR을 연다(자동 병합 없음). Bun 묶음(두 FROM, `.bun-version`, `@types/bun`)은 한 PR로 온다. 손으로 올릴 때는 네 자리를 함께 바꾸고 `bun install`로 `bun.lock`을 맞춘다. digest는 레지스트리에서 태그의 이미지 인덱스 digest를 읽는다. 어긋나면 `test/pins.test.ts`와 빌드의 버전 확인이 실패한다.
@@ -123,7 +138,7 @@ bun run check   # 타입 검사
 bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단계와 같은 명령)
 ```
 
-`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 아홉 진입점(`body-init`·`executor`·`ledger-copy`·`ledger-init`·`observation-relay`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 비밀 검사의 꼴과 경계(`secret-scan/`), 관측 중계의 허용 경로·우회 거절·가림·상한·실패 코드·기록(가짜 API 서버와 실제 진입점 프로세스 포함, `observation/`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출·깨짐 감시와 수신점 검사·앞 세대 폴더 지우기·종료 코드 표(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·본체 init·연결기의 musl 컴파일과 자리(연결기는 관리 설정의 `command`와 대조)·배포본 없음과 빈 붙일 자리(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`), 실제 감독 조립과 세션 실행기 조립·본체 init·MCP 연결기 프로세스를 가짜 hc·가짜 모델·가짜 현관과 함께 돌린 세션 한 바퀴(`e2e/`).
+`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 열 진입점(`body-init`·`diagnosis`·`executor`·`ledger-copy`·`ledger-init`·`observation-relay`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 비밀 검사의 꼴과 경계(`secret-scan/`), 관측 중계의 허용 경로·우회 거절·가림·상한·실패 코드·기록(가짜 API 서버와 실제 진입점 프로세스 포함, `observation/`), 진단 역할 프로그램의 메모·상한·도구 목록·자격이 새지 않음(가짜 모델과 실제 연결기 프로세스, 실제 관측 중계, 가짜 API 서버, `diagnosis/`), 진단 역할 이미지의 단계와 관리 설정(`images/diagnosis-image`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출·깨짐 감시와 수신점 검사·앞 세대 폴더 지우기·종료 코드 표(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·본체 init·연결기의 musl 컴파일과 자리(연결기는 관리 설정의 `command`와 대조)·배포본 없음과 빈 붙일 자리(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`), 실제 감독 조립과 세션 실행기 조립·본체 init·MCP 연결기 프로세스를 가짜 hc·가짜 모델·가짜 현관과 함께 돌린 세션 한 바퀴(`e2e/`).
 
 **`bun test`가 아니라 `bun run test`다.** `bun test`는 시험이 0개인 파일(빈 파일, 블록 주석으로 감싼 파일)을 결과에서 빼고 0으로 끝난다. `bun run test`는 `test/run.ts`를 돌린다. 이것이 `bun test --reporter=junit`의 결과 파일을 읽어 다음이면 실패한다.
 
@@ -184,6 +199,8 @@ src/main/
 ├── session-executor.ts # 세션 실행기(세션 파드 제어 컨테이너) 진입점: 환경 → 조립(src/session/runtime.ts)
 ├── body-init.ts    # 본체 init(세션 파드 본체 컨테이너 PID 1) 진입점: 고정 인자 넷 + 출구 프록시 환경 하나 → src/body/init.ts
 ├── body-mcp.ts     # 본체의 MCP 연결기(stdio) 진입점: 표준 입출력 → src/body/mcp.ts(환경을 읽지 않는다)
+├── diagnosis.ts    # 진단 역할 프로그램 진입점: 표준 입력의 질문 → src/diagnosis/run.ts → 표준 출력의 결과
+├── diagnosis-mcp.ts # 진단의 조회 도구 연결기(stdio) 진입점: 고정 인자 둘(환경을 읽지 않는다)
 ├── role-agent.ts   # 역할 컨테이너의 대리 진입점: 환경 → prepare → 제어 소켓에 붙음
 ├── agent-install.ts # init 컨테이너의 대리 설치(이미지의 대리 → 공유 볼륨)와 새 세대 표식(환경을 읽지 않는다)
 ├── no-role.ts      # 이미지 기본 명령: 역할을 고르지 않으면 실패
@@ -209,9 +226,12 @@ src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tm
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
 src/ledger-copy/    # 장부 사본 작업: 감독과의 바이트 꼴(wire.ts, 양쪽의 원천), 받기·대조(fetch.ts), R2 객체 이름·보관 판정(objects.ts), R2 포트(store.ts), 올리기·되읽기·지우기(upload.ts), 한 바퀴와 종료 코드(job.ts)
 src/observation/    # 관측 중계(환경을 읽지 않는다): 허용 리소스 표(resources.ts), 요청 대조(request.ts), 로그·지표의 요청 대조(signals-request.ts)와 시간 범위 확인(logsql.ts·metricsql.ts), 로그·지표의 답(signals-answer.ts), 나가는 요청(upstream.ts), 가림(redact.ts)과 메시지에 되풀이된 값 찾기(echoes.ts), 서버와 답(relay.ts), 설명은 src/observation/observation.md
+src/diagnosis/      # 진단 역할 프로그램과 조회 도구의 연결기(환경을 읽지 않는다). 설명은 src/diagnosis/diagnosis.md
 src/secret-scan/    # 비밀 검사(scan.ts): 글에서 자격·이메일·tailnet 이름·Tailscale 주소를 가리거나 막는다. 밖으로 나가는 글을 다루는 곳이 함께 쓴다
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
 images/body/        # 세션 파드 본체 이미지의 Containerfile(Claude Code 배포본은 세션 파드 차트가 붙인다)
+images/diagnosis/   # 진단 역할 이미지의 Containerfile(Claude Code 배포본은 차트가 붙인다)
+config/diagnosis/   # 진단 역할 이미지의 /etc/claude-code에 들어가는 관리 설정
 config/claude/      # 본체 이미지의 /etc/claude-code에 들어가는 관리 설정 둘
 contracts/fixtures/v2/frontdoor/  # v2 표본(accept/, reject/)
 contracts/fixtures/v2/content/    # v2 내용 바이트 벡터(B-F05·B-F04, 비서명)

@@ -1,0 +1,55 @@
+{
+  "allowManagedPermissionRulesOnly": true,
+  "allowManagedHooksOnly": true,
+  "permissions": {
+    "allow": [
+      "mcp__observation__kube_get",
+      "mcp__observation__logs_query",
+      "mcp__observation__logs_hits",
+      "mcp__observation__metrics_query",
+      "mcp__observation__metrics_query_range"
+    ],
+    "deny": [
+      "Bash",
+      "PowerShell",
+      "Monitor",
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit",
+      "Write",
+      "MultiEdit",
+      "NotebookEdit",
+      "WebFetch",
+      "WebSearch",
+      "Agent",
+      "Task",
+      "Workflow",
+      "Skill",
+      "Artifact",
+      "RemoteTrigger",
+      "CronCreate",
+      "PushNotification",
+      "SendMessage",
+      "SendUserFile",
+      "SendFeedback",
+      "ShareOnboardingGuide"
+    ],
+    "denyInsteadOfPrompting": true,
+    "disableBypassPermissionsMode": "disable",
+    "disableAutoMode": "disable"
+  },
+  "allowedMcpServers": [
+    {
+      "serverName": "observation"
+    }
+  ],
+  "env": {
+    "DISABLE_AUTOUPDATER": "1"
+  },
+  "autoMemoryEnabled": false,
+  "promptSuggestionEnabled": false,
+  "awaySummaryEnabled": false,
+  "idleCompaction": false,
+  "autoContinueAtUsageLimit": false
+}
