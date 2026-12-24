@@ -221,6 +221,8 @@ test("진단이 도는 동안 정지: 쥐고 있던 worker_result가 바로 끝�
   await until(() => answers(s.w, "worker_result").length > 0, "끝난 기다림", 10_000);
   // 정지 중인 감독은 임대를 갱신하지 않는다. 실행기가 남은 임대(최대 RUN_LEASE_MAX_MS)가 끝날 때 스스로 끝낸다.
   await until(() => s.worker!.cleaner.children.size === 0, "끝난 진단 프로세스", limits.RUN_LEASE_MAX_MS + 10_000);
+  // 풀기는 종료 영수증이 장부에 닿은 뒤에만 준비된다. 프로세스가 끝난 때는 그보다 앞이다.
+  await until(() => runs(s.sup).every((run) => run.state === "failed_stopped"), "장부에 적힌 종료");
   const prepared = (await s.sup.front.statusOf({ ...generation, job_id: crypto.randomUUID() }, "release_prepare")) as { result: { execution_generation: number } };
   expect(await s.sup.front.statusOf({ ...generation, job_id: crypto.randomUUID(), execution_generation: prepared.result.execution_generation }, "release_commit")).toMatchObject({ state: "confirmed" });
   await s.sup.done;
