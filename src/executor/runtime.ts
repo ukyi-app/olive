@@ -2,7 +2,7 @@
 // 실제 파일·시계·타이머·소켓을 ExecutorDeps로 넘긴다. 시험은 같은 자리에 가짜를 넣는다.
 //
 // 기동 순서(감독 소켓 start 전의 단계가 실패하면 감독에 붙기 전에 EXECUTOR_EXIT의 정한 코드로 끝난다):
-//   재료(프로필·서명 키·감독 공개 키·TLS 파일) → 저장소 열기(연 직후 저장소 ID 줄 storageIdLine) → WorkerExecutor(기동 대조) → [회복 요청이 있으면 회복 대조]
+//   재료(프로필·서명 키·감독 공개 키·TLS 파일) → 저장소 열기(연 직후 저장소 ID 줄 storageIdLine) → WorkerExecutor(기동 대조) → [지울 결과 본문이 있으면 지우기] → [회복 요청이 있으면 회복 대조]
 //   → 대리 소켓 듣기 → 대리 hello 기다림 → recover → ExecutorLink 하나 → TLS 클라이언트 → 감독 소켓 하나 start → link.tick·worker.tick 주기
 //
 // 회복(D-104): 감독 소켓 start 뒤(첫 TLS 연결 성공 전 포함) 원격이 잠기면(실행 중 끊김, 두 번째 연결, 계약 밖의 말) 저장소에 회복 요청(그때 읽은 세대 표식, 끝을 맺지 못한
@@ -26,6 +26,7 @@
 //   앞 연결에서 시작한 지시 처리가 끝나기 전에는 다시 붙지 않는다(reconnect-gate.ts): 그 결과가 거절이면 끝내야 할 worker다.
 //   그 기다림은 settleWaitMs에 묶는다. 넘으면 다시 붙지 않고 fatal로 끝낸다.
 // - 기동의 기다림(재료 읽기·저장소 열기·recover)도 하나마다 settleWaitMs에 묶는다. 넘으면 그 단계의 코드로 끝난다(사유 timed_out).
+//   결과 본문 지우기도 같은 상한에 묶되, 넘으면 끝내지 않고 기동을 잇는다.
 // - 감독에 다시 붙을 때마다(no_material 뒤 포함) TLS 파일 셋을 다시 읽어 바뀌었으면 새 클라이언트로 붙는다(tls-reload.ts의 reloadingClient).
 //   새 재료가 서로 맞지 않거나 읽지 못하면 옛 클라이언트를 통째로 쓰고 경보 줄을 남긴다(D-210·D-211). 미리 다시 붙기(D-209)는 소켓이 하고,
 //   실행 유무는 여기서 준다(아래 renewBusy).
@@ -516,6 +517,12 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
     });
   } catch (error) {
     return fail("worker", EXECUTOR_EXIT.startup_audit, error);
+  }
+  // 대리와 감독을 기다리기 전에 지운다: 대리가 붙지 못해 되풀이해 뜨는 실행기도 상한이 지난 본문을 남기지 않는다.
+  // 지우지 못한 것은 기동을 막지 않는다(worker.tick이 다시 한다).
+  if (store.eraseDue()) {
+    await bounded(() => worker.eraseBodies(), timing.settleWaitMs, deps).catch((error: unknown) => deps.log(`결과 본문: 기동 때 지우기를 마치지 못했다(${reasonOf(error)})`));
+    if (stop?.aborted) return stopped("worker");
   }
 
   // 기동 전부터 끝을 맺지 못한 실행은 공간이 사라졌다는 따로 된 확인이 있어야 닫는다. 그 확인은 아래 회복 대조(D-104의 새 세대 표식) 하나다.

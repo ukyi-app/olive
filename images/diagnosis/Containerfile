@@ -1,0 +1,61 @@
+# 진단 역할 컨테이너의 이미지. glibc 위에 역할 프로그램, 조회 도구의 연결기, Claude Code의 관리 설정만 둔다.
+# 빌드 문맥은 저장소 뿌리다: podman build -f images/diagnosis/Containerfile .
+# - amd64 단일 빌드. 실행기의 대리(olive-agent)와 Claude Code의 linux-x64 배포본이 glibc 로더를 쓴다.
+# - Claude Code 배포본은 이 이미지에 없다. /opt/claude는 root 소유 0755의 빈 폴더(붙일 자리)이고, 차트의 init이 판·크기·sha256으로 대조한
+#   배포본을 읽기 전용으로 붙인다. 셸, 패키지 관리자, bun, kubectl, jq도 없다.
+# - 비root uid·gid 10002. 이 uid가 쓸 수 있는 곳은 이미지에 없다. 파드가 /tmp에 emptyDir을 붙인다. 루트 파일시스템은 읽기 전용 전제다.
+# - 환경 변수를 하나도 두지 않는다. 대리는 BUN_*·LD_*·NODE_CHANNEL_FD가 있는 컨테이너에서 뜨기를 거절한다. 기반 이미지의 ENV는 지울 수 없어
+#   파일만 scratch로 옮긴다.
+# - 기본 명령은 인자 없는 역할 프로그램이라 130(설정)으로 끝난다. 파드는 대리를 띄우고, 대리가 역할 프로필대로 이 프로그램을 띄운다.
+# 두 FROM은 Dockerfile의 것과 같은 판과 digest다. Renovate가 함께 올린다.
+
+# 셸이 있는 단계에서 판을 대조하고 두 진입점을 컴파일한다. autoload를 끄는 까닭: 컴파일 파일은 기본으로 실행 폴더의 .env와
+# bunfig.toml(preload 포함)을 읽는데, 두 프로그램은 역할 uid가 쓰는 폴더에서 뜬다.
+FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS diagnosis-build
+WORKDIR /app
+COPY .bun-version ./
+COPY src ./src
+RUN expected="$(cat .bun-version)" && test -n "$expected" \
+  && version="$(bun --version)" && test "$version" = "$expected" \
+  && bun build --compile --target=bun-linux-x64 --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+    src/main/diagnosis.ts --outfile /out/olive-diagnosis \
+  && bun build --compile --target=bun-linux-x64 --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+    src/main/diagnosis-mcp.ts --outfile /out/olive-diagnosis-mcp
+
+# glibc와 CA 묶음만 있는 바탕. bun은 image-check가 지운다.
+FROM oven/bun:1.4.5-distroless@sha256:3a210956422ad81cf7532e1fc1f2eb9275d6ef4c2337a9d25d530f798e80726a AS base-files
+
+# 최종 이미지의 파일을 /rootfs에 짜고 그대로 검사한다. 최종 단계가 이 단계와 run-check에서 복사하므로 검사가 실패하면 이미지가 나오지 않는다.
+# 검사는 RUN마다 && 사슬 하나다. ;로 끊기면 앞 검사의 실패가 묻힌다.
+FROM diagnosis-build AS image-check
+COPY --from=base-files / /rootfs/
+RUN rm /rootfs/usr/local/bin/bun /rootfs/usr/local/bin/bunx
+COPY --from=diagnosis-build --chmod=0555 /out/olive-diagnosis /rootfs/opt/olive/olive-diagnosis
+COPY --from=diagnosis-build --chmod=0555 /out/olive-diagnosis-mcp /rootfs/opt/olive/olive-diagnosis-mcp
+COPY --chmod=0444 config/diagnosis/managed-settings.json /rootfs/etc/claude-code/managed-settings.json
+RUN mkdir -m 0755 /rootfs/opt/claude \
+  && mkdir -p /rootfs/var/tmp \
+  && chmod 0755 /rootfs/tmp /rootfs/var/tmp /rootfs/var/lock /rootfs/opt /rootfs/opt/olive /rootfs/etc/claude-code \
+  && chown 0:0 /rootfs/tmp /rootfs/var/tmp /rootfs/var/lock /rootfs/opt /rootfs/opt/olive /rootfs/etc/claude-code
+# 이름으로 찾는 검사는 대입으로 받아 비교한다: find가 실패해도 빈 글이 찍혀 test -z가 통과하는 일을 막는다.
+RUN claude="$(ls -A /rootfs/opt/claude)" && test -z "$claude" \
+  && tools="$(find /rootfs \( -name bun -o -name bunx -o -name claude -o -name hc -o -name kubectl -o -name jq -o -name sh -o -name bash -o -name dash -o -name busybox -o -name curl -o -name wget -o -name git -o -name apt -o -name dpkg \) ! -path /rootfs/opt/claude ! -type d -print)" && test -z "$tools" \
+  && olive="$(stat -c '%u:%g:%a:%n' /rootfs/opt/olive/*)" \
+  && test "$olive" = "$(printf '0:0:555:/rootfs/opt/olive/%s\n' olive-diagnosis olive-diagnosis-mcp)" \
+  && test "$(stat -c '%u:%g:%a' /rootfs/etc/claude-code/managed-settings.json)" = "0:0:444" \
+  && writable="$(find /rootfs \( -type f -o -type d \) \( -perm -0002 -o -user 10002 -o -group 10002 \) -print)" && test -z "$writable" \
+  && test -s /rootfs/etc/ssl/certs/ca-certificates.crt
+
+# 최종 이미지와 같은 파일 위에서, 그 로더와 라이브러리로 uid 10002가 두 프로그램을 띄운다. 이 바탕에는 셸이 없어 컴파일 단계의 것을 붙여 쓴다.
+# BUN_BE_BUN=1이면 진입점 대신 내장 bun이 판을 찍는다. chroot로는 볼 수 없다: /dev와 /proc이 없으면 Bun이 뜨지 못한다.
+FROM scratch AS run-check
+COPY --from=image-check /rootfs/ /
+USER 10002:10002
+RUN --mount=type=bind,from=diagnosis-build,source=/,target=/mnt ["/mnt/usr/bin/dash", "-c", "read -r expected < /mnt/app/.bun-version && test -n \"$expected\" && program=\"$(BUN_BE_BUN=1 /opt/olive/olive-diagnosis --version)\" && test \"$program\" = \"$expected\" && connector=\"$(BUN_BE_BUN=1 /opt/olive/olive-diagnosis-mcp --version)\" && test \"$connector\" = \"$expected\" && { /opt/olive/olive-diagnosis; test \"$?\" -eq 130; } && { /opt/olive/olive-diagnosis-mcp; test \"$?\" -eq 2; }"]
+
+FROM scratch
+COPY --from=image-check /rootfs/ /
+# 같은 파일을 한 번 더 옮긴다. 이 줄이 없으면 빌드가 최종 단계와 이어지지 않은 run-check를 건너뛴다.
+COPY --from=run-check /etc/claude-code/managed-settings.json /etc/claude-code/managed-settings.json
+USER 10002:10002
+CMD ["/opt/olive/olive-diagnosis"]

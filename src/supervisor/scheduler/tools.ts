@@ -482,6 +482,8 @@ function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPor
     if (written.ok !== true) return new Unknown();
     // 읽기와 쓰기 사이에 같은 키가 생겼을 수 있다. 쓰기가 돌려준 줄도 같은 대조를 거친다.
     record = acceptExisting(written.record, ctx, key, content);
+    // 충돌이면 이 부탁은 적히지 않았다. 같은 질문을 다른 역할로 부탁한 앞 줄은 이 파일을 가리키므로 그때는 지우지 않는다.
+    if (record instanceof Refuse && (written.record as WorkRecord).content.sourceRef !== content.sourceRef) discard();
   }
   if (stopped(record)) return record;
   const waits = attached !== "matched" && record.phase === "waiting_assignment" ? { workers: attached as Exclude<AttachedWorkers, "matched"> } : {};

@@ -5,10 +5,10 @@ test("repo: CODEOWNERS는 `* @ukkiee` 한 줄이다(줄을 더하면 homelab 자
   expect(await readText(".github/CODEOWNERS")).toBe("* @ukkiee\n");
 });
 
-// olive 이미지와 본체 이미지가 공용 빌드를 한 번씩 부른다. 태그가 갈리면 두 이미지가 다른 빌드 규칙으로 나온다.
-test("repo: build.yaml의 두 job은 공용 빌드를 SHA가 아닌 같은 app-build 태그 ref로 부른다", async () => {
+// olive, 본체, 진단 역할 이미지가 공용 빌드를 한 번씩 부른다. 태그가 갈리면 이미지들이 다른 빌드 규칙으로 나온다.
+test("repo: build.yaml의 세 job은 공용 빌드를 SHA가 아닌 같은 app-build 태그 ref로 부른다", async () => {
   const uses = [...(await readText(".github/workflows/build.yaml")).matchAll(/^\s*uses:\s*(\S+)/gm)].map((m) => m[1]);
-  expect(uses).toHaveLength(2);
+  expect(uses).toHaveLength(3);
   for (const ref of uses) {
     expect(ref).toMatch(/^ukyi-app\/homelab\/\.github\/workflows\/app-build\.yaml@app-build-v\d+\.\d+\.\d+$/);
   }

@@ -1,0 +1,99 @@
+// 연결기의 문: 토큰을 세지 못한 부름은 묻지 않고, 상한은 나란히 온 부름에도 지켜진다.
+import { expect, test } from "bun:test";
+import { createConnector, type Fetched } from "../../src/diagnosis/connector.ts";
+import { LIMITS } from "../../src/diagnosis/limits.ts";
+import type { QueryRecord, SharedState } from "../../src/diagnosis/shared.ts";
+
+const body = (items: number, note = 900) => JSON.stringify({ ok: true, complete: true, truncated: null, continue: null, object: { kind: "PodList", items: Array.from({ length: items }, (_, at) => ({ name: `web-${at}`, note: "x".repeat(note) })) } });
+
+function setup(over: Partial<SharedState> = {}, answer: () => string = () => body(1), status = 200) {
+  let clock = 0;
+  const state: SharedState = { message: 1, calls: Array.from({ length: 100 }, (_, at) => `t${at}`), used: 1_000, context: 1_000, closed: null, closesAt: 225_000, limits: LIMITS, ...over };
+  const records: QueryRecord[] = [];
+  const asked: string[] = [];
+  const lines: any[] = [];
+  const connector = createConnector({
+    ask: async (target): Promise<Fetched> => {
+      asked.push(target);
+      await Promise.resolve();
+      const text = answer();
+      return { ok: true, status, text, bytes: Buffer.byteLength(text) };
+    },
+    state: () => state,
+    record: (entry) => records.push(entry),
+    write: (line) => lines.push(JSON.parse(line)),
+    sleep: async (ms) => void (clock += ms),
+    now: () => clock,
+    countWaitMs: 5_000,
+  });
+  const call = (id: number, callId: unknown = `t${id}`, name = "kube_get", args: object = { path: "/api/v1/pods" }) =>
+    connector.handle(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args, _meta: { "claudecode/toolUseId": callId } } }));
+  return { connector, call, records, asked, lines, text: (id: number) => lines.find((line) => line.id === id).result.content[0].text as string };
+}
+
+test("프로그램이 세지 못한 부름과 ID가 없는 부름은 중계에 묻지 않는다", async () => {
+  const s = setup();
+  await s.call(1, "모르는 부름");
+  await s.connector.handle(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "kube_get", arguments: { path: "/api/v1/pods" } } }));
+  expect([s.asked, s.records.map(({ outcome, code }) => [outcome, code])]).toEqual([[], [["refused", "usage_unknown"], ["refused", "usage_unknown"]]]);
+});
+
+test("한꺼번에 온 부름도 60번까지만 묻는다", async () => {
+  const s = setup();
+  await Promise.all(Array.from({ length: 70 }, (_, at) => s.call(at)));
+  expect([s.asked.length, s.records.filter(({ outcome, code }) => outcome === "refused" && code === "queries").length]).toEqual([60, 10]);
+});
+
+test("잘못된 부름만 되풀이해도 60번에서 닫힌다", async () => {
+  const s = setup();
+  for (let at = 0; at < 62; at += 1) await s.call(at, `t${at}`, "kube_get", { path: "/secrets" });
+  expect([s.asked.length, s.records.map(({ outcome, code }) => `${outcome} ${code}`)]).toEqual([0, [...Array(60).fill("failed bad_arguments"), ...Array(2).fill("refused queries")]]);
+  expect(s.text(60)).toStartWith("조회를 닫았다(조회 횟수의 상한)");
+});
+
+test("없다는 답은 실패가 아니라 본 것으로 기록하고 모델에게도 그렇게 알린다", async () => {
+  const s = setup({}, () => '{"ok":false,"error":{"code":"not_found"}}', 404);
+  await s.call(1);
+  expect([s.records[0]!.outcome, s.lines[0].result.isError, s.text(1).includes("보지 못한")]).toEqual(["absent", false, false]);
+  expect(s.text(1)).toStartWith("그 이름의 대상이 없음(not_found).");
+});
+
+// 로그 답의 꼴은 중계의 signals-answer.ts에서 옮겼다.
+test("0건인 답과 중계가 비운 줄이 있는 답을 기록에 남긴다", async () => {
+  const logs = (items: object[]) => JSON.stringify({ ok: true, source: { kind: "logs", view: "query" }, window: null, complete: true, truncated: null, masked: { fields: 0, findings: {} }, untrusted: { notice: "자료", items } });
+  const recorded = async (text: string, name = "logs_query") => {
+    const s = setup({}, () => text);
+    await s.call(1, "t1", name, name === "kube_get" ? { path: "/api/v1/pods" } : { query: "error" });
+    return [s.records[0]!.outcome, s.records[0]!.empty === true, s.text(1).includes("답의 일부다.")];
+  };
+  expect(await recorded(logs([{ fields: { _msg: "boom" } }]))).toEqual(["ok", false, false]);
+  expect(await recorded(logs([]))).toEqual(["ok", true, false]);
+  expect(await recorded(logs([{ fields: { _msg: "boom" } }, { fields: {}, blocked: true }]))).toEqual(["partial", false, true]);
+  // 센 결과가 0인 시계열은 맞는 줄이 없다는 뜻이다.
+  expect(await recorded(logs([{ fields: {}, total: 0, timestamps: [], values: [] }]), "logs_hits")).toEqual(["ok", true, false]);
+  expect(await recorded(body(0), "kube_get")).toEqual(["ok", true, false]);
+  expect(await recorded(JSON.stringify({ ...JSON.parse(body(0)), complete: false }), "kube_get")).toEqual(["partial", false, true]);
+});
+
+test("토큰: 답을 두 번 더 읽고 메모를 쓸 몫이 남는 크기까지만 준다", async () => {
+  // 남은 몫 (200,000 - 3,000 - 137,000) / 2 - 20,000 = 10,000토큰 = 20,000바이트.
+  const s = setup({ used: 137_000, context: 20_000 }, () => body(400, 100));
+  await s.call(1);
+  const bytes = Buffer.byteLength(s.text(1));
+  expect([bytes > 15_000, bytes <= 20_000, s.records[0]!.outcome]).toEqual([true, true, "partial"]);
+  // 같은 응답이 나란히 부른 다음 조회에는 앞 답의 몫이 이미 빠져 있다.
+  await s.call(2);
+  expect([s.asked.length, s.records[1]!.code]).toEqual([1, "tokens"]);
+});
+
+test("프로그램이 닫았으면 까닭을 알리고 묻지 않는다. 도구 오류로는 내지 않는다", async () => {
+  const s = setup({ closed: "time" });
+  await s.call(1);
+  expect([s.asked.length, s.lines[0].result.isError, s.text(1).startsWith("조회를 닫았다(시간의 상한)")]).toEqual([0, false, true]);
+});
+
+test("MCP: 모르는 도구와 메서드, 읽을 수 없는 줄은 규격의 오류로 답하고 알림에는 답하지 않는다", async () => {
+  const s = setup();
+  for (const line of ["{", '{"jsonrpc":"2.0","method":"notifications/initialized"}', '{"jsonrpc":"2.0","id":1,"method":"server/discover"}', '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"Bash","arguments":{}}}']) await s.connector.handle(line);
+  expect(s.lines.map(({ id, error }) => [id, error.code])).toEqual([[null, -32700], [1, -32601], [2, -32602]]);
+});

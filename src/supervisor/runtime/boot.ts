@@ -77,6 +77,7 @@ import { createQueryBook, createResultWaitQueries } from "./query-book.ts";
 import { createSharedClock, type PeekableClock } from "./shared-clock.ts";
 import { createSigning, SigningKeyError, type SupervisorSigning } from "./signer.ts";
 import { createWireSink, type WireSink } from "./sink.ts";
+import { createStoreSweeps } from "./store-sweeps.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
 import { briefReader, createToolPorts } from "./tools-adapter.ts";
 import { createWorkerWiring, type WorkerWiring } from "./worker-tool-wiring.ts";
@@ -652,6 +653,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     closeLedger();
     return fail("ledger", SUPERVISOR_EXIT.ledger, `result_dir:${backend.reason}`);
   }
+  // 정리를 부르는 곳은 주기(loop)다. 여기서 만드는 까닭은 장부에 아직 아무것도 적지 않은 때의 마지막 시각을 읽어야 하기 때문이다.
+  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, clock: shared, monoNow: deps.monoNow, log });
   // 서버는 아래에서 시작한다. 복원 포트 둘(이웃, 점유)은 2단계에서만 서버를 읽고, 2단계는 서버가 선 뒤의 주기에서만 부른다.
   let server: ConnectionServer | null = null;
   const table = () => {
@@ -1700,6 +1703,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       if (requery.length > 0) log("requery", { count: requery.length });
       if (stopping) return;
       admitTestInput();
+      // 보관소의 정리. 접수가 닫혀 있어도 돈다: 정지 중에도 만료와 잊기는 집행한다. 5단계 전에는 돌지 않는다: 2단계 앞의 기다림에서는
+      // 장부를 읽지 않아야 하고, 그 전에 온 잊기·취소는 어차피 다음 주기에 읽는다.
+      if (stage >= 5 && !stopping) sweeps.tick();
       await sleep(timing.beatEveryMs);
     }
   };

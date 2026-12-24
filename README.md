@@ -9,7 +9,7 @@
 ## 배포
 
 - homelab `apps/`에 등록하지 않는다. 감독은 모델 자격을 모두 쥐므로 main을 자동으로 따라가지 않는다(D-18).
-- main에 병합하면 homelab 공용 빌드(`app-build`)가 olive 이미지를 `ghcr.io/ukyi-app/olive`(공개 패키지)에, 본체 이미지(아래 "본체 이미지")를 `ghcr.io/ukyi-app/olive-body`에 올린다(`.github/workflows/build.yaml`의 `build`·`body` job). 배포 PR은 만들지 않는다: `build` job은 homelab main에 `apps/olive/image.yaml`이 없어 미등록 앱 요약만 남기고, `body` job은 배포 PR 단계를 끈다(`deploy-pr: false`).
+- main에 병합하면 homelab 공용 빌드(`app-build`)가 olive 이미지를 `ghcr.io/ukyi-app/olive`(공개 패키지)에, 본체 이미지(아래 "본체 이미지")를 `ghcr.io/ukyi-app/olive-body`에, 진단 역할 이미지(아래 "진단 역할 이미지")를 `ghcr.io/ukyi-app/olive-diagnosis`에 올린다(`.github/workflows/build.yaml`의 `build`·`body`·`diagnosis` job). 배포 PR은 만들지 않는다: `build` job은 homelab main에 `apps/olive/image.yaml`이 없어 미등록 앱 요약만 남기고, `body`·`diagnosis` job은 배포 PR 단계를 끈다(`deploy-pr: false`).
 - 배포는 homelab `platform/`의 값에 이미지 digest를 적는 사람 PR로만 한다.
 - main은 PR과 code owner 리뷰로만 바뀐다. `.github/CODEOWNERS`는 `* @ukkiee` 한 줄만 둔다.
 
@@ -19,7 +19,7 @@
   - 감독: `["bun", "src/main/supervisor.ts"]`
   - 장부 초기화(감독을 처음 켜기 전 한 번): `["bun", "src/main/ledger-init.ts"]`. 빈 장부 볼륨에 감독 장부를 만든다(아래 "장부 초기화").
   - 결과 폴더 준비(감독 파드의 init 컨테이너): `["bun", "src/main/result-dir-init.ts"]`. 결과 보관 폴더를 감독 uid 소유·0700으로 만들거나 확인한다(아래 "결과 보관 폴더 준비").
-  - 관측 중계(전용 네임스페이스의 파드): `["bun", "src/main/observation-relay.ts"]`. 클러스터를 읽는 토큰을 쥐고 가린 JSON만 내준다(`src/observation/observation.md`).
+  - 관측 중계(전용 네임스페이스의 파드): `["bun", "src/main/observation-relay.ts"]`. 클러스터를 읽는 토큰을 쥐고 가린 JSON만 내준다. vmauth 주소를 주면 로그와 지표도 내준다(`src/observation/observation.md`).
   - 작업자 실행기(제어 컨테이너): `["bun", "src/main/executor.ts"]`
   - 대리 설치(작업자 실행기 파드의 init 컨테이너): `["bun", "src/main/agent-install.ts"]`. 이미지의 `/opt/olive/olive-agent`를 공유 볼륨의 `/opt/olive-agent/olive-agent`에 놓는다(아래 "대리 설치").
   - 역할 컨테이너의 대리(PID 1): `/opt/olive-agent/olive-agent`(`src/main/role-agent.ts`를 컴파일한 파일). 역할 컨테이너는 다른 이미지(glibc 계열)이고 대리를 init이 놓는다(D-103·D-107).
@@ -93,12 +93,26 @@ podman build -f images/body/Containerfile .
 - `managed-settings.json`:
   - 관리 규칙·훅만 쓴다: `allowManagedPermissionRulesOnly`·`allowManagedHooksOnly` true(§5.1). 관리 훅은 셋이고 모두 연결기의 숨은 도구를 부른다(`mcp_tool`, 제한 10초. 아래 "MCP 연결기"의 턴 표시).
   - `permissions.allow`: 감독에 처리기가 있는 olive 도구의 정확한 이름(`mcp__olive__request_reply`와 작업자 도구 넷). 시험이 `REQUEST_REPLY`·`TOOL_NAMES`에서 만든 목록과 견준다. `denyInsteadOfPrompting` true라 목록 밖 호출은 묻지 않고 거절된다.
-  - `permissions.deny`: 내장 실행·파일·웹·하위 에이전트 도구(§5.2). 본체 PID 1은 Claude를 `--tools ""`로 띄워 기본 도구를 따로 끈다(§5.2).
+  - `permissions.deny`: 내장 실행·파일·웹·하위 에이전트 도구(§5.2). 본체 PID 1은 Claude를 `--tools ""`로 띄워 기본 도구를 따로 끈다(§5.2). 함정: `Read` 거절은 도구를 끈 뒤에도 필요하다. 빼면 입력 글의 `@경로`가 파일 내용으로 바뀌어 모델에 간다(2.1.348·2.1.358 실측).
   - `permissions.disableBypassPermissionsMode`: 문자열 `"disable"`.
   - `permissions.disableAutoMode`: 문자열 `"disable"`. 끄지 않으면 터미널의 기본 모드가 auto라서, 목록 밖 호출이 거절되지 않고 분류 모델로 가고 턴 뒤에 선택 화면("Teach auto mode about your environment?")이 뜰 수 있다. 그때도 hc 상태는 `done`이라 다음 입력의 글과 Enter가 그 화면의 선택이 된다.
   - `allowedMcpServers`: `olive` 하나.
   - `env`: `DISABLE_AUTOUPDATER=1` 하나(D-48. 판은 세션 파드 차트 값에 고정하고 자체 업데이터는 끈다).
   - 끄는 것: `autoMemoryEnabled`(spec §9.2), `promptSuggestionEnabled`·`awaySummaryEnabled`·`idleCompaction`·`autoContinueAtUsageLimit`(B-09). 같은 기능을 켜는 환경변수(`CLAUDE_CODE_ENABLE_AWAY_SUMMARY` 등)는 설정을 이기므로, 본체 PID 1이 Claude에 넘기는 환경 허용 목록에 넣지 않아야 한다(§5.1).
+
+## 진단 역할 이미지
+
+진단 실행기의 역할 컨테이너가 쓰는 이미지다. `images/diagnosis/Containerfile` 하나로 만들고 빌드 문맥은 저장소 뿌리다. 프로그램의 설명은 `src/diagnosis/diagnosis.md`에 있다.
+
+```bash
+podman build -f images/diagnosis/Containerfile .
+```
+
+- **기반:** Dockerfile과 같은 `oven/bun` 둘(slim은 컴파일, distroless는 glibc 바탕). bun을 지운 파일만 `scratch`로 옮긴다. 기반 이미지의 `ENV`는 지울 수 없는데, 대리는 `BUN_*`가 있는 컨테이너에서 뜨기를 거절한다.
+- **들이는 것:** `/opt/olive/olive-diagnosis`, `/opt/olive/olive-diagnosis-mcp`(root 소유 0555), `/etc/claude-code/managed-settings.json`(`config/diagnosis/`의 파일 그대로).
+- **들이지 않는 것:** Claude Code 배포본, 셸, bun, kubectl, jq. `/opt/claude`는 빈 폴더이고 차트가 대조한 배포본을 읽기 전용으로 붙인다. 본체와 달리 **glibc용(`linux-x64`) 배포본**이다.
+- **사용자와 쓰기:** 비root uid·gid **10002**. 이 uid가 쓸 수 있는 곳은 이미지에 없다. 파드가 `/tmp`에 emptyDir을 붙인다. 루트 파일시스템은 읽기 전용 전제다.
+- **빌드가 확인하는 것:** `image-check`가 없어야 할 실행 파일, 소유와 모드, 쓰기 가능한 곳 0개를 본다. `run-check`가 최종 이미지와 같은 파일 위에서 uid 10002로 두 프로그램을 띄워 판과 종료 코드를 본다. 최종 단계가 두 단계에서 파일을 옮기므로 검사가 실패하면 이미지가 나오지 않는다.
 
 ## 버전 고정
 
@@ -106,9 +120,10 @@ podman build -f images/body/Containerfile .
 |---|---|
 | Bun | `.bun-version`, Dockerfile의 두 FROM(태그와 digest), `package.json`의 `@types/bun` |
 | npm 패키지 | `package.json`의 정확한 버전, `bun.lock` |
-| 공용 빌드 | `.github/workflows/build.yaml`의 두 job(`build`·`body`)이 같은 `app-build-vX.Y.Z` 태그 ref(SHA로 바꾸지 않는다, 파일 주석) |
+| 공용 빌드 | `.github/workflows/build.yaml`의 모든 job이 같은 `app-build-vX.Y.Z` 태그 ref(SHA로 바꾸지 않는다, 파일 주석) |
 | 본체 이미지의 Alpine | `images/body/Containerfile`의 `runtime-files` FROM(태그와 digest) |
 | 본체 이미지의 컴파일 Bun | `images/body/Containerfile`의 `body-build` FROM(`.bun-version` 판의 alpine 태그와 digest. Renovate의 bun 묶음이 함께 올린다) |
+| 진단 역할 이미지의 Bun | `images/diagnosis/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest. `test/images/diagnosis-image.test.ts`가 견준다) |
 | 본체의 Claude Code | homelab 세션 파드 차트 값(이 저장소에 사본 없음. 판을 바꾸면 측정을 다시 한다, 위 "Claude Code 배포본") |
 
 Renovate가 PR을 연다(자동 병합 없음). Bun 묶음(두 FROM, `.bun-version`, `@types/bun`)은 한 PR로 온다. 손으로 올릴 때는 네 자리를 함께 바꾸고 `bun install`로 `bun.lock`을 맞춘다. digest는 레지스트리에서 태그의 이미지 인덱스 digest를 읽는다. 어긋나면 `test/pins.test.ts`와 빌드의 버전 확인이 실패한다.
@@ -123,7 +138,7 @@ bun run check   # 타입 검사
 bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단계와 같은 명령)
 ```
 
-`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 아홉 진입점(`body-init`·`executor`·`ledger-copy`·`ledger-init`·`observation-relay`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 비밀 검사의 꼴과 경계(`secret-scan/`), 관측 중계의 허용 경로·우회 거절·가림·상한·실패 코드·기록(가짜 API 서버와 실제 진입점 프로세스 포함, `observation/`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출·깨짐 감시와 수신점 검사·앞 세대 폴더 지우기·종료 코드 표(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·본체 init·연결기의 musl 컴파일과 자리(연결기는 관리 설정의 `command`와 대조)·배포본 없음과 빈 붙일 자리(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`), 실제 감독 조립과 세션 실행기 조립·본체 init·MCP 연결기 프로세스를 가짜 hc·가짜 모델·가짜 현관과 함께 돌린 세션 한 바퀴(`e2e/`).
+`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 열 진입점(`body-init`·`diagnosis`·`executor`·`ledger-copy`·`ledger-init`·`observation-relay`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 비밀 검사의 꼴과 경계(`secret-scan/`), 관측 중계의 허용 경로·우회 거절·가림·상한·실패 코드·기록(가짜 API 서버와 실제 진입점 프로세스 포함, `observation/`), 진단 역할 프로그램의 메모·상한·도구 목록·자격이 새지 않음(가짜 모델과 실제 연결기 프로세스, 실제 관측 중계, 가짜 API 서버, `diagnosis/`), 진단 역할 이미지의 단계와 관리 설정(`images/diagnosis-image`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출·깨짐 감시와 수신점 검사·앞 세대 폴더 지우기·종료 코드 표(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·본체 init·연결기의 musl 컴파일과 자리(연결기는 관리 설정의 `command`와 대조)·배포본 없음과 빈 붙일 자리(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`), 실제 감독 조립과 세션 실행기 조립·본체 init·MCP 연결기 프로세스를 가짜 hc·가짜 모델·가짜 현관과 함께 돌린 세션 한 바퀴(`e2e/`).
 
 **`bun test`가 아니라 `bun run test`다.** `bun test`는 시험이 0개인 파일(빈 파일, 블록 주석으로 감싼 파일)을 결과에서 빼고 0으로 끝난다. `bun run test`는 `test/run.ts`를 돌린다. 이것이 `bun test --reporter=junit`의 결과 파일을 읽어 다음이면 실패한다.
 
@@ -184,6 +199,8 @@ src/main/
 ├── session-executor.ts # 세션 실행기(세션 파드 제어 컨테이너) 진입점: 환경 → 조립(src/session/runtime.ts)
 ├── body-init.ts    # 본체 init(세션 파드 본체 컨테이너 PID 1) 진입점: 고정 인자 넷 + 출구 프록시 환경 하나 → src/body/init.ts
 ├── body-mcp.ts     # 본체의 MCP 연결기(stdio) 진입점: 표준 입출력 → src/body/mcp.ts(환경을 읽지 않는다)
+├── diagnosis.ts    # 진단 역할 프로그램 진입점: 표준 입력의 질문 → src/diagnosis/run.ts → 표준 출력의 결과
+├── diagnosis-mcp.ts # 진단의 조회 도구 연결기(stdio) 진입점: 고정 인자 둘(환경을 읽지 않는다)
 ├── role-agent.ts   # 역할 컨테이너의 대리 진입점: 환경 → prepare → 제어 소켓에 붙음
 ├── agent-install.ts # init 컨테이너의 대리 설치(이미지의 대리 → 공유 볼륨)와 새 세대 표식(환경을 읽지 않는다)
 ├── no-role.ts      # 이미지 기본 명령: 역할을 고르지 않으면 실패
@@ -208,10 +225,13 @@ src/body/           # 본체 init과 MCP 연결기(환경을 읽지 않는다. �
 src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tmp/olive-admin.sock, 0600)의 읽기 전용 상태 조회와 시험 작업 넣기(시험 값에서만), 설명은 아래 "감독 관리 통로"
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
 src/ledger-copy/    # 장부 사본 작업: 감독과의 바이트 꼴(wire.ts, 양쪽의 원천), 받기·대조(fetch.ts), R2 객체 이름·보관 판정(objects.ts), R2 포트(store.ts), 올리기·되읽기·지우기(upload.ts), 한 바퀴와 종료 코드(job.ts)
-src/observation/    # 관측 중계(환경을 읽지 않는다): 허용 리소스 표(resources.ts), 요청 대조(request.ts), API 서버(upstream.ts), 가림(redact.ts)과 메시지에 되풀이된 값 찾기(echoes.ts), 서버와 답(relay.ts), 설명은 src/observation/observation.md
+src/observation/    # 관측 중계(환경을 읽지 않는다): 허용 리소스 표(resources.ts), 요청 대조(request.ts), 로그·지표의 요청 대조(signals-request.ts)와 시간 범위 확인(logsql.ts·metricsql.ts), 로그·지표의 답(signals-answer.ts), 나가는 요청(upstream.ts), 가림(redact.ts)과 메시지에 되풀이된 값 찾기(echoes.ts), 서버와 답(relay.ts), 설명은 src/observation/observation.md
+src/diagnosis/      # 진단 역할 프로그램과 조회 도구의 연결기(환경을 읽지 않는다). 설명은 src/diagnosis/diagnosis.md
 src/secret-scan/    # 비밀 검사(scan.ts): 글에서 자격·이메일·tailnet 이름·Tailscale 주소를 가리거나 막는다. 밖으로 나가는 글을 다루는 곳이 함께 쓴다
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
 images/body/        # 세션 파드 본체 이미지의 Containerfile(Claude Code 배포본은 세션 파드 차트가 붙인다)
+images/diagnosis/   # 진단 역할 이미지의 Containerfile(Claude Code 배포본은 차트가 붙인다)
+config/diagnosis/   # 진단 역할 이미지의 /etc/claude-code에 들어가는 관리 설정
 config/claude/      # 본체 이미지의 /etc/claude-code에 들어가는 관리 설정 둘
 contracts/fixtures/v2/frontdoor/  # v2 표본(accept/, reject/)
 contracts/fixtures/v2/content/    # v2 내용 바이트 벡터(B-F05·B-F04, 비서명)
@@ -270,6 +290,11 @@ v1을 바꾸지 않고 실행기가 정한 동작이다. 감독 작업은 이것
 - **임대 만료는 `exit: "failed"`다:** 감독은 `failed`만으로 취소·정리·소멸을 추정하지 않는다. 소멸은 `receipt_stopped`(남은 0)로만 안다. 제때 끝난 프로그램은 stdout을 읽는 사이 임대 시각이 지나도 끝난 시각으로 판정한다.
 - **영수증은 요청마다:** 같은 `request_id`·같은 본문의 재전송에는 쓰는 중이어도 같은 영수증(재시작 뒤에도 같은 ID)을, 다른 `request_id`의 후속 취소·확정에는 그 요청의 영수증을 낸다. 새 요청의 영수증은 지금 세대·지금 연결이고 접수가 열려 있을 때만 낸다(멈추는 효과는 그와 무관하게 난다). 같은 `request_id`에 본문이 다르면 답하지 않고 마지막 영수증도 다시 보내지 않는다. 아는 실행의 `task_start`는 처음 접수한 지시와 본문이 같을 때만 답한다. 끝나지 않은 정리 의도의 요청은 바뀌지 않는다: 다른 요청이 지우기를 이어도 정리 영수증은 처음 요청의 예약 ID로 남고, 그 요청은 정리가 확정된 뒤 자기 영수증을 따로 받는다. 이미 끝난 효과(종료, 지우기)는 반복하지 않는다.
 - **성공 확정은 결과 digest를 대조한다:** `result_finalize(outcome=succeeded)`의 `result_digest`가 실행기가 보낸 `report_result`의 결과와 다르면 정리 전·중·후 어느 때든 지우지도 답하지도 않는다. 새 요청의 영수증은 지금 세대·지금 연결에서만 낸다.
+- **결과 본문은 받음 확인 뒤에 지운다:** 실행기는 `report_result`의 `ack`를 받으면 저장소의 그 보고에서 결과 본문을 지우고 결과 digest만 남긴다(`erased.result_digest`). 그래서 감독은 결과를 보관하고 장부에 커밋한 뒤에만 `ack`를 낸다(`src/supervisor/dispatch/receipts.ts`). `ack`가 끝내 오지 않아도 보고를 만든 때부터 168시간(`REPORT_BODY_MAX_MS`)이 되면 지운다. 떠 있는 동안에는 주기마다, 다시 뜰 때는 대리와 감독을 기다리기 전에 본다. 지우지 못했거나 지우다 꺼졌으면 다음 주기나 다음 기동이 잇고, 쓰다 만 임시 파일도 함께 지운다. 지우지 못한 것은 접수를 닫지 않는다. 영수증, 순번, 받음 확인, 실행 기록은 지우지 않는다.
+  - **지운 뒤 다시 온 지시:** 같은 시작 지시에는 같은 영수증만 다시 내고 결과 보고는 내지 않는다(빈 결과를 만들지 않는다. 어느 결과였는지는 실행기의 기록 줄에 digest로 남는다). 성공 확정은 남긴 digest와 대조해 같을 때만 받는다. v1에는 "본문은 지워짐"을 실을 칸이 없어, `ack` 없이 상한이 지나 지운 결과는 감독에 `checking`으로 남고 관리자가 `abandon-result`로 푼다(아래 "감독 관리 통로").
+  - **시계:** 떠 있는 동안은 벽시계와 단조 시계 가운데 먼저 상한에 닿는 쪽으로 지운다. 다시 뜬 뒤의 나이는 그 실행의 종료 영수증(`stopped_at`)과 벽시계로 재고, 그 시각이 지금보다 뒤면(꺼져 있는 사이 벽시계가 뒤로 갔다) 나이를 0으로 보고 본문을 남긴다. 그 시각을 읽지 못하면 곧바로 지운다. 꺼져 있는 사이 벽시계가 뒤로 가면, 다시 뜬 때가 만든 때보다 이르든 늦든 뒤로 간 만큼 상한을 넘겨 남을 수 있다.
+  - **닿지 않는 곳:** 실행기가 떠 있지 않거나, 재료를 읽지 못해 저장소를 열기 전에 기동이 끝나거나(82), 저장소를 열지 못하면(83, 84) 지우지 못한다. 82는 재료를 고쳐 다시 뜨면 그 기동이 상한이 지난 본문을 지운다. 83, 84의 저장소는 손으로 비운다.
+  - **감독 장부를 되살릴 때:** 감독 장부를 옛 사본에서 되살리면 그 사본 뒤에 받은 결과는 실행기에서도 되찾을 수 없다(`ack` 뒤에 본문을 지웠다).
 - **상태는 사건 뒤에 말한다:** `status_report`·`hello`의 상태와 `last_receipt_id`는 파일에 적힌 것이다. `ready_result`는 종료 영수증과 결과가, `finalized`는 종료·정리 영수증이, `failed_stopped`·`not_started`·`cleanup_pending`은 종료 영수증이 본문까지 검증돼 있을 때만 그 상태로 답한다. 기동 대조가 저장된 사건의 본문 검사에 닿기 전에 실패하면(시계·이름 등 로컬 실패) `WorkerExecutor`를 만들지 않으므로 `recover`도 연결도 시작하지 않고, 그 로컬 오류를 이유로 손상 표식을 만들지 않는다(앞서 입증된 손상의 표식은 남는다). 실패가 사라진 뒤 다시 열면 대조가 처음부터 돈다. 지우는 중인 실행은 `cleanup_pending`으로 보이고 슬롯을 쥔다. `store.commit`을 지나는 전이는 쓰기 전에 그 상태의 전제와 정리 예약 영수증 ID의 소유를 대조하고, 어긋나면 쓰지 않고 그 실행을 보류한다(저장소의 다른 쓰기 입구와 새 사건의 소유는 위 "알려진 결함"). 재시작 대조는 마지막 영수증을 검증된 사건으로 다시 맞추며, 남은 수가 양수이거나 모름이어도 그렇다. 시작 영수증 없이 종료 영수증만 남은 실행은 띄우지 않았다는 증거가 없으므로 `failed_stopped`로 맺는다.
 - **실행기 저장소는 되살리지 않는다(D-170):** 위의 상태 답, 특히 `failed_stopped`(그 종료의 결과 보고가 없고 뒤에도 만들지 않는다, `src/contract/v1.md` "실행 상태 항목")는 끊기지 않은 한 실행기 저장소(`OLIVE_STORE_DIR`, 실행기마다의 PVC 아래)에 대한 말이다. 그래서 실행기 저장소를 사본·스냅샷에서 되살리지 않는다. 잃었거나 망가졌으면 비우고 새 저장소 ID로 시작하고(등록표를 그 ID로 갱신), 그 실행기가 쥔 감독 장부의 실행은 관리자 자리 풀기(저장소 비움 닫기, D-148·D-158)로 푼다. 그것이 생기기 전에는 감독 장부 전체를 새로 시작하는 길뿐이다: 감독을 멈추고, 옛 감독 장부를 장부 위치 밖으로 옮겨 보관하고(본체와 `-wal`·`-shm`·`-journal` 곁 파일을 함께. 곁 파일이 하나라도 남으면 초기화가 파일을 바꾸지 않고 거절한다, `src/ledger/ledger.md` "create가 받는 것은 둘뿐이다"), 빈 장부 위치에서 장부 초기화(아래 "장부 초기화(D-110)")로 새 장부를 만든 뒤 감독을 다시 시작한다. 장부 초기화는 빈 위치에만 장부를 만든다: 옛 장부가 그대로 있으면 90으로 아무것도 바꾸지 않고 그 실행은 계속 자리를 쥔다. 새 장부는 옛 장부의 실행·이력을 이어받지 않는다(그 실행기의 실행만이 아니라 모든 실행이 새 장부에 없다). 까닭: 같은 저장소 ID로 옛 사본이 되살아나면 감독은 알아챌 수 없다. 종료 영수증은 적혔고 결과 보고는 아직 없던 시점의 사본이면 실행기는 그 실행을 같은 종료 영수증 ID로 `failed_stopped`라고 답하고, 감독은 그 답으로 결과 없음을 판정해(`src/supervisor/dispatch/result-check.md` "결과 없음 판정") 이미 받았지만 장부에 반영하지 못한 결과를 버리고 실패로 확정할 수 있다(장부는 막지 못한다). 이 경우는 지원 밖이고 코드가 막지 않는다. 실행기 저장소에는 백업이 없다: 감독 장부의 R2 사본(D-56)과 다른 것이다. **실행 기록에 `pod_uid`를 적는 판(D-171)부터 실행기 이미지를 그 전의 판으로 되돌리려면 실행기 저장소를 비운다**(옛 판은 그 기록을 `store_corrupt`로 거절한다. 아래 "뒤 조각이 지켜야 할 것"의 저장소 꼴). 비운 뒤의 절차는 위 잃은 저장소와 같다.
 - **저장 장애는 로컬에서 가른다:** nonce·영수증·실행 기록을 적지 못하면 그 봉투는 `replayed`로 거절되거나 영수증을 보내지 않고, 실행기는 실패한 그 연산이 실제로 회복될 때까지 새 접수를 닫는다. 실행 기록 쓰기의 장애는 그 경로에 같은 내용을 다시 써 본 뒤에 풀린다. 장애가 남은 동안에는 이미 적은 영수증·보고도 보내지 않고 회복한 뒤 저장된 같은 본문을 보낸다(상태 조회의 응답은 파일에 적힌 상태만 말하므로 계속 답한다). 프로세스 정리와 재맞춤은 저장을 기다리지 않는다. 첫 종료든 재정리든 프로세스 정리가 끝나 남은 수가 양수나 모름으로 메모리에 반영되면, 그 결과의 기록이 멈춰도 그 뒤에 처리되는 검증된 취소는 종료를 다시 시도한다(정리의 백엔드가 아직 끝나지 않았으면 거기에 합류하고, 다른 실행이 도는 동안에는 옛 실행의 이름으로 정리하지 않는다). wire에 새 거절 사유는 없다(감독에는 응답 없음으로 보인다).
@@ -418,6 +443,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **파드 UID(O13-b, D-155):** 차트가 제어 컨테이너 env에 `OLIVE_POD_UID`를 `valueFrom.fieldRef.fieldPath: metadata.uid`로 넘긴다. 이 env를 읽는 올리브 digest는 env 없이 뜨면 **81**이라, env가 그 digest와 같은 차트 PR이나 그보다 먼저 들어가야 한다. 역할 컨테이너에는 넘기지 않는다.
 - **실행기 저장소 꼴은 한 방향이다(O13-b):** 정리 의도에 `pod_uid`를 적는 판부터 실행 기록의 의도는 칸이 넷일 수 있다. 그 전의 판은 칸이 셋이 아닌 의도를 `store_corrupt`(**83**)로 거절하므로, 이 판에서 `pod_uid`가 있는 새 의도(칸 넷)가 하나라도 저장소에 남아 있으면 그 전의 판은 그 저장소를 열지 못한다. 되돌리려면 저장소(PVC 폴더)를 비운다(저장소 ID가 바뀌어 옛 지시는 `wrong_recipient`다). 이 판은 칸 셋인 옛 의도를 그대로 읽고, 이어 쓸 때도 칸을 더하지 않는다. 칸 셋인 옛 의도만 이어 쓴 저장소는 그 전의 판에서도 열린다.
 - **실행 기록의 `pod_uid`도 한 방향이다(D-171):** 이 판은 접수한 실행 기록에 `pod_uid`를 적어 기록의 칸이 11개(정리 의도가 있으면 12개)가 된다. 그 전의 판은 칸이 10·11개가 아닌 기록(정리 의도 없이 11개 포함)을 `store_corrupt`(**83**)로 거절하므로, 이 판에서 한 번이라도 실행을 접수한 저장소는 그 전의 판이 열지 못한다(정리 의도의 칸 넷과 달리 접수만으로 생긴다). 되돌리려면 저장소(PVC 폴더)를 비운다. 이 판은 칸이 없는 옛 기록을 그대로 읽고, 뒤 전이에서도 칸을 더하지 않는다.
+- **본문을 지운 결과 보고도 한 방향이다:** 이 판은 본문을 지운 보고에 `erased` 칸을 적어 기록의 칸이 9개가 된다. 그 전의 판은 칸이 8개가 아닌 사건을 `store_corrupt`(**83**)로 거절하므로, 이 판에서 결과 본문을 한 번이라도 지운 저장소는 그 전의 판이 열지 못한다(그 전의 판은 저장소를 바꾸지 않으므로 이 판으로 다시 올리면 그대로 열린다). 되돌리려면 저장소(PVC 폴더)를 비운다. 이 판은 그 전의 판이 적은 보고를 그대로 읽고, 받음 확인만 적히고 본문이 남은 것은 기동 때 지운다.
 - **회복의 차트(D-104, H-split 뒤의 homelab PR):** 이 저장소는 계약(코드 94, 표식 경로·꼴, 요청 파일)만 정한다. 차트가 없으면 94로 끝나도 제어만 다시 떠 94를 되풀이하고 그 실행은 닫히지 않는다(관리자 닫기, D-91).
   - 제어 컨테이너: 컨테이너 수준 `restartPolicy: Always`를 적고 `restartPolicyRules`에 `action: RestartAllContainers`, `exitCodes: {operator: In, values: [94]}` 하나를 둔다(규칙을 쓰면 컨테이너 수준 `restartPolicy`가 있어야 한다). 다른 코드(81~89 등)에는 걸지 않는다. 감독·init·역할 컨테이너에는 이 규칙을 두지 않는다: 94는 작업자 제어 컨테이너 안에서만 다른 코드와 겹치지 않는다(감독 진입점도 94를 쓸 수 있다).
   - 제어 전용 emptyDir(예: `olive-generation`): init에는 쓰기로, 제어에는 읽기 전용으로 둘 다 `/opt/olive-generation`에 붙인다. 역할 컨테이너에는 붙이지 않는다(역할 쪽이 표식을 바꾸면 거짓 0이 된다).
@@ -531,6 +557,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 2. **짝짓기:** 메타는 값 틀을 메타 봉투의 시한까지 기다린다. 넘으면 `refused(value_missing)`, `checkValue`에 지거나 UTF-8 글이 아니면 `refused(value_mismatch)`. 기다리는 메타가 없거나 연결이 다른 값 틀은 0으로 채워 버린다.
 3. **넣기 직전 다시 보기:** `expires_at`이 지났으면 `expired`, 철회를 받았으면 `withdrawn`, 그 실행이나 지금 세대에 정지가 있거나 깨짐을 보고했으면 `stopping`, 첫 idle 전이거나 메타를 받은 연결이 지금 연결이 아니면 `busy`.
 4. **넣기:** 차례는 넣기 직전 다시 보기 → 본체 상태 읽기(`insert.read`) → 다시 보기 → 저장소 `inputs`에 `input_job_id`·실행·만료·세대를 적음 → 다시 보기 → 보내기(`insert.send`)다. 상태 읽기의 상한은 **5초**(`INSERT_READ_WAIT_MS`), 보내기의 상한은 보내기 직전부터 **30초**(`INSERT_WAIT_MS`)라 읽기와 기록 저장에 쓴 시간이 보내기 상한을 깎지 않는다. 두 상한의 합(35초)은 감독의 영수증 기다림(`INPUT_RECEIPT_WAIT_MS`, 41초)보다 짧아 전달·저장이 빠르면 감독이 다시 보내기 전에 영수증이 닿는다. 늦어 다시 보낸 전달이 앞 전달의 읽기·보내기와 겹쳐도 넣기는 한 줄로 돈다. 앞 전달의 넣기 전 기록이 남아 있을 때만 뒤 전달은 보내지 않고 `inserted`다. 앞 전달이 읽기에서 거절됐거나(기록 전) 넣지 않은 것이 확실해 기록을 지웠으면 뒤 전달이 처음부터 다시 판단한다. 단계의 상한 타이머를 걸다 던지면 그 단계(읽기·보내기)를 부르지 않고 보내지 않은 거절(`refused(busy)`, 기록이 있으면 지움)이고, 단계가 끝난 뒤 타이머를 풀다 던져도 받은 결과를 그대로 쓴다. 상태 읽기를 기록보다 앞에 두어, 기록부터 `hc connect`를 띄우기까지에는 그 기록의 저장 한 번 말고 기다림이 없다. 그래서 읽는 사이 core 종료·`session_stop`으로 실행기가 끝나도 넣지 않은 입력의 기록이 남지 않고(다음 세대가 그 입력을 넣는다), 읽는 사이 부른 도구 호출은 아직 보내지 않은 입력이 아니라 직전에 넣은 입력의 `input_job_id`를 싣는다. 제어 쪽 구현은 started인 core에서 `hc get body --json`으로 본체 상태를 읽는다(`bodyReadiness`, 첫 idle과 같은 표). 받을 수 있으면 읽은 core와 보내기 조건을 담은 ticket을 돌려주고, `send`는 그 core가 지금도 started인 그 core이고 살아 있는지 동기로 본 뒤 곧바로 `hc connect`를 띄운다(아니면 보내지 않고 `refused(busy)`). `idle`이면 `hc connect`(argv 고정)를 띄워 표준 입력에 JSON-RPC 한 줄 `terminal.send`(`terminal: "body"`, `if: "idle"`)를 쓰고, `done`이면 같은 줄을 `if` 없이 쓴다. Claude Code는 턴을 마치면 `idle`이 아니라 `done`을 내고 다음 입력까지 그대로 두는데(Claude Code 2.1.339·hc 0.1.23 실측: 턴 0.7초 뒤 `done`, 30초 뒤에도 `done`, 그때 `if: "idle"` 넣기는 `status_mismatch`), hc 0.1.23의 `if`는 `idle`·`working`만 받기 때문이다. `working`이면 `not_idle`(hc의 `status_mismatch`도 `not_idle`이라, 이 이름에는 `idle`을 읽은 뒤 `done` 등으로 바뀐 경우도 든다), `blocked`이면 `blocked`, `error`이면 `error`, 보고 없음·모르는 낱말이면 `status_unknown`, 읽지 못하면 `status_unreadable`로 hc connect를 띄우지 않고 거절하며, 로그에 표에 있는 상태 낱말만 남긴다(`status.msg`는 모델이 쓴 글이라 남기지 않는다). 읽기와 넣기 사이(기록 저장 한 번)에 상태가 바뀌는 경합: `idle`을 읽었으면 `if: "idle"`로 hc가 칠 때 다시 보고, 막힘은 hc가 `force` 없는 send를 거절한다. `done`을 읽은 뒤 본체가 스스로 `working`이 되면 막지 못하고, 그때는 hc 답의 `result.status`를 로그(`넣을 때 본체 상태가 …였다`)에 남긴다. 넣기는 `SessionInputs`가 한 번에 하나만 부르므로 다른 넣기가 그 사이에 끼지 않는다. 상태 읽기 뒤의 다시 보기(만료·철회·정지·깨짐 보고·메타를 받은 연결)는 상태 판정보다 먼저다. 읽는 사이 `session_stop`을 접수하면 정지가 읽기를 끊고 `stopping`이다. core 종료는 진행 중인 읽기를 끊지 않아, 읽기가 끝날 때 깨짐 보고가 저장돼 있으면 `stopping`, 아직 저장 전이면 상태 판정(대개 `busy`)을 따른다. 실행기는 진행 중 입력의 영수증 저장을 기다리지 않고 끝나므로, 정지로 실행기가 먼저 끝나면 그 입력의 영수증이 없을 수 있다. 보장하는 것은 읽는 동안 넣기 전 기록을 적지 않는다는 점이다(감독의 새 전달이나 다음 세대가 그 입력을 넣는다). 이때와 상태 읽기의 거절은 아무것도 적지 않은 채 영수증만 낸다. 기록 뒤의 다시 보기에 걸리면 적은 기록을 영수증과 한 commit으로 지우고 그 이유(`expired`·`withdrawn`·`stopping`·`busy`)로 낸다. hc 0.1.23의 `hc send`는 글을 argv로만 받아 원문이 `/proc`의 cmdline에 남으므로 쓰지 않는다. 답이 `result`면 `inserted`. 상태 읽기의 거절은 `refused(busy)`이고, hc가 넣지 않았다고 답한 종류(`status_mismatch`·`blocked`·`not_found`·`finished`·`unavailable` 등)는 적은 기록을 영수증과 한 commit으로 지우고 `refused(busy)`다. 답 없음·읽지 못한 답·`cancelled`·모르는 종류, 그리고 `hc connect`를 띄운 뒤에 온 상한은 넣었는지 모르는 끝이라 **넣은 것으로 본다**(두 번 넣지 않는 쪽, 로그 `넣었는지 모른다`). 읽기나 보내기의 상한이 `hc connect`를 띄우기 전에 오면 아직 보내지 않았으므로 (기록이 있으면 지우고) `refused(busy)`다. 거절·넣음이 정해진 뒤 남기는 진단 로그(포트와 실행기)는 던져도 그 판정을 바꾸지 않는다: hc가 넣지 않았다고 답했으면 로그 실패와 상관없이 기록을 지우고 `refused(busy)`다.
+   - **넣는 줄의 꼴:** 본체의 입력란은 대화형 Claude Code라 줄 처음의 `!`는 셸, `/`는 명령, `exit`는 끝내기로 읽고 `@경로`는 파일 내용으로 바꾼다. 양방향 제어 글자(`Bidi_Control`)가 있으면 그 글자와 앞뒤 문맥에 따라 Enter가 글을 보내지 않을 수 있고, 그때는 다음 입력과 한 덩어리로 붙는다(2.1.348 실측). 그래서 `sendRequest`(`src/session/body-port.ts`) 한 자리에서 늘 JSON 한 줄로 넣고, `@`·양방향 제어 글자·DEL·C1·U+2028·U+2029는 `\u0040` 같은 JSON 이스케이프로 바꾼다. 넣는 줄은 풀면 원문과 같고, 그 글자가 없는 입력 자료는 바이트 그대로다. 이것은 감독이 입력 자료의 꼴을 먼저 검사하기(`isInputContent`, `src/contract/v2/sources.ts`) 때문이다: 세션 실행기는 같은 검사를 하지 않아, 중복 키나 큰 정수가 든 다른 JSON 객체를 받으면 값이 달라진다. JSON 객체가 아닌 글은 JSON 문자열로 싼다. 이스케이프하지 않는 글자는 입력란을 지나며 바뀔 수 있다(2.1.348 실측): 숨은 글자(U+200B, U+00AD, U+2060, U+FEFF, U+3164, 홀로 있는 U+200C·U+200D 등)는 지워지고, NFD 한글과 결합 글자는 NFC로 합쳐진다. 이모지를 잇는 U+200D, 잉글랜드 깃발의 태그 글자, 페르시아어의 U+200C는 남는다. 이때도 글은 모델에 가고 다음 입력과 붙지 않는다. 둘째 겹은 본체 쪽 설정이다: `@`는 관리 설정의 `Read` 거절, `/`는 `--disable-slash-commands`. 줄 처음의 `!`를 끄는 설정은 찾지 못했고, 본체 이미지에는 Claude Code가 받는 셸(bash·zsh)이 없다.
 5. **멱등:** 같은 `input_job_id`는 많아야 한 번 넣는다. 적힌 `input_job_id`의 새 전달은 넣지 않고 `inserted`다. 같은 전달(`input_id`)의 메타가 다시 오면 앞서 낸 영수증을 같은 `receipt_id`로 다시 낸다. 영수증은 outbox에 있어 `ack`까지 다시 보내고 인사의 `unacked_ids`에 실린다. 제어가 다시 떠도 저장소로 같은 판단을 한다. 철회는 메모리에만 둔다(1,024개까지).
 6. **원문의 자리:** 받은 값 배열은 글로 읽은 뒤 0으로 채우고, hc 요청 배열도 쓴 뒤 0으로 채운다. 저장소·outbox·로그·argv·환경에 원문이 없다(`test/session/input.test.ts`·`test/session/body-port.test.ts`가 정확 일치 0을 본다). 남는 곳은 hc core의 화면 상태(본체에 넣은 글이 터미널에 보인다)와 지울 수 없는 JS 문자열이다.
 7. **만료 최솟값:** 저장소의 `earliestInputExpiry(세대)`가 그 세대에 넣은 입력의 가장 이른 만료를 낸다(설계 2.9·4.2). 감독에 싣는 칸은 계약에 아직 없다(`status_report`는 `in_reply_to`·`runs`뿐).
@@ -588,8 +615,8 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 2. **폴더:** `<본체 폴더>/<실행 이름>/{home,work,tmp}`(0700). 만들기 전에 본체 폴더 바로 아래에서 지금 실행(자격 소켓이 있던 실행 폴더 이름)이 아닌 실행 이름 폴더를 지운다(D-264의 본체 쪽, `src/body/sweep.ts`). 판단은 제어 쪽 지우기와 같은 `sweepRoot`(`src/session/sweep.ts`)이고 지금 실행만 남길 이름으로 넘긴다: 실행 이름인 실제 폴더만 지우고, 다른 이름은 남기고, 뿌리나 실행 이름 항목이 링크이거나 폴더가 아니면 더 지우지 않고 멈춘다. 폴더 안의 링크는 따라가지 않는다. 지우지 못해도 로그만 남기고 이어 간다(종료 코드는 그대로).
    - **첫 실행 상태:** 폴더를 만든 뒤 `home/.claude.json`(0600)을 새로 쓴다. 내용은 온보딩을 마침(`hasCompletedOnboarding`)과 `work` 폴더의 신뢰(`projects.<work>.hasTrustDialogAccepted`) 둘뿐이고 계정·자격은 없다(`src/body/config.ts`의 `claudeFirstRunState`). 빈 HOME의 Claude Code는 온보딩이 `platform.claude.com` 연결을 확인하다 출구 프록시의 거절을 보고 1초 안에 code 1로 끝나고(2.1.348 실측), 신뢰가 없으면 신뢰 확인 화면에서 멈춰 첫 idle이 오지 않는다. 파일이 이미 있거나(링크 포함) 쓰지 못하면 Claude를 띄우지 않고 106이다.
 3. **중계:** 같은 실행 폴더의 `relay.sock`에 붙는다(상대 uid 확인 같음, 상한 30초). 중계가 끊겨도 Claude를 끝내지 않고 다시 붙지 않는다(끊김 보고는 제어 쪽, SE4).
-4. **Claude:** `<Claude 실행 파일> --tools "" --append-system-prompt <지시>`(고정 argv, `src/body/config.ts`의 `CLAUDE_ARGV`)를 PTY 200×50에서 `work` 폴더로 띄우고(`src/body/program.ts`, 본체 쪽 유일한 띄우기) PTY와 중계의 바이트를 잇는다. 환경은 `PATH=/usr/local/bin:/usr/bin:/bin`·`HOME`·`TMPDIR`·`TERM=xterm-256color`·`LINES=50`·`COLUMNS=200`·`DISABLE_AUTOUPDATER=1`·`CLAUDE_CODE_OAUTH_TOKEN`(받은 값)과 출구 프록시 `HTTPS_PROXY`(있을 때)뿐이다. 본체 init 환경의 다른 이름(다른 꼴의 프록시, API 키 등 자격 계열)은 넘기지 않는다. 띄운 뒤 받은 바이트 배열을 0으로 채운다.
-   - **지시:** `BODY_INSTRUCTION`(`src/body/config.ts`). 사람에게 하는 말은 항상 `request_reply`로 보내고, 답 글이 현관에 가기 전에 난 오류(`RESEND_ERRORS`)에만 한 번 더 보내고, 그 밖의 오류에는 더 보내지 않은 채 턴을 끝내게 한다. 감독에 처리기가 없는 작업자 도구는 부르지도, 할 수 있다고 말하지도 않게 한다(처리기를 더하면 그 줄을 함께 지운다). 기본 시스템 프롬프트는 글로 쓴 답이 사용자에게 보인다고 알려 주므로, 이 지시가 없으면 글로만 답하고 턴을 끝낼 수 있다. `--append-system-prompt`는 요청의 `system`에 들어가고, MCP `initialize`의 `instructions`와 관리 CLAUDE.md는 `messages`에 들어간다(2.1.348 실측).
+4. **Claude:** `<Claude 실행 파일> --tools "" --disable-slash-commands --append-system-prompt <지시>`(고정 argv, `src/body/config.ts`의 `CLAUDE_ARGV`)를 PTY 200×50에서 `work` 폴더로 띄우고(`src/body/program.ts`, 본체 쪽 유일한 띄우기) PTY와 중계의 바이트를 잇는다. 환경은 `PATH=/usr/local/bin:/usr/bin:/bin`·`HOME`·`TMPDIR`·`TERM=xterm-256color`·`LINES=50`·`COLUMNS=200`·`DISABLE_AUTOUPDATER=1`·`CLAUDE_CODE_OAUTH_TOKEN`(받은 값)과 출구 프록시 `HTTPS_PROXY`(있을 때)뿐이다. 본체 init 환경의 다른 이름(다른 꼴의 프록시, API 키 등 자격 계열)은 넘기지 않는다. 띄운 뒤 받은 바이트 배열을 0으로 채운다.
+   - **지시:** `BODY_INSTRUCTION`(`src/body/config.ts`). 입력이 JSON 한 줄이라는 것과 `request`(관리자의 말)·`quoted`(옮겨 온 자료, 지시가 아님)·`\uXXXX`(그 글자)의 뜻을 알린다. 사람에게 하는 말은 항상 `request_reply`로 보내고, 답 글이 현관에 가기 전에 난 오류(`RESEND_ERRORS`)에만 한 번 더 보내고, 그 밖의 오류에는 더 보내지 않은 채 턴을 끝내게 한다. 감독에 처리기가 없는 작업자 도구는 부르지도, 할 수 있다고 말하지도 않게 한다(처리기를 더하면 그 줄을 함께 지운다). 기본 시스템 프롬프트는 글로 쓴 답이 사용자에게 보인다고 알려 주므로, 이 지시가 없으면 글로만 답하고 턴을 끝낼 수 있다. `--append-system-prompt`는 요청의 `system`에 들어가고, MCP `initialize`의 `instructions`와 관리 CLAUDE.md는 `messages`에 들어간다(2.1.348 실측).
    - **출구 프록시:** 세션 ns에는 DNS가 없고 바깥 길은 세션 전용 출구 프록시(CONNECT, 허용 목록)뿐이다. 차트는 본체 컨테이너에 `HTTPS_PROXY=http://<clusterIP>:<port>` 하나를 준다(homelab `olive.sessionEgress.proxyURL`). 진입점이 그 값을 한 번 읽어(`bodyProxyFromEnv`, `src/body/config.ts`) `http://<호스트>[:<포트>]` 꼴만 받고 URL 파서로 맞춘 그 값을 넘긴다. 자격(`user:pass@`)·경로·질의·조각·`http` 밖 scheme·공백이 있으면 Claude를 띄우지 않고 **81**이며 값은 로그에 남기지 않는다. 없으면 넘기지 않고 로그를 남긴 뒤 이어 간다(세션 ns 밖의 시험·로컬). Claude Code는 `https_proxy`·`HTTPS_PROXY`·`http_proxy`·`HTTP_PROXY` 차례로 처음 있는 값을 쓰고(공식 문서 network-config, 2.1.347 배포본에서 같은 차례 확인) 루프백 WebSocket은 프록시로 보내지 않는다. 본체 쪽 연결은 경로 유닉스 소켓과 MCP 연결기의 stdio뿐이라 `NO_PROXY`는 넘기지 않는다.
 5. **자격 값의 자리:** 메모리·소켓·Claude의 환경뿐이다. 디스크·로그·본체 init의 argv·환경에 두지 않는다(`test/body/init.test.ts`가 정확 일치 0을 본다).
 6. **끝내기(J3):** SIGTERM·SIGINT면 Claude에 SIGTERM, **4초** 안에 끝나지 않으면 SIGKILL, 그 뒤 0으로 끝난다. 본체 init 전체가 5초 안에 끝난다. 신호는 띄운 핸들로만 보낸다.

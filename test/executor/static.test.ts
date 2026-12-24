@@ -35,7 +35,7 @@ const READABLE = new Set([
   "expires_at",
   // 도구 답(세션 입출력 판 tool_result)의 칸. 결과 원문은 본문이 아니라 값 틀로 온다.
   "call_id",
-  // 자기가 낸 영수증·보고의 칸(재전송 대조, 정리 사실, 성공 확정의 결과 대조, 종료 값 대조)
+  // 자기가 낸 영수증·보고의 칸(재전송 대조, 정리 사실, 성공 확정의 결과 대조, 종료 값 대조, 결과 본문의 나이)
   "instruction",
   "receipt_id",
   "report_id",
@@ -43,6 +43,7 @@ const READABLE = new Set([
   "cleaned_at",
   "result",
   "exit",
+  "stopped_at",
   "restarted_marker_digest",
   "new_generation_marker_digest",
 ]);

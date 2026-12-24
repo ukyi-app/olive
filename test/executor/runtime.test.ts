@@ -3,6 +3,8 @@
 // 파일·저장소 열기·대리 듣기·TLS 클라이언트·타이머는 가짜다. 마지막 사례만 루프백의 실제 상호 TLS로 감독 흉내에 붙는다.
 import { afterEach, expect, test } from "bun:test";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type * as tls from "node:tls";
 import { ControlDecoder, encodeAgent, encodeControl, type ReceivedControl } from "../../src/agent/link.ts";
 import type { Envelope } from "../../src/contract/v1/index.ts";
@@ -24,7 +26,7 @@ import { AGENT_EXIT, RoleAgent } from "../../src/agent/agent.ts";
 import { FakeLauncher, FakeRuntime, FakeSpace, FakeWorkspace, settle, startBytes, startMessage, Wire } from "../agent/support.ts";
 import { settingsFromEnv } from "../../src/main/executor.ts";
 import { startTlsServer } from "../../src/supervisor/transport/tls-server.ts";
-import { createFrameDecoder, encodeFrame } from "../../src/transport/framing.ts";
+import { createFrameDecoder, encodeFrame, encodeValueFrame } from "../../src/transport/framing.ts";
 import { createTlsClient, TlsConnectError } from "../../src/transport/tls-client.ts";
 import type { RawTlsMaterial } from "../../src/transport/tls-policy.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
@@ -259,6 +261,43 @@ test("대리 없음·늦음: 상한 안에 hello가 없으면 86으로 끝나고
   expect(h.calls).not.toContain("createTlsClient");
   expect(h.connects).toBe(0);
   expect(h.calls).toContain("listener.stop");
+});
+
+test("대리가 끝내 붙지 않아도 보관 상한이 지난 결과 본문은 그 기동에서 지운다", async () => {
+  const s = settings();
+  const runId = randomUUID();
+  const ids = { stopped: randomUUID(), report: randomUUID() };
+  const summary = "지워야 할 결과 요약";
+  const seed = await ExecutorStore.open(s.storeDir, { now: () => T0 - 168 * 3_600_000 });
+  await seed.adoptStopGeneration(0);
+  await seed.beginRun({
+    run_id: runId,
+    run_generation: 1,
+    state: "preparing",
+    start_stop_generation: 0,
+    instruction_request_id: randomUUID(),
+    deadline_at: T0,
+    lease_until: T0,
+    credential_digest: sha256("x"),
+    exit: null,
+    last_receipt_id: null,
+  });
+  const event = (id: string, action: "receipt_stopped" | "report_result", body: Record<string, unknown>) => ({
+    entry: { id, action, run_id: runId, run_generation: 1, body: { run_id: runId, ...body }, acked: false },
+  });
+  await seed.commit(runId, { state: "ready_result", exit: "completed" }, [
+    event(ids.stopped, "receipt_stopped", { receipt_id: ids.stopped, remaining_processes: 0, exit: "completed", stopped_at: T0 - 168 * 3_600_000 }),
+    event(ids.report, "report_result", { report_id: ids.report, result: { role: "diagnosis", outcome: "completed", summary, items: [], refs: [] } }),
+  ]);
+  const report = () => readFileSync(join(s.storeDir, "outbox", `${ids.report}.json`), "utf8");
+  expect(report()).toContain(summary);
+  const h = harness({ hello: false });
+  const run = begin(h, s);
+  await until(() => h.steps.includes("agent_hello"));
+  expect(report()).not.toContain(summary);
+  h.timers.advance(TIMING.helloWaitMs);
+  expect(await run).toMatchObject({ ok: false, step: "agent_hello", code: EXECUTOR_EXIT.agent_absent });
+  expect((await ExecutorStore.open(s.storeDir)).inconsistency()).toBeNull();
 });
 
 test("대리 잠김: hello 전에 두 번째 연결이 오면 상한을 기다리지 않고 86, 연결 0", async () => {
@@ -683,6 +722,72 @@ test("연결이 먼저 닫힌 뒤 지시 처리가 던져도 89로 끝나고, �
     expect(peers).toHaveLength(1);
   } finally {
     await server.close();
+  }
+});
+
+test("감독이 보낸 질문의 값 틀은 stdin이 \"brief\"인 프로필의 실행기만 받는다: 받으면 연결이 남아 다음 지시를 처리하고, 아니면 모르는 틀로 닫는다(루프백 TLS)", async () => {
+  for (const [stdin, closed] of [["brief", null], [undefined, "frame_unknown_kind"]] as const) {
+    const supervisorLeaf = pki.supervisor();
+    const got: Envelope[] = [];
+    let socket: tls.TLSSocket | undefined;
+    const server = await startTlsServer({
+      host: "127.0.0.1",
+      port: 0,
+      material: { certificatePem: supervisorLeaf.pem, privateKeyPem: supervisorLeaf.keyPem, trustBundlePem: pki.ca.pem },
+      now: Date.now,
+      onConnection: (c) => {
+        socket ??= c.socket;
+        const decoder = createFrameDecoder();
+        c.socket.on("data", (chunk: Uint8Array) => {
+          for (const e of decoder.push(chunk).envelopes) got.push(e.value as Envelope);
+        });
+      },
+    });
+    let stop: (() => unknown) | undefined;
+    try {
+      const files = contents();
+      files.set(FILES.profile, JSON.stringify({ ...PROFILE, stdin }));
+      const lines: string[] = [];
+      const agent = new FakeAgent();
+      const result = await startExecutor(settings({ supervisor: { address: "127.0.0.1", port: server.port, serverName: SUPERVISOR_DNS, uri: SUPERVISOR_URI } }), {
+        readText: async (path) => files.get(path)!,
+        openStore: (dir, now) => ExecutorStore.open(dir, { now }),
+        listenAgent: (remote) => {
+          agent.attach(remote);
+          agent.hello();
+          return { stop: () => {} };
+        },
+        createTlsClient,
+        wallNow: Date.now,
+        monoNow: () => performance.now(),
+        setTimer: (ms, fire) => {
+          const handle = setTimeout(fire, ms);
+          return () => clearTimeout(handle);
+        },
+        random: () => 0,
+        log: (line) => lines.push(line),
+      });
+      if (!result.ok) throw new Error(result.reason);
+      stop = result.running.stop;
+      const { worker, link } = result.running;
+      const clock = new Clock(Date.now());
+      await until(() => got.some((e) => e.header.action === "stop_sync_request"));
+      socket!.write(frame(fromSupervisor(clock, worker.name, "stop_sync_reply", { challenge: (got[0]!.body as { challenge: string }).challenge }, { stop_generation: 0 })));
+      await until(() => got.some((e) => e.header.action === "hello") && link.live());
+      let handled = 0;
+      worker.handle = async () => void (handled += 1);
+      const question = new TextEncoder().encode("질문");
+      const value = encodeValueFrame(randomUUID(), sha256(question), question);
+      if (!value.ok) throw new Error(value.reason);
+      socket!.write(value.frame);
+      socket!.write(frame(fromSupervisor(clock, worker.name, "status_query", { run_ids: [randomUUID()] }, { stop_generation: 0 })));
+      const ends = () => lines.filter((line) => line.startsWith("감독 소켓: closed("));
+      await until(() => handled > 0 || ends().length > 0);
+      expect([stdin, handled, ends()]).toEqual([stdin, closed === null ? 1 : 0, closed === null ? [] : [`감독 소켓: closed(${closed})`]]);
+    } finally {
+      await stop?.();
+      await server.close();
+    }
   }
 });
 

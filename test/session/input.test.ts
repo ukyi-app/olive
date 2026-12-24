@@ -77,8 +77,9 @@ const frame = (value: unknown) => {
   return made.frame;
 };
 
-// 시험용 원문. 정확 일치를 찾을 표지가 들어 있다.
-const textOf = () => `세션 입력 원문 표지 ${randomUUID()}`;
+// 시험용 원문. 감독이 보내는 입력 자료의 꼴이고, 정확 일치를 찾을 표지가 request에 들어 있다.
+const textOf = () => JSON.stringify({ v: 1, request: `세션 입력 원문 표지 ${randomUUID()}`, quoted: [] });
+const markerIn = (text: string): string => JSON.parse(text).request;
 
 async function prepared() {
   const dir = scratch("olive-session-input-");
@@ -360,8 +361,8 @@ test("세션 입력: 메타와 값 틀을 받아 본체에 한 번 넣고 insert
   expect(body.inserted).toEqual([d.text]);
 
   // 원문은 저장소·로그에 없다. 저장소에는 그 입력의 ID·만료만 있다.
-  expect(hits(r.dir, d.text)).toBe(0);
-  expect(r.logs.filter((line) => line.includes(d.text))).toEqual([]);
+  expect(hits(r.dir, markerIn(d.text))).toBe(0);
+  expect(r.logs.filter((line) => line.includes(markerIn(d.text)))).toEqual([]);
   expect(r.store().input(d.jobId)).toEqual({ input_job_id: d.jobId, run_id: runId, expires_at: d.expiresAt, marker_digest: markerDigest(r.marker) });
   expect(r.store().earliestInputExpiry(markerDigest(r.marker))).toBe(d.expiresAt);
 });

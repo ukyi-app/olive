@@ -1,6 +1,8 @@
 // 칸에서 가린 값이 메시지에 되풀이되는 자리를 찾는다. 두 겹이고 둘 다 자리([처음, 끝))만 돌려준다. 자르는 곳은 redact.ts다.
 // 하나는 같은 객체에서 가린 값을 글에서 찾고(knownValues), 하나는 이벤트처럼 원래 칸이 없는 객체에서 알려진 앞말 뒤를 자른다(echoRanges).
 // 두 겹은 같은 원문을 따로 본다. 하나가 먼저 글을 바꾸면 다른 하나가 찾을 앞말이나 값이 깨진다.
+import { withoutInvisible } from "../secret-scan/scan.ts";
+
 export type Range = readonly [start: number, end: number];
 
 type Cut = (text: string, from: number, head: string) => Range;
@@ -141,6 +143,8 @@ interface Squashed {
 }
 
 const CODE_ESCAPE = /x[0-9a-f]{2}|u[0-9a-f]{4}/iy;
+// 기본 평면 밖의 글자는 JSON에서 이스케이프 둘(서로게이트 짝)로 적힌다. 그 뒤쪽이다.
+const LOW_ESCAPE = /\\+u(d[c-f][0-9a-f]{2})/iy;
 const LETTER_ESCAPES: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
 const DROPPED = new Set([...' \t\r\n\v\f"\'`<>&'].map((char) => char.charCodeAt(0)));
 
@@ -162,8 +166,13 @@ function squash(text: string, narrow = false): Squashed {
       code = letter ?? Number.parseInt(escape.slice(1), 16);
       if (narrow && (letter === undefined ? !DROPPED.has(code) : !"nrt".includes(escape))) continue;
       i += escape.length;
-      // 폭 없는 글자는 redact.ts가 값에서 미리 뺀다. 이스케이프된 것도 빼야 같은 글이 된다.
-      if (/\p{Cf}/u.test(String.fromCharCode(code))) continue;
+      // 보이지 않는 글자는 redact.ts가 값에서 미리 뺀다. 이스케이프된 것도 빼야 같은 글이 된다.
+      LOW_ESCAPE.lastIndex = i + 1;
+      const low = code >= 0xd800 && code <= 0xdbff ? LOW_ESCAPE.exec(text) : null;
+      if (withoutInvisible(String.fromCharCode(code, ...(low === null ? [] : [Number.parseInt(low[1]!, 16)]))) === "") {
+        if (low !== null) i = LOW_ESCAPE.lastIndex - 1;
+        continue;
+      }
     }
     if (DROPPED.has(code)) continue;
     kept[size] = code;

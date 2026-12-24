@@ -1317,6 +1317,30 @@ export interface InputSource {
   ended: boolean;
 }
 
+// 원문의 수명을 어디까지 보고 정하는가. input은 그 입력 하나, session은 그 입력을 넣은 세션의 입력 전체다. 본체가 쓴 글(작업 질문)에는
+// 같은 세션의 다른 입력에서 나온 내용이 섞일 수 있어 session으로 본다.
+export const SOURCE_SCOPES = ["input", "session"] as const;
+export type SourceScope = (typeof SOURCE_SCOPES)[number];
+
+// 세션 하나에 넣은 입력의 순번 범위(from 초과 to 이하)와 그 세션을 시작한 시각.
+interface SessionSpan {
+  sessionId: string;
+  startedAt: number;
+  from: number;
+  to: number;
+}
+
+// 결과 보관소의 고아 정리가 보는 장부의 참조. held는 이 장부가 사본에서 떴고 대조가 끝나지 않았다는 뜻이다: 사본을 뜬 뒤에 적힌
+// 참조가 빠져 있을 수 있어, 목록에 없다는 것이 고아의 근거가 되지 못한다.
+export interface ReportedResults {
+  refs: string[];
+  held: boolean;
+}
+export interface ReplyRetention {
+  rows: FrontDoorReplyRetention[];
+  held: boolean;
+}
+
 // 작업 부탁(start_worker) 줄에 적는 단계: 배정 전의 둘. 처리기의 단계 이름(src/supervisor/scheduler/tools.ts의 PHASES) 안에 있다.
 // not_started는 배정 전에 취소돼 시작하지 않은 부탁이다. 이은 부탁의 줄은 waiting_assignment로 남고(CHECK), 읽기는 그 단계를
 // 이은 실행 줄의 지금 상태에서 낸다(TOOL_REQUEST_RUN_PHASES).
@@ -3116,25 +3140,162 @@ export class Ledger {
   }
 
   // 입력 하나의 원문 수명. 접수하지 않은 입력이면 null이다. 그 원문에서 만든 사본의 기한은 expiresAt을 그대로 쓴다.
-  inputSource(query: { requestId: string; now: number }): Read<InputSource | null> {
-    const v = exact(query, ["requestId", "now"], "inputSource");
+  // scope가 session이면 그 입력을 넣은 세션의 입력 전체에서 가장 이른 만료를 내고, 그 가운데 하나라도 만료됐거나 잊었으면 끝난 것이다.
+  inputSource(query: { requestId: string; now: number; scope?: SourceScope }): Read<InputSource | null> {
+    const v = exact(query, ["requestId", "now", "scope"], "inputSource");
     const requestId = str(v.requestId, UUID, "requestId");
     const now = time(v.now, "now");
+    const scope = oneOf(v.scope ?? "input", SOURCE_SCOPES, "scope");
     return this.#read(() => {
-      const row = this.#db.query(`SELECT source_expires_at, ${this.#sourceEnded()} AS ended FROM inputs WHERE request_id = ?`).get(now, requestId) as {
+      const row = this.#db.query(`SELECT seq, source_expires_at, ${this.#sourceEnded()} AS ended FROM inputs WHERE request_id = ?`).get(now, requestId) as {
+        seq: number;
         source_expires_at: number;
         ended: number;
       } | null;
-      return row === null ? null : { expiresAt: safe(row.source_expires_at, "inputs.source_expires_at"), ended: row.ended !== 0 };
+      if (row === null) return null;
+      const own = { expiresAt: safe(row.source_expires_at, "inputs.source_expires_at"), ended: row.ended !== 0 };
+      if (scope === "input") return own;
+      return this.#spansOf(requestId, safe(row.seq, "inputs.seq")).reduce((source, span) => {
+        const { expiresAt, forgotten } = this.#spanSource(span);
+        return expiresAt === null ? source : { expiresAt: Math.min(source.expiresAt, expiresAt), ended: source.ended || forgotten || expiresAt <= now };
+      }, own);
     });
   }
 
-  // 원문을 더 쓸 수 없는 입력의 요청 ID 전부. 결과 보관소의 정리가 이 입력들의 질문(sweepBriefs)을 머리의 기한 전에도,
+  // 세션마다 넣은 입력의 순번 범위(시작한 차례). 입력은 대기열 앞에서부터 하나씩 들어가고 처리 위치는 넣은 영수증으로만 올라가므로,
+  // 앞 세션들의 처리 위치 뒤부터 그 세션의 처리 위치까지가 그 세션에 넣은 입력이다. 넣지 않고 지나간 입력(취소·만료)도 범위에 든다.
+  #sessionSpans(): SessionSpan[] {
+    const rows = this.#db
+      .query(
+        `SELECT s.session_id, s.processed_seq, (SELECT MIN(i.issued_at) FROM instructions i WHERE i.run_id = s.run_id AND i.action = 'session_start') AS started_at
+           FROM sessions s ORDER BY s.start_seq`,
+      )
+      .all() as { session_id: string; processed_seq: number; started_at: number | null }[];
+    let from = 0;
+    return rows.map((row) => {
+      const to = Math.max(from, safe(row.processed_seq, "sessions.processed_seq"));
+      const span = { sessionId: row.session_id, startedAt: row.started_at ?? 0, from, to };
+      from = to;
+      return span;
+    });
+  }
+
+  // 그 입력을 넣은 세션의 범위. 처리 위치보다 뒤의 입력은 영수증이 아직 오지 않은 것이라 가장 최근 세션이고 범위를 그 입력까지 늘린다.
+  // 영수증을 잃고 세션이 바뀌면 순번의 범위는 다음 세션을 가리키므로, 부탁 줄이 적은 세션도 함께 본다.
+  #spansOf(owner: string, seq: number): SessionSpan[] {
+    const spans = this.#sessionSpans();
+    const last = spans.at(-1);
+    if (last === undefined) return [];
+    const holds = seq > last.to ? { ...last, to: seq } : spans.find((span) => span.from < seq && seq <= span.to);
+    const asked = new Set((this.#db.query("SELECT DISTINCT session_id FROM tool_requests WHERE owner = ?").all(owner) as { session_id: string }[]).map((row) => row.session_id));
+    return [...(holds === undefined ? [] : [holds]), ...spans.filter((span) => span.sessionId !== holds?.sessionId && asked.has(span.sessionId))];
+  }
+
+  // 범위에 든 입력의 가장 이른 만료와, 잊은 것이 있는가. 세션을 시작하기 전에 이미 만료된 입력은 그 세션에 넣은 적이 없으므로 뺀다:
+  // 넣으면 감독이 오래 꺼져 있던 뒤의 첫 세션에서 모든 부탁이 닫힌다. 잊은 입력은 언제 넣었는지 시계로 가를 수 없을 때가 있어 늘 센다.
+  // 취소는 세지 않는다: 넣기 전에 취소한 대기 입력과 구별되지 않고, 취소는 원문을 지우라는 뜻이 아니다.
+  #spanSource(span: SessionSpan): { expiresAt: number | null; forgotten: boolean } {
+    const forgotten = this.#sourceDigestColumn ? "source_forgotten" : "0";
+    const row = this.#db
+      .query(`SELECT MIN(source_expires_at) AS expires_at, MAX(${forgotten}) AS forgotten FROM inputs WHERE seq > ? AND seq <= ? AND (${forgotten} <> 0 OR source_expires_at > ?)`)
+      .get(span.from, span.to, span.startedAt) as { expires_at: number | null; forgotten: number | null };
+    return { expiresAt: row.expires_at === null ? null : safe(row.expires_at, "inputs.source_expires_at"), forgotten: (row.forgotten ?? 0) !== 0 };
+  }
+
+  #endedInputs(now: number): string[] {
+    return (this.#db.query(`SELECT request_id FROM inputs WHERE ${this.#sourceEnded()} ORDER BY seq`).all(now) as { request_id: string }[]).map((row) => row.request_id);
+  }
+
+  // inputSource(scope: "session")가 끝났다고 답하는 입력 전부. 두 판정이 갈리면 읽히지 않는 질문이 남거나 읽히는 질문이 지워진다.
+  #endedInSession(now: number): string[] {
+    const ended = new Set(this.#endedInputs(now));
+    const closed = new Set<string>();
+    const spans = this.#sessionSpans();
+    let open = { expiresAt: Number.POSITIVE_INFINITY, forgotten: false };
+    for (const span of spans) {
+      const { expiresAt, forgotten } = this.#spanSource(span);
+      open = { expiresAt: expiresAt ?? Number.POSITIVE_INFINITY, forgotten };
+      if (!forgotten && open.expiresAt > now) continue;
+      closed.add(span.sessionId);
+      for (const row of this.#db.query("SELECT request_id FROM inputs WHERE seq > ? AND seq <= ?").all(span.from, span.to) as { request_id: string }[]) ended.add(row.request_id);
+    }
+    const last = spans.at(-1);
+    if (last !== undefined) {
+      // 영수증이 아직 오지 않은 입력들. 저마다 범위가 자기까지라 앞에서부터 쌓아 본다.
+      const forgottenColumn = this.#sourceDigestColumn ? "source_forgotten" : "0 AS source_forgotten";
+      const waiting = this.#db.query(`SELECT request_id, source_expires_at, ${forgottenColumn} FROM inputs WHERE seq > ? ORDER BY seq`).all(last.to) as { request_id: string; source_expires_at: number; source_forgotten: number }[];
+      for (const row of waiting) {
+        const expiresAt = safe(row.source_expires_at, "inputs.source_expires_at");
+        const forgotten = row.source_forgotten !== 0;
+        if (forgotten || expiresAt > last.startedAt) open = { expiresAt: Math.min(open.expiresAt, expiresAt), forgotten: open.forgotten || forgotten };
+        if (open.forgotten || open.expiresAt <= now) ended.add(row.request_id);
+      }
+    }
+    if (closed.size > 0) {
+      for (const row of this.#db.query("SELECT DISTINCT owner, session_id FROM tool_requests").all() as { owner: string; session_id: string }[]) if (closed.has(row.session_id)) ended.add(row.owner);
+    }
+    return [...ended];
+  }
+
+  // 원문을 더 쓸 수 없는 입력의 요청 ID 전부. 결과 보관소의 정리(고장을 표시하지 않는 peekEndedInputs로 읽는다)가 이 입력들의 질문(sweepBriefs)을 머리의 기한 전에도,
   // 작업자 결과(sweepResults)를 장부에 적힌 것까지 지운다.
   // 부탁 줄의 원본 참조가 아니라 입력을 낸다: 저장한 뒤 장부에 적히지 못한 질문은 부탁 줄이 없어 참조로는 찾을 수 없다.
   endedInputs(input: { now: number }): Read<string[]> {
     const now = time(exact(input, ["now"], "endedInputs").now, "now");
-    return this.#read(() => (this.#db.query(`SELECT request_id FROM inputs WHERE ${this.#sourceEnded()} ORDER BY seq`).all(now) as { request_id: string }[]).map((row) => row.request_id));
+    return this.#read(() => this.#endedInputs(now));
+  }
+
+  // 보관소의 주기 정리가 읽는 것들. 실패해도 장부를 고장으로 표시하지 않고 허가를 버리지 않는다: 파일을 치우는 일의 일시 읽기 오류로
+  // 접수가 닫히고 감독이 끝나면 안 된다. 이미 고장으로 표시된 장부는 알려진 값을 내지 않는다.
+  #peek<T>(fn: () => T): Read<T> {
+    if (this.#closed) return { known: false, reason: "closed" };
+    if (this.#broken !== null) return { known: false, reason: this.#broken };
+    try {
+      this.#faults.at("read");
+      return { known: true, value: fn() };
+    } catch (error) {
+      return { known: false, reason: classify(error) };
+    }
+  }
+
+  // 원문을 더 쓸 수 없는 입력. scope마다 inputSource가 끝났다고 답하는 입력과 같다. input은 endedInputs와 같은 목록이다.
+  peekEndedInputs(input: { now: number; scope: SourceScope }): Read<string[]> {
+    const v = exact(input, ["now", "scope"], "peekEndedInputs");
+    const now = time(v.now, "now");
+    const scope = oneOf(v.scope, SOURCE_SCOPES, "scope");
+    return this.#peek(() => (scope === "input" ? this.#endedInputs(now) : this.#endedInSession(now)));
+  }
+
+  // 결과 보고가 적은 결과의 자리 전부. 확정했는지와 상관없다: 아직 검사하지 않은 결과도 장부가 가리키는 글이다.
+  peekReportedResults(): Read<ReportedResults> {
+    return this.#peek(() => ({
+      refs: (this.#db.query("SELECT DISTINCT stored_ref FROM deliveries WHERE stored_ref IS NOT NULL").all() as { stored_ref: string }[]).map((row) => row.stored_ref),
+      held: this.#snapshotHeld(),
+    }));
+  }
+
+  // 이 장부의 첫 설치 시각. 사본도 원본의 시각을 그대로 갖는다. 이보다 먼저 보관된 글은 이 장부가 적었을 수 없는 글이다.
+  peekInstalledAt(): Read<number> {
+    return this.#peek(() => safe((this.#db.query("SELECT created_at FROM ledger_identity WHERE id = 1").get() as { created_at: number }).created_at, "ledger_identity.created_at"));
+  }
+
+  // 감독이 살아서 적은 마지막 시각의 어림. 뜬 직후의 벽시계가 크게 틀렸는지 가늠하는 데만 쓴다. 실행기의 봉투마다 적히는 nonce(시한이라
+  // 봉투의 수명만큼 뒤일 수 있다), 마지막으로 받은 입력, 답 글의 만료 관측 가운데 가장 늦은 것이고, 하나도 없으면 null이다.
+  // 함정: 뜬 뒤의 쓰기는 지금 시계로 적히므로 연 직후에 읽어야 앞 프로세스의 시각이다.
+  peekLastSeenAt(): Read<number | null> {
+    return this.#peek(() => {
+      const at = [
+        "SELECT MAX(expires_at) AS at FROM nonces",
+        "SELECT MAX(received_at) AS at FROM (SELECT received_at FROM inputs ORDER BY seq DESC LIMIT 1)",
+        ...(this.#replyCandidates ? ["SELECT MAX(closed_at) AS at FROM frontdoor_reply_closures"] : []),
+      ].flatMap((sql) => (this.#db.query(sql).get() as { at: number | null }).at ?? []);
+      return at.length === 0 ? null : safe(Math.max(...at), "last_seen_at");
+    });
+  }
+
+  // 답 글의 보존 목록(frontDoorReplyRetention과 같은 줄).
+  peekReplyRetention(): Read<ReplyRetention> {
+    return this.#peek(() => ({ rows: this.#replyRetention(), held: this.#snapshotHeld() }));
   }
 
   // 배정 전 대기의 기록. 실행 줄·슬롯·실행기·자격을 만들지 않는다. 새 업무라 같은 트랜잭션에서 정지와 접수 허가를 다시 본다(쓰기 모드 start).
@@ -6212,23 +6373,25 @@ export class Ledger {
   // 자체 후보의 보존 목록(물리 삭제의 근거). 등록마다 min(등록 기한, 지금 원문 만료)와 닫힘 표식(잊음 또는 닫힘 관측)을 낸다. 취소는
   // 사용만 닫고 지우지 않으므로 여기에 싣지 않는다. 판 17 전의 장부는 빈 목록이다.
   frontDoorReplyRetention(): Read<FrontDoorReplyRetention[]> {
-    return this.#read(() => {
-      if (!this.#replyCandidates) return [];
-      const rows = this.#db
-        .query(
-          `SELECT c.stored_ref, c.job_id, c.input_job_id, MIN(c.expires_at, i.source_expires_at) AS closes_at,
-                  (i.source_forgotten <> 0 OR EXISTS (SELECT 1 FROM frontdoor_reply_closures k WHERE k.recipient = c.recipient AND k.job_id = c.job_id)) AS closed
-           FROM frontdoor_reply_candidates c JOIN inputs i ON i.request_id = c.input_job_id ORDER BY c.recorded_at, c.job_id`,
-        )
-        .all() as { stored_ref: string; job_id: string; input_job_id: string; closes_at: number; closed: number }[];
-      return rows.map((row) => ({
-        ref: row.stored_ref,
-        jobId: row.job_id,
-        inputJobId: row.input_job_id,
-        closesAt: safe(row.closes_at, "frontdoor_reply_candidates.expires_at"),
-        closed: row.closed !== 0,
-      }));
-    });
+    return this.#read(() => this.#replyRetention());
+  }
+
+  #replyRetention(): FrontDoorReplyRetention[] {
+    if (!this.#replyCandidates) return [];
+    const rows = this.#db
+      .query(
+        `SELECT c.stored_ref, c.job_id, c.input_job_id, MIN(c.expires_at, i.source_expires_at) AS closes_at,
+                (i.source_forgotten <> 0 OR EXISTS (SELECT 1 FROM frontdoor_reply_closures k WHERE k.recipient = c.recipient AND k.job_id = c.job_id)) AS closed
+         FROM frontdoor_reply_candidates c JOIN inputs i ON i.request_id = c.input_job_id ORDER BY c.recorded_at, c.job_id`,
+      )
+      .all() as { stored_ref: string; job_id: string; input_job_id: string; closes_at: number; closed: number }[];
+    return rows.map((row) => ({
+      ref: row.stored_ref,
+      jobId: row.job_id,
+      inputJobId: row.input_job_id,
+      closesAt: safe(row.closes_at, "frontdoor_reply_candidates.expires_at"),
+      closed: row.closed !== 0,
+    }));
   }
 
   // 낸 출력 하나(내용·PR 번호). 같은 키의 낸 효과 줄이 없는 내용 줄은 읽지 않는다. 판 15 전의 장부는 null이다.
