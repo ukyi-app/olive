@@ -81,7 +81,8 @@ const tally = (values: readonly string[]) => {
 const seen = ({ outcome }: QueryRecord) => outcome === "ok" || outcome === "partial";
 
 // 조회 기록에서 사람이 알아야 할 못 본 것. 모델이 적었는지와 상관없이 늘 적는다: 빠지면 보지 못한 것이 "문제없음"으로 읽힌다.
-export function unseenFrom(queries: readonly QueryRecord[]): string[] {
+// named가 거짓이면 조회문을 싣지 않고 수만 적는다.
+export function unseenFrom(queries: readonly QueryRecord[], named = true): string[] {
   const out: string[] = [];
   for (const family of FAMILIES) {
     const asked = queries.filter((query) => query.family === family && query.outcome !== "refused");
@@ -97,13 +98,19 @@ export function unseenFrom(queries: readonly QueryRecord[]): string[] {
   // 이어 읽은 쪽은 다 본 것이다.
   const continued = new Set(queries.filter(seen).map(({ cursor }) => cursor));
   const cut = queries.filter(({ outcome, next }) => outcome === "partial" && (next === null || !continued.has(next)));
-  if (cut.length > 0) out.push(`조회 ${cut.length}번은 답의 일부만 봤다: ${[...new Set(cut.map(({ target }) => target))].join("; ")}`);
+  if (cut.length > 0) out.push(`조회 ${cut.length}번은 답의 일부만 봤다${named ? `: ${[...new Set(cut.map(({ target }) => target))].join("; ")}` : "."}`);
   return out;
 }
 
 function placesFrom(queries: readonly QueryRecord[]): string[] {
   const places = queries.filter(seen).map(({ family, target, window }) => `${FAMILY[family]} ${target}${window === null ? "" : window.start === window.end ? ` (${window.start})` : ` (${window.start}~${window.end})`}`);
   return [...new Set(places)];
+}
+
+// 조회문을 뺀 본 곳.
+function placeCounts(queries: readonly QueryRecord[]): string[] {
+  const counts = FAMILIES.map((family) => [FAMILY[family], queries.filter((query) => query.family === family && seen(query)).length] as const).filter(([, count]) => count > 0);
+  return counts.length === 0 ? [] : [`${counts.map(([name, count]) => `${name} ${count}번`).join(", ")}(조회문은 ${WITHHELD})`];
 }
 
 function limitation(queries: readonly QueryRecord[]): string {
@@ -129,14 +136,15 @@ const clip = (text: string, max: number) => {
 
 // 자리가 모자라면 남는 줄을 마지막 줄에 잇는다. 말없이 빼지 않는다.
 const fold = (lines: readonly string[], max: number): string[] => (lines.length <= max ? [...lines] : [...lines.slice(0, max - 1), lines.slice(max - 1).join(" / ")]);
-// 긴 목록을 항목 상한에 맞춰 max개로 나누고, 넘치면 몇 곳을 뺐는지 적는다.
-function pack(places: readonly string[], max: number, size: number): string[] {
+// 긴 목록을 항목 상한에 맞춰 max개로 나누고, 넘치면 몇 곳을 뺐는지 적는다. joinable이 거짓인 줄은 잇지 않는다.
+function pack(places: readonly string[], max: number, size: number, joinable: (line: string) => boolean): string[] {
   const out: string[] = [];
   let used = 0;
   for (const place of places) {
     const short = clip(place, 160);
     const last = out.at(-1);
-    if (last !== undefined && [...last].length + [...short].length + 2 <= size) out[out.length - 1] = `${last}; ${short}`;
+    const joined = `${last}; ${short}`;
+    if (last !== undefined && [...joined].length <= size && joinable(joined)) out[out.length - 1] = joined;
     else if (out.length < max) out.push(short);
     else break;
     used += 1;
@@ -160,9 +168,12 @@ export function buildResult(input: MemoInput): Result {
   const reasons = ending(input, written);
   const asked = queries.filter(({ outcome }) => outcome !== "refused").length;
 
-  const compose = (use: boolean, itemMax: number, summaryMax: number): Result => {
-    const model = (section: Section) => (use && memo !== null ? memo[section].map(clean).filter((line) => line !== "") : []);
-    const own = model("summary").join(" ");
+  const cleaned = memo === null ? null : (Object.fromEntries(Object.entries(memo).map(([section, lines]) => [section, lines.map(clean).filter((line) => line !== "")])) as Memo);
+
+  // use: 모델의 글을 싣는다. named: 조회문을 싣는다. 둘 다 거짓이면 코드가 정한 글과 수만 남는다.
+  const compose = ({ use, named }: { readonly use: boolean; readonly named: boolean }, itemMax: number, summaryMax: number): Result => {
+    const model = (section: Section) => (use && cleaned !== null ? cleaned[section] : []);
+    const own = clean(model("summary").join(" "));
     const undecided = `조회 ${asked}번까지 하고 결론을 내지 못했다.`;
     const body = !use
       ? `${WITHHELD}. ${undecided}`
@@ -174,9 +185,11 @@ export function buildResult(input: MemoInput): Result {
             ? `모델의 글(사실과 추정을 나누지 않음): ${loose}`
             : [undecided, ...reasons].join(" ");
     const blind = queries.some(seen) ? "" : queries.some(({ code }) => code !== null && RELAY_DOWN.has(code)) ? "관측 중계가 답하지 않아 관측 자료를 하나도 보지 못했다. " : "관측 자료를 하나도 보지 못했다. ";
-    const places = pack(placesFrom(queries).map(clean), 2, itemMax - 20);
+    // 하나씩 깨끗한 글도 이으면 비밀의 꼴이 된다(token="로 끝나는 조회문과 따옴표가 든 다음 조회문). 그런 조회문은 잇지 않는다: 이어서 가리면 다음 조회문까지 지워진다.
+    // 다른 줄도 이은 뒤에 다시 검사한다.
+    const places = named ? pack(placesFrom(queries).map(clean), 2, itemMax - 20, (line) => clean(line) === line) : placeCounts(queries);
     const labelled = (kind: Result["items"][number]["kind"], label: string, lines: readonly string[], max: number) =>
-      fold(lines, max).map((line) => ({ kind, text: clip(`${label}: ${line}`, itemMax) }));
+      fold(lines, max).map((line) => ({ kind, text: clip(`${label}: ${clean(line)}`, itemMax) }));
     return {
       role: "diagnosis",
       // 상한에 닿은 메모도 쓸 수 있는 결과다. 실패로 내면 사람에게 본 것이 전해지지 않는다.
@@ -186,7 +199,7 @@ export function buildResult(input: MemoInput): Result {
         ...labelled("finding", MEMO_LABELS.observed, model("observed"), 5),
         ...labelled("question", MEMO_LABELS.guess, model("guess"), 3),
         ...labelled("risk", MEMO_LABELS.unseen, model("unseen"), 2),
-        ...labelled("risk", MEMO_LABELS.unseen, unseenFrom(queries).map(clean), 4),
+        ...labelled("risk", MEMO_LABELS.unseen, unseenFrom(queries, named), 4),
         ...labelled("risk", "멈춘 까닭", reasons.length === 0 ? [] : [reasons.join(" ")], 1),
         ...labelled("next_step", MEMO_LABELS.next, model("next"), 2),
         ...labelled("finding", "본 곳", places.length === 0 ? ["없음"] : places, 2),
@@ -196,20 +209,20 @@ export function buildResult(input: MemoInput): Result {
     };
   };
 
-  // 줄마다 깨끗해도 이어 붙이면 비밀의 꼴이 될 수 있다. 그러면 모델의 글을 모두 뺀다. 이름표가 조각 사이에 끼면 꼴이 숨으므로 떼고 잇는다.
+  // 줄마다 깨끗해도 항목을 넘어 이어 붙이면 비밀의 꼴이 될 수 있다. 그러면 조회문이나 모델의 글을 뺀다. 이름표가 조각 사이에 끼면 꼴이 숨으므로 떼고 잇는다.
   const leaks = (value: Result) => {
     const text = JSON.stringify(value);
     const { summary, items } = value;
     const joined = [summary, ...items.map((item) => item.text.slice(item.text.indexOf(": ") + 2))].join("\n");
     return residue(text).length > 0 || scanText(joined).verdict !== "clean" || input.forbidden.some((secret) => secret !== "" && text.includes(secret));
   };
-  for (const use of [true, false]) {
-    if (leaks(compose(use, contract.RESULT_ITEM_MAX_CHARS, contract.RESULT_SUMMARY_MAX_CHARS))) continue;
+  for (const parts of [{ use: true, named: true }, { use: true, named: false }, { use: false, named: true }]) {
+    if (leaks(compose(parts, contract.RESULT_ITEM_MAX_CHARS, contract.RESULT_SUMMARY_MAX_CHARS))) continue;
     // 계약의 전체 크기는 바이트로 재므로 한글이 많으면 글자 상한 안에서도 넘는다.
     for (const [itemMax, summaryMax] of [[contract.RESULT_ITEM_MAX_CHARS, 1_200], [350, 900], [240, 700], [160, 500]] as const) {
-      const result = compose(use, itemMax, summaryMax);
-      if (Buffer.byteLength(canonicalJson(result)) <= contract.RESULT_MAX_BYTES) return result;
+      const result = compose(parts, itemMax, summaryMax);
+      if (Buffer.byteLength(canonicalJson(result)) <= contract.RESULT_MAX_BYTES && !leaks(result)) return result;
     }
   }
-  return { role: "diagnosis", outcome: "completed", summary: `${WITHHELD}. 조회 ${asked}번까지 하고 결론을 내지 못했다.`, items: [{ kind: "risk", text: `한계: ${LIMITATION}` }], refs: [] };
+  return compose({ use: false, named: false }, contract.RESULT_ITEM_MAX_CHARS, contract.RESULT_SUMMARY_MAX_CHARS);
 }
