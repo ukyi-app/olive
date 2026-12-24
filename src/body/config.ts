@@ -43,7 +43,9 @@ export const BODY_INSTRUCTION = `# 올리브
 // Claude의 고정 argv(P/supervisor.md §5: 기본 도구를 끈다). 중계·지시에서 받지 않는다.
 // 지시를 --append-system-prompt로 주는 이유: 요청의 system에 들어가는 자리가 이것이다. MCP initialize의 instructions와 관리 CLAUDE.md는
 // messages에 들어간다(2.1.348 실측).
-export const CLAUDE_ARGV = ["--tools", "", "--append-system-prompt", BODY_INSTRUCTION] as const;
+// --disable-slash-commands: 입력란의 /명령을 끈다. 켜져 있으면 /exit·/logout은 세션을 끝내고, /config·/login 같은 화면은 상태가 idle인 채 다음 입력을
+// 삼킨다. 함정: /로 시작하지 않는 낱말 exit와 줄 처음의 !(셸)는 이것으로 꺼지지 않아, 넣는 줄의 꼴(src/session/body-port.ts의 inputLine)이 막는다.
+export const CLAUDE_ARGV = ["--tools", "", "--disable-slash-commands", "--append-system-prompt", BODY_INSTRUCTION] as const;
 
 // Claude가 HOME에서 읽는 첫 실행 상태 파일(본체 init이 띄우기 전에 새로 쓴다).
 // - 빈 HOME의 Claude Code는 온보딩에 들어가고, 온보딩은 platform.claude.com 연결을 먼저 확인한다. 출구 프록시가 그 호스트를 막으면

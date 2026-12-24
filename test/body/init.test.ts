@@ -140,8 +140,8 @@ test("본체 init: 제어 uid의 자격 소켓에서 값을 한 번 받고, 중�
   // Claude가 받은 자격은 보낸 값 그대로이고, PTY에서 PTY_SIZE로, 고정 argv·작업 폴더·정한 환경 이름으로 떴다.
   expect(facts.sha).toBe(sha256(SECRET));
   expect(facts.tty).toBe(true);
-  // 기본 도구는 끄고, 지시는 요청의 system에 들어가는 자리로 준다.
-  expect(facts.argv).toEqual(["--tools", "", "--append-system-prompt", BODY_INSTRUCTION]);
+  // 기본 도구와 입력란의 /명령은 끄고, 지시는 요청의 system에 들어가는 자리로 준다.
+  expect(facts.argv).toEqual(["--tools", "", "--disable-slash-commands", "--append-system-prompt", BODY_INSTRUCTION]);
   expect(facts.keys).toEqual(CLAUDE_ENV_KEYS);
   expect(facts.keys).toContain(CREDENTIAL_ENV);
   expect(facts.proxy).toBeNull();
