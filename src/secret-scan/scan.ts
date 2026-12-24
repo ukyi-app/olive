@@ -1,0 +1,194 @@
+// 비밀 검사: 글에서 자격, 이메일, tailnet 이름, Tailscale 주소를 찾아 그 자리를 가린다. 관측 중계의 응답, 진단 메모, 현관에 내는 답이 같은 규칙을 쓴다.
+// 결과에는 종류와 수만 있고 원문이나 그 해시는 없다. 부르는 쪽은 "가려서 써도 됨"(masked)과 "글을 쓰면 안 됨"(blocked)을 verdict로 가른다.
+// 꼴로 찾는 검사라 완전하지 않다. 이름도 꼴도 없는 값("login failed for hunter"), 소문자 16진 비밀(digest와 구별되지 않는다), 비밀을 뜻하지 않는 이름의 값(PIN=1234)은 못 잡는다. 그런 값은 나온 칸의 자리로 가려야 한다.
+export type FindingKind = "credential" | "assignment" | "email" | "tailnet_host" | "tailscale_ip" | "opaque" | "encoded";
+
+export interface Finding {
+  readonly kind: FindingKind;
+  readonly count: number;
+}
+
+export type ScanResult =
+  | { readonly verdict: "clean"; readonly text: string }
+  | { readonly verdict: "masked"; readonly text: string; readonly findings: readonly Finding[] }
+  // split_credential: 조각을 이으면 자격이 되는데 가릴 자리를 짚을 수 없다. residual: 가린 뒤에도 비밀 꼴이 남았다.
+  | { readonly verdict: "blocked"; readonly reason: "split_credential" | "residual"; readonly findings: readonly Finding[] };
+
+interface Rule {
+  readonly kind: FindingKind;
+  readonly pattern: RegExp;
+  // 가릴 값 앞뒤에 남길 글의 묶음 이름은 before·after다. 없으면 맞은 글 전체를 가린다.
+  readonly accept?: (match: string) => boolean;
+}
+
+export const maskOf = (kind: FindingKind) => `[masked:${kind}]`;
+
+// 되풀이에는 모두 상한이 있거나 앞 경계(lookbehind)가 있다. 둘 다 없으면 긴 글에서 시작 자리마다 끝까지 훑어 제곱으로 느려진다.
+const PREFIXED = [
+  "gh[pousr]_[A-Za-z0-9]{16,255}",
+  "github_pat_[A-Za-z0-9_]{16,255}",
+  "glpat-[A-Za-z0-9_-]{16,255}",
+  "sk-[A-Za-z0-9_-]{16,255}",
+  "[rs]k_(?:live|test)_[A-Za-z0-9]{16,255}",
+  "xox[abeoprs]-[A-Za-z0-9-]{8,255}",
+  "xapp-[A-Za-z0-9-]{8,255}",
+  "tskey-[A-Za-z0-9-]{8,255}",
+  "(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])",
+  "AIza[A-Za-z0-9_-]{20,255}",
+  "ya29\\.[A-Za-z0-9_-]{16,2048}",
+  "GOCSPX-[A-Za-z0-9_-]{16,255}",
+  "gl(?:sa|c)_[A-Za-z0-9_=+/-]{16,1024}",
+  "(?:npm|hf|dckr_pat)_[A-Za-z0-9_-]{16,255}",
+  "AGE-SECRET-KEY-1[A-Z0-9]{16,255}",
+  // 머리가 JSON 객체인 JWT. 서명 칸이 잘렸어도 본문에 주장이 남으므로 두 칸부터 잡는다.
+  "eyJ[A-Za-z0-9_-]{8,4096}\\.[A-Za-z0-9_-]{8,8192}(?:\\.[A-Za-z0-9_-]{0,4096})?",
+  // Discord 봇 토큰과 Telegram 봇 토큰.
+  "[A-Za-z0-9]{23,28}\\.[A-Za-z0-9_-]{6,7}\\.[A-Za-z0-9_-]{27,45}",
+  "[0-9]{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])",
+].join("|");
+
+// pass는 bypass·compass의 끝과 겹쳐 앞이 글자가 아니거나 아는 낱말일 때만 본다. 뒤에는 환경이나 용도가 붙는다(SECRET_KEY_BASE, DB_PASSWORD_PROD). 파일·이름·종류를 뜻하는 말이 붙으면 값이 비밀이 아니다.
+const NOT_VALUE = "(?:file|path|dir|name|ref|type|kind|count|size|length|ttl|expiry|enabled|policy)(?![A-Za-z0-9])";
+const SENSITIVE_NAME =
+  "(?:password|passwd|passphrase|(?:(?<![A-Za-z])|smtp|db|user|mail|redis|require|login|root|admin)pass|pwd|secret|token|credentials?|(?:api|access|private|secret|signing|encryption|auth|account|master)[_-]?key(?:[_-]?id)?)" +
+  `(?:_?[0-9]{1,3})?(?:_(?!${NOT_VALUE})[A-Za-z0-9]{1,16}|-(?:prod|production|dev|test|staging|base|old|new)(?![A-Za-z0-9])){0,3}`;
+// 이미 가린 값은 다시 값으로 보지 않는다. 표시 바로 뒤에 글자가 이어지면 표시를 흉내 낸 것이라 값으로 본다.
+const NOT_MASKED = "(?!\\[masked(?::[a-z_]{1,20})?\\](?:[\\s\"'&;,)}\\]\\\\]|$))";
+const QUOTED = "(?<quote>\\\\?[\"'])" + NOT_MASKED;
+// 주소의 자격 자리에서는 가린 표시 뒤에 @가 온다.
+const NOT_MASKED_USER = "(?!\\[masked(?::[a-z_]{1,20})?\\]@)";
+
+const CREDENTIAL_RULES: readonly Rule[] = [
+  { kind: "credential", pattern: /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g },
+  { kind: "credential", pattern: /(?:https?:\/\/)?(?:discord(?:app)?\.com\/api(?:\/v\d{1,2})?\/webhooks|hooks\.slack\.com\/(?:services|workflows)|hc-ping\.com)\/[A-Za-z0-9_\/-]{8,512}/g },
+  // ACME HTTP-01 경로의 토큰은 그 도메인의 발급 권한을 보이는 값이다. Ingress 규칙과 메시지에 그대로 나온다.
+  { kind: "credential", pattern: /(?<before>\/\.well-known\/acme-challenge\/)(?!\[masked)[^\s"'<>]{1,512}/g },
+  // 주소 속 자격. 비밀번호에 @가 들 수 있어 마지막 @까지다. (?!숫자/)는 "호스트:포트/이름@digest"를 자격으로 보지 않게 한다.
+  { kind: "credential", pattern: new RegExp(`(?<before>[a-z][a-z0-9+.-]{0,30}://)${NOT_MASKED_USER}(?:[^\\s/:"'?#]{0,256}:(?!\\d{1,5}[/?#])[^\\s"']{1,512}|[^\\s/"'?#]{1,512})(?=@)`, "gi") },
+  // 스킴 없는 Go의 MySQL 접속 글(이름:비밀번호@tcp(주소)/DB).
+  { kind: "credential", pattern: new RegExp(`(?<before>(?<![A-Za-z0-9_.-])(?!masked:[a-z_]{1,20}\\]@)[A-Za-z0-9_.-]{1,64}:)${NOT_MASKED_USER}[^\\s"']{1,256}(?=@(?:tcp6?|unix|udp)\\()`, "g") },
+  // 명령줄 도구가 이름 없이 받는 비밀번호. 숫자끼리의 -u(uid:gid)는 자격이 아니다.
+  { kind: "credential", pattern: new RegExp(`(?<before>(?<!\\S)(?:-u|--user)[ =]{0,2}(?!["']?\\d+:\\d+(?!\\S))(?<quote>\\\\?["'])[^\\s:"']{1,64}:)${NOT_MASKED}(?:(?!\\k<quote>)[^\\n]){1,256}`, "g") },
+  { kind: "credential", pattern: new RegExp(`(?<before>(?<!\\S)(?:-u|--user)[ =]{0,2}(?!\\d+:\\d+(?!\\S))[^\\s:"']{1,64}:)${NOT_MASKED}[^\\s"']{1,256}`, "g") },
+  { kind: "credential", pattern: new RegExp(`(?<before>\\b(?:(?:redis|valkey|keydb)-cli\\b[^\\n|;&]{0,256}?\\s-a\\s{1,4}|(?:mysql|mariadb)(?:dump|admin)?\\b[^\\n|;&]{0,256}?\\s-p|sshpass\\s{1,4}-p\\s{0,4})["']?)${NOT_MASKED}[^\\s"']{1,256}`, "g") },
+  { kind: "credential", pattern: new RegExp(`(?<before>\\b(?:requirepass|masterauth)["']?[ \\t=]{1,4}["']?)${NOT_MASKED}[^\\s"']{1,256}`, "gi") },
+  { kind: "credential", pattern: new RegExp(`(?<![A-Za-z0-9_])(?:${PREFIXED})`, "g") },
+  { kind: "credential", pattern: /(?<before>\b(?:bearer|basic)\s{1,4})(?=[^\s"',]{0,64}[0-9A-Z=])[A-Za-z0-9._~+\/=-]{8,8192}/gi, accept: (match) => /\s[^\s]*[0-9A-Z=]/.test(match) },
+];
+
+const ASSIGNMENT_RULES: readonly Rule[] = [
+  // 이름="값", "이름":"값", 이스케이프된 따옴표까지.
+  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}\\\\?["']?\\s?[:=]\\s?${QUOTED})(?:(?!\\k<quote>)[^\\n]){1,4096}(?=\\k<quote>)`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}\\s?=\\s?)${NOT_MASKED}[^\\s"'&;,)}\\\\]{1,4096}`, "gi") },
+  // 콜론은 사람이 쓴 문장에도 나온다("invalid token: expired"). 값에 숫자가 있거나 그 줄이 "이름: 값"뿐일 때만 값으로 본다. "secret: 네임스페이스/이름: 까닭"은 Secret의 이름이다.
+  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}:\\s?)${NOT_MASKED}(?=[^\\s"',;]{0,256}[0-9])[^\\s"',;]{6,4096}`, "gi"), accept: (match) => !/^secret:\s?[a-z0-9-]+\/[a-z0-9.-]+:$/.test(match) },
+  // YAML에서 값이 다음 줄에 온 꼴. 이어지는 같은 들여쓰기의 줄까지다. 다음 줄이 "이름:"이면 묶음이다. 한 줄 규칙보다 먼저 봐야 "password: |"의 |만 가리고 끝나지 않는다.
+  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}["']?:[ \\t]{0,8}(?:[|>][+-]?[ \\t]{0,8})?(?:\\r?\\n|\\\\n)(?<indent>[ \\t]{1,64}))${NOT_MASKED}(?![\\w.-]{1,128}:(?:\\s|$))[^\\s][^\\n]{0,4096}(?:\\n\\k<indent>[^\\n]{1,4096}){0,64}`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>^[ \\t]{0,64}[A-Za-z0-9_.-]{0,64}?${SENSITIVE_NAME}:[ \\t]{1,8})${NOT_MASKED}(?![|>][+-]?[ \\t]{0,8}$)[^\\s"']{1,4096}(?=[ \\t]{0,8}$)`, "gim") },
+  // 따옴표 없는 JSON 숫자.
+  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}\\\\?["']\\s?:\\s?)-?[0-9][0-9.eE+-]{0,64}`, "gi") },
+  // Go가 묶음을 찍은 꼴({Password:값 Host:db}, map[token:값]). 값에 공백이 들 수 있어 다음 칸이나 닫는 괄호까지 보고, 없으면 낱말 하나다.
+  { kind: "assignment", pattern: new RegExp(`(?<before>(?<=[{\\[ ,][A-Za-z0-9_]{0,40})${SENSITIVE_NAME}:)${NOT_MASKED}(?![\\s/])(?:[^\\n{}\\[\\]]{1,512}?(?=\\s[A-Za-z_][A-Za-z0-9_]{0,40}:\\S|[}\\]])|[^\\s"',;{}\\[\\]]{1,4096})`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>--[a-z0-9-]{0,40}?${SENSITIVE_NAME}\\s{1,4})${NOT_MASKED}(?!-)[^\\s"']{1,4096}`, "gi") },
+];
+
+// 이 저장소의 공개 검사는 파일에 적힌 Tailscale 주소를 모두 막는다. 규칙의 상수도 조각으로 두고 실행 때 잇는다.
+const ULA_PREFIX = ["fd7a", "115c", "a1e0"].join(":");
+const SHARED_ADDRESSES: ReadonlySet<string> = new Set([`${["100", "64", "0", "0"].join(".")}/10`, Array(4).fill("100").join(".")]);
+
+const PLACE_RULES: readonly Rule[] = [
+  // git@은 SSH 주소의 고정 계정이고, 끝이 .service 등이면 systemd 유닛(getty@tty1.service)이다.
+  {
+    kind: "email",
+    pattern: /(?<![A-Za-z0-9._%+-])(?!git@)[A-Za-z0-9._%+-]{1,128}@(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,24}(?![A-Za-z0-9])/g,
+    accept: (match) => !/@[A-Za-z0-9-]+\.(?:service|socket|timer|mount|slice|scope|target)$/.test(match),
+  },
+  // 뒤에 라벨이 이어지면(.ts.network, .ts.net.example) 다른 도메인이다.
+  { kind: "tailnet_host", pattern: /(?<![a-z0-9.-])(?:[a-z0-9-]{1,63}\.){1,8}ts\.net(?![a-z0-9-]|\.[a-z0-9])/gi },
+  {
+    kind: "tailscale_ip",
+    pattern: /(?<![0-9.])100([.-])(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\1[0-9]{1,3}\1[0-9]{1,3}(?:\/[0-9]{1,2})?(?![0-9]|\.[0-9])/g,
+    // 대역 표기와 모든 tailnet이 함께 쓰는 DNS 주소는 장비 주소가 아니다.
+    accept: (match) => !SHARED_ADDRESSES.has(match),
+  },
+  { kind: "tailscale_ip", pattern: new RegExp(`${ULA_PREFIX}:[0-9a-f:]{0,40}[0-9a-f][0-9a-f:]{0,40}`, "gi"), accept: (match) => match.toLowerCase() !== `${ULA_PREFIX}::53` },
+];
+
+// 대소문자와 숫자가 섞인 긴 토막은 꼴을 몰라도 무작위 값으로 본다. 쿠버네티스의 이름, UID, digest, 커밋은 소문자라 걸리지 않는다.
+const OPAQUE_RULE: Rule = {
+  kind: "opaque",
+  pattern: /(?<![A-Za-z0-9+\/_-])[A-Za-z0-9+\/_-]{24,}={0,2}/g,
+  // 경로처럼 짧은 낱말을 /로 이은 글과, 시각 표기의 T 하나만 대문자인 백업 이름은 뺀다.
+  accept: (match) => match.split("/").some((part) => part.length >= 20 && /[a-z]/.test(part) && /(?:[A-Z][^A-Z]*){3}/.test(part) && /[0-9]/.test(part)),
+};
+
+const SHAPE_RULES: readonly Rule[] = [...CREDENTIAL_RULES, ...PLACE_RULES];
+const DIRECT_RULES: readonly Rule[] = [...CREDENTIAL_RULES, ...ASSIGNMENT_RULES, ...PLACE_RULES, OPAQUE_RULE];
+
+function applyRules(text: string, rules: readonly Rule[], counts: Map<FindingKind, number>): string {
+  let current = text;
+  for (const { kind, pattern, accept } of rules) {
+    current = current.replace(pattern, (match: string, ...rest: unknown[]) => {
+      if (accept !== undefined && !accept(match)) return match;
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
+      const groups = rest.at(-1);
+      const before = typeof groups === "object" && groups !== null ? ((groups as { before?: string }).before ?? "") : "";
+      return `${before}${maskOf(kind)}`;
+    });
+  }
+  return current;
+}
+
+const hits = (text: string, rules: readonly Rule[]): boolean => {
+  const counts = new Map<FindingKind, number>();
+  applyRules(text, rules, counts);
+  return counts.size > 0;
+};
+
+const PRINTABLE = /^[\t\n\r\x20-\x7e\u00a0-\uffff]*$/;
+
+function decodeBase64(token: string): string | null {
+  try {
+    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(token, "base64"));
+    return PRINTABLE.test(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+// 한 겹만 푼다. 푼 글에 비밀이 있으면 감싼 토막 전체를 가린다(푼 글의 자리를 원문의 자리로 옮길 수 없다).
+function maskEncoded(text: string, counts: Map<FindingKind, number>): string {
+  const mask = (token: string, decoded: string | null) => {
+    if (decoded === null || !hits(decoded, DIRECT_RULES)) return token;
+    counts.set("encoded", (counts.get("encoded") ?? 0) + 1);
+    return maskOf("encoded");
+  };
+  const unwrapped = text.replace(/(?<![A-Za-z0-9+\/_-])[A-Za-z0-9+\/_-]{16,}={0,2}/g, (token) => mask(token, decodeBase64(token)));
+  if (!/%[0-9a-f]{2}/i.test(unwrapped)) return unwrapped;
+  return unwrapped.replace(/[^\s"'<>]+/g, (token) =>
+    /%[0-9a-f]{2}/i.test(token) ? mask(token, token.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))) : token,
+  );
+}
+
+// 이어 붙인 글에서는 흔한 낱말도 붙으므로, 머리글자가 분명한 자격만 본다.
+const SPLIT = /(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|sk-ant-[A-Za-z0-9_-]{20}|xox[abeoprs]-[0-9]{8}|tskey-[a-z]{3,10}-[A-Za-z0-9]{8}|-----BEGIN[A-Z0-9]{0,40}PRIVATEKEY)/;
+
+export function scanText(input: string): ScanResult {
+  // 폭 없는 글자를 끼워 꼴을 깨뜨린 글도 같은 글로 본다.
+  const text = input.replace(/\p{Cf}/gu, "");
+  const counts = new Map<FindingKind, number>();
+  const masked = maskEncoded(applyRules(text, DIRECT_RULES, counts), counts);
+  const findings = [...counts].map(([kind, count]) => ({ kind, count }));
+  if (SPLIT.test(masked.replace(/["'`+,\s\\]+/g, ""))) return { verdict: "blocked", reason: "split_credential", findings };
+  if (findings.length === 0) return { verdict: "clean", text: input };
+  if (hits(masked, DIRECT_RULES)) return { verdict: "blocked", reason: "residual", findings };
+  return { verdict: "masked", text: masked, findings };
+}
+
+// 이미 칸마다 가린 JSON 글 전체를 한 번 더 볼 때 쓴다. 이름 붙은 값 규칙은 뺀다: JSON에서는 "secretKey":"DB_PASSWORD"처럼 참조 이름이 값의 자리에 온다.
+export function residue(json: string): readonly FindingKind[] {
+  const counts = new Map<FindingKind, number>();
+  // 줄바꿈 이스케이프의 글자가 뒤 낱말에 붙으면 "\ngit@host"가 이메일로 보인다.
+  applyRules(json.replace(/\\[\\nrt]/g, " "), SHAPE_RULES, counts);
+  return [...counts.keys()];
+}

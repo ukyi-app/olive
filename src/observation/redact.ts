@@ -1,0 +1,276 @@
+// Kubernetes 객체에서 비밀이 들 수 있는 칸을 가린다. env 값, annotation, command·args는 RBAC으로 막을 수 없어 이 파일이 유일한 겹이다.
+// 규칙은 경로가 아니라 칸 이름에 건다. 같은 칸이 PodTemplate, Argo의 history·operation·comparedTo 사본, 처음 보는 CRD 안에도 되풀이해 나오기 때문이다.
+// 값을 아는 칸은 자리로 통째로 가리고, 나머지 글에서는 그 값이 되풀이된 자리(echoes.ts)를 자른 뒤 비밀 검사(src/secret-scan/scan.ts)를 한다. JSON 키는 비밀 검사만 지난다.
+import { type FindingKind, scanText } from "../secret-scan/scan.ts";
+import { cutRanges, echoRanges, knownValues } from "./echoes.ts";
+
+export const FIELD_MASK = "[masked]";
+const BLOCKED_MASK = "[masked:blocked]";
+// 실제 객체의 깊이는 스무 겹 안팎이다. 더 깊은 글은 재귀가 스택을 넘기기 전에 막는다.
+const MAX_DEPTH = 64;
+
+export class RedactionError extends Error {}
+
+export interface Redaction {
+  readonly value: unknown;
+  // 칸의 자리와 메시지의 되풀이로 가린 수, 글에서 비밀 꼴로 가린 종류별 수.
+  readonly fields: number;
+  readonly findings: Readonly<Partial<Record<FindingKind | "blocked", number>>>;
+}
+
+type Json = Record<string, unknown>;
+const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
+
+// 이름만으로 값이 비밀이거나, base64라 검사가 속을 볼 수 없는 칸.
+const SECRET_FIELDS = new Set([
+  "password", "passwd", "passphrase", "token", "bearertoken", "secret", "clientsecret", "apikey", "apitoken", "accesskey", "accesskeyid", "secretkeyid",
+  "secretaccesskey", "sessiontoken", "privatekey", "keyid", "lastprivatekeyhash",
+  "data", "literal", "request", "certificate", "ca", "cabundle", "backuplabelfile", "tablespacemapfile",
+  "machineid", "systemuuid", "commandoutput",
+]);
+// 앱과 CRD가 정한 이름(app.jwt_secret, DB_PASSWORD, client-secret)은 구분자를 빼고 끝말로 본다. 뒤에 환경이나 번호가 붙은 이름까지다.
+const SECRET_SUFFIX = /(?:password|passwd|passphrase|passphrasecommand|token|secret|credentials?|(?:api|access|secret|private|signing|encryption|auth|account|master)key(?:id)?)(?:base|prod|dev|test|staging|old|new|\d{1,3})?$/;
+const SHORT_SECRET_SUFFIX = /(?:^|[^a-z])(?:pass|pwd)$/i;
+// 이 이름들의 값은 비밀이 아니라 Secret의 이름이나 그 안의 키 이름이다: ExternalSecret의 secretKey, CNPG의 serverTLSSecret 등.
+const REFERENCE = /^secretKey$|(?:CA|TLS|^ca|^tls|existing|[Pp]ull)Secret$/;
+
+function isSecretName(name: string): boolean {
+  if (REFERENCE.test(name)) return false;
+  const lower = name.toLowerCase();
+  return SECRET_FIELDS.has(lower) || SECRET_SUFFIX.test(lower.replace(/[^a-z0-9]/g, "")) || SHORT_SECRET_SUFFIX.test(name);
+}
+
+// 답에 그대로 보이고 원인 찾기에 쓰는 칸. 가린 값과 같은 글이 여기 있으면 메시지에서도 지우지 않는다: 숨는 것 없이 이름과 포트만 사라진다.
+const SHOWN_FIELDS = new Set([
+  "namespace", "kind", "apiversion", "image", "images", "imageid", "type", "phase", "status", "state", "health", "protocol", "host", "path", "uid",
+  "port", "containerport", "targetport", "hostport", "nodeport", "ip", "podip", "hostip", "clusterip", "cpu", "memory", "storage", "ephemeral-storage",
+  "timezone", "schedule", "revision", "revisions", "targetrevision",
+]);
+const SHOWN_PARENTS = new Set(["labels", "matchlabels", "commonlabels", "selector", "nodeselector"]);
+// 이름만으로는 다른 글이 들 수 있는 칸이라 값의 꼴까지 본다: Challenge의 reason은 토큰이 든 문장이다.
+const isCodeOrTime = (rawKey: string, value: unknown) =>
+  typeof value === "string" && ((rawKey === "reason" && /^[A-Z][A-Za-z]*$/.test(value)) || (/(?:At|Timestamp)$/.test(rawKey) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)));
+const isShown = (key: string, parent: string) => SHOWN_FIELDS.has(key) || SHOWN_PARENTS.has(parent) || /(?:name|policy|time)$/.test(key);
+// 키는 원인 찾기에 쓰고 값은 무엇이든 들 수 있는 이름-값 묶음.
+const VALUE_MAPS = new Set(["annotations", "commonannotations", "data", "stringdata", "binarydata", "volumeattributes"]);
+const COMMANDS = new Set(["command", "args", "manifests"]);
+// env 밖의 {name, value} 묶음(DB 서버 옵션 등)은 이름이 비밀을 뜻할 때만 값을 가린다. ndots 같은 설정 값은 원인 찾기에 쓴다.
+const SECRET_NAME = /pass|secret|token|key|credential|auth/i;
+const NAMED_VALUES = new Set(["env", "httpheaders", "extvars", "tlas", "info"]);
+
+// Argo source의 도구별 설정. 아는 칸만 남기고 나머지는 새 판이 더한 칸까지 가린다: values처럼 앱의 비밀이 평문으로 드는 자리다.
+const HELM_KEEP = new Set(["releasename", "valuefiles", "ignoremissingvaluefiles", "version", "passcredentials", "skipcrds", "skiptests", "namespace", "kubeversion", "apiversions"]);
+const KUSTOMIZE_KEEP = new Set(["nameprefix", "namesuffix", "namespace", "version", "images", "replicas", "components", "commonlabels", "forcecommonlabels", "forcecommonannotations", "labelwithoutselector"]);
+const PARAMETER_KEEP = new Set(["name", "forcestring", "path"]);
+const CONNECTION_KEEP = new Set(["host", "port", "user", "dbname", "sslmode"]);
+
+export function redact(input: unknown, kind: string): Redaction {
+  let fields = 0;
+  const findings: Partial<Record<FindingKind | "blocked", number>> = {};
+  const note = (name: FindingKind | "blocked", count = 1) => {
+    findings[name] = (findings[name] ?? 0) + count;
+  };
+
+  // 같은 객체를 두 번 걷는다. 첫 걸음은 가릴 값(hidden)과 보이는 값(shown)만 모으고, 둘째 걸음이 그 값을 글에서 지우며 답을 만든다. 메시지가 칸보다 먼저 나올 수 있어 한 번에 할 수 없다.
+  const hidden = new Set<string>();
+  const shown = new Set<string>();
+  let known: ReturnType<typeof knownValues> | null = null;
+
+  const hide = (value: unknown, depth = 0): void => {
+    if (known !== null) return;
+    if (depth > MAX_DEPTH) throw new RedactionError("too_deep");
+    if (typeof value === "string") hidden.add(visible(value));
+    else if (typeof value === "number") hidden.add(String(value));
+    else if (typeof value === "object" && value !== null) for (const child of Object.values(value)) hide(child, depth + 1);
+  };
+  // annotation 안의 사본을 걷는 동안 참이다. 그 사본의 이름과 이미지는 답에 보이지 않는다.
+  let unseen = false;
+  const hideParts = (parts: readonly string[]): void => {
+    for (const part of parts) {
+      hide(part);
+      hide(unescaped(part));
+    }
+  };
+  const show = (value: unknown): void => {
+    if (unseen) return;
+    if (typeof value === "number") shown.add(String(value));
+    // 이미지 주소의 태그와 이름은 메시지에 따로도 나온다.
+    if (typeof value === "string") for (const part of [value, ...value.split(/[:@\/]/)]) shown.add(part);
+  };
+
+  const text = (raw: string, isMessage = true): string => {
+    if (known === null) return raw;
+    const value = visible(raw);
+    const cut = cutRanges(value, isMessage ? [...echoRanges(value), ...known(value)] : echoRanges(value), FIELD_MASK);
+    fields += cut.count;
+    return scanned(cut.text);
+  };
+
+  const scanned = (value: string): string => {
+    const result = scanText(value);
+    if (result.verdict === "clean") return result.text;
+    for (const finding of result.findings) note(finding.kind, finding.count);
+    if (result.verdict === "masked") return result.text;
+    // 글 안에서는 자리를 짚지 못해도 이 칸이라는 것은 안다. 칸 하나를 통째로 가리면 응답 전체를 막지 않아도 된다.
+    note("blocked");
+    return BLOCKED_MASK;
+  };
+
+  const maskAll = (value: unknown): unknown => {
+    if (value === null || value === undefined) return value;
+    hide(value);
+    if (Array.isArray(value)) return value.map(() => maskOne());
+    return maskOne();
+  };
+  const maskOne = (): string => {
+    fields += 1;
+    return FIELD_MASK;
+  };
+
+  // __proto__ 라는 키가 원형을 바꾸지 않고 보통 칸으로 남게 원형 없는 객체에 담는다. 가린 키가 겹치면 뒤 값이 앞 값을 지우므로 번호를 붙인다.
+  const mapEntries = (value: Json, each: (key: string, child: unknown, rawKey: string) => unknown): Json => {
+    const out: Json = Object.create(null);
+    // 이름마다 다음 번호를 기억한다. 겹칠 때마다 2부터 세면 같은 표시가 되는 키의 수에 제곱으로 느려진다.
+    const numbers = new Map<string, number>();
+    for (const [key, child] of Object.entries(value)) {
+      const mapped = each(key.toLowerCase(), child, key);
+      if (mapped === undefined) continue;
+      const name = known === null ? key : scanned(key);
+      let unique = name;
+      let n = numbers.get(name) ?? 2;
+      for (; unique in out; n += 1) unique = `${name}#${n}`;
+      numbers.set(name, n);
+      out[unique] = mapped;
+    }
+    return out;
+  };
+
+  const keepOnly = (value: unknown, keep: ReadonlySet<string>, depth: number, also: (key: string, child: unknown) => unknown = () => undefined): unknown =>
+    isObject(value) ? mapEntries(value, (key, child) => (keep.has(key) ? visibleField(child, key, depth) : (also(key, child) ?? maskAll(child)))) : maskAll(value);
+
+  // 그대로 보이는 칸. 비밀 꼴만 가리고, 가린 값과 같은 글이어도 지우지 않는다.
+  const visibleField = (value: unknown, key: string, depth: number): unknown => {
+    if (Array.isArray(value)) return value.map((child) => visibleField(child, key, depth + 1));
+    if (key.toLowerCase() === "host" && typeof value === "string" && value.includes("@")) {
+      const at = value.lastIndexOf("@");
+      const [user = "", ...password] = value.slice(0, at).split(":");
+      hideParts([value.slice(0, at), user, password.join(":")]);
+      fields += 1;
+      return `${FIELD_MASK}@${visibleField(value.slice(at + 1), key, depth)}`;
+    }
+    if (known === null) show(value);
+    return typeof value === "string" ? text(value, false) : walk(value, key, depth + 1);
+  };
+
+  const eachItem = (value: unknown, item: (child: unknown) => unknown): unknown => (Array.isArray(value) ? value.map(item) : maskAll(value));
+
+  // {name, value} 묶음은 이름과 참조(valueFrom)만 남긴다.
+  const namedValues = (value: unknown, depth: number) => eachItem(value, (item) => keepOnly(item, new Set(["name", "valuefrom"]), depth + 1));
+  const parameters = (value: unknown, depth: number) => eachItem(value, (item) => keepOnly(item, PARAMETER_KEEP, depth + 1));
+
+  // annotation의 last-applied 사본에는 지금 선언에서 바뀐 옛 값이 든다. 그 사본도 같은 규칙으로 걸어 가릴 값만 모은다: 통째로 모으면 보이는 칸의 값까지 메시지에서 지워진다.
+  const maskAnnotation = (value: unknown, depth: number): unknown => {
+    if (known === null && typeof value === "string" && value.startsWith("{")) {
+      const outer = unseen;
+      unseen = true;
+      try {
+        walk(JSON.parse(value), "", depth + 1);
+        return FIELD_MASK;
+      } catch {
+        // JSON이 아니면 보통 값이다.
+      } finally {
+        unseen = outer;
+      }
+    }
+    return maskAll(value);
+  };
+
+  const field = (key: string, value: unknown, parent: string, depth: number, rawKey: string): unknown => {
+    if (key === "managedfields") return undefined;
+    if (key.endsWith("annotations") && isObject(value)) return mapEntries(value, (_, child) => maskAnnotation(child, depth));
+    // data는 참조 목록(ExternalSecret의 spec.data)이기도 해서 묶음일 때만 여기서 가린다.
+    if (VALUE_MAPS.has(key) && (isObject(value) || key !== "data")) return isObject(value) ? mapEntries(value, (_, child) => maskAll(child)) : maskAll(value);
+    if (COMMANDS.has(key)) return maskAll(value);
+    if (NAMED_VALUES.has(key) && (key !== "info" || Array.isArray(value))) return namedValues(value, depth);
+    if (key === "helm") return keepOnly(value, HELM_KEEP, depth, (name, child) => (name === "parameters" || name === "fileparameters" ? parameters(child, depth + 1) : undefined));
+    if (key === "kustomize") return keepOnly(value, KUSTOMIZE_KEEP, depth);
+    if (key === "plugin" && isObject(value)) {
+      return keepOnly(value, new Set(["name"]), depth, (name, child) => (name === "env" ? namedValues(child, depth + 1) : name === "parameters" ? parameters(child, depth + 1) : undefined));
+    }
+    // initdb의 postInit*SQL은 역할 비밀번호를 정하는 자리로 쓰인다.
+    if (key.endsWith("sql") && (typeof value === "string" || Array.isArray(value))) return maskAll(value);
+    if (key === "connectionparameters") return keepOnly(value, CONNECTION_KEEP, depth);
+    if (key === "flexvolume" || (key === "config" && parent === "webhook")) return maskAll(value);
+    if (kind === "Challenge" && key === "key" && parent === "spec") return maskAll(value);
+    // 발급 기관이 준 주문·인가 주소. 계정과 발급 건을 가리킨다.
+    if ((kind === "Challenge" || kind === "Order") && (key === "url" || key === "authorizationurl" || key === "finalizeurl")) return maskAll(value);
+    // ExternalSecret의 rewrite 템플릿과 태그 조건.
+    if (key === "template" && parent === "transform") return maskAll(value);
+    if (key === "tags" && parent === "find" && isObject(value)) return mapEntries(value, (_, child) => maskAll(child));
+    // 같은 이름의 객체(참조, 개인 키 설정)는 안을 따로 본다.
+    if (typeof value !== "boolean" && (isSecretName(rawKey) || (key === "value" && isSecretName(parent)))) {
+      if (Array.isArray(value)) return value.map((child) => (isObject(child) ? walk(child, rawKey, depth + 1) : maskAll(child)));
+      if (!isObject(value)) return maskAll(value);
+    }
+    if (typeof value === "string") {
+      if (key === "repourl") {
+        hideUrlSecrets(value);
+        return text(withoutUrlSecrets(value), false);
+      }
+      // Ingress의 경로는 정규식일 수 있어 "이름=값"이 있을 때만 질의로 본다.
+      const query = key === "path" ? (parent === "httpget" ? /[?#]/ : /\?(?=[^?]*=)/).exec(value) : null;
+      if (query !== null) {
+        hide(value.slice(query.index + 1));
+        fields += 1;
+        return text(`${value.slice(0, query.index)}?${FIELD_MASK}`, false);
+      }
+    }
+    return isShown(key, parent) || isCodeOrTime(rawKey, value) ? visibleField(value, rawKey, depth) : walk(value, rawKey, depth + 1);
+  };
+
+  const hideUrlSecrets = (value: string): void => {
+    if (!URL.canParse(value)) return hide(value);
+    const url = new URL(value);
+    hideParts([url.username, url.password, url.search.slice(1), url.hash.slice(1)]);
+  };
+
+  const walk = (value: unknown, parent: string, depth: number): unknown => {
+    if (depth > MAX_DEPTH) throw new RedactionError("too_deep");
+    if (typeof value === "string") return text(value);
+    if (Array.isArray(value)) return value.map((child) => walk(child, parent, depth + 1));
+    if (isObject(value)) {
+      const secretPair = typeof value.name === "string" && SECRET_NAME.test(value.name);
+      return mapEntries(value, (key, child, rawKey) => (secretPair && key === "value" ? maskAll(child) : field(key, child, parent.toLowerCase(), depth, rawKey)));
+    }
+    return value;
+  };
+
+  walk(input, "", 0);
+  known = knownValues(hidden, shown);
+  fields = 0;
+  return { value: walk(input, "", 0), fields, findings };
+}
+
+// 폭 없는 글자를 끼우면 앞말과 값이 다른 글로 보인다.
+const visible = (value: string): string => value.replace(/\p{Cf}/gu, "");
+
+function unescaped(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+// 저장소 주소의 사용자 정보와 질의에는 접근 토큰이 든다. 파서가 읽지 못하는 꼴(git@host:path)은 비밀 검사에 맡긴다.
+function withoutUrlSecrets(value: string): string {
+  if (!value.includes("://")) return value;
+  if (!URL.canParse(value)) return FIELD_MASK;
+  const url = new URL(value);
+  if (url.username === "" && url.password === "" && url.search === "" && url.hash === "") return value;
+  url.username = "";
+  url.password = "";
+  url.search = "";
+  url.hash = "";
+  return url.href;
+}
