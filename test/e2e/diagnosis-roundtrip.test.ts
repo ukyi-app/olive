@@ -8,7 +8,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash, createPublicKey } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ASK_AGAIN_FROM } from "../../src/body/config.ts";
+import { ASK_AGAIN_FROM, UNASSIGNED_PHASE } from "../../src/body/config.ts";
 import { createBriefInbox } from "../../src/executor/brief-inbox.ts";
 import { createCredentialInbox } from "../../src/executor/credential-inbox.ts";
 import { ExecutorLink } from "../../src/executor/link.ts";
@@ -43,7 +43,7 @@ async function workerIdentity() {
 }
 type Identity = Awaited<ReturnType<typeof workerIdentity>>;
 
-function workerExecutor(w: World, port: number, { store, key }: Identity, policy = POLICY) {
+function workerExecutor(w: World, port: number, { store, key }: Identity, policy = POLICY, profile = PROFILE) {
   const time = loopbackTime();
   const cwd = scratch("olive-diagnosis-cwd-");
   const cleaner = new FakeCleanup();
@@ -54,7 +54,7 @@ function workerExecutor(w: World, port: number, { store, key }: Identity, policy
   const credentials = createCredentialInbox({ epoch: () => link?.epoch() ?? null });
   const worker = new WorkerExecutor({
     instance: "1",
-    profile: { role: "diagnosis", revision: PROFILE, program: process.execPath, argv: [FAKE_DIAGNOSIS], cwd, env: { LANG: "C.UTF-8" }, credentialEnv: "CLAUDE_CODE_OAUTH_TOKEN", stdin: "brief" },
+    profile: { role: "diagnosis", revision: profile, program: process.execPath, argv: [FAKE_DIAGNOSIS], cwd, env: { LANG: "C.UTF-8" }, credentialEnv: "CLAUDE_CODE_OAUTH_TOKEN", stdin: "brief" },
     policyRevision: policy,
     store,
     signingKey: key.privateKey,
@@ -106,7 +106,7 @@ function workerExecutor(w: World, port: number, { store, key }: Identity, policy
 }
 
 // 진단을 켠 감독과 세션, 진단 실행기가 모두 붙어 말을 받을 수 있는 상태.
-async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "unregistered"; pod?: boolean } = {}) {
+async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean } = {}) {
   const w = world();
   const storeId = await firstBoot(w);
   const id = await workerIdentity();
@@ -120,12 +120,12 @@ async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "atta
     return sup;
   };
   const sup = await boot();
-  const worker = kind === "absent" || kind === "unregistered" ? null : workerExecutor(w, port, id, kind === "other_policy" ? "policy-2" : POLICY);
+  const worker = kind === "absent" || kind === "unregistered" ? null : workerExecutor(w, port, id, kind === "other_policy" ? "policy-2" : POLICY, kind === "other_profile" ? "profile-9" : PROFILE);
   const pod = over.pod === true ? sessionPod(w, port) : null;
   const containers = pod === null ? [bodyInit(w), sessionExecutor(w, port)] : [];
   await running(sup);
   if (worker !== null) await until(() => sup.log.all().some((e) => e.event === "worker_executors" && e.fields.missing === ""), "붙은 진단 실행기");
-  return { w, sup, worker, port, boot, containers };
+  return { w, sup, worker, port, boot, containers, attach: () => workerExecutor(w, port, id) };
 }
 
 const outputs = (sup: Supervisor, jobId: string) => sup.front.received.all().filter((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === jobId);
@@ -283,6 +283,36 @@ test("붙어 있는 진단 실행기가 없으면 받되 none_attached를 싣고
   expect(await said(s.sup, input.jobId)).toStartWith("답: ");
   expect(answers(s.w, "start_worker")).toEqual([{ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment", workers: "none_attached", usualMinutes: 5 }]);
   expect(waiting(s.sup)).toEqual([]);
+}, 60_000);
+
+test("부탁한 뒤에 진단 실행기가 붙으면 단계가 배정 전에서 바뀌고, 거두지 않고 이어서 물은 결과가 답으로 나간다", async () => {
+  const s = await scene({ worker: "absent" });
+  const STATUS = ["worker_status", { ref: "$ref" }];
+  const input = await s.sup.front.submit([ask("정상 질문"), STATUS, [...STATUS, [UNASSIGNED_PHASE]], RESULT, SAY]);
+  await until(() => answers(s.w, "worker_status").length > 0, "배정 전의 단계");
+  // 본체 지시가 거둘지를 가르는 이름이 도구의 실제 답과 같다.
+  expect(answers(s.w, "worker_status")[0]).toEqual({ outcome: "ok", tool: "worker_status", ref: expect.any(String), phase: UNASSIGNED_PHASE });
+  s.attach();
+  expect(await said(s.sup, input.jobId)).toContain("관찰: 파드 하나가 다시 떴다");
+  expect(answers(s.w, "start_worker")).toEqual([expect.objectContaining({ outcome: "ok", workers: "none_attached" })]);
+  expect(answers(s.w, "worker_status").at(-1)).toEqual({ outcome: "ok", tool: "worker_status", ref: expect.any(String), phase: expect.not.stringContaining(UNASSIGNED_PHASE) });
+  expect(runs(s.sup)).toHaveLength(1);
+}, 60_000);
+
+test("붙어 있는 진단 실행기의 프로필 revision만 다르면 받되 profile_mismatch를 싣고, 거두면 대기로 남지 않는다", async () => {
+  const s = await scene({ worker: "other_profile" });
+  const input = await s.sup.front.submit([ask("정상 질문"), ["worker_status", { ref: "$ref" }], ["cancel_worker", { ref: "$ref" }], RESULT, SAY]);
+  expect(await said(s.sup, input.jobId)).toStartWith("답: ");
+  expect(answers(s.w, "start_worker")).toEqual([{ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment", workers: "profile_mismatch", usualMinutes: 5 }]);
+  expect(answers(s.w, "worker_status")).toEqual([{ outcome: "ok", tool: "worker_status", ref: expect.any(String), phase: UNASSIGNED_PHASE }]);
+  expect([waiting(s.sup), runs(s.sup)]).toEqual([[], []]);
+}, 60_000);
+
+test("이미 끝난 진단을 거두면 already_ended로 거절되고, 결과를 한 번 더 물으면 그 메모가 답으로 나간다", async () => {
+  const s = await scene();
+  const input = await s.sup.front.submit([ask("정상 질문"), RESULT, ["cancel_worker", { ref: "$ref" }], RESULT, SAY]);
+  expect(await said(s.sup, input.jobId)).toContain("관찰: 파드 하나가 다시 떴다");
+  expect(answers(s.w, "cancel_worker")).toEqual([{ outcome: "refused", tool: "cancel_worker", reason: "already_ended", field: null }]);
 }, 60_000);
 
 test("진단 실행기가 등록표에 없으면 설정이 있어도 도구 넷이 unknown_tool이고, 답 글은 검사 없이 글자 그대로 나간다", async () => {
