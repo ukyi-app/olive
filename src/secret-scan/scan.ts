@@ -1,7 +1,9 @@
-// 비밀 검사: 글에서 자격, 이메일, tailnet 이름, Tailscale 주소를 찾아 그 자리를 가린다. 관측 중계의 응답, 진단 메모, 현관에 내는 답이 같은 규칙을 쓴다.
+// 비밀 검사: 글에서 자격, 쿠키와 인증 머리글의 값(headers.ts), 이메일, tailnet 이름, Tailscale 주소를 찾아 그 자리를 가린다. 관측 중계의 응답, 진단 메모, 현관에 내는 답이 같은 규칙을 쓴다.
 // 결과에는 종류와 수만 있고 원문이나 그 해시는 없다. 부르는 쪽은 "가려서 써도 됨"(masked)과 "글을 쓰면 안 됨"(blocked)을 verdict로 가른다.
 // 이름을 보고 가리는 규칙만 자리표시뿐인 값($TOKEN, <토큰>, ****)을 남긴다. 받는 꼴은 아래 PLACEHOLDER에 있다.
-// 꼴로 찾는 검사라 완전하지 않다. 이름도 꼴도 없는 값("login failed for hunter"), 소문자 16진 비밀(digest와 구별되지 않는다), 비밀을 뜻하지 않는 이름의 값(PIN=1234)은 못 잡는다. 그런 값은 나온 칸의 자리로 가려야 한다.
+// 꼴로 찾는 검사라 완전하지 않다. 이름도 꼴도 없는 값("login failed for hunter"), 소문자 16진 비밀(digest와 구별되지 않는다), 비밀을 뜻하지 않는 이름의 값(PIN=1234, 쿠키 밖의 session=…)은 못 잡는다. 그런 값은 나온 칸의 자리로 가려야 한다.
+import { COOKIE_MEMBER, HEADER_SCANS, type HeaderScan, SESSION_NAME } from "./headers.ts";
+
 export type FindingKind = "credential" | "assignment" | "email" | "tailnet_host" | "tailscale_ip" | "opaque" | "encoded";
 
 export interface Finding {
@@ -20,6 +22,12 @@ interface Rule {
   readonly pattern: RegExp;
   // 가릴 값 앞뒤에 남길 글의 묶음 이름은 before·after다. 없으면 맞은 글 전체를 가린다.
   readonly accept?: (match: string) => boolean;
+}
+
+// 값의 끝을 정규식 하나로 정할 수 없는 것. 가릴 자리만 돌려준다.
+interface ScanRule {
+  readonly kind: FindingKind;
+  readonly scan: HeaderScan;
 }
 
 export const maskOf = (kind: FindingKind) => `[masked:${kind}]`;
@@ -53,6 +61,7 @@ const NOT_VALUE = "(?:file|path|dir|name|ref|type|kind|count|size|length|ttl|exp
 const SENSITIVE_NAME =
   "(?:password|passwd|passphrase|(?:(?<![A-Za-z])|smtp|db|user|mail|redis|require|login|root|admin)pass|pwd|secret|token|credentials?|(?:api|access|private|secret|signing|encryption|auth|account|master)[_-]?key(?:[_-]?id)?)" +
   `(?:_?[0-9]{1,3})?(?:_(?!${NOT_VALUE})[A-Za-z0-9]{1,16}|-(?:prod|production|dev|test|staging|base|old|new)(?![A-Za-z0-9])){0,3}`;
+const LOGIN_NAME = `(?:${SESSION_NAME}|${COOKIE_MEMBER})`;
 // 이미 가린 값은 다시 값으로 보지 않는다. 표시 바로 뒤에 글자가 이어지면 표시를 흉내 낸 것이라 값으로 본다.
 const NOT_MASKED = "(?!\\[masked(?::[a-z_]{1,20})?\\](?:[\\s\"'&;,)}\\]\\\\]|$))";
 // 주소의 자격 자리에서는 가린 표시 뒤에 @가 온다.
@@ -80,22 +89,31 @@ const CREDENTIAL_RULES: readonly Rule[] = [
 const IN_QUOTES = `(?:\\\\[^\\n]|(?!\\k<quote>)[^\\n\\\\]){1,4096}`;
 const IN_ESCAPED_QUOTES = `(?:\\\\\\\\(?:\\\\[^\\n]|[^\\n\\\\])|(?!\\k<quote>)[^\\n]){1,4096}`;
 
-const ASSIGNMENT_RULES: readonly Rule[] = [
+const assignmentRules = (name: string): readonly Rule[] => [
   // 이름="값", "이름":"값", 이스케이프된 따옴표까지. 닫는 따옴표가 없으면(잘린 글) 줄 끝까지다.
-  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}\\\\?["']?\\s?[:=]\\s?(?<quote>["'])${NOT_MASKED})${IN_QUOTES}`, "gi") },
-  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}\\\\?["']?\\s?[:=]\\s?(?<quote>\\\\["'])${NOT_MASKED})${IN_ESCAPED_QUOTES}`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>${name}\\\\?["']?\\s?[:=]\\s?(?<quote>["'])${NOT_MASKED})${IN_QUOTES}`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>${name}\\\\?["']?\\s?[:=]\\s?(?<quote>\\\\["'])${NOT_MASKED})${IN_ESCAPED_QUOTES}`, "gi") },
   // ${이름}의 }는 값의 끝이 아니다. 거기서 끊으면 뒤에 붙은 값(${X}hunter2)이 남는다. 다음 비밀의 이름은 삼키지 않는다: 삼키면 그 값이 남는다.
-  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}\\s?=\\s?)${NOT_MASKED}[^\\s"'&;,)}\\\\]{1,4096}(?:(?<=\\$\\{[^\\s"'{}]{0,256})\\}(?!--|${SENSITIVE_NAME})(?:(?!--|${SENSITIVE_NAME})[^\\s"'&;,)}\\\\]){0,4096}){0,64}`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>${name}\\s?=\\s?)${NOT_MASKED}[^\\s"'&;,)}\\\\]{1,4096}(?:(?<=\\$\\{[^\\s"'{}]{0,256})\\}(?!--|${name})(?:(?!--|${name})[^\\s"'&;,)}\\\\]){0,4096}){0,64}`, "gi") },
   // 콜론은 사람이 쓴 문장에도 나온다("invalid token: expired"). 값에 숫자가 있거나 그 줄이 "이름: 값"뿐일 때만 값으로 본다. "secret: 네임스페이스/이름: 까닭"은 Secret의 이름이다.
-  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}:\\s?)${NOT_MASKED}(?=[^\\s"',;]{0,256}[0-9])[^\\s"',;]{6,4096}`, "gi"), accept: (match) => !/^secret:\s?[a-z0-9-]+\/[a-z0-9.-]+:$/.test(match) },
+  { kind: "assignment", pattern: new RegExp(`(?<before>${name}:\\s?)${NOT_MASKED}(?=[^\\s"',;]{0,256}[0-9])[^\\s"',;]{6,4096}`, "gi"), accept: (match) => !/^secret:\s?[a-z0-9-]+\/[a-z0-9.-]+:$/.test(match) },
   // YAML에서 값이 다음 줄에 온 꼴. 이어지는 같은 들여쓰기의 줄까지다. 다음 줄이 "이름:"이면 묶음이다. 한 줄 규칙보다 먼저 봐야 "password: |"의 |만 가리고 끝나지 않는다.
-  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}["']?:[ \\t]{0,8}(?:[|>][+-]?[ \\t]{0,8})?(?:\\r?\\n|\\\\n)(?<indent>[ \\t]{1,64}))${NOT_MASKED}(?![\\w.-]{1,128}:(?:\\s|$))[^\\s][^\\n]{0,4096}(?:\\n\\k<indent>[^\\n]{1,4096}){0,64}`, "gi") },
-  { kind: "assignment", pattern: new RegExp(`(?<before>^[ \\t]{0,64}[A-Za-z0-9_.-]{0,64}?${SENSITIVE_NAME}:[ \\t]{1,8})${NOT_MASKED}(?![|>][+-]?[ \\t]{0,8}$)[^\\s"']{1,4096}(?=[ \\t]{0,8}$)`, "gim") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>${name}["']?:[ \\t]{0,8}(?:[|>][+-]?[ \\t]{0,8})?(?:\\r?\\n|\\\\n)(?<indent>[ \\t]{1,64}))${NOT_MASKED}(?![\\w.-]{1,128}:(?:\\s|$))[^\\s][^\\n]{0,4096}(?:\\n\\k<indent>[^\\n]{1,4096}){0,64}`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>^[ \\t]{0,64}[A-Za-z0-9_.-]{0,64}?${name}:[ \\t]{1,8})${NOT_MASKED}(?![|>][+-]?[ \\t]{0,8}$)[^\\s"']{1,4096}(?=[ \\t]{0,8}$)`, "gim") },
   // 따옴표 없는 JSON 숫자.
-  { kind: "assignment", pattern: new RegExp(`(?<before>${SENSITIVE_NAME}\\\\?["']\\s?:\\s?)-?[0-9][0-9.eE+-]{0,64}`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>${name}\\\\?["']\\s?:\\s?)-?[0-9][0-9.eE+-]{0,64}`, "gi") },
   // Go가 묶음을 찍은 꼴({Password:값 Host:db}, map[token:값]). 값에 공백이 들 수 있어 다음 칸이나 닫는 괄호까지 보고, 없으면 낱말 하나다.
-  { kind: "assignment", pattern: new RegExp(`(?<before>(?<=[{\\[ ,][A-Za-z0-9_]{0,40})${SENSITIVE_NAME}:)${NOT_MASKED}(?![\\s/])(?:[^\\n{}\\[\\]]{1,512}?(?=\\s[A-Za-z_][A-Za-z0-9_]{0,40}:\\S|[}\\]])|[^\\s"',;{}\\[\\]]{1,4096})`, "gi") },
-  { kind: "assignment", pattern: new RegExp(`(?<before>--[a-z0-9-]{0,40}?${SENSITIVE_NAME}\\s{1,4})${NOT_MASKED}(?!-)[^\\s"']{1,4096}`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>(?<=[{\\[ ,][A-Za-z0-9_]{0,40})${name}:)${NOT_MASKED}(?![\\s/])(?:[^\\n{}\\[\\]]{1,512}?(?=\\s[A-Za-z_][A-Za-z0-9_]{0,40}:\\S|[}\\]])|[^\\s"',;{}\\[\\]]{1,4096})`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>--[a-z0-9-]{0,40}?${name}\\s{1,4})${NOT_MASKED}(?!-)[^\\s"']{1,4096}`, "gi") },
+];
+
+// 쿠키와 세션의 규칙은 비밀 이름의 규칙이 다 가린 글에 건다. 순서가 바뀌면 "session_id= token: 값"에서 token:까지를 세션 값으로 가려 뒤의 값이 이름을 잃고 남는다.
+const ASSIGNMENT_RULES: readonly (Rule | ScanRule)[] = [
+  ...assignmentRules(SENSITIVE_NAME),
+  ...HEADER_SCANS.map((scan) => ({ kind: "assignment", scan }) as const),
+  ...assignmentRules(LOGIN_NAME),
+  // OAuth의 인가 코드. code는 오류 번호나 나라에도 쓰는 이름이라 주소의 질의에서 여섯 자부터만 본다. JSON은 &를 \u0026으로도 적는다.
+  { kind: "assignment", pattern: new RegExp(`(?<before>(?:[?&]|&amp;|\\\\u0026)code=)${NOT_MASKED}[^\\s"'&#<>\\\\]{6,4096}`, "gi") },
 ];
 
 // 자리표시로 보는 값. 새로 보이게 되는 글자가 이 꼴뿐이도록 낱말까지 닫아 둔다: "$ECRET123"이나 "<hunter2secret>" 같은 진짜 암호는 모양만으로 자리표시와 갈리지 않는다.
@@ -171,12 +189,25 @@ const OPAQUE_RULE: Rule = {
 };
 
 const SHAPE_RULES: readonly Rule[] = [...CREDENTIAL_RULES, ...PLACE_RULES];
-const DIRECT_RULES: readonly Rule[] = [...CREDENTIAL_RULES, ...ASSIGNMENT_RULES, ...PLACE_RULES, OPAQUE_RULE];
+const DIRECT_RULES: readonly (Rule | ScanRule)[] = [...CREDENTIAL_RULES, ...ASSIGNMENT_RULES, ...PLACE_RULES, OPAQUE_RULE];
 
 // 푼 글(base64, %40)은 토막 전체를 가리거나 남긴다. 거기서 자리표시를 봐주면 옆의 글까지 드러나므로 "mask"로 부른다.
-function applyRules(text: string, rules: readonly Rule[], counts: Map<FindingKind, number>, placeholders: "keep" | "mask"): string {
+function applyRules(text: string, rules: readonly (Rule | ScanRule)[], counts: Map<FindingKind, number>, placeholders: "keep" | "mask"): string {
   let current = text;
-  for (const { kind, pattern, accept } of rules) {
+  for (const rule of rules) {
+    if ("scan" in rule) {
+      let out = "";
+      let end = 0;
+      for (const value of rule.scan(current)) {
+        if (placeholders === "keep" && isPlaceholder(current, value.nameAt, value.start, current.slice(value.start, value.end), value.quote)) continue;
+        counts.set(rule.kind, (counts.get(rule.kind) ?? 0) + 1);
+        out += current.slice(end, value.start) + maskOf(rule.kind);
+        end = value.end;
+      }
+      current = out + current.slice(end);
+      continue;
+    }
+    const { kind, pattern, accept } = rule;
     current = current.replace(pattern, (match: string, ...rest: unknown[]) => {
       if (accept !== undefined && !accept(match)) return match;
       const last = rest.at(-1);
@@ -193,7 +224,7 @@ function applyRules(text: string, rules: readonly Rule[], counts: Map<FindingKin
   return current;
 }
 
-const hits = (text: string, rules: readonly Rule[], placeholders: "keep" | "mask"): boolean => {
+const hits = (text: string, rules: readonly (Rule | ScanRule)[], placeholders: "keep" | "mask"): boolean => {
   const counts = new Map<FindingKind, number>();
   applyRules(text, rules, counts, placeholders);
   return counts.size > 0;
@@ -233,7 +264,7 @@ const SECRET_HEAD = `(?:${PREFIXED}|(?:bearer|basic|(?:redis|valkey|keydb)-cli|(
 // 색이 바뀌는 자리는 비밀의 가운데일 수도, 앞뒤 낱말과의 경계일 수도 있다. 앞뒤의 글자를 보는 규칙이 있어, 경계인데 붙이면(foo + AKIA…) 비밀을 놓친다.
 const STARTS_SECRET = new RegExp(`(?:pass|${SECRET_HEAD})`, "iy");
 // 끝 글자로 읽힌 글자부터가 비밀의 머리이면 끝 글자가 빠진 깨진 이스케이프다("ESC[password"). 그 글자는 뒤 낱말의 것으로 남긴다.
-const BROKEN_BEFORE = new RegExp(`(?:${SENSITIVE_NAME}|${SECRET_HEAD}|discord|hooks\\.slack|hc-ping|${ULA_PREFIX})`, "iy");
+const BROKEN_BEFORE = new RegExp(`(?:${SENSITIVE_NAME}|${LOGIN_NAME}|${SECRET_HEAD}|(?:set-|proxy-)?(?:cookie|authorization)|discord|hooks\\.slack|hc-ping|${ULA_PREFIX})`, "iy");
 const ENDS_SECRET = /(?:(?:AKIA|ASIA)[A-Z0-9]{16}|[0-9]{8,10}:[A-Za-z0-9_-]{35}|\.ts\.net)$/;
 
 const startsAt = (pattern: RegExp, text: string, at: number): boolean => {
