@@ -3,7 +3,7 @@
 // 결과는 작업자가 쓴 글이고 남이 쓴 로그를 옮긴 글이 들 수 있어, 비밀 검사(src/secret-scan/scan.ts)를 지난 글만 나간다.
 // 자르기는 검사 뒤에만 한다. 먼저 자르면 자격의 앞 조각만 남아 꼴로 찾는 검사가 놓친다.
 import { limits, type Result } from "../../contract/v1/index.ts";
-import { scanText, type ScanResult } from "../../secret-scan/scan.ts";
+import { scanText, type ScanResult, withoutInvisible } from "../../secret-scan/scan.ts";
 import { type ResultBackend, resultBody, type StoreAnswer, type StoreInput, storeResult } from "./result-store.ts";
 import { publicResult, RESULT_REF } from "./tools.ts";
 
@@ -60,11 +60,15 @@ function masked(result: Result, scan: (text: string) => ScanResult): Result {
   const summary = clean(result.summary);
   const items = result.items.map(({ kind, text }) => ({ kind, text: clean(text) }));
   const refs = result.refs.map(({ kind, ref, digest }) => ({ kind, ref: clean(ref), digest }));
-  // 칸마다 깨끗해도 이어 읽으면 자격이 될 수 있다. 칸을 넘는 자격은 가릴 자리를 짚을 수 없어 전체를 막는다.
-  const joined = [summary, ...items.map((item) => item.text), ...refs.map((ref) => ref.ref)].join("\n");
-  if (blocked || scan(joined).verdict !== "clean") return { role: result.role, outcome: result.outcome, summary: WITHHELD_SUMMARY, items: [], refs: [] };
+  // 칸을 넘는 자격은 가릴 자리를 짚을 수 없어 전체를 막는다. 가리기 전의 칸을 이어서 본다: 가린 칸을 이으면 개인 키의 머리 줄이 표시로 바뀌어, 뒤 칸의 본문이 키라는 근거가 없다.
+  // 이어서 가린 글이 칸마다 가린 글과 같으면 자격은 모두 한 칸 안에 있고, 이은 글에 남은 비밀 꼴도 없다.
+  const whole = scan(joined(result));
+  const apart = joined({ summary, items, refs });
+  if (blocked || whole.verdict === "blocked" || withoutInvisible(whole.text) !== withoutInvisible(apart)) return { role: result.role, outcome: result.outcome, summary: WITHHELD_SUMMARY, items: [], refs: [] };
   return fit({ role: result.role, outcome: result.outcome, summary, items, refs });
 }
+
+const joined = ({ summary, items, refs }: Pick<Result, "summary" | "items" | "refs">): string => [summary, ...items.map(({ text }) => text), ...refs.map(({ ref }) => ref)].join("\n");
 
 // 가린 표시가 원래 값보다 길면 계약의 상한을 넘을 수 있다. 넘은 결과는 처리기가 꼴이 틀린 것으로 버리므로 여기서 상한에 맞춘다.
 // 참조는 자르지 않고 뺀다: 앞부분만 남은 참조는 다른 곳을 가리킨다.

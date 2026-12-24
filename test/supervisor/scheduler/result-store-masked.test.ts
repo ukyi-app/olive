@@ -84,6 +84,14 @@ test("가릴 수 있는 비밀은 가린 글만, 짚지 못하는 비밀은 안�
   }
 });
 
+test("여러 칸에 나뉜 개인 키는 안내 글만 보관하고, 보관 폴더에 키의 본문이 없다", () => {
+  const { backend, dir } = store();
+  const input = report({ ...RESULT, items: plants.PRIVATE_KEY.split("\n").map((text) => ({ kind: "finding", text })) });
+  const { ref } = kept(backend, input);
+  expect(planted(dir)).toBe(0);
+  expect(textOf(backend, ref, input)).toEqual({ ...RESULT, summary: NOTICE, items: [], refs: [] });
+});
+
 test("검사가 던지면 unknown이고 폴더에 아무 파일도 없다. 검사가 돌아오면 같은 보고가 보관된다", () => {
   const { backend, dir } = store();
   const input = report(MASKABLE);

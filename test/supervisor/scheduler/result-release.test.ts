@@ -1,5 +1,6 @@
 // 결과 본문을 본체에 내주기 전의 검사와 자르기(result-release.ts). 심는 비밀은 모두 지어낸 값이다(test/secret-scan/plants.ts).
 import { expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 import { limits, type Result } from "../../../src/contract/v1/index.ts";
 import { releaseResult } from "../../../src/supervisor/scheduler/result-release.ts";
 import { resultBody } from "../../../src/supervisor/scheduler/result-store.ts";
@@ -48,6 +49,38 @@ test("가릴 자리를 짚지 못하면 결과 전체를 내주지 않고 그 �
   // 칸을 넘는 조각: 칸마다 보면 어느 칸도 비밀 꼴이 아니다.
   expect(released({ summary: `키는 ${a}`, items: [finding(b), finding(c)] })).toEqual(WITHHELD);
   expect(released({ items: [finding("password="), finding(plants.plain("x"))] })).toEqual(WITHHELD);
+});
+
+test("여러 칸에 나뉜 개인 키는 첫 칸의 머리 줄만 가리지 않고 결과 전체를 내주지 않는다", () => {
+  const lines = plants.PRIVATE_KEY.split("\n");
+  expect(lines).toHaveLength(3);
+  expect(released({ items: lines.map(finding) })).toEqual(WITHHELD);
+  // 아래 키는 이 시험이 만들고 버린다.
+  const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+  const chunks = rsa.match(/[^]{1,500}/g) as string[];
+  expect(chunks.length).toBeGreaterThan(2);
+  expect(released({ items: chunks.map(finding) })).toEqual(WITHHELD);
+  const sec1 = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "sec1", format: "pem" }) as string;
+  expect(released({ items: sec1.trim().split("\n").map(finding) })).toEqual(WITHHELD);
+});
+
+test("항목과 참조에 나뉜 토큰도 결과 전체를 내주지 않는다", () => {
+  const [a, b, c] = [plants.GITHUB_TOKEN.slice(0, 12), plants.GITHUB_TOKEN.slice(12, 24), plants.GITHUB_TOKEN.slice(24)];
+  const refs = [b, c].map((ref) => ({ kind: "path" as const, ref, digest: null }));
+  expect(released({ items: [finding(a)], refs })).toEqual(WITHHELD);
+});
+
+test("비밀이 저마다 한 칸 안에 있는 메모는 통째로 막지 않는다. 보이지 않는 글자가 든 칸도 그대로 남는다", () => {
+  const kept = ["couldn't find key DB_PASSWORD in Secret web/web-env", "⚠\ufe0f 다시 시작 5회, invalid token: expired"];
+  const got = released({
+    summary: "⚠\ufe0f 웹 파드가 기동하지 못한다",
+    items: [finding(`인증 ${plants.GITHUB_TOKEN} 실패`), finding(plants.PRIVATE_KEY), finding(`담당 ${plants.EMAIL}`), ...kept.map(finding)],
+  });
+  expect(got).toEqual({
+    ...BASE,
+    summary: "⚠\ufe0f 웹 파드가 기동하지 못한다",
+    items: [finding("인증 [masked:credential] 실패"), finding("[masked:credential]"), finding("담당 [masked:email]"), ...kept.map(finding)],
+  });
 });
 
 test("가린 글이 칸의 상한을 넘으면 앞부분과 잘림 표시만 남고, 자르는 자리에 걸친 비밀의 조각이 없다", () => {

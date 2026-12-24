@@ -50,7 +50,8 @@ interface World {
   results: ResultBackend;
   store: Partial<ResultBackend>;
   // 다음 난수 읽기들. 다 쓰면 실제 난수다.
-  bytes: Uint8Array[];}
+  bytes: Uint8Array[];
+}
 
 // prepare: 장부를 연 뒤 할 일. 기본은 복원을 다 거친 장부에 소유자 둘(A, B)을 접수한다. options는 장부 열기의 선택(결함 주입 등)이다.
 function world(prepare: (ledger: Ledger) => void = withOwners, options: Parameters<typeof open>[1] = {}): World {
