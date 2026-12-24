@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { RELAY_SOCKET, TOOL_SOCKET } from "../../src/session/relay-layout.ts";
 import { callTool } from "../../src/body/socket.ts";
 import { encodeToolRequest } from "../../src/session/tool-wire.ts";
-import { type BodyProcessOptions, createBodyProcessPort, CREDENTIAL_SOCKET, firstIdle, HC_CONNECT, HC_GET, HC_SERVER_STOP, sendOutcome, SERVER_STOP_WAIT_MS } from "../../src/session/body-port.ts";
+import { type BodyProcessOptions, createBodyProcessPort, CREDENTIAL_SOCKET, firstIdle, HC_CONNECT, HC_GET, HC_SERVER_STOP, sendOutcome, sendRequest, SERVER_STOP_WAIT_MS } from "../../src/session/body-port.ts";
 import { type PeerCredentials, peerOfSocket } from "../../src/session/credential-socket.ts";
 import type { BodyLaunch, InsertOutcome, InsertReadiness } from "../../src/session/start.ts";
 import { scratch, sha256, until } from "../executor/support.ts";
@@ -326,10 +326,53 @@ test("첫 idle 판정: 보고가 있고 최상위와 하위 기록이 모두 입
   expect(firstIdle(null)).toBe(false);
 });
 
+// 실제 Claude Code 2.1.348의 입력란에서 잰 것이 기대값의 근거다: 줄 처음의 !와 /는 셸·명령이고, 빈칸 뒤 @경로는 파일을 읽고, 양방향 제어 글자가
+// 있으면 Enter가 글을 보내지 않고, DEL·C1·U+2028·U+2029는 지워지거나 줄바꿈이 된다.
+const typed = (text: string): string => JSON.parse(new TextDecoder().decode(sendRequest(text, null))).params.text;
+const INPUT_KEPT_OUT = /[@\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
+test("본체 포트 sendRequest: 입력란이 다르게 읽는 글자를 JSON 이스케이프로 바꾸고, 풀면 원문과 같다", () => {
+  const material = (request: string, quoted: string[] = []) => JSON.stringify({ v: 1, request, quoted });
+  expect(typed(material("봐 @/etc/hostname 줘"))).toBe('{"v":1,"request":"봐 \\u0040/etc/hostname 줘","quoted":[]}');
+  expect(typed(material("앞\u202e뒤"))).toBe('{"v":1,"request":"앞\\u202e뒤","quoted":[]}');
+  const special = [
+    "@/proc/self/environ",
+    '이 파일 @"with space.txt" 와 @~/.claude.json',
+    "첫 줄\n@/etc/hostname\n!env\n/exit",
+    "앞\u001b[201~\r/exit\r",
+    ...[0x7f, 0x85, 0x9b, 0x61c, 0x200e, 0x200f, 0x2028, 0x2029, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069].map((code) => `앞${String.fromCharCode(code)}뒤`),
+  ];
+  for (const request of special) {
+    const text = typed(material(request, [request]));
+    expect(text, JSON.stringify(request)).not.toMatch(INPUT_KEPT_OUT);
+    expect(JSON.parse(text)).toEqual({ v: 1, request, quoted: [request] });
+  }
+});
+
+test("본체 포트 sendRequest: 그 글자가 없는 입력 자료는 바이트 그대로 넣는다", () => {
+  const plain = ["안녕 올리브!", "! 정말 좋다", "/etc/hosts 를 봐 줘", "```ts\nconst a = 1;\n```", "첫 줄\n둘째 줄", "가족 👨‍👩‍👧 ❤️"];
+  for (const request of plain) {
+    const text = JSON.stringify({ v: 1, request, quoted: ["인용"] });
+    expect(typed(text)).toBe(text);
+  }
+});
+
+test("본체 포트 sendRequest: 입력 자료의 꼴이 아닌 글도 셸·명령·끝내기로 읽히지 않게 JSON 문자열로 싼다", () => {
+  for (const text of ["!env", "/exit", " /exit", "\n/logout", "exit", "@/etc/hostname", "[1]", "{ 깨진", "안녕"]) {
+    const line = typed(text);
+    expect(line[0], text).toBe('"');
+    expect(line, text).not.toMatch(INPUT_KEPT_OUT);
+    expect(JSON.parse(line), text).toBe(text);
+  }
+  // 객체여도 줄이 나뉘어 있으면 한 줄로 다시 쓴다.
+  expect(typed('\n{\n"v": 1 }')).toBe('{"v":1}');
+});
+
 test("본체 포트 insert: started인 core에 hc connect(고정 argv)를 띄워 표준 입력의 terminal.send(if idle) 한 줄로 넣는다. 원문은 argv·폴더·로그에 없고, hc 답의 종류마다 다른 끝이다", async () => {
   const h = harness();
   const signal = () => new AbortController().signal;
-  const text = `세션 입력 원문 표지 ${randomUUID()}`;
+  const marker = `세션 입력 원문 표지 ${randomUUID()}`;
+  const text = JSON.stringify({ v: 1, request: marker, quoted: [] });
   // 띄운 core가 없으면 넣지 않는다.
   expect(await h.put(text)).toEqual({ kind: "refused", reason: "unavailable" });
   const body = h.body();
@@ -348,9 +391,9 @@ test("본체 포트 insert: started인 core에 hc connect(고정 argv)를 띄워
   expect(await h.put(text)).toEqual({ kind: "unconfirmed", reason: "hc_error" });
 
   // 원문은 hc의 argv(calls.log)·실행 폴더 전체·로그에 없다.
-  expect(hc.calls().filter((call) => call.join(" ").includes(text))).toEqual([]);
-  expect(hits(h.root, text)).toBe(0);
-  expect(h.logs.some((line) => line.includes(text))).toBe(false);
+  expect(hc.calls().filter((call) => call.join(" ").includes(marker))).toEqual([]);
+  expect(hits(h.root, marker)).toBe(0);
+  expect(h.logs.some((line) => line.includes(marker))).toBe(false);
 
   // 멈춘 뒤에는 넣지 않는다.
   await h.port.stop();
@@ -362,7 +405,8 @@ test("본체 포트 insert: started인 core에 hc connect(고정 argv)를 띄워
 test("본체 포트 insert: 넣기 직전 hc get으로 본 상태가 idle이면 if idle로, done(턴을 마친 Claude)이면 if 없이 넣고, working·blocked·error·모름·읽지 못함이면 넣지 않고 서로 다른 이유로 거절하며 로그에는 상태 낱말만 남긴다", async () => {
   const h = harness();
   const signal = () => new AbortController().signal;
-  const text = `세션 입력 원문 표지 ${randomUUID()}`;
+  const marker = `세션 입력 원문 표지 ${randomUUID()}`;
+  const text = JSON.stringify({ v: 1, request: marker, quoted: [] });
   const modelText = `모델이 쓴 글 표지 ${randomUUID()}`;
   h.body();
   expect(await h.launch()).toMatchObject({ kind: "started" });
@@ -404,7 +448,7 @@ test("본체 포트 insert: 넣기 직전 hc get으로 본 상태가 idle이면 
   expect(h.logs.slice(before)).toEqual(["hc가 넣지 않았다(not_idle, 넣기 전 본체 상태 idle)"]);
 
   // 원문과 모델이 쓴 글(status.msg)은 로그에 없다.
-  expect(h.logs.some((line) => line.includes(text) || line.includes(modelText) || line.includes("새 낱말"))).toBe(false);
+  expect(h.logs.some((line) => line.includes(marker) || line.includes(modelText) || line.includes("새 낱말"))).toBe(false);
 });
 
 test("본체 포트 sendOutcome: result면 inserted, hc가 넣지 않았다고 답한 종류는 refused, 그 밖은 넣었는지 모르는 unconfirmed다", () => {
@@ -425,7 +469,8 @@ test("본체 포트 sendOutcome: result면 inserted, hc가 넣지 않았다고 �
 test("본체 포트 insert: 상태를 읽은 뒤 그 core가 멈췄거나 바뀌었으면 send는 요청을 만들지 않고 unavailable이고, ticket은 한 번만 쓴다", async () => {
   const h = harness();
   const signal = () => new AbortController().signal;
-  const text = `세션 입력 원문 표지 ${randomUUID()}`;
+  const marker = `세션 입력 원문 표지 ${randomUUID()}`;
+  const text = JSON.stringify({ v: 1, request: marker, quoted: [] });
   h.body();
   expect(await h.launch()).toMatchObject({ kind: "started" });
   const hc = h.hcHome()!;

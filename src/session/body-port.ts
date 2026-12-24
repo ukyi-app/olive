@@ -133,8 +133,26 @@ function stateLabel(readiness: Extract<BodyReadiness, { kind: "not_ready" }>): s
   return readiness.state === "unknown" ? "모름" : readiness.state;
 }
 
+// Claude Code의 입력란과 터미널이 글자 그대로 모델에 넘기지 않는 글자(2.1.348 실측). @ 뒤의 경로는 파일로 읽고, 양방향 제어 글자가 하나라도
+// 있으면 Enter가 글을 보내지 않아 다음 입력과 붙고(상태는 idle이라 hc의 답으로는 알 수 없다), DEL·C1은 지우고 줄 구분 글자는 줄바꿈으로 바꾼다.
+const NOT_TYPED_AS_IS = /[@\u007f-\u009f\u2028\u2029\p{Bidi_Control}]/gu;
+
+// 본체의 입력란에 칠 한 줄. 줄이 늘 {나 "로 시작해 셸(!)·명령(/)·끝내기(exit)로 읽히지 않는다. 풀면 원문과 같은 JSON이다.
+// 감독이 보내는 입력 자료(JSON 객체)는 위 글자가 없으면 바이트 그대로다. 그 꼴이 아닌 글은 JSON 문자열로 싼다.
+function inputLine(text: string): string {
+  let value: unknown = text;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (isRecord(parsed)) value = parsed;
+  } catch {
+    // JSON이 아닌 글이다.
+  }
+  return JSON.stringify(value).replace(NOT_TYPED_AS_IS, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 // hc connect에 쓰는 요청 한 줄. 받은 쪽(부른 쪽)이 쓴 뒤 0으로 채운다. condition이 null이면 if를 싣지 않는다.
-export function sendRequest(text: string, condition: "idle" | null): Uint8Array {
+export function sendRequest(input: string, condition: "idle" | null): Uint8Array {
+  const text = inputLine(input);
   const params = condition === null ? { terminal: HC_TERMINAL, text } : { terminal: HC_TERMINAL, text, if: condition };
   return new TextEncoder().encode(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "terminal.send", params })}\n`);
 }
