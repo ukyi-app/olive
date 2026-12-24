@@ -1,10 +1,12 @@
 // 중계의 길을 아는 모듈이 중계와 같은 말을 하는지, 답을 정한 크기 안에 정직하게 담는지.
 import { expect, test } from "bun:test";
 import { fetchRelay } from "../../src/diagnosis/relay-client.ts";
-import { buildQuery, KUBE_PATHS, readAnswer, ROUTE_NAMES, type RouteName, toMaterial, TOOLS } from "../../src/diagnosis/relay-routes.ts";
+import { adviceFor, buildQuery, failureKey, KUBE_PATHS, meaningOf, readAnswer, ROUTE_NAMES, type RouteName, ROUTES, toMaterial, TOOLS } from "../../src/diagnosis/relay-routes.ts";
 import { relayUrlFrom } from "../../src/diagnosis/settings.ts";
-import { parseRequest } from "../../src/observation/request.ts";
+import type { Failure as RelayFailure } from "../../src/observation/relay.ts";
+import { parseRequest, type Refusal } from "../../src/observation/request.ts";
 import { apiVersionOf, RESOURCES } from "../../src/observation/resources.ts";
+import { parseSignalRequest } from "../../src/observation/signals-request.ts";
 
 const AUTHORITY = "127.0.0.1:8080";
 const CURSOR = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -23,6 +25,87 @@ test("Kubernetes 조회의 인자는 중계가 받는 요청이 되고, 뜻이 �
   const list = asRelay(url("kube_get", { path: "/api/v1/namespaces/web/events", fieldSelector: "involvedObject.name=web-0,type!=Normal", labelSelector: "app in (web, api)", limit: 20, pick: "metadata.name" }));
   expect(list).toMatchObject({ ok: true, request: { limit: 20, target: { namespace: "web", name: null, resource: { resource: "events" } }, query: { fieldSelector: "involvedObject.name=web-0,type!=Normal", labelSelector: "app in (web, api)" } } });
   expect(asRelay(url("kube_get", { path: "/api/v1/nodes", limit: "5", continue: CURSOR }))).toMatchObject({ ok: true, request: { cursor: CURSOR, limit: 5 } });
+});
+
+// 이름의 원천은 중계의 타입이다. 중계가 까닭이나 코드를 더하거나 빼면 이 두 표가 타입 검사(bun run check)에서 실패한다.
+// transport는 연결기의 요청 꼴이 틀렸을 때만 나는 까닭이다. 모델이 고칠 것이 없다.
+const REFUSALS: Readonly<Record<Refusal, "meaning" | "transport">> = {
+  method_not_allowed: "transport", host_not_allowed: "transport", accept_not_allowed: "transport", upgrade_not_allowed: "transport", body_not_allowed: "transport", query_duplicate: "transport",
+  target_form: "meaning", path_not_allowed: "meaning", resource_not_allowed: "meaning", name_invalid: "meaning", query_not_allowed: "meaning", query_value: "meaning", query_too_long: "meaning",
+  not_configured: "meaning", query_unproven: "meaning", range_exceeded: "meaning", step_too_small: "meaning",
+};
+const CODES: Readonly<Record<RelayFailure["code"], true>> = {
+  forbidden: true, busy: true, too_large: true, blocked: true, upstream_failed: true, not_found: true, cursor_expired: true, upstream_rejected: true, upstream_forbidden: true, relay_not_ready: true, upstream_timeout: true,
+};
+
+test("중계가 내는 거절의 까닭과 실패의 코드는 모두 뜻이 있다", () => {
+  for (const [reason, kind] of Object.entries(REFUSALS)) {
+    const key = failureKey({ code: "forbidden", reason });
+    expect([reason, key, meaningOf(key) === key]).toEqual([reason, kind === "meaning" ? reason : "forbidden", false]);
+  }
+  for (const code of Object.keys(CODES)) expect([code, meaningOf(code) === code]).toEqual([code, false]);
+});
+
+const NOW = Date.parse("2026-01-04T12:00:00.700Z");
+// 모델의 부름을 연결기처럼 바꿔 중계의 대조에 넣는다. 거절이면 모델이 받을 안내까지 준다.
+function asked(name: RouteName, args: Readonly<Record<string, string>>) {
+  const built = buildQuery(name, args);
+  if (!built.ok) throw new Error(built.problem);
+  const raw = { method: "GET", target: built.query.url, rawHeaders: ["Host", AUTHORITY, "Accept", "application/json"] };
+  const parsed = parseSignalRequest(raw, AUTHORITY, true, NOW) ?? parseRequest(raw, AUTHORITY);
+  if (parsed.ok) return { key: "ok", advice: "" };
+  const key = failureKey({ code: "forbidden", reason: parsed.reason });
+  return { key, advice: adviceFor(name, built.query.params, key, NOW) };
+}
+
+test("값만 고치면 되는 거절에는 그 길이 받는 꼴을 붙인다", () => {
+  const cases: readonly (readonly [RouteName, Readonly<Record<string, string>>, string, string])[] = [
+    ["logs_query", { query: "x", limit: "200" }, "query_value", "limit"],
+    ["logs_query", { query: "x", start: "now-1h", end: "now" }, "query_value", "start"],
+    ["logs_query", { query: "x", start: "2026-01-04T20:00:00+09:00", end: "2026-01-04T21:00:00+09:00" }, "query_value", "end"],
+    ["logs_hits", { query: "x", step: "2h" }, "query_value", "step"],
+    ["metrics_query_range", { query: "up", step: "1h" }, "query_value", "step"],
+    ["metrics_query", { query: "up", time: "now" }, "query_value", "time"],
+    ["kube_get", { path: "/api/v1/pods", limit: "500" }, "query_value", "limit"],
+    ["kube_get", { path: "/api/v1/namespaces/web/pods/web-0", limit: "1" }, "query_not_allowed", "limit"],
+  ];
+  for (const [name, args, reason, param] of cases) {
+    const { key, advice } = asked(name, args);
+    const params: Readonly<Record<string, { readonly description: string }>> = ROUTES[name].params;
+    expect([name, args, key, advice.includes(`${param}: ${params[param]!.description}`)]).toEqual([name, args, reason, true]);
+  }
+  // 고쳐도 볼 수 없는 자료는 값이 틀린 것과 다른 말로 나온다.
+  expect(asked("kube_get", { path: "/api/v1/secrets" })).toEqual({ key: "resource_not_allowed", advice: "" });
+});
+
+test("시간 범위의 거절에는 지금 받는 가장 이른 시작이 있고, 중계는 그 시작을 받는다", () => {
+  const time = (ms: number) => new Date(ms).toISOString();
+  const HOUR = 3_600_000;
+  const cases: readonly (readonly [RouteName, Readonly<Record<string, string>>, "start" | "time", number])[] = [
+    ["logs_query", { query: "x", start: time(NOW - 2 * HOUR) }, "start", NOW - HOUR],
+    ["logs_query", { query: "x", start: time(NOW - 9 * HOUR), end: time(NOW - 5 * HOUR) }, "start", NOW - 6 * HOUR],
+    ["logs_query", { query: "x", start: time(NOW - 72 * HOUR), end: time(NOW - 47.5 * HOUR) }, "start", NOW - 48 * HOUR],
+    ["logs_hits", { query: "x", start: time(NOW - 2 * HOUR), step: "5m" }, "start", NOW - HOUR],
+    ["metrics_query_range", { query: "up", start: time(NOW - 72 * HOUR), step: "5m" }, "start", NOW - 48 * HOUR],
+    ["metrics_query", { query: "up", time: time(NOW - 72 * HOUR) }, "time", NOW - 48 * HOUR],
+  ];
+  for (const [name, args, param, earliest] of cases) {
+    const { key, advice } = asked(name, args);
+    const told = (advice.match(/\d{4}-\d\d-\d\dT[\d:]+Z(?=부터)/g) ?? []).at(-1) ?? "없음";
+    expect([name, args, key, Math.abs(Date.parse(told) - earliest) <= 1_000]).toEqual([name, args, "range_exceeded", true]);
+    expect([name, told, asked(name, { ...args, [param]: told }).key]).toEqual([name, told, "ok"]);
+    // 중계의 한도가 바뀌면 여기서 갈라진다.
+    expect([name, told, asked(name, { ...args, [param]: time(Date.parse(told) - 302_000) }).key]).toEqual([name, told, "range_exceeded"]);
+  }
+  // 끝까지 옛 창이면 옮길 자리만 알린다.
+  const old = asked("logs_query", { query: "x", start: time(NOW - 73 * HOUR), end: time(NOW - 72 * HOUR) });
+  expect(old).toEqual({ key: "range_exceeded", advice: "지금 받는 시각은 2026-01-02T12:00:01Z부터 2026-01-04T12:00:00Z까지다" });
+});
+
+test("받지 않는 파이프나 함수의 거절은 시간만 고치라는 말로 나오지 않는다", () => {
+  for (const [name, query] of [["logs_query", 'x | extract "a=<b>"'], ["logs_query", "x | count()"], ["metrics_query", 'label_replace(up, "a", "$1", "b", "(.*)")'], ["metrics_query", "m[5m]"]] as const) {
+    expect([query, meaningOf(asked(name, { query }).key)]).toEqual([query, "받지 않는 파이프나 함수이거나 시간 범위를 확인할 수 없음"]);
+  }
 });
 
 test("로그와 지표의 요청 줄: 고정 경로에 아는 이름만 싣고 글자를 그대로 옮긴다", () => {
@@ -55,7 +138,7 @@ const listOf = (count: number, more: object = {}) => ({
   object: { apiVersion: "v1", kind: "PodList", items: Array.from({ length: count }, (_, at) => ({ metadata: { name: `web-${at}`, annotations: "x".repeat(500) }, status: { containerStatuses: [{ restartCount: at }, { restartCount: 0 }] } })) },
 });
 function material(body: object, pick: readonly string[] | null = null, maxBytes = 48 * 1024, text = JSON.stringify(body)) {
-  const made = toMaterial({ body: body as Record<string, unknown>, text }, pick, maxBytes);
+  const made = toMaterial({ body: body as Record<string, unknown>, text }, { pick }, maxBytes);
   return made.ok ? made.material : made.code;
 }
 const given = (made: ReturnType<typeof material>) => {

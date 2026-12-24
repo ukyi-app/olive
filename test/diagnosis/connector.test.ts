@@ -75,6 +75,31 @@ test("0건인 답과 중계가 비운 줄이 있는 답을 기록에 남긴다",
   expect(await recorded(JSON.stringify({ ...JSON.parse(body(0)), complete: false }), "kube_get")).toEqual(["partial", false, true]);
 });
 
+test("거절과 큰 답의 글에 고칠 방법이 있고, 중계가 준 다른 글은 싣지 않는다", async () => {
+  const refused = async (error: object, name: string, args: object) => {
+    const s = setup({}, () => JSON.stringify({ ok: false, error }), 403);
+    await s.call(1, "t1", name, args);
+    return [s.records[0]!.code, s.text(1)] as const;
+  };
+  const [code, text] = await refused({ code: "forbidden", reason: "query_value", detail: "password=hunter2" }, "logs_query", { query: "x", limit: 200 });
+  expect([code, text.startsWith("조회하지 못했다: 값의 꼴이나 범위가 틀린 조회(query_value). 받는 꼴은 "), text.includes("limit: 줄 수. 1~100"), text.includes("hunter2")]).toEqual(["query_value", true, true, false]);
+  expect((await refused({ code: "forbidden", reason: "range_exceeded" }, "metrics_query_range", { query: "up" }))[1]).toContain("지금 받는 시각은 1969-12-30T00:00:00Z부터 1970-01-01T00:00:00Z까지다");
+  const large = { code: "too_large", reason: "upstream_bytes" };
+  expect((await refused(large, "logs_query", { query: "x" }))[1]).toContain("fields 파이프로 칸을 골라라");
+  expect((await refused(large, "metrics_query", { query: "up" }))[1]).toContain("시계열을 줄여라");
+  // pick은 중계의 답을 받은 뒤에 고르므로 중계의 상한에는 듣지 않는다.
+  const kube = (await refused(large, "kube_get", { path: "/api/v1/pods" }))[1];
+  expect([kube.includes("limit을 줄이"), kube.includes("pick으로 칸을 고르")]).toEqual([true, false]);
+});
+
+test("기록의 창은 모델이 물은 창이 아니라 중계가 실제로 조회한 창이다", async () => {
+  const window = { start: "2026-01-02T02:00:00.000Z", end: "2026-01-02T03:00:00.000Z", stepSeconds: null };
+  const row = { fields: { _time: "2026-01-02T02:59:00Z", _msg: "boom" } };
+  const s = setup({}, () => JSON.stringify({ ok: true, source: { kind: "logs", view: "query" }, window, complete: false, truncated: { reason: "rows", shown: 1, received: 2 }, masked: { fields: 0, findings: {} }, untrusted: { notice: "자료", items: [row] } }));
+  await s.call(1, "t1", "logs_query", { query: "error", start: "2026-01-02T01:59:59Z", end: "2026-01-02T03:00:03Z" });
+  expect(s.records[0]).toMatchObject({ outcome: "partial", window: { start: window.start, end: window.end } });
+});
+
 test("토큰: 답을 두 번 더 읽고 메모를 쓸 몫이 남는 크기까지만 준다", async () => {
   // 남은 몫 (200,000 - 3,000 - 137,000) / 2 - 20,000 = 10,000토큰 = 20,000바이트.
   const s = setup({ used: 137_000, context: 20_000 }, () => body(400, 100));
