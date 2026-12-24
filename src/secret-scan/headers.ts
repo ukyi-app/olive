@@ -29,9 +29,21 @@ export const isCookieAttribute = (name: string): boolean => ATTRIBUTE.test(name)
 
 // 값이 공백 없는 낱말 하나인 머리글.
 const TOKEN_HEADER = "(?<![A-Za-z0-9])(?:x-(?:[a-z0-9]{1,20}-){0,4}(?:key|token|secret|auth|password|jwt|assertion|session)|private-token|api-key|cf-access-(?:token|jwt-assertion)|ocp-apim-subscription-key)";
+// 이름과 값이 이웃한 글자로 찍힌 꼴(['Cookie', 'a=b'], (b'cookie', b'a=b'))의 사이. 묶음을 여러 줄로 찍으면 줄이 바뀐다.
+const NEIGHBOR = `(?:[ \\t]{0,8}|(?:\\r?\\n|(?:\\\\{1,8}r)?\\\\{1,8}n)[ \\t]{1,64})b?(?=\\\\{0,8}["'])`;
+// Node는 원형 없는 객체를 이렇게 찍는다.
+const NULL_PROTOTYPE = "\\[Object: null prototype\\]\\s{0,8}\\{";
+// 이름을 굵게 쓴 마크다운(**Cookie:** 값, **Cookie**: 값)의 별표는 값이 아니다.
 const HEAD = new RegExp(
-  `(?:(?<cookie>${COOKIE_NAME})|(?<authorization>${AUTHORIZATION_NAME})|${TOKEN_HEADER})(?<close>\\\\{0,8}["'\`])?\\]?[ \\t]{0,8}(?<sep>=>|=(?![=~])|:(?![:=])|,(?=[ \\t]{0,8}\\\\{0,8}["']))(?<space>[ \\t]{0,8})`,
+  `(?:(?<cookie>${COOKIE_NAME})|(?<authorization>${AUTHORIZATION_NAME})|${TOKEN_HEADER})(?<close>\\\\{0,8}["'\`])?\\]?(?:\\*{2}(?=:))?[ \\t]{0,8}(?:(?<sep>=>|=(?![=~])|:(?![:=]))(?:\\*{2}(?=[ \\t]))?(?<space>[ \\t]{0,8})|(?<neighbor>,)${NEIGHBOR}|(?=${NULL_PROTOTYPE}))`,
   "gi",
+);
+// 이웃한 글자가 값이 아니라 다른 머리글의 이름이거나 방식의 이름인 것. 머리글 이름만 늘어놓은 목록을 값으로 보지 않게 한다.
+const LISTED = new RegExp(
+  "(?:x-[a-z]+(?:-[a-z0-9]+)*|:[a-z]+|(?:accept|access-control|content|if|proxy|sec|cf|ocp|grpc|upgrade)-[a-z0-9-]+|accept|age|allow|alt-svc|api-?key|authorization|baggage|cache-control|connection|date|etag|expect|expires|forwarded|from|" +
+    "host|idempotency-key|keep-alive|last-modified|link|location|origin|pragma|private-token|range|referer|retry-after|server|(?:set-)?cookie2?|te|traceparent|tracestate|trailer|transfer-encoding|upgrade|user-agent|vary|via|www-authenticate|" +
+    "basic|bearer|digest|token|password|secret|session|jwt|oauth2?|header|query|user|username)[ \\t]{0,4}(?=\\\\{0,8}[\"'])",
+  "iy",
 );
 const NAME_CHAR = /[A-Za-z0-9_.$-]/;
 const NAME_MAX = 64;
@@ -52,6 +64,9 @@ function isReason(text: string, start: number): boolean {
   if (first === null || (first[1] !== undefined && !REASONS.has(first[1].toLowerCase()))) return false;
   return !/[=%]|\d[A-Za-z]|[A-Za-z]\d|\S{24}/.test(rest);
 }
+
+// 값의 조각이 아니라 한글로 시작하는 설명인가. 가린 값 뒤에 설명을 이어도 되는지 볼 때 쓴다.
+export const isKoreanProse = (text: string, start = 0): boolean => /[가-힣]/.test(text[start] ?? "") && isReason(text, start);
 
 interface Quote {
   readonly char: string;
@@ -98,6 +113,8 @@ const EXPIRES_REST = /[ \t]{1,4}\d{1,2}[ -][A-Za-z]{3}[ -]\d{2,4}[ \t]{1,4}[\d:]
 // 닫는 괄호도 쿠키 값에 쓰는 글자다. 쿠키 값에 쓰지 않는 글자나 글의 끝이 이어질 때만 닫는 표시로 본다.
 const CLOSED = /[\]})]{0,8}(?:[\s"\\,]|$)/y;
 const NEXT_FIELD = /[ \t]{1,4}[A-Za-z_][\w-]{0,64}:\S/y;
+// Java의 Map은 칸을 쉼표로 이어 쿠키의 묶음과 갈리지 않는다. 다음 비밀 머리글의 이름을 쿠키로 삼키면 그 값이 이름을 잃고 남는다.
+const NEXT_HEADER = new RegExp(`[ \\t]{1,4}(?:${COOKIE_NAME}|${AUTHORIZATION_NAME}|${TOKEN_HEADER})=`, "iy");
 
 // 머리글은 들여 쓴 다음 줄로 이어질 수 있다. 줄이 구분 글자나 역슬래시로 끝났거나, 머리글의 줄보다 깊게 들여 썼으면 이어진 것이다.
 function continues(text: string, nameAt: number, lineAt: number, nextAt: number): boolean {
@@ -145,6 +162,7 @@ function regionEnd(text: string, from: number, { nameAt, within = null, own = fa
       continue;
     } else if (space !== undefined) {
       if (map === "field" && testAt(NEXT_FIELD, text, at)) return at;
+      if (spaces === "pairs" && testAt(NEXT_HEADER, text, at)) return /[;,]/.test(text[at - 1]!) ? at - 1 : at;
       if (spaces === "through") continue;
       if (spaces === "stop") return at;
       if (testAt(EXPIRES_REST, text, at)) STOPS.lastIndex = EXPIRES_REST.lastIndex;
@@ -195,7 +213,7 @@ function listEnd(text: string, first: number, within: Quote, nameAt: number): nu
 }
 
 const LIST_OPEN = /(?:\[\]string\{|\[)\s{0,8}(?=\\{0,8}["'])/y;
-const OBJECT_OPEN = /map\[|\{|\[\s{0,8}\{/y;
+const OBJECT_OPEN = new RegExp(`map\\[|\\{|${NULL_PROTOTYPE}|\\[(?=\\s{0,8}[[({])`, "y");
 const BARE = /[^\s,}]+/y;
 const KEYED = /(?:map\[|\{)\s{0,8}\\{0,8}["']?[\w-]{1,64}\\{0,8}["']?\s{0,4}[:=]/y;
 // 이름 뒤에서 줄이 바뀐 꼴. 다음 줄이 "이름:"이면 머리글의 값이 아니라 설정 묶음이다.
@@ -207,7 +225,7 @@ interface Found extends HeaderValue {
 }
 
 function headerValue(text: string, head: RegExpExecArray, valueAt: number): Found | null {
-  const { cookie, authorization, close, sep, space } = head.groups!;
+  const { cookie, authorization, close, sep, space, neighbor } = head.groups!;
   let nameAt = head.index;
   while (nameAt > 0 && head.index - nameAt < NAME_MAX && NAME_CHAR.test(text[nameAt - 1]!)) nameAt -= 1;
   let start = testAt(NEXT_LINE, text, valueAt) ? NEXT_LINE.lastIndex : valueAt;
@@ -234,8 +252,8 @@ function headerValue(text: string, head: RegExpExecArray, valueAt: number): Foun
     if (own !== null || map !== null) spaces = "through";
     if (testAt(LITERAL, text, start)) return null;
   }
-  // 이웃한 글자(["Cookie","a=b"])는 머리글 이름의 목록일 수도 있어 값의 꼴까지 본다.
-  if (sep === "," && !(cookie === undefined ? testAt(SCHEME, text, start) : /^[^"'\n]{1,256}=/.test(text.slice(start, start + 300)))) return null;
+  // 이웃한 글자는 머리글 이름의 목록일 수도 있어 값의 꼴까지 본다.
+  if (neighbor !== undefined && (cookie === undefined ? testAt(LISTED, text, start) : !/^[^"'\n]{1,256}=/.test(text.slice(start, start + 300)))) return null;
 
   SCHEME.lastIndex = start;
   const scheme = authorization === undefined ? null : SCHEME.exec(text);
@@ -245,6 +263,9 @@ function headerValue(text: string, head: RegExpExecArray, valueAt: number): Foun
     if (own === null && map === null) spaces = scheme.groups!.single !== undefined && !/^(?:\$\(|`)/.test(text.slice(start, start + 2)) ? "stop" : "through";
   }
   if (isReason(text, start)) return null;
+  // 가린 값 뒤로 설명이 이어진 글("Cookie: [masked:assignment] 원인은 …"). 여러 줄을 한 줄로 이은 메모에서 온다.
+  const marked = markEnd(text, start);
+  if (marked > start && isKoreanProse(text, marked + (/^\s{1,4}(?:\/\s{1,4})?/.exec(text.slice(marked, marked + 9))?.[0].length ?? text.length))) return { nameAt, start, end: marked, quote: undefined, masks: false };
 
   let end: number;
   if (isList && own !== null) end = listEnd(text, start, own, nameAt);
@@ -256,7 +277,6 @@ function headerValue(text: string, head: RegExpExecArray, valueAt: number): Foun
   }
   if (end <= start) return null;
   const after = quoteAt(text, end);
-  const marked = markEnd(text, start);
   return { nameAt, start, end, quote: after === null ? undefined : "\\".repeat(after.level) + after.char, masks: marked === start || !/^[\s,;)\]}]*$/.test(text.slice(marked, end)) };
 }
 

@@ -107,8 +107,10 @@ const ASSIGNMENT_RULES: readonly (Rule | ScanRule)[] = [
   ...assignmentRules(SENSITIVE_NAME),
   ...HEADER_SCANS.map((scan) => ({ kind: "assignment", scan }) as const),
   ...assignmentRules(LOGIN_NAME),
-  // OAuth의 인가 코드. code는 오류 번호나 나라에도 쓰는 이름이라 주소의 질의에서 여섯 자부터만 본다. JSON은 &를 \u0026으로도 적는다.
-  { kind: "assignment", pattern: new RegExp(`(?<before>(?:[?&]|&amp;|\\\\u0026)code=)${NOT_MASKED}[^\\s"'&#<>\\\\]{6,4096}`, "gi") },
+  // OAuth의 인가 코드. code는 오류 번호나 나라에도 쓰는 이름이라 주소의 질의에서 여섯 자부터만 본다. JSON은 &를 \u0026으로도 적는다. 대문자와 밑줄뿐인 값(INVALID_ARGUMENT)은 오류의 이름이다.
+  { kind: "assignment", pattern: new RegExp(`(?<before>(?:[?&]|&amp;|\\\\u0026)code=)${NOT_MASKED}[^\\s"'&#<>\\\\]{6,4096}`, "gi"), accept: (match) => !/^[^=]*=[A-Z_]+[),.;:\]}*`]*$/.test(match) },
+  // curl -v가 받은 쿠키를 적는 줄. 값에도 따옴표가 들 수 있어 뒤의 고정 글까지다.
+  { kind: "assignment", pattern: new RegExp(`(?<before>\\b(?:Added|Replaced) cookie [^\\s="]{1,256}=(?<quote>\\\\{0,8}"))${NOT_MASKED}(?:(?!\\k<quote> for domain )[^\\n]){1,8192}`, "g") },
 ];
 
 // 자리표시로 보는 값. 새로 보이게 되는 글자가 이 꼴뿐이도록 낱말까지 닫아 둔다: "$ECRET123"이나 "<hunter2secret>" 같은 진짜 암호는 모양만으로 자리표시와 갈리지 않는다.

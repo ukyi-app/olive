@@ -493,7 +493,7 @@ test("secret-scan: 가린 표시 뒤에 어떤 글자가 이어져도 글을 막
   const shapes = [
     `password=${secret}`, `password=\${X}${secret}`, "password=${X}", `password: ${secret}`, `password:\n  ${secret}`, `password="${secret}"`, `{\\"password\\":\\"${secret}\\"}`, '{"password": 73519284', `{Password:${secret}`, `--token ${secret}`,
     `/x?token=${secret}`, `/x?code=${secret}`, `session_id=${secret}`, `Cookie: a=${secret}`, `cookie=a=${secret}`, `cookies: {a:'${secret}'}`, `Authorization: Token ${secret}`, `Authorization: Bearer ${secret}`, `X-Api-Key: ${secret}`, `'Cookie', 'a=${secret}'`,
-    `curl -b a=${secret}`, `curl -u a:${secret}`, `redis-cli -a ${secret}`, `mysql -p${secret}`, `requirepass ${secret}`, `postgres://a:${secret}@db`, `a:${secret}@tcp(db)`, ...SHAPES.map(([, value]) => value),
+    `curl -b a=${secret}`, `curl -u a:${secret}`, `redis-cli -a ${secret}`, `mysql -p${secret}`, `requirepass ${secret}`, `postgres://a:${secret}@db`, `a:${secret}@tcp(db)`, `Added cookie a="${secret}" for domain web`, ...SHAPES.map(([, value]) => value),
   ];
   const after = [...Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)), "\n", "가", "…", "secret", "-secret", "_token", "#_=_", "]]", "**", "://"];
   const bad: string[] = [];
@@ -533,6 +533,49 @@ test("secret-scan: 주소와 셸 변수 뒤에 글이 붙어도 그 값만 가�
   expect(scanText("redis-cli -a redis-cli -a hunterplain")).toEqual({ verdict: "blocked", reason: "residual", findings: [{ kind: "credential", count: 1 }] });
 });
 
+test("secret-scan: 이웃한 글자나 여러 줄로 찍은 머리글과 쿠키 묶음도 가리고, 이름의 목록은 남긴다", () => {
+  const secret = "hunterplain";
+  const m = "[masked:assignment]";
+  const cases: readonly (readonly [string, string])[] = [
+    // Node의 util.inspect가 찍은 rawHeaders와 원형 없는 쿠키 객체.
+    [`[\n  'Cookie',\n  'session=${secret}; theme=dark',\n  'Authorization',\n  'Token ${secret}',\n  'X-Api-Key',\n  '${secret}',\n  'Host',\n  'web'\n]`, `[\n  'Cookie',\n  '${m}',\n  'Authorization',\n  'Token ${m}',\n  'X-Api-Key',\n  '${m}',\n  'Host',\n  'web'\n]`],
+    [`{"m":"[\\n  'Cookie',\\n  'a=${secret}'\\n]"}`, `{"m":"[\\n  'Cookie',\\n  '${m}'\\n]"}`],
+    [`cookies: [Object: null prototype] { session: '${secret}', theme: 'dark' } 끝`, `cookies: [Object: null prototype] {${m}} 끝`],
+    [`req.cookies [Object: null prototype] { session: '${secret}' } 끝`, `req.cookies [Object: null prototype] {${m}} 끝`],
+    // Python의 튜플과 바이트, Envoy의 디버그 로그, JSON의 두 칸 배열.
+    [`[('Authorization', '${secret}'), ('X-Api-Key', '${secret}')]`, `[('Authorization', '${m}'), ('X-Api-Key', '${m}')]`],
+    [`(b'cookie', b'a=${secret}'), (b'authorization', b'Token ${secret}')`, `(b'cookie', b'${m}'), (b'authorization', b'Token ${m}')`],
+    [`'x-api-key', '${secret}'\n':path', '/x'`, `'x-api-key', '${m}'\n':path', '/x'`],
+    [`{"headers":[["authorization","${secret}"],["host","web"]]}`, `{"headers":[["authorization","${m}"],["host","web"]]}`],
+    [`{"cookies":[["session","${secret}"]],"status":500}`, `{"cookies":[${m}],"status":500}`],
+    [`{"cookies":[{"name":"a","value":"b"},{"name":"c","value":"${secret}"}],"status":500}`, `{"cookies":[${m}],"status":500}`],
+    // Java의 Map.
+    [`{host=web, cookie=a=b, authorization=ApiKey ${secret}`, `{host=web, cookie=${m}, authorization=ApiKey ${m}`],
+    [`{cookie=a=b; c=${secret}, x-api-key=${secret}, host=web}`, `{cookie=${m}, x-api-key=${m}, host=web}`],
+    // curl -v.
+    [`* Added cookie session="${secret}" for domain web, path /, expire 0`, `* Added cookie session="${m}" for domain web, path /, expire 0`],
+    [`* Replaced cookie a="b"c${secret}" for domain web, path /, expire 0`, `* Replaced cookie a="${m}" for domain web, path /, expire 0`],
+    // 마크다운의 굵은 이름.
+    [`**Cookie:** a=${secret}`, `**Cookie:** ${m}`],
+    [`**Cookie**: a=${secret}`, `**Cookie**: ${m}`],
+  ];
+  for (const [text, expected] of cases) {
+    expect([text, maskedText(text)]).toEqual([text, expected]);
+    expect([text, scanText(expected).verdict]).toEqual([text, "clean"]);
+  }
+  for (const text of [
+    "[\n  'Authorization',\n  'Cookie',\n  'X-Api-Key',\n  'Host'\n]", '["X-Api-Key","X-Request-Id"]', "headers.set('Authorization', 'Bearer ' + token)", "headers: [Object: null prototype] { host: 'web' }", '{"cookies":[{"secure":true,"path":"/"}]}',
+    "**Cookie:** 세션을 담습니다. 원인은 Path 입니다.", "**Authorization**: 토큰이 만료됐습니다", "Added cookie support for web",
+    "<https://web.example.com/errors?code=INVALID_ARGUMENT>", "(https://web.example.com/errors?code=NOT_FOUND).", "Cookie: [masked:assignment] 결론은 Path 설정이 틀렸다는 것이다.",
+  ]) {
+    expect(scanText(text)).toEqual({ verdict: "clean", text });
+  }
+  // 오류의 이름으로 보는 것은 값 전체가 대문자와 밑줄일 때뿐이다.
+  expect(maskedText("/cb?code=hunterplain=ABC")).toBe(`/cb?code=${m}`);
+  // 가린 값 뒤의 설명을 지나도 그 뒤의 머리글을 놓치지 않는다.
+  expect(maskedText(`Cookie: [masked:assignment] 결론은 Authorization: Unheard ${secret}`)).toBe(`Cookie: ${m} 결론은 Authorization: ${m}`);
+});
+
 test("secret-scan: residue는 직렬화한 응답에 남은 비밀 꼴의 종류만 돌려준다", () => {
   expect(residue(JSON.stringify({ secretKey: "DB_PASSWORD", password: "[masked]" }))).toEqual([]);
   expect(residue(JSON.stringify({ a: plants.EMAIL, b: plants.GITHUB_TOKEN }))).toEqual(["credential", "email"]);
@@ -541,13 +584,15 @@ test("secret-scan: residue는 직렬화한 응답에 남은 비밀 꼴의 종류
 // 바깥에서 온 2MiB 글 하나가 검사기를 붙잡으면 중계의 기한이 지켜지지 않는다. 제곱으로 느는 꼴이면 이 크기에서 몇 분이 걸린다.
 test("secret-scan: 상한 크기의 짓궂은 글도 정한 시간 안에 끝난다", () => {
   const units = ["a", "a.", "a://b:", "eyJ", "%41", "-----BEGIN ", "password", "100.64.", "aB3", `${["fd7a", "115c", "a1e0"].join(":")}:`, "a:", "a://", "-u a", "redis-cli ", "mysql -p", "{password:a", "[token:", "password:\n ", "secret_", "--pass", "\u001b[", "\u001b[0", "\u001b[0m", "a\u001b[0meyJ", "\\", "\\u001b", 'password="', 'password=\\"\\\\', 'token="\\', "\u001b[password", "\u001b[eyJ", "token=$TOKEN ", "token=$TOKEN\n", "token=$TOKEN\n\n ", "token=$A_", "token=${A_", "token=<your-", "token=<값 ", "token=***", 'token="$TOKEN",', "$TOKEN_",
-    "Cookie: ", "Cookie: a=b;\n ", "Cookie:\n  ", "cookie: not ", "cookie=a; ", "cookie:{", "cookie:{\n", "cookie:{secure:1,", '"cookie":["a=b",', "'Cookie: a", '"cookie: a=\\"', "Cookie: a=b\\n", "Cookie: \\", "Cookie:a b:", "Authorization: Digest a=\"", "authorization: token ", "x-a-", "curl -b 'a", "-b ", "cookies.a", "cookie.a-", "?code=", "&code=abcdef", "sessionid="];
+    "Cookie: ", "Cookie: a=b;\n ", "Cookie:\n  ", "cookie: not ", "cookie=a; ", "cookie:{", "cookie:{\n", "cookie:{secure:1,", '"cookie":["a=b",', "'Cookie: a", '"cookie: a=\\"', "Cookie: a=b\\n", "Cookie: \\", "Cookie:a b:", "Authorization: Digest a=\"", "authorization: token ", "x-a-", "curl -b 'a", "-b ", "cookies.a", "cookie.a-", "?code=", "&code=abcdef", "sessionid=",
+    "token=${X}-token", "'Cookie',\n  ", "'x-api-key', 'a', ", "cookies: [Object: null prototype] {", "cookies:[[", "cookie=a, authorization=", 'Added cookie a="', "**Cookie:** ", "Cookie: [masked:assignment] 가 "];
   // 머리글 하나 뒤로 길게 이어지는 글. 값의 끝을 찾는 쪽이 같은 자리를 되풀이해 훑으면 드러난다.
   const after = ["\\", " ", "\n", "]", "'", "`", '"', "a=b; ", "{", "a.b-c_"].map((unit) => ["Cookie: a=b", unit] as const);
   for (const [size, limit] of [[256 * 1024, 1_000], [2 * 1024 * 1024, 4_000]] as const) {
     for (const [head, unit] of [...units.map((unit) => ["", unit] as const), ...after]) {
+      const text = head + unit.repeat(Math.ceil(size / unit.length));
       const started = performance.now();
-      scanText(head + unit.repeat(Math.ceil(size / unit.length)));
+      scanText(text);
       expect(performance.now() - started, `${size} ${head}${unit}`).toBeLessThan(limit);
     }
   }
