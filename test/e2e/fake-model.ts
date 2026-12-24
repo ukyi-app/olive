@@ -1,13 +1,19 @@
 // 종단 시험의 가짜 모델: 실제 본체 init이 Claude 자리에 PTY로 띄우는 스크립트다. 시험 임시 폴더에 쓰고 이 bun을 shebang으로 쓴다.
-// 실제 Claude가 하는 일 가운데 이 시험이 보는 셋만 흉내 낸다.
+// 실제 Claude가 하는 일 가운데 이 시험이 보는 것만 흉내 낸다.
 // - 상태 바이트를 실제 Claude Code의 순서로 낸다: 뜨면 idle(FAKE_IDLE_OSC), 입력·계획을 받으면 working, 그 턴을 마치면 done이다(fake-body.ts).
 // - 표준 입력(PTY)의 줄 하나가 세션 입력 한 건이다. B-F05 입력 자료(JSON)의 request를 호출 계획 { calls: [[도구, 인자], ...] }으로 읽어
-//   실제 MCP 연결기(src/main/body-mcp.ts)를 stdio로 띄우고 initialize 뒤 tools/call을 차례로 부른다.
+//   tools/call을 차례로 부른다.
+// - 실제 Claude Code처럼 뜰 때 실제 MCP 연결기(src/main/body-mcp.ts)를 관리 설정의 이름(argv[0])으로 하나 띄워 턴마다 그것을 쓴다. 그 연결기가
+//   죽으면 다시 띄우지 않고 그 뒤의 호출은 모두 "not connected" 오류다(2.1.348은 다시 띄우지만 다음 턴의 호출은 같은 오류다).
+//   턴마다 첫 호출 앞에 0.5초를 둔다(모델 왕복). 두지 않으면 감독이 입력의 영수증을 적기 전에 답 호출이 닿아 not_own_input으로 거절될 수 있다.
+// - plans 폴더의 no-connector 파일은 다음에 뜨는 모델 하나가 연결기를 띄우지 못하게 하고, kill-connector 파일은 다음 턴의 done 직후 연결기를
+//   SIGKILL로 끝내게 한다. 둘 다 쓰면 이름을 바꿔 한 번만 듣는다.
 // - plans 폴더에 시험이 넣은 *.json 계획도 같은 방법으로 부른다(입력 없이 부르는 호출, 예: session_stop 뒤).
 // 관측은 results 파일(한 줄 JSON)에 남긴다: 뜰 때 받은 환경의 이름과 출구 프록시 값(source env, 자격 값은 남기지 않는다), 받은 입력 줄의
 // SHA-256과 MCP 답 그대로. 중계·hc 화면이 끊긴 뒤에도 시험이 읽을 수 있게 파일로 둔다.
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { CONNECTOR_PATH } from "../../src/body/config.ts";
 import { FAKE_DONE_OSC, FAKE_IDLE_OSC, FAKE_WORKING_OSC } from "../session/fake-body.ts";
 
 export const MCP_ENTRY = join(import.meta.dir, "../../src/main/body-mcp.ts");
@@ -21,8 +27,16 @@ const DONE = ${JSON.stringify(FAKE_DONE_OSC)};
 const RESULTS = ${JSON.stringify(o.results)};
 const PLANS = ${JSON.stringify(o.plans)};
 const note = (value) => appendFileSync(RESULTS, JSON.stringify(value) + "\\n");
-async function mcp(calls, source) {
-  const proc = Bun.spawn([${JSON.stringify(process.execPath)}, ${JSON.stringify(MCP_ENTRY)}, ${JSON.stringify(o.relayDir)}], { stdin: "pipe", stdout: "pipe", stderr: "ignore", env: { PATH: "/usr/bin:/bin" } });
+const once = (name) => {
+  try {
+    renameSync(PLANS + "/" + name, PLANS + "/" + name + ".taken");
+    return true;
+  } catch {
+    return false;
+  }
+};
+function connect() {
+  const proc = Bun.spawn({ cmd: [${JSON.stringify(process.execPath)}, ${JSON.stringify(MCP_ENTRY)}, ${JSON.stringify(o.relayDir)}], argv0: ${JSON.stringify(CONNECTOR_PATH)}, stdin: "pipe", stdout: "pipe", stderr: "ignore", env: { PATH: "/usr/bin:/bin" } });
   const waiting = new Map();
   (async () => {
     let buffer = "";
@@ -41,15 +55,24 @@ async function mcp(calls, source) {
     proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\\n");
     proc.stdin.flush();
   });
-  await ask(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-model", version: "1" } });
-  proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\\n");
+  const ready = ask(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-model", version: "1" } }).then(() => {
+    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\\n");
+  });
   let id = 2;
-  for (const [name, args] of calls) note({ source, name, answer: await ask(id++, "tools/call", { name, arguments: args }) });
-  proc.stdin.end();
-  await proc.exited;
+  return { proc, call: (name, args) => ready.then(() => ask(id++, "tools/call", { name, arguments: args })) };
 }
+let connector = once("no-connector") ? null : connect();
+async function mcp(calls, source) {
+  await Bun.sleep(500);
+  for (const [name, args] of calls) note({ source, name, answer: connector === null ? { error: { code: -32000, message: "not connected" } } : await connector.call(name, args) });
+}
+const killOnce = () => {
+  if (connector === null || !once("kill-connector")) return;
+  connector.proc.kill("SIGKILL");
+  connector = null;
+};
 let turn = Promise.resolve();
-const run = (calls, source) => (turn = turn.then(() => (process.stdout.write(WORKING), mcp(calls, source))).catch((error) => note({ source, error: String(error) })).then(() => process.stdout.write(DONE)));
+const run = (calls, source) => (turn = turn.then(() => (process.stdout.write(WORKING), mcp(calls, source))).catch((error) => note({ source, error: String(error) })).then(() => (process.stdout.write(DONE), killOnce())));
 note({ source: "env", keys: Object.keys(process.env).sort(), proxy: process.env.HTTPS_PROXY ?? null });
 process.stdout.write("model ready\\n" + IDLE);
 setInterval(() => {

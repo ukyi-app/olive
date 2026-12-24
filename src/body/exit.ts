@@ -1,7 +1,7 @@
 // 본체 init(본체 컨테이너의 PID 1)의 종료 코드. 이 표가 한 원천이고 README "본체 init(본체 쪽)"의 표가 같아야 한다(test/body/exit.test.ts).
 // 기동 실패는 종료 코드로 가르고 다시 띄우기는 kubelet의 재시작 지연에 맡긴다(J6). 본체가 끝나거나 혼자 다시 뜬 것을 감독에
 // 알리는 일은 제어 쪽(세션 실행기)이 한다(report_session_broken, SE4).
-// 81은 다른 진입점과 같은 뜻(설정)이다. 나머지는 101~109로 다른 진입점의 코드와 겹치지 않는다(test/body/exit.test.ts).
+// 81은 다른 진입점과 같은 뜻(설정)이다. 나머지는 101~109와 117로 다른 진입점의 코드와 겹치지 않는다(test/body/exit.test.ts).
 export const BODY_EXIT = {
   // SIGTERM·SIGINT로 끝냈다(Claude를 띄웠으면 SIGTERM, 유예 뒤 SIGKILL로 끝낸 뒤).
   stopped: 0,
@@ -25,6 +25,8 @@ export const BODY_EXIT = {
   main_exited: 108,
   // 자격 소켓에 붙는 중에 제어가 연결을 끊었다(ECONNRESET). 제어는 값을 넘긴 것으로 볼 수 있어 다시 찾지 않는다.
   credential_reset: 109,
+  // Claude의 MCP 연결기가 사라졌거나 상한(config.ts CONNECTOR_WATCH) 안에 뜨지 않아 Claude를 끝냈다.
+  connector_lost: 117,
 } as const;
 
 export type BodyExitCode = (typeof BODY_EXIT)[keyof typeof BODY_EXIT];

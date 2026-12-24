@@ -5,12 +5,15 @@
 // flood는 첫 줄 뒤 "#" FLOOD_BYTES개와 FLOOD_END 줄을 동기로 다 쓴 뒤 5로 끝난다(끝날 때 중계에 남은 화면).
 // orphan은 뜨자마자 0.2초 뒤 끝나는 손자(sleep)를 떼어 놓고(부모 sh가 먼저 끝난다) 그 pid를 첫 줄의 orphan에 싣는다.
 // 줄 "check"에는 그 손자의 /proc 상태 글자(없으면 gone)를 "orphan:<글자>"로, 줄 "quit"에는 5로 끝난다.
+// connector는 실제 Claude Code처럼 MCP 연결기를 자식으로 하나 띄우고(argv[0]만 연결기 경로인 sh, 표준 입력이 닫히면 끝난다) "connector:<pid>"를 찍는다.
+// 줄 "kill"에는 연결기를 SIGKILL로 끝내고, "swap"에는 새 연결기를 띄운 뒤 처음 것을 끝내고, "leave"에는 연결기를 끝낸 0.2초 뒤 자신도 5로 끝난다
+// (실제 Claude Code도 스스로 끝날 때 연결기를 먼저 끝낸다). 끝내기는 모두 띄운 핸들로 한다.
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CREDENTIAL_ENV, PROXY_ENV } from "../../src/body/config.ts";
+import { CONNECTOR_PATH, CREDENTIAL_ENV, PROXY_ENV } from "../../src/body/config.ts";
 import { FAKE_IDLE_OSC } from "../session/fake-body.ts";
 
-export type FakeClaude = "idle" | "osc" | "stubborn" | "quits" | "flood" | "orphan";
+export type FakeClaude = "idle" | "osc" | "stubborn" | "quits" | "flood" | "orphan" | "connector";
 
 export const FLOOD_BYTES = 1024 * 1024;
 export const FLOOD_END = "flood-end";
@@ -53,10 +56,25 @@ for await (const line of console) {
 }
 `;
 
+const connectorLoop = `
+const connect = () => {
+  const child = Bun.spawn({ cmd: ["/bin/sh", "-c", "read line"], argv0: "${CONNECTOR_PATH}", stdio: ["pipe", "ignore", "ignore"] });
+  process.stdout.write("connector:" + child.pid + "\\n");
+  return child;
+};
+const connector = connect();
+for await (const line of console) {
+  if (line === "swap") connect();
+  if (line === "kill" || line === "swap" || line === "leave") connector.kill("SIGKILL");
+  if (line === "leave") setTimeout(() => process.exit(5), 200);
+}
+`;
+
 const tail = (mode: FakeClaude) => {
   if (mode === "quits") return "process.exit(5);";
   if (mode === "flood") return flood;
   if (mode === "orphan") return orphanLoop;
+  if (mode === "connector") return connectorLoop;
   return 'for await (const line of console) process.stdout.write("got:" + line + "\\n");';
 };
 

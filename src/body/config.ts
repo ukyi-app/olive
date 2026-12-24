@@ -99,6 +99,20 @@ export function bodyProxyFromEnv(env: Readonly<Record<string, string | undefined
 // (src/session/config.ts의 bodyStartWaitMs)로 끊는다.
 export const BODY_TIMING = { pollMs: 200, relayWaitMs: 30_000, stopGraceMs: 4_000, flushMs: 500 } as const;
 
+// 본체의 MCP 연결기 실행 파일. 관리 설정(config/claude/managed-mcp.json)의 command와 같아야 본체 init이 Claude의 자식 가운데서 알아본다
+// (test/images/body-image.test.ts가 견준다).
+export const CONNECTOR_PATH = "/opt/olive/olive-body-mcp";
+
+// 본체 init이 연결기를 지켜보는 간격과 상한(src/body/connector.ts). 헛판정은 멀쩡한 세션을 끝내고 되풀이되므로 넉넉히 둔다.
+// - findEveryMs: 처음 보일 때까지의 간격. 길면 첫 검사 전에 죽은 연결기를 "사라짐"으로 알지 못하고 findLimitMs까지 기다린다.
+// - findLimitMs: 한 번도 보이지 않을 때 기다리는 상한. 실제 Claude Code 2.1.348은 CPU 1·메모리 1GiB에서 0.2초, CPU 0.05에서 4.3초에
+//   연결기를 띄웠다. 디스크에서 처음 읽는 기동은 재지 않아 그 몫까지 여유를 둔다. 제어가 첫 idle을 기다리는 120초
+//   (src/session/config.ts의 bodyStartWaitMs)보다 짧다.
+// - watchEveryMs: 처음 본 뒤의 간격.
+// - settleMs: 사라진 것을 본 뒤 Claude가 스스로 끝나는지 기다리는 시간. Claude Code는 끝날 때 연결기를 먼저 끝내고 0.06초(CPU 0.05에서
+//   0.24초) 뒤 끝난다. 기다리지 않으면 스스로 끝난 것(main_exited)을 연결기를 잃은 것으로 적는다.
+export const CONNECTOR_WATCH = { findEveryMs: 200, findLimitMs: 60_000, watchEveryMs: 1_000, settleMs: 2_000 } as const;
+
 const UID = /^(0|[1-9][0-9]{0,9})$/;
 
 // <중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid>. 경로는 절대 경로, uid는 10진수 0 ~ 2^32-2.
