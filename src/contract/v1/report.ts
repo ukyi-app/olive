@@ -8,7 +8,7 @@ export const REPORTS = ["report_session_broken", "report_rule_check", "report_ho
 export type ReportAction = (typeof REPORTS)[number];
 
 // 세션 깨짐(D-52): 사유는 셋뿐이다. 머리의 run_generation과 본문의 세대 표식 digest로 그 세대에 묶는다.
-// 감독은 이 보고를 받으면 세션 종료 지시로 교체 절차(§6)를 밟는다. 옛 세대의 보고는 세대 대조에서 거절된다.
+// 감독은 이 보고를 받으면 세션 종료 지시로 교체 절차(§6)를 밟는다. 머리의 run_generation이 장부의 그 실행과 다른 보고는 거절된다.
 export const SESSION_BROKEN_CAUSES = ["main_exited", "main_restarted_alone", "relay_lost"] as const;
 export const parseSessionBroken = object({
   report_id: uuid,
