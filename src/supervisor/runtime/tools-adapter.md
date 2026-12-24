@@ -44,12 +44,13 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 |---|---|---|---|
 | 저장 실패 | `unknown` | 장부 0줄 | 처음부터 다시 |
 | 저장 뒤 장부가 확정으로 거절(`stopped`·`intake_closed`) | 그 거절 | 없음. 이번에 만든 파일은 곧바로 지운다(이미 있던 파일은 둔다) | 처음부터 다시 |
+| 저장하는 사이 같은 키의 다른 부탁이 먼저 적힘 | `retry_conflict` | 앞 부탁의 줄 그대로. 이번에 만든 파일은 곧바로 지운다. 앞 줄이 그 파일을 가리키면(같은 질문, 다른 역할) 둔다 | 같은 거절 |
 | 저장 뒤 장부에 적혔는지 모름 | `unknown` | 질문 파일 하나 | 같은 질문이면 그 파일을 그대로 쓴다. 다른 질문은 다른 자리라 막히지 않는다 |
 | 입력이 닫힘(만료 정각부터, 잊음, 취소) | `input_closed`. 이미 맡긴 작업이 있으면 그 참조도 | 그대로. 정리가 지운다 | 정리 앞이든 뒤든 같은 거절 |
 | 장부에 적은 뒤 답을 잃음 | `unknown` | 줄 하나, 파일 하나 | 같은 참조의 `ok` |
 | 줄은 있는데 파일이 없거나 바이트가 다름 | `input_not_fixed` | 그대로 | 같은 거절. 파일을 다시 만들거나 고치지 않는다 |
 
-`inputPinned`는 `briefReader`가 `ok`면 참, `expired`면 `expired`(`input_closed`), `absent`·`corrupt`·`invalid`면 거짓(`input_not_fixed`), `unknown`이면 모름이다. `briefReader`는 장부의 `inputSource`로 입력이 닫혔는지 먼저 보고, 닫혔으면 파일이 있든 없든 `expired`다. 그래서 잊은 입력의 질문은 정리 전에도 이 길로 읽히지 않는다. 정리는 `sweepBriefs`다(`scheduler/result-store-file.md` "작업 질문").
+`inputPinned`는 `briefReader`가 `ok`면 참, `expired`면 `expired`(`input_closed`), `absent`·`corrupt`·`invalid`면 거짓(`input_not_fixed`), `unknown`이면 모름이다. `briefReader`는 장부의 `inputSource`(`scope: "session"`)로 입력이 닫혔는지 먼저 보고, 닫혔으면 파일이 있든 없든 `expired`다. 부탁한 입력이 끝났거나 같은 세션에 넣은 다른 입력이 만료됐거나 잊혔으면 닫힌 것이다. **그래서 한 입력을 잊으면 그 세션에서 맡긴 질문이 모두 닫히고, 세션이 바뀔 때까지 새 부탁도 `input_closed`다.** 그래서 잊은 입력의 질문은 정리 전에도 이 길로 읽히지 않는다. 정리는 `sweepBriefs`다(`scheduler/result-store-file.md` "작업 질문").
 
 ## 결과 읽기
 
@@ -67,7 +68,7 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 | 비밀 꼴이 있는데 자리를 짚을 수 없음(한 칸이나 여러 칸에 조각남) | `ok`. 요약은 `WITHHELD_SUMMARY`("비밀로 보이는 글이 있어 내주지 않음"), 항목·참조는 비움 |
 | 가린 뒤 계약 v1 결과의 상한을 넘음 | `ok`. 앞부분과 `CUT_MARK`("…[뒤가 잘림]") |
 
-- **기한은 질문과 같은 규칙 하나다:** 부탁한 입력의 수명(장부의 `inputSource`). 결과를 보관한 때부터 따로 세는 기한은 없다.
+- **기한은 부탁한 입력 하나의 수명이다**(장부의 `inputSource`, `scope: "input"`). 질문과 달리 같은 세션의 다른 입력을 보지 않는다. 결과를 보관한 때부터 따로 세는 기한은 없다.
 - **검사와 자르기는 `scheduler/result-release.ts`에 있다.** 비밀의 꼴은 `src/secret-scan/scan.ts`가 정한다. 칸마다 가린 뒤, 가리기 전의 모든 칸을 이은 글도 검사한다. 이어서 가린 글이 칸마다 가린 글과 다르면 비밀이 칸을 넘은 것이라 안내 글만 낸다. 같은 검사를 보관하기 전에도 하므로(`storeScanned`) 걸린 원문은 보관소에 없다. 내줄 때 다시 보는 것은 검사 규칙이 보관한 뒤에 늘 수 있어서다.
 - **상한은 계약 v1 결과의 것(`RESULT_*`)이다.** 받은 결과는 이미 그 안이고, 가린 표시가 원래 값보다 길 때만 넘는다. 전체 바이트를 넘으면 참조, 항목 순으로 뒤에서부터 빼고 요약 끝에 잘림을 적는다. 참조는 자르지 않고 뺀다.
 - **소유자는 두 번 본다.** 처리기가 앞에서 `readOwnedWork`로, 이 포트가 장부(`toolRequestResult`)와 보관소 머리의 소유자 표식으로 다시 본다. 포트를 바로 부르면 남의 부탁과 없는 부탁은 둘 다 모름이다.
@@ -191,15 +192,14 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 
 ## 이 모듈에 없는 것
 
-처리기를 부르는 곳(감독 진입점 N5, 박자 잇기, 관리 통로), 저장한 질문을 실행기로 보내는 일, 질문 정리(`sweepBriefs`)와 결과 정리(`sweepResults`)를 주기로 부르는 일, 같은 호출 ID의 답 재생, 정책 표(역할·목적 분류의 허용 조합)의 값.
+처리기를 부르는 곳(감독 진입점 N5, 박자 잇기, 관리 통로), 저장한 질문을 실행기로 보내는 일, 질문과 결과의 정리를 주기로 부르는 일(`store-sweeps.md`), 같은 호출 ID의 답 재생, 정책 표(역할·목적 분류의 허용 조합)의 값.
 
 ## 뒤 조각이 지켜야 할 것
 
 - **request_reply 처리기 후보를 잇는 쪽(`runtime/reply-tool-wiring.ts`):** `ReplySessionPort.liveSession`은 `liveSessionPort(ledger)`로 만들고, 장부는 도구 처리기의 포트와 같은 열기의 객체를 쓴다. 같은 옮김을 따로 쓰지 않는다.
 - **U6(세션 계약):** 같은 호출 ID의 답 재생(저장의 담당, 범위, 보존 기간)을 정한다. 그 전까지 시작한 실행의 같은 취소를 다시 보내면 지시가 한 줄씩 더 적힌다(`cancel.md` "세션 재호출").
 - **질문을 실행기로 보내는 쪽:** 장부의 부탁 줄이 가진 셋(`owner`·`sourceRef`·`inputDigest`)과 장부 시계의 `now`로 `briefReader`를 부르고 `ok`의 바이트만 보낸다. `readBrief`를 바로 부르면 잊은 입력의 질문이 정리 전까지 읽힌다. 시작을 적기 전에 읽고, 같은 동기 흐름에서 읽은 사본을 보낸다: 도는 작업의 질문도 기한에 지워진다. 시험 작업(`runtime/test-assign.ts`의 부탁)은 보관소에 질문이 없어 `ok`가 나오지 않는다. `unknown`은 나중에 다시 읽고, `expired`·`absent`·`corrupt`·`invalid`는 다시 읽어도 같다.
-- **도구를 실제로 잇는 쪽:** `sweepBriefs`를 주기로 부른다. `ended`에는 장부의 `endedInputs({ now })`를 그대로 넣는다. **부르지 않으면 질문은 지워지지 않고, 잊은 질문의 파일은 다음 정리까지 남는다**(그동안 `briefReader`로는 읽히지 않는다). 답의 `endings: "unknown"`과 `unverified`는 로그에 드러낸다. 정리·저장·장부 쓰기는 모두 동기라 await 없이 부르면 저장과 장부 기록 사이에 끼지 않는다.
-- **결과의 정리:** `sweepResults`를 `sweepBriefs`와 같은 주기로, 같은 `ended`(장부의 `endedInputs({ now })`)로 부른다. **부르지 않으면 입력이 끝난 결과는 읽히지만 않고 파일이 남는다.** 답이 `unknown`이면 아무것도 지우지 않은 것이라 다음 주기에 다시 부른다. `sweepStored`는 장부에 적히지 못한 고아만 본다: 닫히지 않은 입력의 확정한 결과 참조를 모두 `keep`에 넣어야 읽을 수 있는 결과가 지워지지 않는다.
+- **보관소의 정리:** 정리는 `store-sweeps.ts`가 이미 주기로 부른다. 이 포트를 부르는 쪽은 저장과 장부 기록 사이에 await를 두지 않는다: 정리가 그 사이에 끼지 않는 것은 둘 다 동기이기 때문이다.
 - **N5(진입점):** 처리기에 넘길 포트는 이 공장 하나로 만든다. 장부는 박자·표식·처리기와 **같은 열기의 객체**, 취소의 `clock`은 **장부에 주입한 시계와 같은 시계**(공유 비후퇴 시계), `random`은 암호학적 난수, `links`는 그 실행기의 `Link`와 부르는 순간의 시각으로 계약 v1의 `mayIssue`를 동기로 부르는 문, `sink`는 싣는 순간 시한·정지 세대·대상 연결을 다시 보는 내보내기 포트(`runtime/sink.ts`)다. 처리기 문맥의 `now`도 같은 시계에서 읽는다. 관측(`observe`)은 받는 쪽을 먼저 붙이고, 관측에 새 쓰기나 새 요청 ID의 발급을 잇지 않는다(`record_unknown`은 `unansweredInstructions()`에서 그 요청 ID를 찾았을 때만 적혔다고 본다). 처리기 호출과 박자는 같은 이벤트 루프에서 겹치지 않게 부른다(취소 어댑터는 시계 읽기부터 지시 줄 대조까지 동기다).
 - **관리 통로:** 도구 처리기의 포트를 관리 명령에 다시 쓰지 않는다. 소유자를 가리지 않는 읽기(`listWaitingToolRequests`)를 이 포트에 잇지 않는다(본체가 남의 부탁을 알게 된다).
 - **이 파일을 고치는 쪽:** 닫은 포트를 열 때 `CLOSED_PORTS`·`LINKED_PORTS`와 시험의 "닫힌 포트" 묶음을 함께 고친다.

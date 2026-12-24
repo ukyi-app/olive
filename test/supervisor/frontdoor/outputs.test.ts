@@ -426,12 +426,13 @@ test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 
     expect({ symbol, found: await extractionsInSrc(symbol) }).toEqual({ symbol, found: {} });
   }
   // 두 모듈을 실행 시 들이는 파일(정적·동적 import, export … from, require). 쓰임 수는 이름을 세므로 모듈째 들여 이름을 이어 붙여 꺼내는
-  // 길을 못 잡는다: 들이는 파일 자체를 정확히 고정한다. candidates.ts는 낸 본문 대조용 replyRequestDigest 하나를 들인다.
+  // 길을 못 잡는다: 들이는 파일 자체를 정확히 고정한다. candidates.ts는 낸 본문 대조용 replyRequestDigest 하나를, store-sweeps.ts는 만료 관측을 적는 ledgerReplyClosures 하나를 들인다.
   expect(await importersInSrc("src/supervisor/frontdoor/test-reply.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
   expect(await importersInSrc("src/supervisor/frontdoor/reply-candidates.ts")).toEqual([
     "src/supervisor/frontdoor/candidates.ts",
     "src/supervisor/frontdoor/reply-tool.ts",
     "src/supervisor/frontdoor/test-reply.ts",
+    "src/supervisor/runtime/store-sweeps.ts",
   ]);
   // 조립의 두 호출은 시험 허용 조건(설정 참 + 실제 현관) 안에만 있다.
   // 실행 코드(Bun 변환: 주석·타입 뺌, 변환기가 다시 쓴 배치)의 공백을 하나로 접어 본다: 주석·들여쓰기·괄호 안 공백만 다른 같은 코드는 같다.
