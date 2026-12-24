@@ -102,6 +102,12 @@ test("시간 범위의 거절에는 지금 받는 가장 이른 시작이 있고
   expect(old).toEqual({ key: "range_exceeded", advice: "지금 받는 시각은 2026-01-02T12:00:01Z부터 2026-01-04T12:00:00Z까지다" });
 });
 
+test("로그 조회의 설명과 줄이라는 안내는 _time을 함께 고르게 한다", () => {
+  for (const text of [ROUTES.logs_query.description, adviceFor("logs_query", {}, "too_large", NOW), adviceFor("logs_query", {}, "answer_too_large", NOW)]) {
+    expect([text, text.includes("| fields _time, _msg"), /_time을 고르지 않으면 .*새 줄부터.*보장이 없다/.test(text)]).toEqual([text, true, true]);
+  }
+});
+
 test("받지 않는 파이프나 함수의 거절은 시간만 고치라는 말로 나오지 않는다", () => {
   for (const [name, query] of [["logs_query", 'x | extract "a=<b>"'], ["logs_query", "x | count()"], ["metrics_query", 'label_replace(up, "a", "$1", "b", "(.*)")'], ["metrics_query", "m[5m]"]] as const) {
     expect([query, meaningOf(asked(name, { query }).key)]).toEqual([query, "받지 않는 파이프나 함수이거나 시간 범위를 확인할 수 없음"]);
@@ -137,8 +143,8 @@ const listOf = (count: number, more: object = {}) => ({
   ok: true, complete: true, truncated: null, continue: null, masked: { fields: 0, findings: {} }, ...more,
   object: { apiVersion: "v1", kind: "PodList", items: Array.from({ length: count }, (_, at) => ({ metadata: { name: `web-${at}`, annotations: "x".repeat(500) }, status: { containerStatuses: [{ restartCount: at }, { restartCount: 0 }] } })) },
 });
-function material(body: object, pick: readonly string[] | null = null, maxBytes = 48 * 1024, text = JSON.stringify(body)) {
-  const made = toMaterial({ body: body as Record<string, unknown>, text }, { pick }, maxBytes);
+function material(body: object, pick: readonly string[] | null = null, maxBytes = 48 * 1024, text = JSON.stringify(body), params: Readonly<Record<string, string>> = {}) {
+  const made = toMaterial({ body: body as Record<string, unknown>, text }, { pick, params }, maxBytes);
   return made.ok ? made.material : made.code;
 }
 const given = (made: ReturnType<typeof material>) => {
@@ -180,6 +186,37 @@ test("로그와 지표의 답은 받은 글 그대로 넘긴다: 다시 적으�
   expect(material(JSON.parse(text), null, 100, text)).toBe("answer_too_large");
   // 중계가 꺾쇠를 이스케이프하지 않았으면 자료가 표시를 흉내 낼 수 있다.
   expect(material(JSON.parse(text), null, 48 * 1024, text.replace("\\u003c", "<"))).toBe("answer_unreadable");
+});
+
+const logs = (rows: readonly object[], reason: string | null = null) => ({
+  ok: true, source: { kind: "logs", view: "query" }, window: null, complete: reason === null, truncated: reason === null ? null : { reason, shown: rows.length, received: rows.length + 1 }, masked: { fields: 0, findings: {} },
+  untrusted: { notice: "자료", items: rows.map((fields) => ({ fields })) },
+});
+
+test("0건: 끝이 stats인 질의의 한 줄이 모두 0일 때만 센 결과가 없는 것으로 본다", () => {
+  const empty = (query: string, rows: readonly object[]) => given(material(logs(rows), null, undefined, undefined, { query })).empty === true;
+  expect(empty("x | stats count()", [{ "count(*)": "0" }])).toBe(true);
+  expect(empty('x | fields a | stats count() as n, count_uniq(pod) as "p"', [{ n: "0", p: "0" }])).toBe(true);
+  expect(empty("x | stats count() as n, count_uniq(pod) as p", [{ n: "3", p: "0" }])).toBe(false);
+  expect(empty("x | stats by (pod) count() n", [{ pod: "web-0", n: "0" }])).toBe(false);
+  expect(empty("x | stats by (code) count() n", [{ code: "0", n: "0" }, { code: "1", n: "4" }])).toBe(false);
+  // 값이 0인 로그 줄은 자료다.
+  expect(empty("x | fields exit_code", [{ exit_code: "0" }])).toBe(false);
+  expect(empty("x | stats count() n | fields n", [{ n: "7" }])).toBe(false);
+  expect(empty("x | stats count()", [{}])).toBe(false);
+});
+
+test("잘린 로그 답: 새 줄부터라고 확실히 알 때만 그렇게 표시한다", () => {
+  const newest = (query: string, rows: readonly object[], reason: string | null = "rows") => given(material(logs(rows, reason), null, undefined, undefined, { query })).newest === true;
+  const rows = [{ _time: "2026-01-02T03:04:05.5Z", _msg: "b" }, { _time: "2026-01-02T03:04:05Z", _msg: "a" }];
+  for (const query of ["x", "x | fields _time, _msg", '{app="web"} error | keep _msg, _time']) expect([query, newest(query, rows)]).toEqual([query, true]);
+  expect(newest("x", rows, "bytes")).toBe(true);
+  // 줄은 다 왔고 긴 줄만 잘린 답과 온전한 답에는 어느 쪽이 없다.
+  for (const reason of ["line_bytes", null]) expect([reason, newest("x", rows, reason)]).toEqual([reason, false]);
+  // 시각이 없거나, 차례가 다르거나, 다른 파이프가 줄을 골랐으면 알 수 없다.
+  expect(newest("x | fields _msg", rows.map(({ _msg }) => ({ _msg })))).toBe(false);
+  expect(newest("x", [...rows].reverse())).toBe(false);
+  for (const query of ["x | limit 5", "x | sort by (_time)", "x | fields _time, _msg | head 3", "x | uniq by (_time)"]) expect([query, newest(query, rows)]).toEqual([query, false]);
 });
 
 test("중계의 답이 아닌 것은 성공으로 읽지 않는다", () => {

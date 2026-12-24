@@ -34,6 +34,8 @@ export interface QueryRecord {
   readonly cursor: string | null;
   // 답은 온전한데 자료가 0건이다. 이름을 잘못 쓴 조회도 이렇게 온다.
   readonly empty?: true;
+  // 잘린 로그 답이 새 줄부터 온 것이다. 어느 쪽인지 모르면 비운다.
+  readonly newest?: true;
 }
 
 const STATE = "state.json";

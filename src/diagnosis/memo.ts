@@ -99,7 +99,7 @@ export function unseenFrom(queries: readonly QueryRecord[], named = true): strin
   // 이어 읽은 쪽은 다 본 것이다.
   const continued = new Set(queries.filter(seen).map(({ cursor }) => cursor));
   const cut = queries.filter(({ outcome, next }) => outcome === "partial" && (next === null || !continued.has(next)));
-  if (cut.length > 0) out.push(`조회 ${cut.length}번은 답의 일부만 봤다${named ? `: ${[...new Set(cut.map(({ target }) => target))].join("; ")}` : "."}`);
+  if (cut.length > 0) out.push(`조회 ${cut.length}번은 답의 일부만 봤다${named ? `: ${[...new Set(cut.map(({ target, newest }) => (newest ? `${target} (새 줄부터 본 것)` : target)))].join("; ")}` : "."}`);
   return out;
 }
 

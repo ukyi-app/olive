@@ -55,6 +55,9 @@ const WINDOW = {
   end: { description: "끝 시각. 같은 꼴. 비우면 지금" },
 } as const;
 
+// VictoriaLogs는 _time이 남는 질의에만 새 줄부터 차례를 매기고 자른다.
+const NEWEST = "_time을 고르지 않으면 상한에 걸린 답이 새 줄부터라는 보장이 없다";
+
 // 중계가 받는 질의의 꼴. 거절은 query_unproven 하나로만 오므로, 알리지 않으면 모델이 같은 꼴로 조회 횟수를 쓴다.
 const LOGSQL =
   "LogsQL 파이프는 fields, sort, limit, head, offset, first, last, top, uniq, filter, stats, field_names, field_values, sample만 된다. 값을 바꾸는 파이프, options(...), # 주석, 이름 없는 | count()(| stats count()로 쓴다)는 거절된다.";
@@ -79,7 +82,7 @@ export const ROUTES = {
   },
   logs_query: {
     family: "logs",
-    description: `LogsQL로 로그 줄을 읽는다. 창은 최대 1시간, 최대 100줄이다. 창을 비우면 최근 20분이다. 파드의 로그는 여기서 본다. ${LOGSQL}`,
+    description: `LogsQL로 로그 줄을 읽는다. 창은 최대 1시간, 최대 100줄이다. 창을 비우면 최근 20분이다. 파드의 로그는 여기서 본다. 칸을 모두 받으면 답이 크므로 {namespace="web"} | fields _time, _msg 꼴로 묻는다. ${NEWEST}. ${LOGSQL}`,
     path: "/logs/query",
     params: { query: { description: "LogsQL", required: true }, ...WINDOW, limit: { description: "줄 수. 1~100" } },
   },
@@ -218,7 +221,7 @@ export const meaningOf = (key: string): string => (Object.hasOwn(MEANING, key) ?
 
 const NARROW: Readonly<Record<Family, string>> = {
   kube: "limit을 줄이거나 pick으로 칸을 고르거나 이름으로 하나만 물어라",
-  logs: "limit을 줄이거나, 창을 줄이거나, fields 파이프로 칸을 골라라",
+  logs: `limit을 줄이거나, 창을 줄이거나, | fields _time, _msg로 칸을 골라라. ${NEWEST}`,
   metrics: "step을 늘리거나, 창을 줄이거나, 묶어서 시계열을 줄여라",
 };
 
@@ -293,6 +296,8 @@ export interface Material {
   readonly window: RelayQuery["window"];
   // 온전한 답인데 0건이다.
   readonly empty?: true;
+  // 잘린 로그 답이 새 줄부터 온 것이다. 어느 쪽인지 모르면 비운다.
+  readonly newest?: true;
 }
 
 // JSON에서 이 글자들은 문자열 안에만 온다. 글자째 이스케이프해도 뜻이 같다.
@@ -300,17 +305,34 @@ const escaped = (json: string): string => json.replace(/[<>\u2028\u2029]/g, (cha
 const line = (value: unknown): string => escaped(JSON.stringify(value));
 const instant = (value: unknown): value is string => typeof value === "string" && /^[0-9TZ:.+-]{10,40}$/.test(value);
 
+const fieldsOf = (row: unknown): Json => (isObject(row) && isObject(row.fields) ? row.fields : {});
+
+// | stats count()는 맞는 줄이 없어도 값이 0인 한 줄로 온다. 값이 0인 로그 줄과 가르려고 질의의 끝이 stats인지 본다.
+function countsNothing(query: string, rows: readonly unknown[]): boolean {
+  const values = Object.values(fieldsOf(rows[0]));
+  return /\|\s*stats\b[^|]*$/.test(query) && rows.length === 1 && values.length > 0 && values.every((value) => value === "0");
+}
+
+// VictoriaLogs v1.53.0은 파이프가 없거나 fields가 _time을 남기면 시각의 내림차순으로 자른다(app/vlselect/logsql/logsql.go의 CanReturnLastNResults).
+// 다른 파이프가 있으면 줄을 고른 차례를 알 수 없다. 따옴표 속의 |도 파이프로 보아 모르는 쪽으로 둔다.
+function isNewestFirst(query: string, reason: unknown, rows: readonly unknown[]): boolean {
+  if ((reason !== "rows" && reason !== "bytes") || !/^[^|]+(?:\|\s*(?:fields|keep)\s[^|]*)?$/.test(query)) return false;
+  const times = rows.map((row) => Date.parse(String(fieldsOf(row)._time)));
+  return times.length > 0 && times.every((time, at) => !Number.isNaN(time) && (at === 0 || time <= times[at - 1]!));
+}
+
 // 중계의 답을 maxBytes 안에 담는다. 담지 못하면 answer_too_large다.
 // - 로그와 지표: 받은 글을 한 글자도 바꾸지 않는다. 중계가 남의 글의 꺾쇠를 이스케이프해 보내므로, 풀어서 다시 적으면 그 보장이 사라진다.
 //   보장이 깨진 답은 넘기지 않는다. 크면 줄이지 않고 좁혀 묻게 한다.
 // - Kubernetes: 중계가 꺾쇠를 그대로 보내므로 여기서 이스케이프한다. 목록은 여러 쪽이 합쳐져 와서 크다. pick이 있거나 넘칠 때만 풀어서
 //   고른 칸과 들어가는 만큼의 앞부분을 다시 적는다.
-export function toMaterial({ body, text }: { readonly body: Json; readonly text: string }, { pick }: Pick<RelayQuery, "pick">, maxBytes: number): { readonly ok: true; readonly material: Material } | { readonly ok: false; readonly code: LocalFailure } {
+export function toMaterial({ body, text }: { readonly body: Json; readonly text: string }, { pick, params }: Pick<RelayQuery, "pick" | "params">, maxBytes: number): { readonly ok: true; readonly material: Material } | { readonly ok: false; readonly code: LocalFailure } {
   const holder = isObject(body.untrusted) ? body.untrusted : isObject(body.object) ? body.object : {};
   const rows: readonly unknown[] | null = Array.isArray(holder.items) ? holder.items : null;
   // 로그 줄 수를 세는 답은 맞는 줄이 없어도 total이 0인 항목으로 올 수 있다.
-  const empty = rows !== null && rows.every((row) => isObject(row) && row.total === 0);
-  const made = (json: string, partial: boolean, next: string | null): ReturnType<typeof toMaterial> => ({ ok: true, material: { text: json, partial, next, window, ...(empty && !partial ? { empty } : {}) } });
+  const empty = rows !== null && (rows.every((row) => isObject(row) && row.total === 0) || countsNothing(params.query ?? "", rows));
+  const newest = rows !== null && isObject(body.truncated) && isNewestFirst(params.query ?? "", body.truncated.reason, rows);
+  const made = (json: string, partial: boolean, next: string | null): ReturnType<typeof toMaterial> => ({ ok: true, material: { text: json, partial, next, window, ...(empty && !partial ? { empty } : {}), ...(newest ? { newest } : {}) } });
   const tooLarge = { ok: false, code: "answer_too_large" } as const;
   const window = isObject(body.window) && instant(body.window.start) && instant(body.window.end) ? { start: body.window.start, end: body.window.end } : null;
   const partial = body.complete !== true;

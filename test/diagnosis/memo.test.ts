@@ -42,12 +42,13 @@ test("못 본 것: 실패의 까닭과 수, 잘린 답을 적고, 이어 읽은 
       query({ outcome: "partial", next: "c1", target: "/api/v1/events" }),
       query({ cursor: "c1", target: "/api/v1/events" }),
       query({ family: "logs", outcome: "partial", target: "error" }),
+      query({ family: "logs", outcome: "partial", target: "panic", newest: true }),
       query({ family: "logs", outcome: "refused", code: "queries" }),
     ]),
   ).toEqual([
     "Kubernetes 상태 조회 4번 가운데 1번은 보지 못했다(질의가 틀림 1번).",
     "지표: 하나도 보지 못했다. 조회 3번이 모두 실패했다(관측 중계가 제때 답하지 않음 2번, 중계에 로그와 지표의 주소가 없음 1번).",
-    "조회 1번은 답의 일부만 봤다: error",
+    "조회 2번은 답의 일부만 봤다: error; panic (새 줄부터 본 것)",
   ]);
 });
 
