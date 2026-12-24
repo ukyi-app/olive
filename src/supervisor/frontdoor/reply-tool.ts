@@ -17,13 +17,16 @@
 //   작업을 묻는다. 같은 호출 ID에 다른 텍스트는 retry_conflict다.
 // 송신기를 잇는 값(gate·current·now·random)은 내부 연산의 의존(ReplyDeps)으로 받는다. gate는 링크의 authority와 같은 조립의 접수 문이어야
 // 한다(runtime/boot.md 정한 것 12).
-// 비밀 검사(screen 포트)를 받으면 답 글은 보관하고 싣기 전에 그 검사를 지난다. 세션이 남이 쓴 로그가 섞인 진단 메모를 읽으면 모델이 옮겨 적은
+// 답 글은 보관하고 싣기 전에 봇의 공개 검사가 막을 꼴을 늘 가린다(public-check.ts). 봇은 그런 글을 통째로 버리므로 가리지 않으면 답이 사라진다.
+// 토큰이나 개인 키처럼 비밀인 꼴이 있으면 가리지 않고 답 전체를 안내 글로 바꾼다.
+// 비밀 검사(screen 포트)를 받으면 그 앞에서 비밀 검사도 지난다. 세션이 남이 쓴 로그가 섞인 진단 메모를 읽으면 모델이 옮겨 적은
 // 글에도 비밀이 들 수 있다. 걸리지 않은 글은 글자 그대로 나간다. 검사는 이름 붙은 값(token = …)도 가려 평범한 코드 이야기가 걸릴 수 있으므로,
 // 그런 자료가 세션에 들어오지 않는 조립에는 넘기지 않는다.
 // 함정: 답 글 텍스트를 결과·기록·예외에 싣지 않는다.
 import type { ScanResult } from "../../secret-scan/scan.ts";
 import { PATTERNS } from "../scheduler/tools.ts";
 import { gateRetryNow, type RetryEnd, type RetryInput, type RetryPorts, runOutputRetry } from "./output-retry.ts";
+import { maskForPublic } from "./public-check.ts";
 import { createReplyCandidates, replyContent, type ReplyDeps, type ReplyOutcome, type ReplyRequest } from "./reply-candidates.ts";
 
 export const REQUEST_REPLY = "request_reply";
@@ -31,7 +34,7 @@ export const REQUEST_REPLY = "request_reply";
 // 모름은 known: false 하나다(scheduler/tools.ts와 같은 꼴).
 export type Answer<T> = { readonly known: true; readonly value: T } | { readonly known: false };
 
-// 비밀로 보이는 부분을 짚어 가릴 수 없는 답 대신 내는 글. 답을 거절하면 사람에게는 아무 말도 가지 않는다.
+// 가려야 할 부분을 짚어 가릴 수 없는 답 대신 내는 글. 답을 거절하면 사람에게는 아무 말도 가지 않는다.
 export const REPLY_WITHHELD_NOTICE = "답에 비밀로 보이는 값이 섞여 있어 그대로 보내지 않았어요. 값을 빼고 다시 물어봐 주세요.";
 
 export interface ReplySession {
@@ -69,7 +72,7 @@ export interface ReplyToolPorts {
   // 지금의 정지 상태. 던지거나 꼴 밖이면 모름이다.
   readonly stop: () => ReplyStop;
   readonly replies: ReplyDeps;
-  // 답 글의 비밀 검사(src/secret-scan/scan.ts의 scanText). 없으면 글을 그대로 낸다.
+  // 답 글의 비밀 검사(src/secret-scan/scan.ts의 scanText). 없으면 봇이 막을 꼴만 본다.
   readonly screen?: (text: string) => ScanResult;
 }
 
@@ -102,7 +105,7 @@ export type ReplyToolRefusal = (typeof REPLY_TOOL_REFUSALS)[number];
 // 작업을 묻는다.
 export type Screened = "masked" | "withheld";
 export type ReplyToolAnswer =
-  // screened는 비밀 검사가 글을 바꿨을 때만 있다. masked: 비밀로 보이는 자리만 가려 냈다. withheld: 글 대신 안내 글(REPLY_WITHHELD_NOTICE)을 냈다.
+  // screened는 비밀 검사나 봇이 막을 꼴의 가리기가 글을 바꿨을 때만 있다. masked: 걸린 자리만 가려 냈다. withheld: 글 대신 안내 글(REPLY_WITHHELD_NOTICE)을 냈다.
   | { readonly outcome: "ok"; readonly tool: typeof REQUEST_REPLY; readonly job_id: string; readonly delivery: "confirmed" | "pending"; readonly screened?: Screened }
   | { readonly outcome: "refused"; readonly tool: typeof REQUEST_REPLY; readonly reason: ReplyToolRefusal; readonly field: string | null }
   | { readonly outcome: "unknown"; readonly tool: typeof REQUEST_REPLY };
@@ -221,13 +224,22 @@ function admit(ports: ReplyToolPorts, handle: unknown): Admission {
   return { ctx };
 }
 
+// 비밀 검사를 지난 글. 가릴 자리를 짚지 못했으면 null이다.
+function withoutSecrets(scan: ReplyToolPorts["screen"], text: string): string | null {
+  if (scan === undefined) return text;
+  const scanned = scan(text);
+  if (scanned.verdict === "clean") return text;
+  return scanned.verdict === "masked" ? scanned.text : null;
+}
+
 // 실을 글. 보낼 수 없는 꼴과 길이는 검사하지 않고 내부 연산의 거절에 맡긴다. 검사가 던지면 비밀이 없다고 볼 근거가 없어 안내 글이다.
+// 봇의 꼴은 비밀 검사 뒤에 본다: 앞에서 가리면 비밀 검사가 볼 이름과 값이 이미 끊겨 있고, 비밀 검사가 온전히 가린 비밀(토큰, 개인 키)까지 안내 글이 된다.
 function screenText(scan: ReplyToolPorts["screen"], text: string): { readonly text: string; readonly screened: Screened | null } {
-  if (scan === undefined || replyContent(text) === null) return { text, screened: null };
+  if (replyContent(text) === null) return { text, screened: null };
   try {
-    const scanned = scan(text);
-    if (scanned.verdict === "clean") return { text, screened: null };
-    if (scanned.verdict === "masked") return { text: scanned.text, screened: "masked" };
+    const safe = withoutSecrets(scan, text);
+    const shown = safe === null ? null : maskForPublic(safe);
+    if (shown !== null) return { text: shown, screened: shown === text ? null : "masked" };
   } catch {
     // 아래 안내 글.
   }
