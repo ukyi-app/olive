@@ -6,6 +6,8 @@ import { sealSessionEnvelope, valueDigestOf, type Verified, verifySessionEnvelop
 import { INSERT_WAIT_MS } from "../../../src/session/input.ts";
 import { TOOL_WAIT_MS } from "../../../src/session/tools.ts";
 import { createToolCalls, PENDING_CALLS_MAX, RECEIPT_WAIT_MS, type ToolCallNote, type ToolHandler } from "../../../src/supervisor/dispatch/tool-calls.ts";
+import { SUPERVISOR_ENV, settingsFromEnv } from "../../../src/main/supervisor.ts";
+import { FRONT_REPLY_MARGIN_MS } from "../../../src/supervisor/runtime/boot.ts";
 import { id, NOW, SESSION_EXECUTOR } from "../../ledger/helpers.ts";
 
 const keys = generateKeyPairSync("ed25519");
@@ -264,7 +266,24 @@ test("영수증 기다림의 상한을 걸지 못하면 기다리지 않고 처�
   expect(answers(w.notes).map((n) => n.answer)).toEqual(["ok"]);
 });
 
-test("영수증 기다림의 상한은 실행기의 넣기 상한보다 짧지 않고, 현관 답 기다림(25초)을 더해도 실행기가 도구의 답을 기다리는 상한보다 짧다", () => {
+test("영수증 기다림의 상한은 실행기의 넣기 상한보다 짧지 않고, 운영의 현관 답 기다림을 더해도 실행기가 도구의 답을 기다리는 상한보다 짧다", () => {
+  // 진입점의 값을 읽는다. 나머지 환경은 꼴만 맞춘 값이다.
+  const env: Record<(typeof SUPERVISOR_ENV)[number], string> = {
+    OLIVE_SUPERVISOR_PORT: "8443",
+    OLIVE_LEDGER_DIR: "/l",
+    OLIVE_SIGNING_KEY_DIR: "/s",
+    OLIVE_ACCOUNTS_DIR: "/a",
+    OLIVE_TLS_DIR: "/t",
+    OLIVE_TRUST_DIR: "/u",
+    OLIVE_REGISTRY_FILE: "/r.json",
+    OLIVE_ENVIRONMENT: "home",
+    OLIVE_TARGETS: JSON.stringify([{ target: "diagnosis", namespace: "olive-diagnosis", roles: ["diagnosis"] }]),
+    OLIVE_POLICY_REVISION: "policy-1",
+    OLIVE_RESULT_DIR: "/o",
+  };
+  const parsed = settingsFromEnv(env);
+  if (!parsed.ok) throw new Error(`${parsed.name} ${parsed.problem}`);
+  const frontReplyMs = parsed.settings.timing.restoreStepWaitMs - FRONT_REPLY_MARGIN_MS;
   expect(RECEIPT_WAIT_MS).toBeGreaterThanOrEqual(INSERT_WAIT_MS);
-  expect(RECEIPT_WAIT_MS + 25_000).toBeLessThan(TOOL_WAIT_MS);
+  expect(RECEIPT_WAIT_MS + frontReplyMs).toBeLessThan(TOOL_WAIT_MS);
 });

@@ -12,6 +12,8 @@ import { createFileResultBackend } from "../../../src/supervisor/scheduler/resul
 import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { type LiveFrontDoor, type RunningSupervisor, SUPERVISOR_EXIT } from "../../../src/supervisor/runtime/boot.ts";
 import type { FrontDoorReceiver, FrontDoorSend } from "../../../src/supervisor/transport/frontdoor-socket.ts";
+import { createSessionInput } from "../../../src/supervisor/dispatch/session-input.ts";
+import { createToolCalls, type ToolCallPorts } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { executorKey, FILES, registryDoc, SESSION_TARGET, type World, world } from "./boot-world.ts";
 
 const NAMESPACE = "olive";
@@ -527,5 +529,41 @@ describe("실제 현관과 세션 정책", () => {
     if (!third.ok) throw new Error(third.reason);
     expect(missing(absent)).toEqual([]);
     expect(await third.running.stop()).toBe(0);
+  });
+
+  test("도구 호출 모듈이 받은 영수증 지켜보기는 같은 조립의 세션 입력 송신기의 것이다: 실행·입력을 그대로 넘기고, 송신기가 알리면 풀리고, 그만두기도 송신기에 닿는다", async () => {
+    const f = frontWorld();
+    withSession(f);
+    const watched: [string, string][] = [];
+    let settle: (() => void) | null = null;
+    let unwatched = 0;
+    let ports: ToolCallPorts | null = null;
+    f.w.deps = {
+      ...f.w.deps,
+      make: {
+        ...f.w.deps.make,
+        sessionInput: (given) => ({
+          ...createSessionInput(given),
+          watchReceipt: (runId, inputJobId, done) => {
+            watched.push([runId, inputJobId]);
+            settle = done;
+            return () => void (unwatched += 1);
+          },
+        }),
+        toolCalls: (given) => {
+          ports = given;
+          return createToolCalls(given);
+        },
+      },
+    };
+    const running = await started(f);
+    let received = 0;
+    const stop = ports!.watchReceipt("run-1", "input-1", () => (received += 1));
+    expect(watched).toEqual([["run-1", "input-1"]]);
+    settle!();
+    expect(received).toBe(1);
+    stop!();
+    expect(unwatched).toBe(1);
+    expect(await running.stop()).toBe(0);
   });
 });
