@@ -2,6 +2,8 @@
 // 값이 어디서 끝나는지는 적힌 꼴마다 다르다: 줄 글은 줄 끝까지, 따옴표·JSON·Go의 map은 닫는 표시까지, logfmt는 공백까지다. 정규식 하나로는 가를 수 없어 앞에서부터 읽는다.
 // 끝이 분명하지 않으면 더 가린다. WWW-Authenticate는 서버가 묻는 방식과 realm이라 보지 않는다.
 
+import { markEnd, withoutMarks } from "./mark.ts";
+
 export interface HeaderValue {
   readonly nameAt: number;
   readonly start: number;
@@ -34,7 +36,6 @@ const HEAD = new RegExp(
 const NAME_CHAR = /[A-Za-z0-9_.$-]/;
 const NAME_MAX = 64;
 
-const MASK = /\[masked(?::[a-z_]{1,20})?\]/y;
 const LITERAL = /(?:null|undefined|true|false|nil|none|-)(?=[\s,)}\]"'\\]|$)/iy;
 // 방식 이름은 원인 찾기에 쓰므로 남긴다. single은 값이 낱말 하나인 방식이다.
 const SCHEME = /(?:(?<single>bearer|basic|negotiate|ntlm)|digest|token|api-?key|aws4-hmac-sha256|hawk|oauth|signature|sso-key|key|dpop|scram-sha-\d{1,3}|hoba|mutual|vapid|bot)(?:\r?\n(?![ \t]{1,64}[\w.-]{1,128}:(?:\s|$)))?[ \t]{1,8}(?=[^\s"'\\])/iy;
@@ -122,7 +123,7 @@ function isOpen(text: string, nameAt: number, quote: string): boolean {
 function regionEnd(text: string, from: number, { nameAt, within = null, own = false, spaces = "through", map = null }: Region): number {
   let inner: Quote | null = null;
   // 가린 표시의 괄호를 닫는 괄호로 보지 않는다.
-  STOPS.lastIndex = testAt(MASK, text, from) ? MASK.lastIndex : from;
+  STOPS.lastIndex = markEnd(text, from);
   for (let found = STOPS.exec(text); found !== null; found = STOPS.exec(text)) {
     const { slashes = "", quote, escaped, line, space } = found.groups!;
     const at = found.index;
@@ -154,7 +155,6 @@ function regionEnd(text: string, from: number, { nameAt, within = null, own = fa
 }
 
 const OBJECT_MARK = /(?<!\\)(?<slashes>\\*)(?<quote>["'])|[{[]|[}\]]/g;
-const MASKS = /\[masked(?::[a-z_]{1,20})?\]/g;
 const ENTRY = new RegExp(`\\\\{0,8}["']?([\\w.%$-]{1,128})\\\\{0,8}["']?\\s{0,4}[:=]\\s{0,4}(\\\\{0,8}"[^"\\\\\\n]{0,512}\\\\{0,8}"|\\\\{0,8}'[^'\\\\\\n]{0,512}\\\\{0,8}'|[^,{}[\\]"'\\\\\\n]{0,512})`, "g");
 const HARMLESS = /^\\{0,8}["']?(?:true|false|null)?\\{0,8}["']?\s*$/;
 
@@ -170,7 +170,8 @@ function objectValue(text: string, from: number): { readonly end: number; readon
       if (open === null) open = { char: quote, level: slashes.length };
       else if (open.char === quote && open.level === slashes.length) open = null;
     } else if (open === null) {
-      if (testAt(MASK, text, found.index)) OBJECT_MARK.lastIndex = MASK.lastIndex;
+      const masked = markEnd(text, found.index);
+      if (masked > found.index) OBJECT_MARK.lastIndex = masked;
       else depth += found[0] === "{" || found[0] === "[" ? 1 : -1;
       if (depth === 0) {
         end = found.index;
@@ -178,7 +179,7 @@ function objectValue(text: string, from: number): { readonly end: number; readon
       }
     }
   }
-  const rest = text.slice(from, end).replace(MASKS, "").replace(ENTRY, (entry: string, name: string, value: string) => (isCookieAttribute(name) || HARMLESS.test(value) ? "" : entry));
+  const rest = withoutMarks(text.slice(from, end)).replace(ENTRY, (entry: string, name: string, value: string) => (isCookieAttribute(name) || HARMLESS.test(value) ? "" : entry));
   return { end, masks: !/^[\s,;{}[\]\\]*$/.test(rest) };
 }
 
@@ -216,7 +217,7 @@ function headerValue(text: string, head: RegExpExecArray, valueAt: number): Foun
   let map: Region["map"] = null;
   let own: Quote | null = null;
   let isList = false;
-  if (!testAt(MASK, text, start)) {
+  if (markEnd(text, start) === start) {
     if (testAt(LIST_OPEN, text, start)) {
       isList = true;
       start = LIST_OPEN.lastIndex;
@@ -255,8 +256,8 @@ function headerValue(text: string, head: RegExpExecArray, valueAt: number): Foun
   }
   if (end <= start) return null;
   const after = quoteAt(text, end);
-  const masked = testAt(MASK, text, start) && text.slice(MASK.lastIndex, end).trim() === "";
-  return { nameAt, start, end, quote: after === null ? undefined : "\\".repeat(after.level) + after.char, masks: !masked };
+  const marked = markEnd(text, start);
+  return { nameAt, start, end, quote: after === null ? undefined : "\\".repeat(after.level) + after.char, masks: marked === start || !/^[\s,;)\]}]*$/.test(text.slice(marked, end)) };
 }
 
 function* headers(text: string): Generator<HeaderValue> {

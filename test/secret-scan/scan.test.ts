@@ -487,6 +487,52 @@ test("secret-scan: 가린 글을 다시 검사하면 clean이고, 가림 표시�
   expect(leaks("password=[masked:x]hunter2x", "hunter2x")).toBe(false);
 });
 
+// 규칙마다 값의 끝으로 보는 글자가 다르다. 그 글자가 표시 뒤에 남아도 검사기가 제 표시를 새 값으로 읽어 글 전체를 막으면 안 된다.
+test("secret-scan: 가린 표시 뒤에 어떤 글자가 이어져도 글을 막지 않고, 다시 검사하면 clean이다", () => {
+  const secret = "hunterA1x";
+  const shapes = [
+    `password=${secret}`, `password=\${X}${secret}`, "password=${X}", `password: ${secret}`, `password:\n  ${secret}`, `password="${secret}"`, `{\\"password\\":\\"${secret}\\"}`, '{"password": 73519284', `{Password:${secret}`, `--token ${secret}`,
+    `/x?token=${secret}`, `/x?code=${secret}`, `session_id=${secret}`, `Cookie: a=${secret}`, `cookie=a=${secret}`, `cookies: {a:'${secret}'}`, `Authorization: Token ${secret}`, `Authorization: Bearer ${secret}`, `X-Api-Key: ${secret}`, `'Cookie', 'a=${secret}'`,
+    `curl -b a=${secret}`, `curl -u a:${secret}`, `redis-cli -a ${secret}`, `mysql -p${secret}`, `requirepass ${secret}`, `postgres://a:${secret}@db`, `a:${secret}@tcp(db)`, ...SHAPES.map(([, value]) => value),
+  ];
+  const after = [...Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)), "\n", "가", "…", "secret", "-secret", "_token", "#_=_", "]]", "**", "://"];
+  const bad: string[] = [];
+  for (const shape of shapes)
+    for (const next of after)
+      for (const tail of ["", "b", "7Zq c"]) {
+        const text = shape + next + tail;
+        const once = scanText(text);
+        if (once.verdict === "blocked" || scanText(once.text).verdict !== "clean") bad.push(text);
+      }
+  expect(bad).toEqual([]);
+});
+
+test("secret-scan: 주소와 셸 변수 뒤에 글이 붙어도 그 값만 가리고 나머지 글을 남긴다", () => {
+  const m = "[masked:assignment]";
+  const cases: readonly (readonly [string, string])[] = [
+    ["문서 <https://web.example.com/cb?code=hunterplain> 참고", `문서 <https://web.example.com/cb?code=${m}> 참고`],
+    ["https://web.example.com/cb?code=hunterplain#_=_", `https://web.example.com/cb?code=${m}#_=_`],
+    ["existingSecret=${RELEASE}-secret 확인", `existingSecret=${m} 확인`],
+    ["TOKEN_SECRET=${NAME}-token", `TOKEN_SECRET=${m}`],
+    ["token=${A}_token", `token=${m}`],
+    ["PASSWORD=${PREFIX}${DB_PASSWORD}", `PASSWORD=${m}`],
+    // 값이 붙은 다음 이름은 삼키지 않는다.
+    ["token=${X}password=hunterplain", `token=${m}}password=${m}`],
+    ['{token=${X}password":"hunterplain"}', `{token=${m}}password":"${m}"}`],
+    // 가린 값 바로 뒤에 다음 이름이 남아 표시와 함께 다시 읽힌다.
+    ["password=${X}hunterplainpassword=x", `password=${m}`],
+    // 표시를 흉내 낸 글에 붙은 값.
+    ["token=[masked:assignment]hunterplain", `token=${m}`],
+    ["/x?code=[masked:assignment]hunterplain", `/x?code=${m}`],
+    ["Cookie: [masked:assignment]hunterplain", `Cookie: ${m}`],
+    ["Cookie: [masked:assignment] hunterplain", `Cookie: ${m}`],
+    ["Cookie: [masked:assignment]한글 값", `Cookie: ${m}`],
+  ];
+  for (const [text, expected] of cases) expect([text, maskedText(text)]).toEqual([text, expected]);
+  // 가린 뒤에 표시와 상관없는 새 값이 드러나면 글을 내주지 않는다.
+  expect(scanText("redis-cli -a redis-cli -a hunterplain")).toEqual({ verdict: "blocked", reason: "residual", findings: [{ kind: "credential", count: 1 }] });
+});
+
 test("secret-scan: residue는 직렬화한 응답에 남은 비밀 꼴의 종류만 돌려준다", () => {
   expect(residue(JSON.stringify({ secretKey: "DB_PASSWORD", password: "[masked]" }))).toEqual([]);
   expect(residue(JSON.stringify({ a: plants.EMAIL, b: plants.GITHUB_TOKEN }))).toEqual(["credential", "email"]);

@@ -3,6 +3,7 @@
 // 이름을 보고 가리는 규칙만 자리표시뿐인 값($TOKEN, <토큰>, ****)을 남긴다. 받는 꼴은 아래 PLACEHOLDER에 있다.
 // 꼴로 찾는 검사라 완전하지 않다. 이름도 꼴도 없는 값("login failed for hunter"), 소문자 16진 비밀(digest와 구별되지 않는다), 비밀을 뜻하지 않는 이름의 값(PIN=1234, 쿠키 밖의 session=…)은 못 잡는다. 그런 값은 나온 칸의 자리로 가려야 한다.
 import { COOKIE_MEMBER, HEADER_SCANS, type HeaderScan, SESSION_NAME } from "./headers.ts";
+import { hasMark, isMark, maskOf, NOT_MASKED, NOT_MASKED_USER } from "./mark.ts";
 
 export type FindingKind = "credential" | "assignment" | "email" | "tailnet_host" | "tailscale_ip" | "opaque" | "encoded";
 
@@ -29,8 +30,6 @@ interface ScanRule {
   readonly kind: FindingKind;
   readonly scan: HeaderScan;
 }
-
-export const maskOf = (kind: FindingKind) => `[masked:${kind}]`;
 
 // 되풀이에는 모두 상한이 있거나 앞 경계(lookbehind)가 있다. 둘 다 없으면 긴 글에서 시작 자리마다 끝까지 훑어 제곱으로 느려진다.
 const PREFIXED = [
@@ -62,10 +61,6 @@ const SENSITIVE_NAME =
   "(?:password|passwd|passphrase|(?:(?<![A-Za-z])|smtp|db|user|mail|redis|require|login|root|admin)pass|pwd|secret|token|credentials?|(?:api|access|private|secret|signing|encryption|auth|account|master)[_-]?key(?:[_-]?id)?)" +
   `(?:_?[0-9]{1,3})?(?:_(?!${NOT_VALUE})[A-Za-z0-9]{1,16}|-(?:prod|production|dev|test|staging|base|old|new)(?![A-Za-z0-9])){0,3}`;
 const LOGIN_NAME = `(?:${SESSION_NAME}|${COOKIE_MEMBER})`;
-// 이미 가린 값은 다시 값으로 보지 않는다. 표시 바로 뒤에 글자가 이어지면 표시를 흉내 낸 것이라 값으로 본다.
-const NOT_MASKED = "(?!\\[masked(?::[a-z_]{1,20})?\\](?:[\\s\"'&;,)}\\]\\\\]|$))";
-// 주소의 자격 자리에서는 가린 표시 뒤에 @가 온다.
-const NOT_MASKED_USER = "(?!\\[masked(?::[a-z_]{1,20})?\\]@)";
 
 const CREDENTIAL_RULES: readonly Rule[] = [
   { kind: "credential", pattern: /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g },
@@ -89,12 +84,12 @@ const CREDENTIAL_RULES: readonly Rule[] = [
 const IN_QUOTES = `(?:\\\\[^\\n]|(?!\\k<quote>)[^\\n\\\\]){1,4096}`;
 const IN_ESCAPED_QUOTES = `(?:\\\\\\\\(?:\\\\[^\\n]|[^\\n\\\\])|(?!\\k<quote>)[^\\n]){1,4096}`;
 
-const assignmentRules = (name: string): readonly Rule[] => [
+const assignmentRules = (name: string, next = `--|${name}\\\\{0,8}["']?\\s?[:=]`): readonly Rule[] => [
   // 이름="값", "이름":"값", 이스케이프된 따옴표까지. 닫는 따옴표가 없으면(잘린 글) 줄 끝까지다.
   { kind: "assignment", pattern: new RegExp(`(?<before>${name}\\\\?["']?\\s?[:=]\\s?(?<quote>["'])${NOT_MASKED})${IN_QUOTES}`, "gi") },
   { kind: "assignment", pattern: new RegExp(`(?<before>${name}\\\\?["']?\\s?[:=]\\s?(?<quote>\\\\["'])${NOT_MASKED})${IN_ESCAPED_QUOTES}`, "gi") },
-  // ${이름}의 }는 값의 끝이 아니다. 거기서 끊으면 뒤에 붙은 값(${X}hunter2)이 남는다. 다음 비밀의 이름은 삼키지 않는다: 삼키면 그 값이 남는다.
-  { kind: "assignment", pattern: new RegExp(`(?<before>${name}\\s?=\\s?)${NOT_MASKED}[^\\s"'&;,)}\\\\]{1,4096}(?:(?<=\\$\\{[^\\s"'{}]{0,256})\\}(?!--|${name})(?:(?!--|${name})[^\\s"'&;,)}\\\\]){0,4096}){0,64}`, "gi") },
+  // ${이름}의 }는 값의 끝이 아니다. 거기서 끊으면 뒤에 붙은 값(${X}hunter2)이 남는다. 뒤에 값이 붙은 다음 비밀의 이름은 삼키지 않는다: 삼키면 그 값이 남는다.
+  { kind: "assignment", pattern: new RegExp(`(?<before>${name}\\s?=\\s?)${NOT_MASKED}[^\\s"'&;,)}\\\\]{1,4096}(?:(?<=\\$\\{[^\\s"'{}]{0,256})\\}(?!${next})(?:(?!${next})[^\\s"'&;,)}\\\\]){0,4096}){0,64}`, "gi") },
   // 콜론은 사람이 쓴 문장에도 나온다("invalid token: expired"). 값에 숫자가 있거나 그 줄이 "이름: 값"뿐일 때만 값으로 본다. "secret: 네임스페이스/이름: 까닭"은 Secret의 이름이다.
   { kind: "assignment", pattern: new RegExp(`(?<before>${name}:\\s?)${NOT_MASKED}(?=[^\\s"',;]{0,256}[0-9])[^\\s"',;]{6,4096}`, "gi"), accept: (match) => !/^secret:\s?[a-z0-9-]+\/[a-z0-9.-]+:$/.test(match) },
   // YAML에서 값이 다음 줄에 온 꼴. 이어지는 같은 들여쓰기의 줄까지다. 다음 줄이 "이름:"이면 묶음이다. 한 줄 규칙보다 먼저 봐야 "password: |"의 |만 가리고 끝나지 않는다.
@@ -192,16 +187,23 @@ const SHAPE_RULES: readonly Rule[] = [...CREDENTIAL_RULES, ...PLACE_RULES];
 const DIRECT_RULES: readonly (Rule | ScanRule)[] = [...CREDENTIAL_RULES, ...ASSIGNMENT_RULES, ...PLACE_RULES, OPAQUE_RULE];
 
 // 푼 글(base64, %40)은 토막 전체를 가리거나 남긴다. 거기서 자리표시를 봐주면 옆의 글까지 드러나므로 "mask"로 부른다.
-function applyRules(text: string, rules: readonly (Rule | ScanRule)[], counts: Map<FindingKind, number>, placeholders: "keep" | "mask"): string {
+// 가린 값마다 onValue를 부른다. 이미 표시뿐인 값은 가릴 것이 없어 세지 않는다.
+function applyRules(text: string, rules: readonly (Rule | ScanRule)[], counts: Map<FindingKind, number>, placeholders: "keep" | "mask", onValue?: (value: string) => void): string {
   let current = text;
+  const mask = (kind: FindingKind, value: string): string => {
+    if (isMark(value)) return value;
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    onValue?.(value);
+    return maskOf(kind);
+  };
   for (const rule of rules) {
     if ("scan" in rule) {
       let out = "";
       let end = 0;
       for (const value of rule.scan(current)) {
-        if (placeholders === "keep" && isPlaceholder(current, value.nameAt, value.start, current.slice(value.start, value.end), value.quote)) continue;
-        counts.set(rule.kind, (counts.get(rule.kind) ?? 0) + 1);
-        out += current.slice(end, value.start) + maskOf(rule.kind);
+        const found = current.slice(value.start, value.end);
+        if (placeholders === "keep" && isPlaceholder(current, value.nameAt, value.start, found, value.quote)) continue;
+        out += current.slice(end, value.start) + mask(rule.kind, found);
         end = value.end;
       }
       current = out + current.slice(end);
@@ -213,12 +215,12 @@ function applyRules(text: string, rules: readonly (Rule | ScanRule)[], counts: M
       const last = rest.at(-1);
       const groups = typeof last === "object" && last !== null ? (last as { before?: string; quote?: string }) : {};
       const before = groups.before ?? "";
+      const value = match.slice(before.length);
       if (placeholders === "keep" && kind === "assignment") {
         const [at, whole] = rest.slice(-3) as [number, string];
-        if (isPlaceholder(whole, at, at + before.length, match.slice(before.length), groups.quote)) return match;
+        if (isPlaceholder(whole, at, at + before.length, value, groups.quote)) return match;
       }
-      counts.set(kind, (counts.get(kind) ?? 0) + 1);
-      return `${before}${maskOf(kind)}`;
+      return before + mask(kind, value);
     });
   }
   return current;
@@ -287,6 +289,24 @@ export const withoutInvisible = (text: string): string =>
 // 이어 붙인 글에서는 흔한 낱말도 붙으므로, 머리글자가 분명한 자격만 본다.
 const SPLIT = /(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|sk-ant-[A-Za-z0-9_-]{20}|xox[abeoprs]-[0-9]{8}|tskey-[a-z]{3,10}-[A-Za-z0-9]{8}|-----BEGIN[A-Z0-9]{0,40}PRIVATEKEY)/;
 
+// 규칙이 값의 끝으로 본 자리가 다음 검사에서는 끝이 아닐 수 있다("secret=[masked:assignment]" 바로 뒤에 다른 이름이 붙은 글). 표시에 붙은 글은 가리지 않고 막을 까닭이 없어 표시와 함께 마저 가린다.
+// 표시가 없는 새 값이 나오면 앞의 검사가 무언가 놓친 것이라 null이다. 가릴 때마다 표시 밖의 글자가 줄어 되풀이는 끝나지만, 바깥에서 온 글이 시간을 끌지 못하게 횟수를 정한다.
+const SETTLE_PASSES = 4;
+function settle(masked: string): string | null {
+  let current = masked;
+  for (let pass = 0; pass < SETTLE_PASSES; pass += 1) {
+    const counts = new Map<FindingKind, number>();
+    let fresh = false;
+    const next = applyRules(current, DIRECT_RULES, counts, "keep", (value) => {
+      fresh ||= !hasMark(value);
+    });
+    if (fresh) return null;
+    if (counts.size === 0) return current;
+    current = next;
+  }
+  return null;
+}
+
 export function scanText(input: string): ScanResult {
   const text = withoutInvisible(input);
   const counts = new Map<FindingKind, number>();
@@ -294,8 +314,8 @@ export function scanText(input: string): ScanResult {
   const findings = [...counts].map(([kind, count]) => ({ kind, count }));
   if (SPLIT.test(masked.replace(/["'`+,\s\\]+/g, ""))) return { verdict: "blocked", reason: "split_credential", findings };
   if (findings.length === 0) return { verdict: "clean", text: input };
-  if (hits(masked, DIRECT_RULES, "keep")) return { verdict: "blocked", reason: "residual", findings };
-  return { verdict: "masked", text: masked, findings };
+  const settled = settle(masked);
+  return settled === null ? { verdict: "blocked", reason: "residual", findings } : { verdict: "masked", text: settled, findings };
 }
 
 // 이미 칸마다 가린 JSON 글 전체를 한 번 더 볼 때 쓴다. 이름 붙은 값 규칙은 뺀다: JSON에서는 "secretKey":"DB_PASSWORD"처럼 참조 이름이 값의 자리에 온다.
