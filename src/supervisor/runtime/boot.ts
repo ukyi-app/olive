@@ -36,7 +36,7 @@ import {
   type StopAuthorityPort,
 } from "../../ledger/index.ts";
 import { type CredentialFiles, type CredentialRefPolicy, credentialPort } from "../accounts/credential-ref.ts";
-import { type AssignLoopPolicy, assignAndStartTick, type CandidateSource, type FactSource } from "../dispatch/assign-loop.ts";
+import { type AssignLoopPolicy, assignAndStartTick, type CandidateSource, candidateName, type FactSource, mismatchedWorkers, type TickResult, type WithheldSource } from "../dispatch/assign-loop.ts";
 import type { CancelDelivery } from "../dispatch/cancel.ts";
 import { lifeTick } from "../dispatch/life-loop.ts";
 import { linkLossTick } from "../dispatch/link-loss.ts";
@@ -362,12 +362,27 @@ const isPositive = (value: unknown): value is number => Number.isSafeInteger(val
 const TIMING_FIELDS = ["beatEveryMs", "beatWaitMs", "restoreStepWaitMs", "startupWaitMs", "stopWaitMs"] as const;
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
-// 등록표 문서의 활성 세션 실행기 행을 실행기 이름으로. 적용(RegistryState.apply)이 받아들인 같은 바이트에서만 부른다.
-// 작업자 실행기는 넣지 않는다: 필수 이웃이면 작업자 하나가 없거나 늦는 것만으로 대화 접수가 닫히고, 필수 실행기가 둘이 되어 2단계 앞에서
-// 세션 실행기를 기다리지도 않는다. 빠진 작업자의 앞 실행은 장부의 실행 줄이 계속 자리를 막는다(boot.md).
-function activeSessionExecutors(content: Uint8Array): string[] {
+// 등록표 문서의 활성 실행기 행을 실행기 이름으로. 적용(RegistryState.apply)이 받아들인 같은 바이트에서만 부른다.
+// 필수 이웃에는 세션 실행기만 넣고 작업자 실행기는 넣지 않는다: 필수 이웃이면 작업자 하나가 없거나 늦는 것만으로 대화 접수가 닫히고,
+// 필수 실행기가 둘이 되어 2단계 앞에서 세션 실행기를 기다리지도 않는다. 빠진 작업자의 앞 실행은 장부의 실행 줄이 계속 자리를 막는다(boot.md).
+function activeExecutors(content: Uint8Array): { readonly sessions: string[]; readonly workers: string[] } {
   const doc = JSON.parse(UTF8.decode(content)) as { executors: { role: ExecutorSlot; instance: string; storage: string; active: boolean }[] };
-  return doc.executors.filter((row) => row.active === true && row.role === SESSION_SLOT).map((row) => executorName(row.role, row.instance, row.storage));
+  const active = doc.executors.filter((row) => row.active === true);
+  const names = (rows: typeof active) => rows.map((row) => executorName(row.role, row.instance, row.storage));
+  return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)) };
+}
+
+// 배정 박자가 맡기지 못한 부탁과 시작하지 않은 실행 가운데 까닭이 작업자 실행기 쪽에 있는 것. key는 같은 항목을 박자마다 되풀이해 적지 않게 묶는 이름이다.
+function executorHolds(result: Extract<TickResult, { kind: "ran" }>): { readonly key: string; readonly fields: LogFields }[] {
+  const out: { key: string; fields: LogFields }[] = [];
+  for (const start of result.starts) {
+    if (start.outcome === "withheld" && start.reason === "policy_mismatch") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.reason, executor: start.executorId } });
+  }
+  for (const request of result.requests) {
+    if (request.outcome !== "skipped" || request.pick.kind !== "held" || request.pick.reason !== "no_executor") continue;
+    out.push({ key: request.ref, fields: { ref: request.ref, reason: request.pick.reason, holds: tally(request.pick.holds.map((hold) => hold.reason)) } });
+  }
+  return out;
 }
 
 // 박자 보고의 요약. 결과 객체(실행 ID·상태가 든다)를 그대로 싣지 않고 갈래 이름만 싣는다.
@@ -566,11 +581,13 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   if (registryRead.kind !== "done") return fail("registry", SUPERVISOR_EXIT.registry, registryRead.kind === "failed" ? "unreadable" : registryRead.kind);
   let registry: RegistryState;
   let requiredPeers: string[];
+  let executors: ReturnType<typeof activeExecutors>;
   try {
     const applied = RegistryState.start(settings.registry).apply({ kind: "content", content: registryRead.value });
     if (applied.kind !== "applied") return fail("registry", SUPERVISOR_EXIT.registry, applied.kind === "rejected" ? `rejected:${applied.reason}` : applied.kind);
     registry = applied.state;
-    requiredPeers = [...settings.otherPeers, ...activeSessionExecutors(registryRead.value)];
+    executors = activeExecutors(registryRead.value);
+    requiredPeers = [...settings.otherPeers, ...executors.sessions];
   } catch {
     return fail("registry", SUPERVISOR_EXIT.registry, "settings_or_document");
   }
@@ -669,7 +686,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     const ports: RestorePorts = {
       stopAuthority: { latestStop: () => inStep(() => front.stopAuthority.latestStop()) },
       publications: { lookup: (frontJobId) => inStep(() => front.publications.lookup(frontJobId)) },
-      peers: createPeers({ front: { contracts: () => inStep(() => front.peers.contracts()) }, table, get restorer() { return restorer; }, expectedPolicy: settings.expectedPolicyRevision }),
+      peers: createPeers({ front: { contracts: () => inStep(() => front.peers.contracts()) }, table, get restorer() { return restorer; }, requiredPeers, expectedPolicy: settings.expectedPolicyRevision }),
       occupancy: { occupancy: async () => table().occupancy(restorer) },
     };
     restorer = make.restorer(ledger, ports, ledgerClock, requiredPeers);
@@ -846,6 +863,45 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     }
   };
 
+  // 작업자 실행기가 없거나 맞지 않아 멈춘 부탁·실행의 까닭. 같은 항목은 까닭이 바뀔 때만 다시 적는다. 끝까지 돈 박자의 목록에 없는 항목은
+  // 잊는다(중간에 멈춘 박자의 목록에는 남은 항목이 빠져 있다).
+  let heldBefore: ReadonlyMap<string, string> = new Map();
+  const noteHolds = (result: TickResult): void => {
+    if (result.kind !== "ran") return;
+    const seen = new Map(result.halted === null ? [] : heldBefore);
+    for (const { key, fields } of executorHolds(result)) {
+      const text = JSON.stringify(fields);
+      if (heldBefore.get(key) !== text) log("assign_held", fields);
+      seen.set(key, text);
+    }
+    heldBefore = seen;
+  };
+
+  // 정책 revision이 다른 작업자 실행기. 배정의 고르기와 같은 기대값으로 본다.
+  const mismatched = (): ReadonlySet<string> => mismatchedWorkers(table().candidates(restorer), assignPolicy.assignment.expected.policy_revision);
+  // 활성 작업자 실행기 가운데 붙지 않은 것과 정책이 다른 것. 필수 이웃이 아니라 빠지거나 어긋나도 접수는 열리므로 다른 기록에는 드러나지 않는다.
+  // 5단계를 받아들인 뒤 처음 한 번과 바뀔 때만 적는다: 그 앞에는 다시 뜬 감독에 실행기가 아직 다시 붙는 중이다.
+  let workersBefore: string | null = null;
+  const watchWorkers = (): void => {
+    if (executors.workers.length === 0 || stage < 5) return;
+    try {
+      // 세대를 모르면 연결 표가 빈 후보를 낸다. 모두 끊긴 것으로 적지 않는다.
+      if (restorer.stopGeneration() === null) return;
+      const here = new Set(table().candidates(restorer).map(candidateName));
+      const differ = mismatched();
+      const fields = {
+        missing: executors.workers.filter((name) => !here.has(name)).join(","),
+        policyMismatch: executors.workers.filter((name) => differ.has(name)).join(","),
+      };
+      const text = JSON.stringify(fields);
+      if (text === workersBefore) return;
+      workersBefore = text;
+      log("worker_executors", fields);
+    } catch {
+      // 연결 표를 읽지 못한 주기는 적지 않는다. 다음 주기가 다시 본다.
+    }
+  };
+
   // 5. 순서기를 서버보다 먼저 만든다: 정책이 범위 밖이면 소켓을 열기 전에 끝낸다. 박자 여섯은 아래에서 만드는 객체에 부를 때 위임한다.
   let wire: WireSink | null = null;
   let lines: AnswerLines | null = null;
@@ -896,6 +952,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     },
     assign: async (now) => {
       const result = await make.ticks.assign(assignPorts(), assignPolicy, now);
+      noteHolds(result);
       if (sessionPolicy !== null) {
         let session: SessionTickResult | null = null;
         try {
@@ -1175,11 +1232,21 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     });
     madeIssuance = issuance;
     const holder: { lines: AnswerLines | null } = { lines: null };
+    // 정책이 다른 작업자에게는 새 실행을 여는 지시를 싣지 않는다. 배정 박자의 대조 뒤에 바뀐 인사와 시작의 재전송이 여기서 걸린다. D-90 박자에는
+    // 넘기지 않는다: 그 박자는 맡기지 않을 실행기의 시작을 닫지 않으므로, 넣으면 받지 않은 시작이 정책이 맞을 때까지 자리를 쥔다.
+    const withheld: WithheldSource = {
+      executors: () => {
+        const held = need(holder.lines).withheld.executors();
+        if (held.known !== true || executors.workers.length === 0) return held;
+        const differ = mismatched();
+        return differ.size === 0 ? held : { known: true, value: [...new Set([...held.value, ...differ])] };
+      },
+    };
     wire = make.sink({
       server: live,
       restorer: published,
       // 답 줄이 내보내기 포트를 받아야 하므로 내보내기 포트를 먼저 만든다. 맡기지 않을 실행기는 같은 답 줄에 위임한다.
-      withheld: { executors: () => need(holder.lines).withheld.executors() },
+      withheld,
       clock: shared,
       queries,
       observe: (note) => log("sink", note.kind === "not_sent" ? { kind: note.kind, action: note.action, reason: note.reason } : { kind: note.kind }),
@@ -1569,6 +1636,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 박자 시간 기록(시계 읽기·기록 포트)은 아래 확인보다 먼저 한다: 확인과 pump 사이에 외부 호출이 없게. 기록 포트 안에서 생긴
       // 장부 고장·허가 폐기도 아래 확인이 본다.
       log("beat_time", { startedMs: beatStarted, endedMs: deps.monoNow() });
+      watchWorkers();
       // 답 처리(pump) 바로 앞에서 다시 본다: 박자 안이나 기록 안에서 생긴 장부 고장·허가 폐기 뒤에는 쥔 답을 장부에 넘기지 않는다.
       const after = haltReason();
       if (after !== null) return void finish(after);

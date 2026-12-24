@@ -123,7 +123,7 @@
 
 - **같은 복원기 게시 함수·같은 시계를 넘긴다.** 서버의 `restorer`와 이 포트의 `restorer`는 같은 함수다. 시계는 장부와 박자의 시계와 같다(`dispatch/ports.ts`의 `Clock`).
 - **`server`는 `finalCheck`를 인정의 재확인 뒤, `write` 바로 앞에서 부르는 서버다(`transport/server.ts`).** 이 포트는 시한·작업 기한을 `finalCheck`에서만 보므로, `finalCheck`를 부르지 않는 쓰기 면에 넘기면 시간을 보지 않고 싣는다.
-- **맡기지 않을 실행기는 배정 박자와 같은 원천을 넘긴다.** 인사 처리기의 `withhold`를 모은 그 `WithheldSource`다(`dispatch/assign-loop.md` "뒤 조각이 지킬 것").
+- **맡기지 않을 실행기는 배정 박자와 같은 원천을 넘긴다.** 인사 처리기의 `withhold`를 모은 그 `WithheldSource`다(`dispatch/assign-loop.md` "뒤 조각이 지킬 것"). 조립은 여기에 정책 revision이 다른 작업자를 합쳐 넘긴다(`boot.md` 정한 것 13). 기록의 사유는 둘 다 `withheld`다.
 - **박자의 장부 포트는 박자가 읽는 그 장부 객체다.** 이 포트는 장부를 쥐지 않는다. 시작의 송신 표식은 `sendInstruction`이 그 장부 객체로 적는다.
 - **조회 등록부는 서버 객체와 수명을 같이한다.** 서버를 새로 시작하면 연결 번호가 1부터이므로 옛 서버의 연결 번호로 묶인 항목을 함께 버린다. 연결이 철회·교체되면 그 연결의 항목을 끝낸다(`dispatch/receipts.md` "뒤 조각이 지킬 것"). 영수증 처리기의 `pendingQueries`는 이 등록부에서 읽는다.
 - **서버를 닫기 시작하면 새 발급(지시·ack·값)을 먼저 막고 그다음 `close()`를 부른다.**
