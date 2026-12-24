@@ -90,7 +90,7 @@ export type ToolAnswer =
   // 취소 접수는 완료가 아니다. phase는 접수한 그때의 단계다.
   | { readonly outcome: "ok"; readonly tool: "cancel_worker"; readonly ref: string; readonly cancel: "accepted"; readonly phase: Phase }
   // field는 거절의 원인이 된 인자 칸의 경로(모델이 보낸 이름)다. 칸과 무관한 거절이면 null.
-  // ref는 이 요청이 같은 재시도 키로 이미 맡긴 작업이다(input_closed). 있을 때만 싣는다: 본체가 그 작업을 이어서 물을 수 있다.
+  // ref는 이 요청이 같은 재시도 키로 이미 맡긴 작업이다(retry_conflict·input_closed). 있을 때만 싣는다: 본체가 그 작업을 이어서 물을 수 있다.
   | { readonly outcome: "refused"; readonly tool: string; readonly reason: ToolRefusal; readonly field: string | null; readonly ref?: string }
   | { readonly outcome: "unknown"; readonly tool: string };
 
@@ -368,7 +368,8 @@ function acceptExisting(record: unknown, ctx: ToolCallContext, key: string, cont
   if (!isPlainObject(record)) return new Unknown();
   if (record.owner !== ctx.requestId) return new Unknown();
   if (!validRecord(record)) return new Unknown();
-  if (record.retryKey !== key || !sameContent(record.content, content)) return new Refuse("retry_conflict");
+  if (record.retryKey !== key) return new Refuse("retry_conflict");
+  if (!sameContent(record.content, content)) return new Refuse("retry_conflict", null, record.ref);
   return record;
 }
 

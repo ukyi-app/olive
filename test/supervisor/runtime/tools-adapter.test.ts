@@ -267,7 +267,7 @@ test("지금 세션: preparing·running 세션은 장부의 세션 ID·세대로
     // 같은 키의 줄(own)은 다른 질문의 것이라, 세션을 지난 start_worker는 그 줄과 부딪히고 아무것도 적지 않는다.
     const before = written(w.ledger);
     w.calls.length = 0;
-    expect(handleToolCall("start_worker", startArgs(SRC_A), call, w.ports), state).toEqual(refused("start_worker", "retry_conflict"));
+    expect(handleToolCall("start_worker", startArgs(SRC_A), call, w.ports), state).toEqual(refused("start_worker", "retry_conflict", own));
     expect(w.calls, state).toEqual(["liveSession", "findToolRequest"]);
     expect(written(w.ledger), state).toBe(before);
   };
@@ -403,7 +403,7 @@ test("start_worker: 같은 키에 내용이 다르면 retry_conflict이고 줄�
   const ports = opened(w.ports);
   const first = handleToolCall("start_worker", startArgs(SRC_A), ctx(A), ports) as { ref: string };
   const before = written(w.ledger);
-  expect(handleToolCall("start_worker", startArgs(SRC_OTHER), ctx(A), ports)).toEqual(refused("start_worker", "retry_conflict"));
+  expect(handleToolCall("start_worker", startArgs(SRC_OTHER), ctx(A), ports)).toEqual(refused("start_worker", "retry_conflict", first.ref));
   expect(written(w.ledger)).toBe(before);
   expect(w.ledger.readToolRequest({ owner: A, ref: first.ref })).toMatchObject({ known: true, value: { sourceRef: SRC_A } });
 });
@@ -426,7 +426,7 @@ test("start_worker: 조회와 기록 사이에 같은 키가 생기면(조회가
   expect(first).toMatchObject({ outcome: "ok", phase: "waiting_assignment" });
   const before = written(w.ledger);
   expect(handleToolCall("start_worker", startArgs(SRC_A), ctx(A), blind)).toEqual(first);
-  expect(handleToolCall("start_worker", startArgs(SRC_OTHER), ctx(A), blind)).toEqual(refused("start_worker", "retry_conflict"));
+  expect(handleToolCall("start_worker", startArgs(SRC_OTHER), ctx(A), blind)).toEqual(refused("start_worker", "retry_conflict", (first as { ref: string }).ref));
   expect(written(w.ledger)).toBe(before);
 });
 
@@ -717,7 +717,8 @@ test("질문: 줄은 있는데 파일이 없으면 거절하고 다시 만들지
   start(w);
   const path = pathOf(w, recorded(w)!.sourceRef);
   const kept = readFileSync(path);
-  expect(start(w, "다른 질문")).toEqual(refused("start_worker", "retry_conflict"));
+  const { ref } = recorded(w)!;
+  expect(start(w, "다른 질문")).toEqual(refused("start_worker", "retry_conflict", ref));
   expect(readdirSync(w.dir)).toHaveLength(1);
   expect(readFileSync(path).equals(kept)).toBe(true);
   unlinkSync(path);

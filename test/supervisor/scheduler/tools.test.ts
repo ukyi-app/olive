@@ -264,7 +264,8 @@ describe("같은 호출은 같은 실행", () => {
 
     const s2 = { session: { id: "session-2", generation: 2 } };
     // 같은 재시도 키(같은 요청·같은 목적)에 질문이나 역할이 다르면 충돌이고, 다른 질문은 저장하지 않는다.
-    expect(refused(handleToolCall("start_worker", startArgs({ brief: OTHER_QUESTION }), ctx(s2), p.ports)).reason).toBe("retry_conflict");
+    // 답은 이미 맡긴 작업의 참조를 실어 본체가 그 작업을 이어서 물을 수 있게 한다.
+    expect(handleToolCall("start_worker", startArgs({ brief: OTHER_QUESTION }), ctx(s2), p.ports)).toEqual({ outcome: "refused", tool: "start_worker", reason: "retry_conflict", field: null, ref: first });
     w.policy.isolated_reader = ["diagnose"];
     expect(refused(handleToolCall("start_worker", startArgs({ role: "isolated_reader" }), ctx(s2), p.ports)).reason).toBe("retry_conflict");
     expect(w.works).toHaveLength(1);
