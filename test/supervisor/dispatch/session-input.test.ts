@@ -366,11 +366,18 @@ test("영수증 지켜보기: 보냈고 영수증을 반영하지 않은 입력�
   inputIdOf(await w.sender.tick(POLICY));
 
   const setProcessedSeq = w.ledger.setProcessedSeq.bind(w.ledger);
-  w.ledger.setProcessedSeq = () => {
-    throw new Error("장부");
-  };
-  expect(await receipt(w, s, first, "inserted")).toMatchObject({ kind: "ledger_refused" });
-  expect(done).toBe(0);
+  // 던짐과 거절 답(실제 장부의 쓰기 실패)은 다른 갈래다.
+  const failures: (typeof w.ledger.setProcessedSeq)[] = [
+    () => {
+      throw new Error("장부");
+    },
+    () => ({ ok: false, reason: "ledger_unwritable" }),
+  ];
+  for (const failure of failures) {
+    w.ledger.setProcessedSeq = failure;
+    expect(await receipt(w, s, first, "inserted")).toMatchObject({ kind: "ledger_refused" });
+    expect(done).toBe(0);
+  }
   w.ledger.setProcessedSeq = setProcessedSeq;
   expect(await receipt(w, s, first, "inserted")).toMatchObject({ kind: "applied" });
   expect(done).toBe(1);

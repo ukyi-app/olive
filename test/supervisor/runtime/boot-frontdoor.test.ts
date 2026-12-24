@@ -12,7 +12,9 @@ import { createFileResultBackend } from "../../../src/supervisor/scheduler/resul
 import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { type LiveFrontDoor, type RunningSupervisor, SUPERVISOR_EXIT } from "../../../src/supervisor/runtime/boot.ts";
 import type { FrontDoorReceiver, FrontDoorSend } from "../../../src/supervisor/transport/frontdoor-socket.ts";
-import { type World, world } from "./boot-world.ts";
+import { createSessionInput } from "../../../src/supervisor/dispatch/session-input.ts";
+import { createToolCalls, type ToolCallPorts } from "../../../src/supervisor/dispatch/tool-calls.ts";
+import { executorKey, FILES, registryDoc, SESSION_TARGET, type World, world } from "./boot-world.ts";
 
 const NAMESPACE = "olive";
 const POLICY = "policy-1";
@@ -495,4 +497,73 @@ test("후보 조회의 접수 문(실제 조립): 복원기의 허가 읽기가 
   await f.w.time.advance(f.w.settings.timing.beatEveryMs);
   expect(fatal(f.w)).toMatchObject({ reason: "intake_unreadable" });
   expect(await run.stop()).toBe(96);
+});
+
+describe("실제 현관과 세션 정책", () => {
+  // 활성 세션 실행기 한 줄과 고정 계정 하나: 세션 정책이 서는 가장 작은 구성이다.
+  function withSession(f: Front): void {
+    f.w.settings = {
+      ...f.w.settings,
+      registry: { environment: "home", targets: [SESSION_TARGET] },
+      assign: { ...f.w.settings.assign, accounts: [{ account: "acct-a", method: "subscription" }] },
+    };
+    f.w.files.set(FILES.registry, async () => registryDoc([{ publicKeyRaw: executorKey().raw, slot: "session" }]));
+  }
+  const missing = (w: World) => w.events.filter((e) => e.event === "session_policy_missing").map((e) => e.fields);
+
+  test("세션 정책이 없으면 경고 한 줄(활성 세션 실행기 수, 계정 수)이고, 정책이 있거나 실제 현관이 아니면 없다", async () => {
+    const bare = frontWorld();
+    const running = await started(bare);
+    await untilOpen(bare.w);
+    expect(missing(bare.w)).toEqual([{ sessionExecutors: 0, accounts: 0 }]);
+    expect(await running.stop()).toBe(0);
+
+    const configured = frontWorld();
+    withSession(configured);
+    const other = await started(configured);
+    expect(missing(configured.w)).toEqual([]);
+    expect(await other.stop()).toBe(0);
+
+    const absent = world();
+    const third = await absent.boot();
+    if (!third.ok) throw new Error(third.reason);
+    expect(missing(absent)).toEqual([]);
+    expect(await third.running.stop()).toBe(0);
+  });
+
+  test("도구 호출 모듈이 받은 영수증 지켜보기는 같은 조립의 세션 입력 송신기의 것이다: 실행·입력을 그대로 넘기고, 송신기가 알리면 풀리고, 그만두기도 송신기에 닿는다", async () => {
+    const f = frontWorld();
+    withSession(f);
+    const watched: [string, string][] = [];
+    let settle: (() => void) | null = null;
+    let unwatched = 0;
+    let ports: ToolCallPorts | null = null;
+    f.w.deps = {
+      ...f.w.deps,
+      make: {
+        ...f.w.deps.make,
+        sessionInput: (given) => ({
+          ...createSessionInput(given),
+          watchReceipt: (runId, inputJobId, done) => {
+            watched.push([runId, inputJobId]);
+            settle = done;
+            return () => void (unwatched += 1);
+          },
+        }),
+        toolCalls: (given) => {
+          ports = given;
+          return createToolCalls(given);
+        },
+      },
+    };
+    const running = await started(f);
+    let received = 0;
+    const stop = ports!.watchReceipt("run-1", "input-1", () => (received += 1));
+    expect(watched).toEqual([["run-1", "input-1"]]);
+    settle!();
+    expect(received).toBe(1);
+    stop!();
+    expect(unwatched).toBe(1);
+    expect(await running.stop()).toBe(0);
+  });
 });

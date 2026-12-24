@@ -30,7 +30,7 @@ afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 
-async function scene() {
+async function scene(workerPolicy = "policy-1") {
   const time = loopbackTime();
   const pki = makePki();
   const leaf = pki.supervisor();
@@ -94,7 +94,7 @@ async function scene() {
   const worker = new WorkerExecutor({
     instance: "0",
     profile: { ...fakeProfile("read-stdin", cwd), revision: "profile-1", stdin: "brief" },
-    policyRevision: "policy-1",
+    policyRevision: workerPolicy,
     store,
     signingKey: key.privateKey,
     supervisorKey: createPublicKey(signing),
@@ -136,7 +136,7 @@ async function scene() {
   if (opened.status !== "ok") throw new Error("backend");
 
   return {
-    log, lines, launcher, cwd, path, store, ledger,
+    log, lines, launcher, cwd, path, store, ledger, name: worker.name,
     run: (runId: string) => {
       const read = ledger.getRun(runId);
       return read.known ? read.value : null;
@@ -205,4 +205,19 @@ test("끝에서 끝: 저장한 질문이 바뀌었으면 시작 지시도 띄우
   s.ask(body);
   await until(() => existsSync(join(s.cwd, "received-env.json")), 10_000);
   expect(new Uint8Array(readFileSync(join(s.cwd, "received-stdin.bin")))).toEqual(body);
+}, 20_000);
+
+test("끝에서 끝: 정책 revision이 다른 실제 작업자 실행기가 접수를 열기 전부터 붙어 있어도 접수는 열리고, 그 실행기에 배정된 실행은 시작되지 않는다", async () => {
+  const s = await scene("policy-2");
+  expect(s.log.find((e) => e.event === "restore_step" && e.fields.step === 5)?.fields).toEqual({ step: 5, intakeMayOpen: true, closedBecause: "" });
+  await until(() => s.log.some((e) => e.event === "worker_executors"));
+  expect(s.log.filter((e) => e.event === "worker_executors").map((e) => e.fields)).toEqual([{ missing: "", policyMismatch: s.name }]);
+  const runId = s.ask(utf8("원인을 찾는다"));
+  await until(() => s.log.some((e) => e.event === "assign_held"));
+  // 막힌 것을 본 뒤로도 박자가 여러 번 돈다.
+  const beats = () => s.log.filter((e) => e.event === "beat_time").length;
+  const seen = beats();
+  await until(() => beats() >= seen + 10);
+  expect(s.log.filter((e) => e.event === "assign_held").map((e) => e.fields)).toEqual([{ runId, reason: "policy_mismatch", executor: s.name }]);
+  expect([s.run(runId)?.state, s.store.run(runId), s.launcher.spawned]).toEqual(["queued", undefined as never, 0]);
 }, 20_000);

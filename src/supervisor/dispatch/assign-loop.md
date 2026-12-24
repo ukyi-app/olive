@@ -57,7 +57,7 @@ HaltedAt = { step: "start", runId: string } | { step: "assign", ref: string }
 | `brief_unusable` + `reason`, `closed` | 저장한 질문을 쓸 수 없어 시작하지 않고 대기 실행을 `not_started`로 닫았다. `closed`가 거짓이면 닫기를 적지 못했다 |
 | `start_refused` + `reason` | 장부가 거절했다. 지시를 만들지 않았다 |
 | `start_failed` + `failure` | `random_unavailable`(장부를 부르지 않음), `threw`, `malformed_answer`. 적혔는지 모르므로 지시를 만들지 않았다 |
-| `withheld` + `reason`, `executorId` | 이 호출은 `startRun`을 부르지 않았다(장부 쓰기·난수·송신 0, 그 실행을 `queued`에서 바꾸지 않았다). `listed`: 지정 실행기가 맡기지 않을 실행기다(`executorId`가 그 이름). `executor_unknown`: 실행 줄의 지정 실행기가 작업자 실행기 주체 이름으로 읽히지 않았다(집합이 비어 있어도). `withheld_unknown`: `startRun` 직전에 다시 읽은 집합이 모름이다. 뒤 둘은 `executorId: null` |
+| `withheld` + `reason`, `executorId` | 이 호출은 `startRun`을 부르지 않았다(장부 쓰기·난수·송신 0, 그 실행을 `queued`에서 바꾸지 않았다). `listed`: 지정 실행기가 맡기지 않을 실행기다(`executorId`가 그 이름). `executor_unknown`: 실행 줄의 지정 실행기가 작업자 실행기 주체 이름으로 읽히지 않았다(집합이 비어 있어도). `withheld_unknown`: `startRun` 직전에 다시 읽은 집합이 모름이다. 이 둘은 `executorId: null`. `policy_mismatch`: 지정 실행기가 기대와 다른 정책 revision으로 인사해 있다(`executorId`가 그 이름) |
 | `not_worker` | 세션 후보다. 세션 실행의 시작은 세션 박자(`session-loop.md`)가 장부의 `startSession`으로 하고 이 박자는 내지 않는다 |
 
 결과에는 원문·자격 참조의 값·봉투·서명·nonce가 없다(시험이 결과의 JSON에 자격 digest와 서명이 없음을 본다). 부르는 쪽은 이 목록으로 기록과 지표를 만든다.
@@ -107,6 +107,7 @@ HaltedAt = { step: "start", runId: string } | { step: "assign", ref: string }
 - **시작:** `planNext`의 작업자 후보마다 `startRun` 직전에 집합을 다시 읽고, 그 실행의 지정 실행기(박자 처음에 읽은 `listRuns`의 `executorId`. 행은 시작 후보와 같은 실행 ID 값으로 찾고 행의 칸을 다시 읽지 않는다. 대기 실행의 지정 실행기는 배정 뒤 바뀌지 않는다)가 집합에 있으면 `startRun`을 부르지 않는다. 다시 읽기와 `startRun` 사이에는 `await`가 없다. 지금은 `planNext`가 작업자 후보를 하나만 내고 시작이 박자의 첫 쓰기라 박자 처음의 읽기와 이 읽기 사이에도 기다림이 없지만, 판정은 쓰기 자리에 둔다: 시작 후보가 늘거나 순서가 바뀌면 그 사이 비동기 포트를 기다리는 동안 붙들린 실행기가 생길 수 있고, 조립이 집합을 바꾸는 때는 이 박자가 정하지 않는다.
 - **모르면 닫는다.** 박자 처음의 읽기에서 포트가 없거나 던지거나, `known`이 불리언 `true`가 아니거나, `value`가 배열이 아니거나(`value`는 한 번만 읽고 그 값에 모든 검사를 건다), 항목 하나라도 작업자 실행기 주체 이름(계약의 `parsePrincipal`이 `worker_executor`로 읽는 이름)이 아니면 `read_unknown`·`withheld`이고 무엇도 쓰지 않는다. 빈 배열은 "맡기지 않을 실행기 없음"으로 유효하다. 빠뜨린 포트를 빈 집합으로 치지 않는다. 쓰기 직전의 다시 읽기가 모름이면 그 항목만 `withheld`·`withheld_unknown`이고 다음 항목을 본다(이미 쓴 것이 있을 수 있어 박자 전체를 `not_run`으로 바꿀 수 없다).
 - **지정 실행기를 확인할 수 없으면 시작하지 않는다.** 실행 줄의 `executorId`가 작업자 실행기 주체 이름이 아니면(빠짐, 빈 문자열, 꼴이 틀림, 읽다 던짐) 집합이 비어 있어도 `executor_unknown`이다. 이름을 모르면 그 실행기가 집합에 있는지 가릴 수 없고, 시작 지시를 받을 쪽도 모른다. 빈 집합의 박자는 이 입력이 없을 때와 같되 이 한 곳만 다르다: 이 입력이 없으면 그런 실행도 시작되지만, 여기서는 시작하지 않는다(닫는 쪽). 실제 장부는 작업자 실행에 그 역할의 작업자 실행기 이름만 적으므로(배정의 입력 검사) 정상 행에서는 달라지는 것이 없다.
+- **정책이 다른 실행기의 대기 실행도 시작하지 않는다(`policy_mismatch`).** 새 부탁은 고르기가 인사의 정책 revision을 대조하지만, 배정된 뒤 실행기가 다른 정책으로 다시 붙은 대기 실행은 고르기를 지나지 않는다. 박자 처음에 읽은 후보 연결에서 기대(`policy.assignment.expected.policy_revision`)와 다른 작업자의 이름(`mismatchedWorkers`)을 모아 `startRun` 앞에서 집합 다음에 대조한다. 붙지 않은 실행기는 어긋난 것으로 세지 않는다. 그 뒤에 바뀐 인사와 재전송은 내보내기 포트의 몫이다(`runtime/boot.md` 정한 것 13).
 - **대기열의 맨 앞이 막히면 그 박자에는 어떤 작업자도 시작하지 않는다.** `planNext`는 작업자 슬롯 하나에 후보 하나를 낸다. 그 후보가 막히면(`withheld`) 이 박자는 그 실행을 건너뛰고, 대기열을 다시 계산해 다음 실행을 고르지 않는다. 그래서 그 실행이 시작 후보로 계속 뽑히는 동안 다른 실행기의 대기 실행도 시작되지 않는다(닫는 쪽). 그 실행기가 집합에서 빠지거나, 그 실행이 취소되는 등으로 `planNext`가 다른 후보를 내면 풀린다. 대기열의 순서 규칙은 `planNext`의 몫이라 이 박자가 바꾸지 않는다(아래 "남는 한계").
 
 ## 시각

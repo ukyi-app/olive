@@ -190,7 +190,7 @@ evidence.confirm(executorId, connection, version, stopGeneration) →
 
 - **N5(진입점): `credentials`에 `createIssuance`의 `credentials`를 넘긴다.** 그 조립에 넘긴 서버·장부·시계·복원기 게시 함수가 이 줄에 넘긴 것과 같아야 한다(`issuance.md` "뒤 조각이 지켜야 할 것").
 - **N5(진입점): 같은 객체를 넘긴다.** `ledger`·`results.ledger`는 박자들과 같은 장부 객체, `clock`은 공유 시계, `restorer`는 서버·내보내기 포트에 넘긴 그 게시 함수, `table`은 같은 서버의 `table`, `wire`는 같은 서버 위의 내보내기 포트, `queries`는 그 내보내기 포트에 넘긴 등록부다.
-- **N5: 맡기지 않을 실행기 집합을 배정 박자와 내보내기 포트 양쪽에.** 내보내기 포트를 먼저 만들어야 답 줄이 `wire`를 받으므로, 내보내기 포트의 `withheld`에는 `{ executors: () => lines.withheld.executors() }`처럼 같은 답 줄에 위임하는 객체를 넘기고 배정 박자에는 `lines.withheld`를 넘긴다. 두 쪽이 같은 줄의 상태를 읽어야 한다.
+- **N5: 맡기지 않을 실행기 집합을 배정 박자와 내보내기 포트 양쪽에.** 내보내기 포트를 먼저 만들어야 답 줄이 `wire`를 받으므로, 내보내기 포트의 `withheld`에는 `{ executors: () => lines.withheld.executors() }`처럼 같은 답 줄에 위임하는 객체를 넘기고 배정 박자에는 `lines.withheld`를 넘긴다. 두 쪽이 같은 줄의 상태를 읽어야 한다. 조립은 위임한 답에 정책이 다른 작업자를 합친다(`boot.md` 정한 것 13).
 - **N5: 서버의 `deliver`에 `lines.deliver`를, 박자마다 `lines.pump()`를.** 순서기에는 이 자리가 없다. 박자 직후(또는 서버 tick 뒤)에 부른다. 부르지 않으면 접수가 열린 뒤의 `held` 인사와 실패한 답, 내리지 못한 맡기지 않음, 끝내지 못한 등록 항목이 그 실행기의 다음 답이 올 때까지, 정리가 던진 철회된 연결의 항목이 어느 실행기의 다음 인사·상태 보고가 처리될 때까지 남는다.
 - **N5: `observationsSettled`는 지금 복원기의 2단계가 성공한 뒤에만 참.** 장부를 다시 열고 다시 복원하면 새 복원기의 2단계가 끝날 때까지 거짓이다.
 - **N5: 복원기 게시를 바꾸는 일은 `deliver`·`pump` 처리 바깥에서 한다.** 답 줄은 처리기를 부른 뒤마다 `observationsSettled`를 다시 보지만, 처리기 호출 하나(밀린 사본과 새 답을 한 동기 구간에 함께 넘김) 안에서는 다시 보지 않는다. 그 안에서 복원기가 바뀌면 새 복원 2단계 전에 운영 답이 커밋될 수 있다. 기록기(`observe`)에서 복원기를 바꾸지 않는다.

@@ -104,14 +104,15 @@ export type NotPicked = Exclude<PickResult, { kind: "assign" }>;
 
 // 맡기지 않을 실행기 때문에 쓰지 않은 이유. listed는 그 실행기가 집합에 있고, executor_unknown은 대기 실행의 지정 실행기가
 // 작업자 실행기 이름으로 읽히지 않았고(집합이 비어 있어도), withheld_unknown은 쓰기 직전에 다시 읽은 집합이 모름이다.
-export type WithheldReason = "listed" | "executor_unknown" | "withheld_unknown";
+// policy_mismatch는 대기 실행의 지정 실행기가 감독의 기대와 다른 정책 revision으로 인사해 있다(mismatchedWorkers).
+export type WithheldReason = "listed" | "executor_unknown" | "withheld_unknown" | "policy_mismatch";
 
 export type RequestOutcome =
   | { readonly ref: string; readonly outcome: "skipped"; readonly pick: NotPicked }
   // 맞는 실행기가 맡기지 않을 실행기뿐이다(listed: 그 실행기를 빼지 않았다면 고르기가 고른 실행기), 또는 집합을 다시 읽지 못했다.
   // 이 호출이 그 부탁을 잇지 않았다는 뜻이고 그 부탁의 지금 장부 상태는 보장하지 않는다(겹친 박자의 다른 호출이 이미 이었을 수 있다).
   // 기존의 no_executor(지금의 연결·정책 조합에 맞는 후보 없음)와 다르다.
-  | { readonly ref: string; readonly outcome: "withheld"; readonly reason: Exclude<WithheldReason, "executor_unknown">; readonly executorId: string | null }
+  | { readonly ref: string; readonly outcome: "withheld"; readonly reason: Exclude<WithheldReason, "executor_unknown" | "policy_mismatch">; readonly executorId: string | null }
   // 고르기 직전에 다시 읽은 후보 연결이 모름이다(던짐, known이 true가 아님, 꼴이 틀림). 그 고르기 뒤의 효과(자격 조회·잇기)를 부르지 않았다.
   | { readonly ref: string; readonly outcome: "candidates_unknown" }
   | { readonly ref: string; readonly outcome: "assigned"; readonly runId: string; readonly executorId: string }
@@ -246,7 +247,7 @@ function readWithheld(ports: AssignLoopPorts): ReadonlySet<string> | null {
 // 후보 연결의 주체 이름. 고르기가 장부에 적는 이름(executorName(역할, 인스턴스, 저장소), 인스턴스·저장소는 그 주체와 같아야 고른다)과 같은 조립이다.
 // 작업자 실행기 주체가 아니거나 이름을 만들 수 없는 후보는 null이고 빼지 않는다: 정상 후보면 고르기도 그 후보를 고르지 않고,
 // 주체를 읽을 때마다 다른 값을 내는 후보를 고르기가 골랐다면 고른 뒤의 대조(assignOne)가 막는다.
-function candidateName(candidate: Candidate): string | null {
+export function candidateName(candidate: Candidate): string | null {
   try {
     const principal: unknown = candidate.principal;
     if (!isObject(principal) || principal.kind !== "worker_executor") return null;
@@ -254,6 +255,25 @@ function candidateName(candidate: Candidate): string | null {
   } catch {
     return null;
   }
+}
+
+// 기대와 다른 정책 revision으로 인사한 작업자 실행기의 이름. 새 부탁은 고르기(roles/assign.ts)가 인사를 대조하지만 이미 배정된 실행의
+// 시작과 재전송은 고르기를 지나지 않는다. 실행기는 정책이 다른 시작 지시를 답 없이 버리므로, 보내면 그 실행이 자리를 쥔 채 남는다.
+// 인사를 읽다 던지면 맞다고 볼 근거가 없어 다른 것으로 센다.
+export function mismatchedWorkers(candidates: readonly Candidate[], expectedPolicy: string): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const candidate of candidates) {
+    const name = candidateName(candidate);
+    if (name === null) continue;
+    let same = false;
+    try {
+      same = candidate.hello.policy_revision === expectedPolicy;
+    } catch {
+      same = false;
+    }
+    if (!same) names.add(name);
+  }
+  return names;
 }
 
 // 후보 연결에서 맡기지 않을 실행기를 뺀다. 집합이 비었거나, 목록이 배열이 아니거나, 빈 자리가 있으면 받은 값을 그대로 낸다:
@@ -272,7 +292,7 @@ function withoutWithheld(connections: readonly Candidate[], withheld: ReadonlySe
 
 // startRun 직전의 판정. 집합은 여기서 다시 읽는다(박자 처음의 읽기로 정하지 않는다). 막지 않으면 null이다.
 // 지정 실행기는 집합이 비어 있어도 본다: 작업자 실행기 이름으로 읽히지 않으면 시작 지시를 받을 쪽을 모르는 것이다.
-function startWithheld(ports: AssignLoopPorts, row: Run | undefined): { reason: WithheldReason; executorId: string | null } | null {
+function startWithheld(ports: AssignLoopPorts, row: Run | undefined, mismatched: () => ReadonlySet<string>): { reason: WithheldReason; executorId: string | null } | null {
   const withheld = readWithheld(ports);
   if (withheld === null) return { reason: "withheld_unknown", executorId: null };
   let executorId: unknown;
@@ -283,7 +303,8 @@ function startWithheld(ports: AssignLoopPorts, row: Run | undefined): { reason: 
   }
   // 빠졌거나 빈 문자열이거나 꼴이 틀리면 그 실행기가 집합에 있는지 가릴 수 없다. 시작하지 않는다.
   if (!isWorkerName(executorId)) return { reason: "executor_unknown", executorId: null };
-  return withheld.has(executorId) ? { reason: "listed", executorId } : null;
+  if (withheld.has(executorId)) return { reason: "listed", executorId };
+  return mismatched().has(executorId) ? { reason: "policy_mismatch", executorId } : null;
 }
 
 function intakeOpen(intake: IntakeSource): boolean {
@@ -301,8 +322,9 @@ function beatValid(ports: AssignLoopPorts): boolean {
 }
 
 // rows는 listRuns의 행(실행 ID → 행)이다. 시작 직전에 지정 실행기를 읽는 데만 쓴다(대기 실행의 지정 실행기는 배정 뒤 바뀌지 않는다).
-// 후보 연결은 여기에 두지 않는다: 잇기의 고르기가 그때마다 다시 읽는다(decide).
-type Snapshot = { stopGeneration: number; waiting: readonly WaitingToolRequest[]; view: SchedulerView; rows: ReadonlyMap<string, Run> };
+// connections는 시작 앞의 정책 대조에만 쓴다. 잇기의 고르기는 이 값을 쓰지 않고 그때마다 다시 읽는다(decide). 이 값을 읽은 뒤에 바뀐 인사는
+// 내보내기 포트가 싣기 직전에 다시 본다(runtime/boot.ts가 넘기는 withheld).
+type Snapshot = { stopGeneration: number; waiting: readonly WaitingToolRequest[]; view: SchedulerView; rows: ReadonlyMap<string, Run>; connections: readonly Candidate[] };
 
 // 쓰기 전의 읽기 전부. 하나라도 닫힘·모름이면 그 이유를 낸다.
 function readAll(ports: AssignLoopPorts, policy: AssignLoopPolicy, now: number): Snapshot | Extract<TickResult, { kind: "not_run" }> {
@@ -317,7 +339,8 @@ function readAll(ports: AssignLoopPorts, policy: AssignLoopPolicy, now: number):
   const { ledger } = ports;
   const waiting = readList<WaitingToolRequest>(() => ledger.listWaitingToolRequests());
   if (waiting === null) return { kind: "not_run", reason: "read_unknown", read: "waiting_requests" };
-  if (readList<Candidate>(() => ports.connections.candidates()) === null) return { kind: "not_run", reason: "read_unknown", read: "candidates" };
+  const connections = readList<Candidate>(() => ports.connections.candidates());
+  if (connections === null) return { kind: "not_run", reason: "read_unknown", read: "candidates" };
   // 빠뜨린 입력을 빈 집합으로 치지 않는다: 빈 집합은 "없음"이고 빠뜨린 것은 모름이다.
   if (readWithheld(ports) === null) return { kind: "not_run", reason: "read_unknown", read: "withheld" };
 
@@ -377,7 +400,7 @@ function readAll(ports: AssignLoopPorts, policy: AssignLoopPolicy, now: number):
     }
     if (origin !== undefined) known.push({ requestId: input.requestId, origin, receivedAt: input.receivedAt, expiresAt: input.expiresAt, cancelled: input.cancelled });
   }
-  return { stopGeneration: stopGeneration as number, waiting, view: { runs: view, inputs: known, slotHolds: holds, now }, rows };
+  return { stopGeneration: stopGeneration as number, waiting, view: { runs: view, inputs: known, slotHolds: holds, now }, rows, connections };
 }
 
 export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignLoopPolicy, now: number): Promise<TickResult> {
@@ -406,7 +429,7 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
         continue;
       }
       if (!intakeOpen(ports.intake)) return halt("intake_closed");
-      const withheld = startWithheld(ports, snapshot.rows.get(candidate.runId));
+      const withheld = startWithheld(ports, snapshot.rows.get(candidate.runId), () => mismatchedWorkers(snapshot.connections, policy.assignment.expected.policy_revision));
       if (withheld !== null) {
         starts.push({ runId: candidate.runId, outcome: "withheld", ...withheld });
         continue;

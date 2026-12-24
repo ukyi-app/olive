@@ -3,10 +3,10 @@
 // 서버·현관)이고 연결 표만 시험이 바꾼다. 실제 연결을 지나는 전체 순서는 boot-optional-worker-loopback.test.ts다.
 import { describe, expect, test } from "bun:test";
 import { parsePrincipal, type RunStatus } from "../../../src/contract/v1/index.ts";
-import type { OccupancyAnswer } from "../../../src/ledger/index.ts";
+import { type OccupancyAnswer, type PeerContractAnswer, Restorer } from "../../../src/ledger/index.ts";
 import type { RunningSupervisor } from "../../../src/supervisor/runtime/boot.ts";
 import { digest, from, id, must, open, ready, worker } from "../../ledger/helpers.ts";
-import { executorKey, FILES, installedLedger, registryDoc, SESSION_TARGET, WALL, world } from "./boot-world.ts";
+import { executorKey, FILES, FRONT_ROWS, installedLedger, registryDoc, SESSION_TARGET, WALL, world } from "./boot-world.ts";
 
 const WAIT_MS = 25_000;
 const BEAT_EVERY_MS = 100;
@@ -14,28 +14,43 @@ const BEAT_EVERY_MS = 100;
 const SESSION = "executor/session/0/store-a";
 const DIAGNOSIS = "executor/diagnosis/1/store-a";
 const READER = "executor/isolated_reader/2/store-a";
-type Slot = "session" | "diagnosis" | "isolated_reader";
+type Slot = "session" | "diagnosis" | "isolated_reader" | "diagnosis_inactive";
 const WITH_DIAGNOSIS: Slot[] = ["session", "diagnosis"];
 const WITH_BOTH: Slot[] = ["session", "diagnosis", "isolated_reader"];
 // 장부에 없는 실행.
 const GHOST: RunStatus = { run_id: "cba41caf-f9a6-4d38-b1e7-5953b22896a0", state: "running", run_generation: 1, last_receipt_id: null };
 
-async function boot(slots: Slot[], ledgerPath = installedLedger().path) {
+async function boot(slots: Slot[], ledgerPath = installedLedger().path, frontRows: PeerContractAnswer[] = FRONT_ROWS) {
+  // 복원기가 2단계에서 받은 이웃 행(부른 차례대로).
+  const peerRows: PeerContractAnswer[][] = [];
   const w = world({
+    makers: {
+      restorer: (ledger, ports, clock, requiredPeers) => {
+        const contracts = async () => {
+          const rows = await ports.peers.contracts();
+          peerRows.push(rows);
+          return rows;
+        };
+        const value = new Restorer(ledger, { ...ports, peers: { contracts } }, clock, { requiredPeers });
+        w.captured.restorer = { value, ledger, ports, clock, requiredPeers };
+        return value;
+      },
+    },
     settings: {
       timing: { beatEveryMs: BEAT_EVERY_MS, beatWaitMs: 1_000, restoreStepWaitMs: 30_000, startupWaitMs: 500, stopWaitMs: 10_000 },
       registry: { environment: "home", targets: [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis", "isolated_reader"] }, SESSION_TARGET] },
     },
   });
   w.settings = { ...w.settings, ledgerPath };
-  w.files.set(FILES.registry, () => Promise.resolve(registryDoc(slots.map((slot) => ({ publicKeyRaw: executorKey().raw, slot })))));
-  const links = new Map<number, { who: string; runs: RunStatus[] }>();
+  w.front.peers = async () => frontRows;
+  w.files.set(FILES.registry, () => Promise.resolve(registryDoc(slots.map((slot) => ({ publicKeyRaw: executorKey().raw, slot: slot === "diagnosis_inactive" ? "diagnosis" : slot, active: slot !== "diagnosis_inactive" })))));
+  const links = new Map<number, { who: string; runs: RunStatus[]; policy: string }>();
   const server = w.fake.server as unknown as Record<string, unknown>;
   server.recognized = (who: string) => [...links].find(([, link]) => link.who === who)?.[0] ?? null;
   server.table = () => {
     const snap = [...links];
     return {
-      candidates: () => snap.map(([connection, link]) => ({ connection, target: "reader", keyId: "key-1", principal: parsePrincipal(link.who), hello: { profile_revision: "", policy_revision: "policy-1" } })),
+      candidates: () => snap.map(([connection, link]) => ({ connection, target: "reader", keyId: "key-1", principal: parsePrincipal(link.who), hello: { profile_revision: "", policy_revision: link.policy } })),
       occupancy: (): OccupancyAnswer[] => snap.map(([, link]) => ({ executorId: link.who, coverage: "full", runs: link.runs.map((run) => ({ ...run })) })),
       greetedCounts: () => {
         const counts = new Map<string, number>();
@@ -64,9 +79,10 @@ async function boot(slots: Slot[], ledgerPath = installedLedger().path) {
     end,
     named,
     step,
+    peerRows,
     // 실제 서버처럼 표를 바꾸고 답 줄에 그 출력을 넘긴다(인사의 full 행, 끊김의 후보 빠짐).
-    hello(connection: number, who: string, runs: RunStatus[] = []) {
-      links.set(connection, { who, runs });
+    hello(connection: number, who: string, runs: RunStatus[] = [], policy = "policy-1") {
+      links.set(connection, { who, runs, policy });
       w.fake.options!.deliver({ kind: "occupancy", connection, answer: { executorId: who, coverage: "full", runs: runs.map((run) => ({ ...run })) }, issuedAt: WALL });
     },
     drop(connection: number, who: string) {
@@ -238,4 +254,106 @@ test("세션 실행기가 빠져 닫힌 감독은 작업자가 붙어도 끝나�
   await t.w.time.advance(2_000);
   expect(t.named("shutdown_called").map((fields) => fields.reason)).toEqual(["restore_peers_rejoined"]);
   expect(t.end.code).toBe(99);
+});
+
+describe("정책 revision이 감독과 다른 실행기", () => {
+  // 감독의 기대는 baseSettings의 policy-1이다.
+  const OTHER = "policy-2";
+
+  test("작업자가 접수를 열기 전에 붙어 있음: 접수가 열리고 열린 채이며, 어긋난 작업자의 이름이 기록에 남는다", async () => {
+    const t = await boot(WITH_BOTH);
+    t.hello(2, DIAGNOSIS, [], OTHER);
+    t.hello(3, READER);
+    t.hello(1, SESSION);
+    await t.judged();
+    await t.w.time.advance(60_000);
+    expectConversing(t);
+    expect(t.named("worker_executors")).toEqual([{ missing: "", policyMismatch: DIAGNOSIS }]);
+    expect(await t.running.stop()).toBe(0);
+  });
+
+  test("작업자가 접수를 연 뒤에 붙음: 접수는 열린 채이며, 붙은 때와 정책을 맞춰 다시 붙은 때가 기록에 남는다", async () => {
+    const t = await boot(WITH_DIAGNOSIS);
+    t.hello(1, SESSION);
+    await t.judged();
+    await t.w.time.advance(1_000);
+    t.hello(2, DIAGNOSIS, [], OTHER);
+    await t.w.time.advance(60_000);
+    expectConversing(t);
+    t.drop(2, DIAGNOSIS);
+    t.hello(3, DIAGNOSIS);
+    await t.w.time.advance(1_000);
+    expectConversing(t);
+    expect(t.named("worker_executors")).toEqual([
+      { missing: DIAGNOSIS, policyMismatch: "" },
+      { missing: "", policyMismatch: DIAGNOSIS },
+      { missing: "", policyMismatch: "" },
+    ]);
+    expect(await t.running.stop()).toBe(0);
+  });
+
+  test("세션 실행기가 접수를 열기 전에 붙어 있음: policy_mismatch로 닫힌 채 돌고 스스로 재시작하지 않는다", async () => {
+    const t = await boot(WITH_DIAGNOSIS);
+    t.hello(2, DIAGNOSIS);
+    t.hello(1, SESSION, [], OTHER);
+    expect(await t.judged()).toEqual({ step: 5, intakeMayOpen: false, closedBecause: "policy_mismatch" });
+    await t.w.time.advance(60_000);
+    expect(t.w.captured.restorer!.value.intakeOpen()).toBe(false);
+    expect(t.named("restore_rejoin_armed")).toEqual([]);
+    expect(t.end.code).toBeNull();
+    expect(await t.running.stop()).toBe(0);
+  });
+
+  test("현관의 행이 어긋남: 작업자가 맞아도 policy_mismatch로 닫힌다", async () => {
+    const t = await boot(WITH_DIAGNOSIS, undefined, FRONT_ROWS.map((row) => (row.peer === "front-door" ? { ...row, policy: "mismatch" } : row)));
+    t.hello(2, DIAGNOSIS);
+    t.hello(1, SESSION);
+    expect(await t.judged()).toEqual({ step: 5, intakeMayOpen: false, closedBecause: "policy_mismatch" });
+    expect(await t.running.stop()).toBe(0);
+  });
+});
+
+test("붙어 있는 작업자의 이웃 행은 2단계에 전달된다: 판은 싣고 정책 칸은 없다. 세션 실행기의 행에는 정책 대조가 실린다", async () => {
+  const t = await boot(WITH_DIAGNOSIS);
+  t.hello(2, DIAGNOSIS);
+  t.hello(1, SESSION);
+  await t.judged();
+  expect(t.peerRows).toHaveLength(1);
+  expect(t.peerRows[0]!.filter((row) => row.peer.startsWith("executor/"))).toEqual([
+    { peer: DIAGNOSIS, contract: "olive-control/v1" },
+    { peer: SESSION, contract: "olive-control/v1", policy: "match" },
+  ]);
+  expect(await t.running.stop()).toBe(0);
+});
+
+describe("붙지 않은 작업자의 기록", () => {
+  test("5단계 뒤 한 번, 그 뒤에는 붙거나 끊겨 바뀔 때만 붙지 않은 활성 작업자의 이름을 적는다", async () => {
+    const t = await boot(WITH_BOTH);
+    await t.w.time.advance(3_000);
+    // 다시 뜬 감독에 실행기가 다시 붙는 중이다.
+    expect(t.named("worker_executors")).toEqual([]);
+    t.hello(1, SESSION);
+    await t.judged();
+    await t.w.time.advance(60_000);
+    const both = { missing: `${DIAGNOSIS},${READER}`, policyMismatch: "" };
+    expect(t.named("worker_executors")).toEqual([both]);
+    t.hello(2, DIAGNOSIS);
+    await t.w.time.advance(60_000);
+    expect(t.named("worker_executors")).toEqual([both, { missing: READER, policyMismatch: "" }]);
+    t.drop(2, DIAGNOSIS);
+    await t.w.time.advance(60_000);
+    expect(t.named("worker_executors")).toEqual([both, { missing: READER, policyMismatch: "" }, both]);
+    expect(await t.running.stop()).toBe(0);
+  });
+
+  test("등록표에 활성 작업자가 없으면(세션 줄만, 또는 작업자 줄이 비활성) 한 줄도 적지 않는다", async () => {
+    for (const slots of [["session"], ["session", "diagnosis_inactive"]] satisfies Slot[][]) {
+      const t = await boot(slots);
+      t.hello(1, SESSION);
+      await t.judged();
+      await t.w.time.advance(5_000);
+      expect(t.named("worker_executors")).toEqual([]);
+      expect(await t.running.stop()).toBe(0);
+    }
+  });
 });
