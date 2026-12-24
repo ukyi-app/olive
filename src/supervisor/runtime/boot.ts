@@ -75,6 +75,7 @@ import { createQueryBook, createResultWaitQueries } from "./query-book.ts";
 import { createSharedClock, type PeekableClock } from "./shared-clock.ts";
 import { createSigning, SigningKeyError, type SupervisorSigning } from "./signer.ts";
 import { createWireSink, type WireSink } from "./sink.ts";
+import { createStoreSweeps } from "./store-sweeps.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
 import { briefReader, createToolPorts } from "./tools-adapter.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
@@ -1609,6 +1610,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       }
     });
 
+  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, clock: shared, monoNow: deps.monoNow, log });
   const loop = async (): Promise<void> => {
     while (!stopping) {
       // 박자 전에 끝낼 사유를 본다: 장부 고장·허가 폐기 뒤에는 서버 tick도 박자도 부르지 않는다.
@@ -1648,6 +1650,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       if (requery.length > 0) log("requery", { count: requery.length });
       if (stopping) return;
       admitTestInput();
+      // 보관소의 정리. 접수가 닫혀 있어도 돈다: 정지 중에도 만료와 잊기는 집행한다. 5단계 전에는 돌지 않는다: 2단계 앞의 기다림에서는
+      // 장부를 읽지 않아야 하고, 그 전에 온 잊기·취소는 어차피 다음 주기에 읽는다.
+      if (stage >= 5 && !stopping) sweeps.tick();
       await sleep(timing.beatEveryMs);
     }
   };

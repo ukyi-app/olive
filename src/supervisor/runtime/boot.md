@@ -103,6 +103,7 @@ SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { 
 | 현관 결과의 장부 반영(1단계 정지 병합, 2단계 이웃, 4단계 게시) | 복원기 안. 조립은 현관 포트를 `inStep`으로 감싼다 | 답을 받은 순간 `pastLimit(stepLimit)`, 정각 이후면 거부(모름) | 없음(거부한 답은 복원기가 장부에 쓰지 않거나 `unknown`으로 적는다) | 해당 없음 | 단계를 부르기 전(`kickRestore`의 `stepLimit`) |
 | 답 처리(`pump`) | 주기 `loop`의 `haltReason` → `answerLines.pump()` | `haltReason`. 박자 시간 기록(`beat_time`, 시계·기록 포트)은 그 앞 | 없음 | 해당 없음 | 박자 결과를 받은 뒤 |
 | 시험 현관 대역의 소유자 입력(D-109) | 주기 `loop`의 `pump` 뒤 `admitTestInput`: 변수 판정(받음 표시·`stopping`·`stage >= 5`·`granted`) → 대역의 `testInput`(장부 시계 `shared.now()`) → 데이터 사본 → `ledger.enqueueInput` 얻기 → 문 → 호출 | 접수 문(`intake.intakeOpen`, (2)에 복원기 접수) 뒤 `stopping`(끝 차례를 맨 끝에 읽는다) | 없음 | 없음(입력은 사본, 쓰기 함수는 문 전에 얻는다) | 박자 밖(`beatLimit`이 비어 있다). 대역이 없으면(운영) 아무것도 읽지 않는다 |
+| 보관소의 정리(`store-sweeps.md`) | 주기 `loop`의 `admitTestInput` 뒤 `sweeps.tick()`. 한 주기에 정리 하나 | `stage >= 5` 뒤 `stopping`. 접수 허가는 보지 않는다(정지 중에도 만료와 잊기를 집행한다) | 없음 | 해당 없음(동기 호출 하나) | 박자 밖 |
 
 ## 조건과 코드 자리
 

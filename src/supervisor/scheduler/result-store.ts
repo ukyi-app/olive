@@ -1012,7 +1012,8 @@ export function readBrief(backend: ResultBackend, input: BriefReadInput): BriefR
   return { status: "ok", digest, expiresAt: record.head.expires_at, bytes: new Uint8Array(record.body) };
 }
 
-// 원문을 더 쓸 수 없는 입력(취소·잊음·만료)의 논리 요청 ID(장부 endedInputs). 질문과 작업자 결과의 소유자와 같은 ID다.
+// 원문을 더 쓸 수 없는 입력의 논리 요청 ID(장부 peekEndedInputs). 질문과 작업자 결과의 소유자와 같은 ID다. 질문의 정리에는 세션 전체로 본
+// 목록을, 결과의 정리에는 입력 하나로 본 목록을 넘긴다.
 export interface BriefEndings {
   ended(now: number): Answer<readonly string[]>;
 }
