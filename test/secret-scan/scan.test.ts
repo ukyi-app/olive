@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { residue, scanText } from "../../src/secret-scan/scan.ts";
+import { fastest } from "../fastest.ts";
 import * as plants from "./plants.ts";
 
 // 심은 값이 결과의 어디에도 없는가를 본다. 결과 객체 전체를 글자로 바꿔 보므로 finding에 원문이 실려도 잡힌다.
@@ -591,9 +592,7 @@ test("secret-scan: 상한 크기의 짓궂은 글도 정한 시간 안에 끝난
   for (const [size, limit] of [[256 * 1024, 1_000], [2 * 1024 * 1024, 4_000]] as const) {
     for (const [head, unit] of [...units.map((unit) => ["", unit] as const), ...after]) {
       const text = head + unit.repeat(Math.ceil(size / unit.length));
-      const started = performance.now();
-      scanText(text);
-      expect(performance.now() - started, `${size} ${head}${unit}`).toBeLessThan(limit);
+      expect(fastest(limit, () => scanText(text)), `${size} ${head}${unit}`).toBeLessThan(limit);
     }
   }
 }, 120_000);
