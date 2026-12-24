@@ -1,6 +1,7 @@
 // Kubernetes 객체에서 비밀이 들 수 있는 칸을 가린다. env 값, annotation, command·args는 RBAC으로 막을 수 없어 이 파일이 유일한 겹이다.
 // 규칙은 경로가 아니라 칸 이름에 건다. 같은 칸이 PodTemplate, Argo의 history·operation·comparedTo 사본, 처음 보는 CRD 안에도 되풀이해 나오기 때문이다.
 // 값을 아는 칸은 자리로 통째로 가리고, 나머지 글에서는 그 값이 되풀이된 자리(echoes.ts)를 자른 뒤 비밀 검사(src/secret-scan/scan.ts)를 한다. JSON 키는 비밀 검사만 지난다.
+import { AUTHORIZATION_NAME, COOKIE_MEMBER, COOKIE_NAME, isCookieAttribute, SESSION_NAME } from "../secret-scan/headers.ts";
 import { type FindingKind, scanText, withoutInvisible } from "../secret-scan/scan.ts";
 import { cutRanges, echoRanges, knownValues } from "./echoes.ts";
 
@@ -30,6 +31,10 @@ const SECRET_FIELDS = new Set([
 ]);
 // 앱과 CRD가 정한 이름(app.jwt_secret, DB_PASSWORD, client-secret)은 구분자를 빼고 끝말로 본다. 뒤에 환경이나 번호가 붙은 이름까지다.
 const SECRET_SUFFIX = /(?:password|passwd|passphrase|passphrasecommand|token|secret|credentials?|(?:api|access|secret|private|signing|encryption|auth|account|master)key(?:id)?)(?:base|prod|dev|test|staging|old|new|\d{1,3})?$/;
+// 접근 로그의 칸(request_Cookie, http.request.header.set-cookie, sessionId)도 앞말과 상관없이 끝말로 본다.
+const HEADER_SUFFIX = new RegExp(`(?:${COOKIE_NAME}|${AUTHORIZATION_NAME}|${SESSION_NAME})$`);
+const COOKIE_MEMBER_SUFFIX = new RegExp(`${COOKIE_MEMBER}$`, "i");
+const COOKIE_GROUP = /cookies?$/;
 const SHORT_SECRET_SUFFIX = /(?:^|[^a-z])(?:pass|pwd)$/i;
 // 이 이름들의 값은 비밀이 아니라 Secret의 이름이나 그 안의 키 이름이다: ExternalSecret의 secretKey, CNPG의 serverTLSSecret 등.
 const REFERENCE = /^secretKey$|(?:CA|TLS|^ca|^tls|existing|[Pp]ull)Secret$/;
@@ -37,7 +42,8 @@ const REFERENCE = /^secretKey$|(?:CA|TLS|^ca|^tls|existing|[Pp]ull)Secret$/;
 function isSecretName(name: string): boolean {
   if (REFERENCE.test(name)) return false;
   const lower = name.toLowerCase();
-  return SECRET_FIELDS.has(lower) || SECRET_SUFFIX.test(lower.replace(/[^a-z0-9]/g, "")) || SHORT_SECRET_SUFFIX.test(name);
+  const joined = lower.replace(/[^a-z0-9]/g, "");
+  return SECRET_FIELDS.has(lower) || SECRET_SUFFIX.test(joined) || HEADER_SUFFIX.test(joined) || SHORT_SECRET_SUFFIX.test(name) || COOKIE_MEMBER_SUFFIX.test(name);
 }
 
 // 답에 그대로 보이고 원인 찾기에 쓰는 칸. 가린 값과 같은 글이 여기 있으면 메시지에서도 지우지 않는다: 숨는 것 없이 이름과 포트만 사라진다.
@@ -55,7 +61,7 @@ const isShown = (key: string, parent: string) => SHOWN_FIELDS.has(key) || SHOWN_
 const VALUE_MAPS = new Set(["annotations", "commonannotations", "data", "stringdata", "binarydata", "volumeattributes"]);
 const COMMANDS = new Set(["command", "args", "manifests"]);
 // env 밖의 {name, value} 묶음(DB 서버 옵션 등)은 이름이 비밀을 뜻할 때만 값을 가린다. ndots 같은 설정 값은 원인 찾기에 쓴다.
-const SECRET_NAME = /pass|secret|token|key|credential|auth/i;
+const SECRET_NAME = new RegExp(`pass|secret|token|key|credential|auth|cookie|${SESSION_NAME}`, "i");
 const NAMED_VALUES = new Set(["env", "httpheaders", "extvars", "tlas", "info"]);
 
 // Argo source의 도구별 설정. 아는 칸만 남기고 나머지는 새 판이 더한 칸까지 가린다: values처럼 앱의 비밀이 평문으로 드는 자리다.
@@ -223,6 +229,8 @@ export function redact(input: unknown, kind: string): Redaction {
     // ExternalSecret의 rewrite 템플릿과 태그 조건.
     if (key === "template" && parent === "transform") return maskAll(value);
     if (key === "tags" && parent === "find" && isObject(value)) return mapEntries(value, (_, child) => maskAll(child));
+    // 로그의 쿠키 묶음은 쿠키 이름이 키라 이름으로 가를 수 없다. 쿠버네티스 객체의 cookie 묶음(Traefik의 sticky)은 설정이라 안을 따로 본다.
+    if (kind === "Signal" && COOKIE_GROUP.test(key) && isObject(value)) return mapEntries(value, (name, child) => (isCookieAttribute(name) || typeof child === "boolean" ? visibleField(child, name, depth + 1) : maskAll(child)));
     // 같은 이름의 객체(참조, 개인 키 설정)는 안을 따로 본다.
     if (typeof value !== "boolean" && (isSecretName(rawKey) || (key === "value" && isSecretName(parent)))) {
       if (Array.isArray(value)) return value.map((child) => (isObject(child) ? walk(child, rawKey, depth + 1) : maskAll(child)));
@@ -255,7 +263,9 @@ export function redact(input: unknown, kind: string): Redaction {
     if (typeof value === "string") return kind === "Signal" ? logText(value, depth) : text(value);
     if (Array.isArray(value)) return value.map((child) => walk(child, parent, depth + 1));
     if (isObject(value)) {
-      const name = typeof value.name === "string" ? withoutInvisible(value.name) : "";
+      // OpenTelemetry는 이름을 key에 적는다. 쿠버네티스의 {key, value}(toleration 등)는 비밀이 아니다.
+      const label = value.name ?? (kind === "Signal" && depth > 0 ? value.key : undefined);
+      const name = typeof label === "string" ? withoutInvisible(label) : "";
       // 로그 한 줄과 label 묶음에 이름 없이 온 value는 질의가 짝 이름을 떼어 낸 것일 수 있다(| fields value).
       const secretPair = SECRET_NAME.test(name) || (name === "" && kind === "Signal" && depth === 0);
       return mapEntries(value, (key, child, rawKey) => (secretPair && key === "value" ? maskAll(child) : field(key, child, parent.toLowerCase(), depth, rawKey)));

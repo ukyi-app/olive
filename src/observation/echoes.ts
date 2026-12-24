@@ -199,7 +199,7 @@ const MAX_SAME_HEAD = 64;
 const LONGEST_HEAD = 64;
 const isWordCode = (code: number) => (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 
-// 값 하나에서 메시지에 따로 나올 수 있는 조각: 줄, "이름: 값"·"이름=값"의 값, 플래그 뒤의 값, 주소 속 비밀번호.
+// 값 하나에서 메시지에 따로 나올 수 있는 조각: 줄, "이름: 값"·"이름=값"의 값, 플래그 뒤의 값, 인증 방식 뒤의 값, 주소 속 비밀번호.
 function* piecesOf(value: string): Generator<string> {
   yield value;
   if (value.includes("\n")) yield* value.split("\n");
@@ -209,6 +209,8 @@ function* piecesOf(value: string): Generator<string> {
     // 다섯 자리까지의 수는 포트와 크기다. 메시지에서 지우면 어디에 붙지 못했는지 알 수 없다.
     if (!/^(?:\d{1,5}$|\/\/|-)/.test(piece)) yield piece;
   }
+  const scheme = /^(?:bearer|basic|token|api-?key|negotiate)\s+(\S+)$/i.exec(value);
+  if (scheme !== null) yield scheme[1]!;
   for (const [, password] of value.matchAll(/:\/\/[^\s\/:@]{0,256}:([^\s"']{1,512})@/g)) yield password!;
 }
 

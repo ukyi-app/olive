@@ -120,14 +120,14 @@
 
 먼저 폭 없는 글자와 ANSI 색 코드를 지운다(`scan.ts`의 `withoutInvisible`). 실제 ESC와 글자로 적힌 `\u001b[…m` 꼴이 모두 대상이고, 답에도 남지 않는다. 끝 글자가 빠진 채 비밀의 머리에 붙은 깨진 이스케이프(`\e[password=…`)는 그 머리글자를 남기고 가린다.
 
-1. **칸의 자리(`redact.ts`):** env 값, annotation 값, `command`·`args`, HTTP 헤더 값, Argo의 helm·kustomize·plugin 설정, ExternalSecret 템플릿, ACME 토큰 등을 값과 상관없이 `[masked]`로 바꾼다. 경로가 아니라 칸 이름에 걸어 중첩 사본에도 듣는다. 처음 보는 칸도 이름의 끝말이 비밀을 뜻하면(`app.jwt_secret`, `DB_PASSWORD_PROD`) 가린다. `managedFields`는 없앤다.
+1. **칸의 자리(`redact.ts`):** env 값, annotation 값, `command`·`args`, HTTP 헤더 값, 쿠키와 `Authorization` 칸(`request_Cookie`, `http.request.header.cookie`), 세션 ID 칸, Argo의 helm·kustomize·plugin 설정, ExternalSecret 템플릿, ACME 토큰 등을 값과 상관없이 `[masked]`로 바꾼다. 경로가 아니라 칸 이름에 걸어 중첩 사본에도 듣는다. 처음 보는 칸도 이름의 끝말이 비밀을 뜻하면(`app.jwt_secret`, `DB_PASSWORD_PROD`) 가린다. `managedFields`는 없앤다.
 2. **메시지의 되풀이(`echoes.ts`):** 쿠버네티스와 Argo는 칸 값을 메시지에 다시 적는다. 두 겹으로 자른다.
    - 1에서 가린 값을 모아 **같은 객체의** 다른 글에서 지운다. 따옴표·줄바꿈·이스케이프가 바뀐 꼴도 찾는다. 네 글자보다 짧은 값, 메시지의 고정 낱말(`COMMON_WORDS`), 답에 보이는 이름·포트·이미지·경로(`:`, `@`, `/`로 나눈 조각까지), 시각, 한 낱말 `reason`과 같은 값은 지우지 않는다. `last-applied` 사본에만 있는 이름과 이미지는 보이는 값으로 치지 않는다.
    - 이벤트처럼 원래 칸이 없는 글은 알려진 앞말(`ECHOES`) 뒤를 자른다. 닫는 표시가 없으면 끝까지 자른다.
-3. **비밀 검사(`src/secret-scan/scan.ts`):** 남은 모든 글과 JSON 키에서 자격, 이메일, tailnet 이름, Tailscale 주소를 `[masked:종류]`로 바꾼다. 자리를 짚을 수 없으면 그 칸 전체가 `[masked:blocked]`다.
+3. **비밀 검사(`src/secret-scan/scan.ts`):** 남은 모든 글과 JSON 키에서 자격, 쿠키와 인증 머리글의 값(`headers.ts`), 이메일, tailnet 이름, Tailscale 주소를 `[masked:종류]`로 바꾼다. 자리를 짚을 수 없으면 그 칸 전체가 `[masked:blocked]`다.
 4. **마지막 확인:** 완성한 답 전체에 비밀 꼴이 남았으면 통째로 막는다(`secret_remains`). 로그와 지표의 항목은 자른 뒤에 하나씩 보고 그 항목만 비운다(`blocked: true`). 이어진 글로 보면 두 줄에 걸친 글이 비밀 꼴로 읽혀, 로그 한 줄이 답 전체를 막는다.
 
-**가림은 넘칠 수 있다.** env에만 있는 호스트 이름처럼 비밀이 아닌 값도 같은 객체의 메시지에서 `[masked]`가 된다.
+**가림은 넘칠 수 있다.** 줄 글의 `Cookie: `와 `Authorization: `은 값이 어디서 끝나는지 알 수 없으면 줄 끝까지 가리므로 뒤에 붙은 상태 코드도 사라진다. env에만 있는 호스트 이름처럼 비밀이 아닌 값도 같은 객체의 메시지에서 `[masked]`가 된다.
 
 **못 잡는 것:**
 
@@ -138,6 +138,7 @@
 - **주소의 `#` 뒤:** 이벤트에 되풀이된 주소에서는 질의만 가린다. 칸에서는 `#` 뒤도 가린다.
 - **꾸민 값의 시간:** 앞머리가 같은 값 수백 개와 그 앞머리를 되풀이한 메시지는 가림을 몇 초 붙든다(1.8MiB에 약 4.5초). 크기에 비례하고, 객체를 쓸 수 있는 쪽만 만든다.
 - **비밀을 뜻하지 않는 이름:** 규칙에 없는 칸이나 글의 `PIN=1234` 같은 값. 짧은 도구 옵션은 `curl -u`, `redis-cli -a`, `mysql -p`, `sshpass -p`만 안다.
+- **넓은 세션 이름:** `session=…`, `sid=…`은 쿠키 안이 아니면 남긴다. 올리브의 세션 이름과 실행 ID도 그 이름을 쓴다. `session_id`, `sessionid`, `JSESSIONID`, `connect.sid` 등은 UUID 꼴이어도 가린다: 로그인 세션인지 글로는 알 수 없다.
 - **소문자 16진 비밀:** digest와 구별되지 않아 이름이 붙어 있을 때만 가린다.
 - **Issuer의 `vault.auth.appRole.roleId`:** 비밀번호가 아닌 신원 값이라 남긴다.
 - **여러 로그 줄에 나뉜 비밀:** 줄마다 따로 검사한다. 줄마다 찍힌 PEM의 짧은 끝 줄은 남을 수 있다.
