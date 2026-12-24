@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type BriefInbox, createBriefInbox } from "../../src/executor/brief-inbox.ts";
 import { WorkerExecutor } from "../../src/executor/worker.ts";
-import { barrier, onDiskRun, type Rig, type RigOptions, rig, sha256, start, until } from "./support.ts";
+import { barrier, fromSupervisor, onDiskRun, type Rig, type RigOptions, rig, sha256, start, until } from "./support.ts";
 
 const MAX = 16_384;
 const utf8 = (text: string) => new TextEncoder().encode(text);
@@ -71,6 +71,24 @@ for (const [where, options] of [["직접", {}], ["대리", { remote: {} }]] as c
 }
 
 const BODY = utf8(`원인을 찾는다 ${MARK}`);
+
+for (const [where, options] of [["직접", {}], ["대리", { remote: {} }]] as const) {
+  for (const [name, reason, stop] of [["취소", "requested", 0], ["비상 정지", "emergency_stop", 4]] as const) {
+    test(`질문을 기다리는 중의 ${name}(${where}): 기다림 상한을 채우지 않고 cancelled로 끝나며, 뒤에 온 질문으로 띄우지 않는다`, async () => {
+      const { r, briefs } = await setup({ ...options, briefWaitMs: 20_000 });
+      const { runId } = await start(r, { body: { input_digest: sha256(BODY) } });
+      expect(onDiskRun(r.dir, runId).state).toBe("preparing");
+      const from = performance.now();
+      await r.connection.receive(fromSupervisor(r.clock, r.worker.name, "task_cancel", { run_id: runId, reason }, { stop_generation: stop, run_generation: 1 }));
+      await r.worker.idle();
+      expect(performance.now() - from).toBeLessThan(3_000);
+      send(r, briefs, runId, BODY);
+      await r.worker.idle();
+      expect([r.launcher.spawned, existsSync(join(r.cwd, "received-stdin.bin")), onDiskRun(r.dir, runId).state, exitOf(r, runId)]).toEqual([0, false, "not_started", ["cancelled"]]);
+    });
+  }
+}
+
 type Bad = [string, string, (r: Rig, briefs: BriefInbox, runId: string) => void];
 const BAD: Bad[] = [
   ["바이트가 지문과 다르면", "brief_digest_mismatch", (r, b, id) => send(r, b, id, utf8("다른 질문"), sha256(BODY))],
