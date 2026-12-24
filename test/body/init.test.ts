@@ -202,7 +202,9 @@ test("본체 지시: 다시 보낼 오류와 보내지 않을 오류의 목록�
   const [talk] = BODY_INSTRUCTION.split("\n## 진단\n") as [string];
   const names = namesIn(talk);
   expect(names).toContain(REQUEST_REPLY);
-  // 비밀 검사가 답 글을 바꿨을 때의 칸과 값(reply-tool.ts의 ReplyToolAnswer).
+  // 답에서 가려질 값을 미리 알린다. 표시의 글자는 아래 시험이 감독과 대조한다.
+  expect(talk).toContain(RESULT_MARKS.masked);
+  // 감독이 답 글을 바꿨을 때의 칸과 값(reply-tool.ts의 ReplyToolAnswer).
   const screened = ["screened", "masked", "withheld"];
   // 목록 밖의 문장이 같은 이름을 다시 적어 다른 행동을 시키지 않는다.
   expect(names.filter((name) => !TOOL_NAMES.includes(name) && !screened.includes(name)).sort()).toEqual([...resend, ...NO_RESEND_ERRORS].sort());
