@@ -78,6 +78,8 @@ test("secret-scan: 이름 뒤에 말이 붙거나, 따옴표가 없거나, 이�
     [`{Password:${secret} Host:db}`, "{Password:[masked:assignment] Host:db}"],
     [`{Password:x ${secret} Host:db}`, "{Password:[masked:assignment] Host:db}"],
     [`map[host:db token:${secret}]`, "map[host:db token:[masked:assignment]]"],
+    [`DB_PASSWORD=\${X}${secret} DB_HOST=db`, "DB_PASSWORD=[masked:assignment] DB_HOST=db"],
+    [`token=\${X}password:\n  ${secret}`, "token=[masked:assignment]}password:\n  [masked:assignment]"],
     [`password:\n  ${secret}\nhost: db`, "password:\n  [masked:assignment]\nhost: db"],
     [`password: |\n  x\n  ${secret}\nhost: db`, "password: |\n  [masked:assignment]\nhost: db"],
     [`username=app,pass=${secret},vers=3.0`, "username=app,pass=[masked:assignment],vers=3.0"],
