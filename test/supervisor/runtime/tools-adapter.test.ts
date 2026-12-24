@@ -2,21 +2,22 @@
 // 장부가 던지거나 꼴이 틀린 줄을 주는 칸만 장부의 같은 함수를 감싼 대역으로 만든다(실제 장부는 손상 없이 그런 답을 내지 않는다).
 // 장부 포트를 보는 시험은 세션·질문 저장·입력 고정을 대역(opened)으로 둔다. liveSession을 장부로 지나는 길은 "지금 세션" 묶음이 실제
 // 장부의 세션 시작(startSession)으로, 질문을 저장하고 대조하는 길은 "질문" 묶음이 실제 파일 보관소로 본다.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { generateKeyPairSync, getRandomValues } from "node:crypto";
 import { readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Envelope, sealEnvelope } from "../../../src/contract/v1/index.ts";
+import { type Envelope, type Result, resultDigest, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import { type Ledger, REFUSALS } from "../../../src/ledger/index.ts";
 import { RESTORE_KEY } from "../../../src/ledger/ledger.ts";
 import type { CancelDelivery } from "../../../src/supervisor/dispatch/cancel.ts";
 import type { ReplySessionPort } from "../../../src/supervisor/frontdoor/reply-tool.ts";
 import { briefReader, CLOSED_PORTS, createToolPorts, LINKED_PORTS, liveSessionPort, type ToolAdapterDeps, type ToolLedger } from "../../../src/supervisor/runtime/tools-adapter.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
-import { readBrief, type ResultBackend, sweepBriefs } from "../../../src/supervisor/scheduler/result-store.ts";
+import { deleteStored, readBrief, type ResultBackend, resultBody, storeResult, sweepBriefs, sweepStored } from "../../../src/supervisor/scheduler/result-store.ts";
 import { handleToolCall, type ToolAnswer, type ToolCallContext, type ToolLedgerPort, type ToolPorts } from "../../../src/supervisor/scheduler/tools.ts";
 import { readText } from "../../files.ts";
 import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, session, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
+import * as plants from "../../secret-scan/plants.ts";
 
 // ID·digest·키는 이 시험이 고른 값이다. 운영값이 아니다.
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -29,7 +30,7 @@ const D1 = digest("input one");
 const SESSION = { id: "session-1", generation: 1 };
 const MISSING = "eeeeeeee-0000-4000-8000-00000000000e";
 const keys = generateKeyPairSync("ed25519");
-const NAMES = ["liveSession", "findToolRequest", "readToolRequest", "recordToolRequest", "cancelToolRequest", "unansweredInstructions", "inputSource"] as const;
+const NAMES = ["liveSession", "findToolRequest", "readToolRequest", "recordToolRequest", "cancelToolRequest", "unansweredInstructions", "inputSource", "toolRequestResult"] as const;
 type Name = (typeof NAMES)[number];
 type Fn = (...args: never[]) => unknown;
 
@@ -49,8 +50,7 @@ interface World {
   results: ResultBackend;
   store: Partial<ResultBackend>;
   // 다음 난수 읽기들. 다 쓰면 실제 난수다.
-  bytes: Uint8Array[];
-}
+  bytes: Uint8Array[];}
 
 // prepare: 장부를 연 뒤 할 일. 기본은 복원을 다 거친 장부에 소유자 둘(A, B)을 접수한다. options는 장부 열기의 선택(결함 주입 등)이다.
 function world(prepare: (ledger: Ledger) => void = withOwners, options: Parameters<typeof open>[1] = {}): World {
@@ -184,27 +184,240 @@ const row = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-// ---- 닫힌 포트 ----
+// ---- 포트의 나눔 ----
 
-test("닫힌 포트: 결과 읽기는 늘 known: false이고, 이은 여섯과 합쳐 처리기의 장부 포트 일곱을 빠짐없이 나눈다", () => {
+test("이은 포트: 처리기의 장부 포트 일곱을 닫은 것과 이은 것으로 빠짐없이 나누고, 지금은 닫은 것이 없다", () => {
   const w = world();
-  const own = waiting(w.ledger, A);
-  expect(w.ports.ledger.readResult(own)).toEqual({ known: false });
-  expect([...CLOSED_PORTS]).toEqual(["readResult"]);
+  expect([...CLOSED_PORTS]).toEqual([]);
   expect([...CLOSED_PORTS, ...LINKED_PORTS].map(String).sort()).toEqual(Object.keys(w.ports.ledger).sort());
   expect(Object.keys(w.ports.ledger)).toHaveLength(7);
   expect(w.calls).toEqual([]);
 });
 
-test("닫힌 포트: worker_result는 자기 부탁이면 결과를 모름(unknown), 없는 부탁과 남의 부탁은 같은 not_found다", () => {
-  const w = world();
-  const own = waiting(w.ledger, A);
-  const others = waiting(w.ledger, B);
-  const ports = opened(w.ports);
-  expect(handleToolCall("worker_result", refArgs(own), ctx(A), ports)).toEqual(unknown("worker_result"));
-  expect(handleToolCall("worker_result", refArgs(MISSING), ctx(A), ports)).toEqual(refused("worker_result", "not_found"));
-  expect(handleToolCall("worker_result", refArgs(others), ctx(A), ports)).toEqual(refused("worker_result", "not_found"));
-  expect(w.calls).toEqual(["readToolRequest", "readToolRequest", "readToolRequest"]);
+// ---- 결과 읽기(readResult) ----
+
+// 결과의 기한(6시간)보다 입력의 원문이 오래 남게 접수한다.
+function longOwners(ledger: Ledger): void {
+  ready(ledger);
+  for (const [requestId, ref] of [[A, SRC_A], [B, SRC_B]] as const) {
+    must(ledger.enqueueInput({ requestId, source: "admin-dm", sourceRef: { ref, expiresAt: NOW + 168 * HOUR }, receivedAt: NOW }));
+  }
+}
+
+const RESULT: Result = {
+  role: "diagnosis",
+  outcome: "completed",
+  summary: "이미지 태그가 잘못돼 기동에 실패한다",
+  items: [{ kind: "finding", text: "이미지를 받지 못했다는 사건이 세 번 있다" }],
+  refs: [{ kind: "path", ref: "apps/sample/deployment.yaml", digest: null }],
+};
+const PUBLIC = { outcome: RESULT.outcome, summary: RESULT.summary, items: RESULT.items, refs: RESULT.refs };
+
+// 부탁을 배정해 종료 확인(checking)까지 올린다.
+function stoppedRun(w: World, owner: string) {
+  const ref = waiting(w.ledger, owner, `start_worker:${owner}:done-${id()}`);
+  const run = must(w.ledger.assignToolRequest({ ref, ...assignment() })).run;
+  const { runId } = run;
+  const requestId = id();
+  const from = { sender: run.executorId, runGeneration: run.runGeneration };
+  must(w.ledger.startRun({ runId, requestId, stopGeneration: 0, now: NOW }));
+  must(w.ledger.applyReceipt({ action: "receipt_accepted", receiptId: id(), runId, instructionRequestId: requestId, instruction: "task_start", bodyDigest: digest("accepted"), now: NOW }, from));
+  must(w.ledger.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId, exit: "completed", bodyDigest: digest("stopped"), now: NOW }, from));
+  return { ref, runId, from };
+}
+// 결과 보고 처리기와 결과 검사, 수명 박자가 하는 차례 그대로: 보관소에 두고, 장부에 적고, 판정하고, 확정과 정리로 자리를 비운다(finalized).
+// clean이 거짓이면 판정(ready_result)에서 멈춘다. 그 실행이 작업자 자리를 쥐고 있어 다음 작업은 시작하지 못한다.
+function finished(w: World, owner: string, result: Result = RESULT, clean = true) {
+  const { ref, runId, from } = stoppedRun(w, owner);
+  const stored = storeResult(w.results, { runId, owner, digest: resultDigest(result), body: resultBody(result), now: NOW });
+  if (stored.status !== "stored") throw new Error(stored.status);
+  const reportId = id();
+  must(w.ledger.recordReport({ reportId, action: "report_result", runId, bodyDigest: digest("report"), storedRef: stored.ref, resultDigest: resultDigest(result), signal: null, now: NOW }, from));
+  must(w.ledger.markResult({ runId, resultDigest: resultDigest(result), reportId, now: NOW }));
+  if (clean) {
+    const requestId = id();
+    must(w.ledger.recordFinalizeInstruction({ runId, requestId, stopGeneration: 0, now: NOW }));
+    must(w.ledger.applyReceipt({ action: "receipt_cleaned", receiptId: id(), runId, instructionRequestId: requestId, bodyDigest: digest("cleaned"), now: NOW }, from));
+  }
+  return { ref, runId, storedRef: stored.ref };
+}
+const askResult = (w: World, ref: string, owner = A, now = NOW) => handleToolCall("worker_result", refArgs(ref), ctx(owner, { now }), opened(w.ports));
+const given = (ref: string, result: object = PUBLIC) => ({ outcome: "ok", tool: "worker_result", ref, result }) as unknown as ToolAnswer;
+
+test("결과: 부탁한 입력은 확정한 결과를 받는다. 남의 부탁은 결과가 있어도 없는 부탁과 같은 답이고 보관소에 닿지 않는다", () => {
+  const w = world(longOwners);
+  const mine = finished(w, A);
+  const others = finished(w, B, { ...RESULT, summary: "남의 결과" });
+  expect(askResult(w, mine.ref)).toEqual(given(mine.ref));
+  let touched = 0;
+  w.store.read = (key) => {
+    touched += 1;
+    return w.results.read(key);
+  };
+  expect(askResult(w, others.ref)).toEqual(refused("worker_result", "not_found"));
+  expect(askResult(w, MISSING)).toEqual(refused("worker_result", "not_found"));
+  // 처리기의 앞 대조 없이 포트를 바로 불러도 남의 것과 없는 것이 갈리지 않는다.
+  const direct = (ref: string) => w.ports.ledger.readResult(ref, { owner: A, now: NOW });
+  expect(direct(others.ref)).toEqual({ known: false });
+  expect(direct(MISSING)).toEqual({ known: false });
+  expect(touched).toBe(0);
+});
+
+test("결과: 끝나지 않은 작업은 result_not_ready, 결과 없이 끝난 작업은 result_check_failed, 정리 대기는 result_cleanup_pending이다", () => {
+  const w = world(longOwners);
+  expect(askResult(w, waiting(w.ledger, A))).toEqual(refused("worker_result", "result_not_ready"));
+  expect(askResult(w, running(w.ledger, A).ref)).toEqual(refused("worker_result", "result_not_ready"));
+  // 기다려도 결과가 오지 않는 작업을 "아직"이라고 하면 본체가 계속 묻는다.
+  const f = world(longOwners);
+  const none = stoppedRun(f, A);
+  expect(askResult(f, none.ref)).toEqual(refused("worker_result", "result_not_ready"));
+  must(f.ledger.markResult({ runId: none.runId, resultDigest: null, now: NOW }));
+  expect(askResult(f, none.ref)).toEqual(refused("worker_result", "result_check_failed"));
+  const c = world(longOwners);
+  const done = finished(c, A, RESULT, false);
+  expect(askResult(c, done.ref)).toEqual(given(done.ref));
+  must(c.ledger.markCleanupPending({ runId: done.runId, now: NOW }));
+  expect(askResult(c, done.ref)).toEqual(refused("worker_result", "result_cleanup_pending"));
+});
+
+test("결과: 관리자가 실패로 닫은 실행은 앞서 확정한 결과가 장부에 남아 있어도 내주지 않는다", () => {
+  const w = world(longOwners);
+  const { ref } = finished(w, A);
+  w.over.toolRequestResult = ((q: { owner: string; ref: string }) => {
+    const read = w.ledger.toolRequestResult(q) as { known: true; value: object };
+    return { known: true, value: { ...read.value, phase: "failed_stopped" } };
+  }) as Fn;
+  expect(askResult(w, ref)).toEqual(refused("worker_result", "result_check_failed"));
+});
+
+test("결과의 기한: 보관한 때부터 6시간 1밀리초 전까지 주고 정각부터 result_expired다. 파일을 이미 지웠어도 같은 답이다", () => {
+  const w = world(longOwners);
+  const { ref, storedRef } = finished(w, A);
+  expect(askResult(w, ref, A, NOW + 6 * HOUR - 1)).toEqual(given(ref));
+  expect(askResult(w, ref, A, NOW + 6 * HOUR)).toEqual(refused("worker_result", "result_expired"));
+  expect(deleteStored(w.results, storedRef)).toEqual({ status: "deleted" });
+  expect(askResult(w, ref, A, NOW + 6 * HOUR)).toEqual(refused("worker_result", "result_expired"));
+});
+
+test("결과의 기한: 장부가 보고를 늦게 적었어도 보관소에 둔 때부터 센다", () => {
+  const w = world(longOwners);
+  const { ref, runId } = finished(w, A);
+  w.over.toolRequestResult = ((q: { owner: string; ref: string }) => {
+    const read = w.ledger.toolRequestResult(q) as { known: true; value: { result: object } };
+    return { known: true, value: { ...read.value, result: { ...read.value.result, runId, storedAt: NOW + HOUR } } };
+  }) as Fn;
+  expect(askResult(w, ref, A, NOW + 6 * HOUR - 1)).toEqual(given(ref));
+  expect(askResult(w, ref, A, NOW + 6 * HOUR)).toEqual(refused("worker_result", "result_expired"));
+});
+
+test("결과의 기한: 부탁한 입력이 만료(정각)·취소·잊음으로 닫히면 6시간 안이고 파일이 남아 있어도 result_expired다", () => {
+  const byTime = world();
+  const timed = finished(byTime, A);
+  expect(askResult(byTime, timed.ref, A, NOW + HOUR - 1)).toEqual(given(timed.ref));
+  expect(askResult(byTime, timed.ref, A, NOW + HOUR)).toEqual(refused("worker_result", "result_expired"));
+  const cases: [string, (w: World) => unknown][] = [
+    ["취소", (w) => must(w.ledger.cancelInput(A, NOW))],
+    ["잊음", (w) => forget(w)],
+  ];
+  for (const [name, close] of cases) {
+    const w = world(longOwners);
+    const mine = finished(w, A);
+    const others = finished(w, B);
+    close(w);
+    expect(askResult(w, mine.ref), name).toEqual(refused("worker_result", "result_expired"));
+    // 닫힌 것은 그 입력의 결과뿐이다.
+    expect(askResult(w, others.ref, B), name).toEqual(given(others.ref));
+  }
+});
+
+test("결과: 바이트가 바뀌거나 사라진 결과는 result_check_failed, 장부나 보관소를 읽지 못하면 unknown이다", () => {
+  const w = world(longOwners);
+  const { ref, storedRef } = finished(w, A);
+  const path = join(w.dir, readdirSync(w.dir).find((name) => name.includes(storedRef.slice("results/".length))) as string);
+  const whole = readFileSync(path);
+  const failures: [string, () => void][] = [
+    ["보관소 모름", () => void (w.store.read = () => ({ status: "unknown" }))],
+    ["보관소 던짐", () => void (w.store.read = () => { throw new Error("디스크"); })],
+    ["장부 읽기 실패", () => void (w.over.toolRequestResult = () => ({ known: false, reason: "io" }))],
+    ["입력 수명 읽기 실패", () => void (w.over.inputSource = () => ({ known: false, reason: "io" }))],
+    ["장부가 다른 부탁을 줌", () => void (w.over.toolRequestResult = ((q: { owner: string }) => w.ledger.toolRequestResult({ owner: q.owner, ref: waiting(w.ledger, A) })) as Fn)],
+    ["모르는 단계", () => void (w.over.toolRequestResult = () => ({ known: true, value: { owner: A, ref, phase: "exploded", result: null } }))],
+  ];
+  for (const [name, breakIt] of failures) {
+    breakIt();
+    expect(askResult(w, ref), name).toEqual(unknown("worker_result"));
+    delete w.store.read;
+    w.over.toolRequestResult = undefined as never;
+    w.over.inputSource = undefined as never;
+  }
+  expect(askResult(w, ref)).toEqual(given(ref));
+  const changed = Buffer.from(whole);
+  changed[changed.length - 5] = (changed[changed.length - 5] as number) ^ 1;
+  writeFileSync(path, changed);
+  expect(askResult(w, ref)).toEqual(refused("worker_result", "result_check_failed"));
+  unlinkSync(path);
+  expect(askResult(w, ref)).toEqual(refused("worker_result", "result_check_failed"));
+});
+
+test("결과: 읽는 동안 정리가 지우거나 그 자리에 남의 기록이 와도 온전한 자기 결과 아니면 거절이다", () => {
+  const w = world(longOwners);
+  const mine = finished(w, A);
+  const others = finished(w, B, { ...RESULT, summary: "남의 결과" });
+  const sweep = () => expect(sweepStored(w.results, { keep: [others.storedRef], before: NOW + 1 })).toMatchObject({ deleted: [mine.storedRef] });
+  const otherKey = others.storedRef.replace("results/", "result/");
+  // 바이트를 다 읽은 뒤에 지워지면 읽은 사본은 온전하다.
+  w.store.read = (key) => {
+    const read = w.results.read(key);
+    w.store.read = () => ({ status: "ok", bytes: (w.results.read(otherKey) as { bytes: Uint8Array }).bytes });
+    sweep();
+    return read;
+  };
+  expect(askResult(w, mine.ref)).toEqual(given(mine.ref));
+  // 그 자리에서 남의 온전한 기록이 읽힌다.
+  expect(askResult(w, mine.ref)).toEqual(refused("worker_result", "result_check_failed"));
+  delete w.store.read;
+  const again = finished(w, A);
+  w.store.read = (key) => {
+    expect(sweepStored(w.results, { keep: [others.storedRef], before: NOW + 1 })).toMatchObject({ deleted: [again.storedRef] });
+    return w.results.read(key);
+  };
+  expect(askResult(w, again.ref)).toEqual(refused("worker_result", "result_check_failed"));
+  // 반만 읽힌 바이트.
+  delete w.store.read;
+  const half = finished(w, A);
+  w.store.read = (key) => {
+    const read = w.results.read(key) as { bytes: Uint8Array };
+    return { status: "ok", bytes: read.bytes.subarray(0, read.bytes.length - 20) };
+  };
+  expect(askResult(w, half.ref)).toEqual(refused("worker_result", "result_check_failed"));
+});
+
+test("결과: 심은 비밀은 가린 답, 막은 답, 거절 어디에도 없고 프로세스 출력에도 없다", () => {
+  const secrets = [plants.GITHUB_TOKEN, plants.MODEL_KEY, plants.EMAIL, plants.TAILNET_HOST, plants.PEM_BODY, plants.plain("pw")];
+  const output: string[] = [];
+  const spies = (["log", "info", "warn", "error", "debug"] as const).map((name) => spyOn(console, name).mockImplementation((...args) => void output.push(args.map(String).join(" "))));
+  try {
+    const w = world(longOwners);
+    const masked = finished(w, A, {
+      ...RESULT,
+      summary: `토큰 ${plants.GITHUB_TOKEN} 과 ${plants.EMAIL}`,
+      items: [
+        { kind: "finding", text: plants.PRIVATE_KEY },
+        { kind: "risk", text: `DB_PASSWORD=${plants.plain("pw")} ${plants.MODEL_KEY}` },
+      ],
+      refs: [{ kind: "path", ref: `https://${plants.TAILNET_HOST}/x`, digest: null }],
+    });
+    const token = plants.GITHUB_TOKEN;
+    const blocked = finished(w, A, { ...RESULT, summary: `${token.slice(0, 12)} ${token.slice(12, 24)} ${token.slice(24)}` });
+    const answers = [askResult(w, masked.ref), askResult(w, blocked.ref), askResult(w, masked.ref, B), askResult(w, masked.ref, A, NOW + 6 * HOUR)];
+    expect(answers.map((a) => a.outcome)).toEqual(["ok", "ok", "refused", "refused"]);
+    expect(answers[1]).toEqual(given(blocked.ref, { outcome: "completed", summary: "비밀로 보이는 글이 있어 내주지 않음", items: [], refs: [] }));
+    const seen = JSON.stringify(answers) + output.join("\n");
+    expect(seen).toContain("[masked:credential]");
+    expect([...secrets, token.slice(0, 12), token.slice(12, 24)].filter((secret) => seen.includes(secret))).toEqual([]);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
 });
 
 // ---- 지금 세션(liveSession) ----

@@ -5,9 +5,9 @@
 // 지키는 것:
 // 1. 맞는 연산이 있는 포트만 잇는다. liveSession → liveSession(liveSessionPort), findByRetryKey → findToolRequest,
 //    readOwnedWork → readToolRequest, recordStart → recordToolRequest, requestCancel → cancelAdapter(dispatch/cancel.ts, 안에서 cancelToolRequest),
-//    inputPinned → briefReader(장부의 inputSource와 readBrief), 질문 포트(briefs) → 장부의 inputSource와 briefPlace·storeBrief(scheduler/result-store.ts).
-// 2. 맞는 연산이 없는 포트(readResult)는 지어내지 않고 늘 모름(known: false)이다. 처리기는 모름을 unknown으로 닫는다. 그래서
-//    worker_result는 자기 부탁에 unknown이다.
+//    inputPinned → briefReader(장부의 inputSource와 readBrief), 질문 포트(briefs) → 장부의 inputSource와 briefPlace·storeBrief(scheduler/result-store.ts),
+//    readResult → 장부의 inputSource·toolRequestResult와 readStored(scheduler/result-store.ts).
+// 2. 결과의 본문은 비밀 검사(scheduler/result-release.ts)를 지난 것만 나간다. 검사하지 못했으면 모름이다.
 // 3. 장부가 돌려준 줄의 소유자가 UUID 꼴이고 묻는 소유자와 다르면 없는 줄(null)로 답한다(처리기 포트의 전제). 남의 줄이 있든 없든 답이 같다.
 //    소유자를 가릴 수 없는 줄(칸 없음, 빈 문자열·다른 꼴), 꼴이 틀린 줄(중복 키 포함), 묻는 키·참조와 다른 자기 줄, 장부의 읽기 실패·던짐은 없음이 아니라 모름이다.
 //    모름을 없음으로 바꾸면 본체가 같은 작업을 다시 부르거나 있는 작업을 잃는다.
@@ -18,14 +18,15 @@
 //    취소의 관측 포트는 공장을 만들 때 받는다: 처리기가 어댑터를 부르기 전에 받는 쪽이 이미 붙어 있다(일부 관측은 처리기의 반환보다 먼저 온다).
 // 6. liveSession은 장부가 읽었고 살아 있는 세션이 없다고 답했을 때만 null(처리기의 session_retired)이다. 읽기 실패·던짐·꼴 밖은 모름이다.
 //    모름을 null로 바꾸면 살아 있는 세션의 호출을 거절하고, 값을 지어내면 호출권을 잃은 세션의 호출이 통과한다.
-import { ROLES } from "../../contract/v1/index.ts";
+import { type Result, ROLES } from "../../contract/v1/index.ts";
 import type { Ledger } from "../../ledger/index.ts";
 // 장부의 중복 키 꼴(1~200자, 첫 글자 영숫자, 허용 문자). 장부가 쓰기에서 거르는 규칙을 다시 쓰지 않고 그대로 가져온다.
 import { REF as LEDGER_KEY } from "../../ledger/input.ts";
 import { type CancelPorts, cancelAdapter } from "../dispatch/cancel.ts";
 import { newUuid } from "../dispatch/envelopes.ts";
 import type { Random } from "../dispatch/ports.ts";
-import { type BriefReadAnswer, type BriefReadInput, briefPlace, deleteStored, readBrief, type ResultBackend, storeBrief } from "../scheduler/result-store.ts";
+import { releaseResult } from "../scheduler/result-release.ts";
+import { type BriefReadAnswer, type BriefReadInput, briefPlace, deleteStored, readBrief, readStored, RESULT_TTL_MS, type ResultBackend, storeBrief, type StoredEntry } from "../scheduler/result-store.ts";
 import {
   type Answer,
   type BriefPlace,
@@ -34,6 +35,7 @@ import {
   type CancelInput,
   type CancelWrite,
   PATTERNS,
+  type Phase,
   PHASES,
   type ResultView,
   type StartContent,
@@ -48,11 +50,11 @@ import {
 } from "../scheduler/tools.ts";
 
 // 실제 장부(openLedger가 연 Ledger)가 그대로 맞는 꼴이다. unansweredInstructions는 취소 어댑터가 적은 지시 줄을 다시 찾는 읽기다.
-export type ToolLedger = Pick<Ledger, "liveSession" | "findToolRequest" | "readToolRequest" | "recordToolRequest" | "cancelToolRequest" | "unansweredInstructions" | "inputSource">;
+export type ToolLedger = Pick<Ledger, "liveSession" | "findToolRequest" | "readToolRequest" | "recordToolRequest" | "cancelToolRequest" | "unansweredInstructions" | "inputSource" | "toolRequestResult">;
 
 export interface ToolAdapterDeps {
   readonly ledger: ToolLedger;
-  // 질문을 저장하고 대조하는 보관소. 저장한 질문을 실행기로 보내는 쪽과 같은 폴더의 백엔드여야 한다.
+  // 질문을 저장하고 대조하며 작업자 결과를 읽는 보관소. 저장한 질문을 실행기로 보내는 쪽, 결과 보고를 받는 쪽과 같은 폴더의 백엔드여야 한다.
   readonly results: ResultBackend;
   readonly policy: ToolPolicyPort;
   readonly config: ToolConfig;
@@ -64,8 +66,8 @@ export interface ToolAdapterDeps {
 }
 
 // 이 공장이 닫아 둔 포트. 문서·시험이 이 목록으로 대조한다.
-export const CLOSED_PORTS = ["readResult"] as const satisfies readonly (keyof ToolLedgerPort)[];
-export const LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork", "recordStart", "requestCancel"] as const satisfies readonly (keyof ToolLedgerPort)[];
+export const CLOSED_PORTS = [] as const satisfies readonly (keyof ToolLedgerPort)[];
+export const LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork", "readResult", "recordStart", "requestCancel"] as const satisfies readonly (keyof ToolLedgerPort)[];
 
 const UNKNOWN: { readonly known: false } = Object.freeze({ known: false });
 const NONE: Answer<null> = Object.freeze({ known: true, value: null });
@@ -284,9 +286,71 @@ function inputPinned(ledger: BriefLedger, results: ResultBackend): ToolLedgerPor
   });
 }
 
-// 결과의 확인(검사 통과·만료·정리 대기)과 본문: 부탁 참조에서 이은 실행의 결과 참조·digest를 읽는 장부 연산이 없고, 결과 보관소의
-// 판정 규칙(ReadGate, D-22·O18)도 정하지 않았다. 없음(state: none)으로 답하면 확정된 결과가 있는 작업을 "아직"이라고 말한다.
-const readResult = (_ref: string): Answer<ResultView> => UNKNOWN;
+// 단계마다 결과를 어떻게 볼지. 표라서 단계가 더해지면 타입 검사가 여기서 실패한다.
+// - waiting: 아직 확정 전이다. ready_result여도 결과 보고가 장부에 반영되기 전이면 이쪽이다.
+// - read: 확정한 결과가 있으면 읽는다. 없으면 결과 없이 끝난 것이다(실패한 실행도 확정·정리를 거친다).
+// - none: 결과 없이 끝났다. 관리자가 실패로 닫은 실행에는 앞서 확정한 결과가 남아 있어도 내주지 않는다: 본체에는 실패로 보인다.
+const RESULT_BY_PHASE: Readonly<Record<Phase, "waiting" | "read" | "none">> = {
+  waiting_assignment: "waiting",
+  queued: "waiting",
+  preparing: "waiting",
+  running: "waiting",
+  stopping: "waiting",
+  checking: "waiting",
+  unknown_running: "waiting",
+  ready_result: "read",
+  cleanup_pending: "read",
+  finalized: "read",
+  failed_stopped: "none",
+  not_started: "none",
+};
+
+const NOT_READY: Answer<ResultView> = Object.freeze({ known: true, value: Object.freeze({ state: "none" }) });
+const settled = (over: { readonly checksPassed?: false; readonly valid?: false; readonly cleanupPending?: true; readonly result?: Result }): Answer<ResultView> => ({
+  known: true,
+  value: { state: "settled", checksPassed: true, valid: true, cleanupPending: false, result: null, ...over },
+});
+const EXPIRED = settled({ valid: false });
+const NO_RESULT = settled({ checksPassed: false });
+
+// 끝난 작업의 결과. 순서: 부탁(소유자) → 입력의 끝 → 단계 → 기한 → 정리 대기 → 보관소 → 비밀 검사와 자르기.
+// 그 소유자의 부탁이 아니면 남의 것이든 없는 것이든 같은 모름이다(처리기는 이 앞에서 not_found로 답한다).
+// 기한은 보관소에 닿기 전에도 본다: 정리가 이미 지운 결과가 "깨짐"으로 보이지 않게 한다. 장부가 보고를 적은 시각은 보관소에 둔 시각보다
+// 늦을 수 있어, 보관소의 시각으로 다시 본다.
+// 확정한 결과인데 보관소에 없거나 digest가 다르면 검사를 지난 결과라고 할 수 없다(result_check_failed). 다시 물어도 같아서 모름과 가른다.
+function readResult(ledger: ToolLedger, results: ResultBackend): ToolLedgerPort["readResult"] {
+  return guarded((ref: string, asked: { readonly owner: string; readonly now: number }): Answer<ResultView> => {
+    const { owner, now } = asked;
+    const read: unknown = ledger.toolRequestResult({ owner, ref });
+    if (!isPlainObject(read) || read.known !== true || !isPlainObject(read.value)) return UNKNOWN;
+    const { owner: rowOwner, ref: rowRef, phase, result } = read.value;
+    if (rowOwner !== owner || rowRef !== ref || !(PHASES as readonly unknown[]).includes(phase)) return UNKNOWN;
+    if (result !== null && !isPlainObject(result)) return UNKNOWN;
+
+    const source = sourceOf(ledger, owner, now);
+    if (typeof source === "string") return UNKNOWN;
+    if (source.ended) return EXPIRED;
+
+    const way = RESULT_BY_PHASE[phase as Phase];
+    if (way === "waiting" || (phase === "ready_result" && result === null)) return NOT_READY;
+    if (way === "none" || result === null) return NO_RESULT;
+
+    const { storedRef, resultDigest, storedAt } = result;
+    if (typeof storedRef !== "string" || typeof resultDigest !== "string" || !Number.isSafeInteger(storedAt)) return UNKNOWN;
+    const readable = (at: number) => now < at + RESULT_TTL_MS;
+    if (!readable(storedAt as number)) return EXPIRED;
+    if (phase === "cleanup_pending") return settled({ cleanupPending: true });
+
+    const gate = { readable: (entry: StoredEntry): Answer<boolean> => ({ known: true, value: readable(entry.storedAt) }) };
+    const stored = readStored({ backend: results, gate }, { ref: storedRef, owner, digest: resultDigest });
+    if (stored.status === "closed") return EXPIRED;
+    if (stored.status === "absent" || stored.status === "corrupt") return NO_RESULT;
+    if (stored.status !== "ok") return UNKNOWN;
+    const released = releaseResult(stored.bytes);
+    if (released.status === "corrupt") return NO_RESULT;
+    return released.status === "ok" ? settled({ result: released.result }) : UNKNOWN;
+  });
+}
 
 function requestCancel(ledger: ToolLedger, random: Random, cancel: ToolAdapterDeps["cancel"]) {
   const adapter = cancelAdapter({
@@ -306,7 +370,7 @@ function requestCancel(ledger: ToolLedger, random: Random, cancel: ToolAdapterDe
 // 관측 포트만 본다. 없으면 일부 관측(처리기의 반환보다 먼저 오는 것)이 받는 쪽 없이 사라진다.
 function requireDeps(deps: ToolAdapterDeps): void {
   const ledger = deps?.ledger as unknown as Record<string, unknown> | undefined;
-  for (const name of ["liveSession", "findToolRequest", "readToolRequest", "recordToolRequest", "cancelToolRequest", "unansweredInstructions", "inputSource"] as const) {
+  for (const name of ["liveSession", "findToolRequest", "readToolRequest", "recordToolRequest", "cancelToolRequest", "unansweredInstructions", "inputSource", "toolRequestResult"] as const) {
     if (!isFunction(ledger?.[name])) throw new TypeError(`도구 어댑터: 장부에 ${name}이 없다`);
   }
   if (typeof deps.results !== "object" || deps.results === null) throw new TypeError("도구 어댑터: 결과 보관소가 없다");
@@ -325,7 +389,7 @@ export function createToolPorts(deps: ToolAdapterDeps): ToolPorts {
     inputPinned: inputPinned(ledger, results),
     findByRetryKey: findByRetryKey(ledger),
     readOwnedWork: readOwnedWork(ledger),
-    readResult,
+    readResult: readResult(ledger, results),
     recordStart: recordStart(ledger, random),
     requestCancel: requestCancel(ledger, random, deps.cancel),
   });
