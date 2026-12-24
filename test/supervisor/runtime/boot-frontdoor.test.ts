@@ -12,7 +12,7 @@ import { createFileResultBackend } from "../../../src/supervisor/scheduler/resul
 import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { type LiveFrontDoor, type RunningSupervisor, SUPERVISOR_EXIT } from "../../../src/supervisor/runtime/boot.ts";
 import type { FrontDoorReceiver, FrontDoorSend } from "../../../src/supervisor/transport/frontdoor-socket.ts";
-import { type World, world } from "./boot-world.ts";
+import { executorKey, FILES, registryDoc, SESSION_TARGET, type World, world } from "./boot-world.ts";
 
 const NAMESPACE = "olive";
 const POLICY = "policy-1";
@@ -495,4 +495,37 @@ test("후보 조회의 접수 문(실제 조립): 복원기의 허가 읽기가 
   await f.w.time.advance(f.w.settings.timing.beatEveryMs);
   expect(fatal(f.w)).toMatchObject({ reason: "intake_unreadable" });
   expect(await run.stop()).toBe(96);
+});
+
+describe("실제 현관과 세션 정책", () => {
+  // 활성 세션 실행기 한 줄과 고정 계정 하나: 세션 정책이 서는 가장 작은 구성이다.
+  function withSession(f: Front): void {
+    f.w.settings = {
+      ...f.w.settings,
+      registry: { environment: "home", targets: [SESSION_TARGET] },
+      assign: { ...f.w.settings.assign, accounts: [{ account: "acct-a", method: "subscription" }] },
+    };
+    f.w.files.set(FILES.registry, async () => registryDoc([{ publicKeyRaw: executorKey().raw, slot: "session" }]));
+  }
+  const missing = (w: World) => w.events.filter((e) => e.event === "session_policy_missing").map((e) => e.fields);
+
+  test("세션 정책이 없으면 경고 한 줄(활성 세션 실행기 수, 계정 수)이고, 정책이 있거나 실제 현관이 아니면 없다", async () => {
+    const bare = frontWorld();
+    const running = await started(bare);
+    await untilOpen(bare.w);
+    expect(missing(bare.w)).toEqual([{ sessionExecutors: 0, accounts: 0 }]);
+    expect(await running.stop()).toBe(0);
+
+    const configured = frontWorld();
+    withSession(configured);
+    const other = await started(configured);
+    expect(missing(configured.w)).toEqual([]);
+    expect(await other.stop()).toBe(0);
+
+    const absent = world();
+    const third = await absent.boot();
+    if (!third.ok) throw new Error(third.reason);
+    expect(missing(absent)).toEqual([]);
+    expect(await third.running.stop()).toBe(0);
+  });
 });

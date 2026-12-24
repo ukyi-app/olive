@@ -605,6 +605,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 세션 박자의 정책도 같은 적용한 바이트에서만 만든다. 대상 표에 session 자리가 없거나 활성 세션 실행기 행이 하나가 아니면 null이고
   // 세션 박자를 부르지 않는다(장부 쓰기·송신 0).
   const sessionPolicy = sessionPolicyFrom(registryRead.value, registry, settings.registry.targets, settings.assign.accounts, settings.expectedPolicyRevision);
+  // 접수는 열리는데 받은 대화를 넘길 세션이 없는 구성이다. 다른 기록에는 드러나지 않는다.
+  if (liveFront !== null && sessionPolicy === null) log("session_policy_missing", { sessionExecutors: executors.sessions.length, accounts: settings.assign.accounts.length });
   // 세션 틀 디코더(값 틀을 받는 디코더)를 쓸 배포 대상. 정책이 없으면 비어 모든 연결이 봉투만 받는다(transport/server.ts의 sessionTargets).
   const sessionTargets = sessionPolicy === null ? [] : settings.registry.targets.filter((entry) => entry.roles.includes(SESSION_SLOT)).map((entry) => entry.target);
 
