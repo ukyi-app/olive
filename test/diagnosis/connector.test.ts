@@ -26,8 +26,8 @@ function setup(over: Partial<SharedState> = {}, answer: () => string = () => bod
     now: () => clock,
     countWaitMs: 5_000,
   });
-  const call = (id: number, callId: unknown = `t${id}`) =>
-    connector.handle(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "kube_get", arguments: { path: "/api/v1/pods" }, _meta: { "claudecode/toolUseId": callId } } }));
+  const call = (id: number, callId: unknown = `t${id}`, name = "kube_get", args: object = { path: "/api/v1/pods" }) =>
+    connector.handle(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args, _meta: { "claudecode/toolUseId": callId } } }));
   return { connector, call, records, asked, lines, text: (id: number) => lines.find((line) => line.id === id).result.content[0].text as string };
 }
 
@@ -42,6 +42,13 @@ test("한꺼번에 온 부름도 60번까지만 묻는다", async () => {
   const s = setup();
   await Promise.all(Array.from({ length: 70 }, (_, at) => s.call(at)));
   expect([s.asked.length, s.records.filter(({ outcome, code }) => outcome === "refused" && code === "queries").length]).toEqual([60, 10]);
+});
+
+test("잘못된 부름만 되풀이해도 60번에서 닫힌다", async () => {
+  const s = setup();
+  for (let at = 0; at < 62; at += 1) await s.call(at, `t${at}`, "kube_get", { path: "/secrets" });
+  expect([s.asked.length, s.records.map(({ outcome, code }) => `${outcome} ${code}`)]).toEqual([0, [...Array(60).fill("failed bad_arguments"), ...Array(2).fill("refused queries")]]);
+  expect(s.text(60)).toStartWith("조회를 닫았다(조회 횟수의 상한)");
 });
 
 test("토큰: 답을 두 번 더 읽고 메모를 쓸 몫이 남는 크기까지만 준다", async () => {

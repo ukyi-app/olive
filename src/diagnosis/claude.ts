@@ -1,6 +1,6 @@
 // Claude Code를 띄우는 단 한 자리. 실행 파일의 경로 밖의 인자와 환경은 여기서 고정 값으로만 만든다. 질문은 인자와 환경에 싣지 않고 stdin으로만 준다.
 import { CLAUDE_PATH, CREDENTIAL_ENV, PROXY_ENV } from "../body/config.ts";
-import type { Limits } from "./limits.ts";
+import { type Limits, MODEL } from "./limits.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
 import { MODEL_TOOLS, SERVER_NAME } from "./relay-routes.ts";
 
@@ -21,6 +21,8 @@ export function claudeArgv(plan: Pick<ClaudePlan, "connectorBin" | "runDir" | "r
   const servers = { mcpServers: { [SERVER_NAME]: { type: "stdio", command: plan.connectorBin, args: [plan.runDir, plan.relayUrl], env: {} } } };
   return [
     "-p",
+    "--model", MODEL.name,
+    "--effort", MODEL.effort,
     "--output-format", "stream-json",
     "--verbose",
     // 진행 중의 토큰은 이 흐름에만 온다(model-stream.ts).

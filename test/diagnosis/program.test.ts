@@ -250,6 +250,13 @@ test("모델 쪽 오류 글은 메모로 쓰지 않는다", async () => {
   expect([all(result).includes("401"), result.summary.includes("모델이 답하지 않았다.")]).toEqual([false, true]);
 });
 
+test("중계가 뒤쪽을 기다리다 낸 실패의 이름을 받을 만큼 기다린다", async () => {
+  const s = await stage([{ ask: [PODS] }, { say: MEMO }]);
+  // 답하지 않는 API 서버. 중계가 연결을 끊으면 놓는다.
+  s.api.answer = ({ signal }) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(json({}, { status: 500 })), { once: true }));
+  expect(all(accepted(await s.run()))).toContain("뒤쪽 서버가 제때 답하지 않음 1번");
+}, 30_000);
+
 test("진행 중에 토큰을 셀 수 없으면 조회하지 않고 멈춘다", async () => {
   const s = await stage([{ unseen: true }, { hang: "polite" }]);
   const result = accepted(await s.run());

@@ -35,6 +35,9 @@ export const LIMITS: Limits = {
   answerBytes: 48 * 1024,
 };
 
+// 모델과 effort. 위의 상한은 이 둘로 쟀다. 적지 않으면 Claude Code의 판이나 계정에 따라 바뀌고, 그때 같은 토큰과 시간으로 메모까지 닿는지 알 수 없다.
+export const MODEL = { name: "claude-sonnet-5-6", effort: "medium" } as const;
+
 // 답의 바이트로 어림하는 토큰. JSON은 토큰 하나에 두세 바이트라 넘치게 잡는다. 다음 응답의 입력에서 실제 값으로 바뀐다.
 export const tokensOfBytes = (bytes: number): number => Math.ceil(bytes / 2);
 
