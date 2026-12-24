@@ -387,25 +387,34 @@ export class SessionStarter {
     return outcome === "saved" ? found : null;
   }
 
-  // 제어가 다시 뜬 뒤 접수만 됐거나 시작된 실행을 깨짐으로 적는다. 기동 때 감독에 붙기 전에 한 번 부른다(runtime.ts).
-  // 접수만 된 실행: 지금 세대에 접수 영수증을 냈고 시작·깨짐 어느 것도 내지 않았으며 정지를 받지 않았다. 표식이 같으니 제어 컨테이너만
-  // 다시 떴고, 그 띄우기는 앞 프로세스와 함께 끊겼다(core·중계 터미널은 그 프로세스의 자식이다). 한 세대에 띄우기는 한 번이라(busy)
-  // 다시 띄우지 않고 report_session_broken(main_exited)을 적는다. 감독의 session_stop(session_broken)이 전체 재시작으로 정리한다(D-52).
-  // 시작된 실행(시작 영수증을 냈고 깨짐 보고가 없음)도 같은 까닭으로 core와 중계 터미널이 앞 프로세스와 함께 끝났다(본체의 중계가 끊겼다).
-  // 그 실행은 report_session_broken(relay_lost)을 적는다(설계 2.6의 중계 끊김).
-  // 앞 세대에 접수만 된 실행은 이 세대가 보고하지 않는다: 감독이 발행 + 211초에 정지를 내고 다음 세대가 인수한다.
+  // 앞 프로세스나 앞 세대가 정지 없이 남긴 실행을 깨짐으로 적는다. 기동 때 감독에 붙기 전에 한 번 부른다(runtime.ts).
+  // 대상은 정지·인수·깨짐 보고가 없는 실행이고, 접수한 세대와 시작 영수증으로 가른다.
+  // - 지금 세대에 접수만 됨 → main_exited. 표식이 같으니 제어 컨테이너만 다시 떴고, 그 띄우기는 앞 프로세스와 함께 끊겼다(core·중계
+  //   터미널은 그 프로세스의 자식이다). 한 세대에 띄우기는 한 번이라(busy) 다시 띄우지 않는다.
+  // - 지금 세대에 시작됨 → relay_lost. 같은 까닭으로 core와 중계 터미널이 끝나 본체의 중계가 끊겼다(설계 2.6의 중계 끊김).
+  // - 앞 세대에 시작됨 → main_exited. 표식이 바뀌었으니 파드 전체가 다시 떴고 본체도 끝났다. 인사는 지금 세대의 실행만 싣고 감독은 인사에
+  //   없는 실행을 running으로 둔 채 기다리므로, 이 보고가 없으면 하루 교체나 감독 재시작까지 새 세션이 열리지 않는다.
+  // - 앞 세대에 접수만 됨 → 보고하지 않는다. 감독이 발행 + 211초에 정지를 내고 다음 세대가 인수한다.
+  // 감독의 session_stop(session_broken)이 전체 재시작으로 정리한다(D-52).
   // 적은 보고의 수를 돌려준다. 적지 못하면 null이다(부른 쪽은 저장소 장애로 끝난다). 보내기는 연결 뒤 재전송이 맡는다.
   async recover(): Promise<number | null> {
-    const stale = this.held().filter((run) => run.start!.broken_report_id === null);
-    for (const run of stale) {
-      const cause: BrokenCause = run.start!.started_receipt_id === null ? "main_exited" : "relay_lost";
+    const { store, markerDigest, log } = this.options;
+    let reported = 0;
+    for (const run of store.runs()) {
+      if (run.start === null || run.start.broken_report_id !== null || run.stops.length > 0 || run.takeover_receipt_id !== null) continue;
+      const here = run.start.marker_digest === markerDigest;
+      const started = run.start.started_receipt_id !== null;
+      if (!here && !started) continue;
+      const cause: BrokenCause = here && started ? "relay_lost" : "main_exited";
       if ((await this.record(run.run_id, { kind: "broken", cause })) !== "saved") return null;
-      this.options.log(`${cause === "main_exited" ? "접수만 된" : "시작된"} 세션 실행 ${run.run_id}을 깨짐(${cause})으로 보고한다(제어가 다시 떴다)`);
+      reported += 1;
+      log(`${here ? "" : "앞 세대에 "}${started ? "시작된" : "접수만 된"} 세션 실행 ${run.run_id}을 깨짐(${cause})으로 보고한다(${here ? "제어가" : "파드 전체가"} 다시 떴다)`);
     }
-    return stale.length;
+    return reported;
   }
 
   // 시작 영수증 또는 깨짐 보고를 실행 기록과 한 commit으로 적고, 적었으면 보낸다. 적지 못하면 unsaved다.
+  // 깨짐 보고의 표식은 그 실행을 접수한 세대의 것이다: 앞 세대의 실행을 지금 표식으로 내면 계약이 묶는 세대와 어긋난다.
   // afterStart면 그 commit 안에서 깨짐 보고와 지금 세대의 정지가 없을 때만 적고, 아니면 아무것도 적지 않고 skipped다.
   // 시작 전에는 부르지 않는다: 감시는 시작 영수증을 적은 뒤에만 건다(finish).
   private async record(runId: string, kind: { readonly kind: "started" } | { readonly kind: "broken"; readonly cause: BrokenCause; readonly afterStart?: boolean }): Promise<"saved" | "skipped" | "unsaved"> {
@@ -427,7 +436,7 @@ export class SessionStarter {
             action: "report_session_broken",
             run_id: runId,
             run_generation: run.run_generation,
-            body: { report_id: id, run_id: runId, cause: kind.cause, generation_marker_digest: markerDigest, observed_at: now() },
+            body: { report_id: id, run_id: runId, cause: kind.cause, generation_marker_digest: run.start.marker_digest, observed_at: now() },
           };
     const field = kind.kind === "started" ? "started_receipt_id" : "broken_report_id";
     const guarded = kind.kind === "broken" && kind.afterStart === true;
