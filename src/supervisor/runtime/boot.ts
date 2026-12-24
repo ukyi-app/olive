@@ -67,6 +67,7 @@ import type { ConnectionServer, ConnectionServerOptions, Delivered, StartResult 
 import { type AnswerLines, type AnswerNote, createAnswerEvidenceBook, createAnswerLines } from "./answers.ts";
 import { type BriefDesk, createBriefDesk } from "../dispatch/brief-send.ts";
 import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
+import { type DiagnosisSettings } from "./diagnosis-assign.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
 import { createIssuance, type Issuance } from "./issuance.ts";
@@ -180,6 +181,8 @@ export interface SupervisorSettings {
   // 시험 배정 값(O-D). 참일 때만 배정 전 사실을 시험 공급자(test-assign.ts)로 채운다. 없으면 사실은 모두 모름이다. 운영 값에서는 켜지 않는다
   // (README "시험 배정 값"). 실행 계획·요청 한도는 assign 칸에 진입점이 넣는다.
   readonly testAssign?: boolean;
+  // 진단 배정의 값(diagnosis-assign.ts). 있고 활성 진단 실행기가 등록돼 있을 때만 작업자 도구 넷을 잇는다. 없으면 대화만 된다.
+  readonly diagnosis?: DiagnosisSettings;
   // 시험 고정 답(D-233, frontdoor/test-reply.ts). 참이고 실제 현관일 때만 표식 배정과 처리 루프를 조립한다. 없으면 꺼짐이다. 진입점은
   // OLIVE_ENVIRONMENT=vm, 실제 현관, 대역 꺼짐일 때만 참을 넘긴다(README "시험 고정 답"). 실제 현관이 아닌데 참이면 설정 오류다.
   readonly testReply?: boolean;
