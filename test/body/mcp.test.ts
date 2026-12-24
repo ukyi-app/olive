@@ -84,6 +84,8 @@ test("대조: 감독 tool-calls.ts가 실제로 낸 거절·모름의 outcome은
     clock: { now: () => NOW },
     random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
     handlers: { throws },
+    watchReceipt: () => null,
+    setTimer: () => () => {},
     observe: (note) => notes.push(note),
   });
   // 처리기 표에 없는 도구(refused:unknown_tool)와 던지는 처리기(unknown).

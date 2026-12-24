@@ -110,8 +110,8 @@ export const CONNECTOR_PATH = "/opt/olive/olive-body-mcp";
 //   (src/session/config.ts의 bodyStartWaitMs)보다 짧다.
 // - watchEveryMs: 처음 본 뒤의 간격.
 // - settleMs: 사라진 것을 본 뒤 Claude가 스스로 끝나는지 기다리는 시간. Claude Code는 끝날 때 연결기를 먼저 끝내고 0.06초(CPU 0.05에서
-//   0.24초) 뒤 끝난다. 기다리지 않으면 스스로 끝난 것(main_exited)을 연결기를 잃은 것으로 적는다.
-export const CONNECTOR_WATCH = { findEveryMs: 200, findLimitMs: 60_000, watchEveryMs: 1_000, settleMs: 2_000 } as const;
+//   0.24초) 뒤 끝나지만, 바깥 연결이 답하지 않으면 2.05초쯤 걸린다. 기다리지 않으면 스스로 끝난 것(main_exited)을 연결기를 잃은 것으로 적는다.
+export const CONNECTOR_WATCH = { findEveryMs: 200, findLimitMs: 60_000, watchEveryMs: 1_000, settleMs: 3_000 } as const;
 
 const UID = /^(0|[1-9][0-9]{0,9})$/;
 

@@ -3,7 +3,9 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, getRandomValues } from "node:crypto";
 import { sealSessionEnvelope, valueDigestOf, type Verified, verifySessionEnvelope } from "../../../src/contract/session-io/index.ts";
-import { createToolCalls, PENDING_CALLS_MAX, type ToolCallNote, type ToolHandler } from "../../../src/supervisor/dispatch/tool-calls.ts";
+import { INSERT_WAIT_MS } from "../../../src/session/input.ts";
+import { TOOL_WAIT_MS } from "../../../src/session/tools.ts";
+import { createToolCalls, PENDING_CALLS_MAX, RECEIPT_WAIT_MS, type ToolCallNote, type ToolHandler } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { id, NOW, SESSION_EXECUTOR } from "../../ledger/helpers.ts";
 
 const keys = generateKeyPairSync("ed25519");
@@ -45,8 +47,11 @@ function world(handler: ToolHandler = async (_facts, args) => ({ outcome: "ok", 
   const writes: { connection: number; frame: Uint8Array }[] = [];
   const notes: ToolCallNote[] = [];
   const wire = { recognized: { value: 7 as number | null } };
+  const session = { value: live };
+  // 영수증 흉내: waiting이면 기다릴 전달이 있다. watching은 영수증이 왔을 때 부를 함수, timers는 건 상한이다.
+  const receipts = { waiting: false, watching: new Set<() => void>(), timers: [] as { ms: number; fire: () => void }[], timerThrows: false };
   const calls = createToolCalls({
-    ledger: { liveSession: () => ({ known: true, value: live }) },
+    ledger: { liveSession: () => ({ known: true, value: session.value }) },
     gate: { stopGeneration: () => 0 },
     signer: { seal: (input) => sealSessionEnvelope(input, supervisorKeys.privateKey) },
     wire: {
@@ -62,9 +67,19 @@ function world(handler: ToolHandler = async (_facts, args) => ({ outcome: "ok", 
     clock: { now: () => clock.now },
     random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
     handlers: { echo: handler },
+    watchReceipt: (_runId, _inputJobId, done) => {
+      if (!receipts.waiting) return null;
+      receipts.watching.add(done);
+      return () => void receipts.watching.delete(done);
+    },
+    setTimer: (ms, fire) => {
+      if (receipts.timerThrows) throw new Error("타이머");
+      receipts.timers.push({ ms, fire });
+      return () => {};
+    },
     observe: (note) => notes.push(note),
   });
-  return { clock, writes, notes, wire, calls };
+  return { clock, writes, notes, wire, session, receipts, calls };
 }
 
 const bytesOf = (text: string) => new TextEncoder().encode(text);
@@ -192,4 +207,64 @@ test("장부의 지금 세션이 다른 실행이면(바뀐 세션) 처리기를
   same.calls.onValue(7, { id: (next.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
   await same.calls.stop();
   expect(seen).toEqual([{ runId: RUN, session: { id: SESSION.sessionId, generation: SESSION.generation }, inputJobId: (next.body as { input_job_id: string }).input_job_id, callId: (next.body as { call_id: string }).call_id }]);
+});
+
+// 영수증을 기다리는 호출 하나를 연다.
+async function held(w: ReturnType<typeof world>) {
+  w.receipts.waiting = true;
+  const args = bytesOf("{}");
+  const call = await verifiedCall(args);
+  w.calls.onCall(7, call);
+  w.calls.onValue(7, { id: (call.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
+  await settle();
+}
+const receiptWaits = (notes: ToolCallNote[]) => notes.flatMap((n) => (n.kind === "receipt_wait" ? [n.outcome] : []));
+
+test("영수증을 기다리는 사이 연결이 바뀌면 영수증이 와도 처리기를 부르지 않는다(실행기는 그 호출을 이미 실패로 답했다)", async () => {
+  let handled = 0;
+  const w = world(async () => ((handled += 1), {}));
+  await held(w);
+  w.wire.recognized.value = 9;
+  for (const done of [...w.receipts.watching]) done();
+  // stop도 처리기를 막으므로, 그 전에 기다림이 끝난 뒤의 갈래를 지나게 한다.
+  await settle();
+  expect(handled).toBe(0);
+  expect(receiptWaits(w.notes)).toEqual(["received"]);
+  expect(w.writes).toEqual([]);
+});
+
+test("영수증을 기다리는 사이 세션이 바뀌면 처리기를 부르지 않고 session_retired다", async () => {
+  let handled = 0;
+  const w = world(async () => ((handled += 1), {}));
+  await held(w);
+  w.session.value = { ...SESSION, runId: id() };
+  for (const done of [...w.receipts.watching]) done();
+  await settle();
+  expect(handled).toBe(0);
+  expect(answers(w.notes).map((n) => n.answer)).toEqual(["refused:session_retired"]);
+});
+
+test("stop은 영수증을 기다리는 호출을 상한까지 기다리지 않고 처리기 없이 unknown으로 끝낸다", async () => {
+  let handled = 0;
+  const w = world(async () => ((handled += 1), {}));
+  await held(w);
+  expect(answers(w.notes)).toEqual([]);
+  await w.calls.stop();
+  expect(handled).toBe(0);
+  expect(receiptWaits(w.notes)).toEqual(["stopped"]);
+  expect(answers(w.notes).map((n) => n.answer)).toEqual(["unknown"]);
+  expect(w.receipts.watching.size).toBe(0);
+});
+
+test("영수증 기다림의 상한을 걸지 못하면 기다리지 않고 처리기의 판단에 맡긴다", async () => {
+  const w = world();
+  w.receipts.timerThrows = true;
+  await held(w);
+  expect(receiptWaits(w.notes)).toEqual(["lapsed"]);
+  expect(answers(w.notes).map((n) => n.answer)).toEqual(["ok"]);
+});
+
+test("영수증 기다림의 상한은 실행기의 넣기 상한보다 짧지 않고, 현관 답 기다림(25초)을 더해도 실행기가 도구의 답을 기다리는 상한보다 짧다", () => {
+  expect(RECEIPT_WAIT_MS).toBeGreaterThanOrEqual(INSERT_WAIT_MS);
+  expect(RECEIPT_WAIT_MS + 25_000).toBeLessThan(TOOL_WAIT_MS);
 });

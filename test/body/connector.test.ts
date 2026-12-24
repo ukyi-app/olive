@@ -114,6 +114,8 @@ test("연결기 감시: 살아 있는 동안에는 하루가 지나도 끝내지
   await dies.run(day);
   expect(dies.state.lost).toEqual({ kind: "gone", pid: 31 });
   expect(dies.state.lostAt).toBe(CONNECTOR_WATCH.findEveryMs + 3 * CONNECTOR_WATCH.watchEveryMs + CONNECTOR_WATCH.settleMs);
+  // 바깥 연결이 답하지 않을 때 Claude Code 2.1.348이 연결기를 끝낸 뒤 스스로 끝나기까지 잰 가장 긴 시간(2,056ms)보다 넉넉해야 한다.
+  expect(CONNECTOR_WATCH.settleMs).toBeGreaterThanOrEqual(2_056 + 500);
 });
 
 test("연결기 감시: 한 번도 보이지 않으면 상한에서 알린다. 상한 직전에 보이면 알리지 않는다", async () => {

@@ -1228,6 +1228,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         clock: shared,
         random: deps.random,
         handlers: replyWiring.handlers,
+        watchReceipt: sessionInput.watchReceipt,
+        setTimer: deps.setTimer,
         observe: (note) => log("tool_call", note),
       });
     }
