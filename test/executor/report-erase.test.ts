@@ -190,14 +190,38 @@ test("떠 있는 동안 벽시계가 뒤로 가도 단조 시계로 168시간에
   expect(planted(r.dir)).toBe(0);
 });
 
-test("다시 떴을 때 만든 때가 지금보다 뒤이거나 만든 때를 읽지 못하면 곧바로 지운다. 없어진 영수증은 여전히 손상이다", async () => {
-  const back = await reported();
-  back.r.clock.advance(-60_000);
-  const early = await make({ dir: back.r.dir, clock: back.r.clock, syncTo: null });
-  await early.worker.eraseBodies();
-  expect(planted(back.r.dir)).toBe(0);
-  expect(early.store.inconsistency()).toBeNull();
+for (const back of [1, 1_000 * HOURS]) {
+  test(`다시 떴을 때 벽시계가 만든 때보다 ${back}밀리초 이르러도 받음 확인 없는 본문을 남겨 다시 보내고, 다시 뜬 때부터 168시간 정각에 지운다`, async () => {
+    const { r, report } = await reported();
+    r.clock.advance(-back);
+    let elapsed = 5_000;
+    const again = await make({ dir: r.dir, clock: r.clock, elapsed: () => elapsed });
+    await again.worker.eraseBodies();
+    expect(planted(r.dir)).toBe(1);
+    expect(again.transport.of("report_result").map((e) => e.body)).toEqual([report.body]);
+    expect(again.store.inconsistency()).toBeNull();
+    elapsed += 168 * HOURS - 1;
+    await again.worker.eraseBodies();
+    expect(planted(r.dir)).toBe(1);
+    elapsed += 1;
+    await again.worker.eraseBodies();
+    expect(planted(r.dir)).toBe(0);
+  });
+}
 
+test("뒤로 간 벽시계로 다시 뜬 뒤 시계가 바로잡히면 만든 때부터 168시간 정각에 지운다", async () => {
+  const { r } = await reported();
+  r.clock.advance(-1_000 * HOURS);
+  const again = await make({ dir: r.dir, clock: r.clock, syncTo: null, elapsed: () => 0 });
+  r.clock.advance(1_000 * HOURS + 168 * HOURS - 1);
+  await again.worker.eraseBodies();
+  expect(planted(r.dir)).toBe(1);
+  r.clock.advance(1);
+  await again.worker.eraseBodies();
+  expect(planted(r.dir)).toBe(0);
+});
+
+test("다시 떴을 때 만든 때를 읽지 못하면 곧바로 지운다. 없어진 영수증은 여전히 손상이다", async () => {
   const lost = await reported();
   rmSync(join(lost.r.dir, "outbox", `${lost.r.transport.of("receipt_stopped")[0]!.body.receipt_id}.json`));
   const again = await make({ dir: lost.r.dir, clock: lost.r.clock, syncTo: null });
@@ -257,6 +281,29 @@ test("받음 확인 뒤 지우지 못하면 접수를 닫지 않고 다음 tick�
   r.worker.tick();
   await until(() => planted(r.dir) === 0);
   expect(readdirSync(join(r.dir, "outbox")).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+});
+
+test("상한이 지난 본문을 지우는 쓰기 사이에 온 받음 확인도 파일에 남는다", async () => {
+  const disk = scriptedIo();
+  const { r, runId, id, digest } = await reported({ io: disk.io });
+  r.clock.advance(168 * HOURS);
+  const written: boolean[] = [];
+  const erase = disk.hold((path, data) => {
+    if (!path.includes("/outbox/") || !data.includes('"erased"')) return false;
+    written.push((JSON.parse(data) as { acked: boolean }).acked);
+    return true;
+  });
+  const erasing = r.worker.eraseBodies();
+  await erase.entered;
+  // 봉투로 보내면 nonce 기록이 붙든 쓰기 뒤에 줄을 서서 이 사이에 닿지 않는다. 저장소의 입구를 바로 부른다.
+  const acking = r.store.ack([id]);
+  // 붙든 쓰기는 받음 확인이 오기 전의 기록이다.
+  expect(written).toEqual([false]);
+  erase.open();
+  await erasing;
+  expect(await acking).toBe(true);
+  expect(readReport(r.dir, runId)).toMatchObject({ acked: true, erased: { result_digest: digest } });
+  expect(planted(r.dir)).toBe(0);
 });
 
 test("지우다 꺼진 저장소는 다시 뜰 때 이어 지운다: 받음 확인만 적히고 본문이 남은 기록과 본문이 든 임시 파일", async () => {

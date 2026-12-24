@@ -1118,14 +1118,14 @@ export class ExecutorStore implements NonceStore {
 
   // 다시 뜬 뒤의 나이. 만든 때는 보고와 한 전이로 적은 종료 영수증의 stopped_at이다(worker.ts의 confirmStopped). 보고에 칸을 따로 두면
   // 아직 지우지 않은 보고까지 앞 판이 읽지 못한다.
-  // 만든 때를 읽지 못하거나 지금보다 뒤면(시계가 뒤로 갔다) 얼마나 뒀는지 증명할 수 없으므로 이미 지난 것으로 친다. 잃은 결과는 다시 맡기면
-  // 되지만 상한을 넘겨 둔 것은 되돌릴 수 없다.
-  // 함정: 꺼져 있는 사이 시계가 뒤로 갔어도 만든 때보다 뒤에 있으면 알아채지 못한다. 그만큼 더 남을 수 있다.
+  // 만든 때가 지금보다 뒤면(꺼져 있는 사이 벽시계가 뒤로 갔다) 나이를 0으로 본다. 감독이 아직 받지 못한 결과일 수 있어 시계만 보고 지우지 않는다.
+  // 만든 때를 읽지 못하면 얼마나 뒀는지 증명할 수 없으므로 이미 지난 것으로 친다.
+  // 함정: 꺼져 있는 사이 벽시계가 뒤로 가면 뒤로 간 만큼 상한을 넘겨 남을 수 있다. 만든 때보다 뒤에 있으면 뒤로 간 것을 알아채지도 못한다.
   private bornOnDisk(report: OutboxEntry): Born {
     const stops = [...this.events.values()].filter(({ entry }) => entry.action === "receipt_stopped" && entry.run_id === report.run_id && entry.run_generation === report.run_generation);
     const at = stops.length === 1 ? stops[0]!.entry.body.stopped_at : undefined;
-    const age = isSafeInt(at, 1) ? this.now() - at : -1;
-    return age >= 0 ? { at: at as number, since: this.elapsed() - age } : { at: null, since: Number.NEGATIVE_INFINITY };
+    if (!isSafeInt(at, 1)) return { at: null, since: Number.NEGATIVE_INFINITY };
+    return { at, since: this.elapsed() - Math.max(0, this.now() - at) };
   }
 
   private withoutBody(entry: OutboxEntry): OutboxEntry {
