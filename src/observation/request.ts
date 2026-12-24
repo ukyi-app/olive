@@ -3,7 +3,7 @@
 import { apiVersionOf, RESOURCES, type Resource } from "./resources.ts";
 
 export const PAGE_ITEMS = 100;
-const QUERY_MAX_BYTES = 8 * 1024;
+export const QUERY_MAX_BYTES = 8 * 1024;
 
 export type Refusal =
   | "method_not_allowed"
@@ -18,7 +18,12 @@ export type Refusal =
   | "query_not_allowed"
   | "query_duplicate"
   | "query_value"
-  | "query_too_long";
+  | "query_too_long"
+  // 로그·지표 길의 것(signals-request.ts). not_configured: 중계에 upstream 주소가 없어 그 자료를 볼 수 없다. query_unproven: 48시간과 창 안에서만 읽는지 입증하지 못했다.
+  | "not_configured"
+  | "query_unproven"
+  | "range_exceeded"
+  | "step_too_small";
 
 export interface Target {
   readonly resource: Resource;
@@ -59,7 +64,7 @@ export interface RawRequest {
   readonly rawHeaders: readonly string[];
 }
 
-const NOWHERE: Place = { resource: null, namespace: null };
+export const NOWHERE: Place = { resource: null, namespace: null };
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const SUBDOMAIN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
 const CURSOR = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -90,7 +95,7 @@ function acceptsJson(values: readonly string[]): boolean {
     .every((entry) => /^\s*(?:application\/json|application\/\*|\*\/\*)\s*(?:;\s*(?:q=[01](?:\.[0-9]{1,3})?|charset=utf-8)\s*)*$/i.test(entry));
 }
 
-function envelopeRefusal(raw: RawRequest, authority: string): Refusal | null {
+export function envelopeRefusal(raw: RawRequest, authority: string): Refusal | null {
   if (raw.method !== "GET") return "method_not_allowed";
   const hosts = headerValues(raw.rawHeaders, "host");
   if (hosts.length !== 1 || hosts[0] !== authority) return "host_not_allowed";
@@ -136,9 +141,9 @@ function locate(path: string): Located {
 
 type QueryResult = { readonly ok: true; readonly values: Readonly<Record<string, string>> } | { readonly ok: false; readonly reason: Refusal };
 
-function readQuery(text: string | null, allowed: ReadonlySet<string>): QueryResult {
+export function readQuery(text: string | null, allowed: ReadonlySet<string>, patterns = VALUES, maxBytes = QUERY_MAX_BYTES): QueryResult {
   if (text === null) return { ok: true, values: {} };
-  if (Buffer.byteLength(text) > QUERY_MAX_BYTES) return { ok: false, reason: "query_too_long" };
+  if (Buffer.byteLength(text) > maxBytes) return { ok: false, reason: "query_too_long" };
   const values: Record<string, string> = {};
   for (const pair of text.split("&")) {
     const at = pair.indexOf("=");
@@ -151,7 +156,7 @@ function readQuery(text: string | null, allowed: ReadonlySet<string>): QueryResu
     } catch {
       return { ok: false, reason: "query_value" };
     }
-    if (at < 0 || !VALUES[key]!.test(value)) return { ok: false, reason: "query_value" };
+    if (at < 0 || !patterns[key]!.test(value)) return { ok: false, reason: "query_value" };
     values[key] = value;
   }
   return { ok: true, values };

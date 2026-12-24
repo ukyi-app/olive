@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { root } from "../files.ts";
 import { makePki } from "../transport/certs.ts";
 import { json, send, startFakeApi } from "./fake-api.ts";
+import { lines as logLines, startFakeVmauth } from "./fake-vmauth.ts";
 import * as plants from "../secret-scan/plants.ts";
 
 function freePort(): number {
@@ -113,6 +114,47 @@ test("observation-relay 진입점: NODE_TLS_REJECT_UNAUTHORIZED=0이어도 다�
     child.kill("SIGKILL");
     await child.exited;
     await api.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("observation-relay 진입점: 로그·지표 주소를 환경에서 읽어 그 길을 열고, 주소가 틀리면 120으로 끝난다", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "olive-observation-"));
+  const vmauth = startFakeVmauth();
+  vmauth.answer = () => logLines({ _msg: `mail ${plants.EMAIL}` });
+  writeFileSync(join(dir, "token"), "fake-entry-token-0002");
+  writeFileSync(join(dir, "ca.crt"), makePki().ca.pem);
+  const port = freePort();
+  const authority = `127.0.0.1:${port}`;
+  const spawn = (url: string) =>
+    Bun.spawn([process.execPath, "src/main/observation-relay.ts"], {
+      cwd: root,
+      env: {
+        PATH: process.env.PATH ?? "",
+        OLIVE_OBSERVATION_PORT: String(port),
+        OLIVE_OBSERVATION_AUTHORITY: authority,
+        OLIVE_OBSERVATION_API_URL: "https://127.0.0.1:1",
+        OLIVE_OBSERVATION_TOKEN_FILE: join(dir, "token"),
+        OLIVE_OBSERVATION_CA_FILE: join(dir, "ca.crt"),
+        OLIVE_OBSERVATION_LOGS_METRICS_URL: url,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  const child = spawn(vmauth.url);
+  try {
+    await waitReady(port, authority);
+    const logs = await send(port, "GET /logs/query?query=* HTTP/1.1", [`Host: ${authority}`]);
+    expect([logs.status, JSON.parse(logs.body).untrusted.items]).toEqual([200, [{ fields: { _msg: "mail [masked:email]" } }]]);
+    child.kill("SIGTERM");
+    expect(await child.exited).toBe(0);
+    expect((await new Response(child.stdout).text()).includes(plants.EMAIL)).toBe(false);
+    const wrong = spawn(`${vmauth.url}/select`);
+    expect([await wrong.exited, (await new Response(wrong.stderr).text()).includes("OLIVE_OBSERVATION_LOGS_METRICS_URL")]).toEqual([120, true]);
+  } finally {
+    child.kill("SIGKILL");
+    await child.exited;
+    await vmauth.close();
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);

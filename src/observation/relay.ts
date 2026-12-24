@@ -1,4 +1,5 @@
 // 관측 중계: 진단 작업자의 조회 도구가 부르는 HTTP 서버. 클러스터를 읽는 토큰은 이 프로세스만 쥔다.
+// 로그·지표 길 넷은 signals-request.ts가 대조하고 signals-answer.ts가 답을 만든다. 나머지는 모두 Kubernetes 조회다. 자리와 기한, 마지막 비밀 확인, 기록은 둘이 함께 쓴다.
 // 한 요청의 차례는 요청 대조(request.ts) → 자리 기다림 → API 서버(upstream.ts) → 응답의 종류·대상 대조 → 가림(redact.ts) → 크기 상한 → 남은 비밀 확인이다.
 // 앞 단계가 떨어지면 뒤 단계는 돌지 않는다: 거절한 요청은 API 서버에 닿지 않고, 확인하지 못한 응답은 본문 없이 막힌다. 답의 꼴과 코드는 observation.md가 설명한다.
 import { randomUUID } from "node:crypto";
@@ -9,7 +10,9 @@ import { residue, scanText } from "../secret-scan/scan.ts";
 import { redact, type Redaction } from "./redact.ts";
 import { PAGE_ITEMS, parseRequest, type Place, type Query, type ReadRequest, type Refusal, type Target, upstreamPath } from "./request.ts";
 import { apiVersionOf } from "./resources.ts";
-import { createUpstream, type UpstreamFailure } from "./upstream.ts";
+import { buildSignalAnswer, encode, type SignalFailure, type SignalSuccess } from "./signals-answer.ts";
+import { parseSignalRequest, type SignalRequest } from "./signals-request.ts";
+import { createUpstream, getSignals, type UpstreamFailure } from "./upstream.ts";
 
 export const READY_PATH = "/readyz";
 export const PAGE_MAX_BYTES = 256 * 1024;
@@ -26,6 +29,7 @@ export type Failure =
   | { readonly code: "busy" }
   | { readonly code: "too_large"; readonly reason: "object_bytes" }
   | { readonly code: "blocked"; readonly reason: "unexpected_kind" | "unexpected_object" | "inconsistent_list" | "redaction_failed" | "secret_remains" }
+  | SignalFailure
   | UpstreamFailure;
 
 const STATUS: Readonly<Record<Failure["code"], number>> = {
@@ -77,6 +81,8 @@ export interface RelaySettings {
   readonly apiUrl: string;
   readonly tokenFile: string;
   readonly caFile: string;
+  // 로그·지표를 읽는 vmauth의 origin. 없으면 그 길 넷은 not_configured로 닫힌다.
+  readonly logsMetricsUrl?: string;
 }
 
 export interface RelayDeps {
@@ -125,21 +131,35 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
     return id;
   };
 
+  // 자리를 기다린 시간도 전체 기한에 든다. 자리를 얻지 못하면 묻지 않고 null이다.
+  const inTurn = async <T>(signal: AbortSignal, ask: (until: AbortSignal) => Promise<T>): Promise<T | null> => {
+    const deadline = performance.now() + totalWaitMs;
+    const release = await slot(totalWaitMs, signal);
+    if (release === null) return null;
+    try {
+      const wait = AbortSignal.timeout(Math.max(1, Math.min(upstreamWaitMs, Math.ceil(deadline - performance.now()))));
+      return await ask(AbortSignal.any([wait, signal]));
+    } finally {
+      release();
+    }
+  };
+
+  const readSignals = async (request: SignalRequest, origin: string, signal: AbortSignal): Promise<SignalSuccess | Failure> => {
+    const answer = await inTurn(signal, (until) => getSignals(origin, request.upstreamPath, until));
+    if (answer === null) return { code: "busy" };
+    if (!answer.ok) return answer.failure;
+    const built = buildSignalAnswer(mask, request, answer.body);
+    if ("code" in built) return built;
+    return { ok: true, source: request.source, observedAt: new Date(now()).toISOString(), window: request.window, ...built };
+  };
+
   const read = async (request: ReadRequest, signal: AbortSignal): Promise<Success | Failure> => {
     const { target } = request;
     const cursor = request.cursor === null ? null : cursors.get(request.cursor);
     if (cursor !== null && (cursor === undefined || cursor.key !== keyOf(target) || cursor.expiresAt <= now())) return { code: "cursor_expired" };
     const query = cursor?.query ?? request.query;
-    const deadline = performance.now() + totalWaitMs;
-    const release = await slot(totalWaitMs, signal);
-    if (release === null) return { code: "busy" };
-    let answer: Awaited<ReturnType<typeof upstream.get>>;
-    try {
-      const wait = AbortSignal.timeout(Math.max(1, Math.min(upstreamWaitMs, Math.ceil(deadline - performance.now()))));
-      answer = await upstream.get(upstreamPath(target, query, { limit: request.limit, continueToken: cursor?.continueToken ?? null }), AbortSignal.any([wait, signal]));
-    } finally {
-      release();
-    }
+    const answer = await inTurn(signal, (until) => upstream.get(upstreamPath(target, query, { limit: request.limit, continueToken: cursor?.continueToken ?? null }), until));
+    if (answer === null) return { code: "busy" };
     if (!answer.ok) return answer.failure;
     const mismatch = shapeProblem(target, answer.body);
     if (mismatch !== null) return { code: "blocked", reason: mismatch };
@@ -164,16 +184,20 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
 
   const answerRequest = async (req: IncomingMessage, reply: (status: number, body: string) => boolean, signal: AbortSignal): Promise<void> => {
     const started = performance.now();
-    const parsed = parseRequest({ method: req.method ?? "", target: req.url ?? "", rawHeaders: req.rawHeaders }, settings.authority);
+    const raw = { method: req.method ?? "", target: req.url ?? "", rawHeaders: req.rawHeaders };
+    const origin = settings.logsMetricsUrl;
+    const signals = parseSignalRequest(raw, settings.authority, origin !== undefined, now());
+    const parsed = signals ?? parseRequest(raw, settings.authority);
     let place: Place;
     let verb: AuditLine["verb"] = null;
-    let result: Success | Failure;
+    let result: Success | SignalSuccess | Failure;
     if (parsed.ok) {
-      const { target } = parsed.request;
-      place = { resource: target.resource.resource, namespace: target.namespace };
-      verb = target.name === null ? "list" : "get";
+      const { request } = parsed;
+      const isSignals = "upstreamPath" in request;
+      place = isSignals ? { resource: `${request.source.kind}/${request.source.view}`, namespace: null } : { resource: request.target.resource.resource, namespace: request.target.namespace };
+      verb = isSignals || request.target.name !== null ? "get" : "list";
       try {
-        result = await read(parsed.request, signal);
+        result = isSignals ? await readSignals(request, origin!, signal) : await read(request, signal);
       } catch {
         // 뜻밖의 예외도 본문 없이 막는다. 예외 글에는 객체의 값이 들 수 있어 남기지 않는다.
         result = { code: "blocked", reason: "redaction_failed" };
@@ -187,6 +211,7 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
       body = JSON.stringify(result);
       // 칸마다의 가림이 빠뜨린 것을 다른 길로 한 번 더 본다. 남았으면 어느 칸인지 알 수 없으므로 통째로 막는다.
       if (residue(body).length > 0) result = { code: "blocked", reason: "secret_remains" };
+      else if ("untrusted" in result) body = encode(result);
     }
     const failure = "ok" in result ? null : result;
     if (failure !== null) body = JSON.stringify({ ok: false, error: failure });
@@ -205,7 +230,8 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
     });
   };
 
-  const server = createServer({ maxHeaderSize: 16 * 1024 }, (req: IncomingMessage, res: ServerResponse) => {
+  // 8KiB 질의를 인코딩하면 24KiB까지 는다. 머리 상한에 걸리면 거절 까닭 없이 431로 끝난다.
+  const server = createServer({ maxHeaderSize: 32 * 1024 }, (req: IncomingMessage, res: ServerResponse) => {
     // kubelet은 파드 주소를 Host로 부른다. 이 답에는 준비 여부뿐이라 Host를 보지 않는다.
     if (req.method === "GET" && req.url === READY_PATH) {
       void upstream.ready().then((ready) => res.writeHead(ready ? 200 : 503, { "content-type": "text/plain" }).end(ready ? "ok" : "not ready"));
@@ -343,7 +369,7 @@ function buildList(mask: typeof redact, body: Json, { resource }: Target, limit:
 
 type Slot = (waitMs: number, signal: AbortSignal) => Promise<(() => void) | null>;
 
-// API 서버에는 한 번에 하나만 묻는다. 기다리던 요청은 온 차례로 자리를 받고, 기한이 지나거나 부른 쪽이 끊으면 줄에서 빠진다.
+// upstream이 둘이어도 자리는 하나라 한 번에 하나만 묻는다. 기다리던 요청은 온 차례로 자리를 받고, 기한이 지나거나 부른 쪽이 끊으면 줄에서 빠진다.
 function createSlot(): Slot {
   let held = false;
   const waiting = new Set<() => void>();

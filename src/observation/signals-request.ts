@@ -1,0 +1,193 @@
+// 로그·지표 길 넷의 요청을 읽는다. 통과한 요청은 아는 이름의 값으로만 남고, upstream으로 가는 경로와 질의는 그 값과 고정 값으로 새로 만든다.
+// tenant(AccountID), extra_filters, nocache처럼 읽는 범위나 자료를 바꾸는 이름은 받지 않으므로 upstream의 기본값과 아래의 고정 값이 늘 선다.
+import { isBoundedLogsQl } from "./logsql.ts";
+import { LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, metricsReach, MIN_STEP_SECONDS } from "./metricsql.ts";
+import { envelopeRefusal, NOWHERE, type Place, QUERY_MAX_BYTES, type RawRequest, readQuery, type Refusal } from "./request.ts";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const RECENT_MS = 48 * HOUR;
+const LOG_LINES = 100;
+const LOG_USUAL_MS = 20 * MINUTE;
+const LOG_LONGEST_MS = HOUR;
+const RANGE_USUAL_MS = HOUR;
+// VictoriaMetrics의 기본 간격과 같다. 값이 드물게 들어오는 지표도 5분 안의 마지막 값을 찾는다.
+const INSTANT_STEP_SECONDS = 300;
+const MAX_HITS_STEP_SECONDS = 3_600;
+const MAX_RANGE_STEP_SECONDS = 1_800;
+// 중계가 연결을 끊는 것과 별개로 upstream도 스스로 멈추게 한다.
+const UPSTREAM_TIMEOUT = "5s";
+
+export interface Limits {
+  readonly items: number;
+  readonly bytes: number;
+  readonly points: number;
+}
+
+export interface Window {
+  readonly start: string;
+  readonly end: string;
+  readonly stepSeconds: number | null;
+}
+
+export type SignalSource = { readonly kind: "logs"; readonly view: "query" | "hits" } | { readonly kind: "metrics"; readonly view: "query" | "query_range" };
+
+export interface SignalRequest {
+  readonly source: SignalSource;
+  readonly upstreamPath: string;
+  readonly window: Window;
+  readonly limits: Limits;
+}
+
+export type ParsedSignal = { readonly ok: true; readonly request: SignalRequest } | { readonly ok: false; readonly reason: Refusal; readonly place: Place };
+
+type Values = Readonly<Record<string, string>>;
+interface Plan {
+  readonly params: Values;
+  readonly window: Window;
+  readonly limits: Limits;
+}
+interface Route {
+  readonly source: SignalSource;
+  readonly upstream: string;
+  readonly params: ReadonlySet<string>;
+  readonly plan: (query: string, values: Values, now: number) => Plan | Refusal;
+}
+
+const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/;
+const STEP = /^[1-9]\d{0,5}[smh]?$/;
+const PATTERNS: Readonly<Record<string, RegExp>> = { query: /^[^]+$/, start: TIME, end: TIME, time: TIME, step: STEP, limit: /^[1-9]\d{0,2}$/ };
+// 푼 질의가 8KiB여도 한글은 인코딩하면 세 배다. 나머지는 다른 이름들의 몫이다.
+const ENCODED_MAX_BYTES = 3 * QUERY_MAX_BYTES + 1024;
+
+const isRefusal = <T extends object>(value: T | Refusal): value is Refusal => typeof value === "string";
+const iso = (ms: number) => new Date(ms).toISOString();
+
+function readTime(value: string): number | Refusal {
+  const ms = Date.parse(value);
+  // Date.parse는 2월 30일을 3월로 넘긴다. upstream은 물은 창과 다른 창을 보거나 거절한다.
+  return Number.isNaN(ms) || iso(ms).slice(0, 19) !== value.slice(0, 19) ? "query_value" : ms;
+}
+
+function readWindow(values: Values, now: number, usual: number): { readonly start: number; readonly end: number } | Refusal {
+  const end = values.end === undefined ? now : readTime(values.end);
+  if (typeof end === "string") return end;
+  const start = values.start === undefined ? end - usual : readTime(values.start);
+  if (typeof start === "string") return start;
+  if (start >= end) return "query_value";
+  return end > now || start < now - RECENT_MS ? "range_exceeded" : { start, end };
+}
+
+function readStep(value: string | undefined, longest: number): number | Refusal {
+  if (value === undefined) return MIN_STEP_SECONDS;
+  const seconds = Number.parseInt(value) * (value.endsWith("h") ? 3_600 : value.endsWith("m") ? 60 : 1);
+  if (seconds > longest) return "query_value";
+  return seconds < MIN_STEP_SECONDS ? "step_too_small" : seconds;
+}
+
+function planLogs(query: string, values: Values, now: number): Plan | Refusal {
+  const window = readWindow(values, now, LOG_USUAL_MS);
+  if (isRefusal(window)) return window;
+  if (window.end - window.start > LOG_LONGEST_MS) return "range_exceeded";
+  const lines = values.limit === undefined ? LOG_LINES : Number(values.limit);
+  if (lines > LOG_LINES) return "query_value";
+  if (!isBoundedLogsQl(query)) return "query_unproven";
+  const [start, end] = [iso(window.start), iso(window.end)];
+  return {
+    // 하나 더 물어야 상한에서 잘렸는지 꼭 그만큼이었는지 안다.
+    params: { query, start, end, limit: String(lines + 1), allow_partial_response: "0" },
+    window: { start, end, stepSeconds: null },
+    limits: { items: lines, bytes: 64 * 1024, points: Infinity },
+  };
+}
+
+function planHits(query: string, values: Values, now: number): Plan | Refusal {
+  const window = readWindow(values, now, LOG_LONGEST_MS);
+  if (isRefusal(window)) return window;
+  const step = readStep(values.step, MAX_HITS_STEP_SECONDS);
+  if (typeof step === "string") return step;
+  const stepMs = step * 1_000;
+  // VictoriaLogs는 창을 간격의 배수로 앞뒤로 넓힌다. 그러면 1시간 간격의 창이 2시간이 되므로, 창을 미리 간격의 배수로 만들고 offset으로 묶음의 자리를 창에 맞춘다.
+  const start = window.end - Math.ceil((window.end - window.start) / stepMs) * stepMs;
+  if (window.end - start > LOG_LONGEST_MS || start < now - RECENT_MS) return "range_exceeded";
+  if (!isBoundedLogsQl(query)) return "query_unproven";
+  const offset = (stepMs - (start % stepMs)) % stepMs;
+  return {
+    params: { query, start: iso(start), end: iso(window.end), step: `${step}s`, offset: `${offset}ms`, allow_partial_response: "0" },
+    window: { start: iso(start), end: iso(window.end), stepSeconds: step },
+    limits: { items: 61, bytes: 16 * 1024, points: 61 },
+  };
+}
+
+// 창의 시작에서 질의가 되돌아보는 만큼을 뺀 시각이 최근 48시간 안이어야 한다.
+function reachRefusal(query: string, start: number, stepSeconds: number, now: number): Refusal | null {
+  const reach = metricsReach(query, stepSeconds);
+  if (!reach.ok) return reach.reason;
+  return start - reach.seconds * 1_000 < now - RECENT_MS ? "range_exceeded" : null;
+}
+
+// nocache가 없으면 VictoriaMetrics가 캐시에 맞춰 시각을 옮긴다(AdjustStartEnd, latencyOffset). 검사한 시각 그대로 셈하게 한다.
+function planInstant(query: string, values: Values, now: number): Plan | Refusal {
+  const time = values.time === undefined ? now : readTime(values.time);
+  if (typeof time === "string") return time;
+  if (time > now || time < now - RECENT_MS) return "range_exceeded";
+  const refusal = reachRefusal(query, time, INSTANT_STEP_SECONDS, now);
+  if (refusal !== null) return refusal;
+  return {
+    params: { query, time: iso(time), step: `${INSTANT_STEP_SECONDS}s`, nocache: "1" },
+    window: { start: iso(time), end: iso(time), stepSeconds: null },
+    limits: { items: 100, bytes: 64 * 1024, points: Infinity },
+  };
+}
+
+function planRange(query: string, values: Values, now: number): Plan | Refusal {
+  const window = readWindow(values, now, RANGE_USUAL_MS);
+  if (isRefusal(window)) return window;
+  const step = readStep(values.step, MAX_RANGE_STEP_SECONDS);
+  if (typeof step === "string") return step;
+  if (window.end - window.start > LONG_WINDOW_SECONDS * 1_000 && step < LONG_STEP_SECONDS) return "step_too_small";
+  const refusal = reachRefusal(query, window.start, step, now);
+  if (refusal !== null) return refusal;
+  const [start, end] = [iso(window.start), iso(window.end)];
+  return {
+    params: { query, start, end, step: `${step}s`, nocache: "1" },
+    window: { start, end, stepSeconds: step },
+    limits: { items: 20, bytes: 256 * 1024, points: 10_000 },
+  };
+}
+
+const ROUTES: Readonly<Record<string, Route>> = {
+  "/logs/query": { source: { kind: "logs", view: "query" }, upstream: "/select/logsql/query", params: new Set(["query", "start", "end", "limit"]), plan: planLogs },
+  "/logs/hits": { source: { kind: "logs", view: "hits" }, upstream: "/select/logsql/hits", params: new Set(["query", "start", "end", "step"]), plan: planHits },
+  "/metrics/query": { source: { kind: "metrics", view: "query" }, upstream: "/api/v1/query", params: new Set(["query", "time"]), plan: planInstant },
+  "/metrics/query_range": { source: { kind: "metrics", view: "query_range" }, upstream: "/api/v1/query_range", params: new Set(["query", "start", "end", "step"]), plan: planRange },
+};
+
+function queryRefusal(query: string): Refusal | null {
+  if (Buffer.byteLength(query) > QUERY_MAX_BYTES) return "query_too_long";
+  // 한 번 푼 뒤에도 %XX가 남으면 두 번 인코딩한 것이다. 제어 글자는 두 쪽의 토큰 규칙이 갈리는 자리다.
+  return /%[0-9a-f]{2}|[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/i.test(query) ? "query_value" : null;
+}
+
+// 길 넷이 아니면 null이고, 그 요청은 Kubernetes 조회의 규칙(request.ts)이 받는다. 경로는 글자 그대로 견준다: 인코딩하거나 점을 넣은 경로는 여기 걸리지 않고 거기서 거절된다.
+export function parseSignalRequest(raw: RawRequest, authority: string, configured: boolean, now: number): ParsedSignal | null {
+  const at = raw.target.indexOf("?");
+  const path = at < 0 ? raw.target : raw.target.slice(0, at);
+  if (!Object.hasOwn(ROUTES, path)) return null;
+  const route = ROUTES[path]!;
+  const place: Place = { ...NOWHERE, resource: path.slice(1) };
+  const refuse = (reason: Refusal): ParsedSignal => ({ ok: false, reason, place });
+  const outer = envelopeRefusal(raw, authority);
+  if (outer !== null) return refuse(outer);
+  if (!configured) return refuse("not_configured");
+  const read = readQuery(at < 0 ? null : raw.target.slice(at + 1), route.params, PATTERNS, ENCODED_MAX_BYTES);
+  if (!read.ok) return refuse(read.reason);
+  const { query, ...values } = read.values;
+  if (query === undefined) return refuse("query_value");
+  const wrong = queryRefusal(query);
+  if (wrong !== null) return refuse(wrong);
+  const plan = route.plan(query, values, now);
+  if (isRefusal(plan)) return refuse(plan);
+  const params = new URLSearchParams({ ...plan.params, timeout: UPSTREAM_TIMEOUT });
+  return { ok: true, request: { source: route.source, upstreamPath: `${route.upstream}?${params}`, window: plan.window, limits: plan.limits } };
+}
