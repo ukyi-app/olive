@@ -63,7 +63,10 @@ export const TOOL_REFUSALS = [
   "malformed_argument",
   "role_not_allowed",
   "purpose_not_allowed",
+  // 저장한 질문이 없거나 부탁한 글과 다르다. 기한이 지나 지운 것은 input_closed다.
   "input_not_fixed",
+  // 이 요청의 입력이 닫혔다(만료·잊음·취소). 같은 부탁을 다시 해도 같다.
+  "input_closed",
   "retry_conflict",
   "intake_closed",
   // 없는 실행과 남의 실행을 구별하지 않는다.
@@ -87,7 +90,8 @@ export type ToolAnswer =
   // 취소 접수는 완료가 아니다. phase는 접수한 그때의 단계다.
   | { readonly outcome: "ok"; readonly tool: "cancel_worker"; readonly ref: string; readonly cancel: "accepted"; readonly phase: Phase }
   // field는 거절의 원인이 된 인자 칸의 경로(모델이 보낸 이름)다. 칸과 무관한 거절이면 null.
-  | { readonly outcome: "refused"; readonly tool: string; readonly reason: ToolRefusal; readonly field: string | null }
+  // ref는 이 요청이 같은 재시도 키로 이미 맡긴 작업이다(retry_conflict·input_closed). 있을 때만 싣는다: 본체가 그 작업을 이어서 물을 수 있다.
+  | { readonly outcome: "refused"; readonly tool: string; readonly reason: ToolRefusal; readonly field: string | null; readonly ref?: string }
   | { readonly outcome: "unknown"; readonly tool: string };
 
 // ---- 포트 ----
@@ -152,8 +156,9 @@ export type ResultView =
 export interface ToolLedgerPort {
   // 지금 호출권을 가진 세션과 그 세대. 없으면 null.
   liveSession(): Answer<{ readonly id: string; readonly generation: number } | null>;
-  // 이 원본 참조와 digest가 이 논리 요청의 고정된 입력인가.
-  inputPinned(query: { readonly owner: string; readonly sourceRef: string; readonly inputDigest: string }): Answer<boolean>;
+  // 이 원본 참조와 digest가 이 논리 요청의 고정된 입력인가. expired는 그 요청의 입력이 now에 닫혔다는 것이다(만료·잊음·취소). 지워서
+  // 없는 것과 바뀐 것을 가르지 못하면 기한이 지난 부탁이 "입력이 바뀜"으로 거절된다.
+  inputPinned(query: { readonly owner: string; readonly sourceRef: string; readonly inputDigest: string; readonly now: number }): Answer<boolean | "expired">;
   // 전제: 재시도 키는 소유자(논리 요청)에 묶인다. 이 조회와 recordStart는 owner의 줄만 돌려주고, 다른 소유자의 줄은 없는 것으로 다룬다.
   // 처리기는 키에 요청 ID를 넣지만 장부가 키만으로 찾으면 이 전제가 깨진다. 깨진 줄이 돌아오면 처리기는 unknown으로 닫고 쓰지 않는다.
   findByRetryKey(query: { readonly owner: string; readonly retryKey: string }): Answer<WorkRecord | null>;
@@ -176,8 +181,9 @@ export interface BriefQuery {
   readonly retryKey: string;
   readonly brief: string;
 }
-// too_large: 저장할 수 있는 바이트를 넘는다. expired: 같은 질문이 이미 저장돼 있고 그 기한이 지났다.
-export type BriefWrite = ({ readonly ok: true } & BriefPlace) | { readonly ok: false; readonly reason: "too_large" | "expired" };
+// too_large: 저장할 수 있는 바이트를 넘는다. expired: 질문을 낸 입력이 닫혔거나(만료·잊음·취소) 저장돼 있던 같은 질문의 기한이 지났다.
+// discard는 이번 호출이 새로 만든 파일을 지운다. 이미 있던 파일이면 없다: 앞선 부탁이 장부에 적은 질문일 수 있다.
+export type BriefWrite = ({ readonly ok: true; readonly discard?: () => void } & BriefPlace) | { readonly ok: false; readonly reason: "too_large" | "expired" };
 
 export interface ToolBriefPort {
   // 이 질문이 놓일 자리. 아무것도 저장하지 않는다. 같은 셋이면 늘 같은 자리이고, 질문이 다르면 다른 자리다.
@@ -254,6 +260,7 @@ class Refuse {
   constructor(
     readonly reason: ToolRefusal,
     readonly field: string | null = null,
+    readonly ref: string | null = null,
   ) {}
 }
 // 포트가 모르거나 꼴이 틀린 값을 냈다.
@@ -361,7 +368,8 @@ function acceptExisting(record: unknown, ctx: ToolCallContext, key: string, cont
   if (!isPlainObject(record)) return new Unknown();
   if (record.owner !== ctx.requestId) return new Unknown();
   if (!validRecord(record)) return new Unknown();
-  if (record.retryKey !== key || !sameContent(record.content, content)) return new Refuse("retry_conflict");
+  if (record.retryKey !== key) return new Refuse("retry_conflict");
+  if (!sameContent(record.content, content)) return new Refuse("retry_conflict", null, record.ref);
   return record;
 }
 
@@ -381,16 +389,25 @@ function ownedWork(ports: ToolPorts, ctx: ToolCallContext, ref: string): Step<Wo
 // ---- 처리기 ----
 
 // 질문을 저장하고, 저장한 자리가 앞서 계산한 자리와 같은지 본다. 다르면 장부의 내용과 저장한 글이 갈라진다.
-function storeBrief(ports: ToolPorts, query: BriefQuery, now: number, place: BriefPlace): Step<null> {
+// 돌려주는 것은 이번 저장을 되돌리는 함수다. 지우지 못한 파일은 정리가 기한에 지우므로 실패를 답에 싣지 않는다.
+function storeBrief(ports: ToolPorts, query: BriefQuery, now: number, place: BriefPlace): Step<() => void> {
   const written: unknown = ask(() => ports.briefs.store({ ...query, now }));
   if (stopped(written)) return written;
   if (!isPlainObject(written)) return new Unknown();
   if (written.ok === false) {
     if (written.reason === "too_large") return new Refuse("malformed_argument", "task.brief");
-    if (written.reason === "expired") return new Refuse("input_not_fixed", "task.brief");
+    if (written.reason === "expired") return new Refuse("input_closed");
     return new Unknown();
   }
-  return written.ok === true && written.sourceRef === place.sourceRef && written.inputDigest === place.inputDigest ? null : new Unknown();
+  if (written.ok !== true || written.sourceRef !== place.sourceRef || written.inputDigest !== place.inputDigest) return new Unknown();
+  const { discard } = written;
+  return () => {
+    try {
+      if (typeof discard === "function") discard();
+    } catch {
+      // 위의 이유로 삼킨다.
+    }
+  };
 }
 
 function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPorts): Step<ToolAnswer> {
@@ -405,7 +422,7 @@ function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPor
   if (verdict !== "allowed") return new Unknown();
 
   // 순서가 뜻이다. 장부의 같은 키를 먼저 봐야 이미 다른 질문이 적힌 키의 질문을 저장하지 않고, 질문을 저장한 뒤에 장부에 적어야 장부가
-  // 없는 글을 가리키지 않는다. 저장한 뒤 장부에 적지 못한 질문은 같은 질문을 다시 부탁하면 그대로 쓰이고, 아니면 기한 뒤 정리된다.
+  // 없는 글을 가리키지 않는다. 저장한 뒤 장부에 적혔는지 모르는 질문은 같은 질문을 다시 부탁하면 그대로 쓰이고, 아니면 기한 뒤 정리된다.
   const key = retryKeyOf(ctx.requestId, args.task.purpose);
   const query: BriefQuery = { owner: ctx.requestId, retryKey: key, brief: args.task.brief };
   const place = ask(() => ports.briefs.place(query));
@@ -416,17 +433,20 @@ function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPor
   const existing = ask(() => ports.ledger.findByRetryKey({ owner: ctx.requestId, retryKey: key }));
   if (stopped(existing)) return existing;
   let record: Step<WorkRecord> | null = null;
+  let discard = () => {};
   if (existing !== null) {
     record = acceptExisting(existing, ctx, key, content);
     if (stopped(record)) return record;
   } else {
     const kept = storeBrief(ports, query, ctx.now, content);
     if (stopped(kept)) return kept;
+    discard = kept;
   }
 
   // 이미 적힌 부탁도 다시 본다: 저장한 질문이 바뀌었거나 사라졌으면 그 부탁은 부탁한 질문으로 돌 수 없다.
-  const pinned = ask(() => ports.ledger.inputPinned({ owner: ctx.requestId, sourceRef: content.sourceRef, inputDigest: content.inputDigest }));
+  const pinned = ask(() => ports.ledger.inputPinned({ owner: ctx.requestId, sourceRef: content.sourceRef, inputDigest: content.inputDigest, now: ctx.now }));
   if (stopped(pinned)) return pinned;
+  if (pinned === "expired") return new Refuse("input_closed", null, record?.ref ?? null);
   if (pinned !== true) return pinned === false ? new Refuse("input_not_fixed", "task.brief") : new Unknown();
 
   if (record === null) {
@@ -434,9 +454,10 @@ function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPor
     if (stopped(written)) return written;
     if (!isPlainObject(written)) return new Unknown();
     if (written.ok === false) {
-      if (written.reason === "stopped") return new Refuse("stopped");
-      if (written.reason === "intake_closed") return new Refuse("intake_closed");
-      return new Unknown();
+      if (written.reason !== "stopped" && written.reason !== "intake_closed") return new Unknown();
+      // 적히지 않은 것이 확실할 때만 되돌린다. 모름이면 장부의 줄이 이 질문을 가리킬 수 있다.
+      discard();
+      return new Refuse(written.reason);
     }
     if (written.ok !== true) return new Unknown();
     // 읽기와 쓰기 사이에 같은 키가 생겼을 수 있다. 쓰기가 돌려준 줄도 같은 대조를 거친다.
@@ -525,7 +546,7 @@ function cancelWorker(args: RunRefArgs, ctx: ToolCallContext, ports: ToolPorts):
 // 교체할 때 옛 세션의 호출권을 거둔다(§6의 3). 그래서 읽기와 취소도 정지·폐기 세션에서는 거절한다.
 export function handleToolCall(tool: string, args: unknown, ctx: ToolCallContext, ports: ToolPorts): ToolAnswer {
   const answer = run(tool, args, ctx, ports);
-  if (answer instanceof Refuse) return { outcome: "refused", tool, reason: answer.reason, field: answer.field };
+  if (answer instanceof Refuse) return { outcome: "refused", tool, reason: answer.reason, field: answer.field, ...(answer.ref === null ? {} : { ref: answer.ref }) };
   if (answer instanceof Unknown) return { outcome: "unknown", tool };
   return answer;
 }

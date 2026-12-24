@@ -82,7 +82,7 @@ function ctx(owner: string, over: Partial<ToolCallContext> = {}): ToolCallContex
 
 const startArgs = (brief = "input one") => ({ role: "diagnosis", task: { purpose: "diagnose", brief } });
 
-const refused = (tool: string, reason: string): ToolAnswer => ({ outcome: "refused", tool, reason: reason as never, field: null });
+const refused = (tool: string, reason: string, ref?: string): ToolAnswer => ({ outcome: "refused", tool, reason: reason as never, field: null, ...(ref === undefined ? {} : { ref }) });
 
 // ---- 장부 도우미 ----
 
@@ -191,7 +191,7 @@ test("같은 부탁은 재개방 뒤에도 같은 참조: 세션과 호출이 �
     phase: "waiting_assignment",
   });
   // 같은 키에 다른 질문(다른 digest): 처리기는 충돌로 거절하고, 장부는 새 줄을 만들지 않고 기존 줄을 conflict로 돌려준다.
-  expect(handleToolCall("start_worker", startArgs("input two"), ctx(A, { session: later }), p)).toEqual(refused("start_worker", "retry_conflict"));
+  expect(handleToolCall("start_worker", startArgs("input two"), ctx(A, { session: later }), p)).toEqual(refused("start_worker", "retry_conflict", "cccccccc-0000-4000-8000-000000000001"));
   const direct = must(second.recordToolRequest(request(A, keyOf(A), { inputDigest: D2 })));
   expect(direct.outcome).toBe("conflict");
   expect(direct.request).toMatchObject({ ref: "cccccccc-0000-4000-8000-000000000001", inputDigest: D1 });
@@ -268,7 +268,7 @@ test("조회와 기록 사이에 같은 키의 기록이 끼어들어도 한 줄
   expect(late).toEqual(answers[0] as ToolAnswer);
   // 앞서 읽은 빈 답으로 내용이 다른 같은 부탁을 기록하려 해도 새 줄 없이 충돌이다.
   const blind: ToolPorts = { ...base, ledger: { ...base.ledger, findByRetryKey: () => ({ known: true, value: null }) } };
-  expect(handleToolCall("start_worker", startArgs("input two"), ctx(A), blind)).toEqual(refused("start_worker", "retry_conflict"));
+  expect(handleToolCall("start_worker", startArgs("input two"), ctx(A), blind)).toEqual(refused("start_worker", "retry_conflict", "cccccccc-0000-4000-8000-000000000001"));
   ledger.close();
   expect(rows(path, "SELECT count(*) AS n FROM tool_requests")).toEqual([{ n: 1 }]);
 });

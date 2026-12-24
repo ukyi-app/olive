@@ -1,5 +1,5 @@
 // 결과 보관소의 작업 질문 기록(v3 머리) 시험: 실제 파일 백엔드에서 보관·같은 질문의 재보관·다른 질문과 다른 종류를 덮지 않음, 읽기의 갈래
-// (없음·바뀜·모름), 다른 종류의 읽기·정리가 질문을 건드리지 않음, 기한 정리(쓰는 중인 질문, 임시 사본, 폴더 fsync 실패).
+// (없음·바뀜·기한 지남·모름), 다른 종류의 읽기·정리가 질문을 건드리지 않음, 기한 정리(끝난 입력의 질문, 확인하지 못한 기록, 임시 사본, 폴더 fsync 실패).
 // 기대하는 digest는 node:crypto로 질문 글의 UTF-8 바이트에서 따로 계산한다. ID·시각·글은 이 시험이 지어낸 값이다.
 import { expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
@@ -51,7 +51,8 @@ function stored(backend: ResultBackend, input: BriefStoreInput) {
   return answer;
 }
 const fileOf = (dir: string, ref: string) => join(dir, ref.slice("results/".length));
-const free = { inUse: () => ({ known: true as const, value: [] }) };
+const none = { ended: () => ({ known: true as const, value: [] }) };
+const swept = (over = {}) => ({ status: "ok" as const, deleted: [], failed: [], unverified: [], endings: "applied" as const, ...over });
 
 test("질문 보관: 참조와 질문 바이트의 digest를 내고 같은 바이트로 읽힌다. 같은 질문은 늦게 다시 넣어도 한 벌이고 처음 기한 그대로다", () => {
   const { backend, dir } = store();
@@ -60,7 +61,7 @@ test("질문 보관: 참조와 질문 바이트의 digest를 내고 같은 바�
   expect(first).toEqual({ status: "stored", ref: first.ref, digest: sha(QUESTION), expiresAt: NOW + 168 * HOUR, created: true });
   expect(first.ref).toMatch(/^results\/[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   expect(briefPlace({ owner: input.owner, retryKey: input.retryKey, body: input.body })).toEqual({ ref: first.ref, digest: first.digest });
-  const read = readBrief(backend, { ref: first.ref, owner: input.owner, digest: first.digest });
+  const read = readBrief(backend, { ref: first.ref, owner: input.owner, digest: first.digest, now: NOW });
   if (read.status !== "ok") throw new Error(read.status);
   expect(new TextDecoder().decode(read.bytes)).toBe(QUESTION);
   expect({ digest: read.digest, expiresAt: read.expiresAt }).toEqual({ digest: sha(QUESTION), expiresAt: NOW + 168 * HOUR });
@@ -81,7 +82,7 @@ test("질문 보관: 같은 키의 다른 질문, 다른 키나 다른 소유자
   expect(new Set(answers.map((a) => a.ref)).size).toBe(4);
   others.forEach((each, i) => {
     const a = answers[i]!;
-    expect(readBrief(backend, { ref: a.ref, owner: each.owner, digest: a.digest })).toMatchObject({ status: "ok", bytes: each.body });
+    expect(readBrief(backend, { ref: a.ref, owner: each.owner, digest: a.digest, now: NOW })).toMatchObject({ status: "ok", bytes: each.body });
   });
 });
 
@@ -136,18 +137,18 @@ test("질문 읽기: 남의 것·없는 것·다른 종류는 absent, 바뀐 바
   const { backend, dir } = store();
   const input = brief();
   const a = stored(backend, input);
-  const query = { ref: a.ref, owner: input.owner, digest: a.digest };
+  const query = { ref: a.ref, owner: input.owner, digest: a.digest, now: NOW };
   expect(readBrief(backend, { ...query, owner: randomUUID() })).toEqual({ status: "absent" });
   expect(readBrief(backend, { ...query, ref: `results/${randomUUID()}` })).toEqual({ status: "absent" });
   expect(readBrief(backend, { ...query, digest: sha("다른 질문") })).toEqual({ status: "corrupt" });
-  for (const bad of [{ ref: `inbox/${randomUUID()}` }, { ref: "../x" }, { owner: "x" }, { digest: "latest" }]) {
+  for (const bad of [{ ref: `inbox/${randomUUID()}` }, { ref: "../x" }, { owner: "x" }, { digest: "latest" }, { now: -1 }]) {
     expect(readBrief(backend, { ...query, ...bad }), JSON.stringify(bad)).toEqual({ status: "invalid" });
   }
   expect(readBrief({ ...wrap(backend), read: () => ({ status: "unknown" }) }, query)).toEqual({ status: "unknown" });
   const body = text("작업자 결과");
   const worker = storeResult(backend, { runId: randomUUID(), owner: input.owner, digest: sha(body), body, now: NOW });
   if (worker.status !== "stored") throw new Error("worker");
-  expect(readBrief(backend, { ref: worker.ref, owner: input.owner, digest: sha(body) })).toEqual({ status: "absent" });
+  expect(readBrief(backend, { ...query, ref: worker.ref, digest: sha(body) })).toEqual({ status: "absent" });
 
   const path = fileOf(dir, a.ref);
   const good = readFileSync(path);
@@ -179,55 +180,104 @@ test("다른 종류의 읽기와 정리: 작업자 결과 읽기는 질문을 �
   expect(existsSync(fileOf(dir, a.ref))).toBe(true);
 });
 
-test("질문 정리: 기한 정각부터 지우고 1밀리초 전에는 남긴다. 쓰는 중인 질문은 기한이 지나도 남기고 kept로 알리며, 작업자 결과와 답 글은 그대로다", () => {
+test("질문 읽기: 기한 정각부터 파일이 남아 있어도 바이트 없이 expired다. 남의 것은 기한이 지나도 absent다", () => {
+  const { backend, dir } = store();
+  const input = brief({ expiresAt: NOW + HOUR });
+  const a = stored(backend, input);
+  const read = (now: number, owner = input.owner) => readBrief(backend, { ref: a.ref, owner, digest: a.digest, now });
+  expect(read(NOW + HOUR - 1)).toMatchObject({ status: "ok" });
+  expect(read(NOW + HOUR)).toEqual({ status: "expired" });
+  expect(read(NOW + HOUR, randomUUID())).toEqual({ status: "absent" });
+  expect(existsSync(fileOf(dir, a.ref))).toBe(true);
+});
+
+test("질문 정리: 기한 정각부터 지우고 1밀리초 전에는 남긴다. 끝난 입력의 질문은 기한 전에도 지우며, 작업자 결과와 답 글은 그대로다", () => {
   const { backend, dir } = store();
   const due = stored(backend, brief({ expiresAt: NOW + HOUR }));
   const early = stored(backend, brief({ expiresAt: NOW + HOUR + 1 }));
-  const used = stored(backend, brief({ expiresAt: NOW + HOUR }));
+  const forgotten = brief();
+  const second = stored(backend, { ...forgotten, retryKey: "start_worker:x:rebut" });
+  const first = stored(backend, forgotten);
   const body = text("작업자 결과");
-  const worker = storeResult(backend, { runId: randomUUID(), owner: randomUUID(), digest: sha(body), body, now: NOW });
-  const reply = storeReply(backend, { outputJobId: randomUUID(), inputJobId: randomUUID(), digest: sha(body), body, now: NOW, expiresAt: NOW + 1 });
+  const owner = forgotten.owner;
+  const worker = storeResult(backend, { runId: randomUUID(), owner, digest: sha(body), body, now: NOW });
+  const reply = storeReply(backend, { outputJobId: randomUUID(), inputJobId: owner, digest: sha(body), body, now: NOW, expiresAt: NOW + 1 });
   if (worker.status !== "stored" || reply.status !== "stored") throw new Error("준비");
   const asked: number[] = [];
-  const uses = { inUse: (now: number) => (asked.push(now), { known: true as const, value: [used.ref, "inbox/other"] }) };
-  expect(sweepBriefs(backend, { now: NOW + HOUR }, uses)).toEqual({ status: "ok", deleted: [due.ref], failed: [], kept: [used.ref] });
+  const endings = { ended: (now: number) => (asked.push(now), { known: true as const, value: [randomUUID(), owner] }) };
+  expect(sweepBriefs(backend, { now: NOW + HOUR }, none)).toEqual(swept({ deleted: [due.ref] }));
+  expect(sweepBriefs(backend, { now: NOW + HOUR }, endings)).toEqual(swept({ deleted: [first.ref, second.ref].sort() }));
   expect(asked).toEqual([NOW + HOUR]);
-  expect(readdirSync(dir).sort()).toEqual([early.ref, used.ref, worker.ref, reply.ref].map((ref) => ref.slice(8)).sort());
-  // 다 쓴 뒤의 정리가 지운다.
-  expect(sweepBriefs(backend, { now: NOW + HOUR }, free)).toEqual({ status: "ok", deleted: [used.ref], failed: [], kept: [] });
+  expect(readdirSync(dir).sort()).toEqual([early.ref, worker.ref, reply.ref].map((ref) => ref.slice(8)).sort());
 });
 
-test("질문 정리: 쓰는 중인 목록을 모르거나(모름·던짐·꼴 밖) 폴더를 내리지 못하거나 목록을 못 읽으면 unknown이고 아무것도 지우지 않는다", () => {
-  const { backend, dir } = store();
-  stored(backend, brief({ expiresAt: NOW + 1 }));
-  const now = NOW + HOUR;
+test("질문 정리: 끝난 입력을 모르면(모름·던짐·꼴 밖) 그렇다고 알리고, 기한이 지난 질문은 그래도 지운다", () => {
   const broken = [
     () => ({ known: false }),
     () => ({ known: true, value: "all" }),
-    () => ({ known: true, value: [1] }),
+    () => ({ known: true, value: ["x"] }),
     () => {
       throw new Error("장부");
     },
   ];
-  for (const inUse of broken) expect(sweepBriefs(backend, { now }, { inUse } as never), String(inUse)).toEqual({ status: "unknown" });
-  expect(sweepBriefs({ ...wrap(backend), sync: () => ({ status: "unknown" }) }, { now }, free)).toEqual({ status: "unknown" });
-  expect(sweepBriefs({ ...wrap(backend), keys: () => ({ status: "unknown" }) }, { now }, free)).toEqual({ status: "unknown" });
-  expect(sweepBriefs(backend, { now: -1 }, free)).toEqual({ status: "invalid" });
-  expect(readdirSync(dir)).toHaveLength(1);
-  // 지우고 없음을 확인하지 못하면 failed다.
-  expect(sweepBriefs({ ...wrap(backend), remove: () => ({ status: "unknown" }) }, { now }, free)).toMatchObject({ status: "ok", deleted: [], failed: [expect.any(String)] });
-  expect(sweepBriefs(backend, { now }, free)).toMatchObject({ status: "ok", deleted: [expect.any(String)], failed: [] });
+  for (const ended of broken) {
+    const { backend, dir } = store();
+    const due = stored(backend, brief({ expiresAt: NOW + HOUR }));
+    const early = stored(backend, brief({ expiresAt: NOW + HOUR + 1 }));
+    expect(sweepBriefs(backend, { now: NOW + HOUR }, { ended } as never), String(ended)).toEqual(swept({ deleted: [due.ref], endings: "unknown" }));
+    expect(readdirSync(dir)).toEqual([early.ref.slice(8)]);
+  }
 });
 
-test("질문 정리: 최종 이름을 붙이기 전에 끊긴 임시 사본도 기한이 지나면 지우고, 기한 전과 다른 종류의 임시 사본은 남긴다", () => {
+test("질문 정리: 폴더를 내리지 못하거나 목록을 못 읽으면 unknown이고 아무것도 지우지 않는다. 지웠는지 확인하지 못하면 failed다", () => {
   const { backend, dir } = store();
-  const pend = (ref: string) => renameSync(fileOf(dir, ref), join(dir, `.${ref.slice(8)}.partial`));
+  const a = stored(backend, brief({ expiresAt: NOW + 1 }));
+  const now = NOW + HOUR;
+  expect(sweepBriefs({ ...wrap(backend), sync: () => ({ status: "unknown" }) }, { now }, none)).toEqual({ status: "unknown" });
+  expect(sweepBriefs({ ...wrap(backend), keys: () => ({ status: "unknown" }) }, { now }, none)).toEqual({ status: "unknown" });
+  expect(sweepBriefs(backend, { now: -1 }, none)).toEqual({ status: "invalid" });
+  expect(readdirSync(dir)).toHaveLength(1);
+  expect(sweepBriefs({ ...wrap(backend), remove: () => ({ status: "unknown" }) }, { now }, none)).toEqual(swept({ failed: [a.ref] }));
+  expect(sweepBriefs(backend, { now }, none)).toEqual(swept({ deleted: [a.ref] }));
+});
+
+const pend = (dir: string, ref: string) => renameSync(fileOf(dir, ref), join(dir, `.${ref.slice(8)}.partial`));
+
+test("질문 정리: 최종 이름을 붙이기 전에 끊긴 임시 사본도 기한이 지났거나 입력이 끝났으면 지우고, 기한 전과 다른 종류의 임시 사본은 남긴다", () => {
+  const { backend, dir } = store();
   const due = stored(backend, brief({ expiresAt: NOW + 1 }));
   const early = stored(backend, brief({ expiresAt: NOW + HOUR }));
+  const forgotten = brief({ expiresAt: NOW + HOUR });
+  const gone = stored(backend, forgotten);
   const body = text("작업자 결과");
   const worker = storeResult(backend, { runId: randomUUID(), owner: randomUUID(), digest: sha(body), body, now: NOW });
-  if (worker.status !== "stored") throw new Error("worker");
-  for (const ref of [due.ref, early.ref, worker.ref]) pend(ref);
-  expect(sweepBriefs(backend, { now: NOW + 1 }, free)).toEqual({ status: "ok", deleted: [due.ref], failed: [], kept: [] });
-  expect(readdirSync(dir).sort()).toEqual([early.ref, worker.ref].map((ref) => `.${ref.slice(8)}.partial`).sort());
+  const reply = storeReply(backend, { outputJobId: randomUUID(), inputJobId: randomUUID(), digest: sha(body), body, now: NOW, expiresAt: NOW + 1 });
+  if (worker.status !== "stored" || reply.status !== "stored") throw new Error("준비");
+  for (const ref of [due.ref, early.ref, gone.ref, worker.ref, reply.ref]) pend(dir, ref);
+  const answer = sweepBriefs(backend, { now: NOW + 1 }, { ended: () => ({ known: true, value: [forgotten.owner] }) });
+  expect(answer).toEqual(swept({ deleted: expect.arrayContaining([due.ref, gone.ref]) as never }));
+  expect(readdirSync(dir).sort()).toEqual([early.ref, worker.ref, reply.ref].map((ref) => `.${ref.slice(8)}.partial`).sort());
+});
+
+test("질문 정리: 머리를 못 읽은 기록, 머리가 손상된 기록, 머리 전에 끊긴 임시 사본은 지우지 않고 unverified로 알린다", () => {
+  const { backend, dir } = store();
+  const now = NOW + 1_000 * HOUR;
+  const unread = stored(backend, brief());
+  const damaged = stored(backend, brief());
+  const cut = stored(backend, brief());
+  const unreadPending = stored(backend, brief());
+  writeFileSync(fileOf(dir, damaged.ref), readFileSync(fileOf(dir, damaged.ref)).subarray(0, 40));
+  writeFileSync(fileOf(dir, cut.ref), readFileSync(fileOf(dir, cut.ref)).subarray(0, 40));
+  pend(dir, cut.ref);
+  pend(dir, unreadPending.ref);
+  const keyOf = (ref: string) => ref.replace("results/", "result/");
+  const failing: ResultBackend = {
+    ...wrap(backend),
+    readRange: (key, offset, length) => (key === keyOf(unread.ref) ? { status: "unknown" } : backend.readRange(key, offset, length)),
+    readPendingRange: (key, offset, length) => (key === keyOf(unreadPending.ref) ? { status: "unknown" } : backend.readPendingRange!(key, offset, length)),
+  };
+  const answer = sweepBriefs(failing, { now }, none);
+  if (answer.status !== "ok") throw new Error(answer.status);
+  expect({ ...answer, unverified: [...answer.unverified].sort() }).toEqual(swept({ unverified: [unread.ref, damaged.ref, cut.ref, unreadPending.ref].sort() }));
+  expect(readdirSync(dir)).toHaveLength(4);
 });

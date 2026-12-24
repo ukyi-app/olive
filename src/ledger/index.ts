@@ -72,6 +72,7 @@ export {
   type FrontDoorTestReplyMarksRead,
   type FrontDoorSignals,
   type InputEntry,
+  type InputSource,
   type InputRecord,
   type InstructionInput,
   type InstructionRebuild,

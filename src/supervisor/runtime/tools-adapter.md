@@ -1,6 +1,6 @@
 # 도구 어댑터 (`tools-adapter.ts`)
 
-감독 도구 처리기(`scheduler/tools.ts`의 `handleToolCall`)가 받는 포트 `ToolPorts`를 실제 장부·결과 보관소·취소 어댑터·정책·설정에 잇는다. **맞는 연산이 있는 포트만 잇고(장부 다섯, 보관소의 질문으로 답하는 `inputPinned`, 질문 포트 `briefs`), 없는 하나(`readResult`)는 지어내지 않고 늘 모름으로 둔다.** 처리기는 문맥·정지·인자를 검사한 다음 `liveSession`을 도구마다 먼저 부른다. 장부에 살아 있는 세션이 없거나 문맥의 세션·세대가 장부의 지금 세션과 다르면 네 도구 모두 `session_retired`이고, 장부를 읽지 못하면 `unknown`이다. 둘 다 장부는 `liveSession` 읽기 하나만 부른다. 지금 세션의 호출이면 `worker_status`·`cancel_worker`는 장부로 가고, `start_worker`는 질문을 저장하고 대조한 뒤 장부에 적고(아래 "질문의 저장과 입력 고정"), `worker_result`는 자기 부탁에 `unknown`이다. 검사에 걸리면 그 거절(정지 문맥의 `stopped`, 정지를 모르는 문맥의 `stop_unknown`, 틀린 인자의 `malformed_argument` 등)이 먼저 나고, 그때 장부 호출은 0이다.
+감독 도구 처리기(`scheduler/tools.ts`의 `handleToolCall`)가 받는 포트 `ToolPorts`를 실제 장부·결과 보관소·취소 어댑터·정책·설정에 잇는다. **맞는 연산이 있는 포트만 잇고(장부 다섯, 장부의 입력 수명과 보관소의 질문으로 답하는 `inputPinned`, 질문 포트 `briefs`), 없는 하나(`readResult`)는 지어내지 않고 늘 모름으로 둔다.** 처리기는 문맥·정지·인자를 검사한 다음 `liveSession`을 도구마다 먼저 부른다. 장부에 살아 있는 세션이 없거나 문맥의 세션·세대가 장부의 지금 세션과 다르면 네 도구 모두 `session_retired`이고, 장부를 읽지 못하면 `unknown`이다. 둘 다 장부는 `liveSession` 읽기 하나만 부른다. 지금 세션의 호출이면 `worker_status`·`cancel_worker`는 장부로 가고, `start_worker`는 질문을 저장하고 대조한 뒤 장부에 적고(아래 "질문의 저장과 입력 고정"), `worker_result`는 자기 부탁에 `unknown`이다. 검사에 걸리면 그 거절(정지 문맥의 `stopped`, 정지를 모르는 문맥의 `stop_unknown`, 틀린 인자의 `malformed_argument` 등)이 먼저 나고, 그때 장부 호출은 0이다.
 
 같은 장부 읽기를 request_reply 처리기 후보(`frontdoor/reply-tool.ts`)의 `ReplySessionPort.liveSession`에도 쓰도록 `liveSessionPort`를 내놓는다. 두 처리기의 `liveSession`은 같은 꼴·같은 뜻이라, 따로 옮기면 모름과 없음의 경계가 갈라진다. 이 공장 밖의 조각이 그 포트를 만들 때도 이 함수를 쓴다.
 
@@ -9,11 +9,12 @@
 ## 공개 면
 
 ```ts
-createToolPorts(deps: ToolAdapterDeps): ToolPorts   // 얼린 객체. 장부 함수 여섯·judge·random.bytes·cancel.observe가 함수가 아니거나 results가 없으면 만들 때 TypeError
+createToolPorts(deps: ToolAdapterDeps): ToolPorts   // 얼린 객체. 장부 함수 일곱·judge·random.bytes·cancel.observe가 함수가 아니거나 results가 없으면 만들 때 TypeError
 liveSessionPort(ledger: Pick<Ledger, "liveSession">): () => Answer<{ id, generation } | null>   // liveSession이 함수가 아니면 만들 때 TypeError
+briefReader(ledger: Pick<Ledger, "inputSource">, results: ResultBackend): (query: { ref, owner, digest, now }) => BriefReadAnswer   // 던지지 않는다
 
 interface ToolAdapterDeps {
-  ledger: ToolLedger;        // Pick<Ledger, "liveSession" | "findToolRequest" | "readToolRequest" | "recordToolRequest" | "cancelToolRequest" | "unansweredInstructions">
+  ledger: ToolLedger;        // Pick<Ledger, "liveSession" | "findToolRequest" | "readToolRequest" | "recordToolRequest" | "cancelToolRequest" | "unansweredInstructions" | "inputSource">
   results: ResultBackend;    // 질문을 저장하고 대조하는 보관소. 저장한 질문을 읽어 보내는 쪽과 같은 폴더의 백엔드
   policy: ToolPolicyPort;    // 역할·목적 분류의 허용 판단. 처리기가 답을 확인한다
   config: ToolConfig;        // 만들 때 한 번 읽어 고정
@@ -34,19 +35,21 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 `start_worker`의 순서(`scheduler/tools.ts`의 `startWorker`):
 
 1. 정책을 묻고, 질문이 놓일 자리와 digest를 계산한다(`briefs.place`, 저장하지 않는다).
-2. 장부에서 같은 재시도 키를 찾는다. 다른 질문(또는 다른 역할)의 줄이면 `retry_conflict`이고 **저장하지 않는다**.
-3. 줄이 없으면 질문을 저장한다(`briefs.store`). 다시 읽어 확인한 뒤에만 다음으로 간다.
+2. 장부에서 같은 재시도 키를 찾는다. 다른 질문(또는 다른 역할)의 줄이면 `retry_conflict`이고 **저장하지 않는다**. 거절에 그 작업의 참조(`ref`)를 싣는다.
+3. 줄이 없으면 질문을 저장한다(`briefs.store`). 기한은 입력의 원문 만료다. 입력이 닫혔으면(만료·잊음·취소) 저장하지 않고 `input_closed`다. 다시 읽어 확인한 뒤에만 다음으로 간다.
 4. 저장한 질문을 읽어 대조한다(`inputPinned`). 줄이 이미 있어도 본다.
 5. 줄이 없을 때만 장부에 적는다(`recordStart`).
 
 | 끊기거나 어긋난 자리 | 처리기의 답 | 남는 것 | 다시 부탁하면 |
 |---|---|---|---|
 | 저장 실패 | `unknown` | 장부 0줄 | 처음부터 다시 |
-| 저장 뒤 장부 쓰기 실패·거절 | `unknown`(거절이면 그 거절) | 질문 파일 하나 | 같은 질문이면 그 파일을 그대로 쓴다. 다른 질문은 다른 자리라 막히지 않는다 |
+| 저장 뒤 장부가 확정으로 거절(`stopped`·`intake_closed`) | 그 거절 | 없음. 이번에 만든 파일은 곧바로 지운다(이미 있던 파일은 둔다) | 처음부터 다시 |
+| 저장 뒤 장부에 적혔는지 모름 | `unknown` | 질문 파일 하나 | 같은 질문이면 그 파일을 그대로 쓴다. 다른 질문은 다른 자리라 막히지 않는다 |
+| 입력이 닫힘(만료 정각부터, 잊음, 취소) | `input_closed`. 이미 맡긴 작업이 있으면 그 참조도 | 그대로. 정리가 지운다 | 정리 앞이든 뒤든 같은 거절 |
 | 장부에 적은 뒤 답을 잃음 | `unknown` | 줄 하나, 파일 하나 | 같은 참조의 `ok` |
 | 줄은 있는데 파일이 없거나 바이트가 다름 | `input_not_fixed` | 그대로 | 같은 거절. 파일을 다시 만들거나 고치지 않는다 |
 
-`inputPinned`는 `readBrief`가 `ok`면 참, `absent`·`corrupt`·`invalid`면 거짓(`input_not_fixed`), `unknown`이면 모름이다. 보관 기한은 `BRIEF_TTL_MS`(장부의 `SOURCE_RETENTION_MS`에서 온다)이고 정리는 `sweepBriefs`다(`scheduler/result-store-file.md` "작업 질문").
+`inputPinned`는 `briefReader`가 `ok`면 참, `expired`면 `expired`(`input_closed`), `absent`·`corrupt`·`invalid`면 거짓(`input_not_fixed`), `unknown`이면 모름이다. `briefReader`는 장부의 `inputSource`로 입력이 닫혔는지 먼저 보고, 닫혔으면 파일이 있든 없든 `expired`다. 그래서 잊은 입력의 질문은 정리 전에도 이 길로 읽히지 않는다. 정리는 `sweepBriefs`다(`scheduler/result-store-file.md` "작업 질문").
 
 ## 지금 장부의 연산 (설계 조사와의 대조)
 
@@ -59,7 +62,7 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 | `recordStart` | `recordToolRequest`로 | 같음 | `recordToolRequest`(쓰기 모드 `start`, `created`·`existing`·`conflict`) |
 | `requestCancel` | `cancelAdapter`로 | 같음 | `cancel.ts`의 `cancelAdapter`(안에서 `cancelToolRequest`) |
 | `liveSession` | 없음(U6) | `liveSession()`으로 이름 옮기기. 장부는 `Read<{ sessionId, generation, runId } \| null>`을 내고 세대는 그 세션 줄의 `start_seq`다(`ledger.md` "지금 세션") | `ledger.ts`의 `liveSession` |
-| `inputPinned` | 없음 | 장부가 아니라 결과 보관소가 답한다. 질문 글을 감독이 저장하고 그 참조와 digest를 장부에 적으므로, 저장한 글을 다시 읽어 소유자·digest·바이트를 대조한다. 입력 줄의 원문 digest(`inputs.source_digest`)는 다른 것이다: 그것은 현관 입력 원문의 digest이고 `input_digest`는 질문 글의 digest다 | `scheduler/result-store.ts`의 `readBrief` |
+| `inputPinned` | 없음 | 장부의 `inputSource`(입력이 닫혔는지)와 결과 보관소가 답한다. 질문 글을 감독이 저장하고 그 참조와 digest를 장부에 적으므로, 저장한 글을 다시 읽어 소유자·digest·바이트를 대조한다. 입력 줄의 원문 digest(`inputs.source_digest`)는 다른 것이다: 그것은 현관 입력 원문의 digest이고 `input_digest`는 질문 글의 digest다 | `ledger.ts`의 `inputSource`, `scheduler/result-store.ts`의 `readBrief` |
 | `readResult` | 없음(R2) | **여전히 없음**. 부탁 참조에서 이은 실행의 결과 참조·digest를 읽는 연산이 없다(결과 참조는 반영 전 보고에만 있다: `pendingReports`). 결과 보관소의 `readStored`는 참조·소유자·digest와 판정 포트(`ReadGate`)를 받는데 그 규칙(D-22·O18)을 정하지 않았다. 검사 통과의 근거도 장부에 없다 | `ledger.ts`의 `pendingReports`·`markResult`, `result-store.ts`의 `readStored` |
 
 ## 포트와 장부 연산의 대조
@@ -71,10 +74,10 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 | `recordStart(input)` | `recordToolRequest({ ref: 후보, owner, dedupeKey, role, purpose, sourceRef, inputDigest, sessionId, callId, now })` | 후보는 `newUuid(random)`. 결과와 돌려준 줄을 넘긴 값과 대조한다(아래 표). 거절은 `stopped` → `stopped`, `intake_closed`·`snapshot_hold` → `intake_closed`(`ledger.md` "작업 부탁"의 옮김), 그 밖은 모름 | `:164`~`:200` |
 | `liveSession()` | `liveSession()` | `Read<{ sessionId, generation, runId } \| null>` → `{ id, generation } \| null`(`runId`는 버린다). 값이 `null`일 때만 `null`(처리기의 `session_retired`). Read 꼴이 아님, 읽기 실패(`known: false`), 던짐, 세션 ID가 `PATTERNS.sessionId` 꼴이 아님, 세대가 0 이상 안전 정수가 아님은 모름(`unknown`). 부를 때마다 다시 읽는다 | `liveSessionPort` `:210` |
 | `requestCancel(input)` | `cancelAdapter`(→ `cancelToolRequest`. 장부가 지시를 적은 뒤 `unansweredInstructions`로 그 줄을 찾고 연결 문·서명을 확인하면 `task_cancel` 송신을 **최대 한 번 시도**한다. 전달 결과는 관측으로만 온다) | 취소 어댑터의 답 그대로: 적었으면 `{ ok: true, phase }`, `transition_denied`는 `already_ended`, 그 밖은 모름. 지시의 요청 ID는 호출마다 새 UUID(문맥의 `callId`가 아니다). `accepted`는 장부 접수이지 전달 확인이 아니다: 연결 문이 `no_connection`이면 송신 0회, 관측 `recorded_not_sent`다(`dispatch/cancel.ts`의 `cancelAdapter`) | `:259` |
-| `inputPinned(query)` | 없음(보관소의 `readBrief`) | `ok` → 참, `absent`·`corrupt`·`invalid` → 거짓, `unknown`·던짐 → 모름 | `:248` |
-| `readResult(ref)` | 없음 | 늘 `{ known: false }` | `:257` |
+| `inputPinned(query)` | `inputSource`(와 보관소의 `readBrief`) | `ok` → 참, `expired` → `expired`, `absent`·`corrupt`·`invalid` → 거짓, `unknown`·던짐 → 모름 | `:278`, `briefReader` `:239` |
+| `readResult(ref)` | 없음 | 늘 `{ known: false }` | `:289` |
 
-질문 포트(`briefs`)는 장부가 아니라 보관소의 `briefPlace`·`storeBrief`에 잇는다(`:229`). `too_large`·`expired`만 이름 그대로 넘기고, 꼴 밖의 입력·다른 종류와의 충돌·보관 실패는 모름이다.
+질문 포트(`briefs`)는 보관소의 `briefPlace`·`storeBrief`에 잇고, 저장 전에 장부의 `inputSource`로 기한을 얻는다(`:252`). 입력이 닫혔으면 `expired`다. 보관소의 `too_large`·`expired`는 이름 그대로 넘기고, 입력 수명을 모름·접수하지 않은 입력·꼴 밖의 입력·다른 종류와의 충돌·보관 실패는 모름이다. 이번 호출이 파일을 새로 만들었을 때만 그 파일을 지우는 `discard`를 함께 준다.
 
 장부 줄의 칸은 한 번씩만 읽어(`readFields`) 소유자 판정과 옮김(`toWork`)이 같은 값을 쓴다. 옮길 때 재시도 키는 장부의 중복 키 꼴(`src/ledger/input.ts`의 `REF`: 1~200자, 첫 글자 영숫자)을 그대로 검사한다. 참조로 찾은 줄은 처리기가 키를 대조하지 않으므로 빈 키의 줄을 이 검사가 거르지 않으면 자기 줄로 읽히고 취소된다.
 
@@ -104,7 +107,9 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 | `liveSession` | 읽기 실패·닫힌 장부(실제 장부) | 모름 | 넷 모두 `unknown` | 장부 호출은 `liveSession`만 | "장부 읽기 실패와 닫힌 장부" |
 | `liveSession` | 던짐 / Read 꼴 아님 / 세션 ID·세대 꼴 밖 / 포트 꼴(`id`)로 답함(대역) | 모름 | `unknown` | 장부 호출은 `liveSession`만 | "장부의 답이 던지거나" |
 | `inputPinned` | 온전한 질문 / 바이트가 바뀜·없음·남의 것·다른 digest / 보관소를 못 읽음 | 참 / 거짓 / 모름 | 접수 / `input_not_fixed` / `unknown` | 참일 때만 대기 1줄 | "입력 고정은 온전하면 참", "보관소의 바이트를 바꾸면" |
+| `briefs.store`·`inputPinned` | 닫힌 입력(만료 정각·취소·잊음) / 장부를 못 읽음 | `expired` / 모름 | `input_closed`(맡긴 작업이 있으면 참조도) / `unknown` | 없음 | "질문의 기한" 묶음, "잊은 질문", "장부를 읽지 못하면" |
 | `briefs.store` | 저장 실패 / 16,384바이트 초과 | 모름 / `too_large` | `unknown` / `malformed_argument`(`task.brief`) | 없음 | "저장이 실패하면", "글자 수 상한 안이어도" |
+| `briefs.store` | 저장 뒤 장부의 확정 거절 | 저장됨(`discard`) | 그 거절 | 없음, 파일 0개 | "장부가 확정으로 거절하면" |
 | `briefs.store` | 저장 뒤 장부 쓰기 실패, 같은 질문을 다시 | 저장됨(그대로 씀) | `unknown` → `ok` | 대기 1줄, 파일 1개 | "저장은 됐는데" |
 | `readResult` | 자기 부탁 / 없는 부탁 / 남의 부탁 | 모름 / (안 부름) / (안 부름) | `unknown` / `not_found` / `not_found` | 없음 | "worker_result는 자기 부탁이면" |
 | `findByRetryKey` | 새 키 | `null` | 기록으로 감 → `ok`, `waiting_assignment` | 대기 1줄 | "새 부탁은 대기로 한 줄" |
@@ -145,8 +150,8 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 
 | 번호 | 조건 | 자리 | 시험 | 원문 |
 |---|---|---|---|---|
-| C28 | 취소 어댑터의 관측은 부르기 전에 등록하고, 관측에 새 쓰기를 잇지 않는다 | 관측 포트는 공장을 만들 때 받고 없으면 던진다(`:283`, `:267`). 이 어댑터는 관측을 그대로 넘길 뿐 받아서 쓰지 않는다. 관측을 받는 쪽이 새 쓰기를 잇지 않는 것은 조립(N5)의 몫 | "대기 부탁은 not_started로"(처리기가 답하기 전에 관측이 와 있음), "조립: 취소 관측 포트" | `dispatch/cancel.md` "관측을 받는다" |
-| C31 | 처리기 포트와 장부의 어긋남을 어댑터로 | 이름 옮기기 다섯(`:210`, `:148`, `:155`, `:164`, `:259`), 입력 고정은 보관소로(`:248`), 없는 연산은 모름(`:257`) | 위 표 전부 | `scheduler/tools.ts`의 `ToolLedgerPort`, `ledger.md` "작업 부탁" |
+| C28 | 취소 어댑터의 관측은 부르기 전에 등록하고, 관측에 새 쓰기를 잇지 않는다 | 관측 포트는 공장을 만들 때 받고 없으면 던진다(`:315`, `:299`). 이 어댑터는 관측을 그대로 넘길 뿐 받아서 쓰지 않는다. 관측을 받는 쪽이 새 쓰기를 잇지 않는 것은 조립(N5)의 몫 | "대기 부탁은 not_started로"(처리기가 답하기 전에 관측이 와 있음), "조립: 취소 관측 포트" | `dispatch/cancel.md` "관측을 받는다" |
+| C31 | 처리기 포트와 장부의 어긋남을 어댑터로 | 이름 옮기기 다섯(`:210`, `:148`, `:155`, `:164`, `:291`), 입력 고정은 장부의 입력 수명과 보관소로(`:278`), 없는 연산은 모름(`:289`) | 위 표 전부 | `scheduler/tools.ts`의 `ToolLedgerPort`, `ledger.md` "작업 부탁" |
 | C32 | `stop_unknown`·같은 호출 ID 재호출은 `unknown` | `stop_unknown`은 기록(`:182`)과 취소(`cancelAdapter`) 모두 모름. 같은 호출 ID의 재호출은 **장부에서 부딪히는 길이 없다**: 시작은 재시도 키가 같아 같은 줄의 `ok`, 취소는 호출마다 새 요청 ID라 지시가 한 줄 더 적히고 `accepted`. 장부의 남은 `invariant_violation`은 모름 | "정지 기록이 없으면", "장부의 stop_unknown", "같은 호출 ID로 두 번", "같은 재시도 키를 다시" | `dispatch/cancel.md` "세션 재호출" |
 | C33 | `credential`은 `selectAccount`가 고른 계정의 것 | **이 어댑터의 면에 닿지 않는다.** 도구 요청은 실행기·자격 없이 대기로 적히고(`recordToolRequest`), 자격은 배정 박자(`assign-loop.ts`의 `credentials`)가 고른다. 이 모듈은 자격을 받지도 만들지도 않는다 | 정적 시험(배정 연산 `assignToolRequest`를 부르지 않음) | `dispatch/pick.md` "뒤 조각이 지킬 것" |
 | C34 | `facts`는 대조한 근거로만, 모르면 비움 | **이 어댑터의 면에 닿지 않는다**(`facts`는 배정 고르기의 입력). 같은 원칙을 이 어댑터의 답에 적용했다: 장부가 답하지 못한 것은 채우지 않고 모름(닫은 `readResult`, `ownedRead`, `liveSessionPort`) | 위 표의 모름 칸 | `dispatch/pick.md` "뒤 조각이 지킬 것" |
@@ -155,8 +160,8 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 ## 정한 것
 
 - **세션·입력 고정의 주입 자리를 두지 않았다.** 공장이 `liveSession`·`inputPinned`를 바깥에서 받게 하면 장부나 보관소가 아닌 값이 그 자리를 채울 수 있다. 공장은 장부와 보관소만 받고 두 포트를 이 파일에서 만든다. 장부 포트의 시험은 처리기 포트의 그 칸과 질문 포트만 대역으로 바꾸고 나머지는 실제 장부로 돈다.
-- **질문의 자리는 소유자·재시도 키·질문 digest에서 나온다.** 키만으로 정하면 장부에 적히지 못한 질문 하나가 기한까지 그 키의 다른 질문을 막는다. 대신 장부 쓰기가 계속 거절되는 동안 질문을 바꿔 가며 부탁하면 질문마다 파일이 하나씩 남는다(기한 뒤 정리).
-- **재시도의 같음은 질문 글까지다.** 세션이 바뀐 뒤 같은 목적을 다른 문장으로 다시 부탁하면 기존 작업을 돌려주지 않고 `retry_conflict`다. 기존 작업을 돌려주면 다른 질문의 답을 이 질문의 답으로 받는다.
+- **질문의 자리는 소유자·재시도 키·질문 digest에서 나온다.** 키만으로 정하면 장부에 적히지 못한 질문 하나가 기한까지 그 키의 다른 질문을 막는다. 대신 장부 쓰기의 결과를 모르는 동안 질문을 바꿔 가며 부탁하면 질문마다 파일이 하나씩 남는다(기한 뒤 정리).
+- **재시도의 같음은 질문 글까지다.** 세션이 바뀐 뒤 같은 목적을 다른 문장으로 다시 부탁하면 기존 작업을 돌려주지 않고 `retry_conflict`다. 기존 작업을 돌려주면 다른 질문의 답을 이 질문의 답으로 받는다. 대신 거절에 기존 작업의 참조를 실어, 본체가 그 작업을 알고 이어서 묻게 한다. 싣는 것은 자기 소유의 줄뿐이다.
 - **`liveSession`의 옮김은 `liveSessionPort` 하나이고 이 파일에 둔다.** 장부의 답을 처리기 꼴로 옮기는 규칙(모름과 없음의 경계, 꼴 검사)이 이 어댑터의 일이고, 조립(`runtime/boot.ts`)이 이미 이 파일을 가져온다. `frontdoor/reply-tool.ts`에 두면 현관 처리기가 장부의 답 꼴을 알게 되고, 두 곳에 두면 갈라진다.
 - **`liveSession`의 `null`은 장부가 읽은 값이 `null`일 때뿐이다.** 모름을 `null`로 바꾸면 살아 있는 세션의 호출을 `session_retired`로 거절하고, 값을 지어내면 호출권을 잃은 세션의 호출이 통과한다. 세대는 장부의 `start_seq`를 그대로 넘기고, 부를 때마다 다시 읽는다(앞서 읽은 값을 쓰면 `session_stop` 뒤의 호출이 통과한다).
 - **소유자가 UUID 꼴의 다른 값인 줄은 모름이 아니라 없음이다.** 꼴이 아닌 소유자(빈 문자열 등)는 누구의 줄인지 가릴 수 없어 모름이다. 처리기 포트의 전제(`tools.ts`의 `findByRetryKey` 주석)대로다. 그래야 남의 줄이 있든 없든 답이 같다(모름으로 답하면 그 키·참조에 남의 줄이 있다는 것이 드러난다). 장부의 두 조회는 SQL에서 이미 소유자로 거르므로 이 대조는 손상된 장부에서만 갈린다.
@@ -172,8 +177,8 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 
 - **request_reply 처리기 후보를 잇는 쪽(`runtime/reply-tool-wiring.ts`):** `ReplySessionPort.liveSession`은 `liveSessionPort(ledger)`로 만들고, 장부는 도구 처리기의 포트와 같은 열기의 객체를 쓴다. 같은 옮김을 따로 쓰지 않는다.
 - **U6(세션 계약):** 같은 호출 ID의 답 재생(저장의 담당, 범위, 보존 기간)을 정한다. 그 전까지 시작한 실행의 같은 취소를 다시 보내면 지시가 한 줄씩 더 적힌다(`cancel.md` "세션 재호출").
-- **질문을 실행기로 보내는 쪽:** 장부의 부탁 줄이 가진 셋(`owner`·`sourceRef`·`inputDigest`)으로 `readBrief`를 부르고 `ok`의 바이트만 보낸다. 시험 작업(`runtime/test-assign.ts`의 부탁)은 보관소에 질문이 없어 `ok`가 나오지 않는다. `unknown`은 나중에 다시 읽고, `absent`·`corrupt`·`invalid`는 다시 읽어도 같다.
-- **도구를 실제로 잇는 쪽:** `sweepBriefs`를 주기로 부른다. `inUse`에는 장부의 `toolRequestSourcesInUse({ now })`를 그대로 넣는다. **부르지 않으면 질문은 지워지지 않는다.** 정리·저장·장부 쓰기는 모두 동기라 await 없이 부르면 저장과 장부 기록 사이에 끼지 않는다.
+- **질문을 실행기로 보내는 쪽:** 장부의 부탁 줄이 가진 셋(`owner`·`sourceRef`·`inputDigest`)과 장부 시계의 `now`로 `briefReader`를 부르고 `ok`의 바이트만 보낸다. `readBrief`를 바로 부르면 잊은 입력의 질문이 정리 전까지 읽힌다. 시작을 적기 전에 읽고, 같은 동기 흐름에서 읽은 사본을 보낸다: 도는 작업의 질문도 기한에 지워진다. 시험 작업(`runtime/test-assign.ts`의 부탁)은 보관소에 질문이 없어 `ok`가 나오지 않는다. `unknown`은 나중에 다시 읽고, `expired`·`absent`·`corrupt`·`invalid`는 다시 읽어도 같다.
+- **도구를 실제로 잇는 쪽:** `sweepBriefs`를 주기로 부른다. `ended`에는 장부의 `endedInputs({ now })`를 그대로 넣는다. **부르지 않으면 질문은 지워지지 않고, 잊은 질문의 파일은 다음 정리까지 남는다**(그동안 `briefReader`로는 읽히지 않는다). 답의 `endings: "unknown"`과 `unverified`는 로그에 드러낸다. 정리·저장·장부 쓰기는 모두 동기라 await 없이 부르면 저장과 장부 기록 사이에 끼지 않는다.
 - **R2·결과 읽기:** 부탁 참조(소유자 대조 뒤)에서 이은 실행의 결과 참조·digest·검사 통과·정리 대기를 읽는 장부 연산과 `ReadGate`의 규칙을 정한 뒤 `readResult`를 `readStored`에 잇는다. 확정 전(결과 참조 없음)이면 `none`, 읽기 실패·판정 모름이면 모름이다. `readResult(ref)`는 소유자를 받지 않으므로 그 읽기가 소유자를 다시 대조할 근거를 함께 줘야 한다.
 - **N5(진입점):** 처리기에 넘길 포트는 이 공장 하나로 만든다. 장부는 박자·표식·처리기와 **같은 열기의 객체**, 취소의 `clock`은 **장부에 주입한 시계와 같은 시계**(공유 비후퇴 시계), `random`은 암호학적 난수, `links`는 그 실행기의 `Link`와 부르는 순간의 시각으로 계약 v1의 `mayIssue`를 동기로 부르는 문, `sink`는 싣는 순간 시한·정지 세대·대상 연결을 다시 보는 내보내기 포트(`runtime/sink.ts`)다. 처리기 문맥의 `now`도 같은 시계에서 읽는다. 관측(`observe`)은 받는 쪽을 먼저 붙이고, 관측에 새 쓰기나 새 요청 ID의 발급을 잇지 않는다(`record_unknown`은 `unansweredInstructions()`에서 그 요청 ID를 찾았을 때만 적혔다고 본다). 처리기 호출과 박자는 같은 이벤트 루프에서 겹치지 않게 부른다(취소 어댑터는 시계 읽기부터 지시 줄 대조까지 동기다).
 - **관리 통로:** 도구 처리기의 포트를 관리 명령에 다시 쓰지 않는다. 소유자를 가리지 않는 읽기(`listWaitingToolRequests`)를 이 포트에 잇지 않는다(본체가 남의 부탁을 알게 된다).

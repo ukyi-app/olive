@@ -2,7 +2,7 @@
   "status": "candidate",
   "tool": "start_worker",
   "case": "retry-conflict",
-  "description": "같은 논리 요청·같은 목적의 재시도인데 질문이 다르다(적힌 digest와 다른 digest가 된다). 기존 실행을 돌려주지도, 새로 만들지도 않는다.",
+  "description": "같은 논리 요청·같은 목적의 재시도인데 질문이 다르다(적힌 digest와 다른 digest가 된다). 기존 실행으로 받지도, 새로 만들지도 않고, 이미 맡긴 작업의 참조만 거절에 싣는다.",
   "context": {
     "session": { "id": "session-2", "generation": 2 },
     "requestId": "aaaaaaaa-0000-4000-8000-000000000001",
@@ -34,7 +34,7 @@
     }
   },
   "expect": {
-    "answer": { "outcome": "refused", "tool": "start_worker", "reason": "retry_conflict", "field": null },
+    "answer": { "outcome": "refused", "tool": "start_worker", "reason": "retry_conflict", "field": null, "ref": "cccccccc-0000-4000-8000-000000000001" },
     "writes": 0
   }
 }
