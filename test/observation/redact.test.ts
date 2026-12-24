@@ -45,6 +45,21 @@ test("redact: 파드와 모든 PodTemplate의 env·command·args·probe·lifecyc
   expect(container.readinessProbe.httpGet.path).toBe("/ready?[masked]");
 });
 
+test("redact: 이벤트·오류 메시지와 칸 이름에 색 코드가 끼어도 가린다", () => {
+  const secret = plain("colored");
+  const red = (text: string) => `\u001b[31m${text}\u001b[0m`;
+  const event = { kind: "Event", message: `failed: ${red("password")}=${secret}, ${red(plants.AWS_KEY)}` };
+  const pod = {
+    spec: { containers: [{ name: "web", env: [{ name: "A", value: secret }] }] },
+    status: { message: `echo ${red(secret.slice(0, 5))}${secret.slice(5)}`, [red("db_password")]: plain("named"), options: [{ name: `${red("to")}ken`, value: plain("pair") }] },
+  };
+  for (const [kind, object] of [["Event", event], ["Pod", pod]] as const) {
+    const out = shown(object, kind);
+    expect([kind, out.match(/fake-(?:colored|named|pair)/g), out.includes(plants.AWS_KEY)]).toEqual([kind, null, false]);
+  }
+  expect((redact(event, "Event").value as typeof event).message).toBe("failed: password=[masked:assignment], [masked:credential]");
+});
+
 test("redact: 모든 깊이의 annotation은 키만 남기고 managedFields는 없앤다", () => {
   const lastApplied = JSON.stringify({ spec: podSpec() });
   const metadata = {

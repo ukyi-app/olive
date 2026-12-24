@@ -210,7 +210,9 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
     if ("ok" in result) {
       body = JSON.stringify(result);
       // 칸마다의 가림이 빠뜨린 것을 다른 길로 한 번 더 본다. 남았으면 어느 칸인지 알 수 없으므로 통째로 막는다.
-      if (residue(body).length > 0) result = { code: "blocked", reason: "secret_remains" };
+      // 로그·지표의 항목은 signals-answer.ts가 자른 뒤에 하나씩 확인했다. 여기서 이어진 글로 또 보면 두 줄에 걸친 글이 비밀 꼴로 읽혀, 로그를 쓰는 쪽이 조회를 끌 수 있다.
+      const unchecked = "untrusted" in result ? JSON.stringify({ ...result, untrusted: undefined }) : body;
+      if (residue(unchecked).length > 0) result = { code: "blocked", reason: "secret_remains" };
       else if ("untrusted" in result) body = encode(result);
     }
     const failure = "ok" in result ? null : result;

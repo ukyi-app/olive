@@ -107,23 +107,25 @@
 | `step_too_small` | `step`이나 하위 질의의 간격을 60초(6시간이 넘으면 300초) 이상으로 준다 |
 | `query_unproven` | 48시간과 창 안에서만 읽는지 입증하지 못했다. 아래의 꼴로 바꾼다 |
 
-**LogsQL(`logsql.ts`):** VictoriaLogs가 `start`·`end`를 질의와 모든 하위 질의에 함께 건다. 질의 속 `_time`은 창을 좁힐 뿐이다. 그것을 푸는 `options(...)`, 이름을 적지 않은 파이프(`| count()`), 표(`PIPES`) 밖의 파이프, `#` 주석을 거절한다.
+**LogsQL(`logsql.ts`):** VictoriaLogs가 `start`·`end`를 질의와 모든 하위 질의에 함께 건다. 질의 속 `_time`은 창을 좁힐 뿐이다. 그것을 푸는 `options(...)`, 이름을 적지 않은 파이프(`| count()`), 표(`PIPES`) 밖의 파이프, 표(`STATS`) 밖의 `stats` 함수, `#` 주석을 거절한다. `stats`로는 세기와 길이만 받는다. 값을 모아 보려면 `uniq by (칸)`이나 `top by (칸)`을 쓴다.
 
-**MetricsQL(`metricsql.ts`):** 창을 묶는 매개변수가 없어 글에서 길이를 더한다. `@`, `WITH`, 음수 `offset`, `[5i]`, 함수 밖의 `m[5m]`, 표(`ROLLUPS`, `FUNCTIONS`) 밖의 함수를 거절한다. `sum by (pod) (m[5m])`처럼 말 뒤 괄호의 창은 `sum(m[5m]) by (pod)`로 쓴다.
+**MetricsQL(`metricsql.ts`):** 창을 묶는 매개변수가 없어 글에서 길이를 더한다. `@`, `WITH`, 음수 `offset`, `[5i]`, 함수 밖의 `m[5m]`, 표(`ROLLUPS`, `FUNCTIONS`) 밖의 함수, `prefix`라는 말(`group_left(…) prefix "…"`)을 거절한다. `sum by (pod) (m[5m])`처럼 말 뒤 괄호의 창은 `sum(m[5m]) by (pod)`로 쓴다.
 
 - **세지 않는 되돌아보기:** 창을 적지 않아도 VictoriaMetrics는 롤업 한 겹마다 5분과 `step` 둘까지 더 앞을 읽는다. 48시간에는 세지 않고, 합쳐 2시간을 넘는 질의만 거절한다. 그래서 지표는 많으면 50시간 전의 표본까지 닿는다.
-- **값을 바꾸는 파이프와 `label_*` 함수가 없는 까닭:** `extract "ghp_<x>"`처럼 비밀의 꼴을 깨뜨려 비밀 검사를 지나간다. 표를 넓히면 `test/observation/signals.test.ts`의 거절 목록을 함께 본다.
+- **값이나 이름을 바꾸는 파이프·함수가 없는 까닭:** `extract "ghp_<x>"`와 `label_*`은 비밀의 꼴을 깨뜨리고, `stats values(_msg)`는 원문을 JSON으로 감싸고, `stats max(password) as x`와 `prefix`는 이름을 바꿔, 모두 비밀 검사를 지나간다. 표를 넓히면 `test/observation/signals.test.ts`의 거절 목록을 함께 본다.
 
 ## 가림
 
-차례는 넷이고 앞의 것이 놓친 것을 뒤의 것이 본다. 로그 한 줄과 시계열의 label 묶음도 객체 하나로 보고 같은 차례를 지난다. 자르기는 그 뒤다. 그래서 `request`, `data`처럼 칸 표에 있는 이름은 로그에서도 통째로 가려진다.
+차례는 넷이고 앞의 것이 놓친 것을 뒤의 것이 본다. 로그 한 줄과 시계열의 label 묶음도 객체 하나로 보고 같은 차례를 지난다. 자르기는 그 뒤다. 그래서 `request`, `data`처럼 칸 표에 있는 이름은 로그에서도 통째로 가려진다. 칸의 글 전체가 JSON 객체나 배열이면 풀어서 그 안의 칸도 같은 규칙으로 본다. 가린 것이 있을 때만 다시 적으므로 띄어쓰기가 바뀔 수 있고, 2^53을 넘는 정수는 따옴표가 붙는다.
+
+먼저 폭 없는 글자와 ANSI 색 코드를 지운다(`scan.ts`의 `withoutInvisible`). 실제 ESC와 글자로 적힌 `\u001b[…m` 꼴이 모두 대상이고, 답에도 남지 않는다.
 
 1. **칸의 자리(`redact.ts`):** env 값, annotation 값, `command`·`args`, HTTP 헤더 값, Argo의 helm·kustomize·plugin 설정, ExternalSecret 템플릿, ACME 토큰 등을 값과 상관없이 `[masked]`로 바꾼다. 경로가 아니라 칸 이름에 걸어 중첩 사본에도 듣는다. 처음 보는 칸도 이름의 끝말이 비밀을 뜻하면(`app.jwt_secret`, `DB_PASSWORD_PROD`) 가린다. `managedFields`는 없앤다.
 2. **메시지의 되풀이(`echoes.ts`):** 쿠버네티스와 Argo는 칸 값을 메시지에 다시 적는다. 두 겹으로 자른다.
    - 1에서 가린 값을 모아 **같은 객체의** 다른 글에서 지운다. 따옴표·줄바꿈·이스케이프가 바뀐 꼴도 찾는다. 네 글자보다 짧은 값, 메시지의 고정 낱말(`COMMON_WORDS`), 답에 보이는 이름·포트·이미지·경로(`:`, `@`, `/`로 나눈 조각까지), 시각, 한 낱말 `reason`과 같은 값은 지우지 않는다. `last-applied` 사본에만 있는 이름과 이미지는 보이는 값으로 치지 않는다.
    - 이벤트처럼 원래 칸이 없는 글은 알려진 앞말(`ECHOES`) 뒤를 자른다. 닫는 표시가 없으면 끝까지 자른다.
 3. **비밀 검사(`src/secret-scan/scan.ts`):** 남은 모든 글과 JSON 키에서 자격, 이메일, tailnet 이름, Tailscale 주소를 `[masked:종류]`로 바꾼다. 자리를 짚을 수 없으면 그 칸 전체가 `[masked:blocked]`다.
-4. **마지막 확인:** 완성한 답 전체에 비밀 꼴이 남았으면 통째로 막는다(`secret_remains`).
+4. **마지막 확인:** 완성한 답 전체에 비밀 꼴이 남았으면 통째로 막는다(`secret_remains`). 로그와 지표의 항목은 자른 뒤에 하나씩 보고 그 항목만 비운다(`blocked: true`). 이어진 글로 보면 두 줄에 걸친 글이 비밀 꼴로 읽혀, 로그 한 줄이 답 전체를 막는다.
 
 **가림은 넘칠 수 있다.** env에만 있는 호스트 이름처럼 비밀이 아닌 값도 같은 객체의 메시지에서 `[masked]`가 된다.
 
@@ -139,8 +141,9 @@
 - **소문자 16진 비밀:** digest와 구별되지 않아 이름이 붙어 있을 때만 가린다.
 - **Issuer의 `vault.auth.appRole.roleId`:** 비밀번호가 아닌 신원 값이라 남긴다.
 - **여러 로그 줄에 나뉜 비밀:** 줄마다 따로 검사한다. 줄마다 찍힌 PEM의 짧은 끝 줄은 남을 수 있다.
-- **질의로 캐묻기:** `_msg:~"token=a.*"`의 줄 수처럼, 가린 값을 조건으로 맞혀 보는 질의는 막지 않는다. `stats max(password) as x`처럼 이름을 바꿔 셈한 값은 이름으로는 가려지지 않고 꼴로만 가려진다.
-
+- **다른 글에 섞인 JSON 속 이름-값 쌍:** `sent {"name":"DB_PASSWORD","value":"…"}`처럼 앞뒤에 글이 붙은 JSON은 풀지 않는다. `"password":"…"`처럼 이름이 바로 붙은 값은 가린다.
+- **질의로 떼어 낸 칸:** 가림은 답에 함께 온 칸만 본다. `{name: "DB_PASSWORD", value: …}` 줄에서 `| fields value`로 값만 받거나, `db_password` 칸의 값이 되풀이된 `_msg`만 받으면 꼴이 없는 값은 남는다. `delete`, `uniq by`, `top by`, `stats by`, `field_values`, 지표의 `sum by`도 같다.
+- **질의로 캐묻기:** `_msg:~"token=a.*"`의 줄 수처럼, 가린 값을 조건으로 맞혀 보는 질의는 막지 않는다.
 ## 기록
 
 요청마다 stdout에 JSON 한 줄이다(`relay.ts`의 `AuditLine`). 로그·지표의 `resource`는 `logs/query`처럼 길의 이름이다. 시각, 리소스, 네임스페이스, 결과 코드, 크기, 까닭만 있다. 객체 이름, 셀렉터, 질의, 받은 경로, 본문, 토큰은 싣지 않는다.

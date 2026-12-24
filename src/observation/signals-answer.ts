@@ -52,7 +52,7 @@ interface Row {
 export function buildSignalAnswer(mask: typeof redact, { source, limits }: SignalRequest, body: SignalBody): Built | SignalFailure {
   const findings: Findings = {};
   let fields = 0;
-  // 값과 이름을 모두 검사한다. 이름을 붙여 다시 싼 뒤에야 비밀 꼴이 되는 줄은 그 줄만 막는다: 줄 하나로 답 전체를 막을 수 있으면 로그를 쓰는 쪽이 조회를 끌 수 있다.
+  // 항목의 마지막 비밀 확인은 여기뿐이다. 자르고 묶은 뒤의 꼴을 보며, 그 뒤로는 항목을 바꾸지 않는다. 값과 이름을 모두 검사한다. 이름을 붙여 다시 싼 뒤에야 비밀 꼴이 되는 줄은 그 줄만 막는다: 줄 하나로 답 전체를 막을 수 있으면 로그를 쓰는 쪽이 조회를 끌 수 있다.
   const masked = (texts: Record<string, string>, name: "fields" | "labels", shape: (texts: Json) => Row): Row => {
     const result = mask(texts, "Signal");
     const row = shape(result.value as Json);
@@ -137,35 +137,34 @@ function readLines(text: string): Record<string, string>[] | null {
 // 이미 가린 줄을 2KiB에 맞춘다. 가리기 전에 자르면 경계에 걸친 비밀의 앞 조각이 꼴을 잃고 남는다.
 function fitLine(texts: Json): Row {
   const rank = (name: string) => (HEAD_FIELDS.includes(name) ? HEAD_FIELDS.indexOf(name) : HEAD_FIELDS.length);
-  const entries = Object.entries(texts as Record<string, string>).sort(([a], [b]) => rank(a) - rank(b));
-  // {"이름":값} 하나의 크기에서 여닫는 괄호를 빼고 쉼표를 더한 몫이다.
-  const sizes = entries.map(([name, text]) => sizeOf({ [name]: text }) - 1);
-  let total = 1 + sizes.reduce((sum, size) => sum + size, 0);
-  const cut: string[] = [];
+  const all = Object.entries(texts as Record<string, string>).sort(([a], [b]) => rank(a) - rank(b));
+  // 값을 모두 가장 짧게 잘라도 들어가지 않을 칸부터 버린다. 칸을 하나씩 자르며 가장 긴 칸을 다시 찾으므로, 칸 수를 먼저 묶지 않으면 칸이 많은 줄에서 제곱으로 느려진다.
+  const entries: { readonly name: string; text: string; size: number }[] = [];
+  let least = 1;
+  let total = 1;
+  for (const [name, text] of all) {
+    const size = sizeOf(text);
+    // "이름":값과 쉼표에서 값을 뺀 몫이다.
+    const around = sizeOf(name) + 2;
+    least += around + Math.min(size, SHORTEST_CUT);
+    if (least > LINE_MAX_BYTES) break;
+    total += around + size;
+    entries.push({ name, text, size });
+  }
+  const dropped = all.length - entries.length;
+  const cut = new Set<string>();
   while (total > LINE_MAX_BYTES) {
-    let longest = 0;
-    let longestSize = 0;
-    entries.forEach(([, text], i) => {
-      const size = sizeOf(text);
-      if (size > longestSize) [longest, longestSize] = [i, size];
-    });
-    if (longestSize <= SHORTEST_CUT) break;
-    const [name, text] = entries[longest]!;
-    const kept = cutText(text, Math.max(SHORTEST_CUT, longestSize - (total - LINE_MAX_BYTES)));
-    total -= longestSize - sizeOf(kept);
-    entries[longest] = [name, kept];
-    if (!cut.includes(name)) cut.push(name);
+    const longest = entries.reduce((a, b) => (b.size > a.size ? b : a));
+    total -= longest.size;
+    longest.text = cutText(longest.text, Math.max(SHORTEST_CUT, LINE_MAX_BYTES - total));
+    longest.size = sizeOf(longest.text);
+    total += longest.size;
+    cut.add(longest.name);
   }
-  let dropped = 0;
-  for (; total > LINE_MAX_BYTES; dropped += 1) {
-    const [name, text] = entries.pop()!;
-    total -= sizeOf({ [name]: text }) - 1;
-  }
-  const kept = new Set(entries.map(([name]) => name));
-  const item: Json = { fields: Object.fromEntries(entries) };
-  if (cut.length > 0) item.cut = cut.filter((name) => kept.has(name));
+  const item: Json = { fields: Object.fromEntries(entries.map(({ name, text }) => [name, text])) };
+  if (cut.size > 0) item.cut = [...cut];
   if (dropped > 0) item.dropped = dropped;
-  return { item, cut: cut.length > 0 || dropped > 0, points: 0 };
+  return { item, cut: cut.size > 0 || dropped > 0, points: 0 };
 }
 
 // 나가는 글자 수가 아니라 이스케이프한 바이트로 센다. 서로게이트 짝의 가운데는 자르지 않는다.
