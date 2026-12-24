@@ -3,6 +3,8 @@
 // 파일·저장소 열기·대리 듣기·TLS 클라이언트·타이머는 가짜다. 마지막 사례만 루프백의 실제 상호 TLS로 감독 흉내에 붙는다.
 import { afterEach, expect, test } from "bun:test";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type * as tls from "node:tls";
 import { ControlDecoder, encodeAgent, encodeControl, type ReceivedControl } from "../../src/agent/link.ts";
 import type { Envelope } from "../../src/contract/v1/index.ts";
@@ -259,6 +261,43 @@ test("대리 없음·늦음: 상한 안에 hello가 없으면 86으로 끝나고
   expect(h.calls).not.toContain("createTlsClient");
   expect(h.connects).toBe(0);
   expect(h.calls).toContain("listener.stop");
+});
+
+test("대리가 끝내 붙지 않아도 보관 상한이 지난 결과 본문은 그 기동에서 지운다", async () => {
+  const s = settings();
+  const runId = randomUUID();
+  const ids = { stopped: randomUUID(), report: randomUUID() };
+  const summary = "지워야 할 결과 요약";
+  const seed = await ExecutorStore.open(s.storeDir, { now: () => T0 - 168 * 3_600_000 });
+  await seed.adoptStopGeneration(0);
+  await seed.beginRun({
+    run_id: runId,
+    run_generation: 1,
+    state: "preparing",
+    start_stop_generation: 0,
+    instruction_request_id: randomUUID(),
+    deadline_at: T0,
+    lease_until: T0,
+    credential_digest: sha256("x"),
+    exit: null,
+    last_receipt_id: null,
+  });
+  const event = (id: string, action: "receipt_stopped" | "report_result", body: Record<string, unknown>) => ({
+    entry: { id, action, run_id: runId, run_generation: 1, body: { run_id: runId, ...body }, acked: false },
+  });
+  await seed.commit(runId, { state: "ready_result", exit: "completed" }, [
+    event(ids.stopped, "receipt_stopped", { receipt_id: ids.stopped, remaining_processes: 0, exit: "completed", stopped_at: T0 - 168 * 3_600_000 }),
+    event(ids.report, "report_result", { report_id: ids.report, result: { role: "diagnosis", outcome: "completed", summary, items: [], refs: [] } }),
+  ]);
+  const report = () => readFileSync(join(s.storeDir, "outbox", `${ids.report}.json`), "utf8");
+  expect(report()).toContain(summary);
+  const h = harness({ hello: false });
+  const run = begin(h, s);
+  await until(() => h.steps.includes("agent_hello"));
+  expect(report()).not.toContain(summary);
+  h.timers.advance(TIMING.helloWaitMs);
+  expect(await run).toMatchObject({ ok: false, step: "agent_hello", code: EXECUTOR_EXIT.agent_absent });
+  expect((await ExecutorStore.open(s.storeDir)).inconsistency()).toBeNull();
 });
 
 test("대리 잠김: hello 전에 두 번째 연결이 오면 상한을 기다리지 않고 86, 연결 0", async () => {

@@ -3,7 +3,7 @@
 //   storage-id            저장소 ID. 없으면 새로 만든다. 주체 이름의 마지막 칸이 이 값이라, 폴더가 초기화되면 옛 지시는 wrong_recipient다.
 //   stop-generation.json  정지 세대. 파일이 없으면 세대 없음(null)이다. 0도 파일로 적는다(0은 "한 번도 정지하지 않음"이라는 알려진 값).
 //   runs/<run_id>.json    실행 기록(세대, 상태, 마지막 영수증 id, 정리 의도, 접수한 파드의 UID 등). 정리 의도의 pod_uid는 아래 CleanupIntent.
-//   outbox/<id>.json      보낸 영수증·보고의 본문과 그 사건의 최초 순번. 같은 id와 같은 본문으로 다시 보낸다
+//   outbox/<id>.json      보낸 영수증·보고의 본문과 그 사건의 최초 순번. 같은 id와 같은 본문으로 다시 보낸다. 결과 보고의 본문은 지운다(아래 "결과 본문")
 //   nonces/<hash>         쓴 nonce 하나가 빈 파일 하나다
 //   ledger-hold           설명할 수 없는 장부의 표식. 운영자가 장부를 대조하고 이 파일을 지울 때까지 접수를 열지 않는다
 //   nonces/probe-*        nonce 배타 생성이 회복됐는지 그 연산으로 다시 해 보는 빈 기록
@@ -27,6 +27,11 @@
 // 보류 판정: 장부를 설명하지 못한다는 판정은 파일(ledger-hold)에 남긴 다음에만 장부를 바꾼다. 원인을 지울 수 있는 쓰기(정지 세대, 상태 보정)가
 // 판정보다 먼저 디스크에 닿으면 다음 기동이 멀쩡한 장부로 보기 때문이다. 판정을 적지 못하면 열기를 실패시키거나, 실행 중이면 쓰기를 멈춘다.
 //
+// 결과 본문: 결과 보고(report_result)의 본문은 감독의 받음 확인(ack)이 온 뒤, 또는 만든 때부터 REPORT_BODY_MAX_MS가 되면 지우고
+// 결과의 digest만 남긴다(OutboxEntry.erased). 영수증, 순번, 받음 확인, 실행 기록은 지우지 않는다. 지운 보고도 상태의 전제를 채우는 사건이다.
+// 지울 것은 표시로 따로 적지 않고 그때그때 사건에서 고른다(eraseDue). 그래서 받음 확인만 적히고 꺼졌거나 지우다 실패한 본문도 다음에 이어 지운다.
+// 본문을 지우지 못한 것은 장애로 두지 않는다(접수를 닫지 않는다). 쓰다 만 임시 파일에도 본문이 있을 수 있어 함께 지운다.
+//
 // 유효한 상태: 실행의 상태는 같은 실행·세대의 본문까지 검증된 사건이 그 상태의 전제(REQUIRED_EVENTS)를 모두 설명할 때만 인정한다.
 // 설명하지 못하는 실행은 상태·사건·정리 승인을 함께 보류한다. 사건을 읽는 쪽은 모두 validEvents 한 자리만 본다.
 // 상태를 쓰는 길은 모두 commit을 지나고, commit은 쓰기 전에 후보 상태의 전제(premiseBroken)를 본다. 기동 감사도 같은 함수로 대조한다.
@@ -34,7 +39,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, mkdir, open, readdir, readFile, rename, rm, utimes } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import { limits, type NonceStore, type RunState } from "../contract/v1/index.ts";
+import { canonicalJson, limits, type NonceStore, type Result, resultDigest, type RunState } from "../contract/v1/index.ts";
 
 export class StoreError extends Error {
   constructor(readonly code: "config_invalid" | "store_unavailable" | "store_corrupt") {
@@ -99,6 +104,9 @@ const REQUIRED_EVENTS: Readonly<Record<StoredRunState, readonly OutboxAction[]>>
   finalized: ["receipt_stopped", "receipt_cleaned"],
 };
 
+// 결과 본문을 둘 수 있는 가장 긴 시간(보고를 만든 때부터). 받음 확인이 끝내 오지 않아도 이 시간이 되면 지운다.
+export const REPORT_BODY_MAX_MS = 168 * 3_600_000;
+
 export interface OutboxEntry {
   // receipt_id 또는 report_id
   id: string;
@@ -107,6 +115,20 @@ export interface OutboxEntry {
   run_generation: number;
   body: Record<string, unknown>;
   acked: boolean;
+  // 본문을 지운 결과 보고에만 있다. 이때 body에는 report_id와 run_id만 남아 계약의 보고가 아니므로 보내지 않는다(sendable).
+  // result_digest는 지운 결과의 digest다. null이면 지우기 전에 이미 계약에 맞지 않던 본문이고, 다음 기동도 그 사건을 손상으로 본다(worker.ts).
+  // 함정: 이 칸을 모르는 판은 칸 수가 다른 기록을 store_corrupt(83)로 거절한다. 본문을 한 번 지운 저장소는 비우지 않고는 그 판으로 되돌릴 수 없다.
+  erased?: { result_digest: string | null };
+}
+
+// 결과 보고가 가리키는 결과의 digest. 본문을 지운 보고도 같은 값을 낸다. 결과를 읽지 못하면 null이다.
+export function reportDigest(entry: OutboxEntry): string | null {
+  if (entry.erased !== undefined) return entry.erased.result_digest;
+  try {
+    return resultDigest(entry.body.result as Result);
+  } catch {
+    return null;
+  }
 }
 
 // 전이에 싣는 사건. digest는 이 사건을 낳은 지시의 body_digest다(같은 요청 ID의 재전송을 본문까지 대조한다).
@@ -126,6 +148,14 @@ interface StoredEvent {
   entry: OutboxEntry;
   seq: number;
   digest: string | null;
+  // 결과 보고에만 있다. 본문의 나이를 재는 두 기준이다(expired).
+  born?: Born;
+}
+
+// at은 보고를 만든 벽시계 시각(모르면 null), since는 나이가 0이던 때의 단조 시계 값이다.
+interface Born {
+  at: number | null;
+  since: number;
 }
 
 // 시험이 쓰기 실패를 넣는 자리. 기본은 파일 쓰기다.
@@ -151,6 +181,8 @@ const RESTART_FILE = "restart-request.json";
 
 export interface StoreOptions {
   now?: () => number;
+  // 벽시계가 바뀌어도 뒤로 가지 않는 시계(밀리초).
+  elapsed?: () => number;
   io?: Partial<StoreIo>;
 }
 
@@ -277,6 +309,19 @@ function parseRun(value: unknown): RunRecord {
   return r as unknown as RunRecord;
 }
 
+// 본문을 지운 보고의 꼴. body에 두 ID 말고 다른 것이 남아 있으면 지운 기록이 아니다.
+function validErased(entry: Record<string, unknown>, body: Record<string, unknown>): boolean {
+  const erased = entry.erased as Record<string, unknown> | null;
+  return (
+    entry.action === "report_result" &&
+    typeof erased === "object" &&
+    erased !== null &&
+    Object.keys(erased).length === 1 &&
+    (erased.result_digest === null || (typeof erased.result_digest === "string" && SHA256.test(erased.result_digest))) &&
+    canonicalJson(body) === canonicalJson({ report_id: entry.id, run_id: entry.run_id })
+  );
+}
+
 // 본문의 계약 모양은 실행기가 서명해 보며 다시 본다(worker.ts). 여기서는 본문이 그 기록의 id·실행을 가리키는지까지 본다.
 function parseOutbox(value: unknown): StoredEvent {
   const e = value as Record<string, unknown>;
@@ -298,7 +343,8 @@ function parseOutbox(value: unknown): StoredEvent {
     typeof e.acked === "boolean" &&
     isSafeInt(e.seq, 1) &&
     (e.instruction_digest === null || (typeof e.instruction_digest === "string" && SHA256.test(e.instruction_digest))) &&
-    Object.keys(e).length === 8;
+    (e.erased === undefined || validErased(e, body)) &&
+    Object.keys(e).length === (e.erased === undefined ? 8 : 9);
   if (!ok) throw new StoreError("store_corrupt");
   const { seq, instruction_digest, ...entry } = e;
   return { entry: entry as unknown as OutboxEntry, seq: seq as number, digest: instruction_digest as string | null };
@@ -378,6 +424,10 @@ export class ExecutorStore implements NonceStore {
   private durable: number | null;
   private fence: number | null;
   private readonly io: StoreIo;
+  // 본문이 계약에 맞지 않는다고 판정된 사건.
+  private readonly rejectedBodies = new Set<string>();
+  // outbox에 쓰다 만 임시 파일이 있을 수 있다. 실제로 훑어 지운 뒤에만 푼다.
+  private strayTemporaries = false;
   // 파일에 적힌 회복 요청. 쓰기·지우기가 파일에 닿은 뒤에만 바꾼다.
   private restart: RestartRequest | null = null;
 
@@ -386,6 +436,7 @@ export class ExecutorStore implements NonceStore {
     readonly storageId: string,
     stopGeneration: number | null,
     private readonly now: () => number,
+    private readonly elapsed: () => number,
     io: Partial<StoreIo>,
   ) {
     this.durable = stopGeneration;
@@ -419,7 +470,7 @@ export class ExecutorStore implements NonceStore {
         throw new StoreError("store_corrupt");
       }
     }
-    const store = new ExecutorStore(dir, id, stop, options.now ?? Date.now, options.io ?? {});
+    const store = new ExecutorStore(dir, id, stop, options.now ?? Date.now, options.elapsed ?? (() => performance.now()), options.io ?? {});
     const restartText = await readOptional(join(dir, RESTART_FILE));
     store.restart = restartText === null ? null : parseRestart(restartText);
     const note = (reason: StoreInconsistency) => (store.inconsistent ??= reason);
@@ -456,6 +507,7 @@ export class ExecutorStore implements NonceStore {
         continue;
       }
       for (const name of names) {
+        if (sub === "outbox" && name.endsWith(".tmp")) store.strayTemporaries = true;
         if (!name.endsWith(".json")) continue;
         try {
           add(name, JSON.parse(await readFile(join(dir, sub, name), "utf8")));
@@ -464,6 +516,7 @@ export class ExecutorStore implements NonceStore {
         }
       }
     }
+    for (const event of store.events.values()) if (event.entry.action === "report_result") event.born = store.bornOnDisk(event.entry);
     try {
       await lstat(join(dir, "nonces"));
     } catch {
@@ -593,6 +646,7 @@ export class ExecutorStore implements NonceStore {
   markInconsistent(reason: StoreInconsistency, eventId?: string): void {
     if (eventId !== undefined) {
       this.suspectEvents.add(eventId);
+      if (reason === "outbox_body") this.rejectedBodies.add(eventId);
       const runId = this.events.get(eventId)?.entry.run_id;
       if (runId !== undefined) this.suspectRuns.add(runId);
     }
@@ -901,7 +955,8 @@ export class ExecutorStore implements NonceStore {
   private apply(runId: string, patch: Partial<RunRecord>, events: readonly NewEvent[]): Promise<Committed> {
     for (const event of events) {
       const entry = structuredClone(event.entry);
-      this.unsaved.set(entry.id, { entry, seq: this.nextSeq++, digest: event.digest ?? null });
+      const born = entry.action === "report_result" ? { born: { at: this.now(), since: this.elapsed() } } : {};
+      this.unsaved.set(entry.id, { entry, seq: this.nextSeq++, digest: event.digest ?? null, ...born });
     }
     const current = this.runMap.get(runId);
     if (current !== undefined) this.runMap.set(runId, { ...current, ...patch });
@@ -922,7 +977,9 @@ export class ExecutorStore implements NonceStore {
         } while (this.holdDue());
         const next = [...this.unsaved.values()].filter((event) => event.entry.run_id === runId).sort((a, b) => a.seq - b.seq)[0];
         if (next === undefined) break;
-        await this.io.writeDurable(join(this.dir, "outbox", `${next.entry.id}.json`), onDisk(next));
+        // 저장 장애가 상한보다 오래 이어졌으면 지난 본문을 이제 와서 파일에 적지 않는다.
+        if (this.expired(next)) next.entry = this.withoutBody(next.entry);
+        await this.writeEvent(next, next.entry);
         this.unsaved.delete(next.entry.id);
         this.events.set(next.entry.id, next);
         written.push(structuredClone(next.entry));
@@ -986,10 +1043,10 @@ export class ExecutorStore implements NonceStore {
     return this.events.has(id);
   }
 
-  // 보내도 되는 사건: 파일에 적혔고 장부가 설명하는 것. 보류한 실행의 사건은 보내지 않는다.
+  // 보내도 되는 사건: 파일에 적혔고 장부가 설명하는 것. 보류한 실행의 사건과 본문을 지운 보고는 보내지 않는다.
   sendable(id: string): boolean {
     const event = this.events.get(id);
-    return event !== undefined && !this.suspectEvents.has(id) && !this.suspectRuns.has(event.entry.run_id);
+    return event !== undefined && event.entry.erased === undefined && !this.suspectEvents.has(id) && !this.suspectRuns.has(event.entry.run_id);
   }
 
   // 다시 보낼 것: 보내도 되는 사건 가운데 받음 확인이 없는 것(순번 차례).
@@ -1003,8 +1060,9 @@ export class ExecutorStore implements NonceStore {
     return saved && this.events.has(entry.id);
   }
 
-  // ack는 다시 보내기를 멈추는 표시일 뿐이다. 기록은 지우지 않는다(같은 지시가 다시 오면 같은 영수증을 낸다).
-  // 표시를 적지 못해도 장애로 두지 않는다: 다시 뜬 뒤 한 번 더 보낼 뿐이다.
+  // ack는 다시 보내기를 멈추고 결과 본문을 지운다. 기록은 지우지 않는다(같은 지시가 다시 오면 같은 영수증을 낸다).
+  // 표시와 본문 없는 기록은 파일 하나를 바꾸는 쓰기 한 번이라, 꺼져도 둘 다 됐거나 둘 다 안 됐다.
+  // 적지 못해도 장애로 두지 않는다: 다시 뜬 뒤 한 번 더 보낼 뿐이고, 본문은 eraseBodies가 이어 지운다.
   ack(ids: readonly string[]): Promise<boolean> {
     const changed = ids.map((id) => this.events.get(id)).filter((event): event is StoredEvent => event !== undefined && !event.entry.acked);
     for (const event of changed) event.entry.acked = true;
@@ -1014,13 +1072,98 @@ export class ExecutorStore implements NonceStore {
         do {
           if (!(await this.persistHold())) return false;
         } while (this.holdDue());
-        try {
-          await this.io.writeDurable(join(this.dir, "outbox", `${event.entry.id}.json`), onDisk(event));
-        } catch {
-          ok = false;
-        }
+        if (!(await this.rewrite(event, event.entry.action === "report_result" ? this.withoutBody(event.entry) : event.entry))) ok = false;
       }
       return ok;
     });
+  }
+
+  // ---- 결과 본문 지우기 ----
+
+  // 지울 본문이나 임시 파일이 있는가. 파일을 읽지 않는다.
+  eraseDue(): boolean {
+    if (this.strayTemporaries) return true;
+    for (const event of this.events.values()) if (this.dueToErase(event)) return true;
+    return false;
+  }
+
+  // 지울 것을 모두 지운다. done이 false면 남았으므로 다시 부른다. erased는 이번에 본문을 지운 보고다. 던지지 않는다.
+  // 장부 전체나 그 실행이 보류돼 있어도 지운다: 보류는 상한을 늘리지 않는다. id, 순번, digest가 남아 장부의 대조는 그대로 된다.
+  eraseBodies(): Promise<{ done: boolean; erased: OutboxEntry[] }> {
+    return this.serial(async () => {
+      const erased: OutboxEntry[] = [];
+      let done = await this.removeTemporaries();
+      for (const event of [...this.events.values()]) {
+        if (!this.dueToErase(event)) continue;
+        do {
+          if (!(await this.persistHold())) return { done: false, erased };
+        } while (this.holdDue());
+        if (await this.rewrite(event, this.withoutBody(event.entry))) erased.push(structuredClone(event.entry));
+        else done = false;
+      }
+      return { done, erased };
+    });
+  }
+
+  private dueToErase(event: StoredEvent): boolean {
+    return event.entry.action === "report_result" && event.entry.erased === undefined && (event.entry.acked || this.expired(event));
+  }
+
+  // 두 시계 가운데 하나라도 상한에 닿으면 지난 것이다. 떠 있는 동안 벽시계가 뒤로 가도 단조 시계가 상한을 지키고,
+  // 단조 시계가 멈추는 구간(장비의 절전)은 벽시계가 지킨다.
+  private expired({ born }: StoredEvent): boolean {
+    if (born === undefined) return false;
+    return this.elapsed() - born.since >= REPORT_BODY_MAX_MS || (born.at !== null && this.now() - born.at >= REPORT_BODY_MAX_MS);
+  }
+
+  // 다시 뜬 뒤의 나이. 만든 때는 보고와 한 전이로 적은 종료 영수증의 stopped_at이다(worker.ts의 confirmStopped). 보고에 칸을 따로 두면
+  // 아직 지우지 않은 보고까지 앞 판이 읽지 못한다.
+  // 만든 때가 지금보다 뒤면(꺼져 있는 사이 벽시계가 뒤로 갔다) 나이를 0으로 본다. 감독이 아직 받지 못한 결과일 수 있어 시계만 보고 지우지 않는다.
+  // 만든 때를 읽지 못하면 얼마나 뒀는지 증명할 수 없으므로 이미 지난 것으로 친다.
+  // 함정: 꺼져 있는 사이 벽시계가 뒤로 가면 뒤로 간 만큼 상한을 넘겨 남을 수 있다. 만든 때보다 뒤에 있으면 뒤로 간 것을 알아채지도 못한다.
+  private bornOnDisk(report: OutboxEntry): Born {
+    const stops = [...this.events.values()].filter(({ entry }) => entry.action === "receipt_stopped" && entry.run_id === report.run_id && entry.run_generation === report.run_generation);
+    const at = stops.length === 1 ? stops[0]!.entry.body.stopped_at : undefined;
+    if (!isSafeInt(at, 1)) return { at: null, since: Number.NEGATIVE_INFINITY };
+    return { at, since: this.elapsed() - Math.max(0, this.now() - at) };
+  }
+
+  private withoutBody(entry: OutboxEntry): OutboxEntry {
+    const digest = this.rejectedBodies.has(entry.id) ? null : reportDigest(entry);
+    return { ...entry, body: { report_id: entry.id, run_id: entry.run_id }, erased: { result_digest: digest } };
+  }
+
+  private async writeEvent(event: StoredEvent, entry: OutboxEntry): Promise<void> {
+    try {
+      await this.io.writeDurable(join(this.dir, "outbox", `${entry.id}.json`), onDisk({ ...event, entry }));
+    } catch (error) {
+      this.strayTemporaries = true;
+      throw error;
+    }
+  }
+
+  // 적힌 사건을 바꿔 적는다. 메모리는 파일에 닿은 뒤에만 바꾼다(먼저 바꾸면 실패한 본문이 지운 것으로 보여 다시 지우지 않는다).
+  // 쓰는 사이 ack가 메모리의 acked를 올렸을 수 있어 그 값은 지금 것을 따른다.
+  private async rewrite(event: StoredEvent, entry: OutboxEntry): Promise<boolean> {
+    try {
+      await this.writeEvent(event, entry);
+    } catch {
+      return false;
+    }
+    event.entry = { ...entry, acked: event.entry.acked };
+    return true;
+  }
+
+  // 임시 파일은 어느 판도 읽지 않는다. outbox의 쓰기는 모두 이 줄(serial)을 지나므로 여기서 보이는 것은 끝나지 못한 쓰기의 것이다.
+  private async removeTemporaries(): Promise<boolean> {
+    if (!this.strayTemporaries) return true;
+    const outbox = join(this.dir, "outbox");
+    try {
+      for (const name of await readdir(outbox)) if (name.endsWith(".tmp")) await this.io.removeDurable(join(outbox, name));
+    } catch {
+      return false;
+    }
+    this.strayTemporaries = false;
+    return true;
   }
 }

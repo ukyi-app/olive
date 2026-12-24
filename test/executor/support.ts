@@ -351,6 +351,8 @@ export interface RigOptions {
   dir?: string;
   clock?: Clock;
   io?: Partial<StoreIo>;
+  // 저장소의 단조 시계(기본은 실제 단조 시계).
+  elapsed?: () => number;
   connect?: boolean;
   // 맞춤 답의 정지 세대. null이면 맞추지 않는다(연결만 연다).
   syncTo?: number | null;
@@ -372,7 +374,7 @@ export async function rig(options: RigOptions = {}): Promise<Rig> {
   const clock = options.clock ?? new Clock();
   const dir = options.dir ?? scratch();
   const cwd = scratch("olive-role-cwd-");
-  const store = await ExecutorStore.open(dir, { now: clock.now, io: options.io });
+  const store = await ExecutorStore.open(dir, { now: clock.now, elapsed: options.elapsed, io: options.io });
   const cleanup = new FakeCleanup();
   const space = new FakeSpace();
   const credentials = new FakeCredentials();

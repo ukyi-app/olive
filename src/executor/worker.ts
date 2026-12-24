@@ -25,7 +25,6 @@ import {
   limits,
   type PendingStopSync,
   type Result,
-  resultDigest,
   type RunStatus,
   sealEnvelope,
   SealError,
@@ -55,6 +54,7 @@ import {
   type NewEvent,
   type OutboxAction,
   type OutboxEntry,
+  reportDigest,
   type RunRecord,
   type StoredRunState,
 } from "./store.ts";
@@ -194,6 +194,9 @@ export class WorkerExecutor implements LinkPeer {
   // 질문을 stdin으로 받는 역할일 때만 있다.
   private readonly briefs: BriefSource | null = null;
   private flushing: Promise<boolean> | undefined;
+  private erasing: Promise<void> | undefined;
+  // 앞의 본문 지우기가 남긴 것이 있다. 이어지는 실패를 기록 줄 하나로 줄인다.
+  private eraseStalled = false;
 
   constructor(private readonly options: WorkerOptions) {
     this.profile = fixProfile(options.profile);
@@ -209,7 +212,12 @@ export class WorkerExecutor implements LinkPeer {
     // 본문을 거절한 것이 아닌 실패(시계·이름 등)는 그 본문을 끝까지 보지 못했다는 뜻이다. 걸러지지 않은 사건이 복원 증거로 남지 않게
     // 표식 없이 기동을 실패시킨다. 회복한 뒤 다시 열면 대조가 처음부터 돈다.
     const probeKey = generateKeyPairSync("ed25519").privateKey;
+    // 본문을 지운 보고는 대조할 본문이 없다. 지우기 전에 이미 계약에 맞지 않던 것(digest가 null)만 손상으로 남긴다.
     for (const entry of options.store.outboxAll()) {
+      if (entry.erased !== undefined) {
+        if (entry.erased.result_digest === null) options.store.markInconsistent("outbox_body", entry.id);
+        continue;
+      }
       try {
         this.seal(entry.action, entry.body, entry.run_generation, probeKey);
       } catch (error) {
@@ -836,7 +844,7 @@ export class WorkerExecutor implements LinkPeer {
 
   private resultMatches(record: RunRecord, digest: string | null): boolean {
     const report = this.store.validEvents(record.run_id).find((entry) => entry.action === "report_result" && this.store.persisted(entry.id));
-    return report !== undefined && digest !== null && resultDigest(report.body.result as Result) === digest;
+    return report !== undefined && digest !== null && reportDigest(report) === digest;
   }
 
   // 이미 지운 실행의 새 요청. 같은 정리 사실(cleaned_at)로 그 요청의 영수증을 낸다.
@@ -876,6 +884,23 @@ export class WorkerExecutor implements LinkPeer {
       if (now - (this.lastSent.get(entry.id) ?? Number.NEGATIVE_INFINITY) >= resendMs) this.transmit(entry);
     }
     if (!this.store.healthy()) void this.flush();
+    void this.eraseBodies();
+  }
+
+  // 지울 결과 본문이 있으면 지운다(받음 확인이 왔거나 상한이 지난 것, 쓰다 만 임시 파일). 남으면 다음 tick이 다시 한다. 거절하지 않는다.
+  eraseBodies(): Promise<void> {
+    if (!this.store.eraseDue()) return Promise.resolve();
+    this.erasing ??= (async () => {
+      const { done, erased } = await this.store.eraseBodies();
+      for (const entry of erased) {
+        if (!entry.acked) this.options.log?.(`결과 본문: 받음 확인 없이 지웠다(보관 상한이 지났거나 만든 때를 모른다) run=${entry.run_id} report=${entry.id} digest=${reportDigest(entry)}`);
+      }
+      if (!done && !this.eraseStalled) this.options.log?.("결과 본문: 지우지 못한 것이 남았다. 다음 주기에 다시 지운다");
+      this.eraseStalled = !done;
+    })().finally(() => {
+      this.erasing = undefined;
+    });
+    return this.erasing;
   }
 
   // 적지 못한 기록을 다시 적고, 새로 적은 영수증·보고를 그때 보낸다. 장애가 풀렸으면 true(접수가 다시 열린다).
@@ -1044,6 +1069,14 @@ export class WorkerExecutor implements LinkPeer {
     if (accepted === undefined || this.store.instructionDigest(accepted.id) !== bodyDigest) return;
     this.transmit(accepted);
     this.resendLatest(runId, [accepted]);
+    this.noteErased(runId);
+  }
+
+  // 같은 지시가 다시 왔는데 그 실행의 결과 본문은 지워졌다. 계약에는 이 사실을 실을 칸이 없어 보고를 내지 않고(빈 결과를 만들지 않는다)
+  // 어느 결과였는지를 기록 줄로 남긴다. 감독이 그 결과를 이미 가졌으면 같은 digest의 확정으로 이어 간다(resultMatches).
+  private noteErased(runId: string): void {
+    const report = this.store.validEvents(runId).find((entry) => entry.erased !== undefined);
+    if (report !== undefined) this.options.log?.(`결과 본문: 지워져 다시 보내지 않는다 run=${runId} report=${report.id} digest=${reportDigest(report)}`);
   }
 
   private resendLatest(runId: string, already: readonly OutboxEntry[]): void {
