@@ -31,6 +31,8 @@ export const REPLY_SHORTEN_CHARS = 5000;
 // 원천은 src/supervisor/runtime/diagnosis-assign.ts와 src/supervisor/scheduler/result-release.ts이고 test/body/init.test.ts가 대조한다.
 export const DIAGNOSIS = { role: "diagnosis", purpose: "diagnose" } as const;
 export const RESULT_MARKS = { withheld: "비밀로 보이는 글이 있어 내주지 않음", cut: "…[뒤가 잘림]", masked: "[masked:" } as const;
+// 감독이 세션을 날마다 새로 여는 시각(Asia/Seoul). 원천은 src/supervisor/dispatch/session-loop.ts의 DAILY_ROTATION이고 같은 시험이 대조한다.
+export const DAILY_RESTART = "04:00";
 // 결과가 아직일 때 다시 묻는 횟수의 상한. 한 번이 약 50초(src/supervisor/runtime/worker-tool-wiring.ts의 RESULT_HOLD_MS)라 배정된 진단은 이 안에
 // 끝난다. 남는 것은 배정되지 못한 부탁이고, 상한이 없으면 입력이 만료될 때까지 턴이 끝나지 않아 다른 말을 받지 못한다.
 export const RESULT_ASK_MAX = 15;
@@ -66,7 +68,8 @@ export const BODY_INSTRUCTION = `# 올리브
 - ok인데 \`workers\`가 \`none_attached\`나 \`policy_mismatch\`: 받아 두었지만 지금 일할 수 있는 진단 작업자가 없다. 2의 알림 대신 그렇게 알리고, \`worker_result\`를 두 번 불러 그래도 없으면 \`cancel_worker\`로 거둔 뒤 작업자가 붙으면 다시 말해 달라고 답한다.
 - \`retry_conflict\`: 이 입력에서 이미 다른 질문을 맡겼다. 답에 실린 \`ref\`의 작업을 3대로 이어서 묻는다.
 - \`result_check_failed\`: 조사가 실패했거나 시간 안에 끝나지 못해 결과가 없다.
-- \`input_closed\`, \`result_expired\`: 이 입력이 취소됐거나 기한이 지났다. 더 묻지도 답하지도 않고 턴을 끝낸다.
+- \`start_worker\`가 \`input_closed\`: 이 대화에 지운 입력이 있어 새 진단을 맡길 수 없다. \`request_reply\`로 바로 이 까닭과, 다음 새벽 ${DAILY_RESTART}에 대화가 새로 시작된 뒤 다시 부탁할 수 있다는 것을 알리고 턴을 끝낸다. 같은 부탁을 다시 보내지 않는다. 그 답까지 \`input_closed\`로 거절되면 이 말이 취소됐거나 기한이 지난 것이니 더 답하지 않고 턴을 끝낸다.
+- \`result_expired\`: 이 입력의 기한이 지났다. 더 묻지도 답하지도 않고 턴을 끝낸다.
 - \`start_worker\`가 오류나 모름이면 인자를 글자까지 같게 해서 한 번만 더 부른다(같은 부탁은 두 번 접수되지 않는다). 그래도 안 되거나 그 밖의 거절이면 진단을 하지 못했다고 답한다.`;
 
 // Claude의 고정 argv(P/supervisor.md §5: 기본 도구를 끈다). 중계·지시에서 받지 않는다.
