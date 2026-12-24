@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Action, type Bodies, type Envelope, limits, sealEnvelope, type SealInput } from "../../src/contract/v1/index.ts";
 import type { ProcessCleanup } from "../../src/executor/containment.ts";
+import type { BriefSource } from "../../src/executor/brief-inbox.ts";
 import { bunLauncher, type Launcher, type SpawnedChild } from "../../src/executor/launcher.ts";
 import { REPLY_WAIT_MS } from "../../src/executor/reply-wait.ts";
 import { type Connection, ExecutorLink, type Transport } from "../../src/executor/link.ts";
@@ -359,6 +360,9 @@ export interface RigOptions {
   // 이 기동의 파드 UID(기본 POD_UID)와 worker의 기록 줄.
   podUid?: string;
   log?: (line: string) => void;
+  // 주면 프로필이 질문을 stdin으로 받는 역할이 된다.
+  briefs?: BriefSource;
+  briefWaitMs?: number;
   // 원격 구현을 쓰고 대리 자리를 시험이 정한다(주지 않으면 implementation.remote일 때 FakeAgent).
   // runtime을 주면 원격 구현의 타이머·단조 시계를 시험이 정한다(주지 않으면 실제 타이머와 performance.now).
   remote?: { attach?: (remote: RemoteAgent) => void; inheritedUnverified?: boolean; runtime?: RemoteAgentRuntime };
@@ -391,7 +395,9 @@ export async function rig(options: RigOptions = {}): Promise<Rig> {
   }
   const worker = new WorkerExecutor({
     instance: "worker-1",
-    profile: fakeProfile(options.mode ?? "complete", cwd, options.extraEnv),
+    profile: { ...fakeProfile(options.mode ?? "complete", cwd, options.extraEnv), ...(options.briefs === undefined ? {} : { stdin: "brief" as const }) },
+    briefs: options.briefs,
+    briefWaitMs: options.briefWaitMs,
     policyRevision: "policy-r1",
     store,
     signingKey: executorKeys.privateKey,

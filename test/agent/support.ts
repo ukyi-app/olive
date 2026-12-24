@@ -6,7 +6,7 @@ import type { ProcessCleanup } from "../../src/executor/containment.ts";
 import type { Launcher, LaunchHooks, LaunchOutcome } from "../../src/executor/launcher.ts";
 import type { LaunchPlan } from "../../src/executor/profile.ts";
 import type { RunWorkspace } from "../../src/executor/workspace.ts";
-import { encodeCredentialFrame } from "../../src/transport/framing.ts";
+import { encodeCredentialFrame, encodeValueFrame } from "../../src/transport/framing.ts";
 
 export const T0 = 1_800_000_000_000;
 export const RUN = "11111111-2222-4333-8444-555555555555";
@@ -32,16 +32,16 @@ export function startMessage(over: Partial<Extract<ControlMessage, { type: "star
   };
 }
 
-// 제어가 보낼 start: 봉투 틀 + 같은 실행 ID·지문의 값 틀.
-export function startBytes(over: Parameters<typeof startMessage>[0] = {}, value: Uint8Array = secretBytes()): Uint8Array {
-  const message = startMessage(over);
+// 제어가 보낼 start: 봉투 틀 + 같은 실행 ID·지문의 값 틀(+ 주면 stdin 값 틀).
+export function startBytes(over: Parameters<typeof startMessage>[0] = {}, value: Uint8Array = secretBytes(), stdin?: Uint8Array): Uint8Array {
+  const message = startMessage({ ...(stdin === undefined ? {} : { stdin_digest: createHash("sha256").update(stdin).digest("hex") }), ...over });
   const head = encodeControl(message);
   const credential = encodeCredentialFrame(message.run_id, message.credential_digest, value);
   if (!credential.ok) throw new Error(credential.reason);
-  const both = new Uint8Array(head.length + credential.frame.length);
-  both.set(head, 0);
-  both.set(credential.frame, head.length);
-  return both;
+  if (stdin === undefined) return new Uint8Array(Buffer.concat([head, credential.frame]));
+  const input = encodeValueFrame(message.run_id, message.stdin_digest!, stdin);
+  if (!input.ok) throw new Error(input.reason);
+  return new Uint8Array(Buffer.concat([head, credential.frame, input.frame]));
 }
 
 export class FakeRuntime implements AgentRuntime {

@@ -11,11 +11,13 @@
 
 ## 링크 메시지
 
-틀은 `transport/framing.ts` 그대로다. 메시지는 봉투 틀(길이 접두 4바이트 + UTF-8 JSON, 64KiB 이하), 자격 값은 값 틀(첫 바이트 0x01, 실행 ID·지문·값, 16KiB 이하)이다. 모든 JSON에 `"v": 1`이 있고, 칸은 정확히 아래와 같다(빠지거나 더 있으면 거절).
+틀은 `transport/framing.ts` 그대로다. 메시지는 봉투 틀(길이 접두 4바이트 + UTF-8 JSON, 64KiB 이하), 자격 값은 값 틀(첫 바이트 0x01, 실행 ID·지문·값, 16KiB 이하), 역할 프로그램의 stdin에 넣을 바이트는 값 틀(첫 바이트 0x02, 64KiB 이하)이다. 모든 JSON에 `"v": 2`(`LINK_VERSION`)가 있고, 칸은 정확히 아래와 같다(빠지거나 더 있으면 거절).
+
+판이 다른 둘은 첫 메시지에서 서로 거절한다. 앞 판의 제어를 만난 대리는 77로 끝나고, 앞 판의 대리를 만난 제어는 `link_rejected`로 잠근다. 어느 쪽도 역할 프로그램을 띄우지 않는다. 대리는 실행기와 같은 이미지에서 나오므로(init 컨테이너가 넣는다) 제어 컨테이너와 그 init 컨테이너의 digest를 함께 올린다.
 
 | 방향 | `type` | 칸 | 뜻 |
 |---|---|---|---|
-| 제어 → 대리 | `start` | `run_id`, `program`, `argv`, `cwd`, `env`, `credential_env`, `credential_digest`, `output_bytes`, `deadline_at`, `lease_until` | 실행 하나를 연다. **바로 다음 틀은 같은 `run_id`·지문의 값 틀이어야 한다.** 시각은 에포크 밀리초 |
+| 제어 → 대리 | `start` | `run_id`, `program`, `argv`, `cwd`, `env`, `credential_env`, `credential_digest`, `output_bytes`, `deadline_at`, `lease_until`, 있을 때만 `stdin_digest` | 실행 하나를 연다. **바로 다음 틀은 같은 `run_id`·지문의 자격 값 틀이어야 하고, `stdin_digest`가 있으면 그다음 틀은 같은 `run_id`·그 지문의 stdin 값 틀이어야 한다.** 없으면 대리는 stdin을 열지 않는다. 시각은 에포크 밀리초 |
 | 제어 → 대리 | `renew` | `run_id`, `lease_until` | 열린 실행의 임대 끝을 바꾼다 |
 | 제어 → 대리 | `terminate` | `seq` | 실행을 멈추고 공간을 정리한다(`PidSweep.terminate`). 열린 실행이 없어도 받는다(아래 "열린 실행 밖의 요청") |
 | 제어 → 대리 | `count` | `seq` | 남은 수를 묻는다(`PidSweep.survivors`). 열린 실행이 없어도 받는다 |
@@ -32,7 +34,7 @@
 
 ## 차례와 디코더
 
-- **대리가 받는 쪽(`ControlDecoder`)**: 값 틀은 `start` 바로 뒤에만 온다. 실행 ID·지문이 다르거나 값의 SHA-256이 지문과 다르면 `link_credential_mismatch`. `start` 뒤에 다른 틀이 오거나 입력이 끝나면 `link_out_of_order`. `terminate`·`count`·`clean`은 `seq` 하나를 함께 쓰고 오름차순이다. 같거나 작은 `seq`는 효과(정리, 답) 전에 `link_out_of_order`.
+- **대리가 받는 쪽(`ControlDecoder`)**: 값 틀은 `start` 바로 뒤에만 온다. 실행 ID·지문이 다르거나 값의 SHA-256이 지문과 다르면 `link_credential_mismatch`, stdin 값 틀이면 `link_stdin_mismatch`. `start` 뒤에 다른 틀이 오거나 입력이 끝나면 `link_out_of_order`. `terminate`·`count`·`clean`은 `seq` 하나를 함께 쓰고 오름차순이다. 같거나 작은 `seq`는 효과(정리, 답) 전에 `link_out_of_order`.
 - **제어가 받는 쪽(`AgentDecoder`)**: 봉투만 받는다(값 틀은 `frame_too_large`). `hello`가 처음 한 번. 실행 하나의 말은 `spawned → output* → exited|unconfirmed` 또는 `not_spawned` 하나이고 다른 실행의 말과 섞이지 않는다. `output` 합은 상한 이하이고 `exited.stdout_bytes`와 같다. `terminated`·`counted`·`cleaned`의 `seq`는 오름차순이다.
 - 둘 다 거절하면 `LinkError(code)`를 던지고 그 뒤로는 같은 오류만 낸다. 오류에는 사유 이름만 있다.
 - 두 인코더도 보내기 전에 받는 쪽과 같은 꼴 검사를 지난다. 타입 밖의 종류는 `link_unknown_message`, 꼴 틀림은 `link_bad_message`로 던진다.

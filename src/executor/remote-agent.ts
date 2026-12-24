@@ -17,7 +17,7 @@
 // 시계·타이머는 주입받는다. 소켓을 직접 열지 않는다(연결은 agent-listener.ts가 connect로 넘긴다).
 import { createHash } from "node:crypto";
 import { AgentDecoder, type AgentMessage, encodeControl, OUTPUT_MAX_BYTES, type RunId, type StartMessage } from "../agent/link.ts";
-import { encodeCredentialFrame } from "../transport/framing.ts";
+import { encodeCredentialFrame, encodeValueFrame } from "../transport/framing.ts";
 import type { ProcessCleanup } from "./containment.ts";
 import { DEFAULT_EXIT_WAIT_MS, ExitUnconfirmed, LaunchFailed, type Launcher, type LaunchHooks, type LaunchOutcome, type SpawnedChild } from "./launcher.ts";
 import type { LaunchPlan } from "./profile.ts";
@@ -433,7 +433,7 @@ export class RemoteAgent {
     const connection = this.usable();
     const window = runId === null ? undefined : this.options.runWindow(runId);
     if (runId === null || connection === null || this.phase.kind !== "idle" || window === undefined) return Promise.reject(new LaunchFailed("spawn_failed"));
-    const frames = this.startFrames(runId, plan, hooks.outputBytes, window);
+    const frames = this.startFrames(runId, plan, hooks.outputBytes, window, hooks.stdin);
     if (frames === null) return Promise.reject(new LaunchFailed("spawn_failed"));
 
     return new Promise<LaunchOutcome>((resolve, reject) => {
@@ -521,8 +521,8 @@ export class RemoteAgent {
     });
   }
 
-  // start 봉투 틀 + 값 틀을 한 버퍼로 만든다(두 틀 사이에 다른 쓰기가 끼지 않는다). 만들지 못하면 null이고 값은 0으로 채운다.
-  private startFrames(runId: RunId, plan: LaunchPlan, outputBytes: number, window: RunWindow): Uint8Array | null {
+  // start 봉투 틀 + 자격 값 틀(+ stdin 값 틀)을 한 버퍼로 만든다(틀 사이에 다른 쓰기가 끼지 않는다). 만들지 못하면 null이고 값은 0으로 채운다.
+  private startFrames(runId: RunId, plan: LaunchPlan, outputBytes: number, window: RunWindow, stdin: Uint8Array | undefined): Uint8Array | null {
     const name = this.options.credentialEnv;
     const credential = Object.hasOwn(plan.env, name) ? plan.env[name] : undefined;
     if (typeof credential !== "string") return null;
@@ -539,6 +539,7 @@ export class RemoteAgent {
       env,
       credential_env: name,
       credential_digest: digest,
+      ...(stdin === undefined ? {} : { stdin_digest: createHash("sha256").update(stdin).digest("hex") }),
       output_bytes: outputBytes,
       deadline_at: window.deadline_at,
       lease_until: window.lease_until,
@@ -547,10 +548,17 @@ export class RemoteAgent {
       const envelope = encodeControl(start);
       const encoded = encodeCredentialFrame(runId, digest, value);
       if (!encoded.ok) return null;
-      const frames = new Uint8Array(envelope.length + encoded.frame.length);
-      frames.set(envelope, 0);
-      frames.set(encoded.frame, envelope.length);
+      const input = stdin === undefined || start.stdin_digest === undefined ? null : encodeValueFrame(runId, start.stdin_digest, stdin);
+      if (input !== null && !input.ok) {
+        encoded.frame.fill(0);
+        return null;
+      }
+      const parts = input === null ? [envelope, encoded.frame] : [envelope, encoded.frame, input.frame];
+      const frames = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+      let offset = 0;
+      for (const part of parts) frames.set(part, (offset += part.length) - part.length);
       encoded.frame.fill(0);
+      input?.frame.fill(0);
       return frames;
     } catch {
       return null;

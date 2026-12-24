@@ -17,6 +17,9 @@ export interface RoleProfile {
   readonly env: Readonly<Record<string, string>>;
   // 그 실행의 자격 값을 넣는 환경 이름 하나.
   readonly credentialEnv: string;
+  // "brief"면 그 실행의 질문 바이트를 역할 프로그램의 stdin으로 넣는다. 질문을 받지 못하면 띄우지 않는다. 칸이 없으면 stdin을 열지 않고
+  // 질문 틀도 받지 않는다.
+  readonly stdin?: "brief";
 }
 
 export class ProfileError extends Error {
@@ -40,6 +43,7 @@ export function fixProfile(profile: RoleProfile): RoleProfile {
   if (!isAbsolute(profile.program) || !isAbsolute(profile.cwd)) throw new ProfileError("path_not_absolute");
   if ([profile.program, profile.cwd, ...profile.argv].some(hasNul)) throw new ProfileError("nul_in_profile");
   if (!ENV_NAME.test(profile.credentialEnv)) throw new ProfileError("credential_env_invalid");
+  if (profile.stdin !== undefined && profile.stdin !== "brief") throw new ProfileError("stdin_invalid");
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(profile.env)) {
     if (!ENV_NAME.test(name) || name === profile.credentialEnv || typeof value !== "string" || hasNul(value)) throw new ProfileError("env_invalid");
@@ -53,6 +57,7 @@ export function fixProfile(profile: RoleProfile): RoleProfile {
     cwd: profile.cwd,
     env: Object.freeze(env),
     credentialEnv: profile.credentialEnv,
+    ...(profile.stdin === undefined ? {} : { stdin: profile.stdin }),
   });
 }
 

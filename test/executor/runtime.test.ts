@@ -598,6 +598,19 @@ test("재료 틀림(D-154): 자격 환경 이름이 HOME이면(역할이 받는 
   expect(await begin(harness({ files }))).toMatchObject({ ok: true });
 });
 
+test("프로필의 stdin: 칸이 없으면 받지 않고, \"brief\"만 받으며, 다른 값은 기동을 막는다", async () => {
+  expect(Object.hasOwn(parseProfile(JSON.stringify(PROFILE)), "stdin")).toBe(false);
+  expect(parseProfile(JSON.stringify({ ...PROFILE, stdin: "brief" })).stdin).toBe("brief");
+  for (const stdin of ["ignore", "", null, true]) {
+    const files = contents();
+    files.set(FILES.profile, JSON.stringify({ ...PROFILE, stdin }));
+    expect(await begin(harness({ files })), String(stdin)).toMatchObject({ ok: false, step: "material", code: EXECUTOR_EXIT.material, reason: "profile_stdin" });
+  }
+  const files = contents();
+  files.set(FILES.profile, JSON.stringify({ ...PROFILE, stdin: "brief" }));
+  expect(await begin(harness({ files }))).toMatchObject({ ok: true });
+});
+
 test("연결이 먼저 닫힌 뒤 지시 처리가 던져도 89로 끝나고, 같은 프로세스가 감독에 다시 붙지 않는다(루프백 TLS)", async () => {
   const supervisorLeaf = pki.supervisor();
   const peers: { socket: tls.TLSSocket; got: Envelope[]; closed: boolean }[] = [];

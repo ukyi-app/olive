@@ -19,7 +19,9 @@
 //   연결이 끝나면 우편함이 그 연결의 값을 버린다.
 // - values를 주면(세션 실행기) 값 틀(0x02)도 받는다. 값 틀은 봉투와 같은 줄에 받은 차례대로 서고, 앞 봉투의 receive가 끝난 뒤
 //   그 연결이 맞춘 지금 연결일 때만 values에 넘긴다(메타 봉투의 검증이 값보다 먼저 끝난다). 아니면 0으로 채워 버린다.
-//   주지 않으면 값 틀은 frame_unknown_kind로 그 연결을 닫는다(작업자 실행기).
+// - briefs를 주면(질문을 stdin으로 받는 작업자 실행기) 값 틀을 줄에 넣지 않고 자격 값 틀처럼 그 자리에서 넘긴다. 줄에 넣으면 앞 봉투의
+//   처리가 끝난 뒤에야 둘째 질문이 보여, 그 사이 첫 질문으로 띄울 수 있다. 맞춘 지금 연결이 아니면 0으로 채우고 연결을 닫는다(value_not_synced).
+//   둘 다 주지 않으면 값 틀은 frame_unknown_kind로 그 연결을 닫는다.
 // - 받은 바이트의 사본은 소켓이 끝낸다. 소켓의 data 조각은 이 연결의 Wire만 소비하고(다른 data 리스너를 달지 않는다), 디코더에
 //   넘긴 뒤 0으로 채운다. 연결이 어느 길로 닫히든 디코더를 끝내 조립 중이던 값을 0으로 채운다.
 // - 소켓이 끝나면 그 연결의 Connection을 바로 닫는다. 기다리는 challenge는 이때 버려지고(계약 v1 "버리는 때"의 (2)),
@@ -46,6 +48,7 @@ import {
 } from "../transport/framing.ts";
 import { enableKeepAlive } from "../transport/keepalive.ts";
 import { type ConnectFailure, type TlsClient, TlsConnectError, type VerifiedSupervisorConnection } from "../transport/tls-client.ts";
+import type { BriefInbox } from "./brief-inbox.ts";
 import type { CredentialInbox } from "./credential-inbox.ts";
 import type { Connection, ExecutorLink, Transport } from "./link.ts";
 
@@ -106,6 +109,8 @@ export type CloseReason =
   | "receive_backlog"
   // 맞춘 지금 연결이 아닌 때(맞추기 전, 지금 연결이 아님, 연결 번호가 다름) 자격 값 틀이 왔다. 그 값은 0으로 채웠다.
   | "credential_not_synced"
+  // 위와 같은 때 질문의 값 틀이 왔다(briefs를 준 실행기만). 그 값은 0으로 채웠다.
+  | "value_not_synced"
   // 감독 인증서의 만료 정각이 지났다. 받은 때 이미 지났으면 link에 열기 전에 닫는다.
   | "peer_expired"
   // 감독 인증서의 만료를 지켜볼 수 없다: 만료를 지켜보는 시계가 던졌거나 NaN을 냈거나, 타이머가 기다림을 받지 않았다.
@@ -138,6 +143,8 @@ export interface ExecutorSocketOptions {
   readonly inbox: Pick<CredentialInbox, "offer" | "dropEpoch">;
   // 받은 값 틀을 넘길 곳(세션 실행기). 넘긴 뒤 값의 소유는 받은 쪽에 있다. 주지 않으면 값 틀을 받지 않는다.
   readonly values?: ValueSink;
+  // 받은 질문을 넘길 우편함(질문을 stdin으로 받는 작업자 실행기). 작업자의 briefs와 같은 객체여야 한다. values와 함께 주지 않는다.
+  readonly briefs?: Pick<BriefInbox, "offer" | "dropEpoch">;
   readonly policy: ReconnectPolicy;
   readonly receive: ReceivePolicy;
   readonly timer: SocketTimer;
@@ -373,6 +380,11 @@ class Socket implements ExecutorSocket {
       } catch {
         // 우편함의 실패가 연결의 끝을 막지 않는다
       }
+      try {
+        this.options.briefs?.dropEpoch(wire.connection.epoch);
+      } catch {
+        // 위와 같다
+      }
     }
     try {
       wire.connection?.close();
@@ -518,7 +530,24 @@ class Socket implements ExecutorSocket {
   }
 
   takesValues(): boolean {
-    return this.options.values !== undefined;
+    return this.options.values !== undefined || this.options.briefs !== undefined;
+  }
+
+  // 질문의 값 틀 하나. offer와 같은 조건이고 같은 뜻의 답이다. 이 연결이 질문을 받지 않으면 null이다(줄로 간다).
+  offerBrief(wire: Wire, value: DecodedValue): boolean | null {
+    const briefs = this.options.briefs;
+    if (briefs === undefined) return null;
+    const connection = wire.connection;
+    if (connection === null || !this.accepts(wire, connection)) {
+      value.value.fill(0);
+      return false;
+    }
+    try {
+      briefs.offer(connection.epoch, value);
+    } catch {
+      value.value.fill(0);
+    }
+    return true;
   }
 
   // 값 틀 하나. 자격 값과 같은 조건(맞춘 지금 연결, 같은 연결 번호)일 때만 넘기고, 아니면 0으로 채워 버린다. 연결은 닫지 않는다:
@@ -714,6 +743,12 @@ class Wire implements Transport {
         return this.owner.shut(this, "credential_not_synced");
       }
       if (frame.kind === "value") {
+        const taken = this.owner.offerBrief(this, frame.value);
+        if (taken === true) continue;
+        if (taken === false) {
+          wipeCredentials(step.frames.slice(i + 1));
+          return this.owner.shut(this, "value_not_synced");
+        }
         const bytes = FRAME_PREFIX_BYTES + frame.value.value.length;
         this.queue.push({ framed: frame.value, bytes });
         this.queuedBytes += bytes;

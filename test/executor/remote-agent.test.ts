@@ -264,7 +264,8 @@ const anomalies: [string, (agent: ManualAgent, runId: string) => void, DistrustR
   ["다른 실행의 exited", (agent) => agent.say({ type: "exited", run_id: OTHER_RUN, code: 0, signal: null, overflow: false, stdout_bytes: 0 }), "link_rejected"],
   ["보낸 적 없는 seq의 counted 0", (agent) => agent.say({ type: "counted", seq: 99, survivors: 0 }), "unknown_reply"],
   ["두 번째 hello", (agent) => agent.say({ type: "hello" }), "link_rejected"],
-  ["모르는 메시지", (agent) => agent.session!.receive((encodeFrame(new TextEncoder().encode(JSON.stringify({ v: 1, type: "done" }))) as { frame: Uint8Array }).frame), "link_rejected"],
+  ["앞 판의 메시지", (agent) => agent.session!.receive((encodeFrame(new TextEncoder().encode(JSON.stringify({ v: 1, type: "terminated", seq: 1 }))) as { frame: Uint8Array }).frame), "link_rejected"],
+  ["모르는 메시지", (agent) => agent.session!.receive((encodeFrame(new TextEncoder().encode(JSON.stringify({ v: 2, type: "done" }))) as { frame: Uint8Array }).frame), "link_rejected"],
   ["상한을 넘는 틀 머리", (agent) => agent.session!.receive(new Uint8Array([0x00, 0x10, 0x00, 0x01])), "link_rejected"],
 ];
 for (const [name, inject, reason] of anomalies) {
