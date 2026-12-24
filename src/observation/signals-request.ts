@@ -7,6 +7,8 @@ import { envelopeRefusal, NOWHERE, type Place, QUERY_MAX_BYTES, type RawRequest,
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const RECENT_MS = 48 * HOUR;
+// 부르는 쪽이 "48시간 전"과 "지금"을 셈한 시각은 요청이 닿은 시각과 다르다. 이만큼까지 한도를 넘긴 시각은 거절하지 않고 한도로 당긴다. 한도 자체는 넓어지지 않는다.
+const SLACK_MS = 5 * MINUTE;
 const LOG_LINES = 100;
 const LOG_USUAL_MS = 20 * MINUTE;
 const LOG_LONGEST_MS = HOUR;
@@ -69,13 +71,19 @@ function readTime(value: string): number | Refusal {
   return Number.isNaN(ms) || iso(ms).slice(0, 19) !== value.slice(0, 19) ? "query_value" : ms;
 }
 
-function readWindow(values: Values, now: number, usual: number): { readonly start: number; readonly end: number } | Refusal {
-  const end = values.end === undefined ? now : readTime(values.end);
-  if (typeof end === "string") return end;
-  const start = values.start === undefined ? end - usual : readTime(values.start);
-  if (typeof start === "string") return start;
-  if (start >= end) return "query_value";
-  return end > now || start < now - RECENT_MS ? "range_exceeded" : { start, end };
+// null이면 당길 수 있는 만큼보다 더 벗어났다.
+const pullIn = (time: number, earliest: number, latest: number): number | null => (time < earliest - SLACK_MS || time > latest + SLACK_MS ? null : Math.min(Math.max(time, earliest), latest));
+
+function readWindow(values: Values, now: number, usual: number, longest = Infinity): { readonly start: number; readonly end: number } | Refusal {
+  const askedEnd = values.end === undefined ? now : readTime(values.end);
+  if (typeof askedEnd === "string") return askedEnd;
+  const askedStart = values.start === undefined ? askedEnd - usual : readTime(values.start);
+  if (typeof askedStart === "string") return askedStart;
+  if (askedStart >= askedEnd) return "query_value";
+  const end = pullIn(askedEnd, -Infinity, now);
+  if (end === null) return "range_exceeded";
+  const start = pullIn(askedStart, Math.max(now - RECENT_MS, end - longest), end);
+  return start === null || start >= end ? "range_exceeded" : { start, end };
 }
 
 function readStep(value: string | undefined, longest: number): number | Refusal {
@@ -86,9 +94,8 @@ function readStep(value: string | undefined, longest: number): number | Refusal 
 }
 
 function planLogs(query: string, values: Values, now: number): Plan | Refusal {
-  const window = readWindow(values, now, LOG_USUAL_MS);
+  const window = readWindow(values, now, LOG_USUAL_MS, LOG_LONGEST_MS);
   if (isRefusal(window)) return window;
-  if (window.end - window.start > LOG_LONGEST_MS) return "range_exceeded";
   const lines = values.limit === undefined ? LOG_LINES : Number(values.limit);
   if (lines > LOG_LINES) return "query_value";
   if (!isBoundedLogsQl(query)) return "query_unproven";
@@ -102,19 +109,22 @@ function planLogs(query: string, values: Values, now: number): Plan | Refusal {
 }
 
 function planHits(query: string, values: Values, now: number): Plan | Refusal {
-  const window = readWindow(values, now, LOG_LONGEST_MS);
+  const window = readWindow(values, now, LOG_LONGEST_MS, LOG_LONGEST_MS);
   if (isRefusal(window)) return window;
   const step = readStep(values.step, MAX_HITS_STEP_SECONDS);
   if (typeof step === "string") return step;
   const stepMs = step * 1_000;
   // VictoriaLogs는 창을 간격의 배수로 앞뒤로 넓힌다. 그러면 1시간 간격의 창이 2시간이 되므로, 창을 미리 간격의 배수로 만들고 offset으로 묶음의 자리를 창에 맞춘다.
-  const start = window.end - Math.ceil((window.end - window.start) / stepMs) * stepMs;
-  if (window.end - start > LOG_LONGEST_MS || start < now - RECENT_MS) return "range_exceeded";
+  const length = Math.ceil((window.end - window.start) / stepMs) * stepMs;
+  // 48시간의 끝에서는 앞으로 늘릴 수 없다. 시작만 당기면 간격의 배수가 깨지므로 창을 통째로 뒤로 옮긴다.
+  const start = pullIn(window.end - length, now - RECENT_MS, now);
+  if (length > LOG_LONGEST_MS || start === null) return "range_exceeded";
+  const end = start + length;
   if (!isBoundedLogsQl(query)) return "query_unproven";
   const offset = (stepMs - (start % stepMs)) % stepMs;
   return {
-    params: { query, start: iso(start), end: iso(window.end), step: `${step}s`, offset: `${offset}ms`, allow_partial_response: "0" },
-    window: { start: iso(start), end: iso(window.end), stepSeconds: step },
+    params: { query, start: iso(start), end: iso(end), step: `${step}s`, offset: `${offset}ms`, allow_partial_response: "0" },
+    window: { start: iso(start), end: iso(end), stepSeconds: step },
     limits: { items: 61, bytes: 16 * 1024, points: 61 },
   };
 }
@@ -128,9 +138,10 @@ function reachRefusal(query: string, start: number, stepSeconds: number, now: nu
 
 // nocache가 없으면 VictoriaMetrics가 캐시에 맞춰 시각을 옮긴다(AdjustStartEnd, latencyOffset). 검사한 시각 그대로 셈하게 한다.
 function planInstant(query: string, values: Values, now: number): Plan | Refusal {
-  const time = values.time === undefined ? now : readTime(values.time);
-  if (typeof time === "string") return time;
-  if (time > now || time < now - RECENT_MS) return "range_exceeded";
+  const asked = values.time === undefined ? now : readTime(values.time);
+  if (typeof asked === "string") return asked;
+  const time = pullIn(asked, now - RECENT_MS, now);
+  if (time === null) return "range_exceeded";
   const refusal = reachRefusal(query, time, INSTANT_STEP_SECONDS, now);
   if (refusal !== null) return refusal;
   return {

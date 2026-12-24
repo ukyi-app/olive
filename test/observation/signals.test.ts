@@ -79,6 +79,8 @@ const errorOf = async (target: string, port = relay.port) => {
 const ago = (seconds: number) => new Date(Date.parse(NOW) - seconds * 1_000).toISOString();
 const HOUR = 3_600;
 const DAY = 86_400;
+// 한도를 이만큼까지 넘긴 시각은 거절하지 않고 한도로 당긴다.
+const SLACK = 300;
 
 test("signals: 길 넷은 정한 경로로만 가고, 질의는 검증한 값으로 새로 만들고, SA 토큰과 부른 쪽의 머리는 가지 않는다", async () => {
   const headers = ["Authorization: Bearer caller", "AccountID: 7", "ProjectID: 9", "X-Scope-OrgID: 1", "Cookie: a=b"];
@@ -148,9 +150,12 @@ test("signals: 허용한 이름만 한 번씩 받고, tenant·필터·시간 제
 
 test("signals: 창·줄·간격·점의 상한을 넘기는 요청은 거절하고 upstream에 묻지 않으며, 상한 그대로는 받는다", async () => {
   const refused: readonly (readonly [string, Params, string])[] = [
-    [LOGS, { start: ago(HOUR + 1) }, "range_exceeded"],
-    [LOGS, { start: ago(2 * DAY + 1), end: ago(2 * DAY - 600) }, "range_exceeded"],
-    [LOGS, { end: ago(-1) }, "range_exceeded"],
+    [LOGS, { start: ago(HOUR + SLACK + 1) }, "range_exceeded"],
+    [LOGS, { start: ago(2 * DAY + SLACK + 1), end: ago(2 * DAY - 600) }, "range_exceeded"],
+    [LOGS, { end: ago(-SLACK - 1) }, "range_exceeded"],
+    // 당기면 남는 창이 없다.
+    [LOGS, { start: ago(2 * DAY + 240), end: ago(2 * DAY + 120) }, "range_exceeded"],
+    [LOGS, { start: ago(-60), end: ago(-120) }, "range_exceeded"],
     [LOGS, { start: NOW, end: NOW }, "query_value"],
     [LOGS, { start: NOW, end: ago(60) }, "query_value"],
     [LOGS, { start: "2025-12-32T00:00:00Z" }, "query_value"],
@@ -158,23 +163,23 @@ test("signals: 창·줄·간격·점의 상한을 넘기는 요청은 거절하�
     [LOGS, { start: "1767323045" }, "query_value"],
     [LOGS, { start: "2026-01-02T11:59:00+09:00" }, "query_value"],
     ...["0", "-1", "NaN", "101", "1e1", "", "0x5"].map((limit) => [LOGS, { limit }, "query_value"] as const),
-    [HITS, { start: ago(HOUR + 1) }, "range_exceeded"],
-    [HITS, { start: ago(2 * DAY + 1), end: ago(2 * DAY - 600) }, "range_exceeded"],
+    [HITS, { start: ago(HOUR + SLACK + 1) }, "range_exceeded"],
+    [HITS, { start: ago(2 * DAY + SLACK + 1), end: ago(2 * DAY - 600) }, "range_exceeded"],
     // 간격을 채우려고 앞으로 늘린 창도 1시간과 48시간 안이어야 한다.
     [HITS, { step: "7m" }, "range_exceeded"],
-    [HITS, { start: ago(2 * DAY), end: ago(2 * DAY - 90) }, "range_exceeded"],
+    [HITS, { start: ago(2 * DAY), end: ago(2 * DAY - 60), step: "7m" }, "range_exceeded"],
     [HITS, { step: "59s" }, "step_too_small"],
     [HITS, { step: "1" }, "step_too_small"],
     ...["0", "-60", "NaN", "1ms", "60.5", "1d", "Inf", ""].flatMap((step) => [[HITS, { step }, "query_value"], [RANGE, { step }, "query_value"]] as const),
     [HITS, { step: "2h" }, "query_value"],
     // 3월로 넘겨 읽으면 다른 까닭(미래)이 나온다.
     [INSTANT, { time: "2026-02-30T00:00:00Z" }, "query_value"],
-    [INSTANT, { time: ago(2 * DAY + 1) }, "range_exceeded"],
-    [INSTANT, { time: ago(-1) }, "range_exceeded"],
+    [INSTANT, { time: ago(2 * DAY + SLACK + 1) }, "range_exceeded"],
+    [INSTANT, { time: ago(-SLACK - 1) }, "range_exceeded"],
     [RANGE, { step: "59" }, "step_too_small"],
     [RANGE, { start: ago(6 * HOUR + 1) }, "step_too_small"],
     [RANGE, { start: ago(6 * HOUR + 1), step: "299" }, "step_too_small"],
-    [RANGE, { start: ago(2 * DAY + 1), step: "300" }, "range_exceeded"],
+    [RANGE, { start: ago(2 * DAY + SLACK + 1), step: "300" }, "range_exceeded"],
     [RANGE, { step: "31m" }, "query_value"],
   ];
   for (const [route, params, reason] of refused) expect([route, params, ...(await errorOf(at(route, { query: "up", ...params })))]).toEqual([route, params, 403, "forbidden", reason]);
@@ -188,6 +193,54 @@ test("signals: 창·줄·간격·점의 상한을 넘기는 요청은 거절하�
   ];
   for (const [route, params] of accepted) expect([route, params, (await get(at(route, { query: "up", ...params }))).status]).toEqual([route, params, 200]);
   expect(vmauth.requests).toHaveLength(accepted.length);
+});
+
+test("signals: 한도를 5분까지 넘긴 시각은 한도로 당겨 조회하고, 답의 창은 upstream에 물은 창이다", async () => {
+  const cases: readonly (readonly [string, Params, string, string])[] = [
+    // 부르는 쪽의 지금이 중계의 지금보다 조금 앞이거나 뒤다.
+    [LOGS, { start: ago(HOUR + 1) }, ago(HOUR), NOW],
+    [LOGS, { start: ago(HOUR + SLACK) }, ago(HOUR), NOW],
+    [LOGS, { start: ago(HOUR - 3), end: ago(-3) }, ago(HOUR - 3), NOW],
+    [LOGS, { start: ago(HOUR), end: ago(-SLACK) }, ago(HOUR), NOW],
+    [LOGS, { start: ago(2 * DAY + 1), end: ago(47 * HOUR + 1) }, ago(2 * DAY), ago(47 * HOUR + 1)],
+    [HITS, { start: ago(HOUR + 1), step: "5m" }, ago(HOUR), NOW],
+    [RANGE, { start: ago(2 * DAY + 1), end: ago(1), step: "300s" }, ago(2 * DAY), ago(1)],
+    [RANGE, { start: ago(2 * DAY + SLACK), end: ago(-SLACK), step: "300s" }, ago(2 * DAY), NOW],
+    [INSTANT, { time: ago(2 * DAY + SLACK) }, ago(2 * DAY), ago(2 * DAY)],
+    [INSTANT, { time: ago(-SLACK) }, NOW, NOW],
+  ];
+  for (const [route, params, from, to] of cases) {
+    vmauth.requests.length = 0;
+    const { status, body } = await get(at(route, { query: "up", ...params }));
+    expect([route, params, status, body.window]).toEqual([route, params, 200, expect.objectContaining({ start: from, end: to })]);
+    const sent = vmauth.requests[0]!.query;
+    expect([route, params, sent.start ?? sent.time, sent.end ?? sent.time]).toEqual([route, params, from, to]);
+  }
+});
+
+test("signals: hits의 창은 당기고 간격에 맞춘 뒤에도 48시간, 1시간, 지금을 넘지 않는다", () => {
+  const now = Date.parse(NOW);
+  const ask = (params: Params) => parseSignalRequest({ method: "GET", target: at(HITS, { query: "*", ...params }), rawHeaders: ["Host", AUTHORITY] }, AUTHORITY, true, now)!;
+  let accepted = 0;
+  for (const step of [60, 90, 420, 1_800, 3_600])
+    for (const length of [1, 60, 600, HOUR - 1, HOUR, HOUR + 1, HOUR + SLACK])
+      for (const from of [HOUR - 5, HOUR, HOUR + 1, 2 * DAY - 30, 2 * DAY, 2 * DAY + 1, 2 * DAY + SLACK]) {
+        const params = { start: ago(from), end: ago(from - length), step: String(step) };
+        const parsed = ask(params);
+        if (!parsed.ok) {
+          expect([params, parsed.reason]).toEqual([params, "range_exceeded"]);
+          continue;
+        }
+        accepted += 1;
+        const sent = new URL(parsed.request.upstreamPath, "http://upstream").searchParams;
+        const [start, end] = [Date.parse(sent.get("start")!), Date.parse(sent.get("end")!)];
+        expect([params, start >= now - 2 * DAY * 1_000, end <= now, end - start <= HOUR * 1_000, (end - start) % (step * 1_000), (start + Number.parseInt(sent.get("offset")!)) % (step * 1_000)]).toEqual([params, true, true, true, 0, 0]);
+        expect(parsed.request.window).toEqual({ start: sent.get("start")!, end: sent.get("end")!, stepSeconds: step });
+      }
+  expect(accepted).toBeGreaterThan(100);
+  // 48시간의 끝에서는 앞으로 늘릴 수 없어 묶음을 뒤로 옮긴다.
+  expect(ask({ start: ago(2 * DAY + 1), end: ago(47 * HOUR + 1), step: "1h" })).toMatchObject({ ok: true, request: { window: { start: ago(2 * DAY), end: ago(47 * HOUR) } } });
+  expect(ask({ start: ago(2 * DAY), end: ago(2 * DAY - 90) })).toMatchObject({ ok: true, request: { window: { start: ago(2 * DAY), end: ago(2 * DAY - 120) } } });
 });
 
 test("signals: hits의 묶음은 창의 끝에 맞추고, 물은 창을 답에 적는다", async () => {
