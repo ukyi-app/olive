@@ -942,6 +942,9 @@ describe("세션 실행기의 맞춤과 인사", () => {
       },
     ]);
     expect(w.table.greetedCounts(w.stop)).toEqual(new Map([[S1, 1]]));
+    // 다른 복원기로 물으면 그 인사를 세지 않고, 정지 세대를 읽지 않는다(그 읽기의 실패가 장부 고장이 된다).
+    expect(w.table.greetedRunIds(w.stop)).toEqual([running.run_id]);
+    expect(w.table.greetedRunIds({ stopGeneration: () => { throw new Error("정지 세대를 읽었다"); } })).toEqual([]);
     expect(w.table.occupancy(w.stop)).toEqual([{ executorId: S1, coverage: "full", runs: [running] }]);
   });
 

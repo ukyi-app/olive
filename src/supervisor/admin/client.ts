@@ -17,6 +17,10 @@ import {
   RELEASE_FIELDS,
   type ReleaseAnswer,
   releaseLine,
+  SNAPSHOT_RELEASE_FIELDS,
+  snapshotHoldLine,
+  snapshotReleaseLine,
+  type SnapshotReleaseRequest,
   statusLine,
   TEST_JOB_FIELDS,
   type TestJobRequest,
@@ -46,8 +50,11 @@ export type AskOutcome =
   | { readonly kind: "unreachable"; readonly reason: "no_socket" | "not_listening" | "connect_failed" }
   // 붙었지만 답 한 줄을 받지 못했다.
   | { readonly kind: "failed"; readonly reason: "timeout" | "closed" | "too_long" | "malformed" | "write_failed" | "clock" }
-  // 자리 풀기 쓰기 요청 한 줄을 다 보낸 뒤 답 한 줄을 받지 못했다: 감독이 이미 장부에 적었을 수 있다(write_unknown).
+  // 자리 풀기·사본 보류 풀기 요청 한 줄을 다 보낸 뒤 답 한 줄을 받지 못했다: 감독이 이미 장부에 적었을 수 있다(write_unknown).
   | { readonly kind: "unanswered"; readonly reason: "timeout" | "closed" | "too_long" | "malformed" | "clock" };
+
+// 답을 잃으면 장부에 적혔는지 모르는 명령(자리 풀기 쓰기, 사본 보류 풀기).
+const writesLedger = (command: AdminCommand): boolean => isReleaseCommand(command) || command === "release-snapshot";
 
 const NEWLINE = 0x0a;
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
@@ -67,7 +74,7 @@ export function ask(command: AdminCommand | AdminCall, deps: ClientDeps, path: s
     const chunks: Uint8Array[] = [];
     let bytes = 0;
     // 장부에 쓰는 요청을 다 보냈는가. 그 뒤의 실패는 감독이 적었는지 모르는 것이다(연결 전 실패·덜 보낸 요청은 감독이 처리하지 않는다).
-    const writes = typeof command !== "string" && isReleaseCommand(command.command);
+    const writes = typeof command !== "string" && writesLedger(command.command);
     let sent = false;
     const end = (settled: AskOutcome) => {
       if (ended) return;
@@ -195,22 +202,25 @@ const form = (command: string, fields: readonly string[]) => [command, ...fields
 export const USAGE: EntryResult = {
   code: ADMIN_EXIT.usage,
   stdout: "",
-  stderr: `${PREFIX}: 사용법: bun src/main/admin.ts ${["status", "holds", form("test-job", TEST_JOB_FIELDS), ...RELEASE_COMMANDS.map((command) => form(command, RELEASE_FIELDS[command]))].join(" | ")}\n`,
+  stderr: `${PREFIX}: 사용법: bun src/main/admin.ts ${["status", "holds", form("test-job", TEST_JOB_FIELDS), ...RELEASE_COMMANDS.map((command) => form(command, RELEASE_FIELDS[command])), "snapshot-hold", form("release-snapshot", SNAPSHOT_RELEASE_FIELDS)].join(" | ")}\n`,
 };
 
 const BYTES = new TextEncoder();
 
-// argv(실행 파일·진입점 뒤)에서 요청 하나. status·holds는 인자가 없고, test-job은 TEST_JOB_FIELDS 차례의 값 여섯, 자리 풀기 쓰기는
-// RELEASE_FIELDS 차례의 값이다. 수가 다르거나, 빈 값이 있거나, 요청 한 줄이 감독의 상한(requestMaxBytes)을 넘으면 null이다(넘는 줄은
+// argv(실행 파일·진입점 뒤)에서 요청 하나. status·holds·snapshot-hold는 인자가 없고, test-job은 TEST_JOB_FIELDS 차례의 값 여섯, 자리 풀기 쓰기는
+// RELEASE_FIELDS 차례, 사본 보류 풀기는 SNAPSHOT_RELEASE_FIELDS 차례의 값이다. 수가 다르거나, 빈 값이 있거나, 요청 한 줄이 감독의 상한(requestMaxBytes)을 넘으면 null이다(넘는 줄은
 // 감독이 답하지 않고 닫는다). 값의 꼴은 감독이 본다.
 export function requestOf(argv: readonly string[]): AdminCall | null {
   const [word, ...rest] = argv;
-  if (word === "status" || word === "holds") return rest.length === 0 ? { command: word } : null;
+  if (word === "status" || word === "holds" || word === "snapshot-hold") return rest.length === 0 ? { command: word } : null;
   let call: AdminCall;
   if (word === "test-job") {
     if (rest.length !== TEST_JOB_FIELDS.length || rest.some((value) => value === "")) return null;
     const job = Object.fromEntries(TEST_JOB_FIELDS.map((field, index) => [field, rest[index]!])) as TestJobRequest;
     call = { command: "test-job", job };
+  } else if (word === "release-snapshot") {
+    if (rest.length !== SNAPSHOT_RELEASE_FIELDS.length || rest.some((value) => value === "")) return null;
+    call = { command: word, fields: Object.fromEntries(SNAPSHOT_RELEASE_FIELDS.map((field, index) => [field, rest[index]!])) as SnapshotReleaseRequest };
   } else if (isReleaseCommand(word)) {
     const names = RELEASE_FIELDS[word];
     if (rest.length !== names.length || rest.some((value) => value === "")) return null;
@@ -230,7 +240,7 @@ export function commandOf(argv: readonly string[]): AdminCommand | null {
 // 자리 풀기 쓰기는 요청(AdminCall)을 받아 답의 runId·outcome·released를 대조한다. 다르거나 다른 명령의 답 꼴이거나 보낸 뒤 답을 잃으면
 // 감독이 적었는지 모르므로 write_unknown:<까닭>이다. 명령 이름만 받으면 대조할 runId가 없어 0을 내지 않는다.
 const matches = (request: AdminCommand | AdminCall, command: (typeof RELEASE_COMMANDS)[number], answer: ReleaseAnswer): boolean => {
-  if (typeof request === "string" || !("fields" in request)) return false;
+  if (typeof request === "string" || request.command === "release-snapshot" || !("fields" in request)) return false;
   const expected = RELEASE_EXPECTED[command];
   if (request.fields.runId !== answer.runId || answer.outcome !== expected.outcome || answer.released !== expected.released) return false;
   // 포기한 실행은 failed_stopped로 자리를 쥐므로 같은 처리에서 읽은 자리는 false이거나 모름(null)이다. 닫기·점유 풀기는 다른 실행이
@@ -240,27 +250,35 @@ const matches = (request: AdminCommand | AdminCall, command: (typeof RELEASE_COM
 
 export function exitFor(outcome: AskOutcome, request: AdminCommand | AdminCall = "status"): EntryResult {
   const command = typeof request === "string" ? request : request.command;
-  const subject = command === "status" ? "상태" : command === "test-job" ? "시험 작업" : command === "holds" ? "자리 목록" : "자리 풀기";
+  const subject = command === "status" ? "상태" : command === "test-job" ? "시험 작업" : command === "holds" ? "자리 목록" : command === "snapshot-hold" || command === "release-snapshot" ? "사본 보류" : "자리 풀기";
   const fail = (code: number, message: string): EntryResult => ({ code, stdout: "", stderr: `${PREFIX}: ${message}\n` });
   if (outcome.kind === "unreachable") return fail(ADMIN_EXIT.failed, `${subject} 모름: 감독에 닿지 못했다(${outcome.reason})`);
   if (outcome.kind === "failed") return fail(ADMIN_EXIT.failed, `${subject} 모름: 감독의 답을 받지 못했다(${outcome.reason})`);
   const unwritten = (why: string) => fail(ADMIN_EXIT.failed, `${subject} 모름: 장부에 적혔는지 모른다(write_unknown:${why})`);
   if (outcome.kind === "unanswered") return unwritten(outcome.reason);
   const reply = outcome.reply;
-  if (reply.kind === "status" || reply.kind === "test_job" || reply.kind === "holds" || reply.kind === "release") {
+  if (reply.kind === "status" || reply.kind === "test_job" || reply.kind === "holds" || reply.kind === "release" || reply.kind === "snapshot_hold" || reply.kind === "snapshot_release") {
     const ok = (line: string): EntryResult => ({ code: ADMIN_EXIT.ok, stdout: `${line}\n`, stderr: "" });
     if (command === "status" && reply.kind === "status") return ok(statusLine(reply.status));
     if (command === "test-job" && reply.kind === "test_job") return ok(testJobLine(reply));
     if (command === "holds" && reply.kind === "holds") return ok(holdsLine(reply.holds));
+    if (command === "snapshot-hold" && reply.kind === "snapshot_hold") return ok(snapshotHoldLine(reply.snapshot));
+    if (command === "release-snapshot") {
+      const same = reply.kind === "snapshot_release" && typeof request !== "string" && request.command === "release-snapshot" && request.fields.snapshotId === reply.snapshot.snapshotId;
+      return same ? ok(snapshotReleaseLine(reply.snapshot)) : unwritten("mismatched");
+    }
     if (isReleaseCommand(command)) return reply.kind === "release" && matches(request, command, reply.release) ? ok(releaseLine(reply.release)) : unwritten("mismatched");
     return fail(ADMIN_EXIT.failed, `${subject} 모름: 감독의 답을 받지 못했다(malformed)`);
   }
-  // 자리 풀기의 장부 거절은 거절 이름(refusal)이 필수다. 이름이 빠진 ledger_refused는 test-job과의 호환 꼴일 뿐이라, 자리 풀기 쓰기 뒤에
+  // 자리 풀기·사본 보류 풀기의 장부 거절은 거절 이름(refusal)이 필수다. 이름이 빠진 ledger_refused는 test-job과의 호환 꼴일 뿐이라, 그 쓰기 뒤에
   // 받으면 적혔는지 모른다. 그 밖의 거절(장부 이름이 없는 사유)과 test-job의 두 칸 거절은 그대로다.
-  if (reply.kind === "refused" && reply.reason === "ledger_refused" && reply.refusal === undefined && isReleaseCommand(command)) return unwritten("mismatched");
-  if (reply.kind === "refused") return fail(ADMIN_EXIT.failed, `감독이 요청을 거절했다(${reply.refusal === undefined ? reply.reason : `${reply.reason}:${reply.refusal}`})`);
+  if (reply.kind === "refused" && reply.reason === "ledger_refused" && reply.refusal === undefined && writesLedger(command)) return unwritten("mismatched");
+  if (reply.kind === "refused") {
+    const detail = reply.refusal ?? reply.blocker;
+    return fail(ADMIN_EXIT.failed, `감독이 요청을 거절했다(${detail === undefined ? reply.reason : `${reply.reason}:${detail}`})`);
+  }
   if (reply.reason === "restore_not_done") return fail(ADMIN_EXIT.waiting, `${subject} 모름: 감독이 복원을 마치지 않았다(restore_not_done)`);
-  // 시험 작업·자리 풀기의 write_unknown만 장부에 적혔을 수 있다(다시 부르는 법은 README "감독 관리 통로").
+  // 시험 작업·자리 풀기·사본 보류 풀기의 write_unknown만 장부에 적혔을 수 있다(다시 부르는 법은 README "감독 관리 통로").
   if (reply.reason === "write_unknown") return fail(ADMIN_EXIT.failed, `${subject} 모름: 장부에 적혔는지 모른다(write_unknown)`);
   return fail(ADMIN_EXIT.failed, `${subject} 모름: 감독이 상태를 읽지 못했다(${reply.reason})`);
 }
