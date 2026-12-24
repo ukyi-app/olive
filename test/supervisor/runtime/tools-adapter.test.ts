@@ -1004,6 +1004,29 @@ test("질문의 기한: 만료 정각부터, 그리고 취소하거나 잊은 �
   expect(start(last, QUESTION, NOW + WEEK - 1)).toMatchObject({ outcome: "ok" });
 });
 
+test("질문: 조회와 쓰기 사이에 같은 키가 생겨 충돌로 답하면 이번에 쓴 파일만 지운다. 앞 줄이 가리키는 파일과, 적혔는지 모르는 질문은 남긴다", () => {
+  const w = world();
+  start(w, "앞 질문");
+  const line = recorded(w)!;
+  const kept = readdirSync(w.dir);
+  w.over.findToolRequest = () => ({ known: true, value: null });
+  expect(start(w, "다른 질문")).toEqual(refused("start_worker", "retry_conflict", line.ref));
+  expect(readdirSync(w.dir)).toEqual(kept);
+
+  // 같은 질문을 다른 역할로 부탁한 앞 줄: 이번에 쓴 파일이 그 줄의 파일이다.
+  const same = world();
+  const place = same.ports.briefs.place({ owner: A, retryKey: keyOf(A), brief: QUESTION }) as { value: { sourceRef: string; inputDigest: string } };
+  must(same.ledger.recordToolRequest({ ref: id(), owner: A, dedupeKey: keyOf(A), role: "isolated_reader", purpose: "diagnose", ...place.value, sessionId: SESSION.id, callId: id(), now: NOW }));
+  same.over.findToolRequest = () => ({ known: true, value: null });
+  expect(start(same)).toMatchObject({ outcome: "refused", reason: "retry_conflict" });
+  expect(readdirSync(same.dir)).toEqual([place.value.sourceRef.slice("results/".length)]);
+
+  const strange = world();
+  strange.over.recordToolRequest = () => ({ ok: true, outcome: "existing", request: row({ owner: B }) });
+  expect(start(strange)).toEqual(unknown("start_worker"));
+  expect(readdirSync(strange.dir)).toHaveLength(1);
+});
+
 test("질문의 기한: 장부에 적히지 않은 질문을 169시간에 다시 부탁하면 정리 앞이든 뒤든 같은 거절이고 되살아나지 않는다", () => {
   const w = world(received);
   w.over.recordToolRequest = () => {
