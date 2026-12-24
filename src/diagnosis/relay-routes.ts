@@ -1,0 +1,291 @@
+// 관측 중계의 길, 매개변수, 실패 코드를 아는 단 한 자리. 중계(src/observation/)의 꼴이 바뀌면 여기만 고친다.
+// 매개변수의 꼴과 상한은 중계가 지킨다. 여기서는 모르는 이름을 거절하고, 모델에게 꼴을 알리고, 답을 읽는다.
+import type { Family } from "./shared.ts";
+
+export const SERVER_NAME = "observation";
+
+type Args = Readonly<Record<string, string>>;
+
+interface Param {
+  readonly description: string;
+  readonly required?: true;
+}
+
+interface Route {
+  readonly family: Family;
+  readonly description: string;
+  // 고정 경로. 없으면 경로를 인자 path로 받는다(Kubernetes).
+  readonly path?: string;
+  readonly params: Readonly<Record<string, Param>>;
+}
+
+// 중계가 읽어 주는 리소스(src/observation/resources.ts)의 사본. 중계의 코드는 토큰을 쥐고 듣는 프로세스의 것이라 이 이미지에 싣지 않는다.
+// 둘이 갈라지면 test/diagnosis/relay-routes.test.ts가 실패한다.
+export const KUBE_PATHS = {
+  namespaced: [
+    "/api/v1/pods",
+    "/api/v1/services",
+    "/api/v1/events",
+    "/api/v1/persistentvolumeclaims",
+    "/apis/apps/v1/deployments",
+    "/apis/apps/v1/replicasets",
+    "/apis/apps/v1/statefulsets",
+    "/apis/apps/v1/daemonsets",
+    "/apis/batch/v1/jobs",
+    "/apis/batch/v1/cronjobs",
+    "/apis/networking.k8s.io/v1/ingresses",
+    "/apis/events.k8s.io/v1/events",
+    "/apis/postgresql.cnpg.io/v1/clusters",
+    "/apis/postgresql.cnpg.io/v1/databases",
+    "/apis/postgresql.cnpg.io/v1/backups",
+    "/apis/postgresql.cnpg.io/v1/scheduledbackups",
+    "/apis/external-secrets.io/v1/externalsecrets",
+    "/apis/argoproj.io/v1alpha1/applications",
+    "/apis/cert-manager.io/v1/certificates",
+    "/apis/cert-manager.io/v1/certificaterequests",
+    "/apis/cert-manager.io/v1/issuers",
+    "/apis/acme.cert-manager.io/v1/orders",
+    "/apis/acme.cert-manager.io/v1/challenges",
+  ],
+  cluster: ["/api/v1/nodes", "/api/v1/namespaces", "/api/v1/persistentvolumes", "/apis/cert-manager.io/v1/clusterissuers"],
+} as const;
+
+const WINDOW = {
+  start: { description: "시작 시각. 2026-01-02T03:04:05Z 꼴. 최근 48시간 안. 지난 창을 볼 때는 end와 함께 준다" },
+  end: { description: "끝 시각. 같은 꼴. 비우면 지금" },
+} as const;
+
+// 중계가 받는 질의의 꼴. 거절은 query_unproven 하나로만 오므로, 알리지 않으면 모델이 같은 꼴로 조회 횟수를 쓴다.
+const LOGSQL =
+  "LogsQL 파이프는 fields, sort, limit, head, offset, first, last, top, uniq, filter, stats, field_names, field_values, sample만 된다. 값을 바꾸는 파이프, options(...), # 주석, 이름 없는 | count()(| stats count()로 쓴다)는 거절된다.";
+const METRICSQL =
+  "@, WITH, 음수 offset, [5i], 함수 밖의 m[5m], label_* 함수는 거절된다. 묶기는 sum(rate(m[5m])) by (pod) 꼴로 쓴다. [..]와 offset을 더한 만큼도 최근 48시간 안이어야 한다.";
+
+export const ROUTES = {
+  kube_get: {
+    family: "kube",
+    description:
+      "Kubernetes 객체를 읽는다. path는 API 경로 그대로다. 이름을 붙이면 하나, 붙이지 않으면 목록이다. " +
+      `네임스페이스 안의 것(/namespaces/<이름>/을 끼우거나, 빼고 전체): ${KUBE_PATHS.namespaced.join(", ")}. 클러스터의 것: ${KUBE_PATHS.cluster.join(", ")}. ` +
+      "Secret, ConfigMap, 파드 로그 경로는 읽을 수 없다. 환경 변수 값과 명령은 가려져 있다. 목록은 크므로 pick으로 볼 칸만 고른다.",
+    params: {
+      path: { description: "예: /api/v1/namespaces/web/pods", required: true },
+      labelSelector: { description: "목록에서만" },
+      fieldSelector: { description: "목록에서만. 예: involvedObject.name=web-0" },
+      limit: { description: "목록의 쪽 크기. 1~100" },
+      continue: { description: "앞 답의 continue 값. limit과 path만 함께 준다" },
+      pick: { description: "항목마다 남길 칸을 쉼표로 잇는다. 배열은 안의 모든 항목에서 고른다. 예: metadata.name,status.phase,status.containerStatuses.restartCount" },
+    },
+  },
+  logs_query: {
+    family: "logs",
+    description: `LogsQL로 로그 줄을 읽는다. 창은 최대 1시간, 최대 100줄이다. 창을 비우면 최근 20분이다. 파드의 로그는 여기서 본다. ${LOGSQL}`,
+    path: "/logs/query",
+    params: { query: { description: "LogsQL", required: true }, ...WINDOW, limit: { description: "줄 수. 1~100" } },
+  },
+  logs_hits: {
+    family: "logs",
+    description: `LogsQL에 맞는 로그 줄의 수를 시간 칸마다 센다. 창은 최대 1시간이다. 언제부터 늘었는지 볼 때 쓴다. ${LOGSQL}`,
+    path: "/logs/hits",
+    params: { query: { description: "LogsQL", required: true }, ...WINDOW, step: { description: "칸의 너비. 60s~1h. 90s, 5m, 1h 꼴" } },
+  },
+  metrics_query: {
+    family: "metrics",
+    description: `MetricsQL을 한 시각에서 계산한다. 최대 100시계열이다. ${METRICSQL}`,
+    path: "/metrics/query",
+    params: { query: { description: "MetricsQL", required: true }, time: { description: "시각. 2026-01-02T03:04:05Z 꼴. 비우면 지금" } },
+  },
+  metrics_query_range: {
+    family: "metrics",
+    description: `MetricsQL의 추세를 읽는다. 최대 20시계열, 창은 최대 48시간이다. 창을 비우면 최근 1시간이고, 6시간을 넘으면 step이 300s 이상이어야 한다. ${METRICSQL}`,
+    path: "/metrics/query_range",
+    params: { query: { description: "MetricsQL", required: true }, ...WINDOW, step: { description: "간격. 60s~30m. 90s, 5m 꼴" } },
+  },
+} as const satisfies Readonly<Record<string, Route>>;
+
+export type RouteName = keyof typeof ROUTES;
+export const ROUTE_NAMES = Object.keys(ROUTES) as RouteName[];
+export const familyOf = (name: RouteName): Family => ROUTES[name].family;
+// Claude Code가 MCP 도구에 붙이는 이름.
+export const modelToolName = (name: string): string => `mcp__${SERVER_NAME}__${name}`;
+export const MODEL_TOOLS: readonly string[] = ROUTE_NAMES.map(modelToolName);
+
+export const TOOLS = ROUTE_NAMES.map((name) => {
+  const route: Route = ROUTES[name];
+  return {
+    name,
+    description: route.description,
+    inputSchema: {
+      type: "object",
+      properties: Object.fromEntries(Object.entries(route.params).map(([key, { description }]) => [key, { type: "string", description }])),
+      required: Object.entries(route.params).filter(([, param]) => param.required).map(([key]) => key),
+      additionalProperties: false,
+    },
+  };
+});
+
+export interface RelayQuery {
+  readonly family: Family;
+  // 메모와 기록에 남길 자리.
+  readonly target: string;
+  // 중계로 보내는 요청 줄 대상.
+  readonly url: string;
+  readonly window: { readonly start: string; readonly end: string } | null;
+  readonly cursor: string | null;
+  readonly pick: readonly string[] | null;
+}
+
+const PICK = /^[A-Za-z0-9_\/-]{1,80}(?:\.[A-Za-z0-9_\/-]{1,80}){0,9}$/;
+
+// 부름을 중계의 요청으로 바꾼다. 받아들일 수 없으면 모델에게 보일 까닭을 돌려준다.
+export function buildQuery(name: RouteName, input: unknown): { readonly ok: true; readonly query: RelayQuery } | { readonly ok: false; readonly problem: string } {
+  const route: Route = ROUTES[name];
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return { ok: false, problem: "인자가 객체가 아니다" };
+  const args: Record<string, string> = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (!Object.hasOwn(route.params, key)) return { ok: false, problem: "모르는 인자가 있다" };
+    if (typeof value !== "string" && !(typeof value === "number" && Number.isFinite(value))) return { ok: false, problem: `${key}는 글이어야 한다` };
+    if (value !== "") args[key] = String(value);
+  }
+  for (const [key, param] of Object.entries(route.params)) if (param.required && args[key] === undefined) return { ok: false, problem: `${key}가 없다` };
+  const { path: asked, pick: picked, ...params } = args as Args;
+  const path = route.path ?? asked!;
+  // 질의(?)를 경로에 끼우면 중계의 이름 대조를 지나는 자리와 기록이 갈린다. 경로만 받는다.
+  if (!/^\/[A-Za-z0-9._\/-]*$/.test(path) || (route.path === undefined && !/^\/apis?\//.test(path))) return { ok: false, problem: "path는 /api/나 /apis/로 시작하는 경로여야 하고 질의(?)를 붙이지 않는다" };
+  const pick = picked === undefined ? null : picked.split(",").map((part) => part.trim());
+  if (pick !== null && (pick.length > 20 || !pick.every((part) => PICK.test(part)))) return { ok: false, problem: "pick은 칸의 자리를 점으로 이은 것이고 20개까지다" };
+  const text = new URLSearchParams(params).toString();
+  const { query, start, end, time, labelSelector, fieldSelector } = params;
+  const selectors = [labelSelector, fieldSelector].filter((part) => part !== undefined).join(" ");
+  return {
+    ok: true,
+    query: {
+      family: route.family,
+      target: query ?? (selectors === "" ? path : `${path} [${selectors}]`),
+      url: text === "" ? path : `${path}?${text}`,
+      window: start !== undefined && end !== undefined ? { start, end } : time !== undefined ? { start: time, end: time } : null,
+      cursor: params.continue ?? null,
+      pick,
+    },
+  };
+}
+
+// 이 프로그램이 붙이는 실패 이름. 중계가 답을 주지 않았거나 답을 읽지 못한 경우다.
+export type LocalFailure = "unreachable" | "no_answer" | "answer_unreadable" | "answer_too_large" | "bad_arguments";
+export interface Failure {
+  readonly code: string;
+  readonly reason: string | null;
+}
+
+// 실패의 뜻. 모델이 고쳐 물을지 정하고, 메모가 사람에게 까닭을 보인다. 여기 없는 코드는 이름 그대로 나간다.
+const MEANING: Readonly<Record<string, string>> = {
+  unreachable: "관측 중계에 닿지 못함",
+  no_answer: "관측 중계가 제때 답하지 않음",
+  answer_unreadable: "관측 중계의 답을 읽지 못함",
+  answer_too_large: "답이 커서 보지 못함",
+  bad_arguments: "조회를 잘못 부름",
+  forbidden: "중계가 허용하지 않는 조회",
+  not_configured: "중계에 로그와 지표의 주소가 없음",
+  query_unproven: "시간 범위를 확인할 수 없는 질의",
+  range_exceeded: "허용한 시간 범위를 넘은 질의",
+  step_too_small: "간격이 너무 좁은 질의",
+  not_found: "그 이름의 대상이 없음",
+  cursor_expired: "이어 읽을 값이 만료됨",
+  too_large: "답이 상한을 넘음",
+  upstream_rejected: "질의가 틀림",
+  blocked: "가림을 확인하지 못해 중계가 막음",
+  upstream_failed: "뒤쪽 서버의 오류",
+  network: "뒤쪽 서버에 닿지 못했거나 답이 끊김",
+  partial: "뒤쪽 서버가 일부만 답함",
+  upstream_forbidden: "중계에 읽을 권한이 없음",
+  busy: "중계가 바쁨",
+  relay_not_ready: "중계가 준비되지 않음",
+  upstream_timeout: "뒤쪽 서버가 제때 답하지 않음",
+};
+// reason의 뜻이 따로 있으면 그것을 앞세운다.
+export const failureKey = ({ code, reason }: Failure): string => (reason !== null && Object.hasOwn(MEANING, reason) ? reason : code);
+export const meaningOf = (key: string): string => (Object.hasOwn(MEANING, key) ? MEANING[key]! : key);
+
+type Json = Record<string, unknown>;
+const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
+const NAME = /^[a-z_]{1,40}$/;
+
+export type RelayAnswer = { readonly ok: true; readonly body: Json; readonly text: string } | { readonly ok: false; readonly failure: Failure };
+
+export function readAnswer(status: number, text: string): RelayAnswer {
+  const unreadable: RelayAnswer = { ok: false, failure: { code: "answer_unreadable" satisfies LocalFailure, reason: null } };
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return unreadable;
+  }
+  if (!isObject(body)) return unreadable;
+  if (status === 200 && body.ok === true) return { ok: true, body, text };
+  const error = body.error;
+  if (body.ok !== false || !isObject(error) || typeof error.code !== "string" || !NAME.test(error.code)) return unreadable;
+  return { ok: false, failure: { code: error.code, reason: typeof error.reason === "string" && NAME.test(error.reason) ? error.reason : null } };
+}
+
+const pickFrom = (value: unknown, path: readonly string[]): unknown => {
+  if (Array.isArray(value)) return value.map((item) => pickFrom(item, path));
+  if (path.length === 0) return value;
+  return isObject(value) ? pickFrom(value[path[0]!], path.slice(1)) : undefined;
+};
+
+export interface Material {
+  // 모델에게 넘길 JSON 한 줄. 꺾쇠와 줄바꿈이 없어 자료가 자료 표시를 흉내 내지 못한다.
+  readonly text: string;
+  readonly partial: boolean;
+  readonly next: string | null;
+  readonly window: RelayQuery["window"];
+}
+
+// JSON에서 이 글자들은 문자열 안에만 온다. 글자째 이스케이프해도 뜻이 같다.
+const escaped = (json: string): string => json.replace(/[<>\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const line = (value: unknown): string => escaped(JSON.stringify(value));
+const instant = (value: unknown): value is string => typeof value === "string" && /^[0-9TZ:.+-]{10,40}$/.test(value);
+
+// 중계의 답을 maxBytes 안에 담는다. 담지 못하면 answer_too_large다.
+// - 로그와 지표: 받은 글을 한 글자도 바꾸지 않는다. 중계가 남의 글의 꺾쇠를 이스케이프해 보내므로, 풀어서 다시 적으면 그 보장이 사라진다.
+//   보장이 깨진 답은 넘기지 않는다. 크면 줄이지 않고 좁혀 묻게 한다.
+// - Kubernetes: 중계가 꺾쇠를 그대로 보내므로 여기서 이스케이프한다. 목록은 여러 쪽이 합쳐져 와서 크다. pick이 있거나 넘칠 때만 풀어서
+//   고른 칸과 들어가는 만큼의 앞부분을 다시 적는다.
+export function toMaterial({ body, text }: { readonly body: Json; readonly text: string }, pick: RelayQuery["pick"], maxBytes: number): { readonly ok: true; readonly material: Material } | { readonly ok: false; readonly code: LocalFailure } {
+  const made = (json: string, partial: boolean, next: string | null): ReturnType<typeof toMaterial> => ({ ok: true, material: { text: json, partial, next, window } });
+  const tooLarge = { ok: false, code: "answer_too_large" } as const;
+  const window = isObject(body.window) && instant(body.window.start) && instant(body.window.end) ? { start: body.window.start, end: body.window.end } : null;
+  const partial = body.complete !== true;
+  if (isObject(body.untrusted)) {
+    if (/[<>\r\n]/.test(text)) return { ok: false, code: "answer_unreadable" };
+    return Buffer.byteLength(text) > maxBytes ? tooLarge : made(text, partial, null);
+  }
+  const next = typeof body.continue === "string" ? body.continue : null;
+  const whole = escaped(text);
+  if (pick === null && !/[\r\n]/.test(whole) && Buffer.byteLength(whole) <= maxBytes) return made(whole, partial, next);
+
+  const held = isObject(body.object) ? body.object : null;
+  const chosen = (item: unknown): unknown => (pick === null ? item : Object.fromEntries(pick.map((path) => [path, pickFrom(item, path.split("."))])));
+  if (held === null || !Array.isArray(held.items)) {
+    const json = line({ ...body, object: chosen(held) });
+    return Buffer.byteLength(json) > maxBytes ? tooLarge : made(json, partial, next);
+  }
+  const received = held.items.map(chosen);
+  const rest = (items: readonly unknown[], trimmed: boolean) => ({
+    ...body,
+    // 자른 뒤의 커서를 쓰면 잘라 낸 항목을 건너뛴다.
+    ...(trimmed ? { complete: false, continue: null, trimmed: { reason: "answer_bytes", shown: items.length, received: received.length } } : {}),
+    object: { ...held, items },
+  });
+  let size = Buffer.byteLength(line(rest([], true)));
+  let shown = 0;
+  while (shown < received.length) {
+    size += Buffer.byteLength(line(received[shown] ?? null)) + 1;
+    if (size > maxBytes) break;
+    shown += 1;
+  }
+  // 빈 목록으로 내면 "없다"로 읽힌다.
+  if (shown === 0 && (received.length > 0 || size > maxBytes)) return tooLarge;
+  const trimmed = shown < received.length;
+  return made(line(rest(received.slice(0, shown), trimmed)), partial || trimmed, trimmed ? null : next);
+}

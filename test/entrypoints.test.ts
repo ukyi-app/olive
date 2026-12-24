@@ -378,6 +378,18 @@ test("entrypoints: 다른 진입점은 관측 중계의 코드에 닿지 않는�
   }
 });
 
+// 진단 역할 프로그램과 연결기는 자격과 모델 곁에서 돈다. 나가는 곳은 관측 중계에 묻는 한 자리이고, 띄우는 곳은 Claude Code를 띄우는 한 자리다.
+test("entrypoints: 진단에서 닿는 코드는 듣지 않고, 나가는 곳은 relay-client.ts, 프로세스를 띄우는 곳은 claude.ts 하나씩이다", async () => {
+  const files = new Map([...(await reachable("src/main/diagnosis.ts")), ...(await reachable("src/main/diagnosis-mcp.ts"))]);
+  const having = (pattern: RegExp) => [...files].filter(([, source]) => pattern.test(source)).map(([file]) => relative(root, file));
+  expect(having(anyListening)).toEqual([]);
+  expect(having(/(?<![.\w])fetch\(|\bBun\.connect\b|\bnode:(?:http|https|http2|tls|net|dgram)\b/).sort()).toEqual(["src/diagnosis/relay-client.ts", "src/diagnosis/settings.ts"]);
+  // settings.ts는 주소의 꼴만 본다.
+  expect(files.get(join(root, "src/diagnosis/settings.ts"))).toContain('import { isIP } from "node:net";');
+  expect(having(/\bnode:child_process\b|\bBun\.(?:spawn|spawnSync|\$)/)).toEqual(["src/diagnosis/claude.ts"]);
+  expect([...files.get(join(root, "src/diagnosis/claude.ts"))!.matchAll(/\bBun\.spawn\b/g)]).toHaveLength(1);
+});
+
 test("entrypoints: observation-relay는 환경이 없으면 첫 이름을 한 줄 찍고 120으로 끝난다", () => {
   const result = run("src/main/observation-relay.ts");
   expect(result.exitCode).toBe(120);
@@ -385,9 +397,9 @@ test("entrypoints: observation-relay는 환경이 없으면 첫 이름을 한 �
   expect(result.stderr.toString()).toBe(`olive observation-relay ${pkg.version}: 환경 OLIVE_OBSERVATION_PORT이(가) 없다\n`);
 });
 
-// 환경을 읽는 곳은 아홉 진입점뿐이다(장부 초기화와 결과 폴더 준비는 감독과 같은 이름 하나씩만, 본체 init은 출구 프록시 이름 하나만 읽는다). 조립(src/executor/runtime.ts, src/supervisor/runtime/boot.ts)과 핵심(src/executor/, src/agent/,
+// 환경을 읽는 곳은 열 진입점뿐이다(장부 초기화와 결과 폴더 준비는 감독과 같은 이름 하나씩만, 본체 init은 출구 프록시 이름 하나만 읽는다). 조립(src/executor/runtime.ts, src/supervisor/runtime/boot.ts)과 핵심(src/executor/, src/agent/,
 // src/supervisor/)은 값으로만 받는다.
-test("entrypoints: src/에서 환경을 읽는 파일은 src/main/body-init.ts·src/main/executor.ts·src/main/ledger-copy.ts·src/main/ledger-init.ts·src/main/observation-relay.ts·src/main/result-dir-init.ts·src/main/role-agent.ts·src/main/session-executor.ts·src/main/supervisor.ts 아홉뿐이다", async () => {
+test("entrypoints: src/에서 환경을 읽는 파일은 src/main/body-init.ts·src/main/diagnosis.ts·src/main/executor.ts·src/main/ledger-copy.ts·src/main/ledger-init.ts·src/main/observation-relay.ts·src/main/result-dir-init.ts·src/main/role-agent.ts·src/main/session-executor.ts·src/main/supervisor.ts 열뿐이다", async () => {
   const readsEnv = /\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/;
   // 대조군: 세 꼴을 모두 잡고, 주석 줄은 빼고 본다(아래 필터).
   expect(["process.env.PORT", "Bun.env.PORT", "import.meta.env.PORT"].every((sample) => readsEnv.test(sample))).toBe(true);
@@ -401,6 +413,7 @@ test("entrypoints: src/에서 환경을 읽는 파일은 src/main/body-init.ts·
   }
   expect(found).toEqual([
     "src/main/body-init.ts",
+    "src/main/diagnosis.ts",
     "src/main/executor.ts",
     "src/main/ledger-copy.ts",
     "src/main/ledger-init.ts",
