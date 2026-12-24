@@ -2,7 +2,8 @@
 // 실제 Claude가 하는 일 가운데 이 시험이 보는 것만 흉내 낸다.
 // - 상태 바이트를 실제 Claude Code의 순서로 낸다: 뜨면 idle(FAKE_IDLE_OSC), 입력·계획을 받으면 working, 그 턴을 마치면 done이다(fake-body.ts).
 // - 표준 입력(PTY)의 줄 하나가 세션 입력 한 건이다. B-F05 입력 자료(JSON)의 request를 호출 계획 { calls: [[도구, 인자], ...] }으로 읽어
-//   tools/call을 차례로 부른다.
+//   tools/call을 차례로 부른다. 인자의 글에 든 $ref는 앞 답의 ref로, $said는 앞 작업자 도구가 준 결과의 글(결과가 없으면 거절 이름이나 단계)로
+//   바꾼다. 호출의 셋째 칸(이름 배열)이 있으면 답의 거절 이름이나 단계가 그 안에 있는 동안 같은 호출을 되풀이한다.
 // - 실제 Claude Code처럼 뜰 때 실제 MCP 연결기(src/main/body-mcp.ts)를 관리 설정의 이름(argv[0])으로 하나 띄워 턴마다 그것을 쓴다. 그 연결기가
 //   죽으면 다시 띄우지 않고 그 뒤의 호출은 모두 "not connected" 오류다(2.1.348은 다시 띄우지만 다음 턴의 호출은 같은 오류다).
 //   모델 왕복을 흉내 내는 쉼은 두지 않는다: 답 호출이 입력의 영수증보다 먼저 감독에 닿아도 답이 나가야 한다. 그 순서를 늘 만들지는 못하므로
@@ -63,8 +64,25 @@ function connect() {
   return { proc, call: (name, args) => ready.then(() => ask(id++, "tools/call", { name, arguments: args })) };
 }
 let connector = once("no-connector") ? null : connect();
+let ref = "";
+let said = "";
+const fill = (value) => (typeof value === "string" ? value.replaceAll("$ref", () => ref).replaceAll("$said", () => said) : value);
 async function mcp(calls, source) {
-  for (const [name, args] of calls) note({ source, name, answer: connector === null ? { error: { code: -32000, message: "not connected" } } : await connector.call(name, args) });
+  for (const [name, args, again] of calls) {
+    for (;;) {
+      const filled = Object.fromEntries(Object.entries(args).map(([key, value]) => [key, fill(value)]));
+      const answer = connector === null ? { error: { code: -32000, message: "not connected" } } : await connector.call(name, filled);
+      note({ source, name, answer });
+      let body = {};
+      try {
+        body = JSON.parse(answer.result.content[0].text);
+      } catch {}
+      if (typeof body.ref === "string") ref = body.ref;
+      if (name !== "request_reply") said = body.result === undefined ? String(body.reason ?? body.phase ?? body.outcome ?? body.error) : [body.result.summary, ...body.result.items.map((item) => item.text)].join("\\n");
+      if (again === undefined || !again.includes(body.reason ?? body.phase)) break;
+      await Bun.sleep(50);
+    }
+  }
 }
 const killOnce = () => {
   if (connector === null || !once("kill-connector")) return;

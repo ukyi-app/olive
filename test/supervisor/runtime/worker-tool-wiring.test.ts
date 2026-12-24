@@ -1,6 +1,6 @@
 // 작업자 도구 잇기 조각(src/supervisor/runtime/worker-tool-wiring.ts): 문맥 채우기와 worker_result의 쥐고 기다리기.
 // 처리기(handleToolCall)는 실제이고 장부 읽기와 처리기 포트는 대역이다. 시각과 타이머는 이 시험이 움직인다.
-// 실제 장부와 실제 조립 위의 길은 boot-worker-tools.test.ts가 본다.
+// 실제 장부와 실제 조립 위의 길은 test/e2e/diagnosis-roundtrip.test.ts가 본다.
 import { expect, test } from "bun:test";
 import type { Result } from "../../../src/contract/v1/index.ts";
 import { TOOL_WAIT_MS } from "../../../src/session/tools.ts";

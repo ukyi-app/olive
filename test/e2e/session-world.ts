@@ -221,6 +221,9 @@ export function sessionPod(w: World, port: number, bodyPreload?: string) {
   return { bodyExits, controlExits, said: (text: string) => count(logs.flat(), (line) => line.includes(text)) };
 }
 
+// 진단 역할의 고정 배정 대상(src/supervisor/roles/policy.ts)과 그 네임스페이스. 배포의 대상 표와 같은 꼴이다.
+export const DIAGNOSIS_TARGET = { target: "diagnosis", namespace: "olive-diagnosis", roles: ["diagnosis"] } as const;
+
 // 진단을 켠 조립의 재료: 감독의 진단 설정과, 등록표에 둘 진단 실행기 한 줄(없으면 등록하지 않는다).
 export interface DiagnosisWorker {
   readonly storeId: string;
@@ -239,7 +242,7 @@ function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined
       revision: 1,
       executors: [
         { target: SESSION_TARGET.target, role: "session", instance: "0", storage: storeId, public_key: rawPublicKey(w.keys.session.publicKey), active: true },
-        ...(worker === undefined ? [] : [{ target: "reader", role: "diagnosis", instance: "0", storage: worker.storeId, public_key: worker.publicKeyRaw, active: true }]),
+        ...(worker === undefined ? [] : [{ target: DIAGNOSIS_TARGET.target, role: "diagnosis", instance: "1", storage: worker.storeId, public_key: worker.publicKeyRaw, active: true }]),
       ],
     }),
   );
@@ -267,14 +270,17 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
   const base = baseSettings(w.ledger.path, w.results, {
     listen: { host: HOST, port: 0 },
     otherPeers: ["front-door"],
-    registry: { environment: "home", targets: [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] }, SESSION_TARGET] },
+    registry: { environment: "home", targets: [...(diagnosis === undefined ? [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] } as const] : [DIAGNOSIS_TARGET]), SESSION_TARGET] },
     credentials: { dir: "/accounts", keys: { subscription: "CLAUDE_CODE_OAUTH_TOKEN" }, maxBytes: 16_384, revisionOf: () => "cred-1" },
     timing: { beatEveryMs: 20, beatWaitMs: 5_000, restoreStepWaitMs: 7_000, startupWaitMs: 10_000, stopWaitMs: 10_000 },
   });
-  const expected = { ...base.assign.assignment.expected, ...(diagnosis === undefined ? {} : { profile_revision: diagnosis.settings.briefProfile }) };
+  const assignment =
+    diagnosis === undefined
+      ? base.assign.assignment
+      : { ...base.assign.assignment, allowed: [{ target: DIAGNOSIS_TARGET.target, roles: DIAGNOSIS_TARGET.roles }], expected: { ...base.assign.assignment.expected, profile_revision: diagnosis.settings.briefProfile } };
   const settings = {
     ...base,
-    assign: withDiagnosis({ ...base.assign, assignment: { ...base.assign.assignment, expected }, accounts: [ACCOUNT], originOf: frontDoorOriginOf }, diagnosis?.settings ?? null),
+    assign: withDiagnosis({ ...base.assign, assignment, accounts: [ACCOUNT], originOf: frontDoorOriginOf }, diagnosis?.settings ?? null),
     ...(diagnosis === undefined ? {} : { diagnosis: diagnosis.settings }),
   };
   const log = queue<{ event: string; fields: LogFields }>();
