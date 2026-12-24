@@ -414,7 +414,6 @@
 | `cancelToolRequest({ owner, ref, sessionId, callId, now })` | 쓰기 모드 `continue`. 대기 부탁은 `not_started`로, 이은 부탁은 그 실행의 취소로 적고 `{ ok: true, phase }`(지시를 적었으면 `instruction`도) 또는 거절 | `requestCancel` |
 | `assignToolRequest(input)` | 쓰기 모드 `start`. 대기 부탁을 새 실행 줄에 잇고 `{ ok: true, outcome, run }`(`outcome`은 `assigned`·`already_assigned`) 또는 거절 | 없음(배정기가 부른다) |
 | `listWaitingToolRequests()` | `Read<WaitingToolRequest[]>`. 대기이고 실행에 이어지지 않은 부탁 전부. 아래 "대기 부탁의 목록" | 없음(배정기가 읽는다) |
-| `toolRequestSourcesInUse({ now })` | `Read<string[]>`. 원본 참조 가운데 `now`에 아직 읽어야 하는 것. 아래 "쓰는 중인 원본 참조" | 없음(질문 정리가 읽는다) |
 | `inputSource({ requestId, now })` | `Read<InputSource \| null>`. 소유자 입력의 원문 만료와 끝났는지. 아래 "입력 원문의 수명" | `briefs.store`·`inputPinned`(결과 보관소와 함께) |
 | `endedInputs({ now })` | `Read<string[]>`. 원문을 더 쓸 수 없는 입력의 요청 ID. 같은 절 | 없음(질문 정리가 읽는다) |
 
@@ -436,16 +435,6 @@
 - **항목(`WaitingToolRequest`):** `ref`(잇기의 `ref`), `owner`(소유자 입력의 요청 ID), `role`, `inputDigest`, `input: { cancelled, expiresAt }`(소유자 입력의 취소 여부와 원문 만료 시각). `pick.ts`의 `WaitingRequest`가 읽는 칸에 `owner`를 더한 꼴이다. 원문·원문 참조·자격·세션 ID·호출 ID·재시도 키·목적은 싣지 않는다(`test/ledger/waiting-requests.test.ts`가 칸 이름 집합을 고정한다).
 - **모름:** 읽기가 실패하면 `{ known: false }`다. 소유자 입력 줄이 없거나 꼴이 어긋난 줄은 빼지 않고 `corrupt`로 닫는다. 빼면 그 부탁이 대기로 남은 채 영영 배정되지 않는다.
 - **소유자를 가리지 않는다:** 감독 안쪽(배정기)의 읽기이고 모든 소유자의 부탁을 낸다. 두 조회(`findToolRequest`·`readToolRequest`)의 소유자 대조는 그대로이고, 이 읽기를 도구 처리기(`src/supervisor/scheduler/tools.ts`)의 포트에 잇지 않는다. 이으면 본체가 남의 부탁의 참조와 존재를 알게 된다.
-
-### 쓰는 중인 원본 참조(`toolRequestSourcesInUse`)
-
-저장한 질문의 정리(`src/supervisor/scheduler/result-store.ts`의 `sweepBriefs`)가 지우면 안 되는 참조를 묻는 읽기다. 장부를 바꾸지 않고, 참조 말고는 싣지 않는다.
-
-- **이어지지 않은 부탁과 시작 전(`queued`) 실행:** 소유자 입력이 취소되지 않았고 원문 만료가 `now` 뒤일 때만 낸다. 취소·만료된 입력의 부탁은 시작할 수 없는데 줄은 대기로 남는다. 그 줄을 내면 질문이 영영 지워지지 않는다.
-- **시작한 실행:** 종료 영수증이 없고 끝난 상태가 아니며 실행 기한이 `now` 뒤일 때 낸다. 연결을 잃은 실행(`unknown_running`)도 같다.
-- **취소된 부탁:** 내지 않는다.
-- **시각:** 정리가 기한을 판정한 `now`를 받는다. 장부 시계를 따로 읽으면 두 판정의 시각이 갈린다.
-- **모름:** 읽기가 실패하면 `{ known: false }`이고 빈 목록이 아니다. 시험은 `test/ledger/tool-request-sources.test.ts`.
 
 ### 입력 원문의 수명(`inputSource`·`endedInputs`)
 

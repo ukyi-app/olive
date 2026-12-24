@@ -303,13 +303,49 @@ describe("같은 호출은 같은 실행", () => {
     expect(refused(handleToolCall("start_worker", startArgs(), ctx(), pins(false).ports))).toEqual({ reason: "input_not_fixed", field: "task.brief" });
   });
 
-  test("질문 저장의 답: 너무 크면 malformed_argument, 기한이 지난 질문이면 input_not_fixed, 다른 자리나 정한 꼴 밖이면 unknown이고 장부에 적지 않는다", () => {
+  test("입력이 닫혔다는 대조의 답은 input_not_fixed와 다른 거절이고, 이미 적힌 부탁이면 그 참조를 싣는다", () => {
+    const w = world();
+    const closed = () => {
+      const p = fakePorts(w);
+      return { p, ports: { ...p.ports, ledger: { ...p.ports.ledger, inputPinned: () => ({ known: true as const, value: "expired" as const }) } } };
+    };
+    const refusal = { outcome: "refused", tool: "start_worker", reason: "input_closed", field: null } as const;
+    const fresh = closed();
+    expect(handleToolCall("start_worker", startArgs(), ctx(), fresh.ports)).toEqual(refusal);
+    expect(fresh.p.writes).toEqual([]);
+    const ref = startedRef(handleToolCall("start_worker", startArgs(), ctx(), fakePorts(w).ports));
+    expect(handleToolCall("start_worker", startArgs(), ctx(), closed().ports)).toEqual({ ...refusal, ref });
+  });
+
+  test("장부가 확정으로 거절했을 때만 이번에 만든 질문을 되돌린다. 모름이면 두고, 되돌리기가 던져도 답은 그 거절이다", () => {
+    const answers: [unknown, "stopped" | "intake_closed" | "unknown", number][] = [
+      [{ known: true, value: { ok: false, reason: "stopped" } }, "stopped", 1],
+      [{ known: true, value: { ok: false, reason: "intake_closed" } }, "intake_closed", 1],
+      [{ known: true, value: { ok: false, reason: "other" } }, "unknown", 0],
+      [{ known: false }, "unknown", 0],
+    ];
+    for (const [answer, expected, times] of answers) {
+      const p = fakePorts(world());
+      let discarded = 0;
+      const discard = () => {
+        discarded += 1;
+        throw new Error("지우기 실패");
+      };
+      const store: ToolPorts["briefs"]["store"] = (q) => ({ known: true, value: { ok: true, ...placeOf(q), discard } });
+      const pinned = { inputPinned: () => ({ known: true as const, value: true }), recordStart: () => answer as never };
+      const got = handleToolCall("start_worker", startArgs(), ctx(), { ...p.ports, briefs: { ...p.ports.briefs, store }, ledger: { ...p.ports.ledger, ...pinned } });
+      expect(got.outcome === "refused" ? got.reason : got.outcome, JSON.stringify(answer)).toBe(expected);
+      expect(discarded, JSON.stringify(answer)).toBe(times);
+    }
+  });
+
+  test("질문 저장의 답: 너무 크면 malformed_argument, 입력이 닫혔으면 input_closed, 다른 자리나 정한 꼴 밖이면 unknown이고 장부에 적지 않는다", () => {
     const place = placeOf({ owner: REQ_A, retryKey: `start_worker:${REQ_A}:diagnose`, brief: QUESTION });
-    const refusal = (reason: string) => ({ outcome: "refused", tool: "start_worker", reason, field: "task.brief" });
+    const refusal = (reason: string, field: string | null) => ({ outcome: "refused", tool: "start_worker", reason, field });
     const unknown = { outcome: "unknown", tool: "start_worker" };
     const cases: [unknown, unknown][] = [
-      [{ ok: false, reason: "too_large" }, refusal("malformed_argument")],
-      [{ ok: false, reason: "expired" }, refusal("input_not_fixed")],
+      [{ ok: false, reason: "too_large" }, refusal("malformed_argument", "task.brief")],
+      [{ ok: false, reason: "expired" }, refusal("input_closed", null)],
       [{ ok: false, reason: "other" }, unknown],
       [{ ok: true, ...place, inputDigest: D2 }, unknown],
       [{ ok: true, ...place, sourceRef: SRC_A }, unknown],

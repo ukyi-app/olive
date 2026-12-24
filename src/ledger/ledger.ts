@@ -3109,29 +3109,6 @@ export class Ledger {
     return this.#read(() => (this.#db.query(`SELECT request_id FROM inputs WHERE ${this.#sourceEnded()} ORDER BY seq`).all(now) as { request_id: string }[]).map((row) => row.request_id));
   }
 
-  // 부탁의 원본 참조 가운데 now에 아직 읽어야 하는 것. 저장한 질문의 정리(결과 보관소의 sweepBriefs)가 이 목록에 없는 것만 지운다.
-  // - 이어지지 않은 부탁과 시작 전 실행은 소유자 입력이 살아 있을 때만이다. 취소·만료된 입력의 부탁은 시작할 수 없는데 줄은 남으므로,
-  //   넣으면 그 질문이 영영 지워지지 않는다.
-  // - 시작한 실행은 종료가 확인되지 않았고 실행 기한 전일 때다. 기한이 지난 실행은 끝내는 중이라 질문을 새로 읽지 않는다.
-  // 시각은 정리가 기한을 판정한 값과 같아야 해서 받는다.
-  toolRequestSourcesInUse(input: { now: number }): Read<string[]> {
-    const now = time(exact(input, ["now"], "toolRequestSourcesInUse").now, "now");
-    return this.#read(() =>
-      (
-        this.#db
-          .query(
-            `SELECT DISTINCT t.source_ref
-               FROM tool_requests t JOIN inputs i ON i.request_id = t.owner LEFT JOIN runs r ON r.run_id = t.run_id
-              WHERE t.phase = 'waiting_assignment'
-                AND CASE WHEN t.run_id IS NULL OR r.state = 'queued' THEN i.cancelled_at IS NULL AND i.source_expires_at > ?
-                         ELSE r.stop_receipt_id IS NULL AND r.state NOT IN (${TERMINAL.map(() => "?").join(", ")}) AND r.deadline_at > ? END
-              ORDER BY t.source_ref`,
-          )
-          .all(now, ...TERMINAL, now) as { source_ref: string }[]
-      ).map((row) => row.source_ref),
-    );
-  }
-
   // 배정 전 대기의 기록. 실행 줄·슬롯·실행기·자격을 만들지 않는다. 새 업무라 같은 트랜잭션에서 정지와 접수 허가를 다시 본다(쓰기 모드 start).
   // 같은 (소유자, 키)의 줄이 있으면 새 줄을 만들지 않고 그 줄을 돌려준다: 내용(역할·목적·원본·digest)이 같으면 existing, 다르면 conflict.
   // 다른 소유자의 같은 키는 보지 않는다. 소유자가 접수한 입력이 아니면 외래 키가 막는다(invariant_violation).

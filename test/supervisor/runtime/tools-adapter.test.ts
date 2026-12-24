@@ -11,7 +11,7 @@ import { type Ledger, REFUSALS } from "../../../src/ledger/index.ts";
 import { RESTORE_KEY } from "../../../src/ledger/ledger.ts";
 import type { CancelDelivery } from "../../../src/supervisor/dispatch/cancel.ts";
 import type { ReplySessionPort } from "../../../src/supervisor/frontdoor/reply-tool.ts";
-import { CLOSED_PORTS, createToolPorts, LINKED_PORTS, liveSessionPort, type ToolAdapterDeps, type ToolLedger } from "../../../src/supervisor/runtime/tools-adapter.ts";
+import { briefReader, CLOSED_PORTS, createToolPorts, LINKED_PORTS, liveSessionPort, type ToolAdapterDeps, type ToolLedger } from "../../../src/supervisor/runtime/tools-adapter.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { readBrief, type ResultBackend, sweepBriefs } from "../../../src/supervisor/scheduler/result-store.ts";
 import { handleToolCall, type ToolAnswer, type ToolCallContext, type ToolLedgerPort, type ToolPorts } from "../../../src/supervisor/scheduler/tools.ts";
@@ -29,7 +29,7 @@ const D1 = digest("input one");
 const SESSION = { id: "session-1", generation: 1 };
 const MISSING = "eeeeeeee-0000-4000-8000-00000000000e";
 const keys = generateKeyPairSync("ed25519");
-const NAMES = ["liveSession", "findToolRequest", "readToolRequest", "recordToolRequest", "cancelToolRequest", "unansweredInstructions"] as const;
+const NAMES = ["liveSession", "findToolRequest", "readToolRequest", "recordToolRequest", "cancelToolRequest", "unansweredInstructions", "inputSource"] as const;
 type Name = (typeof NAMES)[number];
 type Fn = (...args: never[]) => unknown;
 
@@ -129,7 +129,7 @@ function ctx(owner: string, over: Partial<ToolCallContext> = {}): ToolCallContex
 const startArgs = (sourceRef: string) => ({ role: "diagnosis", task: { purpose: "diagnose", brief: sourceRef } });
 const refArgs = (ref: string) => ({ ref });
 const unknown = (tool: string): ToolAnswer => ({ outcome: "unknown", tool });
-const refused = (tool: string, reason: string): ToolAnswer => ({ outcome: "refused", tool, reason: reason as never, field: null });
+const refused = (tool: string, reason: string, ref?: string): ToolAnswer => ({ outcome: "refused", tool, reason: reason as never, field: null, ...(ref === undefined ? {} : { ref }) });
 
 // 장부에 적힌 것: 대기 부탁, 실행 줄, 답 없는 지시를 공개 읽기로 한 번에 본다. 같으면 이 사이에 아무것도 적히지 않았다.
 function written(ledger: Ledger): string {
@@ -156,23 +156,15 @@ function waiting(ledger: Ledger, owner: string, dedupeKey = keyOf(owner)): strin
 }
 
 // 부탁을 실행 줄에 잇고, start면 시작 지시까지 적는다(preparing). 아니면 시작 전(queued)이다.
+// 배정에 넣는 값(부탁의 참조 제외).
+function assignment() {
+  const { snapshotDigest, profileRevision, policyRevision, executorId, credential, deadlineAt, budgetLeft } = worker();
+  return { runId: id(), snapshotDigest: snapshotDigest as string, profileRevision, policyRevision, executorId, credential, deadlineAt, budgetLeft, now: NOW };
+}
+
 function running(ledger: Ledger, owner: string, start = true): { ref: string; runId: string } {
   const ref = waiting(ledger, owner, `start_worker:${owner}:run-${id()}`);
-  const base = worker();
-  const run = must(
-    ledger.assignToolRequest({
-      ref,
-      runId: id(),
-      snapshotDigest: base.snapshotDigest as string,
-      profileRevision: base.profileRevision,
-      policyRevision: base.policyRevision,
-      executorId: base.executorId,
-      credential: base.credential,
-      deadlineAt: base.deadlineAt,
-      budgetLeft: base.budgetLeft,
-      now: NOW,
-    }),
-  ).run;
+  const run = must(ledger.assignToolRequest({ ref, ...assignment() })).run;
   if (start) must(ledger.startRun({ runId: run.runId, requestId: id(), stopGeneration: 0, now: NOW }));
   return { ref, runId: run.runId };
 }
@@ -596,12 +588,24 @@ test("start_worker: 기록의 답이 넘긴 값과 맞지 않으면 unknown이�
 // ---- 질문: 실제 장부 + 실제 파일 보관소 ----
 
 const QUESTION = "파드가 재시작을 반복하는 원인을 찾는다";
-const WEEK = 168 * 3_600_000;
+const HOUR = 3_600_000;
+const WEEK = 168 * HOUR;
 const ask = (brief = QUESTION) => ({ role: "diagnosis", task: { purpose: "diagnose", brief } });
 const notFixed: ToolAnswer = { outcome: "refused", tool: "start_worker", reason: "input_not_fixed", field: "task.brief" };
 // 세션만 대역으로 두고 질문의 저장·대조와 장부는 공장의 것 그대로인 포트.
 const live = (w: World): ToolPorts => ({ ...w.ports, ledger: { ...w.ports.ledger, liveSession: () => ({ known: true, value: SESSION }) } });
-const start = (w: World, brief?: string) => handleToolCall("start_worker", ask(brief), ctx(A), live(w));
+const start = (w: World, brief?: string, now = NOW) => handleToolCall("start_worker", ask(brief), ctx(A, { now }), live(w));
+// 소유자 A의 입력을 NOW에 받고 168시간 뒤에 만료되게 둔 장부.
+const received = (ledger: Ledger) => {
+  ready(ledger);
+  must(ledger.enqueueInput({ requestId: A, source: "admin-dm", sourceRef: { ref: SRC_A, expiresAt: NOW + WEEK }, receivedAt: NOW }));
+};
+const forget = (w: World) => {
+  const jobId = id();
+  must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId, requestDigest: digest(`forget ${jobId}`), sourceRef: SRC_A, now: NOW }));
+};
+const sweep = (w: World, now: number) => sweepBriefs(w.results, { now }, { ended: (at) => w.ledger.endedInputs({ now: at }) });
+const swept = (deleted: string[], endings = "applied") => ({ status: "ok", deleted, failed: [], unverified: [], endings }) as never;
 function recorded(w: World) {
   const read = w.ledger.findToolRequest({ owner: A, dedupeKey: keyOf(A) });
   if (!read.known) throw new Error("읽기 실패");
@@ -621,8 +625,8 @@ test("질문: 저장한 질문의 참조와 digest로 접수되고, 장부가 �
   const line = recorded(w)!;
   expect(line.inputDigest).toBe(digest(QUESTION));
   expect(readdirSync(w.dir)).toEqual([line.sourceRef.slice("results/".length)]);
-  const read = readBrief(w.results, { ref: line.sourceRef, owner: line.owner, digest: line.inputDigest });
-  expect(read).toMatchObject({ status: "ok", expiresAt: NOW + WEEK });
+  const read = readBrief(w.results, { ref: line.sourceRef, owner: line.owner, digest: line.inputDigest, now: NOW });
+  expect(read).toMatchObject({ status: "ok", expiresAt: NOW + 3_600_000 });
   expect(new TextDecoder().decode((read as { bytes: Uint8Array }).bytes)).toBe(QUESTION);
   expect(JSON.stringify(line) + written(w.ledger)).not.toContain(QUESTION);
 });
@@ -631,7 +635,7 @@ test("질문: 입력 고정은 온전하면 참, 바이트가 바뀌었거나 �
   const w = world();
   start(w);
   const { sourceRef, inputDigest } = recorded(w)!;
-  const pinned = (over = {}) => w.ports.ledger.inputPinned({ owner: A, sourceRef, inputDigest, ...over });
+  const pinned = (over = {}) => w.ports.ledger.inputPinned({ owner: A, sourceRef, inputDigest, now: NOW, ...over });
   expect(pinned()).toEqual({ known: true, value: true });
   expect(pinned({ owner: B })).toEqual({ known: true, value: false });
   expect(pinned({ inputDigest: D1 })).toEqual({ known: true, value: false });
@@ -654,7 +658,7 @@ test("질문: 보관소의 바이트를 바꾸면 새 부탁도 이미 적힌 �
     return w.results.read(key);
   };
   expect(start(w)).toEqual(notFixed);
-  expect(w.calls).toEqual(["findToolRequest"]);
+  expect(w.calls).toEqual(["findToolRequest", "inputSource", "inputSource"]);
   expect(recorded(w)).toBeNull();
 
   const again = world();
@@ -692,7 +696,7 @@ test("질문: 저장이 실패하면 장부에 적지 않고, 장부에 적힌 �
   const w = world();
   w.store.putNew = () => ({ status: "unknown" });
   expect(start(w)).toEqual(unknown("start_worker"));
-  expect(w.calls).toEqual(["findToolRequest"]);
+  expect(w.calls).toEqual(["findToolRequest", "inputSource"]);
   expect(readdirSync(w.dir)).toEqual([]);
   delete w.store.putNew;
 
@@ -704,7 +708,7 @@ test("질문: 저장이 실패하면 장부에 적지 않고, 장부에 적힌 �
   const line = recorded(w)!;
   w.calls.length = 0;
   expect(start(w)).toEqual({ outcome: "ok", tool: "start_worker", ref: line.ref, phase: "waiting_assignment" });
-  expect(w.calls).toEqual(["findToolRequest"]);
+  expect(w.calls).toEqual(["findToolRequest", "inputSource"]);
   expect(readdirSync(w.dir)).toHaveLength(1);
 });
 
@@ -730,16 +734,135 @@ test("질문: 글자 수 상한 안이어도 16,384바이트를 넘으면 malfor
   expect(handleToolCall("start_worker", ask("가".repeat(5_461)), ctx(A), wide)).toMatchObject({ outcome: "ok" });
 });
 
-test("질문: 정리는 받은 지 168시간이 되면 지우고, 장부가 아직 쓰는 중이라고 하는 질문은 남긴다", () => {
-  const w = world();
+test("질문의 기한: 167시간에 부탁해도 입력을 받은 지 168시간 정각의 정리가 지운다", () => {
+  // 끝난 입력을 장부가 알려 주는 길과, 장부를 몰라 파일에 적힌 기한만 보는 길이 같은 정각에 지워야 한다.
+  for (const known of [true, false]) {
+    const w = world(received);
+    expect(start(w, QUESTION, NOW + WEEK - HOUR)).toMatchObject({ outcome: "ok" });
+    const { sourceRef } = recorded(w)!;
+    const at = (now: number) => (known ? sweep(w, now) : sweepBriefs(w.results, { now }, { ended: () => ({ known: false }) }));
+    const endings = known ? "applied" : "unknown";
+    expect(at(NOW + WEEK - 1)).toEqual(swept([], endings));
+    expect(at(NOW + WEEK)).toEqual(swept([sourceRef], endings));
+    expect(readdirSync(w.dir)).toEqual([]);
+  }
+});
+
+test("질문의 기한: 시작해서 도는 작업의 질문도 168시간에 지워진다", () => {
+  const w = world(received);
   start(w);
-  const uses = { inUse: (now: number) => w.ledger.toolRequestSourcesInUse({ now }) };
-  const { sourceRef } = recorded(w)!;
-  expect(sweepBriefs(w.results, { now: NOW + WEEK - 1 }, uses)).toEqual({ status: "ok", deleted: [], failed: [], kept: [] });
-  // 부탁의 입력(1시간)이 살아 있는 시각의 장부 답을 그대로 쓴다.
-  expect(sweepBriefs(w.results, { now: NOW + WEEK }, { inUse: () => uses.inUse(NOW) })).toEqual({ status: "ok", deleted: [], failed: [], kept: [sourceRef] });
-  expect(sweepBriefs(w.results, { now: NOW + WEEK }, uses)).toEqual({ status: "ok", deleted: [sourceRef], failed: [], kept: [] });
+  const { ref, sourceRef } = recorded(w)!;
+  const { run } = must(w.ledger.assignToolRequest({ ref, ...assignment(), deadlineAt: NOW + 400 * HOUR }));
+  must(w.ledger.startRun({ runId: run.runId, requestId: id(), stopGeneration: 0, now: NOW }));
+  expect(sweep(w, NOW + WEEK)).toEqual(swept([sourceRef]));
+});
+
+test("질문의 기한: 만료 정각부터, 그리고 취소하거나 잊은 입력의 새 부탁은 input_closed이고 저장도 접수도 하지 않는다", () => {
+  const cases: [string, (w: World) => void, number][] = [
+    ["만료 정각", () => {}, NOW + WEEK],
+    ["200시간", () => {}, NOW + 200 * HOUR],
+    ["취소", (w) => must(w.ledger.cancelInput(A, NOW)), NOW],
+    ["잊음", forget, NOW],
+  ];
+  for (const [name, close, now] of cases) {
+    const w = world(received);
+    close(w);
+    expect(start(w, QUESTION, now), name).toEqual(refused("start_worker", "input_closed"));
+    expect(readdirSync(w.dir), name).toEqual([]);
+    expect(recorded(w), name).toBeNull();
+  }
+  const last = world(received);
+  expect(start(last, QUESTION, NOW + WEEK - 1)).toMatchObject({ outcome: "ok" });
+});
+
+test("질문의 기한: 장부에 적히지 않은 질문을 169시간에 다시 부탁하면 정리 앞이든 뒤든 같은 거절이고 되살아나지 않는다", () => {
+  const w = world(received);
+  w.over.recordToolRequest = () => {
+    throw new Error("쓰기 실패");
+  };
+  expect(start(w)).toEqual(unknown("start_worker"));
+  delete w.over.recordToolRequest;
+  const [orphan] = readdirSync(w.dir);
+  const late = NOW + 169 * HOUR;
+  expect(start(w, QUESTION, late)).toEqual(refused("start_worker", "input_closed"));
+  expect(sweep(w, late)).toEqual(swept([`results/${orphan}`]));
+  expect(start(w, QUESTION, late)).toEqual(refused("start_worker", "input_closed"));
   expect(readdirSync(w.dir)).toEqual([]);
+});
+
+test("질문: 이미 맡긴 작업을 기한 뒤에 다시 부탁하면 정리 앞이든 뒤든 input_not_fixed가 아니라 input_closed이고 그 작업의 참조를 싣는다", () => {
+  const w = world(received);
+  start(w);
+  const { ref } = recorded(w)!;
+  const closed = refused("start_worker", "input_closed", ref);
+  expect(start(w, QUESTION, NOW + WEEK)).toEqual(closed);
+  sweep(w, NOW + WEEK);
+  expect(readdirSync(w.dir)).toEqual([]);
+  expect(start(w, QUESTION, NOW + WEEK)).toEqual(closed);
+});
+
+test("잊은 질문: 정리 전에도 질문을 읽는 길이 원문을 주지 않고, 다음 정리가 장부에 적히지 않은 것까지 지운다. 취소도 같다", () => {
+  for (const [name, close] of [["잊음", forget], ["취소", (w: World) => must(w.ledger.cancelInput(A, NOW))]] as const) {
+    const w = world(received);
+    start(w);
+    const { sourceRef, inputDigest } = recorded(w)!;
+    // 목적이 다른 부탁은 저장까지만 되고 장부에 적히지 않았다.
+    const orphan = w.ports.briefs.store({ owner: A, retryKey: `start_worker:${A}:rebut`, brief: "다른 질문", now: NOW });
+    if (!orphan.known || !orphan.value.ok) throw new Error("준비");
+    const read = briefReader(w.ledger, w.results);
+    const query = { ref: sourceRef, owner: A, digest: inputDigest, now: NOW + 1_000 };
+    expect(read(query), name).toMatchObject({ status: "ok" });
+    close(w);
+    expect(read(query), name).toEqual({ status: "expired" });
+    expect(w.ports.ledger.inputPinned({ owner: A, sourceRef, inputDigest, now: NOW + 1_000 }), name).toEqual({ known: true, value: "expired" });
+    expect(sweep(w, NOW + HOUR), name).toEqual(swept([sourceRef, orphan.value.sourceRef].sort()));
+    expect(readdirSync(w.dir), name).toEqual([]);
+  }
+});
+
+test("질문: 장부를 읽지 못하면 기한 지난 질문은 그래도 지우고, 새 부탁은 저장하지 않으며, 읽는 길은 모름이다", () => {
+  let fail = false;
+  const w = world(received, {
+    faults: {
+      at(point) {
+        if (fail && point === "read") throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
+      },
+    },
+  });
+  start(w);
+  const { sourceRef, inputDigest } = recorded(w)!;
+  fail = true;
+  expect(briefReader(w.ledger, w.results)({ ref: sourceRef, owner: A, digest: inputDigest, now: NOW })).toEqual({ status: "unknown" });
+  expect(w.ports.briefs.store({ owner: A, retryKey: "x", brief: "다른 질문", now: NOW })).toEqual({ known: false });
+  expect(sweep(w, NOW + WEEK - 1)).toEqual(swept([], "unknown"));
+  expect(sweep(w, NOW + WEEK)).toEqual(swept([sourceRef], "unknown"));
+  expect(readdirSync(w.dir)).toEqual([]);
+});
+
+test("질문: 입력 수명의 답이 꼴 밖이거나 접수하지 않은 입력이면 저장하지 않고 모름이다", () => {
+  const w = world(received);
+  for (const answer of [null, { known: true }, { known: true, value: { expiresAt: "x", ended: false } }, { known: true, value: { expiresAt: NOW + WEEK } }, { known: true, value: null }]) {
+    w.over.inputSource = () => answer;
+    expect(start(w), JSON.stringify(answer)).toEqual(unknown("start_worker"));
+  }
+  expect(readdirSync(w.dir)).toEqual([]);
+  expect(briefReader(w.ledger, w.results)({ ref: `results/${id()}`, owner: STRANGER, digest: D1, now: NOW })).toEqual({ status: "absent" });
+});
+
+test("질문: 장부가 확정으로 거절하면 이번에 만든 파일은 곧바로 지우고, 앞선 부탁이 만든 파일은 두며, 모르는 쓰기의 파일도 둔다", () => {
+  const w = world(received);
+  for (const reason of ["stopped", "intake_closed", "snapshot_hold", "stop_preparing"]) {
+    w.over.recordToolRequest = () => ({ ok: false, reason });
+    expect(start(w, `${reason} 때의 질문`)).toMatchObject({ outcome: "refused" });
+    expect(readdirSync(w.dir), reason).toEqual([]);
+  }
+  w.over.recordToolRequest = () => ({ ok: false, reason: "ledger_unwritable" });
+  expect(start(w)).toEqual(unknown("start_worker"));
+  const kept = readdirSync(w.dir);
+  expect(kept).toHaveLength(1);
+  w.over.recordToolRequest = () => ({ ok: false, reason: "intake_closed" });
+  expect(start(w)).toEqual(refused("start_worker", "intake_closed"));
+  expect(readdirSync(w.dir)).toEqual(kept);
 });
 
 // ---- 읽기 ----

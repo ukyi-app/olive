@@ -1,11 +1,15 @@
 // 감독 조립(boot.ts)의 기동·종료 차례, 같은 객체, 모름·실패 표, 기다림의 기한(결과가 먼저·타이머가 먼저인 정각), 정적 규칙.
 // 장부는 임시 폴더의 실제 장부, 서버·파일·현관은 가짜, 시계와 타이머는 손으로 돌린다(boot-world.ts).
 import { describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { openLedger } from "../../../src/ledger/index.ts";
 import { SUPERVISOR_EXIT, waitUntil } from "../../../src/supervisor/runtime/boot.ts";
 import { createCycle } from "../../../src/supervisor/runtime/cycle.ts";
 import type { RunningSupervisor } from "../../../src/supervisor/runtime/boot.ts";
+import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
+import { readBrief } from "../../../src/supervisor/scheduler/result-store.ts";
 import { readText } from "../../files.ts";
 import { EXECUTOR, executorKey, FILES, manualTime, registryDoc, SESSION_TARGET, WALL, type World, world } from "./boot-world.ts";
 
@@ -183,6 +187,25 @@ describe("같은 객체(S1~S9)", () => {
     w.wall = WALL + 1;
     expect(made.now()).toBe(WALL + 9_000);
     expect(w.captured.shared!.read()).toEqual({ state: "regressed" });
+    await running.stop();
+  });
+
+  test("도구 처리기의 질문은 설정의 결과 보관 폴더에 저장되고, 같은 폴더를 따로 연 보관소로 같은 글이 읽힌다. 기한은 입력의 만료다", async () => {
+    const w = world({ deps: { createResultBackend: createFileResultBackend } });
+    const running = await started(w);
+    await untilOpen(w);
+    const owner = randomUUID();
+    const expiresAt = WALL + 3_600_000;
+    expect(w.opened!.enqueueInput({ requestId: owner, source: "admin-dm", sourceRef: { ref: `inbox/${owner}`, expiresAt }, receivedAt: WALL })).toMatchObject({ ok: true });
+    const { ports, now } = running.tools({ judge: () => "allowed" }, { purposeBriefMaxChars: 200 }, () => {});
+    const brief = "왜 다시 시작했나";
+    const kept = ports.briefs.store({ owner, retryKey: "start_worker:x:diagnose", brief, now: now() });
+    if (!kept.known || !kept.value.ok) throw new Error(JSON.stringify(kept));
+    const { sourceRef, inputDigest } = kept.value;
+    expect(readdirSync(w.settings.resultDir)).toEqual([sourceRef.slice("results/".length)]);
+    const opened = createFileResultBackend({ dir: w.settings.resultDir, maxRecordBytes: 20_480 });
+    if (opened.status !== "ok") throw new Error(opened.reason);
+    expect(readBrief(opened.backend, { ref: sourceRef, owner, digest: inputDigest, now: now() })).toEqual({ status: "ok", digest: inputDigest, expiresAt, bytes: new TextEncoder().encode(brief) });
     await running.stop();
   });
 
