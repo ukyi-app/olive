@@ -647,7 +647,7 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없다. 그래
 **이 PR이 남긴 네 가지.** 장부는 아래가 채워져야 실제로 보호가 성립한다.
 
 1. **실제 연결이 `from`을 서명 검증 결과에서 뽑는다.** 장부의 `from`은 평범한 값이라 그 출처를 스스로 증명하지 못한다. `applyReceipt`·`recordReport`·`applyRuleCheck`에는 봉투 검증을 통과한 낸 쪽 주체와 머리의 `run_generation`만 넘긴다. 실행기별 전체 점유(`coverage: "full"`)의 출처와 신선도, 종료 증명의 수집도 이 작업이 정한다.
-2. **기동이 `reopen`을 고르고 필수 이웃을 설정한다.** 운영의 보통 기동은 `mode: "reopen"`이다. `not_initialized`면 장부를 잃은 것이고 첫 설치로 넘어가지 않는다. `requiredPeers`에 현관·관측 중계·실행기를 실제로 넣어야 빠진 응답이 접수를 닫는다.
+2. **기동이 `reopen`을 고르고 필수 이웃을 설정한다.** 운영의 보통 기동은 `mode: "reopen"`이다. `not_initialized`면 장부를 잃은 것이고 첫 설치로 넘어가지 않는다. `requiredPeers`에 넣은 이웃만 빠진 응답이 접수를 닫는다. 무엇을 넣는지는 조립이 정한다(`src/supervisor/runtime/boot.md` 정한 것 9·13).
 3. **R2 전송과 현관.** 사본을 R2로 보내는 일(자격, 일정, 보존 기간, 되가져오는 절차)과 현관 계약의 감독 쪽은 아직 없다. 보내는 쪽이 지킬 조건은 아래 "R2로 보내는 쪽이 지킬 것"에 있다.
 4. **세션 계약.** 장부의 시작·소비는 `startSession`, 지금 세션의 읽기는 `liveSession`이다("세션 시작"·"지금 세션"). 증거를 골라 `startSession`을 부르고 `session_start`·`session_stop`을 내는 감독 쪽은 세션 박자(`src/supervisor/dispatch/session-loop.ts`)이고, 세션 대상이 대상 표에 있을 때만 조립이 부른다. 세션 시작의 자격 값은 접수 영수증 뒤 자격 값 송신기(`src/supervisor/dispatch/credential-send.ts`)가 같은 연결로 보내고, `session_stop`은 재전송 박자(`src/supervisor/dispatch/resend.ts`)가 같은 요청으로 다시 낸다.
 

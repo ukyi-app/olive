@@ -9,20 +9,24 @@ import type { OccupancyAnswer } from "../../../src/ledger/index.ts";
 import type { LogFields, RunningSupervisor } from "../../../src/supervisor/runtime/boot.ts";
 import { Connections } from "../../../src/supervisor/transport/connections.ts";
 import { open } from "../../ledger/helpers.ts";
-import { EXECUTOR, executorKey, FILES, FRONT_ROWS, registryDoc, WALL, type World, world } from "./boot-world.ts";
+import { executorKey, FILES, FRONT_ROWS, registryDoc, SESSION_TARGET, WALL, type World, world } from "./boot-world.ts";
 
 const WAIT_MS = 25_000;
 const BEAT_EVERY_MS = 100;
 const CLOSED_BY_PEER = "peer_unconfirmed,occupancy_unconfirmed";
-const WORKER_B = "executor/diagnosis/1/store-a";
+// 필수 실행기는 세션 실행기뿐이라(작업자는 boot-optional-worker.test.ts) 등록표 줄을 모두 세션 줄로 둔다.
+const EXECUTOR = "executor/session/0/store-a";
+const SESSION_B = "executor/session/1/store-a";
+const REGISTRY = { environment: "home", targets: [SESSION_TARGET] };
 // 장부에 없는 실행. 2단계가 실행기의 답에서 이것을 보면 점유 차단(slot_holds)을 쓴다.
 const GHOST: RunStatus = { run_id: "cba41caf-f9a6-4d38-b1e7-5953b22896a0", state: "running", run_generation: 1, last_receipt_id: null };
 
-// 등록표의 활성 실행기 executors개(EXECUTOR, WORKER_B 차례). links에 있는 실행기만 연결 표에 인사한 연결(전체 점유 하나)로 보인다.
+// 등록표의 활성 실행기 executors개(EXECUTOR, SESSION_B 차례). links에 있는 실행기만 연결 표에 인사한 연결(전체 점유 하나)로 보인다.
 // greetedCounts는 실제 연결 표의 같은 이름 함수처럼 주체별 연결 수만 낸다(실행 목록 없음).
 function arrange(executors: number, restoreStepWaitMs = 30_000) {
-  const w = world({ settings: { timing: { beatEveryMs: BEAT_EVERY_MS, beatWaitMs: 1_000, restoreStepWaitMs, startupWaitMs: 500, stopWaitMs: 10_000 } } });
-  w.files.set(FILES.registry, () => Promise.resolve(registryDoc(Array.from({ length: executors }, () => ({ publicKeyRaw: executorKey().raw })))));
+  const timing = { beatEveryMs: BEAT_EVERY_MS, beatWaitMs: 1_000, restoreStepWaitMs, startupWaitMs: 500, stopWaitMs: 10_000 };
+  const w = world({ settings: { timing, registry: REGISTRY } });
+  w.files.set(FILES.registry, () => Promise.resolve(registryDoc(Array.from({ length: executors }, () => ({ publicKeyRaw: executorKey().raw, slot: "session" as const })))));
   const links = new Map<number, { who: string; runs: RunStatus[] }>();
   const server = w.fake.server as unknown as Record<string, unknown>;
   server.recognized = (who: string) => [...links].find(([, link]) => link.who === who)?.[0] ?? null;
@@ -215,7 +219,7 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
   test("(다) 필수 실행기 둘이 1단계 전에 이미 모두 붙어 있으면 기다리지 않는다: 1단계 다음 주기에 2단계, 접수 열림", async () => {
     const t = arrange(2);
     t.connect(1, EXECUTOR);
-    t.connect(2, WORKER_B);
+    t.connect(2, SESSION_B);
     const running = await started(t);
     await until(t.w, () => t.judged(5) !== undefined);
     expect(t.judged(5)!.fields).toEqual({ step: 5, intakeMayOpen: true, closedBecause: "" });
@@ -306,7 +310,7 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
       expect([t.named("restore_wait").length, t.named("restore_wait_end").length]).toEqual([0, 0]);
       // 늦게 붙어도 이 프로세스에서 다시 판정하지 않는다. 빠졌던 실행기가 모두 붙으면 끝 차례를 밟는다(D-197, 99).
       t.connect(1, EXECUTOR);
-      t.connect(2, WORKER_B);
+      t.connect(2, SESSION_B);
       await t.w.time.advance(WAIT_MS + 5_000);
       expect(t.steps()).toEqual([1, 2, 3, 4, 5]);
       expect([t.asked.length, t.calls.step2]).toEqual([1, 1]);
@@ -317,14 +321,14 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
   }
 
   // 리뷰 3 P1의 두 재접속 순서. 실행기 A(EXECUTOR)가 장부 밖 실행을 인사하고 200ms 뒤 끊긴 다음, A가 다른 상태로 다시 붙고 B가 빈
-  // full로 붙는다. main은 1단계 다음 주기에 A의 첫 인사를 읽어 작업자 슬롯 차단 1행을 쓰고 B가 빠져 닫는다. 실행기가 둘이면 같은 때에
+  // full로 붙는다. main은 1단계 다음 주기에 A의 첫 인사를 읽어 그 종류의 슬롯 차단 1행을 쓰고 B가 빠져 닫는다. 실행기가 둘이면 같은 때에
   // 2단계를 부르므로 결과가 main과 같아야 한다.
   const rejoins: { name: string; first: RunStatus["state"]; again: RunStatus[] }[] = [
     { name: "A cleanup_pending → 끊김 → A·B 빈 full", first: "cleanup_pending", again: [] },
     { name: "A preparing → 끊김 → A not_started, B 빈 full", first: "preparing", again: [{ ...GHOST, state: "not_started" }] },
   ];
   for (const c of rejoins) {
-    test(`(사) 실행기 둘의 재접속 순서에서 장부 행은 main과 같다: 접수 닫힘, 차단 1행(작업자 슬롯 막힘), 모두 붙어 99로 끝남: ${c.name}`, async () => {
+    test(`(사) 실행기 둘의 재접속 순서에서 장부 행은 main과 같다: 접수 닫힘, 차단 1행(슬롯 막힘), 모두 붙어 99로 끝남: ${c.name}`, async () => {
       const t = arrange(2);
       const running = await started(t);
       await t.w.time.flush();
@@ -334,13 +338,13 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
       await t.w.time.advance(200);
       t.drop(1, EXECUTOR);
       t.hello(2, EXECUTOR, c.again);
-      t.hello(3, WORKER_B, []);
+      t.hello(3, SESSION_B, []);
       await t.w.time.advance(2_000);
       expect(t.judged(5)!.fields).toEqual({ step: 5, intakeMayOpen: false, closedBecause: CLOSED_BY_PEER });
       expect(t.named("restore_wait")).toEqual([]);
       expect(t.calls.step2).toBe(1);
       // 5단계를 받아들일 때 A·B가 모두 붙어 있어 다음 주기에 끝 차례를 밟았다(D-197). main은 같은 사건에서 닫힌 채 돌고 관리자 정지에 0이다.
-      // 장부는 이미 닫혔으므로 작업자 슬롯 막힘은 아래의 holds_slot=1 행으로 본다.
+      // 장부는 이미 닫혔으므로 슬롯 막힘은 아래의 holds_slot=1 행으로 본다.
       expect(t.named("shutdown_called").map((e) => e.fields.reason)).toEqual(["restore_peers_rejoined"]);
       expect(t.fatal()).toBeNull();
       expect(await running.stop()).toBe(99);
@@ -359,10 +363,10 @@ describe("복원 2단계 앞에서 필수 실행기를 기다린다(D-142·D-143
   // 리뷰 3 P2. 기다리는 동안 주기마다 하는 조회가 정지 세대를 장부에서 읽으면, 그 읽기의 일시 실패가 장부 고장(96)이 된다.
   test("(아) 기다리는 동안의 조회는 장부를 읽지 않는다: 실제 연결 표·실제 임시 장부, 그동안 장부 읽기가 던져도 96 아님", async () => {
     // 운영과 같은 1초 주기. 연결 표는 실제 Connections이고 붙은 실행기가 없어 기다린다.
-    const w = world({ settings: { timing: { beatEveryMs: 1_000, beatWaitMs: 5_000, restoreStepWaitMs: 30_000, startupWaitMs: 10_000, stopWaitMs: 10_000 } } });
+    const w = world({ settings: { timing: { beatEveryMs: 1_000, beatWaitMs: 5_000, restoreStepWaitMs: 30_000, startupWaitMs: 10_000, stopWaitMs: 10_000 }, registry: REGISTRY } });
     const table = Connections.start();
     w.fake.server.table = () => table;
-    w.files.set(FILES.registry, () => Promise.resolve(registryDoc([{ publicKeyRaw: executorKey().raw }])));
+    w.files.set(FILES.registry, () => Promise.resolve(registryDoc([{ publicKeyRaw: executorKey().raw, slot: "session" }])));
     let frontCalls = 0;
     w.front.peers = () => {
       frontCalls += 1;
