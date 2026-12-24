@@ -81,6 +81,7 @@ import { createStoreSweeps } from "./store-sweeps.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
 import { briefReader, createToolPorts } from "./tools-adapter.ts";
 import { attachedWorkersOf, createWorkerWiring, type WorkerWiring } from "./worker-tool-wiring.ts";
+import { createWorkerWatch } from "./worker-watch.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
 import type { AdminSources } from "../admin/status.ts";
 import type { ReleaseNote, ReleasePorts } from "../admin/release.ts";
@@ -922,6 +923,12 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 연결 표를 읽지 못한 주기는 적지 않는다. 다음 주기가 다시 본다.
     }
   };
+  // 활성 진단 실행기가 있을 때 1분마다 적는 상태 한 줄. 정지 중에도 적는다: 연결과 자리는 정지와 무관하게 아는 값이고, 정지 중에 조용할지는
+  // 정지 기록을 보는 바깥의 경보가 정한다.
+  const workerWatch =
+    executors.diagnosis.length === 0
+      ? null
+      : createWorkerWatch({ role: "diagnosis", attached: attachedWorkers, heldSince: () => ledger.peekWorkerSlotSince(), now: shared.peek, monoNow: () => deps.monoNow(), log });
 
   // 5. 순서기를 서버보다 먼저 만든다: 정책이 범위 밖이면 소켓을 열기 전에 끝낸다. 박자 여섯은 아래에서 만드는 객체에 부를 때 위임한다.
   let wire: WireSink | null = null;
@@ -1688,6 +1695,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 장부 고장·허가 폐기도 아래 확인이 본다.
       log("beat_time", { startedMs: beatStarted, endedMs: deps.monoNow() });
       watchWorkers();
+      // 복원 전에는 실행기가 다시 붙는 중이고 장부의 자리도 맞춰 보기 전이라 모름이다.
+      if (stage >= 5) workerWatch?.tick();
       // 답 처리(pump) 바로 앞에서 다시 본다: 박자 안이나 기록 안에서 생긴 장부 고장·허가 폐기 뒤에는 쥔 답을 장부에 넘기지 않는다.
       const after = haltReason();
       if (after !== null) return void finish(after);

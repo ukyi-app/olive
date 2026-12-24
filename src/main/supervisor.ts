@@ -343,6 +343,8 @@ export async function liveFrontDoorFrom(env: LiveFrontDoorEnv, readFile: (path: 
 
 const format = (event: string, fields?: LogFields) =>
   [event, ...Object.entries(fields ?? {}).map(([key, item]) => `${key}=${item === null ? "-" : String(item)}`)].join(" ");
+// 감독이 내는 기록 한 줄. 바깥의 경보가 글자로 읽는 줄(worker_watch)의 시험이 이 함수로 줄 전체를 만든다.
+export const logLine = (event: string, fields?: LogFields) => `olive supervisor: ${format(event, fields)}`;
 
 const productionDeps: SupervisorDeps = {
   readFile: (path) => readFile(path),
@@ -358,7 +360,7 @@ const productionDeps: SupervisorDeps = {
     return () => clearTimeout(handle);
   },
   random: { bytes: (length) => getRandomValues(new Uint8Array(length)) },
-  log: (event, fields) => console.error(`olive supervisor: ${format(event, fields)}`),
+  log: (event, fields) => console.error(logLine(event, fields)),
 };
 
 // 관리 소켓 경로의 파일 조작. 링크를 따라가지 않는다(lstat).
