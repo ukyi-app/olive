@@ -51,6 +51,10 @@ export async function startFakeApi(pki: Pki = makePki()): Promise<FakeApi> {
   return Object.assign(api, { url: `https://127.0.0.1:${server.port}`, ca: pki.ca.pem, close: () => server.stop(true) });
 }
 
+// 중계는 0.0.0.0의 빈 포트에서 듣는다. 새로 열린 포트마다 `GET /`를 보내 보는 프로그램이 도는 기계에서는 시험이 보내지 않은 요청의 기록도 온다.
+// 그 요청의 Host는 시험이 정한 이름이 아니라서 늘 이 까닭으로 거절된다. 줄 수나 차례를 보는 시험은 이 줄을 뺀다.
+export const isStranger = ({ reason }: { readonly reason: string | null }): boolean => reason === "host_not_allowed";
+
 export interface RawReply {
   readonly status: number;
   readonly body: string;

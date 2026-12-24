@@ -3,7 +3,7 @@ import { type AuditLine, type Relay, type RelayDeps, startRelay } from "../../sr
 import { buildSignalAnswer } from "../../src/observation/signals-answer.ts";
 import { parseSignalRequest } from "../../src/observation/signals-request.ts";
 import * as plants from "../secret-scan/plants.ts";
-import { type FakeApi, json, type RawReply, send, startFakeApi } from "./fake-api.ts";
+import { type FakeApi, isStranger, json, type RawReply, send, startFakeApi } from "./fake-api.ts";
 import { type FakeVmauth, hits, lines, matrix, startFakeVmauth, startRawUpstream, vector } from "./fake-vmauth.ts";
 
 const AUTHORITY = "relay.test:8080";
@@ -23,7 +23,7 @@ let audit: AuditLine[] = [];
 const start = (logsMetricsUrl: string | undefined, deps: Partial<RelayDeps> = {}) =>
   startRelay(
     { port: 0, authority: AUTHORITY, apiUrl: api.url, tokenFile: "/token", caFile: "/ca.crt", ...(logsMetricsUrl === undefined ? {} : { logsMetricsUrl }) },
-    { readText: async (path) => (path === "/token" ? TOKEN : api.ca), audit: (line) => audit.push(line), now: () => Date.parse(NOW), upstreamWaitMs: 400, totalWaitMs: 700, ...deps },
+    { readText: async (path) => (path === "/token" ? TOKEN : api.ca), audit: (line) => void (isStranger(line) || audit.push(line)), now: () => Date.parse(NOW), upstreamWaitMs: 400, totalWaitMs: 700, ...deps },
   );
 
 beforeAll(async () => {

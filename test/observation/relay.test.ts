@@ -3,7 +3,7 @@ import { connect } from "node:net";
 import { type AuditLine, MAX_PAGES, PAGE_MAX_BYTES, type Relay, startRelay, type Success } from "../../src/observation/relay.ts";
 import { makePki } from "../transport/certs.ts";
 import { redact } from "../../src/observation/redact.ts";
-import { type FakeApi, json, type SeenRequest, send, startFakeApi } from "./fake-api.ts";
+import { type FakeApi, isStranger, json, type SeenRequest, send, startFakeApi } from "./fake-api.ts";
 import * as plants from "../secret-scan/plants.ts";
 
 const AUTHORITY = "relay.test:8080";
@@ -15,6 +15,7 @@ let api: FakeApi;
 let relay: Relay;
 let files: Record<string, string>;
 let audit: AuditLine[];
+let strangers: AuditLine[];
 let clock = Date.parse("2026-01-02T03:04:05Z");
 
 const readText = async (path: string) => {
@@ -22,11 +23,12 @@ const readText = async (path: string) => {
   if (text === undefined) throw new Error("없다");
   return text;
 };
+const record = (line: AuditLine) => void (isStranger(line) ? strangers : audit).push(line);
 const settings = () => ({ port: 0, authority: AUTHORITY, apiUrl: api.url, tokenFile: TOKEN_FILE, caFile: CA_FILE });
 
 beforeAll(async () => {
   api = await startFakeApi();
-  relay = await startRelay(settings(), { readText, audit: (line) => audit.push(line), now: () => clock, upstreamWaitMs: 400, totalWaitMs: 700 });
+  relay = await startRelay(settings(), { readText, audit: record, now: () => clock, upstreamWaitMs: 400, totalWaitMs: 700 });
 });
 afterAll(async () => {
   await relay.close();
@@ -36,6 +38,7 @@ beforeEach(() => {
   api.requests.length = 0;
   api.answer = () => json({}, { status: 500 });
   audit = [];
+  strangers = [];
   files = { [TOKEN_FILE]: `${TOKEN}\n`, [CA_FILE]: api.ca };
 });
 
@@ -403,7 +406,7 @@ test("relay: 이름이 가림 꼴인 객체도 읽히고, 이름은 source와 �
 });
 
 test("relay: 칸마다의 가림이 놓친 비밀은 마지막 확인이 본문 없이 막는다", async () => {
-  const leaky = await startRelay(settings(), { readText, audit: (line) => audit.push(line), redact: (value) => ({ value, fields: 0, findings: {} }) });
+  const leaky = await startRelay(settings(), { readText, audit: record, redact: (value) => ({ value, fields: 0, findings: {} }) });
   try {
     for (const [message, status] of [[plants.EMAIL, 500], ["fatal:\ngit@github.com: denied", 200]] as const) {
       api.answer = ({ path }) => json(path.endsWith("/web-0") ? { apiVersion: "v1", kind: "Pod", ...pod("web-0", { status: { message } }) } : listOf("v1", "Pod", [pod("web-0", { status: { message } })]));
@@ -462,37 +465,86 @@ test("relay: API 서버에는 한 번에 하나만 묻고, 자리를 못 얻은 
   const list = "/api/v1/namespaces/web/pods";
   expect((await Promise.all(Array.from({ length: 5 }, () => get(list)))).map(({ status }) => status)).toEqual([200, 200, 200, 200, 200]);
   expect(most).toBe(1);
-  // 앞의 둘이 자리를 쥔 채 멈추면 뒤의 것은 전체 기한(700ms) 안에 자리를 얻지 못한다.
+  // 앞의 것이 400ms에 끊겨 자리를 놓으면 뒤의 것은 전체 기한(700ms)의 남은 동안만 기다린다.
   api.requests.length = 0;
   api.answer = () => Bun.sleep(3_000).then(() => json(pods(1)));
-  const codes = (await Promise.all([errorOf(list), errorOf(list), errorOf(list)])).map(([, , code]) => code);
-  expect(codes).toEqual(["upstream_timeout", "upstream_timeout", "busy"]);
+  const codes = (await Promise.all([errorOf(list), errorOf(list)])).map(([, , code]) => code);
+  expect(codes).toEqual(["upstream_timeout", "upstream_timeout"]);
   expect(api.requests).toHaveLength(2);
-  // 자리가 샜으면 이 요청도 busy다.
-  api.answer = () => json(pods(1));
-  expect((await get(list)).status).toBe(200);
+
+  // API 서버를 기다리는 요청은 늦어도 자기 기한에 자리를 놓아, 바로 뒤에 온 요청의 기한과 거의 같은 때가 된다.
+  // 토큰 읽기는 기한이 끊지 않으므로, 거기서 멈춘 요청이 자리를 쥐면 기다리는 요청의 기한이 반드시 먼저 온다.
+  const reading = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const stuck = await startRelay(settings(), {
+    readText: async (path) => {
+      reading.resolve();
+      await gate.promise;
+      return readText(path);
+    },
+    audit: record,
+    upstreamWaitMs: 400,
+    totalWaitMs: 700,
+  });
+  try {
+    api.requests.length = 0;
+    api.answer = () => json(pods(1));
+    const holder = get(list, HOST, stuck.port);
+    await reading.promise;
+    const waited = await get(list, HOST, stuck.port);
+    expect([waited.status, waited.body.error?.code, api.requests.length]).toEqual([503, "busy", 0]);
+    gate.resolve();
+    await holder;
+    // 자리가 샜으면 이 요청도 busy다.
+    expect((await get(list, HOST, stuck.port)).status).toBe(200);
+  } finally {
+    await stuck.close();
+  }
 });
 
 test("relay: 기한이 지나거나 부른 쪽이 끊으면 API 서버의 요청도 끊는다", async () => {
   const list = "/api/v1/namespaces/web/pods";
-  let dropped = 0;
-  api.answer = ({ signal }) =>
-    new Promise((resolve) => {
-      signal.addEventListener("abort", () => {
-        dropped += 1;
-        resolve(json({}));
+  // 답하지 않는 API 서버. 요청이 닿은 때와 중계가 그 요청을 끊은 때를 알린다.
+  const hang = () => {
+    const arrived = Promise.withResolvers<void>();
+    const dropped = Promise.withResolvers<void>();
+    api.answer = ({ signal }) =>
+      new Promise((resolve) => {
+        signal.addEventListener("abort", () => {
+          dropped.resolve();
+          resolve(json({}));
+        });
+        arrived.resolve();
       });
-    });
+    return { arrived: arrived.promise, dropped: dropped.promise };
+  };
+  const expired = hang();
   expect((await errorOf(list))[2]).toBe("upstream_timeout");
-  const socket = connect(relay.port, "127.0.0.1", () => socket.write(`GET ${list} HTTP/1.1\r\n${HOST[0]}\r\n\r\n`));
-  while (api.requests.length < 2) await Bun.sleep(5);
-  socket.destroy();
-  // 중계의 기한(400ms)보다 먼저 끊긴다.
-  const started = performance.now();
-  while (audit.length < 2 && performance.now() - started < 300) await Bun.sleep(5);
-  expect(audit.at(-1)).toMatchObject({ code: "client_closed", bytes: 0 });
-  while (dropped < 2 && performance.now() - started < 2_000) await Bun.sleep(5);
-  expect(dropped).toBe(2);
+  await expired.dropped;
+
+  // 이 중계의 기한은 시험의 제한 시간보다 길다. 아래의 기록과 끊김은 부른 쪽이 끊었을 때만 온다.
+  const lines: AuditLine[] = [];
+  const recorded = Promise.withResolvers<void>();
+  const patient = await startRelay(settings(), {
+    readText,
+    audit: (line) => {
+      if (isStranger(line)) return;
+      lines.push(line);
+      recorded.resolve();
+    },
+    upstreamWaitMs: 60_000,
+    totalWaitMs: 60_000,
+  });
+  try {
+    const left = hang();
+    const socket = connect(patient.port, "127.0.0.1", () => socket.write(`GET ${list} HTTP/1.1\r\n${HOST[0]}\r\n\r\n`));
+    await left.arrived;
+    socket.destroy();
+    await Promise.all([recorded.promise, left.dropped]);
+    expect(lines).toMatchObject([{ code: "client_closed", bytes: 0 }]);
+  } finally {
+    await patient.close();
+  }
 });
 
 test("relay: 기록은 요청마다 한 줄이고 정한 칸만 있으며, 부른 쪽이 준 글을 싣지 않는다", async () => {
@@ -501,6 +553,8 @@ test("relay: 기록은 요청마다 한 줄이고 정한 칸만 있으며, 부�
   await get("/api/v1/namespaces/web/secrets/caller-text");
   await get("/api/v1/namespaces/caller%2Ftext/pods");
   await get("/CALLER_TEXT");
+  // 다른 Host로 온 요청도 기록되지만 이 시험이 보낸 것만이라고 할 수 없어 줄 수는 세지 않는다.
+  await get("/", [`Host: 127.0.0.1:${relay.port}`]);
   const at = new Date(clock).toISOString();
   const refused = { event: "observation", at, verb: null, status: 403, code: "forbidden", ms: expect.any(Number), bytes: expect.any(Number) } as const;
   expect(audit as unknown[]).toEqual([
@@ -509,5 +563,6 @@ test("relay: 기록은 요청마다 한 줄이고 정한 칸만 있으며, 부�
     { ...refused, resource: null, namespace: null, reason: "target_form" },
     { ...refused, resource: null, namespace: null, reason: "path_not_allowed" },
   ]);
+  expect(strangers as unknown[]).toContainEqual({ ...refused, resource: null, namespace: null, reason: "host_not_allowed" });
   expect(/caller/i.test(JSON.stringify(audit))).toBe(false);
 });
