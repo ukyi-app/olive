@@ -1,0 +1,167 @@
+// 메모를 결과로 만드는 규칙: 이름표 읽기, 코드가 늘 적는 것, 크기와 글자, 비밀.
+import { expect, test } from "bun:test";
+import { canonicalJson } from "../../src/contract/v1/canonical.ts";
+import { parseResult } from "../../src/contract/v1/result.ts";
+import { LIMITS } from "../../src/diagnosis/limits.ts";
+import { buildResult, type MemoInput, parseMemo, unseenFrom } from "../../src/diagnosis/memo.ts";
+import type { QueryRecord } from "../../src/diagnosis/shared.ts";
+import * as plants from "../secret-scan/plants.ts";
+
+const query = (over: Partial<QueryRecord> = {}): QueryRecord => ({ family: "kube", target: "/api/v1/pods", window: null, outcome: "ok", code: null, next: null, cursor: null, ...over });
+const build = (over: Partial<MemoInput> = {}) => buildResult({ text: "요약: 끝", queries: [query()], stop: null, complete: true, forbidden: [], limits: LIMITS, ...over });
+const texts = (over: Partial<MemoInput>) => build(over).items.map(({ text }) => text);
+
+test("이름표 읽기: 목록 표시와 굵은 글씨, 이름표 아래의 목록, 이어지는 줄", () => {
+  expect(parseMemo("메모입니다.\n**요약:** 하나\n- 관찰: 둘\n이어짐\n### 추정:\n1. 셋\n2. 넷\n못 본 것: 다섯\n다음: 여섯")).toEqual({
+    summary: ["메모입니다.", "하나"],
+    observed: ["둘 이어짐"],
+    guess: ["셋", "넷"],
+    unseen: ["다섯"],
+    next: ["여섯"],
+  });
+  expect(parseMemo("그냥 쓴 글이다.")).toBeNull();
+});
+
+test("이름표 없는 글은 버리지 않고, 사실과 추정을 나누지 않았다고 밝힌다", () => {
+  expect(build({ text: "web이 죽는다." }).summary).toBe("모델의 글(사실과 추정을 나누지 않음): web이 죽는다.");
+});
+
+test("자리가 모자란 줄은 빼지 않고 마지막 줄에 잇는다", () => {
+  const observed = texts({ text: Array.from({ length: 8 }, (_, at) => `관찰: 사실${at}`).join("\n") }).filter((text) => text.startsWith("관찰:"));
+  expect(observed).toEqual(["관찰: 사실0", "관찰: 사실1", "관찰: 사실2", "관찰: 사실3", "관찰: 사실4 / 사실5 / 사실6 / 사실7"]);
+});
+
+test("못 본 것: 실패의 까닭과 수, 잘린 답을 적고, 이어 읽은 쪽은 잘린 것으로 세지 않는다", () => {
+  expect(
+    unseenFrom([
+      query(),
+      query({ outcome: "failed", code: "upstream_rejected" }),
+      query({ family: "metrics", outcome: "failed", code: "not_configured" }),
+      query({ family: "metrics", outcome: "failed", code: "no_answer" }),
+      query({ family: "metrics", outcome: "failed", code: "no_answer" }),
+      query({ outcome: "partial", next: "c1", target: "/api/v1/events" }),
+      query({ cursor: "c1", target: "/api/v1/events" }),
+      query({ family: "logs", outcome: "partial", target: "error" }),
+      query({ family: "logs", outcome: "refused", code: "queries" }),
+    ]),
+  ).toEqual([
+    "Kubernetes 상태 조회 4번 가운데 1번은 보지 못했다(질의가 틀림 1번).",
+    "지표: 하나도 보지 못했다. 조회 3번이 모두 실패했다(관측 중계가 제때 답하지 않음 2번, 중계에 로그와 지표의 주소가 없음 1번).",
+    "조회 1번은 답의 일부만 봤다: error",
+  ]);
+});
+
+test("본 곳: 대상과 시간 범위를 적고, 다 못 적으면 몇 곳을 뺐는지 적는다", () => {
+  const window = { start: "2026-01-02T03:00:00Z", end: "2026-01-02T03:20:00Z" };
+  expect(texts({ queries: [query(), query(), query({ family: "logs", target: "error", window })] })).toContain("본 곳: Kubernetes 상태 /api/v1/pods; 로그 error (2026-01-02T03:00:00Z~2026-01-02T03:20:00Z)");
+  const many = texts({ queries: Array.from({ length: 60 }, (_, at) => query({ target: `/api/v1/namespaces/team-${at}/pods` })) }).filter((text) => text.startsWith("본 곳:"));
+  const listed = many.join("; ").split(";").length;
+  expect([many.length, many[1]!.endsWith(` 외 ${60 - listed}곳`)]).toEqual([2, true]);
+});
+
+test("가장 큰 메모도 계약의 크기와 개수 안이고, 계약이 거절하는 글자는 빠진다", () => {
+  const long = "가".repeat(5_000);
+  const kinds = ["요약", "관찰", "추정", "못 본 것", "다음"];
+  const failed = (["kube", "logs", "metrics"] as const).map((family) => query({ family, outcome: "failed", code: "upstream_failed" }));
+  const result = build({ text: kinds.flatMap((kind) => Array.from({ length: 9 }, () => `${kind}: ${long}`)).join("\n"), queries: [...Array.from({ length: 57 }, (_, at) => query({ outcome: "partial", target: long + at })), ...failed], stop: "queries", complete: false });
+  expect(parseResult(result, "result").items.length).toBeLessThanOrEqual(20);
+  expect(Buffer.byteLength(canonicalJson(result))).toBeLessThanOrEqual(16_384);
+  // 줄인 자리에서도 코드가 적는 것은 남는다.
+  const heads = result.items.map(({ text }) => text.slice(0, text.indexOf(":")));
+  expect(["본 곳", "멈춘 까닭", "한계"].filter((head) => !heads.includes(head))).toEqual([]);
+  expect(build({ text: "요약: 가\u0000나\u202e다\u2028라\ud800마\u200b바" }).summary).toBe("가 나다 라마바");
+});
+
+test("비밀: 가릴 수 있으면 가려 쓰고, 이어 붙여야 드러나는 비밀이면 모델의 글을 모두 뺀다", () => {
+  const masked = build({ text: `요약: ${plants.EMAIL} 앞으로 온 메일이 실패한다.` });
+  expect([masked.summary.includes("앞으로 온 메일이 실패한다"), masked.summary.includes(plants.EMAIL)]).toEqual([true, false]);
+  // 조각 하나하나는 어떤 꼴도 아니다.
+  const pieces = plants.GITHUB_TOKEN.match(/.{1,12}/g)!;
+  const split = build({ text: ["요약: 원인은 설정이다.", ...pieces.map((piece) => `관찰: ${piece}`)].join("\n") });
+  expect([split.summary, pieces.filter((piece) => JSON.stringify(split).includes(piece))]).toEqual(["비밀로 보이는 글이 있어 내지 않음. 조회 1번까지 하고 결론을 내지 못했다.", []]);
+  const target = build({ queries: [query({ family: "logs", target: `"${plants.GITHUB_TOKEN}"` })] });
+  expect([JSON.stringify(target).includes(plants.GITHUB_TOKEN), target.summary]).toEqual([false, "끝"]);
+});
+
+test("파드 이름, 이미지 지문, UID는 비밀로 보지 않는다", () => {
+  const line = `관찰: web-7c9d8f6b5d-x2x4z의 이미지는 sha256:${"ab12".repeat(16)}이고 UID는 0f8fad5b-d9cb-469f-a165-70867728950e다.`;
+  expect(texts({ text: `요약: 끝\n${line}` })).toContain(line);
+});
+
+test("본 곳: 0건인 조회와 없는 대상을 그렇게 적고, 없다는 답은 본 것으로 센다", () => {
+  const window = { start: "2026-01-02T03:00:00Z", end: "2026-01-02T03:20:00Z" };
+  const absent = query({ target: "/api/v1/namespaces/web/pods/none", outcome: "absent", code: "not_found" });
+  const result = build({ text: "요약: 그런 파드는 없다.", queries: [absent, query({ family: "logs", target: "{app=\"wbe\"}", window, empty: true })] });
+  expect(result.summary).toBe("그런 파드는 없다.");
+  const lines = result.items.map(({ text }) => text);
+  expect(lines).toContain('본 곳: Kubernetes 상태 /api/v1/namespaces/web/pods/none (대상 없음); 로그 {app="wbe"} (2026-01-02T03:00:00Z~2026-01-02T03:20:00Z) (0건)');
+  expect(lines.filter((text) => text.startsWith("못 본 것:"))).toEqual([]);
+  // 이어 읽은 마지막 쪽이 빈 것은 자료가 없었다는 뜻이 아니다.
+  expect(texts({ queries: [query({ outcome: "partial", next: "c1" }), query({ cursor: "c1", empty: true })] })).toContain("본 곳: Kubernetes 상태 /api/v1/pods");
+});
+
+// 하나씩은 비밀의 꼴이 아니지만 다른 글과 이으면 token="…" 같은 꼴이 되는 조회문과, 그런 말이 든 조회문이다.
+const QUERIES = [
+  '{namespace="web"} error', '_msg:"token="', '_msg:~"token: "', '{app="web"} "password="', '"secret:" error', '{app="web"} password=', '{app="web"} token:', "api_key='", '"access_token":', '"DB_PASSWORD"=',
+  "secret: |", "--password", '_msg:"--token "', '"Bearer "', '_msg:"requirepass "', '_msg:"redis-cli -a "', '"-u admin:"', '"postgres://web:"', '"-----BEGIN PRIVATE KEY-----"', '"ghp_"',
+  '{namespace="web"} "password authentication failed"', '{namespace="web"} "invalid token"', '{container="auth"} "token" "expired"', '"imagePullSecrets"', "map[token:", '"@example.com"',
+];
+
+test("조회문을 어떻게 이어도 모델의 결론, 못 본 것의 수, 멈춘 까닭이 남는다", () => {
+  const failed = query({ outcome: "failed", code: "unreachable" });
+  const lost: string[] = [];
+  for (const a of QUERIES)
+    for (const b of QUERIES)
+      for (const outcome of ["ok", "partial"] as const) {
+        const result = build({ text: "요약: 원인은 A다.\n관찰: 재시작 7번", queries: [query({ family: "logs", target: a, outcome }), query({ family: "logs", target: b, outcome }), failed], stop: "time" });
+        const lines = result.items.map(({ text }) => text);
+        const kept =
+          result.summary === "원인은 A다." &&
+          lines.includes("관찰: 재시작 7번") &&
+          lines.includes("못 본 것: Kubernetes 상태: 하나도 보지 못했다. 조회 1번이 모두 실패했다(관측 중계에 닿지 못함 1번).") &&
+          (outcome === "ok" || lines.some((text) => text.startsWith("못 본 것: 조회 2번은 답의 일부만 봤다"))) &&
+          lines.includes("멈춘 까닭: 시간 상한(5분)이 가까워 조회를 멈췄다.") &&
+          lines.some((text) => text.startsWith("본 곳: 로그 "));
+        if (!kept) lost.push(`${outcome} ${a} + ${b}`);
+      }
+  expect(lost).toEqual([]);
+});
+
+test("이으면 비밀의 꼴이 되는 조회문은 항목을 나눠 둘 다 읽히게 적는다", () => {
+  const targets = ['_msg:"token="', '{namespace="web"} error'];
+  expect(texts({ queries: targets.map((target) => query({ family: "logs", target })) }).filter((text) => text.startsWith("본 곳:"))).toEqual(targets.map((target) => `본 곳: 로그 ${target}`));
+});
+
+test("자리가 모자라 이은 모델의 줄이 비밀의 꼴이 되면 그 자리만 가리고 결론은 남긴다", () => {
+  const observed = ["하나", "둘", "셋", "넷", '로그에 token="', '앱 "web"이 죽는다'];
+  const result = build({ text: ["요약: 원인은 A다.", ...observed.map((line) => `관찰: ${line}`)].join("\n") });
+  expect([result.summary, result.items.map(({ text }) => text).slice(0, 5)]).toEqual(["원인은 A다.", ["관찰: 하나", "관찰: 둘", "관찰: 셋", "관찰: 넷", '관찰: 로그에 token="[masked:assignment]"web"이 죽는다']]);
+});
+
+test("요약을 이은 줄이 비밀의 꼴이 돼도 관찰은 남는다", () => {
+  const result = build({ text: '요약: 로그에 token="\n- 앱 "web"이 죽는다\n관찰: 재시작 7번' });
+  expect([result.summary, result.items[0]!.text]).toEqual(['로그에 token="[masked:assignment]"web"이 죽는다', "관찰: 재시작 7번"]);
+});
+
+test("모델의 글과 조회문을 모두 뺄 때도 본 곳과 못 본 것의 수, 멈춘 까닭은 남는다", () => {
+  const pieces = plants.GITHUB_TOKEN.match(/.{1,12}/g)!;
+  const target = '{app="web"} password=';
+  const result = build({
+    text: ["요약: 원인은 설정이다.", ...pieces.map((piece) => `관찰: ${piece}`)].join("\n"),
+    queries: [query({ family: "logs", target, outcome: "partial" }), query({ family: "logs", target }), query({ outcome: "failed", code: "no_answer" })],
+    stop: "tokens",
+  });
+  expect(result).toEqual({
+    role: "diagnosis",
+    outcome: "completed",
+    summary: "비밀로 보이는 글이 있어 내지 않음. 조회 3번까지 하고 결론을 내지 못했다.",
+    items: [
+      { kind: "risk", text: "못 본 것: Kubernetes 상태: 하나도 보지 못했다. 조회 1번이 모두 실패했다(관측 중계가 제때 답하지 않음 1번)." },
+      { kind: "risk", text: "못 본 것: 조회 1번은 답의 일부만 봤다." },
+      { kind: "risk", text: "멈춘 까닭: 토큰 상한(200000)이 가까워 조회를 멈췄다." },
+      { kind: "finding", text: "본 곳: 로그 2번(조회문은 비밀로 보이는 글이 있어 내지 않음)" },
+      { kind: "risk", text: "한계: 저장소 선언과는 대조하지 않았다. 지표: 조회하지 않았다." },
+    ],
+    refs: [],
+  });
+});

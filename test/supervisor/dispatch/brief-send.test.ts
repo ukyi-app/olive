@@ -54,7 +54,7 @@ function world(over: Partial<BriefDeskPorts> = {}) {
     server: {
       writeFrame: (_connection: number, _principal: string, frame: Uint8Array, options: WriteFrameOptions) => {
         const stop = options.lastCheck();
-        if (stop !== null) return { kind: "not_written", reason: "check_refused", refusal: stop } as never;
+        if (stop !== null) return { kind: "not_written", reason: "refused", refusal: stop };
         if (answer.kind === "written") frames.push(new Uint8Array(frame));
         options.settled("flushed" as never);
         return answer;
@@ -173,6 +173,42 @@ test("질문 보내기: 넘긴 바이트가 0이면 사본을 남겨 다음 영�
     w.desk.onReceipt(...receipt);
     expect([first, w.frames.length]).toEqual([first, count]);
   }
+});
+
+test("질문 보내기 직전의 확인: 접수가 닫혔거나 정지 세대를 모르면 보내지 않고 사본을 남겨, 다시 열린 뒤 한 번 보낸다", async () => {
+  for (const [reason, shut] of [["intake_closed", { open: false, generation: 0 }], ["stop_generation_unknown", { open: true, generation: null }]] as const) {
+    let gate: { open: boolean; generation: number | null } = { open: true, generation: 0 };
+    const w = world({ gate: { stopGeneration: () => gate.generation, intakeOpen: () => gate.open } });
+    const { runId } = w.queued(utf8("질문"));
+    await w.tick();
+    const receipt = w.accept(runId);
+    gate = shut;
+    w.desk.onReceipt(...receipt);
+    expect([reason, w.frames.length, w.notes]).toEqual([reason, 0, [{ kind: "not_written", connection: 7, runId, reason }]] as never);
+    gate = { open: true, generation: 0 };
+    w.desk.onReceipt(...receipt);
+    w.desk.onReceipt(...receipt);
+    expect([reason, w.frames.length]).toEqual([reason, 1]);
+  }
+});
+
+test("질문 보내기 직전의 확인: 실행의 기한이 지났거나 취소됐으면 보내지 않는다", async () => {
+  const late = world();
+  const one = late.queued(utf8("질문"));
+  await late.tick();
+  const lateReceipt = late.accept(one.runId);
+  // queued()가 준 실행 기한의 정각.
+  late.move(600_000);
+  late.desk.onReceipt(...lateReceipt);
+  expect(late.frames).toEqual([]);
+
+  const gone = world();
+  const two = gone.queued(utf8("질문"));
+  await gone.tick();
+  const goneReceipt = gone.accept(two.runId);
+  must(gone.ledger.recordStopInstruction({ runId: two.runId, requestId: id(), action: "task_cancel", stopGeneration: 0, now: NOW }));
+  gone.desk.onReceipt(...goneReceipt);
+  expect(gone.frames).toEqual([]);
 });
 
 test("읽지 못한 질문(없음·바뀜): 시작을 적지 않고 대기 실행을 닫는다. 자리가 풀리고 다음 실행이 시작한다", async () => {

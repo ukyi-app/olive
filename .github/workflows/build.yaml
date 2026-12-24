@@ -1,10 +1,11 @@
 # homelab 공통 빌드를 태그 ref로 부른다. SHA로 고정하지 않는다: 배포 키 OIDC identity가 이 파일의
 # 태그 ref(job_workflow_ref claim, app-build.yaml@refs/tags/app-build-v*)에만 묶여 있어 SHA로 부르면
 # 배포 키를 받지 못한다. 태그는 homelab 관리자만 만들고 누구도 옮기거나 지우지 못한다(ruleset D1·D2).
-# 새 태그는 Renovate PR로 따라간다. 두 job의 uses는 같은 태그여야 한다(test/repo.test.ts).
+# 새 태그는 Renovate PR로 따라간다. 모든 job의 uses는 같은 태그여야 한다(test/repo.test.ts).
 # - build: olive 이미지(Dockerfile). 시험은 Dockerfile의 test 단계에서 돈다. main push면 GHCR push와
 #   homelab 배포 PR 단계까지 가고, homelab에 apps/olive가 없어 미등록 앱 요약만 남긴다.
 # - body: 세션 파드 본체 이미지(images/body/Containerfile). main push면 GHCR push와 attestation까지만 한다.
+# - diagnosis: 진단 역할 컨테이너 이미지(images/diagnosis/Containerfile). body와 같다.
 name: build
 on:
   pull_request:
@@ -32,6 +33,22 @@ jobs:
       # Containerfile에 test 단계가 없다. 검사는 빌드 안의 image-check 단계가 한다.
       test-target: ""
       # 배포 PR은 앱 이미지(접미사 없는 이름)만 낸다. 공용 빌드가 접미사와 true를 함께 주면 거절한다.
+      deploy-pr: false
+    # 상한은 build와 같다. deploy-pr job이 attestation에 id-token·attestations를 요청하므로 넷 다 준다.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+  diagnosis:
+    # 이미지는 ghcr.io/ukyi-app/olive-diagnosis:sha-<커밋>. 차트 값은 사람 PR로 바꾼다.
+    uses: ukyi-app/homelab/.github/workflows/app-build.yaml@app-build-v1.1.0
+    with:
+      image-suffix: -diagnosis
+      file: images/diagnosis/Containerfile
+      context: .
+      # Containerfile에 test 단계가 없다. 검사는 빌드 안의 image-check 단계가 한다.
+      test-target: ""
       deploy-pr: false
     # 상한은 build와 같다. deploy-pr job이 attestation에 id-token·attestations를 요청하므로 넷 다 준다.
     permissions:

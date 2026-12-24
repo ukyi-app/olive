@@ -1,0 +1,97 @@
+// 질문 하나를 결과 하나로 만든다. 모델을 띄우고, 시간과 토큰을 세어 조회를 닫거나 모델을 끝내고, 남은 글과 조회 기록으로 메모를 만든다.
+// 모델이 어떻게 끝나든(상한, 죽음, 띄우지 못함) 결과를 낸다.
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import type { Result } from "../contract/v1/index.ts";
+import { type ClaudePlan, questionInput, startModel } from "./claude.ts";
+import type { Limits, Stop } from "./limits.ts";
+import { buildResult } from "./memo.ts";
+import { ModelStream } from "./model-stream.ts";
+import { readQueries, type QueryRecord, writeState } from "./shared.ts";
+
+export interface DiagnosisOptions {
+  readonly question: string;
+  // 이 실행만 쓰는 빈 폴더.
+  readonly dir: string;
+  readonly claudeBin: string;
+  readonly connectorBin: string;
+  readonly relayUrl: string;
+  readonly token: string;
+  readonly proxy: string | null;
+  readonly limits: Limits;
+  // 서면 모델을 끝낸다.
+  readonly signal: AbortSignal;
+}
+
+export async function diagnose(options: DiagnosisOptions): Promise<Result> {
+  const { limits, dir } = options;
+  const closesAt = Date.now() + limits.totalMs - limits.memoMs - limits.finishMs;
+  const folder = (name: string) => {
+    const path = join(dir, name);
+    mkdirSync(path, { mode: 0o700 });
+    return path;
+  };
+  const runDir = folder("run");
+  const plan: ClaudePlan = { ...options, runDir, home: folder("home"), work: folder("work") };
+
+  const stream = new ModelStream(limits);
+  let timedOut = false;
+  const share = () =>
+    writeState(runDir, {
+      message: stream.message,
+      calls: stream.calls,
+      used: stream.used,
+      context: stream.context,
+      closed: stream.halt ?? stream.close ?? (timedOut ? "time" : null),
+      closesAt,
+      limits,
+    });
+  // 연결기가 뜨기 전에 있어야 한다.
+  share();
+
+  const model = startModel(plan, questionInput(options.question, new Date()), {
+    graceMs: limits.graceMs,
+    onLine: (line) => {
+      let event: unknown;
+      try {
+        event = JSON.parse(line);
+      } catch {
+        return;
+      }
+      const before = [stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join();
+      stream.push(event);
+      if ([stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join() !== before) share();
+      if (stream.halt !== null) model?.stop();
+    },
+  });
+  let ok = false;
+  let hardStop = false;
+  if (model !== null) {
+    const closing = setTimeout(() => {
+      timedOut = true;
+      share();
+    }, closesAt - Date.now());
+    const hard = setTimeout(() => {
+      hardStop = true;
+      model.stop();
+    }, closesAt + limits.memoMs - Date.now());
+    const abort = () => model.stop();
+    options.signal.addEventListener("abort", abort, { once: true });
+    if (options.signal.aborted) abort();
+    ({ ok } = await model.ended);
+    clearTimeout(closing);
+    clearTimeout(hard);
+    options.signal.removeEventListener("abort", abort);
+  }
+
+  let queries: QueryRecord[] = [];
+  try {
+    queries = readQueries(runDir);
+  } catch {
+    // 기록을 읽지 못해도 모델의 글은 낸다. 본 곳은 "없음"이 되고 요약 앞에 보지 못했다고 붙는다.
+  }
+  const refused = queries.find(({ outcome }) => outcome === "refused")?.code as Stop | undefined;
+  const stop = stream.halt ?? (hardStop ? "time" : null) ?? stream.failure ?? refused ?? (stream.message === 0 ? "model_unavailable" : null);
+  const complete = ok && stream.halt === null && stream.ended && stream.memo.trim() !== "";
+  return buildResult({ text: stream.memo, queries, stop, complete, dropped: stream.dropped, forbidden: [options.token], limits });
+}

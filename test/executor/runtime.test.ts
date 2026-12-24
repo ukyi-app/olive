@@ -26,7 +26,7 @@ import { AGENT_EXIT, RoleAgent } from "../../src/agent/agent.ts";
 import { FakeLauncher, FakeRuntime, FakeSpace, FakeWorkspace, settle, startBytes, startMessage, Wire } from "../agent/support.ts";
 import { settingsFromEnv } from "../../src/main/executor.ts";
 import { startTlsServer } from "../../src/supervisor/transport/tls-server.ts";
-import { createFrameDecoder, encodeFrame } from "../../src/transport/framing.ts";
+import { createFrameDecoder, encodeFrame, encodeValueFrame } from "../../src/transport/framing.ts";
 import { createTlsClient, TlsConnectError } from "../../src/transport/tls-client.ts";
 import type { RawTlsMaterial } from "../../src/transport/tls-policy.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
@@ -722,6 +722,72 @@ test("연결이 먼저 닫힌 뒤 지시 처리가 던져도 89로 끝나고, �
     expect(peers).toHaveLength(1);
   } finally {
     await server.close();
+  }
+});
+
+test("감독이 보낸 질문의 값 틀은 stdin이 \"brief\"인 프로필의 실행기만 받는다: 받으면 연결이 남아 다음 지시를 처리하고, 아니면 모르는 틀로 닫는다(루프백 TLS)", async () => {
+  for (const [stdin, closed] of [["brief", null], [undefined, "frame_unknown_kind"]] as const) {
+    const supervisorLeaf = pki.supervisor();
+    const got: Envelope[] = [];
+    let socket: tls.TLSSocket | undefined;
+    const server = await startTlsServer({
+      host: "127.0.0.1",
+      port: 0,
+      material: { certificatePem: supervisorLeaf.pem, privateKeyPem: supervisorLeaf.keyPem, trustBundlePem: pki.ca.pem },
+      now: Date.now,
+      onConnection: (c) => {
+        socket ??= c.socket;
+        const decoder = createFrameDecoder();
+        c.socket.on("data", (chunk: Uint8Array) => {
+          for (const e of decoder.push(chunk).envelopes) got.push(e.value as Envelope);
+        });
+      },
+    });
+    let stop: (() => unknown) | undefined;
+    try {
+      const files = contents();
+      files.set(FILES.profile, JSON.stringify({ ...PROFILE, stdin }));
+      const lines: string[] = [];
+      const agent = new FakeAgent();
+      const result = await startExecutor(settings({ supervisor: { address: "127.0.0.1", port: server.port, serverName: SUPERVISOR_DNS, uri: SUPERVISOR_URI } }), {
+        readText: async (path) => files.get(path)!,
+        openStore: (dir, now) => ExecutorStore.open(dir, { now }),
+        listenAgent: (remote) => {
+          agent.attach(remote);
+          agent.hello();
+          return { stop: () => {} };
+        },
+        createTlsClient,
+        wallNow: Date.now,
+        monoNow: () => performance.now(),
+        setTimer: (ms, fire) => {
+          const handle = setTimeout(fire, ms);
+          return () => clearTimeout(handle);
+        },
+        random: () => 0,
+        log: (line) => lines.push(line),
+      });
+      if (!result.ok) throw new Error(result.reason);
+      stop = result.running.stop;
+      const { worker, link } = result.running;
+      const clock = new Clock(Date.now());
+      await until(() => got.some((e) => e.header.action === "stop_sync_request"));
+      socket!.write(frame(fromSupervisor(clock, worker.name, "stop_sync_reply", { challenge: (got[0]!.body as { challenge: string }).challenge }, { stop_generation: 0 })));
+      await until(() => got.some((e) => e.header.action === "hello") && link.live());
+      let handled = 0;
+      worker.handle = async () => void (handled += 1);
+      const question = new TextEncoder().encode("질문");
+      const value = encodeValueFrame(randomUUID(), sha256(question), question);
+      if (!value.ok) throw new Error(value.reason);
+      socket!.write(value.frame);
+      socket!.write(frame(fromSupervisor(clock, worker.name, "status_query", { run_ids: [randomUUID()] }, { stop_generation: 0 })));
+      const ends = () => lines.filter((line) => line.startsWith("감독 소켓: closed("));
+      await until(() => handled > 0 || ends().length > 0);
+      expect([stdin, handled, ends()]).toEqual([stdin, closed === null ? 1 : 0, closed === null ? [] : [`감독 소켓: closed(${closed})`]]);
+    } finally {
+      await stop?.();
+      await server.close();
+    }
   }
 });
 
