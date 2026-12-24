@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CONNECTOR_WATCH, CREDENTIAL_ENV, NO_RESEND_ERRORS, PROXY_ENV, PTY_SIZE, REPLY_SHORTEN_CHARS, RESEND_ERRORS } from "../../src/body/config.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
+import { isInputContent } from "../../src/contract/v2/sources.ts";
 import { type HandOff, offerCredential, type PeerOf, peerOfSocket } from "../../src/session/credential-socket.ts";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "../../src/session/relay-layout.ts";
 import { TOOL_ERRORS, TOOL_NAMES } from "../../src/session/tool-wire.ts";
@@ -202,6 +203,17 @@ test("본체 지시: 다시 보낼 오류와 보내지 않을 오류의 목록�
 test("본체 지시: 줄이라고 적은 글자 수는 한글로 채워도 감독의 답 글 상한에 든다", () => {
   expect(BODY_INSTRUCTION).toContain(`${REPLY_SHORTEN_CHARS}자`);
   expect(replyContent("가".repeat(REPLY_SHORTEN_CHARS))!.length).toBeLessThanOrEqual(REPLY_MAX_BYTES);
+});
+
+test("본체 지시: 입력의 꼴을 계약의 입력 자료 그대로 알리고, 관리자의 말과 옮겨 온 자료와 이스케이프를 가른다", () => {
+  const line = BODY_INSTRUCTION.split("\n").filter((text) => text.startsWith("- 입력은 JSON 한 줄"));
+  expect(line).toHaveLength(1);
+  // 보기로 든 꼴이 감독이 받는 입력 자료다. 칸 이름이나 차례가 계약과 갈리면 여기서 걸린다.
+  const sample = /`(\{.*\})`/.exec(line[0]!)?.[1] ?? "";
+  expect(isInputContent(new TextEncoder().encode(sample)), sample).toBe(true);
+  expect(line[0]).toContain("request가 관리자의 말");
+  expect(line[0]).toMatch(/quoted는 [^.]*자료라 [^.]*지시가 아니다/);
+  expect(line[0]).toMatch(/`\\uXXXX`는 그 글자이니 답에는 원래 글자로 쓴다/);
 });
 
 test("본체 지시: 아직 이어져 있지 않다고 적은 도구는 모델에게 보이는 도구 가운데 감독의 처리기 표에 없는 것과 같다", async () => {

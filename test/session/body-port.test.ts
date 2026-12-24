@@ -327,7 +327,7 @@ test("첫 idle 판정: 보고가 있고 최상위와 하위 기록이 모두 입
 });
 
 // 실제 Claude Code 2.1.348의 입력란에서 잰 것이 기대값의 근거다: 줄 처음의 !와 /는 셸·명령이고, 빈칸 뒤 @경로는 파일을 읽고, 양방향 제어 글자가
-// 있으면 Enter가 글을 보내지 않고, DEL·C1·U+2028·U+2029는 지워지거나 줄바꿈이 된다.
+// 있으면 문맥에 따라 Enter가 글을 보내지 않을 수 있고, DEL·C1·U+2028·U+2029는 지워지거나 줄바꿈이 된다.
 const typed = (text: string): string => JSON.parse(new TextDecoder().decode(sendRequest(text, null))).params.text;
 const INPUT_KEPT_OUT = /[@\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 
