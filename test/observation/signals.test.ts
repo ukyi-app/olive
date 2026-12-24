@@ -333,6 +333,8 @@ test("signals: 색 코드가 끼어도, 본문이 JSON이어도, 값에 따옴�
     { _msg: JSON.stringify({ env: [{ name: "DB_PASSWORD", value: secret }] }) },
     { _msg: JSON.stringify([{ name: red("DB_TOKEN"), value: secret }]), note: `retry with ${secret}` },
     { _msg: JSON.stringify({ log: JSON.stringify({ app: { options: [{ name: "api_token", value: secret }] } }) }) },
+    { _msg: JSON.stringify(JSON.stringify({ env: [{ name: "DB_PASSWORD", value: secret }] })) },
+    { _msg: JSON.stringify(JSON.stringify([{ name: "api_token", value: secret }])), note: `retry with ${secret}` },
     { _msg: JSON.stringify({ password: `ab"${secret}` }) },
     { _msg: `sent ${JSON.stringify({ password: `ab"${secret}` })}` },
     { _msg: `sent ${JSON.stringify(JSON.stringify({ password: `ab"${secret}` }))}` },
@@ -352,9 +354,36 @@ test("signals: 색 코드가 끼어도, 본문이 JSON이어도, 값에 따옴�
 
   // 가린 자리 밖은 그대로다. 가릴 것이 없는 본문은 띄어쓰기까지, 가린 본문도 긴 정수의 자릿수까지 남는다.
   const plain = '{ "trace": 12345678901234567890, "msg": "fine", "ratio": 1.50 }';
-  vmauth.answer = () => lines({ _msg: plain }, { _msg: `{"trace":12345678901234567890,"env":[{"name":"DB_PASSWORD","value":"${secret}"}],"msg":"fine"}` }, { _msg: `${red("ERROR")} dial ${red("db")}:5432` });
+  const quoted = '"{ \\"msg\\": \\"fine\\u0021\\" }"';
+  vmauth.answer = () => lines({ _msg: plain }, { _msg: quoted }, { _msg: '"just \\u0066ine"' }, { _msg: `{"trace":12345678901234567890,"env":[{"name":"DB_PASSWORD","value":"${secret}"}],"msg":"fine"}` }, { _msg: `${red("ERROR")} dial ${red("db")}:5432` });
   const { body } = await get(at(LOGS, { query: "*" }));
-  expect(body.untrusted.items.map(({ fields }) => fields!._msg!)).toEqual([plain, '{"trace":"12345678901234567890","env":[{"name":"DB_PASSWORD","value":"[masked]"}],"msg":"fine"}', "ERROR dial db:5432"]);
+  expect(body.untrusted.items.map(({ fields }) => fields!._msg!)).toEqual([plain, quoted, '"just \\u0066ine"', '{"trace":"12345678901234567890","env":[{"name":"DB_PASSWORD","value":"[masked]"}],"msg":"fine"}', "ERROR dial db:5432"]);
+});
+
+test("signals: 이름 없이 온 value 칸은 가리고, 이름이 함께 온 설정 값과 중계가 싣는 수는 남긴다", async () => {
+  const secret = plants.plain("unnamed");
+  const number = "73519284";
+  const cases: readonly (readonly [Record<string, string>, Record<string, string>])[] = [
+    [{ value: secret }, { value: "[masked]" }],
+    [{ _time: NOW, _msg: `retry with ${secret}`, value: secret }, { _time: NOW, _msg: "retry with [masked]", value: "[masked]" }],
+    // 빈 이름은 이름이 없는 것과 같다.
+    [{ name: "", Value: secret }, { name: "", Value: "[masked]" }],
+    [{ name: "LOG_LEVEL", value: "verbose" }, { name: "LOG_LEVEL", value: "verbose" }],
+    // 다른 이름의 칸, 본문 속 JSON의 value는 이 규칙의 대상이 아니다.
+    [{ level: "verbose", hits: "3", _msg: '{"value":"verbose"}' }, { level: "verbose", hits: "3", _msg: '{"value":"verbose"}' }],
+  ];
+  for (const [row, shown] of cases) {
+    const routes: readonly (readonly [string, () => Response, Item])[] = [
+      [LOGS, () => lines(row), { fields: shown }],
+      [HITS, () => hits({ fields: row, timestamps: [NOW], values: [73519284], total: 73519284 }), { fields: shown, total: 73519284, timestamps: [NOW], values: [73519284] }],
+      [INSTANT, () => vector({ metric: row, value: [1767355200, number] }), { labels: shown, value: [1767355200, number] }],
+      [RANGE, () => matrix({ metric: row, values: [[1767355200, number]] }), { labels: shown, values: [[1767355200, number]] }],
+    ];
+    for (const [route, answer, item] of routes) {
+      vmauth.answer = answer;
+      expect([route, (await get(at(route, { query: "up" }))).body.untrusted?.items]).toEqual([route, [item]]);
+    }
+  }
 });
 
 test("signals: 로그 한 줄이 다른 줄을 막지 못한다: 두 줄에 걸친 꼴도, 너무 깊은 본문도 답을 막지 않는다", async () => {

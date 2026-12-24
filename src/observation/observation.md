@@ -116,9 +116,9 @@
 
 ## 가림
 
-차례는 넷이고 앞의 것이 놓친 것을 뒤의 것이 본다. 로그 한 줄과 시계열의 label 묶음도 객체 하나로 보고 같은 차례를 지난다. 자르기는 그 뒤다. 그래서 `request`, `data`처럼 칸 표에 있는 이름은 로그에서도 통째로 가려진다. 칸의 글 전체가 JSON 객체나 배열이면 풀어서 그 안의 칸도 같은 규칙으로 본다. 가린 것이 있을 때만 다시 적으므로 띄어쓰기가 바뀔 수 있고, 2^53을 넘는 정수는 따옴표가 붙는다.
+차례는 넷이고 앞의 것이 놓친 것을 뒤의 것이 본다. 로그 한 줄과 시계열의 label 묶음도 객체 하나로 보고 같은 차례를 지난다. 자르기는 그 뒤다. 그래서 `request`, `data`처럼 칸 표에 있는 이름은 로그에서도 통째로 가려진다. 칸의 글 전체가 JSON 객체나 배열이거나 그것을 다시 감싼 JSON 문자열이면 풀어서 그 안의 칸도 같은 규칙으로 본다. 가린 것이 있을 때만 다시 적으므로 띄어쓰기가 바뀔 수 있고, 2^53을 넘는 정수는 따옴표가 붙는다.
 
-먼저 폭 없는 글자와 ANSI 색 코드를 지운다(`scan.ts`의 `withoutInvisible`). 실제 ESC와 글자로 적힌 `\u001b[…m` 꼴이 모두 대상이고, 답에도 남지 않는다.
+먼저 폭 없는 글자와 ANSI 색 코드를 지운다(`scan.ts`의 `withoutInvisible`). 실제 ESC와 글자로 적힌 `\u001b[…m` 꼴이 모두 대상이고, 답에도 남지 않는다. 끝 글자가 빠진 채 비밀의 머리에 붙은 깨진 이스케이프(`\e[password=…`)는 그 머리글자를 남기고 가린다.
 
 1. **칸의 자리(`redact.ts`):** env 값, annotation 값, `command`·`args`, HTTP 헤더 값, Argo의 helm·kustomize·plugin 설정, ExternalSecret 템플릿, ACME 토큰 등을 값과 상관없이 `[masked]`로 바꾼다. 경로가 아니라 칸 이름에 걸어 중첩 사본에도 듣는다. 처음 보는 칸도 이름의 끝말이 비밀을 뜻하면(`app.jwt_secret`, `DB_PASSWORD_PROD`) 가린다. `managedFields`는 없앤다.
 2. **메시지의 되풀이(`echoes.ts`):** 쿠버네티스와 Argo는 칸 값을 메시지에 다시 적는다. 두 겹으로 자른다.
@@ -142,7 +142,8 @@
 - **Issuer의 `vault.auth.appRole.roleId`:** 비밀번호가 아닌 신원 값이라 남긴다.
 - **여러 로그 줄에 나뉜 비밀:** 줄마다 따로 검사한다. 줄마다 찍힌 PEM의 짧은 끝 줄은 남을 수 있다.
 - **다른 글에 섞인 JSON 속 이름-값 쌍:** `sent {"name":"DB_PASSWORD","value":"…"}`처럼 앞뒤에 글이 붙은 JSON은 풀지 않는다. `"password":"…"`처럼 이름이 바로 붙은 값은 가린다.
-- **질의로 떼어 낸 칸:** 가림은 답에 함께 온 칸만 본다. `{name: "DB_PASSWORD", value: …}` 줄에서 `| fields value`로 값만 받거나, `db_password` 칸의 값이 되풀이된 `_msg`만 받으면 꼴이 없는 값은 남는다. `delete`, `uniq by`, `top by`, `stats by`, `field_values`, 지표의 `sum by`도 같다.
+- **앞에 글이 붙고 두 겹 넘게 감싼 JSON:** `INFO sent {"body":"{\"body\":\"{…}\"}"}`처럼 안쪽 따옴표에 역슬래시가 여럿 붙으면 이름이 바로 붙은 값도 남는다.
+- **질의로 떼어 낸 칸:** 가림은 답에 함께 온 칸만 본다. `db_password` 칸의 값이 되풀이된 `_msg`만 받으면 꼴이 없는 값은 남는다. `delete`, `uniq by`, `top by`, `stats by`, `field_values`, 지표의 `sum by`도 같다. 로그 한 줄이나 label 묶음의 맨 위 칸 `value`는 `name`이 함께 오지 않으면 가리므로, `{name: "DB_PASSWORD", value: …}` 줄에 `| fields value`를 물어도 값은 나오지 않는다. 세는 질의의 결과에 `as value`로 이름을 붙이면 그 수도 가려지니 다른 이름을 쓴다.
 - **질의로 캐묻기:** `_msg:~"token=a.*"`의 줄 수처럼, 가린 값을 조건으로 맞혀 보는 질의는 막지 않는다.
 ## 기록
 

@@ -175,11 +175,21 @@ function maskEncoded(text: string, counts: Map<FindingKind, number>): string {
 }
 
 // 색을 입히는 ANSI 이스케이프. JSON이나 %q로 옮겨 적힌 로그에는 ESC가 글자(\u001b, \x1b, \033, \e)로 남는다.
-// 규격은 따옴표도 중간 글자로 치지만 뺀다: 글자로 적힌 꼴에서 따옴표를 넘어 지우면 JSON의 칸 경계가 사라진다.
-const ANSI = /(?:(?:\x1b|(?<!\\)\\+(?:u001b|x1b|033|e))(?:\[[0-?]*[ !#-&(-\/]*[@-~]|[()][0-9A-Z])|\x9b[0-?]*[ !#-&(-\/]*[@-~])+/gi;
+// 규격의 중간 글자는 단말이 실제로 쓰는 셋(커서 모양, 초기화, 모드 물음)만 받는다. 모두 받으면 "ESC[ password"나 "ESC[--token"에서 비밀의 머리글자까지 먹고, 따옴표를 넘으면 JSON의 칸 경계가 사라진다.
+// 끝 글자에서 괄호를 뺀다: "ESC[{Password:값}"의 괄호가 사라지면 묶음의 규칙이 듣지 않는다. 대소문자를 가린다: 문자 집합 선택은 대문자와 숫자로만 끝나, 소문자까지 받으면 "ESC(password"의 p를 먹는다.
+const ANSI = /(?:(?:\x1b|(?<!\\)\\+(?:u001[bB]|x1[bB]|033|[eE]))(?:\[[0-?]*(?: q|[!$]p|[@-Za-z~])|[()][0-9A-Z])|\x9b[0-?]*(?: q|[!$]p|[@-Za-z~]))+/g;
+// 앞에 글자가 붙으면 규칙이 놓치는 비밀의 머리. 앞 경계(\b, lookbehind)가 있는 규칙의 첫 낱말이다.
+const SECRET_HEAD = `(?:${PREFIXED}|(?:bearer|basic|(?:redis|valkey|keydb)-cli|(?:mysql|mariadb)(?:dump|admin)?|sshpass|requirepass|masterauth)(?![A-Za-z0-9_])|100[.-][0-9]{2,3}[.-])`;
 // 색이 바뀌는 자리는 비밀의 가운데일 수도, 앞뒤 낱말과의 경계일 수도 있다. 앞뒤의 글자를 보는 규칙이 있어, 경계인데 붙이면(foo + AKIA…) 비밀을 놓친다.
-const STARTS_SECRET = new RegExp(`(?:pass|${PREFIXED})`, "iy");
+const STARTS_SECRET = new RegExp(`(?:pass|${SECRET_HEAD})`, "iy");
+// 끝 글자로 읽힌 글자부터가 비밀의 머리이면 끝 글자가 빠진 깨진 이스케이프다("ESC[password"). 그 글자는 뒤 낱말의 것으로 남긴다.
+const BROKEN_BEFORE = new RegExp(`(?:${SENSITIVE_NAME}|${SECRET_HEAD}|discord|hooks\\.slack|hc-ping|${ULA_PREFIX})`, "iy");
 const ENDS_SECRET = /(?:(?:AKIA|ASIA)[A-Z0-9]{16}|[0-9]{8,10}:[A-Za-z0-9_-]{35}|\.ts\.net)$/;
+
+const startsAt = (pattern: RegExp, text: string, at: number): boolean => {
+  pattern.lastIndex = at;
+  return pattern.test(text);
+};
 
 // 보이지 않는 글자를 끼워 꼴을 깨뜨린 글도 같은 글로 본다. Cf에는 이형 선택자(U+FE0F)와 한글 채움(U+3164) 따위가 없다.
 // 칸 이름이나 값을 다른 규칙으로 보는 쪽도 이것을 먼저 거쳐야 같은 글을 본다.
@@ -188,8 +198,9 @@ export const withoutInvisible = (text: string): string =>
   text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(ANSI, (match, at: number, whole: string) => {
     const before = whole.slice(Math.max(0, at - 64), at);
     const next = at + match.length;
-    STARTS_SECRET.lastIndex = next;
-    return /[A-Za-z0-9_]$/.test(before) && /[A-Za-z0-9_]/.test(whole[next] ?? "") && (ENDS_SECRET.test(before) || STARTS_SECRET.test(whole)) ? " " : "";
+    const from = startsAt(BROKEN_BEFORE, whole, next - 1) ? next - 1 : next;
+    const divided = /[A-Za-z0-9_]$/.test(before) && /[A-Za-z0-9_]/.test(whole[from] ?? "") && (ENDS_SECRET.test(before) || startsAt(STARTS_SECRET, whole, from));
+    return (divided ? " " : "") + whole.slice(from, next);
   });
 
 // 이어 붙인 글에서는 흔한 낱말도 붙으므로, 머리글자가 분명한 자격만 본다.

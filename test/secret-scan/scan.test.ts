@@ -119,14 +119,53 @@ test("secret-scan: 색 코드는 실제 ESC든 글자로 적힌 것이든 빼고
       [`${plants.GITHUB_TOKEN.slice(0, 9)}${on}${plants.GITHUB_TOKEN.slice(9, 14)}${off}${plants.GITHUB_TOKEN.slice(14)} ok`, "[masked:credential] ok"],
       [`INFO${on}${plants.AWS_KEY}${off}done`, "INFO [masked:credential] done"],
       [`INFO${on}pass=hunterplain`, "INFO pass=[masked:assignment]"],
+      // 색 코드의 m과 뒤 글이 이어져 이름처럼 읽혀도 앞 글자와 갈라지지 않는다.
+      [`M${on}ASTER_KEY=hunterplain`, "MmASTER_KEY=[masked:assignment]"],
       [`${esc}2K${esc}1Gpassword${esc}?25l=hunterplain`, "password=[masked:assignment]"],
     ];
     for (const [text, expected] of cases) expect([text, masked(text)]).toEqual([text, expected]);
     expect([esc, residue(JSON.stringify({ a: `${on}${plants.AWS_KEY}${off}` }))]).toEqual([esc, ["credential"]]);
   }
-  expect(masked("password\u001b(B\u001b[m=hunterplain")).toBe("password=[masked:assignment]");
+  for (const code of ["\u001b(B\u001b[m", "\u001b[2 q", "\u001b[!p"]) expect([code, masked(`password${code}=hunterplain`)]).toEqual([code, "password=[masked:assignment]"]);
   // 이스케이프가 아닌 대괄호와 역슬래시는 건드리지 않는다.
   expect(masked(`[0m \\n[0m C:\\x1 "\\u001b" ${plants.EMAIL}`)).toBe('[0m \\n[0m C:\\x1 "\\u001b" [masked:email]');
+});
+
+test("secret-scan: 깨진 이스케이프가 비밀의 머리에 바로 붙어도 머리글자를 색 코드로 먹지 않는다", () => {
+  const secret = "hunterplainvalue";
+  const cases: readonly (readonly [string, string])[] = [
+    [`password=${secret}`, "password=[masked:assignment]"],
+    [`PASSWORD=${secret}`, "PASSWORD=[masked:assignment]"],
+    [`master_key=${secret}`, "master_key=[masked:assignment]"],
+    [`Bearer ${secret}1`, "Bearer [masked:credential]"],
+    [`redis-cli -a ${secret}`, "redis-cli -a [masked:credential]"],
+    [`{Password:${secret} Host:db}`, "{Password:[masked:assignment] Host:db}"],
+    [plants.AWS_KEY, "[masked:credential]"],
+    [plants.DISCORD_WEBHOOK.replace("https://", ""), "[masked:credential]"],
+    [plants.TAILSCALE_IP, "[masked:tailscale_ip]"],
+    [plants.TAILSCALE_IP6, "[masked:tailscale_ip]"],
+  ];
+  for (const esc of ["\u001b", "\\u001b", "\\x1b", "\\x1B", "\\033", "\\e"]) {
+    for (const opener of ["(", "[", "[ ", "[0;", "[0m\u001b["]) {
+      for (const [text, expected] of cases) {
+        const result = scanText(`${esc}${opener}${text}`);
+        expect([esc, opener, text, result.verdict === "masked" && result.text.endsWith(expected)]).toEqual([esc, opener, text, true]);
+      }
+    }
+    expect(leaks(`${esc}[ --token ${secret}`, secret)).toBe(false);
+    expect(leaks(`INFO${esc}[password=${secret}`, secret)).toBe(false);
+  }
+});
+
+test("secret-scan: 색으로만 나뉜 낱말 뒤의 Bearer와 Basic 값도 가린다", () => {
+  for (const scheme of ["Bearer", "Basic", "bearer"]) {
+    for (const text of [`INFO\u001b[0m${scheme} hunterplain1`, `INFO\\u001b[0m${scheme}\\u001b[1m hunterplain1`]) {
+      const result = scanText(text);
+      expect([text, result.verdict === "blocked" ? null : result.text]).toEqual([text, `INFO ${scheme} [masked:credential]`]);
+    }
+  }
+  // 이름의 가운데가 나뉜 것은 하나의 이름이다.
+  expect(leaks("SECRET_\u001b[1mBASIC_AUTH=hunterplain", "hunterplain")).toBe(false);
 });
 
 // 가릴 자리를 하나로 짚을 수 없으면 글을 돌려주지 않는다. 부르는 쪽이 masked와 다르게 다룰 수 있어야 한다.
@@ -188,7 +227,7 @@ test("secret-scan: residue는 직렬화한 응답에 남은 비밀 꼴의 종류
 // 바깥에서 온 2MiB 글 하나가 검사기를 붙잡으면 중계의 기한이 지켜지지 않는다. 제곱으로 느는 꼴이면 이 크기에서 몇 분이 걸린다.
 test("secret-scan: 상한 크기의 짓궂은 글도 정한 시간 안에 끝난다", () => {
   const size = 2 * 1024 * 1024;
-  for (const unit of ["a", "a.", "a://b:", "eyJ", "%41", "-----BEGIN ", "password", "100.64.", "aB3", `${["fd7a", "115c", "a1e0"].join(":")}:`, "a:", "a://", "-u a", "redis-cli ", "mysql -p", "{password:a", "[token:", "password:\n ", "secret_", "--pass", "\u001b[", "\u001b[0", "\u001b[0m", "a\u001b[0meyJ", "\\", "\\u001b", 'password="', 'password=\\"\\\\', 'token="\\']) {
+  for (const unit of ["a", "a.", "a://b:", "eyJ", "%41", "-----BEGIN ", "password", "100.64.", "aB3", `${["fd7a", "115c", "a1e0"].join(":")}:`, "a:", "a://", "-u a", "redis-cli ", "mysql -p", "{password:a", "[token:", "password:\n ", "secret_", "--pass", "\u001b[", "\u001b[0", "\u001b[0m", "a\u001b[0meyJ", "\\", "\\u001b", 'password="', 'password=\\"\\\\', 'token="\\', "\u001b[password", "\u001b[eyJ"]) {
     const started = performance.now();
     scanText(unit.repeat(Math.ceil(size / unit.length)));
     expect(performance.now() - started, unit).toBeLessThan(4_000);

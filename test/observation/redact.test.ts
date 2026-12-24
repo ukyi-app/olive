@@ -239,6 +239,8 @@ test("redact: 가린 칸의 값은 꼴이 바뀌어도 같은 객체의 다른 �
     ["한 줄만", script, "saw login hunterpw here"],
     ["YAML의 값만", "db:\n  pin: hunterpw\n", "saw hunterpw here"],
     ["플래그의 값만", "run --pin hunterpw --fast", "saw hunterpw here"],
+    ["아스키로만 적은 이형 선택자", "hunt\ufe0ferpw99", "saw hunt\\ufe0ferpw99 here"],
+    ["서로게이트 짝으로 적은 이형 선택자", "hunt\u{e0100}erpw99", "saw hunt\\udb40\\udd00erpw99 here"],
     ["뒤가 잘린 긴 값", "x1".repeat(60) + "hunterpw", "saw " + "x1".repeat(60) + "hunt"],
   ];
   for (const [label, value, message] of forms) {

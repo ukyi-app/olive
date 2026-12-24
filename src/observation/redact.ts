@@ -255,7 +255,9 @@ export function redact(input: unknown, kind: string): Redaction {
     if (typeof value === "string") return kind === "Signal" ? logText(value, depth) : text(value);
     if (Array.isArray(value)) return value.map((child) => walk(child, parent, depth + 1));
     if (isObject(value)) {
-      const secretPair = typeof value.name === "string" && SECRET_NAME.test(withoutInvisible(value.name));
+      const name = typeof value.name === "string" ? withoutInvisible(value.name) : "";
+      // 로그 한 줄과 label 묶음에 이름 없이 온 value는 질의가 짝 이름을 떼어 낸 것일 수 있다(| fields value).
+      const secretPair = SECRET_NAME.test(name) || (name === "" && kind === "Signal" && depth === 0);
       return mapEntries(value, (key, child, rawKey) => (secretPair && key === "value" ? maskAll(child) : field(key, child, parent.toLowerCase(), depth, rawKey)));
     }
     return value;
@@ -267,9 +269,9 @@ export function redact(input: unknown, kind: string): Redaction {
   return { value: walk(input, "", 0), fields, findings };
 }
 
-// 로그 본문이 JSON 객체나 배열이면 푼 값, 아니면 undefined다. 자릿수가 많은 정수는 풀면 다른 수가 되므로 적힌 글자 그대로 둔다.
+// 로그 본문이 JSON 객체나 배열, 또는 JSON을 한 번 더 감싼 문자열이면 푼 값, 아니면 undefined다. 자릿수가 많은 정수는 풀면 다른 수가 되므로 적힌 글자 그대로 둔다.
 function parseBody(text: string): unknown {
-  if (!/^\s*[{[]/.test(text)) return undefined;
+  if (!/^\s*[{["]/.test(text)) return undefined;
   try {
     return JSON.parse(text, (_, value: unknown, context?: { readonly source?: string }) => (Number.isInteger(value) && !Number.isSafeInteger(value) ? (context?.source ?? value) : value));
   } catch {
