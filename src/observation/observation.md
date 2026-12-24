@@ -1,12 +1,14 @@
 # 관측 중계
 
-진단 작업자의 조회 도구가 클러스터를 보는 유일한 창구다. 클러스터를 읽는 토큰은 이 프로세스만 쥐고, 부르는 쪽은 가린 JSON만 받는다. 지금은 Kubernetes 조회만 있다. 로그(`/logs/*`)와 지표(`/metrics/*`)는 403이다.
+진단 작업자의 조회 도구가 클러스터를 보는 유일한 창구다. 클러스터를 읽는 토큰은 이 프로세스만 쥐고, 부르는 쪽은 가린 JSON만 받는다. 길은 Kubernetes 조회와 로그·지표 넷(`/logs/query`, `/logs/hits`, `/metrics/query`, `/metrics/query_range`)이다.
+
+**로그와 지표의 글은 남이 쓴 자료다.** 답의 `untrusted` 칸에만 싣는다. 부르는 쪽은 그 칸을 풀어 지시와 섞지 않는다(아래 "로그와 지표").
 
 **env 값, annotation, `command`·`args`의 가림은 이 중계 한 겹뿐이다.** RBAC은 리소스를 막을 뿐 칸을 막지 못한다. `redact.ts`를 고치면 `test/observation/redact.test.ts`부터 고친다.
 
 ## 띄우기
 
-`bun src/main/observation-relay.ts`. 다섯 환경이 모두 있어야 뜬다(이름과 꼴의 원천은 `settings.ts`).
+`bun src/main/observation-relay.ts`. 앞의 다섯 환경이 모두 있어야 뜬다(이름과 꼴의 원천은 `settings.ts`).
 
 | 환경 | 값 |
 |---|---|
@@ -15,15 +17,16 @@
 | `OLIVE_OBSERVATION_API_URL` | API 서버의 https origin. 443이면 포트를 적지 않는다(`https://10.43.0.1`) |
 | `OLIVE_OBSERVATION_TOKEN_FILE` | projected SA 토큰의 절대 경로. 요청마다 다시 읽는다 |
 | `OLIVE_OBSERVATION_CA_FILE` | API 서버 CA의 절대 경로. 요청마다 다시 읽는다 |
+| `OLIVE_OBSERVATION_LOGS_METRICS_URL` | 선택. 로그와 지표를 읽는 vmauth의 http origin(`http://10.43.0.60:8427`). 경로와 끝의 `/`를 적지 않는다. 없으면 그 길 넷만 `not_configured`로 닫힌다 |
 
 - **프록시 환경(`HTTPS_PROXY` 등)이나 `BUN_CONFIG_VERBOSE_FETCH`가 있으면 뜨지 않는다.** 토큰이 든 요청이 프록시로 가거나, 토큰이 출력에 찍힌다.
-- **준비 확인:** `GET /readyz`. 토큰과 CA를 읽을 수 있으면 200, 아니면 503이다. API 서버가 답하는지는 보지 않는다.
+- **준비 확인:** `GET /readyz`. 토큰과 CA를 읽을 수 있으면 200, 아니면 503이다. API 서버와 vmauth가 답하는지는 보지 않는다.
 - **종료 코드:** 0(SIGTERM·SIGINT), 120(환경), 121(포트를 열지 못함).
 - **부르는 쪽의 신원은 확인하지 않는다.** NetworkPolicy가 진단 실행기 파드만 닿게 해야 한다.
 
 ## 부르기
 
-`GET`만 받는다. 경로는 Kubernetes API와 같고(`/api/v1/namespaces/web/pods`), 읽을 수 있는 리소스는 `resources.ts`의 표가 전부다. 조회 도구는 그 표를 import해 모델에게 알린다. 그래서 discovery 경로를 두지 않았다.
+`GET`만 받는다. Kubernetes 조회의 경로는 Kubernetes API와 같고(`/api/v1/namespaces/web/pods`), 읽을 수 있는 리소스는 `resources.ts`의 표가 전부다. 조회 도구는 그 표를 import해 모델에게 알린다. 그래서 discovery 경로를 두지 않았다.
 
 - **목록의 질의:** `labelSelector`, `fieldSelector`, `limit`(1~100), `continue`, `resourceVersion`, `resourceVersionMatch`, `timeoutSeconds`(1~5). 하나 읽기는 `resourceVersion`만 받는다.
 - **다음 쪽:** 답의 `continue`를 같은 경로에 `limit`과만 함께 준다. 조건은 중계가 기억한다. `resourceVersion`과 `resourceVersionMatch`는 첫 쪽에만 쓴다(API 서버가 커서와 함께 받지 않는다).
@@ -51,28 +54,78 @@
 
 | `code` | HTTP | 뜻 |
 |---|---|---|
-| `forbidden` | 403 | 중계가 거절했다. API 서버에 묻지 않았다. `reason`은 `request.ts`의 `Refusal` |
+| `forbidden` | 403 | 중계가 거절했다. upstream에 묻지 않았다. `reason`은 `request.ts`의 `Refusal` |
 | `not_found` | 404 | 그 이름의 객체나 CRD가 없다 |
 | `cursor_expired` | 410 | 커서가 5분을 넘겼거나, 중계가 다시 떴거나, 다른 경로의 것이다. 첫 쪽부터 묻는다 |
 | `too_large` | 413 | 받은 응답(2MiB)이나 가린 뒤 객체 하나(256KiB)가 상한을 넘었다. 하나도 보여 주지 못했다 |
-| `upstream_rejected` | 422 | API 서버가 질의를 받지 않았다(셀렉터가 틀림) |
+| `upstream_rejected` | 422 | upstream이 질의를 받지 않았다(셀렉터나 질의의 문법이 틀림). vmauth의 허용 경로에 없을 때도 400이라 이 코드다 |
 | `blocked` | 500 | 응답의 종류·대상이 물은 것과 다르거나, 남은 객체가 있다면서 이어 읽을 값이 없거나(`inconsistent_list`), 가림이 실패했거나, 가린 뒤에도 비밀 꼴이 남았다 |
-| `upstream_failed` | 502 | API 서버에 닿지 못했거나 오류·리다이렉트를 받았다 |
+| `upstream_failed` | 502 | upstream에 닿지 못했거나, 오류·리다이렉트를 받았거나, 200 뒤에 끊겼거나(`network`), 일부만 답했다(`partial`) |
 | `upstream_forbidden` | 502 | 중계의 ClusterRole에 그 리소스가 없다. 배포가 표와 어긋났다 |
 | `busy` | 503 | 앞 요청이 자리를 쥐고 있어 7초 안에 보내지 못했다 |
 | `relay_not_ready` | 503 | 토큰이나 CA 파일을 읽지 못했다 |
-| `upstream_timeout` | 504 | API 서버가 5초 안에 답을 마치지 못했다. 연결을 끊었다 |
+| `upstream_timeout` | 504 | upstream이 5초 안에 답을 마치지 못했다. 연결을 끊었다 |
+
+## 로그와 지표
+
+값은 검증한 뒤 새로 조립해 보낸다. tenant, `extra_filters`, 머리처럼 표에 없는 이름은 받지 않는다.
+
+| 길 | 매개변수(기본) | 창 | 답의 상한 |
+|---|---|---|---|
+| `/logs/query` | `query`, `start`(끝에서 20분 전), `end`(지금), `limit`(100) | 1시간 | 100줄, 64KiB, 한 줄 2KiB |
+| `/logs/hits` | `query`, `start`(끝에서 1시간 전), `end`(지금), `step`(60초) | 1시간, `step` 60초~1시간 | 61묶음, 16KiB |
+| `/metrics/query` | `query`, `time`(지금) | 한 시각 | 100시계열, 64KiB |
+| `/metrics/query_range` | `query`, `start`(끝에서 1시간 전), `end`(지금), `step`(60초) | 6시간. `step`이 300초 이상이면 48시간. `step` 60초~30분 | 20시계열, 10,000점, 256KiB |
+
+- **시각:** `2026-01-02T03:04:05Z` 꼴만 받는다. 모두 최근 48시간 안이고 미래가 아니어야 한다. `start`만 주면 `end`는 지금이므로 창 상한에 걸리기 쉽다. 옛 창은 둘 다 준다.
+- **`step`:** `90`, `90s`, `5m`, `1h`. hits의 창은 `step`의 배수로 앞쪽으로 늘어나고, 늘어난 창도 1시간 안이어야 한다. 실제로 물은 창은 답의 `window`다.
+- **질의:** 푼 UTF-8로 8KiB. 풀고도 `%2F` 같은 `%XX`가 남으면 두 번 인코딩한 것으로 보고 거절한다.
+
+성공(200):
+
+```json
+{ "ok": true,
+  "source": { "kind": "logs", "view": "query" },
+  "observedAt": "2026-01-02T03:04:05.000Z",
+  "window": { "start": "2026-01-02T02:44:05.000Z", "end": "2026-01-02T03:04:05.000Z", "stepSeconds": null },
+  "complete": false, "truncated": { "reason": "line_bytes", "shown": 1, "received": 1 },
+  "masked": { "fields": 0, "findings": { "email": 1 } },
+  "untrusted": { "notice": "…", "items": [{ "fields": { "_time": "…", "_msg": "…" }, "cut": ["_msg"] }] } }
+```
+
+- **`untrusted.items`:** 로그는 `{ fields }`, hits는 `{ fields, total, timestamps, values }`, 지표는 `{ labels, value }`나 `{ labels, values }`. 잘린 칸의 이름은 `cut`, 버린 칸의 수는 `dropped`다. `blocked: true`면 비밀 꼴이 남아 그 줄을 비웠다.
+- **표시를 닫을 수 없는 까닭:** 남의 글은 JSON 문자열로만 들고, `<`와 `>`는 `\u003c`, `\u003e`로 나간다. **부르는 쪽은 답의 글을 받은 그대로 모델에 넘긴다.** 풀어서 다시 적으면 이 보장이 사라진다.
+- **`truncated.reason`:** `rows`(`received`는 상한보다 하나 많고 그 뒤에 더 있을 수 있다), `series`, `points`, `bytes`는 뒤가 빠졌다. `line_bytes`는 줄은 다 왔고 긴 줄이 잘렸다. 창이나 필터를 좁혀 다시 묻는다.
+- **0건:** 200에 `complete: true`와 빈 `items`다. 멈춤, 부분 응답, 닫힌 길은 모두 200이 아니다.
+
+거절의 `reason`:
+
+| `reason` | 할 일 |
+|---|---|
+| `not_configured` | 이 중계로는 로그와 지표를 볼 수 없다 |
+| `range_exceeded` | 창을 줄이거나 옮긴다. 지표는 `[..]`와 `offset`을 모두 더한 만큼 앞을 읽는 것으로 센다 |
+| `step_too_small` | `step`이나 하위 질의의 간격을 60초(6시간이 넘으면 300초) 이상으로 준다 |
+| `query_unproven` | 48시간과 창 안에서만 읽는지 입증하지 못했다. 아래의 꼴로 바꾼다 |
+
+**LogsQL(`logsql.ts`):** VictoriaLogs가 `start`·`end`를 질의와 모든 하위 질의에 함께 건다. 질의 속 `_time`은 창을 좁힐 뿐이다. 그것을 푸는 `options(...)`, 이름을 적지 않은 파이프(`| count()`), 표(`PIPES`) 밖의 파이프, 표(`STATS`) 밖의 `stats` 함수, `#` 주석을 거절한다. `stats`로는 세기와 길이만 받는다. 값을 모아 보려면 `uniq by (칸)`이나 `top by (칸)`을 쓴다.
+
+**MetricsQL(`metricsql.ts`):** 창을 묶는 매개변수가 없어 글에서 길이를 더한다. `@`, `WITH`, 음수 `offset`, `[5i]`, 함수 밖의 `m[5m]`, 표(`ROLLUPS`, `FUNCTIONS`) 밖의 함수, `prefix`라는 말(`group_left(…) prefix "…"`)을 거절한다. `sum by (pod) (m[5m])`처럼 말 뒤 괄호의 창은 `sum(m[5m]) by (pod)`로 쓴다.
+
+- **세지 않는 되돌아보기:** 창을 적지 않아도 VictoriaMetrics는 롤업 한 겹마다 5분과 `step` 둘까지 더 앞을 읽는다. 48시간에는 세지 않고, 합쳐 2시간을 넘는 질의만 거절한다. 그래서 지표는 많으면 50시간 전의 표본까지 닿는다.
+- **값이나 이름을 바꾸는 파이프·함수가 없는 까닭:** `extract "ghp_<x>"`와 `label_*`은 비밀의 꼴을 깨뜨리고, `stats values(_msg)`는 원문을 JSON으로 감싸고, `stats max(password) as x`와 `prefix`는 이름을 바꿔, 모두 비밀 검사를 지나간다. 표를 넓히면 `test/observation/signals.test.ts`의 거절 목록을 함께 본다.
 
 ## 가림
 
-차례는 넷이고 앞의 것이 놓친 것을 뒤의 것이 본다.
+차례는 넷이고 앞의 것이 놓친 것을 뒤의 것이 본다. 로그 한 줄과 시계열의 label 묶음도 객체 하나로 보고 같은 차례를 지난다. 자르기는 그 뒤다. 그래서 `request`, `data`처럼 칸 표에 있는 이름은 로그에서도 통째로 가려진다. 칸의 글 전체가 JSON 객체나 배열이거나 그것을 다시 감싼 JSON 문자열이면 풀어서 그 안의 칸도 같은 규칙으로 본다. 가린 것이 있을 때만 다시 적으므로 띄어쓰기가 바뀔 수 있고, 2^53을 넘는 정수는 따옴표가 붙는다.
+
+먼저 폭 없는 글자와 ANSI 색 코드를 지운다(`scan.ts`의 `withoutInvisible`). 실제 ESC와 글자로 적힌 `\u001b[…m` 꼴이 모두 대상이고, 답에도 남지 않는다. 끝 글자가 빠진 채 비밀의 머리에 붙은 깨진 이스케이프(`\e[password=…`)는 그 머리글자를 남기고 가린다.
 
 1. **칸의 자리(`redact.ts`):** env 값, annotation 값, `command`·`args`, HTTP 헤더 값, Argo의 helm·kustomize·plugin 설정, ExternalSecret 템플릿, ACME 토큰 등을 값과 상관없이 `[masked]`로 바꾼다. 경로가 아니라 칸 이름에 걸어 중첩 사본에도 듣는다. 처음 보는 칸도 이름의 끝말이 비밀을 뜻하면(`app.jwt_secret`, `DB_PASSWORD_PROD`) 가린다. `managedFields`는 없앤다.
 2. **메시지의 되풀이(`echoes.ts`):** 쿠버네티스와 Argo는 칸 값을 메시지에 다시 적는다. 두 겹으로 자른다.
    - 1에서 가린 값을 모아 **같은 객체의** 다른 글에서 지운다. 따옴표·줄바꿈·이스케이프가 바뀐 꼴도 찾는다. 네 글자보다 짧은 값, 메시지의 고정 낱말(`COMMON_WORDS`), 답에 보이는 이름·포트·이미지·경로(`:`, `@`, `/`로 나눈 조각까지), 시각, 한 낱말 `reason`과 같은 값은 지우지 않는다. `last-applied` 사본에만 있는 이름과 이미지는 보이는 값으로 치지 않는다.
    - 이벤트처럼 원래 칸이 없는 글은 알려진 앞말(`ECHOES`) 뒤를 자른다. 닫는 표시가 없으면 끝까지 자른다.
 3. **비밀 검사(`src/secret-scan/scan.ts`):** 남은 모든 글과 JSON 키에서 자격, 이메일, tailnet 이름, Tailscale 주소를 `[masked:종류]`로 바꾼다. 자리를 짚을 수 없으면 그 칸 전체가 `[masked:blocked]`다.
-4. **마지막 확인:** 완성한 답 전체에 비밀 꼴이 남았으면 통째로 막는다(`secret_remains`).
+4. **마지막 확인:** 완성한 답 전체에 비밀 꼴이 남았으면 통째로 막는다(`secret_remains`). 로그와 지표의 항목은 자른 뒤에 하나씩 보고 그 항목만 비운다(`blocked: true`). 이어진 글로 보면 두 줄에 걸친 글이 비밀 꼴로 읽혀, 로그 한 줄이 답 전체를 막는다.
 
 **가림은 넘칠 수 있다.** env에만 있는 호스트 이름처럼 비밀이 아닌 값도 같은 객체의 메시지에서 `[masked]`가 된다.
 
@@ -87,10 +140,14 @@
 - **비밀을 뜻하지 않는 이름:** 규칙에 없는 칸이나 글의 `PIN=1234` 같은 값. 짧은 도구 옵션은 `curl -u`, `redis-cli -a`, `mysql -p`, `sshpass -p`만 안다.
 - **소문자 16진 비밀:** digest와 구별되지 않아 이름이 붙어 있을 때만 가린다.
 - **Issuer의 `vault.auth.appRole.roleId`:** 비밀번호가 아닌 신원 값이라 남긴다.
-
+- **여러 로그 줄에 나뉜 비밀:** 줄마다 따로 검사한다. 줄마다 찍힌 PEM의 짧은 끝 줄은 남을 수 있다.
+- **다른 글에 섞인 JSON 속 이름-값 쌍:** `sent {"name":"DB_PASSWORD","value":"…"}`처럼 앞뒤에 글이 붙은 JSON은 풀지 않는다. `"password":"…"`처럼 이름이 바로 붙은 값은 가린다.
+- **앞에 글이 붙고 두 겹 넘게 감싼 JSON:** `INFO sent {"body":"{\"body\":\"{…}\"}"}`처럼 안쪽 따옴표에 역슬래시가 여럿 붙으면 이름이 바로 붙은 값도 남는다.
+- **질의로 떼어 낸 칸:** 가림은 답에 함께 온 칸만 본다. `db_password` 칸의 값이 되풀이된 `_msg`만 받으면 꼴이 없는 값은 남는다. `delete`, `uniq by`, `top by`, `stats by`, `field_values`, 지표의 `sum by`도 같다. 로그 한 줄이나 label 묶음의 맨 위 칸 `value`는 `name`이 함께 오지 않으면 가리므로, `{name: "DB_PASSWORD", value: …}` 줄에 `| fields value`를 물어도 값은 나오지 않는다. 세는 질의의 결과에 `as value`로 이름을 붙이면 그 수도 가려지니 다른 이름을 쓴다.
+- **질의로 캐묻기:** `_msg:~"token=a.*"`의 줄 수처럼, 가린 값을 조건으로 맞혀 보는 질의는 막지 않는다.
 ## 기록
 
-요청마다 stdout에 JSON 한 줄이다(`relay.ts`의 `AuditLine`). 시각, 리소스, 네임스페이스, 결과 코드, 크기, 까닭만 있다. 객체 이름, 셀렉터, 받은 경로, 본문, 토큰은 싣지 않는다.
+요청마다 stdout에 JSON 한 줄이다(`relay.ts`의 `AuditLine`). 로그·지표의 `resource`는 `logs/query`처럼 길의 이름이다. 시각, 리소스, 네임스페이스, 결과 코드, 크기, 까닭만 있다. 객체 이름, 셀렉터, 질의, 받은 경로, 본문, 토큰은 싣지 않는다.
 
 ## 단순하게 고른 것
 

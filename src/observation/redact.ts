@@ -1,7 +1,7 @@
 // Kubernetes 객체에서 비밀이 들 수 있는 칸을 가린다. env 값, annotation, command·args는 RBAC으로 막을 수 없어 이 파일이 유일한 겹이다.
 // 규칙은 경로가 아니라 칸 이름에 건다. 같은 칸이 PodTemplate, Argo의 history·operation·comparedTo 사본, 처음 보는 CRD 안에도 되풀이해 나오기 때문이다.
 // 값을 아는 칸은 자리로 통째로 가리고, 나머지 글에서는 그 값이 되풀이된 자리(echoes.ts)를 자른 뒤 비밀 검사(src/secret-scan/scan.ts)를 한다. JSON 키는 비밀 검사만 지난다.
-import { type FindingKind, scanText } from "../secret-scan/scan.ts";
+import { type FindingKind, scanText, withoutInvisible } from "../secret-scan/scan.ts";
 import { cutRanges, echoRanges, knownValues } from "./echoes.ts";
 
 export const FIELD_MASK = "[masked]";
@@ -79,7 +79,7 @@ export function redact(input: unknown, kind: string): Redaction {
   const hide = (value: unknown, depth = 0): void => {
     if (known !== null) return;
     if (depth > MAX_DEPTH) throw new RedactionError("too_deep");
-    if (typeof value === "string") hidden.add(visible(value));
+    if (typeof value === "string") hidden.add(withoutInvisible(value));
     else if (typeof value === "number") hidden.add(String(value));
     else if (typeof value === "object" && value !== null) for (const child of Object.values(value)) hide(child, depth + 1);
   };
@@ -100,10 +100,25 @@ export function redact(input: unknown, kind: string): Redaction {
 
   const text = (raw: string, isMessage = true): string => {
     if (known === null) return raw;
-    const value = visible(raw);
+    const value = withoutInvisible(raw);
     const cut = cutRanges(value, isMessage ? [...echoRanges(value), ...known(value)] : echoRanges(value), FIELD_MASK);
     fields += cut.count;
     return scanned(cut.text);
+  };
+
+  // 로그 본문은 JSON 한 줄인 일이 많다. 글로만 보면 {"name":"DB_PASSWORD","value":"…"}의 값이 비밀인지 알 수 없어, 풀어서 칸의 규칙으로 걷는다. 가린 것이 없으면 받은 글을 그대로 둔다.
+  const logText = (raw: string, depth: number): string => {
+    const body = parseBody(raw);
+    if (body === undefined) return text(raw);
+    try {
+      const walked = JSON.stringify(walk(body, "", depth + 1));
+      return text(walked === JSON.stringify(body) ? raw : walked);
+    } catch (error) {
+      // 너무 깊은 본문은 그 칸만 막는다. 예외를 넘기면 로그 한 줄이 답 전체를 막는다.
+      if (!(error instanceof RedactionError)) throw error;
+      if (known !== null) note("blocked");
+      return BLOCKED_MASK;
+    }
   };
 
   const scanned = (value: string): string => {
@@ -132,7 +147,8 @@ export function redact(input: unknown, kind: string): Redaction {
     const out: Json = Object.create(null);
     // 이름마다 다음 번호를 기억한다. 겹칠 때마다 2부터 세면 같은 표시가 되는 키의 수에 제곱으로 느려진다.
     const numbers = new Map<string, number>();
-    for (const [key, child] of Object.entries(value)) {
+    for (const [raw, child] of Object.entries(value)) {
+      const key = withoutInvisible(raw);
       const mapped = each(key.toLowerCase(), child, key);
       if (mapped === undefined) continue;
       const name = known === null ? key : scanned(key);
@@ -236,10 +252,12 @@ export function redact(input: unknown, kind: string): Redaction {
 
   const walk = (value: unknown, parent: string, depth: number): unknown => {
     if (depth > MAX_DEPTH) throw new RedactionError("too_deep");
-    if (typeof value === "string") return text(value);
+    if (typeof value === "string") return kind === "Signal" ? logText(value, depth) : text(value);
     if (Array.isArray(value)) return value.map((child) => walk(child, parent, depth + 1));
     if (isObject(value)) {
-      const secretPair = typeof value.name === "string" && SECRET_NAME.test(value.name);
+      const name = typeof value.name === "string" ? withoutInvisible(value.name) : "";
+      // 로그 한 줄과 label 묶음에 이름 없이 온 value는 질의가 짝 이름을 떼어 낸 것일 수 있다(| fields value).
+      const secretPair = SECRET_NAME.test(name) || (name === "" && kind === "Signal" && depth === 0);
       return mapEntries(value, (key, child, rawKey) => (secretPair && key === "value" ? maskAll(child) : field(key, child, parent.toLowerCase(), depth, rawKey)));
     }
     return value;
@@ -251,8 +269,15 @@ export function redact(input: unknown, kind: string): Redaction {
   return { value: walk(input, "", 0), fields, findings };
 }
 
-// 폭 없는 글자를 끼우면 앞말과 값이 다른 글로 보인다.
-const visible = (value: string): string => value.replace(/\p{Cf}/gu, "");
+// 로그 본문이 JSON 객체나 배열, 또는 JSON을 한 번 더 감싼 문자열이면 푼 값, 아니면 undefined다. 자릿수가 많은 정수는 풀면 다른 수가 되므로 적힌 글자 그대로 둔다.
+function parseBody(text: string): unknown {
+  if (!/^\s*[{["]/.test(text)) return undefined;
+  try {
+    return JSON.parse(text, (_, value: unknown, context?: { readonly source?: string }) => (Number.isInteger(value) && !Number.isSafeInteger(value) ? (context?.source ?? value) : value));
+  } catch {
+    return undefined;
+  }
+}
 
 function unescaped(value: string): string {
   try {

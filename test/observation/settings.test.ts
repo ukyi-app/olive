@@ -7,7 +7,7 @@ import { AGENT_INSTALL_EXIT } from "../../src/main/agent-install.ts";
 import { LEDGER_INIT_EXIT } from "../../src/main/ledger-init.ts";
 import { RESULT_DIR_INIT_EXIT } from "../../src/main/result-dir-init.ts";
 import { ROLE_AGENT_EXIT } from "../../src/main/role-agent.ts";
-import { RELAY_ENV, RELAY_EXIT, relaySettingsFromEnv } from "../../src/observation/settings.ts";
+import { LOGS_METRICS_ENV, RELAY_ENV, RELAY_EXIT, relaySettingsFromEnv } from "../../src/observation/settings.ts";
 import { SESSION_EXIT } from "../../src/session/runtime.ts";
 import { SUPERVISOR_EXIT } from "../../src/supervisor/runtime/boot.ts";
 
@@ -44,6 +44,20 @@ test("observation settings: 다섯 값이 모두 있어야 하고, 없는 첫 �
     ["BUN_CONFIG_VERBOSE_FETCH", "curl"],
   ];
   for (const [name, value] of wrong) expect([value, relaySettingsFromEnv({ ...good, [name]: value })]).toEqual([value, { ok: false, name, problem: "invalid" }]);
+});
+
+test("observation settings: 로그·지표 주소는 없어도 뜨고, 있으면 경로 없는 http 주소여야 한다", () => {
+  const good = { ...GOOD, OLIVE_OBSERVATION_API_URL: "https://10.43.0.1" };
+  expect(LOGS_METRICS_ENV).toBe("OLIVE_OBSERVATION_LOGS_METRICS_URL");
+  const urlOf = (value: string | undefined) => {
+    const env = relaySettingsFromEnv({ ...good, OLIVE_OBSERVATION_LOGS_METRICS_URL: value });
+    return env.ok ? env.settings.logsMetricsUrl : [env.name, env.problem];
+  };
+  expect([urlOf(undefined), urlOf("")]).toEqual([undefined, undefined]);
+  expect(urlOf("http://10.43.0.60:8427")).toBe("http://10.43.0.60:8427");
+  for (const value of ["10.43.0.60:8427", "https://10.43.0.60:8427", "http://10.43.0.60:8427/", "http://10.43.0.60:8427/select", "http://user:pw@10.43.0.60:8427", "http://10.43.0.60:80", "file:///tmp"]) {
+    expect([value, urlOf(value)]).toEqual([value, ["OLIVE_OBSERVATION_LOGS_METRICS_URL", "invalid"]]);
+  }
 });
 
 test("observation settings: 종료 코드는 0 밖에서 서로 다르고 다른 진입점의 표와 겹치지 않는다", () => {
