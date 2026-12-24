@@ -30,12 +30,14 @@ test("현관 기록의 표본: 감독의 원문 검사를 지나고, 본체 입�
 
 test("현관 기록의 표본: 본체 지시가 이름을 대는 머리와 줄이 표본에 글자 그대로 있고, 기록은 관리자의 인용보다 앞에 있다", () => {
   const lines = SAMPLES.flatMap(linesOf);
-  const { mark, ...notices } = THREAD_RECORD;
+  const { mark, unconfirmed, ...notices } = THREAD_RECORD;
   for (const notice of Object.values(notices)) {
-    expect(BODY_INSTRUCTION, notice).toContain(`"${notice}"`);
+    expect(BODY_INSTRUCTION, notice).toContain(notice);
     expect(lines, notice).toContain(notice);
   }
-  expect(BODY_INSTRUCTION).toContain(`"${mark}"`);
+  expect(BODY_INSTRUCTION).toContain(mark);
+  expect(BODY_INSTRUCTION).toContain(unconfirmed);
+  expect(lines).toContain(`올리브: ${unconfirmed}`);
   // 자른 글의 표시는 진단 결과의 표시와 같은 글자라, 지시가 뜻을 한 번만 설명한다.
   expect(lines.some((line) => line.endsWith(RESULT_MARKS.cut))).toBe(true);
   for (const { name, quoted } of SAMPLES) {
@@ -43,6 +45,15 @@ test("현관 기록의 표본: 본체 지시가 이름을 대는 머리와 줄�
     expect(records[0], name).toBe(true);
     expect(records, name).toEqual([...records].sort((a, b) => Number(b) - Number(a)));
   }
+});
+
+test("현관 기록의 표본: 머리와 괄호 표시가 계약 문서의 '현관 기록'에 글자 그대로 있다", async () => {
+  const section = (await readText("src/contract/v2.md")).split("**현관 기록.**")[1]!.split("표본은 `contracts/fixtures/thread-context/")[0]!;
+  // 표본의 글에는 표시가 아닌 괄호를 쓰지 않는다. 관리자의 인용은 기록이 아니라 보지 않는다.
+  const records = SAMPLES.flatMap(({ quoted }) => quoted.filter((piece) => piece.startsWith(THREAD_RECORD.mark)));
+  const marks = new Set(records.flatMap((piece) => piece.match(/\([^()\n]+\)|…?\[[^[\]\n]+\]/g) ?? []));
+  expect(marks.size).toBeGreaterThan(0);
+  for (const mark of marks) expect(section, mark).toContain(mark);
 });
 
 test("현관 기록도 입력 자료의 두 상한에 든다: 기록까지 세어 상한이면 받고, 하나라도 넘으면 받지 않는다", () => {
