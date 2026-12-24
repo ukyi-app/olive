@@ -257,14 +257,24 @@ function stepAdvice(name: RouteName): string {
 
 const formAdvice = (name: RouteName): string => `받는 꼴은 ${Object.entries(ROUTES[name].params).map(([param, { description }]) => `${param}: ${description}`).join(" / ")}`;
 
-const utc = (value: string): number => (/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) ? Date.parse(value) : Number.NaN);
+// 중계의 TIME과 readTime(src/observation/signals-request.ts)이 받는 시각. 꼴이 틀리면 null, 꼴은 맞지만 달력에 없으면 NaN이다.
+function utc(value: string): number | null {
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value)) return null;
+  const ms = Date.parse(value);
+  // Date.parse는 2월 30일을 3월로 넘긴다.
+  return !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19) ? ms : Number.NaN;
+}
 
 // query_value 가운데 값의 꼴을 다시 알려도 고칠 수 없는 까닭(src/observation/signals-request.ts의 queryRefusal과 readWindow).
 // 모델이 준 값은 싣지 않는다.
-function valueProblems({ query = "", start, end }: Args, now: number): readonly string[] {
+function valueProblems({ query = "", start, end, time }: Args, now: number): readonly string[] {
+  const missing = Object.entries({ start, end, time }).flatMap(([param, value]) => (value !== undefined && Number.isNaN(utc(value)) ? [param] : []));
+  const from = start === undefined ? null : utc(start);
+  const to = end === undefined ? now : utc(end);
   return [
-    ...(/%[0-9a-f]{2}/i.test(query) ? ["질의에 %XX 꼴을 쓰지 않는다. 그 자리의 %는 정규식의 .으로 찾아라"] : []),
-    ...(start !== undefined && utc(start) >= (end === undefined ? now : utc(end)) ? ["start는 end보다 앞이어야 한다. end를 비우면 지금이다"] : []),
+    ...(/%[0-9a-f]{2}/i.test(query) ? ["질의는 인코딩하지 말고 글자 그대로 쓴다. 찾는 글에 %XX가 있으면 그 %는 정규식의 .으로 찾아라"] : []),
+    ...(missing.length > 0 ? [`달력에 없는 날짜나 시각이다: ${missing.join(", ")}. 있는 날짜와 시각으로 고쳐라`] : []),
+    ...(from !== null && to !== null && from >= to ? ["start는 end보다 앞이어야 한다. end를 비우면 지금이다"] : []),
   ];
 }
 

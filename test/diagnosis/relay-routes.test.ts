@@ -126,12 +126,18 @@ test("간격이 좁다는 거절에는 고칠 간격이 있고, 중계는 그 �
 });
 
 test("꼴이 맞는 값의 거절에는 꼴 대신 실제 까닭만 말하고, 모델이 준 값은 싣지 않는다", () => {
-  const ENCODED = "질의에 %XX 꼴을 쓰지 않는다";
+  const ENCODED = "질의는 인코딩하지 말고 글자 그대로 쓴다. 찾는 글에 %XX가 있으면 그 %는 정규식의 .으로 찾아라";
+  const MISSING = "달력에 없는 날짜나 시각이다: ";
   const ORDER = "start는 end보다 앞이어야 한다";
   const at = (time: string) => `2026-01-04T${time}Z`;
   const cases: readonly (readonly [RouteName, Readonly<Record<string, string>>, readonly string[]])[] = [
     ["logs_query", { query: '"/api%2Fv1"' }, [ENCODED]],
     ["metrics_query", { query: 'up{path="/api%2fv1"}' }, [ENCODED]],
+    ["logs_query", { query: "%7Bnamespace%3D%22web%22%7D" }, [ENCODED]],
+    // Date.parse가 다음 달로 넘기면 start가 end보다 뒤가 되는 날짜다.
+    ["logs_query", { query: "x", start: "2025-11-31T11:30:00Z", end: "2025-12-01T11:00:00Z" }, [`${MISSING}start. `]],
+    ["metrics_query_range", { query: "up", start: "2025-11-31T11:30:00Z", end: "2025-11-31T24:00:00Z" }, [`${MISSING}start, end. `]],
+    ["metrics_query", { query: "up", time: "2025-02-30T00:00:00Z" }, [`${MISSING}time. `]],
     ["logs_query", { query: "x", start: at("11:50:00"), end: at("11:40:00") }, [ORDER]],
     ["metrics_query_range", { query: "up", start: at("11:40:00"), end: at("11:40:00") }, [ORDER]],
     ["logs_hits", { query: "x", start: at("12:01:00") }, [ORDER]],
@@ -142,10 +148,11 @@ test("꼴이 맞는 값의 거절에는 꼴 대신 실제 까닭만 말하고, �
   ];
   for (const [name, args, told] of cases) {
     const { key, advice } = asked(name, args);
-    expect([name, args, key, [ENCODED, ORDER, "받는 꼴은 "].filter((part) => advice.includes(part))]).toEqual([name, args, "query_value", [...told]]);
+    expect([name, args, key, [ENCODED, ...(advice.match(/달력에 없는 날짜나 시각이다: [a-z, ]+\. /g) ?? []), ORDER, "받는 꼴은 "].filter((part) => advice.includes(part))]).toEqual([name, args, "query_value", [...told]]);
     expect([name, args, Object.values(args).filter((value) => value.length > 3 && advice.includes(value))]).toEqual([name, args, []]);
   }
-  expect(asked("logs_query", { query: '~"/api.2Fv1"', start: at("11:40:00"), end: at("11:50:00") }).key).toBe("ok");
+  // 안내대로 고친 질의를 중계가 받는다.
+  for (const query of ['~"/api.2Fv1"', '{namespace="web"}']) expect([query, asked("logs_query", { query, start: at("11:40:00"), end: at("11:50:00") }).key]).toEqual([query, "ok"]);
 });
 
 test("로그 조회의 설명과 줄이라는 안내는 _time을 함께 고르게 한다", () => {
