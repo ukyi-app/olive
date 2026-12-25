@@ -1,6 +1,7 @@
 // 작업 공간(src/executor/workspace.ts)을 실제 임시 폴더로 본다: 루트는 남기고 그 아래를 모두 지우며, 심볼릭 링크를 따라가지 않고,
 // 같은 uid가 권한을 뺀 폴더도 지우고, 깊은 트리도 지운다. 루트 판정은 정규형 경로의 앞부분만 본다.
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -90,6 +91,19 @@ test("작업 공간: 종료 메시지 파일에 글이 있으면 남은 수에 �
   expect(await space.clear()).toBe(0);
   expect(statSync(log).size).toBe(0);
   expect(await space.entries()).toBe(0);
+});
+
+test("작업 공간: 크기를 0으로 둔 채 종료 메시지 파일에 잡아 둔 디스크 자리도 clear가 푼다", async () => {
+  const outside = fresh("olive-outside-");
+  const [log, empty] = [join(outside, "termination-log"), join(outside, "empty")];
+  for (const path of [log, empty]) writeFileSync(path, "");
+  // 빈 파일의 블록 수는 파일시스템마다 달라 옆의 빈 파일과 견준다.
+  const blocks = statSync(empty).blocks;
+  execFileSync("fallocate", ["--keep-size", "--length", "1MiB", log]);
+  expect(statSync(log).size).toBe(0);
+  expect(statSync(log).blocks, "자리가 잡혀야 시험이 뜻을 가진다").toBeGreaterThan(blocks);
+  expect(await rootWorkspace(fresh("olive-workspace-"), log).clear()).toBe(0);
+  expect(statSync(log).blocks).toBe(blocks);
 });
 
 test("작업 공간: 종료 메시지 파일을 줄이지 못하면 남은 수로 세고, 파일이 없으면 남길 자리가 없어 0이고, 일반 파일이 아니거나 볼 수 없으면 던진다", async () => {

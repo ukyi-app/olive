@@ -40,7 +40,8 @@ export function rootWorkspace(root: string = WORKSPACE_ROOT, terminationLog: str
     entries,
     clear: async () => {
       for (const name of await names(top)) await removeTree(child(top, name)).catch(() => {});
-      if ((await written(terminationLog)) > 0) await truncate(terminationLog, 0).catch(() => {});
+      // 크기가 0이어도 줄인다: 크기를 그대로 두고 디스크 자리만 잡은 파일은 크기로 보이지 않고, 줄여야 그 자리가 풀린다.
+      if ((await logSize(terminationLog)) !== null) await truncate(terminationLog, 0).catch(() => {});
       return entries();
     },
     enter: async (cwd) => {
@@ -51,15 +52,22 @@ export function rootWorkspace(root: string = WORKSPACE_ROOT, terminationLog: str
 }
 
 // 종료 메시지 파일에 글이 있으면 1, 비었으면 0. 파일이 없으면 0이다: kubelet 밖(로컬 시험, 다른 런타임)에는 없고, 역할 uid는 /dev에 파일을
-// 만들지 못해 남길 자리가 없다. 없음이 아닌 오류와 일반 파일이 아닌 것은 모름이라 던진다.
+// 만들지 못해 남길 자리가 없다.
+// 함정: 블록 수는 보지 않는다. 빈 파일에도 블록을 세는 파일시스템이 있어(ext4의 inode 밖 확장 속성, ZFS) 그런 노드에서는 0이 나오지 않아
+// 대리가 역할 프로그램을 띄우지 못한다.
 async function written(path: string): Promise<number> {
+  return ((await logSize(path)) ?? 0) === 0 ? 0 : 1;
+}
+
+// 종료 메시지 파일의 크기. 파일이 없으면 null이다. 없음이 아닌 오류와 일반 파일이 아닌 것은 모름이라 던진다.
+async function logSize(path: string): Promise<number | null> {
   const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
-  if (info === null) return 0;
+  if (info === null) return null;
   if (!info.isFile()) throw new Error("termination_log_not_file");
-  return info.size === 0 ? 0 : 1;
+  return info.size;
 }
 
 const names = (dir: Buffer) => readdir(dir, { encoding: "buffer" });

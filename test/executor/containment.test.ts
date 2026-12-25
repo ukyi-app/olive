@@ -4,6 +4,7 @@
 // - 실제 프로세스: bwrap --unshare-pid --unshare-user로 만든 PID namespace 안에서만 띄운다. 이 시험 프로세스의 공간은 건드리지 않는다.
 //   bwrap이나 user namespace를 쓸 수 없으면 그 사례를 등록하지 않고 이유를 찍는다(이미지의 test 단계에는 bwrap이 없다).
 //   OLIVE_REQUIRE_BWRAP=1이면 쓸 수 없을 때 실패한다.
+//   "필터 거절"만 bwrap 밖에서 띄운다: bwrap은 새 권한 금지를 늘 켜서 커널이 필터를 거절하는 길이 없다. 신호는 보내지 않는다.
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -250,6 +251,22 @@ function runScenario<T = HarnessResult>(name: string, options: readonly string[]
   return JSON.parse(result.stdout) as T;
 }
 const HAS_PYTHON = existsSync("/usr/bin/python3");
+
+// 커널은 새 권한 금지가 켜졌거나 CAP_SYS_ADMIN(21번 비트)이 있으면 필터를 받는다. 자식은 둘 다 이 프로세스에게서 물려받는다.
+const status = readFileSync("/proc/self/status", "utf8");
+const filterAllowed = /^NoNewPrivs:\s+0$/m.test(status)
+  ? ((BigInt(`0x${/^CapEff:\s+([0-9a-f]+)$/m.exec(status)![1]}`) >> 21n) & 1n) === 1n
+    ? "CAP_SYS_ADMIN이 있다"
+    : null
+  : "새 권한 금지가 켜져 있다";
+if (filterAllowed !== null) console.warn(`필터 거절 사례를 돌리지 않았다: ${filterAllowed}`);
+else {
+  test("실제 프로세스 필터 거절: 새 권한 금지가 꺼진 자식에서 커널이 필터를 거절하면 걸리지 않았다고 답하고 필터 수도 그대로다", () => {
+    const child = spawnSync(process.execPath, [fileURLToPath(new URL("../agent/seal-outcome.ts", import.meta.url))], { encoding: "utf8", timeout: 30_000 });
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(child.stdout)).toEqual({ sealed: false, added: 0 });
+  });
+}
 
 if (problem !== null) {
   console.warn(`실제 프로세스 격리 시험을 돌리지 않았다: ${problem}`);
