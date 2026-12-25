@@ -236,5 +236,7 @@ test("기록 읽기: 권한 없음, 링크, 폴더, 파이프는 멈추지 않�
   chmodSync(at("closed"), 0o000);
   mkdirSync(at("dir"));
   expect(Bun.spawnSync(["mkfifo", at("pipe")]).exitCode).toBe(0);
-  for (const name of ["closed", "link", "dir", "pipe"]) expect(await readGrown(at(name), 0, AUTH_WATCH), name).toEqual({ kind: "failed" });
+  // 이미지의 test 단계는 root로 돌아 권한이 막지 못한다. 그때는 읽힌다.
+  expect(await readGrown(at("closed"), 0, AUTH_WATCH), "closed").toEqual(process.getuid!() === 0 ? { kind: "read", lines: ["줄"], offset: 4 } : { kind: "failed" });
+  for (const name of ["link", "dir", "pipe"]) expect(await readGrown(at(name), 0, AUTH_WATCH), name).toEqual({ kind: "failed" });
 });
