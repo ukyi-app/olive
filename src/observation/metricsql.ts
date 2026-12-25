@@ -32,7 +32,7 @@ const KEYWORDS: ReadonlySet<string> = new Set(["by", "without", "on", "ignoring"
 const UNIT_SECONDS: Readonly<Record<string, number>> = { ms: 0.001, s: 1, m: 60, h: 3_600, d: 86_400, w: 604_800, y: 31_536_000 };
 // 단위 없는 수는 초다. 간격에 딸린 길이(5i, $__interval)와 음수 조각(1h-5m)은 받지 않는다.
 const DURATION = String.raw`(?:\d+(?:\.\d+)?(?:ms|[smhdwy]))+|\d+(?:\.\d+)?`;
-const STRING = /"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|`(?:[^`\\]|\\[^])*`/y;
+export const STRING = /"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|`(?:[^`\\]|\\[^])*`/y;
 const IDENT = /[A-Za-z_:][A-Za-z0-9_:.]*/y;
 const NUMBER = new RegExp(String.raw`(?:(?:\d+(?:\.\d+)?(?:ms|[smhdwy]))+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+|[kKMGT]i?[bB]?)?)(?![A-Za-z0-9_.])`, "y");
 const WINDOW = new RegExp(String.raw`\[\s*(${DURATION})\s*(?:(:)\s*(${DURATION})?\s*)?\]`, "y");

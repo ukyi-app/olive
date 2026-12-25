@@ -55,14 +55,16 @@ const WINDOW = {
   end: { description: "끝 시각. 같은 꼴. 비우면 지금" },
 } as const;
 
+const ONE_LINE = "질의는 한 줄로 쓴다. 줄바꿈, 탭, 따옴표 속의 \\n은 거절된다.";
+
 // VictoriaLogs는 _time이 남는 질의에만 새 줄부터 차례를 매기고 자른다.
 const NEWEST = "_time을 고르지 않으면 상한에 걸린 답이 새 줄부터라는 보장이 없다";
 
 // 중계가 받는 질의의 꼴. 거절은 query_unproven 하나로만 오므로, 알리지 않으면 모델이 같은 꼴로 조회 횟수를 쓴다.
 const LOGSQL =
-  "LogsQL 파이프는 fields, sort, limit, head, offset, first, last, top, uniq, filter, stats, field_names, field_values, sample만 된다. 값을 바꾸는 파이프, options(...), # 주석, 이름 없는 | count()(| stats count()로 쓴다)는 거절된다.";
+  `${ONE_LINE} LogsQL 파이프는 fields, sort, limit, head, offset, first, last, top, uniq, filter, stats, field_names, field_values, sample만 된다. 값을 바꾸는 파이프, options(...), # 주석, 이름 없는 | count()(| stats count()로 쓴다)는 거절된다.`;
 const METRICSQL =
-  "@, WITH, 음수 offset, [5i], 함수 밖의 m[5m], label_* 함수는 거절된다. 묶기는 sum(rate(m[5m])) by (pod) 꼴로 쓴다. [..]와 offset을 더한 만큼도 최근 48시간 안이어야 한다.";
+  `${ONE_LINE} @, WITH, 음수 offset, [5i], 함수 밖의 m[5m], label_* 함수는 거절된다. 묶기는 sum(rate(m[5m])) by (pod) 꼴로 쓴다. [..]와 offset을 더한 만큼도 최근 48시간 안이어야 한다.`;
 
 export const ROUTES = {
   kube_get: {
@@ -196,6 +198,7 @@ const MEANING: Readonly<Record<string, string>> = {
   path_not_allowed: "경로가 틀린 조회",
   name_invalid: "이름의 꼴이 틀린 조회",
   query_value: "값의 꼴이나 범위가 틀린 조회",
+  query_control_char: "줄바꿈이나 제어 글자가 든 질의",
   query_not_allowed: "그 조회가 받지 않는 인자가 든 조회",
   query_too_long: "너무 긴 질의",
   not_configured: "중계에 로그와 지표의 주소가 없음",
@@ -285,6 +288,8 @@ export function adviceFor(name: RouteName, params: Args, key: string, now: numbe
       const problems = valueProblems(params, now);
       return problems.length > 0 ? problems.join(". ") : formAdvice(name);
     }
+    case "query_control_char":
+      return "질의를 줄바꿈과 탭 없이 한 줄로 고쳐 다시 물어라. 따옴표 속의 \\n처럼 줄바꿈으로 풀리는 이스케이프도 쓰지 않는다. 찾는 글 속의 줄바꿈은 정규식의 .으로 찾아라";
     case "query_not_allowed":
       return formAdvice(name);
     case "step_too_small":

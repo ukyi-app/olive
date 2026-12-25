@@ -139,7 +139,7 @@ test("signals: 허용한 이름만 한 번씩 받고, tenant·필터·시간 제
     expect(await errorOf(`${route}?query=up&query=up`)).toEqual([403, "forbidden", "query_duplicate"]);
     expect(await errorOf(`${route}?query=up&start=${NOW}&start=${NOW}`)).toEqual([403, "forbidden", route === INSTANT ? "query_not_allowed" : "query_duplicate"]);
     for (const target of [route, `${route}?`, `${route}?query=`, `${route}?start=${NOW}`]) expect([target, (await errorOf(target))[0]]).toEqual([target, 403]);
-    for (const value of ["%2575p", "up%2522", "%zz", "up%00", "up%0d", "%C2%85up", "up%1b"]) expect([route, value, ...(await errorOf(`${route}?query=${value}`))]).toEqual([route, value, 403, "forbidden", "query_value"]);
+    for (const value of ["%2575p", "up%2522", "%zz"]) expect([route, value, ...(await errorOf(`${route}?query=${value}`))]).toEqual([route, value, 403, "forbidden", "query_value"]);
   }
   // 이름마다 받는 길이 다르다.
   for (const [route, name] of [[LOGS, "step"], [LOGS, "time"], [HITS, "limit"], [HITS, "time"], [INSTANT, "start"], [INSTANT, "end"], [INSTANT, "step"], [INSTANT, "limit"], [RANGE, "time"], [RANGE, "limit"]] as const) {
@@ -277,17 +277,43 @@ test("signals: 질의는 풀어서 8KiB까지이고, 인코딩으로 세 배가 
   upstream.close();
 });
 
+test("signals: 제어 글자나 줄바꿈으로 풀리는 이스케이프가 든 질의는 까닭을 따로 알리고 upstream에 묻지 않는다", async () => {
+  const encoded = ["%0a", "%0A", "%0d", "%0D", "%0D%0A", "%09", "%00", "%0b", "%1b", "%7f", "%C2%85", "%E2%80%A8", "%E2%80%A9"];
+  for (const route of ROUTES) {
+    for (const value of encoded.flatMap((char) => [`up${char}`, `${char}up`, `up%20${char}%20or%20up`, `%22a${char}b%22`, `%60a${char}b%60`])) expect([route, value, ...(await errorOf(`${route}?query=${value}`))]).toEqual([route, value, 403, "forbidden", "query_control_char"]);
+    // 한 번 풀어도 인코딩이 남는 질의다.
+    for (const value of ["up%250a", "up%250A", "up%250D", "up%2509", "up%25250a"]) expect([route, value, (await errorOf(`${route}?query=${value}`))[2]]).toEqual([route, value, "query_value"]);
+  }
+  const wraps = { [LOGS]: (text: string) => `_msg:~${text}`, [HITS]: (text: string) => `{app=~${text}}`, [INSTANT]: (text: string) => `m{a=~${text}}`, [RANGE]: (text: string) => `sum(m{b="\\\\",a=~${text}})` };
+  // upstream이 줄바꿈으로 푸는 꼴. 앞의 역슬래시가 짝수면 그것끼리 짝이 된다.
+  const breaks = [String.raw`"(\n"`, String.raw`'(\n'`, String.raw`"a\x0ab"`, String.raw`"a\x0Ab"`, String.raw`"a\u000ab"`, String.raw`"a\u000Ab"`, String.raw`"a\\\nb"`, String.raw`"a\"\nb"`];
+  // 줄바꿈으로 풀지 않는 꼴. 정규식의 \n은 오류 글에도 두 글자로 남는다.
+  const kept = ["`a\\nb`", "`a\\x0ab`", String.raw`"a\\nb"`, String.raw`"a\\x0ab"`, String.raw`"a\tb"`, String.raw`"a\x1bb"`, String.raw`"a\\sb n x0a"`];
+  for (const route of ROUTES) {
+    for (const text of breaks) expect([route, text, ...(await errorOf(at(route, { query: wraps[route](text) })))]).toEqual([route, text, 403, "forbidden", "query_control_char"]);
+    expect(vmauth.requests).toEqual([]);
+    for (const text of kept) expect([route, text, (await get(at(route, { query: wraps[route](text) }))).status]).toEqual([route, text, 200]);
+    expect(vmauth.requests.map((seen) => seen.query.query!)).toEqual(kept.map(wraps[route]));
+    vmauth.requests.length = 0;
+  }
+  // MetricsQL에만 있는 꼴. LogsQL의 글로는 읽지 않아 query_unproven으로 거절된다.
+  for (const text of [String.raw`"a\012b"`, String.raw`"a\U0000000ab"`]) {
+    for (const [route, reason] of [[LOGS, "query_unproven"], [HITS, "query_unproven"], [INSTANT, "query_control_char"], [RANGE, "query_control_char"]] as const) expect([route, text, (await errorOf(at(route, { query: wraps[route](text) })))[2]]).toEqual([route, text, reason]);
+  }
+  expect(vmauth.requests).toEqual([]);
+});
+
 // VictoriaLogs v1.53.0 lib/logstorage/pipe_stats.go의 initStatsFuncParsers에서 수만 내는 여섯을 뺀 이름.
 const UNPROVEN_STATS = ["any", "avg", "field_max", "field_min", "histogram", "json_values", "max", "median", "min", "quantile", "rate_sum", "row_any", "row_max", "row_min", "stddev", "sum", "uniq_values", "values"];
 
 test("signals: 시간 창을 풀거나 창 밖을 읽는 LogsQL은 입증하지 못함으로 거절한다", async () => {
   const unproven = [
     // 전역 시간 필터를 끄거나 옮기는 옵션. 하위 질의 안에도 쓸 수 있다.
-    "options(ignore_global_time_filter=true) *", "OPTIONS (time_offset=30d) error", "options\n(global_filter=(x)) *", "optİons(ignore_global_time_filter=true) *",
+    "options(ignore_global_time_filter=true) *", "OPTIONS (time_offset=30d) error", "options  (global_filter=(x)) *", "optİons(ignore_global_time_filter=true) *",
     "user_id:in(options(ignore_global_time_filter=true) error | fields user_id)", "_stream_id:in(options(time_offset=7d) * | fields _stream_id)",
     '"a" options(ignore_global_time_filter=true) *', "'\\'' options(time_offset=7d) *", "`\\` options(time_offset=7d) *",
     // 앞뒤 줄을 창 밖에서 더 읽는다.
-    "error | stream_context before 5", "error | STREAM_CONTEXT before 5", "x:in(error | stream_context before 5 | fields x)", "error |\tstream_context after 1",
+    "error | stream_context before 5", "error | STREAM_CONTEXT before 5", "x:in(error | stream_context before 5 | fields x)", "error |  stream_context after 1",
     // 값을 바꿔 비밀의 꼴을 깨뜨리거나, 다른 질의를 끌어오거나, 줄을 지어낸다.
     '* | extract "ghp_<rest>"', '* | replace ("ghp_", "")', '* | format "<hexencode:_msg>"', "* | rename password as x", "* | copy _msg x", "* | hash(_msg) x", "* | union (x)", "* | join by (x) (y)", "* | math 1 as x", "* | generate_sequence 100", "* | split \"\" from _msg", "* | unpack_json", "* | query_stats", "* | facets",
     // 이름 없는 파이프, 모르는 파이프.
@@ -296,10 +322,10 @@ test("signals: 시간 창을 풀거나 창 밖을 읽는 LogsQL은 입증하지 
     ...UNPROVEN_STATS.map((name) => `* | stats ${name}(_msg) as a`),
     "* | stats values(_msg) as a | stats values(a) as b", "* | stats by (pod) uniq_values(password) x", "* | stats(pod) max(password) as x", "* | stats count() as n, values(_msg) as a", "* | stats count(), max(password)",
     "* | stats count() if (n:range[1, 5)) as a, values(_msg) as b", "* | stats count() if (n:range(1, 5]) as a, values(_msg) as b", "* | stats count() switch (case (n:1) as a, default b), row_any(_msg) as c", "* | stats count_uniq(pod) limit 5 as a, any(_msg) as b",
-    "x:in(* | stats values(_msg) as a | fields a)", "* | stats count() if (x:in(* | stats values(_msg) as a)) as n", "* | stats VALUES (_msg) as a", "* | stats\nvalues\n(_msg) as a", "* | stats unİq_values(_msg) as a", '* | stats "values"(_msg) as a', '* | stats "count"() as a',
+    "x:in(* | stats values(_msg) as a | fields a)", "* | stats count() if (x:in(* | stats values(_msg) as a)) as n", "* | stats VALUES (_msg) as a", "* | stats  values  (_msg) as a", "* | stats unİq_values(_msg) as a", '* | stats "values"(_msg) as a', '* | stats "count"() as a',
     "* | stats", "* | stats by (pod)", "* | stats by (pod", "* | stats count(", "* | stats count(), ", "* | stats new_function(_msg)", "* | stats_remote values(_msg) as a",
     // 주석과 닫히지 않은 따옴표는 어디까지가 글인지 두 쪽이 다르게 볼 수 있다.
-    "# x\n options(time_offset=7d) *", "# `\n options(time_offset=7d) * # `", "* # '\n | stream_context before 5 # '", "* # | stream_context", '"unclosed', "'unclosed", '"bad \\d escape"', '"line\nbreak"',
+    "* # x", "* # ` options(time_offset=7d) * # `", "* # ' | stream_context before 5 # '", "* # | stream_context", '"unclosed', "'unclosed", '"bad \\d escape"',
   ];
   for (const query of unproven) for (const route of [LOGS, HITS]) expect([query, ...(await errorOf(at(route, { query })))]).toEqual([query, 403, "forbidden", "query_unproven"]);
   expect(vmauth.requests).toEqual([]);
@@ -328,7 +354,7 @@ test("signals: 실제로 읽는 시각이 48시간을 넘거나 그것을 입증
       // 원시 표본을 통째로 내주는 꼴.
       "m[5m]", "m[5m:1m]", "(m[5m])", "m[5m] offset 1h",
       // 모르는 함수와, label을 바꿔 비밀의 꼴을 깨뜨리는 함수.
-      'label_replace(m, "x", "$1", "token", "ghp_(.*)")', 'label_lowercase(m, "token")', 'label_join(m, "x", "", "a")', "nope(m)", "ru(a, b)", 'k * on (i) group_left (pass) prefix "x" m', "k * on (i) group_right (pass) PREFIX 'x' m", 'k * on (i) group_left (*) prefix\n"x" m', "lаst_over_time(m)",
+      'label_replace(m, "x", "$1", "token", "ghp_(.*)")', 'label_lowercase(m, "token")', 'label_join(m, "x", "", "a")', "nope(m)", "ru(a, b)", 'k * on (i) group_left (pass) prefix "x" m', "k * on (i) group_right (pass) PREFIX 'x' m", 'k * on (i) group_left (*) prefix  "x" m', "lаst_over_time(m)",
       "m # x", "m \\[5m]", "m[5m", "m)", '{a="x}', "m;", "r\\ate(m)",
       // 창을 적지 않은 함수를 겹치면 겹마다 5분과 간격 둘만큼 더 앞을 읽는다.
       `${"rate(".repeat(9)}m${")".repeat(9)}`,

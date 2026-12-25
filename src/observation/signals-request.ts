@@ -1,7 +1,7 @@
 // 로그·지표 길 넷의 요청을 읽는다. 통과한 요청은 아는 이름의 값으로만 남고, upstream으로 가는 경로와 질의는 그 값과 고정 값으로 새로 만든다.
 // tenant(AccountID), extra_filters, nocache처럼 읽는 범위나 자료를 바꾸는 이름은 받지 않으므로 upstream의 기본값과 아래의 고정 값이 늘 선다.
-import { isBoundedLogsQl } from "./logsql.ts";
-import { LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, metricsReach, MIN_STEP_SECONDS } from "./metricsql.ts";
+import { isBoundedLogsQl, STRING as LOGSQL_STRING } from "./logsql.ts";
+import { LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, metricsReach, MIN_STEP_SECONDS, STRING as METRICSQL_STRING } from "./metricsql.ts";
 import { envelopeRefusal, NOWHERE, type Place, QUERY_MAX_BYTES, type RawRequest, readQuery, type Refusal } from "./request.ts";
 
 const MINUTE = 60_000;
@@ -59,6 +59,8 @@ interface Route {
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/;
 const STEP = /^[1-9]\d{0,5}[smh]?$/;
 const PATTERNS: Readonly<Record<string, RegExp>> = { query: /^[^]+$/, start: TIME, end: TIME, time: TIME, step: STEP, limit: /^[1-9]\d{0,2}$/ };
+// 따옴표 속에서 LF로 풀리는 이스케이프. 앞에 역슬래시가 짝수 개 있으면 그것끼리 풀린다.
+const ESCAPED_LF = /(?<!\\)(?:\\\\)*\\(?:n|012|x0[aA]|u000[aA]|U0000000[aA])/;
 // 푼 질의가 8KiB여도 한글은 인코딩하면 세 배다. 나머지는 다른 이름들의 몫이다.
 const ENCODED_MAX_BYTES = 3 * QUERY_MAX_BYTES + 1024;
 
@@ -174,10 +176,16 @@ const ROUTES: Readonly<Record<string, Route>> = {
   "/metrics/query_range": { source: { kind: "metrics", view: "query_range" }, upstream: "/api/v1/query_range", params: new Set(["query", "start", "end", "step"]), plan: planRange },
 };
 
-function queryRefusal(query: string): Refusal | null {
+// upstream은 틀린 질의를 자기 로그에 적는다. 거기 줄바꿈이 있으면 로그 수집기가 줄을 쪼개, 질의의 뒷부분이 upstream이 쓴 줄처럼 남고 다음 조회에 나온다.
+function queryRefusal(query: string, source: SignalSource["kind"]): Refusal | null {
   if (Buffer.byteLength(query) > QUERY_MAX_BYTES) return "query_too_long";
-  // 한 번 푼 뒤에도 %XX가 남으면 두 번 인코딩한 것이다. 제어 글자는 두 쪽의 토큰 규칙이 갈리는 자리다.
-  return /%[0-9a-f]{2}|[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/i.test(query) ? "query_value" : null;
+  // 줄바꿈이 아닌 제어 글자는 두 쪽의 토큰 규칙이 갈리는 자리다.
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(query)) return "query_control_char";
+  // 틀린 정규식의 오류 글에는 이스케이프를 푼 글이 그대로 들어간다. 역따옴표 속은 upstream이 풀지 않는다.
+  const strings = query.matchAll(new RegExp(source === "logs" ? LOGSQL_STRING : METRICSQL_STRING, "g"));
+  if (strings.some(([text]) => !text.startsWith("`") && ESCAPED_LF.test(text))) return "query_control_char";
+  // 한 번 푼 뒤에도 %XX가 남으면 두 번 인코딩한 것이다.
+  return /%[0-9a-f]{2}/i.test(query) ? "query_value" : null;
 }
 
 // 길 넷이 아니면 null이고, 그 요청은 Kubernetes 조회의 규칙(request.ts)이 받는다. 경로는 글자 그대로 견준다: 인코딩하거나 점을 넣은 경로는 여기 걸리지 않고 거기서 거절된다.
@@ -195,7 +203,7 @@ export function parseSignalRequest(raw: RawRequest, authority: string, configure
   if (!read.ok) return refuse(read.reason);
   const { query, ...values } = read.values;
   if (query === undefined) return refuse("query_value");
-  const wrong = queryRefusal(query);
+  const wrong = queryRefusal(query, route.source.kind);
   if (wrong !== null) return refuse(wrong);
   const plan = route.plan(query, values, now);
   if (isRefusal(plan)) return refuse(plan);

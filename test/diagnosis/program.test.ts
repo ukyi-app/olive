@@ -10,6 +10,7 @@ import { diagnose } from "../../src/diagnosis/run.ts";
 import { type AuditLine, startRelay } from "../../src/observation/relay.ts";
 import { root } from "../files.ts";
 import { type FakeApi, json, startFakeApi } from "../observation/fake-api.ts";
+import { type FakeVmauth, lines, startFakeVmauth } from "../observation/fake-vmauth.ts";
 import * as plants from "../secret-scan/plants.ts";
 import type { Note, Script, Step } from "./fake-claude.ts";
 
@@ -39,7 +40,7 @@ function freePort(): number {
   return port;
 }
 
-async function stage(steps: readonly Step[], more: Omit<Script, "steps"> = {}) {
+async function stage(steps: readonly Step[], more: Omit<Script, "steps"> = {}, vmauth?: FakeVmauth) {
   const dir = mkdtempSync(join(tmpdir(), "olive-diagnosis-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const api: FakeApi = await startFakeApi();
@@ -50,7 +51,7 @@ async function stage(steps: readonly Step[], more: Omit<Script, "steps"> = {}) {
   const port = freePort();
   const audit: AuditLine[] = [];
   const relay = await startRelay(
-    { port, authority: `127.0.0.1:${port}`, apiUrl: api.url, tokenFile: join(dir, "token"), caFile: join(dir, "ca.crt") },
+    { port, authority: `127.0.0.1:${port}`, apiUrl: api.url, tokenFile: join(dir, "token"), caFile: join(dir, "ca.crt"), ...(vmauth === undefined ? {} : { logsMetricsUrl: vmauth.url }) },
     { readText: (path) => Bun.file(path).text(), audit: (line) => audit.push(line) },
   );
   let open = true;
@@ -156,6 +157,23 @@ test("모델이 쓸 수 있는 도구는 조회 도구 다섯뿐이다: 실행 �
   expect([after("--permission-mode"), after("--setting-sources"), argv.includes("--strict-mcp-config")]).toEqual(["dontAsk", "", true]);
   expect(argv.some((part) => part.includes("dangerously") || part === "--add-dir" || part === "--settings")).toBe(false);
 });
+
+test("여러 줄 질의: 거절된 까닭이 모델에게 닿고, 한 줄로 고쳐 물은 답으로 메모가 나온다", async () => {
+  const vmauth = startFakeVmauth();
+  cleanups.push(() => vmauth.close());
+  vmauth.answer = () => lines({ _time: new Date().toISOString(), _msg: "OOMKilled web-0" });
+  const oneLine = '{app="web"} | fields _time, _msg';
+  const ask = (query: string): Step => ({ ask: [{ tool: "logs_query", args: { query } }] });
+  const s = await stage([ask('{app="web"}\n| fields _time, _msg'), ask(oneLine), { say: MEMO }], {}, vmauth);
+  const result = accepted(await s.run());
+  const [refused, answered] = s.answers();
+  expect([refused!.isError, refused!.text.startsWith("조회하지 못했다: 줄바꿈이나 제어 글자가 든 질의(query_control_char). 질의를 "), refused!.text.includes("한 줄로 고쳐 다시 물어라")]).toEqual([true, true, true]);
+  expect([answered!.isError, answered!.text.includes("OOMKilled web-0")]).toEqual([false, true]);
+  // 거절된 질의는 저장소에 닿지 않는다.
+  expect(vmauth.requests.map(({ path, query }) => [path, query.query])).toEqual([["/select/logsql/query", oneLine]]);
+  expect(result.summary).toBe("web-0이 메모리 상한에 닿아 되풀이해 죽는다.");
+  expect(texts(result, "risk")).toContain("못 본 것: 로그 조회 2번 가운데 1번은 보지 못했다(줄바꿈이나 제어 글자가 든 질의 1번).");
+}, 30_000);
 
 test("조회 도구 밖의 도구가 하나라도 광고되면 묻기 전에 멈추고 메모로 알린다", async () => {
   const s = await stage([{ ask: [PODS] }, { say: MEMO }], { extraTools: ["Bash"] });

@@ -32,7 +32,7 @@ test("Kubernetes 조회의 인자는 중계가 받는 요청이 되고, 뜻이 �
 // transport는 연결기의 요청 꼴이 틀렸을 때만 나는 까닭이다. 모델이 고칠 것이 없다.
 const REFUSALS: Readonly<Record<Refusal, "meaning" | "transport">> = {
   method_not_allowed: "transport", host_not_allowed: "transport", accept_not_allowed: "transport", upgrade_not_allowed: "transport", body_not_allowed: "transport", query_duplicate: "transport",
-  target_form: "meaning", path_not_allowed: "meaning", resource_not_allowed: "meaning", name_invalid: "meaning", query_not_allowed: "meaning", query_value: "meaning", query_too_long: "meaning",
+  target_form: "meaning", path_not_allowed: "meaning", resource_not_allowed: "meaning", name_invalid: "meaning", query_not_allowed: "meaning", query_value: "meaning", query_control_char: "meaning", query_too_long: "meaning",
   not_configured: "meaning", query_unproven: "meaning", range_exceeded: "meaning", step_too_small: "meaning",
 };
 const CODES: Readonly<Record<RelayFailure["code"], true>> = {
@@ -153,6 +153,21 @@ test("꼴이 맞는 값의 거절에는 꼴 대신 실제 까닭만 말하고, �
   }
   // 안내대로 고친 질의를 중계가 받는다.
   for (const query of ['~"/api.2Fv1"', '{namespace="web"}']) expect([query, asked("logs_query", { query, start: at("11:40:00"), end: at("11:50:00") }).key]).toEqual([query, "ok"]);
+});
+
+test("여러 줄 질의의 거절은 한 줄로 고쳐 다시 물으라고 알리고, 질의를 받는 도구의 설명에도 그 말이 있다", () => {
+  const cases: readonly (readonly [RouteName, string, string])[] = [
+    ["logs_query", '{app="web"}\n| fields _time, _msg', '{app="web"} | fields _time, _msg'],
+    ["logs_hits", String.raw`_msg:~"panic\ngoroutine"`, '_msg:~"panic.goroutine"'],
+    ["metrics_query", "sum(\n\trate(m[5m])\n) by (pod)", "sum(rate(m[5m])) by (pod)"],
+    ["metrics_query_range", String.raw`m{a=~"x\ny"}`, 'm{a=~"x.y"}'],
+  ];
+  for (const [name, query, fixed] of cases) {
+    const { key, advice } = asked(name, { query });
+    expect([name, key, meaningOf(key), advice.includes("한 줄로 고쳐 다시 물어라"), advice.includes(query)]).toEqual([name, "query_control_char", "줄바꿈이나 제어 글자가 든 질의", true, false]);
+    expect([name, asked(name, { query: fixed }).key]).toEqual([name, "ok"]);
+  }
+  for (const { name, description, inputSchema } of TOOLS) expect([name, /질의는 한 줄로 쓴다/.test(description)]).toEqual([name, "query" in inputSchema.properties]);
 });
 
 test("로그 조회의 설명과 줄이라는 안내는 _time을 함께 고르게 한다", () => {
