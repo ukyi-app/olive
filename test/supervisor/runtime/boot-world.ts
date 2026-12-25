@@ -28,6 +28,7 @@ import { createIssuance, type IssuancePorts } from "../../../src/supervisor/runt
 import { createAnswerLines } from "../../../src/supervisor/runtime/answers.ts";
 import { createQueryBook } from "../../../src/supervisor/runtime/query-book.ts";
 import { createSharedClock, type SharedClock } from "../../../src/supervisor/runtime/shared-clock.ts";
+import { createStoreProbe } from "../../../src/supervisor/runtime/store-probe.ts";
 import { createWireSink, type WireSinkPorts } from "../../../src/supervisor/runtime/sink.ts";
 import type { ConnectionServer, ConnectionServerOptions, MaterialReload, StartResult } from "../../../src/supervisor/transport/server.ts";
 import { type IntakeGate, type LedgerEffects, ledgerAuthority, ledgerEffects } from "../../../src/supervisor/frontdoor/effects.ts";
@@ -281,6 +282,7 @@ export function capturingMakers(captured: Captured, trace: Trace, over: Partial<
       captured.toolCalls = (captured.toolCalls ?? 0) + 1;
       return createToolCalls(ports);
     },
+    storeProbe: createStoreProbe,
     ...over,
   };
 }
@@ -439,7 +441,16 @@ export function world(over: { settings?: Partial<SupervisorSettings>; makers?: P
     },
     createResultBackend: (options) => {
       trace.push("results");
-      return { status: "ok", backend: { dir: options.dir } as never };
+      // 기동의 쓰기 시험을 지날 만큼만 한다. 목록은 없어 정리는 모두 모름이다.
+      const records = new Map<string, Uint8Array>();
+      const backend = {
+        dir: options.dir,
+        putNew: (key: string, bytes: Uint8Array) => (records.has(key) ? { status: "exists" } : (records.set(key, bytes), { status: "stored" })),
+        read: (key: string) => (records.has(key) ? { status: "ok", bytes: records.get(key) } : { status: "absent" }),
+        remove: (key: string) => ({ status: records.delete(key) ? "removed" : "absent" }),
+        has: (key: string) => ({ status: records.has(key) ? "present" : "absent" }),
+      };
+      return { status: "ok", backend: backend as never };
     },
     startServer: (options) => fake.start(options),
     credentialFiles: { read: async () => ({ kind: "missing" }) as never },
