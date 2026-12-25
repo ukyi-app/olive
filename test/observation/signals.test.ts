@@ -139,7 +139,7 @@ test("signals: 허용한 이름만 한 번씩 받고, tenant·필터·시간 제
     expect(await errorOf(`${route}?query=up&query=up`)).toEqual([403, "forbidden", "query_duplicate"]);
     expect(await errorOf(`${route}?query=up&start=${NOW}&start=${NOW}`)).toEqual([403, "forbidden", route === INSTANT ? "query_not_allowed" : "query_duplicate"]);
     for (const target of [route, `${route}?`, `${route}?query=`, `${route}?start=${NOW}`]) expect([target, (await errorOf(target))[0]]).toEqual([target, 403]);
-    for (const value of ["%2575p", "up%2522", "%zz", "up%00", "up%0d", "%C2%85up", "up%1b"]) expect([route, value, ...(await errorOf(`${route}?query=${value}`))]).toEqual([route, value, 403, "forbidden", "query_value"]);
+    for (const value of ["%2575p", "up%2522", "%zz"]) expect([route, value, ...(await errorOf(`${route}?query=${value}`))]).toEqual([route, value, 403, "forbidden", "query_value"]);
   }
   // 이름마다 받는 길이 다르다.
   for (const [route, name] of [[LOGS, "step"], [LOGS, "time"], [HITS, "limit"], [HITS, "time"], [INSTANT, "start"], [INSTANT, "end"], [INSTANT, "step"], [INSTANT, "limit"], [RANGE, "time"], [RANGE, "limit"]] as const) {
@@ -254,7 +254,7 @@ test("signals: hits의 묶음은 창의 끝에 맞추고, 물은 창을 답에 �
   expect([from, offset, (Date.parse(from!) + Number.parseInt(offset!)) % 60_000]).toEqual(["2026-01-02T11:00:30.250Z", "29750ms", 0]);
 });
 
-test("signals: 질의는 풀어서 8KiB까지이고, 인코딩으로 세 배가 되어도 받는다", async () => {
+test("signals: 질의는 풀어서 로그 8KiB, 지표 2KiB까지이고, 인코딩으로 세 배가 되어도 받는다", async () => {
   const seen: (string | null)[] = [];
   const upstream = await startRawUpstream((line) => {
     const url = new URL(line.split(" ")[1]!, "http://upstream");
@@ -263,11 +263,11 @@ test("signals: 질의는 풀어서 8KiB까지이고, 인코딩으로 세 배가 
     return ["HTTP/1.1 200 OK", `content-type: ${type}`, `content-length: ${body.length}`, "", body].join("\r\n");
   });
   const wide = await start(upstream.url);
-  for (const [route, wrap] of [[LOGS, (text: string) => `"${text}"`], [INSTANT, (text: string) => `m{a="${text}"}`]] as const) {
-    const room = 8 * 1024 - wrap("").length;
+  for (const [route, max, wrap] of [[LOGS, 8 * 1024, (text: string) => `"${text}"`], [INSTANT, 2 * 1024, (text: string) => `m{a="${text}"}`]] as const) {
+    const room = max - wrap("").length;
     const korean = "가".repeat(Math.floor(room / 3)) + "a".repeat(room % 3);
     const full = wrap(korean);
-    expect(Buffer.byteLength(full)).toBe(8 * 1024);
+    expect(Buffer.byteLength(full)).toBe(max);
     seen.length = 0;
     expect((await get(at(route, { query: full }), wide.port)).status).toBe(200);
     expect(await errorOf(at(route, { query: wrap(`${korean}a`) }), wide.port)).toEqual([403, "forbidden", "query_too_long"]);
@@ -277,17 +277,101 @@ test("signals: 질의는 풀어서 8KiB까지이고, 인코딩으로 세 배가 
   upstream.close();
 });
 
+// 운영과 같은 판의 저장소를 메모리 한도 너머로 밀어 끝낸 꼴들이다.
+test("signals: 저장소를 메모리로 끝내는 꼴은 상한을 넘으면 거절하고, 상한까지는 받는다", async () => {
+  const times = (unit: string, count: number) => unit.repeat(count);
+  const refused: readonly (readonly [string, string, string])[] = [
+    ...[times("(m+", 1_000) + "m" + times(")", 1_000), "m" + times("+m", 1_024), "m" + times("^m", 1_024), "m" + times(" and m", 512), "(m" + times(",m", 1_023) + ")"].map((query) => [INSTANT, query, "query_too_long"] as const),
+    ...["sort by (_msg)", "uniq by (_msg)", "fields _msg"].map((pipe) => [LOGS, "*" + times(` | ${pipe}`, 9), "query_too_many_pipes"] as const),
+    // 겹친 것과 이은 것을 모두 센다. 묶는 말을 앞에 적어도 같다.
+    ...['count_values("x", {__name__!=""}) or count_values("x", {__name__!=""})', 'count_values("x", count_values("y", m))', 'COUNT_VALUES("x", m) + count_values by (a) ("y", n)', 'count_values without(a) ("x", m) or Count_Values by (b) ("x", m)']
+      .flatMap((query) => [INSTANT, RANGE].map((route) => [route, query, "query_too_many_count_values"] as const)),
+    // 하위 질의의 파이프도 센다.
+    [LOGS, "_msg:in(* | sort by (_msg) | fields _msg)" + times(" | sort by (_msg)", 7), "query_too_many_pipes"],
+    ...[
+      times(".{1000}", 2), `(?i)${times(".{1000}", 1_100)}`, "[^a]{1000}[^a]{1}", "a{999}b{2}", ".{0,1000}.{1}", ".{1000,}.{1}",
+      // 괄호와 겹친 되풀이는 앞의 글 전체에 곱해 센다.
+      `(${times("a", 99)}){10}`, "((a{10}){10}){10}", "(a|b){300}", "(abc)(?i){300}", String.raw`(abcd)\\Q\\E{300}`, String.raw`(abcd){2}\\Q\\E{300}`, String.raw`(abcd)*\\Q\\E{300}`,
+      // 따옴표 속의 이스케이프로 적은 되풀이.
+      String.raw`.\x7b1000}.{1}`, String.raw`.\u007b1000\u007d.{1}`,
+    ].flatMap((regex) => (regex.length > 2_000 ? [LOGS] : [LOGS, HITS, INSTANT, RANGE]).map((route) => [route, route === LOGS || route === HITS ? `_msg:~"${regex}"` : `m{a=~"${regex}"}`, "query_repeat_too_large"] as const)),
+    [LOGS, '{pod=~".{600}"} _msg:~".{401}"', "query_repeat_too_large"], [INSTANT, 'm{a=~".{600}"} + m{a=~".{401}"}', "query_repeat_too_large"], [INSTANT, String.raw`m{a=~".\1731000}.{1}"}`, "query_repeat_too_large"], [LOGS, "_msg:~`.{1000}.{1}`", "query_repeat_too_large"],
+  ];
+  for (const [route, query, reason] of refused) expect([route, query, ...(await errorOf(at(route, { query })))]).toEqual([route, query, 403, "forbidden", reason]);
+  expect(vmauth.requests).toEqual([]);
+
+  const kept: readonly (readonly [string, string])[] = [
+    [LOGS, "*" + times(" | sort by (_msg)", 8)], [HITS, "_msg:in(* | fields _msg)" + times(" | sort by (_msg)", 7)], [LOGS, `"${times("| ", 50)}"${times(" | sort by (_msg)", 8)}`],
+    [LOGS, '_msg:~".{1000}"'], [LOGS, '_msg:~"(?i)a{999}b{1}"'], [LOGS, String.raw`_msg:~"^(\\d{1,3}\\.){3}\\d{1,3} [0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}"`], [INSTANT, 'm{a=~".{0,1000}"}'],
+    // 되풀이가 아닌 글: Go가 받지 않는 수, 수가 아닌 것.
+    [LOGS, '_msg:"id {1001} {a} {,5} {}"'], [INSTANT, 'm{path=~"/v1/{id}/.*"}'], ["/metrics/query", "m" + times("+m", 1_023)],
+  ];
+  for (const [route, query] of kept) expect([route, query, (await get(at(route, { query }))).status]).toEqual([route, query, 200]);
+});
+
+test("signals: 제어 글자나 줄바꿈으로 풀리는 이스케이프가 든 질의는 까닭을 따로 알리고 upstream에 묻지 않는다", async () => {
+  const encoded = ["%0a", "%0A", "%0d", "%0D", "%0D%0A", "%09", "%00", "%0b", "%1b", "%7f", "%C2%85", "%E2%80%A8", "%E2%80%A9"];
+  for (const route of ROUTES) {
+    for (const value of encoded.flatMap((char) => [`up${char}`, `${char}up`, `up%20${char}%20or%20up`, `%22a${char}b%22`, `%60a${char}b%60`])) expect([route, value, ...(await errorOf(`${route}?query=${value}`))]).toEqual([route, value, 403, "forbidden", "query_control_char"]);
+    // 한 번 풀어도 인코딩이 남는 질의다.
+    for (const value of ["up%250a", "up%250A", "up%250D", "up%2509", "up%25250a"]) expect([route, value, (await errorOf(`${route}?query=${value}`))[2]]).toEqual([route, value, "query_value"]);
+  }
+  const wraps = { [LOGS]: (text: string) => `_msg:~${text}`, [HITS]: (text: string) => `{app=~${text}}`, [INSTANT]: (text: string) => `m{a=~${text}}`, [RANGE]: (text: string) => `sum(m{b="\\\\",a=~${text}})` };
+  // upstream이 줄바꿈으로 푸는 꼴. 앞의 역슬래시가 짝수면 그것끼리 짝이 된다.
+  const breaks = [String.raw`"(\n"`, String.raw`'(\n'`, String.raw`"a\x0ab"`, String.raw`"a\x0Ab"`, String.raw`"a\u000ab"`, String.raw`"a\u000Ab"`, String.raw`"a\\\nb"`, String.raw`"a\"\nb"`];
+  // 줄바꿈으로 풀지 않는 꼴. 정규식의 \n은 오류 글에도 두 글자로 남는다.
+  const kept = ["`a\\nb`", "`a\\\\x0ab`", String.raw`"a\\nb"`, String.raw`"a\\x0ab"`, String.raw`"a\tb"`, String.raw`"a\x1bb"`, String.raw`"a\\sb n x0a"`];
+  for (const route of ROUTES) {
+    for (const text of breaks) expect([route, text, ...(await errorOf(at(route, { query: wraps[route](text) })))]).toEqual([route, text, 403, "forbidden", "query_control_char"]);
+    expect(vmauth.requests).toEqual([]);
+    for (const text of kept) expect([route, text, (await get(at(route, { query: wraps[route](text) }))).status]).toEqual([route, text, 200]);
+    expect(vmauth.requests.map((seen) => seen.query.query!)).toEqual(kept.map(wraps[route]));
+    vmauth.requests.length = 0;
+  }
+  // 역따옴표 속의 \x0a는 LogsQL에서는 어디서도 풀리지 않고, MetricsQL에서는 이름 자리면 풀린다.
+  for (const [route, status] of [[LOGS, 200], [HITS, 200], [INSTANT, 403], [RANGE, 403]] as const) expect([route, (await get(at(route, { query: wraps[route]("`a\\x0ab`") }))).status]).toEqual([route, status]);
+  vmauth.requests.length = 0;
+  // MetricsQL에만 있는 꼴. LogsQL의 글로는 읽지 않아 query_unproven으로 거절된다.
+  for (const text of [String.raw`"a\012b"`, String.raw`"a\U0000000ab"`, String.raw`"a\X0ab"`, String.raw`"a\U000ab"`]) {
+    for (const [route, reason] of [[LOGS, "query_unproven"], [HITS, "query_unproven"], [INSTANT, "query_control_char"], [RANGE, "query_control_char"]] as const) expect([route, text, (await errorOf(at(route, { query: wraps[route](text) })))[2]]).toEqual([route, text, reason]);
+  }
+  expect(vmauth.requests).toEqual([]);
+});
+
+// metricsql v0.87.6 lexer.go의 decodeEscapeSequence: 이름은 따옴표의 종류와 상관없이 \x·\X 두 자리와 \u·\U 네 자리를 글자로 풀고, 나머지는 역슬래시만 뗀다.
+test("signals: MetricsQL이 이름을 읽는 자리에서 줄바꿈으로 풀리는 이스케이프는 어느 따옴표로 적어도 거절한다", async () => {
+  const sites: readonly ((name: string) => string)[] = [
+    (name) => `m{${name}=~"("}`, (name) => `m{${name}!~"("}`, (name) => `m{${name}="b"}`, (name) => `{${name}}`, (name) => `{${name},a=~"("}`,
+    (name) => `sum(m) by (${name})`, (name) => `sum without (a, ${name}) (m)`, (name) => `m * on (${name}) n`, (name) => `m * ignoring (${name}) n`, (name) => `m * on (a) group_left (${name}) n`, (name) => `m * on (a) group_right (${name}) n`,
+  ];
+  const quoted = (body: string) => ['"', "'", "`"].map((quote) => `${quote}${body}${quote}`);
+  const breaks = ["\\x0a", "\\x0A", "\\X0a", "\\X0A", "\\u000a", "\\u000A", "\\U000a", "\\U000A", "\\\\\\x0a"].flatMap((escape) => quoted(`a${escape}b`));
+  // 줄바꿈으로 풀리지 않아도 이름에는 역슬래시를 받지 않는다.
+  const escaped = [...["a\\\\x0ab", "a\\x5cx0ab", "a\\x0bb"].flatMap(quoted), "`a\\nb`"];
+  const kept = quoted("a.b/c");
+  for (const route of [INSTANT, RANGE]) {
+    for (const site of sites) for (const name of breaks) expect([route, site(name), ...(await errorOf(at(route, { query: site(name) })))]).toEqual([route, site(name), 403, "forbidden", "query_control_char"]);
+    for (const site of sites) for (const name of escaped) expect([route, site(name), (await errorOf(at(route, { query: site(name) })))[2]]).toEqual([route, site(name), "query_unproven"]);
+    for (const query of ["a\\x0ab", "a\\x0ab{c=~\"(\"}", "\\x0ab", "m{a\\x0ab=~\"(\"}", "m{a\\X0ab=~\"(\"}", "sum(m) by (a\\u000ab)", "m * on (a\\U000ab) n", "su\\x0am(m)"]) expect([route, query, (await errorOf(at(route, { query })))[2]]).toEqual([route, query, "query_unproven"]);
+    expect(vmauth.requests).toEqual([]);
+    const queries = sites.flatMap((site) => kept.map(site));
+    for (const query of queries) expect([route, query, (await get(at(route, { query }))).status]).toEqual([route, query, 200]);
+    expect(vmauth.requests.map((seen) => seen.query.query!)).toEqual(queries);
+    vmauth.requests.length = 0;
+  }
+});
+
 // VictoriaLogs v1.53.0 lib/logstorage/pipe_stats.go의 initStatsFuncParsers에서 수만 내는 여섯을 뺀 이름.
 const UNPROVEN_STATS = ["any", "avg", "field_max", "field_min", "histogram", "json_values", "max", "median", "min", "quantile", "rate_sum", "row_any", "row_max", "row_min", "stddev", "sum", "uniq_values", "values"];
 
 test("signals: 시간 창을 풀거나 창 밖을 읽는 LogsQL은 입증하지 못함으로 거절한다", async () => {
   const unproven = [
     // 전역 시간 필터를 끄거나 옮기는 옵션. 하위 질의 안에도 쓸 수 있다.
-    "options(ignore_global_time_filter=true) *", "OPTIONS (time_offset=30d) error", "options\n(global_filter=(x)) *", "optİons(ignore_global_time_filter=true) *",
+    "options(ignore_global_time_filter=true) *", "OPTIONS (time_offset=30d) error", "options  (global_filter=(x)) *", "optİons(ignore_global_time_filter=true) *",
     "user_id:in(options(ignore_global_time_filter=true) error | fields user_id)", "_stream_id:in(options(time_offset=7d) * | fields _stream_id)",
     '"a" options(ignore_global_time_filter=true) *', "'\\'' options(time_offset=7d) *", "`\\` options(time_offset=7d) *",
     // 앞뒤 줄을 창 밖에서 더 읽는다.
-    "error | stream_context before 5", "error | STREAM_CONTEXT before 5", "x:in(error | stream_context before 5 | fields x)", "error |\tstream_context after 1",
+    "error | stream_context before 5", "error | STREAM_CONTEXT before 5", "x:in(error | stream_context before 5 | fields x)", "error |  stream_context after 1",
     // 값을 바꿔 비밀의 꼴을 깨뜨리거나, 다른 질의를 끌어오거나, 줄을 지어낸다.
     '* | extract "ghp_<rest>"', '* | replace ("ghp_", "")', '* | format "<hexencode:_msg>"', "* | rename password as x", "* | copy _msg x", "* | hash(_msg) x", "* | union (x)", "* | join by (x) (y)", "* | math 1 as x", "* | generate_sequence 100", "* | split \"\" from _msg", "* | unpack_json", "* | query_stats", "* | facets",
     // 이름 없는 파이프, 모르는 파이프.
@@ -296,10 +380,10 @@ test("signals: 시간 창을 풀거나 창 밖을 읽는 LogsQL은 입증하지 
     ...UNPROVEN_STATS.map((name) => `* | stats ${name}(_msg) as a`),
     "* | stats values(_msg) as a | stats values(a) as b", "* | stats by (pod) uniq_values(password) x", "* | stats(pod) max(password) as x", "* | stats count() as n, values(_msg) as a", "* | stats count(), max(password)",
     "* | stats count() if (n:range[1, 5)) as a, values(_msg) as b", "* | stats count() if (n:range(1, 5]) as a, values(_msg) as b", "* | stats count() switch (case (n:1) as a, default b), row_any(_msg) as c", "* | stats count_uniq(pod) limit 5 as a, any(_msg) as b",
-    "x:in(* | stats values(_msg) as a | fields a)", "* | stats count() if (x:in(* | stats values(_msg) as a)) as n", "* | stats VALUES (_msg) as a", "* | stats\nvalues\n(_msg) as a", "* | stats unİq_values(_msg) as a", '* | stats "values"(_msg) as a', '* | stats "count"() as a',
+    "x:in(* | stats values(_msg) as a | fields a)", "* | stats count() if (x:in(* | stats values(_msg) as a)) as n", "* | stats VALUES (_msg) as a", "* | stats  values  (_msg) as a", "* | stats unİq_values(_msg) as a", '* | stats "values"(_msg) as a', '* | stats "count"() as a',
     "* | stats", "* | stats by (pod)", "* | stats by (pod", "* | stats count(", "* | stats count(), ", "* | stats new_function(_msg)", "* | stats_remote values(_msg) as a",
     // 주석과 닫히지 않은 따옴표는 어디까지가 글인지 두 쪽이 다르게 볼 수 있다.
-    "# x\n options(time_offset=7d) *", "# `\n options(time_offset=7d) * # `", "* # '\n | stream_context before 5 # '", "* # | stream_context", '"unclosed', "'unclosed", '"bad \\d escape"', '"line\nbreak"',
+    "* # x", "* # ` options(time_offset=7d) * # `", "* # ' | stream_context before 5 # '", "* # | stream_context", '"unclosed', "'unclosed", '"bad \\d escape"',
   ];
   for (const query of unproven) for (const route of [LOGS, HITS]) expect([query, ...(await errorOf(at(route, { query })))]).toEqual([query, 403, "forbidden", "query_unproven"]);
   expect(vmauth.requests).toEqual([]);
@@ -328,7 +412,7 @@ test("signals: 실제로 읽는 시각이 48시간을 넘거나 그것을 입증
       // 원시 표본을 통째로 내주는 꼴.
       "m[5m]", "m[5m:1m]", "(m[5m])", "m[5m] offset 1h",
       // 모르는 함수와, label을 바꿔 비밀의 꼴을 깨뜨리는 함수.
-      'label_replace(m, "x", "$1", "token", "ghp_(.*)")', 'label_lowercase(m, "token")', 'label_join(m, "x", "", "a")', "nope(m)", "ru(a, b)", 'k * on (i) group_left (pass) prefix "x" m', "k * on (i) group_right (pass) PREFIX 'x' m", 'k * on (i) group_left (*) prefix\n"x" m', "lаst_over_time(m)",
+      'label_replace(m, "x", "$1", "token", "ghp_(.*)")', 'label_lowercase(m, "token")', 'label_join(m, "x", "", "a")', "nope(m)", "ru(a, b)", 'k * on (i) group_left (pass) prefix "x" m', "k * on (i) group_right (pass) PREFIX 'x' m", 'k * on (i) group_left (*) prefix  "x" m', "lаst_over_time(m)",
       "m # x", "m \\[5m]", "m[5m", "m)", '{a="x}', "m;", "r\\ate(m)",
       // 창을 적지 않은 함수를 겹치면 겹마다 5분과 간격 둘만큼 더 앞을 읽는다.
       `${"rate(".repeat(9)}m${")".repeat(9)}`,
@@ -349,6 +433,59 @@ test("signals: 실제로 읽는 시각이 48시간을 넘거나 그것을 입증
   ];
   for (const query of bounded) expect([query, (await get(at(INSTANT, { query }))).status]).toEqual([query, 200]);
   expect(vmauth.requests.map((seen) => seen.query.query!)).toEqual(bounded);
+});
+
+// VictoriaMetrics는 이항 연산이 든 식을 글로 적었다가 다시 읽는다. 그때 이름을 제 꼴로 적지 못하면 저장소의 프로세스가 끝난다.
+test("signals: 저장소가 다시 읽지 못할 이름이 든 MetricsQL은 어느 자리에 적어도 거절한다", async () => {
+  const names = [
+    '""', "''", "``", '"\ufffd"', String.raw`"a\ud800"`, String.raw`'\00a\u0a00a'`, "`a\\ud800`", '"\u0a00"', '"a\u{10ffff}"', String.raw`"a\-b"`, '"가"', '"\u212a"', '"1a"', '"a b"', `"a'b"`,
+    // 이름이지만 다시 적으면 수로 읽힌다.
+    '"nan"', '"NaN"', "'inf'", "`Inf`",
+  ];
+  const places: readonly ((name: string) => string)[] = [
+    (name) => `m{${name}="b"} + 1`, (name) => `m{a="b", ${name} =~ "b"} + 1`, (name) => `m{a="b",${name}!="b"} + 1`, (name) => `{${name}} * on(a) {${name}}`, (name) => `{${name},a="b"} + 1`,
+    (name) => `m * on(${name}) n`, (name) => `m * on(a) group_left(b, ${name}) n`, (name) => `sum(m) by (${name}) + 1`, (name) => `count_values(${name}, m) + 1`,
+    // 지표의 이름은 __name__의 값으로도 적는다. 이어 붙인 글은 조각마다 보아서는 알 수 없다.
+    (name) => `{__name__=${name},a="b"} + 1`, (name) => `{"__name__" = ${name},a="b"} + 1`, (name) => `{a="b",'__name__'=${name}} + 1`, (name) => `{__name__="a"+${name}} + 1`, (name) => `m{a="b"+${name}} + 1`,
+  ];
+  const refused = [String.raw`m * on("a\ud800") n`, 'm{""="b"} + 1', String.raw`{'\00a\u0a00a'} * on(a) {'\00a\u0a00a'}`, ...places.flatMap((place) => names.map(place)), '{__name__="n"+"an",a="b"} + 1', '{__name__="in" + "f",a="b"} + 1',
+    // 괄호와 빈 {}는 다시 적을 때 지워져, 지표 이름으로 쓴 모으는 함수가 함수로 읽힌다.
+    "(sum) and n", "sum{} default 1", "(+(SUM)) unless n", "irate(max[5m]) + 1", "(mode offset 5m) or n", '{"count"} and n', "{'Topk'} if n", '{__name__="min"} or n', '{a="b","avg",c="d"} and n'];
+  for (const query of refused) for (const route of [INSTANT, RANGE]) expect([query, ...(await errorOf(at(route, { query })))]).toEqual([query, 403, "forbidden", "query_unproven"]);
+  expect(vmauth.requests).toEqual([]);
+
+  const kept = [
+    'm{a=""} + 1', 'm{a!="",b=~"가|\ufffd|nan"} * on (a) n', 'm{a="nan",b=\'inf\',c!~`x y.*`} + 1', 'm{path="/a b", code!~ "5.."} / 2', '{__name__=~"node_.+|nan"} > 0', '{__name__!="nan",a="b"} + 1', '{__name__="job:m:rate5m",a="b"} + 1',
+    '{"http.server.duration",a="b"} + 1', 'm{"k8s.pod.name"="web-0","app.kubernetes.io/name"=~"w.+"} + 1', 'sum(m) by ("k8s.pod.name") / on ("k8s.pod.name") n', 'count_values("version", m) + 1', 'sort_by_label(m + 1, "pod")', 'quantiles("phi", 0.5, 0.9, m) + 1', 'histogram_quantile(0.9, m, "le") + 1', "nan + inf",
+    'avg(m{mode="idle", "group" = "a"}) by (mode) and n', "sum without (count, mode) (m) or n", "SUM  BY(min) (m) and max(n)", "m * on (group) group_left (mode, max) n", 'count_values("mode", m) and n', '{__name__=~"sum|max"} and n',
+  ];
+  for (const query of kept) expect([query, (await get(at(INSTANT, { query }))).status]).toEqual([query, 200]);
+  expect(vmauth.requests.map((seen) => seen.query.query!)).toEqual(kept);
+});
+
+// metricsql v0.87.6 parser.go의 AppendString은 아래 꼴을 다시 읽을 수 없는 글로 적는다. 이름의 글자는 모두 정상이다.
+test("signals: 저장소가 다시 적다가 깨뜨리는 꼴의 MetricsQL은 거절하고, 같은 것을 묻는 다른 꼴은 받는다", async () => {
+  const refused = [
+    // 이름만 든 묶음을 건너뛰며 or도 빠뜨린다: m{a="b"c="d"}.
+    'm{a="b" or __name__="m" or c="d"} + 1', '{"m",a="b" or "m" or "m",c="d"} / 2', '-m{a="b" or __name__="m" or c="d"}',
+    // 묶음이 둘이거나 이름이 없어도 가리지 않는다.
+    'm{a="b" or c="d"}', 'm{a="b"OR c="d"}', "m{a='b' oR c='d'}", 'm{a="b" or or="c"}', 'm{or="x" or a="b"}', 'm{or}', 'm{a="b" or (c="d")}', 'n + sum(rate(m{a="b" or c="d"}[5m])) by (a)',
+    // 괄호와 빈 {}를 지워 지표 이름이 연산자의 말로 읽힌다: 0 - on[5m].
+    "abs(-on[5m])", "abs(m + (ignoring[5m]))", "abs(m == (BOOL[5m]))", "abs(m * on(a) (group_left[5m]))", "abs(m * on(a) (group_right{}[5m]))", "abs(m and (fill[5m]))", 'abs(m + {"on"}[5m])', "abs(m + {'on',a='b'}[5m])", 'abs(m + (on{a="b"}[5m]))',
+    'abs(m * on(a) group_left() ({"prefix"}[5m]))', 'abs(m unless ({__name__="fill_left"}[5m]))', "abs(m or (fill_right[5m]))",
+    // 글 뒤의 +에 붙은 이름은 이어 붙일 글로 읽힌다: "a" + m.
+    '"a" + (m)', '"a" + m{}', '("a") + (m)', '("a",) + (m)', 'm == "a" + (n)', 'm != ("a") + n{}', 'abs("a" + (m))', '"a" + (0/0)', 'm{a="b"} =="a"+(n)', '"a" == m',
+  ];
+  for (const query of refused) for (const route of [INSTANT, RANGE]) expect([query, ...(await errorOf(at(route, { query })))]).toEqual([query, 403, "forbidden", "query_unproven"]);
+  expect(vmauth.requests).toEqual([]);
+
+  const kept = [
+    'm{a="b"} or m{c="d"}', '(m{a="b"} or m or m{c="d"}) + 1', '-m{a=~"b|d"}', 'm{a="x or y",b!~"p or q"} + 1', 'm{or="x"} + 1', 'm{a="b", "or" =~ "c", OR != "d"} + 1', "sum(m) by (or) + 1", 'sum(rate(m{a=~"b|c"}[5m])) by (a) OR n',
+    "m > bool n", "m >= BOOL on(a) n", "m * on(a) group_left n", "m * ignoring (a) group_right() n", 'm{on="a",bool="b"} + 1', "sum(m) by (on, fill, bool) + 1",
+    'count_values("version", m) + n', 'count_values by (pod) ("version", m) + 1', 'topk_max(3, m, "other")', 'sort_by_label(m, "a", "b") + 1', 'm == "a"', 'abs(m != "가 x") + 1',
+  ];
+  for (const query of kept) expect([query, (await get(at(INSTANT, { query }))).status]).toEqual([query, 200]);
+  expect(vmauth.requests.map((seen) => seen.query.query!)).toEqual(kept);
 });
 
 const PATTERNED = [plants.GITHUB_TOKEN, plants.MODEL_KEY, plants.TAILSCALE_KEY, plants.AWS_KEY, plants.JWT, plants.DISCORD_WEBHOOK, plants.EMAIL, plants.TAILNET_HOST, plants.TAILSCALE_IP, plants.TAILSCALE_IP6, plants.RANDOM_TOKEN];

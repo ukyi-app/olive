@@ -12,7 +12,7 @@ const PIPES: ReadonlySet<string> = new Set([
 const STATS: ReadonlySet<string> = new Set(["count", "count_empty", "count_uniq", "count_uniq_hash", "sum_len", "rate"]);
 
 // Go의 strconv가 푸는 꼴만 글로 본다. 다른 이스케이프가 있으면 VictoriaLogs는 따옴표를 한 글자로 읽어, 어디까지가 글인지가 달라진다.
-const STRING = /"(?:[^"\\\n]|\\(?:[abfnrtv\\"]|x[0-9A-Fa-f]{2}|u(?![dD][89A-Fa-f])[0-9A-Fa-f]{4}))*"|'(?:[^'\\\n]|\\(?:[abfnrtv\\']|x[0-9A-Fa-f]{2}|u(?![dD][89A-Fa-f])[0-9A-Fa-f]{4}))*'|`[^`]*`/y;
+export const STRING = /"(?:[^"\\\n]|\\(?:[abfnrtv\\"]|x[0-9A-Fa-f]{2}|u(?![dD][89A-Fa-f])[0-9A-Fa-f]{4}))*"|'(?:[^'\\\n]|\\(?:[abfnrtv\\']|x[0-9A-Fa-f]{2}|u(?![dD][89A-Fa-f])[0-9A-Fa-f]{4}))*'|`[^`]*`/y;
 const PIPE = /\|\s*([a-z_]+)(?=[\s|()]|$)/y;
 const STATS_BY = /\s*(?:by\s*)?(?=\()/iy;
 const STATS_FUNCTION = /\s*([a-z_]+)\s*(?=\()/iy;
@@ -41,6 +41,11 @@ function onlyCounts(bare: string, from: number): boolean {
     at += at < 0 ? 0 : 1;
   }
   return false;
+}
+
+// 파이프는 저마다 메모리를 들므로 하위 질의의 것까지 센다.
+export function countPipes(query: string): number {
+  return query.replace(new RegExp(STRING, "g"), '""').split("|").length - 1;
 }
 
 export function isBoundedLogsQl(query: string): boolean {
