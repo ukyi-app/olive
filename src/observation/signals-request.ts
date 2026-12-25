@@ -59,8 +59,10 @@ interface Route {
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/;
 const STEP = /^[1-9]\d{0,5}[smh]?$/;
 const PATTERNS: Readonly<Record<string, RegExp>> = { query: /^[^]+$/, start: TIME, end: TIME, time: TIME, step: STEP, limit: /^[1-9]\d{0,2}$/ };
-// 따옴표 속에서 LF로 풀리는 이스케이프. 앞에 역슬래시가 짝수 개 있으면 그것끼리 풀린다.
+// 두 저장소가 글을 푸는 Go의 strconv에서 LF가 되는 이스케이프. 역따옴표 속은 풀지 않는다. 앞에 역슬래시가 짝수 개 있으면 그것끼리 풀린다.
 const ESCAPED_LF = /(?<!\\)(?:\\\\)*\\(?:n|012|x0[aA]|u000[aA]|U0000000[aA])/;
+// MetricsQL은 이름(지표, label, by·on의 목록)을 따로 푼다(metricsql v0.87.6 lexer.go의 decodeEscapeSequence). 역따옴표 속도 풀고, x와 u의 대소문자를 가리지 않으며, U도 네 자리다.
+const NAME_LF = /(?<!\\)(?:\\\\)*\\(?:[xX]0[aA]|[uU]000[aA])/;
 // 푼 질의가 8KiB여도 한글은 인코딩하면 세 배다. 나머지는 다른 이름들의 몫이다.
 const ENCODED_MAX_BYTES = 3 * QUERY_MAX_BYTES + 1024;
 
@@ -181,9 +183,9 @@ function queryRefusal(query: string, source: SignalSource["kind"]): Refusal | nu
   if (Buffer.byteLength(query) > QUERY_MAX_BYTES) return "query_too_long";
   // 줄바꿈이 아닌 제어 글자는 두 쪽의 토큰 규칙이 갈리는 자리다.
   if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(query)) return "query_control_char";
-  // 틀린 정규식의 오류 글에는 이스케이프를 푼 글이 그대로 들어간다. 역따옴표 속은 upstream이 풀지 않는다.
+  // 틀린 정규식의 오류 글에는 이스케이프를 푼 값과 이름이 그대로 들어간다. MetricsQL의 글이 값인지 이름인지는 자리로 갈리므로, 가르지 않고 둘의 규칙을 다 본다. 따옴표 밖의 역슬래시는 metricsReach가 받지 않는다.
   const strings = query.matchAll(new RegExp(source === "logs" ? LOGSQL_STRING : METRICSQL_STRING, "g"));
-  if (strings.some(([text]) => !text.startsWith("`") && ESCAPED_LF.test(text))) return "query_control_char";
+  if (strings.some(([text]) => (!text.startsWith("`") && ESCAPED_LF.test(text)) || (source === "metrics" && NAME_LF.test(text)))) return "query_control_char";
   // 한 번 푼 뒤에도 %XX가 남으면 두 번 인코딩한 것이다.
   return /%[0-9a-f]{2}/i.test(query) ? "query_value" : null;
 }

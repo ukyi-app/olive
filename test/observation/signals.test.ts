@@ -288,7 +288,7 @@ test("signals: 제어 글자나 줄바꿈으로 풀리는 이스케이프가 든
   // upstream이 줄바꿈으로 푸는 꼴. 앞의 역슬래시가 짝수면 그것끼리 짝이 된다.
   const breaks = [String.raw`"(\n"`, String.raw`'(\n'`, String.raw`"a\x0ab"`, String.raw`"a\x0Ab"`, String.raw`"a\u000ab"`, String.raw`"a\u000Ab"`, String.raw`"a\\\nb"`, String.raw`"a\"\nb"`];
   // 줄바꿈으로 풀지 않는 꼴. 정규식의 \n은 오류 글에도 두 글자로 남는다.
-  const kept = ["`a\\nb`", "`a\\x0ab`", String.raw`"a\\nb"`, String.raw`"a\\x0ab"`, String.raw`"a\tb"`, String.raw`"a\x1bb"`, String.raw`"a\\sb n x0a"`];
+  const kept = ["`a\\nb`", "`a\\\\x0ab`", String.raw`"a\\nb"`, String.raw`"a\\x0ab"`, String.raw`"a\tb"`, String.raw`"a\x1bb"`, String.raw`"a\\sb n x0a"`];
   for (const route of ROUTES) {
     for (const text of breaks) expect([route, text, ...(await errorOf(at(route, { query: wraps[route](text) })))]).toEqual([route, text, 403, "forbidden", "query_control_char"]);
     expect(vmauth.requests).toEqual([]);
@@ -296,11 +296,35 @@ test("signals: 제어 글자나 줄바꿈으로 풀리는 이스케이프가 든
     expect(vmauth.requests.map((seen) => seen.query.query!)).toEqual(kept.map(wraps[route]));
     vmauth.requests.length = 0;
   }
+  // 역따옴표 속의 \x0a는 LogsQL에서는 어디서도 풀리지 않고, MetricsQL에서는 이름 자리면 풀린다.
+  for (const [route, status] of [[LOGS, 200], [HITS, 200], [INSTANT, 403], [RANGE, 403]] as const) expect([route, (await get(at(route, { query: wraps[route]("`a\\x0ab`") }))).status]).toEqual([route, status]);
+  vmauth.requests.length = 0;
   // MetricsQL에만 있는 꼴. LogsQL의 글로는 읽지 않아 query_unproven으로 거절된다.
-  for (const text of [String.raw`"a\012b"`, String.raw`"a\U0000000ab"`]) {
+  for (const text of [String.raw`"a\012b"`, String.raw`"a\U0000000ab"`, String.raw`"a\X0ab"`, String.raw`"a\U000ab"`]) {
     for (const [route, reason] of [[LOGS, "query_unproven"], [HITS, "query_unproven"], [INSTANT, "query_control_char"], [RANGE, "query_control_char"]] as const) expect([route, text, (await errorOf(at(route, { query: wraps[route](text) })))[2]]).toEqual([route, text, reason]);
   }
   expect(vmauth.requests).toEqual([]);
+});
+
+// metricsql v0.87.6 lexer.go의 decodeEscapeSequence: 이름은 따옴표의 종류와 상관없이 \x·\X 두 자리와 \u·\U 네 자리를 글자로 풀고, 나머지는 역슬래시만 뗀다.
+test("signals: MetricsQL이 이름을 읽는 자리에서 줄바꿈으로 풀리는 이스케이프는 어느 따옴표로 적어도 거절한다", async () => {
+  const sites: readonly ((name: string) => string)[] = [
+    (name) => `m{${name}=~"("}`, (name) => `m{${name}!~"("}`, (name) => `m{${name}="b"}`, (name) => `{${name}}`, (name) => `{${name},a=~"("}`, (name) => `m{a="b" or ${name}=~"("}`,
+    (name) => `sum(m) by (${name})`, (name) => `sum without (a, ${name}) (m)`, (name) => `m * on (${name}) n`, (name) => `m * ignoring (${name}) n`, (name) => `m * on (a) group_left (${name}) n`, (name) => `m * on (a) group_right (${name}) n`,
+  ];
+  const quoted = (body: string) => ['"', "'", "`"].map((quote) => `${quote}${body}${quote}`);
+  const breaks = ["\\x0a", "\\x0A", "\\X0a", "\\X0A", "\\u000a", "\\u000A", "\\U000a", "\\U000A", "\\\\\\x0a"].flatMap((escape) => quoted(`a${escape}b`));
+  const kept = [...["a\\\\x0ab", "a\\x5cx0ab", "a\\x0bb", "a.b/c"].flatMap(quoted), "`a\\nb`"];
+  for (const route of [INSTANT, RANGE]) {
+    for (const site of sites) for (const name of breaks) expect([route, site(name), ...(await errorOf(at(route, { query: site(name) })))]).toEqual([route, site(name), 403, "forbidden", "query_control_char"]);
+    // 따옴표 밖의 이름에는 역슬래시를 받지 않는다.
+    for (const query of ["a\\x0ab", "a\\x0ab{c=~\"(\"}", "\\x0ab", "m{a\\x0ab=~\"(\"}", "m{a\\X0ab=~\"(\"}", "sum(m) by (a\\u000ab)", "m * on (a\\U000ab) n", "su\\x0am(m)"]) expect([route, query, (await errorOf(at(route, { query })))[2]]).toEqual([route, query, "query_unproven"]);
+    expect(vmauth.requests).toEqual([]);
+    const queries = sites.flatMap((site) => kept.map(site));
+    for (const query of queries) expect([route, query, (await get(at(route, { query }))).status]).toEqual([route, query, 200]);
+    expect(vmauth.requests.map((seen) => seen.query.query!)).toEqual(queries);
+    vmauth.requests.length = 0;
+  }
 });
 
 // VictoriaLogs v1.53.0 lib/logstorage/pipe_stats.go의 initStatsFuncParsers에서 수만 내는 여섯을 뺀 이름.
