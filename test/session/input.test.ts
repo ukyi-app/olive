@@ -13,10 +13,12 @@ import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
 import { type SessionSettings, sessionSettingsFromEnv } from "../../src/session/config.ts";
 import { createBodyProcessPort } from "../../src/session/body-port.ts";
 import { markerDigest, settleGeneration } from "../../src/session/generation.ts";
-import { INSERT_READ_WAIT_MS, INSERT_WAIT_MS } from "../../src/session/input.ts";
+import { BLOCKED_ALERT, INSERT_READ_WAIT_MS, INSERT_WAIT_MS, SETTLE_EVERY_MS, WAITING_NOTICES } from "../../src/session/input.ts";
 import { type SessionDeps, startSessionExecutor } from "../../src/session/runtime.ts";
 import type { BodyPort, InsertOutcome, InsertTicket, ToolHandler } from "../../src/session/start.ts";
 import { SessionStore } from "../../src/session/store.ts";
+import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
+import { encodeTurnReport, type StopFailure, TURN_REPORT } from "../../src/session/turn-report.ts";
 import { INPUT_RECEIPT_WAIT_MS } from "../../src/supervisor/dispatch/session-input.ts";
 import { startTlsServer, type TlsServer } from "../../src/supervisor/transport/tls-server.ts";
 import { createSessionFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame } from "../../src/transport/framing.ts";
@@ -996,4 +998,130 @@ test("세션 입력(실제 본체 포트): hc가 넣지 않았다고 답한 뒤 
   expect(hc.calls().filter((call) => call[0] === "connect")).toHaveLength(2);
   // 전달마다 포트의 거절 로그와 실행기의 거절 로그가 하나씩 던졌다.
   expect(thrown).toBe(4);
+}, 30_000);
+
+// ---- 턴이 오류로 끝난 뒤 ----
+
+// 시작된 실행 하나와, 연결기 대신 턴의 끝을 알리는 자리. 상태는 가짜 hc의 보고로 정한다.
+async function failing() {
+  const body = realBody();
+  let handler: ToolHandler | null = null;
+  const r = await boot({ ...body.port, attachTools: (h) => (handler = h) }, await prepared());
+  const runId = await startRun(r);
+  const hc = body.hc();
+  const state = (word: string, records: unknown[] = []) => hc.setState({ reported: true, status: { state: word }, records });
+  const ended = async (error: StopFailure | null) => {
+    expect((await handler!(TURN_REPORT, encodeTurnReport(error), new AbortController().signal)).kind).toBe("result");
+  };
+  const put = async () => {
+    const d = delivery(runId);
+    send(r, d);
+    return { d, receipt: await receiptFor(r, d.inputId, runId) };
+  };
+  const broken = () => r.peer.got.filter((e) => e.header.action === "report_session_broken").map((e) => (e.body as { cause: string }).cause);
+  return { r, runId, hc, state, ended, put, broken, sent: () => hc.sends().length };
+}
+const BUSY = { outcome: "refused", refusal: "busy" };
+const INSERTED = { outcome: "inserted", refusal: null };
+
+test("오류로 끝난 턴 뒤(실제 본체 포트): error는 턴이 끝난 것을 본 뒤 한 번만 받고, 도는 턴이 있거나 새 보고가 없으면 넣지 않는다", async () => {
+  const f = await failing();
+  // 턴의 끝을 보지 못한 error는 도는 턴이 없다는 증거가 아니다.
+  f.state("error");
+  expect((await f.put()).receipt).toMatchObject(BUSY);
+  expect(f.sent()).toBe(0);
+
+  await f.ended("server_error");
+  for (const [word, records] of [["working", []], ["error", [{ state: "working" }]], ["error", [{ state: "blocked" }]]] as const) {
+    f.state(word, [...records]);
+    expect((await f.put()).receipt, word).toMatchObject(BUSY);
+  }
+  expect(f.sent()).toBe(0);
+  f.state("error");
+  expect((await f.put()).receipt).toMatchObject(INSERTED);
+  expect(f.hc.sends().map((s) => s.keys)).toEqual([["terminal", "text"]]);
+
+  // 넣은 뒤의 error는 앞 턴의 것일 수 있다. 그 턴의 끝을 볼 때까지 넣지 않는다.
+  expect((await f.put()).receipt).toMatchObject(BUSY);
+  expect(f.sent()).toBe(1);
+  await f.ended("rate_limit");
+  expect((await f.put()).receipt).toMatchObject(INSERTED);
+  expect(f.broken()).toEqual([]);
+}, 30_000);
+
+test("오류로 끝난 턴 뒤(실제 본체 포트): hc가 넣지 않았다고 답했으면 턴이 끝난 것을 본 기억이 남아 다음 전달을 넣는다", async () => {
+  const f = await failing();
+  f.state("error");
+  await f.ended("overloaded");
+  f.hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "no terminal", data: { kind: "unavailable" } } }));
+  expect((await f.put()).receipt).toMatchObject(BUSY);
+  f.hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { status: "error" } }));
+  expect((await f.put()).receipt).toMatchObject(INSERTED);
+}, 30_000);
+
+test("오류로 끝난 턴 뒤(실제 본체 포트): 로그인·계정 오류가 아닌 blocked는 넣지도 새로 열지도 않고, 거절마다 경보가 셀 같은 줄을 남긴다", async () => {
+  const f = await failing();
+  f.state("blocked");
+  expect((await f.put()).receipt).toMatchObject(BUSY);
+  await f.ended("rate_limit");
+  expect((await f.put()).receipt).toMatchObject(BUSY);
+  expect(f.r.logs.filter((line) => line === BLOCKED_ALERT)).toHaveLength(2);
+  expect(f.sent()).toBe(0);
+  expect(f.broken()).toEqual([]);
+}, 30_000);
+
+test("오류로 끝난 턴 뒤(실제 본체 포트): 인증 오류와 blocked가 함께일 때만 새로 연다. 상태가 훅보다 늦게 바뀌어도 기다려 보고, 그 뒤의 말은 stopping이다", async () => {
+  const f = await failing();
+  f.state("working");
+  const from = f.r.timers.length;
+  await f.ended("authentication_failed");
+  const settle = () => f.r.timers.slice(from).find((t) => t.ms === SETTLE_EVERY_MS && !t.done);
+  await until(() => settle() !== undefined, 10_000);
+  expect(f.broken()).toEqual([]);
+  f.state("blocked");
+  settle()!.fire();
+  await until(() => f.broken().length === 1, 10_000);
+  expect(f.broken()).toEqual(["main_exited"]);
+  expect((await f.put()).receipt).toMatchObject({ outcome: "refused", refusal: "stopping" });
+  expect(f.r.logs).not.toContain(BLOCKED_ALERT);
+}, 30_000);
+
+test("오류로 끝난 턴 뒤(실제 본체 포트): 간격이 남은 동안 온 말은 본체에 넣지 않고 영수증 뒤에 답할 수 없다는 글을 그 말에 묶어 내며, 간격이 지나면 새로 연다", async () => {
+  const f = await failing();
+  f.state("blocked");
+  const left = 5_000;
+  const due = Date.now() + left;
+  expect(await f.r.store().saveReopens({ count: 1, last_at: due - 10 * 60_000 })).toBe(true);
+  const from = f.r.timers.length;
+  await f.ended("authentication_failed");
+  const wait = () => f.r.timers.slice(from).find((t) => !t.done && t.ms <= left && t.ms > SETTLE_EVERY_MS);
+  await until(() => wait() !== undefined, 10_000);
+
+  const { d, receipt } = await f.put();
+  expect(receipt).toMatchObject(INSERTED);
+  const actions = () => f.r.peer.got.map((e) => e.header.action as string);
+  await until(() => actions().includes("tool_call"), 10_000);
+  const call = f.r.peer.got.find((e) => (e.header.action as string) === "tool_call")!.body as Record<string, unknown>;
+  const notice = new TextEncoder().encode(JSON.stringify({ text: WAITING_NOTICES.login }));
+  expect(call).toMatchObject({ tool: "request_reply", input_job_id: d.jobId, value_digest: valueDigestOf(notice) });
+  expect(actions().indexOf("tool_call")).toBeGreaterThan(actions().indexOf("receipt_input"));
+  expect(f.sent()).toBe(0);
+  expect(f.broken()).toEqual([]);
+
+  // 감독의 답 대신 상한으로 그 글의 기다림을 끝낸다. 길이가 같은 소켓 타이머가 있어 가장 늦게 걸린 것을 고른다.
+  f.r.timers.findLast((t) => t.ms === TOOL_WAIT_MS && !t.done)!.fire();
+  await Bun.sleep(Math.max(0, due - Date.now()) + 50);
+  wait()!.fire();
+  await until(() => f.broken().length === 1, 10_000);
+  expect(f.r.store().reopens().count).toBe(2);
+}, 30_000);
+
+test("오류로 끝난 턴 뒤(실제 본체 포트): error가 이어서 세 번이면 새로 열고, 사이에 마친 턴이 있으면 다시 센다", async () => {
+  const f = await failing();
+  f.state("error");
+  for (const error of ["server_error", "overloaded", null, "server_error", "rate_limit"] as const) await f.ended(error);
+  expect((await f.put()).receipt).toMatchObject(INSERTED);
+  expect(f.broken()).toEqual([]);
+  await f.ended("server_error");
+  await until(() => f.broken().length === 1, 10_000);
 }, 30_000);

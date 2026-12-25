@@ -178,6 +178,7 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
     "src/session/child.ts",
     "src/session/config.ts",
     "src/session/credential-socket.ts",
+    "src/session/failed-turns.ts",
     "src/session/generation.ts",
     "src/session/input.ts",
     "src/session/listeners.ts",
@@ -193,6 +194,7 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
     "src/session/tool-socket.ts",
     "src/session/tool-wire.ts",
     "src/session/tools.ts",
+    "src/session/turn-report.ts",
     "src/session/watch.ts",
   ]);
   for (const file of [...sessionFiles, SESSION_ENTRY]) {

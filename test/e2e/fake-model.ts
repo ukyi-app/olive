@@ -1,6 +1,7 @@
 // 종단 시험의 가짜 모델: 실제 본체 init이 Claude 자리에 PTY로 띄우는 스크립트다. 시험 임시 폴더에 쓰고 이 bun을 shebang으로 쓴다.
 // 실제 Claude가 하는 일 가운데 이 시험이 보는 것만 흉내 낸다.
 // - 상태 바이트를 실제 Claude Code의 순서로 낸다: 뜨면 idle(FAKE_IDLE_OSC), 입력·계획을 받으면 working, 그 턴을 마치면 done이다(fake-body.ts).
+//   계획의 마지막 호출이 turn_end(StopFailure)면 done 대신 인증 오류는 blocked, 나머지는 error를 낸다.
 // - 표준 입력(PTY)의 줄 하나가 세션 입력 한 건이다. B-F05 입력 자료(JSON)의 request를 호출 계획 { calls: [[도구, 인자], ...] }으로 읽어
 //   tools/call을 차례로 부른다. 인자의 글에 든 $ref는 앞 답의 ref로, $said는 앞 작업자 도구가 준 결과의 글(결과가 없으면 거절 이름이나 단계)로
 //   바꾼다. 호출의 셋째 칸(이름 배열)이 있으면 답의 거절 이름이나 단계가 그 안에 있는 동안 같은 호출을 되풀이한다.
@@ -16,7 +17,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONNECTOR_PATH } from "../../src/body/config.ts";
-import { FAKE_DONE_OSC, FAKE_IDLE_OSC, FAKE_WORKING_OSC } from "../session/fake-body.ts";
+import { FAKE_BLOCKED_OSC, FAKE_DONE_OSC, FAKE_ERROR_OSC, FAKE_IDLE_OSC, FAKE_WORKING_OSC } from "../session/fake-body.ts";
 
 export const MCP_ENTRY = join(import.meta.dir, "../../src/main/body-mcp.ts");
 
@@ -26,6 +27,11 @@ import { appendFileSync, readdirSync, readFileSync, renameSync } from "node:fs";
 const IDLE = ${JSON.stringify(FAKE_IDLE_OSC)};
 const WORKING = ${JSON.stringify(FAKE_WORKING_OSC)};
 const DONE = ${JSON.stringify(FAKE_DONE_OSC)};
+const endOf = (calls) => {
+  const [name, args] = calls.at(-1) ?? [];
+  if (name !== "turn_end" || args.event !== "StopFailure") return DONE;
+  return args.error === "authentication_failed" ? ${JSON.stringify(FAKE_BLOCKED_OSC)} : ${JSON.stringify(FAKE_ERROR_OSC)};
+};
 const RESULTS = ${JSON.stringify(o.results)};
 const PLANS = ${JSON.stringify(o.plans)};
 const note = (value) => appendFileSync(RESULTS, JSON.stringify(value) + "\\n");
@@ -90,7 +96,7 @@ const killOnce = () => {
   connector = null;
 };
 let turn = Promise.resolve();
-const run = (calls, source) => (turn = turn.then(() => (process.stdout.write(WORKING), mcp(calls, source))).catch((error) => note({ source, error: String(error) })).then(() => (process.stdout.write(DONE), killOnce())));
+const run = (calls, source) => (turn = turn.then(() => (process.stdout.write(WORKING), mcp(calls, source))).catch((error) => note({ source, error: String(error) })).then(() => (process.stdout.write(endOf(calls)), killOnce())));
 note({ source: "env", keys: Object.keys(process.env).sort(), proxy: process.env.HTTPS_PROXY ?? null });
 process.stdout.write("model ready\\n" + IDLE);
 setInterval(() => {

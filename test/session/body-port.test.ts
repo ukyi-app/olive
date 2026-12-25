@@ -440,6 +440,17 @@ test("본체 포트 insert: 넣기 직전 hc get으로 본 상태가 idle이면 
   }
   expect(hc.sends()).toHaveLength(sent);
 
+  // 오류로 끝난 턴을 본 뒤의 읽기만 error를 받는다. 다른 기록이 돌고 있거나 막혔으면 그 이유로 거절한다.
+  const afterFailure = () => h.port.insert!.read({ signal: signal(), failedTurn: true });
+  report("error");
+  expect(await afterFailure()).toMatchObject({ kind: "ready", afterError: true });
+  for (const [state, reason] of [["working", "not_idle"], ["blocked", "blocked"], ["새 낱말", "status_unknown"]] as const) {
+    report("error", [{ state }]);
+    expect(await afterFailure(), state).toEqual({ kind: "refused", reason });
+    report(state);
+    expect(await afterFailure(), state).toEqual({ kind: "refused", reason });
+  }
+
   // idle을 읽은 뒤 hc가 칠 때 상태가 달라졌으면(경합) hc가 status_mismatch로 넣지 않는다.
   report("idle");
   hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "body is working, not idle", data: { kind: "status_mismatch" } } }));

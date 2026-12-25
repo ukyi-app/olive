@@ -28,7 +28,9 @@ export type BreakReason =
   | "relay_refused"
   | "relay_end_unreadable"
   | "listener_found"
-  | "listener_unverified";
+  | "listener_unverified"
+  // 감시가 본 깨짐이 아니라 제어가 정한 새로 열기다(start.ts의 reopen).
+  | "turn_failed";
 
 export interface BodyBreak {
   readonly cause: BrokenCause;

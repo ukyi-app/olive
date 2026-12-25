@@ -87,7 +87,7 @@ const REFUSAL_ORDER = ["status_unreadable", "status_unknown", "error", "blocked"
 // ready의 condition: hc에 실을 if 값(null이면 싣지 않는다). not_ready의 state: 로그에 남길 최상위 낱말(표에 없으면 "unknown", 보고가 없거나
 // 읽지 못했으면 null).
 export type BodyReadiness =
-  | { readonly kind: "ready"; readonly condition: "idle" | null }
+  | { readonly kind: "ready"; readonly condition: "idle" | null; readonly afterError: boolean }
   | { readonly kind: "not_ready"; readonly reason: NotReady; readonly state: StateWord | "unknown" | null };
 
 const wordOf = (value: unknown): StateWord | null => (typeof value === "string" && Object.hasOwn(STATE_VERDICT, value) ? (value as StateWord) : null);
@@ -99,7 +99,9 @@ const verdictOf = (value: unknown): (typeof STATE_VERDICT)[StateWord] | "status_
 // hc get --json 답에서 본체가 지금 입력을 받을 수 있는지 가른다. 그 터미널의 프로그램이 상태를 보고했고(reported true), 최상위와 하위 기록
 // (records)이 모두 받을 수 있는 낱말이어야 한다. 상태는 본체가 스스로 낸 OSC 7501이라 "입력을 받을 수 있다"의 증거일 뿐 본체 동작의 증거가
 // 아니다(spec §6-2).
-export function bodyReadiness(output: Uint8Array | null): BodyReadiness {
+// failedTurn이면 error도 받을 수 있는 낱말로 본다: Claude Code는 API 오류로 턴을 마치면 done이 아니라 error를 내고 다음 입력까지 그대로 두며, hc는
+// 그 상태에 입력을 넣는다(2.1.358·hc 0.1.23 실측). 다른 기록에 working·blocked·모름이 있으면 그 이유로 거절한다.
+export function bodyReadiness(output: Uint8Array | null, failedTurn = false): BodyReadiness {
   const unreadable = { kind: "not_ready", reason: "status_unreadable", state: null } as const;
   if (output === null) return unreadable;
   let value: unknown;
@@ -116,9 +118,10 @@ export function bodyReadiness(output: Uint8Array | null): BodyReadiness {
   const list = records === undefined || records === null ? [] : Array.isArray(records) ? records : isRecord(records) ? Object.values(records) : null;
   if (list === null) return { kind: "not_ready", reason: "status_unknown", state };
   const verdicts = new Set<string>([top, ...list.map((record) => (isRecord(record) ? record.state : undefined))].map(verdictOf));
+  const afterError = failedTurn && verdicts.delete("error");
   const reason = REFUSAL_ORDER.find((name) => verdicts.has(name));
   if (reason !== undefined) return { kind: "not_ready", reason, state };
-  return { kind: "ready", condition: top === "idle" ? "idle" : null };
+  return { kind: "ready", condition: top === "idle" ? "idle" : null, afterError };
 }
 
 // 첫 idle: 기동 뒤 본체가 처음 입력을 받을 수 있는 상태를 냈다. 판정은 넣기와 같은 bodyReadiness다.
@@ -457,7 +460,7 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
   // 넣기의 hc 명령이 붙는 core가 지금 started인 그 core이고 살아 있으며 부른 쪽이 끊지 않았다.
   const usable = (at: Attached, signal: AbortSignal) => current === at.core && at.core.running() && !signal.aborted;
   // read가 낸 ticket마다 읽은 core와 보내기 조건. send가 한 번 쓰고 지운다.
-  const tickets = new WeakMap<InsertTicket, { readonly at: Attached; readonly condition: "idle" | null }>();
+  const tickets = new WeakMap<InsertTicket, { readonly at: Attached; readonly condition: "idle" | null; readonly afterError: boolean }>();
   // 띄운 hc 명령 하나의 답을 중단과 겨룬다. 중단되면 그 명령을 끝내고 null이다.
   const answer = async (spawned: ReturnType<typeof spawnChild>, signal: AbortSignal): Promise<{ readonly exit: ChildExit; readonly output: Uint8Array | null } | null> => {
     if (!spawned.ok) return { exit: { code: null, signal: null }, output: null };
@@ -491,19 +494,19 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
       }
     },
     insert: {
-      read: async ({ signal }): Promise<InsertReadiness> => {
+      read: async ({ signal, failedTurn, probe }): Promise<InsertReadiness> => {
         const at = attached;
         if (at === null || !usable(at, signal)) return { kind: "refused", reason: "unavailable" };
         const status = await answer(at.status(), signal);
         if (status === null || !usable(at, signal)) return { kind: "refused", reason: "unavailable" };
-        const readiness = status.exit.code === 0 ? bodyReadiness(status.output) : bodyReadiness(null);
+        const readiness = bodyReadiness(status.exit.code === 0 ? status.output : null, failedTurn);
         if (readiness.kind === "not_ready") {
-          insertLog(`넣기 전 본체 상태가 ${stateLabel(readiness)}라 넣지 않는다(${readiness.reason})`);
+          if (probe !== true) insertLog(`넣기 전 본체 상태가 ${stateLabel(readiness)}라 넣지 않는다(${readiness.reason})`);
           return { kind: "refused", reason: readiness.reason };
         }
         const ticket = Object.freeze({}) as InsertTicket;
-        tickets.set(ticket, { at, condition: readiness.condition });
-        return { kind: "ready", ticket };
+        tickets.set(ticket, { at, condition: readiness.condition, afterError: readiness.afterError });
+        return { kind: "ready", ticket, afterError: readiness.afterError };
       },
       // async지만 connect를 띄우기 전에는 await가 없다: 부른 쪽의 동기 구간 안에서 친다.
       send: async ({ ticket, text, signal }): Promise<InsertOutcome> => {
@@ -522,9 +525,9 @@ export function createBodyProcessPort(options: BodyProcessOptions): BodyProcessP
         const sent = await answer(spawned, signal);
         if (sent === null) return { kind: "unconfirmed", reason: "aborted" };
         const read = readSendAnswer(sent.output);
-        const before = held.condition ?? "done";
+        const before = held.condition ?? (held.afterError ? "error" : "done");
         if (read.outcome.kind === "refused") insertLog(`hc가 넣지 않았다(${read.outcome.reason}, 넣기 전 본체 상태 ${before})`);
-        if (read.outcome.kind === "inserted" && read.sentState !== undefined && read.sentState !== null && STATE_VERDICT[read.sentState] !== "ready") {
+        if (read.outcome.kind === "inserted" && read.sentState !== undefined && read.sentState !== null && read.sentState !== before && STATE_VERDICT[read.sentState] !== "ready") {
           insertLog(`넣을 때 본체 상태가 ${read.sentState}였다(넣기 전 ${before})`);
         }
         return read.outcome;

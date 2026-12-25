@@ -17,7 +17,7 @@
 // - TURN_START(UserPromptSubmit): prompt_id가 바뀌었으면 답 호출 수와 되돌림 표시를 지운다. 사람이 끊은 턴에는 Stop이 오지 않아 끝에서만
 //   지우면 다음 턴으로 샌다. 이 훅이 실패하면 앞 턴의 호출이 남아 되돌리지 않는 쪽으로 틀린다.
 //   함정: 끊긴 턴 뒤에 줄 서 있던 턴이 이 훅 없이 시작해 답하고, 끝나기 전에 입력이 또 들어오면 그때 처음 본 id를 새 턴으로 알고 방금 한 답
-//   호출을 지워 두 번 답한다. 제어는 본체가 idle·done일 때만 넣고 턴을 끊지 않아(src/session/body-port.ts) 사람이 터미널에서 직접 할 때의
+//   호출을 지워 두 번 답한다. 제어는 도는 턴이 없을 때만 넣고 턴을 끊지 않아(src/session/body-port.ts) 사람이 터미널에서 직접 할 때의
 //   일이다. 제어가 도는 턴에 넣거나 끊게 하려면 이 규칙부터 고친다.
 //   함정: 도는 턴에 들어온 입력도 이 훅을 부르고, 그때 prompt_id는 도는 턴의 것이다(2.1.348 실측). id를 보지 않고 지우면 이미 답한 턴을
 //   되돌려 두 번 답한다.
@@ -31,12 +31,15 @@
 //   request_reply로 정한 글(FAILURE_NOTICES)을 보낸다. TURN_START로 시작을 본 턴의 첫 StopFailure에만 보낸다: 시작을 보지 못한 턴은 앞의 답
 //   호출을 모르거나 사람의 입력이 연 턴이 아닐 수 있어, 보내면 한 입력에 글이 둘 나갈 수 있다.
 //   함정: 제어는 호출을 받은 때 마지막으로 넣은 입력에 답을 묶는다. 늦게 보내면 다음 입력의 답이 되므로 이 훅 안에서 바로 보낸다.
+// - 턴이 끝날 때마다(놓아준 Stop과 모든 StopFailure) 제어에 알린다(TURN_REPORT). 제어는 이것으로 오류 상태의 본체에 다음 말을 넣거나 세션을 새로
+//   연다(src/session/failed-turns.ts). 함정: 실패를 알리는 글의 답을 받은 뒤에 알린다. 먼저 알리면 제어가 세션을 끝내면서 그 글을 거절할 수 있다.
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
 import { encodeToolRequest, TOOL_NAMES, TOOLS, type ToolError, type ToolName, type ToolReply } from "../session/tool-wire.ts";
+import { encodeTurnReport, FAILURE_KINDS, type FailureKind, type StopFailure, TURN_REPORT } from "../session/turn-report.ts";
 import { callTool } from "./socket.ts";
 
 export const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -47,6 +50,8 @@ export const RPC = { parse: -32700, invalid: -32600, method: -32601, params: -32
 
 export interface McpDeps {
   call(name: string, args: Uint8Array): Promise<ToolReply>;
+  // 턴 하나의 끝을 제어에 알린다. error가 null이면 모델이 마친 턴이다.
+  report(error: StopFailure | null): Promise<ToolReply>;
   // 표준 출력에 줄 하나(끝의 줄바꿈 없이).
   write(line: string): void;
   log(line: string): void;
@@ -67,21 +72,7 @@ const ACCOUNT_NOTICE = "지금은 답하지 못했어요. 모델 계정에 문�
 // rate_limit에는 계정의 사용 한도와 서버의 일시 제한이 함께 들어 있어(2.1.358 실측) 어느 쪽인지 말하지 않는다.
 const LIMIT_NOTICE = "지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.";
 const ERROR_NOTICE = "지금은 답하지 못했어요. 모델을 쓰는 중에 오류가 났어요.";
-type StopFailure = (typeof STOP_FAILURE_ERRORS)[number];
-export const FAILURE_NOTICES: Readonly<Record<StopFailure, string>> = {
-  authentication_failed: LOGIN_NOTICE,
-  oauth_org_not_allowed: LOGIN_NOTICE,
-  cloud_credential_error: LOGIN_NOTICE,
-  account_on_hold: ACCOUNT_NOTICE,
-  billing_error: ACCOUNT_NOTICE,
-  rate_limit: LIMIT_NOTICE,
-  overloaded: ERROR_NOTICE,
-  server_error: ERROR_NOTICE,
-  invalid_request: ERROR_NOTICE,
-  model_not_found: ERROR_NOTICE,
-  max_output_tokens: ERROR_NOTICE,
-  unknown: ERROR_NOTICE,
-};
+export const FAILURE_NOTICES: Readonly<Record<FailureKind, string>> = { login: LOGIN_NOTICE, account: ACCOUNT_NOTICE, limit: LIMIT_NOTICE, error: ERROR_NOTICE };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isId = (value: unknown): value is Id => typeof value === "string" || (typeof value === "number" && Number.isInteger(value));
@@ -147,13 +138,12 @@ export function createMcpServer(deps: McpDeps) {
       deps.log(`턴이 오류로 끝났다(StopFailure ${known ?? "모르는 이름"}, ${counted()})`);
       const unanswered = turn !== undefined && turn === args.prompt_id && replies === 0;
       endTurn(args);
-      if (!unanswered) return hookAnswer(id, {});
-      deps.log("답 없이 끝난 턴이라 실패를 알리는 글을 보낸다");
-      const sent = forward(REPLY_TOOL, new TextEncoder().encode(JSON.stringify({ text: FAILURE_NOTICES[known ?? "unknown"] })));
+      if (unanswered) deps.log("답 없이 끝난 턴이라 실패를 알리는 글을 보낸다");
+      const sent = unanswered ? forward(REPLY_TOOL, new TextEncoder().encode(JSON.stringify({ text: FAILURE_NOTICES[FAILURE_KINDS[known ?? "unknown"]] }))) : null;
       // 감독의 답은 훅의 시한보다 늦을 수 있다. Claude Code를 붙잡지 않는다.
       hookAnswer(id, {});
       await sent;
-      return;
+      return report(known ?? "unknown");
     }
     // 함정: 훅 설정의 ${stop_hook_active}는 글자 "true"로 올 수 있다.
     const active = String(args.stop_hook_active) === "true";
@@ -166,6 +156,12 @@ export function createMcpServer(deps: McpDeps) {
     deps.log(`턴을 놓아준다(${counted()}${nudged || active ? ", 되돌린 뒤" : ""})`);
     endTurn(args);
     hookAnswer(id, {});
+    return report(null);
+  }
+
+  async function report(error: StopFailure | null): Promise<void> {
+    const reply = await deps.report(error);
+    if (reply.kind === "error") deps.log(`턴의 끝을 제어에 알리지 못했다(${reply.code})`);
   }
 
   // 호출 하나를 제어에 넘기고 결과 이름을 남긴다. 돌려주는 것은 모델에게 줄 MCP 결과다.
@@ -242,6 +238,8 @@ export function createMcpServer(deps: McpDeps) {
 
   return { handle };
 }
+
+export const reportRelayTurn = (relayDir: string, error: StopFailure | null): Promise<ToolReply> => callRelayTool(relayDir, TURN_REPORT, encodeTurnReport(error));
 
 // 중계 폴더에서 도구 소켓 하나를 찾아 호출 하나를 넘긴다. 없거나 둘 이상이면 붙지 않는다(control_unavailable).
 export async function callRelayTool(relayDir: string, name: string, args: Uint8Array): Promise<ToolReply> {

@@ -24,7 +24,7 @@ const RUN = id();
 // 감독이 text를 답한 tools/call 하나의 MCP 결과.
 async function answerFor(reply: ToolReply, name = "request_reply"): Promise<McpResult> {
   const lines: string[] = [];
-  const server = createMcpServer({ call: async () => reply, write: (line) => lines.push(line), log: () => undefined });
+  const server = createMcpServer({ call: async () => reply, report: async () => said({}), write: (line) => lines.push(line), log: () => undefined });
   await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }));
   expect(lines).toHaveLength(1);
   return (JSON.parse(lines[0]!) as { result: McpResult }).result;
@@ -141,11 +141,13 @@ function connector(call: () => Promise<ToolReply> = async () => said({ outcome: 
   const lines: string[] = [];
   // 제어에 넘긴 호출. 연결기가 스스로 보낸 글도 여기 있다.
   const calls: { name: string; args: unknown }[] = [];
+  // 제어에 알린 턴의 끝.
+  const reports: (string | null)[] = [];
   const record = (name: string, args: Uint8Array) => {
     calls.push({ name, args: JSON.parse(new TextDecoder().decode(args)) });
     return call();
   };
-  const server = createMcpServer({ call: record, write: (line) => lines.push(line), log: (line) => logs.push(line) });
+  const server = createMcpServer({ call: record, report: async (error) => (reports.push(error), said({})), write: (line) => lines.push(line), log: (line) => logs.push(line) });
   let next = 0;
   const send = async (method: string, params: object) => {
     const rpc = ++next;
@@ -163,7 +165,7 @@ function connector(call: () => Promise<ToolReply> = async () => said({ outcome: 
   const submit = (prompt_id: string) => hook("UserPromptSubmit", { prompt_id });
   const stop = (prompt_id: string, stop_hook_active = false) => hook("Stop", { prompt_id, stop_hook_active });
   const fail = (prompt_id: string, error = "authentication_failed") => hook("StopFailure", { prompt_id, error });
-  return { logs, lines, calls, send, model, hook, submit, stop, fail };
+  return { logs, lines, calls, reports, send, model, hook, submit, stop, fail };
 }
 
 test("턴 끝: 답 호출이 0번이면 한 번만 되돌리고, 다음 턴에는 다시 센다", async () => {
@@ -370,6 +372,35 @@ test("실패 알림: 감독의 답이 늦어도 훅에는 바로 답한다", asy
   expect(c.lines).toHaveLength(2);
   pending.resolve({ kind: "error", code: "timeout" });
   expect(await failing).toEqual({});
+});
+
+test("턴 끝 보고: 놓아준 턴은 null, 오류로 끝난 턴은 답 호출이 있었어도 정한 이름으로 알리고, 되돌린 턴은 끝날 때까지 알리지 않는다", async () => {
+  const c = connector();
+  await c.submit("p1");
+  expect(await c.stop("p1")).toEqual(BLOCK);
+  expect(c.reports).toEqual([]);
+  await c.stop("p1", true);
+  expect(c.reports).toEqual([null]);
+  await c.submit("p2");
+  await c.model("request_reply", { text: "답" });
+  await c.fail("p2", "rate_limit");
+  await c.submit("p3");
+  await c.fail("p3", "새 이름 비밀");
+  expect(c.reports).toEqual([null, "rate_limit", "unknown"]);
+});
+
+// 제어는 이 보고로 세션을 끝낼 수 있다. 글보다 먼저 알리면 그 글이 거절된다.
+test("턴 끝 보고: 실패를 알리는 글의 답을 받은 뒤에 알린다", async () => {
+  const pending = Promise.withResolvers<ToolReply>();
+  const c = connector(() => pending.promise);
+  await c.submit("p1");
+  const failing = c.fail("p1");
+  await Bun.sleep(20);
+  expect(c.calls).toEqual([LOGIN_FAILED]);
+  expect(c.reports).toEqual([]);
+  pending.resolve({ kind: "error", code: "timeout" });
+  await failing;
+  expect(c.reports).toEqual(["authentication_failed"]);
 });
 
 test("기록: 도구마다 결과 이름 한 줄이고 인자·결과·모델이 고른 이름은 싣지 않는다", async () => {

@@ -4,7 +4,7 @@
 // 마치고 0으로 끝난다. 인자가 틀리면 2다.
 import { closeSync, constants, openSync, writeSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { callRelayTool, createMcpServer } from "../body/mcp.ts";
+import { callRelayTool, createMcpServer, reportRelayTurn } from "../body/mcp.ts";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { BODY_RELAY_DIR } from "../session/relay-layout.ts";
 
@@ -42,6 +42,7 @@ async function main(): Promise<never> {
   const relayDir = argv[0] ?? BODY_RELAY_DIR;
   const server = createMcpServer({
     call: (name, args) => callRelayTool(relayDir, name, args),
+    report: (error) => reportRelayTurn(relayDir, error),
     write: (line) => process.stdout.write(`${line}\n`),
     log: (line) => podLog(line),
   });

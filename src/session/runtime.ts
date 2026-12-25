@@ -34,11 +34,14 @@ import type { TlsClient, TlsClientOptions } from "../transport/tls-client.ts";
 import type { RawTlsMaterial } from "../transport/tls-policy.ts";
 import type { SessionSettings } from "./config.ts";
 import { markerDigest, settleGeneration } from "./generation.ts";
+import { FailedTurns } from "./failed-turns.ts";
 import { isSessionIo, SessionInputs } from "./input.ts";
 import { SessionPeer } from "./peer.ts";
 import type { BodyPort } from "./start.ts";
 import type { SessionStore } from "./store.ts";
+import type { ToolName, ToolReply } from "./tool-wire.ts";
 import { SessionTools } from "./tools.ts";
+import { parseTurnReport, TURN_REPORT } from "./turn-report.ts";
 import { type DecodedValue, encodeValueFrame } from "../transport/framing.ts";
 import type { Transport } from "../executor/link.ts";
 
@@ -274,8 +277,12 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
             return true;
           },
         });
-  if (tools !== null) attachTools!((name, args, signal) => tools.call(name, args, signal));
-
+  // 제어가 스스로 내는 답 글 하나. 모델의 답과 같은 길이라 감독은 마지막으로 받은 것으로 적은 입력에 묶는다.
+  const reply = async (text: string, signal: AbortSignal): Promise<boolean> => {
+    const answer = await tools!.call("request_reply" satisfies ToolName, new TextEncoder().encode(JSON.stringify({ text })), signal);
+    if (answer.kind === "result") answer.value.fill(0);
+    return answer.kind === "result";
+  };
   const insert = deps.bodyPort?.insert;
   const inputs =
     insert === undefined
@@ -290,8 +297,25 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
           epoch: () => peer.epoch(),
           send: (event, epoch) => peer.deliver(event, epoch),
           verifyContext: () => peer.verifyContext(null),
-          ...(tools === null ? {} : { onToolResult: (body, epoch) => tools.result(body, epoch) }),
+          ...(tools === null
+            ? {}
+            : {
+                onToolResult: (body, epoch) => tools.result(body, epoch),
+                failed: {
+                  turns: new FailedTurns({ store, now: deps.wallNow, log: deps.log }),
+                  reopen: async (runId) => (await peer.starter?.reopen(runId)) === true,
+                  reply,
+                },
+              }),
         });
+  // 연결기의 턴 끝 보고는 감독에 가지 않고 여기서 끝난다. 나머지는 모델의 도구 호출이다.
+  const turnReport = (args: Uint8Array): ToolReply => {
+    const report = parseTurnReport(args);
+    if (report === null) return { kind: "error", code: "bad_arguments" };
+    inputs?.turnEnded(report.error);
+    return { kind: "result", value: new TextEncoder().encode("{}") };
+  };
+  if (tools !== null) attachTools!(async (name, args, signal) => (name === TURN_REPORT ? turnReport(args) : tools.call(name, args, signal)));
 
   // 앞 프로세스나 앞 세대가 정지 없이 남긴 실행을 깨짐으로 적는다(start.ts의 recover). 보내기는 연결 뒤 재전송이 맡는다.
   // rule_missing이면 적지 않는다: 보고가 부르는 정지는 전체 재시작(94)으로 정리되는데 이 파드에는 그 재시작 규칙이 없다.

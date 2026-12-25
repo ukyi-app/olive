@@ -213,6 +213,75 @@ test("답 없이 인증 실패로 끝난 턴: 그 말에 실패를 알리는 글
   }
 }, 60_000);
 
+// 턴 하나의 호출 계획: 답 없이 오류로 끝난 턴과, 모델이 답하고 마친 턴. 가짜 모델은 훅을 스스로 부르지 않으므로 훅의 호출까지 싣는다.
+let turns = 0;
+const failedTurn = (error: string) => {
+  const prompt_id = `f${++turns}`;
+  return [["turn_start", { prompt_id }], ["turn_end", { event: "StopFailure", prompt_id, error }]];
+};
+const goodTurn = (text: string) => {
+  const prompt_id = `g${++turns}`;
+  return [["turn_start", { prompt_id }], ["request_reply", { text }], ["turn_end", { event: "Stop", prompt_id, stop_hook_active: "false" }]];
+};
+async function podSession() {
+  const w = world();
+  const probe = sessionExecutor(w, 9);
+  expect(await probe.proc.exited).toBe(94);
+  const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim());
+  const pod = sessionPod(w, sup.port);
+  await running(sup);
+  // 낸 말 하나와 그 말에 나간 글.
+  const say = async (calls: unknown[][]) => {
+    const input = await sup.front.submit(calls);
+    await answered(sup, input.jobId);
+    const output = sup.front.received.all().find((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === input.jobId)!;
+    return { ...input, text: await sup.front.textIn(output) };
+  };
+  return { w, sup, pod, say, sessions: () => beats(sup, "sent").length };
+}
+
+test("인증 실패가 이어짐: 바로 한 번만 새 세션을 열고, 그 세션도 실패하면 다음 간격까지 온 말은 본체에 넣지 않고 답할 수 없다는 글로 한 번씩 답한다", async () => {
+  const s = await podSession();
+  const first = await s.say(failedTurn("authentication_failed"));
+  expect(first.text).toStartWith("지금은 답하지 못했어요.");
+  await until(() => s.sessions() === 2, "새 세션의 session_start", 20_000);
+
+  const second = await s.say(failedTurn("authentication_failed"));
+  expect(second.text).toStartWith("지금은 답하지 못했어요.");
+  await until(() => s.pod.said("실패한 턴 뒤 새 세션을 열기까지") === 1, "간격의 기다림");
+  const waiting = [await s.say(goodTurn("하나")), await s.say(goodTurn("둘"))];
+  for (const input of waiting) {
+    expect(input.text).toStartWith("지금은 답할 수 없어요.");
+    expect(arrivals(s.w, input.bytes)).toBe(0);
+  }
+  for (const input of [first, second]) expect(arrivals(s.w, input.bytes)).toBe(1);
+  for (const input of [first, second, ...waiting]) expect(replies(s.sup, input.jobId)).toBe(1);
+  expect(s.sessions()).toBe(2);
+  expect(s.pod.controlExits).toEqual([94]);
+  expect(beats(s.sup, "stopped").map((e) => e.fields.stops)).toEqual(["broken_report:stop_sent"]);
+}, 60_000);
+
+test("일시 오류: 같은 세션이 다음 말에 답하고, 이어서 세 번 실패하면 새 세션이 다음 말에 답한다. 실패한 말은 다시 들어가지 않는다", async () => {
+  const s = await podSession();
+  const inputs = [await s.say(failedTurn("server_error")), await s.say(failedTurn("rate_limit"))];
+  const recovered = await s.say(goodTurn("회복"));
+  expect(recovered.text).toBe("회복");
+  for (const error of ["overloaded", "server_error"]) inputs.push(await s.say(failedTurn(error)));
+  const again = await s.say(goodTurn("또 회복"));
+  expect(again.text).toBe("또 회복");
+  expect(s.sessions()).toBe(1);
+
+  for (const error of ["server_error", "server_error", "server_error"]) inputs.push(await s.say(failedTurn(error)));
+  await until(() => s.sessions() === 2, "새 세션의 session_start", 20_000);
+  const last = await s.say(goodTurn("새 세션"));
+  expect(last.text).toBe("새 세션");
+  for (const input of [...inputs, recovered, again, last]) {
+    expect(arrivals(s.w, input.bytes)).toBe(1);
+    expect(replies(s.sup, input.jobId)).toBe(1);
+  }
+  expect(s.sessions()).toBe(2);
+}, 90_000);
+
 test("세션 파드 교체와 감독 재시작이 겹침: 새 세대의 깨짐 보고와 복원의 unknown_running이 함께 있어도 정지는 하나이고 새 세션도 하나다", async () => {
   const s = await answeredSession();
   await s.removePod();
