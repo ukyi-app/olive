@@ -104,7 +104,11 @@ quoted 앞쪽에서 "${THREAD_RECORD.mark}"으로 시작하는 원소는 현관�
 // messages에 들어간다(2.1.348 실측).
 // --disable-slash-commands: 입력란의 /명령을 끈다. 켜져 있으면 /exit·/logout은 세션을 끝내고, /config·/login 같은 화면은 상태가 idle인 채 다음 입력을
 // 삼킨다. 함정: /로 시작하지 않는 낱말 exit와 줄 처음의 !(셸)는 이것으로 꺼지지 않아, 넣는 줄의 꼴(src/session/body-port.ts의 inputLine)이 막는다.
-export const CLAUDE_ARGV = ["--tools", "", "--disable-slash-commands", "--append-system-prompt", BODY_INSTRUCTION] as const;
+// --debug·--debug-file: Claude Code가 한 시간마다 스스로 보내는 확인 요청 둘의 결과를 실행 폴더의 파일에 남긴다(auth-watch.ts가 읽는다).
+// 함정: 분류는 이 둘로만 좁힌다. 넓히거나 분류 없이 켜면 이 확인과 상관없는 기록까지 디스크에 쌓인다. 이름에 빈칸이 들어 = 꼴로만 먹는다.
+// 경로는 Claude의 작업 폴더에서 본 것이라 실행 폴더 바로 아래가 되고, 다음 실행의 지우기(sweep.ts)가 함께 지운다.
+export const AUTH_LOG_FILE = "auth-check.log";
+export const CLAUDE_ARGV = ["--tools", "", "--disable-slash-commands", "--append-system-prompt", BODY_INSTRUCTION, "--debug=policy limits,remote settings", "--debug-file", `../${AUTH_LOG_FILE}`] as const;
 
 // Claude가 HOME에서 읽는 첫 실행 상태 파일(본체 init이 띄우기 전에 새로 쓴다).
 // - 빈 HOME의 Claude Code는 온보딩에 들어가고, 온보딩은 platform.claude.com 연결을 먼저 확인한다. 출구 프록시가 그 호스트를 막으면

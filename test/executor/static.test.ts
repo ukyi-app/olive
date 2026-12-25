@@ -261,7 +261,7 @@ const LISTENS = /\bBun\.(serve|listen|udpSocket)\b|\bcreateServer\b|\.listen\(/;
 
 test("정적: 본체 init은 program.ts 한 곳에서만 띄우고 socket.ts의 경로 유닉스 소켓 붙기만 쓰며 듣지 않고 환경은 진입점 한 곳에서 출구 프록시만 읽는다", async () => {
   const bodyFiles = await list("src/body/**/*.ts");
-  expect(bodyFiles).toEqual(["src/body/config.ts", "src/body/connector.ts", "src/body/exit.ts", "src/body/init.ts", "src/body/mcp.ts", "src/body/program.ts", "src/body/reap.ts", "src/body/socket.ts", "src/body/sweep.ts"]);
+  expect(bodyFiles).toEqual(["src/body/auth-watch.ts", "src/body/config.ts", "src/body/connector.ts", "src/body/exit.ts", "src/body/init.ts", "src/body/mcp.ts", "src/body/program.ts", "src/body/reap.ts", "src/body/socket.ts", "src/body/sweep.ts"]);
   for (const file of [...bodyFiles, BODY_ENTRY, BODY_MCP_ENTRY]) {
     const source = await code(file);
     expect(SPAWNS.test(source), file).toBe(file === BODY_SPAWN);

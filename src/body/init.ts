@@ -8,6 +8,7 @@
 // - 중계가 끊겨도 Claude를 끝내지 않고 다시 붙지도 않는다. 끊김은 제어 쪽이 보고한다(relay_lost, SE4). Claude가 스스로 끝나면
 //   main_exited로 끝난다: 컨테이너가 혼자 다시 뜨면 자격 소켓이 없어 새 값을 받지 못한다.
 // - Claude의 MCP 연결기가 사라지거나 끝내 뜨지 않으면 Claude를 끝내고 connector_lost로 끝난다(connector.ts). 알리는 길은 스스로 끝난 때와 같다.
+// - 모델 토큰이 끊겼는지는 Claude가 남기는 확인 기록에서 읽어 로그로만 알린다(auth-watch.ts). 그 결과로 Claude를 끝내지 않는다.
 // - 실패마다 다른 종료 코드다(BODY_EXIT, J6). 다시 띄우기는 kubelet에 맡긴다.
 // - 자격을 받으면 본체 폴더에서 지금 실행이 아닌 실행 폴더를 지운다(sweep.ts, D-264). 지우지 못해도 로그만 남기고 이어 간다: 남은 폴더는
 //   다음 실행이 다시 지운다.
@@ -16,7 +17,8 @@ import { join } from "node:path";
 import type { PeerOf } from "../session/credential-socket.ts";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET, RUN_NAME } from "../session/relay-layout.ts";
 import { BODY_EXIT, type BodyExitCode } from "./exit.ts";
-import { CLAUDE_ARGV, CLAUDE_PATH, CLAUDE_STATE_FILE, CREDENTIAL_ENV, PROXY_ENV, PTY_SIZE, claudeFirstRunState, type BodySettings } from "./config.ts";
+import { type AUTH_WATCH, watchAuth } from "./auth-watch.ts";
+import { AUTH_LOG_FILE, CLAUDE_ARGV, CLAUDE_PATH, CLAUDE_STATE_FILE, CREDENTIAL_ENV, PROXY_ENV, PTY_SIZE, claudeFirstRunState, type BodySettings } from "./config.ts";
 import { type ConnectorWatchOptions, findConnector, lookAtConnector, watchConnector } from "./connector.ts";
 import { type BodyProgram, spawnProgram } from "./program.ts";
 import { attachRelay, receiveCredential, type Relay } from "./socket.ts";
@@ -26,6 +28,8 @@ export interface BodyInitOptions extends BodySettings {
   readonly timing: { readonly pollMs: number; readonly relayWaitMs: number; readonly stopGraceMs: number; readonly flushMs: number };
   // 진입점은 config.ts의 CONNECTOR_WATCH를 넘긴다.
   readonly connector: ConnectorWatchOptions["timing"];
+  // 진입점은 auth-watch.ts의 AUTH_WATCH를 넘긴다.
+  readonly auth: { readonly [K in keyof typeof AUTH_WATCH]: number };
   // SIGTERM·SIGINT.
   readonly signal: AbortSignal;
   readonly setTimer: (ms: number, fire: () => void) => () => void;
@@ -223,8 +227,10 @@ export async function runBodyInit(options: BodyInitOptions): Promise<BodyExitCod
       setTimer: options.setTimer,
       log,
     });
+    const auth = watchAuth({ path: join(options.bodyDir, received.run, AUTH_LOG_FILE), timing: options.auth, setTimer: options.setTimer, log });
     const first = await Promise.race([started.exited, stopped, connector.lost]);
     connector.cancel();
+    auth.cancel();
     signal.removeEventListener("abort", onAbort);
     if (first === "stopped") {
       const end = await started.stop();
