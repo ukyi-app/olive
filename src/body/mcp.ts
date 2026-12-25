@@ -109,7 +109,10 @@ export function createMcpServer(deps: McpDeps) {
 
   async function turnEnd(id: Id, args: Record<string, unknown>): Promise<void> {
     if (args.event === "StopFailure") {
-      const known = STOP_FAILURE_ERRORS.find((name) => name === args.error);
+      // Claude Code가 계약의 목록에 없는 이름으로 알리는 계정 확인 요구다. 모르는 이름으로 두면 관리자를 부르지 않는 글이 나간다.
+      // 함정: 로그와 보고에도 account_on_hold로 남아 두 까닭을 가를 수 없다.
+      const reason = args.error === "verification_required" ? "account_on_hold" : args.error;
+      const known = STOP_FAILURE_ERRORS.find((name) => name === reason);
       deps.log(`턴이 오류로 끝났다(StopFailure ${known ?? "모르는 이름"}, ${counted()})`);
       const unanswered = turn !== undefined && turn === args.prompt_id && replies === 0;
       endTurn(args);

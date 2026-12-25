@@ -363,6 +363,14 @@ test("실패 알림: 오류 종류마다 봇의 공개 검사를 지나는 글�
   }
 });
 
+test("실패 알림: 계정 확인 요구(verification_required)는 계정 문제로 알리고 보고한다", async () => {
+  const c = connector();
+  await c.submit("p1");
+  await c.fail("p1", "verification_required");
+  expect(c.calls).toEqual([{ name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 계정에 문제가 있어 관리자 확인이 필요해요." } }]);
+  expect(c.reports).toEqual(["account_on_hold"]);
+});
+
 test("실패 알림: 감독의 답이 늦어도 훅에는 바로 답한다", async () => {
   const pending = Promise.withResolvers<ToolReply>();
   const c = connector(() => pending.promise);
