@@ -283,6 +283,9 @@ test("signals: 저장소를 메모리로 끝내는 꼴은 상한을 넘으면 �
   const refused: readonly (readonly [string, string, string])[] = [
     ...[times("(m+", 1_000) + "m" + times(")", 1_000), "m" + times("+m", 1_024), "m" + times("^m", 1_024), "m" + times(" and m", 512), "(m" + times(",m", 1_023) + ")"].map((query) => [INSTANT, query, "query_too_long"] as const),
     ...["sort by (_msg)", "uniq by (_msg)", "fields _msg"].map((pipe) => [LOGS, "*" + times(` | ${pipe}`, 9), "query_too_many_pipes"] as const),
+    // 겹친 것과 이은 것을 모두 센다. 묶는 말을 앞에 적어도 같다.
+    ...['count_values("x", {__name__!=""}) or count_values("x", {__name__!=""})', 'count_values("x", count_values("y", m))', 'COUNT_VALUES("x", m) + count_values by (a) ("y", n)', 'count_values without(a) ("x", m) or Count_Values by (b) ("x", m)']
+      .flatMap((query) => [INSTANT, RANGE].map((route) => [route, query, "query_too_many_count_values"] as const)),
     // 하위 질의의 파이프도 센다.
     [LOGS, "_msg:in(* | sort by (_msg) | fields _msg)" + times(" | sort by (_msg)", 7), "query_too_many_pipes"],
     ...[
@@ -338,7 +341,7 @@ test("signals: 제어 글자나 줄바꿈으로 풀리는 이스케이프가 든
 // metricsql v0.87.6 lexer.go의 decodeEscapeSequence: 이름은 따옴표의 종류와 상관없이 \x·\X 두 자리와 \u·\U 네 자리를 글자로 풀고, 나머지는 역슬래시만 뗀다.
 test("signals: MetricsQL이 이름을 읽는 자리에서 줄바꿈으로 풀리는 이스케이프는 어느 따옴표로 적어도 거절한다", async () => {
   const sites: readonly ((name: string) => string)[] = [
-    (name) => `m{${name}=~"("}`, (name) => `m{${name}!~"("}`, (name) => `m{${name}="b"}`, (name) => `{${name}}`, (name) => `{${name},a=~"("}`, (name) => `m{a="b" or ${name}=~"("}`,
+    (name) => `m{${name}=~"("}`, (name) => `m{${name}!~"("}`, (name) => `m{${name}="b"}`, (name) => `{${name}}`, (name) => `{${name},a=~"("}`,
     (name) => `sum(m) by (${name})`, (name) => `sum without (a, ${name}) (m)`, (name) => `m * on (${name}) n`, (name) => `m * ignoring (${name}) n`, (name) => `m * on (a) group_left (${name}) n`, (name) => `m * on (a) group_right (${name}) n`,
   ];
   const quoted = (body: string) => ['"', "'", "`"].map((quote) => `${quote}${body}${quote}`);
@@ -440,14 +443,14 @@ test("signals: 저장소가 다시 읽지 못할 이름이 든 MetricsQL은 어�
     '"nan"', '"NaN"', "'inf'", "`Inf`",
   ];
   const places: readonly ((name: string) => string)[] = [
-    (name) => `m{${name}="b"} + 1`, (name) => `m{a="b", ${name} =~ "b"} + 1`, (name) => `m{a="b" or ${name}!="b"} + 1`, (name) => `{${name}} * on(a) {${name}}`, (name) => `{${name},a="b"} + 1`,
+    (name) => `m{${name}="b"} + 1`, (name) => `m{a="b", ${name} =~ "b"} + 1`, (name) => `m{a="b",${name}!="b"} + 1`, (name) => `{${name}} * on(a) {${name}}`, (name) => `{${name},a="b"} + 1`,
     (name) => `m * on(${name}) n`, (name) => `m * on(a) group_left(b, ${name}) n`, (name) => `sum(m) by (${name}) + 1`, (name) => `count_values(${name}, m) + 1`,
     // 지표의 이름은 __name__의 값으로도 적는다. 이어 붙인 글은 조각마다 보아서는 알 수 없다.
-    (name) => `{__name__=${name},a="b"} + 1`, (name) => `{"__name__" = ${name},a="b"} + 1`, (name) => `{a="b" or '__name__'=${name}} + 1`, (name) => `{__name__="a"+${name}} + 1`, (name) => `m{a="b"+${name}} + 1`,
+    (name) => `{__name__=${name},a="b"} + 1`, (name) => `{"__name__" = ${name},a="b"} + 1`, (name) => `{a="b",'__name__'=${name}} + 1`, (name) => `{__name__="a"+${name}} + 1`, (name) => `m{a="b"+${name}} + 1`,
   ];
   const refused = [String.raw`m * on("a\ud800") n`, 'm{""="b"} + 1', String.raw`{'\00a\u0a00a'} * on(a) {'\00a\u0a00a'}`, ...places.flatMap((place) => names.map(place)), '{__name__="n"+"an",a="b"} + 1', '{__name__="in" + "f",a="b"} + 1',
     // 괄호와 빈 {}는 다시 적을 때 지워져, 지표 이름으로 쓴 모으는 함수가 함수로 읽힌다.
-    "(sum) and n", "sum{} default 1", "(+(SUM)) unless n", "irate(max[5m]) + 1", "(mode offset 5m) or n", '{"count"} and n', "{'Topk'} if n", '{__name__="min"} or n', '{a="b" or "avg",c="d"} and n'];
+    "(sum) and n", "sum{} default 1", "(+(SUM)) unless n", "irate(max[5m]) + 1", "(mode offset 5m) or n", '{"count"} and n', "{'Topk'} if n", '{__name__="min"} or n', '{a="b","avg",c="d"} and n'];
   for (const query of refused) for (const route of [INSTANT, RANGE]) expect([query, ...(await errorOf(at(route, { query })))]).toEqual([query, 403, "forbidden", "query_unproven"]);
   expect(vmauth.requests).toEqual([]);
 
@@ -455,6 +458,31 @@ test("signals: 저장소가 다시 읽지 못할 이름이 든 MetricsQL은 어�
     'm{a=""} + 1', 'm{a!="",b=~"가|\ufffd|nan"} * on (a) n', 'm{a="nan",b=\'inf\',c!~`x y.*`} + 1', 'm{path="/a b", code!~ "5.."} / 2', '{__name__=~"node_.+|nan"} > 0', '{__name__!="nan",a="b"} + 1', '{__name__="job:m:rate5m",a="b"} + 1',
     '{"http.server.duration",a="b"} + 1', 'm{"k8s.pod.name"="web-0","app.kubernetes.io/name"=~"w.+"} + 1', 'sum(m) by ("k8s.pod.name") / on ("k8s.pod.name") n', 'count_values("version", m) + 1', 'sort_by_label(m + 1, "pod")', 'quantiles("phi", 0.5, 0.9, m) + 1', 'histogram_quantile(0.9, m, "le") + 1', "nan + inf",
     'avg(m{mode="idle", "group" = "a"}) by (mode) and n', "sum without (count, mode) (m) or n", "SUM  BY(min) (m) and max(n)", "m * on (group) group_left (mode, max) n", 'count_values("mode", m) and n', '{__name__=~"sum|max"} and n',
+  ];
+  for (const query of kept) expect([query, (await get(at(INSTANT, { query }))).status]).toEqual([query, 200]);
+  expect(vmauth.requests.map((seen) => seen.query.query!)).toEqual(kept);
+});
+
+// metricsql v0.87.6 parser.go의 AppendString은 아래 꼴을 다시 읽을 수 없는 글로 적는다. 이름의 글자는 모두 정상이다.
+test("signals: 저장소가 다시 적다가 깨뜨리는 꼴의 MetricsQL은 거절하고, 같은 것을 묻는 다른 꼴은 받는다", async () => {
+  const refused = [
+    // 이름만 든 묶음을 건너뛰며 or도 빠뜨린다: m{a="b"c="d"}.
+    'm{a="b" or __name__="m" or c="d"} + 1', '{"m",a="b" or "m" or "m",c="d"} / 2', '-m{a="b" or __name__="m" or c="d"}',
+    // 묶음이 둘이거나 이름이 없어도 가리지 않는다.
+    'm{a="b" or c="d"}', 'm{a="b"OR c="d"}', "m{a='b' oR c='d'}", 'm{a="b" or or="c"}', 'm{or="x" or a="b"}', 'm{or}', 'm{a="b" or (c="d")}', 'n + sum(rate(m{a="b" or c="d"}[5m])) by (a)',
+    // 괄호와 빈 {}를 지워 지표 이름이 연산자의 말로 읽힌다: 0 - on[5m].
+    "abs(-on[5m])", "abs(m + (ignoring[5m]))", "abs(m == (BOOL[5m]))", "abs(m * on(a) (group_left[5m]))", "abs(m * on(a) (group_right{}[5m]))", "abs(m and (fill[5m]))", 'abs(m + {"on"}[5m])', "abs(m + {'on',a='b'}[5m])", 'abs(m + (on{a="b"}[5m]))',
+    'abs(m * on(a) group_left() ({"prefix"}[5m]))', 'abs(m unless ({__name__="fill_left"}[5m]))', "abs(m or (fill_right[5m]))",
+    // 글 뒤의 +에 붙은 이름은 이어 붙일 글로 읽힌다: "a" + m.
+    '"a" + (m)', '"a" + m{}', '("a") + (m)', '("a",) + (m)', 'm == "a" + (n)', 'm != ("a") + n{}', 'abs("a" + (m))', '"a" + (0/0)', 'm{a="b"} =="a"+(n)', '"a" == m',
+  ];
+  for (const query of refused) for (const route of [INSTANT, RANGE]) expect([query, ...(await errorOf(at(route, { query })))]).toEqual([query, 403, "forbidden", "query_unproven"]);
+  expect(vmauth.requests).toEqual([]);
+
+  const kept = [
+    'm{a="b"} or m{c="d"}', '(m{a="b"} or m or m{c="d"}) + 1', '-m{a=~"b|d"}', 'm{a="x or y",b!~"p or q"} + 1', 'm{or="x"} + 1', 'm{a="b", "or" =~ "c", OR != "d"} + 1', "sum(m) by (or) + 1", 'sum(rate(m{a=~"b|c"}[5m])) by (a) OR n',
+    "m > bool n", "m >= BOOL on(a) n", "m * on(a) group_left n", "m * ignoring (a) group_right() n", 'm{on="a",bool="b"} + 1', "sum(m) by (on, fill, bool) + 1",
+    'count_values("version", m) + n', 'count_values by (pod) ("version", m) + 1', 'topk_max(3, m, "other")', 'sort_by_label(m, "a", "b") + 1', 'm == "a"', 'abs(m != "가 x") + 1',
   ];
   for (const query of kept) expect([query, (await get(at(INSTANT, { query }))).status]).toEqual([query, 200]);
   expect(vmauth.requests.map((seen) => seen.query.query!)).toEqual(kept);
