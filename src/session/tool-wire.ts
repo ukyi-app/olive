@@ -55,7 +55,7 @@ export const TOOL_ERRORS = [
   "timeout",
   // 이 세대에 시작된 실행이 없다(아직 첫 idle 전이거나 깨짐을 보고했다).
   "not_running",
-  // 실행기가 멈추는 중이거나 그 세대가 session_stop을 받았다.
+  // 실행기가 멈추는 중이거나, 그 세대가 session_stop을 받았거나, 제어가 이미 그 턴의 말에 답할 수 없다고 알렸다(input.ts의 bodyCall).
   "stopping",
   "unknown_tool",
   // 인자가 JSON 객체가 아니거나 요청 틀이 틀렸다.
@@ -69,7 +69,26 @@ export const TOOL_ERRORS = [
 ] as const;
 export type ToolError = (typeof TOOL_ERRORS)[number];
 
+// 감독 처리기가 거절하거나 판단하지 못한 답의 outcome(src/supervisor/dispatch/tool-calls.md "거절의 꼴",
+// src/supervisor/frontdoor/reply-tool.ts의 ReplyToolAnswer). 감독 쪽 이름과 갈라지면 test/body/mcp.test.ts가 실패한다.
+export const SUPERVISOR_FAILURES = ["refused", "unknown"] as const;
+export type SupervisorFailure = (typeof SUPERVISOR_FAILURES)[number];
+
+// 감독의 답 글이 거절·모름 꼴이면 그 이름, 아니면 null. JSON이 아니거나 객체가 아니거나 outcome 칸이 없으면 성공으로 둔다: 계약(olive-control/v3)은
+// tool_result 값을 "모델에게 줄 결과의 JSON"으로만 정하고 오류 표시 칸이 없으므로, 연결기와 제어가 실패로 읽는 것은 감독이 정한 그 꼴뿐이다.
+export function supervisorFailure(text: string): SupervisorFailure | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  return isRecord(value) ? (SUPERVISOR_FAILURES.find((name) => name === value.outcome) ?? null) : null;
+}
+
 export type ToolReply = { readonly kind: "result"; readonly value: Uint8Array } | { readonly kind: "error"; readonly code: ToolError };
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 const PREFIX_BYTES = 4;
 // 틀 내용의 상한(접두 빼고). 요청은 이름 64바이트까지, 결과는 값 틀 하나의 상한까지.

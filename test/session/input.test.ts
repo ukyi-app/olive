@@ -13,12 +13,12 @@ import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
 import { type SessionSettings, sessionSettingsFromEnv } from "../../src/session/config.ts";
 import { createBodyProcessPort } from "../../src/session/body-port.ts";
 import { markerDigest, settleGeneration } from "../../src/session/generation.ts";
-import { BLOCKED_ALERT, INSERT_READ_WAIT_MS, INSERT_WAIT_MS, SETTLE_EVERY_MS, WAITING_NOTICES } from "../../src/session/input.ts";
+import { BLOCKED_ALERT, BLOCKED_NOTICE, ERROR_ALERT, INSERT_READ_WAIT_MS, INSERT_WAIT_MS, REPORT_WAIT_MS, TURN_CHECK_MS, WAITING_NOTICES } from "../../src/session/input.ts";
 import { type SessionDeps, startSessionExecutor } from "../../src/session/runtime.ts";
 import type { BodyPort, InsertOutcome, InsertTicket, ToolHandler } from "../../src/session/start.ts";
 import { SessionStore } from "../../src/session/store.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
-import { encodeTurnReport, type StopFailure, TURN_REPORT } from "../../src/session/turn-report.ts";
+import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, type StopFailure, TURN_REPORT } from "../../src/session/turn-report.ts";
 import { INPUT_RECEIPT_WAIT_MS } from "../../src/supervisor/dispatch/session-input.ts";
 import { startTlsServer, type TlsServer } from "../../src/supervisor/transport/tls-server.ts";
 import { createSessionFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame } from "../../src/transport/framing.ts";
@@ -59,6 +59,8 @@ const HOUR = 3_600_000;
 interface Peer {
   socket: tls.TLSSocket;
   got: Envelope[];
+  // 받은 값 틀(도구 호출의 인자)의 글. 식별자는 call_id다.
+  values: Map<string, string>;
 }
 interface Timer {
   ms: number;
@@ -134,8 +136,8 @@ function heldBody() {
 
 type Prepared = Awaited<ReturnType<typeof prepared>>;
 
-// failLog가 참인 줄은 로그가 던진다(진단 로그 실패 주입).
-async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: string) => boolean } = {}) {
+// failLog가 참인 줄은 로그가 던진다(진단 로그 실패 주입). onCall은 도구 호출의 값 틀까지 받았을 때 부른다.
+async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: string) => boolean; onCall?: (peer: Peer, callId: string) => void } = {}) {
   const supervisorLeaf = pki.supervisor();
   const peers: Peer[] = [];
   const server: TlsServer = await startTlsServer({
@@ -146,9 +148,15 @@ async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: str
     onConnection: (c) => {
       // 도구 호출(tool_call)은 메타 뒤에 값 틀이 따라오므로 값 틀을 받는 해독기로 읽고 봉투만 모은다.
       const decoder = createSessionFrameDecoder({ credential: false });
-      const peer: Peer = { socket: c.socket, got: [] };
+      const peer: Peer = { socket: c.socket, got: [], values: new Map() };
       c.socket.on("data", (chunk: Uint8Array) => {
-        for (const f of decoder.push(chunk).frames) if (f.kind === "envelope") peer.got.push(f.envelope.value as Envelope);
+        for (const f of decoder.push(chunk).frames) {
+          if (f.kind === "envelope") peer.got.push(f.envelope.value as Envelope);
+          if (f.kind === "value") {
+            peer.values.set(f.value.id, new TextDecoder().decode(f.value.value));
+            options.onCall?.(peer, f.value.id);
+          }
+        }
       });
       peers.push(peer);
     },
@@ -749,8 +757,14 @@ test("세션 입력(실제 본체 포트): 둘째 입력의 상태를 읽는 사
   expect((call.body as { input_job_id: string | null }).input_job_id).toBe(first.jobId);
   expect(hc.sends().map((s) => s.sha)).toEqual([sha256(first.text)]);
 
+  // 그 호출의 답을 기다리는 동안은 상태가 받을 수 있는 낱말이어도 넣지 않는다. 호출이 끝난 뒤의 새 전달을 넣는다.
   hc.releaseGet();
-  expect(await receiptFor(r, second.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
+  expect(await receiptFor(r, second.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "busy" });
+  expect(r.store().input(second.jobId)).toBeUndefined();
+  r.timers.findLast((t) => t.ms === TOOL_WAIT_MS && !t.done)!.fire();
+  const again = { ...second, inputId: randomUUID() };
+  send(r, again);
+  expect(await receiptFor(r, again.inputId, runId)).toMatchObject({ outcome: "inserted", refusal: null });
   expect(hc.sends().map((s) => s.sha)).toEqual([sha256(first.text), sha256(second.text)]);
 }, 30_000);
 
@@ -1002,55 +1016,109 @@ test("세션 입력(실제 본체 포트): hc가 넣지 않았다고 답한 뒤 
 
 // ---- 턴이 오류로 끝난 뒤 ----
 
-// 시작된 실행 하나와, 연결기 대신 턴의 끝을 알리는 자리. 상태는 가짜 hc의 보고로 정한다.
+const BUSY = { outcome: "refused", refusal: "busy" };
+const STOPPING = { outcome: "refused", refusal: "stopping" };
+const INSERTED = { outcome: "inserted", refusal: null };
+const MINUTE = 60_000;
+
+// 시작된 실행 하나와, 연결기 대신 턴의 끝을 알리는 자리. 상태는 가짜 hc의 보고로 정하고, 감독은 답 글마다 supervisor.outcome으로 바로 답한다
+// (null이면 답을 미룬다). letters는 감독에 닿은 답 글과 그 글이 묶인 말이다.
 async function failing() {
   const body = realBody();
   let handler: ToolHandler | null = null;
-  const r = await boot({ ...body.port, attachTools: (h) => (handler = h) }, await prepared());
+  const supervisor = { outcome: "ok" as string | null };
+  const letters: { jobId: string; text: string; answer: (outcome: string) => void }[] = [];
+  const onCall = (peer: Peer, callId: string) => {
+    const envelope = peer.got.find((e) => (e.header.action as string) === "tool_call" && (e.body as { call_id?: string }).call_id === callId)!;
+    const call = envelope.body as { run_id: string; input_job_id: string };
+    const answer = (outcome: string) => {
+      const text = JSON.stringify({ outcome, tool: "request_reply" });
+      const bytes = new TextEncoder().encode(text);
+      const meta = sealSessionEnvelope(
+        {
+          sender: "supervisor",
+          recipient: envelope.header.sender,
+          action: "tool_result",
+          request_id: randomUUID(),
+          stop_generation: 0,
+          run_generation: RUN_GENERATION,
+          issued_at: Date.now(),
+          nonce: randomBytes(16).toString("hex"),
+          body: { call_id: callId, run_id: call.run_id, value_digest: valueDigestOf(bytes), value_length: bytes.length },
+        },
+        supervisorKeys.privateKey,
+      );
+      peer.socket.write(frame(meta));
+      peer.socket.write(valueFrame(callId, text));
+    };
+    letters.push({ jobId: call.input_job_id, text: JSON.parse(peer.values.get(callId)!).text, answer });
+    if (supervisor.outcome !== null) answer(supervisor.outcome);
+  };
+  const r = await boot({ ...body.port, attachTools: (h) => (handler = h) }, await prepared(), { onCall });
   const runId = await startRun(r);
   const hc = body.hc();
   const state = (word: string, records: unknown[] = []) => hc.setState({ reported: true, status: { state: word }, records });
+  const tool = (name: string, args: Uint8Array) => handler!(name, args, new AbortController().signal);
+  const reply = (text: string) => tool("request_reply", new TextEncoder().encode(JSON.stringify({ text })));
+  // 연결기처럼 알린다: 오류면 실패 글의 답을 받은 뒤에 보고한다.
   const ended = async (error: StopFailure | null) => {
-    expect((await handler!(TURN_REPORT, encodeTurnReport(error), new AbortController().signal)).kind).toBe("result");
+    if (error !== null) await reply(FAILURE_NOTICES[FAILURE_KINDS[error]]);
+    expect((await tool(TURN_REPORT, encodeTurnReport(error))).kind).toBe("result");
   };
-  const put = async () => {
-    const d = delivery(runId);
+  const put = async (d: Delivery = delivery(runId)) => {
     send(r, d);
     return { d, receipt: await receiptFor(r, d.inputId, runId) };
   };
+  // 감독이 같은 말을 새 전달로 다시 보낸다.
+  const again = (d: Delivery) => put({ ...d, inputId: randomUUID() });
+  // 말 하나를 본체에 넣는다(그 턴이 돈다).
+  const talk = async () => {
+    state("idle");
+    const { d, receipt } = await put();
+    expect(receipt).toMatchObject(INSERTED);
+    return d;
+  };
+  // 걸린 타이머 하나의 시간이 지난다.
+  const lapse = async (match: (ms: number) => boolean) => {
+    const waiting = () => r.timers.findLast((t) => match(t.ms) && !t.done);
+    await until(() => waiting() !== undefined, 10_000);
+    const timer = waiting()!;
+    timer.done = true;
+    timer.fire();
+  };
   const broken = () => r.peer.got.filter((e) => e.header.action === "report_session_broken").map((e) => (e.body as { cause: string }).cause);
-  return { r, runId, hc, state, ended, put, broken, sent: () => hc.sends().length };
+  const textsTo = (d: Delivery) => letters.filter((l) => l.jobId === d.jobId).map((l) => l.text);
+  const alerts = (line: string) => r.logs.filter((l) => l === line).length;
+  const spaced = (count: number, last_at = Date.now()) => r.store().saveReopens({ count, last_at });
+  return { r, runId, hc, state, tool, reply, ended, put, again, talk, lapse, broken, letters, textsTo, alerts, spaced, supervisor, sent: () => hc.sends().length };
 }
-const BUSY = { outcome: "refused", refusal: "busy" };
-const INSERTED = { outcome: "inserted", refusal: null };
 
-test("오류로 끝난 턴 뒤(실제 본체 포트): error는 턴이 끝난 것을 본 뒤 한 번만 받고, 도는 턴이 있거나 새 보고가 없으면 넣지 않는다", async () => {
+test("오류로 끝난 턴 뒤(실제 본체 포트): 서버 일시 오류의 error는 턴이 끝난 것을 본 뒤 한 번만 받고, 도는 턴이 있거나 새 보고가 없으면 넣지 않는다", async () => {
   const f = await failing();
-  // 턴의 끝을 보지 못한 error는 도는 턴이 없다는 증거가 아니다.
-  f.state("error");
-  expect((await f.put()).receipt).toMatchObject(BUSY);
-  expect(f.sent()).toBe(0);
-
+  const first = await f.talk();
   await f.ended("server_error");
-  for (const [word, records] of [["working", []], ["error", [{ state: "working" }]], ["error", [{ state: "blocked" }]]] as const) {
+  for (const [word, records] of [["working", []], ["error", [{ state: "working" }]], ["error", [{ state: "blocked" }]], ["blocked", []]] as const) {
     f.state(word, [...records]);
     expect((await f.put()).receipt, word).toMatchObject(BUSY);
   }
-  expect(f.sent()).toBe(0);
+  expect(f.sent()).toBe(1);
   f.state("error");
-  expect((await f.put()).receipt).toMatchObject(INSERTED);
-  expect(f.hc.sends().map((s) => s.keys)).toEqual([["terminal", "text"]]);
+  const { d: second, receipt } = await f.put();
+  expect(receipt).toMatchObject(INSERTED);
+  expect(f.hc.sends().map((s) => s.keys)).toEqual([["terminal", "text"], ["terminal", "text"]].map((keys, i) => (i === 0 ? ["if", ...keys] : keys)));
 
   // 넣은 뒤의 error는 앞 턴의 것일 수 있다. 그 턴의 끝을 볼 때까지 넣지 않는다.
   expect((await f.put()).receipt).toMatchObject(BUSY);
-  expect(f.sent()).toBe(1);
-  await f.ended("rate_limit");
+  expect(f.sent()).toBe(2);
+  await f.ended("overloaded");
   expect((await f.put()).receipt).toMatchObject(INSERTED);
   expect(f.broken()).toEqual([]);
+  for (const d of [first, second]) expect(f.textsTo(d)).toEqual([FAILURE_NOTICES.error]);
 }, 30_000);
 
 test("오류로 끝난 턴 뒤(실제 본체 포트): hc가 넣지 않았다고 답했으면 턴이 끝난 것을 본 기억이 남아 다음 전달을 넣는다", async () => {
   const f = await failing();
+  await f.talk();
   f.state("error");
   await f.ended("overloaded");
   f.hc.answer(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "no terminal", data: { kind: "unavailable" } } }));
@@ -1059,69 +1127,322 @@ test("오류로 끝난 턴 뒤(실제 본체 포트): hc가 넣지 않았다고 
   expect((await f.put()).receipt).toMatchObject(INSERTED);
 }, 30_000);
 
-test("오류로 끝난 턴 뒤(실제 본체 포트): 로그인·계정 오류가 아닌 blocked는 넣지도 새로 열지도 않고, 거절마다 경보가 셀 같은 줄을 남긴다", async () => {
+test("오류로 끝난 턴 뒤(실제 본체 포트): 넣었는지 모르는 끝이면 앞 턴의 기억을 되살리지 않아, 상태가 아직 error인 사이의 말을 도는 턴에 겹쳐 넣지 않는다", async () => {
   const f = await failing();
-  f.state("blocked");
-  expect((await f.put()).receipt).toMatchObject(BUSY);
-  await f.ended("rate_limit");
-  expect((await f.put()).receipt).toMatchObject(BUSY);
-  expect(f.r.logs.filter((line) => line === BLOCKED_ALERT)).toHaveLength(2);
-  expect(f.sent()).toBe(0);
-  expect(f.broken()).toEqual([]);
-}, 30_000);
-
-test("오류로 끝난 턴 뒤(실제 본체 포트): 인증 오류와 blocked가 함께일 때만 새로 연다. 상태가 훅보다 늦게 바뀌어도 기다려 보고, 그 뒤의 말은 stopping이다", async () => {
-  const f = await failing();
-  f.state("working");
-  const from = f.r.timers.length;
-  await f.ended("authentication_failed");
-  const settle = () => f.r.timers.slice(from).find((t) => t.ms === SETTLE_EVERY_MS && !t.done);
-  await until(() => settle() !== undefined, 10_000);
-  expect(f.broken()).toEqual([]);
-  f.state("blocked");
-  settle()!.fire();
-  await until(() => f.broken().length === 1, 10_000);
-  expect(f.broken()).toEqual(["main_exited"]);
-  expect((await f.put()).receipt).toMatchObject({ outcome: "refused", refusal: "stopping" });
-  expect(f.r.logs).not.toContain(BLOCKED_ALERT);
-}, 30_000);
-
-test("오류로 끝난 턴 뒤(실제 본체 포트): 간격이 남은 동안 온 말은 본체에 넣지 않고 영수증 뒤에 답할 수 없다는 글을 그 말에 묶어 내며, 간격이 지나면 새로 연다", async () => {
-  const f = await failing();
-  f.state("blocked");
-  const left = 5_000;
-  const due = Date.now() + left;
-  expect(await f.r.store().saveReopens({ count: 1, last_at: due - 10 * 60_000 })).toBe(true);
-  const from = f.r.timers.length;
-  await f.ended("authentication_failed");
-  const wait = () => f.r.timers.slice(from).find((t) => !t.done && t.ms <= left && t.ms > SETTLE_EVERY_MS);
-  await until(() => wait() !== undefined, 10_000);
-
+  await f.talk();
+  f.state("error");
+  await f.ended("server_error");
+  f.hc.answer("읽지 못할 답");
   const { d, receipt } = await f.put();
   expect(receipt).toMatchObject(INSERTED);
-  const actions = () => f.r.peer.got.map((e) => e.header.action as string);
-  await until(() => actions().includes("tool_call"), 10_000);
-  const call = f.r.peer.got.find((e) => (e.header.action as string) === "tool_call")!.body as Record<string, unknown>;
-  const notice = new TextEncoder().encode(JSON.stringify({ text: WAITING_NOTICES.login }));
-  expect(call).toMatchObject({ tool: "request_reply", input_job_id: d.jobId, value_digest: valueDigestOf(notice) });
-  expect(actions().indexOf("tool_call")).toBeGreaterThan(actions().indexOf("receipt_input"));
-  expect(f.sent()).toBe(0);
+  expect(f.r.logs.filter((line) => line.startsWith(`세션 입력 ${d.inputId}: 넣었는지 모른다`))).toHaveLength(1);
+  expect((await f.put()).receipt).toMatchObject(BUSY);
+  expect(f.sent()).toBe(2);
+}, 30_000);
+
+// 기대값의 근거: 사용 한도로 거절된 뒤에는 화면에 유료 크레딧으로 바꾸는 선택지가 든 메뉴가 열릴 수 있어, 서버 일시 오류로 확인된 까닭이 아니면 상태를 믿지 않는다.
+for (const [name, bytes, notice] of [
+  ["rate_limit", encodeTurnReport("rate_limit"), WAITING_NOTICES.limit],
+  ["billing_error", encodeTurnReport("billing_error"), WAITING_NOTICES.account],
+  ["invalid_request", encodeTurnReport("invalid_request"), WAITING_NOTICES.error],
+  ["unknown", encodeTurnReport("unknown"), WAITING_NOTICES.error],
+  ["모르는 새 이름", new TextEncoder().encode(JSON.stringify({ error: "new_error_name" })), WAITING_NOTICES.error],
+  ["읽지 못한 보고", new TextEncoder().encode("{"), WAITING_NOTICES.error],
+] as const) {
+  test(`오류로 끝난 턴 뒤(실제 본체 포트): ${name}로 끝난 세션에는 상태가 무엇이든 아무것도 넣지 않고, 온 말마다 까닭에 맞는 글 하나를 낸다`, async () => {
+    const f = await failing();
+    const first = await f.talk();
+    await f.spaced(1);
+    await f.reply("실패 글");
+    await f.tool(TURN_REPORT, bytes.slice());
+    const words: Delivery[] = [];
+    for (const word of ["idle", "done", "error", "blocked", "working"]) {
+      f.state(word);
+      const { d, receipt } = await f.put();
+      expect(receipt, word).toMatchObject(INSERTED);
+      words.push(d);
+    }
+    await until(() => f.letters.length === 1 + words.length, 10_000);
+    expect(f.sent()).toBe(1);
+    expect(f.textsTo(first)).toEqual(["실패 글"]);
+    for (const d of words) expect(f.textsTo(d)).toEqual([notice]);
+    expect(f.broken()).toEqual([]);
+  }, 30_000);
+}
+
+test("오류로 끝난 턴 뒤(실제 본체 포트): 로그인·계정·까닭 모름은 상태를 보지 않고 바로 새로 열고, 그 뒤의 말은 stopping이다", async () => {
+  for (const error of ["authentication_failed", "account_on_hold", "unknown"] as const) {
+    const f = await failing();
+    const first = await f.talk();
+    await f.ended(error);
+    await until(() => f.broken().length === 1, 10_000);
+    expect(f.broken(), error).toEqual(["main_exited"]);
+    expect((await f.put()).receipt).toMatchObject(STOPPING);
+    expect(f.textsTo(first)).toEqual([FAILURE_NOTICES[FAILURE_KINDS[error]]]);
+    expect(f.sent()).toBe(1);
+  }
+}, 60_000);
+
+test("오류로 끝난 턴 뒤(실제 본체 포트): 사용 한도는 처음에도 10분을 기다려 새로 열고, 기다리는 동안 온 말에는 한도라고 말하는 글을 낸다", async () => {
+  const f = await failing();
+  await f.talk();
+  await f.ended("rate_limit");
+  const { d, receipt } = await f.put();
+  expect(receipt).toMatchObject(INSERTED);
+  await until(() => f.textsTo(d).length === 1, 10_000);
+  expect(f.textsTo(d)[0]).toContain("모델 사용이 제한돼 있어요");
+  expect(f.broken()).toEqual([]);
+  expect(f.r.timers.filter((t) => !t.done && t.ms > 9 * MINUTE && t.ms <= 10 * MINUTE)).toHaveLength(1);
+}, 30_000);
+
+test("오류로 끝난 턴 뒤(실제 본체 포트): 간격이 남은 동안 온 말은 영수증 뒤에 답할 수 없다는 글을 하나씩 차례로 내고, 간격이 지나면 말이 없어도 새로 연다", async () => {
+  const f = await failing();
+  await f.talk();
+  const due = Date.now() + 5_000;
+  expect(await f.spaced(1, due - 10 * MINUTE)).toBe(true);
+  await f.ended("authentication_failed");
+  await until(() => f.r.logs.some((line) => line.startsWith("실패한 턴 뒤 새 세션을 열기까지")), 10_000);
+
+  f.supervisor.outcome = null;
+  const { d, receipt } = await f.put();
+  expect(receipt).toMatchObject(INSERTED);
+  await until(() => f.textsTo(d).length === 1, 10_000);
+  const actions = f.r.peer.got.map((e) => e.header.action as string);
+  expect(actions.lastIndexOf("tool_call")).toBeGreaterThan(actions.lastIndexOf("receipt_input"));
+
+  // 앞 글의 답을 받기 전에는 뒤의 말을 적지 않는다: 적으면 앞 글이 뒤의 말의 답이 된다.
+  const next = delivery(f.runId);
+  send(f.r, next);
+  await Bun.sleep(500);
+  expect(f.r.store().input(next.jobId)).toBeUndefined();
+  f.letters.at(-1)!.answer("ok");
+  expect(await receiptFor(f.r, next.inputId, f.runId)).toMatchObject(INSERTED);
+  await until(() => f.textsTo(next).length === 1, 10_000);
+  f.letters.at(-1)!.answer("ok");
+  for (const word of [d, next]) expect(f.textsTo(word)).toEqual([WAITING_NOTICES.login]);
+  expect(f.sent()).toBe(1);
   expect(f.broken()).toEqual([]);
 
-  // 감독의 답 대신 상한으로 그 글의 기다림을 끝낸다. 길이가 같은 소켓 타이머가 있어 가장 늦게 걸린 것을 고른다.
-  f.r.timers.findLast((t) => t.ms === TOOL_WAIT_MS && !t.done)!.fire();
   await Bun.sleep(Math.max(0, due - Date.now()) + 50);
-  wait()!.fire();
+  await f.lapse((ms) => ms <= 5_000 && ms > 0 && ms !== INSERT_READ_WAIT_MS);
   await until(() => f.broken().length === 1, 10_000);
   expect(f.r.store().reopens().count).toBe(2);
 }, 30_000);
 
-test("오류로 끝난 턴 뒤(실제 본체 포트): error가 이어서 세 번이면 새로 열고, 사이에 마친 턴이 있으면 다시 센다", async () => {
+test("오류로 끝난 턴 뒤(실제 본체 포트): 다시 볼 타이머를 걸지 못했어도 간격이 지난 뒤 온 말이 새로 연다", async () => {
   const f = await failing();
-  f.state("error");
-  for (const error of ["server_error", "overloaded", null, "server_error", "rate_limit"] as const) await f.ended(error);
-  expect((await f.put()).receipt).toMatchObject(INSERTED);
+  await f.talk();
+  const due = Date.now() + 1_000;
+  await f.spaced(1, due - 10 * MINUTE);
+  f.r.timerFault.set = (ms) => ms <= 1_000;
+  await f.ended("authentication_failed");
+  await until(() => f.r.logs.includes("세션을 다시 볼 타이머를 걸지 못했다"), 10_000);
+  f.r.timerFault.set = () => false;
+  await Bun.sleep(Math.max(0, due - Date.now()) + 50);
   expect(f.broken()).toEqual([]);
+  expect((await f.put()).receipt).toMatchObject(STOPPING);
+  expect(f.broken()).toEqual(["main_exited"]);
+}, 30_000);
+
+test("오류로 끝난 턴 뒤(실제 본체 포트): 일시 오류가 이어서 세 번이면 새로 열고, 사이에 마친 턴이 있으면 다시 센다. 간격이 남았으면 같은 세션이 계속 받는다", async () => {
+  const f = await failing();
+  await f.talk();
+  f.state("error");
+  for (const error of ["server_error", "overloaded", null, "server_error", "overloaded"] as const) await f.ended(error);
+  expect((await f.put()).receipt).toMatchObject(INSERTED);
+  await until(() => f.r.store().reopens().count === 0);
+  await f.spaced(1);
+  await f.ended("server_error");
+  expect((await f.put()).receipt).toMatchObject(INSERTED);
+  expect(f.sent()).toBe(3);
+  expect(f.broken()).toEqual([]);
+  await f.spaced(0, 0);
   await f.ended("server_error");
   await until(() => f.broken().length === 1, 10_000);
+}, 30_000);
+
+test("보고 없는 blocked(실제 본체 포트): 잠깐이면 다음 전달을 그대로 넣고, 이어지면 온 말마다 경보 한 줄과 글 하나를 내며 세션은 끝내지 않는다", async () => {
+  const f = await failing();
+  f.state("blocked");
+  const flash = await f.put();
+  expect(flash.receipt).toMatchObject(BUSY);
+  f.state("idle");
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  expect((await f.again(flash.d)).receipt).toMatchObject(INSERTED);
+  await f.ended(null);
+  expect(f.alerts(BLOCKED_ALERT)).toBe(0);
+
+  f.state("blocked");
+  const { d } = await f.put();
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  await until(() => f.alerts(BLOCKED_ALERT) === 1, 10_000);
+  expect((await f.again(d)).receipt).toMatchObject(INSERTED);
+  const { d: next, receipt } = await f.put();
+  expect(receipt).toMatchObject(INSERTED);
+  await until(() => f.letters.length === 2, 10_000);
+  for (const word of [d, next]) expect(f.textsTo(word)).toEqual([BLOCKED_NOTICE]);
+  expect(f.alerts(BLOCKED_ALERT)).toBe(3);
+  expect(f.alerts(ERROR_ALERT)).toBe(0);
+  expect(f.sent()).toBe(1);
+  expect(f.broken()).toEqual([]);
+
+  // 막힘이 풀리면 다시 넣는다.
+  f.state("done");
+  expect((await f.put()).receipt).toMatchObject(INSERTED);
+  expect(f.sent()).toBe(2);
+}, 30_000);
+
+test("보고 없는 blocked(실제 본체 포트): 넣은 말의 턴이 막히면 다음 말이 없어도 그 말에 글 하나를 내고, 뒤늦은 본체의 답은 받지 않는다", async () => {
+  const f = await failing();
+  const first = await f.talk();
+  f.state("blocked");
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  await until(() => f.letters.length === 1, 10_000);
+  const { d } = await f.put();
+  await until(() => f.letters.length === 2, 10_000);
+  expect(await f.reply("뒤늦은 답")).toEqual({ kind: "error", code: "stopping" });
+  expect(f.letters.map(({ jobId, text }) => ({ jobId, text }))).toEqual([
+    { jobId: first.jobId, text: FAILURE_NOTICES.error },
+    { jobId: d.jobId, text: BLOCKED_NOTICE },
+  ]);
+  expect(f.broken()).toEqual([]);
+
+  // 막힘이 풀려 새로 넣은 말의 답은 받는다.
+  f.state("done");
+  const { d: last } = await f.put();
+  expect((await f.reply("답")).kind).toBe("result");
+  expect(f.textsTo(last)).toEqual(["답"]);
+}, 30_000);
+
+test("보고를 잃은 error(실제 본체 포트): 기다린 뒤에도 그대로면 까닭 모름으로 끝난 턴으로 보고 경보 한 줄과 함께 새로 연다. 실패한 말에는 글이 하나다", async () => {
+  // 연결기의 글만 닿고 보고를 잃었거나, 둘 다 잃었다.
+  for (const noticed of [true, false]) {
+    const f = await failing();
+    const first = await f.talk();
+    if (noticed) await f.reply(FAILURE_NOTICES.error);
+    f.state("error");
+    await f.lapse((ms) => ms === TURN_CHECK_MS);
+    // 그 사이 온 말은 다시 보내게 하고, 아직 경보를 내지 않는다.
+    const { d, receipt } = await f.put();
+    expect(receipt).toMatchObject(BUSY);
+    expect(f.alerts(ERROR_ALERT)).toBe(0);
+    await f.lapse((ms) => ms === REPORT_WAIT_MS);
+    await until(() => f.broken().length === 1, 10_000);
+    expect(f.alerts(ERROR_ALERT)).toBe(1);
+    expect(f.alerts(BLOCKED_ALERT)).toBe(0);
+    if (!noticed) expect(await f.reply("뒤늦은 실패 글")).toEqual({ kind: "error", code: "stopping" });
+    expect(f.letters.map(({ jobId, text }) => ({ jobId, text }))).toEqual([{ jobId: first.jobId, text: FAILURE_NOTICES.error }]);
+    expect((await f.again(d)).receipt).toMatchObject(STOPPING);
+    expect(f.sent()).toBe(1);
+  }
+}, 60_000);
+
+test("보고를 잃은 error(실제 본체 포트): 그 말 없이 다음 말이 먼저 봐도 기다린 뒤 새로 열고, 보고가 제때 오면 그 까닭을 따른다", async () => {
+  const f = await failing();
+  f.state("error");
+  expect((await f.put()).receipt).toMatchObject(BUSY);
+  await f.ended("overloaded");
+  const { d, receipt } = await f.put();
+  expect(receipt).toMatchObject(INSERTED);
+  expect(f.alerts(ERROR_ALERT)).toBe(0);
+  const from = f.letters.length;
+  expect((await f.put()).receipt).toMatchObject(BUSY);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  await until(() => f.broken().length === 1, 10_000);
+  expect(f.letters.slice(from).map((l) => l.jobId)).toEqual([d.jobId]);
+}, 30_000);
+
+test("턴 끝의 실패 글(실제 본체 포트): 연결기의 글이 감독의 답을 기다리는 동안에는 상태가 idle이어도 넣지 않고, 연결기가 내지 못한 글은 제어가 하나 낸다", async () => {
+  const f = await failing();
+  const first = await f.talk();
+  f.supervisor.outcome = null;
+  const ending = f.ended("rate_limit");
+  await until(() => f.letters.length === 1, 10_000);
+  const { d, receipt } = await f.put();
+  expect(receipt).toMatchObject(BUSY);
+  expect(f.r.store().input(d.jobId)).toBeUndefined();
+  f.supervisor.outcome = "ok";
+  f.letters[0]!.answer("ok");
+  await ending;
+  expect((await f.again(d)).receipt).toMatchObject(INSERTED);
+  await until(() => f.letters.length === 2, 10_000);
+  expect(f.sent()).toBe(1);
+  expect(f.textsTo(first)).toEqual([FAILURE_NOTICES.limit]);
+  expect(f.textsTo(d)).toEqual([WAITING_NOTICES.limit]);
+
+  const g = await failing();
+  const silent = await g.talk();
+  await g.tool(TURN_REPORT, encodeTurnReport("server_error"));
+  g.state("error");
+  expect((await g.put()).receipt).toMatchObject(INSERTED);
+  expect(g.letters.map(({ jobId, text }) => ({ jobId, text }))).toEqual([{ jobId: silent.jobId, text: FAILURE_NOTICES.error }]);
+}, 60_000);
+
+test("답할 수 없다는 글(실제 본체 포트): 감독이 받았다고 답한 때만 냈다고 적고, 거절·모름이면 그 이름을 적는다", async () => {
+  const f = await failing();
+  await f.talk();
+  await f.spaced(1);
+  await f.ended("authentication_failed");
+  for (const outcome of ["ok", "refused", "unknown"]) {
+    f.supervisor.outcome = outcome;
+    const { d } = await f.put();
+    const line = () => f.r.logs.find((l) => l.startsWith(`세션 입력 ${d.inputId}: 본체에 넣지 않고`));
+    await until(() => line() !== undefined, 10_000);
+    expect(line()!.endsWith("글을 냈다"), outcome).toBe(outcome === "ok");
+    expect(line()!.includes(outcome), outcome).toBe(outcome !== "ok");
+  }
+}, 30_000);
+
+test("답할 수 없다는 글(실제 본체 포트): 영수증을 적지 못하면 글을 내지 않고, 다시 온 전달은 글과 함께 받은 것으로 적는다", async () => {
+  const f = await failing();
+  await f.talk();
+  await f.spaced(1);
+  await f.ended("authentication_failed");
+  const from = f.letters.length;
+  // 영수증이 든 쓰기만 실패한다(저장소가 가득 참).
+  const store = f.r.store();
+  const commit = store.commit.bind(store);
+  const full = new Error("ENOSPC");
+  let failed = 0;
+  store.commit = async (change) => {
+    try {
+      return await commit((doc) => {
+        const next = change(doc);
+        if (next !== "unchanged" && next.events?.some((event) => event.action === "receipt_input") === true) throw full;
+        return next;
+      });
+    } catch (error) {
+      if (error !== full) throw error;
+      failed += 1;
+      return false;
+    }
+  };
+  const d = delivery(f.runId);
+  send(f.r, d);
+  await until(() => failed === 1, 10_000);
+  store.commit = commit;
+  expect((await f.again(d)).receipt).toMatchObject(INSERTED);
+  await until(() => f.letters.length > from, 10_000);
+  expect(f.textsTo(d)).toEqual([WAITING_NOTICES.login]);
+  // 적지 못한 때 낸 글은 앞의 말에 묶인다.
+  expect(f.letters).toHaveLength(from + 1);
+  expect(receipts(f.r).filter((e) => (e.body as { input_id: string }).input_id === d.inputId)).toEqual([]);
+}, 30_000);
+
+test("턴 끝 보고(실제 본체 포트): 줄에 선 판단이 있으면 보고가 여럿 와도 판단을 더 쌓지 않는다", async () => {
+  const f = await failing();
+  await f.talk();
+  await f.spaced(1);
+  await f.reply("실패 글");
+  f.hc.holdGet();
+  const d = delivery(f.runId);
+  send(f.r, d);
+  await until(f.hc.getHeld, 10_000);
+  for (let n = 0; n < 20; n += 1) await f.tool(TURN_REPORT, encodeTurnReport("authentication_failed"));
+  f.hc.releaseGet();
+  expect(await receiptFor(f.r, d.inputId, f.runId)).toMatchObject(INSERTED);
+  // 앞의 줄이 모두 끝난 뒤에 이 말의 영수증이 온다.
+  await f.put();
+  expect(f.r.logs.filter((line) => line.startsWith("실패한 턴 뒤 새 세션을 열기까지"))).toHaveLength(1);
 }, 30_000);

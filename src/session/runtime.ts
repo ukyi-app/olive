@@ -39,7 +39,7 @@ import { isSessionIo, SessionInputs } from "./input.ts";
 import { SessionPeer } from "./peer.ts";
 import type { BodyPort } from "./start.ts";
 import type { SessionStore } from "./store.ts";
-import type { ToolName, ToolReply } from "./tool-wire.ts";
+import { supervisorFailure, type ToolName, type ToolReply } from "./tool-wire.ts";
 import { SessionTools } from "./tools.ts";
 import { parseTurnReport, TURN_REPORT } from "./turn-report.ts";
 import { type DecodedValue, encodeValueFrame } from "../transport/framing.ts";
@@ -277,11 +277,13 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
             return true;
           },
         });
-  // 제어가 스스로 내는 답 글 하나. 모델의 답과 같은 길이라 감독은 마지막으로 받은 것으로 적은 입력에 묶는다.
-  const reply = async (text: string, signal: AbortSignal): Promise<boolean> => {
+  // 제어가 스스로 내는 답 글 하나. 모델의 답과 같은 길이라 감독은 마지막으로 받은 것으로 적은 입력에 묶는다. 함정: 감독의 거절·모름도 result로 온다.
+  const reply = async (text: string, signal: AbortSignal): Promise<string | null> => {
     const answer = await tools!.call("request_reply" satisfies ToolName, new TextEncoder().encode(JSON.stringify({ text })), signal);
-    if (answer.kind === "result") answer.value.fill(0);
-    return answer.kind === "result";
+    if (answer.kind === "error") return answer.code;
+    const failure = supervisorFailure(new TextDecoder().decode(answer.value));
+    answer.value.fill(0);
+    return failure;
   };
   const insert = deps.bodyPort?.insert;
   const inputs =
@@ -305,17 +307,27 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
                   turns: new FailedTurns({ store, now: deps.wallNow, log: deps.log }),
                   reopen: async (runId) => (await peer.starter?.reopen(runId)) === true,
                   reply,
+                  calling: () => tools.busy(),
                 },
               }),
         });
-  // 연결기의 턴 끝 보고는 감독에 가지 않고 여기서 끝난다. 나머지는 모델의 도구 호출이다.
+  // 연결기의 턴 끝 보고는 감독에 가지 않고 여기서 끝난다. 읽지 못한 보고는 까닭을 모르는 오류로 본다: 조용히 버리면 그 세션에 다음 말을 넣을 수 있다.
   const turnReport = (args: Uint8Array): ToolReply => {
     const report = parseTurnReport(args);
-    if (report === null) return { kind: "error", code: "bad_arguments" };
-    inputs?.turnEnded(report.error);
-    return { kind: "result", value: new TextEncoder().encode("{}") };
+    inputs?.turnEnded(report === null ? "unknown" : report.error);
+    return report === null ? { kind: "error", code: "bad_arguments" } : { kind: "result", value: new TextEncoder().encode("{}") };
   };
-  if (tools !== null) attachTools!(async (name, args, signal) => (name === TURN_REPORT ? turnReport(args) : tools.call(name, args, signal)));
+  // 나머지는 본체의 도구 호출이다(모델의 호출과 연결기가 내는 실패 글).
+  if (tools !== null) {
+    attachTools!(async (name, args, signal) => {
+      if (name === TURN_REPORT) return turnReport(args);
+      if (inputs?.bodyCall(name) === false) {
+        args.fill(0);
+        return { kind: "error", code: "stopping" };
+      }
+      return tools.call(name, args, signal);
+    });
+  }
 
   // 앞 프로세스나 앞 세대가 정지 없이 남긴 실행을 깨짐으로 적는다(start.ts의 recover). 보내기는 연결 뒤 재전송이 맡는다.
   // rule_missing이면 적지 않는다: 보고가 부르는 정지는 전체 재시작(94)으로 정리되는데 이 파드에는 그 재시작 규칙이 없다.

@@ -31,15 +31,15 @@
 //   request_reply로 정한 글(FAILURE_NOTICES)을 보낸다. TURN_START로 시작을 본 턴의 첫 StopFailure에만 보낸다: 시작을 보지 못한 턴은 앞의 답
 //   호출을 모르거나 사람의 입력이 연 턴이 아닐 수 있어, 보내면 한 입력에 글이 둘 나갈 수 있다.
 //   함정: 제어는 호출을 받은 때 마지막으로 넣은 입력에 답을 묶는다. 늦게 보내면 다음 입력의 답이 되므로 이 훅 안에서 바로 보낸다.
-// - 턴이 끝날 때마다(놓아준 Stop과 모든 StopFailure) 제어에 알린다(TURN_REPORT). 제어는 이것으로 오류 상태의 본체에 다음 말을 넣거나 세션을 새로
-//   연다(src/session/failed-turns.ts). 함정: 실패를 알리는 글의 답을 받은 뒤에 알린다. 먼저 알리면 제어가 세션을 끝내면서 그 글을 거절할 수 있다.
+// - 턴이 끝날 때마다(놓아준 Stop과 모든 StopFailure) 제어에 알린다(TURN_REPORT). 제어는 이것으로 본체에 다음 말을 넣을지, 세션을 새로 열지
+//   정한다(src/session/failed-turns.ts). 함정: 실패를 알리는 글의 답을 받은 뒤에 알린다. 먼저 알리면 제어가 세션을 끝내면서 그 글을 거절할 수 있다.
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
-import { encodeToolRequest, TOOL_NAMES, TOOLS, type ToolError, type ToolName, type ToolReply } from "../session/tool-wire.ts";
-import { encodeTurnReport, FAILURE_KINDS, type FailureKind, type StopFailure, TURN_REPORT } from "../session/turn-report.ts";
+import { encodeToolRequest, supervisorFailure, TOOL_NAMES, TOOLS, type ToolError, type ToolName, type ToolReply } from "../session/tool-wire.ts";
+import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, type StopFailure, TURN_REPORT } from "../session/turn-report.ts";
 import { callTool } from "./socket.ts";
 
 export const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -66,35 +66,10 @@ export const MODEL_CALL_META = "claudecode/toolUseId";
 const REPLY_TOOL = "request_reply" satisfies ToolName;
 export const NUDGE = "방금 쓴 글은 사람에게 보이지 않는다. 그 답을 request_reply 도구로 보내라.";
 
-// 답 없이 오류로 끝난 턴의 사람에게 보내는 글. 오류 이름·원문을 싣지 않는다.
-const LOGIN_NOTICE = "지금은 답하지 못했어요. 모델 로그인에 문제가 있어 관리자 확인이 필요해요.";
-const ACCOUNT_NOTICE = "지금은 답하지 못했어요. 모델 계정에 문제가 있어 관리자 확인이 필요해요.";
-// rate_limit에는 계정의 사용 한도와 서버의 일시 제한이 함께 들어 있어(2.1.358 실측) 어느 쪽인지 말하지 않는다.
-const LIMIT_NOTICE = "지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.";
-const ERROR_NOTICE = "지금은 답하지 못했어요. 모델을 쓰는 중에 오류가 났어요.";
-export const FAILURE_NOTICES: Readonly<Record<FailureKind, string>> = { login: LOGIN_NOTICE, account: ACCOUNT_NOTICE, limit: LIMIT_NOTICE, error: ERROR_NOTICE };
-
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isId = (value: unknown): value is Id => typeof value === "string" || (typeof value === "number" && Number.isInteger(value));
 
 const toolError = (code: ToolError) => ({ content: [{ type: "text", text: JSON.stringify({ error: code }) }], isError: true });
-
-// 감독 처리기가 거절하거나 판단하지 못한 답의 outcome(src/supervisor/dispatch/tool-calls.md "거절의 꼴",
-// src/supervisor/frontdoor/reply-tool.ts의 ReplyToolAnswer). 감독 쪽 이름과 갈라지면 test/body/mcp.test.ts가 실패한다.
-export const SUPERVISOR_FAILURES = ["refused", "unknown"] as const;
-export type SupervisorFailure = (typeof SUPERVISOR_FAILURES)[number];
-
-// 감독의 답 글이 거절·모름 꼴이면 그 이름, 아니면 null. JSON이 아니거나 객체가 아니거나 outcome 칸이 없으면 성공으로 둔다: 계약(olive-control/v3)은
-// tool_result 값을 "모델에게 줄 결과의 JSON"으로만 정하고 오류 표시 칸이 없으므로, 연결기가 실패로 읽는 것은 감독이 정한 그 꼴뿐이다.
-export function supervisorFailure(text: string): SupervisorFailure | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  return isRecord(value) ? (SUPERVISOR_FAILURES.find((name) => name === value.outcome) ?? null) : null;
-}
 
 export function createMcpServer(deps: McpDeps) {
   const answer = (id: Id | null, result: unknown) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, result }));

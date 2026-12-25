@@ -18,7 +18,7 @@ ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null,
 
 ## 영수증보다 먼저 온 호출
 
-세션 실행기는 입력을 본체에 넣은 뒤에 `receipt_input`을 내므로, 모델의 답 호출이 그 영수증보다 먼저 닿을 수 있다. 그때 바로 처리하면 장부의 처리 위치가 아직 앞 입력이라 `not_own_input`으로 거절되고 답을 잃는다.
+세션 실행기는 입력을 본체에 넣은 뒤에 `receipt_input`을 내므로, 모델의 답 호출이 그 영수증보다 먼저 닿을 수 있다(본체에 넣지 않고 실행기가 글로 답하는 입력은 영수증이 먼저다). 그때 바로 처리하면 장부의 처리 위치가 아직 앞 입력이라 `not_own_input`으로 거절되고 답을 잃는다.
 
 - **기다리는 때:** 세션 입력 송신기가 그 실행에 그 입력을 보냈고 영수증을 아직 반영하지 않았을 때만이다(`watchReceipt`, `session-input.md`). 보내지 않은 입력, 다른 실행의 입력, 이미 지나간 입력은 기다리지 않고 바로 처리기가 거절한다.
 - **끝나는 때:** 영수증을 반영했을 때(`inserted`·`refused` 모두), 상한 **30초**(`RECEIPT_WAIT_MS`), 끝 차례. 기록은 `receipt_wait`(`received`·`lapsed`·`stopped`)다.

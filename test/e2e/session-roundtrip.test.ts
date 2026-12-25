@@ -86,7 +86,7 @@ test("세션 한 바퀴: session_start → 접수·자격 → 첫 idle 뒤 시�
   if (assembled.kind === "complete") expect(JSON.parse(new TextDecoder().decode(assembled.bytes))).toEqual({ v: 1, text: "안녕하세요" });
 
   // 갈래 1. 거절: 감독 처리기가 없는 도구(worker_status)는 감독이 tool-calls.ts의 거절 꼴로 답하고, 모델에게는 그 JSON 그대로
-  //    isError: true인 결과로 보인다(src/body/mcp.ts의 SUPERVISOR_FAILURES). MCP 연결기의 도구 목록에 없는 이름(no_such_tool)은 감독에
+  //    isError: true인 결과로 보인다(src/session/tool-wire.ts의 SUPERVISOR_FAILURES). MCP 연결기의 도구 목록에 없는 이름(no_such_tool)은 감독에
   //    닿지 않고 JSON-RPC -32602다.
   const refused = results.find((r) => r.name === "worker_status");
   expect(refused!.answer!.result!.isError).toBe(true);
@@ -263,7 +263,7 @@ test("인증 실패가 이어짐: 바로 한 번만 새 세션을 열고, 그 �
 
 test("일시 오류: 같은 세션이 다음 말에 답하고, 이어서 세 번 실패하면 새 세션이 다음 말에 답한다. 실패한 말은 다시 들어가지 않는다", async () => {
   const s = await podSession();
-  const inputs = [await s.say(failedTurn("server_error")), await s.say(failedTurn("rate_limit"))];
+  const inputs = [await s.say(failedTurn("server_error")), await s.say(failedTurn("overloaded"))];
   const recovered = await s.say(goodTurn("회복"));
   expect(recovered.text).toBe("회복");
   for (const error of ["overloaded", "server_error"]) inputs.push(await s.say(failedTurn(error)));
@@ -281,6 +281,20 @@ test("일시 오류: 같은 세션이 다음 말에 답하고, 이어서 세 번
   }
   expect(s.sessions()).toBe(2);
 }, 90_000);
+
+test("사용 한도: 그 세션에 더 넣지 않고 새 세션도 바로 열지 않으며, 온 말마다 한도라는 글로 한 번씩 답한다", async () => {
+  const s = await podSession();
+  const failed = await s.say(failedTurn("rate_limit"));
+  expect(failed.text).toBe("지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.");
+  const waiting = [await s.say(goodTurn("하나")), await s.say(goodTurn("둘"))];
+  for (const input of waiting) {
+    expect(input.text).toStartWith("지금은 답할 수 없어요. 모델 사용이 제한돼 있어요.");
+    expect(arrivals(s.w, input.bytes)).toBe(0);
+  }
+  expect(arrivals(s.w, failed.bytes)).toBe(1);
+  for (const input of [failed, ...waiting]) expect(replies(s.sup, input.jobId)).toBe(1);
+  expect(s.sessions()).toBe(1);
+}, 60_000);
 
 test("세션 파드 교체와 감독 재시작이 겹침: 새 세대의 깨짐 보고와 복원의 unknown_running이 함께 있어도 정지는 하나이고 새 세션도 하나다", async () => {
   const s = await answeredSession();

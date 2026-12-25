@@ -3,7 +3,8 @@
 //
 // - 모델 인자는 값 틀로만 나간다. 메타에는 call_id·run_id·처리 중 입력·도구 이름·digest·길이만 있다. 인자·결과는 메모리에만 있고
 //   저장소·로그·outbox에 두지 않는다(로그에는 call_id·도구 이름·결과 이름만).
-// - 실행 ID는 이 세대에 시작된(첫 idle을 본) 실행이고, 처리 중 입력은 그 실행에 마지막으로 넣은 입력이다(store.latestInput). 모델 인자에서 오지 않는다.
+// - 실행 ID는 이 세대에 시작된(첫 idle을 본) 실행이고, 처리 중 입력은 그 실행에 마지막으로 넣었거나 넣지 않고
+//   글로 답하기로 적은 입력이다(store.latestInput). 모델 인자에서 오지 않는다.
 // - 도구 호출은 연결을 넘지 않는다: 보낸 연결이 끊기면 supervisor_unavailable로 답하고 같은 call_id를 다시 보내지 않는다. 답은 같은
 //   연결의 tool_result만 받는다. 감독이 답하지 않으면 TOOL_WAIT_MS 뒤 timeout이다.
 // - 실패마다 다른 이름(tool-wire.ts의 TOOL_ERRORS)으로 돌려준다. 실행기가 멈추는 중이면 받지 않는다(stopping).

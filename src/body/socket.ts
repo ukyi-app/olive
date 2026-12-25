@@ -237,7 +237,7 @@ export function attachRelay(path: string, uid: number, handlers: { onData(bytes:
 // 도구 소켓에 붙어 요청 틀 하나를 쓰고 답 틀 하나를 읽은 뒤 닫는다(차례는 src/session/tool-wire.ts). 붙지 못했거나 답 전에 닫히면
 // control_unavailable, 답 틀이 틀리면 bad_result다. 요청 배열은 다 쓴 뒤 0으로 채운다.
 // 상대 uid는 보지 않는다: 연결기는 인자·환경 없이 떠서 제어 uid를 모른다. 중계 폴더는 제어 소유이고 본체에 읽기 전용이라 본체 안의
-// 프로그램은 그 자리에 소켓을 만들 수 없다. 이 연결로 나가는 것은 모델 인자뿐이고 자격은 없다.
+// 프로그램은 그 자리에 소켓을 만들 수 없다. 이 연결로 나가는 것은 도구 호출의 인자와 턴 끝 보고의 오류 이름뿐이고 자격은 없다.
 export function callTool(path: string, request: Uint8Array): Promise<ToolReply> {
   return new Promise((resolve) => {
     const reader = new ToolFrameReader(TOOL_REPLY_MAX_BYTES);
