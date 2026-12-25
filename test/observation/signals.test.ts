@@ -314,10 +314,12 @@ test("signals: MetricsQL이 이름을 읽는 자리에서 줄바꿈으로 풀리
   ];
   const quoted = (body: string) => ['"', "'", "`"].map((quote) => `${quote}${body}${quote}`);
   const breaks = ["\\x0a", "\\x0A", "\\X0a", "\\X0A", "\\u000a", "\\u000A", "\\U000a", "\\U000A", "\\\\\\x0a"].flatMap((escape) => quoted(`a${escape}b`));
-  const kept = [...["a\\\\x0ab", "a\\x5cx0ab", "a\\x0bb", "a.b/c"].flatMap(quoted), "`a\\nb`"];
+  // 줄바꿈으로 풀리지 않아도 이름에는 역슬래시를 받지 않는다.
+  const escaped = [...["a\\\\x0ab", "a\\x5cx0ab", "a\\x0bb"].flatMap(quoted), "`a\\nb`"];
+  const kept = quoted("a.b/c");
   for (const route of [INSTANT, RANGE]) {
     for (const site of sites) for (const name of breaks) expect([route, site(name), ...(await errorOf(at(route, { query: site(name) })))]).toEqual([route, site(name), 403, "forbidden", "query_control_char"]);
-    // 따옴표 밖의 이름에는 역슬래시를 받지 않는다.
+    for (const site of sites) for (const name of escaped) expect([route, site(name), (await errorOf(at(route, { query: site(name) })))[2]]).toEqual([route, site(name), "query_unproven"]);
     for (const query of ["a\\x0ab", "a\\x0ab{c=~\"(\"}", "\\x0ab", "m{a\\x0ab=~\"(\"}", "m{a\\X0ab=~\"(\"}", "sum(m) by (a\\u000ab)", "m * on (a\\U000ab) n", "su\\x0am(m)"]) expect([route, query, (await errorOf(at(route, { query })))[2]]).toEqual([route, query, "query_unproven"]);
     expect(vmauth.requests).toEqual([]);
     const queries = sites.flatMap((site) => kept.map(site));
@@ -399,6 +401,34 @@ test("signals: 실제로 읽는 시각이 48시간을 넘거나 그것을 입증
   ];
   for (const query of bounded) expect([query, (await get(at(INSTANT, { query }))).status]).toEqual([query, 200]);
   expect(vmauth.requests.map((seen) => seen.query.query!)).toEqual(bounded);
+});
+
+// VictoriaMetrics는 이항 연산이 든 식을 글로 적었다가 다시 읽는다. 그때 이름을 제 꼴로 적지 못하면 저장소의 프로세스가 끝난다.
+test("signals: 저장소가 다시 읽지 못할 이름이 든 MetricsQL은 어느 자리에 적어도 거절한다", async () => {
+  const names = [
+    '""', "''", "``", '"\ufffd"', String.raw`"a\ud800"`, String.raw`'\00a\u0a00a'`, "`a\\ud800`", '"\u0a00"', '"a\u{10ffff}"', String.raw`"a\-b"`, '"가"', '"\u212a"', '"1a"', '"a b"', `"a'b"`,
+    // 이름이지만 다시 적으면 수로 읽힌다.
+    '"nan"', '"NaN"', "'inf'", "`Inf`",
+  ];
+  const places: readonly ((name: string) => string)[] = [
+    (name) => `m{${name}="b"} + 1`, (name) => `m{a="b", ${name} =~ "b"} + 1`, (name) => `m{a="b" or ${name}!="b"} + 1`, (name) => `{${name}} * on(a) {${name}}`, (name) => `{${name},a="b"} + 1`,
+    (name) => `m * on(${name}) n`, (name) => `m * on(a) group_left(b, ${name}) n`, (name) => `sum(m) by (${name}) + 1`, (name) => `count_values(${name}, m) + 1`,
+    // 지표의 이름은 __name__의 값으로도 적는다. 이어 붙인 글은 조각마다 보아서는 알 수 없다.
+    (name) => `{__name__=${name},a="b"} + 1`, (name) => `{"__name__" = ${name},a="b"} + 1`, (name) => `{a="b" or '__name__'=${name}} + 1`, (name) => `{__name__="a"+${name}} + 1`, (name) => `m{a="b"+${name}} + 1`,
+  ];
+  const refused = [String.raw`m * on("a\ud800") n`, 'm{""="b"} + 1', String.raw`{'\00a\u0a00a'} * on(a) {'\00a\u0a00a'}`, ...places.flatMap((place) => names.map(place)), '{__name__="n"+"an",a="b"} + 1', '{__name__="in" + "f",a="b"} + 1',
+    // 괄호와 빈 {}는 다시 적을 때 지워져, 지표 이름으로 쓴 모으는 함수가 함수로 읽힌다.
+    "(sum) and n", "sum{} default 1", "(+(SUM)) unless n", "irate(max[5m]) + 1", "(mode offset 5m) or n", '{"count"} and n', "{'Topk'} if n", '{__name__="min"} or n', '{a="b" or "avg",c="d"} and n'];
+  for (const query of refused) for (const route of [INSTANT, RANGE]) expect([query, ...(await errorOf(at(route, { query })))]).toEqual([query, 403, "forbidden", "query_unproven"]);
+  expect(vmauth.requests).toEqual([]);
+
+  const kept = [
+    'm{a=""} + 1', 'm{a!="",b=~"가|\ufffd|nan"} * on (a) n', 'm{a="nan",b=\'inf\',c!~`x y.*`} + 1', 'm{path="/a b", code!~ "5.."} / 2', '{__name__=~"node_.+|nan"} > 0', '{__name__!="nan",a="b"} + 1', '{__name__="job:m:rate5m",a="b"} + 1',
+    '{"http.server.duration",a="b"} + 1', 'm{"k8s.pod.name"="web-0","app.kubernetes.io/name"=~"w.+"} + 1', 'sum(m) by ("k8s.pod.name") / on ("k8s.pod.name") n', 'count_values("version", m) + 1', 'sort_by_label(m + 1, "pod")', 'quantiles("phi", 0.5, 0.9, m) + 1', 'histogram_quantile(0.9, m, "le") + 1', "nan + inf",
+    'avg(m{mode="idle", "group" = "a"}) by (mode) and n', "sum without (count, mode) (m) or n", "SUM  BY(min) (m) and max(n)", "m * on (group) group_left (mode, max) n", 'count_values("mode", m) and n', '{__name__=~"sum|max"} and n',
+  ];
+  for (const query of kept) expect([query, (await get(at(INSTANT, { query }))).status]).toEqual([query, 200]);
+  expect(vmauth.requests.map((seen) => seen.query.query!)).toEqual(kept);
 });
 
 const PATTERNED = [plants.GITHUB_TOKEN, plants.MODEL_KEY, plants.TAILSCALE_KEY, plants.AWS_KEY, plants.JWT, plants.DISCORD_WEBHOOK, plants.EMAIL, plants.TAILNET_HOST, plants.TAILSCALE_IP, plants.TAILSCALE_IP6, plants.RANDOM_TOKEN];

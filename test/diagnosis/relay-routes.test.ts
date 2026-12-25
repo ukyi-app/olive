@@ -176,10 +176,11 @@ test("로그 조회의 설명과 줄이라는 안내는 _time을 함께 고르�
   }
 });
 
-test("받지 않는 파이프나 함수의 거절은 시간만 고치라는 말로 나오지 않는다", () => {
-  for (const [name, query] of [["logs_query", 'x | extract "a=<b>"'], ["logs_query", "x | count()"], ["metrics_query", 'label_replace(up, "a", "$1", "b", "(.*)")'], ["metrics_query", "m[5m]"]] as const) {
-    expect([query, meaningOf(asked(name, { query }).key)]).toEqual([query, "받지 않는 파이프나 함수이거나 시간 범위를 확인할 수 없음"]);
+test("받지 않는 파이프나 함수나 이름의 거절은 시간만 고치라는 말로 나오지 않고, 지표 도구의 설명이 받는 이름을 알린다", () => {
+  for (const [name, query] of [["logs_query", 'x | extract "a=<b>"'], ["logs_query", "x | count()"], ["metrics_query", 'label_replace(up, "a", "$1", "b", "(.*)")'], ["metrics_query", "m[5m]"], ["metrics_query", 'm{"가"="b"} + 1'], ["metrics_query_range", "(sum) and m"]] as const) {
+    expect([query, meaningOf(asked(name, { query }).key)]).toEqual([query, "받지 않는 파이프나 함수나 이름이거나 시간 범위를 확인할 수 없음"]);
   }
+  for (const { name, description } of TOOLS) expect([name, description.includes("따옴표로 쓴 이름은 영문자, 숫자, _ : . / -만 되고, sum이나 count 같은 함수의 이름을 지표 이름으로 쓰지 않는다")]).toEqual([name, name.startsWith("metrics_")]);
 });
 
 test("로그와 지표의 요청 줄: 고정 경로에 아는 이름만 싣고 글자를 그대로 옮긴다", () => {

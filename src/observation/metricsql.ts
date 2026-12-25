@@ -18,16 +18,21 @@ const ROLLUPS: ReadonlySet<string> = new Set([
   "range_over_time", "rate", "rate_over_sum", "resets", "rollup", "rollup_candlestick", "rollup_delta", "rollup_deriv", "rollup_increase", "rollup_rate", "scrape_interval", "share_eq_over_time", "share_gt_over_time", "share_le_over_time",
   "stddev_over_time", "stdvar_over_time", "sum_over_time", "sum2_over_time", "tfirst_over_time", "timestamp", "tlast_change_over_time", "tlast_over_time", "tmax_over_time", "tmin_over_time", "zscore_over_time",
 ]);
-// 모으는 함수와 값만 바꾸는 함수. label을 바꾸는 label_* 함수는 비밀의 꼴을 깨뜨려 비밀 검사를 지나가게 하므로 뺐다.
-const FUNCTIONS: ReadonlySet<string> = new Set([
+// 모으는 함수.
+const AGGREGATES: ReadonlySet<string> = new Set([
   "any", "avg", "bottomk", "bottomk_avg", "bottomk_last", "bottomk_max", "bottomk_median", "bottomk_min", "count", "count_values", "distinct", "geomean", "group", "histogram", "limitk", "mad", "max", "median", "min", "mode",
   "outliers_iqr", "outliers_mad", "outliersk", "quantile", "quantiles", "share", "stddev", "stdvar", "sum", "sum2", "topk", "topk_avg", "topk_last", "topk_max", "topk_median", "topk_min", "zscore",
+]);
+// 값만 바꾸는 함수. label을 바꾸는 label_* 함수는 비밀의 꼴을 깨뜨려 비밀 검사를 지나가게 하므로 뺐다.
+const FUNCTIONS: ReadonlySet<string> = new Set([
   "abs", "absent", "ceil", "clamp", "clamp_max", "clamp_min", "day_of_month", "day_of_week", "day_of_year", "days_in_month", "drop_common_labels", "drop_empty_series", "end", "exp", "floor", "histogram_avg", "histogram_fraction",
   "histogram_quantile", "histogram_quantiles", "histogram_share", "hour", "interpolate", "keep_last_value", "keep_next_value", "ln", "log2", "log10", "minute", "month", "now", "range_avg", "range_first", "range_last", "range_max", "range_median",
   "range_min", "range_quantile", "range_stddev", "range_sum", "remove_resets", "round", "running_avg", "running_max", "running_min", "running_sum", "scalar", "sgn", "sort", "sort_by_label", "sort_by_label_desc", "sort_desc", "sqrt",
   "start", "step", "time", "union", "vector", "year",
 ]);
 const KEYWORDS: ReadonlySet<string> = new Set(["by", "without", "on", "ignoring", "group_left", "group_right", "and", "or", "unless", "if", "ifnot", "default", "atan2"]);
+// 뒤의 괄호에 label의 이름만 오는 말.
+const LABEL_LISTS: ReadonlySet<string> = new Set(["by", "without", "on", "ignoring", "group_left", "group_right"]);
 
 const UNIT_SECONDS: Readonly<Record<string, number>> = { ms: 0.001, s: 1, m: 60, h: 3_600, d: 86_400, w: 604_800, y: 31_536_000 };
 // 단위 없는 수는 초다. 간격에 딸린 길이(5i, $__interval)와 음수 조각(1h-5m)은 받지 않는다.
@@ -39,6 +44,11 @@ const WINDOW = new RegExp(String.raw`\[\s*(${DURATION})\s*(?:(:)\s*(${DURATION})
 const OFFSET = new RegExp(String.raw`\s+(${DURATION})(?![A-Za-z0-9_.:$-])`, "y");
 const OTHER = /[\s+\-*\/%^<>=!~,{}]/y;
 const CALL = /\s*\(/y;
+const GROUPING = /\s+(?:by|without)\s*\(/iy;
+const MATCH = /\s*[=!]/y;
+// 이항 연산이 있으면 VictoriaMetrics는 식을 글로 적었다가 다시 읽고(metricsql의 Optimize), 읽지 못하면 프로세스가 끝난다. 이름은 푼 뒤 다른 규칙으로 적히므로,
+// 어떻게 풀어 적어도 같은 글인 이름만 받는다. nan과 inf는 지표 이름으로 적히면 수로 읽힌다. 모으는 함수의 이름도 지표 이름이면 괄호와 빈 {}가 지워져 함수로 읽힌다((sum) and m).
+const NAME = /^(?!(?:nan|inf)$)[a-z_:][a-z0-9_:.\/-]*$/i;
 // 식의 뒤에 붙는 말. 그 뒤의 창은 시계열이 아니라 앞의 식에 붙는다.
 const SUFFIXES: ReadonlySet<string> = new Set([...KEYWORDS, "keep_metric_names", "bool", "limit"]);
 
@@ -49,11 +59,19 @@ function secondsOf(duration: string): number {
   return total;
 }
 
+// 이 글 바로 뒤의 따옴표가 label과 견주는 값인지 본다. 값은 따옴표째 다시 적혀 무엇이든 되지만, __name__과 같다고 적은 값은 지표의 이름이 된다.
+// 여기서 값이라고 입증하지 못한 것은 모두 이름으로 본다.
+function endsInMatch(text: string): boolean {
+  if (/(?:!=|=~|!~)$/.test(text.slice(-2))) return true;
+  return text.endsWith("=") && !/__name__["'`]?$/.test(text.slice(0, -1).trimEnd().slice(-9));
+}
+
 export function metricsReach(query: string, stepSeconds: number): Reach {
   const unproven: Reach = { ok: false, reason: "query_unproven" };
   // 열린 괄호마다 그것을 연 함수의 종류.
-  const open: ("rollup" | "function" | "none")[] = [];
+  const open: ("rollup" | "function" | "labels" | "none")[] = [];
   let opener: (typeof open)[number] = "none";
+  let braces = false;
   let last: "series" | "closed" | "other" = "other";
   let at = 0;
   let seconds = 0;
@@ -85,7 +103,7 @@ export function metricsReach(query: string, stepSeconds: number): Reach {
     } else if (char === "[") {
       const window = take(WINDOW);
       // 함수 밖의 창(m[5m])에는 VictoriaMetrics가 계산한 값이 아니라 원시 표본을 통째로 내준다.
-      if (window === null || !open.some((kind) => kind !== "none")) return unproven;
+      if (window === null || !open.some((kind) => kind === "rollup" || kind === "function")) return unproven;
       const length = secondsOf(window[1]!);
       seconds += length;
       // 계산한 값에 붙은 창은 콜론이 없어도 하위 질의다. 간격을 적지 않으면 요청의 간격으로 돈다.
@@ -97,7 +115,15 @@ export function metricsReach(query: string, stepSeconds: number): Reach {
       }
       last = "other";
     } else if (/["'`]/.test(char)) {
-      if (take(STRING) === null) return unproven;
+      const before = query.slice(0, at).trimEnd();
+      const text = take(STRING);
+      if (text === null) return unproven;
+      if (!endsInMatch(before)) {
+        const name = text[0].slice(1, -1);
+        // +로 이어 붙인 조각은 합친 이름을 알 수 없다("n"+"an").
+        if (before.endsWith("+") || !NAME.test(name)) return unproven;
+        if (AGGREGATES.has(name.toLowerCase()) && braces && !follows(MATCH)) return unproven;
+      }
       last = "other";
     } else if (/[A-Za-z_:]/.test(char)) {
       const name = take(IDENT)![0].toLowerCase();
@@ -112,10 +138,12 @@ export function metricsReach(query: string, stepSeconds: number): Reach {
         return unproven;
       } else if (follows(CALL)) {
         if (ROLLUPS.has(name)) opener = "rollup";
-        else if (FUNCTIONS.has(name)) opener = "function";
+        else if (AGGREGATES.has(name) || FUNCTIONS.has(name)) opener = "function";
+        else if (LABEL_LISTS.has(name)) opener = "labels";
         else if (!KEYWORDS.has(name)) return unproven;
         last = "other";
       } else {
+        if (AGGREGATES.has(name) && !braces && open.at(-1) !== "labels" && !follows(GROUPING)) return unproven;
         last = SUFFIXES.has(name) ? "closed" : "series";
       }
     } else if (/[0-9.]/.test(char)) {
@@ -124,8 +152,11 @@ export function metricsReach(query: string, stepSeconds: number): Reach {
     } else {
       // @와 #, 역슬래시, ASCII 밖의 글자는 모두 여기서 떨어진다.
       if (take(OTHER) === null) return unproven;
-      if (char === "}") last = "series";
-      else if (!/\s/.test(char)) last = "other";
+      if (char === "{") braces = true;
+      if (char === "}") {
+        braces = false;
+        last = "series";
+      } else if (!/\s/.test(char)) last = "other";
     }
   }
   if ((Math.max(1, nested) + subqueries) * (2 * stepSeconds + SILENCE_SECONDS) > MAX_IMPLICIT_SECONDS) return unproven;

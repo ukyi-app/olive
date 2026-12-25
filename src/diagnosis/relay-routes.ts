@@ -64,7 +64,7 @@ const NEWEST = "_time을 고르지 않으면 상한에 걸린 답이 새 줄부�
 const LOGSQL =
   `${ONE_LINE} LogsQL 파이프는 fields, sort, limit, head, offset, first, last, top, uniq, filter, stats, field_names, field_values, sample만 된다. 값을 바꾸는 파이프, options(...), # 주석, 이름 없는 | count()(| stats count()로 쓴다)는 거절된다.`;
 const METRICSQL =
-  `${ONE_LINE} @, WITH, 음수 offset, [5i], 함수 밖의 m[5m], label_* 함수는 거절된다. 묶기는 sum(rate(m[5m])) by (pod) 꼴로 쓴다. [..]와 offset을 더한 만큼도 최근 48시간 안이어야 한다.`;
+  `${ONE_LINE} @, WITH, 음수 offset, [5i], 함수 밖의 m[5m], label_* 함수는 거절된다. 따옴표로 쓴 이름은 영문자, 숫자, _ : . / -만 되고, sum이나 count 같은 함수의 이름을 지표 이름으로 쓰지 않는다. 묶기는 sum(rate(m[5m])) by (pod) 꼴로 쓴다. [..]와 offset을 더한 만큼도 최근 48시간 안이어야 한다.`;
 
 export const ROUTES = {
   kube_get: {
@@ -202,7 +202,7 @@ const MEANING: Readonly<Record<string, string>> = {
   query_not_allowed: "그 조회가 받지 않는 인자가 든 조회",
   query_too_long: "너무 긴 질의",
   not_configured: "중계에 로그와 지표의 주소가 없음",
-  query_unproven: "받지 않는 파이프나 함수이거나 시간 범위를 확인할 수 없음",
+  query_unproven: "받지 않는 파이프나 함수나 이름이거나 시간 범위를 확인할 수 없음",
   range_exceeded: "허용한 시간 범위를 넘은 질의",
   step_too_small: "간격이 너무 좁은 질의",
   not_found: "그 이름의 대상이 없음",
