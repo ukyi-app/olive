@@ -4,6 +4,7 @@
 // - 실제 프로세스: bwrap --unshare-pid --unshare-user로 만든 PID namespace 안에서만 띄운다. 이 시험 프로세스의 공간은 건드리지 않는다.
 //   bwrap이나 user namespace를 쓸 수 없으면 그 사례를 등록하지 않고 이유를 찍는다(이미지의 test 단계에는 bwrap이 없다).
 //   OLIVE_REQUIRE_BWRAP=1이면 쓸 수 없을 때 실패한다.
+//   "필터 거절"만 bwrap 밖에서 띄운다: bwrap은 새 권한 금지를 늘 켜서 커널이 필터를 거절하는 길이 없다. 신호는 보내지 않는다.
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -251,6 +252,22 @@ function runScenario<T = HarnessResult>(name: string, options: readonly string[]
 }
 const HAS_PYTHON = existsSync("/usr/bin/python3");
 
+// 커널은 새 권한 금지가 켜졌거나 CAP_SYS_ADMIN(21번 비트)이 있으면 필터를 받는다. 자식은 둘 다 이 프로세스에게서 물려받는다.
+const status = readFileSync("/proc/self/status", "utf8");
+const filterAllowed = /^NoNewPrivs:\s+0$/m.test(status)
+  ? ((BigInt(`0x${/^CapEff:\s+([0-9a-f]+)$/m.exec(status)![1]}`) >> 21n) & 1n) === 1n
+    ? "CAP_SYS_ADMIN이 있다"
+    : null
+  : "새 권한 금지가 켜져 있다";
+if (filterAllowed !== null) console.warn(`필터 거절 사례를 돌리지 않았다: ${filterAllowed}`);
+else {
+  test("실제 프로세스 필터 거절: 새 권한 금지가 꺼진 자식에서 커널이 필터를 거절하면 걸리지 않았다고 답하고 필터 수도 그대로다", () => {
+    const child = spawnSync(process.execPath, [fileURLToPath(new URL("../agent/seal-outcome.ts", import.meta.url))], { encoding: "utf8", timeout: 30_000 });
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(child.stdout)).toEqual({ sealed: false, added: 0 });
+  });
+}
+
 if (problem !== null) {
   console.warn(`실제 프로세스 격리 시험을 돌리지 않았다: ${problem}`);
   if (process.env.OLIVE_REQUIRE_BWRAP === "1") {
@@ -267,7 +284,7 @@ if (problem !== null) {
   });
 
   const PYTHON_CASES = new Set(["nondumpable", "zombieleader", "tighthop"]);
-  if (!HAS_PYTHON) console.warn(`python3 없음(/usr/bin/python3): ${[...PYTHON_CASES].join(", ")} 사례를 돌리지 않았다`);
+  if (!HAS_PYTHON) console.warn(`python3 없음(/usr/bin/python3): ${[...PYTHON_CASES, "대리 seal", "대리 sealkill"].join(", ")} 사례를 돌리지 않았다`);
   const LEAVES = [
     "background",
     "setsid",
@@ -480,6 +497,43 @@ if (problem !== null) {
     expect(result.stdout).toMatch(/^environ=[1-9]\d*\nroot=[1-9]\d*\n$/);
     expect(result.survivors).toBe(0);
   });
+
+  // 아래 둘은 IPC 공간도 나눈다. 대조군은 막히지 않은 채 IPC를 만들므로 호스트의 공간에서 돌리지 않는다.
+  const OWN_IPC = ["--unshare-ipc", ...AS_PID_1];
+  if (HAS_PYTHON) {
+    test("실제 프로세스 대리 seal: 대리가 띄운 자식은 IPC·키링·확장 속성·io_uring과 PID 1의 자원 한도·CPU·nice를 모두 거절받고, 32비트·x32 부름으로도 돌아가지 못한다(대리가 뜨기 전에는 됐다)", () => {
+      const result = runScenario<AgentResult>("agent-seal", OWN_IPC);
+      const read = (text: string) => Object.fromEntries(text.trim().split("\n").map((line) => line.split("=") as [string, string]));
+      const refused = [
+        ...["shmget", "shmat", "shmdt", "shmctl", "semget", "semop", "semtimedop", "semctl", "msgget", "msgsnd", "msgrcv", "msgctl"],
+        ...["mq_open", "mq_timedsend", "mq_timedreceive", "mq_notify", "mq_getsetattr", "mq_unlink", "add_key", "request_key", "keyctl"],
+        ...["setxattr", "lsetxattr", "fsetxattr", "setxattrat", "io_uring_setup", "io_uring_enter", "io_uring_register"],
+        ...["prlimit64", "sched_setaffinity", "sched_setscheduler", "sched_setparam", "sched_setattr", "setpriority", "ioprio_set"],
+        ...["setpriority group", "setpriority user", "ioprio_set group", "ioprio_set user", "x32 shmget", "ia32 shmget"],
+      ];
+      // 부른 자신의 값은 필터가 걸린 뒤에도 바꿀 수 있다.
+      const allowed = ["prlimit64", "sched_setaffinity", "sched_setscheduler", "sched_setparam", "sched_setattr", "setpriority", "ioprio_set"].map((name) => `${name} self`);
+      // 커널의 판과 설정에 따라 막히지 않아도 되지 않는 것: 6.13에 생긴 호출, 대개 꺼져 있는 x32, 사용자로 고르는 ioprio.
+      const optional = ["setxattrat", "x32 shmget", "ioprio_set user"];
+      const before = read(result.beforeHarden!);
+      for (const name of [...refused, ...allowed]) {
+        if (optional.includes(name)) expect(before[name], `대조군 ${name}`).toMatch(/^(ok|ENOSYS|ESRCH)$/);
+        else expect(before[name], `대조군 ${name}: 뜨기 전에는 돼야 시험이 뜻을 가진다`).toBe("ok");
+      }
+      expect(read(result.stdout)).toEqual({ ...Object.fromEntries(refused.map((name) => [name, "EPERM"])), ...Object.fromEntries(allowed.map((name) => [name, "ok"])) });
+      expect(result.pid).toBe(1);
+      expect(result.survivors).toBe(0);
+    });
+
+    test("실제 프로세스 대리 sealkill: 막은 호출을 쓰면 죽는 필터로도 Bun 대리와 Bun 역할 프로그램이 끝까지 돌고, 막은 호출을 쓴 자식은 SIGSYS로 끝난다", () => {
+      const result = runScenario<AgentResult>("agent-sealkill", OWN_IPC);
+      expect(result.exited).toMatchObject({ code: 0, signal: null });
+      expect(JSON.parse(result.stdout).outcome).toBe("completed");
+      expect(result.survivors).toBe(0);
+      const control = runScenario<AgentResult>("agent-sealkill-ipc", OWN_IPC);
+      expect(control.exited).toMatchObject({ code: null, signal: "SIGSYS" });
+    });
+  }
 
   // 회복(D-104)의 제어 진입점을 실제 프로세스로 띄운다. 세대 표식의 고정 경로(/opt 아래)는 bwrap이 이 사례의 폴더를 붙인 것이다.
   // 이 진입점은 신호를 보내지 않는다(정리는 원격이다). 끝내는 것은 시험이 띄운 bwrap 자식 하나뿐이고 --die-with-parent가 안을 거둔다.

@@ -1,5 +1,5 @@
 // 대리 코드의 정적 확인: 띄우기·신호·/proc은 실행기의 한 자리(launcher.ts, containment.ts)를 거치고,
-// 소켓을 열거나 듣지 않고, 환경·시계·타이머·끝내기를 직접 부르지 않는다. bun:ffi는 src/ 전체에서 dumpable.ts, transport/keepalive-ffi.ts, session/credential-socket.ts 세 곳이다.
+// 소켓을 열거나 듣지 않고, 환경·시계·타이머·끝내기를 직접 부르지 않는다. bun:ffi를 쓰는 곳은 아래 마지막 시험이 정한다.
 // libc 기호는 파일마다 하나뿐인 dlopen 호출에 넘긴 객체의 모든 키로 센다. 해석할 수 없는 꼴로 적으면 실패한다.
 import { expect, test } from "bun:test";
 import { list, readText } from "../files.ts";
@@ -11,10 +11,16 @@ const code = async (file: string) =>
     .filter((line) => !line.trimStart().startsWith("//"))
     .join("\n");
 
-test("정적: 대리 코드는 직접 띄우지 않고, 신호·/proc·정리 코어를 직접 쓰지 않는다", async () => {
-  expect(files).toEqual(["src/agent/agent.ts", "src/agent/dumpable.ts", "src/agent/link.ts"]);
+// seal.ts만 예외다: 필터가 모든 스레드에 걸렸는지는 자기 스레드의 /proc에서만 읽을 수 있다.
+test("정적: 대리 코드는 직접 띄우지 않고, 신호·/proc·정리 코어를 직접 쓰지 않는다(seal.ts는 자기 스레드의 /proc만 읽는다)", async () => {
+  expect(files).toEqual(["src/agent/agent.ts", "src/agent/dumpable.ts", "src/agent/link.ts", "src/agent/seal.ts"]);
   for (const file of files) {
-    const source = await code(file);
+    let source = await code(file);
+    if (file === "src/agent/seal.ts") {
+      expect(source.match(/"node:fs"|\/proc\b[\w/]*/g)).toEqual(['"node:fs"', "/proc/self/task", "/proc/self/task/"]);
+      expect(source).toContain('import { readdirSync, readFileSync } from "node:fs";');
+      source = source.replaceAll("/proc/self/task", "").replace('"node:fs"', "");
+    }
     expect(/\bBun\.spawn(Sync)?\b|child_process|\bexecFile\b|\bBun\.\$|\bspawn\(/.test(source), file).toBe(false);
     expect(/\bprocess\.kill\b|\/proc\b|containment-core\.ts|node:fs/.test(source), file).toBe(false);
   }
@@ -22,6 +28,8 @@ test("정적: 대리 코드는 직접 띄우지 않고, 신호·/proc·정리 �
   const agent = await code("src/agent/agent.ts");
   expect(agent).toContain('from "../executor/launcher.ts"');
   expect(agent).toContain("PidSpace.record({ dedicated: true");
+  // 제품의 필터는 거절하는 쪽이다. 쓰면 죽는 필터는 시험만 건다.
+  expect(agent).toContain("harden: () => makeNonDumpable() && seal(),");
 });
 
 test("정적: 대리 코드는 소켓을 열거나 듣지 않고, 환경·시계·타이머·끝내기를 직접 부르지 않는다", async () => {
@@ -91,16 +99,18 @@ function dlopenSymbols(source: string): string[] | null {
 
 // keepalive-ffi.ts는 감독·실행기 연결의 keepalive 간격·횟수·TCP_USER_TIMEOUT을 넣고 되읽고, 넣기 전에 fd의 양 끝 주소를 읽는다(src/transport/keepalive.ts).
 // session/credential-socket.ts는 세션 실행기의 자격 소켓에 붙은 상대의 uid를 SO_PEERCRED로 읽는다(J7).
+// agent/seal.ts는 대리에 seccomp 필터를 걸고, 막은 호출 하나를 불러 거절되는지 본다(libc에 seccomp 이름이 없어 syscall로 부른다).
 // body/reap.ts는 본체 init이 PID 1일 때 물려받은 고아 좀비를 pid를 지정해 거둔다.
-test("정적: bun:ffi는 dumpable.ts(prctl 하나), transport/keepalive-ffi.ts(getpeername·getsockname·getsockopt·setsockopt 넷), session/credential-socket.ts(getsockopt 하나), body/reap.ts(waitpid 하나) 네 곳에서만 libc를 연다", async () => {
+test("정적: bun:ffi는 dumpable.ts(prctl 하나), seal.ts(syscall 하나), transport/keepalive-ffi.ts(getpeername·getsockname·getsockopt·setsockopt 넷), session/credential-socket.ts(getsockopt 하나), body/reap.ts(waitpid 하나) 다섯 곳에서만 libc를 연다", async () => {
   const users: string[] = [];
   for (const file of await list("src/**/*.ts")) if (/bun:ffi/.test(await code(file))) users.push(file);
-  expect(users).toEqual(["src/agent/dumpable.ts", "src/body/reap.ts", "src/session/credential-socket.ts", "src/transport/keepalive-ffi.ts"]);
+  expect(users).toEqual(["src/agent/dumpable.ts", "src/agent/seal.ts", "src/body/reap.ts", "src/session/credential-socket.ts", "src/transport/keepalive-ffi.ts"]);
   const opened = async (file: string) => {
     const source = await code(file);
     return { dlopen: dlopenUses(source).length, libc: [...source.matchAll(/\bdlopen\s*\(\s*"libc\.so\.6"\s*,\s*\{/g)].length, symbols: dlopenSymbols(source) };
   };
   expect(await opened("src/agent/dumpable.ts")).toEqual({ dlopen: 1, libc: 1, symbols: ["prctl"] });
+  expect(await opened("src/agent/seal.ts")).toEqual({ dlopen: 1, libc: 1, symbols: ["syscall"] });
   expect(await opened("src/transport/keepalive-ffi.ts")).toEqual({ dlopen: 1, libc: 1, symbols: ["getpeername", "getsockname", "getsockopt", "setsockopt"] });
   expect(await opened("src/session/credential-socket.ts")).toEqual({ dlopen: 1, libc: 1, symbols: ["getsockopt"] });
   expect(await opened("src/body/reap.ts")).toEqual({ dlopen: 1, libc: 1, symbols: ["waitpid"] });
