@@ -38,3 +38,11 @@ test("pins: Dockerfile의 oven/bun 기반 이미지는 slim·distroless 둘이�
   });
   expect(variants).toEqual(["slim", "distroless"]);
 });
+
+// 막은 호출을 쓰면 죽는 필터로 진단 이미지와 Claude Code를 한 바퀴 돌려, 쓰지 않는 것을 확인한 판이다. 잰 뒤에만 고친다.
+const SEAL_MEASURED = { bun: "1.4.5", claude: "2.1.358" };
+
+test("pins: 대리의 필터를 잰 Bun과 Claude Code의 판이 지금 쓰는 판이다", async () => {
+  const claude = /clientInfo: \{ name: "claude-code", version: "([^"]+)" \}/.exec(await readText("test/diagnosis/fake-claude.ts"))?.[1];
+  expect({ bun: pinned, claude }, 'README "판을 올리면 필터를 다시 잰다"를 하고 SEAL_MEASURED를 고친다').toEqual(SEAL_MEASURED);
+});

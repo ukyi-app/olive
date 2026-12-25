@@ -80,6 +80,31 @@ test("작업 공간: 루트를 읽지 못하면 entries·clear가 던진다(대�
   await expect(space.clear()).rejects.toThrow();
 });
 
+test("작업 공간: 종료 메시지 파일에 글이 있으면 남은 수에 넣고, clear는 파일을 남긴 채 0바이트로 줄인다", async () => {
+  const root = fresh("olive-workspace-");
+  const log = join(fresh("olive-outside-"), "termination-log");
+  writeFileSync(log, "앞 실행의 글");
+  writeFileSync(join(root, "plain"), "x");
+  const space = rootWorkspace(root, log);
+  expect(await space.entries()).toBe(2);
+  expect(await space.clear()).toBe(0);
+  expect(statSync(log).size).toBe(0);
+  expect(await space.entries()).toBe(0);
+});
+
+test("작업 공간: 종료 메시지 파일을 줄이지 못하면 남은 수로 세고, 파일이 없으면 남길 자리가 없어 0이고, 일반 파일이 아니거나 볼 수 없으면 던진다", async () => {
+  const root = fresh("olive-workspace-");
+  const outside = fresh("olive-outside-");
+  const locked = join(outside, "locked");
+  writeFileSync(locked, "앞 실행의 글");
+  chmodSync(locked, 0o444);
+  // 이미지의 test 단계는 root로 돌아 권한이 막지 못한다. 그때는 줄어든다.
+  expect(await rootWorkspace(root, locked).clear()).toBe(process.getuid!() === 0 ? 0 : 1);
+  expect(await rootWorkspace(root, join(outside, "absent")).clear()).toBe(0);
+  await expect(rootWorkspace(root, outside).entries()).rejects.toThrow();
+  await expect(rootWorkspace(root, join(locked, "under-a-file")).clear()).rejects.toThrow();
+});
+
 test("작업 공간: enter는 루트 아래 하위 폴더만 0700으로 만들고, 루트 자신·루트 밖·정규형이 아닌 경로는 만들지 않는다", async () => {
   const root = fresh("olive-workspace-");
   const space = rootWorkspace(root);

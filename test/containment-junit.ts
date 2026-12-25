@@ -40,12 +40,14 @@ export const EXPECTED: readonly string[] = [
   "실제 프로세스 대리 linkdrop: 링크가 끊기면 대리가 link_closed 코드로 끝나고, TERM을 무시하던 후손도 함께 끝난다(파일 증인)",
   "실제 프로세스 대리 nondumpable: 대리가 뜬 뒤에는 같은 uid의 자식이 /proc/1/environ·/proc/1/root를 읽지 못한다(뜨기 전에는 읽었다)",
   "실제 프로세스 대리 cleanfiles: 실제 역할이 작업 공간에 쓴 파일을 끝내기·세기(0) 뒤 링크 clean이 모두 지워 left 0을 답하고, 대리와 따로 본 폴더도 비었다",
+  "실제 프로세스 대리 seal: 대리가 띄운 자식은 IPC·키링·확장 속성·io_uring과 PID 1의 자원 한도·CPU·nice를 모두 거절받고, 32비트·x32 부름으로도 돌아가지 못한다(대리가 뜨기 전에는 됐다)",
+  "실제 프로세스 대리 sealkill: 막은 호출을 쓰면 죽는 필터로도 Bun 대리와 Bun 역할 프로그램이 끝까지 돌고, 막은 호출을 쓴 자식은 SIGSYS로 끝난다",
   "실제 프로세스 회복: 제어 진입점은 세대 표식이 요청 때와 같으면 닫지 않고 94로 끝나고, 표식이 바뀐 뒤 다시 띄우면 요청의 실행을 남은 0으로 닫고 요청을 지운다",
 ];
 const PREFIX = "실제 프로세스";
 export const FILE = "test/executor/containment.test.ts";
-// 도구 하나가 없을 때 조용히 빠지는 사례다(python3 → 셋, nsenter → foreign). 빠졌을 때 원인을 함께 찍는다.
-const CONDITIONAL = ["nondumpable", "zombieleader", "tighthop", "foreign"];
+// 도구 하나가 없을 때 조용히 빠지는 사례다(nsenter → foreign, 나머지는 python3). 빠졌을 때 원인을 함께 찍는다.
+const CONDITIONAL = ["nondumpable", "zombieleader", "tighthop", "foreign", "대리 seal", "대리 sealkill"];
 
 function stop(problems: string[]): never {
   for (const problem of problems) console.error(`격리 사례 확인 실패: ${problem}`);

@@ -1,4 +1,5 @@
 // 역할 컨테이너의 실행 작업 공간(D-154). 루트(/tmp) 전체가 한 실행의 것이다: 대리는 띄우기 전에 비었는지 보고, 정리 때 전부 비운 뒤 다시 센다.
+// 종료 메시지 파일도 함께 본다: kubelet이 붙이는 모두가 쓸 수 있는 파일이라 앞 실행의 글이 다음 실행에 남는다.
 // 대리 코드(src/agent/)는 node:fs를 쓰지 않는다(test/agent/static.test.ts). 그래서 파일 작업은 이 모듈에 두고 AgentParts로 주입한다.
 //
 // 함정:
@@ -9,16 +10,18 @@
 // - 경로로 지운다. 경로가 PATH_MAX를 넘는 깊은 트리는 그 자리가 남아 0이 나오지 않는다(영수증이 나가지 않는 쪽).
 // - 이름은 바이트로 읽고 바이트로 이어 붙인다. Linux 파일명은 바이트열이라 UTF-8이 아닌 이름(다른 인코딩의 아카이브)을
 //   문자열로 읽으면 바뀐 이름으로 지우려다 실패하고 원래 항목이 계속 남는다(재시도해도 같아 슬롯이 풀리지 않는다).
-import { chmod, lstat, mkdir, readdir, rmdir, unlink } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, rmdir, truncate, unlink } from "node:fs/promises";
 import { posix } from "node:path";
 
 // 역할 컨테이너에서 쓸 수 있는 볼륨은 이 자리의 role-tmp 하나다. 차트와 CI 경계 표가 이 경로를 고정한다.
 export const WORKSPACE_ROOT = "/tmp";
+// 쿠버네티스의 terminationMessagePath 기본값. 차트가 다른 경로를 주면 그 파일은 정리되지 않는다.
+export const TERMINATION_LOG = "/dev/termination-log";
 
 export interface RunWorkspace {
-  // 루트 바로 아래 항목 수. 읽지 못하면 던진다.
+  // 남은 수: 루트 바로 아래 항목 수에, 종료 메시지 파일이 비지 않았으면 1을 더한 것. 읽지 못하면 던진다.
   entries(): Promise<number>;
-  // 루트 아래를 모두 지우고 루트 바로 아래 남은 항목 수를 센다. 지우다 실패한 항목은 건너뛰고 끝까지 지운다. 세지 못하면 던진다.
+  // 루트 아래를 모두 지우고 종료 메시지 파일을 0바이트로 줄인 뒤 남은 수를 센다. 지우다 실패한 항목은 건너뛰고 끝까지 지운다. 세지 못하면 던진다.
   clear(): Promise<number>;
   // cwd가 루트 아래의 하위 폴더면 (중간 폴더까지) 0700으로 만든다. 루트 자신이거나 루트 밖이면 아무것도 하지 않는다. 만들지 못하면 던진다.
   enter(cwd: string): Promise<void>;
@@ -30,19 +33,33 @@ export function insideWorkspace(path: string, root: string = WORKSPACE_ROOT): bo
   return path === root || path.startsWith(`${root}/`);
 }
 
-export function rootWorkspace(root: string = WORKSPACE_ROOT): RunWorkspace {
+export function rootWorkspace(root: string = WORKSPACE_ROOT, terminationLog: string = TERMINATION_LOG): RunWorkspace {
+  const top = Buffer.from(root);
+  const entries = async () => (await names(top)).length + (await written(terminationLog));
   return {
-    entries: async () => (await names(Buffer.from(root))).length,
+    entries,
     clear: async () => {
-      const top = Buffer.from(root);
       for (const name of await names(top)) await removeTree(child(top, name)).catch(() => {});
-      return (await names(top)).length;
+      if ((await written(terminationLog)) > 0) await truncate(terminationLog, 0).catch(() => {});
+      return entries();
     },
     enter: async (cwd) => {
       if (cwd === root || !insideWorkspace(cwd, root)) return;
       await mkdir(cwd, { recursive: true, mode: 0o700 });
     },
   };
+}
+
+// 종료 메시지 파일에 글이 있으면 1, 비었으면 0. 파일이 없으면 0이다: kubelet 밖(로컬 시험, 다른 런타임)에는 없고, 역할 uid는 /dev에 파일을
+// 만들지 못해 남길 자리가 없다. 없음이 아닌 오류와 일반 파일이 아닌 것은 모름이라 던진다.
+async function written(path: string): Promise<number> {
+  const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (info === null) return 0;
+  if (!info.isFile()) throw new Error("termination_log_not_file");
+  return info.size === 0 ? 0 : 1;
 }
 
 const names = (dir: Buffer) => readdir(dir, { encoding: "buffer" });

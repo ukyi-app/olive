@@ -2,7 +2,7 @@
 // 실행 사이에 작업 공간(역할 컨테이너의 /tmp 전체, D-154)을 비운다.
 // 대리는 서명하지 않고 키를 보지 않는다. 대리가 내는 것은 서명 없는 사실이고, 영수증은 제어가 자기 키로 낸다.
 //
-// 차례: harden(non-dumpable) → PID 1인지 → 정리 코어 기록(PidSpace.record, 기준은 자기뿐) → attach(링크에 hello).
+// 차례: harden(non-dumpable, seccomp 필터) → PID 1인지 → 정리 코어 기록(PidSpace.record, 기준은 자기뿐) → attach(링크에 hello).
 // 실행은 한 번에 하나다. 실행은 start로 열리고, 프로그램이 끝난(또는 띄우지 못한) 뒤 남은 수 0을 답한 때 닫힌다.
 //
 // 스스로 집행(실패 쪽 닫힘): 링크가 끊기거나, 링크가 계약 밖의 말을 하거나, 열린 실행의 임대·기한이 유예를 지나도 닫히지 않으면
@@ -18,6 +18,7 @@ import { credentialText, type LaunchPlan } from "../executor/profile.ts";
 import { AGENT_ENFORCE_GRACE_MS, REPLY_WAIT_MS } from "../executor/reply-wait.ts";
 import { rootWorkspace, type RunWorkspace, WORKSPACE_ROOT } from "../executor/workspace.ts";
 import { makeNonDumpable } from "./dumpable.ts";
+import { seal } from "./seal.ts";
 import {
   type AgentMessage,
   ControlDecoder,
@@ -60,7 +61,7 @@ export interface AgentRuntime {
 export interface AgentParts {
   // 커널이 정한 자기 번호. 1이 아니면 끝나도 공간이 비지 않으므로 뜨지 않는다.
   readonly selfPid: number;
-  // 자기를 non-dumpable로 만들고 확인까지 됐으면 true.
+  // 자기를 non-dumpable로 만들고 필터를 걸고(seal.ts) 둘 다 확인까지 됐으면 true.
   harden(): boolean;
   record(): Promise<ProcessCleanup>;
   readonly launcher: Launcher;
@@ -82,7 +83,7 @@ export interface AgentOptions {
 export function productionParts(timing: PidSpaceTiming = {}, root: string = WORKSPACE_ROOT): AgentParts {
   return {
     selfPid: process.pid,
-    harden: makeNonDumpable,
+    harden: () => makeNonDumpable() && seal(),
     record: () => PidSpace.record({ dedicated: true, ...timing }),
     launcher: bunLauncher,
     workspace: rootWorkspace(root),
@@ -125,7 +126,7 @@ export class RoleAgent {
   }
 
   // 링크보다 먼저 부른다. 어느 단계든 실패하면 runtime.exit으로 끝내고 null을 돌려준다.
-  // harden이 맨 앞이다: 그 앞에 띄운 것이 없어야 /proc/1의 환경·루트·메모리를 읽을 틈이 없다.
+  // harden이 맨 앞이다: 그 앞에 띄운 것이 없어야 /proc/1의 환경·루트·메모리를 읽을 틈이 없고, 필터를 물려받지 않은 자식이 없다.
   static async prepare(runtime: AgentRuntime, parts: AgentParts, options: AgentOptions = {}): Promise<RoleAgent | null> {
     if (!parts.harden()) return exitWith(runtime, "not_hardened");
     if (parts.selfPid !== 1) return exitWith(runtime, "not_init");
@@ -215,7 +216,7 @@ export class RoleAgent {
     }
   }
 
-  // 작업 공간을 비우고 루트 바로 아래 남은 수를 센다(D-153의 둘째). 0만 확인이고, 지우지 않고 null을 답하는 때:
+  // 작업 공간을 비우고 남은 수(루트 바로 아래 항목, 비지 않은 종료 메시지 파일)를 센다(D-153의 둘째). 0만 확인이고, 지우지 않고 null을 답하는 때:
   // - 열린 실행이 있다(프로그램이 끝났지만 0으로 닫히지 않은 실행 포함). 그 실행의 끝을 제어가 아직 맺지 않았다.
   // - 남은 프로세스가 0이 아니거나 모른다(D-153의 첫째를 정리 때 다시 센다). 살아 있을 수 있는 프로세스가 쓰는 파일은 지우지 않는다.
   // - 파일을 읽지 못했다.

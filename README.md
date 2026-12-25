@@ -130,6 +130,22 @@ Renovate가 PR을 연다(자동 병합 없음). Bun 묶음(두 FROM, `.bun-versi
 
 `bun.lock`은 lockfile v2라 Bun 1.4.0 미만은 읽지 못하고 의존성을 다시 풀어 버린다. `bun --version`이 `.bun-version`과 같은지 먼저 본다(mise·setup-bun은 이 파일을 읽는다).
 
+### 판을 올리면 필터를 다시 잰다
+
+대리의 seccomp 필터(`src/agent/seal.ts`)가 막은 호출을 Bun이나 Claude Code의 새 판이 쓰면 `EPERM`을 받는다. 그래서 잰 판을 `test/pins.test.ts`의 `SEAL_MEASURED`에 적고, `.bun-version`이나 `test/diagnosis/fake-claude.ts`의 판과 다르면 시험이 실패한다.
+
+- **CI가 스스로 재는 것:** Bun으로 도는 대리와 Bun 역할 프로그램(`containment` 검사의 `대리 sealkill`).
+- **사람이 재는 것:** 진단 역할 이미지와 Claude Code. 배포본이 이 저장소에 없어 CI가 돌리지 못한다.
+- **CI가 모르는 것:** 진단에 붙이는 Claude Code의 판은 homelab 차트 값이 정한다. **그 값을 바꾸는 PR에서도 아래를 하고 여기 두 자리를 함께 올린다.**
+
+재는 법:
+
+1. `test/agent/seal-kill-agent.ts`를 Dockerfile의 `agent-build`와 같은 옵션으로 컴파일한다. 막은 호출을 쓴 프로세스가 거절 대신 `SIGSYS`로 끝나는 대리다.
+2. 역할 컨테이너의 조건(uid 10002, 읽기 전용 루트, 새 권한 금지)으로 진단 이미지에서 그 대리를 PID 1로 띄우고, 가짜 모델로 조회를 한 바퀴 돌린다.
+3. **종료 코드만 보지 않는다.** 진단 프로그램은 Claude Code가 죽어도 0으로 끝난다. 메모에 가짜 모델의 글이 있고, 그동안 커널 기록(`journalctl -k`)에 `type=1326` 줄이 없어야 한다.
+4. 막은 호출(예: `shmget`)을 쓰는 프로그램을 같은 대리로 띄워 `SIGSYS`와 그 줄이 나오는지 본다. 나오지 않으면 3의 "없음"은 뜻이 없다.
+5. `SEAL_MEASURED`를 고친다. 막은 호출을 쓰면 판을 올리지 않고 그 호출이 무엇을 남기는지부터 본다.
+
 ## 시험
 
 ```bash
@@ -244,10 +260,10 @@ test/               # 시험(*.test.ts)과 시험 명령(run.ts). test/contract/
 
 `test/executor/containment.test.ts`의 실제 프로세스 사례는 `bwrap --unshare-pid --unshare-user`로 만든 PID namespace 안에서만 돈다. 그 안의 `kill(-1)`은 밖에 닿지 않는다. `bwrap`이나 비특권 user namespace가 없으면(이미지의 `test` 단계가 그렇다) 그 사례를 등록하지 않고 이유를 한 줄 찍는다. 개발 기계에서 반드시 돌리려면 `OLIVE_REQUIRE_BWRAP=1 bun run test`로 없을 때 실패하게 한다. 호스트의 PID 공간에서 정리 코드에 진짜 신호를 주는 시험을 쓰지 않는다.
 
-GitHub 검사 `containment`(`.github/workflows/containment.yaml`)는 호스트 러너의 일반 계정으로 이 사례만 돌리고, `test/containment-junit.ts`가 JUnit 결과를 XML 문서로 해석해, 통과한 "실제 프로세스" 사례의 이름 집합이 그 파일의 기대 이름 목록(`EXPECTED`, 31개)과 정확히 같고 skip·todo·실패가 0개일 때만 성공시킨다. 사례를 더하거나 빼거나 이름을 바꾸면 그 목록을 같은 변경에서 고친다. 이 검사는 러너의 일회용 가상 머신에 Ubuntu `apparmor-profiles` 패키지가 주는 bwrap 전용 AppArmor 예외 프로필(`/usr/share/apparmor/extra-profiles/bwrap-userns-restrict`) 하나만 올리고, 머신 전체의 user namespace 제한(`kernel.apparmor_restrict_unprivileged_userns`)은 그대로 둔다. `build / test`는 이미지 빌드 안에서 돌아 bwrap이 없으므로 여전히 이 31개를 돌리지 않는다.
+GitHub 검사 `containment`(`.github/workflows/containment.yaml`)는 호스트 러너의 일반 계정으로 이 사례만 돌리고, `test/containment-junit.ts`가 JUnit 결과를 XML 문서로 해석해, 통과한 "실제 프로세스" 사례의 이름 집합이 그 파일의 기대 이름 목록(`EXPECTED`, 33개)과 정확히 같고 skip·todo·실패가 0개일 때만 성공시킨다. 사례를 더하거나 빼거나 이름을 바꾸면 그 목록을 같은 변경에서 고친다. 이 검사는 러너의 일회용 가상 머신에 Ubuntu `apparmor-profiles` 패키지가 주는 bwrap 전용 AppArmor 예외 프로필(`/usr/share/apparmor/extra-profiles/bwrap-userns-restrict`) 하나만 올리고, 머신 전체의 user namespace 제한(`kernel.apparmor_restrict_unprivileged_userns`)은 그대로 둔다. `build / test`는 이미지 빌드 안에서 돌아 bwrap이 없으므로 여전히 이 33개를 돌리지 않는다.
 
 - harness(`containment-harness.ts`)는 실제 신호를 쓰기 전에 bwrap이 만든 공간 안인지 스스로 확인한다(시험이 넣는 `--setenv` 표식, 자기 번호 1·2, 호스트가 아닌 `uid_map`). 아니면 신호 없이 끝난다.
-- `python3`(`/usr/bin/python3`)가 없으면 `nondumpable`·`zombieleader`·`tighthop` 사례만 등록하지 않고 이유를 찍는다. `nsenter`(`/usr/bin/nsenter`)가 없으면 `foreign` 사례만 등록하지 않는다.
+- `python3`(`/usr/bin/python3`)가 없으면 `nondumpable`·`zombieleader`·`tighthop`·`대리 seal`·`대리 sealkill` 사례만 등록하지 않고 이유를 찍는다. `nsenter`(`/usr/bin/nsenter`)가 없으면 `foreign` 사례만 등록하지 않는다.
 - `foreign` 사례는 시험이 bwrap 공간 밖에서 프로세스 하나를 합류시켜, 전체 신호가 나가지 않고 후손이 살아남는 것을 본다. `latespawn`·`nondumpable`은 해당 조건이 실제로 성립했는지 그 프로세스가 증인 파일에 직접 적는다(`latespawn`은 TERM 처리 중 새로 뜬 후손 자신이 적는다).
 - `회복` 사례는 제어 진입점(`src/main/executor.ts`)을 bwrap 안에서 띄우고, 세대 표식의 고정 경로 `/opt/olive-generation`에 사례의 폴더를 붙인다(`--tmpfs /opt` 위). 이 진입점은 신호를 보내지 않는다(정리는 원격이다). 시험은 띄운 bwrap 자식 하나만 핸들로 끝내고 `--die-with-parent`가 안을 거둔다.
 - 일반 실행기 시험(`worker`·`ordering`·`recovery`·`hardening`·`evidence`)이 띄운 역할 프로그램은 그 자식의 핸들(`SpawnedChild`)로만 끝낸다. 끝난 자식의 숫자 PID에 신호를 보내지 않는다(번호가 재사용되면 무관한 프로세스가 맞는다).
@@ -324,7 +340,7 @@ v1을 바꾸지 않고 실행기가 정한 동작이다. 감독 작업은 이것
 10. 붙은 뒤(대리 `hello` 뒤 감독 소켓을 `start`한 순간부터. 첫 TLS 연결이 아직 서지 않았어도 같다) 대리 원격이 잠기면(실행 중 끊김, 두 번째 연결, 계약 밖의 말) 회복 요청을 적고 **94**, 적지 못하면 **89**다(아래 "회복". 89만으로 요청이 없다고 단정하지 않는다). 붙은 뒤 지시 처리(`Connection.receive`)가 던지거나(첫 접수·재정리 종료 영수증의 로컬 서명 실패 등) tick이 던지거나 다음 tick·다시 붙기 타이머를 걸지 못하면, 그 `WorkerExecutor`를 더 쓰지 않고 **89**로 끝나 컨테이너 재시작에 맡긴다. 지시 처리의 거절은 연결이 먼저 닫혔어도(상대가 끊음 등) 끝내기로 이어지고, 그 순간부터 새 연결을 열지 않는다. 앞 연결에서 시작한 지시 처리가 아직 끝나지 않았으면 다시 붙기 타이머가 돌아도 그 결과가 정해질 때까지 TCP를 열지 않는다(거절이면 다시 붙지 않고 89, 정상이면 그때 붙는다). 그 기다림은 25초(`settleWaitMs`)에 묶는다: 처리 안의 저장소 쓰기(맞춤 답의 정지 세대 쓰기, 검증의 nonce, 영수증·실행 기록)에는 상한이 없어, 그 안에 끝나지 않으면 다시 붙지 않고 89로 끝난다. 정각 이후에 끝난 처리는 상한 타이머보다 먼저 처리돼도 새 TCP를 열기 전에 89다. 25초는 처리 안에서 상한이 걸린 종료·계수 기다림(각 응답 상한 10초)과 저장소 쓰기의 여유다. 끝내기는 타이머에 기대지 않고, 멈춤 상한을 걸 타이머가 고장 났으면 `stop()`을 기다리지 않고 TLS 클라이언트와 대리 소켓을 닫는다. 프로세스 안에서 다시 열지 않는다(같은 저장소를 두 객체가 쥐지 않는다).
 11. SIGTERM·SIGINT면 **0**. 처리기는 기동 전에 건다(이 프로세스가 컨테이너의 PID 1이면 커널은 처리기 없는 신호를 버린다). 기동을 마친 뒤면 소켓 `stop()`을 기다린 뒤(상한 10초) TLS 클라이언트와 대리 소켓을 닫는다. 기동 중(2~7, hello 대기 포함)이면 그 기다림이 끝나는 대로 기동을 멈추고 감독에 붙지 않으며, 연 대리 소켓을 닫는다. 멈춤 요청이 단계 실패보다 앞선다: 요청을 받은 뒤 그 기다림이 실패로 끝나도(깨진 프로필, 저장소 열기·`recover` 거절 등) 82~87이 아니라 0이다. 연 저장소는 닫는 입구가 없어 프로세스 종료에 맡긴다.
 
-대리(`role-agent.ts`): 환경이 없거나 절대 경로가 아니면 **81**. `RoleAgent.prepare`(non-dumpable 78, PID 1 79, 정리 코어 기록 80)가 소켓보다 먼저다. 제어가 아직 듣지 않으면 0.5초마다 다시 붙고 60초 안에 못 붙으면 **82**. 60초는 `prepare` 전부터 단조 시계로 재고(`prepare`가 그 안에 돌아오지 않아도 **82**) 다시 붙기 직전·붙기가 끝난 때·붙는 중의 기다림에 모두 건다. `prepare`의 실패 코드(78~80)와 상한의 82는 `role-agent.ts`의 한 자리(`finishPrepare`)에서 고른다: 정각 이후에 정해진 실패는 80이 아니라 **82**이고, 82로 끝낸 뒤 늦게 온 실패는 종료를 더하지 않는다. 상한 뒤에 늦게 돌아온 연결은 hello 없이 닫는다. 붙으면 `hello`. 붙은 뒤 소켓이 닫히면 `linkClosed()`로 실행을 멈추고 75로 끝난다(76·77은 `src/agent/agent.md`).
+대리(`role-agent.ts`): 환경이 없거나 절대 경로가 아니면 **81**. `RoleAgent.prepare`(non-dumpable·필터 78, PID 1 79, 정리 코어 기록 80)가 소켓보다 먼저다. 제어가 아직 듣지 않으면 0.5초마다 다시 붙고 60초 안에 못 붙으면 **82**. 60초는 `prepare` 전부터 단조 시계로 재고(`prepare`가 그 안에 돌아오지 않아도 **82**) 다시 붙기 직전·붙기가 끝난 때·붙는 중의 기다림에 모두 건다. `prepare`의 실패 코드(78~80)와 상한의 82는 `role-agent.ts`의 한 자리(`finishPrepare`)에서 고른다: 정각 이후에 정해진 실패는 80이 아니라 **82**이고, 82로 끝낸 뒤 늦게 온 실패는 종료를 더하지 않는다. 상한 뒤에 늦게 돌아온 연결은 hello 없이 닫는다. 붙으면 `hello`. 붙은 뒤 소켓이 닫히면 `linkClosed()`로 실행을 멈추고 75로 끝난다(76·77은 `src/agent/agent.md`).
 
 ### 저장소 ID 기록 줄
 
@@ -455,14 +471,14 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
     - 업그레이드 밖에서 파드를 바꿀 때는 replicas를 0으로 줄이고, 옛 파드의 컨테이너가 실제로 끝난 것(kubelet이 정상 종료를 마쳐 파드가 API에서 사라짐)을 확인한 뒤 1로 되돌린다. 강제 삭제(`--force --grace-period=0`)로 사라진 것은 이 확인이 아니다.
     - 노드 상태가 불명확해(NotReady·연락 끊김) 옛 파드의 끝을 확인할 수 없으면 그 교체의 새 표식을 같은 증거로 인정하지 않는다. 옛 파드의 끝을 확인하기 전에는 새 파드를 띄우지 않고, 확인할 수 없으면 D-91의 관리자 닫기로 간다.
   - 운영: k3s·containerd를 올릴 때마다 하는 D-50의 "모두 끝낸 뒤 init" 순서 점검의 대상이 작업자 실행기 파드까지 넓어진다. 이 길은 1.36 베타 기능(`ContainerRestartRules`·`RestartAllContainersOnContainerExits`)에 기댄다.
-- **작업 공간 정리(O13-a, D-146·D-153·D-154):** 역할 컨테이너의 `/tmp` 전체(차트의 `role-tmp`)가 한 실행의 작업 공간이다. 대리는 띄우기 전에 `/tmp`가 비었는지 보고, 비지 않았거나 읽지 못하면 띄우지 않는다(`not_spawned(space_not_clean)`). 확정(`result_finalize`)을 받으면 제어는 링크의 `clean`으로 묻고, 대리는 열린 실행이 없고 남은 프로세스가 0인지 다시 센 뒤 `/tmp` 아래를 모두 지우고 남은 항목 수를 답한다(`cleaned`, `src/agent/agent.md`). 제어는 믿는 연결·대기 단계에서 `replyWaitMs` 안에 받은 `left`가 0일 때만 지움을 확인하고, 우편함의 그 실행 값을 0으로 채운 뒤 지금 감독 연결·정지 세대의 권한을 다시 보고서야 `receipt_cleaned`를 낸다(답을 기다리는 사이 감독 연결이 바뀌었으면 적지 않고 재전송을 기다린다). 링크 끊김·기한 넘김·남은 항목·모름이면 영수증 없이 `cleanup_pending`으로 슬롯을 쥐고, 감독의 확정 재전송(같은 요청 ID)이 다시 부른다. 이 영수증의 "지웠다"는 셋이다: 그 실행의 역할 프로세스 0개(정리 때 대리가 다시 셈), `/tmp`에 남은 항목 0개(모델 CLI가 디스크에 쓴 자격 파일 포함), 제어 우편함의 그 실행 값 0. 제어·대리 힙의 문자열 사본, 지운 파일의 디스크 블록, 모델 계정 쪽 토큰 폐기는 들지 않는다(D-153).
+- **작업 공간 정리(O13-a, D-146·D-153·D-154):** 역할 컨테이너의 `/tmp` 전체(차트의 `role-tmp`)가 한 실행의 작업 공간이다. 대리는 띄우기 전에 `/tmp`와 종료 메시지 파일(`/dev/termination-log`)이 비었는지 보고, 비지 않았거나 읽지 못하면 띄우지 않는다(`not_spawned(space_not_clean)`). 확정(`result_finalize`)을 받으면 제어는 링크의 `clean`으로 묻고, 대리는 열린 실행이 없고 남은 프로세스가 0인지 다시 센 뒤 `/tmp` 아래를 모두 지우고 종료 메시지 파일을 비운 뒤 남은 수를 답한다(`cleaned`, `src/agent/agent.md`). 제어는 믿는 연결·대기 단계에서 `replyWaitMs` 안에 받은 `left`가 0일 때만 지움을 확인하고, 우편함의 그 실행 값을 0으로 채운 뒤 지금 감독 연결·정지 세대의 권한을 다시 보고서야 `receipt_cleaned`를 낸다(답을 기다리는 사이 감독 연결이 바뀌었으면 적지 않고 재전송을 기다린다). 링크 끊김·기한 넘김·남은 항목·모름이면 영수증 없이 `cleanup_pending`으로 슬롯을 쥐고, 감독의 확정 재전송(같은 요청 ID)이 다시 부른다. 이 영수증의 "지웠다"는 셋이다: 그 실행의 역할 프로세스 0개(정리 때 대리가 다시 셈), `/tmp`에 남은 항목 0개(모델 CLI가 디스크에 쓴 자격 파일 포함), 제어 우편함의 그 실행 값 0. 제어·대리 힙의 문자열 사본, 지운 파일의 디스크 블록, 모델 계정 쪽 토큰 폐기는 들지 않는다(D-153).
   - **대리와 제어는 함께 바뀐다.** 둘은 같은 이미지 digest이고 init이 파드마다 그 이미지에서 대리를 놓는다. 링크 판은 1 그대로라, 옛 대리가 `clean`을 받으면 모르는 말로 보고 77로 끝난다.
   - **역할 프로필의 `cwd`와 고정 env의 `HOME`(있으면)은 `/tmp` 자신이거나 그 아래다.** 아니면 실행기가 82(`profile_outside_workspace`)로 뜨지 않는다. 자격 환경 이름(`credentialEnv`)이 `HOME`이어도 같은 82다(역할의 `HOME`이 자격 문자열이 된다). 하위 폴더인 `cwd`는 대리가 빈 것을 확인한 뒤 0700으로 만든다. 운영 프로필(O11·O12)의 설정 폴더도 `/tmp` 아래에 둔다.
   - **파드 교체(O13-b, D-146·D-155):** 정리 의도(실행 기록의 `cleanup`)를 처음 적을 때 지금 파드의 UID(`OLIVE_POD_UID`)를 `pod_uid`로 함께 적는다. 이어 쓰는 의도는 바꾸지 않는다(요청 ID·예약 영수증 ID와 같다). 확정 재전송이 부른 정리 자리에서 의도의 `pod_uid`가 있고 지금 UID와 다르면 그 실행의 작업 공간(`role-tmp`)은 파드와 함께 사라졌다고 보고 대리에 묻지 않는다. 그 판단의 근거(실행 ID, 의도의 UID, 지금 UID)를 실행기 로그에 한 줄 남긴다. 그 뒤는 O13-a와 같은 자리다: 우편함을 비우고, 지금 감독 연결·정지 세대의 권한을 다시 본 뒤에만 예약 ID로 `receipt_cleaned`를 낸다. 기동 때 바로 내지 않는다. 그래서 물려받은 실행으로 원격을 처음부터 잠근 기동에서도 다른 파드에서 적힌 `cleanup_pending`은 풀린다.
     - **같은 UID는 교체가 아니다.** 제어만 다시 뜬 기동과 파드 전체 재시작(D-104의 `RestartAllContainers`)은 같은 파드라 UID가 같고 `role-tmp`가 남는다. 그때는 대리에게 묻는다(잠긴 원격이면 묻지 못해 남는다).
     - **`pod_uid`가 없는 의도**(이 칸을 쓰기 전의 판이 적은 것)는 어느 파드에서 적혔는지 몰라 이 길을 쓰지 않고 대리에게 묻는다.
     - **전제:** UID가 바뀐 것은 새 파드 객체가 생겼다는 사실이지 옛 컨테이너가 끝났다는 증거가 아니다. 두 파드가 겹치지 않는 교체(위 "회복"의 `Recreate`·replicas 0·1, 옛 파드의 끝을 확인한 뒤 1)에 기댄다.
-  - **확인하지 않은 것(VM):** 역할 컨테이너가 `/dev/shm`·`/dev/termination-log` 같은 `/tmp` 밖 자리에 쓸 수 있는지(쓸 수 있으면 정리 범위 밖에 남는다), 실제 역할 이미지에서 대리가 뜰 때 `/tmp`에 아무것도 쓰지 않는지(쓰면 첫 실행부터 `space_not_clean`).
+  - **확인하지 않은 것(VM):** 실제 역할 이미지에서 대리가 뜰 때 `/tmp`에 아무것도 쓰지 않는지(쓰면 첫 실행부터 `space_not_clean`).
 
 ## 세션 실행기 진입점
 

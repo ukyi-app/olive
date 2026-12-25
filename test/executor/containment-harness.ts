@@ -11,10 +11,13 @@ import { bunLauncher, LaunchFailed, type LaunchHooks } from "../../src/executor/
 import type { LaunchPlan } from "../../src/executor/profile.ts";
 import { createHash } from "node:crypto";
 import { type AgentRuntime, type AgentTransport, productionParts, RoleAgent } from "../../src/agent/agent.ts";
+import { makeNonDumpable } from "../../src/agent/dumpable.ts";
+import { seal } from "../../src/agent/seal.ts";
 import { type AgentMessage, AgentDecoder, encodeControl } from "../../src/agent/link.ts";
 import { encodeCredentialFrame } from "../../src/transport/framing.ts";
 
 const FAKE_ROLE = fileURLToPath(new URL("./fake-role.ts", import.meta.url));
+const SEAL_PROBE = fileURLToPath(new URL("./seal-probe.py", import.meta.url));
 const PYTHON = "/usr/bin/python3";
 const GRACE_MS = 300;
 // 번호를 옮겨 다니는 자식은 /proc 검사로 셀 수 없다. 자식이 이 파일을 늘리는지로 살아 있음을 따로 본다.
@@ -248,6 +251,11 @@ const AGENT_PLANS: Readonly<Record<string, LaunchPlan>> = {
   // TERM을 무시하고 증인 파일을 늘리는 후손을 남긴다.
   "agent-linkdrop": sh(`setsid sh -c 'trap "" TERM HUP INT; while :; do echo x >> "$WITNESS"; sleep 0.05; done' >/dev/null 2>&1 & sleep 0.1`),
   "agent-nondumpable": sh(PROBE),
+  // 인자(확장 속성을 붙여 볼 작업 공간)는 agentMain이 준다.
+  "agent-seal": { program: PYTHON, argv: [SEAL_PROBE], cwd: "/", env: ENV },
+  // 막은 호출을 쓰면 죽는 필터로 도는 둘: Bun 역할 프로그램(후손을 하나 띄운다)과, 막은 호출 하나(shmget)를 쓰는 대조군.
+  "agent-sealkill": role("leave-descendant"),
+  "agent-sealkill-ipc": { program: PYTHON, argv: ["-c", "import ctypes; ctypes.CDLL(None).syscall(29, 0, 4096, 0o1600)"], cwd: "/", env: ENV },
   // 실제 역할이 작업 공간에 파일을 쓴다: cwd(대리가 만드는 하위 폴더)와 HOME 아래, 숨김 파일, 깊은 폴더, 루트 밖을 가리키는 링크,
   // UTF-8이 아닌 이름(Latin-1의 é 한 바이트). cwd·HOME은 agentMain이 주입한 작업 공간 아래로 바꾼다.
   // 링크 대상($OUTSIDE)은 시험이 만든 표식 폴더다. 이 공간은 호스트 루트를 쓰기 가능하게 보므로(--dev-bind / /),
@@ -286,8 +294,6 @@ class FakeControl {
 async function agentMain(name: string): Promise<void> {
   const plan = AGENT_PLANS[name];
   if (!plan) throw new Error("unknown_scenario");
-  // 대조군: 대리가 뜨기 전(dumpable인 이 프로세스)에는 같은 uid의 자식이 읽는다.
-  const beforeHarden = name === "agent-nondumpable" ? Bun.spawnSync(["/bin/sh", "-c", PROBE], { env: ENV }).stdout.toString() : null;
   const runtime: AgentRuntime = {
     now: () => Date.now(),
     setTimer: (ms, fire) => {
@@ -304,8 +310,16 @@ async function agentMain(name: string): Promise<void> {
   const outside = process.env.OLIVE_CLEAN_OUTSIDE ?? "";
   if (name === "agent-cleanfiles" && !outside.startsWith("/")) throw new Error("no_outside_marker");
   const launch =
-    name === "agent-cleanfiles" ? { ...plan, cwd: join(workspace, "work"), env: { ...plan.env, HOME: join(workspace, "home"), OUTSIDE: outside } } : plan;
-  const agent = await RoleAgent.prepare(runtime, productionParts({ graceMs: GRACE_MS, killMs: 3_000 }, workspace), options);
+    name === "agent-cleanfiles"
+      ? { ...plan, cwd: join(workspace, "work"), env: { ...plan.env, HOME: join(workspace, "home"), OUTSIDE: outside } }
+      : name === "agent-seal"
+        ? { ...plan, argv: [...plan.argv, workspace] }
+        : plan;
+  // 대조군: 대리가 뜨기 전(dumpable이고 필터가 없는 이 프로세스)에 같은 프로그램을 자식으로 돌린다.
+  const beforeHarden =
+    name === "agent-nondumpable" || name === "agent-seal" ? Bun.spawnSync([launch.program, ...launch.argv], { env: launch.env }).stdout.toString() : null;
+  const parts = productionParts({ graceMs: GRACE_MS, killMs: 3_000 }, workspace);
+  const agent = await RoleAgent.prepare(runtime, name.startsWith("agent-sealkill") ? { ...parts, harden: () => makeNonDumpable() && seal("kill") } : parts, options);
   if (agent === null) return;
   const control = new FakeControl();
   control.agent = agent;
