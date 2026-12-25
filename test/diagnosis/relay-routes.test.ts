@@ -212,17 +212,20 @@ test("받지 않는 파이프나 함수나 이름의 거절은 시간만 고치�
   for (const [name, query] of [["logs_query", 'x | extract "a=<b>"'], ["logs_query", "x | count()"], ["metrics_query", 'label_replace(up, "a", "$1", "b", "(.*)")'], ["metrics_query", "m[5m]"], ["metrics_query", 'm{"가"="b"} + 1'], ["metrics_query_range", "(sum) and m"], ["metrics_query", 'm{a="b" or c="d"}'], ["metrics_query", "abs(m + (on[5m]))"]] as const) {
     expect([query, meaningOf(asked(name, { query }).key)]).toEqual([query, "받지 않는 파이프나 함수나 이름이거나 시간 범위를 확인할 수 없음"]);
   }
-  for (const { name, description } of TOOLS) expect([name, description.includes("따옴표로 쓴 이름은 영문자, 숫자, _ : . / -만 되고, sum이나 on처럼 함수나 연산자로 쓰는 말은 지표 이름으로 쓰지 않는다")]).toEqual([name, name.startsWith("metrics_")]);
+  for (const { name, description } of TOOLS) expect([name, description.includes("따옴표로 쓴 이름은 영문자, 숫자, _ : . / -만 되고, sum, on 같은 함수나 연산자의 말은 지표 이름으로 쓰지 않는다")]).toEqual([name, name.startsWith("metrics_")]);
 });
 
 test("지표 도구의 설명은 거절되는 식을 다시 쓰는 꼴을 알리고, 중계는 그 꼴을 받는다", () => {
   // 거절되는 식, 설명에 있는 글, 그 글대로 다시 쓴 식. 관측 규칙이 쓰는 꼴을 모델이 베껴 물을 수 있다.
   const cases: readonly (readonly [string, string, readonly string[]])[] = [
-    ['m{a="x" or b="y"}', '{} 속의 or는 m{a="x"} or m{b="y"}나 =~"x|y"로', ['m{a="x"} or m{b="y"}', 'm{a=~"x|y"}']],
+    ['m{a="x" or b="y"}', '{} 속의 or는 m{a="x"} or m{b="y"}나 =~"x|y"로 쓴다', ['m{a="x"} or m{b="y"}', 'm{a=~"x|y"}']],
+    // 연산자 or는 지표 이름을 뺀 label이 같으면 왼쪽만 남긴다. 이름이 다른 것이나 모은 값을 이으면 오류 없이 빠진다.
+    ['{__name__="m",a="x" or __name__="n",a="x"}', '지표 이름이 다르면 {__name__=~"m|n"}으로 쓴다(아니면 값이 소리 없이 빠진다)', ['{__name__=~"m|n"}', '{__name__=~"m|n",a="x"}']],
+    ['sum(rate(m{a="x" or b="y"}[5m])) by (pod)', '모으는 함수는 sum(... or ...) by (pod)처럼 or의 바깥에 한 번만 쓰고', ['sum(rate(m{a="x"}[5m]) or rate(m{b="y"}[5m])) by (pod)']],
     ["max by (namespace, pod) (increase_prometheus(kube_pod_container_status_restarts_total[1h])) >= 3", "increase_prometheus는 increase로 쓴다(창 앞에 표본이 없으면 첫 값까지 센다)", ["max by (namespace, pod) (increase(kube_pod_container_status_restarts_total[1h])) >= 3"]],
     [
       'max by (client) (a) * on (client) group_left () max by (client) (label_replace(kube_pod_info{namespace="web"}, "client", "$1", "pod_ip", "(.+)"))',
-      "label_replace로 맞춰 잇지 말고 max by (client) (a)와 max by (pod_ip) (b)처럼 원래 label로 나눠 묻는다",
+      "label_replace 대신 max by (client) (a)와 max by (pod_ip) (b)처럼 원래 label로 나눠 묻는다",
       ["max by (client) (a)", 'max by (pod_ip) (kube_pod_info{namespace="web"})'],
     ],
   ];

@@ -73,7 +73,7 @@ const COUNT_VALUES = `count_values는 질의 하나에 ${COUNT_VALUES_MAX}번까
 const LOGSQL =
   `${ONE_LINE} LogsQL 파이프는 fields, sort, limit, head, offset, first, last, top, uniq, filter, stats, field_names, field_values, sample만 된다. 값을 바꾸는 파이프, options(...), # 주석, 이름 없는 | count()(| stats count()로 쓴다)는 거절된다. 파이프는 하위 질의의 것까지 ${LOG_PIPES_MAX}개까지, 질의는 ${QUERY_MAX_BYTES}바이트까지다. ${REPEATS}.`;
 const METRICSQL =
-  `${ONE_LINE} @, WITH, 음수 offset, [5i], 함수 밖의 m[5m], label_* 함수는 거절된다. {} 속의 or는 m{a="x"} or m{b="y"}나 =~"x|y"로, increase_prometheus는 increase로 쓴다(창 앞에 표본이 없으면 첫 값까지 센다). label_replace로 맞춰 잇지 말고 max by (client) (a)와 max by (pod_ip) (b)처럼 원래 label로 나눠 묻는다. 따옴표로 쓴 이름은 영문자, 숫자, _ : . / -만 되고, sum이나 on처럼 함수나 연산자로 쓰는 말은 지표 이름으로 쓰지 않는다. ${COUNT_VALUES}. 묶기는 sum(rate(m[5m])) by (pod) 꼴로 쓴다. [..]와 offset을 더한 만큼도 최근 48시간 안이어야 한다. 질의는 ${METRICS_QUERY_MAX_BYTES}바이트까지다. ${REPEATS}.`;
+  `${ONE_LINE} @, WITH, 음수 offset, [5i], 함수 밖의 m[5m], label_* 함수는 거절된다. {} 속의 or는 m{a="x"} or m{b="y"}나 =~"x|y"로 쓴다. 모으는 함수는 sum(... or ...) by (pod)처럼 or의 바깥에 한 번만 쓰고, 지표 이름이 다르면 {__name__=~"m|n"}으로 쓴다(아니면 값이 소리 없이 빠진다). increase_prometheus는 increase로 쓴다(창 앞에 표본이 없으면 첫 값까지 센다). label_replace 대신 max by (client) (a)와 max by (pod_ip) (b)처럼 원래 label로 나눠 묻는다. 따옴표로 쓴 이름은 영문자, 숫자, _ : . / -만 되고, sum, on 같은 함수나 연산자의 말은 지표 이름으로 쓰지 않는다. ${COUNT_VALUES}. [..]와 offset을 더한 만큼도 최근 48시간 안이어야 한다. 질의는 ${METRICS_QUERY_MAX_BYTES}바이트까지다. ${REPEATS}.`;
 
 export const ROUTES = {
   kube_get: {
