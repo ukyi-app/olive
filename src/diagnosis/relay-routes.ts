@@ -60,11 +60,18 @@ const ONE_LINE = "질의는 한 줄로 쓴다. 줄바꿈, 탭, 따옴표 속의 
 // VictoriaLogs는 _time이 남는 질의에만 새 줄부터 차례를 매기고 자른다.
 const NEWEST = "_time을 고르지 않으면 상한에 걸린 답이 새 줄부터라는 보장이 없다";
 
+// 중계가 저장소의 메모리를 지키려고 두는 상한(src/observation/의 request.ts와 signals-request.ts)의 사본. 둘이 갈라지면 test/diagnosis/relay-routes.test.ts가 실패한다.
+export const QUERY_MAX_BYTES = 8 * 1_024;
+export const METRICS_QUERY_MAX_BYTES = 2 * 1_024;
+export const LOG_PIPES_MAX = 8;
+export const REPEAT_SIZE_MAX = 1_000;
+const REPEATS = `정규식의 되풀이 {n}은 n을 모두 더해 ${REPEAT_SIZE_MAX}까지다. (...){n}은 그 앞의 글자 수를 n에 곱해 센다`;
+
 // 중계가 받는 질의의 꼴. 거절은 query_unproven 하나로만 오므로, 알리지 않으면 모델이 같은 꼴로 조회 횟수를 쓴다.
 const LOGSQL =
-  `${ONE_LINE} LogsQL 파이프는 fields, sort, limit, head, offset, first, last, top, uniq, filter, stats, field_names, field_values, sample만 된다. 값을 바꾸는 파이프, options(...), # 주석, 이름 없는 | count()(| stats count()로 쓴다)는 거절된다.`;
+  `${ONE_LINE} LogsQL 파이프는 fields, sort, limit, head, offset, first, last, top, uniq, filter, stats, field_names, field_values, sample만 된다. 값을 바꾸는 파이프, options(...), # 주석, 이름 없는 | count()(| stats count()로 쓴다)는 거절된다. 파이프는 하위 질의의 것까지 ${LOG_PIPES_MAX}개까지, 질의는 ${QUERY_MAX_BYTES}바이트까지다. ${REPEATS}.`;
 const METRICSQL =
-  `${ONE_LINE} @, WITH, 음수 offset, [5i], 함수 밖의 m[5m], label_* 함수는 거절된다. 따옴표로 쓴 이름은 영문자, 숫자, _ : . / -만 되고, sum이나 count 같은 함수의 이름을 지표 이름으로 쓰지 않는다. 묶기는 sum(rate(m[5m])) by (pod) 꼴로 쓴다. [..]와 offset을 더한 만큼도 최근 48시간 안이어야 한다.`;
+  `${ONE_LINE} @, WITH, 음수 offset, [5i], 함수 밖의 m[5m], label_* 함수는 거절된다. 따옴표로 쓴 이름은 영문자, 숫자, _ : . / -만 되고, sum이나 count 같은 함수의 이름을 지표 이름으로 쓰지 않는다. 묶기는 sum(rate(m[5m])) by (pod) 꼴로 쓴다. [..]와 offset을 더한 만큼도 최근 48시간 안이어야 한다. 질의는 ${METRICS_QUERY_MAX_BYTES}바이트까지다. ${REPEATS}.`;
 
 export const ROUTES = {
   kube_get: {
@@ -201,6 +208,8 @@ const MEANING: Readonly<Record<string, string>> = {
   query_control_char: "줄바꿈이나 제어 글자가 든 질의",
   query_not_allowed: "그 조회가 받지 않는 인자가 든 조회",
   query_too_long: "너무 긴 질의",
+  query_too_many_pipes: "파이프가 너무 많은 질의",
+  query_repeat_too_large: "정규식의 되풀이가 너무 큰 질의",
   not_configured: "중계에 로그와 지표의 주소가 없음",
   query_unproven: "받지 않는 파이프나 함수나 이름이거나 시간 범위를 확인할 수 없음",
   range_exceeded: "허용한 시간 범위를 넘은 질의",
@@ -290,6 +299,12 @@ export function adviceFor(name: RouteName, params: Args, key: string, now: numbe
     }
     case "query_control_char":
       return "질의를 줄바꿈과 탭 없이 한 줄로 고쳐 다시 물어라. 따옴표 속의 \\n처럼 줄바꿈으로 풀리는 이스케이프도 쓰지 않는다. 찾는 글 속의 줄바꿈은 정규식의 .으로 찾아라";
+    case "query_too_long":
+      return `질의는 UTF-8로 ${familyOf(name) === "metrics" ? METRICS_QUERY_MAX_BYTES : QUERY_MAX_BYTES}바이트까지다. 조건을 줄이거나 여러 번에 나눠 다시 물어라`;
+    case "query_too_many_pipes":
+      return `파이프는 하위 질의의 것까지 ${LOG_PIPES_MAX}개까지다. 파이프를 줄여 다시 물어라`;
+    case "query_repeat_too_large":
+      return `${REPEATS}. n을 줄이거나 .*로 바꿔 다시 물어라`;
     case "query_not_allowed":
       return formAdvice(name);
     case "step_too_small":

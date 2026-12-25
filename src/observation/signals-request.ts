@@ -1,7 +1,8 @@
 // 로그·지표 길 넷의 요청을 읽는다. 통과한 요청은 아는 이름의 값으로만 남고, upstream으로 가는 경로와 질의는 그 값과 고정 값으로 새로 만든다.
 // tenant(AccountID), extra_filters, nocache처럼 읽는 범위나 자료를 바꾸는 이름은 받지 않으므로 upstream의 기본값과 아래의 고정 값이 늘 선다.
-import { isBoundedLogsQl, STRING as LOGSQL_STRING } from "./logsql.ts";
+import { countPipes, isBoundedLogsQl, STRING as LOGSQL_STRING } from "./logsql.ts";
 import { LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, metricsReach, MIN_STEP_SECONDS, STRING as METRICSQL_STRING } from "./metricsql.ts";
+import { repeatSize } from "./regex-size.ts";
 import { envelopeRefusal, NOWHERE, type Place, QUERY_MAX_BYTES, type RawRequest, readQuery, type Refusal } from "./request.ts";
 
 const MINUTE = 60_000;
@@ -65,6 +66,14 @@ const ESCAPED_LF = /(?<!\\)(?:\\\\)*\\(?:n|012|x0[aA]|u000[aA]|U0000000[aA])/;
 const NAME_LF = /(?<!\\)(?:\\\\)*\\(?:[xX]0[aA]|[uU]000[aA])/;
 // 푼 질의가 8KiB여도 한글은 인코딩하면 세 배다. 나머지는 다른 이름들의 몫이다.
 const ENCODED_MAX_BYTES = 3 * QUERY_MAX_BYTES + 1024;
+
+// 저장소가 메모리 한도를 넘겨 끝나지 않게 질의의 양을 막는다. 조회 도구가 모델에게 알리는 값은 src/diagnosis/relay-routes.ts의 사본이다.
+// 같은 식을 이은 지표 질의(m^m^…, (m,m,…))는 이은 수만큼 메모리를 더 쓴다.
+export const METRICS_QUERY_MAX_BYTES = 2 * 1024;
+// 정렬 파이프 하나가 VictoriaLogs의 -memory.allowedBytes의 20%까지 들고, 늘어놓으면 그만큼씩 더해진다.
+export const LOG_PIPES_MAX = 8;
+// Go의 정규식이 한 번에 받는 가장 큰 되풀이와 같다. VictoriaMetrics는 펼친 정규식을 질의가 끝난 뒤에도 메모리에 둔다.
+export const REPEAT_SIZE_MAX = 1_000;
 
 const isRefusal = <T extends object>(value: T | Refusal): value is Refusal => typeof value === "string";
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -180,14 +189,17 @@ const ROUTES: Readonly<Record<string, Route>> = {
 
 // upstream은 틀린 질의를 자기 로그에 적는다. 거기 줄바꿈이 있으면 로그 수집기가 줄을 쪼개, 질의의 뒷부분이 upstream이 쓴 줄처럼 남고 다음 조회에 나온다.
 function queryRefusal(query: string, source: SignalSource["kind"]): Refusal | null {
-  if (Buffer.byteLength(query) > QUERY_MAX_BYTES) return "query_too_long";
+  if (Buffer.byteLength(query) > (source === "metrics" ? METRICS_QUERY_MAX_BYTES : QUERY_MAX_BYTES)) return "query_too_long";
   // 줄바꿈이 아닌 제어 글자는 두 쪽의 토큰 규칙이 갈리는 자리다.
   if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(query)) return "query_control_char";
   // 틀린 정규식의 오류 글에는 이스케이프를 푼 값과 이름이 그대로 들어간다. MetricsQL의 글이 값인지 이름인지는 자리로 갈리므로, 가르지 않고 둘의 규칙을 다 본다. 따옴표 밖의 역슬래시는 metricsReach가 받지 않는다.
-  const strings = query.matchAll(new RegExp(source === "logs" ? LOGSQL_STRING : METRICSQL_STRING, "g"));
-  if (strings.some(([text]) => (!text.startsWith("`") && ESCAPED_LF.test(text)) || (source === "metrics" && NAME_LF.test(text)))) return "query_control_char";
+  const strings = Array.from(query.matchAll(new RegExp(source === "logs" ? LOGSQL_STRING : METRICSQL_STRING, "g")), ([text]) => text);
+  if (strings.some((text) => (!text.startsWith("`") && ESCAPED_LF.test(text)) || (source === "metrics" && NAME_LF.test(text)))) return "query_control_char";
   // 한 번 푼 뒤에도 %XX가 남으면 두 번 인코딩한 것이다.
-  return /%[0-9a-f]{2}/i.test(query) ? "query_value" : null;
+  if (/%[0-9a-f]{2}/i.test(query)) return "query_value";
+  if (source === "logs" && countPipes(query) > LOG_PIPES_MAX) return "query_too_many_pipes";
+  // 정규식인지 찾는 글인지 가르지 않는다. 찾는 글에 {200}처럼 되풀이로 읽히는 것이 있으면 넘치게 센다.
+  return strings.reduce((sum, text) => sum + repeatSize(text), 0) > REPEAT_SIZE_MAX ? "query_repeat_too_large" : null;
 }
 
 // 길 넷이 아니면 null이고, 그 요청은 Kubernetes 조회의 규칙(request.ts)이 받는다. 경로는 글자 그대로 견준다: 인코딩하거나 점을 넣은 경로는 여기 걸리지 않고 거기서 거절된다.

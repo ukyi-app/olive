@@ -19,6 +19,9 @@ export type Refusal =
   | "query_duplicate"
   | "query_value"
   | "query_too_long"
+  // 저장소의 메모리를 지키는 상한(signals-request.ts). 어느 것을 줄일지가 달라 이름을 나눈다.
+  | "query_too_many_pipes"
+  | "query_repeat_too_large"
   // 로그·지표 길의 것(signals-request.ts). not_configured: 중계에 upstream 주소가 없어 그 자료를 볼 수 없다. query_unproven: 48시간과 창 안에서만 읽는지, 지표의 이름이 저장소를 끝내지 않는지 입증하지 못했다.
   // query_control_char: 질의에 제어 글자나 줄바꿈으로 풀리는 이스케이프가 있다. 고칠 곳이 다른 값이 아니라 질의의 꼴이라 query_value와 나눈다.
   | "not_configured"

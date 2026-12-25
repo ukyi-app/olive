@@ -1,12 +1,13 @@
 // 중계의 길을 아는 모듈이 중계와 같은 말을 하는지, 답을 정한 크기 안에 정직하게 담는지.
 import { expect, test } from "bun:test";
 import { fetchRelay } from "../../src/diagnosis/relay-client.ts";
-import { adviceFor, buildQuery, failureKey, KUBE_PATHS, LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, meaningOf, MIN_STEP_SECONDS, readAnswer, ROUTE_NAMES, type RouteName, ROUTES, toMaterial, TOOLS } from "../../src/diagnosis/relay-routes.ts";
+import { adviceFor, buildQuery, failureKey, KUBE_PATHS, LOG_PIPES_MAX, LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, meaningOf, METRICS_QUERY_MAX_BYTES, MIN_STEP_SECONDS, QUERY_MAX_BYTES, readAnswer, REPEAT_SIZE_MAX, ROUTE_NAMES, type RouteName, ROUTES, toMaterial, TOOLS } from "../../src/diagnosis/relay-routes.ts";
 import { relayUrlFrom } from "../../src/diagnosis/settings.ts";
 import * as relayLimits from "../../src/observation/metricsql.ts";
 import type { Failure as RelayFailure } from "../../src/observation/relay.ts";
-import { parseRequest, type Refusal } from "../../src/observation/request.ts";
+import { parseRequest, QUERY_MAX_BYTES as RELAY_QUERY_MAX_BYTES, type Refusal } from "../../src/observation/request.ts";
 import { apiVersionOf, RESOURCES } from "../../src/observation/resources.ts";
+import * as relayAmounts from "../../src/observation/signals-request.ts";
 import { parseSignalRequest } from "../../src/observation/signals-request.ts";
 
 const AUTHORITY = "127.0.0.1:8080";
@@ -32,7 +33,7 @@ test("Kubernetes 조회의 인자는 중계가 받는 요청이 되고, 뜻이 �
 // transport는 연결기의 요청 꼴이 틀렸을 때만 나는 까닭이다. 모델이 고칠 것이 없다.
 const REFUSALS: Readonly<Record<Refusal, "meaning" | "transport">> = {
   method_not_allowed: "transport", host_not_allowed: "transport", accept_not_allowed: "transport", upgrade_not_allowed: "transport", body_not_allowed: "transport", query_duplicate: "transport",
-  target_form: "meaning", path_not_allowed: "meaning", resource_not_allowed: "meaning", name_invalid: "meaning", query_not_allowed: "meaning", query_value: "meaning", query_control_char: "meaning", query_too_long: "meaning",
+  target_form: "meaning", path_not_allowed: "meaning", resource_not_allowed: "meaning", name_invalid: "meaning", query_not_allowed: "meaning", query_value: "meaning", query_control_char: "meaning", query_too_long: "meaning", query_too_many_pipes: "meaning", query_repeat_too_large: "meaning",
   not_configured: "meaning", query_unproven: "meaning", range_exceeded: "meaning", step_too_small: "meaning",
 };
 const CODES: Readonly<Record<RelayFailure["code"], true>> = {
@@ -168,6 +169,31 @@ test("여러 줄 질의의 거절은 한 줄로 고쳐 다시 물으라고 알�
     expect([name, asked(name, { query: fixed }).key]).toEqual([name, "ok"]);
   }
   for (const { name, description, inputSchema } of TOOLS) expect([name, /질의는 한 줄로 쓴다/.test(description)]).toEqual([name, "query" in inputSchema.properties]);
+});
+
+test("질의의 양을 넘긴 거절에는 어느 상한인지와 그 값이 있고, 그 값까지는 중계가 받는다", () => {
+  expect([QUERY_MAX_BYTES, METRICS_QUERY_MAX_BYTES, LOG_PIPES_MAX, REPEAT_SIZE_MAX]).toEqual([RELAY_QUERY_MAX_BYTES, relayAmounts.METRICS_QUERY_MAX_BYTES, relayAmounts.LOG_PIPES_MAX, relayAmounts.REPEAT_SIZE_MAX]);
+  const long = (bytes: number) => "m" + "+m".repeat((bytes - 1) / 2) + (bytes % 2 === 0 ? " " : "");
+  const pipes = (count: number) => `*${" | sort by (_msg)".repeat(count)}`;
+  const cases: readonly (readonly [RouteName, string, string, string, string])[] = [
+    ["logs_query", "x".repeat(QUERY_MAX_BYTES + 1), "x".repeat(QUERY_MAX_BYTES), "query_too_long", `질의는 UTF-8로 ${QUERY_MAX_BYTES}바이트까지다`],
+    ["metrics_query", long(METRICS_QUERY_MAX_BYTES + 1), long(METRICS_QUERY_MAX_BYTES), "query_too_long", `질의는 UTF-8로 ${METRICS_QUERY_MAX_BYTES}바이트까지다`],
+    ["metrics_query_range", long(METRICS_QUERY_MAX_BYTES + 1), long(METRICS_QUERY_MAX_BYTES), "query_too_long", `질의는 UTF-8로 ${METRICS_QUERY_MAX_BYTES}바이트까지다`],
+    ["logs_query", pipes(LOG_PIPES_MAX + 1), pipes(LOG_PIPES_MAX), "query_too_many_pipes", `파이프는 하위 질의의 것까지 ${LOG_PIPES_MAX}개까지다`],
+    ["logs_hits", pipes(LOG_PIPES_MAX + 1), pipes(LOG_PIPES_MAX), "query_too_many_pipes", `파이프는 하위 질의의 것까지 ${LOG_PIPES_MAX}개까지다`],
+    ["logs_query", `~"a.{${REPEAT_SIZE_MAX}}b{1}"`, `~"a.{${REPEAT_SIZE_MAX}}b"`, "query_repeat_too_large", `n을 모두 더해 ${REPEAT_SIZE_MAX}까지다`],
+    ["metrics_query", `m{a=~".{${REPEAT_SIZE_MAX}}b{1}"}`, `m{a=~".{${REPEAT_SIZE_MAX}}b"}`, "query_repeat_too_large", `n을 모두 더해 ${REPEAT_SIZE_MAX}까지다`],
+  ];
+  for (const [name, over, within, reason, told] of cases) {
+    const { key, advice } = asked(name, { query: over });
+    expect([name, key, meaningOf(key) === key, advice.includes(told), advice.includes("다시 물어라")]).toEqual([name, reason, false, true, true]);
+    expect([name, reason, asked(name, { query: within }).key]).toEqual([name, reason, "ok"]);
+  }
+  // 거절을 받기 전에도 알 수 있게 도구의 설명에 값이 있다.
+  for (const { name, description } of TOOLS) {
+    const told = [`질의는 ${name.startsWith("metrics_") ? METRICS_QUERY_MAX_BYTES : QUERY_MAX_BYTES}바이트까지`, `n을 모두 더해 ${REPEAT_SIZE_MAX}까지`, `하위 질의의 것까지 ${LOG_PIPES_MAX}개까지`].map((part) => description.includes(part));
+    expect([name, ...told]).toEqual([name, name !== "kube_get", name !== "kube_get", name.startsWith("logs_")]);
+  }
 });
 
 test("로그 조회의 설명과 줄이라는 안내는 _time을 함께 고르게 한다", () => {

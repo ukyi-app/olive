@@ -43,6 +43,11 @@ function onlyCounts(bare: string, from: number): boolean {
   return false;
 }
 
+// 파이프는 저마다 메모리를 들므로 하위 질의의 것까지 센다.
+export function countPipes(query: string): number {
+  return query.replace(new RegExp(STRING, "g"), '""').split("|").length - 1;
+}
+
 export function isBoundedLogsQl(query: string): boolean {
   let bare = "";
   const stats: number[] = [];

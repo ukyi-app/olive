@@ -254,7 +254,7 @@ test("signals: hits의 묶음은 창의 끝에 맞추고, 물은 창을 답에 �
   expect([from, offset, (Date.parse(from!) + Number.parseInt(offset!)) % 60_000]).toEqual(["2026-01-02T11:00:30.250Z", "29750ms", 0]);
 });
 
-test("signals: 질의는 풀어서 8KiB까지이고, 인코딩으로 세 배가 되어도 받는다", async () => {
+test("signals: 질의는 풀어서 로그 8KiB, 지표 2KiB까지이고, 인코딩으로 세 배가 되어도 받는다", async () => {
   const seen: (string | null)[] = [];
   const upstream = await startRawUpstream((line) => {
     const url = new URL(line.split(" ")[1]!, "http://upstream");
@@ -263,11 +263,11 @@ test("signals: 질의는 풀어서 8KiB까지이고, 인코딩으로 세 배가 
     return ["HTTP/1.1 200 OK", `content-type: ${type}`, `content-length: ${body.length}`, "", body].join("\r\n");
   });
   const wide = await start(upstream.url);
-  for (const [route, wrap] of [[LOGS, (text: string) => `"${text}"`], [INSTANT, (text: string) => `m{a="${text}"}`]] as const) {
-    const room = 8 * 1024 - wrap("").length;
+  for (const [route, max, wrap] of [[LOGS, 8 * 1024, (text: string) => `"${text}"`], [INSTANT, 2 * 1024, (text: string) => `m{a="${text}"}`]] as const) {
+    const room = max - wrap("").length;
     const korean = "가".repeat(Math.floor(room / 3)) + "a".repeat(room % 3);
     const full = wrap(korean);
-    expect(Buffer.byteLength(full)).toBe(8 * 1024);
+    expect(Buffer.byteLength(full)).toBe(max);
     seen.length = 0;
     expect((await get(at(route, { query: full }), wide.port)).status).toBe(200);
     expect(await errorOf(at(route, { query: wrap(`${korean}a`) }), wide.port)).toEqual([403, "forbidden", "query_too_long"]);
@@ -275,6 +275,35 @@ test("signals: 질의는 풀어서 8KiB까지이고, 인코딩으로 세 배가 
   }
   await wide.close();
   upstream.close();
+});
+
+// 운영과 같은 판의 저장소를 메모리 한도 너머로 밀어 끝낸 꼴들이다.
+test("signals: 저장소를 메모리로 끝내는 꼴은 상한을 넘으면 거절하고, 상한까지는 받는다", async () => {
+  const times = (unit: string, count: number) => unit.repeat(count);
+  const refused: readonly (readonly [string, string, string])[] = [
+    ...[times("(m+", 1_000) + "m" + times(")", 1_000), "m" + times("+m", 1_024), "m" + times("^m", 1_024), "m" + times(" and m", 512), "(m" + times(",m", 1_023) + ")"].map((query) => [INSTANT, query, "query_too_long"] as const),
+    ...["sort by (_msg)", "uniq by (_msg)", "fields _msg"].map((pipe) => [LOGS, "*" + times(` | ${pipe}`, 9), "query_too_many_pipes"] as const),
+    // 하위 질의의 파이프도 센다.
+    [LOGS, "_msg:in(* | sort by (_msg) | fields _msg)" + times(" | sort by (_msg)", 7), "query_too_many_pipes"],
+    ...[
+      times(".{1000}", 2), `(?i)${times(".{1000}", 1_100)}`, "[^a]{1000}[^a]{1}", "a{999}b{2}", ".{0,1000}.{1}", ".{1000,}.{1}",
+      // 괄호와 겹친 되풀이는 앞의 글 전체에 곱해 센다.
+      `(${times("a", 99)}){10}`, "((a{10}){10}){10}", "(a|b){300}", "(abc)(?i){300}", String.raw`(abcd)\\Q\\E{300}`, String.raw`(abcd){2}\\Q\\E{300}`, String.raw`(abcd)*\\Q\\E{300}`,
+      // 따옴표 속의 이스케이프로 적은 되풀이.
+      String.raw`.\x7b1000}.{1}`, String.raw`.\u007b1000\u007d.{1}`,
+    ].flatMap((regex) => (regex.length > 2_000 ? [LOGS] : [LOGS, HITS, INSTANT, RANGE]).map((route) => [route, route === LOGS || route === HITS ? `_msg:~"${regex}"` : `m{a=~"${regex}"}`, "query_repeat_too_large"] as const)),
+    [LOGS, '{pod=~".{600}"} _msg:~".{401}"', "query_repeat_too_large"], [INSTANT, 'm{a=~".{600}"} + m{a=~".{401}"}', "query_repeat_too_large"], [INSTANT, String.raw`m{a=~".\1731000}.{1}"}`, "query_repeat_too_large"], [LOGS, "_msg:~`.{1000}.{1}`", "query_repeat_too_large"],
+  ];
+  for (const [route, query, reason] of refused) expect([route, query, ...(await errorOf(at(route, { query })))]).toEqual([route, query, 403, "forbidden", reason]);
+  expect(vmauth.requests).toEqual([]);
+
+  const kept: readonly (readonly [string, string])[] = [
+    [LOGS, "*" + times(" | sort by (_msg)", 8)], [HITS, "_msg:in(* | fields _msg)" + times(" | sort by (_msg)", 7)], [LOGS, `"${times("| ", 50)}"${times(" | sort by (_msg)", 8)}`],
+    [LOGS, '_msg:~".{1000}"'], [LOGS, '_msg:~"(?i)a{999}b{1}"'], [LOGS, String.raw`_msg:~"^(\\d{1,3}\\.){3}\\d{1,3} [0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}"`], [INSTANT, 'm{a=~".{0,1000}"}'],
+    // 되풀이가 아닌 글: Go가 받지 않는 수, 수가 아닌 것.
+    [LOGS, '_msg:"id {1001} {a} {,5} {}"'], [INSTANT, 'm{path=~"/v1/{id}/.*"}'], ["/metrics/query", "m" + times("+m", 1_023)],
+  ];
+  for (const [route, query] of kept) expect([route, query, (await get(at(route, { query }))).status]).toEqual([route, query, 200]);
 });
 
 test("signals: 제어 글자나 줄바꿈으로 풀리는 이스케이프가 든 질의는 까닭을 따로 알리고 upstream에 묻지 않는다", async () => {
