@@ -24,9 +24,13 @@
 //   함정: 도구의 답이 120초를 넘으면 Claude Code는 그 호출을 뒤로 돌리고 턴을 끝낸 뒤, 답이 오면 사람의 입력 없이 새 prompt_id의 턴을 연다.
 //   그 턴은 되돌림 대상이 되므로 제어의 기다림 상한(TOOL_WAIT_MS)이 그보다 짧아야 한다.
 // - TURN_END(Stop): 이번 턴의 답 호출이 0번이고 아직 되돌리지 않았으면 block으로 한 번 되돌린다. 호출은 답을 받은 때가 아니라 온 때 센다:
-//   실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리면 두 번 답한다. StopFailure의 답은 Claude Code가 무시하므로 이름만 남긴다.
+//   실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리면 두 번 답한다.
 //   함정: 턴 도중에 연결기가 죽으면 Claude Code는 이 훅을 부르며 새로 띄우고(2.1.348 실측), 새 연결기는 앞 호출을 모른다. 그래서 뜬 뒤 턴의
 //   시작도 끝도 보지 못했으면 되돌리지 않는다. 새 연결기가 그 턴에 또 들어온 입력의 TURN_START를 받으면 시작을 본 것으로 알아 되돌릴 수 있다.
+// - TURN_END(StopFailure): Claude Code는 이 훅의 답을 무시하고 그 턴을 다시 하지 않는다. 모델이 답할 수 없으므로, 답 호출이 0번이면 연결기가
+//   request_reply로 정한 글(FAILURE_NOTICES)을 보낸다. TURN_START로 시작을 본 턴의 첫 StopFailure에만 보낸다: 시작을 보지 못한 턴은 앞의 답
+//   호출을 모르거나 사람의 입력이 연 턴이 아닐 수 있어, 보내면 한 입력에 글이 둘 나갈 수 있다.
+//   함정: 제어는 호출을 받은 때 마지막으로 넣은 입력에 답을 묶는다. 늦게 보내면 다음 입력의 답이 되므로 이 훅 안에서 바로 보낸다.
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
@@ -56,6 +60,28 @@ export const TURN_END = "turn_end";
 export const MODEL_CALL_META = "claudecode/toolUseId";
 const REPLY_TOOL = "request_reply" satisfies ToolName;
 export const NUDGE = "방금 쓴 글은 사람에게 보이지 않는다. 그 답을 request_reply 도구로 보내라.";
+
+// 답 없이 오류로 끝난 턴의 사람에게 보내는 글. 오류 이름·원문을 싣지 않는다.
+const LOGIN_NOTICE = "지금은 답하지 못했어요. 모델 로그인에 문제가 있어 관리자 확인이 필요해요.";
+const ACCOUNT_NOTICE = "지금은 답하지 못했어요. 모델 계정에 문제가 있어 관리자 확인이 필요해요.";
+// rate_limit에는 계정의 사용 한도와 서버의 일시 제한이 함께 들어 있어(2.1.358 실측) 어느 쪽인지 말하지 않는다.
+const LIMIT_NOTICE = "지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.";
+const ERROR_NOTICE = "지금은 답하지 못했어요. 모델을 쓰는 중에 오류가 났어요.";
+type StopFailure = (typeof STOP_FAILURE_ERRORS)[number];
+export const FAILURE_NOTICES: Readonly<Record<StopFailure, string>> = {
+  authentication_failed: LOGIN_NOTICE,
+  oauth_org_not_allowed: LOGIN_NOTICE,
+  cloud_credential_error: LOGIN_NOTICE,
+  account_on_hold: ACCOUNT_NOTICE,
+  billing_error: ACCOUNT_NOTICE,
+  rate_limit: LIMIT_NOTICE,
+  overloaded: ERROR_NOTICE,
+  server_error: ERROR_NOTICE,
+  invalid_request: ERROR_NOTICE,
+  model_not_found: ERROR_NOTICE,
+  max_output_tokens: ERROR_NOTICE,
+  unknown: ERROR_NOTICE,
+};
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isId = (value: unknown): value is Id => typeof value === "string" || (typeof value === "number" && Number.isInteger(value));
@@ -115,12 +141,19 @@ export function createMcpServer(deps: McpDeps) {
     hookAnswer(id, {});
   }
 
-  function turnEnd(id: Id, args: Record<string, unknown>): void {
+  async function turnEnd(id: Id, args: Record<string, unknown>): Promise<void> {
     if (args.event === "StopFailure") {
-      const known = STOP_FAILURE_ERRORS.find((name) => name === args.error) ?? "모르는 이름";
-      deps.log(`턴이 오류로 끝났다(StopFailure ${known}, ${counted()})`);
+      const known = STOP_FAILURE_ERRORS.find((name) => name === args.error);
+      deps.log(`턴이 오류로 끝났다(StopFailure ${known ?? "모르는 이름"}, ${counted()})`);
+      const unanswered = turn !== undefined && turn === args.prompt_id && replies === 0;
       endTurn(args);
-      return hookAnswer(id, {});
+      if (!unanswered) return hookAnswer(id, {});
+      deps.log("답 없이 끝난 턴이라 실패를 알리는 글을 보낸다");
+      const sent = forward(REPLY_TOOL, new TextEncoder().encode(JSON.stringify({ text: FAILURE_NOTICES[known ?? "unknown"] })));
+      // 감독의 답은 훅의 시한보다 늦을 수 있다. Claude Code를 붙잡지 않는다.
+      hookAnswer(id, {});
+      await sent;
+      return;
     }
     // 함정: 훅 설정의 ${stop_hook_active}는 글자 "true"로 올 수 있다.
     const active = String(args.stop_hook_active) === "true";
@@ -133,6 +166,20 @@ export function createMcpServer(deps: McpDeps) {
     deps.log(`턴을 놓아준다(${counted()}${nudged || active ? ", 되돌린 뒤" : ""})`);
     endTurn(args);
     hookAnswer(id, {});
+  }
+
+  // 호출 하나를 제어에 넘기고 결과 이름을 남긴다. 돌려주는 것은 모델에게 줄 MCP 결과다.
+  async function forward(name: string, bytes: Uint8Array) {
+    const reply = await deps.call(name, bytes);
+    if (reply.kind === "error") {
+      deps.log(`도구 ${name}: ${reply.code}`);
+      return toolError(reply.code);
+    }
+    const text = new TextDecoder().decode(reply.value);
+    reply.value.fill(0);
+    const failure = supervisorFailure(text);
+    deps.log(`도구 ${name}: ${failure === null ? "답을 받았다" : `감독의 답이 ${failure}다`}`);
+    return { content: [{ type: "text", text }], isError: failure !== null };
   }
 
   async function callTool(id: Id, params: Record<string, unknown>): Promise<void> {
@@ -156,16 +203,7 @@ export function createMcpServer(deps: McpDeps) {
       deps.log(`도구 ${name}: too_large`);
       return answer(id, toolError("too_large"));
     }
-    const reply = await deps.call(name, bytes);
-    if (reply.kind === "error") {
-      deps.log(`도구 ${name}: ${reply.code}`);
-      return answer(id, toolError(reply.code));
-    }
-    const text = new TextDecoder().decode(reply.value);
-    reply.value.fill(0);
-    const failure = supervisorFailure(text);
-    deps.log(`도구 ${name}: ${failure === null ? "답을 받았다" : `감독의 답이 ${failure}다`}`);
-    answer(id, { content: [{ type: "text", text }], isError: failure !== null });
+    answer(id, await forward(name, bytes));
   }
 
   // 받은 줄 하나. tools/call은 답을 기다리는 동안 다음 줄을 막지 않도록 부른 쪽이 기다리지 않아도 된다.

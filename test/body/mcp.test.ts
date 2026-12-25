@@ -8,10 +8,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMcpServer, MODEL_CALL_META, NUDGE, SUPERVISOR_FAILURES, type SupervisorFailure, TURN_END, TURN_START } from "../../src/body/mcp.ts";
 import { podLog } from "../../src/main/body-mcp.ts";
+import { STOP_FAILURE_ERRORS } from "../../src/contract/v1/index.ts";
 import { sealSessionEnvelope, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
 import type { ToolReply } from "../../src/session/tool-wire.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
 import { createToolCalls, type ToolCallNote, type ToolHandler } from "../../src/supervisor/dispatch/tool-calls.ts";
+import { maskForPublic } from "../../src/supervisor/frontdoor/public-check.ts";
 import type { ReplyToolAnswer } from "../../src/supervisor/frontdoor/reply-tool.ts";
 import { readText } from "../files.ts";
 import { id, NOW, SESSION_EXECUTOR } from "../ledger/helpers.ts";
@@ -137,7 +139,13 @@ const BLOCK = { decision: "block", reason: NUDGE };
 function connector(call: () => Promise<ToolReply> = async () => said({ outcome: "ok" })) {
   const logs: string[] = [];
   const lines: string[] = [];
-  const server = createMcpServer({ call, write: (line) => lines.push(line), log: (line) => logs.push(line) });
+  // 제어에 넘긴 호출. 연결기가 스스로 보낸 글도 여기 있다.
+  const calls: { name: string; args: unknown }[] = [];
+  const record = (name: string, args: Uint8Array) => {
+    calls.push({ name, args: JSON.parse(new TextDecoder().decode(args)) });
+    return call();
+  };
+  const server = createMcpServer({ call: record, write: (line) => lines.push(line), log: (line) => logs.push(line) });
   let next = 0;
   const send = async (method: string, params: object) => {
     const rpc = ++next;
@@ -154,7 +162,8 @@ function connector(call: () => Promise<ToolReply> = async () => said({ outcome: 
   };
   const submit = (prompt_id: string) => hook("UserPromptSubmit", { prompt_id });
   const stop = (prompt_id: string, stop_hook_active = false) => hook("Stop", { prompt_id, stop_hook_active });
-  return { logs, send, model, hook, submit, stop };
+  const fail = (prompt_id: string, error = "authentication_failed") => hook("StopFailure", { prompt_id, error });
+  return { logs, lines, calls, send, model, hook, submit, stop, fail };
 }
 
 test("턴 끝: 답 호출이 0번이면 한 번만 되돌리고, 다음 턴에는 다시 센다", async () => {
@@ -288,9 +297,79 @@ test("턴 끝: StopFailure는 되돌리지 않고 정한 오류 이름만 남긴
   await c.submit("p1");
   expect(await c.hook("StopFailure", { prompt_id: "p1", error: "rate_limit" })).toEqual({});
   expect(await c.hook("StopFailure", { prompt_id: "p2", error: "새 이름 비밀" })).toEqual({});
-  expect(c.logs).toHaveLength(2);
+  expect(c.logs.filter((line) => line.includes("StopFailure"))).toHaveLength(2);
   expect(c.logs[0]).toContain("rate_limit");
   expect(c.logs.join()).not.toContain("비밀");
+});
+
+const LOGIN_FAILED = { name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 로그인에 문제가 있어 관리자 확인이 필요해요." } };
+
+test("실패 알림: 답 없이 인증 실패로 끝난 턴마다 글 하나를 보내고, 같은 턴의 훅이 다시 와도 더 보내지 않는다", async () => {
+  const c = connector();
+  await c.submit("p1");
+  expect(await c.fail("p1")).toEqual({});
+  await c.fail("p1");
+  expect(c.calls).toEqual([LOGIN_FAILED]);
+  // 되돌려진 뒤 실패한 턴도 답이 없다.
+  await c.submit("p2");
+  expect(await c.stop("p2")).toEqual(BLOCK);
+  await c.fail("p2");
+  expect(c.calls).toEqual([LOGIN_FAILED, LOGIN_FAILED]);
+});
+
+test("실패 알림: 답 호출이 있었던 턴에는 그 결과가 무엇이든, 아직 기다리는 중이어도 보내지 않는다", async () => {
+  for (const reply of [said({ outcome: "ok" }), said({ outcome: "unknown" }), { kind: "error", code: "timeout" }] as const) {
+    const c = connector(async () => reply);
+    await c.submit("p1");
+    await c.model("request_reply", { text: "답" });
+    await c.fail("p1");
+    expect(c.calls, JSON.stringify(reply)).toEqual([{ name: "request_reply", args: { text: "답" } }]);
+  }
+  const pending = Promise.withResolvers<ToolReply>();
+  const c = connector(() => pending.promise);
+  await c.submit("p1");
+  const waiting = c.model("request_reply", { text: "답" });
+  await c.fail("p1");
+  expect(c.calls).toHaveLength(1);
+  pending.resolve({ kind: "error", code: "timeout" });
+  await waiting;
+});
+
+test("실패 알림: 시작을 보지 못한 턴(턴 도중에 다시 뜬 연결기, 입력 없이 이어진 턴)에는 보내지 않는다", async () => {
+  const restarted = connector();
+  await restarted.fail("p1");
+  expect(restarted.calls).toEqual([]);
+  const c = connector();
+  await c.submit("p1");
+  await c.model("request_reply", { text: "답" });
+  await c.stop("p1");
+  await c.fail("p2");
+  expect(c.calls).toHaveLength(1);
+});
+
+test("실패 알림: 오류 종류마다 봇의 공개 검사를 지나는 글이고 오류 이름을 싣지 않으며, 계정과 로그인 문제만 관리자를 부른다", async () => {
+  const needsAdmin = new Set(["authentication_failed", "oauth_org_not_allowed", "cloud_credential_error", "account_on_hold", "billing_error"]);
+  for (const error of [...STOP_FAILURE_ERRORS, "new_error_name"]) {
+    const c = connector();
+    await c.submit("p1");
+    await c.fail("p1", error);
+    expect(c.calls, error).toHaveLength(1);
+    const { text } = c.calls[0]!.args as { text: string };
+    expect(text, error).not.toMatch(/[a-z_]/i);
+    expect(maskForPublic(text), error).toBe(text);
+    expect(text.includes("관리자"), error).toBe(needsAdmin.has(error));
+  }
+});
+
+test("실패 알림: 감독의 답이 늦어도 훅에는 바로 답한다", async () => {
+  const pending = Promise.withResolvers<ToolReply>();
+  const c = connector(() => pending.promise);
+  await c.submit("p1");
+  const failing = c.fail("p1");
+  expect(c.calls).toEqual([LOGIN_FAILED]);
+  expect(c.lines).toHaveLength(2);
+  pending.resolve({ kind: "error", code: "timeout" });
+  expect(await failing).toEqual({});
 });
 
 test("기록: 도구마다 결과 이름 한 줄이고 인자·결과·모델이 고른 이름은 싣지 않는다", async () => {

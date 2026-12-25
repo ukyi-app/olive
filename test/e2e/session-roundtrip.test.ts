@@ -189,6 +189,30 @@ test("세션 파드만 교체: 감독은 그대로여도 새 세대가 앞 실�
   }
 }, 60_000);
 
+test("답 없이 인증 실패로 끝난 턴: 그 말에 실패를 알리는 글이 한 번 나가고, 세션이 바뀐 뒤에도 되풀이되지 않는다", async () => {
+  const s = await answeredSession();
+  // 가짜 모델의 호출에는 모델의 표식(_meta)이 없어 연결기는 관리 훅으로 본다. 가짜 모델은 훅을 스스로 부르지 않으므로 앞 턴의 끝부터 싣는다:
+  // 빠지면 연결기가 앞 턴의 답을 이 턴의 것으로 센다.
+  const failed = await s.sup.front.submit([
+    ["turn_end", { event: "Stop", prompt_id: "p0" }],
+    ["turn_start", { prompt_id: "p1" }],
+    ["turn_end", { event: "StopFailure", prompt_id: "p1", error: "authentication_failed" }],
+  ]);
+  await answered(s.sup, failed.jobId);
+  const output = s.sup.front.received.all().find((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === failed.jobId)!;
+  expect(await s.sup.front.textIn(output)).toBe("지금은 답하지 못했어요. 모델 로그인에 문제가 있어 관리자 확인이 필요해요.");
+
+  await s.removePod();
+  sessionPod({ ...s.w, podUid: randomUUID() }, s.port);
+  await until(() => beats(s.sup, "sent").length === 2, "새 세션의 session_start");
+  const last = await s.sup.front.submit([["request_reply", { text: "교체 뒤" }]]);
+  await answered(s.sup, last.jobId);
+  for (const input of [failed, last]) {
+    expect(arrivals(s.w, input.bytes)).toBe(1);
+    expect(replies(s.sup, input.jobId)).toBe(1);
+  }
+}, 60_000);
+
 test("세션 파드 교체와 감독 재시작이 겹침: 새 세대의 깨짐 보고와 복원의 unknown_running이 함께 있어도 정지는 하나이고 새 세션도 하나다", async () => {
   const s = await answeredSession();
   await s.removePod();
