@@ -6,6 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CLOCK_LEAP_MAX_MS, CLOCK_SETTLE_MS, createStoreSweeps, ORPHAN_GRACE_MS, START_GAP_MAX_MS, SWEEP_EVERY_MS } from "../../../src/supervisor/runtime/store-sweeps.ts";
 import type { ClockReading } from "../../../src/supervisor/runtime/shared-clock.ts";
+import { openArtifactStore } from "../../../src/supervisor/scheduler/artifact-store.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { type ResultBackend, storeBrief, storeReply, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
 import { beginSession, digest, from, id, must, NOW, open, ready, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
@@ -360,4 +361,66 @@ test("장부가 생기기 전에 보관된 결과와 답 글은 유예가 지나
   expect(w.pass()).toEqual([]);
   expect(steady(w, HOUR)).toMatchObject([{ sweep: "replies", deleted: 1, held: 0 }]);
   expect(w.files()).toEqual([result!]);
+});
+
+test("결과 묶음의 정리는 보관소를 넘겼을 때만 다섯째로 돌고, 시계를 모르면 부르지 않으며 센 것을 기록한다", () => {
+  const w = world();
+  const asked: number[] = [];
+  const lines: Record<string, unknown>[] = [];
+  const time: { clock: ClockReading } = { clock: { state: "regressed" } };
+  const sweep = (now: number) => (asked.push(now), { deleted: ["a", "b"], failed: ["c"], held: [] });
+  let mono = 5_000;
+  const sweeps = createStoreSweeps({ ledger: w.ledger, backend: w.backend, artifacts: { sweep }, clock: { read: () => time.clock }, monoNow: () => mono, log: (event, fields) => void lines.push({ event, ...fields }) });
+  for (let i = 0; i < 10; i += 1) sweeps.tick();
+  expect(asked).toEqual([]);
+  expect(lines.filter((line) => line.sweep === "artifacts")).toMatchObject([{ outcome: "unknown", reason: "clock", deleted: 0 }]);
+  time.clock = { state: "ok", at: NOW };
+  mono += SWEEP_EVERY_MS;
+  for (let i = 0; i < 10; i += 1) sweeps.tick();
+  expect(asked).toEqual([NOW]);
+  expect(lines.filter((line) => line.sweep === "artifacts").at(-1)).toMatchObject({ outcome: "ok", deleted: 2, failed: 1, held: 0 });
+  expect(w.pass().some((line) => line.sweep === "artifacts")).toBe(false);
+});
+
+test("취소하거나 잊거나 만료된 입력의 결과 묶음은 다음 주기에 사라지고, 살아 있는 입력의 것은 남는다. 끝난 입력을 모르면 지우지 않는다", () => {
+  const w = world();
+  const dir = tempDir();
+  const made = openArtifactStore(dir, createFileResultBackend);
+  if (!made.ok) throw new Error(made.reason);
+  const lines: Record<string, unknown>[] = [];
+  let mono = 5_000;
+  let now = NOW;
+  const sweeps = createStoreSweeps({ ledger: w.ledger, backend: w.backend, artifacts: made.store, clock: { read: () => ({ state: "ok", at: now }) }, monoNow: () => mono, log: (event, fields) => void lines.push({ event, ...fields }) });
+  const pass = () => {
+    for (let i = 0; i < 5; i += 1) sweeps.tick();
+    mono += SWEEP_EVERY_MS;
+    now += SWEEP_EVERY_MS;
+    return readdirSync(join(dir, "artifacts")).sort();
+  };
+  const body = bytes("묶음");
+  const put = (hours: number) => {
+    const owner = id();
+    const runId = id();
+    const sourceRef = { ref: `source-store/${id()}`, digest: digest("source"), expiresAt: NOW + hours * HOUR };
+    must(w.ledger.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest(owner), stopGeneration: 0, source: "admin", sourceRef, now: NOW }));
+    // 네 실행이 같은 바이트를 냈다.
+    expect(made.store.keep({ runId, digest: sha(body), bytes: body }, owner, NOW)).toBeNull();
+    return { owner, runId, sourceRef };
+  };
+  const cancelled = put(24);
+  const forgotten = put(24);
+  const expiring = put(1);
+  const alive = put(24);
+  const all = [cancelled, forgotten, expiring, alive].map((one) => one.runId).sort();
+  expect(pass()).toEqual(all);
+  must(w.ledger.cancelInput(cancelled.owner, NOW));
+  must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget"), sourceRef: forgotten.sourceRef.ref, now: NOW }));
+  w.fault.ledger = true;
+  expect(pass()).toEqual(all);
+  expect(lines.filter((line) => line.sweep === "artifacts")).toMatchObject([{ outcome: "unknown", reason: "ledger", deleted: 0 }]);
+  w.fault.ledger = false;
+  expect(pass()).toEqual([expiring.runId, alive.runId].sort());
+  now = NOW + HOUR;
+  mono += HOUR;
+  expect(pass()).toEqual([alive.runId]);
 });
