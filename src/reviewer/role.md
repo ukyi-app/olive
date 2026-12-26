@@ -29,7 +29,7 @@
 
 | 단계(`stage:`) | 하는 일 | 까닭 |
 |---|---|---|
-| `request` | 부탁, 저장소, 자격의 꼴을 본다 | `request_invalid`, `kind_unknown`, `repository_refused`, `auth_not_subscription`, `credential_unusable`, `credential_expired`(15분 안에 끝난다) |
+| `request` | 부탁, 저장소, 자격의 꼴을 본다 | `request_invalid`, `kind_unknown`, `repository_refused`, `auth_not_subscription`, `credential_unusable`, `credential_expired`(15분 안에 끝난다), `plan_unsupported:<요금제>`([codex.md](codex.md)의 "자격") |
 | `state` | 메모리 파일 시스템에 실행 폴더를 새로 만든다 | `state_dir_invalid`(부모가 없거나 링크를 지난다), `state_not_memory`(tmpfs가 아니다), `state_dir_exists`, `state_dir_failed` |
 | `bundle` | 묶음을 읽고 부탁과 견준다 | `bundle_missing`, `bundle_link`, `bundle_not_file` 등 `bundle_<무엇>`, `bundle_digest_mismatch`, `base_commit_mismatch`, `base_tree_mismatch`, 그리고 [bundle.md](../author/bundle.md)의 까닭 |
 | `source` | 기준 소스를 받아 풀고 트리를 견준다 | `tree_mismatch`, 그리고 [source.md](../author/source.md)의 받기와 압축본의 까닭 |

@@ -322,6 +322,7 @@ test("부탁: 모르는 종류, 표에 없는 저장소, 틀린 꼴, 쓸 수 없
     ["구독이라고 적은 API 키", { auth: { method: "subscription", token: "sk-FAKE-FAKE-FAKE" } }, "auth_not_subscription"],
     ["토큰이 아닌 글", { auth: { method: "subscription", token: "opaque" } }, "credential_unusable"],
     ["곧 끝나는 토큰", { auth: { method: "subscription", token: fakeToken({ exp: Math.floor(Date.now() / 1000) + 60 }) } }, "credential_expired"],
+    ["받지 않는 요금제", { auth: { method: "subscription", token: fakeToken({ "https://api.openai.com/auth": { chatgpt_account_id: "acct", chatgpt_plan_type: "free" } }) } }, "plan_unsupported:free"],
   ];
   for (const [name, over, reason] of cases) {
     const { end, calls, left } = await go({}, over);
