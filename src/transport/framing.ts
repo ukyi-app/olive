@@ -8,7 +8,8 @@
 // - 값 틀 = 종류 0x02 + 자격 값 틀과 같은 배치(실행 ID 자리에 세션 입출력 메타의 식별자). 세션 틀 디코더만 받는다. 어느 값을 쓸지는
 //   서명된 메타와의 대조(계약의 checkValue)가 정한다.
 // - 결과 조각 틀 = 종류 0x03 + 값 틀과 같은 배치(지문은 조각이 아니라 묶음 전체의 것). 값은 전체 길이 4바이트 + 위치 4바이트 + 조각이다.
-//   결과 조각 디코더만 받는다. 조각을 잇고 지문을 대조하는 것은 artifact.ts의 일이다.
+//   결과 조각 디코더와, 변경 묶음을 내려받는 작업자 실행기·대리의 디코더(createWorkerFrameDecoder)만 받는다. 조각을 잇고 지문을
+//   대조하는 것은 artifact.ts의 일이다.
 // 길이 0은 받지 않는다(빈 글은 JSON이 아니고, 0을 허용하면 상대가 접두만으로 연결을 붙잡을 수 있다).
 // 이 자리가 인증 전 바이트를 처음 받는 곳이라 순서가 중요하다:
 // 1. 길이가 그 종류의 상한(봉투 MAX_MESSAGE_BYTES, 자격 값 CREDENTIAL_MAX_BYTES, 값 VALUE_FRAME_MAX_BYTES)을 넘으면 버퍼를 잡기 전에 거절한다.
@@ -160,7 +161,7 @@ export interface MixedFrameDecoder {
 
 export function createMixedFrameDecoder(): MixedFrameDecoder {
   // 값 틀을 받지 않게 만들었으므로 0x02는 frame_unknown_kind로 거절되고 값 틀은 frames에 나오지 않는다. 그래서 좁은 꼴로 돌려준다.
-  return new MixedDecoder({ credential: true, value: null }) as unknown as MixedFrameDecoder;
+  return new MixedDecoder({ credential: true, value: false, artifact: false }) as unknown as MixedFrameDecoder;
 }
 
 // 세션 틀 디코더만 내는 사유. 값 틀의 길이·식별자·지문 칸의 꼴이고, encodeValueFrame도 낸다.
@@ -203,7 +204,7 @@ export interface SessionFrameDecoder {
 // 세션 입출력 판의 연결에서 쓰는 디코더. 봉투와 값 틀을 받고, credential이 참이면 자격 값 틀도 받는다(세션 실행기는 참, 감독은 거짓:
 // 자격은 감독 → 실행기로만 간다). 받지 않는 종류의 첫 바이트는 frame_unknown_kind다.
 export function createSessionFrameDecoder(accept: { readonly credential: boolean }): SessionFrameDecoder {
-  return new MixedDecoder({ credential: accept.credential, value: { kind: FRAME_KIND_VALUE, max: VALUE_FRAME_MAX_BYTES } });
+  return new MixedDecoder({ credential: accept.credential, value: true, artifact: false }) as unknown as SessionFrameDecoder;
 }
 
 // 결과 조각 디코더와 encodeArtifactFrame만 내는 사유.
@@ -240,32 +241,25 @@ export interface ArtifactFrameDecoder {
 
 // 봉투와 결과 조각만 받는다. 자격·값 틀의 첫 바이트는 frame_unknown_kind다.
 export function createArtifactFrameDecoder(): ArtifactFrameDecoder {
-  const decoder = new MixedDecoder({ credential: false, value: { kind: FRAME_KIND_ARTIFACT, max: ARTIFACT_PIECE_HEAD_BYTES + ARTIFACT_PIECE_MAX_BYTES } });
-  let failed: ArtifactFrameRejectReason | null = null;
-  const read = (next: () => SessionDecodeStep): ArtifactDecodeStep => {
-    if (failed !== null) return { frames: [], rejected: failed };
-    const step = next();
-    const frames: ArtifactDecodeStep["frames"][number][] = [];
-    for (const frame of step.frames) {
-      if (frame.kind === "envelope") frames.push(frame);
-      if (frame.kind !== "value") continue;
-      const { id, digest, value } = frame.value;
-      if (value.length <= ARTIFACT_PIECE_HEAD_BYTES) {
-        failed = "frame_artifact_empty";
-        return { frames, rejected: failed };
-      }
-      const head = new DataView(value.buffer, value.byteOffset, ARTIFACT_PIECE_HEAD_BYTES);
-      frames.push({ kind: "artifact", piece: { runId: id, digest, total: head.getUint32(0, false), offset: head.getUint32(4, false), bytes: value.subarray(ARTIFACT_PIECE_HEAD_BYTES) } });
-    }
-    // 값 틀과 칸이 같아 사유도 짝이 맞는다. 이름만 이 종류의 것으로 낸다.
-    const rejected = step.rejected === null ? null : (step.rejected.replace("frame_value_", "frame_artifact_") as FrameRejectReason | "frame_unknown_kind" | ArtifactFrameRejectReason);
-    return { frames, rejected };
-  };
-  return {
-    push: (chunk) => read(() => decoder.push(chunk)),
-    end: () => read(() => decoder.end()),
-    heldBytes: () => decoder.heldBytes(),
-  };
+  // 자격·값 틀을 받지 않게 만들었으므로 frames와 사유는 좁은 꼴뿐이다.
+  return new MixedDecoder({ credential: false, value: false, artifact: true }) as unknown as ArtifactFrameDecoder;
+}
+
+export type WorkerDecodedFrame = SessionDecodedFrame | { readonly kind: "artifact"; readonly piece: ArtifactPiece };
+export interface WorkerDecodeStep {
+  readonly frames: readonly WorkerDecodedFrame[];
+  readonly rejected: SessionFrameRejectReason | ArtifactFrameRejectReason | null;
+}
+export interface WorkerFrameDecoder {
+  push(chunk: Uint8Array): WorkerDecodeStep;
+  end(): WorkerDecodeStep;
+  // push 호출 사이의 상한은 SessionFrameDecoder와 같다.
+  heldBytes(): number;
+}
+
+// 네 종류를 모두 받는다. 변경 묶음을 내려받는 작업자 실행기의 감독 연결과, 대리의 제어 링크에서 쓴다.
+export function createWorkerFrameDecoder(): WorkerFrameDecoder {
+  return new MixedDecoder({ credential: true, value: true, artifact: true });
 }
 
 export function encodeArtifactFrame(piece: ArtifactPiece): { readonly ok: true; readonly frame: Uint8Array } | { readonly ok: false; readonly reason: ArtifactFrameRejectReason } {
@@ -403,10 +397,23 @@ class Decoder implements FrameDecoder {
 // 상태는 모두 # 필드에 둔다. TypeScript의 private은 런타임에서 보통 속성이라, 조립 중인 값과 실행 ID·지문이 디코더 객체의
 // JSON.stringify·Object.keys에 그대로 나온다. # 필드는 런타임에서도 클래스 밖에서 읽거나 열거할 수 없다.
 // 공개 함수들이 받는 종류만 다르게 만든다: createMixedFrameDecoder(봉투·자격), createSessionFrameDecoder(봉투·값, 자격은 고름),
-// createArtifactFrameDecoder(봉투·결과 조각. 배치가 값 틀과 같아 값 자리의 종류와 상한만 바꾼다).
-// 자격 값 틀과 값 틀은 배치가 같아 같은 칸으로 받고, 사유와 내는 꼴만 종류(머리의 첫 바이트)로 가른다.
-class MixedDecoder implements SessionFrameDecoder {
-  readonly #accept: { readonly credential: boolean; readonly value: { readonly kind: number; readonly max: number } | null };
+// createArtifactFrameDecoder(봉투·결과 조각), createWorkerFrameDecoder(넷 모두).
+// 봉투가 아닌 세 틀은 배치가 같아 같은 칸으로 받고, 상한과 사유와 내는 꼴만 종류(머리의 첫 바이트)로 가른다(HEADED).
+interface HeadedKind {
+  readonly name: "credential" | "value" | "artifact";
+  // 머리의 길이가 세는 바이트의 하한과 상한. 결과 조각은 전체 길이·위치 칸 뒤에 조각이 1바이트 이상 있어야 한다.
+  readonly min: number;
+  readonly max: number;
+  readonly badId: SessionFrameRejectReason | ArtifactFrameRejectReason;
+}
+const HEADED: Readonly<Record<number, HeadedKind>> = {
+  [FRAME_KIND_CREDENTIAL]: { name: "credential", min: 1, max: CREDENTIAL_MAX_BYTES, badId: "frame_credential_bad_run_id" },
+  [FRAME_KIND_VALUE]: { name: "value", min: 1, max: VALUE_FRAME_MAX_BYTES, badId: "frame_value_bad_id" },
+  [FRAME_KIND_ARTIFACT]: { name: "artifact", min: ARTIFACT_PIECE_HEAD_BYTES + 1, max: ARTIFACT_PIECE_HEAD_BYTES + ARTIFACT_PIECE_MAX_BYTES, badId: "frame_artifact_bad_id" },
+};
+
+class MixedDecoder implements WorkerFrameDecoder {
+  readonly #accept: Readonly<Record<HeadedKind["name"], boolean>>;
   readonly #prefix = new Uint8Array(FRAME_PREFIX_BYTES);
   #prefixFilled = 0;
   // 지금 채우는 칸은 셋 중 하나다: 봉투 본문, 값 틀의 실행 ID·지문 칸, 값. 값 틀은 실행 ID·지문 칸을 다 채워 꼴을 본 뒤에 값 버퍼를 잡고,
@@ -416,21 +423,22 @@ class MixedDecoder implements SessionFrameDecoder {
   #value: Uint8Array | null = null;
   #valueLength = 0;
   #filled = 0;
-  #rejected: SessionFrameRejectReason | null = null;
+  #rejected: WorkerDecodeStep["rejected"] = null;
   #ended = false;
 
-  constructor(accept: { readonly credential: boolean; readonly value: { readonly kind: number; readonly max: number } | null }) {
+  constructor(accept: Readonly<Record<HeadedKind["name"], boolean>>) {
     this.#accept = accept;
   }
 
-  #accepts(kind: number | undefined): boolean {
-    return kind === FRAME_KIND_ENVELOPE || (kind === FRAME_KIND_CREDENTIAL && this.#accept.credential) || (kind !== undefined && kind === this.#accept.value?.kind);
+  #accepts(kind: number): boolean {
+    const headed = HEADED[kind];
+    return kind === FRAME_KIND_ENVELOPE || (headed !== undefined && this.#accept[headed.name]);
   }
 
-  push(chunk: Uint8Array): SessionDecodeStep {
+  push(chunk: Uint8Array): WorkerDecodeStep {
     if (this.#rejected) return { frames: [], rejected: this.#rejected };
     if (this.#ended) return this.#fail([], "frame_after_end");
-    const frames: SessionDecodedFrame[] = [];
+    const frames: WorkerDecodedFrame[] = [];
     let at = 0;
     // 조각을 붙잡지 않고 머리 칸이나 지금 채우는 칸으로 옮긴다(Decoder와 같은 까닭).
     while (at < chunk.length) {
@@ -440,7 +448,7 @@ class MixedDecoder implements SessionFrameDecoder {
         this.#prefix.set(chunk.subarray(at, at + n), this.#prefixFilled);
         this.#prefixFilled += n;
         at += n;
-        const kind = this.#prefix[0];
+        const kind = this.#prefix[0]!;
         if (!this.#accepts(kind)) return this.#fail(frames, "frame_unknown_kind");
         if (this.#prefixFilled < FRAME_PREFIX_BYTES) break;
         const declared = (this.#prefix[1]! << 16) | (this.#prefix[2]! << 8) | this.#prefix[3]!;
@@ -448,14 +456,10 @@ class MixedDecoder implements SessionFrameDecoder {
           if (declared === 0) return this.#fail(frames, "frame_empty");
           if (declared > FRAME_MAX_BODY_BYTES) return this.#fail(frames, "frame_too_large");
           this.#body = new Uint8Array(declared);
-        } else if (kind === FRAME_KIND_CREDENTIAL) {
-          if (declared === 0) return this.#fail(frames, "frame_credential_empty");
-          if (declared > CREDENTIAL_MAX_BYTES) return this.#fail(frames, "frame_credential_too_large");
-          this.#head = new Uint8Array(CREDENTIAL_HEAD_BYTES);
-          this.#valueLength = declared;
         } else {
-          if (declared === 0) return this.#fail(frames, "frame_value_empty");
-          if (declared > this.#accept.value!.max) return this.#fail(frames, "frame_value_too_large");
+          const { name, min, max } = HEADED[kind]!;
+          if (declared < min) return this.#fail(frames, `frame_${name}_empty`);
+          if (declared > max) return this.#fail(frames, `frame_${name}_too_large`);
           this.#head = new Uint8Array(CREDENTIAL_HEAD_BYTES);
           this.#valueLength = declared;
         }
@@ -475,27 +479,31 @@ class MixedDecoder implements SessionFrameDecoder {
         if (!parsed.ok) return this.#fail(frames, parsed.reason);
         frames.push({ kind: "envelope", envelope: { bytes: target, value: parsed.value } });
       } else if (target === this.#head) {
-        const credential = this.#prefix[0] === FRAME_KIND_CREDENTIAL;
-        if (!bytesFit(target.subarray(0, CREDENTIAL_RUN_ID_BYTES), runIdByteOk)) return this.#fail(frames, credential ? "frame_credential_bad_run_id" : "frame_value_bad_id");
-        if (!bytesFit(target.subarray(CREDENTIAL_RUN_ID_BYTES), digestByteOk)) return this.#fail(frames, credential ? "frame_credential_bad_digest" : "frame_value_bad_digest");
+        const { name, badId } = HEADED[this.#prefix[0]!]!;
+        if (!bytesFit(target.subarray(0, CREDENTIAL_RUN_ID_BYTES), runIdByteOk)) return this.#fail(frames, badId);
+        if (!bytesFit(target.subarray(CREDENTIAL_RUN_ID_BYTES), digestByteOk)) return this.#fail(frames, `frame_${name}_bad_digest`);
         this.#value = new Uint8Array(this.#valueLength);
       } else {
         const head = this.#head!;
-        const credential = this.#prefix[0] === FRAME_KIND_CREDENTIAL;
+        const { name } = HEADED[this.#prefix[0]!]!;
         this.#head = null;
         this.#value = null;
         this.#prefixFilled = 0;
         // 꼴을 본 ASCII라 글자 코드로 그대로 옮긴다.
         const runId = String.fromCharCode(...head.subarray(0, CREDENTIAL_RUN_ID_BYTES));
         const digest = String.fromCharCode(...head.subarray(CREDENTIAL_RUN_ID_BYTES));
-        if (credential) frames.push({ kind: "credential", credential: { runId, digest, value: target } });
-        else frames.push({ kind: "value", value: { id: runId, digest, value: target } });
+        if (name === "credential") frames.push({ kind: "credential", credential: { runId, digest, value: target } });
+        else if (name === "value") frames.push({ kind: "value", value: { id: runId, digest, value: target } });
+        else {
+          const counts = new DataView(target.buffer);
+          frames.push({ kind: "artifact", piece: { runId, digest, total: counts.getUint32(0, false), offset: counts.getUint32(4, false), bytes: target.subarray(ARTIFACT_PIECE_HEAD_BYTES) } });
+        }
       }
     }
     return { frames, rejected: null };
   }
 
-  end(): SessionDecodeStep {
+  end(): WorkerDecodeStep {
     if (this.#rejected) return { frames: [], rejected: this.#rejected };
     this.#ended = true;
     if (this.#prefixFilled > 0 || this.#body !== null || this.#head !== null) return this.#fail([], "frame_truncated");
@@ -506,7 +514,7 @@ class MixedDecoder implements SessionFrameDecoder {
     return this.#prefix.length + (this.#body?.length ?? 0) + (this.#head?.length ?? 0) + (this.#value?.length ?? 0);
   }
 
-  #fail(frames: SessionDecodedFrame[], reason: SessionFrameRejectReason): SessionDecodeStep {
+  #fail(frames: WorkerDecodedFrame[], reason: SessionFrameRejectReason | ArtifactFrameRejectReason): WorkerDecodeStep {
     this.#rejected = reason;
     // 덜 온 값은 밖으로 나간 적이 없으니 여기서 지운다.
     this.#value?.fill(0);

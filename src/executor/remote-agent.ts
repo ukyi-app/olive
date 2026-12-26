@@ -17,6 +17,7 @@
 // 시계·타이머는 주입받는다. 소켓을 직접 열지 않는다(연결은 agent-listener.ts가 connect로 넘긴다).
 import { createHash } from "node:crypto";
 import { AgentDecoder, type AgentMessage, encodeControl, OUTPUT_MAX_BYTES, type ReceivedAgent, type RunId, type StartMessage } from "../agent/link.ts";
+import { artifactFrames, sha256Hex } from "../transport/artifact.ts";
 import { encodeCredentialFrame, encodeValueFrame } from "../transport/framing.ts";
 import type { ProcessCleanup } from "./containment.ts";
 import { DEFAULT_EXIT_WAIT_MS, ExitUnconfirmed, LaunchFailed, type Launcher, type LaunchHooks, type LaunchOutcome, type SpawnedChild } from "./launcher.ts";
@@ -24,8 +25,9 @@ import type { LaunchPlan } from "./profile.ts";
 import type { RunSpace } from "./worker.ts";
 
 // 연결 하나의 쓰기와 닫기. write는 넘긴 버퍼를 돌아온 뒤 쥐지 않는다(다 못 쓴 나머지는 구현이 자기 사본으로 쥔다). 실패하면 던진다.
+// piece는 그 버퍼가 내려보내는 묶음의 조각 틀이라는 뜻이다. 구현은 그때만 묶음 하나만큼 더 쥔다.
 export interface AgentLinkTransport {
-  write(bytes: Uint8Array): void;
+  write(bytes: Uint8Array, piece?: boolean): void;
   close(): void;
 }
 
@@ -333,9 +335,9 @@ export class RemoteAgent {
   }
 
   // 쓰기 실패는 연결 끊김과 같다.
-  private write(connection: Connection, bytes: Uint8Array): boolean {
+  private write(connection: Connection, bytes: Uint8Array, piece = false): boolean {
     try {
-      connection.transport.write(bytes);
+      connection.transport.write(bytes, piece);
       return true;
     } catch {
       if (this.connection === connection) this.drop();
@@ -435,7 +437,7 @@ export class RemoteAgent {
     const connection = this.usable();
     const window = runId === null ? undefined : this.options.runWindow(runId);
     if (runId === null || connection === null || this.phase.kind !== "idle" || window === undefined) return Promise.reject(new LaunchFailed("spawn_failed"));
-    const frames = this.startFrames(runId, plan, hooks.outputBytes, window, hooks.stdin);
+    const frames = this.startFrames(runId, plan, hooks.outputBytes, window, hooks.stdin, hooks.inputFile);
     if (frames === null) return Promise.reject(new LaunchFailed("spawn_failed"));
 
     return new Promise<LaunchOutcome>((resolve, reject) => {
@@ -504,6 +506,14 @@ export class RemoteAgent {
       const written = this.write(connection, frames);
       frames.fill(0);
       if (!written) return finish(new ExitUnconfirmed());
+      if (hooks.inputFile !== undefined) {
+        // start와 한 동기 구간에서 모두 싣는다. 그 사이에 renew나 terminate가 끼면 대리의 디코더가 차례 어김으로 끝난다.
+        for (const piece of artifactFrames(runId, sha256Hex(hooks.inputFile), hooks.inputFile)) {
+          const sent = this.write(connection, piece, true);
+          piece.fill(0);
+          if (!sent) return finish(new ExitUnconfirmed());
+        }
+      }
       // 쓰는 동안 같은 호출 안에서 답이 와 이미 끝났을 수 있다(동기로 전달하는 상대). 그때는 감시를 걸지 않는다.
       if (finished) return;
       // 시작의 답(spawned·not_spawned)도 replyWaitMs 안에 와야 한다. 넘으면 끝내기를 보내고 띄웠는지 모르는 채 돌아간다
@@ -525,7 +535,7 @@ export class RemoteAgent {
   }
 
   // start 봉투 틀 + 자격 값 틀(+ stdin 값 틀)을 한 버퍼로 만든다(틀 사이에 다른 쓰기가 끼지 않는다). 만들지 못하면 null이고 값은 0으로 채운다.
-  private startFrames(runId: RunId, plan: LaunchPlan, outputBytes: number, window: RunWindow, stdin: Uint8Array | undefined): Uint8Array | null {
+  private startFrames(runId: RunId, plan: LaunchPlan, outputBytes: number, window: RunWindow, stdin: Uint8Array | undefined, inputFile: Uint8Array | undefined): Uint8Array | null {
     const name = this.options.credentialEnv;
     const credential = Object.hasOwn(plan.env, name) ? plan.env[name] : undefined;
     if (typeof credential !== "string") return null;
@@ -544,6 +554,7 @@ export class RemoteAgent {
       credential_digest: digest,
       ...(stdin === undefined ? {} : { stdin_digest: createHash("sha256").update(stdin).digest("hex") }),
       ...(this.options.artifact ? { artifact: true } : {}),
+      ...(inputFile === undefined ? {} : { input_file: { digest: sha256Hex(inputFile), length: inputFile.length } }),
       output_bytes: outputBytes,
       deadline_at: window.deadline_at,
       lease_until: window.lease_until,

@@ -263,11 +263,15 @@ export class RoleAgent {
       value?.fill(0);
     }
     const input = start.stdin?.take() ?? null;
+    const inputFile = start.inputFile?.take() ?? null;
     // 띄우기가 끝나거나 띄우지 않기로 하면 지운다. launcher는 자기 사본을 쓴다.
-    void this.launch(run, start, plan, input).finally(() => input?.fill(0));
+    void this.launch(run, start, plan, input, inputFile).finally(() => {
+      input?.fill(0);
+      inputFile?.fill(0);
+    });
   }
 
-  private async launch(run: Run, start: StartMessage, plan: LaunchPlan | null, input: Uint8Array | null): Promise<void> {
+  private async launch(run: Run, start: StartMessage, plan: LaunchPlan | null, input: Uint8Array | null, inputFile: Uint8Array | null): Promise<void> {
     const runId = run.runId;
     const notSpawned = (reason: NotSpawnedReason) => this.ended(run, { type: "not_spawned", run_id: runId, reason });
     if (plan === null) return notSpawned("refused");
@@ -286,6 +290,15 @@ export class RoleAgent {
     // 만드는 사이에도 바뀌었을 수 있다. 여기서 launcher의 spawn까지 await가 없다.
     const beforeSpawn = this.stale(run);
     if (beforeSpawn !== null) return notSpawned(beforeSpawn);
+    if (inputFile !== null) {
+      // 디코더가 지문까지 맞춘 온전한 묶음이다. 쓰는 사이에도 시간은 흐르므로 띄우기 전에 한 번 더 본다.
+      if (!this.placeInput(inputFile)) return notSpawned("spawn_failed");
+      const afterWrite = this.stale(run);
+      if (afterWrite !== null) {
+        this.dropInput();
+        return notSpawned(afterWrite);
+      }
+    }
     let spawned = false;
     try {
       const outcome = await this.launcher.run(plan, run.controller.signal, {
@@ -315,9 +328,30 @@ export class RoleAgent {
         ...(bundle === undefined ? {} : { artifact: bundle instanceof Uint8Array ? "sent" : bundle }),
       });
     } catch (error) {
-      if (!spawned) return notSpawned(error instanceof LaunchFailed ? error.code : "spawn_failed");
+      if (!spawned) {
+        if (inputFile !== null) this.dropInput();
+        return notSpawned(error instanceof LaunchFailed ? error.code : "spawn_failed");
+      }
       // 끝을 확인하지 못했다(ExitUnconfirmed 등). 남은 수는 제어가 묻는다.
       this.ended(run, { type: "unconfirmed", run_id: runId });
+    }
+  }
+
+  private placeInput(bytes: Uint8Array): boolean {
+    try {
+      this.workspace.placeInput(bytes);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // 띄우지 않을 실행의 묶음을 남기지 않는다. 지우지 못한 파일은 다음 start가 비지 않은 공간(space_not_clean)으로 본다.
+  private dropInput(): void {
+    try {
+      this.workspace.dropInput();
+    } catch {
+      // 위와 같다.
     }
   }
 

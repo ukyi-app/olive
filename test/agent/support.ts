@@ -7,6 +7,7 @@ import type { Launcher, LaunchHooks, LaunchOutcome } from "../../src/executor/la
 import type { LaunchPlan } from "../../src/executor/profile.ts";
 import type { RunWorkspace } from "../../src/executor/workspace.ts";
 import type { ReceivedAgent } from "../../src/agent/link.ts";
+import { artifactFrames } from "../../src/transport/artifact.ts";
 import { encodeCredentialFrame, encodeValueFrame } from "../../src/transport/framing.ts";
 
 export const T0 = 1_800_000_000_000;
@@ -43,6 +44,16 @@ export function startBytes(over: Parameters<typeof startMessage>[0] = {}, value:
   const input = encodeValueFrame(message.run_id, message.stdin_digest!, stdin);
   if (!input.ok) throw new Error(input.reason);
   return new Uint8Array(Buffer.concat([head, credential.frame, input.frame]));
+}
+
+// 변경 묶음이 딸린 start의 틀을 보내는 차례대로 하나씩 낸다. [봉투 + 자격 값, stdin 값, 조각들]
+export function bundleStart(bundle: Uint8Array, over: Parameters<typeof startMessage>[0] = {}): Uint8Array[] {
+  const stdin = new TextEncoder().encode("리뷰 부탁");
+  const digest = createHash("sha256").update(bundle).digest("hex");
+  const whole = startBytes({ input_file: { digest, length: bundle.length }, ...over }, secretBytes(), stdin);
+  const tail = encodeValueFrame(RUN, createHash("sha256").update(stdin).digest("hex"), stdin);
+  if (!tail.ok) throw new Error(tail.reason);
+  return [whole.slice(0, whole.length - tail.frame.length), tail.frame, ...artifactFrames(RUN, digest, bundle)];
 }
 
 export class FakeRuntime implements AgentRuntime {
@@ -144,6 +155,18 @@ export class FakeWorkspace implements RunWorkspace {
   // 결과 묶음 파일. 읽을 때마다 그때까지 비운 횟수를 남긴다.
   bundleFile: ReturnType<RunWorkspace["bundle"]> = "none";
   readonly bundleReads: number[] = [];
+  // 써 둔 입력 묶음. onPlace는 쓰는 자리에서 시험이 끼어드는 자리다(던지면 쓰기 실패다).
+  input: Uint8Array | null = null;
+  placed = 0;
+  onPlace: (() => void) | undefined;
+  placeInput(bytes: Uint8Array): void {
+    this.onPlace?.();
+    this.placed++;
+    this.input = new Uint8Array(bytes);
+  }
+  dropInput(): void {
+    this.input = null;
+  }
   bundle(): ReturnType<RunWorkspace["bundle"]> {
     this.bundleReads.push(this.clears);
     return this.bundleFile;
