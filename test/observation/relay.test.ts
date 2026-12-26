@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { connect } from "node:net";
 import { type AuditLine, MAX_PAGES, PAGE_MAX_BYTES, type Relay, startRelay, type Success } from "../../src/observation/relay.ts";
 import { makePki } from "../transport/certs.ts";
 import { redact } from "../../src/observation/redact.ts";
 import { type FakeApi, isStranger, json, type SeenRequest, send, startFakeApi } from "./fake-api.ts";
+import { lines, startFakeVmauth } from "./fake-vmauth.ts";
 import * as plants from "../secret-scan/plants.ts";
 
 const AUTHORITY = "relay.test:8080";
@@ -292,12 +293,16 @@ test("relay: 물은 것과 다른 종류·대상이 오면 본문 없이 막는�
 test("relay: API 서버의 실패는 까닭마다 다른 코드이고 빈 목록으로 보이지 않는다", async () => {
   const list = "/api/v1/namespaces/web/pods";
   const secret = plants.plain("status-message");
-  const status = (code: number) => () => json({ kind: "Status", message: secret }, { status: code });
+  const status = (code: number, reason?: string) => () => json({ kind: "Status", message: secret, reason }, { status: code });
   const cases: readonly (readonly [string, () => Response | Promise<Response>, number, object])[] = [
     ["400", status(400), 422, { code: "upstream_rejected" }],
     ["401", status(401), 502, { code: "upstream_failed", reason: "unauthorized", status: 401 }],
     ["403", status(403), 502, { code: "upstream_forbidden" }],
-    ["404", status(404), 404, { code: "not_found" }],
+    ["404", status(404, "NotFound"), 404, { code: "not_found" }],
+    // API 서버가 없다고 적지 않은 404는 주소나 경로가 틀린 것일 수 있다.
+    ["까닭 없는 404", status(404), 502, { code: "upstream_failed", reason: "status", status: 404 }],
+    ["다른 서버의 404", () => new Response(secret, { status: 404 }), 502, { code: "upstream_failed", reason: "status", status: 404 }],
+    ["너무 큰 404", () => new Response("x".repeat(3 * 1024 * 1024), { status: 404 }), 413, { code: "too_large", reason: "upstream_bytes" }],
     ["410", status(410), 410, { code: "cursor_expired" }],
     ["500", status(500), 502, { code: "upstream_failed", reason: "status", status: 500 }],
     ["머리 전 멈춤", () => Bun.sleep(2_000).then(() => json(pods(0))), 504, { code: "upstream_timeout" }],
@@ -472,8 +477,9 @@ test("relay: API 서버에는 한 번에 하나만 묻고, 자리를 못 얻은 
   expect(codes).toEqual(["upstream_timeout", "upstream_timeout"]);
   expect(api.requests).toHaveLength(2);
 
-  // API 서버를 기다리는 요청은 늦어도 자기 기한에 자리를 놓아, 바로 뒤에 온 요청의 기한과 거의 같은 때가 된다.
-  // 토큰 읽기는 기한이 끊지 않으므로, 거기서 멈춘 요청이 자리를 쥐면 기다리는 요청의 기한이 반드시 먼저 온다.
+  // 자리를 쥔 요청은 늦어도 자기 기한에 자리를 놓아, 바로 뒤에 온 요청의 기한과 거의 같은 때가 된다.
+  // 그 기한을 서지 않게 바꿔, 기다리는 요청의 기한이 반드시 먼저 오게 한다.
+  const endless = spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
   const reading = Promise.withResolvers<void>();
   const gate = Promise.withResolvers<void>();
   const stuck = await startRelay(settings(), {
@@ -498,8 +504,49 @@ test("relay: API 서버에는 한 번에 하나만 묻고, 자리를 못 얻은 
     // 자리가 샜으면 이 요청도 busy다.
     expect((await get(list, HOST, stuck.port)).status).toBe(200);
   } finally {
+    endless.mockRestore();
     await stuck.close();
   }
+});
+
+test("relay: 토큰이나 CA 읽기가 멈춰도 기한에 자리를 놓아 다음 조회가 되고, 늦게 끝난 읽기로 보내지 않는다", async () => {
+  const list = "/api/v1/namespaces/web/pods";
+  const vmauth = startFakeVmauth();
+  vmauth.answer = () => lines({ _msg: "fine" });
+  for (const stalled of [TOKEN_FILE, CA_FILE]) {
+    let gate = Promise.withResolvers<void>();
+    let reads = 0;
+    const slow = await startRelay({ ...settings(), logsMetricsUrl: vmauth.url }, {
+      readText: async (path) => {
+        if (path === stalled) {
+          reads += 1;
+          await gate.promise;
+        }
+        return readText(path);
+      },
+      audit: record,
+      upstreamWaitMs: 200,
+      totalWaitMs: 600,
+    });
+    try {
+      api.requests.length = 0;
+      api.answer = () => json(pods(1));
+      const stuck = get(list, HOST, slow.port);
+      const logs = await get("/logs/query?query=*", HOST, slow.port);
+      expect([stalled, logs.status, (await stuck).body.error?.code]).toEqual([stalled, 200, "upstream_timeout"]);
+      // 멈춘 읽기는 쌓이지 않고, 준비 확인도 기한 안에 답한다.
+      expect([stalled, (await get(list, HOST, slow.port)).status, (await send(slow.port, "GET /readyz HTTP/1.1", ["Host: x"])).status, reads]).toEqual([stalled, 504, 503, 1]);
+      gate.resolve();
+      await Bun.sleep(20);
+      expect([stalled, api.requests.length]).toEqual([stalled, 0]);
+      gate = Promise.withResolvers<void>();
+      gate.resolve();
+      expect([stalled, (await get(list, HOST, slow.port)).status, reads]).toEqual([stalled, 200, 2]);
+    } finally {
+      await slow.close();
+    }
+  }
+  await vmauth.close();
 });
 
 test("relay: 기한이 지나거나 부른 쪽이 끊으면 API 서버의 요청도 끊는다", async () => {
@@ -551,6 +598,7 @@ test("relay: 기록은 요청마다 한 줄이고 정한 칸만 있으며, 부�
   api.answer = () => json(pods(1));
   const ok = await get("/api/v1/namespaces/web/pods?labelSelector=team%3Dcaller-text");
   await get("/api/v1/namespaces/web/secrets/caller-text");
+  await get("/api/v1/callertext");
   await get("/api/v1/namespaces/caller%2Ftext/pods");
   await get("/CALLER_TEXT");
   // 다른 Host로 온 요청도 기록되지만 이 시험이 보낸 것만이라고 할 수 없어 줄 수는 세지 않는다.
@@ -560,6 +608,7 @@ test("relay: 기록은 요청마다 한 줄이고 정한 칸만 있으며, 부�
   expect(audit as unknown[]).toEqual([
     { event: "observation", at, verb: "list", resource: "pods", namespace: "web", status: 200, code: "ok", reason: null, bytes: Buffer.byteLength(ok.text), ms: expect.any(Number) },
     { ...refused, resource: "secrets", namespace: "web", reason: "resource_not_allowed" },
+    { ...refused, resource: null, namespace: null, reason: "resource_not_allowed" },
     { ...refused, resource: null, namespace: null, reason: "target_form" },
     { ...refused, resource: null, namespace: null, reason: "path_not_allowed" },
   ]);

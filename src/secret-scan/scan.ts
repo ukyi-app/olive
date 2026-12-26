@@ -1,9 +1,14 @@
-// 비밀 검사: 글에서 자격, 쿠키와 인증 머리글의 값(headers.ts), 이메일, tailnet 이름, Tailscale 주소를 찾아 그 자리를 가린다. 관측 중계의 응답, 진단 메모, 현관에 내는 답이 같은 규칙을 쓴다.
+// 비밀 검사: 글에서 자격, 쿠키와 인증 머리글의 값(headers.ts), 이메일, tailnet 이름, Tailscale 주소를 찾아 그 자리를 가린다. 관측 중계의 응답, 진단 메모, 결과 보관, 현관에 내는 답이 같은 규칙을 쓰고, 중계는 여기에 더 가리는 규칙을 더한다(scanField).
 // 결과에는 종류와 수만 있고 원문이나 그 해시는 없다. 부르는 쪽은 "가려서 써도 됨"(masked)과 "글을 쓰면 안 됨"(blocked)을 verdict로 가른다.
 // 이름을 보고 가리는 규칙만 자리표시뿐인 값($TOKEN, <토큰>, ****)을 남긴다. 받는 꼴은 아래 PLACEHOLDER에 있다.
 // 꼴로 찾는 검사라 완전하지 않다. 이름도 꼴도 없는 값("login failed for hunter"), 소문자 16진 비밀(digest와 구별되지 않는다), 비밀을 뜻하지 않는 이름의 값(PIN=1234, 쿠키 밖의 session=…)은 못 잡는다. 그런 값은 나온 칸의 자리로 가려야 한다.
-import { COOKIE_MEMBER, HEADER_SCANS, type HeaderScan, SESSION_NAME } from "./headers.ts";
-import { hasMark, isMark, maskOf, NOT_MASKED, NOT_MASKED_USER } from "./mark.ts";
+//
+// 가릴 자리는 늘 받은 글의 자리로 기억하고(Draft), 자르는 것은 그 자리를 모두 모은 뒤 한 번이다. 다른 검사가 찾은 자리(scanField의 outside)도 같은 글의 자리로 받아 합친다.
+// 한 검사가 먼저 지운 글을 다른 검사가 보면, 앞의 것이 지운 이름이나 값이 뒤의 것의 단서였을 때 나머지가 샌다.
+import { HEADER_SCANS, type HeaderScan, type HeaderValue } from "./headers.ts";
+import { hasMark, isMark, markEnd, maskOf, NOT_MASKED, NOT_MASKED_USER } from "./mark.ts";
+import { LOGIN_NAME, SENSITIVE_NAME } from "./names.ts";
+import { openEnds } from "./open-end.ts";
 
 export type FindingKind = "credential" | "assignment" | "email" | "tailnet_host" | "tailscale_ip" | "opaque" | "encoded";
 
@@ -17,6 +22,9 @@ export type ScanResult =
   | { readonly verdict: "masked"; readonly text: string; readonly findings: readonly Finding[] }
   // split_credential: 조각을 이으면 자격이 되는데 가릴 자리를 짚을 수 없다. residual: 가린 뒤에도 비밀 꼴이 남았다.
   | { readonly verdict: "blocked"; readonly reason: "split_credential" | "residual"; readonly findings: readonly Finding[] };
+
+// 글의 자리 [처음, 끝).
+export type Range = readonly [start: number, end: number];
 
 interface Rule {
   readonly kind: FindingKind;
@@ -55,20 +63,41 @@ const PREFIXED = [
   "[0-9]{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])",
 ].join("|");
 
-// pass는 bypass·compass의 끝과 겹쳐 앞이 글자가 아니거나 아는 낱말일 때만 본다. 뒤에는 환경이나 용도가 붙는다(SECRET_KEY_BASE, DB_PASSWORD_PROD). 파일·이름·종류를 뜻하는 말이 붙으면 값이 비밀이 아니다.
-const NOT_VALUE = "(?:file|path|dir|name|ref|type|kind|count|size|length|ttl|expiry|enabled|policy)(?![A-Za-z0-9])";
-const SENSITIVE_NAME =
-  "(?:password|passwd|passphrase|(?:(?<![A-Za-z])|smtp|db|user|mail|redis|require|login|root|admin)pass|pwd|secret|token|credentials?|(?:api|access|private|secret|signing|encryption|auth|account|master)[_-]?key(?:[_-]?id)?)" +
-  `(?:_?[0-9]{1,3})?(?:_(?!${NOT_VALUE})[A-Za-z0-9]{1,16}|-(?:prod|production|dev|test|staging|base|old|new)(?![A-Za-z0-9])){0,3}`;
-const LOGIN_NAME = `(?:${SESSION_NAME}|${COOKIE_MEMBER})`;
+// 주소 속 자격(스킴://이름:비밀번호@). 비밀번호에 @가 들 수 있어 마지막 @까지이고, "호스트:포트/이름@digest"는 자격이 아니다.
+// 비밀번호에는 따옴표도 들 수 있다. 뒤에 닫는 표시나 다음 글자 묶음이 이어질 때만 주소를 감싼 따옴표로 본다.
+const URL_SCHEME = /[a-z][a-z0-9+.-]{0,30}:\/\//gi;
+const URL_LOGIN = /[^\s\/:?#]{0,256}(?::(?!\d{1,5}[\/?#])\S{1,512}|[^\s\/?#]{0,256})/y;
+const URL_QUOTE = /\\*(["'])/g;
+const AFTER_URL = /[)\]}>.,;:]{0,8}(?:\s|$)|[)\]},;:]{1,8}\\*["'{[<]/y;
 
-const CREDENTIAL_RULES: readonly Rule[] = [
+function* urlLogins(text: string): Generator<HeaderValue> {
+  URL_SCHEME.lastIndex = 0;
+  for (let scheme = URL_SCHEME.exec(text); scheme !== null; scheme = URL_SCHEME.exec(text)) {
+    const start = URL_SCHEME.lastIndex;
+    const marked = markEnd(text, start);
+    if (marked > start && text[marked] === "@") continue;
+    URL_LOGIN.lastIndex = start;
+    let login = URL_LOGIN.exec(text)?.[0] ?? "";
+    for (const quote of login.matchAll(URL_QUOTE)) {
+      const after = start + quote.index + quote[0].length;
+      AFTER_URL.lastIndex = after;
+      if (!AFTER_URL.test(text) && !(text[after] === ">" && text[scheme.index - 1] === quote[1])) continue;
+      login = login.slice(0, quote.index);
+      break;
+    }
+    const at = login.lastIndexOf("@");
+    if (at <= 0) continue;
+    yield { nameAt: scheme.index, start, end: start + at, quote: undefined };
+    URL_SCHEME.lastIndex = start + at;
+  }
+}
+
+const CREDENTIAL_RULES: readonly (Rule | ScanRule)[] = [
   { kind: "credential", pattern: /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g },
   { kind: "credential", pattern: /(?:https?:\/\/)?(?:discord(?:app)?\.com\/api(?:\/v\d{1,2})?\/webhooks|hooks\.slack\.com\/(?:services|workflows)|hc-ping\.com)\/[A-Za-z0-9_\/-]{8,512}/g },
   // ACME HTTP-01 경로의 토큰은 그 도메인의 발급 권한을 보이는 값이다. Ingress 규칙과 메시지에 그대로 나온다.
   { kind: "credential", pattern: /(?<before>\/\.well-known\/acme-challenge\/)(?!\[masked)[^\s"'<>]{1,512}/g },
-  // 주소 속 자격. 비밀번호에 @가 들 수 있어 마지막 @까지다. (?!숫자/)는 "호스트:포트/이름@digest"를 자격으로 보지 않게 한다.
-  { kind: "credential", pattern: new RegExp(`(?<before>[a-z][a-z0-9+.-]{0,30}://)${NOT_MASKED_USER}(?:[^\\s/:"'?#]{0,256}:(?!\\d{1,5}[/?#])[^\\s"']{1,512}|[^\\s/"'?#]{1,512})(?=@)`, "gi") },
+  { kind: "credential", scan: urlLogins },
   // 스킴 없는 Go의 MySQL 접속 글(이름:비밀번호@tcp(주소)/DB).
   { kind: "credential", pattern: new RegExp(`(?<before>(?<![A-Za-z0-9_.-])(?!masked:[a-z_]{1,20}\\]@)[A-Za-z0-9_.-]{1,64}:)${NOT_MASKED_USER}[^\\s"']{1,256}(?=@(?:tcp6?|unix|udp)\\()`, "g") },
   // 명령줄 도구가 이름 없이 받는 비밀번호. 숫자끼리의 -u(uid:gid)는 자격이 아니다.
@@ -99,7 +128,10 @@ const assignmentRules = (name: string, next = `--|${name}\\\\{0,8}["']?\\s?[:=]`
   { kind: "assignment", pattern: new RegExp(`(?<before>${name}\\\\?["']\\s?:\\s?)-?[0-9][0-9.eE+-]{0,64}`, "gi") },
   // Go가 묶음을 찍은 꼴({Password:값 Host:db}, map[token:값]). 값에 공백이 들 수 있어 다음 칸이나 닫는 괄호까지 보고, 없으면 낱말 하나다.
   { kind: "assignment", pattern: new RegExp(`(?<before>(?<=[{\\[ ,][A-Za-z0-9_]{0,40})${name}:)${NOT_MASKED}(?![\\s/])(?:[^\\n{}\\[\\]]{1,512}?(?=\\s[A-Za-z_][A-Za-z0-9_]{0,40}:\\S|[}\\]])|[^\\s"',;{}\\[\\]]{1,4096})`, "gi") },
-  { kind: "assignment", pattern: new RegExp(`(?<before>--[a-z0-9-]{0,40}?${name}\\s{1,4})${NOT_MASKED}(?!-)[^\\s"']{1,4096}`, "gi") },
+  // 긴 옵션 뒤에 공백을 두고 준 값. 따옴표로 감싼 것은 위의 이름="값"과 같은 규칙으로 읽는다.
+  { kind: "assignment", pattern: new RegExp(`(?<before>--[a-z0-9-]{0,40}?${name}\\s{1,4}(?<quote>["'])${NOT_MASKED})${IN_QUOTES}`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>--[a-z0-9-]{0,40}?${name}\\s{1,4}(?<quote>\\\\["'])${NOT_MASKED})${IN_ESCAPED_QUOTES}`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>--[a-z0-9-]{0,40}?${name}\\s{1,4})${NOT_MASKED}(?!-|\\\\{1,8}["'])[^\\s"']{1,4096}`, "gi") },
 ];
 
 // 쿠키와 세션의 규칙은 비밀 이름의 규칙이 다 가린 글에 건다. 순서가 바뀌면 "session_id= token: 값"에서 token:까지를 세션 값으로 가려 뒤의 값이 이름을 잃고 남는다.
@@ -185,52 +217,135 @@ const OPAQUE_RULE: Rule = {
   accept: (match) => match.split("/").some((part) => part.length >= 20 && /[a-z]/.test(part) && /(?:[A-Z][^A-Z]*){3}/.test(part) && /[0-9]/.test(part)),
 };
 
-const SHAPE_RULES: readonly Rule[] = [...CREDENTIAL_RULES, ...PLACE_RULES];
+const SHAPE_RULES: readonly (Rule | ScanRule)[] = [...CREDENTIAL_RULES, ...PLACE_RULES];
 const DIRECT_RULES: readonly (Rule | ScanRule)[] = [...CREDENTIAL_RULES, ...ASSIGNMENT_RULES, ...PLACE_RULES, OPAQUE_RULE];
+// 끝을 모르는 값을 남은 줄이나 칸까지 가리는 규칙은 이미 가린 자리를 넓히므로 맨 뒤다. 그 앞의 것은 YAML 목록의 "- 이름: 값"이다: 사람이 쓴 글에서는 흔한 글머리("- token: 만료됨")라 중계의 칸에서만 본다.
+const FIELD_RULES: readonly (Rule | ScanRule)[] = [
+  ...DIRECT_RULES,
+  { kind: "assignment", pattern: new RegExp(`(?<before>^[ \\t]{0,64}(?:- {1,8}){1,8}[A-Za-z0-9_.-]{0,64}?${SENSITIVE_NAME}:[ \\t]{1,8})${NOT_MASKED}[^\\s"']{1,4096}(?=[ \\t]{0,8}$)`, "gim") },
+  { kind: "assignment", scan: openEnds },
+];
+
+// mark는 그 자리에 낼 표시다. cut은 다른 검사가 준 자리이고 나머지는 이 검사의 종류다.
+interface Span {
+  readonly start: number;
+  readonly end: number;
+  readonly kind: FindingKind | "cut";
+  readonly mark: string;
+}
+
+// 바탕 글과 그 글에서 가릴 자리들. 규칙은 지금까지의 자리를 표시로 바꾼 글(text)을 보고, 찾은 자리는 바탕 글의 자리로 옮겨 담는다.
+class Draft {
+  readonly #base: string;
+  #spans: readonly Span[] = [];
+  // 자리마다 text에서 표시가 시작하는 곳.
+  #at: readonly number[] = [];
+  text: string;
+
+  constructor(base: string) {
+    this.#base = base;
+    this.text = base;
+  }
+
+  // found는 text의 자리이고 앞에서부터 겹치지 않는다. 표시에 걸친 자리는 그 표시가 가린 자리 전체로 넓힌다.
+  add(found: readonly Span[]): void {
+    if (found.length === 0) return;
+    const spans: Span[] = [];
+    let next = 0;
+    // text에서 표시 뒤의 글자와 바탕 글의 자리 차이.
+    let shift = 0;
+    const endOf = (index: number) => this.#at[index]! + this.#spans[index]!.mark.length;
+    const pass = () => {
+      shift = this.#spans[next]!.end - endOf(next);
+      next += 1;
+    };
+    for (const { start, end, kind, mark } of found) {
+      while (next < this.#spans.length && endOf(next) <= start) {
+        spans.push(this.#spans[next]!);
+        pass();
+      }
+      const inside = next < this.#spans.length && this.#at[next]! <= start;
+      const from = inside ? this.#spans[next]!.start : start + shift;
+      let to = end + shift;
+      while (next < this.#spans.length && this.#at[next]! < end) {
+        to = Math.max(endOf(next), end) - endOf(next) + this.#spans[next]!.end;
+        pass();
+      }
+      spans.push({ start: from, end: to, kind, mark });
+    }
+    this.#set([...spans, ...this.#spans.slice(next)]);
+  }
+
+  // 바탕 글의 자리로 받은 것을 합친다. 겹치거나 맞닿은 자리는 하나로 잇고, 표시는 가장 앞에서 시작한 것(같으면 cut)의 것이다.
+  merge(cuts: readonly Range[], mark: string): void {
+    if (cuts.length === 0) return;
+    const all = [...cuts.map(([start, end]): Span => ({ start, end, kind: "cut", mark })), ...this.#spans].sort((a, b) => a.start - b.start || Number(b.kind === "cut") - Number(a.kind === "cut") || b.end - a.end);
+    const spans: Span[] = [];
+    let last: Span | undefined;
+    let hasCut = false;
+    for (const span of all) {
+      if (last !== undefined && (span.start < last.end || (span.start === last.end && (hasCut || span.kind === "cut")))) {
+        last = { ...last, end: Math.max(last.end, span.end) };
+        spans[spans.length - 1] = last;
+        hasCut ||= span.kind === "cut";
+        continue;
+      }
+      last = span;
+      hasCut = span.kind === "cut";
+      spans.push(span);
+    }
+    this.#set(spans);
+  }
+
+  count(kind: Span["kind"]): number {
+    return this.#spans.reduce((sum, span) => sum + Number(span.kind === kind), 0);
+  }
+
+  #set(spans: readonly Span[]): void {
+    const at: number[] = [];
+    let out = "";
+    let from = 0;
+    for (const { start, end, mark } of spans) {
+      out += this.#base.slice(from, start);
+      at.push(out.length);
+      out += mark;
+      from = end;
+    }
+    this.#spans = spans;
+    this.#at = at;
+    this.text = out + this.#base.slice(from);
+  }
+}
 
 // 푼 글(base64, %40)은 토막 전체를 가리거나 남긴다. 거기서 자리표시를 봐주면 옆의 글까지 드러나므로 "mask"로 부른다.
 // 가린 값마다 onValue를 부른다. 이미 표시뿐인 값은 가릴 것이 없어 세지 않는다.
-function applyRules(text: string, rules: readonly (Rule | ScanRule)[], counts: Map<FindingKind, number>, placeholders: "keep" | "mask", onValue?: (value: string) => void): string {
-  let current = text;
-  const mask = (kind: FindingKind, value: string): string => {
-    if (isMark(value)) return value;
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
-    onValue?.(value);
-    return maskOf(kind);
-  };
+function applyRules(draft: Draft, rules: readonly (Rule | ScanRule)[], counts: Map<FindingKind, number>, placeholders: "keep" | "mask", onValue?: (value: string) => void): void {
   for (const rule of rules) {
-    if ("scan" in rule) {
-      let out = "";
-      let end = 0;
-      for (const value of rule.scan(current)) {
-        const found = current.slice(value.start, value.end);
-        if (placeholders === "keep" && isPlaceholder(current, value.nameAt, value.start, found, value.quote)) continue;
-        out += current.slice(end, value.start) + mask(rule.kind, found);
-        end = value.end;
+    const { text } = draft;
+    const { kind } = rule;
+    const found: Span[] = [];
+    const add = ({ nameAt, start, end, quote }: HeaderValue): void => {
+      const value = text.slice(start, end);
+      if (placeholders === "keep" && kind === "assignment" && isPlaceholder(text, nameAt, start, value, quote)) return;
+      if (isMark(value)) return;
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
+      onValue?.(value);
+      found.push({ start, end, kind, mark: maskOf(kind) });
+    };
+    if ("scan" in rule) for (const value of rule.scan(text)) add(value);
+    else
+      for (const match of text.matchAll(rule.pattern)) {
+        if (rule.accept !== undefined && !rule.accept(match[0])) continue;
+        const { before = "", quote } = (match.groups ?? {}) as { before?: string; quote?: string };
+        add({ nameAt: match.index, start: match.index + before.length, end: match.index + match[0].length, quote });
       }
-      current = out + current.slice(end);
-      continue;
-    }
-    const { kind, pattern, accept } = rule;
-    current = current.replace(pattern, (match: string, ...rest: unknown[]) => {
-      if (accept !== undefined && !accept(match)) return match;
-      const last = rest.at(-1);
-      const groups = typeof last === "object" && last !== null ? (last as { before?: string; quote?: string }) : {};
-      const before = groups.before ?? "";
-      const value = match.slice(before.length);
-      if (placeholders === "keep" && kind === "assignment") {
-        const [at, whole] = rest.slice(-3) as [number, string];
-        if (isPlaceholder(whole, at, at + before.length, value, groups.quote)) return match;
-      }
-      return before + mask(kind, value);
-    });
+    draft.add(found);
   }
-  return current;
 }
 
 const hits = (text: string, rules: readonly (Rule | ScanRule)[], placeholders: "keep" | "mask"): boolean => {
   const counts = new Map<FindingKind, number>();
-  applyRules(text, rules, counts, placeholders);
+  applyRules(new Draft(text), rules, counts, placeholders);
   return counts.size > 0;
 };
 
@@ -246,17 +361,20 @@ function decodeBase64(token: string): string | null {
 }
 
 // 한 겹만 푼다. 푼 글에 비밀이 있으면 감싼 토막 전체를 가린다(푼 글의 자리를 원문의 자리로 옮길 수 없다).
-function maskEncoded(text: string, counts: Map<FindingKind, number>): string {
-  const mask = (token: string, decoded: string | null) => {
-    if (decoded === null || !hits(decoded, DIRECT_RULES, "mask")) return token;
-    counts.set("encoded", (counts.get("encoded") ?? 0) + 1);
-    return maskOf("encoded");
+function maskEncoded(draft: Draft, counts: Map<FindingKind, number>): void {
+  const mask = (pattern: RegExp, decode: (token: string) => string | null): void => {
+    const found: Span[] = [];
+    for (const { 0: token, index } of draft.text.matchAll(pattern)) {
+      const decoded = decode(token);
+      if (decoded === null || !hits(decoded, DIRECT_RULES, "mask")) continue;
+      counts.set("encoded", (counts.get("encoded") ?? 0) + 1);
+      found.push({ start: index, end: index + token.length, kind: "encoded", mark: maskOf("encoded") });
+    }
+    draft.add(found);
   };
-  const unwrapped = text.replace(/(?<![A-Za-z0-9+\/_-])[A-Za-z0-9+\/_-]{16,}={0,2}/g, (token) => mask(token, decodeBase64(token)));
-  if (!/%[0-9a-f]{2}/i.test(unwrapped)) return unwrapped;
-  return unwrapped.replace(/[^\s"'<>]+/g, (token) =>
-    /%[0-9a-f]{2}/i.test(token) ? mask(token, token.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))) : token,
-  );
+  mask(/(?<![A-Za-z0-9+\/_-])[A-Za-z0-9+\/_-]{16,}={0,2}/g, decodeBase64);
+  if (!/%[0-9a-f]{2}/i.test(draft.text)) return;
+  mask(/[^\s"'<>]+/g, (token) => (/%[0-9a-f]{2}/i.test(token) ? token.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))) : null));
 }
 
 // 색을 입히는 ANSI 이스케이프. JSON이나 %q로 옮겨 적힌 로그에는 ESC가 글자(\u001b, \x1b, \033, \e)로 남는다.
@@ -294,36 +412,53 @@ const SPLIT = /(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|sk-ant-[
 // 규칙이 값의 끝으로 본 자리가 다음 검사에서는 끝이 아닐 수 있다("secret=[masked:assignment]" 바로 뒤에 다른 이름이 붙은 글). 표시에 붙은 글은 가리지 않고 막을 까닭이 없어 표시와 함께 마저 가린다.
 // 표시가 없는 새 값이 나오면 앞의 검사가 무언가 놓친 것이라 null이다. 가릴 때마다 표시 밖의 글자가 줄어 되풀이는 끝나지만, 바깥에서 온 글이 시간을 끌지 못하게 횟수를 정한다.
 const SETTLE_PASSES = 4;
-function settle(masked: string): string | null {
-  let current = masked;
+function settle(draft: Draft, rules: readonly (Rule | ScanRule)[]): boolean {
   for (let pass = 0; pass < SETTLE_PASSES; pass += 1) {
     const counts = new Map<FindingKind, number>();
     let fresh = false;
-    const next = applyRules(current, DIRECT_RULES, counts, "keep", (value) => {
+    applyRules(draft, rules, counts, "keep", (value) => {
       fresh ||= !hasMark(value);
     });
-    if (fresh) return null;
-    if (counts.size === 0) return current;
-    current = next;
+    if (fresh) return false;
+    if (counts.size === 0) return true;
   }
-  return null;
+  return false;
 }
 
-export function scanText(input: string): ScanResult {
-  const text = withoutInvisible(input);
-  const counts = new Map<FindingKind, number>();
-  const masked = maskEncoded(applyRules(text, DIRECT_RULES, counts, "keep"), counts);
-  const findings = [...counts].map(([kind, count]) => ({ kind, count }));
-  if (SPLIT.test(masked.replace(/["'`+,\s\\]+/g, ""))) return { verdict: "blocked", reason: "split_credential", findings };
-  if (findings.length === 0) return { verdict: "clean", text: input };
-  const settled = settle(masked);
-  return settled === null ? { verdict: "blocked", reason: "residual", findings } : { verdict: "masked", text: settled, findings };
+interface Outside {
+  readonly ranges: (text: string) => readonly Range[];
+  readonly mark: string;
 }
+
+function scan(input: string, rules: readonly (Rule | ScanRule)[], outside?: Outside): { readonly result: ScanResult; readonly cuts: number } {
+  const text = withoutInvisible(input);
+  const draft = new Draft(text);
+  const counts = new Map<FindingKind, number>();
+  applyRules(draft, rules, counts, "keep");
+  maskEncoded(draft, counts);
+  const split = SPLIT.test(draft.text.replace(/["'`+,\s\\]+/g, ""));
+  const before = outside === undefined ? null : new Map([...counts.keys()].map((kind) => [kind, draft.count(kind)] as const));
+  if (outside !== undefined) draft.merge(outside.ranges(text), outside.mark);
+  // 다른 검사의 자리에 든 것은 그쪽에서 센다.
+  const findings = [...counts].map(([kind, count]) => ({ kind, count: count - (before === null ? 0 : before.get(kind)! - draft.count(kind)) })).filter(({ count }) => count > 0);
+  const cuts = draft.count("cut");
+  if (split) return { result: { verdict: "blocked", reason: "split_credential", findings }, cuts };
+  if (draft.text === text) return { result: { verdict: "clean", text: input }, cuts };
+  if (!settle(draft, rules)) return { result: { verdict: "blocked", reason: "residual", findings }, cuts };
+  return { result: { verdict: "masked", text: draft.text, findings }, cuts };
+}
+
+export const scanText = (input: string): ScanResult => scan(input, DIRECT_RULES).result;
+
+// 관측 중계의 칸 하나. scanText와 두 가지가 다르다.
+// - outside가 같은 글에서 찾은 자리를 함께 가린다. cuts는 그 표시로 나간 자리의 수다.
+// - 값이 어디서 끝나는지 분명하지 않으면 남은 줄이나 칸까지 가린다(open-end.ts). 다음 줄까지 지우는 규칙이라 사람에게 가는 답과 칸을 이어서 견주는 결과 검사(result-release.ts)에는 쓰지 않는다.
+export const scanField = (input: string, outside?: Outside): { readonly result: ScanResult; readonly cuts: number } => scan(input, FIELD_RULES, outside);
 
 // 이미 칸마다 가린 JSON 글 전체를 한 번 더 볼 때 쓴다. 이름 붙은 값 규칙은 뺀다: JSON에서는 "secretKey":"DB_PASSWORD"처럼 참조 이름이 값의 자리에 온다.
 export function residue(json: string): readonly FindingKind[] {
   const counts = new Map<FindingKind, number>();
   // 줄바꿈 이스케이프의 글자가 뒤 낱말에 붙으면 "\ngit@host"가 이메일로 보인다.
-  applyRules(withoutInvisible(json).replace(/\\[\\nrt]/g, " "), SHAPE_RULES, counts, "mask");
+  applyRules(new Draft(withoutInvisible(json).replace(/\\[\\nrt]/g, " ")), SHAPE_RULES, counts, "mask");
   return [...counts.keys()];
 }

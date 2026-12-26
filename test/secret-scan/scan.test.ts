@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { residue, scanText } from "../../src/secret-scan/scan.ts";
+import { residue, scanField, scanText } from "../../src/secret-scan/scan.ts";
 import { fastest } from "../fastest.ts";
 import * as plants from "./plants.ts";
 
@@ -238,6 +238,9 @@ test("secret-scan: 자리표시 뒤로 값이 이어질 수 있거나 다른 비
   ]) {
     const result = scanText(text);
     expect([text, result.verdict, JSON.stringify(result).includes("TOKEN")]).toEqual([text, "masked", false]);
+    // 중계의 칸에서는 같은 값의 뒷부분까지 사라진다. 주소의 key=는 다른 칸이다.
+    const field = scanField(text).result;
+    expect([text, field.verdict, JSON.stringify(field).includes("hunter2")]).toEqual([text, "masked", text.includes("&key=hunter2")]);
   }
   // 감싼 글은 토막 전체를 가리거나 남긴다. 자리표시라고 남기면 옆의 글이 함께 나간다.
   for (const token of [Buffer.from("password=$TOKEN hunter2").toString("base64"), "%70assword=$TOKEN%20hunter2"]) expect([token, leaks(`x ${token} y`, token)]).toEqual([token, false]);
@@ -582,6 +585,109 @@ test("secret-scan: residue는 직렬화한 응답에 남은 비밀 꼴의 종류
   expect(residue(JSON.stringify({ a: plants.EMAIL, b: plants.GITHUB_TOKEN }))).toEqual(["credential", "email"]);
 });
 
+const fieldText = (text: string) => {
+  const { result } = scanField(text);
+  return result.verdict === "blocked" ? null : result.text;
+};
+
+test("secret-scan: 긴 옵션 뒤에 공백을 두고 따옴표로 감싼 값도 가리고, 자리표시와 뒤의 글은 남긴다", () => {
+  const m = "[masked:assignment]";
+  const cases: readonly (readonly [string, string])[] = [
+    ['worker --token "correct horse" --fast', `worker --token "${m}" --fast`],
+    ["worker --db-password 'correct horse' --fast", `worker --db-password '${m}' --fast`],
+    ['worker --token "correct\\" horse" --fast', `worker --token "${m}" --fast`],
+    ['{"cmd":"worker --token \\"correct horse\\" --fast"}', `{"cmd":"worker --token \\"${m}\\" --fast"}`],
+    ["worker --token \\'correct horse\\' --fast", `worker --token \\'${m}\\' --fast`],
+    ['worker --token "correct horse', `worker --token "${m}`],
+    ["worker --session-id 'correct horse' --fast", `worker --session-id '${m}' --fast`],
+  ];
+  for (const [text, expected] of cases) expect([text, maskedText(text), fieldText(text)]).toEqual([text, expected, expected]);
+  for (const text of ['worker --token "$TOKEN" --fast', "worker --token '<토큰>'", 'worker --token-file "/run/token"', 'worker --tokens "3"']) expect([text, maskedText(text), fieldText(text)]).toEqual([text, text, text]);
+});
+
+test("secret-scan: 주소의 자격은 따옴표가 들어 있어도 마지막 @까지 가리고, 주소를 감싼 따옴표에서는 멈춘다", () => {
+  const m = "[masked:credential]";
+  const cases: readonly (readonly [string, string])[] = [
+    ["dial postgres://app:correct'horse@db/app failed", `dial postgres://${m}@db/app failed`],
+    ["dial 'postgres://app:correct'horse@db/app' failed", `dial 'postgres://${m}@db/app' failed`],
+    ["dial \"postgres://app:correct'horse@db/app\" failed", `dial "postgres://${m}@db/app" failed`],
+    ['dial postgres://app:correct"horse@db/app failed', `dial postgres://${m}@db/app failed`],
+    ['{"url":"postgres://app:correct\\"horse@db/app"}', `{"url":"postgres://${m}@db/app"}`],
+    ["dial postgres://app:cor@rect'horse@db/app failed", `dial postgres://${m}@db/app failed`],
+    ["dial postgres://a'pp:correct'horse@db/app failed", `dial postgres://${m}@db/app failed`],
+    ["dial postgres://app:correct',horse@db/app failed", `dial postgres://${m}@db/app failed`],
+  ];
+  for (const [text, expected] of cases) expect([text, maskedText(text), fieldText(text)]).toEqual([text, expected, expected]);
+  for (const text of ["['http://web:8080', 'a@b']", "['http://web:8080','a@b']", '{"url":"http://web:8080","user":"a@b"}', '{\\"url\\":\\"http://web:8080\\",\\"user\\":\\"a@b\\"}', '<a href="http://web">a@b</a>', "http://web:8080/app@sha256:0a1b"]) expect([text, maskedText(text)]).toEqual([text, text]);
+});
+
+test("secret-scan: 중계의 칸에서는 끝이 분명하지 않은 값을 이어지는 줄과 붙은 글까지 가리고, 끝이 분명하면 뒤의 글을 남긴다", () => {
+  const m = "[masked:assignment]";
+  const cases: readonly (readonly [string, string])[] = [
+    // YAML은 더 들여 쓴 줄을 잇는다. 같은 깊이의 줄은 다음 칸이다.
+    ["password: correct\n  horse\n  battery\nhost: db", `password: ${m}\nhost: db`],
+    ["password: correct\n\n  horse\nhost: db", `password: ${m}\nhost: db`],
+    ["  password: correct\r\n    horse\r\n  host: db", `  password: ${m}\r\n  host: db`],
+    ["- password: correct\n    horse\n  host: db", `- password: ${m}\n  host: db`],
+    ["password:\n  correct\n\n  horse\nhost: db", `password:\n  ${m}\nhost: db`],
+    ["password: 'correct\n  horse'\nhost: db", `password: '${m}'\nhost: db`],
+    ["password: correct1 horse\nhost: db", `password: ${m}\nhost: db`],
+    // 앞의 규칙이 꼴로 먼저 가린 값도 끝은 따로 본다.
+    [`password: ${plants.AWS_KEY}\n  horse\nhost: db`, `password: ${m}\nhost: db`],
+    [`password="${plants.AWS_KEY} horse" host=db`, `password="${m}" host=db`],
+    // 셸은 닫는 따옴표에 붙은 글을 잇는다.
+    ['run password="correct"horse next', `run password=${m} next`],
+    ["run password='correct'\"horse battery\" next", `run password=${m} next`],
+    ['run --token "correct"horse next', `run --token ${m} next`],
+    ["run password=correct\\\nhorse next", `run password=${m} next`],
+    ['run password="correct\nhorse" next', `run password="${m}" next`],
+    // 닫는 따옴표가 없으면 어디까지인지 알 수 없어 칸의 끝까지다.
+    ['run password="correct\nhorse battery', `run password=${m}`],
+    // JSON으로 적힌 줄바꿈. 어디까지인지 알 수 없어 줄 끝까지다.
+    ['sent {"m":"password: correct1\\n  horse"} ok', `sent {"m":"password: ${m}`],
+  ];
+  for (const [text, expected] of cases) {
+    expect([text, fieldText(text)]).toEqual([text, expected]);
+    expect([text, fieldText(expected)]).toEqual([text, expected]);
+  }
+  for (const [text, expected] of [
+    ['{"password":"correct","user":"app"}', `{"password":"${m}","user":"app"}`],
+    ["user=app,password=correct,host=db", `user=app,password=${m},host=db`],
+    ["GET /x?token=correct&page=2 200", `GET /x?token=${m}&page=2 200`],
+    ['curl "http://web/x?token=correct" -v', `curl "http://web/x?token=${m}" -v`],
+    ["{Password:correct Host:db}", `{Password:${m} Host:db}`],
+    ["f(password='correct').\nnext line", `f(password='${m}').\nnext line`],
+    ["password=correct\n  at main.js:3", `password=${m}\n  at main.js:3`],
+  ] as const) expect([text, fieldText(text)]).toEqual([text, expected]);
+});
+
+// 다음 줄까지 지우는 규칙이 사람에게 가는 답과 결과 검사에 섞이면, 칸을 이어 견주는 결과 검사가 결과 전체를 막는다.
+test("secret-scan: 중계 밖의 검사는 다음 줄과 글머리를 지우지 않는다", () => {
+  const m = "[masked:assignment]";
+  expect(maskedText("token: abc12345\n  - 만료는 한 시간 뒤예요")).toBe(`token: ${m}\n  - 만료는 한 시간 뒤예요`);
+  expect(maskedText("- token: 만료됨\n- password: 바꿈")).toBe("- token: 만료됨\n- password: 바꿈");
+});
+
+// 밖에서 받은 자리로 글을 먼저 자르고 검사하면 "--token"만 잘린 글에서 값의 이름이 사라지고, 검사한 글에서 자르면 자리가 밀린다.
+test("secret-scan: 밖에서 받은 자리가 이름, 값, 앞뒤의 어디를 덮어도 비밀의 어느 조각도 남지 않는다", () => {
+  const secret = "WXYZJQKV";
+  const texts = [`argv: --token ${secret} end`, `a password="${secret}" b`, `dial postgres://app:${secret}@db/app`, `x-auth: ${secret}\nHost: web`, `password: ${secret}\nhost: db`];
+  for (const text of texts) {
+    for (let start = 0; start < text.length; start += 1) {
+      for (let end = start + 1; end <= text.length; end += 1) {
+        const { result, cuts } = scanField(text, { ranges: () => [[start, end]], mark: "[masked]" });
+        const shown = result.verdict === "blocked" ? "" : result.text;
+        expect([text, start, end, /[WXYZJQKV]/.test(shown), cuts <= 1]).toEqual([text, start, end, false, true]);
+      }
+    }
+  }
+  // 겹치지 않는 둘은 저마다의 표시로, 겹친 둘은 앞에서 시작한 표시 하나로 나간다.
+  const [text] = texts as [string];
+  expect(scanField(text, { ranges: () => [[6, 13]], mark: "[masked]" })).toEqual({ result: { verdict: "masked", text: "argv: [masked] [masked:assignment] end", findings: [{ kind: "assignment", count: 1 }] }, cuts: 1 });
+  expect(scanField(text, { ranges: () => [[6, 16]], mark: "[masked]" })).toEqual({ result: { verdict: "masked", text: "argv: [masked] end", findings: [] }, cuts: 1 });
+  expect(scanField(text, { ranges: () => [[16, 22]], mark: "[masked]" })).toEqual({ result: { verdict: "masked", text: "argv: --token [masked:assignment] end", findings: [{ kind: "assignment", count: 1 }] }, cuts: 0 });
+});
+
 // 바깥에서 온 2MiB 글 하나가 검사기를 붙잡으면 중계의 기한이 지켜지지 않는다. 제곱으로 느는 꼴이면 이 크기에서 몇 분이 걸린다.
 test("secret-scan: 상한 크기의 짓궂은 글도 정한 시간 안에 끝난다", () => {
   const units = ["a", "a.", "a://b:", "eyJ", "%41", "-----BEGIN ", "password", "100.64.", "aB3", `${["fd7a", "115c", "a1e0"].join(":")}:`, "a:", "a://", "-u a", "redis-cli ", "mysql -p", "{password:a", "[token:", "password:\n ", "secret_", "--pass", "\u001b[", "\u001b[0", "\u001b[0m", "a\u001b[0meyJ", "\\", "\\u001b", 'password="', 'password=\\"\\\\', 'token="\\', "\u001b[password", "\u001b[eyJ", "token=$TOKEN ", "token=$TOKEN\n", "token=$TOKEN\n\n ", "token=$A_", "token=${A_", "token=<your-", "token=<값 ", "token=***", 'token="$TOKEN",', "$TOKEN_",
@@ -594,5 +700,15 @@ test("secret-scan: 상한 크기의 짓궂은 글도 정한 시간 안에 끝난
       const text = head + unit.repeat(Math.ceil(size / unit.length));
       expect(fastest(limit, () => scanText(text)), `${size} ${head}${unit}`).toBeLessThan(limit);
     }
+  }
+}, 120_000);
+
+test("secret-scan: 값의 끝을 넓혀 보는 규칙과 밖에서 받은 자리도 상한 크기의 짓궂은 글에서 제곱으로 느려지지 않는다", () => {
+  const units = ['password="', "password='a'b ", "password: a\n", "password: a\n  b\n", "password: [masked]", 'password="[masked]', "password=[masked]\\", 'password=[masked]"', "password: [masked]\n\n", "- password: a1\n", "- ", "--token \"", "--token \\\"", '{Password:"a", ', "a://b:'", "a://'\"", "a://b:c'@", "a://b:',", "[masked]", "x_a_", "token.key_"];
+  const size = 1024 * 1024;
+  for (const unit of units) {
+    const text = unit.repeat(Math.ceil(size / unit.length));
+    const ranges = Array.from({ length: 20_000 }, (_, i) => [i * 40, i * 40 + 3] as const);
+    expect(fastest(3_000, () => scanField(text, { ranges: () => ranges, mark: "[masked]" })), unit).toBeLessThan(3_000);
   }
 }, 120_000);
