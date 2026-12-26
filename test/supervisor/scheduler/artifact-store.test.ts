@@ -171,6 +171,24 @@ test("폴더를 디스크에 내리지 못하면 있다고 답하지 않는다. 
   expect(names(dir)).toHaveLength(1);
 });
 
+test("받지 못했다고 답한 묶음도 이름이 보이면, 다시 묻지 않아도 입력이 끝날 때 지운다", () => {
+  const dir = tempDir();
+  const disk = { broken: false };
+  const store = open(dir, {
+    ...nodeFilePort,
+    fsync(fd) {
+      if (disk.broken && nodeFilePort.fstat(fd).kind === "directory") throw fault("EIO");
+      nodeFilePort.fsync(fd);
+    },
+  });
+  disk.broken = true;
+  expect(keep(store, body(1))).toBe("artifact_store_failed");
+  expect(names(dir)).toHaveLength(1);
+  disk.broken = false;
+  expect(store.sweep(NOW, [OWNER]).deleted).toHaveLength(1);
+  expect(names(dir)).toEqual([]);
+});
+
 test("다시 떠서 읽은 묶음도 폴더를 내리지 못하면 있다고 하지 않는다", () => {
   const dir = tempDir();
   const bytes = body(1);

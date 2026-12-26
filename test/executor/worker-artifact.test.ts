@@ -1,7 +1,7 @@
 // 작업자 실행기가 결과 묶음의 원본을 맡고, 바이트를 결과보다 먼저 싣고, 받음 확인 뒤에만 지우는지. 역할이 묶음을 내는 자리는 띄우기의 결과에
 // 끼워 넣는다(support.ts의 artifact).
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Envelope, Result } from "../../src/contract/v1/index.ts";
 import { type ArtifactSpool, createArtifactSpool } from "../../src/executor/artifact-spool.ts";
@@ -207,7 +207,10 @@ test("원본을 읽지 못하면 결과도 보내지 않는다. 60초 뒤에 다
 test("원본이 없어지거나 달라졌으면 새 연결에서도 결과를 보내지 않고, 감독이 그 실행을 포기해 확정하면 자리를 놓으며, 보고는 168시간에 지운다", async () => {
   const { r, lines } = await unreadable();
   const { id, runId } = await finished(r);
-  writeFileSync(join(r.dir, "artifacts", id), "다른 바이트");
+  // 길이는 같고 한 바이트만 다르다.
+  const changed = readFileSync(join(r.dir, "artifacts", id));
+  changed[0] = changed[0]! ^ 0xff;
+  writeFileSync(join(r.dir, "artifacts", id), changed);
   await reconnect(r, 0);
   expect(arrivals(r.transport)).toEqual([]);
   expect(lines).toEqual([`결과 묶음: 원본을 읽지 못했거나 달라져 결과를 보내지 않는다 run=${runId} report=${id}`]);

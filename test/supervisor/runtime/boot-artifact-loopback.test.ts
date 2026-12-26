@@ -338,7 +338,8 @@ test("실제 소켓의 송신이 밀려 있으면 60초가 몇 번 지나도 묶
     },
   });
   const runId = s.ask();
-  await until(() => s.sentReport(runId) && (held.socket?.writableLength ?? 0) > MIB, 15_000);
+  // 앞선 영수증의 확인까지 기다린다: 확인 전이면 옮긴 시각으로 다시 나가 감독이 미래의 봉투로 본다.
+  await until(() => s.sentReport(runId) && s.executors[0]!.store.unacked().length === 1 && (held.socket?.writableLength ?? 0) > MIB, 15_000);
   for (let i = 0; i < 3; i++) {
     shift.ms += 60_001;
     s.executors[0]!.worker.tick();
