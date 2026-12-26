@@ -196,9 +196,17 @@ export type CollectRejection = FolderRejection | BundleRejection | "lfs_pointer"
 export type Collected =
   | { readonly state: "collected"; readonly bundle: Uint8Array; readonly skipped: Skipped }
   | { readonly state: "no_changes"; readonly skipped: Skipped }
-  | { readonly state: "rejected"; readonly reason: CollectRejection; readonly path: string | null; readonly code: string | null };
+  | ({ readonly state: "rejected"; readonly reason: CollectRejection } & Place);
+interface Place {
+  // 모델이 지었을 수 있고 비밀 검사를 하지 않은 이름이다. 밖으로 낼 때는 file과 rule을 쓴다.
+  readonly path: string | null;
+  // 아래 둘은 묶음을 짓다 거절했을 때만 있다. 뜻은 bundle.ts의 Rejected와 같다.
+  readonly file: number | null;
+  readonly rule: string | null;
+  readonly code: string | null;
+}
 
-const rejected = (reason: CollectRejection, path: string | null, code: string | null = null): Collected => ({ state: "rejected", reason, path, code });
+const rejected = (reason: CollectRejection, place: Partial<Place> = {}): Collected => ({ state: "rejected", reason, path: null, file: null, rule: null, code: null, ...place });
 
 // 작성 모델의 프로세스가 하나도 남지 않은 것을 확인한 뒤에 부른다.
 export async function collectBundle(input: CollectInput, protect: readonly string[], signal: AbortSignal, limits: FolderLimits = FOLDER_LIMITS): Promise<Collected> {
@@ -223,19 +231,19 @@ export async function collectBundle(input: CollectInput, protect: readonly strin
         continue;
       }
       if (before?.blob !== gitBlobSha(file.content)) {
-        if ((bytes += file.content.length) > BUNDLE_MAX_BYTES) return rejected("bundle_too_large", path);
-        if (file.content.toString("latin1", 0, LFS_POINTER.length) === LFS_POINTER) return rejected("lfs_pointer", path);
+        if ((bytes += file.content.length) > BUNDLE_MAX_BYTES) return rejected("bundle_too_large", { path });
+        if (file.content.toString("latin1", 0, LFS_POINTER.length) === LFS_POINTER) return rejected("lfs_pointer", { path });
       } else if (before.mode === file.mode) continue;
-      if (changes.length === CHANGED_FILES_MAX) return rejected("too_many_changes", null);
+      if (changes.length === CHANGED_FILES_MAX) return rejected("too_many_changes");
       changes.push({ path, file });
     }
   } catch (error) {
-    if (error instanceof FolderRefusal) return rejected(error.reason, error.path, error.code);
+    if (error instanceof FolderRefusal) return rejected(error.reason, { path: error.path, code: error.code });
     throw error;
   }
   for (const path of gone) changes.push({ path, file: null });
   const skipped = { sandbox_traces, empty_folders };
   if (changes.length === 0) return { state: "no_changes", skipped };
   const built = buildBundle({ ...rest, changes }, protect);
-  return built.ok ? { state: "collected", bundle: built.bytes, skipped } : rejected(built.reason, built.path);
+  return built.ok ? { state: "collected", bundle: built.bytes, skipped } : rejected(built.reason, { path: built.path, file: built.file, rule: built.rule });
 }

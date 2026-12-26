@@ -11,9 +11,12 @@ export interface Ending {
   readonly stage: Stage;
   // 통과하면 null이다.
   readonly reason: string | null;
+  // 모델이 지은 이름은 넣지 않는다.
   readonly path?: string | null;
   // 묶음의 entries에서 몇 번째 파일인지. 1부터 센다.
   readonly file?: number | null;
+  // 걸린 보호 목록의 글자.
+  readonly rule?: string | null;
   // 파일 시스템의 오류 코드, HTTP 상태, 비밀의 종류, 사용 한도가 풀리는 시각(unix 초).
   readonly code?: string | null;
   // 되물은 글과 선택지, 또는 못 한 까닭. 모델이 쓴 글이고 아무 검사도 지나지 않았다.
@@ -48,13 +51,14 @@ const summaryOf = ({ outcome, stage, reason }: Ending): string => {
 // forbidden은 결과의 어디에도 있으면 안 되는 값(이 역할의 자격)이다.
 export function resultOf(ending: Ending, forbidden: readonly string[]): Result {
   const clean = (text: string) => scanText(text).verdict === "clean" && !forbidden.some((secret) => text.includes(secret));
-  const { outcome, stage, reason, path = null, file = null, code = null, words = [], skipped, receipt, logWithheld = false, cleanup } = ending;
+  const { outcome, stage, reason, path = null, file = null, rule = null, code = null, words = [], skipped, receipt, logWithheld = false, cleanup } = ending;
   const items: Result["items"] = [];
   const add = (label: string, text: string, kind: Result["items"][number]["kind"] = "finding") => void items.push({ kind, text: `${label}: ${text}` });
   add("stage", stage);
   if (reason !== null) add("reason", reason);
   if (path !== null) add("path", clean(path) ? flat(path) : WITHHELD);
   if (file !== null) add("file", String(file));
+  if (rule !== null) add("rule", rule);
   if (code !== null) add("code", code);
   if (cleanup !== undefined) add("cleanup", cleanup);
   if (receipt !== undefined) {

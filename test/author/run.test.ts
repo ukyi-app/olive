@@ -20,6 +20,7 @@ import { readReceipt, verifyBundle } from "../../src/author/verify.ts";
 import { canonicalJson, type Result } from "../../src/contract/v1/index.ts";
 import { parseResult } from "../../src/contract/v1/result.ts";
 import { parseProfile } from "../../src/executor/runtime.ts";
+import { scanText } from "../../src/secret-scan/scan.ts";
 import { readText, root as repo } from "../files.ts";
 import { EMAIL, GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { makePki } from "../transport/certs.ts";
@@ -131,7 +132,8 @@ test("차례: 모델에게는 숨길 경로와 부탁을, 검증에는 원본과
 });
 
 const finished = (change: object): Steps["author"] => async () => ({ kind: "finished", output: { ...OUTPUT, status: "completed", ...change } });
-const REJECTED = { path: "src/a.ts", code: "EIO" } as const;
+const NOWHERE = { path: null, file: null, rule: null, code: null } as const;
+const REJECTED = { ...NOWHERE, path: "src/a.ts", code: "EIO" } as const;
 const SECRET_FILE = { state: "rejected", reason: "secret_in_file", path: null, code: "credential", file: 2 } as const;
 test.each<[string, Partial<Steps>, Stage | null, string, string]>([
   ["비우지 못한 작업 볼륨", { clear: async () => 1 }, null, "source", "work_not_cleared"],
@@ -152,7 +154,7 @@ test.each<[string, Partial<Steps>, Stage | null, string, string]>([
   ["세지 못한 자식", { leftover: async () => null }, "author", "processes", "author_unknown"],
   ["수집", { collect: async () => ({ state: "rejected", reason: "symlink", ...REJECTED }) }, "collect", "collect", "symlink"],
   ["비밀", { verify: async () => SECRET_FILE }, "verify", "verify", "secret_in_file"],
-  ["돌지 않은 검증", { verify: async () => ({ state: "not_run", reason: "sandbox_unavailable", path: null, code: null }) }, "verify", "verify", "sandbox_unavailable"],
+  ["돌지 않은 검증", { verify: async () => ({ state: "not_run", reason: "sandbox_unavailable", ...NOWHERE }) }, "verify", "verify", "sandbox_unavailable"],
   ["실패한 시험", { verify: async () => verdict({ outcome: "failed", exit_code: 1 }) }, "verify", "verify", "command_failed"],
   ["시간을 넘긴 시험", { verify: async () => verdict({ outcome: "timed_out", exit_code: null }) }, "verify", "verify", "command_timed_out"],
   ["쓰지 못한 파일", { save: (path) => { writeFileSync(path, "half"); throw Object.assign(new Error("x"), { code: "ENOSPC" }); } }, "save", "output", "bundle_not_written"],
@@ -162,14 +164,37 @@ test.each<[string, Partial<Steps>, Stage | null, string, string]>([
   expect([end, work, saved, left]).toEqual([["failed", stage, reason], last === null ? [] : upTo(last), null, stage === "processes" ? ["state"] : []]);
 }, 10_000);
 
-test("실패의 자리: 경로, 몇 번째 파일, 코드, 영수증, 뺀 로그를 적고, 비밀로 보이는 경로는 적지 않는다", async () => {
-  const collected = await go({ collect: async () => ({ state: "rejected", reason: "symlink", ...REJECTED }) });
-  expect(["path", "code", "file"].map((label) => itemsOf(collected.result, label))).toEqual([["src/a.ts"], ["EIO"], []]);
-  const secret = await go({ verify: async () => SECRET_FILE });
-  expect(["path", "code", "file"].map((label) => itemsOf(secret.result, label))).toEqual([[], ["credential"], ["2"]]);
-  for (const path of [`x/${GITHUB_TOKEN}`, `x/${TOKEN}`, `x/${EMAIL}`]) expect(itemsOf((await go({ collect: async () => ({ state: "rejected", reason: "symlink", path, code: null }) })).result, "path")).toEqual(["withheld"]);
+test("실패의 자리: 경로, 몇 번째 파일, 보호 규칙, 코드, 영수증, 뺀 로그를 적고, 비밀로 보이는 경로는 적지 않는다", async () => {
+  const placeOf = async (change: Partial<Steps>) => {
+    const { result } = await go(change);
+    return ["path", "file", "rule", "code"].map((label) => itemsOf(result, label));
+  };
+  const changed = (path: string): Partial<Steps> => ({ verify: async () => ({ state: "rejected", reason: "source_changed", path, file: null, code: "EIO" }) });
+  expect(await placeOf(changed("src/a.ts"))).toEqual([["src/a.ts"], [], [], ["EIO"]]);
+  expect(await placeOf({ verify: async () => SECRET_FILE })).toEqual([[], ["2"], [], ["credential"]]);
+  expect(await placeOf({ verify: async () => ({ state: "not_run", reason: "protected_path", ...NOWHERE, file: 3, rule: ".github" }) })).toEqual([[], ["3"], [".github"], []]);
+  for (const path of [`x/${GITHUB_TOKEN}`, `x/${TOKEN}`, `x/${EMAIL}`]) expect((await placeOf(changed(path)))[0]).toEqual(["withheld"]);
   const failed = await go({ verify: async () => verdict({ outcome: "failed", exit_code: 1 }, null) });
   expect([itemsOf(failed.result, "log"), itemsOf(failed.result, "code"), receiptIn(failed.result) === null]).toEqual([["withheld"], ["1"], false]);
+});
+
+test("수집의 거절: 모델이 지은 이름은 싣지 않는다. 이름표가 없어 비밀 검사가 놓치는 값이 이름에 있을 수 있다", async () => {
+  // 값만 떼어 보면 비밀의 꼴이 아니다.
+  const name = "Winter-harbor-42";
+  expect(scanText(name).verdict).toBe("clean");
+  const cases: [string, (folder: string) => void, string, string[], string[]][] = [
+    ["읽다 거절한 링크", (folder) => symlinkSync("nowhere", join(folder, name)), "symlink", [], []],
+    ["읽다 거절한 폴더 안의 링크", (folder) => (mkdirSync(join(folder, name)), symlinkSync("nowhere", join(folder, name, "x"))), "symlink", [], []],
+    ["LFS 포인터", (folder) => writeFileSync(join(folder, name), "version https://git-lfs.github.com/spec/v1\n"), "lfs_pointer", [], []],
+    ["보호 경로", (folder) => (mkdirSync(join(folder, name, ".github"), { recursive: true }), writeFileSync(join(folder, name, ".github/x"), "x\n")), "protected_path", ["2"], [".github"]],
+    ["바이너리", (folder) => writeFileSync(join(folder, name), new Uint8Array([0, 1])), "content_binary", ["2"], []],
+  ];
+  for (const [what, make, reason, file, rule] of cases) {
+    const prepare: Steps["prepare"] = async ({ folder }) => (mkdirSync(folder), writeFileSync(join(folder, "A.txt"), "a\n"), make(folder), { ok: true, leaves: [], tree: TREE });
+    const { result, end } = await go({ prepare, collect: STEPS.collect });
+    expect([what, end, itemsOf(result, "path"), itemsOf(result, "file"), itemsOf(result, "rule")]).toEqual([what, ["failed", "collect", reason], [], file, rule]);
+    expect([what, JSON.stringify(result).includes(name)]).toEqual([what, false]);
+  }
 });
 
 test("바뀐 것이 없으면 실패가 아니고, 검증하지 않고 묶음도 없다", async () => {

@@ -195,7 +195,8 @@ async function change(request: Request, target: Target, options: RoleOptions, st
   if (left !== 0) stop("processes", runningReason(left));
 
   const collected = await steps.collect({ folder: workspace, repository: target.id, base_commit, base: leaves, ...publication(output) }, [], signal);
-  if (collected.state === "rejected") return stop("collect", collected.reason, { path: collected.path, code: collected.code });
+  // 경로는 싣지 않는다: 모델이 지은 이름이고, 이름표 없는 비밀은 이름만 보아서는 알 수 없다.
+  if (collected.state === "rejected") return stop("collect", collected.reason, { file: collected.file, rule: collected.rule, code: collected.code });
   const { skipped } = collected;
   if (collected.state === "no_changes") return { ending: { outcome: "completed", stage: "collect", reason: "no_changes", skipped }, bundle: null };
 
@@ -207,7 +208,7 @@ async function change(request: Request, target: Target, options: RoleOptions, st
     [],
     signal,
   );
-  if (verified.state !== "receipt") return stop("verify", verified.reason, { path: verified.path, file: "file" in verified ? verified.file : null, code: verified.code, skipped });
+  if (verified.state !== "receipt") return stop("verify", verified.reason, { path: verified.path, file: verified.file, rule: verified.state === "not_run" ? verified.rule : null, code: verified.code, skipped });
   const { receipt, bytes, log } = verified;
   const proof = { skipped, receipt: bytes, logWithheld: log === null };
   if (receipt.outcome !== "passed") return stop("verify", `command_${receipt.outcome}`, { ...proof, code: receipt.exit_code === null ? null : String(receipt.exit_code) });
