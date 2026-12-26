@@ -36,6 +36,8 @@ export interface QueryRecord {
   readonly empty?: true;
   // 잘린 로그 답이 새 줄부터 온 것이다. 어느 쪽인지 모르면 비운다.
   readonly newest?: true;
+  // 줄인 모드의 답이다: 앱과 사람이 쓴 글을 빼고 왔다.
+  readonly withheld?: true;
 }
 
 const STATE = "state.json";

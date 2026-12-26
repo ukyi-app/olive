@@ -27,6 +27,7 @@ async function main(): Promise<void> {
     process.exit(RELAY_EXIT.listen);
   }
   console.error(`olive observation-relay: listening port=${relay.port}`);
+  console.error(`olive observation-relay: mode=${env.settings.freeText === true ? "free_text" : "facts_only"}`);
 }
 
 if (import.meta.main) await main();
