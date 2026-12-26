@@ -650,10 +650,27 @@ test("프로필의 stdin: 칸이 없으면 받지 않고, \"brief\"만 받으며
   expect(await begin(harness({ files }))).toMatchObject({ ok: true });
 });
 
+const AUTHOR_PROFILE = { ...PROFILE, role: "code_author", argv: ["/opt/claude/claude", "/work", "/olive/link"] };
+
+test("작성 역할의 링크 폴더: 프로필의 셋째 인자가 대리 소켓의 폴더와 글자까지 같을 때만 뜬다", async () => {
+  const start = (argv: readonly string[], role = "code_author") => {
+    const files = contents();
+    files.set(FILES.profile, JSON.stringify({ ...PROFILE, role, argv }));
+    return begin(harness({ files }), settings({ role: role as "code_author" }));
+  };
+  const [claude, work, link] = AUTHOR_PROFILE.argv as [string, string, string];
+  for (const argv of [[], [claude, work], [claude, work, "/olive"], [claude, work, "/olive/link/"], [claude, work, "/olive/link/agent.sock"], [claude, work, "/olive/empty"], [claude, link, work]]) {
+    expect(await start(argv), argv.join(" ")).toMatchObject({ ok: false, step: "material", code: EXECUTOR_EXIT.material, reason: "profile_link_dir_mismatch" });
+  }
+  expect(await start([claude, work, link])).toMatchObject({ ok: true });
+  // 다른 역할의 인자에는 이 뜻이 없다.
+  expect(await start([claude, work, "/olive/empty"], "diagnosis")).toMatchObject({ ok: true });
+});
+
 test("프로필의 artifact: 켠 작성 실행기는 원본 자리를 worker에 넘기고 기동 때 보고 없는 원본을 지운다. 켜지 않은 실행기는 넘기지도 지우지도 않는다", async () => {
   for (const artifact of [{ artifact: "bytes" }, {}]) {
     const files = contents();
-    files.set(FILES.profile, JSON.stringify({ ...PROFILE, role: "code_author", ...artifact }));
+    files.set(FILES.profile, JSON.stringify({ ...AUTHOR_PROFILE, ...artifact }));
     const s = settings({ role: "code_author" });
     const orphan = join(s.storeDir, "artifacts", randomUUID());
     mkdirSync(join(s.storeDir, "artifacts"), { recursive: true });
