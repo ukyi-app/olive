@@ -164,6 +164,22 @@ test("영수증이 아직 오지 않은 입력은 앞서 넣은 입력이나 앞
   }
 });
 
+test("잊은 대기 말은 잊은 때보다 이른 시계로 다시 연 장부에서도 대기열에 들지 않아 뒷말을 막지 않는다", () => {
+  const path = tempPath();
+  const ledger = ready(open(path, { clock: () => NOW + HOUR }));
+  const add = () => {
+    const requestId = id();
+    must(ledger.enqueueInput({ requestId, source: "admin-dm", sourceRef: { ref: `inbox/${requestId}`, expiresAt: NOW + 9 * HOUR }, receivedAt: NOW }));
+    return requestId;
+  };
+  const [gone, next] = [add(), add()];
+  must(ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget"), sourceRef: `inbox/${gone}`, now: NOW + HOUR }));
+  ledger.close();
+  const again = ready(open(path, { clock: () => NOW }));
+  const view = again.queueView();
+  expect(view.known && [view.value.inputs.pending.map((each) => each.requestId), view.value.inputs.expired]).toEqual([[next], [gone]]);
+});
+
 test("영수증을 잃고 세션이 바뀌어도 부탁을 낸 세션의 입력을 본다", () => {
   const w = world();
   const a = w.input(NOW + 5 * HOUR);

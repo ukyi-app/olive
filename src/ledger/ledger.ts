@@ -3095,12 +3095,13 @@ export class Ledger {
   #pendingInputs(now: number): PendingInputs {
     const processedSeq = safe((this.#db.query("SELECT COALESCE(MAX(processed_seq), 0) AS n FROM sessions").get() as { n: number }).n, "processed_seq");
     const rows = this.#db
-      .query("SELECT request_id, seq, source_ref, source_expires_at, cancelled_at FROM inputs WHERE seq > ? ORDER BY seq")
-      .all(processedSeq) as { request_id: string; seq: number; source_ref: string; source_expires_at: number; cancelled_at: number | null }[];
+      .query(`SELECT request_id, seq, source_ref, source_expires_at, cancelled_at, ${this.#sourceDigestColumn ? "source_forgotten" : "0"} AS forgotten FROM inputs WHERE seq > ? ORDER BY seq`)
+      .all(processedSeq) as { request_id: string; seq: number; source_ref: string; source_expires_at: number; cancelled_at: number | null; forgotten: number }[];
     const out: PendingInputs = { processedSeq, pending: [], cancelled: [], expired: [] };
     for (const row of rows) {
       if (row.cancelled_at !== null) out.cancelled.push(row.request_id);
-      else if (row.source_expires_at <= now) out.expired.push(row.request_id);
+      // 잊은 입력은 원문 조회의 근거가 없어 보낼 수 없다. 당겨진 만료로만 거르면 잊은 때보다 이른 시계로 다시 뜬 감독에서 맨 앞을 막는다.
+      else if (row.source_expires_at <= now || row.forgotten !== 0) out.expired.push(row.request_id);
       else out.pending.push({ requestId: row.request_id, seq: row.seq, sourceRef: { ref: row.source_ref, expiresAt: row.source_expires_at } });
     }
     return out;
