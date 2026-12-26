@@ -60,19 +60,21 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 
 ## 결과
 
-`worker_result`는 `review` 하나를 준다. 묶음의 바이트, 파일의 내용과 이름, 지적의 설명은 주지 않는다.
+`worker_result`는 `review` 하나를 준다. 묶음의 바이트, 파일의 내용과 이름, 리뷰 모델이 쓴 글은 주지 않는다.
 
 | `state` | 뜻 |
 |---|---|
-| `reviewed` | 영수증이 보관한 묶음의 것이다. `verdict`(`pass`, `changes_requested`, `cannot_review`), 지적의 수 `findings`, 비밀 검사를 지난 제목 `titles`, 제목을 싣지 않은 수 `left_out` |
+| `reviewed` | 영수증이 보관한 묶음의 것이다. `verdict`(`pass`, `changes_requested`, `cannot_review`), 지적의 수 `findings`, 심각도마다의 수 `severities`(`P0`, `P1`, `P2`, `P3`) |
 | `failed` | 리뷰하지 못했다. `stage`와 `reason`은 역할이 낸 이름이다(`src/reviewer/role.md`). 한도는 `usage_limit`, `rate_limit`, `not_in_plan`이다. 받지 않는 요금제는 이름을 빼고 `plan_unsupported`로만 준다 |
 | `bundle_lost` | 견줄 묶음이 보관소에 없다 |
-| `unverified` | 영수증이 없거나 이 묶음의 것이 아니거나, 실행의 끝이 판정과 다르다. 판정이 `pass`나 `changes_requested`면 `completed`, `cannot_review`면 `failed`로 끝나야 한다 |
+| `unverified` | 영수증이 없거나 이 묶음의 것이 아니거나, 심각도마다의 수가 없거나 영수증의 수와 다르거나(`counts_mismatch`), 실행의 끝이 판정과 다르다. 판정이 `pass`나 `changes_requested`면 `completed`, `cannot_review`면 `failed`로 끝나야 한다 |
 | `withheld` | 비밀로 보이는 글이 있어 결과 전체를 막았다 |
 
 **통과는 `verdict`가 `pass`인 것 하나뿐이다.** 지적이 0개여도 다른 판정이면 통과가 아니다.
 
-**변경한 파일의 경로나 이름이 든 제목은 빼고 `left_out`에 센다.** 대소문자와 폭이 다른 글자, 보이지 않는 글자는 같은 이름으로 본다. 낱말의 경계는 보지 않아, 이름이 짧은 파일을 고친 변경에서는 상관없는 제목도 빠질 수 있다. 바꾸지 않은 파일의 이름은 가리지 못한다.
+**지적의 제목은 주지 않는다.** 믿지 못할 코드를 읽은 모델이 쓴 글이라 파일 이름이나 지시가 옮겨 올 수 있고, 걸러도 다른 표기로 남는다. 본체는 무엇이 문제인지 모르고 심각도마다의 수만 안다.
+
+**제목은 결과 보관소에만 있다**(`OLIVE_RESULT_DIR`의 그 리뷰 실행의 기록, 맡긴 입력이 끝나면 지운다). 꺼내 보는 관리 명령은 없다(`src/supervisor/admin/protocol.ts`의 `ADMIN_COMMANDS`). 설명과 고치는 법은 역할이 결과에 싣지 않아 보관되지 않는다.
 
 게시 도구가 쓸 짝은 `publicationWork`가 준다: 같은 입력, 두 역할, 둘 다 `finalized`, 키의 작성 실행 ID, 리뷰 실행의 snapshot digest가 모두 맞을 때만 리뷰를 싣는다. 조립에는 잇지 않았다.
 

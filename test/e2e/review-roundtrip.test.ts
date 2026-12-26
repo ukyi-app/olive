@@ -129,7 +129,7 @@ async function scene(admitted: boolean) {
   return { w, sup, writing, reviewing, said, runs, answers: (name: string) => modelResults(w).filter((r) => r.name === name).map(textOf) };
 }
 
-test("작성이 낸 묶음이 바이트까지 그대로 리뷰어에게 가고, 그 묶음의 판정과 제목만 돌아온다. 한도로 끝난 리뷰도 다음 부탁의 자리를 막지 않는다", async () => {
+test("작성이 낸 묶음이 바이트까지 그대로 리뷰어에게 가고, 그 묶음의 판정과 지적의 수만 돌아온다. 한도로 끝난 리뷰도 다음 부탁의 자리를 막지 않는다", async () => {
   const s = await scene(true);
   const reads = s.sup.credentialReads.length;
   const input = await s.sup.front.submit([ask("README의 인사말을 고친다"), RESULT, ASK_REVIEW, RESULT, SAY]);
@@ -138,7 +138,7 @@ test("작성이 낸 묶음이 바이트까지 그대로 리뷰어에게 가고, 
   expect(Buffer.compare(s.reviewing.file("input.bin"), bundle)).toBe(0);
   expect(JSON.parse(s.reviewing.received())).toEqual({ format: "olive-review-request/v1", kind: "self_review", repository: SMOKE.repository, base_commit: PINNED.commit, base_tree: PINNED.tree, bundle_digest: sha256(bundle), request: "README의 인사말을 고친다" });
   expect(s.answers("start_worker")[1]).toEqual({ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment" });
-  expect(s.answers("worker_result").at(-1)).toEqual({ outcome: "ok", tool: "worker_result", ref: expect.any(String), review: { state: "reviewed", verdict: "changes_requested", findings: 1, titles: ["P1 인사말이 틀렸다"], left_out: 0 } });
+  expect(s.answers("worker_result").at(-1)).toEqual({ outcome: "ok", tool: "worker_result", ref: expect.any(String), review: { state: "reviewed", verdict: "changes_requested", findings: 1, severities: { P0: 0, P1: 1, P2: 0, P3: 0 } } });
 
   const [writing, reviewing] = (["code_author", "pr_review"] as const).map((role) => s.runs().filter((run) => run.role === role));
   expect([writing!.length, reviewing!.map(({ snapshotDigest, state }) => [snapshotDigest, state])]).toEqual([1, [[sha256(bundle), "finalized"]]]);
