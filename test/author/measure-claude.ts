@@ -129,7 +129,7 @@ async function turn(make: (dirs: Dirs) => Turn) {
   const sessionId = crypto.randomUUID();
   const argv = authorArgv({ workspace: dirs.work, sessionId, settings });
   const env = {
-    ...authorEnv({ home, config, tmp, token: TOKEN, route: { kind: "relay", url } }),
+    ...authorEnv({ home, config, tmp, token: TOKEN, relayUrl: url }),
     ...(plan.path === undefined ? {} : { PATH: plan.path }),
     CLAUDE_CODE_MAX_RETRIES: "0",
     ...plan.env,
@@ -277,24 +277,29 @@ for (const length of [73, 74, 75, 76, 77, 90]) {
 }
 // 제품의 입구로 한 번: 정상, 시간 초과, 취소.
 {
+  const running = (name: RegExp) =>
+    readdirSync("/proc").filter((pid) => /^\d+$/.test(pid)).flatMap((pid) => {
+      try {
+        const line = readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ");
+        return name.test(line) ? [line.slice(0, 60)] : [];
+      } catch {
+        return [];
+      }
+    });
   const run = async (calls: (dirs: Dirs) => Call[], totalMs: number, signal = new AbortController().signal, graceMs = AUTHOR_LIMITS.graceMs) => {
     const dirs = layout();
     const before = list(dirs.work);
     requests = [];
     reply = { calls: calls(dirs) };
+    // sleep이 뜬 적이 없으면 "남은 것이 없다"는 근거가 못 된다.
+    let slept = false;
+    const watch = setInterval(() => void (slept ||= running(/sleep 4[0-9]/).length > 0), 100);
     const began = Date.now();
-    const end = await runAuthor({ claudeBin, workspace: dirs.work, stateDir: dirs.state, hidden: [dirs.hidden], auth: { method: "subscription", token: TOKEN }, route: { kind: "relay", url }, prompt: { instruction: "고정 지시", request: "부탁", now: new Date() }, limits: { ...AUTHOR_LIMITS, totalMs, graceMs }, signal });
+    const end = await runAuthor({ claudeBin, workspace: dirs.work, stateDir: dirs.state, hidden: [dirs.hidden], auth: { method: "subscription", token: TOKEN }, relayUrl: url, prompt: { instruction: "고정 지시", request: "부탁", now: new Date() }, limits: { ...AUTHOR_LIMITS, totalMs, graceMs }, signal });
     const ms = Date.now() - began;
+    clearInterval(watch);
     await Bun.sleep(300);
-    const left = readdirSync("/proc").filter((pid) => /^\d+$/.test(pid)).flatMap((pid) => {
-      try {
-        const line = readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ");
-        return /sleep 4[0-9]|bwrap|socat/.test(line) ? [line.slice(0, 60)] : [];
-      } catch {
-        return [];
-      }
-    });
-    return { end, ms, left, added: list(dirs.work).filter((name) => !before.includes(name)), token: [...holding(dirs.state, TOKEN), ...holding(dirs.work, TOKEN)] };
+    return { end, ms, slept, left: running(/sleep 4[0-9]|bwrap|socat/), added: list(dirs.work).filter((name) => !before.includes(name)), token: [...holding(dirs.state, TOKEN), ...holding(dirs.work, TOKEN)] };
   };
   print("run:finished", await run((dirs) => boundary(dirs).slice(0, 4), 60_000));
   print("run:timed_out", await run(() => [bash("s", "sleep 47")], 6_000));

@@ -1,6 +1,6 @@
-// 시험용 가짜 Claude Code. 받은 것을 기록 파일에 적고, 정해 둔 걸음대로 표준 출력에 낸다. 줄의 꼴은 stream-events.ts에 있다.
+// 시험용 가짜 Claude Code. 받은 것을 기록 파일에 한 줄로 더하고(줄 수가 불린 횟수다), 정해 둔 걸음대로 표준 출력에 낸다. 줄의 꼴은 stream-events.ts에 있다.
 // 인자: <대본 JSON 파일> <기록 파일> <Claude Code의 인자…>
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 
 // 줄에 적으면 --session-id로 받은 값과 자격 값으로 바뀐다.
 export const SESSION = "{SESSION}";
@@ -27,7 +27,7 @@ export interface Started {
 if (import.meta.main) {
   const [scriptFile, noteFile, ...argv] = process.argv.slice(2) as [string, string, ...string[]];
   const started: Started = { argv, env: process.env as Record<string, string>, stdin: await Bun.stdin.text(), cwd: process.cwd(), pid: process.pid };
-  writeFileSync(noteFile, JSON.stringify(started));
+  appendFileSync(noteFile, `${JSON.stringify(started)}\n`);
   const session = argv[argv.indexOf("--session-id") + 1]!;
   for (const step of JSON.parse(readFileSync(scriptFile, "utf8")) as Step[]) {
     if ("line" in step) await Bun.write(Bun.stdout, `${JSON.stringify(step.line).replaceAll(SESSION, session).replaceAll(TOKEN, process.env.CLAUDE_CODE_OAUTH_TOKEN!)}\n`);

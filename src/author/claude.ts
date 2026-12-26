@@ -2,7 +2,7 @@
 // 인자와 환경은 여기서 고정 값으로만 만든다. 맡긴 글은 표준 입력으로만, 자격은 환경 이름 하나로만 준다. 기록을 남기지 않는다.
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { bodyProxyFromEnv, CLAUDE_PATH, CREDENTIAL_ENV, PROXY_ENV } from "../body/config.ts";
+import { CLAUDE_PATH, CREDENTIAL_ENV } from "../body/config.ts";
 import { questionInput } from "../diagnosis/claude.ts";
 import { relayUrlFrom } from "../diagnosis/settings.ts";
 import { authorSettings, LOOSE_DIRS, rulePathOk, writeRule } from "./claude-settings.ts";
@@ -24,13 +24,6 @@ export interface AuthorLimits {
 
 export const AUTHOR_LIMITS: AuthorLimits = { totalMs: 30 * 60_000, graceMs: 3_000, lineBytes: 1024 * 1024, outputBytes: 16 * 1024 * 1024 };
 
-// 모델로 가는 길 하나. 둘을 함께 주지 않는다: 중계로 갈 요청이 프록시로 새거나 그 반대가 된다.
-export type ModelRoute =
-  // 모델 중계. http://<IP>:<포트>. 자격은 중계가 바꿔 넣으므로 token은 가짜다.
-  | { readonly kind: "relay"; readonly url: string }
-  // 바깥으로 나가는 프록시. http://<호스트>:<포트>.
-  | { readonly kind: "proxy"; readonly url: string };
-
 export interface AuthorOptions {
   readonly claudeBin: string;
   // 원본을 푼 폴더. 모델이 쓸 수 있는 곳은 여기뿐이다.
@@ -41,7 +34,8 @@ export interface AuthorOptions {
   readonly hidden: readonly string[];
   // method는 설정에서 온 글 그대로다. 구독이 아니면 띄우지 않는다.
   readonly auth: { readonly method: string; readonly token: string };
-  readonly route: ModelRoute;
+  // 모델 중계. http://<IP>:<포트>. 모델로 가는 길은 이것 하나다. 자격은 중계가 바꿔 넣으므로 token은 가짜다.
+  readonly relayUrl: string;
   // instruction은 코드가 정한 글이고 request는 맡긴 글이다.
   readonly prompt: { readonly instruction: string; readonly request: string; readonly now: Date };
   readonly limits: AuthorLimits;
@@ -54,7 +48,7 @@ export interface AuthorOptions {
 export type NotStarted =
   | "auth_not_subscription"
   | "credential_unusable"
-  | "route_invalid"
+  | "relay_invalid"
   | "path_invalid"
   // 샌드박스 도구가 없거나 관리 설정이 있다. 어느 것인지는 imageProblems가 말한다.
   | "image_unfit"
@@ -107,7 +101,7 @@ export function authorArgv(plan: { readonly workspace: string; readonly sessionI
   return argv;
 }
 
-export function authorEnv(plan: { readonly home: string; readonly config: string; readonly tmp: string; readonly token: string; readonly route: ModelRoute }): Record<string, string> {
+export function authorEnv(plan: { readonly home: string; readonly config: string; readonly tmp: string; readonly token: string; readonly relayUrl: string }): Record<string, string> {
   return {
     HOME: plan.home,
     PATH: CLAUDE_PATH,
@@ -115,7 +109,7 @@ export function authorEnv(plan: { readonly home: string; readonly config: string
     TMPDIR: plan.tmp,
     CLAUDE_CONFIG_DIR: plan.config,
     [CREDENTIAL_ENV]: plan.token,
-    ...(plan.route.kind === "relay" ? { ANTHROPIC_BASE_URL: plan.route.url } : { [PROXY_ENV]: plan.route.url }),
+    ANTHROPIC_BASE_URL: plan.relayUrl,
     // 도구가 띄우는 프로세스의 환경에서 자격을 지우고, 따로 가둔 PID 공간에서 돌린다. bwrap이 없으면 Claude Code가 뜨지 않는다.
     CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
     // 맡긴 글의 @경로를 파일 내용으로 바꾸지 않게 한다. 첫 겹은 questionInput이다.
@@ -148,9 +142,10 @@ const PROBE_ARGV = [
 ] as const;
 const PROBE_MS = 10_000;
 
-async function sandboxWorks(root = "/"): Promise<boolean> {
+async function sandboxWorks(signal: AbortSignal, root = "/"): Promise<boolean> {
   try {
-    const probe = Bun.spawn([join(root, "usr/bin/bwrap"), ...PROBE_ARGV], { env: { PATH: CLAUDE_PATH }, stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: PROBE_MS, killSignal: "SIGKILL" });
+    // 이미 취소됐으면 Bun.spawn은 띄우지 않고 던진다.
+    const probe = Bun.spawn([join(root, "usr/bin/bwrap"), ...PROBE_ARGV], { env: { PATH: CLAUDE_PATH }, stdin: "ignore", stdout: "ignore", stderr: "ignore", signal, timeout: PROBE_MS, killSignal: "SIGKILL" });
     return (await probe.exited) === 0;
   } catch {
     return false;
@@ -188,23 +183,20 @@ function pathsOk({ claudeBin, workspace, stateDir, hidden, root = "/" }: AuthorO
   return isAbsolute(claudeBin) && rulePathOk(workspace) && apart && !loose && short && [workspace, stateDir, ...hidden].every(realPath);
 }
 
-function routeOk({ kind, url }: ModelRoute): boolean {
-  if (kind === "relay") return relayUrlFrom(url) !== null;
-  const proxy = bodyProxyFromEnv({ [PROXY_ENV]: url });
-  return kind === "proxy" && proxy.kind === "set" && proxy.url === url;
-}
-
 const notStarted = (reason: NotStarted): AuthorEnd => ({ kind: "not_started", reason });
 
 export async function runAuthor(options: AuthorOptions): Promise<AuthorEnd> {
-  const { auth, route, stateDir, workspace, limits, signal } = options;
+  const { auth, relayUrl, stateDir, workspace, limits, signal } = options;
   // sk-ant-api는 API 키의 머리다. 구독이라고 적고 키를 넣은 설정도 거절한다.
   if (auth.method !== "subscription" || auth.token.startsWith("sk-ant-api")) return notStarted("auth_not_subscription");
   if (!TOKEN.test(auth.token)) return notStarted("credential_unusable");
-  if (!routeOk(route)) return notStarted("route_invalid");
+  if (relayUrlFrom(relayUrl) === null) return notStarted("relay_invalid");
   if (!pathsOk(options)) return notStarted("path_invalid");
   if (imageProblems(options.root).length > 0) return notStarted("image_unfit");
-  if (!(await sandboxWorks(options.root))) return notStarted("sandbox_unusable");
+  const works = await sandboxWorks(signal, options.root);
+  // 여기서 띄우기까지 await를 두지 않는다. 두면 그 사이의 취소가 Claude Code를 띄운다.
+  if (signal.aborted) return notStarted("cancelled");
+  if (!works) return notStarted("sandbox_unusable");
 
   const [home, config, tmp] = [join(stateDir, "home"), join(stateDir, "config"), join(stateDir, "tmp")];
   try {
@@ -215,11 +207,10 @@ export async function runAuthor(options: AuthorOptions): Promise<AuthorEnd> {
   }
   const sessionId = crypto.randomUUID();
   const argv = authorArgv({ workspace, sessionId, settings: authorSettings({ config, tmp, hidden: options.hidden }) });
-  const env = authorEnv({ home, config, tmp, token: auth.token, route });
+  const env = authorEnv({ home, config, tmp, token: auth.token, relayUrl });
   const input = `${options.prompt.instruction}\n${questionInput(options.prompt.request, options.prompt.now)}`;
   const others = Object.entries(env).flatMap(([name, value]) => (name === CREDENTIAL_ENV ? [] : [value]));
   if ([options.claudeBin, ...argv, ...others, input].some((text) => text.includes(auth.token))) return notStarted("credential_exposed");
-  if (signal.aborted) return notStarted("cancelled");
 
   let child: Bun.Subprocess<Uint8Array, "pipe", "ignore">;
   try {
@@ -255,6 +246,7 @@ export async function runAuthor(options: AuthorOptions): Promise<AuthorEnd> {
     if (!fits) stop({ kind: "failed", reason: "output_limit" });
   });
 
+  // 직접 띄운 자식의 끝만 확인한다. 후손은 남을 수 있다(claude.md).
   const code = await child.exited;
   clearTimeout(deadline);
   clearTimeout(killer);

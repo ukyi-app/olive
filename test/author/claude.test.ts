@@ -10,6 +10,7 @@ import { SESSION, type Started, type Step, TOKEN as TOKEN_MARK } from "./fake-cl
 import { calls, init, OUTPUT, result } from "./stream-events.ts";
 
 const TOKEN = "sk-ant-oat01-FAKE-not-a-real-token-0123456789";
+const RELAY = "http://203.0.113.7:8080";
 const roots: string[] = [];
 afterAll(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
@@ -41,41 +42,55 @@ async function run(steps: readonly Step[], change: Change = {}, prepare: (at: Im
     stateDir: at.state,
     hidden: [at.seed],
     auth: { method: "subscription", token: TOKEN },
-    route: { kind: "relay", url: "http://203.0.113.7:8080" },
+    relayUrl: RELAY,
     prompt: { instruction: "고정 지시", request: "부탁 @/etc/hostname", now: new Date("2026-01-02T03:04:05Z") },
     limits: AUTHOR_LIMITS,
     signal: new AbortController().signal,
     root: at.root,
     ...(typeof change === "function" ? change(at) : change),
   });
-  const started = existsSync(at.notes) ? (JSON.parse(readFileSync(at.notes, "utf8")) as Started) : null;
+  const launches = existsSync(at.notes) ? readFileSync(at.notes, "utf8").trim().split("\n") : [];
+  expect(launches.length).toBeLessThanOrEqual(1);
+  const started = launches[0] === undefined ? null : (JSON.parse(launches[0]) as Started);
   return { at, end, started };
 }
 const line = (event: object): Step => ({ line: event });
 const START = line(init(SESSION));
 const FINE = [START, line(calls(SESSION, "Bash")), line(result(SESSION))];
 const alive = (pid: number) => existsSync(`/proc/${pid}`);
+// 파일이 생기면 취소한다.
+function abortWhen(path: string): AbortSignal {
+  const controller = new AbortController();
+  const timer = setInterval(() => {
+    if (!existsSync(path)) return;
+    clearInterval(timer);
+    controller.abort();
+  }, 20);
+  return controller.signal;
+}
 
+const ARGV = (workspace: string, session: string, settings: string) => [
+  "-p",
+  "--model", "claude-opus-5-5",
+  "--output-format", "stream-json",
+  "--verbose",
+  "--json-schema", JSON.stringify(OUTPUT_SCHEMA),
+  "--session-id", session,
+  "--no-session-persistence",
+  "--tools", "Bash,Read,Edit,Write",
+  "--allowedTools", "Bash", "Read", `Edit(/${workspace}/**)`,
+  "--permission-mode", "default",
+  "--setting-sources", "user",
+  "--safe-mode",
+  "--strict-mcp-config",
+  "--mcp-config", '{"mcpServers":{}}',
+  "--disable-slash-commands",
+  "--include-hook-events",
+  "--settings", settings,
+];
 test("Claude Code의 인자 전체: 도구 넷, 작업 폴더 안의 쓰기, 묻는 권한 방식", () => {
-  expect(authorArgv({ workspace: "/work/repo", sessionId: "11111111-1111-4111-8111-111111111111", settings: "{}" })).toEqual([
-    "-p",
-    "--model", "claude-opus-5-5",
-    "--output-format", "stream-json",
-    "--verbose",
-    "--json-schema", JSON.stringify(OUTPUT_SCHEMA),
-    "--session-id", "11111111-1111-4111-8111-111111111111",
-    "--no-session-persistence",
-    "--tools", "Bash,Read,Edit,Write",
-    "--allowedTools", "Bash", "Read", "Edit(//work/repo/**)",
-    "--permission-mode", "default",
-    "--setting-sources", "user",
-    "--safe-mode",
-    "--strict-mcp-config",
-    "--mcp-config", '{"mcpServers":{}}',
-    "--disable-slash-commands",
-    "--include-hook-events",
-    "--settings", "{}",
-  ]);
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  expect(authorArgv({ workspace: "/work/repo", sessionId, settings: "{}" })).toEqual(ARGV("/work/repo", sessionId, "{}"));
 });
 
 test("금지 플래그가 끼어들면 인자를 만들지 않는다", () => {
@@ -86,14 +101,14 @@ test("금지 플래그가 끼어들면 인자를 만들지 않는다", () => {
 });
 
 test("Claude Code의 환경 전체: 도구의 환경에서 자격을 지우고, 모델로 가는 길은 하나다", () => {
-  const plan = { home: "/s/home", config: "/s/config", tmp: "/s/tmp", token: TOKEN };
-  const env = {
+  expect(authorEnv({ home: "/s/home", config: "/s/config", tmp: "/s/tmp", token: TOKEN, relayUrl: RELAY })).toEqual({
     HOME: "/s/home",
     PATH: "/usr/local/bin:/usr/bin:/bin",
     LANG: "C.UTF-8",
     TMPDIR: "/s/tmp",
     CLAUDE_CONFIG_DIR: "/s/config",
     CLAUDE_CODE_OAUTH_TOKEN: TOKEN,
+    ANTHROPIC_BASE_URL: "http://203.0.113.7:8080",
     CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
     CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
     CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1",
@@ -104,9 +119,7 @@ test("Claude Code의 환경 전체: 도구의 환경에서 자격을 지우고, 
     DISABLE_FEEDBACK_COMMAND: "1",
     DISABLE_TELEMETRY: "1",
     DISABLE_UPDATES: "1",
-  };
-  expect(authorEnv({ ...plan, route: { kind: "relay", url: "http://203.0.113.7:8080" } })).toEqual({ ...env, ANTHROPIC_BASE_URL: "http://203.0.113.7:8080" });
-  expect(authorEnv({ ...plan, route: { kind: "proxy", url: "http://egress:3128" } })).toEqual({ ...env, HTTPS_PROXY: "http://egress:3128" });
+  });
 });
 
 test("합의한 상한: 30분, 줄 1MiB, 전체 16MiB", () => {
@@ -121,21 +134,16 @@ test("작업 폴더에서 한 번 띄워 끝을 준다. 맡긴 글은 표준 입
   // @경로가 파일로 읽히지 않는 꼴이다.
   expect(started!.stdin).not.toContain("@/etc/hostname");
   expect(started!.stdin).toContain("부탁");
-  expect(started!.argv.join("\n")).not.toContain("부탁");
   const dirs = { config: join(at.state, "config"), tmp: join(at.state, "tmp") };
-  expect(started!.argv.at(-1)).toBe(authorSettings({ ...dirs, hidden: [at.seed] }));
+  const session = started!.argv[started!.argv.indexOf("--session-id") + 1]!;
+  expect(session).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(started!.argv).toEqual(ARGV(at.work, session, authorSettings({ ...dirs, hidden: [at.seed] })));
   const { PWD: _, SHLVL: __, _: ___, ...env } = started!.env;
-  expect(env).toEqual(authorEnv({ home: join(at.state, "home"), ...dirs, token: TOKEN, route: { kind: "relay", url: "http://203.0.113.7:8080" } }));
+  expect(env).toEqual(authorEnv({ home: join(at.state, "home"), ...dirs, token: TOKEN, relayUrl: RELAY }));
   expect(readdirSync(at.state).sort().map((name) => [name, statSync(join(at.state, name)).mode & 0o777])).toEqual([["config", 0o700], ["home", 0o700], ["tmp", 0o700]]);
 });
 
-test("프록시로도 모델에 간다", async () => {
-  const { end, started } = await run(FINE, { route: { kind: "proxy", url: "http://egress:3128" } });
-  expect([end.kind, started!.env.HTTPS_PROXY, "ANTHROPIC_BASE_URL" in started!.env]).toEqual(["finished", "http://egress:3128", false]);
-});
-
 const auth = (method: string, token = TOKEN) => ({ auth: { method, token } });
-const route = (kind: string, url: string) => ({ route: { kind, url } as never });
 const rejects: readonly [string, string, Change, ((at: Image) => void)?][] = [
   ["API 키 방식", "auth_not_subscription", auth("api_key")],
   ["다른 제공자(bedrock)", "auth_not_subscription", auth("bedrock")],
@@ -144,10 +152,8 @@ const rejects: readonly [string, string, Change, ((at: Image) => void)?][] = [
   ["구독이라고 적은 API 키", "auth_not_subscription", auth("subscription", "sk-ant-api03-FAKE-not-a-real-key-0123456789")],
   ["빈 자격", "credential_unusable", auth("subscription", "")],
   ["줄바꿈이 든 자격", "credential_unusable", auth("subscription", `${TOKEN}\n`)],
-  ["중계가 https", "route_invalid", route("relay", "https://203.0.113.7:8080")],
-  ["중계가 이름", "route_invalid", route("relay", "http://relay:8080")],
-  ["프록시에 경로", "route_invalid", route("proxy", "http://egress:3128/x")],
-  ["모르는 길", "route_invalid", route("direct", "http://203.0.113.7:8080")],
+  ["중계가 https", "relay_invalid", { relayUrl: "https://203.0.113.7:8080" }],
+  ["중계가 이름", "relay_invalid", { relayUrl: "http://relay:8080" }],
   ["상대 경로의 프로그램", "path_invalid", { claudeBin: "claude" }],
   ["작업 폴더가 없다", "path_invalid", (at) => ({ workspace: join(at.root, "none") })],
   ["작업 폴더가 심링크", "path_invalid", (at) => ({ workspace: join(at.root, "link") }), (at) => symlinkSync(at.work, join(at.root, "link"))],
@@ -166,7 +172,6 @@ const rejects: readonly [string, string, Change, ((at: Image) => void)?][] = [
   ["실행할 수 없는 bwrap", "sandbox_unusable", {}, (at) => chmodSync(join(at.root, "usr/bin/bwrap"), 0o644)],
   ["앞 실행이 남긴 설정 폴더", "state_dir_failed", {}, (at) => mkdirSync(join(at.state, "config"))],
   ["맡긴 글에 자격", "credential_exposed", { prompt: { instruction: "x", request: TOKEN, now: new Date() } }],
-  ["이미 취소됨", "cancelled", { signal: AbortSignal.abort() }],
 ];
 for (const [name, reason, change, prepare] of rejects) {
   test(`띄우지 않는다: ${name}`, async () => {
@@ -174,6 +179,21 @@ for (const [name, reason, change, prepare] of rejects) {
     expect([end, started]).toEqual([{ kind: "not_started", reason } as AuthorEnd, null]);
   });
 }
+
+test("띄우지 않는다: 이미 취소됐으면 샌드박스 확인도 돌리지 않고 폴더도 만들지 않는다", async () => {
+  const { at, end, started } = await run(FINE, { signal: AbortSignal.abort() }, ({ root }) => program(join(root, "usr/bin/bwrap"), `echo ran > '${root}/probe'`));
+  expect([end, started]).toEqual([{ kind: "not_started", reason: "cancelled" }, null]);
+  expect([existsSync(join(at.root, "probe")), readdirSync(at.state)]).toEqual([false, []]);
+});
+
+test("띄우지 않는다: 샌드박스 확인 중에 취소되면 확인을 끝내고 폴더를 만들지 않는다", async () => {
+  const began = Date.now();
+  // 확인이 스스로 끝나면 0이다: 취소를 보지 않으면 그대로 Claude Code를 띄운다.
+  const { at, end, started } = await run(FINE, (at) => ({ signal: abortWhen(join(at.root, "probe")) }), ({ root }) => program(join(root, "usr/bin/bwrap"), `echo $$ > '${root}/pid'; mv '${root}/pid' '${root}/probe'; exec /usr/bin/sleep 3`));
+  expect([end, started]).toEqual([{ kind: "not_started", reason: "cancelled" }, null]);
+  expect(Date.now() - began).toBeLessThan(2_500);
+  expect([alive(Number(readFileSync(join(at.root, "probe"), "utf8"))), readdirSync(at.state)]).toEqual([false, []]);
+});
 
 test("띄우지 않는다: 프로그램이 없다", async () => {
   const { end } = await run([], (at) => ({ claudeBin: join(at.root, "none") }));
@@ -215,15 +235,7 @@ for (const hang of ["polite", "stubborn"] as const) {
 }
 
 test("취소", async () => {
-  const { end, started } = await run([START, { hang: "polite" }], (at) => {
-    const controller = new AbortController();
-    const timer = setInterval(() => {
-      if (!existsSync(at.notes)) return;
-      clearInterval(timer);
-      controller.abort();
-    }, 20);
-    return { signal: controller.signal };
-  });
+  const { end, started } = await run([START, { hang: "polite" }], (at) => ({ signal: abortWhen(at.notes) }));
   expect([end, alive(started!.pid)]).toEqual([{ kind: "cancelled" }, false]);
 });
 
