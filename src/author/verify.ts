@@ -1,0 +1,273 @@
+// 변경 묶음을 정해진 명령 하나로 검증하고, 그 결과를 묶음의 digest에 묶은 영수증을 낸다. 밖으로 나갈 바이트(묶음과 로그)의 비밀 검사도 여기서 한다.
+// 차례와 까닭의 표, 남은 프로세스를 세는 법의 한계는 verify.md에 있다.
+import { createHash } from "node:crypto";
+import { readdir, readFile, readlink } from "node:fs/promises";
+import { canonicalJson } from "../contract/v1/index.ts";
+import { int, literal, nullable, object, oneOf, type Parsed, pattern, SchemaError, sha256, time } from "../contract/v1/schema.ts";
+import { type FindingKind, scanText } from "../secret-scan/scan.ts";
+import type { ArchiveFile } from "./archive.ts";
+import { type BundleHead, readBundle } from "./bundle.ts";
+import { COMMANDS, type CommandTable } from "./commands.ts";
+import { GIT_SHA } from "./git-object.ts";
+import { type NotRunReason, runSandboxed, type SandboxDeps } from "./sandbox.ts";
+import { checkSource, rebuildSource, type SourceRejection } from "./source.ts";
+
+const digest = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
+
+// ---- 영수증 ----
+
+export const RECEIPT_FORMAT = "olive-verification-receipt/v1";
+export const OUTCOMES = ["passed", "failed", "timed_out", "output_limit", "exit_unknown", "stop_unconfirmed"] as const;
+export type Outcome = (typeof OUTCOMES)[number];
+
+const gitSha = pattern(GIT_SHA);
+const SHAPE = {
+  format: literal(RECEIPT_FORMAT),
+  bundle_digest: sha256,
+  repository: int(1),
+  base_commit: gitSha,
+  result_tree: gitSha,
+  command_id: pattern(/^[a-z][a-z0-9-]{0,63}$/),
+  commands_revision: sha256,
+  tool_digest: sha256,
+  // 통과는 passed 하나뿐이다.
+  outcome: oneOf(OUTCOMES),
+  exit_code: nullable(int(0, 255)),
+  // 함께 돌려준 로그의 SHA-256. 로그를 뺐으면 null이다: 짧은 비밀은 해시에서 되찾을 수 있다.
+  log_digest: nullable(sha256),
+  log_bytes: int(0),
+  verified_at: time,
+};
+const parseReceipt = object(SHAPE);
+export type Receipt = Parsed<typeof SHAPE>;
+
+export type ReceiptRejection = "receipt_unreadable" | "receipt_shape" | "receipt_inconsistent" | "other_bundle" | "commands_changed";
+
+// 영수증과 묶음을 함께 받는다. head는 readBundle이 이 묶음에서 읽은 머리다.
+export function readReceipt(bytes: Uint8Array, bundle: Uint8Array, head: BundleHead, commands: CommandTable = COMMANDS): { readonly ok: true; readonly receipt: Receipt } | { readonly ok: false; readonly reason: ReceiptRejection } {
+  const refuse = (reason: ReceiptRejection) => ({ ok: false, reason }) as const;
+  let receipt: Receipt;
+  try {
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+    receipt = parseReceipt(value, "receipt");
+  } catch (error) {
+    return refuse(error instanceof SchemaError ? "receipt_shape" : "receipt_unreadable");
+  }
+  // 같은 칸을 두 번 적은 글은 읽는 쪽마다 다른 값을 고른다.
+  if (!Buffer.from(canonicalJson(receipt)).equals(bytes)) return refuse("receipt_unreadable");
+  const { outcome, exit_code } = receipt;
+  if (outcome === "passed" ? exit_code !== 0 : outcome === "failed" ? exit_code === null || exit_code === 0 : exit_code !== null) return refuse("receipt_inconsistent");
+  if (receipt.bundle_digest !== digest(bundle) || (["repository", "base_commit", "result_tree"] as const).some((name) => receipt[name] !== head[name])) return refuse("other_bundle");
+  if (receipt.commands_revision !== commands.revision || receipt.tool_digest !== commands.find(receipt.repository, receipt.command_id)?.toolchain.sha256) return refuse("commands_changed");
+  return { ok: true, receipt };
+}
+
+// ---- 남은 프로세스 ----
+
+const SCANS = 3;
+const SCAN_GAP_MS = 25;
+
+// 이 PID 공간에서 자기와 자기 조상이 아닌 산 프로세스의 수. 확인하지 못했으면 null이다.
+export async function leftoverProcesses(proc = "/proc"): Promise<number | null> {
+  try {
+    for (let scan = 0; scan < SCANS; scan++) {
+      if (scan > 0) await Bun.sleep(SCAN_GAP_MS);
+      const count = await countOthers(proc);
+      if (count !== 0) return count;
+    }
+    return 0;
+  } catch {
+    // 읽는 사이에 사라진 것도 여기다. 번호를 옮겨 다니는 프로세스는 늘 그렇게 보여, 끝났다는 증거가 아니다.
+    return null;
+  }
+}
+
+async function countOthers(proc: string): Promise<number | null> {
+  // 다른 PID 공간의 /proc이면 자기 번호가 다르거나 번호가 둘 이상이다.
+  if ((await readlink(`${proc}/self`)) !== String(process.pid)) return null;
+  if (await hidesProcesses(proc)) return null;
+  const seen = new Map<number, { parent: number; dead: boolean }>();
+  for (const name of await readdir(proc)) {
+    if (!/^\d+$/.test(name)) continue;
+    const status = await readFile(`${proc}/${name}/status`, "utf8");
+    const field = (key: string) => new RegExp(`^${key}:[ \\t]+(.+)$`, "m").exec(status)?.[1]?.trim();
+    const [state, parent, threads] = [field("State"), field("PPid"), field("Threads")];
+    if (state === undefined || parent === undefined || threads === undefined) return null;
+    if (Number(name) === process.pid && field("NSpid") !== name) return null;
+    // 거두지 않은 좀비에는 도는 코드가 없다. 앞머리 스레드만 끝난 프로세스도 Z로 보이지만 그때는 스레드가 둘 이상이다.
+    seen.set(Number(name), { parent: Number(parent), dead: /^[ZX]/i.test(state) && Number(threads) <= 1 });
+  }
+  for (let pid = process.pid; pid !== 0; ) {
+    const own = seen.get(pid);
+    if (own === undefined) return null;
+    seen.delete(pid);
+    pid = own.parent;
+  }
+  return [...seen.values()].filter(({ dead }) => !dead).length;
+}
+
+// hidepid가 걸린 /proc은 다른 계정의 프로세스를 목록에서 뺀다.
+async function hidesProcesses(proc: string): Promise<boolean> {
+  const mounts = (await readFile(`${proc}/self/mountinfo`, "utf8")).split("\n").filter((line) => line.split(" ")[4] === "/proc");
+  // 겹쳐 붙었으면 마지막 것이 보인다.
+  const options = / - proc \S+ (\S+)$/.exec(mounts.at(-1) ?? "")?.[1];
+  return options === undefined || /(?:^|,)hidepid=(?!0|off)/.test(options);
+}
+
+// ---- 비밀 검사 ----
+
+const WINDOW = 16;
+const squash = (text: string): string => text.replace(/[^A-Za-z0-9]/g, "");
+
+// 자격마다 그대로와 base64의 세 자리에서 16자 조각을 모두 뽑는다. 영숫자만 견주므로 줄바꿈, 따옴표, base64의 두 글자표가 가르지 못한다.
+// 견줄 만큼 길지 않은 자격이 있거나 자격이 하나도 없으면 null이다.
+function credentialPieces(credentials: readonly string[]): readonly string[] | null {
+  if (credentials.length === 0 || credentials.some((value) => squash(value).length < WINDOW)) return null;
+  const forms = credentials.flatMap((value) => [value, ...[0, 1, 2].map((shift) => {
+    const bytes = Buffer.concat([Buffer.alloc(shift), Buffer.from(value)]);
+    // 앞뒤의 다른 바이트와 섞이는 글자는 뺀다.
+    return bytes.subarray(0, bytes.length - (bytes.length % 3)).toString("base64").slice(Math.ceil((shift * 4) / 3));
+  })]);
+  return [...new Set(forms.map(squash).flatMap((form) => Array.from({ length: Math.max(1, form.length - WINDOW + 1) }, (_, at) => form.slice(at, at + WINDOW))))];
+}
+
+function holdsCredential(text: string, pieces: readonly string[]): boolean {
+  const decoded = text.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+  return [text, decoded].map(squash).some((form) => pieces.some((piece) => form.includes(piece)));
+}
+
+type SecretKind = FindingKind | "split_credential" | "residual";
+function secretIn(text: string): SecretKind | null {
+  const result = scanText(text);
+  if (result.verdict === "clean") return null;
+  return result.findings[0]?.kind ?? (result.verdict === "blocked" ? result.reason : "residual");
+}
+
+// 기준 커밋에 글자까지 같은 줄이 있으면 그 줄의 비밀 꼴은 새로 나가는 것이 아니다. 시험의 가짜 비밀번호나 잠금 파일의 해시가 그렇다.
+// 줄을 빼지 않고 검사기가 낸 표시로 바꿔 다시 본다: 이름이 남아 있어야 다음 줄로 이어지는 새 값이 걸린다.
+function newSecretIn(text: string, base: readonly ArchiveFile[]): SecretKind | null {
+  if (secretIn(text) === null) return null;
+  const lines = text.split("\n");
+  const candidates = new Set(lines);
+  const known = new Map<string, string>();
+  for (const { content } of base) {
+    for (const line of Buffer.from(content).toString("utf8").split("\n")) if (candidates.delete(line)) known.set(line, maskedLine(line));
+  }
+  return secretIn(lines.map((line) => known.get(line) ?? line).join("\n"));
+}
+
+// 가림이 다음 줄까지 삼키는 줄(개인 키의 머리)은 그대로 둔다. 바꾸면 그 아래의 새 값이 머리를 잃고 지나간다.
+const NEXT_LINE = "\nx";
+function maskedLine(line: string): string {
+  const result = scanText(line + NEXT_LINE);
+  return result.verdict === "masked" && result.text.endsWith(NEXT_LINE) ? result.text.slice(0, -NEXT_LINE.length) : line;
+}
+
+// 글로 읽을 수 없는 로그는 검사할 수 없다. 상한에서 글자 가운데가 잘린 끝은 봐준다.
+function logText(log: Uint8Array): string | null {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(log, { stream: true });
+    return text.includes("\0") ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+// ---- 검증 ----
+
+export interface VerifyInput {
+  // 아래 다섯은 부른 쪽이 원 요청에서 아는 값이다. 묶음에서 읽어 넘기지 않는다.
+  readonly repository: number;
+  readonly base_commit: string;
+  readonly base_tree: string;
+  readonly bundle_digest: string;
+  readonly command_id: string;
+  // 기준 원본의 파일 전부. 작성 모델이 닿지 못한 자리에서 온 것이고, 끝날 때까지 고치지 않는다.
+  readonly files: readonly ArchiveFile[];
+  readonly bundle: Uint8Array;
+  // 새로 만들 폴더. 조건은 rebuildSource와 같고, 다 쓴 뒤 부른 쪽이 지운다.
+  readonly folder: string;
+  // 이 역할이 쥔 자격 값 전부. 하나도 없으면 검사하지 못한 것으로 본다.
+  readonly credentials: readonly string[];
+  readonly now: () => number;
+}
+
+export type VerifyNotRun = Exclude<NotRunReason, "aborted"> | SourceRejection | "command_unknown" | "credential_uncheckable" | "bundle_digest_mismatch" | "base_commit_mismatch" | "author_running" | "author_unknown";
+export type VerifyRejection = SourceRejection | "credential_in_bundle" | "credential_in_log" | "secret_in_title" | "secret_in_body" | "secret_in_path" | "secret_in_file";
+
+export type Verified =
+  // 명령이 한 번도 시작되지 않았다. 묶음은 검사하지 않았다.
+  | { readonly state: "not_run"; readonly reason: VerifyNotRun; readonly path: string | null; readonly code: string | null }
+  // 명령은 돌았지만 내보낼 것이 없다.
+  | { readonly state: "rejected"; readonly reason: VerifyRejection; readonly path: string | null; readonly code: string | null }
+  // bundle과 log는 비밀 검사를 지난 바이트다. log가 null이면 걸려서 뺐다. 통과했는지는 receipt.outcome이 정한다.
+  | { readonly state: "receipt"; readonly receipt: Receipt; readonly bytes: Uint8Array; readonly bundle: Uint8Array; readonly log: Uint8Array | null };
+
+// 시험만 바꾼다.
+export interface VerifyDeps {
+  readonly commands: CommandTable;
+  readonly proc: string;
+  readonly sandbox: Partial<SandboxDeps>;
+}
+
+export async function verifyBundle(input: VerifyInput, protect: readonly string[], signal: AbortSignal, deps: Partial<VerifyDeps> = {}): Promise<Verified> {
+  const { repository, base_commit, base_tree, command_id, files, folder } = input;
+  const commands = deps.commands ?? COMMANDS;
+  // 기다리는 사이에 부른 쪽이 버퍼를 다시 써도 검증한 바이트, 검사한 바이트, 돌려주는 바이트가 갈리지 않는다.
+  const bundle = new Uint8Array(input.bundle);
+  const pieces = credentialPieces(input.credentials);
+  // 까닭과 함께 나가는 경로도 밖으로 나가는 글이다.
+  const shown = (path: string | null) => (path !== null && pieces !== null && secretIn(path) === null && !holdsCredential(path, pieces) ? path : null);
+  const notRun = (reason: VerifyNotRun, path: string | null = null, code: string | null = null): Verified => ({ state: "not_run", reason, path: shown(path), code });
+  const rejected = (reason: VerifyRejection, path: string | null = null, code: string | null = null): Verified => ({ state: "rejected", reason, path: shown(path), code });
+
+  const command = commands.find(repository, command_id);
+  if (command === null) return notRun("command_unknown");
+  if (pieces === null) return notRun("credential_uncheckable");
+  const bundle_digest = digest(bundle);
+  if (bundle_digest !== input.bundle_digest) return notRun("bundle_digest_mismatch");
+  const read = readBundle(bundle, protect, repository);
+  if (!read.ok) return notRun(read.reason, read.path);
+  if (read.head.base_commit !== base_commit) return notRun("base_commit_mismatch");
+
+  const left = await leftoverProcesses(deps.proc);
+  if (left !== 0) return notRun(left === null ? "author_unknown" : "author_running");
+  const built = await rebuildSource({ folder, files, base_tree, repository, bundle }, protect, signal);
+  if (!built.ok) return notRun(built.reason, built.path, built.code);
+  const run = await runSandboxed(folder, command, signal, deps.sandbox);
+  if (run.state === "not_run") return notRun(run.reason === "aborted" ? "cancelled" : run.reason);
+  const same = await checkSource(folder, built.leaves, signal);
+  if (!same.ok) return rejected(same.reason, same.path, same.code);
+  if (run.end.kind === "aborted") return rejected("cancelled");
+
+  const { head, contents } = read;
+  const texts = [...contents].map(([path, content]) => [path, Buffer.from(content).toString("utf8")] as const);
+  const paths = head.entries.map(({ path }) => path);
+  // 이미 있던 이름은 새로 나가는 것이 아니다.
+  const newPaths = head.entries.filter(({ change }) => change === "added").map(({ path }) => path);
+  // 이어 붙여 본다: 두 파일에 나눠 적은 자격도 걸린다.
+  if (holdsCredential([head.title, head.body, ...paths, ...texts.map(([, text]) => text)].join(""), pieces)) return rejected("credential_in_bundle");
+  for (const [reason, text] of [["secret_in_title", head.title], ["secret_in_body", head.body], ...newPaths.map((path) => ["secret_in_path", path] as const)] as const) {
+    const kind = secretIn(text);
+    if (kind !== null) return rejected(reason, null, kind);
+  }
+  for (const [path, text] of texts) {
+    const kind = newSecretIn(text, files);
+    if (kind !== null) return rejected("secret_in_file", path, kind);
+  }
+  // 샌드박스 안에는 자격이 없다. 로그에 있으면 격리가 뚫린 것이라 결과도 믿지 않는다.
+  if (holdsCredential(Buffer.from(run.log).toString("utf8"), pieces)) return rejected("credential_in_log");
+  const text = logText(run.log);
+  const log = text !== null && secretIn(text) === null ? run.log : null;
+
+  const { end } = run;
+  const receipt: Receipt = {
+    format: RECEIPT_FORMAT, bundle_digest, repository, base_commit, result_tree: head.result_tree,
+    command_id, commands_revision: commands.revision, tool_digest: command.toolchain.sha256,
+    outcome: end.kind === "exited" ? (end.code === 0 ? "passed" : "failed") : end.kind,
+    exit_code: end.kind === "exited" ? end.code : null,
+    log_digest: log === null ? null : digest(log), log_bytes: run.log.byteLength,
+    verified_at: input.now(),
+  };
+  return { state: "receipt", receipt, bytes: new Uint8Array(Buffer.from(canonicalJson(receipt))), bundle, log };
+}
