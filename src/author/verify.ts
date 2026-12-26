@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, readlink } from "node:fs/promises";
 import { canonicalJson } from "../contract/v1/index.ts";
-import { type FindingKind, scanText } from "../secret-scan/scan.ts";
+import { type FindingKind, type ScanResult, scanText, withoutInvisible } from "../secret-scan/scan.ts";
 import type { ArchiveFile } from "./archive.ts";
 import { type BundleHead, readBundle } from "./bundle.ts";
 import { COMMANDS, type CommandTable } from "./commands.ts";
@@ -160,36 +160,51 @@ function holdsCredential(text: string, pieces: readonly string[]): boolean {
 }
 
 type SecretKind = FindingKind | "split_credential" | "residual";
-function secretIn(text: string): SecretKind | null {
-  const result = scanText(text);
+function kindOf(result: ScanResult): SecretKind | null {
   if (result.verdict === "clean") return null;
   return result.findings[0]?.kind ?? (result.verdict === "blocked" ? result.reason : "residual");
 }
+const secretIn = (text: string): SecretKind | null => kindOf(scanText(text));
 
-// 기준 커밋에 글자까지 같은 줄이 있으면 그 줄의 비밀 꼴은 새로 나가는 것이 아니다. 시험의 가짜 비밀번호나 잠금 파일의 해시가 그렇다.
-// 줄을 빼지 않고 검사기가 낸 표시로 바꿔 다시 본다: 이름이 남아 있어야 다음 줄로 이어지는 새 값이 걸린다.
-function newSecretIn(text: string, base: readonly ArchiveFile[]): SecretKind | null {
-  if (secretIn(text) === null) return null;
-  const lines = text.split("\n");
-  const candidates = new Set(lines);
-  const known = new Map<string, string>();
-  for (const { content } of base) {
-    for (const line of Buffer.from(content).toString("utf8").split("\n")) if (candidates.delete(line)) known.set(line, maskedLine(line));
+// 새로 나가는 비밀 꼴이 든 첫 글의 자리. 기준 커밋에 같은 줄이 있으면 그 줄의 비밀 꼴은 새로 나가는 것이 아니다: 시험의 가짜 비밀번호나 잠금 파일의 해시가 그렇다.
+// 글마다 전체를 한 번만 가리고 그때 바뀐 줄로 판정한다. 아는 줄을 먼저 바꾸거나 빼고 다시 가리면, 그 줄에서 이어지는 새 값이 단서를 잃고 지나간다.
+function newSecretIn(texts: readonly string[], base: readonly ArchiveFile[]): { readonly at: number; readonly kind: SecretKind } | null {
+  const suspects = texts.flatMap((text, at) => {
+    const result = scanText(text);
+    const kind = kindOf(result);
+    return kind === null ? [] : [{ at, kind, lines: result.verdict === "masked" ? changedLines(text, result.text) : null }];
+  });
+  const unknown = new Set(suspects.flatMap(({ lines }) => lines ?? []));
+  dropKnown(unknown, base);
+  return suspects.find(({ lines }) => lines === null || lines.some((line) => unknown.has(line))) ?? null;
+}
+
+// 가려서 바뀐 줄의 원문. 바이트마다 글자 하나인 latin1 글로 돌려준다. 가린 자리가 줄바꿈을 삼켜 줄끼리 견줄 수 없으면 null이다.
+function changedLines(text: string, masked: string): readonly string[] | null {
+  // 검사기는 보이지 않는 글자를 뺀 글을 가린다. 원문과 바로 견주면 그 글자만 든 줄도 바뀐 줄로 보인다.
+  const [scanned, after] = [withoutInvisible(text).split("\n"), masked.split("\n")];
+  if (scanned.length !== after.length) return null;
+  return text.split("\n").filter((_, at) => scanned[at] !== after[at]).map((line) => Buffer.from(line).toString("latin1"));
+}
+
+// 기준 파일의 줄과 바이트까지 같은 것을 뺀다. 기준은 UTF-8이 아닐 수 있다: 글자로 풀면 틀린 바이트가 진짜 U+FFFD와 같아진다.
+function dropKnown(lines: Set<string>, base: readonly ArchiveFile[]): void {
+  const lengths = new Set([...lines].map(({ length }) => length));
+  for (const { content } of lines.size === 0 ? [] : base) {
+    const bytes = Buffer.from(content.buffer, content.byteOffset, content.byteLength);
+    for (let from = 0; from <= bytes.length; ) {
+      const found = bytes.indexOf(0x0a, from);
+      const to = found === -1 ? bytes.length : found;
+      if (lengths.has(to - from)) lines.delete(bytes.toString("latin1", from, to));
+      from = to + 1;
+    }
   }
-  return secretIn(lines.map((line) => known.get(line) ?? line).join("\n"));
 }
 
-// 가림이 다음 줄까지 삼키는 줄(개인 키의 머리)은 그대로 둔다. 바꾸면 그 아래의 새 값이 머리를 잃고 지나간다.
-const NEXT_LINE = "\nx";
-function maskedLine(line: string): string {
-  const result = scanText(line + NEXT_LINE);
-  return result.verdict === "masked" && result.text.endsWith(NEXT_LINE) ? result.text.slice(0, -NEXT_LINE.length) : line;
-}
-
-// 글로 읽을 수 없는 로그는 검사할 수 없다. 상한에서 글자 가운데가 잘린 끝은 봐준다.
-function logText(log: Uint8Array): string | null {
+// 글로 읽을 수 없는 로그는 검사할 수 없다. 상한에서 잘린 로그만 끝의 미완성 글자를 봐준다.
+function logText(log: Uint8Array, cut: boolean): string | null {
   try {
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(log, { stream: true });
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(log, { stream: cut });
     return text.includes("\0") ? null : text;
   } catch {
     return null;
@@ -218,11 +233,15 @@ export interface VerifyInput {
 export type VerifyNotRun = Exclude<NotRunReason, "aborted"> | SourceRejection | "command_unknown" | "credential_uncheckable" | "bundle_digest_mismatch" | "base_commit_mismatch" | "author_running" | "author_unknown";
 export type VerifyRejection = SourceRejection | "credential_in_bundle" | "credential_in_log" | "secret_in_title" | "secret_in_body" | "secret_in_path" | "secret_in_file";
 
+type SecretFile = "secret_in_path" | "secret_in_file";
+
 export type Verified =
   // 명령이 한 번도 시작되지 않았다. 묶음은 검사하지 않았다.
   | { readonly state: "not_run"; readonly reason: VerifyNotRun; readonly path: string | null; readonly code: string | null }
   // 명령은 돌았지만 내보낼 것이 없다.
-  | { readonly state: "rejected"; readonly reason: VerifyRejection; readonly path: string | null; readonly code: string | null }
+  | { readonly state: "rejected"; readonly reason: Exclude<VerifyRejection, SecretFile>; readonly path: string | null; readonly code: string | null }
+  // 이름표 없이는 비밀로 보이지 않는 값이 이름에도 있을 수 있어 경로를 싣지 않는다. file은 묶음의 entries에서 몇 번째인지이고 1부터 센다.
+  | { readonly state: "rejected"; readonly reason: SecretFile; readonly path: null; readonly code: string; readonly file: number }
   // bundle과 log는 비밀 검사를 지난 바이트다. log가 null이면 걸려서 뺐다. 통과했는지는 receipt.outcome이 정한다.
   | { readonly state: "receipt"; readonly receipt: Receipt; readonly bytes: Uint8Array; readonly bundle: Uint8Array; readonly log: Uint8Array | null };
 
@@ -242,7 +261,7 @@ export async function verifyBundle(input: VerifyInput, protect: readonly string[
   // 까닭과 함께 나가는 경로도 밖으로 나가는 글이다.
   const shown = (path: string | null) => (path !== null && pieces !== null && secretIn(path) === null && !holdsCredential(path, pieces) ? path : null);
   const notRun = (reason: VerifyNotRun, path: string | null = null, code: string | null = null): Verified => ({ state: "not_run", reason, path: shown(path), code });
-  const rejected = (reason: VerifyRejection, path: string | null = null, code: string | null = null): Verified => ({ state: "rejected", reason, path: shown(path), code });
+  const rejected = (reason: Exclude<VerifyRejection, SecretFile>, path: string | null = null, code: string | null = null): Verified => ({ state: "rejected", reason, path: shown(path), code });
 
   const command = commands.find(repository, command_id);
   if (command === null) return notRun("command_unknown");
@@ -265,23 +284,24 @@ export async function verifyBundle(input: VerifyInput, protect: readonly string[
   if (!same.ok) return rejected(same.reason, same.path, same.code);
 
   const { head, contents } = read;
-  const texts = [...contents].map(([path, content]) => [path, Buffer.from(content).toString("utf8")] as const);
   const paths = head.entries.map(({ path }) => path);
-  // 이미 있던 이름은 새로 나가는 것이 아니다.
-  const newPaths = head.entries.filter(({ change }) => change === "added").map(({ path }) => path);
+  const texts = [...contents.values()].map((content) => Buffer.from(content).toString("utf8"));
   // 이어 붙여 본다: 두 파일에 나눠 적은 자격도 걸린다.
-  if (holdsCredential([head.title, head.body, ...paths, ...texts.map(([, text]) => text)].join(""), pieces)) return rejected("credential_in_bundle");
-  for (const [reason, text] of [["secret_in_title", head.title], ["secret_in_body", head.body], ...newPaths.map((path) => ["secret_in_path", path] as const)] as const) {
+  if (holdsCredential([head.title, head.body, ...paths, ...texts].join(""), pieces)) return rejected("credential_in_bundle");
+  for (const [reason, text] of [["secret_in_title", head.title], ["secret_in_body", head.body]] as const) {
     const kind = secretIn(text);
     if (kind !== null) return rejected(reason, null, kind);
   }
-  for (const [path, text] of texts) {
-    const kind = newSecretIn(text, files);
-    if (kind !== null) return rejected("secret_in_file", path, kind);
+  for (const [at, { change, path }] of head.entries.entries()) {
+    // 이미 있던 이름은 새로 나가는 것이 아니다.
+    const kind = change === "added" ? secretIn(path) : null;
+    if (kind !== null) return { state: "rejected", reason: "secret_in_path", path: null, code: kind, file: at + 1 };
   }
+  const secret = newSecretIn(texts, files);
+  if (secret !== null) return { state: "rejected", reason: "secret_in_file", path: null, code: secret.kind, file: paths.indexOf([...contents.keys()][secret.at]!) + 1 };
   // 샌드박스 안에는 자격이 없다. 로그에 있으면 격리가 뚫린 것이라 결과도 믿지 않는다.
   if (holdsCredential(Buffer.from(run.log).toString("utf8"), pieces)) return rejected("credential_in_log");
-  const text = logText(run.log);
+  const text = logText(run.log, run.logBytes > run.log.byteLength);
   const log = text !== null && secretIn(text) === null ? run.log : null;
 
   const { end } = run;
@@ -290,7 +310,7 @@ export async function verifyBundle(input: VerifyInput, protect: readonly string[
     command_id, commands_revision: commands.revision, tool_digest: command.toolchain.sha256,
     outcome: end.kind === "exited" ? (end.code === 0 ? "passed" : "failed") : end.kind,
     exit_code: end.kind === "exited" ? end.code : null,
-    log_digest: log === null ? null : digest(log), log_bytes: run.log.byteLength,
+    log_digest: log === null ? null : run.logDigest, log_bytes: run.log.byteLength,
     verified_at: input.now(),
   };
   return { state: "receipt", receipt, bytes: new Uint8Array(Buffer.from(canonicalJson(receipt))), bundle, log };

@@ -236,17 +236,21 @@ test("남은 프로세스: 한 번 비어 보여도 다시 세고, 뒤늦게 보
 
 // ---- 비밀 검사 ----
 
-test("비밀 검사: 묶음의 어디에 있든 전체를 거절하고, 값도 값이 든 이름도 돌려주지 않는다", async () => {
-  for (const [name, one, reason, path, code, secret] of [
-    ["내용", { changes: { "docs/new.md": `one\n${GITHUB_TOKEN}\n` } }, "secret_in_file", "docs/new.md", "credential", GITHUB_TOKEN],
-    ["고친 파일의 내용", { changes: { "README.md": `key ${AWS_KEY}\n` } }, "secret_in_file", "README.md", "credential", AWS_KEY],
-    ["이름", { changes: { [`docs/${GITHUB_TOKEN}.md`]: "x\n" } }, "secret_in_path", null, "credential", GITHUB_TOKEN],
-    ["제목", { title: `fix ${GITHUB_TOKEN}` }, "secret_in_title", null, "credential", GITHUB_TOKEN],
-    ["본문", { text: `메일은 ${EMAIL}` }, "secret_in_body", null, "email", EMAIL],
-    ["본문의 이름 붙은 값", { text: "password=hunter2x" }, "secret_in_body", null, "assignment", "hunter2x"],
+test("비밀 검사: 묶음의 어디에 있든 전체를 거절하고, 값도 이름도 돌려주지 않고 몇 번째 파일인지만 준다", async () => {
+  const [ahead, behind] = [{ "docs/a.txt": "a 2\n" }, { "src/x.ts": "x 2\n" }];
+  for (const [name, one, reason, file, code, secret] of [
+    ["내용", { changes: { "docs/new.md": `one\n${GITHUB_TOKEN}\n` } }, "secret_in_file", 1, "credential", GITHUB_TOKEN],
+    ["고친 파일의 내용", { changes: { ...ahead, "README.md": `key ${AWS_KEY}\n` } }, "secret_in_file", 1, "credential", AWS_KEY],
+    ["가운데 파일의 내용", { changes: { ...ahead, ...behind, "docs/new.md": `${GITHUB_TOKEN}\n` } }, "secret_in_file", 2, "credential", GITHUB_TOKEN],
+    // 이름만 떼어 보면 비밀 꼴이 아니다.
+    ["내용의 값과 같은 이름", { changes: { ...ahead, "docs/fake-sample-2.txt": "password=fake-sample-2\n" } }, "secret_in_file", 2, "assignment", "fake-sample-2"],
+    ["이름", { changes: { ...ahead, [`docs/${GITHUB_TOKEN}.md`]: "x\n" } }, "secret_in_path", 2, "credential", GITHUB_TOKEN],
+    ["제목", { title: `fix ${GITHUB_TOKEN}` }, "secret_in_title", undefined, "credential", GITHUB_TOKEN],
+    ["본문", { text: `메일은 ${EMAIL}` }, "secret_in_body", undefined, "email", EMAIL],
+    ["본문의 이름 붙은 값", { text: "password=hunter2x" }, "secret_in_body", undefined, "assignment", "hunter2x"],
   ] as const) {
     const { result } = await check(one);
-    expect([name, result]).toEqual([name, { state: "rejected", reason, path, code }]);
+    expect<unknown>([name, result]).toEqual([name, { state: "rejected", reason, path: null, code, file }]);
     expect(JSON.stringify(result)).not.toContain(secret);
   }
   // 이미 있던 이름은 새로 나가는 것이 아니다. 이 이름은 이메일 꼴이다.
@@ -294,6 +298,8 @@ test("비밀 검사: 로그가 걸리거나 글이 아니면 통째로 빼고, �
     ["비밀", `line one\ntoken: ${GITHUB_TOKEN}\nline three\n`],
     ["UTF-8이 아님", Buffer.from([0x61, 0xff, 0x62])],
     ["NUL", "a\0b"],
+    // 상한에 닿지 않았으면 끝의 미완성 글자는 잘린 것이 아니다.
+    ["미완성 글자로 끝남", Buffer.from([0x61, 0xe2, 0x82])],
   ] as const) {
     const at = fresh();
     writeFileSync(at, bytes);
@@ -326,6 +332,51 @@ test("비밀 검사: 기준에 글자까지 같은 줄은 봐주고, 새 값과 
     const { result } = await check({ files, changes: { [path]: `${text.join("\n")}\n` } });
     expect([name, why(result)]).toEqual([name, expected]);
   }
+});
+
+test("비밀 검사: 봐주는 줄은 파일 전체를 가렸을 때 바뀐 줄이고, 기준과 바이트까지 같아야 한다", async () => {
+  const fake = "password=oldfake";
+  const block = `password: |\n  ${EMAIL}\n`;
+  const split = `"${GITHUB_TOKEN.slice(0, 14)}" +\n"${GITHUB_TOKEN.slice(14, 27)}" +\n"${GITHUB_TOKEN.slice(27)}"\n`;
+  for (const [name, base, text, expected] of [
+    ["여러 줄 값의 첫 줄만 기준에 있음", `  ${EMAIL}\n`, `${block}  fake-sample-2\n`, "rejected:secret_in_file"],
+    ["마지막 줄만 바꿈", `${block}  fake-sample-1\n`, `${block}  fake-sample-2\n`, "rejected:secret_in_file"],
+    ["CRLF의 마지막 줄만 바꿈", `${block}  fake-sample-1\n`.replaceAll("\n", "\r\n"), `${block}  fake-sample-2\n`.replaceAll("\n", "\r\n"), "rejected:secret_in_file"],
+    // 줄 수가 달라져 줄끼리 견줄 수 없다.
+    ["여러 줄 값이 모두 기준에 있음", `${block}  fake-sample-1\n`, `${block}  fake-sample-1\nadded\n`, "rejected:secret_in_file"],
+    ["값이 한 줄인 여러 줄 꼴", block, `${block}added: 1\n`, "receipt:passed"],
+    ["기준은 틀린 UTF-8, 새 줄은 대체 글자", Buffer.concat([Buffer.from(fake), Buffer.from([0xff, 0x0a])]), `${fake}\ufffd\n`, "rejected:secret_in_file"],
+    ["CR이 더 붙음", `${fake}\n`, `${fake}\r\n`, "rejected:secret_in_file"],
+    ["CR이 빠짐", `${fake}\r\n`, `${fake}\n`, "rejected:secret_in_file"],
+    ["CR까지 같음", `${fake}\r\n`, `${fake}\r\nadded\r\n`, "receipt:passed"],
+    ["한글이 든 줄", `${fake} # 가짜\n`, `${fake} # 가짜\n추가\n`, "receipt:passed"],
+    ["기준의 끝 줄에 줄바꿈이 없음", `x\n${fake}`, `${fake}\nadded\n`, "receipt:passed"],
+    // 검사기는 보이지 않는 글자를 빼고 본다. 그것만으로 달라진 줄은 비밀이 든 줄이 아니다.
+    ["새 줄에 보이지 않는 글자", `${fake}\n`, `${fake}\n\u26a0\ufe0f 주의\n`, "receipt:passed"],
+    ["보이지 않는 글자를 끼운 새 값", `${fake}\n`, `${fake}\npass\u200bword=newfake\n`, "rejected:secret_in_file"],
+    // 조각을 이으면 자격이 되는 글은 가릴 줄을 짚을 수 없다.
+    ["나눠 적은 토큰이 모두 기준에 있음", split, `${split}added\n`, "rejected:secret_in_file"],
+  ] as const) {
+    const files = [...baseFiles(), { path: "src/old.yaml", mode: "100644", content: Buffer.from(base) }] as const;
+    const { result } = await check({ files, changes: { "src/new.yaml": text } });
+    expect([name, why(result)]).toEqual([name, expected]);
+  }
+});
+
+test("비밀 검사: 비밀 꼴이 든 파일이 늘어도 기준을 읽는 횟수는 같다", async () => {
+  const readsWith = async (count: number) => {
+    let reads = 0;
+    const content = Buffer.from("password=oldfake\n");
+    const old: ArchiveFile = { path: "src/old.env", mode: "100644", get content() {
+      reads += 1;
+      return content;
+    } };
+    const input = inputOf({ files: [...baseFiles(), old], changes: Object.fromEntries(Array.from({ length: count }, (_, at) => [`docs/n${at}.env`, `password=oldfake\n# ${at}\n`])) });
+    reads = 0;
+    expect(why((await check({ input })).result)).toBe("receipt:passed");
+    return reads;
+  };
+  expect(await readsWith(8)).toBe(await readsWith(1));
 });
 
 // ---- 영수증 읽기 ----
