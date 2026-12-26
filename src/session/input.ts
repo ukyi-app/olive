@@ -35,7 +35,7 @@ import type { BodyPort, InsertOutcome, InsertReadiness } from "./start.ts";
 import { quietLog } from "./quiet-log.ts";
 import type { InputSeen, NewSessionEvent, SessionEvent, SessionStore } from "./store.ts";
 import type { ToolName } from "./tool-wire.ts";
-import { EndedTurns, FAILURE_KINDS, FAILURE_NOTICES, type FailureKind, type StopFailure, type TurnReport } from "./turn-report.ts";
+import { FAILURE_KINDS, FAILURE_NOTICES, type FailureKind, opens, type StopFailure, type TurnReport } from "./turn-report.ts";
 
 // 상태 읽기(insert.read) 한 번의 상한. hc get은 core에 한 번 묻는 읽기라 보내기처럼 조용함을 기다리지 않는다. 넘으면 아직 아무것도
 // 적지 않았으므로 보내지 않은 거절(busy)이고 감독이 새 전달로 다시 보낸다.
@@ -155,7 +155,8 @@ export class SessionInputs {
   private stuck = false;
   // 넣었고 그 턴의 끝을 아직 확인하지 못한 말. turn은 그 턴의 식별자이고 시작 보고를 받기 전에는 null이다.
   private waiting: { turn: string | null } | null = null;
-  private readonly endedTurns = new EndedTurns();
+  // 다음 말을 연 턴의 식별자. 그 턴의 훅이 다시 와도 뒤의 말의 것으로 보지 않는다.
+  private readonly opened = new Set<string>();
   // 마지막으로 넣은 말에 온, 답이 됐을 수 있는 답 도구 호출의 수. 제어가 그 말에 글을 냈으면 null이다.
   private word: { calls: number } | null = null;
   // 그 말에 제어가 내야 할 글.
@@ -188,19 +189,21 @@ export class SessionInputs {
   }
 
   // 연결기의 턴 보고. 읽지 못한 보고(null)는 까닭을 모르는 끝으로 본다.
-  // 넣은 말마다 끝을 한 번만 받는다: 이미 끝난 턴, 지금 말의 것이 아닌 턴, 세션을 끝내기로 한 뒤의 보고는 이어 받기·답 여부·간격을 바꾸지 않는다.
+  // 세션을 끝내는 끝은 어느 턴의 것이든 받는다. 다음 말을 여는 끝(opens)은 시작을 본 지금 말의 것일 때만 받는다: 시작을 모르거나 맞지 않으면 열지 않고,
+  // 그대로 쉬면 보고를 잃은 턴으로 다룬다. 세션을 끝내기로 한 뒤의 보고는 답 여부·간격을 바꾸지 않는다.
   turnReported(report: TurnReport | null): void {
     const { failed } = this.options;
     if (failed === undefined || this.stopped || failed.turns.closed !== null || this.liveRun() === null) return;
     if (report === null) return this.turnEnded("unknown", failed);
     const { waiting } = this;
-    const other = waiting !== null && waiting.turn !== null && waiting.turn !== report.turn;
-    if (this.endedTurns.has(report.turn) || (report.event === "end" && other)) return this.log("지금 말의 것이 아닌 턴의 보고를 버린다");
     if (report.event === "start") {
-      if (waiting !== null) waiting.turn ??= report.turn;
+      if (waiting !== null && report.turn !== null && !this.opened.has(report.turn)) waiting.turn ??= report.turn;
       return;
     }
-    this.endedTurns.add(report.turn);
+    if (opens(report.error)) {
+      if (report.turn === null || waiting?.turn !== report.turn) return this.log("지금 말의 것이 아닌 턴의 보고를 버린다");
+      this.opened.add(report.turn);
+    }
     this.turnEnded(report.error, failed);
   }
 
