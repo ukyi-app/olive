@@ -1,9 +1,10 @@
 // Kubernetes 객체에서 비밀이 들 수 있는 칸을 가린다. env 값, annotation, command·args는 RBAC으로 막을 수 없어 이 파일이 유일한 겹이다.
 // 규칙은 경로가 아니라 칸 이름에 건다. 같은 칸이 PodTemplate, Argo의 history·operation·comparedTo 사본, 처음 보는 CRD 안에도 되풀이해 나오기 때문이다.
-// 값을 아는 칸은 자리로 통째로 가리고, 나머지 글에서는 그 값이 되풀이된 자리(echoes.ts)를 자른 뒤 비밀 검사(src/secret-scan/scan.ts)를 한다. JSON 키는 비밀 검사만 지난다.
-import { AUTHORIZATION_NAME, COOKIE_MEMBER, COOKIE_NAME, isCookieAttribute, SESSION_NAME } from "../secret-scan/headers.ts";
-import { type FindingKind, scanText, withoutInvisible } from "../secret-scan/scan.ts";
-import { cutRanges, echoRanges, knownValues } from "./echoes.ts";
+// 값을 아는 칸은 자리로 통째로 가린다. 나머지 글에서는 그 값이 되풀이된 자리(echoes.ts)와 비밀 검사(src/secret-scan/scan.ts)가 찾은 자리를 같은 원문에서 따로 찾아, 합친 뒤 한 번만 자른다. JSON 키는 비밀 검사만 지난다.
+// 글 전체가 JSON이면 어느 칸이든 풀어서 같은 규칙으로 본다. 이름이 비밀을 뜻하는지는 names.ts가 정한다.
+import { isCookieAttribute, isSecretName, isSecretPairName } from "../secret-scan/names.ts";
+import { type FindingKind, scanField, withoutInvisible } from "../secret-scan/scan.ts";
+import { echoRanges, knownValues } from "./echoes.ts";
 
 export const FIELD_MASK = "[masked]";
 const BLOCKED_MASK = "[masked:blocked]";
@@ -22,29 +23,15 @@ export interface Redaction {
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 
-// 이름만으로 값이 비밀이거나, base64라 검사가 속을 볼 수 없는 칸.
-const SECRET_FIELDS = new Set([
-  "password", "passwd", "passphrase", "token", "bearertoken", "secret", "clientsecret", "apikey", "apitoken", "accesskey", "accesskeyid", "secretkeyid",
-  "secretaccesskey", "sessiontoken", "privatekey", "keyid", "lastprivatekeyhash",
-  "data", "literal", "request", "certificate", "ca", "cabundle", "backuplabelfile", "tablespacemapfile",
-  "machineid", "systemuuid", "commandoutput",
+// base64라 검사가 속을 볼 수 없거나, 이름이 비밀을 뜻하지 않아도 자격이나 장비를 가리키는 쿠버네티스의 칸.
+const OPAQUE_FIELDS = new Set([
+  "keyid", "lastprivatekeyhash", "data", "literal", "request", "certificate", "ca", "cabundle", "backuplabelfile", "tablespacemapfile", "machineid", "systemuuid", "commandoutput",
 ]);
-// 앱과 CRD가 정한 이름(app.jwt_secret, DB_PASSWORD, client-secret)은 구분자를 빼고 끝말로 본다. 뒤에 환경이나 번호가 붙은 이름까지다.
-const SECRET_SUFFIX = /(?:password|passwd|passphrase|passphrasecommand|token|secret|credentials?|(?:api|access|secret|private|signing|encryption|auth|account|master)key(?:id)?)(?:base|prod|dev|test|staging|old|new|\d{1,3})?$/;
-// 접근 로그의 칸(request_Cookie, http.request.header.set-cookie, sessionId)도 앞말과 상관없이 끝말로 본다.
-const HEADER_SUFFIX = new RegExp(`(?:${COOKIE_NAME}|${AUTHORIZATION_NAME}|${SESSION_NAME})$`);
-const COOKIE_MEMBER_SUFFIX = new RegExp(`${COOKIE_MEMBER}$`, "i");
 const COOKIE_GROUP = /cookies?$/;
-const SHORT_SECRET_SUFFIX = /(?:^|[^a-z])(?:pass|pwd)$/i;
-// 이 이름들의 값은 비밀이 아니라 Secret의 이름이나 그 안의 키 이름이다: ExternalSecret의 secretKey, CNPG의 serverTLSSecret 등.
-const REFERENCE = /^secretKey$|(?:CA|TLS|^ca|^tls|existing|[Pp]ull)Secret$/;
 
-function isSecretName(name: string): boolean {
-  if (REFERENCE.test(name)) return false;
-  const lower = name.toLowerCase();
-  const joined = lower.replace(/[^a-z0-9]/g, "");
-  return SECRET_FIELDS.has(lower) || SECRET_SUFFIX.test(joined) || HEADER_SUFFIX.test(joined) || SHORT_SECRET_SUFFIX.test(name) || COOKIE_MEMBER_SUFFIX.test(name);
-}
+// 이름은 비밀 같지만 값은 Secret의 이름이나 그 안의 키 이름인 칸. 그 뜻으로 쓰는 자리에서만 남긴다: ExternalSecret의 data 항목(옆에 가져올 곳이 있다)과 CNPG의 certificates.
+const isReference = (name: string, parent: string, siblings: Json): boolean =>
+  (name === "secretKey" && (isObject(siblings.remoteRef) || isObject(siblings.sourceRef))) || (parent === "certificates" && /(?:CA|TLS)Secret$/.test(name));
 
 // 답에 그대로 보이고 원인 찾기에 쓰는 칸. 가린 값과 같은 글이 여기 있으면 메시지에서도 지우지 않는다: 숨는 것 없이 이름과 포트만 사라진다.
 const SHOWN_FIELDS = new Set([
@@ -60,8 +47,6 @@ const isShown = (key: string, parent: string) => SHOWN_FIELDS.has(key) || SHOWN_
 // 키는 원인 찾기에 쓰고 값은 무엇이든 들 수 있는 이름-값 묶음.
 const VALUE_MAPS = new Set(["annotations", "commonannotations", "data", "stringdata", "binarydata", "volumeattributes"]);
 const COMMANDS = new Set(["command", "args", "manifests"]);
-// env 밖의 {name, value} 묶음(DB 서버 옵션 등)은 이름이 비밀을 뜻할 때만 값을 가린다. ndots 같은 설정 값은 원인 찾기에 쓴다.
-const SECRET_NAME = new RegExp(`pass|secret|token|key|credential|auth|cookie|${SESSION_NAME}`, "i");
 const NAMED_VALUES = new Set(["env", "httpheaders", "extvars", "tlas", "info"]);
 
 // Argo source의 도구별 설정. 아는 칸만 남기고 나머지는 새 판이 더한 칸까지 가린다: values처럼 앱의 비밀이 평문으로 드는 자리다.
@@ -69,6 +54,9 @@ const HELM_KEEP = new Set(["releasename", "valuefiles", "ignoremissingvaluefiles
 const KUSTOMIZE_KEEP = new Set(["nameprefix", "namesuffix", "namespace", "version", "images", "replicas", "components", "commonlabels", "forcecommonlabels", "forcecommonannotations", "labelwithoutselector"]);
 const PARAMETER_KEEP = new Set(["name", "forcestring", "path"]);
 const CONNECTION_KEEP = new Set(["host", "port", "user", "dbname", "sslmode"]);
+
+// 글 전체가 따옴표로 감싼 배열 원소 하나(뒤에 쉼표가 있을 수 있다)인 로그 줄. 여러 줄로 찍은 머리글 배열을 수집기가 줄마다 나누면 값의 이름은 다른 줄에 있어, 이 줄만으로는 비밀인지 알 수 없다.
+const LONE_ELEMENT = /^\s*(?:"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|`(?:\\[^]|[^`\\])*`)\s*,?\s*$/;
 
 export function redact(input: unknown, kind: string): Redaction {
   let fields = 0;
@@ -81,6 +69,8 @@ export function redact(input: unknown, kind: string): Redaction {
   const hidden = new Set<string>();
   const shown = new Set<string>();
   let known: ReturnType<typeof knownValues> | null = null;
+  // 앱이 쓴 자료를 걷는 동안 참이다: 로그와 지표, 그리고 쿠버네티스 객체의 글에 담긴 JSON. 쿠버네티스의 칸 이름에만 맞는 예외(참조 이름)를 주지 않는다.
+  let foreign = kind === "Signal";
 
   const hide = (value: unknown, depth = 0): void => {
     if (known !== null) return;
@@ -104,31 +94,41 @@ export function redact(input: unknown, kind: string): Redaction {
     if (typeof value === "string") for (const part of [value, ...value.split(/[:@\/]/)]) shown.add(part);
   };
 
+  // 되풀이는 원문에서 찾는다. 비밀 검사가 가린 글에서 찾으면 값이 이미 끊겨 있고, 되풀이를 자른 글을 검사하면 값의 이름이 이미 없다.
   const text = (raw: string, isMessage = true): string => {
     if (known === null) return raw;
-    const value = withoutInvisible(raw);
-    const cut = cutRanges(value, isMessage ? [...echoRanges(value), ...known(value)] : echoRanges(value), FIELD_MASK);
-    fields += cut.count;
-    return scanned(cut.text);
+    const find = known;
+    const { result, cuts } = scanField(withoutInvisible(raw), { ranges: (value) => (isMessage ? [...echoRanges(value), ...find(value)] : echoRanges(value)), mark: FIELD_MASK });
+    fields += cuts;
+    return noted(result);
   };
 
-  // 로그 본문은 JSON 한 줄인 일이 많다. 글로만 보면 {"name":"DB_PASSWORD","value":"…"}의 값이 비밀인지 알 수 없어, 풀어서 칸의 규칙으로 걷는다. 가린 것이 없으면 받은 글을 그대로 둔다.
-  const logText = (raw: string, depth: number): string => {
-    const body = parseBody(raw);
-    if (body === undefined) return text(raw);
+  // 글 전체가 JSON이면 풀어서 칸의 규칙으로 걷는다. 글로만 보면 {"name":"DB_PASSWORD","value":"…"}의 값이 비밀인지 알 수 없다. 가린 것이 없으면 받은 글을 그대로 둔다.
+  // 색으로 감싼 JSON은 색을 빼야 풀린다. JSON 안의 색은 이스케이프로 적혀 있어 파서가 먼저 읽게 받은 글부터 푼다.
+  const content = (raw: string, depth: number, isMessage: boolean): string => {
+    const visible = withoutInvisible(raw);
+    const body = parseBody(raw) ?? parseBody(visible);
+    if (kind === "Signal" && depth <= 1 && LONE_ELEMENT.test(visible) && !isStructured(body)) return maskAll(raw) as string;
+    if (body === undefined) {
+      if (!isMessage && known === null) show(raw);
+      return text(raw, isMessage);
+    }
+    const outer = foreign;
+    foreign = true;
     try {
       const walked = JSON.stringify(walk(body, "", depth + 1));
-      return text(walked === JSON.stringify(body) ? raw : walked);
+      return text(walked === JSON.stringify(body) ? raw : walked, isMessage);
     } catch (error) {
       // 너무 깊은 본문은 그 칸만 막는다. 예외를 넘기면 로그 한 줄이 답 전체를 막는다.
       if (!(error instanceof RedactionError)) throw error;
       if (known !== null) note("blocked");
       return BLOCKED_MASK;
+    } finally {
+      foreign = outer;
     }
   };
 
-  const scanned = (value: string): string => {
-    const result = scanText(value);
+  const noted = (result: ReturnType<typeof scanField>["result"]): string => {
     if (result.verdict === "clean") return result.text;
     for (const finding of result.findings) note(finding.kind, finding.count);
     if (result.verdict === "masked") return result.text;
@@ -157,7 +157,7 @@ export function redact(input: unknown, kind: string): Redaction {
       const key = withoutInvisible(raw);
       const mapped = each(key.toLowerCase(), child, key);
       if (mapped === undefined) continue;
-      const name = known === null ? key : scanned(key);
+      const name = known === null ? key : noted(scanField(key).result);
       let unique = name;
       let n = numbers.get(name) ?? 2;
       for (; unique in out; n += 1) unique = `${name}#${n}`;
@@ -180,8 +180,9 @@ export function redact(input: unknown, kind: string): Redaction {
       fields += 1;
       return `${FIELD_MASK}@${visibleField(value.slice(at + 1), key, depth)}`;
     }
+    if (typeof value === "string") return content(value, depth, false);
     if (known === null) show(value);
-    return typeof value === "string" ? text(value, false) : walk(value, key, depth + 1);
+    return walk(value, key, depth + 1);
   };
 
   const eachItem = (value: unknown, item: (child: unknown) => unknown): unknown => (Array.isArray(value) ? value.map(item) : maskAll(value));
@@ -207,7 +208,7 @@ export function redact(input: unknown, kind: string): Redaction {
     return maskAll(value);
   };
 
-  const field = (key: string, value: unknown, parent: string, depth: number, rawKey: string): unknown => {
+  const field = (key: string, value: unknown, parent: string, depth: number, rawKey: string, siblings: Json): unknown => {
     if (key === "managedfields") return undefined;
     if (key.endsWith("annotations") && isObject(value)) return mapEntries(value, (_, child) => maskAnnotation(child, depth));
     // data는 참조 목록(ExternalSecret의 spec.data)이기도 해서 묶음일 때만 여기서 가린다.
@@ -230,9 +231,9 @@ export function redact(input: unknown, kind: string): Redaction {
     if (key === "template" && parent === "transform") return maskAll(value);
     if (key === "tags" && parent === "find" && isObject(value)) return mapEntries(value, (_, child) => maskAll(child));
     // 로그의 쿠키 묶음은 쿠키 이름이 키라 이름으로 가를 수 없다. 쿠버네티스 객체의 cookie 묶음(Traefik의 sticky)은 설정이라 안을 따로 본다.
-    if (kind === "Signal" && COOKIE_GROUP.test(key) && isObject(value)) return mapEntries(value, (name, child) => (isCookieAttribute(name) || typeof child === "boolean" ? visibleField(child, name, depth + 1) : maskAll(child)));
+    if (foreign && COOKIE_GROUP.test(key) && isObject(value)) return mapEntries(value, (name, child) => (isCookieAttribute(name) || typeof child === "boolean" ? visibleField(child, name, depth + 1) : maskAll(child)));
     // 같은 이름의 객체(참조, 개인 키 설정)는 안을 따로 본다.
-    if (typeof value !== "boolean" && (isSecretName(rawKey) || (key === "value" && isSecretName(parent)))) {
+    if (typeof value !== "boolean" && (OPAQUE_FIELDS.has(key) || (isSecretName(rawKey) && (foreign || !isReference(rawKey, parent, siblings))) || (key === "value" && isSecretName(parent)))) {
       if (Array.isArray(value)) return value.map((child) => (isObject(child) ? walk(child, rawKey, depth + 1) : maskAll(child)));
       if (!isObject(value)) return maskAll(value);
     }
@@ -260,15 +261,15 @@ export function redact(input: unknown, kind: string): Redaction {
 
   const walk = (value: unknown, parent: string, depth: number): unknown => {
     if (depth > MAX_DEPTH) throw new RedactionError("too_deep");
-    if (typeof value === "string") return kind === "Signal" ? logText(value, depth) : text(value);
+    if (typeof value === "string") return content(value, depth, true);
     if (Array.isArray(value)) return value.map((child) => walk(child, parent, depth + 1));
     if (isObject(value)) {
       // OpenTelemetry는 이름을 key에 적는다. 쿠버네티스의 {key, value}(toleration 등)는 비밀이 아니다.
-      const label = value.name ?? (kind === "Signal" && depth > 0 ? value.key : undefined);
+      const label = value.name ?? (foreign && depth > 0 ? value.key : undefined);
       const name = typeof label === "string" ? withoutInvisible(label) : "";
       // 로그 한 줄과 label 묶음에 이름 없이 온 value는 질의가 짝 이름을 떼어 낸 것일 수 있다(| fields value).
-      const secretPair = SECRET_NAME.test(name) || (name === "" && kind === "Signal" && depth === 0);
-      return mapEntries(value, (key, child, rawKey) => (secretPair && key === "value" ? maskAll(child) : field(key, child, parent.toLowerCase(), depth, rawKey)));
+      const secretPair = isSecretPairName(name) || (name === "" && kind === "Signal" && depth === 0);
+      return mapEntries(value, (key, child, rawKey) => (secretPair && key === "value" ? maskAll(child) : field(key, child, parent.toLowerCase(), depth, rawKey, value)));
     }
     return value;
   };
@@ -287,6 +288,13 @@ function parseBody(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+// JSON을 몇 겹으로 감싼 문자열이든 안에 객체나 배열이 있는가.
+function isStructured(body: unknown): boolean {
+  let inner = body;
+  while (typeof inner === "string") inner = parseBody(inner);
+  return typeof inner === "object" && inner !== null;
 }
 
 function unescaped(value: string): string {

@@ -79,6 +79,8 @@ export function buildSignalAnswer(mask: typeof redact, { source, limits }: Signa
   if (body.format !== "json") return { code: "blocked", reason: "unexpected_kind" };
   if (isObject(body.value) && body.value.isPartial !== undefined && body.value.isPartial !== false) return { code: "upstream_failed", reason: "partial" };
   if (source.kind === "logs") {
+    // 오류가 함께 온 묶음은 끝까지 센 것이 아니다. 빈 묶음이면 0건으로 읽힌다.
+    if (isObject(body.value) && ((body.value.status ?? "success") !== "success" || (body.value.error ?? "") !== "")) return { code: "upstream_failed", reason: "partial" };
     const series = isObject(body.value) ? body.value.hits : null;
     if (!Array.isArray(series) || !series.every((one) => isHits(one, limits.points))) return { code: "blocked", reason: "unexpected_kind" };
     return finish(series as Hits[], ({ fields: texts, timestamps, values, total }) => masked(texts, "fields", (shown) => ({ item: { fields: shown, total, timestamps, values }, cut: false, points: 0 })), "series");
