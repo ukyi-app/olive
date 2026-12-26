@@ -123,6 +123,7 @@ export {
   type SlotHoldReleaseInput,
   SNAPSHOT_STALE_RECORDS,
   type SnapshotOrigin,
+  type SnapshotPeek,
   type SnapshotRequest,
   type SnapshotResult,
   type SnapshotImageResult,

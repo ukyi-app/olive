@@ -85,6 +85,7 @@ import { createWorkerWatch } from "./worker-watch.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
 import type { AdminSources } from "../admin/status.ts";
 import type { ReleaseNote, ReleasePorts } from "../admin/release.ts";
+import type { SnapshotNote, SnapshotPorts } from "../admin/snapshot.ts";
 import type { TestJobPorts } from "../admin/test-job.ts";
 
 // 종료 코드. 0은 요청된 멈춤(SIGTERM 등)을 끝 차례까지 마쳤을 때뿐이다. 64·69는 이미지의 다른 진입점, 81~89는 작업자 실행기가 쓴다.
@@ -286,6 +287,8 @@ export interface RunningSupervisor {
   readonly testJob: TestJobPorts | null;
   // 관리 통로의 자리 풀기 포트(장부 쓰기 closeRunByOperator·abandonResult·releaseSlotHold·waiveFinalize, 고장을 표시하지 않는 읽기, 그 문, 기록). 설정 없이 늘 있다(운영 관리 기능, D-91).
   readonly release: ReleasePorts;
+  // 관리 통로의 사본 보류 포트(장부 쓰기 confirmSnapshotReconciled, 고장을 표시하지 않는 읽기, 5단계의 판정, 연결 표의 셈, 자리 풀기와 같은 문, 기록). 설정 없이 늘 있다.
+  readonly snapshot: SnapshotPorts;
 }
 
 export type BootResult = { readonly ok: true; readonly running: RunningSupervisor } | { readonly ok: false; readonly step: BootStep; readonly code: number; readonly reason: string };
@@ -723,6 +726,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   let stopping = false;
   let exitCode: number = 0;
   let granted = false;
+  // 5단계가 접수를 닫은 까닭. 5단계는 한 프로세스에 한 번이라 그 뒤 바뀌지 않는다. 관리 통로의 사본 보류 확인이 읽는다.
+  let closedBecause: readonly string[] | null = null;
   // 복원 단계를 불렀고 그 결과를 아직 받지 않았다(kickRestore).
   let restoring = false;
   let beatLimit: number | null = null;
@@ -1579,6 +1584,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         lastRestoreFailure = "";
         const step5 = stage === 5 ? (waited.value as { intakeMayOpen: boolean; closedBecause: readonly string[] }) : null;
         if (step5 !== null) granted = step5.intakeMayOpen === true;
+        if (step5 !== null) closedBecause = [...step5.closedBecause];
         if (stage === 2) onlyExecutorsMissing = executorsOnly(waited.value);
         if (stopping) return;
         if (step5 !== null) log("restore_step", { step: 5, intakeMayOpen: granted, closedBecause: step5.closedBecause.join(",") });
@@ -1800,5 +1806,17 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     },
     note: (fields: ReleaseNote) => log("admin_release", fields),
   });
-  return { ok: true, running: { stop: () => finish("stop"), done: settled, tools, admin, testJob, release } };
+  // 사본 보류의 포트. 장부 객체를 넘기지 않고 쓰기 confirmSnapshotReconciled 하나와 고장을 표시하지 않는 읽기 peekSnapshot만 담는다. 이웃의 셈은
+  // 연결 표의 메모리만 읽는다(occupancy·candidates는 정지 세대를 장부에서 읽어, 그 실패가 장부 고장이 된다).
+  const snapshot: SnapshotPorts = Object.freeze({
+    ledger: Object.freeze({
+      confirmSnapshotReconciled: (input: Parameters<Ledger["confirmSnapshotReconciled"]>[0]) => ledger.confirmSnapshotReconciled(input),
+      peekSnapshot: (input: Parameters<Ledger["peekSnapshot"]>[0]) => ledger.peekSnapshot(input),
+    }),
+    closedBecause: () => closedBecause,
+    peers: () => ({ missing: missingExecutors(), reported: table().greetedRunIds(restorer), sessions: executors.sessions }),
+    gate: release.gate,
+    note: (fields: SnapshotNote) => log("admin_snapshot", fields),
+  });
+  return { ok: true, running: { stop: () => finish("stop"), done: settled, tools, admin, testJob, release, snapshot } };
 }

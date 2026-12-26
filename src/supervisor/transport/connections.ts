@@ -284,6 +284,17 @@ export class Connections {
     return counts;
   }
 
+  // 부르는 순간의 복원기(source)로 맞춘 뒤 받은 hello들이 안다고 한 실행 ID. greetedCounts와 같은 연결을 세고 같은 까닭으로 메모리만 본다:
+  // 관리 통로의 조회가 부르므로 장부를 읽다 실패해 감독을 끝내면 안 된다. 인사 뒤에 끝난 실행도 그 연결이 닫힐 때까지 남는다.
+  greetedRunIds(source: StopGenerationSource): string[] {
+    const ids = new Set<string>();
+    for (const conn of this.#inner.byId.values()) {
+      if (conn.phase !== "greeted" || conn.sync?.source !== source || conn.greeting === null) continue;
+      for (const run of conn.greeting.runs) if (run.state !== "not_known") ids.add(run.run_id);
+    }
+    return [...ids];
+  }
+
   // 부르는 순간의 복원기(source)로 답한 맞춤 뒤에 hello를 받았고, 그 복원기가 지금 세대를 알며, 아직 열린 연결.
   // 복원기를 바꾸거나 세대를 모르게 된 뒤 tick이 옛 연결을 닫기 전에도 옛 복원의 인사를 내지 않도록 조회 때마다 본다.
   // 인사 뒤 새 정지로 세대가 오른 것은 막지 않는다(그 연결로 비상 종료를 보내야 한다).

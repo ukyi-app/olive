@@ -31,7 +31,7 @@ export const STATUS_SCHEMA = "olive-supervisor-status/v1";
 export const STATUS_MAX_COUNT = 1_000_000;
 
 // 관리 명령. 새 명령은 이 표와 commands.ts의 처리기 표에 함께 더한다.
-export const ADMIN_COMMANDS = ["status", "test-job", "holds", "close-unconfirmed", "abandon-result", "close-store-reset", "release-hold", "waive-finalize"] as const;
+export const ADMIN_COMMANDS = ["status", "test-job", "holds", "close-unconfirmed", "abandon-result", "close-store-reset", "release-hold", "waive-finalize", "snapshot-hold", "release-snapshot"] as const;
 export type AdminCommand = (typeof ADMIN_COMMANDS)[number];
 
 // 자리 풀기(D-149 ④, D-156)의 쓰기 명령과 칸. 장부 쓰기마다 명령 하나다: 관리자 닫기(closeRunByOperator, pod_replaced), 결과 포기
@@ -54,15 +54,23 @@ export const RELEASE_FIELDS: { readonly [Command in ReleaseCommand]: readonly st
 };
 export const isReleaseCommand = (value: unknown): value is ReleaseCommand => typeof value === "string" && (RELEASE_COMMANDS as readonly string[]).includes(value);
 
+// 사본에서 뜬 장부의 보류를 푸는 쓰기(release-snapshot)의 칸. 차례는 관리 진입점의 argv 차례다. snapshotId는 관리자가 그대로 적는 사본 식별이고,
+// checkedBy는 감독이 볼 수 없는 것(실행기·세션 저장소, 현관 DB, 계정 잠금·예산)을 관리자가 확인했다는 답이다.
+export const SNAPSHOT_RELEASE_FIELDS = ["snapshotId", "checkedBy"] as const;
+export type SnapshotReleaseRequest = { readonly [Field in (typeof SNAPSHOT_RELEASE_FIELDS)[number]]: string };
+export const SNAPSHOT_CHECKS = ["stores_checked"] as const;
+
 // 시험 작업 넣기(test-job, D-98·D-101)의 칸. 차례는 관리 진입점의 argv 차례다. 값의 꼴은 감독이 장부의 규칙으로 본다
 // (supervisor/admin/test-job.ts). 이 파일은 장부를 import하지 않으므로 여기서는 칸의 이름과 수만 정한다.
 export const TEST_JOB_FIELDS = ["owner", "key", "role", "purpose", "sourceRef", "inputDigest"] as const;
 export type TestJobField = (typeof TEST_JOB_FIELDS)[number];
 export type TestJobRequest = { readonly [Field in TestJobField]: string };
-// 관리 진입점이 요청 한 줄로 보낼 말. status·holds는 칸이 없다. 자리 풀기 쓰기의 fields는 RELEASE_FIELDS의 칸 이름 → 값이다.
+// 관리 진입점이 요청 한 줄로 보낼 말. status·holds·snapshot-hold는 칸이 없다. 자리 풀기 쓰기의 fields는 RELEASE_FIELDS의 칸 이름 → 값이다.
 export type AdminCall =
   | { readonly command: "status" }
   | { readonly command: "holds" }
+  | { readonly command: "snapshot-hold" }
+  | { readonly command: "release-snapshot"; readonly fields: SnapshotReleaseRequest }
   | { readonly command: "test-job"; readonly job: TestJobRequest }
   | { readonly command: ReleaseCommand; readonly fields: Readonly<Record<string, string>> };
 // 시험 작업의 답: created는 이 요청이 새 줄을 적었다, existing은 같은 소유자·키·내용의 줄이 이미 있어 적지 않았다.
@@ -144,6 +152,50 @@ export interface ReleaseAnswer {
   readonly slotFree: boolean | null;
 }
 
+// 관리 진입점이 사본 보류의 확인·풀기를 받았을 때 stdout에 쓰는 한 줄의 판. 칸을 바꾸면 판을 올린다.
+export const SNAPSHOT_HOLD_SCHEMA = "olive-snapshot-hold/v1";
+export const SNAPSHOT_RELEASE_SCHEMA = "olive-snapshot-release/v1";
+// 보류를 풀지 못하게 막는 까닭. 앞의 여덟은 복원 5단계의 closedBecause(ledger/restore.ts의 ClosedBecause) 가운데 풀기를 막는 것과 같은
+// 글자다(시험이 대조한다). 나머지 셋은 관리 통로가 그 자리에서 본다: executor_missing(필수 실행기가 지금 붙어 있지 않거나 모른다),
+// run_outside_ledger(붙은 실행기가 장부에 없는 실행을 안다고 했거나 그런 점유 관측이 자리를 막는다), session_slot_stuck(세션 자리를 쥔
+// 실행의 실행기가 지금의 필수 세션 실행기가 아니다. 다른 실행기의 인수로는 그 실행을 끝낼 수 없다, ledger.md "세션 시작").
+export const SNAPSHOT_BLOCKERS = [
+  "stop_unknown",
+  "stop_changed",
+  "contract_mismatch",
+  "policy_mismatch",
+  "peer_unconfirmed",
+  "occupancy_unresolved",
+  "occupancy_unconfirmed",
+  "ledger_unwritable",
+  "executor_missing",
+  "run_outside_ledger",
+  "session_slot_stuck",
+] as const;
+export type SnapshotBlocker = (typeof SNAPSHOT_BLOCKERS)[number];
+// snapshot-hold의 답. blockers는 지금 걸린 까닭 전부이고, 이미 풀렸으면(held false) 비어 있다. 그 뒤의 칸은 막지 않고 보이기만 한다:
+// pendingInputs(사본 시각의 처리 위치 뒤에 남은 입력. 사본 뒤에 이미 답했어도 풀면 다시 전달된다), slotRuns(status의 running),
+// sessionExecutor(세션 자리를 쥔 실행의 실행기), pauseUntil(진단 일시 중지의 끝).
+export interface SnapshotHold {
+  readonly snapshotId: string;
+  readonly takenAt: number;
+  readonly held: boolean;
+  readonly reconciledAt: number | null;
+  readonly blockers: readonly SnapshotBlocker[];
+  readonly stop: SupervisorStatus["stop"];
+  readonly pendingInputs: number;
+  readonly slotRuns: number;
+  readonly sessionExecutor: string | null;
+  readonly pauseUntil: number | null;
+}
+// release-snapshot의 답. released는 이 요청이 풀었다, already_released는 같은 식별의 보류가 이미 풀려 있어 적지 않았다.
+export const SNAPSHOT_RELEASE_OUTCOMES = ["released", "already_released"] as const;
+export interface SnapshotRelease {
+  readonly outcome: (typeof SNAPSHOT_RELEASE_OUTCOMES)[number];
+  readonly snapshotId: string;
+  readonly reconciledAt: number;
+}
+
 // 현관 사실의 이상 신호 건수(장부 peekStatus의 frontDoorSignals와 같은 칸). 상태 한 줄(STATUS_SCHEMA v1, CLI가 칸을 정확히 대조)에는 싣지
 // 않고 관리 통로의 상태 답에만 싣는다. 경보 판정은 하지 않는다(O16).
 export interface FrontDoorSignalCounts {
@@ -187,6 +239,10 @@ export const REFUSED_REASONS = [
   // 자리 풀기의 두 닫기: 쓰기 직전에 읽은 실행 줄의 상태가 요청의 fromState(CLI가 holds로 본 앞 상태)와 다르다. 장부를 부르지 않는다.
   // CLI는 holds를 다시 읽고 절차를 다시 고른다.
   "state_changed",
+  // 사본 보류: 이 장부는 사본에서 뜨지 않았다 / 넘긴 식별이 이 장부의 가장 새 사본 식별이 아니다 / 풀지 못할 까닭이 있다(blocker 칸).
+  "not_snapshot",
+  "snapshot_mismatch",
+  "not_reconciled",
 ] as const;
 export type RefusedReason = (typeof REFUSED_REASONS)[number];
 
@@ -259,16 +315,19 @@ export const LEDGER_REFUSALS = [
 ] as const;
 export type LedgerRefusal = (typeof LEDGER_REFUSALS)[number];
 
-// refused의 refusal은 자리 풀기 쓰기를 장부가 거절했을 때만 있다(reason은 늘 ledger_refused). 시험 작업의 ledger_refused에는 없다.
+// refused의 refusal은 자리 풀기·사본 보류 풀기를 장부가 거절했을 때만 있다(reason은 늘 ledger_refused). 시험 작업의 ledger_refused에는 없다.
+// blocker는 reason이 not_reconciled일 때만, 그때는 늘 있다(SNAPSHOT_BLOCKERS 차례로 첫 까닭. 전부는 snapshot-hold가 보인다).
 export type AdminReply =
   | { readonly kind: "status"; readonly status: SupervisorStatus; readonly signals?: FrontDoorSignalCounts }
   | { readonly kind: "test_job"; readonly outcome: TestJobOutcome; readonly ref: string }
   | { readonly kind: "holds"; readonly holds: Holds }
   | { readonly kind: "release"; readonly release: ReleaseAnswer }
+  | { readonly kind: "snapshot_hold"; readonly snapshot: SnapshotHold }
+  | { readonly kind: "snapshot_release"; readonly snapshot: SnapshotRelease }
   | { readonly kind: "unknown"; readonly reason: UnknownReason }
-  | { readonly kind: "refused"; readonly reason: RefusedReason; readonly refusal?: LedgerRefusal };
+  | { readonly kind: "refused"; readonly reason: RefusedReason; readonly refusal?: LedgerRefusal; readonly blocker?: SnapshotBlocker };
 
-// 요청의 명령 밖 칸. status·holds는 받지 않는다. 받는 명령(test-job, 자리 풀기 쓰기)은 자기 처리기에서 칸을 검사한다.
+// 요청의 명령 밖 칸. status·holds·snapshot-hold는 받지 않는다. 받는 명령(test-job, 자리 풀기·사본 보류 풀기)은 자기 처리기에서 칸을 검사한다.
 export type AdminArgs = Readonly<Record<string, unknown>>;
 export type AdminRequest = { readonly ok: true; readonly command: AdminCommand; readonly args: AdminArgs } | { readonly ok: false; readonly reason: "malformed" | "unknown_command" };
 
@@ -296,9 +355,10 @@ function objectOf(line: string): Record<string, unknown> | null {
 // (받은 객체를 펼치지 않는다).
 export function encodeRequest(call: AdminCommand | AdminCall): string {
   if (typeof call === "string") return `${JSON.stringify({ command: call })}\n`;
-  if (call.command === "status" || call.command === "holds") return `${JSON.stringify({ command: call.command })}\n`;
+  if (call.command === "status" || call.command === "holds" || call.command === "snapshot-hold") return `${JSON.stringify({ command: call.command })}\n`;
   const body: Record<string, string> = { command: call.command };
   if (call.command === "test-job") for (const field of TEST_JOB_FIELDS) body[field] = call.job[field];
+  else if (call.command === "release-snapshot") for (const field of SNAPSHOT_RELEASE_FIELDS) body[field] = call.fields[field];
   else for (const field of RELEASE_FIELDS[call.command]) body[field] = call.fields[field]!;
   return `${JSON.stringify(body)}\n`;
 }
@@ -395,6 +455,28 @@ export function releaseLine(answer: ReleaseAnswer): string {
   return JSON.stringify({ schema: RELEASE_SCHEMA, outcome: answer.outcome, runId: answer.runId, released: answer.released, slotFree: answer.slotFree });
 }
 
+// 관리 진입점이 stdout에 쓰는 사본 보류 확인 한 줄(줄바꿈 없음).
+export function snapshotHoldLine(hold: SnapshotHold): string {
+  return JSON.stringify({
+    schema: SNAPSHOT_HOLD_SCHEMA,
+    snapshotId: hold.snapshotId,
+    takenAt: hold.takenAt,
+    held: hold.held,
+    reconciledAt: hold.reconciledAt,
+    blockers: [...hold.blockers],
+    stop: hold.stop,
+    pendingInputs: hold.pendingInputs,
+    slotRuns: hold.slotRuns,
+    sessionExecutor: hold.sessionExecutor,
+    pauseUntil: hold.pauseUntil,
+  });
+}
+
+// 관리 진입점이 stdout에 쓰는 사본 보류 풀기 한 줄(줄바꿈 없음).
+export function snapshotReleaseLine(answer: SnapshotRelease): string {
+  return JSON.stringify({ schema: SNAPSHOT_RELEASE_SCHEMA, outcome: answer.outcome, snapshotId: answer.snapshotId, reconciledAt: answer.reconciledAt });
+}
+
 export function encodeReply(reply: AdminReply): string {
   let body: string;
   if (reply.kind === "status" && reply.signals !== undefined) body = `{"reply":"status","status":${statusLine(reply.status)},"signals":${signalsLine(reply.signals)}}`;
@@ -402,6 +484,9 @@ export function encodeReply(reply: AdminReply): string {
   else if (reply.kind === "test_job") body = JSON.stringify({ reply: "test_job", outcome: reply.outcome, ref: reply.ref });
   else if (reply.kind === "holds") body = `{"reply":"holds","holds":${holdsLine(reply.holds)}}`;
   else if (reply.kind === "release") body = `{"reply":"release","release":${releaseLine(reply.release)}}`;
+  else if (reply.kind === "snapshot_hold") body = `{"reply":"snapshot_hold","snapshot":${snapshotHoldLine(reply.snapshot)}}`;
+  else if (reply.kind === "snapshot_release") body = `{"reply":"snapshot_release","snapshot":${snapshotReleaseLine(reply.snapshot)}}`;
+  else if (reply.kind === "refused" && reply.blocker !== undefined) body = JSON.stringify({ reply: "refused", reason: reply.reason, blocker: reply.blocker });
   else if (reply.kind === "refused" && reply.refusal !== undefined) body = JSON.stringify({ reply: "refused", reason: reply.reason, refusal: reply.refusal });
   else body = JSON.stringify({ reply: reply.kind, reason: reply.reason });
   return `${body}\n`;
@@ -454,6 +539,37 @@ function releaseOf(value: unknown): ReleaseAnswer | null {
   return { outcome: value.outcome, runId: value.runId, released: value.released, slotFree: value.slotFree };
 }
 
+// 사본 보류 확인 칸의 꼴. 하나라도 다르면 null이다. 보류가 아니면 푼 시각이 있고 막는 까닭이 없다.
+function snapshotHoldOf(value: unknown): SnapshotHold | null {
+  const keys = ["schema", "snapshotId", "takenAt", "held", "reconciledAt", "blockers", "stop", "pendingInputs", "slotRuns", "sessionExecutor", "pauseUntil"];
+  if (!isRecord(value) || !exactKeys(value, keys) || value.schema !== SNAPSHOT_HOLD_SCHEMA) return null;
+  if (typeof value.snapshotId !== "string" || !UUID.test(value.snapshotId) || !isInt(value.takenAt, 1) || typeof value.held !== "boolean") return null;
+  if (!(value.reconciledAt === null || isInt(value.reconciledAt, 1)) || value.held !== (value.reconciledAt === null)) return null;
+  if (!Array.isArray(value.blockers) || !value.blockers.every((blocker) => oneOf(blocker, SNAPSHOT_BLOCKERS)) || (!value.held && value.blockers.length > 0)) return null;
+  if (!(value.stop === "none" || value.stop === "stopping" || value.stop === "stopped") || !isCount(value.pendingInputs) || !isCount(value.slotRuns)) return null;
+  if (!(value.sessionExecutor === null || (typeof value.sessionExecutor === "string" && EXECUTOR_REF.test(value.sessionExecutor)))) return null;
+  if (!(value.pauseUntil === null || isInt(value.pauseUntil, 1))) return null;
+  return {
+    snapshotId: value.snapshotId,
+    takenAt: value.takenAt,
+    held: value.held,
+    reconciledAt: value.reconciledAt,
+    blockers: [...(value.blockers as SnapshotBlocker[])],
+    stop: value.stop,
+    pendingInputs: value.pendingInputs,
+    slotRuns: value.slotRuns,
+    sessionExecutor: value.sessionExecutor,
+    pauseUntil: value.pauseUntil,
+  };
+}
+
+// 사본 보류 풀기 답 칸의 꼴. 하나라도 다르면 null이다.
+function snapshotReleaseOf(value: unknown): SnapshotRelease | null {
+  if (!isRecord(value) || !exactKeys(value, ["schema", "outcome", "snapshotId", "reconciledAt"]) || value.schema !== SNAPSHOT_RELEASE_SCHEMA) return null;
+  if (!oneOf(value.outcome, SNAPSHOT_RELEASE_OUTCOMES) || typeof value.snapshotId !== "string" || !UUID.test(value.snapshotId) || !isInt(value.reconciledAt, 1)) return null;
+  return { outcome: value.outcome, snapshotId: value.snapshotId, reconciledAt: value.reconciledAt };
+}
+
 // 답 한 줄(줄바꿈 뺀 것). 꼴이 하나라도 다르면 null이다(모르는 칸, 모르는 사유, 판이 다른 상태).
 export function parseReply(line: string): AdminReply | null {
   const value = objectOf(line);
@@ -495,6 +611,19 @@ export function parseReply(line: string): AdminReply | null {
     if (!exactKeys(value, ["reply", "release"])) return null;
     const release = releaseOf(value.release);
     return release === null ? null : { kind: "release", release };
+  }
+  if (value.reply === "snapshot_hold") {
+    if (!exactKeys(value, ["reply", "snapshot"])) return null;
+    const snapshot = snapshotHoldOf(value.snapshot);
+    return snapshot === null ? null : { kind: "snapshot_hold", snapshot };
+  }
+  if (value.reply === "snapshot_release") {
+    if (!exactKeys(value, ["reply", "snapshot"])) return null;
+    const snapshot = snapshotReleaseOf(value.snapshot);
+    return snapshot === null ? null : { kind: "snapshot_release", snapshot };
+  }
+  if (value.reply === "refused" && value.reason === "not_reconciled") {
+    return exactKeys(value, ["reply", "reason", "blocker"]) && oneOf(value.blocker, SNAPSHOT_BLOCKERS) ? { kind: "refused", reason: "not_reconciled", blocker: value.blocker } : null;
   }
   if (value.reply === "refused" && value.reason === "ledger_refused" && exactKeys(value, ["reply", "reason", "refusal"])) {
     return oneOf(value.refusal, LEDGER_REFUSALS) ? { kind: "refused", reason: "ledger_refused", refusal: value.refusal } : null;

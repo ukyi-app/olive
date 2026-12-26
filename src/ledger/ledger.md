@@ -588,10 +588,10 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없다. 그래
 | 닫는 쪽(`continue`) | `applyStop`, `mergeStop`, `setPause`, `cancelInput`, `cancelToolRequest`, `recordStopInstruction`, `recordFinalizeInstruction`, `markResult`, `markCleanupPending`, `recordBudget`, `markLost`, `markLostFor`, `applyExecutorAnswer`, `holdSlots`, `recordRunSightings`, `recordAnswerSightings`, `clearSlotHold`, `applyReceipt`, `recordReport`, `settleReport`, `setProcessedSeq`, `planRotation`, `settlePublication`, `recordFrontDoorJob`, `settleFrontDoorJob`, `applyFrontDoorInput`, `applyFrontDoorCancel`, `applyFrontDoorMerge`, `applyFrontDoorForget`, `applyFrontDoorApproval`, `applyFrontDoorPublication`, `applyFrontDoorStopPrepare`, `applyFrontDoorStopCommit`, `applyFrontDoorReleasePrepare`, `applyFrontDoorReleaseCommit`, nonce 소비 | 막지 않는다. `applyFrontDoorInput`은 안에서 접수 전제를 보고 보류 중이면 입력을 넣지 않고 `refused`로 확정한다. 풀기 둘은 안에서 보류를 보고 `refused`로 확정한다(풀지 않는다) |
 | 근거·풀기(`new`) | `applyRuleCheck`, `releaseStop`, `confirmSnapshotReconciled`, `closeRunByOperator` | 막지 않는다. `releaseStop`은 보류를 풀지 않는다 |
 
-- **읽기:** `snapshotOrigin()`은 원본이면 `null`, 사본에서 떴으면 `snapshotId`, `ledgerId`, `takenAt`, `reconciledAt`, `held`, `mayBeStale`(`account_locks`, `receipts`)을 낸다. 복원 5단계도 같은 값을 `snapshotOrigin`으로 내고, 보류면 `intakeMayOpen: false`, `closedBecause`에 `snapshot_hold`다.
+- **읽기:** `snapshotOrigin()`은 원본이면 `null`, 사본에서 떴으면 `snapshotId`, `ledgerId`, `takenAt`, `reconciledAt`, `held`, `mayBeStale`(`account_locks`, `receipts`)을 낸다. 복원 5단계도 같은 값을 `snapshotOrigin`으로 내고, 보류면 `intakeMayOpen: false`, `closedBecause`에 `snapshot_hold`다. `peekSnapshot({ now, reported })`은 관리 통로가 쓰는 읽기로, 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는다. 사본의 식별·시각·보류(`origin`)와 함께 지금 `now`에 살아 있는 대기 입력 수(`pendingInputs`), `reported`에 있지만 장부에 없는 실행까지 센 수(`outsideRuns`), 끝나지 않은 세션 실행의 실행기(`sessionExecutor`), 일시 중지의 끝(`pauseUntil`)을 같은 읽기에서 낸다.
 - **요청 예산의 예약도 옛것일 수 있다:** 사본 뒤에 시작한 실행이 없어 `listRuns()`의 예약이 적게 나온다. `mayBeStale`에는 이 이름이 없으니 대조 절차가 따로 확인한다("스케줄러가 쓰는 읽기"의 "요청 예산의 예약").
 - **풀리지 않는 것:** 재시작, 새 복원 시도, `releaseStop`, 접수 허가를 다시 내려는 시도.
-- **푸는 길:** `confirmSnapshotReconciled({ snapshotId, now })` 하나다. 사본의 식별이 맞아야 하고(`reference_mismatch`) 시각과 식별만 남긴다. 누가 불렀는지는 받지 않는다. 성공하면 접수는 닫힌 채이고 진행 중이던 복원 시도도 끝난다: 그 시도의 늦은 응답과 다음 단계는 `RestoreStepError`로 실패하고, 새 `Restorer`가 1단계부터 끝까지 마쳐야 열린다. 대조가 실패했거나 다른 사본 식별로 불렸으면 진행 중이던 시도는 그대로다.
+- **푸는 길:** `confirmSnapshotReconciled({ snapshotId, now })` 하나다. 사본의 식별이 맞아야 하고(`reference_mismatch`) 시각과 식별만 남긴다. 누가 불렀는지는 받지 않는다. 성공하면 접수는 닫힌 채이고 진행 중이던 복원 시도도 끝난다: 그 시도의 늦은 응답과 다음 단계는 `RestoreStepError`로 실패하고, 새 `Restorer`가 1단계부터 끝까지 마쳐야 열린다. 대조가 실패했거나 다른 사본 식별로 불렸으면 진행 중이던 시도는 그대로다. 이 연산은 대조를 마쳤는지 보지 않는다. 운영에서 부르는 곳은 관리 통로의 `release-snapshot` 하나이고, 그 처리기가 막는 까닭을 먼저 본다(README "사본 보류 풀기").
 - **사본 기록을 지키는 것:** 트리거가 삭제, 교체, 대조 끝 밖의 변경, 대조가 끝나지 않은 줄이 있을 때의 추가를 막는다. 트리거나 표를 지운 파일은 재개방의 스키마 대조가 거절한다. 파일에 직접 SQL을 실행할 수 있는 주체는 이 장치로 막지 못한다. 그런 주체는 장부 폴더를 감독만 쓴다는 전제 밖이다.
 - **표식과 기록은 함께 맞아야 한다:** `createSnapshot`은 요청한 사본 식별·장부·시각의 최신 미대조 기록이 정확히 하나 들어간 파일만 낸다. 처음 여는 사본의 표식(`user_version`)이 있는 파일은 같은 조건을 통과해야 표식을 소비하고, 아니면 `corrupt`다. 두 검사가 미대조를 가르는 칸은 같지 않아, 사용자 정의 사본 표에서는 낸 사본이 첫 열기에서 `corrupt`일 수 있다("알려진 결함"의 "사본을 내는 검사와 첫 열기 검사의 차이").
 - **보류가 보호하지 못하는 경우:** 표식은 첫 열기에서 소비되므로, 이미 한 번 연 사본에서 사본 기록의 줄이 모두 사라지면 원본 장부와 가를 수 없어 보류가 걸리지 않는다.
@@ -743,7 +743,7 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없다. 그래
 3. 장부 자리의 본체와 `-wal`·`-shm`·`-journal`을 함께 장부 폴더 밖으로 옮긴다. 하나만 옮기지 않는다.
 4. 사본을 장부 이름의 정규 파일 하나로 놓는다(링크, 이름이 둘인 파일은 받지 않는다).
 5. `mode: "reopen"`으로 연다. `create`로 열지 않는다. 사본 기록을 고치지 않는다.
-6. 보류 상태에서 관리자가 계정 잠금과 영수증, 요청 예산의 예약("스케줄러가 쓰는 읽기"의 "요청 예산의 예약")을 대조한 뒤 `confirmSnapshotReconciled`를 부르고, 새 복원 시도를 끝까지 마친다.
+6. 보류 상태에서 관리자가 계정 잠금과 영수증, 요청 예산의 예약("스케줄러가 쓰는 읽기"의 "요청 예산의 예약")을 대조한다. 관리 통로의 `snapshot-hold`로 막는 까닭이 없는지 보고 `release-snapshot`으로 풀고(`confirmSnapshotReconciled`), 감독을 다시 띄워 새 복원 시도를 끝까지 마친다.
 7. 첫 열기가 `interrupted_install`로 닫히면 그 본체와 저널을 함께 장부 폴더 밖으로 옮겨 보존하고, 해시가 맞는 사본을 2번부터 다시 놓는다. 저널을 지우고 같은 본체를 다시 열지 않는다.
 
 ## 끊김 지점(시험)
@@ -763,4 +763,4 @@ v1의 인수 영수증과 규칙 확인에는 다음 실행 ID가 없다. 그래
 
 ## 이 작업 밖
 
-R2 전송과 그 일정·보존 기간, 사본을 되가져오는 실행 절차, 보류를 푸는 관리 명령(D-56의 남은 일), 스케줄러·역할 표·작업자 API, 세션 계약의 감독 쪽 나머지(인계 묶음, 교체 예정 기록 `planRotation`과 그동안의 입력 대기. 하루 교체의 정지는 `src/supervisor/dispatch/session-loop.md` "하루 교체"), 현관 계약의 감독 쪽(현관만 내는 효과 열 밖의 일: 감독이 내는 출력, 정지 뒤 실행 종료), 실제 연결과 진입점(처리기의 재시작 신호로 프로세스를 끝내는 것 포함), 포트의 실제 구현, 확인 단계를 올리는 쪽은 뒤 작업이다.
+R2 전송과 그 일정·보존 기간, 사본을 되가져오는 실행 절차, 스케줄러·역할 표·작업자 API, 세션 계약의 감독 쪽 나머지(인계 묶음, 교체 예정 기록 `planRotation`과 그동안의 입력 대기. 하루 교체의 정지는 `src/supervisor/dispatch/session-loop.md` "하루 교체"), 현관 계약의 감독 쪽(현관만 내는 효과 열 밖의 일: 감독이 내는 출력, 정지 뒤 실행 종료), 실제 연결과 진입점(처리기의 재시작 신호로 프로세스를 끝내는 것 포함), 포트의 실제 구현, 확인 단계를 올리는 쪽은 뒤 작업이다.

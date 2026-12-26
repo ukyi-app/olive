@@ -1747,6 +1747,18 @@ export interface SnapshotOrigin {
   mayBeStale: typeof SNAPSHOT_STALE_RECORDS;
 }
 
+// 관리 통로의 사본 보류 확인이 읽는 값(Ledger.peekSnapshot). origin이 null이면 원본 장부다.
+export interface SnapshotPeek {
+  readonly origin: SnapshotOrigin | null;
+  // 처리 위치 뒤에 남았고 취소·만료되지 않은 입력의 수. 풀고 다시 뜨면 세션에 전달될 입력이다.
+  readonly pendingInputs: number;
+  // 장부에 없는 실행: 넘겨받은 ID 가운데 실행 줄이 없는 것과, 자리를 막고 있는 장부 밖 점유 관측의 실행을 합친 수.
+  readonly outsideRuns: number;
+  // 세션 자리를 쥔 실행의 지정 실행기. 자리가 비었으면 null이다(자리는 많아야 하나, runs_one_per_slot).
+  readonly sessionExecutor: string | null;
+  readonly pauseUntil: number | null;
+}
+
 // path: 없는 경로 하나. maxBytes: 장부나 완성한 사본이 이 크기를 넘으면 사본을 내지 않는다. 쓰기가 막히는 시간이나 메모리의 상한은 아니다.
 export interface SnapshotRequest {
   path: string;
@@ -2769,6 +2781,29 @@ export class Ledger {
       if (error instanceof LedgerInputError) throw error;
       return { known: false, reason: classify(error) };
     }
+  }
+
+  // 관리 통로의 사본 보류 확인과 풀기가 쓰기 직전에 보는 읽기 하나. peekStatus와 같이 실패해도 장부를 고장으로 표시하지 않고 허가를 버리지
+  // 않으며, 이미 고장으로 표시된 장부는 알려진 값을 내지 않는다. reported는 붙은 실행기들이 안다고 한 실행 ID다.
+  peekSnapshot(input: { now: number; reported: readonly string[] }): Read<SnapshotPeek> {
+    const v = exact(input, ["now", "reported"], "peekSnapshot");
+    const now = time(v.now, "now");
+    if (!Array.isArray(v.reported)) throw new LedgerInputError("reported: 배열이 아니다");
+    const reported = v.reported.map((runId) => str(runId, UUID, "reported"));
+    return this.#peek(() => {
+      const outside = new Set((this.#db.query("SELECT run_id FROM slot_holds WHERE holds_slot = 1 AND why = 'outside_ledger'").all() as { run_id: string }[]).map((row) => row.run_id));
+      const known = this.#db.query("SELECT 1 AS x FROM runs WHERE run_id = ?");
+      for (const runId of reported) if (known.get(runId) === null) outside.add(runId);
+      const session = this.#db.query(`SELECT executor_id FROM runs WHERE kind = 'session' AND ${SLOT_HELD} LIMIT 1`).get() as { executor_id: string } | null;
+      const pause = this.#db.query("SELECT until_at FROM diagnosis_pause WHERE id = 1").get() as { until_at: number | null } | null;
+      return {
+        origin: this.#snapshotOrigin(),
+        pendingInputs: this.#pendingInputs(now).pending.length,
+        outsideRuns: outside.size,
+        sessionExecutor: session?.executor_id ?? null,
+        pauseUntil: pause?.until_at ?? null,
+      };
+    });
   }
 
   // 새 복원 시도를 시작한다. 앞 시도의 허가는 여기서 끝나고, 앞 시도는 더는 지금의 시도가 아니다.
