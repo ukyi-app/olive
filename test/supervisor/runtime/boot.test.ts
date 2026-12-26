@@ -308,6 +308,19 @@ describe("연결 전에 거를 값은 소켓을 열기 전에 끝낸다", () => 
       reason: /^result_dir:not_dir$/,
     },
     { name: "타이밍 값이 0", arrange: (w) => (w.settings = { ...w.settings, timing: { ...w.settings.timing, stopWaitMs: 0 } }), code: 91, step: "config", reason: /^timing\.stopWaitMs$/ },
+    {
+      name: "작성 예산을 더한 관리자 한도가 안전한 정수를 넘음",
+      arrange: (w) =>
+        (w.settings = {
+          ...w.settings,
+          diagnosis: { programLimitMs: 300_000, assignDeadlineMs: 420_000, runTokens: 1, outputTokens: 1, queryLimit: 1, requestTokens: 1, briefProfile: "p-1" },
+          author: { assignDeadlineMs: 2_700_000, runTokens: Number.MAX_SAFE_INTEGER },
+          assign: { ...w.settings.assign, queue: { ...w.settings.assign.queue, requestBudget: { admin: 1, alert: 1 } } },
+        }),
+      code: 91,
+      step: "config",
+      reason: /^author$/,
+    },
   ];
   for (const item of cases) {
     test(`${item.name} → ${item.code}, 서버 시작 0`, async () => {

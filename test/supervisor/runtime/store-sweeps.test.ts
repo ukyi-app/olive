@@ -9,7 +9,7 @@ import type { ClockReading } from "../../../src/supervisor/runtime/shared-clock.
 import { openArtifactStore } from "../../../src/supervisor/scheduler/artifact-store.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { type ResultBackend, storeBrief, storeReply, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
-import { beginSession, digest, from, id, must, NOW, open, ready, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
+import { beginSession, digest, from, id, must, NOW, open, ready, sendOutput, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
 
 const HOUR = 3_600_000;
 const NAMES = ["briefs", "results", "orphans", "replies"];
@@ -399,7 +399,7 @@ test("결과 묶음의 정리는 보관소를 넘겼을 때만 다섯째로 돌�
   const time: { clock: ClockReading } = { clock: { state: "regressed" } };
   const sweep = (now: number) => (asked.push(now), { deleted: ["a", "b"], failed: ["c"], held: [] });
   let mono = 5_000;
-  const sweeps = createStoreSweeps({ ledger: w.ledger, backend: w.backend, artifacts: { sweep }, clock: { read: () => time.clock }, monoNow: () => mono, log: (event, fields) => void lines.push({ event, ...fields }) });
+  const sweeps = createStoreSweeps({ ledger: w.ledger, backend: w.backend, artifacts: { sweep, runsOf: () => [] }, clock: { read: () => time.clock }, monoNow: () => mono, log: (event, fields) => void lines.push({ event, ...fields }) });
   for (let i = 0; i < 10; i += 1) sweeps.tick();
   expect(asked).toEqual([]);
   expect(lines.filter((line) => line.sweep === "artifacts")).toMatchObject([{ outcome: "unknown", reason: "clock", deleted: 0 }]);
@@ -452,4 +452,55 @@ test("취소하거나 잊거나 만료된 입력의 결과 묶음은 다음 주�
   now = NOW + HOUR;
   mono += HOUR;
   expect(pass()).toEqual([alive.runId]);
+});
+
+test("확정 전인 게시 후보의 묶음은 입력이 만료돼도 남고 확정되거나 보관 기한이 되면 사라진다. 취소하거나 잊은 입력의 것은 남기지 않는다", () => {
+  const w = world();
+  const dir = tempDir();
+  const made = openArtifactStore(dir, createFileResultBackend);
+  if (!made.ok) throw new Error(made.reason);
+  const lines: Record<string, unknown>[] = [];
+  const time = { mono: 5_000, now: NOW };
+  const seen = { publications: 0, unread: false };
+  const ledger = new Proxy(w.ledger, {
+    get(target, name) {
+      const value = Reflect.get(target, name, target);
+      if (typeof value !== "function") return value;
+      if (name !== "publications") return value.bind(target);
+      return () => ((seen.publications += 1), seen.unread ? { known: false, reason: "io_error" } : target.publications());
+    },
+  });
+  const sweeps = createStoreSweeps({ ledger, backend: w.backend, artifacts: made.store, clock: { read: () => ({ state: "ok", at: time.now }) }, monoNow: () => time.mono, log: (event, fields) => void lines.push({ event, ...fields }) });
+  const pass = (at: number) => {
+    time.mono += Math.max(SWEEP_EVERY_MS, at - time.now);
+    time.now = at;
+    for (let i = 0; i < 5; i += 1) sweeps.tick();
+    return readdirSync(join(dir, "artifacts")).sort();
+  };
+  const body = bytes("묶음");
+  const put = (issued: boolean) => {
+    const owner = id();
+    const sourceRef = { ref: `source-store/${id()}`, digest: digest("source"), expiresAt: NOW + HOUR };
+    must(w.ledger.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest(owner), stopGeneration: 0, source: "admin", sourceRef, now: NOW }));
+    const { runId } = must(w.ledger.admitRun(worker({ inputRequestId: owner }))).run;
+    expect(made.store.keep({ runId, digest: sha(body), bytes: body }, owner, NOW)).toBeNull();
+    const jobId = issued ? sendOutput(w.ledger, "publication_candidate", { candidateDigest: sha(body), runId }).job.jobId : "";
+    return { owner, runId, sourceRef, jobId };
+  };
+  const [cancelled, forgotten, waiting, answered, never] = [put(true), put(true), put(true), put(true), put(false)];
+  must(w.ledger.cancelInput(cancelled.owner, NOW));
+  must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget"), sourceRef: forgotten.sourceRef.ref, now: NOW }));
+  expect(pass(NOW + SWEEP_EVERY_MS)).toEqual([waiting.runId, answered.runId, never.runId].sort());
+  // 만료된 입력의 묶음이 없는 동안에는 게시 줄을 읽지 않는다.
+  expect(seen.publications).toBe(0);
+
+  seen.unread = true;
+  expect(pass(NOW + HOUR)).toHaveLength(3);
+  expect(lines.at(-1)).toMatchObject({ sweep: "artifacts", outcome: "unknown", reason: "ledger", deleted: 0 });
+  seen.unread = false;
+  expect(pass(NOW + HOUR + SWEEP_EVERY_MS)).toEqual([waiting.runId, answered.runId].sort());
+  must(w.ledger.settleFrontDoorPublication({ recipient: "front-door", jobId: answered.jobId, outcome: "posted", prNumber: 17, now: NOW }));
+  expect(pass(NOW + HOUR + 2 * SWEEP_EVERY_MS)).toEqual([waiting.runId]);
+  expect(pass(NOW + 168 * HOUR - 1)).toEqual([waiting.runId]);
+  expect(pass(NOW + 168 * HOUR + SWEEP_EVERY_MS)).toEqual([]);
 });

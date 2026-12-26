@@ -281,6 +281,8 @@ test("읽지 못하는 파일은 있다고도 없다고도 하지 않고 지우�
   });
   expect([look(store, bytes), read(store, bytes).status, keep(store, bytes)]).toEqual(["unknown", "unknown", "artifact_store_failed"]);
   expect(store.sweep(NOW + 1_000 * HOUR, [OWNER])).toMatchObject({ deleted: [], held: [expect.any(String)] });
+  // 누구의 것인지 모르므로 어느 입력으로 물어도 든다.
+  expect(store.runsOf([])).toEqual([runOf(bytes)]);
   disk.broken = false;
   expect(store.sweep(NOW, [])).toEqual({ deleted: [], failed: [], held: [] });
   expect(look(store, bytes)).toBe("kept");

@@ -203,8 +203,7 @@ export interface FrontDoorLink {
   // 저장소 하나의 기준(기본 브랜치 끝의 커밋과 그 트리)을 현관에 묻는다(base_lookup). 정책이 맞는 연결(agreed)에서만 싣고, 아니면
   // disconnected다. 다른 저장소를 되풀이한 답은 계약이 reply_mismatch로 거절해 이 기다림을 끝내지 않는다. 저장소 이름의 꼴이 틀리면
   // 계약의 SealError를 던진다. 이 묻기를 모르는 현관은 봉투를 버리기만 하므로 결과는 timeout이다.
-  // 선택 칸인 까닭: 조립(runtime/boot.ts)의 감싸기가 이 길을 넘기지 않는다. 감싸기가 넘기면 필수로 바꾼다.
-  lookupRepositoryBase?(repository: string, options?: SourceFetchOptions): Promise<RepositoryBaseOutcome>;
+  lookupRepositoryBase(repository: string, options?: SourceFetchOptions): Promise<RepositoryBaseOutcome>;
   // 복원 2단계의 현관 이웃 행. 인사 전이나 닫힌 뒤에는 undefined(모름)다.
   peerRow(): PeerContractAnswer | undefined;
   // 연결이 끝났다. 기다리던 물음은 모두 disconnected로 끝나고, 이 뒤에 받은 봉투는 검증하지 않는다.

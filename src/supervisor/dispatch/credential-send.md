@@ -8,7 +8,7 @@
 
 1. **그 연결에서 검증되고 장부가 받은 시작의 접수 영수증(`receipt_accepted`, `instruction`이 `task_start`·`session_start`)에만, (연결, 실행)마다 많아야 한 번 보낸다.** 장부의 결과가 `ack`·`applied_without_ack`가 아니거나, 영수증이 `receipt_accepted`가 아니거나, 접수한 지시가 시작이 아니거나(사유 이름 `not_task_start`), 결과의 영수증 ID가 받은 봉투의 `receipt_id`와 다르면 기억도 읽기도 하지 않는다(`ignored`). (연결, 실행)의 기억에는 계정 파일을 읽기 **전에** 넣는다: 같은 연결의 두 영수증이 읽기를 기다리는 동안 겹쳐도 하나만 읽고 하나만 넘긴다. 그 연결이 지금 그 주체의 인정된 연결인지는 서버가 쓰기 앞에서 본다(아니면 넘긴 바이트 0).
 2. **쓰기 바로 앞(`lastCheck`)에서, 계정 파일 읽기의 `await` 뒤에 바뀌었을 수 있는 것을 모두 다시 본다.** 정지 세대(읽기 앞에서 본 값과 같고 `null`이 아님), 접수(`intakeOpen() === true`), 장부 실행 줄(동기로 다시 읽어 지정 실행기가 이 주체, 접수한 지시와 짝인 실행 종류, `preparing`, 접수 영수증 있음, 종료·정리 영수증과 결과 없음, 지문이 읽은 값의 지문과 같음), 시계와 작업 기한(지금 < `deadlineAt`). 하나라도 아니면 그 이름을 돌려주고 서버는 넘기지 않는다(넘긴 바이트 0). 연결의 인정은 서버가 `lastCheck` 앞뒤로 본다.
-3. **값은 계정 파일을 다시 읽어 얻고, 실행 줄의 지문(`credential.digest`)과 같을 때만 보낸다.** 읽기는 `credential-ref.ts`의 `borrowCredentialValue` 하나이고, 참조를 만들 때와 같은 포트·같은 경로 규칙(그 계정 폴더 안의 그 방식의 키)으로 소속을 본다. 상한은 정책의 `maxBytes`이고, 그 값이 `CREDENTIAL_MAX_BYTES`(16,384)보다 크면 읽지 않는다(`limit_above_frame`).
+3. **값은 계정 파일을 다시 읽어 얻고, 실행 줄의 지문(`credential.digest`)과 같을 때만 보낸다.** 읽기는 `credential-ref.ts`의 `borrowCredentialValue` 하나이고, 참조를 만들 때와 같은 포트·같은 경로 규칙(그 계정 폴더 안의 그 방식의 키)으로 소속을 본다. 상한은 정책의 `maxBytes`이고, 그 값이 `CREDENTIAL_MAX_BYTES`(16,384)보다 크면 읽지 않는다(`limit_above_frame`). **가짜 값을 받는 역할(`roles/policy.ts`의 `credential: "placeholder"`)에는 파일을 읽지 않고 고정 가짜 값을 보낸다.** 참조와 값을 `role-credential.ts`가 함께 만들고, 실행 줄의 지문이 가짜 값의 것이 아니면 `digest_mismatch`로 보내지 않는다. 실행 줄의 역할이 표에 없으면 `policy_invalid`다.
 4. **값과 틀 원문은 결과·관측·장부·재전송·예외 메시지에 없고, 넘긴 틀은 `settled` 뒤에 값과 틀을 0으로 채운다.** 넘기지 못한 길에서는 그 자리에서 채운다. 정리는 한 번 가드를 지나 한 번이다. 결과와 관측 타입에는 바이트 칸이 없다(정적 시험). 포트(서버·장부·복원기·시계·계정 파일·관측)가 던지거나 포트가 준 객체의 칸을 읽다 던져도 이름으로 끝내고, 던진 예외의 문구를 결과·관측에 싣지 않는다. 포트가 준 객체의 칸(실행 줄의 `credential`·`deadlineAt`, 파일 답의 `kind`·`bytes`, 서버 답의 `kind`·`reason`·`refusal`)은 보호된 블록 안에서 한 번씩 꺼낸다. 이 조건에서 `onReceipt`는 던지지 않고 거절된 약속을 내지 않는다. `ports`와 `policy` 객체 자체, `forward`·`outcome`을 뺀 인자는 조립이 만든 평범한 값이어야 한다.
 
 ## 공개 면
@@ -54,7 +54,7 @@ CredentialSendPorts = {
 
 1. **고르기.** 장부의 결과와 forward에서 보낼 대상(연결, 주체 = 봉투 머리의 `sender`, 실행 ID, 접수한 지시와 짝인 실행 종류)을 꺼낸다. 아니면 `ignored`.
 2. **기억 → 읽기 앞의 확인.** `(연결, 실행)`이 기억에 있으면 `already_sent`. 없으면 **넣고**(`credential-send.ts`의 `runs.add`), 그다음 아래 "확인"을 기준 없이 한 번 돌려 정지 세대와 실행 줄의 지문을 기준으로 잡는다. 막히면 `blocked`(계정 파일을 열지 않는다).
-3. **`await` 계정 파일 읽기.** `borrowCredentialValue(files, policy, 실행 줄의 credential)`. 거절이면 `unreadable`.
+3. **`await` 값 얻기.** `borrowRoleCredential(files, policy, 실행 줄의 역할, 실행 줄의 credential)`. 역할이 없는 세션과 진짜 값을 받는 역할은 `borrowCredentialValue`로 계정 파일을 읽는다. 거절이면 `unreadable`.
 4. **틀 만들기.** `encodeCredentialFrame(실행 ID, 지문, 값)`. 실패(던짐 포함)면 값을 0으로 채우고 `frame_failed`.
 5. **`writeFrame(연결, 주체, 틀, { lastCheck, settled })`.** 3과 5 사이에 다른 `await`가 없다. `lastCheck`는 아래 "확인"을 2의 기준과 함께 돌린다.
 6. **정리.** `written`이면 `settled`에서, `not_written`이면 반환을 본 자리에서, 서버가 돌려준 `unknown`이면 이미 불린 `settled`에서, 서버가 던졌거나 꼴이 아닌 답이면 그 자리에서 값과 틀을 0으로 채운다.

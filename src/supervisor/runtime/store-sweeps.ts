@@ -5,8 +5,10 @@
 // 1. 근거를 하나라도 모르면(시계, 장부, 보관소) 그 정리는 아무것도 지우지 않고 다음 주기에 다시 한다. 벽시계가 앞으로 크게 뛴 것도 모름이다:
 //    지운 글은 시계를 고쳐도 돌아오지 않는다.
 // 2. 한 번 부를 때 정리 하나만 끝까지 돈다. 기다림이 없어 답 글의 보관과 등록 사이에 끼지 않고, 멈춤은 정리 하나보다 오래 기다리지 않는다.
-// 3. 정리의 실패로 감독을 끝내지 않는다. 장부는 고장을 표시하지 않는 읽기로 읽는다. 쓰기는 답 글의 만료 관측 하나다.
+// 3. 정리의 실패로 감독을 끝내지 않는다. 장부는 고장을 표시하지 않는 읽기로 읽는다. 쓰기는 답 글의 만료 관측 하나다. 예외는 게시 줄(publications)이다:
+//    그런 읽기가 없어 만료된 입력의 묶음이 실제로 있을 때만 읽는다. 이 읽기가 실패하면 장부 고장이다.
 import type { Ledger } from "../../ledger/index.ts";
+import { WITHDRAWN_ONLY_AT } from "../frontdoor/publication-output.ts";
 import { ledgerReplyClosures } from "../frontdoor/reply-candidates.ts";
 import type { ArtifactStore } from "../scheduler/artifact-store.ts";
 import type { ResultBackend } from "../scheduler/result-store.ts";
@@ -33,10 +35,10 @@ const REFS_MAX = 5;
 export type StoreSweepName = "briefs" | "results" | "orphans" | "replies" | "artifacts";
 
 export interface StoreSweepPorts {
-  readonly ledger: Pick<Ledger, "peekEndedInputs" | "peekReportedResults" | "peekReplyRetention" | "peekInstalledAt" | "peekLastSeenAt" | "closeExpiredFrontDoorReplies">;
+  readonly ledger: Pick<Ledger, "peekEndedInputs" | "peekReportedResults" | "peekReplyRetention" | "peekInstalledAt" | "peekLastSeenAt" | "closeExpiredFrontDoorReplies" | "publications">;
   readonly backend: ResultBackend;
   // 작성 역할의 대상이 있을 때만 있다.
-  readonly artifacts?: Pick<ArtifactStore, "sweep">;
+  readonly artifacts?: Pick<ArtifactStore, "sweep" | "runsOf">;
   readonly clock: Pick<SharedClock, "read">;
   readonly monoNow: () => number;
   readonly log: (event: "store_sweep", fields: Readonly<Record<string, string | number | null>>) => void;
@@ -145,7 +147,16 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
             name: "artifacts" as const,
             run(now: number): Outcome {
               const endings = ended("input", now);
-              return endings.known ? artifacts.sweep(now, endings.value) : "ledger";
+              const withdrawn = ended("input", WITHDRAWN_ONLY_AT);
+              if (!endings.known || !withdrawn.known) return "ledger";
+              const lapsed = new Set(endings.value).difference(new Set(withdrawn.value));
+              const runs = artifacts.runsOf([...lapsed]);
+              if (runs.length === 0) return artifacts.sweep(now, endings.value);
+              // 현관이 아직 받아 가는 중일 수 있는 묶음은 입력이 만료돼도 남긴다. 취소하거나 잊은 입력의 것은 현관에 주지 않으므로(candidates.ts) 남기지 않는다.
+              const listed = ledger.publications();
+              if (!listed.known) return "ledger";
+              const unsettled = new Set(listed.value.filter(({ state }) => state !== "confirmed").map(({ runId }) => runId));
+              return artifacts.sweep(now, endings.value, runs.filter((runId) => unsettled.has(runId)));
             },
           },
         ]),

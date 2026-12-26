@@ -3,7 +3,8 @@
 // 가짜: 현관(session-world.ts), 본체 포트, 역할 프로그램의 띄우기, 시계와 타이머, 난수(wire-seed.ts).
 // 시계는 쪽마다 하나이고 읽을 때마다 1ms 간다. 그래서 시계를 읽는 차례나 수가 달라지면 그 뒤 봉투의 시각이나 바이트가 달라진다.
 // 이름이 *.test.ts가 아니라 전체 시험에 들지 않는다. 혼자 돌리는 방법과 기대값을 다시 만드는 방법은 wire-parity.test.ts에 있다.
-// 함정: 시각은 여기서만 옮긴다. 옮기기 전에 아무도 시계를 읽지 않고 틀도 오가지 않을 때까지 기다려야 실행마다 같은 열이 나온다.
+// 함정: 시각은 여기서만 옮긴다. 옮기기 전에 끝나지 않은 입출력(wire-inflight.ts)이 없고, 아무도 시계를 읽지 않고 틀도 오가지 않을 때까지
+// 기다려야 실행마다 같은 열이 나온다. 디스크 쓰기가 끝나기 전에 옮기면 그 뒤의 영수증이 늦은 시각을 달고, 다음 배정 박자가 밀린다.
 import { test } from "bun:test";
 import { createHash, createPublicKey } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -24,6 +25,7 @@ import { FakeCleanup, FakeSpace, scratch } from "../executor/support.ts";
 import { executorKey } from "../supervisor/runtime/boot-world.ts";
 import { EKU_CLIENT, EKU_SERVER, issue, type Pki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
 import { cleanUp, cleanups, DIAGNOSIS_TARGET, HOST, POLICY, supervisor, world } from "./session-world.ts";
+import { movement, tracked, unfinished } from "./wire-inflight.ts";
 
 const PROFILE = "profile-1";
 const BASE = 1_800_000_000_000;
@@ -31,7 +33,7 @@ const SETTINGS = { programLimitMs: 300_000, assignDeadlineMs: 420_000, runTokens
 const MEMO = { role: "diagnosis", outcome: "completed", summary: "관찰: 파드 하나가 다시 떴다", items: [{ kind: "finding", text: "추정: 메모리 상한" }], refs: [] };
 const utf8 = (text: string) => new TextEncoder().encode(text);
 
-// 시계를 읽거나 틀이 오갈 때마다 는다. 멈춰 있으면 두 쪽이 다 할 일을 마친 것이다.
+// 시계를 읽거나 틀이 오갈 때마다 는다. 멈춰 있고 끝나지 않은 입출력도 없으면 두 쪽이 다 할 일을 마친 것이다.
 let activity = 0;
 
 function side() {
@@ -61,12 +63,18 @@ function side() {
 }
 
 const QUIET_MS = 15;
+// 이만큼 움직임 없이 남은 입출력은 오지 않을 것으로 본다. 시각을 옮기지 않고 무엇이 남았는지 말하며 실패한다.
+const STUCK_MS = 20_000;
 async function settle() {
-  let seen: number;
-  do {
-    seen = activity;
+  const moved = () => activity + movement();
+  let since = performance.now();
+  for (;;) {
+    const seen = moved();
     await Bun.sleep(QUIET_MS);
-  } while (seen !== activity);
+    if (seen !== moved()) since = performance.now();
+    else if (unfinished().length === 0) return;
+    else if (performance.now() - since > STUCK_MS) throw new Error(`끝나지 않은 입출력: ${unfinished().join(", ")}`);
+  }
 }
 
 const clocks = { supervisor: side(), session: side(), diagnosis: side() };
@@ -112,7 +120,7 @@ function tapped(into: Seen[]) {
     return {
       close: () => client.close(),
       async connect(signal?: AbortSignal) {
-        const verified = await client.connect(signal);
+        const verified = await tracked("TLS 연결", client.connect(signal));
         const sent = tap(into, "executor");
         const write = verified.socket.write.bind(verified.socket) as (...args: unknown[]) => boolean;
         verified.socket.write = ((...args: unknown[]) => (sent(args[0] as Uint8Array), write(...args))) as typeof verified.socket.write;
@@ -219,7 +227,7 @@ test("세션 한 번과 진단 한 번", async () => {
   const started = await startSessionExecutor(
     { ...parsed.settings, generationMarker: w.marker },
     {
-      readText: (path) => Bun.file(path).text(),
+      readText: (path) => tracked("Bun.file", Bun.file(path).text()),
       openStore: (dir, now) => SessionStore.open(dir, { now }),
       createTlsClient: tapped(wires.session),
       wallNow: clocks.session.wall,

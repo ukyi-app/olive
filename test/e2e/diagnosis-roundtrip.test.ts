@@ -23,7 +23,7 @@ import { FakeCleanup, FakeSpace, POD_UID, recordingLauncher, scratch } from "../
 import { GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { executorKey, loopbackTime } from "../supervisor/runtime/boot-world.ts";
 import { SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
-import { answered, arrivals, beats, bodyInit, cleanUp, cleanups, count, DIAGNOSIS_TARGET, HOST, modelResults, POLICY, proxy, type ResultDisk, running, sessionExecutor, sessionPod, type Supervisor, supervisor, textOf, until, type World, firstBoot, world } from "./session-world.ts";
+import { answered, arrivals, beats, bodyInit, cleanUp, cleanups, count, DIAGNOSIS_TARGET, HOST, modelResults, POLICY, proxy, type ResultDisk, running, SECRET, sessionExecutor, sessionPod, type Supervisor, supervisor, textOf, until, type World, firstBoot, world } from "./session-world.ts";
 
 afterEach(cleanUp);
 
@@ -102,7 +102,7 @@ function workerExecutor(w: World, port: number, { store, key }: Identity, policy
   };
   tick();
   cleanups.push(() => cancelTick());
-  return { launcher, cleaner, lines, question: () => join(cwd, "received-question.bin"), finish: () => writeFileSync(join(cwd, "finish"), "") };
+  return { launcher, cleaner, lines, question: () => join(cwd, "received-question.bin"), credential: () => readFileSync(join(cwd, "received-credential.txt"), "utf8"), finish: () => writeFileSync(join(cwd, "finish"), "") };
 }
 
 // 진단을 켠 감독과 세션, 진단 실행기가 모두 붙어 말을 받을 수 있는 상태.
@@ -166,6 +166,8 @@ test("질문 하나: 시작을 알리는 답이 먼저 나가고, 진단 프로�
   expect(await said(s.sup, input.jobId, 1)).toBe("조사를 시작했다");
   expect(answers(s.w, "start_worker")).toEqual([{ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment", usualMinutes: 5 }]);
   expect(readFileSync(s.worker!.question(), "utf8")).toBe(brief);
+  // 진단은 계정 파일의 값을 그대로 받는다.
+  expect(s.worker!.credential()).toBe(SECRET);
   expect(s.worker!.launcher.spawned).toBe(1);
   expect(runs(s.sup)).toHaveLength(1);
   expect(s.sup.log.all().filter((e) => e.event === "worker_tools").map((e) => e.fields)).toEqual([{ linked: true, diagnosisExecutors: 1 }]);

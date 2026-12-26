@@ -128,7 +128,9 @@ export function world(pki = makePki()) {
   const procNet = writeNetDir(join(root, "net"), []);
   // 현관의 정지 기록. 정지를 걸거나 푸는 시험이 바꾼다.
   const stop = { generation: STOP_GENERATION, stopped: false };
-  return { stop, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
+  // 현관이 아는 저장소의 기준(base_reply의 base). 없는 이름은 허용하지 않은 저장소다.
+  const repositories: Record<string, object> = {};
+  return { stop, repositories, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
 }
 export type World = ReturnType<typeof world>;
 
@@ -233,10 +235,10 @@ export interface DiagnosisWorker {
 export interface DiagnosisOptions {
   readonly settings: DiagnosisSettings;
   readonly worker?: DiagnosisWorker;
-  // 작성까지 켠 조립의 재료: 작성 설정, 작성 실행기 한 줄, 기준을 읽는 함수.
-  readonly author?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker; readonly readBase?: SupervisorDeps["readRepositoryBase"] };
+  // 작성까지 켠 조립의 재료: 작성 설정, 작성 실행기 한 줄.
+  readonly author?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker };
 }
-export const AUTHOR_TARGET = { target: "writer", namespace: "olive-writer", roles: ["code_author"] } as const;
+export const AUTHOR_TARGET = { target: "author", namespace: "olive-author", roles: ["code_author"] } as const;
 
 // 등록표: 세션 실행기 한 줄(저장소 ID는 세션 실행기가 처음 열 때 만든 값)과, 있으면 진단 실행기 한 줄.
 function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined, author: DiagnosisWorker | undefined): Uint8Array {
@@ -323,7 +325,6 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
       },
     },
     frontDoor: loaded.front,
-    ...(diagnosis?.author?.readBase === undefined ? {} : { readRepositoryBase: diagnosis.author.readBase }),
     wallNow: time.wall,
     monoNow: time.mono,
     setTimer: time.setTimer,
@@ -345,7 +346,7 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
   return { port: listening, log, stop, front, credentialReads, done: supervised.done, ledger: captured.restorer!.ledger };
 }
 
-// 가짜 현관: 인사·정지 기록에 답하고, 원문 조회(source_fetch)에는 넣어 둔 원문의 조각으로, 낸 출력(reply_candidate)과 그 조회에는
+// 가짜 현관: 인사·정지 기록·저장소 기준에 답하고, 원문 조회(source_fetch)에는 넣어 둔 원문의 조각으로, 낸 출력(reply_candidate)과 그 조회에는
 // 올렸다고 확정(confirmed, posted)으로 답한다.
 async function frontDoor(w: World, port: number) {
   const leaf = w.pki.executor({ subject: "front-door", uris: [FRONT_DOOR_URI] });
@@ -372,6 +373,8 @@ async function frontDoor(w: World, port: number) {
   const respond = (e: Envelope) => {
     const body = e.body as Record<string, unknown>;
     if (e.header.action === "stop_record_lookup") put("stop_record", { in_reply_to: e.header.request_id, record: { state: "recorded", ...w.stop } });
+    if (e.header.action === "base_lookup")
+      put("base_reply", { in_reply_to: e.header.request_id, repository: body.repository, base: w.repositories[body.repository as string] ?? { state: "unavailable", reason: "repository_not_allowed" } });
     if (e.header.action === "source_fetch") {
       const bytes = sources.get(body.input_job_id as string)!;
       const offset = body.offset as number;
