@@ -3,7 +3,6 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, readlink } from "node:fs/promises";
 import { canonicalJson } from "../contract/v1/index.ts";
-import { int, literal, nullable, object, oneOf, type Parsed, pattern, SchemaError, sha256, time } from "../contract/v1/schema.ts";
 import { type FindingKind, scanText } from "../secret-scan/scan.ts";
 import type { ArchiveFile } from "./archive.ts";
 import { type BundleHead, readBundle } from "./bundle.ts";
@@ -20,39 +19,63 @@ export const RECEIPT_FORMAT = "olive-verification-receipt/v1";
 export const OUTCOMES = ["passed", "failed", "timed_out", "output_limit", "exit_unknown", "stop_unconfirmed"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
-const gitSha = pattern(GIT_SHA);
-const SHAPE = {
-  format: literal(RECEIPT_FORMAT),
+export type Receipt = {
+  format: typeof RECEIPT_FORMAT;
+  bundle_digest: string;
+  repository: number;
+  base_commit: string;
+  result_tree: string;
+  command_id: string;
+  commands_revision: string;
+  tool_digest: string;
+  // 통과는 passed 하나뿐이다.
+  outcome: Outcome;
+  exit_code: number | null;
+  // 함께 돌려준 로그의 SHA-256. 로그를 뺐으면 null이다: 짧은 비밀은 해시에서 되찾을 수 있다.
+  log_digest: string | null;
+  log_bytes: number;
+  verified_at: number;
+};
+
+type Check = (value: unknown) => boolean;
+const matches = (pattern: RegExp): Check => (value) => typeof value === "string" && pattern.test(value);
+const whole = (min: number, max = Number.MAX_SAFE_INTEGER): Check => (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
+const orNull = (check: Check): Check => (value) => value === null || check(value);
+const gitSha = matches(GIT_SHA);
+const sha256 = matches(/^[0-9a-f]{64}$/);
+const SHAPE: Readonly<Record<keyof Receipt, Check>> = {
+  format: (value) => value === RECEIPT_FORMAT,
   bundle_digest: sha256,
-  repository: int(1),
+  repository: whole(1),
   base_commit: gitSha,
   result_tree: gitSha,
-  command_id: pattern(/^[a-z][a-z0-9-]{0,63}$/),
+  command_id: matches(/^[a-z][a-z0-9-]{0,63}$/),
   commands_revision: sha256,
   tool_digest: sha256,
-  // 통과는 passed 하나뿐이다.
-  outcome: oneOf(OUTCOMES),
-  exit_code: nullable(int(0, 255)),
-  // 함께 돌려준 로그의 SHA-256. 로그를 뺐으면 null이다: 짧은 비밀은 해시에서 되찾을 수 있다.
-  log_digest: nullable(sha256),
-  log_bytes: int(0),
-  verified_at: time,
+  outcome: (value) => (OUTCOMES as readonly unknown[]).includes(value),
+  exit_code: orNull(whole(0, 255)),
+  log_digest: orNull(sha256),
+  log_bytes: whole(0),
+  verified_at: whole(1),
 };
-const parseReceipt = object(SHAPE);
-export type Receipt = Parsed<typeof SHAPE>;
+function isReceipt(value: unknown): value is Receipt {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const checks = Object.entries(SHAPE);
+  return Object.keys(value).length === checks.length && checks.every(([name, check]) => Object.hasOwn(value, name) && check((value as Record<string, unknown>)[name]));
+}
 
 export type ReceiptRejection = "receipt_unreadable" | "receipt_shape" | "receipt_inconsistent" | "other_bundle" | "commands_changed";
 
 // 영수증과 묶음을 함께 받는다. head는 readBundle이 이 묶음에서 읽은 머리다.
 export function readReceipt(bytes: Uint8Array, bundle: Uint8Array, head: BundleHead, commands: CommandTable = COMMANDS): { readonly ok: true; readonly receipt: Receipt } | { readonly ok: false; readonly reason: ReceiptRejection } {
   const refuse = (reason: ReceiptRejection) => ({ ok: false, reason }) as const;
-  let receipt: Receipt;
+  let receipt: unknown;
   try {
-    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
-    receipt = parseReceipt(value, "receipt");
-  } catch (error) {
-    return refuse(error instanceof SchemaError ? "receipt_shape" : "receipt_unreadable");
+    receipt = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+  } catch {
+    return refuse("receipt_unreadable");
   }
+  if (!isReceipt(receipt)) return refuse("receipt_shape");
   // 같은 칸을 두 번 적은 글은 읽는 쪽마다 다른 값을 고른다.
   if (!Buffer.from(canonicalJson(receipt)).equals(bytes)) return refuse("receipt_unreadable");
   const { outcome, exit_code } = receipt;
