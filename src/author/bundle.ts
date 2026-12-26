@@ -24,6 +24,8 @@ export type BundleEntry =
 
 export interface BundleHead {
   readonly format: typeof BUNDLE_FORMAT;
+  // 대상 저장소. GitHub의 숫자 ID이고 봇의 repoId와 같은 값이다.
+  readonly repository: number;
   readonly base_commit: string;
   readonly base_tree: string;
   readonly result_tree: string;
@@ -41,7 +43,7 @@ export type BundleRejection =
   // 부른 쪽이 준 보호 경로 목록이 틀렸다. 묶음은 보지 않았다.
   | "protected_rule_invalid"
   | "bundle_too_large" | "bundle_truncated" | "trailing_bytes"
-  | "head_unreadable" | "head_not_canonical" | "format_unknown" | "head_shape" | "title_invalid" | "body_invalid"
+  | "head_unreadable" | "head_not_canonical" | "format_unknown" | "head_shape" | "repository_mismatch" | "title_invalid" | "body_invalid"
   | "no_changes" | "too_many_changes" | "entry_shape" | "entry_mode" | "entry_order" | "entry_duplicate"
   | PathProblem | PlaceProblem | "protected_path"
   | "content_mismatch" | "content_binary"
@@ -71,8 +73,8 @@ function settle<T extends object>(run: () => T): ({ readonly ok: true } & T) | R
 // ---- 읽기 ----
 
 // 믿지 않는 바이트를 읽는다. 기준 트리와의 대조는 하지 않으므로, 트리를 아는 쪽은 applyBundle까지 불러야 한다.
-// 공통 보호 경로는 늘 거절하고, protect는 대상 저장소에만 더하는 보호 경로다.
-export function readBundle(bytes: Uint8Array, protect: readonly string[]): ({ readonly ok: true } & Bundle) | Rejected {
+// 공통 보호 경로는 늘 거절하고, protect는 대상 저장소에만 더하는 보호 경로다. repository는 부른 쪽이 기대하는 저장소의 ID다.
+export function readBundle(bytes: Uint8Array, protect: readonly string[], repository: number): ({ readonly ok: true } & Bundle) | Rejected {
   return settle(() => {
     const isProtected = protectedOrRefuse(protect);
     if (bytes.byteLength > BUNDLE_MAX_BYTES) throw new Refusal("bundle_too_large");
@@ -81,8 +83,13 @@ export function readBundle(bytes: Uint8Array, protect: readonly string[]): ({ re
     const headEnd = LENGTH_BYTES + buffer.readUInt32BE(0);
     if (headEnd > buffer.length) throw new Refusal("bundle_truncated");
     const head = parseHead(decodeHead(buffer.subarray(LENGTH_BYTES, headEnd)));
+    if (head.repository !== repository) throw new Refusal("repository_mismatch");
+    // 자리의 충돌은 경로의 칸마다 기억을 쓰므로, 길이와 내용이 맞는 묶음에서만 본다.
+    const contents = readContents(head, buffer.subarray(headEnd));
     refuseProtected(head, isProtected);
-    return { head, contents: readContents(head, buffer.subarray(headEnd)) };
+    refuseBaseConflicts(head.entries);
+    refuseClashes(head.entries, head.entries.filter(({ change }) => change !== "deleted").map(({ path }) => path));
+    return { head, contents };
   });
 }
 
@@ -111,14 +118,15 @@ const isText = (value: unknown, max: number, allowed: RegExp): value is string =
 function parseHead(value: unknown): BundleHead {
   if (!isFields(value)) throw new Refusal("head_shape");
   if (typeof value.format === "string" && value.format !== BUNDLE_FORMAT) throw new Refusal("format_unknown");
-  const { format, base_commit, base_tree, result_tree, title, body, entries } = value;
-  if (!hasExactly(value, ["format", "base_commit", "base_tree", "result_tree", "title", "body", "entries"]) || format !== BUNDLE_FORMAT) throw new Refusal("head_shape");
+  const { format, repository, base_commit, base_tree, result_tree, title, body, entries } = value;
+  if (!hasExactly(value, ["format", "repository", "base_commit", "base_tree", "result_tree", "title", "body", "entries"]) || format !== BUNDLE_FORMAT) throw new Refusal("head_shape");
+  if (typeof repository !== "number" || !Number.isSafeInteger(repository) || repository < 1) throw new Refusal("head_shape");
   if (!isSha(base_commit) || !isSha(base_tree) || !isSha(result_tree) || !Array.isArray(entries)) throw new Refusal("head_shape");
   if (!isText(title, TITLE_MAX_CHARS, /^\P{Cc}+$/u)) throw new Refusal("title_invalid");
   if (!isText(body, BODY_MAX_CHARS, /^[\P{Cc}\n\t]+$/u)) throw new Refusal("body_invalid");
   if (entries.length === 0) throw new Refusal("no_changes");
   if (entries.length > CHANGED_FILES_MAX) throw new Refusal("too_many_changes");
-  return { format, base_commit, base_tree, result_tree, title, body, entries: parseEntries(entries) };
+  return { format, repository, base_commit, base_tree, result_tree, title, body, entries: parseEntries(entries) };
 }
 
 function parseEntries(values: readonly unknown[]): BundleEntry[] {
@@ -126,13 +134,6 @@ function parseEntries(values: readonly unknown[]): BundleEntry[] {
   for (const [at, { path }] of entries.entries()) {
     const order = at === 0 ? -1 : comparePaths(entries[at - 1]!.path, path);
     if (order >= 0) throw new Refusal(order === 0 ? "entry_duplicate" : "entry_order", path);
-  }
-  // 지운 파일은 기준에만, 더한 파일은 결과에만 있다. 그래서 파일을 지우고 그 자리에 폴더를 두는 변경은 부딪히지 않는다.
-  const inBase = placeProblems(entries.filter(({ change }) => change !== "added").map(({ path }) => path));
-  refuseClashes(entries, entries.filter(({ change }) => change !== "deleted").map(({ path }) => path));
-  for (const { change, path } of entries) {
-    // 기준에 이미 있던, 접으면 같아지는 이름들은 지워서 고칠 수 있어야 한다.
-    if (change !== "added" && inBase(path) === "file_directory_conflict") throw new Refusal("file_directory_conflict", path);
   }
   return entries;
 }
@@ -153,6 +154,15 @@ function parseEntry(value: unknown): BundleEntry {
 
 const comparePaths = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
+// 기준에 함께 있을 수 없는 파일들을 지우거나 고쳤다고 적은 목록을 거절한다. 접지 않고 견준다: 접으면 같아지는 이름은 기준에 함께 있을 수 있고 지워서 고친다.
+function refuseBaseConflicts(entries: readonly BundleEntry[]): void {
+  const inBase = new Set(entries.filter(({ change }) => change !== "added").map(({ path }) => path));
+  for (const path of inBase) {
+    for (let at = path.indexOf("/"); at !== -1; at = path.indexOf("/", at + 1)) if (inBase.has(path.slice(0, at))) throw new Refusal("file_directory_conflict", path.slice(0, at));
+  }
+}
+
+// 결과 트리에서 부딪히는 자리. 지운 파일은 결과에 없어, 파일을 지우고 그 자리에 폴더를 두는 변경은 부딪히지 않는다.
 function refuseClashes(entries: readonly BundleEntry[], resultPaths: Iterable<string>): void {
   const problemOf = placeProblems(resultPaths);
   for (const { change, path } of entries) {
@@ -246,6 +256,7 @@ function applyEntries(entries: readonly BundleEntry[], base: readonly TreeLeaf[]
 // ---- 짓기 ----
 
 export interface BundleInput {
+  readonly repository: number;
   readonly base_commit: string;
   // 기준 트리의 잎 전부.
   readonly base: readonly TreeLeaf[];
@@ -277,16 +288,20 @@ export function buildBundle(input: BundleInput, protect: readonly string[]): { r
       if (before?.blob !== blob) {
         entries.push({ change: before === undefined ? "added" : "modified", path, mode, blob, size: file.content.byteLength });
         content.push(file.content);
-      } else if (before.mode !== mode) entries.push({ change: "mode_changed", path, mode, blob });
+      } else if (before.mode !== mode) {
+        // 실행 비트만 바뀐 파일의 바이트는 묶음에 없어 읽는 쪽이 보지 못한다.
+        if (!isTextFile(file.content)) throw new Refusal("content_binary", path);
+        entries.push({ change: "mode_changed", path, mode, blob });
+      }
     }
     // 결과 트리는 경로를 검사한 뒤에야 셀 수 있어, 그때까지 기준 트리를 자리에 둔다.
-    const draft = parseHead({ format: BUNDLE_FORMAT, base_commit: input.base_commit, base_tree, result_tree: base_tree, title: input.title, body: input.body, entries });
+    const draft = parseHead({ format: BUNDLE_FORMAT, repository: input.repository, base_commit: input.base_commit, base_tree, result_tree: base_tree, title: input.title, body: input.body, entries });
     refuseProtected(draft, isProtected);
     const head = Buffer.from(canonicalJson({ ...draft, result_tree: applyEntries(draft.entries, input.base).tree }));
     const length = Buffer.alloc(LENGTH_BYTES);
     length.writeUInt32BE(head.length);
+    if (content.reduce((sum, { byteLength }) => sum + byteLength, LENGTH_BYTES + head.length) > BUNDLE_MAX_BYTES) throw new Refusal("bundle_too_large");
     const bytes = Buffer.concat([length, head, ...content]);
-    if (bytes.length > BUNDLE_MAX_BYTES) throw new Refusal("bundle_too_large");
     readContents(draft, bytes.subarray(LENGTH_BYTES + head.length));
     return { bytes };
   });

@@ -12,11 +12,9 @@ export interface TreeLeaf {
 export const GIT_SHA = /^[0-9a-f]{40}$/;
 
 // 잎의 목록으로 트리를 만들 수 없다. git이 거절하거나 다른 뜻으로 읽을 목록이다.
-export class TreeError extends Error {
-  constructor(readonly why: "leaf_invalid" | "leaf_conflict") {
-    super(`git tree: ${why}`);
-  }
-}
+export class TreeError extends Error {}
+// git이 따라 들어가는 깊이의 기본값(core.maxTreeDepth). folderSha는 깊이만큼 자기를 부른다.
+const TREE_MAX_DEPTH = 2048;
 
 const objectSha = (type: "blob" | "tree", body: Uint8Array): string => createHash("sha1").update(`${type} ${body.byteLength}\0`).update(body).digest("hex");
 
@@ -30,7 +28,7 @@ export function gitTreeSha(leaves: Iterable<TreeLeaf>): string {
   for (const leaf of leaves) {
     const names = leaf.path.split("/");
     // 이름 속의 NUL은 트리 바이트에서 다음 줄을 꾸미고, 틀린 SHA는 Buffer.from이 조용히 잘라 읽는다.
-    if (!leaf.path.isWellFormed() || leaf.path.includes("\0") || names.some((name) => name === "" || name === "." || name === "..")) throw new TreeError("leaf_invalid");
+    if (!leaf.path.isWellFormed() || leaf.path.includes("\0") || names.length > TREE_MAX_DEPTH || names.some((name) => name === "" || name === "." || name === "..")) throw new TreeError("leaf_invalid");
     if (!(LEAF_MODES as readonly string[]).includes(leaf.mode) || !GIT_SHA.test(leaf.blob)) throw new TreeError("leaf_invalid");
     let folder = top;
     for (const name of names.slice(0, -1)) {
