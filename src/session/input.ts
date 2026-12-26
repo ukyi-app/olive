@@ -233,6 +233,8 @@ export class SessionInputs {
     this.judging = true;
     this.enqueue(() => {
       this.judging = false;
+      // 앞에 선 말이 방금 세운 의심은 아직 REPORT_WAIT_MS를 기다리지 않았다.
+      this.suspect = null;
       return this.held((stop) => this.revisit(failed, stop));
     });
   }
@@ -341,8 +343,18 @@ export class SessionInputs {
   private revisitIn(ms: number, failed: FailedTurnPaths): boolean {
     this.cancelRevisit();
     if (this.stopped) return false;
+    // 때가 온 판단은 넣기 줄에서 차례를 기다린다. 그 사이 거뒀으면 타이머를 풀어도 줄에는 남으므로 차례가 왔을 때 버린다.
+    let live = true;
     try {
-      this.cancelRevisit = this.options.setTimer(ms, () => this.enqueue(() => this.held((stop) => this.revisit(failed, stop))));
+      const cancel = this.options.setTimer(ms, () =>
+        this.enqueue(async () => {
+          if (live) await this.held((stop) => this.revisit(failed, stop));
+        }),
+      );
+      this.cancelRevisit = () => {
+        live = false;
+        cancel();
+      };
       return true;
     } catch {
       // 다음 말이 올 때 put이 같은 판단을 다시 한다.

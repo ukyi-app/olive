@@ -1653,6 +1653,72 @@ test("보고 없는 blocked(실제 본체 포트): 글을 싣지 못하는 동�
   expect(f.alerts(BLOCKED_ALERT)).toBe(2);
 }, 60_000);
 
+// 기대값의 근거: 막힘은 REPORT_WAIT_MS를 기다려 다시 본 뒤에만 확인한 것이고, 그 전에는 온 말을 거절해 감독이 다시 보내게 한다.
+// 다음 말이 앞선 일 뒤에 줄을 서는 사이 다른 판단이 그 말 뒤에 줄을 선다. 그 판단은 말이 방금 세운 의심을 기다림 없이 확인하면 안 된다.
+for (const behind of ["싣지 못한 글의 재시도", "20초마다 보는 확인", "일시 오류로 끝난 턴의 판단"] as const) {
+  test(`보고 없는 blocked(실제 본체 포트): 다음 말이 막힘을 처음 본 바로 뒤에 앞선 판단(${behind})이 돌아도, 10초 안에 풀린 막힘이면 그 말을 본체에 넣고 경보와 거절 글을 내지 않는다`, async () => {
+    const f = await failing();
+    const first = await f.talk();
+    const d = delivery(f.runId);
+    // 값 틀까지 받아 줄에 섰다: 뒤따라 보낸 짝 없는 값 틀을 버린 줄이 보인다.
+    const queued = async () => {
+      send(f.r, d);
+      f.r.peer.socket.write(valueFrame(randomUUID(), "짝 없는 값"));
+      await until(() => f.r.logs.includes("기다리는 메타가 없는 값 틀을 버린다"), 10_000);
+    };
+    if (behind === "싣지 못한 글의 재시도") {
+      await f.r.cut();
+      f.state("error", [{ state: "blocked" }]);
+      f.hc.holdGet();
+      await f.report("server_error");
+      await until(f.hc.getHeld, 10_000);
+      await f.r.rejoin();
+      await queued();
+      await f.lapse((ms) => ms === OWED_RETRY_MS);
+    } else {
+      if (behind === "일시 오류로 끝난 턴의 판단") await f.reply(FAILURE_NOTICES.error);
+      f.state("error", [{ state: "blocked" }]);
+      f.hc.holdGet();
+      await queued();
+      await until(f.hc.getHeld, 10_000);
+      if (behind === "20초마다 보는 확인") await f.lapse((ms) => ms === TURN_CHECK_MS);
+      else await f.report("server_error");
+    }
+    f.hc.releaseGet();
+    const verdict = ({ outcome, refusal }: Record<string, unknown>) => ({ outcome, refusal });
+    const early = [await receiptFor(f.r, d.inputId, f.runId), (await f.again(d)).receipt].map(verdict);
+    if (behind === "20초마다 보는 확인") await f.ended("server_error");
+    f.state("done");
+    const eased = verdict((await f.again(d)).receipt);
+    await looked(f);
+    const seen = { early, eased, sent: f.sent(), alerts: f.alerts(BLOCKED_ALERT), toFirst: f.textsTo(first), toNext: f.textsTo(d), broken: f.broken() };
+    expect(seen).toEqual({ early: [BUSY, BUSY], eased: INSERTED, sent: 2, alerts: 0, toFirst: [FAILURE_NOTICES.error], toNext: [], broken: [] });
+  }, 30_000);
+}
+
+test("막히지 않은 대화(실제 본체 포트): 다시 연결된 뒤 넣은 말 뒤에 남은 재시도는 상태를 더 읽지 않는다", async () => {
+  const f = await failing();
+  await f.talk();
+  await f.r.cut();
+  f.state("error");
+  const from = readsOf(f);
+  f.hc.holdGet();
+  await f.report("server_error");
+  await until(f.hc.getHeld, 10_000);
+  await f.r.rejoin();
+  const d = delivery(f.runId);
+  send(f.r, d);
+  f.r.peer.socket.write(valueFrame(randomUUID(), "짝 없는 값"));
+  await until(() => f.r.logs.includes("기다리는 메타가 없는 값 틀을 버린다"), 10_000);
+  await f.lapse((ms) => ms === OWED_RETRY_MS);
+  f.hc.releaseGet();
+  expect(await receiptFor(f.r, d.inputId, f.runId)).toMatchObject(INSERTED);
+  await looked(f);
+  // 경보를 위한 읽기와 넣기 전 읽기다.
+  expect(readsOf(f) - from).toBe(2);
+  expect(f.sent()).toBe(2);
+}, 30_000);
+
 test("막히지 않은 대화(실제 본체 포트): 상태는 말을 넣기 전, 넣고 20초마다, 오류로 끝난 뒤에만 한 번씩 읽고 막힘 경보 줄은 없다", async () => {
   const f = await failing();
   const steps: [string, number][] = [];
