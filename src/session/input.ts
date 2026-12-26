@@ -256,7 +256,10 @@ export class SessionInputs {
     const { turns } = failed;
     const runId = this.liveRun();
     if (runId === null) return;
-    if (!(await this.payOwed(failed, stop))) return void this.revisitIn(OWED_RETRY_MS, failed);
+    if (!(await this.payOwed(failed, stop))) {
+      this.revisitIn(OWED_RETRY_MS, failed);
+      return this.remind(failed, stop);
+    }
     if (!turns.mayReopen()) return this.check(failed, stop);
     const wait = turns.waitMs();
     if (wait === 0) return void (await this.reopen(failed, runId));
@@ -292,6 +295,16 @@ export class SessionInputs {
   private alertBlocked(): void {
     this.alertDue = this.options.monoNow() + BLOCKED_REPEAT_MS;
     this.log(BLOCKED_ALERT);
+  }
+
+  // 싣지 못한 글이 남은 동안에는 check에 닿지 않는다. 확인한 막힘이 그대로면 경보 줄만 다시 낸다: 글, 세션의 끝, 다시 볼 때는 여기서 정하지 않는다.
+  private async remind(failed: FailedTurnPaths, stop: AbortSignal): Promise<void> {
+    if (!this.stuck || this.options.monoNow() < this.alertDue) return;
+    // 막힘이 아니거나 읽지 못했으면 글을 다시 내 볼 때마다가 아니라 평소 상태를 보는 간격으로 다시 읽는다.
+    this.alertDue = this.options.monoNow() + TURN_CHECK_MS;
+    const readiness = await this.look(stop, { failedTurn: failed.turns.resumable, probe: true });
+    // 읽는 사이 온 보고는 stuck을 지운다.
+    if (this.stuck && this.liveRun() !== null && !failed.calling() && this.unexplained(readiness) === "blocked") this.alertBlocked();
   }
 
   private unexplained(readiness: InsertReadiness): Suspect | null {

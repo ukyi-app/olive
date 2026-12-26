@@ -1452,6 +1452,74 @@ test("보고 없는 blocked(실제 본체 포트): 벽시계가 한 시간씩 �
   expect(f.alerts(BLOCKED_ALERT)).toBe(2);
 }, 30_000);
 
+// 넣은 말의 턴이 막혔는데 감독과 연결이 없어 그 말의 글을 싣지 못하고 있다. retry는 ms가 흐른 뒤 글을 한 번 다시 내 본다.
+async function unsentWhileBlocked() {
+  const f = await failing();
+  const first = await f.talk();
+  await f.r.cut();
+  f.state("blocked");
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  const tried = () => f.r.logs.filter((line) => line.endsWith("답을 받지 못했다(supervisor_unavailable)")).length;
+  await until(() => tried() === 1, 10_000);
+  const retry = async (ms: number) => {
+    const before = tried();
+    f.r.mono.ms += ms;
+    await f.lapse((wait) => wait === OWED_RETRY_MS);
+    await until(() => tried() > before, 10_000);
+  };
+  return { ...f, first, retry, reads: () => f.hc.calls().filter(([command]) => command === "get").length };
+}
+
+test("보고 없는 blocked(실제 본체 포트): 막혔다는 글을 감독에 싣지 못하는 동안에도 같은 경보 줄을 어느 한 시간에도 두 번 넘게 다시 내고, 글은 다시 연결된 뒤 하나만 나간다", async () => {
+  const f = await unsentWhileBlocked();
+  const counts = [f.alerts(BLOCKED_ALERT)];
+  const read = f.reads();
+  for (let n = 0; n < 60; n += 1) {
+    await f.retry(2 * MINUTE);
+    counts.push(f.alerts(BLOCKED_ALERT));
+  }
+  expect(counts[0]).toBe(1);
+  for (let from = 0; from + 30 < counts.length; from += 1) expect(counts[from + 30]! - counts[from]!, `${from * 2}분부터 한 시간`).toBeGreaterThanOrEqual(2);
+  expect(counts.at(-1)!).toBeLessThanOrEqual(10);
+  // 글을 다시 내 볼 때마다 상태를 읽지는 않는다.
+  expect(f.reads() - read).toBeLessThanOrEqual(10);
+
+  // 막힘이 풀렸으면 내지 않고, 다시 읽는 것도 평소의 간격이다.
+  f.state("working");
+  await f.retry(0);
+  const [eased, last] = [f.alerts(BLOCKED_ALERT), f.reads()];
+  await f.retry(HOUR);
+  for (let n = 0; n < 5; n += 1) await f.retry(0);
+  expect(f.alerts(BLOCKED_ALERT)).toBe(eased);
+  expect(f.reads() - last).toBe(1);
+
+  expect(f.letters).toEqual([]);
+  expect(f.r.store().unacked().map((event) => event.action)).not.toContain("report_session_broken");
+  await f.r.rejoin();
+  await f.lapse((ms) => ms === OWED_RETRY_MS);
+  await until(() => f.letters.length === 1, 10_000);
+  await Bun.sleep(200);
+  expect(f.letters.map(({ jobId, text }) => ({ jobId, text }))).toEqual([{ jobId: f.first.jobId, text: FAILURE_NOTICES.error }]);
+  expect(f.sent()).toBe(1);
+  expect(f.broken()).toEqual([]);
+}, 60_000);
+
+test("보고 없는 blocked(실제 본체 포트): 글을 싣지 못하는 동안 다시 낼 상태를 읽는 사이 정지나 턴의 끝이 오면 경보 줄을 내지 않는다", async () => {
+  for (const end of ["정지", "턴의 끝"] as const) {
+    const f = await unsentWhileBlocked();
+    f.hc.holdGet();
+    await f.retry(HOUR);
+    await until(f.hc.getHeld, 10_000);
+    if (end === "정지") await writeStop(f.r, f.runId);
+    else await f.report("rate_limit");
+    f.hc.releaseGet();
+    await Bun.sleep(500);
+    expect(f.alerts(BLOCKED_ALERT), end).toBe(1);
+    expect(f.letters, end).toEqual([]);
+  }
+}, 60_000);
+
 test("보고를 잃은 error(실제 본체 포트): 기다린 뒤에도 그대로면 까닭 모름으로 끝난 턴으로 보고 경보 한 줄과 함께 새로 연다. 실패한 말에는 글이 하나다", async () => {
   // 연결기의 글만 닿고 보고를 잃었거나, 둘 다 잃었다.
   for (const noticed of [true, false]) {
