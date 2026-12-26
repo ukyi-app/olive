@@ -27,6 +27,8 @@ export interface LaunchOutcome {
   exit: { code: number | null; signal: string | null };
   stdout: Uint8Array;
   overflow: boolean;
+  // 역할이 낸 결과 묶음의 바이트. 없으면 묶음이 없는 결과다. 프로필의 artifact가 켜진 역할에서만 받는다.
+  artifact?: Uint8Array;
 }
 
 // 띄운 자식 하나. 신호는 이 핸들로만 보낸다. 끝난 자식에는 보내지 않아, 회수된 번호를 받은 다른 프로세스가 맞지 않는다.
