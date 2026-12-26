@@ -1,6 +1,6 @@
-# 격리 읽기의 두 모양과 검사기
+# 격리 읽기의 원문 모으기, 두 모양, 검사기
 
-남이 쓴 글(PR, 댓글, 웹)은 도구가 없는 작업자만 읽는다. 이 폴더는 그 작업자에게 넘기는 **원문 묶음**, 작업자가 내는 **결과**, 결과를 받을지 정하는 **검사기**다. 파일과 네트워크를 쓰지 않는다. 아직 부르는 곳이 없다: 원문을 받아 오는 수집기와 역할 프로그램은 따로 만든다.
+남이 쓴 글(PR, 댓글, 웹)은 도구가 없는 작업자만 읽는다. 이 폴더는 그 작업자에게 넘기는 **원문 묶음**, 작업자가 내는 **결과**, 결과를 받을지 정하는 **검사기**, 원문을 GitHub에서 모으는 **수집기**다. 네트워크는 수집기만 쓴다. 아직 부르는 곳이 없다: 역할 프로그램은 따로 만든다.
 
 **어긋난 것은 통째로 버린다.** 맞는 부분만 살리거나 고쳐서 받지 않는다. 거절에는 까닭의 이름만 있고, 칸 이름이나 글은 싣지 않는다(남이 고른 글이다).
 
@@ -18,7 +18,46 @@
 | `sha256` | 글의 UTF-8 바이트의 SHA-256. 수집기가 잰 값이고, 다시 재서 다르면 거절한다 |
 | `fetched_at` | 수집 시각(epoch 밀리초) |
 | `author` | `admin`, `collaborator`, `other`, `unknown`. **`admin` 이 쓴 글도 자료이고 승인이 아니다** |
-| `text` | 원문 그대로. 제어 문자나 지시문이 들어 있을 수 있다 |
+| `text` | 남의 글. 제어 문자나 지시문이 들어 있을 수 있다. 수집기가 앞에 붙이는 줄은 아래 "원문 모으기"에 있다 |
+
+## 원문 모으기 (`collect.ts`)
+
+`collect(target, proxy, signal)` 은 GitHub 공개 저장소의 PR 하나나 파일 하나를 모아 묶음을 만든다. **대상은 주소가 아니라 닫힌 모양이다.** 남의 글에 든 주소는 따라가지 않는다.
+
+- `{kind: "pull_request", repository: "이름/저장소", repository_id, number}`
+- `{kind: "file", repository, repository_id, commit: 40자, path}`
+
+나가는 곳은 `api.github.com` 하나, 길은 CONNECT 프록시 하나다. 자격을 보내지 않고 되풀이하지 않는다. **환경에 `NO_PROXY` 를 두지 않는다**: Bun이 프록시를 건너뛴다.
+
+원문은 아래 차례로 담는다. 파일 이름은 JSON 문자열이라 줄을 늘리지 못한다.
+
+| 차례 | `kind` | `text` | `author` |
+|---|---|---|---|
+| PR 본문 | `pull_request` | 제목, 빈 줄, 본문 | `author_association` |
+| 리뷰, 줄 댓글, 댓글 | `comment` | 줄 댓글만 앞에 `"경로":줄` 과 빈 줄. 빈 글은 싣지 않는다(글 없는 승인도) | `author_association` |
+| 파일별 diff | `pull_request_diff` | `상태 "경로"` 한 줄과 diff | `unknown` |
+| 파일 하나 | `repository_file` | 파일 그대로 | `unknown` |
+
+`OWNER` 는 `admin`, `MEMBER` 와 `COLLABORATOR` 는 `collaborator`, `CONTRIBUTOR`·`FIRST_TIMER`·`FIRST_TIME_CONTRIBUTOR`·`NONE` 은 `other`, 나머지는 `unknown` 이다. **어느 값도 승인의 근거가 아니다.**
+
+**뺀 것은 `omitted` 에 남는다.** 글을 중간에서 자르지 않고, 들지 않으면 건너뛰어 뒤의 작은 글을 담는다. 칸은 `part`, `at`(GitHub 목록의 차례), `count`, `bytes`, `reason` 이다. `reason` 은 `source_count`(원문 16개), `too_large`(묶음의 바이트), `source_text`(짝 없는 서로게이트), `page_limit`(목록마다 200개), `not_given`(GitHub가 주지 않았거나 줄 수가 모자란 diff)이다. 받지 못한 글의 `bytes` 와 모르는 `count` 는 `null` 이다.
+
+**상한:** 전체 60초, 응답 하나 8MiB, PR 하나에 요청 3~10번(`REQUESTS_MAX`), 파일 하나에 2번. 자격 없는 요청은 IP마다 한 시간 60번이고 원본 받기와 프록시를 함께 쓰는 다른 것도 같은 IP를 쓴다.
+
+| 거절 | 뜻 |
+|---|---|
+| `target_invalid`, `proxy_invalid` | 아무것도 보내지 않았다 |
+| `rate_limited` | 한도다. `retry_at`(epoch 밀리초)까지 부르지 않는다. `null` 이면 1분 넘게 기다린다 |
+| `wrong_repository` | 숫자 ID가 다르다. 이름을 다른 저장소가 이어받았을 수 있다 |
+| `moved` | 모으는 사이에 PR의 머리 커밋이 바뀌었다. 처음부터 다시 모은다 |
+| `response_invalid` | JSON이 아니거나, 같은 키가 둘이거나, 쓰는 칸의 꼴이 틀렸거나, 파일의 해시가 다르다 |
+| `not_a_file`, `not_text` | 폴더·링크·하위 모듈, UTF-8이 아닌 파일 |
+| `too_large` | 응답이 상한을 넘거나, 담을 수 있는 원문이 하나도 없다 |
+| 나머지 | `src/author/source.md` 의 "거절: 받기"와 같다. `http_rejected` 의 403은 머리글로 알 수 없는 한도일 수도 있다 |
+
+**알 수 없는 것:** 모으는 사이에 머리가 바뀌었다가 되돌아온 것, 댓글이나 본문만 고친 것, PR의 대상 브랜치를 바꾼 것. GitHub는 포크의 커밋도 원래 저장소의 이름으로 내주므로, 파일의 `commit` 이 그 저장소의 브랜치에 있다는 뜻은 아니다.
+
+**웹 문서는 받지 않는다.** 받게 되면 사설, 루프백, 링크 로컬, 메타데이터 주소를 **프록시가** 막아야 한다. CONNECT 프록시를 쓰면 이름은 프록시가 풀어서, 이 코드가 미리 풀어 본 주소와 실제로 붙는 주소가 다를 수 있다. 이 코드는 닫힌 호스트 목록과 리다이렉트 거절만 맡을 수 있다.
 
 ## 결과 `olive-reader-result/v1` (`result.ts`)
 
