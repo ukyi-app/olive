@@ -238,7 +238,7 @@ export interface DiagnosisOptions {
   // 작성까지 켠 조립의 재료: 작성 설정, 작성 실행기 한 줄.
   readonly author?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker };
 }
-export const AUTHOR_TARGET = { target: "writer", namespace: "olive-writer", roles: ["code_author"] } as const;
+export const AUTHOR_TARGET = { target: "author", namespace: "olive-author", roles: ["code_author"] } as const;
 
 // 등록표: 세션 실행기 한 줄(저장소 ID는 세션 실행기가 처음 열 때 만든 값)과, 있으면 진단 실행기 한 줄.
 function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined, author: DiagnosisWorker | undefined): Uint8Array {

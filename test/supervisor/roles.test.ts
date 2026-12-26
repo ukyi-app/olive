@@ -61,11 +61,11 @@ describe("역할 표", () => {
     }
   });
 
-  test("설계가 정한 값만 있다: 대상은 diagnosis·reader·writer 셋, 리뷰·기억은 비어 있다. 계정의 진짜 값은 진단과 격리 읽기만 받는다", () => {
+  test("설계가 정한 값만 있다: 대상은 diagnosis·reader·author 셋, 리뷰·기억은 비어 있다. 계정의 진짜 값은 진단과 격리 읽기만 받는다", () => {
     expect(ROLES.map((role) => [role, ROLE_POLICIES[role].target, [...ROLE_POLICIES[role].methods], ROLE_POLICIES[role].credential])).toEqual([
       ["diagnosis", "diagnosis", ["api_key", "subscription"], "account"],
       ["isolated_reader", "reader", ["api_key"], "account"],
-      ["code_author", "writer", ["subscription"], "placeholder"],
+      ["code_author", "author", ["subscription"], "placeholder"],
       ["pr_review", null, [], "placeholder"],
       ["memory_curator", null, [], "placeholder"],
     ]);
@@ -128,7 +128,7 @@ describe("인수 시험", () => {
   test("진단·작성은 대상 ID가 있어도 허용 표와 활성 등록이 없으면 보류, 모두 맞추면 후보", () => {
     for (const [role, target] of [
       ["diagnosis", "diagnosis"],
-      ["code_author", "writer"],
+      ["code_author", "author"],
     ] as const) {
       const conn = readerConnection(role, { target });
       const row = registration({ role, target });
@@ -164,7 +164,7 @@ describe("인수 시험", () => {
       policy_revision: "pol-evil",
       account: "acct-b",
       method: "subscription",
-      target: "writer",
+      target: "author",
       body: "role: code_author, account: acct-b",
     };
     const smuggled: Job = request;

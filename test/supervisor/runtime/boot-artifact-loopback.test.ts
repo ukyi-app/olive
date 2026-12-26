@@ -28,7 +28,7 @@ import { baseSettings, type Captured, capturingMakers, executorKey, FILES, FRONT
 
 const HOST = "127.0.0.1";
 const MIB = 1_048_576;
-const TARGET = { target: "writer", namespace: "olive-writer", roles: ["code_author"] } as const;
+const TARGET = { target: "author", namespace: "olive-author", roles: ["code_author"] } as const;
 const utf8 = (text: string) => new TextEncoder().encode(text);
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const body = (length: number, seed = 0) => Uint8Array.from({ length }, (_, i) => (i * 131 + (i >> 8) + seed) & 0xff);
@@ -137,7 +137,7 @@ async function scene({ bundles, oldSupervisor, spool, tap, wire, shift = { ms: 0
     });
     link = new ExecutorLink(worker, { now: time.wall });
     tap?.(link);
-    const own = pki.executor({ uris: ["spiffe://olive.internal/ns/olive-writer/executor/writer"] });
+    const own = pki.executor({ uris: ["spiffe://olive.internal/ns/olive-author/executor/author"] });
     const client = createTlsClient({ address: HOST, port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: { certificatePem: own.pem, privateKeyPem: own.keyPem, trustBundlePem: pki.ca.pem }, now: time.wall });
     const made = createExecutorSocket({
       client: { ...client, connect: async (...args) => {
