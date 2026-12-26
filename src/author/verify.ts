@@ -9,7 +9,7 @@ import { type BundleHead, readBundle } from "./bundle.ts";
 import { COMMANDS, type CommandTable } from "./commands.ts";
 import { GIT_SHA } from "./git-object.ts";
 import { type NotRunReason, runSandboxed, type SandboxDeps } from "./sandbox.ts";
-import { checkSource, rebuildSource, type SourceRejection } from "./source.ts";
+import { checkSource, rebuildSource, type SourceRejected, type SourceRejection } from "./source.ts";
 
 const digest = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
@@ -235,12 +235,20 @@ export type VerifyRejection = SourceRejection | "credential_in_bundle" | "creden
 
 type SecretFile = "secret_in_path" | "secret_in_file";
 
+// 모델이 지은 이름은 싣지 않는다: 이름표 없이는 비밀로 보이지 않는 값이 이름에도 있을 수 있다.
+interface Place {
+  // 기준에 있고 묶음의 entries에는 없는 이름일 때만 있다.
+  readonly path: string | null;
+  // 묶음의 entries에서 몇 번째인지. 1부터 센다.
+  readonly file: number | null;
+  readonly code: string | null;
+}
+
 export type Verified =
-  // 명령이 한 번도 시작되지 않았다. 묶음은 검사하지 않았다.
-  | { readonly state: "not_run"; readonly reason: VerifyNotRun; readonly path: string | null; readonly code: string | null }
+  // 명령이 한 번도 시작되지 않았다. 묶음은 검사하지 않았다. rule은 protected_path일 때 걸린 보호 목록의 글자다.
+  | ({ readonly state: "not_run"; readonly reason: VerifyNotRun; readonly rule: string | null } & Place)
   // 명령은 돌았지만 내보낼 것이 없다.
-  | { readonly state: "rejected"; readonly reason: Exclude<VerifyRejection, SecretFile>; readonly path: string | null; readonly code: string | null }
-  // 이름표 없이는 비밀로 보이지 않는 값이 이름에도 있을 수 있어 경로를 싣지 않는다. file은 묶음의 entries에서 몇 번째인지이고 1부터 센다.
+  | ({ readonly state: "rejected"; readonly reason: Exclude<VerifyRejection, SecretFile> } & Place)
   | { readonly state: "rejected"; readonly reason: SecretFile; readonly path: null; readonly code: string; readonly file: number }
   // bundle과 log는 비밀 검사를 지난 바이트다. log가 null이면 걸려서 뺐다. 통과했는지는 receipt.outcome이 정한다.
   | { readonly state: "receipt"; readonly receipt: Receipt; readonly bytes: Uint8Array; readonly bundle: Uint8Array; readonly log: Uint8Array | null };
@@ -258,10 +266,9 @@ export async function verifyBundle(input: VerifyInput, protect: readonly string[
   // 기다리는 사이에 부른 쪽이 버퍼를 다시 써도 검증한 바이트, 검사한 바이트, 돌려주는 바이트가 갈리지 않는다.
   const bundle = new Uint8Array(input.bundle);
   const pieces = credentialPieces(input.credentials);
-  // 까닭과 함께 나가는 경로도 밖으로 나가는 글이다.
-  const shown = (path: string | null) => (path !== null && pieces !== null && secretIn(path) === null && !holdsCredential(path, pieces) ? path : null);
-  const notRun = (reason: VerifyNotRun, path: string | null = null, code: string | null = null): Verified => ({ state: "not_run", reason, path: shown(path), code });
-  const rejected = (reason: Exclude<VerifyRejection, SecretFile>, path: string | null = null, code: string | null = null): Verified => ({ state: "rejected", reason, path: shown(path), code });
+  const nowhere = { path: null, file: null, code: null };
+  const notRun = (reason: VerifyNotRun, at: Partial<Place & { rule: string | null }> = {}): Verified => ({ state: "not_run", reason, rule: null, ...nowhere, ...at });
+  const rejected = (reason: Exclude<VerifyRejection, SecretFile>, at: Partial<Place> = {}): Verified => ({ state: "rejected", reason, ...nowhere, ...at });
 
   const command = commands.find(repository, command_id);
   if (command === null) return notRun("command_unknown");
@@ -269,28 +276,35 @@ export async function verifyBundle(input: VerifyInput, protect: readonly string[
   const bundle_digest = digest(bundle);
   if (bundle_digest !== input.bundle_digest) return notRun("bundle_digest_mismatch");
   const read = readBundle(bundle, protect, repository);
-  if (!read.ok) return notRun(read.reason, read.path);
+  if (!read.ok) return notRun(read.reason, { file: read.file, rule: read.rule });
   if (read.head.base_commit !== base_commit) return notRun("base_commit_mismatch");
+  const { head, contents } = read;
+  const paths = head.entries.map(({ path }) => path);
+  const placeOf = ({ path, code }: SourceRejected): Place => {
+    const at = path === null ? -1 : paths.indexOf(path);
+    if (at !== -1) return { path: null, file: at + 1, code };
+    // 도는 명령이 만든 파일의 이름도 모델이 지은 것이다.
+    const known = path !== null && files.some((file) => file.path === path) && secretIn(path) === null && !holdsCredential(path, pieces);
+    return { path: known ? path : null, file: null, code };
+  };
 
   const left = await leftoverProcesses(deps.proc);
   if (left !== 0) return notRun(left === null ? "author_unknown" : "author_running");
   const built = await rebuildSource({ folder, files, base_tree, repository, bundle }, protect, signal);
-  if (!built.ok) return notRun(built.reason, built.path, built.code);
+  if (!built.ok) return notRun(built.reason, placeOf(built));
   const run = await runSandboxed(folder, command, signal, deps.sandbox);
   if (run.state === "not_run") return notRun(run.reason === "aborted" ? "cancelled" : run.reason);
   const same = await checkSource(folder, built.leaves, signal);
   // checkSource는 마지막 파일을 재기 전에만 취소를 본다. 여기부터 끝까지는 await가 없다.
   if (signal.aborted || run.end.kind === "aborted") return rejected("cancelled");
-  if (!same.ok) return rejected(same.reason, same.path, same.code);
+  if (!same.ok) return rejected(same.reason, placeOf(same));
 
-  const { head, contents } = read;
-  const paths = head.entries.map(({ path }) => path);
   const texts = [...contents.values()].map((content) => Buffer.from(content).toString("utf8"));
   // 이어 붙여 본다: 두 파일에 나눠 적은 자격도 걸린다.
   if (holdsCredential([head.title, head.body, ...paths, ...texts].join(""), pieces)) return rejected("credential_in_bundle");
   for (const [reason, text] of [["secret_in_title", head.title], ["secret_in_body", head.body]] as const) {
     const kind = secretIn(text);
-    if (kind !== null) return rejected(reason, null, kind);
+    if (kind !== null) return rejected(reason, { code: kind });
   }
   for (const [at, { change, path }] of head.entries.entries()) {
     // 이미 있던 이름은 새로 나가는 것이 아니다.

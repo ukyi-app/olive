@@ -161,11 +161,11 @@ test("검증: 종료 코드 0이 아닌 끝은 통과가 아니고, 코드는 �
 test("검증: 도는 사이에 소스가 바뀌거나 취소되면 종료 코드가 0이어도 아무것도 내지 않는다", async () => {
   const folder = fresh();
   const changed = await check({ input: { folder }, body: exits(0, `echo tampered > '${folder}/README.md';`) });
-  expect(changed).toMatchObject({ calls: 1, result: { state: "rejected", reason: "source_changed", path: "README.md", code: null } });
+  expect(changed).toMatchObject({ calls: 1, result: { state: "rejected", reason: "source_changed", path: null, code: null, file: 1 } });
   const controller = new AbortController();
   const stop = check({ signal: controller.signal, body: `${STARTED} exec /usr/bin/sleep 20` });
   setTimeout(() => controller.abort(), 300);
-  expect((await stop).result).toEqual({ state: "rejected", reason: "cancelled", path: null, code: null });
+  expect((await stop).result).toEqual({ state: "rejected", reason: "cancelled", path: null, code: null, file: null });
 });
 
 test("검증: 마지막으로 소스를 재는 동안 취소되면 영수증을 적지 않는다", async () => {
@@ -245,9 +245,9 @@ test("비밀 검사: 묶음의 어디에 있든 전체를 거절하고, 값도 �
     // 이름만 떼어 보면 비밀 꼴이 아니다.
     ["내용의 값과 같은 이름", { changes: { ...ahead, "docs/fake-sample-2.txt": "password=fake-sample-2\n" } }, "secret_in_file", 2, "assignment", "fake-sample-2"],
     ["이름", { changes: { ...ahead, [`docs/${GITHUB_TOKEN}.md`]: "x\n" } }, "secret_in_path", 2, "credential", GITHUB_TOKEN],
-    ["제목", { title: `fix ${GITHUB_TOKEN}` }, "secret_in_title", undefined, "credential", GITHUB_TOKEN],
-    ["본문", { text: `메일은 ${EMAIL}` }, "secret_in_body", undefined, "email", EMAIL],
-    ["본문의 이름 붙은 값", { text: "password=hunter2x" }, "secret_in_body", undefined, "assignment", "hunter2x"],
+    ["제목", { title: `fix ${GITHUB_TOKEN}` }, "secret_in_title", null, "credential", GITHUB_TOKEN],
+    ["본문", { text: `메일은 ${EMAIL}` }, "secret_in_body", null, "email", EMAIL],
+    ["본문의 이름 붙은 값", { text: "password=hunter2x" }, "secret_in_body", null, "assignment", "hunter2x"],
   ] as const) {
     const { result } = await check(one);
     expect<unknown>([name, result]).toEqual([name, { state: "rejected", reason, path: null, code, file }]);
@@ -257,8 +257,40 @@ test("비밀 검사: 묶음의 어디에 있든 전체를 거절하고, 값도 �
   const icon = { path: "docs/icon@2x.txt", mode: "100644", content: Buffer.from("old\n") } as const;
   expect(why((await check({ files: [...baseFiles(), icon], changes: { [icon.path]: "new\n" } })).result)).toBe("receipt:passed");
   expect(why((await check({ changes: { [icon.path]: "new\n" } })).result)).toBe("rejected:secret_in_path");
-  // 검사 앞에서 거절된 묶음의 까닭도 이름을 거른다.
-  expect((await check({ changes: { [`docs/${GITHUB_TOKEN}`]: "x" }, protect: ["docs"] })).result).toEqual({ state: "not_run", reason: "protected_path", path: null, code: null });
+});
+
+test("비밀 검사: 검사 앞뒤의 어느 거절도 모델이 지은 이름을 돌려주지 않는다", async () => {
+  // 이름만 떼어 보면 비밀 꼴이 아니다. entries의 차례는 README.md, 이 파일이다.
+  const [value, path] = ["fake-sample-2", "docs/fake-sample-2.txt"];
+  const changes = { "README.md": "hello 2\n", [path]: `password=${value}\n` };
+  const { bundle } = inputOf({ changes });
+  const cut = Buffer.from(bundle);
+  cut[cut.length - 1]! ^= 1;
+  // 읽히지만 기준에 없는 파일을 고쳤다고 적은 묶음.
+  const headEnd = 4 + Buffer.from(bundle).readUInt32BE(0);
+  const head = headOf(bundle);
+  const lie = Buffer.from(canonicalJson({ ...head, entries: head.entries.map((entry) => (entry.path === path ? { ...entry, change: "modified" } : entry)) }));
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(lie.length);
+  const lying = Buffer.concat([length, lie, bundle.subarray(headEnd)]);
+  const swap = (bytes: Uint8Array): Case => ({ input: { bundle: bytes, bundle_digest: sha256(bytes) } });
+  const writes = (name: string): Case => {
+    const folder = fresh();
+    return { input: { folder }, body: exits(0, `echo tampered > '${folder}/${name}';`) };
+  };
+  for (const [name, one, expected] of [
+    ["보호 경로", { protect: ["src", "docs"] }, { state: "not_run", reason: "protected_path", path: null, code: null, file: 2, rule: "docs" }],
+    ["깨진 내용", swap(cut), { state: "not_run", reason: "content_mismatch", path: null, code: null, file: 2, rule: null }],
+    ["기준과 다른 항목", swap(lying), { state: "not_run", reason: "base_entry_mismatch", path: null, code: null, file: 2, rule: null }],
+    ["명령이 바꾼 파일", writes(path), { state: "rejected", reason: "source_changed", path: null, code: null, file: 2 }],
+    ["명령이 만든 파일", writes(`${value}.log`), { state: "rejected", reason: "source_changed", path: null, code: null, file: null }],
+    // 기준에 있고 묶음에 없는 이름은 모델이 지은 것이 아니다.
+    ["명령이 바꾼 기준 파일", writes("docs/a.txt"), { state: "rejected", reason: "source_changed", path: "docs/a.txt", code: null, file: null }],
+  ] as const) {
+    const { result } = await check({ changes, ...one });
+    expect<unknown>([name, result]).toEqual([name, expected]);
+    expect(JSON.stringify(result)).not.toContain(value);
+  }
 });
 
 test("비밀 검사: 이 역할의 자격은 그대로든, 나눠 적었든, base64나 URL 부호화든 걸린다", async () => {
@@ -279,7 +311,7 @@ test("비밀 검사: 이 역할의 자격은 그대로든, 나눠 적었든, bas
   ];
   const input = { credentials: [CREDENTIAL, credential] };
   for (const [name, text] of forms) {
-    expect([name, (await check({ input, changes: { "docs/new.md": text } })).result]).toEqual([name, { state: "rejected", reason: "credential_in_bundle", path: null, code: null }]);
+    expect([name, (await check({ input, changes: { "docs/new.md": text } })).result]).toEqual([name, { state: "rejected", reason: "credential_in_bundle", path: null, code: null, file: null }]);
     const log = fresh();
     writeFileSync(log, text);
     expect([name, why((await check({ input, body: exits(0, `/usr/bin/cat '${log}';`) })).result)]).toEqual([name, "rejected:credential_in_log"]);
