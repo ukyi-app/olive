@@ -192,7 +192,8 @@ export function watchAuth(options: AuthWatchOptions): { cancel(): void } {
     const settled = record.settle(held);
     // 관측 쪽은 정상 줄로만 끊김을 푼다. 성공 뒤의 결과로 끝난 차례의 마지막 줄만 내면 새 토큰의 성공이 묻혀 옛 끊김이 남는다.
     // 함정: 줄의 "성공"은 앞 차례의 것일 수 있어 근거가 되지 않는다. 이번에 읽은 성공만 따로 낸다.
-    if (healthy !== null && (record.verdict === "의심" || record.verdict === "모름")) log(healthy);
+    // 함정: 보류한 401이 있으면 판정은 아직 의심이어도 그 성공 뒤에 401을 이미 두 차례 읽었다. 풀지 않고 다음 읽기에 맡긴다.
+    if (healthy !== null && record.held === null && (record.verdict === "의심" || record.verdict === "모름")) log(healthy);
     if (readings.length > 0 || settled) log(record.line());
   };
   const tick = () => {
