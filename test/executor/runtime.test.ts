@@ -662,6 +662,8 @@ test("프로필의 artifact: 켠 작성 실행기는 원본 자리를 worker에 
     if (!result.ok) throw new Error(result.reason);
     const on = "artifact" in artifact;
     expect(optionsOf(result.running.worker).artifacts !== undefined).toBe(on);
+    // 원격도 같은 칸으로 묶음을 청한다. 갈리면 역할이 남긴 묶음이 조용히 사라진다.
+    expect(optionsOf(result.running.remote).artifact).toBe(on);
     expect(existsSync(orphan)).toBe(!on);
   }
 });
@@ -1341,6 +1343,15 @@ test("프로필 크기 검사는 제품 출력 상한(64KiB)으로 인코딩한 
     }
     expect(result, String(n)).toMatchObject({ ok: true });
     if (result.ok) expect(optionsOf(result.running.worker).outputBytes).toBe(65_536);
+  }
+  // 묶음을 청하는 프로필의 start에는 `,"artifact":true` 16바이트가 더 실린다.
+  for (const [n, ok] of [
+    [65_184, true],
+    [65_185, false],
+  ] as const) {
+    const files = contents();
+    files.set(FILES.profile, JSON.stringify({ ...PROFILE, role: "code_author", artifact: "bytes", argv: ["x".repeat(n)] }));
+    expect((await begin(harness({ files }), settings({ role: "code_author" }))).ok, String(n)).toBe(ok);
   }
 });
 

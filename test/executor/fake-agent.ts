@@ -5,10 +5,11 @@
 // 정리 호출은 받은 즉시 시작하고 답만 차례를 지킨다(실제 대리는 정리 자체를 하나씩 한다).
 // 시각(기한·임대)과 스스로 집행은 하지 않는다. 그것은 실제 대리의 시험(test/agent/)과 소켓 시험이 본다.
 // 작업 공간 정리(clean)는 파일을 만지지 않고 시험이 정한 남은 수(기본 0)로 답한다. 정리 확인의 조건은 test/agent/와 remote-clean.test.ts가 본다.
-import { ControlDecoder, encodeAgent, type AgentMessage, outputMessages, type ReceivedControl } from "../../src/agent/link.ts";
+import { type BundleState, ControlDecoder, encodeAgent, type AgentMessage, outputMessages, type ReceivedControl } from "../../src/agent/link.ts";
 import type { ProcessCleanup } from "../../src/executor/containment.ts";
 import { LaunchFailed, type Launcher } from "../../src/executor/launcher.ts";
 import { credentialText } from "../../src/executor/profile.ts";
+import { artifactFrames, sha256Hex } from "../../src/transport/artifact.ts";
 import type { AgentLinkSession, AgentLinkTransport, RemoteAgent } from "../../src/executor/remote-agent.ts";
 
 export interface FakeAgentOptions {
@@ -77,7 +78,7 @@ export class FakeAgent {
         if (credential === null) return this.tell({ type: "not_spawned", run_id: run.runId, reason: "refused" });
         const input = message.stdin?.take() ?? undefined;
         const plan = { program: message.program, argv: [...message.argv], cwd: message.cwd, env: { ...message.env, [message.credential_env]: credential } };
-        void this.launch(run, plan, message.output_bytes, input);
+        void this.launch(run, plan, message.output_bytes, input, message.artifact === true);
         return;
       }
       case "renew":
@@ -112,7 +113,7 @@ export class FakeAgent {
     this.queue = this.queue.then(() => answer).then((message) => this.tell(message), () => {});
   }
 
-  private async launch(run: NonNullable<FakeAgent["run"]>, plan: Parameters<Launcher["run"]>[0], outputBytes: number, stdin: Uint8Array | undefined): Promise<void> {
+  private async launch(run: NonNullable<FakeAgent["run"]>, plan: Parameters<Launcher["run"]>[0], outputBytes: number, stdin: Uint8Array | undefined, carries: boolean): Promise<void> {
     const runId = run.runId;
     let spawned = false;
     try {
@@ -129,6 +130,8 @@ export class FakeAgent {
         exitWaitMs: this.options.exitWaitMs,
       });
       for (const message of outputMessages(runId, outcome.stdout)) this.tell(message);
+      const { artifact = { refused: "none" } } = outcome;
+      if (carries && artifact instanceof Uint8Array) for (const frame of artifactFrames(runId, sha256Hex(artifact), artifact)) this.session?.receive(frame);
       this.tell({
         type: "exited",
         run_id: runId,
@@ -136,6 +139,7 @@ export class FakeAgent {
         signal: outcome.exit.signal,
         overflow: outcome.overflow,
         stdout_bytes: outcome.overflow ? 0 : outcome.stdout.length,
+        ...(carries ? { artifact: artifact instanceof Uint8Array ? "sent" : (artifact.refused as BundleState) } : {}),
       });
     } catch (error) {
       if (!spawned) this.tell({ type: "not_spawned", run_id: runId, reason: error instanceof LaunchFailed ? error.code : "spawn_failed" });

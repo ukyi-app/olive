@@ -9,18 +9,21 @@
 // 링크를 닫고 정리를 한 번 돌린 뒤 대리가 끝난다. 대리는 그 공간의 PID 1이므로 끝나면 커널이 공간의 나머지를 SIGKILL로 끝낸다.
 // 그래서 정리가 멈추거나 실패해도 상한(enforceWaitMs) 뒤에는 끝난다. 끝난 뒤의 남은 수는 제어가 알 수 없다(링크 끊김 = 모름).
 //
-// 역할 프로그램에게서 받는 것은 stdout 바이트뿐이고 해석하지 않는다. 상한까지 모아 output 조각으로 넘긴다(해석은 제어의 일이다).
+// 역할 프로그램에게서 받는 것은 stdout 바이트와, start가 청했을 때의 결과 묶음 파일 하나뿐이고 해석하지 않는다. stdout은 상한까지 모아 output
+// 조각으로, 묶음은 결과 조각 틀로 넘긴다(해석은 제어의 일이다).
 // 시계·타이머·끝내기는 주입받는다. 신호와 /proc은 PidSpace.record가 만든 정리 코어로만, 띄우기는 Launcher로만, 파일은 RunWorkspace로만 한다.
 import { limits } from "../contract/v1/index.ts";
 import { PidSpace, type PidSpaceTiming, type ProcessCleanup } from "../executor/containment.ts";
-import { bunLauncher, LaunchFailed, type Launcher } from "../executor/launcher.ts";
+import { bunLauncher, LaunchFailed, type Launcher, type LaunchOutcome } from "../executor/launcher.ts";
 import { credentialText, type LaunchPlan } from "../executor/profile.ts";
 import { AGENT_ENFORCE_GRACE_MS, REPLY_WAIT_MS } from "../executor/reply-wait.ts";
 import { rootWorkspace, type RunWorkspace, WORKSPACE_ROOT } from "../executor/workspace.ts";
+import { artifactFrames, sha256Hex } from "../transport/artifact.ts";
 import { makeNonDumpable } from "./dumpable.ts";
 import { seal } from "./seal.ts";
 import {
   type AgentMessage,
+  type BundleRefusal,
   ControlDecoder,
   discardStart,
   encodeAgent,
@@ -297,8 +300,11 @@ export class RoleAgent {
         drainMs: this.options.drainMs,
         exitWaitMs: this.options.exitWaitMs,
       });
+      // 제어는 exited를 받은 뒤에야 끝내기·세기·비우기를 보내므로, exited 앞에서 읽으면 작업 공간을 비우기 전이다.
+      const bundle = start.artifact ? await this.collect(run, outcome) : undefined;
       for (const message of outputMessages(runId, outcome.stdout)) this.tell(message);
       outcome.stdout.fill(0);
+      if (bundle instanceof Uint8Array) for (const frame of artifactFrames(runId, sha256Hex(bundle), bundle)) this.put(() => frame);
       this.ended(run, {
         type: "exited",
         run_id: runId,
@@ -306,12 +312,22 @@ export class RoleAgent {
         signal: outcome.exit.signal,
         overflow: outcome.overflow,
         stdout_bytes: outcome.overflow ? 0 : outcome.stdout.length,
+        ...(bundle === undefined ? {} : { artifact: bundle instanceof Uint8Array ? "sent" : bundle }),
       });
     } catch (error) {
       if (!spawned) return notSpawned(error instanceof LaunchFailed ? error.code : "spawn_failed");
       // 끝을 확인하지 못했다(ExitUnconfirmed 등). 남은 수는 제어가 묻는다.
       this.ended(run, { type: "unconfirmed", run_id: runId });
     }
+  }
+
+  // 역할이 남긴 결과 묶음을 읽는다. 남은 프로세스가 있으면 읽는 동안 파일이 바뀔 수 있어, 0을 확인하지 못하면 파일이 있는지도 보지 않는다.
+  private async collect(run: Run, outcome: LaunchOutcome): Promise<Uint8Array | "none" | BundleRefusal> {
+    if (outcome.exit.code !== 0 || outcome.overflow) return "not_finished";
+    if ((await this.space.survivors().catch(() => null)) !== 0) return "leftover";
+    // 세는 사이 취소나 기한이 왔을 수 있다. 여기서 읽기까지 await가 없다.
+    if (run.controller.signal.aborted || this.expired(run)) return "stopped";
+    return this.workspace.bundle();
   }
 
   // await 뒤에 효과(폴더 만들기, 띄우기)를 내기 전의 다시 보기. 띄우면 안 되는 사유, 없으면 null.
@@ -364,9 +380,13 @@ export class RoleAgent {
 
   // 메서드 이름이 send가 아닌 까닭: src/의 송신 자리 목록(start-send.test.ts)은 감독 쪽 내보내기 포트의 자리다. 링크 쓰기는 그 목록 밖이다.
   private tell(message: AgentMessage): void {
+    this.put(() => encodeAgent(message));
+  }
+
+  private put(frame: () => Uint8Array): void {
     if (this.closing || this.transport === null) return;
     try {
-      this.transport.write(encodeAgent(message));
+      this.transport.write(frame());
     } catch {
       this.enforce("link_closed");
     }

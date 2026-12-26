@@ -58,7 +58,7 @@
 
 ## 결과 조각 틀
 
-작성 역할이 낸 결과 묶음을 실행기 → 감독으로 나른다. 묶음 하나가 조각 여럿이고, 조각마다 틀 하나다. 배치는 값 틀과 같고 값 자리의 앞 8바이트가 조각 머리다.
+작성 역할이 낸 결과 묶음을 역할 컨테이너의 대리 → 실행기(`src/agent/agent.md` "결과 묶음"), 실행기 → 감독으로 나른다. 두 구간의 틀과 잇는 규칙은 같다. 묶음 하나가 조각 여럿이고, 조각마다 틀 하나다. 배치는 값 틀과 같고 값 자리의 앞 8바이트가 조각 머리다.
 
 | 위치(바이트) | 크기 | 내용 |
 |---|---|---|
@@ -79,7 +79,7 @@
 | `createFrameDecoder` | 봉투만 | 머리 4바이트를 한 정수(16,777,216 이상)로 읽어 `frame_too_large`. 버퍼를 잡지 않고 디코더가 끝난다 |
 | `createMixedFrameDecoder` | 봉투와 자격 값 | 값 틀(`0x02`)은 `frame_unknown_kind`. 자격 값은 `{ kind: "credential", credential: { runId, digest, value } }`로 낸다 |
 | `createSessionFrameDecoder({ credential })` | 봉투와 값, `credential`이 참이면 자격 값도 | `frame_unknown_kind`. 값은 `{ kind: "value", value: { id, digest, value } }`로 낸다. 세션 실행기는 `credential: true`, 감독은 `false`(자격은 감독 → 실행기로만 간다) |
-| `createArtifactFrameDecoder` | 봉투와 결과 조각 | `frame_unknown_kind`(자격 값·값 틀 포함). 조각은 `{ kind: "artifact", piece: { runId, digest, total, offset, bytes } }`로 낸다. 감독이 작성 역할의 대상에서 온 연결에만 쓴다 |
+| `createArtifactFrameDecoder` | 봉투와 결과 조각 | `frame_unknown_kind`(자격 값·값 틀 포함). 조각은 `{ kind: "artifact", piece: { runId, digest, total, offset, bytes } }`로 낸다. 감독은 작성 역할의 대상에서 온 연결에만, 실행기는 프로필의 `artifact`가 켜진 대리 링크에만 쓴다 |
 
 섞어 받는 디코더는 틀을 받은 순서대로 `frames`에 낸다. 봉투 틀은 봉투만 받는 디코더와 같은 검사, 같은 결과, 같은 `heldBytes()`다(`test/transport/credential-frame.test.ts`가 대조한다). 거절하면 디코더는 끝나고 다시 동기화하지 않는다.
 

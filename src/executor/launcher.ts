@@ -28,7 +28,8 @@ export interface LaunchOutcome {
   stdout: Uint8Array;
   overflow: boolean;
   // 역할이 낸 결과 묶음의 바이트. 없으면 묶음이 없는 결과다. 프로필의 artifact가 켜진 역할에서만 받는다.
-  artifact?: Uint8Array;
+  // refused는 묶음이 없다고 말할 수 없는데 받지 못한 까닭이다(대리 링크의 BUNDLE_REFUSALS). 없음과 섞으면 잃은 묶음이 성공으로 보인다.
+  artifact?: Uint8Array | { readonly refused: string };
 }
 
 // 띄운 자식 하나. 신호는 이 핸들로만 보낸다. 끝난 자식에는 보내지 않아, 회수된 번호를 받은 다른 프로세스가 맞지 않는다.

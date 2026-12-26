@@ -7,19 +7,22 @@
 //   "필터 거절"만 bwrap 밖에서 띄운다: bwrap은 새 권한 금지를 늘 켜서 커널이 필터를 거절하는 길이 없다. 신호는 보내지 않는다.
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { PidSweep } from "../../src/executor/containment-core.ts";
 import { checkRecordOptions, ContainmentUnavailable, PidSpace, procFsReader, type Signal } from "../../src/executor/containment.ts";
+import { listenForAgent } from "../../src/executor/agent-listener.ts";
+import { RemoteAgent } from "../../src/executor/remote-agent.ts";
 import { EXECUTOR_EXIT } from "../../src/executor/runtime.ts";
 import { ExecutorStore } from "../../src/executor/store.ts";
 import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
+import { realTimers } from "./fake-agent.ts";
 import { FakeProc, type FakeProcess, SELF } from "./fake-proc.ts";
-import { executorKeys, onDiskEvents, onDiskRun, POD_UID, supervisorKeys, T0 } from "./support.ts";
+import { executorKeys, onDiskEvents, onDiskRun, POD_UID, supervisorKeys, T0, until } from "./support.ts";
 
 const space = (proc: FakeProc) => PidSweep.establish({ self: SELF, reader: proc, kill: proc.kill }, { graceMs: 20, killMs: 40, pollMs: 1 });
 async function recorded(extra: Record<number, FakeProcess>, proc = new FakeProc()) {
@@ -534,6 +537,68 @@ if (problem !== null) {
       expect(control.exited).toMatchObject({ code: null, signal: "SIGSYS" });
     });
   }
+
+  test("실제 프로세스 대리 묶음: 컴파일한 대리가 필터 아래 PID 1로 돌면서 역할이 /tmp에 남긴 묶음 파일을 실제 제어에 올리고, 링크·파이프·남은 프로세스는 까닭으로 답하고, 실행마다 비운다", async () => {
+    const root = mkdtempSync(join(tmpdir(), "olive-agent-bundle-"));
+    const binary = join(root, "olive-agent");
+    // Dockerfile의 줄과 같은 옵션이다. 대상은 이 기계의 것이다.
+    const entry = fileURLToPath(new URL("../../src/main/role-agent.ts", import.meta.url));
+    const built = spawnSync(process.execPath, ["build", "--compile", "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", entry, "--outfile", binary], { encoding: "utf8", timeout: 60_000 });
+    expect(built.status, built.stderr).toBe(0);
+    mkdirSync(join(root, "link"));
+    const socket = join(root, "link", "agent.sock");
+    const remote = new RemoteAgent({
+      credentialEnv: "OLIVE_CREDENTIAL",
+      artifact: true,
+      runWindow: () => ({ deadline_at: Date.now() + 60_000, lease_until: Date.now() + 60_000 }),
+      runtime: realTimers,
+      inheritedUnverified: false,
+      replyWaitMs: 10_000,
+    });
+    const listening = listenForAgent(remote, { path: socket, mode: 0o600, chmod: chmodSync });
+    // 역할 컨테이너의 모양: 읽기 전용 루트, 빈 /tmp, 대리와 링크 폴더는 읽기 전용이다. bwrap은 새 권한 금지를 늘 켠다.
+    const mounts = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/mnt", "--ro-bind", binary, "/mnt/agent", "--ro-bind", join(root, "link"), "/mnt/link"];
+    const child = spawn(BWRAP, ["--unshare-pid", "--unshare-user", "--as-pid-1", "--new-session", "--die-with-parent", ...mounts, "--", "/mnt/agent"], {
+      env: { OLIVE_AGENT_SOCKET: "/mnt/link/agent.sock" },
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    const space = remote.space({ prepare: async () => {}, clean: async () => true });
+    const run = async (script: string) => {
+      const signal = new AbortController().signal;
+      const runId = randomUUID();
+      await space.prepare(runId, signal);
+      const plan = { program: process.execPath, argv: ["-e", `const fs = require("node:fs"); const at = "/tmp/olive-author.bundle"; ${script}`], cwd: "/tmp", env: { PATH: "/usr/bin:/bin", OLIVE_CREDENTIAL: "bundle-test-credential" } };
+      const outcome = await remote.launcher.run(plan, signal, { busy: () => false, terminate: () => remote.cleanup.terminate(), spawned: () => {}, outputBytes: 65_536 });
+      await remote.cleanup.terminate();
+      return { outcome, survivors: await remote.cleanup.survivors(), cleaned: await space.clean(runId) };
+    };
+    try {
+      await until(() => remote.state().greeted || child.exitCode !== null, 15_000);
+      const full = await run('fs.writeFileSync(at, "x".repeat(1048576)); fs.writeSync(1, "y".repeat(65536));');
+      expect(full).toMatchObject({ outcome: { exit: { code: 0, signal: null }, overflow: false }, survivors: 0, cleaned: true });
+      expect(full.outcome.stdout).toHaveLength(65_536);
+      expect(Buffer.compare(full.outcome.artifact as Uint8Array, Buffer.alloc(1_048_576, "x"))).toBe(0);
+      for (const [script, artifact] of [
+        // 앞 실행의 파일이 남아 있으면 여기서 없음이 나오지 않는다.
+        ["", undefined],
+        ['fs.writeFileSync(at, "z");', new TextEncoder().encode("z")],
+        ['fs.writeFileSync("/tmp/other", "z"); fs.symlinkSync("/tmp/other", at);', { refused: "link" }],
+        ['if (Bun.spawnSync(["mkfifo", at]).exitCode !== 0) process.exit(9);', { refused: "not_file" }],
+        ['fs.writeFileSync(at, "z"); require("node:child_process").spawn("sleep", ["60"], { detached: true, stdio: "ignore" }).unref();', { refused: "leftover" }],
+        ['fs.writeFileSync(at, "z"); process.exit(3);', { refused: "not_finished" }],
+      ] as const) {
+        const { outcome, survivors, cleaned } = await run(script);
+        expect(outcome.artifact as unknown, script).toEqual(artifact);
+        expect([survivors, cleaned], script).toEqual([0, true]);
+      }
+      expect(remote.state()).toMatchObject({ generation: 1, phase: "idle", distrusted: null });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await exited;
+      listening.stop();
+    }
+  }, 90_000);
 
   // 회복(D-104)의 제어 진입점을 실제 프로세스로 띄운다. 세대 표식의 고정 경로(/opt 아래)는 bwrap이 이 사례의 폴더를 붙인 것이다.
   // 이 진입점은 신호를 보내지 않는다(정리는 원격이다). 끝내는 것은 시험이 띄운 bwrap 자식 하나뿐이고 --die-with-parent가 안을 거둔다.

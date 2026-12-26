@@ -16,7 +16,7 @@
 // - 자격 값은 start 바로 뒤의 값 틀 하나에만 싣는다. 오류·관측(state)에는 사유 이름만 둔다. 보낸 뒤 값과 틀의 바이트를 0으로 채운다.
 // 시계·타이머는 주입받는다. 소켓을 직접 열지 않는다(연결은 agent-listener.ts가 connect로 넘긴다).
 import { createHash } from "node:crypto";
-import { AgentDecoder, type AgentMessage, encodeControl, OUTPUT_MAX_BYTES, type RunId, type StartMessage } from "../agent/link.ts";
+import { AgentDecoder, type AgentMessage, encodeControl, OUTPUT_MAX_BYTES, type ReceivedAgent, type RunId, type StartMessage } from "../agent/link.ts";
 import { encodeCredentialFrame, encodeValueFrame } from "../transport/framing.ts";
 import type { ProcessCleanup } from "./containment.ts";
 import { DEFAULT_EXIT_WAIT_MS, ExitUnconfirmed, LaunchFailed, type Launcher, type LaunchHooks, type LaunchOutcome, type SpawnedChild } from "./launcher.ts";
@@ -46,6 +46,8 @@ export interface RunWindow {
 export interface RemoteAgentOptions {
   // 역할 프로필의 credentialEnv. 계획의 환경에서 이 이름의 값만 값 틀로 보내고 JSON의 env에서는 뺀다.
   credentialEnv: string;
+  // 역할 프로필의 artifact가 켜졌는가. 켜지면 start마다 묶음을 청하고 결과 조각 틀을 받는다. 끄면 링크의 바이트와 거절이 이 칸이 없던 때와 같다.
+  artifact: boolean;
   runWindow(runId: string): RunWindow | undefined;
   runtime: RemoteAgentRuntime;
   // 장부에 이 프로세스가 뜨기 전부터 끝을 맺지 못한 실행이 있고, 그 실행의 공간이 사라졌다는 따로 된 확인(파드 전체 재시작의 새 세대 표식 등)이
@@ -98,7 +100,7 @@ interface Sink {
   lapsed(): void;
   spawned(): void;
   output(bytes: Uint8Array): void;
-  exited(message: Extract<AgentMessage, { type: "exited" }>): void;
+  exited(message: Extract<ReceivedAgent, { type: "exited" }>): void;
   failed(error: Error): void;
 }
 
@@ -180,7 +182,7 @@ export class RemoteAgent {
       this.lock("second_connection");
       return null;
     }
-    const connection: Connection = { transport, decoder: new AgentDecoder(OUTPUT_MAX_BYTES), greeted: false };
+    const connection: Connection = { transport, decoder: new AgentDecoder(OUTPUT_MAX_BYTES, this.options.artifact), greeted: false };
     this.connection = connection;
     this.generation++;
     return {
@@ -200,7 +202,7 @@ export class RemoteAgent {
 
   private receive(connection: Connection, chunk: Uint8Array): void {
     if (this.connection !== connection) return;
-    let messages: AgentMessage[];
+    let messages: ReceivedAgent[];
     try {
       messages = connection.decoder.push(chunk);
     } catch {
@@ -212,7 +214,7 @@ export class RemoteAgent {
     }
   }
 
-  private handle(connection: Connection, message: AgentMessage): void {
+  private handle(connection: Connection, message: ReceivedAgent): void {
     const phase = this.phase;
     switch (message.type) {
       case "hello":
@@ -487,7 +489,8 @@ export class RemoteAgent {
           const stdout = new Uint8Array(message.overflow ? 0 : total);
           let offset = 0;
           if (!message.overflow) for (const chunk of chunks) stdout.set(chunk, (offset += chunk.length) - chunk.length);
-          finish({ exit: { code: message.code, signal: message.signal }, stdout, overflow: message.overflow });
+          const artifact = message.bundle ?? (message.artifact === undefined || message.artifact === "none" ? undefined : { refused: message.artifact });
+          finish({ exit: { code: message.code, signal: message.signal }, stdout, overflow: message.overflow, ...(artifact === undefined ? {} : { artifact }) });
         },
         failed: (error) => finish(error),
       };
@@ -540,6 +543,7 @@ export class RemoteAgent {
       credential_env: name,
       credential_digest: digest,
       ...(stdin === undefined ? {} : { stdin_digest: createHash("sha256").update(stdin).digest("hex") }),
+      ...(this.options.artifact ? { artifact: true } : {}),
       output_bytes: outputBytes,
       deadline_at: window.deadline_at,
       lease_until: window.lease_until,

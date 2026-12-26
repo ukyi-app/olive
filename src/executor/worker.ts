@@ -587,7 +587,7 @@ export class WorkerExecutor implements LinkPeer {
     stdout: Uint8Array | null,
     credential: string | null,
     physicalDone: () => void,
-    artifact?: Uint8Array,
+    artifact?: LaunchOutcome["artifact"],
   ): Promise<void> {
     const backend = this.options.cleanup;
     // 아직 끝나지 않은 백엔드 작업의 수. 결과가 bounded에 닿기 전에 줄이므로, 결과를 받은 시점에 0이면 두 백엔드가 실제로 끝났다.
@@ -649,7 +649,7 @@ export class WorkerExecutor implements LinkPeer {
 
   // 물리적 정리를 예약하고 부르는 즉시 시작한다. 첫 종료와 재정리가 이 한 자리를 지나므로 같은 실행의 물리적 정리는 하나만 돈다.
   // 예약은 물리적 정리의 수명까지만 쥔다. 결과의 기록이 멈춰도 다음 검증된 취소가 종료를 다시 시도할 수 있다.
-  private reserveCleanup(runId: string, exit: ExitKind, launched: boolean, stdout: Uint8Array | null, credential: string | null, artifact?: Uint8Array): Promise<void> {
+  private reserveCleanup(runId: string, exit: ExitKind, launched: boolean, stdout: Uint8Array | null, credential: string | null, artifact?: LaunchOutcome["artifact"]): Promise<void> {
     const release = () => {
       if (this.reclaiming.get(runId) === work) this.reclaiming.delete(runId);
     };
@@ -699,7 +699,7 @@ export class WorkerExecutor implements LinkPeer {
   }
 
   // 묶음의 원본을 먼저 디스크에 두고 그 보고의 ID와 결과를 낸다. 맡지 못하면 바이트를 가리키지 않는 고정 실패 결과다.
-  private async withArtifact(stdout: Uint8Array, credential: string | null, bytes: Uint8Array): Promise<{ id: string; result: Result }> {
+  private async withArtifact(stdout: Uint8Array, credential: string | null, bytes: NonNullable<LaunchOutcome["artifact"]>): Promise<{ id: string; result: Result }> {
     const id = randomUUID();
     const refused = (reason: string) => {
       this.options.log?.(`결과 묶음: 맡지 못했다 report=${id} reason=${reason}`);
@@ -707,6 +707,12 @@ export class WorkerExecutor implements LinkPeer {
     };
     const spool = this.artifacts;
     if (spool === null) return refused("artifact_not_allowed");
+    if (!(bytes instanceof Uint8Array)) {
+      const failed = refused(bytes.refused);
+      const own = this.readResult(stdout, credential);
+      // 역할이 스스로 성공이 아니라고 한 결과는 그대로 둔다. 고정 실패로 바꾸면 되물음이나 실패의 까닭을 잃는다.
+      return own.outcome === "completed" ? failed : { id, result: own };
+    }
     if (bytes.length === 0) return refused("artifact_empty");
     if (bytes.length > ARTIFACT_MAX_BYTES) return refused("artifact_overflow");
     if (credential !== null && Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).includes(credential)) return { id, result: this.failedResult(LEAKED_SUMMARY) };
