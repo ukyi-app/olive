@@ -181,9 +181,16 @@ export function watchAuth(options: AuthWatchOptions): { cancel(): void } {
     blind = got.kind === "failed";
     if (got.kind === "read") offset = got.offset;
     const readings = got.kind === "read" ? got.lines.map(readAuthLine).filter((found) => found !== null) : [];
-    for (const found of readings) record.take(found);
+    let healthy: string | null = null;
+    for (const found of readings) {
+      record.take(found);
+      if (found.result === "성공") healthy = record.line();
+    }
     // 읽지 못한 차례에도 센다: 미루기만 하면 기록이 사라진 채 끊긴 토큰을 알리지 못한다.
     const settled = record.settle(held);
+    // 관측 쪽은 정상 줄로만 끊김을 푼다. 성공 뒤의 결과로 끝난 차례의 마지막 줄만 내면 새 토큰의 성공이 묻혀 옛 끊김이 남는다.
+    // 함정: 줄의 "성공"은 앞 차례의 것일 수 있어 근거가 되지 않는다. 이번에 읽은 성공만 따로 낸다.
+    if (healthy !== null && (record.verdict === "의심" || record.verdict === "모름")) log(healthy);
     if (readings.length > 0 || settled) log(record.line());
   };
   const tick = () => {

@@ -150,7 +150,7 @@ function watching(read: (offset: number) => Promise<GrownRead>) {
 
 const UNKNOWN = "모델 인증 확인: 모름(이어진 401 0차례, 정책 모름, 설정 모름)";
 
-test("인증 감시: 결과가 온 차례에만 한 줄을 내고, 아는 줄이 세 시간 없으면 세 시간마다 모름 한 줄이다. 끊김이던 것도 모름이 된다", async () => {
+test("인증 감시: 결과가 온 차례에만 내고, 아는 줄이 세 시간 없으면 세 시간마다 모름 한 줄이다. 끊김이던 것도 모름이 된다", async () => {
   const batches: string[][] = [[line(0, S401), line(0, P401)], [], [line(HOUR, P401)], [line(HOUR + MINUTE, "Policy limits: 꼴이 바뀐 401 줄")]];
   let offset = 0;
   const w = watching(async (from) => {
@@ -172,12 +172,35 @@ const FIRST_HOUR = [line(0, OK_POLICY), line(250, S401)];
 const SECOND_HOUR = line(HOUR, S401);
 const SUSPECT = "모델 인증 확인: 의심(이어진 401 1차례, 정책 성공, 설정 401)";
 const LOST = "모델 인증 확인: 끊김(이어진 401 2차례, 정책 성공, 설정 401)";
+const HEALTHY = "모델 인증 확인: 정상(이어진 401 0차례, 정책 성공, 설정 모름)";
 
 test("인증 감시: 한 요청이 매번 성공하면 두 요청의 차례가 바뀌고 그 사이에 읽어도 끊김을 알리지 않는다", async () => {
   const batches = [FIRST_HOUR, [SECOND_HOUR], [line(HOUR + 250, OK_POLICY)]];
   const w = watching(async () => ({ kind: "read", lines: batches.shift() ?? [], offset: 0 }));
   await w.run(6 * MINUTE);
-  expect(w.logs).toEqual([SUSPECT, SUSPECT, "모델 인증 확인: 정상(이어진 401 0차례, 정책 성공, 설정 401)"]);
+  expect(w.logs).toEqual([HEALTHY, SUSPECT, SUSPECT, "모델 인증 확인: 정상(이어진 401 0차례, 정책 성공, 설정 401)"]);
+});
+
+test("인증 감시: 끊김 뒤 한 차례에 성공과 401이 함께 오면 차례가 어느 쪽이든 정상 줄이 남고, 앞 차례의 성공으로는 정상 줄을 내지 않는다", async () => {
+  const broken = [[line(0, P401), line(250, S401)], [line(HOUR, P401)]];
+  const BROKEN = ["모델 인증 확인: 의심(이어진 401 1차례, 정책 401, 설정 401)", "모델 인증 확인: 끊김(이어진 401 2차례, 정책 401, 설정 401)"];
+  const BACK = "모델 인증 확인: 정상(이어진 401 0차례, 정책 성공, 설정 401)";
+  const from = async (...later: string[][]) => {
+    const batches = [...broken, ...later];
+    const w = watching(async () => ({ kind: "read", lines: batches.shift() ?? [], offset: 0 }));
+    await w.run((batches.length + 2) * MINUTE);
+    expect(w.logs.slice(0, 2)).toEqual(BROKEN);
+    return w.logs.slice(2);
+  };
+  const okThen401 = (hour: number) => [line(hour * HOUR, OK_POLICY), line(hour * HOUR + 250, S401)];
+  expect(await from(okThen401(2)), "성공 뒤 401").toEqual([BACK, SUSPECT]);
+  expect(await from([line(2 * HOUR, S401), line(2 * HOUR + 250, OK_POLICY)]), "401 뒤 성공").toEqual([BACK]);
+  // 401을 센 수가 정상 줄 때문에 지워지지 않는다: 다음 차례에 성공이 없으면 다시 끊김이다.
+  expect(await from(okThen401(2), [line(3 * HOUR, S401)]), "성공이 멎음").toEqual([BACK, SUSPECT, SUSPECT, LOST]);
+  // 성공보다 뒤에 두 차례를 센 끊김이면 그 차례의 마지막 판정만 낸다.
+  expect(await from([line(2 * HOUR, OK_POLICY), line(2 * HOUR + 250, P401), line(3 * HOUR, S401)]), "다시 끊김").toEqual([
+    "모델 인증 확인: 끊김(이어진 401 2차례, 정책 401, 설정 401)",
+  ]);
 });
 
 test("인증 감시: 앞서 성공한 요청의 줄이 더 오지 않으면 한 번 더 읽은 뒤 끊김을 한 번 알린다. 읽지 못하거나 읽기가 돌아오지 않아도 같다", async () => {
@@ -190,11 +213,11 @@ test("인증 감시: 앞서 성공한 요청의 줄이 더 오지 않으면 한 
     const batches = [FIRST_HOUR, [SECOND_HOUR]];
     const w = watching(async () => (batches.length > 0 ? { kind: "read", lines: batches.shift()!, offset: 0 } : next()));
     await w.run((minutes - 1) * MINUTE);
-    expect(w.logs, name).toEqual([SUSPECT, SUSPECT]);
+    expect(w.logs, name).toEqual([HEALTHY, SUSPECT, SUSPECT]);
     await w.run(MINUTE);
-    expect(w.logs, name).toEqual([SUSPECT, SUSPECT, LOST]);
+    expect(w.logs, name).toEqual([HEALTHY, SUSPECT, SUSPECT, LOST]);
     await w.run(HOUR);
-    expect(w.logs, name).toHaveLength(3);
+    expect(w.logs, name).toHaveLength(4);
   }
 });
 
