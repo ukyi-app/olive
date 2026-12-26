@@ -1,13 +1,14 @@
 // 결과 조각 틀(0x03)과 묶음을 잇는 규칙. 틀의 기대값은 framing.md의 바이트 표에서, 상한은 게시 후보의 1MiB에서 정했다.
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { ARTIFACT_MAX_BYTES, ArtifactAssembler, artifactClaim, artifactFrames, artifactRef } from "../../src/transport/artifact.ts";
+import { ARTIFACT_FRAMES_MAX_BYTES, ARTIFACT_MAX_BYTES, ArtifactAssembler, artifactClaim, artifactFrames, artifactRef, ExpectedArtifact } from "../../src/transport/artifact.ts";
 import {
   type ArtifactPiece,
   createArtifactFrameDecoder,
   createFrameDecoder,
   createMixedFrameDecoder,
   createSessionFrameDecoder,
+  createWorkerFrameDecoder,
   encodeArtifactFrame,
   encodeCredentialFrame,
   encodeFrame,
@@ -154,6 +155,54 @@ test("받는 중에 위치 0이 다시 오면 처음부터 새로 받는다(끊�
   for (const piece of [a, b]) assembler.push(piece);
   const last = next.map((piece) => assembler.push(piece)).at(-1)!;
   expect(last.kind === "done" && Buffer.compare(last.bytes, body(PIECE * 2, 50))).toBe(0);
+});
+
+test("네 종류를 모두 받는 디코더: 섞여 온 봉투·자격·값·조각을 온 차례대로 내고, 조각의 사유 이름은 결과 조각 디코더와 같다", () => {
+  const bytes = body(10);
+  const value = encodeValueFrame(RUN, "a".repeat(64), bytes);
+  const credential = encodeCredentialFrame(RUN, "a".repeat(64), bytes);
+  if (!value.ok || !credential.ok) throw new Error("틀");
+  const piece = pieces(bytes)[0]!;
+  const stream = Buffer.concat([envelope(), credential.frame, value.frame, frame(piece), envelope()]);
+  const decoder = createWorkerFrameDecoder();
+  const got = [...stream].flatMap((byte) => [...decoder.push(Uint8Array.of(byte)).frames]);
+  expect(got.map(({ kind }) => kind)).toEqual(["envelope", "credential", "value", "artifact", "envelope"]);
+  expect(got[3]).toEqual({ kind: "artifact", piece });
+  const head = frame(piece).slice(0, 4);
+  head.set([0, 0, 8], 1);
+  expect(createWorkerFrameDecoder().push(head).rejected).toBe("frame_artifact_empty");
+  expect(createWorkerFrameDecoder().push(Uint8Array.of(0x04)).rejected).toBe("frame_unknown_kind");
+});
+
+test("미리 아는 묶음: 처음부터 한 번 이어진 같은 묶음만 받고, 하나라도 어긋나면 그 뒤로 끝까지 거절한다", () => {
+  const claim = { digest: sha(BYTES), length: BYTES.length };
+  const good = new ExpectedArtifact(RUN, claim);
+  expect([a, b, c].map((piece) => good.push(piece))).toEqual(["more", "more", "more"]);
+  const whole = good.push(d);
+  expect(whole instanceof Uint8Array && Buffer.compare(whole, BYTES)).toBe(0);
+  expect(good.push(a)).toBe("refused");
+  const flipped = { ...d, bytes: new Uint8Array(d.bytes).fill(0) };
+  for (const [name, list] of [
+    ["다른 실행", [{ ...a, runId: OTHER }]],
+    ["다른 지문", [{ ...a, digest: "b".repeat(64) }]],
+    ["다른 길이", [{ ...a, total: a.total + 1 }]],
+    ["건너뜀", [a, c]],
+    ["다시 처음부터", [a, a]],
+    ["길이를 넘는 조각", [a, b, c, { ...d, bytes: body(d.bytes.length + 1) }]],
+    ["지문과 다른 바이트", [a, b, c, flipped]],
+  ] as [string, ArtifactPiece[]][]) {
+    const expected = new ExpectedArtifact(RUN, claim);
+    expect([name, list.map((piece) => expected.push(piece)).at(-1)]).toEqual([name, "refused"]);
+    expect([name, [a, b, c, d].map((piece) => expected.push(piece))]).toEqual([name, ["refused", "refused", "refused", "refused"]]);
+  }
+  // 약속한 길이가 상한을 넘으면 버퍼를 잡지 않는다.
+  expect(new ExpectedArtifact(RUN, { digest: "a".repeat(64), length: MIB + 1 }).push({ ...a, digest: "a".repeat(64), total: MIB + 1 })).toBe("refused");
+});
+
+test("가장 큰 묶음의 틀 전부의 크기: 링크의 두 끝이 더 쥐는 양과 같다", () => {
+  let total = 0;
+  for (const made of artifactFrames(RUN, "a".repeat(64), body(MIB))) total += made.length;
+  expect(ARTIFACT_FRAMES_MAX_BYTES).toBe(total);
 });
 
 test("결과의 참조: 지문과 길이를 싣고 그대로 읽는다. 둘 이상이거나 꼴·길이가 틀리면 invalid, 다른 종류만 있으면 없음이다", () => {
