@@ -523,10 +523,12 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
       if (started === "beat_closed") return halt("beat_closed");
       starts.push(started);
     }
+    let behindAuthor = false;
     for (const request of snapshot.waiting) {
       at = { step: "assign", ref: request.ref };
-      const outcome = await assignOne(ports, policy, request, snapshot.view, now);
+      const outcome = await assignOne(ports, policy, request, snapshot.view, now, behindAuthor);
       if (outcome === "intake_closed" || outcome === "beat_closed") return halt(outcome);
+      if (request.role === AUTHOR && assignsAuthor(policy) && awaitsPriorRun(outcome)) behindAuthor = true;
       requests.push(outcome);
     }
   } catch {
@@ -537,6 +539,10 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
 
 // 자격만 빠져 보류된 답. 자격 없이(null) 고른 답이 이것이면 자격 앞의 검사를 모두 통과한 후보와 고정 계정이 있다.
 const awaitsCredential = (outcome: RequestOutcome): boolean => outcome.outcome === "skipped" && outcome.pick.kind === "held" && outcome.pick.reason === "credential_unknown";
+
+// 앞의 실행이 자리를 놓기만 기다리는 답. 작성이 이 답이면 그 박자의 뒤 부탁도 기다린다: 보류된 작성은 실행 줄이 없어 mustWait에 보이지 않고, 뒤의
+// 진단을 대기 줄로 만들면 다음 박자가 그 줄부터 시작해 작성을 다시 앞지른다. 다른 까닭의 보류는 자리가 비어도 풀리지 않을 수 있어 세지 않는다.
+const awaitsPriorRun = (outcome: RequestOutcome): boolean => outcome.outcome === "skipped" && outcome.pick.kind === "refused" && outcome.pick.reason === "prior_run_end_unconfirmed";
 
 // 지금의 접수, 맡기지 않을 실행기, 후보 연결을 다시 읽고 고른다. 비동기 포트(사실·자격)를 기다린 뒤마다 부른다: 그 사이 닫혔거나 바뀌었을 수 있다.
 // 고른 답(assign)이면 그 답을, 아니면 그 부탁의 결과를 낸다.
@@ -579,6 +585,7 @@ async function assignOne(
   request: WaitingToolRequest,
   atStart: SchedulerView,
   now: number,
+  behindAuthor: boolean,
 ): Promise<RequestOutcome | "intake_closed" | "beat_closed"> {
   const ref = request.ref;
   let facts: PreAssignFacts;
@@ -589,7 +596,7 @@ async function assignOne(
   }
   // 기다리게 하는 실행은 끝을 확인하지 못한 앞 실행과 같게 본다. 작성을 맡기는 감독은 부탁마다 장부를 다시 읽는다: 앞의 부탁이 방금 이 박자에서
   // 대기 줄이 됐을 수 있다. 맡기지 않는 감독은 새 작성 줄을 만들지 않으므로, 끄기 전에 시작한 작성을 박자 처음의 읽기에서만 찾는다.
-  const waits = assignsAuthor(policy) ? mustWait(ports.ledger, policy, request.role, now) : atStart.runs.some((run) => holdsSlot(run, request.role));
+  const waits = behindAuthor || (assignsAuthor(policy) ? mustWait(ports.ledger, policy, request.role, now) : atStart.runs.some((run) => holdsSlot(run, request.role)));
   if (waits !== false) facts = { ...facts, prior_run_end_unconfirmed: waits ?? undefined };
   const given: Omit<PickInput, "connections" | "intakeOpen" | "credential"> = {
     request: { ref, role: request.role, inputDigest: request.inputDigest, input: request.input },

@@ -254,6 +254,36 @@ describe("함께 맡긴 작성과 진단: 뒤의 부탁은 앞의 실행이 자�
     expect(w.states()).toEqual([["diagnosis", "failed_stopped"], ["diagnosis", "queued"], ["diagnosis", "queued"]]);
   });
 
+  test("앞 진단의 정리마다 새 경보의 진단이 들어와도 먼저 기다린 작성이 다음에 시작한다. 맡길 수 없는 작성과 끈 감독의 작성은 진단을 막지 않는다", async () => {
+    const cases = [
+      { name: "맡길 수 있음", on: true, withheld: false, held: ["code_author", "diagnosis"], order: ["diagnosis", "code_author", "diagnosis", "diagnosis"] },
+      { name: "맡기지 않을 실행기", on: true, withheld: true, held: ["code_author", "diagnosis"], order: ["diagnosis", "diagnosis", "diagnosis", "diagnosis"] },
+      { name: "끈 감독", on: false, withheld: false, held: ["code_author"], order: ["diagnosis", "diagnosis", "diagnosis", "diagnosis"] },
+    ];
+    for (const { name, on, withheld, held, order } of cases) {
+      const w = world();
+      const policy = policyOf(on);
+      const running = () => w.runs().find((run) => run.state === "preparing")?.role as Name;
+      if (withheld) w.withheld.push(executorOf("code_author"));
+      w.ask("code_author", w.ask("diagnosis"));
+      await w.beat(policy);
+      await w.beat(policy);
+      const started = [running()];
+      const waiting: string[][] = [];
+      for (let round = 0; round < 3; round += 1) {
+        const clean = w.stop(running(), "ready_result");
+        w.ask("diagnosis", w.input("alert"));
+        await w.beat(policy);
+        waiting.push(w.waiting());
+        clean();
+        await w.beat(policy);
+        await w.beat(policy);
+        started.push(running());
+      }
+      expect([name, waiting[0], started] as unknown[]).toEqual([name, held, order]);
+    }
+  });
+
   test("경보의 진단이 앞서 대기하면 뒤의 관리자 작성도 배정하지 않는다: 시작 차례는 관리자가 먼저라 함께 대기하면 작성이 앞지른다", async () => {
     const w = world();
     const on = policyOf(true);
