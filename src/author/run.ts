@@ -10,43 +10,13 @@ import { type ArchiveFile, readArchive } from "./archive.ts";
 import { AUTHOR_LIMITS, type AuthorEnd, runAuthor } from "./claude.ts";
 import type { AuthorOutput } from "./claude-stream.ts";
 import { collectBundle } from "./collect.ts";
-import { HOMELAB_SMOKE } from "./commands.ts";
 import { fetchArchive } from "./fetch.ts";
-import { GIT_SHA, type TreeLeaf } from "./git-object.ts";
+import type { TreeLeaf } from "./git-object.ts";
 import { INSTRUCTION, publication } from "./prompt.ts";
+import { type AuthorRequest, readRequest, type Target, targetOf } from "./request.ts";
 import { type Ending, resultOf, type Stage } from "./result.ts";
 import { leftoverProcesses, verifyBundle } from "./verify.ts";
 import { writeWorkspace } from "./workspace.ts";
-
-// 이 프로그램이 끝난 뒤, 대리가 폴더를 비우기 전에 읽어 가는 자리. 대리가 실행마다 비우는 폴더 안이고, 샌드박스가 모델에게 쓰기를 막는 폴더다.
-export const BUNDLE_FILE = "/tmp/olive-author.bundle";
-
-export const REQUEST_FORMAT = "olive-author-request/v1";
-// 칸은 이것이 전부이고 모두 글이다.
-const REQUEST_SHAPE = {
-  format: (text: string) => text === REQUEST_FORMAT,
-  // "소유 계정/저장소".
-  repository: (text: string) => /^[\x21-\x7e]{1,140}$/.test(text),
-  base_commit: (text: string) => GIT_SHA.test(text),
-  base_tree: (text: string) => GIT_SHA.test(text),
-  request: (text: string) => /\S/.test(text),
-};
-type Request = Readonly<Record<keyof typeof REQUEST_SHAPE, string>>;
-function isRequest(value: unknown): value is Request {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const shape = Object.entries(REQUEST_SHAPE);
-  return Object.keys(value).length === shape.length && shape.every(([name, fits]) => {
-    const text = Object.hasOwn(value, name) ? (value as Record<string, unknown>)[name] : null;
-    return typeof text === "string" && fits(text);
-  });
-}
-
-interface Target {
-  readonly id: number;
-  readonly command: string;
-}
-// 고칠 수 있는 저장소의 전부. 여기 없는 이름은 원본을 받기 전에 거절한다.
-const TARGETS: ReadonlyMap<string, Target> = new Map([["ukyi-app/homelab-smoke", { id: HOMELAB_SMOKE, command: "smoke-test" }]]);
 
 export interface RoleOptions {
   // 표준 입력으로 받은 바이트.
@@ -166,17 +136,11 @@ async function save(ending: Ending, path: string, bundle: Uint8Array, signal: Ab
   return CANCELLED;
 }
 
-function requestOf({ input, auth }: RoleOptions): { readonly request: Request; readonly target: Target } {
-  let request: unknown;
-  if (input.length > QUESTION_MAX_BYTES) return stop("request", "request_invalid");
-  try {
-    request = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(input));
-  } catch {
-    return stop("request", "request_invalid");
-  }
-  if (!isRequest(request)) return stop("request", "request_invalid");
-  const target = TARGETS.get(request.repository);
-  if (target === undefined) return stop("request", "repository_refused");
+function requestOf({ input, auth }: RoleOptions): { readonly request: AuthorRequest; readonly target: Target } {
+  const request = input.length > QUESTION_MAX_BYTES ? null : readRequest(input);
+  if (request === null) return stop("request", "request_invalid");
+  const target = targetOf(request.repository);
+  if (target === null) return stop("request", "repository_refused");
   // runAuthor도 거절하지만 그때는 원본을 이미 받은 뒤다.
   if (auth.method !== "subscription" || auth.token.startsWith("sk-ant-api")) stop("request", "auth_not_subscription");
   return { request, target };
@@ -188,7 +152,7 @@ interface Made {
   readonly bundle: Uint8Array | null;
 }
 
-async function change(request: Request, target: Target, options: RoleOptions, steps: Steps): Promise<Made> {
+async function change(request: AuthorRequest, target: Target, options: RoleOptions, steps: Steps): Promise<Made> {
   const { workRoot, signal, auth } = options;
   const { base_commit, base_tree } = request;
   const [workspace, stateDir, check] = [join(workRoot, "source"), join(workRoot, "state"), join(workRoot, "check")];
@@ -228,7 +192,7 @@ async function change(request: Request, target: Target, options: RoleOptions, st
 }
 
 // 압축본의 바이트를 이 함수 안에만 둔다: 작성 모델이 도는 동안 메모리에 남지 않는다.
-async function source({ repository, base_commit, base_tree }: Request, folder: string, { proxy, signal }: RoleOptions, steps: Steps): Promise<{ readonly files: readonly ArchiveFile[]; readonly leaves: readonly TreeLeaf[] }> {
+async function source({ repository, base_commit, base_tree }: AuthorRequest, folder: string, { proxy, signal }: RoleOptions, steps: Steps): Promise<{ readonly files: readonly ArchiveFile[]; readonly leaves: readonly TreeLeaf[] }> {
   const fetched = await steps.fetch({ repository, commit: base_commit, proxy }, signal);
   if (!fetched.ok) return stop("source", fetched.reason, { code: fetched.code });
   const archive = await steps.read(fetched.bytes, base_commit);

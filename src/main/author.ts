@@ -3,9 +3,10 @@
 // 변경 묶음은 통과한 때만 BUNDLE_FILE에 남긴다. 인자는 셋이다: Claude Code 실행 파일, 작업 볼륨의 뿌리, 대리의 링크 폴더(절대 경로).
 // 환경은 넷이다: 자격, 자격의 방식, 모델 중계의 주소, 출구 프록시. 값은 어디에도 찍지 않는다.
 import { isAbsolute } from "node:path";
-import { BUNDLE_FILE, runRole } from "../author/run.ts";
+import { runRole } from "../author/run.ts";
 import { bodyProxyFromEnv, CREDENTIAL_ENV, PROXY_ENV } from "../body/config.ts";
 import { relayUrlFrom } from "../diagnosis/settings.ts";
+import { BUNDLE_FILE } from "../executor/bundle-file.ts";
 
 const AUTH_ENV = "OLIVE_AUTHOR_AUTH";
 const RELAY_ENV = "OLIVE_MODEL_RELAY_URL";

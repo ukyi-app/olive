@@ -4,6 +4,7 @@ import { appendFileSync, linkSync, mkdirSync, readdirSync, readSync, realpathSyn
 import { dirname, join } from "node:path";
 import { BUNDLE_FILE, readBundleFile } from "../../src/executor/bundle-file.ts";
 import { rootWorkspace, WORKSPACE_ROOT } from "../../src/executor/workspace.ts";
+import { list, readText } from "../files.ts";
 import { scratch } from "./support.ts";
 
 const MIB = 1_048_576;
@@ -15,6 +16,14 @@ function put(bytes: Uint8Array): string {
   writeFileSync(path, bytes);
   return path;
 }
+
+test("역할 프로그램이 쓰는 자리와 대리가 읽는 자리는 상수 하나다: 경로의 글자는 한 파일에만 있고 두 쪽이 그 상수를 쓴다", async () => {
+  const named: string[] = [];
+  for (const path of await list("src/**/*.ts")) if ((await readText(path)).includes("olive-author.bundle")) named.push(path);
+  expect(named).toEqual(["src/executor/bundle-file.ts"]);
+  expect(await readText("src/main/author.ts")).toContain("bundleFile: BUNDLE_FILE,");
+  expect(await readText("src/executor/workspace.ts")).toContain("posix.basename(BUNDLE_FILE)");
+});
 
 test("묶음 파일의 자리는 대리가 비우는 작업 공간 바로 아래이고, 작업 공간은 자기 루트의 같은 이름을 읽는다", async () => {
   expect(BUNDLE_FILE).toBe("/tmp/olive-author.bundle");
