@@ -1,6 +1,7 @@
 // Claude Code의 stream-json을 읽어 작성 실행의 끝을 닫힌 값으로 판정한다. 첫 줄(init)이 정한 것과 다르면 곧바로 멈출 까닭을 낸다.
 // 구조화된 칸만 본다. 오류의 글, 모델의 글, 도구의 입력과 출력은 읽지 않는다: 자격이나 남이 쓴 글이 섞일 수 있고, 글의 "401"은 근거가 아니다.
 // 줄의 꼴은 잰 판(claude.ts의 CLAUDE_VERSION)에 묶인다. 판을 올리면 다시 잰다(claude.md).
+import { visible } from "./result.ts";
 
 export const TOOLS = ["Bash", "Read", "Edit", "Write"] as const;
 // --json-schema가 더하는 출력 도구. 작업 도구가 아니다.
@@ -129,14 +130,15 @@ function parseNotes(value: unknown): Note[] | null {
   return notes.slice(0, NOTE_LIMITS.items);
 }
 
-// 고를 수 없는 질문은 사람이 답하지 못한다. 선택지는 자르지 않고 받지 않는다: 잘리면 서로 다른 둘이 같은 글이 될 수 있다.
+// 고를 수 없는 질문은 사람이 답하지 못한다. 결과에 적히는 모습으로 견준다. 선택지는 자르지 않고 받지 않는다: 잘리면 서로 다른 둘이 같은 글이 될 수 있다.
 function optionsOk(options: readonly string[]): boolean {
   const { min, max, chars } = OPTION_LIMITS;
-  const fits = options.every((option) => option.trim() !== "" && [...option].length <= chars);
-  return fits && options.length >= min && options.length <= max && new Set(options.map((option) => option.trim())).size === options.length;
+  const shown = options.map(visible);
+  const fits = options.every((option, at) => shown[at] !== "" && [...option].length <= chars);
+  return fits && options.length >= min && options.length <= max && new Set(shown).size === options.length;
 }
 
-// 칸이 빠지거나 더 있거나 꼴이 다르면 null. 선택지 밖에서는 길이와 개수만 넘친 것은 자른다: 요약이 길다고 한 일을 버리지 않는다.
+// 칸이 빠지거나 더 있거나 꼴이 다르면 null. 요약과 메모는 길이와 개수만 넘치면 자른다: 요약이 길다고 한 일을 버리지 않는다.
 export function parseOutput(value: unknown): AuthorOutput | null {
   if (!isRecord(value) || !hasExactly(value, OUTPUT_SCHEMA.required)) return null;
   const { status, summary, question, options } = value;
@@ -144,7 +146,7 @@ export function parseOutput(value: unknown): AuthorOutput | null {
   if (typeof summary !== "string" || typeof question !== "string") return null;
   if (!Array.isArray(options) || !options.every((option) => typeof option === "string")) return null;
   const asks = status === "needs_input";
-  if (asks !== (question.trim() !== "")) return null;
+  if (asks !== (visible(question) !== "")) return null;
   if (asks && !optionsOk(options)) return null;
   const checks = parseNotes(value.checks);
   const risks = parseNotes(value.risks);
@@ -152,7 +154,8 @@ export function parseOutput(value: unknown): AuthorOutput | null {
   return {
     status,
     summary: clip(summary, TEXT_LIMITS.summaryChars),
-    question: clip(question, TEXT_LIMITS.questionChars),
+    // 원문 그대로 넘긴다: 여기서 자르면 보이지 않는 글자가 길이를 채워 질문이 사라지고, 비밀 검사는 잘린 비밀을 알아보지 못한다. 결과가 보이는 글로 자른다.
+    question,
     options: asks ? options : [],
     checks,
     risks,

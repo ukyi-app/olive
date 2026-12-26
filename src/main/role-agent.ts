@@ -11,6 +11,8 @@
 //   먼저 처리돼도 만료다. 상한 뒤에 늦게 돌아온 연결은 hello 없이 닫는다. runtime.now는 벽시계라 이 상한에 쓰지 않는다.
 // - 붙은 뒤 소켓이 닫히거나 오류가 나면 linkClosed()다(대리가 실행을 멈추고 75로 끝난다). runtime.exit은 실제로 프로세스를 끝낸다.
 import { type AgentParts, type AgentRuntime, type AgentTransport, productionParts, RoleAgent } from "../agent/agent.ts";
+import { ARTIFACT_MAX_BYTES } from "../transport/artifact.ts";
+import { ARTIFACT_PIECE_HEAD_BYTES, ARTIFACT_PIECE_MAX_BYTES, CREDENTIAL_HEAD_BYTES, FRAME_PREFIX_BYTES } from "../transport/framing.ts";
 
 export const ROLE_AGENT_ENV = ["OLIVE_AGENT_SOCKET"] as const;
 
@@ -22,8 +24,12 @@ export const ROLE_AGENT_EXIT = {
   unreachable: 82,
 } as const;
 
-// 다 못 쓴 바이트를 쥐는 상한. 대리의 말은 작고(봉투 64KiB 이하) 제어가 읽지 않으면 그 링크는 이미 이상하다. 넘으면 링크 끊김으로 다룬다.
+// 다 못 쓴 바이트를 쥐는 상한. 봉투로 가는 말은 작아서(64KiB 이하) 이만큼 밀렸으면 그 링크는 이미 이상하다. 넘으면 링크 끊김으로 다룬다.
 const PENDING_MAX_BYTES = 1024 * 1024;
+// 결과 묶음 하나의 조각 틀 전부. 조각은 제어가 읽기를 기다리지 않고 한 번에 오고 소켓이 그때 얼마나 받을지는 정해져 있지 않아, 하나도 받지
+// 않아도 정상 실행의 묶음이 위 상한에 걸리지 않게 따로 더한다.
+const ARTIFACT_PENDING_BYTES =
+  ARTIFACT_MAX_BYTES + Math.ceil(ARTIFACT_MAX_BYTES / ARTIFACT_PIECE_MAX_BYTES) * (FRAME_PREFIX_BYTES + CREDENTIAL_HEAD_BYTES + ARTIFACT_PIECE_HEAD_BYTES);
 
 // 붙은 소켓 하나의 쓰기와 닫기. write는 쓴 바이트 수를 돌려주고(다 못 쓸 수 있다) 음수면 실패다.
 export interface AgentSocketPort {
@@ -53,9 +59,11 @@ export interface RoleAgentEntryOptions {
 }
 
 // 다 못 쓴 나머지를 사본으로 쥐었다가 drain에서 이어 쓴다. 쓰기 실패와 상한 초과는 던져 대리가 링크 끊김으로 다루게 한다.
+// 상한은 결과 조각이 밀린 때부터 큐가 빌 때까지만 넓다. 조각이 밀린 적 없는 링크의 상한은 PENDING_MAX_BYTES 그대로다.
 function bufferedTransport(port: AgentSocketPort): AgentTransport & { flush(): void } {
   let pending: Uint8Array[] = [];
   let pendingBytes = 0;
+  let maxBytes = PENDING_MAX_BYTES;
   let closed = false;
   const writeOnce = (bytes: Uint8Array): Uint8Array | null => {
     const wrote = port.write(bytes);
@@ -63,11 +71,12 @@ function bufferedTransport(port: AgentSocketPort): AgentTransport & { flush(): v
     return wrote < bytes.length ? bytes.subarray(wrote) : null;
   };
   return {
-    write(bytes) {
+    write(bytes, artifact = false) {
       if (closed) throw new Error("closed");
       const rest = pending.length === 0 ? writeOnce(bytes) : bytes;
       if (rest === null) return;
-      if (pendingBytes + rest.length > PENDING_MAX_BYTES) throw new Error("backlog");
+      if (artifact) maxBytes = PENDING_MAX_BYTES + ARTIFACT_PENDING_BYTES;
+      if (pendingBytes + rest.length > maxBytes) throw new Error("backlog");
       pending.push(rest.slice());
       pendingBytes += rest.length;
     },
@@ -89,6 +98,7 @@ function bufferedTransport(port: AgentSocketPort): AgentTransport & { flush(): v
         pending.shift();
         pendingBytes -= head.length;
       }
+      maxBytes = PENDING_MAX_BYTES;
     },
   };
 }

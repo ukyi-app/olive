@@ -644,3 +644,120 @@ test("차례: clean은 terminate·count와 seq를 함께 쓴다. 같거나 작�
   expect(runtime.exits).toEqual([AGENT_EXIT.protocol]);
   expect(workspace.clears).toBe(0);
 });
+
+// ---- 결과 묶음 ----
+const MIB = 1_048_576;
+const bundleOf = (length: number) => Uint8Array.from({ length }, (_, i) => (i * 131 + (i >> 8)) & 0xff);
+// 묶음을 청한 실행을 띄운 데까지. 파일은 1바이트가 있다.
+async function carrying(file: ReturnType<FakeWorkspace["bundle"]> = bundleOf(1)) {
+  const made = await agent();
+  made.wire.artifact = true;
+  made.workspace.bundleFile = file;
+  made.role.receive(startBytes({ artifact: true }));
+  await settle();
+  return made;
+}
+const exitedOf = (wire: Wire) => {
+  const message = wire.messages().findLast((candidate) => candidate.type === "exited");
+  if (message?.type !== "exited") throw new Error("exited");
+  return message;
+};
+
+test("대리 묶음: 0으로 끝나고 남은 프로세스가 0이면 비우기 전에 읽어 stdout 뒤·exited 앞에 조각으로 올린다(1바이트, 1MiB)", async () => {
+  for (const length of [1, MIB]) {
+    const { role, launcher, space, wire, workspace, runtime } = await carrying(bundleOf(length));
+    launcher.finish(0, new TextEncoder().encode("{}"));
+    await settle();
+    // 띄우기 전 한 번, 읽기 전 한 번 센다.
+    expect(space.countCalls).toBe(2);
+    role.receive(terminate(1));
+    role.receive(count(2));
+    role.receive(encodeControl({ type: "clean", seq: 3 }));
+    await settle();
+    expect(wire.types()).toEqual(["hello", "spawned", "output", "exited", "terminated", "counted", "cleaned"]);
+    expect(workspace.bundleReads).toEqual([0]);
+    const { bundle, artifact } = exitedOf(wire);
+    expect(artifact).toBe("sent");
+    expect(Buffer.compare(bundle!, bundleOf(length))).toBe(0);
+    // 조각은 32KiB씩이다. hello·spawned·output·exited·답 셋을 뺀 나머지다.
+    expect(wire.written.length - 7).toBe(Math.ceil(length / 32_768));
+    expect(runtime.exits).toEqual([]);
+  }
+});
+
+test("대리 묶음: 파일이 없으면 none, 규칙에 어긋나면 그 까닭을 exited에 싣고 조각은 없다", async () => {
+  for (const state of ["none", "link", "too_large"] as const) {
+    const { launcher, wire } = await carrying(state);
+    launcher.finish(0, new Uint8Array());
+    await settle();
+    expect(exitedOf(wire)).toEqual({ type: "exited", run_id: RUN, code: 0, signal: null, overflow: false, stdout_bytes: 0, artifact: state });
+    expect(wire.written).toHaveLength(3);
+  }
+});
+
+test("대리 묶음: 0이 아닌 끝, 넘친 출력, 남은 프로세스, 모르는 수면 파일이 있어도 읽지 않는다", async () => {
+  const spawnedOf = (made: Awaited<ReturnType<typeof carrying>>) => made.launcher.calls[0]!.hooks.spawned({ pid: 7, exited: Promise.resolve(), signal: () => {} });
+  for (const [finish, state] of [
+    [(made) => made.launcher.finish(0, new Uint8Array(), 1), "not_finished"],
+    [(made) => (spawnedOf(made), made.launcher.calls[0]!.resolve({ exit: { code: null, signal: "SIGTERM" }, stdout: new Uint8Array(), overflow: false })), "not_finished"],
+    [(made) => (spawnedOf(made), made.launcher.calls[0]!.resolve({ exit: { code: 0, signal: null }, stdout: new Uint8Array(), overflow: true })), "not_finished"],
+    [(made) => (made.space.counts.push(1), made.launcher.finish(0, new Uint8Array())), "leftover"],
+    [(made) => (made.space.counts.push(null), made.launcher.finish(0, new Uint8Array())), "leftover"],
+  ] as [(made: Awaited<ReturnType<typeof carrying>>) => void, string][]) {
+    const made = await carrying();
+    finish(made);
+    await settle();
+    expect(exitedOf(made.wire).artifact as string).toBe(state);
+    expect(made.workspace.bundleReads).toEqual([]);
+  }
+});
+
+test("대리 묶음: 남은 프로세스를 세는 사이 취소되거나 기한·임대가 지나면 읽지 않는다", async () => {
+  for (const interrupt of [
+    (made: Awaited<ReturnType<typeof carrying>>) => made.role.receive(terminate(1)),
+    (made: Awaited<ReturnType<typeof carrying>>) => void (made.runtime.t = T0 + 30_000),
+  ]) {
+    const made = await carrying();
+    let release!: () => void;
+    made.space.countGate = new Promise<void>((resolve) => (release = resolve));
+    made.launcher.finish(0, new Uint8Array());
+    await settle();
+    expect(made.wire.types()).not.toContain("exited");
+    interrupt(made);
+    release();
+    await settle();
+    expect(exitedOf(made.wire).artifact).toBe("stopped");
+    expect(made.workspace.bundleReads).toEqual([]);
+  }
+});
+
+test("대리 묶음: 올리는 도중 링크가 끊기면 나머지를 보내지 않고 75로 끝난다", async () => {
+  const { launcher, wire, runtime } = await carrying(bundleOf(MIB));
+  const write = wire.write.bind(wire);
+  wire.write = (bytes) => {
+    if (wire.written.length === 5) wire.failWrites = true;
+    write(bytes);
+  };
+  launcher.finish(0, new Uint8Array());
+  await settle();
+  expect(wire.written).toHaveLength(5);
+  expect(wire.closed).toBe(true);
+  expect(runtime.exits).toEqual([AGENT_EXIT.link_closed]);
+});
+
+test("대리 묶음: 청하지 않은 실행은 파일이 있어도 보지 않고, 세는 수와 링크의 바이트가 파일이 없을 때와 같다", async () => {
+  const seen = [];
+  for (const file of ["none", bundleOf(9)] as const) {
+    const { role, launcher, wire, workspace, space } = await agent();
+    workspace.bundleFile = file;
+    role.receive(startBytes());
+    await settle();
+    launcher.finish(0, new TextEncoder().encode("{}"));
+    await settle();
+    expect(workspace.bundleReads).toEqual([]);
+    expect(space.countCalls).toBe(1);
+    expect(exitedOf(wire)).toEqual({ type: "exited", run_id: RUN, code: 0, signal: null, overflow: false, stdout_bytes: 2 });
+    seen.push(Buffer.concat(wire.written).toString("hex"));
+  }
+  expect(seen[0]).toBe(seen[1]!);
+});

@@ -34,6 +34,7 @@
 // - 기한이 있는 기다림은 결과를 받아들이는 때의 단조 시각으로 판정한다(untilDeadline, hello는 받은 시각). 기한 정각 이후면 상한 타이머보다
 //   먼저 처리된 결과여도 만료다. 타이머는 깨우는 수단이다.
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
+import { dirname } from "node:path";
 import { encodeControl } from "../agent/link.ts";
 import { type Role, ROLES } from "../contract/v1/index.ts";
 import { type TlsClient, TlsConnectError, type TlsClientOptions } from "../transport/tls-client.ts";
@@ -265,6 +266,7 @@ function linkCarries(profile: RoleProfile): boolean {
       env: { ...profile.env },
       credential_env: profile.credentialEnv,
       ...(profile.stdin === "brief" ? { stdin_digest: LINK_PROBE.credential_digest } : {}),
+      ...(profile.artifact === "bytes" ? { artifact: true } : {}),
       ...LINK_PROBE,
     });
     return true;
@@ -329,6 +331,8 @@ async function readMaterial(settings: ExecutorSettings, readText: ExecutorDeps["
   ]);
   const profile = parseProfile(profileText);
   if (profile.role !== settings.role) throw new MaterialError("profile_role_mismatch");
+  // 작성 역할은 셋째 인자의 폴더를 모델에게 숨긴다. 다른 폴더를 숨기면 모델의 셸이 대리의 소켓에 붙고, 원격이 두 번째 연결로 잠긴다.
+  if (profile.role === "code_author" && profile.argv[2] !== dirname(settings.agentSocket)) throw new MaterialError("profile_link_dir_mismatch");
   let signingKey: KeyObject;
   let supervisorKey: KeyObject;
   try {
@@ -646,6 +650,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
   const agent = new GreetedRemote(
     {
       credentialEnv: material.profile.credentialEnv,
+      artifact: material.profile.artifact === "bytes",
       runWindow: (runId) => store.run(runId),
       runtime: { setTimer: deps.setTimer, now: deps.monoNow },
       inheritedUnverified,

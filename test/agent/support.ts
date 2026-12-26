@@ -1,11 +1,12 @@
 // 대리 시험의 가짜들: 주입 시계·타이머·끝내기, 링크 한 개, 정리 코어, 띄우기.
 import { createHash } from "node:crypto";
 import type { AgentRuntime, AgentTransport } from "../../src/agent/agent.ts";
-import { type AgentMessage, AgentDecoder, type ControlMessage, encodeControl } from "../../src/agent/link.ts";
+import { AgentDecoder, type ControlMessage, encodeControl } from "../../src/agent/link.ts";
 import type { ProcessCleanup } from "../../src/executor/containment.ts";
 import type { Launcher, LaunchHooks, LaunchOutcome } from "../../src/executor/launcher.ts";
 import type { LaunchPlan } from "../../src/executor/profile.ts";
 import type { RunWorkspace } from "../../src/executor/workspace.ts";
+import type { ReceivedAgent } from "../../src/agent/link.ts";
 import { encodeCredentialFrame, encodeValueFrame } from "../../src/transport/framing.ts";
 
 export const T0 = 1_800_000_000_000;
@@ -73,6 +74,8 @@ export class Wire implements AgentTransport {
   readonly written: Uint8Array[] = [];
   closed = false;
   failWrites = false;
+  // start가 artifact 칸을 싣는 링크로 읽는다.
+  artifact = false;
   write(bytes: Uint8Array): void {
     if (this.failWrites) throw new Error("EPIPE");
     this.written.push(bytes);
@@ -81,8 +84,8 @@ export class Wire implements AgentTransport {
     this.closed = true;
   }
   // 제어 쪽 디코더로 읽는다(차례 규칙까지 함께 본다).
-  messages(): AgentMessage[] {
-    const decoder = new AgentDecoder();
+  messages(): ReceivedAgent[] {
+    const decoder = new AgentDecoder(undefined, this.artifact);
     return this.written.flatMap((bytes) => decoder.push(bytes));
   }
   types(): string[] {
@@ -137,6 +140,13 @@ export class FakeWorkspace implements RunWorkspace {
   }
   async enter(cwd: string): Promise<void> {
     this.entered.push(cwd);
+  }
+  // 결과 묶음 파일. 읽을 때마다 그때까지 비운 횟수를 남긴다.
+  bundleFile: ReturnType<RunWorkspace["bundle"]> = "none";
+  readonly bundleReads: number[] = [];
+  bundle(): ReturnType<RunWorkspace["bundle"]> {
+    this.bundleReads.push(this.clears);
+    return this.bundleFile;
   }
 }
 

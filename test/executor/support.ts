@@ -11,7 +11,7 @@ import { type Action, type Bodies, type Envelope, limits, sealEnvelope, type Sea
 import type { ProcessCleanup } from "../../src/executor/containment.ts";
 import { type ArtifactSpool, createArtifactSpool } from "../../src/executor/artifact-spool.ts";
 import type { BriefSource } from "../../src/executor/brief-inbox.ts";
-import { bunLauncher, type Launcher, type SpawnedChild } from "../../src/executor/launcher.ts";
+import { bunLauncher, type Launcher, type LaunchOutcome, type SpawnedChild } from "../../src/executor/launcher.ts";
 import { REPLY_WAIT_MS } from "../../src/executor/reply-wait.ts";
 import { type Connection, ExecutorLink, type Transport } from "../../src/executor/link.ts";
 import type { CredentialSource, RoleProfile } from "../../src/executor/profile.ts";
@@ -375,14 +375,15 @@ export interface RigOptions {
   briefs?: BriefSource;
   briefWaitMs?: number;
   role?: RoleProfile["role"];
-  // 역할이 낸 것으로 칠 결과 묶음. 역할 컨테이너에서 실행기까지의 길이 없어 띄우기의 결과에 끼워 넣는다.
-  artifact?: Uint8Array;
+  // 역할이 낸 것으로 칠 결과 묶음(또는 받지 못한 까닭). 띄우기의 결과에 끼워 넣는다. 원격이면 가짜 대리가 이것을 링크로 올린다.
+  artifact?: LaunchOutcome["artifact"];
   // 결과 묶음을 나르는 프로필로 띄운다. spool은 원본 자리의 실패를 넣는 자리다.
   carries?: boolean;
   spool?: ArtifactSpool;
   // 원격 구현을 쓰고 대리 자리를 시험이 정한다(주지 않으면 implementation.remote일 때 FakeAgent).
   // runtime을 주면 원격 구현의 타이머·단조 시계를 시험이 정한다(주지 않으면 실제 타이머와 performance.now).
-  remote?: { attach?: (remote: RemoteAgent) => void; inheritedUnverified?: boolean; runtime?: RemoteAgentRuntime };
+  // artifact를 주면 프로필과 상관없이 원격이 묶음을 청할지를 정한다(묶음을 청할 줄 모르는 앞 판의 제어).
+  remote?: { attach?: (remote: RemoteAgent) => void; inheritedUnverified?: boolean; runtime?: RemoteAgentRuntime; artifact?: boolean };
 }
 
 export async function rig(options: RigOptions = {}): Promise<Rig> {
@@ -394,12 +395,15 @@ export async function rig(options: RigOptions = {}): Promise<Rig> {
   const space = new FakeSpace();
   const credentials = new FakeCredentials();
   const launcher = recordingLauncher(cleanup);
-  let parts: { cleanup: ProcessCleanup; space: RunSpace; launcher: Launcher } = { cleanup, space, launcher };
+  const { artifact } = options;
+  const producing: Launcher = artifact === undefined ? launcher : { run: async (plan, signal, hooks) => ({ ...(await launcher.run(plan, signal, hooks)), artifact }) };
+  let parts: { cleanup: ProcessCleanup; space: RunSpace; launcher: Launcher } = { cleanup, space, launcher: producing };
   let remote: RemoteAgent | undefined;
   if (implementation.remote || options.remote !== undefined) {
     // 다시 연 저장소(make({ dir }))는 파드 전체 재시작을 확인한 기동으로 친다. 확인 없는 기동의 잠금은 remote-agent.test.ts가 본다.
     remote = new RemoteAgent({
       credentialEnv: "OLIVE_CREDENTIAL",
+      artifact: options.remote?.artifact ?? options.carries ?? false,
       runWindow: (id) => store.run(id),
       runtime: options.remote?.runtime ?? realTimers,
       inheritedUnverified: options.remote?.inheritedUnverified ?? false,
@@ -407,13 +411,8 @@ export async function rig(options: RigOptions = {}): Promise<Rig> {
       replyWaitMs: options.exitWaitMs ?? REPLY_WAIT_MS,
     });
     if (options.remote?.attach !== undefined) options.remote.attach(remote);
-    else new FakeAgent(launcher, cleanup, { drainMs: 100, exitWaitMs: options.exitWaitMs }).attach(remote);
+    else new FakeAgent(producing, cleanup, { drainMs: 100, exitWaitMs: options.exitWaitMs }).attach(remote);
     parts = { cleanup: remote.cleanup, space: remote.space(space), launcher: remote.launcher };
-  }
-  if (options.artifact !== undefined) {
-    const { artifact } = options;
-    const inner = parts.launcher;
-    parts = { ...parts, launcher: { run: async (plan, signal, hooks) => ({ ...(await inner.run(plan, signal, hooks)), artifact }) } };
   }
   const worker = new WorkerExecutor({
     instance: "worker-1",

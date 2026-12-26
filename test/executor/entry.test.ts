@@ -191,6 +191,7 @@ test("실제 경로 유닉스 소켓: 제어의 듣기(umask를 되돌림, 0606,
   const remote = () =>
     new RemoteAgent({
       credentialEnv: "OLIVE_CREDENTIAL",
+      artifact: false,
       runWindow: () => undefined,
       runtime: { setTimer: (ms, fire) => ((handle) => () => clearTimeout(handle))(setTimeout(fire, ms)), now: () => performance.now() },
       inheritedUnverified: false,

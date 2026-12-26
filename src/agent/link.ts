@@ -1,6 +1,7 @@
 // 제어(실행기) ↔ 대리(역할 컨테이너의 PID 1) 사이 링크의 메시지와 그 바이트. 양쪽이 이 파일 하나를 import한다.
 // 틀은 transport/framing.ts 그대로다: 메시지는 봉투 틀(길이 접두 + UTF-8 JSON), 자격 값은 start 바로 뒤의 자격 값 틀(0x01) 하나, 역할
-// 프로그램의 stdin에 넣을 바이트는 그 뒤의 값 틀(0x02) 하나(start에 stdin_digest가 있을 때만).
+// 프로그램의 stdin에 넣을 바이트는 그 뒤의 값 틀(0x02) 하나(start에 stdin_digest가 있을 때만), 역할이 남긴 결과 묶음은 exited 바로 앞의
+// 결과 조각 틀(0x03) 여럿(start에 artifact가 있을 때만).
 // 메시지 표와 차례는 agent.md.
 //
 // 함정: 링크의 말에는 서명이 없다. 누가 보냈는지는 배치(제어만 듣는 소켓, 역할에 읽기 전용인 폴더)가 정하고, 이 파일은 꼴과 차례만 본다.
@@ -12,11 +13,17 @@
 // 디코딩한 start 전체에는 그 바이트가 있다(program·cwd·argv·다른 환경 값에 있으면 대리는 띄우지 않지만, 실행 ID 같은 다른 칸은 대조하지 않는다). 그래서 받은 start 전체를 직렬화·inspect·로그에
 // 넘기지 않는다. 칸 전부와 대조하지 않는 까닭: 실행 ID·지문·수 칸은 짧은 값과 우연히 겹칠 수 있어 "전체에 없음"을 약속할 수 없다.
 import { createHash, timingSafeEqual } from "node:crypto";
+import { ArtifactAssembler } from "../transport/artifact.ts";
 import {
+  type ArtifactDecodeStep,
+  type ArtifactFrameDecoder,
+  type ArtifactFrameRejectReason,
+  type ArtifactPiece,
+  createArtifactFrameDecoder,
   createFrameDecoder,
   createSessionFrameDecoder,
   encodeFrame,
-  type FrameDecoder,
+  type DecodeStep,
   type SessionDecodeStep,
   type SessionFrameRejectReason,
 } from "../transport/framing.ts";
@@ -48,6 +55,9 @@ export type ControlMessage =
       readonly credential_digest: string;
       // 자격 값 틀 뒤에 오는 stdin 값 틀의 SHA-256. 칸이 없으면 그 틀도 없고 대리는 stdin을 열지 않는다.
       readonly stdin_digest?: string;
+      // 있으면 프로그램이 끝난 뒤 결과 묶음의 파일을 읽어 올린다. 칸이 없는 start의 바이트와 그 답은 이 칸이 없던 때와 같다.
+      // 이 칸을 모르는 대리는 start를 거절하고 끝나므로, 프로그램이 돌고 나서 묶음만 사라지는 일이 없다.
+      readonly artifact?: true;
       readonly output_bytes: number;
       // 에포크 밀리초.
       readonly deadline_at: number;
@@ -61,6 +71,17 @@ export type ControlMessage =
 
 // 대리 → 제어
 export type NotSpawnedReason = "aborted" | "cleanup_busy" | "spawn_failed" | "refused" | "expired" | "space_not_clean";
+// 묶음을 올리지 않은 까닭. 파일이 없는 것("none")은 까닭이 아니다: 역할이 묶음 없이 끝난 정상 경우다.
+export const BUNDLE_REFUSALS = [
+  // 읽기 전에 정한 것: 0으로 끝나지 않았거나 출력이 넘쳤다, 남은 프로세스가 있거나 모른다, 취소·기한·임대가 지났다.
+  "not_finished", "leftover", "stopped",
+  // 여는 데서: 폴더가 링크이거나 열리지 않는다, 파일이 링크다, 그 밖의 오류(읽는 중 포함)다.
+  "bad_folder", "link", "unreadable",
+  // 연 파일이: 일반 파일이 아니다, 역할의 uid가 아니다, 이름이 둘 이상이다, 0바이트다, 상한을 넘는다, 잰 뒤에 길이가 바뀌었다.
+  "not_file", "not_own", "hard_link", "empty", "too_large", "changed",
+] as const;
+export type BundleRefusal = (typeof BUNDLE_REFUSALS)[number];
+export type BundleState = "none" | "sent" | BundleRefusal;
 export type AgentMessage =
   | { readonly type: "hello" }
   | { readonly type: "spawned"; readonly run_id: RunId }
@@ -73,6 +94,8 @@ export type AgentMessage =
       readonly overflow: boolean;
       // 앞서 보낸 output 조각의 원 바이트 합.
       readonly stdout_bytes: number;
+      // start에 artifact가 있을 때만, 그때는 반드시 있다. "sent"면 묶음의 조각이 모두 이 말보다 먼저 갔다.
+      readonly artifact?: BundleState;
     }
   | { readonly type: "not_spawned"; readonly run_id: RunId; readonly reason: NotSpawnedReason }
   | { readonly type: "unconfirmed"; readonly run_id: RunId }
@@ -82,10 +105,12 @@ export type AgentMessage =
   // 비운 뒤 작업 공간 루트 바로 아래 남은 항목 수. 0은 확인, null은 모름·거절(열린 실행, 남은 프로세스, 파일 오류).
   | { readonly type: "cleaned"; readonly seq: number; readonly left: number | null };
 
+const BUNDLE_STATES: readonly unknown[] = ["none", "sent", ...BUNDLE_REFUSALS];
 const NOT_SPAWNED: readonly NotSpawnedReason[] = ["aborted", "cleanup_busy", "spawn_failed", "refused", "expired", "space_not_clean"];
 
 export type LinkErrorCode =
   | SessionFrameRejectReason
+  | ArtifactFrameRejectReason
   // 이름을 모르는 메시지, 또는 판(v)이 다르다.
   | "link_unknown_message"
   // 칸이 빠지거나 더 있거나 꼴이 틀리다.
@@ -97,7 +122,9 @@ export type LinkErrorCode =
   // stdin 값 틀이 start의 실행 ID·stdin_digest와 맞지 않거나 값이 그 지문과 다르다.
   | "link_stdin_mismatch"
   // stdout 조각의 합이 상한을 넘거나 exited가 말하는 합과 다르다.
-  | "link_output_mismatch";
+  | "link_output_mismatch"
+  // 결과 묶음의 조각이 이어지지 않거나 지문이 다르거나, exited가 말하는 묶음과 다르다.
+  | "link_artifact_mismatch";
 
 // 진단에 쓰는 것은 code뿐이다. 받은 바이트·값은 담지 않는다.
 export class LinkError extends Error {
@@ -148,6 +175,8 @@ export class StdinValue extends HiddenBytes {
 export type StartMessage = Extract<ControlMessage, { type: "start" }>;
 // 대리 쪽 디코더가 내는 것. start는 값 틀과 짝을 맞춘 뒤에만 나온다. stdin은 stdin_digest가 있을 때만 있다.
 export type ReceivedStart = StartMessage & { readonly credential: CredentialValue; readonly stdin?: StdinValue };
+// 제어 쪽 디코더가 내는 것. 묶음은 지문까지 맞춘 뒤 그 실행의 exited에 실어 낸다.
+export type ReceivedAgent = Exclude<AgentMessage, { type: "exited" }> | (Extract<AgentMessage, { type: "exited" }> & { readonly bundle?: Uint8Array });
 export type ReceivedControl = Exclude<ControlMessage, StartMessage> | ReceivedStart;
 
 export function discardStart(start: ReceivedStart): void {
@@ -232,12 +261,13 @@ function checkControl(raw: unknown): ControlMessage | "unknown" | null {
   const m = raw;
   switch (m.type) {
     case "start":
-      if (!keysAre(m, ["v", "type", "run_id", "program", "argv", "cwd", "env", "credential_env", "credential_digest", "output_bytes", "deadline_at", "lease_until", ...(Object.hasOwn(m, "stdin_digest") ? ["stdin_digest"] : [])])) return null;
+      if (!keysAre(m, ["v", "type", "run_id", "program", "argv", "cwd", "env", "credential_env", "credential_digest", "output_bytes", "deadline_at", "lease_until", ...["stdin_digest", "artifact"].filter((key) => Object.hasOwn(m, key))])) return null;
       if (!runId(m.run_id) || !absolute(m.program) || !absolute(m.cwd)) return null;
       if (!Array.isArray(m.argv) || m.argv.length > ARGV_MAX || !m.argv.every(text)) return null;
       if (typeof m.credential_env !== "string" || !ENV_NAME.test(m.credential_env) || !envOk(m.env, m.credential_env)) return null;
       if (typeof m.credential_digest !== "string" || !DIGEST.test(m.credential_digest)) return null;
       if (Object.hasOwn(m, "stdin_digest") && (typeof m.stdin_digest !== "string" || !DIGEST.test(m.stdin_digest))) return null;
+      if (Object.hasOwn(m, "artifact") && m.artifact !== true) return null;
       if (!positive(m.output_bytes) || m.output_bytes > OUTPUT_MAX_BYTES || !epochMs(m.deadline_at) || !epochMs(m.lease_until)) return null;
       return strip(m) as ControlMessage;
     case "renew":
@@ -270,7 +300,8 @@ function checkAgent(raw: unknown): AgentMessage | "unknown" | null {
         ? (strip(m) as AgentMessage)
         : null;
     case "exited":
-      return keysAre(m, ["v", "type", "run_id", "code", "signal", "overflow", "stdout_bytes"]) &&
+      return keysAre(m, ["v", "type", "run_id", "code", "signal", "overflow", "stdout_bytes", ...(Object.hasOwn(m, "artifact") ? ["artifact"] : [])]) &&
+        (!Object.hasOwn(m, "artifact") || BUNDLE_STATES.includes(m.artifact)) &&
         runId(m.run_id) &&
         (m.code === null || Number.isSafeInteger(m.code)) &&
         (m.signal === null || (typeof m.signal === "string" && /^SIG[A-Z0-9]{1,12}$/.test(m.signal))) &&
@@ -409,45 +440,72 @@ export class ControlDecoder {
   }
 }
 
-// 제어가 받는 쪽(대리 → 제어). 값 틀은 받지 않는다(봉투만 받는 디코더라 값 틀은 frame_too_large로 거절된다).
+type AgentFrames = Pick<ArtifactFrameDecoder, "push" | "end">;
+
+function envelopesOnly(): AgentFrames {
+  const decoder = createFrameDecoder();
+  const read = ({ envelopes, rejected }: DecodeStep): ArtifactDecodeStep => ({ frames: envelopes.map((envelope) => ({ kind: "envelope", envelope })), rejected });
+  return { push: (chunk) => read(decoder.push(chunk)), end: () => read(decoder.end()) };
+}
+
+// 제어가 받는 쪽(대리 → 제어). 값 틀은 받지 않는다(봉투만 받는 디코더라 값 틀은 frame_too_large로 거절된다). artifact가 참이면 결과 조각
+// 틀도 받고, 그 실행의 output 뒤·exited 앞에서만 받는다. 한 실행의 묶음은 하나이고 처음부터 다시 보내기는 없다.
 // 차례 규칙: hello가 맨 처음 한 번. 실행 하나의 말은 spawned → output* → exited|unconfirmed, 또는 not_spawned 하나이고,
 // 한 실행의 말이 끝나기 전에 다른 실행의 말이 섞이지 않는다. output 합은 maxOutputBytes 이하이고 exited의 stdout_bytes와 같다.
 // terminated·counted·cleaned의 seq는 오름차순이다. 어느 요청의 답인지(늦은 답, 없는 요청의 답)는 요청을 아는 제어가 따로 본다.
 export class AgentDecoder {
-  private readonly frames: FrameDecoder = createFrameDecoder();
+  private readonly frames: AgentFrames;
   private greeted = false;
-  private running: { runId: RunId; bytes: number } | null = null;
+  private running: { runId: RunId; bytes: number; pieces: ArtifactAssembler | null; bundle: Uint8Array | null } | null = null;
   private lastSeq = 0;
   private failed: LinkError | null = null;
 
-  constructor(private readonly maxOutputBytes: number = OUTPUT_MAX_BYTES) {}
+  // artifact: 이 연결의 start가 모두 artifact 칸을 싣는가. 결과 조각을 받을지와 exited에 artifact 칸이 있어야 하는지를 함께 정한다.
+  constructor(
+    private readonly maxOutputBytes: number = OUTPUT_MAX_BYTES,
+    private readonly artifact: boolean = false,
+  ) {
+    this.frames = artifact ? createArtifactFrameDecoder() : envelopesOnly();
+  }
 
-  push(chunk: Uint8Array): AgentMessage[] {
+  push(chunk: Uint8Array): ReceivedAgent[] {
     return this.take(() => this.frames.push(chunk));
   }
 
-  end(): AgentMessage[] {
+  end(): ReceivedAgent[] {
     return this.take(() => this.frames.end());
   }
 
-  private take(read: () => ReturnType<FrameDecoder["push"]>): AgentMessage[] {
+  private take(read: () => ArtifactDecodeStep): ReceivedAgent[] {
     if (this.failed) throw this.failed;
     const step = read();
-    const out: AgentMessage[] = [];
-    for (const { value } of step.envelopes) {
-      const message = checkAgent(value);
-      const problem = message === "unknown" ? "link_unknown_message" : message === null ? "link_bad_message" : this.order(message);
+    const out: ReceivedAgent[] = [];
+    for (const frame of step.frames) {
+      const message = frame.kind === "artifact" ? null : checkAgent(frame.envelope.value);
+      const bundle = this.running?.bundle ?? null;
+      const problem =
+        frame.kind === "artifact" ? this.piece(frame.piece) : message === "unknown" ? "link_unknown_message" : message === null ? "link_bad_message" : this.order(message);
       if (problem !== null) {
         this.failed = new LinkError(problem);
         throw this.failed;
       }
-      out.push(message as AgentMessage);
+      if (message === null || message === "unknown") continue;
+      out.push(message.type === "exited" && bundle !== null ? { ...message, bundle } : message);
     }
     if (step.rejected !== null) {
       this.failed = new LinkError(step.rejected);
       throw this.failed;
     }
     return out;
+  }
+
+  private piece(piece: ArtifactPiece): LinkErrorCode | null {
+    const run = this.running;
+    if (run === null || run.runId !== piece.runId || (run.pieces !== null && piece.offset === 0)) return "link_out_of_order";
+    run.pieces ??= new ArtifactAssembler();
+    const step = run.pieces.push(piece);
+    if (step.kind === "done") run.bundle = step.bytes;
+    return step.kind === "done" || step.kind === "more" ? null : "link_artifact_mismatch";
   }
 
   private order(message: AgentMessage): LinkErrorCode | null {
@@ -466,20 +524,24 @@ export class AgentDecoder {
         return null;
       case "spawned":
         if (this.running !== null) return "link_out_of_order";
-        this.running = { runId: message.run_id, bytes: 0 };
+        this.running = { runId: message.run_id, bytes: 0, pieces: null, bundle: null };
         return null;
       case "not_spawned":
         return this.running !== null ? "link_out_of_order" : null;
       case "output": {
-        if (this.running?.runId !== message.run_id) return "link_out_of_order";
+        if (this.running?.runId !== message.run_id || this.running.pieces !== null) return "link_out_of_order";
         this.running.bytes += Buffer.from(message.data, "base64").length;
         return this.running.bytes > this.maxOutputBytes ? "link_output_mismatch" : null;
       }
       case "exited":
       case "unconfirmed": {
         if (this.running?.runId !== message.run_id) return "link_out_of_order";
-        const bytes = this.running.bytes;
+        const { bytes, pieces, bundle } = this.running;
         this.running = null;
+        const state = message.type === "exited" ? message.artifact : undefined;
+        if (message.type === "exited" && (state !== undefined) !== this.artifact) return "link_bad_message";
+        // 끝까지 오지 않은 묶음과, 말과 다른 묶음은 버리지 않고 거절한다.
+        if ((pieces !== null) !== (state === "sent") || (pieces !== null && bundle === null)) return "link_artifact_mismatch";
         return message.type === "exited" && message.stdout_bytes !== bytes ? "link_output_mismatch" : null;
       }
     }

@@ -114,6 +114,8 @@ export function authorEnv(plan: { readonly home: string; readonly config: string
     CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
     // 맡긴 글의 @경로를 파일 내용으로 바꾸지 않게 한다. 첫 겹은 questionInput이다.
     CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+    // 떼어 놓은 명령이 끝나면 Claude Code가 차례를 한 번 더 열어 init과 result가 둘씩 나오고, 그 흐름은 통째로 버려진다.
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
     // 모델이 거절하면 다른 모델로 넘어가 다시 묻는 기능을 끈다.
     CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1",
     ENABLE_CLAUDEAI_MCP_SERVERS: "false",

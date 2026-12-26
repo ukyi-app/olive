@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import {
   type AgentMessage,
   AgentDecoder,
+  BUNDLE_REFUSALS,
   ControlDecoder,
   CredentialValue,
   DIGEST,
@@ -14,6 +15,7 @@ import {
   RUN_ID,
 } from "../../src/agent/link.ts";
 import { SHA256, UUID } from "../../src/contract/v1/schema.ts";
+import { artifactFrames, sha256Hex } from "../../src/transport/artifact.ts";
 import { CREDENTIAL_MAX_BYTES, createMixedFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame, type MixedFrameDecoder } from "../../src/transport/framing.ts";
 import { RUN, RUN2, SECRET, SECRET_DIGEST, secretBytes, startBytes, startMessage, T0 } from "./support.ts";
 
@@ -324,4 +326,83 @@ test("링크(정리): clean·cleaned의 꼴과 seq. cleaned의 left는 0 이상�
   decoder.push(encodeAgent({ type: "hello" }));
   decoder.push(encodeAgent({ type: "counted", seq: 2, survivors: 0 }));
   expect(() => decoder.push(encodeAgent({ type: "cleaned", seq: 2, left: 0 }))).toThrow("link_out_of_order");
+});
+
+// ---- 결과 묶음 ----
+const BUNDLE = new Uint8Array(70_000).map((_, i) => i % 251);
+const pieces = (bytes = BUNDLE, run = RUN) => [...artifactFrames(run, sha256Hex(bytes), bytes)];
+const exited = (artifact?: string, over: object = {}) => json({ v: 2, type: "exited", run_id: RUN, code: 0, signal: null, overflow: false, stdout_bytes: 0, ...(artifact === undefined ? {} : { artifact }), ...over });
+function carrying() {
+  const decoder = new AgentDecoder(undefined, true);
+  decoder.push(concat(encodeAgent({ type: "hello" }), encodeAgent({ type: "spawned", run_id: RUN })));
+  return decoder;
+}
+
+test("링크 묶음: start의 artifact는 true만 받고, 칸이 없는 start의 바이트에는 그 이름이 없다", () => {
+  const [start] = new ControlDecoder().push(startBytes({ artifact: true }));
+  expect(start).toMatchObject({ type: "start", artifact: true });
+  for (const artifact of [false, "bytes", null, "/tmp/other"]) expect(codeOf(() => new ControlDecoder().push(json({ v: 2, ...startMessage(), artifact })))).toBe("link_bad_message");
+  expect(new TextDecoder().decode(startBytes())).not.toContain("artifact");
+});
+
+test("링크 묶음: 조각이 어떻게 잘려 와도 exited에 온전한 바이트로 실리고, 다음 실행으로 넘어가지 않는다", () => {
+  for (const cut of [1, 999, 1_000_000]) {
+    const decoder = carrying();
+    const wire = concat(...pieces(), exited("sent"));
+    const got = [];
+    for (let at = 0; at < wire.length; at += cut) got.push(...decoder.push(wire.subarray(at, at + cut)));
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ type: "exited", artifact: "sent" });
+    expect(Buffer.compare((got[0] as { bundle: Uint8Array }).bundle, BUNDLE)).toBe(0);
+    const [, next] = decoder.push(concat(encodeAgent({ type: "spawned", run_id: RUN }), exited("none")));
+    expect(Object.hasOwn(next!, "bundle")).toBe(false);
+  }
+});
+
+test("링크 묶음: 까닭은 정한 이름만 받는다", () => {
+  for (const state of ["none", ...BUNDLE_REFUSALS]) expect(carrying().push(exited(state))).toHaveLength(1);
+  for (const state of ["", "Sent", "/tmp/olive-author.bundle"]) expect(codeOf(() => carrying().push(exited(state)))).toBe("link_bad_message");
+});
+
+test("링크 묶음: 빠진 조각, 되풀이, 다시 시작, 다른 실행, 덜 온 묶음, 말과 다른 묶음은 거절한다", () => {
+  const [first, second, third] = pieces() as [Uint8Array, Uint8Array, Uint8Array];
+  const output = encodeAgent({ type: "output", run_id: RUN, data: "AA==" });
+  const broken = third.slice();
+  broken[broken.length - 1]! ^= 1;
+  for (const [name, bytes, code] of [
+    ["첫 조각이 없다", concat(second), "link_artifact_mismatch"],
+    ["가운데가 빠졌다", concat(first, third), "link_artifact_mismatch"],
+    ["되풀이", concat(first, second, second), "link_artifact_mismatch"],
+    ["다시 시작", concat(first, first), "link_out_of_order"],
+    ["한 바이트가 다르다", concat(first, second, broken), "link_artifact_mismatch"],
+    ["다 온 뒤의 둘째 묶음", concat(...pieces(), ...pieces(new Uint8Array(3))), "link_out_of_order"],
+    ["다른 실행", concat(...pieces(BUNDLE, RUN2)), "link_out_of_order"],
+    ["조각 뒤의 stdout", concat(first, output), "link_out_of_order"],
+    ["덜 온 채 sent", concat(first, exited("sent")), "link_artifact_mismatch"],
+    ["덜 온 채 까닭", concat(first, exited("stopped")), "link_artifact_mismatch"],
+    ["다 왔는데 none", concat(...pieces(), exited("none")), "link_artifact_mismatch"],
+    ["조각 없이 sent", exited("sent"), "link_artifact_mismatch"],
+    ["조각 뒤의 unconfirmed", concat(...pieces(), encodeAgent({ type: "unconfirmed", run_id: RUN })), "link_artifact_mismatch"],
+    ["묶음의 말이 없는 exited", exited(), "link_bad_message"],
+  ] as [string, Uint8Array, string][]) {
+    expect(codeOf(() => carrying().push(bytes)), name).toBe(code);
+  }
+  const idle = new AgentDecoder(undefined, true);
+  idle.push(encodeAgent({ type: "hello" }));
+  expect(codeOf(() => idle.push(first))).toBe("link_out_of_order");
+  // 조각의 중간에서 끊긴 링크는 잘린 말이다.
+  const cut = carrying();
+  cut.push(first.subarray(0, 500));
+  expect(codeOf(() => cut.end())).toBe("frame_truncated");
+});
+
+test("링크 묶음: 청하지 않은 링크는 조각을 머리에서 거절하고, 묶음을 말하는 exited도 받지 않는다", () => {
+  const plain = () => {
+    const decoder = new AgentDecoder();
+    decoder.push(concat(encodeAgent({ type: "hello" }), encodeAgent({ type: "spawned", run_id: RUN })));
+    return decoder;
+  };
+  expect(codeOf(() => plain().push(pieces()[0]!))).toBe("frame_too_large");
+  expect(codeOf(() => plain().push(exited("none")))).toBe("link_bad_message");
+  expect(plain().push(exited())).toHaveLength(1);
 });

@@ -6,19 +6,19 @@
 - `agent.ts`: 대리 핵심(`RoleAgent`)과 제품 조립(`productionParts`).
 - `dumpable.ts`: `prctl(PR_SET_DUMPABLE, 0)`(`bun:ffi`로 libc를 연다).
 - `seal.ts`: 대리와 그 자식 모두에 거는 seccomp 필터(아래 "필터"). 막을 호출의 목록은 이 파일에만 있다.
-- 작업 공간의 파일 작업(비었는지 세기, 비우기, 하위 `cwd` 만들기)은 `src/executor/workspace.ts`의 `RunWorkspace`다. 대리 코드는 `node:fs`를 쓰지 않고(자기 스레드의 필터 수를 읽는 `seal.ts`만 예외) `AgentParts.workspace`로 받는다(제품 조립은 루트 `/tmp`).
+- 작업 공간의 파일 작업(비었는지 세기, 비우기, 하위 `cwd` 만들기, 결과 묶음 파일 읽기)은 `src/executor/workspace.ts`의 `RunWorkspace`다. 묶음 파일의 자리(`BUNDLE_FILE`)와 읽는 규칙은 `src/executor/bundle-file.ts`에 있다. 대리 코드는 `node:fs`를 쓰지 않고(자기 스레드의 필터 수를 읽는 `seal.ts`만 예외) `AgentParts.workspace`로 받는다(제품 조립은 루트 `/tmp`).
 
 이 대리를 부르는 진입점은 `src/main/role-agent.ts`다. 환경(`OLIVE_AGENT_SOCKET`)을 읽고 `prepare` 뒤에 제어의 경로 유닉스 소켓에 붙는다(README "작업자 실행기 진입점"). 제어 쪽 원격 구현은 `src/executor/remote-agent.ts`다.
 
 ## 링크 메시지
 
-틀은 `transport/framing.ts` 그대로다. 메시지는 봉투 틀(길이 접두 4바이트 + UTF-8 JSON, 64KiB 이하), 자격 값은 값 틀(첫 바이트 0x01, 실행 ID·지문·값, 16KiB 이하), 역할 프로그램의 stdin에 넣을 바이트는 값 틀(첫 바이트 0x02, 64KiB 이하)이다. 모든 JSON에 `"v": 2`(`LINK_VERSION`)가 있고, 칸은 정확히 아래와 같다(빠지거나 더 있으면 거절).
+틀은 `transport/framing.ts` 그대로다. 메시지는 봉투 틀(길이 접두 4바이트 + UTF-8 JSON, 64KiB 이하), 자격 값은 값 틀(첫 바이트 0x01, 실행 ID·지문·값, 16KiB 이하), 역할 프로그램의 stdin에 넣을 바이트는 값 틀(첫 바이트 0x02, 64KiB 이하), 역할이 남긴 결과 묶음은 결과 조각 틀(첫 바이트 0x03, 조각 32KiB 이하, `transport/artifact.ts`의 규칙)이다. 모든 JSON에 `"v": 2`(`LINK_VERSION`)가 있고, 칸은 정확히 아래와 같다(빠지거나 더 있으면 거절).
 
 판이 다른 둘은 첫 메시지에서 서로 거절한다. 앞 판의 제어를 만난 대리는 77로 끝나고, 앞 판의 대리를 만난 제어는 `link_rejected`로 잠근다. 어느 쪽도 역할 프로그램을 띄우지 않는다. 대리는 실행기와 같은 이미지에서 나오므로(init 컨테이너가 넣는다) 제어 컨테이너와 그 init 컨테이너의 digest를 함께 올린다.
 
 | 방향 | `type` | 칸 | 뜻 |
 |---|---|---|---|
-| 제어 → 대리 | `start` | `run_id`, `program`, `argv`, `cwd`, `env`, `credential_env`, `credential_digest`, `output_bytes`, `deadline_at`, `lease_until`, 있을 때만 `stdin_digest` | 실행 하나를 연다. **바로 다음 틀은 같은 `run_id`·지문의 자격 값 틀이어야 하고, `stdin_digest`가 있으면 그다음 틀은 같은 `run_id`·그 지문의 stdin 값 틀이어야 한다.** 없으면 대리는 stdin을 열지 않는다. 시각은 에포크 밀리초 |
+| 제어 → 대리 | `start` | `run_id`, `program`, `argv`, `cwd`, `env`, `credential_env`, `credential_digest`, `output_bytes`, `deadline_at`, `lease_until`, 있을 때만 `stdin_digest`·`artifact` | 실행 하나를 연다. **바로 다음 틀은 같은 `run_id`·지문의 자격 값 틀이어야 하고, `stdin_digest`가 있으면 그다음 틀은 같은 `run_id`·그 지문의 stdin 값 틀이어야 한다.** 없으면 대리는 stdin을 열지 않는다. `artifact`는 `true`뿐이고, 있으면 프로그램이 끝난 뒤 묶음 파일을 읽어 올린다(아래 "결과 묶음"). 시각은 에포크 밀리초 |
 | 제어 → 대리 | `renew` | `run_id`, `lease_until` | 열린 실행의 임대 끝을 바꾼다 |
 | 제어 → 대리 | `terminate` | `seq` | 실행을 멈추고 공간을 정리한다(`PidSweep.terminate`). 열린 실행이 없어도 받는다(아래 "열린 실행 밖의 요청") |
 | 제어 → 대리 | `count` | `seq` | 남은 수를 묻는다(`PidSweep.survivors`). 열린 실행이 없어도 받는다 |
@@ -26,7 +26,8 @@
 | 대리 → 제어 | `hello` | 없음 | 링크의 첫 말. non-dumpable·필터·PID 1·기준 기록을 마친 뒤에만 보낸다 |
 | 대리 → 제어 | `spawned` | `run_id` | 프로세스가 생겼다 |
 | 대리 → 제어 | `output` | `run_id`, `data`(base64) | stdout 조각(디코딩한 원 바이트 32KiB 이하). 넘는 조각은 양쪽 모두 거절한다: 봉투가 크기 검사를 통과하면 보내는 쪽·받는 쪽 모두 `link_bad_message`, 봉투 자체가 64KiB를 넘으면 받는 쪽은 길이 접두만 보고 `frame_too_large`(보내는 쪽은 `link_bad_message`). 해석하지 않는다 |
-| 대리 → 제어 | `exited` | `run_id`, `code`, `signal`, `overflow`, `stdout_bytes` | 프로그램이 끝났다. `stdout_bytes`는 앞선 `output` 합, 초과면 0 |
+| 대리 → 제어 | 결과 조각 틀 | 실행 ID, 묶음 전체의 지문·길이, 위치, 조각 | `start`에 `artifact`가 있을 때만. `output` 뒤, `exited` 바로 앞 |
+| 대리 → 제어 | `exited` | `run_id`, `code`, `signal`, `overflow`, `stdout_bytes`, `start`에 `artifact`가 있을 때만 `artifact` | 프로그램이 끝났다. `stdout_bytes`는 앞선 `output` 합, 초과면 0. `artifact`는 `none`(파일 없음), `sent`(조각이 모두 앞에 갔다), 또는 올리지 않은 까닭 |
 | 대리 → 제어 | `not_spawned` | `run_id`, `reason` | 띄우지 않았다: `aborted`·`cleanup_busy`·`spawn_failed`·`refused`(자격 값이 다른 칸에 있음 등)·`expired`·`space_not_clean` |
 | 대리 → 제어 | `unconfirmed` | `run_id` | 띄웠지만 끝을 확인하지 못했다(`ExitUnconfirmed`) |
 | 대리 → 제어 | `terminated` | `seq` | `terminate`의 정리가 끝났다 |
@@ -36,7 +37,7 @@
 ## 차례와 디코더
 
 - **대리가 받는 쪽(`ControlDecoder`)**: 값 틀은 `start` 바로 뒤에만 온다. 실행 ID·지문이 다르거나 값의 SHA-256이 지문과 다르면 `link_credential_mismatch`, stdin 값 틀이면 `link_stdin_mismatch`. `start` 뒤에 다른 틀이 오거나 입력이 끝나면 `link_out_of_order`. `terminate`·`count`·`clean`은 `seq` 하나를 함께 쓰고 오름차순이다. 같거나 작은 `seq`는 효과(정리, 답) 전에 `link_out_of_order`.
-- **제어가 받는 쪽(`AgentDecoder`)**: 봉투만 받는다(값 틀은 `frame_too_large`). `hello`가 처음 한 번. 실행 하나의 말은 `spawned → output* → exited|unconfirmed` 또는 `not_spawned` 하나이고 다른 실행의 말과 섞이지 않는다. `output` 합은 상한 이하이고 `exited.stdout_bytes`와 같다. `terminated`·`counted`·`cleaned`의 `seq`는 오름차순이다.
+- **제어가 받는 쪽(`AgentDecoder`)**: 봉투만 받는다(값 틀은 `frame_too_large`). 묶음을 청하는 제어만 결과 조각 틀도 받는다. 조각은 처음부터 한 번만 이어지고, 다 온 바이트의 지문이 맞고, `exited`의 `artifact`와 맞아야 한다. 하나라도 아니면 거절이다(`link_out_of_order`, `link_artifact_mismatch`). 온전한 묶음은 그 `exited`에 실어 낸다. `hello`가 처음 한 번. 실행 하나의 말은 `spawned → output* → exited|unconfirmed` 또는 `not_spawned` 하나이고 다른 실행의 말과 섞이지 않는다. `output` 합은 상한 이하이고 `exited.stdout_bytes`와 같다. `terminated`·`counted`·`cleaned`의 `seq`는 오름차순이다.
 - 둘 다 거절하면 `LinkError(code)`를 던지고 그 뒤로는 같은 오류만 낸다. 오류에는 사유 이름만 있다.
 - 두 인코더도 보내기 전에 받는 쪽과 같은 꼴 검사를 지난다. 타입 밖의 종류는 `link_unknown_message`, 꼴 틀림은 `link_bad_message`로 던진다.
 - 실행의 차례(실행 중의 두 번째 `start`, 열린 실행이 없거나 다른 실행의 `renew`)는 대리의 상태라 `agent.ts`가 본다.
@@ -50,6 +51,41 @@
 4. `attach`: 링크에 `hello`. 그 전에 받은 바이트는 디코딩하지 않고 77로 끝난다.
 5. `start`: 작업 공간을 지우는 중에 받았으면 받은 때 `cleanup_busy`로 답하고 띄우지 않는다. 값은 꺼내지 않고 0으로 채우며, 사전 계수를 기다리다 정리가 먼저 끝나는 순서에도 결과가 같다(실행은 열리고 다른 거절처럼 `count`의 0으로 닫힌다). 아니면 값 틀의 값으로 계획을 만들고 값 배열을 0으로 채운다. 기한·임대가 지났거나 공간에 남은 프로세스가 있으면(`survivors() !== 0`) 띄우지 않는다. 작업 공간(`/tmp`)에 항목이 있거나 종료 메시지 파일이 비지 않았거나 읽지 못해도 띄우지 않는다(`space_not_clean`, D-154: 앞 실행의 파일을 다음 모델이 읽지 않게). 빈 것을 본 뒤 폴더를 만들기 전에 닫힘·중단·기한·정리를 다시 보고(`aborted`·`expired`·`cleanup_busy`면 폴더를 만들지 않는다), `cwd`가 루트 아래 하위 폴더면 0700으로 만들고(못 만들면 `spawn_failed`), 만든 뒤 같은 것을 다시 본다. 그 확인 뒤 `bunLauncher.run`까지 await가 없다.
 6. 실행은 `start`로 열리고, 프로그램이 끝난(또는 띄우지 못한) 뒤 `count`에 0을 답한 때 닫힌다. 닫히기 전의 `start`는 계약 밖이다.
+
+### 결과 묶음
+
+`start`에 `artifact`가 있으면 프로그램이 끝난 뒤, `exited`를 보내기 전에 `BUNDLE_FILE` 하나를 읽어 올린다. 실행이 열린 동안 온 `clean`은 대리가 비우지 않고 거절하므로(`left: null`) 늘 비우기 전이다. 아래는 정상 순서다. 취소되면 제어가 `exited`를 기다리지 않고 `terminate`를 먼저 보낸다.
+
+```text
+start(artifact) → spawned → [프로그램 끝] → 남은 수 세기 → 파일 읽기 → output* → 0x03 조각* → exited(artifact) → terminate·count → clean
+```
+
+읽지 않거나 버리는 까닭(`link.ts`의 `BUNDLE_REFUSALS`). 위에서부터 먼저 걸린 하나다:
+
+| 까닭 | 때 |
+|---|---|
+| `not_finished` | 0으로 끝나지 않았거나 stdout이 상한을 넘었다. 파일을 보지 않는다 |
+| `leftover` | 남은 프로세스가 있거나 모른다(읽는 동안 파일이 바뀔 수 있다). 파일을 보지 않는다 |
+| `stopped` | 세는 사이 취소됐거나 기한·임대가 지났다. 파일을 보지 않는다 |
+| `bad_folder` | 경로의 폴더 가운데 하나가 링크이거나 열리지 않는다 |
+| `link` | 파일이 심볼릭 링크다 |
+| `not_file` · `not_own` · `hard_link` | 일반 파일이 아니다, 대리의 uid 것이 아니다, 이름이 둘 이상이다 |
+| `empty` · `too_large` | 0바이트다, `ARTIFACT_MAX_BYTES`를 넘는다 |
+| `changed` | 읽은 길이가 처음 잰 크기와 다르다 |
+| `unreadable` | 그 밖의 열기·읽기 오류 |
+
+- **파일이 없는 것(`none`)은 까닭이 아니다.** 역할이 묶음 없이 끝난 정상 경우다. 까닭이 있으면 제어는 성공이라는 결과를 바이트 없는 실패로 바꾼다(`worker.ts`의 `withArtifact`).
+- **`exited`가 세는 시간만큼 늦다.** 기한 바로 앞에서 끝난 프로그램은 완료가 아닌 쪽으로 기운다.
+- **조각은 한 번에 쓴다.** 소켓이 받지 못한 나머지는 진입점(`src/main/role-agent.ts`)이 1MiB까지 쥐고, 넘으면 링크를 끊고 75로 끝난다. 결과 조각이 밀리면 큐가 빌 때까지만 묶음 하나의 틀(`ARTIFACT_PENDING_BYTES`)만큼 더 쥔다. 그래서 소켓이 하나도 받지 않아도 정상 실행은 끊기지 않고, 묶음을 청하지 않은 실행의 상한은 그대로다(`test/agent/role-agent.test.ts`).
+
+#### 섞인 판
+
+`LINK_VERSION`은 올리지 않는다: 올리면 묶음을 쓰지 않는 역할까지 두 컨테이너를 함께 바꿔야 한다. 칸이 없는 `start`의 바이트와 답은 어느 조합에서도 같다.
+
+| 제어 | 대리 | 묶음을 켠 실행 |
+|---|---|---|
+| 새 판 | 칸을 모르는 앞 판 | 대리가 `start`를 거절하고 77로 끝난다. 프로그램은 뜨지 않고 제어는 `link_lost_mid_run`으로 잠근다 |
+| 링크로 청할 줄 모르는 앞 판 | 새 판 | **여기서 드러나지 않는다.** 대리는 청하지 않은 파일을 보지 않고, 결과는 묶음 참조 없는 성공으로 나간다. 검증 영수증이 있는 성공에 묶음 참조가 없으면 받는 쪽이 잃은 묶음으로 다룬다 |
 
 ### 필터
 
@@ -105,7 +141,7 @@
 - 대리는 서명하지 않고 키를 보지 않는다. 내는 것은 서명 없는 사실이다.
 - `counted`는 정리 코어의 답을 바꾸지 않는다. 0이 아니거나 모름이면 그대로 내고, 실행을 닫지 않는다(임대 감시가 이어진다).
 - `cleaned`의 0은 열린 실행이 없고, 그 정리에서 다시 센 남은 프로세스가 0이고, 지운 뒤 루트 바로 아래 항목이 0일 때만이다. 띄우기는 작업 공간이 빈 것을 본 뒤에만 한다.
-- 역할 프로그램에게서 받는 것은 stdout 바이트뿐이고 해석하지 않는다.
+- 역할 프로그램에게서 받는 것은 stdout 바이트와, 청받았을 때의 결과 묶음 파일 하나뿐이고 해석하지 않는다.
 - 자격 값은 JSON을 지나지 않는다. 디코딩한 값은 `CredentialValue`에 싸여 직렬화·문자열·inspect에 나오지 않고, 한 번 꺼내 쓴 뒤 0으로 채운다. 값이 `program`·`cwd`·`argv`·다른 환경 값에 들어 있으면 띄우지 않는다(`not_spawned(refused)`).
 - **가림의 보장은 `CredentialValue`와 `LinkError`까지다.** 계약을 어긴 제어가 같은 바이트를 `start`의 다른 칸에 넣으면, 디코딩한 `start` 전체를 직렬화·inspect하면 그 바이트가 보인다. 그래서 받은 `start` 전체는 진단(로그·inspect·직렬화)에 넘기지 않는다. 대리 코드에는 그런 출력 자리가 없다(`test/agent/static.test.ts`). 디코더가 모든 칸과 대조해 거절하지 않은 까닭: 실행 ID·지문·수 칸은 짧은 값과 우연히 겹칠 수 있어 "전체에 없음"을 약속할 수 없고, 띄우기 거절은 이미 `planFor`가 한다.
 - 띄우기는 `bunLauncher`, 신호와 `/proc`은 `PidSpace.record`가 만든 정리 코어로만 한다. 대리 코드는 소켓을 열거나 듣지 않고, 시계·타이머·끝내기는 주입받는다(`test/agent/static.test.ts`).
@@ -144,5 +180,8 @@
 - `test/agent/static.test.ts`: 대리 코드의 금지 API(진단 출력 포함).
 - `test/agent/agent.test.ts`의 "정리"·"띄우기 전(D-154)" 사례: 비우기와 남은 수, 열린 실행·남은 프로세스·파일 오류의 `null`, 비지 않은 공간에서 띄우지 않음, 지우는 중에 받은 `start`의 `cleanup_busy`(사전 계수가 정리보다 늦게 끝나는 순서 포함), 빈 공간을 읽는 사이의 중단·기한·끊김에서 폴더를 만들지 않음, 공유 `seq`.
 - `test/executor/workspace.test.ts`: 실제 임시 폴더로 비우기(숨김 파일, 심볼릭 링크를 따라가지 않음, 권한을 뺀 폴더, 깊은 트리, UTF-8이 아닌 이름), 루트 판정, 하위 `cwd` 만들기.
-- `test/executor/containment.test.ts`의 "실제 프로세스 대리 …" 9개: bwrap 공간에서 harness 프로세스가 대리로 PID 1이 되고, 같은 프로세스의 가짜 제어가 링크 바이트로만 지시한다(후손 셋, 자식의 신호, 링크 끊김, non-dumpable, 실제 역할이 주입한 작업 공간에 쓴 파일을 끝내기·세기 뒤 링크 `clean`이 지움: `left` 0과 대리 코드 밖에서 본 빈 폴더, 막은 호출이 모두 거절됨, 막은 호출을 쓰면 죽는 필터로도 Bun이 돎).
+- `test/executor/bundle-file.test.ts`: 실제 파일로 묶음을 읽는 규칙(크기의 경계, 링크, 폴더의 링크, 하드 링크, 이름 파이프, 장치, 읽는 동안 바뀐 파일).
+- `test/executor/remote-artifact.test.ts`: 실제 소켓을 지나 작업자의 결과까지, 취소·끊김, 섞인 판, 묶음을 쓰지 않는 역할의 바이트.
+- `test/executor/containment.test.ts`의 "실제 프로세스 대리 묶음": 컴파일한 대리가 필터 아래 PID 1로 `/tmp`의 파일을 실제 제어에 올린다.
+- `test/executor/containment.test.ts`의 그 밖의 "실제 프로세스 대리 …": bwrap 공간에서 harness 프로세스가 대리로 PID 1이 되고, 같은 프로세스의 가짜 제어가 링크 바이트로만 지시한다(후손 셋, 자식의 신호, 링크 끊김, non-dumpable, 실제 역할이 주입한 작업 공간에 쓴 파일을 끝내기·세기 뒤 링크 `clean`이 지움: `left` 0과 대리 코드 밖에서 본 빈 폴더, 막은 호출이 모두 거절됨, 막은 호출을 쓰면 죽는 필터로도 Bun이 돎).
 - 필터가 걸리지 않았을 때의 답: 커널이 거절하는 길은 `test/executor/containment.test.ts`의 "실제 프로세스 필터 거절"(bwrap 밖의 자식), 거는 호출이 성공을 답했는데 걸리지 않은 길과 필터 수를 읽지 못하는 길은 `test/agent/seal.test.ts`. 모두 `test/agent/seal-outcome.ts`를 자식으로 띄운다.
