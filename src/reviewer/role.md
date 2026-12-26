@@ -17,7 +17,7 @@
 ```
 
 - **`kind` 는 `self_review` 하나다.** 다른 값은 `kind_unknown` 이다. 남의 PR을 보는 일은 다른 값과 다른 칸으로 더한다.
-- **저장소는 `run.ts` 의 `REVIEW_TARGETS` 에 있는 것만 받는다.** 작성 역할의 표와 같아야 한다.
+- **저장소는 작성 역할이 고칠 수 있는 것만 받는다**(`src/author/request.ts` 의 `TARGETS`). 거기에 더하면 리뷰도 그 저장소를 받는다.
 - **`base_commit`, `base_tree`, `bundle_digest` 는 부르는 쪽이 원 요청과 작성 결과에서 아는 값이다.** 묶음에서 읽어 넘기지 않는다.
 - **`request` 는 4,000자까지다.** 다른 회사의 모델로 나가므로 비밀로 보이는 글이 있으면 멈춘다. 이메일 주소도 걸린다.
 
@@ -29,7 +29,7 @@
 
 | 단계(`stage:`) | 하는 일 | 까닭 |
 |---|---|---|
-| `request` | 부탁, 저장소, 자격의 꼴을 본다 | `request_invalid`, `kind_unknown`, `repository_refused`, `auth_not_subscription`, `credential_unusable`, `credential_expired`(15분 안에 끝난다) |
+| `request` | 부탁, 저장소, 자격의 꼴을 본다 | `request_invalid`, `kind_unknown`, `repository_refused`, `auth_not_subscription`, `credential_unusable`, `credential_expired`(15분 안에 끝난다), `plan_unsupported:<요금제>`([codex.md](codex.md)의 "자격") |
 | `state` | 메모리 파일 시스템에 실행 폴더를 새로 만든다 | `state_dir_invalid`(부모가 없거나 링크를 지난다), `state_not_memory`(tmpfs가 아니다), `state_dir_exists`, `state_dir_failed` |
 | `bundle` | 묶음을 읽고 부탁과 견준다 | `bundle_missing`, `bundle_link`, `bundle_not_file` 등 `bundle_<무엇>`, `bundle_digest_mismatch`, `base_commit_mismatch`, `base_tree_mismatch`, 그리고 [bundle.md](../author/bundle.md)의 까닭 |
 | `source` | 기준 소스를 받아 풀고 트리를 견준다 | `tree_mismatch`, 그리고 [source.md](../author/source.md)의 받기와 압축본의 까닭 |
@@ -38,7 +38,7 @@
 | `reviewer` | Codex를 한 번 돌린다 | **한도(`usage_limit`, `rate_limit`, `not_in_plan`)면 다시 부르지 않는다.** 자격은 `login_failed`, `credential_expired`. 그 밖은 `timed_out`, `cancelled`, 그리고 `codex.ts` 의 `NotStarted` 와 `codex-events.ts` 의 `RunFailure` |
 | `review` | 리뷰어의 답을 검사한다 | `other_bundle`, `pass_with_serious` 등 [reviewer.md](reviewer.md)의 결과의 까닭 |
 | `processes` | 남은 프로세스가 0개가 될 때까지 3초 동안 다시 센다 | `reviewer_running`, `reviewer_unknown`(세지 못했다) |
-| `output` | 실행 폴더를 지우고 결과를 낸다 | 없으면 `pass` 다. `changes_requested`, `cannot_review`, `state_not_cleared`, `cancelled` |
+| `output` | 실행 폴더를 지우고 종료 메시지 파일을 비운 뒤 결과를 낸다 | 없으면 `pass` 다. `changes_requested`, `cannot_review`, `state_not_cleared`(폴더나 종료 메시지 파일에 남은 것이 있다), `cancelled` |
 
 **실행 폴더를 만든 뒤에는 어떻게 끝나든 같은 정리를 한 번 지난다.** 프로세스가 남았거나 세지 못했으면 폴더를 지우지 않는다: 지우는 동안 쓸 수 있다. 정리에 실패하면 끝난 리뷰도 `failed` 로 바뀌고 영수증과 지적을 내지 않는다. 이미 실패한 끝은 제 까닭을 지키고 `cleanup:` 에 정리의 까닭을 덧붙인다.
 

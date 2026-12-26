@@ -30,7 +30,8 @@ ADD --checksum=sha256:5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb
 ADD --checksum=sha256:d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc https://raw.githubusercontent.com/openai/codex/rust-v0.180.0/LICENSE /codex/LICENSE
 ADD --checksum=sha256:9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915 https://raw.githubusercontent.com/openai/codex/rust-v0.180.0/NOTICE /codex/NOTICE
 COPY --from=base-files / /rootfs/
-RUN rm /rootfs/usr/local/bin/bun /rootfs/usr/local/bin/bunx
+# 마지막 폴더에는 bun을 가리키는 링크만 있다. bun을 지우면 끊어진다.
+RUN rm -r /rootfs/usr/local/bin/bun /rootfs/usr/local/bin/bunx /rootfs/usr/local/bun-node-fallback-bin
 COPY --from=reviewer-build --chmod=0555 /out/olive-reviewer /rootfs/opt/olive/olive-reviewer
 RUN mkdir -p -m 0755 /rootfs/opt/codex /rootfs/var/tmp \
   && tar -xzf /codex/codex.tar.gz -C /codex --no-same-owner codex-x86_64-unknown-linux-musl \
@@ -41,7 +42,7 @@ RUN mkdir -p -m 0755 /rootfs/opt/codex /rootfs/var/tmp \
 # 이름으로 찾는 검사는 대입으로 받아 비교한다: find가 실패해도 빈 글이 찍혀 test -z가 통과하는 일을 막는다.
 RUN echo "046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b  /rootfs/opt/codex/codex" | sha256sum -c - \
   && managed="$(find /rootfs/etc -name '*codex*' -print)" && test -z "$managed" \
-  && tools="$(find /rootfs \( -name bun -o -name bunx -o -name node -o -name claude -o -name hc -o -name kubectl -o -name jq -o -name sh -o -name bash -o -name dash -o -name busybox -o -name curl -o -name wget -o -name ssh -o -name git -o -name bwrap -o -name python3 -o -name perl -o -name apt -o -name dpkg \) ! -type d -print)" && test -z "$tools" \
+  && tools="$(find /rootfs \( -name bun -o -name bunx -o -name nodebun -o -name node -o -name claude -o -name hc -o -name kubectl -o -name jq -o -name sh -o -name bash -o -name dash -o -name busybox -o -name curl -o -name wget -o -name ssh -o -name git -o -name bwrap -o -name python3 -o -name perl -o -name apt -o -name dpkg \) ! -type d -print)" && test -z "$tools" \
   && programs="$(find /rootfs/opt -type f -perm /0111 -exec stat -c '%u:%g:%a:%n' {} + | sort)" \
   && test "$programs" = "$(printf '0:0:555:/rootfs/opt/%s\n' codex/codex olive/olive-reviewer)" \
   && raised="$(find /rootfs -perm /6000 -print)" && test -z "$raised" \

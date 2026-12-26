@@ -5,14 +5,14 @@ import { mkdir, realpath, rmdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { type ArchiveFile, readArchive } from "../author/archive.ts";
 import { type Bundle, readBundle } from "../author/bundle.ts";
-import { HOMELAB_SMOKE } from "../author/commands.ts";
 import { fetchArchive } from "../author/fetch.ts";
 import { GIT_SHA, gitBlobSha, gitTreeSha, TreeError } from "../author/git-object.ts";
+import { targetOf } from "../author/request.ts";
 import { leftoverProcesses } from "../author/verify.ts";
 import type { Result } from "../contract/v1/index.ts";
 import { QUESTION_MAX_BYTES } from "../diagnosis/settings.ts";
 import { readBundleFile } from "../executor/bundle-file.ts";
-import { rootWorkspace } from "../executor/workspace.ts";
+import { rootWorkspace, TERMINATION_LOG } from "../executor/workspace.ts";
 import { decodeJson, fieldsOf, matching, oneOf, pickOf, settle, type ShapeReason, stringOf } from "../reader/strict.ts";
 import { REVIEW_LIMITS, type ReviewEnd, runReview } from "./codex.ts";
 import { credentialFrom } from "./codex-config.ts";
@@ -29,9 +29,6 @@ export const REQUEST_FORMAT = "olive-review-request/v1";
 // self_review: 작성 역할이 만든, 아직 게시하지 않은 묶음을 본다.
 export const REQUEST_KINDS = ["self_review"] as const;
 const REQUEST_FIELDS = ["format", "kind", "repository", "base_commit", "base_tree", "bundle_digest", "request"] as const;
-
-// 리뷰할 수 있는 저장소와 GitHub의 숫자 ID. 작성 역할이 고칠 수 있는 저장소(src/author/run.ts의 TARGETS)와 같아야 한다. 시험이 견준다.
-export const REVIEW_TARGETS: ReadonlyMap<string, number> = new Map([["ukyi-app/homelab-smoke", HOMELAB_SMOKE]]);
 
 export interface RoleOptions {
   // 표준 입력으로 받은 바이트.
@@ -54,7 +51,7 @@ export interface Steps {
   readonly unpack: typeof readArchive;
   readonly review: typeof runReview;
   readonly leftover: () => Promise<number | null>;
-  // 폴더를 통째로 지운다. 지우지 못하면 던진다.
+  // 폴더를 통째로 지우고 종료 메시지 파일을 비운다. 하나라도 못 하면 던진다.
   readonly remove: (folder: string) => Promise<void>;
 }
 
@@ -66,12 +63,20 @@ export const STEPS: Steps = {
   unpack: readArchive,
   review: runReview,
   leftover: () => leftoverProcesses(),
-  remove: async (folder) => {
-    // 권한을 뺀 폴더도 지운다.
-    await rootWorkspace(folder).clear();
-    await rmdir(folder);
-  },
+  remove: (folder) => removeState(folder),
 };
+
+export async function removeState(folder: string, terminationLog: string = TERMINATION_LOG): Promise<void> {
+  let left: number;
+  try {
+    // 권한을 뺀 폴더도 지운다.
+    left = await rootWorkspace(folder, terminationLog).clear();
+  } finally {
+    await rmdir(folder);
+  }
+  // 종료 메시지 파일의 글은 폴더가 지워져도 남고, 남은 수로만 드러난다.
+  if (left !== 0) throw new Error("state_left");
+}
 
 class Stopped extends Error {
   constructor(readonly ending: Ending) {
@@ -115,6 +120,7 @@ async function run(options: RoleOptions, steps: Steps): Promise<Ending> {
 
 interface Request {
   readonly repository: string;
+  // GitHub의 숫자 ID.
   readonly target: number;
   readonly base_commit: string;
   readonly base_tree: string;
@@ -143,11 +149,12 @@ function requestOf({ input, auth }: RoleOptions): Request {
   if (!read.ok) return stop("request", read.reason === "kind_unknown" ? "kind_unknown" : "request_invalid");
   // makeMaterial도 거절하지만 그때는 원본을 이미 받은 뒤다.
   if (!read.request.isWellFormed() || read.request.trim() === "" || read.request.length > REQUEST_MAX_CHARS) return stop("request", "request_invalid");
-  const target = REVIEW_TARGETS.get(read.repository);
-  if (target === undefined) return stop("request", "repository_refused");
+  // 작성 역할이 고칠 수 있는 저장소만 리뷰한다.
+  const target = targetOf(read.repository);
+  if (target === null) return stop("request", "repository_refused");
   const credential = credentialFrom(auth, Date.now() + REVIEW_LIMITS.totalMs);
   if (typeof credential === "string") return stop("request", credential);
-  return { ...read, target };
+  return { ...read, target: target.id };
 }
 
 async function makeState(folder: string, { isMemory }: Steps): Promise<void> {
@@ -166,7 +173,7 @@ async function makeState(folder: string, { isMemory }: Steps): Promise<void> {
 const SETTLE_MS = 3_000;
 const SETTLE_GAP_MS = 100;
 
-// 남은 프로세스가 0개이고 폴더를 지웠으면 null이다. 쓰는 중일 수 있으면 지우지 않고, 대리의 비우기에 맡긴다.
+// 남은 프로세스가 0개이고 폴더와 종료 메시지 파일을 비웠으면 null이다. 쓰는 중일 수 있으면 지우지 않고, 대리의 비우기에 맡긴다.
 async function cleanup(folder: string, { leftover, remove }: Steps): Promise<{ readonly stage: Stage; readonly reason: string } | null> {
   const until = performance.now() + SETTLE_MS;
   let left = await leftover();

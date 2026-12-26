@@ -16,7 +16,7 @@ const root = realpathSync(mkdtempSync(join(tmpdir(), "review-out-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const PASSWORD = `password=${"Winter-harbor"}-42`;
-const BASE: readonly ArchiveFile[] = [file("src/a.ts", `const a = 1;\n${PASSWORD}\n끝\n`), file("old.bin", new Uint8Array([0xff, 0xfe, 0x0a])), file(`names/${EMAIL}`, "x\n")];
+const BASE: readonly ArchiveFile[] = [file("src/a.ts", `const a = 1;\n${PASSWORD}\n끝\n`), file("old.bin", new Uint8Array([0xff, 0xfe, 0x0a])), file("latin.txt", Buffer.concat([Buffer.from(PASSWORD), Buffer.from([0xff, 0x0a])])), file(`names/${EMAIL}`, "x\n")];
 
 const outgoing = (input: MaterialInput) => {
   const bundle = readBundle(input.bundle, [], REPOSITORY);
@@ -62,6 +62,8 @@ const CASES: readonly Case[] = [
   ["기준에 있던 줄", [{ path: "src/a.ts", to: `const a = 2;\n${PASSWORD}\n끝\n` }, { path: "b.ts", to: `${PASSWORD}\n` }], {}, null],
   ["기준에 있던 줄과, 보이지 않는 글자만 든 새 줄", [{ path: "src/a.ts", to: `const a = 1;\n${PASSWORD}\n끝\u200b말\n` }], {}, null],
   ["기준에 있던 줄을 고친 값", [{ path: "src/a.ts", to: `const a = 1;\n${PASSWORD}7\n끝\n` }], {}, { reason: "secret_in_file", code: "assignment", file: 1 }],
+  // 글자로 풀어 견주면 틀린 바이트가 대체 글자와 같아져 새 줄이 기준에 있던 줄로 보인다.
+  ["기준은 틀린 UTF-8, 새 줄은 대체 글자", [{ path: "b.ts", to: `${PASSWORD}\ufffd\n` }], {}, { reason: "secret_in_file", code: "assignment", file: 1 }],
   ["보이지 않는 글자로 끊은 토큰", [{ path: "b.ts", to: `${GITHUB_TOKEN.slice(0, 9)}\u200b${GITHUB_TOKEN.slice(9)}\n` }], {}, { reason: "secret_in_file", code: "credential", file: 1 }],
   ["지운 파일", [{ path: "src/a.ts", to: null }], {}, null],
 ];

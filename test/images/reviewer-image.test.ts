@@ -56,7 +56,7 @@ test("리뷰 이미지: 진입점을 autoload 없이 glibc 대상으로 컴파�
   for (const variable of ["managed", "tools", "raised", "writable"]) expect(files).toContain(`test -z "$${variable}"`);
   expect(files.filter((part) => part.startsWith('test "$programs" = '))).toHaveLength(1);
   for (const name of ["LICENSE", "NOTICE"]) expect(files).toContain(`test -s /rootfs/opt/codex/${name}`);
-  for (const name of ["sh", "bash", "busybox", "curl", "git", "bun", "claude", "kubectl"]) expect(files.find((part) => part.startsWith("tools="))).toContain(` -name ${name} `);
+  for (const name of ["sh", "bash", "busybox", "curl", "git", "bun", "nodebun", "claude", "kubectl"]) expect(files.find((part) => part.startsWith("tools="))).toContain(` -name ${name} `);
   const run = await linesOf("run-check");
   expect(run.slice(0, 2)).toEqual(["COPY --from=image-check /rootfs/ /", "USER 10002:10002"]);
   const [, command] = JSON.parse(run[2]!.slice(run[2]!.indexOf("["))).slice(1) as [string, string];
