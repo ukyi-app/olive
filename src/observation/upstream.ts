@@ -26,7 +26,7 @@ export interface UpstreamOptions {
 
 export interface Upstream {
   get(path: string, signal: AbortSignal): Promise<UpstreamResult>;
-  ready(): Promise<boolean>;
+  ready(signal: AbortSignal): Promise<boolean>;
 }
 
 // lines는 줄마다 JSON 객체 하나인 글(application/stream+json)이다. 다 왔는지는 읽는 쪽이 줄 끝으로 본다.
@@ -36,12 +36,12 @@ export type SignalResult = { readonly ok: true; readonly body: SignalBody } | { 
 type Failed = { readonly ok: false; readonly failure: UpstreamFailure };
 const failed = (failure: UpstreamFailure): Failed => ({ ok: false, failure });
 
-function statusFailure(status: number): UpstreamFailure {
+function statusFailure(status: number, body: Buffer | null): UpstreamFailure {
   if (status >= 300 && status < 400) return { code: "upstream_failed", reason: "redirect", status };
   if (status === 401) return { code: "upstream_failed", reason: "unauthorized", status };
   if (status === 400) return { code: "upstream_rejected" };
   if (status === 403) return { code: "upstream_forbidden" };
-  if (status === 404) return { code: "not_found" };
+  if (body !== null && isNotFound(jsonOf(body))) return { code: "not_found" };
   if (status === 410) return { code: "cursor_expired" };
   return { code: "upstream_failed", reason: "status", status };
 }
@@ -52,16 +52,23 @@ function signalStatusFailure(status: number): UpstreamFailure {
   return { code: "upstream_failed", reason: status >= 300 && status < 400 ? "redirect" : "status", status };
 }
 
+// 404는 없는 경로를 부르거나 다른 서버에 닿아도 온다. API 서버가 그 객체가 없다고 적은 답만 "없음"이다.
+const isNotFound = (body: unknown): boolean => {
+  const { kind, reason } = (typeof body === "object" && body !== null ? body : {}) as { readonly kind?: unknown; readonly reason?: unknown };
+  return kind === "Status" && reason === "NotFound";
+};
+
 type Received = { readonly ok: true; readonly type: string; readonly bytes: Buffer } | Failed;
 
-async function receive(url: string, init: BunFetchRequestInit, onStatus: (status: number) => UpstreamFailure, signal: AbortSignal): Promise<Received> {
+// onStatus는 200이 아닌 답을 읽는다. 본문은 404일 때만 준다.
+async function receive(url: string, init: BunFetchRequestInit, onStatus: (status: number, body: Buffer | null) => UpstreamFailure, signal: AbortSignal): Promise<Received> {
   const chunks: Uint8Array[] = [];
   try {
     // 다시 쓰는 연결이 없어야 바뀐 CA가 다음 요청부터 선다.
     const response = await fetch(url, { ...init, method: "GET", redirect: "manual", keepalive: false, signal });
-    if (response.status !== 200) {
+    if (response.status !== 200 && response.status !== 404) {
       await response.body?.cancel().catch(() => {});
-      return failed(onStatus(response.status));
+      return failed(onStatus(response.status, null));
     }
     // 압축을 푼 뒤의 크기를 센다. content-length는 믿지 않는다.
     let size = 0;
@@ -70,6 +77,7 @@ async function receive(url: string, init: BunFetchRequestInit, onStatus: (status
       if (size > UPSTREAM_MAX_BYTES) return failed({ code: "too_large", reason: "upstream_bytes" });
       chunks.push(chunk);
     }
+    if (response.status === 404) return failed(onStatus(404, Buffer.concat(chunks)));
     return { ok: true, type: (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase(), bytes: Buffer.concat(chunks) };
   } catch {
     // 200 뒤에 연결이 끊겨도 여기로 온다. 받은 데까지만 온전한 답처럼 넘기지 않는다.
@@ -78,6 +86,14 @@ async function receive(url: string, init: BunFetchRequestInit, onStatus: (status
 }
 
 const textOf = (bytes: Buffer): string => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+
+function jsonOf(bytes: Buffer): unknown {
+  try {
+    return JSON.parse(textOf(bytes));
+  } catch {
+    return undefined;
+  }
+}
 
 // 주소는 배포가 정한 하나이고 경로는 signals-request.ts가 만든 것만 온다. 토큰도 부른 쪽의 머리도 싣지 않는다.
 export async function getSignals(origin: string, path: string, signal: AbortSignal): Promise<SignalResult> {
@@ -93,38 +109,44 @@ export async function getSignals(origin: string, path: string, signal: AbortSign
 }
 
 export function createUpstream(options: UpstreamOptions): Upstream {
-  const token = async (): Promise<string | null> => {
+  // 파일 읽기는 취소할 수 없다. 멈춘 읽기가 요청마다 쌓이지 않게 끝나지 않은 읽기는 경로마다 하나만 두고 함께 기다린다.
+  const reading = new Map<string, Promise<string>>();
+  const read = (path: string): Promise<string> => {
+    const started = reading.get(path) ?? options.readText(path).finally(() => reading.delete(path));
+    reading.set(path, started);
+    return started;
+  };
+  // signal이 서면 읽기를 기다리지 않고 던진다. 늦게 끝난 읽기의 값은 아무도 쓰지 않는다.
+  const readUntil = async (path: string, signal: AbortSignal): Promise<string> => {
+    const stopped = Promise.withResolvers<never>();
+    const stop = () => stopped.reject(new Error("aborted"));
+    if (signal.aborted) stop();
+    signal.addEventListener("abort", stop);
     try {
-      const text = (await options.readText(options.tokenFile)).trim();
-      return /^[\x21-\x7e]{1,16384}$/.test(text) ? text : null;
-    } catch {
-      return null;
+      return await Promise.race([read(path), stopped.promise]);
+    } finally {
+      signal.removeEventListener("abort", stop);
     }
   };
-  const ca = async (): Promise<string | null> => {
-    try {
-      const text = await options.readText(options.caFile);
-      return text.includes("-----BEGIN CERTIFICATE-----") ? text : null;
-    } catch {
-      return null;
-    }
+  const trusted = async (signal: AbortSignal): Promise<{ readonly ok: true; readonly bearer: string; readonly ca: string } | Failed> => {
+    const unread = (reason: "token_unreadable" | "ca_unreadable") => failed(signal.aborted ? { code: "upstream_timeout" } : { code: "relay_not_ready", reason });
+    const bearer = await readUntil(options.tokenFile, signal).then((text) => text.trim(), () => "");
+    if (!/^[\x21-\x7e]{1,16384}$/.test(bearer)) return unread("token_unreadable");
+    const ca = await readUntil(options.caFile, signal).catch(() => "");
+    return ca.includes("-----BEGIN CERTIFICATE-----") ? { ok: true, bearer, ca } : unread("ca_unreadable");
   };
 
   return {
-    async ready() {
-      return (await token()) !== null && (await ca()) !== null;
-    },
+    ready: async (signal) => (await trusted(signal)).ok,
     async get(path, signal) {
-      const bearer = await token();
-      if (bearer === null) return failed({ code: "relay_not_ready", reason: "token_unreadable" });
-      const trust = await ca();
-      if (trust === null) return failed({ code: "relay_not_ready", reason: "ca_unreadable" });
+      const trust = await trusted(signal);
+      if (!trust.ok) return trust;
       const received = await receive(
         `${options.apiUrl}${path}`,
         {
-          headers: { authorization: `Bearer ${bearer}`, accept: "application/json", "accept-encoding": "identity" },
+          headers: { authorization: `Bearer ${trust.bearer}`, accept: "application/json", "accept-encoding": "identity" },
           // rejectUnauthorized를 적어 두지 않으면 NODE_TLS_REJECT_UNAUTHORIZED=0이 검증을 끈다.
-          tls: { ca: trust, rejectUnauthorized: true },
+          tls: { ca: trust.ca, rejectUnauthorized: true },
         },
         statusFailure,
         signal,

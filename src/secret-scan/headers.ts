@@ -3,6 +3,7 @@
 // 끝이 분명하지 않으면 더 가린다. WWW-Authenticate는 서버가 묻는 방식과 realm이라 보지 않는다.
 
 import { markEnd, withoutMarks } from "./mark.ts";
+import { AUTHORIZATION_NAME, COOKIE_NAME, isCookieAttribute, TOKEN_HEADER } from "./names.ts";
 
 export interface HeaderValue {
   readonly nameAt: number;
@@ -12,23 +13,6 @@ export interface HeaderValue {
   readonly quote: string | undefined;
 }
 
-// 구분자를 뺀 칸 이름(redact.ts)에도 그대로 듣도록 구분자는 모두 있어도 없어도 되는 꼴로 적는다.
-export const COOKIE_NAME = "cookies?2?(?:[ _-]?(?:value|header|string|raw))?";
-export const AUTHORIZATION_NAME = "authorization(?:[ _-]?(?:value|header))?";
-// 로그인 세션과 위조 방지 값의 이름. session, sid처럼 넓은 이름은 앱의 실행이나 연결도 뜻해 쿠키 안에서만 가린다.
-export const SESSION_NAME =
-  "(?:sess(?:ion)?[_-]?id(?!_used)|connect\\.?sid|(?:grafana|laravel|rails|django|flask|ci|auth|user|login|web|app)_?session|[cx]srf|code_?verifier)(?![A-Za-z])";
-// 쿠키의 설정이지 값이 아닌 이름.
-const ATTRIBUTES = "name|path|domain|secure|http_?only|same_?-?site|(?:original_?)?max_?-?age|_?expires|signed|partitioned|priority|enabled|policy|count|size|prefix|jar|file|consent";
-// 쿠키 묶음에서 하나를 짚은 이름(cookies.sid, cookies["sid"], cookie_session). 소스 파일 이름(cookie.ts:12)은 아니다.
-export const COOKIE_MEMBER =
-  "cookies?(?:_(?:session|sid|sess|auth|jwt|user|id)(?![A-Za-z0-9])|(?:\\.|\\[\\\\{0,3}[\"']?)" +
-  `(?!(?:[\\w.-]{0,32}[._-])?(?:${ATTRIBUTES}|[jt]sx?|[cm]js|go|py|rb|rs|php|java)(?![A-Za-z0-9]))[\\w.-]{1,32}(?:\\\\{0,3}["']?\\])?)`;
-const ATTRIBUTE = new RegExp(`^(?:${ATTRIBUTES})$`, "i");
-export const isCookieAttribute = (name: string): boolean => ATTRIBUTE.test(name);
-
-// 값이 공백 없는 낱말 하나인 머리글.
-const TOKEN_HEADER = "(?<![A-Za-z0-9])(?:x-(?:[a-z0-9]{1,20}-){0,4}(?:key|token|secret|auth|password|jwt|assertion|session)|private-token|api-key|cf-access-(?:token|jwt-assertion)|ocp-apim-subscription-key)";
 // 이름과 값이 이웃한 글자로 찍힌 꼴(['Cookie', 'a=b'], (b'cookie', b'a=b'))의 사이. 묶음을 여러 줄로 찍으면 줄이 바뀐다.
 const NEIGHBOR = `(?:[ \\t]{0,8}|(?:\\r?\\n|(?:\\\\{1,8}r)?\\\\{1,8}n)[ \\t]{1,64})b?(?=\\\\{0,8}["'])`;
 // Node는 원형 없는 객체를 이렇게 찍는다.
