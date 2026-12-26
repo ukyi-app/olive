@@ -1343,13 +1343,21 @@ export interface InputSource {
 }
 
 // 원문의 수명을 어디까지 보고 정하는가. input은 그 입력 하나, session은 그 입력을 넣은 세션의 입력 전체다. 본체가 쓴 글(작업 질문)에는
-// 같은 세션의 다른 입력에서 나온 내용이 섞일 수 있어 session으로 본다.
-export const SOURCE_SCOPES = ["input", "session"] as const;
+// 같은 세션의 다른 입력에서 나온 내용이 섞일 수 있어 session으로 본다. result는 만료와 취소를 부탁한 입력 하나로, 잊음을 세션 전체로 본다:
+// 결과를 읽을 수 있는 기한은 부탁한 입력의 만료이지만, 잊은 말에서 나온 질문의 결과는 남기지 않는다.
+export const SOURCE_SCOPES = ["input", "session", "result"] as const;
 export type SourceScope = (typeof SOURCE_SCOPES)[number];
+
+// 세션 하나에 넣은 입력들의 가장 이른 만료와, 그 가운데 잊은 것이 있는가. 넣은 입력이 없으면 만료는 null이다.
+export interface SessionSource {
+  expiresAt: number | null;
+  forgotten: boolean;
+}
 
 // 세션 하나에 넣은 입력의 순번 범위(from 초과 to 이하)와 그 세션을 시작한 시각.
 interface SessionSpan {
   sessionId: string;
+  runId: string;
   startedAt: number;
   from: number;
   to: number;
@@ -3184,6 +3192,7 @@ export class Ledger {
 
   // 입력 하나의 원문 수명. 접수하지 않은 입력이면 null이다. 그 원문에서 만든 사본의 기한은 expiresAt을 그대로 쓴다.
   // scope가 session이면 그 입력을 넣은 세션의 입력 전체에서 가장 이른 만료를 내고, 그 가운데 하나라도 만료됐거나 잊었으면 끝난 것이다.
+  // result면 만료는 그 입력의 것이고, 세션의 입력 하나라도 잊었으면 끝난 것이다.
   inputSource(query: { requestId: string; now: number; scope?: SourceScope }): Read<InputSource | null> {
     const v = exact(query, ["requestId", "now", "scope"], "inputSource");
     const requestId = str(v.requestId, UUID, "requestId");
@@ -3200,8 +3209,20 @@ export class Ledger {
       if (scope === "input") return own;
       return this.#spansOf(requestId, safe(row.seq, "inputs.seq")).reduce((source, span) => {
         const { expiresAt, forgotten } = this.#spanSource(span);
+        if (scope === "result") return { ...source, ended: source.ended || forgotten };
         return expiresAt === null ? source : { expiresAt: Math.min(source.expiresAt, expiresAt), ended: source.ended || forgotten || expiresAt <= now };
       }, own);
+    });
+  }
+
+  // 그 실행의 세션에 넣은 입력들의 수명. 세션 박자가 세션을 새로 열지 정할 때 읽는다. 세션을 시작한 적이 없는 실행이면 null이다.
+  // 넣었다는 영수증이 아직 오지 않은 입력은 세지 않는다: 대기 입력은 다음 세션의 것이기도 해서, 세면 교체가 되풀이된다.
+  sessionSource(query: { runId: string }): Read<SessionSource | null> {
+    const v = exact(query, ["runId"], "sessionSource");
+    const runId = str(v.runId, UUID, "runId");
+    return this.#read(() => {
+      const span = this.#sessionSpans().find((each) => each.runId === runId);
+      return span === undefined ? null : this.#spanSource(span);
     });
   }
 
@@ -3211,14 +3232,14 @@ export class Ledger {
   #sessionSpans(): SessionSpan[] {
     const rows = this.#db
       .query(
-        `SELECT s.session_id, s.processed_seq, (SELECT MIN(i.issued_at) FROM instructions i WHERE i.run_id = s.run_id AND i.action = 'session_start') AS started_at
+        `SELECT s.session_id, s.run_id, s.processed_seq, (SELECT MIN(i.issued_at) FROM instructions i WHERE i.run_id = s.run_id AND i.action = 'session_start') AS started_at
            FROM sessions s ORDER BY s.start_seq`,
       )
-      .all() as { session_id: string; processed_seq: number; started_at: number | null }[];
+      .all() as { session_id: string; run_id: string; processed_seq: number; started_at: number | null }[];
     let from = 0;
     return rows.map((row) => {
       const to = Math.max(from, safe(row.processed_seq, "sessions.processed_seq"));
-      const span = { sessionId: row.session_id, startedAt: row.started_at ?? 0, from, to };
+      const span = { sessionId: row.session_id, runId: row.run_id, startedAt: row.started_at ?? 0, from, to };
       from = to;
       return span;
     });
@@ -3238,7 +3259,7 @@ export class Ledger {
   // 범위에 든 입력의 가장 이른 만료와, 잊은 것이 있는가. 세션을 시작하기 전에 이미 만료된 입력은 그 세션에 넣은 적이 없으므로 뺀다:
   // 넣으면 감독이 오래 꺼져 있던 뒤의 첫 세션에서 모든 부탁이 닫힌다. 잊은 입력은 언제 넣었는지 시계로 가를 수 없을 때가 있어 늘 센다.
   // 취소는 세지 않는다: 넣기 전에 취소한 대기 입력과 구별되지 않고, 취소는 원문을 지우라는 뜻이 아니다.
-  #spanSource(span: SessionSpan): { expiresAt: number | null; forgotten: boolean } {
+  #spanSource(span: SessionSpan): SessionSource {
     const forgotten = this.#sourceDigestColumn ? "source_forgotten" : "0";
     const row = this.#db
       .query(`SELECT MIN(source_expires_at) AS expires_at, MAX(${forgotten}) AS forgotten FROM inputs WHERE seq > ? AND seq <= ? AND (${forgotten} <> 0 OR source_expires_at > ?)`)
@@ -3250,16 +3271,17 @@ export class Ledger {
     return (this.#db.query(`SELECT request_id FROM inputs WHERE ${this.#sourceEnded()} ORDER BY seq`).all(now) as { request_id: string }[]).map((row) => row.request_id);
   }
 
-  // inputSource(scope: "session")가 끝났다고 답하는 입력 전부. 두 판정이 갈리면 읽히지 않는 질문이 남거나 읽히는 질문이 지워진다.
-  #endedInSession(now: number): string[] {
+  // inputSource가 같은 scope로 끝났다고 답하는 입력 전부. 두 판정이 갈리면 읽히지 않는 글이 남거나 읽히는 글이 지워진다.
+  #endedInSession(now: number, scope: "session" | "result"): string[] {
     const ended = new Set(this.#endedInputs(now));
     const closed = new Set<string>();
     const spans = this.#sessionSpans();
     let open = { expiresAt: Number.POSITIVE_INFINITY, forgotten: false };
+    const closes = () => open.forgotten || (scope === "session" && open.expiresAt <= now);
     for (const span of spans) {
       const { expiresAt, forgotten } = this.#spanSource(span);
       open = { expiresAt: expiresAt ?? Number.POSITIVE_INFINITY, forgotten };
-      if (!forgotten && open.expiresAt > now) continue;
+      if (!closes()) continue;
       closed.add(span.sessionId);
       for (const row of this.#db.query("SELECT request_id FROM inputs WHERE seq > ? AND seq <= ?").all(span.from, span.to) as { request_id: string }[]) ended.add(row.request_id);
     }
@@ -3272,7 +3294,7 @@ export class Ledger {
         const expiresAt = safe(row.source_expires_at, "inputs.source_expires_at");
         const forgotten = row.source_forgotten !== 0;
         if (forgotten || expiresAt > last.startedAt) open = { expiresAt: Math.min(open.expiresAt, expiresAt), forgotten: open.forgotten || forgotten };
-        if (open.forgotten || open.expiresAt <= now) ended.add(row.request_id);
+        if (closes()) ended.add(row.request_id);
       }
     }
     if (closed.size > 0) {
@@ -3307,7 +3329,7 @@ export class Ledger {
     const v = exact(input, ["now", "scope"], "peekEndedInputs");
     const now = time(v.now, "now");
     const scope = oneOf(v.scope, SOURCE_SCOPES, "scope");
-    return this.#peek(() => (scope === "input" ? this.#endedInputs(now) : this.#endedInSession(now)));
+    return this.#peek(() => (scope === "input" ? this.#endedInputs(now) : this.#endedInSession(now, scope)));
   }
 
   // 결과 보고가 적은 결과의 자리 전부. 확정했는지와 상관없다: 아직 검사하지 않은 결과도 장부가 가리키는 글이다.

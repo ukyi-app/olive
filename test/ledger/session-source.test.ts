@@ -1,9 +1,9 @@
-// 세션 전체로 본 원문의 수명(inputSource와 peekEndedInputs의 scope "session"). 본체가 쓴 질문에는 같은 세션의 다른 입력에서 나온 내용이
+// 세션 전체로 본 원문의 수명(inputSource와 peekEndedInputs의 scope "session"·"result", 세션 박자가 읽는 sessionSource). 본체가 쓴 질문에는 같은 세션의 다른 입력에서 나온 내용이
 // 섞일 수 있어, 그 세션에 넣은 입력 가운데 가장 이른 만료를 따르고 하나라도 잊으면 닫힌다. 실제 장부 파일에 공개 쓰기로 세션과 처리
 // 위치를 적고 본다. 두 읽기는 늘 같은 입력을 닫혔다고 해야 하므로 view가 물을 때마다 대조한다.
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { type Ledger, LedgerInputError, loadMigrations, type SourceScope } from "../../src/ledger/index.ts";
+import { type Ledger, LedgerInputError, loadMigrations, SOURCE_SCOPES, type SourceScope } from "../../src/ledger/index.ts";
 import { beginSession, digest, id, must, NOW, open, ready, tempDir, tempPath } from "./helpers.ts";
 
 const HOUR = 3_600_000;
@@ -29,16 +29,18 @@ function world(options: Parameters<typeof open>[1] = {}) {
       const jobId = id();
       must(ledger.applyFrontDoorForget({ sender: "front-door", jobId, requestDigest: digest(`forget ${jobId}`), sourceRef, now }));
     },
-    // 그 입력의 수명. 같은 시각의 목록과 어긋나면 던진다.
+    // 그 입력의 수명. 같은 시각의 목록과 어느 scope에서든 어긋나면 던진다.
     view(owner: string, now: number, scope: SourceScope = "session") {
-      const listed = ledger.peekEndedInputs({ now, scope });
-      if (!listed.known) throw new Error("목록 모름");
-      const single = owners.filter((each) => {
-        const read = ledger.inputSource({ requestId: each, now, scope });
-        if (!read.known || read.value === null) throw new Error("수명 모름");
-        return read.value.ended;
-      });
-      expect([...listed.value].sort()).toEqual(single.sort());
+      for (const each of SOURCE_SCOPES) {
+        const listed = ledger.peekEndedInputs({ now, scope: each });
+        if (!listed.known) throw new Error("목록 모름");
+        const single = owners.filter((requestId) => {
+          const read = ledger.inputSource({ requestId, now, scope: each });
+          if (!read.known || read.value === null) throw new Error("수명 모름");
+          return read.value.ended;
+        });
+        expect([...listed.value].sort(), each).toEqual(single.sort());
+      }
       const read = ledger.inputSource({ requestId: owner, now, scope });
       return read.known ? read.value : read;
     },
@@ -56,6 +58,53 @@ test("같은 세션의 가장 이른 만료를 따른다: 23시간에 받은 B�
   expect(w.view(b.owner, NOW + 168 * HOUR)).toEqual({ expiresAt: NOW + 168 * HOUR, ended: true });
   expect(w.view(b.owner, NOW + 168 * HOUR, "input")).toEqual({ expiresAt: NOW + 191 * HOUR, ended: false });
   expect(w.view(a.owner, NOW + 168 * HOUR, "input")).toEqual({ expiresAt: NOW + 168 * HOUR, ended: true });
+});
+
+test("결과로 보면 만료와 취소는 부탁한 입력의 것만 닫고, 잊음은 같은 세션의 어느 말이든 닫는다. 다른 세션의 결과는 그대로다", () => {
+  const w = world();
+  const a = w.input(NOW + 5 * HOUR);
+  const b = w.input(NOW + 50 * HOUR);
+  const c = w.input(NOW + 50 * HOUR);
+  // 넣었다는 영수증이 아직 오지 않은 입력.
+  const late = w.input(NOW + 50 * HOUR);
+  const first = beginSession(w.ledger);
+  inserted(w.ledger, first.sessionId, b.seq);
+  const second = beginSession(w.ledger, { previous: first });
+  inserted(w.ledger, second.sessionId, c.seq);
+  must(w.ledger.cancelInput(a.owner, NOW));
+  expect(w.view(a.owner, NOW, "result")).toEqual({ expiresAt: NOW + 5 * HOUR, ended: true });
+  // 앞말의 만료가 지나도 뒷말의 결과는 자기 만료까지 읽힌다.
+  expect(w.view(b.owner, NOW + 6 * HOUR, "result")).toEqual({ expiresAt: NOW + 50 * HOUR, ended: false });
+  expect(w.view(b.owner, NOW + 50 * HOUR, "result")).toEqual({ expiresAt: NOW + 50 * HOUR, ended: true });
+  w.forget(a.ref);
+  expect(w.view(b.owner, NOW, "result")).toEqual({ expiresAt: NOW + 50 * HOUR, ended: true });
+  for (const other of [c, late]) expect(w.view(other.owner, NOW, "result")).toEqual({ expiresAt: NOW + 50 * HOUR, ended: false });
+  w.forget(c.ref);
+  expect(w.view(late.owner, NOW, "result")).toEqual({ expiresAt: NOW + 50 * HOUR, ended: true });
+});
+
+test("세션에 넣은 말들의 수명: 가장 이른 만료와 잊음을 내고, 다른 세션의 말과 영수증이 오지 않은 말은 세지 않는다. 시작한 적 없는 실행은 null이다", () => {
+  const w = world();
+  const a = w.input(NOW + 50 * HOUR);
+  const b = w.input(NOW + 5 * HOUR);
+  const c = w.input(NOW + 9 * HOUR);
+  const of = (runId: string) => w.ledger.sessionSource({ runId });
+  const value = (expiresAt: number | null, forgotten: boolean) => ({ known: true, value: { expiresAt, forgotten } }) as const;
+  const first = beginSession(w.ledger);
+  expect(of(first.runId)).toEqual(value(null, false));
+  inserted(w.ledger, first.sessionId, b.seq);
+  must(w.ledger.cancelInput(a.owner, NOW));
+  w.forget(c.ref);
+  expect(of(first.runId)).toEqual(value(NOW + 5 * HOUR, false));
+  const second = beginSession(w.ledger, { previous: first });
+  expect(of(second.runId)).toEqual(value(null, false));
+  inserted(w.ledger, second.sessionId, c.seq);
+  expect(of(second.runId)).toMatchObject({ known: true, value: { forgotten: true } });
+  expect(of(first.runId)).toEqual(value(NOW + 5 * HOUR, false));
+  w.forget(a.ref);
+  expect(of(first.runId)).toMatchObject({ known: true, value: { forgotten: true } });
+  expect(of(id())).toEqual({ known: true, value: null });
+  expect(() => w.ledger.sessionSource({ runId: "세션" })).toThrow(LedgerInputError);
 });
 
 test("하나라도 잊으면 닫힌다: 먼저 넣은 입력이든 나중에 넣은 입력이든 같다. 취소는 그 입력만 닫는다", () => {

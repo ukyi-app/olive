@@ -475,7 +475,8 @@
 | `cancelToolRequest({ owner, ref, sessionId, callId, now })` | 쓰기 모드 `continue`. 대기 부탁은 `not_started`로, 이은 부탁은 그 실행의 취소로 적고 `{ ok: true, phase }`(지시를 적었으면 `instruction`도) 또는 거절 | `requestCancel` |
 | `assignToolRequest(input)` | 쓰기 모드 `start`. 대기 부탁을 새 실행 줄에 잇고 `{ ok: true, outcome, run }`(`outcome`은 `assigned`·`already_assigned`) 또는 거절 | 없음(배정기가 부른다) |
 | `listWaitingToolRequests()` | `Read<WaitingToolRequest[]>`. 대기이고 실행에 이어지지 않은 부탁 전부. 아래 "대기 부탁의 목록" | 없음(배정기가 읽는다) |
-| `inputSource({ requestId, now, scope? })` | `Read<InputSource \| null>`. 소유자 입력(`scope`가 `session`이면 그 세션에 넣은 입력 전체)의 원문 만료와 끝났는지. 아래 "입력 원문의 수명" | `briefs.store`·`inputPinned`·`readResult`(결과 보관소와 함께) |
+| `inputSource({ requestId, now, scope? })` | `Read<InputSource \| null>`. 소유자 입력(`scope`가 `session`이면 그 세션에 넣은 입력 전체, `result`면 잊음만 세션 전체)의 원문 만료와 끝났는지. 아래 "입력 원문의 수명" | `briefs.store`·`inputPinned`·`readResult`(결과 보관소와 함께) |
+| `sessionSource({ runId })` | `Read<SessionSource \| null>`. 그 실행의 세션에 넣은 입력의 가장 이른 만료와 잊은 것이 있는지. 같은 절 | 없음(세션 박자가 읽는다) |
 | `endedInputs({ now })` | `Read<string[]>`. 원문을 더 쓸 수 없는 입력의 요청 ID. 같은 절 | 없음 |
 | `peekEndedInputs({ now, scope })` | `Read<string[]>`. `inputSource`가 같은 `scope`로 끝났다고 답하는 입력 전부. 같은 절 | 없음(질문과 작업자 결과의 정리가 읽는다) |
 
@@ -498,7 +499,7 @@
 - **모름:** 읽기가 실패하면 `{ known: false }`다. 소유자 입력 줄이 없거나 꼴이 어긋난 줄은 빼지 않고 `corrupt`로 닫는다. 빼면 그 부탁이 대기로 남은 채 영영 배정되지 않는다.
 - **소유자를 가리지 않는다:** 감독 안쪽(배정기)의 읽기이고 모든 소유자의 부탁을 낸다. 두 조회(`findToolRequest`·`readToolRequest`)의 소유자 대조는 그대로이고, 이 읽기를 도구 처리기(`src/supervisor/scheduler/tools.ts`)의 포트에 잇지 않는다. 이으면 본체가 남의 부탁의 참조와 존재를 알게 된다.
 
-### 입력 원문의 수명(`inputSource`·`endedInputs`·`peekEndedInputs`)
+### 입력 원문의 수명(`inputSource`·`sessionSource`·`endedInputs`·`peekEndedInputs`)
 
 작업 질문은 소유자 입력의 원문에서 나온 사본이라 원문의 만료를 이어받고, 원문을 더 쓸 수 없으면 함께 쓸 수 없다. 세 읽기가 그 판정을 낸다. 장부를 바꾸지 않고, 원문 참조는 싣지 않는다.
 
@@ -508,6 +509,8 @@
   - **세션에 넣은 입력:** 앞 세션들의 처리 위치(`sessions.processed_seq`) 뒤부터 그 세션의 처리 위치까지의 순번이다. 처리 위치보다 뒤의 입력은 넣었다는 영수증이 아직 오지 않은 것이라 가장 최근 세션의 것으로 본다. 영수증을 잃고 세션이 바뀐 경우까지 덮으려고 부탁 줄이 적은 세션(`tool_requests.session_id`)도 함께 본다.
   - **세지 않는 것:** 다른 입력의 취소(넣기 전에 취소한 대기 입력과 구별되지 않는다), 세션을 시작하기 전에 이미 만료된 입력(그 세션에 넣은 적이 없다). 넣지 않고 지나간 입력을 잊으면 넣은 것처럼 닫힌다: 구별할 근거가 없어 닫는 쪽을 고른다.
   - **세션 줄이 없으면** 그 입력 하나의 수명이다.
+- **`scope: "result"`는 만료와 취소를 부탁한 입력의 것만, 잊음을 그 세션 전체의 것으로 본다.** 작업자 결과를 읽을 수 있는 기한은 부탁한 입력의 만료다. `session`으로 보면 다른 말의 만료까지 따라가 그 기간이 줄어든다. 잊은 말에서 나온 질문의 결과는 남기지 않는다. 세션의 범위는 `session`과 같다. 잊음 칸이 없는 앞 판에서는 `input`과 같다.
+- **`sessionSource`는 실행 하나의 세션에 넣은 입력의 가장 이른 만료(`expiresAt`, 없으면 `null`)와 잊은 것이 있는지(`forgotten`)다.** 범위와 세지 않는 것은 위와 같고, 영수증이 아직 오지 않은 입력도 세지 않는다: 대기 입력은 다음 세션의 것이기도 해서, 세면 세션 박자의 교체가 되풀이된다. 세션을 시작한 적이 없는 실행이면 `null`이다.
 - **`endedInputs`·`peekEndedInputs`:** 저장한 질문의 정리(`src/supervisor/scheduler/result-store.ts`의 `sweepBriefs`)가 머리의 기한 전에도 지울 질문의 소유자다. 부탁의 원본 참조가 아니라 입력을 낸다: 저장한 뒤 장부에 적히지 못한 질문은 부탁 줄이 없어, 참조로 내면 잊은 입력의 그 질문이 기한까지 남는다. 작업자 결과의 정리(같은 파일의 `sweepResults`)도 이 목록의 입력이 낸 결과를 지운다. 확정돼 장부에 적힌 결과도 같다.
 - **시각:** 부르는 쪽이 판정에 쓴 `now`를 받는다. 장부 시계를 따로 읽으면 두 판정의 시각이 갈린다.
 - **모름:** 읽기가 실패하면 `{ known: false }`이고 `null`이나 빈 목록이 아니다. 시험은 `test/ledger/input-source.test.ts`, 세션 전체는 `test/ledger/session-source.test.ts`.
