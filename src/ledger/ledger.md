@@ -348,7 +348,7 @@
 
 ## 계정 상태(판 20)
 
-실패의 판정이 계정에 남긴 상태를 감독이 다시 떠도 잃지 않게 한다. 상태를 정하는 계산과 부르는 쪽이 지킬 것은 `src/supervisor/accounts/account-judge.md`에 있다. **아직 부르는 곳이 없다.** SQL과 값 확인은 `accounts.ts`이고 `Ledger`의 함수는 트랜잭션과 거절만 맡는다.
+실패의 판정이 계정에 남긴 상태를 감독이 다시 떠도 잃지 않게 한다. 상태를 정하는 계산과 부르는 쪽이 지킬 것은 `src/supervisor/accounts/account-judge.md`에 있다. 관리자의 해제와 수동 선택은 감독 관리 통로의 계정 명령(README "계정")이 부르고, **실패와 성공을 적는 함수는 아직 부르는 곳이 없다.** SQL과 값 확인은 `accounts.ts`이고 `Ledger`의 함수는 트랜잭션과 거절만 맡는다.
 
 | 함수 | 하는 일 | 돌려주는 것 |
 |---|---|---|
@@ -358,6 +358,7 @@
 | `setAccountPick`, `clearAccountPick` | 수동 선택을 넣고 되돌린다 | `clearAccountPick`은 `cleared` |
 | `setAccountGrant`, `accountGrant` | 지급 예정을 넣고 읽는다 | 읽기는 값이나 `null` |
 | `accountCandidates` | `chooseCandidate`의 `accounts`와 `manual` | 등록 목록에 없는 계정의 줄은 `enabled: false`로 싣는다 |
+| `readAccountView`(`accounts.ts`의 함수) | 상태, 거절, 수동 선택의 모든 줄. 관리 통로의 계정 명령이 읽는 꼴 | 던진다. 부르는 쪽이 장부를 고장으로 표시하지 않는 읽기로 감싼다 |
 
 - **푼 줄은 읽기에서 빠지고 표에는 푼 때가 남는다.** 줄을 지우면 해제 뒤에 되풀이해 온 같은 실패가 새 실패로 보여 다시 막는다. 푼 때와 같거나 이른 실패는 듣지 않는다(예외는 아래 "시계가 멈춘 동안"). 푼 때는 뒤에 한도나 성공이 와도 남는다.
 - **적은 차례가 아니라 일어난 때가 가른다.** 뒤늦게 도착한 사실도 때의 차례대로 적은 것과 같은 상태를 남긴다.

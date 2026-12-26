@@ -1,6 +1,6 @@
 // 판정이 계정에 남길 상태와 다시 확인할 때를 계산하고, 역할의 순서에서 다음 후보 하나를 고른다.
 // 지금 시각도 상태도 인자로 받는다. 비상 정지와 "한 후보의 확인은 한 실행만"은 부르는 쪽이 지킨다.
-import type { Role } from "../../contract/v1/index.ts";
+import { type Role, ROLES } from "../../contract/v1/index.ts";
 import { type AuthMethod, ROLE_POLICIES } from "../roles/policy.ts";
 import type { AccountRef } from "./fixed.ts";
 import { isTime, type Verdict } from "./judge.ts";
@@ -13,6 +13,9 @@ const RETRY = 30 * MINUTE;
 const OPENS_WITHIN = 32 * DAY;
 
 export type Seat = "orchestrator" | Role;
+export const SEATS: readonly Seat[] = ["orchestrator", ...ROLES];
+// 그 역할이 쓸 수 있는 방식.
+export const methodsOf = (seat: Seat): readonly AuthMethod[] => (seat === "orchestrator" ? ["subscription"] : Object.hasOwn(ROLE_POLICIES, seat) ? ROLE_POLICIES[seat].methods : []);
 const isSeat = (value: unknown): value is Seat => value === "orchestrator" || (typeof value === "string" && Object.hasOwn(ROLE_POLICIES, value));
 
 const TIMED_STATES = ["limited", "spend_limited", "exhausted", "held"] as const;
@@ -75,7 +78,7 @@ export interface AccountOrder {
 }
 
 export function candidatesFor(seat: Seat, order: AccountOrder): AccountRef[] {
-  const methods: readonly AuthMethod[] = seat === "orchestrator" ? ["subscription"] : Object.hasOwn(ROLE_POLICIES, seat) ? ROLE_POLICIES[seat].methods : [];
+  const methods = methodsOf(seat);
   const line = (method: AuthMethod, accounts: readonly string[]) => (methods.includes(method) ? accounts.map((account) => ({ account, method })) : []);
   return [...line("api_key", order.creditsEnabled === true ? order.credits : []), ...line("subscription", order.subscriptions)];
 }

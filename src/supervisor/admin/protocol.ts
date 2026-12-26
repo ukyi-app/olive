@@ -31,7 +31,22 @@ export const STATUS_SCHEMA = "olive-supervisor-status/v1";
 export const STATUS_MAX_COUNT = 1_000_000;
 
 // 관리 명령. 새 명령은 이 표와 commands.ts의 처리기 표에 함께 더한다.
-export const ADMIN_COMMANDS = ["status", "test-job", "holds", "close-unconfirmed", "abandon-result", "close-store-reset", "release-hold", "waive-finalize"] as const;
+export const ADMIN_COMMANDS = [
+  "status",
+  "test-job",
+  "holds",
+  "close-unconfirmed",
+  "abandon-result",
+  "close-store-reset",
+  "release-hold",
+  "waive-finalize",
+  "accounts",
+  "account-status",
+  "account-use",
+  "account-auto",
+  "account-unlock",
+  "account-resume",
+] as const;
 export type AdminCommand = (typeof ADMIN_COMMANDS)[number];
 
 // 자리 풀기(D-149 ④, D-156)의 쓰기 명령과 칸. 장부 쓰기마다 명령 하나다: 관리자 닫기(closeRunByOperator, pod_replaced), 결과 포기
@@ -54,6 +69,23 @@ export const RELEASE_FIELDS: { readonly [Command in ReleaseCommand]: readonly st
 };
 export const isReleaseCommand = (value: unknown): value is ReleaseCommand => typeof value === "string" && (RELEASE_COMMANDS as readonly string[]).includes(value);
 
+// 계정 명령(README "계정")의 칸. 차례는 관리 진입점의 argv 차례이고 값은 모두 문자열이다. accounts는 칸이 없다.
+// account-use의 minutes만 뺄 수 있다. 빼면 감독이 ACCOUNT_PICK_MINUTES.standard를 쓴다.
+export const ACCOUNT_WRITES = ["account-use", "account-auto", "account-unlock", "account-resume"] as const;
+export type AccountWrite = (typeof ACCOUNT_WRITES)[number];
+export type AccountCommand = "account-status" | AccountWrite;
+export const ACCOUNT_FIELDS: { readonly [Command in AccountCommand]: readonly string[] } = {
+  "account-status": ["account"],
+  "account-use": ["account", "method", "seat", "minutes"],
+  "account-auto": ["seat"],
+  "account-unlock": ["account", "method"],
+  "account-resume": ["account", "seat"],
+};
+export const isAccountWrite = (value: unknown): value is AccountWrite => typeof value === "string" && (ACCOUNT_WRITES as readonly string[]).includes(value);
+export const isAccountCommand = (value: unknown): value is AccountCommand => value === "account-status" || isAccountWrite(value);
+// 수동 선택이 이어지는 시간(분). 끝이 없는 선택은 만들 수 없다.
+export const ACCOUNT_PICK_MINUTES = { standard: 24 * 60, max: 7 * 24 * 60 } as const;
+
 // 시험 작업 넣기(test-job, D-98·D-101)의 칸. 차례는 관리 진입점의 argv 차례다. 값의 꼴은 감독이 장부의 규칙으로 본다
 // (supervisor/admin/test-job.ts). 이 파일은 장부를 import하지 않으므로 여기서는 칸의 이름과 수만 정한다.
 export const TEST_JOB_FIELDS = ["owner", "key", "role", "purpose", "sourceRef", "inputDigest"] as const;
@@ -64,7 +96,9 @@ export type AdminCall =
   | { readonly command: "status" }
   | { readonly command: "holds" }
   | { readonly command: "test-job"; readonly job: TestJobRequest }
-  | { readonly command: ReleaseCommand; readonly fields: Readonly<Record<string, string>> };
+  | { readonly command: ReleaseCommand; readonly fields: Readonly<Record<string, string>> }
+  | { readonly command: "accounts" }
+  | { readonly command: AccountCommand; readonly fields: Readonly<Record<string, string>> };
 // 시험 작업의 답: created는 이 요청이 새 줄을 적었다, existing은 같은 소유자·키·내용의 줄이 이미 있어 적지 않았다.
 export const TEST_JOB_OUTCOMES = ["created", "existing"] as const;
 export type TestJobOutcome = (typeof TEST_JOB_OUTCOMES)[number];
@@ -144,6 +178,77 @@ export interface ReleaseAnswer {
   readonly slotFree: boolean | null;
 }
 
+// 계정 명령의 답. 칸을 바꾸면 판을 올린다(CLI는 따로 배포된다). 계정은 별칭으로만 싣고 까닭은 아래의 닫힌 이름뿐이다.
+export const ACCOUNTS_SCHEMA = "olive-accounts/v1";
+export const ACCOUNT_ACTION_SCHEMA = "olive-account-action/v1";
+// 이 파일은 장부와 판단 조각을 import하지 않으므로 이름을 다시 둔다. 같은지는 test/supervisor/admin/accounts.test.ts가 대조한다.
+export const ACCOUNT_ALIAS = /^[a-z0-9][a-z0-9-]{0,31}$/;
+export const ACCOUNT_METHODS = ["subscription", "api_key"] as const;
+export const ACCOUNT_SEAT_NAMES = ["orchestrator", "diagnosis", "isolated_reader", "code_author", "pr_review", "memory_curator"] as const;
+// none: 막는 상태가 없다. 역할의 대기는 상태가 아니라 waits에 싣는다.
+export const ACCOUNT_STATES = ["none", "locked", "limited", "spend_limited", "exhausted", "held"] as const;
+export const ACCOUNT_CAUSES = ["rate_limit", "usage_limit_reached", "subscription_auth_failed", "api_auth_failed", "workspace_spend_limit", "api_billing_unclear"] as const;
+export const ACCOUNT_WAIT_CAUSES = ["access_policy", "subscription_billing"] as const;
+// 수동 선택의 처지. used: 그 계정이 다음 후보다. blocked: 살아 있지만 그 계정을 지금 쓰지 못한다. expired: 끝이 지났다.
+// refused: 고른 때가 앞날이거나 그 역할의 차례에서 빠진 계정이다.
+export const ACCOUNT_MANUAL = ["none", "used", "blocked", "expired", "refused"] as const;
+// 다음 후보가 없는 까닭. account_waiting: 그 역할이 거절당해 관리자를 기다린다.
+export const ACCOUNT_IDLE = ["no_candidate", "all_blocked", "account_waiting"] as const;
+export type AccountMethodName = (typeof ACCOUNT_METHODS)[number];
+export type AccountSeatName = (typeof ACCOUNT_SEAT_NAMES)[number];
+
+// 계정·방식 하나. registered가 거짓이면 등록에 없는데 장부에 남은 줄이고 enabled도 거짓이다. 때는 모두 Unix epoch ms다.
+export interface AccountRow {
+  readonly account: string;
+  readonly method: AccountMethodName;
+  readonly registered: boolean;
+  readonly enabled: boolean;
+  readonly state: (typeof ACCOUNT_STATES)[number];
+  // 상태가 none이거나 exhausted면 null이다.
+  readonly cause: (typeof ACCOUNT_CAUSES)[number] | null;
+  readonly seenAt: number | null;
+  readonly recheckAt: number | null;
+  readonly lastSuccessAt: number | null;
+  readonly waits: readonly { readonly seat: AccountSeatName; readonly cause: (typeof ACCOUNT_WAIT_CAUSES)[number]; readonly since: number }[];
+}
+export interface AccountSeatRow {
+  readonly seat: AccountSeatName;
+  // 지금 고르면 나올 후보. switching이 거짓이면 실제로 도는 계정이 아니라 계산이다.
+  readonly next: { readonly account: string; readonly method: AccountMethodName } | null;
+  // next가 있으면 null이다.
+  readonly idle: (typeof ACCOUNT_IDLE)[number] | null;
+  readonly manual: (typeof ACCOUNT_MANUAL)[number];
+  readonly pick: { readonly account: string; readonly method: AccountMethodName; readonly pickedAt: number; readonly until: number } | null;
+}
+// omitted: 답 한 줄의 상한 때문에 뺀 계정 줄의 수. switching: 이 감독이 고른 계정으로 실제로 바꾸는가.
+export interface Accounts {
+  readonly at: number;
+  readonly source: "fixed" | "file";
+  readonly switching: boolean;
+  readonly creditsEnabled: boolean;
+  readonly accounts: readonly AccountRow[];
+  readonly seats: readonly AccountSeatRow[];
+  readonly omitted: number;
+}
+// 쓰기마다 받을 수 있는 outcome. nothing_*은 풀거나 되돌릴 것이 없어 장부가 그대로라는 뜻이다.
+export const ACCOUNT_OUTCOMES = {
+  "account-use": ["picked"],
+  "account-auto": ["pick_cleared", "nothing_to_clear"],
+  "account-unlock": ["unlocked", "nothing_to_unlock"],
+  "account-resume": ["resumed", "nothing_to_resume"],
+} as const satisfies { readonly [Command in AccountWrite]: readonly string[] };
+export type AccountOutcome = (typeof ACCOUNT_OUTCOMES)[AccountWrite][number];
+// 요청에 없는 칸은 null이다. until과 effect는 picked에만 있다. effect가 blocked면 적었지만 그 계정이 지금 막혀 있다.
+export interface AccountAction {
+  readonly outcome: AccountOutcome;
+  readonly account: string | null;
+  readonly method: AccountMethodName | null;
+  readonly seat: AccountSeatName | null;
+  readonly until: number | null;
+  readonly effect: "used" | "blocked" | null;
+  readonly switching: boolean;
+}
+
 // 현관 사실의 이상 신호 건수(장부 peekStatus의 frontDoorSignals와 같은 칸). 상태 한 줄(STATUS_SCHEMA v1, CLI가 칸을 정확히 대조)에는 싣지
 // 않고 관리 통로의 상태 답에만 싣는다. 경보 판정은 하지 않는다(O16).
 export interface FrontDoorSignalCounts {
@@ -187,6 +292,23 @@ export const REFUSED_REASONS = [
   // 자리 풀기의 두 닫기: 쓰기 직전에 읽은 실행 줄의 상태가 요청의 fromState(CLI가 holds로 본 앞 상태)와 다르다. 장부를 부르지 않는다.
   // CLI는 holds를 다시 읽고 절차를 다시 고른다.
   "state_changed",
+  // 계정: 등록에도 장부에도 없는 이름.
+  "account_unknown",
+  // 고르기: 그 계정·방식이 등록에 없다, 꺼져 있다, 역할이 쓸 수 없는 방식이다, 크레딧 후보가 꺼져 있다, 역할의 차례에 없다, 잠겼다.
+  "account_not_registered",
+  "account_disabled",
+  "method_not_allowed",
+  "credits_disabled",
+  "not_in_order",
+  "method_locked",
+  // 고르기: 그 역할이 바로 그 계정에서 거절당해 기다린다. 다시 고르는 것은 해제가 아니다(account-resume).
+  "account_waiting",
+  // 고르기: 그 역할의 거절이 감독 시계의 지금과 같거나 앞날이다. 적어도 그 거절을 넘지 못한다.
+  "clock_behind",
+  // 고르기: 1분보다 짧거나 상한(ACCOUNT_PICK_MINUTES.max)보다 길다.
+  "duration_out_of_range",
+  // 잠금 풀기: 구독 밖의 방식.
+  "unlock_subscription_only",
 ] as const;
 export type RefusedReason = (typeof REFUSED_REASONS)[number];
 
@@ -265,10 +387,12 @@ export type AdminReply =
   | { readonly kind: "test_job"; readonly outcome: TestJobOutcome; readonly ref: string }
   | { readonly kind: "holds"; readonly holds: Holds }
   | { readonly kind: "release"; readonly release: ReleaseAnswer }
+  | { readonly kind: "accounts"; readonly accounts: Accounts }
+  | { readonly kind: "account_action"; readonly action: AccountAction }
   | { readonly kind: "unknown"; readonly reason: UnknownReason }
   | { readonly kind: "refused"; readonly reason: RefusedReason; readonly refusal?: LedgerRefusal };
 
-// 요청의 명령 밖 칸. status·holds는 받지 않는다. 받는 명령(test-job, 자리 풀기 쓰기)은 자기 처리기에서 칸을 검사한다.
+// 요청의 명령 밖 칸. status·holds·accounts는 받지 않는다. 받는 명령(test-job, 자리 풀기 쓰기, 나머지 계정 명령)은 자기 처리기에서 칸을 검사한다.
 export type AdminArgs = Readonly<Record<string, unknown>>;
 export type AdminRequest = { readonly ok: true; readonly command: AdminCommand; readonly args: AdminArgs } | { readonly ok: false; readonly reason: "malformed" | "unknown_command" };
 
@@ -292,13 +416,16 @@ function objectOf(line: string): Record<string, unknown> | null {
   return isRecord(value) ? value : null;
 }
 
-// 명령 이름만 주면 칸 없는 요청이다. 시험 작업의 칸은 TEST_JOB_FIELDS 차례로, 자리 풀기의 칸은 RELEASE_FIELDS 차례로 하나씩 옮긴다
+// 명령 이름만 주면 칸 없는 요청이다. 시험 작업의 칸은 TEST_JOB_FIELDS, 자리 풀기는 RELEASE_FIELDS, 계정은 ACCOUNT_FIELDS의 차례로 하나씩 옮긴다
 // (받은 객체를 펼치지 않는다).
 export function encodeRequest(call: AdminCommand | AdminCall): string {
   if (typeof call === "string") return `${JSON.stringify({ command: call })}\n`;
-  if (call.command === "status" || call.command === "holds") return `${JSON.stringify({ command: call.command })}\n`;
+  if (call.command === "status" || call.command === "holds" || call.command === "accounts") return `${JSON.stringify({ command: call.command })}\n`;
   const body: Record<string, string> = { command: call.command };
   if (call.command === "test-job") for (const field of TEST_JOB_FIELDS) body[field] = call.job[field];
+  else if (isAccountCommand(call.command)) {
+    for (const field of ACCOUNT_FIELDS[call.command]) if (Object.hasOwn(call.fields, field)) body[field] = call.fields[field]!;
+  }
   else for (const field of RELEASE_FIELDS[call.command]) body[field] = call.fields[field]!;
   return `${JSON.stringify(body)}\n`;
 }
@@ -395,6 +522,42 @@ export function releaseLine(answer: ReleaseAnswer): string {
   return JSON.stringify({ schema: RELEASE_SCHEMA, outcome: answer.outcome, runId: answer.runId, released: answer.released, slotFree: answer.slotFree });
 }
 
+// 관리 진입점이 stdout에 쓰는 계정 한 줄과 계정 쓰기 한 줄(줄바꿈 없음). 칸마다 옮긴다.
+export function accountsLine(accounts: Accounts): string {
+  return JSON.stringify({
+    schema: ACCOUNTS_SCHEMA,
+    at: accounts.at,
+    source: accounts.source,
+    switching: accounts.switching,
+    creditsEnabled: accounts.creditsEnabled,
+    accounts: accounts.accounts.map((row) => ({
+      account: row.account,
+      method: row.method,
+      registered: row.registered,
+      enabled: row.enabled,
+      state: row.state,
+      cause: row.cause,
+      seenAt: row.seenAt,
+      recheckAt: row.recheckAt,
+      lastSuccessAt: row.lastSuccessAt,
+      waits: row.waits.map((wait) => ({ seat: wait.seat, cause: wait.cause, since: wait.since })),
+    })),
+    seats: accounts.seats.map((row) => ({
+      seat: row.seat,
+      next: row.next === null ? null : { account: row.next.account, method: row.next.method },
+      idle: row.idle,
+      manual: row.manual,
+      pick: row.pick === null ? null : { account: row.pick.account, method: row.pick.method, pickedAt: row.pick.pickedAt, until: row.pick.until },
+    })),
+    omitted: accounts.omitted,
+  });
+}
+
+export function accountActionLine(action: AccountAction): string {
+  const { outcome, account, method, seat, until, effect, switching } = action;
+  return JSON.stringify({ schema: ACCOUNT_ACTION_SCHEMA, outcome, account, method, seat, until, effect, switching });
+}
+
 export function encodeReply(reply: AdminReply): string {
   let body: string;
   if (reply.kind === "status" && reply.signals !== undefined) body = `{"reply":"status","status":${statusLine(reply.status)},"signals":${signalsLine(reply.signals)}}`;
@@ -402,6 +565,8 @@ export function encodeReply(reply: AdminReply): string {
   else if (reply.kind === "test_job") body = JSON.stringify({ reply: "test_job", outcome: reply.outcome, ref: reply.ref });
   else if (reply.kind === "holds") body = `{"reply":"holds","holds":${holdsLine(reply.holds)}}`;
   else if (reply.kind === "release") body = `{"reply":"release","release":${releaseLine(reply.release)}}`;
+  else if (reply.kind === "accounts") body = `{"reply":"accounts","accounts":${accountsLine(reply.accounts)}}`;
+  else if (reply.kind === "account_action") body = `{"reply":"account_action","action":${accountActionLine(reply.action)}}`;
   else if (reply.kind === "refused" && reply.refusal !== undefined) body = JSON.stringify({ reply: "refused", reason: reply.reason, refusal: reply.refusal });
   else body = JSON.stringify({ reply: reply.kind, reason: reply.reason });
   return `${body}\n`;
@@ -454,6 +619,58 @@ function releaseOf(value: unknown): ReleaseAnswer | null {
   return { outcome: value.outcome, runId: value.runId, released: value.released, slotFree: value.slotFree };
 }
 
+const isAlias = (value: unknown): value is string => typeof value === "string" && ACCOUNT_ALIAS.test(value);
+const isTimeOrNull = (value: unknown): value is number | null => value === null || isInt(value, 1);
+const isNullOr = <T extends string>(value: unknown, list: readonly T[]): value is T | null => value === null || oneOf(value, list);
+
+function accountRowOf(value: unknown): AccountRow | null {
+  if (!isRecord(value) || !exactKeys(value, ["account", "method", "registered", "enabled", "state", "cause", "seenAt", "recheckAt", "lastSuccessAt", "waits"])) return null;
+  const { account, method, registered, enabled, state, cause, seenAt, recheckAt, lastSuccessAt } = value;
+  if (!isAlias(account) || !oneOf(method, ACCOUNT_METHODS) || typeof registered !== "boolean" || typeof enabled !== "boolean") return null;
+  if (!oneOf(state, ACCOUNT_STATES) || !isNullOr(cause, ACCOUNT_CAUSES) || !isTimeOrNull(seenAt) || !isTimeOrNull(recheckAt) || !isTimeOrNull(lastSuccessAt) || !Array.isArray(value.waits)) return null;
+  const waits: AccountRow["waits"][number][] = [];
+  for (const wait of value.waits as unknown[]) {
+    if (!isRecord(wait) || !exactKeys(wait, ["seat", "cause", "since"]) || !oneOf(wait.seat, ACCOUNT_SEAT_NAMES) || !oneOf(wait.cause, ACCOUNT_WAIT_CAUSES) || !isInt(wait.since, 1)) return null;
+    waits.push({ seat: wait.seat, cause: wait.cause, since: wait.since });
+  }
+  return { account, method, registered, enabled, state, cause, seenAt, recheckAt, lastSuccessAt, waits };
+}
+
+function accountSeatOf(value: unknown): AccountSeatRow | null {
+  if (!isRecord(value) || !exactKeys(value, ["seat", "next", "idle", "manual", "pick"])) return null;
+  const { seat, next, idle, manual, pick } = value;
+  if (!oneOf(seat, ACCOUNT_SEAT_NAMES) || !isNullOr(idle, ACCOUNT_IDLE) || !oneOf(manual, ACCOUNT_MANUAL) || (next === null) !== (idle !== null)) return null;
+  let candidate: AccountSeatRow["next"] = null;
+  if (next !== null) {
+    if (!isRecord(next) || !exactKeys(next, ["account", "method"]) || !isAlias(next.account) || !oneOf(next.method, ACCOUNT_METHODS)) return null;
+    candidate = { account: next.account, method: next.method };
+  }
+  if (pick === null) return { seat, next: candidate, idle, manual, pick };
+  if (!isRecord(pick) || !exactKeys(pick, ["account", "method", "pickedAt", "until"]) || !isAlias(pick.account) || !oneOf(pick.method, ACCOUNT_METHODS)) return null;
+  if (!isInt(pick.pickedAt, 1) || !isInt(pick.until, pick.pickedAt + 1)) return null;
+  return { seat, next: candidate, idle, manual, pick: { account: pick.account, method: pick.method, pickedAt: pick.pickedAt, until: pick.until } };
+}
+
+function accountsOf(value: unknown): Accounts | null {
+  if (!isRecord(value) || !exactKeys(value, ["schema", "at", "source", "switching", "creditsEnabled", "accounts", "seats", "omitted"]) || value.schema !== ACCOUNTS_SCHEMA) return null;
+  const { at, source, switching, creditsEnabled, omitted } = value;
+  if (!isInt(at, 1) || !oneOf(source, ["fixed", "file"]) || typeof switching !== "boolean" || typeof creditsEnabled !== "boolean" || !isInt(omitted, 0)) return null;
+  if (!Array.isArray(value.accounts) || !Array.isArray(value.seats)) return null;
+  const accounts = (value.accounts as unknown[]).map(accountRowOf);
+  const seats = (value.seats as unknown[]).map(accountSeatOf);
+  if (accounts.includes(null) || seats.includes(null)) return null;
+  return { at, source, switching, creditsEnabled, accounts: accounts as AccountRow[], seats: seats as AccountSeatRow[], omitted };
+}
+
+function accountActionOf(value: unknown): AccountAction | null {
+  if (!isRecord(value) || !exactKeys(value, ["schema", "outcome", "account", "method", "seat", "until", "effect", "switching"]) || value.schema !== ACCOUNT_ACTION_SCHEMA) return null;
+  const { outcome, account, method, seat, until, effect, switching } = value;
+  if (!oneOf(outcome, ACCOUNT_WRITES.flatMap((command): readonly AccountOutcome[] => ACCOUNT_OUTCOMES[command])) || !(account === null || isAlias(account))) return null;
+  if (!isNullOr(method, ACCOUNT_METHODS) || !isNullOr(seat, ACCOUNT_SEAT_NAMES) || !isTimeOrNull(until) || !isNullOr(effect, ["used", "blocked"]) || typeof switching !== "boolean") return null;
+  if ((outcome === "picked") !== (until !== null) || (until === null) !== (effect === null)) return null;
+  return { outcome, account, method, seat, until, effect, switching };
+}
+
 // 답 한 줄(줄바꿈 뺀 것). 꼴이 하나라도 다르면 null이다(모르는 칸, 모르는 사유, 판이 다른 상태).
 export function parseReply(line: string): AdminReply | null {
   const value = objectOf(line);
@@ -495,6 +712,16 @@ export function parseReply(line: string): AdminReply | null {
     if (!exactKeys(value, ["reply", "release"])) return null;
     const release = releaseOf(value.release);
     return release === null ? null : { kind: "release", release };
+  }
+  if (value.reply === "accounts") {
+    if (!exactKeys(value, ["reply", "accounts"])) return null;
+    const accounts = accountsOf(value.accounts);
+    return accounts === null ? null : { kind: "accounts", accounts };
+  }
+  if (value.reply === "account_action") {
+    if (!exactKeys(value, ["reply", "action"])) return null;
+    const action = accountActionOf(value.action);
+    return action === null ? null : { kind: "account_action", action };
   }
   if (value.reply === "refused" && value.reason === "ledger_refused" && exactKeys(value, ["reply", "reason", "refusal"])) {
     return oneOf(value.refusal, LEDGER_REFUSALS) ? { kind: "refused", reason: "ledger_refused", refusal: value.refusal } : null;

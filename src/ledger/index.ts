@@ -18,6 +18,8 @@ export {
   type AccountSeat,
   type AccountSuccessInput,
   type AccountSuccessOutcome,
+  type AccountView,
+  candidatesIn,
 } from "./accounts.ts";
 export { classify, type Faults, LedgerUnavailableError, UNAVAILABLE_REASONS, type UnavailableReason } from "./errors.ts";
 export { type CredentialRef, type FrontDoorSourceRef, LedgerInputError, type SourceRef } from "./input.ts";
