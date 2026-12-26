@@ -34,7 +34,7 @@ function desk() {
   const content = (role: StartContent["role"], purpose: string): StartContent => ({ role, purpose, sourceRef: `results/${id()}`, inputDigest: digest(purpose) });
   const author = { ref: authorRef, owner, retryKey: `start_worker:${owner}:change`, content: content("code_author", "change"), phase: "finalized" as Phase };
   const works: WorkRecord[] = [];
-  const state = { author: author as WorkRecord, change: PASSED as AuthorChange | undefined, valid: true, checksPassed: true, admit: "allowed" as "allowed" | "origin_not_allowed" | "account_not_allowed", unstarted: false, source: ok({ runId: authorRun, request: REQUEST }) as unknown, request: REQUEST.request };
+  const state = { author: author as WorkRecord, change: PASSED as AuthorChange | undefined, valid: true, checksPassed: true, admit: "allowed" as "allowed" | "origin_not_allowed" | "account_not_allowed", source: ok({ runId: authorRun, request: REQUEST }) as unknown, request: REQUEST.request };
   const briefs: string[] = [];
   const ports = {
     ledger: {
@@ -63,7 +63,7 @@ function desk() {
     },
     policy: { judge: () => "role_not_allowed" },
     config: { purposeBriefMaxChars: 4_000 },
-    review: { admit: () => ok(state.admit), source: () => state.source, unstarted: () => ok(state.unstarted), busy: () => ok(false) },
+    review: { admit: () => ok(state.admit), source: () => state.source, busy: () => ok(false) },
   } as unknown as ToolPorts;
   const call = (args: unknown, given: ToolPorts = ports) => handleToolCall("start_worker", args, { session: { id: "session-1", generation: 1 }, requestId: owner, callId: id(), now: NOW, stop: { known: true, stopped: false } }, given);
   const phase = (index: number, next: Phase) => void (works[index] = { ...works[index]!, phase: next });
@@ -111,7 +111,7 @@ describe("접수", () => {
     }
   });
 
-  test("도는 리뷰와 돈 리뷰(한도와 실패도)는 같은 작업을 돌려주고, 뜨지 못한 것만 상한까지 새로 맡긴다", () => {
+  test("도는 리뷰와 끝난 리뷰(한도와 실패, 시작했는지 모르는 것도)는 같은 작업을 돌려주고, 시작하지 않은 것만 상한까지 새로 맡긴다", () => {
     const d = desk();
     const { ref } = d.review() as { ref: string };
     for (const phase of ["queued", "running", "cleanup_pending", "finalized", "failed_stopped"] as Phase[]) {
@@ -119,9 +119,8 @@ describe("접수", () => {
       expect([phase, d.review()]).toMatchObject([phase, { outcome: "ok", ref }]);
     }
     expect(d.works.length).toBe(1);
-    d.state.unstarted = true;
     for (let attempt = 2; attempt <= REVIEW_ATTEMPTS_MAX; attempt += 1) {
-      d.phase(attempt - 2, attempt === 2 ? "finalized" : "not_started");
+      d.phase(attempt - 2, "not_started");
       expect(d.review()).toMatchObject({ outcome: "ok" });
       expect(d.works.at(-1)!.retryKey).toBe(reviewKeyOf(d.owner, d.authorRun, attempt));
     }
@@ -137,6 +136,20 @@ describe("접수", () => {
     expect((JSON.parse(d.briefs[0]!) as { request: string }).request).toBe("가".repeat(REQUEST_MAX_CHARS - 1));
   });
 
+  test("맡길 때의 글에 비밀이 있으면 길이와 상관없이 거절하고 아무것도 저장하지 않는다. 상한에서 잘려 비밀로 보이지 않게 되는 글도 같다", () => {
+    const [head, tail] = ["https://user:", "@example.invalid/x"];
+    const password = "placeholder-word";
+    // 비밀의 마지막 글자가 상한의 마지막 글자이고 @가 그 다음이다. 자른 뒤의 글만 보면 걸리지 않는다.
+    const long = `${"가".repeat(REQUEST_MAX_CHARS - 1 - head.length - password.length)} ${head}${password}${tail}`;
+    expect(long[REQUEST_MAX_CHARS]).toBe("@");
+    for (const request of [long, `${head}${password}${tail}`]) {
+      const d = desk();
+      d.state.source = ok({ runId: d.authorRun, request: { ...REQUEST, request } });
+      expect(d.review()).toEqual(refused("secret_in_request", "ref") as never);
+      expect([d.works, d.briefs]).toEqual([[], []]);
+    }
+  });
+
   test("리뷰를 켜지 않은 감독에서는 ref가 모르는 칸이고 역할도 받지 않는다", () => {
     const d = desk();
     const { review: _, ...off } = d.ports;
@@ -145,19 +158,16 @@ describe("접수", () => {
   });
 });
 
-test("접수의 판단: 관리자의 말이고 계정 하나로 정해질 때만 받고, 역할 표의 방식이 빈 지금은 계정이 있어도 거절한다. 뜬 적도 결과도 없는 실행만 뜨지 못한 것이다", () => {
-  const owner = id();
+test("접수의 판단: 관리자의 말이고 계정 하나로 정해질 때만 받고, 역할 표의 방식이 빈 지금은 계정이 있어도 거절한다", () => {
   const [admin, alert, odd] = [id(), id(), id()];
   const inputs = [[admin, "admin"], [alert, "alert"], [odd, "모르는 출처"]].map(([requestId, source]) => ({ requestId, source }));
-  const runs = [[null, null], ["receipt", null], [null, "digest"]].map(([startedReceiptId, resultDigest]) => ({ ref: id(), startedReceiptId, resultDigest }));
-  const ledger = { listInputs: () => ok(inputs), listRuns: () => ok(runs.map(({ ref, ...run }) => ({ ...run, inputRequestId: owner, dedupeKey: `tool_request:${ref}` }))), slotHolds: () => ok([]) } as never;
+  const ledger = { listInputs: () => ok(inputs), listRuns: () => ok([]), slotHolds: () => ok([]) } as never;
   const originOf = (source: string) => (source === "admin" || source === "alert" ? source : undefined);
   const account = { account: "acct-a", method: "subscription" } as const;
   const port = (selectAccount?: () => { kind: "fixed"; account: typeof account }) => reviewPort(ledger, () => ({ status: "unknown" }) as never, { originOf, accounts: [account], ...(selectAccount === undefined ? {} : { selectAccount }) });
   const open = port(() => ({ kind: "fixed", account }));
   expect([admin, alert, odd, id()].map((asked) => open.admit(asked))).toEqual([ok("allowed"), ok("origin_not_allowed"), { known: false }, { known: false }]);
   expect(port().admit(admin)).toEqual(ok("account_not_allowed"));
-  expect([...runs.map(({ ref }) => ref), id()].map((ref) => open.unstarted({ owner, ref } as WorkRecord))).toEqual([ok(true), ok(false), ok(false), { known: false }]);
 });
 
 describe("시작과 다시 내기", () => {
@@ -357,7 +367,7 @@ describe("결과", () => {
   });
 });
 
-test("설정: 둘 다 있거나 둘 다 없어야 하고 기한은 20분을 넘어야 한다. 한도에는 다시 부탁할 수 있는 수만큼 더한다", () => {
+test("설정: 둘 다 있거나 둘 다 없어야 하고 기한은 20분을 넘어야 한다. 한도에는 리뷰 하나만큼 더한다", () => {
   const env = (deadline?: string, tokens?: string) => reviewFromEnv({ OLIVE_REVIEW_ASSIGN_DEADLINE_MS: deadline, OLIVE_REVIEW_RUN_TOKENS: tokens });
   expect(env()).toEqual({ ok: true, value: null });
   expect(env("1500000")).toEqual({ ok: false, name: "OLIVE_REVIEW_RUN_TOKENS", problem: "missing" });
@@ -367,5 +377,5 @@ test("설정: 둘 다 있거나 둘 다 없어야 하고 기한은 20분을 넘�
   expect(reviewSettingsFit({ assignDeadlineMs: 1_500_000, runTokens: 1 }, Number.MAX_SAFE_INTEGER)).toBe(false);
   const base = { assignment: {} as never, accounts: [], plans: [], queue: { alertMaxWaitMs: 1, requestBudget: { admin: 10, alert: 7 } }, originOf: () => undefined };
   const { plans, queue } = withReview(base, { assignDeadlineMs: 1_500_000, runTokens: 100 });
-  expect([plans, queue.requestBudget]).toEqual([[{ role: "pr_review", snapshotDigest: null, budgetLeft: 100, runDurationMs: 1_500_000 }], { admin: 10 + 100 * REVIEW_ATTEMPTS_MAX, alert: 7 }]);
+  expect([plans, queue.requestBudget]).toEqual([[{ role: "pr_review", snapshotDigest: null, budgetLeft: 100, runDurationMs: 1_500_000 }], { admin: 110, alert: 7 }]);
 });

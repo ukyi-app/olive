@@ -2,6 +2,7 @@
 import { GIT_SHA } from "../author/git-object.ts";
 import { QUESTION_MAX_BYTES } from "../diagnosis/settings.ts";
 import { decodeJson, fieldsOf, matching, oneOf, pickOf, settle, type ShapeReason, stringOf } from "../reader/strict.ts";
+import { scanText } from "../secret-scan/scan.ts";
 import { REQUEST_MAX_CHARS } from "./instructions.ts";
 
 export const REQUEST_FORMAT = "olive-review-request/v1";
@@ -41,10 +42,12 @@ export function readReviewRequest(input: Uint8Array): ({ readonly ok: true } & R
   });
 }
 
-// 부탁의 글. 긴 부탁은 앞에서부터 상한까지만 싣는다. 역할 프로그램이 읽지 못할 글은 짓지 않고 null이다.
-export function reviewRequestText({ repository, base_commit, base_tree, bundle_digest, request }: ReviewRequest): string | null {
+// 부탁의 글. 긴 부탁은 앞에서부터 상한까지만 싣는다. unreadable은 역할 프로그램이 읽지 못할 글이다.
+export function reviewRequestText({ repository, base_commit, base_tree, bundle_digest, request }: ReviewRequest): { readonly ok: true; readonly text: string } | { readonly ok: false; readonly reason: "secret_in_request" | "unreadable" } {
+  // 자르기 전의 글을 본다. 자른 뒤에는 비밀을 알아볼 단서(주소의 @)가 잘려 나가고 값만 남을 수 있어, 역할 프로그램의 검사(outgoing.ts)도 놓친다.
+  if (scanText(request).verdict !== "clean") return { ok: false, reason: "secret_in_request" };
   // 상한에서 자르면 두 칸짜리 글자가 갈라질 수 있어, 갈라진 앞쪽을 뺀다.
   const cut = request.slice(0, REQUEST_MAX_CHARS).replace(/[\ud800-\udbff]$/, "");
   const text = JSON.stringify({ format: REQUEST_FORMAT, kind: "self_review", repository, base_commit, base_tree, bundle_digest, request: cut });
-  return readReviewRequest(new TextEncoder().encode(text)).ok ? text : null;
+  return readReviewRequest(new TextEncoder().encode(text)).ok ? { ok: true, text } : { ok: false, reason: "unreadable" };
 }

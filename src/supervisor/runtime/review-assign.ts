@@ -21,18 +21,16 @@ export type ReviewSettings = AuthorSettings;
 // 묶음 1분, 원본 2분, 리뷰 15분과 시작 대기, 보고의 여유. 이보다 짧으면 끝까지 간 리뷰의 결과를 실행기가 버린다.
 export const REVIEW_DEADLINE_MIN_MS = 20 * 60_000;
 
-// 시작한 실행의 예산은 실행 전에 실패해도 요청 한도에서 돌려받지 못한다. 그래서 다시 부탁할 수 있는 수만큼 한도를 늘린다.
-const addedTokens = (runTokens: number) => runTokens * REVIEW_ATTEMPTS_MAX;
 // adminTokens는 리뷰를 더하기 전의 관리자 요청 한도다.
 export const reviewSettingsFit = ({ assignDeadlineMs, runTokens }: ReviewSettings, adminTokens: number): boolean =>
-  Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs > REVIEW_DEADLINE_MIN_MS && Number.isSafeInteger(runTokens) && runTokens > 0 && Number.isSafeInteger(adminTokens + addedTokens(runTokens));
+  Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs > REVIEW_DEADLINE_MIN_MS && Number.isSafeInteger(runTokens) && runTokens > 0 && Number.isSafeInteger(adminTokens + runTokens);
 export const reviewFromEnv = (env: Readonly<Record<string, string | undefined>>) => pairFromEnv(REVIEW_ENV, env, (value) => reviewSettingsFit(value, 0));
 
-// 작성까지 채운 정책에 리뷰의 실행 계획을 더한다. 실행 줄의 snapshot digest는 리뷰마다 다른 묶음의 지문이라 배정 전 사실이 낸다.
+// 작성까지 채운 정책에 리뷰의 실행 계획을 더한다. 한도에는 리뷰 하나만큼만 더한다: 다시 맡길 수 있는 리뷰(not_started)는 장부가 예산을 잡지 않는다. 실행 줄의 snapshot digest는 리뷰마다 다른 묶음의 지문이라 배정 전 사실이 낸다.
 export function withReview(base: AssignLoopPolicy, { assignDeadlineMs, runTokens }: ReviewSettings): AssignLoopPolicy {
   const plan: RunPlan = Object.freeze({ role: REVIEW_ROLE, snapshotDigest: null, budgetLeft: runTokens, runDurationMs: assignDeadlineMs });
   const { admin, alert } = base.queue.requestBudget;
-  return { ...base, plans: Object.freeze([...base.plans, plan]), queue: { ...base.queue, requestBudget: Object.freeze({ admin: admin + addedTokens(runTokens), alert }) } };
+  return { ...base, plans: Object.freeze([...base.plans, plan]), queue: { ...base.queue, requestBudget: Object.freeze({ admin: admin + runTokens, alert }) } };
 }
 
 type ReadBrief = (query: BriefReadInput) => BriefReadAnswer;
@@ -71,10 +69,6 @@ export function reviewPort(ledger: Pick<Ledger, "listInputs" | "listRuns" | "slo
       if (brief.status === "expired") return known("expired");
       const request = brief.status === "ok" ? readRequest(brief.bytes) : null;
       return known(request === null ? null : { runId: run.value.runId, request });
-    },
-    unstarted({ owner, ref }) {
-      const run = runFor(ledger, owner, ref);
-      return !run.known || run.value === null ? UNKNOWN : known(run.value.startedReceiptId === null && run.value.resultDigest === null);
     },
     busy: () => slotBusy(ledger),
   };

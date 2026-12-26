@@ -99,11 +99,13 @@ export const TOOL_REFUSALS = [
   "origin_not_allowed",
   // 지금 계정으로는 이 역할을 돌릴 수 없다(구독 계정 하나가 아니거나, 역할 표가 그 역할의 방식을 비워 두었다).
   "account_not_allowed",
-  // 아래 셋은 자체 리뷰의 부탁에만 난다.
+  // 아래 넷은 자체 리뷰의 부탁에만 난다.
   // 가리킨 작업이 검증을 통과한 변경을 내지 않았다(작성 작업이 아닌 것도 같다).
   "change_not_passed",
   // 통과한 변경의 묶음이 보관소에 없다.
   "bundle_lost",
+  // 작성을 맡길 때의 글에 비밀로 보이는 것이 있다. 리뷰어는 다른 회사의 모델이라 넘기지 않는다.
+  "secret_in_request",
   // 앞선 리뷰가 모두 시작하지 못한 채 끝났고 다시 부탁할 수 있는 수를 넘었다. ref는 마지막 리뷰의 것이다.
   "review_attempts_exhausted",
 ] as const;
@@ -278,8 +280,6 @@ export interface ToolReviewPort {
   admit(owner: string): Answer<"allowed" | "origin_not_allowed" | "account_not_allowed">;
   // 끝난 작성 작업의 실행 ID와 저장한 부탁. 부탁을 읽을 수 없게 됐으면 null이다.
   source(author: WorkRecord, now: number): Answer<{ readonly runId: string; readonly request: AuthorRequest } | "expired" | null>;
-  // 정리까지 끝난 리뷰 실행이 역할 프로그램을 띄우지 못한 채 끝났는가.
-  unstarted(review: WorkRecord): Answer<boolean>;
   // 다른 작업자 실행이 자리를 쓰고 있는가.
   busy(): Answer<boolean>;
 }
@@ -549,8 +549,9 @@ function authorBrief(target: TargetName, request: string, key: string, ctx: Tool
   return requestText({ repository, base_commit: base.commit, base_tree: base.tree, request }) ?? new Unknown();
 }
 
-// 저장하고 장부에 고정할 리뷰 부탁의 키와 글. 이미 맡긴 리뷰가 있으면 그 리뷰의 것이라 같은 작업을 돌려주게 된다. 시작하지 못한 채 끝난 리뷰만 다음
-// 번호의 새 부탁이 된다: 한 번 돈 리뷰를 다시 부르면 한도에 걸린 계정을 또 부르거나, 마음에 드는 판정이 나올 때까지 되풀이할 수 있다.
+// 저장하고 장부에 고정할 리뷰 부탁의 키와 글. 이미 맡긴 리뷰가 있으면 그 리뷰의 것이라 같은 작업을 돌려주게 된다. 시작하지 않은 것이 확실한 리뷰(not_started)만
+// 다음 번호의 새 부탁이 된다: 한 번 돈 리뷰를 다시 부르면 한도에 걸린 계정을 또 부르거나, 마음에 드는 판정이 나올 때까지 되풀이할 수 있다.
+// 함정: 시작 영수증도 결과도 없이 finalized인 실행은 뜨지 못한 것이 아니다. 띄운 뒤 영수증을 적기 전에 파드가 바뀌어도 같은 줄이 남는다.
 function reviewBrief(ref: string, ctx: ToolCallContext, ports: ToolPorts, review: ToolReviewPort): Step<{ readonly key: string; readonly brief: string }> {
   const author = ownedWork(ports, ctx, ref);
   if (stopped(author)) return author;
@@ -568,8 +569,9 @@ function reviewBrief(ref: string, ctx: ToolCallContext, ports: ToolPorts, review
   if (stopped(source)) return source;
   if (source === "expired") return new Refuse("input_closed");
   if (source === null) return new Refuse("input_not_fixed", "ref");
-  const brief = reviewRequestText({ ...source.request, bundle_digest: change.bundle_digest });
-  if (brief === null) return new Unknown();
+  const written = reviewRequestText({ ...source.request, bundle_digest: change.bundle_digest });
+  if (!written.ok) return written.reason === "secret_in_request" ? new Refuse("secret_in_request", "ref") : new Unknown();
+  const brief = written.text;
 
   let last: string | null = null;
   for (let attempt = 1; attempt <= REVIEW_ATTEMPTS_MAX; attempt += 1) {
@@ -583,9 +585,7 @@ function reviewBrief(ref: string, ctx: ToolCallContext, ports: ToolPorts, review
       return admitted === "allowed" ? { key, brief } : new Unknown();
     }
     if (!validRecord(existing) || existing.owner !== ctx.requestId) return new Unknown();
-    const unstarted = existing.phase === "not_started" || (existing.phase === "finalized" && ask(() => review.unstarted(existing)));
-    if (stopped(unstarted)) return unstarted;
-    if (unstarted !== true) return unstarted === false ? { key, brief } : new Unknown();
+    if (existing.phase !== "not_started") return { key, brief };
     last = existing.ref;
   }
   return new Refuse("review_attempts_exhausted", null, last);
