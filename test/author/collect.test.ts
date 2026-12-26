@@ -138,6 +138,15 @@ for (const [name, make, expected] of BAD) {
   });
 }
 
+test("결과 수집: 기준에 있던 LFS 포인터의 실행 비트만 바꾼 것은 받는다", async () => {
+  const pointer = Buffer.from("version https://git-lfs.github.com/spec/v1\noid sha256:0\n");
+  put(work, "big.bin", pointer, 0o755);
+  const got = await collectBundle(input({ base: leavesOf([...baseFiles(), { path: "big.bin", mode: "100644", content: pointer }]) }), [], go);
+  if (got.state !== "collected") throw new Error(JSON.stringify(got));
+  const read = readBundle(got.bundle, [], REPOSITORY);
+  expect(read.ok && read.head.entries.map(({ change, path }) => [change, path])).toEqual([["mode_changed", "big.bin"]]);
+});
+
 test("결과 수집: 유닉스 소켓을 거절한다", async () => {
   using server = Bun.listen({ unix: join(work, "sock"), socket: { data() {} } });
   expect(server).toBeDefined();

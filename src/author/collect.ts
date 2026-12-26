@@ -86,7 +86,7 @@ export async function* readFolder(folder: string, signal: AbortSignal, limits: F
       stamps.push({ path, stamp });
       const handle = await touch(path, () => open(at, isFolder ? FOLDER_FLAGS : FILE_FLAGS));
       try {
-        if (stampOf(await handle.stat({ bigint: true })) !== stamp) throw new FolderRefusal("changed_while_reading", path);
+        if (stampOf(await touch(path, () => handle.stat({ bigint: true }))) !== stamp) throw new FolderRefusal("changed_while_reading", path);
         if (isFolder) {
           if (yield* walk(handle, `${path}/`)) holdsFile = true;
           else yield { path, file: null };
@@ -97,7 +97,7 @@ export async function* readFolder(folder: string, signal: AbortSignal, limits: F
           yield { path, file: { mode: (info.mode & 0o100n) === 0n ? "100644" : "100755", content } };
         }
       } finally {
-        await handle.close();
+        await touch(path, () => handle.close());
       }
     }
     return holdsFile;
@@ -111,10 +111,10 @@ export async function* readFolder(folder: string, signal: AbortSignal, limits: F
     throw new FolderRefusal("folder_unusable", null, codeOf(error));
   });
   try {
-    stamps.push({ path: "", stamp: stampOf(await root.stat({ bigint: true })) });
+    stamps.push({ path: "", stamp: stampOf(await touch("", () => root.stat({ bigint: true }))) });
     yield* walk(root, "");
   } finally {
-    await root.close();
+    await touch("", () => root.close());
   }
   // 폴더의 시각은 안의 이름이 늘거나 줄면 바뀐다. 앞에서 읽은 파일을 뒤에서 고친 것도, 뒤늦게 더한 파일도 여기서 걸린다.
   for (const { path, stamp } of stamps) {
@@ -133,19 +133,20 @@ const codeOf = (error: unknown): string | null => {
 
 // 이름을 본 뒤 사라지거나 종류가 바뀌면 나는 코드.
 const MOVED: ReadonlySet<string | null> = new Set(["ENOENT", "ELOOP", "ENOTDIR", "ENXIO"]);
+// path가 빈 글이면 훑는 폴더 자신이다.
 async function touch<T>(path: string, run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
     const code = codeOf(error);
     if (code === null) throw error;
-    throw new FolderRefusal(MOVED.has(code) ? "changed_while_reading" : "unreadable", path, code);
+    throw new FolderRefusal(MOVED.has(code) ? "changed_while_reading" : "unreadable", path === "" ? null : path, code);
   }
 }
 
 async function namesIn(folder: FileHandle, prefix: string, limits: FolderLimits): Promise<string[]> {
   const path = prefix.slice(0, -1);
-  if ((await folder.stat()).size > limits.listingBytes) throw new FolderRefusal("too_many_names", path === "" ? null : path);
+  if ((await touch(path, () => folder.stat())).size > limits.listingBytes) throw new FolderRefusal("too_many_names", path === "" ? null : path);
   // 글로 받으면 UTF-8이 아닌 이름이 다른 이름으로 바뀐다.
   const names = await touch(path, () => readdir(`/proc/self/fd/${folder.fd}`, { encoding: "buffer" }));
   if (names.length > limits.names) throw new FolderRefusal("too_many_names", path === "" ? null : path);

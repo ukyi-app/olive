@@ -60,7 +60,7 @@
 | `folder_unusable` | 폴더가 없거나, 폴더가 아니거나, 심볼릭 링크를 지난다 |
 | `symlink`, `hard_link`, `special_file` | 심볼릭 링크, 이름이 둘 이상인 파일, FIFO·소켓·장치 |
 | `path_not_utf8` | UTF-8이 아닌 이름 |
-| `lfs_pointer` | 바뀐 파일이 Git LFS 포인터다. 받는 쪽에서 다른 내용으로 풀릴 수 있다 |
+| `lfs_pointer` | 새 파일이거나 내용이 바뀐 파일이 Git LFS 포인터다. 받는 쪽에서 다른 내용으로 풀릴 수 있다. 실행 비트만 바뀐 포인터는 받는다 |
 | `changed_while_reading` | 훑는 사이에 바뀌었다. 남은 프로세스가 있다는 뜻일 수 있다 |
 | `unreadable` | 권한이나 입출력 오류로 읽지 못했다 |
 | `source_changed` | 소스에 다르거나, 모자라거나, 더 있는 것(빈 폴더도)이 있다 |
