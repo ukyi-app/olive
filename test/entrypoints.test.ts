@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, mkdtempSync, openSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { REVISION as CONTRACT_REVISION } from "../src/contract/v1/schema.ts";
 import { REVISION as SUPERVISOR_REVISION } from "../src/main/supervisor.ts";
+import { ACCOUNT_REGISTRY_LIMITS } from "../src/supervisor/accounts/registry.ts";
 import { readText, root } from "./files.ts";
 
 const pkg = JSON.parse(await readText("package.json"));
@@ -143,6 +144,70 @@ test("entrypoints: supervisor는 실제 현관을 목록 밖 이름·대역과 �
   } finally {
     rmSync(keys, { recursive: true, force: true });
   }
+});
+
+// 계정 등록 설정이 끝나지 않는 파일인 감독. FIFO에 쓰는 쪽을 열어 두면 진입점의 읽기는 자료를 기다린 채 멎는다. 기한과 틀린 설정은
+// test/supervisor/admin/accounts-boot.test.ts가 본다.
+async function endlessRegistry(act: (child: Bun.Subprocess, writer: number) => void): Promise<{ ended: number | string; stderr: string }> {
+  const dir = mkdtempSync(join(tmpdir(), "olive-accounts-"));
+  const path = join(dir, "registry.json");
+  let child: Bun.Subprocess<"ignore", "pipe", "pipe"> | undefined;
+  let writer: number | undefined;
+  try {
+    expect(Bun.spawnSync(["mkfifo", path]).exitCode).toBe(0);
+    child = Bun.spawn([process.execPath, "src/main/supervisor.ts"], {
+      cwd: root,
+      env: {
+        PATH: process.env.PATH ?? "",
+        OLIVE_SUPERVISOR_PORT: "8443",
+        OLIVE_LEDGER_DIR: "/olive-absent/ledger",
+        OLIVE_SIGNING_KEY_DIR: "/olive-absent/signing",
+        OLIVE_ACCOUNTS_DIR: "/olive-absent/accounts",
+        OLIVE_TLS_DIR: "/olive-absent/tls",
+        OLIVE_TRUST_DIR: "/olive-absent/trust",
+        OLIVE_REGISTRY_FILE: "/olive-absent/registry.json",
+        OLIVE_ENVIRONMENT: "home",
+        OLIVE_TARGETS: JSON.stringify([{ target: "reader", namespace: "olive-reader", roles: ["isolated_reader"] }]),
+        OLIVE_POLICY_REVISION: "policy-1",
+        OLIVE_RESULT_DIR: "/olive-absent/results",
+        OLIVE_ACCOUNT_REGISTRY_FILE: path,
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    // 읽는 쪽이 열기 전에는 ENXIO다. 열리면 진입점이 읽기에 들어간 것이다.
+    for (let left = 1_000; writer === undefined && left > 0 && child.exitCode === null; left -= 1) {
+      try {
+        writer = openSync(path, constants.O_WRONLY | constants.O_NONBLOCK);
+      } catch (error) {
+        if ((error as { code?: unknown }).code !== "ENXIO") throw error;
+        await Bun.sleep(10);
+      }
+    }
+    expect(writer).toBeDefined();
+    await Bun.sleep(100);
+    expect(child.exitCode).toBeNull();
+    act(child, writer!);
+    const ended = await Promise.race([child.exited, Bun.sleep(3_000).then(() => "멎음")]);
+    return { ended, stderr: ended === "멎음" ? "" : await new Response(child.stderr).text() };
+  } finally {
+    if (child !== undefined && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    if (writer !== undefined) closeSync(writer);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("entrypoints: supervisor는 계정 등록 설정의 읽기가 멎은 채 SIGTERM을 받으면 0으로 끝난다", async () => {
+  const { ended, stderr } = await endlessRegistry((child) => child.kill("SIGTERM"));
+  expect(ended).toBe(0);
+  expect(stderr).toEndWith(`olive supervisor ${pkg.version}: 기동 단계 aborted에서 멈췄다(account_registry)\n`);
+});
+
+test("entrypoints: supervisor는 계정 등록 설정이 상한을 넘으면 파일의 끝을 기다리지 않고 91로 끝난다", async () => {
+  const { ended, stderr } = await endlessRegistry((_child, writer) => writeSync(writer, new Uint8Array(ACCOUNT_REGISTRY_LIMITS.maxBytes + 1).fill(0x20)));
+  expect(ended).toBe(91);
+  expect(stderr).toEndWith(`olive supervisor ${pkg.version}: 기동 단계 config에서 멈췄다(accountRegistry:too_large)\n`);
 });
 
 // 배정 값 세 환경(D-126의 고정 계정 별칭, D-111의 계정 자격 판, 역할별 기대 프로필 revision). 꼴이 틀리면 아무 파일도 읽기 전에 91이고, 맞거나 없으면 환경을 지나

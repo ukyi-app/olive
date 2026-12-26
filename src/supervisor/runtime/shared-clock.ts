@@ -22,6 +22,8 @@ export interface PeekableClock extends SharedClock {
   // 감독 관리 통로의 읽기. now()가 낼 값(원천 값과 하한 중 늦은 쪽)을 ok로 내되 하한을 바꾸지 않는다: 감독 밖에서 온 조회가 다음 박자의
   // 시계 판정(regressed)을 바꾸지 않게. 원천이 던지거나 무효 값이면 unavailable이고 던지지 않는다.
   peek(): ClockReading;
+  // 지금의 하한. 원천을 읽지 않고 하한을 바꾸지 않는다. 아직 아무도 시각을 읽지 않았으면 0이고, 0은 시각이 아니다.
+  floor(): number;
 }
 
 const made = new WeakSet<object>();
@@ -68,6 +70,7 @@ export function createSharedClock(source: Clock): PeekableClock {
       if (!Number.isSafeInteger(at) || (at as number) <= 0) return { state: "unavailable" };
       return { state: "ok", at: Math.max(at as number, floor) };
     },
+    floor: () => floor,
   });
   made.add(clock);
   return clock;
