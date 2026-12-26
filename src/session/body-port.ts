@@ -81,8 +81,9 @@ export const HC_STATUS_MAX_BYTES = 65_536;
 const STATE_VERDICT = { idle: "ready", done: "ready", working: "not_idle", blocked: "blocked", error: "error" } as const;
 type StateWord = keyof typeof STATE_VERDICT;
 type NotReady = "not_idle" | "blocked" | "error" | "status_unknown" | "status_unreadable";
-// 최상위와 하위 기록이 서로 다를 때 거절 이유를 고르는 차례(앞이 먼저).
-const REFUSAL_ORDER = ["status_unreadable", "status_unknown", "error", "blocked", "not_idle"] as const satisfies readonly NotReady[];
+// 최상위와 하위 기록이 서로 다를 때 거절 이유를 고르는 차례(앞이 먼저). error는 맨 끝이다: 부른 쪽은 이어지는 error를 끝난 턴으로 보고 세션을
+// 끝내므로(input.ts), 다른 기록이 아직 일하거나 확인창을 기다리면 그 이유를 낸다.
+const REFUSAL_ORDER = ["status_unreadable", "status_unknown", "blocked", "not_idle", "error"] as const satisfies readonly NotReady[];
 
 // ready의 condition: hc에 실을 if 값(null이면 싣지 않는다). not_ready의 state: 로그에 남길 최상위 낱말(표에 없으면 "unknown", 보고가 없거나
 // 읽지 못했으면 null).

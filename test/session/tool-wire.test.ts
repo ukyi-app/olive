@@ -9,6 +9,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../../src/contract/session-io/index.ts";
 import { callTool } from "../../src/body/socket.ts";
+import { RESEND_ERRORS } from "../../src/body/config.ts";
 import { PROTOCOL_VERSIONS } from "../../src/body/mcp.ts";
 import { createRequestReply, REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
 import { handleToolCall, TOOL_NAMES as SUPERVISOR_TOOLS } from "../../src/supervisor/scheduler/tools.ts";
@@ -18,6 +19,7 @@ import {
   decodeToolRequest,
   encodeToolReply,
   encodeToolRequest,
+  NOT_POSTED,
   TOOL_ERRORS,
   TOOL_REQUEST_MAX_BYTES,
   ToolFrameReader,
@@ -177,4 +179,8 @@ test("MCP 연결기: 판 협상·ping·도구 목록·알림 무답·모르는 �
   expect(byId.get(5)!.result).toEqual({ content: [{ type: "text", text: '{"error":"control_unavailable"}' }], isError: true });
   expect((byId.get(6)!.result as { protocolVersion: string }).protocolVersion).toBe(PROTOCOL_VERSIONS[0]);
   expect(byId.get(null)!.error).toMatchObject({ code: -32700 });
+});
+
+test("대조: 답한 것으로 세지 않는 이름은 지시가 모델에게 다시 보내라고 알리는 이름과 같다", () => {
+  expect([...NOT_POSTED].sort()).toEqual(Object.values(RESEND_ERRORS).flat().sort());
 });

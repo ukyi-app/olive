@@ -86,6 +86,21 @@ export function supervisorFailure(text: string): SupervisorFailure | null {
   return isRecord(value) ? (SUPERVISOR_FAILURES.find((name) => name === value.outcome) ?? null) : null;
 }
 
+// 답 글이 현관에 가기 전에만 나는 이름(TOOL_ERRORS와 감독의 거절 이유). 이 답을 받은 답 호출은 게시되지 않은 것이 확실해 답한 것으로 세지 않는다.
+// 모델에게 다시 보내라고 알리는 이름(src/body/config.ts의 RESEND_ERRORS)과 같은 목록이고 test/session/tool-wire.test.ts가 대조한다.
+export const NOT_POSTED: readonly string[] = ["busy", "not_running", "too_many_calls", "too_large", "bad_arguments", "malformed_argument", "unknown_field"];
+
+export function notPosted(reply: ToolReply): boolean {
+  if (reply.kind === "error") return NOT_POSTED.includes(reply.code);
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder().decode(reply.value));
+  } catch {
+    return false;
+  }
+  return isRecord(value) && value.outcome === ("refused" satisfies SupervisorFailure) && typeof value.reason === "string" && NOT_POSTED.includes(value.reason);
+}
+
 export type ToolReply = { readonly kind: "result"; readonly value: Uint8Array } | { readonly kind: "error"; readonly code: ToolError };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);

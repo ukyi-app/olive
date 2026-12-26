@@ -191,10 +191,8 @@ test("세션 파드만 교체: 감독은 그대로여도 새 세대가 앞 실�
 
 test("답 없이 인증 실패로 끝난 턴: 그 말에 실패를 알리는 글이 한 번 나가고, 세션이 바뀐 뒤에도 되풀이되지 않는다", async () => {
   const s = await answeredSession();
-  // 가짜 모델의 호출에는 모델의 표식(_meta)이 없어 연결기는 관리 훅으로 본다. 가짜 모델은 훅을 스스로 부르지 않으므로 앞 턴의 끝부터 싣는다:
-  // 빠지면 연결기가 앞 턴의 답을 이 턴의 것으로 센다.
+  // 가짜 모델의 호출에는 모델의 표식(_meta)이 없어 연결기는 관리 훅으로 본다.
   const failed = await s.sup.front.submit([
-    ["turn_end", { event: "Stop", prompt_id: "p0" }],
     ["turn_start", { prompt_id: "p1" }],
     ["turn_end", { event: "StopFailure", prompt_id: "p1", error: "authentication_failed" }],
   ]);
@@ -213,7 +211,7 @@ test("답 없이 인증 실패로 끝난 턴: 그 말에 실패를 알리는 글
   }
 }, 60_000);
 
-// 턴 하나의 호출 계획: 답 없이 오류로 끝난 턴과, 모델이 답하고 마친 턴. 가짜 모델은 훅을 스스로 부르지 않으므로 훅의 호출까지 싣는다.
+// 턴 하나의 호출 계획: 답 없이 오류로 끝난 턴과, 모델이 답하고 마친 턴. 훅의 호출까지 싣는다.
 let turns = 0;
 const failedTurn = (error: string) => {
   const prompt_id = `f${++turns}`;
@@ -294,6 +292,29 @@ test("사용 한도: 그 세션에 더 넣지 않고 새 세션도 바로 열지
   expect(arrivals(s.w, failed.bytes)).toBe(1);
   for (const input of [failed, ...waiting]) expect(replies(s.sup, input.jobId)).toBe(1);
   expect(s.sessions()).toBe(1);
+}, 60_000);
+
+test("사용 한도: 앞 턴의 끝 훅이 그 턴 도중에 다시 와도 그 뒤의 말은 모델에 닿지 않는다", async () => {
+  const s = await podSession();
+  const [start, end] = failedTurn("server_error");
+  const first = await s.say([start!, end!]);
+  const [begin, limited] = failedTurn("rate_limit");
+  const second = await s.say([begin!, end!, limited!]);
+  const third = await s.say(goodTurn("닿으면 안 된다"));
+  expect(second.text).toBe("지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.");
+  expect(third.text).toStartWith("지금은 답할 수 없어요. 모델 사용이 제한돼 있어요.");
+  expect([first, second, third].map((input) => arrivals(s.w, input.bytes))).toEqual([1, 1, 0]);
+  expect([first, second, third].map((input) => replies(s.sup, input.jobId))).toEqual([1, 1, 1]);
+  expect(s.sessions()).toBe(1);
+}, 60_000);
+
+test("게시 전에 거절된 답만 있고 오류로 끝난 턴: 그 말에 실패를 알리는 글이 한 번 나간다", async () => {
+  const s = await podSession();
+  const [start, end] = failedTurn("rate_limit");
+  const input = await s.say([start!, ["request_reply", { text: "" }], end!]);
+  expect(textOf(modelResults(s.w).find((r) => r.name === "request_reply"))).toMatchObject({ outcome: "refused", reason: "malformed_argument" });
+  expect(input.text).toBe("지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.");
+  expect(replies(s.sup, input.jobId)).toBe(1);
 }, 60_000);
 
 test("세션 파드 교체와 감독 재시작이 겹침: 새 세대의 깨짐 보고와 복원의 unknown_running이 함께 있어도 정지는 하나이고 새 세션도 하나다", async () => {
