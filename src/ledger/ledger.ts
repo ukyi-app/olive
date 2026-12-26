@@ -3216,7 +3216,8 @@ export class Ledger {
     });
   }
 
-  // 그 실행의 세션에 넣은 입력들의 수명. 세션 박자가 세션을 새로 열지 정할 때 읽는다. 세션을 시작한 적이 없는 실행이면 null이다.
+  // 그 실행의 세션에 넣은 입력들의 수명. 세션을 새로 열지(세션 박자)와 그 세션에 더 넣어도 되는지(세션 입력 보내기)를 이 읽기 하나로 정한다.
+  // 세션을 시작한 적이 없는 실행이면 null이다.
   // 넣었다는 영수증이 아직 오지 않은 입력은 세지 않는다: 대기 입력은 다음 세션의 것이기도 해서, 세면 교체가 되풀이된다.
   sessionSource(query: { runId: string }): Read<SessionSource | null> {
     const v = exact(query, ["runId"], "sessionSource");

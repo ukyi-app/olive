@@ -21,6 +21,7 @@ import type { CandidateSource } from "./assign-loop.ts";
 import { newUuid, sealDraft, sessionStartDraft, stopDraft } from "./envelopes.ts";
 import type { CredentialPort, InstructionSink, Random, Signer } from "./ports.ts";
 import { callAfterGate, holdBeatValid, sendInstruction } from "./send-gate.ts";
+import { sessionEnding } from "./session-source.ts";
 
 export type SessionLoopLedger = Pick<
   Ledger,
@@ -113,10 +114,6 @@ export function rotationDue(startedAt: number, now: number): boolean {
   const boundary = rotationBoundaryAt(now);
   return startedAt < boundary && now >= boundary + DAILY_ROTATION.turnWaitMs;
 }
-
-// 세션에 넣은 말의 원문 만료까지 이만큼 남으면 세션을 새로 연다. 본체의 대화 기록은 원문의 사본이라 만료를 넘겨 남으면 안 되고, 세션 실행기가
-// 정지를 받아 본체를 끝낼 시간이 있어야 한다.
-export const INPUT_EXPIRY_LEAD_MS = MINUTE_MS;
 
 export const SESSION_READS = ["runs", "instruction_times", "session_source", "unanswered", "reports", "candidates", "evidence"] as const;
 export type SessionRead = (typeof SESSION_READS)[number];
@@ -261,7 +258,7 @@ function seal(ports: SessionLoopPorts, drafted: ReturnType<typeof stopDraft> | R
 // 종료 지시가 이미 적힌 실행(lastStopAt)은 어떤 까닭으로도 다시 정지하지 않는다. 그 밖의 차례:
 // - 깨짐 보고(D-52): preparing·running·unknown_running이고 반영 전 깨짐 보고가 있다. 접수됐지만 시작되지 않은 preparing도 포함한다.
 // - unknown_running: 실행기 쪽 세션을 모른다.
-// - 잊음·만료 직전: running이고 그 세션에 넣은 말 하나라도 잊었거나 가장 이른 만료까지 INPUT_EXPIRY_LEAD_MS 이하다. 도는 턴을 기다리지 않는다.
+// - 잊음·만료 직전: running이고 그 세션에 넣은 말 하나라도 잊었거나 가장 이른 만료가 가깝다(session-source.ts). 도는 턴을 기다리지 않는다.
 //   새 세션은 앞 세션이 지나간 순번 뒤만 세므로 같은 말로 다시 정지하지 않는다. preparing에는 아직 넣은 말이 없다.
 // - 하루 교체: running이고 세션 시작 발행 시각(instructionTimes의 lease.issuedAt, 세션 실행에는 갱신이 없다)이 교체 경계보다 앞이며
 //   경계 + 기다림이 지났다(rotationDue). preparing은 교체하지 않는다: 시작이 끝나 running이 된 뒤 같은 규칙으로 본다.
@@ -283,10 +280,9 @@ function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boole
   if (run.state === "unknown_running") return "unknown_running";
   if (run.state === "running") {
     if (!isTime(startedAt)) return "instruction_times";
-    const source = read<{ expiresAt: number | null; forgotten: boolean } | null>(() => ports.ledger.sessionSource({ runId: run.runId }));
-    if (!isObject(source) || typeof source.forgotten !== "boolean" || (source.expiresAt !== null && !isTime(source.expiresAt))) return "session_source";
-    if (source.forgotten) return "input_forgotten";
-    if (source.expiresAt !== null && source.expiresAt - now <= INPUT_EXPIRY_LEAD_MS) return "input_expiring";
+    const ending = sessionEnding(ports.ledger, run.runId, now);
+    if (ending === "unknown") return "session_source";
+    if (ending !== null) return ending;
     return rotationDue(startedAt, now) ? "daily_rotation" : null;
   }
   if (run.acceptedReceiptId !== null) {

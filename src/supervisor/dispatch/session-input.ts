@@ -8,7 +8,7 @@
 //    메모리에 두는 것은 영수증을 반영하지 않은 전달(input_id → 입력·세션·순번), 실행마다 답을 기다리는 전달 하나, 다시 보내지 않는 거절을 받은
 //    입력, busy를 받은 입력의 쉼 하나뿐이라, 감독이 다시 떠도 장부만으로 같은 입력을 고른다.
 // 3. 원문은 값 틀로만 간다. 봉투·결과·기록·예외 메시지에 원문이 없고, 쓰지 않은 원문과 넘긴 값 틀은 0으로 채운다.
-// 4. 원문을 읽는 await 뒤에 바뀌었을 수 있는 것(정지 세대, 접수, 지금 세션, 실행 상태, 연결)은 쓰기 직전(lastCheck)에 다시 본다.
+// 4. 원문을 읽는 await 뒤에 바뀌었을 수 있는 것(정지 세대, 접수, 지금 세션, 실행 상태, 넣은 말의 잊음과 만료, 연결)은 쓰기 직전에 다시 본다.
 // 5. 장부에 쓰는 것은 inserted 영수증의 setProcessedSeq 하나다. 처리 위치는 뒤로 가지 않으므로 같은 영수증을 다시 받아도 같다.
 import { CONTRACT as V1_CONTRACT, type Envelope as V1Envelope, limits, parsePrincipal, type RejectReason, type VerifyContext } from "../../contract/v1/index.ts";
 import {
@@ -27,8 +27,9 @@ import { encodeFrame, encodeValueFrame } from "../../transport/framing.ts";
 import type { ConnectionServer } from "../transport/server.ts";
 import { ackDraft, newUuid, sealDraft } from "./envelopes.ts";
 import type { Clock, Random, Signer } from "./ports.ts";
+import { sessionEnding } from "./session-source.ts";
 
-export type SessionInputLedger = Pick<Ledger, "liveSession" | "getRun" | "queueView" | "frontDoorInputSource" | "setProcessedSeq">;
+export type SessionInputLedger = Pick<Ledger, "liveSession" | "getRun" | "queueView" | "frontDoorInputSource" | "sessionSource" | "setProcessedSeq">;
 
 // 세션 입출력 판의 봉하기. 구현은 sealSessionEnvelope(input, 감독 개인 키) 그대로다(v1 Signer와 같은 키).
 export interface SessionSigner {
@@ -221,6 +222,10 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       const run = ports.ledger.getRun(base.runId);
       if (!run.known) return "ledger_unavailable";
       if (run.value === null || run.value.state !== "running" || run.value.executorId !== executorId) return "run_not_running";
+      // 끝낼 세션이면 이 말은 대기열에 두고 다음 세션에 넣는다.
+      const now = readNow(ports.clock);
+      const ending = now === null ? "unknown" : sessionEnding(ports.ledger, base.runId, now);
+      if (ending !== null) return ending === "unknown" ? "session_source_unknown" : ending;
       if (ports.wire.recognized(executorId) !== connection) return "connection_changed";
       return null;
     } catch {

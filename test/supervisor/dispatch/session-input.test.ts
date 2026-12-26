@@ -14,7 +14,7 @@ import { type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../.
 import type { SendEnd, WriteFrameOptions, WriteFrameResult } from "../../../src/supervisor/transport/server.ts";
 import { createSessionFrameDecoder } from "../../../src/transport/framing.ts";
 import { MemoryNonces } from "../../contract/support.ts";
-import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, tempPath, WORKER_EXECUTOR, worker } from "../../ledger/helpers.ts";
+import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, takeoverInput, tempPath, WORKER_EXECUTOR, worker } from "../../ledger/helpers.ts";
 
 // 원문 표본. 이름·UUID·digest 어디에도 나올 수 없는 꼴이다. 새는지는 불리언으로만 단언한다(실패 진단문에 표본이 실리지 않게).
 const SAMPLE = "INPUT-ZQ8V-M3KT-W7RD-C5HX";
@@ -145,8 +145,8 @@ type World = ReturnType<typeof world>;
 export const realReaderFits = (reader: SourceReader): SessionInputSource => reader;
 
 // 규칙 확인으로 첫 세션을 열고 세션 실행기의 접수·시작 영수증으로 running까지 올린다.
-async function runningSession(w: World) {
-  must(w.ledger.applyRuleCheck(ruleCheckInput(digest(`marker:${id()}`), id()), { sender: SESSION_EXECUTOR }));
+async function runningSession(w: World, marker = digest(`marker:${id()}`), permit = id()) {
+  must(w.ledger.applyRuleCheck(ruleCheckInput(marker, permit), { sender: SESSION_EXECUTOR }));
   expect(await w.loop()).toMatchObject({ kind: "started", start: { kind: "sent" } });
   const start = w.sentV1.at(-1)!;
   const runId = (start.body as { run_id: string }).run_id;
@@ -165,6 +165,28 @@ async function running(w: World) {
   const s = await runningSession(w);
   makeRunning(w, s);
   return s;
+}
+
+// 정지를 적은 세션을 다음 세대가 인수해 새 세션을 running까지 올린다.
+async function nextRunning(w: World, previous: { runId: string; from: { sender: string; runGeneration: number } }) {
+  const marker = digest(`marker:${id()}`);
+  const permit = id();
+  must(w.ledger.applyReceipt(takeoverInput(previous.runId, marker, permit), previous.from));
+  const s = await runningSession(w, marker, permit);
+  makeRunning(w, s);
+  return s;
+}
+const stopSession = (w: World, runId: string) =>
+  must(w.ledger.recordStopInstruction({ runId, requestId: id(), action: "session_stop", stopGeneration: 0, now: w.state.now, reason: "session_broken" }));
+const forgetSource = (w: World, ref: string) => {
+  const jobId = id();
+  must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId, requestDigest: digest(`forget ${jobId}`), sourceRef: ref, now: w.state.now }));
+};
+// 참조를 아는 입력 한 건.
+function said(w: World, text: string) {
+  const ref = `source-store/${id()}`;
+  const jobId = w.submit(text, { sourceRef: { ref, digest: createHash("sha256").update(text).digest("hex"), expiresAt: w.state.now + HOUR } });
+  return { jobId, ref };
 }
 
 const pendingIds = (w: World) => {
@@ -415,6 +437,7 @@ test("쉼은 새 연결, 다시 뜬 감독, 새 세션으로 넘어가지 않는
     return live.known && live.value !== null ? { known: true, value: { ...live.value, runId: other } } : live;
   };
   replaced.ledger.getRun = (runId) => getRun(runId === other ? c.runId : runId);
+  replaced.ledger.sessionSource = () => ({ known: true, value: { expiresAt: null, forgotten: false } });
   expect(await replaced.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: c.jobId, runId: other });
   expect(await replaced.sender.tick(POLICY)).toEqual({ kind: "skipped", reason: "awaiting_receipt" });
 });
@@ -562,6 +585,54 @@ test("원문을 읽는 사이 세션에 session_stop이 적히면 쓰기 직전�
   expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "not_sent", reason: "session_changed" });
   expect(w.wire.handed).toEqual([]);
   expect(w.lent[0]!.every((b) => b === 0)).toBe(true);
+});
+
+for (const [when, arm] of [
+  ["원문을 읽는 사이", (w: World, act: () => void) => w.sourceHook(act)],
+  ["틀을 쓰기 직전", (w: World, act: () => void) => void (w.wire.beforeCheck = act)],
+] as const) {
+  test(`${when} 앞말을 잊으면 뒷말을 옛 세션에 넣지 않는다. 그 세션은 다음 박자에 닫히고 뒷말은 새 세션이 받는다`, async () => {
+    const w = world();
+    const s = await running(w);
+    const a = said(w, "앞말");
+    const b = said(w, "뒷말");
+    await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted");
+    const handed = w.wire.handed.length;
+    let forgotten = false;
+    arm(w, () => {
+      if (!forgotten) forgetSource(w, a.ref);
+      forgotten = true;
+    });
+    expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "not_sent", inputJobId: b.jobId });
+    expect(w.wire.handed.length).toBe(handed);
+    expect(await w.loop()).toMatchObject({ kind: "stopped", stops: [{ cause: "input_forgotten", runId: s.runId }] });
+    expect(pendingIds(w)).toEqual([b.jobId]);
+    const next = await nextRunning(w, s);
+    const again = await w.sender.tick(POLICY);
+    expect(again).toMatchObject({ kind: "sent", inputJobId: b.jobId, runId: next.runId });
+    expect(await receipt(w, next, inputIdOf(again), "inserted")).toMatchObject({ kind: "applied" });
+    expect(await w.loop()).toMatchObject({ kind: "idle", reason: "session_live", runId: next.runId });
+  });
+}
+
+test("넣은 말의 만료가 가깝거나 세션의 수명을 읽지 못하면 그 세션에 더 넣지 않는다", async () => {
+  const w = world();
+  const s = await running(w);
+  w.submit("앞말", { sourceRef: { ref: `source-store/${id()}`, digest: createHash("sha256").update("앞말").digest("hex"), expiresAt: NOW + 120_000 } });
+  const b = said(w, "뒷말");
+  await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted");
+  const handed = w.wire.handed.length;
+  w.state.now = NOW + 60_000;
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "not_sent", inputJobId: b.jobId, reason: "input_expiring" });
+  w.state.now = NOW + 59_999;
+  const real = w.ledger.sessionSource.bind(w.ledger);
+  for (const broken of [() => ({ known: false, reason: "io" }) as never, () => { throw new Error("장부"); }]) {
+    w.ledger.sessionSource = broken;
+    expect(await w.sender.tick(POLICY)).toEqual({ kind: "not_sent", inputJobId: b.jobId, reason: "session_source_unknown" });
+  }
+  expect(w.wire.handed.length).toBe(handed);
+  w.ledger.sessionSource = real;
+  expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: b.jobId });
 });
 
 test("요청기가 준 원문이 장부의 원문 digest와 다르면 보내지 않고 원문을 0으로 채운다", async () => {
