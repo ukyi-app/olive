@@ -1393,7 +1393,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           policy: author === null ? diagnosisToolPolicy : withAuthorPolicy(diagnosisToolPolicy),
           config: { purposeBriefMaxChars: DIAGNOSIS_BRIEF_MAX_CHARS },
           random: deps.random,
-          ...(author === null || artifacts === undefined ? {} : { artifacts }),
+          ...(artifacts === undefined ? {} : { artifacts }),
           cancel: { links: wire.links, clock: shared, signer: signing.signer, sink: wire.sink, observe: (note) => log("worker_cancel", cancelSummary(note)) },
         });
         const readBase: ReadBase | null =

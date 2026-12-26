@@ -48,7 +48,7 @@
 
 ## 결과
 
-`worker_result`는 역할의 요약과 항목 대신 상태 하나를 준다(`scheduler/author-result.ts`의 `AuthorChange`).
+`worker_result`는 역할의 요약과 항목 대신 상태 하나를 준다(`scheduler/author-result.ts`의 `AuthorChange`). 작성 접수를 꺼도 앞서 맡긴 작업의 답은 같다.
 
 **통과(`changed`)는 셋이 서로 맞을 때뿐이다:** 결과의 참조로 읽은 보관 묶음, 결과에 실린 영수증(`readReceipt`), 장부에 고정한 부탁의 저장소와 기준. 통과했다는 결과에 묶음이 없으면 `bundle_lost`, 묶음은 있는데 근거가 어긋나면 `unverified`다. 보관소를 읽지 못한 것은 모름이다.
 

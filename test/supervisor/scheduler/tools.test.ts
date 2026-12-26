@@ -655,6 +655,20 @@ describe("모름은 빈 성공이 아니다", () => {
     expect(ok.result.refs[0]).not.toBe(source);
   });
 
+  test("작성 부탁의 결과는 작성 접수가 꺼져 있어도 읽은 상태만 주고, 상태가 없으면 역할의 결과 대신 unknown이다", () => {
+    const w = world();
+    const ref = startedRef(handleToolCall("start_worker", startArgs(), ctx(), fakePorts(w).ports));
+    const started = w.works[0] as WorkRecord;
+    w.works[0] = { ...started, phase: "ready_result", content: { ...started.content, role: "code_author" } };
+    const view = { state: "settled", checksPassed: true, valid: true, cleanupPending: false, result: { ...RESULT, role: "code_author" } } as const;
+    const { ports } = fakePorts(w);
+    expect(ports.author).toBeUndefined();
+    w.results[ref] = view;
+    expect(handleToolCall("worker_result", { ref }, ctx(), ports)).toEqual({ outcome: "unknown", tool: "worker_result" });
+    w.results[ref] = { ...view, change: { state: "no_changes" } };
+    expect(handleToolCall("worker_result", { ref }, ctx(), ports)).toEqual({ outcome: "ok", tool: "worker_result", ref, change: { state: "no_changes" } });
+  });
+
   test("정책 포트가 정한 세 답 밖의 값을 내면 목적 불허가 아니라 unknown이다", () => {
     for (const verdict of [{ known: false }, "maybe", undefined, null]) {
       const p = fakePorts(world());

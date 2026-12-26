@@ -596,8 +596,8 @@ function workerResult(args: RunRefArgs, ctx: ToolCallContext, ports: ToolPorts):
   if (!checksPassed) return new Refuse("result_check_failed");
   if (!valid) return new Refuse("result_expired");
   if (cleanupPending) return new Refuse("result_cleanup_pending");
-  if (ports.author !== undefined && record.content.role === AUTHOR_ROLE) {
-    // 역할이 쓴 요약과 항목은 견주지 않은 주장이라 읽은 상태만 준다.
+  if (record.content.role === AUTHOR_ROLE) {
+    // 역할이 쓴 요약과 항목은 견주지 않은 주장이라 읽은 상태만 준다. 작성 접수를 끈 감독도 같다: 앞서 맡긴 작업의 결과를 물을 수 있다.
     const change: unknown = view.change;
     if (!isPlainObject(change) || typeof change.state !== "string") return new Unknown();
     return { outcome: "ok", tool: "worker_result", ref: record.ref, change: change as AuthorChange };
