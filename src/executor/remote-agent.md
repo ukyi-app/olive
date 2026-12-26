@@ -25,7 +25,8 @@ new WorkerExecutor({ ..., launcher: remote.launcher, cleanup: remote.cleanup, sp
 
 - 링크의 실행 ID는 worker의 실행 ID다. `space(inner).prepare(runId)`가 준비를 마친 실행 ID를 남기고 바로 다음 `launcher.run`이 한 번 꺼낸다(worker는 준비 → 자격 → 띄우기 차례로 부른다). 중단된 준비가 늦게 끝나면 남기지 않는다.
 - `space(inner).clean(runId)`는 `inner.clean`이 true일 때만 대리에게 `clean`을 묻고, 아래 "정리 확인"의 조건을 모두 지난 `cleaned`의 `left`가 0일 때만 true다. 실행기 조립(`runtime.ts`)의 `inner`는 제어 쪽에 지울 것이 없어 늘 true이고, 정리 영수증의 근거는 대리의 답 하나다(D-146·D-153).
-- 계획의 환경에서 `credentialEnv`의 값만 떼어 `start` 바로 뒤의 값 틀(`encodeCredentialFrame`)로 보내고, JSON의 `env`에는 싣지 않는다. launcher의 `stdin` 훅이 있으면 그 바이트를 자격 값 틀 뒤의 stdin 값 틀(`encodeValueFrame`)로 보낸다. 이 틀들은 한 버퍼로 한 번에 쓴다(사이에 다른 쓰기가 끼지 않는다). 쓴 뒤 값과 틀을 0으로 채운다.
+- 계획의 환경에서 `credentialEnv`의 값만 떼어 `start` 바로 뒤의 값 틀(`encodeCredentialFrame`)로 보내고, JSON의 `env`에는 싣지 않는다. launcher의 `stdin` 훅이 있으면 그 바이트를 자격 값 틀 뒤의 stdin 값 틀(`encodeValueFrame`)로 보낸다. 이 틀들은 한 버퍼로 한 번에 쓴다(사이에 다른 쓰기가 끼지 않는다). `inputFile` 훅이 있으면 `start`에 `input_file`(지문과 길이)을 싣고, 이어서 같은 동기 구간에 묶음의 조각 틀을 모두 쓴다. 링크가 쓰기를 받지 못하면 그 실행은 `ExitUnconfirmed`다. 쓴 뒤 값과 틀을 0으로 채운다.
+- `agent-listener.ts`는 소켓이 받지 못한 나머지를 256KiB까지 쥔다. 내려보내는 조각이 밀린 때부터 큐가 빌 때까지만 묶음 하나의 틀(`ARTIFACT_FRAMES_MAX_BYTES`)만큼 더 쥔다.
 - 실행 중(`starting`·`running`)에는 `renewEveryMs`(기본 1초)마다 `runWindow`의 임대 끝이 늘었는지 보고 늘었으면 `renew`를 보낸다. 대리의 스스로 집행이 worker의 임대를 따라가게 한다.
 - 중단(취소·기한·임대)이면 `terminate`를 보내고 `exitWaitMs` 안에 끝(`exited`·`unconfirmed`·`not_spawned`)을 듣지 못하면 `ExitUnconfirmed`로 돌아간다. 그 실행의 단계는 그대로 남아 늦게 온 끝을 받는다.
 - 시작을 보낸 뒤 `replyWaitMs` 안에 `spawned`·`not_spawned`가 없으면 `terminate`를 보내고 `ExitUnconfirmed`로 돌아간다. worker는 띄우지 않은 실행으로 센다. 그 계수 때 단계가 아직 `starting`(답 없음)이거나 늦은 `spawned`로 `running`이면 계수는 `null`이고 실행은 `unknown_running`이다. 단계는 남아 늦은 답을 받는다. 기한 타이머가 돌기 전에 기한 뒤의 답이 와도 같은 길이다(아래 "증거의 기한"). 타이머가 기한보다 먼저 돌면(소수 밀리초의 내림) 시계를 다시 보고 남은 시간을 올림해 다시 건다. 기한 전의 답은 버리지 않는다.
