@@ -369,6 +369,7 @@ test("턴 표시: 턴 도중에 다시 뜬 연결기는 그 턴을 되돌리지 
     expect(c.logs).toHaveLength(1);
     expect(c.logs[0]).toContain("모름");
     expect(known.logs[0]).not.toContain("모름");
+    expect(c.reports).toEqual([]);
     if (!queued) await c.submit("p2");
     expect(await c.stop("p2")).toEqual(BLOCK);
   }
@@ -376,6 +377,24 @@ test("턴 표시: 턴 도중에 다시 뜬 연결기는 그 턴을 되돌리지 
   await failed.hook("StopFailure", { prompt_id: "p1", error: "rate_limit" });
   expect(failed.logs[0]).toContain("모름");
   expect(await failed.stop("p2")).toEqual(BLOCK);
+});
+
+test("턴 끝: 턴 도중에 다시 뜬 연결기는 되돌린 뒤가 아닌 Stop을 성공으로 알리지 않고, 그 턴의 실패와 되돌린 뒤의 Stop은 알린다", async () => {
+  for (const [end, error] of [
+    [(c: ReturnType<typeof connector>) => c.fail("p1", "rate_limit"), "rate_limit"],
+    [(c: ReturnType<typeof connector>) => c.fail("p1", "server_error"), "server_error"],
+    [(c: ReturnType<typeof connector>) => c.stop("p1", true), null],
+  ] as const) {
+    for (const stops of [0, 1, 2]) {
+      const c = connector();
+      for (let n = 0; n < stops; n++) expect(await c.stop("p1")).toEqual({});
+      expect(c.reported).toEqual([]);
+      expect(await end(c)).toEqual({});
+      // 앞의 답 호출을 모르므로 글은 보내지 않는다. 답이 없었는지는 제어가 안다.
+      expect(c.calls).toEqual([]);
+      expect(c.reported, `${error} ${stops}`).toEqual([{ event: "end", turn: "p1", error }]);
+    }
+  }
 });
 
 test("턴 표시: 모델은 훅 도구를 보지 못하고, 이름을 대고 불러도 거절되며 표시가 바뀌지 않는다", async () => {

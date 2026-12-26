@@ -11,6 +11,7 @@
 //   죽으면 다시 띄우지 않고 그 뒤의 호출은 모두 "not connected" 오류다(2.1.348은 다시 띄우지만 다음 턴의 호출은 같은 오류다).
 //   모델 왕복을 흉내 내는 쉼은 두지 않는다: 답 호출이 입력의 영수증보다 먼저 감독에 닿아도 답이 나가야 한다. 그 순서를 늘 만들지는 못하므로
 //   순서를 정해 보는 시험은 test/supervisor/dispatch/tool-calls-loopback.test.ts에 있다.
+// - 계획의 restart-connector는 도구 호출이 아니다. 턴 도중에 연결기가 사라져 Claude Code가 새로 띄운 때처럼 연결기를 끝내고 하나를 새로 띄운다.
 // - plans 폴더의 no-connector 파일은 다음에 뜨는 모델 하나가 연결기를 띄우지 못하게 하고, kill-connector 파일은 다음 턴의 done 직후 연결기를
 //   SIGKILL로 끝내게 한다. 둘 다 쓰면 이름을 바꿔 한 번만 듣는다.
 // - plans 폴더에 시험이 넣은 *.json 계획도 같은 방법으로 부른다(입력 없이 부르는 호출, 예: session_stop 뒤).
@@ -85,6 +86,12 @@ async function mcp(calls, source) {
 }
 async function plan(calls, source) {
   for (const [name, args, again] of calls) {
+    if (name === "restart-connector") {
+      connector.proc.stdin.end();
+      await connector.proc.exited;
+      connector = connect();
+      continue;
+    }
     for (;;) {
       const filled = Object.fromEntries(Object.entries(args).map(([key, value]) => [key, fill(value)]));
       const answer = connector === null ? { error: { code: -32000, message: "not connected" } } : await connector.call(name, filled);
