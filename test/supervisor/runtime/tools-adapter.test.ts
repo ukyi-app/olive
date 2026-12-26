@@ -1044,6 +1044,19 @@ test("질문의 기한: 같은 세션의 다른 입력을 잊으면 머리의 �
   expect(readdirSync(fresh.dir)).toEqual([]);
 });
 
+test("결과의 기한: 같은 세션의 다른 말을 잊으면 그 말에서 나온 질문의 결과도 곧바로 result_expired이고 정리가 지운다. 취소로는 닫히지 않는다", () => {
+  const w = world(together);
+  const done = finished(w, A);
+  const sweep = () => sweepResults(w.results, { now: NOW }, { ended: (at) => w.ledger.peekEndedInputs({ now: at, scope: "result" }) });
+  must(w.ledger.cancelInput(B, NOW));
+  expect(askResult(w, done.ref)).toEqual(given(done.ref));
+  expect(sweep()).toMatchObject({ status: "ok", deleted: [] });
+  const jobId = id();
+  must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId, requestDigest: digest(jobId), sourceRef: SRC_B, now: NOW }));
+  expect(askResult(w, done.ref)).toEqual(refused("worker_result", "result_expired"));
+  expect(sweep()).toMatchObject({ status: "ok", deleted: [done.storedRef] });
+});
+
 test("질문: 조회와 쓰기 사이에 같은 키가 생겨 충돌로 답하면 이번에 쓴 파일만 지운다. 앞 줄이 가리키는 파일과, 적혔는지 모르는 질문은 남긴다", () => {
   const w = world();
   start(w, "앞 질문");

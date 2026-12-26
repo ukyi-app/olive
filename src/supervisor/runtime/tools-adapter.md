@@ -60,7 +60,7 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 |---|---|
 | 없는 부탁, 남의 부탁 | `not_found`(같은 답. 결과를 읽지 않는다) |
 | 확정 전(대기, 도는 중, 결과 검사 중, 결과 보고가 장부에 반영되기 전) | `result_not_ready` |
-| 부탁한 입력이 닫힘(원문 만료 정각부터·잊음·취소) | `result_expired`. 파일이 남아 있든 지워졌든 같다 |
+| 부탁한 입력이 닫힘(원문 만료 정각부터·잊음·취소), 같은 세션의 다른 입력을 잊음 | `result_expired`. 파일이 남아 있든 지워졌든 같다 |
 | 결과 없이 끝남(실패, 시작 안 함, 관리자가 실패로 닫음), 확정한 결과가 보관소에 없거나 바이트·digest·꼴이 다름 | `result_check_failed`. 다시 물어도 같다 |
 | 실행기가 정리를 마치지 못함(`cleanup_pending`) | `result_cleanup_pending` |
 | 장부나 보관소를 읽지 못함, 비밀 검사가 던짐 | `unknown` |
@@ -68,7 +68,7 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 | 비밀 꼴이 있는데 자리를 짚을 수 없음(한 칸이나 여러 칸에 조각남) | `ok`. 요약은 `WITHHELD_SUMMARY`("비밀로 보이는 글이 있어 내주지 않음"), 항목·참조는 비움 |
 | 가린 뒤 계약 v1 결과의 상한을 넘음 | `ok`. 앞부분과 `CUT_MARK`("…[뒤가 잘림]") |
 
-- **기한은 부탁한 입력 하나의 수명이다**(장부의 `inputSource`, `scope: "input"`). 질문과 달리 같은 세션의 다른 입력을 보지 않는다. 결과를 보관한 때부터 따로 세는 기한은 없다.
+- **기한은 부탁한 입력 하나의 수명이고, 같은 세션의 어느 입력이든 잊으면 닫힌다**(장부의 `inputSource`, `scope: "result"`). 질문과 달리 같은 세션의 다른 입력의 만료는 보지 않는다. 결과를 보관한 때부터 따로 세는 기한은 없다.
 - **검사와 자르기는 `scheduler/result-release.ts`에 있다.** 비밀의 꼴은 `src/secret-scan/scan.ts`가 정한다. 칸마다 가린 뒤, 가리기 전의 모든 칸을 이은 글도 검사한다. 이어서 가린 글이 칸마다 가린 글과 다르면 비밀이 칸을 넘은 것이라 안내 글만 낸다. 같은 검사를 보관하기 전에도 하므로(`storeScanned`) 걸린 원문은 보관소에 없다. 내줄 때 다시 보는 것은 검사 규칙이 보관한 뒤에 늘 수 있어서다.
 - **상한은 계약 v1 결과의 것(`RESULT_*`)이다.** 받은 결과는 이미 그 안이고, 가린 표시가 원래 값보다 길 때만 넘는다. 전체 바이트를 넘으면 참조, 항목 순으로 뒤에서부터 빼고 요약 끝에 잘림을 적는다. 참조는 자르지 않고 뺀다.
 - **작성 부탁의 결과에는 상태(`change`)가 붙는다.** 역할은 결과 줄이 아니라 부탁의 줄(`readToolRequest`)에서 읽는다. 묶음 보관소를 읽지 못하면 모름이다(`scheduler/author-result.ts`).
