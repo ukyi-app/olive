@@ -25,7 +25,9 @@ export type Refusal =
   | "query_too_many_count_values"
   // 로그·지표 길의 것(signals-request.ts). not_configured: 중계에 upstream 주소가 없어 그 자료를 볼 수 없다. query_unproven: 48시간과 창 안에서만 읽는지, 지표의 식이 저장소를 끝내지 않는지 입증하지 못했다.
   // query_control_char: 질의에 제어 글자나 줄바꿈으로 풀리는 이스케이프가 있다. 고칠 곳이 다른 값이 아니라 질의의 꼴이라 query_value와 나눈다.
+  // log_text_withheld: 줄인 모드라 로그 원문을 주지 않는다. 질의를 고쳐도 열리지 않고, 줄 수는 /logs/hits로 셀 수 있다.
   | "not_configured"
+  | "log_text_withheld"
   | "query_control_char"
   | "query_unproven"
   | "range_exceeded"
@@ -111,6 +113,9 @@ export function envelopeRefusal(raw: RawRequest, authority: string): Refusal | n
   return null;
 }
 
+// 기록에 남길 리소스 이름. 부른 쪽이 적은 글을 그대로 옮기지 않도록 아는 이름만 받는다. 둘은 거절한 것을 기록에서 알아봐야 하는 리소스다.
+const AUDITED: ReadonlySet<string> = new Set([...RESOURCES.map(({ resource }) => resource), "secrets", "configmaps"]);
+
 type Located = { readonly ok: true; readonly target: Target } | { readonly ok: false; readonly reason: Refusal; readonly place: Place };
 
 function locate(path: string): Located {
@@ -132,7 +137,7 @@ function locate(path: string): Located {
   const namespace = inside ? rest[1]! : null;
   const [resourceName, name = null, ...extra] = inside ? rest.slice(2) : rest;
   const place: Place = {
-    resource: /^[a-z]{1,40}$/.test(resourceName!) ? resourceName! : null,
+    resource: AUDITED.has(resourceName!) ? resourceName! : null,
     namespace: namespace !== null && LABEL.test(namespace) ? namespace : null,
   };
   const resource = RESOURCES.find((known) => known.group === group && known.version === version && known.resource === resourceName);

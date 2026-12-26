@@ -1,0 +1,149 @@
+import { expect, test } from "bun:test";
+import { AuthorStream, parseOutput, type StreamEnd } from "../../src/author/claude-stream.ts";
+import { ModelStream } from "../../src/diagnosis/model-stream.ts";
+import { apiError, assistant, calls, init, OUTPUT, result } from "./stream-events.ts";
+
+const S = "11111111-1111-4111-8111-111111111111";
+const fresh = () => new AuthorStream({ model: "claude-opus-5-5", version: "2.1.358", sessionId: S });
+// 줄을 차례로 넣고 [곧바로 멈출 까닭, 끝]을 준다.
+function judge(events: readonly (object | string)[], ok = true): { halt: StreamEnd | null; end: StreamEnd } {
+  const stream = fresh();
+  for (const event of events) stream.push(typeof event === "string" ? event : JSON.stringify(event));
+  return { halt: stream.halt, end: stream.finish(ok) };
+}
+const mismatch = (what: string) => ({ kind: "mismatch", what });
+const failed = (reason: string) => ({ kind: "failed", reason });
+
+test("도구 넷을 쓰고 출력을 내면 끝남이다", () => {
+  const tools = ["Bash", "Read", "Edit", "Write", "StructuredOutput"].map((name) => calls(S, name));
+  expect(judge([init(S), ...tools, { type: "user", session_id: S }, { type: "rate_limit_event", session_id: S, rate_limit_info: { status: "allowed" } }, result(S)])).toEqual({ halt: null, end: { kind: "finished", output: OUTPUT as never } });
+});
+
+const drifts: readonly [string, object][] = [
+  ["tools", { tools: ["Bash", "Edit", "Read", "StructuredOutput"] }],
+  ["tools", { tools: ["Bash", "Edit", "Read", "StructuredOutput", "Write", "WebFetch"] }],
+  ["tools", { tools: ["Bash", "Edit", "Read", "Write", "WebFetch"] }],
+  ["tools", { tools: undefined }],
+  ["permission_mode", { permissionMode: "bypassPermissions" }],
+  ["permission_mode", { permissionMode: "acceptEdits" }],
+  ["permission_mode", { permissionMode: undefined }],
+  ["sandbox", { sandbox_enabled: false }],
+  ["sandbox", { sandbox_enabled: undefined }],
+  ["mcp", { mcp_servers: [{ name: "x", status: "connected" }] }],
+  ["skills", { skills: ["x"] }],
+  ["plugins", { plugins: [{ name: "x" }] }],
+  ["plugins", { plugins: undefined }],
+  ["model", { model: "claude-sonnet-5-6" }],
+  ["credential_source", { apiKeySource: "ANTHROPIC_API_KEY" }],
+  ["version", { claude_code_version: "2.1.359" }],
+  ["session", { session_id: "22222222-2222-4222-8222-222222222222" }],
+];
+for (const [what, change] of drifts) {
+  test(`첫 줄이 다르면 곧바로 멈춘다: ${what} ${JSON.stringify(change)}`, () => {
+    // 뒤에 정상 결과가 와도 뒤집히지 않는다.
+    expect(judge([init(S, change), result(S)])).toEqual({ halt: mismatch(what) as never, end: mismatch(what) as never });
+  });
+}
+
+const halts: readonly [string, readonly (object | string)[], object][] = [
+  ["훅이 init 앞에 돌았다", [{ type: "system", subtype: "hook_started" }], mismatch("hooks")],
+  ["정한 도구 밖을 불렀다", [init(S), calls(S, "WebFetch")], mismatch("tool_use")],
+  ["서버 도구를 불렀다", [init(S), calls(S, "web_search", "server_tool_use")], mismatch("tool_use")],
+  ["다른 모델이 답했다", [init(S), assistant(S, { model: "claude-sonnet-5-6" })], mismatch("model")],
+  ["다른 모델로 넘어갔다(거절 뒤)", [init(S), { type: "system", subtype: "model_refusal_fallback", session_id: S }], mismatch("model_switched")],
+  ["다른 모델로 넘어갔다", [init(S), { type: "system", subtype: "model_fallback", session_id: S }], mismatch("model_switched")],
+  ["다른 세션의 줄", [init(S), assistant("22222222-2222-4222-8222-222222222222")], mismatch("session")],
+  ["세션이 없는 결과", [init(S), result(S, { session_id: undefined })], mismatch("session")],
+  ["init 앞의 모델 줄", [assistant(S)], failed("invalid_stream")],
+  ["init이 둘", [init(S), init(S)], failed("invalid_stream")],
+  ["init 앞의 다른 세션 결과", [result("22222222-2222-4222-8222-222222222222"), init(S)], failed("invalid_stream")],
+  ["init 앞의 세션 없는 결과", [result(S, { session_id: undefined }), init(S)], failed("invalid_stream")],
+  ["결과가 둘", [init(S), result(S), result(S)], failed("invalid_stream")],
+  ["JSON이 아닌 줄", [init(S), "Error: x"], failed("invalid_stream")],
+  ["객체가 아닌 줄", ["[]"], failed("invalid_stream")],
+];
+for (const [name, events, end] of halts) {
+  test(`곧바로 멈춘다: ${name}`, () => {
+    expect(judge(events)).toEqual({ halt: end as never, end: end as never });
+  });
+}
+
+test("날짜가 붙은 모델 이름은 같은 모델이고, 다른 꼬리는 아니다", () => {
+  expect(judge([init(S), assistant(S, { model: "claude-opus-5-5-20261001" }), result(S)]).end.kind).toBe("finished");
+  expect(judge([init(S), assistant(S, { model: "claude-opus-5-5-fast" }), result(S)]).end).toEqual(mismatch("model") as never);
+});
+
+// 실제 2.1.358이 상태 코드마다 낸 종류다.
+const failures: readonly [string, readonly object[], object][] = [
+  ["429", apiError(S, "rate_limit", 429), { kind: "limited", cause: "rate_limit", resetsAt: null }],
+  ["429, 구독 한도", apiError(S, "rate_limit", 429, { api_error: "usage_limit_reached" }), { kind: "limited", cause: "rate_limit", resetsAt: null }],
+  ["402", apiError(S, "unknown", 402), { kind: "limited", cause: "billing", resetsAt: null }],
+  ["400, 잔액 부족", apiError(S, "billing_error", 400), { kind: "limited", cause: "billing", resetsAt: null }],
+  ["401", apiError(S, "authentication_failed", 401), { kind: "login_failed" }],
+  // 중계의 정책 거절도 이 꼴이다. 자격은 멀쩡할 수 있다.
+  ["403, 정책 거절", apiError(S, "authentication_failed", 403, { api_error: "request_forbidden" }), failed("api_error")],
+  ["529", apiError(S, "server_error", 529), failed("api_error")],
+  ["이름에 credit이 든 credential", apiError(S, "invalid_request", 400, { api_error: "invalid_credential" }), failed("api_error")],
+  ["거절", [{ type: "system", subtype: "model_refusal_no_fallback", session_id: S }, assistant(S, { model: "<synthetic>", stop_reason: "refusal" }, { error: "invalid_request" }), result(S, { is_error: true, stop_reason: "refusal", structured_output: undefined })], { kind: "refused" }],
+  ["출력 없이 성공으로 끝난 거절", [result(S, { stop_reason: "refusal", structured_output: undefined })], { kind: "refused" }],
+  ["출력을 낸 뒤의 거절", [calls(S, "StructuredOutput"), result(S, { stop_reason: "refusal" })], { kind: "refused" }],
+  ["턴 안의 오류", [result(S, { is_error: true, subtype: "error_during_execution", structured_output: undefined })], failed("execution_error")],
+  ["결과 없음", [], failed("no_result")],
+  ["출력 없음", [result(S, { structured_output: undefined })], failed("invalid_output")],
+  ["틀린 출력", [result(S, { structured_output: { ...OUTPUT, extra: 1 } })], failed("invalid_output")],
+];
+for (const [name, events, end] of failures) {
+  test(`끝난 까닭: ${name}`, () => {
+    const ok = (events.at(-1) as { is_error?: boolean } | undefined)?.is_error === false;
+    expect(judge([init(S), ...events], ok)).toEqual({ halt: null, end: end as never });
+  });
+}
+
+test("성공한 결과라도 0이 아닌 값으로 끝나면 끝남이 아니다", () => {
+  expect(judge([init(S), result(S)], false).end).toEqual(failed("exit_nonzero") as never);
+});
+
+test("init 없이 끝나면 샌드박스를 세우지 못한 끝까지 no_init이다", () => {
+  expect(judge([], false)).toEqual({ halt: null, end: failed("no_init") as never });
+  // socat이 없을 때 실제로 나온 한 줄.
+  expect(judge([{ type: "result", subtype: "error_during_execution", is_error: true, session_id: S, errors: ["Sandbox required but unavailable"] }], false)).toEqual({ halt: null, end: failed("no_init") as never });
+});
+
+test("풀리는 시각은 막혔다는 마지막 줄의 것만 쓴다", () => {
+  const seen = (...limits: object[]) => judge([init(S), ...limits.map((rate_limit_info) => ({ type: "rate_limit_event", session_id: S, rate_limit_info })), ...apiError(S, "rate_limit", 429)], false).end;
+  const at = (status: string, resetsAt: unknown) => seen({ status, resetsAt });
+  expect(at("rejected", 1_900_000_000)).toEqual({ kind: "limited", cause: "rate_limit", resetsAt: 1_900_000_000 });
+  for (const [status, resetsAt] of [["allowed", 1_900_000_000], ["rejected", "1900000000"], ["rejected", -1]] as const) expect(at(status, resetsAt)).toEqual({ kind: "limited", cause: "rate_limit", resetsAt: null });
+  const first = { status: "rejected", resetsAt: 1_900_000_000 };
+  expect(seen(first, { status: "rejected" })).toEqual({ kind: "limited", cause: "rate_limit", resetsAt: null });
+  expect(seen(first, { status: "rejected", resetsAt: 1_900_000_300 })).toEqual({ kind: "limited", cause: "rate_limit", resetsAt: 1_900_000_300 });
+  expect(seen(first, { status: "allowed_warning", resetsAt: 1_900_000_300 })).toEqual({ kind: "limited", cause: "rate_limit", resetsAt: 1_900_000_000 });
+});
+
+// 진단이 같은 상태 코드를 가르는 규칙과 갈라지면 실패한다.
+test("상태 코드의 뜻이 진단의 판정과 같다", () => {
+  const same: Record<string, string> = { login_failed: "model_refused", limited: "model_limited", failed: "model_unavailable" };
+  for (const status of [401, 403, 429, 500, 529]) {
+    const diagnosis = new ModelStream({ tokens: 1_000, outputTokens: 1_000, memoOutputTokens: 100 });
+    diagnosis.push({ type: "result", subtype: "success", is_error: true, api_error_status: status });
+    expect(same[judge([init(S), ...apiError(S, "unknown", status)], false).end.kind], String(status)).toBe(String(diagnosis.failure));
+  }
+});
+
+test("출력: 묻는 끝에는 질문과 선택지 2~4개가 있어야 하고, 그 밖의 끝에는 질문이 없어야 한다", () => {
+  const ask = { ...OUTPUT, status: "needs_input", question: "어느 쪽?", options: ["가", "나"] };
+  expect(parseOutput(ask)).toMatchObject({ status: "needs_input", options: ["가", "나"] });
+  for (const options of [[], ["가"], ["가", "나", "다", "라", "마"], ["가", " "], ["가", 1], ["가", "가"], ["가", "가 "], ["가", "나".repeat(101)]]) expect(parseOutput({ ...ask, options })).toBeNull();
+  expect(parseOutput({ ...ask, options: ["가", "나".repeat(100)] })).toMatchObject({ options: ["가", "나".repeat(100)] });
+  expect(parseOutput({ ...ask, question: " " })).toBeNull();
+  expect(parseOutput({ ...OUTPUT, question: "남은 질문" })).toBeNull();
+  expect(parseOutput({ ...OUTPUT, options: ["버린다"] })).toMatchObject({ options: [] });
+});
+
+test("출력: 칸이 틀리면 받지 않고, 선택지 밖에서 길이와 개수만 넘치면 자른다", () => {
+  const { risks: _, ...short } = OUTPUT;
+  for (const bad of [null, [], short, { ...OUTPUT, status: "done" }, { ...OUTPUT, summary: 1 }, { ...OUTPUT, checks: {} }, { ...OUTPUT, checks: [{ text: "가", path: "" }] }]) expect(parseOutput(bad)).toBeNull();
+  const note = { text: "나".repeat(400), path: "a", line: -1 };
+  const cut = parseOutput({ ...OUTPUT, summary: "😀".repeat(1_600), checks: [{ ...note, text: " " }, ...Array(12).fill(note)] })!;
+  expect([[...cut.summary].length, cut.summary.isWellFormed(), cut.checks.length, cut.checks[0]!.text.length, cut.checks[0]!.line]).toEqual([1_500, true, 10, 300, 0]);
+});

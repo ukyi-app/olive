@@ -96,6 +96,64 @@ test("비밀: 쿠키를 가려도 다음 줄의 결론은 남고, 줄을 넘는 
   expect(build({ text: "요약: Cookie: sid=hunterplain\n- 원인은 Path다." }).summary).toBe("Cookie: [masked:assignment] 원인은 Path다.");
 });
 
+const DROPPED = "비밀로 보이는 글이 있어 내지 않음. 조회 1번까지 하고 결론을 내지 못했다.";
+const BEGIN = plants.PRIVATE_KEY.split("\n")[0]!;
+const END = plants.PRIVATE_KEY.split("\n")[2]!;
+
+test("비밀: 여러 줄로 나뉜 개인 키의 본문이 남으면 모델의 글을 모두 뺀다", () => {
+  const pieces = ["MIIEabcdefgh", "ijkl/mnop+qrst", "uv=="];
+  const forms: readonly (readonly [string, string])[] = [
+    ["줄마다 이름표", [BEGIN, ...pieces, END].map((line) => `관찰: ${line}`).join("\n")],
+    ["줄마다 목록", ["관찰:", ...[BEGIN, ...pieces, END].map((line) => `- ${line}`)].join("\n")],
+    ["끝 줄이 없음", [BEGIN, ...pieces].map((line) => `관찰: ${line}`).join("\n")],
+    ["설명이 섞임", [`관찰: 첫 줄은 ${BEGIN}`, ...pieces.map((line) => `관찰: ${line} 이 이어진다`), `관찰: ${END}`].join("\n")],
+  ];
+  for (const [label, lines] of forms) {
+    const result = build({ text: `요약: 원인은 A다.\n${lines}` });
+    expect([label, result.summary, pieces.filter((piece) => JSON.stringify(result).includes(piece))]).toEqual([label, DROPPED, []]);
+  }
+});
+
+test("비밀: 따로 한 줄인 이름과 값은 앞줄에 이어져도 값만 가린다", () => {
+  expect(build({ text: "설정은 이렇다\npassword: hunterabc\n파드는 정상이다" }).summary).toBe("모델의 글(사실과 추정을 나누지 않음): 설정은 이렇다 password: [masked:assignment] 파드는 정상이다");
+  for (const line of ["password: hunterabc", "  password: hunterabc", "> password: hunterabc", "**password:** hunterabc", "password: hunter\u001b[31mabc"]) {
+    const result = build({ text: `요약: 원인은 A다.\n관찰: 설정\n${line}\n파드는 정상이다` });
+    expect([line, result.summary, result.items[0]!.text]).toEqual([line, "원인은 A다.", "관찰: 설정 password: [masked:assignment] 파드는 정상이다"]);
+  }
+});
+
+test("비밀: 이름의 다음 줄에 온 값이 남으면 모델의 글을 모두 뺀다", () => {
+  for (const lines of ["관찰: 설정\npassword: |\n  correct horse battery\n끝이다", "관찰: 설정\n- password: >-\n    correct horse battery", "관찰: password:\n  correct horse battery"]) {
+    const result = build({ text: `요약: 원인은 A다.\n${lines}` });
+    expect([lines, result.summary, JSON.stringify(result).includes("horse")]).toEqual([lines, DROPPED, false]);
+  }
+  expect(JSON.stringify(build({ text: "설정은 이렇다\npassword: |\n  correct horse battery" }))).not.toContain("horse");
+});
+
+test("비밀: 자리가 모자라 이은 줄이나 조회문에 쪼개진 토큰도 남기지 않는다", () => {
+  const pieces = plants.GITHUB_TOKEN.match(/.{1,12}/g)!;
+  const left = (over: Partial<MemoInput>) => {
+    const text = JSON.stringify(build(over));
+    return pieces.filter((piece) => text.includes(piece));
+  };
+  expect(left({ text: ["요약: 끝", ...["하나", "둘", "셋", "넷", ...pieces].map((line) => `관찰: ${line}`)].join("\n") })).toEqual([]);
+  const queries = pieces.map((target) => query({ family: "logs", target }));
+  expect([left({ queries }), build({ queries }).summary]).toEqual([[], "끝"]);
+});
+
+test("비밀의 꼴을 말하기만 한 메모는 결론과 관찰이 남는다", () => {
+  const memos: readonly (readonly [string, string])[] = [
+    [`tls.key가 ${BEGIN} 로 시작하지 않는다.\n관찰: CrashLoopBackOff\n관찰: nginx 재시작 12번`, "관찰: nginx 재시작 12번"],
+    ["Secret을 못 찾는다.\n관찰: 설정은 이렇다\n  secret: web-tls\n  port: 8443\n관찰: postgres 재시작 7번", "관찰: postgres 재시작 7번"],
+    ["비밀번호가 비었다.\n관찰: password:\n  값이 적혀 있지 않다\n관찰: 재시작 7번", "관찰: 재시작 7번"],
+    ["인증이 틀렸다.\n관찰: password: [masked:assignment]\n관찰: token=$TOKEN 으로 부른다", "관찰: token=$TOKEN 으로 부른다"],
+  ];
+  for (const [text, line] of memos) {
+    const result = build({ text: `요약: ${text}` });
+    expect([text, result.summary === DROPPED, result.items.map((item) => item.text).includes(line)]).toEqual([text, false, true]);
+  }
+});
+
 test("파드 이름, 이미지 지문, UID는 비밀로 보지 않는다", () => {
   const line = `관찰: web-7c9d8f6b5d-x2x4z의 이미지는 sha256:${"ab12".repeat(16)}이고 UID는 0f8fad5b-d9cb-469f-a165-70867728950e다.`;
   expect(texts({ text: `요약: 끝\n${line}` })).toContain(line);
@@ -177,4 +235,51 @@ test("모델의 글과 조회문을 모두 뺄 때도 본 곳과 못 본 것의 
     ],
     refs: [],
   });
+});
+
+const NO_TEXT = "로그와 메시지의 글은 보지 않았다.";
+const SOME_TEXT = "일부 조회에서는 로그와 메시지의 글을 볼 수 없었다.";
+const limitOf = (over: Partial<MemoInput>) => texts(over).filter((text) => text.startsWith("한계:"));
+
+test("한계: 글을 볼 수 없던 조회가 있으면 코드가 적고, 글까지 보여 준 조회와 섞였으면 일부라고 적는다", () => {
+  const withheld = query({ withheld: true });
+  const refused = query({ family: "logs", outcome: "failed", code: "log_text_withheld" });
+  const metrics = query({ family: "metrics" });
+  const absent = query({ outcome: "absent", code: "not_found" });
+  const cases: readonly (readonly [string, readonly QueryRecord[], string | null])[] = [
+    ["줄인 모드의 답", [withheld], NO_TEXT],
+    ["0건인 줄인 모드의 답", [query({ family: "logs", withheld: true, empty: true })], NO_TEXT],
+    ["줄인 모드의 답과 거절", [withheld, refused], NO_TEXT],
+    ["모드가 도중에 바뀜", [query(), withheld], SOME_TEXT],
+    ["글을 일부 본 뒤 원문이 거절됨", [query({ family: "logs", outcome: "partial" }), refused], SOME_TEXT],
+    ["거절만", [refused], NO_TEXT],
+    ["거절과 다른 답", [refused, metrics], SOME_TEXT],
+    // 없다는 답과 실패로는 글을 봤다고 할 수 없다.
+    ["줄인 모드의 답과 대상 없음", [withheld, absent, query({ outcome: "failed", code: "unreachable" })], NO_TEXT],
+    // 모드를 알 수 없는 끝에서도 글은 보지 않았다.
+    ["대상 없음만", [absent], NO_TEXT],
+    ["모두 실패", [query({ outcome: "failed", code: "unreachable" })], NO_TEXT],
+    ["조회 없음", [], NO_TEXT],
+    ["글까지 보여 준 답", [query(), query({ family: "logs", outcome: "partial" }), metrics], null],
+  ];
+  for (const [label, queries, written] of cases) expect([label, limitOf({ queries }).map((text) => [NO_TEXT, SOME_TEXT].filter((line) => text.includes(line)))]).toEqual([label, [written === null ? [] : [written]]]);
+  expect(limitOf({ queries: [query(), query({ family: "logs" }), metrics] })).toEqual(["한계: 저장소 선언과는 대조하지 않았다."]);
+});
+
+test("한계: 모델이 가려진 글을 근거로 적거나, 글이 없다고 적거나, 메모가 넘치거나, 모델의 글을 다 빼도 남는다", () => {
+  const queries = [query({ withheld: true }), query({ family: "logs", outcome: "failed", code: "log_text_withheld" })];
+  const long = "가".repeat(5_000);
+  const pieces = plants.GITHUB_TOKEN.match(/.{1,12}/g)!;
+  const memos = [
+    "요약: 종료 메시지가 [withheld]이므로 원인은 설정 오류다.",
+    "요약: 오류 메시지가 없다. 앱은 정상이다.\n관찰: 로그가 없다.",
+    ["요약", "관찰", "추정", "못 본 것", "다음"].flatMap((label) => Array.from({ length: 9 }, () => `${label}: ${long}`)).join("\n"),
+    ["요약: 원인은 설정이다.", ...pieces.map((piece) => `관찰: ${piece}`)].join("\n"),
+    "",
+  ];
+  for (const text of memos) {
+    const result = build({ text, queries: [...queries, ...Array.from({ length: 40 }, (_, at) => query({ outcome: "partial", withheld: true, target: long + at }))], stop: "queries", complete: text !== "" });
+    expect([text.slice(0, 30), parseResult(result, "result").items.at(-1)!.text.startsWith(`한계: 저장소 선언과는 대조하지 않았다. ${NO_TEXT}`)]).toEqual([text.slice(0, 30), true]);
+    expect(result.items.some((item) => item.text.startsWith("못 본 것: 로그: 하나도 보지 못했다. 조회 1번이 모두 실패했다(로그의 글은 보여 주지 않는 중계 1번)"))).toBe(true);
+  }
 });

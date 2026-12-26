@@ -1,6 +1,6 @@
 // 가림 표시([masked:종류])를 만들고 알아보는 곳. 규칙과 머리글 읽기가 모두 이것을 쓴다.
 // 검사하는 글에는 앞선 검사가 남긴 표시도, 표시를 흉내 낸 글도 들어온다. 둘은 갈리지 않으므로 표시뿐인 값만 이미 가린 것으로 보고, 표시에 글이 붙은 값은 붙은 글까지 가린다.
-const MARK = "\\[masked(?::[a-z_]{1,20})?\\]";
+export const MARK = "\\[masked(?::[a-z_]{1,20})?\\]";
 
 export const maskOf = (kind: string): string => `[masked:${kind}]`;
 
