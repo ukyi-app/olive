@@ -77,7 +77,8 @@ function assemble(id: unknown, sources: readonly unknown[], refuse: Refuse): Bat
   return {
     format: BATCH_FORMAT,
     id: batchId,
-    sources: sources.map((raw, at) => {
+    // sources.map은 배열의 빈 자리를 검사하지 않고 건너뛴다.
+    sources: Array.from(sources, (raw, at) => {
       const source = sourceOf(raw, refuse);
       const { text, ...origin } = source;
       // 묶음의 ID를 넣어 다른 묶음의 참조와 겹치지 않게 한다. 차례만 적은 이름(1, 2)이면 다른 묶음의 결과도 통한다.

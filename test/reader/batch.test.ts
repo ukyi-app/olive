@@ -39,6 +39,8 @@ test("reader 묶음: 틀린 원문은 까닭을 붙여 거절한다", () => {
     ["해시가 다른 글", [comment("글", { sha256: sha256("다른 글") })], "hash_mismatch"],
     ["짝 없는 서로게이트", [comment("\ud800")], "source_text"],
     ["원문 없음", [], "source_count"],
+    // map은 배열의 빈 자리를 건너뛰어, 검사를 지나지 않은 자리가 null로 적힌다.
+    ["비워 둔 자리", Object.assign(new Array(2), { 1: comment("글") }), "shape"],
     ["원문 17개", Array.from({ length: 17 }, () => comment("글")), "source_count"],
     ["모르는 종류", [{ ...comment("글"), kind: "email" }], "shape"],
     ["모르는 쓴 사람", [{ ...comment("글"), author: "maintainer" }], "shape"],
