@@ -1,5 +1,5 @@
-// 결과 보관소의 주기 정리. 네 정리(질문, 작업자 결과, 장부에 적히지 못한 작업자 결과, 답 글)를 차례로 부른다. 무엇을 지울지는
-// scheduler/result-store.ts가 정하고, 이 파일은 그 근거를 장부에서 읽어 넘기고 때를 정한다. 설명은 store-sweeps.md다.
+// 결과 보관소의 주기 정리. 네 정리(질문, 작업자 결과, 장부에 적히지 못한 작업자 결과, 답 글)와, 보관소가 있으면 결과 묶음의 정리를 차례로
+// 부른다. 무엇을 지울지는 scheduler/result-store.ts와 artifact-store.ts가 정하고, 이 파일은 그 근거를 장부에서 읽어 넘기고 때를 정한다. 설명은 store-sweeps.md다.
 //
 // 지키는 것:
 // 1. 근거를 하나라도 모르면(시계, 장부, 보관소) 그 정리는 아무것도 지우지 않고 다음 주기에 다시 한다. 벽시계가 앞으로 크게 뛴 것도 모름이다:
@@ -8,11 +8,12 @@
 // 3. 정리의 실패로 감독을 끝내지 않는다. 장부는 고장을 표시하지 않는 읽기로 읽는다. 쓰기는 답 글의 만료 관측 하나다.
 import type { Ledger } from "../../ledger/index.ts";
 import { ledgerReplyClosures } from "../frontdoor/reply-candidates.ts";
+import type { ArtifactStore } from "../scheduler/artifact-store.ts";
 import type { ResultBackend } from "../scheduler/result-store.ts";
 import { sweepBriefs, sweepReplies, sweepResults, sweepStored } from "../scheduler/result-store.ts";
 import type { SharedClock } from "./shared-clock.ts";
 
-// 네 정리를 시작하는 간격. 잊은 원문의 사본이 디스크에 남는 시간의 상한이 여기서 나온다.
+// 정리를 한 바퀴 시작하는 간격. 잊은 원문의 사본이 디스크에 남는 시간의 상한이 여기서 나온다.
 export const SWEEP_EVERY_MS = 60_000;
 // 장부에 없는 기록을 고아로 보기까지의 유예. 보관과 장부 쓰기 사이가 이보다 길 수 없다.
 export const ORPHAN_GRACE_MS = 3_600_000;
@@ -29,11 +30,13 @@ export const CLOCK_SETTLE_MS = 3_600_000;
 // 기록 한 줄에 싣는 참조의 수. 참조는 자리 이름일 뿐이고 글이나 소유자를 담지 않는다.
 const REFS_MAX = 5;
 
-export type StoreSweepName = "briefs" | "results" | "orphans" | "replies";
+export type StoreSweepName = "briefs" | "results" | "orphans" | "replies" | "artifacts";
 
 export interface StoreSweepPorts {
   readonly ledger: Pick<Ledger, "peekEndedInputs" | "peekReportedResults" | "peekReplyRetention" | "peekInstalledAt" | "peekLastSeenAt" | "closeExpiredFrontDoorReplies">;
   readonly backend: ResultBackend;
+  // 작성 역할의 대상이 있을 때만 있다.
+  readonly artifacts?: Pick<ArtifactStore, "sweep">;
   readonly clock: Pick<SharedClock, "read">;
   readonly monoNow: () => number;
   readonly log: (event: "store_sweep", fields: Readonly<Record<string, string | number | null>>) => void;
@@ -84,7 +87,7 @@ function clockGuard({ ledger, monoNow }: Pick<StoreSweepPorts, "ledger" | "monoN
 
 // 장부를 연 직후, 다른 쓰기보다 먼저 만든다: 뜬 직후의 벽시계를 앞 프로세스가 장부에 적은 시각과 견준다.
 export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
-  const { ledger, backend } = ports;
+  const { ledger, backend, artifacts } = ports;
   const clockSettled = clockGuard(ports);
   const closures = ledgerReplyClosures(ledger);
   const ended = (scope: "input" | "session", now: number) => ledger.peekEndedInputs({ now, scope });
@@ -135,6 +138,17 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
         return answer.status === "invalid" ? "failed" : "store";
       },
     },
+    ...(artifacts === undefined
+      ? []
+      : [
+          {
+            name: "artifacts" as const,
+            run(now: number): Outcome {
+              const endings = ended("input", now);
+              return endings.known ? artifacts.sweep(now, endings.value) : "ledger";
+            },
+          },
+        ]),
   ];
 
   const orphanBefore = (now: number) => Math.max(0, now - ORPHAN_GRACE_MS);

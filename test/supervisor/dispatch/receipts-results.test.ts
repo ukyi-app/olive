@@ -13,8 +13,9 @@ import * as plants from "../../secret-scan/plants.ts";
 import { id, must, NOW, open, ready, SESSION_EXECUTOR, session, startedWorker, tempDir, tempPath, WORKER_EXECUTOR, worker } from "../../ledger/helpers.ts";
 
 const OTHER = executorName("diagnosis", "1", "store-b");
+const AUTHOR = executorName("code_author", "0", "store-c");
 const keys = new Map<string, { privateKey: KeyObject; publicKey: KeyObject }>(
-  [WORKER_EXECUTOR, OTHER, SESSION_EXECUTOR].map((name) => [name, generateKeyPairSync("ed25519")] as const),
+  [WORKER_EXECUTOR, OTHER, SESSION_EXECUTOR, AUTHOR].map((name) => [name, generateKeyPairSync("ed25519")] as const),
 );
 
 // 기록 하나의 상한: 계약의 결과 본문 상한(limits.RESULT_MAX_BYTES, 16KiB)에 머리 길이 4바이트와 직렬화한 머리(digest·소유자 표식·실행 ID·
@@ -516,5 +517,51 @@ describe("장부 읽기와 장부 답의 경계", () => {
     expect(outcome !== undefined && outcome.outcome === "ledger_failed" ? outcome.failure : null).toBe("malformed_answer");
     expectNoBody(outcome as ReceiptOutcome);
     expect(random.calls).toBe(0);
+  });
+});
+
+describe("결과 묶음: 작성 역할의 결과는 가리키는 바이트가 보관돼 있을 때만 받는다", () => {
+  const claimed = { digest: "a".repeat(64), length: 1234 };
+  const ref = (text = "bytes:1234") => ({ kind: "artifact" as const, ref: text, digest: claimed.digest });
+  type Look = NonNullable<ResultPorts["artifacts"]>["look"];
+
+  async function report(refs: Bodies["report_result"]["result"]["refs"], look: Look | null, role: "code_author" | "diagnosis" = "code_author") {
+    const ledger = open(tempPath());
+    ready(ledger);
+    const owner = id();
+    must(ledger.enqueueInput({ requestId: owner, source: "test", sourceRef: { ref: `inputs/${id()}`, expiresAt: NOW + 600_000 }, receivedAt: NOW }));
+    const sender = role === "code_author" ? AUTHOR : WORKER_EXECUTOR;
+    const { runId } = startedWorker(ledger, { inputRequestId: owner, role, executorId: sender });
+    const backend = fileBackend();
+    const send = async (next: Look | null) =>
+      handleForward(forward(await resultReport(reportId, runId, { ...RESULT, role, refs }, sender)), { ledger, random: countingRandom(), results: { backend, ledger, ...(next === null ? {} : { artifacts: { look: next } }) } });
+    const reportId = id();
+    return { outcome: await send(look), send, backend, ledger, runId };
+  }
+
+  test("바이트가 없으면 이름 붙은 까닭으로 거절해 보관도 장부 기록도 ack도 없고, 바이트가 온 뒤 같은 보고를 받는다", async () => {
+    const { outcome, send, backend, ledger, runId } = await report([ref()], () => "missing");
+    expect(outcome).toMatchObject({ outcome: "result_refused", reason: "artifact_missing" });
+    expect([keyCount(backend), resultRows(ledger).length]).toEqual([0, 0]);
+    const asked: unknown[] = [];
+    expect((await send((run, claim) => (asked.push([run, claim]), "kept"))).outcome).toBe("ack");
+    expect(asked).toEqual([[runId, claimed]]);
+    expect([keyCount(backend), resultRows(ledger).length]).toEqual([1, 1]);
+  });
+
+  test("받는 쪽이 없는 감독도 바이트 없음이고, 길이가 다르거나 참조의 꼴이 틀리거나 디스크를 모르면 저마다 구별된다", async () => {
+    expect((await report([ref()], null)).outcome).toMatchObject({ outcome: "result_refused", reason: "artifact_missing" });
+    expect((await report([ref()], () => "length_mismatch")).outcome).toMatchObject({ outcome: "result_refused", reason: "artifact_length_mismatch" });
+    expect((await report([ref("patch.diff")], () => "kept")).outcome).toMatchObject({ outcome: "result_refused", reason: "artifact_ref_invalid" });
+    expect((await report([ref(), ref()], () => "kept")).outcome).toMatchObject({ outcome: "result_refused", reason: "artifact_ref_invalid" });
+    expect((await report([ref()], () => "unknown")).outcome).toMatchObject({ outcome: "result_unknown", at: "store" });
+  });
+
+  test("묶음 참조가 없는 작성 결과와, 묶음 참조를 글로 적은 다른 역할의 결과는 바이트를 묻지 않고 받는다", async () => {
+    const never: Look = () => {
+      throw new Error("묻지 않는다");
+    };
+    expect((await report([], never)).outcome.outcome).toBe("ack");
+    expect((await report([ref("patch.diff")], never, "diagnosis")).outcome.outcome).toBe("ack");
   });
 });
