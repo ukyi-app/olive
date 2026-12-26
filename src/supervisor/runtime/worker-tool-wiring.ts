@@ -125,7 +125,7 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
   }
 
   // 새 작성 부탁은 기준을 읽은 뒤 처리기를 처음부터 다시 부른다. 묻는 동안 정지, 세션 교체, 처리 중인 입력이 바뀌었으면 거기서 거절된다.
-  const start: ToolHandler = async (facts, args, waitedMs) => {
+  const start: ToolHandler = async (facts, args, waitedMs, connected) => {
     // 작성을 받지 않는 감독은 기다릴 일이 없어 시계를 읽지 않는다.
     if (author === undefined) return once("start_worker", facts, args);
     const from = deps.monoNow();
@@ -148,7 +148,10 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
     } finally {
       waking.delete(wake);
     }
-    return base.answer === null ? answer : once("start_worker", facts, args, base);
+    // 끝 차례는 기준의 답과 같은 때에 올 수 있어 멈춤도 여기서 다시 본다: 먼저 온 답이 기다림을 이긴다. 연결이 끊겼으면 모델은 이 부탁이 실패한
+    // 것으로 알고 있다.
+    if (base.answer === null || stopping || !connected()) return answer;
+    return once("start_worker", facts, args, base);
   };
 
   const held: ToolHandler = async (facts, args, waitedMs) => {

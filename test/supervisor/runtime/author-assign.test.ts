@@ -42,7 +42,7 @@ function world(over: { source?: string; accounts?: AccountRef[]; author?: boolea
     return requestId;
   };
   const read = briefReader(ledger, backend.backend);
-  const state = { at: 1_000, answer: PINNED as RepositoryBaseRead, asked: [] as string[], waits: [] as number[], during: () => {} };
+  const state = { at: 1_000, answer: PINNED as RepositoryBaseRead, asked: [] as string[], waits: [] as number[], during: () => {}, connected: true };
   const readBase: ReadBase = async (repository, { waitMs = Number.NaN } = {}) => {
     state.asked.push(repository);
     state.waits.push(waitMs);
@@ -67,7 +67,7 @@ function world(over: { source?: string; accounts?: AccountRef[]; author?: boolea
   });
   let owner = next(over.source);
   const call = (tool: "start_worker" | "worker_status", args: unknown, from = owner, waitedMs = 0) =>
-    wiring.handlers[tool]({ runId: session.runId, session: { id: session.sessionId, generation: session.runGeneration }, inputJobId: from, callId: id() }, args, waitedMs);
+    wiring.handlers[tool]({ runId: session.runId, session: { id: session.sessionId, generation: session.runGeneration }, inputJobId: from, callId: id() }, args, waitedMs, () => state.connected);
   const waiting = () => {
     const rows = ledger.listWaitingToolRequests();
     if (!rows.known) throw new Error("대기");
@@ -180,6 +180,20 @@ describe("접수", () => {
     stopping.wiring.stop();
     expect(await call).toEqual({ outcome: "unknown", tool: "start_worker" });
     expect(stopping.waiting()).toEqual([]);
+  });
+
+  test("기준을 읽는 동안 그 호출의 연결이 끊기거나 기준의 답과 함께 감독의 끝 차례가 오면 적지 않는다. 다시 이은 뒤의 같은 부탁은 받는다", async () => {
+    const cut = world();
+    cut.state.during = () => void (cut.state.connected = false);
+    expect(await cut.call("start_worker", change())).toEqual({ outcome: "unknown", tool: "start_worker" });
+    expect([cut.state.asked.length, cut.waiting()]).toEqual([1, []]);
+    cut.state.during = () => {};
+    cut.state.connected = true;
+    expect(await cut.call("start_worker", change())).toMatchObject({ outcome: "ok" });
+    const ending = world();
+    ending.state.during = () => ending.wiring.stop();
+    expect(await ending.call("start_worker", change())).toEqual({ outcome: "unknown", tool: "start_worker" });
+    expect([ending.state.asked.length, ending.waiting()]).toEqual([1, []]);
   });
 
   test("이번 입력에만 묶인다: 지난 입력의 ID로는 시작하지 못하고, 기준을 읽는 동안 다음 입력으로 넘어가도 적지 않는다", async () => {

@@ -44,7 +44,9 @@ export interface ToolCallFacts {
 
 // 처리기. 모델에게 줄 결과(JSON으로 옮길 수 있는 값)를 낸다. 던지면 unknown으로 답한다.
 // waitedMs는 영수증을 기다리느라 이 호출이 이미 쓴 시간이다. 답을 쥐고 기다리는 처리기는 실행기가 도구의 답을 기다리는 상한에서 이만큼을 뺀다.
-export type ToolHandler = (facts: ToolCallFacts, args: unknown, waitedMs: number) => Promise<unknown>;
+// connected는 그 호출이 온 연결이 지금도 인정되는가다. 끊기면 실행기는 그 호출을 이미 실패로 답했으므로, 기다린 뒤에 장부를 바꾸는 처리기는
+// 바꾸기 직전에 부른다.
+export type ToolHandler = (facts: ToolCallFacts, args: unknown, waitedMs: number, connected: () => boolean) => Promise<unknown>;
 
 export interface ToolCallPorts {
   readonly ledger: Pick<Ledger, "liveSession">;
@@ -290,7 +292,7 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
       callId: entry.body.call_id,
     };
     try {
-      return await handler(facts, args, waitedMs);
+      return await handler(facts, args, waitedMs, () => stillConnected(entry));
     } catch {
       return unknown(tool);
     }
