@@ -56,3 +56,14 @@ test("한 트리에 함께 둘 수 없는 이름", () => {
   // 다른 자리의 충돌은 이 경로의 것이 아니다.
   expect(problem("src/x", "docs/A", "docs/a")).toEqual([null, null]);
 });
+
+test("접으면 구분자가 생기는 이름은 그 칸의 철자만 보지 않고, 봇이 충돌로 보는 짝은 놓치지 않는다", () => {
+  const problem = (path: string, ...others: string[]) => [placeProblems([path, ...others])(path), placeProblems([...others, path])(path)];
+  for (const [path, other] of [["Docs/c", "Docs/a\uff0fb"], ["A/c", "a\uff0fb"], ["A/c", "A\uff0fb/d"]] as const) expect([path, other, ...problem(path, other)]).toEqual([path, other, null, null]);
+  for (const [path, other] of [["a/b", "a\uff0fb"], ["a/q/b", "a\uff0fq/b"], ["docs/c", "Docs/a\uff0fb"], ["a\uff0fq/docs/x", "a\uff0fq/Docs/y"]] as const) {
+    expect([path, other, ...problem(path, other)]).toEqual([path, other, "path_collision", "path_collision"]);
+  }
+  expect(problem("A", "a\uff0fb/c")).toEqual(["file_directory_conflict", "file_directory_conflict"]);
+  // 철자를 보지 않는 칸이 먼저 와도 뒤에 온 진짜 두 폴더는 서로 견준다.
+  expect(placeProblems(["a\uff0fb", "A/c", "a/d"])("a/d")).toBe("path_collision");
+});
