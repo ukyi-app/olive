@@ -417,7 +417,7 @@ test("redact: 비밀을 뜻하는 이름은 칸, 이름·값 쌍, 글 속의 이
   const names = [
     "DB_PWD", "SMTP_PASS", "db.password", "client-secret", "secretKey", "accessKeyId", "API_TOKEN_PROD", "SECRET_KEY_BASE", "PASSWORD_MAIN", "TOKEN2", "passphraseCommand", "api.key",
     "x-auth", "X-Auth", "x_auth", "http.request.header.x-auth", "request_x_hub_session", "Private-Token", "cf-access-jwt-assertion", "x-amz-security-token",
-    "Cookie", "request_Cookie", "http.request.header.set-cookie", "Authorization", "session_id", "connect.sid", "cookies.sid",
+    "primaryauth", "masterauth", "requirepass", "REDISCLI_AUTH", "secretValue", "Cookie", "request_Cookie", "http.request.header.set-cookie", "Authorization", "session_id", "connect.sid", "cookies.sid",
   ];
   names.forEach((name, i) => {
     const forms: readonly (readonly [string, object])[] = [

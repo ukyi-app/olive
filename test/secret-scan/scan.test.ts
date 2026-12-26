@@ -605,6 +605,17 @@ test("secret-scan: 긴 옵션 뒤에 공백을 두고 따옴표로 감싼 값도
   for (const text of ['worker --token "$TOKEN" --fast', "worker --token '<토큰>'", 'worker --token-file "/run/token"', 'worker --tokens "3"']) expect([text, maskedText(text), fieldText(text)]).toEqual([text, text, text]);
 });
 
+// 가린 뒤의 답을 JSON으로 적으면 따옴표에 역슬래시가 붙는다. residue가 그것을 새 값으로 읽으면 중계가 답 전체를 막는다.
+test("secret-scan: Valkey 설정의 비밀번호는 따옴표가 이스케이프돼도 가리고, 가린 글을 JSON으로 적어도 남은 것으로 보지 않는다", () => {
+  for (const name of ["requirepass", "primaryauth", "masterauth"]) {
+    for (const [open, close] of [["", ""], ['"', '"'], ['\\"', '\\"']] as const) {
+      const text = `>>> 'CONFIG SET ${name} ${open}plainhorse${close} extra'`;
+      const expected = `>>> 'CONFIG SET ${name} ${open}[masked:credential]${close} extra'`;
+      expect([text, maskedText(text), residue(JSON.stringify({ text: expected }))]).toEqual([text, expected, []]);
+    }
+  }
+});
+
 test("secret-scan: 주소의 자격은 따옴표가 들어 있어도 마지막 @까지 가리고, 주소를 감싼 따옴표에서는 멈춘다", () => {
   const m = "[masked:credential]";
   const cases: readonly (readonly [string, string])[] = [

@@ -21,7 +21,9 @@ export const LOGIN_NAME = `(?:${SESSION_NAME}|${COOKIE_MEMBER})`;
 export const TOKEN_HEADER =
   "(?<![A-Za-z0-9])(?:x[-_](?:[a-z0-9]{1,20}[-_]){0,4}(?:key|token|secret|auth|password|jwt|assertion|session)|private[-_]token|api[-_]key|cf[-_]access[-_](?:token|jwt[-_]assertion)|ocp[-_]apim[-_]subscription[-_]key)";
 
-const WORDS = "password|passwd|passphrase(?:command)?|secret|token|credentials?";
+// Valkey와 Redis의 설정에서 비밀번호를 받는 이름. 설정 파일은 이름과 값을 공백으로만 나눈다(scan.ts).
+export const VALKEY_AUTH = "requirepass|primaryauth|masterauth";
+const WORDS = `password|passwd|passphrase(?:command)?|secret(?:_?value)?|token|credentials?|rediscli_?auth|${VALKEY_AUTH}`;
 const KEY_OWNER = "(?:api|access|private|secret|signing|encryption|auth|account|master)";
 // 이름 뒤에 붙는 환경과 용도.
 const STAGE = "prod(?:uction)?|dev|test|staging|base|old|new";

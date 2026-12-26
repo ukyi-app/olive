@@ -7,7 +7,7 @@
 // 한 검사가 먼저 지운 글을 다른 검사가 보면, 앞의 것이 지운 이름이나 값이 뒤의 것의 단서였을 때 나머지가 샌다.
 import { HEADER_SCANS, type HeaderScan, type HeaderValue } from "./headers.ts";
 import { hasMark, isMark, markEnd, maskOf, NOT_MASKED, NOT_MASKED_USER } from "./mark.ts";
-import { LOGIN_NAME, SENSITIVE_NAME } from "./names.ts";
+import { LOGIN_NAME, SENSITIVE_NAME, VALKEY_AUTH } from "./names.ts";
 import { openEnds } from "./open-end.ts";
 
 export type FindingKind = "credential" | "assignment" | "email" | "tailnet_host" | "tailscale_ip" | "opaque" | "encoded";
@@ -119,7 +119,7 @@ const CREDENTIAL_RULES: readonly (Rule | ScanRule)[] = [
   { kind: "credential", pattern: new RegExp(`(?<before>(?<!\\S)(?:-u|--user)[ =]{0,2}(?!["']?\\d+:\\d+(?!\\S))(?<quote>\\\\?["'])[^\\s:"']{1,64}:)${NOT_MASKED}(?:(?!\\k<quote>)[^\\n]){1,256}`, "g") },
   { kind: "credential", pattern: new RegExp(`(?<before>(?<!\\S)(?:-u|--user)[ =]{0,2}(?!\\d+:\\d+(?!\\S))[^\\s:"']{1,64}:)${NOT_MASKED}[^\\s"']{1,256}`, "g") },
   { kind: "credential", pattern: new RegExp(`(?<before>\\b(?:(?:redis|valkey|keydb)-cli\\b[^\\n|;&]{0,256}?\\s-a\\s{1,4}|(?:mysql|mariadb)(?:dump|admin)?\\b[^\\n|;&]{0,256}?\\s-p|sshpass\\s{1,4}-p\\s{0,4})["']?)${NOT_MASKED}[^\\s"']{1,256}`, "g") },
-  { kind: "credential", pattern: new RegExp(`(?<before>\\b(?:requirepass|masterauth)["']?[ \\t=]{1,4}["']?)${NOT_MASKED}[^\\s"']{1,256}`, "gi") },
+  { kind: "credential", pattern: new RegExp(`(?<before>\\b(?:${VALKEY_AUTH})(?:\\\\{0,8}["'])?[ \\t=]{1,4}(?:\\\\{0,8}["'])?)${NOT_MASKED}(?:[^\\s"'\\\\]|\\\\(?!["'])){1,256}`, "gi") },
   { kind: "credential", pattern: new RegExp(`(?<![A-Za-z0-9_])(?:${PREFIXED})`, "g") },
   { kind: "credential", pattern: /(?<before>\b(?:bearer|basic)\s{1,4})(?=[^\s"',]{0,64}[0-9A-Z=])[A-Za-z0-9._~+\/=-]{8,8192}/gi, accept: (match) => /\s[^\s]*[0-9A-Z=]/.test(match) },
 ];
@@ -397,7 +397,7 @@ function maskEncoded(draft: Draft, counts: Map<FindingKind, number>): void {
 // 끝 글자에서 괄호를 뺀다: "ESC[{Password:값}"의 괄호가 사라지면 묶음의 규칙이 듣지 않는다. 대소문자를 가린다: 문자 집합 선택은 대문자와 숫자로만 끝나, 소문자까지 받으면 "ESC(password"의 p를 먹는다.
 const ANSI = /(?:(?:\x1b|(?<!\\)\\+(?:u001[bB]|x1[bB]|033|[eE]))(?:\[[0-?]*(?: q|[!$]p|[@-Za-z~])|[()][0-9A-Z])|\x9b[0-?]*(?: q|[!$]p|[@-Za-z~]))+/g;
 // 앞에 글자가 붙으면 규칙이 놓치는 비밀의 머리. 앞 경계(\b, lookbehind)가 있는 규칙의 첫 낱말이다.
-const SECRET_HEAD = `(?:${PREFIXED}|(?:bearer|basic|(?:redis|valkey|keydb)-cli|(?:mysql|mariadb)(?:dump|admin)?|sshpass|requirepass|masterauth)(?![A-Za-z0-9_])|100[.-][0-9]{2,3}[.-])`;
+const SECRET_HEAD = `(?:${PREFIXED}|(?:bearer|basic|(?:redis|valkey|keydb)-cli|(?:mysql|mariadb)(?:dump|admin)?|sshpass|${VALKEY_AUTH})(?![A-Za-z0-9_])|100[.-][0-9]{2,3}[.-])`;
 // 색이 바뀌는 자리는 비밀의 가운데일 수도, 앞뒤 낱말과의 경계일 수도 있다. 앞뒤의 글자를 보는 규칙이 있어, 경계인데 붙이면(foo + AKIA…) 비밀을 놓친다.
 const STARTS_SECRET = new RegExp(`(?:pass|${SECRET_HEAD})`, "iy");
 // 끝 글자로 읽힌 글자부터가 비밀의 머리이면 끝 글자가 빠진 깨진 이스케이프다("ESC[password"). 그 글자는 뒤 낱말의 것으로 남긴다.
