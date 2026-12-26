@@ -16,7 +16,7 @@ export type AuthorChange =
   | { readonly state: "changed"; readonly bundle_digest: string; readonly changed_files: number; readonly verification: "passed" }
   | { readonly state: "no_changes" }
   | { readonly state: "needs_input"; readonly words: readonly string[] }
-  // stage와 reason은 역할이 낸 이름이다(src/author/author.md). 까닭 없이 끝났으면 둘 다 null이다. details는 역할이 덧붙인 것이다(code, file 등).
+  // stage와 reason은 역할이 낸 이름이다(src/author/author.md). 까닭 없이 끝났으면 둘 다 null이다. details는 역할이 덧붙인 것이다(아래 DETAILS).
   | { readonly state: "failed"; readonly stage: string | null; readonly reason: string | null; readonly details: Readonly<Record<string, string>>; readonly words: readonly string[] }
   // 역할은 통과했다고 하는데 그 묶음이 보관돼 있지 않다.
   | { readonly state: "bundle_lost" }
@@ -25,7 +25,8 @@ export type AuthorChange =
   // 비밀로 보이는 글이 있어 결과 전체를 막았다. 어떻게 끝났는지도 모른다.
   | { readonly state: "withheld" };
 
-const DETAILS = ["code", "file", "rule", "path", "cleanup"] as const;
+// 본체에 옮기는 이름표. 역할이 내는 path는 저장소의 파일 이름이라 뺀다.
+const DETAILS = ["code", "file", "rule", "cleanup"] as const;
 const NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
 // released는 비밀 검사를 지난 결과여야 한다. request는 저장한 부탁이고 읽을 수 없게 됐으면 null이다. 보관소를 읽지 못했으면 "unknown"이다.
