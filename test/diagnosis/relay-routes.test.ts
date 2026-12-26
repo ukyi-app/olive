@@ -34,7 +34,7 @@ test("Kubernetes 조회의 인자는 중계가 받는 요청이 되고, 뜻이 �
 const REFUSALS: Readonly<Record<Refusal, "meaning" | "transport">> = {
   method_not_allowed: "transport", host_not_allowed: "transport", accept_not_allowed: "transport", upgrade_not_allowed: "transport", body_not_allowed: "transport", query_duplicate: "transport",
   target_form: "meaning", path_not_allowed: "meaning", resource_not_allowed: "meaning", name_invalid: "meaning", query_not_allowed: "meaning", query_value: "meaning", query_control_char: "meaning", query_too_long: "meaning", query_too_many_pipes: "meaning", query_repeat_too_large: "meaning", query_too_many_count_values: "meaning",
-  not_configured: "meaning", query_unproven: "meaning", range_exceeded: "meaning", step_too_small: "meaning",
+  not_configured: "meaning", log_text_withheld: "meaning", query_unproven: "meaning", range_exceeded: "meaning", step_too_small: "meaning",
 };
 const CODES: Readonly<Record<RelayFailure["code"], true>> = {
   forbidden: true, busy: true, too_large: true, blocked: true, upstream_failed: true, not_found: true, cursor_expired: true, upstream_rejected: true, upstream_forbidden: true, relay_not_ready: true, upstream_timeout: true,
@@ -54,7 +54,7 @@ function asked(name: RouteName, args: Readonly<Record<string, string>>) {
   const built = buildQuery(name, args);
   if (!built.ok) throw new Error(built.problem);
   const raw = { method: "GET", target: built.query.url, rawHeaders: ["Host", AUTHORITY, "Accept", "application/json"] };
-  const parsed = parseSignalRequest(raw, AUTHORITY, true, NOW) ?? parseRequest(raw, AUTHORITY);
+  const parsed = parseSignalRequest(raw, AUTHORITY, true, true, NOW) ?? parseRequest(raw, AUTHORITY);
   if (parsed.ok) return { key: "ok", advice: "" };
   const key = failureKey({ code: "forbidden", reason: parsed.reason });
   return { key, advice: adviceFor(name, built.query.params, key, NOW) };

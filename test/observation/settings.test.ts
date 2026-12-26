@@ -7,7 +7,7 @@ import { AGENT_INSTALL_EXIT } from "../../src/main/agent-install.ts";
 import { LEDGER_INIT_EXIT } from "../../src/main/ledger-init.ts";
 import { RESULT_DIR_INIT_EXIT } from "../../src/main/result-dir-init.ts";
 import { ROLE_AGENT_EXIT } from "../../src/main/role-agent.ts";
-import { LOGS_METRICS_ENV, RELAY_ENV, RELAY_EXIT, relaySettingsFromEnv } from "../../src/observation/settings.ts";
+import { FREE_TEXT_ENV, LOGS_METRICS_ENV, RELAY_ENV, RELAY_EXIT, relaySettingsFromEnv } from "../../src/observation/settings.ts";
 import { SESSION_EXIT } from "../../src/session/runtime.ts";
 import { SUPERVISOR_EXIT } from "../../src/supervisor/runtime/boot.ts";
 
@@ -58,6 +58,17 @@ test("observation settings: 로그·지표 주소는 없어도 뜨고, 있으면
   for (const value of ["10.43.0.60:8427", "https://10.43.0.60:8427", "http://10.43.0.60:8427/", "http://10.43.0.60:8427/select", "http://user:pw@10.43.0.60:8427", "http://10.43.0.60:80", "file:///tmp"]) {
     expect([value, urlOf(value)]).toEqual([value, ["OLIVE_OBSERVATION_LOGS_METRICS_URL", "invalid"]]);
   }
+});
+
+test("observation settings: 자유 글은 on 한 낱말일 때만 열리고, 없거나 다른 값이면 거절하지 않고 줄인 모드다", () => {
+  const good = { ...GOOD, OLIVE_OBSERVATION_API_URL: "https://10.43.0.1" };
+  expect(FREE_TEXT_ENV).toBe("OLIVE_OBSERVATION_FREE_TEXT");
+  const modeOf = (value: string | undefined) => {
+    const env = relaySettingsFromEnv({ ...good, OLIVE_OBSERVATION_FREE_TEXT: value });
+    return env.ok ? env.settings.freeText === true : [env.name, env.problem];
+  };
+  expect([modeOf("on"), relaySettingsFromEnv(good).ok]).toEqual([true, true]);
+  for (const value of [undefined, "", "true", "1", "ON", "On", "onn", "0n", " on", "on ", "on\n", "'on'", "yes", "off", "false", "free_text"]) expect([value, modeOf(value)]).toEqual([value, false]);
 });
 
 test("observation settings: 종료 코드는 0 밖에서 서로 다르고 다른 진입점의 표와 겹치지 않는다", () => {

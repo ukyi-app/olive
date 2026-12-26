@@ -1,0 +1,251 @@
+// 줄인 모드의 계약: 모르는 칸은 이름도 값도 나가지 않고, 뺀 것은 답에 보이고, 자유 글을 여는 모드의 답은 그대로다.
+// 모두 HTTP로 묻는다. 표(facts.ts)의 단위가 아니라 부르는 쪽이 받는 글을 봐야 한다.
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { inspect } from "node:util";
+import { redact } from "../../src/observation/redact.ts";
+import { type AuditLine, type Relay, type RelaySettings, startRelay } from "../../src/observation/relay.ts";
+import { apiVersionOf, RESOURCES } from "../../src/observation/resources.ts";
+import { type FakeApi, isStranger, json, send, startFakeApi } from "./fake-api.ts";
+import { type FakeVmauth, hits, lines, matrix, startFakeVmauth, vector } from "./fake-vmauth.ts";
+
+const AUTHORITY = "relay.test:8080";
+const NOW = Date.parse("2026-01-02T12:00:00Z");
+const AT = "2026-01-02T03:04:05Z";
+const POINT = [NOW / 1_000, "1"];
+
+let api: FakeApi;
+let vmauth: FakeVmauth;
+let facts: Relay;
+let open: Relay;
+let audit: AuditLine[] = [];
+
+const start = (more: Partial<RelaySettings> = {}) =>
+  startRelay(
+    { port: 0, authority: AUTHORITY, apiUrl: api.url, tokenFile: "/token", caFile: "/ca.crt", logsMetricsUrl: vmauth.url, ...more },
+    { readText: async (path) => (path === "/token" ? "fake-sa-token" : api.ca), audit: (line) => void (isStranger(line) || audit.push(line)), now: () => NOW },
+  );
+
+beforeAll(async () => {
+  api = await startFakeApi();
+  vmauth = startFakeVmauth();
+  // 모드를 적지 않은 설정이다.
+  facts = await start();
+  open = await start({ freeText: true });
+});
+afterAll(async () => {
+  await facts.close();
+  await open.close();
+  await vmauth.close();
+  await api.close();
+});
+beforeEach(() => {
+  audit = [];
+  vmauth.requests.length = 0;
+});
+
+const get = async (target: string, relay = facts) => {
+  const { status, body } = await send(relay.port, `GET ${target} HTTP/1.1`, [`Host: ${AUTHORITY}`]);
+  return { status, text: body, body: JSON.parse(body) };
+};
+const pathOf = ({ group, version, resource, namespaced }: (typeof RESOURCES)[number]) => `${group === "" ? "/api" : "/apis"}/${apiVersionOf({ group, version })}${namespaced ? "/namespaces/web" : ""}/${resource}`;
+const metadata = { name: "web-0", namespace: "web" };
+const read = async (apiVersion: string, resource: string, kind: string, rest: object) => {
+  api.answer = () => json({ apiVersion, kind, metadata, ...rest });
+  const { status, body } = await get(`${apiVersion.includes("/") ? "/apis" : "/api"}/${apiVersion}/namespaces/web/${resource}/web-0`);
+  expect([kind, status]).toEqual([kind, 200]);
+  return body;
+};
+
+// 종류를 가리지 않고 알려진 묶음을 모두 겹쳐 둔 객체. 묶음마다 모르는 칸을 심을 자리가 된다.
+const SKELETON = {
+  spec: {
+    nodeName: "node-1", replicas: 2, paused: false, schedule: "0 3 * * *", timeZone: "Asia/Seoul", dnsNames: ["web.example.com"], imageName: "ghcr.io/example/pg:18.1", duration: "2160h0m0s", type: "ClusterIP",
+    selector: { "app.kubernetes.io/name": "web", matchLabels: { app: "web" } },
+    strategy: { type: "RollingUpdate", rollingUpdate: { maxSurge: "25%", maxUnavailable: 0 } },
+    template: { metadata: { labels: { app: "web" }, annotations: { note: "x" } }, spec: {
+      containers: [{ name: "web", image: "ghcr.io/example/web:v1", command: ["run"], args: ["--flag"], env: [{ name: "A", value: "b" }], ports: [{ name: "http", containerPort: 8080, protocol: "TCP" }], envFrom: [{ secretRef: { name: "web-env" } }, { configMapRef: { name: "web" } }],
+        resources: { limits: { cpu: "500m", memory: "256Mi" }, requests: { cpu: "10m" } }, securityContext: { runAsUser: 1000 }, livenessProbe: { httpGet: { path: "/healthz", port: "http", scheme: "HTTP" }, periodSeconds: 10 }, readinessProbe: { tcpSocket: { port: 8080 } }, startupProbe: { grpc: { port: 9 } }, volumeMounts: [{ name: "data", mountPath: "/data", readOnly: true }] }],
+      initContainers: [{ name: "init", image: "ghcr.io/example/init:v1" }], ephemeralContainers: [{ name: "debug", image: "busybox" }], tolerations: [{ key: "node.kubernetes.io/not-ready", operator: "Exists", effect: "NoExecute" }],
+      volumes: [{ name: "data", persistentVolumeClaim: { claimName: "data" } }, { name: "tmp", emptyDir: { sizeLimit: "1Gi" } }, { name: "c", configMap: { name: "c" } }, { name: "s", secret: { secretName: "s" } }, { name: "p", projected: { sources: [{ secret: { name: "s" } }] } }, { name: "h", hostPath: { path: "/x", type: "Directory" } }, { name: "i", csi: { driver: "csi.example.com" } }] } },
+    jobTemplate: { spec: { backoffLimit: 3 } }, taints: [{ key: "node.kubernetes.io/disk-pressure", effect: "NoSchedule" }], claimRef: { kind: "PersistentVolumeClaim", name: "data" }, volumeClaimTemplates: [{ metadata: { name: "data" }, spec: { accessModes: ["ReadWriteOnce"] } }],
+    rules: [{ host: "web.example.com", http: { paths: [{ path: "/", pathType: "Prefix", backend: { service: { name: "web", port: { number: 80 } } } }] } }], tls: [{ hosts: ["web.example.com"], secretName: "web-tls" }], defaultBackend: { service: { name: "web" } },
+    issuerRef: { kind: "ClusterIssuer", name: "le" }, secretStoreRef: { kind: "ClusterSecretStore", name: "store" }, target: { name: "web-env", creationPolicy: "Owner" }, cluster: { name: "pg" }, storage: { size: "10Gi" }, walStorage: { size: "2Gi" },
+    destination: { namespace: "web", name: "in-cluster" }, syncPolicy: { automated: { prune: true } }, source: { repoURL: "https://git.example.com/a", path: "apps/web", targetRevision: "main" }, sources: [{ repoURL: "https://git.example.com/b" }], persistentVolumeClaimRetentionPolicy: { whenDeleted: "Retain" },
+  },
+  status: {
+    phase: "Running", readyReplicas: 1, capacity: { cpu: "4", pods: "110" }, allocatable: { memory: "8Gi" }, addresses: [{ type: "InternalIP", address: "192.0.2.4" }], nodeInfo: { kubeletVersion: "v1.36.7+k3s1" }, podIPs: [{ ip: "10.42.0.3" }], hostIPs: [{ ip: "192.0.2.4" }],
+    conditions: [{ type: "Ready", status: "False", reason: "ContainersNotReady", message: "x", lastTransitionTime: AT }],
+    containerStatuses: [{ name: "web", restartCount: 7, state: { waiting: { reason: "CrashLoopBackOff", message: "x" } }, lastState: { terminated: { exitCode: 137, reason: "OOMKilled", message: "x", finishedAt: AT } }, allocatedResources: { cpu: "1" } }],
+    initContainerStatuses: [{ name: "init", state: { running: { startedAt: AT } } }], ephemeralContainerStatuses: [{ name: "debug" }], active: [{ kind: "Job", name: "j" }], loadBalancer: { ingress: [{ ip: "192.0.2.5", ports: [{ port: 80, protocol: "TCP" }] }] },
+    health: { status: "Degraded", message: "x" }, sync: { status: "OutOfSync", revision: "0a".repeat(20), comparedTo: { destination: { namespace: "web" } } }, summary: { images: ["ghcr.io/example/web:v1"] }, history: [{ id: 3, deployedAt: AT }],
+    operationState: { phase: "Failed", message: "x", operation: { sync: { revision: "0a".repeat(20) } }, syncResult: { revision: "0a".repeat(20), resources: [{ kind: "Deployment", name: "web", message: "x", status: "Synced" }] } },
+    instancesStatus: { healthy: ["pg-1"], failed: ["pg-2"] }, currentPrimary: "pg-1", binding: { name: "web-env" }, instanceID: { podName: "pg-1" }, resources: [{ kind: "Service", name: "web", health: { status: "Healthy" } }],
+  },
+  involvedObject: { kind: "Pod", name: "web-0", fieldPath: "spec.containers{web}" }, regarding: { kind: "Pod", name: "web-0" }, related: { kind: "Pod", name: "web-1" }, series: { count: 3, lastObservedTime: AT }, source: { component: "kubelet" }, reason: "BackOff", message: "x", note: "x",
+};
+const MORE_METADATA = { labels: { app: "web" }, annotations: { note: "x" }, ownerReferences: [{ kind: "ReplicaSet", name: "web", controller: true }], finalizers: ["kubernetes.io/pvc-protection"] };
+
+type Json = Record<string, unknown>;
+const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
+
+test("줄인 모드: 모든 종류의 모든 묶음에 심은 모르는 칸의 이름과 값이 나가지 않고, 뺀 수가 답에 있다", async () => {
+  const random = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => String.fromCharCode(97 + (byte % 26))).join("");
+  for (const resource of RESOURCES) {
+    // 심은 글은 모두 이 표시로 시작한다. 소문자뿐이라 이름과 한 낱말의 꼴을 모두 지난다: 막는 것은 칸의 이름뿐이다.
+    let numbers = 0;
+    let planted = 0;
+    const value = () => `zqplant${random()}`;
+    const number = () => 77_000_000_000 + (numbers += 1);
+    const strangers = (): Json => {
+      planted += 7;
+      const own = JSON.parse(`{"__proto__":${JSON.stringify(value())}}`) as Json;
+      return Object.assign(Object.defineProperty({ constructor: value(), toString: value(), [value()]: value(), [value()]: number(), [value()]: { name: value(), status: value(), message: value() }, [value()]: [value(), { name: value() }] }, "__proto__", { value: own["__proto__"], enumerable: true }));
+    };
+    const plant = (input: unknown): unknown => {
+      if (Array.isArray(input)) return [...input.map(plant), ...(isObject(input[0]) ? [value(), [value()]] : [])];
+      return isObject(input) ? Object.defineProperties(Object.fromEntries(Object.entries(input).map(([key, child]) => [key, plant(child)])), Object.getOwnPropertyDescriptors(strangers())) : input;
+    };
+    const object = { apiVersion: apiVersionOf(resource), kind: resource.kind, ...(plant({ metadata: { ...metadata, ...MORE_METADATA }, ...SKELETON }) as Json) };
+    api.answer = ({ path }) => json(path.endsWith("/web-0") ? object : { apiVersion: object.apiVersion, kind: `${resource.kind}List`, metadata: {}, items: [object] });
+    for (const target of [`${pathOf(resource)}/web-0`, pathOf(resource)]) {
+      const { status, text, body } = await get(target);
+      expect([target, status, text.match(/zqplant\w*|77000000\d+|"(?:__proto__|constructor|toString)"/g)]).toEqual([target, 200, null]);
+      // 남길 것까지 다 버려서 통과한 것이 아니다. annotation처럼 통째로 바꾼 묶음 안의 것은 세지 않는다.
+      expect([target, text.includes('"exitCode":137'), text.includes("CrashLoopBackOff"), body.withheld.fields > planted / 2]).toEqual([target, true, true, true]);
+    }
+  }
+}, 30_000);
+
+test("줄인 모드: 아는 칸이라도 문장이 들면 나가지 않고 표시가 남는다", async () => {
+  const sentence = (input: unknown): unknown => {
+    if (typeof input === "string") return "orchard demo7 was here";
+    if (Array.isArray(input)) return input.map(sentence);
+    return isObject(input) ? Object.fromEntries(Object.entries(input).map(([key, child]) => [key, sentence(child)])) : input;
+  };
+  for (const resource of RESOURCES) {
+    api.answer = () => json({ ...(sentence({ ...SKELETON }) as Json), apiVersion: apiVersionOf(resource), kind: resource.kind, metadata: { ...(sentence(MORE_METADATA) as Json), ...metadata } });
+    const { status, text, body } = await get(`${pathOf(resource)}/web-0`);
+    expect([resource.kind, status, text.includes("orchard"), body.withheld.texts > 50, body.withheld.texts]).toEqual([resource.kind, 200, false, true, text.split('"[withheld]"').length - 1]);
+  }
+});
+
+test("줄인 모드: 되풀이해 죽는 파드에서 수, 시각, 까닭의 코드는 남고 글은 표시로 바뀐다", async () => {
+  const waiting = { reason: "CrashLoopBackOff", message: "back-off 5m0s restarting failed container=web" };
+  const terminated = { exitCode: 137, reason: "OOMKilled", message: "", startedAt: AT, finishedAt: AT, containerID: `containerd://${"0a".repeat(32)}` };
+  const container = { name: "web", image: `ghcr.io/example/web:v1@sha256:${"0a".repeat(32)}`, env: [{ name: "MODE", value: "prod" }], resources: { limits: { memory: "256Mi", "example.com/gpu": "1" } }, livenessProbe: { httpGet: { path: "/healthz", port: "http" }, periodSeconds: 10 } };
+  const body = await read("v1", "pods", "Pod", {
+    metadata: { ...metadata, labels: { app: "web", team: "alpha" }, annotations: {} },
+    spec: { nodeName: "node-1", containers: [container] },
+    status: { phase: "Running", podIP: "10.42.0.3", message: null, conditions: [{ type: "Ready", status: "False", reason: "ContainersNotReady", message: "containers with unready status: [web]", lastTransitionTime: AT }], containerStatuses: [{ name: "web", ready: false, restartCount: 7, state: { waiting }, lastState: { terminated } }] },
+  });
+  expect(body.object).toEqual({
+    apiVersion: "v1", kind: "Pod",
+    metadata: { ...metadata, labels: { app: "web" }, annotations: {} },
+    spec: { nodeName: "node-1", containers: [{ name: "web", image: container.image, env: "[withheld]", resources: { limits: { memory: "256Mi" } }, livenessProbe: { httpGet: { path: "[withheld]", port: "http" }, periodSeconds: 10 } }] },
+    // 비어 있던 글은 비었다고 보인다.
+    status: { phase: "Running", podIP: "10.42.0.3", message: null, conditions: [{ type: "Ready", status: "False", reason: "ContainersNotReady", message: "[withheld]", lastTransitionTime: AT }], containerStatuses: [{ name: "web", ready: false, restartCount: 7, state: { waiting: { reason: "CrashLoopBackOff", message: "[withheld]" } }, lastState: { terminated: { exitCode: 137, reason: "OOMKilled", message: "", startedAt: AT, finishedAt: AT } } }] },
+  });
+  // 뺀 것: label team, 자원 example.com/gpu, containerID.
+  expect(body.withheld).toEqual({ texts: 4, fields: 3 });
+});
+
+test("줄인 모드: 이벤트, CNPG, Argo CD, 인증서에서 원인을 찾는 칸이 남는다", async () => {
+  const event = await read("events.k8s.io/v1", "events", "Event", { regarding: { kind: "Pod", name: "web-0", namespace: "web", fieldPath: "spec.containers{web}" }, reason: "FailedScheduling", type: "Warning", note: "0/1 nodes are available", action: "Scheduling", reportingController: "default-scheduler", reportingInstance: "scheduler-node-1", series: { count: 12, lastObservedTime: AT } });
+  expect(event.object).toEqual({ apiVersion: "events.k8s.io/v1", kind: "Event", metadata, regarding: { kind: "Pod", name: "web-0", namespace: "web", fieldPath: "spec.containers{web}" }, reason: "FailedScheduling", type: "Warning", note: "[withheld]", action: "[withheld]", reportingController: "default-scheduler", series: { count: 12, lastObservedTime: AT } });
+
+  // phase는 문장이지만 정해진 글이다. 모르는 문장은 표시가 된다.
+  const cluster = (phase: string) => read("postgresql.cnpg.io/v1", "clusters", "Cluster", { status: { phase, phaseReason: "disk is full", instances: 2, readyInstances: 1, instancesStatus: { healthy: ["pg-1"], failed: ["pg-2"] }, currentPrimary: "pg-1", targetPrimary: "pg-2" } });
+  expect((await cluster("Cluster in healthy state")).object.status).toEqual({ phase: "Cluster in healthy state", phaseReason: "[withheld]", instances: 2, readyInstances: 1, instancesStatus: { healthy: ["pg-1"], failed: ["pg-2"] }, currentPrimary: "pg-1", targetPrimary: "pg-2" });
+  expect((await cluster("Cluster in healthy state hunter2")).object.status.phase).toBe("[withheld]");
+
+  const revision = "0a".repeat(20);
+  const app = await read("argoproj.io/v1alpha1", "applications", "Application", { status: { health: { status: "Degraded", message: "bad" }, sync: { status: "OutOfSync", revision }, operationState: { phase: "Failed", message: "one or more objects failed", syncResult: { resources: [{ group: "apps", kind: "Deployment", name: "web", status: "SyncFailed", message: "invalid" }] } } } });
+  expect(app.object.status).toEqual({ health: { status: "Degraded", message: "[withheld]" }, sync: { status: "OutOfSync", revision }, operationState: { phase: "Failed", message: "[withheld]", syncResult: { resources: [{ group: "apps", kind: "Deployment", name: "web", status: "SyncFailed", message: "[withheld]" }] } } });
+
+  // Challenge의 reason은 문장이다.
+  const challenge = await read("acme.cert-manager.io/v1", "challenges", "Challenge", { spec: { type: "DNS-01", dnsName: "web.example.com", token: "abc", key: "abc" }, status: { state: "pending", presented: true, reason: "Waiting for DNS-01 challenge propagation" } });
+  expect([challenge.object.spec, challenge.object.status]).toEqual([{ type: "DNS-01", dnsName: "web.example.com", key: "[masked]" }, { state: "pending", presented: true, reason: "[withheld]" }]);
+});
+
+const FAKE = "orchard-demo7";
+const inPod = (message: string) => ({
+  spec: { containers: [{ name: "web", image: "example/app", args: ["--token", "$(TOKEN)"], env: [{ name: "TOKEN", valueFrom: { secretKeyRef: { name: "demo", key: "token" } } }] }] },
+  status: { containerStatuses: [{ name: "web", state: { terminated: { exitCode: 1, message } } }] },
+});
+
+test("줄인 모드: 가림이 놓친 여덟 모양을 그대로 넣어도 지어낸 비밀이 나가지 않는다", async () => {
+  const config = JSON.stringify({ env: [{ name: "DB_PASSWORD", value: FAKE }] });
+  for (const message of [`argv: --token ${FAKE}`, config]) {
+    const pod = await read("v1", "pods", "Pod", inPod(message));
+    expect([JSON.stringify(pod).includes(FAKE), pod.object.status.containerStatuses[0].state.terminated]).toEqual([false, { exitCode: 1, message: "[withheld]" }]);
+  }
+  const event = await read("events.k8s.io/v1", "events", "Event", { note: config });
+  expect([JSON.stringify(event).includes(FAKE), event.object.note]).toEqual([false, "[withheld]"]);
+
+  const headers = inspect(["Host", "web.example", "Cookie", `session=${FAKE}; theme=dark`, "Authorization", `Token ${FAKE}`, "X-Api-Key", FAKE]);
+  const rows: Record<string, string>[] = [
+    { _msg: `\u001b[31m${config}\u001b[0m` }, { _msg: JSON.stringify({ status: config }) }, { status: config }, { _msg: JSON.stringify({ name: "DB_PWD", value: FAKE }) }, { secretKey: FAKE }, { "http.request.header.x-auth": FAKE },
+    { _msg: `worker --token "${FAKE}"` }, { _msg: `password: first\n  ${FAKE}` }, { _msg: `password="$TOKEN"${FAKE}` }, { _msg: `postgres://app:demo'${FAKE}@db/app` }, ...headers.split("\n").map((line) => ({ _msg: line })),
+  ];
+  vmauth.answer = () => lines(...rows);
+  for (const query of ["*", "* | uniq by (_msg)", "bad{"]) {
+    const logs = await get(`/logs/query?${new URLSearchParams({ query })}`);
+    expect([query, logs.status, logs.body]).toEqual([query, 403, { ok: false, error: { code: "forbidden", reason: "log_text_withheld" } }]);
+  }
+  expect([vmauth.requests.length, audit.at(-1)!.reason]).toEqual([0, "log_text_withheld"]);
+
+  // 같은 칸이 건수의 묶음이나 지표의 label로 와도 같다.
+  vmauth.answer = () => hits(...rows.map((fields) => ({ fields, total: 1, timestamps: [AT], values: [1] })));
+  const counted = await get("/logs/hits?query=*");
+  expect([counted.status, counted.text.includes("orchard"), counted.body.untrusted.items[0]]).toEqual([200, false, { fields: {}, total: 1, timestamps: [AT], values: [1] }]);
+  vmauth.answer = () => vector(...rows.map((metric) => ({ metric, value: POINT })));
+  const measured = await get("/metrics/query?query=up");
+  expect([measured.status, measured.text.includes("orchard"), measured.body.untrusted.items.length]).toEqual([200, false, rows.length]);
+});
+
+test("줄인 모드: 지표는 값과 아는 label만 남고, 모르는 label은 이름도 나가지 않는다", async () => {
+  const metric = { __name__: "kube_pod_info", namespace: "web", pod: "web-0", instance: "10.42.0.3:8080", status: "500", reason: "OOMKilled", mountpoint: "/var/lib", le: "+Inf", node: "two words", value: "-storage=/x", path: "/login", zzlabel: "zzvalue" };
+  const labels = { __name__: "kube_pod_info", namespace: "web", pod: "web-0", instance: "10.42.0.3:8080", status: "500", reason: "OOMKilled", mountpoint: "/var/lib", le: "+Inf", node: "[withheld]" };
+  vmauth.answer = () => vector({ metric, value: POINT });
+  expect((await get("/metrics/query?query=up")).body).toMatchObject({ withheld: { texts: 1, fields: 3 }, untrusted: { items: [{ labels, value: POINT }] } });
+  vmauth.answer = () => matrix({ metric, values: [POINT, POINT] }, { metric, values: [POINT] });
+  const range = await get("/metrics/query_range?query=up");
+  expect([range.body.withheld, range.body.untrusted.items, range.text.includes("zz")]).toEqual([{ texts: 2, fields: 6 }, [{ labels, values: [POINT, POINT] }, { labels, values: [POINT] }], false]);
+});
+
+test("줄인 모드: 뺀 것이 없어도 withheld가 있고, 상한에 걸려 싣지 않은 객체의 것은 세지 않는다", async () => {
+  api.answer = () => json({ apiVersion: "v1", kind: "PodList", metadata: {}, items: [] });
+  expect((await get("/api/v1/pods")).body.withheld).toEqual({ texts: 0, fields: 0 });
+  vmauth.answer = () => vector();
+  expect((await get("/metrics/query?query=up")).body.withheld).toEqual({ texts: 0, fields: 0 });
+  const item = { metadata, unknown: 1, spec: { containers: Array.from({ length: 3_000 }, (_, at) => ({ name: `c-${at}-${"x".repeat(40)}` })) } };
+  api.answer = () => json({ apiVersion: "v1", kind: "PodList", metadata: {}, items: [item, item] });
+  const { body } = await get("/api/v1/pods");
+  expect([body.truncated, body.withheld]).toEqual([{ reason: "page_bytes", shown: 1, received: 2 }, { texts: 0, fields: 1 }]);
+});
+
+test("자유 글을 여는 모드: 답은 가림이 낸 값 그대로이고 모드의 흔적이 없다", async () => {
+  const observedAt = new Date(NOW).toISOString();
+  const pod = { apiVersion: "v1", kind: "Pod", metadata: { ...metadata, ...MORE_METADATA }, ...SKELETON, unknown: { text: "any words" } };
+  const { value, fields, findings } = redact(pod, "Pod");
+  const source = { kind: "kubernetes", apiVersion: "v1", resource: "pods", namespace: "web" };
+  const common = { observedAt, complete: true, truncated: null, continue: null, masked: { fields, findings } };
+  api.answer = () => json(pod);
+  expect((await get("/api/v1/namespaces/web/pods/web-0", open)).text).toBe(JSON.stringify({ ok: true, source: { ...source, name: "web-0" }, ...common, object: value }));
+  api.answer = () => json({ apiVersion: "v1", kind: "PodList", metadata: {}, items: [pod] });
+  expect((await get("/api/v1/namespaces/web/pods", open)).text).toBe(JSON.stringify({ ok: true, source: { ...source, name: null }, ...common, object: { apiVersion: "v1", kind: "PodList", metadata: {}, items: [value] } }));
+  vmauth.answer = () => lines({ _msg: "any words", other: "x" });
+  const logs = await get("/logs/query?query=*", open);
+  expect([logs.status, Object.keys(logs.body), logs.body.untrusted.items]).toEqual([200, ["ok", "source", "observedAt", "window", "complete", "truncated", "masked", "untrusted"], [{ fields: { _msg: "any words", other: "x" } }]]);
+});
+
+test("모드의 설정에 참이 아닌 값이 들면 줄인 모드다", async () => {
+  for (const freeText of ["on", "true", 1, false, undefined]) {
+    const relay = await start({ freeText } as unknown as Partial<RelaySettings>);
+    try {
+      expect([freeText, (await get("/logs/query?query=*", relay)).body.error?.reason]).toEqual([freeText, "log_text_withheld"]);
+    } finally {
+      await relay.close();
+    }
+  }
+});

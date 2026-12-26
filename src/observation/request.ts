@@ -25,7 +25,9 @@ export type Refusal =
   | "query_too_many_count_values"
   // 로그·지표 길의 것(signals-request.ts). not_configured: 중계에 upstream 주소가 없어 그 자료를 볼 수 없다. query_unproven: 48시간과 창 안에서만 읽는지, 지표의 식이 저장소를 끝내지 않는지 입증하지 못했다.
   // query_control_char: 질의에 제어 글자나 줄바꿈으로 풀리는 이스케이프가 있다. 고칠 곳이 다른 값이 아니라 질의의 꼴이라 query_value와 나눈다.
+  // log_text_withheld: 줄인 모드라 로그 원문을 주지 않는다. 질의를 고쳐도 열리지 않고, 줄 수는 /logs/hits로 셀 수 있다.
   | "not_configured"
+  | "log_text_withheld"
   | "query_control_char"
   | "query_unproven"
   | "range_exceeded"

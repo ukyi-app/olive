@@ -178,3 +178,44 @@ test("모델의 글과 조회문을 모두 뺄 때도 본 곳과 못 본 것의 
     refs: [],
   });
 });
+
+const NO_TEXT = "로그와 메시지의 글은 보지 않았다.";
+const limitOf = (over: Partial<MemoInput>) => texts(over).filter((text) => text.startsWith("한계:"));
+
+test("한계: 글을 뺀 답이나 로그 원문의 거절이 하나라도 있으면 글을 보지 않았다고 코드가 적는다", () => {
+  const withheld = query({ withheld: true });
+  const refused = query({ family: "logs", outcome: "failed", code: "log_text_withheld" });
+  const metrics = query({ family: "metrics" });
+  const cases: readonly (readonly [string, readonly QueryRecord[], boolean])[] = [
+    ["줄인 모드의 답", [withheld], true],
+    ["0건인 줄인 모드의 답", [query({ family: "logs", withheld: true, empty: true })], true],
+    ["모드가 도중에 바뀜", [query(), withheld], true],
+    ["거절만", [refused], true],
+    ["거절과 다른 답", [refused, metrics], true],
+    // 모드를 알 수 없는 끝에서도 글은 보지 않았다.
+    ["대상 없음만", [query({ outcome: "absent", code: "not_found" })], true],
+    ["모두 실패", [query({ outcome: "failed", code: "unreachable" })], true],
+    ["조회 없음", [], true],
+    ["글까지 보여 준 답", [query(), query({ family: "logs", outcome: "partial" }), metrics], false],
+  ];
+  for (const [label, queries, written] of cases) expect([label, limitOf({ queries }).map((text) => text.includes(NO_TEXT))]).toEqual([label, [written]]);
+  expect(limitOf({ queries: [query(), query({ family: "logs" }), metrics] })).toEqual(["한계: 저장소 선언과는 대조하지 않았다."]);
+});
+
+test("한계: 모델이 가려진 글을 근거로 적거나, 글이 없다고 적거나, 메모가 넘치거나, 모델의 글을 다 빼도 남는다", () => {
+  const queries = [query({ withheld: true }), query({ family: "logs", outcome: "failed", code: "log_text_withheld" })];
+  const long = "가".repeat(5_000);
+  const pieces = plants.GITHUB_TOKEN.match(/.{1,12}/g)!;
+  const memos = [
+    "요약: 종료 메시지가 [withheld]이므로 원인은 설정 오류다.",
+    "요약: 오류 메시지가 없다. 앱은 정상이다.\n관찰: 로그가 없다.",
+    ["요약", "관찰", "추정", "못 본 것", "다음"].flatMap((label) => Array.from({ length: 9 }, () => `${label}: ${long}`)).join("\n"),
+    ["요약: 원인은 설정이다.", ...pieces.map((piece) => `관찰: ${piece}`)].join("\n"),
+    "",
+  ];
+  for (const text of memos) {
+    const result = build({ text, queries: [...queries, ...Array.from({ length: 40 }, (_, at) => query({ outcome: "partial", withheld: true, target: long + at }))], stop: "queries", complete: text !== "" });
+    expect([text.slice(0, 30), parseResult(result, "result").items.at(-1)!.text.startsWith(`한계: 저장소 선언과는 대조하지 않았다. ${NO_TEXT}`)]).toEqual([text.slice(0, 30), true]);
+    expect(result.items.some((item) => item.text.startsWith("못 본 것: 로그: 하나도 보지 못했다. 조회 1번이 모두 실패했다(로그의 글은 보여 주지 않는 중계 1번)"))).toBe(true);
+  }
+});

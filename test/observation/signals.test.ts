@@ -23,7 +23,7 @@ let audit: AuditLine[] = [];
 
 const start = (logsMetricsUrl: string | undefined, deps: Partial<RelayDeps> = {}) =>
   startRelay(
-    { port: 0, authority: AUTHORITY, apiUrl: api.url, tokenFile: "/token", caFile: "/ca.crt", ...(logsMetricsUrl === undefined ? {} : { logsMetricsUrl }) },
+    { port: 0, authority: AUTHORITY, apiUrl: api.url, tokenFile: "/token", caFile: "/ca.crt", freeText: true, ...(logsMetricsUrl === undefined ? {} : { logsMetricsUrl }) },
     { readText: async (path) => (path === "/token" ? TOKEN : api.ca), audit: (line) => void (isStranger(line) || audit.push(line)), now: () => Date.parse(NOW), upstreamWaitMs: 400, totalWaitMs: 700, ...deps },
   );
 
@@ -221,7 +221,7 @@ test("signals: 한도를 5분까지 넘긴 시각은 한도로 당겨 조회하�
 
 test("signals: hits의 창은 당기고 간격에 맞춘 뒤에도 48시간, 1시간, 지금을 넘지 않는다", () => {
   const now = Date.parse(NOW);
-  const ask = (params: Params) => parseSignalRequest({ method: "GET", target: at(HITS, { query: "*", ...params }), rawHeaders: ["Host", AUTHORITY] }, AUTHORITY, true, now)!;
+  const ask = (params: Params) => parseSignalRequest({ method: "GET", target: at(HITS, { query: "*", ...params }), rawHeaders: ["Host", AUTHORITY] }, AUTHORITY, true, true, now)!;
   let accepted = 0;
   for (const step of [60, 90, 420, 1_800, 3_600])
     for (const length of [1, 60, 600, HOUR - 1, HOUR, HOUR + 1, HOUR + SLACK])
@@ -641,7 +641,7 @@ test("signals: 로그 한 줄이 다른 줄을 막지 못한다: 두 줄에 걸�
 });
 
 test("signals: 칸이 많은 줄도 칸 수에 비례하는 셈으로 2KiB에 맞춘다", () => {
-  const parsed = parseSignalRequest({ method: "GET", target: at(LOGS, { query: "*" }), rawHeaders: ["Host", AUTHORITY] }, AUTHORITY, true, Date.parse(NOW));
+  const parsed = parseSignalRequest({ method: "GET", target: at(LOGS, { query: "*" }), rawHeaders: ["Host", AUTHORITY] }, AUTHORITY, true, true, Date.parse(NOW));
   if (parsed === null || !parsed.ok) throw new Error("받는 요청이 아니다");
   const count = 2_000;
   const row = { ...Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, "x".repeat(200)])), _msg: "m".repeat(5_000), _time: NOW };
