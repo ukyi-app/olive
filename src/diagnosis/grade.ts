@@ -1,14 +1,13 @@
 // 진단의 근거에 등급을 매기는 순수한 계산. 파일, 네트워크, 시계를 쓰지 않는다. 규칙의 표와 까닭은 grade.md에 있다.
+// 나쁜 표시가 없다는 것은 좋다는 뜻이 아니다. 코드가 확인한 사실이 모두 있는 조회만 확실에 쓰이고, 모르는 칸은 모자란 칸으로 본다.
 // 모델이 정하는 것은 어느 영수증을 어느 자리에 대는가뿐이다. 모델이 쓴 글은 있는지와 길이만 보고 뜻을 읽지 않는다.
+import { withoutInvisible } from "../secret-scan/scan.ts";
+import { CLAIM_LIMITS, CONTINUITY_GAP_MS } from "./limits.ts";
+import { oneLine } from "./memo.ts";
+import { finishedOf, kubeSourceOf } from "./relay-routes.ts";
 import type { QueryRecord } from "./shared.ts";
 
 export type Grade = "certain" | "plausible" | "unknown";
-
-// 상한을 넘은 칸은 잘라 읽지 않는다: 잘린 뒤의 참조나 대안이 없는 것으로 읽혀 등급이 올라간다.
-export const CLAIM_LIMITS = { evidence: 3, excluded: 3, excludedRefs: 3, alternatives: 3, refChars: 16, textChars: 200 } as const;
-
-// 조회한 때가 이보다 벌어지면 같은 때의 일로 잇지 않는다. 장애 앞뒤로 먼저 읽는 로그의 폭(한쪽 10분)과 같다.
-export const CONTINUITY_GAP_MS = 10 * 60_000;
 
 // 모델이 채우는 칸. 등급이나 확신을 적는 칸은 없고, 모르는 칸이 있으면 통째로 거절한다.
 export interface GradeClaim {
@@ -25,41 +24,78 @@ export interface ExcludedCause {
   readonly refs: readonly string[];
 }
 
-export type ReceiptKind = "object_state" | "event" | "metric" | "log";
+const KINDS = ["object_state", "event", "metric", "log"] as const;
 // 기록을 처음 만든 쪽. 객체의 상태를 옮긴 지표(kube-state-metrics)는 지표로 물어도 kubernetes다.
-export type ReceiptOrigin = "kubernetes" | "metrics" | "logs";
+const ORIGINS = ["kubernetes", "metrics", "logs"] as const;
+
+export interface Source {
+  readonly kind: (typeof KINDS)[number];
+  readonly origin: (typeof ORIGINS)[number];
+  // 무엇의 자료인가.
+  readonly object: string;
+}
+
+export interface Span {
+  readonly start: string;
+  readonly end: string;
+}
+
+// 조회 하나를 확실에 쓰려면 코드가 확인해야 하는 사실. null은 모름이다. 모델이 질의에 적은 것을 옮겨 채우지 않는다.
+export interface Checked {
+  // 이 답에 든 실제 항목의 수. 질의가 지어낸 값(상수)은 항목이 아니다.
+  readonly items: number | null;
+  // 자료를 본 때. 물은 창이나 계산한 시각이 아니라 실제로 읽은 구간이고, 한 시점이면 두 값이 같다.
+  readonly span: Span | null;
+  readonly source: Source | null;
+  // 앱과 사람이 쓴 글을 하나도 빼지 않았다.
+  readonly fullText: boolean | null;
+  // 잘리지 않았거나, 온전한 답이 올 때까지 이어 읽었다.
+  readonly complete: boolean | null;
+}
 
 // 조회 하나의 영수증. 값은 모두 코드가 채운다.
-export interface Receipt {
+export interface Receipt extends Checked {
   readonly id: string;
-  readonly kind: ReceiptKind;
-  // null: 어디서 온 값인지 모른다. 독립 근거로 세지 않는다.
-  readonly origin: ReceiptOrigin | null;
-  // 답이 말하는 때. 한 시점이면 두 값이 같다. null: 모른다.
-  readonly span: { readonly start: string; readonly end: string } | null;
-  // cut: 일부만 봤다. nothing: 답은 왔지만 0건이거나 대상이 없다. failed: 보지 못했다.
-  readonly outcome: "seen" | "cut" | "nothing" | "failed";
-  // 앱과 사람이 쓴 글을 빼고 온 답이다.
-  readonly withheld: boolean;
+  // 답을 받았다. "대상 없음"도 답이다.
+  readonly answered: boolean;
 }
+
+const rangeOf = (span: Span | null | undefined) => ({ start: Date.parse(span?.start ?? ""), end: Date.parse(span?.end ?? "") });
+
+// 칸마다 무엇이어야 확인된 것인가. Checked에 칸을 더하면 여기에도 더해야 타입이 맞는다. grade.md의 표와 글까지 같다.
+export const CHECKS: { readonly [K in keyof Checked]-?: { readonly means: string; readonly ok: (value: Checked[K] | undefined) => boolean } } = {
+  items: { means: "실제 항목이 하나 이상 있었다", ok: (value) => Number.isSafeInteger(value) && value! > 0 },
+  span: { means: "자료를 본 때의 처음과 끝을 안다", ok: (value) => rangeOf(value).start <= rangeOf(value).end },
+  source: { means: "자료의 종류, 처음 만든 쪽, 대상을 안다", ok: (value) => KINDS.includes(value?.kind!) && ORIGINS.includes(value?.origin!) && typeof value?.object === "string" && value.object !== "" },
+  fullText: { means: "뺀 글이 없다", ok: (value) => value === true },
+  complete: { means: "잘리지 않았거나 온전한 답이 올 때까지 이어 읽었다", ok: (value) => value === true },
+};
+
+const confirmed = (receipt: Receipt): boolean => receipt.answered === true && (Object.keys(CHECKS) as (keyof Checked)[]).every((key) => (CHECKS[key].ok as (value: unknown) => boolean)(receipt[key]));
 
 interface Facts {
   readonly claim: GradeClaim;
   readonly receipts: readonly Receipt[];
   readonly find: (ref: string) => Receipt | undefined;
-  // 원인을 지지한다고 댄 영수증 가운데 무엇이든 본 것.
+  // 원인을 지지한다고 댄 영수증 가운데 무엇이든 봤을 수 있는 것.
   readonly support: readonly Receipt[];
+  // 그 가운데 서로 독립인 둘.
+  readonly pairs: readonly (readonly [Receipt, Receipt])[];
 }
 
-const shows = (receipt: Receipt | undefined): receipt is Receipt => receipt?.outcome === "seen" || receipt?.outcome === "cut";
+// 0건이라고 확인된 답만 뺀다. 몇 건인지 모르는 답은 그럴듯까지는 받친다.
+const shows = (receipt: Receipt | undefined): receipt is Receipt => receipt?.answered === true && receipt.items !== 0;
 
-// 같은 사건을 옮긴 로그와 이벤트는 근거 하나다. 영수증만으로는 같은 사건인지 알 수 없어 늘 하나로 센다.
-const retold = (a: Receipt, b: Receipt) => [a, b].every(({ kind }) => kind === "log" || kind === "event");
-const independent = (a: Receipt, b: Receipt) => a.kind !== b.kind && a.origin !== null && b.origin !== null && a.origin !== b.origin && !retold(a, b);
+function independent({ source: a }: Receipt, { source: b }: Receipt): boolean {
+  if (a === null || b === null || !CHECKS.source.ok(a) || !CHECKS.source.ok(b)) return false;
+  // 같은 사건을 옮긴 로그와 이벤트는 근거 하나다. 영수증만으로는 같은 사건인지 알 수 없어 늘 하나로 센다.
+  const retold = [a, b].every(({ kind }) => kind === "log" || kind === "event");
+  return a.kind !== b.kind && a.origin !== b.origin && !retold;
+}
 
 // 때를 모르는 것이 하나라도 있으면 이어진다고 하지 않는다.
 function continuous(receipts: readonly Receipt[]): boolean {
-  const spans = receipts.map(({ span }) => (span === null ? { start: Number.NaN, end: Number.NaN } : { start: Date.parse(span.start), end: Date.parse(span.end) })).sort((a, b) => a.start - b.start);
+  const spans = receipts.map(({ span }) => rangeOf(span)).sort((a, b) => a.start - b.start);
   if (!spans.every(({ start, end }) => start <= end)) return false;
   let reached = spans[0]?.end ?? 0;
   for (const { start, end } of spans) {
@@ -69,23 +105,30 @@ function continuous(receipts: readonly Receipt[]): boolean {
   return true;
 }
 
-const citedIn = ({ claim }: Facts) => [...claim.evidence, ...claim.excluded.flatMap(({ refs }) => refs)];
+const citedIn = ({ claim }: Pick<Facts, "claim">) => [...claim.evidence, ...claim.excluded.flatMap(({ refs }) => refs)];
 
-// grade.md의 표와 줄, 차례, 등급이 같다(test/diagnosis/grade.test.ts가 견준다). claim_invalid는 칸을 읽지 못한 것이라 gradeOf가 먼저 가른다.
+// grade.md의 표와 줄, 차례, 등급, 글이 같고, 그 표의 예를 시험이 그대로 돌린다(test/diagnosis/grade.test.ts).
+// claim_invalid는 칸을 읽지 못한 것이라 gradeOf가 먼저 가른다.
 export const RULES = [
-  { reason: "claim_invalid", grade: "unknown", hit: () => false },
-  { reason: "no_evidence", grade: "unknown", hit: ({ claim }) => claim.evidence.length === 0 },
-  { reason: "ref_missing", grade: "unknown", hit: (facts) => citedIn(facts).some((ref) => facts.find(ref) === undefined) },
-  { reason: "evidence_unseen", grade: "unknown", hit: ({ claim, support }) => claim.evidence.length > 0 && support.length === 0 },
-  { reason: "single_source", grade: "plausible", hit: ({ support }) => !support.some((a) => support.some((b) => independent(a, b))) },
-  { reason: "time_gap", grade: "plausible", hit: (facts) => !continuous(citedIn(facts).map(facts.find).filter(shows)) },
-  { reason: "no_exclusion", grade: "plausible", hit: ({ claim }) => claim.excluded.length === 0 },
-  { reason: "exclusion_unseen", grade: "plausible", hit: ({ claim, find }) => claim.excluded.some(({ refs }) => !refs.map(find).some(shows)) },
-  { reason: "alternatives_left", grade: "plausible", hit: ({ claim }) => claim.alternatives.length > 0 },
-  { reason: "answer_cut", grade: "plausible", hit: ({ receipts }) => receipts.some(({ outcome }) => outcome === "cut") },
-  { reason: "text_withheld", grade: "plausible", hit: ({ receipts }) => receipts.some(({ withheld }) => withheld) },
-  { reason: "query_failed", grade: "plausible", hit: ({ receipts }) => receipts.some(({ outcome }) => outcome === "failed") },
-] as const satisfies readonly { readonly reason: string; readonly grade: Exclude<Grade, "certain">; readonly hit: (facts: Facts) => boolean }[];
+  { reason: "claim_invalid", grade: "unknown", when: "칸이 빠졌거나, 모르는 칸이 있거나, 상한을 넘었거나, 보이는 글자가 없는 글이 있다", hit: () => false },
+  { reason: "no_evidence", grade: "unknown", when: "원인을 지지하는 근거를 하나도 대지 않았다", hit: ({ claim }) => claim.evidence.length === 0 },
+  { reason: "ref_missing", grade: "unknown", when: "근거나 배제에 댄 참조 가운데 영수증에 없는 것이 있다", hit: (facts) => citedIn(facts).some((ref) => facts.find(ref) === undefined) },
+  { reason: "evidence_unseen", grade: "unknown", when: "근거로 댄 조회가 모두 답을 받지 못했거나 0건이다", hit: ({ claim, support }) => claim.evidence.length > 0 && support.length === 0 },
+  { reason: "fact_missing", grade: "plausible", when: "근거나 배제에 댄 조회 가운데 확인된 사실이 하나라도 모자란 것이 있다", hit: (facts) => !citedIn(facts).map(facts.find).every((receipt) => receipt !== undefined && confirmed(receipt)) },
+  { reason: "single_source", grade: "plausible", when: "근거 가운데 서로 독립인 둘이 없다", hit: ({ pairs }) => pairs.length === 0 },
+  {
+    reason: "time_gap",
+    grade: "plausible",
+    when: "독립인 두 근거 가운데 때가 서로 이어지는 한 쌍이 없거나, 근거와 배제에 댄 조회 전체의 때가 이어지지 않는다",
+    hit: (facts) => (facts.pairs.length > 0 && !facts.pairs.some(continuous)) || !continuous(citedIn(facts).map(facts.find).filter(shows)),
+  },
+  { reason: "no_exclusion", grade: "plausible", when: "배제한 원인이 없다", hit: ({ claim }) => claim.excluded.length === 0 },
+  { reason: "exclusion_unseen", grade: "plausible", when: "배제한 원인 가운데 무엇이든 본 조회를 대지 않은 것이 있다", hit: ({ claim, find }) => claim.excluded.some(({ refs }) => !refs.map(find).some(shows)) },
+  { reason: "alternatives_left", grade: "plausible", when: "배제하지 못한 원인이 남았다", hit: ({ claim }) => claim.alternatives.length > 0 },
+  { reason: "answer_cut", grade: "plausible", when: "이 진단이 받은 답 가운데 끝까지 봤다고 확인되지 않은 것이 있다", hit: ({ receipts }) => receipts.some(({ answered, complete }) => answered && !CHECKS.complete.ok(complete)) },
+  { reason: "text_withheld", grade: "plausible", when: "이 진단이 받은 답 가운데 글을 빼지 않았다고 확인되지 않은 것이 있다", hit: ({ receipts }) => receipts.some(({ answered, fullText }) => answered && !CHECKS.fullText.ok(fullText)) },
+  { reason: "query_failed", grade: "plausible", when: "이 진단의 조회 가운데 답을 받지 못했거나 상한에 닿아 묻지 못한 것이 있다", hit: ({ receipts }) => receipts.some(({ answered }) => answered !== true) },
+] as const satisfies readonly { readonly reason: string; readonly grade: Exclude<Grade, "certain">; readonly when: string; readonly hit: (facts: Facts) => boolean }[];
 
 export type GradeReason = (typeof RULES)[number]["reason"];
 
@@ -100,7 +143,9 @@ export function gradeOf(claim: GradeClaim | null, receipts: readonly Receipt[]):
   if (claim === null) return { grade: "unknown", reasons: ["claim_invalid"] };
   const byId = new Map(receipts.map((receipt) => [receipt.id, receipt]));
   const find = (ref: string) => byId.get(ref);
-  const facts: Facts = { claim, receipts, find, support: claim.evidence.map(find).filter(shows) };
+  const support = claim.evidence.map(find).filter(shows);
+  const pairs = support.flatMap((a) => support.filter((b) => independent(a, b)).map((b) => [a, b] as const));
+  const facts: Facts = { claim, receipts, find, support, pairs };
   for (const grade of ["unknown", "plausible"] as const) {
     const reasons = RULES.filter((rule) => rule.grade === grade && rule.hit(facts)).map(({ reason }) => reason);
     if (reasons.length > 0) return { grade, reasons };
@@ -108,7 +153,8 @@ export function gradeOf(claim: GradeClaim | null, receipts: readonly Receipt[]):
   return { grade: "certain", reasons: [] };
 }
 
-const isText = (value: unknown, max: number): value is string => typeof value === "string" && value.trim() !== "" && [...value].length <= max;
+// 메모와 같은 정리를 한 뒤에도 글이 남아야 있는 것이다. 보이지 않는 글자만으로 칸을 채우지 못한다.
+const isText = (value: unknown, max: number): value is string => typeof value === "string" && oneLine(withoutInvisible(value)) !== "" && [...value].length <= max;
 const isList = <T>(value: unknown, max: number, item: (one: unknown) => one is T): value is T[] => Array.isArray(value) && value.length <= max && value.every(item);
 const hasOnly = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
@@ -125,34 +171,31 @@ export function readClaim(value: unknown): GradeClaim | null {
   return { evidence, excluded, alternatives };
 }
 
-// 경로의 리소스 이름. 네임스페이스의 이름이 events일 수 있어 자리로 찾는다.
-function resourceOf(target: string): string | undefined {
-  const [root, ...rest] = target.split(" ")[0]!.split("/").slice(1);
-  const parts = rest.slice(root === "apis" ? 2 : 1);
-  return parts[0] === "namespaces" && parts.length > 2 ? parts[2] : parts[0];
-}
+// 조회 기록에 연결기가 더해야 할 칸. checked는 중계의 답에서 코드가 읽은 것만 담는다. 없으면 모름이다.
+// id는 기록을 쓰는 쪽이 붙여야 한다: 읽는 쪽은 깨진 줄을 버리므로 줄 번호로 매기면 뒤의 참조가 다른 조회를 가리킨다.
+export type GradedQuery = QueryRecord & { readonly id: string; readonly checked?: Partial<Pick<Checked, "items" | "span" | "source" | "fullText">> };
+
+const kubeSource = (target: string): Source | null => {
+  const found = kubeSourceOf(target);
+  return found === null ? null : { kind: found.kind, origin: "kubernetes", object: found.path };
+};
 
 // 연결기의 조회 기록을 영수증으로 옮긴다. 기록에 없는 것은 지어내지 않고 모르는 것으로 둔다.
-// id는 기록을 쓰는 쪽이 붙여야 한다: 읽는 쪽은 깨진 줄을 버리므로 줄 번호로 매기면 뒤의 참조가 다른 조회를 가리킨다.
-export function receiptsFrom(queries: readonly (QueryRecord & { readonly id: string })[]): Receipt[] {
-  const answered = queries.filter(({ outcome }) => outcome !== "failed" && outcome !== "refused");
-  // 이어 읽은 쪽은 다 본 것이다. memo.ts의 unseenFrom과 같은 규칙이고 시험이 둘을 견준다.
-  const continued = new Set(answered.map(({ cursor }) => cursor));
-  const outcomeOf = ({ outcome, empty, next }: QueryRecord): Receipt["outcome"] => {
-    if (outcome === "failed" || outcome === "refused") return "failed";
-    if (outcome === "absent" || empty) return "nothing";
-    return outcome === "partial" && (next === null || !continued.has(next)) ? "cut" : "seen";
-  };
-  return queries.map((query) => ({
-    id: query.id,
-    ...(query.family === "kube"
-      ? { kind: resourceOf(query.target) === "events" ? ("event" as const) : ("object_state" as const), origin: "kubernetes" as const }
-      : query.family === "logs"
-        ? { kind: "log" as const, origin: "logs" as const }
-        : // 지표가 객체의 상태를 옮긴 것인지는 질의를 풀어야 안다. 기록에는 그 답이 없다.
-          { kind: "metric" as const, origin: null }),
-    span: query.window,
-    outcome: outcomeOf(query),
-    withheld: query.withheld === true,
-  }));
+// 기록의 window는 쓰지 않는다: 모델이 물은 창일 수 있고, 지표의 offset이나 [..]가 실제로 읽은 구간과 다르다.
+export function receiptsFrom(queries: readonly GradedQuery[]): Receipt[] {
+  const finished = finishedOf(queries);
+  return queries.map((query) => {
+    const { id, family, target, outcome, empty, withheld, checked } = query;
+    const absent = outcome === "absent";
+    return {
+      id,
+      answered: absent || outcome === "ok" || outcome === "partial",
+      items: absent || empty === true ? 0 : (checked?.items ?? null),
+      span: checked?.span ?? null,
+      // 로그와 지표의 질의는 모델의 글이라 무엇의 자료인지 말해 주지 않는다.
+      source: family === "kube" ? kubeSource(target) : (checked?.source ?? null),
+      fullText: withheld === true ? false : (checked?.fullText ?? null),
+      complete: absent || finished.has(query),
+    };
+  });
 }
