@@ -7,7 +7,7 @@ import { type ArchiveFile, readArchive } from "../author/archive.ts";
 import { type Bundle, readBundle } from "../author/bundle.ts";
 import { fetchArchive } from "../author/fetch.ts";
 import { GIT_SHA, gitBlobSha, gitTreeSha, TreeError } from "../author/git-object.ts";
-import { HOMELAB_SMOKE } from "../author/request.ts";
+import { targetOf } from "../author/request.ts";
 import { leftoverProcesses } from "../author/verify.ts";
 import type { Result } from "../contract/v1/index.ts";
 import { QUESTION_MAX_BYTES } from "../diagnosis/settings.ts";
@@ -29,9 +29,6 @@ export const REQUEST_FORMAT = "olive-review-request/v1";
 // self_review: 작성 역할이 만든, 아직 게시하지 않은 묶음을 본다.
 export const REQUEST_KINDS = ["self_review"] as const;
 const REQUEST_FIELDS = ["format", "kind", "repository", "base_commit", "base_tree", "bundle_digest", "request"] as const;
-
-// 리뷰할 수 있는 저장소와 GitHub의 숫자 ID. 작성 역할이 고칠 수 있는 저장소(src/author/run.ts의 TARGETS)와 같아야 한다. 시험이 견준다.
-export const REVIEW_TARGETS: ReadonlyMap<string, number> = new Map([["ukyi-app/homelab-smoke", HOMELAB_SMOKE]]);
 
 export interface RoleOptions {
   // 표준 입력으로 받은 바이트.
@@ -115,6 +112,7 @@ async function run(options: RoleOptions, steps: Steps): Promise<Ending> {
 
 interface Request {
   readonly repository: string;
+  // GitHub의 숫자 ID.
   readonly target: number;
   readonly base_commit: string;
   readonly base_tree: string;
@@ -143,11 +141,12 @@ function requestOf({ input, auth }: RoleOptions): Request {
   if (!read.ok) return stop("request", read.reason === "kind_unknown" ? "kind_unknown" : "request_invalid");
   // makeMaterial도 거절하지만 그때는 원본을 이미 받은 뒤다.
   if (!read.request.isWellFormed() || read.request.trim() === "" || read.request.length > REQUEST_MAX_CHARS) return stop("request", "request_invalid");
-  const target = REVIEW_TARGETS.get(read.repository);
-  if (target === undefined) return stop("request", "repository_refused");
+  // 작성 역할이 고칠 수 있는 저장소만 리뷰한다.
+  const target = targetOf(read.repository);
+  if (target === null) return stop("request", "repository_refused");
   const credential = credentialFrom(auth, Date.now() + REVIEW_LIMITS.totalMs);
   if (typeof credential === "string") return stop("request", credential);
-  return { ...read, target };
+  return { ...read, target: target.id };
 }
 
 async function makeState(folder: string, { isMemory }: Steps): Promise<void> {

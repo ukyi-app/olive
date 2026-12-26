@@ -15,7 +15,7 @@ import { attemptOf, type ReviewEnd, runReview } from "../../src/reviewer/codex.t
 import { CODEX_VERSION, REVIEW_MODEL } from "../../src/reviewer/codex-config.ts";
 import type { MaterialInput } from "../../src/reviewer/material.ts";
 import { readReceipt } from "../../src/reviewer/review.ts";
-import { REVIEW_BUNDLE_FILE, REVIEW_TARGETS, type RoleOptions, runRole, type Steps, STEPS } from "../../src/reviewer/run.ts";
+import { REVIEW_BUNDLE_FILE, type RoleOptions, runRole, type Steps, STEPS } from "../../src/reviewer/run.ts";
 import { scanText } from "../../src/secret-scan/scan.ts";
 import { file as tarFile, folder as tarFolder, gz, START } from "../author/tar.ts";
 import { readText, root as repo } from "../files.ts";
@@ -308,14 +308,6 @@ test("부탁: 모르는 종류, 표에 없는 저장소, 틀린 꼴, 쓸 수 없
     const { end, calls, left } = await go({}, over);
     expect([name, end, calls, left]).toEqual([name, ["failed", "request", reason], [], false]);
   }
-});
-
-test("저장소의 표: 작성 역할이 고칠 수 있는 저장소와 같다", async () => {
-  const source = await readText("src/author/run.ts");
-  const table = /const TARGETS: ReadonlyMap<string, Target> = new Map\(\[(.*)\]\);/.exec(source)?.[1];
-  const rows = [...table!.matchAll(/\["([^"]+)", \{ id: (\w+), /g)].map((match) => [match[1]!, match[2]!]);
-  expect(rows.length).toBe(table!.split("{ id: ").length - 1);
-  expect(rows).toEqual([...REVIEW_TARGETS].map(([name, id]) => [name, id === HOMELAB_SMOKE ? "HOMELAB_SMOKE" : String(id)]));
 });
 
 test("뜻밖의 오류: 결과로 꾸미지 않고 그대로 던지고, 정리는 한 번 한다", async () => {
