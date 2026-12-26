@@ -57,8 +57,8 @@ class Stop extends Error {
   }
 }
 
-// 응답을 읽는 함수를 받아, 요청 하나를 보내고 읽은 값을 돌려준다. hasNext는 목록에 다음 쪽이 있는지다.
-type Api = <T>(path: `/${string}`, read: (value: unknown, hasNext: boolean) => T, accept?: string) => Promise<T>;
+// 응답을 읽는 함수를 받아, 요청 하나를 보내고 읽은 값을 돌려준다. linked는 Link가 말하는 다음 쪽의 유무이고, Link가 없으면 null이다.
+type Api = <T>(path: `/${string}`, read: (value: unknown, linked: boolean | null) => T, accept?: string) => Promise<T>;
 
 export async function collect(target: Target, proxy: string, signal: AbortSignal, { limits = COLLECT_LIMITS, ca }: { readonly limits?: GetLimits; readonly ca?: string } = {}): Promise<Collected> {
   const deadline = performance.now() + limits.deadlineMs;
@@ -69,7 +69,7 @@ export async function collect(target: Target, proxy: string, signal: AbortSignal
     requests++;
     const got = await getPublic(`https://api.github.com${path}`, { proxy, headers, ca, limits: { ...limits, deadlineMs } }, signal);
     if (!got.ok) throw rateLimit(got.code, got.headers) ?? new Stop(got.reason, got.code);
-    const answer = settle(() => ({ value: read(decodeLargeJson(got.bytes), hasNextPage(got.headers)) }));
+    const answer = settle(() => ({ value: read(decodeLargeJson(got.bytes), linksNext(got.headers.get("link") ?? "")) }));
     if (!answer.ok) throw new Stop("response_invalid", answer.reason);
     return answer.value;
   };
@@ -98,8 +98,31 @@ function targetOf(raw: unknown): Target {
   return { kind, ...place, commit: matching(rest.commit, GIT_SHA), path };
 }
 
-// 다음 쪽이 있는지만 본다. 거기 적힌 주소는 쓰지 않고, <> 안의 글이 rel로 읽히지 않게 지운다.
-const hasNextPage = (headers: Headers): boolean => /;\s*rel="next"/.test((headers.get("link") ?? "").replaceAll(/<[^>]*>/g, ""));
+const LINK_ADDRESS = /<[^<>]*>/y;
+const LINK_PARAMETER = /[ \t]*;[ \t]*(?:([\w!#$%&'*+.^`|~-]+)[ \t]*(?:=[ \t]*(?:([\w!#$%&'*+.^`|~-]+)|"((?:[^"\\]|\\.)*)"))?)?/y;
+const LINK_END = /[ \t]*(?:,[ \t,]*|$)/y;
+
+// RFC 8288의 Link에 next 관계가 있는지만 본다. 거기 적힌 주소는 쓰지 않는다. 읽지 못하면 true다: 남은 쪽이 표시 없이 빠지지 않게 한다.
+function linksNext(link: string): boolean | null {
+  if (link === "") return null;
+  let at = 0;
+  const take = (pattern: RegExp) => {
+    pattern.lastIndex = at;
+    const found = pattern.exec(link);
+    if (found !== null) at = pattern.lastIndex;
+    return found;
+  };
+  while (at < link.length) {
+    if (take(LINK_ADDRESS) === null) return true;
+    // 규격은 한 링크에서 처음 나온 rel만 보게 한다.
+    let rel: string | null = null;
+    for (let found = take(LINK_PARAMETER); found !== null; found = take(LINK_PARAMETER)) {
+      if (found[1]?.toLowerCase() === "rel") rel ??= found[2] ?? found[3]?.replaceAll(/\\(.)/g, "$1") ?? "";
+    }
+    if (rel?.toLowerCase().split(/[ \t]+/).includes("next") || take(LINK_END) === null) return true;
+  }
+  return false;
+}
 
 function rateLimit(code: string | null, headers: Headers | null): Stop | null {
   if (headers === null || (code !== "403" && code !== "429")) return null;
@@ -186,18 +209,22 @@ async function collectPull({ repository, repository_id, number }: Target & { kin
     const [path, total, read] = lists[part];
     let seen = 0;
     let more = total !== 0;
+    // 마지막으로 읽은 쪽 뒤에 남은 것이 있거나, 없는지 알 수 없다.
+    let open = false;
     for (let page = 1; more && page <= PAGES_MAX; page++) {
-      // 쪽이 짧아도 다음 쪽이 있을 수 있어 길이로 끝을 정하지 않는다.
-      const { items, hasNext } = await api(`${path}?per_page=${PAGE_ITEMS}&page=${page}`, (value, hasNext) => ({ items: listOf(value).map(read), hasNext }));
+      const { items, linked } = await api(`${path}?per_page=${PAGE_ITEMS}&page=${page}`, (value, linked) => ({ items: listOf(value).map(read), linked }));
       for (const item of items) {
         seen++;
         if (item === "not_given") bag.omit({ part, at: seen, count: 1, bytes: null, reason: item });
         else if (item !== "empty") bag.add(part, seen, item);
       }
-      more = hasNext;
+      // 쪽이 짧아도 Link에 다음 쪽이 있을 수 있고, 꽉 찬 쪽은 Link가 무어라 하든 한 쪽 더 읽어 본다.
+      const full = items.length >= PAGE_ITEMS;
+      more = full || linked === true;
+      open = linked ?? full;
     }
     const left = Math.max(0, (total ?? 0) - seen) || null;
-    if (more || left !== null) bag.omit({ part, at: seen + 1, count: left, bytes: null, reason: more ? "page_limit" : "not_given" });
+    if (open || left !== null) bag.omit({ part, at: seen + 1, count: left, bytes: null, reason: open ? "page_limit" : "not_given" });
   }
 
   const again = await readPull();

@@ -144,7 +144,7 @@ test("수집: 아주 많은 댓글과 파일에서도 요청은 상한까지만 
   expect((await collected()).omitted).toEqual([{ part: "comments", at: 2, count: 2, bytes: null, reason: "not_given" }]);
 });
 
-test("수집: 다음 쪽은 Link에 있을 때만 정해진 주소로 부르고, 상한에서 남으면 page_limit을 남긴다", async () => {
+test("수집: 다음 쪽은 쪽이 꽉 찼거나 Link에 next가 있으면 정해진 주소로 부르고, 상한에서 남으면 page_limit을 남긴다", async () => {
   const empty = (length: number) => Array.from({ length }, () => remark(""));
   const pages = (list: string, ...answers: readonly (readonly unknown[] | Response)[]): Answer => {
     const rest = pullAnswers({ pull: { comments: 1 } });
@@ -164,11 +164,25 @@ test("수집: 다음 쪽은 Link에 있을 때만 정해진 주소로 부르고,
   expect(short.omitted).toEqual([]);
   expect(asked("/reviews")).toEqual([reviewsUrl(1), reviewsUrl(2)]);
 
-  // 상한에서 끝난 것과 남은 것, 짧은 쪽으로 상한에 닿은 것.
+  // 꽉 찬 쪽은 Link가 없거나 next가 없다고 해도 한 쪽 더 읽는다.
+  for (const link of [null, '<https://api.github.com/a?page=1>; rel="first"']) {
+    github.requests = [];
+    github.answer = pages("/reviews", Response.json(empty(100), { headers: link === null ? {} : { link } }), [remark("둘째 쪽")]);
+    const full = await collected();
+    expect([link, full.batch.sources.map(({ text }) => text), full.omitted]).toEqual([link, ["제목\n\n본문", "둘째 쪽", "댓글"], []]);
+    expect([link, asked("/reviews")]).toEqual([link, [reviewsUrl(1), reviewsUrl(2)]]);
+  }
+
+  // 상한에서 끝난 것과 남은 것, 짧은 쪽으로 상한에 닿은 것, 끝났는지 알 수 없는 것.
+  const linked = (length: number, link?: string) => Response.json(empty(length), { headers: link === undefined ? {} : { link } });
   for (const [answers, omitted] of [
     [[empty(100), empty(100)], []],
     [[empty(100), empty(100), empty(1)], [{ ...last, at: 201 }]],
     [[empty(3), empty(2), empty(1)], [{ ...last, at: 6 }]],
+    [[empty(100), linked(100)], [{ ...last, at: 201 }]],
+    [[empty(100), linked(99)], []],
+    [[empty(100), linked(100, "<https://api.github.com/a?page=3>; rel=next")], [{ ...last, at: 201 }]],
+    [[empty(100), linked(2, "rel=last")], [{ ...last, at: 103 }]],
   ] as const) {
     github.requests = [];
     github.answer = pages("/reviews", ...answers);
@@ -185,6 +199,10 @@ test("수집: 다음 쪽은 Link에 있을 때만 정해진 주소로 부르고,
     ['<https://api.github.com/a?page=1>; rel="prev", <https://api.github.com/a?page=2>; rel="next"', 2],
     ['<https://api.github.com/a?page=1>; rel="prev", <https://api.github.com/a?page=1>; rel="first"', 1],
     ['<https://api.github.com/a?x=;rel="next">; rel="last"', 1],
+    ...["rel=next", 'rel = "next"', 'REL="next"', 'rel="next last"', 'rel="last NEXT"', 'title="a, \\"b"; rel="next"', 'rel="next" , <https://api.github.com/a?page=2>; rel="last"'].map((rel) => [`<https://api.github.com/a?page=2>; ${rel}`, 2] as const),
+    ...["rel=last", 'rel="nextpage"', 'rel="x-next"', 'rev="next"', 'rel="last"; rel="next"', 'title="; rel=next"; rel="last"', 'title="\\", <b>; rel=next, \\""; rel="last"'].map((rel) => [`<https://api.github.com/a?page=2>; ${rel}`, 1] as const),
+    // 읽지 못하면 다음 쪽이 있을 수 있다.
+    ...['https://api.github.com/a; rel="last"', '<https://api.github.com/a; rel="last"', '<https://api.github.com/a>; rel="last', '<https://api.github.com/a>; rel="last" next', "<https://api.github.com/a>; rel=la/st"].map((link) => [link, 2] as const),
   ] as const) {
     github.requests = [];
     github.answer = pages("/reviews", Response.json([], { headers: { link } }), []);
