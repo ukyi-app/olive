@@ -14,6 +14,7 @@
 // 5. 맡기지 않을 실행기(withheld)에는 새 부탁을 잇지 않고, 그 실행기에 이미 배정된 대기 실행도 startRun 직전에 막는다.
 //    후보에서 빼기만 하면 이미 배정된 대기 실행은 장부 목록에서 따로 골라 시작되므로 두 자리 모두에서 본다.
 // 6. 줄의 정책 revision이 지금 기대와 다른 대기 실행과, 맡길 수 없게 된 작성의 대기 실행은 시작하지 않고 닫는다.
+// 7. 작성을 맡기는 감독에서는 작성과 다른 작업자 실행을 함께 대기시키지 않는다: 기한은 배정 때부터 흐른다.
 //
 // 시작 판단은 쓰기 전에 읽은 장부 하나로 한다. 그래서 이번 박자에 이은 실행은 다음 박자의 읽기에서 시작 후보가 된다.
 // 잇기 뒤에 다시 읽으면 그 읽기가 모름일 때 이미 이은 박자에 "모르면 잇지 않는다"를 지킬 수 없다.
@@ -31,7 +32,7 @@ import {
 } from "../../ledger/index.ts";
 import { type AccountRef, selectAccount } from "../accounts/fixed.ts";
 import type { AssignmentContext } from "../roles/assign.ts";
-import { type Origin, planNext, type SchedulerInput, type SchedulerPolicy, type SchedulerRun, type SchedulerView } from "../scheduler/queue.ts";
+import { type Origin, planNext, type SchedulerInput, type SchedulerPolicy, type SchedulerRun, type SchedulerView, startable } from "../scheduler/queue.ts";
 import type { Candidate } from "../transport/connections.ts";
 import { newUuid, type RefusalReason as DraftRefusalReason, sealDraft, startDraft, type StartDraftInput } from "./envelopes.ts";
 import { type Pick as PickResult, pickAssignment, type PickInput, type PreAssignFacts, type RunPlan } from "./pick.ts";
@@ -384,7 +385,12 @@ function readAll(ports: AssignLoopPorts, policy: AssignLoopPolicy, now: number):
   if (connections === null) return { kind: "not_run", reason: "read_unknown", read: "candidates" };
   // 빠뜨린 입력을 빈 집합으로 치지 않는다: 빈 집합은 "없음"이고 빠뜨린 것은 모름이다.
   if (readWithheld(ports) === null) return { kind: "not_run", reason: "read_unknown", read: "withheld" };
+  const schedule = readSchedule(ledger, policy, now);
+  return "kind" in schedule ? schedule : { stopGeneration: stopGeneration as number, waiting, connections, ...schedule };
+}
 
+// 시작 판단의 읽기 넷과 그 해석. 하나라도 모름이면 그 읽기의 이름을 낸다.
+function readSchedule(ledger: AssignLoopLedger, policy: AssignLoopPolicy, now: number): Pick<Snapshot, "view" | "rows"> | Extract<TickResult, { kind: "not_run" }> {
   let queue: unknown;
   try {
     // 다른 읽기와 같이 불리언 true일 때만 안 것으로 친다("false" 같은 값은 참으로 읽히지 않게).
@@ -441,7 +447,20 @@ function readAll(ports: AssignLoopPorts, policy: AssignLoopPolicy, now: number):
     }
     if (origin !== undefined) known.push({ requestId: input.requestId, origin, receivedAt: input.receivedAt, expiresAt: input.expiresAt, cancelled: input.cancelled });
   }
-  return { stopGeneration: stopGeneration as number, waiting, view: { runs: view, inputs: known, slotHolds: holds, now }, rows, connections };
+  return { view: { runs: view, inputs: known, slotHolds: holds, now }, rows };
+}
+
+// 이 역할의 부탁을 배정하면 작성과 다른 작업자 실행이 함께 대기하게 되는가. 읽지 못하면 null이다. 줄의 차례(planNext의 순서)는 보지 않는다:
+// 작업자 자리가 하나라 어느 쪽이 먼저 시작하든 남은 쪽은 앞 실행이 끝날 때까지 기한을 쓴다.
+function sharesQueue(ledger: AssignLoopLedger, policy: AssignLoopPolicy, role: Role, now: number): boolean | null {
+  try {
+    const schedule = readSchedule(ledger, policy, now);
+    if ("kind" in schedule) return null;
+    const ready = startable(planNext(schedule.view, policy.queue), "worker");
+    return schedule.view.runs.some((run) => ready.includes(run.runId) && (role === AUTHOR || run.role === AUTHOR));
+  } catch {
+    return null;
+  }
 }
 
 export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignLoopPolicy, now: number): Promise<TickResult> {
@@ -561,6 +580,11 @@ async function assignOne(
     facts = await ports.facts.facts(request);
   } catch {
     facts = {};
+  }
+  // 부탁마다 장부를 다시 읽는다: 앞의 부탁이 방금 이 박자에서 대기 줄이 됐을 수 있다. 함께 대기할 줄은 끝을 확인하지 못한 앞 실행과 같게 본다.
+  if (assignsAuthor(policy)) {
+    const shares = sharesQueue(ports.ledger, policy, request.role, now);
+    if (shares !== false) facts = { ...facts, prior_run_end_unconfirmed: shares ?? undefined };
   }
   const given: Omit<PickInput, "connections" | "intakeOpen" | "credential"> = {
     request: { ref, role: request.role, inputDigest: request.inputDigest, input: request.input },

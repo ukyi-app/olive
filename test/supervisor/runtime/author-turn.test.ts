@@ -145,6 +145,80 @@ function world() {
   };
 }
 
+describe("함께 맡긴 작성과 진단: 뒤의 부탁은 앞의 실행이 자리를 놓을 때까지 배정하지 않아 기한이 흐르지 않는다", () => {
+  test("작성이 먼저: 작성이 10분 걸려도 진단은 그 뒤에 배정돼 제 기한 7분을 모두 갖고 시작한다", async () => {
+    const w = world();
+    const on = policyOf(true);
+    w.ask("diagnosis", w.ask("code_author"));
+    await w.beat(on);
+    const first = [w.states(), w.waiting()];
+    await w.beat(on);
+    w.time.at += 10 * MINUTE;
+    w.finish("code_author");
+    await w.beat(on);
+    const assignedAt = w.time.at;
+    await w.beat(on);
+    expect([first, w.states()]).toEqual([[[["code_author", "queued"]], ["diagnosis"]], [["code_author", "finalized"], ["diagnosis", "preparing"]]]);
+    expect(w.runs()[1]!.deadlineAt - assignedAt).toBe(DIAGNOSIS_MS);
+  });
+
+  test("진단이 먼저: 진단이 6분 걸려도 작성은 그 뒤에 배정돼 제 기한 45분을 모두 갖고 시작한다", async () => {
+    const w = world();
+    const on = policyOf(true);
+    w.ask("code_author", w.ask("diagnosis"));
+    await w.beat(on);
+    await w.beat(on);
+    w.time.at += 6 * MINUTE;
+    w.finish("diagnosis");
+    await w.beat(on);
+    const assignedAt = w.time.at;
+    await w.beat(on);
+    expect(w.states()).toEqual([["diagnosis", "finalized"], ["code_author", "preparing"]]);
+    expect(w.runs()[1]!.deadlineAt - assignedAt).toBe(AUTHOR_MS);
+  });
+
+  test("경보의 진단이 앞서 대기하면 뒤의 관리자 작성도 배정하지 않는다: 시작 차례는 관리자가 먼저라 함께 대기하면 작성이 앞지른다", async () => {
+    const w = world();
+    const on = policyOf(true);
+    w.ask("diagnosis", w.input("alert"));
+    w.ask("code_author");
+    await w.beat(on);
+    await w.beat(on);
+    expect([w.states(), w.waiting()]).toEqual([[["diagnosis", "preparing"]], ["code_author"]]);
+  });
+
+  test("시작할 수 없는 작성 대기 줄은 앞 실행으로 치지 않는다: 입력이 취소됨, 기한이 지남", async () => {
+    const stuck: [string, (w: ReturnType<typeof world>, owner: string) => void][] = [
+      ["취소", (w, owner) => void must(w.ledger.cancelInput(owner, w.time.at))],
+      ["기한", (w) => void (w.time.at += AUTHOR_MS)],
+    ];
+    for (const [name, stop] of stuck) {
+      const w = world();
+      const on = policyOf(true);
+      const owner = w.ask("code_author");
+      await w.beat(on);
+      // 실행기를 맡기지 않는 동안 줄은 대기로 남고, 시작할 수 있는 동안은 진단도 기다린다.
+      w.withheld.push(executorOf("code_author"));
+      w.ask("diagnosis");
+      await w.beat(on);
+      expect([name, w.states(), w.waiting()]).toEqual([name, [["code_author", "queued"]], ["diagnosis"]]);
+      stop(w, owner);
+      await w.beat(on);
+      expect([name, w.states()]).toEqual([name, [["code_author", "queued"], ["diagnosis", "queued"]]]);
+    }
+  });
+
+  test("배정 직전의 다시 읽기가 모름이면 배정하지 않는다", async () => {
+    const w = world();
+    w.ask("diagnosis");
+    let reads = 0;
+    w.wrap({ queueView: () => ((reads += 1) === 1 ? w.ledger.queueView() : ({ known: false } as never)) });
+    const { requests } = await w.beat(policyOf(true));
+    expect(requests.map((row) => (row.outcome === "skipped" ? row.pick : row.outcome))).toEqual([{ kind: "held", reason: "evidence_missing", missing: ["prior_run_end_unconfirmed"] }]);
+    expect(w.states()).toEqual([]);
+  });
+});
+
 describe("작성을 끈 감독이 되살린 작성 대기 줄", () => {
   // 켠 감독이 배정만 하고 시작을 적기 전에 멈춘 장부.
   const assigned = async (role: Name = "code_author") => {
