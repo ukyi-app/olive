@@ -39,6 +39,15 @@ test("pins: Dockerfile의 oven/bun 기반 이미지는 slim·distroless 둘이�
   expect(variants).toEqual(["slim", "distroless"]);
 });
 
+// 본체의 인증 확인(src/body/auth-watch.ts)이 읽는 디버그 로그의 꼴을 실제로 잰 Claude Code의 판이다. 꼴이 바뀌어도 시험의 예문은 그대로라 통과하고,
+// 파드 로그에는 "모름"만 남아 끊김을 알리지 못한다. 새 판을 가짜 API로 띄워 정상·304·404·401·403·500의 줄을 다시 잰 뒤에만 더한다.
+const AUTH_LINES_MEASURED = ["2.1.348", "2.1.358"];
+
+test("pins: 본체의 인증 확인 줄을 잰 Claude Code의 판에 본체가 쓰는 판이 들어 있다", async () => {
+  const body = /^- \*\*판은 (\d+\.\d+\.\d+)이어야 한다/m.exec(await readText("README.md"))?.[1];
+  expect(AUTH_LINES_MEASURED, 'README "본체 init(본체 쪽)" 10의 줄을 새 판에서 다시 재고 AUTH_LINES_MEASURED에 더한다').toContain(body!);
+});
+
 // 막은 호출을 쓰면 죽는 필터로 진단 이미지와 Claude Code를 한 바퀴 돌려, 쓰지 않는 것을 확인한 판이다. 잰 뒤에만 고친다.
 const SEAL_MEASURED = { bun: "1.4.5", claude: "2.1.358" };
 

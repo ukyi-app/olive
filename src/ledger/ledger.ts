@@ -46,6 +46,7 @@ import {
 import { MERGE_COMMIT } from "../contract/v2/index.ts";
 import { classify, describe, type Faults, LedgerUnavailableError, NO_FAULTS, type UnavailableReason } from "./errors.ts";
 import {
+  ALERT_NAME,
   bool,
   count,
   type CredentialRef,
@@ -869,6 +870,25 @@ export interface FrontDoorTestReplyMark {
   replyJobId: string;
   markedAt: number;
 }
+
+// 진단의 결과(판 19). 사람이 판단할 일로 끝난 진단이 human_action이다. 이관 0019의 CHECK와 같은 목록이다.
+export const INCIDENT_OUTCOMES = ["cause_found", "cause_not_found", "pr_opened", "pr_merged", "human_action"] as const;
+export type IncidentOutcome = (typeof INCIDENT_OUTCOMES)[number];
+
+// 장애 색인 한 줄(판 19). 시작한 진단 실행마다 하나다.
+export interface IncidentDiagnosis {
+  runId: string;
+  // null은 적힌 이름이 없다는 뜻이다. 사람의 부탁이었다는 뜻이 아니다(이름이 장부까지 오지 않은 경보도 null이다).
+  alertName: string | null;
+  startedAt: number;
+  endedAt: number | null;
+  prNumber: number | null;
+  // 끝난 줄(endedAt이 있음)의 null은 정해지지 않았다는 뜻이다. 원인을 못 찾았다(cause_not_found)로 읽지 않는다.
+  outcome: IncidentOutcome | null;
+}
+
+// 한 번에 읽는 장애 색인 줄 수의 상한.
+export const INCIDENT_READ_MAX = 100;
 
 export type FrontDoorTestReplyMarksRead = Read<FrontDoorTestReplyMark[]> | { known: false; reason: "clock_unavailable" };
 
@@ -2384,6 +2404,8 @@ export class Ledger {
   // 판 18(0018-frontdoor-test-reply-marks)의 시험 고정 답 대기 표식 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 표식을
   // 싣는 입력 적용을 거절하고 표식이 없는 것으로 읽는다.
   readonly #testReplyMarkTable: boolean;
+  // 판 19(0019-incident-diagnoses)의 장애 색인 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서 줄이 없는 것으로 읽는다.
+  readonly #incidents: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
@@ -2411,6 +2433,7 @@ export class Ledger {
     this.#sourceDigestColumn = db.query("SELECT 1 AS x FROM pragma_table_info('inputs') WHERE name = 'source_digest'").get() !== null;
     this.#replyCandidates = sqlOf(db, "frontdoor_reply_candidates") !== null;
     this.#testReplyMarkTable = sqlOf(db, "frontdoor_test_reply_marks") !== null;
+    this.#incidents = sqlOf(db, "incident_diagnoses") !== null;
     this.#openId = crypto.randomUUID();
   }
 
@@ -3182,7 +3205,8 @@ export class Ledger {
   }
 
   // 세션마다 넣은 입력의 순번 범위(시작한 차례). 입력은 대기열 앞에서부터 하나씩 들어가고 처리 위치는 넣은 영수증으로만 올라가므로,
-  // 앞 세션들의 처리 위치 뒤부터 그 세션의 처리 위치까지가 그 세션에 넣은 입력이다. 넣지 않고 지나간 입력(취소·만료)도 범위에 든다.
+  // 앞 세션들의 처리 위치 뒤부터 그 세션의 처리 위치까지가 그 세션에 넣은 입력이다. 넣지 않고 지나간 입력(취소·만료, 세션
+  // 실행기가 본체에 넣지 않고 글로 답한 것)도 범위에 든다.
   #sessionSpans(): SessionSpan[] {
     const rows = this.#db
       .query(
@@ -6387,6 +6411,43 @@ export class Ledger {
         markedAt: safe(row.marked_at, "frontdoor_test_reply_marks.marked_at"),
       }));
     });
+  }
+
+  // 장애 색인(판 19)의 읽기 둘. 줄은 실행 줄의 상태에 건 트리거가 여닫으므로 여기에 쓰기 함수가 없다(ledger.md "장애 색인").
+  // 진단 실행 하나의 줄. 시작하지 않은 실행, 진단이 아닌 실행, 모르는 실행은 null이다.
+  diagnosisIncident(query: { runId: string }): Read<IncidentDiagnosis | null> {
+    const v = exact(query, ["runId"], "diagnosisIncident");
+    const runId = str(v.runId, UUID, "runId");
+    return this.#read(() => this.#incidentRows("WHERE run_id = ?", [runId])[0] ?? null);
+  }
+
+  // 그 경보 이름의 줄을 늦게 시작한 것부터 limit개까지. 이름이 적히지 않은 줄은 어느 이름에도 나오지 않는다.
+  recentDiagnosisIncidents(query: { alertName: string; limit: number }): Read<IncidentDiagnosis[]> {
+    const v = exact(query, ["alertName", "limit"], "recentDiagnosisIncidents");
+    const alertName = str(v.alertName, ALERT_NAME, "alertName");
+    const limit = count(v.limit, "limit");
+    if (limit < 1 || limit > INCIDENT_READ_MAX) throw new LedgerInputError(`limit: 1~${INCIDENT_READ_MAX} 밖이다`);
+    return this.#read(() => this.#incidentRows("WHERE alert_name = ? ORDER BY started_at DESC, run_id DESC LIMIT ?", [alertName, limit]));
+  }
+
+  #incidentRows(where: string, params: (string | number)[]): IncidentDiagnosis[] {
+    if (!this.#incidents) return [];
+    const rows = this.#db.query(`SELECT run_id, alert_name, started_at, ended_at, pr_number, outcome FROM incident_diagnoses ${where}`).all(...params) as {
+      run_id: string;
+      alert_name: string | null;
+      started_at: number;
+      ended_at: number | null;
+      pr_number: number | null;
+      outcome: IncidentOutcome | null;
+    }[];
+    return rows.map((row) => ({
+      runId: row.run_id,
+      alertName: row.alert_name,
+      startedAt: safe(row.started_at, "incident_diagnoses.started_at"),
+      endedAt: row.ended_at === null ? null : safe(row.ended_at, "incident_diagnoses.ended_at"),
+      prNumber: row.pr_number === null ? null : safe(row.pr_number, "incident_diagnoses.pr_number"),
+      outcome: row.outcome,
+    }));
   }
 
   // 자체 후보의 보존 목록(물리 삭제의 근거). 등록마다 min(등록 기한, 지금 원문 만료)와 닫힘 표식(잊음 또는 닫힘 관측)을 낸다. 취소는
