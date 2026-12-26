@@ -169,10 +169,15 @@ describe("접수", () => {
   test("기준은 도구의 답을 쥘 수 있는 시간 안에서만 기다리고, 감독의 끝 차례는 그 기다림을 바로 끝낸다", async () => {
     const w = world();
     await w.call("start_worker", change(), undefined, 20_000);
-    expect(w.state.waits).toEqual([30_000]);
-    const spent = world();
-    expect(await spent.call("start_worker", change(), undefined, 50_000)).toEqual({ outcome: "unknown", tool: "start_worker" });
-    expect(spent.state.asked).toEqual([]);
+    // 영수증을 기다린 시간은 단조 시계의 차라 소수다. 현관 링크는 정수의 기다림만 받으므로 내려서 넘기고, 1ms가 안 남으면 묻지 않는다.
+    const late = world();
+    await late.call("start_worker", change(), undefined, 26_000.25);
+    expect([w.state.waits, late.state.waits]).toEqual([[30_000], [23_999]]);
+    for (const waited of [49_999.5, 50_000]) {
+      const spent = world();
+      expect([waited, await spent.call("start_worker", change(), undefined, waited)]).toEqual([waited, { outcome: "unknown", tool: "start_worker" }]);
+      expect(spent.state.asked).toEqual([]);
+    }
     const stopping = world();
     stopping.state.answer = new Promise(() => {}) as never;
     const call = stopping.call("start_worker", change());

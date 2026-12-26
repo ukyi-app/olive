@@ -132,7 +132,8 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
     const base: BaseAsk = { repository: null, answer: null };
     const answer = once("start_worker", facts, args, base);
     if (base.repository === null || stopping) return answer;
-    const waitMs = RESULT_HOLD_MS - waitedMs - (deps.monoNow() - from);
+    // 단조 시계의 차는 소수인데 현관 링크는 정수 ms의 기다림만 받는다.
+    const waitMs = Math.floor(RESULT_HOLD_MS - waitedMs - (deps.monoNow() - from));
     if (!(waitMs > 0)) return answer;
     const abort = new AbortController();
     const stopped = Promise.withResolvers<null>();
