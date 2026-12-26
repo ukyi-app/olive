@@ -20,7 +20,7 @@ import { createReplyCandidates, ledgerReplyClosures, type ReplyLedger, type Repl
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { type ResultBackend, storeReply, storeResult, sweepReplies } from "../../../src/supervisor/scheduler/result-store.ts";
 import { RESTORE_KEY } from "../../../src/ledger/ledger.ts";
-import { digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempDir, tempPath } from "../../ledger/helpers.ts";
+import { beginSession, digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempDir, tempPath } from "../../ledger/helpers.ts";
 
 const POLICY = "policy-7";
 const HOUR = 3_600_000;
@@ -291,6 +291,7 @@ test("송신 경계(출력): 장부 커밋을 기한 1ms 전에 시작해 정각
     settleFrontDoorPublication: (i) => l.settleFrontDoorPublication(i),
     runEpoch: () => l.runEpoch(),
     frontDoorInputSource: (q) => l.frontDoorInputSource(q),
+    inputSource: (q) => l.inputSource(q),
     frontDoorReplyCandidate: (q) => l.frontDoorReplyCandidate(q),
     frontDoorReplyRefRegistered: (q) => l.frontDoorReplyRefRegistered(q),
     frontDoorSelfCandidateOpen: (q) => l.frontDoorSelfCandidateOpen(q),
@@ -430,6 +431,55 @@ test("같은 고정 문구를 대화 A·B에 낸다: A만 잊으면 B로 여전�
   must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget b"), sourceRef: b.sourceRef.ref, now: NOW }));
   expect(await w.fetch(VECTOR.sha256)).toEqual({ state: "unavailable" });
   expect(sweepReplies(w.backend, { registered: retention(), now: NOW, orphanBefore: NOW - HOUR }, ledgerReplyClosures(w.ledger))).toMatchObject({ status: "ok", deleted: [expect.any(String)], failed: [] });
+  expect(files(w.dir)).toEqual([]);
+});
+
+test("같은 세션의 말을 잊으면 다른 말에 단 대화 도구의 답 글도 닫힌다: 조회, 다시 내기, 새로 내기, 보관이 모두 닫히고 세션이 바뀌어도 같다. 다른 세션의 답과 시험 고정 답은 남는다", async () => {
+  const w = await world();
+  // 세션 하나에 앞말과 뒷말, 다음 세션에 다른 말.
+  const [a, b, c] = [input(w.ledger), input(w.ledger), input(w.ledger)];
+  const first = beginSession(w.ledger);
+  must(w.ledger.setProcessedSeq({ sessionId: first.sessionId, processedSeq: 2 }));
+  const second = beginSession(w.ledger, { previous: first });
+  must(w.ledger.setProcessedSeq({ sessionId: second.sessionId, processedSeq: 3 }));
+  const tool = (inputJobId: string, text: string, key = id()): ReplyRequest => ({ inputJobId, callKey: { producer: "tool", key }, text });
+  const quoting = tool(b.jobId, "앞말에서 옮긴 글");
+  const elsewhere = tool(c.jobId, "다음 세션의 답");
+  for (const request of [quoting, elsewhere, ask(b.jobId, "고정 답")]) expect(await w.replies.answer(request)).toMatchObject({ kind: "answered" });
+  const states = async () => {
+    const out: (string | undefined)[] = [];
+    for (const text of [quoting.text, elsewhere.text, "고정 답"]) out.push((await w.fetch(sha(replyContent(text)!)))?.state);
+    return out;
+  };
+  expect(await states()).toEqual(["chunk", "chunk", "chunk"]);
+
+  const forgetJob = id();
+  must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: forgetJob, requestDigest: digest(`forget ${forgetJob}`), sourceRef: a.sourceRef.ref, now: NOW }));
+  expect(await states()).toEqual(["unavailable", "chunk", "chunk"]);
+  const sentBefore = sends(w);
+  expect(await w.replies.answer(quoting)).toEqual({ kind: "withheld", reason: "input_closed" });
+  expect(await w.replies.answer(tool(b.jobId, "또 옮긴 글"))).toEqual({ kind: "refused", reason: "input_closed" });
+  expect(sends(w)).toBe(sentBefore);
+  const list = w.ledger.frontDoorReplyRetention();
+  if (!list.known) throw new Error("보존 목록 모름");
+  expect(list.value.filter((row) => row.closed).map((row) => row.inputJobId)).toEqual([b.jobId]);
+  expect(sweepReplies(w.backend, { registered: list.value, now: NOW, orphanBefore: 0 }, ledgerReplyClosures(w.ledger))).toMatchObject({ status: "ok", deleted: [expect.any(String)], failed: [] });
+  expect(files(w.dir).length).toBe(2);
+});
+
+test("답 글을 보관하는 사이 같은 세션의 말을 잊으면 등록하지 않고 싣지 않으며 파일도 지운다", async () => {
+  const w = await world();
+  const [a, b] = [input(w.ledger), input(w.ledger)];
+  const s = beginSession(w.ledger);
+  must(w.ledger.setProcessedSeq({ sessionId: s.sessionId, processedSeq: 2 }));
+  const made = createFileResultBackend({ dir: w.dir, maxRecordBytes: 64 * 1024 });
+  if (made.status !== "ok") throw new Error("backend");
+  w.fault.putNew = (key, bytes) => {
+    must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget"), sourceRef: a.sourceRef.ref, now: NOW }));
+    return made.backend.putNew(key, bytes);
+  };
+  expect(await w.replies.answer({ inputJobId: b.jobId, callKey: { producer: "tool", key: id() }, text: "앞말에서 옮긴 글" })).toMatchObject({ kind: "not_recorded", reason: "input_expired" });
+  expect(sends(w)).toBe(0);
   expect(files(w.dir)).toEqual([]);
 });
 
@@ -856,6 +906,7 @@ test("고아 정리: 등록을 읽지 못하면 지우지 않는다(기한 정�
     settleFrontDoorPublication: (i: Parameters<Ledger["settleFrontDoorPublication"]>[0]) => l.settleFrontDoorPublication(i),
     runEpoch: () => l.runEpoch(),
     frontDoorInputSource: (q: Parameters<Ledger["frontDoorInputSource"]>[0]) => l.frontDoorInputSource(q),
+    inputSource: (q: Parameters<Ledger["inputSource"]>[0]) => l.inputSource(q),
     frontDoorReplyCandidate: (q: Parameters<Ledger["frontDoorReplyCandidate"]>[0]) => l.frontDoorReplyCandidate(q),
     frontDoorSelfCandidateOpen: (q: Parameters<Ledger["frontDoorSelfCandidateOpen"]>[0]) => l.frontDoorSelfCandidateOpen(q),
     closeExpiredFrontDoorReplies: (q: Parameters<Ledger["closeExpiredFrontDoorReplies"]>[0]) => l.closeExpiredFrontDoorReplies(q),
