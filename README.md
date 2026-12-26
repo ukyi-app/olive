@@ -19,7 +19,7 @@
   - 감독: `["bun", "src/main/supervisor.ts"]`
   - 장부 초기화(감독을 처음 켜기 전 한 번): `["bun", "src/main/ledger-init.ts"]`. 빈 장부 볼륨에 감독 장부를 만든다(아래 "장부 초기화").
   - 결과 폴더 준비(감독 파드의 init 컨테이너): `["bun", "src/main/result-dir-init.ts"]`. 결과 보관 폴더를 감독 uid 소유·0700으로 만들거나 확인한다(아래 "결과 보관 폴더 준비").
-  - 관측 중계(전용 네임스페이스의 파드): `["bun", "src/main/observation-relay.ts"]`. 클러스터를 읽는 토큰을 쥐고 가린 JSON만 내준다. vmauth 주소를 주면 로그와 지표도 내준다(`src/observation/observation.md`).
+  - 관측 중계(전용 네임스페이스의 파드): `["bun", "src/main/observation-relay.ts"]`. 클러스터를 읽는 토큰을 쥐고 가린 JSON만 내준다. vmauth 주소를 주면 로그와 지표도 내준다. 앱과 사람이 쓴 글은 `OLIVE_OBSERVATION_FREE_TEXT=on`일 때만 내준다(`src/observation/observation.md`).
   - 작업자 실행기(제어 컨테이너): `["bun", "src/main/executor.ts"]`
   - 대리 설치(작업자 실행기 파드의 init 컨테이너): `["bun", "src/main/agent-install.ts"]`. 이미지의 `/opt/olive/olive-agent`를 공유 볼륨의 `/opt/olive-agent/olive-agent`에 놓는다(아래 "대리 설치").
   - 역할 컨테이너의 대리(PID 1): `/opt/olive-agent/olive-agent`(`src/main/role-agent.ts`를 컴파일한 파일). 역할 컨테이너는 다른 이미지(glibc 계열)이고 대리를 init이 놓는다(D-103·D-107).
@@ -154,7 +154,7 @@ bun run check   # 타입 검사
 bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단계와 같은 명령)
 ```
 
-`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 열 진입점(`body-init`·`diagnosis`·`executor`·`ledger-copy`·`ledger-init`·`observation-relay`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 비밀 검사의 꼴과 경계(`secret-scan/`), 관측 중계의 허용 경로·우회 거절·가림·상한·실패 코드·기록(가짜 API 서버와 실제 진입점 프로세스 포함, `observation/`), 진단 역할 프로그램의 메모·상한·도구 목록·자격이 새지 않음(가짜 모델과 실제 연결기 프로세스, 실제 관측 중계, 가짜 API 서버, `diagnosis/`), 진단 역할 이미지의 단계와 관리 설정(`images/diagnosis-image`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출·깨짐 감시와 수신점 검사·앞 세대 폴더 지우기·종료 코드 표(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·본체 init·연결기의 musl 컴파일과 자리(연결기는 관리 설정의 `command`와 대조)·배포본 없음과 빈 붙일 자리(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`), 실제 감독 조립과 세션 실행기 조립·본체 init·MCP 연결기 프로세스를 가짜 hc·가짜 모델·가짜 현관과 함께 돌린 세션 한 바퀴(`e2e/`).
+`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 열 진입점(`body-init`·`diagnosis`·`executor`·`ledger-copy`·`ledger-init`·`observation-relay`·`result-dir-init`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 비밀 검사의 꼴과 경계(`secret-scan/`), 관측 중계의 허용 경로·우회 거절·가림·상한·실패 코드·기록(가짜 API 서버와 실제 진입점 프로세스 포함, `observation/`), 진단 역할 프로그램의 메모·상한·도구 목록·자격이 새지 않음(가짜 모델과 실제 연결기 프로세스, 실제 관측 중계, 가짜 API 서버, `diagnosis/`), 진단 역할 이미지의 단계와 관리 설정(`images/diagnosis-image`), 검증 샌드박스의 인자·시작 표식·멈추기·판정, Claude Code 작성 실행의 인자·환경·띄우기 전의 거절·끝의 판정(가짜 실행 파일), 띄우는 곳이 두 파일이라는 것(`author/`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출·깨짐 감시와 수신점 검사·앞 세대 폴더 지우기·종료 코드 표(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·본체 init·연결기의 musl 컴파일과 자리(연결기는 관리 설정의 `command`와 대조)·배포본 없음과 빈 붙일 자리(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`), 실제 감독 조립과 세션 실행기 조립·본체 init·MCP 연결기 프로세스를 가짜 hc·가짜 모델·가짜 현관과 함께 돌린 세션 한 바퀴(`e2e/`).
 
 **`bun test`가 아니라 `bun run test`다.** `bun test`는 시험이 0개인 파일(빈 파일, 블록 주석으로 감싼 파일)을 결과에서 빼고 0으로 끝난다. `bun run test`는 `test/run.ts`를 돌린다. 이것이 `bun test --reporter=junit`의 결과 파일을 읽어 다음이면 실패한다.
 
@@ -187,10 +187,10 @@ bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단�
 
 현관과 감독 사이의 계약이다(D-65·D-66·D-68). 실행기 연결은 `olive-control/v1`을 그대로 쓰고, 감독은 연결의 상대마다 판을 대조한다. 코드는 `src/contract/v2/`이고 다른 코드는 `index.ts`만 import한다. 요약은 `src/contract/v2.md`(맨 위에 동작 스물여덟의 전체 표).
 
-- **굳은 판이다.** 판 규칙(위 v1 절)이 v2에도 같아서, 칸, 동작, 받는 쪽 거절 경계(`v2.md` "상한"의 받는 쪽 값 포함)를 바꾸려면 새 판을 만든다. 근거: 후보로 표시한 판은 현관(O08)이 표본으로 자기 검증기를 독립 검증한 뒤 후보 표시를 떼는 PR에서 굳고(관리자 결정 2026-11-20, D-87), 떼는 때는 시험 클러스터에서 입력·답 글·후보 내용 조회를 붙여 본 뒤 운영 연결 직전이다(D-229). D-229가 알고 정한 대가: 시범에서 쓰지 않는 묶음(카드·게시·이벤트, 관측)은 표본 검증만으로 굳었다. 표본은 현관의 독립 검증기가 바이트 그대로 재생하는 상호 운용의 기준이다. 실행기 계약 v1의 판 규칙은 그대로다.
+- **굳은 판이다.** 판 규칙(위 v1 절)이 v2에도 같아서, 칸, 동작, 받는 쪽 거절 경계(`v2.md` "상한"의 받는 쪽 값 포함)를 바꾸려면 새 판을 만든다. 입력 자료(B-F05)의 꼴만 자료 안의 `v`로 따로 올린다(`v2.md` "판을 올리고 되돌리는 순서"). 근거: 후보로 표시한 판은 현관(O08)이 표본으로 자기 검증기를 독립 검증한 뒤 후보 표시를 떼는 PR에서 굳고(관리자 결정 2026-11-20, D-87), 떼는 때는 시험 클러스터에서 입력·답 글·후보 내용 조회를 붙여 본 뒤 운영 연결 직전이다(D-229). D-229가 알고 정한 대가: 시범에서 쓰지 않는 묶음(카드·게시·이벤트, 관측)은 표본 검증만으로 굳었다. 표본은 현관의 독립 검증기가 바이트 그대로 재생하는 상호 운용의 기준이다. 실행기 계약 v1의 판 규칙은 그대로다.
 - **v1과 다른 점.** 정지·실행 세대는 머리가 아니라 효과 동작의 본문에 실려 서명에 묶이고, 받는 쪽이 자기 권위 값과 대조해 옛 세대를 거절한다. 연결은 인사(`handshake`)로 시작해 판과 정책 revision을 대조한다. 정책이 어긋난 연결에서는 뜻이 고정된 사실의 조회와 정지의 준비·확정만 받는다. 효과 요청은 (보낸 쪽, `job_id`)로 가리키는 작업이고, 그 결과는 `job_lookup`·`job_status`로 묻는다. 서명 바이트는 v1 공개 면의 `canonicalJson`·`digestOf`로 만들어 정규화가 한 벌이다.
 - **표본.** `contracts/fixtures/v2/frontdoor/accept/`와 `reject/`(통과 66, 거절 135). `bun run fixtures:v2`로 다시 만든다. v1 생성기(`bun run fixtures`)와 따로이고 v1 폴더에는 쓰지 않는다. 개인 키를 남기지 않는 것과 늘 전부 다시 만드는 것은 v1 표본과 같다.
-- **내용 벡터.** `contracts/fixtures/v2/content/`에 비서명 바이트 벡터 둘(B-F05 입력 자료 `b-f05-input-v1.json`, B-F04 답 글 내용 `b-f04-reply-v1.json`, 규칙은 `v2.md`). 봉투 표본이 아니라 위 수에 들지 않고 `fixtures:v2`가 만들지 않는다. 다른 구현은 바이트 그대로 복사해 대조한다.
+- **내용 벡터.** `contracts/fixtures/v2/content/`에 비서명 바이트 벡터 둘(B-F05 입력 자료 `b-f05-input-v1.json`, B-F04 답 글 내용 `b-f04-reply-v1.json`, 규칙은 `v2.md`). 봉투 표본이 아니라 위 수에 들지 않고 `fixtures:v2`가 만들지 않는다. 다른 구현은 바이트 그대로 복사해 대조한다. 입력 자료 v1·v2를 함께 견주는 표본은 `contracts/fixtures/input-material/`에 있다.
 
 ## 계약 `olive-control/v3` 세션 입출력
 
@@ -241,9 +241,11 @@ src/body/           # 본체 init과 MCP 연결기(환경을 읽지 않는다. �
 src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tmp/olive-admin.sock, 0600)의 읽기 전용 상태 조회와 시험 작업 넣기(시험 값에서만), 설명은 아래 "감독 관리 통로"
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
 src/ledger-copy/    # 장부 사본 작업: 감독과의 바이트 꼴(wire.ts, 양쪽의 원천), 받기·대조(fetch.ts), R2 객체 이름·보관 판정(objects.ts), R2 포트(store.ts), 올리기·되읽기·지우기(upload.ts), 한 바퀴와 종료 코드(job.ts)
-src/observation/    # 관측 중계(환경을 읽지 않는다): 허용 리소스 표(resources.ts), 요청 대조(request.ts), 로그·지표의 요청 대조(signals-request.ts)와 시간 범위 확인(logsql.ts·metricsql.ts), 로그·지표의 답(signals-answer.ts), 나가는 요청(upstream.ts), 가림(redact.ts)과 메시지에 되풀이된 값 찾기(echoes.ts), 서버와 답(relay.ts), 설명은 src/observation/observation.md
+src/observation/    # 관측 중계(환경을 읽지 않는다): 허용 리소스 표(resources.ts), 요청 대조(request.ts), 로그·지표의 요청 대조(signals-request.ts)와 시간 범위 확인(logsql.ts·metricsql.ts), 로그·지표의 답(signals-answer.ts), 나가는 요청(upstream.ts), 가림(redact.ts)과 메시지에 되풀이된 값 찾기(echoes.ts), 줄인 모드에서 아는 칸만 남기기(facts.ts), 서버와 답(relay.ts), 설명은 src/observation/observation.md
+src/author/         # 작성 역할의 코드(환경을 읽지 않는다). 원본 받기(fetch.ts), 압축본 해석(archive.ts), 작업 공간(workspace.ts, 셋의 설명은 source.md)과 고정 명령을 네트워크 없는 bwrap 안에서 돌리는 검증 샌드박스(sandbox.ts, 설명은 sandbox.md)와 작업 폴더 하나에서 Claude Code를 샌드박스를 강제한 채 한 번 돌리는 작성 실행(claude.ts·claude-settings.ts·claude-stream.ts, 설명은 claude.md), 저장소 하나에서 바뀐 파일만 담는 변경 묶음의 짓기와 읽기(bundle.ts·paths.ts·git-object.ts, 바이트의 모양은 bundle.md)다. 부르는 진입점은 없다
 src/diagnosis/      # 진단 역할 프로그램과 조회 도구의 연결기(환경을 읽지 않는다). 설명은 src/diagnosis/diagnosis.md
-src/secret-scan/    # 비밀 검사(scan.ts, 쿠키와 인증 머리글은 headers.ts, 가림 표시는 mark.ts): 글에서 자격·이메일·tailnet 이름·Tailscale 주소를 가리거나 막는다. 밖으로 나가는 글을 다루는 곳이 함께 쓴다
+src/reader/         # 격리 읽기 작업자에게 넘기는 원문 묶음과 그 결과의 모양, 결과 검사기(순수 모듈). 설명은 src/reader/reader.md. 부르는 진입점은 없다
+src/secret-scan/    # 비밀 검사(scan.ts, 비밀을 뜻하는 이름은 names.ts, 쿠키와 인증 머리글은 headers.ts, 가림 표시는 mark.ts, 중계의 칸에서 끝이 분명하지 않은 값은 open-end.ts): 글에서 자격·이메일·tailnet 이름·Tailscale 주소를 가리거나 막는다. 밖으로 나가는 글을 다루는 곳이 함께 쓴다
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
 images/body/        # 세션 파드 본체 이미지의 Containerfile(Claude Code 배포본은 세션 파드 차트가 붙인다)
 images/diagnosis/   # 진단 역할 이미지의 Containerfile(Claude Code 배포본은 차트가 붙인다)
@@ -252,7 +254,8 @@ config/claude/      # 본체 이미지의 /etc/claude-code에 들어가는 관�
 contracts/fixtures/v2/frontdoor/  # v2 표본(accept/, reject/)
 contracts/fixtures/v2/content/    # v2 내용 바이트 벡터(B-F05·B-F04, 비서명)
 contracts/fixtures/public-check/  # 봇의 공개 검사와 판정을 견주는 표본(봇 저장소가 사본을 둔다)
-contracts/fixtures/thread-context/ # 현관이 quoted 앞에 붙이는 기록의 표본(봇 저장소가 사본을 둔다)
+contracts/fixtures/thread-context/ # 현관이 붙이는 기록의 표본(봇 저장소가 사본을 둔다)
+contracts/fixtures/input-material/ # 입력 자료 v1·v2의 받음·거절 표본(봇 저장소가 사본을 둔다)
 test/               # 시험(*.test.ts)과 시험 명령(run.ts). test/contract/는 계약 시험과 fixture 생성, test/executor/는 실행기 시험과 가짜 역할 프로그램, test/e2e/는 세션 한 바퀴 종단 시험
 ```
 
@@ -260,12 +263,13 @@ test/               # 시험(*.test.ts)과 시험 명령(run.ts). test/contract/
 
 `test/executor/containment.test.ts`의 실제 프로세스 사례는 `bwrap --unshare-pid --unshare-user`로 만든 PID namespace 안에서만 돈다. 그 안의 `kill(-1)`은 밖에 닿지 않는다. `bwrap`이나 비특권 user namespace가 없으면(이미지의 `test` 단계가 그렇다) 그 사례를 등록하지 않고 이유를 한 줄 찍는다. 개발 기계에서 반드시 돌리려면 `OLIVE_REQUIRE_BWRAP=1 bun run test`로 없을 때 실패하게 한다. 호스트의 PID 공간에서 정리 코드에 진짜 신호를 주는 시험을 쓰지 않는다. `필터 거절` 사례만 bwrap 밖에서 자식 하나를 띄운다(신호는 보내지 않는다): bwrap은 새 권한 금지를 늘 켜서 커널이 대리의 필터를 거절하는 길을 볼 수 없다. 새 권한 금지가 이미 켜졌거나 `CAP_SYS_ADMIN`이 있으면 등록하지 않고 이유를 찍는다.
 
-GitHub 검사 `containment`(`.github/workflows/containment.yaml`)는 호스트 러너의 일반 계정으로 이 사례만 돌리고, `test/containment-junit.ts`가 JUnit 결과를 XML 문서로 해석해, 통과한 "실제 프로세스" 사례의 이름 집합이 그 파일의 기대 이름 목록(`EXPECTED`, 34개)과 정확히 같고 skip·todo·실패가 0개일 때만 성공시킨다. 사례를 더하거나 빼거나 이름을 바꾸면 그 목록을 같은 변경에서 고친다. 이 검사는 러너의 일회용 가상 머신에 Ubuntu `apparmor-profiles` 패키지가 주는 bwrap 전용 AppArmor 예외 프로필(`/usr/share/apparmor/extra-profiles/bwrap-userns-restrict`) 하나만 올리고, 머신 전체의 user namespace 제한(`kernel.apparmor_restrict_unprivileged_userns`)은 그대로 둔다. `build / test`는 이미지 빌드 안에서 돌아 bwrap이 없으므로 bwrap을 쓰는 사례를 돌리지 않는다.
+GitHub 검사 `containment`(`.github/workflows/containment.yaml`)는 호스트 러너의 일반 계정으로 이 사례와 아래 검증 샌드박스의 사례만 돌리고, `test/containment-junit.ts`가 JUnit 결과를 XML 문서로 해석해, 통과한 "실제 프로세스" 사례의 이름 집합이 시험 파일마다의 기대 이름 목록(`EXPECTED`)과 정확히 같고 skip·todo·실패가 0개일 때만 성공시킨다. 사례를 더하거나 빼거나 이름을 바꾸면 그 목록을 같은 변경에서 고친다. 이 검사는 러너의 일회용 가상 머신에 Ubuntu `apparmor-profiles` 패키지가 주는 bwrap 전용 AppArmor 예외 프로필(`/usr/share/apparmor/extra-profiles/bwrap-userns-restrict`) 하나만 올리고, 머신 전체의 user namespace 제한(`kernel.apparmor_restrict_unprivileged_userns`)은 그대로 둔다. `build / test`는 이미지 빌드 안에서 돌아 bwrap이 없으므로 bwrap을 쓰는 사례를 돌리지 않는다.
 
 - harness(`containment-harness.ts`)는 실제 신호를 쓰기 전에 bwrap이 만든 공간 안인지 스스로 확인한다(시험이 넣는 `--setenv` 표식, 자기 번호 1·2, 호스트가 아닌 `uid_map`). 아니면 신호 없이 끝난다.
 - `python3`(`/usr/bin/python3`)가 없으면 `nondumpable`·`zombieleader`·`tighthop`·`대리 seal`·`대리 sealkill` 사례만 등록하지 않고 이유를 찍는다. `nsenter`(`/usr/bin/nsenter`)가 없으면 `foreign` 사례만 등록하지 않는다.
 - `foreign` 사례는 시험이 bwrap 공간 밖에서 프로세스 하나를 합류시켜, 전체 신호가 나가지 않고 후손이 살아남는 것을 본다. `latespawn`·`nondumpable`은 해당 조건이 실제로 성립했는지 그 프로세스가 증인 파일에 직접 적는다(`latespawn`은 TERM 처리 중 새로 뜬 후손 자신이 적는다).
 - `회복` 사례는 제어 진입점(`src/main/executor.ts`)을 bwrap 안에서 띄우고, 세대 표식의 고정 경로 `/opt/olive-generation`에 사례의 폴더를 붙인다(`--tmpfs /opt` 위). 이 진입점은 신호를 보내지 않는다(정리는 원격이다). 시험은 띄운 bwrap 자식 하나만 핸들로 끝내고 `--die-with-parent`가 안을 거둔다.
+- `test/author/sandbox.test.ts`의 `검증 샌드박스` 사례는 제품 코드가 `bwrap --unshare-all`로 띄운 명령을 본다. 등록하지 않거나 실패하는 규칙은 위와 같다. 시험은 신호를 보내지 않고, 남은 프로세스는 그 시험만 쓰는 인자를 `/proc`에서 찾아 센다.
 - 일반 실행기 시험(`worker`·`ordering`·`recovery`·`hardening`·`evidence`)이 띄운 역할 프로그램은 그 자식의 핸들(`SpawnedChild`)로만 끝낸다. 끝난 자식의 숫자 PID에 신호를 보내지 않는다(번호가 재사용되면 무관한 프로세스가 맞는다).
 
 ### PID 공간 정리가 증명하는 것과 기대는 것
@@ -648,7 +652,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
    - **첫 실행 상태:** 폴더를 만든 뒤 `home/.claude.json`(0600)을 새로 쓴다. 내용은 온보딩을 마침(`hasCompletedOnboarding`)과 `work` 폴더의 신뢰(`projects.<work>.hasTrustDialogAccepted`) 둘뿐이고 계정·자격은 없다(`src/body/config.ts`의 `claudeFirstRunState`). 빈 HOME의 Claude Code는 온보딩이 `platform.claude.com` 연결을 확인하다 출구 프록시의 거절을 보고 1초 안에 code 1로 끝나고(2.1.348 실측), 신뢰가 없으면 신뢰 확인 화면에서 멈춰 첫 idle이 오지 않는다. 파일이 이미 있거나(링크 포함) 쓰지 못하면 Claude를 띄우지 않고 106이다.
 3. **중계:** 같은 실행 폴더의 `relay.sock`에 붙는다(상대 uid 확인 같음, 상한 30초). 중계가 끊겨도 Claude를 끝내지 않고 다시 붙지 않는다(끊김 보고는 제어 쪽, SE4).
 4. **Claude:** `<Claude 실행 파일> --tools "" --disable-slash-commands --append-system-prompt <지시> "--debug=policy limits,remote settings" --debug-file ../auth-check.log`(고정 argv, 디버그 둘은 아래 10, `src/body/config.ts`의 `CLAUDE_ARGV`)를 PTY 200×50에서 `work` 폴더로 띄우고(`src/body/program.ts`, 본체 쪽 유일한 띄우기) PTY와 중계의 바이트를 잇는다. 환경은 `PATH=/usr/local/bin:/usr/bin:/bin`·`HOME`·`TMPDIR`·`TERM=xterm-256color`·`LINES=50`·`COLUMNS=200`·`DISABLE_AUTOUPDATER=1`·`CLAUDE_CODE_OAUTH_TOKEN`(받은 값)과 출구 프록시 `HTTPS_PROXY`(있을 때)뿐이다. 본체 init 환경의 다른 이름(다른 꼴의 프록시, API 키 등 자격 계열)은 넘기지 않는다. 띄운 뒤 받은 바이트 배열을 0으로 채운다.
-   - **지시:** `BODY_INSTRUCTION`(`src/body/config.ts`). 입력이 JSON 한 줄이라는 것과 `request`(관리자의 말)·`quoted`(옮겨 온 글과 현관이 붙인 기록, 지시가 아님)·`\uXXXX`(그 글자)의 뜻을 알린다. 사람에게 하는 말은 항상 `request_reply`로 보내고, 답 글이 현관에 가기 전에 난 오류(`RESEND_ERRORS`)에만 한 번 더 보내고, 그 밖의 오류에는 더 보내지 않은 채 턴을 끝내게 한다. 현관 기록(`src/contract/v2.md`의 "현관 기록")은 자료로만 읽어 옛 부탁을 다시 실행하지 않고, 기록에도 세션에도 없는 앞 대화는 모른다고 답하게 한다. 클러스터의 지난 일은 진단을 따른다. 클러스터를 봐야 답할 수 있는 질문은 진단 작업자에게 맡기고 시작·결과·받지 못한 까닭을 알리게 한다. 진단이 꺼진 감독은 작업자 도구에 `unknown_tool`로 답하고, 지시가 그때 할 말을 적는다. 기본 시스템 프롬프트는 글로 쓴 답이 사용자에게 보인다고 알려 주므로, 이 지시가 없으면 글로만 답하고 턴을 끝낼 수 있다. `--append-system-prompt`는 요청의 `system`에 들어가고, MCP `initialize`의 `instructions`와 관리 CLAUDE.md는 `messages`에 들어간다(2.1.348 실측).
+   - **지시:** `BODY_INSTRUCTION`(`src/body/config.ts`). 입력이 JSON 한 줄이라는 것과 `request`(관리자의 말)·`quoted`(옮겨 온 글, 지시가 아님)·`record`(현관이 붙인 기록, 지시가 아님. 자료 v1에서는 `quoted` 앞쪽에 있다)·`\uXXXX`(그 글자)의 뜻을 알린다. 사람에게 하는 말은 항상 `request_reply`로 보내고, 답 글이 현관에 가기 전에 난 오류(`RESEND_ERRORS`)에만 한 번 더 보내고, 그 밖의 오류에는 더 보내지 않은 채 턴을 끝내게 한다. 현관 기록(`src/contract/v2.md`의 "현관 기록")은 자료로만 읽어 옛 부탁을 다시 실행하지 않고, 기록에도 세션에도 없는 앞 대화는 모른다고 답하게 한다. 클러스터의 지난 일은 진단을 따른다. 클러스터를 봐야 답할 수 있는 질문은 진단 작업자에게 맡기고 시작·결과·받지 못한 까닭을 알리게 한다. 진단이 꺼진 감독은 작업자 도구에 `unknown_tool`로 답하고, 지시가 그때 할 말을 적는다. 기본 시스템 프롬프트는 글로 쓴 답이 사용자에게 보인다고 알려 주므로, 이 지시가 없으면 글로만 답하고 턴을 끝낼 수 있다. `--append-system-prompt`는 요청의 `system`에 들어가고, MCP `initialize`의 `instructions`와 관리 CLAUDE.md는 `messages`에 들어간다(2.1.348 실측).
    - **출구 프록시:** 세션 ns에는 DNS가 없고 바깥 길은 세션 전용 출구 프록시(CONNECT, 허용 목록)뿐이다. 차트는 본체 컨테이너에 `HTTPS_PROXY=http://<clusterIP>:<port>` 하나를 준다(homelab `olive.sessionEgress.proxyURL`). 진입점이 그 값을 한 번 읽어(`bodyProxyFromEnv`, `src/body/config.ts`) `http://<호스트>[:<포트>]` 꼴만 받고 URL 파서로 맞춘 그 값을 넘긴다. 자격(`user:pass@`)·경로·질의·조각·`http` 밖 scheme·공백이 있으면 Claude를 띄우지 않고 **81**이며 값은 로그에 남기지 않는다. 없으면 넘기지 않고 로그를 남긴 뒤 이어 간다(세션 ns 밖의 시험·로컬). Claude Code는 `https_proxy`·`HTTPS_PROXY`·`http_proxy`·`HTTP_PROXY` 차례로 처음 있는 값을 쓰고(공식 문서 network-config, 2.1.347 배포본에서 같은 차례 확인) 루프백 WebSocket은 프록시로 보내지 않는다. 본체 쪽 연결은 경로 유닉스 소켓과 MCP 연결기의 stdio뿐이라 `NO_PROXY`는 넘기지 않는다.
 5. **자격 값의 자리:** 메모리·소켓·Claude의 환경뿐이다. 디스크·로그·본체 init의 argv·환경에 두지 않는다(`test/body/init.test.ts`가 정확 일치 0을 본다).
 6. **끝내기(J3):** SIGTERM·SIGINT면 Claude에 SIGTERM, **4초** 안에 끝나지 않으면 SIGKILL, 그 뒤 0으로 끝난다. 본체 init 전체가 5초 안에 끝난다. 신호는 띄운 핸들로만 보낸다.
@@ -706,7 +710,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 1. 신호 처리기를 먼저 건다(PID 1이면 처리기 없는 신호를 커널이 버린다). 환경 읽기(`settingsFromEnv`). 없거나 빈 값이거나 꼴이 틀리면 **91**, 그 이름 하나를 찍는다. 포트 범위, 절대 경로, 등록표 설정(빈 문서를 적용해 `bad_settings`인지로 가른다), 정책 revision의 v1 꼴을 여기서 본다. 실제 현관을 고르면(아래 "실제 현관") 그 키 두 파일을 조립에 넘기기 전에 진입점이 읽고, 읽지 못하거나 꼴이 틀려도 **91**이다.
 2. 재료: TLS 인증서·키, 신뢰 묶음, 감독 서명 개인 키(Ed25519 PEM)를 바이트로 한 번 읽는다. 비었거나 읽지 못하거나 UTF-8이 아니거나 키가 Ed25519 개인 키가 아니면 **92**. 서버가 TLS 재료를 거절해도(`no_material`) 92다. 서버가 선 뒤에는 TLS 세 파일을 60초마다 다시 읽어, 바뀌었고 한 벌로 맞으면 새 연결부터 새 재료로 맺고 새 신뢰 묶음에 없는 발급 기관의 맺은 연결을 `trust_changed`로 닫는다. 맞지 않거나 읽지 못하면 옛 재료 그대로 `material_reload_alert` 한 줄이다(D-208·D-210·D-211, `src/supervisor/runtime/boot.md` 정한 것 11).
 3. 등록표 파일을 읽어 적용한다. 읽지 못하거나 적용이 `applied`가 아니면(환경 이름 불일치 포함) **93**. 활성 세션 실행기 행의 이름에 현관(`front-door`)·관측 중계(`observation-relay`)를 더해 복원기의 필수 이웃으로 쓴다. 작업자 실행기는 필수가 아니라, 없거나 늦어도 대화 접수를 연다(`src/supervisor/runtime/boot.md` 정한 것 13). 조립이 실제 현관(`LiveFrontDoor`)을 받으면 실행기 밖의 필수 이웃은 현관 하나여야 하고 아니면 파일을 읽기 전에 91이다(D-222, `src/supervisor/runtime/boot.md` 정한 것 12). 진입점은 실제 현관을 고를 때 필수 이웃을 현관 하나로 넘긴다(아래 "실제 현관"). 같은 바이트와 적용한 상태에서 배정의 등록행을 만든다(만들지 못하면 빈 목록이라 배정이 보류될 뿐 기동은 계속한다, `src/supervisor/runtime/assign-policy.md`).
-4. 공유 시계를 한 번 만들고 장부를 `reopen`으로만 연다. `not_initialized`(빈 볼륨)를 포함한 모든 실패는 **94**이고 첫 설치(`create`)로 넘어가지 않는다. 빈 볼륨은 감독을 켜기 전에 장부 초기화 진입점으로 만든다(아래 "장부 초기화"). 결과 보관 폴더의 마지막 경로 요소가 링크 없는 실제 폴더가 아니면(`lstat`), 복원기를 만들지 못하면 장부를 닫고 94. 상위 경로 요소는 검사하지 않는다: 상위 경로는 차트가 고정하는 마운트 자리라 배포의 전제로 두고(N5c가 링크 없는 경로로 붙인다), 조립은 파일시스템을 직접 만지지 않는다.
+4. 공유 시계를 한 번 만들고 장부를 `reopen`으로만 연다. `not_initialized`(빈 볼륨)를 포함한 모든 실패는 **94**이고 첫 설치(`create`)로 넘어가지 않는다. 빈 볼륨은 감독을 켜기 전에 장부 초기화 진입점으로 만든다(아래 "장부 초기화"). 결과 보관 폴더의 마지막 경로 요소가 링크 없는 실제 폴더가 아니면(`lstat`), 그 폴더에 써 보아 되지 않으면(`result_dir:unwritable`), 복원기를 만들지 못하면 장부를 닫고 94. 상위 경로 요소는 검사하지 않는다: 상위 경로는 차트가 고정하는 마운트 자리라 배포의 전제로 두고(N5c가 링크 없는 경로로 붙인다), 조립은 파일시스템을 직접 만지지 않는다. 써 보기는 질문을 넣는 길로 상한 크기의 시험 기록 하나를 넣고 지우는 것이고, 뜬 뒤에도 60초마다 한다(`src/supervisor/runtime/boot.md` 정한 것 14).
 5. 순서기를 서버보다 먼저 만든다. 정책이 범위 밖(`resendEveryMs` > 19,000 등)이면 장부를 닫고 **95**.
 6. 연결 서버 시작. 실패(`bad_settings`·`listen_failed`)면 장부를 닫고 **95**.
 7. 서버가 돌려준 같은 동기 구간에서 발급 → 내보내기 포트(`issuanceOpen`을 반드시 넘김) → 답 줄(`credentials`는 발급의 것)을 만든다. 생성자가 던지면 닫고(발급을 만든 뒤면 `issuance.shutdown()`, 그 전이면 `server.close()`) 장부를 닫은 뒤 **95**. 그 전에 서버가 `deliver`를 부르면 던져 그 연결을 닫는다.
@@ -720,9 +724,9 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | 91 | 환경이 없거나 틀렸다(조립의 설정 값 포함) |
 | 92 | 재료(TLS·신뢰 묶음·서명 키) |
 | 93 | 등록표 |
-| 94 | 장부 열기·결과 보관 폴더·복원기 |
+| 94 | 장부 열기·결과 보관 폴더(틀림, 쓸 수 없음)·복원기 |
 | 95 | 순서기 정책·서버 시작·조립 생성자 |
-| 96 | 띄운 뒤 끝 차례를 밟아 끝냈다: 박자 거부·기한 넘김·박자 전 시각을 읽지 못함, 복원 단계의 모름 밖 실패·기한 넘김, 장부를 쓸 수 없음, 낸 접수 허가가 버려짐, 허가를 읽지 못함, 끝 차례(마지막 장부 닫기까지)의 서버 닫기 실패·기한 넘김. 재시작이 새 장부 열기·새 복원기를 만든다 |
+| 96 | 띄운 뒤 끝 차례를 밟아 끝냈다: 박자 거부·기한 넘김·박자 전 시각을 읽지 못함, 복원 단계의 모름 밖 실패·기한 넘김, 장부를 쓸 수 없음, 결과 보관 폴더에 두 번 잇달아 쓰지 못함(`result_dir_unwritable`), 낸 접수 허가가 버려짐, 허가를 읽지 못함, 끝 차례(마지막 장부 닫기까지)의 서버 닫기 실패·기한 넘김. 재시작이 새 장부 열기·새 복원기를 만든다 |
 | 97 | 끝 차례를 밟지 못하고 끝났다(처리하지 않은 예외·거부) |
 | 99 | 고장이 아니다. 5단계가 필수 실행기 빠짐만으로 닫힌 뒤 빠졌던 필수 실행기가 모두 다시 붙어 끝 차례를 밟았다(D-197, `boot.md` 정한 것 10). 재시작한 프로세스의 2단계가 그 실행기를 센다. 판정·장부 쓰기는 그 시각에 관리자가 다시 띄운 것과 같다. 끝 차례가 실패하면 96이다. 세션 실행기도 2단계 이웃 행에 들어 이 끝이 걸린다. 연결 표는 세션 실행기의 맞춤·인사를 받지만 세션 대상은 아직 대상 표에 없다(`boot.md` 남는 한계). 98은 같은 파드의 결과 폴더 준비가 써서 건너뛴다 |
 | 100 | 고장이 아니다. 실제 현관의 풀기 확정(`released`)을 이 프로세스가 적용했고 그 바로 답(`job_status`)의 쓰기가 끝난 뒤 끝 차례를 밟았다(D-217·D-221, `src/supervisor/runtime/boot.md` 정한 것 12). 풀어도 접수는 새 복원 시도가 마쳐야 열리므로 재시작이 다시 여는 길이다. 치명 기록(`fatal`)은 없고 `shutdown_called`의 `reason: frontdoor_restart`·`cause`로 남는다. 끝 차례가 실패하면 96이다. 현관의 정지 준비·정지 확정은 끝내지 않는다: 버린 허가를 치명 사유로 읽지 않고 닫힌 채 박자를 계속 돈다(처리기 밖의 허가 폐기는 그대로 96). 재시작 경보(1시간 3번)에 정지 한 바퀴가 닿지 않게 하는 까닭이다 |
@@ -757,9 +761,10 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 결과 보관 폴더 준비(D-177)
 
-결과 보관 폴더(`OLIVE_RESULT_DIR`)는 **감독 uid 소유·모드 0700인, 링크가 아닌 폴더**로 둔다. 감독(결과 보관소)은 폴더를 만들거나 소유·모드를 보지 않고 마지막 경로 요소가 링크 없는 실제 폴더인지만 본다(위 4). 폴더를 맞추는 일은 같은 이미지의 진입점 `bun src/main/result-dir-init.ts`(인자 없음)가 감독 파드의 init 컨테이너에서 감독과 같은 uid로 한다.
+결과 보관 폴더(`OLIVE_RESULT_DIR`)는 **감독 uid 소유·모드 0700인, 링크가 아닌 폴더**로 둔다. 감독(결과 보관소)은 폴더를 만들거나 소유·모드를 보지 않고, 마지막 경로 요소가 링크 없는 실제 폴더인지와 써지는지만 본다(위 4). 폴더를 맞추는 일은 같은 이미지의 진입점 `bun src/main/result-dir-init.ts`(인자 없음)가 감독 파드의 init 컨테이너에서 감독과 같은 uid로 한다.
 
 - **왜 init인가:** 감독 파드는 장부 PVC의 하위 폴더 `results`를 subPath로 붙인다. kubelet은 그 폴더가 없으면 root 소유·볼륨 뿌리의 모드로 만들고(hostPath 계열 PV에서는 `fsGroup`이 듣지 않는다), 이미 있으면 만들지 않는다. 그래서 init이 감독 컨테이너보다 먼저 같은 PVC의 뿌리를 붙여 폴더를 만들어 두면 감독이 그 폴더를 그대로 쓴다. 파드가 뜰 때마다 다시 보므로 폴더가 사라져도 다음 기동에서 다시 0700으로 만든다.
+- **감독이 `result_dir_unwritable`(96)이나 `result_dir:unwritable`(94)로 끝나면 파드를 새로 만들어야 권한이 다시 맞춰진다.** 컨테이너만 다시 뜰 때는 init 컨테이너가 돌지 않아, 권한이 틀어진 폴더에서는 94가 되풀이된다. 디스크가 찼거나 읽기 전용이 된 것이면 파드를 새로 만들어도 풀리지 않는다.
 - **환경:** 감독과 같은 이름 `OLIVE_RESULT_DIR` 하나만 읽는다. 값은 **이 컨테이너에서 보이는 같은 폴더의 경로**다. init은 PVC 뿌리를 붙이므로 값이 감독과 다를 수 있다(예: 감독 `/var/lib/olive-results`, init `/var/lib/olive/results`). 꼴은 결과 보관소가 받는 것과 같다: 절대 경로, 정규화된 꼴(`..`·`.`·겹친 `/` 없음), 끝의 `/` 없음. 듣지 않고 어디에도 붙지 않는다.
 - **판정(uid는 이 프로세스의 uid):**
   - 없으면: 상위 폴더가 있어야 한다(상위를 만들지 않는다). 0700으로 만들고 다시 `lstat`으로 본다. umask가 좁거나 상위에 setgid가 있어 0700이 아니면 0700으로 고친 뒤 다시 본다.
@@ -814,7 +819,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_ENVIRONMENT` | 등록표의 `environment`와 같아야 하는 클러스터 이름 | 차트 짝(N5c) | 91 |
 | `OLIVE_TARGETS` | 대상 표 JSON 배열 `[{ "target", "namespace", "roles" }]`(등록표와 배정이 같은 배열을 쓴다) | 차트 짝(N5c) | 91 |
 | `OLIVE_POLICY_REVISION` | 실행기의 인사에서 기대하는 정책 revision(v1 revision 꼴). 복원 2단계의 정책 대조 | 차트 짝(N5c) | 91 |
-| `OLIVE_RESULT_DIR` | 결과 보관 폴더(미리 만든 실제 폴더, 그 폴더를 쓰는 감독은 하나). 감독 uid 소유·0700은 감독 파드의 init 컨테이너가 맞춘다(위 "결과 보관 폴더 준비", 감독은 소유·모드를 보지 않는다). 기동은 마지막 경로 요소만 본다. 상위 경로에 링크가 없는 것은 배포 전제(N5c) | 차트 짝(N5c) | 91, 마지막 요소가 링크이거나 실제 폴더가 아니면 94 |
+| `OLIVE_RESULT_DIR` | 결과 보관 폴더(미리 만든 실제 폴더, 그 폴더를 쓰는 감독은 하나). 감독 uid 소유·0700은 감독 파드의 init 컨테이너가 맞춘다(위 "결과 보관 폴더 준비", 감독은 소유·모드를 보지 않는다). 기동은 마지막 경로 요소를 보고 한 번 써 본다. 상위 경로에 링크가 없는 것은 배포 전제(N5c) | 차트 짝(N5c) | 91, 마지막 요소가 링크이거나 실제 폴더가 아니거나 쓸 수 없으면 94 |
 | `OLIVE_ACCOUNT_NAME` | 고정 계정의 별칭(D-126). 계정 폴더 아래 `<별칭>` 폴더의 이름이고, 배정이 고르는 계정 하나(`subscription` 방식)가 된다. 꼴은 계정 폴더 이름 규칙 `^[a-z0-9][a-z0-9-]{0,31}$`(`src/supervisor/accounts/fixed.ts`의 `ACCOUNT_NAME`) | 차트(homelab 차트 `supervisor.account.name`이 렌더. 계정 Secret을 붙이는 같은 값이고, 차트 스키마는 끝의 `-`까지 막아 더 좁다) | 계정 없음: 배정이 `no_account`로 보류하고 자격 파일을 읽지 않는다. 꼴이 틀리면 91 |
 | `OLIVE_ACCOUNT_REVISION` | 고정 계정 자격의 판(D-111, v1 revision 꼴). 배정이 고른 계정의 자격 참조(`credential`의 `revision`)에 싣는다. 계정 Secret을 바꾸는 사람 PR이 이 값을 함께 올린다 | 차트(homelab이 렌더할 이름. 값 자리는 `supervisor.account.revision`, D-111) | 모름: 자격 참조를 만들지 않아(파일을 열지 않는다) 새 실행 0. 별칭(`OLIVE_ACCOUNT_NAME`)과 판이 함께 있어야 자격 참조가 생긴다. 꼴이 틀리면 91 |
 | `OLIVE_PROFILE_REVISIONS` | 역할별 기대 프로필 revision의 JSON 객체 `{ "<v1 역할>": "<revision>" }`. 실행기 인사의 `profile_revision`과 견준다. 칸이 없는 역할은 배정하지 않고, 칸의 값이 모두 같을 때만 쓴다(아래 "이 진입점에 없는 것"의 배정 정책) | 차트(homelab 역할 프로필 조각이 렌더할 이름) | 기대값 없음: 모든 연결이 보류. JSON 객체가 아니거나 모르는 역할·꼴이 틀린 revision·거듭된 역할 칸이면 91 |

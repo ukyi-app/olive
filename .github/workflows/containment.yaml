@@ -1,4 +1,4 @@
-# 실행기 격리의 실제 프로세스 사례(test/executor/containment.test.ts)를 GitHub 호스트 러너의 일반 계정으로 돌린다.
+# 실제 프로세스 사례(실행기 격리 test/executor/containment.test.ts, 검증 샌드박스 test/author/sandbox.test.ts)를 GitHub 호스트 러너의 일반 계정으로 돌린다.
 # build.yaml의 test는 이미지 빌드 안에서 돌고 거기엔 bwrap이 없어 이 사례들이 등록되지 않는다.
 # 이 검사는 사례가 실제로 실행돼 모두 통과했다는 JUnit 기록이 있을 때만 성공한다(test/containment-junit.ts).
 # 러너의 가상 머신에 bwrap 전용 AppArmor 예외 프로필 하나만 올린다(Ubuntu apparmor-profiles의
@@ -143,16 +143,18 @@ jobs:
             probe test-args /usr/bin/bwrap --unshare-pid --unshare-user --new-session --die-with-parent --dev-bind / / --proc /proc -- /bin/sh -c 'echo $$'
             probe userns-only /usr/bin/bwrap --unshare-user --dev-bind / / -- /bin/sh -c 'echo $$'
             probe pid-no-proc /usr/bin/bwrap --unshare-pid --unshare-user --dev-bind / / -- /bin/sh -c 'echo $$'
+            # 검증 샌드박스의 시험이 쓰는 probe와 같은 인자다. 네트워크 공간까지 나눈다.
+            probe unshare-all /usr/bin/bwrap --unshare-all --ro-bind / / --proc /proc --dev /dev -- /bin/true
           else
             echo "probe 생략: /usr/bin/bwrap 없음"
           fi
 
       - name: 격리 사례 실행(일반 계정, sudo 없음)
         # -t는 "실제 프로세스"로 시작하는 이름만 고른다. bwrap을 못 쓸 때 등록되는 실패 사례
-        # "실제 프로세스: bwrap을 써야 한다(OLIVE_REQUIRE_BWRAP=1)"도 이 꼴이라 함께 골라진다.
+        # "실제 프로세스: bwrap을 써야 한다(OLIVE_REQUIRE_BWRAP=1)"(파일마다 하나)도 이 꼴이라 함께 골라진다.
         env:
           OLIVE_REQUIRE_BWRAP: "1"
-        run: bun test ./test/executor/containment.test.ts -t '^실제 프로세스' --reporter=junit --reporter-outfile="$RUNNER_TEMP/containment.xml"
+        run: bun test ./test/executor/containment.test.ts ./test/author/sandbox.test.ts -t '^실제 프로세스' --reporter=junit --reporter-outfile="$RUNNER_TEMP/containment.xml"
 
       - name: 성공 증거(기대 이름 목록의 통과 기록)
         # 앞 단계가 실패해도 돈다. 무엇이 빠졌는지 찍고 job을 실패로 끝낸다.

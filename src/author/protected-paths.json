@@ -1,0 +1,9 @@
+{
+  "folders": [".github", ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".claude", ".codex"],
+  "files": [
+    "agents.md", "claude.md", "codeowners", ".gitmodules", ".gitattributes", ".lfsconfig", ".pre-commit-config.yaml",
+    ".npmrc", ".pypirc", ".netrc", ".git-credentials", ".dockercfg", "credentials", "credentials.json", "auth.json",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "kubeconfig"
+  ],
+  "file_patterns": ["^\\.gitleaks", "^\\.env(\\.|$)", "\\.(pem|key|p12|pfx|jks|keystore)$", "^service-account.*\\.json$", "^secrets?\\.ya?ml$"]
+}

@@ -4,7 +4,7 @@
 //
 // 이 파일이 지키는 것:
 // 1. 프로세스 하나 = 장부 열기 하나 = 공유 시계 하나 = 복원기 하나 = 서버 하나 = 순서기 하나. 다시 열거나 바꿔 끼우지 않는다.
-//    장부를 쓸 수 없게 됐거나, 낸 접수 허가가 버려졌거나, 박자·복원 단계가 기한을 넘기거나 거부되면 끝 차례를 밟고 96으로 끝내
+//    장부를 쓸 수 없게 됐거나, 결과 보관소에 잇달아 쓰지 못했거나, 낸 접수 허가가 버려졌거나, 박자·복원 단계가 기한을 넘기거나 거부되면 끝 차례를 밟고 96으로 끝내
 //    재시작(새 장부 열기·새 복원기)에 맡긴다. 5단계가 필수 실행기 빠짐만으로 닫혔다가 그 실행기가 모두 돌아오면 끝 차례를 밟고
 //    99로 끝내 같은 재시작에 맡긴다(고장 아님, D-197). 실제 현관의 풀기 확정은 그 바로 답을 실은 뒤 100으로 끝낸다(고장 아님, D-217·D-221).
 //    현관의 정지 준비·정지 확정이 버린 허가는 끝낼 사유가 아니다: 닫힌 채 계속 돈다(D-221).
@@ -77,6 +77,7 @@ import { createQueryBook, createResultWaitQueries } from "./query-book.ts";
 import { createSharedClock, type PeekableClock } from "./shared-clock.ts";
 import { createSigning, SigningKeyError, type SupervisorSigning } from "./signer.ts";
 import { createWireSink, type WireSink } from "./sink.ts";
+import { createStoreProbe, probeStore, STORE_PROBE_EVERY_MS } from "./store-probe.ts";
 import { createStoreSweeps } from "./store-sweeps.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
 import { briefReader, createToolPorts } from "./tools-adapter.ts";
@@ -95,11 +96,11 @@ export const SUPERVISOR_EXIT = {
   material: 92,
   // 등록표 파일을 읽지 못했거나 적용이 거절됐다(환경 이름 불일치 포함).
   registry: 93,
-  // 장부를 열지 못했거나(not_initialized 포함, 첫 설치로 넘어가지 않는다) 결과 보관 폴더가 틀렸거나 복원기를 만들지 못했다.
+  // 장부를 열지 못했거나(not_initialized 포함, 첫 설치로 넘어가지 않는다) 결과 보관 폴더가 틀렸거나 쓸 수 없거나 복원기를 만들지 못했다.
   ledger: 94,
   // 순서기 정책이 범위 밖이거나 서버를 시작하지 못했거나 조립 생성자가 던졌다.
   server: 95,
-  // 띄운 뒤 끝 차례를 밟아 끝냈다(장부 고장, 허가 폐기, 박자·복원 단계의 거부·기한 넘김, 끝 차례의 실패).
+  // 띄운 뒤 끝 차례를 밟아 끝냈다(장부 고장, 결과 보관소에 쓰지 못함, 허가 폐기, 박자·복원 단계의 거부·기한 넘김, 끝 차례의 실패).
   fatal: 96,
   // 끝 차례를 밟지 못하고 끝났다(처리하지 않은 거부·예외). 진입점만 쓴다.
   uncaught: 97,
@@ -231,6 +232,7 @@ export interface SupervisorMakers {
   readonly sessionInput: typeof createSessionInput;
   // 세션 입력 송신기와 같은 조건에서만 부른다(프로세스에 하나).
   readonly toolCalls: typeof createToolCalls;
+  readonly storeProbe: typeof createStoreProbe;
 }
 
 const MAKERS: SupervisorMakers = {
@@ -248,6 +250,7 @@ const MAKERS: SupervisorMakers = {
   frontDoorLink: createFrontDoorLink,
   sessionInput: createSessionInput,
   toolCalls: createToolCalls,
+  storeProbe: createStoreProbe,
 };
 
 export interface SupervisorDeps {
@@ -654,6 +657,12 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     closeLedger();
     return fail("ledger", SUPERVISOR_EXIT.ledger, `result_dir:${backend.reason}`);
   }
+  // 함정: 장부의 잠금을 쥔 뒤에만 시험한다. 시험 기록의 자리는 하나라, 같은 폴더를 쓰는 앞 감독이 아직 살아 있으면 서로의 기록을 지운다.
+  if (!probeStore(backend.backend)) {
+    closeLedger();
+    return fail("ledger", SUPERVISOR_EXIT.ledger, "result_dir:unwritable");
+  }
+  const storeProbe = make.storeProbe({ backend: backend.backend, everyMs: STORE_PROBE_EVERY_MS, monoNow: deps.monoNow, log });
   // 정리를 부르는 곳은 주기(loop)다. 여기서 만드는 까닭은 장부에 아직 아무것도 적지 않은 때의 마지막 시각을 읽어야 하기 때문이다.
   const sweeps = createStoreSweeps({ ledger, backend: backend.backend, clock: shared, monoNow: deps.monoNow, log });
   // 서버는 아래에서 시작한다. 복원 포트 둘(이웃, 점유)은 2단계에서만 서버를 읽고, 2단계는 서버가 선 뒤의 주기에서만 부른다.
@@ -1709,6 +1718,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 보관소의 정리. 접수가 닫혀 있어도 돈다: 정지 중에도 만료와 잊기는 집행한다. 5단계 전에는 돌지 않는다: 2단계 앞의 기다림에서는
       // 장부를 읽지 않아야 하고, 그 전에 온 잊기·취소는 어차피 다음 주기에 읽는다.
       if (stage >= 5 && !stopping) sweeps.tick();
+      // 복원 전과 접수가 닫힌 동안에도 시험한다: 그때도 기존 실행의 결과 보고를 보관해야 한다. 먼저 시작된 끝 차례의 코드는 바꾸지 않는다.
+      if (!stopping && !storeProbe.tick() && !stopping) return void finish("result_dir_unwritable");
       await sleep(timing.beatEveryMs);
     }
   };
