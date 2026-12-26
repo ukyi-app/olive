@@ -55,7 +55,7 @@ chooseCandidate(역할, 순서, 상태, …)  → 다음 후보 하나, 또는 �
 
 ## 등록 설정
 
-어느 계정이 어떤 방식으로 등록됐고 역할마다 어떤 차례로 쓰는지는 배포가 준 JSON 파일 하나다. `registry.ts` 의 `accountRegistry(바이트, 고정 계정)` 가 읽는다. 파일을 여는 일은 부르는 쪽이 한다.
+어느 계정이 어떤 방식으로 등록됐고 역할마다 어떤 차례로 쓰는지는 배포가 준 JSON 파일 하나다. `registry.ts` 의 `accountRegistry(바이트, 고정 계정)` 가 읽는다. 파일을 여는 일은 부르는 쪽이 하고, `ACCOUNT_REGISTRY_LIMITS.maxBytes` 보다 한 바이트 더까지만 읽는다: 넘친 파일은 끝까지 읽지 않고 `too_large` 로 거절된다.
 
 ```json
 {

@@ -3,7 +3,7 @@
 // 듣는 곳은 둘이다: 실행기를 받는 연결 서버(tls-server.ts의 TCP)와, 기동 뒤에 여는 관리 통로(admin/listener.ts의 경로 유닉스 소켓).
 import { getRandomValues } from "node:crypto";
 import { chmodSync, lstatSync, unlinkSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import pkg from "../../package.json" with { type: "json" };
 import { limits } from "../contract/v1/index.ts";
@@ -368,8 +368,25 @@ const format = (event: string, fields?: LogFields) =>
 // 감독이 내는 기록 한 줄. 바깥의 경보가 글자로 읽는 줄(worker_watch)의 시험이 이 함수로 줄 전체를 만든다.
 export const logLine = (event: string, fields?: LogFields) => `olive supervisor: ${format(event, fields)}`;
 
+// 파일의 앞에서 limit바이트까지만 읽는다. 크기를 먼저 묻지 않는다: 읽는 동안 늘어나는 파일은 그 값으로 막지 못한다.
+export async function readFileHead(path: string, limit: number): Promise<Uint8Array> {
+  const handle = await open(path, "r");
+  try {
+    const buffer = new Uint8Array(limit);
+    let length = 0;
+    while (length < limit) {
+      const { bytesRead } = await handle.read(buffer, length, limit - length, null);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    return buffer.subarray(0, length);
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
 const productionDeps: SupervisorDeps = {
-  readFile: (path) => readFile(path),
+  readFile: (path, limit) => (limit === undefined ? readFile(path) : readFileHead(path, limit)),
   openLedger,
   createResultBackend: createFileResultBackend,
   startServer: startConnectionServer,

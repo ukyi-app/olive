@@ -36,7 +36,7 @@ import {
   type StopAuthorityPort,
 } from "../../ledger/index.ts";
 import type { CredentialFiles, CredentialRefPolicy } from "../accounts/credential-ref.ts";
-import { type AccountRegistry, accountRegistry, fixedRegistry } from "../accounts/registry.ts";
+import { ACCOUNT_REGISTRY_LIMITS, type AccountRegistry, accountRegistry, fixedRegistry } from "../accounts/registry.ts";
 import { roleCredentialPort } from "../dispatch/role-credential.ts";
 import { type AssignLoopPolicy, assignAndStartTick, type CandidateSource, candidateName, type FactSource, mismatchedWorkers, type TickResult, type WithheldSource } from "../dispatch/assign-loop.ts";
 import type { CancelDelivery } from "../dispatch/cancel.ts";
@@ -266,8 +266,8 @@ const MAKERS: SupervisorMakers = {
 };
 
 export interface SupervisorDeps {
-  // 파일 하나를 바이트로 읽는다(계정 등록 설정·재료·등록표).
-  readonly readFile: (path: string) => Promise<Uint8Array>;
+  // 파일 하나를 바이트로 읽는다(계정 등록 설정·재료·등록표). limit을 주면 앞에서 그만큼만 읽고 멈춘다.
+  readonly readFile: (path: string, limit?: number) => Promise<Uint8Array>;
   readonly openLedger: (path: string, options: OpenOptions) => OpenResult;
   readonly createResultBackend: (options: FileBackendOptions) => FileBackendAnswer;
   readonly startServer: (options: ConnectionServerOptions) => Promise<StartResult>;
@@ -594,7 +594,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   const accountRegistryFile = settings.accountRegistryFile;
   if (accountRegistryFile !== undefined) {
     if (signal.aborted) return aborted("before_account_registry");
-    const read = await bounded(() => deps.readFile(accountRegistryFile));
+    // 상한보다 하나 더 읽어야 해석이 넘친 파일을 알아본다.
+    const read = await bounded(() => deps.readFile(accountRegistryFile, ACCOUNT_REGISTRY_LIMITS.maxBytes + 1));
     if (signal.aborted) return aborted("account_registry");
     if (read.kind !== "done") return fail("config", SUPERVISOR_EXIT.config, `accountRegistry:${read.kind === "failed" ? "unreadable" : read.kind}`);
     const parsed = accountRegistry(read.value, fixedAccount);

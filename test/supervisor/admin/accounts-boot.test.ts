@@ -1,10 +1,12 @@
 // 실제 조립(boot.ts)에 이은 계정 명령과 계정 등록 설정. 등록 설정이 없는 감독이 앞과 같은지, 여섯 명령이 실제 경로 유닉스 소켓을 지나 장부에
 // 남는지, 수동 선택이 배정의 계정을 바꾸지 않는지를 본다. 명령마다의 판정은 accounts.test.ts가 본다.
 import { describe, expect, test } from "bun:test";
+import { readdirSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parsePrincipal } from "../../../src/contract/v1/index.ts";
 import { type AccountMethod, type AccountSeat, type Ledger, openLedger } from "../../../src/ledger/index.ts";
-import { adminFs } from "../../../src/main/supervisor.ts";
+import { adminFs, readFileHead } from "../../../src/main/supervisor.ts";
+import { ACCOUNT_REGISTRY_LIMITS } from "../../../src/supervisor/accounts/registry.ts";
 import { ask, type ClientDeps, exitFor, requestOf } from "../../../src/supervisor/admin/client.ts";
 import { answerLine, createAdminHandlers } from "../../../src/supervisor/admin/commands.ts";
 import { listenAdmin } from "../../../src/supervisor/admin/listener.ts";
@@ -259,6 +261,28 @@ describe("등록 설정의 읽기", () => {
       [async () => bytes({ ...DOC, accounts: DOC.accounts.slice(1), orders: { orchestrator: { subscriptions: ["acct-b"] } } }), "fixed_not_registered"],
     ];
     for (const [read, reason] of cases) expect(await refusal(read), reason).toEqual({ ok: false, step: "config", code: 91, reason: `accountRegistry:${reason}` });
+  });
+
+  test("진입점의 읽기는 상한까지만 읽고, 링크를 따라가며, 성공하든 실패하든 파일을 닫는다", async () => {
+    const dir = tempDir();
+    const [path, link, dangling] = ["registry.json", "link.json", "dangling.json"].map((name) => join(dir, name)) as [string, string, string];
+    const opened = () => readdirSync("/proc/self/fd").filter((fd) => {
+      try {
+        return readlinkSync(`/proc/self/fd/${fd}`).startsWith(dir);
+      } catch {
+        return false;
+      }
+    });
+    symlinkSync(path, link);
+    symlinkSync(join(dir, "absent"), dangling);
+    const limit = ACCOUNT_REGISTRY_LIMITS.maxBytes + 1;
+    for (const [size, length] of [[0, 0], [limit - 1, limit - 1], [limit, limit], [limit * 40, limit]] as const) {
+      const whole = Uint8Array.from({ length: size }, (_, index) => index % 251);
+      writeFileSync(path, whole);
+      for (const at of [path, link]) expect(Buffer.from(await readFileHead(at, limit)).equals(whole.subarray(0, length)), `${size}`).toBe(true);
+    }
+    for (const at of [dir, dangling]) expect(await readFileHead(at, limit).then(() => "읽음", () => "거절")).toBe("거절");
+    expect(opened()).toEqual([]);
   });
 
   for (const order of ["result_first", "timer_first"] as const) {
