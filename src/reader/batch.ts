@@ -34,7 +34,7 @@ export interface Source extends CollectedSource {
 }
 export interface Batch {
   readonly format: typeof BATCH_FORMAT;
-  // 묶음마다 새 UUID. 같은 값을 다시 쓰면 앞 묶음의 참조가 이 묶음에서도 통할 수 있다.
+  // 묶음마다 새 UUID. 같은 값을 다시 쓰면 앞 묶음의 결과가 이 묶음에서도 통할 수 있다.
   readonly id: string;
   readonly sources: readonly Source[];
 }

@@ -38,13 +38,15 @@ export interface BodyView {
   readonly note: string | null;
 }
 
-export type ResultReason = ShapeReason | "claim_count" | "unknown_ref" | "line_range" | "note_too_long" | "note_hidden_character" | "note_mark" | "note_secret";
+export type ResultReason = ShapeReason | "batch_mismatch" | "claim_count" | "unknown_ref" | "line_range" | "note_too_long" | "note_hidden_character" | "note_mark" | "note_secret";
 type Refuse = (reason: ResultReason) => never;
 
 export function checkResult(bytes: Uint8Array, batch: Batch): ({ readonly ok: true } & BodyView) | Rejected<ResultReason> {
   return settle((refuse: Refuse) => {
-    const fields = fieldsOf(decodeJson(bytes, RESULT_MAX_BYTES), ["format", "status", "kind", "claims", "note"]);
+    const fields = fieldsOf(decodeJson(bytes, RESULT_MAX_BYTES), ["format", "batch_id", "status", "kind", "claims", "note"]);
     oneOf(fields.format, [RESULT_FORMAT]);
+    // 주장이 없는 결과에는 참조가 없어, 어느 묶음을 읽었는지 말하는 칸이 이것뿐이다.
+    if (fields.batch_id !== batch.id) return refuse("batch_mismatch");
     const status = oneOf(fields.status, STATUSES);
     const kind = oneOf(fields.kind, RESULT_KINDS);
     const raw = listOf(fields.claims);
