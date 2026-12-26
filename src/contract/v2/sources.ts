@@ -84,9 +84,12 @@ export function sourcePieceOf(content: Uint8Array, at: number): SourcePiece & { 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const wellFormed = (value: unknown): value is string => typeof value === "string" && !LONE_SURROGATE.test(value);
 
-// B-F05 입력 자료 v1의 엄격한 검사(v2.md "입력·취소·이벤트"의 B-F05와 공통 바이트 규칙). 받은 바이트가 그 규칙으로 한 번 직렬화한
-// 꼴과 바이트까지 같을 때만 true다. 해석한 값을 규칙대로 다시 써서 원바이트와 비교하므로, 중복 키(JSON.parse가 하나로 합친다)·키 순서·
-// 공백·비정규 이스케이프·숫자 표기(1.0)·BOM·끝 개행이 모두 다른 바이트가 되어 걸린다. 원문 digest 대조는 이 검사보다 먼저 부르는 쪽이 한다.
+const texts = (value: unknown): value is string[] => Array.isArray(value) && value.every(wellFormed);
+
+// B-F05 입력 자료 v1·v2의 엄격한 검사(v2.md "입력·취소·이벤트"의 B-F05와 공통 바이트 규칙). 받은 바이트가 그 규칙으로 한 번 직렬화한
+// 꼴과 바이트까지 같을 때만 true다. 해석한 값에서 그 판의 칸만 규칙대로 다시 써서 원바이트와 비교하므로, 모르는 칸·중복 키(JSON.parse가
+// 하나로 합친다)·키 순서·공백·비정규 이스케이프·숫자 표기(1.0)·BOM·끝 개행이 모두 다른 바이트가 되어 걸린다. 원문 digest 대조는 이
+// 검사보다 먼저 부르는 쪽이 한다.
 export function isInputContent(bytes: Uint8Array): boolean {
   if (!(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > SOURCE_MAX_BYTES) return false;
   let value: unknown;
@@ -95,10 +98,21 @@ export function isInputContent(bytes: Uint8Array): boolean {
   } catch {
     return false;
   }
-  if (!isPlainObject(value) || Object.keys(value).length !== 3 || value.v !== 1 || !wellFormed(value.request)) return false;
-  const quoted = value.quoted;
-  if (!Array.isArray(quoted) || quoted.length > SOURCE_QUOTED_MAX || !quoted.every(wellFormed)) return false;
-  const again = new TextEncoder().encode(JSON.stringify({ v: 1, request: value.request, quoted }));
+  if (!isPlainObject(value)) return false;
+  const { v, request, quoted, record } = value;
+  if (!wellFormed(request) || !texts(quoted)) return false;
+  let known: object;
+  let pieces = quoted.length;
+  if (v === 1) {
+    known = { v, request, quoted };
+  } else if (v === 2 && texts(record)) {
+    known = { v, request, quoted, record };
+    pieces += record.length;
+  } else {
+    return false;
+  }
+  if (pieces > SOURCE_QUOTED_MAX) return false;
+  const again = new TextEncoder().encode(JSON.stringify(known));
   return again.length === bytes.length && again.every((byte, i) => byte === bytes[i]);
 }
 

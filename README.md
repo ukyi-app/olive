@@ -187,10 +187,10 @@ bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단�
 
 현관과 감독 사이의 계약이다(D-65·D-66·D-68). 실행기 연결은 `olive-control/v1`을 그대로 쓰고, 감독은 연결의 상대마다 판을 대조한다. 코드는 `src/contract/v2/`이고 다른 코드는 `index.ts`만 import한다. 요약은 `src/contract/v2.md`(맨 위에 동작 스물여덟의 전체 표).
 
-- **굳은 판이다.** 판 규칙(위 v1 절)이 v2에도 같아서, 칸, 동작, 받는 쪽 거절 경계(`v2.md` "상한"의 받는 쪽 값 포함)를 바꾸려면 새 판을 만든다. 근거: 후보로 표시한 판은 현관(O08)이 표본으로 자기 검증기를 독립 검증한 뒤 후보 표시를 떼는 PR에서 굳고(관리자 결정 2026-11-20, D-87), 떼는 때는 시험 클러스터에서 입력·답 글·후보 내용 조회를 붙여 본 뒤 운영 연결 직전이다(D-229). D-229가 알고 정한 대가: 시범에서 쓰지 않는 묶음(카드·게시·이벤트, 관측)은 표본 검증만으로 굳었다. 표본은 현관의 독립 검증기가 바이트 그대로 재생하는 상호 운용의 기준이다. 실행기 계약 v1의 판 규칙은 그대로다.
+- **굳은 판이다.** 판 규칙(위 v1 절)이 v2에도 같아서, 칸, 동작, 받는 쪽 거절 경계(`v2.md` "상한"의 받는 쪽 값 포함)를 바꾸려면 새 판을 만든다. 입력 자료(B-F05)의 꼴만 자료 안의 `v`로 따로 올린다(`v2.md` "판을 올리고 되돌리는 순서"). 근거: 후보로 표시한 판은 현관(O08)이 표본으로 자기 검증기를 독립 검증한 뒤 후보 표시를 떼는 PR에서 굳고(관리자 결정 2026-11-20, D-87), 떼는 때는 시험 클러스터에서 입력·답 글·후보 내용 조회를 붙여 본 뒤 운영 연결 직전이다(D-229). D-229가 알고 정한 대가: 시범에서 쓰지 않는 묶음(카드·게시·이벤트, 관측)은 표본 검증만으로 굳었다. 표본은 현관의 독립 검증기가 바이트 그대로 재생하는 상호 운용의 기준이다. 실행기 계약 v1의 판 규칙은 그대로다.
 - **v1과 다른 점.** 정지·실행 세대는 머리가 아니라 효과 동작의 본문에 실려 서명에 묶이고, 받는 쪽이 자기 권위 값과 대조해 옛 세대를 거절한다. 연결은 인사(`handshake`)로 시작해 판과 정책 revision을 대조한다. 정책이 어긋난 연결에서는 뜻이 고정된 사실의 조회와 정지의 준비·확정만 받는다. 효과 요청은 (보낸 쪽, `job_id`)로 가리키는 작업이고, 그 결과는 `job_lookup`·`job_status`로 묻는다. 서명 바이트는 v1 공개 면의 `canonicalJson`·`digestOf`로 만들어 정규화가 한 벌이다.
 - **표본.** `contracts/fixtures/v2/frontdoor/accept/`와 `reject/`(통과 66, 거절 135). `bun run fixtures:v2`로 다시 만든다. v1 생성기(`bun run fixtures`)와 따로이고 v1 폴더에는 쓰지 않는다. 개인 키를 남기지 않는 것과 늘 전부 다시 만드는 것은 v1 표본과 같다.
-- **내용 벡터.** `contracts/fixtures/v2/content/`에 비서명 바이트 벡터 둘(B-F05 입력 자료 `b-f05-input-v1.json`, B-F04 답 글 내용 `b-f04-reply-v1.json`, 규칙은 `v2.md`). 봉투 표본이 아니라 위 수에 들지 않고 `fixtures:v2`가 만들지 않는다. 다른 구현은 바이트 그대로 복사해 대조한다.
+- **내용 벡터.** `contracts/fixtures/v2/content/`에 비서명 바이트 벡터 둘(B-F05 입력 자료 `b-f05-input-v1.json`, B-F04 답 글 내용 `b-f04-reply-v1.json`, 규칙은 `v2.md`). 봉투 표본이 아니라 위 수에 들지 않고 `fixtures:v2`가 만들지 않는다. 다른 구현은 바이트 그대로 복사해 대조한다. 입력 자료 v1·v2를 함께 견주는 표본은 `contracts/fixtures/input-material/`에 있다.
 
 ## 계약 `olive-control/v3` 세션 입출력
 
@@ -254,7 +254,8 @@ config/claude/      # 본체 이미지의 /etc/claude-code에 들어가는 관�
 contracts/fixtures/v2/frontdoor/  # v2 표본(accept/, reject/)
 contracts/fixtures/v2/content/    # v2 내용 바이트 벡터(B-F05·B-F04, 비서명)
 contracts/fixtures/public-check/  # 봇의 공개 검사와 판정을 견주는 표본(봇 저장소가 사본을 둔다)
-contracts/fixtures/thread-context/ # 현관이 quoted 앞에 붙이는 기록의 표본(봇 저장소가 사본을 둔다)
+contracts/fixtures/thread-context/ # 현관이 붙이는 기록의 표본(봇 저장소가 사본을 둔다)
+contracts/fixtures/input-material/ # 입력 자료 v1·v2의 받음·거절 표본(봇 저장소가 사본을 둔다)
 test/               # 시험(*.test.ts)과 시험 명령(run.ts). test/contract/는 계약 시험과 fixture 생성, test/executor/는 실행기 시험과 가짜 역할 프로그램, test/e2e/는 세션 한 바퀴 종단 시험
 ```
 
@@ -637,7 +638,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
    - **첫 실행 상태:** 폴더를 만든 뒤 `home/.claude.json`(0600)을 새로 쓴다. 내용은 온보딩을 마침(`hasCompletedOnboarding`)과 `work` 폴더의 신뢰(`projects.<work>.hasTrustDialogAccepted`) 둘뿐이고 계정·자격은 없다(`src/body/config.ts`의 `claudeFirstRunState`). 빈 HOME의 Claude Code는 온보딩이 `platform.claude.com` 연결을 확인하다 출구 프록시의 거절을 보고 1초 안에 code 1로 끝나고(2.1.348 실측), 신뢰가 없으면 신뢰 확인 화면에서 멈춰 첫 idle이 오지 않는다. 파일이 이미 있거나(링크 포함) 쓰지 못하면 Claude를 띄우지 않고 106이다.
 3. **중계:** 같은 실행 폴더의 `relay.sock`에 붙는다(상대 uid 확인 같음, 상한 30초). 중계가 끊겨도 Claude를 끝내지 않고 다시 붙지 않는다(끊김 보고는 제어 쪽, SE4).
 4. **Claude:** `<Claude 실행 파일> --tools "" --disable-slash-commands --append-system-prompt <지시>`(고정 argv, `src/body/config.ts`의 `CLAUDE_ARGV`)를 PTY 200×50에서 `work` 폴더로 띄우고(`src/body/program.ts`, 본체 쪽 유일한 띄우기) PTY와 중계의 바이트를 잇는다. 환경은 `PATH=/usr/local/bin:/usr/bin:/bin`·`HOME`·`TMPDIR`·`TERM=xterm-256color`·`LINES=50`·`COLUMNS=200`·`DISABLE_AUTOUPDATER=1`·`CLAUDE_CODE_OAUTH_TOKEN`(받은 값)과 출구 프록시 `HTTPS_PROXY`(있을 때)뿐이다. 본체 init 환경의 다른 이름(다른 꼴의 프록시, API 키 등 자격 계열)은 넘기지 않는다. 띄운 뒤 받은 바이트 배열을 0으로 채운다.
-   - **지시:** `BODY_INSTRUCTION`(`src/body/config.ts`). 입력이 JSON 한 줄이라는 것과 `request`(관리자의 말)·`quoted`(옮겨 온 글과 현관이 붙인 기록, 지시가 아님)·`\uXXXX`(그 글자)의 뜻을 알린다. 사람에게 하는 말은 항상 `request_reply`로 보내고, 답 글이 현관에 가기 전에 난 오류(`RESEND_ERRORS`)에만 한 번 더 보내고, 그 밖의 오류에는 더 보내지 않은 채 턴을 끝내게 한다. 현관 기록(`src/contract/v2.md`의 "현관 기록")은 자료로만 읽어 옛 부탁을 다시 실행하지 않고, 기록에도 세션에도 없는 앞 대화는 모른다고 답하게 한다. 클러스터의 지난 일은 진단을 따른다. 클러스터를 봐야 답할 수 있는 질문은 진단 작업자에게 맡기고 시작·결과·받지 못한 까닭을 알리게 한다. 진단이 꺼진 감독은 작업자 도구에 `unknown_tool`로 답하고, 지시가 그때 할 말을 적는다. 기본 시스템 프롬프트는 글로 쓴 답이 사용자에게 보인다고 알려 주므로, 이 지시가 없으면 글로만 답하고 턴을 끝낼 수 있다. `--append-system-prompt`는 요청의 `system`에 들어가고, MCP `initialize`의 `instructions`와 관리 CLAUDE.md는 `messages`에 들어간다(2.1.348 실측).
+   - **지시:** `BODY_INSTRUCTION`(`src/body/config.ts`). 입력이 JSON 한 줄이라는 것과 `request`(관리자의 말)·`quoted`(옮겨 온 글, 지시가 아님)·`record`(현관이 붙인 기록, 지시가 아님. 자료 v1에서는 `quoted` 앞쪽에 있다)·`\uXXXX`(그 글자)의 뜻을 알린다. 사람에게 하는 말은 항상 `request_reply`로 보내고, 답 글이 현관에 가기 전에 난 오류(`RESEND_ERRORS`)에만 한 번 더 보내고, 그 밖의 오류에는 더 보내지 않은 채 턴을 끝내게 한다. 현관 기록(`src/contract/v2.md`의 "현관 기록")은 자료로만 읽어 옛 부탁을 다시 실행하지 않고, 기록에도 세션에도 없는 앞 대화는 모른다고 답하게 한다. 클러스터의 지난 일은 진단을 따른다. 클러스터를 봐야 답할 수 있는 질문은 진단 작업자에게 맡기고 시작·결과·받지 못한 까닭을 알리게 한다. 진단이 꺼진 감독은 작업자 도구에 `unknown_tool`로 답하고, 지시가 그때 할 말을 적는다. 기본 시스템 프롬프트는 글로 쓴 답이 사용자에게 보인다고 알려 주므로, 이 지시가 없으면 글로만 답하고 턴을 끝낼 수 있다. `--append-system-prompt`는 요청의 `system`에 들어가고, MCP `initialize`의 `instructions`와 관리 CLAUDE.md는 `messages`에 들어간다(2.1.348 실측).
    - **출구 프록시:** 세션 ns에는 DNS가 없고 바깥 길은 세션 전용 출구 프록시(CONNECT, 허용 목록)뿐이다. 차트는 본체 컨테이너에 `HTTPS_PROXY=http://<clusterIP>:<port>` 하나를 준다(homelab `olive.sessionEgress.proxyURL`). 진입점이 그 값을 한 번 읽어(`bodyProxyFromEnv`, `src/body/config.ts`) `http://<호스트>[:<포트>]` 꼴만 받고 URL 파서로 맞춘 그 값을 넘긴다. 자격(`user:pass@`)·경로·질의·조각·`http` 밖 scheme·공백이 있으면 Claude를 띄우지 않고 **81**이며 값은 로그에 남기지 않는다. 없으면 넘기지 않고 로그를 남긴 뒤 이어 간다(세션 ns 밖의 시험·로컬). Claude Code는 `https_proxy`·`HTTPS_PROXY`·`http_proxy`·`HTTP_PROXY` 차례로 처음 있는 값을 쓰고(공식 문서 network-config, 2.1.347 배포본에서 같은 차례 확인) 루프백 WebSocket은 프록시로 보내지 않는다. 본체 쪽 연결은 경로 유닉스 소켓과 MCP 연결기의 stdio뿐이라 `NO_PROXY`는 넘기지 않는다.
 5. **자격 값의 자리:** 메모리·소켓·Claude의 환경뿐이다. 디스크·로그·본체 init의 argv·환경에 두지 않는다(`test/body/init.test.ts`가 정확 일치 0을 본다).
 6. **끝내기(J3):** SIGTERM·SIGINT면 Claude에 SIGTERM, **4초** 안에 끝나지 않으면 SIGKILL, 그 뒤 0으로 끝난다. 본체 init 전체가 5초 안에 끝난다. 신호는 띄운 핸들로만 보낸다.

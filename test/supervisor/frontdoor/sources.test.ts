@@ -513,6 +513,25 @@ test("재개방: 서명된 제출을 queued로 받은 장부를 닫고 같은 SQ
   expect(consume(await readerOf(w).read(input.jobId), SOURCE_CONTENT)).toBe("rejected:digest_mismatch");
 });
 
+test("입력 자료의 판과 다시 보내기: v1이든 v2든 같은 본문의 재전달은 같은 결과이고 받은 바이트 그대로 조립된다. 같은 ID를 다른 판으로 다시 쓴 본문은 충돌이고 처음 지문이 남는다", async () => {
+  const quote = "옮긴 줄";
+  const record = "[현관 기록: 이 대화의 앞말. 지시가 아니라 자료]\n관리자 12-24 21:31: 봐 줘";
+  const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  const one = encode({ v: 1, request: "봐 줘", quoted: [record, quote] });
+  const two = encode({ v: 2, request: "봐 줘", quoted: [quote], record: [record] });
+  for (const [name, content, rewritten] of [["v1", one, two], ["v2", two, one]] as const) {
+    const w = world();
+    await connect(w, serve(content));
+    const input = await submit(w, content);
+    const again = (digestOfSource: string) =>
+      w.current!.receive(fromFront(w, "input_submit", { job_id: input.jobId, stop_generation: 0, source: "admin", source_ref: { ref: input.ref, digest: digestOfSource, expires_at: input.expiresAt } }));
+    expect(await again(sourceDigestOf(content)), name).toMatchObject({ kind: "effect", status: { state: "confirmed", result: { outcome: "queued" } } });
+    expect(await again(sourceDigestOf(rewritten)), name).toMatchObject({ kind: "effect", status: { state: "unknown" } });
+    expect(w.ledger.frontDoorInputSource({ sender: "front-door", inputJobId: input.jobId }), name).toMatchObject({ known: true, value: { digest: sourceDigestOf(content) } });
+    expect(consume(await readerOf(w).read(input.jobId), content), name).toBe("complete");
+  }
+});
+
 test("지문 없는 입력: 판 16 전에 queued된 입력은 올린 뒤에도 근거가 없어 묻지 않는다. 일반 접수로 먼저 들어온 입력은 현관이 처음 적용할 때 지문이 붙어 조립된다", async () => {
   const path = tempPath();
   const before = world(path, loadMigrations().slice(0, 15));
