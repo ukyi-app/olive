@@ -162,6 +162,7 @@ test("접수의 판단: 관리자의 말이고 계정 하나로 정해질 때만
 
 describe("시작과 다시 내기", () => {
   const ROW = { target: "reviewer", role: "pr_review", instance: "3", storage: "store-r", keyId: "key-r", active: true } as const;
+  const ATTACHED = { connection: 1, target: ROW.target, principal: { kind: "worker_executor", role: ROW.role, instance: ROW.instance, storage: ROW.storage }, keyId: ROW.keyId, hello: { profile_revision: "profile-1", policy_revision: "policy-1" } } as const;
   const CLAIM = { digest: INPUT.bundle_digest, length: INPUT.bundle.length };
   function queued() {
     const time = { at: NOW };
@@ -174,13 +175,17 @@ describe("시작과 다시 내기", () => {
     const common = { ledger, random: { bytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)) }, signer: { seal: (input: Parameters<typeof sealEnvelope>[0]) => sealEnvelope(input, key) }, sink: { send: async (envelope: Envelope) => (sent.push(envelope), "sent" as const) }, intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 } };
     const base = { assignment: { allowed: [], registrations: [ROW], expected: { profile_revision: "profile-1", policy_revision: "policy-1" } }, accounts: [], plans: [], queue: { alertMaxWaitMs: 60_000, requestBudget: { admin: 1, alert: 1 } }, originOf: () => "admin" as const };
     const on = withReview(base, { assignDeadlineMs: 1_500_000, runTokens: 100_000 });
-    const beat = async (claim: BundleClaim | null, policy = on) => {
+    const tick = async (claim: BundleClaim | null, policy = on, over: Partial<AssignLoopPorts> = {}) => {
       const asked: unknown[] = [];
       const ports: AssignLoopPorts = {
-        ...common, connections: { candidates: () => ok([]) }, withheld: { executors: () => ok([]) }, facts: { facts: () => ({}) }, credentials: { reference: async () => ({ known: false }) },
+        ...common, connections: { candidates: () => ok([ATTACHED]) }, withheld: { executors: () => ok([]) }, facts: { facts: () => ({}) }, credentials: { reference: async () => ({ known: false }) },
         ...(claim === null ? {} : { bundles: { claim: (query) => (asked.push(query), claim) } }),
+        ...over,
       };
-      const result = await assignAndStartTick(ports, policy, (time.at += 1));
+      return { result: await assignAndStartTick(ports, policy, (time.at += 1)), asked };
+    };
+    const beat = async (...given: Parameters<typeof tick>) => {
+      const { result, asked } = await tick(...given);
       if (result.kind !== "ran") throw new Error(JSON.stringify(result));
       return { starts: result.starts, asked };
     };
@@ -188,7 +193,7 @@ describe("시작과 다시 내기", () => {
       const run = ledger.getRun(runId);
       return run.known ? run.value?.state : null;
     };
-    return { time, runId, sent, common, base, on, beat, stateOf };
+    return { time, runId, sent, common, base, on, tick, beat, stateOf };
   }
 
   test("묶음의 지문과 길이를 확인한 뒤에만 시작을 적어 지시에 싣고, 다시 낼 때도 같은 묶음을 싣는다", async () => {
@@ -223,6 +228,37 @@ describe("시작과 다시 내기", () => {
       const { starts } = await q.beat(claim, policy?.(q));
       expect([name, starts, q.sent, q.stateOf()] as unknown[]).toEqual([name, [{ runId: q.runId, ...expected }], [], state]);
     }
+  });
+
+  test("배정된 뒤 지정 실행기가 끊겼으면 시작도 송신 표식도 적지 않고 닫는다. 연결을 읽지 못하면 대기로 둔다", async () => {
+    const ready: BundleClaim = { kind: "ready", claim: CLAIM };
+    const other = { ...ATTACHED, principal: { ...ATTACHED.principal, storage: "store-x" } };
+    for (const [name, attached] of [["없음", []], ["다른 저장소로 다시 붙음", [other]]] as const) {
+      const q = queued();
+      const { starts } = await q.beat(ready, q.on, { connections: { candidates: () => ok(attached) } });
+      expect([name, starts, q.sent, q.stateOf()] as unknown[]).toEqual([name, [{ runId: q.runId, outcome: "executor_absent", closed: true }], [], "not_started"]);
+    }
+    const q = queued();
+    let reads = 0;
+    const flaky = { candidates: () => ((reads += 1) === 1 ? ok([ATTACHED]) : ({ known: false } as const)) };
+    expect([(await q.beat(ready, q.on, { connections: flaky })).starts, q.sent, q.stateOf()] as unknown[]).toEqual([[{ runId: q.runId, outcome: "candidates_unknown" }], [], "queued"]);
+    await q.beat(ready);
+    expect(q.stateOf()).toBe("preparing");
+  });
+
+  test("끈 감독은 접수가 닫혔거나 다른 읽기가 모름이어도 대기 리뷰를 닫고, 켠 감독은 그대로 둔다", async () => {
+    const shut = { intake: { intakeOpen: () => false, stopGeneration: () => 0 } };
+    const blind = { connections: { candidates: () => ({ known: false }) as const } };
+    for (const [over, stopped] of [[shut, { kind: "not_run", reason: "intake_closed" }], [blind, { kind: "not_run", reason: "read_unknown", read: "candidates" }]] as const) {
+      const q = queued();
+      expect([(await q.tick(null, q.on, over)).result, q.stateOf()] as unknown[]).toEqual([stopped, "queued"]);
+      expect([(await q.tick(null, q.base, over)).result, q.stateOf()] as unknown[]).toEqual([{ ...stopped, closed: [{ runId: q.runId, outcome: "review_off", closed: true }] }, "not_started"]);
+      expect((await q.tick(null, q.base, over)).result as unknown).toEqual(stopped);
+    }
+    const q = queued();
+    const unsure = { intake: { intakeOpen: () => false, stopGeneration: () => null } };
+    expect([(await q.tick(null, q.base, unsure)).result, q.stateOf()] as unknown[]).toEqual([{ kind: "not_run", reason: "intake_closed" }, "queued"]);
+    expect([(await q.tick(null, q.base, { ...shut, beatValid: () => false })).result, q.stateOf()] as unknown[]).toEqual([{ kind: "not_run", reason: "intake_closed" }, "queued"]);
   });
 });
 

@@ -405,13 +405,13 @@ function activeExecutors(content: Uint8Array): { readonly sessions: string[]; re
 }
 
 // 배정 박자가 맡기지 못한 부탁과 시작하지 않은 실행 가운데 까닭이 작업자 실행기 쪽에 있는 것. key는 같은 항목을 박자마다 되풀이해 적지 않게 묶는 이름이다.
-function executorHolds(result: Extract<TickResult, { kind: "ran" }>): { readonly key: string; readonly fields: LogFields }[] {
+function executorHolds(result: TickResult): { readonly key: string; readonly fields: LogFields }[] {
   const out: { key: string; fields: LogFields }[] = [];
-  for (const start of result.starts) {
+  for (const start of result.kind === "ran" ? result.starts : (result.closed ?? [])) {
     if (start.outcome === "withheld" && start.reason === "policy_mismatch") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.reason, executor: start.executorId } });
-    if (start.outcome === "policy_stale" || start.outcome === "author_off" || start.outcome === "review_off" || start.outcome === "bundle_unusable") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
+    if (start.outcome === "policy_stale" || start.outcome === "author_off" || start.outcome === "review_off" || start.outcome === "executor_absent" || start.outcome === "bundle_unusable") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
   }
-  for (const request of result.requests) {
+  for (const request of result.kind === "ran" ? result.requests : []) {
     if (request.outcome !== "skipped" || request.pick.kind !== "held" || request.pick.reason !== "no_executor") continue;
     out.push({ key: request.ref, fields: { ref: request.ref, reason: request.pick.reason, holds: tally(request.pick.holds.map((hold) => hold.reason)) } });
   }
@@ -952,8 +952,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 잊는다(중간에 멈춘 박자의 목록에는 남은 항목이 빠져 있다).
   let heldBefore: ReadonlyMap<string, string> = new Map();
   const noteHolds = (result: TickResult): void => {
-    if (result.kind !== "ran") return;
-    const seen = new Map(result.halted === null ? [] : heldBefore);
+    const seen = new Map(result.kind === "ran" && result.halted === null ? [] : heldBefore);
     for (const { key, fields } of executorHolds(result)) {
       const text = JSON.stringify(fields);
       if (heldBefore.get(key) !== text) log("assign_held", fields);

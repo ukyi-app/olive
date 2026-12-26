@@ -3,7 +3,7 @@
 // 소켓·타이머·시계·난수를 직접 부르지 않는다.
 //
 // 지키는 것:
-// 1. 닫혔거나 모르면 쓰지 않는다. 접수, 정지 세대, 대기 부탁 목록, 후보 연결, 맡기지 않을 실행기, 시작 판단의 읽기 넷을 쓰기 전에 모두 읽고,
+// 1. 닫혔거나 모르면 새 일을 쓰지 않는다. 접수, 정지 세대, 대기 부탁 목록, 후보 연결, 맡기지 않을 실행기, 시작 판단의 읽기 넷을 쓰기 전에 모두 읽고,
 //    하나라도 닫힘·모름·틀림이면 그 박자에는 잇기도 시작도 부르지 않는다. 쓰기 직전마다 접수를 다시 본다(포트가 비동기라 박자 중에 닫힐 수 있다).
 //    잇기의 고르기는 그때마다 후보 연결을 다시 읽는다: 사실·자격을 기다리는 사이 같은 실행기의 연결이 다른 인사로 바뀔 수 있다.
 // 2. 잇기는 pickAssignment가 assign을 낸 부탁만, 난수 포트에서 만든 새 실행 ID로 한다. 한 부탁의 보류·거절·실패는 그 부탁만 건너뛴다.
@@ -13,7 +13,8 @@
 //    장부의 미응답 지시로 한다).
 // 5. 맡기지 않을 실행기(withheld)에는 새 부탁을 잇지 않고, 그 실행기에 이미 배정된 대기 실행도 startRun 직전에 막는다.
 //    후보에서 빼기만 하면 이미 배정된 대기 실행은 장부 목록에서 따로 골라 시작되므로 두 자리 모두에서 본다.
-// 6. 줄의 정책 revision이 지금 기대와 다른 대기 실행과, 맡길 수 없게 된 작성·자체 리뷰의 대기 실행은 시작하지 않고 닫는다.
+// 6. 줄의 정책 revision이 지금 기대와 다른 대기 실행과, 맡길 수 없게 된 작성·자체 리뷰의 대기 실행은 시작하지 않고 닫는다. 뒤의 닫기는 접수가
+//    닫혔거나 다른 읽기가 모름이어도 한다. 지정 실행기가 지금 붙어 있지 않은 작성·자체 리뷰도 시작을 적지 않고 닫는다.
 // 7. 작성·자체 리뷰와 다른 작업자 실행은 앞의 실행이 자리를 놓을 때까지 뒤의 부탁을 배정하지 않는다: 기한은 배정 때부터 흐른다.
 //
 // 시작 판단은 쓰기 전에 읽은 장부 하나로 한다. 그래서 이번 박자에 이은 실행은 다음 박자의 읽기에서 시작 후보가 된다.
@@ -180,6 +181,10 @@ export type StartOutcome =
   | { readonly runId: string; readonly outcome: "policy_stale"; readonly closed: boolean }
   // 작성(author_off)이나 자체 리뷰(review_off)의 대기 실행인데 그 역할을 맡기지 않는 감독이거나 지정 실행기의 활성 등록이 없다. 위와 같이 닫았다.
   | { readonly runId: string; readonly outcome: "author_off" | "review_off"; readonly closed: boolean }
+  // 작성이나 자체 리뷰인데 지정 실행기가 지금 붙어 있지 않다. startRun을 부르지 않고 위와 같이 닫았다.
+  | { readonly runId: string; readonly outcome: "executor_absent"; readonly closed: boolean }
+  // 위를 가릴 후보 연결을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
+  | { readonly runId: string; readonly outcome: "candidates_unknown" }
   // 저장한 질문을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
   | { readonly runId: string; readonly outcome: "brief_unread" }
   // 저장한 질문을 쓸 수 없다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed가 거짓이면 닫기를 적지 못했다).
@@ -195,9 +200,10 @@ export type StartOutcome =
 // 멈춘 대기 부탁의 ref를 읽지 못하면(ref getter, 목록의 빈 원소) 앞서 결과를 낸 항목이나 null로 남는다.
 export type HaltedAt = { readonly step: "start"; readonly runId: string } | { readonly step: "assign"; readonly ref: string };
 
+// not_run의 closed는 새 일을 하지 못한 박자가 닫은 대기 실행(author_off, review_off)이다. 없으면 칸이 없다.
 export type TickResult =
-  | { readonly kind: "not_run"; readonly reason: "malformed_now" | "intake_closed" | "stop_generation_unknown" | "policy_rejected" }
-  | { readonly kind: "not_run"; readonly reason: "read_unknown"; readonly read: LoopRead }
+  | { readonly kind: "not_run"; readonly reason: "malformed_now" | "intake_closed" | "stop_generation_unknown" | "policy_rejected"; readonly closed?: readonly StartOutcome[] }
+  | { readonly kind: "not_run"; readonly reason: "read_unknown"; readonly read: LoopRead; readonly closed?: readonly StartOutcome[] }
   | {
       readonly kind: "ran";
       readonly starts: readonly StartOutcome[];
@@ -344,7 +350,7 @@ const assignsLong = (policy: AssignLoopPolicy): boolean => policy.plans.some((pl
 
 // 작성이나 자체 리뷰의 대기 실행을 지금 정책으로는 맡길 수 없는가(실행 계획이 없거나 지정 실행기의 활성 등록이 없음). 시작을 적으면 받을 실행기가 없어 종료
 // 근거가 오지 않고, 그 실행이 하나뿐인 작업자 자리를 쥔다. 지정 실행기의 이름을 읽지 못하면 등록이 없다고 볼 근거가 없어 닫지 않는다.
-function longOff(run: SchedulerRun, row: Run | undefined, policy: AssignLoopPolicy): "author_off" | "review_off" | null {
+function longOff(run: Pick<SchedulerRun, "role" | "state">, row: Run | undefined, policy: AssignLoopPolicy): "author_off" | "review_off" | null {
   const { role } = run;
   if (!isLong(role) || run.state !== "queued") return null;
   const off = LONG[role]!;
@@ -362,6 +368,38 @@ function closeQueued(ports: AssignLoopPorts, runId: string, stopGeneration: numb
   const call = callAfterGate(() => { const ledger = ports.ledger; return { receiver: ledger, fn: ledger.recordStopInstruction, args: [stopInput] }; }, () => beatValid(ports));
   if (call.kind === "closed") return "beat_closed";
   return call.kind !== "threw" && isObject(call.value) && call.value.ok === true;
+}
+
+// 맡길 수 없게 된 작성과 자체 리뷰의 대기 실행을 모두 닫아 closed에 적는다. 박자 유효 문이 닫히면 그 자리의 실행 ID를 돌려준다.
+function closeOff(ports: AssignLoopPorts, policy: AssignLoopPolicy, lines: Iterable<readonly [Pick<SchedulerRun, "runId" | "role" | "state">, Run | undefined]>, stopGeneration: number, now: number, closed: StartOutcome[]): string | null {
+  for (const [run, row] of lines) {
+    const outcome = longOff(run, row, policy);
+    if (outcome === null) continue;
+    const done = closeQueued(ports, run.runId, stopGeneration, now);
+    if (done === "beat_closed") return run.runId;
+    closed.push({ runId: run.runId, outcome, closed: done });
+  }
+  return null;
+}
+
+// 새 일을 하지 못하는 박자의 닫기. 접수가 열리기를 기다리면, 끄는 동안 접수가 닫힌 감독은 대기 줄을 남긴다. 그 줄을 모르는 앞 이미지로 되돌리면
+// 그 감독이 시작을 적어 작업자 자리가 묶인다. 닫기는 새 일을 열지 않는다.
+function closeOffShut(ports: AssignLoopPorts, policy: AssignLoopPolicy, now: number): readonly StartOutcome[] {
+  const closed: StartOutcome[] = [];
+  try {
+    const stopGeneration = ports.intake.stopGeneration();
+    const runs = stopGeneration === null ? null : readList<Run>(() => ports.ledger.listRuns());
+    if (stopGeneration !== null && runs !== null) closeOff(ports, policy, runs.map((run) => [run, run] as const), stopGeneration, now, closed);
+  } catch {
+    // 앞서 닫은 것은 그대로 낸다. 나머지는 다음 박자가 다시 본다.
+  }
+  return closed;
+}
+
+// 그 실행기가 지금 붙어 있는가. 후보 연결을 읽지 못하면 null이다.
+function isAttached(ports: AssignLoopPorts, executorId: unknown): boolean | null {
+  const connections = readList<Candidate>(() => ports.connections.candidates());
+  return connections === null ? null : connections.some((connection) => candidateName(connection) === executorId);
 }
 
 function intakeOpen(intake: IntakeSource): boolean {
@@ -485,7 +523,10 @@ function mustWait(ledger: AssignLoopLedger, policy: AssignLoopPolicy, role: Role
 export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignLoopPolicy, now: number): Promise<TickResult> {
   if (!isTime(now)) return { kind: "not_run", reason: "malformed_now" };
   const snapshot = readAll(ports, policy, now);
-  if ("kind" in snapshot) return snapshot;
+  if ("kind" in snapshot) {
+    const closed = closeOffShut(ports, policy, now);
+    return closed.length === 0 ? snapshot : { ...snapshot, closed };
+  }
   let plan: ReturnType<typeof planNext>;
   try {
     plan = planNext(snapshot.view, policy.queue);
@@ -501,17 +542,12 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
   // 부르는 쪽이 잃고, 그 실행은 아무도 모르는 채 자리를 쥔다. 포트의 예외는 항목 안에서 구별된 결과가 되고, 이 catch는 그 밖의 예외를 받는다.
   try {
     // 시작 후보가 아닌 줄도 닫는다: 작성의 예산은 진단만의 한도를 넘을 수 있어, 작성을 끈 감독에서는 후보가 되지 못한 채 남는다.
-    const off = new Set<string>();
-    for (const run of snapshot.view.runs) {
-      const outcome = longOff(run, snapshot.rows.get(run.runId), policy);
-      if (outcome === null) continue;
-      at = { step: "start", runId: run.runId };
-      if (!intakeOpen(ports.intake)) return halt("intake_closed");
-      const closed = closeQueued(ports, run.runId, snapshot.stopGeneration, now);
-      if (closed === "beat_closed") return halt("beat_closed");
-      off.add(run.runId);
-      starts.push({ runId: run.runId, outcome, closed });
+    const haltedOff = closeOff(ports, policy, snapshot.view.runs.map((run) => [run, snapshot.rows.get(run.runId)] as const), snapshot.stopGeneration, now, starts);
+    if (haltedOff !== null) {
+      at = { step: "start", runId: haltedOff };
+      return halt("beat_closed");
     }
+    const off = new Set(starts.map((start) => start.runId));
     // 시작을 먼저 한다: 판단은 박자 처음의 읽기로 했으므로, 잇기의 비동기 포트를 기다리는 동안 그 판단과 봉투의 시각이 낡지 않게 한다.
     for (const candidate of plan.candidates) {
       if (off.has(candidate.runId)) continue;
@@ -533,6 +569,21 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
       if (withheld !== null) {
         starts.push({ runId: candidate.runId, outcome: "withheld", ...withheld });
         continue;
+      }
+      // 붙지 않은 실행기에 시작을 적으면 송신 표식만 남는다. 다시 보내기 전에 감독이 다시 뜨면 자동 닫기가 그 표식 때문에 거절되어 관리자가 풀 때까지
+      // 자리가 묶인다. 진단에는 걸지 않는다: 진단의 대기 줄은 실행기가 없어도 시작을 적고 재전송이 잇는다.
+      if (isLong(row?.role ?? null)) {
+        const attached = isAttached(ports, row?.executorId);
+        if (attached === null) {
+          starts.push({ runId: candidate.runId, outcome: "candidates_unknown" });
+          continue;
+        }
+        if (!attached) {
+          const closed = closeQueued(ports, candidate.runId, snapshot.stopGeneration, now);
+          if (closed === "beat_closed") return halt("beat_closed");
+          starts.push({ runId: candidate.runId, outcome: "executor_absent", closed });
+          continue;
+        }
       }
       const started = await startOne(ports, candidate.runId, row, snapshot.stopGeneration, now);
       if (started === "beat_closed") return halt("beat_closed");
