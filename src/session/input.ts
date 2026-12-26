@@ -60,11 +60,14 @@ export const TURN_CHECK_MS = 20_000;
 export const OWED_RETRY_MS = 3_000;
 
 // 경보가 이 글 그대로를 센다: 값을 싣지 않는다. 모두 REPORT_WAIT_MS를 기다려 확인한 뒤에만 남긴다.
-// 막힌 것을 확인한 때와, 그 뒤 온 말에 넣지 않을 때마다 한 줄이다.
+// 막힌 것을 확인한 때, 그 뒤 온 말에 넣지 않을 때, 막힌 채 BLOCKED_REPEAT_MS가 지날 때마다 한 줄이다.
 export const BLOCKED_ALERT = "경보: 까닭을 모르는 blocked라 세션 입력을 넣지 않는다";
 // 보고를 잃은 턴마다 한 줄이다. 그 세션은 끝낸다.
 export const ERROR_ALERT = "경보: 턴의 끝을 알리는 보고 없이 error라 세션 입력을 넣지 않는다";
 export const SILENT_ALERT = "경보: 턴의 끝을 알리는 보고 없이 쉬는 상태라 세션 입력을 넣지 않는다";
+// 막힘이 이어지는 동안 BLOCKED_ALERT를 다시 내는 간격. 줄을 읽는 쪽(homelab의 vector)은 한 시간 넘게 묵은 줄을 버리고 다시 뜰 때 아직 긁히지 않은 값을 잃는다.
+// 어느 한 시간에도 두 줄이 들어가야 하나를 잃어도 다음 줄이 메운다: 이 간격에 상태를 보는 틈(TURN_CHECK_MS)을 더해도 30분보다 짧다.
+export const BLOCKED_REPEAT_MS = 20 * 60_000;
 
 // 넣지 않은 말에 내는 글. 봇의 공개 검사에 걸리는 꼴이면 답 전체가 버려진다.
 const PUT_OFF = "이 말은 처리하지 않았으니 나중에 다시 보내 주세요.";
@@ -153,6 +156,8 @@ export class SessionInputs {
   // 보고 없이 본 상태. REPORT_WAIT_MS 뒤에도 그대로인지 다시 본다. stuck은 blocked가 그대로인 것을 확인한 뒤다.
   private suspect: Suspect | null = null;
   private stuck = false;
+  // BLOCKED_ALERT를 마지막으로 낸 때.
+  private alertedAt = 0;
   // 넣었고 그 턴의 끝을 아직 확인하지 못한 말. turn은 그 턴의 식별자이고 시작 보고를 받기 전에는 null이다.
   private waiting: { turn: string | null } | null = null;
   // 다음 말을 연 턴의 식별자. 그 턴의 훅이 다시 와도 뒤의 말의 것으로 보지 않는다.
@@ -271,10 +276,16 @@ export class SessionInputs {
       this.log(state === "error" ? ERROR_ALERT : SILENT_ALERT);
       return this.turnEnded("unknown", failed);
     }
-    if (!this.stuck) this.log(BLOCKED_ALERT);
+    // 상태를 읽는 사이 정지가 적혔으면 경보만 내지 않는다. 벽시계가 뒤로 가도 간격 하나 안팎으로 다시 내게 차이의 크기로 잰다.
+    if (this.liveRun() !== null && (!this.stuck || Math.abs(this.options.now() - this.alertedAt) >= BLOCKED_REPEAT_MS)) this.alertBlocked();
     this.stuck = true;
     if (this.word?.calls === 0) this.owed = FAILURE_NOTICES.error;
     this.revisitIn((await this.payOwed(failed, stop)) ? TURN_CHECK_MS : OWED_RETRY_MS, failed);
+  }
+
+  private alertBlocked(): void {
+    this.alertedAt = this.options.now();
+    this.log(BLOCKED_ALERT);
   }
 
   private unexplained(readiness: InsertReadiness): Suspect | null {
@@ -585,7 +596,7 @@ export class SessionInputs {
       }
       const state = this.unexplained(readiness);
       if (state === "blocked" && this.stuck) {
-        log(BLOCKED_ALERT);
+        this.alertBlocked();
         return this.putOff(body, epoch, BLOCKED_NOTICE, failed, stop);
       }
       if (state !== null) this.doubt(state, failed);
