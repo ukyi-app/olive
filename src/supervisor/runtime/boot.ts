@@ -542,7 +542,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   if (settings.testReply === true && liveFront === null) return fail("config", SUPERVISOR_EXIT.config, "testReply");
   const ledgerCopyNamespace = settings.ledgerCopyNamespace;
   if (ledgerCopyNamespace !== undefined && ledgerCopyPairProblem(true, ledgerCopyNamespace) !== null) return fail("config", SUPERVISOR_EXIT.config, "ledgerCopyNamespace");
-  if (settings.author !== undefined && (settings.diagnosis === undefined || !authorSettingsFit(settings.author))) return fail("config", SUPERVISOR_EXIT.config, "author");
+  if (settings.author !== undefined && (settings.diagnosis === undefined || !authorSettingsFit(settings.author, settings.assign.queue.requestBudget.admin))) return fail("config", SUPERVISOR_EXIT.config, "author");
   const testReplyOn = settings.testReply === true && liveFront !== null;
   const waitAlarm = createResultWaitAlarm(waitLimit);
   // 결과 없음 판정의 근거(실행기의 failed_stopped 답, D-147). 답 줄이 적고 결과 검사 박자가 읽는다. 프로세스에 하나다.

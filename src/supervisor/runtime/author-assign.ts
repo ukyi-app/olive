@@ -27,8 +27,9 @@ export interface AuthorSettings {
 }
 // 원본 2분, 작성 30분, 수집 1분, 시험 2분과 시작 대기, 보고의 여유. 이보다 짧으면 끝까지 간 작업의 결과를 실행기가 버린다.
 export const AUTHOR_DEADLINE_MIN_MS = 40 * 60_000;
-export const authorSettingsFit = ({ assignDeadlineMs, runTokens }: AuthorSettings): boolean =>
-  Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs > AUTHOR_DEADLINE_MIN_MS && Number.isSafeInteger(runTokens) && runTokens > 0;
+// adminTokens는 작성을 더하기 전의 관리자 요청 한도다. 더한 한도(withAuthor)가 안전한 정수를 넘으면 시작 판단이 정책 전체를 거절해 진단까지 멈춘다.
+export const authorSettingsFit = ({ assignDeadlineMs, runTokens }: AuthorSettings, adminTokens: number): boolean =>
+  Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs > AUTHOR_DEADLINE_MIN_MS && Number.isSafeInteger(runTokens) && runTokens > 0 && Number.isSafeInteger(adminTokens + runTokens);
 
 export function authorFromEnv(env: Readonly<Record<string, string | undefined>>): AuthorEnv {
   const raw = (name: AuthorEnvName) => env[name] ?? "";
@@ -36,8 +37,8 @@ export function authorFromEnv(env: Readonly<Record<string, string | undefined>>)
   for (const name of AUTHOR_ENV) if (raw(name) === "") return { ok: false, name, problem: "missing" };
   for (const name of AUTHOR_ENV) if (!COUNT.test(raw(name))) return { ok: false, name, problem: "invalid" };
   const value: AuthorSettings = Object.freeze({ assignDeadlineMs: Number(raw("OLIVE_AUTHOR_ASSIGN_DEADLINE_MS")), runTokens: Number(raw("OLIVE_AUTHOR_RUN_TOKENS")) });
-  // 위의 꼴을 지난 예산은 늘 맞으므로 여기서 어긋나는 것은 기한뿐이다.
-  return authorSettingsFit(value) ? { ok: true, value } : { ok: false, name: "OLIVE_AUTHOR_ASSIGN_DEADLINE_MS", problem: "invalid" };
+  // 위의 꼴을 지난 예산은 진단의 한도(같은 꼴)와 더해도 늘 맞으므로 여기서 어긋나는 것은 기한뿐이다. 실제 한도와의 합은 조립(boot.ts)이 본다.
+  return authorSettingsFit(value, 0) ? { ok: true, value } : { ok: false, name: "OLIVE_AUTHOR_ASSIGN_DEADLINE_MS", problem: "invalid" };
 }
 
 // 실행 줄의 snapshot digest. 기준은 부탁의 글에 고정돼 있어 "snapshot 없음"의 표지 "olive-author/no-snapshot"의 SHA-256이다.

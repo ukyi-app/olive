@@ -301,8 +301,11 @@ test("실행 계획과 한도: 진단의 계획 뒤에 작성 하나를 더하�
   expect(made.plans.map(({ role }) => role)).toEqual(["diagnosis", "code_author"]);
   expect(made.plans[1]).toMatchObject({ budgetLeft: 1_000_000, runDurationMs: 2_700_000 });
   expect(made.queue).toEqual({ alertMaxWaitMs: 1, requestBudget: { admin: 1_200_000, alert: 100_000 } });
-  const fits = (assignDeadlineMs: number, runTokens = 1) => authorSettingsFit({ assignDeadlineMs, runTokens });
+  const fits = (assignDeadlineMs: number, runTokens = 1, adminTokens = 200_000) => authorSettingsFit({ assignDeadlineMs, runTokens }, adminTokens);
   expect([fits(AUTHOR_DEADLINE_MIN_MS), fits(AUTHOR_DEADLINE_MIN_MS + 1), fits(Number.NaN), fits(AUTHOR_DEADLINE_MIN_MS + 1, 0)]).toEqual([false, true, false, false]);
+  // 더한 한도가 안전한 정수인 데까지만 받는다.
+  const most = Number.MAX_SAFE_INTEGER - 200_000;
+  expect([fits(2_700_000, most), fits(2_700_000, most + 1)]).toEqual([true, false]);
 });
 
 describe("환경 값", () => {
