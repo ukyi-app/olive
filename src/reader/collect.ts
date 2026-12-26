@@ -77,7 +77,10 @@ export async function collect(target: Target, proxy: string, signal: AbortSignal
     const checked = settle(() => ({ target: targetOf(target) }));
     if (!checked.ok) throw new Stop("target_invalid");
     const bag = await (checked.target.kind === "file" ? collectFile(checked.target, api) : collectPull(checked.target, api));
-    return { ok: true, ...bag.close(), requests };
+    const made = bag.close();
+    // 요청의 타이머는 본문을 받으면 꺼진다. 마지막 응답을 읽는 시간은 여기서만 보인다.
+    if (performance.now() >= deadline) throw new Stop("timed_out");
+    return { ok: true, ...made, requests };
   } catch (error) {
     if (!(error instanceof Stop)) throw error;
     return { ok: false, reason: error.reason, code: error.code, retry_at: error.retryAt, requests };

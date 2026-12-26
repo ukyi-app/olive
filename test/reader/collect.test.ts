@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { gitBlobSha } from "../../src/author/git-object.ts";
 import { BATCH_MAX_BYTES, readBatch, SOURCES_MAX } from "../../src/reader/batch.ts";
 import { collect, COLLECT_LIMITS, REQUESTS_MAX, type Target } from "../../src/reader/collect.ts";
@@ -316,6 +316,26 @@ test("수집: 시간의 상한은 요청 하나가 아니라 모두를 더해 �
   const cancel = new AbortController();
   setTimeout(() => cancel.abort(), 100);
   expect(await why(PULL, {}, cancel.signal)).toEqual(["cancelled", null]);
+});
+
+test("수집: 마지막 응답을 읽는 사이에 기한이 지나면 묶음을 주지 않는다", async () => {
+  // 읽는 데 걸린 시간을 흉내 낸다: 마지막 응답을 보낸 뒤로 시계가 기한만큼 앞선다.
+  const real = performance.now.bind(performance);
+  let late = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => real() + late);
+  try {
+    for (const [target, answer, requests] of [[PULL, pullAnswers(), 3], [FILE, file(contents("글")), 2]] as const) {
+      Object.assign(github, { requests: [] });
+      late = 0;
+      github.answer = (path, page) => {
+        if (github.requests.length === requests) late = COLLECT_LIMITS.deadlineMs;
+        return answer(path, page);
+      };
+      expect(await run(target)).toEqual({ ok: false, reason: "timed_out", code: null, retry_at: null, requests });
+    }
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 test("수집: 닫힌 모양이 아닌 대상은 아무것도 보내지 않고 거절한다", async () => {
