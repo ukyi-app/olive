@@ -90,7 +90,7 @@ async function writeFiles(folder: string, files: readonly ArchiveFile[], signal:
   }
 }
 
-async function remove(folder: string): Promise<WorkspaceRejected | null> {
+export async function remove(folder: string): Promise<WorkspaceRejected | null> {
   try {
     await rm(folder, { recursive: true, force: true });
     return null;
