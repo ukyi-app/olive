@@ -27,11 +27,12 @@ export type Mismatch =
   | "model_switched";
 
 export type Failure =
-  // 줄이 JSON 객체가 아니거나, init이나 result가 둘이거나, init 앞에 모델의 줄이 왔다.
+  // 줄이 JSON 객체가 아니거나, init이나 result가 둘이거나, 모델의 줄이나 result가 init보다 먼저 왔다.
   | "invalid_stream"
   // init 없이 끝났다. 샌드박스를 세우지 못한 끝도 이것이다.
   | "no_init"
   | "no_result"
+  // request_forbidden이 붙은 403도 이것이다.
   | "api_error"
   | "execution_error"
   | "exit_nonzero"
@@ -97,7 +98,7 @@ export const OUTPUT_SCHEMA = {
     options: {
       type: "array",
       items: { type: "string" },
-      description: `needs_input일 때만 선택지 ${OPTION_LIMITS.min}~${OPTION_LIMITS.max}개(각 ${OPTION_LIMITS.chars}자 이하). 그 밖에는 빈 목록.`,
+      description: `needs_input일 때만 서로 다른 선택지 ${OPTION_LIMITS.min}~${OPTION_LIMITS.max}개(각 ${OPTION_LIMITS.chars}자 이하). 그 밖에는 빈 목록.`,
     },
     checks: NOTES_SCHEMA("확인할 것: 묻지 않고 가정한 내용."),
     risks: NOTES_SCHEMA("남은 위험."),
@@ -128,7 +129,14 @@ function parseNotes(value: unknown): Note[] | null {
   return notes.slice(0, NOTE_LIMITS.items);
 }
 
-// 칸이 빠지거나 더 있거나 꼴이 다르면 null. 길이와 개수만 넘친 것은 자른다: 요약이 길다고 한 일을 버리지 않는다.
+// 고를 수 없는 질문은 사람이 답하지 못한다. 선택지는 자르지 않고 받지 않는다: 잘리면 서로 다른 둘이 같은 글이 될 수 있다.
+function optionsOk(options: readonly string[]): boolean {
+  const { min, max, chars } = OPTION_LIMITS;
+  const fits = options.every((option) => option.trim() !== "" && [...option].length <= chars);
+  return fits && options.length >= min && options.length <= max && new Set(options.map((option) => option.trim())).size === options.length;
+}
+
+// 칸이 빠지거나 더 있거나 꼴이 다르면 null. 선택지 밖에서는 길이와 개수만 넘친 것은 자른다: 요약이 길다고 한 일을 버리지 않는다.
 export function parseOutput(value: unknown): AuthorOutput | null {
   if (!isRecord(value) || !hasExactly(value, OUTPUT_SCHEMA.required)) return null;
   const { status, summary, question, options } = value;
@@ -137,8 +145,7 @@ export function parseOutput(value: unknown): AuthorOutput | null {
   if (!Array.isArray(options) || !options.every((option) => typeof option === "string")) return null;
   const asks = status === "needs_input";
   if (asks !== (question.trim() !== "")) return null;
-  // 고를 수 없는 질문은 사람이 답하지 못한다. 선택지는 자르지 않고 받지 않는다.
-  if (asks && (options.length < OPTION_LIMITS.min || options.length > OPTION_LIMITS.max || options.some((option) => option.trim() === ""))) return null;
+  if (asks && !optionsOk(options)) return null;
   const checks = parseNotes(value.checks);
   const risks = parseNotes(value.risks);
   if (checks === null || risks === null) return null;
@@ -146,7 +153,7 @@ export function parseOutput(value: unknown): AuthorOutput | null {
     status,
     summary: clip(summary, TEXT_LIMITS.summaryChars),
     question: clip(question, TEXT_LIMITS.questionChars),
-    options: asks ? options.map((option) => clip(option, OPTION_LIMITS.chars)) : [],
+    options: asks ? options : [],
     checks,
     risks,
   };
@@ -164,6 +171,8 @@ const SWITCHES: ReadonlySet<unknown> = new Set(["model_refusal_fallback", "model
 
 // 오류의 종류(assistant 줄의 error)가 먼저이고, 종류를 모를 때만 HTTP 상태를 본다.
 export function classifyError(kind: unknown, status: unknown, codes: readonly unknown[]): "login_failed" | "rate_limit" | "billing" | null {
+  // 함정: Claude Code는 이 403에도 authentication_failed를 붙인다. 모델 중계가 정책으로 거절한 것(허용하지 않은 모델 등)도 같은 꼴이라 자격이 틀렸다는 근거가 못 된다.
+  if (status === 403 && codes.includes("request_forbidden")) return null;
   if (LOGIN_KINDS.has(kind)) return "login_failed";
   if (codes.some((code) => typeof code === "string" && BILLING_CODE.test(code))) return "billing";
   const named = LIMIT_KINDS.get(kind);
@@ -214,7 +223,8 @@ export class AuthorStream {
       this.result = event;
     } else if (type === "rate_limit_event") {
       const { status, resetsAt } = record(event.rate_limit_info);
-      if (status === "rejected" && Number.isSafeInteger(resetsAt) && (resetsAt as number) > 0) this.resetsAt = resetsAt as number;
+      // 마지막 거절의 것만 남긴다. 앞의 거절은 다른 한도의 것일 수 있다.
+      if (status === "rejected") this.resetsAt = Number.isSafeInteger(resetsAt) && (resetsAt as number) > 0 ? (resetsAt as number) : null;
     }
   }
 
@@ -233,8 +243,9 @@ export class AuthorStream {
       return { kind: "failed", reason: result === null ? "no_result" : result.subtype === "success" ? "api_error" : "execution_error" };
     }
     if (!ok) return { kind: "failed", reason: "exit_nonzero" };
-    // 거절된 턴도 성공으로 끝날 수 있다. 그때는 출력이 없다.
-    if (result.structured_output === undefined || result.structured_output === null) return this.refused() ? { kind: "refused" } : { kind: "failed", reason: "invalid_output" };
+    // 거절된 턴도 성공으로 끝날 수 있다. 결과가 거절이라고 적었으면 그 앞에 낸 출력이 남아 있어도 거절이다.
+    const empty = result.structured_output === undefined || result.structured_output === null;
+    if (result.stop_reason === "refusal" || REFUSAL_ERRORS.has(result.api_error) || (empty && this.refused())) return { kind: "refused" };
     const output = parseOutput(result.structured_output);
     return output === null ? { kind: "failed", reason: "invalid_output" } : { kind: "finished", output };
   }
@@ -261,7 +272,8 @@ export class AuthorStream {
     // init 앞에 와도 훅이 돈 것이다.
     if (typeof subtype === "string" && subtype.startsWith("hook_")) return this.stop("hooks");
     if (subtype === "init") {
-      if (this.started) return this.fail("invalid_stream");
+      // 결과가 먼저 왔으면 이 실행의 것인지 확인하지 못한 채 받아 둔 것이다.
+      if (this.started || this.result !== null) return this.fail("invalid_stream");
       this.started = true;
       const what = this.initMismatch(event);
       if (what !== null) this.stop(what);

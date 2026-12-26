@@ -56,6 +56,8 @@ const halts: readonly [string, readonly (object | string)[], object][] = [
   ["세션이 없는 결과", [init(S), result(S, { session_id: undefined })], mismatch("session")],
   ["init 앞의 모델 줄", [assistant(S)], failed("invalid_stream")],
   ["init이 둘", [init(S), init(S)], failed("invalid_stream")],
+  ["init 앞의 다른 세션 결과", [result("22222222-2222-4222-8222-222222222222"), init(S)], failed("invalid_stream")],
+  ["init 앞의 세션 없는 결과", [result(S, { session_id: undefined }), init(S)], failed("invalid_stream")],
   ["결과가 둘", [init(S), result(S), result(S)], failed("invalid_stream")],
   ["JSON이 아닌 줄", [init(S), "Error: x"], failed("invalid_stream")],
   ["객체가 아닌 줄", ["[]"], failed("invalid_stream")],
@@ -78,11 +80,13 @@ const failures: readonly [string, readonly object[], object][] = [
   ["402", apiError(S, "unknown", 402), { kind: "limited", cause: "billing", resetsAt: null }],
   ["400, 잔액 부족", apiError(S, "billing_error", 400), { kind: "limited", cause: "billing", resetsAt: null }],
   ["401", apiError(S, "authentication_failed", 401), { kind: "login_failed" }],
-  ["403", apiError(S, "authentication_failed", 403, { api_error: "request_forbidden" }), { kind: "login_failed" }],
+  // 중계의 정책 거절도 이 꼴이다. 자격은 멀쩡할 수 있다.
+  ["403, 정책 거절", apiError(S, "authentication_failed", 403, { api_error: "request_forbidden" }), failed("api_error")],
   ["529", apiError(S, "server_error", 529), failed("api_error")],
   ["이름에 credit이 든 credential", apiError(S, "invalid_request", 400, { api_error: "invalid_credential" }), failed("api_error")],
   ["거절", [{ type: "system", subtype: "model_refusal_no_fallback", session_id: S }, assistant(S, { model: "<synthetic>", stop_reason: "refusal" }, { error: "invalid_request" }), result(S, { is_error: true, stop_reason: "refusal", structured_output: undefined })], { kind: "refused" }],
   ["출력 없이 성공으로 끝난 거절", [result(S, { stop_reason: "refusal", structured_output: undefined })], { kind: "refused" }],
+  ["출력을 낸 뒤의 거절", [calls(S, "StructuredOutput"), result(S, { stop_reason: "refusal" })], { kind: "refused" }],
   ["턴 안의 오류", [result(S, { is_error: true, subtype: "error_during_execution", structured_output: undefined })], failed("execution_error")],
   ["결과 없음", [], failed("no_result")],
   ["출력 없음", [result(S, { structured_output: undefined })], failed("invalid_output")],
@@ -105,10 +109,15 @@ test("init 없이 끝나면 샌드박스를 세우지 못한 끝까지 no_init�
   expect(judge([{ type: "result", subtype: "error_during_execution", is_error: true, session_id: S, errors: ["Sandbox required but unavailable"] }], false)).toEqual({ halt: null, end: failed("no_init") as never });
 });
 
-test("풀리는 시각은 막혔다는 줄의 것만 쓴다", () => {
-  const at = (status: string, resetsAt: unknown) => judge([init(S), { type: "rate_limit_event", session_id: S, rate_limit_info: { status, resetsAt } }, ...apiError(S, "rate_limit", 429)], false).end;
+test("풀리는 시각은 막혔다는 마지막 줄의 것만 쓴다", () => {
+  const seen = (...limits: object[]) => judge([init(S), ...limits.map((rate_limit_info) => ({ type: "rate_limit_event", session_id: S, rate_limit_info })), ...apiError(S, "rate_limit", 429)], false).end;
+  const at = (status: string, resetsAt: unknown) => seen({ status, resetsAt });
   expect(at("rejected", 1_900_000_000)).toEqual({ kind: "limited", cause: "rate_limit", resetsAt: 1_900_000_000 });
   for (const [status, resetsAt] of [["allowed", 1_900_000_000], ["rejected", "1900000000"], ["rejected", -1]] as const) expect(at(status, resetsAt)).toEqual({ kind: "limited", cause: "rate_limit", resetsAt: null });
+  const first = { status: "rejected", resetsAt: 1_900_000_000 };
+  expect(seen(first, { status: "rejected" })).toEqual({ kind: "limited", cause: "rate_limit", resetsAt: null });
+  expect(seen(first, { status: "rejected", resetsAt: 1_900_000_300 })).toEqual({ kind: "limited", cause: "rate_limit", resetsAt: 1_900_000_300 });
+  expect(seen(first, { status: "allowed_warning", resetsAt: 1_900_000_300 })).toEqual({ kind: "limited", cause: "rate_limit", resetsAt: 1_900_000_000 });
 });
 
 // 진단이 같은 상태 코드를 가르는 규칙과 갈라지면 실패한다.
@@ -124,13 +133,14 @@ test("상태 코드의 뜻이 진단의 판정과 같다", () => {
 test("출력: 묻는 끝에는 질문과 선택지 2~4개가 있어야 하고, 그 밖의 끝에는 질문이 없어야 한다", () => {
   const ask = { ...OUTPUT, status: "needs_input", question: "어느 쪽?", options: ["가", "나"] };
   expect(parseOutput(ask)).toMatchObject({ status: "needs_input", options: ["가", "나"] });
-  for (const options of [[], ["가"], ["가", "나", "다", "라", "마"], ["가", " "], ["가", 1]]) expect(parseOutput({ ...ask, options })).toBeNull();
+  for (const options of [[], ["가"], ["가", "나", "다", "라", "마"], ["가", " "], ["가", 1], ["가", "가"], ["가", "가 "], ["가", "나".repeat(101)]]) expect(parseOutput({ ...ask, options })).toBeNull();
+  expect(parseOutput({ ...ask, options: ["가", "나".repeat(100)] })).toMatchObject({ options: ["가", "나".repeat(100)] });
   expect(parseOutput({ ...ask, question: " " })).toBeNull();
   expect(parseOutput({ ...OUTPUT, question: "남은 질문" })).toBeNull();
   expect(parseOutput({ ...OUTPUT, options: ["버린다"] })).toMatchObject({ options: [] });
 });
 
-test("출력: 칸이 틀리면 받지 않고, 길이와 개수만 넘치면 자른다", () => {
+test("출력: 칸이 틀리면 받지 않고, 선택지 밖에서 길이와 개수만 넘치면 자른다", () => {
   const { risks: _, ...short } = OUTPUT;
   for (const bad of [null, [], short, { ...OUTPUT, status: "done" }, { ...OUTPUT, summary: 1 }, { ...OUTPUT, checks: {} }, { ...OUTPUT, checks: [{ text: "가", path: "" }] }]) expect(parseOutput(bad)).toBeNull();
   const note = { text: "나".repeat(400), path: "a", line: -1 };
