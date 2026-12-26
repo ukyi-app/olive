@@ -64,11 +64,15 @@ function world(path = tempPath()) {
     refusals: [] as string[],
     // 쓰기 직전(lastCheck 앞)에 부를 함수. 원문 읽기 await 뒤의 변화를 흉내 낸다.
     beforeCheck: null as (() => void) | null,
+    // lastCheck가 쓴다고 답한 뒤 finalCheck 앞에 부를 함수. 서버가 인정을 다시 보는 사이의 변화를 흉내 낸다.
+    beforeFinal: null as (() => void) | null,
     recognized: (principal: string) => (principal === SESSION_EXECUTOR ? wire.connection : null),
     writeFrame(connection: number, principal: string, frame: Uint8Array, options: WriteFrameOptions): WriteFrameResult {
       if (principal !== SESSION_EXECUTOR || connection !== wire.connection) return { kind: "not_written", reason: "not_recognized" };
       wire.beforeCheck?.();
-      const verdict = options.lastCheck() ?? options.finalCheck?.() ?? null;
+      const last = options.lastCheck();
+      if (last === null) wire.beforeFinal?.();
+      const verdict = last ?? options.finalCheck?.() ?? null;
       if (verdict !== null) {
         wire.refusals.push(verdict);
         return { kind: "not_written", reason: "refused", refusal: verdict };
@@ -638,6 +642,12 @@ test("넣은 말의 만료가 가깝거나 세션의 수명을 읽지 못하면 
   }
   expect(w.wire.handed.length).toBe(handed);
   w.ledger.sessionSource = real;
+  // 만료는 쓰기 바로 앞의 시각으로 가른다. 마지막 확인 뒤에 60초 안으로 들어온 것도 막는다.
+  w.wire.beforeFinal = () => void (w.state.now = NOW + 60_000);
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "not_sent", inputJobId: b.jobId, reason: "input_expiring" });
+  expect(w.wire.handed.length).toBe(handed);
+  w.wire.beforeFinal = null;
+  w.state.now = NOW + 59_999;
   expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: b.jobId });
 });
 

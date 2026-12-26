@@ -27,7 +27,7 @@ import { encodeFrame, encodeValueFrame } from "../../transport/framing.ts";
 import type { ConnectionServer } from "../transport/server.ts";
 import { ackDraft, newUuid, sealDraft } from "./envelopes.ts";
 import type { Clock, Random, Signer } from "./ports.ts";
-import { sessionEnding } from "./session-source.ts";
+import { inputExpiring, sessionSourceState } from "./session-source.ts";
 
 export type SessionInputLedger = Pick<Ledger, "liveSession" | "getRun" | "queueView" | "frontDoorInputSource" | "sessionSource" | "setProcessedSeq">;
 
@@ -209,8 +209,9 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
     }
   };
 
-  // 원문을 읽은 뒤와 쓰기 직전에 같은 함수로 다시 본다.
-  const recheck = (base: Base, connection: number, executorId: string): string | null => {
+  // 원문을 읽은 뒤와 쓰기 직전에 같은 함수로 다시 본다. 문자열은 보내지 않는 까닭이다. 보내도 되면 넣은 말의 가장 이른 만료를 내고, 부르는 쪽이
+  // 그 뒤에 읽은 시각과 견준다: writeFrame은 lastCheck 뒤에 인정을 다시 보므로 여기서 읽은 시각은 쓸 때 낡아 있다.
+  const recheck = (base: Base, connection: number, executorId: string): string | { readonly sessionExpiresAt: number | null } => {
     try {
       const generation = ports.gate.stopGeneration();
       if (generation === null) return "stop_generation_unknown";
@@ -223,11 +224,10 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       if (!run.known) return "ledger_unavailable";
       if (run.value === null || run.value.state !== "running" || run.value.executorId !== executorId) return "run_not_running";
       // 끝낼 세션이면 이 말은 대기열에 두고 다음 세션에 넣는다.
-      const now = readNow(ports.clock);
-      const ending = now === null ? "unknown" : sessionEnding(ports.ledger, base.runId, now);
-      if (ending !== null) return ending === "unknown" ? "session_source_unknown" : ending;
+      const source = sessionSourceState(ports.ledger, base.runId);
+      if (source.kind !== "live") return source.kind === "unknown" ? "session_source_unknown" : source.kind;
       if (ports.wire.recognized(executorId) !== connection) return "connection_changed";
-      return null;
+      return { sessionExpiresAt: source.expiresAt };
     } catch {
       return "check_threw";
     }
@@ -299,9 +299,11 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       if (bytes.length === 0 || bytes.length > VALUE_MAX_BYTES || valueDigestOf(bytes) !== digest) return skip("value_mismatch");
       const base: Base = { stopGeneration, sessionId, runId };
       const after = recheck(base, connection, executorId);
-      if (after !== null) return finish({ kind: "not_sent", inputJobId, reason: after });
+      if (typeof after === "string") return finish({ kind: "not_sent", inputJobId, reason: after });
+      let { sessionExpiresAt } = after;
       const issuedAt = readNow(ports.clock);
       if (issuedAt === null) return skip("ledger_unavailable");
+      if (inputExpiring(sessionExpiresAt, issuedAt)) return finish({ kind: "not_sent", inputJobId, reason: "input_expiring" });
       const expiresAt = evidence.value.expiresAt;
       if (expiresAt - issuedAt < SEND_MARGIN_MS) return skip("input_expired");
       const inputId = newUuid(ports.random);
@@ -330,10 +332,16 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       if (!meta.ok || !value.ok) return skip("frame_failed");
       valueFrame = value.frame;
       const envelopeEnd = envelope.header.expires_at;
-      const lastCheck = () => recheck(base, connection, executorId);
+      const lastCheck = () => {
+        const checked = recheck(base, connection, executorId);
+        if (typeof checked === "string") return checked;
+        sessionExpiresAt = checked.sessionExpiresAt;
+        return null;
+      };
       const finalCheck = () => {
         const at = readNow(ports.clock);
         if (at === null) return "clock_unavailable";
+        if (inputExpiring(sessionExpiresAt, at)) return "input_expiring";
         if (envelopeEnd - at < SEND_MARGIN_MS) return "too_late";
         return expiresAt - at < SEND_MARGIN_MS ? "input_expired" : null;
       };

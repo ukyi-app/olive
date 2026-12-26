@@ -8,16 +8,26 @@ export const INPUT_EXPIRY_LEAD_MS = 60_000;
 
 export type SessionEnding = "input_forgotten" | "input_expiring";
 
-// null은 계속 써도 된다는 뜻이고, unknown은 장부를 읽지 못했거나 세션을 시작한 적이 없는 실행이거나 답의 꼴이 다르다는 뜻이다. 던지지 않는다.
-export function sessionEnding(ledger: Pick<Ledger, "sessionSource">, runId: string, now: number): SessionEnding | null | "unknown" {
+// 장부만 본다. 시계를 읽을 수 없는 자리(writeFrame의 lastCheck)에서도 부른다. live의 expiresAt은 inputExpiring으로 마저 견준다.
+// unknown은 장부를 읽지 못했거나 세션을 시작한 적이 없는 실행이거나 답의 꼴이 다르다는 뜻이다. 던지지 않는다.
+export type SessionSourceState = { readonly kind: "live"; readonly expiresAt: number | null } | { readonly kind: "input_forgotten" } | { readonly kind: "unknown" };
+export function sessionSourceState(ledger: Pick<Ledger, "sessionSource">, runId: string): SessionSourceState {
   try {
     const source = ledger.sessionSource({ runId });
-    if (!source.known || source.value === null) return "unknown";
+    if (!source.known || source.value === null) return { kind: "unknown" };
     const { expiresAt, forgotten } = source.value;
-    if (typeof forgotten !== "boolean" || (expiresAt !== null && !(Number.isSafeInteger(expiresAt) && expiresAt > 0))) return "unknown";
-    if (forgotten) return "input_forgotten";
-    return expiresAt !== null && expiresAt - now <= INPUT_EXPIRY_LEAD_MS ? "input_expiring" : null;
+    if (typeof forgotten !== "boolean" || (expiresAt !== null && !(Number.isSafeInteger(expiresAt) && expiresAt > 0))) return { kind: "unknown" };
+    return forgotten ? { kind: "input_forgotten" } : { kind: "live", expiresAt };
   } catch {
-    return "unknown";
+    return { kind: "unknown" };
   }
+}
+
+export const inputExpiring = (expiresAt: number | null, now: number): boolean => expiresAt !== null && expiresAt - now <= INPUT_EXPIRY_LEAD_MS;
+
+// null은 계속 써도 된다는 뜻이다.
+export function sessionEnding(ledger: Pick<Ledger, "sessionSource">, runId: string, now: number): SessionEnding | null | "unknown" {
+  const state = sessionSourceState(ledger, runId);
+  if (state.kind !== "live") return state.kind;
+  return inputExpiring(state.expiresAt, now) ? "input_expiring" : null;
 }
