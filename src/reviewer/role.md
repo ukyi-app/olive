@@ -38,7 +38,7 @@
 | `reviewer` | Codex를 한 번 돌린다 | **한도(`usage_limit`, `rate_limit`, `not_in_plan`)면 다시 부르지 않는다.** 자격은 `login_failed`, `credential_expired`. 그 밖은 `timed_out`, `cancelled`, 그리고 `codex.ts` 의 `NotStarted` 와 `codex-events.ts` 의 `RunFailure` |
 | `review` | 리뷰어의 답을 검사한다 | `other_bundle`, `pass_with_serious` 등 [reviewer.md](reviewer.md)의 결과의 까닭 |
 | `processes` | 남은 프로세스가 0개가 될 때까지 3초 동안 다시 센다 | `reviewer_running`, `reviewer_unknown`(세지 못했다) |
-| `output` | 실행 폴더를 지우고 결과를 낸다 | 없으면 `pass` 다. `changes_requested`, `cannot_review`, `state_not_cleared`, `cancelled` |
+| `output` | 실행 폴더를 지우고 종료 메시지 파일을 비운 뒤 결과를 낸다 | 없으면 `pass` 다. `changes_requested`, `cannot_review`, `state_not_cleared`(폴더나 종료 메시지 파일에 남은 것이 있다), `cancelled` |
 
 **실행 폴더를 만든 뒤에는 어떻게 끝나든 같은 정리를 한 번 지난다.** 프로세스가 남았거나 세지 못했으면 폴더를 지우지 않는다: 지우는 동안 쓸 수 있다. 정리에 실패하면 끝난 리뷰도 `failed` 로 바뀌고 영수증과 지적을 내지 않는다. 이미 실패한 끝은 제 까닭을 지키고 `cleanup:` 에 정리의 까닭을 덧붙인다.
 

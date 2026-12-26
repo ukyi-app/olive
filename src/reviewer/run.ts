@@ -12,7 +12,7 @@ import { leftoverProcesses } from "../author/verify.ts";
 import type { Result } from "../contract/v1/index.ts";
 import { QUESTION_MAX_BYTES } from "../diagnosis/settings.ts";
 import { readBundleFile } from "../executor/bundle-file.ts";
-import { rootWorkspace } from "../executor/workspace.ts";
+import { rootWorkspace, TERMINATION_LOG } from "../executor/workspace.ts";
 import { decodeJson, fieldsOf, matching, oneOf, pickOf, settle, type ShapeReason, stringOf } from "../reader/strict.ts";
 import { REVIEW_LIMITS, type ReviewEnd, runReview } from "./codex.ts";
 import { credentialFrom } from "./codex-config.ts";
@@ -51,7 +51,7 @@ export interface Steps {
   readonly unpack: typeof readArchive;
   readonly review: typeof runReview;
   readonly leftover: () => Promise<number | null>;
-  // 폴더를 통째로 지운다. 지우지 못하면 던진다.
+  // 폴더를 통째로 지우고 종료 메시지 파일을 비운다. 하나라도 못 하면 던진다.
   readonly remove: (folder: string) => Promise<void>;
 }
 
@@ -63,12 +63,20 @@ export const STEPS: Steps = {
   unpack: readArchive,
   review: runReview,
   leftover: () => leftoverProcesses(),
-  remove: async (folder) => {
-    // 권한을 뺀 폴더도 지운다.
-    await rootWorkspace(folder).clear();
-    await rmdir(folder);
-  },
+  remove: (folder) => removeState(folder),
 };
+
+export async function removeState(folder: string, terminationLog: string = TERMINATION_LOG): Promise<void> {
+  let left: number;
+  try {
+    // 권한을 뺀 폴더도 지운다.
+    left = await rootWorkspace(folder, terminationLog).clear();
+  } finally {
+    await rmdir(folder);
+  }
+  // 종료 메시지 파일의 글은 폴더가 지워져도 남고, 남은 수로만 드러난다.
+  if (left !== 0) throw new Error("state_left");
+}
 
 class Stopped extends Error {
   constructor(readonly ending: Ending) {
@@ -165,7 +173,7 @@ async function makeState(folder: string, { isMemory }: Steps): Promise<void> {
 const SETTLE_MS = 3_000;
 const SETTLE_GAP_MS = 100;
 
-// 남은 프로세스가 0개이고 폴더를 지웠으면 null이다. 쓰는 중일 수 있으면 지우지 않고, 대리의 비우기에 맡긴다.
+// 남은 프로세스가 0개이고 폴더와 종료 메시지 파일을 비웠으면 null이다. 쓰는 중일 수 있으면 지우지 않고, 대리의 비우기에 맡긴다.
 async function cleanup(folder: string, { leftover, remove }: Steps): Promise<{ readonly stage: Stage; readonly reason: string } | null> {
   const until = performance.now() + SETTLE_MS;
   let left = await leftover();

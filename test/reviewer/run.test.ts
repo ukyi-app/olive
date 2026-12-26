@@ -15,7 +15,7 @@ import { attemptOf, type ReviewEnd, runReview } from "../../src/reviewer/codex.t
 import { CODEX_VERSION, REVIEW_MODEL } from "../../src/reviewer/codex-config.ts";
 import type { MaterialInput } from "../../src/reviewer/material.ts";
 import { readReceipt } from "../../src/reviewer/review.ts";
-import { REVIEW_BUNDLE_FILE, type RoleOptions, runRole, type Steps, STEPS } from "../../src/reviewer/run.ts";
+import { removeState, REVIEW_BUNDLE_FILE, type RoleOptions, runRole, type Steps, STEPS } from "../../src/reviewer/run.ts";
 import { scanText } from "../../src/secret-scan/scan.ts";
 import { file as tarFile, folder as tarFolder, gz, START } from "../author/tar.ts";
 import { readText, root as repo } from "../files.ts";
@@ -262,6 +262,25 @@ test("정리: 잠깐 남은 프로세스는 기다렸다가 지우고, 권한을
     },
   });
   expect<unknown[]>([end, left]).toEqual([["completed", "output", undefined], false]);
+});
+
+test("정리: 종료 메시지 파일을 비우지 못하면 폴더는 지우되 통과도 판정도 내지 않고, 비우면 낸다", async () => {
+  const home = fresh();
+  const [locked, open] = [join(home, "locked"), join(home, "open")];
+  for (const path of [locked, open]) writeFileSync(path, "x");
+  chmodSync(locked, 0o444);
+  // root는 권한이 막지 못해 비운다.
+  const stuck = process.getuid!() !== 0;
+  for (const name of ["pass", "cannot_review"]) {
+    const { end, left, result } = await go({ remove: (folder) => removeState(folder, locked), review: verdict(name) });
+    expect([name, left, receiptIn(result) === null]).toEqual([name, false, stuck]);
+    if (stuck) expect([name, end]).toEqual([name, ["failed", "output", "state_not_cleared"]]);
+  }
+  const { end, left } = await go({ remove: (folder) => removeState(folder, open) });
+  expect<unknown[]>([end, left, readFileSync(open, "utf8")]).toEqual([["completed", "output", undefined], false, ""]);
+  // 볼 수 없는 자리(폴더)여도 실행 폴더는 지운다.
+  const unknown = await go({ remove: (folder) => removeState(folder, home) });
+  expect([unknown.end, unknown.left, receiptIn(unknown.result)]).toEqual([["failed", "output", "state_not_cleared"], false, null]);
 });
 
 test("실행 폴더: 이미 있거나 링크를 지나면 거절하고 그대로 둔다", async () => {
