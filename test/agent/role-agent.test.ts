@@ -2,9 +2,9 @@
 // 소켓이 닫히면 linkClosed로 대리가 끝난다. 붙지 못하면 상한까지 다시 붙고 82로 끝난다. 다 못 쓴 바이트는 drain에서 이어 쓴다.
 import { expect, test } from "bun:test";
 import { AGENT_EXIT, type AgentParts } from "../../src/agent/agent.ts";
-import { AgentDecoder } from "../../src/agent/link.ts";
+import { AgentDecoder, encodeControl } from "../../src/agent/link.ts";
 import { type AgentSocketHandlers, type AgentSocketPort, ROLE_AGENT_EXIT, runRoleAgent } from "../../src/main/role-agent.ts";
-import { FakeLauncher, FakeRuntime, FakeSpace, FakeWorkspace, settle } from "./support.ts";
+import { FakeLauncher, FakeRuntime, FakeSpace, FakeWorkspace, RUN, RUN2, settle, startBytes } from "./support.ts";
 
 const PATH = "/run/olive/link/agent.sock";
 
@@ -25,8 +25,11 @@ class Port implements AgentSocketPort {
   ended = false;
   // 다음 쓰기마다 쓸 최대 바이트 수. 비면 다 쓴다.
   limits: number[] = [];
+  // 앞으로 더 받을 바이트 수. 0이면 쓰기마다 0을 돌려준다.
+  room = Number.POSITIVE_INFINITY;
   write(bytes: Uint8Array): number {
-    const n = Math.min(bytes.length, this.limits.length > 0 ? this.limits.shift()! : bytes.length);
+    const n = Math.min(bytes.length, this.room, this.limits.length > 0 ? this.limits.shift()! : bytes.length);
+    this.room -= n;
     this.written.push(bytes.slice(0, n));
     return n;
   }
@@ -180,6 +183,88 @@ test("대리 진입점: 다 못 쓴 바이트는 사본으로 쥐었다가 drain
   state.handlers!.drain();
   expect(port.types()).toEqual(["hello"]);
   expect(runtime.exits).toEqual([]);
+});
+
+const MIB = 1_048_576;
+// 1MiB 묶음의 조각 틀 전부: 32KiB 조각 32개와, 틀마다 접두 4 + 실행 ID 36 + 지문 64 + 조각 머리 8바이트.
+const BUNDLE_FRAMES = MIB + 32 * 112;
+const BUNDLE = Uint8Array.from({ length: MIB }, (_, i) => (i * 131 + (i >> 8)) & 0xff);
+
+// 붙은 대리에서 실행 하나를 끝까지 보낸다. 소켓은 hello와 spawned를 받은 뒤로 room만큼만 더 받는다.
+// 가짜 띄우기는 출력 상한을 지키지 않으므로, 실제 실행이 낼 수 없는 긴 stdout으로 큐를 상한까지 채울 수 있다.
+async function carrying() {
+  const runtime = new FakeRuntime();
+  const port = new Port();
+  const { connect, state } = connector([], port);
+  const [launcher, workspace] = [new FakeLauncher(), new FakeWorkspace()];
+  workspace.bundleFile = BUNDLE;
+  const agent = (await runRoleAgent({ socketPath: PATH, runtime, parts: parts([], { launcher, workspace }), connect, connectWaitMs: 1_000, retryMs: 100, monoNow: runtime.now }))!;
+  const run = async (runId: string, artifact: boolean, stdout: Uint8Array, room: number) => {
+    agent.receive(startBytes({ run_id: runId, output_bytes: 65_536, ...(artifact ? { artifact: true } : {}) }));
+    await settle();
+    const call = launcher.calls.at(-1)!;
+    call.hooks.spawned({ pid: 7, exited: Promise.resolve(), signal: () => {} });
+    port.room = room;
+    const before = port.written.length;
+    call.resolve({ exit: { code: 0, signal: null }, stdout: stdout.slice(), overflow: false });
+    await settle();
+    return port.written.slice(before).reduce((sum, bytes) => sum + bytes.length, 0);
+  };
+  const drain = (room: number) => {
+    port.room = room;
+    state.handlers!.drain();
+  };
+  return { agent, runtime, port, run, drain };
+}
+
+test("대리 진입점: 소켓이 하나도 받지 않는 동안 출력 64KiB와 묶음 1MiB를 써도 끊지 않고, drain에서 exited까지 그대로 잇는다", async () => {
+  const { agent, runtime, port, run, drain } = await carrying();
+  const stdout = BUNDLE.slice(7, 7 + 65_536);
+  expect(await run(RUN, true, stdout, 0)).toBe(0);
+  expect(runtime.exits).toEqual([]);
+  // 조금만 빠진 큐에는 아직 조각이 있다. 그때 온 끝내기 요청의 답도 그 뒤에 선다.
+  drain(1);
+  agent.receive(encodeControl({ type: "terminate", seq: 1 }));
+  await settle();
+  expect(runtime.exits).toEqual([]);
+  drain(500_000);
+  drain(Number.POSITIVE_INFINITY);
+  const decoder = new AgentDecoder(65_536, true);
+  const messages = port.written.flatMap((bytes) => decoder.push(bytes));
+  expect(messages.map((message) => message.type)).toEqual(["hello", "spawned", "output", "output", "exited", "terminated"]);
+  const output = messages.flatMap((message) => (message.type === "output" ? [Buffer.from(message.data, "base64")] : []));
+  expect(Buffer.concat(output).equals(stdout)).toBe(true);
+  const exited = messages[4] as { artifact?: unknown; bundle?: Uint8Array };
+  expect(exited.artifact).toBe("sent");
+  expect(Buffer.from(exited.bundle!).equals(BUNDLE)).toBe(true);
+  expect(runtime.exits).toEqual([]);
+});
+
+test("대리 진입점: 쥐는 양은 묶음을 청하지 않은 실행이면 1MiB까지, 청한 실행이면 거기에 묶음의 틀만큼 더이고, 1바이트라도 넘으면 75로 끝난다", async () => {
+  const stdout = BUNDLE.slice(0, 1_000_000);
+  for (const [artifact, held] of [[false, MIB], [true, MIB + BUNDLE_FRAMES]] as const) {
+    const total = await (await carrying()).run(RUN, artifact, stdout, Number.POSITIVE_INFINITY);
+    for (const [over, exits] of [[0, []], [1, [AGENT_EXIT.link_closed]]] as const) {
+      const { runtime, port, run } = await carrying();
+      await run(RUN, artifact, stdout, total - held - over);
+      expect(runtime.exits, `artifact=${artifact} over=${over}`).toEqual([...exits]);
+      expect(port.ended).toBe(over === 1);
+    }
+  }
+});
+
+test("대리 진입점: 묶음이 다 나가 큐가 비면 다음 실행의 상한은 다시 1MiB다", async () => {
+  const stdout = BUNDLE.slice(0, 1_000_000);
+  const total = await (await carrying()).run(RUN, false, stdout, Number.POSITIVE_INFINITY);
+  for (const [over, exits] of [[0, []], [1, [AGENT_EXIT.link_closed]]] as const) {
+    const { agent, runtime, run, drain } = await carrying();
+    await run(RUN, true, new Uint8Array(65_536), 0);
+    drain(Number.POSITIVE_INFINITY);
+    agent.receive(encodeControl({ type: "count", seq: 1 }));
+    await settle();
+    await run(RUN2, false, stdout, total - MIB - over);
+    expect(runtime.exits, `over=${over}`).toEqual([...exits]);
+  }
 });
 
 test("대리 진입점: 받은 조각은 대리에 넘긴 뒤 0으로 채운다. 계약 밖의 바이트면 대리가 77로 끝난다", async () => {

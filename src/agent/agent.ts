@@ -47,8 +47,8 @@ export type AgentExitReason = keyof typeof AGENT_EXIT;
 
 // 링크 한 개의 쓰기와 닫기. 실제 소켓은 진입점이 이어 주고, 받은 바이트는 receive로, 끊김은 linkClosed로 넘긴다.
 export interface AgentTransport {
-  // 쓰기에 실패하면 던진다. 대리는 그것을 링크 끊김으로 다룬다.
-  write(bytes: Uint8Array): void;
+  // 쓰기에 실패하면 던진다. 대리는 그것을 링크 끊김으로 다룬다. artifact는 결과 조각 틀이라는 표시다: 한 번에 많이 오므로 밀릴 수 있는 양이 다르다.
+  write(bytes: Uint8Array, artifact?: boolean): void;
   close(): void;
 }
 
@@ -304,7 +304,7 @@ export class RoleAgent {
       const bundle = start.artifact ? await this.collect(run, outcome) : undefined;
       for (const message of outputMessages(runId, outcome.stdout)) this.tell(message);
       outcome.stdout.fill(0);
-      if (bundle instanceof Uint8Array) for (const frame of artifactFrames(runId, sha256Hex(bundle), bundle)) this.put(() => frame);
+      if (bundle instanceof Uint8Array) for (const frame of artifactFrames(runId, sha256Hex(bundle), bundle)) this.put(() => frame, true);
       this.ended(run, {
         type: "exited",
         run_id: runId,
@@ -383,10 +383,10 @@ export class RoleAgent {
     this.put(() => encodeAgent(message));
   }
 
-  private put(frame: () => Uint8Array): void {
+  private put(frame: () => Uint8Array, artifact = false): void {
     if (this.closing || this.transport === null) return;
     try {
-      this.transport.write(frame());
+      this.transport.write(frame(), artifact);
     } catch {
       this.enforce("link_closed");
     }

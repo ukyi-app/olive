@@ -9,7 +9,7 @@ import type { AgentLinkSession, RemoteAgent } from "../../src/executor/remote-ag
 import { type ConnectAgentSocket, connectUnix, runRoleAgent } from "../../src/main/role-agent.ts";
 import { artifactFrames, sha256Hex } from "../../src/transport/artifact.ts";
 import { createFrameDecoder, createMixedFrameDecoder } from "../../src/transport/framing.ts";
-import { FakeLauncher, FakeRuntime, FakeSpace, FakeWorkspace, settle, startBytes } from "../agent/support.ts";
+import { FakeLauncher, FakeRuntime, FakeSpace, FakeWorkspace } from "../agent/support.ts";
 import { fromSupervisor, type Rig, type RigOptions, rig, scratch, start, until } from "./support.ts";
 
 const MIB = 1_048_576;
@@ -189,21 +189,4 @@ test("진단 역할은 파일이 있어도 전과 같은 링크 바이트를 쓴
   const messages = sent.flatMap((bytes) => decoder.push(bytes).envelopes.map(({ value }) => value as Record<string, unknown>));
   expect(messages.map((message) => message.type)).toEqual(["hello", "spawned", "output", "exited", "terminated", "counted"]);
   expect(Object.keys(messages[3]!).sort()).toEqual(["code", "overflow", "run_id", "signal", "stdout_bytes", "type", "v"]);
-});
-
-// 대리는 묶음을 한 번에 쓴다. 진입점이 쥘 수 있는 양(1MiB)을 넘으면 링크를 끊으므로, 출력 상한까지 찬 실행의 1MiB도 그 안에 들어야 한다.
-test("묶음: 제어가 읽지 않는 동안 출력 64KiB와 묶음 1MiB를 한 번에 써도 대리가 끊지 않는다", async () => {
-  const runtime = new FakeRuntime();
-  const [space, launcher, workspace] = [new FakeSpace(), new FakeLauncher(), new FakeWorkspace()];
-  workspace.bundleFile = body(MIB);
-  // 리눅스 유닉스 소켓의 기본 송신 버퍼가 받는 양이다. 그 뒤로는 하나도 받지 않는다.
-  let room = 212_992;
-  const connect: ConnectAgentSocket = async () => ({ write: (bytes) => { const n = Math.min(room, bytes.length); room -= n; return n; }, end: () => {} });
-  const agent = await runRoleAgent({ socketPath: "/x", runtime, parts: { selfPid: 1, harden: () => true, record: async () => space, launcher, workspace }, connect, connectWaitMs: 1_000, retryMs: 50, monoNow: runtime.now });
-  agent!.receive(startBytes({ artifact: true, output_bytes: 65_536 }));
-  await settle();
-  launcher.finish(0, new Uint8Array(65_536));
-  await settle();
-  expect(workspace.bundleReads).toHaveLength(1);
-  expect(runtime.exits).toEqual([]);
 });
