@@ -145,8 +145,8 @@ test("reader 결과: 비밀이 든 글은 가리지 않고 결과 전체를 버�
   }
 });
 
-test("reader: 이 폴더는 파일, 네트워크, 시계, 무작위 값을 쓰지 않는다", async () => {
-  const files = await list("src/reader/**/*.ts");
+test("reader: 수집기 말고는 파일, 네트워크, 시계, 무작위 값을 쓰지 않는다", async () => {
+  const files = (await list("src/reader/**/*.ts")).filter((file) => file !== "src/reader/collect.ts");
   expect(files.length).toBeGreaterThan(0);
   for (const file of files) {
     expect([file, (await readText(file)).match(/node:(?!crypto")\w+|\bBun\.|\bprocess\.|\bfetch\(|\bDate\b|\brandom\w*\(/g)]).toEqual([file, null]);
