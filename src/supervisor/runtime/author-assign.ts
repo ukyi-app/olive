@@ -7,12 +7,17 @@ import type { PreAssignFacts, RunPlan } from "../dispatch/pick.ts";
 import type { BriefReadAnswer, BriefReadInput } from "../scheduler/result-store.ts";
 import type { Origin } from "../scheduler/queue.ts";
 import { type Answer, AUTHOR_ROLE, type ToolAuthorPort, type ToolPolicyPort } from "../scheduler/tools.ts";
-import { type DiagnosisFactLedger, pinnedBrief } from "./diagnosis-assign.ts";
+import { COUNT, type DiagnosisFactLedger, pinnedBrief } from "./diagnosis-assign.ts";
 import { priorRunFacts, UNKNOWN_FACTS } from "./prior-run.ts";
 
 // 작성 부탁의 목적. 하나뿐이라 재시도 키가 입력마다 하나이고, 그래서 입력 하나에 작성 작업도 하나다. 본체 지시(src/body/config.ts)가 같은 이름을
 // 적고 test/body/init.test.ts가 대조한다.
 export const AUTHOR_PURPOSE = "change";
+
+// 읽는 환경. 둘 다 있거나 둘 다 비어야 한다. 차례는 README의 환경 표와 같다.
+export const AUTHOR_ENV = ["OLIVE_AUTHOR_ASSIGN_DEADLINE_MS", "OLIVE_AUTHOR_RUN_TOKENS"] as const;
+export type AuthorEnvName = (typeof AUTHOR_ENV)[number];
+export type AuthorEnv = { readonly ok: true; readonly value: AuthorSettings | null } | { readonly ok: false; readonly name: AuthorEnvName; readonly problem: "missing" | "invalid" };
 
 export interface AuthorSettings {
   // 배정 시각부터 실행의 기한까지. 역할의 단계마다의 상한을 더한 값보다 길어야 한다(src/author/author.md "띄우기").
@@ -24,6 +29,16 @@ export interface AuthorSettings {
 export const AUTHOR_DEADLINE_MIN_MS = 40 * 60_000;
 export const authorSettingsFit = ({ assignDeadlineMs, runTokens }: AuthorSettings): boolean =>
   Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs > AUTHOR_DEADLINE_MIN_MS && Number.isSafeInteger(runTokens) && runTokens > 0;
+
+export function authorFromEnv(env: Readonly<Record<string, string | undefined>>): AuthorEnv {
+  const raw = (name: AuthorEnvName) => env[name] ?? "";
+  if (AUTHOR_ENV.every((name) => raw(name) === "")) return { ok: true, value: null };
+  for (const name of AUTHOR_ENV) if (raw(name) === "") return { ok: false, name, problem: "missing" };
+  for (const name of AUTHOR_ENV) if (!COUNT.test(raw(name))) return { ok: false, name, problem: "invalid" };
+  const value: AuthorSettings = Object.freeze({ assignDeadlineMs: Number(raw("OLIVE_AUTHOR_ASSIGN_DEADLINE_MS")), runTokens: Number(raw("OLIVE_AUTHOR_RUN_TOKENS")) });
+  // 위의 꼴을 지난 예산은 늘 맞으므로 여기서 어긋나는 것은 기한뿐이다.
+  return authorSettingsFit(value) ? { ok: true, value } : { ok: false, name: "OLIVE_AUTHOR_ASSIGN_DEADLINE_MS", problem: "invalid" };
+}
 
 // 실행 줄의 snapshot digest. 기준은 부탁의 글에 고정돼 있어 "snapshot 없음"의 표지 "olive-author/no-snapshot"의 SHA-256이다.
 export const AUTHOR_SNAPSHOT_DIGEST = "ade79503879564ef84b5dac07a75c2ffdbfb31c331a9115c9bd34192058a389d";

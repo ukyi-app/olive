@@ -5,11 +5,14 @@ import { readRequest, TARGET_NAMES, TARGETS } from "../../../src/author/request.
 import { ROLES } from "../../../src/contract/v1/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import type { AccountRef } from "../../../src/supervisor/accounts/fixed.ts";
+import { SUPERVISOR_ENV, settingsFromEnv } from "../../../src/main/supervisor.ts";
 import { PRE_ASSIGN_FACTS } from "../../../src/supervisor/dispatch/pick.ts";
+import type { RepositoryBaseRead } from "../../../src/supervisor/frontdoor/repository-base.ts";
+import { ROLE_POLICIES } from "../../../src/supervisor/roles/policy.ts";
 import { AUTHOR_DEADLINE_MIN_MS, AUTHOR_PURPOSE, authorFactSource, authorPort, authorSettingsFit, SELF_REPOSITORIES, withAuthor, withAuthorPolicy } from "../../../src/supervisor/runtime/author-assign.ts";
-import { diagnosisToolPolicy } from "../../../src/supervisor/runtime/diagnosis-assign.ts";
+import { DIAGNOSIS_ENV, diagnosisToolPolicy } from "../../../src/supervisor/runtime/diagnosis-assign.ts";
 import { briefReader, createToolPorts, type ToolAdapterDeps } from "../../../src/supervisor/runtime/tools-adapter.ts";
-import { createWorkerWiring, type ReadBase, type RepositoryBaseRead } from "../../../src/supervisor/runtime/worker-tool-wiring.ts";
+import { createWorkerWiring, type ReadBase } from "../../../src/supervisor/runtime/worker-tool-wiring.ts";
 import type { Origin } from "../../../src/supervisor/scheduler/queue.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { BRIEF_MAX_BYTES, storeBrief } from "../../../src/supervisor/scheduler/result-store.ts";
@@ -286,6 +289,45 @@ test("실행 계획과 한도: 진단의 계획 뒤에 작성 하나를 더하�
   expect(made.queue).toEqual({ alertMaxWaitMs: 1, requestBudget: { admin: 1_200_000, alert: 100_000 } });
   const fits = (assignDeadlineMs: number, runTokens = 1) => authorSettingsFit({ assignDeadlineMs, runTokens });
   expect([fits(AUTHOR_DEADLINE_MIN_MS), fits(AUTHOR_DEADLINE_MIN_MS + 1), fits(Number.NaN), fits(AUTHOR_DEADLINE_MIN_MS + 1, 0)]).toEqual([false, true, false, false]);
+});
+
+describe("환경 값", () => {
+  const target = (role: "diagnosis" | "code_author") => ({ target: ROLE_POLICIES[role].target, namespace: `olive-${ROLE_POLICIES[role].target}`, roles: [role] });
+  const diagnosis: Record<string, string> = {
+    ...Object.fromEntries(SUPERVISOR_ENV.map((name) => [name, `/${name}`])),
+    OLIVE_SUPERVISOR_PORT: "8443",
+    OLIVE_ENVIRONMENT: "prod",
+    OLIVE_POLICY_REVISION: "policy-1",
+    OLIVE_TARGETS: JSON.stringify([target("diagnosis"), target("code_author")]),
+    OLIVE_PROFILE_REVISIONS: '{"diagnosis":"p-2","code_author":"p-2"}',
+    ...Object.fromEntries(DIAGNOSIS_ENV.map((name) => [name, "200000"])),
+    OLIVE_DIAGNOSIS_ASSIGN_DEADLINE_MS: "420000",
+    OLIVE_DIAGNOSIS_BRIEF_PROFILE: "p-2",
+  };
+  const [DEADLINE, TOKENS] = ["OLIVE_AUTHOR_ASSIGN_DEADLINE_MS", "OLIVE_AUTHOR_RUN_TOKENS"];
+  const on = { ...diagnosis, [DEADLINE]: "2700000", [TOKENS]: "1000000" };
+  const authorOf = (env: Record<string, string>) => {
+    const parsed = settingsFromEnv(env);
+    return parsed.ok ? (parsed.settings.author ?? null) : [parsed.name, parsed.problem];
+  };
+
+  test("둘 다 있으면 켜지고 둘 다 비면 꺼진다. 하나만 있거나 꼴이 틀리거나 기한이 40분을 넘지 않으면 그 이름으로 거절한다", () => {
+    expect(authorOf(on)).toEqual({ assignDeadlineMs: 2_700_000, runTokens: 1_000_000 });
+    for (const off of [{}, { [DEADLINE]: "", [TOKENS]: "" }]) expect(authorOf({ ...diagnosis, ...off })).toBeNull();
+    for (const name of [DEADLINE, TOKENS]) {
+      expect(authorOf({ ...on, [name]: "" })).toEqual([name, "missing"]);
+      for (const bad of ["0", "-1", "1.5", "1e7", "02700000", " 2700000", "45m", "9999999999"]) expect([bad, authorOf({ ...on, [name]: bad })]).toEqual([bad, [name, "invalid"]]);
+    }
+    expect([authorOf({ ...on, [DEADLINE]: "2400000" }), authorOf({ ...on, [DEADLINE]: "2400001" })]).toEqual([[DEADLINE, "invalid"], { assignDeadlineMs: 2_400_001, runTokens: 1_000_000 }]);
+  });
+
+  test("맡길 수 없는 조립은 뜨지 않는다: 진단이 꺼짐, 작성의 기대 revision이 없음, 작성의 대상이 없음", () => {
+    expect(authorOf({ ...on, ...Object.fromEntries(DIAGNOSIS_ENV.map((name) => [name, ""])) })).toEqual([DIAGNOSIS_ENV[0], "missing"]);
+    expect(authorOf({ ...on, OLIVE_PROFILE_REVISIONS: '{"diagnosis":"p-2"}' })).toEqual(["OLIVE_PROFILE_REVISIONS", "invalid"]);
+    for (const row of [[], [{ ...target("code_author"), roles: [] }], [{ ...target("code_author"), target: "other" }]]) expect(authorOf({ ...on, OLIVE_TARGETS: JSON.stringify([target("diagnosis"), ...row]) })).toEqual(["OLIVE_TARGETS", "invalid"]);
+    // 작성이 꺼져 있으면 셋 다 보지 않는다.
+    expect(authorOf({ ...diagnosis, OLIVE_PROFILE_REVISIONS: '{"diagnosis":"p-2"}', OLIVE_TARGETS: JSON.stringify([target("diagnosis")]) })).toBeNull();
+  });
 });
 
 test("허용 표: 작성을 더해도 다른 역할의 답은 진단의 표 그대로다", () => {

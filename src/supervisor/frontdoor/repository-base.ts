@@ -22,8 +22,6 @@ export async function readRepositoryBase(link: () => FrontDoorLink | undefined, 
   if (!BASE_REPOSITORY.test(repository)) return { kind: "unavailable", reason: "repository_not_allowed" };
   const current = link();
   if (current === undefined) return { kind: "unknown", cause: "disconnected" };
-  // 이 길을 넘기지 않는 감싸기는 조립의 잘못이다. 모름으로 돌려주면 부르는 쪽이 끝없이 다시 묻는다.
-  if (current.lookupRepositoryBase === undefined) throw new TypeError("현관 연결에 lookupRepositoryBase가 없다");
   const outcome = await current.lookupRepositoryBase(repository, options);
   if (!outcome.answered) return { kind: "unknown", cause: outcome.cause };
   const { base } = outcome;

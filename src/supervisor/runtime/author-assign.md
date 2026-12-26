@@ -4,9 +4,9 @@
 
 ## 언제 켜지나
 
-작업자 도구가 이어진 감독(`worker-tool-wiring.md`)에서 셋이 모두 있을 때만이다: 작성 설정(`SupervisorSettings.author`), 등록표의 활성 작성 실행기, 저장소의 기준을 읽는 함수(`SupervisorDeps.readRepositoryBase`). 하나라도 없으면 진단만 있는 감독과 같다. 설정이 있으면 기동 기록 `author_tools`에 무엇이 빠졌는지 남는다.
+작업자 도구가 이어진 감독(`worker-tool-wiring.md`)에서 둘이 모두 있을 때만이다: 작성 설정(`SupervisorSettings.author`, 환경 `OLIVE_AUTHOR_*` 둘)과 등록표의 활성 작성 실행기. 하나라도 없으면 진단만 있는 감독과 같다. 설정이 있으면 기동 기록 `author_tools`에 실행기가 몇인지 남는다.
 
-**지금 진입점(`src/main/supervisor.ts`)은 설정도 함수도 넘기지 않아 늘 꺼져 있다.**
+숫자의 꼴과 관계는 이 파일의 `authorFromEnv`가 본다. 진단, 작성의 기대 revision, 작성의 대상이 없는 채 작성만 켠 것은 진입점이 91로 막는다(README "작성 배정"): 받아 두고 끝내 배정하지 못하는 부탁이 된다.
 
 본체 쪽 스위치는 따로다(본체 init의 다섯째 인자 `author`). 본체만 켜면 맡길 수 있다고 말하고 늘 거절당하고, 감독만 켜면 본체가 맡기지 않는다.
 

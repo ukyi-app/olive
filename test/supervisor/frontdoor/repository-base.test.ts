@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { COMMON_BUNDLE, type Envelope, FRONTDOOR_CONTRACT, STOP_BUNDLE } from "../../../src/contract/v2/index.ts";
 import { defineContract } from "../../../src/contract/v2/contract.ts";
-import { createFrontDoorLink, createNonceBook, type FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
+import { createFrontDoorLink, createNonceBook } from "../../../src/supervisor/frontdoor/link.ts";
 import { readRepositoryBase } from "../../../src/supervisor/frontdoor/repository-base.ts";
 
 const NOW = 1_795_046_400_000;
@@ -97,12 +97,6 @@ test("저장소 이름이 될 수 없는 글은 묻지 않고 repository_not_all
     expect(await readRepositoryBase(() => h.link, name), JSON.stringify(name)).toEqual({ kind: "unavailable", reason: "repository_not_allowed" });
   }
   expect(h.lookups()).toEqual([]);
-});
-
-test("이 묻기를 넘기지 않는 감싸기는 모름으로 숨기지 않고 던진다", async () => {
-  const h = await linked();
-  const { lookupRepositoryBase: _dropped, ...wrapped } = h.link;
-  await expect(readRepositoryBase(() => wrapped as FrontDoorLink, ASKED)).rejects.toThrow("lookupRepositoryBase");
 });
 
 test("앞 판의 현관: 묻기를 버리므로 모름이고, 그 연결의 다른 조회는 그대로 답을 받는다", async () => {

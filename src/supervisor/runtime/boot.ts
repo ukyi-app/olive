@@ -55,6 +55,7 @@ import { type Answer, type AttachedWorkers, AUTHOR_ROLE, type ToolConfig, type T
 import { scanText } from "../../secret-scan/scan.ts";
 import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.ts";
 import { ledgerCandidates } from "../frontdoor/candidates.ts";
+import { readRepositoryBase } from "../frontdoor/repository-base.ts";
 import { type LedgerEffects, ledgerAuthority, ledgerEffects } from "../frontdoor/effects.ts";
 import { createFrontDoorLink, FRONT_DOOR_PEER, type FrontDoorLink, type Inbound, linkFrontPeers, linkRecoveryQueries } from "../frontdoor/link.ts";
 import { createSourceReader } from "../frontdoor/sources.ts";
@@ -83,7 +84,7 @@ import { createStoreProbe, probeStore, STORE_PROBE_EVERY_MS } from "./store-prob
 import { createStoreSweeps } from "./store-sweeps.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
 import { briefReader, createToolPorts } from "./tools-adapter.ts";
-import { attachedWorkersOf, createWorkerWiring, type ReadBase, type RepositoryBaseRead, type WorkerWiring } from "./worker-tool-wiring.ts";
+import { attachedWorkersOf, createWorkerWiring, type ReadBase, type WorkerWiring } from "./worker-tool-wiring.ts";
 import { createWorkerWatch } from "./worker-watch.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
 import type { AdminSources } from "../admin/status.ts";
@@ -190,8 +191,8 @@ export interface SupervisorSettings {
   readonly testAssign?: boolean;
   // 진단 배정의 값(diagnosis-assign.ts). 있고 활성 진단 실행기가 등록돼 있을 때만 작업자 도구 넷을 잇는다. 없으면 대화만 된다.
   readonly diagnosis?: DiagnosisSettings;
-  // 작성 배정의 값(author-assign.ts). 진단 설정 위에만 더한다. 활성 작성 실행기와 기준을 읽는 함수(deps.readRepositoryBase)까지 있을 때만 작성
-  // 부탁을 받고, 하나라도 없으면 진단만 있을 때와 같다.
+  // 작성 배정의 값(author-assign.ts). 진단 설정 위에만 더한다. 활성 작성 실행기까지 있을 때만 작성 부탁을 받고, 없으면 진단만
+  // 있을 때와 같다.
   readonly author?: AuthorSettings;
   // 시험 고정 답(D-233, frontdoor/test-reply.ts). 참이고 실제 현관일 때만 표식 배정과 처리 루프를 조립한다. 없으면 꺼짐이다. 진입점은
   // OLIVE_ENVIRONMENT=vm, 실제 현관, 대역 꺼짐일 때만 참을 넘긴다(README "시험 고정 답"). 실제 현관이 아닌데 참이면 설정 오류다.
@@ -276,8 +277,6 @@ export interface SupervisorDeps {
   readonly random: Random;
   // 한 줄 기록. 값·자격·봉투 본문을 싣지 않는다(이름·수·사유뿐). 던져도 무시한다.
   readonly log: (event: string, fields?: LogFields) => void;
-  // 고칠 저장소의 지금 커밋과 트리를 현관에 묻는 함수. link는 지금 붙은 현관 연결이다.
-  readonly readRepositoryBase?: (link: () => FrontDoorLink | undefined, ...asked: Parameters<ReadBase>) => Promise<RepositoryBaseRead>;
   readonly make?: Partial<SupervisorMakers>;
 }
 
@@ -621,11 +620,10 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   log("boot_step", { step: "registry", requiredPeers: requiredPeers.length });
   // 배정의 등록행은 방금 적용한 같은 바이트와 그 상태에서만 만든다. 설정의 registrations 칸은 쓰지 않는다: 명단을 채우는 길은 적용 하나다(D-63).
   // 만들지 못하면 빈 목록이라 배정이 보류될 뿐 기동은 계속한다(assign-policy.ts). 등록표는 기동 때 한 번 읽으므로 프로세스 동안 같다.
-  const { readRepositoryBase } = deps;
-  const author = settings.author !== undefined && readRepositoryBase !== undefined && executors.diagnosis.length > 0 && executors.authors.length > 0 ? { settings: settings.author, readRepositoryBase } : null;
-  if (settings.author !== undefined) log("author_tools", { linked: author !== null, authorExecutors: executors.authors.length, base: readRepositoryBase !== undefined });
+  const author = settings.author !== undefined && executors.diagnosis.length > 0 && executors.authors.length > 0 ? settings.author : null;
+  if (settings.author !== undefined) log("author_tools", { linked: author !== null, authorExecutors: executors.authors.length });
   const assignPolicy: AssignLoopPolicy = {
-    ...(author === null ? settings.assign : withAuthor(settings.assign, author.settings)),
+    ...(author === null ? settings.assign : withAuthor(settings.assign, author)),
     assignment: { ...settings.assign.assignment, registrations: registrationsFrom(registryRead.value, registry, settings.registry.targets) },
   };
   log("assign_policy", { registrations: assignPolicy.assignment.registrations.length });
@@ -1128,6 +1126,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     lookupJob: (job) => link.lookupJob(job),
     sendOutput: (job, body, options) => link.sendOutput(job, body, options),
     fetchSourcePiece: (asked, options) => link.fetchSourcePiece(asked, options),
+    lookupRepositoryBase: (repository, options) => link.lookupRepositoryBase(repository, options),
     peerRow: () => link.peerRow(),
     close: () => link.close(),
   });
@@ -1400,7 +1399,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           author === null
             ? null
             : async (...asked) => {
-                const answer = await author.readRepositoryBase(currentLink, ...asked);
+                const answer = await readRepositoryBase(currentLink, ...asked);
                 if (answer.kind !== "pinned") log("author_base", { kind: answer.kind, why: answer.kind === "unavailable" ? answer.reason : answer.cause });
                 return answer;
               };

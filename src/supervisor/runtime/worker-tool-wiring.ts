@@ -10,6 +10,7 @@ import type { Role } from "../../contract/v1/index.ts";
 import type { Ledger } from "../../ledger/index.ts";
 import { candidateName, mismatchedWorkers } from "../dispatch/assign-loop.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
+import type { RepositoryBaseOptions, RepositoryBaseRead } from "../frontdoor/repository-base.ts";
 import { type AssignmentContext, eligibleConnections } from "../roles/assign.ts";
 import { type AttachedWorkers, AUTHOR_ROLE, handleToolCall, TOOL_NAMES, type ToolAnswer, type ToolAuthorPort, type ToolName, type ToolPorts } from "../scheduler/tools.ts";
 import type { Candidate } from "../transport/connections.ts";
@@ -33,13 +34,8 @@ export function attachedWorkersOf(connections: readonly Candidate[], role: Role,
   return allDiffer ? "policy_mismatch" : "profile_mismatch";
 }
 
-// 저장소의 지금 기준을 현관에 묻는다. 던지지 않고, waitMs 안에 끝나고, signal이 멈추면 바로 끝난다. unavailable은 읽지 못했다는 확정이고 unknown은
-// 답을 모르는 것이다.
-export type RepositoryBaseRead =
-  | { readonly kind: "pinned"; readonly repository: string; readonly repositoryId: number; readonly commit: string; readonly tree: string }
-  | { readonly kind: "unavailable"; readonly reason: "repository_not_allowed" | "not_configured" | "read_failed" }
-  | { readonly kind: "unknown"; readonly cause: "timeout" | "disconnected" | "reply_rejected" };
-export type ReadBase = (repository: string, options?: { readonly signal?: AbortSignal; readonly waitMs?: number }) => Promise<RepositoryBaseRead>;
+// 저장소의 지금 기준을 현관에 묻는다. waitMs 안에 끝나고, signal이 멈추면 바로 끝난다.
+export type ReadBase = (repository: string, options?: RepositoryBaseOptions) => Promise<RepositoryBaseRead>;
 
 export interface WorkerWiringDeps {
   readonly ledger: Pick<Ledger, "queueView" | "listInputs" | "readStop">;
