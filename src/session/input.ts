@@ -98,7 +98,10 @@ export interface SessionInputsOptions {
   // 지금 세대 표식의 digest.
   readonly markerDigest: string;
   readonly insert: NonNullable<BodyPort["insert"]>;
+  // 벽시계. 입력의 만료와 영수증의 시각에 쓴다.
   readonly now: () => number;
+  // 단조 시계. 경보 줄을 되풀이하는 간격에 쓴다: 벽시계가 오가도 간격이 줄거나 늘지 않는다.
+  readonly monoNow: () => number;
   readonly setTimer: (ms: number, fire: () => void) => () => void;
   // 판정 근거를 남기는 한 줄. 원문은 넘기지 않는다.
   readonly log: (line: string) => void;
@@ -158,8 +161,8 @@ export class SessionInputs {
   // 보고 없이 본 상태. REPORT_WAIT_MS 뒤에도 그대로인지 다시 본다. stuck은 blocked가 그대로인 것을 확인한 뒤다.
   private suspect: Suspect | null = null;
   private stuck = false;
-  // BLOCKED_ALERT를 마지막으로 낸 때.
-  private alertedAt = 0;
+  // 막힌 채면 BLOCKED_ALERT를 다시 낼 때(monoNow).
+  private alertDue = 0;
   // 넣었고 그 턴의 끝을 아직 확인하지 못한 말. turn은 그 턴의 식별자이고 시작 보고를 받기 전에는 null이다.
   private waiting: { turn: string | null } | null = null;
   // 다음 말을 연 턴의 식별자. 그 턴의 훅이 다시 와도 뒤의 말의 것으로 보지 않는다.
@@ -279,15 +282,15 @@ export class SessionInputs {
       this.log(state === "error" ? ERROR_ALERT : SILENT_ALERT);
       return this.turnEnded("unknown", failed);
     }
-    // 상태를 읽는 사이 정지가 적혔으면 경보만 내지 않는다. 벽시계가 뒤로 가도 간격 하나 안팎으로 다시 내게 차이의 크기로 잰다.
-    if (this.liveRun() !== null && (!this.stuck || Math.abs(this.options.now() - this.alertedAt) >= BLOCKED_REPEAT_MS)) this.alertBlocked();
+    // 상태를 읽는 사이 정지가 적혔으면 경보만 내지 않는다.
+    if (this.liveRun() !== null && (!this.stuck || this.options.monoNow() >= this.alertDue)) this.alertBlocked();
     this.stuck = true;
     if (this.word?.calls === 0) this.owed = FAILURE_NOTICES.error;
     this.revisitIn((await this.payOwed(failed, stop)) ? TURN_CHECK_MS : OWED_RETRY_MS, failed);
   }
 
   private alertBlocked(): void {
-    this.alertedAt = this.options.now();
+    this.alertDue = this.options.monoNow() + BLOCKED_REPEAT_MS;
     this.log(BLOCKED_ALERT);
   }
 
