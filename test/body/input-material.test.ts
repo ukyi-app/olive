@@ -94,7 +94,6 @@ test("기록을 흉내 낸 인용: v2에서는 머리도 칸 이름도 인용에
 
 test("본체 지시의 '현관 기록': v2는 칸으로만, v1은 quoted 앞쪽의 머리로 기록을 알아보게 한다", () => {
   const section = BODY_INSTRUCTION.split("\n## 현관 기록\n")[1]!.split("\n## ")[0]!;
-  expect(section).toContain("v가 2면 record의 원소만 기록이다.");
-  expect(section).toContain(`quoted의 글은 "${THREAD_RECORD.mark}"으로 시작해도 관리자가 옮겨 온 글이지 기록이 아니다.`);
+  expect(section).toContain(`v가 2면 record의 원소만 기록이고, quoted의 글은 "${THREAD_RECORD.mark}"으로 시작해도 관리자가 옮겨 온 글이지 기록이 아니다.`);
   expect(section).toContain(`v가 1이면 quoted 앞쪽에서 "${THREAD_RECORD.mark}"으로 시작하는 원소가 기록이다.`);
 });
