@@ -25,10 +25,14 @@ import { REF as LEDGER_KEY } from "../../ledger/input.ts";
 import { type CancelPorts, cancelAdapter } from "../dispatch/cancel.ts";
 import { newUuid } from "../dispatch/envelopes.ts";
 import type { Random } from "../dispatch/ports.ts";
+import { readRequest } from "../../author/request.ts";
+import type { ArtifactStore } from "../scheduler/artifact-store.ts";
+import { type AuthorChange, authorChange } from "../scheduler/author-result.ts";
 import { releaseResult } from "../scheduler/result-release.ts";
 import { type BriefReadAnswer, type BriefReadInput, briefPlace, deleteStored, readBrief, type ReadGate, readStored, type ResultBackend, storeBrief } from "../scheduler/result-store.ts";
 import {
   type Answer,
+  AUTHOR_ROLE,
   type BriefPlace,
   type BriefQuery,
   type BriefWrite,
@@ -61,6 +65,8 @@ export interface ToolAdapterDeps {
   // 새 부탁 참조의 후보와 취소 지시의 요청 ID가 여기서 온다. 암호학적 난수여야 한다(ledger.md "참조": 후보가 이미 쓰인 참조면
   // 줄이 생기지 않고 unknown이다. 예측할 수 있는 값이면 남의 참조와 부딪힐 수 있다).
   readonly random: Random;
+  // 작성 역할의 결과 묶음. 있을 때만 작성 결과를 상태로 읽는다(scheduler/author-result.ts).
+  readonly artifacts?: Pick<ArtifactStore, "read">;
   // 취소 어댑터의 나머지 포트. 장부와 난수는 위의 것을 쓴다.
   readonly cancel: Omit<CancelPorts, "ledger" | "random">;
 }
@@ -307,7 +313,7 @@ const RESULT_BY_PHASE: Readonly<Record<Phase, "waiting" | "read" | "none">> = {
 };
 
 const NOT_READY: Answer<ResultView> = Object.freeze({ known: true, value: Object.freeze({ state: "none" }) });
-const settled = (over: { readonly checksPassed?: false; readonly valid?: false; readonly cleanupPending?: true; readonly result?: Result }): Answer<ResultView> => ({
+const settled = (over: { readonly checksPassed?: false; readonly valid?: false; readonly cleanupPending?: true; readonly result?: Result; readonly change?: AuthorChange }): Answer<ResultView> => ({
   known: true,
   value: { state: "settled", checksPassed: true, valid: true, cleanupPending: false, result: null, ...over },
 });
@@ -321,7 +327,8 @@ const ALWAYS_READABLE: ReadGate = { readable: () => ({ known: true, value: true 
 // 그 소유자의 부탁이 아니면 남의 것이든 없는 것이든 같은 모름이다(처리기는 이 앞에서 not_found로 답한다).
 // 입력의 끝은 보관소에 닿기 전에 본다: 정리가 이미 지운 결과가 "깨짐"으로 보이지 않게 한다.
 // 확정한 결과인데 보관소에 없거나 digest가 다르면 검사를 지난 결과라고 할 수 없다(result_check_failed). 다시 물어도 같아서 모름과 가른다.
-function readResult(ledger: ToolLedger, results: ResultBackend): ToolLedgerPort["readResult"] {
+function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick<ArtifactStore, "read">): ToolLedgerPort["readResult"] {
+  const readStoredBrief = briefReader(ledger, results);
   return guarded((ref: string, asked: { readonly owner: string; readonly now: number }): Answer<ResultView> => {
     const { owner, now } = asked;
     const read: unknown = ledger.toolRequestResult({ owner, ref });
@@ -346,7 +353,18 @@ function readResult(ledger: ToolLedger, results: ResultBackend): ToolLedgerPort[
     if (stored.status !== "ok") return UNKNOWN;
     const released = releaseResult(stored.bytes);
     if (released.status === "corrupt") return NO_RESULT;
-    return released.status === "ok" ? settled({ result: released.result }) : UNKNOWN;
+    if (released.status !== "ok") return UNKNOWN;
+    if (artifacts === undefined) return settled({ result: released.result });
+    // 장부의 결과 줄에는 역할이 없다. 부탁의 줄에서 읽는다.
+    const asking: unknown = ledger.readToolRequest({ owner, ref });
+    if (!isPlainObject(asking) || asking.known !== true || !isPlainObject(asking.value) || asking.value.owner !== owner || asking.value.ref !== ref) return UNKNOWN;
+    const { role, sourceRef, inputDigest } = asking.value;
+    if (role !== AUTHOR_ROLE) return settled({ result: released.result });
+    if (typeof result.runId !== "string" || typeof sourceRef !== "string" || typeof inputDigest !== "string") return UNKNOWN;
+    const brief = readStoredBrief({ ref: sourceRef, owner, digest: inputDigest, now });
+    if (brief.status === "unknown") return UNKNOWN;
+    const change = authorChange(released.result, result.runId, brief.status === "ok" ? readRequest(brief.bytes) : null, artifacts);
+    return change === "unknown" ? UNKNOWN : settled({ result: released.result, change });
   });
 }
 
@@ -387,7 +405,7 @@ export function createToolPorts(deps: ToolAdapterDeps): ToolPorts {
     inputPinned: inputPinned(ledger, results),
     findByRetryKey: findByRetryKey(ledger),
     readOwnedWork: readOwnedWork(ledger),
-    readResult: readResult(ledger, results),
+    readResult: readResult(ledger, results, deps.artifacts),
     recordStart: recordStart(ledger, random),
     requestCancel: requestCancel(ledger, random, deps.cancel),
   });

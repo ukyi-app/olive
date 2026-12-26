@@ -11,7 +11,7 @@ import type { Ledger } from "../../ledger/index.ts";
 import { candidateName, mismatchedWorkers } from "../dispatch/assign-loop.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import { type AssignmentContext, eligibleConnections } from "../roles/assign.ts";
-import { type AttachedWorkers, handleToolCall, TOOL_NAMES, type ToolAnswer, type ToolName, type ToolPorts } from "../scheduler/tools.ts";
+import { type AttachedWorkers, AUTHOR_ROLE, handleToolCall, TOOL_NAMES, type ToolAnswer, type ToolAuthorPort, type ToolName, type ToolPorts } from "../scheduler/tools.ts";
 import type { Candidate } from "../transport/connections.ts";
 import { processingInputPort, stopPort } from "./session-ports.ts";
 
@@ -33,6 +33,14 @@ export function attachedWorkersOf(connections: readonly Candidate[], role: Role,
   return allDiffer ? "policy_mismatch" : "profile_mismatch";
 }
 
+// 저장소의 지금 기준을 현관에 묻는다. 던지지 않고, waitMs 안에 끝나고, signal이 멈추면 바로 끝난다. unavailable은 읽지 못했다는 확정이고 unknown은
+// 답을 모르는 것이다.
+export type RepositoryBaseRead =
+  | { readonly kind: "pinned"; readonly repository: string; readonly repositoryId: number; readonly commit: string; readonly tree: string }
+  | { readonly kind: "unavailable"; readonly reason: "repository_not_allowed" | "not_configured" | "read_failed" }
+  | { readonly kind: "unknown"; readonly cause: "timeout" | "disconnected" | "reply_rejected" };
+export type ReadBase = (repository: string, options?: { readonly signal?: AbortSignal; readonly waitMs?: number }) => Promise<RepositoryBaseRead>;
+
 export interface WorkerWiringDeps {
   readonly ledger: Pick<Ledger, "queueView" | "listInputs" | "readStop">;
   readonly ports: ToolPorts;
@@ -44,6 +52,8 @@ export interface WorkerWiringDeps {
   // 작업자 프로그램이 스스로 멈추는 상한. start_worker의 ok 답에 usualMinutes(분)로 실어, 본체가 얼마나 걸리는지 말할 수 있게 한다.
   // 배정과 시작을 기다리는 시간은 들지 않으므로 가장 긴 시간이 아니다. 그것은 다시 묻는 횟수를 정하는 본체 지시(src/body/config.ts)가 말한다.
   readonly programLimitMs: number;
+  // 있을 때만 작성 부탁을 받는다.
+  readonly author?: { readonly port: Omit<ToolAuthorPort, "base">; readonly readBase: ReadBase };
 }
 
 // 처리기의 답에 더해, 처리 중인 입력의 호출이 아니라는 거절. request_reply의 같은 이름과 같은 뜻이다.
@@ -64,15 +74,38 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
   const stopState = stopPort(deps.ledger);
   const waking = new Set<() => void>();
   let stopping = false;
+  const { author } = deps;
 
-  function once(tool: ToolName, facts: ToolCallFacts, args: unknown): WorkerToolAnswer {
+  // 호출 하나가 물은 저장소와 읽은 기준. 처리기는 동기라 스스로 묻지 못한다: 기준이 없으면 저장소만 적고 모름으로 끝난다.
+  interface BaseAsk {
+    repository: string | null;
+    answer: RepositoryBaseRead | null;
+  }
+  const portsFor = (ask: BaseAsk): ToolPorts =>
+    author === undefined
+      ? deps.ports
+      : {
+          ...deps.ports,
+          author: {
+            ...author.port,
+            base(repository) {
+              const { answer } = ask;
+              ask.repository = repository;
+              if (answer === null || answer.kind === "unknown") return { known: false };
+              return { known: true, value: answer.kind === "pinned" ? answer : null };
+            },
+          },
+        };
+
+  function once(tool: ToolName, facts: ToolCallFacts, args: unknown, base: BaseAsk = { repository: null, answer: null }): WorkerToolAnswer {
     try {
       const input = processing();
       if (!input.known) return { outcome: "unknown", tool };
       const owner = facts.inputJobId;
       if (owner === null || input.value !== owner) return { outcome: "refused", tool, reason: "not_own_input", field: null };
-      const answer = handleToolCall(tool, args, { session: facts.session, requestId: owner, callId: facts.callId, now: deps.now(), stop: stopState() }, deps.ports);
-      return answer.outcome === "ok" && answer.tool === "start_worker" ? { ...answer, usualMinutes: Math.ceil(deps.programLimitMs / 60_000) } : answer;
+      const answer = handleToolCall(tool, args, { session: facts.session, requestId: owner, callId: facts.callId, now: deps.now(), stop: stopState() }, portsFor(base));
+      // 작성에는 보통 걸리는 시간을 재 둔 값이 없다.
+      return answer.outcome === "ok" && answer.tool === "start_worker" && (args as { role?: unknown }).role !== AUTHOR_ROLE ? { ...answer, usualMinutes: Math.ceil(deps.programLimitMs / 60_000) } : answer;
     } catch {
       return { outcome: "unknown", tool };
     }
@@ -95,6 +128,31 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
     return promise.finally(() => waking.delete(wake));
   }
 
+  // 새 작성 부탁은 기준을 읽은 뒤 처리기를 처음부터 다시 부른다. 묻는 동안 정지, 세션 교체, 처리 중인 입력이 바뀌었으면 거기서 거절된다.
+  const start: ToolHandler = async (facts, args, waitedMs) => {
+    const from = deps.monoNow();
+    const base: BaseAsk = { repository: null, answer: null };
+    const answer = once("start_worker", facts, args, base);
+    if (author === undefined || base.repository === null || stopping) return answer;
+    const waitMs = RESULT_HOLD_MS - waitedMs - (deps.monoNow() - from);
+    if (!(waitMs > 0)) return answer;
+    const abort = new AbortController();
+    const stopped = Promise.withResolvers<null>();
+    const wake = () => {
+      abort.abort();
+      stopped.resolve(null);
+    };
+    waking.add(wake);
+    try {
+      base.answer = await Promise.race([author.readBase(base.repository, { signal: abort.signal, waitMs }), stopped.promise]);
+    } catch {
+      return answer;
+    } finally {
+      waking.delete(wake);
+    }
+    return base.answer === null ? answer : once("start_worker", facts, args, base);
+  };
+
   const held: ToolHandler = async (facts, args, waitedMs) => {
     const from = deps.monoNow();
     const limit = RESULT_HOLD_MS - waitedMs;
@@ -107,7 +165,7 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
     }
   };
 
-  const handlers = Object.fromEntries(TOOL_NAMES.map((tool): [ToolName, ToolHandler] => [tool, tool === "worker_result" ? held : async (facts, args) => once(tool, facts, args)])) as Record<ToolName, ToolHandler>;
+  const handlers = Object.fromEntries(TOOL_NAMES.map((tool): [ToolName, ToolHandler] => [tool, tool === "worker_result" ? held : tool === "start_worker" ? start : async (facts, args) => once(tool, facts, args)])) as Record<ToolName, ToolHandler>;
   return {
     handlers: Object.freeze(handlers),
     stop() {
