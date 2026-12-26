@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { COMMANDS, HOMELAB_SMOKE } from "../../src/author/commands.ts";
+import { COMMANDS } from "../../src/author/commands.ts";
+import { HOMELAB_SMOKE } from "../../src/author/request.ts";
 import { AUTHOR_EXIT } from "../../src/main/author.ts";
 import { list, readText, root } from "../files.ts";
 

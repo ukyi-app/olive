@@ -10,8 +10,8 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import type { BundleRefusal } from "../agent/link.ts";
 import { ARTIFACT_MAX_BYTES } from "../transport/artifact.ts";
 
-// 역할 프로그램과 대리가 약속한 자리. 대리가 실행마다 비우는 작업 공간의 바로 아래여야 한다.
-// 역할 프로그램이 이 상수를 import하지 않고 사본을 두면 둘을 견주는 시험을 함께 둔다: 갈라지면 묶음이 "없음"으로 읽힌다.
+// 역할 프로그램(src/main/author.ts)이 쓰고 대리가 읽는 자리. 대리가 실행마다 비우는 작업 공간의 바로 아래여야 한다. 작성 샌드박스는 모델에게 이
+// 폴더의 쓰기를 막는다. 사본을 두지 않는다: 두 자리가 갈라지면 통과한 묶음이 "없음"으로 읽힌다.
 export const BUNDLE_FILE = "/tmp/olive-author.bundle";
 
 const FOLDER = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;

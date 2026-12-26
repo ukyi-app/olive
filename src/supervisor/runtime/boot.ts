@@ -51,7 +51,7 @@ import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult,
 import type { LifecyclePolicy } from "../scheduler/lifecycle.ts";
 import { acceptArtifact, type ArtifactStore, openArtifactStore } from "../scheduler/artifact-store.ts";
 import type { FileBackendAnswer, FileBackendOptions } from "../scheduler/result-store-file.ts";
-import type { Answer, AttachedWorkers, ToolConfig, ToolPolicyPort, ToolPorts } from "../scheduler/tools.ts";
+import { type Answer, type AttachedWorkers, AUTHOR_ROLE, type ToolConfig, type ToolPolicyPort, type ToolPorts } from "../scheduler/tools.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.ts";
 import { ledgerCandidates } from "../frontdoor/candidates.ts";
@@ -69,6 +69,7 @@ import type { ConnectionServer, ConnectionServerOptions, Delivered, StartResult 
 import { type AnswerLines, type AnswerNote, createAnswerEvidenceBook, createAnswerLines } from "./answers.ts";
 import { type BriefDesk, createBriefDesk } from "../dispatch/brief-send.ts";
 import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
+import { authorFactSource, authorPort, type AuthorSettings, authorSettingsFit, withAuthor, withAuthorPolicy } from "./author-assign.ts";
 import { DIAGNOSIS_BRIEF_MAX_CHARS, DIAGNOSIS_ROLE, type DiagnosisSettings, diagnosisFactSource, diagnosisToolPolicy } from "./diagnosis-assign.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
@@ -82,7 +83,7 @@ import { createStoreProbe, probeStore, STORE_PROBE_EVERY_MS } from "./store-prob
 import { createStoreSweeps } from "./store-sweeps.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
 import { briefReader, createToolPorts } from "./tools-adapter.ts";
-import { attachedWorkersOf, createWorkerWiring, type WorkerWiring } from "./worker-tool-wiring.ts";
+import { attachedWorkersOf, createWorkerWiring, type ReadBase, type RepositoryBaseRead, type WorkerWiring } from "./worker-tool-wiring.ts";
 import { createWorkerWatch } from "./worker-watch.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
 import type { AdminSources } from "../admin/status.ts";
@@ -189,6 +190,9 @@ export interface SupervisorSettings {
   readonly testAssign?: boolean;
   // 진단 배정의 값(diagnosis-assign.ts). 있고 활성 진단 실행기가 등록돼 있을 때만 작업자 도구 넷을 잇는다. 없으면 대화만 된다.
   readonly diagnosis?: DiagnosisSettings;
+  // 작성 배정의 값(author-assign.ts). 진단 설정 위에만 더한다. 활성 작성 실행기와 기준을 읽는 함수(deps.readRepositoryBase)까지 있을 때만 작성
+  // 부탁을 받고, 하나라도 없으면 진단만 있을 때와 같다.
+  readonly author?: AuthorSettings;
   // 시험 고정 답(D-233, frontdoor/test-reply.ts). 참이고 실제 현관일 때만 표식 배정과 처리 루프를 조립한다. 없으면 꺼짐이다. 진입점은
   // OLIVE_ENVIRONMENT=vm, 실제 현관, 대역 꺼짐일 때만 참을 넘긴다(README "시험 고정 답"). 실제 현관이 아닌데 참이면 설정 오류다.
   readonly testReply?: boolean;
@@ -272,6 +276,8 @@ export interface SupervisorDeps {
   readonly random: Random;
   // 한 줄 기록. 값·자격·봉투 본문을 싣지 않는다(이름·수·사유뿐). 던져도 무시한다.
   readonly log: (event: string, fields?: LogFields) => void;
+  // 고칠 저장소의 지금 커밋과 트리를 현관에 묻는 함수. link는 지금 붙은 현관 연결이다.
+  readonly readRepositoryBase?: (link: () => FrontDoorLink | undefined, ...asked: Parameters<ReadBase>) => Promise<RepositoryBaseRead>;
   readonly make?: Partial<SupervisorMakers>;
 }
 
@@ -376,11 +382,11 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true });
 // 등록표 문서의 활성 실행기 행을 실행기 이름으로. 적용(RegistryState.apply)이 받아들인 같은 바이트에서만 부른다.
 // 필수 이웃에는 세션 실행기만 넣고 작업자 실행기는 넣지 않는다: 필수 이웃이면 작업자 하나가 없거나 늦는 것만으로 대화 접수가 닫히고,
 // 필수 실행기가 둘이 되어 2단계 앞에서 세션 실행기를 기다리지도 않는다. 빠진 작업자의 앞 실행은 장부의 실행 줄이 계속 자리를 막는다(boot.md).
-function activeExecutors(content: Uint8Array): { readonly sessions: string[]; readonly workers: string[]; readonly diagnosis: string[] } {
+function activeExecutors(content: Uint8Array): { readonly sessions: string[]; readonly workers: string[]; readonly diagnosis: string[]; readonly authors: string[] } {
   const doc = JSON.parse(UTF8.decode(content)) as { executors: { role: ExecutorSlot; instance: string; storage: string; active: boolean }[] };
   const active = doc.executors.filter((row) => row.active === true);
   const names = (rows: typeof active) => rows.map((row) => executorName(row.role, row.instance, row.storage));
-  return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)), diagnosis: names(active.filter((row) => row.role === DIAGNOSIS_ROLE)) };
+  return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)), diagnosis: names(active.filter((row) => row.role === DIAGNOSIS_ROLE)), authors: names(active.filter((row) => row.role === AUTHOR_ROLE)) };
 }
 
 // 배정 박자가 맡기지 못한 부탁과 시작하지 않은 실행 가운데 까닭이 작업자 실행기 쪽에 있는 것. key는 같은 항목을 박자마다 되풀이해 적지 않게 묶는 이름이다.
@@ -536,6 +542,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   if (settings.testReply === true && liveFront === null) return fail("config", SUPERVISOR_EXIT.config, "testReply");
   const ledgerCopyNamespace = settings.ledgerCopyNamespace;
   if (ledgerCopyNamespace !== undefined && ledgerCopyPairProblem(true, ledgerCopyNamespace) !== null) return fail("config", SUPERVISOR_EXIT.config, "ledgerCopyNamespace");
+  if (settings.author !== undefined && (settings.diagnosis === undefined || !authorSettingsFit(settings.author))) return fail("config", SUPERVISOR_EXIT.config, "author");
   const testReplyOn = settings.testReply === true && liveFront !== null;
   const waitAlarm = createResultWaitAlarm(waitLimit);
   // 결과 없음 판정의 근거(실행기의 failed_stopped 답, D-147). 답 줄이 적고 결과 검사 박자가 읽는다. 프로세스에 하나다.
@@ -614,8 +621,11 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   log("boot_step", { step: "registry", requiredPeers: requiredPeers.length });
   // 배정의 등록행은 방금 적용한 같은 바이트와 그 상태에서만 만든다. 설정의 registrations 칸은 쓰지 않는다: 명단을 채우는 길은 적용 하나다(D-63).
   // 만들지 못하면 빈 목록이라 배정이 보류될 뿐 기동은 계속한다(assign-policy.ts). 등록표는 기동 때 한 번 읽으므로 프로세스 동안 같다.
+  const { readRepositoryBase } = deps;
+  const author = settings.author !== undefined && readRepositoryBase !== undefined && executors.diagnosis.length > 0 && executors.authors.length > 0 ? { settings: settings.author, readRepositoryBase } : null;
+  if (settings.author !== undefined) log("author_tools", { linked: author !== null, authorExecutors: executors.authors.length, base: readRepositoryBase !== undefined });
   const assignPolicy: AssignLoopPolicy = {
-    ...settings.assign,
+    ...(author === null ? settings.assign : withAuthor(settings.assign, author.settings)),
     assignment: { ...settings.assign.assignment, registrations: registrationsFrom(registryRead.value, registry, settings.registry.targets) },
   };
   log("assign_policy", { registrations: assignPolicy.assignment.registrations.length });
@@ -1030,14 +1040,18 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 박자마다 새로 만들지 않는다.
   const facts: FactSource = settings.testAssign === true ? testFactSource(ledger) : { facts: () => ({}) };
   // 진단 배정이면 저장한 질문을 확인한 진단 부탁의 사실을 채운다. 진입점은 시험 배정 값과 함께 켜지 않는다.
-  const diagnosisFacts = settings.diagnosis === undefined ? null : diagnosisFactSource(ledger, briefReader(ledger, backend.backend), ledgerClock);
+  const storedBrief = briefReader(ledger, backend.backend);
+  const diagnosisFacts = settings.diagnosis === undefined ? null : diagnosisFactSource(ledger, storedBrief, ledgerClock);
+  const authorFacts = author === null ? null : authorFactSource(ledger, storedBrief, ledgerClock, assignPolicy.originOf);
+  const otherFacts = diagnosisFacts ?? facts;
+  const roleFacts: FactSource = authorFacts === null ? otherFacts : { facts: (request) => (request.role === AUTHOR_ROLE ? authorFacts : otherFacts).facts(request) };
   let briefs: BriefDesk | null = null;
   const assignPorts = () => ({
     ledger,
     intake,
     connections: candidates,
     withheld: need(lines).withheld,
-    facts: diagnosisFacts ?? facts,
+    facts: roleFacts,
     credentials,
     random: deps.random,
     signer: signing.signer,
@@ -1376,12 +1390,23 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         const ports = createToolPorts({
           ledger,
           results: backend.backend,
-          policy: diagnosisToolPolicy,
+          policy: author === null ? diagnosisToolPolicy : withAuthorPolicy(diagnosisToolPolicy),
           config: { purposeBriefMaxChars: DIAGNOSIS_BRIEF_MAX_CHARS },
           random: deps.random,
+          ...(author === null || artifacts === undefined ? {} : { artifacts }),
           cancel: { links: wire.links, clock: shared, signer: signing.signer, sink: wire.sink, observe: (note) => log("worker_cancel", cancelSummary(note)) },
         });
-        workerTools = createWorkerWiring({ ledger, ports: { ...ports, workers: { attached: attachedWorkers } }, now: ledgerClock, monoNow: () => deps.monoNow(), setTimer: deps.setTimer, programLimitMs: diagnosis.programLimitMs });
+        const readBase: ReadBase | null =
+          author === null
+            ? null
+            : async (...asked) => {
+                const answer = await author.readRepositoryBase(currentLink, ...asked);
+                if (answer.kind !== "pinned") log("author_base", { kind: answer.kind, why: answer.kind === "unavailable" ? answer.reason : answer.cause });
+                return answer;
+              };
+        workerTools = createWorkerWiring({
+          ...(readBase === null ? {} : { author: { port: authorPort(ledger, storedBrief, assignPolicy.originOf, assignPolicy.accounts), readBase } }),
+          ledger, ports: { ...ports, workers: { attached: attachedWorkers } }, now: ledgerClock, monoNow: () => deps.monoNow(), setTimer: deps.setTimer, programLimitMs: diagnosis.programLimitMs });
       }
       // request_reply의 내부 연산 의존은 시험 고정 답과 같은 값이다(문은 접수 문, 링크는 지금 링크, 결과 보관소는 같은 백엔드).
       // 다시 내기 루프의 쉼은 시험 고정 답의 쉼과 같은 값(박자 주기, 두 배씩, 상한 BACKOFF_MAX_BEATS 박자)이다. 관리자가 정할 값(J9)이다.

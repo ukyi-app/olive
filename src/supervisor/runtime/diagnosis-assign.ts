@@ -113,21 +113,23 @@ export const TOOLLESS_CLEAR: { readonly [F in Exclude<PreAssignFact, "prior_run_
 
 export type DiagnosisFactLedger = PriorRunLedger & Pick<Ledger, "readToolRequest">;
 
-// 부탁이 위 근거가 닿는 진단 부탁인가. 고르기가 쓰는 항목(소유자, 역할, digest)과 장부에서 다시 읽은 줄(목적, 질문의 자리까지)을 둘 다 대조하고,
-// 저장한 질문을 그 셋으로 다시 읽어 digest가 맞고 입력이 아직 열려 있을 때만 참이다. 읽기가 모름이거나 던지면 거짓이다(다섯을 비운다).
-function isPinnedDiagnosis(ledger: DiagnosisFactLedger, read: (query: BriefReadInput) => BriefReadAnswer, now: () => number, request: unknown): boolean {
+// 정한 역할과 목적의 부탁이면 그 저장한 글이다. 작성 배정(author-assign.ts)도 쓴다. 고르기가 쓰는 항목(소유자, 역할, digest)과 장부에서 다시 읽은
+// 줄(목적, 질문의 자리까지)을 둘 다 대조하고, 저장한 글을 그 셋으로 다시 읽어 digest가 맞고 입력이 아직 열려 있을 때만 낸다. 읽기가 모름이거나
+// 던지면 null이다(사실을 비운다).
+export function pinnedBrief(kind: { readonly role: Role; readonly purpose: string }, ledger: DiagnosisFactLedger, read: (query: BriefReadInput) => BriefReadAnswer, now: () => number, request: unknown): Uint8Array | null {
   try {
-    if (!isObject(request)) return false;
+    if (!isObject(request)) return null;
     const { ref, owner, role, inputDigest } = request;
-    if (typeof ref !== "string" || typeof owner !== "string" || typeof inputDigest !== "string" || role !== DIAGNOSIS_ROLE) return false;
+    if (typeof ref !== "string" || typeof owner !== "string" || typeof inputDigest !== "string" || role !== kind.role) return null;
     const answer: unknown = ledger.readToolRequest({ owner, ref });
-    if (!isObject(answer) || answer.known !== true || !isObject(answer.value)) return false;
+    if (!isObject(answer) || answer.known !== true || !isObject(answer.value)) return null;
     const row = answer.value;
-    if (row.ref !== ref || row.owner !== owner || row.role !== role || row.inputDigest !== inputDigest) return false;
-    if (row.purpose !== DIAGNOSIS_PURPOSE || typeof row.sourceRef !== "string") return false;
-    return read({ ref: row.sourceRef, owner, digest: inputDigest, now: now() }).status === "ok";
+    if (row.ref !== ref || row.owner !== owner || row.role !== role || row.inputDigest !== inputDigest) return null;
+    if (row.purpose !== kind.purpose || typeof row.sourceRef !== "string") return null;
+    const brief = read({ ref: row.sourceRef, owner, digest: inputDigest, now: now() });
+    return brief.status === "ok" ? brief.bytes : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -138,7 +140,7 @@ export function diagnosisFactSource(ledger: DiagnosisFactLedger, read: (query: B
     facts: (request): PreAssignFacts => {
       const prior = priorRunFacts(ledger);
       if (prior === UNKNOWN_FACTS) return UNKNOWN_FACTS;
-      return isPinnedDiagnosis(ledger, read, now, request) ? Object.freeze({ ...prior, ...TOOLLESS_CLEAR }) : prior;
+      return pinnedBrief({ role: DIAGNOSIS_ROLE, purpose: DIAGNOSIS_PURPOSE }, ledger, read, now, request) === null ? prior : Object.freeze({ ...prior, ...TOOLLESS_CLEAR });
     },
   };
 }
