@@ -4,7 +4,6 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { Result } from "../contract/v1/index.ts";
-import { literal, object, type Parsed, pattern } from "../contract/v1/schema.ts";
 import { QUESTION_MAX_BYTES } from "../diagnosis/settings.ts";
 import { rootWorkspace } from "../executor/workspace.ts";
 import { type ArchiveFile, readArchive } from "./archive.ts";
@@ -23,16 +22,24 @@ import { writeWorkspace } from "./workspace.ts";
 export const BUNDLE_FILE = "/tmp/olive-author.bundle";
 
 export const REQUEST_FORMAT = "olive-author-request/v1";
+// 칸은 이것이 전부이고 모두 글이다.
 const REQUEST_SHAPE = {
-  format: literal(REQUEST_FORMAT),
+  format: (text: string) => text === REQUEST_FORMAT,
   // "소유 계정/저장소".
-  repository: pattern(/^[\x21-\x7e]{1,140}$/),
-  base_commit: pattern(GIT_SHA),
-  base_tree: pattern(GIT_SHA),
-  request: pattern(/\S/),
+  repository: (text: string) => /^[\x21-\x7e]{1,140}$/.test(text),
+  base_commit: (text: string) => GIT_SHA.test(text),
+  base_tree: (text: string) => GIT_SHA.test(text),
+  request: (text: string) => /\S/.test(text),
 };
-const parseRequest = object(REQUEST_SHAPE);
-type Request = Parsed<typeof REQUEST_SHAPE>;
+type Request = Readonly<Record<keyof typeof REQUEST_SHAPE, string>>;
+function isRequest(value: unknown): value is Request {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const shape = Object.entries(REQUEST_SHAPE);
+  return Object.keys(value).length === shape.length && shape.every(([name, fits]) => {
+    const text = Object.hasOwn(value, name) ? (value as Record<string, unknown>)[name] : null;
+    return typeof text === "string" && fits(text);
+  });
+}
 
 interface Target {
   readonly id: number;
@@ -156,13 +163,14 @@ function save(ending: Ending, path: string, bundle: Uint8Array, steps: Steps): E
 }
 
 function requestOf({ input, auth }: RoleOptions): { readonly request: Request; readonly target: Target } {
-  let request: Request;
+  let request: unknown;
   if (input.length > QUESTION_MAX_BYTES) return stop("request", "request_invalid");
   try {
-    request = parseRequest(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(input)), "request");
+    request = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(input));
   } catch {
     return stop("request", "request_invalid");
   }
+  if (!isRequest(request)) return stop("request", "request_invalid");
   const target = TARGETS.get(request.repository);
   if (target === undefined) return stop("request", "repository_refused");
   // runAuthor도 거절하지만 그때는 원본을 이미 받은 뒤다.
