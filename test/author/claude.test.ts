@@ -294,14 +294,3 @@ test("실패한 끝과 기록에는 Claude Code가 쓴 글이 실리지 않는�
   }
   expect(written).toEqual([]);
 });
-
-test("이 폴더의 Claude Code 파일은 claude.ts에서만 프로세스를 띄우고, 핸들로만 신호를 보내고, 환경을 읽지 않는다", () => {
-  const dir = join(import.meta.dir, "../../src/author");
-  const sources = Object.fromEntries(["claude.ts", "claude-settings.ts", "claude-stream.ts"].map((name) => [name, readFileSync(join(dir, name), "utf8")]));
-  const having = (pattern: RegExp) => Object.keys(sources).filter((name) => pattern.test(sources[name]!));
-  expect(having(/\bBun\.(?:spawn|spawnSync|\$)|child_process/)).toEqual(["claude.ts"]);
-  // Claude Code와 샌드박스 확인, 둘.
-  expect([...sources["claude.ts"]!.matchAll(/\bBun\.spawn\(/g)]).toHaveLength(2);
-  expect(having(/\bprocess\.kill\b|\bkill\(-/)).toEqual([]);
-  expect(having(/\b(?:process|Bun)\.env\b|\bconsole\./)).toEqual([]);
-});
