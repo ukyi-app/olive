@@ -650,7 +650,7 @@ describe("모름은 빈 성공이 아니다", () => {
     w.results[ref] = { state: "settled", checksPassed: true, valid: true, cleanupPending: false, result: RESULT };
     const ok = handleToolCall("worker_result", { ref }, ctx(), p.ports);
     expect(JSON.stringify(ok)).toBe(JSON.stringify({ outcome: "ok", tool: "worker_result", ref, result: { outcome: RESULT.outcome, summary: RESULT.summary, items: RESULT.items, refs: RESULT.refs } }));
-    if (ok.outcome !== "ok" || ok.tool !== "worker_result") throw new Error(JSON.stringify(ok));
+    if (ok.outcome !== "ok" || ok.tool !== "worker_result" || !("result" in ok)) throw new Error(JSON.stringify(ok));
     expect(ok.result.items[0]).not.toBe(item);
     expect(ok.result.refs[0]).not.toBe(source);
   });
@@ -808,7 +808,9 @@ describe("정적", () => {
     expect(moduleStateSites(source)).toEqual([]);
     expect(code).not.toMatch(/Date\.now|new Date|Math\.random|randomUUID|performance\.now|process\.|setTimeout|setInterval|Bun\.|node:/);
     const imports = [...code.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]);
-    expect(imports.sort()).toEqual(["../../contract/v1/index.ts", "../../ledger/index.ts"]);
+    // request.ts는 부탁의 꼴과 저장소 이름뿐이고, author-result.ts에서는 형만 가져온다.
+    expect(imports.sort()).toEqual(["../../author/request.ts", "../../contract/v1/index.ts", "../../ledger/index.ts", "./author-result.ts"]);
+    expect(code).toMatch(/^import type \{[^}]*\} from "\.\/author-result\.ts";$/m);
   });
 
   test("대조군: 모듈 상태를 더하면 상태 자리 목록이 달라진다", async () => {

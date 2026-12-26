@@ -33,8 +33,9 @@ export const ROLE_POLICIES: { readonly [R in Role]: RolePolicy } = Object.freeze
   // 방식: spec.md B-08("claude -p(API 키)는 격리 읽기처럼 도구 없이 정해진 모양의 결과만 내는 경로에만").
   isolated_reader: policy("reader", ["api_key"]),
   // 대상: supervisor.md §1.1의 sandbox 행(작성 실행기, worker-task) = targets.yaml의 id writer(namespace sandbox, deployment worker-task).
-  // 방식: spec.md B-08, accounts.md §1.
-  code_author: policy("writer", ["api_key", "subscription"]),
+  // 방식: 역할 프로그램이 구독 자격만 받는다(src/main/author.ts, src/author/run.ts의 auth_not_subscription). API 키를 두면 고른 뒤 원본을 받기 전에
+  // 늘 실패한다.
+  code_author: policy("writer", ["subscription"]),
   // 대상: D-64. 별도 실행기를 승인하기 전까지 배정하지 않는다.
   // 방식: 실행 방식은 B-08이 Codex 구독으로 정했다(spec.md B-08, accounts.md §1은 이 작업자를 Claude 계정 순서 밖에 둔다).
   // 비어 있는 것은 감독이 넘길 그 Codex 계정의 참조다. 참조는 공급자를 가르지 않으므로 일반 subscription을 열지 않는다.

@@ -14,7 +14,9 @@ import { PROTOCOL_VERSIONS } from "../../src/body/mcp.ts";
 import { createRequestReply, REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
 import { handleToolCall, TOOL_NAMES as SUPERVISOR_TOOLS } from "../../src/supervisor/scheduler/tools.ts";
 import { serveTools } from "../../src/session/tool-socket.ts";
+import { TARGET_NAMES } from "../../src/author/request.ts";
 import {
+  AUTHOR_TOOLS,
   decodeToolReply,
   decodeToolRequest,
   encodeToolReply,
@@ -78,6 +80,17 @@ interface Schema {
 // 스키마의 칸을 모두 채운 인자(글 칸은 "x"). 감독의 세부 꼴 검사에서 거절되지만 칸 이름 검사는 지난다.
 const filled = (schema: Schema): Record<string, unknown> =>
   Object.fromEntries(Object.entries(schema.properties).map(([key, inner]) => [key, "properties" in inner ? filled(inner) : "x"]));
+
+test("고치는 일을 켠 도구 목록: start_worker에 고를 수 있는 저장소 이름의 선택 칸 하나만 더 있고, 꺼진 목록에는 그 칸이 없다", () => {
+  expect(JSON.stringify(TOOLS)).not.toContain("target");
+  const same = AUTHOR_TOOLS.map((tool) => {
+    if (tool.name !== "start_worker") return tool;
+    const { target, ...properties } = tool.inputSchema.properties as Record<string, unknown>;
+    expect(target).toEqual({ type: "string", enum: [...TARGET_NAMES], description: expect.any(String) });
+    return { ...tool, inputSchema: { ...tool.inputSchema, properties } };
+  });
+  expect(JSON.stringify(same)).toBe(JSON.stringify(TOOLS));
+});
 
 test("도구 목록: 각 도구의 필수 칸·닫힌 객체가 감독 처리기의 인자 검사와 같다", async () => {
   for (const tool of TOOLS) {
