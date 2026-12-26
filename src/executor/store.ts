@@ -206,7 +206,7 @@ const SUBDIRS = ["runs", "outbox", "nonces"] as const;
 const HOLD_FILE = "ledger-hold";
 
 // 세션 저장소(src/session/store.ts)도 같은 내구성 규칙으로 쓰려고 내보낸다.
-export async function writeDurable(path: string, data: string): Promise<void> {
+export async function writeDurable(path: string, data: string | Uint8Array): Promise<void> {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temporary, NEW_FILE, 0o600);
@@ -234,7 +234,7 @@ async function createMarker(path: string): Promise<void> {
   await handle.close();
 }
 
-async function removeDurable(path: string): Promise<void> {
+export async function removeDurable(path: string): Promise<void> {
   await rm(path, { force: true });
   const dir = await open(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
   try {
