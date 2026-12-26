@@ -26,9 +26,11 @@ import { type CancelPorts, cancelAdapter } from "../dispatch/cancel.ts";
 import { newUuid } from "../dispatch/envelopes.ts";
 import type { Random } from "../dispatch/ports.ts";
 import { readRequest } from "../../author/request.ts";
+import { readReviewRequest } from "../../reviewer/request.ts";
 import type { ArtifactStore } from "../scheduler/artifact-store.ts";
 import { type AuthorChange, authorChange } from "../scheduler/author-result.ts";
 import { releaseResult } from "../scheduler/result-release.ts";
+import { type ReviewOutcome, reviewOutcome } from "../scheduler/review-result.ts";
 import { type BriefReadAnswer, type BriefReadInput, briefPlace, deleteStored, readBrief, type ReadGate, readStored, type ResultBackend, storeBrief } from "../scheduler/result-store.ts";
 import {
   type Answer,
@@ -42,6 +44,8 @@ import {
   type Phase,
   PHASES,
   type ResultView,
+  REVIEW_ROLE,
+  reviewedRunOf,
   type StartContent,
   type StartRecordInput,
   type StartWrite,
@@ -65,7 +69,7 @@ export interface ToolAdapterDeps {
   // 새 부탁 참조의 후보와 취소 지시의 요청 ID가 여기서 온다. 암호학적 난수여야 한다(ledger.md "참조": 후보가 이미 쓰인 참조면
   // 줄이 생기지 않고 unknown이다. 예측할 수 있는 값이면 남의 참조와 부딪힐 수 있다).
   readonly random: Random;
-  // 작성 역할의 결과 묶음. 있을 때만 작성 결과를 상태로 읽는다(scheduler/author-result.ts).
+  // 작성 역할의 결과 묶음. 있을 때만 작성과 자체 리뷰의 결과를 상태로 읽는다(scheduler/author-result.ts, review-result.ts).
   readonly artifacts?: Pick<ArtifactStore, "read">;
   // 취소 어댑터의 나머지 포트. 장부와 난수는 위의 것을 쓴다.
   readonly cancel: Omit<CancelPorts, "ledger" | "random">;
@@ -313,7 +317,7 @@ const RESULT_BY_PHASE: Readonly<Record<Phase, "waiting" | "read" | "none">> = {
 };
 
 const NOT_READY: Answer<ResultView> = Object.freeze({ known: true, value: Object.freeze({ state: "none" }) });
-const settled = (over: { readonly checksPassed?: false; readonly valid?: false; readonly cleanupPending?: true; readonly result?: Result; readonly change?: AuthorChange }): Answer<ResultView> => ({
+const settled = (over: { readonly checksPassed?: false; readonly valid?: false; readonly cleanupPending?: true; readonly result?: Result; readonly change?: AuthorChange; readonly review?: ReviewOutcome }): Answer<ResultView> => ({
   known: true,
   value: { state: "settled", checksPassed: true, valid: true, cleanupPending: false, result: null, ...over },
 });
@@ -358,11 +362,18 @@ function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick
     // 장부의 결과 줄에는 역할이 없다. 부탁의 줄에서 읽는다.
     const asking: unknown = ledger.readToolRequest({ owner, ref });
     if (!isPlainObject(asking) || asking.known !== true || !isPlainObject(asking.value) || asking.value.owner !== owner || asking.value.ref !== ref) return UNKNOWN;
-    const { role, sourceRef, inputDigest } = asking.value;
-    if (role !== AUTHOR_ROLE) return settled({ result: released.result });
+    const { role, sourceRef, inputDigest, dedupeKey } = asking.value;
+    if (role !== AUTHOR_ROLE && role !== REVIEW_ROLE) return settled({ result: released.result });
     if (typeof result.runId !== "string" || typeof sourceRef !== "string" || typeof inputDigest !== "string") return UNKNOWN;
     const brief = readStoredBrief({ ref: sourceRef, owner, digest: inputDigest, now });
     if (brief.status === "unknown") return UNKNOWN;
+    if (role === REVIEW_ROLE) {
+      const authorRunId = typeof dedupeKey === "string" ? reviewedRunOf({ owner, retryKey: dedupeKey, role }) : null;
+      if (authorRunId === null) return UNKNOWN;
+      const request = brief.status === "ok" ? readReviewRequest(brief.bytes) : null;
+      const review = reviewOutcome(released.result, authorRunId, request?.ok === true ? request : null, artifacts);
+      return review === "unknown" ? UNKNOWN : settled({ result: released.result, review });
+    }
     const change = authorChange(released.result, result.runId, brief.status === "ok" ? readRequest(brief.bytes) : null, artifacts);
     return change === "unknown" ? UNKNOWN : settled({ result: released.result, change });
   });

@@ -314,7 +314,7 @@ test("실행 계획과 한도: 진단의 계획 뒤에 작성 하나를 더하�
 });
 
 describe("환경 값", () => {
-  const target = (role: "diagnosis" | "code_author") => ({ target: ROLE_POLICIES[role].target, namespace: `olive-${ROLE_POLICIES[role].target}`, roles: [role] });
+  const target = (role: "diagnosis" | "code_author" | "pr_review") => ({ target: ROLE_POLICIES[role].target, namespace: `olive-${ROLE_POLICIES[role].target}`, roles: [role] });
   const diagnosis: Record<string, string> = {
     ...Object.fromEntries(SUPERVISOR_ENV.map((name) => [name, `/${name}`])),
     OLIVE_SUPERVISOR_PORT: "8443",
@@ -349,6 +349,19 @@ describe("환경 값", () => {
     for (const row of [[], [{ ...target("code_author"), roles: [] }], [{ ...target("code_author"), target: "other" }]]) expect(authorOf({ ...on, OLIVE_TARGETS: JSON.stringify([target("diagnosis"), ...row]) })).toEqual(["OLIVE_TARGETS", "invalid"]);
     // 작성이 꺼져 있으면 셋 다 보지 않는다.
     expect(authorOf({ ...diagnosis, OLIVE_PROFILE_REVISIONS: '{"diagnosis":"p-2"}', OLIVE_TARGETS: JSON.stringify([target("diagnosis")]) })).toBeNull();
+  });
+
+  test("자체 리뷰는 작성 위에서만 켜지고, 리뷰의 기대 revision이나 대상이 없으면 뜨지 않는다", () => {
+    const both = { ...on, OLIVE_REVIEW_ASSIGN_DEADLINE_MS: "1500000", OLIVE_REVIEW_RUN_TOKENS: "300000", OLIVE_PROFILE_REVISIONS: '{"diagnosis":"p-2","code_author":"p-2","pr_review":"p-2"}', OLIVE_TARGETS: JSON.stringify([target("diagnosis"), target("code_author"), target("pr_review")]) };
+    const reviewOf = (over: Record<string, string> = {}) => {
+      const parsed = settingsFromEnv({ ...both, ...over });
+      return parsed.ok ? (parsed.settings.review ?? null) : [parsed.name, parsed.problem];
+    };
+    expect(reviewOf()).toEqual({ assignDeadlineMs: 1_500_000, runTokens: 300_000 });
+    expect(reviewOf({ OLIVE_REVIEW_ASSIGN_DEADLINE_MS: "", OLIVE_REVIEW_RUN_TOKENS: "" })).toBeNull();
+    expect(reviewOf({ [DEADLINE]: "", [TOKENS]: "" })).toEqual([DEADLINE, "missing"]);
+    expect(reviewOf({ OLIVE_PROFILE_REVISIONS: diagnosis.OLIVE_PROFILE_REVISIONS! })).toEqual(["OLIVE_PROFILE_REVISIONS", "invalid"]);
+    expect(reviewOf({ OLIVE_TARGETS: diagnosis.OLIVE_TARGETS! })).toEqual(["OLIVE_TARGETS", "invalid"]);
   });
 });
 
