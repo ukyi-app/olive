@@ -873,7 +873,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 환경
 
-빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 스물한 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`도 그렇다(아래 "작성 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
+빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 스물세 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`도 그렇다(아래 "작성 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
 
 | 이름 | 뜻 | 출처 | 없을 때 |
 |---|---|---|---|
@@ -909,6 +909,8 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_DIAGNOSIS_BRIEF_PROFILE` | 질문을 stdin으로 받는(`stdin: "brief"`) 진단 프로필의 revision. `OLIVE_PROFILE_REVISIONS`의 모든 칸이 이 값이어야 한다. **함정:** 감독은 프로필의 내용을 보지 못한다. `stdin: "brief"`가 없는 프로필의 revision을 여기 적으면 진단이 질문 없이 돈다 | 차트(진단을 켜는 값) | 위와 같음. 기대 revision과 다르면 91 |
 | `OLIVE_AUTHOR_ASSIGN_DEADLINE_MS` | 작성 배정 시각부터 실행의 기한까지(ms). 예 `2700000`(45분). 40분(`2400000`)보다 커야 한다: 작성 프로그램의 단계 상한을 더한 값(`src/supervisor/runtime/author-assign.ts`의 `AUTHOR_DEADLINE_MIN_MS`)이다. 이 시간 동안 진단도 기다린다 | 차트(작성을 켜는 값) | 작성 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 40분 이하면 91 |
 | `OLIVE_AUTHOR_RUN_TOKENS` | 작성 실행 하나의 예산(토큰). 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(작성을 켜는 값) | 위와 같음(기한의 40분 조건은 빼고) |
+| `OLIVE_REVIEW_ASSIGN_DEADLINE_MS` | 자체 리뷰의 배정 시각부터 실행의 기한까지(ms). 예 `1500000`(25분). 20분(`1200000`)보다 커야 한다: 역할 프로그램의 단계 상한을 더한 값(`src/supervisor/runtime/review-assign.ts`의 `REVIEW_DEADLINE_MIN_MS`)이다. 이 시간 동안 진단도 기다린다 | 차트(자체 리뷰를 켜는 값) | 자체 리뷰 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 20분 이하이거나, 작성이 꺼져 있으면 91 |
+| `OLIVE_REVIEW_RUN_TOKENS` | 자체 리뷰 실행 하나의 예산(토큰). 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(자체 리뷰를 켜는 값) | 위와 같음(기한의 20분 조건은 빼고) |
 
 서명 키는 경로만 환경에서 읽고 PEM 값은 감독에만 붙인 Secret 파일에서 읽는다(아래 "공개 저장소"). 실제 현관의 키 둘도 같다: 환경은 파일 경로만 주고, 키 내용은 기록·오류 글에 싣지 않는다.
 
@@ -1013,6 +1015,13 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **감독은 작성 실행기에 진짜 구독 토큰을 보내지 않는다.** 고정 가짜 값을 보내고(`src/supervisor/dispatch/role-credential.ts`) 모델 중계가 자기 토큰으로 바꾼다. **함정:** 받은 값을 바꾸지 않는 중계를 붙이면 모든 작성이 로그인 실패로 끝난다.
 - **기록:** `author_assign`(숫자), `author_tools`(`linked`: 실제 현관, 세션 정책, 활성 진단·작성 실행기가 모두 있어 작성 도구를 이었는가. `authorExecutors`: 활성 작성 실행기 수), `author_base`(기준을 읽지 못한 까닭).
 - **종단 시험:** `test/e2e/author-roundtrip.test.ts`.
+
+### 자체 리뷰 배정
+
+작성이 낸 변경을 다른 회사의 모델이 한 번 보게 맡긴다. **기본은 꺼짐이고, 지금은 켜도 접수가 `account_not_allowed`로 끝난다:** 리뷰어의 자격을 정하지 않았다. 켜고 끄는 차례, 거절의 뜻, 진단이 기다리는 시간은 `src/supervisor/runtime/review-assign.md`에 있다.
+
+- **켜기:** 작성이 켜진 감독에 환경 `OLIVE_REVIEW_*` 둘을 넣는다. `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표가 정한 대상 `reviewer`가 없으면 91이다.
+- **끄는 차례:** 본체의 지시 → 감독의 `OLIVE_REVIEW_*`(이미지는 그대로) → 관리 명령 `status`의 `queued`가 `0`인지, `holds`의 `runs`와 `slotHolds`에 `executor/pr_review/`로 시작하는 `executorId`가 없는지 확인(`truncated`가 `false`일 때만 믿는다) → 등록표의 리뷰 줄과 리뷰 실행기 → 감독 이미지. `queued`가 양수면 되돌리지 않고 0을 기다린다. 예외 하나는 `src/supervisor/runtime/review-assign.md` "끄기"에 있다. **함정:** 이 확인 없이 감독 이미지를 되돌리면, 시작하지 않은 리뷰가 작업자 자리를 묶어 진단이 멈춘다. `holds`에는 시작하지 않은 리뷰가 보이지 않는다.
 
 ### 감독 관리 통로
 

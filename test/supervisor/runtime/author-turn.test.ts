@@ -74,6 +74,8 @@ function world() {
   // 박자가 부른 장부 연산의 차례와, 박자가 맡기지 않을 실행기.
   const called: string[] = [];
   const withheld: string[] = [];
+  // 지금 붙어 있는 실행기.
+  const attached = new Set<Name>(["diagnosis", "code_author"]);
   const startIds = new Map<string, string>();
   let override: Partial<AssignLoopLedger> = {};
   const port = (name: keyof AssignLoopLedger) =>
@@ -95,7 +97,7 @@ function world() {
       recordStopInstruction: port("recordStopInstruction"),
     },
     intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
-    connections: { candidates: () => ({ known: true, value: [connection("diagnosis", 1), connection("code_author", 2)] }) },
+    connections: { candidates: () => ({ known: true, value: (["diagnosis", "code_author"] as const).filter((role) => attached.has(role)).map((role, i) => connection(role, i + 1)) }) },
     withheld: { executors: () => ({ known: true, value: [...withheld] }) },
     facts: { facts: (request) => (request.role === "code_author" ? author : diagnosis).facts(request) },
     credentials: { reference: async () => ({ known: true, credential: { account: "acct-a", method: "subscription", revision: "cred-1", digest: digest("credential") } }) },
@@ -148,7 +150,7 @@ function world() {
   };
   const finish = (role: Name) => stop(role, "failed_stopped")();
   return {
-    ledger, time, called, withheld, input, ask, beat, stop, finish, runs,
+    ledger, time, called, withheld, attached, input, ask, beat, stop, finish, runs,
     wrap: (over: Partial<AssignLoopLedger>) => void (override = over),
     states: () => runs().map(({ role, state }) => [role, state]),
     waiting: () => {
@@ -391,10 +393,26 @@ describe("작성을 끈 감독이 되살린 작성 대기 줄", () => {
     expect(w.states()).toEqual([["code_author", "not_started"]]);
   });
 
-  test("진단의 대기 줄은 실행기의 등록이 빠져도 전처럼 시작을 적는다", async () => {
-    const w = await assigned("diagnosis");
-    await w.beat(policyOf(false, []));
-    expect(w.states()).toEqual([["diagnosis", "preparing"]]);
+  test("진단의 대기 줄은 실행기의 등록이 빠졌거나 연결이 끊겨도 전처럼 시작을 적는다", async () => {
+    for (const cut of [false, true]) {
+      const w = await assigned("diagnosis");
+      if (cut) w.attached.delete("diagnosis");
+      await w.beat(policyOf(false, []));
+      expect([cut, w.states()]).toEqual([cut, [["diagnosis", "preparing"]]]);
+    }
+  });
+
+  test("배정된 뒤 작성 실행기가 끊겼으면 시작을 적지 않고 닫고, 뒤의 진단이 시작한다", async () => {
+    const w = await assigned();
+    const { runId } = w.runs()[0]!;
+    w.ask("diagnosis");
+    w.attached.delete("code_author");
+    const { starts } = await w.beat(policyOf(true));
+    expect(starts).toEqual([{ runId, outcome: "executor_absent", closed: true }]);
+    expect(w.called.filter((name) => name === "startRun" || name === "markStartDispatch")).toEqual([]);
+    await w.beat(policyOf(true));
+    await w.beat(policyOf(true));
+    expect(w.states()).toEqual([["code_author", "not_started"], ["diagnosis", "preparing"]]);
   });
 });
 

@@ -31,15 +31,18 @@ export const AUTHOR_DEADLINE_MIN_MS = 40 * 60_000;
 export const authorSettingsFit = ({ assignDeadlineMs, runTokens }: AuthorSettings, adminTokens: number): boolean =>
   Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs > AUTHOR_DEADLINE_MIN_MS && Number.isSafeInteger(runTokens) && runTokens > 0 && Number.isSafeInteger(adminTokens + runTokens);
 
-export function authorFromEnv(env: Readonly<Record<string, string | undefined>>): AuthorEnv {
-  const raw = (name: AuthorEnvName) => env[name] ?? "";
-  if (AUTHOR_ENV.every((name) => raw(name) === "")) return { ok: true, value: null };
-  for (const name of AUTHOR_ENV) if (raw(name) === "") return { ok: false, name, problem: "missing" };
-  for (const name of AUTHOR_ENV) if (!COUNT.test(raw(name))) return { ok: false, name, problem: "invalid" };
-  const value: AuthorSettings = Object.freeze({ assignDeadlineMs: Number(raw("OLIVE_AUTHOR_ASSIGN_DEADLINE_MS")), runTokens: Number(raw("OLIVE_AUTHOR_RUN_TOKENS")) });
-  // 위의 꼴을 지난 예산은 진단의 한도(같은 꼴)와 더해도 늘 맞으므로 여기서 어긋나는 것은 기한뿐이다. 실제 한도와의 합은 조립(boot.ts)이 본다.
-  return authorSettingsFit(value, 0) ? { ok: true, value } : { ok: false, name: "OLIVE_AUTHOR_ASSIGN_DEADLINE_MS", problem: "invalid" };
+// 작성과 자체 리뷰의 환경 값은 [기한, 예산] 둘이다. 둘 다 비면 null, 하나만 있으면 missing이다.
+export function pairFromEnv<N extends string>(names: readonly [N, N], env: Readonly<Record<string, string | undefined>>, fits: (value: AuthorSettings) => boolean): { readonly ok: true; readonly value: AuthorSettings | null } | { readonly ok: false; readonly name: N; readonly problem: "missing" | "invalid" } {
+  const raw = (name: N) => env[name] ?? "";
+  if (names.every((name) => raw(name) === "")) return { ok: true, value: null };
+  for (const name of names) if (raw(name) === "") return { ok: false, name, problem: "missing" };
+  for (const name of names) if (!COUNT.test(raw(name))) return { ok: false, name, problem: "invalid" };
+  const value: AuthorSettings = Object.freeze({ assignDeadlineMs: Number(raw(names[0])), runTokens: Number(raw(names[1])) });
+  // 위의 꼴을 지난 예산은 다른 한도(같은 꼴)와 더해도 늘 맞으므로 여기서 어긋나는 것은 기한뿐이다. 실제 한도와의 합은 조립(boot.ts)이 본다.
+  return fits(value) ? { ok: true, value } : { ok: false, name: names[0], problem: "invalid" };
 }
+
+export const authorFromEnv = (env: Readonly<Record<string, string | undefined>>): AuthorEnv => pairFromEnv(AUTHOR_ENV, env, (value) => authorSettingsFit(value, 0));
 
 // 실행 줄의 snapshot digest. 기준은 부탁의 글에 고정돼 있어 "snapshot 없음"의 표지 "olive-author/no-snapshot"의 SHA-256이다.
 export const AUTHOR_SNAPSHOT_DIGEST = "ade79503879564ef84b5dac07a75c2ffdbfb31c331a9115c9bd34192058a389d";
@@ -61,7 +64,7 @@ type OriginOf = (source: string) => Origin | undefined;
 const UNKNOWN = { known: false } as const;
 
 // 그 입력을 누가 시켰나. 장부의 접수 출처로만 정한다: 모델의 글이나 인용으로는 바뀌지 않는다. 입력이 없거나 모르는 출처면 undefined다.
-function originFor(ledger: Pick<Ledger, "listInputs">, originOf: OriginOf, owner: string): Origin | undefined {
+export function originFor(ledger: Pick<Ledger, "listInputs">, originOf: OriginOf, owner: string): Origin | undefined {
   const inputs = ledger.listInputs();
   const entry = inputs.known ? inputs.value.find(({ requestId }) => requestId === owner) : undefined;
   return entry === undefined ? undefined : originOf(entry.source);
@@ -80,13 +83,15 @@ export function authorPort(ledger: Pick<Ledger, "listInputs" | "listRuns" | "slo
       if (brief.status === "unknown") return UNKNOWN;
       return { known: true, value: brief.status === "ok" ? readRequest(brief.bytes) : brief.status === "expired" ? "expired" : null };
     },
-    // 배정과 시작을 막는 것과 같은 셈이다(scheduler/queue.ts의 slotBlock). 묻는 작업 자신은 아직 시작 전이라 세지 않는다.
-    busy() {
-      const [runs, holds] = [ledger.listRuns(), ledger.slotHolds()];
-      if (!runs.known || !holds.known) return UNKNOWN;
-      return { known: true, value: runs.value.some(({ kind, state }) => kind === "worker" && !SLOT_FREE.includes(state)) || holds.value.some(({ kind, holdsSlot }) => kind === "worker" && holdsSlot) };
-    },
+    busy: () => slotBusy(ledger),
   };
+}
+
+// 배정과 시작을 막는 것과 같은 셈이다(scheduler/queue.ts의 slotBlock). 묻는 작업 자신은 아직 시작 전이라 세지 않는다.
+export function slotBusy(ledger: Pick<Ledger, "listRuns" | "slotHolds">): Answer<boolean> {
+  const [runs, holds] = [ledger.listRuns(), ledger.slotHolds()];
+  if (!runs.known || !holds.known) return UNKNOWN;
+  return { known: true, value: runs.value.some(({ kind, state }) => kind === "worker" && !SLOT_FREE.includes(state)) || holds.value.some(({ kind, holdsSlot }) => kind === "worker" && holdsSlot) };
 }
 
 // 올리브 자신과 올리브를 지키는 저장소. 고칠 수 있는 목록(TARGETS)에 실수로 들어가도 여기서 막는다. GitHub는 이름의 대소문자를 가르지 않는다.
