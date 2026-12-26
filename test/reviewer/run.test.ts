@@ -5,7 +5,7 @@ import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, r
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readBundle } from "../../src/author/bundle.ts";
-import { HOMELAB_SMOKE } from "../../src/author/commands.ts";
+import { HOMELAB_SMOKE } from "../../src/author/request.ts";
 import { receiptIn } from "../../src/author/result.ts";
 import type { Result } from "../../src/contract/v1/index.ts";
 import { parseResult } from "../../src/contract/v1/result.ts";
