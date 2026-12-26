@@ -73,7 +73,7 @@ function world() {
   };
   const ask = (waitedMs = 0, over: Partial<ToolCallFacts> = {}) => {
     const call = { answer: undefined as unknown };
-    void wiring.handlers.worker_result(facts(over), { ref: work.ref }, waitedMs).then((answer) => (call.answer = answer));
+    void wiring.handlers.worker_result(facts(over), { ref: work.ref }, waitedMs, () => true).then((answer) => (call.answer = answer));
     return call;
   };
   return { owner, work, state, wiring, facts, step, ask };
@@ -149,14 +149,14 @@ test("쥐고 있는 동안 정지, 세션 교체, 입력의 끝은 다음 읽기
 test("지금 처리 중인 입력의 호출만 받는다. 입력 없이 부르거나 다른 입력이면 장부의 작업을 읽지 않고 거절한다", async () => {
   const w = world();
   for (const over of [{ inputJobId: null }, { inputJobId: id() }]) {
-    expect(await w.wiring.handlers.worker_status(w.facts(over), { ref: w.work.ref }, 0)).toEqual({ outcome: "refused", tool: "worker_status", reason: "not_own_input", field: null });
+    expect(await w.wiring.handlers.worker_status(w.facts(over), { ref: w.work.ref }, 0, () => true)).toEqual({ outcome: "refused", tool: "worker_status", reason: "not_own_input", field: null });
   }
   w.state.processing = null;
-  expect(await w.wiring.handlers.worker_status(w.facts(), { ref: w.work.ref }, 0)).toEqual({ outcome: "refused", tool: "worker_status", reason: "not_own_input", field: null });
+  expect(await w.wiring.handlers.worker_status(w.facts(), { ref: w.work.ref }, 0, () => true)).toEqual({ outcome: "refused", tool: "worker_status", reason: "not_own_input", field: null });
   w.state.processing = "unknown";
-  expect(await w.wiring.handlers.worker_status(w.facts(), { ref: w.work.ref }, 0)).toEqual({ outcome: "unknown", tool: "worker_status" });
+  expect(await w.wiring.handlers.worker_status(w.facts(), { ref: w.work.ref }, 0, () => true)).toEqual({ outcome: "unknown", tool: "worker_status" });
   w.state.processing = w.owner;
-  expect(await w.wiring.handlers.worker_status(w.facts(), { ref: w.work.ref }, 0)).toEqual({ outcome: "ok", tool: "worker_status", ref: w.work.ref, phase: "running" });
+  expect(await w.wiring.handlers.worker_status(w.facts(), { ref: w.work.ref }, 0, () => true)).toEqual({ outcome: "ok", tool: "worker_status", ref: w.work.ref, phase: "running" });
 });
 
 test("타이머를 걸지 못하면 쥐지 않고 그때의 답을 낸다", async () => {
@@ -171,7 +171,7 @@ test("타이머를 걸지 못하면 쥐지 않고 그때의 답을 낸다", asyn
 test("start_worker의 ok 답에는 프로그램의 상한을 분으로 올려 싣는다", async () => {
   const w = world();
   const args = { role: "diagnosis", task: { purpose: "diagnose", brief: "왜 재시작하는지" } };
-  expect(await w.wiring.handlers.start_worker(w.facts(), args, 0)).toEqual({ outcome: "ok", tool: "start_worker", ref: w.work.ref, phase: "running", usualMinutes: 5 });
+  expect(await w.wiring.handlers.start_worker(w.facts(), args, 0, () => true)).toEqual({ outcome: "ok", tool: "start_worker", ref: w.work.ref, phase: "running", usualMinutes: 5 });
 });
 
 test("붙어 있는 작업자: matched는 배정의 고르기가 그 연결들에서 실행기를 고를 때뿐이고, 아니면 없음과 정책과 프로필을 가른다", () => {

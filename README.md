@@ -849,7 +849,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 환경
 
-빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 열여덟 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`와 `OLIVE_DIAGNOSIS_*` 일곱)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 한다(아래 "진단 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
+빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 스무 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`도 그렇다(아래 "작성 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
 
 | 이름 | 뜻 | 출처 | 없을 때 |
 |---|---|---|---|
@@ -882,6 +882,8 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_DIAGNOSIS_QUERY_LIMIT` | 관측 조회 횟수 상한. 예 `60`. 감독이 강제하지 않는다(같은 까닭) | 차트(진단을 켜는 값) | 위와 같음 |
 | `OLIVE_DIAGNOSIS_REQUEST_TOKENS` | 관리자 입력 하나에서 시작하는 실행들의 예산 합 한도(토큰). 예 `200000` | 차트(진단을 켜는 값) | 위와 같음. 실행 예산보다 작으면 91 |
 | `OLIVE_DIAGNOSIS_BRIEF_PROFILE` | 질문을 stdin으로 받는(`stdin: "brief"`) 진단 프로필의 revision. `OLIVE_PROFILE_REVISIONS`의 모든 칸이 이 값이어야 한다. **함정:** 감독은 프로필의 내용을 보지 못한다. `stdin: "brief"`가 없는 프로필의 revision을 여기 적으면 진단이 질문 없이 돈다 | 차트(진단을 켜는 값) | 위와 같음. 기대 revision과 다르면 91 |
+| `OLIVE_AUTHOR_ASSIGN_DEADLINE_MS` | 작성 배정 시각부터 실행의 기한까지(ms). 예 `2700000`(45분). 40분(`2400000`)보다 커야 한다: 작성 프로그램의 단계 상한을 더한 값(`src/supervisor/runtime/author-assign.ts`의 `AUTHOR_DEADLINE_MIN_MS`)이다. 이 시간 동안 진단도 기다린다 | 차트(작성을 켜는 값) | 작성 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 40분 이하면 91 |
+| `OLIVE_AUTHOR_RUN_TOKENS` | 작성 실행 하나의 예산(토큰). 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(작성을 켜는 값) | 위와 같음(기한의 40분 조건은 빼고) |
 
 서명 키는 경로만 환경에서 읽고 PEM 값은 감독에만 붙인 Secret 파일에서 읽는다(아래 "공개 저장소"). 실제 현관의 키 둘도 같다: 환경은 파일 경로만 주고, 키 내용은 기록·오류 글에 싣지 않는다.
 
@@ -974,6 +976,18 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **켜면 대화의 답 글도 비밀 검사를 지난다.** 비밀로 보이는 값은 `[masked:…]`로 나가고, 가릴 자리를 짚지 못하면 안내 글이 대신 나간다. 코드 이야기의 `token = …` 꼴도 가려진다. 봇이 막을 꼴의 검사는 켜지 않아도 한다(위 "출력 생산자" 아래).
 - **기록:** `diagnosis_assign`(숫자), `worker_tools`(이었는가, 활성 진단 실행기 수), `worker_cancel`(취소의 전달). 질문과 메모의 글은 어느 기록에도 없다.
 - **종단 시험:** `test/e2e/diagnosis-roundtrip.test.ts`.
+
+### 작성 배정
+
+관리자의 "고쳐 줘"를 작성 작업자에게 맡기는 길을 켠다. 설명은 `src/supervisor/runtime/author-assign.md`다. 결과는 보관한 변경 묶음이고 PR은 만들지 않는다.
+
+- **켜기:** 진단이 켜진 감독에 환경 `OLIVE_AUTHOR_*` 둘을 넣는다. `OLIVE_PROFILE_REVISIONS`에 `code_author` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표(`src/supervisor/roles/policy.ts`)가 정한 작성 대상이 없으면 91이다.
+- **등록표에 활성 작성 실행기가 없으면** 감독은 뜨고 작성만 꺼진다.
+- **올리는 차례:** 작성 이미지와 실행기 → 감독의 `OLIVE_AUTHOR_*` → 기록 `author_tools`의 `linked`가 `true`인지 확인 → 본체 init의 다섯째 인자 `author`. 본체만 켜면 맡길 수 있다고 말하고 늘 거절당한다.
+- **끄는 차례:** 본체 init의 `author` 인자 → 감독의 `OLIVE_AUTHOR_*` → 관리 명령 `holds`의 `runs`에 `executor/code_author/`로 시작하는 `executorId`가 없는지 확인(`truncated`가 `false`일 때만 믿는다) → 등록표의 작성 줄과 작성 실행기. 시작하지 않은 작성은 감독이 스스로 닫는다. **함정:** 시작한 작성이 남은 채 실행기를 내리면 그 실행의 끝을 확인하지 못해 새 진단도 배정되지 않고, 관리자가 자리를 풀어야 한다(아래 "감독 관리 통로"의 "자리 풀기").
+- **감독은 작성 실행기에 진짜 구독 토큰을 보내지 않는다.** 고정 가짜 값을 보내고(`src/supervisor/dispatch/role-credential.ts`) 모델 중계가 자기 토큰으로 바꾼다. **함정:** 받은 값을 바꾸지 않는 중계를 붙이면 모든 작성이 로그인 실패로 끝난다.
+- **기록:** `author_assign`(숫자), `author_tools`(`linked`: 실제 현관, 세션 정책, 활성 진단·작성 실행기가 모두 있어 작성 도구를 이었는가. `authorExecutors`: 활성 작성 실행기 수), `author_base`(기준을 읽지 못한 까닭).
+- **종단 시험:** `test/e2e/author-roundtrip.test.ts`.
 
 ### 감독 관리 통로
 
@@ -1132,7 +1146,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 - **현관(O08):** 권위 정지 기록·게시 결과·현관과 관측 중계의 이웃 행을 주는 포트. 실제 현관과 시험 현관 대역이 모두 꺼져 있으면(기본) 셋 다 던지고(모름) 복원 1단계가 모름으로 남는다. 시험 값에서는 시험 현관 대역(위)이 대신한다. 실제 현관의 허용 이름은 위 "실제 현관" 절을 따른다.
 - **새 시작 지시(D-90 자동 닫기와의 관계):** D-90 박자의 증거 포트는 이 진입점에 있다(같은 답 줄의 증거·맡기지 않을 실행기, 프로세스당 증거 장부 하나). 그래도 실제 현관과 시험 현관 대역이 모두 꺼져 있으면 장부에 이미 있는 시작(앞 프로세스가 적은 것)이 닫히지 않는다: 순서기는 복원 5단계를 받아들인 뒤에만 박자를 부르는데, 현관 포트가 없어 복원 1단계를 되풀이하므로 D-90 박자는 늘 `skipped:restore_not_done`이고 그 실행은 그 상태(`preparing` 등) 그대로 남는다. 복원을 마친 뒤에도 닫히는 것은 D-90 조건을 모두 충족한 기존 시작뿐이다: 시한 뒤 반영된 빈 전체 인사가 그 실행을 싣지 않았고, **다른 장부 열기(앞 프로세스)의 송신 표식이 없어야 한다**. 앞 프로세스가 표식을 적고 실었을 수 있는 시작은 장부가 `sent_by_other_open`으로 거절해 닫지 않는다. 같은 박자의 새 인사 갈래(그 실행기의 인사가 시한 전뿐이면 연결을 한 번 닫아 다시 인사하게 함)도 복원 5단계 뒤에만 돌고, 장부가 거절할 시작이어도 연결은 닫힐 수 있다(`src/supervisor/dispatch/unreceived.md` "새 인사를 부르는 갈래"). 반영된 전체 인사가 아예 없는 실행기(`no_full`)는 이 갈래가 닫지 않으므로, 그 실행기의 받은 적 없는 시작은 관리자 닫기(D-91)로 간다. 이 진입점에서 새로 닫힐 시작이 생기지 않는 것은 증거가 아니라, 현관이 둘 다 꺼져 있으면 접수가 열리지 않고 현관이 있어도 아래 배정 정책이 운영 값에서 요청 한도 0·실행 계획 없음·사실 모름이라 새 시작이 적히지 않기 때문이다. 시험 값에서는 고정 T1 부탁(위 "시험 배정 값", D-130)만 배정 전 사실을 지나 새 시작이 적힐 수 있고, 나머지 부탁은 배정 전 사실 다섯이 모름이라 적히지 않는다(고정 계정은 `OLIVE_ACCOUNT_NAME`이 없거나 빈 값일 때만 비어 있다).
-- **배정 정책의 빈 칸(운영 값의 실행 계획·요청 한도·배정 전 사실):** 진단 설정이 있으면 진단 하나에만 채운다(위 "진단 배정"). 아래는 없을 때다. 채운 칸은 넷이다(`src/supervisor/runtime/assign-policy.md`). 등록행은 조립이 적용한 등록표 문서의 활성 행에서 만들고 키 식별은 등록표 상태(`keyFor`)의 답만 쓴다. 기대 프로필 revision은 `OLIVE_PROFILE_REVISIONS`에서, 고정 계정은 `OLIVE_ACCOUNT_NAME`에서(D-126. 없으면 비어 있어 고르기가 `no_account`로 보류한다), 자격 판은 `OLIVE_ACCOUNT_REVISION`에서 오고, 자격 참조 포트는 값 송신과 같은 파일 포트·정책의 `credentialPort`다. **자격은 후보가 있을 때만 묻는다:** 배정 박자는 자격 없이 먼저 고르고, 부탁·배정 전 사실·역할·대상·허용 표·등록행·기대 revision과 고정 계정을 모두 통과한 후보가 있을 때만 자격 참조를 묻는다(`src/supervisor/dispatch/assign-loop.md` "잇기"). 맞는 실행기가 없는 부탁에서는 자격 파일을 열지 않는다. 실행 계획·요청 한도·배정 전 사실은 시험 값에서만 시험 배정 값(위)이 채운다. **운영 값의 박자는 부탁을 고르기 전에 멈춘다:** 진입점의 요청 한도가 `{ admin: 0, alert: 0 }`이라, 접수가 열리고 박자 처음의 읽기가 모두 알려져도 `planNext`가 그 정책을 거절해 박자 전체가 `not_run`/`policy_rejected`로 끝난다. 시험 값에서는 한도가 양수라 그다음 배정 전 사실을 보고, 고정 T1 부탁(D-130)이 아니면 앞 실행 사실이 `true`면 `refused`/`prior_run_end_unconfirmed`, `false`면 근거 원천이 없는 다섯 사실로, 실행·점유 읽기 실패면 여섯 사실로 `evidence_missing` 보류된다(고르기는 사실을 역할·등록보다, `true`인 사실을 누락보다 먼저 본다). 기존 실행 줄의 값 송신(`borrowCredentialValue`)은 revision을 보지 않고 계정·방식·지문과 실행 상태·접수 문으로 판단한다. 기동 기록 `assign_inputs`(판 값이 있는가, 기대 revision의 쓰임 `none`·`single`·`split`, 계정 수), `test_assign`(시험 배정 값의 켜짐·실행 계획 수·요청 한도)와 `assign_policy`(등록행 수)에 채운 것이 남는다.
+- **배정 정책의 빈 칸(운영 값의 실행 계획·요청 한도·배정 전 사실):** 진단 설정이 있으면 진단에만 채우고(위 "진단 배정"), 작성 설정과 활성 작성 실행기까지 있으면 작성에도 채운다(위 "작성 배정"). 아래는 둘 다 없을 때다. 채운 칸은 넷이다(`src/supervisor/runtime/assign-policy.md`). 등록행은 조립이 적용한 등록표 문서의 활성 행에서 만들고 키 식별은 등록표 상태(`keyFor`)의 답만 쓴다. 기대 프로필 revision은 `OLIVE_PROFILE_REVISIONS`에서, 고정 계정은 `OLIVE_ACCOUNT_NAME`에서(D-126. 없으면 비어 있어 고르기가 `no_account`로 보류한다), 자격 판은 `OLIVE_ACCOUNT_REVISION`에서 오고, 자격 참조 포트는 값 송신과 같은 파일 포트·정책의 `roleCredentialPort`다(가짜 값을 받는 역할에는 파일을 열지 않는다). **자격은 후보가 있을 때만 묻는다:** 배정 박자는 자격 없이 먼저 고르고, 부탁·배정 전 사실·역할·대상·허용 표·등록행·기대 revision과 고정 계정을 모두 통과한 후보가 있을 때만 자격 참조를 묻는다(`src/supervisor/dispatch/assign-loop.md` "잇기"). 맞는 실행기가 없는 부탁에서는 자격 파일을 열지 않는다. 실행 계획·요청 한도·배정 전 사실은 시험 값에서만 시험 배정 값(위)이 채운다. **운영 값의 박자는 부탁을 고르기 전에 멈춘다:** 진입점의 요청 한도가 `{ admin: 0, alert: 0 }`이라, 접수가 열리고 박자 처음의 읽기가 모두 알려져도 `planNext`가 그 정책을 거절해 박자 전체가 `not_run`/`policy_rejected`로 끝난다. 시험 값에서는 한도가 양수라 그다음 배정 전 사실을 보고, 고정 T1 부탁(D-130)이 아니면 앞 실행 사실이 `true`면 `refused`/`prior_run_end_unconfirmed`, `false`면 근거 원천이 없는 다섯 사실로, 실행·점유 읽기 실패면 여섯 사실로 `evidence_missing` 보류된다(고르기는 사실을 역할·등록보다, `true`인 사실을 누락보다 먼저 본다). 기존 실행 줄의 값 송신(`borrowCredentialValue`)은 revision을 보지 않고 계정·방식·지문과 실행 상태·접수 문으로 판단한다. 기동 기록 `assign_inputs`(판 값이 있는가, 기대 revision의 쓰임 `none`·`single`·`split`, 계정 수), `test_assign`(시험 배정 값의 켜짐·실행 계획 수·요청 한도)와 `assign_policy`(등록행 수)에 채운 것이 남는다.
 - **도구 처리기를 부르는 길:** 처리기 포트를 만드는 자리(`RunningSupervisor.tools`)만 있다.
 - **장부 경보 `closed_run_started`의 전달(E16): 감독 로그 한 줄뿐(D-127).** 닫힌 실행의 늦은 시작 영수증마다 `ledger_alert` 한 줄(`reason: closed_run_started`, 실행 ID, `delivery`)을 남긴다. 상태 한 줄·지표·알림으로는 내지 않는다. 같은 영수증(실행 ID·영수증 ID)의 재전송은 프로세스에서 한 줄뿐이고, 감독이 다시 뜨면 다시 한 줄(`duplicate`)을 남긴다(`src/supervisor/runtime/boot.md` S43·"남는 한계").
 - **닫힌 실행의 "아직 돈다"는 답(E17): 경보 한 줄뿐이고 자리는 막지 않는다(D-128).** 닫힌 실행을 지정 실행기가 같은 세대의 `running`으로 답하면(인사·조회) 장부가 답에 경보(`closed_run_running`)를 싣고 감독이 E16과 같은 `ledger_alert` 한 줄(`coverage`)로 낸다(같은 실행의 같은 경보는 프로세스에서 한 줄). 상태·점유는 그대로라 같은 종류의 다음 시작은 막히지 않는다(`src/ledger/ledger.md` "닫힌 실행이 아직 돈다는 운영 답").

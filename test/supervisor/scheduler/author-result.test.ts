@@ -90,6 +90,9 @@ test("바꿀 것 없음, 되물음, 실패는 묶음을 읽지 않고, 실패는
     [{ outcome: "failed", stage: "author", reason: "cannot_do", words: ["권한이 없다"] }, { state: "failed", stage: "author", reason: "cannot_do", details: {}, words: ["권한이 없다"] }],
   ];
   for (const [ending, expected] of ends) expect(change({ ending, claimed: null })).toEqual({ answer: expected as never, asked: [] });
+  // 역할이 낸 파일 이름은 어디에도 옮기지 않는다.
+  const named = change({ ending: { outcome: "failed", stage: "source", reason: "file_too_large", path: "docs/oversize.md" }, claimed: null }).answer;
+  expect(named).toEqual({ state: "failed", stage: "source", reason: "file_too_large", details: {}, words: [] });
   // 실행기가 역할의 결과 대신 적은 실패에는 이름표가 없다.
   expect(change({ claimed: null, edit: () => ({ role: "code_author", outcome: "failed", summary: "결과를 읽지 못했다", items: [], refs: [] }) }).answer).toEqual({ state: "failed", stage: null, reason: null, details: {}, words: [] });
 });

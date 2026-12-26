@@ -233,6 +233,24 @@ test("처리기는 영수증을 기다리느라 이미 쓴 시간을 받는다. 
   expect(waited).toEqual([0, 12_000, RECEIPT_WAIT_MS]);
 });
 
+test("처리기는 그 호출이 온 연결이 아직 인정되는지 기다린 뒤에도 물을 수 있다. 끊겼거나 다른 연결로 바뀌었으면 거짓이다", async () => {
+  const seen: boolean[] = [];
+  const w = world(async (_facts, _args, _waitedMs, connected) => {
+    for (const now of [7, null, 9]) {
+      w.wire.recognized.value = now;
+      await settle();
+      seen.push(connected());
+    }
+    return { outcome: "ok" };
+  });
+  const args = bytesOf("{}");
+  const call = await verifiedCall(args);
+  w.calls.onCall(7, call);
+  w.calls.onValue(7, { id: (call.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
+  await w.calls.stop();
+  expect(seen).toEqual([true, false, false]);
+});
+
 // 영수증을 기다리는 호출 하나를 연다.
 async function held(w: ReturnType<typeof world>) {
   w.receipts.waiting = true;

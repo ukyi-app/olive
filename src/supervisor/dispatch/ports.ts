@@ -1,6 +1,6 @@
 // 배정기가 바깥과 닿는 자리(포트)의 꼴. 타입만 둔다. 실제 구현(소켓, 시계, 난수, 서명 키)은 진입점 조각이 만든다.
 // 순수 판단과 봉투 만들기(envelopes.ts)는 이 포트로만 시각·난수·서명·전송을 받으므로, 시험은 가짜 포트로 돌린다.
-import type { Action, Envelope, SealInput } from "../../contract/v1/index.ts";
+import type { Action, Envelope, Role, SealInput } from "../../contract/v1/index.ts";
 import type { CredentialRef, Ledger } from "../../ledger/index.ts";
 
 // 지금 시각. Unix epoch 밀리초의 안전 정수.
@@ -44,7 +44,8 @@ export interface InstructionSink {
 export type StartMarker = Pick<Ledger, "markStartDispatch">;
 
 // 고른 계정(selectAccount의 account·method)에 지금 쓸 자격의 revision과 digest를 붙인다. 값은 싣지 않는다.
+// role은 작업자 실행의 역할이다(세션에는 없다). 역할에 따라 가짜 값의 참조가 된다(role-credential.ts).
 // 모르면 known: false이고 배정기는 그 실행을 시작하지 않는다(값을 지어내지 않는다).
 export interface CredentialPort {
-  reference(choice: { account: string; method: string }): Promise<{ known: true; credential: CredentialRef } | { known: false }>;
+  reference(choice: { account: string; method: string; role?: Role }): Promise<{ known: true; credential: CredentialRef } | { known: false }>;
 }

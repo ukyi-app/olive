@@ -10,6 +10,7 @@ import type { Role } from "../../contract/v1/index.ts";
 import type { Ledger } from "../../ledger/index.ts";
 import { candidateName, mismatchedWorkers } from "../dispatch/assign-loop.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
+import type { RepositoryBaseOptions, RepositoryBaseRead } from "../frontdoor/repository-base.ts";
 import { type AssignmentContext, eligibleConnections } from "../roles/assign.ts";
 import { type AttachedWorkers, AUTHOR_ROLE, handleToolCall, TOOL_NAMES, type ToolAnswer, type ToolAuthorPort, type ToolName, type ToolPorts } from "../scheduler/tools.ts";
 import type { Candidate } from "../transport/connections.ts";
@@ -33,13 +34,8 @@ export function attachedWorkersOf(connections: readonly Candidate[], role: Role,
   return allDiffer ? "policy_mismatch" : "profile_mismatch";
 }
 
-// 저장소의 지금 기준을 현관에 묻는다. 던지지 않고, waitMs 안에 끝나고, signal이 멈추면 바로 끝난다. unavailable은 읽지 못했다는 확정이고 unknown은
-// 답을 모르는 것이다.
-export type RepositoryBaseRead =
-  | { readonly kind: "pinned"; readonly repository: string; readonly repositoryId: number; readonly commit: string; readonly tree: string }
-  | { readonly kind: "unavailable"; readonly reason: "repository_not_allowed" | "not_configured" | "read_failed" }
-  | { readonly kind: "unknown"; readonly cause: "timeout" | "disconnected" | "reply_rejected" };
-export type ReadBase = (repository: string, options?: { readonly signal?: AbortSignal; readonly waitMs?: number }) => Promise<RepositoryBaseRead>;
+// 저장소의 지금 기준을 현관에 묻는다. waitMs 안에 끝나고, signal이 멈추면 바로 끝난다.
+export type ReadBase = (repository: string, options?: RepositoryBaseOptions) => Promise<RepositoryBaseRead>;
 
 export interface WorkerWiringDeps {
   readonly ledger: Pick<Ledger, "queueView" | "listInputs" | "readStop">;
@@ -129,14 +125,15 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
   }
 
   // 새 작성 부탁은 기준을 읽은 뒤 처리기를 처음부터 다시 부른다. 묻는 동안 정지, 세션 교체, 처리 중인 입력이 바뀌었으면 거기서 거절된다.
-  const start: ToolHandler = async (facts, args, waitedMs) => {
+  const start: ToolHandler = async (facts, args, waitedMs, connected) => {
     // 작성을 받지 않는 감독은 기다릴 일이 없어 시계를 읽지 않는다.
     if (author === undefined) return once("start_worker", facts, args);
     const from = deps.monoNow();
     const base: BaseAsk = { repository: null, answer: null };
     const answer = once("start_worker", facts, args, base);
     if (base.repository === null || stopping) return answer;
-    const waitMs = RESULT_HOLD_MS - waitedMs - (deps.monoNow() - from);
+    // 단조 시계의 차는 소수인데 현관 링크는 정수 ms의 기다림만 받는다.
+    const waitMs = Math.floor(RESULT_HOLD_MS - waitedMs - (deps.monoNow() - from));
     if (!(waitMs > 0)) return answer;
     const abort = new AbortController();
     const stopped = Promise.withResolvers<null>();
@@ -152,7 +149,10 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
     } finally {
       waking.delete(wake);
     }
-    return base.answer === null ? answer : once("start_worker", facts, args, base);
+    // 끝 차례는 기준의 답과 같은 때에 올 수 있어 멈춤도 여기서 다시 본다: 먼저 온 답이 기다림을 이긴다. 연결이 끊겼으면 모델은 이 부탁이 실패한
+    // 것으로 알고 있다.
+    if (base.answer === null || stopping || !connected()) return answer;
+    return once("start_worker", facts, args, base);
   };
 
   const held: ToolHandler = async (facts, args, waitedMs) => {
