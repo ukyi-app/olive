@@ -65,7 +65,7 @@ describe("역할 표", () => {
     expect(ROLES.map((role) => [role, ROLE_POLICIES[role].target, [...ROLE_POLICIES[role].methods]])).toEqual([
       ["diagnosis", "diagnosis", ["api_key", "subscription"]],
       ["isolated_reader", "reader", ["api_key"]],
-      ["code_author", "writer", ["api_key", "subscription"]],
+      ["code_author", "writer", ["subscription"]],
       ["pr_review", null, []],
       ["memory_curator", null, []],
     ]);

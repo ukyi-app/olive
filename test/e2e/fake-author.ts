@@ -1,0 +1,34 @@
+// 작성 프로그램 대신 도는 고정 프로그램(종단 시험용). stdin의 부탁을 읽어 README 하나를 바꾼 묶음과, 제품의 명령 표에 맞는 통과 영수증을 낸다.
+// 묶음은 작업 폴더에 두고, 시험의 띄우기가 대리 대신 읽어 나른다. 부탁의 글이 "실패"로 시작하면 단계와 까닭만 낸다.
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildBundle, readBundle } from "../../src/author/bundle.ts";
+import { COMMANDS } from "../../src/author/commands.ts";
+import { gitBlobSha } from "../../src/author/git-object.ts";
+import { HOMELAB_SMOKE, readRequest } from "../../src/author/request.ts";
+import { resultOf } from "../../src/author/result.ts";
+import { canonicalJson } from "../../src/contract/v1/index.ts";
+import { sha256Hex } from "../../src/transport/artifact.ts";
+
+export const BASE = [{ path: "README.md", mode: "100644" as const, blob: gitBlobSha(Buffer.from("hello\n")) }];
+
+if (import.meta.main) {
+  const input = readFileSync(0);
+  writeFileSync(join(process.cwd(), "received-request.bin"), input);
+  const request = readRequest(input);
+  if (request === null) process.exit(3);
+  const end = (ending: Parameters<typeof resultOf>[0]) => process.stdout.write(JSON.stringify(resultOf(ending, [])));
+  if (request.request.startsWith("실패")) end({ outcome: "failed", stage: "verify", reason: "command_failed", code: "1" });
+  else {
+    const built = buildBundle({ repository: HOMELAB_SMOKE, base_commit: request.base_commit, base: BASE, changes: [{ path: "README.md", file: { mode: "100644", content: Buffer.from("hello 2\n") } }], title: "fix: 고친다", body: "끝" }, []);
+    if (!built.ok) throw new Error(built.reason);
+    const read = readBundle(built.bytes, [], HOMELAB_SMOKE);
+    if (!read.ok) throw new Error(read.reason);
+    writeFileSync(join(process.cwd(), "bundle.bin"), built.bytes);
+    const receipt = {
+      format: "olive-verification-receipt/v1", bundle_digest: sha256Hex(built.bytes), repository: HOMELAB_SMOKE, base_commit: request.base_commit, result_tree: read.head.result_tree, command_id: "smoke-test", commands_revision: COMMANDS.revision,
+      tool_digest: COMMANDS.find(HOMELAB_SMOKE, "smoke-test")!.toolchain.sha256, outcome: "passed", exit_code: 0, log_digest: "b".repeat(64), log_bytes: 7, verified_at: 1_800_000_000_000,
+    };
+    end({ outcome: "completed", stage: "output", reason: null, receipt: Buffer.from(canonicalJson(receipt)) });
+  }
+}

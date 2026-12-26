@@ -52,7 +52,7 @@ podman build -f images/body/Containerfile .
 - **기반:** `alpine:<x.y.z>@sha256:…` 하나(musl, `runtime-files` 단계). 컴파일 단계는 `oven/bun:<.bun-version>-alpine@sha256:…`다. apk 패키지를 더하지 않는다: 붙이는 Claude Code 배포본이 요구하는 공유 라이브러리는 musl libc 하나이고(2.1.348에서 `scanelf -n`의 NEEDED가 `libc.musl-x86_64.so.1`뿐), 컴파일한 두 파일이 더 요구하는 `libstdc++.so.6`·`libgcc_s.so.1`은 컴파일 단계의 파일을 그대로 옮긴다.
 - **들이는 것:** 본체 init `/opt/olive/olive-body-init`과 MCP 연결기 `/opt/olive/olive-body-mcp`(`src/main/body-init.ts`·`body-mcp.ts`를 `bun build --compile --target=bun-linux-x64-musl`로 Bun 런타임째 묶은 파일, root 소유 0555, 각 약 98MiB), 옮긴 라이브러리 둘(root 소유 0444), 관리 설정 둘 `/etc/claude-code/managed-settings.json`·`managed-mcp.json`(`config/claude/`의 파일 그대로, root 소유 0444, 폴더 0755).
 - **들이지 않는 것:** Claude Code 배포본. `/opt/claude`는 root 소유 0755의 빈 폴더이고 세션 파드 차트가 배포본을 그 자리에 읽기 전용으로 붙인다(아래 "Claude Code 배포본"). 이미지 안에 이름이 `claude`인 파일·폴더는 그 폴더 자신뿐이다.
-- **본체 init의 자리:** `/opt/olive/olive-body-init`. 세션 파드 차트가 본체 컨테이너 `command`의 첫 자리로 준다(homelab `session.body.initPath`). 인자 넷은 중계 폴더(`/run/olive/relay`, `src/session/relay-layout.ts`의 `BODY_RELAY_DIR`과 같아야 한다. 연결기는 인자 없이 이 값으로 찾는다), 본체 폴더 `/b`, Claude 실행 파일 `/opt/claude/claude`, 제어 uid다(`src/body/config.ts`).
+- **본체 init의 자리:** `/opt/olive/olive-body-init`. 세션 파드 차트가 본체 컨테이너 `command`의 첫 자리로 준다(homelab `session.body.initPath`). 필수 인자 넷은 중계 폴더(`/run/olive/relay`, `src/session/relay-layout.ts`의 `BODY_RELAY_DIR`과 같아야 한다. 연결기는 인자 없이 이 값으로 찾는다), 본체 폴더 `/b`, Claude 실행 파일 `/opt/claude/claude`, 제어 uid다(`src/body/config.ts`).
 - **연결기의 자리:** `managed-mcp.json`의 `command`와 Containerfile이 놓는 경로가 같아야 한다. Containerfile은 JSON을 읽지 못해 경로를 따로 적으므로 `test/images/body-image.test.ts`가 둘을 견준다.
 - **autoload와 환경:** 두 파일은 실행 폴더의 `.env`·`bunfig.toml`을 읽지 않게 컴파일한다(연결기는 본체 uid가 쓰는 Claude 작업 폴더에서 뜬다). `BUN_OPTIONS`·`BUN_BE_BUN`·`LD_PRELOAD`는 컴파일 플래그로 끌 수 없다: 본체 init의 환경은 차트가 빈 값으로 덮고, 연결기는 본체 init이 정한 Claude 환경(`src/body/config.ts`)을 물려받아 그 이름이 없다.
 - **사용자와 쓰기:** 비root uid·gid **10002**(세션 실행기의 자격 소켓이 SO_PEERCRED로 대조하는 본체 uid). 이 uid나 모두가 쓸 수 있는 파일·폴더는 `/b`(10002 소유 0700, 세션 폴더의 뿌리. 파드가 디스크 emptyDir을 붙인다) 하나다. `/tmp`·`/var/tmp`도 0755로 닫는다. 루트 파일시스템은 읽기 전용 전제다.
@@ -200,11 +200,11 @@ bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단�
 
 ## 계약 `olive-control/v2` (현관)
 
-현관과 감독 사이의 계약이다(D-65·D-66·D-68). 실행기 연결은 `olive-control/v1`을 그대로 쓰고, 감독은 연결의 상대마다 판을 대조한다. 코드는 `src/contract/v2/`이고 다른 코드는 `index.ts`만 import한다. 요약은 `src/contract/v2.md`(맨 위에 동작 스물여덟의 전체 표).
+현관과 감독 사이의 계약이다(D-65·D-66·D-68). 실행기 연결은 `olive-control/v1`을 그대로 쓰고, 감독은 연결의 상대마다 판을 대조한다. 코드는 `src/contract/v2/`이고 다른 코드는 `index.ts`만 import한다. 요약은 `src/contract/v2.md`(맨 위에 동작 서른의 전체 표).
 
-- **굳은 판이다.** 판 규칙(위 v1 절)이 v2에도 같아서, 칸, 동작, 받는 쪽 거절 경계(`v2.md` "상한"의 받는 쪽 값 포함)를 바꾸려면 새 판을 만든다. 입력 자료(B-F05)의 꼴만 자료 안의 `v`로 따로 올린다(`v2.md` "판을 올리고 되돌리는 순서"). 근거: 후보로 표시한 판은 현관(O08)이 표본으로 자기 검증기를 독립 검증한 뒤 후보 표시를 떼는 PR에서 굳고(관리자 결정 2026-11-20, D-87), 떼는 때는 시험 클러스터에서 입력·답 글·후보 내용 조회를 붙여 본 뒤 운영 연결 직전이다(D-229). D-229가 알고 정한 대가: 시범에서 쓰지 않는 묶음(카드·게시·이벤트, 관측)은 표본 검증만으로 굳었다. 표본은 현관의 독립 검증기가 바이트 그대로 재생하는 상호 운용의 기준이다. 실행기 계약 v1의 판 규칙은 그대로다.
+- **굳은 판이다.** 판 규칙(위 v1 절)이 v2에도 같아서, 칸, 동작, 받는 쪽 거절 경계(`v2.md` "상한"의 받는 쪽 값 포함)를 바꾸려면 새 판을 만든다. 입력 자료(B-F05)의 꼴만 자료 안의 `v`로 따로 올린다(`v2.md` "판을 올리고 되돌리는 순서"). 굳은 뒤 같은 판에 더한 것은 저장소 기준 조회 쌍 하나이고, 있던 동작은 그대로다(`v2.md` "저장소 기준 조회"). 근거: 후보로 표시한 판은 현관(O08)이 표본으로 자기 검증기를 독립 검증한 뒤 후보 표시를 떼는 PR에서 굳고(관리자 결정 2026-11-20, D-87), 떼는 때는 시험 클러스터에서 입력·답 글·후보 내용 조회를 붙여 본 뒤 운영 연결 직전이다(D-229). D-229가 알고 정한 대가: 시범에서 쓰지 않는 묶음(카드·게시·이벤트, 관측)은 표본 검증만으로 굳었다. 표본은 현관의 독립 검증기가 바이트 그대로 재생하는 상호 운용의 기준이다. 실행기 계약 v1의 판 규칙은 그대로다.
 - **v1과 다른 점.** 정지·실행 세대는 머리가 아니라 효과 동작의 본문에 실려 서명에 묶이고, 받는 쪽이 자기 권위 값과 대조해 옛 세대를 거절한다. 연결은 인사(`handshake`)로 시작해 판과 정책 revision을 대조한다. 정책이 어긋난 연결에서는 뜻이 고정된 사실의 조회와 정지의 준비·확정만 받는다. 효과 요청은 (보낸 쪽, `job_id`)로 가리키는 작업이고, 그 결과는 `job_lookup`·`job_status`로 묻는다. 서명 바이트는 v1 공개 면의 `canonicalJson`·`digestOf`로 만들어 정규화가 한 벌이다.
-- **표본.** `contracts/fixtures/v2/frontdoor/accept/`와 `reject/`(통과 66, 거절 135). `bun run fixtures:v2`로 다시 만든다. v1 생성기(`bun run fixtures`)와 따로이고 v1 폴더에는 쓰지 않는다. 개인 키를 남기지 않는 것과 늘 전부 다시 만드는 것은 v1 표본과 같다.
+- **표본.** `contracts/fixtures/v2/frontdoor/accept/`와 `reject/`(통과 71, 거절 151). `bun run fixtures:v2`로 다시 만든다. v1 생성기(`bun run fixtures`)와 따로이고 v1 폴더에는 쓰지 않는다. 개인 키를 남기지 않는 것과 늘 전부 다시 만드는 것은 v1 표본과 같다.
 - **내용 벡터.** `contracts/fixtures/v2/content/`에 비서명 바이트 벡터 둘(B-F05 입력 자료 `b-f05-input-v1.json`, B-F04 답 글 내용 `b-f04-reply-v1.json`, 규칙은 `v2.md`). 봉투 표본이 아니라 위 수에 들지 않고 `fixtures:v2`가 만들지 않는다. 다른 구현은 바이트 그대로 복사해 대조한다. 입력 자료 v1·v2를 함께 견주는 표본은 `contracts/fixtures/input-material/`에 있다.
 
 ## 계약 `olive-control/v3` 세션 입출력
@@ -670,7 +670,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 본체 init(본체 쪽)
 
-세션 파드 본체 컨테이너의 PID 1은 `src/main/body-init.ts`(`src/body/`)다. 환경은 출구 프록시 이름 하나(`HTTPS_PROXY`, 아래 4)만 읽고 고정 인자 넷 `<중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid>`(절대 경로 셋, 10진수 uid)를 받는다. 인자는 homelab 차트가 본체 컨테이너의 `command`로 준다.
+세션 파드 본체 컨테이너의 PID 1은 `src/main/body-init.ts`(`src/body/`)다. 환경은 출구 프록시 이름 하나(`HTTPS_PROXY`, 아래 4)만 읽고 고정 인자 넷 `<중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid>`(절대 경로 셋, 10진수 uid)를 받는다. 다섯째로 `author`를 주면 고치는 일을 맡기는 지시(`AUTHOR_INSTRUCTION`)와 도구 칸(`target`)이 붙는다. 감독의 작성 배정(`src/supervisor/runtime/author-assign.md`)과 함께만 켠다. 인자는 homelab 차트가 본체 컨테이너의 `command`로 준다.
 
 1. **자격:** 중계 폴더에서 `credential.sock`이 있는 실행 폴더(16진수 32자, `src/session/relay-layout.ts`)를 0.2초마다 찾는다. 상한은 없다(`session_start`가 언제 올지는 감독이 정하고, 제어 쪽은 자격 넘기기부터 첫 idle까지를 120초로 끊는다). 붙은 직후 상대 uid(SO_PEERCRED)가 제어 uid인지 보고, 준비 바이트 하나를 보낸 뒤 닫힐 때까지 읽는다(틀 없음, 상한 16,384바이트 = `CREDENTIAL_MAX_BYTES`). 값은 공백·제어 문자 없는 ASCII여야 한다. 붙는 중에 제어가 연결을 끊으면(ECONNRESET) 다시 찾지 않고 109로 끝난다(제어는 한 번만 넘긴다). 상대 pid는 쓰지 않는다(다른 컨테이너에서는 0으로 온다).
 2. **폴더:** `<본체 폴더>/<실행 이름>/{home,work,tmp}`(0700). 만들기 전에 본체 폴더 바로 아래에서 지금 실행(자격 소켓이 있던 실행 폴더 이름)이 아닌 실행 이름 폴더를 지운다(D-264의 본체 쪽, `src/body/sweep.ts`). 판단은 제어 쪽 지우기와 같은 `sweepRoot`(`src/session/sweep.ts`)이고 지금 실행만 남길 이름으로 넘긴다: 실행 이름인 실제 폴더만 지우고, 다른 이름은 남기고, 뿌리나 실행 이름 항목이 링크이거나 폴더가 아니면 더 지우지 않고 멈춘다. 폴더 안의 링크는 따라가지 않는다. 지우지 못해도 로그만 남기고 이어 간다(종료 코드는 그대로).

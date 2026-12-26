@@ -1,0 +1,103 @@
+// 작성 결과를 상태로 읽는 것(src/supervisor/scheduler/author-result.ts). 결과는 작성 역할의 코드(resultOf)와 묶음 짓기(buildBundle)로 만들어 비밀
+// 검사(releaseResult)까지 지난 것이고, 영수증은 제품의 명령 표에 맞춘 값이다. 보관소는 대역이다.
+import { expect, test } from "bun:test";
+import { buildBundle, readBundle } from "../../../src/author/bundle.ts";
+import { COMMANDS } from "../../../src/author/commands.ts";
+import { gitBlobSha, gitTreeSha } from "../../../src/author/git-object.ts";
+import { HOMELAB_SMOKE, readRequest, requestText } from "../../../src/author/request.ts";
+import { type Ending, resultOf } from "../../../src/author/result.ts";
+import { canonicalJson, type Result } from "../../../src/contract/v1/index.ts";
+import { authorChange } from "../../../src/supervisor/scheduler/author-result.ts";
+import { releaseResult } from "../../../src/supervisor/scheduler/result-release.ts";
+import { resultBody } from "../../../src/supervisor/scheduler/result-store.ts";
+import { artifactRef, sha256Hex } from "../../../src/transport/artifact.ts";
+import { id } from "../../ledger/helpers.ts";
+import * as plants from "../../secret-scan/plants.ts";
+
+const RUN = id();
+const COMMIT = "c".repeat(40);
+const BASE = [{ path: "README.md", mode: "100644" as const, blob: gitBlobSha(Buffer.from("hello\n")) }];
+const TREE = gitTreeSha(BASE);
+const bundleOf = (text: string) => {
+  const built = buildBundle({ repository: HOMELAB_SMOKE, base_commit: COMMIT, base: BASE, changes: [{ path: "README.md", file: { mode: "100644", content: Buffer.from(text) } }], title: "fix: 고친다", body: "끝" }, []);
+  if (!built.ok) throw new Error(built.reason);
+  return built.bytes;
+};
+const BUNDLE = bundleOf("hello 2\n");
+const read = readBundle(BUNDLE, [], HOMELAB_SMOKE);
+if (!read.ok) throw new Error(read.reason);
+const RECEIPT = {
+  format: "olive-verification-receipt/v1", bundle_digest: sha256Hex(BUNDLE), repository: HOMELAB_SMOKE, base_commit: COMMIT, result_tree: read.head.result_tree, command_id: "smoke-test", commands_revision: COMMANDS.revision,
+  tool_digest: COMMANDS.find(HOMELAB_SMOKE, "smoke-test")!.toolchain.sha256, outcome: "passed", exit_code: 0, log_digest: "b".repeat(64), log_bytes: 7, verified_at: 1_800_000_000_000,
+};
+const REQUEST = { repository: "ukyi-app/homelab-smoke", base_commit: COMMIT, base_tree: TREE, request: "인사말을 고친다" };
+const requestOf = (change: Partial<typeof REQUEST> = {}) => readRequest(new TextEncoder().encode(requestText({ ...REQUEST, ...change })!));
+
+const passed = (receipt: object | null = RECEIPT): Ending => ({ outcome: "completed", stage: "output", reason: null, ...(receipt === null ? {} : { receipt: Buffer.from(canonicalJson(receipt)) }) });
+interface Case {
+  ending?: Ending;
+  // 실행기가 결과에 붙인 참조의 묶음. null이면 참조가 없다.
+  claimed?: Uint8Array | null;
+  // 보관소의 답.
+  stored?: { status: "ok"; bytes: Uint8Array } | { status: "missing" | "unknown" };
+  request?: ReturnType<typeof requestOf>;
+  edit?: (result: Result) => Result;
+}
+function change({ ending = passed(), claimed = BUNDLE, stored = { status: "ok", bytes: BUNDLE }, request = requestOf(), edit = (result) => result }: Case = {}) {
+  const result = edit({ ...resultOf(ending, []), refs: claimed === null ? [] : [artifactRef({ digest: sha256Hex(claimed), length: claimed.length })] });
+  const released = releaseResult(resultBody(result));
+  if (released.status !== "ok") throw new Error(released.status);
+  const asked: unknown[] = [];
+  const answer = authorChange(released.result, RUN, request, { read: (...args) => (asked.push(args), stored) });
+  return { answer, asked };
+}
+
+test("통과: 결과의 참조로 읽은 묶음이 영수증, 부탁의 기준과 맞을 때만 changed이고, 묶음의 digest와 파일 수만 준다", () => {
+  const { answer, asked } = change();
+  expect(answer).toEqual({ state: "changed", bundle_digest: sha256Hex(BUNDLE), changed_files: 1, verification: "passed" });
+  expect(asked).toEqual([[RUN, sha256Hex(BUNDLE)]]);
+});
+
+test("잃은 묶음: 통과한 영수증 줄이 있는데 참조가 없거나 보관된 바이트가 없으면 bundle_lost이고, 보관소를 읽지 못한 것은 모름이다", () => {
+  expect(change({ claimed: null })).toEqual({ answer: { state: "bundle_lost" }, asked: [] });
+  expect(change({ stored: { status: "missing" } }).answer).toEqual({ state: "bundle_lost" });
+  expect(change({ stored: { status: "unknown" } }).answer).toBe("unknown");
+});
+
+test("믿을 근거가 하나라도 어긋나면 changed가 아니라 까닭이 있는 unverified다", () => {
+  const other = bundleOf("hello 3\n");
+  const cases: [string, Case][] = [
+    ["receipt_missing", { ending: passed(null) }],
+    ["other_bundle", { claimed: other, stored: { status: "ok", bytes: other } }],
+    ["bundle_rejected", { stored: { status: "ok", bytes: Buffer.from("묶음이 아니다") } }],
+    ["commands_changed", { ending: passed({ ...RECEIPT, commands_revision: "f".repeat(64) }) }],
+    ["receipt_not_passed", { ending: passed({ ...RECEIPT, outcome: "failed", exit_code: 1 }) }],
+    ["receipt_inconsistent", { ending: passed({ ...RECEIPT, exit_code: 1 }) }],
+    ["other_base", { request: requestOf({ base_commit: "d".repeat(40) }) }],
+    ["other_base", { request: requestOf({ base_tree: "d".repeat(40) }) }],
+    ["request_unreadable", { request: null }],
+    ["request_unreadable", { request: requestOf({ repository: "ukyi-app/olive" }) }],
+    ["result_cut", { edit: (result) => ({ ...result, summary: "뒤가 빠졌다…[뒤가 잘림]", refs: [] }) }],
+  ];
+  for (const [reason, over] of cases) expect([reason, change(over).answer]).toEqual([reason, { state: "unverified", reason }]);
+});
+
+test("바꿀 것 없음, 되물음, 실패는 묶음을 읽지 않고, 실패는 단계와 까닭과 덧붙인 것을 그대로 옮긴다", () => {
+  const ends: [Ending, object][] = [
+    [{ outcome: "completed", stage: "collect", reason: "no_changes" }, { state: "no_changes" }],
+    [{ outcome: "needs_input", stage: "author", reason: "needs_input", words: ["어느 파일인가?", "README"] }, { state: "needs_input", words: ["어느 파일인가?", "README"] }],
+    [{ outcome: "failed", stage: "collect", reason: "protected_path", file: 2, rule: ".github/**" }, { state: "failed", stage: "collect", reason: "protected_path", details: { file: "2", rule: ".github/**" }, words: [] }],
+    [{ outcome: "failed", stage: "author", reason: "cannot_do", words: ["권한이 없다"] }, { state: "failed", stage: "author", reason: "cannot_do", details: {}, words: ["권한이 없다"] }],
+  ];
+  for (const [ending, expected] of ends) expect(change({ ending, claimed: null })).toEqual({ answer: expected as never, asked: [] });
+  // 실행기가 역할의 결과 대신 적은 실패에는 이름표가 없다.
+  expect(change({ claimed: null, edit: () => ({ role: "code_author", outcome: "failed", summary: "결과를 읽지 못했다", items: [], refs: [] }) }).answer).toEqual({ state: "failed", stage: null, reason: null, details: {}, words: [] });
+});
+
+test("모델이 쓴 글의 비밀은 가린 뒤에만 나가고, 가릴 자리를 짚지 못한 결과는 withheld다", () => {
+  const failed: Ending = { outcome: "failed", stage: "author", reason: "cannot_do" };
+  const masked = change({ ending: failed, claimed: null, edit: (result) => ({ ...result, items: [...result.items, { kind: "risk", text: `model: 값은 ${plants.GITHUB_TOKEN} 이다` }] }) }).answer;
+  expect(masked).toMatchObject({ state: "failed", words: [expect.stringContaining("[masked:")] });
+  expect(JSON.stringify(masked)).not.toContain(plants.GITHUB_TOKEN);
+  expect(change({ claimed: null, edit: (result) => ({ ...result, summary: "비밀로 보이는 글이 있어 내주지 않음", items: [], refs: [] }) }).answer).toEqual({ state: "withheld" });
+});
