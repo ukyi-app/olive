@@ -14,7 +14,7 @@
 // 5. 맡기지 않을 실행기(withheld)에는 새 부탁을 잇지 않고, 그 실행기에 이미 배정된 대기 실행도 startRun 직전에 막는다.
 //    후보에서 빼기만 하면 이미 배정된 대기 실행은 장부 목록에서 따로 골라 시작되므로 두 자리 모두에서 본다.
 // 6. 줄의 정책 revision이 지금 기대와 다른 대기 실행과, 맡길 수 없게 된 작성의 대기 실행은 시작하지 않고 닫는다.
-// 7. 작성을 맡기는 감독에서는 작성과 다른 작업자 실행을 함께 대기시키지 않는다: 기한은 배정 때부터 흐른다.
+// 7. 작성과 다른 작업자 실행은 앞의 실행이 자리를 놓을 때까지 뒤의 부탁을 배정하지 않는다: 기한은 배정 때부터 흐른다.
 //
 // 시작 판단은 쓰기 전에 읽은 장부 하나로 한다. 그래서 이번 박자에 이은 실행은 다음 박자의 읽기에서 시작 후보가 된다.
 // 잇기 뒤에 다시 읽으면 그 읽기가 모름일 때 이미 이은 박자에 "모르면 잇지 않는다"를 지킬 수 없다.
@@ -27,6 +27,7 @@ import {
   type Refusal as LedgerRefusal,
   type Restorer,
   type Run,
+  SLOT_FREE,
   type StartBar,
   type WaitingToolRequest,
 } from "../../ledger/index.ts";
@@ -450,14 +451,18 @@ function readSchedule(ledger: AssignLoopLedger, policy: AssignLoopPolicy, now: n
   return { view: { runs: view, inputs: known, slotHolds: holds, now }, rows };
 }
 
-// 이 역할의 부탁을 배정하면 작성과 다른 작업자 실행이 함께 대기하게 되는가. 읽지 못하면 null이다. 줄의 차례(planNext의 순서)는 보지 않는다:
-// 작업자 자리가 하나라 어느 쪽이 먼저 시작하든 남은 쪽은 앞 실행이 끝날 때까지 기한을 쓴다.
-function sharesQueue(ledger: AssignLoopLedger, policy: AssignLoopPolicy, role: Role, now: number): boolean | null {
+const isPair = (run: SchedulerRun, role: Role): boolean => run.kind === "worker" && (role === AUTHOR || run.role === AUTHOR);
+// 한쪽이 작성이고, 그 실행이 작업자 자리를 아직 놓지 않았는가. 종료 영수증이 와도 정리 영수증이 올 때까지는 자리를 쥔다.
+const holdsSlot = (run: SchedulerRun, role: Role): boolean => isPair(run, role) && !SLOT_FREE.includes(run.state);
+
+// 이 역할의 부탁을 지금 배정하면 다른 실행이 자리를 놓을 때까지 기한을 쓰게 되는가(한쪽이 작성일 때만 본다). 읽지 못하면 null이다. 줄의
+// 차례(planNext의 순서)는 보지 않는다: 작업자 자리가 하나라 어느 쪽이 먼저 시작하든 남은 쪽은 앞 실행이 자리를 놓을 때까지 기한을 쓴다.
+function mustWait(ledger: AssignLoopLedger, policy: AssignLoopPolicy, role: Role, now: number): boolean | null {
   try {
     const schedule = readSchedule(ledger, policy, now);
     if ("kind" in schedule) return null;
     const ready = startable(planNext(schedule.view, policy.queue), "worker");
-    return schedule.view.runs.some((run) => ready.includes(run.runId) && (role === AUTHOR || run.role === AUTHOR));
+    return schedule.view.runs.some((run) => holdsSlot(run, role) || (isPair(run, role) && ready.includes(run.runId)));
   } catch {
     return null;
   }
@@ -520,7 +525,7 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
     }
     for (const request of snapshot.waiting) {
       at = { step: "assign", ref: request.ref };
-      const outcome = await assignOne(ports, policy, request, now);
+      const outcome = await assignOne(ports, policy, request, snapshot.view, now);
       if (outcome === "intake_closed" || outcome === "beat_closed") return halt(outcome);
       requests.push(outcome);
     }
@@ -572,6 +577,7 @@ async function assignOne(
   ports: AssignLoopPorts,
   policy: AssignLoopPolicy,
   request: WaitingToolRequest,
+  atStart: SchedulerView,
   now: number,
 ): Promise<RequestOutcome | "intake_closed" | "beat_closed"> {
   const ref = request.ref;
@@ -581,11 +587,10 @@ async function assignOne(
   } catch {
     facts = {};
   }
-  // 부탁마다 장부를 다시 읽는다: 앞의 부탁이 방금 이 박자에서 대기 줄이 됐을 수 있다. 함께 대기할 줄은 끝을 확인하지 못한 앞 실행과 같게 본다.
-  if (assignsAuthor(policy)) {
-    const shares = sharesQueue(ports.ledger, policy, request.role, now);
-    if (shares !== false) facts = { ...facts, prior_run_end_unconfirmed: shares ?? undefined };
-  }
+  // 기다리게 하는 실행은 끝을 확인하지 못한 앞 실행과 같게 본다. 작성을 맡기는 감독은 부탁마다 장부를 다시 읽는다: 앞의 부탁이 방금 이 박자에서
+  // 대기 줄이 됐을 수 있다. 맡기지 않는 감독은 새 작성 줄을 만들지 않으므로, 끄기 전에 시작한 작성을 박자 처음의 읽기에서만 찾는다.
+  const waits = assignsAuthor(policy) ? mustWait(ports.ledger, policy, request.role, now) : atStart.runs.some((run) => holdsSlot(run, request.role));
+  if (waits !== false) facts = { ...facts, prior_run_end_unconfirmed: waits ?? undefined };
   const given: Omit<PickInput, "connections" | "intakeOpen" | "credential"> = {
     request: { ref, role: request.role, inputDigest: request.inputDigest, input: request.input },
     assignment: policy.assignment,

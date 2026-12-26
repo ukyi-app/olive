@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { TARGETS } from "../../../src/author/request.ts";
 import { executorName, sealEnvelope } from "../../../src/contract/v1/index.ts";
-import type { Run } from "../../../src/ledger/index.ts";
+import type { LedgerRunState, Run } from "../../../src/ledger/index.ts";
 import { type AssignLoopLedger, type AssignLoopPolicy, type AssignLoopPorts, assignAndStartTick } from "../../../src/supervisor/dispatch/assign-loop.ts";
 import { AUTHOR_PURPOSE, authorFactSource, withAuthor } from "../../../src/supervisor/runtime/author-assign.ts";
 import { DIAGNOSIS_PURPOSE, diagnosisFactSource, withDiagnosis } from "../../../src/supervisor/runtime/diagnosis-assign.ts";
@@ -23,6 +23,9 @@ const AUTHOR = { assignDeadlineMs: AUTHOR_MS, runTokens: 100_000 };
 const SMOKE = TARGETS["homelab-smoke"];
 const REQUEST = JSON.stringify({ format: "olive-author-request/v1", repository: SMOKE.repository, base_commit: "c".repeat(40), base_tree: "d".repeat(40), request: "README의 인사말을 고친다" });
 type Name = "diagnosis" | "code_author";
+// 종료 영수증은 왔지만 정리 영수증이 없어 작업자 자리를 쥔 상태.
+const ENDED = ["failed_stopped", "checking", "ready_result", "cleanup_pending"] as const satisfies readonly LedgerRunState[];
+type EndedState = (typeof ENDED)[number];
 const ROWS = {
   diagnosis: { target: "diagnosis", role: "diagnosis", instance: "0", storage: "store-a", keyId: "key-d", active: true },
   code_author: { target: "author", role: "code_author", instance: "1", storage: "store-b", keyId: "key-a", active: true },
@@ -55,6 +58,9 @@ function policyOf(author: boolean, registered: readonly Name[] = ["diagnosis", "
   );
   return author ? withAuthor(base, AUTHOR) : base;
 }
+
+// 박자 하나가 처음에 장부를 읽는 차례.
+const READS = ["listWaitingToolRequests", "queueView", "listRuns", "slotHolds", "listInputs"];
 
 function world() {
   const time = { at: NOW };
@@ -124,17 +130,25 @@ function world() {
     if (result.kind !== "ran") throw new Error(JSON.stringify(result));
     return result;
   };
-  // 그 역할의 도는 실행을 실패로 끝내고 자리를 놓는다.
-  const finish = (role: Name) => {
+  // 그 역할의 도는 실행의 종료를 확인해 at의 상태까지 옮긴다. 자리는 아직 쥔다. 돌려준 함수가 확정과 정리 영수증을 적어 자리를 놓는다.
+  const stop = (role: Name, at: EndedState) => {
     const run = runs().find((row) => row.role === role && row.state === "preparing")!;
-    must(ledger.applyReceipt({ action: "receipt_accepted", instruction: "task_start", receiptId: id(), runId: run.runId, instructionRequestId: startIds.get(run.runId)!, bodyDigest: digest(`accepted:${run.runId}`), now: time.at }, from(run)));
-    must(ledger.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId: run.runId, exit: "failed", bodyDigest: digest(run.runId), now: time.at }, from(run)));
-    const finalize = id();
-    must(ledger.recordFinalizeInstruction({ runId: run.runId, requestId: finalize, stopGeneration: 0, now: time.at, outcome: "failed", resultDigest: null, storedAt: time.at }));
-    must(ledger.applyReceipt({ action: "receipt_cleaned", receiptId: id(), runId: run.runId, instructionRequestId: finalize, bodyDigest: digest(finalize), now: time.at }, from(run)));
+    const { runId } = run;
+    const judge = () => must(ledger.markResult({ runId, resultDigest: digest(`result:${runId}`), now: time.at }));
+    must(ledger.applyReceipt({ action: "receipt_accepted", instruction: "task_start", receiptId: id(), runId, instructionRequestId: startIds.get(runId)!, bodyDigest: digest(`accepted:${runId}`), now: time.at }, from(run)));
+    must(ledger.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId, exit: at === "failed_stopped" ? "failed" : "completed", bodyDigest: digest(runId), now: time.at }, from(run)));
+    if (at === "ready_result" || at === "cleanup_pending") judge();
+    if (at === "cleanup_pending") must(ledger.markCleanupPending({ runId, now: time.at }));
+    return () => {
+      if (at === "checking") judge();
+      const finalize = id();
+      must(ledger.recordFinalizeInstruction({ runId, requestId: finalize, stopGeneration: 0, now: time.at }));
+      must(ledger.applyReceipt({ action: "receipt_cleaned", receiptId: id(), runId, instructionRequestId: finalize, bodyDigest: digest(finalize), now: time.at }, from(run)));
+    };
   };
+  const finish = (role: Name) => stop(role, "failed_stopped")();
   return {
-    ledger, time, called, withheld, input, ask, beat, finish, runs,
+    ledger, time, called, withheld, input, ask, beat, stop, finish, runs,
     wrap: (over: Partial<AssignLoopLedger>) => void (override = over),
     states: () => runs().map(({ role, state }) => [role, state]),
     waiting: () => {
@@ -175,6 +189,69 @@ describe("함께 맡긴 작성과 진단: 뒤의 부탁은 앞의 실행이 자�
     await w.beat(on);
     expect(w.states()).toEqual([["diagnosis", "finalized"], ["code_author", "preparing"]]);
     expect(w.runs()[1]!.deadlineAt - assignedAt).toBe(AUTHOR_MS);
+  });
+
+  for (const [ahead, behind, deadline] of [["code_author", "diagnosis", DIAGNOSIS_MS], ["diagnosis", "code_author", AUTHOR_MS]] as const) {
+    for (const state of ENDED) {
+      test(`${ahead} 실행이 끝났지만 정리 전(${state})이면 ${behind} 부탁은 기다리고, 정리 뒤에 배정돼 제 기한을 모두 갖고 시작한다`, async () => {
+        const w = world();
+        const on = policyOf(true);
+        w.ask(behind, w.ask(ahead));
+        await w.beat(on);
+        await w.beat(on);
+        const clean = w.stop(ahead, state);
+        await w.beat(on);
+        // 정리가 뒤 부탁의 기한보다 늦다.
+        w.time.at += deadline + MINUTE;
+        await w.beat(on);
+        expect([w.states(), w.waiting()]).toEqual([[[ahead, state]], [behind]]);
+        clean();
+        await w.beat(on);
+        const assignedAt = w.time.at;
+        await w.beat(on);
+        expect(w.states()).toEqual([[ahead, "finalized"], [behind, "preparing"]]);
+        expect(w.runs()[1]!.deadlineAt - assignedAt).toBe(deadline);
+      });
+    }
+  }
+
+  test("앞의 작성이 끝을 확인하지 못한 채 자리를 쥐면 뒤의 진단은 배정되지 않고 기다리다, 거두면 닫히고 입력이 만료되면 자리가 비어도 배정되지 않는다", async () => {
+    for (const end of ["거둠", "만료"] as const) {
+      const w = world();
+      const on = policyOf(true);
+      w.ask("code_author");
+      await w.beat(on);
+      await w.beat(on);
+      const owner = w.ask("diagnosis", w.input("admin", NOW + 60 * MINUTE));
+      must(w.ledger.markLost(w.time.at));
+      w.time.at += 30 * MINUTE;
+      const picks = async () => (await w.beat(on)).requests.map((row) => (row.outcome === "skipped" ? row.pick : row.outcome));
+      expect([end, await picks(), w.states()]).toEqual([end, [{ kind: "refused", reason: "prior_run_end_unconfirmed" }], [["code_author", "unknown_running"]]]);
+      if (end === "거둠") {
+        const waiting = w.ledger.listWaitingToolRequests();
+        if (!waiting.known) throw new Error("대기");
+        expect(w.ledger.cancelToolRequest({ owner, ref: waiting.value[0]!.ref, sessionId: "session-1", callId: id(), now: w.time.at })).toEqual({ ok: true, phase: "not_started" });
+        expect(w.waiting()).toEqual([]);
+        continue;
+      }
+      w.time.at += 30 * MINUTE;
+      must(w.ledger.closeRunByOperator({ runId: w.runs()[0]!.runId, checkedBy: "pod_replaced", podName: "worker-0", podStartedAt: w.time.at - MINUTE, now: w.time.at }));
+      expect([await picks(), w.states(), w.waiting()]).toEqual([[{ kind: "refused", reason: "input_expired" }], [["code_author", "not_started"]], ["diagnosis"]]);
+    }
+  });
+
+  test("진단끼리는 기다리게 하지 않는다: 함께 배정하고, 앞의 진단이 정리 전이어도 배정한다", async () => {
+    const w = world();
+    const on = policyOf(true);
+    w.ask("diagnosis");
+    w.ask("diagnosis");
+    await w.beat(on);
+    expect(w.states()).toEqual([["diagnosis", "queued"], ["diagnosis", "queued"]]);
+    await w.beat(on);
+    w.stop("diagnosis", "failed_stopped");
+    w.ask("diagnosis");
+    await w.beat(on);
+    expect(w.states()).toEqual([["diagnosis", "failed_stopped"], ["diagnosis", "queued"], ["diagnosis", "queued"]]);
   });
 
   test("경보의 진단이 앞서 대기하면 뒤의 관리자 작성도 배정하지 않는다: 시작 차례는 관리자가 먼저라 함께 대기하면 작성이 앞지른다", async () => {
@@ -259,6 +336,21 @@ describe("작성을 끈 감독이 되살린 작성 대기 줄", () => {
     expect(w.states()).toEqual([["code_author", "preparing"]]);
   });
 
+  test("끄기 전에 시작한 작성이 끝났지만 정리 전이면 진단은 기다리고, 장부를 더 읽지 않는다", async () => {
+    for (const state of ENDED) {
+      const w = await assigned();
+      await w.beat(policyOf(true));
+      const clean = w.stop("code_author", state);
+      w.ask("diagnosis");
+      await w.beat(policyOf(false));
+      expect([w.states(), w.waiting(), w.called]).toEqual([[["code_author", state]], ["diagnosis"], READS]);
+      clean();
+      await w.beat(policyOf(false));
+      await w.beat(policyOf(false));
+      expect(w.states()).toEqual([["code_author", "finalized"], ["diagnosis", "preparing"]]);
+    }
+  });
+
   test("닫기를 적지 못하면 시작하지 않고 다음 박자가 다시 닫는다", async () => {
     const w = await assigned();
     w.wrap({ recordStopInstruction: () => ({ ok: false, reason: "ledger_unwritable" }) as never });
@@ -280,10 +372,9 @@ test("작성을 켠 적 없는 감독은 대기한 진단 둘을 한 박자에 �
   const w = world();
   w.ask("diagnosis");
   w.ask("diagnosis");
-  const reads = ["listWaitingToolRequests", "queueView", "listRuns", "slotHolds", "listInputs"];
   await w.beat(policyOf(false));
-  expect(w.called).toEqual([...reads, "assignToolRequest", "assignToolRequest"]);
+  expect(w.called).toEqual([...READS, "assignToolRequest", "assignToolRequest"]);
   await w.beat(policyOf(false));
-  expect(w.called).toEqual([...reads, "startRun", "markStartDispatch"]);
+  expect(w.called).toEqual([...READS, "startRun", "markStartDispatch"]);
   expect(w.states()).toEqual([["diagnosis", "preparing"], ["diagnosis", "queued"]]);
 });
