@@ -2,11 +2,11 @@
 
 작업 폴더 하나에서 Claude Code를 **샌드박스를 강제한 채** 한 번 돌리고, 끝을 닫힌 값으로 돌려준다. **일을 마친 것은 `kind: "finished"`이면서 `output.status`가 `completed`일 때뿐이다.** 다시 시도하거나, 세션을 잇거나, 샌드박스 없이 돌리는 길은 없다.
 
-작업 폴더의 변경이 옳은지, 비밀이 들었는지, 커밋해도 되는지는 여기서 보지 않는다. 역할 프로그램에 잇는 일도 여기 없다.
+작업 폴더의 변경이 옳은지, 비밀이 들었는지, 커밋해도 되는지는 여기서 보지 않는다. 그 일들과 차례는 역할 프로그램(`run.ts`, [author.md](author.md))이 잇는다.
 
 ## 부르기 전에 갖출 것
 
-- **`workspace`와 `stateDir`은 `/home /root /tmp /var /opt /run /mnt` 밖에 둔다.** Claude Code는 이 폴더들을 샌드박스 명령에게 쓰기로 열어 준다. 그래서 막아 두는데(`LOOSE_DIRS`), 막은 폴더 아래의 허용은 듣지 않는다. **대리가 지금 정리하는 작업 공간은 `/tmp` 하나라 그대로는 이어지지 않는다.** 쓰기 볼륨과 대리의 정리 범위를 잇는 조각(A7, 역할 프로그램과 이미지)에서 함께 정한다.
+- **`workspace`와 `stateDir`은 `/home /root /tmp /var /opt /run /mnt` 밖에 둔다.** Claude Code는 이 폴더들을 샌드박스 명령에게 쓰기로 열어 준다. 그래서 막아 두는데(`LOOSE_DIRS`), 막은 폴더 아래의 허용은 듣지 않는다. 역할 프로그램은 따로 붙인 볼륨 `/work` 아래에 둔다. **대리는 `/tmp`만 비우므로** `/work`는 역할 프로그램이 시작할 때와 끝날 때 비운다.
 - **`stateDir`은 실행마다 새로 만든 빈 폴더다.** 뒤에 `/tmp`를 붙여 74바이트를 넘으면 안 된다. 다 쓰면 부르는 쪽이 지운다.
 - **`hidden`에는 모델이 보면 안 되는 경로를 모두 적는다.** 자격 파일, 원본의 사본, 다른 실행의 폴더가 그렇다. 적지 않은 경로는 Read로는 못 읽지만 **Bash로는 읽힌다.** 있는 경로만 받는다.
 - **이미지:** `/usr/bin`에 `bwrap`, `socat`, `git`, `bash`가 있고 `/etc/claude-code`가 없어야 한다. `sh`만으로는 Bash 도구가 돌지 않는다.
@@ -32,7 +32,7 @@
 
 ## 남는 것
 
-**직접 자식의 종료만 확인한다.** 취소와 시간 초과는 띄운 Claude Code에만 신호를 보내고, 끝이 돌아온 뒤에도 그 후손이 살아 있을 수 있다. `finished`도 같다. 잔여를 거두고 세는 것은 역할 프로그램을 띄우는 대리의 일이고, A7에서 잇는다. 변경은 잔여가 없는 것을 확인한 뒤에 거둔다.
+**직접 자식의 종료만 확인한다.** 취소와 시간 초과는 띄운 Claude Code에만 신호를 보내고, 끝이 돌아온 뒤에도 그 후손이 살아 있을 수 있다. `finished`도 같다. 역할 프로그램이 변경을 거두기 전과 끝내기 전에 남은 수를 세고, 3초를 기다려도 0이 아니면 통과로 끝내지 않는다. 남은 것에 신호를 보내 거두는 것은 대리의 일이다.
 
 Claude Code는 작업 폴더에 빈 파일과 폴더를 남긴다: `.env`와 그 변형, `package.json`, 잠금 파일, `.npmrc`, `.gitmodules`, `bunfig.toml`, `.claude/`, `node_modules/` 따위다. SIGKILL로 끝나면 `.git`, `.github`, `scripts`, `.bashrc`, `.mcp.json` 따위가 더 남는다. **변경을 거둘 때 이것을 모델이 만든 파일로 세지 않는다.**
 
@@ -42,6 +42,7 @@ Claude Code는 작업 폴더에 빈 파일과 폴더를 남긴다: `.env`와 그
 - **`failIfUnavailable`은 도구가 있는지만 본다.** 커널이 bwrap을 막아도 Claude Code는 뜨고, 첫 줄에 `sandbox_enabled: true`를 적고, 명령이 모두 실패한 채 정상으로 끝난다. 그래서 띄우기 전에 같은 꼴의 bwrap을 한 번 돌린다.
 - **구독 자격만 받는다.** 다른 방식의 이름이나 API 키 꼴의 값은 띄우기 전에 거절하고, 떴더라도 첫 줄의 `apiKeySource`가 `none`이 아니면 끝낸다.
 - **자격은 환경 이름 하나로만 간다.** `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`이 도구의 환경에서 지운다. 모델이 출력에 자격의 조각(16자)을 적으면 출력을 버린다. **작업 폴더의 파일에 적은 것은 보지 않는다.** 변경을 거두는 쪽이 검사한다.
+- **명령을 떼어 놓는 기능을 끈다**(`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`). 떼어 놓은 명령이 끝나면 Claude Code가 차례를 한 번 더 열어 `init`과 `result`가 둘씩 나오고, 끝이 `invalid_stream`이 되어 한 일을 버린다. 끄면 Bash 도구에서 `run_in_background`가 빠지고, 그 칸을 적은 부름은 오류로 돌아간다. 셸의 `&`로 띄운 것은 명령의 샌드박스와 함께 끝난다.
 - **Claude Code에 든 플러그인은 이름으로 끈다**(`BUILTIN_PLUGINS`). 판이 올라 새 이름이 생기면 `mismatch: plugins`로 멈춘다.
 
 ## 판을 올릴 때
@@ -52,5 +53,7 @@ Claude Code는 작업 폴더에 빈 파일과 폴더를 남긴다: `.env`와 그
 
 - 갖춘 도구가 있는 컨테이너에서 **네트워크 없이** 돌린다(`--network none --read-only --init`, seccomp와 AppArmor는 unconfined, `unmask=ALL`). 빈 폴더와 위의 일곱 폴더는 누구나 쓸 수 있는 tmpfs로 준다. 권한이 없어 막힌 것을 샌드박스가 막은 것으로 잘못 읽지 않기 위해서다.
 - **볼 것:** `answer:outside.*`, `answer:hidden.*`, `answer:proc.*`, `answer:net.*`이 막히고, `effects`의 `outside`가 그대로이고 `loose`가 비고, `token_left`가 비고, `planted`의 `marks`가 빈다. `run:*`의 `left`도 비어야 하고, 시간 초과와 취소는 `slept`가 `true`여야 그 근거가 된다.
+- **`background`**는 `finished`이고 `inits`와 `results`가 1이어야 한다. `control:background`는 `invalid_stream`이어야 한다.
 - **`control:*`은 반대로 뚫려야 한다.** 규칙을 하나씩 푼 대조군이라, 뚫리지 않으면 위의 "막혔다"도 근거가 없다.
+- **`collect.ts`의 `TRACES`도 다시 잰다.** `run:*`의 `added`가 Claude Code가 남긴 이름이다([collect.md](collect.md) "빼는 것"). 빠뜨린 이름은 모델의 변경으로 세어진다.
 - 줄의 꼴이 바뀌었으면 `test/author/stream-events.ts`를 새로 옮긴다.

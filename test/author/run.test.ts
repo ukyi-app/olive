@@ -19,7 +19,8 @@ import { REQUEST_FORMAT, type RoleOptions, runRole, type Steps, STEPS } from "..
 import { readReceipt, verifyBundle } from "../../src/author/verify.ts";
 import { canonicalJson, type Result } from "../../src/contract/v1/index.ts";
 import { parseResult } from "../../src/contract/v1/result.ts";
-import { root as repo } from "../files.ts";
+import { parseProfile } from "../../src/executor/runtime.ts";
+import { readText, root as repo } from "../files.ts";
 import { EMAIL, GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { makePki } from "../transport/certs.ts";
 import { SESSION, type Started, type Step } from "./fake-claude.ts";
@@ -465,3 +466,15 @@ test("진입점: 표준 입력을 기다리는 동안 끝내라는 신호가 오
     await child.exited;
   }
 }, 20_000);
+
+// ---- 문서 ----
+
+test("author.md의 프로필 표: 표의 칸만으로 만든 프로필을 실행기가 받는다", async () => {
+  const values: Record<string, unknown> = {
+    role: "code_author", revision: "author-r1", program: "/opt/olive/olive-author", argv: ["/opt/claude/claude", "/work", "/olive/link"], cwd: "/tmp",
+    env: { OLIVE_AUTHOR_AUTH: "subscription" }, credentialEnv: "CLAUDE_CODE_OAUTH_TOKEN", stdin: "brief", artifact: "bytes",
+  };
+  const table = (await readText("src/author/author.md")).split("| 프로필의 칸 | 값 |")[1]!.split("\n\n")[0]!;
+  const names = [...table.matchAll(/^\| `(\w+)` \|/gm)].map((match) => match[1]!);
+  expect(parseProfile(JSON.stringify(Object.fromEntries(names.map((name) => [name, values[name]]))))).toEqual(values as never);
+});
