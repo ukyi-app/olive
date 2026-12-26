@@ -361,3 +361,22 @@ test("장부가 생기기 전에 보관된 결과와 답 글은 유예가 지나
   expect(steady(w, HOUR)).toMatchObject([{ sweep: "replies", deleted: 1, held: 0 }]);
   expect(w.files()).toEqual([result!]);
 });
+
+test("결과 묶음의 정리는 보관소를 넘겼을 때만 다섯째로 돌고, 시계를 모르면 부르지 않으며 센 것을 기록한다", () => {
+  const w = world();
+  const asked: number[] = [];
+  const lines: Record<string, unknown>[] = [];
+  const time: { clock: ClockReading } = { clock: { state: "regressed" } };
+  const sweep = (now: number) => (asked.push(now), { deleted: ["a", "b"], failed: ["c"], held: [] });
+  let mono = 5_000;
+  const sweeps = createStoreSweeps({ ledger: w.ledger, backend: w.backend, artifacts: { sweep }, clock: { read: () => time.clock }, monoNow: () => mono, log: (event, fields) => void lines.push({ event, ...fields }) });
+  for (let i = 0; i < 10; i += 1) sweeps.tick();
+  expect(asked).toEqual([]);
+  expect(lines.filter((line) => line.sweep === "artifacts")).toMatchObject([{ outcome: "unknown", reason: "clock", deleted: 0 }]);
+  time.clock = { state: "ok", at: NOW };
+  mono += SWEEP_EVERY_MS;
+  for (let i = 0; i < 10; i += 1) sweeps.tick();
+  expect(asked).toEqual([NOW]);
+  expect(lines.filter((line) => line.sweep === "artifacts").at(-1)).toMatchObject({ outcome: "ok", deleted: 2, failed: 1, held: 0 });
+  expect(w.pass().some((line) => line.sweep === "artifacts")).toBe(false);
+});

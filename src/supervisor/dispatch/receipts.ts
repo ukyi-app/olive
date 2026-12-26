@@ -24,6 +24,8 @@
 //    본문부터 보관된다.
 //    예외 하나: 관리자가 결과를 버린 실행(장부의 결과 포기 근거가 있는 실행, D-148)의 보고는 보관소에 넣지 않고 장부에 받은 기록만
 //    적은 뒤(recordAbandonedReport) ack한다(D-169). 보관소 장애가 이어져도 그 보고는 ack로 끝난다.
+// 5. 작성 역할의 결과가 결과 묶음을 가리키면 그 바이트가 이미 보관돼 있을 때만 받는다. 없으면 이름 붙은 까닭으로 거절하고 ack가 없다:
+//    실행기는 ack 전에는 원본을 버리지 않고 바이트와 결과를 함께 다시 보낸다. 다른 역할의 참조는 글일 뿐이라 보지 않는다.
 import {
   type AnswerAlarm,
   type AnswerSightingsInput,
@@ -43,6 +45,8 @@ import {
   TRANSITIONS,
 } from "../../ledger/index.ts";
 import { ACTION_SPECS, isAction, parsePrincipal, type Result, resultDigest, type RunStatus, type Verified } from "../../contract/v1/index.ts";
+import { artifactClaim } from "../../transport/artifact.ts";
+import { type ArtifactStore, isAuthor } from "../scheduler/artifact-store.ts";
 import { storeScanned } from "../scheduler/result-release.ts";
 import { type ResultBackend, resultBody } from "../scheduler/result-store.ts";
 import type { Output } from "../transport/connections.ts";
@@ -152,6 +156,8 @@ export interface ReceiptPorts {
 export interface ResultPorts {
   readonly backend: ResultBackend;
   readonly ledger: Pick<Ledger, "getRun" | "instructionTimes" | "recordReport"> & Partial<Pick<Ledger, "resultAbandon" | "recordAbandonedReport">>;
+  // 작성 역할의 대상이 있을 때만 조립이 넘긴다. 없으면 결과 묶음을 가리키는 작성 결과는 모두 artifact_missing이다.
+  readonly artifacts?: Pick<ArtifactStore, "look">;
 }
 
 // 지금 답을 기다리는 상태 조회 하나. 부르는 쪽이 statusQueryDraft의 초안에서 보존한 값이다.
@@ -259,6 +265,12 @@ export const RESULT_REFUSALS = [
   "too_large",
   "digest_mismatch",
   "invalid_input",
+  // 작성 역할의 결과가 가리키는 묶음의 바이트가 보관돼 있지 않다. 바이트가 오면 같은 보고의 재전송이 받아진다
+  "artifact_missing",
+  // 같은 지문의 바이트가 있는데 결과가 말한 길이와 다르다
+  "artifact_length_mismatch",
+  // 묶음 참조가 둘 이상이거나 정한 꼴이 아니다
+  "artifact_ref_invalid",
 ] as const;
 export type ResultRefusal = (typeof RESULT_REFUSALS)[number];
 
@@ -561,6 +573,14 @@ function handleResult(action: string, header: Record<string, unknown>, read: Rea
     }
   }
   if (typeof gate === "string") return { outcome: "result_refused", ...base, reason: gate };
+
+  if (isAuthor(from.sender)) {
+    const claim = artifactClaim((result as Result).refs);
+    if (claim === "invalid") return { outcome: "result_refused", ...base, reason: "artifact_ref_invalid" };
+    const kept = claim === null ? "kept" : (results.artifacts?.look(claim) ?? "missing");
+    if (kept === "unknown") return { outcome: "result_unknown", ...base, at: "store" };
+    if (kept !== "kept") return { outcome: "result_refused", ...base, reason: `artifact_${kept}` };
+  }
 
   let stored: ReturnType<typeof storeScanned>;
   try {

@@ -1,8 +1,8 @@
 # 결과 보관소의 주기 정리
 
-`store-sweeps.ts`는 끝난 입력의 글을 디스크에서 지우는 네 정리를 때맞춰 부른다. 무엇을 지울지는 `scheduler/result-store.ts`(`scheduler/result-store-file.md`)가 정하고, 이 파일은 근거를 장부에서 읽어 넘기고 때를 정한다. 거는 자리는 조립의 주기 하나다(`boot.ts`의 `loop`, 시험 입력 넣기 뒤).
+`store-sweeps.ts`는 끝난 입력의 글을 디스크에서 지우는 정리들을 때맞춰 부른다. 무엇을 지울지는 `scheduler/result-store.ts`(`scheduler/result-store-file.md`)가 정하고, 이 파일은 근거를 장부에서 읽어 넘기고 때를 정한다. 거는 자리는 조립의 주기 하나다(`boot.ts`의 `loop`, 시험 입력 넣기 뒤).
 
-## 네 정리
+## 정리
 
 | 이름(기록의 `sweep`) | 함수 | 근거로 읽는 장부 | 지우는 것 |
 |---|---|---|---|
@@ -10,6 +10,7 @@
 | `results` | `sweepResults` | `peekEndedInputs({ scope: "input" })` | 부탁한 입력이 끝난 작업자 결과(장부에 적힌 것도) |
 | `orphans` | `sweepStored` | `peekReportedResults()`, `peekInstalledAt()` | 장부가 생긴 뒤에 보관됐고, 장부의 어느 보고도 가리키지 않고, `ORPHAN_GRACE_MS`보다 오래된 작업자 결과 |
 | `replies` | `sweepReplies` | `peekReplyRetention()`, `peekInstalledAt()` | 입력이 만료됐거나 잊힌 답 글, 등록되지 않았고 머리의 기한이 지난 답 글, 등록되지 않았고 장부가 생긴 뒤에 보관돼 `ORPHAN_GRACE_MS`가 지난 답 글 |
+| `artifacts` | `ArtifactStore.sweep` | 없음(파일의 보관 시각만 본다) | 보관한 지 `ARTIFACT_RETENTION_MS`가 된 결과 묶음. 작성 역할의 대상이 있는 감독에만 있다 |
 
 ## 지키는 것
 
@@ -23,7 +24,7 @@
 ## 때
 
 - **시작:** 복원 5단계를 받아들인 뒤의 첫 주기부터다. 접수가 닫혀 있어도(정지, 이웃 빠짐) 돈다: 만료와 잊기는 새 일을 여는 것이 아니다. 5단계 전에는 부르지 않는다. 2단계 앞의 기다림에서 장부를 읽지 않아야 하기 때문이다(`boot.md` 정한 것 9). **현관이 없어 복원을 마치지 못하면 그동안 파일이 남는다**(읽히지는 않는다).
-- **주기:** `SWEEP_EVERY_MS`마다 넷을 차례로 돌고, 감독의 주기 한 번에 정리 하나다. 잊거나 만료된 글의 파일은 대략 이 간격 안에 사라진다. 시계를 확인하는 동안에는 `CLOCK_SETTLE_MS`가 더 걸린다.
+- **주기:** `SWEEP_EVERY_MS`마다 위 정리를 차례로 돌고, 감독의 주기 한 번에 정리 하나다. 잊거나 만료된 글의 파일은 대략 이 간격 안에 사라진다. 시계를 확인하는 동안에는 `CLOCK_SETTLE_MS`가 더 걸린다.
 - **겹치지 않는다:** 정리는 기다림이 없는 동기 호출이다. 글의 보관과 장부 쓰기도 한 동기 구간이라 그 사이에 끼지 않는다. 끝 차례가 시작됐으면 부르지 않고, 시작한 정리 하나는 끝까지 돈다.
 
 ## 앞으로 뛴 시계
