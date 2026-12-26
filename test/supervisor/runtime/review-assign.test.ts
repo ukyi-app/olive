@@ -272,6 +272,7 @@ const released = (result: Result): Result => {
   if (read.status !== "ok") throw new Error(read.status);
   return read.result;
 };
+const PATHS = HEAD.entries.map(({ path }) => path);
 function reviewed(over: object = {}, findings: object[] = [], outcome: Result["outcome"] = "completed"): Result {
   const receipt = {
     format: RECEIPT_FORMAT, bundle_digest: INPUT.bundle_digest, repository: HOMELAB_SMOKE, base_commit: HEAD.base_commit, result_tree: HEAD.result_tree, material_digest: "a".repeat(64), rules_revision: RULES_REVISION,
@@ -296,9 +297,30 @@ describe("결과", () => {
     expect(read(released({ role: "pr_review", outcome: "completed", summary: "통과", items: [{ kind: "finding", text: "verdict: pass" }], refs: [] }))).toEqual({ state: "unverified", reason: "receipt_missing" });
     expect(read(reviewed({ bundle_digest: "b".repeat(64) }))).toEqual({ state: "unverified", reason: "other_bundle" });
     expect(read(reviewed({ rules_revision: "b".repeat(64) }))).toEqual({ state: "unverified", reason: "rules_changed" });
-    expect(read(reviewed({}, [], "failed"))).toEqual({ state: "unverified", reason: "outcome_mismatch" });
+    for (const [verdict, whole] of [["pass", "completed"], ["changes_requested", "completed"], ["cannot_review", "failed"]] as const) {
+      const findings = verdict === "changes_requested" ? [finding({ severity: "P1", title: "제목" })] : [];
+      const over = { verdict, ...(verdict === "changes_requested" ? { serious: 1 } : {}) };
+      for (const outcome of ["completed", "failed", "needs_input"] as const) expect([verdict, outcome, read(reviewed(over, findings, outcome))]).toMatchObject([verdict, outcome, outcome === whole ? { state: "reviewed", verdict } : { state: "unverified", reason: "outcome_mismatch" }]);
+    }
+    expect(read(released({ role: "pr_review", outcome: "needs_input", summary: "물음", items: [], refs: [] }))).toEqual({ state: "unverified", reason: "receipt_missing" });
+    // 요금제의 이름은 옮기지 않는다. 다른 꼴의 까닭은 버린다.
+    for (const [reason, expected] of [["plan_unsupported:team", "plan_unsupported"], ["usage_limit:team", null]] as const) {
+      const items = [{ kind: "finding", text: "stage: request" }, { kind: "finding", text: `reason: ${reason}` }] as Result["items"];
+      expect(read(released({ role: "pr_review", outcome: "failed", summary: "실패", items, refs: [] }))).toEqual({ state: "failed", stage: "request", reason: expected });
+    }
     expect([read(reviewed(), id()), read(reviewed(), RUN, null)]).toEqual([{ state: "bundle_lost" }, { state: "unverified", reason: "request_unreadable" }]);
     expect(reviewOutcome(reviewed(), RUN, REVIEW_REQUEST, { read: () => ({ status: "unknown" }) as never })).toBe("unknown");
+  });
+
+  test("변경한 파일의 경로나 이름이 든 제목은 빼고 left_out에 센다. 폭이 넓은 글자, 대소문자, 보이지 않는 글자로 바꿔 적어도 같다", () => {
+    const path = PATHS[0]!;
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    const wide = [...name].map((c) => (/[!-~]/.test(c) ? String.fromCharCode(c.charCodeAt(0) + 0xfee0) : c)).join("");
+    const titles = [`${path} 오류`, `${name}의 오류`, name.toUpperCase(), wide, `${name[0]}\u200b${name.slice(1)} 오류`, "빈 값을 읽는다"];
+    const read = (list: readonly string[]) => reviewOutcome(reviewed({ verdict: "changes_requested", serious: list.length }, list.map((title) => finding({ severity: "P1", title }))), id(), REVIEW_REQUEST, { read: () => ({ status: "ok", bytes: INPUT.bundle }) as never });
+    expect(read(titles)).toEqual({ state: "reviewed", verdict: "changes_requested", findings: 6, titles: ["P1 빈 값을 읽는다"], left_out: 5 });
+    // 사이의 제목이 빠져 이어진 두 조각이 비밀의 꼴이면 제목을 모두 뺀다.
+    expect(read(["주소 https://user:placeholder", `${name} 고침`, "-word@h/x"])).toMatchObject({ state: "reviewed", findings: 3, titles: [], left_out: 3 });
   });
 
   test("게시의 짝: 같은 입력, 두 역할, 둘 다 정리 끝, 키의 작성 실행, 묶음의 지문이 모두 맞을 때만 리뷰를 싣는다", () => {
