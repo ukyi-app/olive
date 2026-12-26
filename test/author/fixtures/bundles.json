@@ -1,0 +1,300 @@
+{
+ "base": [
+  {
+   "path": "README.md",
+   "mode": "100644",
+   "blob": "96417d87f385a906d531b84af86897eeed9e4052"
+  },
+  {
+   "path": "bin/run",
+   "mode": "100644",
+   "blob": "039e4d0069c5c26909f86c505b9de66182e6d1f3"
+  },
+  {
+   "path": "docs/가이드.md",
+   "mode": "100644",
+   "blob": "e8e1daff63f5ae6af2acf4581a1acf62a780d4d5"
+  },
+  {
+   "path": "src/a",
+   "mode": "100644",
+   "blob": "ec83306cd81a4d9e6cb818e382ece4a8498a9ace"
+  },
+  {
+   "path": "src/a.b",
+   "mode": "100644",
+   "blob": "fc35cae787669fa7370abe1fb903bcb7b28ec634"
+  },
+  {
+   "path": "src/a0",
+   "mode": "100644",
+   "blob": "ab3b9728f2fbe13c5216abfd1c44cea5d60156af"
+  },
+  {
+   "path": "tool",
+   "mode": "100755",
+   "blob": "1a2485251c33a70432394c93fb89330ef214bfc9"
+  }
+ ],
+ "samples": [
+  {
+   "name": "수정 하나",
+   "bytes_b64": "AAABlnsiYmFzZV9jb21taXQiOiJjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwIiwiYmFzZV90cmVlIjoiYzI1ZmI1NjJlYzA0MTk0OGUyYjY5MmU2NjY2YzBmNWQ1MzM4ZWQyMiIsImJvZHkiOiIjIyBTdW1tYXJ5XG7tlZwg7KSELlxuIiwiZW50cmllcyI6W3siYmxvYiI6IjY3NGNlYzdjZGQyNjM4ODRhNjdiODUxNDQyYWM2YjI1M2Q0N2YxOTAiLCJjaGFuZ2UiOiJtb2RpZmllZCIsIm1vZGUiOiIxMDA2NDQiLCJwYXRoIjoiUkVBRE1FLm1kIiwic2l6ZSI6MjN9XSwiZm9ybWF0Ijoib2xpdmUtY2hhbmdlLWJ1bmRsZS92MSIsInJlc3VsdF90cmVlIjoiYTY3MzJlMzJlNDk3MTEwOTcyMWIyOTc5Y2U1NzE2OTEwMjc0MjUxNCIsInRpdGxlIjoiZml4OiDsnb3slrTrs7TquLDrpbwg6rOg7Lmc64ukIn0jIOydveyWtOuztOq4sAoK642U7ZWoCg==",
+   "sha256": "a597af8aaba7ea362787612e141a6d9e4ecb43af7cdacb2c312f18c583c7a811",
+   "expect": "ok",
+   "base_tree": "c25fb562ec041948e2b692e6666c0f5d5338ed22",
+   "result_tree": "a6732e32e4971109721b2979ce57169102742514",
+   "title": "fix: 읽어보기를 고친다",
+   "body": "## Summary\n한 줄.\n",
+   "changes": [
+    {
+     "path": "README.md",
+     "file": {
+      "mode": "100644",
+      "text": "# 읽어보기\n\n더함\n"
+     }
+    }
+   ]
+  },
+  {
+   "name": "더함, 지움, 실행 비트, 빈 파일, 옮김",
+   "bytes_b64": "AAADV3siYmFzZV9jb21taXQiOiJjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwIiwiYmFzZV90cmVlIjoiYzI1ZmI1NjJlYzA0MTk0OGUyYjY5MmU2NjY2YzBmNWQ1MzM4ZWQyMiIsImJvZHkiOiJcdO2RnFxu8J+ZgiDrgZ0iLCJlbnRyaWVzIjpbeyJibG9iIjoiMDM5ZTRkMDA2OWM1YzI2OTA5Zjg2YzUwNWI5ZGU2NjE4MmU2ZDFmMyIsImNoYW5nZSI6Im1vZGVfY2hhbmdlZCIsIm1vZGUiOiIxMDA3NTUiLCJwYXRoIjoiYmluL3J1biJ9LHsiYmxvYiI6ImU4ZTFkYWZmNjNmNWFlNmFmMmFjZjQ1ODFhMWFjZjYyYTc4MGQ0ZDUiLCJjaGFuZ2UiOiJkZWxldGVkIiwibW9kZSI6IjEwMDY0NCIsInBhdGgiOiJkb2NzL+qwgOydtOuTnC5tZCJ9LHsiYmxvYiI6ImU4ZTFkYWZmNjNmNWFlNmFmMmFjZjQ1ODFhMWFjZjYyYTc4MGQ0ZDUiLCJjaGFuZ2UiOiJhZGRlZCIsIm1vZGUiOiIxMDA2NDQiLCJwYXRoIjoiZG9jcy/slYjrgrQubWQiLCJzaXplIjoxMH0seyJibG9iIjoiZTY5ZGUyOWJiMmQxZDY0MzRiOGIyOWFlNzc1YWQ4YzJlNDhjNTM5MSIsImNoYW5nZSI6ImFkZGVkIiwibW9kZSI6IjEwMDY0NCIsInBhdGgiOiJzcmMv67mILnRzIiwic2l6ZSI6MH0seyJibG9iIjoiZWNkYmVmOTVkZGUwM2NiMmVjOGUwNjhiYzNlMTMwNGEyOGNiOTI3NSIsImNoYW5nZSI6Im1vZGlmaWVkIiwibW9kZSI6IjEwMDc1NSIsInBhdGgiOiJ0b29sIiwic2l6ZSI6MTd9XSwiZm9ybWF0Ijoib2xpdmUtY2hhbmdlLWJ1bmRsZS92MSIsInJlc3VsdF90cmVlIjoiN2RkNDg1YTA1YjM0YTg5N2MyNWNlMTlkZGYyNjZlYWY3ODdmMGM1OSIsInRpdGxlIjoiZmVhdDogXCLrlLDsmLTtkZxcIuyZgCBcXCDsl63ruZfquIgifeq4uOyeoeydtAojIS9iaW4vc2gKZXhpdCAxCg==",
+   "sha256": "107d7f334c6d3295ce66cdf2a0447c84d0080bb96fd4eb7fcf6f8dfa7be109ca",
+   "expect": "ok",
+   "base_tree": "c25fb562ec041948e2b692e6666c0f5d5338ed22",
+   "result_tree": "7dd485a05b34a897c25ce19ddf266eaf787f0c59",
+   "title": "feat: \"따옴표\"와 \\ 역빗금",
+   "body": "\t표\n🙂 끝",
+   "changes": [
+    {
+     "path": "bin/run",
+     "file": {
+      "mode": "100755",
+      "text": "#!/bin/sh\nexit 0\n"
+     }
+    },
+    {
+     "path": "docs/가이드.md",
+     "file": null
+    },
+    {
+     "path": "docs/안내.md",
+     "file": {
+      "mode": "100644",
+      "text": "길잡이\n"
+     }
+    },
+    {
+     "path": "src/빈.ts",
+     "file": {
+      "mode": "100644",
+      "text": ""
+     }
+    },
+    {
+     "path": "tool",
+     "file": {
+      "mode": "100755",
+      "text": "#!/bin/sh\nexit 1\n"
+     }
+    }
+   ]
+  },
+  {
+   "name": "파일 자리에 폴더",
+   "bytes_b64": "AAACTXsiYmFzZV9jb21taXQiOiJjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwIiwiYmFzZV90cmVlIjoiYzI1ZmI1NjJlYzA0MTk0OGUyYjY5MmU2NjY2YzBmNWQ1MzM4ZWQyMiIsImJvZHkiOiJ4IiwiZW50cmllcyI6W3siYmxvYiI6ImVjODMzMDZjZDgxYTRkOWU2Y2I4MThlMzgyZWNlNGE4NDk4YTlhY2UiLCJjaGFuZ2UiOiJkZWxldGVkIiwibW9kZSI6IjEwMDY0NCIsInBhdGgiOiJzcmMvYSJ9LHsiYmxvYiI6ImQwMDQ5MWZkN2U1YmI2ZmEyOGM1MTdhMGJiMzJiOGI1MDY1MzlkNGQiLCJjaGFuZ2UiOiJhZGRlZCIsIm1vZGUiOiIxMDA2NDQiLCJwYXRoIjoic3JjL2EvYi50cyIsInNpemUiOjJ9LHsiYmxvYiI6IjBjZmJmMDg4ODZmY2E5YTkxY2I3NTNlYzg3MzRjODRmY2JlNTJjOWYiLCJjaGFuZ2UiOiJhZGRlZCIsIm1vZGUiOiIxMDA2NDQiLCJwYXRoIjoic3JjL2EvYy9kLnRzIiwic2l6ZSI6Mn1dLCJmb3JtYXQiOiJvbGl2ZS1jaGFuZ2UtYnVuZGxlL3YxIiwicmVzdWx0X3RyZWUiOiI4OGNjNmIxNzM5NDk2MGNjZGI5MDY3MjcwOTA5MDY3OWM3NGQ4MjVhIiwidGl0bGUiOiJyZWZhY3Rvcjog64KY64iI64ukIn0xCjIK",
+   "sha256": "42c78841e86908ac3613c6cc4850c9e3668bbfa10ac5a9fe97a671f97887356b",
+   "expect": "ok",
+   "base_tree": "c25fb562ec041948e2b692e6666c0f5d5338ed22",
+   "result_tree": "88cc6b17394960ccdb90672709090679c74d825a",
+   "title": "refactor: 나눈다",
+   "body": "x",
+   "changes": [
+    {
+     "path": "src/a",
+     "file": null
+    },
+    {
+     "path": "src/a/b.ts",
+     "file": {
+      "mode": "100644",
+      "text": "1\n"
+     }
+    },
+    {
+     "path": "src/a/c/d.ts",
+     "file": {
+      "mode": "100644",
+      "text": "2\n"
+     }
+    }
+   ]
+  },
+  {
+   "name": "남는 바이트",
+   "bytes_b64": "AAABlnsiYmFzZV9jb21taXQiOiJjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwIiwiYmFzZV90cmVlIjoiYzI1ZmI1NjJlYzA0MTk0OGUyYjY5MmU2NjY2YzBmNWQ1MzM4ZWQyMiIsImJvZHkiOiIjIyBTdW1tYXJ5XG7tlZwg7KSELlxuIiwiZW50cmllcyI6W3siYmxvYiI6IjY3NGNlYzdjZGQyNjM4ODRhNjdiODUxNDQyYWM2YjI1M2Q0N2YxOTAiLCJjaGFuZ2UiOiJtb2RpZmllZCIsIm1vZGUiOiIxMDA2NDQiLCJwYXRoIjoiUkVBRE1FLm1kIiwic2l6ZSI6MjN9XSwiZm9ybWF0Ijoib2xpdmUtY2hhbmdlLWJ1bmRsZS92MSIsInJlc3VsdF90cmVlIjoiYTY3MzJlMzJlNDk3MTEwOTcyMWIyOTc5Y2U1NzE2OTEwMjc0MjUxNCIsInRpdGxlIjoiZml4OiDsnb3slrTrs7TquLDrpbwg6rOg7Lmc64ukIn0jIOydveyWtOuztOq4sAoK642U7ZWoCgo=",
+   "sha256": "c5c2a76cd505cdbc9bf92b0e6fc21aeaf2105d54f6a6502709fcddcc578011f3",
+   "expect": "trailing_bytes"
+  },
+  {
+   "name": "내용이 blob과 다름",
+   "bytes_b64": "AAABlnsiYmFzZV9jb21taXQiOiJjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwIiwiYmFzZV90cmVlIjoiYzI1ZmI1NjJlYzA0MTk0OGUyYjY5MmU2NjY2YzBmNWQ1MzM4ZWQyMiIsImJvZHkiOiIjIyBTdW1tYXJ5XG7tlZwg7KSELlxuIiwiZW50cmllcyI6W3siYmxvYiI6IjY3NGNlYzdjZGQyNjM4ODRhNjdiODUxNDQyYWM2YjI1M2Q0N2YxOTAiLCJjaGFuZ2UiOiJtb2RpZmllZCIsIm1vZGUiOiIxMDA2NDQiLCJwYXRoIjoiUkVBRE1FLm1kIiwic2l6ZSI6MjN9XSwiZm9ybWF0Ijoib2xpdmUtY2hhbmdlLWJ1bmRsZS92MSIsInJlc3VsdF90cmVlIjoiYTY3MzJlMzJlNDk3MTEwOTcyMWIyOTc5Y2U1NzE2OTEwMjc0MjUxNCIsInRpdGxlIjoiZml4OiDsnb3slrTrs7TquLDrpbwg6rOg7Lmc64ukIn0jIOydveyWtOuztOq4sAoK642U7ZWoIQ==",
+   "sha256": "023a3d2ebd219d26a17f123c3c098da4daa7abea6e771b28fab7306c9f639d2d",
+   "expect": "content_mismatch"
+  },
+  {
+   "name": "심볼릭 링크",
+   "bytes_b64": "AAABlnsiYmFzZV9jb21taXQiOiJjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwIiwiYmFzZV90cmVlIjoiYzI1ZmI1NjJlYzA0MTk0OGUyYjY5MmU2NjY2YzBmNWQ1MzM4ZWQyMiIsImJvZHkiOiIjIyBTdW1tYXJ5XG7tlZwg7KSELlxuIiwiZW50cmllcyI6W3siYmxvYiI6IjY3NGNlYzdjZGQyNjM4ODRhNjdiODUxNDQyYWM2YjI1M2Q0N2YxOTAiLCJjaGFuZ2UiOiJtb2RpZmllZCIsIm1vZGUiOiIxMjAwMDAiLCJwYXRoIjoiUkVBRE1FLm1kIiwic2l6ZSI6MjN9XSwiZm9ybWF0Ijoib2xpdmUtY2hhbmdlLWJ1bmRsZS92MSIsInJlc3VsdF90cmVlIjoiYTY3MzJlMzJlNDk3MTEwOTcyMWIyOTc5Y2U1NzE2OTEwMjc0MjUxNCIsInRpdGxlIjoiZml4OiDsnb3slrTrs7TquLDrpbwg6rOg7Lmc64ukIn0jIOydveyWtOuztOq4sAoK642U7ZWoCg==",
+   "sha256": "a6c52af24bc435d39562c2917889d3276ec33b0cec32f5a05606c0e011ed41f1",
+   "expect": "entry_mode"
+  },
+  {
+   "name": "보호 경로",
+   "bytes_b64": "AAABonsiYmFzZV9jb21taXQiOiJjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwIiwiYmFzZV90cmVlIjoiYzI1ZmI1NjJlYzA0MTk0OGUyYjY5MmU2NjY2YzBmNWQ1MzM4ZWQyMiIsImJvZHkiOiIjIyBTdW1tYXJ5XG7tlZwg7KSELlxuIiwiZW50cmllcyI6W3siYmxvYiI6IjY3NGNlYzdjZGQyNjM4ODRhNjdiODUxNDQyYWM2YjI1M2Q0N2YxOTAiLCJjaGFuZ2UiOiJhZGRlZCIsIm1vZGUiOiIxMDA2NDQiLCJwYXRoIjoiLmdpdGh1Yi93b3JrZmxvd3MveC55YW1sIiwic2l6ZSI6MjN9XSwiZm9ybWF0Ijoib2xpdmUtY2hhbmdlLWJ1bmRsZS92MSIsInJlc3VsdF90cmVlIjoiYTY3MzJlMzJlNDk3MTEwOTcyMWIyOTc5Y2U1NzE2OTEwMjc0MjUxNCIsInRpdGxlIjoiZml4OiDsnb3slrTrs7TquLDrpbwg6rOg7Lmc64ukIn0jIOydveyWtOuztOq4sAoK642U7ZWoCg==",
+   "sha256": "4db8ea62700f0f3b33ca0e6c52a4c8b9eb0b79f01b72c68ae6ad0f4bacb4c2fb",
+   "expect": "protected_path"
+  },
+  {
+   "name": "머리에 빈칸",
+   "bytes_b64": "AAABrHsiYmFzZV9jb21taXQiOiAiYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMCIsICJiYXNlX3RyZWUiOiAiYzI1ZmI1NjJlYzA0MTk0OGUyYjY5MmU2NjY2YzBmNWQ1MzM4ZWQyMiIsICJib2R5IjogIiMjIFN1bW1hcnlcbu2VnCDspIQuXG4iLCAiZW50cmllcyI6IFt7ImJsb2IiOiAiNjc0Y2VjN2NkZDI2Mzg4NGE2N2I4NTE0NDJhYzZiMjUzZDQ3ZjE5MCIsICJjaGFuZ2UiOiAibW9kaWZpZWQiLCAibW9kZSI6ICIxMDA2NDQiLCAicGF0aCI6ICJSRUFETUUubWQiLCAic2l6ZSI6IDIzfV0sICJmb3JtYXQiOiAib2xpdmUtY2hhbmdlLWJ1bmRsZS92MSIsICJyZXN1bHRfdHJlZSI6ICJhNjczMmUzMmU0OTcxMTA5NzIxYjI5NzljZTU3MTY5MTAyNzQyNTE0IiwgInRpdGxlIjogImZpeDog7J297Ja067O06riw66W8IOqzoOy5nOuLpCJ9IyDsnb3slrTrs7TquLAKCuuNlO2VqAo=",
+   "sha256": "b50c8644c2e8b6f6f89c371d1a705d7c5870589d080739543799b969f3d95276",
+   "expect": "head_not_canonical"
+  }
+ ],
+ "git": {
+  "blobs": [
+   {
+    "text": "",
+    "blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+   },
+   {
+    "text": "hello\n",
+    "blob": "ce013625030ba8dba906f756967f9e9ca394464a"
+   },
+   {
+    "text": "한글\r\n끝",
+    "blob": "94296b91ae89143c1c9bb2c4c458a42176a47459"
+   }
+  ],
+  "trees": [
+   {
+    "name": "빈 트리",
+    "leaves": [],
+    "tree": "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+   },
+   {
+    "name": "표본의 기준",
+    "leaves": [
+     {
+      "path": "README.md",
+      "mode": "100644",
+      "blob": "96417d87f385a906d531b84af86897eeed9e4052"
+     },
+     {
+      "path": "bin/run",
+      "mode": "100644",
+      "blob": "039e4d0069c5c26909f86c505b9de66182e6d1f3"
+     },
+     {
+      "path": "docs/가이드.md",
+      "mode": "100644",
+      "blob": "e8e1daff63f5ae6af2acf4581a1acf62a780d4d5"
+     },
+     {
+      "path": "src/a",
+      "mode": "100644",
+      "blob": "ec83306cd81a4d9e6cb818e382ece4a8498a9ace"
+     },
+     {
+      "path": "src/a.b",
+      "mode": "100644",
+      "blob": "fc35cae787669fa7370abe1fb903bcb7b28ec634"
+     },
+     {
+      "path": "src/a0",
+      "mode": "100644",
+      "blob": "ab3b9728f2fbe13c5216abfd1c44cea5d60156af"
+     },
+     {
+      "path": "tool",
+      "mode": "100755",
+      "blob": "1a2485251c33a70432394c93fb89330ef214bfc9"
+     }
+    ],
+    "tree": "c25fb562ec041948e2b692e6666c0f5d5338ed22"
+   },
+   {
+    "name": "정렬: a.b, a/, a0",
+    "leaves": [
+     {
+      "path": "a0",
+      "mode": "100644",
+      "blob": "96417d87f385a906d531b84af86897eeed9e4052"
+     },
+     {
+      "path": "a/z",
+      "mode": "100644",
+      "blob": "96417d87f385a906d531b84af86897eeed9e4052"
+     },
+     {
+      "path": "a.b",
+      "mode": "100644",
+      "blob": "96417d87f385a906d531b84af86897eeed9e4052"
+     },
+     {
+      "path": "a-b",
+      "mode": "100644",
+      "blob": "96417d87f385a906d531b84af86897eeed9e4052"
+     },
+     {
+      "path": "가/나",
+      "mode": "100644",
+      "blob": "96417d87f385a906d531b84af86897eeed9e4052"
+     },
+     {
+      "path": "Z",
+      "mode": "100644",
+      "blob": "96417d87f385a906d531b84af86897eeed9e4052"
+     },
+     {
+      "path": "😀",
+      "mode": "100644",
+      "blob": "96417d87f385a906d531b84af86897eeed9e4052"
+     },
+     {
+      "path": "￮",
+      "mode": "100644",
+      "blob": "96417d87f385a906d531b84af86897eeed9e4052"
+     }
+    ],
+    "tree": "35107b7280a648230aa0b6d75e30d3c857ec111e"
+   },
+   {
+    "name": "네 가지 mode",
+    "leaves": [
+     {
+      "path": "f",
+      "mode": "100644",
+      "blob": "96417d87f385a906d531b84af86897eeed9e4052"
+     },
+     {
+      "path": "x",
+      "mode": "100755",
+      "blob": "1a2485251c33a70432394c93fb89330ef214bfc9"
+     },
+     {
+      "path": "l",
+      "mode": "120000",
+      "blob": "96417d87f385a906d531b84af86897eeed9e4052"
+     },
+     {
+      "path": "m",
+      "mode": "160000",
+      "blob": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+     }
+    ],
+    "tree": "c266d60b7f9913b8180ddc5c306d0f842996f7e8"
+   }
+  ]
+ }
+}
