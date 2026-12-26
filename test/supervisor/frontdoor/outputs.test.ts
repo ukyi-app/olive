@@ -465,6 +465,8 @@ test("배선(runtime/boot.md 정한 것 12): 출력 생산자에 넘기는 gate�
   const gates = [...boot.matchAll(/createTestReply\(\{[^}]*?[{,] ?gate: ([A-Za-z_$][\w$]*) ?[,}]/g)].map((m) => m[1]);
   expect(authorities).toEqual(["intake"]);
   expect(gates).toEqual(authorities);
+  // 후보 조회에 묶음 보관소가 빠지면 현관이 게시 후보의 바이트를 받지 못한다.
+  expect(boot).toMatch(/ledgerCandidates\(\{ ledger, backend: backend\.backend, \.\.\.\(?artifacts === undefined \? \{\} : \{ artifacts \}\)?, gate: candidateIntake,/);
   expect(boot.match(/(?<![\w$])(?:const|let|var) intake(?![\w$])/g)?.length).toBe(1);
 });
 
