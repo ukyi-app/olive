@@ -26,6 +26,7 @@ import { type CancelPorts, cancelAdapter } from "../dispatch/cancel.ts";
 import { newUuid } from "../dispatch/envelopes.ts";
 import type { Random } from "../dispatch/ports.ts";
 import { readRequest } from "../../author/request.ts";
+import { withoutFailure } from "../../diagnosis/failure.ts";
 import type { ArtifactStore } from "../scheduler/artifact-store.ts";
 import { type AuthorChange, authorChange } from "../scheduler/author-result.ts";
 import { releaseResult } from "../scheduler/result-release.ts";
@@ -354,12 +355,14 @@ function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick
     const released = releaseResult(stored.bytes);
     if (released.status === "corrupt") return NO_RESULT;
     if (released.status !== "ok") return UNKNOWN;
-    if (artifacts === undefined) return settled({ result: released.result });
+    // 모델 실패의 항목은 감독만 읽는다.
+    const shown = withoutFailure(released.result);
+    if (artifacts === undefined) return settled({ result: shown });
     // 장부의 결과 줄에는 역할이 없다. 부탁의 줄에서 읽는다.
     const asking: unknown = ledger.readToolRequest({ owner, ref });
     if (!isPlainObject(asking) || asking.known !== true || !isPlainObject(asking.value) || asking.value.owner !== owner || asking.value.ref !== ref) return UNKNOWN;
     const { role, sourceRef, inputDigest } = asking.value;
-    if (role !== AUTHOR_ROLE) return settled({ result: released.result });
+    if (role !== AUTHOR_ROLE) return settled({ result: shown });
     if (typeof result.runId !== "string" || typeof sourceRef !== "string" || typeof inputDigest !== "string") return UNKNOWN;
     const brief = readStoredBrief({ ref: sourceRef, owner, digest: inputDigest, now });
     if (brief.status === "unknown") return UNKNOWN;

@@ -3,6 +3,7 @@
 // - 입력(캐시 쓰기와 읽기 포함)은 응답이 시작될 때 message_start에 온다. 그 응답이 부른 도구가 돌기 전이다.
 // - 함정: assistant 메시지의 output_tokens는 자리만 채운 값이다. 진짜 출력은 응답 끝의 message_delta에 온다. 그래서 --include-partial-messages가
 //   있어야 하고, 응답이 흐르는 동안의 출력은 받은 글의 크기로 어림했다가 message_delta에서 실제 값으로 바꾼다.
+import { type Exit, judgeFailure, type Verdict } from "../supervisor/accounts/judge.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { parseMemo } from "./memo.ts";
 import { MODEL_TOOLS } from "./relay-routes.ts";
@@ -25,7 +26,7 @@ export class ModelStream {
   close: Stop | null = null;
   // 모델을 곧바로 끝낼 까닭.
   halt: Stop | null = null;
-  // API가 거절해 모델이 답하지 못한 까닭.
+  // API가 거절해 모델이 답하지 못했을 때 메모에 적을 문장. 계정의 상태를 정하는 근거는 이것이 아니라 verdict다.
   failure: Stop | null = null;
 
   private input = 0;
@@ -36,6 +37,10 @@ export class ModelStream {
   private pieces: { text: string; finished: boolean }[] = [];
   private piece: { text: string; finished: boolean } | null = null;
   private toolsChecked = false;
+  // 판정에 넘길 줄. 오류의 글이 들어 있으므로 판정의 이름과 시각만 밖으로 낸다.
+  private last: Json | null = null;
+  private failedAssistant: Json | null = null;
+  private rejectedLimit: Json | null = null;
   private readonly seen = new Set<unknown>();
 
   constructor(private readonly limits: Pick<Limits, "tokens" | "outputTokens" | "memoOutputTokens">) {}
@@ -82,8 +87,16 @@ export class ModelStream {
     return { text, dropped };
   }
 
+  // 끝난 모습의 판정. 이 역할의 자격은 구독 토큰(CREDENTIAL_ENV)뿐이다.
+  verdict(exit: Exit): Verdict {
+    return judgeFailure("subscription", { tool: "headless", exit, last: this.last, assistant: this.failedAssistant, rateLimit: this.rejectedLimit });
+  }
+
   push(event: unknown): void {
     if (!isRecord(event)) return;
+    if (event.type === "result") this.last = event;
+    else if (event.type === "assistant" && typeof event.error === "string") this.failedAssistant = event;
+    else if (event.type === "rate_limit_event" && isRecord(event.rate_limit_info) && event.rate_limit_info.status === "rejected") this.rejectedLimit = event;
     if (event.type === "system" && event.subtype === "init") this.checkTools(event.tools);
     else if (event.type === "stream_event" && isRecord(event.event)) this.pushStream(event.event);
     else if (event.type === "assistant" && isRecord(event.message)) this.checkSeen(event.message);
@@ -101,7 +114,7 @@ export class ModelStream {
     else if (MODEL_TOOLS.some((name) => !names.includes(name))) this.stop("tools_missing");
   }
 
-  // 상태 코드만 읽는다. 오류의 글에는 요청이나 계정의 값이 섞일 수 있다. 코드가 없으면 API의 거절이 아니다.
+  // 메모의 문장은 상태 코드로만 고른다. 429에는 잠깐의 제한도 들어 계정의 한도라는 근거가 되지 못한다. 코드가 없으면 API의 거절이 아니다.
   private checkFailure(status: unknown): void {
     if (typeof status !== "number") return;
     this.failure = status === 401 || status === 403 ? "model_refused" : status === 429 ? "model_limited" : "model_unavailable";
