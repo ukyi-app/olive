@@ -108,6 +108,8 @@ test("나쁜 줄은 표가 받지 않는다. 끝이나 고른 때가 없는 수�
     }
     // 앞의 좋은 줄과 키가 겹쳐서가 아니라 값 때문에 막히는지 본다.
     for (const [table, name, change] of BAD) expect(() => insert(db, table, { ...good(runId)[table], account: "other", ...change }), `${table} ${name}`).toThrow("CHECK constraint failed");
+    // 읽기는 계정 이름으로 찾으므로 꼴이 틀린 이름의 예정은 읽히지 않는다. 표만 본다.
+    expect(() => insert(db, "account_grants", { ...good(runId).account_grants, account: "First" })).toThrow("CHECK constraint failed");
     for (const column of ["until_at", "picked_at"]) expect(() => insert(db, "account_picks", { ...good(runId).account_picks, [column]: null }), column).toThrow("NOT NULL constraint failed");
     for (const table of ["account_states", "account_refusals"] as const) expect(() => insert(db, table, { ...good(runId)[table], account: "other", run_id: id() }), table).toThrow("FOREIGN KEY constraint failed");
   });
