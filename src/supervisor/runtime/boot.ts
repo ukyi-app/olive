@@ -1898,7 +1898,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     }),
     registry: registeredAccounts,
     switching: false,
-    pickNow: () => shared.now(),
+    floor: () => shared.floor(),
     gate: release.gate,
     note: (fields: AccountNote) => log("admin_account", fields),
   });

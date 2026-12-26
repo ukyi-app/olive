@@ -217,9 +217,9 @@ test("정적: 조립이 자리 풀기에 넘기는 묶음은 설정과 무관하
 });
 
 // 조립이 계정 명령에 넘기는 묶음(boot.ts의 const accounts). 설정 없이 늘 만들고, 부르는 것은 장부 쓰기 넷, 고장을 표시하지 않는 읽기 peekAccounts,
-// 고른 때를 읽는 공유 시계의 now, 기록 한 줄뿐이다. 문은 자리 풀기의 것을 그대로 쓴다.
+// 고른 때로 적을 공유 시계의 하한(floor), 기록 한 줄뿐이다. now·read·peek는 부르지 않는다. 문은 자리 풀기의 것을 그대로 쓴다.
 const ACCOUNTS_HEAD = "  const accounts: AccountPorts = Object.freeze({\n";
-const ACCOUNTS_BLOCK_CALLS = ["Object.freeze", "ledger.setAccountPick", "ledger.clearAccountPick", "ledger.releaseAccountLock", "ledger.releaseAccountWait", "ledger.peekAccounts", "shared.now", "log"];
+const ACCOUNTS_BLOCK_CALLS = ["Object.freeze", "ledger.setAccountPick", "ledger.clearAccountPick", "ledger.releaseAccountLock", "ledger.releaseAccountWait", "ledger.peekAccounts", "shared.floor", "log"];
 function accountsBlock(boot: string): string | null {
   const start = boot.indexOf(ACCOUNTS_HEAD);
   if (start < 0 || boot.indexOf(ACCOUNTS_HEAD, start + 1) >= 0) return null;

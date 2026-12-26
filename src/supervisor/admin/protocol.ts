@@ -303,7 +303,7 @@ export const REFUSED_REASONS = [
   "method_locked",
   // 고르기: 그 역할이 바로 그 계정에서 거절당해 기다린다. 다시 고르는 것은 해제가 아니다(account-resume).
   "account_waiting",
-  // 고르기: 그 역할의 거절이 감독 시계의 지금과 같거나 앞날이다. 적어도 그 거절을 넘지 못한다.
+  // 고르기: 그 역할의 거절이 고른 때(공유 시계의 하한)와 같거나 뒤다. 적어도 그 거절을 넘지 못한다.
   "clock_behind",
   // 고르기: 1분보다 짧거나 상한(ACCOUNT_PICK_MINUTES.max)보다 길다.
   "duration_out_of_range",

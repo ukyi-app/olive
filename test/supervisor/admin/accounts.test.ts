@@ -65,7 +65,7 @@ const without = (name: string) => ({
 interface Over {
   at?: number;
   clock?: () => AdminClockReading;
-  pickNow?: () => number;
+  floor?: () => number;
   registry?: AccountRegistry;
   gate?: ReturnType<AccountPorts["gate"]> | AccountPorts["gate"];
   restored?: boolean;
@@ -96,7 +96,7 @@ function desk(ledger: Ledger, base: Over = {}) {
       ledger: { setAccountPick: write("setAccountPick"), clearAccountPick: write("clearAccountPick"), releaseAccountLock: write("releaseAccountLock"), releaseAccountWait: write("releaseAccountWait"), peekAccounts: () => ledger.peekAccounts(), ...o.ledger },
       registry: o.registry ?? registryOf(),
       switching: o.switching ?? false,
-      pickNow: o.pickNow ?? (() => o.at ?? NOW),
+      floor: o.floor ?? (() => o.at ?? NOW),
       gate: typeof o.gate === "function" ? o.gate : () => o.gate ?? "open",
       note: (note: AccountNote) => notes.push(note),
     } as AccountPorts;
@@ -499,16 +499,22 @@ describe("시계", () => {
     const shared = createSharedClock({ now: () => wall });
     shared.now();
     refuse(ledger, FIRST, "orchestrator", NOW + HOUR);
-    const d = desk(ledger, { clock: () => shared.peek(), pickNow: () => shared.now() });
+    const d = desk(ledger, { clock: shared.peek, floor: shared.floor });
     const use = ["account-use", "second", "subscription", "orchestrator"];
     // 공유 시계는 물러난 벽시계를 따라가지 않고 같은 때에 멈춘다.
     wall = NOW;
     expect(d.outcome(use)).toBe("clock_behind");
     // 다시 띄운 감독의 시계는 물러난 값에서 시작한다.
-    expect(d.outcome(use, { pickNow: () => createSharedClock({ now: () => wall }).now() })).toBe("clock_behind");
+    const again = createSharedClock({ now: () => wall });
+    again.now();
+    expect(d.outcome(use, { clock: again.peek, floor: again.floor })).toBe("clock_behind");
     expect(d.calls).toEqual([]);
     expect(d.seat("orchestrator")?.pick).toBeNull();
+    // 벽시계가 지나도 하한이 거절의 때와 같은 동안은 아직이다. 다음 박자가 읽으면 고를 수 있다.
     wall = NOW + HOUR + 1;
+    expect(d.outcome(use)).toBe("clock_behind");
+    expect(d.calls).toEqual([]);
+    shared.read();
     expect(d.send(use)).toMatchObject({ action: { outcome: "picked", effect: "used", until: NOW + HOUR + 1 + DAY } });
   });
 
@@ -517,30 +523,33 @@ describe("시계", () => {
     let wall = NOW;
     const shared = createSharedClock({ now: () => wall });
     shared.now();
-    const d = desk(ledger, { clock: () => shared.peek(), pickNow: () => shared.now() });
+    const d = desk(ledger, { clock: shared.peek, floor: shared.floor });
     wall = NOW + 200;
     expect(d.send(["account-use", "second", "subscription", "diagnosis"])).toMatchObject({ action: { outcome: "picked", effect: "used" } });
     wall = NOW + 100;
     refuse(ledger, FIRST, "diagnosis", shared.now());
     wall = NOW + 201;
-    expect(d.seat("diagnosis")).toMatchObject({ next: null, idle: "account_waiting", manual: "blocked", pick: { ...SECOND, pickedAt: NOW + 200 } });
+    expect(d.seat("diagnosis")).toMatchObject({ next: null, idle: "account_waiting", manual: "blocked", pick: { ...SECOND, pickedAt: NOW, until: NOW + DAY } });
     // 거절을 알고 다시 고르면 넘는다.
+    shared.read();
     expect(d.send(["account-use", "second", "subscription", "diagnosis"])).toMatchObject({ action: { outcome: "picked", effect: "used" } });
   });
 
-  // 벽시계가 200ms 튄 순간에 명령 하나를 부르고 100ms로 돌아온 뒤, 순서기가 읽을 시계의 답.
+  // 벽시계가 200ms 튄 순간에 명령 하나를 부른 뒤의 하한과, 100ms로 돌아온 뒤 순서기가 읽을 시계의 답.
   const jumped = (ledger: Ledger, argv: string[], over: Over = {}) => {
     let wall = NOW;
     const shared = createSharedClock({ now: () => wall });
     shared.now();
-    const d = desk(ledger, { clock: () => shared.peek(), pickNow: () => shared.now(), ...over });
+    const d = desk(ledger, { clock: shared.peek, floor: shared.floor, ...over });
     wall = NOW + 200;
     const outcome = d.outcome(argv);
+    const floor = shared.floor();
     wall = NOW + 100;
-    return { outcome, clock: shared.read().state, calls: d.calls };
+    return { outcome, floor, clock: shared.read().state, calls: d.calls };
   };
 
-  test("하한을 올리는 것은 쓸 수 있는 고르기뿐이다: 거절된 고르기, 조회, 나머지 쓰기는 감독의 시계 판정을 바꾸지 않는다", () => {
+  test("어느 계정 명령도 하한을 올리지 않는다: 받아들인 고르기, 거절된 고르기, 조회, 나머지 쓰기 뒤에 감독의 시계 판정이 그대로다", () => {
+    const still = { floor: NOW, clock: "ok" };
     const ledger = fresh();
     lock(ledger, FIRST);
     refuse(ledger, SECOND, "orchestrator");
@@ -558,40 +567,49 @@ describe("시계", () => {
       [use("second", "subscription", "diagnosis"), "clock_behind"],
       [use("second", "subscription", "diagnosis"), "ledger_unreadable", { ledger: { peekAccounts: () => ({ known: false, reason: "closed" }) } }],
     ] as [string[], string, Over?][]) {
-      expect(jumped(ledger, argv, over), outcome).toEqual({ outcome, clock: "ok", calls: [] } as never);
+      expect(jumped(ledger, argv, over), outcome).toEqual({ outcome, ...still, calls: [] } as never);
     }
     const good = use("second", "subscription", "diagnosis");
     for (const [gate, outcome] of [["late", "late"], ["closed", "not_alive"], ["restore_not_done", "restore_not_done"]] as const) {
-      expect(jumped(fresh(), good, { gate }), gate).toEqual({ outcome, clock: "ok", calls: [] });
+      expect(jumped(fresh(), good, { gate }), gate).toEqual({ outcome, ...still, calls: [] } as never);
     }
     for (const argv of [["accounts"], ["account-status", "first"], ["account-auto", "orchestrator"], ["account-unlock", "first", "subscription"], ["account-resume", "second", "orchestrator"]]) {
-      expect(jumped(ledger, argv).clock, argv[0]).toBe("ok");
+      expect(jumped(ledger, argv), argv[0]).toMatchObject(still);
     }
-    // 대조군: 받아들인 고르기는 고른 때를 하한으로 남긴다.
-    expect(jumped(fresh(), good)).toEqual({ outcome: "picked", clock: "regressed", calls: ["setAccountPick"] });
+    expect(jumped(fresh(), good)).toEqual({ outcome: "picked", ...still, calls: ["setAccountPick"] } as never);
   });
 
-  test("거절을 본 뒤 벽시계가 물러나면 적을 때로 다시 보고, 넘지 못할 선택을 적지 않는다", () => {
+  test("벽시계가 거절의 때를 지나 있어도 하한이 지나지 않았으면 적지 않는다", () => {
     const ledger = fresh();
     refuse(ledger, FIRST, "diagnosis", NOW + 150);
-    const d = desk(ledger, { at: NOW + 200, pickNow: () => NOW + 100 });
+    const d = desk(ledger, { at: NOW + 200, floor: () => NOW + 100 });
     expect(d.outcome(["account-use", "second", "subscription", "diagnosis"])).toBe("clock_behind");
     expect(d.calls).toEqual([]);
   });
 
   test("고른 때를 읽는 사이 기한이 지나면 적지 않는다", () => {
     let late = false;
-    const d = desk(fresh(), { gate: () => (late ? "late" : "open"), pickNow: () => ((late = true), NOW) });
+    const d = desk(fresh(), { gate: () => (late ? "late" : "open"), floor: () => ((late = true), NOW) });
     expect(d.outcome(["account-use", "second", "subscription", "diagnosis"])).toBe("late");
     expect(d.calls).toEqual([]);
   });
 
+  test("아직 하한이 없으면 적지 않는다. 선택 기간은 하한부터 센다", () => {
+    let wall = NOW;
+    const shared = createSharedClock({ now: () => wall });
+    const d = desk(fresh(), { clock: shared.peek, floor: shared.floor });
+    const use = ["account-use", "second", "subscription", "diagnosis", "1"];
+    expect(d.outcome(use)).toBe("clock_unavailable");
+    expect([d.calls, shared.floor()]).toEqual([[], 0]);
+    shared.read();
+    wall = NOW + 500;
+    expect(d.send(use)).toMatchObject({ action: { outcome: "picked", until: NOW + MINUTE } });
+    expect(d.seat("diagnosis")?.pick).toEqual({ ...SECOND, pickedAt: NOW, until: NOW + MINUTE });
+  });
+
   test("시각을 읽지 못하면 아무것도 적지 않고 모름이다", () => {
     const d = desk(fresh(), { clock: () => ({ state: "unavailable" }) });
-    for (const argv of [["accounts"], ["account-auto", "orchestrator"], ["account-unlock", "first", "subscription"]]) expect(d.outcome(argv), argv[0]).toBe("clock_unavailable");
-    const use = ["account-use", "second", "subscription", "orchestrator"];
-    for (const at of [0, -1, 1.5, Number.NaN]) expect(d.outcome(use, { pickNow: () => at }), String(at)).toBe("clock_unavailable");
-    expect(d.outcome(use, { pickNow: () => { throw new RangeError("clock_unavailable"); } })).toBe("clock_unavailable");
+    for (const argv of [["accounts"], ["account-use", "second", "subscription", "orchestrator"], ["account-auto", "orchestrator"], ["account-unlock", "first", "subscription"]]) expect(d.outcome(argv), argv[0]).toBe("clock_unavailable");
     expect(d.calls).toEqual([]);
   });
 });

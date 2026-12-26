@@ -3,9 +3,9 @@
 // 고르기는 장부에 적기만 한다. 도는 실행을 바꾸거나 끝내지 않는다.
 //
 // 쓰기의 차례(한 동기 구간): 칸 검사 → 상태 읽기 → 시각(하한을 올리지 않는 읽기) → 계정 읽기 → 거절 판단 → 쓰기 함수 꺼내기 → 문 → 호출 하나 → 기록 한 줄.
-// 고르기는 거절 판단 뒤에 문을 먼저 지나고, 하한을 올리는 시계로 고른 때를 정해 거절 판단을 한 번 더 한다.
 // 함정:
-// - 고른 때(pickNow)를 거절 판단과 문보다 먼저 읽지 않는다. 하한을 올리므로, 벽시계가 튄 순간의 거절된 명령 하나가 배정을 멈춘다.
+// - 고른 때는 공유 시계의 하한(floor)이다. 하한을 올리는 읽기로 정하면 벽시계가 튄 순간의 명령 하나가 배정을 멈추고, 하한보다 늦은 때로
+//   정하면 그 뒤 물러난 시계로 적힌 거절을 그 선택이 넘는다.
 // - 이 파일에 await를 들이지 않는다. 계정 읽기와 쓰기 사이에 다른 장부 쓰기가 끼면 그 사이에 잠긴 계정을 고르게 된다.
 // - 계정 읽기(peekAccounts)를 거치지 않고 쓰지 않는다. 계정 표가 없는 옛 장부에 바로 쓰면 장부 전체가 고장으로 표시되고 감독이 끝난다.
 import { type AccountView, candidatesIn, type Ledger, LedgerInputError, type Read } from "../../ledger/index.ts";
@@ -59,9 +59,8 @@ export interface AccountPorts {
   readonly registry: AccountRegistry;
   // 이 감독이 고른 계정으로 실제로 바꾸는가. 거짓이면 고르기는 장부에만 남고 고정 계정이 계속 돈다. 답에 그대로 실어 CLI가 거짓 약속을 하지 않게 한다.
   readonly switching: boolean;
-  // 고른 때를 읽는 시계. 공유 시계의 하한을 올리는 읽기(SharedClock.now)여야 한다: 하한이 그대로면 고른 뒤 물러난 시계로 적힌 거절이
-  // 고른 때보다 이르게 남아, 거절을 모르고 고른 선택이 그 거절을 넘는 예외가 된다. 쓸 수 있는 선택일 때만 부른다.
-  readonly pickNow: () => number;
+  // 고른 때로 적을 공유 시계의 하한(PeekableClock.floor). 뒤에 적히는 거절의 때는 하한보다 이르지 않다. 0이면 아직 시각이 없다.
+  readonly floor: () => number;
   // 자리 풀기와 같은 문.
   readonly gate: ReleasePorts["gate"];
   // 던져도 답은 그대로다.
@@ -176,15 +175,6 @@ function clockOf(sources: AdminSources): number | null {
   return clock.state === "ok" ? timeOf(clock.at) : null;
 }
 
-// 공유 시계의 now는 원천이 던지면 던지고, 무효 값이면 그 값을 그대로 낸다.
-function pickTimeOf(ports: AccountPorts): number | null {
-  try {
-    return timeOf(ports.pickNow());
-  } catch {
-    return null;
-  }
-}
-
 export function accountReadHandler(command: "accounts" | "account-status", sources: AdminSources, ports: AccountPorts): (args: AdminArgs) => AdminReply {
   return (args) => {
     const only = command === "accounts" ? null : (parse(command, args)?.account ?? undefined);
@@ -223,7 +213,7 @@ function pickRefusal(registry: AccountRegistry, view: AccountView, pick: NewPick
   if (view.states.some((row) => same(row) && row.block?.state === "locked")) return "method_locked";
   const waits = view.refusals.filter((row) => row.releasedAt === null && row.block.seat === seat);
   if (waits.some(same)) return "account_waiting";
-  // 거절보다 뒤에 고른 선택만 그 거절을 넘는다. 시계가 물러나 있으면 적어도 쓰이지 않는 선택이 된다.
+  // 거절보다 뒤에 고른 선택만 그 거절을 넘는다. 하한이 거절의 때를 지나지 않았으면 적어도 쓰이지 않는 선택이 된다.
   return waits.some((row) => row.block.since >= pickedAt) ? "clock_behind" : null;
 }
 
@@ -260,23 +250,12 @@ export function accountWriteHandler(command: AccountWrite, sources: AdminSources
       if (read.known !== true) return end(unknown("ledger_unreadable"));
       const { registry, switching } = ports;
       if (account !== null && isKnown(registry, read.value, account)) target = { account, seat };
-      const shut = (): AdminReply | null => {
-        const gate = ports.gate(limit);
-        if (gate === "open") return null;
-        return gate === "restore_not_done" ? unknown("restore_not_done") : refused(gate === "late" ? "late" : "not_alive");
-      };
       let input: Record<string, unknown>;
       let action: Omit<AccountAction, "outcome"> = { account, method, seat, until: null, effect: null, switching };
       if (command === "account-use") {
-        const pickAt = (at: number) => ({ account, method, seat, pickedAt: at, until: at + minutes * MINUTE }) as NewPick;
-        const early = pickRefusal(registry, read.value, pickAt(now));
-        if (early !== null) return end(refused(early));
-        const closed = shut();
-        if (closed !== null) return end(closed);
-        const at = pickTimeOf(ports);
+        const at = timeOf(ports.floor());
         if (at === null) return end(unknown("clock_unavailable"));
-        // 두 읽기 사이에 벽시계가 물러나면 고른 때가 앞의 판단보다 이르다. 적을 값으로 다시 본다.
-        const pick = pickAt(at);
+        const pick = { account, method, seat, pickedAt: at, until: at + minutes * MINUTE } as NewPick;
         const refusal = pickRefusal(registry, read.value, pick);
         if (refusal !== null) return end(refused(refusal));
         const { choice } = chosen(registry, read.value, pick.seat, at, { pick: { account: pick.account, method: pick.method }, pickedAt: pick.pickedAt, until: pick.until });
@@ -289,8 +268,9 @@ export function accountWriteHandler(command: AccountWrite, sources: AdminSources
       const write =
         command === "account-use" ? ledger.setAccountPick : command === "account-auto" ? ledger.clearAccountPick : command === "account-unlock" ? ledger.releaseAccountLock : ledger.releaseAccountWait;
       if (typeof write !== "function") return end(unknown("read_threw"));
-      const closed = shut();
-      if (closed !== null) return end(closed);
+      const gate = ports.gate(limit);
+      if (gate === "restore_not_done") return end(unknown("restore_not_done"));
+      if (gate !== "open") return end(refused(gate === "late" ? "late" : "not_alive"));
       calling = true;
       const written: unknown = (write as (input: unknown) => unknown).call(ledger, input);
       if (!isRecord(written)) return end(unknown("write_unknown"));
