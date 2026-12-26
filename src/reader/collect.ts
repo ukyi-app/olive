@@ -140,7 +140,7 @@ async function collectFile({ repository, repository_id, commit, path }: Target &
   if (id !== repository_id) throw new Stop("wrong_repository");
   const bytes = await api(`/repos/${repository}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${commit}`, (value) => {
     if (pickOf(value, ["type"]).type !== "file") throw new Stop("not_a_file");
-    const file = pickOf(value, ["size", "sha", "encoding", "content"]);
+    const file = pickOf(value, ["path", "size", "sha", "encoding", "content"]);
     const size = count(file.size);
     // 1MB를 넘는 파일은 GitHub가 내용을 비워 보낸다.
     if (size > BATCH_MAX_BYTES) throw new Stop("too_large");
@@ -149,6 +149,7 @@ async function collectFile({ repository, repository_id, commit, path }: Target &
     if (content.length !== size) throw new Stop("response_invalid", "size_mismatch");
     // 저장소 안의 파일을 가리키는 링크는 type이 file이고, 크기와 내용은 대상의 것인데 sha만 링크의 것이다.
     if (gitBlobSha(content) !== matching(file.sha, GIT_SHA)) throw new Stop("not_a_file", "blob_mismatch");
+    if (file.path !== path) throw new Stop("response_invalid", "other_target");
     return content;
     // object가 아니면 1MB를 넘는 파일의 크기를 알 수 없다. 폴더도 객체 하나로 온다.
   }, "application/vnd.github.object+json");
@@ -161,8 +162,13 @@ async function collectFile({ repository, repository_id, commit, path }: Target &
 
 async function collectPull({ repository, repository_id, number }: Target & { kind: "pull_request" }, api: Api): Promise<Bag> {
   const pullPath = `/repos/${repository}/pulls/${number}` as const;
-  const pull = await api(pullPath, pullOf);
-  if (pull.repository !== repository_id) throw new Stop("wrong_repository");
+  const readPull = async () => {
+    const pull = await api(pullPath, pullOf);
+    if (pull.repository !== repository_id) throw new Stop("wrong_repository");
+    if (pull.number !== number) throw new Stop("response_invalid", "other_target");
+    return pull;
+  };
+  const pull = await readPull();
   const bag = new Bag({ repository: repository_id, commit: pull.head });
   bag.add("description", 1, { kind: "pull_request", author: pull.author, text: pull.text });
 
@@ -191,9 +197,8 @@ async function collectPull({ repository, repository_id, number }: Target & { kin
     if (more || left !== null) bag.omit({ part, at: seen + 1, count: left, bytes: null, reason: more ? "page_limit" : "not_given" });
   }
 
-  const again = await api(pullPath, pullOf);
-  if (again.repository !== repository_id) throw new Stop("wrong_repository");
-  if (again.head !== pull.head) throw new Stop("moved");
+  const again = await readPull();
+  if ((["head", "comments", "reviewComments", "files"] as const).some((name) => again[name] !== pull[name])) throw new Stop("moved");
   return bag;
 }
 
@@ -213,9 +218,10 @@ const authorOf = (association: unknown) => ASSOCIATIONS.get(association) ?? "unk
 const bodyOf = (body: unknown) => (body === null ? "" : stringOf(body));
 
 function pullOf(value: unknown) {
-  const { title, body, author_association, head, base, comments, review_comments, changed_files } = pickOf(value, ["title", "body", "author_association", "head", "base", "comments", "review_comments", "changed_files"]);
+  const { number, title, body, author_association, head, base, comments, review_comments, changed_files } = pickOf(value, ["number", "title", "body", "author_association", "head", "base", "comments", "review_comments", "changed_files"]);
   return {
     repository: positive(pickOf(pickOf(base, ["repo"]).repo, ["id"]).id),
+    number: positive(number),
     head: matching(pickOf(head, ["sha"]).sha, GIT_SHA),
     author: authorOf(author_association),
     text: `${stringOf(title)}\n\n${bodyOf(body)}`,

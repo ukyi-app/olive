@@ -194,6 +194,19 @@ test("수집: 다음 쪽은 Link에 있을 때만 정해진 주소로 부르고,
   }
 });
 
+test("수집: 모으는 사이에 댓글이나 파일의 수가 바뀌면 통째로 버린다", async () => {
+  const lists = { comments: [remark("댓글")], review_comments: [inline("줄 댓글")], files: [changed("@@ -0,0 +1 @@\n+a")] };
+  for (const field of ["comments", "review_comments", "changed_files"]) {
+    for (const now of [0, 2]) {
+      github.answer = pullAnswers({ ...lists, last: { [field]: now } });
+      expect([field, now, await why()]).toEqual([field, now, ["moved", null]]);
+    }
+  }
+  // 처음에 0이라 부르지 않은 목록도 같다.
+  github.answer = pullAnswers({ last: { comments: 1 } });
+  expect(await why()).toEqual(["moved", null]);
+});
+
 test("수집: @@가 예고한 앞뒤 줄 수와 다른 diff는 일부만 온 것이라 싣지 않는다", async () => {
   const whole = [
     "@@ -1,3 +1,4 @@ function a() {\n x\n-y\n+z\n+@@ -1 +1 @@\n w",
@@ -215,6 +228,15 @@ test("수집: @@가 예고한 앞뒤 줄 수와 다른 diff는 일부만 온 것
   const { batch, omitted } = await collected();
   expect(batch.sources.slice(1).map(({ text }) => text)).toEqual(whole.map((patch) => `modified "src/a.ts"\n${patch}`));
   expect(omitted).toEqual(cut.map((_, at) => ({ part: "files", at: whole.length + at + 1, count: 1, bytes: null, reason: "not_given" })));
+});
+
+test("수집: 응답이 부탁한 PR이나 파일이 아니면 통째로 버린다", async () => {
+  for (const other of [{ pull: { number: 8 } }, { last: { number: 8 } }]) {
+    github.answer = pullAnswers(other);
+    expect([other, await why()]).toEqual([other, ["response_invalid", "other_target"]]);
+  }
+  github.answer = file(contents("글", { path: "docs/b.md" }));
+  expect(await why(FILE)).toEqual(["response_invalid", "other_target"]);
 });
 
 test("수집: 모으는 사이에 머리가 바뀌었거나 다른 저장소면 통째로 버린다", async () => {
