@@ -3,7 +3,7 @@
 // 값을 아는 칸은 자리로 통째로 가린다. 나머지 글에서는 그 값이 되풀이된 자리(echoes.ts)와 비밀 검사(src/secret-scan/scan.ts)가 찾은 자리를 같은 원문에서 따로 찾아, 합친 뒤 한 번만 자른다. JSON 키는 비밀 검사만 지난다.
 // 글 전체가 JSON이면 어느 칸이든 풀어서 같은 규칙으로 본다. 이름이 비밀을 뜻하는지는 names.ts가 정한다.
 import { isCookieAttribute, isSecretName, isSecretPairName } from "../secret-scan/names.ts";
-import { type FindingKind, scanField, withoutInvisible } from "../secret-scan/scan.ts";
+import { type FindingKind, namedByNeighbor, scanField, withoutInvisible } from "../secret-scan/scan.ts";
 import { echoRanges, knownValues } from "./echoes.ts";
 
 export const FIELD_MASK = "[masked]";
@@ -148,6 +148,12 @@ export function redact(input: unknown, kind: string): Redaction {
     return FIELD_MASK;
   };
 
+  // 배열의 원소를 하나씩 가린다. 앞 원소가 이름인 값은 자르기 전의 배열에서 먼저 찾는다: 되풀이가 이름을 지운 뒤에는 찾을 수 없다.
+  const elements = (value: readonly unknown[], each: (child: unknown) => unknown): unknown[] => {
+    const named = namedByNeighbor(value);
+    return value.map((child, index) => (named.has(index) ? maskAll(child) : each(child)));
+  };
+
   // __proto__ 라는 키가 원형을 바꾸지 않고 보통 칸으로 남게 원형 없는 객체에 담는다. 가린 키가 겹치면 뒤 값이 앞 값을 지우므로 번호를 붙인다.
   const mapEntries = (value: Json, each: (key: string, child: unknown, rawKey: string) => unknown): Json => {
     const out: Json = Object.create(null);
@@ -172,7 +178,7 @@ export function redact(input: unknown, kind: string): Redaction {
 
   // 그대로 보이는 칸. 비밀 꼴만 가리고, 가린 값과 같은 글이어도 지우지 않는다.
   const visibleField = (value: unknown, key: string, depth: number): unknown => {
-    if (Array.isArray(value)) return value.map((child) => visibleField(child, key, depth + 1));
+    if (Array.isArray(value)) return elements(value, (child) => visibleField(child, key, depth + 1));
     if (key.toLowerCase() === "host" && typeof value === "string" && value.includes("@")) {
       const at = value.lastIndexOf("@");
       const [user = "", ...password] = value.slice(0, at).split(":");
@@ -262,7 +268,7 @@ export function redact(input: unknown, kind: string): Redaction {
   const walk = (value: unknown, parent: string, depth: number): unknown => {
     if (depth > MAX_DEPTH) throw new RedactionError("too_deep");
     if (typeof value === "string") return content(value, depth, true);
-    if (Array.isArray(value)) return value.map((child) => walk(child, parent, depth + 1));
+    if (Array.isArray(value)) return elements(value, (child) => walk(child, parent, depth + 1));
     if (isObject(value)) {
       // OpenTelemetry는 이름을 key에 적는다. 쿠버네티스의 {key, value}(toleration 등)는 비밀이 아니다.
       const label = value.name ?? (foreign && depth > 0 ? value.key : undefined);

@@ -376,6 +376,25 @@ test("redact: 되풀이 가림과 비밀 검사가 같은 원문을 본다: 한�
   }
 });
 
+test("redact: 배열에서 앞 원소가 이름인 값은 그 이름이 되풀이로 지워져도, 다른 글에 되풀이돼도 남지 않는다", () => {
+  const terminated = (container: object, message: string) => ({ spec: { containers: [{ name: "web", ...container }] }, status: { containerStatuses: [{ state: { terminated: { exitCode: 1, message } } }] } });
+  const cases: readonly (readonly [string, object, unknown, unknown])[] = [
+    ["옵션", { args: ["--token", "$(TOKEN)"] }, { code: "ENOENT", spawnargs: ["--token", plain("a"), "--port", "80"] }, { code: "ENOENT", spawnargs: ["[masked]", "[masked]", "--port", "80"] }],
+    ["색을 입힌 옵션", { args: ["--token"] }, { argv: ["\u001b[32m--token\u001b[39m", plain("b")] }, { argv: ["[masked]", "[masked]"] }],
+    ["머리글", { env: [{ name: "AUTH_HEADER", value: "X-Api-Key" }] }, { rawHeaders: ["Host", "web", "X-Api-Key", plain("c1")] }, { rawHeaders: ["Host", "web", "[masked]", "[masked]"] }],
+    ["되풀이", {}, { argv: ["--token", plain("d")], error: `rejected ${plain("d")}` }, { argv: ["--token", "[masked]"], error: "rejected [masked]" }],
+    ["글이 아닌 원소", { args: ["--token"] }, { argv: [1, null, ["x"], "--token", plain("e"), 2] }, { argv: [1, null, ["x"], "[masked]", "[masked]", 2] }],
+    ["값 없는 옵션", {}, { argv: ["--token", "--port", "80"], names: ["X-Api-Key", "Accept"] }, { argv: ["--token", "--port", "80"], names: ["X-Api-Key", "Accept"] }],
+  ];
+  for (const [label, container, body, expected] of cases) {
+    const pod = terminated(container, JSON.stringify(body));
+    const out = redact(pod, "Pod").value as typeof pod;
+    expect([label, JSON.parse(out.status.containerStatuses[0]!.state.terminated.message)]).toEqual([label, expected]);
+  }
+  // JSON 글이 아니라 객체의 칸인 배열(처음 보는 CRD, 로그의 칸)도 같다.
+  expect(redact({ spec: { extraArgs: ["--token", plain("f"), "--fast"] } }, "Cluster").value).toEqual({ spec: { extraArgs: ["--token", "[masked]", "--fast"] } });
+});
+
 const colored = (text: string) => `\u001b[31m${text}\u001b[0m`;
 test("redact: 글 전체가 JSON이면 어느 칸에 어떤 꼴로 담겨도 풀어서 같은 규칙으로 가린다", () => {
   const wraps: readonly (readonly [string, (json: string) => string])[] = [

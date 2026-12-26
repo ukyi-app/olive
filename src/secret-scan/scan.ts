@@ -352,6 +352,15 @@ class Draft {
   }
 }
 
+function* valuesOf(rule: Rule | ScanRule, text: string): Generator<HeaderValue> {
+  if ("scan" in rule) return yield* rule.scan(text);
+  for (const match of text.matchAll(rule.pattern)) {
+    if (rule.accept !== undefined && !rule.accept(match[0])) continue;
+    const { before = "", quote } = (match.groups ?? {}) as { before?: string; quote?: string };
+    yield { nameAt: match.index, start: match.index + before.length, end: match.index + match[0].length, quote };
+  }
+}
+
 // 푼 글(base64, %40)은 토막 전체를 가리거나 남긴다. 거기서 자리표시를 봐주면 옆의 글까지 드러나므로 "mask"로 부른다.
 // 가린 값마다 onValue를 부른다. 이미 표시뿐인 값은 가릴 것이 없어 세지 않는다.
 function applyRules(draft: Draft, rules: readonly (Rule | ScanRule)[], counts: Map<FindingKind, number>, placeholders: "keep" | "mask", onValue?: (value: string) => void): void {
@@ -359,21 +368,14 @@ function applyRules(draft: Draft, rules: readonly (Rule | ScanRule)[], counts: M
     const { text } = draft;
     const { kind } = rule;
     const found: Span[] = [];
-    const add = ({ nameAt, start, end, quote }: HeaderValue): void => {
+    for (const { nameAt, start, end, quote } of valuesOf(rule, text)) {
       const value = text.slice(start, end);
-      if (placeholders === "keep" && kind === "assignment" && isPlaceholder(text, nameAt, start, value, quote)) return;
-      if (isMark(value)) return;
+      if (placeholders === "keep" && kind === "assignment" && isPlaceholder(text, nameAt, start, value, quote)) continue;
+      if (isMark(value)) continue;
       counts.set(kind, (counts.get(kind) ?? 0) + 1);
       onValue?.(value);
       found.push({ start, end, kind, mark: maskOf(kind) });
-    };
-    if ("scan" in rule) for (const value of rule.scan(text)) add(value);
-    else
-      for (const match of text.matchAll(rule.pattern)) {
-        if (rule.accept !== undefined && !rule.accept(match[0])) continue;
-        const { before = "", quote } = (match.groups ?? {}) as { before?: string; quote?: string };
-        add({ nameAt: match.index, start: match.index + before.length, end: match.index + match[0].length, quote });
-      }
+    }
     draft.add(found);
   }
 }
@@ -489,6 +491,31 @@ export const scanText = (input: string): ScanResult => scan(input, DIRECT_RULES)
 // - outside가 같은 글에서 찾은 자리를 함께 가린다. cuts는 그 표시로 나간 자리의 수다.
 // - 값이 어디서 끝나는지 분명하지 않으면 남은 줄이나 칸까지 가린다(open-end.ts). 다음 줄까지 지우는 규칙이라 사람에게 가는 답과 칸을 이어서 견주는 결과 검사(result-release.ts)에는 쓰지 않는다.
 export const scanField = (input: string, outside?: Outside): { readonly result: ScanResult; readonly cuts: number } => scan(input, FIELD_RULES, outside);
+
+// 이름과 값이 이웃한 원소로 오는 규칙.
+const NEIGHBOR_RULES: readonly (Rule | ScanRule)[] = [...listedRules(SENSITIVE_NAME), ...listedRules(LOGIN_NAME), ...HEADER_SCANS.map((scan) => ({ kind: "assignment", scan }) as const)];
+
+// 배열에서 앞 원소가 이름을 말해 주는 값(["--token", 값], ["X-Api-Key", 값])의 번호. 원소를 하나씩 가리는 쪽은 가리기 전에 이것을 물어야 한다: 원소만 보면 값의 이름을 모르고, 이름이 먼저 가려지면 이은 글에서도 모른다.
+export function namedByNeighbor(items: readonly unknown[]): ReadonlySet<number> {
+  const named = new Set<number>();
+  if (items.filter((item) => typeof item === "string").length < 2) return named;
+  const starts: number[] = [];
+  let text = "";
+  for (const item of items) {
+    starts.push(text.length);
+    text += `${typeof item === "string" ? JSON.stringify(withoutInvisible(item)) : null},`;
+  }
+  for (const rule of NEIGHBOR_RULES) {
+    // 한 규칙이 찾은 자리는 앞에서부터 오므로 번호는 늘기만 한다.
+    let index = 0;
+    for (const { nameAt, start, end, quote } of valuesOf(rule, text)) {
+      while (index + 1 < starts.length && starts[index + 1]! <= start) index += 1;
+      const value = text.slice(start, end);
+      if (nameAt < starts[index]! && !isMark(value) && !isPlaceholder(text, nameAt, start, value, quote)) named.add(index);
+    }
+  }
+  return named;
+}
 
 // 이미 칸마다 가린 JSON 글 전체를 한 번 더 볼 때 쓴다. 이름 붙은 값 규칙은 뺀다: JSON에서는 "secretKey":"DB_PASSWORD"처럼 참조 이름이 값의 자리에 온다.
 export function residue(json: string): readonly FindingKind[] {
