@@ -1,0 +1,214 @@
+// 부탁 하나를 원본, 작성, 수집, 검증의 차례로 지나게 하고 결과 하나를 돌려준다. 앞 단계가 실패하면 뒤 단계는 부르지 않는다.
+// 변경 묶음의 파일은 검증을 통과했을 때만 생긴다. 까닭의 표와 부르는 쪽이 갖출 것은 author.md에 있다.
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Result } from "../contract/v1/index.ts";
+import { literal, object, type Parsed, pattern } from "../contract/v1/schema.ts";
+import { QUESTION_MAX_BYTES } from "../diagnosis/settings.ts";
+import { rootWorkspace } from "../executor/workspace.ts";
+import { type ArchiveFile, readArchive } from "./archive.ts";
+import { AUTHOR_LIMITS, type AuthorEnd, runAuthor } from "./claude.ts";
+import type { AuthorOutput } from "./claude-stream.ts";
+import { collectBundle } from "./collect.ts";
+import { HOMELAB_SMOKE } from "./commands.ts";
+import { fetchArchive } from "./fetch.ts";
+import { GIT_SHA, type TreeLeaf } from "./git-object.ts";
+import { INSTRUCTION, publication } from "./prompt.ts";
+import { type Ending, resultOf, type Stage } from "./result.ts";
+import { leftoverProcesses, verifyBundle } from "./verify.ts";
+import { writeWorkspace } from "./workspace.ts";
+
+// 이 프로그램이 끝난 뒤, 대리가 폴더를 비우기 전에 읽어 가는 자리. 대리가 실행마다 비우는 폴더 안이고, 샌드박스가 모델에게 쓰기를 막는 폴더다.
+export const BUNDLE_FILE = "/tmp/olive-author.bundle";
+
+export const REQUEST_FORMAT = "olive-author-request/v1";
+const REQUEST_SHAPE = {
+  format: literal(REQUEST_FORMAT),
+  // "소유 계정/저장소".
+  repository: pattern(/^[\x21-\x7e]{1,140}$/),
+  base_commit: pattern(GIT_SHA),
+  base_tree: pattern(GIT_SHA),
+  request: pattern(/\S/),
+};
+const parseRequest = object(REQUEST_SHAPE);
+type Request = Parsed<typeof REQUEST_SHAPE>;
+
+// 고칠 수 있는 저장소의 전부. 여기 없는 이름은 원본을 받기 전에 거절한다.
+const TARGETS: ReadonlyMap<string, { readonly id: number; readonly command: string }> = new Map([["ukyi-app/homelab-smoke", { id: HOMELAB_SMOKE, command: "smoke-test" }]]);
+
+export interface RoleOptions {
+  // 표준 입력으로 받은 바이트.
+  readonly input: Uint8Array;
+  readonly claudeBin: string;
+  // 이 실행만 쓰는 볼륨의 뿌리. 시작할 때와 끝날 때 비운다.
+  readonly workRoot: string;
+  readonly bundleFile: string;
+  // 모델에게 숨길 경로. 대리의 링크 소켓이 든 폴더를 반드시 넣는다: 모델의 셸이 붙으면 실행기가 이 파드를 더 믿지 않는다.
+  readonly hidden: readonly string[];
+  readonly auth: { readonly method: string; readonly token: string };
+  readonly relayUrl: string;
+  readonly proxy: string;
+  readonly signal: AbortSignal;
+}
+
+// 단계마다의 실제 부품. 시험이 실패를 넣고 부른 횟수를 세는 자리다.
+export interface Steps {
+  readonly clear: (root: string) => Promise<number>;
+  readonly fetch: typeof fetchArchive;
+  readonly read: typeof readArchive;
+  readonly prepare: typeof writeWorkspace;
+  readonly author: typeof runAuthor;
+  readonly leftover: () => Promise<number | null>;
+  readonly collect: typeof collectBundle;
+  readonly verify: typeof verifyBundle;
+  readonly save: (path: string, bytes: Uint8Array) => void;
+}
+export const STEPS: Steps = {
+  clear: (root) => rootWorkspace(root).clear(),
+  fetch: fetchArchive,
+  read: readArchive,
+  prepare: writeWorkspace,
+  author: runAuthor,
+  leftover: () => leftoverProcesses(),
+  collect: collectBundle,
+  verify: verifyBundle,
+  // 이미 있으면 실패한다: 다른 것이 만든 파일이나 링크에 쓰지 않는다.
+  save: (path, bytes) => writeFileSync(path, bytes, { flag: "wx", mode: 0o600 }),
+};
+
+class Stopped extends Error {
+  constructor(readonly ending: Ending) {
+    super(ending.stage);
+  }
+}
+const stop = (stage: Stage, reason: string, more: Partial<Ending> = {}): never => {
+  throw new Stopped({ outcome: "failed", stage, reason, ...more });
+};
+
+// 샌드박스의 껍데기는 Claude Code가 끝난 뒤 잠깐 남았다가 스스로 끝난다. 그만큼만 기다린다. 신호는 보내지 않는다.
+const SETTLE_MS = 3_000;
+const SETTLE_GAP_MS = 100;
+async function settled(leftover: Steps["leftover"]): Promise<number | null> {
+  const until = performance.now() + SETTLE_MS;
+  for (;;) {
+    const left = await leftover();
+    if (left === 0 || performance.now() >= until) return left;
+    await Bun.sleep(SETTLE_GAP_MS);
+  }
+}
+
+export async function runRole(options: RoleOptions, steps: Steps = STEPS): Promise<Result> {
+  let ending: Ending;
+  let bundle: Uint8Array | null = null;
+  try {
+    const request = requestOf(options);
+    if ((await steps.clear(options.workRoot).catch(() => null)) !== 0) stop("source", "work_not_cleared");
+    ({ ending, bundle } = await change(request, options, steps));
+  } catch (error) {
+    if (!(error instanceof Stopped)) throw error;
+    ending = error.ending;
+  }
+  // 남은 프로세스가 쓰는 중일 수 있으면 두고, 다음 실행의 첫 비우기에 맡긴다. 거기서 비우지 못하면 시작하지 않는다.
+  if (ending.stage !== "request" && (await steps.leftover()) === 0) await steps.clear(options.workRoot).catch(() => null);
+  if (bundle !== null) ending = options.signal.aborted ? { outcome: "failed", stage: "output", reason: "cancelled" } : save(ending, options.bundleFile, bundle, steps);
+  return resultOf(ending, [options.auth.token]);
+}
+
+function save(ending: Ending, path: string, bundle: Uint8Array, steps: Steps): Ending {
+  try {
+    steps.save(path, bundle);
+    return ending;
+  } catch (error) {
+    const { code } = error as { code?: unknown };
+    // 쓰다 만 파일이 온전한 묶음으로 읽히지 않게 지운다. 이미 있던 것은 이 실행의 것이 아니라 두고, 부르는 쪽은 실패한 결과의 파일을 읽지 않는다.
+    if (code !== "EEXIST") rmSync(path, { force: true });
+    return { outcome: "failed", stage: "output", reason: "bundle_not_written", code: typeof code === "string" ? code : null };
+  }
+}
+
+function requestOf({ input, auth }: RoleOptions): Request {
+  let request: Request;
+  if (input.length > QUESTION_MAX_BYTES) return stop("request", "request_invalid");
+  try {
+    request = parseRequest(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(input)), "request");
+  } catch {
+    return stop("request", "request_invalid");
+  }
+  if (!TARGETS.has(request.repository)) stop("request", "repository_refused");
+  // runAuthor도 거절하지만 그때는 원본을 이미 받은 뒤다.
+  if (auth.method !== "subscription" || auth.token.startsWith("sk-ant-api")) stop("request", "auth_not_subscription");
+  return request;
+}
+
+async function change(request: Request, options: RoleOptions, steps: Steps): Promise<{ readonly ending: Ending; readonly bundle: Uint8Array | null }> {
+  const { workRoot, signal, auth } = options;
+  const { base_commit, base_tree } = request;
+  const target = TARGETS.get(request.repository)!;
+  const [workspace, stateDir, check] = [join(workRoot, "source"), join(workRoot, "state"), join(workRoot, "check")];
+
+  const { files, leaves } = await source(request, workspace, options, steps);
+  mkdirSync(stateDir, { mode: 0o700 });
+  const output = authored(
+    await steps.author({
+      claudeBin: options.claudeBin, workspace, stateDir, hidden: options.hidden, auth, relayUrl: options.relayUrl, limits: AUTHOR_LIMITS, signal,
+      prompt: { instruction: INSTRUCTION, request: request.request, now: new Date() },
+    }),
+  );
+
+  // 살아 있는 것이 있으면 모으는 동안과 검증하는 동안 파일이 바뀔 수 있다.
+  const left = await settled(steps.leftover);
+  if (left !== 0) stop("processes", left === null ? "author_unknown" : "author_running");
+
+  const collected = await steps.collect({ folder: workspace, repository: target.id, base_commit, base: leaves, ...publication(output) }, [], signal);
+  if (collected.state === "rejected") return stop("collect", collected.reason, { path: collected.path, code: collected.code });
+  const { skipped } = collected;
+  if (collected.state === "no_changes") return { ending: { outcome: "completed", stage: "collect", reason: "no_changes", skipped }, bundle: null };
+
+  const verified = await steps.verify(
+    {
+      repository: target.id, base_commit, base_tree, command_id: target.command, files, folder: check, credentials: [auth.token], now: Date.now,
+      bundle: collected.bundle, bundle_digest: new Bun.CryptoHasher("sha256").update(collected.bundle).digest("hex"),
+    },
+    [],
+    signal,
+  );
+  if (verified.state !== "receipt") return stop("verify", verified.reason, { path: verified.path, code: verified.code, skipped });
+  const { receipt, bytes, log } = verified;
+  const proof = { skipped, receipt: bytes, logWithheld: log === null };
+  if (receipt.outcome !== "passed") return stop("verify", `command_${receipt.outcome}`, { ...proof, code: receipt.exit_code === null ? null : String(receipt.exit_code) });
+  return { ending: { outcome: "completed", stage: "output", reason: null, ...proof }, bundle: verified.bundle };
+}
+
+// 압축본의 바이트를 이 함수 안에만 둔다: 작성 모델이 도는 동안 메모리에 남지 않는다.
+async function source({ repository, base_commit, base_tree }: Request, folder: string, { proxy, signal }: RoleOptions, steps: Steps): Promise<{ readonly files: readonly ArchiveFile[]; readonly leaves: readonly TreeLeaf[] }> {
+  const fetched = await steps.fetch({ repository, commit: base_commit, proxy }, signal);
+  if (!fetched.ok) return stop("source", fetched.reason, { code: fetched.code });
+  const archive = await steps.read(fetched.bytes, base_commit);
+  if (!archive.ok) return stop("source", archive.reason, { path: archive.path });
+  const wrote = await steps.prepare({ folder, files: archive.files, base_tree }, signal);
+  if (!wrote.ok) return stop("source", wrote.reason, { code: wrote.code });
+  return { files: archive.files, leaves: wrote.leaves };
+}
+
+function authored(end: AuthorEnd): AuthorOutput {
+  switch (end.kind) {
+    case "finished": {
+      const { status, summary, question, options } = end.output;
+      if (status === "needs_input") return stop("author", "needs_input", { outcome: "needs_input", words: [question, ...options] });
+      if (status === "cannot_complete") return stop("author", "cannot_complete", { words: [summary] });
+      return end.output;
+    }
+    case "not_started":
+    case "failed":
+      return stop("author", end.reason);
+    case "limited":
+      return stop("author", end.cause, { code: end.resetsAt === null ? null : String(end.resetsAt) });
+    case "mismatch":
+      return stop("author", `mismatch_${end.what}`);
+    case "login_failed":
+    case "refused":
+    case "timed_out":
+    case "cancelled":
+      return stop("author", end.kind);
+  }
+}

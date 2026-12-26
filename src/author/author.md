@@ -1,0 +1,60 @@
+# 작성 역할 프로그램
+
+부탁 하나를 받아 저장소 하나를 고치고, 정해진 시험을 통과한 변경만 묶음 하나로 낸다. 작업자 실행기의 대리가 역할 프로필대로 띄운다. **PR은 만들지 않고 GitHub 자격도 받지 않는다.** 감독은 아직 이 역할에 일을 배정하지 않고, 이미지를 쓰는 차트도 없다.
+
+**부탁이 틀렸거나 변경이 실패해도 종료 코드는 0이다.** 까닭은 결과에 있다. 0이 아닌 끝은 설정이 틀렸을 때(130), 뜻밖의 오류(132), 끝내라는 신호를 받았을 때(143)뿐이고 결과가 없다. 표준 오류에는 까닭만 있고 값은 없다.
+
+## 부탁
+
+표준 입력으로 JSON 하나를 받는다(16,384바이트까지). 칸은 이 다섯이고 하나라도 빠지거나 더 있으면 거절한다.
+
+```json
+{"format":"olive-author-request/v1","repository":"ukyi-app/homelab-smoke","base_commit":"<40자>","base_tree":"<40자>","request":"<관리자의 부탁>"}
+```
+
+- **저장소는 `run.ts`의 `TARGETS`에 있는 것만 받는다.** 숫자 ID와 검증 명령은 거기서 정하고 부탁에서 받지 않는다. 나머지 이름은 원본을 받기 전에 거절한다.
+- **`base_tree`는 부르는 쪽이 GitHub에서 읽어 준다.** 압축본에서 센 트리와 다르면 멈춘다.
+
+## 차례와 까닭
+
+앞 단계가 실패하면 뒤 단계는 부르지 않는다. 까닭은 `reason:` 항목에 있다.
+
+| 단계(`stage:`) | 하는 일 | 까닭 |
+|---|---|---|
+| `request` | 부탁, 저장소, 자격의 종류를 본다 | `request_invalid`, `repository_refused`, `auth_not_subscription` |
+| `source` | 작업 볼륨을 비우고, 압축본을 받아 풀고, 트리를 견준다 | `work_not_cleared`, 그리고 `source.md`의 까닭(`tree_mismatch` 등) |
+| `author` | Claude Code를 한 번 돌린다 | `needs_input`, `cannot_complete`, `rate_limit`·`billing`(`code:`는 풀리는 시각), `login_failed`, `refused`, `timed_out`, `cancelled`, `mismatch_<무엇>`, 그리고 `claude.ts`의 `NotStarted`와 `claude-stream.ts`의 `Failure` |
+| `processes` | 남은 프로세스가 0개가 되기를 3초까지 기다린다 | `author_running`, `author_unknown`(세지 못했다) |
+| `collect` | 바뀐 것만 묶음으로 만든다 | **`no_changes`**(실패가 아니다), 그리고 `collect.md`의 까닭 |
+| `verify` | 원본과 묶음으로 새 폴더를 짓고 시험을 돌린다 | `command_failed`(`code:`는 종료 코드), `command_timed_out` 등 영수증의 `outcome`, 그리고 `verify.md`의 까닭(`secret_in_bundle` 등) |
+| `output` | 묶음 파일을 쓴다 | 없으면 통과다. `bundle_not_written`, `cancelled` |
+
+## 결과
+
+표준 출력에 계약 v1의 결과(`code_author`) 하나를 쓴다. `outcome`은 통과와 `no_changes`가 `completed`, 되묻기가 `needs_input`, 나머지가 `failed`다. `items`의 글은 이름표로 시작한다(`result.ts`).
+
+- **`receipt 1/2:`** 영수증의 정규 JSON을 나눈 조각이다. `receiptIn`으로 잇고 `readReceipt`로 묶음과 견준다. 실패한 시험의 영수증도 온다.
+- **`log: withheld`** 시험의 로그에 비밀로 보이는 글이 있어 뺐다. 로그의 글은 어느 경우에도 결과에 싣지 않는다.
+- **`sandbox_traces:`, `empty_folders:`** 변경으로 세지 않고 뺀 것이다. `path:`와 `code:`는 걸린 자리다. 비밀로 보이는 경로는 `withheld`다.
+- **`model:`** 모델이 쓴 글이다(되묻는 말과 선택지, 못 한 까닭). 믿지 않는 글로 다룬다.
+- **묶음은 `/tmp/olive-author.bundle`(`run.ts`의 `BUNDLE_FILE`)에 있다.** 통과한 때만 생긴다. 프로그램이 0으로 끝난 뒤, 대리가 `/tmp`를 비우기 전에 읽어야 한다. **대리에는 아직 그 자리가 없다.** 결과에는 참조를 적지 않는다: 참조는 실행기가 바이트에서 만든다.
+
+## 띄우기
+
+| 프로필의 칸 | 값 |
+|---|---|
+| `role` | `code_author` |
+| `program` | `/opt/olive/olive-author` |
+| `argv` | Claude Code 실행 파일, 작업 볼륨의 뿌리(`/work`), 대리의 링크 폴더. 셋 다 절대 경로 |
+| `cwd` | `/tmp` |
+| `env` | `OLIVE_AUTHOR_AUTH=subscription`, `OLIVE_MODEL_RELAY_URL=http://<IP>:<포트>`, `HTTPS_PROXY=http://<호스트>:<포트>` |
+| `credentialEnv` | `CLAUDE_CODE_OAUTH_TOKEN` |
+| `stdin` | `brief` |
+| `artifact` | `bytes` |
+
+- **링크 폴더를 빼거나 틀리게 적지 않는다.** 모델의 셸이 그 소켓에 붙으면 제어가 연결을 믿지 않게 되고(`second_connection`), 파드를 다시 띄울 때까지 이 실행기가 멈춘다.
+- **`HTTPS_PROXY`는 원본을 받는 데만 쓴다.** `codeload.github.com:443` 하나만 열면 된다. 모델로는 중계로만 간다. `NO_PROXY`가 있으면 130으로 끝난다.
+- **`/work`에 이 실행만 쓰는 쓰기 볼륨을 붙인다.** `/tmp` 아래로는 안 된다(`claude.md`). 대리는 `/tmp`만 비우므로 이 프로그램이 시작할 때와 끝날 때 비운다. 중간에 죽으면 다음 실행의 시작까지 남는다.
+- **커널과 런타임이 bwrap을 허락해야 한다**(`sandbox.md`). 기본 seccomp와 AppArmor에서는 `sandbox_unusable`이나 `sandbox_unavailable`로 끝난다. 샌드박스 없이 잇는 길은 없다.
+- **실행의 기한은 40분보다 길게 준다.** 원본 2분, 작성 30분, 수집 1분, 시험 2분이 각각의 상한이다.
+- **메모리는 1GiB 이상을 준다.** 상한까지 찬 저장소(tar 64MiB)와 짧은 가짜 대화에서 컨테이너의 최고값이 468~646MiB였다(볼륨이 tmpfs일 때). 긴 대화와 시험 명령의 몫은 재지 않았다.
