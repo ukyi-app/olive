@@ -168,6 +168,27 @@ test("검증: 도는 사이에 소스가 바뀌거나 취소되면 종료 코드
   expect((await stop).result).toEqual({ state: "rejected", reason: "cancelled", path: null, code: null });
 });
 
+test("검증: 마지막으로 소스를 재는 동안 취소되면 영수증을 적지 않는다", async () => {
+  // 신호를 at번째로 본 바로 뒤에 취소한다. now는 영수증을 적을 때만 불린다.
+  const lookAt = async (at: number) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let looks = 0;
+    let wroteAfterAbort = false;
+    const aborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!;
+    Object.defineProperty(signal, "aborted", { get: () => {
+      if (++looks === at) queueMicrotask(() => controller.abort());
+      return aborted.call(signal);
+    } });
+    const { result } = await check({ signal, input: { now: () => ((wroteAfterAbort ||= aborted.call(signal)), NOW) } });
+    return { looks, wroteAfterAbort, result: why(result) };
+  };
+  const { looks } = await lookAt(0);
+  expect(looks).toBeGreaterThan(10);
+  for (const back of [2, 1]) expect(await lookAt(looks - back)).toMatchObject({ wroteAfterAbort: false, result: "rejected:cancelled" });
+  expect((await lookAt(looks)).wroteAfterAbort).toBe(false);
+});
+
 test("검증: 기다리는 사이에 부른 쪽이 묶음의 버퍼를 바꿔도 검증한 바이트를 돌려준다", async () => {
   const { result, input } = await check({ meanwhile: ({ bundle }) => bundle.fill(0) });
   const { bundle, receipt } = receiptOf(result);

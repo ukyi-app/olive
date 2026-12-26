@@ -260,8 +260,9 @@ export async function verifyBundle(input: VerifyInput, protect: readonly string[
   const run = await runSandboxed(folder, command, signal, deps.sandbox);
   if (run.state === "not_run") return notRun(run.reason === "aborted" ? "cancelled" : run.reason);
   const same = await checkSource(folder, built.leaves, signal);
+  // checkSource는 마지막 파일을 재기 전에만 취소를 본다. 여기부터 끝까지는 await가 없다.
+  if (signal.aborted || run.end.kind === "aborted") return rejected("cancelled");
   if (!same.ok) return rejected(same.reason, same.path, same.code);
-  if (run.end.kind === "aborted") return rejected("cancelled");
 
   const { head, contents } = read;
   const texts = [...contents].map(([path, content]) => [path, Buffer.from(content).toString("utf8")] as const);
