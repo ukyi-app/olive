@@ -390,12 +390,12 @@ test("entrypoints: 진단에서 닿는 코드는 듣지 않고, 나가는 곳은
   expect([...files.get(join(root, "src/diagnosis/claude.ts"))!.matchAll(/\bBun\.spawn\b/g)]).toHaveLength(1);
 });
 
-test("entrypoints: 작성 역할 프로그램에서 닿는 코드는 듣지 않고, 나가는 곳은 fetch.ts, 띄우는 곳은 src/author의 claude.ts와 sandbox.ts뿐이다", async () => {
+test("entrypoints: 작성 역할 프로그램에서 닿는 코드는 듣지 않고, 나가는 곳은 src/github/get.ts, 띄우는 곳은 src/author의 claude.ts와 sandbox.ts뿐이다", async () => {
   const files = await reachable("src/main/author.ts");
   const having = (pattern: RegExp) => [...files].filter(([, source]) => pattern.test(source)).map(([path]) => relative(root, path)).sort();
   expect(having(anyListening)).toEqual([]);
   // settings.ts는 주소의 꼴만 본다.
-  expect(having(/(?<![.\w])fetch\(|\bBun\.connect\b|\bnode:(?:http|https|http2|tls|net|dgram)\b/)).toEqual(["src/author/fetch.ts", "src/diagnosis/settings.ts"]);
+  expect(having(/(?<![.\w])fetch\(|\bBun\.connect\b|\bnode:(?:http|https|http2|tls|net|dgram)\b/)).toEqual(["src/diagnosis/settings.ts", "src/github/get.ts"]);
   // 진단의 claude.ts에서는 질문을 감싸는 함수만 가져온다.
   expect(having(/\bnode:child_process\b|\bBun\.(?:spawn|spawnSync|\$)/)).toEqual(["src/author/claude.ts", "src/author/sandbox.ts", "src/diagnosis/claude.ts"]);
   expect(having(/\bstartModel\b/)).toEqual(["src/diagnosis/claude.ts"]);
