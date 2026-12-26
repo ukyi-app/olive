@@ -393,14 +393,19 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       ack(connection, sender, body.receipt_id);
       return done({ kind: "ignored", reason: "unknown_input" }, body.input_id);
     }
-    if (delivery.runId !== body.run_id || delivery.executorId !== sender) return done({ kind: "ignored", reason: "run_mismatch" }, body.input_id);
+    // 다른 실행을 가리키는 영수증은 넣음일 때만 본다: 그 말을 앞 세션이 이미 넣었다는 답이다. 정말 앞 세션의 실행인지는 장부가 본다.
+    const firstRunId = delivery.runId === body.run_id ? null : body.run_id;
+    if (delivery.executorId !== sender || (firstRunId !== null && body.outcome !== "inserted")) return done({ kind: "ignored", reason: "run_mismatch" }, body.input_id);
     if (body.outcome === "inserted") {
       let written: Awaited<ReturnType<SessionInputLedger["setProcessedSeq"]>>;
       try {
-        written = ports.ledger.setProcessedSeq({ sessionId: delivery.sessionId, processedSeq: delivery.seq });
+        // 이 세션에 보냈고 답을 모르는 말은 들어갔을 수 있다. 그 밖에 이번에 지나가는 말은 이 세션에 없다.
+        const unsettled = [...sent.values()].filter((other) => other.runId === delivery.runId).map((other) => other.seq);
+        written = ports.ledger.setProcessedSeq({ sessionId: delivery.sessionId, processedSeq: delivery.seq, ...(firstRunId === null ? { unsettled } : { firstRunId }) });
       } catch {
         return done({ kind: "ledger_refused", reason: "ledger_threw" }, body.input_id);
       }
+      if (!written.ok && firstRunId !== null && (written.reason === "reference_mismatch" || written.reason === "unknown_run")) return done({ kind: "ignored", reason: "run_mismatch" }, body.input_id);
       // 적지 못하면 ack하지 않는다: 실행기가 같은 영수증을 다시 보내고 그때 다시 적는다.
       if (!written.ok) return done({ kind: "ledger_refused", reason: written.reason }, body.input_id);
       // 같은 입력을 다시 보낸 전달도 함께 끝났다. 그 답을 기다리면 다음 입력이 늦어진다.

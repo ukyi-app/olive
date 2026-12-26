@@ -164,6 +164,57 @@ test("영수증이 아직 오지 않은 입력은 앞서 넣은 입력이나 앞
   }
 });
 
+test("넣지 않고 지나간 말은 잊어도 세지 않는다. 답을 모르는 말은 세고, 다시 연 장부는 지나간 말도 센다", () => {
+  const path = tempPath();
+  const ledger = ready(open(path, { clock: () => NOW }));
+  const refs = [1, 2, 3, 4].map(() => {
+    const requestId = id();
+    must(ledger.enqueueInput({ requestId, source: "admin-dm", sourceRef: { ref: `inbox/${requestId}`, expiresAt: NOW + 9 * HOUR }, receivedAt: NOW }));
+    return `inbox/${requestId}`;
+  });
+  const s = beginSession(ledger);
+  must(ledger.setProcessedSeq({ sessionId: s.sessionId, processedSeq: 1, unsettled: [1] }));
+  must(ledger.setProcessedSeq({ sessionId: s.sessionId, processedSeq: 4, unsettled: [3, 4] }));
+  const forget = (target: Ledger, ref: string) => must(target.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest(`forget ${ref}`), sourceRef: ref, now: NOW }));
+  const forgotten = (target: Ledger) => target.sessionSource({ runId: s.runId });
+  forget(ledger, refs[1]!);
+  expect(forgotten(ledger)).toEqual({ known: true, value: { expiresAt: NOW + 9 * HOUR, forgotten: false } });
+  ledger.close();
+  const again = ready(open(path, { clock: () => NOW }));
+  expect(forgotten(again)).toMatchObject({ known: true, value: { forgotten: true } });
+  again.close();
+
+  const other = world();
+  const [first, passed, unknown, last] = [1, 2, 3, 4].map(() => other.input(NOW + 9 * HOUR));
+  const t = beginSession(other.ledger);
+  must(other.ledger.setProcessedSeq({ sessionId: t.sessionId, processedSeq: last!.seq, unsettled: [first!.seq, unknown!.seq, last!.seq] }));
+  other.forget(passed!.ref);
+  expect(other.view(last!.owner, NOW, "result")).toMatchObject({ ended: false });
+  other.forget(unknown!.ref);
+  expect(other.view(last!.owner, NOW, "result")).toMatchObject({ ended: true });
+});
+
+test("처음 맡은 실행을 실으면 그 앞 세션의 처리 위치를 올린다. 뒤의 세션, 같은 세션, 다른 실행기, 모르는 실행이면 아무것도 바꾸지 않는다", () => {
+  const w = world();
+  const a = w.input(NOW + 9 * HOUR);
+  const first = beginSession(w.ledger);
+  const second = beginSession(w.ledger, { previous: first });
+  const processed = () => {
+    const view = w.ledger.queueView();
+    return view.known ? view.value.inputs.processedSeq : view;
+  };
+  for (const [sessionId, firstRunId] of [[first.sessionId, second.runId], [second.sessionId, second.runId], [second.sessionId, id()]] as const) {
+    expect(w.ledger.setProcessedSeq({ sessionId, processedSeq: a.seq, firstRunId })).toEqual({ ok: false, reason: "reference_mismatch" });
+  }
+  expect(processed()).toBe(0);
+  must(w.ledger.setProcessedSeq({ sessionId: second.sessionId, processedSeq: a.seq, firstRunId: first.runId }));
+  expect(processed()).toBe(a.seq);
+  w.forget(a.ref);
+  const forgotten = (runId: string) => w.ledger.sessionSource({ runId });
+  expect(forgotten(first.runId)).toMatchObject({ known: true, value: { forgotten: true } });
+  expect(forgotten(second.runId)).toMatchObject({ known: true, value: { forgotten: false } });
+});
+
 test("잊은 대기 말은 잊은 때보다 이른 시계로 다시 연 장부에서도 대기열에 들지 않아 뒷말을 막지 않는다", () => {
   const path = tempPath();
   const ledger = ready(open(path, { clock: () => NOW + HOUR }));

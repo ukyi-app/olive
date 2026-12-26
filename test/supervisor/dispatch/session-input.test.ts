@@ -188,6 +188,10 @@ function said(w: World, text: string) {
   const jobId = w.submit(text, { sourceRef: { ref, digest: createHash("sha256").update(text).digest("hex"), expiresAt: w.state.now + HOUR } });
   return { jobId, ref };
 }
+const resultEnded = (w: World, requestId: string) => {
+  const read = w.ledger.inputSource({ requestId, now: w.state.now, scope: "result" });
+  return read.known && read.value !== null ? read.value.ended : read;
+};
 
 const pendingIds = (w: World) => {
   const view = w.ledger.queueView();
@@ -633,6 +637,45 @@ test("넣은 말의 만료가 가깝거나 세션의 수명을 읽지 못하면 
   expect(w.wire.handed.length).toBe(handed);
   w.ledger.sessionSource = real;
   expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: b.jobId });
+});
+
+test("앞 세션이 이미 넣은 말을 다시 보내면, 처음 맡은 실행을 가리킨 영수증이 그 앞 세션의 처리 위치를 올린다. 그 말을 잊으면 앞 세션의 결과만 닫힌다", async () => {
+  const w = world();
+  const s = await running(w);
+  const before = said(w, "앞 세션의 다른 말");
+  const a = said(w, "영수증을 잃은 말");
+  const b = said(w, "새 세션의 말");
+  await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted");
+  inputIdOf(await w.sender.tick(POLICY));
+  // a의 영수증이 오기 전에 감독이 다시 뜨고 세션이 바뀐다.
+  w.sender = w.make();
+  stopSession(w, s.runId);
+  const next = await nextRunning(w, s);
+  const resent = await w.sender.tick(POLICY);
+  expect(resent).toMatchObject({ kind: "sent", inputJobId: a.jobId, runId: next.runId });
+  // 거절은 이번 실행의 것만 본다.
+  expect(await receipt(w, s, inputIdOf(resent), "stopping")).toEqual({ kind: "ignored", reason: "run_mismatch" });
+  expect(await receipt(w, s, inputIdOf(resent), "inserted")).toMatchObject({ kind: "applied", inputJobId: a.jobId, ack: "written" });
+  expect(await receipt(w, next, inputIdOf(await w.sender.tick(POLICY)), "inserted")).toMatchObject({ kind: "applied", inputJobId: b.jobId });
+  forgetSource(w, a.ref);
+  expect([before, a, b].map(({ jobId }) => resultEnded(w, jobId))).toEqual([true, true, false]);
+  expect(await w.loop()).toMatchObject({ kind: "idle", reason: "session_live", runId: next.runId });
+});
+
+test("보낸 적 없는 대기 말을 잊으면 뒤의 말을 넣어도 세션이 바뀌지 않는다. 보냈고 답을 모르는 말을 잊었으면 바뀐다", async () => {
+  for (const delivered of [false, true]) {
+    const w = world();
+    const s = await running(w);
+    said(w, "앞말");
+    const waiting = said(w, "기다리는 말");
+    said(w, "뒷말");
+    await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted");
+    if (delivered) expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: waiting.jobId });
+    forgetSource(w, waiting.ref);
+    w.state.now += INPUT_RECEIPT_WAIT_MS;
+    expect(await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted")).toMatchObject({ kind: "applied", processedSeq: 3 });
+    expect(await w.loop(), String(delivered)).toMatchObject(delivered ? { kind: "stopped", stops: [{ cause: "input_forgotten" }] } : { kind: "idle", reason: "session_live" });
+  }
 });
 
 test("요청기가 준 원문이 장부의 원문 digest와 다르면 보내지 않고 원문을 0으로 채운다", async () => {

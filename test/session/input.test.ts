@@ -398,6 +398,35 @@ test("세션 입력: 메타와 값 틀을 받아 본체에 한 번 넣고 insert
   expect(r.store().earliestInputExpiry(markerDigest(r.marker))).toBe(d.expiresAt);
 });
 
+test("세션 입력: 앞 실행이 넣은 입력을 새 실행에 다시 보내면 처음 맡은 실행으로 한 번 답하고 저장하지 않는다. 또 오면 이번 실행의 영수증을 적어 답한다", async () => {
+  const p = await prepared();
+  const r = await boot(fakeBody().port, p);
+  const runId = await startRun(r);
+  const d = delivery(runId);
+  send(r, d);
+  await receiptFor(r, d.inputId, runId);
+  r.peer.socket.write(frame(fromSupervisor(r.clock, r.name, "session_stop", { run_id: runId, reason: "daily_rotation" }, { stop_generation: 0, run_generation: RUN_GENERATION })));
+  await r.running.done;
+  await r.stop();
+
+  const body = fakeBody();
+  const next = await boot(body.port, { ...p, marker: sha256(randomUUID()) });
+  const ruleCheckId = next.store().outboxAll().filter((event) => event.action === "report_rule_check").at(-1)!.id;
+  const runId2 = await startRun({ ...next, ruleCheckId });
+  const again = { ...d, runId: runId2, inputId: randomUUID() };
+  send(next, again);
+  // 감독 쪽 검증이 앞 실행의 세대로 지난다.
+  expect(await receiptFor(next, again.inputId, runId)).toMatchObject({ run_id: runId, input_id: again.inputId, outcome: "inserted", refusal: null });
+  expect(next.store().inputReceipt(again.inputId)).toBeUndefined();
+
+  // 앞의 답을 받지 않는 감독은 같은 입력을 또 보낸다.
+  const third = { ...again, inputId: randomUUID() };
+  send(next, third);
+  expect(await receiptFor(next, third.inputId, runId2)).toMatchObject({ run_id: runId2, outcome: "inserted", refusal: null });
+  expect(next.store().inputReceipt(third.inputId)).toBeDefined();
+  expect(body.inserted).toEqual([]);
+});
+
 test("세션 입력: 영수증은 ack 전까지 outbox에 남아 다시 뜬 제어가 같은 receipt_id로 다시 보내고, 다시 뜬 제어도 그 input_job_id를 다시 넣지 않는다", async () => {
   const p = await prepared();
   const first = fakeBody();

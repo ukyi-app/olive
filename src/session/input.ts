@@ -107,7 +107,7 @@ export interface SessionInputsOptions {
   readonly log: (line: string) => void;
   // 지금 맞춘 연결의 번호(없으면 null).
   readonly epoch: () => number | null;
-  // 적은 영수증을 싣는다(peer.deliver). epoch가 있으면 그 연결이 지금 연결일 때만 싣는다.
+  // 영수증을 싣는다(peer.deliver). 앞 세션을 가리키는 답(pointFirst)만 적지 않은 것이다. epoch가 있으면 그 연결이 지금 연결일 때만 싣는다.
   readonly send: (event: SessionEvent, epoch: number | null) => void;
   // 맞춘 뒤의 검증 맥락(peer.verifyContext(null)).
   readonly verifyContext: () => VerifyContext;
@@ -149,6 +149,8 @@ export class SessionInputs {
   // 값 틀을 기다리는 전달(input_id로).
   private readonly pending = new Map<string, Pending>();
   private readonly withdrawn = new Set<string>();
+  // 앞 세션이 맡았다고 한 번 답한 (실행, 입력). 다시 오면 그 답이 받아들여지지 않은 것이라 이번 실행의 영수증으로 답한다.
+  private readonly pointed = new Set<string>();
   private work: Promise<void> = Promise.resolve();
   // 줄에 서 있거나 돌고 있는 넣기의 수.
   private queued = 0;
@@ -512,8 +514,10 @@ export class SessionInputs {
     const { body, epoch } = pending;
     const earlier = store.inputReceipt(body.input_id);
     if (earlier !== undefined) return this.options.send(earlier, epoch);
-    if (store.input(body.input_job_id) !== undefined) {
+    const seen = store.input(body.input_job_id);
+    if (seen !== undefined) {
       log(`세션 입력 ${body.input_id}: 이미 넣은 입력이다(input_job_id ${body.input_job_id}). 다시 넣지 않는다`);
+      if (seen.run_id !== body.run_id && this.pointFirst(body, seen.run_id, epoch)) return;
       return this.answer(body, epoch, inserted);
     }
     const before = this.recheck(body, epoch);
@@ -691,17 +695,33 @@ export class SessionInputs {
     return this.answer(body, epoch, inserted);
   }
 
-  private receiptOf(body: SessionInput, decision: Decision): NewSessionEvent | undefined {
-    const runGeneration = this.options.store.runGeneration(body.run_id);
+  private receiptOf(body: SessionInput, decision: Decision, runId = body.run_id): NewSessionEvent | undefined {
+    const runGeneration = this.options.store.runGeneration(runId);
     if (runGeneration === undefined) return undefined;
     const id = randomUUID();
     return {
       id,
       action: "receipt_input",
-      run_id: body.run_id,
+      run_id: runId,
       run_generation: runGeneration,
-      body: { receipt_id: id, run_id: body.run_id, input_id: body.input_id, outcome: decision.outcome, refusal: decision.refusal, decided_at: this.options.now() },
+      body: { receipt_id: id, run_id: runId, input_id: body.input_id, outcome: decision.outcome, refusal: decision.refusal, decided_at: this.options.now() },
     };
+  }
+
+  // 이 말은 앞 세션의 본체에 있다. 처음 맡은 실행을 실어 답해야 감독이 그 세션의 말로 적고, 잊을 때 그 세션의 결과를 지운다.
+  // 저장소에 적지 않고 한 번만 싣는다: 그 실행을 모르는 감독은 이 봉투를 거절하며 연결을 닫으므로, 적어 두면 붙을 때마다 다시 보내 끊긴다.
+  // 답하지 않았으면 false다.
+  private pointFirst(body: SessionInput, firstRunId: string, epoch: number): boolean {
+    const key = `${body.run_id}/${body.input_job_id}`;
+    if (this.pointed.has(key)) return false;
+    // 메타를 받은 연결이 끊겼으면 싣지 못한다. 감독은 새 연결로 다시 보내고 그때 처음처럼 답한다.
+    if (this.options.epoch() !== epoch) return true;
+    const event = this.receiptOf(body, inserted, firstRunId);
+    if (event === undefined) return false;
+    this.pointed.add(key);
+    this.options.send({ ...event, seq: 0, acked: false }, epoch);
+    this.log(`세션 입력 ${body.input_id}: 앞 실행 ${firstRunId}이 맡은 입력이라고 답했다`);
+    return true;
   }
 
   // 적은 영수증을 보낸다.

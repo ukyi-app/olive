@@ -2419,6 +2419,9 @@ export class Ledger {
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
   readonly #openId: string;
+  // 어느 세션에도 넣지 않고 지나간 것이 확실한 입력의 순번(setProcessedSeq의 unsettled). 장부에는 넣은 것과 지나간 것을 가르는 칸이 없어 이 열기
+  // 동안만 안다. 다시 연 장부는 지나간 입력도 넣은 것으로 세어 닫는 쪽으로 틀린다.
+  readonly #passedOver = new Set<number>();
 
   constructor(key: symbol, db: Database, clock: () => number, faults: Faults, path = "") {
     if (key !== OPENED) throw new TypeError("Ledger는 openLedger로만 연다");
@@ -3230,7 +3233,7 @@ export class Ledger {
 
   // 세션마다 넣은 입력의 순번 범위(시작한 차례). 입력은 대기열 앞에서부터 하나씩 들어가고 처리 위치는 넣은 영수증으로만 올라가므로,
   // 앞 세션들의 처리 위치 뒤부터 그 세션의 처리 위치까지가 그 세션에 넣은 입력이다. 넣지 않고 지나간 입력(취소·만료, 세션
-  // 실행기가 본체에 넣지 않고 글로 답한 것)도 범위에 든다.
+  // 실행기가 본체에 넣지 않고 글로 답한 것)도 범위에 든다. 그 가운데 넣지 않은 것이 확실한 입력(#passedOver)은 수명을 셀 때 뺀다.
   #sessionSpans(): SessionSpan[] {
     const rows = this.#db
       .query(
@@ -3264,8 +3267,11 @@ export class Ledger {
   #spanSource(span: SessionSpan): SessionSource {
     const forgotten = this.#sourceDigestColumn ? "source_forgotten" : "0";
     const row = this.#db
-      .query(`SELECT MIN(source_expires_at) AS expires_at, MAX(${forgotten}) AS forgotten FROM inputs WHERE seq > ? AND seq <= ? AND (${forgotten} <> 0 OR source_expires_at > ?)`)
-      .get(span.from, span.to, span.startedAt) as { expires_at: number | null; forgotten: number | null };
+      .query(
+        `SELECT MIN(source_expires_at) AS expires_at, MAX(${forgotten}) AS forgotten FROM inputs
+          WHERE seq > ? AND seq <= ? AND (${forgotten} <> 0 OR source_expires_at > ?) AND seq NOT IN (SELECT value FROM json_each(?))`,
+      )
+      .get(span.from, span.to, span.startedAt, JSON.stringify([...this.#passedOver])) as { expires_at: number | null; forgotten: number | null };
     return { expiresAt: row.expires_at === null ? null : safe(row.expires_at, "inputs.source_expires_at"), forgotten: (row.forgotten ?? 0) !== 0 };
   }
 
@@ -5144,13 +5150,25 @@ export class Ledger {
     });
   }
 
-  setProcessedSeq(input: { sessionId: string; processedSeq: number }): { ok: true } | Refused {
-    const v = exact(input, ["sessionId", "processedSeq"], "setProcessedSeq");
+  // firstRunId는 그 입력을 처음 맡은 실행이 이 세션의 앞 세션일 때 싣는다: 그 세션의 처리 위치를 올린다. 이 세션에 적으면 이 세션에 없는 말을
+  // 잊을 때 이 세션의 결과가 닫히고, 정작 그 말이 든 앞 세션의 결과는 남는다. 같은 실행기의 앞 세션이 아니면 reference_mismatch다.
+  // unsettled는 이 세션에 보냈고 답을 모르는 입력의 순번이다. 실으면 이번에 지나간 입력 가운데 거기 없는 것을 넣지 않은 것으로 기억한다.
+  setProcessedSeq(input: { sessionId: string; processedSeq: number; firstRunId?: string; unsettled?: readonly number[] }): { ok: true } | Refused {
+    const v = exact(input, ["sessionId", "processedSeq", "firstRunId", "unsettled"], "setProcessedSeq");
     const sessionId = str(v.sessionId, UUID, "sessionId");
     const seq = count(v.processedSeq, "processedSeq");
-    return this.#write("processed", "continue", () => {
+    const firstRunId = v.firstRunId === undefined ? null : str(v.firstRunId, UUID, "firstRunId");
+    if (v.unsettled !== undefined && !Array.isArray(v.unsettled)) throw new LedgerInputError("unsettled: 배열이 아니다");
+    const unsettled = v.unsettled === undefined || firstRunId !== null ? null : new Set((v.unsettled as unknown[]).map((each) => count(each, "unsettled")));
+    let passed: number[] = [];
+    const written = this.#write("processed", "continue", () => {
+      if (unsettled !== null) {
+        const rows = this.#db.query("SELECT seq FROM inputs WHERE seq > (SELECT COALESCE(MAX(processed_seq), 0) FROM sessions) AND seq < ?").all(seq) as { seq: number }[];
+        passed = rows.map((row) => row.seq).filter((each) => !unsettled.has(each));
+      }
+      const target = firstRunId === null ? sessionId : this.#earlierSession(firstRunId, sessionId);
       // 처리 위치는 뒤로 가지 않는다(같은 입력을 두 번 전하지 않게).
-      const changed = this.#db.query("UPDATE sessions SET processed_seq = MAX(processed_seq, ?) WHERE session_id = ?").run(seq, sessionId).changes;
+      const changed = this.#db.query("UPDATE sessions SET processed_seq = MAX(processed_seq, ?) WHERE session_id = ?").run(seq, target).changes;
       if (changed === 0) throw new Refuse("unknown_run");
       return { ok: true as const };
     });
@@ -5166,6 +5184,19 @@ export class Ledger {
       return { ok: true as const };
     });
   }
+    if (written.ok) for (const each of passed) this.#passedOver.add(each);
+    return written;
+  }
+
+  #earlierSession(runId: string, sessionId: string): string {
+    const row = this.#db
+      .query(
+        `SELECT f.session_id FROM sessions f JOIN runs a ON a.run_id = f.run_id JOIN sessions s ON s.session_id = ? JOIN runs b ON b.run_id = s.run_id
+          WHERE f.run_id = ? AND f.start_seq < s.start_seq AND a.executor_id = b.executor_id`,
+      )
+      .get(sessionId, runId) as { session_id: string } | null;
+    if (row === null) throw new Refuse("reference_mismatch");
+    return row.session_id;
 
   // ---- 게시 연결 ----
 
