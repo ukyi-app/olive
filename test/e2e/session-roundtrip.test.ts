@@ -322,6 +322,20 @@ test("사용 한도: 첫 끝을 되돌린 직후 연결기가 바뀌고 같은 �
   expect(modelResults(s.w).filter((r) => r.name === "turn_end").map((r) => (textOf(r) as { decision?: string }).decision ?? "pass")).toEqual(["block", "pass", "pass"]);
 }, 60_000);
 
+test("사용 한도: 연결기가 바뀐 턴이 답한 뒤 앞 턴의 끝이 늦게 다시 와도, 이미 답한 말에 실패 글이 더 나가지 않는다", async () => {
+  const s = await podSession();
+  const stop = (active: boolean) => ["turn_end", { event: "Stop", prompt_id: "late", stop_hook_active: String(active) }];
+  const first = await s.say([["turn_start", { prompt_id: "late" }], stop(false), ["request_reply", { text: "하나" }], stop(true)]);
+  const [start, limited] = failedTurn("rate_limit");
+  const second = await s.say([start!, ["restart-connector", {}], stop(false), ["request_reply", { text: "둘" }], stop(true), start!, limited!]);
+  await until(() => modelResults(s.w).filter((r) => r.name === "turn_end").length === 5, "마지막 훅");
+  // 셋째 말의 글은 둘째 말에 더 나갈 글보다 뒤에 나간다.
+  const third = await s.say(goodTurn("닿으면 안 된다"));
+  expect([first, second].map((input) => input.text)).toEqual(["하나", "둘"]);
+  expect([first, second, third].map((input) => replies(s.sup, input.jobId))).toEqual([1, 1, 1]);
+  expect([first, second, third].map((input) => arrivals(s.w, input.bytes))).toEqual([1, 1, 0]);
+}, 60_000);
+
 test("게시 전에 거절된 답만 있고 오류로 끝난 턴: 그 말에 실패를 알리는 글이 한 번 나간다", async () => {
   const s = await podSession();
   const [start, end] = failedTurn("rate_limit");

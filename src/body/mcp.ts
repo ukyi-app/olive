@@ -24,7 +24,8 @@
 //   함정: 도구의 답이 120초를 넘으면 Claude Code는 그 호출을 뒤로 돌리고 턴을 끝낸 뒤, 답이 오면 사람의 입력 없이 새 prompt_id의 턴을 연다.
 //   그 턴은 되돌림 대상이 되므로 제어의 기다림 상한(TOOL_WAIT_MS)이 그보다 짧아야 한다.
 // - TURN_END: 이미 끝난 턴이나 지금 턴이 아닌 턴의 끝은 도는 턴의 표시를 건드리지 않고, 다음 말을 여는 끝(opens)이면 버린다. 세션을 끝내게 하는
-//   실패는 어느 턴의 것이든 알린다. 버린 탓에 끝을 알리지 못한 턴은 제어가 기다린 뒤 까닭 모름으로 다룬다(src/session/input.ts).
+//   실패는 어느 턴의 것이든 알린다. 알리지 않고 놓아준 턴(unreported)의 늦은 끝도 알리기만 한다.
+//   버린 탓에 끝을 알리지 못한 턴은 제어가 기다린 뒤 까닭 모름으로 다룬다(src/session/input.ts).
 // - TURN_END(Stop): 이번 턴의 답 호출이 0번이고 아직 되돌리지 않았으면 block으로 한 번 되돌린다. 호출은 답을 받은 때가 아니라 온 때 센다:
 //   실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리면 두 번 답한다. 게시 전 거절이 확실한 호출(notPosted)만 그 답을 받은 때 도로 뺀다.
 //   되돌린 뒤의 Stop은 stop_hook_active가 참이다(2.1.348 실측). 되돌렸는데 참이 아니면 되돌린 그 훅이 다시 온 것이라 턴의 끝으로 보지 않는다.
@@ -106,6 +107,8 @@ export function createMcpServer(deps: McpDeps) {
 
   async function turnStart(id: Id, args: Record<string, unknown>): Promise<void> {
     const prompt = turnIdOf(args.prompt_id);
+    // 놓아준 턴에 입력이 또 들어왔으면 그 턴이 아직 돈다. 뒤에 세는 답 호출은 그 턴의 것이라 늦은 끝에서 지운다.
+    if (turn === null && prompt === unreported) turn = prompt;
     if (prompt === null || ended.has(prompt)) return hookAnswer(id, {});
     if (turn !== null && prompt !== turn) clearTurn();
     turn = prompt;
@@ -123,15 +126,17 @@ export function createMcpServer(deps: McpDeps) {
     // 함정: 훅 설정의 ${stop_hook_active}는 글자 "true"로 올 수 있다.
     const active = String(args.stop_hook_active) === "true";
     const late = prompt !== null && prompt === unreported && (error !== null || active);
-    const mine = prompt !== null && (late || !ended.has(prompt)) && (turn === null || turn === prompt);
+    // 함정: 늦은 끝이 왔을 때 turn이 null이면 그사이 센 답 호출은 다음 턴의 것일 수 있다. 지우면 이미 답한 턴에 글이 한 번 더 나간다.
+    const mine = prompt !== null && (!ended.has(prompt) || (late && turn === prompt)) && (turn === null || turn === prompt);
     const unseen = late || blind();
-    if (!mine && opens(error)) {
+    if (!mine && !late && opens(error)) {
       deps.log("지금 턴이 아닌 턴의 끝이라 버린다");
       return hookAnswer(id, {});
     }
+    if (late) unreported = null;
     if (error !== null) {
       deps.log(`턴이 오류로 끝났다(StopFailure ${known ?? "모르는 이름"}, ${counted(unseen)})`);
-      const unanswered = mine && turn === prompt && marks.replies === 0;
+      const unanswered = mine && !late && turn === prompt && marks.replies === 0;
       if (mine) endTurn(prompt);
       if (unanswered) deps.log("답 없이 끝난 턴이라 실패를 알리는 글을 보낸다");
       const sent = unanswered ? forward(REPLY_TOOL, new TextEncoder().encode(JSON.stringify({ text: FAILURE_NOTICES[FAILURE_KINDS[error]] }))) : null;
