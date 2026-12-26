@@ -24,7 +24,8 @@ const readText = async (path: string) => {
   return text;
 };
 const record = (line: AuditLine) => void (isStranger(line) ? strangers : audit).push(line);
-const settings = () => ({ port: 0, authority: AUTHORITY, apiUrl: api.url, tokenFile: TOKEN_FILE, caFile: CA_FILE });
+// 여기의 시험은 자유 글을 여는 모드의 답을 본다. 줄인 모드는 facts.test.ts가 본다.
+const settings = () => ({ port: 0, authority: AUTHORITY, apiUrl: api.url, tokenFile: TOKEN_FILE, caFile: CA_FILE, freeText: true as const });
 
 beforeAll(async () => {
   api = await startFakeApi();

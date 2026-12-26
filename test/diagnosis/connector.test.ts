@@ -122,3 +122,19 @@ test("MCP: 모르는 도구와 메서드, 읽을 수 없는 줄은 규격의 오
   for (const line of ["{", '{"jsonrpc":"2.0","method":"notifications/initialized"}', '{"jsonrpc":"2.0","id":1,"method":"server/discover"}', '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"Bash","arguments":{}}}']) await s.connector.handle(line);
   expect(s.lines.map(({ id, error }) => [id, error.code])).toEqual([[null, -32700], [1, -32601], [2, -32602]]);
 });
+
+test("줄인 모드의 답은 pick으로 줄여도 뺀 수가 남고 기록에 그렇게 적힌다. 로그 원문의 거절은 건수로 세라고 알린다", async () => {
+  const withheld = { texts: 1, fields: 4 };
+  const object = { kind: "PodList", items: [{ metadata: { name: "web-0" }, status: { message: "[withheld]" } }] };
+  const s = setup({}, () => JSON.stringify({ ok: true, complete: true, truncated: null, continue: null, withheld, object }));
+  await s.call(1);
+  await s.call(2, "t2", "kube_get", { path: "/api/v1/pods", pick: "metadata.name,status.message,status.unknown" });
+  for (const id of [1, 2]) expect([id, s.text(id).includes(JSON.stringify({ withheld }).slice(1, -1)), s.text(id).includes("[withheld]"), s.records[id - 1]!.withheld]).toEqual([id, true, true, true]);
+  const plain = setup();
+  await plain.call(1);
+  expect("withheld" in plain.records[0]!).toBe(false);
+
+  const refused = setup({}, () => '{"ok":false,"error":{"code":"forbidden","reason":"log_text_withheld"}}', 403);
+  await refused.call(1, "t1", "logs_query", { query: "error" });
+  expect([refused.records[0]!.code, refused.text(1).startsWith("조회하지 못했다: 로그의 글은 보여 주지 않는 중계(log_text_withheld)."), refused.text(1).includes("logs_hits로 조건에 맞는 줄의 수를 세라")]).toEqual(["log_text_withheld", true, true]);
+});

@@ -1,12 +1,13 @@
 // 관측 중계: 진단 작업자의 조회 도구가 부르는 HTTP 서버. 클러스터를 읽는 토큰은 이 프로세스만 쥔다.
 // 로그·지표 길 넷은 signals-request.ts가 대조하고 signals-answer.ts가 답을 만든다. 나머지는 모두 Kubernetes 조회다. 자리와 기한, 마지막 비밀 확인, 기록은 둘이 함께 쓴다.
-// 한 요청의 차례는 요청 대조(request.ts) → 자리 기다림 → API 서버(upstream.ts) → 응답의 종류·대상 대조 → 가림(redact.ts) → 크기 상한 → 남은 비밀 확인이다.
+// 한 요청의 차례는 요청 대조(request.ts) → 자리 기다림 → API 서버(upstream.ts) → 응답의 종류·대상 대조 → 가림(redact.ts) → 줄인 모드면 아는 칸만 남기기(facts.ts) → 크기 상한 → 남은 비밀 확인이다.
 // 앞 단계가 떨어지면 뒤 단계는 돌지 않는다: 거절한 요청은 API 서버에 닿지 않고, 확인하지 못한 응답은 본문 없이 막힌다. 답의 꼴과 코드는 observation.md가 설명한다.
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { residue, scanText } from "../secret-scan/scan.ts";
+import { createFactsView, type Withheld } from "./facts.ts";
 import { redact, type Redaction } from "./redact.ts";
 import { PAGE_ITEMS, parseRequest, type Place, type Query, type ReadRequest, type Refusal, type Target, upstreamPath } from "./request.ts";
 import { apiVersionOf } from "./resources.ts";
@@ -58,8 +59,12 @@ export interface Success {
   readonly truncated: Truncation | null;
   readonly continue: string | null;
   readonly masked: { readonly fields: number; readonly findings: Redaction["findings"] };
+  // 줄인 모드의 답에만 있고, 보여 주지 않은 것이 0이어도 있다. 부르는 쪽은 이 칸으로 모드를 안다.
+  readonly withheld?: Withheld;
   readonly object: unknown;
 }
+
+type SignalAnswer = SignalSuccess & Pick<Success, "withheld">;
 
 export interface AuditLine {
   readonly event: "observation";
@@ -83,6 +88,8 @@ export interface RelaySettings {
   readonly caFile: string;
   // 로그·지표를 읽는 vmauth의 origin. 없으면 그 길 넷은 not_configured로 닫힌다.
   readonly logsMetricsUrl?: string;
+  // 있을 때만 앱과 사람이 쓴 글을 낸다. 빠뜨리면 줄인 모드다.
+  readonly freeText?: true;
 }
 
 export interface RelayDeps {
@@ -119,6 +126,7 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
   const upstreamWaitMs = deps.upstreamWaitMs ?? UPSTREAM_WAIT_MS;
   const totalWaitMs = deps.totalWaitMs ?? TOTAL_WAIT_MS;
   const mask = deps.redact ?? redact;
+  const freeText = settings.freeText === true;
   const upstream = createUpstream({ ...settings, readText: deps.readText });
   const slot = createSlot();
   // 커서는 API 서버의 continue 값을 밖에 내지 않으려고 메모리에 둔다. 중계가 다시 뜨면 사라지고, 부른 쪽은 cursor_expired를 받아 첫 쪽부터 다시 묻는다.
@@ -144,13 +152,15 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
     }
   };
 
-  const readSignals = async (request: SignalRequest, origin: string, signal: AbortSignal): Promise<SignalSuccess | Failure> => {
+  const readSignals = async (request: SignalRequest, origin: string, signal: AbortSignal): Promise<SignalAnswer | Failure> => {
     const answer = await inTurn(signal, (until) => getSignals(origin, request.upstreamPath, until));
     if (answer === null) return { code: "busy" };
     if (!answer.ok) return answer.failure;
-    const built = buildSignalAnswer(mask, request, answer.body);
+    const facts = freeText ? null : createFactsView(mask, request.source.kind);
+    const built = buildSignalAnswer(facts?.mask ?? mask, request, answer.body);
     if ("code" in built) return built;
-    return { ok: true, source: request.source, observedAt: new Date(now()).toISOString(), window: request.window, ...built };
+    const withheld = facts?.withheldIn((built.untrusted.items as readonly Json[]).map(({ labels, fields }) => labels ?? fields));
+    return { ok: true, source: request.source, observedAt: new Date(now()).toISOString(), window: request.window, ...(withheld === undefined ? {} : { withheld }), ...built };
   };
 
   const read = async (request: ReadRequest, signal: AbortSignal): Promise<Success | Failure> => {
@@ -164,7 +174,9 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
     const mismatch = shapeProblem(target, answer.body);
     if (mismatch !== null) return { code: "blocked", reason: mismatch };
     const page = cursor?.page ?? 1;
-    const built = target.name === null ? buildList(mask, answer.body as Json, target, request.limit, page) : buildObject(mask, answer.body, target);
+    const facts = freeText ? null : createFactsView(mask, "kubernetes");
+    const view = facts?.mask ?? mask;
+    const built = target.name === null ? buildList(view, answer.body as Json, target, request.limit, page) : buildObject(view, answer.body, target);
     if ("code" in built) return built;
     const { continueToken, ...parts } = built;
     // API 서버는 resourceVersion을 continue와 함께 받지 않는다. 둘째 쪽부터의 판은 continue 값이 정한다.
@@ -178,6 +190,7 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
       truncated: parts.truncated,
       continue: next,
       masked: parts.masked,
+      ...(facts === null ? {} : { withheld: facts.withheldIn(target.name === null ? (parts.object as { items: unknown[] }).items : [parts.object]) }),
       object: parts.object,
     };
   };
@@ -186,11 +199,11 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
     const started = performance.now();
     const raw = { method: req.method ?? "", target: req.url ?? "", rawHeaders: req.rawHeaders };
     const origin = settings.logsMetricsUrl;
-    const signals = parseSignalRequest(raw, settings.authority, origin !== undefined, now());
+    const signals = parseSignalRequest(raw, settings.authority, origin !== undefined, freeText, now());
     const parsed = signals ?? parseRequest(raw, settings.authority);
     let place: Place;
     let verb: AuditLine["verb"] = null;
-    let result: Success | SignalSuccess | Failure;
+    let result: Success | SignalAnswer | Failure;
     if (parsed.ok) {
       const { request } = parsed;
       const isSignals = "upstreamPath" in request;

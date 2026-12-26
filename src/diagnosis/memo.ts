@@ -4,7 +4,7 @@ import { canonicalJson, limits as contract, type Result } from "../contract/v1/i
 import { isKoreanProse } from "../secret-scan/headers.ts";
 import { residue, scanText } from "../secret-scan/scan.ts";
 import type { Limits, Stop } from "./limits.ts";
-import { meaningOf } from "./relay-routes.ts";
+import { LOG_TEXT_WITHHELD, meaningOf } from "./relay-routes.ts";
 import type { Family, QueryRecord } from "./shared.ts";
 
 export const MEMO_LABELS = { summary: "요약", observed: "관찰", guess: "추정", unseen: "못 본 것", next: "다음" } as const;
@@ -13,6 +13,7 @@ export type Memo = Record<Section, string[]>;
 
 export const WITHHELD = "비밀로 보이는 글이 있어 내지 않음";
 const LIMITATION = "저장소 선언과는 대조하지 않았다.";
+const NO_FREE_TEXT = "로그와 메시지의 글은 보지 않았다.";
 const FAMILY: Readonly<Record<Family, string>> = { kube: "Kubernetes 상태", logs: "로그", metrics: "지표" };
 const FAMILIES = Object.keys(FAMILY) as Family[];
 
@@ -133,9 +134,14 @@ function placeCounts(queries: readonly QueryRecord[]): string[] {
   return counts.length === 0 ? [] : [`${counts.map(([name, count]) => `${name} ${count}번`).join(", ")}(조회문은 ${WITHHELD})`];
 }
 
+// 줄인 모드의 답이 하나라도 있으면 그렇다. 글까지 보여 준 답이 하나도 없을 때도 그렇다: 거절과 "대상 없음"만 받으면 모드를 알 수 없는데, 어느 쪽이든 글을 보지 않은 것은 같다.
+const sawNoText = (queries: readonly QueryRecord[]) =>
+  queries.some(({ withheld, code }) => withheld === true || code === LOG_TEXT_WITHHELD) || !queries.some(({ outcome }) => outcome === "ok" || outcome === "partial");
+
 function limitation(queries: readonly QueryRecord[]): string {
   const unasked = FAMILIES.filter((family) => !queries.some((query) => query.family === family && query.outcome !== "refused")).map((family) => FAMILY[family]);
-  return unasked.length === 0 ? LIMITATION : `${LIMITATION} ${unasked.join(", ")}: 조회하지 않았다.`;
+  const known = sawNoText(queries) ? `${LIMITATION} ${NO_FREE_TEXT}` : LIMITATION;
+  return unasked.length === 0 ? known : `${known} ${unasked.join(", ")}: 조회하지 않았다.`;
 }
 
 function ending({ stop, complete, dropped, limits }: MemoInput, written: boolean): string[] {

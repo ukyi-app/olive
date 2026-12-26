@@ -4,6 +4,8 @@
 
 **로그와 지표의 글은 남이 쓴 자료다.** 답의 `untrusted` 칸에만 싣는다. 부르는 쪽은 그 칸을 풀어 지시와 섞지 않는다(아래 "로그와 지표").
 
+**기본은 글을 주지 않는 모드다.** `OLIVE_OBSERVATION_FREE_TEXT=on`이 아니면 앱과 사람이 쓴 글을 빼고 수, 시각, 이름, 정해진 낱말만 낸다(아래 "줄인 모드").
+
 **env 값, annotation, `command`·`args`의 가림은 이 중계 한 겹뿐이다.** RBAC은 리소스를 막을 뿐 칸을 막지 못한다. `redact.ts`를 고치면 `test/observation/redact.test.ts`부터 고친다.
 
 ## 띄우기
@@ -18,10 +20,12 @@
 | `OLIVE_OBSERVATION_TOKEN_FILE` | projected SA 토큰의 절대 경로. 요청마다 다시 읽는다 |
 | `OLIVE_OBSERVATION_CA_FILE` | API 서버 CA의 절대 경로. 요청마다 다시 읽는다 |
 | `OLIVE_OBSERVATION_LOGS_METRICS_URL` | 선택. 로그와 지표를 읽는 vmauth의 http origin(`http://10.43.0.60:8427`). 경로와 끝의 `/`를 적지 않는다. 없으면 그 길 넷만 `not_configured`로 닫힌다 |
+| `OLIVE_OBSERVATION_FREE_TEXT` | 선택. `on` 한 낱말이면 자유 글까지 낸다. 없거나 다른 값(`true`, `1`, `ON`)이면 줄인 모드다. 거절하지 않는다 |
 
 - **프록시 환경(`HTTPS_PROXY` 등)이나 `BUN_CONFIG_VERBOSE_FETCH`가 있으면 뜨지 않는다.** 토큰이 든 요청이 프록시로 가거나, 토큰이 출력에 찍힌다.
 - **준비 확인:** `GET /readyz`. 토큰과 CA를 읽을 수 있으면 200, 아니면 503이다. API 서버와 vmauth가 답하는지는 보지 않는다.
 - **종료 코드:** 0(SIGTERM·SIGINT), 120(환경), 121(포트를 열지 못함).
+- **시작 로그(stderr):** 듣는 포트와 모드가 한 줄씩이다. `mode=facts_only`(줄인 모드) 또는 `mode=free_text`. 환경의 값은 적지 않는다.
 - **부르는 쪽의 신원은 확인하지 않는다.** NetworkPolicy가 진단 실행기 파드만 닿게 해야 한다.
 
 ## 부르기
@@ -117,6 +121,7 @@
 | `query_too_many_count_values` | `count_values`를 위의 수까지 줄이거나 나눠 묻는다 |
 | `query_not_allowed` | 그 길이 받지 않는 매개변수를 뺀다 |
 | `not_configured` | 이 중계로는 로그와 지표를 볼 수 없다 |
+| `log_text_withheld` | 줄인 모드라 로그 원문을 주지 않는다. 질의를 고쳐도 열리지 않는다. `/logs/hits`로 줄 수를 센다 |
 | `range_exceeded` | 창을 줄이거나 옮긴다. 지표는 `[..]`와 `offset`을 모두 더한 만큼 앞을 읽는 것으로 센다 |
 | `step_too_small` | `step`이나 하위 질의의 간격을 60초(6시간이 넘으면 300초) 이상으로 준다 |
 | `query_unproven` | 48시간과 창 안에서만 읽는지, 지표의 식이 저장소를 끝내지 않는지 입증하지 못했다. 아래의 꼴로 바꾼다 |
@@ -138,6 +143,28 @@
   - **남는 것:** 쓰는 메모리는 시계열과 줄의 수에도 달려 있어, 상한 안의 질의도 자료가 많으면 저장소를 끝낼 수 있다. 모든 시계열을 고르는 `count_values("x", {__name__!=""})`를 `or`로 2KiB까지 이으면 끝나므로 한 번만 받지만, 그 한 번도 시계열이 많을수록 더 쓴다. VictoriaMetrics는 정규식을 질의가 끝난 뒤에도 메모리에 두므로, 글이 다른 정규식 질의가 많이 이어지면 쌓인다.
   - 저장소의 판이나 메모리 한도를 바꾸면 상한을 다시 잰다.
 - **값이나 이름을 바꾸는 파이프·함수가 없는 까닭:** `extract "ghp_<x>"`와 `label_*`은 비밀의 꼴을 깨뜨리고, `stats values(_msg)`는 원문을 JSON으로 감싸고, `stats max(password) as x`와 `prefix`는 이름을 바꿔, 모두 비밀 검사를 지나간다. 표를 넓히면 `test/observation/signals.test.ts`의 거절 목록을 함께 본다.
+
+## 줄인 모드
+
+가림은 "비밀로 보이는 것을 지운다"라 모르는 꼴을 놓친다. 줄인 모드는 그 뒤에서 **아는 칸만 남긴다**(`facts.ts`). 가림과 마지막 비밀 확인은 두 모드가 같다.
+
+- **글:** 칸의 이름이 `TEXT`에 있고 값의 꼴도 맞을 때만 남긴다. 꼴이 다르면 `"[withheld]"`로 바꾼다. 그래서 `reason`과 `status`에 든 문장은 나가지 않는다. 빈 글은 그대로 둔다.
+- **수와 참거짓:** `SCALARS`에 있는 칸만 남긴다.
+- **묶음:** `NODES`에 있는 이름만 안으로 들어간다.
+- **늘 표시로 바꾸는 칸(`TEXTS`):** `message`, `note`, 오류 글, annotation, env, `command`, `args`, 경로, 저장소 주소 등. 묶음이나 배열이어도 표시 하나다.
+- **그 밖의 칸:** 이름까지 뺀다. label은 `LABEL_KEYS`의 키만, 지표의 label은 `LABELS`의 이름만 남긴다.
+- **로그:** `/logs/query`는 `log_text_withheld`로 거절하고 vmauth에 묻지 않는다. `/logs/hits`는 건수와 시각만 남긴다.
+
+답에는 맨 위에 `"withheld": { "texts": 4, "fields": 3 }`이 붙는다. `texts`는 표시로 바꾼 글의 수, `fields`는 이름까지 뺀 칸의 수(그 아래의 칸은 세지 않는다)다. 뺀 것이 없어도 붙으므로 부르는 쪽은 이 칸으로 모드를 안다. 자유 글을 여는 모드의 답에는 이 칸이 없다. **`[withheld]`는 보여 주지 않은 것이고 `[masked]`는 가린 것이다.** 어느 쪽도 없다는 뜻이 아니다.
+
+**남는 위험:**
+
+- **이름 자체가 비밀이면 나간다.** 파드나 label의 값이 이름의 꼴이고 비밀 검사도 모르는 꼴이면 남는다.
+- **한 낱말 비밀은 한 낱말 칸에서 나간다.** `phase`, `type`, `reason`처럼 컨트롤러가 정하는 칸에 영문자만으로 된 값이 들면 코드와 가를 수 없다.
+- **건수와 조건으로 캐묻기는 막지 않는다.** `/logs/hits`의 줄 수, 지표와 `fieldSelector`의 조건으로 글자를 맞혀 볼 수 있다.
+- **시계열이 같아 보일 수 있다.** 모르는 label만 다른 시계열은 label이 같은 여러 줄로 온다.
+
+표에 칸을 더하면 그 이름이 다른 종류에서 자유 글로 쓰이지 않는지 스키마로 본다. 표는 자리가 아니라 이름에 건다. 시험은 `test/observation/facts.test.ts`다.
 
 ## 가림
 
