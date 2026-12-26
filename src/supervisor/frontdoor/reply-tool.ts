@@ -126,7 +126,7 @@ export interface RequestReply {
   follow(result: ReplyToolResult, pace: Pick<RetryPorts, "pause" | "observe">): Promise<RetryEnd | null>;
 }
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+export const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
@@ -135,11 +135,11 @@ const matches = (value: unknown, pattern: RegExp): value is string => typeof val
 const isGeneration = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
 const UNKNOWN = { outcome: "unknown", tool: REQUEST_REPLY } as const;
-const refuseOnly = (reason: ReplyToolRefusal, field: string | null = null) => ({ outcome: "refused", tool: REQUEST_REPLY, reason, field }) as const;
+const refuseOnly = <R extends ReplyToolRefusal>(reason: R, field: string | null = null) => ({ outcome: "refused", tool: REQUEST_REPLY, reason, field }) as const;
 const refuse = (reason: ReplyToolRefusal, field: string | null = null): ReplyToolAnswer => refuseOnly(reason, field);
 
 // 포트 호출 하나. 던지거나 Answer 꼴이 아니면 모름(undefined)이다.
-function ask<T>(call: () => Answer<T>): { value: T } | undefined {
+export function ask<T>(call: () => Answer<T>): { value: T } | undefined {
   try {
     const answer: unknown = call();
     if (isPlainObject(answer) && answer.known === true && Object.hasOwn(answer, "value")) return { value: answer.value as T };
@@ -199,12 +199,14 @@ function toRetry(outcome: ReplyOutcome): RetryInput {
   return outcome;
 }
 
-// 이 호출이 지금 새 답 글을 낼 수 있는지 본다: 문맥 → 정지 → 살아 있는 세션 → 처리 중인 입력. 장부를 부르지 않는다. call과 follow의 처음
-// 걸음이 같이 쓴다.
-type NotAdmitted = Extract<ReplyToolAnswer, { outcome: "refused" | "unknown" }>;
+// 이 호출이 지금 새 출력을 낼 수 있는지 본다: 문맥 → 정지 → 살아 있는 세션 → 처리 중인 입력. 장부를 부르지 않는다. call과 follow의 처음
+// 걸음, 게시 도구(publication-tool.ts)가 같이 쓴다.
+export type AdmitPorts = Pick<ReplyToolPorts, "session" | "stop">;
+export type AdmitRefusal = Extract<ReplyToolRefusal, "context_invalid" | "stopped" | "stop_unknown" | "session_retired" | "not_own_input">;
+type NotAdmitted = ReturnType<typeof refuseOnly<AdmitRefusal>> | typeof UNKNOWN;
 type Admission = { readonly ctx: ReplyCallContext } | { readonly refused: NotAdmitted };
 
-function admit(ports: ReplyToolPorts, handle: unknown): Admission {
+export function admit(ports: AdmitPorts, handle: unknown): Admission {
   const no = (answer: NotAdmitted): Admission => ({ refused: answer });
   const context = ask(() => ports.session.context(handle));
   if (context === undefined) return no(UNKNOWN);

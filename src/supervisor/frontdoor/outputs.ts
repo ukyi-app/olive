@@ -1,6 +1,6 @@
 // 감독의 출력 효과(답·카드·게시·진행 후보)를 현관에 내는 송신기. 출력을 부르는 생산자(도구 request_reply·request_approval·
 // request_publication과 진행 단계)는 O10이다(D-223): 이 모듈은 포트다. src/에서 송신기를 만드는 곳은 감독이 만든 답 글의 내부 연산
-// (reply-candidates.ts, D-233) 하나이고 그 연산을 부르는 생산자는 시험 클러스터의 고정 답 도구(test-reply.ts)와 request_reply 처리기
+// (reply-candidates.ts, D-233)과 조립에 이어지지 않은 게시 도구의 처리기 후보(publication-tool.ts) 둘이고, 답 글의 내부 연산을 부르는 생산자는 시험 클러스터의 고정 답 도구(test-reply.ts)와 request_reply 처리기
 // 후보(reply-tool.ts) 둘이다. 처리기 후보는 잇기 조각(runtime/reply-tool-wiring.ts)만 만든다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
 //
 // 내는 차례. 하나라도 막히면 싣지 않는다.
