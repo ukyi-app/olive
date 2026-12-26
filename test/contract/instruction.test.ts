@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { ACTION_SPECS } from "../../src/contract/v1/actions.ts";
 import { ACTIONS } from "../../src/contract/v1/header.ts";
-import { INSTRUCTIONS } from "../../src/contract/v1/instruction.ts";
+import { INSTRUCTIONS, parseTaskStart } from "../../src/contract/v1/instruction.ts";
+import { REVIEW_BUNDLE_MAX_BYTES } from "../../src/contract/v1/limits.ts";
 import { ROLES } from "../../src/contract/v1/role.ts";
 import { FORBIDDEN_FIELD_NAMES } from "../../src/contract/v1/schema.ts";
+import { ARTIFACT_MAX_BYTES } from "../../src/transport/artifact.ts";
 import { buildCases, freshKeys, ISSUED } from "./cases.ts";
 import { verifyCase, withBody } from "./support.ts";
 
@@ -66,6 +68,25 @@ test("instruction: 작업 시작의 역할은 실행기의 고정 역할과 같�
     expect(result.ok ? "ok" : result.reason, role).toBe(role === "diagnosis" ? "ok" : "role_mismatch");
   }
   expect(await verifyCase(withBody(cases, keys, "task-start", (b) => void (b.role = "session")))).toEqual({ ok: false, reason: "body_malformed" });
+});
+
+test("instruction: 변경 묶음의 지문과 길이는 pr_review의 시작에 반드시 있고, 다른 역할의 시작에는 모르는 칸이다", () => {
+  const digest = "d".repeat(64);
+  const base = cases.find((c) => c.name === "task-start")!.message.body as Record<string, unknown>;
+  const parse = (role: string, bundle?: unknown) => {
+    const ctx = { recipient: { kind: "worker_executor", role }, header: { issued_at: ISSUED } } as unknown as Parameters<typeof parseTaskStart>[2];
+    try {
+      return parseTaskStart({ ...base, role, ...(bundle === undefined ? {} : { bundle }) }, "body", ctx).bundle ?? "none";
+    } catch (error) {
+      return (error as { reason: string }).reason;
+    }
+  };
+  for (const length of [1, 1_048_576]) expect(parse("pr_review", { digest, length })).toEqual({ digest, length });
+  for (const bad of [undefined, null, { digest }, { digest, length: 0 }, { digest, length: 1_048_577 }, { digest: "D".repeat(64), length: 1 }]) expect(parse("pr_review", bad), JSON.stringify(bad)).toBe("body_malformed");
+  expect(parse("pr_review", { digest, length: 1, note: "x" })).toBe("unknown_field");
+  for (const role of ROLES) if (role !== "pr_review") expect([role, parse(role), parse(role, { digest, length: 1 })]).toEqual([role, "none", "unknown_field"]);
+  // 나르는 틀의 상한과 갈라지면 접수한 묶음을 받지 못하거나, 나를 수 있는 묶음을 접수하지 않는다.
+  expect(REVIEW_BUNDLE_MAX_BYTES).toBe(ARTIFACT_MAX_BYTES);
 });
 
 test("instruction: 값의 범위(기한, 임대, 결과 digest, 사유)", async () => {
