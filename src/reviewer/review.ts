@@ -13,6 +13,12 @@ import type { Material } from "./material.ts";
 
 export type Verdict = (typeof VERDICTS)[number];
 export type Finding = Readonly<ReturnType<typeof findingOf>>;
+// 무엇이 봤는가. 띄운 쪽이 실제로 맞춘 값을 넘긴다.
+export interface Reviewer {
+  readonly tool: (typeof TOOLS)[number];
+  readonly version: string;
+  readonly model: string;
+}
 export interface Review {
   readonly verdict: Verdict;
   readonly findings: readonly Finding[];
@@ -83,8 +89,9 @@ function textOf(value: unknown, maxChars: number, refuse: Refuse): string {
 }
 
 const SHA256 = /^[0-9a-f]{64}$/;
+const TOOLS = ["codex"] as const;
 const count = (value: unknown): number => (value === 0 ? 0 : positive(value));
-const RECEIPT_FIELDS = ["format", "bundle_digest", "repository", "base_commit", "result_tree", "material_digest", "rules_revision", "verdict", "findings", "serious", "omitted", "reviewed_at"] as const;
+const RECEIPT_FIELDS = ["format", "bundle_digest", "repository", "base_commit", "result_tree", "material_digest", "rules_revision", "tool", "tool_version", "model", "verdict", "findings", "serious", "omitted", "reviewed_at"] as const;
 const receiptOf = (fields: Readonly<Record<(typeof RECEIPT_FIELDS)[number], unknown>>) => ({
   format: oneOf(fields.format, [RECEIPT_FORMAT]),
   bundle_digest: matching(fields.bundle_digest, SHA256),
@@ -94,6 +101,9 @@ const receiptOf = (fields: Readonly<Record<(typeof RECEIPT_FIELDS)[number], unkn
   // 리뷰어에게 준 바이트 전체(지시문과 자료)의 SHA-256.
   material_digest: matching(fields.material_digest, SHA256),
   rules_revision: matching(fields.rules_revision, SHA256),
+  tool: oneOf(fields.tool, TOOLS),
+  tool_version: matching(fields.tool_version, /^\d{1,5}(?:\.\d{1,5}){2}$/),
+  model: matching(fields.model, /^[a-z0-9][a-z0-9.-]{0,63}$/),
   // 통과는 pass 하나뿐이다.
   verdict: oneOf(fields.verdict, VERDICTS),
   findings: count(fields.findings),
@@ -111,7 +121,7 @@ export type Reviewed =
   | { readonly state: "receipt"; readonly receipt: Receipt; readonly bytes: Uint8Array; readonly review: Review }
   | { readonly state: "no_receipt"; readonly reason: Failure | ResultReason };
 
-export function settleReview(attempt: Attempt, material: Material, now: number): Reviewed {
+export function settleReview(attempt: Attempt, material: Material, { tool, version: tool_version, model }: Reviewer, now: number): Reviewed {
   if (attempt.state === "failed") return { state: "no_receipt", reason: attempt.reason };
   const checked = checkReview(attempt.result, material);
   if (!checked.ok) return { state: "no_receipt", reason: checked.reason };
@@ -119,7 +129,7 @@ export function settleReview(attempt: Attempt, material: Material, now: number):
   const { bundle_digest, repository, base_commit, result_tree } = material;
   const receipt: Receipt = {
     format: RECEIPT_FORMAT, bundle_digest, repository, base_commit, result_tree,
-    material_digest: material.digest, rules_revision: RULES_REVISION,
+    material_digest: material.digest, rules_revision: RULES_REVISION, tool, tool_version, model,
     verdict, findings: findings.length, serious: seriousIn(findings), omitted: material.omitted.length,
     reviewed_at: now,
   };

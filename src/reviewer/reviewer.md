@@ -1,6 +1,6 @@
 # 자체 리뷰의 자료, 결과 검사, 영수증
 
-작성 역할이 만든 변경 묶음을 다른 계열의 모델이 한 번 읽는다. 이 폴더는 모델을 부르지 않는 앞뒤 둘이다: 넘길 글을 만드는 코드와, 돌아온 결과를 검사해 묶음의 지문에 묶은 영수증을 내는 코드. 파일, 네트워크, 시계를 쓰지 않는다. 아직 부르는 곳이 없다.
+작성 역할이 만든 변경 묶음을 다른 계열의 모델이 한 번 읽는다. 이 폴더는 모델을 부르지 않는 앞뒤 둘이다: 넘길 글을 만드는 코드와, 돌아온 결과를 검사해 묶음의 지문에 묶은 영수증을 내는 코드. 파일, 네트워크, 시계를 쓰지 않는다. 부르는 곳은 역할 프로그램이다([role.md](role.md)).
 
 **통과는 `state: "receipt"` 이면서 `receipt.verdict` 가 `pass` 일 때뿐이다.** 그 밖은 모두 게시하지 않는다.
 
@@ -8,7 +8,7 @@
 
 1. `makeMaterial(input, protect)`: 묶음과 기준 소스로 자료를 만든다. 저장소, 기준 커밋, 기준 트리, 묶음의 지문은 **원 요청에서 아는 값** 을 넘긴다. 거절되면 리뷰어를 띄우지 않고, 영수증도 없다.
 2. 리뷰어에게 `material.bytes` 를 그대로 준다. 지시문이 앞에 들어 있다.
-3. `settleReview(attempt, material, now)`: 결과 바이트나 실패의 이름을 넘기면 `receipt` 나 `no_receipt` 를 낸다. 지적의 글은 `review.findings` 에만 있다.
+3. `settleReview(attempt, material, reviewer, now)`: 결과 바이트나 실패의 이름을 넘기면 `receipt` 나 `no_receipt` 를 낸다. 지적의 글은 `review.findings` 에만 있다.
 4. `readReceipt(bytes, bundle, head)`: 게시하는 쪽이 검증 영수증과 나란히 읽는다.
 
 ## 자료 `olive-review-material/v1` (`material.ts`, `diff.ts`, 지시문은 `instructions.ts`)
@@ -31,7 +31,7 @@
 
 결과의 칸은 `format`, `bundle_digest`(리뷰어가 옮겨 적는다. 코드가 채우지 않는다), `verdict`(`pass`, `changes_requested`, `cannot_review`), `findings` 다. 지적은 `path`, `side`(`old`, `new`, `file`), `from_line`, `to_line`, `severity`(`P0`~`P3`), `title`, `detail`, `fix` 다.
 
-영수증의 칸은 열둘이고 자유 글은 없다: `format`, `bundle_digest`, `repository`, `base_commit`, `result_tree`, `material_digest`(리뷰어에게 준 바이트의 SHA-256), `rules_revision`(지시문과 두 꼴 이름의 digest), `verdict`, `findings`, `serious`(`P0` 과 `P1` 의 수), `omitted`, `reviewed_at`. 정규 표기의 JSON이다. **영수증은 서명이 아니다.** 누가 냈는지는 나르는 길이 보장해야 한다.
+영수증의 칸은 열다섯이고 자유 글은 없다: `format`, `bundle_digest`, `repository`, `base_commit`, `result_tree`, `material_digest`(리뷰어에게 준 바이트의 SHA-256), `rules_revision`(지시문과 두 꼴 이름의 digest), `tool`·`tool_version`·`model`(리뷰한 도구, 판, 모델), `verdict`, `findings`, `serious`(`P0` 과 `P1` 의 수), `omitted`, `reviewed_at`. 정규 표기의 JSON이다. **영수증은 서명이 아니다.** 누가 냈는지는 나르는 길이 보장해야 한다.
 
 ## 영수증이 없는 까닭
 
@@ -62,4 +62,4 @@
 
 - 리뷰어가 속아 문제를 못 봤다고 해도 모양은 맞다. 코드가 보는 것은 위치와 앞뒤뿐이다.
 - 큰 변경은 통과할 수 없다. 자료를 여러 번 나눠 보낼지, 상한을 올릴지는 정하지 않았다.
-- 자료를 어디서 만들지(기준 소스를 가진 쪽), 영수증에 리뷰한 모델과 도구의 판을 적을지는 정하지 않았다.
+- 읽는 쪽은 영수증의 도구와 모델의 꼴만 본다. 어느 판과 모델까지 받을지는 게시하는 쪽이 정한다.
