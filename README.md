@@ -123,7 +123,7 @@ podman build -f images/author/Containerfile .
 ```
 
 - **기반:** Dockerfile의 slim과 같은 `oven/bun`(Debian)의 파일만 `scratch`로 옮긴다. 진단 이미지와 달리 셸이 있다: Claude Code의 Bash 도구와 샌드박스가 쓴다.
-- **들이는 것:** `/opt/olive/olive-author`, 샌드박스 도구(`/usr/bin`의 bwrap, socat, git), 검증 명령의 Bun(`/opt/verifier/`). 패키지는 날짜로 고정한 Debian 보관소(`snapshot.debian.org`)에서 받아 해시로 대조한다. 공개 이미지라 네 패키지의 저작권 글(`/usr/share/doc/<패키지>/copyright`)도 함께 둔다. 소스는 같은 날짜의 보관소에 있다.
+- **들이는 것:** `/opt/olive/olive-author`, 샌드박스 도구(`/usr/bin`의 bwrap, socat, git), 검증 명령의 Bun(`/opt/verifier/`). 패키지는 날짜로 고정한 Debian 보관소(`snapshot.debian.org`)에서 받아 해시로 대조한다. 공개 이미지라 네 패키지의 저작권 글(`/usr/share/doc/<패키지>/copyright`)과 Bun의 글(`/usr/share/doc/bun/LICENSE.md`, 공식 저장소의 그 판 태그에서 받는다)도 함께 둔다. Bun의 글은 함께 링크된 라이브러리의 라이선스를 이름과 링크로만 적는다. 그 라이브러리마다의 저작권 글은 따로 넣지 않는다. 패키지의 소스는 같은 날짜의 보관소에 있다.
 - **들이지 않는 것:** Claude Code 배포본(`/opt/claude`는 붙일 자리다. 다시 나눠 줄 수 있는 라이선스가 없다), 관리 설정(`/etc/claude-code`가 있으면 작성 실행이 뜨지 않는다), kubectl, curl, ssh.
 - **사용자와 쓰기:** 비root uid·gid **10002**. 이 uid가 쓸 수 있는 곳과 setuid·setgid 파일이 이미지에 없다. 파드가 `/tmp`와 `/work`에 볼륨을 붙인다.
 - **빌드가 확인하는 것:** `image-check`가 파일과 권한을, `run-check`가 최종 이미지와 같은 설정 위에서 사용자, 환경(Bun과 glibc 로더가 대리보다 먼저 읽는 이름이 없는지), 도구의 판, 프로그램의 종료 코드를 본다. 하나라도 실패하면 이미지가 나오지 않아 올라가지 않는다. 샌드박스가 서는지는 빌드에서 볼 수 없다.
@@ -138,7 +138,7 @@ podman build -f images/author/Containerfile .
 | 본체 이미지의 Alpine | `images/body/Containerfile`의 `runtime-files` FROM(태그와 digest) |
 | 본체 이미지의 컴파일 Bun | `images/body/Containerfile`의 `body-build` FROM(`.bun-version` 판의 alpine 태그와 digest. Renovate의 bun 묶음이 함께 올린다) |
 | 진단 역할 이미지의 Bun | `images/diagnosis/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest. `test/images/diagnosis-image.test.ts`가 견준다) |
-| 작성 역할 이미지의 Bun과 도구 | `images/author/Containerfile`의 FROM(Dockerfile의 slim과 같은 태그와 digest)과 `ADD --checksum` 넷. 검증 명령이 쓰는 Bun의 해시는 `src/author/commands.ts`의 표와 같아야 한다(`test/images/author-image.test.ts`가 견준다) |
+| 작성 역할 이미지의 Bun과 도구 | `images/author/Containerfile`의 FROM(Dockerfile의 slim과 같은 태그와 digest)과 `ADD --checksum` 다섯(패키지 넷, Bun의 저작권 글). Bun의 판을 올리면 그 글의 태그와 해시도 함께 바꾼다. 검증 명령이 쓰는 Bun의 해시는 `src/author/commands.ts`의 표와 같아야 한다(`test/images/author-image.test.ts`가 견준다) |
 | 본체의 Claude Code | homelab 세션 파드 차트 값(이 저장소에 사본 없음. 판을 바꾸면 측정을 다시 한다, 위 "Claude Code 배포본") |
 
 Renovate가 PR을 연다(자동 병합 없음). Bun 묶음(두 FROM, `.bun-version`, `@types/bun`)은 한 PR로 온다. 손으로 올릴 때는 네 자리를 함께 바꾸고 `bun install`로 `bun.lock`을 맞춘다. digest는 레지스트리에서 태그의 이미지 인덱스 digest를 읽는다. 어긋나면 `test/pins.test.ts`와 빌드의 버전 확인이 실패한다.

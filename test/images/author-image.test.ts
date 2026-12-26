@@ -42,11 +42,14 @@ test("작성 이미지: 최종 단계는 검사한 파일을 옮기고 uid 10002
   expect(all.flatMap(({ lines }) => lines).filter((line) => /^(?:ENV|ARG|EXPOSE|VOLUME)\b/.test(line))).toEqual([]);
 });
 
-test("작성 이미지: 밖에서 받는 파일은 날짜로 고정한 보관소의 패키지 넷이고 모두 해시로 대조한다", async () => {
+test("작성 이미지: 밖에서 받는 파일은 날짜로 고정한 보관소의 패키지 넷과 이 판 Bun의 저작권 글이고 모두 해시로 대조한다", async () => {
   const lines = (await stages(FILE)).flatMap((one) => one.lines);
   const added = lines.filter((line) => line.startsWith("ADD "));
   expect(lines.filter((line) => /https?:\/\//.test(line))).toEqual(added);
-  expect(added.map((line) => /^ADD --checksum=sha256:[0-9a-f]{64} https:\/\/snapshot\.debian\.org\/archive\/debian\/\d{8}T\d{6}Z\/pool\/main\/\S+_amd64\.deb \/debs\/([a-z0-9]+)\.deb$/.exec(line)?.[1])).toEqual(["bubblewrap", "socat", "libwrap0", "git"]);
+  const pinned = (await readText(".bun-version")).trim();
+  // 받은 파일의 모드는 기본이 0600이라, 모드를 주지 않으면 역할 uid가 읽지 못한다.
+  expect(added.at(-1)!.replace(/sha256:[0-9a-f]{64} /, "sha256:<해시> ")).toBe(`ADD --checksum=sha256:<해시> --chmod=0644 https://raw.githubusercontent.com/oven-sh/bun/bun-v${pinned}/LICENSE.md /rootfs/usr/share/doc/bun/LICENSE.md`);
+  expect(added.slice(0, -1).map((line) => /^ADD --checksum=sha256:[0-9a-f]{64} https:\/\/snapshot\.debian\.org\/archive\/debian\/\d{8}T\d{6}Z\/pool\/main\/\S+_amd64\.deb \/debs\/([a-z0-9]+)\.deb$/.exec(line)?.[1])).toEqual(["bubblewrap", "socat", "libwrap0", "git"]);
 });
 
 test("작성 이미지: 진입점을 autoload 없이 glibc 대상으로 컴파일하고, 파일과 실행의 검사를 빠뜨리지 않는다", async () => {
@@ -54,8 +57,9 @@ test("작성 이미지: 진입점을 autoload 없이 glibc 대상으로 컴파�
   const files = chain((await stage("image-check")).lines.at(-1)!);
   for (const variable of ["managed", "tools", "raised", "writable"]) expect(files).toContain(`test -z "$${variable}"`);
   for (const variable of ["mounts", "owned", "programs"]) expect(files.filter((part) => part.startsWith(`test "$${variable}" = `))).toHaveLength(1);
-  // 받은 패키지마다 저작권 글이 이미지에 남는다.
-  for (const name of ["bubblewrap", "socat", "libwrap0", "git"]) expect(files).toContain(`test -s /rootfs/usr/share/doc/${name}/copyright`);
+  // 받은 패키지와 Bun의 저작권 글, 그 글들이 이름으로 가리키는 전문이 이미지에 남는다.
+  for (const name of ["bubblewrap/copyright", "socat/copyright", "libwrap0/copyright", "git/copyright", "bun/LICENSE.md"]) expect(files).toContain(`test -s /rootfs/usr/share/doc/${name}`);
+  for (const name of ["GPL-2", "LGPL-2", "LGPL-2.1", "Apache-2.0"]) expect(files).toContain(`test -s /rootfs/usr/share/common-licenses/${name}`);
   const { lines } = await stage("run-check");
   expect(lines).toHaveLength(1);
   const started = chain(lines[0]!);

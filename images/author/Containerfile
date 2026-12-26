@@ -35,6 +35,9 @@ ADD --checksum=sha256:cde12afa15d6b1556c5e0564d22edf3b99e6b8fa94c59ccd8b8eebbb62
 ADD --checksum=sha256:3e35662fd5c46add561703e54031a1d8ad9df45811927689f0a51122b13be722 https://snapshot.debian.org/archive/debian/20261220T000000Z/pool/main/g/git/git_2.47.3-0+deb13u1_amd64.deb /debs/git.deb
 COPY --from=base-files / /rootfs/
 COPY --from=author-build --chmod=0555 /out/olive-author /rootfs/opt/olive/olive-author
+# Bun의 저작권 글. 역할 프로그램에 든 Bun과 검증 명령의 Bun이 같은 판이라 하나로 둘을 덮는다. oven/bun 이미지에는 이 글이 없다.
+# 이 글은 함께 링크된 것(JavaScriptCore 등)의 라이선스를 이름과 링크로만 적는다. LGPL과 Apache의 전문은 바탕의 common-licenses에 있다.
+ADD --checksum=sha256:362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd --chmod=0644 https://raw.githubusercontent.com/oven-sh/bun/bun-v1.4.5/LICENSE.md /rootfs/usr/share/doc/bun/LICENSE.md
 # 패키지에서 쓰는 파일만 옮긴다. git은 실행 파일 하나다: 원격 도우미와 perl 스크립트는 필요 없다.
 # 저작권 글도 함께 옮긴다. 공개 레지스트리에 올리는 이미지라, 이 도구들의 라이선스(GPL, LGPL 등)가 그 글을 함께 줄 것을 요구한다.
 RUN mkdir /pkg \
@@ -64,7 +67,9 @@ RUN echo "f05d28a3862f4b84395c7fa32480b835dd47482e80b7e7a49a115227f0c06083  /roo
   && writable="$(find /rootfs \( -type f -o -type d \) \( -perm -0002 -o -user 10002 -o -group 10002 \) -print)" && test -z "$writable" \
   && test -s /rootfs/usr/share/doc/bubblewrap/copyright && test -s /rootfs/usr/share/doc/socat/copyright \
   && test -s /rootfs/usr/share/doc/libwrap0/copyright && test -s /rootfs/usr/share/doc/git/copyright \
-  && test -s /rootfs/usr/share/common-licenses/GPL-2 \
+  && test -s /rootfs/usr/share/doc/bun/LICENSE.md \
+  && test -s /rootfs/usr/share/common-licenses/GPL-2 && test -s /rootfs/usr/share/common-licenses/LGPL-2 \
+  && test -s /rootfs/usr/share/common-licenses/LGPL-2.1 && test -s /rootfs/usr/share/common-licenses/Apache-2.0 \
   && test -s /rootfs/etc/ssl/certs/ca-certificates.crt
 
 # 최종 이미지의 파일과 설정. run-check와 최종 단계가 함께 이 위에 서므로, 검사하는 사용자와 환경이 올라가는 이미지의 것이다.
