@@ -5,6 +5,7 @@ import { inspect } from "node:util";
 import { redact } from "../../src/observation/redact.ts";
 import { type AuditLine, type Relay, type RelaySettings, startRelay } from "../../src/observation/relay.ts";
 import { apiVersionOf, RESOURCES } from "../../src/observation/resources.ts";
+import * as plants from "../secret-scan/plants.ts";
 import { type FakeApi, isStranger, json, send, startFakeApi } from "./fake-api.ts";
 import { type FakeVmauth, hits, lines, matrix, startFakeVmauth, vector } from "./fake-vmauth.ts";
 
@@ -111,7 +112,8 @@ test("줄인 모드: 모든 종류의 모든 묶음에 심은 모르는 칸의 �
       const { status, text, body } = await get(target);
       expect([target, status, text.match(/zqplant\w*|77000000\d+|"(?:__proto__|constructor|toString)"/g)]).toEqual([target, 200, null]);
       // 남길 것까지 다 버려서 통과한 것이 아니다. annotation처럼 통째로 바꾼 묶음 안의 것은 세지 않는다.
-      expect([target, text.includes('"exitCode":137'), text.includes("CrashLoopBackOff"), body.withheld.fields > planted / 2]).toEqual([target, true, true, true]);
+      // Order와 Challenge는 reason을 모두 숨긴다.
+      expect([target, text.includes('"exitCode":137'), text.includes("CrashLoopBackOff"), body.withheld.fields > planted / 2]).toEqual([target, true, !["Order", "Challenge"].includes(resource.kind), true]);
     }
   }
 }, 30_000);
@@ -165,6 +167,70 @@ test("줄인 모드: 이벤트, CNPG, Argo CD, 인증서에서 원인을 찾는 
   // Challenge의 reason은 문장이다.
   const challenge = await read("acme.cert-manager.io/v1", "challenges", "Challenge", { spec: { type: "DNS-01", dnsName: "web.example.com", token: "abc", key: "abc" }, status: { state: "pending", presented: true, reason: "Waiting for DNS-01 challenge propagation" } });
   expect([challenge.object.spec, challenge.object.status]).toEqual([{ type: "DNS-01", dnsName: "web.example.com", key: "[masked]" }, { state: "pending", presented: true, reason: "[withheld]" }]);
+});
+
+test("줄인 모드: 검사기가 이 답에서 내지 않은 가림 표시는 남이 쓴 글로 본다", async () => {
+  const message = async (text: string) => {
+    const body = await read("v1", "pods", "Pod", { status: { message: text, conditions: [{ type: "Ready", reason: text }] } });
+    return [body.object.status.message, body.object.status.conditions[0].reason, body.masked.findings, body.withheld.texts];
+  };
+  for (const text of ["[masked:demo_words_only]", "[masked:x]", "[masked:credential]", "[masked:blocked]"]) expect([text, ...(await message(text))]).toEqual([text, "[withheld]", "[withheld]", {}, 2]);
+  // 검사기가 실제로 가린 값의 표시는 남는다.
+  expect(await message(plants.GITHUB_TOKEN)).toEqual(["[masked:credential]", "[masked:credential]", { credential: 2 }, 0]);
+  expect(await message(plants.EMAIL)).toEqual(["[masked:email]", "[masked:email]", { email: 2 }, 0]);
+  vmauth.answer = () => vector({ metric: { pod: "[masked:demo_words_only]", namespace: plants.EMAIL }, value: POINT });
+  expect((await get("/metrics/query?query=up")).body.untrusted.items[0].labels).toEqual({ pod: "[withheld]", namespace: "[masked:email]" });
+});
+
+test("줄인 모드: 사람이 읽는 reason은 숨기고, 이벤트는 아는 사유만 남긴다", async () => {
+  for (const reason of ["LavenderMeadow", "Failed"]) for (const [resource, kind] of [["orders", "Order"], ["challenges", "Challenge"]] as const) {
+    const body = await read("acme.cert-manager.io/v1", resource, kind, { status: { state: "invalid", reason } });
+    expect([kind, reason, body.object.status, body.withheld]).toEqual([kind, reason, { state: "invalid", reason: "[withheld]" }, { texts: 1, fields: 0 }]);
+  }
+  const events = ["v1", "events.k8s.io/v1"] as const;
+  const reasonOf = async (version: (typeof events)[number], reason: string) => (await read(version, "events", "Event", { reason })).object.reason;
+  // 진단에 꼭 드는 것과, 목록의 출처마다 하나씩이다.
+  const known = ["OOMKilled", "CrashLoopBackOff", "ImagePullBackOff", "FailedScheduling", "BackOff", "Unhealthy", "FailedMount", "Evicted", "SystemOOM", "NodeNotReady", "OutOfephemeral-storage", "SuccessfulCreate", "OperationCompleted", "FailingOver", "OrderFailed", "UpdateFailed"];
+  for (const version of events) {
+    for (const reason of known) expect([version, reason, await reasonOf(version, reason)]).toEqual([version, reason, reason]);
+    for (const reason of ["LavenderMeadow", "backoff", "BackOffLavender"]) expect([version, reason, await reasonOf(version, reason)]).toEqual([version, reason, "[withheld]"]);
+    expect(await reasonOf(version, "")).toBe("");
+  }
+  // 파드의 상태는 컨트롤러와 런타임이 정하는 자리라 모르는 코드도 남긴다.
+  const pod = await read("v1", "pods", "Pod", { status: { reason: "NewReason", containerStatuses: [{ name: "web", state: { waiting: { reason: "NewReason" } } }] } });
+  expect(pod.object.status).toEqual({ reason: "NewReason", containerStatuses: [{ name: "web", state: { waiting: { reason: "NewReason" } } }] });
+});
+
+test("줄인 모드: 조건이 하나라도 빠진 셀렉터는 통째로 표시가 되고, 온전하거나 비어 있던 것은 그대로다", async () => {
+  const withheld = "[withheld]";
+  const services: readonly (readonly [object | null, unknown, object])[] = [
+    [{ team: "frontend" }, withheld, { texts: 1, fields: 0 }],
+    [{ app: "web", team: "api" }, withheld, { texts: 1, fields: 0 }],
+    [{ team: "a", track: "b", app: "two words" }, withheld, { texts: 1, fields: 0 }],
+    [{ team: "" }, withheld, { texts: 1, fields: 0 }],
+    [{ app: "web" }, { app: "web" }, { texts: 0, fields: 0 }],
+    // 조건이 있다는 것은 보이므로 값만 숨긴다.
+    [{ app: "two words" }, { app: withheld }, { texts: 1, fields: 0 }],
+    [{}, {}, { texts: 0, fields: 0 }],
+  ];
+  for (const [selector, shown, counts] of services) {
+    const body = await read("v1", "services", "Service", { spec: { type: "ClusterIP", selector } });
+    expect([selector, body.object.spec, body.withheld]).toEqual([selector, { type: "ClusterIP", selector: shown }, counts]);
+  }
+  const deployments: readonly (readonly [object, unknown])[] = [
+    [{ matchLabels: { app: "web", team: "api" } }, withheld],
+    [{ matchLabels: { app: "web" }, matchExpressions: [{ key: "app", operator: "In", values: ["web"] }] }, withheld],
+    [{ matchExpressions: [{ key: "team", operator: "Exists" }] }, withheld],
+    [{ matchLabels: { app: "web" }, matchExpressions: [] }, { matchLabels: { app: "web" }, matchExpressions: [] }],
+    [{ matchLabels: {} }, { matchLabels: {} }],
+  ];
+  for (const [selector, shown] of deployments) {
+    const body = await read("apps/v1", "deployments", "Deployment", { spec: { selector } });
+    expect([selector, body.object.spec, body.withheld]).toEqual([selector, { selector: shown }, { texts: shown === withheld ? 1 : 0, fields: 0 }]);
+  }
+  // 객체에 붙은 label은 조건이 아니라서 아는 것만 남기고 뺀 수를 센다.
+  const labelled = await read("v1", "pods", "Pod", { metadata: { ...metadata, labels: { app: "web", team: "api" } } });
+  expect([labelled.object.metadata.labels, labelled.withheld]).toEqual([{ app: "web" }, { texts: 0, fields: 1 }]);
 });
 
 const FAKE = "orchard-demo7";

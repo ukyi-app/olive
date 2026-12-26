@@ -1,7 +1,9 @@
 // 줄인 모드: 앱과 사람이 쓴 글을 주지 않고 사실(수, 시각, 이름, 정해진 낱말)만 남긴다. 가림(redact.ts)이 끝난 값을 받아 아는 칸만 옮겨 적는다.
 // 가림은 "비밀로 보이는 것을 지운다"라 모르는 꼴을 놓치고, 이 파일은 "아는 것만 남긴다"라 모르는 꼴이 나갈 길이 없다. 그래서 칸의 이름과 값의 꼴이 둘 다 맞아야 남긴다.
 // 표에 칸을 더할 때는 그 이름이 다른 종류의 객체에서 자유 글로 쓰이지 않는지 본다: 표는 자리가 아니라 이름에 건다. 값을 누구나 정하는 묶음(label, annotation, env)의 부모를 NODES에 넣지 않는다.
-import { FIELD_MASK, type redact } from "./redact.ts";
+import { maskOf } from "../secret-scan/mark.ts";
+import { EVENT_REASONS } from "./event-reasons.ts";
+import { FIELD_MASK, type Redaction, type redact } from "./redact.ts";
 
 export const WITHHELD_MARK = "[withheld]";
 
@@ -106,6 +108,13 @@ const TEXT = table([
   [matches(/^[0-9A-F]{1,8}\/[0-9A-F]{1,8}$/), "beginLSN endLSN"],
 ]);
 
+// reason이 코드가 아니라 사람이 읽는 글인 종류. 글도 영문 한 낱말일 수 있어 REASON의 꼴로는 가를 수 없다. Order와 Challenge에는 발급 기관의 답이 든다.
+const REASON_OF_KIND: ReadonlyMap<string, Shape> = new Map<string, Shape>([
+  ["Event", (text) => EVENT_REASONS.has(text)],
+  ["Order", () => false],
+  ["Challenge", () => false],
+]);
+
 // 수와 참거짓으로 남기는 칸.
 const SCALARS: ReadonlySet<string> = new Set(names(`
   replicas readyReplicas updatedReplicas availableReplicas unavailableReplicas currentReplicas terminatingReplicas collisionCount observedGeneration generation revisionHistoryLimit progressDeadlineSeconds minReadySeconds paused partition
@@ -173,13 +182,19 @@ const LABELS = table([
 const NO_LABELS: typeof LABELS = new Map();
 
 // 가림이 통째로 바꾼 값은 그 표시를 남긴다. 가린 것과 보여 주지 않은 것은 뜻이 다르다.
-const isMask = (text: string) => text === FIELD_MASK || /^\[masked:[a-z_]{1,32}\]$/.test(text);
+// 종류는 이 객체에서 실제로 가린 것(findings)만 받는다: 꼴만 보면 앱이 적은 "[masked:아무_글]"이 나간다.
+const marksOf = ({ findings }: Redaction): ReadonlySet<string> => new Set([FIELD_MASK, ...Object.keys(findings).map(maskOf)]);
 
 const isEmpty = (value: unknown) => value === null || value === "" || (typeof value === "object" && Object.keys(value as object).length === 0);
 
 class Keeper {
   texts = 0;
   fields = 0;
+
+  constructor(
+    private readonly kind: string,
+    private readonly marks: ReadonlySet<string>,
+  ) {}
 
   withhold(): string {
     this.texts += 1;
@@ -188,17 +203,17 @@ class Keeper {
 
   // 빈 글은 숨긴 것이 없으므로 그대로 둔다: "메시지가 비었다"는 사실이다.
   text(value: string, shape: Shape): string {
-    return value === "" || isMask(value) || shape(value) ? value : this.withhold();
+    return value === "" || this.marks.has(value) || shape(value) ? value : this.withhold();
   }
 
   // 표에 없으면 undefined다.
   field(key: string, value: unknown): unknown {
-    if (TEXTS.has(key)) return isEmpty(value) || (typeof value === "string" && isMask(value)) ? value : this.withhold();
+    if (TEXTS.has(key)) return isEmpty(value) || (typeof value === "string" && this.marks.has(value)) ? value : this.withhold();
     if (value === null) return TEXT.has(key) || SCALARS.has(key) || NODES.has(key) ? null : undefined;
     if (Array.isArray(value)) return this.list(key, value);
-    if (isObject(value)) return LABEL_MAPS.has(key) ? this.labels(value) : NODES.has(key) ? this.object(value) : undefined;
+    if (isObject(value)) return LABEL_MAPS.has(key) ? (key === "labels" ? this.labels(value) : this.selector(value)) : NODES.has(key) ? this.object(value) : undefined;
     if (typeof value !== "string") return SCALARS.has(key) ? value : undefined;
-    const shape = TEXT.get(key);
+    const shape = (key === "reason" ? REASON_OF_KIND.get(this.kind) : undefined) ?? TEXT.get(key);
     if (shape !== undefined) return this.text(value, shape);
     return SCALARS.has(key) || NODES.has(key) || LABEL_MAPS.has(key) ? this.text(value, () => false) : undefined;
   }
@@ -214,9 +229,21 @@ class Keeper {
     return this.entries(value, (key, child) => this.field(key, child));
   }
 
+  // 조건이 하나라도 빠지면 남은 조건만으로 더 많은 것을 고르는 다른 셀렉터가 된다. 그래서 통째로 표시로 바꾼다.
+  selector(value: Json): Json | string {
+    const { texts, fields } = this;
+    const kept = this.labels(value);
+    if (this.fields === fields) return kept;
+    this.texts = texts;
+    this.fields = fields;
+    return this.withhold();
+  }
+
   labels(value: Json): Json {
     return this.entries(value, (key, child) => {
       if (LABEL_KEYS.has(key)) return typeof child === "string" ? this.text(child, NAME) : undefined;
+      // 빈 목록은 조건이 아니라서 빠진 것으로 세지 않는다.
+      if (key === "matchExpressions" && Array.isArray(child) && child.length === 0) return child;
       return key === "matchLabels" && isObject(child) ? this.labels(child) : undefined;
     });
   }
@@ -246,7 +273,7 @@ export function createFactsView(mask: typeof redact, source: "kubernetes" | "log
   return {
     mask: (input, kind) => {
       const masked = mask(input, kind);
-      const keeper = new Keeper();
+      const keeper = new Keeper(kind, marksOf(masked));
       const all = isObject(masked.value) ? masked.value : {};
       const value =
         source === "kubernetes"

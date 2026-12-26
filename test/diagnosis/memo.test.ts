@@ -238,25 +238,31 @@ test("모델의 글과 조회문을 모두 뺄 때도 본 곳과 못 본 것의 
 });
 
 const NO_TEXT = "로그와 메시지의 글은 보지 않았다.";
+const SOME_TEXT = "일부 조회에서는 로그와 메시지의 글을 볼 수 없었다.";
 const limitOf = (over: Partial<MemoInput>) => texts(over).filter((text) => text.startsWith("한계:"));
 
-test("한계: 글을 뺀 답이나 로그 원문의 거절이 하나라도 있으면 글을 보지 않았다고 코드가 적는다", () => {
+test("한계: 글을 볼 수 없던 조회가 있으면 코드가 적고, 글까지 보여 준 조회와 섞였으면 일부라고 적는다", () => {
   const withheld = query({ withheld: true });
   const refused = query({ family: "logs", outcome: "failed", code: "log_text_withheld" });
   const metrics = query({ family: "metrics" });
-  const cases: readonly (readonly [string, readonly QueryRecord[], boolean])[] = [
-    ["줄인 모드의 답", [withheld], true],
-    ["0건인 줄인 모드의 답", [query({ family: "logs", withheld: true, empty: true })], true],
-    ["모드가 도중에 바뀜", [query(), withheld], true],
-    ["거절만", [refused], true],
-    ["거절과 다른 답", [refused, metrics], true],
+  const absent = query({ outcome: "absent", code: "not_found" });
+  const cases: readonly (readonly [string, readonly QueryRecord[], string | null])[] = [
+    ["줄인 모드의 답", [withheld], NO_TEXT],
+    ["0건인 줄인 모드의 답", [query({ family: "logs", withheld: true, empty: true })], NO_TEXT],
+    ["줄인 모드의 답과 거절", [withheld, refused], NO_TEXT],
+    ["모드가 도중에 바뀜", [query(), withheld], SOME_TEXT],
+    ["글을 일부 본 뒤 원문이 거절됨", [query({ family: "logs", outcome: "partial" }), refused], SOME_TEXT],
+    ["거절만", [refused], NO_TEXT],
+    ["거절과 다른 답", [refused, metrics], SOME_TEXT],
+    // 없다는 답과 실패로는 글을 봤다고 할 수 없다.
+    ["줄인 모드의 답과 대상 없음", [withheld, absent, query({ outcome: "failed", code: "unreachable" })], NO_TEXT],
     // 모드를 알 수 없는 끝에서도 글은 보지 않았다.
-    ["대상 없음만", [query({ outcome: "absent", code: "not_found" })], true],
-    ["모두 실패", [query({ outcome: "failed", code: "unreachable" })], true],
-    ["조회 없음", [], true],
-    ["글까지 보여 준 답", [query(), query({ family: "logs", outcome: "partial" }), metrics], false],
+    ["대상 없음만", [absent], NO_TEXT],
+    ["모두 실패", [query({ outcome: "failed", code: "unreachable" })], NO_TEXT],
+    ["조회 없음", [], NO_TEXT],
+    ["글까지 보여 준 답", [query(), query({ family: "logs", outcome: "partial" }), metrics], null],
   ];
-  for (const [label, queries, written] of cases) expect([label, limitOf({ queries }).map((text) => text.includes(NO_TEXT))]).toEqual([label, [written]]);
+  for (const [label, queries, written] of cases) expect([label, limitOf({ queries }).map((text) => [NO_TEXT, SOME_TEXT].filter((line) => text.includes(line)))]).toEqual([label, [written === null ? [] : [written]]]);
   expect(limitOf({ queries: [query(), query({ family: "logs" }), metrics] })).toEqual(["한계: 저장소 선언과는 대조하지 않았다."]);
 });
 
