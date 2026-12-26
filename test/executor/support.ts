@@ -97,6 +97,7 @@ export class FakeTransport implements Transport {
   // 봉투와 봉투 아닌 틀을 실은 차례대로 둔다.
   wire: (Envelope | Uint8Array)[] = [];
   closed = false;
+  unsent = () => 0;
   send(envelope: Envelope) {
     if (this.closed) throw new Error("closed");
     this.sent.push(envelope);

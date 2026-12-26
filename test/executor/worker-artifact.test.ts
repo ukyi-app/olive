@@ -10,7 +10,7 @@ import { parseProfile } from "../../src/executor/runtime.ts";
 import { WorkerExecutor } from "../../src/executor/worker.ts";
 import { ArtifactAssembler } from "../../src/transport/artifact.ts";
 import { createArtifactFrameDecoder } from "../../src/transport/framing.ts";
-import { credentialValue, fakeProfile, FakeTransport, fromSupervisor, onDiskEvents, reconnect, type Rig, type RigOptions, rig, scriptedIo, outboxWrite, sha256, start, syncReply, until } from "./support.ts";
+import { Clock, credentialValue, fakeProfile, FakeTransport, fromSupervisor, onDiskEvents, reconnect, type Rig, type RigOptions, rig, scratch, scriptedIo, outboxWrite, sha256, start, syncReply, T0, until } from "./support.ts";
 
 const MIB = 1_048_576;
 const HOURS = 3_600_000;
@@ -168,14 +168,130 @@ test("묶음 안에 그 실행의 자격 값이 있으면 원본을 두지 않�
   expect(originals(r)).toEqual([]);
 });
 
-test("원본이 바뀌었으면 바이트를 싣지 않고 기록을 남긴다. 결과는 그대로 가서 감독이 거절한다", async () => {
+// 원본을 읽지 못하는 동안을 흉내 낸다.
+async function unreadable(options: RigOptions = {}) {
   const lines: string[] = [];
-  const r = await author({ log: (line) => lines.push(line) });
+  const state = { broken: false, reads: 0 };
+  const inner: { spool?: ArtifactSpool } = {};
+  const spool: ArtifactSpool = {
+    put: (id, bytes) => inner.spool!.put(id, bytes),
+    read: (id) => (state.reads++, state.broken ? null : inner.spool!.read(id)),
+    prune: (keep) => inner.spool!.prune(keep),
+  };
+  const r = await author({ spool, log: (line) => lines.push(line), ...options });
+  inner.spool = createArtifactSpool(r.dir);
+  return { r, state, lines };
+}
+
+test("원본을 읽지 못하면 결과도 보내지 않는다. 60초 뒤에 다시 읽고, 읽히면 바이트와 결과를 함께 보낸다", async () => {
+  const { r, state, lines } = await unreadable();
+  state.broken = true;
+  const { runId } = await start(r);
+  await r.worker.idle();
+  expect(arrivals(r.transport)).toEqual([]);
+  // 종료 영수증은 원본과 상관없이 간다.
+  expect(r.transport.of("receipt_stopped")).toHaveLength(1);
+  const [id] = originals(r);
+  expect(lines).toEqual([`결과 묶음: 원본을 읽지 못했거나 달라져 결과를 보내지 않는다 run=${runId} report=${id}`]);
+  for (let i = 0; i < 59; i++) {
+    r.clock.advance(1_000);
+    r.worker.tick();
+  }
+  expect(state.reads).toBe(1);
+  state.broken = false;
+  r.clock.advance(1_000);
+  r.worker.tick();
+  expect(arrivals(r.transport)).toEqual([sha256(body(100_000))]);
+});
+
+test("원본이 없어지거나 달라졌으면 새 연결에서도 결과를 보내지 않고, 감독이 그 실행을 포기해 확정하면 자리를 놓으며, 보고는 168시간에 지운다", async () => {
+  const { r, lines } = await unreadable();
   const { id, runId } = await finished(r);
   writeFileSync(join(r.dir, "artifacts", id), "다른 바이트");
   await reconnect(r, 0);
-  expect(arrivals(r.transport)).toEqual([null]);
-  expect(lines).toContain(`결과 묶음: 원본이 없거나 달라졌다 run=${runId} report=${id}`);
+  expect(arrivals(r.transport)).toEqual([]);
+  expect(lines).toEqual([`결과 묶음: 원본을 읽지 못했거나 달라져 결과를 보내지 않는다 run=${runId} report=${id}`]);
+  await r.connection.receive(fromSupervisor(r.clock, r.worker.name, "result_finalize", { run_id: runId, outcome: "failed", result_digest: null, stored_at: r.clock.now() }, { stop_generation: 0, run_generation: 1 }));
+  expect(r.transport.of("receipt_cleaned")).toHaveLength(1);
+  expect(r.store.run(runId)!.state).toBe("finalized");
+  r.clock.advance(168 * HOURS);
+  await r.worker.eraseBodies();
+  expect([originals(r), r.store.unacked().filter((entry) => entry.action === "report_result")]).toEqual([[], []]);
+});
+
+test("프로필에서 묶음을 끄고 다시 떠도 전에 맡은 묶음의 결과를 바이트 없이 보내지 않는다", async () => {
+  const first = await author();
+  await finished(first);
+  const again = await author({ dir: first.dir, clock: first.clock, carries: false });
+  expect(arrivals(again.transport)).toEqual([]);
+  expect(originals(again)).toHaveLength(1);
+});
+
+test("앞서 실은 것이 아직 나가지 않았으면 같은 묶음을 그 위에 쌓지 않고, 비면 다음 박자에 보낸다", async () => {
+  const r = await author();
+  await finished(r);
+  let unsent = 32_769;
+  r.transport.unsent = () => unsent;
+  for (let i = 0; i < 3; i++) {
+    r.clock.advance(60_000);
+    r.worker.tick();
+  }
+  expect(arrivals(r.transport)).toHaveLength(1);
+  unsent = 32_768;
+  r.worker.tick();
+  expect(arrivals(r.transport)).toHaveLength(2);
+});
+
+test("묶음이 없는 작성 보고는 영수증과 같은 10초 간격으로 다시 간다", async () => {
+  const r = await author({ artifact: undefined });
+  await finished(r);
+  r.clock.advance(10_000);
+  r.worker.tick();
+  expect(arrivals(r.transport)).toEqual([null, null]);
+});
+
+test("저장 장애가 168시간 이어졌다가 풀려 보고가 본문 없이 적히면, 보류한 송신이 있어도 원본까지 지운다", async () => {
+  const disk = scriptedIo();
+  const heal = disk.fail(outboxWrite("report_result"));
+  const r = await author({ io: disk.io });
+  await start(r);
+  await r.worker.idle();
+  r.clock.advance(168 * HOURS);
+  r.worker.tick();
+  heal();
+  expect(await r.worker.flush()).toBe(true);
+  expect(originals(r)).toHaveLength(1);
+  r.worker.tick();
+  await until(() => originals(r).length === 0);
+});
+
+test("원본 폴더를 처음 만들 때 그 이름을 저장소에 내리지 못하면 맡지 않고, 내려질 때까지 다시 한다", async () => {
+  const dir = scratch();
+  const spool = createArtifactSpool(dir);
+  // 쓰기와 지나가기만 되고 폴더를 열어 내릴 수는 없다.
+  chmodSync(dir, 0o300);
+  for (const id of ["a", "b"]) await expect(spool.put(id, body(3))).rejects.toThrow("EACCES");
+  chmodSync(dir, 0o700);
+  await spool.put("c", body(3));
+  expect(spool.read("c")).toEqual(body(3));
+});
+
+test("묶음이 없는 결과의 종료 시각은 결과를 검사하기 전에 읽는다", async () => {
+  class Ticking extends Clock {
+    ticking = false;
+    override now = () => (this.ticking ? ++this.t : this.t);
+  }
+  const clock = new Ticking();
+  const r = await rig({ clock });
+  const survivors = r.cleanup.survivors.bind(r.cleanup);
+  r.cleanup.survivors = async () => {
+    const left = await survivors();
+    clock.ticking = true;
+    return left;
+  };
+  await start(r);
+  await r.worker.idle();
+  expect(r.transport.of("receipt_stopped")[0]!.body.stopped_at).toBe(T0 + 1);
 });
 
 test("쓰다 끊긴 임시 파일과 보고가 없는 원본은 정리가 지우고, 지우지 못하면 다음 박자가 다시 한다", async () => {

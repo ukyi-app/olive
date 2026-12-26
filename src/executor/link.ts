@@ -29,6 +29,8 @@ export interface Transport {
   send(envelope: Envelope): void;
   // 봉투가 아닌 틀 하나를 그대로 싣는다. 결과 묶음을 나르는 실행기만 부른다.
   sendValue?(frame: Uint8Array): void;
+  // 실었지만 아직 나가지 않은 바이트 수. 없으면 0으로 본다.
+  unsent?(): number;
   close(): void;
 }
 
@@ -109,6 +111,10 @@ export class ExecutorLink implements Outlet {
     if (this.live()) this.current!.transmitValue(frame);
   }
 
+  unsent(): number {
+    return this.current?.unsent() ?? 0;
+  }
+
   drop(epoch: number): void {
     if (this.current !== null && this.current.epoch === epoch) this.current.close();
   }
@@ -176,6 +182,10 @@ export class Connection {
     } catch {
       this.close();
     }
+  }
+
+  unsent(): number {
+    return this.transport.unsent?.() ?? 0;
   }
 
   expireIfDue(): void {

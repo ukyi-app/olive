@@ -692,6 +692,10 @@ class Wire implements Transport {
     }
   }
 
+  unsent(): number {
+    return this.socket.writableLength;
+  }
+
   // link가 이 연결을 닫는다.
   close(): void {
     this.owner.shut(this, "link_closed");

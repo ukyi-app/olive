@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { removeDurable, writeDurable } from "./store.ts";
+import { removeDurable, syncDir, writeDurable } from "./store.ts";
 
 export interface ArtifactSpool {
   // 디스크에 내린 뒤 돌아온다. 못 쓰면 거절한다.
@@ -17,9 +17,13 @@ export interface ArtifactSpool {
 
 export function createArtifactSpool(storeDir: string): ArtifactSpool {
   const dir = join(storeDir, "artifacts");
+  let rooted = false;
   return {
     async put(reportId, bytes) {
       await mkdir(dir, { recursive: true, mode: 0o700 });
+      // 폴더의 이름이 저장소에 남지 않으면 안의 원본도 함께 사라진다. 앞 프로세스가 내렸는지 모르므로 폴더가 있어도 한 번은 내린다.
+      if (!rooted) await syncDir(storeDir);
+      rooted = true;
       await writeDurable(join(dir, reportId), bytes);
     },
     read(reportId) {

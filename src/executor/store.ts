@@ -221,7 +221,12 @@ export async function writeDurable(path: string, data: string | Uint8Array): Pro
     await rm(temporary, { force: true }).catch(() => {});
     throw error;
   }
-  const dir = await open(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
+  await syncDir(dirname(path));
+}
+
+// 폴더 안의 이름을 디스크에 내린다.
+export async function syncDir(path: string): Promise<void> {
+  const dir = await open(path, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     await dir.sync();
   } finally {
@@ -236,12 +241,7 @@ async function createMarker(path: string): Promise<void> {
 
 export async function removeDurable(path: string): Promise<void> {
   await rm(path, { force: true });
-  const dir = await open(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
-  try {
-    await dir.sync();
-  } finally {
-    await dir.close();
-  }
+  await syncDir(dirname(path));
 }
 
 function parseRestart(text: string): RestartRequest {

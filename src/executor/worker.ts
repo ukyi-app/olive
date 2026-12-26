@@ -31,7 +31,8 @@ import {
   type Verified,
   type VerifyContext,
 } from "../contract/v1/index.ts";
-import { ARTIFACT_MAX_BYTES, artifactClaim, artifactFrames, artifactRef, sha256Hex } from "../transport/artifact.ts";
+import { ARTIFACT_MAX_BYTES, type ArtifactClaim, artifactClaim, artifactFrames, artifactRef, sha256Hex } from "../transport/artifact.ts";
+import { ARTIFACT_PIECE_MAX_BYTES } from "../transport/framing.ts";
 import type { ArtifactSpool } from "./artifact-spool.ts";
 import type { BriefSource } from "./brief-inbox.ts";
 import type { ProcessCleanup } from "./containment.ts";
@@ -67,6 +68,8 @@ export interface Outlet {
   send(envelope: Envelope): void;
   // 결과 조각 틀 하나를 싣는다. 결과 묶음을 나르는 실행기만 부른다.
   sendValue?(frame: Uint8Array): void;
+  // 지금 연결에 실었지만 아직 나가지 않은 바이트 수.
+  unsent?(): number;
   // 그 연결을 닫는다(세대 저장 실패). 지금 연결이 아니면 아무 일도 없다. 다시 맞추는 것은 새 연결에서다.
   drop(epoch: number): void;
   // 맞춤 중인 연결까지 지금 연결을 닫는다(nonce 기록 장애: 그 연결에서 비상 종료를 놓쳤을 수 있다).
@@ -627,7 +630,7 @@ export class WorkerExecutor implements LinkPeer {
     }
     void this.transition(runId, { state: "checking", exit });
     // 원본을 쓰는 기다림은 앞선 사건을 찾기 전에 끝낸다. 찾은 뒤에 기다리면 그 사이 생긴 사건을 두 번 만들 수 있다.
-    const made = exit !== "completed" || stdout === null ? null : artifact === undefined ? { id: randomUUID(), result: this.readResult(stdout, credential) } : await this.withArtifact(stdout, credential, artifact);
+    const carried = exit === "completed" && stdout !== null && artifact !== undefined ? await this.withArtifact(stdout, credential, artifact) : undefined;
     const prior = (action: OutboxAction) => this.store.validEvents(runId).find((entry) => entry.action === action);
     const stopped = prior("receipt_stopped");
     const report = prior("report_result");
@@ -635,8 +638,9 @@ export class WorkerExecutor implements LinkPeer {
     if (stopped === undefined) events.push(this.event("receipt_stopped", runId, { run_id: runId, remaining_processes: 0, exit, stopped_at: this.now() }));
     let state: StoredRunState = launched ? "failed_stopped" : "not_started";
     if (report !== undefined) state = "ready_result";
-    else if (made !== null) {
-      events.push(this.event("report_result", runId, { run_id: runId, result: made.result }, null, made.id));
+    else if (exit === "completed" && stdout !== null) {
+      // 묶음이 없는 결과는 종료 영수증의 시각을 읽은 뒤에 검사한다. 검사가 먼저면 걸린 만큼 stopped_at이 늦고, 다시 뜬 뒤 본문을 지우는 때도 밀린다.
+      events.push(this.event("report_result", runId, { run_id: runId, result: carried?.result ?? this.readResult(stdout, credential) }, null, carried?.id));
       state = "ready_result";
     }
     await this.transition(runId, { state, exit }, events);
@@ -726,26 +730,33 @@ export class WorkerExecutor implements LinkPeer {
   async pruneArtifacts(): Promise<void> {
     if (this.artifacts === null) return;
     this.pruneDue = false;
-    const waiting = (entry: OutboxEntry) => entry.action === "report_result" && !entry.acked && entry.erased === undefined && artifactClaim((entry.body.result as Result).refs) !== null;
     try {
-      const reports = new Map(this.store.outboxAll().map((entry) => [entry.id, waiting(entry)]));
+      const reports = new Map(this.store.outboxAll().map((entry) => [entry.id, !entry.acked && this.claimOf(entry) !== null]));
       await this.artifacts.prune((id) => reports.get(id) ?? this.spooled.has(id));
     } catch {
       this.pruneDue = true;
     }
   }
 
-  // 그 보고의 묶음을 처음부터 싣는다. 원본을 읽지 못해도 결과는 보낸다: 감독이 바이트 없음으로 거절해 드러난다.
-  private sendArtifact(entry: OutboxEntry): void {
-    if (this.artifacts === null || entry.action !== "report_result") return;
+  // 그 보고가 가리키는 묶음. 작성 역할이 아니거나, 묶음이 없거나, 본문을 지운 보고는 null이다. 프로필의 artifact는 보지 않는다: 칸을 끄고
+  // 다시 떠도 전에 맡은 묶음의 결과를 바이트 없이 보내지 않는다.
+  private claimOf(entry: OutboxEntry): ArtifactClaim | null {
+    if (this.profile.role !== "code_author" || entry.action !== "report_result" || entry.erased !== undefined) return null;
     const claim = artifactClaim((entry.body.result as Result).refs);
-    if (claim === null || claim === "invalid") return;
-    const bytes = this.artifacts.read(entry.id);
-    if (bytes === null || bytes.length !== claim.length || sha256Hex(bytes) !== claim.digest) {
-      this.options.log?.(`결과 묶음: 원본이 없거나 달라졌다 run=${entry.run_id} report=${entry.id}`);
-      return;
+    return claim === "invalid" ? null : claim;
+  }
+
+  // 그 보고의 묶음을 처음부터 싣는다. 거짓이면 싣지 못했으므로 결과도 보내지 않는다: 묶음을 모르는 판의 감독은 결과만 가도 받아 확인하고,
+  // 그 확인이 원본을 지운다. 읽기가 돌아오면 다음 다시 보내기가 잇는다. 원본이 정말 없어졌으면 그 실행은 감독에서 결과를 기다리는 채로 남아
+  // 관리자가 포기하고, 보고는 본문의 보관 상한에 지워진다.
+  private sendArtifact(entry: OutboxEntry, claim: ArtifactClaim): boolean {
+    const bytes = this.artifacts?.read(entry.id) ?? null;
+    if (bytes === null || bytes.length !== claim.length || sha256Hex(bytes) !== claim.digest || this.outlet.sendValue === undefined) {
+      this.options.log?.(`결과 묶음: 원본을 읽지 못했거나 달라져 결과를 보내지 않는다 run=${entry.run_id} report=${entry.id}`);
+      return false;
     }
-    for (const frame of artifactFrames(entry.run_id, claim.digest, bytes)) this.outlet.sendValue?.(frame);
+    for (const frame of artifactFrames(entry.run_id, claim.digest, bytes)) this.outlet.sendValue(frame);
+    return true;
   }
 
   private async onCancel(header: Header, body: Bodies["task_cancel"], epoch: number): Promise<void> {
@@ -968,7 +979,7 @@ export class WorkerExecutor implements LinkPeer {
     if (active !== undefined && record !== undefined && (record.state === "preparing" || record.state === "running")) this.expire(active, record);
     const resendMs = this.options.resendMs ?? limits.RENEW_INTERVAL_MS;
     for (const entry of this.store.unacked()) {
-      const wait = this.artifacts !== null && entry.action === "report_result" ? Math.max(resendMs, ARTIFACT_RESEND_MS) : resendMs;
+      const wait = this.claimOf(entry) !== null ? Math.max(resendMs, ARTIFACT_RESEND_MS) : resendMs;
       if (now - (this.lastSent.get(entry.id) ?? Number.NEGATIVE_INFINITY) >= wait) this.transmit(entry);
     }
     if (this.pruneDue) void this.pruneArtifacts();
@@ -998,6 +1009,7 @@ export class WorkerExecutor implements LinkPeer {
     this.flushing ??= (async () => {
       try {
         const written = await this.store.flush();
+        this.pruneDue ||= written.some((entry) => entry.erased !== undefined);
         // 장애 중에 보류한 송신이 있으면 회복한 뒤 저장된 차례대로 모두 다시 보낸다(이번에 적은 사건도 그 안에 있다).
         if (this.heldSends && this.store.healthy()) {
           this.heldSends = false;
@@ -1144,6 +1156,9 @@ export class WorkerExecutor implements LinkPeer {
       this.heldSends = true;
       return;
     }
+    const claim = this.claimOf(entry);
+    // 앞서 실은 묶음이 아직 나가는 중이면 그 위에 쌓지 않는다. 보낸 때를 적지 않으므로 다음 tick이 다시 본다.
+    if (claim !== null && (this.outlet.unsent?.() ?? 0) > ARTIFACT_PIECE_MAX_BYTES) return;
     let envelope: Envelope;
     try {
       envelope = this.seal(entry.action, entry.body, entry.run_generation);
@@ -1153,8 +1168,7 @@ export class WorkerExecutor implements LinkPeer {
       return;
     }
     // 바이트가 먼저, 결과가 나중이다. 감독은 바이트를 보관한 결과만 받는다.
-    this.sendArtifact(entry);
-    this.outlet.send(envelope);
+    if (claim === null || this.sendArtifact(entry, claim)) this.outlet.send(envelope);
     this.lastSent.set(entry.id, this.now());
   }
 
