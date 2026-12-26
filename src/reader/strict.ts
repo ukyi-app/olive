@@ -70,10 +70,13 @@ function parsed(text: string, reviver?: (key: string, value: unknown) => unknown
 function checkKeys(text: string): void {
   const open: Set<string>[] = [];
   const colon = /[ \t\n\r]*:/y;
+  const closing = /[ \t\n\r]*[\]}]/y;
   for (let at = 0; at < text.length; at++) {
     const character = text[at];
     if (character === "{" || character === "[") {
-      if (open.push(new Set()) > limits.MAX_DEPTH) refuseShape("not_json");
+      closing.lastIndex = at + 1;
+      // 상한은 값의 깊이다. 가장 깊은 값이 빈 배열이나 빈 객체면 괄호가 하나 더 있다.
+      if (open.push(new Set()) > limits.MAX_DEPTH && !closing.test(text)) refuseShape("not_json");
     } else if (character === "}" || character === "]") open.pop();
     else if (character === '"') {
       const start = at++;

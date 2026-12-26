@@ -265,10 +265,10 @@ test("수집: 받을 수 없는 파일은 까닭의 이름으로 끝난다", asy
 
 // 큰 응답은 틀 디코더의 상한에 들지 않아 strict.ts에 따로 읽는 코드가 있다.
 test("수집: 큰 JSON을 읽는 규칙이 틀 디코더와 같다", () => {
-  const nested = (depth: number) => `${"[".repeat(depth)}1${"]".repeat(depth)}`;
+  const nested = (depth: number, leaf = "1") => `${"[".repeat(depth)}${leaf}${"]".repeat(depth)}`;
   const samples = [
     '{"a":1,"b":{"a":[{"a":1},{"a":2}]}}', '{"a":1,"a":2}', '{"a":1,"\\u0061":2}', '{"a" \n:1,"b":"a","a"\t:2}', '{"a":{"b":1},"a":2}', '[{"a":1},{"a":1}]', '{"a":"\\"a\\":","b":"\\\\"}', '["a","a"]', '{"a":"a:","c":[]}',
-    '{"__proto__":1,"__proto__":2}', nested(16), nested(17), nested(18), "\ufeff{}", "", "{", '{"a"', '"\\', '"\\x"', '{"a":1}]', "}{", "01", "NaN", '{"a":1,}', '["a":1]', "\u00a0{}",
+    '{"__proto__":1,"__proto__":2}', nested(16), nested(17), nested(18), ...["[]", "{}", "[ \n]", "[1]", '{"a":1}', "[[]]"].flatMap((leaf) => [nested(15, leaf), nested(16, leaf), nested(17, leaf)]), "\ufeff{}", "", "{", '{"a"', '"\\', '"\\x"', '{"a":1}]', "}{", "01", "NaN", '{"a":1,}', '["a":1]', "\u00a0{}",
   ];
   const outcome = (read: () => unknown) => settle(() => ({ value: read() }));
   for (const sample of samples) expect([sample, outcome(() => decodeLargeJson(encode(sample)))]).toEqual([sample, outcome(() => decodeJson(encode(sample), BATCH_MAX_BYTES))]);
