@@ -240,7 +240,7 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     }
   }
 
-  // 세션 실행기는 입력을 넣은 뒤에 영수증을 내므로 모델의 호출이 영수증보다 먼저 올 수 있다. 그 입력의 영수증이 오거나 상한이 지나면 풀린다.
+  // 세션 실행기는 입력을 본체에 넣은 뒤에 영수증을 내므로 모델의 호출이 영수증보다 먼저 올 수 있다. 그 입력의 영수증이 오거나 상한이 지나면 풀린다.
   // 어느 쪽으로 풀렸는지는 답에 쓰지 않는다: 처리기가 장부의 처리 위치로 스스로 판단하므로 넣지 않은 입력의 답은 여기를 지나도 거절된다.
   function receiptOf(entry: Pending): Promise<void> | null {
     if (entry.body.input_job_id === null) return null;

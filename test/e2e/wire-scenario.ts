@@ -143,7 +143,7 @@ test("세션 한 번과 진단 한 번", async () => {
   writeFileSync(w.marker, "b".repeat(64));
   const workerStore = await ExecutorStore.open(scratch(), { now: clocks.diagnosis.wall });
   const workerKey = executorKey();
-  const sup = await supervisor(w, first.storageId, { settings: SETTINGS, worker: { storeId: workerStore.storageId, publicKeyRaw: workerKey.raw } }, clocks.supervisor);
+  const sup = await supervisor(w, first.storageId, { settings: SETTINGS, worker: { storeId: workerStore.storageId, publicKeyRaw: workerKey.raw } }, undefined, clocks.supervisor);
 
   // 진단 실행기. 역할 프로그램은 시나리오가 끝내라고 할 때 끝난다.
   let finish = () => {};

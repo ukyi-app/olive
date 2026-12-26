@@ -6,7 +6,7 @@
 //   전체 신호를 쓰는 실제 정리는 bwrap 안의 test/executor/containment.test.ts가 본다.
 import { afterEach, expect, test } from "bun:test";
 import { createHash, createPublicKey } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ASK_AGAIN_FROM, UNASSIGNED_PHASE } from "../../src/body/config.ts";
 import { createBriefInbox } from "../../src/executor/brief-inbox.ts";
@@ -23,7 +23,7 @@ import { FakeCleanup, FakeSpace, POD_UID, recordingLauncher, scratch } from "../
 import { GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { executorKey, loopbackTime } from "../supervisor/runtime/boot-world.ts";
 import { SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
-import { answered, arrivals, beats, bodyInit, cleanUp, cleanups, count, DIAGNOSIS_TARGET, HOST, modelResults, POLICY, proxy, running, sessionExecutor, sessionPod, type Supervisor, supervisor, textOf, until, type World, firstBoot, world } from "./session-world.ts";
+import { answered, arrivals, beats, bodyInit, cleanUp, cleanups, count, DIAGNOSIS_TARGET, HOST, modelResults, POLICY, proxy, type ResultDisk, running, sessionExecutor, sessionPod, type Supervisor, supervisor, textOf, until, type World, firstBoot, world } from "./session-world.ts";
 
 afterEach(cleanUp);
 
@@ -102,11 +102,11 @@ function workerExecutor(w: World, port: number, { store, key }: Identity, policy
   };
   tick();
   cleanups.push(() => cancelTick());
-  return { launcher, cleaner, lines, question: () => join(cwd, "received-question.bin") };
+  return { launcher, cleaner, lines, question: () => join(cwd, "received-question.bin"), finish: () => writeFileSync(join(cwd, "finish"), "") };
 }
 
 // 진단을 켠 감독과 세션, 진단 실행기가 모두 붙어 말을 받을 수 있는 상태.
-async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean } = {}) {
+async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean; disk?: ResultDisk } = {}) {
   const w = world();
   const storeId = await firstBoot(w);
   const id = await workerIdentity();
@@ -115,7 +115,7 @@ async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "atta
   const relay = proxy();
   const port = await relay.listening;
   const boot = async () => {
-    const sup = await supervisor(w, storeId, options);
+    const sup = await supervisor(w, storeId, options, over.disk);
     relay.target.port = sup.port;
     return sup;
   };
@@ -245,6 +245,41 @@ test("진단이 도는 동안 감독이 다시 뜸: 도는 실행이 자리를 �
   await nextQuestionEnds(sup2);
   expect(s.worker!.launcher.spawned).toBe(2);
 }, 90_000);
+
+// 돌아온 감독은 앞 감독이 시작한 실행의 임대를 늘리지 않는다. 그 실행이 이어지는 것은 남은 임대(RUN_LEASE_MAX_MS) 안에 끝날 때까지다.
+for (const finishes of ["감독이 없는 사이", "감독이 돌아온 뒤 남은 임대 안에"] as const) {
+  test(`진단이 도는 동안 결과 폴더가 잠겨 감독이 96으로 끝남: 잠긴 채로는 94이고, 진단이 ${finishes} 끝나면 폴더가 풀린 뒤 뜬 감독이 그 결과를 보관한다`, async () => {
+    const disk = { locked: false };
+    const s = await scene({ pod: true, disk });
+    await s.sup.front.submit([ask("기다림 질문"), RUNNING, RESULT]);
+    await until(() => s.worker!.cleaner.children.size === 1 && existsSync(s.worker!.question()), "도는 진단 프로세스");
+    await until(() => runs(s.sup)[0]?.state === "running", "장부의 도는 실행");
+    const { runId } = runs(s.sup)[0]!;
+    disk.locked = true;
+    expect(await s.sup.done).toBe(96);
+    expect(s.sup.log.all().filter((e) => e.event === "fatal").map((e) => e.fields.reason)).toEqual(["result_dir_unwritable"]);
+    await expect(s.boot()).rejects.toThrow("result_dir:unwritable");
+    expect(s.worker!.cleaner.children.size).toBe(1);
+    if (finishes === "감독이 없는 사이") {
+      s.worker!.finish();
+      await until(() => s.worker!.cleaner.children.size === 0, "끝난 진단 프로세스");
+    }
+    disk.locked = false;
+    const sup2 = await s.boot();
+    await running(sup2);
+    if (finishes === "감독이 돌아온 뒤 남은 임대 안에") {
+      expect([s.worker!.cleaner.children.size, runs(sup2)[0]!.state]).toEqual([1, "unknown_running"]);
+      s.worker!.finish();
+    }
+    await until(() => runs(sup2)[0]!.state === "finalized", "정리까지 끝난 실행", 25_000);
+    const kept = sup2.ledger.settledResult(runId);
+    if (!kept.known || kept.value === null) throw new Error("보관한 결과가 없다");
+    expect(readFileSync(join(s.w.results, kept.value.storedRef.split("/")[1]!), "utf8")).toContain("관찰: 끝까지 돌았다");
+    // 다시 시작한 것이 아니라 같은 프로세스의 결과다. 자리도 놓여 다음 질문이 돈다.
+    expect(s.worker!.launcher.spawned).toBe(1);
+    await nextQuestionEnds(sup2);
+  }, 90_000);
+}
 
 test("진단이 도는 동안 세션이 바뀜: 새 세션에서 대화와 진단이 이어지고, 앞 질문은 다시 들어가지 않는다", async () => {
   const s = await scene({ settings: { assignDeadlineMs: 15_000 } });

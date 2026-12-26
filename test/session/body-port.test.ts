@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { RELAY_SOCKET, TOOL_SOCKET } from "../../src/session/relay-layout.ts";
 import { callTool } from "../../src/body/socket.ts";
 import { encodeToolRequest } from "../../src/session/tool-wire.ts";
-import { type BodyProcessOptions, createBodyProcessPort, CREDENTIAL_SOCKET, firstIdle, HC_CONNECT, HC_GET, HC_SERVER_STOP, sendOutcome, sendRequest, SERVER_STOP_WAIT_MS } from "../../src/session/body-port.ts";
+import { bodyReadiness, type BodyProcessOptions, createBodyProcessPort, CREDENTIAL_SOCKET, firstIdle, HC_CONNECT, HC_GET, HC_SERVER_STOP, sendOutcome, sendRequest, SERVER_STOP_WAIT_MS } from "../../src/session/body-port.ts";
 import { type PeerCredentials, peerOfSocket } from "../../src/session/credential-socket.ts";
 import type { BodyLaunch, InsertOutcome, InsertReadiness } from "../../src/session/start.ts";
 import { scratch, sha256, until } from "../executor/support.ts";
@@ -306,6 +306,15 @@ test("본체 포트 도구 소켓: 처리기가 없으면 started여도 tool.soc
   expect(readdirSync(h.relayDir).filter((d) => existsSync(join(h.relayDir, d, TOOL_SOCKET)))).toEqual([]);
 });
 
+test("본체의 상태 판정: 하위 기록이 error여도 막히거나 일하는 기록이 있으면 그 이유로 거절하고, 나머지가 쉬고 있을 때만 error다", () => {
+  const status = (top: string, ...records: string[]) => bodyReadiness(new TextEncoder().encode(JSON.stringify({ reported: true, status: { state: top }, records: records.map((state) => ({ state })) })), false);
+  expect(status("working", "error")).toMatchObject({ kind: "not_ready", reason: "not_idle" });
+  expect(status("error", "working")).toMatchObject({ kind: "not_ready", reason: "not_idle" });
+  expect(status("blocked", "error")).toMatchObject({ kind: "not_ready", reason: "blocked" });
+  expect(status("error", "blocked", "working")).toMatchObject({ kind: "not_ready", reason: "blocked" });
+  expect(status("idle", "error")).toMatchObject({ kind: "not_ready", reason: "error" });
+});
+
 test("첫 idle 판정: 보고가 있고 최상위와 하위 기록이 모두 입력을 받을 수 있는 상태(idle·done)일 때만 참이다", () => {
   const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
   expect(firstIdle(json({ reported: true, status: { state: "idle" } }))).toBe(true);
@@ -439,6 +448,17 @@ test("본체 포트 insert: 넣기 직전 hc get으로 본 상태가 idle이면 
     expect(h.logs.slice(before), reason).toEqual([`넣기 전 본체 상태가 ${word}라 넣지 않는다(${reason})`]);
   }
   expect(hc.sends()).toHaveLength(sent);
+
+  // 오류로 끝난 턴을 본 뒤의 읽기만 error를 받는다. 다른 기록이 돌고 있거나 막혔으면 그 이유로 거절한다.
+  const afterFailure = () => h.port.insert!.read({ signal: signal(), failedTurn: true });
+  report("error");
+  expect(await afterFailure()).toMatchObject({ kind: "ready", afterError: true });
+  for (const [state, reason] of [["working", "not_idle"], ["blocked", "blocked"], ["새 낱말", "status_unknown"]] as const) {
+    report("error", [{ state }]);
+    expect(await afterFailure(), state).toEqual({ kind: "refused", reason });
+    report(state);
+    expect(await afterFailure(), state).toEqual({ kind: "refused", reason });
+  }
 
   // idle을 읽은 뒤 hc가 칠 때 상태가 달라졌으면(경합) hc가 status_mismatch로 넣지 않는다.
   report("idle");

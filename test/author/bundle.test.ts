@@ -286,6 +286,7 @@ test("짓기: 바뀌지 않은 파일은 빼고, 지을 수 없는 까닭은 읽
   expect(buildFault([file("src/a.ts/x")])).toEqual(["file_directory_conflict", "src/a.ts/x"]);
   // 바뀌지 않은 파일의 이름은 경로 규칙을 지나지 않는다. 접으면 a/b/c가 되는 이름도 봇처럼 a와 부딪힌다.
   expect(buildFault([file("a")], { base: [leaf("a\uff0fb/c")] })).toEqual(["file_directory_conflict", "a"]);
+  expect(buildFault([file("Docs/c")], { base: [leaf("Docs/a\uff0fb")] })).toBe("ok");
   // 실행 비트만 바뀐 파일의 바이트는 묶음에 없어, 짓는 쪽만 볼 수 있다.
   expect(buildFault([file("img", "a\0", "100755")], { base: [leaf("img", "a\0")] })).toEqual(["content_binary", "img"]);
   expect(buildFault([file("a\ud800")])).toEqual(["path_invalid", null]);

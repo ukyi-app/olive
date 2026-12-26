@@ -71,7 +71,8 @@ export type PlaceProblem = "file_directory_conflict" | "path_collision";
 
 interface Place {
   readonly id: number;
-  readonly name: string;
+  // 접으면서 생긴 폴더는 진짜 폴더가 아니라 견줄 철자가 없다(null).
+  name: string | null;
   readonly isFile: boolean;
   clash: PlaceProblem | null;
 }
@@ -84,12 +85,19 @@ export function placeProblems(paths: Iterable<string>): (path: string) => PlaceP
     const names = path.split("/");
     const folded = foldPath(path).split("/");
     // 바뀌지 않은 파일은 pathProblem을 지나지 않아, 접으면 구분자가 생기는 이름(a／b)이 올 수 있다.
-    const spelled = names.length === folded.length ? names : [...folded.slice(0, -1), path];
+    let spelled: (string | null)[] = names;
+    if (names.length !== folded.length) {
+      spelled = names.flatMap((name) => (foldPath(name).includes("/") ? foldPath(name).split("/").map(() => null) : [name]));
+      // a／q/b와 a/q/b는 끝 칸의 철자가 같아도 다른 파일이다.
+      spelled[folded.length - 1] = path;
+    }
     let parent = 0;
     for (const [depth, key] of folded.entries()) {
       const isFile = depth === folded.length - 1;
-      const place = places.get(`${parent}/${key}`) ?? { id: places.size + 1, name: spelled[depth]!, isFile, clash: null };
-      if (place.name !== spelled[depth]) place.clash = "path_collision";
+      const place = places.get(`${parent}/${key}`) ?? { id: places.size + 1, name: null, isFile, clash: null };
+      const name = spelled[depth]!;
+      place.name ??= name;
+      if (name !== null && place.name !== name) place.clash = "path_collision";
       else if (place.isFile !== isFile) place.clash ??= "file_directory_conflict";
       places.set(`${parent}/${key}`, place);
       parent = place.id;
