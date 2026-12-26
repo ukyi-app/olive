@@ -130,10 +130,12 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
 
   // 새 작성 부탁은 기준을 읽은 뒤 처리기를 처음부터 다시 부른다. 묻는 동안 정지, 세션 교체, 처리 중인 입력이 바뀌었으면 거기서 거절된다.
   const start: ToolHandler = async (facts, args, waitedMs) => {
+    // 작성을 받지 않는 감독은 기다릴 일이 없어 시계를 읽지 않는다.
+    if (author === undefined) return once("start_worker", facts, args);
     const from = deps.monoNow();
     const base: BaseAsk = { repository: null, answer: null };
     const answer = once("start_worker", facts, args, base);
-    if (author === undefined || base.repository === null || stopping) return answer;
+    if (base.repository === null || stopping) return answer;
     const waitMs = RESULT_HOLD_MS - waitedMs - (deps.monoNow() - from);
     if (!(waitMs > 0)) return answer;
     const abort = new AbortController();
