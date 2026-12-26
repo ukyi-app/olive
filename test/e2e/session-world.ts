@@ -101,9 +101,8 @@ function lines(stream: ReadableStream<Uint8Array>, into: string[]) {
 }
 
 // 한 시험의 고정 재료와 폴더.
-export function world() {
+export function world(pki = makePki()) {
   const root = scratch("olive-e2e-");
-  const pki = makePki();
   const keys = { v1: generateKeyPairSync("ed25519"), v2: generateKeyPairSync("ed25519"), front: generateKeyPairSync("ed25519"), session: generateKeyPairSync("ed25519") };
   const dirs = Object.fromEntries(["store", "tls", "trust", "relay", "sessions", "body", "bin"].map((name) => [name, join(root, name)])) as Record<
     "store" | "tls" | "trust" | "relay" | "sessions" | "body" | "bin",
@@ -248,7 +247,7 @@ function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined
   );
 }
 
-export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions) {
+export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, time = loopbackTime()) {
   const keyFiles = new Map([
     ["/k/front-door.pub", pemOf.pub(w.keys.front)],
     ["/k/supervisor-v2.key", pemOf.priv(w.keys.v2)],
@@ -284,7 +283,6 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     ...(diagnosis === undefined ? {} : { diagnosis: diagnosis.settings }),
   };
   const log = queue<{ event: string; fields: LogFields }>();
-  const time = loopbackTime();
   const credentialReads: string[] = [];
   const captured: Captured = { pumps: 0, delivers: 0 };
   const deps: SupervisorDeps = {
