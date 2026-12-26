@@ -81,7 +81,7 @@ export const SUPERVISOR_ENV = [
 // OLIVE_LEDGER_COPY_NAMESPACE: 장부 사본 작업(D-266)의 네임스페이스(배포 값). 사본 작업 신원 URI의 ns와 글자까지 대조한다(tls-server.ts의
 // ledgerCopyNamespace). 없거나 빈 값이면 사본 내주기를 열지 않는다(기본 꺼짐). 꼴이 틀리면 91이다.
 // OLIVE_ACCOUNT_REGISTRY_FILE: 계정 등록 설정(accounts/registry.ts)의 파일 경로(배포 값). 관리 통로의 계정 명령만 보고, 파일은 조립이 읽는다.
-// 없거나 빈 값이면 고정 계정 하나가 등록이다. 절대 경로가 아니거나, 읽지 못하거나, 설정이 틀리면 91이다.
+// 없거나 빈 값이면 고정 계정이 등록이고, 고정 계정도 없으면 등록은 0개다. 절대 경로가 아니거나, 읽지 못하거나, 설정이 틀리면 91이다.
 // OLIVE_DIAGNOSIS_*: 진단 배정의 숫자(runtime/diagnosis-assign.ts). 모두 비면 진단이 꺼지고, 일부만 있거나 꼴·서로의 관계가 틀리면 91이다.
 // 시험 작업(OLIVE_TEST_JOBS=on)과 함께 켜면 91이다: 같은 역할의 실행 계획이 둘이 된다.
 // OLIVE_AUTHOR_*: 작성 배정의 숫자(runtime/author-assign.ts). 둘 다 비면 작성이 꺼지고, 하나만 있거나 꼴·관계가 틀리면 91이다. 진단이 꺼졌거나,
