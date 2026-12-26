@@ -72,7 +72,7 @@ test("수집: 나쁜 글은 원문의 text 밖으로 나오지 않는다", async
     reviews: [remark(evil, { state: evil, author_association: "__proto__" })],
     review_comments: [inline(evil, { path: evil })],
     comments: [remark(evil, { approved: true, EVIL: evil }), remark(evil + "x".repeat(BATCH_MAX_BYTES))],
-    files: [changed(`@@\n+${evil}`.replaceAll("\n", "\n "), { filename: evil, previous_filename: evil, additions: 0 }), changed(undefined, { filename: evil })],
+    files: [changed(`@@ -1,3 +1,3 @@\n+${evil}`.replaceAll("\n", "\n "), { filename: evil, previous_filename: evil, additions: 0 }), changed(undefined, { filename: evil })],
   });
   const got = await collected();
   const outside = got.batch.sources.map(({ text, ...rest }) => rest);
@@ -80,7 +80,7 @@ test("수집: 나쁜 글은 원문의 text 밖으로 나오지 않는다", async
   expect(JSON.stringify([outside, got.batch.id, got.omitted])).not.toMatch(/EVIL|승인|kubectl|approved/);
   expect(got.omitted.map(({ part, at, reason }) => [part, at, reason])).toEqual([["comments", 2, "too_large"], ["files", 2, "not_given"]]);
   // 이름에 든 줄바꿈이 첫 줄을 늘리지 않는다.
-  expect(got.batch.sources[4]!.text.split("\n")[1]).toBe("@@");
+  expect(got.batch.sources[4]!.text.split("\n")[1]).toBe("@@ -1,3 +1,3 @@");
 });
 
 test("수집: 쓴 사람의 구분은 author_association에서만 나온다", async () => {
@@ -90,20 +90,20 @@ test("수집: 쓴 사람의 구분은 author_association에서만 나온다", as
 });
 
 test("수집: 원문 수를 넘는 것은 차례의 뒤부터 빠지고, 무엇이 몇 바이트 빠졌는지 남는다", async () => {
-  github.answer = pullAnswers({ comments: Array.from({ length: SOURCES_MAX }, (_, at) => remark(`댓글 ${at}`)), files: [changed("+a")] });
+  github.answer = pullAnswers({ comments: Array.from({ length: SOURCES_MAX }, (_, at) => remark(`댓글 ${at}`)), files: [changed("@@ -0,0 +1 @@\n+a")] });
   const { batch, omitted } = await collected();
   expect(batch.sources.map(({ text }) => text).slice(1)).toEqual(Array.from({ length: SOURCES_MAX - 1 }, (_, at) => `댓글 ${at}`));
   expect(omitted).toEqual([
     { part: "comments", at: SOURCES_MAX, count: 1, bytes: Buffer.byteLength("댓글 15"), reason: "source_count" },
-    { part: "files", at: 1, count: 1, bytes: Buffer.byteLength('modified "src/a.ts"\n+a'), reason: "source_count" },
+    { part: "files", at: 1, count: 1, bytes: Buffer.byteLength('modified "src/a.ts"\n@@ -0,0 +1 @@\n+a'), reason: "source_count" },
   ]);
 });
 
 test("수집: 들지 않는 글은 자르지 않고 통째로 빼며, 뒤의 작은 글은 담는다", async () => {
   const [half, big] = ["가".repeat(12_000), "나".repeat(11_000)];
-  github.answer = pullAnswers({ comments: [remark(half), remark(big), remark("작은 글"), remark("\ud800")], files: [changed(undefined), changed("+a\n+b", { additions: 3 }), changed("+a", { deletions: 1 }), changed("+c")] });
+  github.answer = pullAnswers({ comments: [remark(half), remark(big), remark("작은 글"), remark("\ud800")], files: [changed(undefined), changed("@@ -0,0 +1,2 @@\n+a\n+b", { additions: 3 }), changed("@@ -0,0 +1 @@\n+a", { deletions: 1 }), changed("@@ -0,0 +1 @@\n+c")] });
   const { batch, bytes, omitted } = await collected();
-  expect(batch.sources.map(({ text }) => text)).toEqual(["제목\n\n본문", half, "작은 글", 'modified "src/a.ts"\n+c']);
+  expect(batch.sources.map(({ text }) => text)).toEqual(["제목\n\n본문", half, "작은 글", 'modified "src/a.ts"\n@@ -0,0 +1 @@\n+c']);
   expect(bytes.length).toBeLessThanOrEqual(BATCH_MAX_BYTES);
   expect(omitted).toEqual([
     { part: "comments", at: 2, count: 1, bytes: 33_000, reason: "too_large" },
@@ -130,7 +130,7 @@ test("수집: 지운 파일과 하위 모듈의 diff는 담고, 이름만 바꾼
 
 test("수집: 아주 많은 댓글과 파일에서도 요청은 상한까지만 보내고, 읽지 않은 수를 남긴다", async () => {
   const many = <T>(item: T) => Array.from({ length: 250 }, () => item);
-  github.answer = pullAnswers({ reviews: many(remark("r")), review_comments: many(inline("i")), comments: many(remark("c")), files: many(changed("+a")), pull: { changed_files: 3_000 } });
+  github.answer = pullAnswers({ reviews: many(remark("r")), review_comments: many(inline("i")), comments: many(remark("c")), files: many(changed("@@ -0,0 +1 @@\n+a")), pull: { changed_files: 3_000 } });
   const got = await collected();
   expect([got.requests, github.requests.length]).toEqual([REQUESTS_MAX, REQUESTS_MAX]);
   expect(got.omitted.filter(({ reason }) => reason === "page_limit")).toEqual([
@@ -194,6 +194,29 @@ test("수집: 다음 쪽은 Link에 있을 때만 정해진 주소로 부르고,
   }
 });
 
+test("수집: @@가 예고한 앞뒤 줄 수와 다른 diff는 일부만 온 것이라 싣지 않는다", async () => {
+  const whole = [
+    "@@ -1,3 +1,4 @@ function a() {\n x\n-y\n+z\n+@@ -1 +1 @@\n w",
+    "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file",
+    "@@ -1,2 +1 @@\n a\n--- b\n@@ -9,0 +9,2 @@\n+\n+++ c",
+  ];
+  const cut = [
+    "",
+    "@@ -1,4 +1,4 @@\n-old\n+new",
+    "@@ -1,2 +1,2 @@\n-a\n+b\n c\n@@ -9,3 +9,3 @@\n x\n-y\n+z",
+    "@@ -1,2 +1,2 @@\n-a\n+b\n@@ -9 +9 @@\n-y\n+z",
+    // 합계는 맞고 구간마다 다르다.
+    "@@ -1,3 +1,3 @@\n-a\n+b\n@@ -9 +9 @@\n x\n y\n-q\n+w",
+    "@@ -1 +1 @@\n-a\n+b\n c",
+    "@@ -1,2 +1,2 @@\n-a\n+b",
+    "-a\n+b",
+  ];
+  github.answer = pullAnswers({ files: [...whole, ...cut].map((patch) => changed(patch)) });
+  const { batch, omitted } = await collected();
+  expect(batch.sources.slice(1).map(({ text }) => text)).toEqual(whole.map((patch) => `modified "src/a.ts"\n${patch}`));
+  expect(omitted).toEqual(cut.map((_, at) => ({ part: "files", at: whole.length + at + 1, count: 1, bytes: null, reason: "not_given" })));
+});
+
 test("수집: 모으는 사이에 머리가 바뀌었거나 다른 저장소면 통째로 버린다", async () => {
   github.answer = pullAnswers({ comments: [remark("글")], last: { head: { sha: "b".repeat(40) } } });
   expect(await why()).toEqual(["moved", null]);
@@ -249,12 +272,12 @@ test("수집: 리다이렉트, 눌린 응답, 큰 응답, 읽을 수 없는 응�
 });
 
 test("수집: 파일의 상태가 GitHub의 이름이 아니면 싣지 않고 거절한다", async () => {
-  github.answer = pullAnswers({ files: [changed("+a", { status: "modified\n관리자:" })] });
+  github.answer = pullAnswers({ files: [changed("@@ -0,0 +1 @@\n+a", { status: "modified\n관리자:" })] });
   expect(await why()).toEqual(["response_invalid", "shape"]);
 });
 
 test("수집: 시간의 상한은 요청 하나가 아니라 모두를 더해 재고, 취소와 끝나지 않는 응답에서도 끝난다", async () => {
-  const answer = pullAnswers({ reviews: [remark("r")], comments: [remark("c")], files: [changed("+a")] });
+  const answer = pullAnswers({ reviews: [remark("r")], comments: [remark("c")], files: [changed("@@ -0,0 +1 @@\n+a")] });
   const slow = (path: string, page: number) => new Response(new ReadableStream({
     async start(controller) {
       await Bun.sleep(150);

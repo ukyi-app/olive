@@ -244,13 +244,33 @@ const FILE_STATUSES = ["added", "removed", "modified", "renamed", "copied", "cha
 function fileOf(value: unknown): Item {
   const file = pickOf(value, ["filename", "status", "additions", "deletions"]) as Readonly<Record<string, unknown>>;
   if (file.patch === undefined) return "not_given";
-  // GitHub는 상한을 넘는 diff를 일부만 줄 수 있다. 줄 수가 맞지 않으면 온전한 글이 아니다.
   const patch = stringOf(file.patch);
-  const marks = patch.split("\n").map((line) => line[0]);
-  const isWhole = (["+", "-"] as const).every((mark) => marks.filter((found) => found === mark).length === count(mark === "+" ? file.additions : file.deletions));
-  if (!isWhole) return "not_given";
+  if (!isWhole(patch, count(file.additions), count(file.deletions))) return "not_given";
   const before = file.previous_filename === undefined ? "" : `${quoted(file.previous_filename)} -> `;
   return { kind: "pull_request_diff", author: "unknown", text: `${oneOf(file.status, FILE_STATUSES)} ${before}${quoted(file.filename)}\n${patch}` };
+}
+
+const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+
+// GitHub는 상한을 넘는 diff를 일부만 줄 수 있다. 더한 줄과 뺀 줄만 세면 문맥이 잘린 것을 놓쳐서 구간마다 @@의 수와도 견준다.
+function isWhole(patch: string, additions: number, deletions: number): boolean {
+  // 지금 구간에서 더 와야 하는 바꾸기 전과 뒤의 줄 수. 넘치면 음수가 되어 끝까지 0으로 돌아오지 않는다.
+  let [before, after] = [0, 0];
+  let [added, deleted] = [0, 0];
+  for (const line of patch.split("\n")) {
+    const mark = line[0];
+    // "\ No newline at end of file"은 파일의 줄이 아니다.
+    if (mark === "\\") continue;
+    if (before === 0 && after === 0) {
+      const hunk = HUNK.exec(line);
+      if (hunk === null) return false;
+      [before, after] = [Number(hunk[1] ?? 1), Number(hunk[2] ?? 1)];
+    } else if (mark === " ") (before--, after--);
+    else if (mark === "-") (before--, deleted++);
+    else if (mark === "+") (after--, added++);
+    else return false;
+  }
+  return before === 0 && after === 0 && added === additions && deleted === deletions;
 }
 
 // 파일 이름에는 줄바꿈이 들 수 있다. 첫 줄이 늘 이름의 줄이게 한다.
