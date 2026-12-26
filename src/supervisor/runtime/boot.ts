@@ -622,7 +622,6 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 배정의 등록행은 방금 적용한 같은 바이트와 그 상태에서만 만든다. 설정의 registrations 칸은 쓰지 않는다: 명단을 채우는 길은 적용 하나다(D-63).
   // 만들지 못하면 빈 목록이라 배정이 보류될 뿐 기동은 계속한다(assign-policy.ts). 등록표는 기동 때 한 번 읽으므로 프로세스 동안 같다.
   const author = settings.author !== undefined && executors.diagnosis.length > 0 && executors.authors.length > 0 ? settings.author : null;
-  if (settings.author !== undefined) log("author_tools", { linked: author !== null, authorExecutors: executors.authors.length });
   const assignPolicy: AssignLoopPolicy = {
     ...(author === null ? settings.assign : withAuthor(settings.assign, author)),
     assignment: { ...settings.assign.assignment, registrations: registrationsFrom(registryRead.value, registry, settings.registry.targets) },
@@ -633,6 +632,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   const sessionPolicy = sessionPolicyFrom(registryRead.value, registry, settings.registry.targets, settings.assign.accounts, settings.expectedPolicyRevision);
   // 접수는 열리는데 받은 대화를 넘길 세션이 없는 구성이다. 다른 기록에는 드러나지 않는다.
   if (liveFront !== null && sessionPolicy === null) log("session_policy_missing", { sessionExecutors: executors.sessions.length, accounts: settings.assign.accounts.length });
+  // 도구 처리기는 세션 정책과 실제 현관이 함께 있을 때만 만들어진다. 등록만 보고 참이라 하면 켜는 사람이 이어지지 않은 감독을 이어졌다고 읽는다.
+  if (settings.author !== undefined) log("author_tools", { linked: author !== null && liveFront !== null && sessionPolicy !== null, authorExecutors: executors.authors.length });
   // 세션 틀 디코더(값 틀을 받는 디코더)를 쓸 배포 대상. 정책이 없으면 비어 모든 연결이 봉투만 받는다(transport/server.ts의 sessionTargets).
   const sessionTargets = sessionPolicy === null ? [] : settings.registry.targets.filter((entry) => entry.roles.includes(SESSION_SLOT)).map((entry) => entry.target);
 

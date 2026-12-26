@@ -531,6 +531,35 @@ describe("실제 현관과 세션 정책", () => {
     expect(await third.running.stop()).toBe(0);
   });
 
+  test("작성 설정이 있는 조립의 기록은 실제 현관, 세션 정책, 활성 작성 실행기가 모두 있을 때만 linked가 참이다", async () => {
+    const seen: unknown[] = [];
+    for (const missing of ["", "현관", "세션", "실행기"]) {
+      const f = frontWorld();
+      if (missing !== "세션") withSession(f);
+      const { settings } = f.w;
+      const row = (target: string, role: string, instance: string, active = true) => ({ target, role, instance, storage: "store-a", public_key: executorKey().raw, active });
+      f.w.settings = {
+        ...settings,
+        registry: { ...settings.registry, targets: [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] }, { target: "author", namespace: "olive-author", roles: ["code_author"] }, SESSION_TARGET] },
+        diagnosis: { programLimitMs: 300_000, assignDeadlineMs: 420_000, runTokens: 1, outputTokens: 1, queryLimit: 1, requestTokens: 1, briefProfile: "p-1" },
+        author: { assignDeadlineMs: 2_700_000, runTokens: 1 },
+      };
+      const rows = [row("reader", "diagnosis", "0"), row("author", "code_author", "1", missing !== "실행기"), ...(missing === "세션" ? [] : [row("session", "session", "2")])];
+      f.w.files.set(FILES.registry, async () => new TextEncoder().encode(JSON.stringify({ environment: "home", revision: 1, executors: rows })));
+      f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend, ...(missing === "현관" ? { frontDoor: world().deps.frontDoor } : {}) };
+      const booted = await f.w.boot();
+      if (!booted.ok) throw new Error(`${missing} ${booted.step} ${booted.reason}`);
+      seen.push([missing, ...f.w.events.filter((e) => e.event === "author_tools").map((e) => e.fields)]);
+      await booted.running.stop();
+    }
+    expect(seen).toEqual([
+      ["", { linked: true, authorExecutors: 1 }],
+      ["현관", { linked: false, authorExecutors: 1 }],
+      ["세션", { linked: false, authorExecutors: 1 }],
+      ["실행기", { linked: false, authorExecutors: 0 }],
+    ]);
+  });
+
   test("도구 호출 모듈이 받은 영수증 지켜보기는 같은 조립의 세션 입력 송신기의 것이다: 실행·입력을 그대로 넘기고, 송신기가 알리면 풀리고, 그만두기도 송신기에 닿는다", async () => {
     const f = frontWorld();
     withSession(f);
