@@ -8,7 +8,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash, createPublicKey } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ASK_AGAIN_FROM, UNASSIGNED_PHASE } from "../../src/body/config.ts";
+import { UNASSIGNED_PHASE } from "../../src/body/config.ts";
 import { createBriefInbox } from "../../src/executor/brief-inbox.ts";
 import { createCredentialInbox } from "../../src/executor/credential-inbox.ts";
 import { ExecutorLink } from "../../src/executor/link.ts";
@@ -298,18 +298,15 @@ test("붙어 있는 진단 실행기의 정책이 모두 다르면 접수 전에
   expect(waiting(s.sup)).toEqual([]);
 }, 60_000);
 
-test("같은 대화의 앞말을 잊으면 새 부탁이 input_closed로 거절된다: 까닭과 다시 부탁할 때를 알리는 답은 나가고 부탁은 다시 가지 않으며, 세션이 바뀌면 다시 맡길 수 있다", async () => {
-  const s = await scene();
+test("앞말을 잊으면 하루 교체를 기다리지 않고 세션이 새로 열리고, 새 세션에서 바로 진단을 맡길 수 있으며 같은 까닭으로 다시 바뀌지 않는다", async () => {
+  const s = await scene({ pod: true });
   const before = await s.sup.front.submit([["request_reply", { text: "앞말의 답" }]]);
   expect(await said(s.sup, before.jobId)).toBe("앞말의 답");
   expect(await s.sup.front.statusOf({ job_id: crypto.randomUUID(), source_ref: `originals/${before.jobId}` }, "source_forgotten")).toMatchObject({ state: "confirmed" });
-  const notice = `이 대화에 지운 입력이 있어 새 진단을 맡길 수 없어요. 다음 새벽 ${ASK_AGAIN_FROM.hour}시 ${ASK_AGAIN_FROM.minute}분쯤부터 다시 부탁할 수 있어요.`;
-  const input = await s.sup.front.submit([ask("정상 질문"), ["request_reply", { text: notice }]]);
-  expect(await said(s.sup, input.jobId)).toBe(notice);
-  expect(answers(s.w, "start_worker")).toEqual([{ outcome: "refused", tool: "start_worker", reason: "input_closed", field: null }]);
-  expect([waiting(s.sup), runs(s.sup), s.worker!.launcher.spawned]).toEqual([[], [], 0]);
-  await replaceSession(s);
+  await until(() => beats(s.sup, "sent").length === 2, "잊은 뒤 새 세션의 session_start", 25_000);
   await nextQuestionEnds(s.sup);
+  expect(beats(s.sup, "stopped").map((e) => e.fields.stops)).toEqual(["input_forgotten:stop_sent"]);
+  expect(beats(s.sup, "sent")).toHaveLength(2);
 }, 90_000);
 
 test("붙어 있는 진단 실행기가 없으면 받되 none_attached를 싣고, 거둔 뒤 결과 없음으로 답한다", async () => {

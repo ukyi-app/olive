@@ -39,10 +39,6 @@ export const RESULT_MARKS = { withheld: "비밀로 보이는 글이 있어 내�
 // 원천은 src/supervisor/scheduler/tools.ts의 ATTACHED_WORKERS와 PHASES이고 같은 시험이 대조한다.
 export const NO_WORKER = ["none_attached", "policy_mismatch", "profile_mismatch"] as const;
 export const UNASSIGNED_PHASE = "waiting_assignment";
-// 닫힌 대화에서 진단을 다시 부탁할 수 있다고 말하는 시각(Asia/Seoul). 감독은 교체 정각이 아니라 진행 중인 턴을 기다린 뒤에 세션을 새로 열고, 그
-// 전의 부탁은 또 거절된다. 그래서 정각에 그 기다림을 더한 때보다 늦어야 한다. 원천은 src/supervisor/dispatch/session-loop.ts의
-// DAILY_ROTATION이고 같은 시험이 대조한다.
-export const ASK_AGAIN_FROM = { hour: 4, minute: 10 } as const;
 // 결과가 아직일 때 다시 묻는 횟수의 상한. 배정된 진단은 이 안에 끝난다. 남는 것은 배정되지 못한 부탁이고, 상한이 없으면 입력이 만료될 때까지
 // 턴이 끝나지 않아 다른 말을 받지 못한다.
 export const RESULT_ASK_MAX = 15;
@@ -105,7 +101,7 @@ ${abilities}
 - \`cancel_worker\`가 \`already_ended\`: 이미 끝나 거둘 것이 없다. \`worker_result\`를 한 번 더 불러 그 답대로 하고, 그래도 아직이면 끝내 결과를 받지 못했다고 답한다.
 - \`retry_conflict\`: 이 입력에서 이미 다른 질문을 맡겼다. 답에 실린 \`ref\`의 작업을 3대로 이어서 묻는다.
 - \`result_check_failed\`: 조사가 실패했거나 시간 안에 끝나지 못해 결과가 없다.
-- \`start_worker\`가 \`input_closed\`: 이 대화에 지운 입력이 있어 새 진단을 맡길 수 없다. \`request_reply\`로 바로 이 까닭과, 다음 새벽 ${ASK_AGAIN_FROM.hour}시 ${ASK_AGAIN_FROM.minute}분쯤부터 다시 부탁할 수 있다는 것을 알리고 턴을 끝낸다. 같은 부탁을 다시 보내지 않는다. 그 답까지 \`input_closed\`로 거절되면 이 말이 취소됐거나 기한이 지난 것이니 더 답하지 않고 턴을 끝낸다.
+- \`start_worker\`가 \`input_closed\`: 이 대화에 지운 입력이 있어 새 진단을 맡길 수 없다. \`request_reply\`로 바로 이 까닭과, 대화가 곧 새로 열리니 잠시 뒤 다시 부탁해 달라는 것을 알리고 턴을 끝낸다. 같은 부탁을 다시 보내지 않는다. 그 답까지 \`input_closed\`로 거절되면 이 말이 취소됐거나 기한이 지난 것이니 더 답하지 않고 턴을 끝낸다.
 - \`result_expired\`: 이 말이 취소됐거나 기한이 지났다. 더 묻지도 답하지도 않고 턴을 끝낸다.
 - \`start_worker\`가 오류나 모름이면 인자를 글자까지 같게 해서 한 번만 더 부른다(같은 부탁은 두 번 접수되지 않는다). 그래도 안 되거나 그 밖의 거절이면 진단을 하지 못했다고 답한다.${more}`;
 export const BODY_INSTRUCTION = instruction("- 네가 할 수 있는 일은 대화로 답하는 것과 아래의 진단을 맡기는 것뿐이다. 파일, 셸, 웹은 쓸 수 없고 진단도 읽기만 한다. 고치거나 다시 시작하는 일을 직접 하거나 맡길 수 있다고 말하지 않는다.", "");

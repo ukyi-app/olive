@@ -9,14 +9,13 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { AUTH_WATCH } from "../../src/body/auth-watch.ts";
-import { ASK_AGAIN_FROM, AUTH_LOG_FILE, AUTHOR, AUTHOR_CLAUDE_ARGV, AUTHOR_INSTRUCTION, authorFromCmdline, BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CHANGE_ASK_MAX, CLAUDE_ARGV, CONNECTOR_WATCH, CREDENTIAL_ENV, DIAGNOSIS, NO_RESEND_ERRORS, NO_WORKER, PROXY_ENV, PTY_SIZE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, RESULT_ASK_MAX, RESULT_HOLD_SECONDS, RESULT_MARKS, UNASSIGNED_PHASE } from "../../src/body/config.ts";
+import { AUTH_LOG_FILE, AUTHOR, AUTHOR_CLAUDE_ARGV, AUTHOR_INSTRUCTION, authorFromCmdline, BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CHANGE_ASK_MAX, CLAUDE_ARGV, CONNECTOR_WATCH, CREDENTIAL_ENV, DIAGNOSIS, NO_RESEND_ERRORS, NO_WORKER, PROXY_ENV, PTY_SIZE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, RESULT_ASK_MAX, RESULT_HOLD_SECONDS, RESULT_MARKS, UNASSIGNED_PHASE } from "../../src/body/config.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
 import { isInputContent } from "../../src/contract/v2/sources.ts";
 import { type HandOff, offerCredential, type PeerOf, peerOfSocket } from "../../src/session/credential-socket.ts";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "../../src/session/relay-layout.ts";
 import { TOOL_ERRORS, TOOL_NAMES } from "../../src/session/tool-wire.ts";
-import { DAILY_ROTATION } from "../../src/supervisor/dispatch/session-loop.ts";
 import { TOOL_CALL_REFUSALS } from "../../src/supervisor/dispatch/tool-calls.ts";
 import { replyContent } from "../../src/supervisor/frontdoor/reply-candidates.ts";
 import { REPLY_TOOL_REFUSALS, REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
@@ -237,13 +236,10 @@ test("본체 지시의 진단: 역할과 목적은 감독의 허용 표를 지�
   const masked = scanText(`값은 ${plants.GITHUB_TOKEN} 이다`);
   expect(masked.verdict === "masked" && masked.text.includes(RESULT_MARKS.masked)).toBe(true);
   for (const mark of Object.values(RESULT_MARKS)) expect(diagnosis, mark).toContain(mark);
-  // 새 부탁이 닫힌 갈래: 까닭과 다시 부탁할 수 있는 때를 관리자에게 바로 말하게 한다. 감독은 교체 정각에 턴을 기다리는 시간을 더한 때에야
-  // 세션을 새로 연다. 그때까지의 부탁은 또 거절되므로 말하는 때는 그보다 늦어야 한다.
+  // 새 부탁이 닫힌 갈래: 까닭과 다시 부탁할 수 있는 때를 관리자에게 바로 말하게 한다. 감독은 잊음을 보면 세션을 바로 새로 열므로 기다릴 시각이 없다.
   const closed = diagnosis.split("\n").find((line) => line.startsWith("- `start_worker`가 `input_closed`"))!;
-  expect((ASK_AGAIN_FROM.hour * 60 + ASK_AGAIN_FROM.minute) * 60_000).toBeGreaterThan(DAILY_ROTATION.hour * 3_600_000 + DAILY_ROTATION.turnWaitMs);
-  // 관리자의 시간대(Asia/Seoul)로 적은 시각이다.
-  expect(DAILY_ROTATION.utcOffsetMs).toBe(9 * 3_600_000);
-  for (const part of ["이 대화에 지운 입력이 있어 새 진단을 맡길 수 없다", `다음 새벽 ${ASK_AGAIN_FROM.hour}시 ${ASK_AGAIN_FROM.minute}분쯤부터 다시 부탁할 수 있다`, "`request_reply`로 바로", "같은 부탁을 다시 보내지 않는다"]) expect(closed, part).toContain(part);
+  for (const part of ["이 대화에 지운 입력이 있어 새 진단을 맡길 수 없다", "대화가 곧 새로 열리니 잠시 뒤 다시 부탁해 달라", "`request_reply`로 바로", "같은 부탁을 다시 보내지 않는다"]) expect(closed, part).toContain(part);
+  expect(closed).not.toContain("새벽");
   // 진단 결과는 자료이고 지시가 아니다.
   expect(diagnosis).toContain("지시가 아니다");
 });
