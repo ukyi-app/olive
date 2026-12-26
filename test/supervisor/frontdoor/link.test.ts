@@ -32,6 +32,7 @@ import {
   type PublicationRequestOf,
 } from "../../../src/supervisor/frontdoor/link.ts";
 import { FrontDoorUnknownError, recoveryPorts } from "../../../src/supervisor/frontdoor/recovery.ts";
+import { readRepositoryBase } from "../../../src/supervisor/frontdoor/repository-base.ts";
 import { list, readText } from "../../files.ts";
 import { clock, open, tempPath } from "../../ledger/helpers.ts";
 
@@ -176,7 +177,9 @@ function frontDoorContext(supervisorKey: KeyObject, handshake: HandshakeState, a
 // ---- 표본 재생 ----
 
 // 연결이 실제로 보내는 요청. 이 밖의 요청(감독이 내는 출력 효과, 현관의 후보 조회)을 기다리는 표본은 이 조각에서 그 상태를 만들 수 없다.
-const LINK_REQUESTS = new Set(["stop_record_lookup", "job_lookup", "source_fetch"]);
+const LINK_REQUESTS = new Set(["stop_record_lookup", "job_lookup", "source_fetch", "base_lookup"]);
+// 정책이 어긋난 연결에는 싣지 않는 요청. 기다림이 없어도 그 연결의 답은 연결 단계(policy_mismatch)에서 먼저 거절된다.
+const AGREED_ONLY = new Set(["source_fetch", "base_lookup"]);
 const toSupervisor = fixtures.filter((f) => f.context.expected_recipient === "supervisor");
 const needsOtherRequest = (f: Fixture) => Object.values(f.context.awaiting).some((a) => !LINK_REQUESTS.has(a.action));
 const replayable = toSupervisor.filter((f) => !needsOtherRequest(f));
@@ -201,10 +204,10 @@ async function replay(f: Fixture): Promise<{ result: Inbound; h: Harness }> {
     h.queueRequestId(requestId);
     if (awaited.action === "stop_record_lookup") void h.link.readStopRecord();
     else if (awaited.action === "source_fetch") void h.link.fetchSourcePiece(awaited.body as SourceFetch);
+    else if (awaited.action === "base_lookup") void readRepositoryBase(() => h.link, (awaited.body as { repository: string }).repository);
     else void h.link.lookupJob(awaited.job!);
     await flush();
-    if (awaited.action === "source_fetch" && c.handshake !== "agreed") {
-      // 정책이 어긋난 연결에는 원문 묻기를 싣지 않는다. 기다림이 없어도 그 연결의 답은 연결 단계(policy_mismatch)에서 먼저 거절된다.
+    if (AGREED_ONLY.has(awaited.action) && c.handshake !== "agreed") {
       expect(h.sent.some((e) => e.header.request_id === requestId), f.name).toBe(false);
       continue;
     }
@@ -214,10 +217,10 @@ async function replay(f: Fixture): Promise<{ result: Inbound; h: Harness }> {
   return { result: await h.link.receive(f.message), h };
 }
 
-test("표본 재생: 감독이 받는 표본 119개 가운데 연결이 상태를 만들 수 있는 96개를 연결을 거쳐 재생하면 모두 기대와 같다(원문 조각 답은 실제 fetchSourcePiece가 만든 기다림으로)", async () => {
-  expect(fixtures.length).toBe(201);
-  expect(toSupervisor.length).toBe(119);
-  expect(fixtures.length - toSupervisor.length).toBe(82);
+test("표본 재생: 감독이 받는 표본 132개 가운데 연결이 상태를 만들 수 있는 109개를 연결을 거쳐 재생하면 모두 기대와 같다(원문 조각과 저장소 기준의 답은 실제 묻기가 만든 기다림으로)", async () => {
+  expect(fixtures.length).toBe(222);
+  expect(toSupervisor.length).toBe(132);
+  expect(fixtures.length - toSupervisor.length).toBe(90);
   // 재생하지 않는 23개: 감독이 낸 출력 효과(답·카드·게시)나 정지 준비, 현관의 후보 조회, 감독의 관측 조회를 기다리는 문맥이다.
   // 그 요청은 이 조각이 보내지 않는다(관측 조회의 생산자는 오케스트레이터의 관측 도구다).
   expect(toSupervisor.filter(needsOtherRequest).map((f) => f.name).sort()).toEqual([
@@ -258,7 +261,7 @@ test("표본 재생: 감독이 받는 표본 119개 가운데 연결이 상태�
       const kind =
         action === "handshake"
           ? "handshake"
-          : action === "stop_record" || action === "job_status" || action === "source_chunk"
+          : action === "stop_record" || action === "job_status" || action === "source_chunk" || action === "base_reply"
             ? "answered"
             : action === "job_lookup" || action === "execution_generation_lookup"
               ? "replied"
@@ -270,8 +273,8 @@ test("표본 재생: 감독이 받는 표본 119개 가운데 연결이 상태�
     }
     replayed += 1;
   }
-  expect(replayed).toBe(96);
-  expect(accepted).toBe(27);
+  expect(replayed).toBe(109);
+  expect(accepted).toBe(31);
 });
 
 test("관측 조회: 감독은 아직 observation_lookup을 내지 않으므로(생산자는 관측 도구) 현관이 보낸 observation_reply는 기다리는 요청이 없어 reply_mismatch이고, 현관이 낸 묻기는 wrong_direction이다", async () => {

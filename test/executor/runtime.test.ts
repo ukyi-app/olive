@@ -1361,14 +1361,16 @@ test("프로필 크기 검사는 제품 출력 상한(64KiB)으로 인코딩한 
     expect(result, String(n)).toMatchObject({ ok: true });
     if (result.ok) expect(optionsOf(result.running.worker).outputBytes).toBe(65_536);
   }
-  // 묶음을 청하는 프로필의 start에는 `,"artifact":true` 16바이트가 더 실린다.
-  for (const [n, ok] of [
-    [65_184, true],
-    [65_185, false],
+  // 묶음을 청하는 프로필의 start에는 `,"artifact":true` 16바이트가 더 실린다. 작성 역할은 뒤의 두 인자가 있어야 떠서 그만큼 첫 인자가 짧다.
+  const [, work, link] = AUTHOR_PROFILE.argv as [string, string, string];
+  const room = 65_184 - `,"${work}","${link}"`.length;
+  for (const [n, result] of [
+    [room, { ok: true }],
+    [room + 1, { ok: false, reason: "profile_link_unencodable" }],
   ] as const) {
     const files = contents();
-    files.set(FILES.profile, JSON.stringify({ ...PROFILE, role: "code_author", artifact: "bytes", argv: ["x".repeat(n)] }));
-    expect((await begin(harness({ files }), settings({ role: "code_author" }))).ok, String(n)).toBe(ok);
+    files.set(FILES.profile, JSON.stringify({ ...AUTHOR_PROFILE, artifact: "bytes", argv: ["x".repeat(n), work, link] }));
+    expect(await begin(harness({ files }), settings({ role: "code_author" })), String(n)).toMatchObject(result);
   }
 });
 

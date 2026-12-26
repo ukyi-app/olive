@@ -26,7 +26,7 @@ test("reviewer Codex 설정: 모델로 가는 길은 중계 하나이고 다시 
 test("reviewer Codex 설정: 도구, 지시 파일, 기록, 원격 측정, 갱신 확인을 끈다", () => {
   expect(Object.keys(config.features).sort()).toEqual([...OFF_FEATURES].sort());
   expect(Object.values(config.features).every((value) => value === false)).toBe(true);
-  for (const name of ["shell_tool", "unified_exec", "view_image", "apps", "plugins", "hooks", "memories", "multi_agent_v2", "image_generation"]) expect(OFF_FEATURES).toContain(name as never);
+  for (const name of ["shell_tool", "view_image", "apps", "plugins", "hooks", "memories", "multi_agent_v2", "image_generation"]) expect(OFF_FEATURES).toContain(name as never);
   expect(config).toMatchObject({
     approval_policy: "never", sandbox_mode: "read-only", web_search: "disabled", project_doc_max_bytes: 0, project_root_markers: [], check_for_update_on_startup: false,
     history: { persistence: "none" }, analytics: { enabled: false }, feedback: { enabled: false }, otel: { exporter: "none", trace_exporter: "none", metrics_exporter: "none" },
@@ -58,6 +58,19 @@ test("reviewer Codex 자격: 구독의 access token만 받고, 까닭을 가른�
     [{ method: "subscription", token: fakeToken({ "https://api.openai.com/auth": {} }) }, "credential_unusable"],
     [{ method: "subscription", token: fakeToken({ exp: seconds(now) }) }, "credential_expired"],
   ] as const) expect([auth, credentialFrom(auth, now)]).toEqual([auth, reason]);
+});
+
+// 조직이 관리하는 요금제면 Codex가 중계에서 관리 설정을 받아 이 실행의 설정과 섞는다.
+test("reviewer Codex 자격: 확인한 개인 요금제만 받고, 나머지는 요금제의 낱말만 실은 까닭으로 거절한다", () => {
+  const withPlan = (plan: object) => credentialFrom({ method: "subscription", token: fakeToken({ exp: seconds(now) + 60, "https://api.openai.com/auth": { chatgpt_account_id: "acct", ...plan } }) }, now);
+  for (const plan of ["plus", "pro"]) expect([plan, withPlan({ chatgpt_plan_type: plan })]).toMatchObject([plan, { accountId: "acct" }]);
+  for (const plan of [
+    "free", "go", "prolite", "promax", "team", "self_serve_business_prolite", "self_serve_business_usage_based", "business", "ent26", "hc_consumption", "law", "finserv",
+    "enterprise_cbp_automation", "enterprise_cbp_usage_based", "enterprise", "hc", "education", "edu", "edu_plus", "edu_pro", "sci", "sci_plus",
+  ]) expect(withPlan({ chatgpt_plan_type: plan }) as string).toBe(`plan_unsupported:${plan}`);
+  // 아는 이름이 아니면 토큰에 든 글을 옮기지 않는다.
+  for (const plan of ["새 요금제", "Plus", "plus ", "", 1, null]) expect([plan, withPlan({ chatgpt_plan_type: plan })]).toEqual([plan, "plan_unsupported:unknown"]);
+  expect(withPlan({})).toBe("plan_unsupported:missing");
 });
 
 test("reviewer Codex 자격: 자격 파일에 갱신 토큰이 없고, 갱신 서버로 가지 않는 방식으로 적는다", () => {

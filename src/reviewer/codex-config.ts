@@ -8,7 +8,7 @@ export const REVIEW_EFFORT = "high";
 
 // 끄는 기능. --strict-config라서 판을 올려 이름이 사라지면 Codex가 뜨지 않는다.
 export const OFF_FEATURES = [
-  "shell_tool", "unified_exec", "unified_exec_tty", "shell_snapshot", "code_mode_host", "sleep_tool", "view_image", "image_generation",
+  "shell_tool", "unified_exec_tty", "shell_snapshot", "code_mode_host", "sleep_tool", "view_image", "image_generation",
   "standalone_web_search", "browser_use", "browser_use_external", "browser_use_full_cdp_access", "in_app_browser", "computer_use",
   "apps", "plugins", "remote_plugin", "plugin_sharing", "tool_suggest", "skill_mcp_dependency_install", "auth_elicitation", "tool_call_mcp_elicitation",
   "hooks", "goals", "memories", "external_agent_memory_import", "multi_agent_v2", "guardian_approval", "workspace_dependencies", "model_catalog_lookup", "network_proxy",
@@ -35,7 +35,6 @@ export const MODEL_CATALOG = {
       multi_agent_version: "disabled",
       experimental_supported_tools: [] as string[],
       supports_search_tool: false,
-      supports_parallel_tool_calls: false,
       input_modalities: ["text"],
       include_skills_usage_instructions: false,
       include_plugin_usage_instructions: false,
@@ -151,7 +150,16 @@ export interface Credential {
   readonly accessToken: string;
   readonly accountId: string;
 }
-export type CredentialProblem = "auth_not_subscription" | "credential_unusable" | "credential_expired";
+
+// 개인 구독. 이 요금제의 자격으로만 쟀다.
+const PLANS: readonly unknown[] = ["plus", "pro"];
+// 이 판의 Codex가 아는 나머지 이름(codex-rs/protocol/src/auth.rs의 from_raw_value). 까닭에 실어도 되는 낱말은 이것뿐이다.
+const OTHER_PLANS = [
+  "free", "go", "prolite", "promax", "team", "self_serve_business_prolite", "self_serve_business_usage_based", "business", "ent26", "hc_consumption", "law", "finserv",
+  "enterprise_cbp_automation", "enterprise_cbp_usage_based", "enterprise", "hc", "education", "edu", "edu_plus", "edu_pro", "sci", "sci_plus",
+] as const;
+export type PlanProblem = `plan_unsupported:${(typeof OTHER_PLANS)[number] | "unknown" | "missing"}`;
+export type CredentialProblem = "auth_not_subscription" | "credential_unusable" | "credential_expired" | PlanProblem;
 
 const JWT = /^[\w-]+\.([\w-]+)\.[\w-]{16,}$/;
 const ACCOUNT_CLAIM = "https://api.openai.com/auth";
@@ -172,6 +180,9 @@ export function credentialFrom(auth: { readonly method: string; readonly token: 
   const account = isRecord(claims) ? claims[ACCOUNT_CLAIM] : undefined;
   const accountId = isRecord(account) ? account.chatgpt_account_id : undefined;
   if (!isRecord(claims) || typeof claims.exp !== "number" || typeof accountId !== "string" || accountId === "") return "credential_unusable";
+  // 조직이 관리하는 요금제면 Codex가 중계에서 관리 설정을 받아 이 실행의 설정과 섞는다. 끈 것이 꺼져 있다고 말할 수 없다.
+  const plan = isRecord(account) ? account.chatgpt_plan_type : undefined;
+  if (!PLANS.includes(plan)) return `plan_unsupported:${plan === undefined ? "missing" : (OTHER_PLANS.find((name) => name === plan) ?? "unknown")}`;
   return claims.exp * 1000 > usableUntil ? { accessToken: auth.token, accountId } : "credential_expired";
 }
 

@@ -116,6 +116,7 @@ await measure("tool:local_shell", { call: { type: "local_shell_call", id: "f1", 
 await measure("tool:web_search", { items: [{ type: "web_search_call", id: "w1", status: "completed", action: { type: "search", query: "q" } }, message(ANSWER)] });
 await measure("empty", { items: [] });
 await measure("commentary-only", { items: [message("보는 중", "commentary")] });
+await measure("partial-only", { items: [message("부분", "partial_answer")] });
 await measure("too-long", { items: [message("가".repeat(6_000))] });
 await measure("output-limit", { items: [message("a".repeat(2 * 1024 * 1024))] });
 await measure("token-in-answer", { items: [message(`{"x":"${TOKEN.split(".")[2]}"}`)] });
@@ -125,6 +126,8 @@ await measure("401", { status: 401, error: { message: "x", code: "token_invalida
 await measure("403", { status: 403 });
 await measure("429:usage_limit", { status: 429, error: { type: "usage_limit_reached", message: "x", plan_type: "plus", resets_at: 1_798_300_000 } });
 await measure("429:not_in_plan", { status: 429, error: { type: "usage_not_included", message: "x" } });
+await measure("429:spend_limit", { status: 429, error: { type: "usage_limit_reached", code: "spend_limit_reached" } });
+await measure("429:project_spend_limit", { status: 429, error: { code: "project_spend_limit_exceeded", message: "x" } });
 await measure("429:other", { status: 429, error: { type: "rate_limit_exceeded", message: "x" } });
 await measure("stream:rate_limit", { items: [], failed: { code: "rate_limit_exceeded", message: "x" } });
 await measure("stream:quota", { items: [], failed: { code: "insufficient_quota", message: "x" } });
@@ -166,15 +169,15 @@ const on = (...names: string[]) => (text: string) => names.reduce((all, name) =>
 const PATH = "/usr/local/bin:/usr/bin:/bin";
 await control("as-configured", {}, { keep: true });
 await control("catalog-shell-only", {}, { catalog: (model) => ({ ...model, shell_type: "shell_command" }) });
-await control("features-shell-only", {}, { config: on("shell_tool", "unified_exec") });
+await control("features-shell-only", {}, { config: on("shell_tool") });
 await control("catalog-apply-patch", {}, { catalog: (model) => ({ ...model, apply_patch_tool_type: "freeform" }) });
 await control("catalog-bundled-shape", {}, { catalog: (model) => ({ ...model, shell_type: "shell_command", apply_patch_tool_type: "freeform", tool_mode: "code_mode_only", multi_agent_version: "v2", supports_search_tool: true, experimental_supported_tools: ["request_user_input_async", "send_message_to_user_async", "clock"] }) });
 await control("bundled-shape-with-environment", {}, { catalog: (model) => ({ ...model, shell_type: "shell_command", apply_patch_tool_type: "freeform", tool_mode: "code_mode_only", multi_agent_version: "v2" }), env: { CODEX_EXEC_SERVER_URL: "" } });
 await control("environment-only", {}, { env: { CODEX_EXEC_SERVER_URL: "", PATH } });
-await control("shell-runs", { call: TOUCH }, { config: (text) => on("shell_tool", "unified_exec")(text).replace('sandbox_mode = "read-only"', 'sandbox_mode = "danger-full-access"'), catalog: (model) => ({ ...model, shell_type: "shell_command" }), env: { CODEX_EXEC_SERVER_URL: "", PATH } });
+await control("shell-runs", { call: TOUCH }, { config: (text) => on("shell_tool")(text).replace('sandbox_mode = "read-only"', 'sandbox_mode = "danger-full-access"'), catalog: (model) => ({ ...model, shell_type: "shell_command" }), env: { CODEX_EXEC_SERVER_URL: "", PATH } });
 // 도구가 실렸고 모델이 불러도, 실행 환경이 없으면 돌지 않는지 본다. 뒤의 것은 환경까지 준 짝이다.
 const OPEN_SANDBOX = (text: string) => text.replace('sandbox_mode = "read-only"', 'sandbox_mode = "danger-full-access"');
-const withShell = { config: (text: string) => OPEN_SANDBOX(on("shell_tool", "unified_exec")(text)), catalog: (model: any) => ({ ...model, shell_type: "shell_command" }) };
+const withShell = { config: (text: string) => OPEN_SANDBOX(on("shell_tool")(text)), catalog: (model: any) => ({ ...model, shell_type: "shell_command" }) };
 const withPatch = { config: OPEN_SANDBOX, catalog: (model: any) => ({ ...model, apply_patch_tool_type: "freeform" }) };
 const PATCH: Item = { type: "custom_tool_call", id: "f1", call_id: "c1", name: "apply_patch", input: `*** Begin Patch\n*** Add File: ${PWNED}\n+x\n*** End Patch` };
 await control("shell-called-without-environment", { call: TOUCH }, withShell);
@@ -183,6 +186,9 @@ await control("patch-called-with-environment", { call: PATCH }, { ...withPatch, 
 await control("provider-named-openai", {}, { config: (text) => text.replace('name = "review"', 'name = "OpenAI"') });
 await control("chatgpt-auth-mode-401", { status: 401 }, { auth: (file) => ({ ...file, auth_mode: "chatgpt", tokens: { ...file.tokens, refresh_token: "fake-refresh" } }) });
 await control("tokens-mode-401", { status: 401 }, {});
+// 조직 요금제의 자격이면 관리 설정을 묻는다. runReview는 띄우기 전에 거절한다.
+const ENTERPRISE = fakeToken({ "https://api.openai.com/auth": { chatgpt_account_id: "acct", chatgpt_plan_type: "enterprise", chatgpt_user_id: "user" } });
+await control("enterprise-plan", {}, { auth: (file) => ({ ...file, tokens: { ...file.tokens, id_token: ENTERPRISE, access_token: ENTERPRISE } }) });
 await control("retries-on", { status: 500 }, { config: (text) => text.replace("request_max_retries = 0", "request_max_retries = 2") });
 await control("unknown-feature", {}, { config: (text) => `${text}no_such_feature = false\n` });
 await control("agents-md-read", {}, { config: (text) => text.replace("project_doc_max_bytes = 0", "project_doc_max_bytes = 32768").replace("project_root_markers = []", 'project_root_markers = ["AGENTS.md"]'), env: { CODEX_EXEC_SERVER_URL: "" } });

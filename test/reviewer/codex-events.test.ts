@@ -22,6 +22,40 @@ test("reviewer Codex 이벤트: 끝난 턴의 마지막 답만 받고, 생각과
   expect(end([...OPEN, item({ type: "agent_message", text: "답" }), DONE])).toEqual({ kind: "finished", text: "답" });
 });
 
+test("reviewer Codex 이벤트: 부분 답은 답이 아니고, 모르는 단계의 말은 버린다", () => {
+  expect(end([...OPEN, answer("부분", "partial_answer"), DONE])).toEqual(failed("no_answer"));
+  expect(end([...OPEN, answer("답"), answer("부분", "partial_answer"), DONE])).toEqual({ kind: "finished", text: "답" });
+  for (const phase of ["새_단계", "", null, 1]) {
+    for (const type of ["item.started", "item.completed"]) expect([phase, type, end([...OPEN, item({ type: "agent_message", text: "부분", phase }, type), answer("답"), DONE])]).toEqual([phase, type, failed("invalid_stream")]);
+  }
+});
+
+test("reviewer Codex 이벤트: 턴 밖의 생각과 답, 턴이 끝난 뒤의 경고는 버린다", () => {
+  const thought = item({ type: "reasoning", text: "생각" });
+  const warning = item({ type: "error", message: "x", severity: "warning" });
+  for (const events of [
+    [OPEN[0], thought, OPEN[1], answer("답"), DONE],
+    [...OPEN, answer("답"), DONE, thought],
+    [...OPEN, answer("답"), DONE, answer("뒤")],
+    [...OPEN, answer("답"), DONE, warning],
+  ]) expect([events, end(events)]).toEqual([events, failed("invalid_stream")]);
+  expect(end([...OPEN, answer("답"), DONE, item({ type: "tool_call" })])).toEqual(failed("tool_attempted"));
+});
+
+test("reviewer Codex 이벤트: 확인한 한도는 앞의 일반 오류보다 앞서고, 뒤의 일반 오류에 덮이지 않는다", () => {
+  const quota = "Quota exceeded. Check your plan and billing details.";
+  const usage = { kind: "limited", cause: "usage_limit" } as const;
+  const error = (message: string) => ({ type: "error", message });
+  const turnFailed = (message: string) => ({ type: "turn.failed", error: { message } });
+  for (const events of [
+    [...OPEN, error("first"), turnFailed(quota)],
+    [...OPEN, error("first"), error(quota), turnFailed("first")],
+    [...OPEN, error(quota), turnFailed("first")],
+  ]) expect([events, end(events, false)]).toEqual([events, usage]);
+  // 한도가 아니면 먼저 온 까닭이 남는다.
+  expect(end([...OPEN, error("stream disconnected before completion: x"), turnFailed("first")], false)).toEqual(failed("disconnected"));
+});
+
 test("reviewer Codex 이벤트: 답이 없거나 상한을 넘으면 다른 이름으로 버린다", () => {
   expect(end([...OPEN, DONE])).toEqual(failed("no_answer"));
   expect(end([...OPEN, answer("보는 중", "commentary"), DONE])).toEqual(failed("no_answer"));
@@ -74,6 +108,10 @@ test("reviewer Codex 이벤트: 실제로 받은 오류의 글이 정한 이름�
   for (const [message, expected] of [
     ["You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 1:00 AM.", usage],
     ["Quota exceeded. Check your plan and billing details.", usage],
+    ["You've reached your spend limit. Contact your administrator for more access.", usage],
+    ["Your API key has reached its spend limit.", usage],
+    ["Your API project has reached its spend limit.", usage],
+    ["Your API organization has reached its spend limit.", usage],
     ["exceeded retry limit, last status: 429 Too Many Requests. Try again later. If this keeps happening, check your provider's rate limits.", rate],
     ["rate limit exceeded: Rate limit reached for x. Please try again in 1s.", rate],
     ["To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.", { kind: "limited", cause: "not_in_plan" }],

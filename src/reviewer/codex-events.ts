@@ -38,7 +38,7 @@ const limited = (cause: LimitCause): StreamEnd => ({ kind: "limited", cause });
 
 // 이벤트에는 오류의 코드가 없고 글만 있다. 이 판의 글을 머리부터 맞춘다. 판을 바꾸면 다시 잰다.
 const CAUSES: readonly (readonly [RegExp, StreamEnd])[] = [
-  [/^You’ve hit your usage limit|^Your workspace is out of credits\.|^You hit your spend cap |^Quota exceeded\./, limited("usage_limit")],
+  [/^You’ve hit your usage limit|^Your workspace is out of credits\.|^You hit your spend cap |^Quota exceeded\.|^You've reached your spend limit\.|^Your API (?:key|project|organization) has reached its spend limit\./, limited("usage_limit")],
   [/^rate limit exceeded: |^exceeded retry limit, last status: 429 /, limited("rate_limit")],
   [/^To use Codex with your ChatGPT plan, upgrade /, limited("not_in_plan")],
   [/^unexpected status 401 /, { kind: "login_failed" }],
@@ -83,14 +83,18 @@ export class ReviewStream {
         return this.#step("opened", "turn");
       case "turn.completed":
         return this.#step("turn", "completed");
-      case "turn.failed":
-        // 앞서 온 error가 같은 글을 이미 냈다. 없었으면 여기서 읽는다.
-        this.#error ??= causeOf(textOf(event.error));
-        return this.#error;
-      case "error":
+      case "turn.failed": {
+        // 앞서 온 error가 같은 글을 이미 냈다. 없었으면 여기서 읽는다. 한도는 앞의 오류보다 앞선다: 한도인 줄 모르면 다시 부른다.
+        const cause = causeOf(textOf(event.error));
+        return cause.kind === "limited" ? cause : (this.#error ?? cause);
+      }
+      case "error": {
+        const cause = causeOf(textOf(event));
+        if (cause.kind === "limited") return cause;
         // 다시 시도하지 않게 했으므로 오류 뒤에 온 답은 받지 않는다.
-        this.#error ??= causeOf(textOf(event));
+        this.#error ??= cause;
         return null;
+      }
       case "item.started":
       case "item.updated":
       case "item.completed":
@@ -110,13 +114,16 @@ export class ReviewStream {
     switch (item.type) {
       case "agent_message":
         if (this.#phase !== "turn" || typeof item.text !== "string") return failed("invalid_stream");
-        // commentary는 답이 아니라 도중의 말이다.
-        if (completed && item.phase !== "commentary") this.#answer = item.text;
+        // 도중의 말과, 뒤에 말이나 도구가 더 올 수 있는 부분 답이다.
+        if (item.phase === "commentary" || item.phase === "partial_answer") return null;
+        if (item.phase !== undefined && item.phase !== "final_answer") return failed("invalid_stream");
+        if (completed) this.#answer = item.text;
         return null;
       case "reasoning":
-        return null;
+        return this.#phase === "turn" ? null : failed("invalid_stream");
       case "error":
-        if (item.severity === "warning") return null;
+        // 설정의 경고는 턴이 열리기 전에도 온다.
+        if (item.severity === "warning") return this.#phase === "completed" ? failed("invalid_stream") : null;
         return failed(textOf(item).startsWith("model rerouted: ") ? "model_rerouted" : "invalid_stream");
       default:
         // 도구의 종류는 판마다 는다. 아는 이름을 세지 않고 나머지를 모두 도구로 본다.
@@ -124,10 +131,15 @@ export class ReviewStream {
     }
   }
 
+  // 지금까지 읽은 줄과 종료 코드로 이미 정해진 실패. 뒤에 무엇이 더 와도 답이 되지 않는다.
+  failure(exitedCleanly: boolean): StreamEnd | null {
+    return this.halt ?? this.#error ?? (exitedCleanly ? null : failed("exit_nonzero"));
+  }
+
+  // 출력의 끝까지 읽은 뒤에만 부른다.
   finish(exitedCleanly: boolean): StreamEnd {
-    const end = this.halt ?? this.#error;
+    const end = this.failure(exitedCleanly);
     if (end !== null) return end;
-    if (!exitedCleanly) return failed("exit_nonzero");
     if (this.#phase !== "completed") return failed("invalid_stream");
     if (this.#answer === null || this.#answer.trim() === "") return failed("no_answer");
     const answer = new TextEncoder().encode(this.#answer);
