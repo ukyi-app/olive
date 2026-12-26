@@ -1,4 +1,4 @@
-// 고정 명령 하나를 네트워크 없는 bwrap 안에서 돌리고 결과를 닫힌 모양으로 돌려준다. 이 폴더에서 프로세스를 띄우는 단 한 자리다.
+// 고정 명령 하나를 네트워크 없는 bwrap 안에서 돌리고 결과를 닫힌 모양으로 돌려준다. 검증 명령을 띄우는 단 한 자리다.
 // 샌드박스 없이 돌리는 길은 없고 다시 시도하지도 않는다. 결과를 읽는 법과 표식의 까닭은 sandbox.md에 있다.
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
