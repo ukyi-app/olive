@@ -1,0 +1,26 @@
+{
+"ukyi-app/homelab-smoke": [
+{"path":"src/a.ts","protected":false},
+{"path":"README.md","protected":false},
+{"path":"package.json","protected":false},
+{"path":"bun.lock","protected":false},
+{"path":"bunfig.toml","protected":false},
+{"path":"renovate.json","protected":false},
+{"path":".tool-versions","protected":false},
+{"path":".gitignore","protected":false},
+{"path":"Dockerfile","protected":false},
+{"path":"tools/x.ts","protected":false},
+{"path":"cli/x.ts","protected":false},
+{"path":"infra/main.tf","protected":false},
+{"path":"host/x","protected":false},
+{"path":"platform/olive/values.yaml","protected":false},
+{"path":"platform/root/values.yaml","protected":false},
+{"path":"apps/homelab-bot/x","protected":false},
+{"path":"data/homelab-bot/x","protected":false},
+{"path":"charts/x","protected":false},
+{"path":"scripts/smoke.sh","protected":false},
+{"path":".github/workflows/build.yaml","protected":true},
+{"path":"docs/AGENTS.md","protected":true},
+{"path":".env.local","protected":true}
+]
+}

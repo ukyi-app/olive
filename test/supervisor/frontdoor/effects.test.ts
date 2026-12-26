@@ -477,12 +477,14 @@ test("연결: 승인·게시 변화는 정지 중(접수 닫힘)에도 처리되
   expect(w.sent.map((e) => e.header.action)).toEqual(["handshake_reply", "job_status", "job_status"]);
 });
 
-test("정적(생산자 전의 사실은 모두 모르는 대상): src/에서 감독이 낸 효과를 적는 곳은 송신기(outputs.ts) 하나이고, 송신기를 만드는 곳은 답 글만 내는 내부 연산(D-233) 하나이며 그 연산을 부르는 생산자는 답 글만 내는 시험 고정 답 도구와 request_reply 처리기 후보 둘이다(카드·게시 생산자 없음, D-223). 그래서 지금 장부의 승인·게시 사실은 어느 것도 적용되지 않는다", async () => {
+test("정적(생산자 전의 사실은 모두 모르는 대상): src/에서 감독이 낸 효과를 적는 곳은 송신기(outputs.ts) 하나이고, 송신기를 만드는 곳은 답 글만 내는 내부 연산(D-233)과 부르는 곳이 없는 게시 도구 처리기 후보 둘이며 그 내부 연산을 부르는 생산자는 답 글만 내는 시험 고정 답 도구와 request_reply 처리기 후보 둘이다(이어진 카드·게시 생산자 없음, D-223). 그래서 지금 장부의 승인·게시 사실은 어느 것도 적용되지 않는다", async () => {
   // 출력 생산자(O10)가 송신기를 부르기 시작하면 이 시험을 그 길의 시험으로 바꾼다(그때부터 낸 대상의 사실이 적용된다).
   // 심벌마다 허용 위치와 쓰임 수(실행 코드에서 이름이 나온 수)를 단언한다: 별칭 호출·정의 파일 안의 두 번째 호출도 수를 바꾼다.
   expect(await usesInSrc("recordFrontDoorOutput")).toEqual({ "src/ledger/ledger.ts": 2, "src/supervisor/frontdoor/outputs.ts": 1 });
   expect(await usesInSrc("recordFrontDoorSentJob")).toEqual({ "src/ledger/ledger.ts": 2 });
-  expect(await usesInSrc("createFrontDoorOutputs")).toEqual({ "src/supervisor/frontdoor/outputs.ts": 1, "src/supervisor/frontdoor/reply-candidates.ts": 2 });
+  expect(await usesInSrc("createFrontDoorOutputs")).toEqual({ "src/supervisor/frontdoor/outputs.ts": 1, "src/supervisor/frontdoor/publication-tool.ts": 2, "src/supervisor/frontdoor/reply-candidates.ts": 2 });
+  // 게시 도구를 만드는 곳이 생기면 게시 사실이 적용되기 시작한다.
+  expect(await usesInSrc("createPublicationTool")).toEqual({ "src/supervisor/frontdoor/publication-tool.ts": 1 });
   expect(await usesInSrc("createReplyCandidates")).toEqual({
     "src/supervisor/frontdoor/reply-candidates.ts": 1,
     "src/supervisor/frontdoor/reply-tool.ts": 2,
