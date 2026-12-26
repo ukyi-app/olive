@@ -1,9 +1,9 @@
 // 작업 공간: 트리가 맞을 때만 새 폴더에 쓰고, 그만두면 아무것도 남기지 않는다.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { type ArchiveFile, readArchive } from "../../src/author/archive.ts";
 import { gitBlobSha, gitTreeSha } from "../../src/author/git-object.ts";
 import { writeWorkspace } from "../../src/author/workspace.ts";
@@ -34,6 +34,23 @@ test("작업 공간: git의 표본을 쓰면 내용과 실행 비트가 그대�
     expect([path, (await lstat(at)).mode.toString(8)]).toEqual([path, mode === "100755" ? "100755" : "100644"]);
     expect(await readFile(at)).toEqual(Buffer.from(content));
   }
+});
+
+test("작업 공간: 쓰는 사이에 부른 쪽이 목록과 버퍼를 바꿔도 트리를 센 그 바이트를 쓴다", async () => {
+  const mine = files.map((file) => ({ ...file, content: Buffer.from(file.content) }));
+  const writing = writeWorkspace(plan({ files: mine }), go);
+  for (const file of mine) {
+    file.content.fill(0);
+    Object.assign(file, { path: `${file.path}.other`, mode: "100755", content: Buffer.from("other") });
+  }
+  mine.pop();
+  expect(await writing).toMatchObject({ ok: true, tree: sample.tree });
+  const found = (await readdir(join(root, "work"), { recursive: true, withFileTypes: true })).filter((entry) => !entry.isDirectory());
+  const leaves = await Promise.all(found.map(async ({ parentPath, name }) => {
+    const at = join(parentPath, name);
+    return { path: relative(join(root, "work"), at), mode: (await lstat(at)).mode.toString(8), blob: gitBlobSha(await readFile(at)) };
+  }));
+  expect(gitTreeSha(leaves)).toBe(sample.tree);
 });
 
 test("작업 공간: 트리가 다르면 폴더를 만들지 않는다", async () => {
@@ -77,30 +94,32 @@ test("작업 공간: 쓰다가 막히거나 취소되면 만든 폴더를 지운
 
   expect(await writeWorkspace(plan(), AbortSignal.abort())).toEqual({ ok: false, reason: "cancelled", code: null });
   const cancel = new AbortController();
-  expect(await writeWorkspace(plan({ files: whileWriting(() => cancel.abort()) }), cancel.signal)).toEqual({ ok: false, reason: "cancelled", code: null });
+  const cancelled = beforeThird(cancel.signal, () => {
+    // 취소 뒤에 더 쓰려 하면 막혀서 write_failed가 된다.
+    for (const { path } of files.slice(2)) mkdirSync(join(root, "work", path), { recursive: true });
+    cancel.abort();
+  });
+  expect(await writeWorkspace(plan(), cancelled)).toEqual({ ok: false, reason: "cancelled", code: null });
   expect(await readdir(root)).toEqual([]);
 });
 
 test("작업 공간: 만든 폴더를 지우지 못하면 그렇다고 답한다", async () => {
   await mkdir(join(root, "parent"));
   // 쓰는 사이에 부모를 다른 데로 옮기고 그 자리에 파일을 둔다. 권한으로 막으면 root로 도는 시험에서 막히지 않는다.
-  const swapped = whileWriting(() => {
+  const swapping = beforeThird(new AbortController().signal, () => {
     renameSync(join(root, "parent"), join(root, "moved"));
     writeFileSync(join(root, "parent"), "");
   });
-  expect(await writeWorkspace(plan({ folder: join(root, "parent/work"), files: swapped }), go)).toEqual({ ok: false, reason: "cleanup_failed", code: "ENOTDIR" });
+  expect(await writeWorkspace(plan({ folder: join(root, "parent/work") }), swapping)).toEqual({ ok: false, reason: "cleanup_failed", code: "ENOTDIR" });
   expect((await readdir(join(root, "moved/work"))).length).toBeGreaterThan(0);
 });
 
-// 셋째 파일의 내용을 쓰려고 읽을 때 한 번 부른다. 앞의 둘은 이미 쓰였고, 뒤의 것까지 쓰려 하면 던진다.
-function whileWriting(act: () => void): ArchiveFile[] {
-  return files.map((file, at) => {
-    let reads = 0;
-    return at < 2 ? file : { ...file, get content() {
-      // 첫 읽기는 트리를 셀 때다.
-      if (++reads === 2 && at === 2) act();
-      if (reads === 2 && at > 2) throw new Error("취소 뒤에 더 썼다");
-      return file.content;
-    } };
-  });
+// 파일마다 쓰기 전에 취소를 본다. 셋째 파일의 차례에서 한 번 부르므로 앞의 둘은 이미 쓰였다.
+function beforeThird(signal: AbortSignal, act: () => void): AbortSignal {
+  let looks = 0;
+  const { get } = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!;
+  return Object.defineProperty(signal, "aborted", { get: () => {
+    if (++looks === 3) act();
+    return get!.call(signal) as boolean;
+  } });
 }

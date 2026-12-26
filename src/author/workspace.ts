@@ -27,7 +27,9 @@ const rejected = (reason: WorkspaceRejection, error?: unknown): WorkspaceRejecte
   return { ok: false, reason, code: typeof code === "string" ? code : null };
 };
 
-export async function writeWorkspace({ folder, files, base_tree }: WorkspacePlan, signal: AbortSignal): Promise<{ readonly ok: true; readonly leaves: readonly TreeLeaf[]; readonly tree: string } | WorkspaceRejected> {
+export async function writeWorkspace({ folder, files: given, base_tree }: WorkspacePlan, signal: AbortSignal): Promise<{ readonly ok: true; readonly leaves: readonly TreeLeaf[]; readonly tree: string } | WorkspaceRejected> {
+  // 쓰는 동안 부른 쪽이 버퍼를 다시 쓰면 트리와 다른 바이트가 디스크에 남는다. 첫 await 전에 뜬 사본만 세고 쓴다.
+  const files = given.map(({ path, mode, content }) => ({ path, mode, content: Buffer.from(content) }));
   const leaves = files.map(({ path, mode, content }) => ({ path, mode, blob: gitBlobSha(content) }));
   const tree = treeOf(leaves);
   if (tree === null || tree !== base_tree) return rejected("tree_mismatch");

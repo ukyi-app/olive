@@ -6,7 +6,7 @@
 
 1. `fetchArchive({ repository, commit, proxy }, signal)` (`fetch.ts`): `codeload.github.com`에서 압축본을 받는다.
 2. `readArchive(bytes, commit)` (`archive.ts`): 메모리에서 해석하고 검사한다. 디스크에 쓰지 않는다.
-3. `writeWorkspace({ folder, files, base_tree }, signal)` (`workspace.ts`): 트리를 다시 계산해 견주고 새 폴더에 쓴다. 돌려주는 `leaves`가 `bundle.ts`의 기준 잎이다.
+3. `writeWorkspace({ folder, files, base_tree }, signal)` (`workspace.ts`): 트리를 다시 계산해 견주고 새 폴더에 쓴다. 돌려주는 `leaves`가 `bundle.ts`의 기준 잎이다. 부르는 즉시 `files`를 복사해 그 사본만 세고 쓰므로, 파일 본문의 합계만큼 메모리를 더 쓴다.
 
 **거절은 모두 값으로 돌아온다.** 폴더가 남는 것은 3이 `ok`일 때와 `cleanup_failed`일 때뿐이다.
 
