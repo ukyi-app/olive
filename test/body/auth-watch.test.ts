@@ -167,6 +167,37 @@ test("인증 감시: 결과가 온 차례에만 한 줄을 내고, 아는 줄이
   expect(w.logs.slice(2)).toEqual([UNKNOWN, UNKNOWN]);
 });
 
+// 정책이 먼저 온 시간과 설정이 먼저 온 시간. 둘째 시간의 두 줄 사이에 읽기가 낀다.
+const FIRST_HOUR = [line(0, OK_POLICY), line(250, S401)];
+const SECOND_HOUR = line(HOUR, S401);
+const SUSPECT = "모델 인증 확인: 의심(이어진 401 1차례, 정책 성공, 설정 401)";
+const LOST = "모델 인증 확인: 끊김(이어진 401 2차례, 정책 성공, 설정 401)";
+
+test("인증 감시: 한 요청이 매번 성공하면 두 요청의 차례가 바뀌고 그 사이에 읽어도 끊김을 알리지 않는다", async () => {
+  const batches = [FIRST_HOUR, [SECOND_HOUR], [line(HOUR + 250, OK_POLICY)]];
+  const w = watching(async () => ({ kind: "read", lines: batches.shift() ?? [], offset: 0 }));
+  await w.run(6 * MINUTE);
+  expect(w.logs).toEqual([SUSPECT, SUSPECT, "모델 인증 확인: 정상(이어진 401 0차례, 정책 성공, 설정 401)"]);
+});
+
+test("인증 감시: 앞서 성공한 요청의 줄이 더 오지 않으면 한 번 더 읽은 뒤 끊김을 한 번 알린다. 읽지 못하거나 읽기가 돌아오지 않아도 같다", async () => {
+  const nexts: [string, () => Promise<GrownRead>, number][] = [
+    ["새 줄 없음", async () => ({ kind: "read", lines: [], offset: 0 }), 3],
+    ["읽지 못함", async () => ({ kind: "absent" }), 3],
+    ["돌아오지 않음", () => new Promise(() => {}), 4],
+  ];
+  for (const [name, next, minutes] of nexts) {
+    const batches = [FIRST_HOUR, [SECOND_HOUR]];
+    const w = watching(async () => (batches.length > 0 ? { kind: "read", lines: batches.shift()!, offset: 0 } : next()));
+    await w.run((minutes - 1) * MINUTE);
+    expect(w.logs, name).toEqual([SUSPECT, SUSPECT]);
+    await w.run(MINUTE);
+    expect(w.logs, name).toEqual([SUSPECT, SUSPECT, LOST]);
+    await w.run(HOUR);
+    expect(w.logs, name).toHaveLength(3);
+  }
+});
+
 test("인증 감시: 한 요청의 줄만 끊기면 그 요청만 모름이 된다", async () => {
   let hour = 0;
   let minute = 0;
