@@ -2,14 +2,15 @@
 //   bun test/containment-junit.ts <junit.xml>
 // 실제 프로세스 사례는 bwrap·python3·nsenter가 없으면 등록되지 않은 채 다른 사례만으로 통과할 수 있다.
 // 그래서 bun의 종료 코드만 믿지 않고, JUnit 결과를 XML 문서로 해석해(junit.ts) "실제 프로세스" 사례 중 통과한 것의
-// 이름 집합이 아래 EXPECTED와 정확히 같은지 본다. 수만 맞추는 교체(한 사례가 필터 밖으로 빠지고 다른 사례가
+// 이름 집합이 파일마다 아래 EXPECTED와 정확히 같은지 본다. 수만 맞추는 교체(한 사례가 필터 밖으로 빠지고 다른 사례가
 // 더해짐)도 이름으로 걸린다.
 import { existsSync, readFileSync } from "node:fs";
 import { readJunit } from "./junit.ts";
 
-// 함정: containment.test.ts의 실제 프로세스 사례를 더하거나 빼거나 이름을 바꾸면 같은 변경에서 이 목록을 고친다
+// 함정: 아래 파일의 실제 프로세스 사례를 더하거나 빼거나 이름을 바꾸면 같은 변경에서 그 파일의 목록을 고친다
 // (README "실행기 시험의 실제 프로세스"). 목록의 길이가 기대 수다. 문자열은 시험 이름 그대로다.
-export const EXPECTED: readonly string[] = [
+// 파일을 더하면 workflow의 실행 줄에도 더한다. 더하지 않으면 그 이름들이 빠진 것으로 걸린다.
+const EXECUTOR: readonly string[] = [
   "실제 프로세스: harness는 bwrap의 표식이 없으면 실제 신호 없이 거부하고 끝난다(밖에서 직접 띄운 경우의 확인)",
   "실제 프로세스 background: 남은 후손이 있다가 정리 뒤 0개로 확인되고, 정리 중의 늦은 띄우기는 거부된다",
   "실제 프로세스 setsid: 남은 후손이 있다가 정리 뒤 0개로 확인되고, 정리 중의 늦은 띄우기는 거부된다",
@@ -45,8 +46,22 @@ export const EXPECTED: readonly string[] = [
   "실제 프로세스 필터 거절: 새 권한 금지가 꺼진 자식에서 커널이 필터를 거절하면 걸리지 않았다고 답하고 필터 수도 그대로다",
   "실제 프로세스 회복: 제어 진입점은 세대 표식이 요청 때와 같으면 닫지 않고 94로 끝나고, 표식이 바뀐 뒤 다시 띄우면 요청의 실행을 남은 0으로 닫고 요청을 지운다",
 ];
+const AUTHOR: readonly string[] = [
+  "실제 프로세스 검증 샌드박스 종료 코드: 0과 1이 그대로 오고 명령은 정한 작업 폴더에서 돈다",
+  "실제 프로세스 검증 샌드박스 네트워크: lo 밖의 장치가 없고 호스트의 TCP에 닿지 못한다",
+  "실제 프로세스 검증 샌드박스 쓰기: 소스·뿌리·/dev에는 쓰지 못하고 /scratch에는 상한까지만 쓴다",
+  "실제 프로세스 검증 샌드박스 남은 자식: 배경 자식을 두고 끝나거나 시간이 다 되면 그 자식도 없다",
+  "실제 프로세스 검증 샌드박스 준비 중 취소: 어느 때에 취소해도 명령이 남지 않는다",
+  "실제 프로세스 검증 샌드박스 환경: 고정한 이름과 명령의 이름뿐이고 부모의 값이 없다",
+  "실제 프로세스 검증 샌드박스 멈추기: 출력 초과는 output_limit, 실행 중 취소는 aborted다",
+  "실제 프로세스 검증 샌드박스 작업 폴더: 소스에 없는 폴더면 sandbox_unavailable이다",
+  "실제 프로세스 검증 샌드박스 상태 통로: 명령은 fd 3과 4를 받지 못해 판정을 바꾸지 못한다",
+];
+export const EXPECTED: readonly { readonly file: string; readonly name: string }[] = [
+  ...EXECUTOR.map((name) => ({ file: "test/executor/containment.test.ts", name })),
+  ...AUTHOR.map((name) => ({ file: "test/author/sandbox.test.ts", name })),
+];
 const PREFIX = "실제 프로세스";
-export const FILE = "test/executor/containment.test.ts";
 // 도구 하나가 없을 때 조용히 빠지는 사례다(nsenter → foreign, 나머지는 python3). 빠졌을 때 원인을 함께 찍는다.
 const CONDITIONAL = ["nondumpable", "zombieleader", "tighthop", "foreign", "대리 seal", "대리 sealkill"];
 
@@ -59,7 +74,8 @@ function stop(problems: string[]): never {
 if (import.meta.main) main();
 
 function main(): void {
-  if (new Set(EXPECTED).size !== EXPECTED.length || EXPECTED.some((name) => !name.startsWith(PREFIX))) {
+  const expected = new Map(EXPECTED.map(({ file, name }) => [name, file]));
+  if (expected.size !== EXPECTED.length || EXPECTED.some(({ name }) => !name.startsWith(PREFIX))) {
     stop(["EXPECTED에 같은 이름이 있거나 접두가 다른 이름이 있다."]);
   }
   if (process.argv.length !== 3) stop(["JUnit 결과 파일 경로 하나만 받는다."]);
@@ -79,23 +95,23 @@ function main(): void {
 
   // 형식 문제가 있어도 이름 판정까지 찍어 무엇이 빠졌는지 함께 보인다.
   const problems = shape.map((problem) => `형식: ${problem}(Bun의 JUnit 형식을 다시 확인한다)`);
-  const expected = new Set(EXPECTED);
   const seen = new Map<string, number>();
   for (const row of target) seen.set(row.name, (seen.get(row.name) ?? 0) + 1);
   for (const row of target) {
     if (row.status !== "passed") problems.push(`통과하지 않음(${row.status}): ${row.name}`);
-    if (!expected.has(row.name)) problems.push(`기대 목록에 없는 이름: ${row.name}`);
-    if (row.file !== FILE) problems.push(`${FILE} 밖의 사례(${row.file}): ${row.name}`);
+    const home = expected.get(row.name);
+    if (home === undefined) problems.push(`기대 목록에 없는 이름(${row.file}): ${row.name}`);
+    else if (row.file !== home) problems.push(`${home} 밖의 사례(${row.file}): ${row.name}`);
   }
   for (const [name, count] of seen) if (count > 1) problems.push(`같은 이름이 ${count}번 기록됐다: ${name}`);
   const passed = new Set(target.filter((row) => row.status === "passed").map((row) => row.name));
-  for (const name of EXPECTED) {
+  for (const { name } of EXPECTED) {
     if (passed.has(name)) continue;
     const tool = CONDITIONAL.some((scenario) => name.startsWith(`${PREFIX} ${scenario}:`)) ? " (python3·nsenter 확인)" : "";
     problems.push(`빠진 이름(통과 기록 없음): ${name}${tool}`);
   }
 
-  const ok = EXPECTED.filter((name) => passed.has(name)).length;
+  const ok = EXPECTED.filter(({ name }) => passed.has(name)).length;
   console.log(`통과 ${ok}/${EXPECTED.length}`);
   if (problems.length > 0) stop(problems);
   console.log(`격리 사례 확인: 기대한 이름 ${EXPECTED.length}개가 한 번씩 통과, 그 밖의 실제 프로세스 사례와 skip·todo·failure·error 0`);

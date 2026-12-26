@@ -1,5 +1,5 @@
 // 실패한 턴 때문에 세션을 새로 여는 간격(src/session/failed-turns.ts)과 그 기록(src/session/store.ts의 reopens). 저장소는 실제 파일이다.
-// 간격의 기대값은 정한 규칙 그대로 적는다: 바로 한 번, 10분, 30분, 그 뒤로는 1시간마다. 사용 한도는 10분부터다. 모델이 마친 턴만 처음으로 돌린다.
+// 간격의 기대값은 정한 규칙 그대로 적는다: 바로 한 번, 10분, 30분, 그 뒤로는 1시간마다. 사용 한도는 10분부터다. 한 세션이 턴 둘을 마쳐야 처음으로 돌린다.
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -97,7 +97,7 @@ test("새로 열기의 간격: 벽시계가 뒤로 가면 거듭 물어도, 제�
   }
 });
 
-test("새로 열기의 간격: 0분, 10분, 30분, 60분, 60분이고 제어가 다시 떠도 이어지며, 모델이 턴을 마친 뒤에만 처음으로 돌아간다", async () => {
+test("새로 열기의 간격: 0분, 10분, 30분, 60분, 60분이고 제어가 다시 떠도 이어지며, 한 세션이 턴 둘을 마친 뒤에만 처음으로 돌아간다", async () => {
   const dir = scratch("olive-failed-turns-");
   const clock = { now: START };
   const waits: number[] = [];
@@ -118,6 +118,10 @@ test("새로 열기의 간격: 0분, 10분, 30분, 60분, 60분이고 제어가 
   await later.reserve();
   expect(later.waitMs()).toBe(60 * MINUTE);
 
+  // 하나만 마친 것으로는 다음 말까지 받는 세션인지 모른다.
+  later.ended(null);
+  expect((await control(dir, clock)).waitMs()).toBe(60 * MINUTE);
+  later.ended("server_error");
   later.ended(null);
   await settled(() => written(dir).count === 0);
   expect((await control(dir, clock)).waitMs()).toBe(0);

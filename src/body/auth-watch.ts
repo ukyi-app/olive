@@ -4,6 +4,8 @@
 // - 줄의 꼴은 Claude Code의 약속이 아니다. 잰 판은 test/pins.test.ts에 있다. 모르는 꼴은 버리고, 아는 줄이 오래 없으면 모름이다. 모름은 끊김이 아니다.
 // - 끊김: 401이 이어서 두 차례. 두 요청의 결과를 한 줄로 세워 세고, AUTH_WATCH.roundMs 안에 온 401은 한 차례로 친다. 어느 요청이든 성공하면 0으로
 //   돌아간다: 한 요청만 늘 401이면 토큰은 살아 있다. 403·5xx·망 오류는 토큰이 어떤지 말해 주지 않아 세지도 돌리지도 않는다.
+//   함정: 두 요청의 차례는 시간마다 바뀔 수 있다. 다른 요청의 마지막 결과가 성공이면 그 요청의 이번 성공이 아직 적히지 않았을 수 있어, 둘째 401은
+//   한 번 더 읽은 뒤에 센다.
 // - 원문은 옮기지 않는다. 로그에 나가는 글자는 이 파일에 적힌 것과 차례 수뿐이다.
 // - 읽기는 기다리지 않는다. 실패하거나 늦어도 다음 차례에 다시 보고, 본체의 시작과 끝은 이것을 기다리지 않는다.
 import { constants, open } from "node:fs/promises";
@@ -68,14 +70,36 @@ export class AuthRecord {
   private readonly last: Record<AuthCheck, { result: AuthResult | null; silentMs: number }> = { policy: { result: null, silentMs: 0 }, settings: { result: null, silentMs: 0 } };
   private refused = 0;
   private refusedAt = 0;
+  // 아직 세지 않은 둘째 401.
+  held: AuthReading | null = null;
 
   constructor(private readonly timing: Pick<Timing, "silentMs" | "roundMs">) {}
 
   take(reading: AuthReading): void {
     this.last[reading.check] = { result: reading.result, silentMs: 0 };
-    if (reading.result === "성공") this.refused = 0;
+    if (reading.result === "성공") {
+      this.refused = 0;
+      this.held = null;
+    }
     if (reading.result !== "401") return;
     if (this.refused > 0 && reading.at - this.refusedAt < this.timing.roundMs) return;
+    const other = this.last[reading.check === "policy" ? "settings" : "policy"];
+    if (this.refused === 1 && other.result === "성공") {
+      this.held ??= reading;
+      return;
+    }
+    this.count(reading);
+  }
+
+  // held를 본 뒤 한 번 더 읽었다. 그사이 성공이 없었으면 세고 true다.
+  settle(held: AuthReading | null): boolean {
+    if (held === null || this.held !== held) return false;
+    this.count(held);
+    return true;
+  }
+
+  private count(reading: AuthReading): void {
+    this.held = null;
     this.refused += 1;
     this.refusedAt = reading.at;
   }
@@ -90,6 +114,7 @@ export class AuthRecord {
     if (checks.some((check) => check.silentMs < this.timing.silentMs)) return false;
     for (const check of checks) check.silentMs = 0;
     this.refused = 0;
+    this.held = null;
     return true;
   }
 
@@ -149,21 +174,26 @@ export function watchAuth(options: AuthWatchOptions): { cancel(): void } {
   let blind = false;
   let cancelled = false;
   const look = async () => {
+    const { held } = record;
     const got = await read(path, offset, timing);
     if (cancelled) return;
     if (got.kind === "failed" && !blind) log("모델 인증 확인의 기록을 읽지 못했다. 다시 본다");
     blind = got.kind === "failed";
-    if (got.kind !== "read") return;
-    offset = got.offset;
-    const readings = got.lines.map(readAuthLine).filter((found) => found !== null);
+    if (got.kind === "read") offset = got.offset;
+    const readings = got.kind === "read" ? got.lines.map(readAuthLine).filter((found) => found !== null) : [];
     for (const found of readings) record.take(found);
-    if (readings.length > 0) log(record.line());
+    // 읽지 못한 차례에도 센다: 미루기만 하면 기록이 사라진 채 끊긴 토큰을 알리지 못한다.
+    const settled = record.settle(held);
+    if (readings.length > 0 || settled) log(record.line());
   };
   const tick = () => {
     cancelTimer = setTimer(timing.everyMs, tick);
     if (record.pass(timing.everyMs)) log(record.line());
     // 앞 읽기가 돌아오지 않았으면 겹쳐 읽지 않는다. 모름은 그동안에도 센다.
-    if (reading) return;
+    if (reading) {
+      if (record.settle(record.held)) log(record.line());
+      return;
+    }
     reading = true;
     void look().finally(() => (reading = false));
   };

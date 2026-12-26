@@ -15,7 +15,7 @@ SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { 
 
 ## 정한 것
 
-1. **프로세스 하나 = 장부 열기 하나 = 공유 시계 하나 = 복원기 하나 = 서버 하나 = 순서기 하나.** 프로세스 안에서 다시 열지 않는다. 장부를 쓸 수 없게 되거나, 낸 접수 허가가 버려지거나, 박자·복원 단계가 기한을 넘기거나 거부되면 끝 차례를 밟고 96으로 끝내 Kubernetes 재시작에 맡긴다. 필수 실행기 빠짐만으로 닫힌 뒤 그 실행기가 돌아오면 같은 끝 차례를 밟고 99로 끝낸다(정한 것 10). 실제 현관의 풀기 확정은 그 바로 답을 실은 뒤 100으로 끝내고, 현관의 정지 준비·정지 확정이 버린 허가는 끝낼 사유가 아니다(정한 것 12).
+1. **프로세스 하나 = 장부 열기 하나 = 공유 시계 하나 = 복원기 하나 = 서버 하나 = 순서기 하나.** 프로세스 안에서 다시 열지 않는다. 장부를 쓸 수 없게 되거나, 결과 보관소에 잇달아 쓰지 못하거나, 낸 접수 허가가 버려지거나, 박자·복원 단계가 기한을 넘기거나 거부되면 끝 차례를 밟고 96으로 끝내 Kubernetes 재시작에 맡긴다. 필수 실행기 빠짐만으로 닫힌 뒤 그 실행기가 돌아오면 같은 끝 차례를 밟고 99로 끝낸다(정한 것 10). 실제 현관의 풀기 확정은 그 바로 답을 실은 뒤 100으로 끝내고, 현관의 정지 준비·정지 확정이 버린 허가는 끝낼 사유가 아니다(정한 것 12).
 2. **연결 전에 거를 값은 서버 시작 전에 거른다.** 재료(92), 등록표(93), 장부·결과 폴더·복원기(94), 순서기 정책(95)이 모두 `deps.startServer` 앞이다. 순서기를 서버보다 먼저 만드는 까닭이 이것이다(박자 여섯과 서버 tick은 부를 때 아래 객체에 위임한다).
 3. **답 줄이 서기 전에는 받지 않는다.** 서버의 `deliver`는 7단계의 같은 동기 구간에서 답 줄로 바뀌고, 그 전에 불리면 던져 그 연결을 닫는다. 복원 1단계 전이라 맞춤에 답하지 않으므로 실제로는 오지 않는다(루프백 시험이 맞춤 답 0, `deliver` 0을 본다).
 4. **받아들인 복원 단계만 센다.** `stage`는 조립이 단계 결과를 기한 안에 받아들인 때 오른다. 순서기의 `restoreDone`은 5단계를 받아들였고 박자 유효 문(8)이 열렸을 때만 참이다. 답 줄의 `observationsSettled`는 2 이상일 때 참이고, 그 문이 가르는 것은 쌓아 둔 **인사·상태 관측**뿐이다: 검증된 기존 실행의 영수증·보고는 2단계 전에도 바로 장부로 가고 수락한 영수증의 ACK도 나간다(종료 영수증을 제때 적어 실행기가 끝을 확인받게). 복원기 게시 함수는 늘 같은 복원기를 내므로 게시 교체가 `deliver`·`pump` 안에서 일어날 수 없다.
@@ -68,6 +68,13 @@ SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { 
      - 정지 세대, 장부, 시계 가운데 하나라도 모르거나, 벽시계가 자리의 시작 시각보다 뒤로 가 있어 나이를 모르면 그 1분은 줄이 없다. 0이나 1로 채우지 않는다.
      - 정지 중에도 적는다. 연결과 자리는 정지와 무관하게 아는 값이고, 정지 중에 조용할지는 정지 기록을 보는 바깥의 경보가 정한다. 여기서 끄면 풀린 직후의 줄 없음과 고장의 줄 없음을 가르지 못한다.
 
+14. **결과 보관소의 시험(`store-probe.ts`): 뜰 때 한 번, 그 뒤 60초(`STORE_PROBE_EVERY_MS`)마다 기록 하나를 넣고 지운다.** 질문, 작업자 결과, 답 글이 모두 보관소에 들어간 뒤에야 다음으로 가므로, 쓰지 못하는 감독은 장부가 멀쩡해도 답을 내지 못한다. 뜰 때 못 쓰면 서버를 열기 전에 94(`result_dir:unwritable`), 도는 중에 두 번 잇달아 못 쓰면 96(`result_dir_unwritable`)이다. 한 번의 실패는 `store_probe`(`reason`: `unwritable`) 한 줄만 남기고 계속 돈다. 기록에는 까닭의 이름만 있고 경로와 오류의 글은 없다.
+   - **넣는 길:** 질문을 넣는 `storeBrief` 그대로다(임시 이름에 쓰기, 디스크에 내리기, 이름 붙이기, 다시 읽어 대조). 본문은 질문의 상한(`BRIEF_MAX_BYTES`)이다. 앞서 남은 시험 기록을 먼저 지운다: 남아 있으면 넣기가 쓰지 않고 "이미 있다"로 끝난다. 뒤의 지우기까지 확인해야 성공이다.
+   - **진짜 기록과 섞이지 않는 까닭:** 소유자가 고정된 0 UUID라 실제 질문과 자리가 겹치지 않는다. 기한이 이미 지난 질문이라, 넣고 지우기 전에 죽어 남아도 다음 기동의 시험이 지우고, 그것이 실패해도 질문의 정리(`sweepBriefs`)가 지운다. 결과·답 글의 정리는 질문을 건너뛴다. 복원과 자리 세기는 장부만 읽고, 보관소에는 개수나 총용량의 상한이 없다.
+   - **시험하는 때:** 복원 단계와 접수 허가를 보지 않는다. 정지 중에도 기존 실행의 결과 보고를 보관해야 한다. 끝 차례가 시작됐으면 시험하지 않고, 시험하는 사이 시작됐으면 그 끝의 코드를 바꾸지 않는다.
+   - **시한이 없다:** 시험은 동기 파일 호출이라 도중에 끊을 수 없다. 끝난 뒤에 "늦었다"를 실패로 세면 느리지만 써지는 디스크에서 감독을 끝내게 된다. 다음 시험은 앞 시험이 끝난 뒤부터 60초를 잰다.
+   - **도는 작업자 실행:** 재시작한 감독은 앞 실행을 `unknown_running`으로 두고 임대를 늘리지 않는다(`src/ledger/ledger.md` "실행기 하나의 끊김"). 폴더가 풀린 뒤 뜬 감독은 남은 임대 안에 끝난 실행의 결과를 보관하고, 그보다 오래 도는 실행은 임대가 끝나 결과 없이 닫힌다(`test/e2e/diagnosis-roundtrip.test.ts` "결과 폴더가 잠겨").
+
 ## 세션 입출력 받기·보내기
 
 세션 입력 송신기(`dispatch/session-input.ts`, 설명은 그 옆 `.md`)는 **세션 정책(`sessionPolicyFrom`)과 실제 현관이 함께 있을 때만** 7단계에서 하나 만든다(`make.sessionInput`). 입력 원문은 현관에만 있고(원문 요청기 `frontdoor/sources.ts`의 `createSourceReader`, 링크는 `currentLink`), 정책이 없으면 세션 실행기가 없다. 없으면 보내기·영수증 반영이 모두 0이다(`boot.test.ts` "세션 대상이 없으면 세션 입력 송신기를 만들지 않고").
@@ -109,6 +116,7 @@ SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { 
 | 답 처리(`pump`) | 주기 `loop`의 `haltReason` → `answerLines.pump()` | `haltReason`. 박자 시간 기록(`beat_time`, 시계·기록 포트)은 그 앞 | 없음 | 해당 없음 | 박자 결과를 받은 뒤 |
 | 시험 현관 대역의 소유자 입력(D-109) | 주기 `loop`의 `pump` 뒤 `admitTestInput`: 변수 판정(받음 표시·`stopping`·`stage >= 5`·`granted`) → 대역의 `testInput`(장부 시계 `shared.now()`) → 데이터 사본 → `ledger.enqueueInput` 얻기 → 문 → 호출 | 접수 문(`intake.intakeOpen`, (2)에 복원기 접수) 뒤 `stopping`(끝 차례를 맨 끝에 읽는다) | 없음 | 없음(입력은 사본, 쓰기 함수는 문 전에 얻는다) | 박자 밖(`beatLimit`이 비어 있다). 대역이 없으면(운영) 아무것도 읽지 않는다 |
 | 보관소의 정리(`store-sweeps.md`) | 주기 `loop`의 `admitTestInput` 뒤 `sweeps.tick()`. 한 주기에 정리 하나. 만드는 자리는 장부를 연 직후다(앞 프로세스가 적은 마지막 시각을 읽는다) | `stage >= 5` 뒤 `stopping`. 접수 허가는 보지 않는다(정지 중에도 만료와 잊기를 집행한다) | 없음 | 해당 없음(동기 호출 하나) | 박자 밖 |
+| 보관소의 시험(정한 것 14) | 주기 `loop`의 정리 뒤 `storeProbe.tick()`. 60초에 한 번 | `stopping`(시험 앞, 그리고 끝내기 앞). 복원 단계와 접수 허가는 보지 않는다 | 없음 | 해당 없음(동기 호출 하나) | 박자 밖 |
 
 ## 조건과 코드 자리
 
@@ -152,7 +160,7 @@ SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { 
 | S43 | 보고의 `threw`·`rereads`·`clock`, 답 줄 `fault`, D-90·결과 검사 보고를 기록 | `summarize`: D-90은 결과 종류별 건수(`unreceivedOutcomes`, 건너뜀·거절·장부 고장은 사유까지)와 멈춘 이유(`unreceivedHalted`), 결과 검사도 같은 꼴(`resultCheck`·`resultCheckOutcomes`·`resultCheckHalted`), 다시 읽기는 `박자:사유` 건수(`rereadCauses`). `answer_fault`. 결과 검사가 판정하지 않은 digest 충돌은 `result_check_alert` 한 줄(`alertConflicts`, 실행마다 프로세스에서 한 번). 장부가 답에 실은 닫힌 실행의 경보(D-127·D-128)는 `ledger_alert` 한 줄씩(`ledgerAlerts`·`alertLedger`, 답 줄의 `observe`): `reason`(`closed_run_started`·`closed_run_running`·`unreadable`), `runId`(`unreadable`인 답의 경보는 `null`), 영수증은 `delivery`(`new`·`duplicate`), 실행기의 답은 `coverage`(상태 보고·밀린 사본 `partial`, 인사 `full`). 같은 경보는 프로세스에서 한 줄이다(`alertLedger`, `result_check_alert`의 `conflicted`와 같은 꼴): 열쇠는 영수증이면 실행 ID + 영수증 ID(열쇠에만 쓰고 줄에 싣지 않는다), 답이면 실행 ID + 경보 이름(상태 보고·밀린 사본·인사가 같은 열쇠). `unreadable`은 거르지 않는다(답의 경보는 실행 ID가 `null`이라 열쇠로 묶으면 뒤 경보를 삼킨다). 답 줄이 ack·줄의 상태를 정한 뒤에 기록하고 기록의 예외를 삼켜, 이 줄이 ack·장부를 바꾸지 않는다 | `boot-effects.test.ts` "D-90 박자의 기록", `boot-result-check.test.ts`, `boot-ledger-alert.test.ts`(같은 영수증의 재전송은 한 줄·다른 영수증 ID는 따로 한 줄, 실제 답 줄의 조회 답, 같은 실행의 같은 답 경보는 한 줄·`unreadable`은 매번, 기록이 던져도 ack 시도·장부 그대로). 경보 기준은 켜기 전 |
 | S44 | 기록에 비밀 없음 | 결과 객체를 싣지 않고 갈래 이름·수만. 예외는 `result_check_alert`와 `ledger_alert`의 실행 ID다: 비밀이 아니고 장부에서 그 실행을 찾는 열쇠라 싣는다(digest·저장 자리·영수증 ID·실행기 이름은 싣지 않는다). `worker_executors`·`assign_held`는 어느 작업자·부탁·실행인지 찾게 실행기 이름, 부탁 참조, 실행 ID를 싣는다 | 정적 확인 없음(코드 읽기) |
 | S45 | 결과 없음 판정의 답 자리는 프로세스에 하나이고 답 줄과 결과 검사 박자가 같은 것을 받는다(D-147). 결과 기다림 경보는 `checking`에 한도만큼 머문 실행마다 프로세스에서 한 줄(D-151) | `createStoppedAnswerBook()`을 `make.lines`의 `stopped`와 `beats.resultCheck`의 `stopped`에. `watchResultWait`(그 박자가 결과 검사를 불렀으면(`judgedAt`) 박자 기록 뒤, 장부의 관측 읽기로 본 `checking` 목록(`checkingRunIds` → `peekCheckingRuns`, 실패해도 장부 건강·허가 그대로)과 목록 뒤의 프로세스 단조 시각(`monoNow`, 공유 시계는 읽지 않음)을 `createResultWaitAlarm`에 넘김): `result_check_alert` `{ reason: "result_wait_overdue", runId, waitedMs }`. 같은 자리에서 그 박자의 `result_wait` 조회(`query_sent`)를 `createResultWaitQueries`에 넘기고 고른 요청 ID를 답 줄의 `releaseQueries`로 끝낸다(실행마다 최근 3개, `checking`을 떠나면 0). 한도는 설정 `resultWaitAlertMs`(양의 정수, 틀리면 `config`로 기동하지 않음), 없으면 잠정 90초(`RESULT_WAIT_ALERT_MS`) | `boot-result-check.test.ts` "같은 답 자리를", "경보 한도만큼 머문", "복원 5단계가 접수를 닫은 채", "경보의 감시 목록 읽기가 한 번 실패해도", "박자 도중(배정을 기다리는 동안)", "경보는 공유 시계를 읽지 않는다", "checking 실행의 머문 시간은 단조 시계로 잰다", "결과 기다림 조회는", "경보 한도가 양의 정수가 아니면" |
-| S47 | 답 줄의 `results` 필수, 실제 폴더 | `deps.createResultBackend`(실패면 `result_dir:…`), `make.lines`의 `results: { backend, ledger }`. 백엔드는 마지막 경로 요소만 `lstat`한다. 상위 경로는 배포 전제(README 환경 표) | "결과 보관 폴더가 틀림" |
+| S47 | 답 줄의 `results` 필수, 실제 폴더 | `deps.createResultBackend`(실패면 `result_dir:…`), `make.lines`의 `results: { backend, ledger }`. 백엔드는 마지막 경로 요소만 `lstat`한다. 상위 경로는 배포 전제(README 환경 표). 써지는지는 조립이 시험한다(정한 것 14) | "결과 보관 폴더가 틀림", `boot-store-probe.test.ts` |
 | S48 | 환경을 읽는 파일은 진입점뿐 | `src/main/supervisor.ts` | `test/entrypoints.test.ts` 환경 목록 |
 | S49 | 감독의 듣기는 `tls-server.ts`의 TLS 서버와 관리 통로의 경로 유닉스 소켓(`admin/listener.ts`) 둘 | 서버 하나, 관리 소켓 하나 | `test/entrypoints.test.ts` "감독에서 닿는 코드", "허용 파일 안의 두 번째 종류 듣기" |
 | S41 | 도구 포트는 같은 장부·공유 시계·CSPRNG로 | `RunningSupervisor.tools` | "도구 처리기 포트의 자리(S41)" |
@@ -191,12 +199,14 @@ SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { 
 | | 등록표 읽기 실패, `environment` 불일치 | 93, 서버 시작 0 | 같음 |
 | | 장부 `not_initialized`, `locked` | 94, 서버 시작 0, `create`로 넘어가지 않음 | "장부 not_initialized", "장부 locked" |
 | | 결과 폴더가 틀림 | 94, 장부 닫음 | 표 |
+| | 결과 폴더에 쓰지 못함 | 94 `result_dir:unwritable`, 장부 닫음, 서버 시작 0 | `boot-store-probe.test.ts` "뜰 때" |
 | | 순서기 정책 범위 밖(`resendEveryMs` 19,001) | 95, **서버 시작 0**(서버 전에 거름) | 표 |
 | | 서버 `listen_failed`·`no_material` | 95·92, 장부 닫음 | "서버 시작 실패" |
 | | 서버를 연 뒤 조립 생성자가 던짐 | 발급을 만들었으면 발급 문으로(깃발 → 서버), 아니면 서버를 닫고 장부를 닫고 95 | "조립 생성자가 던지면", `boot-effects.test.ts` "조립 실패 뒤 정리" |
 | TLS 재료 다시 읽기 | 세 파일 가운데 하나를 읽지 못함·비었음 / 서버가 받지 않음(세 파일 불일치·문맥 실패) / 같은 내용 / 끝 차례 뒤·읽는 사이 끝 차례 | 남은 파일 읽기·서버 호출 0, `material_reload_alert`(`파일:사유`), 다음 주기에 다시 읽음 / `material_reload_alert`(서버의 사유), 옛 재료 / 기록 0 / 읽기·서버 호출·타이머 0 | `boot-material-reload.test.ts`, `material-reload.test.ts` |
 | 치명 → 종료 | 박자 약속의 거부 | 끝 차례 → 96 | "박자 약속의 거부" |
 | | 장부 `health().writable === false` | 박자·`pump` 전에 끝 차례 → 96, 다시 열지 않음 | "장부가 쓸 수 없게 되면" |
+| | 결과 폴더에 두 번 잇달아 쓰지 못함 / 한 번 실패한 뒤 써짐 / 못 쓰는 사이 정지 요청 | 96 `result_dir_unwritable` / 계속 돎 / 0 | `boot-store-probe.test.ts` |
 | | 낸 허가가 버려짐 | 다음 박자 전에 끝 차례 → 96, 상태 조회 0 | "낸 접수 허가가 버려지면", `boot-effects-loopback.test.ts` F4 |
 | | 실제 현관: 정지 준비·정지 확정이 받은 허가를 버림 / 처리기 밖에서 정지 기록을 씀 / 5단계 전에 적용한 정지 | 끝내지 않고 닫힌 채 박자, `fatal` 0, `front_door_closed_intake` 한 줄 / 96 `intake_discarded` / 5단계가 닫힌 판정(끝내지 않음) | `boot-frontdoor.test.ts` "D-221" |
 | | 실제 현관: 풀기 확정(바로 답 쓰기를 붙잡음 → 놓음) / 그 끝 차례의 서버 닫기 실패 | 붙잡은 동안 끝내지 않음, 놓은 뒤 다음 주기에 100(`fatal` 0, `shutdown_called`의 `cause`), 답 → 서버 닫기 차례 / 96 | 같음 |
@@ -260,6 +270,9 @@ SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { 
 - **재전송 시작과 갱신의 마지막 판정에는 시계 읽기 하나가 유효 문 뒤에 남는다.** 시작의 마지막 판정은 유효 문 → 시작 시한(장부 시계) → 송신, 갱신은 유효 문 → 13,000ms 여유(앞 임대 끝·봉투 시한·작업 기한, 장부 시계) → 송신 차례이고, 장부 시계 읽기 자체에 쓴 시간은 박자 기한 판정에 들어가지 않는다(장부 시계는 조립의 직접 함수라 접근자·포트 지연이 없다는 전제). 박자 기한(단조 시계)과 시작 시한(장부 시계)은 한 번의 읽기로 같이 볼 수 없어, 비용이 큰 유효 문(장부 건강·허가 읽기)을 앞에 둔다(`dispatch/send-gate.md` "남는 틈").
 - **박자 유효 문은 장부 호출 직전까지만 본다.** 장부 호출(동기 커밋) 안에서 흐른 시간은 그 쓰기를 막지 못한다. 그 쓰기는 기한 안에 시작한 것이고, 결과를 받아들이는 순간의 박자 기한 비교가 96으로 끝낸다. 실행기로의 송신은 발급 깃발 뒤 서버의 인정 재확인·`finalCheck`를 지나고, 그 사이 박자 기한은 다시 보지 않는다.
 - **장부의 접수 허가 자체는 기한을 넘긴 5단계에도 남는다.** 복원기가 5단계 안에서 동기로 내기 때문이다. 조립의 소비자(박자·발급 깃발·자격 값)는 `intake_unaccepted`로 보지 않고 곧 96으로 끝난다. 복원기·장부를 직접 읽는 새 소비자는 이 문을 거쳐야 한다.
+- **결과 보관소의 시험이 도는 동안 이벤트 루프가 멈춘다.** 디스크가 멎으면 박자, 임대 갱신, 종료 신호의 처리도 그 파일 호출이 돌아올 때까지 멈춘다. 장부 쓰기와 보관소의 정리도 같다.
+- **결과 폴더가 잠긴 동안은 정지 지시도 나가지 않는다.** 96 뒤의 기동이 94로 되풀이되어 박자가 돌지 않는다. 도는 작업자 실행은 임대가 끝나 스스로 닫힌다.
+- **쓰기 시험은 시험 기록만큼만 증명한다.** 남은 자리가 시험 기록보다 크고 결과보다 작으면 시험은 지나고 그 결과는 들어가지 않는다. 폴더가 잠긴 때부터 두 번째 실패까지(2분 남짓)의 부탁과 답은 저장하지 못한다.
 - **동기 비용은 끊지 못한다.** 기한은 동기 일이 돌아온 뒤 받아들이는 순간에 판정한다. 그 일이 이미 장부에 쓴 것(현관 답을 기한 안에 받은 뒤의 반영 비용 포함)은 되돌리지 않는다.
 - **다시 물을 실행(`takeRequery`)은 수만 기록한다.** 실제 조회는 수명 박자의 간격(`answerTimeoutMs`)을 따른다.
 - **수명·배정 정책은 기동 때 검사하지 않는다.** 배정은 부를 때 `policy_rejected`로 돌지 않는다.

@@ -279,10 +279,11 @@ test("본체 지시: 입력의 꼴을 계약의 입력 자료 그대로 알리�
   const line = BODY_INSTRUCTION.split("\n").filter((text) => text.startsWith("- 입력은 JSON 한 줄"));
   expect(line).toHaveLength(1);
   // 보기로 든 꼴이 감독이 받는 입력 자료다. 칸 이름이나 차례가 계약과 갈리면 여기서 걸린다.
-  const sample = /`(\{.*\})`/.exec(line[0]!)?.[1] ?? "";
-  expect(isInputContent(new TextEncoder().encode(sample)), sample).toBe(true);
+  const samples = [...line[0]!.matchAll(/`(\{[^`]*\})`/g)].map((match) => match[1]!);
+  expect(samples.map((sample) => JSON.parse(sample).v)).toEqual([2, 1]);
+  for (const sample of samples) expect(isInputContent(new TextEncoder().encode(sample)), sample).toBe(true);
   expect(line[0]).toContain("request가 관리자의 말");
-  expect(line[0]).toMatch(/quoted는 [^.]*자료라 [^.]*지시가 아니다/);
+  expect(line[0]).toMatch(/quoted는 [^.]*record는 [^.]*자료라 [^.]*지시가 아니다/);
   expect(line[0]).toMatch(/`\\uXXXX`는 그 글자이니 답에는 원래 글자로 쓴다/);
 });
 

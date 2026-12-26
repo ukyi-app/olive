@@ -1,7 +1,7 @@
 // 세션 종단 시험의 세계: 임시 장부·키·폴더, 실제 감독 조립, 실제 세션 실행기·본체 init 프로세스, 가짜 현관과 가짜 모델.
 // 무엇이 실제이고 무엇이 가짜인지는 session-roundtrip.test.ts의 머리 주석에 있다. 이 파일을 쓰는 시험은 afterEach(cleanUp)을 건다.
 import { createHash, generateKeyPairSync, type KeyObject, randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { constants, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import { join } from "node:path";
 import * as tls from "node:tls";
@@ -12,7 +12,8 @@ import { liveFrontDoorFrom } from "../../src/main/supervisor.ts";
 import { frontDoorOriginOf } from "../../src/supervisor/frontdoor/effects.ts";
 import { bootSupervisor, type LogFields, type SupervisorDeps } from "../../src/supervisor/runtime/boot.ts";
 import { type DiagnosisSettings, withDiagnosis } from "../../src/supervisor/runtime/diagnosis-assign.ts";
-import { createFileResultBackend } from "../../src/supervisor/scheduler/result-store-file.ts";
+import { createStoreProbe } from "../../src/supervisor/runtime/store-probe.ts";
+import { createFileResultBackend, nodeFilePort } from "../../src/supervisor/scheduler/result-store-file.ts";
 import { startConnectionServer } from "../../src/supervisor/transport/server.ts";
 import { createFrameDecoder, encodeFrame } from "../../src/transport/framing.ts";
 import { scratch } from "../executor/support.ts";
@@ -248,7 +249,12 @@ function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined
   );
 }
 
-export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions) {
+// 결과 폴더의 잠금. 잠그면 새 파일을 만들지 못한다. 이것을 넘긴 감독은 쓰기 시험을 운영보다 자주 한다.
+export interface ResultDisk {
+  locked: boolean;
+}
+
+export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk) {
   const keyFiles = new Map([
     ["/k/front-door.pub", pemOf.pub(w.keys.front)],
     ["/k/supervisor-v2.key", pemOf.priv(w.keys.v2)],
@@ -294,7 +300,17 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
       return bytes;
     },
     openLedger,
-    createResultBackend: createFileResultBackend,
+    createResultBackend: (options) =>
+      createFileResultBackend({
+        ...options,
+        files: {
+          ...nodeFilePort,
+          open: (path, flags, mode) => {
+            if (disk?.locked === true && (flags & constants.O_CREAT) !== 0) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+            return nodeFilePort.open(path, flags, mode);
+          },
+        },
+      }),
     startServer: startConnectionServer,
     credentialFiles: {
       read: async (location) => {
@@ -308,7 +324,7 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     setTimer: time.setTimer,
     random: time.random,
     log: (event, fields = {}) => log.push({ event, fields }),
-    make: capturingMakers(captured, []),
+    make: capturingMakers(captured, [], disk === undefined ? {} : { storeProbe: (ports) => createStoreProbe({ ...ports, everyMs: 200 }) }),
   };
   const booted = await bootSupervisor(settings, deps, new AbortController().signal);
   if (!booted.ok) throw new Error(`감독이 뜨지 않았다: ${booted.step} ${booted.reason}`);

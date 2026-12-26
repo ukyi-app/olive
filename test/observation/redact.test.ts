@@ -359,3 +359,91 @@ test("redact: __proto__ 키는 보통 칸으로 남고, 너무 깊은 객체는 
   for (let i = 0; i < 100; i += 1) deep = { a: deep };
   expect(() => redact(deep, "Pod")).toThrow(RedactionError);
 });
+
+// 앱이 쓴 글 하나에서 이름을 아는 검사와 값을 아는 검사가 서로의 단서를 지우지 않는가. 칸마다 다른 값을 쓴다.
+test("redact: 되풀이 가림과 비밀 검사가 같은 원문을 본다: 한쪽이 지운 이름이나 값이 다른 쪽의 단서여도 남지 않는다", () => {
+  const cases: readonly (readonly [string, object, string, string])[] = [
+    // args의 --token이 되풀이라 지워지면, 이름을 잃은 실제 값이 남는다. 값은 Secret에서 와 객체 안에 없다.
+    ["인자 이름", { args: ["--token", "$(TOKEN)"] }, `argv: --token ${plain("argv")}`, "argv: [masked] [masked:assignment]"],
+    ["env 이름", { args: ["DB_PASSWORD"] }, `env DB_PASSWORD=${plain("env")} set`, "env [masked]=[masked:assignment] set"],
+    // 주소의 자격이 먼저 가려지면, 값 전체와 견줄 수 없어 뒷말이 남는다.
+    ["주소 뒤의 말", { env: [{ name: "DSN", value: `postgres://app:${plain("dsn")}@db horse battery` }] }, `dsn postgres://app:${plain("dsn")}@db horse battery failed`, "dsn [masked] failed"],
+  ];
+  for (const [label, container, message, expected] of cases) {
+    const pod = { spec: { containers: [{ name: "web", ...container }] }, status: { containerStatuses: [{ state: { terminated: { exitCode: 1, message } } }] } };
+    const out = redact(pod, "Pod").value as typeof pod;
+    expect([label, out.status.containerStatuses[0]!.state.terminated.message]).toEqual([label, expected]);
+  }
+});
+
+const colored = (text: string) => `\u001b[31m${text}\u001b[0m`;
+test("redact: 글 전체가 JSON이면 어느 칸에 어떤 꼴로 담겨도 풀어서 같은 규칙으로 가린다", () => {
+  const wraps: readonly (readonly [string, (json: string) => string])[] = [
+    ["그대로", (json) => json],
+    ["밖의 색", colored],
+    ["글자로 적힌 색", (json) => `\\u001b[31m${json}\\u001b[0m`],
+    ["폭 없는 글자", (json) => `\u200b${json}\ufeff`],
+    ["안의 색", (json) => json.replace("DB_PASSWORD", colored("DB_PASSWORD").replaceAll("\u001b", "\\u001b"))],
+    ["글자로 감쌈", (json) => JSON.stringify(json)],
+    ["보이는 칸에 겹침", (json) => JSON.stringify({ status: json })],
+    ["보이는 칸에 두 번 겹침", (json) => JSON.stringify({ state: colored(JSON.stringify({ host: json })) })],
+  ];
+  const places: readonly (readonly [string, string, (text: string) => object])[] = [
+    ["종료 메시지", "Pod", (message) => ({ status: { containerStatuses: [{ state: { terminated: { message } } }] } })],
+    ["이벤트", "Event", (note) => ({ note })],
+    ["조건", "Application", (message) => ({ status: { conditions: [{ type: "A", message }] } })],
+    ["보이는 칸", "Pod", (phase) => ({ status: { phase } })],
+    ["처음 보는 칸", "Cluster", (text) => ({ spec: { firstSeen: [text] } })],
+    ["로그", "Signal", (_msg) => ({ _msg })],
+    ["로그의 보이는 칸", "Signal", (status) => ({ status })],
+  ];
+  let n = 0;
+  for (const [place, kind, object] of places) {
+    for (const [wrap, wrapped] of wraps) {
+      n += 1;
+      const json = JSON.stringify({ env: [{ name: "DB_PASSWORD", value: plain(`json-${n}`) }], secretKey: plain(`key-${n}`), attributes: [{ key: "api_token", value: plain(`pair-${n}`) }], msg: "fine" });
+      const out = shown(object(wrapped(json)), kind);
+      expect([place, wrap, out.match(/plainfake-[a-z]+/g), out.includes("fine")]).toEqual([place, wrap, null, true]);
+    }
+  }
+  // 가릴 것이 없으면 띄어쓰기까지 그대로이고, 너무 깊은 글은 그 칸만 막는다.
+  const kept = { note: '{ "a": 1.50, "msg": "fine" }', reason: "BackOff" };
+  expect(redact(kept, "Event")).toMatchObject({ value: kept, fields: 0 });
+  expect(redact({ note: "[".repeat(100) + "]".repeat(100), reason: "BackOff" }, "Event").value).toEqual({ note: "[masked:blocked]", reason: "BackOff" });
+});
+
+// 한 자리에서 가리는 이름이 다른 자리에서 새면 두 자리의 표가 갈린 것이다. 값은 자리마다 다르다.
+test("redact: 비밀을 뜻하는 이름은 칸, 이름·값 쌍, 글 속의 이름=값에서 똑같이 가린다", () => {
+  const names = [
+    "DB_PWD", "SMTP_PASS", "db.password", "client-secret", "secretKey", "accessKeyId", "API_TOKEN_PROD", "SECRET_KEY_BASE", "PASSWORD_MAIN", "TOKEN2", "passphraseCommand", "api.key",
+    "x-auth", "X-Auth", "x_auth", "http.request.header.x-auth", "request_x_hub_session", "Private-Token", "cf-access-jwt-assertion", "x-amz-security-token",
+    "Cookie", "request_Cookie", "http.request.header.set-cookie", "Authorization", "session_id", "connect.sid", "cookies.sid",
+  ];
+  names.forEach((name, i) => {
+    const forms: readonly (readonly [string, object])[] = [
+      ["칸", { [name]: plain(`field-${i}`) }],
+      ["쌍", { _msg: JSON.stringify({ options: [{ name, value: plain(`pair-${i}`) }] }) }],
+      ["이름=값", { _msg: `got ${name}=a=${plain(`assigned-${i}`)}` }],
+      ["머리글", { _msg: `${name}: a=${plain(`header-${i}`)}` }],
+    ];
+    for (const [form, row] of forms) expect([name, form, shown(row, "Signal").match(/plainfake-[a-z]+/g)]).toEqual([name, form, null]);
+  });
+  for (const name of ["secret_name", "token_type", "passwordFile", "bypass", "compass", "keyboard", "monkey", "author", "x-request-id", "session", "namespace"]) {
+    const row = { [name]: "seen-value", _msg: `got ${name}=seen-text` };
+    expect([name, redact(row, "Signal").value]).toEqual([name, row]);
+  }
+});
+
+test("redact: Secret의 이름이나 키 이름을 적는 칸은 그 뜻으로 쓰는 자리에서만 남긴다", () => {
+  const kept = { spec: { data: [{ secretKey: "DB_PASSWORD", remoteRef: { key: "/web/DB" } }, { secretKey: "PIN", sourceRef: { generatorRef: { name: "g" } } }] } };
+  expect(redact(kept, "ExternalSecret")).toMatchObject({ value: kept, fields: 0 });
+  const certificates = { spec: { certificates: { serverTLSSecret: "db-tls", clientCASecret: "db-ca" } } };
+  expect(redact(certificates, "Cluster")).toMatchObject({ value: certificates, fields: 0 });
+  for (const [kind, object] of [
+    ["Signal", { secretKey: plain("log") }],
+    ["Signal", { serverTLSSecret: plain("log-tls") }],
+    ["Signal", { _msg: JSON.stringify({ secretKey: plain("json"), remoteRef: {}, certificates: { serverTLSSecret: plain("json-tls") } }) }],
+    ["Event", { note: JSON.stringify({ secretKey: plain("note"), remoteRef: {} }) }],
+    ["Cluster", { spec: { s3: { secretKey: plain("s3") }, existingSecret: plain("existing"), pullSecret: plain("pull") } }],
+  ] as const) expect([kind, object, shown(object, kind).match(/plainfake-[a-z0-9-]+/g)]).toEqual([kind, object, null]);
+});

@@ -42,7 +42,7 @@ async function main(): Promise<never> {
   const relayDir = argv[0] ?? BODY_RELAY_DIR;
   const server = createMcpServer({
     call: (name, args) => callRelayTool(relayDir, name, args),
-    report: (error) => reportRelayTurn(relayDir, error),
+    report: (report) => reportRelayTurn(relayDir, report),
     write: (line) => process.stdout.write(`${line}\n`),
     log: (line) => podLog(line),
   });
