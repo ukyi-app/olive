@@ -17,10 +17,10 @@ const sha = (body: Uint8Array) => createHash("sha256").update(body).digest("hex"
 const KINDS = ["brief", "result", "reply"] as const;
 
 // 입력마다 세션, 만료, 그리고 끝낸 뒤 사라져야 하는 종류. 사라지는 근거: 질문은 같은 세션의 입력 하나라도 잊거나 만료되면(취소는 그 입력만),
-// 결과는 부탁한 입력이 끝나면, 답 글은 그 입력을 잊거나 만료되면(취소는 답 글을 지우지 않는다) 지운다.
+// 결과는 부탁한 입력이 끝나거나 같은 세션의 입력 하나라도 잊으면, 답 글은 그 입력을 잊거나 만료되면(취소는 답 글을 지우지 않는다) 지운다.
 const INPUTS = {
   forgotten: { session: 0, hours: 100, gone: ["brief", "result", "reply"] },
-  besideForgotten: { session: 0, hours: 100, gone: ["brief"] },
+  besideForgotten: { session: 0, hours: 100, gone: ["brief", "result"] },
   expiring: { session: 1, hours: 2, gone: ["brief", "result", "reply"] },
   besideExpiring: { session: 1, hours: 100, gone: ["brief"] },
   cancelled: { session: 2, hours: 100, gone: ["brief", "result"] },

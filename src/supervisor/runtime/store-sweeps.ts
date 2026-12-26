@@ -107,7 +107,7 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
     {
       name: "results",
       run(now) {
-        const answer = sweepResults(backend, { now }, { ended: (at) => ended("input", at) });
+        const answer = sweepResults(backend, { now }, { ended: (at) => ledger.peekEndedInputs({ now: at, scope: "result" }) });
         if (answer.status === "ok") return { deleted: answer.deleted, failed: answer.failed, held: answer.unverified };
         return answer.status === "unknown" ? answer.cause : "failed";
       },
