@@ -261,12 +261,13 @@ test/               # 시험(*.test.ts)과 시험 명령(run.ts). test/contract/
 
 `test/executor/containment.test.ts`의 실제 프로세스 사례는 `bwrap --unshare-pid --unshare-user`로 만든 PID namespace 안에서만 돈다. 그 안의 `kill(-1)`은 밖에 닿지 않는다. `bwrap`이나 비특권 user namespace가 없으면(이미지의 `test` 단계가 그렇다) 그 사례를 등록하지 않고 이유를 한 줄 찍는다. 개발 기계에서 반드시 돌리려면 `OLIVE_REQUIRE_BWRAP=1 bun run test`로 없을 때 실패하게 한다. 호스트의 PID 공간에서 정리 코드에 진짜 신호를 주는 시험을 쓰지 않는다. `필터 거절` 사례만 bwrap 밖에서 자식 하나를 띄운다(신호는 보내지 않는다): bwrap은 새 권한 금지를 늘 켜서 커널이 대리의 필터를 거절하는 길을 볼 수 없다. 새 권한 금지가 이미 켜졌거나 `CAP_SYS_ADMIN`이 있으면 등록하지 않고 이유를 찍는다.
 
-GitHub 검사 `containment`(`.github/workflows/containment.yaml`)는 호스트 러너의 일반 계정으로 이 사례만 돌리고, `test/containment-junit.ts`가 JUnit 결과를 XML 문서로 해석해, 통과한 "실제 프로세스" 사례의 이름 집합이 그 파일의 기대 이름 목록(`EXPECTED`, 34개)과 정확히 같고 skip·todo·실패가 0개일 때만 성공시킨다. 사례를 더하거나 빼거나 이름을 바꾸면 그 목록을 같은 변경에서 고친다. 이 검사는 러너의 일회용 가상 머신에 Ubuntu `apparmor-profiles` 패키지가 주는 bwrap 전용 AppArmor 예외 프로필(`/usr/share/apparmor/extra-profiles/bwrap-userns-restrict`) 하나만 올리고, 머신 전체의 user namespace 제한(`kernel.apparmor_restrict_unprivileged_userns`)은 그대로 둔다. `build / test`는 이미지 빌드 안에서 돌아 bwrap이 없으므로 bwrap을 쓰는 사례를 돌리지 않는다.
+GitHub 검사 `containment`(`.github/workflows/containment.yaml`)는 호스트 러너의 일반 계정으로 이 사례와 아래 검증 샌드박스의 사례만 돌리고, `test/containment-junit.ts`가 JUnit 결과를 XML 문서로 해석해, 통과한 "실제 프로세스" 사례의 이름 집합이 시험 파일마다의 기대 이름 목록(`EXPECTED`)과 정확히 같고 skip·todo·실패가 0개일 때만 성공시킨다. 사례를 더하거나 빼거나 이름을 바꾸면 그 목록을 같은 변경에서 고친다. 이 검사는 러너의 일회용 가상 머신에 Ubuntu `apparmor-profiles` 패키지가 주는 bwrap 전용 AppArmor 예외 프로필(`/usr/share/apparmor/extra-profiles/bwrap-userns-restrict`) 하나만 올리고, 머신 전체의 user namespace 제한(`kernel.apparmor_restrict_unprivileged_userns`)은 그대로 둔다. `build / test`는 이미지 빌드 안에서 돌아 bwrap이 없으므로 bwrap을 쓰는 사례를 돌리지 않는다.
 
 - harness(`containment-harness.ts`)는 실제 신호를 쓰기 전에 bwrap이 만든 공간 안인지 스스로 확인한다(시험이 넣는 `--setenv` 표식, 자기 번호 1·2, 호스트가 아닌 `uid_map`). 아니면 신호 없이 끝난다.
 - `python3`(`/usr/bin/python3`)가 없으면 `nondumpable`·`zombieleader`·`tighthop`·`대리 seal`·`대리 sealkill` 사례만 등록하지 않고 이유를 찍는다. `nsenter`(`/usr/bin/nsenter`)가 없으면 `foreign` 사례만 등록하지 않는다.
 - `foreign` 사례는 시험이 bwrap 공간 밖에서 프로세스 하나를 합류시켜, 전체 신호가 나가지 않고 후손이 살아남는 것을 본다. `latespawn`·`nondumpable`은 해당 조건이 실제로 성립했는지 그 프로세스가 증인 파일에 직접 적는다(`latespawn`은 TERM 처리 중 새로 뜬 후손 자신이 적는다).
 - `회복` 사례는 제어 진입점(`src/main/executor.ts`)을 bwrap 안에서 띄우고, 세대 표식의 고정 경로 `/opt/olive-generation`에 사례의 폴더를 붙인다(`--tmpfs /opt` 위). 이 진입점은 신호를 보내지 않는다(정리는 원격이다). 시험은 띄운 bwrap 자식 하나만 핸들로 끝내고 `--die-with-parent`가 안을 거둔다.
+- `test/author/sandbox.test.ts`의 `검증 샌드박스` 사례는 제품 코드가 `bwrap --unshare-all`로 띄운 명령을 본다. 등록하지 않거나 실패하는 규칙은 위와 같다. 시험은 신호를 보내지 않고, 남은 프로세스는 그 시험만 쓰는 인자를 `/proc`에서 찾아 센다.
 - 일반 실행기 시험(`worker`·`ordering`·`recovery`·`hardening`·`evidence`)이 띄운 역할 프로그램은 그 자식의 핸들(`SpawnedChild`)로만 끝낸다. 끝난 자식의 숫자 PID에 신호를 보내지 않는다(번호가 재사용되면 무관한 프로세스가 맞는다).
 
 ### PID 공간 정리가 증명하는 것과 기대는 것
