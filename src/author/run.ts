@@ -1,7 +1,7 @@
 // 부탁 하나를 원본, 작성, 수집, 검증의 차례로 지나게 하고 결과 하나를 돌려준다. 앞 단계가 실패하면 뒤 단계는 부르지 않는다.
 // 변경 묶음의 파일은 검증을 통과했을 때만 생긴다. 까닭의 표와 부르는 쪽이 갖출 것은 author.md에 있다.
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { realpath } from "node:fs/promises";
+import { mkdirSync, rmSync } from "node:fs";
+import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Result } from "../contract/v1/index.ts";
 import { QUESTION_MAX_BYTES } from "../diagnosis/settings.ts";
@@ -73,7 +73,7 @@ export interface Steps {
   readonly leftover: () => Promise<number | null>;
   readonly collect: typeof collectBundle;
   readonly verify: typeof verifyBundle;
-  readonly save: (path: string, bytes: Uint8Array) => void;
+  readonly save: (path: string, bytes: Uint8Array) => Promise<void>;
 }
 export const STEPS: Steps = {
   clear: (root) => rootWorkspace(root).clear(),
@@ -85,7 +85,8 @@ export const STEPS: Steps = {
   collect: collectBundle,
   verify: verifyBundle,
   // 이미 있으면 실패한다: 다른 것이 만든 파일이나 링크에 쓰지 않는다.
-  save: (path, bytes) => writeFileSync(path, bytes, { flag: "wx", mode: 0o600 }),
+  // 동기로 쓰면 그동안 온 종료 신호의 처리기가 돌지 못해, 뒤의 확인이 취소를 보지 못한다.
+  save: (path, bytes) => writeFile(path, bytes, { flag: "wx", mode: 0o600 }),
 };
 
 class Stopped extends Error {
@@ -139,7 +140,7 @@ async function run(options: RoleOptions, steps: Steps): Promise<Ending> {
   // 이미 실패한 끝은 그 까닭이 먼저다.
   if (dirty !== null) return made.ending.outcome === "failed" ? { ...made.ending, cleanup: dirty.reason } : { outcome: "failed", ...dirty };
   if (made.bundle === null) return made.ending;
-  return signal.aborted ? { outcome: "failed", stage: "output", reason: "cancelled" } : save(made.ending, bundleFile, made.bundle, steps);
+  return signal.aborted ? CANCELLED : save(made.ending, bundleFile, made.bundle, signal, steps);
 }
 
 // 남은 프로세스가 0개이고 작업 볼륨이 비었으면 null이다. 프로세스가 쓰는 중일 수 있으면 지우지 않고, 다음 실행의 첫 비우기에 맡긴다.
@@ -150,16 +151,19 @@ async function cleanup(workRoot: string, { leftover, clear }: Steps): Promise<{ 
 }
 const runningReason = (left: number | null): string => (left === null ? "author_unknown" : "author_running");
 
-function save(ending: Ending, path: string, bundle: Uint8Array, steps: Steps): Ending {
+const CANCELLED: Ending = { outcome: "failed", stage: "output", reason: "cancelled" };
+async function save(ending: Ending, path: string, bundle: Uint8Array, signal: AbortSignal, steps: Steps): Promise<Ending> {
   try {
-    steps.save(path, bundle);
-    return ending;
+    await steps.save(path, bundle);
   } catch (error) {
     const { code } = error as { code?: unknown };
     // 쓰다 만 파일이 온전한 묶음으로 읽히지 않게 지운다. 이미 있던 것은 이 실행의 것이 아니라 두고, 부르는 쪽은 실패한 결과의 파일을 읽지 않는다.
     if (code !== "EEXIST") rmSync(path, { force: true });
     return { outcome: "failed", stage: "output", reason: "bundle_not_written", code: typeof code === "string" ? code : null };
   }
+  if (!signal.aborted) return ending;
+  rmSync(path, { force: true });
+  return CANCELLED;
 }
 
 function requestOf({ input, auth }: RoleOptions): { readonly request: Request; readonly target: Target } {

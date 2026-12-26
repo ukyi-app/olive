@@ -157,7 +157,7 @@ test.each<[string, Partial<Steps>, Stage | null, string, string]>([
   ["돌지 않은 검증", { verify: async () => ({ state: "not_run", reason: "sandbox_unavailable", ...NOWHERE }) }, "verify", "verify", "sandbox_unavailable"],
   ["실패한 시험", { verify: async () => verdict({ outcome: "failed", exit_code: 1 }) }, "verify", "verify", "command_failed"],
   ["시간을 넘긴 시험", { verify: async () => verdict({ outcome: "timed_out", exit_code: null }) }, "verify", "verify", "command_timed_out"],
-  ["쓰지 못한 파일", { save: (path) => { writeFileSync(path, "half"); throw Object.assign(new Error("x"), { code: "ENOSPC" }); } }, "save", "output", "bundle_not_written"],
+  ["쓰지 못한 파일", { save: async (path) => { writeFileSync(path, "half"); throw Object.assign(new Error("x"), { code: "ENOSPC" }); } }, "save", "output", "bundle_not_written"],
 ])("실패(%s): 뒤 단계를 부르지 않고 묶음 파일이 없다", async (_, change, last, stage, reason) => {
   const { end, work, saved, left } = await go(change);
   // 남은 프로세스가 쓰고 있을 수 있는 볼륨은 비우지 않는다.
@@ -303,6 +303,28 @@ test("취소: 검증이 끝난 뒤에 온 취소도 묶음 파일을 남기지 �
   const stop = new AbortController();
   const { end, saved } = await go({ verify: async () => (stop.abort(), verdict()) }, { signal: stop.signal });
   expect([end, saved]).toEqual([["failed", "output", "cancelled"], null]);
+});
+
+test("취소: 묶음 파일을 쓰는 도중에 온 취소는 쓴 파일을 지우고, 이미 있던 파일은 그대로 둔다", async () => {
+  for (const [name, old, reason] of [["새 파일", null, "cancelled"], ["이미 있던 파일", "old", "bundle_not_written"]] as const) {
+    const stop = new AbortController();
+    const bundleFile = join(fresh(), "bundle");
+    if (old !== null) writeFileSync(bundleFile, old);
+    let during: string | null = null;
+    const { end, saved } = await go(
+      {
+        save: async (path, bytes) => {
+          const writing = STEPS.save(path, bytes);
+          // 쓰기가 이벤트 루프를 막으면 그동안 온 종료 신호는 처리기까지 오지 못하고, 뒤의 확인은 취소를 보지 못한다.
+          during = Bun.peek.status(writing);
+          stop.abort();
+          await writing;
+        },
+      },
+      { signal: stop.signal, bundleFile },
+    );
+    expect<unknown[]>([name, during, end, saved]).toEqual([name, "pending", ["failed", "output", reason], old]);
+  }
 });
 
 test("묶음 파일: 그 자리에 이미 있는 파일이나 링크에는 쓰지 않고 그대로 둔다", async () => {
