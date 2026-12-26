@@ -54,13 +54,21 @@ test("샌드박스: 도구가 /usr·/bin 밖이면 그 파일 하나만 읽기 �
 function fake(body: string) {
   const dir = folder();
   const bwrap = join(dir, "bwrap");
-  writeFileSync(bwrap, `#!/bin/sh\necho called >> ${dir}/calls\ncd ${dir}\n${body}\n`);
+  // 임시 폴더의 경로에 빈칸이 있을 수 있어 경로를 본문에 적지 않는다.
+  writeFileSync(bwrap, `#!/bin/sh\ncd "\${0%/*}" || exit 1\necho called >> calls || exit 1\n${body}\n`);
   chmodSync(bwrap, 0o755);
   return {
     dir,
     calls: () => (existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8").split("\n").length - 1 : 0),
     run: (command: Partial<SandboxCommand> = {}, deps: Partial<SandboxDeps> = {}, stop = signal()) => runSandboxed(dir, { ...base, ...command }, stop, { bwrap, ...deps }),
   };
+}
+async function until(ready: () => boolean, missing: string): Promise<void> {
+  const limit = Date.now() + 10_000;
+  while (!ready()) {
+    if (Date.now() > limit) throw new Error(missing);
+    await Bun.sleep(2);
+  }
 }
 // 표식을 쓰고 허락을 받은 뒤 fd 4를 닫는다. 실제 셸과 같은 차례다.
 const STARTED = "printf payload-start >&4; read -r answer <&4; exec 4>&-;";
@@ -104,6 +112,17 @@ test("샌드박스: 이미 취소됐거나 소스와 도구를 읽는 사이 취
   const running = f.run({}, {}, during.signal);
   during.abort();
   expect(outcome(await running)).toBe("not_run:aborted");
+  // 도구를 다 읽고 digest를 견주는 때에 취소한다.
+  const read = new AbortController();
+  const toolchain = {
+    path: TOOL,
+    get sha256() {
+      read.abort();
+      return base.toolchain.sha256;
+    },
+  };
+  expect(outcome(await f.run({ toolchain }, {}, read.signal))).toBe("not_run:aborted");
+  expect(read.signal.aborted).toBe(true);
   expect(f.calls()).toBe(0);
 });
 
@@ -147,7 +166,7 @@ test("샌드박스: 표식 전에 멈추면 허락하지 않아 not_run이고, �
     const f = fake(body);
     const controller = new AbortController();
     const running = f.run({}, { drainMs }, controller.signal);
-    while (f.calls() === 0) await Bun.sleep(2);
+    await until(() => f.calls() > 0, "가짜 bwrap이 불리지 않았다");
     controller.abort();
     return { result: outcome(await running), dir: f.dir };
   };
@@ -204,13 +223,7 @@ const holding = (mark: string) =>
     }
   }).length;
 const seconds = (whole: number) => `${whole}.${process.pid}${made++}`;
-async function appears(mark: string): Promise<void> {
-  const limit = Date.now() + 10_000;
-  while (holding(mark) === 0) {
-    if (Date.now() > limit) throw new Error("안의 프로세스가 뜨지 않았다");
-    await Bun.sleep(5);
-  }
-}
+const appears = (mark: string) => until(() => holding(mark) > 0, "안의 프로세스가 뜨지 않았다");
 
 if (problem !== null) {
   console.warn(`${NAME} 시험을 돌리지 않았다: ${problem}`);
@@ -253,11 +266,12 @@ console.log(JSON.stringify({ devices, reach: ${reach} }));`;
   test(`${NAME} 쓰기: 소스·뿌리·/dev에는 쓰지 못하고 /scratch에는 상한까지만 쓴다`, async () => {
     const dir = source({
       "run.sh": `for path in /source/x /x /dev/x /dev/shm/x /usr/x /scratch/x /tmp/x; do if (: > $path) 2>/dev/null; then echo "$path ok"; else echo "$path no"; fi; done
-if /usr/bin/head -c 3000000 /dev/zero > /scratch/small 2>/dev/null; then echo small ok; else echo small no; fi
-if /usr/bin/head -c 6000000 /dev/zero > /scratch/big 2>/dev/null; then echo big ok; else echo big no; fi`,
+if /usr/bin/head -c 4194304 /dev/zero > /scratch/full 2>/dev/null; then echo full ok; else echo full no; fi
+if /usr/bin/head -c 1 /dev/zero >> /scratch/full 2>/dev/null; then echo more ok; else echo more no; fi`,
     });
     const result = await runSandboxed(dir, command("/bin/sh", ["run.sh"]), signal());
-    expect(text(result).trim().split("\n")).toEqual(["/source/x no", "/x no", "/dev/x no", "/dev/shm/x no", "/usr/x no", "/scratch/x ok", "/tmp/x ok", "small ok", "big no"]);
+    expect(outcome(result)).toBe("exited:0");
+    expect(text(result).trim().split("\n")).toEqual(["/source/x no", "/x no", "/dev/x no", "/dev/shm/x no", "/usr/x no", "/scratch/x ok", "/tmp/x ok", "full ok", "more no"]);
     expect(readdirSync(dir)).toEqual(["run.sh"]);
   });
 
