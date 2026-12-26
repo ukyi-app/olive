@@ -100,8 +100,9 @@ test("reviewer 결과: 지적의 글은 비지 않고, 상한 안이고, 보이�
   expect([at({ detail: "한 줄\n두 줄\t끝" }), at({ title: "한 줄\n두 줄" })]).toEqual(["ok", "text_hidden_character"]);
 });
 
+const REVIEWER = { tool: "codex", version: "0.180.0", model: "gpt-6.3-astra" } as const;
 const receiptOf = (value: unknown, on: Material = material) => {
-  const answer = settleReview({ state: "finished", result: encode(value) }, on, NOW);
+  const answer = settleReview({ state: "finished", result: encode(value) }, on, REVIEWER, NOW);
   if (answer.state !== "receipt") throw new Error(answer.reason);
   return answer;
 };
@@ -109,7 +110,7 @@ const receiptOf = (value: unknown, on: Material = material) => {
 test("reviewer 영수증: 지난 결과만 영수증이 되고 지적의 글은 싣지 않는다", () => {
   const { receipt, bytes, review } = receiptOf(good);
   const { bundle_digest, base_commit, repository, digest: material_digest } = material;
-  expect(receipt).toEqual({ format: "olive-review-receipt/v1", bundle_digest, repository, base_commit, result_tree: headOf(input.bundle).result_tree, material_digest, rules_revision: RULES_REVISION, verdict: "changes_requested", findings: 1, serious: 1, omitted: 0, reviewed_at: NOW });
+  expect(receipt).toEqual({ format: "olive-review-receipt/v1", bundle_digest, repository, base_commit, result_tree: headOf(input.bundle).result_tree, material_digest, rules_revision: RULES_REVISION, tool: "codex", tool_version: "0.180.0", model: "gpt-6.3-astra", verdict: "changes_requested", findings: 1, serious: 1, omitted: 0, reviewed_at: NOW });
   expect(Buffer.from(bytes).toString()).toBe(canonicalJson(receipt));
   expect(review.findings).toEqual([finding] as never);
   expect(receiptOf({ ...good, bundle_digest: partial.bundle_digest, verdict: "cannot_review", findings: [] }, partial).receipt).toMatchObject({ verdict: "cannot_review", findings: 0, serious: 0, omitted: 1 });
@@ -117,10 +118,10 @@ test("reviewer 영수증: 지난 결과만 영수증이 되고 지적의 글은 
 
 test("reviewer 영수증: 실패, 자격 없음, 시간 초과, 틀린 결과는 모두 까닭의 이름만 있는 영수증 없음이다", () => {
   for (const reason of ["reviewer_failed", "credential_missing", "timed_out", "cancelled"] satisfies Failure[]) {
-    expect(settleReview({ state: "failed", reason }, material, NOW)).toEqual({ state: "no_receipt", reason });
+    expect(settleReview({ state: "failed", reason }, material, REVIEWER, NOW)).toEqual({ state: "no_receipt", reason });
   }
-  expect(settleReview({ state: "finished", result: encode(`{"${EVIL}":1}`) }, material, NOW)).toEqual({ state: "no_receipt", reason: "unknown_field" });
-  expect(settleReview({ state: "finished", result: new Uint8Array() }, material, NOW)).toEqual({ state: "no_receipt", reason: "not_json" });
+  expect(settleReview({ state: "finished", result: encode(`{"${EVIL}":1}`) }, material, REVIEWER, NOW)).toEqual({ state: "no_receipt", reason: "unknown_field" });
+  expect(settleReview({ state: "finished", result: new Uint8Array() }, material, REVIEWER, NOW)).toEqual({ state: "no_receipt", reason: "not_json" });
 });
 
 test("reviewer 영수증: 같은 묶음, 같은 규칙, 앞뒤가 맞는 것만 읽는다", () => {
@@ -140,6 +141,9 @@ test("reviewer 영수증: 같은 묶음, 같은 규칙, 앞뒤가 맞는 것만 
   // 통과라고 적힌 영수증에 심각한 지적이나 빠진 것이 있으면 읽지 않는다.
   for (const more of [{ findings: 1, serious: 1 }, { omitted: 1 }, { verdict: "cannot_review", findings: 1, serious: 2 }, { verdict: "changes_requested" }, { findings: 21 }, { verdict: "changes_requested", findings: Number.MAX_SAFE_INTEGER }]) expect([more, edited(more)]).toEqual([more, "receipt_inconsistent"]);
   expect(edited({ findings: 20 })).toBe("ok");
-  for (const more of [{ verdict: "approved" }, { note: "" }, { findings: -1 }, { reviewed_at: 0 }, { material_digest: "" }, { format: "olive-verification-receipt/v1" }]) expect([more, edited(more)]).toEqual([more, "receipt_shape"]);
+  for (const more of [{ verdict: "approved" }, { note: "" }, { findings: -1 }, { reviewed_at: 0 }, { material_digest: "" }, { format: "olive-verification-receipt/v1" }, { tool: "claude" }, { tool_version: "latest" }, { tool_version: "0.180.0 " }, { model: "" }, { model: "가" }]) expect([more, edited(more)]).toEqual([more, "receipt_shape"]);
+  // 도구와 모델이 없는 영수증은 읽지 않는다.
+  const { model: _, ...withoutModel } = receipt;
+  expect(read(encode(canonicalJson(withoutModel)))).toBe("receipt_shape");
   expect([read(encode(receipt)), read(encode("{")), read(encode(`${canonicalJson(receipt)} `)), read(new Uint8Array())]).toEqual(Array(4).fill("receipt_unreadable"));
 });
