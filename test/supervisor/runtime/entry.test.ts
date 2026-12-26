@@ -89,6 +89,13 @@ test("OLIVE_LEDGER_COPY_NAMESPACE: 없음·빈 값은 사본 내주기 없음, �
   for (const bad of ["Olive", "-x", "a/b", "olive_ledger"]) expect(copy(bad), bad).toEqual({ ok: false, name: "OLIVE_LEDGER_COPY_NAMESPACE", problem: "invalid" });
 });
 
+test("OLIVE_ACCOUNT_REGISTRY_FILE: 없음·빈 값은 등록 설정 없음(조립에 칸도 없다), 절대 경로면 그 값, 상대 경로는 그 이름으로 invalid다", () => {
+  const parsed = (value?: string) => settingsFromEnv(value === undefined ? FULL : { ...FULL, OLIVE_ACCOUNT_REGISTRY_FILE: value });
+  for (const none of [parsed(), parsed("")]) expect(none.ok && Object.hasOwn(none.settings, "accountRegistryFile")).toBe(false);
+  expect(parsed("/etc/olive/account-registry/registry.json")).toMatchObject({ ok: true, settings: { accountRegistryFile: "/etc/olive/account-registry/registry.json" } });
+  for (const bad of ["registry.json", "./registry.json"]) expect(parsed(bad), bad).toEqual({ ok: false, name: "OLIVE_ACCOUNT_REGISTRY_FILE", problem: "invalid" });
+});
+
 test("README의 감독 환경 표는 진입점이 읽는 이름(필수, 그 뒤 선택)과 같은 차례다", async () => {
   const readme = await readText("README.md");
   const section = readme.slice(readme.indexOf("## 감독 진입점"), readme.indexOf("## 공개 저장소"));

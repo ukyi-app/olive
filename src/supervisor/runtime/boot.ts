@@ -36,6 +36,7 @@ import {
   type StopAuthorityPort,
 } from "../../ledger/index.ts";
 import type { CredentialFiles, CredentialRefPolicy } from "../accounts/credential-ref.ts";
+import { type AccountRegistry, accountRegistry, fixedRegistry } from "../accounts/registry.ts";
 import { roleCredentialPort } from "../dispatch/role-credential.ts";
 import { type AssignLoopPolicy, assignAndStartTick, type CandidateSource, candidateName, type FactSource, mismatchedWorkers, type TickResult, type WithheldSource } from "../dispatch/assign-loop.ts";
 import type { CancelDelivery } from "../dispatch/cancel.ts";
@@ -89,6 +90,7 @@ import { attachedWorkersOf, createWorkerWiring, type ReadBase, type WorkerWiring
 import { createWorkerWatch } from "./worker-watch.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
 import type { AdminSources } from "../admin/status.ts";
+import type { AccountNote, AccountPorts } from "../admin/accounts.ts";
 import type { ReleaseNote, ReleasePorts } from "../admin/release.ts";
 import type { TestJobPorts } from "../admin/test-job.ts";
 
@@ -204,6 +206,9 @@ export interface SupervisorSettings {
   // 장부 사본 작업(D-266)의 네임스페이스. 있을 때만 연결 서버에 사본 내주기(transport/ledger-copy-socket.ts)를 잇는다. 없으면 사본 작업
   // 인증서는 identity_mismatch로 거절된다(기본 꺼짐). 꼴이 틀리면 설정 오류다.
   readonly ledgerCopyNamespace?: string;
+  // 계정 등록 설정(accounts/registry.ts)의 파일 경로. 관리 통로의 계정 명령만 본다: 배정과 세션은 assign.accounts의 고정 계정으로 돈다.
+  // 없으면 그 고정 계정 하나가 등록이다. 있는데 읽지 못하거나 틀리면 설정 오류다: 고정 계정으로 물러나면 관리자가 보는 등록이 배포한 설정과 달라진다.
+  readonly accountRegistryFile?: string;
 }
 
 export type LogFields = Readonly<Record<string, string | number | boolean | null>>;
@@ -261,7 +266,7 @@ const MAKERS: SupervisorMakers = {
 };
 
 export interface SupervisorDeps {
-  // 파일 하나를 바이트로 읽는다(재료·등록표).
+  // 파일 하나를 바이트로 읽는다(계정 등록 설정·재료·등록표).
   readonly readFile: (path: string) => Promise<Uint8Array>;
   readonly openLedger: (path: string, options: OpenOptions) => OpenResult;
   readonly createResultBackend: (options: FileBackendOptions) => FileBackendAnswer;
@@ -296,6 +301,8 @@ export interface RunningSupervisor {
   readonly testJob: TestJobPorts | null;
   // 관리 통로의 자리 풀기 포트(장부 쓰기 closeRunByOperator·abandonResult·releaseSlotHold·waiveFinalize, 고장을 표시하지 않는 읽기, 그 문, 기록). 설정 없이 늘 있다(운영 관리 기능, D-91).
   readonly release: ReleasePorts;
+  // 관리 통로의 계정 포트(장부 쓰기 넷, 고장을 표시하지 않는 읽기 하나, 등록 설정, 고른 때의 시계, 그 문, 기록). 설정 없이 늘 있다.
+  readonly accounts: AccountPorts;
 }
 
 export type BootResult = { readonly ok: true; readonly running: RunningSupervisor } | { readonly ok: false; readonly step: BootStep; readonly code: number; readonly reason: string };
@@ -580,6 +587,21 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       return { ok: false, reason: "not_utf8" };
     }
   };
+
+  // 계정 등록 설정. 경로가 없으면 파일을 읽지 않는다.
+  const fixedAccount = settings.assign.accounts[0] ?? null;
+  let registeredAccounts: AccountRegistry = fixedRegistry(fixedAccount);
+  const accountRegistryFile = settings.accountRegistryFile;
+  if (accountRegistryFile !== undefined) {
+    if (signal.aborted) return aborted("before_account_registry");
+    const read = await bounded(() => deps.readFile(accountRegistryFile));
+    if (signal.aborted) return aborted("account_registry");
+    if (read.kind !== "done") return fail("config", SUPERVISOR_EXIT.config, `accountRegistry:${read.kind === "failed" ? "unreadable" : read.kind}`);
+    const parsed = accountRegistry(read.value, fixedAccount);
+    if (!parsed.ok) return fail("config", SUPERVISOR_EXIT.config, `accountRegistry:${parsed.reason}`);
+    registeredAccounts = parsed.registry;
+    log("account_registry", { accounts: new Set(registeredAccounts.registered.map((row) => row.account)).size, seats: Object.keys(registeredAccounts.orders).length, creditsEnabled: registeredAccounts.creditsEnabled });
+  }
 
   // 2. 재료. 바이트로 읽어 넘긴다. 비었거나 읽지 못하면 소켓을 열기 전에 끝낸다. TLS 세 파일은 기동 뒤 9가 주기마다 다시 읽는다.
   if (signal.aborted) return aborted("before_material");
@@ -1863,5 +1885,21 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     },
     note: (fields: ReleaseNote) => log("admin_release", fields),
   });
-  return { ok: true, running: { stop: () => finish("stop"), done: settled, tools, admin, testJob, release } };
+  // 계정 명령의 포트. 설정 없이 늘 만들고 문은 자리 풀기와 같다. 읽기는 고장을 표시하지 않는 peekAccounts 하나다: 사람이 부른 조회의 일시
+  // 오류가 접수를 닫고 감독을 끝내지 않게. switching은 배정과 본체가 고른 계정으로 바꾸기 전에는 false다: 참이면 CLI가 하지 않는 전환을 알린다.
+  const accounts: AccountPorts = Object.freeze({
+    ledger: Object.freeze({
+      setAccountPick: (input: Parameters<Ledger["setAccountPick"]>[0]) => ledger.setAccountPick(input),
+      clearAccountPick: (input: Parameters<Ledger["clearAccountPick"]>[0]) => ledger.clearAccountPick(input),
+      releaseAccountLock: (input: Parameters<Ledger["releaseAccountLock"]>[0]) => ledger.releaseAccountLock(input),
+      releaseAccountWait: (input: Parameters<Ledger["releaseAccountWait"]>[0]) => ledger.releaseAccountWait(input),
+      peekAccounts: () => ledger.peekAccounts(),
+    }),
+    registry: registeredAccounts,
+    switching: false,
+    pickNow: () => shared.now(),
+    gate: release.gate,
+    note: (fields: AccountNote) => log("admin_account", fields),
+  });
+  return { ok: true, running: { stop: () => finish("stop"), done: settled, tools, admin, testJob, release, accounts } };
 }

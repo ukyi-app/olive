@@ -756,7 +756,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 프로세스 하나 = 장부 열기 하나 = 공유 시계 하나 = 복원기 하나 = 서버 하나 = 순서기 하나다. 다시 열거나 바꿔 끼우지 않는다. 1~5는 소켓을 열기 전에 실패한다.
 
-1. 신호 처리기를 먼저 건다(PID 1이면 처리기 없는 신호를 커널이 버린다). 환경 읽기(`settingsFromEnv`). 없거나 빈 값이거나 꼴이 틀리면 **91**, 그 이름 하나를 찍는다. 포트 범위, 절대 경로, 등록표 설정(빈 문서를 적용해 `bad_settings`인지로 가른다), 정책 revision의 v1 꼴을 여기서 본다. 실제 현관을 고르면(아래 "실제 현관") 그 키 두 파일을 조립에 넘기기 전에 진입점이 읽고, 읽지 못하거나 꼴이 틀려도 **91**이다.
+1. 신호 처리기를 먼저 건다(PID 1이면 처리기 없는 신호를 커널이 버린다). 환경 읽기(`settingsFromEnv`). 없거나 빈 값이거나 꼴이 틀리면 **91**, 그 이름 하나를 찍는다. 포트 범위, 절대 경로, 등록표 설정(빈 문서를 적용해 `bad_settings`인지로 가른다), 정책 revision의 v1 꼴을 여기서 본다. 실제 현관을 고르면(아래 "실제 현관") 그 키 두 파일을 조립에 넘기기 전에 진입점이 읽고, 읽지 못하거나 꼴이 틀려도 **91**이다. 계정 등록 설정(`OLIVE_ACCOUNT_REGISTRY_FILE`)이 있으면 조립이 재료보다 먼저 그 파일을 읽는다. 읽지 못하거나, 10초를 넘기거나, 설정이 틀리면 **91**(`accountRegistry:<까닭>`)이고 고정 계정으로 물러나지 않는다.
 2. 재료: TLS 인증서·키, 신뢰 묶음, 감독 서명 개인 키(Ed25519 PEM)를 바이트로 한 번 읽는다. 비었거나 읽지 못하거나 UTF-8이 아니거나 키가 Ed25519 개인 키가 아니면 **92**. 서버가 TLS 재료를 거절해도(`no_material`) 92다. 서버가 선 뒤에는 TLS 세 파일을 60초마다 다시 읽어, 바뀌었고 한 벌로 맞으면 새 연결부터 새 재료로 맺고 새 신뢰 묶음에 없는 발급 기관의 맺은 연결을 `trust_changed`로 닫는다. 맞지 않거나 읽지 못하면 옛 재료 그대로 `material_reload_alert` 한 줄이다(D-208·D-210·D-211, `src/supervisor/runtime/boot.md` 정한 것 11).
 3. 등록표 파일을 읽어 적용한다. 읽지 못하거나 적용이 `applied`가 아니면(환경 이름 불일치 포함) **93**. 활성 세션 실행기 행의 이름에 현관(`front-door`)·관측 중계(`observation-relay`)를 더해 복원기의 필수 이웃으로 쓴다. 작업자 실행기는 필수가 아니라, 없거나 늦어도 대화 접수를 연다(`src/supervisor/runtime/boot.md` 정한 것 13). 조립이 실제 현관(`LiveFrontDoor`)을 받으면 실행기 밖의 필수 이웃은 현관 하나여야 하고 아니면 파일을 읽기 전에 91이다(D-222, `src/supervisor/runtime/boot.md` 정한 것 12). 진입점은 실제 현관을 고를 때 필수 이웃을 현관 하나로 넘긴다(아래 "실제 현관"). 같은 바이트와 적용한 상태에서 배정의 등록행을 만든다(만들지 못하면 빈 목록이라 배정이 보류될 뿐 기동은 계속한다, `src/supervisor/runtime/assign-policy.md`).
 4. 공유 시계를 한 번 만들고 장부를 `reopen`으로만 연다. `not_initialized`(빈 볼륨)를 포함한 모든 실패는 **94**이고 첫 설치(`create`)로 넘어가지 않는다. 빈 볼륨은 감독을 켜기 전에 장부 초기화 진입점으로 만든다(아래 "장부 초기화"). 결과 보관 폴더의 마지막 경로 요소가 링크 없는 실제 폴더가 아니면(`lstat`), 그 폴더에 써 보아 되지 않으면(`result_dir:unwritable`), 복원기를 만들지 못하면 장부를 닫고 94. 상위 경로 요소는 검사하지 않는다: 상위 경로는 차트가 고정하는 마운트 자리라 배포의 전제로 두고(N5c가 링크 없는 경로로 붙인다), 조립은 파일시스템을 직접 만지지 않는다. 써 보기는 질문을 넣는 길로 상한 크기의 시험 기록 하나를 넣고 지우는 것이고, 뜬 뒤에도 60초마다 한다(`src/supervisor/runtime/boot.md` 정한 것 14).
@@ -842,6 +842,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | 기다림 | 기한(정하는 때) | 받아들이는 자리 | 시각 비교 자리 | 만료 뒤 |
 |---|---|---|---|---|
 | 재료·등록표 파일 읽기(2·3) | 10초(`startupWaitMs`), 읽기를 부르기 전 | `bounded` → `runBy` → `waitUntil`의 결과 반응 | `waitUntil`의 `accept`와 타이머 콜백(`pastLimit`) | 92(`<이름>:lapsed`)·93(`lapsed`), 소켓 0 |
+| 계정 등록 설정 읽기(1의 끝, 설정이 있을 때만) | 10초(`startupWaitMs`), 읽기를 부르기 전 | 같음 | 같음 | 91(`accountRegistry:lapsed`), 소켓 0 |
 | 서버 시작(6) | 10초, `startServer`를 부르기 전 | `runBy`의 결과 반응 | 같음 | 95(`start:lapsed`), 늦게 선 서버는 닫고 장부를 닫음 |
 | 7의 실패 뒤 닫기 | 10초(`stopWaitMs`), 닫기를 부르기 전 | 같음 | 같음 | 95 그대로(닫기 결과는 기록) |
 | 복원 단계 하나(8) | 30초(`restoreStepWaitMs`), 단계를 부르기 전. 그 단계의 현관 답(1단계 정지 기록, 2단계 이웃 행, 4단계 게시 전부)도 이 기한 하나 | `kickRestore`의 `runBy` 결과 반응. 현관 답은 복원기에 넘기기 전(`inStep`) | 같음, 현관 답은 `inStep`의 `pastLimit` | 96(`restore_lapsed`). 정각 이후의 현관 답은 복원기에 모름(거부)으로 가서 장부에 반영되지 않는다 |
@@ -854,7 +855,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 환경
 
-빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 스무 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`도 그렇다(아래 "작성 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
+빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 스물한 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`도 그렇다(아래 "작성 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
 
 | 이름 | 뜻 | 출처 | 없을 때 |
 |---|---|---|---|
@@ -880,6 +881,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_V2_SIGNING_KEY_FILE` | 감독의 v2 효과 서명 개인 키 파일(Ed25519 개인 키 PEM, D-200). v1 서명 키(`OLIVE_SIGNING_KEY_DIR`)와 따로인 새 키다 | 차트 짝(Infisical → Secret 마운트, O08 F4) | 실제 현관일 때만 읽는다. 그때 없거나 상대 경로면 91, 파일을 읽지 못하거나 비었거나 Ed25519 개인 키가 아니면 91 |
 | `OLIVE_TEST_REPLY` | 시험 고정 답(D-233). `on`이면 실제 현관에서 새로 queued로 확정한 `admin` 입력마다 고정 문구의 답 글 하나를 낸다(아래 "시험 고정 답"). 없거나 빈 값·`off`면 꺼짐이고 표식 배정·처리 루프를 만들지 않는다. **`on`은 `OLIVE_ENVIRONMENT`가 `vm`과 글자까지 같고 `OLIVE_LIVE_FRONTDOOR=on`이며 시험 현관 대역이 꺼졌을 때만 받는다.** `OLIVE_TEST_JOBS`를 요구하지도 켜지도 않는다 | 차트(VM 값에서만. 운영 값에서 켠 것을 거절하는 CI는 homelab의 일) | 꺼짐. `on`·`off` 밖의 값, 그리고 조건 밖의 `on`은 91 |
 | `OLIVE_LEDGER_COPY_NAMESPACE` | 장부 사본 작업(D-266)의 네임스페이스. 사본 작업 인증서 URI(`spiffe://olive.internal/ns/<ns>/ledger-copy`)의 ns와 글자까지 대조하고, 있을 때만 같은 TLS 포트에서 사본을 내준다(아래 "장부 사본 작업") | 차트 짝(homelab, 사본 작업을 켜는 PR. 아직 없다) | 사본 내주기 없음: 사본 작업 인증서는 `identity_mismatch`로 끊긴다. 네임스페이스 꼴이 아니면 91 |
+| `OLIVE_ACCOUNT_REGISTRY_FILE` | 계정 등록 설정 파일의 절대 경로. 계정 이름, 켬과 끔, 방식, 역할의 차례만 담는다(꼴은 `src/supervisor/accounts/account-judge.md` "등록 설정"). **관리 통로의 계정 명령만 본다:** 배정과 본체는 `OLIVE_ACCOUNT_NAME`의 고정 계정으로 돌고, 이 파일이 있어도 계정이 스스로 바뀌지 않는다. 기동 때 한 번 읽으므로 고친 뒤에는 감독을 다시 띄운다 | 차트(계정을 둘 이상 등록할 때) | 등록은 고정 계정 하나이고 파일을 읽지 않는다. 상대 경로, 읽기 실패, 10초 넘김, 틀린 설정, 고정 계정이 빠지거나 꺼진 설정은 91 |
 | `OLIVE_DIAGNOSIS_PROGRAM_LIMIT_MS` | 진단 프로그램이 스스로 멈추고 그때까지 본 것을 메모로 내는 상한(ms). 예 `300000`(5분). **감독이 강제하지 않는다:** 계약 v1에 실행기로 보낼 칸이 없어 프로그램이 자기 값으로 지킨다. 프로그램의 값과 같게 적는다 | 차트(진단을 켜는 값) | 진단 꺼짐. 아래 일곱 가운데 일부만 있거나, 1~9자리 양의 정수가 아니면 91 |
 | `OLIVE_DIAGNOSIS_ASSIGN_DEADLINE_MS` | 배정 시각부터 실행의 기한까지(ms). 예 `420000`(7분). 이 시각을 넘기면 감독이 멈추고 실행기가 결과를 버린다. 프로그램 상한 + 60,000 이상이어야 한다 | 차트(진단을 켜는 값) | 위와 같음. 여유가 1분보다 짧으면 91 |
 | `OLIVE_DIAGNOSIS_RUN_TOKENS` | 실행 하나의 예산(토큰). 예 `200000`. 감독은 장부에 적고, 도는 동안의 사용량은 프로그램이 지킨다 | 차트(진단을 켜는 값) | 위와 같음 |
@@ -1047,8 +1049,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **기록:** 쓰기 요청마다 감독 로그 `admin_release` 한 줄(`command`, `runId`(칸 검사를 지난 요청만), `result`(`closed`·`abandoned`·`hold_released`·`waived`·`refused`·`unknown`), `reason`(통로의 사유, 장부가 거절했으면 장부의 거절 이름), `slotFree`)이다. 파드 이름은 옮기지 않는다: 운영 장부의 근거 줄에만 남는다. `holds`는 기록하지 않는다.
 - **함정:** `holds`와 쓰기 뒤의 자리 읽기는 `peekStatus`처럼 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는 `peekHolds`다. 관리 통로는 늘 켜져 있어, 사람이 부른 조회의 일시 오류가 접수를 닫고 감독을 끝내면 안 된다. 장부가 이미 고장으로 표시됐으면 `holds`는 `ledger_unreadable`이고, 쓰기도 장부를 부르기 전의 상태 읽기에서 `ledger_unreadable`(1, 적힌 것 없음)이다. 쓰기 트랜잭션에서 고장을 처음 만나면 장부가 `ledger_unwritable`로 거절하고(`ledger_refused:ledger_unwritable`, 적힌 것 없음), 장부가 고장으로 표시되므로 그 뒤의 요청은 앞의 `ledger_unreadable`이다.
 
-**계정.** 관리자가 구독 계정과 API 키의 상태를 보고, 역할 하나가 잠시 쓸 계정을 고르고, 잠금과 거절을 푸는 길이다. 읽기 둘과 장부 쓰기마다 명령 하나다. 고르기는 장부에 적기만 하고 도는 실행을 바꾸지 않는다. **답의 `switching`이 `false`면 고른 것이 실제 실행에 쓰이지 않는다**(배정과 본체는 `OLIVE_ACCOUNT_NAME`의 고정 계정으로 돈다). 조립(`boot.ts`)이 계정 포트를 넘기지 않는 감독에서는 여섯 명령이 모두 `disabled`(1)다.
-
+**계정.** 관리자가 구독 계정과 API 키의 상태를 보고, 역할 하나가 잠시 쓸 계정을 고르고, 잠금과 거절을 푸는 길이다. 읽기 둘과 장부 쓰기마다 명령 하나다. 고르기는 장부에 적기만 하고 도는 실행을 바꾸지 않는다. **답의 `switching`이 `false`면 고른 것이 실제 실행에 쓰이지 않는다**(배정과 본체는 `OLIVE_ACCOUNT_NAME`의 고정 계정으로 돈다).
 | 명령과 인자 | 하는 일 | 성공의 `outcome` |
 |---|---|---|
 | `accounts` | 등록된 계정과 장부에 남은 계정 전부, 역할마다의 다음 후보와 수동 선택 | (목록 한 줄) |
@@ -1062,11 +1063,11 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **등록 설정:** `src/supervisor/accounts/registry.ts`가 읽는다(꼴과 거절은 `src/supervisor/accounts/account-judge.md` "등록 설정"). 설정이 없으면 고정 계정 하나이고 답의 `source`가 `fixed`다.
 - **등록 밖의 계정:** 등록에서 빠져도 장부의 잠금, 대기, 선택은 그대로 남고 목록에 `registered: false`로 보인다. 같은 이름을 다시 등록하면 처음 본 때(`seenAt`, `since`) 그대로 이어지고, 잠긴 계정은 고를 수 없다. 등록 밖이어도 풀 수 있다.
 - **푸는 범위가 다르다:** 잠금 풀기는 대기를, 대기 풀기는 잠금을 풀지 않는다. 한도, 지출 한도, 소진, 보류는 실제 일의 성공이나 시각으로만 풀리고 비상 정지는 이 명령들이 닿지 않는다.
-- **거절당한 계정을 다시 고르는 것은 해제가 아니다**(`account_waiting`). 다른 계정은 고를 수 있고, 거절보다 뒤에 고른 그 계정만 쓰인다. 감독 시계가 거절의 때를 지나지 않았으면 `clock_behind`로 거절한다: 적어도 거절을 넘지 못하는 선택이라서다.
-- **한도에 걸린 계정은 고를 수 있다.** 답의 `effect`가 `blocked`면 적혔지만 그 계정이 지금 막혀 있다는 뜻이고, 그동안 역할은 자동 순서를 따른다.
+- **거절당한 계정을 다시 고르는 것은 해제가 아니다**(`account_waiting`). 다른 계정은 고를 수 있고, 거절보다 뒤에 고른 그 계정만 쓰인다. 감독 시계가 거절의 때를 지나지 않았으면 `clock_behind`로 거절한다: 적어도 거절을 넘지 못하는 선택이라서다. 고른 때는 공유 시계의 하한을 올리는 읽기(`now`)다: 고른 뒤 시계가 물러나도 그 뒤의 거절이 고른 때보다 이르게 적히지 않는다. 조회와 나머지 쓰기는 하한을 올리지 않는 `peek`다.
+- **한도에 걸린 계정은 고를 수 있다.** 답의 `effect`가 `blocked`면 적혔지만 그 계정이 지금 막혀 있다는 뜻이고, 그동안 역할은 자동 순서를 따른다. 그 역할에 풀지 않은 거절이 있으면 자동 순서로 가지 않고 계속 기다린다(`idle`이 `account_waiting`).
 - **쓰기 전에 계정 표를 먼저 읽는다:** 계정 표가 없는 옛 장부나 고장 난 장부면 `ledger_unreadable`이고 쓰기를 부르지 않는다. 읽지 않고 쓰면 장부 전체가 고장으로 표시되고 감독이 끝난다.
 - **기록:** 쓰기 요청마다 감독 로그 `admin_account` 한 줄(`command`, `account`, `seat`, `result`, `reason`)이다. 등록에도 장부에도 없는 이름은 옮기지 않는다: 잘못 붙여 넣은 글일 수 있다.
-- **답이 상한(4,096바이트)을 넘으면** 막힌 것이 없는 줄을 등록된 것부터 빼고 뺀 수를 `omitted`에 싣는다. 빠진 계정은 `account-status`로 본다.
+- **답이 상한(4,096바이트)을 넘으면** 줄을 빼고 뺀 수를 `omitted`에 싣는다. 막힌 것이 없는 줄(등록된 것 먼저), 막힌 등록된 줄, 등록 밖의 잠기거나 한도에 걸린 줄, 등록 밖이면서 역할을 기다리게 하는 줄의 차례다: 맨 뒤의 것은 이 목록이 아니면 이름을 알 길이 없다. 빠진 계정은 이름을 알면 `account-status`로 본다.
 
 **모름 갈래와 종료 코드**(D-61의 CLI 공통 규칙: 0 완료, 1 실패, 3 대기, 64 사용법). 0이 아니면 stdout에 아무것도 쓰지 않고 stderr에 사유 낱말을 실은 한 줄만 쓴다.
 

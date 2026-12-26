@@ -5,7 +5,7 @@
 ```ts
 bootSupervisor(settings: SupervisorSettings, deps: SupervisorDeps, signal: AbortSignal): Promise<BootResult>
 BootResult = { ok: true; running: RunningSupervisor } | { ok: false; step; code: 0 | 91..96; reason }   // 96은 서버를 연 뒤 기동 중 신호의 끝 차례가 실패했을 때뿐
-RunningSupervisor = { stop(): Promise<number>; done: Promise<number>; tools(policy, config, observe) }   // done은 0, 96, 99 또는 100
+RunningSupervisor = { stop(): Promise<number>; done: Promise<number>; tools(policy, config, observe); admin; testJob; release; accounts }   // done은 0, 96, 99 또는 100
 waitUntil(work, limit, { monoNow, setTimer }, signal?): Promise<Waited<T>>   // done | failed | lapsed | unarmed | aborted
 SUPERVISOR_EXIT = { config: 91, material: 92, registry: 93, ledger: 94, server: 95, fatal: 96, uncaught: 97, rejoined: 99, frontdoor_restart: 100 }
 SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { kind: "live"; namespace; seal; frontDoorKey } (정한 것 12)
@@ -195,6 +195,7 @@ SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { 
 | | 2단계의 기한을 정하는 시계 읽기 안에서 멈춤(실행기 하나·기다림 뒤 / 실행기 둘) | 2단계 호출·점유 차단·양성 관측 쓰기 0, 0 | (자) |
 | | 5단계 닫힌 판정 | 끝내지 않고 닫힌 채 박자. 기한이 지난 작업에는 `task_cancel`, 기한 안의 작업에는 `status_query`가 나간다(입력마다 그 봉투 하나) | "5단계가 닫힌 판정이면", `boot-effects.test.ts` "처음부터 닫힌 5단계에서도 기존 실행의 정지는"·"상태 조회는" |
 | 연결 전에 거를 값 | 환경 하나 빈 값·꼴 틀림 | 91, 파일 읽기 0 | `entry.test.ts`, `test/entrypoints.test.ts` |
+| | 계정 등록 설정을 읽지 못함, 기한 정각, 틀림, 고정 계정이 빠짐 / 읽는 중 멈춤 | 91 `accountRegistry:<까닭>`, 재료 읽기 0, 서버 시작 0 / 0, 재료 읽기 0 | `accounts-boot.test.ts` "등록 설정의 읽기", `test/entrypoints.test.ts` |
 | | TLS 키 0바이트, 신뢰 묶음 없음, 서명 키가 Ed25519 아님 | 92, 서버 시작 0 | "연결 전에 거를 값" 표 |
 | | 등록표 읽기 실패, `environment` 불일치 | 93, 서버 시작 0 | 같음 |
 | | 장부 `not_initialized`, `locked` | 94, 서버 시작 0, `create`로 넘어가지 않음 | "장부 not_initialized", "장부 locked" |

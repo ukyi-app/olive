@@ -80,6 +80,8 @@ export const SUPERVISOR_ENV = [
 // 켜지 않는다(관리 명령·시험 배정과 따로다). 운영 값에서 켠 것을 거절하는 차트 CI는 homelab의 일이다.
 // OLIVE_LEDGER_COPY_NAMESPACE: 장부 사본 작업(D-266)의 네임스페이스(배포 값). 사본 작업 신원 URI의 ns와 글자까지 대조한다(tls-server.ts의
 // ledgerCopyNamespace). 없거나 빈 값이면 사본 내주기를 열지 않는다(기본 꺼짐). 꼴이 틀리면 91이다.
+// OLIVE_ACCOUNT_REGISTRY_FILE: 계정 등록 설정(accounts/registry.ts)의 파일 경로(배포 값). 관리 통로의 계정 명령만 보고, 파일은 조립이 읽는다.
+// 없거나 빈 값이면 고정 계정 하나가 등록이다. 절대 경로가 아니거나, 읽지 못하거나, 설정이 틀리면 91이다.
 // OLIVE_DIAGNOSIS_*: 진단 배정의 숫자(runtime/diagnosis-assign.ts). 모두 비면 진단이 꺼지고, 일부만 있거나 꼴·서로의 관계가 틀리면 91이다.
 // 시험 작업(OLIVE_TEST_JOBS=on)과 함께 켜면 91이다: 같은 역할의 실행 계획이 둘이 된다.
 // OLIVE_AUTHOR_*: 작성 배정의 숫자(runtime/author-assign.ts). 둘 다 비면 작성이 꺼지고, 하나만 있거나 꼴·관계가 틀리면 91이다. 진단이 꺼졌거나,
@@ -96,6 +98,7 @@ export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_V2_SIGNING_KEY_FILE",
   "OLIVE_TEST_REPLY",
   "OLIVE_LEDGER_COPY_NAMESPACE",
+  "OLIVE_ACCOUNT_REGISTRY_FILE",
   ...DIAGNOSIS_ENV,
   ...AUTHOR_ENV,
 ] as const;
@@ -227,6 +230,8 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
   if (testReply === "on" && (registry.environment !== TEST_FRONT_DOOR_ENVIRONMENT || frontDoor !== "live" || testFrontDoor === "on")) return invalid("OLIVE_TEST_REPLY");
   const ledgerCopyNamespace = env.OLIVE_LEDGER_COPY_NAMESPACE ?? "";
   if (ledgerCopyNamespace !== "" && ledgerCopyPairProblem(true, ledgerCopyNamespace) !== null) return invalid("OLIVE_LEDGER_COPY_NAMESPACE");
+  const accountRegistryFile = env.OLIVE_ACCOUNT_REGISTRY_FILE ?? "";
+  if (accountRegistryFile !== "" && !isAbsolute(accountRegistryFile)) return invalid("OLIVE_ACCOUNT_REGISTRY_FILE");
   const diagnosis = diagnosisFromEnv(env, profileRevisions.value);
   if (!diagnosis.ok) return diagnosis;
   if (diagnosis.value !== null && testJobs === "on") return invalid("OLIVE_TEST_JOBS");
@@ -303,6 +308,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       testAssign: testAssign !== null,
       testReply: testReply === "on",
       ...(ledgerCopyNamespace !== "" ? { ledgerCopyNamespace } : {}),
+      ...(accountRegistryFile !== "" ? { accountRegistryFile } : {}),
       ...(diagnosis.value !== null ? { diagnosis: diagnosis.value } : {}),
       ...(author.value !== null ? { author: author.value } : {}),
     },
@@ -396,7 +402,7 @@ export const adminFs: AdminFs = {
 // 관리 통로(D-60·D-101)를 듣는다. 듣지 못해도 감독은 계속 돈다: 감독의 일은 관리 통로에 기대지 않고, 상태 조회는 "감독에 닿지 못함(모름)"으로
 // 남는다(시험 작업도 자리 풀기도 하지 못한다). 사유는 기록에 남긴다. 시험 작업 넣기가 켜졌는지는 듣기 시작 기록에 남긴다. 자리 풀기는 늘 켜져 있다.
 function startAdmin(running: RunningSupervisor): AdminListening | null {
-  const handlers = createAdminHandlers(running.admin, running.testJob, running.release);
+  const handlers = createAdminHandlers(running.admin, running.testJob, running.release, running.accounts);
   try {
     const listening = listenAdmin({
       path: ADMIN_SOCKET_PATH,
