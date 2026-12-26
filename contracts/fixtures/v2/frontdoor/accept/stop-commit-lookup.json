@@ -9,7 +9,7 @@
     "handshake_after": null
   },
   "keys": {
-    "front-door": "YjewtIfzfWngv75J9TBvD28UYuMfborkaVww0s4FNJI"
+    "front-door": "8Wd5tcv93W0wQG8mwAP1HFy908HS__3hxbQ3fj2HkM0"
   },
   "context": {
     "now": 1795046400000,
@@ -44,7 +44,7 @@
       "request_id": "00000000-0000-4000-8000-000000000027",
       "nonce": "00000000000000000000000000000027"
     },
-    "signature": "cFb_byVFycMQh22l-ic040e-rVfaUBhKO-zhv4pjkdUTfynvpCw59hz1GZxns1_On5PdXXZskj99n5-mUYJnBA",
+    "signature": "x-tTvk3GV0pdH2ffz7CffkusjIoXUtugeaQ3mFkeE0rF42DWUmrjL-0NyWyB9MXkHzORtK_F7DPEVqWPFKAHBA",
     "body": {
       "job_id": "00000000-0000-4000-8000-000000000032",
       "action": "stop_commit",
