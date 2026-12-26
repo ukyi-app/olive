@@ -13,6 +13,7 @@ import { createExecutorSocket } from "../../../src/executor/socket.ts";
 import { ExecutorStore } from "../../../src/executor/store.ts";
 import { WorkerExecutor } from "../../../src/executor/worker.ts";
 import { openLedger } from "../../../src/ledger/index.ts";
+import { roleCredentialPort } from "../../../src/supervisor/dispatch/role-credential.ts";
 import { bootSupervisor, type LogFields, type SupervisorDeps } from "../../../src/supervisor/runtime/boot.ts";
 import { openArtifactStore } from "../../../src/supervisor/scheduler/artifact-store.ts";
 import { createFileResultBackend, type FilePort, nodeFilePort } from "../../../src/supervisor/scheduler/result-store-file.ts";
@@ -98,6 +99,9 @@ async function scene({ bundles, oldSupervisor, spool, tap, wire, shift = { ms: 0
     log: (event, fields = {}) => void log.push({ event, fields }),
     make: capturingMakers(captured, []),
   };
+  // 배정 박자를 거치지 않고 장부에 직접 적으므로, 감독이 보낼 값의 참조를 배정과 같은 포트에서 받는다.
+  const reference = await roleCredentialPort(deps.credentialFiles, settings.credentials).reference({ account: "acct-a", method: "subscription", role: "code_author" });
+  if (!reference.known) throw new Error("자격 참조");
   const booted = await bootSupervisor(settings, deps, new AbortController().signal);
   if (!booted.ok) throw new Error(`기동하지 못했다: ${booted.step} ${booted.reason}`);
   cleanup.push(() => booted.running.stop());
@@ -192,7 +196,7 @@ async function scene({ bundles, oldSupervisor, spool, tap, wire, shift = { ms: 0
       if (stored.status !== "stored") throw new Error(stored.status);
       const request = must(ledger.recordToolRequest({ ref: id(), owner, dedupeKey: retryKey, role: "code_author", purpose: "write", sourceRef: stored.ref, inputDigest: stored.digest, sessionId: "session-1", callId: id(), now })).request;
       const runId = id();
-      must(ledger.assignToolRequest({ ref: request.ref, runId, snapshotDigest: "b".repeat(64), profileRevision: "profile-1", policyRevision: "policy-1", executorId: executors[i]!.worker.name, credential: { account: "acct-a", method: "subscription", revision: "cred-1", digest: sha(credential) }, deadlineAt: now + 600_000, budgetLeft: 5_000, now }));
+      must(ledger.assignToolRequest({ ref: request.ref, runId, snapshotDigest: "b".repeat(64), profileRevision: "profile-1", policyRevision: "policy-1", executorId: executors[i]!.worker.name, credential: reference.credential, deadlineAt: now + 600_000, budgetLeft: 5_000, now }));
       return runId;
     },
   };

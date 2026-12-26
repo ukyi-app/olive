@@ -15,6 +15,7 @@ export const BASE = [{ path: "README.md", mode: "100644" as const, blob: gitBlob
 if (import.meta.main) {
   const input = readFileSync(0);
   writeFileSync(join(process.cwd(), "received-request.bin"), input);
+  writeFileSync(join(process.cwd(), "received-credential.txt"), process.env.CLAUDE_CODE_OAUTH_TOKEN ?? "");
   const request = readRequest(input);
   if (request === null) process.exit(3);
   const end = (ending: Parameters<typeof resultOf>[0]) => process.stdout.write(JSON.stringify(resultOf(ending, [])));

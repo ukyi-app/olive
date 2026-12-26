@@ -19,7 +19,7 @@ import { FakeCleanup, FakeSpace, POD_UID, recordingLauncher, scratch } from "../
 import { executorKey, loopbackTime } from "../supervisor/runtime/boot-world.ts";
 import { SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
 import { BASE } from "./fake-author.ts";
-import { AUTHOR_TARGET, bodyInit, cleanUp, cleanups, firstBoot, HOST, modelResults, POLICY, proxy, running, sessionExecutor, supervisor, textOf, until, type World, world } from "./session-world.ts";
+import { ACCOUNT, AUTHOR_TARGET, bodyInit, cleanUp, cleanups, firstBoot, HOST, modelResults, POLICY, proxy, running, SECRET, sessionExecutor, sha256, supervisor, textOf, until, type World, world } from "./session-world.ts";
 
 afterEach(cleanUp);
 
@@ -84,7 +84,7 @@ function authorExecutor(w: World, port: number, { store, key }: Awaited<ReturnTy
   });
   made.socket.start();
   tick();
-  return { launcher, received: () => readFileSync(join(cwd, "received-request.bin"), "utf8") };
+  return { launcher, received: () => readFileSync(join(cwd, "received-request.bin"), "utf8"), credential: () => readFileSync(join(cwd, "received-credential.txt"), "utf8") };
 }
 
 async function scene(base: object = PINNED) {
@@ -112,6 +112,7 @@ async function scene(base: object = PINNED) {
 
 test("고치는 부탁 하나: 감독이 고정한 기준과 글이 작성 프로그램에 닿고, 보관한 묶음이 영수증과 맞아 changed로 답한다. 글은 기록에 없다", async () => {
   const s = await scene();
+  const reads = s.sup.credentialReads.length;
   const input = await s.sup.front.submit([ask("README의 인사말을 고친다"), RESULT, SAY]);
   expect(await s.said(input.jobId)).toBe("답: ok");
   expect(s.answers("start_worker")).toEqual([{ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment" }]);
@@ -119,6 +120,12 @@ test("고치는 부탁 하나: 감독이 고정한 기준과 글이 작성 프�
   const last = s.answers("worker_result").at(-1);
   expect(last).toEqual({ outcome: "ok", tool: "worker_result", ref: expect.any(String), change: { state: "changed", bundle_digest: expect.stringMatching(/^[0-9a-f]{64}$/), changed_files: 1, verification: "passed" } });
   expect(s.asked()).toEqual([{ repository: SMOKE.repository }]);
+  // 도구가 도는 컨테이너에는 계정 파일의 값이 가지 않는다. 장부의 참조는 실제로 간 값의 digest다.
+  const token = s.worker.credential();
+  expect([token.startsWith("sk-ant-oat01-"), token.includes(SECRET), s.sup.credentialReads.length]).toEqual([true, false, reads]);
+  const runs = s.sup.ledger.listRuns();
+  expect(runs.known && runs.value.filter(({ role }) => role === "code_author").map(({ credential }) => credential)).toEqual([{ ...ACCOUNT, revision: "placeholder", digest: sha256(token) }]);
+  expect(JSON.stringify(s.sup.log.all())).not.toContain(token);
   expect(s.sup.log.all().filter((e) => e.event === "author_tools").map((e) => e.fields)).toEqual([{ linked: true, authorExecutors: 1 }]);
   expect(JSON.stringify(s.sup.log.all())).not.toContain("인사말");
   // 자리를 놓고 다음 부탁이 끝까지 간다.

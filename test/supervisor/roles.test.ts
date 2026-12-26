@@ -61,13 +61,13 @@ describe("역할 표", () => {
     }
   });
 
-  test("설계가 정한 값만 있다: 대상은 diagnosis·reader·writer 셋, 리뷰·기억은 비어 있다", () => {
-    expect(ROLES.map((role) => [role, ROLE_POLICIES[role].target, [...ROLE_POLICIES[role].methods]])).toEqual([
-      ["diagnosis", "diagnosis", ["api_key", "subscription"]],
-      ["isolated_reader", "reader", ["api_key"]],
-      ["code_author", "writer", ["subscription"]],
-      ["pr_review", null, []],
-      ["memory_curator", null, []],
+  test("설계가 정한 값만 있다: 대상은 diagnosis·reader·writer 셋, 리뷰·기억은 비어 있다. 계정의 진짜 값은 진단과 격리 읽기만 받는다", () => {
+    expect(ROLES.map((role) => [role, ROLE_POLICIES[role].target, [...ROLE_POLICIES[role].methods], ROLE_POLICIES[role].credential])).toEqual([
+      ["diagnosis", "diagnosis", ["api_key", "subscription"], "account"],
+      ["isolated_reader", "reader", ["api_key"], "account"],
+      ["code_author", "writer", ["subscription"], "placeholder"],
+      ["pr_review", null, [], "placeholder"],
+      ["memory_curator", null, [], "placeholder"],
     ]);
   });
 

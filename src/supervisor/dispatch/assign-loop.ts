@@ -554,7 +554,7 @@ async function assignOne(
   const account = selectAccount(request.role, policy.accounts);
   if (account.kind === "fixed") {
     try {
-      const answer: unknown = await ports.credentials.reference({ account: account.account.account, method: account.account.method });
+      const answer: unknown = await ports.credentials.reference({ account: account.account.account, method: account.account.method, role: request.role });
       // 꼴은 고르기가 본다(틀리면 malformed_credential).
       if (isObject(answer) && answer.known === true) credential = (answer.credential ?? null) as CredentialRef | null;
     } catch {
