@@ -3,7 +3,7 @@
 // 파일·저장소 열기·대리 듣기·TLS 클라이언트·타이머는 가짜다. 마지막 사례만 루프백의 실제 상호 TLS로 감독 흉내에 붙는다.
 import { afterEach, expect, test } from "bun:test";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type * as tls from "node:tls";
 import { ControlDecoder, encodeAgent, encodeControl, type ReceivedControl } from "../../src/agent/link.ts";
@@ -648,6 +648,22 @@ test("프로필의 stdin: 칸이 없으면 받지 않고, \"brief\"만 받으며
   const files = contents();
   files.set(FILES.profile, JSON.stringify({ ...PROFILE, stdin: "brief" }));
   expect(await begin(harness({ files }))).toMatchObject({ ok: true });
+});
+
+test("프로필의 artifact: 켠 작성 실행기는 원본 자리를 worker에 넘기고 기동 때 보고 없는 원본을 지운다. 켜지 않은 실행기는 넘기지도 지우지도 않는다", async () => {
+  for (const artifact of [{ artifact: "bytes" }, {}]) {
+    const files = contents();
+    files.set(FILES.profile, JSON.stringify({ ...PROFILE, role: "code_author", ...artifact }));
+    const s = settings({ role: "code_author" });
+    const orphan = join(s.storeDir, "artifacts", randomUUID());
+    mkdirSync(join(s.storeDir, "artifacts"), { recursive: true });
+    writeFileSync(orphan, "x");
+    const result = await begin(harness({ files }), s);
+    if (!result.ok) throw new Error(result.reason);
+    const on = "artifact" in artifact;
+    expect(optionsOf(result.running.worker).artifacts !== undefined).toBe(on);
+    expect(existsSync(orphan)).toBe(!on);
+  }
 });
 
 test("연결이 먼저 닫힌 뒤 지시 처리가 던져도 89로 끝나고, 같은 프로세스가 감독에 다시 붙지 않는다(루프백 TLS)", async () => {

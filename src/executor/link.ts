@@ -27,6 +27,10 @@ const ADOPT_WAIT_MS = limits.STOP_SYNC_WAIT_MS;
 // 연결 하나의 보내기와 닫기. 실제 구현(mTLS 위의 바이트 틀)은 socket.ts의 Wire다.
 export interface Transport {
   send(envelope: Envelope): void;
+  // 봉투가 아닌 틀 하나를 그대로 싣는다. 결과 묶음을 나르는 실행기만 부른다.
+  sendValue?(frame: Uint8Array): void;
+  // 실었지만 아직 나가지 않은 바이트 수. 없으면 0으로 본다.
+  unsent?(): number;
   close(): void;
 }
 
@@ -103,6 +107,14 @@ export class ExecutorLink implements Outlet {
     if (this.live()) this.current!.transmit(envelope);
   }
 
+  sendValue(frame: Uint8Array): void {
+    if (this.live()) this.current!.transmitValue(frame);
+  }
+
+  unsent(): number {
+    return this.current?.unsent() ?? 0;
+  }
+
   drop(epoch: number): void {
     if (this.current !== null && this.current.epoch === epoch) this.current.close();
   }
@@ -160,6 +172,20 @@ export class Connection {
     } catch {
       this.close();
     }
+  }
+
+  // 틀을 실을 수 없는 연결이면 닫는다: 뒤에 싣는 결과만 가면 바이트가 없는 까닭이 드러나지 않는다.
+  transmitValue(frame: Uint8Array): void {
+    if (this.state === "closed") return;
+    try {
+      this.transport.sendValue!(frame);
+    } catch {
+      this.close();
+    }
+  }
+
+  unsent(): number {
+    return this.transport.unsent?.() ?? 0;
   }
 
   expireIfDue(): void {

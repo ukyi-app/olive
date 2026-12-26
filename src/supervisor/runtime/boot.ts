@@ -49,6 +49,7 @@ import { type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts
 import { checkingRunIds, createResultWaitAlarm, createStoppedAnswerBook, RESULT_WAIT_ALERT_MS, type ResultCheckTickResult, resultCheckTick } from "../dispatch/result-check.ts";
 import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult, unreceivedTick } from "../dispatch/unreceived.ts";
 import type { LifecyclePolicy } from "../scheduler/lifecycle.ts";
+import { acceptArtifact, type ArtifactStore, openArtifactStore } from "../scheduler/artifact-store.ts";
 import type { FileBackendAnswer, FileBackendOptions } from "../scheduler/result-store-file.ts";
 import type { Answer, AttachedWorkers, ToolConfig, ToolPolicyPort, ToolPorts } from "../scheduler/tools.ts";
 import { scanText } from "../../secret-scan/scan.ts";
@@ -663,8 +664,20 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     return fail("ledger", SUPERVISOR_EXIT.ledger, "result_dir:unwritable");
   }
   const storeProbe = make.storeProbe({ backend: backend.backend, everyMs: STORE_PROBE_EVERY_MS, monoNow: deps.monoNow, log });
+  // 결과 묶음은 작성 역할의 대상이 있을 때만 받는다. 없으면 폴더도 만들지 않는다. 위의 쓰기 시험 뒤에 연다: 여는 일도 같은 폴더에 쓰므로,
+  // 먼저 열면 폴더 전체에 쓰지 못하는 고장이 묶음 폴더의 고장(artifact_dir:)으로 기록된다.
+  const artifactTargets = settings.registry.targets.filter((entry) => entry.roles.includes("code_author")).map((entry) => entry.target);
+  let artifacts: ArtifactStore | undefined;
+  if (artifactTargets.length > 0) {
+    const made = openArtifactStore(settings.resultDir, deps.createResultBackend);
+    if (!made.ok) {
+      closeLedger();
+      return fail("ledger", SUPERVISOR_EXIT.ledger, `artifact_dir:${made.reason}`);
+    }
+    artifacts = made.store;
+  }
   // 정리를 부르는 곳은 주기(loop)다. 여기서 만드는 까닭은 장부에 아직 아무것도 적지 않은 때의 마지막 시각을 읽어야 하기 때문이다.
-  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, clock: shared, monoNow: deps.monoNow, log });
+  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }), clock: shared, monoNow: deps.monoNow, log });
   // 서버는 아래에서 시작한다. 복원 포트 둘(이웃, 점유)은 2단계에서만 서버를 읽고, 2단계는 서버가 선 뒤의 주기에서만 부른다.
   let server: ConnectionServer | null = null;
   const table = () => {
@@ -1205,11 +1218,22 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       reply: signing.reply,
       settings: settings.connection,
       deliver: (output) => deliver(output),
-      observe: (note) => log("server", note.kind === "closed" ? { kind: note.kind, cause: note.cause } : note.kind === "rejected_tls" ? { kind: note.kind, reason: note.reason } : { kind: note.kind }),
+      observe: (note) => log("server", note.kind === "closed" ? { kind: note.kind, cause: note.cause, ...(note.frame === undefined ? {} : { frame: note.frame }) } : note.kind === "rejected_tls" || note.kind === "artifact_rejected" ? { kind: note.kind, reason: note.reason } : { kind: note.kind }),
       maxPendingWriteBytes: settings.maxPendingWriteBytes,
       ...(frontReceiver !== null && liveFront !== null ? { frontDoor: frontReceiver, frontDoorNamespace: liveFront.namespace } : {}),
       ...(ledgerCopy !== null ? { ledgerCopy, ledgerCopyNamespace } : {}),
       ...(sessionTargets.length > 0 ? { sessionTargets } : {}),
+      ...(artifacts === undefined
+        ? {}
+        : {
+            artifacts: {
+              targets: artifactTargets,
+              take: (principal: string, artifact: { readonly runId: string; readonly digest: string; readonly bytes: Uint8Array }) => {
+                const refused = acceptArtifact({ store: artifacts, ledger }, principal, artifact, ledgerClock());
+                log("artifact", { kind: refused === null ? "kept" : "refused", runId: artifact.runId, digest: artifact.digest, bytes: artifact.bytes.length, reason: refused });
+              },
+            },
+          }),
       ...(sessionPolicy !== null && liveFront !== null
         ? {
             values: (connection: number, value: { readonly value: Uint8Array; readonly id: string; readonly digest: string }) => {
@@ -1305,7 +1329,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       table: () => live.table(),
       restorer: published,
       ledger,
-      results: { backend: backend.backend, ledger },
+      results: { backend: backend.backend, ledger, ...(artifacts === undefined ? {} : { artifacts }) },
       random: deps.random,
       signer: signing.signer,
       clock: shared,
@@ -1319,6 +1343,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       observe: (note) => {
         if (note.kind === "fault") log("answer_fault", { where: note.where });
         else if (note.kind === "hello") log("hello", { outcome: note.outcome.kind });
+        // 바이트가 없어 받지 않은 작성 결과는 ack가 없어 되풀이된다. 다른 기록에는 까닭이 없다.
+        else if (note.kind === "receipt" && note.outcome.outcome === "result_refused" && note.outcome.reason.startsWith("artifact_")) log("artifact", { kind: "result_refused", runId: note.outcome.runId, reason: note.outcome.reason });
         // 답 줄은 장부 반영·ack 초안·줄의 상태를 정한 뒤에 기록하고 기록의 예외를 삼킨다(answers.ts의 note). 그래서 경보 줄은 ack·장부·줄을 바꾸지 않는다.
         alertLedger(note);
       },

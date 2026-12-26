@@ -40,6 +40,7 @@ import { type TlsClient, TlsConnectError, type TlsClientOptions } from "../trans
 import type { RawTlsMaterial } from "../transport/tls-policy.ts";
 import type { UnixListening } from "./agent-listener.ts";
 import type { ProcessCleanup } from "./containment.ts";
+import { createArtifactSpool } from "./artifact-spool.ts";
 import { createBriefInbox } from "./brief-inbox.ts";
 import { createCredentialInbox } from "./credential-inbox.ts";
 import { untilDeadline } from "./deadline.ts";
@@ -216,8 +217,8 @@ interface Material {
 }
 
 const PROFILE_KEYS = ["argv", "credentialEnv", "cwd", "env", "program", "revision", "role"];
-// 있을 수도 없을 수도 있는 칸. 없으면 역할 프로그램의 stdin을 열지 않는다.
-const PROFILE_OPTIONAL_KEYS = ["stdin"];
+// 있을 수도 없을 수도 있는 칸. 없으면 역할 프로그램의 stdin을 열지 않고, 결과 묶음을 받지 않는다.
+const PROFILE_OPTIONAL_KEYS = ["stdin", "artifact"];
 
 // 계약 v1의 revision 꼴(hello의 profile_revision·policy_revision). 계약의 공개 면이 이 정규식을 내지 않아 여기 다시 두고,
 // 계약 스키마의 것과 같은지는 시험이 대조한다. 진입점이 OLIVE_POLICY_REVISION을 볼 때도 쓴다.
@@ -285,6 +286,7 @@ export function parseProfile(text: string): RoleProfile {
   const required = Object.keys(value).filter((key) => !PROFILE_OPTIONAL_KEYS.includes(key));
   if (required.sort().join(",") !== PROFILE_KEYS.join(",")) throw new MaterialError("profile_fields");
   if (Object.hasOwn(value, "stdin") && value.stdin !== "brief") throw new MaterialError("profile_stdin");
+  if (Object.hasOwn(value, "artifact") && (value.artifact !== "bytes" || value.role !== "code_author")) throw new MaterialError("profile_artifact");
   const strings = (items: unknown) => Array.isArray(items) && items.every((item) => typeof item === "string");
   const env = value.env;
   const envOk = typeof env === "object" && env !== null && !Array.isArray(env) && Object.values(env).every((item) => typeof item === "string");
@@ -301,6 +303,7 @@ export function parseProfile(text: string): RoleProfile {
     env: env as Record<string, string>,
     credentialEnv: value.credentialEnv,
     ...(value.stdin === "brief" ? { stdin: "brief" as const } : {}),
+    ...(value.artifact === "bytes" ? { artifact: "bytes" as const } : {}),
   });
   if (!linkCarries(profile)) throw new MaterialError("profile_link_unencodable");
   // 대리는 실행 사이에 작업 공간(/tmp) 전체를 비운다(D-154). 작업 폴더와 HOME이 그 밖이면 모델 CLI가 쓴 파일(자격 파일 포함)이 정리 밖에 남는다.
@@ -506,6 +509,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
       supervisorKey: material.supervisorKey,
       credentials: inbox,
       briefs,
+      ...(material.profile.artifact === "bytes" ? { artifacts: createArtifactSpool(settings.storeDir) } : {}),
       cleanup,
       space,
       podUid: settings.podUid,
@@ -524,6 +528,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
     await bounded(() => worker.eraseBodies(), timing.settleWaitMs, deps).catch((error: unknown) => deps.log(`결과 본문: 기동 때 지우기를 마치지 못했다(${reasonOf(error)})`));
     if (stop?.aborted) return stopped("worker");
   }
+  if (material.profile.artifact === "bytes") await bounded(() => worker.pruneArtifacts(), timing.settleWaitMs, deps).catch((error: unknown) => deps.log(`결과 묶음: 기동 때 정리를 마치지 못했다(${reasonOf(error)})`));
 
   // 기동 전부터 끝을 맺지 못한 실행은 공간이 사라졌다는 따로 된 확인이 있어야 닫는다. 그 확인은 아래 회복 대조(D-104의 새 세대 표식) 하나다.
   // 회복 대조 뒤에도 끝을 맺지 못한 실행이 하나라도 남았거나 장부를 설명하지 못하면 원격을 처음부터 잠근다: 그 실행을 지금 붙을 대리의 0으로 닫지 않는다.

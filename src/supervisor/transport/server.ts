@@ -31,11 +31,23 @@
 //   판단에 넘기지 않는다. 받는 쪽(values)이 있으면 봉투와 같은 줄에 받은 차례대로 세워, 앞 봉투의 판단과 전달이 끝난 뒤 넘긴다(메타 → 값
 //   짝짓기는 받는 쪽의 일). 없으면 그 자리에서 0으로 채워 버린다(value_dropped). 그 밖의 연결은 봉투만 받는 디코더 그대로라 값 틀의 첫
 //   바이트에서 frame으로 닫힌다.
+// - 결과 묶음 대상(artifacts.targets)의 연결만 결과 조각 틀(0x03)을 받는다. 조각도 같은 줄에 서고, 인정된 연결의 것만 이어 다 모이면 받는 쪽에
+//   넘긴다. 어긋난 조각은 그 묶음만 버리고 연결은 두며, 까닭을 기록한다(artifact_rejected).
 //
 // 타이머를 두지 않는다. 시간이 흘러 생기는 판단(답·hello의 기한, 복원기가 바뀜)은 부르는 쪽이 tick()을 불러야 일어난다.
 import type * as tls from "node:tls";
 import type { NonceStore } from "../../contract/v1/index.ts";
-import { createFrameDecoder, createSessionFrameDecoder, type DecodedValue, encodeFrame, type SessionFrameRejectReason } from "../../transport/framing.ts";
+import { ARTIFACT_MAX_BYTES, ArtifactAssembler, type ArtifactRejectReason, type ArtifactStep } from "../../transport/artifact.ts";
+import {
+  type ArtifactFrameRejectReason,
+  type ArtifactPiece,
+  createArtifactFrameDecoder,
+  createFrameDecoder,
+  createSessionFrameDecoder,
+  type DecodedValue,
+  encodeFrame,
+  type SessionFrameRejectReason,
+} from "../../transport/framing.ts";
 import { enableKeepAlive } from "../../transport/keepalive.ts";
 import { issuedByTrust, type MaterialRejectReason, type RawTlsMaterial, TlsMaterialError } from "../../transport/tls-policy.ts";
 import {
@@ -100,6 +112,9 @@ export interface ConnectionServerOptions {
   // 세션 대상 연결의 값 틀을 받는 쪽. 받은 차례대로, 그 앞에 받은 봉투의 판단과 전달(deliver)이 끝난 뒤 부른다. 넘긴 값 바이트는 받는 쪽이
   // 쓰고 0으로 채운다(던지면 이 서버가 채운다). 없으면 받는 즉시 0으로 채워 버린다(value_dropped). 닫힌 연결의 줄에 남은 값은 이 서버가 채운다.
   readonly values?: (connection: number, value: DecodedValue) => void;
+  // 결과 묶음을 받는 배포 대상(작성 역할)과 받는 쪽. 없으면 모든 연결이 결과 조각 틀의 첫 바이트에서 닫힌다. take는 다 이어 지문까지 맞은
+  // 묶음마다 한 번, 그 앞에 받은 봉투의 처리가 끝난 뒤, 그 뒤에 받은 봉투보다 먼저 부른다. 던져도 연결은 그대로다. 시작할 때 한 번 읽는다.
+  readonly artifacts?: { readonly targets: readonly string[]; readonly take: (principal: string, artifact: Extract<ArtifactStep, { kind: "done" }>) => void };
   // 받을 현관의 네임스페이스(tls-server.ts의 frontDoorNamespace). frontDoor와 짝이다: 둘 중 하나만 있거나 꼴이 틀리면 시작하지 않는다(bad_settings).
   readonly frontDoorNamespace?: string;
   // 장부 사본 내주기(ledger-copy-socket.ts, D-266). 없으면 사본 작업 인증서는 identity_mismatch로 거절된다. 연결 판단·등록표와 닿지 않는다.
@@ -207,12 +222,17 @@ export const LINK_CLOSE_CAUSES = [
 ] as const;
 export type LinkCloseCause = (typeof LINK_CLOSE_CAUSES)[number];
 
+// 틀 디코더의 거절. 연결의 디코더에 따라 나오는 이름이 다르다.
+type LinkFrameReject = SessionFrameRejectReason | ArtifactFrameRejectReason;
+
 export type ServerNote =
+  // 결과 묶음을 버렸다. not_recognized는 인사가 끝난 연결이 아닌 것, backlog는 줄에 선 조각이 상한을 넘은 것이다.
+  | { readonly kind: "artifact_rejected"; readonly connection: number; readonly reason: ArtifactRejectReason | "artifact_not_recognized" | "artifact_backlog" | "artifact_take_failed" }
   | { readonly kind: "opened"; readonly connection: number }
   | { readonly kind: "rejected_tls"; readonly reason: ServerRejectReason }
   // TLS 판정을 통과한 연결에 keepalive를 켜거나 그 값을 넣고 되읽지 못해 판단에 열지 않고 닫았다.
   | { readonly kind: "keepalive_failed" }
-  | { readonly kind: "closed"; readonly connection: number; readonly cause: LinkCloseCause; readonly frame?: SessionFrameRejectReason }
+  | { readonly kind: "closed"; readonly connection: number; readonly cause: LinkCloseCause; readonly frame?: LinkFrameReject }
   // 세션 대상 연결에서 받은 값 틀을 0으로 채워 버렸다(값 틀 받는 쪽 values가 없다). 식별자·지문·값은 싣지 않는다.
   | { readonly kind: "value_dropped"; readonly connection: number }
   // 판단이 낸 답을 기한이 지나 싣지 않았다.
@@ -328,9 +348,17 @@ interface QueuedValue {
   readonly value: DecodedValue;
 }
 
+interface QueuedPiece {
+  readonly kind: "artifact";
+  readonly piece: ArtifactPiece;
+}
+
+// 줄에 세울 결과 조각의 상한(연결마다). 앞 봉투의 검증이 늦는 동안에도 묶음 둘은 줄에 설 수 있다.
+const QUEUED_PIECES_MAX_BYTES = 2 * ARTIFACT_MAX_BYTES;
+
 // 연결 하나의 바이트 틀 디코더. 봉투와 (값 틀을 받는 디코더면) 값 틀을 받은 차례대로 낸다.
 interface LinkDecoder {
-  push(chunk: Uint8Array): { readonly items: readonly ({ readonly kind: "envelope"; readonly value: unknown } | QueuedValue)[]; readonly rejected: SessionFrameRejectReason | null };
+  push(chunk: Uint8Array): { readonly items: readonly ({ readonly kind: "envelope"; readonly value: unknown } | QueuedValue | QueuedPiece)[]; readonly rejected: LinkFrameReject | null };
 }
 
 function envelopeDecoder(): LinkDecoder {
@@ -361,11 +389,26 @@ function sessionDecoder(): LinkDecoder {
   };
 }
 
+function artifactDecoder(): LinkDecoder {
+  const decoder = createArtifactFrameDecoder();
+  return {
+    push(chunk) {
+      const step = decoder.push(chunk);
+      return { items: step.frames.map((frame) => (frame.kind === "envelope" ? { kind: "envelope" as const, value: frame.envelope.value } : frame)), rejected: step.rejected };
+    },
+  };
+}
+
 interface Link {
   readonly id: number;
   readonly socket: tls.TLSSocket;
   readonly decoder: LinkDecoder;
-  readonly queue: (Frame | QueuedValue)[];
+  readonly queue: (Frame | QueuedValue | QueuedPiece)[];
+  // 줄에 선 결과 조각의 바이트와 조각을 잇는 자리.
+  queuedPieces: number;
+  // 상한을 넘어 조각을 버리는 중이다(기록은 한 번만).
+  piecesOver: boolean;
+  readonly assembler: ArtifactAssembler;
   received: number;
   // 답을 소켓에 넘긴 때까지 받은 봉투의 수. 차례가 이보다 작은 봉투는 답을 넘기기 전에 받은 것이다. 넘기기 전이면 null.
   replyMark: number | null;
@@ -403,6 +446,7 @@ class Server implements ConnectionServer {
   private checking = false;
   // 시작 때 읽은 세션 대상.
   private readonly sessionTargets: ReadonlySet<string>;
+  private readonly artifactTargets: ReadonlySet<string>;
 
   constructor(
     private readonly options: ConnectionServerOptions,
@@ -413,6 +457,7 @@ class Server implements ConnectionServer {
     this.current = table;
     this.trusted = options.registry;
     this.sessionTargets = new Set(options.sessionTargets ?? []);
+    this.artifactTargets = new Set(options.artifacts?.targets ?? []);
   }
 
   get port(): number {
@@ -465,8 +510,11 @@ class Server implements ConnectionServer {
     const link: Link = {
       id: opened.id,
       socket,
-      decoder: this.sessionTargets.has(connection.executor.target) ? sessionDecoder() : envelopeDecoder(),
+      decoder: this.sessionTargets.has(connection.executor.target) ? sessionDecoder() : this.artifactTargets.has(connection.executor.target) ? artifactDecoder() : envelopeDecoder(),
       queue: [],
+      queuedPieces: 0,
+      piecesOver: false,
+      assembler: new ArtifactAssembler(),
       received: 0,
       replyMark: null,
       writing: null,
@@ -497,7 +545,17 @@ class Server implements ConnectionServer {
     const step = link.decoder.push(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
     for (const item of step.items) {
       if (item.kind === "envelope") link.queue.push({ value: item.value, at, index: link.received++ });
-      else if (this.options.values !== undefined) link.queue.push(item);
+      else if (item.kind === "artifact") {
+        // 버린 조각 뒤의 조각은 차례가 어긋나 그 묶음이 거절된다. 연결은 닫지 않는다.
+        if (link.queuedPieces + item.piece.bytes.length > QUEUED_PIECES_MAX_BYTES) {
+          if (!link.piecesOver) this.note({ kind: "artifact_rejected", connection: link.id, reason: "artifact_backlog" });
+          link.piecesOver = true;
+        } else {
+          link.piecesOver = false;
+          link.queuedPieces += item.piece.bytes.length;
+          link.queue.push(item);
+        }
+      } else if (this.options.values !== undefined) link.queue.push(item);
       else {
         item.value.value.fill(0);
         this.note({ kind: "value_dropped", connection: link.id });
@@ -517,7 +575,8 @@ class Server implements ConnectionServer {
       while (!link.dead && link.writing === null && link.queue.length > 0) {
         const frame = link.queue.shift()!;
         if ("kind" in frame) {
-          this.handValue(link, frame.value);
+          if (frame.kind === "artifact") this.handPiece(link, frame.piece);
+          else this.handValue(link, frame.value);
           continue;
         }
         if (link.replyMark !== null && frame.index < link.replyMark) return this.closeLink(link, "before_reply");
@@ -551,6 +610,23 @@ class Server implements ConnectionServer {
       this.options.values!(link.id, value);
     } catch {
       value.value.fill(0);
+    }
+  }
+
+  private handPiece(link: Link, piece: ArtifactPiece): void {
+    link.queuedPieces -= piece.bytes.length;
+    const principal = this.current.get(link.id)?.sync?.principal;
+    if (principal === undefined || this.recognizedBy(principal, this.restorer()) !== link.id) {
+      if (piece.offset === 0) this.note({ kind: "artifact_rejected", connection: link.id, reason: "artifact_not_recognized" });
+      return;
+    }
+    const step = link.assembler.push(piece);
+    if (step.kind === "rejected") this.note({ kind: "artifact_rejected", connection: link.id, reason: step.reason });
+    if (step.kind !== "done") return;
+    try {
+      this.options.artifacts!.take(principal, step);
+    } catch {
+      this.note({ kind: "artifact_rejected", connection: link.id, reason: "artifact_take_failed" });
     }
   }
 
@@ -692,10 +768,10 @@ class Server implements ConnectionServer {
   // 소켓을 닫고 판단에 closed를 한 번 알린다. 대기열을 비우고, 진행 중인 check의 결과는 pump가 버린다.
   // 끝을 알리지 않은 틀은 파기 앞에서 끝난 것으로 표시하고(파기가 완료 콜백을 부르는 시점과 상관없이 끝은 closed다),
   // 판단과 서버의 상태를 다 바꾼 뒤에 settled를 부른다.
-  private closeLink(link: Link, cause: LinkCloseCause, frame?: SessionFrameRejectReason): void {
+  private closeLink(link: Link, cause: LinkCloseCause, frame?: LinkFrameReject): void {
     if (link.dead) return;
     link.dead = true;
-    for (const item of link.queue) if ("kind" in item) item.value.value.fill(0);
+    for (const item of link.queue) if ("kind" in item && item.kind === "value") item.value.value.fill(0);
     link.queue.length = 0;
     this.links.delete(link.id);
     const unsettled = [...link.sends].filter((send) => claim(link, send));
