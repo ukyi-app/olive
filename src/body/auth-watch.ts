@@ -4,11 +4,13 @@
 // - 줄의 꼴은 Claude Code의 약속이 아니다. 잰 판은 test/pins.test.ts에 있다. 모르는 꼴은 버리고, 아는 줄이 오래 없으면 모름이다. 모름은 끊김이 아니다.
 // - 끊김: 401이 이어서 두 차례. 두 요청의 결과를 한 줄로 세워 세고, AUTH_WATCH.roundMs 안에 온 401은 한 차례로 친다. 어느 요청이든 성공하면 0으로
 //   돌아간다: 한 요청만 늘 401이면 토큰은 살아 있다. 403·5xx·망 오류는 토큰이 어떤지 말해 주지 않아 세지도 돌리지도 않는다.
+//   401 한 차례 뒤 두 요청의 마지막 결과가 모두 그런 것이면 의심이 아니라 모름이다: 의심에 머물면 확인하지 못하는 것이 드러나지 않는다. 센 수는 남는다.
 //   함정: 두 요청의 차례는 시간마다 바뀔 수 있다. 다른 요청의 마지막 결과가 성공이면 그 요청의 이번 성공이 아직 적히지 않았을 수 있어, 둘째 401은
 //   한 번 더 읽은 뒤에 센다.
 // - 원문은 옮기지 않는다. 로그에 나가는 글자는 이 파일에 적힌 것과 차례 수뿐이다.
 // - 읽기는 기다리지 않는다. 실패하거나 늦어도 다음 차례에 다시 보고, 본체의 시작과 끝은 이것을 기다리지 않는다.
 import { constants, open } from "node:fs/promises";
+import { quietLog } from "../session/quiet-log.ts";
 
 // 본체 init이 모델 인증 확인의 기록을 읽는 간격과 상한.
 // - silentMs: 확인 요청은 저마다 한 시간에 한 번이다. 두 번을 거른 뒤에야 모름으로 본다.
@@ -120,8 +122,9 @@ export class AuthRecord {
 
   get verdict(): AuthVerdict {
     if (this.refused >= 2) return "끊김";
-    if (this.refused === 1) return "의심";
-    return Object.values(this.last).some((check) => check.result === "성공") ? "정상" : "모름";
+    const results = Object.values(this.last).map((check) => check.result);
+    if (this.refused === 1) return results.some((result) => result === "성공" || result === "401") ? "의심" : "모름";
+    return results.includes("성공") ? "정상" : "모름";
   }
 
   // 함정: 관측 쪽(homelab의 vector)이 이 줄 전체를 정규식으로 맞춘다. 글자를 바꾸면 경보가 조용히 끊긴다.
@@ -167,7 +170,9 @@ export interface AuthWatchOptions {
 }
 
 export function watchAuth(options: AuthWatchOptions): { cancel(): void } {
-  const { path, timing, setTimer, log, read = readGrown } = options;
+  const { path, timing, setTimer, read = readGrown } = options;
+  // 한 줄이 던져도 그 뒤의 마지막 판정을 낸다. 여기서 던지면 받는 곳이 없어 본체 init이 끝난다.
+  const log = quietLog(options.log);
   const record = new AuthRecord(timing);
   let offset = 0;
   let reading = false;
@@ -181,9 +186,17 @@ export function watchAuth(options: AuthWatchOptions): { cancel(): void } {
     blind = got.kind === "failed";
     if (got.kind === "read") offset = got.offset;
     const readings = got.kind === "read" ? got.lines.map(readAuthLine).filter((found) => found !== null) : [];
-    for (const found of readings) record.take(found);
+    let healthy: string | null = null;
+    for (const found of readings) {
+      record.take(found);
+      if (found.result === "성공") healthy = record.line();
+    }
     // 읽지 못한 차례에도 센다: 미루기만 하면 기록이 사라진 채 끊긴 토큰을 알리지 못한다.
     const settled = record.settle(held);
+    // 관측 쪽은 정상 줄로만 끊김을 푼다. 성공 뒤의 결과로 끝난 차례의 마지막 줄만 내면 새 토큰의 성공이 묻혀 옛 끊김이 남는다.
+    // 함정: 줄의 "성공"은 앞 차례의 것일 수 있어 근거가 되지 않는다. 이번에 읽은 성공만 따로 낸다.
+    // 함정: 보류한 401이 있으면 판정은 아직 의심이어도 그 성공 뒤에 401을 이미 두 차례 읽었다. 풀지 않고 다음 읽기에 맡긴다.
+    if (healthy !== null && record.held === null && (record.verdict === "의심" || record.verdict === "모름")) log(healthy);
     if (readings.length > 0 || settled) log(record.line());
   };
   const tick = () => {

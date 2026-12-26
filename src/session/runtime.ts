@@ -295,6 +295,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
           markerDigest: markerDigest(marker),
           insert,
           now: deps.wallNow,
+          monoNow: deps.monoNow,
           setTimer: deps.setTimer,
           log: deps.log,
           epoch: () => peer.epoch(),

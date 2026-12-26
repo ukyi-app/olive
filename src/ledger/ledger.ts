@@ -6543,6 +6543,11 @@ export class Ledger {
     return this.#read(() => accounts.readCandidates(this.#db, wanted));
   }
 
+  // 관리 통로의 계정 명령이 읽는 계정 표 전부. 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는다.
+  peekAccounts(): Read<accounts.AccountView> {
+    return this.#peek(() => accounts.readAccountView(this.#db));
+  }
+
   // 자체 후보의 보존 목록(물리 삭제의 근거). 등록마다 min(등록 기한, 지금 원문 만료)와 닫힘 표식(잊음 또는 닫힘 관측)을 낸다. 취소는
   // 사용만 닫고 지우지 않으므로 여기에 싣지 않는다. 판 17 전의 장부는 빈 목록이다.
   frontDoorReplyRetention(): Read<FrontDoorReplyRetention[]> {

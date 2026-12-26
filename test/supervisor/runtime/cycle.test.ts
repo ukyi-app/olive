@@ -1182,6 +1182,24 @@ describe("공유 시계", () => {
     expect(() => throwing.now()).toThrow(RangeError);
   });
 
+  test("floor()는 누가 읽어 확정한 하한만 낸다: 원천을 읽지 않고, 하한을 올리지 않고, 아무도 읽지 않았으면 0이다", () => {
+    let wall = 1_000;
+    let reads = 0;
+    const shared = createSharedClock({ now: () => ((reads += 1), wall) });
+    expect([shared.floor(), shared.peek(), shared.floor(), reads]).toEqual([0, { state: "ok", at: 1_000 }, 0, 1]);
+    shared.now();
+    wall = 2_000;
+    expect([shared.floor(), shared.floor(), reads]).toEqual([1_000, 1_000, 2]);
+    // floor()가 하한을 올렸으면 1,500은 물러난 시계다.
+    wall = 1_500;
+    expect([shared.read(), shared.floor()]).toEqual([{ state: "ok", at: 1_500 }, 1_500]);
+    for (const other of [1_499, Number.NaN]) {
+      wall = other;
+      shared.read();
+      expect(shared.floor()).toBe(1_500);
+    }
+  });
+
   test("순서기는 createSharedClock이 만든 시계만 받는다", () => {
     const h = harness();
     expect(() => createCycle({ ...h.deps, ledgerClock: { now: () => 1, read: () => ({ state: "ok", at: 1 }) } })).toThrow(TypeError);

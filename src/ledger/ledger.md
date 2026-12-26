@@ -358,7 +358,7 @@
 | `setAccountPick`, `clearAccountPick` | 수동 선택을 넣고 되돌린다 | `clearAccountPick`은 `cleared` |
 | `setAccountGrant`, `accountGrant` | 지급 예정을 넣고 읽는다 | 읽기는 값이나 `null` |
 | `accountCandidates` | `chooseCandidate`의 `accounts`와 `manual` | 등록 목록에 없는 계정의 줄은 `enabled: false`로 싣는다 |
-| `readAccountView`(`accounts.ts`의 함수) | 상태, 거절, 수동 선택의 모든 줄. 관리 통로의 계정 명령이 읽는 꼴 | 던진다. 부르는 쪽이 장부를 고장으로 표시하지 않는 읽기로 감싼다 |
+| `peekAccounts` | 상태, 거절, 수동 선택의 모든 줄. 관리 통로의 계정 명령이 읽는다 | 읽지 못하면 까닭. `peekHolds`처럼 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는다 |
 
 - **푼 줄은 읽기에서 빠지고 표에는 푼 때가 남는다.** 줄을 지우면 해제 뒤에 되풀이해 온 같은 실패가 새 실패로 보여 다시 막는다. 푼 때와 같거나 이른 실패는 듣지 않는다(예외는 아래 "시계가 멈춘 동안"). 푼 때는 뒤에 한도나 성공이 와도 남는다.
 - **적은 차례가 아니라 일어난 때가 가른다.** 뒤늦게 도착한 사실도 때의 차례대로 적은 것과 같은 상태를 남긴다.
