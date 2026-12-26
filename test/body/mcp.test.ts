@@ -397,6 +397,40 @@ test("턴 끝: 턴 도중에 다시 뜬 연결기는 되돌린 뒤가 아닌 Sto
   }
 });
 
+test("턴 끝: 다시 뜬 연결기에 앞 턴의 끝이 늦게 와도 한 번만 알리고, 그사이 센 지금 턴의 답 호출은 지우지 않는다", async () => {
+  type Connector = ReturnType<typeof connector>;
+  for (const [late, error] of [
+    [(c: Connector) => c.stop("p1", true), null],
+    [(c: Connector) => c.fail("p1", "server_error"), "server_error"],
+  ] as const) {
+    for (const start of ["없음", "늦은 끝 뒤", "답 앞"]) {
+      for (const end of [null, "rate_limit"] as const) {
+        const name = `${error} ${start} ${end}`;
+        const c = connector();
+        await c.stop("p1");
+        if (start === "답 앞") await c.submit("p2");
+        await c.model("request_reply", { text: "답" });
+        for (let n = 0; n < 2; n++) expect(await late(c), name).toEqual({});
+        if (start === "늦은 끝 뒤") await c.submit("p2");
+        expect(await (end === null ? c.stop("p2") : c.fail("p2", end)), name).toEqual({});
+        expect(c.calls, name).toEqual([{ name: "request_reply", args: { text: "답" } }]);
+        expect(c.reported.filter((report) => report.event === "end"), name).toEqual([
+          { event: "end", turn: "p1", error },
+          { event: "end", turn: "p2", error: end },
+        ]);
+      }
+    }
+    // 놓아준 턴에 입력이 또 들어왔으면 그 뒤의 답 호출은 그 턴의 것이다. 다음 턴이 물려받지 않는다.
+    const c = connector();
+    await c.stop("p1");
+    await c.submit("p1");
+    await c.model("request_reply", { text: "답" });
+    await late(c);
+    await c.submit("p2");
+    expect(await c.stop("p2"), `${error}`).toEqual(BLOCK);
+  }
+});
+
 test("턴 표시: 모델은 훅 도구를 보지 못하고, 이름을 대고 불러도 거절되며 표시가 바뀌지 않는다", async () => {
   const c = connector();
   const listed = (await c.send("tools/list", {})).result as unknown as { tools: { name: string }[] };
