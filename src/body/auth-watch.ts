@@ -4,6 +4,7 @@
 // - 줄의 꼴은 Claude Code의 약속이 아니다. 잰 판은 test/pins.test.ts에 있다. 모르는 꼴은 버리고, 아는 줄이 오래 없으면 모름이다. 모름은 끊김이 아니다.
 // - 끊김: 401이 이어서 두 차례. 두 요청의 결과를 한 줄로 세워 세고, AUTH_WATCH.roundMs 안에 온 401은 한 차례로 친다. 어느 요청이든 성공하면 0으로
 //   돌아간다: 한 요청만 늘 401이면 토큰은 살아 있다. 403·5xx·망 오류는 토큰이 어떤지 말해 주지 않아 세지도 돌리지도 않는다.
+//   401 한 차례 뒤 두 요청의 마지막 결과가 모두 그런 것이면 의심이 아니라 모름이다: 의심에 머물면 확인하지 못하는 것이 드러나지 않는다. 센 수는 남는다.
 //   함정: 두 요청의 차례는 시간마다 바뀔 수 있다. 다른 요청의 마지막 결과가 성공이면 그 요청의 이번 성공이 아직 적히지 않았을 수 있어, 둘째 401은
 //   한 번 더 읽은 뒤에 센다.
 // - 원문은 옮기지 않는다. 로그에 나가는 글자는 이 파일에 적힌 것과 차례 수뿐이다.
@@ -120,8 +121,9 @@ export class AuthRecord {
 
   get verdict(): AuthVerdict {
     if (this.refused >= 2) return "끊김";
-    if (this.refused === 1) return "의심";
-    return Object.values(this.last).some((check) => check.result === "성공") ? "정상" : "모름";
+    const results = Object.values(this.last).map((check) => check.result);
+    if (this.refused === 1) return results.some((result) => result === "성공" || result === "401") ? "의심" : "모름";
+    return results.includes("성공") ? "정상" : "모름";
   }
 
   // 함정: 관측 쪽(homelab의 vector)이 이 줄 전체를 정규식으로 맞춘다. 글자를 바꾸면 경보가 조용히 끊긴다.

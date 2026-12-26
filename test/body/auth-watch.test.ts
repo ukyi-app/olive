@@ -122,6 +122,20 @@ test("인증 확인의 판정: 403, 5xx, 망 오류는 몇 번이 이어져도 �
   expect(after([0, P401], [MINUTE, S403], [HOUR, P401])).toBe("모델 인증 확인: 끊김(이어진 401 2차례, 정책 401, 설정 403)");
 });
 
+test("인증 확인의 판정: 401 한 차례 뒤 두 요청의 마지막 결과가 모두 판정할 수 없는 것이면 모름이고, 센 수는 남아 다음 401에 끊김이 된다", () => {
+  const start: [number, string][] = [[0, P401], [250, S401], [HOUR, P403]];
+  expect(after(...start)).toBe("모델 인증 확인: 의심(이어진 401 1차례, 정책 403, 설정 401)");
+  const lost: [number, string][] = [...start, [HOUR + 250, S500]];
+  expect(after(...lost)).toBe("모델 인증 확인: 모름(이어진 401 1차례, 정책 403, 설정 5xx)");
+  expect(after(...lost, [2 * HOUR, P500], [2 * HOUR + 250, S403])).toBe("모델 인증 확인: 모름(이어진 401 1차례, 정책 5xx, 설정 403)");
+  expect(after(...lost, [2 * HOUR, P401])).toBe("모델 인증 확인: 끊김(이어진 401 2차례, 정책 401, 설정 5xx)");
+  expect(after(...lost, [2 * HOUR, OK_POLICY])).toBe("모델 인증 확인: 정상(이어진 401 0차례, 정책 성공, 설정 5xx)");
+  // 401 앞의 성공이 마지막 결과로 남아 있으면 아직 의심이다.
+  expect(after([0, OK_SETTINGS], [250, P401], [HOUR, P403])).toBe("모델 인증 확인: 의심(이어진 401 1차례, 정책 403, 설정 성공)");
+  // 두 번 센 끊김은 판정할 수 없는 결과가 이어져도 그대로다.
+  expect(after([0, P401], [HOUR, P401], [2 * HOUR, P403], [2 * HOUR + 250, S403])).toBe("모델 인증 확인: 끊김(이어진 401 2차례, 정책 403, 설정 403)");
+});
+
 // 손으로 돌리는 시계 위의 감시. read를 주지 않으면 실제 파일을 읽는다.
 function watching(read: (offset: number) => Promise<GrownRead>) {
   const logs: string[] = [];
@@ -197,6 +211,11 @@ test("인증 감시: 끊김 뒤 한 차례에 성공과 401이 함께 오면 차
   expect(await from([line(2 * HOUR, S401), line(2 * HOUR + 250, OK_POLICY)]), "401 뒤 성공").toEqual([BACK]);
   // 401을 센 수가 정상 줄 때문에 지워지지 않는다: 다음 차례에 성공이 없으면 다시 끊김이다.
   expect(await from(okThen401(2), [line(3 * HOUR, S401)]), "성공이 멎음").toEqual([BACK, SUSPECT, SUSPECT, LOST]);
+  // 성공 뒤 판정할 수 없는 결과로 끝난 차례도 같다.
+  expect(await from([...okThen401(2), line(3 * HOUR, P403), line(3 * HOUR + 250, S403)]), "모름으로 끝남").toEqual([
+    BACK,
+    "모델 인증 확인: 모름(이어진 401 1차례, 정책 403, 설정 403)",
+  ]);
   // 성공보다 뒤에 두 차례를 센 끊김이면 그 차례의 마지막 판정만 낸다.
   expect(await from([line(2 * HOUR, OK_POLICY), line(2 * HOUR + 250, P401), line(3 * HOUR, S401)]), "다시 끊김").toEqual([
     "모델 인증 확인: 끊김(이어진 401 2차례, 정책 401, 설정 401)",
