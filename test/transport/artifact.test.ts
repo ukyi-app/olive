@@ -116,6 +116,16 @@ test("틀의 꼴이 틀리면 이름 붙은 까닭으로 닫고, 그 뒤의 바�
   expect(encodeArtifactFrame({ ...at, digest: "x" })).toEqual({ ok: false, reason: "frame_artifact_bad_digest" });
 });
 
+test("조각 틀의 중간에서 끝나면 잘린 것이고, 틀의 경계에서 끝나면 아니다", () => {
+  const made = encodeArtifactFrame({ runId: RUN, digest: "a".repeat(64), total: 9, offset: 0, bytes: body(9) });
+  if (!made.ok) throw new Error(made.reason);
+  for (const [cut, rejected] of [[made.frame.length, null], [made.frame.length - 1, "frame_truncated"], [2, "frame_truncated"]] as const) {
+    const decoder = createArtifactFrameDecoder();
+    decoder.push(made.frame.subarray(0, cut));
+    expect(decoder.end()).toEqual({ frames: [], rejected });
+  }
+});
+
 const BYTES = body(PIECE * 3 + 5);
 const [a, b, c, d] = pieces(BYTES) as [ArtifactPiece, ArtifactPiece, ArtifactPiece, ArtifactPiece];
 const REJECTS: [string, ArtifactPiece[], string[]][] = [

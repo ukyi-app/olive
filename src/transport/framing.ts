@@ -39,7 +39,7 @@ export const FRAME_KIND_VALUE = 0x02;
 // 값 틀의 값 바이트 상한. 계약의 value_length 상한과 같은 값이다(한 원천, 근거는 그 상수의 주석).
 export const VALUE_FRAME_MAX_BYTES = VALUE_MAX_BYTES;
 
-// 결과 조각 틀. 작성 역할의 실행기 → 감독으로만 간다(createArtifactFrameDecoder만 받는다).
+// 결과 조각 틀. 작성 역할의 대리 → 실행기 → 감독으로만 간다(createArtifactFrameDecoder만 받는다).
 export const FRAME_KIND_ARTIFACT = 0x03;
 // 조각 머리: 묶음의 전체 길이와 이 조각의 위치(둘 다 부호 없는 32비트, big-endian).
 export const ARTIFACT_PIECE_HEAD_BYTES = 8;
@@ -226,11 +226,15 @@ export interface ArtifactPiece {
   readonly bytes: Uint8Array;
 }
 
+export interface ArtifactDecodeStep {
+  readonly frames: readonly ({ readonly kind: "envelope"; readonly envelope: DecodedEnvelope } | { readonly kind: "artifact"; readonly piece: ArtifactPiece })[];
+  readonly rejected: FrameRejectReason | "frame_unknown_kind" | ArtifactFrameRejectReason | null;
+}
+
 export interface ArtifactFrameDecoder {
-  push(chunk: Uint8Array): {
-    readonly frames: readonly ({ readonly kind: "envelope"; readonly envelope: DecodedEnvelope } | { readonly kind: "artifact"; readonly piece: ArtifactPiece })[];
-    readonly rejected: FrameRejectReason | "frame_unknown_kind" | ArtifactFrameRejectReason | null;
-  };
+  push(chunk: Uint8Array): ArtifactDecodeStep;
+  // 입력의 끝. 틀의 중간이면 frame_truncated다.
+  end(): ArtifactDecodeStep;
   heldBytes(): number;
 }
 
@@ -238,26 +242,28 @@ export interface ArtifactFrameDecoder {
 export function createArtifactFrameDecoder(): ArtifactFrameDecoder {
   const decoder = new MixedDecoder({ credential: false, value: { kind: FRAME_KIND_ARTIFACT, max: ARTIFACT_PIECE_HEAD_BYTES + ARTIFACT_PIECE_MAX_BYTES } });
   let failed: ArtifactFrameRejectReason | null = null;
-  return {
-    push(chunk) {
-      if (failed !== null) return { frames: [], rejected: failed };
-      const step = decoder.push(chunk);
-      const frames: ({ kind: "envelope"; envelope: DecodedEnvelope } | { kind: "artifact"; piece: ArtifactPiece })[] = [];
-      for (const frame of step.frames) {
-        if (frame.kind === "envelope") frames.push(frame);
-        if (frame.kind !== "value") continue;
-        const { id, digest, value } = frame.value;
-        if (value.length <= ARTIFACT_PIECE_HEAD_BYTES) {
-          failed = "frame_artifact_empty";
-          return { frames, rejected: failed };
-        }
-        const head = new DataView(value.buffer, value.byteOffset, ARTIFACT_PIECE_HEAD_BYTES);
-        frames.push({ kind: "artifact", piece: { runId: id, digest, total: head.getUint32(0, false), offset: head.getUint32(4, false), bytes: value.subarray(ARTIFACT_PIECE_HEAD_BYTES) } });
+  const read = (next: () => SessionDecodeStep): ArtifactDecodeStep => {
+    if (failed !== null) return { frames: [], rejected: failed };
+    const step = next();
+    const frames: ArtifactDecodeStep["frames"][number][] = [];
+    for (const frame of step.frames) {
+      if (frame.kind === "envelope") frames.push(frame);
+      if (frame.kind !== "value") continue;
+      const { id, digest, value } = frame.value;
+      if (value.length <= ARTIFACT_PIECE_HEAD_BYTES) {
+        failed = "frame_artifact_empty";
+        return { frames, rejected: failed };
       }
-      // 값 틀과 칸이 같아 사유도 짝이 맞는다. 이름만 이 종류의 것으로 낸다.
-      const rejected = step.rejected === null ? null : (step.rejected.replace("frame_value_", "frame_artifact_") as FrameRejectReason | "frame_unknown_kind" | ArtifactFrameRejectReason);
-      return { frames, rejected };
-    },
+      const head = new DataView(value.buffer, value.byteOffset, ARTIFACT_PIECE_HEAD_BYTES);
+      frames.push({ kind: "artifact", piece: { runId: id, digest, total: head.getUint32(0, false), offset: head.getUint32(4, false), bytes: value.subarray(ARTIFACT_PIECE_HEAD_BYTES) } });
+    }
+    // 값 틀과 칸이 같아 사유도 짝이 맞는다. 이름만 이 종류의 것으로 낸다.
+    const rejected = step.rejected === null ? null : (step.rejected.replace("frame_value_", "frame_artifact_") as FrameRejectReason | "frame_unknown_kind" | ArtifactFrameRejectReason);
+    return { frames, rejected };
+  };
+  return {
+    push: (chunk) => read(() => decoder.push(chunk)),
+    end: () => read(() => decoder.end()),
     heldBytes: () => decoder.heldBytes(),
   };
 }
