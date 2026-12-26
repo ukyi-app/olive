@@ -1,5 +1,24 @@
 // 감독 장부의 공개 면. 감독 구현은 이 파일만 import한다. 요약은 src/ledger/ledger.md.
 // Ledger는 타입만 낸다: 장부는 openLedger(열기 검사)를 거쳐서만 생긴다.
+export {
+  ACCOUNT_BLOCK_KINDS,
+  ACCOUNT_GRANT_SOURCES,
+  ACCOUNT_SEATS,
+  type AccountBlock,
+  type AccountCandidates,
+  type AccountCandidatesInput,
+  type AccountEntry,
+  type AccountFailureInput,
+  type AccountFailureOutcome,
+  type AccountGrant,
+  type AccountGrantInput,
+  type AccountMethod,
+  type AccountPick,
+  type AccountPickInput,
+  type AccountSeat,
+  type AccountSuccessInput,
+  type AccountSuccessOutcome,
+} from "./accounts.ts";
 export { classify, type Faults, LedgerUnavailableError, UNAVAILABLE_REASONS, type UnavailableReason } from "./errors.ts";
 export { type CredentialRef, type FrontDoorSourceRef, LedgerInputError, type SourceRef } from "./input.ts";
 export {
