@@ -293,20 +293,26 @@ function isWhole(patch: string, additions: number, deletions: number): boolean {
   // 지금 구간에서 더 와야 하는 바꾸기 전과 뒤의 줄 수. 넘치면 음수가 되어 끝까지 0으로 돌아오지 않는다.
   let [before, after] = [0, 0];
   let [added, deleted] = [0, 0];
-  for (const line of patch.split("\n")) {
-    const mark = line[0];
+  let found = false;
+  const lines = patch.split("\n");
+  // 끝의 LF 뒤는 줄이 아니다.
+  if (lines.at(-1) === "") lines.pop();
+  for (const [at, line] of lines.entries()) {
+    // git은 설정에 따라 빈 문맥 줄의 공백을 뺀다. 마지막 줄이 비었으면 잘린 자리일 수 있어 세지 않는다.
+    const mark = line === "" && at < lines.length - 1 ? " " : line[0];
     // "\ No newline at end of file"은 파일의 줄이 아니다.
     if (mark === "\\") continue;
     if (before === 0 && after === 0) {
       const hunk = HUNK.exec(line);
       if (hunk === null) return false;
       [before, after] = [Number(hunk[1] ?? 1), Number(hunk[2] ?? 1)];
+      found ||= before + after > 0;
     } else if (mark === " ") (before--, after--);
     else if (mark === "-") (before--, deleted++);
     else if (mark === "+") (after--, added++);
     else return false;
   }
-  return before === 0 && after === 0 && added === additions && deleted === deletions;
+  return found && before === 0 && after === 0 && added === additions && deleted === deletions;
 }
 
 // 파일 이름에는 줄바꿈이 들 수 있다. 첫 줄이 늘 이름의 줄이게 한다.

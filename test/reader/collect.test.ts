@@ -226,11 +226,14 @@ test("수집: 모으는 사이에 댓글이나 파일의 수가 바뀌면 통째
 });
 
 test("수집: @@가 예고한 앞뒤 줄 수와 다른 diff는 일부만 온 것이라 싣지 않는다", async () => {
+  // 끝의 LF는 있어도 없어도 된다.
   const whole = [
     "@@ -1,3 +1,4 @@ function a() {\n x\n-y\n+z\n+@@ -1 +1 @@\n w",
     "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file",
     "@@ -1,2 +1 @@\n a\n--- b\n@@ -9,0 +9,2 @@\n+\n+++ c",
-  ];
+    // git의 diff.suppressBlankEmpty는 빈 문맥 줄의 공백을 뺀다.
+    "@@ -1,5 +1,5 @@\n 1\n-old\n+new\n\n\n 3",
+  ].flatMap((patch) => [patch, `${patch}\n`]);
   const cut = [
     "",
     "@@ -1,4 +1,4 @@\n-old\n+new",
@@ -241,6 +244,15 @@ test("수집: @@가 예고한 앞뒤 줄 수와 다른 diff는 일부만 온 것
     "@@ -1 +1 @@\n-a\n+b\n c",
     "@@ -1,2 +1,2 @@\n-a\n+b",
     "-a\n+b",
+    // 끝의 LF는 하나만 줄이 아니고, 빈 문맥 줄로 치지도 않는다.
+    "@@ -1,2 +1,2 @@\n-a\n+b\n",
+    "@@ -1,2 +1,2 @@\n-a\n+b\n\n",
+    "@@ -1 +1 @@\n-a\n+b\n\n",
+    "@@ -1,2 +1 @@\n a\n\n-b",
+    // 구간이 없거나 비었다.
+    "\n",
+    "\\ No newline at end of file",
+    "@@ -0,0 +0,0 @@",
   ];
   github.answer = pullAnswers({ files: [...whole, ...cut].map((patch) => changed(patch)) });
   const { batch, omitted } = await collected();
