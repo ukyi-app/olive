@@ -1,6 +1,6 @@
 // 세션 박자: 세션 실행기 하나에 세션 실행을 접수하고, 장부가 받은 증거(규칙 확인, 교체면 인수)로 startSession을 부른 뒤
 // 그 성공 답으로만 session_start를 내보낸다. 닿지 않은 세션 시작, 모른다고 옮긴 세션 실행, 깨짐 보고를 받은 세션 실행(D-52),
-// 하루 교체 시각을 지난 세션 실행, 접수됐지만 시한 안에 시작되지 않은 세션 실행에는 session_stop을 적고 한 번 내보낸다. 받은 깨짐 보고는 정지가 적힌 뒤에 마친다(settleReport).
+// 넣은 말을 잊었거나 그 만료가 닥친 세션 실행, 하루 교체 시각을 지난 세션 실행, 접수됐지만 시한 안에 시작되지 않은 세션 실행에는 session_stop을 적고 한 번 내보낸다. 받은 깨짐 보고는 정지가 적힌 뒤에 마친다(settleReport).
 // 상태를 갖지 않는다: 장부·접수·연결 후보·자격 참조·난수·서명·내보내기는 포트로, 정책과 지금 시각은 인자로 받는다.
 // 감독이 다시 떠도 장부만 다시 읽어 이어 간다(대기 세션 실행을 다시 쓰고, 적힌 시작·정지를 새로 만들지 않는다). 하루 교체도
 // 장부의 세션 시작 발행 시각과 지금 시각만으로 정하므로 재시작 뒤에도 같은 판단이다.
@@ -24,7 +24,7 @@ import { callAfterGate, holdBeatValid, sendInstruction } from "./send-gate.ts";
 
 export type SessionLoopLedger = Pick<
   Ledger,
-  "listRuns" | "instructionTimes" | "unansweredInstructions" | "pendingReports" | "sessionEvidence" | "admitRun" | "startSession" | "recordStopInstruction" | "settleReport"
+  "listRuns" | "instructionTimes" | "unansweredInstructions" | "pendingReports" | "sessionEvidence" | "admitRun" | "startSession" | "recordStopInstruction" | "settleReport" | "sessionSource"
 >;
 
 export interface SessionLoopPorts {
@@ -58,12 +58,15 @@ export const SESSION_START_UNREACHED_MS = (ACTION_SPECS.session_start.lifetimeMs
 
 // 정지를 적는 까닭과 그 session_stop의 사유. 시작이 닿지 않았거나 실행기 쪽 세션을 모르는 것은 세션이 깨진 것과 같은 전체 재시작으로
 // 푼다(D-52). 시작할 수 없게 된 대기 실행을 닫는 정지는 지시 없이 not_started로 끝나 사유가 실행기에 닿지 않는다.
-export type StopCause = "broken_report" | "start_unreached" | "accepted_not_started" | "unknown_running" | "daily_rotation" | "queued_unstartable";
+// 잊음과 만료 직전은 하루 교체와 같은 사유로 낸다: 굳은 계약 v1의 사유에 따로 없고, 실행기가 할 일도 같다. 무엇이었는지는 이 까닭으로 기록에 남는다.
+export type StopCause = "broken_report" | "start_unreached" | "accepted_not_started" | "unknown_running" | "input_forgotten" | "input_expiring" | "daily_rotation" | "queued_unstartable";
 export const STOP_REASONS: Readonly<Record<StopCause, (typeof SESSION_STOP_REASONS)[number]>> = {
   broken_report: "session_broken",
   start_unreached: "session_broken",
   accepted_not_started: "session_broken",
   unknown_running: "session_broken",
+  input_forgotten: "daily_rotation",
+  input_expiring: "daily_rotation",
   daily_rotation: "daily_rotation",
   queued_unstartable: "session_broken",
 };
@@ -111,7 +114,11 @@ export function rotationDue(startedAt: number, now: number): boolean {
   return startedAt < boundary && now >= boundary + DAILY_ROTATION.turnWaitMs;
 }
 
-export const SESSION_READS = ["runs", "instruction_times", "unanswered", "reports", "candidates", "evidence"] as const;
+// 세션에 넣은 말의 원문 만료까지 이만큼 남으면 세션을 새로 연다. 본체의 대화 기록은 원문의 사본이라 만료를 넘겨 남으면 안 되고, 세션 실행기가
+// 정지를 받아 본체를 끝낼 시간이 있어야 한다.
+export const INPUT_EXPIRY_LEAD_MS = MINUTE_MS;
+
+export const SESSION_READS = ["runs", "instruction_times", "session_source", "unanswered", "reports", "candidates", "evidence"] as const;
 export type SessionRead = (typeof SESSION_READS)[number];
 
 // 시작하지 않고 기다리는 이유. 장부에 아무것도 쓰지 않았다.
@@ -254,6 +261,8 @@ function seal(ports: SessionLoopPorts, drafted: ReturnType<typeof stopDraft> | R
 // 종료 지시가 이미 적힌 실행(lastStopAt)은 어떤 까닭으로도 다시 정지하지 않는다. 그 밖의 차례:
 // - 깨짐 보고(D-52): preparing·running·unknown_running이고 반영 전 깨짐 보고가 있다. 접수됐지만 시작되지 않은 preparing도 포함한다.
 // - unknown_running: 실행기 쪽 세션을 모른다.
+// - 잊음·만료 직전: running이고 그 세션에 넣은 말 하나라도 잊었거나 가장 이른 만료까지 INPUT_EXPIRY_LEAD_MS 이하다. 도는 턴을 기다리지 않는다.
+//   새 세션은 앞 세션이 지나간 순번 뒤만 세므로 같은 말로 다시 정지하지 않는다. preparing에는 아직 넣은 말이 없다.
 // - 하루 교체: running이고 세션 시작 발행 시각(instructionTimes의 lease.issuedAt, 세션 실행에는 갱신이 없다)이 교체 경계보다 앞이며
 //   경계 + 기다림이 지났다(rotationDue). preparing은 교체하지 않는다: 시작이 끝나 running이 된 뒤 같은 규칙으로 본다.
 // - 접수됐지만 시작되지 않음: preparing이고 접수 영수증이 있고 session_start 발행 + SESSION_ACCEPTED_STOP_AFTER_MS가 지났다. 시작
@@ -261,7 +270,7 @@ function seal(ports: SessionLoopPorts, drafted: ReturnType<typeof stopDraft> | R
 //   않으므로, 그 실행은 정지·인수의 길을 그대로 간다.
 // - 닿지 않은 시작: preparing이고 그 session_start가 아직 답(접수 영수증)을 받지 못했고 발행 + SESSION_START_UNREACHED_MS가 지났다.
 //   답을 받은 지시는 미응답 목록에서 빠지므로 목록에 없으면 닿은 시작이다.
-function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boolean, unanswered: () => readonly { runId: string; action: string; issuedAt: number }[] | null): StopCause | null | "instruction_times" | "unanswered" {
+function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boolean, unanswered: () => readonly { runId: string; action: string; issuedAt: number }[] | null): StopCause | null | "instruction_times" | "session_source" | "unanswered" {
   if (run.state !== "preparing" && run.state !== "running" && run.state !== "unknown_running") return null;
   let startedAt: unknown = null;
   if (run.state !== "preparing" || broken || run.acceptedReceiptId !== null) {
@@ -274,6 +283,10 @@ function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boole
   if (run.state === "unknown_running") return "unknown_running";
   if (run.state === "running") {
     if (!isTime(startedAt)) return "instruction_times";
+    const source = read<{ expiresAt: number | null; forgotten: boolean } | null>(() => ports.ledger.sessionSource({ runId: run.runId }));
+    if (!isObject(source) || typeof source.forgotten !== "boolean" || (source.expiresAt !== null && !isTime(source.expiresAt))) return "session_source";
+    if (source.forgotten) return "input_forgotten";
+    if (source.expiresAt !== null && source.expiresAt - now <= INPUT_EXPIRY_LEAD_MS) return "input_expiring";
     return rotationDue(startedAt, now) ? "daily_rotation" : null;
   }
   if (run.acceptedReceiptId !== null) {
@@ -453,7 +466,7 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
   for (const run of mine) {
     const reports = broken.get(run.runId) ?? [];
     const cause = stopCause(ports, run, now, reports.length > 0, unanswered);
-    if (cause === "instruction_times" || cause === "unanswered") return { kind: "not_run", reason: "read_unknown", read: cause };
+    if (cause === "instruction_times" || cause === "session_source" || cause === "unanswered") return { kind: "not_run", reason: "read_unknown", read: cause };
     if (cause !== null || reports.length > 0) plans.push({ run, cause, reports });
   }
   if (plans.length > 0) {

@@ -359,11 +359,11 @@ function brokenReport(w: World, runId: string, at = NOW) {
 const pendingBroken = (w: World) => (w.ledger.pendingReports() as { value: { reportId: string; action: string }[] }).value.filter((r) => r.action === "report_session_broken").map((r) => r.reportId);
 const stopReasons = (w: World) => w.sent.filter((e) => e.header.action === "session_stop").map((e) => [(e.body as { run_id: string }).run_id, (e.body as { reason: string }).reason]);
 
-async function runningSession(w: World) {
+async function runningSession(w: World, at = NOW) {
   ruleCheck(w);
   expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "sent" } });
   const runId = sessionRuns(w)[0]!.runId;
-  makeRunning(w, runId, NOW);
+  makeRunning(w, runId, at);
   return runId;
 }
 
@@ -430,6 +430,161 @@ test("하루 교체: 감독이 경계 동안 꺼져 있었어도 다시 뜬 감�
   expect(await again.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
   expect(again.sent).toEqual([]);
   expect(instructions(again).filter((i) => i.action === "session_stop")).toEqual([{ run_id: first, action: "session_stop", reason: "daily_rotation" }]);
+});
+
+// ---- 넣은 말의 잊음과 만료 직전 ----
+// 본체의 대화 기록은 넣은 말의 사본이다. 잊은 말과 만료가 닥친 말은 도는 턴을 기다리지 않고 세션째 버린다(supervisor.md §6의 1).
+const HOUR = 60 * 60_000;
+// 입력 하나를 받는다. 받은 차례가 순번(1부터)이다.
+function received(w: World, expiresAt: number) {
+  const requestId = id();
+  const ref = `inbox/${requestId}`;
+  must(w.ledger.enqueueInput({ requestId, source: "admin-dm", sourceRef: { ref, expiresAt }, receivedAt: NOW }));
+  return { requestId, ref };
+}
+function forget(w: World, sourceRef: string, now: number) {
+  const jobId = id();
+  must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId, requestDigest: digest(`forget ${jobId}`), sourceRef, now }));
+}
+// 지금 세션이 그 순번까지 넣었다(inserted 영수증을 반영한 쓰기와 같다).
+function insertedUpTo(w: World, seq: number) {
+  const live = w.ledger.liveSession();
+  if (!live.known || live.value === null) throw new Error("지금 세션이 없다");
+  must(w.ledger.setProcessedSeq({ sessionId: live.value.sessionId, processedSeq: seq }));
+}
+const stoppedBy = async (w: World) => {
+  const result = await w.tick();
+  return result.kind === "stopped" ? result.stops.map((stop) => [stop.cause, stop.runId, stop.outcome]) : result;
+};
+// 정지한 세션의 다음 세션을 at에 시작해 running으로 올린다.
+async function nextSession(w: World, previous: string, at: number) {
+  w.setTime(at);
+  handover(w, previous);
+  expect(await w.tick()).toMatchObject({ kind: "started", start: { kind: "sent" } });
+  const runId = sessionRuns(w).find((r) => r.state === "preparing")!.runId;
+  makeRunning(w, runId, at);
+  return runId;
+}
+async function idleAt(w: World, runId: string, times: readonly number[]) {
+  for (const at of times) {
+    w.setTime(at);
+    expect(await w.tick(), new Date(at).toISOString()).toEqual({ kind: "idle", reason: "session_live", runId });
+  }
+}
+
+test("잊음: 넣은 말 하나를 잊으면 바로 다음 박자에 정지하고, 새 세션은 그 말로 다시 정지하지 않는다. 취소만으로는 바뀌지 않는다", async () => {
+  const w = world();
+  const first = await runningSession(w);
+  const said = [received(w, NOW + 168 * HOUR), received(w, NOW + 168 * HOUR)];
+  insertedUpTo(w, 2);
+  must(w.ledger.cancelInput(said[1]!.requestId, NOW));
+  await idleAt(w, first, [NOW + 1]);
+  forget(w, said[0]!.ref, NOW + 1);
+  expect(await stoppedBy(w)).toEqual([["input_forgotten", first, "stop_sent"]]);
+  // 굳은 계약 v1의 사유로 나간다.
+  expect(stopReasons(w)).toEqual([[first, "daily_rotation"]]);
+  expect(await w.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+  const second = await nextSession(w, first, NOW + 2);
+  received(w, NOW + 168 * HOUR);
+  insertedUpTo(w, 3);
+  // 다음 하루 교체까지 그대로다.
+  await idleAt(w, second, [NOW + 2, NOW + 60_000, BOUNDARY + WAIT - 1]);
+  w.setTime(BOUNDARY + WAIT);
+  expect(await stoppedBy(w)).toEqual([["daily_rotation", second, "stop_sent"]]);
+});
+
+test("잊음: 넣지 않은 대기 말을 잊으면 뒤의 말을 넣으며 지나갈 때 한 번만 바뀐다. 잇달아 잊은 말 둘도, 그사이 세션이 먼저 바뀌어도 헛교체는 한 번이다", async () => {
+  for (const [name, swappedFirst] of [["그대로", false], ["앞말도 잊어 먼저 바뀜", true]] as const) {
+    const w = world();
+    let live = await runningSession(w);
+    const first = received(w, NOW + 168 * HOUR);
+    const waiting = [received(w, NOW + 168 * HOUR), received(w, NOW + 168 * HOUR)];
+    received(w, NOW + 168 * HOUR);
+    insertedUpTo(w, 1);
+    for (const one of waiting) forget(w, one.ref, NOW);
+    await idleAt(w, live, [NOW + 1, NOW + HOUR]);
+    if (swappedFirst) {
+      forget(w, first.ref, NOW + HOUR);
+      expect(await stoppedBy(w), name).toEqual([["input_forgotten", live, "stop_sent"]]);
+      live = await nextSession(w, live, NOW + HOUR);
+      await idleAt(w, live, [NOW + HOUR]);
+    }
+    insertedUpTo(w, 4);
+    expect(await stoppedBy(w), name).toEqual([["input_forgotten", live, "stop_sent"]]);
+    const after = await nextSession(w, live, NOW + 2 * HOUR);
+    received(w, NOW + 168 * HOUR);
+    insertedUpTo(w, 5);
+    await idleAt(w, after, [NOW + 2 * HOUR, NOW + 3 * HOUR]);
+  }
+});
+
+test("만료 직전: 넣은 말의 가장 이른 만료 60초 전에 정지하고, 새 세션은 그 만료를 지나도 다시 정지하지 않는다", async () => {
+  const w = world();
+  const first = await runningSession(w);
+  const expiry = NOW + 5 * HOUR;
+  for (const at of [NOW + 168 * HOUR, expiry, NOW + 168 * HOUR]) received(w, at);
+  insertedUpTo(w, 3);
+  await idleAt(w, first, [expiry - 60_001]);
+  w.setTime(expiry - 60_000);
+  expect(await stoppedBy(w)).toEqual([["input_expiring", first, "stop_sent"]]);
+  expect(stopReasons(w)).toEqual([[first, "daily_rotation"]]);
+  const second = await nextSession(w, first, expiry - 59_000);
+  await idleAt(w, second, [expiry - 59_000, expiry, expiry + 60_000]);
+});
+
+test("만료 직전: 만료가 60초 안인 새 말을 넣으면 그 세션만 한 번 바뀌고, 다음 세션은 같은 말로 바뀌지 않는다", async () => {
+  const w = world();
+  const first = await runningSession(w);
+  received(w, NOW + 30_000);
+  await idleAt(w, first, [NOW + 1_000]);
+  insertedUpTo(w, 1);
+  expect(await stoppedBy(w)).toEqual([["input_expiring", first, "stop_sent"]]);
+  // 새 세션이 그 말의 만료보다 먼저 떠도 같다.
+  const second = await nextSession(w, first, NOW + 2_000);
+  await idleAt(w, second, [NOW + 2_000, NOW + 30_000, NOW + 90_000]);
+  received(w, NOW + 168 * HOUR);
+  insertedUpTo(w, 2);
+  await idleAt(w, second, [NOW + 91_000]);
+});
+
+test("만료 직전: 감독이 오래 꺼져 있던 동안 만료된 대기 말은 넣은 적이 없어, 그 뒤에 뜬 세션이 지나가도 바뀌지 않는다", async () => {
+  const w = world();
+  received(w, NOW + HOUR);
+  received(w, NOW + 168 * HOUR);
+  w.setTime(NOW + 2 * HOUR);
+  const first = await runningSession(w, NOW + 2 * HOUR);
+  insertedUpTo(w, 2);
+  await idleAt(w, first, [NOW + 2 * HOUR, NOW + 3 * HOUR]);
+});
+
+test("넣은 말의 수명을 읽지 못하면 하루 교체의 때가 지났어도 정지도 시작도 하지 않고, 읽히면 정지한다", async () => {
+  const w = world();
+  const first = await runningSession(w);
+  const said = received(w, NOW + 168 * HOUR);
+  insertedUpTo(w, 1);
+  forget(w, said.ref, NOW);
+  w.setTime(BOUNDARY + WAIT);
+  const real = w.ports.ledger;
+  const answers: [string, () => unknown][] = [
+    ["읽기 실패", () => ({ known: false, reason: "io" })],
+    ["던짐", () => { throw new Error("장부"); }],
+    ["세션 줄 없음", () => ({ known: true, value: null })],
+    ["잊음 칸이 꼴 밖", () => ({ known: true, value: { expiresAt: null, forgotten: 1 } })],
+    ["만료 칸이 꼴 밖", () => ({ known: true, value: { expiresAt: "곧", forgotten: false } })],
+  ];
+  for (const [name, sessionSource] of answers) {
+    (w.ports as { ledger: unknown }).ledger = new Proxy(real, {
+      get: (target, key) => {
+        if (key === "sessionSource") return sessionSource;
+        const value = Reflect.get(target, key, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    expect(await w.tick(), name).toEqual({ kind: "not_run", reason: "read_unknown", read: "session_source" });
+  }
+  expect(stopReasons(w)).toEqual([]);
+  (w.ports as { ledger: unknown }).ledger = real;
+  expect(await stoppedBy(w)).toEqual([["input_forgotten", first, "stop_sent"]]);
 });
 
 test("깨짐 보고: running 세션에 session_stop(session_broken)을 적고 그 뒤에 보고를 마친다. 감독 재시작 뒤에도 장부의 반영 전 보고로 같은 일을 한다", async () => {
