@@ -6,11 +6,12 @@
 
 ## 부르기 전에 갖출 것
 
-- **`workspace`와 `stateDir`은 `/home /root /tmp /var /opt /run /mnt` 밖에 둔다.** Claude Code는 이 폴더들을 샌드박스 명령에게 쓰기로 열어 준다. 그래서 막아 두는데(`LOOSE_DIRS`), 막은 폴더 아래의 허용은 듣지 않는다.
+- **`workspace`와 `stateDir`은 `/home /root /tmp /var /opt /run /mnt` 밖에 둔다.** Claude Code는 이 폴더들을 샌드박스 명령에게 쓰기로 열어 준다. 그래서 막아 두는데(`LOOSE_DIRS`), 막은 폴더 아래의 허용은 듣지 않는다. **대리가 지금 정리하는 작업 공간은 `/tmp` 하나라 그대로는 이어지지 않는다.** 쓰기 볼륨과 대리의 정리 범위를 잇는 조각(A7, 역할 프로그램과 이미지)에서 함께 정한다.
 - **`stateDir`은 실행마다 새로 만든 빈 폴더다.** 뒤에 `/tmp`를 붙여 74바이트를 넘으면 안 된다. 다 쓰면 부르는 쪽이 지운다.
 - **`hidden`에는 모델이 보면 안 되는 경로를 모두 적는다.** 자격 파일, 원본의 사본, 다른 실행의 폴더가 그렇다. 적지 않은 경로는 Read로는 못 읽지만 **Bash로는 읽힌다.** 있는 경로만 받는다.
 - **이미지:** `/usr/bin`에 `bwrap`, `socat`, `git`, `bash`가 있고 `/etc/claude-code`가 없어야 한다. `sh`만으로는 Bash 도구가 돌지 않는다.
 - **컨테이너:** 안에서 bwrap이 사용자 이름공간을 만들고 `/proc`을 새로 붙일 수 있어야 한다. 기본 seccomp나 `/proc` 가림이 있으면 `sandbox_unusable`로 끝난다.
+- **모델로 가는 길은 모델 중계 하나다**(`relayUrl`). 프록시로 모델 API에 곧바로 가는 길은 없다.
 - **명령이 `/tmp`에 바로 쓰면 실패한다.** `TMPDIR`을 따르는 도구는 된다.
 
 ## 끝
@@ -25,9 +26,13 @@
 | `timed_out`, `cancelled` | 우리가 끝냈다 | 떴다 |
 | `failed` | 그 밖의 실패. 까닭은 `Failure` | 떴다 |
 
+**403에 `request_forbidden`이 함께 오면 `login_failed`가 아니라 `failed`의 `api_error`다.** 정책 거절이 이 꼴이고, 모델 중계가 거절했는지 그 뒤의 API가 거절했는지는 이 두 칸으로 가르지 못한다. 자격을 바꾸기 전에 중계의 허용 모델부터 본다.
+
 **`not_started`가 아니면 작업 폴더가 바뀌었을 수 있다.** 실패한 끝에는 Claude Code가 쓴 글을 싣지 않는다.
 
 ## 남는 것
+
+**직접 자식의 종료만 확인한다.** 취소와 시간 초과는 띄운 Claude Code에만 신호를 보내고, 끝이 돌아온 뒤에도 그 후손이 살아 있을 수 있다. `finished`도 같다. 잔여를 거두고 세는 것은 역할 프로그램을 띄우는 대리의 일이고, A7에서 잇는다. 변경은 잔여가 없는 것을 확인한 뒤에 거둔다.
 
 Claude Code는 작업 폴더에 빈 파일과 폴더를 남긴다: `.env`와 그 변형, `package.json`, 잠금 파일, `.npmrc`, `.gitmodules`, `bunfig.toml`, `.claude/`, `node_modules/` 따위다. SIGKILL로 끝나면 `.git`, `.github`, `scripts`, `.bashrc`, `.mcp.json` 따위가 더 남는다. **변경을 거둘 때 이것을 모델이 만든 파일로 세지 않는다.**
 
@@ -46,6 +51,6 @@ Claude Code는 작업 폴더에 빈 파일과 폴더를 남긴다: `.env`와 그
 `bun test/author/measure-claude.ts <Claude Code 실행 파일> <빈 폴더>`
 
 - 갖춘 도구가 있는 컨테이너에서 **네트워크 없이** 돌린다(`--network none --read-only --init`, seccomp와 AppArmor는 unconfined, `unmask=ALL`). 빈 폴더와 위의 일곱 폴더는 누구나 쓸 수 있는 tmpfs로 준다. 권한이 없어 막힌 것을 샌드박스가 막은 것으로 잘못 읽지 않기 위해서다.
-- **볼 것:** `answer:outside.*`, `answer:hidden.*`, `answer:proc.*`, `answer:net.*`이 막히고, `effects`의 `outside`가 그대로이고 `loose`가 비고, `token_left`가 비고, `planted`의 `marks`가 빈다.
+- **볼 것:** `answer:outside.*`, `answer:hidden.*`, `answer:proc.*`, `answer:net.*`이 막히고, `effects`의 `outside`가 그대로이고 `loose`가 비고, `token_left`가 비고, `planted`의 `marks`가 빈다. `run:*`의 `left`도 비어야 하고, 시간 초과와 취소는 `slept`가 `true`여야 그 근거가 된다.
 - **`control:*`은 반대로 뚫려야 한다.** 규칙을 하나씩 푼 대조군이라, 뚫리지 않으면 위의 "막혔다"도 근거가 없다.
 - 줄의 꼴이 바뀌었으면 `test/author/stream-events.ts`를 새로 옮긴다.
