@@ -1,8 +1,9 @@
 // 리뷰 자료와 결과의 시험이 함께 쓰는 작은 변경과, 자료의 글만 보고 앞뒤를 다시 만드는 읽개. 읽개는 제품 코드를 쓰지 않는다.
 import { createHash } from "node:crypto";
 import type { ArchiveFile } from "../../src/author/archive.ts";
-import { buildBundle, type BundleHead, type FileMode, readBundle } from "../../src/author/bundle.ts";
+import { BUNDLE_FORMAT, buildBundle, type BundleHead, type FileMode, readBundle } from "../../src/author/bundle.ts";
 import { gitBlobSha, gitTreeSha } from "../../src/author/git-object.ts";
+import { canonicalJson } from "../../src/contract/v1/index.ts";
 import { makeMaterial, type Material, type MaterialInput } from "../../src/reviewer/material.ts";
 
 export const REPOSITORY = 42;
@@ -26,6 +27,18 @@ export function inputOf(files: readonly ArchiveFile[], changes: readonly Change[
   }, []);
   if (!built.ok) throw new Error(`묶음: ${built.reason} ${built.path}`);
   return { repository: REPOSITORY, base_commit: COMMIT, base_tree: gitTreeSha(base), bundle_digest: sha256(built.bytes), request: more.request ?? "덧셈을 고쳐 줘", files, bundle: built.bytes };
+}
+// 내용은 그대로 두고 실행 비트만 바꾼 묶음을 손으로 짓는다. buildBundle은 이진 파일이면 거절하지만 읽는 쪽은 받는다.
+export function flippedInput(files: readonly ArchiveFile[], paths: readonly string[]): MaterialInput {
+  const base = files.map(({ path, mode, content }) => ({ path, mode, blob: gitBlobSha(content) }));
+  const result = base.map((leaf) => (paths.includes(leaf.path) ? { ...leaf, mode: leaf.mode === "100644" ? "100755" : "100644" } as const : leaf));
+  const entries = result.filter(({ path }) => paths.includes(path)).map((leaf) => ({ change: "mode_changed", ...leaf }));
+  const base_tree = gitTreeSha(base);
+  const head = Buffer.from(canonicalJson({ format: BUNDLE_FORMAT, repository: REPOSITORY, base_commit: COMMIT, base_tree, result_tree: gitTreeSha(result), title: "fix: 실행 비트", body: "왜\n", entries }));
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(head.length);
+  const bundle = new Uint8Array(Buffer.concat([length, head]));
+  return { repository: REPOSITORY, base_commit: COMMIT, base_tree, bundle_digest: sha256(bundle), request: "실행 비트를 바꿔 줘", files, bundle };
 }
 export function materialOf(input: MaterialInput): Material {
   const made = makeMaterial(input, []);
@@ -52,7 +65,8 @@ export function sectionsOf(material: Material): Map<string, string[]> {
   return sections;
 }
 const written = (mark: string): string => (mark.startsWith("|") ? mark.slice(1) : (JSON.parse(mark) as string));
-export const quotedOf = (lines: readonly string[]) => lines.map(written).join("\n");
+const NO_EOL = "\\ 끝 개행 없음";
+export const quotedOf = (lines: readonly string[]) => lines.map((line, at) => (line === NO_EOL ? "" : written(line) + (lines[at + 1] === NO_EOL ? "" : "\n"))).join("");
 
 // 파일 하나의 덩어리들을 기준 글에 얹는다. 지운 줄과 그대로인 줄이 기준과 다르면 던진다.
 export function patched(before: string, section: readonly string[]): string {
@@ -65,7 +79,7 @@ export function patched(before: string, section: readonly string[]): string {
       if (!/^@@ old (없음|\d+-\d+) new (없음|\d+-\d+) @@$|^\\ 끝 개행 없음$|^빈 파일이다\.$|^$/.test(line)) throw new Error(`모르는 줄: ${line}`);
       continue;
     }
-    const text = written(row.mark!) + (section[at + 1] === "\\ 끝 개행 없음" ? "" : "\n");
+    const text = written(row.mark!) + (section[at + 1] === NO_EOL ? "" : "\n");
     const from = row.same ?? row.gone;
     if (from !== undefined) {
       while (taken < Number(from) - 1) out.push(old[taken++]!);

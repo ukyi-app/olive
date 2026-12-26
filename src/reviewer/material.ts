@@ -1,17 +1,14 @@
 // 리뷰에 넘길 자료: 변경 묶음과 기준 소스에서 리뷰어가 읽을 글 하나를 만든다. 꼴과 상한은 reviewer.md에 있다.
 //
 // 남의 글은 모두 줄마다 앞글자를 붙여 싣는다. 앞글자 없는 줄은 코드가 쓴 것뿐이라, 글이 자료의 머리나 끝을 흉내 내도 구분된다.
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import type { ArchiveFile } from "../author/archive.ts";
 import { applyBundle, type BundleEntry, type BundleRejection, readBundle } from "../author/bundle.ts";
 import { gitBlobSha } from "../author/git-object.ts";
-import { VALUE_FRAME_MAX_BYTES } from "../transport/framing.ts";
 import { diffLines, type Hunk, linesOf } from "./diff.ts";
-import { INSTRUCTIONS, MATERIAL_END, MATERIAL_START } from "./instructions.ts";
+import { INSTRUCTIONS, MATERIAL_END, MATERIAL_MAX_BYTES, MATERIAL_START, REQUEST_MAX_CHARS } from "./instructions.ts";
 
-// 역할 프로그램의 stdin으로 가는 값 틀 하나의 상한. 지시문까지 더한 크기다.
-export const MATERIAL_MAX_BYTES = VALUE_FRAME_MAX_BYTES;
-export const REQUEST_MAX_CHARS = 4_000;
 const RULES_FILE = "AGENTS.md";
 // 바뀐 줄 하나가 자료에서 차지하는 가장 적은 바이트("+1|"와 줄바꿈).
 const CHANGED_LINE_MIN_BYTES = 4;
@@ -47,38 +44,43 @@ export interface Material {
 export type MaterialRejection = BundleRejection | "bundle_digest_mismatch" | "base_commit_mismatch" | "request_invalid" | "material_too_large";
 
 const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
-// 탭은 그대로 보인다. 나머지는 화면에 보이지 않거나 줄을 나누거나 글의 방향을 바꾼다.
-const HIDDEN = /[^\P{C}\t]|[\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+// 탭은 그대로 보인다. 나머지는 화면에 보이지 않거나 줄을 나누거나 글의 방향을 바꾼다. U+2800은 빈칸으로 보이는 점자 기호다.
+const HIDDEN = /[^\P{C}\t]|[\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 const escapeUnits = (text: string) => Array.from({ length: text.length }, (_, at) => `\\u${text.charCodeAt(at).toString(16).padStart(4, "0")}`).join("");
 const jsonText = (text: string): string => JSON.stringify(text).replace(HIDDEN, escapeUnits);
 
 function lineOf(prefix: string, line: string): string {
-  const text = line.endsWith("\n") ? line.slice(0, -1) : line;
-  return `${prefix}${text.search(HIDDEN) === -1 ? `|${text}` : jsonText(text)}\n`;
+  const isEnded = line.endsWith("\n");
+  const text = isEnded ? line.slice(0, -1) : line;
+  return `${prefix}${text.search(HIDDEN) === -1 ? `|${text}` : jsonText(text)}\n${isEnded ? "" : "\\ 끝 개행 없음\n"}`;
 }
 const quoted = (text: string): string => linesOf(text).map((line) => lineOf("", line)).join("");
 
 function hunkText(hunk: Hunk): string {
   const range = (numbers: readonly number[]) => (numbers.length === 0 ? "없음" : `${numbers[0]}-${numbers.at(-1)}`);
-  const lines = hunk.map(({ old, new: now, text }) => `${lineOf(old === null ? `+${now}` : now === null ? `-${old}` : ` ${old} ${now}`, text)}${text.endsWith("\n") ? "" : "\\ 끝 개행 없음\n"}`);
+  const lines = hunk.map(({ old, new: now, text }) => lineOf(old === null ? `+${now}` : now === null ? `-${old}` : ` ${old} ${now}`, text));
   return `@@ old ${range(hunk.flatMap((line) => line.old ?? []))} new ${range(hunk.flatMap((line) => line.new ?? []))} @@\n${lines.join("")}`;
 }
 
-function textOf(bytes: Uint8Array): string | null {
-  try {
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    return text.includes("\0") ? null : text;
-  } catch {
-    return null;
-  }
-}
+const isText = (bytes: Uint8Array): boolean => !bytes.includes(0) && isUtf8(bytes);
+const textOf = (bytes: Uint8Array): string => new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
 
+interface Shown {
+  readonly text: string;
+  readonly hunks: readonly Hunk[];
+}
 interface Item {
   readonly path: string;
   readonly label: string;
-  // 남은 바이트를 받아 본문을 낸다. 다 실을 수 없으면 까닭을 낸다.
-  readonly show: (left: number) => { readonly text: string; readonly hunks: readonly Hunk[] } | OmitReason;
+  readonly isBinary: boolean;
+  // 본문이 left바이트에 다 들어가지 않으면 null. 글이 아닌 파일에는 부르지 않는다.
+  // 이스케이프한 글은 원문의 여섯 배까지 커지므로, 원문만으로 이미 넘치는 글은 만들지 않고 버린다.
+  readonly show: (left: number) => Shown | null;
 }
+const within = (left: number, text: string, hunks: readonly Hunk[] = []): Shown | null => (Buffer.byteLength(text) > left ? null : { text, hunks });
+
+type State = OmitReason | "shown";
+const stateText = (state: State): string => (state === "shown" ? state : `omitted:${state}`);
 
 export function makeMaterial(input: MaterialInput, protect: readonly string[]): { readonly ok: true; readonly material: Material } | { readonly ok: false; readonly reason: MaterialRejection } {
   const refuse = (reason: MaterialRejection) => ({ ok: false, reason }) as const;
@@ -95,39 +97,40 @@ export function makeMaterial(input: MaterialInput, protect: readonly string[]): 
   if (!applied.ok) return refuse(applied.reason);
 
   const base = new Map(files.map((file) => [file.path, file]));
-  const rules = files.filter(({ path }) => isRulesFor(path, head.entries)).map(({ path, content }): Item => {
-    const text = textOf(content);
-    return { path, label: "rules", show: () => (text === null ? "binary" : { text: quoted(text), hunks: [] }) };
-  });
+  const rules = files.filter(({ path }) => isRulesFor(path, head.entries)).map(({ path, content }): Item => ({
+    path, label: "rules", isBinary: !isText(content),
+    show: (left) => (content.length > left ? null : within(left, quoted(textOf(content)))),
+  }));
   const items = [...rules, ...head.entries.map((entry) => changeItem(entry, base.get(entry.path), contents.get(entry.path)))];
 
-  const render = (states: readonly (OmitReason | "shown")[], texts: readonly string[]): string => {
+  const render = (states: readonly State[], texts: readonly string[]): string => {
     const omitted = states.filter((state) => state !== "shown").length;
-    const rows = items.map(({ label, path }, at) => `${at + 1} ${label} ${states[at] === "shown" ? "shown" : `omitted:${states[at]}`} ${jsonText(path)}\n`);
+    const rows = items.map(({ label, path }, at) => `${at + 1} ${label} ${stateText(states[at]!)} ${jsonText(path)}\n`);
     return [
       `${INSTRUCTIONS}\n${MATERIAL_START}\nbundle_digest: ${bundle_digest}\nrepository: ${repository}\nbase_commit: ${base_commit}\nresult_tree: ${head.result_tree}\nomitted: ${omitted}\n`,
-      `=== 부탁 ===\n${quoted(request)}=== PR 제목 ===\n${quoted(head.title)}=== PR 본문 ===\n${quoted(head.body)}=== 목록 ===\n`,
+      `=== 부탁 ===\n${quoted(request)}=== PR 제목 ===\n${lineOf("", `${head.title}\n`)}=== PR 본문 ===\n${quoted(head.body)}=== 목록 ===\n`,
       ...rows, ...texts, `${MATERIAL_END}\n`,
     ].join("");
   };
-  // 모두 뺀 자료가 목록의 줄이 가장 긴 자료다. 여기서 남은 자리만 본문에 쓰므로 합이 상한을 넘지 않는다.
-  let left = MATERIAL_MAX_BYTES - Buffer.byteLength(render(items.map(() => "too_large"), []));
+  // 하나도 싣지 않은 자료에서 시작해, 실을 때마다 목록의 줄이 짧아지는 몫을 돌려받고 본문의 몫을 뺀다. left는 늘 상한까지 남은 바이트다.
+  const states: State[] = items.map(({ isBinary }) => (isBinary ? "binary" : "too_large"));
+  let left = MATERIAL_MAX_BYTES - Buffer.byteLength(render(states, []));
   if (left < 0) return refuse("material_too_large");
 
-  const states: (OmitReason | "shown")[] = [];
+  let missing = items.length;
   const texts: string[] = [];
   const changed = new Map<string, readonly Hunk[]>(head.entries.map(({ path }) => [path, []]));
-  for (const [at, { path, label, show }] of items.entries()) {
-    const shown = show(left);
-    const text = typeof shown === "string" ? "" : `=== ${at + 1} ${label} ${jsonText(path)} ===\n${shown.text}`;
-    const bytes = Buffer.byteLength(text);
-    if (typeof shown === "string" || bytes > left) {
-      states.push(typeof shown === "string" ? shown : "too_large");
-      continue;
-    }
-    left -= bytes;
-    states.push("shown");
-    texts.push(text);
+  for (const [at, { path, label, isBinary, show }] of items.entries()) {
+    if (isBinary) continue;
+    const heading = `=== ${at + 1} ${label} ${jsonText(path)} ===\n`;
+    const returned = stateText(states[at]!).length - stateText("shown").length + `${missing}`.length - `${missing - 1}`.length;
+    const room = left + returned - Buffer.byteLength(heading);
+    const shown = show(room);
+    if (shown === null) continue;
+    left = room - Buffer.byteLength(shown.text);
+    missing--;
+    states[at] = "shown";
+    texts.push(heading, shown.text);
     if (changed.has(path)) changed.set(path, shown.hunks);
   }
   const bytes = new Uint8Array(Buffer.from(render(states, texts)));
@@ -144,16 +147,19 @@ function isRulesFor(path: string, entries: readonly BundleEntry[]): boolean {
 
 function changeItem({ change, path, mode }: BundleEntry, before: ArchiveFile | undefined, after: Uint8Array | undefined): Item {
   const label = `${change} ${before === undefined || before.mode === mode ? mode : `${before.mode}->${mode}`}`;
-  if (change === "mode_changed") return { path, label, show: () => ({ text: "내용은 그대로다.\n", hunks: [] }) };
+  const [old, now] = [before?.content ?? new Uint8Array(), after ?? new Uint8Array()];
   return {
     path,
     label,
+    // 새 내용이 글인지는 readBundle이 이미 봤다. 기준의 내용은 여기서 처음 본다.
+    isBinary: !isText(old),
     show(left) {
-      const [old, now] = [before === undefined ? "" : textOf(before.content), after === undefined ? "" : textOf(after)];
-      if (old === null || now === null) return "binary";
-      const hunks = diffLines(old, now, Math.floor(left / CHANGED_LINE_MIN_BYTES));
-      if (hunks === null) return "too_large";
-      return { text: hunks.length === 0 ? "빈 파일이다.\n" : hunks.map(hunkText).join(""), hunks };
+      if (change === "mode_changed") return within(left, "내용은 그대로다.\n");
+      // 늘거나 준 만큼은 바뀐 줄에 반드시 있다.
+      if (Math.abs(now.length - old.length) > left) return null;
+      const hunks = diffLines(textOf(old), textOf(now), Math.floor(left / CHANGED_LINE_MIN_BYTES));
+      if (hunks === null || hunks.flat().reduce((sum, { text }) => sum + Buffer.byteLength(text), 0) > left) return null;
+      return within(left, hunks.length === 0 ? "빈 파일이다.\n" : hunks.map(hunkText).join(""), hunks);
     },
   };
 }

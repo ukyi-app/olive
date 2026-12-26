@@ -1,8 +1,14 @@
 // 리뷰어의 지시문과 결과의 꼴. 숫자와 이름을 여기 한 번만 적어 지시문과 검사기(review.ts)가 갈리지 않게 한다.
 import { digestOf, limits } from "../contract/v1/index.ts";
+import { VALUE_FRAME_MAX_BYTES } from "../transport/framing.ts";
 
 export const MATERIAL_FORMAT = "olive-review-material/v1";
 export const RESULT_FORMAT = "olive-review-result/v1";
+export const RECEIPT_FORMAT = "olive-review-receipt/v1";
+// 역할 프로그램의 stdin으로 가는 값 틀 하나의 상한. 지시문까지 더한 크기다.
+export const MATERIAL_MAX_BYTES = VALUE_FRAME_MAX_BYTES;
+export const REQUEST_MAX_CHARS = 4_000;
+export const RECEIPT_MAX_BYTES = 4_096;
 export const RESULT_MAX_BYTES = limits.RESULT_MAX_BYTES;
 export const FINDINGS_MAX = limits.RESULT_MAX_ITEMS;
 // 유니코드 글자(코드 포인트)의 수.
