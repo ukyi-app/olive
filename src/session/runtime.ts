@@ -35,7 +35,7 @@ import type { RawTlsMaterial } from "../transport/tls-policy.ts";
 import type { SessionSettings } from "./config.ts";
 import { markerDigest, settleGeneration } from "./generation.ts";
 import { FailedTurns } from "./failed-turns.ts";
-import { isSessionIo, SessionInputs } from "./input.ts";
+import { type FailedTurnPaths, isSessionIo, SessionInputs } from "./input.ts";
 import { SessionPeer } from "./peer.ts";
 import type { BodyPort } from "./start.ts";
 import type { SessionStore } from "./store.ts";
@@ -278,12 +278,13 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
           },
         });
   // 제어가 스스로 내는 답 글 하나. 모델의 답과 같은 길이라 감독은 마지막으로 받은 것으로 적은 입력에 묶는다. 함정: 감독의 거절·모름도 result로 온다.
-  const reply = async (text: string, signal: AbortSignal): Promise<string | null> => {
-    const answer = await tools!.call("request_reply" satisfies ToolName, new TextEncoder().encode(JSON.stringify({ text })), signal);
-    if (answer.kind === "error") return answer.code;
+  const reply: FailedTurnPaths["reply"] = async (text, signal) => {
+    let sent = false;
+    const answer = await tools!.call("request_reply" satisfies ToolName, new TextEncoder().encode(JSON.stringify({ text })), signal, () => (sent = true));
+    if (answer.kind === "error") return { sent, failure: answer.code };
     const failure = supervisorFailure(new TextDecoder().decode(answer.value));
     answer.value.fill(0);
-    return failure;
+    return { sent, failure };
   };
   const insert = deps.bodyPort?.insert;
   const inputs =
@@ -311,10 +312,10 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
                 },
               }),
         });
-  // 연결기의 턴 끝 보고는 감독에 가지 않고 여기서 끝난다. 읽지 못한 보고는 까닭을 모르는 오류로 본다: 조용히 버리면 그 세션에 다음 말을 넣을 수 있다.
+  // 연결기의 턴 보고는 감독에 가지 않고 여기서 끝난다.
   const turnReport = (args: Uint8Array): ToolReply => {
     const report = parseTurnReport(args);
-    inputs?.turnEnded(report === null ? "unknown" : report.error);
+    inputs?.turnReported(report);
     return report === null ? { kind: "error", code: "bad_arguments" } : { kind: "result", value: new TextEncoder().encode("{}") };
   };
   // 나머지는 본체의 도구 호출이다(모델의 호출과 연결기가 내는 실패 글).

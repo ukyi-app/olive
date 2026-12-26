@@ -1,6 +1,8 @@
 // 종단 시험의 가짜 모델: 실제 본체 init이 Claude 자리에 PTY로 띄우는 스크립트다. 시험 임시 폴더에 쓰고 이 bun을 shebang으로 쓴다.
 // 실제 Claude가 하는 일 가운데 이 시험이 보는 것만 흉내 낸다.
 // - 상태 바이트를 실제 Claude Code의 순서로 낸다: 뜨면 idle(FAKE_IDLE_OSC), 입력·계획을 받으면 working, 그 턴을 마치면 done이다(fake-body.ts).
+// - 실제 Claude Code의 관리 훅처럼 턴의 앞뒤로 turn_start와 turn_end(Stop)를 부른다. 계획에 그 두 이름이 있으면 스스로 부르지 않는다: 순서와 오류를
+//   시험이 정한다. 스스로 부른 훅은 results에 남기지 않고, 답 없는 계획을 되돌리지 않게 stop_hook_active를 true로 보낸다.
 //   계획의 마지막 호출이 turn_end(StopFailure)면 done 대신 인증 오류는 blocked, 나머지는 error를 낸다.
 // - 표준 입력(PTY)의 줄 하나가 세션 입력 한 건이다. B-F05 입력 자료(JSON)의 request를 호출 계획 { calls: [[도구, 인자], ...] }으로 읽어
 //   tools/call을 차례로 부른다. 인자의 글에 든 $ref는 앞 답의 ref로, $said는 앞 작업자 도구가 준 결과의 글(결과가 없으면 거절 이름이나 단계)로
@@ -73,7 +75,15 @@ let connector = once("no-connector") ? null : connect();
 let ref = "";
 let said = "";
 const fill = (value) => (typeof value === "string" ? value.replaceAll("$ref", () => ref).replaceAll("$said", () => said) : value);
+let turns = 0;
 async function mcp(calls, source) {
+  if (connector === null || calls.some(([name]) => name === "turn_start" || name === "turn_end")) return plan(calls, source);
+  const prompt_id = "auto" + ++turns;
+  await connector.call("turn_start", { prompt_id });
+  await plan(calls, source);
+  await connector.call("turn_end", { event: "Stop", prompt_id, stop_hook_active: "true" });
+}
+async function plan(calls, source) {
   for (const [name, args, again] of calls) {
     for (;;) {
       const filled = Object.fromEntries(Object.entries(args).map(([key, value]) => [key, fill(value)]));

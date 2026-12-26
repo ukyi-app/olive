@@ -12,6 +12,7 @@ import { STOP_FAILURE_ERRORS } from "../../src/contract/v1/index.ts";
 import { sealSessionEnvelope, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
 import { SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply } from "../../src/session/tool-wire.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
+import type { TurnReport } from "../../src/session/turn-report.ts";
 import { createToolCalls, type ToolCallNote, type ToolHandler } from "../../src/supervisor/dispatch/tool-calls.ts";
 import { maskForPublic } from "../../src/supervisor/frontdoor/public-check.ts";
 import type { ReplyToolAnswer } from "../../src/supervisor/frontdoor/reply-tool.ts";
@@ -143,11 +144,22 @@ function connector(call: () => Promise<ToolReply> = async () => said({ outcome: 
   const calls: { name: string; args: unknown }[] = [];
   // 제어에 알린 턴의 끝.
   const reports: (string | null)[] = [];
+  // 시작까지 든 보고 그대로.
+  const reported: TurnReport[] = [];
   const record = (name: string, args: Uint8Array) => {
     calls.push({ name, args: JSON.parse(new TextDecoder().decode(args)) });
     return call();
   };
-  const server = createMcpServer({ call: record, report: async (error) => (reports.push(error), said({})), write: (line) => lines.push(line), log: (line) => logs.push(line) });
+  const server = createMcpServer({
+    call: record,
+    report: async (report) => {
+      reported.push(report);
+      if (report.event === "end") reports.push(report.error);
+      return said({});
+    },
+    write: (line) => lines.push(line),
+    log: (line) => logs.push(line),
+  });
   let next = 0;
   const send = async (method: string, params: object) => {
     const rpc = ++next;
@@ -165,7 +177,7 @@ function connector(call: () => Promise<ToolReply> = async () => said({ outcome: 
   const submit = (prompt_id: string) => hook("UserPromptSubmit", { prompt_id });
   const stop = (prompt_id: string, stop_hook_active = false) => hook("Stop", { prompt_id, stop_hook_active });
   const fail = (prompt_id: string, error = "authentication_failed") => hook("StopFailure", { prompt_id, error });
-  return { logs, lines, calls, reports, send, model, hook, submit, stop, fail };
+  return { logs, lines, calls, reports, reported, send, model, hook, submit, stop, fail };
 }
 
 test("턴 끝: 답 호출이 0번이면 한 번만 되돌리고, 다음 턴에는 다시 센다", async () => {
@@ -193,6 +205,44 @@ test("턴 끝: 답 호출이 있었으면 성공·거절·모름·실패·틀린
   await c.submit("p1");
   expect((await c.model("request_reply", "글")).error).toMatchObject({ code: -32602 });
   expect(await c.stop("p1")).toEqual({});
+});
+
+test("턴 끝: 끝난 턴이나 지금 턴이 아닌 턴의 끝 훅은 도는 턴의 표시를 지우지도, 글을 보내지도, 제어에 알리지도 않는다", async () => {
+  const c = connector();
+  for (const id of ["p1", "p2"]) {
+    await c.submit(id);
+    await c.fail(id, "server_error");
+  }
+  await c.submit("p3");
+  await c.model("request_reply", { text: "답" });
+  const calls = c.calls.length;
+  const from = c.reported.length;
+  for (const id of ["p1", "p2", "p9"]) {
+    expect(await c.fail(id, "server_error")).toEqual({});
+    expect(await c.stop(id)).toEqual({});
+  }
+  expect(c.reported.slice(from)).toEqual([]);
+  // 답 호출을 센 것이 남아 있어 글을 더 보내지 않는다.
+  await c.fail("p3", "rate_limit");
+  expect(c.calls).toHaveLength(calls);
+  expect(c.reported.slice(from)).toEqual([{ event: "end", turn: "p3", error: "rate_limit" }]);
+  // 다음 턴이 시작하기 전에 온 앞 턴들의 끝도 같다.
+  for (const id of ["p1", "p3"]) await c.stop(id);
+  expect(c.reported.slice(from)).toHaveLength(1);
+});
+
+test("턴 보고: 시작의 답을 받은 뒤에 끝을 알린다. 두 보고는 연결이 달라 함께 보내면 차례가 바뀔 수 있다", async () => {
+  const got: TurnReport[] = [];
+  const first = Promise.withResolvers<ToolReply>();
+  const server = createMcpServer({ call: async () => said({ outcome: "ok" }), report: (report) => (got.push(report), report.event === "start" ? first.promise : Promise.resolve(said({}))), write: () => undefined, log: () => undefined });
+  const call = (id: number, name: string, args: object) => server.handle(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }));
+  const starting = call(1, TURN_START, { prompt_id: "p1" });
+  const ending = call(2, TURN_END, { event: "Stop", prompt_id: "p1", stop_hook_active: "true" });
+  await Bun.sleep(20);
+  expect(got).toEqual([{ event: "start", turn: "p1" }]);
+  first.resolve(said({}));
+  await Promise.all([starting, ending]);
+  expect(got).toEqual([{ event: "start", turn: "p1" }, { event: "end", turn: "p1", error: null }]);
 });
 
 test("턴 끝: 아직 답을 기다리는 답 호출이 있으면 되돌리지 않는다", async () => {
