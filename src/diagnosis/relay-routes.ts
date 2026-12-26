@@ -188,7 +188,7 @@ export function buildQuery(name: RouteName, input: unknown): { readonly ok: true
 }
 
 // 이 프로그램이 붙이는 실패 이름. 중계가 답을 주지 않았거나 답을 읽지 못한 경우다.
-export type LocalFailure = "unreachable" | "no_answer" | "answer_unreadable" | "answer_too_large" | "bad_arguments";
+export type LocalFailure = "unreachable" | "no_answer" | "answer_unreadable" | "answer_too_large" | "counts_disagree" | "bad_arguments";
 export interface Failure {
   readonly code: string;
   readonly reason: string | null;
@@ -203,6 +203,7 @@ const MEANING: Readonly<Record<string, string>> = {
   no_answer: "관측 중계가 제때 답하지 않음",
   answer_unreadable: "관측 중계의 답을 읽지 못함",
   answer_too_large: "답이 커서 보지 못함",
+  counts_disagree: "건수의 합계와 구간의 수가 어긋나 세지 못함",
   bad_arguments: "조회를 잘못 부름",
   forbidden: "중계가 허용하지 않는 조회",
   resource_not_allowed: "중계가 읽어 주지 않는 리소스",
@@ -353,10 +354,14 @@ export function readAnswer(status: number, text: string): RelayAnswer {
   return { ok: false, failure: { code: error.code, reason: typeof error.reason === "string" && NAME.test(error.reason) ? error.reason : null } };
 }
 
-const pickFrom = (value: unknown, path: readonly string[]): unknown => {
-  if (Array.isArray(value)) return value.map((item) => pickFrom(item, path));
-  if (path.length === 0) return value;
-  return isObject(value) ? pickFrom(value[path[0]!], path.slice(1)) : undefined;
+// 줄인 모드의 중계가 숨긴 글이나 묶음의 자리에 두는 표시(src/observation/facts.ts)의 사본. 둘이 갈라지면 test/diagnosis/relay-routes.test.ts가 실패한다.
+export const WITHHELD_MARK = "[withheld]";
+
+// 줄인 답에서는 숨긴 묶음의 안쪽을 골라도 표시를 돌려준다. 없는 칸과 같은 null이 되면 "숨겼다"가 "없다"로 읽힌다.
+const pickFrom = (value: unknown, path: readonly string[], withheld: boolean): unknown => {
+  if (Array.isArray(value)) return value.map((item) => pickFrom(item, path, withheld));
+  if (path.length === 0 || (withheld && value === WITHHELD_MARK)) return value;
+  return isObject(value) ? pickFrom(value[path[0]!], path.slice(1), withheld) : undefined;
 };
 
 export interface Material {
@@ -388,6 +393,10 @@ function countsNothing(query: string, rows: readonly unknown[]): boolean {
   return ENDS_IN_COUNT.test(query) && rows.length === 1 && values.length > 0 && values.every((value) => value === "0");
 }
 
+// 건수의 항목은 합계(total)와 구간마다의 수(values)를 함께 준다. 둘이 어긋나면 어느 쪽이 맞는지 알 수 없다.
+const disagrees = (row: unknown): boolean =>
+  isObject(row) && row.total !== undefined && !(Array.isArray(row.values) && row.values.every((count) => Number.isSafeInteger(count) && count >= 0) && row.values.reduce((sum: number, count: number) => sum + count, 0) === row.total);
+
 // VictoriaLogs v1.53.0은 파이프가 없거나 fields가 _time을 남기면 시각의 내림차순으로 자른다(app/vlselect/logsql/logsql.go의 CanReturnLastNResults).
 // 다른 파이프가 있으면 줄을 고른 차례를 알 수 없다. 따옴표 속의 |도 파이프로 보아 모르는 쪽으로 둔다.
 function isNewestFirst(query: string, reason: unknown, rows: readonly unknown[]): boolean {
@@ -414,6 +423,7 @@ export function toMaterial({ body, text }: { readonly body: Json; readonly text:
   const partial = body.complete !== true;
   if (isObject(body.untrusted)) {
     if (/[<>\r\n]/.test(text)) return { ok: false, code: "answer_unreadable" };
+    if (rows !== null && rows.some(disagrees)) return { ok: false, code: "counts_disagree" };
     // 중계는 비밀 꼴이 남은 줄의 내용을 비우고 blocked를 붙이지만 complete는 참으로 둔다.
     const blanked = rows !== null && rows.some((row) => isObject(row) && row.blocked === true);
     return Buffer.byteLength(text) > maxBytes ? tooLarge : made(text, partial || blanked, null);
@@ -423,7 +433,7 @@ export function toMaterial({ body, text }: { readonly body: Json; readonly text:
   if (pick === null && !/[\r\n]/.test(whole) && Buffer.byteLength(whole) <= maxBytes) return made(whole, partial, next);
 
   const held = isObject(body.object) ? body.object : null;
-  const chosen = (item: unknown): unknown => (pick === null ? item : Object.fromEntries(pick.map((path) => [path, pickFrom(item, path.split("."))])));
+  const chosen = (item: unknown): unknown => (pick === null ? item : Object.fromEntries(pick.map((path) => [path, pickFrom(item, path.split("."), withheld)])));
   if (held === null || !Array.isArray(held.items)) {
     const json = line({ ...body, object: chosen(held) });
     return Buffer.byteLength(json) > maxBytes ? tooLarge : made(json, partial, next);

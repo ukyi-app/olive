@@ -1,8 +1,9 @@
 // 중계의 길을 아는 모듈이 중계와 같은 말을 하는지, 답을 정한 크기 안에 정직하게 담는지.
 import { expect, test } from "bun:test";
 import { fetchRelay } from "../../src/diagnosis/relay-client.ts";
-import { adviceFor, buildQuery, COUNT_VALUES_MAX, failureKey, KUBE_PATHS, LOG_PIPES_MAX, LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, meaningOf, METRICS_QUERY_MAX_BYTES, MIN_STEP_SECONDS, QUERY_MAX_BYTES, readAnswer, REPEAT_SIZE_MAX, ROUTE_NAMES, type RouteName, ROUTES, toMaterial, TOOLS } from "../../src/diagnosis/relay-routes.ts";
+import { adviceFor, buildQuery, COUNT_VALUES_MAX, failureKey, KUBE_PATHS, LOG_PIPES_MAX, LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, meaningOf, METRICS_QUERY_MAX_BYTES, MIN_STEP_SECONDS, QUERY_MAX_BYTES, readAnswer, REPEAT_SIZE_MAX, ROUTE_NAMES, type RouteName, ROUTES, toMaterial, TOOLS, WITHHELD_MARK } from "../../src/diagnosis/relay-routes.ts";
 import { relayUrlFrom } from "../../src/diagnosis/settings.ts";
+import { WITHHELD_MARK as RELAY_WITHHELD_MARK } from "../../src/observation/facts.ts";
 import * as relayLimits from "../../src/observation/metricsql.ts";
 import type { Failure as RelayFailure } from "../../src/observation/relay.ts";
 import { parseRequest, QUERY_MAX_BYTES as RELAY_QUERY_MAX_BYTES, type Refusal } from "../../src/observation/request.ts";
@@ -290,6 +291,18 @@ test("pick은 고른 칸만 남기고, 없는 칸은 만들어 내지 않는다"
   const picked = JSON.parse(given(material(listOf(2), ["metadata.name", "status.containerStatuses.restartCount", "spec.none"])).text);
   expect(picked.object.items[1]).toEqual({ "metadata.name": "web-1", "status.containerStatuses.restartCount": [1, 0] });
   expect(picked.object.kind).toBe("PodList");
+});
+
+test("pick: 줄인 답에서 숨긴 묶음의 안쪽을 고르면 표시를 돌려준다. 여는 모드의 같은 글에는 적용하지 않는다", () => {
+  expect(WITHHELD_MARK).toBe(RELAY_WITHHELD_MARK);
+  const pod = { metadata: { name: "web-0", annotations: WITHHELD_MARK }, spec: { containers: [{ name: "a", env: WITHHELD_MARK }, { name: "b" }] }, status: { message: "text" } };
+  const pick = ["spec.containers.env.name", "metadata.annotations.note", "metadata.none.deep", "status.message.deep"];
+  const picked = (more: object, object: object) => JSON.parse(given(material({ ok: true, complete: true, truncated: null, continue: null, ...more, object }, pick)).text).object;
+  const shown = { "spec.containers.env.name": [WITHHELD_MARK, null], "metadata.annotations.note": WITHHELD_MARK };
+  const withheld = { withheld: { texts: 2, fields: 0 } };
+  expect(picked(withheld, pod)).toEqual(shown);
+  expect(picked(withheld, { kind: "PodList", items: [pod] }).items).toEqual([shown]);
+  expect(picked({}, pod)).toEqual({ "spec.containers.env.name": [null, null] });
 });
 
 test("Kubernetes의 답은 꺾쇠를 이스케이프해 넘기고 뜻은 그대로다", () => {

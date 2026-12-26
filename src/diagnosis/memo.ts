@@ -15,6 +15,7 @@ export type Memo = Record<Section, string[]>;
 export const WITHHELD = "비밀로 보이는 글이 있어 내지 않음";
 const LIMITATION = "저장소 선언과는 대조하지 않았다.";
 const NO_FREE_TEXT = "로그와 메시지의 글은 보지 않았다.";
+const SOME_FREE_TEXT = "일부 조회에서는 로그와 메시지의 글을 볼 수 없었다.";
 const FAMILY: Readonly<Record<Family, string>> = { kube: "Kubernetes 상태", logs: "로그", metrics: "지표" };
 const FAMILIES = Object.keys(FAMILY) as Family[];
 
@@ -138,13 +139,17 @@ function placeCounts(queries: readonly QueryRecord[]): string[] {
   return counts.length === 0 ? [] : [`${counts.map(([name, count]) => `${name} ${count}번`).join(", ")}(조회문은 ${WITHHELD})`];
 }
 
-// 줄인 모드의 답이 하나라도 있으면 그렇다. 글까지 보여 준 답이 하나도 없을 때도 그렇다: 거절과 "대상 없음"만 받으면 모드를 알 수 없는데, 어느 쪽이든 글을 보지 않은 것은 같다.
-const sawNoText = (queries: readonly QueryRecord[]) =>
-  queries.some(({ withheld, code }) => withheld === true || code === LOG_TEXT_WITHHELD) || !queries.some(({ outcome }) => outcome === "ok" || outcome === "partial");
+// 중계의 모드는 진단 도중에 바뀔 수 있어 조회마다 본다. 글까지 보여 준 답이 하나도 없으면 글을 보지 않은 것이다: 거절과 "대상 없음"만 받으면 모드를 알 수 없는데, 어느 쪽이든 같다.
+function textLimit(queries: readonly QueryRecord[]): string | null {
+  const limited = ({ withheld, code }: QueryRecord) => withheld === true || code === LOG_TEXT_WITHHELD;
+  if (!queries.some((query) => (query.outcome === "ok" || query.outcome === "partial") && !limited(query))) return NO_FREE_TEXT;
+  return queries.some(limited) ? SOME_FREE_TEXT : null;
+}
 
 function limitation(queries: readonly QueryRecord[]): string {
   const unasked = FAMILIES.filter((family) => !queries.some((query) => query.family === family && query.outcome !== "refused")).map((family) => FAMILY[family]);
-  const known = sawNoText(queries) ? `${LIMITATION} ${NO_FREE_TEXT}` : LIMITATION;
+  const unread = textLimit(queries);
+  const known = unread === null ? LIMITATION : `${LIMITATION} ${unread}`;
   return unasked.length === 0 ? known : `${known} ${unasked.join(", ")}: 조회하지 않았다.`;
 }
 

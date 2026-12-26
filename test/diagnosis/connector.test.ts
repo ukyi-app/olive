@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test";
 import { createConnector, type Fetched } from "../../src/diagnosis/connector.ts";
 import { LIMITS } from "../../src/diagnosis/limits.ts";
+import { buildResult } from "../../src/diagnosis/memo.ts";
 import type { QueryRecord, SharedState } from "../../src/diagnosis/shared.ts";
 
 const body = (items: number, note = 900) => JSON.stringify({ ok: true, complete: true, truncated: null, continue: null, object: { kind: "PodList", items: Array.from({ length: items }, (_, at) => ({ name: `web-${at}`, note: "x".repeat(note) })) } });
@@ -73,6 +74,25 @@ test("0건인 답과 중계가 비운 줄이 있는 답을 기록에 남긴다",
   expect(await recorded(logs([{ fields: {}, total: 0, timestamps: [], values: [] }]), "logs_hits")).toEqual(["ok", true, false]);
   expect(await recorded(body(0), "kube_get")).toEqual(["ok", true, false]);
   expect(await recorded(JSON.stringify({ ...JSON.parse(body(0)), complete: false }), "kube_get")).toEqual(["partial", false, true]);
+});
+
+test("건수의 합계와 구간의 수가 어긋난 답은 0건도 성공도 아니라 세지 못한 것이다", async () => {
+  const hits = (...items: object[]) => JSON.stringify({ ok: true, source: { kind: "logs", view: "hits" }, window: null, complete: true, truncated: null, masked: { fields: 0, findings: {} }, untrusted: { notice: "자료", items: items.map((item) => ({ fields: {}, timestamps: [], ...item })) } });
+  const counted = async (text: string) => {
+    const s = setup({}, () => text);
+    await s.call(1, "t1", "logs_hits", { query: "error" });
+    return { record: s.records[0]!, text: s.text(1) };
+  };
+  for (const items of [[{ total: 0, values: [2] }], [{ total: 0, values: [0, 1] }], [{ total: 3, values: [1, 1] }], [{ total: 2, values: [0] }], [{ total: 0, values: [0] }, { total: 0, values: [2] }]]) {
+    const { record, text } = await counted(hits(...items));
+    expect([items, record.outcome, record.code, record.empty, text.startsWith("조회하지 못했다: 건수의 합계와 구간의 수가 어긋나 세지 못함(counts_disagree).")]).toEqual([items, "failed", "counts_disagree", undefined, true]);
+    const { items: lines } = buildResult({ text: "요약: 끝", queries: [record], stop: null, complete: true, forbidden: [], limits: LIMITS });
+    expect([JSON.stringify(lines).includes("0건"), lines.some((line) => line.text.includes("건수의 합계와 구간의 수가 어긋나 세지 못함 1번"))]).toEqual([false, true]);
+  }
+  for (const [items, empty] of [[[{ total: 0, values: [0, 0] }], true], [[{ total: 2, values: [0, 2] }], undefined], [[{ total: 0, values: [0] }, { total: 1, values: [1] }], undefined]] as const) {
+    const { record } = await counted(hits(...items));
+    expect([items, record.outcome, record.empty]).toEqual([items, "ok", empty]);
+  }
 });
 
 test("거절과 큰 답의 글에 고칠 방법이 있고, 중계가 준 다른 글은 싣지 않는다", async () => {
