@@ -1,0 +1,379 @@
+// 계정 상태(판 20)의 값 확인과 SQL. 트랜잭션, 장부의 건강, 거절은 부르는 쪽(ledger.ts의 Ledger)이 맡는다.
+// 상태를 정하는 계산은 src/supervisor/accounts/에 있고 장부는 그 폴더를 import하지 않는다. 그래서 상태·까닭의 이름을 여기 다시 두고,
+// 이관의 목록과 같은지, 계산이 내는 짝과 같은지는 test/ledger/ledger-v20.test.ts가 대조한다.
+import type { Database } from "bun:sqlite";
+import { type Role, ROLES } from "../contract/v1/index.ts";
+import { LedgerUnavailableError } from "./errors.ts";
+import { ACCOUNT, AUTH_METHODS, bool, exact, LedgerInputError, oneOf, str, time, UUID } from "./input.ts";
+
+export type AccountMethod = (typeof AUTH_METHODS)[number];
+export type AccountSeat = "orchestrator" | Role;
+export const ACCOUNT_SEATS: readonly AccountSeat[] = ["orchestrator", ...ROLES];
+const STATES = ["locked", "waiting", "limited", "spend_limited", "exhausted", "held"] as const;
+type State = (typeof STATES)[number];
+
+// 방식:상태:까닭. 이 밖의 짝은 적지도 읽지도 않는다.
+export const ACCOUNT_BLOCK_KINDS = [
+  "subscription:limited:rate_limit",
+  "subscription:limited:usage_limit_reached",
+  "subscription:locked:subscription_auth_failed",
+  "api_key:locked:api_auth_failed",
+  "api_key:spend_limited:workspace_spend_limit",
+  "api_key:held:api_billing_unclear",
+  "api_key:exhausted:",
+  "subscription:waiting:access_policy",
+  "subscription:waiting:subscription_billing",
+] as const;
+const fits = (method: string, state: string, cause: string | null) => cause !== "" && (ACCOUNT_BLOCK_KINDS as readonly string[]).includes(`${method}:${state}:${cause ?? ""}`);
+
+export const ACCOUNT_GRANT_SOURCES = ["console_expiry", "admin_input"] as const;
+const PRECISIONS = ["date", "time"] as const;
+const DAY = 86_400_000;
+
+// 아래 넷은 src/supervisor/accounts/choose.ts의 Block·AccountStatus·ManualPick·Grant에 그대로 들어가는 꼴이다.
+export type AccountBlock =
+  | { readonly state: "locked" }
+  | { readonly state: "waiting"; readonly seat: AccountSeat; readonly since: number }
+  | { readonly state: Exclude<State, "locked" | "waiting">; readonly recheckAt: number };
+export interface AccountEntry {
+  readonly account: string;
+  readonly method: AccountMethod;
+  readonly enabled: boolean;
+  readonly blocks: readonly AccountBlock[];
+}
+export interface AccountPick {
+  readonly pick: { readonly account: string; readonly method: AccountMethod };
+  readonly pickedAt: number;
+  readonly until: number;
+}
+export interface AccountGrant {
+  readonly at: number;
+  readonly precision: (typeof PRECISIONS)[number];
+  readonly source: (typeof ACCOUNT_GRANT_SOURCES)[number];
+  readonly confirmedAt: number;
+}
+
+// 계정·방식·역할은 받지 않는다. 실행 줄에 고정된 것을 쓴다.
+export interface AccountFailureInput {
+  runId: string;
+  // 판정의 까닭. exhausted만 null이다.
+  cause: string | null;
+  block: AccountBlock;
+  // 감독이 그 실패를 처음 본 때. 되풀이해 적을 때도 같은 값이어야 같은 실패로 본다.
+  failedAt: number;
+  now: number;
+}
+export interface AccountSuccessInput {
+  runId: string;
+  succeededAt: number;
+  now: number;
+}
+export interface AccountPickInput {
+  seat: AccountSeat;
+  account: string;
+  method: AccountMethod;
+  // 관리자가 고른 때. 적용된 때가 아니다.
+  pickedAt: number;
+  until: number;
+  now: number;
+}
+export interface AccountGrantInput extends AccountGrant {
+  account: string;
+  now: number;
+}
+export interface AccountCandidatesInput {
+  seat: AccountSeat;
+  // 등록된 계정·방식. 장부에는 등록 표가 없어 부르는 쪽이 준다.
+  registered: readonly { account: string; method: AccountMethod; enabled: boolean }[];
+}
+export interface AccountCandidates {
+  readonly accounts: AccountEntry[];
+  readonly manual: AccountPick | null;
+}
+
+// 실행 줄이 고정한 계정과 역할.
+export interface RunAccount {
+  readonly runId: string;
+  readonly account: string;
+  readonly method: string;
+  readonly seat: string;
+}
+
+// ---- 입력의 확인 ----
+
+const accountOf = (value: unknown) => str(value, ACCOUNT, "account");
+const methodOf = (value: unknown) => oneOf(value, AUTH_METHODS, "method");
+const seatOf = (value: unknown) => oneOf(value, ACCOUNT_SEATS, "seat");
+const maybe = <T>(value: unknown, read: (value: unknown) => T): T | null => (value === null ? null : read(value));
+
+// 앞날의 때를 받으면 그때까지 오는 진짜 실패와 성공이 모두 더 오래된 것이 된다.
+function past(at: number, now: number, where: string): void {
+  if (at > now) throw new LedgerInputError(`${where}: 앞날이다`);
+}
+
+function blockOf(value: unknown, failedAt: number): AccountBlock {
+  const state = oneOf((value as { state?: unknown } | null)?.state, STATES, "block.state");
+  if (state === "locked") {
+    exact(value, ["state"], "block");
+    return { state };
+  }
+  if (state === "waiting") {
+    const v = exact(value, ["state", "seat", "since"], "block");
+    if (v.since !== failedAt) throw new LedgerInputError("block.since: 실패한 때와 다르다");
+    return { state, seat: seatOf(v.seat), since: failedAt };
+  }
+  const recheckAt = time(exact(value, ["state", "recheckAt"], "block").recheckAt, "block.recheckAt");
+  if (recheckAt <= failedAt) throw new LedgerInputError("block.recheckAt: 실패한 때보다 늦어야 한다");
+  return { state, recheckAt };
+}
+
+export function failureInput(input: AccountFailureInput): AccountFailureInput {
+  const v = exact(input, ["runId", "cause", "block", "failedAt", "now"], "recordAccountFailure");
+  const failedAt = time(v.failedAt, "failedAt");
+  const block = blockOf(v.block, failedAt);
+  const cause = maybe(v.cause, String);
+  if (!AUTH_METHODS.some((method) => fits(method, block.state, cause))) throw new LedgerInputError("cause: 그 상태의 까닭이 아니다");
+  return { runId: str(v.runId, UUID, "runId"), cause, block, failedAt, now: time(v.now, "now") };
+}
+
+export function successInput(input: AccountSuccessInput): AccountSuccessInput {
+  const v = exact(input, ["runId", "succeededAt", "now"], "recordAccountSuccess");
+  return { runId: str(v.runId, UUID, "runId"), succeededAt: time(v.succeededAt, "succeededAt"), now: time(v.now, "now") };
+}
+
+export function lockInput(input: { account: string; method: AccountMethod; now: number }) {
+  const v = exact(input, ["account", "method", "now"], "releaseAccountLock");
+  return { account: accountOf(v.account), method: methodOf(v.method), now: time(v.now, "now") };
+}
+
+export function waitInput(input: { account: string; method: AccountMethod; seat: AccountSeat; now: number }) {
+  const v = exact(input, ["account", "method", "seat", "now"], "releaseAccountWait");
+  return { account: accountOf(v.account), method: methodOf(v.method), seat: seatOf(v.seat), now: time(v.now, "now") };
+}
+
+export function pickInput(input: AccountPickInput): AccountPickInput {
+  const v = exact(input, ["seat", "account", "method", "pickedAt", "until", "now"], "setAccountPick");
+  const pickedAt = time(v.pickedAt, "pickedAt");
+  const until = time(v.until, "until");
+  past(pickedAt, time(v.now, "now"), "pickedAt");
+  if (until <= pickedAt) throw new LedgerInputError("until: 고른 때보다 늦어야 한다");
+  return { seat: seatOf(v.seat), account: accountOf(v.account), method: methodOf(v.method), pickedAt, until, now: v.now as number };
+}
+
+export function pickSeat(input: { seat: AccountSeat }): AccountSeat {
+  return seatOf(exact(input, ["seat"], "clearAccountPick").seat);
+}
+
+export function grantInput(input: AccountGrantInput): AccountGrantInput {
+  const v = exact(input, ["account", "at", "precision", "source", "confirmedAt", "now"], "setAccountGrant");
+  const grant = grantOf(v);
+  past(grant.confirmedAt, time(v.now, "now"), "confirmedAt");
+  return { account: accountOf(v.account), ...grant, now: v.now as number };
+}
+
+function grantOf(v: Record<string, unknown>): AccountGrant {
+  const at = time(v.at, "at");
+  const precision = oneOf(v.precision, PRECISIONS, "precision");
+  if (precision === "date" && at % DAY !== 0) throw new LedgerInputError("at: 날짜만 알면 그날의 00:00 UTC다");
+  return { at, precision, source: oneOf(v.source, ACCOUNT_GRANT_SOURCES, "source"), confirmedAt: time(v.confirmedAt, "confirmedAt") };
+}
+
+export function grantAccount(input: { account: string }): string {
+  return accountOf(exact(input, ["account"], "accountGrant").account);
+}
+
+export function candidatesInput(input: AccountCandidatesInput): AccountCandidatesInput {
+  const v = exact(input, ["seat", "registered"], "accountCandidates");
+  if (!Array.isArray(v.registered)) throw new LedgerInputError("registered: 목록이 아니다");
+  const registered = v.registered.map((entry: unknown) => {
+    const e = exact(entry, ["account", "method", "enabled"], "registered");
+    return { account: accountOf(e.account), method: methodOf(e.method), enabled: bool(e.enabled, "enabled") };
+  });
+  if (new Set(registered.map(keyOf)).size !== registered.length) throw new LedgerInputError("registered: 같은 계정·방식이 둘이다");
+  return { seat: seatOf(v.seat), registered };
+}
+
+// ---- 줄의 확인 ----
+
+interface StateRow {
+  account: string;
+  method: string;
+  state: string | null;
+  cause: string | null;
+  run_id: string | null;
+  failed_at: number | null;
+  recheck_at: number | null;
+  last_success_at: number | null;
+  released_at: number | null;
+}
+interface RefusalRow {
+  account: string;
+  method: string;
+  seat: string;
+  cause: string;
+  run_id: string;
+  refused_at: number;
+  released_at: number | null;
+}
+interface PickRow {
+  seat: string;
+  account: string;
+  method: string;
+  picked_at: number;
+  until_at: number;
+}
+
+// 읽지 못하는 줄을 건너뛰면 막힌 계정이 쓸 수 있는 것으로 보인다. 그래서 줄 하나가 깨지면 그 읽기나 쓰기 전체를 거절한다.
+function stored<T>(table: string, read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof LedgerInputError) throw new LedgerUnavailableError("corrupt", `${table}: 읽을 수 없는 줄(${error.message})`);
+    throw error;
+  }
+}
+function need(ok: boolean, what: string): void {
+  if (!ok) throw new LedgerInputError(what);
+}
+
+const stateOf = (row: StateRow) =>
+  stored("account_states", () => {
+    const at = (value: unknown) => time(value, "시각");
+    const [failedAt, recheckAt, lastSuccessAt, releasedAt] = [maybe(row.failed_at, at), maybe(row.recheck_at, at), maybe(row.last_success_at, at), maybe(row.released_at, at)];
+    const base = { account: accountOf(row.account), method: methodOf(row.method), failedAt: failedAt ?? 0, lastSuccessAt, releasedAt };
+    if (row.state === null) {
+      need(row.cause === null && row.run_id === null && failedAt === null && recheckAt === null, "상태 없는 줄의 칸");
+      return { ...base, block: null };
+    }
+    str(row.run_id, UUID, "run_id");
+    need(fits(base.method, row.state, row.cause) && failedAt !== null && releasedAt === null, "상태의 칸");
+    return { ...base, block: blockOf(recheckAt === null ? { state: row.state } : { state: row.state, recheckAt }, base.failedAt) };
+  });
+
+const refusalOf = (row: RefusalRow) =>
+  stored("account_refusals", () => {
+    const since = time(row.refused_at, "refused_at");
+    str(row.run_id, UUID, "run_id");
+    need(fits(row.method, "waiting", row.cause), "거절의 까닭");
+    const releasedAt = maybe(row.released_at, (value) => time(value, "released_at"));
+    need(releasedAt === null || releasedAt >= since, "거절보다 이른 해제");
+    return { account: accountOf(row.account), method: methodOf(row.method), releasedAt, block: { state: "waiting" as const, seat: seatOf(row.seat), since } };
+  });
+
+const pickOf = (row: PickRow) =>
+  stored("account_picks", () => {
+    const v = pickInput({ seat: row.seat, account: row.account, method: row.method, pickedAt: row.picked_at, until: row.until_at, now: row.picked_at } as AccountPickInput);
+    return { seat: v.seat, manual: { pick: { account: v.account, method: v.method }, pickedAt: v.pickedAt, until: v.until } };
+  });
+
+// ---- 읽기 ----
+
+const keyOf = (ref: { account: string; method: string }) => `${ref.account}/${ref.method}`;
+
+// 등록 목록에 없는 계정의 줄도 꺼진 계정으로 싣는다. 빼면 그 계정의 거절이 사라져 거절당한 역할이 다음 계정으로 간다.
+export function readCandidates(db: Database, { seat, registered }: AccountCandidatesInput): AccountCandidates {
+  const entries = new Map(registered.map((entry) => [keyOf(entry), { ...entry, blocks: [] as AccountBlock[] }]));
+  const states = (db.query("SELECT * FROM account_states ORDER BY account, method").all() as StateRow[]).map(stateOf);
+  const refusals = (db.query("SELECT * FROM account_refusals ORDER BY account, method, seat").all() as RefusalRow[]).map(refusalOf).filter((row) => row.releasedAt === null);
+  for (const { account, method, block } of [...states, ...refusals]) {
+    if (block === null) continue;
+    const entry = entries.get(keyOf({ account, method })) ?? { account, method, enabled: false, blocks: [] };
+    entry.blocks.push(block);
+    entries.set(keyOf(entry), entry);
+  }
+  const picks = (db.query("SELECT * FROM account_picks ORDER BY seat").all() as PickRow[]).map(pickOf);
+  return { accounts: [...entries.values()], manual: picks.find((row) => row.seat === seat)?.manual ?? null };
+}
+
+export function readGrant(db: Database, account: string): AccountGrant | null {
+  const row = db.query("SELECT due_at AS at, precision, source, confirmed_at AS confirmedAt FROM account_grants WHERE account = ?").get(account) as Record<string, unknown> | null;
+  return row === null ? null : stored("account_grants", () => grantOf(row));
+}
+
+// ---- 쓰기 ----
+
+const readState = (db: Database, run: RunAccount) => {
+  const row = db.query("SELECT * FROM account_states WHERE account = ? AND method = ?").get(run.account, run.method) as StateRow | null;
+  return row === null ? null : stateOf(row);
+};
+
+function putState(db: Database, run: RunAccount, row: Omit<StateRow, "account" | "method">): void {
+  db.query(
+    `INSERT INTO account_states (account, method, state, cause, run_id, failed_at, recheck_at, last_success_at, released_at)
+     VALUES ($account, $method, $state, $cause, $run_id, $failed_at, $recheck_at, $last_success_at, $released_at)
+     ON CONFLICT (account, method) DO UPDATE SET state = excluded.state, cause = excluded.cause, run_id = excluded.run_id, failed_at = excluded.failed_at,
+       recheck_at = excluded.recheck_at, last_success_at = excluded.last_success_at, released_at = excluded.released_at`,
+  ).run({ account: run.account, method: run.method, ...row });
+}
+
+// 그 실행의 계정과 역할에 맞는 실패인가. 구독의 까닭을 API 키 실행에 적으면 엉뚱한 방식이 막힌다.
+export function failureFitsRun({ cause, block }: AccountFailureInput, run: RunAccount): boolean {
+  return fits(run.method, block.state, cause) && (block.state !== "waiting" || block.seat === run.seat);
+}
+
+// 상태나 거절이 바뀌었는가를 돌려준다. 이미 적은 실패, 더 오래된 실패, 잠긴 뒤의 다른 실패는 바꾸지 않는다.
+export function recordFailure(db: Database, run: RunAccount, { cause, block, failedAt, now }: AccountFailureInput): boolean {
+  if (block.state === "waiting") {
+    const row = db.query("SELECT * FROM account_refusals WHERE account = ? AND method = ? AND seat = ?").get(run.account, run.method, run.seat) as RefusalRow | null;
+    const before = row === null ? null : refusalOf(row);
+    if (before !== null && failedAt <= Math.max(before.block.since, before.releasedAt ?? 0)) return false;
+    past(failedAt, now, "failedAt");
+    db.query(
+      `INSERT INTO account_refusals (account, method, seat, cause, run_id, refused_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (account, method, seat) DO UPDATE SET cause = excluded.cause, run_id = excluded.run_id, refused_at = excluded.refused_at, released_at = NULL`,
+    ).run(run.account, run.method, run.seat, cause, run.runId, failedAt);
+    return true;
+  }
+  const before = readState(db, run);
+  // 같은 때의 성공과 실패는 적은 차례와 상관없이 실패가 남는다.
+  if (before !== null && (failedAt <= Math.max(before.failedAt, before.releasedAt ?? 0) || failedAt < (before.lastSuccessAt ?? 0))) return false;
+  past(failedAt, now, "failedAt");
+  if (before?.block?.state === "locked" && block.state !== "locked") return false;
+  putState(db, run, {
+    state: block.state,
+    cause,
+    run_id: run.runId,
+    failed_at: failedAt,
+    recheck_at: block.state === "locked" ? null : block.recheckAt,
+    last_success_at: before?.lastSuccessAt ?? null,
+    released_at: null,
+  });
+  return true;
+}
+
+// 시각이 있는 상태를 지웠는가를 돌려준다. 잠금과 거절은 성공으로 풀리지 않는다.
+export function recordSuccess(db: Database, run: RunAccount, { succeededAt, now }: AccountSuccessInput): boolean {
+  const before = readState(db, run);
+  if (before !== null && succeededAt <= (before.lastSuccessAt ?? 0)) return false;
+  past(succeededAt, now, "succeededAt");
+  if (before === null || before.block === null || (before.block.state !== "locked" && succeededAt > before.failedAt)) {
+    putState(db, run, { state: null, cause: null, run_id: null, failed_at: null, recheck_at: null, last_success_at: succeededAt, released_at: before?.releasedAt ?? null });
+    return before !== null && before.block !== null;
+  }
+  db.query("UPDATE account_states SET last_success_at = ? WHERE account = ? AND method = ?").run(succeededAt, run.account, run.method);
+  return false;
+}
+
+// 해제 둘은 푼 때를 실패한 때보다 이르게 적지 않는다. 시계가 물러난 뒤의 해제도 그 실패까지 풀어야 한다.
+export function releaseLock(db: Database, { account, method, now }: ReturnType<typeof lockInput>): boolean {
+  const sql = `UPDATE account_states SET state = NULL, cause = NULL, run_id = NULL, failed_at = NULL, recheck_at = NULL, released_at = MAX(?, failed_at)
+    WHERE account = ? AND method = ? AND state = 'locked'`;
+  return db.query(sql).run(now, account, method).changes === 1;
+}
+
+export function releaseWait(db: Database, { account, method, seat, now }: ReturnType<typeof waitInput>): boolean {
+  const sql = "UPDATE account_refusals SET released_at = MAX(?, refused_at) WHERE account = ? AND method = ? AND seat = ? AND released_at IS NULL";
+  return db.query(sql).run(now, account, method, seat).changes === 1;
+}
+
+export function setPick(db: Database, { seat, account, method, pickedAt, until }: AccountPickInput): void {
+  db.query("INSERT OR REPLACE INTO account_picks (seat, account, method, picked_at, until_at) VALUES (?, ?, ?, ?, ?)").run(seat, account, method, pickedAt, until);
+}
+
+export function clearPick(db: Database, seat: AccountSeat): boolean {
+  return db.query("DELETE FROM account_picks WHERE seat = ?").run(seat).changes === 1;
+}
+
+export function setGrant(db: Database, { account, at, precision, source, confirmedAt }: AccountGrantInput): void {
+  db.query("INSERT OR REPLACE INTO account_grants (account, due_at, precision, source, confirmed_at) VALUES (?, ?, ?, ?, ?)").run(account, at, precision, source, confirmedAt);
+}

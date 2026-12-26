@@ -1,0 +1,434 @@
+// 계정 상태(판 20)의 쓰기와 읽기: 무엇이 남고 무엇이 풀리는지, 다시 연 뒤에도 같은 후보가 나오는지.
+// 실패는 실제 판정(judgeFailure)과 계산(blockAfter)의 결과로 적고, 읽은 값은 그대로 chooseCandidate에 넣는다.
+import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { type AccountEntry, type AccountFailureInput, type AccountMethod, type AccountSeat, type Ledger, LedgerInputError } from "../../src/ledger/index.ts";
+import { type AccountOrder, type AccountStatus, type Block, blockAfter, chooseCandidate, type ManualPick, recheckAt } from "../../src/supervisor/accounts/choose.ts";
+import { type FailureSignal, judgeFailure } from "../../src/supervisor/accounts/judge.ts";
+import { digest, id, must, NOW, open, ready, session, tempDir, tempPath, worker } from "./helpers.ts";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const REFS = [
+  { account: "first", method: "subscription" },
+  { account: "second", method: "subscription" },
+  { account: "second", method: "api_key" },
+] as const satisfies readonly { account: string; method: AccountMethod }[];
+type Ref = { account: string; method: AccountMethod };
+const [FIRST, SECOND, SECOND_API] = REFS;
+const ORDER: AccountOrder = { credits: ["second"], subscriptions: ["first", "second"], creditsEnabled: true };
+const REGISTERED = REFS.map((ref) => ({ ...ref, enabled: true }));
+
+const admit = (ledger: Ledger, ref: Ref, seat: AccountSeat = "diagnosis", revision = "cred-1"): string => {
+  const credential = { ...ref, revision, digest: digest(revision) };
+  return must(ledger.admitRun(seat === "orchestrator" ? session({ credential }) : worker({ role: seat, credential }))).run.runId;
+};
+const read = (ledger: Ledger, seat: AccountSeat = "diagnosis", registered = REGISTERED) => {
+  const got = ledger.accountCandidates({ seat, registered });
+  if (!got.known) throw new Error(got.reason);
+  return got.value;
+};
+const blocksOf = (ledger: Ledger, ref: Ref) => read(ledger).accounts.find((row) => row.account === ref.account && row.method === ref.method)?.blocks;
+const choose = (ledger: Ledger, now: number, seat: AccountSeat = "diagnosis", order = ORDER) => chooseCandidate({ seat, order, ...read(ledger, seat), now });
+const picked = (choice: ReturnType<typeof choose>) => (choice.kind === "candidate" ? `${choice.candidate.account}/${choice.candidate.method}` : choice.reason);
+
+const hook = (error: string): FailureSignal => ({ tool: "interactive", event: "StopFailure", error });
+const headless = (assistant: object, last: object, rateLimit: unknown = null): FailureSignal => ({
+  tool: "headless",
+  exit: "failed",
+  assistant: { type: "assistant", ...assistant },
+  last: { type: "result", subtype: "success", is_error: true, terminal_reason: "api_error", ...last },
+  rateLimit,
+});
+const API_AUTH = headless({ error: "authentication_failed", api_error_type: "authentication_error" }, { api_error_status: 401 });
+const API_402: FailureSignal = { tool: "opencode", exit: "failed", event: { type: "error", error: { type: "provider.quota", status: 402 } } };
+const SPEND: FailureSignal = {
+  tool: "opencode",
+  exit: "failed",
+  event: {
+    type: "error",
+    error: {
+      type: "provider.invalid-request",
+      status: 400,
+      response: { body: JSON.stringify({ error: { type: "invalid_request_error", message: "You have reached your specified workspace API usage limits. You will regain access on 2027-02-01 at 00:00 UTC." } }) },
+    },
+  },
+};
+
+// 실패를 판정해 적을 값. 판정에 지급 예정이 필요하면 장부에서 읽는다.
+function failure(ledger: Ledger, runId: string, ref: Ref, seat: AccountSeat, signal: FailureSignal, failedAt: number, now = failedAt): AccountFailureInput {
+  const verdict = judgeFailure(ref.method, signal);
+  const grant = ledger.accountGrant({ account: ref.account });
+  if (!grant.known) throw new Error(grant.reason);
+  const block = blockAfter(verdict, seat, failedAt, grant.value);
+  if (block === null) throw new Error(`상태를 남기지 않는 판정: ${verdict.cause}`);
+  return { runId, cause: verdict.cause, block, failedAt, now };
+}
+const fail = (ledger: Ledger, ref: Ref, signal: FailureSignal, failedAt: number, seat: AccountSeat = "diagnosis", now = failedAt) => {
+  const input = failure(ledger, admit(ledger, ref, seat), ref, seat, signal, failedAt, now);
+  return { input, changed: must(ledger.recordAccountFailure(input)).changed };
+};
+const succeed = (ledger: Ledger, ref: Ref, succeededAt: number, revision?: string) =>
+  must(ledger.recordAccountSuccess({ runId: admit(ledger, ref, "diagnosis", revision), succeededAt, now: succeededAt })).cleared;
+
+function reopener() {
+  const path = tempPath();
+  let ledger = ready(open(path));
+  return {
+    path,
+    get ledger() {
+      return ledger;
+    },
+    reopen(now = NOW) {
+      ledger.close();
+      ledger = ready(open(path, { clock: () => now }));
+      return ledger;
+    },
+  };
+}
+
+// ---- 임의의 차례 ----
+
+function random(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+// 신호마다 남아야 할 상태. 제품의 계산을 부르지 않고 손으로 적는다.
+const SIGNALS: { method: AccountMethod; signal: FailureSignal; state: "locked" | "waiting" | "timed"; name?: Exclude<Block["state"], "locked" | "waiting">; after?: number; until?: number }[] = [
+  { method: "subscription", signal: hook("rate_limit"), state: "timed", name: "limited", after: 30 * MINUTE },
+  { method: "subscription", signal: hook("authentication_failed"), state: "locked" },
+  { method: "subscription", signal: hook("oauth_org_not_allowed"), state: "waiting" },
+  { method: "subscription", signal: hook("billing_error"), state: "waiting" },
+  { method: "api_key", signal: API_AUTH, state: "locked" },
+  { method: "api_key", signal: API_402, state: "timed", name: "held", after: DAY },
+  { method: "api_key", signal: SPEND, state: "timed", name: "spend_limited", until: Date.UTC(2027, 1, 1) },
+];
+
+test("임의의 차례로 적고 다시 연 장부의 후보는, 장부 없이 따로 센 모형의 후보와 같다", () => {
+  const seen = { candidate: 0, account_waiting: 0, all_blocked: 0, no_candidate: 0, clock_invalid: 0, manual: 0, ignored: 0 };
+  for (let seed = 1; seed <= 40; seed++) {
+    const next = random(seed);
+    const pick = <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)] as T;
+    const box = reopener();
+    const seats = ["diagnosis", "orchestrator"] as const;
+    const runs = new Map<string, string>();
+    for (const ref of REFS) for (const seat of seats) if (seat === "diagnosis" || ref.method === "subscription") runs.set(`${ref.account}/${ref.method}/${seat}`, admit(box.ledger, ref, seat));
+    // 모형: 계정·방식의 상태 하나와 그 때, 역할의 거절, 그리고 이보다 앞선 실패는 듣지 않는 때.
+    const rows = new Map(REFS.map((ref) => [`${ref.account}/${ref.method}`, { ref, block: null as Block | null, at: 0, success: 0, deaf: 0 }]));
+    const waits = new Map<string, { ref: Ref; seat: AccountSeat; since: number; deaf: number; on: boolean }>();
+    const manual = new Map<AccountSeat, ManualPick>();
+    const past: (() => void)[] = [];
+    let now = NOW;
+    for (let step = 0; step < 40; step++) {
+      now += Math.floor(next() * HOUR);
+      const at = now - Math.floor(next() * 3 * HOUR);
+      const seat = pick(seats);
+      const ref = pick(seat === "orchestrator" ? [FIRST, SECOND] : REFS);
+      const name = `${ref.account}/${ref.method}`;
+      const row = rows.get(name)!;
+      const runId = runs.get(`${name}/${seat}`)!;
+      const roll = next();
+      if (roll < 0.45) {
+        const kind = pick(SIGNALS.filter((s) => s.method === ref.method));
+        const input = failure(box.ledger, runId, ref, seat, kind.signal, at, now);
+        const apply = () => {
+          const { changed } = must(box.ledger.recordAccountFailure({ ...input, now }));
+          let expected = false;
+          if (kind.state === "waiting") {
+            const key = `${name}/${seat}`;
+            const wait = waits.get(key) ?? { ref, seat, since: 0, deaf: 0, on: false };
+            expected = at > wait.since && at > wait.deaf;
+            if (expected) waits.set(key, { ...wait, since: at, on: true });
+          } else {
+            const stale = (row.block !== null && at <= row.at) || at <= row.deaf || at < row.success;
+            expected = !stale && !(row.block?.state === "locked" && kind.state !== "locked");
+            if (expected) Object.assign(row, { at, block: kind.state === "locked" ? { state: "locked" } : { state: kind.name, recheckAt: kind.until ?? at + kind.after! } });
+          }
+          expect(changed, `${seed}/${step} ${name} ${kind.state}`).toBe(expected);
+          if (!changed) seen.ignored += 1;
+        };
+        apply();
+        past.push(apply);
+      } else if (roll < 0.6) {
+        const cleared = row.block !== null && row.block.state !== "locked" && at > row.at;
+        expect(must(box.ledger.recordAccountSuccess({ runId, succeededAt: at, now })).cleared).toBe(cleared);
+        row.success = Math.max(row.success, at);
+        if (cleared) row.block = null;
+      } else if (roll < 0.68) {
+        expect(must(box.ledger.releaseAccountLock({ ...ref, now })).released).toBe(row.block?.state === "locked");
+        if (row.block?.state === "locked") Object.assign(row, { block: null, deaf: now });
+      } else if (roll < 0.76) {
+        const wait = waits.get(`${name}/${seat}`);
+        expect(must(box.ledger.releaseAccountWait({ ...ref, seat, now })).released).toBe(wait?.on === true);
+        if (wait?.on) Object.assign(wait, { on: false, deaf: now });
+      } else if (roll < 0.84) {
+        const chosen = { pickedAt: at, until: at + Math.ceil(next() * 40 * HOUR) };
+        must(box.ledger.setAccountPick({ seat, ...ref, ...chosen, now }));
+        manual.set(seat, { pick: { ...ref }, ...chosen });
+      } else if (roll < 0.88) {
+        expect(must(box.ledger.clearAccountPick({ seat })).cleared).toBe(manual.delete(seat));
+      } else if (past.length > 0) {
+        pick(past)();
+      }
+      if (next() < 0.2 || step === 39) {
+        box.reopen(now);
+        compare(now);
+      }
+    }
+    function compare(at: number): void {
+      const accounts: AccountStatus[] = [...rows.values()].map(({ ref, block }) => ({
+        ...ref,
+        enabled: true,
+        blocks: [...(block === null ? [] : [block]), ...[...waits.values()].filter((w) => w.on && w.ref.account === ref.account && w.ref.method === ref.method).map((w): Block => ({ state: "waiting", seat: w.seat, since: w.since }))],
+      }));
+      for (const seat of seats) for (const later of [0, HOUR, 2 * DAY, 30 * DAY]) {
+        const expected = chooseCandidate({ seat, order: ORDER, accounts, manual: manual.get(seat) ?? null, now: at + later });
+        expect(choose(box.ledger, at + later, seat), `${seed} ${seat} +${later}`).toEqual(expected);
+        seen[expected.kind === "candidate" ? "candidate" : expected.reason] += 1;
+        if (expected.manual === "used") seen.manual += 1;
+      }
+    }
+  }
+  // 모형이 한쪽 갈래만 지나면 대조가 빈다.
+  for (const kind of ["candidate", "account_waiting", "all_blocked", "manual", "ignored"] as const) expect(seen[kind], kind).toBeGreaterThan(5);
+}, 60_000);
+
+// ---- 풀리지 않는 것과 푸는 것 ----
+
+test("잠금은 성공, 뒤의 한도, 재시작, 새 자격 판, 지급 예정의 경과로 풀리지 않고 관리자의 해제로만 풀린다. 같은 계정의 다른 방식은 막지 않는다", () => {
+  const box = reopener();
+  for (const [ref, signal] of [[FIRST, hook("authentication_failed")], [SECOND_API, API_AUTH]] as const) {
+    must(box.ledger.setAccountGrant({ account: ref.account, at: NOW + DAY, precision: "time", source: "console_expiry", confirmedAt: NOW, now: NOW }));
+    expect(fail(box.ledger, ref, signal, NOW).changed).toBe(true);
+    expect(succeed(box.ledger, ref, NOW + 1)).toBe(false);
+    expect(fail(box.ledger, ref, ref.method === "subscription" ? hook("rate_limit") : API_402, NOW + 2).changed).toBe(false);
+    box.reopen(NOW + 60 * DAY);
+    expect(succeed(box.ledger, ref, NOW + 3, "cred-2")).toBe(false);
+    expect(must(box.ledger.releaseAccountWait({ ...ref, seat: "diagnosis", now: NOW + 60 * DAY })).released).toBe(false);
+    expect(blocksOf(box.ledger, ref)).toEqual([{ state: "locked" }]);
+  }
+  expect(blocksOf(box.ledger, SECOND)).toEqual([]);
+  expect(picked(choose(box.ledger, NOW + 60 * DAY))).toBe("second/subscription");
+  expect(must(box.ledger.releaseAccountLock({ ...SECOND_API, now: NOW + 60 * DAY })).released).toBe(true);
+  expect(must(box.ledger.releaseAccountLock({ ...SECOND_API, now: NOW + 60 * DAY })).released).toBe(false);
+  expect(picked(choose(box.reopen(), NOW + 60 * DAY))).toBe("second/api_key");
+  expect(blocksOf(box.ledger, FIRST)).toEqual([{ state: "locked" }]);
+});
+
+test("역할의 대기는 성공, 한도, 잠금 해제, 재시작, 새 자격 판, 시간으로 풀리지 않고 그 역할의 해제로만 풀린다", () => {
+  const box = reopener();
+  const wait = (seat: AccountSeat, since: number): Block => ({ state: "waiting", seat, since });
+  fail(box.ledger, SECOND, hook("oauth_org_not_allowed"), NOW, "diagnosis");
+  fail(box.ledger, SECOND, hook("billing_error"), NOW + 1, "orchestrator");
+  // 더 늦은 거절은 때를 앞으로 옮긴다. 그 사이에 고른 수동 선택이 예외가 되면 안 된다.
+  expect(fail(box.ledger, SECOND, hook("account_on_hold"), NOW + 5, "diagnosis").changed).toBe(true);
+  succeed(box.ledger, SECOND, NOW + 6);
+  fail(box.ledger, SECOND, hook("rate_limit"), NOW + 7);
+  expect(must(box.ledger.releaseAccountLock({ ...SECOND, now: NOW + 8 })).released).toBe(false);
+  succeed(box.reopen(NOW + 400 * DAY), SECOND, NOW + 9, "cred-2");
+  expect(blocksOf(box.ledger, SECOND)).toEqual([wait("diagnosis", NOW + 5), wait("orchestrator", NOW + 1)]);
+  for (const seat of ["diagnosis", "orchestrator"] as const) expect(picked(choose(box.ledger, NOW + 400 * DAY, seat))).toBe("account_waiting");
+  expect(must(box.ledger.releaseAccountWait({ ...SECOND, seat: "diagnosis", now: NOW + 10 })).released).toBe(true);
+  expect(must(box.ledger.releaseAccountWait({ ...SECOND, seat: "diagnosis", now: NOW + 11 })).released).toBe(false);
+  expect(blocksOf(box.reopen(), SECOND)).toEqual([wait("orchestrator", NOW + 1)]);
+  expect(picked(choose(box.ledger, NOW + DAY))).toBe("second/api_key");
+});
+
+test("성공은 그보다 앞선 시각 상태 넷을 지우고, 더 늦거나 같은 때의 실패는 남긴다", () => {
+  const { ledger } = reopener();
+  const exhausted = (failedAt: number) => must(ledger.recordAccountFailure({ runId: admit(ledger, SECOND_API), cause: null, block: { state: "exhausted", recheckAt: failedAt + DAY }, failedAt, now: failedAt }));
+  const cases: [Ref, (at: number) => unknown, Block["state"]][] = [
+    [FIRST, (at) => fail(ledger, FIRST, hook("rate_limit"), at), "limited"],
+    [SECOND_API, (at) => fail(ledger, SECOND_API, SPEND, at), "spend_limited"],
+    [SECOND_API, (at) => fail(ledger, SECOND_API, API_402, at), "held"],
+    [SECOND_API, exhausted, "exhausted"],
+  ];
+  let at = NOW;
+  for (const [ref, failAt, state] of cases) {
+    at += HOUR;
+    failAt(at);
+    for (const early of [at - 1, at]) expect(succeed(ledger, ref, early), state).toBe(false);
+    expect(blocksOf(ledger, ref), state).toMatchObject([{ state }]);
+    expect(succeed(ledger, ref, at + 1), state).toBe(true);
+    expect(blocksOf(ledger, ref), state).toEqual([]);
+  }
+  // 성공을 먼저 적었어도 같은 때의 실패는 남는다.
+  succeed(ledger, SECOND, NOW + 5);
+  // 늦게 온 더 이른 성공은 마지막 성공을 되돌리지 않는다.
+  expect(succeed(ledger, SECOND, NOW + 3)).toBe(false);
+  expect(fail(ledger, SECOND, hook("rate_limit"), NOW + 4).changed).toBe(false);
+  expect(fail(ledger, SECOND, hook("rate_limit"), NOW + 5).changed).toBe(true);
+});
+
+test("같은 실패를 다시 적으면 한 번과 같고, 해제나 성공 뒤에 다시 와도 되살아나지 않는다. 새 실패는 다시 막는다", () => {
+  const box = reopener();
+  const lock = fail(box.ledger, FIRST, hook("authentication_failed"), NOW).input;
+  const wait = fail(box.ledger, SECOND, hook("oauth_org_not_allowed"), NOW).input;
+  const held = fail(box.ledger, SECOND_API, API_402, NOW).input;
+  const before = read(box.ledger);
+  const again = (ledger: Ledger, now: number) => [lock, wait, held].map((input) => must(ledger.recordAccountFailure({ ...input, now })).changed);
+  expect(again(box.ledger, NOW + 1)).toEqual([false, false, false]);
+  expect(read(box.ledger)).toEqual(before);
+  must(box.ledger.releaseAccountLock({ ...FIRST, now: NOW + 2 }));
+  must(box.ledger.releaseAccountWait({ ...SECOND, seat: "diagnosis", now: NOW + 2 }));
+  succeed(box.ledger, SECOND_API, NOW + 2);
+  expect(again(box.reopen(), NOW + 3)).toEqual([false, false, false]);
+  expect(read(box.ledger).accounts.flatMap((row) => row.blocks)).toEqual([]);
+  // 다른 실행의 실패라도 해제와 같거나 이르면 관리자가 이미 본 막힘이다.
+  for (const [ref, signal] of [[FIRST, hook("authentication_failed")], [SECOND, hook("oauth_org_not_allowed")]] as const) expect(fail(box.ledger, ref, signal, NOW + 2).changed).toBe(false);
+  expect(fail(box.ledger, FIRST, hook("authentication_failed"), NOW + 4).changed).toBe(true);
+  expect(fail(box.ledger, SECOND, hook("oauth_org_not_allowed"), NOW + 4).changed).toBe(true);
+  expect(read(box.ledger).accounts.flatMap((row) => row.blocks)).toEqual([{ state: "locked" }, { state: "waiting", seat: "diagnosis", since: NOW + 4 }]);
+});
+
+test("더 오래된 실패는 새 상태를 덮지 않고, 더 늦은 잠금은 한도를 덮는다", () => {
+  const { ledger } = reopener();
+  fail(ledger, FIRST, hook("rate_limit"), NOW + HOUR);
+  for (const signal of [hook("rate_limit"), hook("authentication_failed")]) expect(fail(ledger, FIRST, signal, NOW, "diagnosis", NOW + HOUR).changed).toBe(false);
+  expect(blocksOf(ledger, FIRST)).toEqual([{ state: "limited", recheckAt: NOW + HOUR + 30 * MINUTE }]);
+  expect(fail(ledger, FIRST, hook("authentication_failed"), NOW + HOUR + 1).changed).toBe(true);
+  expect(blocksOf(ledger, FIRST)).toEqual([{ state: "locked" }]);
+});
+
+test("시계가 물러난 뒤의 해제도 그 실패를 풀고, 되풀이된 실패는 앞날이어도 거절이 아니라 그대로다", () => {
+  const { ledger } = reopener();
+  const lock = fail(ledger, FIRST, hook("authentication_failed"), NOW).input;
+  const wait = fail(ledger, SECOND, hook("oauth_org_not_allowed"), NOW).input;
+  must(ledger.releaseAccountLock({ ...FIRST, now: NOW - HOUR }));
+  must(ledger.releaseAccountWait({ ...SECOND, seat: "diagnosis", now: NOW - HOUR }));
+  for (const input of [lock, wait]) expect(must(ledger.recordAccountFailure({ ...input, now: NOW - HOUR })).changed).toBe(false);
+  expect(read(ledger).accounts.flatMap((row) => row.blocks)).toEqual([]);
+});
+
+// ---- 지급 예정과 수동 선택 ----
+
+test("지급 예정이 20일인 계정의 소진은 다음 달 1일이 아니라 20일이 지난 뒤에 확인 대상이 된다", () => {
+  const box = reopener();
+  const grant = { at: Date.UTC(2027, 1, 20), precision: "date", source: "admin_input", confirmedAt: NOW } as const;
+  must(box.ledger.setAccountGrant({ account: "second", ...grant, now: NOW }));
+  expect(box.reopen().accountGrant({ account: "second" })).toEqual({ known: true, value: grant });
+  expect(box.ledger.accountGrant({ account: "first" })).toEqual({ known: true, value: null });
+  must(box.ledger.recordAccountFailure({ runId: admit(box.ledger, SECOND_API), cause: null, block: { state: "exhausted", recheckAt: recheckAt("exhausted", { failedAt: NOW, opensAt: null, grant }) }, failedAt: NOW, now: NOW }));
+  box.reopen();
+  for (const [now, expected] of [[Date.UTC(2027, 1, 1), "first/subscription"], [Date.UTC(2027, 1, 21) - 1, "first/subscription"], [Date.UTC(2027, 1, 21), "second/api_key"]] as const) expect(picked(choose(box.ledger, now))).toBe(expected);
+  must(box.ledger.setAccountGrant({ account: "second", at: NOW + 1, precision: "time", source: "console_expiry", confirmedAt: NOW, now: NOW }));
+  expect(box.ledger.accountGrant({ account: "second" })).toMatchObject({ value: { at: NOW + 1, precision: "time", source: "console_expiry" } });
+});
+
+test("수동 선택의 고른 때와 끝은 다시 연 뒤에도 그대로라, 거절 전에 고른 선택은 예외가 되지 않고 뒤에 고른 것만 끝까지 쓰인다", () => {
+  const box = reopener();
+  fail(box.ledger, FIRST, hook("oauth_org_not_allowed"), NOW + 10);
+  const set = (pickedAt: number, now: number) => must(box.ledger.setAccountPick({ seat: "diagnosis", ...SECOND, pickedAt, until: NOW + HOUR, now }));
+  set(NOW + 9, NOW + 20);
+  expect(read(box.reopen()).manual).toEqual({ pick: { ...SECOND }, pickedAt: NOW + 9, until: NOW + HOUR });
+  expect(picked(choose(box.ledger, NOW + 20))).toBe("account_waiting");
+  set(NOW + 11, NOW + 20);
+  box.reopen();
+  expect(picked(choose(box.ledger, NOW + HOUR - 1))).toBe("second/subscription");
+  expect(choose(box.ledger, NOW + HOUR)).toMatchObject({ reason: "account_waiting", manual: "expired" });
+  expect(read(box.ledger, "orchestrator").manual).toBeNull();
+  expect(must(box.ledger.clearAccountPick({ seat: "orchestrator" })).cleared).toBe(false);
+  expect(must(box.ledger.clearAccountPick({ seat: "diagnosis" })).cleared).toBe(true);
+  expect(read(box.reopen()).manual).toBeNull();
+});
+
+test("등록 목록에서 빠지거나 꺼진 계정의 거절도 읽힌다. 빠지면 거절당한 역할이 다음 계정으로 간다", () => {
+  const { ledger } = reopener();
+  fail(ledger, FIRST, hook("oauth_org_not_allowed"), NOW);
+  const registered = [{ ...SECOND, enabled: true }];
+  const got = read(ledger, "diagnosis", registered);
+  const unregistered: AccountEntry = { ...FIRST, enabled: false, blocks: [{ state: "waiting", seat: "diagnosis", since: NOW }] };
+  expect(got.accounts).toEqual([{ ...SECOND, enabled: true, blocks: [] }, unregistered]);
+  expect(picked(chooseCandidate({ seat: "diagnosis", order: ORDER, ...got, now: NOW }))).toBe("account_waiting");
+  expect(read(ledger, "diagnosis", [{ ...FIRST, enabled: false }]).accounts).toEqual([unregistered]);
+});
+
+// ---- 받지 않는 것 ----
+
+describe("거절", () => {
+  test("그 실행의 방식이나 역할에 맞지 않는 실패와 모르는 실행은 적지 않는다", () => {
+    const { ledger } = reopener();
+    const runId = admit(ledger, FIRST);
+    const refusal = (input: Partial<AccountFailureInput>) => ledger.recordAccountFailure({ runId, cause: "rate_limit", block: { state: "limited", recheckAt: NOW + 1 }, failedAt: NOW, now: NOW, ...input });
+    expect(refusal({ cause: "api_auth_failed", block: { state: "locked" } })).toEqual({ ok: false, reason: "reference_mismatch" });
+    expect(refusal({ cause: "access_policy", block: { state: "waiting", seat: "orchestrator", since: NOW } })).toEqual({ ok: false, reason: "reference_mismatch" });
+    expect(refusal({ runId: id() })).toEqual({ ok: false, reason: "unknown_run" });
+    expect(ledger.recordAccountSuccess({ runId: id(), succeededAt: NOW, now: NOW })).toEqual({ ok: false, reason: "unknown_run" });
+    expect(read(ledger).accounts.flatMap((row) => row.blocks)).toEqual([]);
+  });
+
+  test("꼴이 틀린 입력은 던진다", () => {
+    const { ledger } = reopener();
+    const runId = admit(ledger, FIRST);
+    const good: AccountFailureInput = { runId, cause: "rate_limit", block: { state: "limited", recheckAt: NOW + 1 }, failedAt: NOW, now: NOW };
+    const pick = { seat: "diagnosis", ...FIRST, pickedAt: NOW, until: NOW + 1, now: NOW } as const;
+    const grant = { account: "first", at: NOW, precision: "time", source: "console_expiry", confirmedAt: NOW, now: NOW } as const;
+    const bad: [string, () => unknown][] = [
+      ["모르는 까닭", () => ledger.recordAccountFailure({ ...good, cause: "quota" })],
+      ["상태와 다른 까닭", () => ledger.recordAccountFailure({ ...good, block: { state: "locked" } })],
+      ["빈 까닭", () => ledger.recordAccountFailure({ ...good, cause: "", block: { state: "exhausted", recheckAt: NOW + 1 } })],
+      ["까닭 없음", () => ledger.recordAccountFailure({ ...good, cause: null })],
+      ["모르는 상태", () => ledger.recordAccountFailure({ ...good, block: { state: "paused" } as never })],
+      ["오류 원문의 칸", () => ledger.recordAccountFailure({ ...good, message: "본문" } as never)],
+      ["상태 안의 모르는 칸", () => ledger.recordAccountFailure({ ...good, cause: "subscription_auth_failed", block: { state: "locked", note: "본문" } as never })],
+      ["무효한 확인 때", () => ledger.recordAccountFailure({ ...good, block: { state: "limited", recheckAt: Number.NaN } })],
+      ["실패보다 늦지 않은 확인 때", () => ledger.recordAccountFailure({ ...good, block: { state: "limited", recheckAt: NOW } })],
+      ["거절의 때가 다름", () => ledger.recordAccountFailure({ ...good, cause: "access_policy", block: { state: "waiting", seat: "diagnosis", since: NOW - 1 } })],
+      ["앞날의 실패", () => ledger.recordAccountFailure({ ...good, now: NOW - 1 })],
+      ["앞날의 거절", () => ledger.recordAccountFailure({ ...good, cause: "access_policy", block: { state: "waiting", seat: "diagnosis", since: NOW }, now: NOW - 1 })],
+      ["앞날의 성공", () => ledger.recordAccountSuccess({ runId, succeededAt: NOW, now: NOW - 1 })],
+      ["끝이 없는 선택", () => ledger.setAccountPick({ ...pick, until: null } as never)],
+      ["고른 때가 없는 선택", () => ledger.setAccountPick({ ...pick, pickedAt: undefined } as never)],
+      ["고른 때에 끝나는 선택", () => ledger.setAccountPick({ ...pick, until: NOW })],
+      ["앞날에 고른 선택", () => ledger.setAccountPick({ ...pick, pickedAt: NOW + 1, until: NOW + 2 })],
+      ["모르는 역할의 선택", () => ledger.setAccountPick({ ...pick, seat: "admin" } as never)],
+      ["자정이 아닌 날짜", () => ledger.setAccountGrant({ ...grant, precision: "date" })],
+      ["모르는 출처", () => ledger.setAccountGrant({ ...grant, source: "mail" } as never)],
+      ["앞날에 확인한 예정", () => ledger.setAccountGrant({ ...grant, confirmedAt: NOW + 1 })],
+      ["이메일 꼴의 계정", () => ledger.setAccountGrant({ ...grant, account: "a@b.example" })],
+      ["두 번 등록된 계정", () => ledger.accountCandidates({ seat: "diagnosis", registered: [...REGISTERED, { ...FIRST, enabled: false }] })],
+      ["모르는 방식의 해제", () => ledger.releaseAccountLock({ account: "first", method: "oauth" as never, now: NOW })],
+      ["모르는 역할의 해제", () => ledger.releaseAccountWait({ ...FIRST, seat: "admin" as never, now: NOW })],
+    ];
+    for (const [name, call] of bad) expect(call, name).toThrow(LedgerInputError);
+    expect(read(ledger)).toEqual({ accounts: REGISTERED.map((entry) => ({ ...entry, blocks: [] })), manual: null });
+  });
+});
+
+test("장부가 한 번 실패하면 막는 쪽(실패)만 적고, 여는 쪽(성공, 해제, 선택, 지급 예정)은 적지 않는다", () => {
+  let broken = false;
+  const ledger = ready(open(tempPath(), { faults: { at: (point) => { if (broken && point === "read") throw new Error("주입한 실패"); } } }));
+  const input = failure(ledger, admit(ledger, FIRST), FIRST, "diagnosis", hook("authentication_failed"), NOW);
+  const runId = admit(ledger, SECOND);
+  broken = true;
+  expect(ledger.accountCandidates({ seat: "diagnosis", registered: REGISTERED })).toEqual({ known: false, reason: "db_error" });
+  broken = false;
+  expect(ledger.recordAccountFailure(input)).toEqual({ ok: true, changed: true });
+  const closed = { ok: false, reason: "ledger_unwritable" } as const;
+  expect(ledger.recordAccountSuccess({ runId, succeededAt: NOW, now: NOW })).toEqual(closed);
+  expect(ledger.releaseAccountLock({ ...FIRST, now: NOW })).toEqual(closed);
+  expect(ledger.releaseAccountWait({ ...FIRST, seat: "diagnosis", now: NOW })).toEqual(closed);
+  expect(ledger.setAccountPick({ seat: "diagnosis", ...FIRST, pickedAt: NOW, until: NOW + 1, now: NOW })).toEqual(closed);
+  expect(ledger.clearAccountPick({ seat: "diagnosis" })).toEqual(closed);
+  expect(ledger.setAccountGrant({ account: "first", at: NOW, precision: "time", source: "console_expiry", confirmedAt: NOW, now: NOW })).toEqual(closed);
+});
+
+test("사본으로 연 장부에도 잠금, 대기, 수동 선택, 지급 예정이 그대로 있다", () => {
+  const copy = join(tempDir(), "copy.db");
+  const { ledger } = reopener();
+  fail(ledger, FIRST, hook("authentication_failed"), NOW);
+  fail(ledger, SECOND, hook("oauth_org_not_allowed"), NOW);
+  must(ledger.setAccountPick({ seat: "diagnosis", ...SECOND_API, pickedAt: NOW, until: NOW + 1, now: NOW }));
+  must(ledger.setAccountGrant({ account: "second", at: NOW, precision: "time", source: "console_expiry", confirmedAt: NOW, now: NOW }));
+  must(ledger.createSnapshot({ path: copy, maxBytes: 10_000_000 }));
+  const restored = open(copy);
+  expect(read(restored)).toEqual(read(ledger));
+  expect(restored.accountGrant({ account: "second" })).toEqual(ledger.accountGrant({ account: "second" }));
+});

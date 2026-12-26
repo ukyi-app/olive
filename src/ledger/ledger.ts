@@ -44,6 +44,7 @@ import {
   TASK_CANCEL_REASONS,
 } from "../contract/v1/index.ts";
 import { MERGE_COMMIT } from "../contract/v2/index.ts";
+import * as accounts from "./accounts.ts";
 import { classify, describe, type Faults, LedgerUnavailableError, NO_FAULTS, type UnavailableReason } from "./errors.ts";
 import {
   ALERT_NAME,
@@ -6448,6 +6449,76 @@ export class Ledger {
       prNumber: row.pr_number === null ? null : safe(row.pr_number, "incident_diagnoses.pr_number"),
       outcome: row.outcome,
     }));
+  }
+
+  // ---- 계정 상태(판 20, ledger.md "계정 상태") ----
+
+  #runAccount(runId: string): accounts.RunAccount {
+    const row = this.#runRow(runId);
+    if (row === null) throw new Refuse("unknown_run");
+    return { runId, account: row.account, method: row.auth_method, seat: row.kind === "session" ? "orchestrator" : (row.role ?? "") };
+  }
+
+  // 판정이 남긴 상태 하나를 그 실행의 계정에 적는다. changed가 거짓이면 이미 적었거나 더 오래됐거나 잠긴 계정이라 그대로 둔 것이다.
+  recordAccountFailure(input: accounts.AccountFailureInput): { ok: true; changed: boolean } | Refused {
+    const failure = accounts.failureInput(input);
+    return this.#write("account_failure", "continue", () => {
+      const run = this.#runAccount(failure.runId);
+      if (!accounts.failureFitsRun(failure, run)) throw new Refuse("reference_mismatch");
+      return { ok: true as const, changed: accounts.recordFailure(this.#db, run, failure) };
+    });
+  }
+
+  // 그 실행의 실제 일이 성공했다. cleared가 참이면 시각이 있는 상태를 지웠다. 막는 쪽이 아니라 여는 쪽이라 실패한 장부에는 적지 않는다.
+  recordAccountSuccess(input: accounts.AccountSuccessInput): { ok: true; cleared: boolean } | Refused {
+    const success = accounts.successInput(input);
+    return this.#write("account_success", "new", () => ({ ok: true as const, cleared: accounts.recordSuccess(this.#db, this.#runAccount(success.runId), success) }));
+  }
+
+  // 관리자의 해제 둘. released가 거짓이면 그 잠금이나 대기가 없었다.
+  releaseAccountLock(input: { account: string; method: accounts.AccountMethod; now: number }): { ok: true; released: boolean } | Refused {
+    const lock = accounts.lockInput(input);
+    return this.#write("account_release", "new", () => ({ ok: true as const, released: accounts.releaseLock(this.#db, lock) }));
+  }
+
+  releaseAccountWait(input: { account: string; method: accounts.AccountMethod; seat: accounts.AccountSeat; now: number }): { ok: true; released: boolean } | Refused {
+    const wait = accounts.waitInput(input);
+    return this.#write("account_release", "new", () => ({ ok: true as const, released: accounts.releaseWait(this.#db, wait) }));
+  }
+
+  // 역할마다 하나라 앞 선택을 바꾼다.
+  setAccountPick(input: accounts.AccountPickInput): { ok: true } | Refused {
+    const pick = accounts.pickInput(input);
+    return this.#write("account_pick", "new", () => {
+      accounts.setPick(this.#db, pick);
+      return { ok: true as const };
+    });
+  }
+
+  // 자동 순서로 되돌린다. cleared가 거짓이면 선택이 없었다.
+  clearAccountPick(input: { seat: accounts.AccountSeat }): { ok: true; cleared: boolean } | Refused {
+    const seat = accounts.pickSeat(input);
+    return this.#write("account_pick", "new", () => ({ ok: true as const, cleared: accounts.clearPick(this.#db, seat) }));
+  }
+
+  // 이미 적힌 상태의 다시 확인할 때는 바꾸지 않는다. 다음 실패부터 쓰인다.
+  setAccountGrant(input: accounts.AccountGrantInput): { ok: true } | Refused {
+    const grant = accounts.grantInput(input);
+    return this.#write("account_grant", "new", () => {
+      accounts.setGrant(this.#db, grant);
+      return { ok: true as const };
+    });
+  }
+
+  accountGrant(query: { account: string }): Read<accounts.AccountGrant | null> {
+    const account = accounts.grantAccount(query);
+    return this.#read(() => accounts.readGrant(this.#db, account));
+  }
+
+  // 다음 후보를 고르는 계산(chooseCandidate)의 accounts와 manual. 줄 하나라도 읽지 못하면 전체가 { known: false }이고 장부를 고장으로 표시한다.
+  accountCandidates(query: accounts.AccountCandidatesInput): Read<accounts.AccountCandidates> {
+    const wanted = accounts.candidatesInput(query);
+    return this.#read(() => accounts.readCandidates(this.#db, wanted));
   }
 
   // 자체 후보의 보존 목록(물리 삭제의 근거). 등록마다 min(등록 기한, 지금 원문 만료)와 닫힘 표식(잊음 또는 닫힘 관측)을 낸다. 취소는
