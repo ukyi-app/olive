@@ -1,6 +1,7 @@
 // 부탁 하나를 원본, 작성, 수집, 검증의 차례로 지나게 하고 결과 하나를 돌려준다. 앞 단계가 실패하면 뒤 단계는 부르지 않는다.
 // 변경 묶음의 파일은 검증을 통과했을 때만 생긴다. 까닭의 표와 부르는 쪽이 갖출 것은 author.md에 있다.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { Result } from "../contract/v1/index.ts";
 import { literal, object, type Parsed, pattern } from "../contract/v1/schema.ts";
@@ -33,14 +34,18 @@ const REQUEST_SHAPE = {
 const parseRequest = object(REQUEST_SHAPE);
 type Request = Parsed<typeof REQUEST_SHAPE>;
 
+interface Target {
+  readonly id: number;
+  readonly command: string;
+}
 // 고칠 수 있는 저장소의 전부. 여기 없는 이름은 원본을 받기 전에 거절한다.
-const TARGETS: ReadonlyMap<string, { readonly id: number; readonly command: string }> = new Map([["ukyi-app/homelab-smoke", { id: HOMELAB_SMOKE, command: "smoke-test" }]]);
+const TARGETS: ReadonlyMap<string, Target> = new Map([["ukyi-app/homelab-smoke", { id: HOMELAB_SMOKE, command: "smoke-test" }]]);
 
 export interface RoleOptions {
   // 표준 입력으로 받은 바이트.
   readonly input: Uint8Array;
   readonly claudeBin: string;
-  // 이 실행만 쓰는 볼륨의 뿌리. 시작할 때와 끝날 때 비운다.
+  // 이 실행만 쓰는 볼륨의 뿌리. 시작할 때와 끝날 때 비운다. 링크를 지나지 않는 실제 경로여야 한다.
   readonly workRoot: string;
   readonly bundleFile: string;
   // 모델에게 숨길 경로. 대리의 링크 소켓이 든 폴더를 반드시 넣는다: 모델의 셸이 붙으면 실행기가 이 파드를 더 믿지 않는다.
@@ -98,21 +103,45 @@ async function settled(leftover: Steps["leftover"]): Promise<number | null> {
 }
 
 export async function runRole(options: RoleOptions, steps: Steps = STEPS): Promise<Result> {
-  let ending: Ending;
-  let bundle: Uint8Array | null = null;
-  try {
-    const request = requestOf(options);
-    if ((await steps.clear(options.workRoot).catch(() => null)) !== 0) stop("source", "work_not_cleared");
-    ({ ending, bundle } = await change(request, options, steps));
-  } catch (error) {
-    if (!(error instanceof Stopped)) throw error;
-    ending = error.ending;
-  }
-  // 남은 프로세스가 쓰는 중일 수 있으면 두고, 다음 실행의 첫 비우기에 맡긴다. 거기서 비우지 못하면 시작하지 않는다.
-  if (ending.stage !== "request" && (await steps.leftover()) === 0) await steps.clear(options.workRoot).catch(() => null);
-  if (bundle !== null) ending = options.signal.aborted ? { outcome: "failed", stage: "output", reason: "cancelled" } : save(ending, options.bundleFile, bundle, steps);
+  const ending = await run(options, steps).catch((error: unknown) => {
+    if (error instanceof Stopped) return error.ending;
+    throw error;
+  });
   return resultOf(ending, [options.auth.token]);
 }
+
+async function run(options: RoleOptions, steps: Steps): Promise<Ending> {
+  const { workRoot, bundleFile, signal } = options;
+  const { request, target } = requestOf(options);
+  // 비우기는 뿌리가 링크이면 따라가 다른 폴더를 비운다.
+  if ((await realpath(workRoot).catch(() => null)) !== workRoot) stop("source", "work_root_invalid");
+  if ((await steps.clear(workRoot).catch(() => null)) !== 0) stop("source", "work_not_cleared");
+
+  let made: Made;
+  try {
+    made = await change(request, target, options, steps);
+  } catch (error) {
+    if (!(error instanceof Stopped)) {
+      await cleanup(workRoot, steps).catch(() => null);
+      throw error;
+    }
+    made = { ending: error.ending, bundle: null };
+  }
+  // 묶음은 정리를 확인한 뒤에만 쓴다. 먼저 쓰면 정리에 실패한 실행의 묶음이 읽힐 수 있다.
+  const dirty = await cleanup(workRoot, steps);
+  // 이미 실패한 끝은 그 까닭이 먼저다.
+  if (dirty !== null) return made.ending.outcome === "failed" ? { ...made.ending, cleanup: dirty.reason } : { outcome: "failed", ...dirty };
+  if (made.bundle === null) return made.ending;
+  return signal.aborted ? { outcome: "failed", stage: "output", reason: "cancelled" } : save(made.ending, bundleFile, made.bundle, steps);
+}
+
+// 남은 프로세스가 0개이고 작업 볼륨이 비었으면 null이다. 프로세스가 쓰는 중일 수 있으면 지우지 않고, 다음 실행의 첫 비우기에 맡긴다.
+async function cleanup(workRoot: string, { leftover, clear }: Steps): Promise<{ readonly stage: Stage; readonly reason: string } | null> {
+  const left = await settled(leftover);
+  if (left !== 0) return { stage: "processes", reason: runningReason(left) };
+  return (await clear(workRoot).catch(() => null)) === 0 ? null : { stage: "output", reason: "work_not_cleared" };
+}
+const runningReason = (left: number | null): string => (left === null ? "author_unknown" : "author_running");
 
 function save(ending: Ending, path: string, bundle: Uint8Array, steps: Steps): Ending {
   try {
@@ -126,7 +155,7 @@ function save(ending: Ending, path: string, bundle: Uint8Array, steps: Steps): E
   }
 }
 
-function requestOf({ input, auth }: RoleOptions): Request {
+function requestOf({ input, auth }: RoleOptions): { readonly request: Request; readonly target: Target } {
   let request: Request;
   if (input.length > QUESTION_MAX_BYTES) return stop("request", "request_invalid");
   try {
@@ -134,16 +163,22 @@ function requestOf({ input, auth }: RoleOptions): Request {
   } catch {
     return stop("request", "request_invalid");
   }
-  if (!TARGETS.has(request.repository)) stop("request", "repository_refused");
+  const target = TARGETS.get(request.repository);
+  if (target === undefined) return stop("request", "repository_refused");
   // runAuthor도 거절하지만 그때는 원본을 이미 받은 뒤다.
   if (auth.method !== "subscription" || auth.token.startsWith("sk-ant-api")) stop("request", "auth_not_subscription");
-  return request;
+  return { request, target };
 }
 
-async function change(request: Request, options: RoleOptions, steps: Steps): Promise<{ readonly ending: Ending; readonly bundle: Uint8Array | null }> {
+interface Made {
+  readonly ending: Ending;
+  // 검증을 통과한 묶음. 그 밖에는 null이다.
+  readonly bundle: Uint8Array | null;
+}
+
+async function change(request: Request, target: Target, options: RoleOptions, steps: Steps): Promise<Made> {
   const { workRoot, signal, auth } = options;
   const { base_commit, base_tree } = request;
-  const target = TARGETS.get(request.repository)!;
   const [workspace, stateDir, check] = [join(workRoot, "source"), join(workRoot, "state"), join(workRoot, "check")];
 
   const { files, leaves } = await source(request, workspace, options, steps);
@@ -157,7 +192,7 @@ async function change(request: Request, options: RoleOptions, steps: Steps): Pro
 
   // 살아 있는 것이 있으면 모으는 동안과 검증하는 동안 파일이 바뀔 수 있다.
   const left = await settled(steps.leftover);
-  if (left !== 0) stop("processes", left === null ? "author_unknown" : "author_running");
+  if (left !== 0) stop("processes", runningReason(left));
 
   const collected = await steps.collect({ folder: workspace, repository: target.id, base_commit, base: leaves, ...publication(output) }, [], signal);
   if (collected.state === "rejected") return stop("collect", collected.reason, { path: collected.path, code: collected.code });
@@ -172,7 +207,7 @@ async function change(request: Request, options: RoleOptions, steps: Steps): Pro
     [],
     signal,
   );
-  if (verified.state !== "receipt") return stop("verify", verified.reason, { path: verified.path, code: verified.code, skipped });
+  if (verified.state !== "receipt") return stop("verify", verified.reason, { path: verified.path, file: "file" in verified ? verified.file : null, code: verified.code, skipped });
   const { receipt, bytes, log } = verified;
   const proof = { skipped, receipt: bytes, logWithheld: log === null };
   if (receipt.outcome !== "passed") return stop("verify", `command_${receipt.outcome}`, { ...proof, code: receipt.exit_code === null ? null : String(receipt.exit_code) });

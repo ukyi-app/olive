@@ -1,7 +1,7 @@
 // 작성 실행의 끝을 계약 v1의 결과로 적는다. 항목의 이름표는 닫힌 목록이고, 모델의 글은 되묻기와 못 한 까닭에만 실린다. 이름표의 뜻은 author.md에 있다.
 // 묶음의 참조는 적지 않는다: 참조는 실행기가 묶음의 바이트에서 만들고, 역할이 적은 참조가 있으면 결과 전체를 실패로 바꾼다.
 import { limits as contract, type Result } from "../contract/v1/index.ts";
-import { scanText } from "../secret-scan/scan.ts";
+import { scanText, withoutInvisible } from "../secret-scan/scan.ts";
 import type { Skipped } from "./collect.ts";
 
 export type Stage = "request" | "source" | "author" | "processes" | "collect" | "verify" | "output";
@@ -12,6 +12,8 @@ export interface Ending {
   // 통과하면 null이다.
   readonly reason: string | null;
   readonly path?: string | null;
+  // 묶음의 entries에서 몇 번째 파일인지. 1부터 센다.
+  readonly file?: number | null;
   // 파일 시스템의 오류 코드, HTTP 상태, 비밀의 종류, 사용 한도가 풀리는 시각(unix 초).
   readonly code?: string | null;
   // 되물은 글과 선택지, 또는 못 한 까닭. 모델이 쓴 글이고 아무 검사도 지나지 않았다.
@@ -19,6 +21,8 @@ export interface Ending {
   readonly skipped?: Skipped;
   readonly receipt?: Uint8Array;
   readonly logWithheld?: boolean;
+  // 실패한 뒤의 정리까지 실패했을 때 그 까닭.
+  readonly cleanup?: string;
 }
 
 const WITHHELD = "withheld";
@@ -31,6 +35,9 @@ const flat = (text: string, max: number = contract.RESULT_ITEM_MAX_CHARS - LABEL
   return chars.length <= max ? chars.join("") : `${chars.slice(0, max - 1).join("")}…`;
 };
 
+// 결과를 읽는 사람의 눈에 남는 글. 이것이 같은 두 선택지는 고를 수 없고, 비면 질문이 아니다.
+export const visible = (text: string): string => flat(withoutInvisible(text));
+
 const summaryOf = ({ outcome, stage, reason }: Ending): string => {
   if (reason === null) return "변경을 만들었고 검증 명령이 통과했다. 변경 묶음 하나를 냈다.";
   if (reason === "no_changes") return "바뀐 파일이 없다. 변경 묶음을 내지 않았다.";
@@ -41,13 +48,15 @@ const summaryOf = ({ outcome, stage, reason }: Ending): string => {
 // forbidden은 결과의 어디에도 있으면 안 되는 값(이 역할의 자격)이다.
 export function resultOf(ending: Ending, forbidden: readonly string[]): Result {
   const clean = (text: string) => scanText(text).verdict === "clean" && !forbidden.some((secret) => text.includes(secret));
-  const { outcome, stage, reason, path = null, code = null, words = [], skipped, receipt, logWithheld = false } = ending;
+  const { outcome, stage, reason, path = null, file = null, code = null, words = [], skipped, receipt, logWithheld = false, cleanup } = ending;
   const items: Result["items"] = [];
   const add = (label: string, text: string, kind: Result["items"][number]["kind"] = "finding") => void items.push({ kind, text: `${label}: ${text}` });
   add("stage", stage);
   if (reason !== null) add("reason", reason);
   if (path !== null) add("path", clean(path) ? flat(path) : WITHHELD);
+  if (file !== null) add("file", String(file));
   if (code !== null) add("code", code);
+  if (cleanup !== undefined) add("cleanup", cleanup);
   if (receipt !== undefined) {
     const text = Buffer.from(receipt).toString("utf8");
     const size = contract.RESULT_ITEM_MAX_CHARS - LABEL_CHARS;
@@ -60,7 +69,7 @@ export function resultOf(ending: Ending, forbidden: readonly string[]): Result {
   // 하나씩 깨끗한 글도 이으면 비밀의 꼴이 될 수 있어 이어서 본다.
   const kind = outcome === "needs_input" ? "question" : "risk";
   if (words.length > 0 && !clean(words.join("\n"))) add("model", WITHHELD, kind);
-  else for (const word of words) if (flat(word) !== "") add("model", flat(word), kind);
+  else for (const word of words.map((text) => flat(text))) if (word !== "") add("model", word, kind);
   return { role: "code_author", outcome, summary: summaryOf(ending), items, refs: [] };
 }
 

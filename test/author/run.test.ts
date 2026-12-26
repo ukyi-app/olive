@@ -131,26 +131,27 @@ test("차례: 모델에게는 숨길 경로와 부탁을, 검증에는 원본과
 
 const finished = (change: object): Steps["author"] => async () => ({ kind: "finished", output: { ...OUTPUT, status: "completed", ...change } });
 const REJECTED = { path: "src/a.ts", code: "EIO" } as const;
+const SECRET_FILE = { state: "rejected", reason: "secret_in_file", path: null, code: "credential", file: 2 } as const;
 test.each<[string, Partial<Steps>, Stage | null, string, string]>([
   ["비우지 못한 작업 볼륨", { clear: async () => 1 }, null, "source", "work_not_cleared"],
   ["읽지 못한 작업 볼륨", { clear: () => Promise.reject(new Error("x")) }, null, "source", "work_not_cleared"],
   ["받기", { fetch: async () => ({ ok: false, reason: "not_found", code: "404" }) }, "fetch", "source", "not_found"],
-  ["압축본", { read: async () => ({ ok: false, reason: "checksum", path: null }) as never }, "read", "source", "checksum"],
-  ["트리 불일치", { prepare: async () => ({ ok: false, reason: "tree_mismatch", code: null }) as never }, "prepare", "source", "tree_mismatch"],
+  ["압축본", { read: async () => ({ ok: false, reason: "header_invalid", path: null }) }, "read", "source", "header_invalid"],
+  ["트리 불일치", { prepare: async () => ({ ok: false, reason: "tree_mismatch", code: null }) }, "prepare", "source", "tree_mismatch"],
   ["뜨지 않은 모델", { author: async () => ({ kind: "not_started", reason: "sandbox_unusable" }) }, "author", "author", "sandbox_unusable"],
-  ["사용 한도", { author: async () => ({ kind: "limited", cause: "rate_limit", resetsAt: 1_800_000_000 }) as never }, "author", "author", "rate_limit"],
-  ["로그인", { author: async () => ({ kind: "login_failed" }) as never }, "author", "author", "login_failed"],
-  ["거절", { author: async () => ({ kind: "refused" }) as never }, "author", "author", "refused"],
-  ["첫 줄이 다름", { author: async () => ({ kind: "mismatch", what: "model" }) as never }, "author", "author", "mismatch_model"],
-  ["모델의 실패", { author: async () => ({ kind: "failed", reason: "output_limit" }) as never }, "author", "author", "output_limit"],
+  ["사용 한도", { author: async () => ({ kind: "limited", cause: "rate_limit", resetsAt: 1_800_000_000 }) }, "author", "author", "rate_limit"],
+  ["로그인", { author: async () => ({ kind: "login_failed" }) }, "author", "author", "login_failed"],
+  ["거절", { author: async () => ({ kind: "refused" }) }, "author", "author", "refused"],
+  ["첫 줄이 다름", { author: async () => ({ kind: "mismatch", what: "model" }) }, "author", "author", "mismatch_model"],
+  ["모델의 실패", { author: async () => ({ kind: "failed", reason: "output_limit" }) }, "author", "author", "output_limit"],
   ["시간", { author: async () => ({ kind: "timed_out" }) }, "author", "author", "timed_out"],
   ["취소", { author: async () => ({ kind: "cancelled" }) }, "author", "author", "cancelled"],
   ["못 함", { author: finished({ status: "cannot_complete" }) }, "author", "author", "cannot_complete"],
   ["남은 자식", { leftover: async () => 1 }, "author", "processes", "author_running"],
   ["세지 못한 자식", { leftover: async () => null }, "author", "processes", "author_unknown"],
-  ["수집", { collect: async () => ({ state: "rejected", reason: "symlink", ...REJECTED }) as never }, "collect", "collect", "symlink"],
-  ["비밀", { verify: async () => ({ state: "rejected", reason: "secret_in_bundle", path: null, code: "github_token" }) as never }, "verify", "verify", "secret_in_bundle"],
-  ["돌지 않은 검증", { verify: async () => ({ state: "not_run", reason: "sandbox_unavailable", path: null, code: null }) as never }, "verify", "verify", "sandbox_unavailable"],
+  ["수집", { collect: async () => ({ state: "rejected", reason: "symlink", ...REJECTED }) }, "collect", "collect", "symlink"],
+  ["비밀", { verify: async () => SECRET_FILE }, "verify", "verify", "secret_in_file"],
+  ["돌지 않은 검증", { verify: async () => ({ state: "not_run", reason: "sandbox_unavailable", path: null, code: null }) }, "verify", "verify", "sandbox_unavailable"],
   ["실패한 시험", { verify: async () => verdict({ outcome: "failed", exit_code: 1 }) }, "verify", "verify", "command_failed"],
   ["시간을 넘긴 시험", { verify: async () => verdict({ outcome: "timed_out", exit_code: null }) }, "verify", "verify", "command_timed_out"],
   ["쓰지 못한 파일", { save: (path) => { writeFileSync(path, "half"); throw Object.assign(new Error("x"), { code: "ENOSPC" }); } }, "save", "output", "bundle_not_written"],
@@ -160,10 +161,12 @@ test.each<[string, Partial<Steps>, Stage | null, string, string]>([
   expect([end, work, saved, left]).toEqual([["failed", stage, reason], last === null ? [] : upTo(last), null, stage === "processes" ? ["state"] : []]);
 }, 10_000);
 
-test("실패의 자리: 경로, 코드, 영수증, 뺀 로그를 적고, 비밀로 보이는 경로는 적지 않는다", async () => {
-  const collected = await go({ collect: async () => ({ state: "rejected", reason: "symlink", ...REJECTED }) as never });
-  expect([itemsOf(collected.result, "path"), itemsOf(collected.result, "code")]).toEqual([["src/a.ts"], ["EIO"]]);
-  for (const path of [`x/${GITHUB_TOKEN}`, `x/${TOKEN}`, `x/${EMAIL}`]) expect(itemsOf((await go({ collect: async () => ({ state: "rejected", reason: "symlink", path, code: null }) as never })).result, "path")).toEqual(["withheld"]);
+test("실패의 자리: 경로, 몇 번째 파일, 코드, 영수증, 뺀 로그를 적고, 비밀로 보이는 경로는 적지 않는다", async () => {
+  const collected = await go({ collect: async () => ({ state: "rejected", reason: "symlink", ...REJECTED }) });
+  expect(["path", "code", "file"].map((label) => itemsOf(collected.result, label))).toEqual([["src/a.ts"], ["EIO"], []]);
+  const secret = await go({ verify: async () => SECRET_FILE });
+  expect(["path", "code", "file"].map((label) => itemsOf(secret.result, label))).toEqual([[], ["credential"], ["2"]]);
+  for (const path of [`x/${GITHUB_TOKEN}`, `x/${TOKEN}`, `x/${EMAIL}`]) expect(itemsOf((await go({ collect: async () => ({ state: "rejected", reason: "symlink", path, code: null }) })).result, "path")).toEqual(["withheld"]);
   const failed = await go({ verify: async () => verdict({ outcome: "failed", exit_code: 1 }, null) });
   expect([itemsOf(failed.result, "log"), itemsOf(failed.result, "code"), receiptIn(failed.result) === null]).toEqual([["withheld"], ["1"], false]);
 });
@@ -188,6 +191,62 @@ test("되묻기: 질문과 선택지를 싣고, 비밀로 보이면 하나도 �
 test("남은 자식: 잠깐 남았다가 끝나면 기다렸다가 잇는다", async () => {
   let looks = 0;
   expect<unknown>((await go({ leftover: async () => (++looks <= 3 ? 1 : 0) })).end).toEqual(["completed", "output", undefined]);
+});
+
+// 끝나는 길마다 마지막 단계가 지난 뒤에만 프로세스나 파일이 남는다.
+const PATHS: readonly [string, "author" | "collect" | "verify", Partial<Steps>, string[]][] = [
+  ["통과", "verify", {}, ["completed", "output"]],
+  ["바뀐 것 없음", "collect", { collect: async () => ({ state: "no_changes", skipped: SKIPPED }) }, ["completed", "collect", "no_changes"]],
+  ["되묻기", "author", { author: finished({ status: "needs_input", question: "어느 쪽?", options: ["가", "나"] }) }, ["needs_input", "author", "needs_input"]],
+  ["시간 초과", "author", { author: async () => ({ kind: "timed_out" }) }, ["failed", "author", "timed_out"]],
+];
+const DIRTY: readonly [string, Partial<Record<"leftover" | "clear", () => Promise<never>>>, string, string][] = [
+  ["남은 프로세스", { leftover: async () => 1 as never }, "processes", "author_running"],
+  ["세지 못한 프로세스", { leftover: async () => null as never }, "processes", "author_unknown"],
+  ["지우지 못한 파일", { clear: async () => 1 as never }, "output", "work_not_cleared"],
+  ["읽지 못한 볼륨", { clear: () => Promise.reject(new Error("x")) }, "output", "work_not_cleared"],
+];
+test.each(PATHS.flatMap(([path, last, change, end]) => DIRTY.map(([name, broken, stage, reason]) => [path, name, last, change, end, broken, stage, reason] as const)))(
+  "끝의 정리(%s, %s): 통과와 되묻기는 실패로 바뀌고, 이미 실패한 끝은 까닭을 지키며 정리 실패를 덧붙인다",
+  async (_, __, last, change, before, broken, stage, reason) => {
+    let over = false;
+    const step = change[last] ?? (async () => verdict());
+    const { result, end, saved, left } = await go({
+      ...change,
+      [last]: async (...args: never[]) => ((over = true), (step as (...all: never[]) => unknown)(...args)),
+      leftover: async () => (over && broken.leftover !== undefined ? broken.leftover() : 0),
+      clear: async (root) => (over && broken.clear !== undefined ? broken.clear() : STEPS.clear(root)),
+    });
+    const failed = before[0] === "failed";
+    expect([end, saved, left]).toEqual([failed ? before : ["failed", stage, reason], null, ["state"]]);
+    expect([itemsOf(result, "cleanup"), itemsOf(result, "model")]).toEqual([failed ? [reason] : [], []]);
+  },
+  10_000,
+);
+
+test.each(PATHS)("끝의 정리(%s): 잠깐 남은 자식은 기다렸다가 비우고, 묶음은 비운 것을 확인한 뒤에만 쓴다", async (_, last, change, before) => {
+  let looks: number | null = null;
+  const step = change[last] ?? (async () => verdict());
+  const { end, left, calls } = await go({
+    ...change,
+    [last]: async (...args: never[]) => ((looks = 0), (step as (...all: never[]) => unknown)(...args)),
+    leftover: async () => (looks !== null && ++looks <= 3 ? 1 : 0),
+  });
+  expect<unknown[]>([end.filter((part) => part !== undefined), left]).toEqual([before, []]);
+  const saves = before[0] === "completed" && last === "verify";
+  expect(calls.slice(saves ? -3 : -2)).toEqual(["leftover", "clear", ...(saves ? (["save"] as const) : [])]);
+});
+
+test("작업 볼륨: 링크이거나 링크를 지나면 비우기 전에 거절하고, 링크가 가리키는 폴더를 건드리지 않는다", async () => {
+  const [real, links] = [fresh(), fresh()];
+  mkdirSync(join(real, "inner"));
+  for (const path of ["keep", "inner/keep"]) writeFileSync(join(real, path), "keep");
+  symlinkSync(real, join(links, "work"));
+  for (const workRoot of [join(links, "work"), join(links, "work/inner")]) {
+    const { end, calls } = await go({}, { workRoot });
+    expect([end, calls]).toEqual([["failed", "source", "work_root_invalid"], []]);
+  }
+  expect([readdirSync(real).sort(), readdirSync(join(real, "inner"))]).toEqual([["inner", "keep"], ["keep"]]);
 });
 
 test("부탁: 표에 없는 저장소와 틀린 꼴, 구독이 아닌 자격은 아무 단계도 부르지 않고 끝난다", async () => {
@@ -234,11 +293,34 @@ test("작업 볼륨: 앞 실행이 남긴 것은 원본을 받기 전에 지운�
   expect<unknown>(seen).toEqual([]);
 });
 
-test("뜻밖의 오류는 결과로 꾸미지 않고 던지고, 묶음 파일이 없다", async () => {
+test("뜻밖의 오류: 결과로 꾸미지 않고 그대로 던진다. 정리는 한 번 하고, 정리까지 실패해도 원래 오류가 나온다", async () => {
+  const boom = new TypeError("boom");
+  const reject = () => Promise.reject(boom);
+  const prepare: Steps["prepare"] = async ({ folder }) => (mkdirSync(folder), { ok: true, leaves: [], tree: TREE });
+  // 뒤 단계가 던지기 전까지는 0이다.
+  let thrown = false;
+  const verify = () => ((thrown = true), reject());
+  const cases: [string, Partial<Steps>, string[]][] = [
+    ["받기", { fetch: reject }, []],
+    ["검증", { verify }, []],
+    ["검증, 남은 프로세스", { verify, leftover: async () => (thrown ? 1 : 0) }, ["source", "state"]],
+    ["검증, 던지는 계수", { verify, leftover: async () => (thrown ? Promise.reject(new Error("other")) : 0) }, ["source", "state"]],
+    ["검증, 던지는 비우기", { verify, clear: async () => (thrown ? Promise.reject(new Error("other")) : 0) }, ["source", "state"]],
+  ];
+  for (const [name, change, left] of cases) {
+    thrown = false;
+    const options = optionsOf();
+    const { steps, calls } = fakes({ prepare, ...change });
+    const error = await runRole(options, steps).catch((caught: unknown) => caught);
+    expect([name, error === boom, readdirSync(options.workRoot).sort(), existsSync(options.bundleFile)]).toEqual([name, true, left, false]);
+    expect([name, calls.filter((call) => call === "clear").length]).toEqual([name, left.length > 0 && !name.endsWith("비우기") ? 1 : 2]);
+  }
+  // 원본을 푼 뒤 상태 폴더를 만들지 못한 경우.
   const options = optionsOf();
-  await expect(runRole(options, fakes({ verify: () => Promise.reject(new TypeError("x")) }).steps)).rejects.toThrow(TypeError);
-  expect(existsSync(options.bundleFile)).toBe(false);
-});
+  const blocked: Steps["prepare"] = async ({ folder }) => (mkdirSync(folder), mkdirSync(join(options.workRoot, "state")), { ok: true, leaves: [], tree: TREE });
+  await expect(runRole(options, fakes({ prepare: blocked }).steps)).rejects.toMatchObject({ code: "EEXIST" });
+  expect(readdirSync(options.workRoot)).toEqual([]);
+}, 20_000);
 
 test("PR의 제목과 본문: 어떤 요약이든 묶음의 규칙을 지나고, 확인할 것과 위험이 본문에 있다", () => {
   const output = { ...OUTPUT, status: "completed" as const };
