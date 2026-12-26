@@ -81,7 +81,7 @@ export const ROUTES = {
     description:
       "Kubernetes 객체를 읽는다. path는 API 경로 그대로다. 이름을 붙이면 하나, 붙이지 않으면 목록이다. " +
       `네임스페이스 안의 것(/namespaces/<이름>/을 끼우거나, 빼고 전체): ${KUBE_PATHS.namespaced.join(", ")}. 클러스터의 것: ${KUBE_PATHS.cluster.join(", ")}. ` +
-      "Secret, ConfigMap, 파드 로그 경로는 읽을 수 없다. 환경 변수 값과 명령은 가려져 있다. 목록은 크므로 pick으로 볼 칸만 고른다.",
+      "Secret, ConfigMap, 파드 로그 경로는 읽을 수 없다. 환경 변수 값과 명령은 가려져 있다. [withheld]인 칸은 글이 있지만 보여 주지 않은 것이다. 목록은 크므로 pick으로 볼 칸만 고른다.",
     params: {
       path: { description: "예: /api/v1/namespaces/web/pods", required: true },
       labelSelector: { description: "목록에서만" },
@@ -93,13 +93,13 @@ export const ROUTES = {
   },
   logs_query: {
     family: "logs",
-    description: `LogsQL로 로그 줄을 읽는다. 창은 최대 1시간, 최대 100줄이다. 창을 비우면 최근 20분이다. 파드의 로그는 여기서 본다. 칸을 모두 받으면 답이 크므로 {namespace="web"} | fields _time, _msg 꼴로 묻는다. ${NEWEST}. ${LOGSQL}`,
+    description: `LogsQL로 로그 줄을 읽는다. 창은 최대 1시간, 최대 100줄이다. 창을 비우면 최근 20분이다. 파드의 로그는 여기서 본다. 칸을 모두 받으면 답이 크므로 {namespace="web"} | fields _time, _msg 꼴로 묻는다. ${NEWEST}. 중계가 글을 보여 주지 않게 떠 있으면 log_text_withheld로 거절한다: 그때는 다시 묻지 말고 logs_hits로 센다. ${LOGSQL}`,
     path: "/logs/query",
     params: { query: { description: "LogsQL", required: true }, ...WINDOW, limit: { description: "줄 수. 1~100" } },
   },
   logs_hits: {
     family: "logs",
-    description: `LogsQL에 맞는 로그 줄의 수를 시간 칸마다 센다. 창은 최대 1시간이다. 언제부터 늘었는지 볼 때 쓴다. ${LOGSQL}`,
+    description: `LogsQL에 맞는 로그 줄의 수를 시간 칸마다 센다. 창은 최대 1시간이다. 언제부터 늘었는지 볼 때 쓴다. 0건은 그 조건에 맞는 줄이 없다는 뜻일 뿐이다. ${LOGSQL}`,
     path: "/logs/hits",
     params: { query: { description: "LogsQL", required: true }, ...WINDOW, step: { description: "칸의 너비. 60s~1h. 90s, 5m, 1h 꼴" } },
   },
@@ -188,11 +188,14 @@ export function buildQuery(name: RouteName, input: unknown): { readonly ok: true
 }
 
 // 이 프로그램이 붙이는 실패 이름. 중계가 답을 주지 않았거나 답을 읽지 못한 경우다.
-export type LocalFailure = "unreachable" | "no_answer" | "answer_unreadable" | "answer_too_large" | "bad_arguments";
+export type LocalFailure = "unreachable" | "no_answer" | "answer_unreadable" | "answer_too_large" | "counts_disagree" | "bad_arguments";
 export interface Failure {
   readonly code: string;
   readonly reason: string | null;
 }
+
+// 줄인 모드의 중계가 로그 원문을 거절하는 이름. 메모가 이 이름으로도 모드를 안다(memo.ts).
+export const LOG_TEXT_WITHHELD = "log_text_withheld";
 
 // 실패의 뜻. 모델이 고쳐 물을지 정하고, 메모가 사람에게 까닭을 보인다. 여기 없는 코드는 이름 그대로 나간다.
 const MEANING: Readonly<Record<string, string>> = {
@@ -200,6 +203,7 @@ const MEANING: Readonly<Record<string, string>> = {
   no_answer: "관측 중계가 제때 답하지 않음",
   answer_unreadable: "관측 중계의 답을 읽지 못함",
   answer_too_large: "답이 커서 보지 못함",
+  counts_disagree: "건수의 합계와 구간의 수가 어긋나 세지 못함",
   bad_arguments: "조회를 잘못 부름",
   forbidden: "중계가 허용하지 않는 조회",
   resource_not_allowed: "중계가 읽어 주지 않는 리소스",
@@ -214,6 +218,7 @@ const MEANING: Readonly<Record<string, string>> = {
   query_repeat_too_large: "정규식의 되풀이가 너무 큰 질의",
   query_too_many_count_values: "count_values가 너무 많은 질의",
   not_configured: "중계에 로그와 지표의 주소가 없음",
+  [LOG_TEXT_WITHHELD]: "로그의 글은 보여 주지 않는 중계",
   query_unproven: "받지 않는 파이프나 함수나 이름이거나 시간 범위를 확인할 수 없음",
   range_exceeded: "허용한 시간 범위를 넘은 질의",
   step_too_small: "간격이 너무 좁은 질의",
@@ -302,6 +307,8 @@ export function adviceFor(name: RouteName, params: Args, key: string, now: numbe
     }
     case "query_control_char":
       return "질의를 줄바꿈과 탭 없이 한 줄로 고쳐 다시 물어라. 따옴표 속의 \\n처럼 줄바꿈으로 풀리는 이스케이프도 쓰지 않는다. 찾는 글 속의 줄바꿈은 정규식의 .으로 찾아라";
+    case LOG_TEXT_WITHHELD:
+      return "질의를 고쳐도 열리지 않는다. 로그가 없다는 뜻이 아니다. logs_hits로 조건에 맞는 줄의 수를 세라. 0건은 그 조건에 맞는 줄이 없다는 뜻일 뿐이다";
     case "query_too_long":
       return `질의는 UTF-8로 ${familyOf(name) === "metrics" ? METRICS_QUERY_MAX_BYTES : QUERY_MAX_BYTES}바이트까지다. 조건을 줄이거나 여러 번에 나눠 다시 물어라`;
     case "query_too_many_pipes":
@@ -347,10 +354,14 @@ export function readAnswer(status: number, text: string): RelayAnswer {
   return { ok: false, failure: { code: error.code, reason: typeof error.reason === "string" && NAME.test(error.reason) ? error.reason : null } };
 }
 
-const pickFrom = (value: unknown, path: readonly string[]): unknown => {
-  if (Array.isArray(value)) return value.map((item) => pickFrom(item, path));
-  if (path.length === 0) return value;
-  return isObject(value) ? pickFrom(value[path[0]!], path.slice(1)) : undefined;
+// 줄인 모드의 중계가 숨긴 글이나 묶음의 자리에 두는 표시(src/observation/facts.ts)의 사본. 둘이 갈라지면 test/diagnosis/relay-routes.test.ts가 실패한다.
+export const WITHHELD_MARK = "[withheld]";
+
+// 줄인 답에서는 숨긴 묶음의 안쪽을 골라도 표시를 돌려준다. 없는 칸과 같은 null이 되면 "숨겼다"가 "없다"로 읽힌다.
+const pickFrom = (value: unknown, path: readonly string[], withheld: boolean): unknown => {
+  if (Array.isArray(value)) return value.map((item) => pickFrom(item, path, withheld));
+  if (path.length === 0 || (withheld && value === WITHHELD_MARK)) return value;
+  return isObject(value) ? pickFrom(value[path[0]!], path.slice(1), withheld) : undefined;
 };
 
 export interface Material {
@@ -363,6 +374,8 @@ export interface Material {
   readonly empty?: true;
   // 잘린 로그 답이 새 줄부터 온 것이다. 어느 쪽인지 모르면 비운다.
   readonly newest?: true;
+  // 줄인 모드의 답이다: 앱과 사람이 쓴 글을 빼고 왔다. 뺀 것이 하나도 없어도 붙는다.
+  readonly withheld?: true;
 }
 
 // JSON에서 이 글자들은 문자열 안에만 온다. 글자째 이스케이프해도 뜻이 같다.
@@ -379,6 +392,10 @@ function countsNothing(query: string, rows: readonly unknown[]): boolean {
   const values = Object.values(fieldsOf(rows[0]));
   return ENDS_IN_COUNT.test(query) && rows.length === 1 && values.length > 0 && values.every((value) => value === "0");
 }
+
+// 건수의 항목은 합계(total)와 구간마다의 수(values)를 함께 준다. 둘이 어긋나면 어느 쪽이 맞는지 알 수 없다.
+const disagrees = (row: unknown): boolean =>
+  isObject(row) && row.total !== undefined && !(Array.isArray(row.values) && row.values.every((count) => Number.isSafeInteger(count) && count >= 0) && row.values.reduce((sum: number, count: number) => sum + count, 0) === row.total);
 
 // VictoriaLogs v1.53.0은 파이프가 없거나 fields가 _time을 남기면 시각의 내림차순으로 자른다(app/vlselect/logsql/logsql.go의 CanReturnLastNResults).
 // 다른 파이프가 있으면 줄을 고른 차례를 알 수 없다. 따옴표 속의 |도 파이프로 보아 모르는 쪽으로 둔다.
@@ -399,12 +416,14 @@ export function toMaterial({ body, text }: { readonly body: Json; readonly text:
   // 로그 줄 수를 세는 답은 맞는 줄이 없어도 total이 0인 항목으로 올 수 있다.
   const empty = rows !== null && (rows.every((row) => isObject(row) && row.total === 0) || countsNothing(params.query ?? "", rows));
   const newest = rows !== null && isObject(body.truncated) && isNewestFirst(params.query ?? "", body.truncated.reason, rows);
-  const made = (json: string, partial: boolean, next: string | null): ReturnType<typeof toMaterial> => ({ ok: true, material: { text: json, partial, next, window, ...(empty && !partial ? { empty } : {}), ...(newest ? { newest } : {}) } });
+  const withheld = isObject(body.withheld);
+  const made = (json: string, partial: boolean, next: string | null): ReturnType<typeof toMaterial> => ({ ok: true, material: { text: json, partial, next, window, ...(empty && !partial ? { empty } : {}), ...(newest ? { newest } : {}), ...(withheld ? { withheld } : {}) } });
   const tooLarge = { ok: false, code: "answer_too_large" } as const;
   const window = isObject(body.window) && instant(body.window.start) && instant(body.window.end) ? { start: body.window.start, end: body.window.end } : null;
   const partial = body.complete !== true;
   if (isObject(body.untrusted)) {
     if (/[<>\r\n]/.test(text)) return { ok: false, code: "answer_unreadable" };
+    if (rows !== null && rows.some(disagrees)) return { ok: false, code: "counts_disagree" };
     // 중계는 비밀 꼴이 남은 줄의 내용을 비우고 blocked를 붙이지만 complete는 참으로 둔다.
     const blanked = rows !== null && rows.some((row) => isObject(row) && row.blocked === true);
     return Buffer.byteLength(text) > maxBytes ? tooLarge : made(text, partial || blanked, null);
@@ -414,7 +433,7 @@ export function toMaterial({ body, text }: { readonly body: Json; readonly text:
   if (pick === null && !/[\r\n]/.test(whole) && Buffer.byteLength(whole) <= maxBytes) return made(whole, partial, next);
 
   const held = isObject(body.object) ? body.object : null;
-  const chosen = (item: unknown): unknown => (pick === null ? item : Object.fromEntries(pick.map((path) => [path, pickFrom(item, path.split("."))])));
+  const chosen = (item: unknown): unknown => (pick === null ? item : Object.fromEntries(pick.map((path) => [path, pickFrom(item, path.split("."), withheld)])));
   if (held === null || !Array.isArray(held.items)) {
     const json = line({ ...body, object: chosen(held) });
     return Buffer.byteLength(json) > maxBytes ? tooLarge : made(json, partial, next);
