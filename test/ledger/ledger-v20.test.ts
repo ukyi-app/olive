@@ -13,7 +13,7 @@ const VERSION = loadMigrations().findIndex((m) => m.name === FILE) + 1;
 const BEFORE = () => loadMigrations().slice(0, VERSION - 1);
 const THROUGH = () => loadMigrations().slice(0, VERSION);
 const TABLES = ["account_grants", "account_picks", "account_refusals", "account_states"] as const;
-const TRIGGERS = ["account_refusals_fixed", "account_refusals_permanent", "account_states_lock_kept_insert", "account_states_lock_kept_update", "account_states_permanent"];
+const TRIGGERS = ["account_refusals_fixed", "account_refusals_permanent", "account_refusals_wait_kept_insert", "account_refusals_wait_kept_update", "account_states_lock_kept_insert", "account_states_lock_kept_update", "account_states_permanent"];
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const MIDNIGHT = Date.UTC(2027, 1, 20);
@@ -74,7 +74,7 @@ const BAD: [Table, string, Row][] = [
   ["account_states", "본 때와 같은 확인 때", { recheck_at: NOW }],
   ["account_states", "확인 때가 있는 잠금", { state: "locked", cause: "subscription_auth_failed" }],
   ["account_states", "안전 정수를 넘는 확인 때", { recheck_at: 2 ** 53 }],
-  ["account_states", "푼 때가 함께 있는 상태", { released_at: NOW }],
+  ["account_states", "푼 때가 함께 있는 잠금", { state: "locked", cause: "subscription_auth_failed", recheck_at: null, released_at: NOW }],
   ["account_states", "0인 성공", { last_success_at: 0 }],
   ["account_states", "상태 없는 줄의 0인 해제", { ...NO_STATE, released_at: 0 }],
   ["account_states", "상태 없는 까닭", { ...NO_STATE, cause: "rate_limit" }],
@@ -153,7 +153,7 @@ test("깨진 상태 줄 위에는 새 실패를 적지 않는다", () => {
   expect(ledger.health()).toEqual({ writable: false, reason: "corrupt" });
 });
 
-test("상태와 거절의 줄은 지울 수 없고, 잠금은 푼 때를 적지 않고는 다른 상태나 다른 계정으로 바뀌지 않는다", () => {
+test("상태와 거절의 줄은 지울 수 없고, 잠금은 그 뒤의 푼 때를 적지 않고는 풀리지 않으며, 기다리는 거절의 때는 뒤로 가지 않는다", () => {
   const { path, runId } = seeded();
   const locked = { ...good(runId).account_states, state: "locked", cause: "subscription_auth_failed", recheck_at: null };
   using(path, (db) => {
@@ -169,9 +169,22 @@ test("상태와 거절의 줄은 지울 수 없고, 잠금은 푼 때를 적지 
       ["잠금을 비우기", () => db.run("UPDATE account_states SET state = NULL, cause = NULL, run_id = NULL, failed_at = NULL"), "account_lock_kept"],
       ["잠금을 한도로", () => db.run("UPDATE account_states SET state = 'limited', cause = 'rate_limit', recheck_at = failed_at + 1"), "account_lock_kept"],
       ["잠금 줄을 갈아 끼우기", () => insert(db, "account_states", { ...good(runId).account_states, ...NO_STATE, last_success_at: NOW }, "INSERT OR REPLACE"), "account_lock_kept"],
+      ["본 때보다 이른 해제로 비우기", () => db.run("UPDATE account_states SET state = NULL, cause = NULL, run_id = NULL, failed_at = NULL, released_at = ?", [NOW - 1]), "account_lock_kept"],
+      ["본 때보다 이른 해제로 한도로", () => db.run("UPDATE account_states SET state = 'limited', cause = 'rate_limit', recheck_at = failed_at + 1, released_at = 1"), "account_lock_kept"],
+      ["본 때보다 이른 해제로 갈아 끼우기", () => insert(db, "account_states", { ...good(runId).account_states, ...NO_STATE, released_at: NOW - 1 }, "INSERT OR REPLACE"), "account_lock_kept"],
+      ["거절을 더 이른 해제로 갈아 끼우기", () => insert(db, "account_refusals", { ...good(runId).account_refusals, refused_at: 1, released_at: 1 }, "INSERT OR REPLACE"), "account_refusal_kept"],
+      ["거절을 더 이른 거절로 갈아 끼우기", () => insert(db, "account_refusals", { ...good(runId).account_refusals, refused_at: NOW - 1 }, "INSERT OR REPLACE"), "account_refusal_kept"],
+      ["거절의 때를 되돌려 풀기", () => db.run("UPDATE account_refusals SET refused_at = 1, released_at = 1"), "account_refusal_kept"],
     ];
     for (const [name, change, message] of refused) expect(change, name).toThrow(message);
     expect(TABLES.map((table) => db.query(`SELECT * FROM ${table}`).all())).toEqual(before);
+    // 본 때와 같은 해제는 받는다. 시계가 물러난 뒤의 해제가 그 값을 적는다.
+    db.run("UPDATE account_states SET state = NULL, cause = NULL, run_id = NULL, failed_at = NULL, released_at = failed_at");
+    db.run("UPDATE account_refusals SET released_at = refused_at");
+    // 푼 거절은 더 이른 때의 새 거절을 받는다.
+    db.run("UPDATE account_refusals SET refused_at = ?, released_at = NULL", [NOW - 1]);
+    expect(db.query("SELECT released_at FROM account_states").all()).toEqual([{ released_at: NOW }]);
+    expect(db.query("SELECT refused_at, released_at FROM account_refusals").all()).toEqual([{ refused_at: NOW - 1, released_at: null }]);
   });
 });
 
@@ -254,13 +267,26 @@ test("상태 줄에는 까닭, 낸 실행, 본 때, 마지막 성공 때가 함�
     return all(path, "SELECT * FROM account_states");
   };
   const row = { account: "acct-a", method: "subscription", ...NO_STATE, last_success_at: NOW, released_at: null };
-  const lock = (failedAt: number) => (l: Ledger) => l.recordAccountFailure({ runId, cause: "subscription_auth_failed", block: { state: "locked" }, failedAt, now: failedAt });
+  const lock = (failedAt: number, now = failedAt) => (l: Ledger) => l.recordAccountFailure({ runId, cause: "subscription_auth_failed", block: { state: "locked" }, failedAt, now });
   expect(step((l) => l.recordAccountSuccess({ runId, succeededAt: NOW, now: NOW }))).toEqual([row]);
   expect(step(lock(NOW + 1))).toEqual([{ ...row, state: "locked", cause: "subscription_auth_failed", run_id: runId, failed_at: NOW + 1 }]);
   expect(step((l) => l.releaseAccountLock({ account: "acct-a", method: "subscription", now: NOW + 5 }))).toEqual([{ ...row, released_at: NOW + 5 }]);
   // 해제보다 이른 성공이 뒤늦게 와도 푼 때는 남아, 되풀이된 실패를 막는다.
   expect(step((l) => l.recordAccountSuccess({ runId, succeededAt: NOW + 1, now: NOW + 6 }))).toEqual([{ ...row, last_success_at: NOW + 1, released_at: NOW + 5 }]);
-  expect(step(lock(NOW + 1))).toEqual([{ ...row, last_success_at: NOW + 1, released_at: NOW + 5 }]);
+  expect(step(lock(NOW + 1, NOW + 6))).toEqual([{ ...row, last_success_at: NOW + 1, released_at: NOW + 5 }]);
+});
+
+test("겹친 한도의 줄은 더 늦게까지 막는 실패의 까닭과 실행, 가장 늦은 실패의 때를 적고, 앞선 해제의 때도 남긴다", () => {
+  const { path, runId } = seeded();
+  const ledger = ready(open(path));
+  const other = must(ledger.admitRun(worker())).run.runId;
+  must(ledger.recordAccountFailure({ runId, cause: "subscription_auth_failed", block: { state: "locked" }, failedAt: NOW, now: NOW }));
+  must(ledger.releaseAccountLock({ account: "acct-a", method: "subscription", now: NOW + 1 }));
+  must(ledger.recordAccountFailure({ runId, cause: "usage_limit_reached", block: { state: "limited", recheckAt: NOW + 5 * HOUR }, failedAt: NOW + 2, now: NOW + 2 }));
+  must(ledger.recordAccountFailure({ runId: other, cause: "rate_limit", block: { state: "limited", recheckAt: NOW + HOUR }, failedAt: NOW + 3, now: NOW + 3 }));
+  ledger.close();
+  const row = { account: "acct-a", method: "subscription", state: "limited", cause: "usage_limit_reached", run_id: runId, failed_at: NOW + 3, recheck_at: NOW + 5 * HOUR, last_success_at: null, released_at: NOW + 1 };
+  expect(all(path, "SELECT * FROM account_states")).toEqual([row]);
 });
 
 test("칸은 이것뿐이다. 자격 값, 이메일, 조직 ID, 오류 원문, 잔액의 칸은 없다", () => {

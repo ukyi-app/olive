@@ -42,7 +42,7 @@
 | `0017-frontdoor-reply-candidates` | 판 17: 감독이 스스로 만든 답 글 후보의 등록(D-233). 더하기만 한다. 표 `frontdoor_reply_candidates`(등록마다 한 줄: `recipient`·`job_id`(키, 같은 낸 출력의 키이고 낸 출력 표를 가리키는 외래 키)·`input_job_id`(답하는 입력, `inputs`를 가리키는 외래 키)·`candidate_digest`·`stored_ref`(`results/<UUID>`, 유일)·`expires_at`(등록 기한, 적은 시각보다 뒤)·`producer_kind`(`test_reply`·`tool`)·`dedupe_key`(호출 키, UUID. (생산자, 키)가 유일. `test_reply`는 키가 그 `input_job_id`여야 해 입력마다 하나)·`recorded_at`. UUID 칸은 포트 문법과 같은 8-4-4-4-12 `GLOB`이고 문자열 칸은 NUL을 `instr`로 따로 막는다), 색인 `frontdoor_reply_candidates_digest`((받는 쪽, 후보)), 트리거 넷(`_proven`: 같은 키·`reply_candidate`·같은 후보·같은 적은 시각의 내용 줄이 있고 그 낸 효과 줄은 아직 없으며, 입력은 같은 현관의 `input_submit`이 `confirmed`·`queued`이고 취소·잊음이 없고 원문 만료가 적은 시각보다 뒤이며 등록 기한이 그 원문 만료 이하. 문구 `frontdoor_reply_unproven`. `_no_replace`는 유일 키 셋(출력 키·자리·호출 키) 어느 것이든 이미 쓰였으면 막는다: `recursive_triggers`가 꺼져 있어(SQLite 기본) `INSERT OR REPLACE`가 지우는 기존 줄에 지우기 트리거가 돌지 않기 때문이다. `_fixed`·`_permanent`, 문구 `frontdoor_reply_fixed`). 닫힘 관측 표 `frontdoor_reply_closures`(`recipient`·`job_id`(키, 등록을 가리키는 외래 키)·`closed_at`)와 트리거 셋(`_proven`: 그 등록이 있고 `min(등록 기한, 원문 만료) ≤ closed_at`이며 같은 등록의 줄이 없음, 문구 `frontdoor_reply_closure_unproven`. `_fixed`·`_permanent`, 문구 `frontdoor_reply_fixed`). 본문·인용·목적지 칸은 없다. 판 16까지의 표·트리거는 그대로이고 올라간 장부의 새 표는 비어 있다. 아래 "현관 작업 기록"의 "자체 후보(판 17)" |
 | `0018-frontdoor-test-reply-marks` | 판 18: 시험 고정 답의 대기 표식(D-233). 더하기만 한다. 표 `frontdoor_test_reply_marks`(입력마다 한 줄: `sender`·`input_job_id`(키, `inputs`와 받은 효과 줄을 가리키는 외래 키)·`stop_generation`·`execution_generation`(적용 순간의 장부 값)·`producer_kind`(`test_reply` 하나)·`dedupe_key`(= `input_job_id`)·`reply_job_id`(한 번 배정한 답 글 출력의 `job_id`, 유일, 입력 키와 다름)·`marked_at`. UUID 칸은 8-4-4-4-12 `GLOB`, NUL은 `instr`로 막는다), 트리거 넷(`_proven`: 같은 현관의 `input_submit`이 `confirmed`·`queued`이고 받은 효과 줄과 입력 줄이 이 표식과 같은 시각에 처음 적혔고 출처가 `admin`·미취소이며 그 입력이 지금 가장 최근에 넣은 입력(`inputs.seq` 최대)이고, 두 세대가 장부의 지금 값이고 출력 `job_id`가 낸 효과에 아직 없음. 문구 `frontdoor_test_reply_unproven`. "같은 쓰기"를 증명하지는 못한다: 가장 최근 입력이 같은 시각에 다른 길(일반 접수 뒤 현관 확정, 허용 꺼짐 때 접수)로 들어왔으면 그 뒤 다른 입력이 오기 전까지 원 SQL 표식을 받는다. 코드는 입력 줄을 넣은 트랜잭션에서만 적는다. `_no_replace`(입력·출력 키 어느 것이든 이미 쓰였으면 막음)·`_fixed`·`_permanent`, 문구 `frontdoor_test_reply_fixed`). 본문·문구·목적지 칸은 없다. 판 17까지의 표·트리거는 그대로이고 올라간 장부의 새 표는 비어 있다(허용 전에 받은 입력은 대상이 아니다). 아래 "현관 작업 기록"의 "시험 고정 답 표식(판 18)" |
 | `0019-incident-diagnoses` | 판 19: 장애 색인(D-27). 더하기만 한다. 표 `incident_diagnoses`(시작한 진단 실행마다 한 줄: `run_id`(키, `runs`를 가리키는 외래 키)·`alert_name`(`NULL`이거나 영문자로 시작하는 영문자·숫자·밑줄 1~64자, NUL은 `instr`로 막는다)·`started_at`·`ended_at`(`NULL`이면 아직 안 끝남)·`pr_number`(`NULL`이거나 1 이상)·`outcome`(`NULL`이거나 `cause_found`·`cause_not_found`·`pr_opened`·`pr_merged`·`human_action`. 끝난 줄에만, PR의 결과 둘은 `pr_number`가 있을 때만)), 부분 색인 `incident_diagnoses_alert`((이름, 시작 시각)), 표의 트리거 셋(`_born_open`: 끝나지 않은 진단 실행의 열린 줄로만 태어나고 실행마다 하나, 문구 `incident_diagnosis_unproven`. `_fixed`·`_permanent`, 문구 `incident_diagnosis_fixed`), 실행 줄(`runs`)의 상태에 건 트리거 둘(`_open`·`_close`). 글 칸은 없다. 판 18까지의 표·트리거는 그대로다. 올릴 때 끝나지 않은 진단은 시작 지시의 발행 시각으로 줄을 열고, 이미 끝난 진단은 거슬러 적지 않는다. 아래 "장애 색인(판 19)" |
-| `0020-account-states` | 판 20: 계정 상태. 더하기만 한다. 표 넷(`account_states`, `account_refusals`, `account_picks`, `account_grants`)과 트리거 다섯: 잠금이 푼 때 없이 다른 상태로 바뀌거나 줄의 계정·방식이 바뀌는 것을 막는 `account_states_lock_kept_insert`·`_lock_kept_update`(문구 `account_lock_kept`), 줄을 지우지 못하게 하는 `account_states_permanent`(문구 `account_state_permanent`)·`account_refusals_permanent`와 거절의 키를 고정하는 `account_refusals_fixed`(문구 `account_refusal_permanent`). 판 19까지의 표·트리거는 그대로이고 올라간 장부의 새 표는 비어 있다(앞 판에는 실패의 까닭이 없어 거슬러 적지 않는다). 아래 "계정 상태(판 20)" |
+| `0020-account-states` | 판 20: 계정 상태. 더하기만 한다. 표 넷(`account_states`, `account_refusals`, `account_picks`, `account_grants`)과 트리거 일곱: 잠금이 푼 때 없이(또는 그 잠금을 본 때보다 이른 푼 때로) 다른 상태로 바뀌거나 줄의 계정·방식이 바뀌는 것을 막는 `account_states_lock_kept_insert`·`_lock_kept_update`(문구 `account_lock_kept`), 줄을 지우지 못하게 하는 `account_states_permanent`(문구 `account_state_permanent`)·`account_refusals_permanent`와 거절의 키를 고정하는 `account_refusals_fixed`(문구 `account_refusal_permanent`), 기다리는 거절의 때를 뒤로 돌리지 못하게 하는 `account_refusals_wait_kept_insert`·`_wait_kept_update`(문구 `account_refusal_kept`). 판 19까지의 표·트리거는 그대로이고 올라간 장부의 새 표는 비어 있다(앞 판에는 실패의 까닭이 없어 거슬러 적지 않는다). 아래 "계정 상태(판 20)" |
 
 판 하나는 트랜잭션 하나라 도중에 실패하거나 끊기면 그 판 전체가 되돌려진다. 적용 기록은 `ledger_migrations(version, name, applied_at)`. 번호가 비거나, 이름과 번호가 다르거나, 폴더에 꼴이 다른 파일이 있거나, 장부의 판이 코드보다 높거나, 같은 번호의 이름이 다르면 열지 않는다. 호출자가 `migrations`로 넘긴 목록도 같은 검사를 파일을 열기 전에 자리마다 거친다(배열의 빈 자리 포함). 적용 시각으로 쓸 시계의 값도 파일을 건드리기 전에 확인한다.
 
@@ -78,7 +78,7 @@
 | 현관 자체 후보의 닫힘 관측(판 17) | `frontdoor_reply_closures` | 등록마다 많아야 한 줄: 후보 판정이 장부 시각으로 그 등록의 `min(등록 기한, 원문 만료)`가 지난 것을 본 시각. 공유 시계의 하한은 메모리에만 있어, 재시작 뒤 시계가 물러나도 닫힌 등록이 다시 열리지 않게 하는 근거다. 지우거나 고치지 않는다 |
 | 시험 고정 답 표식(판 18) | `frontdoor_test_reply_marks` | 시험 허용인 감독이 새로 queued로 확정한 `admin` 입력마다 많아야 한 줄: 그때의 두 세대, 호출 키, 한 번 배정한 답 글 출력 `job_id`, 적은 시각. 입력 적용과 같은 트랜잭션에서만 생긴다. 지우거나 고치지 않는다 |
 | 장애 색인(판 19) | `incident_diagnoses` | 시작한 진단 실행마다 한 줄: 경보 이름, 시작·끝 시각, PR 번호, 결과. 실행이 시작하고 끝나는 같은 문장에서 여닫힌다. 비어 있던 칸을 채우는 것과 결과를 바꾸는 것 말고는 고치지 않고, 지우지 않는다(기한 없음). 아래 "장애 색인(판 19)" |
-| 계정 상태(판 20) | `account_states`, `account_refusals` | 계정·방식마다 한 줄: 막는 상태와 까닭, 그 실패를 낸 실행과 본 때, 다시 확인할 때, 마지막 성공 때, 관리자가 잠금을 푼 때. 거절당한 역할은 계정·방식·역할마다 한 줄: 까닭, 실행, 거절당한 때, 관리자가 푼 때. 둘 다 지우지 않는다(기한 없음). 아래 "계정 상태(판 20)" |
+| 계정 상태(판 20) | `account_states`, `account_refusals` | 계정·방식마다 한 줄: 막는 상태와 까닭, 그 실패를 낸 실행, 가장 늦은 실패를 본 때, 다시 확인할 때, 마지막 성공 때, 관리자가 잠금을 푼 때. 거절당한 역할은 계정·방식·역할마다 한 줄: 까닭, 실행, 거절당한 때, 관리자가 푼 때. 둘 다 지우지 않는다(기한 없음). 아래 "계정 상태(판 20)" |
 | 수동 선택·지급 예정(판 20) | `account_picks`, `account_grants` | 역할마다 하나: 고른 계정과 방식, 고른 때, 끝. 계정마다 하나: 다음 크레딧의 지급 예정, 정밀도(날짜·시각), 출처, 확인한 때. 새로 넣으면 앞 값을 바꾼다. 기한으로 지우지 않는다 |
 | nonce | `nonces` | 감독이 받는 봉투의 (낸 쪽, nonce). 계약의 `NonceStore` |
 | 사본 기록 | `ledger_snapshots` | 이 파일이 어느 장부(`ledger_id`)의 어느 시각(`taken_at`)의 사본인지, 대조 끝 시각과 그 사본의 식별. 원본 장부에는 줄이 없다. 지울 수 없고 바꿀 수 있는 것은 대조 끝 한 번뿐이다(트리거) |
@@ -352,17 +352,23 @@
 
 | 함수 | 하는 일 | 돌려주는 것 |
 |---|---|---|
-| `recordAccountFailure` | 상태나 거절 하나를 적는다. 계정·방식·역할은 실행 줄에 고정된 것을 쓴다 | `changed`. 이미 적었거나, 더 오래됐거나, 잠긴 계정의 한도면 거짓 |
-| `recordAccountSuccess` | 성공보다 앞선 시각 상태를 지우고 마지막 성공 때를 적는다 | `cleared` |
+| `recordAccountFailure` | 상태나 거절 하나를 적는다. 계정·방식·역할은 실행 줄에 고정된 것을 쓴다 | `outcome`: `recorded`, `recorded_clock_doubt`, `settled`, `kept_locked`(아래 "적은 답") |
+| `recordAccountSuccess` | 성공보다 앞선 시각 상태를 지우고 마지막 성공 때를 적는다 | `outcome`: `cleared`, `nothing_to_clear`, `kept_locked` |
 | `releaseAccountLock`, `releaseAccountWait` | 관리자의 해제. 잠금 하나, 역할의 대기 하나 | `released`. 풀 것이 없었으면 거짓 |
 | `setAccountPick`, `clearAccountPick` | 수동 선택을 넣고 되돌린다 | `clearAccountPick`은 `cleared` |
 | `setAccountGrant`, `accountGrant` | 지급 예정을 넣고 읽는다 | 읽기는 값이나 `null` |
 | `accountCandidates` | `chooseCandidate`의 `accounts`와 `manual` | 등록 목록에 없는 계정의 줄은 `enabled: false`로 싣는다 |
 
-- **푼 줄은 읽기에서 빠지고 표에는 푼 때가 남는다.** 줄을 지우면 해제 뒤에 되풀이해 온 같은 실패가 새 실패로 보여 다시 막는다. 푼 때와 같거나 이른 실패는 듣지 않는다.
-- **때가 가른다.** 실패는 이미 적은 실패보다 늦어야 하고 마지막 성공보다 이르지 않아야 적힌다. 같은 때의 성공과 실패는 실패가 남는다.
+- **푼 줄은 읽기에서 빠지고 표에는 푼 때가 남는다.** 줄을 지우면 해제 뒤에 되풀이해 온 같은 실패가 새 실패로 보여 다시 막는다. 푼 때와 같거나 이른 실패는 듣지 않는다. 푼 때는 뒤에 한도나 성공이 와도 남는다.
+- **적은 차례가 아니라 일어난 때가 가른다.** 뒤늦게 도착한 사실도 때의 차례대로 적은 것과 같은 상태를 남긴다.
+  - 잠금은 앞선 잠금의 때, 푼 때하고만 견준다. 먼저 적힌 더 늦은 한도나 성공은 잠금을 막지 못한다. 성공은 어차피 잠금을 풀지 못한다.
+  - 시각이 있는 상태는 마지막 성공보다 이르면 적히지 않는다. 같은 때의 성공과 실패는 실패가 남는다.
+- **시각이 있는 상태가 겹치면 더 늦게까지 막는 쪽이 남는다**(`limited`끼리, 그리고 `spend_limited`·`held`·`exhausted`의 모든 짝). 상태, 까닭, 실행, 확인 때는 그쪽의 것이다: 보이는 까닭이 확인 때를 설명해야 한다. 본 때(`failed_at`)만 가장 늦은 실패의 것이라, 두 실패 사이의 성공은 상태를 지우지 못한다.
+- **함정, 겹친 뒤의 늦은 성공:** 긴 한도, 성공, 짧은 한도의 차례로 일어났는데 성공이 마지막에 적히면 긴 한도의 확인 때가 남는다. 한 줄에는 겹친 실패가 하나만 남기 때문이고, 더 오래 막는 쪽이다.
+- **앞날로 적힌 해제나 성공은 믿지 않는다.** 시계가 튄 동안 적힌 것이면 그 뒤의 진짜 실패와 풀린 실패의 되풀이를 가를 수 없다. 버리면 잠가야 할 계정이 열린 채 아무도 모르므로, 적고 `recorded_clock_doubt`로 답한다. 되풀이였으면 관리자가 한 번 더 푼다.
 - **읽지 못하는 줄이 하나라도 있으면 읽기 전체가 `{ known: false, reason: "corrupt" }`이고 장부는 고장이다.** 건너뛰면 막힌 계정이 쓸 수 있는 것으로 보인다. 판 20 전의 장부도 빈 상태가 아니라 오류다.
 - **함정, 소진:** `exhausted`는 까닭의 이름이 없어 `cause`가 `NULL`이다. 까닭의 이름을 더하려면 `accounts.ts`의 짝 목록과 다음 판의 CHECK를 함께 고친다.
+- **적은 답**(`AccountFailureOutcome`, `AccountSuccessOutcome`)은 부르는 쪽의 다음 동작이 갈리는 만큼만 나눈다. 답마다 할 일은 `account-judge.md`의 "장부"에 있다.
 - **지급 예정을 바꿔도 이미 적힌 확인 때는 그대로다.** 다음 실패의 계산부터 쓰인다.
 - **실패한 장부에는 실패만 적는다**(`continue`). 성공, 해제, 선택, 지급 예정은 여는 쪽이라 거절한다(`new`).
 

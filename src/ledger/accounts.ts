@@ -68,6 +68,13 @@ export interface AccountSuccessInput {
   succeededAt: number;
   now: number;
 }
+// 실패를 적은 답. 부르는 쪽의 다음 동작이 갈리는 만큼만 나눈다(src/supervisor/accounts/account-judge.md "장부").
+// - recorded: 적었다. settled: 이미 적은 실패이거나, 뒤의 실패·성공·해제가 이미 앞선다.
+// - recorded_clock_doubt: 적었다. 저장된 해제나 성공이 앞날이라 이미 풀린 실패의 되풀이일 수도 있다.
+// - kept_locked: 잠긴 계정에 온 다른 실패라 적지 않았다. 다시 확인할 때가 없다.
+export type AccountFailureOutcome = "recorded" | "recorded_clock_doubt" | "settled" | "kept_locked";
+// 성공을 적은 답. cleared: 시각이 있는 상태를 지웠다. nothing_to_clear: 그 성공보다 앞선 상태가 없다. kept_locked: 잠금은 그대로다.
+export type AccountSuccessOutcome = "cleared" | "nothing_to_clear" | "kept_locked";
 export interface AccountPickInput {
   seat: AccountSeat;
   account: string;
@@ -240,13 +247,13 @@ const stateOf = (row: StateRow) =>
   stored("account_states", () => {
     const at = (value: unknown) => time(value, "시각");
     const [failedAt, recheckAt, lastSuccessAt, releasedAt] = [maybe(row.failed_at, at), maybe(row.recheck_at, at), maybe(row.last_success_at, at), maybe(row.released_at, at)];
-    const base = { account: accountOf(row.account), method: methodOf(row.method), failedAt: failedAt ?? 0, lastSuccessAt, releasedAt };
+    const base = { account: accountOf(row.account), method: methodOf(row.method), cause: row.cause, runId: row.run_id, failedAt: failedAt ?? 0, lastSuccessAt, releasedAt };
     if (row.state === null) {
       need(row.cause === null && row.run_id === null && failedAt === null && recheckAt === null, "상태 없는 줄의 칸");
       return { ...base, block: null };
     }
     str(row.run_id, UUID, "run_id");
-    need(fits(base.method, row.state, row.cause) && failedAt !== null && releasedAt === null, "상태의 칸");
+    need(fits(base.method, row.state, row.cause) && failedAt !== null && (row.state !== "locked" || releasedAt === null), "상태의 칸");
     return { ...base, block: blockOf(recheckAt === null ? { state: row.state } : { state: row.state, recheckAt }, base.failedAt) };
   });
 
@@ -311,47 +318,68 @@ export function failureFitsRun({ cause, block }: AccountFailureInput, run: RunAc
   return fits(run.method, block.state, cause) && (block.state !== "waiting" || block.seat === run.seat);
 }
 
-// 상태나 거절이 바뀌었는가를 돌려준다. 이미 적은 실패, 더 오래된 실패, 잠긴 뒤의 다른 실패는 바꾸지 않는다.
-export function recordFailure(db: Database, run: RunAccount, { cause, block, failedAt, now }: AccountFailureInput): boolean {
+// 저장된 해제나 성공(settledAt)과 견준 이 때의 자리. 같은 때는 tie가 정한다.
+// doubtful: 저장된 때가 앞날이다. 시계가 튄 동안 적힌 값이라 이 때보다 정말 뒤의 일인지 알 수 없다. 이 때도 앞날이면 같은 시계에서 나온
+// 값끼리라 그대로 견준다.
+function against(at: number, settledAt: number | null, now: number, tie: "newer" | "older" = "older"): "newer" | "older" | "doubtful" {
+  if (settledAt === null || at > settledAt || (at === settledAt && tie === "newer")) return "newer";
+  return at <= now && settledAt > now ? "doubtful" : "older";
+}
+
+const until = (block: AccountBlock | null): number => (block === null ? 0 : "recheckAt" in block ? block.recheckAt : Number.POSITIVE_INFINITY);
+
+// 앞뒤를 가르지 못하는 실패는 버리지 않고 적는다. 잘못 막은 계정은 관리자가 다시 풀지만, 버린 잠금은 아무도 모른다.
+export function recordFailure(db: Database, run: RunAccount, { cause, block, failedAt, now }: AccountFailureInput): AccountFailureOutcome {
   if (block.state === "waiting") {
     const row = db.query("SELECT * FROM account_refusals WHERE account = ? AND method = ? AND seat = ?").get(run.account, run.method, run.seat) as RefusalRow | null;
     const before = row === null ? null : refusalOf(row);
-    if (before !== null && failedAt <= Math.max(before.block.since, before.releasedAt ?? 0)) return false;
+    const place = against(failedAt, before?.releasedAt ?? null, now);
+    if (place === "older" || (before !== null && before.releasedAt === null && failedAt <= before.block.since)) return "settled";
     past(failedAt, now, "failedAt");
     db.query(
       `INSERT INTO account_refusals (account, method, seat, cause, run_id, refused_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (account, method, seat) DO UPDATE SET cause = excluded.cause, run_id = excluded.run_id, refused_at = excluded.refused_at, released_at = NULL`,
     ).run(run.account, run.method, run.seat, cause, run.runId, failedAt);
-    return true;
+    return place === "doubtful" ? "recorded_clock_doubt" : "recorded";
   }
   const before = readState(db, run);
-  // 같은 때의 성공과 실패는 적은 차례와 상관없이 실패가 남는다.
-  if (before !== null && (failedAt <= Math.max(before.failedAt, before.releasedAt ?? 0) || failedAt < (before.lastSuccessAt ?? 0))) return false;
+  const held = before?.block ?? null;
+  const locks = block.state === "locked";
+  if (held?.state === "locked" && !locks) return "kept_locked";
+  const places = [against(failedAt, before?.releasedAt ?? null, now)];
+  // 성공은 잠금을 풀지 못하므로 먼저 적힌 더 늦은 성공도 잠금을 막지 못한다. 같은 때의 성공과 실패는 적은 차례와 상관없이 실패가 남는다.
+  if (!locks) places.push(against(failedAt, before?.lastSuccessAt ?? null, now, "newer"));
+  const latest = failedAt > (before?.failedAt ?? 0);
+  // 더 늦게까지 막는 쪽의 상태와 까닭이 남는다. 화면에 보이는 까닭이 다시 확인할 때를 설명해야 한다.
+  const wins = until(block) > until(held) || (until(block) === until(held) && latest);
+  if (places.includes("older") || (!wins && !latest)) return "settled";
   past(failedAt, now, "failedAt");
-  if (before?.block?.state === "locked" && block.state !== "locked") return false;
+  const shown = wins || before === null || held === null ? { block, cause, runId: run.runId } : { block: held, cause: before.cause, runId: before.runId };
   putState(db, run, {
-    state: block.state,
-    cause,
-    run_id: run.runId,
-    failed_at: failedAt,
-    recheck_at: block.state === "locked" ? null : block.recheckAt,
+    state: shown.block.state,
+    cause: shown.cause,
+    run_id: shown.runId,
+    failed_at: locks ? failedAt : Math.max(failedAt, before?.failedAt ?? 0),
+    recheck_at: "recheckAt" in shown.block ? shown.block.recheckAt : null,
     last_success_at: before?.lastSuccessAt ?? null,
-    released_at: null,
+    released_at: locks ? null : (before?.releasedAt ?? null),
   });
-  return true;
+  return places.includes("doubtful") ? "recorded_clock_doubt" : "recorded";
 }
 
-// 시각이 있는 상태를 지웠는가를 돌려준다. 잠금과 거절은 성공으로 풀리지 않는다.
-export function recordSuccess(db: Database, run: RunAccount, { succeededAt, now }: AccountSuccessInput): boolean {
+// 앞날로 적힌 마지막 성공은 지금의 성공으로 바꾼다. 두면 그때까지 오는 성공이 상태를 지우지 못한다.
+export function recordSuccess(db: Database, run: RunAccount, { succeededAt, now }: AccountSuccessInput): AccountSuccessOutcome {
   const before = readState(db, run);
-  if (before !== null && succeededAt <= (before.lastSuccessAt ?? 0)) return false;
+  const held = before?.block ?? null;
+  const kept = held?.state === "locked" ? "kept_locked" : "nothing_to_clear";
+  if (against(succeededAt, before?.lastSuccessAt ?? null, now) === "older") return kept;
   past(succeededAt, now, "succeededAt");
-  if (before === null || before.block === null || (before.block.state !== "locked" && succeededAt > before.failedAt)) {
+  if (before === null || held === null || (held.state !== "locked" && succeededAt > before.failedAt)) {
     putState(db, run, { state: null, cause: null, run_id: null, failed_at: null, recheck_at: null, last_success_at: succeededAt, released_at: before?.releasedAt ?? null });
-    return before !== null && before.block !== null;
+    return held === null ? kept : "cleared";
   }
   db.query("UPDATE account_states SET last_success_at = ? WHERE account = ? AND method = ?").run(succeededAt, run.account, run.method);
-  return false;
+  return kept;
 }
 
 // 해제 둘은 푼 때를 실패한 때보다 이르게 적지 않는다. 시계가 물러난 뒤의 해제도 그 실패까지 풀어야 한다.

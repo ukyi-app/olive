@@ -9,8 +9,11 @@
 
 -- 계정·방식마다 한 줄. state가 NULL이면 막는 상태가 없다.
 -- - cause: 실패의 까닭(judge.ts의 이름). exhausted는 아직 까닭의 이름이 없어 비운다.
--- - run_id·failed_at: 그 실패를 낸 실행과 본 때. recheck_at: 다시 확인할 때. locked에는 없다.
--- - last_success_at: 실제 일이 마지막으로 성공한 때. released_at: 관리자가 잠금을 푼 때.
+-- - run_id: 그 상태를 남긴 실패를 낸 실행. recheck_at: 다시 확인할 때. locked에는 없다.
+-- - failed_at: 실패를 본 때. 시각이 있는 상태가 겹치면 state·cause·run_id·recheck_at은 더 늦게까지 막는 실패의 것이고 failed_at은 가장 늦은
+--   실패의 때다. 그보다 이른 성공이 뒤의 실패까지 지우지 못하게 한다.
+-- - last_success_at: 실제 일이 마지막으로 성공한 때. released_at: 관리자가 잠금을 푼 때. 뒤에 시각이 있는 상태가 와도 남긴다: 잃으면
+--   되풀이해 온 풀린 잠금이 다시 잠근다.
 CREATE TABLE account_states (
   account TEXT NOT NULL CHECK (length(account) BETWEEN 1 AND 32 AND account GLOB '[a-z0-9]*' AND account NOT GLOB '*[^a-z0-9-]*' AND instr(account, char(0)) = 0),
   method TEXT NOT NULL CHECK (method IN ('subscription', 'api_key')),
@@ -24,7 +27,7 @@ CREATE TABLE account_states (
   PRIMARY KEY (account, method),
   CHECK (CASE WHEN state IS NULL
     THEN cause IS NULL AND run_id IS NULL AND failed_at IS NULL AND recheck_at IS NULL
-    ELSE run_id IS NOT NULL AND failed_at IS NOT NULL AND released_at IS NULL AND (state = 'locked') = (recheck_at IS NULL) AND (recheck_at IS NULL OR recheck_at > failed_at)
+    ELSE run_id IS NOT NULL AND failed_at IS NOT NULL AND (state <> 'locked' OR released_at IS NULL) AND (state = 'locked') = (recheck_at IS NULL) AND (recheck_at IS NULL OR recheck_at > failed_at)
   END),
   -- 방식:상태:까닭. 한 방식의 실패가 같은 계정의 다른 방식을 막지 못한다.
   CHECK (state IS NULL OR method || ':' || state || ':' || COALESCE(cause, '') IN (
@@ -38,18 +41,18 @@ CREATE TABLE account_states (
   ))
 ) STRICT, WITHOUT ROWID;
 
--- 잠금은 관리자가 푼 때를 적는 쓰기로만 풀린다. INSERT 쪽은 INSERT OR REPLACE도 막는다: 그것이 지우는 줄에는 DELETE 트리거가 돌지
--- 않는다(recursive_triggers 꺼짐).
+-- 잠금은 관리자가 푼 때를 적는 쓰기로만 풀리고, 푼 때는 그 잠금을 본 때보다 이르지 않다. INSERT 쪽은 INSERT OR REPLACE도 막는다: 그것이
+-- 지우는 줄에는 DELETE 트리거가 돌지 않는다(recursive_triggers 꺼짐).
 CREATE TRIGGER account_states_lock_kept_insert BEFORE INSERT ON account_states
-WHEN NEW.state IS NOT 'locked' AND NEW.released_at IS NULL
-  AND EXISTS (SELECT 1 FROM account_states s WHERE s.account = NEW.account AND s.method = NEW.method AND s.state = 'locked')
+WHEN NEW.state IS NOT 'locked'
+  AND EXISTS (SELECT 1 FROM account_states s WHERE s.account = NEW.account AND s.method = NEW.method AND s.state = 'locked' AND COALESCE(NEW.released_at, 0) < s.failed_at)
 BEGIN
   SELECT RAISE(ABORT, 'account_lock_kept');
 END;
 
 CREATE TRIGGER account_states_lock_kept_update BEFORE UPDATE ON account_states
 WHEN NEW.account IS NOT OLD.account OR NEW.method IS NOT OLD.method
-  OR (OLD.state = 'locked' AND NEW.state IS NOT 'locked' AND NEW.released_at IS NULL)
+  OR (OLD.state = 'locked' AND NEW.state IS NOT 'locked' AND COALESCE(NEW.released_at, 0) < OLD.failed_at)
 BEGIN
   SELECT RAISE(ABORT, 'account_lock_kept');
 END;
@@ -75,6 +78,20 @@ CREATE TABLE account_refusals (
 CREATE TRIGGER account_refusals_fixed BEFORE UPDATE OF account, method, seat ON account_refusals
 BEGIN
   SELECT RAISE(ABORT, 'account_refusal_permanent');
+END;
+
+-- 기다리는 거절의 때는 앞으로만 간다. 뒤로 돌리면 그 거절 전의 해제나 수동 선택이 거절을 넘는다. 푼 줄은 막지 않는다: 앞날로 적힌 해제
+-- 뒤의 새 거절은 그 줄의 때보다 이를 수 있다.
+CREATE TRIGGER account_refusals_wait_kept_insert BEFORE INSERT ON account_refusals
+WHEN EXISTS (SELECT 1 FROM account_refusals r WHERE r.account = NEW.account AND r.method = NEW.method AND r.seat = NEW.seat AND r.released_at IS NULL AND NEW.refused_at < r.refused_at)
+BEGIN
+  SELECT RAISE(ABORT, 'account_refusal_kept');
+END;
+
+CREATE TRIGGER account_refusals_wait_kept_update BEFORE UPDATE ON account_refusals
+WHEN OLD.released_at IS NULL AND NEW.refused_at < OLD.refused_at
+BEGIN
+  SELECT RAISE(ABORT, 'account_refusal_kept');
 END;
 
 CREATE TRIGGER account_refusals_permanent BEFORE DELETE ON account_refusals

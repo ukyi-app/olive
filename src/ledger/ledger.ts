@@ -6459,20 +6459,20 @@ export class Ledger {
     return { runId, account: row.account, method: row.auth_method, seat: row.kind === "session" ? "orchestrator" : (row.role ?? "") };
   }
 
-  // 판정이 남긴 상태 하나를 그 실행의 계정에 적는다. changed가 거짓이면 이미 적었거나 더 오래됐거나 잠긴 계정이라 그대로 둔 것이다.
-  recordAccountFailure(input: accounts.AccountFailureInput): { ok: true; changed: boolean } | Refused {
+  // 판정이 남긴 상태 하나를 그 실행의 계정에 적는다. outcome의 뜻은 AccountFailureOutcome에 있다.
+  recordAccountFailure(input: accounts.AccountFailureInput): { ok: true; outcome: accounts.AccountFailureOutcome } | Refused {
     const failure = accounts.failureInput(input);
     return this.#write("account_failure", "continue", () => {
       const run = this.#runAccount(failure.runId);
       if (!accounts.failureFitsRun(failure, run)) throw new Refuse("reference_mismatch");
-      return { ok: true as const, changed: accounts.recordFailure(this.#db, run, failure) };
+      return { ok: true as const, outcome: accounts.recordFailure(this.#db, run, failure) };
     });
   }
 
-  // 그 실행의 실제 일이 성공했다. cleared가 참이면 시각이 있는 상태를 지웠다. 막는 쪽이 아니라 여는 쪽이라 실패한 장부에는 적지 않는다.
-  recordAccountSuccess(input: accounts.AccountSuccessInput): { ok: true; cleared: boolean } | Refused {
+  // 그 실행의 실제 일이 성공했다. outcome의 뜻은 AccountSuccessOutcome에 있다. 막는 쪽이 아니라 여는 쪽이라 실패한 장부에는 적지 않는다.
+  recordAccountSuccess(input: accounts.AccountSuccessInput): { ok: true; outcome: accounts.AccountSuccessOutcome } | Refused {
     const success = accounts.successInput(input);
-    return this.#write("account_success", "new", () => ({ ok: true as const, cleared: accounts.recordSuccess(this.#db, this.#runAccount(success.runId), success) }));
+    return this.#write("account_success", "new", () => ({ ok: true as const, outcome: accounts.recordSuccess(this.#db, this.#runAccount(success.runId), success) }));
   }
 
   // 관리자의 해제 둘. released가 거짓이면 그 잠금이나 대기가 없었다.
