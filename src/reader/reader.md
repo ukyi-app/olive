@@ -40,7 +40,7 @@
 
 `OWNER` 는 `admin`, `MEMBER` 와 `COLLABORATOR` 는 `collaborator`, `CONTRIBUTOR`·`FIRST_TIMER`·`FIRST_TIME_CONTRIBUTOR`·`NONE` 은 `other`, 나머지는 `unknown` 이다. **어느 값도 승인의 근거가 아니다.**
 
-**뺀 것은 `omitted` 에 남는다.** 글을 중간에서 자르지 않고, 들지 않으면 건너뛰어 뒤의 작은 글을 담는다. 칸은 `part`, `at`(GitHub 목록의 차례), `count`, `bytes`, `reason` 이다. `reason` 은 `source_count`(원문 16개), `too_large`(묶음의 바이트), `source_text`(짝 없는 서로게이트), `page_limit`(목록마다 200개), `not_given`(GitHub가 주지 않았거나 줄 수가 모자란 diff)이다. 받지 못한 글의 `bytes` 와 모르는 `count` 는 `null` 이다.
+**뺀 것은 `omitted` 에 남는다.** 글을 중간에서 자르지 않고, 들지 않으면 건너뛰어 뒤의 작은 글을 담는다. 칸은 `part`, `at`(GitHub 목록의 차례), `count`, `bytes`, `reason` 이다. `reason` 은 `source_count`(원문 16개), `too_large`(묶음의 바이트), `source_text`(짝 없는 서로게이트), `page_limit`(목록마다 200개), `not_given`(GitHub가 주지 않았거나 줄 수가 모자란 diff. 이름만 바꾼 파일과 바이너리도 여기다)이다. 받지 못한 글의 `bytes` 와 모르는 `count` 는 `null` 이다.
 
 **상한:** 전체 60초, 응답 하나 8MiB, PR 하나에 요청 3~10번(`REQUESTS_MAX`), 파일 하나에 2번. 자격 없는 요청은 IP마다 한 시간 60번이고 원본 받기와 프록시를 함께 쓰는 다른 것도 같은 IP를 쓴다.
 
@@ -50,14 +50,16 @@
 | `rate_limited` | 한도다. `retry_at`(epoch 밀리초)까지 부르지 않는다. `null` 이면 1분 넘게 기다린다 |
 | `wrong_repository` | 숫자 ID가 다르다. 이름을 다른 저장소가 이어받았을 수 있다 |
 | `moved` | 모으는 사이에 PR의 머리 커밋이 바뀌었다. 처음부터 다시 모은다 |
-| `response_invalid` | JSON이 아니거나, 같은 키가 둘이거나, 쓰는 칸의 꼴이 틀렸거나, 파일의 해시가 다르다 |
-| `not_a_file`, `not_text` | 폴더·링크·하위 모듈, UTF-8이 아닌 파일 |
+| `response_invalid` | JSON이 아니거나, 같은 키가 둘이거나, 쓰는 칸의 꼴이 틀렸거나, 파일의 크기가 다르다 |
+| `not_a_file`, `not_text` | 폴더·링크·하위 모듈, UTF-8이 아닌 파일. GitHub는 링크에 대상 파일의 내용을 주고 해시만 링크의 것을 준다. 그래서 해시가 다르면 링크로 본다(`code` 는 `blob_mismatch`) |
 | `too_large` | 응답이 상한을 넘거나, 담을 수 있는 원문이 하나도 없다 |
 | 나머지 | `src/author/source.md` 의 "거절: 받기"와 같다. `http_rejected` 의 403은 머리글로 알 수 없는 한도일 수도 있다 |
 
 **알 수 없는 것:** 모으는 사이에 머리가 바뀌었다가 되돌아온 것, 댓글이나 본문만 고친 것, PR의 대상 브랜치를 바꾼 것. GitHub는 포크의 커밋도 원래 저장소의 이름으로 내주므로, 파일의 `commit` 이 그 저장소의 브랜치에 있다는 뜻은 아니다.
 
 **웹 문서는 받지 않는다.** 받게 되면 사설, 루프백, 링크 로컬, 메타데이터 주소를 **프록시가** 막아야 한다. CONNECT 프록시를 쓰면 이름은 프록시가 풀어서, 이 코드가 미리 풀어 본 주소와 실제로 붙는 주소가 다를 수 있다. 이 코드는 닫힌 호스트 목록과 리다이렉트 거절만 맡을 수 있다.
+
+**정하지 않은 것:** 웹 문서를 받을지, 자격 있는 요청을 쓸지, PR 리뷰에 쓸 묶음의 모양. 지금은 댓글이 15개면 원문의 수가 차서 diff가 하나도 들지 않는다.
 
 ## 결과 `olive-reader-result/v1` (`result.ts`)
 

@@ -143,7 +143,9 @@ async function collectFile({ repository, repository_id, commit, path }: Target &
     if (size > BATCH_MAX_BYTES) throw new Stop("too_large");
     oneOf(file.encoding, ["base64"]);
     const content = Buffer.from(stringOf(file.content), "base64");
-    if (gitBlobSha(content) !== matching(file.sha, GIT_SHA) || content.length !== size) throw new Stop("response_invalid", "blob_mismatch");
+    if (content.length !== size) throw new Stop("response_invalid", "size_mismatch");
+    // 저장소 안의 파일을 가리키는 링크는 type이 file이고, 크기와 내용은 대상의 것인데 sha만 링크의 것이다.
+    if (gitBlobSha(content) !== matching(file.sha, GIT_SHA)) throw new Stop("not_a_file", "blob_mismatch");
     return content;
     // object가 아니면 1MB를 넘는 파일의 크기를 알 수 없다. 폴더도 객체 하나로 온다.
   }, "application/vnd.github.object+json");

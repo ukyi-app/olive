@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
+import { gitBlobSha } from "../../src/author/git-object.ts";
 import { BATCH_MAX_BYTES, readBatch, SOURCES_MAX } from "../../src/reader/batch.ts";
 import { collect, COLLECT_LIMITS, REQUESTS_MAX, type Target } from "../../src/reader/collect.ts";
 import { decodeJson, decodeLargeJson, settle } from "../../src/reader/strict.ts";
@@ -109,6 +110,22 @@ test("수집: 들지 않는 글은 자르지 않고 통째로 빼며, 뒤의 작
     { part: "comments", at: 4, count: 1, bytes: 3, reason: "source_text" },
     ...[1, 2, 3].map((at) => ({ part: "files" as const, at, count: 1, bytes: null, reason: "not_given" as const })),
   ]);
+});
+
+test("수집: 지운 파일과 하위 모듈의 diff는 담고, 이름만 바꾼 파일과 바이너리는 not_given으로 남긴다", async () => {
+  const at = (commit: string) => ({ contents_url: `https://api.github.com/repos/${REPOSITORY}/contents/a?ref=${commit}` });
+  github.answer = pullAnswers({
+    files: [
+      // GitHub는 지운 파일에만 머리가 아닌 커밋을 적는다.
+      changed("@@ -1,2 +0,0 @@\n-a\n-b", { status: "removed", ...at("d".repeat(40)) }),
+      changed("@@ -0,0 +1 @@\n+Subproject commit " + "e".repeat(40), { filename: "vendor/lib", status: "added", ...at(COMMIT) }),
+      changed(undefined, { status: "renamed", previous_filename: "src/A.ts", ...at(COMMIT) }),
+      changed(undefined, { filename: "logo.bin", ...at(COMMIT) }),
+    ],
+  });
+  const { batch, omitted } = await collected();
+  expect(batch.sources.slice(1).map(({ text }) => text.split("\n")[0])).toEqual(['removed "src/a.ts"', 'added "vendor/lib"']);
+  expect(omitted).toEqual([3, 4].map((at) => ({ part: "files", at, count: 1, bytes: null, reason: "not_given" })));
 });
 
 test("수집: 아주 많은 댓글과 파일에서도 요청은 상한까지만 보내고, 읽지 않은 수를 남긴다", async () => {
@@ -228,13 +245,13 @@ test("수집: 파일 하나는 고정한 커밋에서 받고, 글의 바이트�
 test("수집: 받을 수 없는 파일은 까닭의 이름으로 끝난다", async () => {
   const cases: readonly (readonly [string, unknown, readonly [string, string | null]])[] = [
     ["폴더", { type: "dir", entries: [] }, ["not_a_file", null]],
-    ["링크", { type: "symlink", target: "../x" }, ["not_a_file", null]],
+    ["저장소 밖을 가리키는 링크", { type: "symlink", target: "../x" }, ["not_a_file", null]],
+    ["저장소 안의 파일을 가리키는 링크", contents("대상 파일의 글", { sha: gitBlobSha(Buffer.from("docs/target.md")) }), ["not_a_file", "blob_mismatch"]],
     ["하위 모듈", { type: "submodule", submodule_git_url: "git://example.org/x" }, ["not_a_file", null]],
     ["내용을 비워 보낸 큰 파일", { type: "file", size: 2_000_000, sha: COMMIT, encoding: "none", content: "" }, ["too_large", null]],
     ["묶음에 들지 않는 파일", contents("a".repeat(BATCH_MAX_BYTES)), ["too_large", "too_large"]],
     ["글이 아닌 파일", contents(new Uint8Array([0xff, 0xfe])), ["not_text", null]],
-    ["해시가 다른 내용", contents("글", { sha: COMMIT }), ["response_invalid", "blob_mismatch"]],
-    ["크기가 다른 내용", contents("글", { size: 4 }), ["response_invalid", "blob_mismatch"]],
+    ["크기가 다른 내용", contents("글", { size: 4 }), ["response_invalid", "size_mismatch"]],
   ];
   for (const [label, answer, expected] of cases) {
     github.answer = file(answer);
