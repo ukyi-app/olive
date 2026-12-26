@@ -7,7 +7,7 @@ import { AUTHOR_EXIT } from "../../src/main/author.ts";
 import { list, readText, root } from "../files.ts";
 
 // 작성 역할 이미지(images/author/)의 계약. 이미지 안의 파일과 실행은 빌드의 image-check와 run-check가 보고, 여기서는 그 검사가 빠지지 않는지와
-// 빌드가 보지 못하는 것(고정, 최종 단계의 설정, 코드의 표와의 대조, 레지스트리에 올리지 않는 것)을 본다.
+// 빌드가 보지 못하는 것(고정, 기본 명령, 코드의 표와의 대조, 레지스트리에 올리지 않는 것)을 본다.
 const FILE = "images/author/Containerfile";
 const WORKFLOW = ".github/workflows/author-image.yaml";
 
@@ -32,13 +32,14 @@ const stage = async (name: string) => (await stages(FILE)).find((one) => one.nam
 test("작성 이미지: 바탕은 olive 이미지와 같은 판과 digest의 Bun이고, 최종 단계는 scratch다", async () => {
   const all = await stages(FILE);
   const [slim] = (await stages("Dockerfile")).map(({ base }) => base).filter((base) => base.startsWith("oven/bun:"));
-  expect(all.map(({ name, base }) => [name, base])).toEqual([["base-files", slim!], ["author-build", "base-files"], ["image-check", "base-files"], ["run-check", "scratch"], ["(final)", "scratch"]]);
+  expect(all.map(({ name, base }) => [name, base])).toEqual([["base-files", slim!], ["author-build", "base-files"], ["image-check", "base-files"], ["configured", "scratch"], ["run-check", "configured"], ["(final)", "configured"]]);
 });
 
 test("작성 이미지: 최종 단계는 검사한 파일을 옮기고 uid 10002와 기본 명령만 얹는다. 어느 단계에도 환경과 포트가 없다", async () => {
   const all = await stages(FILE);
-  // 둘째 COPY가 run-check를 빌드에 잇는다.
-  expect(all.at(-1)!.lines).toEqual(["COPY --from=image-check /rootfs/ /", "COPY --from=run-check /etc/passwd /etc/passwd", "USER 10002:10002", 'CMD ["/opt/olive/olive-author"]']);
+  expect((await stage("configured")).lines).toEqual(["COPY --from=image-check /rootfs/ /", "USER 10002:10002", 'CMD ["/opt/olive/olive-author"]']);
+  // 이 COPY가 run-check를 빌드에 잇는다.
+  expect(all.at(-1)!.lines).toEqual(["COPY --from=run-check /etc/passwd /etc/passwd"]);
   expect(all.flatMap(({ lines }) => lines).filter((line) => /^(?:ENV|ARG|EXPOSE|VOLUME)\b/.test(line))).toEqual([]);
 });
 
@@ -54,9 +55,13 @@ test("작성 이미지: 진입점을 autoload 없이 glibc 대상으로 컴파�
   const files = chain((await stage("image-check")).lines.at(-1)!);
   for (const variable of ["managed", "tools", "raised", "writable"]) expect(files).toContain(`test -z "$${variable}"`);
   for (const variable of ["mounts", "owned", "programs"]) expect(files.filter((part) => part.startsWith(`test "$${variable}" = `))).toHaveLength(1);
+  // 받은 패키지마다 저작권 글이 이미지에 남는다.
+  for (const name of ["bubblewrap", "socat", "libwrap0", "git"]) expect(files).toContain(`test -s /rootfs/usr/share/doc/${name}/copyright`);
   const { lines } = await stage("run-check");
-  expect(lines.slice(0, 2)).toEqual(["COPY --from=image-check /rootfs/ /", "USER 10002:10002"]);
-  const started = chain(lines[2]!);
+  expect(lines).toHaveLength(1);
+  const started = chain(lines[0]!);
+  expect(started).toContain('test "$(id -u):$(id -g)" = "10002:10002"');
+  expect(started).toContain('test -z "$refused"');
   expect(started.at(-1)).toBe(`{ /opt/olive/olive-author; test "$?" -eq ${AUTHOR_EXIT.config}; }`);
   for (const tool of ["bun", "bwrap", "git"]) expect(started.filter((part) => part.startsWith(`test "$(${tool} --version)" = `))).toHaveLength(1);
   // 검사 사이를 ;로 끊거나 ||로 넘기면 앞 검사의 실패가 묻힌다. 종료 코드를 보는 묶음만 예외다.
