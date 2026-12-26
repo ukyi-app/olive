@@ -1,13 +1,17 @@
-// 결과 묶음(작성 역할이 만든 바이트)의 나르기 규칙. 묶음의 안은 해석하지 않는다.
+// 변경 묶음(작성 역할이 만든 바이트)의 나르기 규칙. 묶음의 안은 해석하지 않는다. 올리는 길(역할의 결과)과 내리는 길(리뷰의 입력)이 같은
+// 조각 틀을 쓴다. 내리는 쪽은 서명된 시작 지시가 말한 묶음 하나만 받으므로 ExpectedArtifact로 잇는다.
 // - 서명된 결과에는 묶음의 지문과 길이만 싣는다(artifactRef). 바이트는 결과 조각 틀로 결과보다 먼저 간다.
 // - 조각은 위치 0부터 빈틈없이 차례대로 온다. 하나라도 어긋나면 그 묶음을 버리고, 다시 보내기는 늘 위치 0부터다(이어받기는 없다).
 import { createHash } from "node:crypto";
 import type { Result } from "../contract/v1/index.ts";
 import { limits as candidate } from "../contract/v2/index.ts";
-import { ARTIFACT_PIECE_MAX_BYTES, type ArtifactPiece, encodeArtifactFrame } from "./framing.ts";
+import { ARTIFACT_PIECE_HEAD_BYTES, ARTIFACT_PIECE_MAX_BYTES, type ArtifactPiece, CREDENTIAL_HEAD_BYTES, encodeArtifactFrame, FRAME_PREFIX_BYTES } from "./framing.ts";
 
 // 게시할 후보의 상한과 같은 값이다. 이보다 큰 묶음은 날라도 게시할 수 없다.
 export const ARTIFACT_MAX_BYTES = candidate.CANDIDATE_MAX_BYTES;
+// 가장 큰 묶음 하나의 조각 틀 전부. 조각을 한 번에 쓰는 링크의 두 끝이 소켓이 받지 못한 나머지를 이만큼 더 쥔다.
+export const ARTIFACT_FRAMES_MAX_BYTES =
+  ARTIFACT_MAX_BYTES + Math.ceil(ARTIFACT_MAX_BYTES / ARTIFACT_PIECE_MAX_BYTES) * (FRAME_PREFIX_BYTES + CREDENTIAL_HEAD_BYTES + ARTIFACT_PIECE_HEAD_BYTES);
 
 export const sha256Hex = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
@@ -64,6 +68,48 @@ export type ArtifactStep =
   | { readonly kind: "skipped" }
   | { readonly kind: "rejected"; readonly reason: ArtifactRejectReason }
   | { readonly kind: "done"; readonly runId: string; readonly digest: string; readonly bytes: Uint8Array };
+
+// 지문과 길이를 미리 아는 묶음 하나를 받는다. 처음부터 다시 받기는 없다: 하나라도 어긋나면 끝까지 거절이다. 버퍼는 맞는 첫 조각이 왔을 때
+// 약속한 길이로 한 번 잡는다.
+export class ExpectedArtifact {
+  readonly #runId: string;
+  readonly #claim: ArtifactClaim;
+  #bytes: Uint8Array | null = null;
+  #filled = 0;
+  #over = false;
+
+  constructor(runId: string, claim: ArtifactClaim) {
+    this.#runId = runId;
+    this.#claim = claim;
+  }
+
+  // 다 왔고 지문이 맞으면 그 바이트(소유는 받은 쪽), 더 와야 하면 "more", 어긋났으면 "refused"다.
+  push(piece: ArtifactPiece): Uint8Array | "more" | "refused" {
+    const { digest, length } = this.#claim;
+    const fits = piece.runId === this.#runId && piece.digest === digest && piece.total === length && piece.offset === this.#filled && piece.offset + piece.bytes.length <= length;
+    if (this.#over || !fits || length > ARTIFACT_MAX_BYTES) return this.#refuse();
+    this.#bytes ??= new Uint8Array(length);
+    this.#bytes.set(piece.bytes, piece.offset);
+    this.#filled += piece.bytes.length;
+    if (this.#filled < length) return "more";
+    if (sha256Hex(this.#bytes) !== digest) return this.#refuse();
+    const bytes = this.#bytes;
+    this.#bytes = null;
+    this.#over = true;
+    return bytes;
+  }
+
+  discard(): void {
+    this.#refuse();
+  }
+
+  #refuse(): "refused" {
+    this.#bytes?.fill(0);
+    this.#bytes = null;
+    this.#over = true;
+    return "refused";
+  }
+}
 
 // 연결 하나의 조각을 잇는다. 쥐는 바이트는 묶음 하나(ARTIFACT_MAX_BYTES)까지다.
 export class ArtifactAssembler {

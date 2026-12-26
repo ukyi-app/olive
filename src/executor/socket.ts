@@ -22,6 +22,8 @@
 // - briefs를 주면(질문을 stdin으로 받는 작업자 실행기) 값 틀을 줄에 넣지 않고 자격 값 틀처럼 그 자리에서 넘긴다. 줄에 넣으면 앞 봉투의
 //   처리가 끝난 뒤에야 둘째 질문이 보여, 그 사이 첫 질문으로 띄울 수 있다. 맞춘 지금 연결이 아니면 0으로 채우고 연결을 닫는다(value_not_synced).
 //   둘 다 주지 않으면 값 틀은 frame_unknown_kind로 그 연결을 닫는다.
+// - bundles를 주면(변경 묶음을 내려받는 작업자 실행기) 결과 조각 틀(0x03)도 받아 질문과 같은 조건으로 그 자리에서 넘긴다. 줄에 넣지 않으므로
+//   묶음은 ReceivePolicy의 상한에 들지 않고, 쥐는 양은 우편함의 묶음 하나로 묶인다. 주지 않으면 그 틀은 frame_unknown_kind다.
 // - 받은 바이트의 사본은 소켓이 끝낸다. 소켓의 data 조각은 이 연결의 Wire만 소비하고(다른 data 리스너를 달지 않는다), 디코더에
 //   넘긴 뒤 0으로 채운다. 연결이 어느 길로 닫히든 디코더를 끝내 조립 중이던 값을 0으로 채운다.
 // - 소켓이 끝나면 그 연결의 Connection을 바로 닫는다. 기다리는 challenge는 이때 버려지고(계약 v1 "버리는 때"의 (2)),
@@ -35,20 +37,24 @@
 // 밖으로 던지지 않는다. 결과는 onEvent의 구별된 사건으로만 알린다.
 import { canonicalJson, type Envelope } from "../contract/v1/index.ts";
 import {
+  type ArtifactFrameRejectReason,
+  type ArtifactPiece,
   createMixedFrameDecoder,
   createSessionFrameDecoder,
+  createWorkerFrameDecoder,
   type DecodedCredential,
   type DecodedValue,
   encodeFrame,
   FRAME_MAX_BODY_BYTES,
   FRAME_PREFIX_BYTES,
-  type SessionDecodedFrame,
-  type SessionDecodeStep,
   type SessionFrameRejectReason,
+  type WorkerDecodedFrame,
+  type WorkerDecodeStep,
 } from "../transport/framing.ts";
 import { enableKeepAlive } from "../transport/keepalive.ts";
 import { type ConnectFailure, type TlsClient, TlsConnectError, type VerifiedSupervisorConnection } from "../transport/tls-client.ts";
 import type { BriefInbox } from "./brief-inbox.ts";
+import type { BundleInbox } from "./bundle-inbox.ts";
 import type { CredentialInbox } from "./credential-inbox.ts";
 import type { Connection, ExecutorLink, Transport } from "./link.ts";
 
@@ -109,7 +115,7 @@ export type CloseReason =
   | "receive_backlog"
   // 맞춘 지금 연결이 아닌 때(맞추기 전, 지금 연결이 아님, 연결 번호가 다름) 자격 값 틀이 왔다. 그 값은 0으로 채웠다.
   | "credential_not_synced"
-  // 위와 같은 때 질문의 값 틀이 왔다(briefs를 준 실행기만). 그 값은 0으로 채웠다.
+  // 위와 같은 때 질문의 값 틀이나 묶음의 조각이 왔다(briefs·bundles를 준 실행기만). 그 바이트는 0으로 채웠다.
   | "value_not_synced"
   // 감독 인증서의 만료 정각이 지났다. 받은 때 이미 지났으면 link에 열기 전에 닫는다.
   | "peer_expired"
@@ -120,7 +126,8 @@ export type CloseReason =
   // 이른 만료까지 RENEW_FORCED_MS 아래라 실행이 있어도 미리 닫았다.
   | "renew_forced"
   | "stopped"
-  | SessionFrameRejectReason;
+  | SessionFrameRejectReason
+  | ArtifactFrameRejectReason;
 
 export type SocketEvent =
   | { readonly kind: "connecting"; readonly attempt: number }
@@ -145,6 +152,8 @@ export interface ExecutorSocketOptions {
   readonly values?: ValueSink;
   // 받은 질문을 넘길 우편함(질문을 stdin으로 받는 작업자 실행기). 작업자의 briefs와 같은 객체여야 한다. values와 함께 주지 않는다.
   readonly briefs?: Pick<BriefInbox, "offer" | "dropEpoch">;
+  // 받은 묶음의 조각을 넘길 우편함(변경 묶음을 내려받는 작업자 실행기). 작업자의 bundles와 같은 객체여야 한다. briefs와 함께만 준다.
+  readonly bundles?: Pick<BundleInbox, "offer" | "dropEpoch">;
   readonly policy: ReconnectPolicy;
   readonly receive: ReceivePolicy;
   readonly timer: SocketTimer;
@@ -212,10 +221,11 @@ type RawSocket = VerifiedSupervisorConnection["socket"];
 const UTF8 = new TextEncoder();
 
 // 넘기지 않는 자격·값 틀의 값을 0으로 채운다. 그 값의 소유는 받은 쪽(이 소켓)에 있다(framing.md "거절").
-function wipeCredentials(frames: readonly SessionDecodedFrame[]): void {
+function wipeCredentials(frames: readonly WorkerDecodedFrame[]): void {
   for (const frame of frames) {
     if (frame.kind === "credential") frame.credential.value.fill(0);
     else if (frame.kind === "value") frame.value.value.fill(0);
+    else if (frame.kind === "artifact") frame.piece.bytes.fill(0);
   }
 }
 
@@ -385,6 +395,11 @@ class Socket implements ExecutorSocket {
       } catch {
         // 위와 같다
       }
+      try {
+        this.options.bundles?.dropEpoch(wire.connection.epoch);
+      } catch {
+        // 위와 같다
+      }
     }
     try {
       wire.connection?.close();
@@ -529,8 +544,26 @@ class Socket implements ExecutorSocket {
     return true;
   }
 
-  takesValues(): boolean {
-    return this.options.values !== undefined || this.options.briefs !== undefined;
+  // 이 실행기가 받는 틀의 종류만 받는 디코더. 받지 않는 종류는 그 연결을 닫는다.
+  decoder(): { push(chunk: Uint8Array): WorkerDecodeStep; end(): WorkerDecodeStep } {
+    const { values, briefs, bundles } = this.options;
+    if (bundles !== undefined) return createWorkerFrameDecoder();
+    return values !== undefined || briefs !== undefined ? createSessionFrameDecoder({ credential: true }) : createMixedFrameDecoder();
+  }
+
+  // 묶음의 조각 틀 하나. offer와 같은 조건이고 같은 뜻의 답이다.
+  offerPiece(wire: Wire, piece: ArtifactPiece): boolean {
+    const connection = wire.connection;
+    if (connection === null || !this.accepts(wire, connection)) {
+      piece.bytes.fill(0);
+      return false;
+    }
+    try {
+      this.options.bundles?.offer(connection.epoch, piece);
+    } catch {
+      piece.bytes.fill(0);
+    }
+    return true;
   }
 
   // 질문의 값 틀 하나. offer와 같은 조건이고 같은 뜻의 답이다. 이 연결이 질문을 받지 않으면 null이다(줄로 간다).
@@ -633,7 +666,7 @@ class Wire implements Transport {
   expiry: { readonly handle: unknown } | null = null;
   // 걸어 둔 미리 다시 붙기의 기다림. 위와 같다.
   renew: { readonly handle: unknown } | null = null;
-  private readonly decoder: { push(chunk: Uint8Array): SessionDecodeStep; end(): SessionDecodeStep };
+  private readonly decoder: ReturnType<Socket["decoder"]>;
   // 받았지만 아직 넘기지 않은 틀(봉투는 receive, 값 틀은 values)과 그 바이트 수(접두 포함)의 합.
   private readonly queue: ({ readonly value: unknown; readonly bytes: number } | { readonly framed: DecodedValue; readonly bytes: number })[] = [];
   private queuedBytes = 0;
@@ -651,7 +684,7 @@ class Wire implements Transport {
     // tls-client가 핸드셰이크까지 건 error 처리는 한 번뿐이다. 붙은 뒤의 error가 처리 없이 던져지지 않게 바로 건다.
     socket.on("error", () => this.owner.shut(this, "socket_error"));
     socket.on("close", () => this.owner.shut(this, "socket_closed"));
-    this.decoder = owner.takesValues() ? createSessionFrameDecoder({ credential: true }) : createMixedFrameDecoder();
+    this.decoder = owner.decoder();
   }
 
   // 받은 바이트와 상대의 끝을 따라가기 시작한다. connection을 쥔 뒤에만 부른다.
@@ -745,6 +778,11 @@ class Wire implements Transport {
         if (this.owner.offer(this, frame.credential)) continue;
         wipeCredentials(step.frames.slice(i + 1));
         return this.owner.shut(this, "credential_not_synced");
+      }
+      if (frame.kind === "artifact") {
+        if (this.owner.offerPiece(this, frame.piece)) continue;
+        wipeCredentials(step.frames.slice(i + 1));
+        return this.owner.shut(this, "value_not_synced");
       }
       if (frame.kind === "value") {
         const taken = this.owner.offerBrief(this, frame.value);

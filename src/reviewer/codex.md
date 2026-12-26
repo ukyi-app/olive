@@ -1,6 +1,6 @@
 # 리뷰 실행: Codex를 한 번 돌린다
 
-`runReview`(`codex.ts`)는 `makeMaterial` 이 낸 자료를 Codex에 한 번 주고, 마지막 답의 바이트나 닫힌 이름의 실패를 돌려준다. 돌려준 `attempt` 를 그대로 `settleReview` 에 넘긴다. 부르는 진입점은 아직 없다.
+`runReview`(`codex.ts`)는 `makeMaterial` 이 낸 자료를 Codex에 한 번 주고, 마지막 답의 바이트나 닫힌 이름의 실패를 돌려준다. 돌려준 `attempt` 를 그대로 `settleReview` 에 넘긴다. 부르는 곳은 역할 프로그램이다([role.md](role.md)).
 
 ```ts
 const { end, attempt, reviewer } = await runReview({ codexBin, material: material.bytes, stateDir, auth, relayUrl, limits: REVIEW_LIMITS, signal });
@@ -8,7 +8,7 @@ const { end, attempt, reviewer } = await runReview({ codexBin, material: materia
 
 - **`end`:** 안쪽 까닭. 원문은 담지 않는다. 알림과 재시도 판단은 이것으로 한다.
 - **`attempt`:** `settleReview` 가 받는 꼴. 실패의 이름은 넷뿐이다.
-- **`reviewer`:** 도구의 판과 모델 이름. 영수증에는 아직 싣지 않는다. 싣는 것은 역할 프로그램의 일이다.
+- **`reviewer`:** 도구의 판과 모델 이름. `settleReview` 에 넘기면 영수증에 실린다.
 
 ## 끝의 이름
 
@@ -73,7 +73,7 @@ const { end, attempt, reviewer } = await runReview({ codexBin, material: materia
 - 압축본(`.tar.gz`) sha256: `5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008`
 - 푼 실행 파일 sha256: `046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b`
 
-`runReview` 는 판 이름만 맞춘다. 해시는 이미지를 지을 때 확인한다. 판, 모델, 설정을 바꾸면 네트워크 없는 네임스페이스에서 다시 잰다.
+`runReview` 는 판 이름만 맞춘다. 해시는 이미지를 지을 때 확인한다(`images/reviewer/Containerfile`). 판, 모델, 설정을 바꾸면 네트워크 없는 네임스페이스에서 다시 잰다.
 
 ```sh
 bwrap --die-with-parent --unshare-net --unshare-pid --ro-bind / / --bind <빈 폴더> <빈 폴더> --proc /proc --dev /dev -- \

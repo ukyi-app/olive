@@ -19,6 +19,8 @@ const READABLE = new Set([
   "deadline_at",
   // 값 틀로 온 질문의 지문과 대조한다(질문 자체는 본문에 없다).
   "input_digest",
+  // 결과 조각 틀로 온 변경 묶음의 지문·길이와 대조한다(묶음 자체는 본문에 없다).
+  "bundle",
   "credential",
   "reason",
   "lease_until",
