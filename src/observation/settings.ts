@@ -20,6 +20,9 @@ export const RELAY_ENV = [
 // 로그와 지표를 읽는 vmauth의 http origin. 없으면 그 길만 닫히고 Kubernetes 조회는 그대로 뜬다.
 export const LOGS_METRICS_ENV = "OLIVE_OBSERVATION_LOGS_METRICS_URL";
 
+// 앱과 사람이 쓴 글(로그 원문, 메시지)까지 낼지. "on" 한 낱말만 켬이다. 없거나 다른 값이면 거절하지 않고 줄인 모드(facts.ts)로 뜬다: 잘못 적은 값이 글을 여는 길이 되지 않는다.
+export const FREE_TEXT_ENV = "OLIVE_OBSERVATION_FREE_TEXT";
+
 // fetch는 이 환경이 있으면 요청을 그 프록시로 보낸다. 토큰이 든 요청의 상대는 API 서버 하나여야 한다.
 const PROXY_ENV = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
 // Bun은 이 환경이 있으면 fetch의 머리를 토큰째 출력에 찍는다.
@@ -45,5 +48,5 @@ export function relaySettingsFromEnv(env: Readonly<Record<string, string | undef
   const logsMetricsUrl = env[LOGS_METRICS_ENV] ?? "";
   if (logsMetricsUrl !== "" && !isOrigin(logsMetricsUrl, "http:")) return invalid(LOGS_METRICS_ENV);
   for (const name of [...PROXY_ENV, VERBOSE_ENV]) if ((env[name] ?? "") !== "") return invalid(name);
-  return { ok: true, settings: { port: Number(port), authority, apiUrl, tokenFile, caFile, ...(logsMetricsUrl === "" ? {} : { logsMetricsUrl }) } };
+  return { ok: true, settings: { port: Number(port), authority, apiUrl, tokenFile, caFile, ...(logsMetricsUrl === "" ? {} : { logsMetricsUrl }), ...(env[FREE_TEXT_ENV] === "on" ? { freeText: true } : {}) } };
 }

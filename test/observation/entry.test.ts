@@ -46,6 +46,7 @@ test("observation-relay 진입점: 파일의 토큰으로 읽고, 기록은 stdo
     OLIVE_OBSERVATION_API_URL: api.url,
     OLIVE_OBSERVATION_TOKEN_FILE: join(dir, "token"),
     OLIVE_OBSERVATION_CA_FILE: join(dir, "ca.crt"),
+    OLIVE_OBSERVATION_FREE_TEXT: "on",
   };
   const spawn = () => Bun.spawn([process.execPath, "src/main/observation-relay.ts"], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
   const child = spawn();
@@ -70,7 +71,7 @@ test("observation-relay 진입점: 파일의 토큰으로 읽고, 기록은 stdo
       ["observation", "nodes", 502, "upstream_failed"],
       ["observation", "secrets", 403, "forbidden"],
     ]);
-    expect(stderr).toBe(`olive observation-relay: listening port=${port}\n`);
+    expect(stderr).toBe(`olive observation-relay: listening port=${port}\nolive observation-relay: mode=free_text\n`);
     for (const hidden of [token, secret, plants.EMAIL, "web-0"]) expect([hidden, `${stdout}${stderr}`.includes(hidden)]).toEqual([hidden, false]);
   } finally {
     child.kill("SIGKILL");
@@ -138,6 +139,7 @@ test("observation-relay 진입점: 로그·지표 주소를 환경에서 읽어 
         OLIVE_OBSERVATION_TOKEN_FILE: join(dir, "token"),
         OLIVE_OBSERVATION_CA_FILE: join(dir, "ca.crt"),
         OLIVE_OBSERVATION_LOGS_METRICS_URL: url,
+        OLIVE_OBSERVATION_FREE_TEXT: "on",
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -156,6 +158,50 @@ test("observation-relay 진입점: 로그·지표 주소를 환경에서 읽어 
     child.kill("SIGKILL");
     await child.exited;
     await vmauth.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("observation-relay 진입점: 자유 글의 환경이 없거나 on이 아니면 줄인 모드로 뜨고, 로그에 모드만 남긴다", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "olive-observation-"));
+  const api = await startFakeApi();
+  api.answer = () => json({ apiVersion: "v1", kind: "PodList", metadata: {}, items: [{ metadata: { name: "web-0", namespace: "web" }, status: { message: "any words" } }] });
+  writeFileSync(join(dir, "token"), "fake-entry-token-0003");
+  writeFileSync(join(dir, "ca.crt"), api.ca);
+  try {
+    for (const value of [undefined, "", "true", "1", "ON", "onn"]) {
+      const port = freePort();
+      const authority = `relay.test:${port}`;
+      const child = Bun.spawn([process.execPath, "src/main/observation-relay.ts"], {
+        cwd: root,
+        env: {
+          PATH: process.env.PATH ?? "",
+          OLIVE_OBSERVATION_PORT: String(port),
+          OLIVE_OBSERVATION_AUTHORITY: authority,
+          OLIVE_OBSERVATION_API_URL: api.url,
+          OLIVE_OBSERVATION_TOKEN_FILE: join(dir, "token"),
+          OLIVE_OBSERVATION_CA_FILE: join(dir, "ca.crt"),
+          OLIVE_OBSERVATION_LOGS_METRICS_URL: "http://127.0.0.1:1",
+          ...(value === undefined ? {} : { OLIVE_OBSERVATION_FREE_TEXT: value }),
+        },
+        stdout: "ignore",
+        stderr: "pipe",
+      });
+      try {
+        await waitReady(port, authority);
+        const pods = JSON.parse((await send(port, "GET /api/v1/pods HTTP/1.1", [`Host: ${authority}`])).body);
+        const logs = JSON.parse((await send(port, "GET /logs/query?query=* HTTP/1.1", [`Host: ${authority}`])).body);
+        expect([value, pods.object.items[0].status.message, logs.error.reason]).toEqual([value, "[withheld]", "log_text_withheld"]);
+        child.kill("SIGTERM");
+        await child.exited;
+        expect([value, await new Response(child.stderr).text()]).toEqual([value, `olive observation-relay: listening port=${port}\nolive observation-relay: mode=facts_only\n`]);
+      } finally {
+        child.kill("SIGKILL");
+        await child.exited;
+      }
+    }
+  } finally {
+    await api.close();
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);

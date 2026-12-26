@@ -1,0 +1,73 @@
+// 이벤트의 reason으로 남기는 사유 코드(줄인 모드). 규격에서 이 칸은 사람이 읽는 글이라 누구나 아무 낱말이나 쓸 수 있어, 아래 판의 공개 소스가 이벤트에 적는 낱말만 남긴다.
+// 여기 없는 사유는 "[withheld]"로 바뀐다. 쓰는 판을 올리면 그 판의 소스에서 이벤트를 적는 자리(Event, Eventf, AnnotatedEventf와 그것을 감싼 함수)의 사유를 다시 모아 견준다.
+const names = (text: string): readonly string[] => text.trim().split(/\s+/);
+
+// https://github.com/kubernetes/kubernetes/tree/v1.36.7 의 pkg, cmd, staging/src/k8s.io. 상수는 pkg/kubelet/events/event.go와 pkg/controller/volume/events/event.go,
+// kubelet이 파드를 거절하는 사유는 pkg/kubelet/lifecycle과 pkg/kubelet/cm에 있다.
+const KUBERNETES = names(`
+  AlreadyMountedVolume AmbiguousSelector AppArmor BackOff BindingConditionsPending CIDRAssignmentFailed CIDRNotAvailable CalculateExpectedPodCountFailed CertificateExpired CertificateOverdueForRefresh CgroupV1
+  CheckLimitsForResolvConf ClusterIPAlreadyAllocated ClusterIPNotAllocated ClusterIPNotValid ClusterIPOutOfRange Completed ConflictingController ContainerGCFailed Created DNSConfigForming DeadlineExceeded
+  DeleteLoadBalancerFailed DeletedLoadBalancer DeletingAllPods DeletingLoadBalancer DeletingNode DeletingNodeFailed Denied DeploymentRollback DeploymentRollbackRevisionNotFound DeploymentRollbackTemplateUnchanged
+  DeviceTaintManagerEviction EmptyPodSharedPoolError EnsuredLoadBalancer EnsuringLoadBalancer ErrImageNeverPull Evicted EvictionThresholdMet ExceededGracePeriod ExternalExpanding ExternalProvisioning Failed
+  FailedAttachVolume FailedBinding FailedComputeMetricsReplicas FailedCreate FailedCreatePodContainer FailedCreatePodSandBox FailedDaemonPod FailedDelete FailedGet FailedGetContainerResourceMetric FailedGetExternalMetric
+  FailedGetObjectMetric FailedGetPodsMetric FailedGetResourceMetric FailedGetScale FailedKillPod FailedMapVolume FailedMount FailedMountOnFilesystemMismatch FailedNodeAllocatableEnforcement
+  FailedNodeDeclaredFeaturesCheck FailedPodSandBoxStatus FailedPostStartHook FailedPreStopHook FailedPrepareDynamicResources FailedRescale FailedResourceClaimCreation FailedScheduling FailedSync FailedToCreateEndpoint
+  FailedToCreateRoute FailedToListEndpointSlices FailedToListPods FailedToRetrieveImagePullSecret FailedToStartMetricServer FailedToStartProxierHealthcheck FailedToStartServiceHealthcheck FailedToUpdateEndpoint
+  FailedToUpdateEndpointSlices FailedUpdate FailedUpdateStatus FailedValidation FileSystemResizeFailed FileSystemResizeSuccessful FreeDiskSpaceFailed HostIPsIPFamilyMismatch IPAddressNotAllocated IPAddressWrongReference
+  IPVSDeprecation ImageGCFailed Infeasible InitContainerRestartPolicyForbidden InspectFailed InvalidDiskCapacity InvalidIPAddress InvalidImageID InvalidMetricSourceType InvalidNodeInfo InvalidSchedule InvalidSelector
+  JobAlreadyActive Killing KubeletSetupFailed KubernetesDefaultServiceCIDRError KubernetesDefaultServiceCIDRInconsistent KubernetesServiceCIDRError LeaderElection LifecycleHTTPFallback MissSchedule MissingClusterDNS
+  MissingJob MultiplePodDisruptionBudgets MultipleSELinuxLabels NetworkNotReady NoPods NodeAffinity NodeAllocatableEnforced NodeControllerEviction NodeHasDiskPressure NodeHasInsufficientMemory NodeHasInsufficientPID
+  NodeHasNoDiskPressure NodeHasSufficientMemory NodeHasSufficientPID NodeName NodeNotReady NodeNotSchedulable NodePorts NodeReady NodeSchedulable NodeShutdown NotDeleted OutOfcpu OutOfephemeral-storage OutOfmemory
+  OutOfpods OwnerRefInvalidNamespace PodFeatureUnsupported PodLevelResourcesNotSupported PodOSNotSupported PodOSSelectorNodeLabelDoesNotMatch PortAlreadyAllocated PortNotAllocated PortOutOfRange PortRangeFull
+  PossibleMemoryBackedVolumesOnDisk Preempted Preempting ProbeWarning ProvisioningCleanupFailed ProvisioningFailed ProvisioningSucceeded Pulled Pulling Rebooted RecyclerPod RegisteredNode RemovingNode
+  ReplicaSetCreateError ResizeCompleted ResizeDeferred ResizeError ResizeInfeasible ResizeStarted Resumed SELinuxChangePolicyConflict SELinuxLabelConflict SMTAlignmentError SandboxChanged SawCompletedJob
+  ScalingReplicaSet Scheduled SelectingAll SelectorRequired ServiceCIDRFull Shutdown Started Starting SucceededDaemonPod SuccessfulAttachVolume SuccessfulCreate SuccessfulDelete SuccessfulMountVolume SuccessfulRescale
+  SuccessfulUpdate SupplementalGroupsPolicyNotSupported Suspended SyncLoadBalancerFailed Synced SysctlForbidden SystemOOM TLSConfigChanged TaintManagerEviction TaintToleration TooManyAddressesToMirror TooManyMissedTimes
+  TooManySucceededPods TopologyAffinityError TopologyAwareHintsDisabled TopologyAwareHintsEnabled UnAvailableLoadBalancer UnParseableCronJobSchedule UnexpectedAdmissionError UnexpectedJob UnexpectedPredicateFailureType
+  Unhealthy UnknownCompletionMode UnknownError UnknownReason UnknownTimeZone UnmanagedPods UnparseableSchedule UnsupportedSchedule UpdateLoadBalancerFailed UpdatedLoadBalancer VolumeAttachmentLimitExceeded
+  VolumeConditionAbnormal VolumeDelete VolumeFailedDelete VolumeFailedRecycle VolumeMismatch VolumePermissionChangeInProgress VolumeRecycled VolumeResizeFailed VolumeResizeSuccessful WaitForFirstConsumer
+  WaitForPodScheduled WorkloadCreated
+`);
+
+// 컨테이너 상태의 사유. 같은 판의 pkg/kubelet 가운데 images, container, kuberuntime 폴더와 kubelet_pods.go에 있다. 상태를 이벤트로 옮겨 적는 컨트롤러가 있어도 읽히게 한다.
+const CONTAINER = names(`
+  Completed ConfigPodSandboxError ContainerCannotRun ContainerCreating ContainerStatusUnknown CrashLoopBackOff CreateContainerConfigError CreateContainerError CreatePodSandboxError ErrImageNeverPull ErrImagePull Error
+  ImageInspectError ImagePullBackOff InvalidImageName KillContainerError KillPodSandboxError OOMKilled PodInitializing PostStartHookError PreCreateHookError PreStartHookError RemoveContainerError ResizePodInPlaceError
+  RunContainerError
+`);
+
+// https://github.com/argoproj/argo-cd/tree/v3.6.6 의 util/argo/audit_logger.go와 applicationset/controllers. 소문자 둘은 ApplicationSet이 이벤트의 사유로 그대로 쓰는 controller-runtime의 OperationResult다.
+const ARGO_CD = names(`
+  Deleted OperationCompleted OperationStarted ResourceActionRan ResourceCreated ResourceDeleted ResourceUpdated StatusRefreshed Updated created updated
+`);
+
+// https://github.com/cloudnative-pg/cloudnative-pg/tree/v1.31.0 의 internal과 pkg.
+const CNPG = names(`
+  BackupAdoptionRefused BackupCreation BackupPending BackupSchedule ClientCertificateIssuanceSkipped ClientCertificateIssued ClientCertificateRenewed ClientSecretNotFound ClusterHasBackupConfigured
+  ClusterHasNoBackupExecutorPlugin ClusterHasNoBarmanSection ClusterHasNoVolumeSnapshotCRD ClusterHasNoVolumeSnapshotSection ClusterIsHibernated ClusterNotHealthy Completed CreateSnapshot CreatingInstance
+  CreatingPodDisruptionBudget CreatingRole CreatingServiceAccount DeletePVCs DeletePod DeleteUnrecoverableInstance DeletingPodDisruptionBudget DiscoverImage Error ErrorNoBackup Failed FailingOver FailoverCancelled
+  FailoverTarget FencePod FinalizerRemovalFailed FindingCluster FindingPod ImageCatalogError InPlaceResize InPlaceResizeFailed InstanceManagerRestarted InstanceManagerUpgradeFailed InstanceManagerUpgraded InvalidCASecret
+  InvalidClientCertificate InvalidCluster InvalidOwnership InvalidPortAnnotation InvalidServerCertificate MajorUpgradeRollback NameClash NoScaleDown NoSchedule PasswordGenerated PasswordGenerationSkipped PasswordRotated
+  PasswordRotationIgnored PluginRegistered PluginRegistrationFailed PrimaryLeaseConflict PrimaryStatusCheckFailed PromotionHeldBack ReStarting ReplicaDiverged RetentionPolicyFailed RolloutDelayed ScaleDown
+  SecretIsExpiring SecretNotFound ServerSecretNotFound ServiceAccountNotFound SkipSnapshot Starting SwitchingOver Switchover TargetPodNotHealthy UnfencePod UpdatingPodDisruptionBudget UpdatingRole UpdatingServiceAccount
+  UpgradingInstance
+`);
+
+// https://github.com/cert-manager/cert-manager/tree/v1.21.3 의 pkg/controller, pkg/issuer, internal/controller/certificates/policies/constants.go.
+const CERT_MANAGER = names(`
+  ARIError AdditionalOutputFormatsMismatch BadConfig CannotRegenerateKey CertificateIssued CleanUpError Complete CreateCertificate Created CustomFieldsError DecodeError DecodeFailed DeleteCertificate Deleted Denied
+  DeniedReference Disabled DoesNotExist DomainVerified ErrGetKeyPair ErrInitIssuer ErrInvalidKeyPair ErrRegisterACMEAccount ErrUpdateACMEAccount ErrorCustomFields ErrorGenerating ErrorGettingSecret ErrorKeyMatch
+  ErrorParse ErrorParseDuration ErrorParsingKey ErrorPublicKey ErrorRequest ErrorRetrieve ErrorSigning ErrorUpdate ErrorVaultInit ErrorVenafiInit Expired Failed Generated IncorrectCertificate IncorrectIssuer
+  InvalidCertificate InvalidCertificateRequest InvalidDuration InvalidKeyPair InvalidOrder InvalidURL IssuancePending Issued IssuerNotFound IssuerNotReady IssuerTypeMissing Issuing KeyPairVerified
+  KeystorePasswordSecretNotFound ManagedFieldsParseError MissingAnnotation MissingData MissingSecret NotOwned OrderBadCertificate OrderBuildingError OrderCreated OrderCreatingError OrderFailed OrderGetError OrderPending
+  ParseError Pending PresentError Presented Ready Renewing RequestChanged RequestError RequestFailed RequestParsingError Requested RetrieveCertificateTimeout RetrieveError Reused SecretGetError SecretInvalidData
+  SecretManagedMetadataMismatch SecretMismatch SecretMissing SecretNotFound SecretOwnerRefMismatch SecretTemplateMismatch SigningError SkippedListenerAnnotation Solver Started UpdateCertificate VaultInitError
+  VenafiInitError WaitingApproval WaitingForApproval WindowError cert-manager.io
+`);
+
+// https://github.com/external-secrets/external-secrets/tree/v2.15.0 의 pkg/controllers와 apis.
+const EXTERNAL_SECRETS = names(`
+  Created Deleted Errored InvalidProviderConfig MissingProviderSecret ProviderNotFound SourceDeleted StoreDeprecated StoreUnmaintained Synced UpdateFailed Updated Valid ValidationUnknown
+`);
+
+export const EVENT_REASONS: ReadonlySet<string> = new Set([...KUBERNETES, ...CONTAINER, ...ARGO_CD, ...CNPG, ...CERT_MANAGER, ...EXTERNAL_SECRETS]);
