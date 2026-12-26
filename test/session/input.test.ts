@@ -1452,14 +1452,20 @@ test("보고 없는 blocked(실제 본체 포트): 벽시계가 한 시간씩 �
   expect(f.alerts(BLOCKED_ALERT)).toBe(2);
 }, 30_000);
 
-// 넣은 말의 턴이 막혔는데 감독과 연결이 없어 그 말의 글을 싣지 못하고 있다. retry는 ms가 흐른 뒤 글을 한 번 다시 내 본다.
-async function unsentWhileBlocked() {
+// 넣은 말의 턴이 막혔는데 감독과 연결이 없어 그 말의 글을 싣지 못하고 있다. error가 있으면 막힘을 확인하기 전에 그 까닭으로 턴이 끝났다.
+// retry는 ms가 흐른 뒤 글을 한 번 다시 내 보고, step은 그 뒤의 상태 읽기까지 기다린다.
+async function unsentWhileBlocked(error: StopFailure | null = null) {
   const f = await failing();
   const first = await f.talk();
   await f.r.cut();
-  f.state("blocked");
-  await f.lapse((ms) => ms === TURN_CHECK_MS);
-  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  if (error === null) {
+    f.state("blocked");
+    await f.lapse((ms) => ms === TURN_CHECK_MS);
+    await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  } else {
+    f.state("error", [{ state: "blocked" }]);
+    await f.report(error);
+  }
   const tried = () => f.r.logs.filter((line) => line.endsWith("답을 받지 못했다(supervisor_unavailable)")).length;
   await until(() => tried() === 1, 10_000);
   const retry = async (ms: number) => {
@@ -1468,7 +1474,21 @@ async function unsentWhileBlocked() {
     await f.lapse((wait) => wait === OWED_RETRY_MS);
     await until(() => tried() > before, 10_000);
   };
-  return { ...f, first, retry, reads: () => f.hc.calls().filter(([command]) => command === "get").length };
+  const step = async (ms: number) => {
+    await retry(ms);
+    await looked(f);
+  };
+  await looked(f);
+  return { ...f, first, tried, retry, step, reads: () => readsOf(f) };
+}
+
+type Failing = Awaited<ReturnType<typeof failing>>;
+const readsOf = (f: Failing) => f.hc.calls().filter(([command]) => command === "get").length;
+// 하던 상태 읽기가 끝날 때까지 기다린다: 읽기마다 상한 타이머를 걸고 끝나면 거둔다.
+async function looked(f: Failing) {
+  await Bun.sleep(5);
+  await until(() => f.r.timers.every((t) => t.done || t.ms !== INSERT_READ_WAIT_MS), 10_000);
+  await Bun.sleep(5);
 }
 
 test("보고 없는 blocked(실제 본체 포트): 막혔다는 글을 감독에 싣지 못하는 동안에도 같은 경보 줄을 어느 한 시간에도 두 번 넘게 다시 내고, 글은 다시 연결된 뒤 하나만 나간다", async () => {
@@ -1519,6 +1539,172 @@ test("보고 없는 blocked(실제 본체 포트): 글을 싣지 못하는 동�
     expect(f.letters, end).toEqual([]);
   }
 }, 60_000);
+
+test("보고 없는 blocked(실제 본체 포트): 막힘을 확인하기 전이나 첫 경보 뒤에 일시 오류로 끝난 턴의 글을 싣지 못해도 경보 줄을 내고, 다시 연결되면 글 하나만 나가며 줄이 겹치지 않는다", async () => {
+  for (const error of ["server_error", "overloaded"] as const) {
+    for (const alerted of [false, true]) {
+      const f = await unsentWhileBlocked(alerted ? null : error);
+      if (alerted) {
+        f.state("error", [{ state: "blocked" }]);
+        await f.report(error);
+        await until(() => f.tried() === 2, 10_000);
+        await looked(f);
+      }
+      const base = alerted ? 1 : 0;
+      const read = f.reads();
+      // 10초가 지나기 전의 막힘 하나로는 내지 않는다.
+      await f.step(5_000);
+      expect(f.alerts(BLOCKED_ALERT)).toBe(base);
+      await f.step(6_000);
+      const counts = [f.alerts(BLOCKED_ALERT)];
+      expect(counts[0]).toBe(base + 1);
+      for (let n = 0; n < 60; n += 1) {
+        await f.step(2 * MINUTE);
+        counts.push(f.alerts(BLOCKED_ALERT));
+      }
+      for (let from = 0; from + 30 < counts.length; from += 1) expect(counts[from + 30]! - counts[from]!, `${from * 2}분부터 한 시간`).toBeGreaterThanOrEqual(2);
+      expect(counts.at(-1)!).toBeLessThanOrEqual(10);
+      expect(f.reads() - read).toBeLessThanOrEqual(10);
+      expect(f.letters).toEqual([]);
+      expect(f.r.store().unacked().map((event) => event.action)).not.toContain("report_session_broken");
+
+      const told = f.alerts(BLOCKED_ALERT);
+      await f.r.rejoin();
+      if (alerted) await f.lapse((ms) => ms === OWED_RETRY_MS);
+      // 줄만을 위한 확인은 온 말을 막힌 세션의 말로 다루게 하지 않는다. 다시 연결된 뒤의 첫 판단이 이 말이어도 같다.
+      expect((await f.put()).receipt).toMatchObject(BUSY);
+      await f.lapse((ms) => ms === REPORT_WAIT_MS);
+      await looked(f);
+      expect(f.alerts(BLOCKED_ALERT)).toBe(told);
+      f.r.mono.ms += 20 * MINUTE;
+      await f.lapse((ms) => ms === TURN_CHECK_MS);
+      await looked(f);
+      expect(f.alerts(BLOCKED_ALERT)).toBe(told + 1);
+      expect(f.letters.map(({ jobId, text }) => ({ jobId, text }))).toEqual([{ jobId: f.first.jobId, text: FAILURE_NOTICES.error }]);
+      expect(f.broken()).toEqual([]);
+
+      f.state("done");
+      expect((await f.put()).receipt).toMatchObject(INSERTED);
+      expect(f.sent()).toBe(2);
+    }
+  }
+}, 120_000);
+
+test("보고 없는 blocked(실제 본체 포트): 글을 싣지 못하는 동안 막힘을 한 번만 본 채 다시 연결되면 줄과 글이 하나씩이고, 사이에 풀린 막힘은 이어진 것으로 세지 않는다", async () => {
+  const f = await unsentWhileBlocked("server_error");
+  await f.r.rejoin();
+  await f.lapse((ms) => ms === OWED_RETRY_MS);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  await until(() => f.alerts(BLOCKED_ALERT) === 1, 10_000);
+  await looked(f);
+  expect(f.alerts(BLOCKED_ALERT)).toBe(1);
+  expect(f.textsTo(f.first)).toEqual([FAILURE_NOTICES.error]);
+
+  const g = await unsentWhileBlocked("server_error");
+  g.state("error", [{ state: "working" }]);
+  await g.step(11_000);
+  const read = g.reads();
+  // 막힘이 아니면 글을 다시 내 볼 때마다 읽지 않는다.
+  for (let n = 0; n < 3; n += 1) await g.step(3_000);
+  expect(g.reads()).toBe(read);
+  g.state("error", [{ state: "blocked" }]);
+  await g.step(12_000);
+  expect(g.reads()).toBe(read + 1);
+  expect(g.alerts(BLOCKED_ALERT)).toBe(0);
+  await g.step(11_000);
+  expect(g.alerts(BLOCKED_ALERT)).toBe(1);
+  // 막힘이 풀려도 감독과 끊긴 채면 줄이 늘지 않는다.
+  g.state("error");
+  for (let n = 0; n < 6; n += 1) await g.step(21 * MINUTE);
+  expect(g.alerts(BLOCKED_ALERT)).toBe(1);
+  expect(g.letters).toEqual([]);
+}, 60_000);
+
+test("보고 없는 blocked(실제 본체 포트): 글을 싣지 못하는 동안 막힘을 확인하는 둘째 읽기 사이에 정지나 턴의 끝이 오면 그 읽기로 경보 줄을 내지 않는다", async () => {
+  for (const end of ["정지", "세션을 끝내는 끝"] as const) {
+    const f = await unsentWhileBlocked("server_error");
+    f.hc.holdGet();
+    await f.retry(11_000);
+    await until(f.hc.getHeld, 10_000);
+    if (end === "정지") await writeStop(f.r, f.runId);
+    else await f.report("rate_limit");
+    f.hc.releaseGet();
+    await looked(f);
+    expect(f.alerts(BLOCKED_ALERT), end).toBe(0);
+    if (end === "정지") continue;
+    // 새로 열 세션의 상태는 더 보지 않는다.
+    const read = f.reads();
+    for (let n = 0; n < 3; n += 1) await f.step(21_000);
+    expect(f.reads()).toBe(read);
+    expect(f.alerts(BLOCKED_ALERT)).toBe(0);
+  }
+
+  // 이어 쓸 수 있는 끝이면 그 뒤의 두 읽기로 처음부터 다시 확인한다.
+  const f = await unsentWhileBlocked();
+  f.hc.holdGet();
+  await f.retry(21 * MINUTE);
+  await until(f.hc.getHeld, 10_000);
+  await f.report("server_error");
+  f.hc.releaseGet();
+  await until(() => f.tried() === 3, 10_000);
+  await looked(f);
+  expect(f.alerts(BLOCKED_ALERT)).toBe(1);
+  await f.step(11_000);
+  expect(f.alerts(BLOCKED_ALERT)).toBe(2);
+}, 60_000);
+
+test("막히지 않은 대화(실제 본체 포트): 상태는 말을 넣기 전, 넣고 20초마다, 오류로 끝난 뒤에만 한 번씩 읽고 막힘 경보 줄은 없다", async () => {
+  const f = await failing();
+  const steps: [string, number][] = [];
+  let from = readsOf(f);
+  const mark = async (what: string) => {
+    await looked(f);
+    f.r.mono.ms += HOUR;
+    steps.push([what, readsOf(f) - from]);
+    from = readsOf(f);
+  };
+  await f.talk();
+  await mark("넣음");
+  f.state("working");
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await mark("일하는 중 20초");
+  await f.reply("답");
+  await f.report(null);
+  f.state("done");
+  await mark("마침");
+  expect((await f.put()).receipt).toMatchObject(INSERTED);
+  await mark("다음 말");
+  f.state("working");
+  await f.r.cut();
+  await mark("끊김");
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await mark("끊긴 채 일하는 중 20초");
+  await f.r.rejoin();
+  await mark("다시 연결");
+  f.state("error");
+  await f.ended("server_error");
+  await mark("일시 오류로 끝남");
+  expect((await f.put()).receipt).toMatchObject(INSERTED);
+  await mark("오류 뒤의 말");
+  await f.r.cut();
+  f.state("done");
+  await f.report(null);
+  await mark("끊긴 채 마침");
+  expect(steps).toEqual([
+    ["넣음", 1],
+    ["일하는 중 20초", 1],
+    ["마침", 0],
+    ["다음 말", 1],
+    ["끊김", 0],
+    ["끊긴 채 일하는 중 20초", 1],
+    ["다시 연결", 0],
+    ["일시 오류로 끝남", 1],
+    ["오류 뒤의 말", 1],
+    ["끊긴 채 마침", 0],
+  ]);
+  expect(f.alerts(BLOCKED_ALERT)).toBe(0);
+  expect(f.broken()).toEqual([]);
+}, 30_000);
 
 test("보고를 잃은 error(실제 본체 포트): 기다린 뒤에도 그대로면 까닭 모름으로 끝난 턴으로 보고 경보 한 줄과 함께 새로 연다. 실패한 말에는 글이 하나다", async () => {
   // 연결기의 글만 닿고 보고를 잃었거나, 둘 다 잃었다.

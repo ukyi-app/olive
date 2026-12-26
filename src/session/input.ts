@@ -161,8 +161,10 @@ export class SessionInputs {
   // 보고 없이 본 상태. REPORT_WAIT_MS 뒤에도 그대로인지 다시 본다. stuck은 blocked가 그대로인 것을 확인한 뒤다.
   private suspect: Suspect | null = null;
   private stuck = false;
-  // 막힌 채면 BLOCKED_ALERT를 다시 낼 때(monoNow).
-  private alertDue = 0;
+  // BLOCKED_ALERT 줄만을 위한 기억이다. 넣을지는 stuck만 정한다. once는 글을 싣지 못하는 동안 막힘을 한 번 읽은 뒤, told는 이 막힘의 줄을 낸 뒤다.
+  private noted: "once" | "told" | null = null;
+  // told면 줄을 다시 낼 때, 아니면 글을 싣지 못하는 동안 상태를 다시 읽을 때(monoNow).
+  private noteDue = 0;
   // 넣었고 그 턴의 끝을 아직 확인하지 못한 말. turn은 그 턴의 식별자이고 시작 보고를 받기 전에는 null이다.
   private waiting: { turn: string | null } | null = null;
   // 다음 말을 연 턴의 식별자. 그 턴의 훅이 다시 와도 뒤의 말의 것으로 보지 않는다.
@@ -222,7 +224,7 @@ export class SessionInputs {
     this.waiting = null;
     this.cancelRevisit();
     this.suspect = null;
-    this.stuck = false;
+    this.unblocked();
     failed.turns.ended(error);
     // 이미 내기로 한 글은 앞서 실패한 말의 것이라 지우지 않는다.
     if (this.owed === null && error === null) this.word = null;
@@ -275,7 +277,7 @@ export class SessionInputs {
     const state = this.unexplained(readiness);
     if (state === null || failed.calling()) {
       this.suspect = null;
-      this.stuck = false;
+      this.unblocked();
       if (state !== null) this.revisitIn(REPORT_WAIT_MS, failed);
       else if (readiness.kind !== "ready") this.revisitIn(TURN_CHECK_MS, failed);
       return;
@@ -286,25 +288,41 @@ export class SessionInputs {
       return this.turnEnded("unknown", failed);
     }
     // 상태를 읽는 사이 정지가 적혔으면 경보만 내지 않는다.
-    if (this.liveRun() !== null && (!this.stuck || this.options.monoNow() >= this.alertDue)) this.alertBlocked();
+    if (this.liveRun() !== null && (this.noted !== "told" || this.options.monoNow() >= this.noteDue)) this.alertBlocked();
     this.stuck = true;
     if (this.word?.calls === 0) this.owed = FAILURE_NOTICES.error;
     this.revisitIn((await this.payOwed(failed, stop)) ? TURN_CHECK_MS : OWED_RETRY_MS, failed);
   }
 
   private alertBlocked(): void {
-    this.alertDue = this.options.monoNow() + BLOCKED_REPEAT_MS;
+    this.noted = "told";
+    this.noteDue = this.options.monoNow() + BLOCKED_REPEAT_MS;
     this.log(BLOCKED_ALERT);
   }
 
-  // 싣지 못한 글이 남은 동안에는 check에 닿지 않는다. 확인한 막힘이 그대로면 경보 줄만 다시 낸다: 글, 세션의 끝, 다시 볼 때는 여기서 정하지 않는다.
+  private unblocked(): void {
+    this.stuck = false;
+    this.noted = null;
+    this.noteDue = 0;
+  }
+
+  // 싣지 못한 글이 남은 동안에는 check에 닿지 않는다. 계속 쓸 세션이 막혔는지 경보 줄만을 위해 본다: 넣을지(stuck, suspect), 글, 세션의 끝, 다시 볼 때는
+  // 여기서 정하지 않는다. 처음에는 REPORT_WAIT_MS 넘게 떨어진 두 읽기가 모두 막힘이어야 낸다.
   private async remind(failed: FailedTurnPaths, stop: AbortSignal): Promise<void> {
-    if (!this.stuck || this.options.monoNow() < this.alertDue) return;
-    // 막힘이 아니거나 읽지 못했으면 글을 다시 내 볼 때마다가 아니라 평소 상태를 보는 간격으로 다시 읽는다.
-    this.alertDue = this.options.monoNow() + TURN_CHECK_MS;
+    const { monoNow } = this.options;
+    if (this.judging || failed.turns.mayReopen() || monoNow() < this.noteDue) return;
     const readiness = await this.look(stop, { failedTurn: failed.turns.resumable, probe: true });
-    // 읽는 사이 온 보고는 stuck을 지운다.
-    if (this.stuck && this.liveRun() !== null && !failed.calling() && this.unexplained(readiness) === "blocked") this.alertBlocked();
+    // 읽는 사이 정지했거나 턴의 끝을 받았으면 이 읽기로 판단하지 않는다.
+    if (this.judging || failed.turns.closed !== null || this.liveRun() === null) return;
+    if (failed.calling() || this.unexplained(readiness) !== "blocked") {
+      // 글을 다시 내 볼 때마다가 아니라 평소 상태를 보는 간격으로 다시 읽는다.
+      this.noted = null;
+      this.noteDue = monoNow() + TURN_CHECK_MS;
+      return;
+    }
+    if (this.noted !== null) return this.alertBlocked();
+    this.noted = "once";
+    this.noteDue = monoNow() + REPORT_WAIT_MS;
   }
 
   private unexplained(readiness: InsertReadiness): Suspect | null {
@@ -314,7 +332,9 @@ export class SessionInputs {
 
   private doubt(state: Suspect, failed: FailedTurnPaths): void {
     if (this.suspect === state) return;
-    this.stuck = false;
+    // 글을 싣지 못하는 동안 이미 줄을 낸 막힘이면 그 간격을 잇는다.
+    if (state === "blocked") this.stuck = false;
+    else this.unblocked();
     this.suspect = this.revisitIn(REPORT_WAIT_MS, failed) ? state : null;
   }
 
@@ -579,7 +599,7 @@ export class SessionInputs {
     this.word = { calls: 0 };
     this.muted = false;
     this.suspect = null;
-    this.stuck = false;
+    this.unblocked();
     this.revisitIn(TURN_CHECK_MS, failed);
     return () => {
       restore();
@@ -621,7 +641,7 @@ export class SessionInputs {
       if (state !== null) this.doubt(state, failed);
       else {
         this.suspect = null;
-        this.stuck = false;
+        this.unblocked();
       }
       if (state === "silent") {
         log(`세션 입력 ${body.input_id}: 앞에 넣은 말의 턴이 끝났다는 보고가 없어 넣지 않는다`);
