@@ -1,0 +1,312 @@
+// Claude Code의 stream-json을 읽어 작성 실행의 끝을 닫힌 값으로 판정한다. 첫 줄(init)이 정한 것과 다르면 곧바로 멈출 까닭을 낸다.
+// 구조화된 칸만 본다. 오류의 글, 모델의 글, 도구의 입력과 출력은 읽지 않는다: 자격이나 남이 쓴 글이 섞일 수 있고, 글의 "401"은 근거가 아니다.
+// 줄의 꼴은 잰 판(claude.ts의 CLAUDE_VERSION)에 묶인다. 판을 올리면 다시 잰다(claude.md).
+
+export const TOOLS = ["Bash", "Read", "Edit", "Write"] as const;
+// --json-schema가 더하는 출력 도구. 작업 도구가 아니다.
+export const OUTPUT_TOOL = "StructuredOutput";
+// Claude Code가 API 오류를 알리려고 지어내는 assistant 줄의 모델 이름.
+export const SYNTHETIC_MODEL = "<synthetic>";
+
+// 정한 것과 어긋난 자리.
+export type Mismatch =
+  | "tools"
+  | "permission_mode"
+  | "sandbox"
+  | "mcp"
+  | "skills"
+  | "plugins"
+  | "model"
+  | "credential_source"
+  | "version"
+  | "session"
+  | "hooks"
+  // 정한 도구 밖의 부름.
+  | "tool_use"
+  // Claude Code가 스스로 다른 모델로 넘어갔다.
+  | "model_switched";
+
+export type Failure =
+  // 줄이 JSON 객체가 아니거나, init이나 result가 둘이거나, init 앞에 모델의 줄이 왔다.
+  | "invalid_stream"
+  // init 없이 끝났다. 샌드박스를 세우지 못한 끝도 이것이다.
+  | "no_init"
+  | "no_result"
+  | "api_error"
+  | "execution_error"
+  | "exit_nonzero"
+  | "invalid_output"
+  | "output_limit"
+  // 모델의 출력에 자격이 들어 있다.
+  | "credential_in_output";
+
+export interface Note {
+  readonly text: string;
+  // 모델이 쓴 글 그대로다. 저장소의 경로인지는 쓰는 쪽이 검사한다. 모르면 빈 글이다.
+  readonly path: string;
+  // 1부터 센 줄. 모르면 0.
+  readonly line: number;
+}
+
+export interface AuthorOutput {
+  readonly status: "completed" | "needs_input" | "cannot_complete";
+  readonly summary: string;
+  readonly question: string;
+  readonly options: readonly string[];
+  readonly checks: readonly Note[];
+  readonly risks: readonly Note[];
+}
+
+export type StreamEnd =
+  // 모델이 출력까지 내고 스스로 끝냈다. 일을 해냈는지는 output.status가 말한다.
+  | { readonly kind: "finished"; readonly output: AuthorOutput }
+  // billing은 사람이 결제를 풀어야 한다. resetsAt은 풀리는 시각(unix 초)이고 모르면 null이다.
+  | { readonly kind: "limited"; readonly cause: "rate_limit" | "billing"; readonly resetsAt: number | null }
+  | { readonly kind: "login_failed" }
+  | { readonly kind: "refused" }
+  | { readonly kind: "mismatch"; readonly what: Mismatch }
+  | { readonly kind: "failed"; readonly reason: Failure };
+
+const NOTE_LIMITS = { items: 10, textChars: 300 } as const;
+const OPTION_LIMITS = { min: 2, max: 4, chars: 100 } as const;
+const TEXT_LIMITS = { summaryChars: 1_500, questionChars: 500 } as const;
+
+const NOTES_SCHEMA = (description: string) => ({
+  type: "array",
+  description: `${description} ${NOTE_LIMITS.items}개 이하.`,
+  items: {
+    type: "object",
+    additionalProperties: false,
+    required: ["text", "path", "line"],
+    properties: {
+      text: { type: "string", description: `${NOTE_LIMITS.textChars}자 이하` },
+      path: { type: "string", description: "저장소 안 상대 경로. 모르면 빈 문자열." },
+      line: { type: "integer", description: "1부터 센 줄. 모르면 0." },
+    },
+  },
+});
+
+export const OUTPUT_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["status", "summary", "question", "options", "checks", "risks"],
+  properties: {
+    status: { type: "string", enum: ["completed", "needs_input", "cannot_complete"] },
+    summary: { type: "string", description: `${TEXT_LIMITS.summaryChars}자 이하` },
+    question: { type: "string", description: `needs_input일 때만 채운다(${TEXT_LIMITS.questionChars}자 이하). 그 밖에는 빈 문자열.` },
+    options: {
+      type: "array",
+      items: { type: "string" },
+      description: `needs_input일 때만 선택지 ${OPTION_LIMITS.min}~${OPTION_LIMITS.max}개(각 ${OPTION_LIMITS.chars}자 이하). 그 밖에는 빈 목록.`,
+    },
+    checks: NOTES_SCHEMA("확인할 것: 묻지 않고 가정한 내용."),
+    risks: NOTES_SCHEMA("남은 위험."),
+  },
+} as const;
+
+type Json = Record<string, unknown>;
+const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
+const record = (value: unknown): Json => (isRecord(value) ? value : {});
+const isEmptyList = (value: unknown): boolean => Array.isArray(value) && value.length === 0;
+const hasExactly = (value: Json, keys: readonly string[]): boolean => Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+// 코드 포인트로 자른다. UTF-16으로 자르면 글자가 반쪽이 된다.
+const clip = (text: string, max: number): string => {
+  const chars = [...text];
+  return chars.length <= max ? text : `${chars.slice(0, max - 1).join("")}…`;
+};
+
+function parseNotes(value: unknown): Note[] | null {
+  if (!Array.isArray(value)) return null;
+  const notes: Note[] = [];
+  for (const item of value as unknown[]) {
+    if (!isRecord(item) || !hasExactly(item, ["text", "path", "line"])) return null;
+    const { text, path, line } = item;
+    if (typeof text !== "string" || typeof path !== "string" || typeof line !== "number") return null;
+    if (text.trim() === "") continue;
+    notes.push({ text: clip(text, NOTE_LIMITS.textChars), path, line: Number.isSafeInteger(line) && line > 0 ? line : 0 });
+  }
+  return notes.slice(0, NOTE_LIMITS.items);
+}
+
+// 칸이 빠지거나 더 있거나 꼴이 다르면 null. 길이와 개수만 넘친 것은 자른다: 요약이 길다고 한 일을 버리지 않는다.
+export function parseOutput(value: unknown): AuthorOutput | null {
+  if (!isRecord(value) || !hasExactly(value, OUTPUT_SCHEMA.required)) return null;
+  const { status, summary, question, options } = value;
+  if (status !== "completed" && status !== "needs_input" && status !== "cannot_complete") return null;
+  if (typeof summary !== "string" || typeof question !== "string") return null;
+  if (!Array.isArray(options) || !options.every((option) => typeof option === "string")) return null;
+  const asks = status === "needs_input";
+  if (asks !== (question.trim() !== "")) return null;
+  // 고를 수 없는 질문은 사람이 답하지 못한다. 선택지는 자르지 않고 받지 않는다.
+  if (asks && (options.length < OPTION_LIMITS.min || options.length > OPTION_LIMITS.max || options.some((option) => option.trim() === ""))) return null;
+  const checks = parseNotes(value.checks);
+  const risks = parseNotes(value.risks);
+  if (checks === null || risks === null) return null;
+  return {
+    status,
+    summary: clip(summary, TEXT_LIMITS.summaryChars),
+    question: clip(question, TEXT_LIMITS.questionChars),
+    options: asks ? options.map((option) => clip(option, OPTION_LIMITS.chars)) : [],
+    checks,
+    risks,
+  };
+}
+
+const LOGIN_KINDS: ReadonlySet<unknown> = new Set(["authentication_failed", "oauth_org_not_allowed", "account_on_hold", "verification_required"]);
+const LIMIT_KINDS: ReadonlyMap<unknown, "rate_limit" | "billing"> = new Map([
+  ["rate_limit", "rate_limit"],
+  ["billing_error", "billing"],
+]);
+// 결제 쪽 식별자. 낱말 경계로만 맞춘다: credential은 credit이 아니다.
+const BILLING_CODE = /(?:^|_)(?:billing|credit|spend)(?:_|$)/;
+const REFUSAL_ERRORS: ReadonlySet<unknown> = new Set(["dlp_request_denied", "safety_monitor_blocked"]);
+const SWITCHES: ReadonlySet<unknown> = new Set(["model_refusal_fallback", "model_fallback"]);
+
+// 오류의 종류(assistant 줄의 error)가 먼저이고, 종류를 모를 때만 HTTP 상태를 본다.
+export function classifyError(kind: unknown, status: unknown, codes: readonly unknown[]): "login_failed" | "rate_limit" | "billing" | null {
+  if (LOGIN_KINDS.has(kind)) return "login_failed";
+  if (codes.some((code) => typeof code === "string" && BILLING_CODE.test(code))) return "billing";
+  const named = LIMIT_KINDS.get(kind);
+  if (named !== undefined) return named;
+  if (typeof kind === "string" && kind !== "unknown") return null;
+  if (status === 401 || status === 403) return "login_failed";
+  return status === 429 ? "rate_limit" : status === 402 ? "billing" : null;
+}
+
+export interface Expected {
+  readonly model: string;
+  readonly version: string;
+  readonly sessionId: string;
+}
+
+export class AuthorStream {
+  // 모델을 곧바로 끝낼 까닭. 서면 뒤의 줄을 읽지 않는다.
+  halt: StreamEnd | null = null;
+
+  private started = false;
+  private result: Json | null = null;
+  // 마지막 assistant 줄의 오류와 끝난 까닭. result에 없는 칸을 여기서 채운다.
+  private error: Json = {};
+  private detail: Json = {};
+  private stopReason: unknown = null;
+  private refusal = false;
+  private resetsAt: number | null = null;
+
+  constructor(private readonly expected: Expected) {}
+
+  push(line: string): void {
+    if (this.halt !== null || line.trim() === "") return;
+    let event: unknown;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      return this.fail("invalid_stream");
+    }
+    if (!isRecord(event)) return this.fail("invalid_stream");
+    const { type } = event;
+    if (type === "system") return this.pushSystem(event);
+    // 샌드박스를 세우지 못하면 init 없이 result 한 줄로 끝난다. 끝날 때까지 두고 finish가 no_init으로 닫는다.
+    if (!this.started && type === "assistant") return this.fail("invalid_stream");
+    if (this.started && !this.sameSession(event, type === "assistant" || type === "result")) return this.stop("session");
+    if (type === "assistant") this.pushAssistant(event);
+    else if (type === "result") {
+      if (this.result !== null) return this.fail("invalid_stream");
+      this.result = event;
+    } else if (type === "rate_limit_event") {
+      const { status, resetsAt } = record(event.rate_limit_info);
+      if (status === "rejected" && Number.isSafeInteger(resetsAt) && (resetsAt as number) > 0) this.resetsAt = resetsAt as number;
+    }
+  }
+
+  // 출력이 모두 오고 프로세스가 끝난 뒤에 부른다. ok는 0으로 끝났다는 뜻이다.
+  finish(ok: boolean): StreamEnd {
+    if (this.halt !== null) return this.halt;
+    if (!this.started) return { kind: "failed", reason: "no_init" };
+    const { result } = this;
+    const failed = result === null || result.is_error !== false || result.subtype !== "success";
+    if (failed) {
+      if (this.refused()) return { kind: "refused" };
+      const pick = (key: string) => result?.[key] ?? this.detail[key];
+      const cause = classifyError(this.error.error, pick("api_error_status"), [pick("api_error"), pick("api_error_code")]);
+      if (cause === "login_failed") return { kind: "login_failed" };
+      if (cause !== null) return { kind: "limited", cause, resetsAt: this.resetsAt };
+      return { kind: "failed", reason: result === null ? "no_result" : result.subtype === "success" ? "api_error" : "execution_error" };
+    }
+    if (!ok) return { kind: "failed", reason: "exit_nonzero" };
+    // 거절된 턴도 성공으로 끝날 수 있다. 그때는 출력이 없다.
+    if (result.structured_output === undefined || result.structured_output === null) return this.refused() ? { kind: "refused" } : { kind: "failed", reason: "invalid_output" };
+    const output = parseOutput(result.structured_output);
+    return output === null ? { kind: "failed", reason: "invalid_output" } : { kind: "finished", output };
+  }
+
+  private fail(reason: Failure): void {
+    this.halt ??= { kind: "failed", reason };
+  }
+
+  private stop(what: Mismatch): void {
+    this.halt ??= { kind: "mismatch", what };
+  }
+
+  // 이벤트의 종류는 판이 늘릴 수 있어, 꼭 있어야 하는 줄 밖에서는 세션이 적혀 있을 때만 견준다.
+  private sameSession(event: Json, required: boolean): boolean {
+    return event.session_id === undefined ? !required : event.session_id === this.expected.sessionId;
+  }
+
+  private refused(): boolean {
+    return this.refusal || (this.result?.stop_reason ?? this.stopReason) === "refusal" || REFUSAL_ERRORS.has(this.result?.api_error ?? this.detail.api_error);
+  }
+
+  private pushSystem(event: Json): void {
+    const { subtype } = event;
+    // init 앞에 와도 훅이 돈 것이다.
+    if (typeof subtype === "string" && subtype.startsWith("hook_")) return this.stop("hooks");
+    if (subtype === "init") {
+      if (this.started) return this.fail("invalid_stream");
+      this.started = true;
+      const what = this.initMismatch(event);
+      if (what !== null) this.stop(what);
+      return;
+    }
+    if (SWITCHES.has(subtype)) return this.stop("model_switched");
+    if (this.started && !this.sameSession(event, false)) return this.stop("session");
+    if (subtype === "model_refusal_no_fallback") this.refusal = true;
+  }
+
+  private initMismatch(init: Json): Mismatch | null {
+    const allowed: readonly string[] = [...TOOLS, OUTPUT_TOOL];
+    const tools: readonly unknown[] = Array.isArray(init.tools) ? init.tools : [];
+    if (tools.length !== allowed.length || !allowed.every((name) => tools.includes(name))) return "tools";
+    // 묻지 않고 허락하는 방식이면 --allowedTools의 쓰기 규칙이 뜻을 잃는다.
+    if (init.permissionMode !== "default") return "permission_mode";
+    if (init.sandbox_enabled !== true) return "sandbox";
+    if (!isEmptyList(init.mcp_servers)) return "mcp";
+    if (!isEmptyList(init.skills)) return "skills";
+    if (!isEmptyList(init.plugins)) return "plugins";
+    if (init.model !== this.expected.model) return "model";
+    // 구독 자격이면 none이다. API 키를 쓰면 그 키의 출처가 온다.
+    if (init.apiKeySource !== "none") return "credential_source";
+    if (init.claude_code_version !== this.expected.version) return "version";
+    return init.session_id === this.expected.sessionId ? null : "session";
+  }
+
+  private pushAssistant(event: Json): void {
+    const message = record(event.message);
+    const content: readonly unknown[] = Array.isArray(message.content) ? message.content : [];
+    for (const block of content) {
+      // server_tool_use, mcp_tool_use처럼 tool_use로 끝나는 것은 모두 도구 부름이다.
+      if (!isRecord(block) || typeof block.type !== "string" || !block.type.endsWith("tool_use")) continue;
+      if (block.name !== OUTPUT_TOOL && !(TOOLS as readonly unknown[]).includes(block.name)) return this.stop("tool_use");
+    }
+    if (!this.sameModel(message.model)) return this.stop("model");
+    if (event.error !== undefined) this.error = event;
+    if (["api_error", "api_error_status", "api_error_code"].some((key) => event[key] !== undefined && event[key] !== null)) this.detail = event;
+    if (message.stop_reason !== undefined && message.stop_reason !== null) this.stopReason = message.stop_reason;
+  }
+
+  // API는 별칭 없는 이름에 날짜를 붙여 답하기도 한다.
+  private sameModel(model: unknown): boolean {
+    const { model: expected } = this.expected;
+    if (model === SYNTHETIC_MODEL || model === expected) return true;
+    return typeof model === "string" && model.startsWith(`${expected}-`) && /^\d{8}$/.test(model.slice(expected.length + 1));
+  }
+}

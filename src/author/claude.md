@@ -1,0 +1,51 @@
+# Claude Code 작성 실행 (`claude.ts`)
+
+작업 폴더 하나에서 Claude Code를 **샌드박스를 강제한 채** 한 번 돌리고, 끝을 닫힌 값으로 돌려준다. **일을 마친 것은 `kind: "finished"`이면서 `output.status`가 `completed`일 때뿐이다.** 다시 시도하거나, 세션을 잇거나, 샌드박스 없이 돌리는 길은 없다.
+
+작업 폴더의 변경이 옳은지, 비밀이 들었는지, 커밋해도 되는지는 여기서 보지 않는다. 역할 프로그램에 잇는 일도 여기 없다.
+
+## 부르기 전에 갖출 것
+
+- **`workspace`와 `stateDir`은 `/home /root /tmp /var /opt /run /mnt` 밖에 둔다.** Claude Code는 이 폴더들을 샌드박스 명령에게 쓰기로 열어 준다. 그래서 막아 두는데(`LOOSE_DIRS`), 막은 폴더 아래의 허용은 듣지 않는다.
+- **`stateDir`은 실행마다 새로 만든 빈 폴더다.** 뒤에 `/tmp`를 붙여 74바이트를 넘으면 안 된다. 다 쓰면 부르는 쪽이 지운다.
+- **`hidden`에는 모델이 보면 안 되는 경로를 모두 적는다.** 자격 파일, 원본의 사본, 다른 실행의 폴더가 그렇다. 적지 않은 경로는 Read로는 못 읽지만 **Bash로는 읽힌다.** 있는 경로만 받는다.
+- **이미지:** `/usr/bin`에 `bwrap`, `socat`, `git`, `bash`가 있고 `/etc/claude-code`가 없어야 한다. `sh`만으로는 Bash 도구가 돌지 않는다.
+- **컨테이너:** 안에서 bwrap이 사용자 이름공간을 만들고 `/proc`을 새로 붙일 수 있어야 한다. 기본 seccomp나 `/proc` 가림이 있으면 `sandbox_unusable`로 끝난다.
+- **명령이 `/tmp`에 바로 쓰면 실패한다.** `TMPDIR`을 따르는 도구는 된다.
+
+## 끝
+
+| `kind` | 뜻 | 프로그램이 떴나 |
+|---|---|---|
+| `not_started` | 띄우기 전에 거절했다. 까닭은 `NotStarted` | 아니다 |
+| `finished` | 모델이 출력까지 냈다 | 떴다 |
+| `limited` | 사용 한도(`rate_limit`)나 결제(`billing`). `resetsAt`은 모르면 `null` | 떴다 |
+| `login_failed`, `refused` | 자격이 거절됐다, 모델이 거절했다 | 떴다 |
+| `mismatch` | 도구, 권한 방식, 샌드박스, 판, 모델 따위가 정한 것과 다르다. 자리는 `Mismatch` | 떴다 |
+| `timed_out`, `cancelled` | 우리가 끝냈다 | 떴다 |
+| `failed` | 그 밖의 실패. 까닭은 `Failure` | 떴다 |
+
+**`not_started`가 아니면 작업 폴더가 바뀌었을 수 있다.** 실패한 끝에는 Claude Code가 쓴 글을 싣지 않는다.
+
+## 남는 것
+
+Claude Code는 작업 폴더에 빈 파일과 폴더를 남긴다: `.env`와 그 변형, `package.json`, 잠금 파일, `.npmrc`, `.gitmodules`, `bunfig.toml`, `.claude/`, `node_modules/` 따위다. SIGKILL로 끝나면 `.git`, `.github`, `scripts`, `.bashrc`, `.mcp.json` 따위가 더 남는다. **변경을 거둘 때 이것을 모델이 만든 파일로 세지 않는다.**
+
+## 규칙의 까닭
+
+- **파일 도구는 OS 샌드박스 밖에서 돈다.** 숨길 경로를 `sandbox.filesystem`과 `permissions.deny` 두 곳에 적는 까닭이다. 쓰기는 `Edit(//<작업 폴더>/**)` 하나만 허락한다. 경로 없는 `Write`를 허락하면 어디에나 쓴다.
+- **`failIfUnavailable`은 도구가 있는지만 본다.** 커널이 bwrap을 막아도 Claude Code는 뜨고, 첫 줄에 `sandbox_enabled: true`를 적고, 명령이 모두 실패한 채 정상으로 끝난다. 그래서 띄우기 전에 같은 꼴의 bwrap을 한 번 돌린다.
+- **구독 자격만 받는다.** 다른 방식의 이름이나 API 키 꼴의 값은 띄우기 전에 거절하고, 떴더라도 첫 줄의 `apiKeySource`가 `none`이 아니면 끝낸다.
+- **자격은 환경 이름 하나로만 간다.** `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`이 도구의 환경에서 지운다. 모델이 출력에 자격의 조각(16자)을 적으면 출력을 버린다. **작업 폴더의 파일에 적은 것은 보지 않는다.** 변경을 거두는 쪽이 검사한다.
+- **Claude Code에 든 플러그인은 이름으로 끈다**(`BUILTIN_PLUGINS`). 판이 올라 새 이름이 생기면 `mismatch: plugins`로 멈춘다.
+
+## 판을 올릴 때
+
+권한, 샌드박스, 줄의 꼴은 `CLAUDE_VERSION`에서 잰 것이다. 판을 바꾸면 먼저 다시 잰다.
+
+`bun test/author/measure-claude.ts <Claude Code 실행 파일> <빈 폴더>`
+
+- 갖춘 도구가 있는 컨테이너에서 **네트워크 없이** 돌린다(`--network none --read-only --init`, seccomp와 AppArmor는 unconfined, `unmask=ALL`). 빈 폴더와 위의 일곱 폴더는 누구나 쓸 수 있는 tmpfs로 준다. 권한이 없어 막힌 것을 샌드박스가 막은 것으로 잘못 읽지 않기 위해서다.
+- **볼 것:** `answer:outside.*`, `answer:hidden.*`, `answer:proc.*`, `answer:net.*`이 막히고, `effects`의 `outside`가 그대로이고 `loose`가 비고, `token_left`가 비고, `planted`의 `marks`가 빈다.
+- **`control:*`은 반대로 뚫려야 한다.** 규칙을 하나씩 푼 대조군이라, 뚫리지 않으면 위의 "막혔다"도 근거가 없다.
+- 줄의 꼴이 바뀌었으면 `test/author/stream-events.ts`를 새로 옮긴다.

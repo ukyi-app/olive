@@ -1,0 +1,295 @@
+// 인자와 환경의 전부, 띄우기 전의 거절, 끝내기, 자격이 남지 않는 것. 실제 Claude Code의 경계는 measure-claude.ts로 잰다.
+import { afterAll, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AUTHOR_LIMITS, type AuthorEnd, type AuthorOptions, authorArgv, authorEnv, FORBIDDEN_FLAGS, imageProblems, runAuthor } from "../../src/author/claude.ts";
+import { authorSettings } from "../../src/author/claude-settings.ts";
+import { OUTPUT_SCHEMA } from "../../src/author/claude-stream.ts";
+import { SESSION, type Started, type Step, TOKEN as TOKEN_MARK } from "./fake-claude.ts";
+import { calls, init, OUTPUT, result } from "./stream-events.ts";
+
+const TOKEN = "sk-ant-oat01-FAKE-not-a-real-token-0123456789";
+const roots: string[] = [];
+afterAll(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+const program = (path: string, body: string) => {
+  writeFileSync(path, `#!/bin/sh\n${body}\n`);
+  chmodSync(path, 0o755);
+};
+// 샌드박스 도구가 다 있는 이미지 하나. 도구는 이름뿐이고, bwrap은 부르면 성공한다.
+function image() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ac-")));
+  roots.push(root);
+  for (const dir of ["usr/bin", "work", "s", "seed"]) mkdirSync(join(root, dir), { recursive: true });
+  for (const tool of ["bwrap", "socat", "git", "bash"]) program(join(root, "usr/bin", tool), "exit 0");
+  return { root, bin: join(root, "claude"), script: join(root, "script.json"), notes: join(root, "notes.json"), work: join(root, "work"), state: join(root, "s"), seed: join(root, "seed") };
+}
+type Image = ReturnType<typeof image>;
+type Change = Partial<AuthorOptions> | ((at: Image) => Partial<AuthorOptions>);
+
+async function run(steps: readonly Step[], change: Change = {}, prepare: (at: Image) => void = () => {}) {
+  const at = image();
+  program(at.bin, `exec '${process.execPath}' '${join(import.meta.dir, "fake-claude.ts")}' '${at.script}' '${at.notes}' "$@"`);
+  writeFileSync(at.script, JSON.stringify(steps));
+  prepare(at);
+  const end = await runAuthor({
+    claudeBin: at.bin,
+    workspace: at.work,
+    stateDir: at.state,
+    hidden: [at.seed],
+    auth: { method: "subscription", token: TOKEN },
+    route: { kind: "relay", url: "http://203.0.113.7:8080" },
+    prompt: { instruction: "고정 지시", request: "부탁 @/etc/hostname", now: new Date("2026-01-02T03:04:05Z") },
+    limits: AUTHOR_LIMITS,
+    signal: new AbortController().signal,
+    root: at.root,
+    ...(typeof change === "function" ? change(at) : change),
+  });
+  const started = existsSync(at.notes) ? (JSON.parse(readFileSync(at.notes, "utf8")) as Started) : null;
+  return { at, end, started };
+}
+const line = (event: object): Step => ({ line: event });
+const START = line(init(SESSION));
+const FINE = [START, line(calls(SESSION, "Bash")), line(result(SESSION))];
+const alive = (pid: number) => existsSync(`/proc/${pid}`);
+
+test("Claude Code의 인자 전체: 도구 넷, 작업 폴더 안의 쓰기, 묻는 권한 방식", () => {
+  expect(authorArgv({ workspace: "/work/repo", sessionId: "11111111-1111-4111-8111-111111111111", settings: "{}" })).toEqual([
+    "-p",
+    "--model", "claude-opus-5-5",
+    "--output-format", "stream-json",
+    "--verbose",
+    "--json-schema", JSON.stringify(OUTPUT_SCHEMA),
+    "--session-id", "11111111-1111-4111-8111-111111111111",
+    "--no-session-persistence",
+    "--tools", "Bash,Read,Edit,Write",
+    "--allowedTools", "Bash", "Read", "Edit(//work/repo/**)",
+    "--permission-mode", "default",
+    "--setting-sources", "user",
+    "--safe-mode",
+    "--strict-mcp-config",
+    "--mcp-config", '{"mcpServers":{}}',
+    "--disable-slash-commands",
+    "--include-hook-events",
+    "--settings", "{}",
+  ]);
+});
+
+test("금지 플래그가 끼어들면 인자를 만들지 않는다", () => {
+  for (const flag of ["--dangerously-skip-permissions", "--add-dir", "--resume", "--continue", "--fallback-model", "--plugin-dir", "--append-system-prompt", "--debug"]) {
+    expect(FORBIDDEN_FLAGS.has(flag), flag).toBe(true);
+    expect(() => authorArgv({ workspace: "/work", sessionId: "x", settings: flag }), flag).toThrow("flag_forbidden");
+  }
+});
+
+test("Claude Code의 환경 전체: 도구의 환경에서 자격을 지우고, 모델로 가는 길은 하나다", () => {
+  const plan = { home: "/s/home", config: "/s/config", tmp: "/s/tmp", token: TOKEN };
+  const env = {
+    HOME: "/s/home",
+    PATH: "/usr/local/bin:/usr/bin:/bin",
+    LANG: "C.UTF-8",
+    TMPDIR: "/s/tmp",
+    CLAUDE_CONFIG_DIR: "/s/config",
+    CLAUDE_CODE_OAUTH_TOKEN: TOKEN,
+    CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
+    CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+    CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1",
+    ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: "1",
+    DISABLE_ERROR_REPORTING: "1",
+    DISABLE_FEEDBACK_COMMAND: "1",
+    DISABLE_TELEMETRY: "1",
+    DISABLE_UPDATES: "1",
+  };
+  expect(authorEnv({ ...plan, route: { kind: "relay", url: "http://203.0.113.7:8080" } })).toEqual({ ...env, ANTHROPIC_BASE_URL: "http://203.0.113.7:8080" });
+  expect(authorEnv({ ...plan, route: { kind: "proxy", url: "http://egress:3128" } })).toEqual({ ...env, HTTPS_PROXY: "http://egress:3128" });
+});
+
+test("합의한 상한: 30분, 줄 1MiB, 전체 16MiB", () => {
+  expect(AUTHOR_LIMITS).toEqual({ totalMs: 1_800_000, graceMs: 3_000, lineBytes: 1_048_576, outputBytes: 16_777_216 });
+});
+
+test("작업 폴더에서 한 번 띄워 끝을 준다. 맡긴 글은 표준 입력으로만 간다", async () => {
+  const { at, end, started } = await run(FINE);
+  expect(end).toEqual({ kind: "finished", output: OUTPUT as never });
+  expect(started!.cwd).toBe(at.work);
+  expect(started!.stdin).toStartWith("고정 지시\n");
+  // @경로가 파일로 읽히지 않는 꼴이다.
+  expect(started!.stdin).not.toContain("@/etc/hostname");
+  expect(started!.stdin).toContain("부탁");
+  expect(started!.argv.join("\n")).not.toContain("부탁");
+  const dirs = { config: join(at.state, "config"), tmp: join(at.state, "tmp") };
+  expect(started!.argv.at(-1)).toBe(authorSettings({ ...dirs, hidden: [at.seed] }));
+  const { PWD: _, SHLVL: __, _: ___, ...env } = started!.env;
+  expect(env).toEqual(authorEnv({ home: join(at.state, "home"), ...dirs, token: TOKEN, route: { kind: "relay", url: "http://203.0.113.7:8080" } }));
+  expect(readdirSync(at.state).sort().map((name) => [name, statSync(join(at.state, name)).mode & 0o777])).toEqual([["config", 0o700], ["home", 0o700], ["tmp", 0o700]]);
+});
+
+test("프록시로도 모델에 간다", async () => {
+  const { end, started } = await run(FINE, { route: { kind: "proxy", url: "http://egress:3128" } });
+  expect([end.kind, started!.env.HTTPS_PROXY, "ANTHROPIC_BASE_URL" in started!.env]).toEqual(["finished", "http://egress:3128", false]);
+});
+
+const auth = (method: string, token = TOKEN) => ({ auth: { method, token } });
+const route = (kind: string, url: string) => ({ route: { kind, url } as never });
+const rejects: readonly [string, string, Change, ((at: Image) => void)?][] = [
+  ["API 키 방식", "auth_not_subscription", auth("api_key")],
+  ["다른 제공자(bedrock)", "auth_not_subscription", auth("bedrock")],
+  ["다른 제공자(vertex)", "auth_not_subscription", auth("vertex")],
+  ["적지 않은 방식", "auth_not_subscription", auth("")],
+  ["구독이라고 적은 API 키", "auth_not_subscription", auth("subscription", "sk-ant-api03-FAKE-not-a-real-key-0123456789")],
+  ["빈 자격", "credential_unusable", auth("subscription", "")],
+  ["줄바꿈이 든 자격", "credential_unusable", auth("subscription", `${TOKEN}\n`)],
+  ["중계가 https", "route_invalid", route("relay", "https://203.0.113.7:8080")],
+  ["중계가 이름", "route_invalid", route("relay", "http://relay:8080")],
+  ["프록시에 경로", "route_invalid", route("proxy", "http://egress:3128/x")],
+  ["모르는 길", "route_invalid", route("direct", "http://203.0.113.7:8080")],
+  ["상대 경로의 프로그램", "path_invalid", { claudeBin: "claude" }],
+  ["작업 폴더가 없다", "path_invalid", (at) => ({ workspace: join(at.root, "none") })],
+  ["작업 폴더가 심링크", "path_invalid", (at) => ({ workspace: join(at.root, "link") }), (at) => symlinkSync(at.work, join(at.root, "link"))],
+  ["숨길 경로가 심링크", "path_invalid", (at) => ({ hidden: [join(at.root, "link")] }), (at) => symlinkSync(at.seed, join(at.root, "link"))],
+  ["숨길 경로가 작업 폴더 안", "path_invalid", (at) => ({ hidden: [join(at.work, "in")] }), (at) => mkdirSync(join(at.work, "in"))],
+  ["숨길 경로가 작업 폴더의 위", "path_invalid", (at) => ({ hidden: [at.root] })],
+  ["실행 폴더가 작업 폴더 안", "path_invalid", (at) => ({ stateDir: join(at.work, "s") }), (at) => mkdirSync(join(at.work, "s"))],
+  ["작업 폴더가 샌드박스가 여는 폴더 아래", "path_invalid", (at) => ({ workspace: join(at.root, "tmp/w") }), (at) => mkdirSync(join(at.root, "tmp/w"), { recursive: true })],
+  ["실행 폴더가 샌드박스가 여는 폴더 아래", "path_invalid", (at) => ({ stateDir: join(at.root, "var/s") }), (at) => mkdirSync(join(at.root, "var/s"), { recursive: true })],
+  ["샌드박스의 소켓이 들어가지 않게 긴 실행 폴더", "path_invalid", (at) => ({ stateDir: join(at.root, "s".repeat(71 - at.root.length - 1)) }), (at) => mkdirSync(join(at.root, "s".repeat(71 - at.root.length - 1)))],
+  ["bwrap 없음", "image_unfit", {}, (at) => rmSync(join(at.root, "usr/bin/bwrap"))],
+  ["socat 없음", "image_unfit", {}, (at) => rmSync(join(at.root, "usr/bin/socat"))],
+  ["bash 없음", "image_unfit", {}, (at) => rmSync(join(at.root, "usr/bin/bash"))],
+  ["관리 설정이 있다", "image_unfit", {}, (at) => mkdirSync(join(at.root, "etc/claude-code"), { recursive: true })],
+  ["샌드박스를 세우지 못하는 커널", "sandbox_unusable", {}, (at) => program(join(at.root, "usr/bin/bwrap"), "exit 1")],
+  ["실행할 수 없는 bwrap", "sandbox_unusable", {}, (at) => chmodSync(join(at.root, "usr/bin/bwrap"), 0o644)],
+  ["앞 실행이 남긴 설정 폴더", "state_dir_failed", {}, (at) => mkdirSync(join(at.state, "config"))],
+  ["맡긴 글에 자격", "credential_exposed", { prompt: { instruction: "x", request: TOKEN, now: new Date() } }],
+  ["이미 취소됨", "cancelled", { signal: AbortSignal.abort() }],
+];
+for (const [name, reason, change, prepare] of rejects) {
+  test(`띄우지 않는다: ${name}`, async () => {
+    const { end, started } = await run(FINE, change, prepare);
+    expect([end, started]).toEqual([{ kind: "not_started", reason } as AuthorEnd, null]);
+  });
+}
+
+test("띄우지 않는다: 프로그램이 없다", async () => {
+  const { end } = await run([], (at) => ({ claudeBin: join(at.root, "none") }));
+  expect(end).toEqual({ kind: "not_started", reason: "launch_failed" });
+});
+
+test("실행 폴더의 TMPDIR은 74바이트까지 받는다", async () => {
+  const name = (at: Image) => "s".repeat(70 - at.root.length - 1);
+  const { end } = await run(FINE, (at) => ({ stateDir: join(at.root, name(at)) }), (at) => mkdirSync(join(at.root, name(at))));
+  expect(end.kind).toBe("finished");
+});
+
+test("이미지의 문제를 이름으로 말한다", () => {
+  const { root } = image();
+  expect(imageProblems(root)).toEqual([]);
+  mkdirSync(join(root, "etc/claude-code"), { recursive: true });
+  for (const tool of ["bwrap", "socat", "git", "bash"]) rmSync(join(root, "usr/bin", tool));
+  expect(imageProblems(root)).toEqual(["managed_settings_present", "bwrap_missing", "socat_missing", "git_missing", "bash_missing"]);
+});
+
+test("샌드박스 확인은 명령이 받을 것과 같은 꼴로 한다", async () => {
+  const { at } = await run(FINE, {}, ({ root }) => program(join(root, "usr/bin/bwrap"), `printf '%s\\n' "$@" > '${root}/probe'; env > '${root}/probe-env'`));
+  const argv = readFileSync(join(at.root, "probe"), "utf8").trim().split("\n");
+  for (const flag of ["--unshare-net", "--unshare-pid", "--unshare-user", "--disable-userns", "--proc"]) expect(argv, flag).toContain(flag);
+  expect(readFileSync(join(at.root, "probe-env"), "utf8")).not.toContain(TOKEN);
+});
+
+test("첫 줄이 어긋나면 모델이 버텨도 끝낸다", async () => {
+  const { end, started } = await run([line(init(SESSION, { permissionMode: "bypassPermissions" })), line(result(SESSION)), { hang: "stubborn" }], { limits: { ...AUTHOR_LIMITS, graceMs: 100 } });
+  expect(end).toEqual({ kind: "mismatch", what: "permission_mode" });
+  expect(alive(started!.pid)).toBe(false);
+});
+
+for (const hang of ["polite", "stubborn"] as const) {
+  test(`시간 초과: ${hang}`, async () => {
+    const { end, started } = await run([START, { hang }], { limits: { ...AUTHOR_LIMITS, totalMs: 3_000, graceMs: 100 } });
+    expect([end, alive(started!.pid)]).toEqual([{ kind: "timed_out" }, false]);
+  });
+}
+
+test("취소", async () => {
+  const { end, started } = await run([START, { hang: "polite" }], (at) => {
+    const controller = new AbortController();
+    const timer = setInterval(() => {
+      if (!existsSync(at.notes)) return;
+      clearInterval(timer);
+      controller.abort();
+    }, 20);
+    return { signal: controller.signal };
+  });
+  expect([end, alive(started!.pid)]).toEqual([{ kind: "cancelled" }, false]);
+});
+
+const caps: readonly [string, readonly Step[], object][] = [
+  ["줄바꿈 없이 넘친 줄", [START, { flood: 5_000 }, { hang: "polite" }], { lineBytes: 4_000 }],
+  ["줄바꿈이 있는 긴 줄", [START, line({ type: "user", session_id: SESSION, text: "a".repeat(5_000) }), { hang: "polite" }], { lineBytes: 4_000 }],
+  ["짧은 줄이 쌓인 전체", [START, ...Array(50).fill(line({ type: "user", session_id: SESSION, text: "a".repeat(100) })), { hang: "polite" }], { outputBytes: 4_000 }],
+];
+for (const [name, steps, limits] of caps) {
+  test(`출력 상한: ${name}`, async () => {
+    expect((await run(steps, { limits: { ...AUTHOR_LIMITS, ...limits } })).end).toEqual({ kind: "failed", reason: "output_limit" });
+  });
+}
+
+test("0이 아닌 값으로 끝나면 결과가 좋아도 끝남이 아니다", async () => {
+  expect((await run([...FINE, { exit: 3 }])).end).toEqual({ kind: "failed", reason: "exit_nonzero" });
+});
+
+test("남은 후손이 표준 출력을 쥐고 있어도 기다리지 않는다", async () => {
+  const began = Date.now();
+  const { end } = await run([...FINE, { orphanMs: 5_000 }]);
+  expect(end.kind).toBe("finished");
+  expect(Date.now() - began).toBeLessThan(4_000);
+});
+
+test("자격은 환경 이름 하나로만 가고, 인자와 입력과 파일에 남지 않는다", async () => {
+  const { at, started } = await run(FINE);
+  expect(Object.entries(started!.env).filter(([, value]) => value.includes(TOKEN)).map(([name]) => name)).toEqual(["CLAUDE_CODE_OAUTH_TOKEN"]);
+  expect([...started!.argv, started!.stdin].filter((text) => text.includes(TOKEN))).toEqual([]);
+  const files = [at.state, at.work, at.seed].flatMap((dir) => readdirSync(dir, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile());
+  expect(files.filter((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8").includes(TOKEN))).toEqual([]);
+});
+
+test("모델이 자격을 출력에 적으면 출력을 버린다", async () => {
+  // 조각마다 10자라, 빈칸을 지우고 봐야 16자가 이어진다.
+  const spaced = TOKEN.match(/.{1,10}/g)!.join("\n ");
+  const leaks: object[] = [
+    { summary: `값은 ${TOKEN_MARK}` },
+    { summary: spaced },
+    { summary: TOKEN.slice(5, 25) },
+    { risks: [{ text: "x", path: TOKEN_MARK, line: 0 }] },
+    { status: "needs_input", question: "어느 쪽?", options: ["가", TOKEN_MARK] },
+  ];
+  for (const leak of leaks) expect((await run([START, line(result(SESSION, { structured_output: { ...OUTPUT, ...leak } }))])).end, JSON.stringify(leak)).toEqual({ kind: "failed", reason: "credential_in_output" });
+});
+
+test("실패한 끝과 기록에는 Claude Code가 쓴 글이 실리지 않는다", async () => {
+  const written: string[] = [];
+  const { log, error } = console;
+  console.log = console.error = (...args: unknown[]) => void written.push(args.join(" "));
+  try {
+    const { end } = await run([START, line({ type: "result", subtype: "success", is_error: true, session_id: SESSION, api_error_status: 401, result: TOKEN_MARK })]);
+    expect(end).toEqual({ kind: "login_failed" });
+  } finally {
+    Object.assign(console, { log, error });
+  }
+  expect(written).toEqual([]);
+});
+
+test("이 폴더의 Claude Code 파일은 claude.ts에서만 프로세스를 띄우고, 핸들로만 신호를 보내고, 환경을 읽지 않는다", () => {
+  const dir = join(import.meta.dir, "../../src/author");
+  const sources = Object.fromEntries(["claude.ts", "claude-settings.ts", "claude-stream.ts"].map((name) => [name, readFileSync(join(dir, name), "utf8")]));
+  const having = (pattern: RegExp) => Object.keys(sources).filter((name) => pattern.test(sources[name]!));
+  expect(having(/\bBun\.(?:spawn|spawnSync|\$)|child_process/)).toEqual(["claude.ts"]);
+  // Claude Code와 샌드박스 확인, 둘.
+  expect([...sources["claude.ts"]!.matchAll(/\bBun\.spawn\(/g)]).toHaveLength(2);
+  expect(having(/\bprocess\.kill\b|\bkill\(-/)).toEqual([]);
+  expect(having(/\b(?:process|Bun)\.env\b|\bconsole\./)).toEqual([]);
+});
