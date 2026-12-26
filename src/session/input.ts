@@ -60,11 +60,16 @@ export const TURN_CHECK_MS = 20_000;
 export const OWED_RETRY_MS = 3_000;
 
 // 경보가 이 글 그대로를 센다: 값을 싣지 않는다. 모두 REPORT_WAIT_MS를 기다려 확인한 뒤에만 남긴다.
-// 막힌 것을 확인한 때와, 그 뒤 온 말에 넣지 않을 때마다 한 줄이다.
+// 막힌 것을 확인한 때, 그 뒤 온 말에 넣지 않을 때, 막힌 채 BLOCKED_REPEAT_MS가 지날 때마다 한 줄이다.
 export const BLOCKED_ALERT = "경보: 까닭을 모르는 blocked라 세션 입력을 넣지 않는다";
 // 보고를 잃은 턴마다 한 줄이다. 그 세션은 끝낸다.
 export const ERROR_ALERT = "경보: 턴의 끝을 알리는 보고 없이 error라 세션 입력을 넣지 않는다";
 export const SILENT_ALERT = "경보: 턴의 끝을 알리는 보고 없이 쉬는 상태라 세션 입력을 넣지 않는다";
+// 막힘이 이어지는 동안 BLOCKED_ALERT를 다시 내는 간격. 줄을 읽는 쪽(homelab의 vector)은 한 시간 넘게 묵은 줄을 버리고 다시 뜰 때 아직 긁히지 않은 값을 잃는다.
+// 어느 한 시간에도 두 줄이 들어가야 하나를 잃어도 다음 줄이 메운다: 이 간격에 상태를 보는 틈(TURN_CHECK_MS)을 더해도 30분보다 짧다.
+export const BLOCKED_REPEAT_MS = 20 * 60_000;
+// 지금 말의 턴이 정상으로 끝난 것을 받아들인 때에만 한 줄이다. 본체의 "턴을 놓아준다"는 제어가 버리는 늦은 성공에도 나오므로 멈춤이 풀린 증거는 이 줄이다.
+export const TURN_ACCEPTED = "정상으로 끝난 턴의 보고를 받아들였다";
 
 // 넣지 않은 말에 내는 글. 봇의 공개 검사에 걸리는 꼴이면 답 전체가 버려진다.
 const PUT_OFF = "이 말은 처리하지 않았으니 나중에 다시 보내 주세요.";
@@ -93,7 +98,10 @@ export interface SessionInputsOptions {
   // 지금 세대 표식의 digest.
   readonly markerDigest: string;
   readonly insert: NonNullable<BodyPort["insert"]>;
+  // 벽시계. 입력의 만료와 영수증의 시각에 쓴다.
   readonly now: () => number;
+  // 단조 시계. 경보 줄을 되풀이하는 간격에 쓴다: 벽시계가 오가도 간격이 줄거나 늘지 않는다.
+  readonly monoNow: () => number;
   readonly setTimer: (ms: number, fire: () => void) => () => void;
   // 판정 근거를 남기는 한 줄. 원문은 넘기지 않는다.
   readonly log: (line: string) => void;
@@ -153,6 +161,8 @@ export class SessionInputs {
   // 보고 없이 본 상태. REPORT_WAIT_MS 뒤에도 그대로인지 다시 본다. stuck은 blocked가 그대로인 것을 확인한 뒤다.
   private suspect: Suspect | null = null;
   private stuck = false;
+  // 막힌 채면 BLOCKED_ALERT를 다시 낼 때(monoNow).
+  private alertDue = 0;
   // 넣었고 그 턴의 끝을 아직 확인하지 못한 말. turn은 그 턴의 식별자이고 시작 보고를 받기 전에는 null이다.
   private waiting: { turn: string | null } | null = null;
   // 다음 말을 연 턴의 식별자. 그 턴의 훅이 다시 와도 뒤의 말의 것으로 보지 않는다.
@@ -203,6 +213,7 @@ export class SessionInputs {
     if (opens(report.error)) {
       if (report.turn === null || waiting?.turn !== report.turn) return this.log("지금 말의 것이 아닌 턴의 보고를 버린다");
       this.opened.add(report.turn);
+      if (report.error === null) this.log(TURN_ACCEPTED);
     }
     this.turnEnded(report.error, failed);
   }
@@ -245,7 +256,10 @@ export class SessionInputs {
     const { turns } = failed;
     const runId = this.liveRun();
     if (runId === null) return;
-    if (!(await this.payOwed(failed, stop))) return void this.revisitIn(OWED_RETRY_MS, failed);
+    if (!(await this.payOwed(failed, stop))) {
+      this.revisitIn(OWED_RETRY_MS, failed);
+      return this.remind(failed, stop);
+    }
     if (!turns.mayReopen()) return this.check(failed, stop);
     const wait = turns.waitMs();
     if (wait === 0) return void (await this.reopen(failed, runId));
@@ -271,10 +285,26 @@ export class SessionInputs {
       this.log(state === "error" ? ERROR_ALERT : SILENT_ALERT);
       return this.turnEnded("unknown", failed);
     }
-    if (!this.stuck) this.log(BLOCKED_ALERT);
+    // 상태를 읽는 사이 정지가 적혔으면 경보만 내지 않는다.
+    if (this.liveRun() !== null && (!this.stuck || this.options.monoNow() >= this.alertDue)) this.alertBlocked();
     this.stuck = true;
     if (this.word?.calls === 0) this.owed = FAILURE_NOTICES.error;
     this.revisitIn((await this.payOwed(failed, stop)) ? TURN_CHECK_MS : OWED_RETRY_MS, failed);
+  }
+
+  private alertBlocked(): void {
+    this.alertDue = this.options.monoNow() + BLOCKED_REPEAT_MS;
+    this.log(BLOCKED_ALERT);
+  }
+
+  // 싣지 못한 글이 남은 동안에는 check에 닿지 않는다. 확인한 막힘이 그대로면 경보 줄만 다시 낸다: 글, 세션의 끝, 다시 볼 때는 여기서 정하지 않는다.
+  private async remind(failed: FailedTurnPaths, stop: AbortSignal): Promise<void> {
+    if (!this.stuck || this.options.monoNow() < this.alertDue) return;
+    // 막힘이 아니거나 읽지 못했으면 글을 다시 내 볼 때마다가 아니라 평소 상태를 보는 간격으로 다시 읽는다.
+    this.alertDue = this.options.monoNow() + TURN_CHECK_MS;
+    const readiness = await this.look(stop, { failedTurn: failed.turns.resumable, probe: true });
+    // 읽는 사이 온 보고는 stuck을 지운다.
+    if (this.stuck && this.liveRun() !== null && !failed.calling() && this.unexplained(readiness) === "blocked") this.alertBlocked();
   }
 
   private unexplained(readiness: InsertReadiness): Suspect | null {
@@ -585,7 +615,7 @@ export class SessionInputs {
       }
       const state = this.unexplained(readiness);
       if (state === "blocked" && this.stuck) {
-        log(BLOCKED_ALERT);
+        this.alertBlocked();
         return this.putOff(body, epoch, BLOCKED_NOTICE, failed, stop);
       }
       if (state !== null) this.doubt(state, failed);

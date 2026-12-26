@@ -168,6 +168,9 @@ async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: str
   const timers: Timer[] = [];
   const logs: string[] = [];
   // 타이머 예외 주입: set·cancel이 참인 ms의 타이머는 걸기·풀기가 던진다(풀기가 던진 타이머는 거둬지지 않은 채 남는다).
+  // 실행기의 벽시계와 단조 시계가 실제보다 앞선 만큼.
+  const ahead = { ms: 0 };
+  const mono = { ms: 0 };
   const timerFault = { set: (_ms: number) => false, cancel: (_ms: number) => false };
   let store: SessionStore | undefined;
   const deps: SessionDeps = {
@@ -178,8 +181,8 @@ async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: str
     },
     openStore: async (dir, now) => (store = await SessionStore.open(dir, { now })),
     createTlsClient,
-    wallNow: Date.now,
-    monoNow: () => performance.now(),
+    wallNow: () => Date.now() + ahead.ms,
+    monoNow: () => performance.now() + mono.ms,
     setTimer: (ms, fire) => {
       if (timerFault.set(ms)) throw new Error("주입한 타이머 걸기 실패");
       const timer: Timer = { ms, fire, done: false, elapsed: 0 };
@@ -231,7 +234,7 @@ async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: str
     await until(() => peers.length > known);
     booted.peer = await greet(peers.at(-1)!);
   };
-  const booted = { ...p, running, peer: await greet(peers[0]!), timers, timerFault, logs, clock, name, stop, store: () => store!, cut, rejoin };
+  const booted = { ...p, running, peer: await greet(peers[0]!), timers, timerFault, ahead, mono, logs, clock, name, stop, store: () => store!, cut, rejoin };
   return booted;
 }
 
@@ -489,14 +492,9 @@ test("세션 입력: 메타 봉투의 시한까지 값 틀이 오지 않으면 v
   expect(r.timers.some((t) => t.ms === INSERT_WAIT_MS)).toBe(true);
 });
 
-test("세션 입력: session_stop을 받은 실행의 입력은 stopping이고 넣지 않는다", async () => {
-  const p = await prepared();
-  const body = fakeBody();
-  const r = await boot(body.port, p);
-  const runId = await startRun(r);
-  // 같은 처리 자리에서 정지를 적는다(조립은 정지를 적으면 94로 끝나므로 저장소에 직접 적는다).
-  const store = r.store();
-  await store.commit((doc) => ({
+// 같은 처리 자리에서 정지를 적는다(조립은 정지를 적으면 94로 끝나므로 저장소에 직접 적는다).
+const writeStop = (r: Booted, runId: string) =>
+  r.store().commit((doc) => ({
     doc: {
       ...doc,
       runs: doc.runs.map((run) =>
@@ -504,6 +502,13 @@ test("세션 입력: session_stop을 받은 실행의 입력은 stopping이고 �
       ),
     },
   }));
+
+test("세션 입력: session_stop을 받은 실행의 입력은 stopping이고 넣지 않는다", async () => {
+  const p = await prepared();
+  const body = fakeBody();
+  const r = await boot(body.port, p);
+  const runId = await startRun(r);
+  await writeStop(r, runId);
   const stopped = delivery(runId);
   send(r, stopped);
   expect(await receiptFor(r, stopped.inputId, runId)).toMatchObject({ outcome: "refused", refusal: "stopping" });
@@ -1359,6 +1364,162 @@ test("보고 없는 blocked(실제 본체 포트): 넣은 말의 턴이 막히�
   expect(f.textsTo(last)).toEqual(["답"]);
 }, 30_000);
 
+test("보고 없는 blocked(실제 본체 포트): 막힌 동안 같은 경보 줄을 어느 한 시간에도 두 번 넘게 다시 내고, 사람에게 보내는 글은 되풀이하지 않는다", async () => {
+  const f = await failing();
+  const first = await f.talk();
+  f.state("blocked");
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  // 상태를 한 번 볼 때마다 2분이 흐른다. 다음 타이머가 걸렸으면 그 판단이 끝났다.
+  const look = async () => {
+    f.r.ahead.ms += 2 * MINUTE;
+    f.r.mono.ms += 2 * MINUTE;
+    await f.lapse((ms) => ms === TURN_CHECK_MS);
+    await until(() => f.r.timers.some((t) => !t.done && t.ms === TURN_CHECK_MS), 10_000);
+    return f.alerts("경보: 까닭을 모르는 blocked라 세션 입력을 넣지 않는다");
+  };
+  await until(() => f.r.timers.some((t) => !t.done && t.ms === TURN_CHECK_MS), 10_000);
+  const counts = [f.alerts(BLOCKED_ALERT)];
+  for (let n = 0; n < 60; n += 1) counts.push(await look());
+  expect(counts[0]).toBe(1);
+  for (let from = 0; from + 30 < counts.length; from += 1) expect(counts[from + 30]! - counts[from]!, `${from * 2}분부터 한 시간`).toBeGreaterThanOrEqual(2);
+  // 볼 때마다 내지는 않는다.
+  expect(counts.at(-1)!).toBeLessThanOrEqual(10);
+  expect(f.letters.map(({ jobId, text }) => ({ jobId, text }))).toEqual([{ jobId: first.jobId, text: FAILURE_NOTICES.error }]);
+
+  // 벽시계가 뒤로 가도 한 시간 안에 다시 낸다.
+  f.r.ahead.ms -= 24 * HOUR;
+  const before = f.alerts(BLOCKED_ALERT);
+  for (let n = 0; n < 30; n += 1) await look();
+  expect(f.alerts(BLOCKED_ALERT)).toBeGreaterThan(before);
+
+  // 막힘이 풀려 일하는 동안에는 내지 않는다.
+  f.state("working");
+  await look();
+  const eased = f.alerts(BLOCKED_ALERT);
+  for (let n = 0; n < 30; n += 1) await look();
+  expect(f.alerts(BLOCKED_ALERT)).toBe(eased);
+  expect(f.letters).toHaveLength(1);
+  expect(f.sent()).toBe(1);
+  expect(f.broken()).toEqual([]);
+}, 60_000);
+
+test("보고 없는 blocked(실제 본체 포트): 세션을 닫은 뒤와 정지한 뒤에는 경보 줄을 다시 내지 않는다", async () => {
+  for (const end of ["닫음", "정지", "상태를 읽는 사이의 정지"] as const) {
+    const f = await failing();
+    await f.talk();
+    f.state("blocked");
+    await f.lapse((ms) => ms === TURN_CHECK_MS);
+    await f.lapse((ms) => ms === REPORT_WAIT_MS);
+    await until(() => f.alerts(BLOCKED_ALERT) === 1, 10_000);
+    await until(() => f.r.timers.some((t) => !t.done && t.ms === TURN_CHECK_MS), 10_000);
+    const check = f.r.timers.findLast((t) => !t.done && t.ms === TURN_CHECK_MS)!;
+    f.r.ahead.ms += HOUR;
+    f.r.mono.ms += HOUR;
+    if (end === "상태를 읽는 사이의 정지") f.hc.holdGet();
+    else if (end === "정지") await writeStop(f.r, f.runId);
+    else await f.report("rate_limit");
+    // 거둔 타이머가 늦게 불려도 같다.
+    check.done = true;
+    check.fire();
+    if (end === "상태를 읽는 사이의 정지") {
+      await until(f.hc.getHeld, 10_000);
+      await writeStop(f.r, f.runId);
+      f.hc.releaseGet();
+    }
+    await Bun.sleep(500);
+    expect(f.alerts(BLOCKED_ALERT), end).toBe(1);
+  }
+}, 60_000);
+
+test("보고 없는 blocked(실제 본체 포트): 벽시계가 한 시간씩 오가도 실제로 간격이 지나기 전에는 경보 줄을 다시 내지 않는다", async () => {
+  const f = await failing();
+  await f.talk();
+  f.state("blocked");
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  const looked = () => until(() => f.r.timers.some((t) => !t.done && t.ms === TURN_CHECK_MS), 10_000);
+  await looked();
+  for (let n = 0; n < 6; n += 1) {
+    f.r.ahead.ms = n % 2 === 0 ? HOUR : 0;
+    await f.lapse((ms) => ms === TURN_CHECK_MS);
+    await looked();
+  }
+  expect(f.alerts(BLOCKED_ALERT)).toBe(1);
+  f.r.mono.ms += 30 * MINUTE;
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await looked();
+  expect(f.alerts(BLOCKED_ALERT)).toBe(2);
+}, 30_000);
+
+// 넣은 말의 턴이 막혔는데 감독과 연결이 없어 그 말의 글을 싣지 못하고 있다. retry는 ms가 흐른 뒤 글을 한 번 다시 내 본다.
+async function unsentWhileBlocked() {
+  const f = await failing();
+  const first = await f.talk();
+  await f.r.cut();
+  f.state("blocked");
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  const tried = () => f.r.logs.filter((line) => line.endsWith("답을 받지 못했다(supervisor_unavailable)")).length;
+  await until(() => tried() === 1, 10_000);
+  const retry = async (ms: number) => {
+    const before = tried();
+    f.r.mono.ms += ms;
+    await f.lapse((wait) => wait === OWED_RETRY_MS);
+    await until(() => tried() > before, 10_000);
+  };
+  return { ...f, first, retry, reads: () => f.hc.calls().filter(([command]) => command === "get").length };
+}
+
+test("보고 없는 blocked(실제 본체 포트): 막혔다는 글을 감독에 싣지 못하는 동안에도 같은 경보 줄을 어느 한 시간에도 두 번 넘게 다시 내고, 글은 다시 연결된 뒤 하나만 나간다", async () => {
+  const f = await unsentWhileBlocked();
+  const counts = [f.alerts(BLOCKED_ALERT)];
+  const read = f.reads();
+  for (let n = 0; n < 60; n += 1) {
+    await f.retry(2 * MINUTE);
+    counts.push(f.alerts(BLOCKED_ALERT));
+  }
+  expect(counts[0]).toBe(1);
+  for (let from = 0; from + 30 < counts.length; from += 1) expect(counts[from + 30]! - counts[from]!, `${from * 2}분부터 한 시간`).toBeGreaterThanOrEqual(2);
+  expect(counts.at(-1)!).toBeLessThanOrEqual(10);
+  // 글을 다시 내 볼 때마다 상태를 읽지는 않는다.
+  expect(f.reads() - read).toBeLessThanOrEqual(10);
+
+  // 막힘이 풀렸으면 내지 않고, 다시 읽는 것도 평소의 간격이다.
+  f.state("working");
+  await f.retry(0);
+  const [eased, last] = [f.alerts(BLOCKED_ALERT), f.reads()];
+  await f.retry(HOUR);
+  for (let n = 0; n < 5; n += 1) await f.retry(0);
+  expect(f.alerts(BLOCKED_ALERT)).toBe(eased);
+  expect(f.reads() - last).toBe(1);
+
+  expect(f.letters).toEqual([]);
+  expect(f.r.store().unacked().map((event) => event.action)).not.toContain("report_session_broken");
+  await f.r.rejoin();
+  await f.lapse((ms) => ms === OWED_RETRY_MS);
+  await until(() => f.letters.length === 1, 10_000);
+  await Bun.sleep(200);
+  expect(f.letters.map(({ jobId, text }) => ({ jobId, text }))).toEqual([{ jobId: f.first.jobId, text: FAILURE_NOTICES.error }]);
+  expect(f.sent()).toBe(1);
+  expect(f.broken()).toEqual([]);
+}, 60_000);
+
+test("보고 없는 blocked(실제 본체 포트): 글을 싣지 못하는 동안 다시 낼 상태를 읽는 사이 정지나 턴의 끝이 오면 경보 줄을 내지 않는다", async () => {
+  for (const end of ["정지", "턴의 끝"] as const) {
+    const f = await unsentWhileBlocked();
+    f.hc.holdGet();
+    await f.retry(HOUR);
+    await until(f.hc.getHeld, 10_000);
+    if (end === "정지") await writeStop(f.r, f.runId);
+    else await f.report("rate_limit");
+    f.hc.releaseGet();
+    await Bun.sleep(500);
+    expect(f.alerts(BLOCKED_ALERT), end).toBe(1);
+    expect(f.letters, end).toEqual([]);
+  }
+}, 60_000);
+
 test("보고를 잃은 error(실제 본체 포트): 기다린 뒤에도 그대로면 까닭 모름으로 끝난 턴으로 보고 경보 한 줄과 함께 새로 연다. 실패한 말에는 글이 하나다", async () => {
   // 연결기의 글만 닿고 보고를 잃었거나, 둘 다 잃었다.
   for (const noticed of [true, false]) {
@@ -1495,7 +1656,7 @@ test("턴 끝 보고(실제 본체 포트): 줄에 선 판단이 있으면 보�
 }, 30_000);
 
 // 실제 MCP 연결기를 같은 도구 처리기에 잇고, Claude Code처럼 관리 훅으로 턴의 시작과 끝을 알린다. held가 풀릴 때까지 턴 끝의 보고는 제어에 닿지 않는다.
-function hooked(f: Awaited<ReturnType<typeof failing>>, held: Promise<void> = Promise.resolve()) {
+function hooked(f: Awaited<ReturnType<typeof failing>>, held: Promise<void> = Promise.resolve(), log: (line: string) => void = () => {}) {
   const server = createMcpServer({
     call: f.tool,
     report: async (report) => {
@@ -1503,7 +1664,7 @@ function hooked(f: Awaited<ReturnType<typeof failing>>, held: Promise<void> = Pr
       return f.tool(TURN_REPORT, encodeTurnReport(report));
     },
     write: () => {},
-    log: () => {},
+    log,
   });
   let rpc = 0;
   const call = (name: string, args: object) => server.handle(JSON.stringify({ jsonrpc: "2.0", id: ++rpc, method: "tools/call", params: { name, arguments: args } }));
@@ -1572,6 +1733,45 @@ test("턴 끝 보고(실제 본체 포트): 넣은 말마다 끝을 한 번만 �
   await until(() => f.textsTo(b).length === 1, 10_000);
   expect(f.textsTo(b)).toEqual([FAILURE_NOTICES.limit]);
   expect(f.sent()).toBe(2);
+}, 30_000);
+
+// 관측 쪽이 이 글로 멈춤을 푼다.
+const ACCEPTED = "정상으로 끝난 턴의 보고를 받아들였다";
+
+test("턴 끝 보고(실제 본체 포트): 지금 말의 성공을 받아들인 때에만 정한 줄 하나를 남기고, 다른 턴의 성공과 오류로 끝난 턴에는 남기지 않는다", async () => {
+  const f = await failing();
+  await f.talk();
+  await f.report(null, "A");
+  expect(f.alerts(ACCEPTED)).toBe(1);
+  // 이미 받은 끝이 다시 왔다.
+  await f.report(null, "A");
+  await f.talk();
+  await f.tool(TURN_REPORT, encodeTurnReport({ event: "start", turn: "B" }));
+  await f.report(null, "A");
+  await f.report(null, "X");
+  await f.report("server_error", "B");
+  expect(f.alerts(ACCEPTED)).toBe(1);
+  await f.talk();
+  await f.report(null, "C");
+  expect(f.alerts(ACCEPTED)).toBe(2);
+}, 30_000);
+
+test("턴 끝 보고(실제 연결기와 본체 포트): 보고를 잃은 턴으로 세션을 닫은 뒤 늦게 온 성공은 본체가 턴을 놓아주어도 받아들였다는 줄을 남기지 않는다", async () => {
+  const f = await failing();
+  const body: string[] = [];
+  const hooks = hooked(f, undefined, (line) => body.push(line));
+  await f.talk();
+  await f.spaced(1);
+  await hooks.start("A");
+  await hooks.reply("답");
+  f.state("done");
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  await until(() => f.alerts(SILENT_ALERT) === 1, 10_000);
+  await hooks.stop("A");
+  expect(body).toContain("턴을 놓아준다(답 호출 1번)");
+  expect(f.alerts(ACCEPTED)).toBe(0);
+  expect(f.broken()).toEqual([]);
 }, 30_000);
 
 test("턴 끝 보고(실제 본체 포트): 세션을 끝내기로 한 뒤의 성공 보고는 저장한 간격을 지우지 않는다", async () => {
