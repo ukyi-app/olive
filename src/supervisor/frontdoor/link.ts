@@ -7,10 +7,13 @@
 // 않는다(현관에는 모름). 효과를 적용하고 작업 기록을 쓰는 것은 처리기(effects.ts)의 일이다. 후보 내용 조회(candidate_fetch)에는 후보 포트
 // (candidates)의 조각으로 답한다. 감독의 출력 효과 하나를 싣고 그 바로 답을 기다리는 길(sendOutput)을 송신기(outputs.ts)에 준다.
 // 입력 원문의 조각 하나를 묻고 그 답을 기다리는 길(fetchSourcePiece)을 원문 요청기(sources.ts)에 준다. 받은 조각은 기록하지 않는다.
+// 저장소 하나의 기준 커밋과 트리를 묻는 길(lookupRepositoryBase)을 기준 조회(repository-base.ts)에 준다.
 // 하지 않는 것: 바이트 틀(크기 상한·중복 키)과 TLS, 재접속, 키의 출처(D-68 미정). 키와 서명은 포트로 받는다.
 import type { KeyObject } from "node:crypto";
 import {
   afterHandshake,
+  type BaseLookup,
+  type BaseReply,
   type CandidateFetch,
   type CandidatePiece,
   CONTRACT,
@@ -26,6 +29,7 @@ import {
   type NonceStore,
   publicationLookupOf,
   type RejectReason,
+  type RepositoryBase,
   type SealInput,
   type SourceChunkReply,
   type SourceFetch,
@@ -141,12 +145,15 @@ export interface FrontDoorLinkDeps {
 // 네 칸과 대조한 뒤의 값이다.
 export type SourcePieceOutcome = { readonly answered: true; readonly reply: SourceChunkReply } | { readonly answered: false; readonly cause: NoAnswerCause };
 
-// 원문 묻기 하나의 기다림. waitMs는 이 묻기만의 상한이고 replyWaitMs보다 길게 기다리지 않는다(남은 조립 예산을 넘기지 않게 부르는 쪽이
+// 원문 묻기나 기준 묻기 하나의 기다림. waitMs는 이 묻기만의 상한이고 replyWaitMs보다 길게 기다리지 않는다(남은 조립 예산을 넘기지 않게 부르는 쪽이
 // 줄인다). signal이 취소되면 기다림을 지우고 timeout(모름)으로 끝낸다.
 export interface SourceFetchOptions {
   readonly waitMs?: number;
   readonly signal?: AbortSignal;
 }
+
+// 저장소의 기준을 물은 결과(lookupRepositoryBase). 답을 받지 못한 것은 현관이 정한 unavailable이 아니라 모름이다.
+export type RepositoryBaseOutcome = { readonly answered: true; readonly base: RepositoryBase } | { readonly answered: false; readonly cause: NoAnswerCause };
 
 // 받은 봉투 하나를 어떻게 했는가.
 // - rejected: 계약이 거절했다. 답하지 않는다(v2에는 거절 메시지가 없다).
@@ -193,6 +200,11 @@ export interface FrontDoorLink {
   // 거절되어 이 기다림을 끝내지 않는다). 이 연결이 닫히면 기다림은 disconnected로 끝나고 다른 연결의 답은 이 기다림에 닿지 않는다.
   // 원문을 이어 붙이고 digest를 대조하는 것은 부르는 쪽(sources.ts)의 일이다. 이 모듈은 받은 조각을 기록하지 않는다.
   fetchSourcePiece(asked: SourceFetch, options?: SourceFetchOptions): Promise<SourcePieceOutcome>;
+  // 저장소 하나의 기준(기본 브랜치 끝의 커밋과 그 트리)을 현관에 묻는다(base_lookup). 정책이 맞는 연결(agreed)에서만 싣고, 아니면
+  // disconnected다. 다른 저장소를 되풀이한 답은 계약이 reply_mismatch로 거절해 이 기다림을 끝내지 않는다. 저장소 이름의 꼴이 틀리면
+  // 계약의 SealError를 던진다. 이 묻기를 모르는 현관은 봉투를 버리기만 하므로 결과는 timeout이다.
+  // 선택 칸인 까닭: 조립(runtime/boot.ts)의 감싸기가 이 길을 넘기지 않는다. 감싸기가 넘기면 필수로 바꾼다.
+  lookupRepositoryBase?(repository: string, options?: SourceFetchOptions): Promise<RepositoryBaseOutcome>;
   // 복원 2단계의 현관 이웃 행. 인사 전이나 닫힌 뒤에는 undefined(모름)다.
   peerRow(): PeerContractAnswer | undefined;
   // 연결이 끝났다. 기다리던 물음은 모두 disconnected로 끝나고, 이 뒤에 받은 봉투는 검증하지 않는다.
@@ -454,10 +466,10 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
     };
   }
 
-  // 이 모듈이 기다리는 답 동작. 감독이 보내는 요청은 stop_record_lookup, job_lookup, 출력 효과(sendOutput), source_fetch이고 job_lookup과
+  // 이 모듈이 기다리는 답 동작. 감독이 보내는 요청은 stop_record_lookup, job_lookup, 출력 효과(sendOutput), source_fetch, base_lookup이고 job_lookup과
   // 출력 효과의 답은 job_status다.
   function isReply(action: string): boolean {
-    return action === "stop_record" || action === "job_status" || action === "source_chunk";
+    return action === "stop_record" || action === "job_status" || action === "source_chunk" || action === "base_reply";
   }
 
   // 기다림 하나를 적고 요청을 싣는다. 끝은 넷 중 먼저 온 것이다: 답(receive), 시간 초과, 취소(signal, timeout으로 끝낸다), 연결 닫힘·싣기 실패.
@@ -582,6 +594,13 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
         answered: true,
         reply: { in_reply_to: reply.in_reply_to, input_job_id: reply.input_job_id, source_ref: reply.source_ref, source_digest: reply.source_digest, offset: reply.offset, piece },
       };
+    },
+    async lookupRepositoryBase(repository, options = {}) {
+      if (closed || state !== "agreed") return { answered: false, cause: "disconnected" };
+      const asked: BaseLookup = Object.freeze({ repository });
+      const outcome = await request("base_lookup", null, { ...asked }, undefined, { waitMs: options.waitMs, signal: options.signal, awaitedBody: asked });
+      if (!outcome.answered) return outcome;
+      return { answered: true, base: (outcome.body as BaseReply).base };
     },
     peerRow() {
       if (closed || state === "none") return undefined;
