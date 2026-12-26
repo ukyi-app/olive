@@ -1,6 +1,8 @@
 // wire-scenario.ts보다 먼저 읽히는 씨앗(bun --preload). 난수와 키를 고정된 열로 바꿔, 같은 차례로 만든 식별자와 서명이 실행마다 같다.
+// 끝나지 않은 입출력을 세는 자리(wire-inflight.ts)도 제품 모듈보다 먼저 읽혀야 해서 여기서 읽는다.
 // 이 바꿈은 프로세스 전체에 걸리므로 시험 프로세스에서 읽지 않고, 시나리오를 돌리는 자식 프로세스에만 준다.
 import { createRequire, syncBuiltinESMExports } from "node:module";
+import "./wire-inflight.ts";
 
 const crypto = createRequire(import.meta.url)("node:crypto") as Record<string, unknown> & typeof import("node:crypto");
 const { createHash, createPrivateKey, createPublicKey, generateKeyPairSync } = crypto;

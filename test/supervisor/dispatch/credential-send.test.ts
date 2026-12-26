@@ -725,11 +725,11 @@ describe("정적", () => {
 
   test("계정 파일 읽기의 await와 writeFrame 사이에 다른 await가 없다", async () => {
     const source = strip(await readText("src/supervisor/dispatch/credential-send.ts"));
-    const from = source.indexOf("await borrowCredentialValue(");
+    const from = source.indexOf("await borrowRoleCredential(");
     const to = source.indexOf("ports.server.writeFrame(");
     expect(from).toBeGreaterThan(-1);
     expect(to).toBeGreaterThan(from);
-    const between = source.slice(from + "await borrowCredentialValue(".length, to);
+    const between = source.slice(from + "await borrowRoleCredential(".length, to);
     expect(/\bawait\b|\.then\(|queueMicrotask|setTimeout|setImmediate|nextTick/.test(between)).toBe(false);
     expect((source.match(/\bawait\b/g) ?? []).length).toBe(1);
   });

@@ -29,10 +29,12 @@ import { FRONT_DOOR_PEER } from "../supervisor/frontdoor/link.ts";
 import { TEST_FRONT_DOOR_ENVIRONMENT, testFrontDoorPorts, testOriginOf } from "../supervisor/frontdoor/test-double.ts";
 import { frontDoorPairProblem, ledgerCopyPairProblem } from "../supervisor/transport/tls-server.ts";
 import { accountFromEnv, accountRevisionFromEnv, assignmentFrom, type ProfileUse, profileRevisionsFromEnv } from "../supervisor/runtime/assign-policy.ts";
+import { AUTHOR_ENV, authorFromEnv } from "../supervisor/runtime/author-assign.ts";
 import { DIAGNOSIS_ENV, DIAGNOSIS_ROLE, diagnosisFromEnv, withDiagnosis } from "../supervisor/runtime/diagnosis-assign.ts";
 import { testAssignPolicy } from "../supervisor/runtime/test-assign.ts";
 import { RENEW_MARGIN_MS } from "../supervisor/scheduler/lifecycle.ts";
 import { createFileResultBackend } from "../supervisor/scheduler/result-store-file.ts";
+import { AUTHOR_ROLE } from "../supervisor/scheduler/tools.ts";
 import { ROLE_POLICIES } from "../supervisor/roles/policy.ts";
 import { RegistryState, type RegistryTarget } from "../supervisor/transport/registry.ts";
 import { startConnectionServer } from "../supervisor/transport/server.ts";
@@ -80,6 +82,8 @@ export const SUPERVISOR_ENV = [
 // ledgerCopyNamespace). 없거나 빈 값이면 사본 내주기를 열지 않는다(기본 꺼짐). 꼴이 틀리면 91이다.
 // OLIVE_DIAGNOSIS_*: 진단 배정의 숫자(runtime/diagnosis-assign.ts). 모두 비면 진단이 꺼지고, 일부만 있거나 꼴·서로의 관계가 틀리면 91이다.
 // 시험 작업(OLIVE_TEST_JOBS=on)과 함께 켜면 91이다: 같은 역할의 실행 계획이 둘이 된다.
+// OLIVE_AUTHOR_*: 작성 배정의 숫자(runtime/author-assign.ts). 둘 다 비면 작성이 꺼지고, 하나만 있거나 꼴·관계가 틀리면 91이다. 진단이 꺼졌거나,
+// 작성 역할의 기대 프로필 revision이나 대상이 없어도 91이다.
 export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_ACCOUNT_NAME",
   "OLIVE_ACCOUNT_REVISION",
@@ -93,6 +97,7 @@ export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_TEST_REPLY",
   "OLIVE_LEDGER_COPY_NAMESPACE",
   ...DIAGNOSIS_ENV,
+  ...AUTHOR_ENV,
 ] as const;
 
 // 파일 이름. 폴더는 환경이 주고 이름은 코드가 정한다. 장부 파일 이름은 장부 초기화 진입점과 함께 쓴다(ledger-path.ts).
@@ -226,7 +231,17 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
   if (!diagnosis.ok) return diagnosis;
   if (diagnosis.value !== null && testJobs === "on") return invalid("OLIVE_TEST_JOBS");
   // 진단은 고정 대상 하나로만 배정된다. 그 대상이 진단 역할과 함께 대상 표에 없으면 부탁을 받아 두고 끝내 배정하지 못한다.
-  if (diagnosis.value !== null && !targets.some((t) => t.target === ROLE_POLICIES[DIAGNOSIS_ROLE].target && t.roles.includes(DIAGNOSIS_ROLE))) return invalid("OLIVE_TARGETS");
+  const hasTarget = (role: typeof DIAGNOSIS_ROLE | typeof AUTHOR_ROLE) => targets.some((t) => t.target === ROLE_POLICIES[role].target && t.roles.includes(role));
+  if (diagnosis.value !== null && !hasTarget(DIAGNOSIS_ROLE)) return invalid("OLIVE_TARGETS");
+  const author = authorFromEnv(env);
+  if (!author.ok) return author;
+  if (author.value !== null) {
+    // 작성은 진단이 이은 작업자 도구 위에만 더한다.
+    if (diagnosis.value === null) return { ok: false, name: DIAGNOSIS_ENV[0], problem: "missing" };
+    // 기대 revision이나 대상이 없으면 부탁을 받아 두고 끝내 배정하지 못한다. revision이 진단과 같은지는 진단의 대조가 이미 봤다.
+    if (!Object.hasOwn(profileRevisions.value, AUTHOR_ROLE)) return invalid("OLIVE_PROFILE_REVISIONS");
+    if (!hasTarget(AUTHOR_ROLE)) return invalid("OLIVE_TARGETS");
+  }
   // 시험 배정 값(O-D)은 시험 작업 넣기와 같은 시험 값에서만 쓴다. 운영 값에서는 null이고 실행 계획 없음·요청 한도 0·사실 모름이다.
   const testAssign = testJobs === "on" ? testAssignPolicy() : null;
   const assignment = assignmentFrom(targets, profileRevisions.value, policyRevision);
@@ -289,6 +304,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       testReply: testReply === "on",
       ...(ledgerCopyNamespace !== "" ? { ledgerCopyNamespace } : {}),
       ...(diagnosis.value !== null ? { diagnosis: diagnosis.value } : {}),
+      ...(author.value !== null ? { author: author.value } : {}),
     },
     frontDoor,
     live,
@@ -433,6 +449,7 @@ async function main(): Promise<never> {
   productionDeps.log("test_reply", { mode: parsed.settings.testReply === true ? "on" : "off" });
   // 진단 배정의 숫자. 꺼졌으면 적지 않는다.
   if (parsed.settings.diagnosis !== undefined) productionDeps.log("diagnosis_assign", { ...parsed.settings.diagnosis });
+  if (parsed.settings.author !== undefined) productionDeps.log("author_assign", { ...parsed.settings.author });
   // 실제 현관은 키 두 파일을 읽어야 만든다. 읽기·꼴 실패는 설정 오류(91)다: 빈 키로 뜨지 않는다.
   let frontDoor: FrontDoorSource = frontDoorFor(parsed.frontDoor);
   if (parsed.live !== null) {

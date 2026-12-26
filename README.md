@@ -29,6 +29,7 @@
 - **포트:** 이미지에 듣는 포트를 적지 않는다(`EXPOSE`·`PORT` 없음). 실행기는 TCP 포트를 듣지 않는다. 듣는 곳은 역할 컨테이너의 대리가 붙는 경로 유닉스 소켓 하나(`src/executor/agent-listener.ts`, D-102)뿐이고 abstract 소켓도 쓰지 않는다.
 - **들이지 않는 것:** hc 실행 파일, `/etc/claude-code`(관리 설정), 모델 CLI. 앞의 둘은 빌드가 확인한다. 관리 설정은 세션 파드 본체의 다른 이미지에 있고, Claude Code는 어느 이미지에도 없이 세션 파드 차트가 붙인다(아래 "본체 이미지").
 - **들이는 것: 대리 실행 파일 하나, glibc(D-107).** `/opt/olive/olive-agent`는 `src/main/role-agent.ts`를 `bun build --compile --target=bun-linux-x64`로 Bun 런타임째 묶은 파일이다(약 104MiB, 이미지가 그만큼 커진다). glibc 동적 링크(`/lib64/ld-linux-x86-64.so.2`)라 Alpine 같은 musl 이미지에서는 돌지 않는다. 실행 폴더의 `.env`·`bunfig.toml`을 읽지 않게 컴파일한다(대리는 역할 컨테이너의 작업 폴더에서 prepare 전에 뜬다). 이 이미지 안에서는 돌리지 않는다.
+- **저작권 글:** 공개 이미지라 담은 Bun의 저작권 글을 `/usr/share/doc/bun/LICENSE.md`에 둔다. 공식 저장소의 그 판 태그에서 받아 해시로 대조한다. 이 글은 함께 링크된 라이브러리의 라이선스를 이름과 링크로만 적는다. LGPL과 Apache의 전문은 바탕의 Debian이 `/usr/share/common-licenses`에 갖고 있고, 라이브러리마다의 저작권 글은 따로 넣지 않는다. 본체와 진단 역할 이미지도 같은 글을 같은 자리에 둔다.
 - **기반 이미지:** `oven/bun:<버전>-slim`(설치·시험 단계)과 `oven/bun:<버전>-distroless`(최종 단계, 셸 없음). 둘 다 digest로 고정한다.
 - **amd64 단일 빌드:** `app-build`가 `--platform linux/amd64`로 부른다.
 
@@ -38,7 +39,7 @@ Dockerfile 단계는 `deps` → `agent-build` → `runtime-files` → `image-che
 
 - `deps`: 기반 이미지(slim)의 `bun --version`이 `.bun-version`과 같다.
 - `agent-build`: `deps`의 bun으로 대리를 컴파일한다. 빌드 호스트와 같은 대상이라 내려받기가 없다.
-- `image-check`: 최종 이미지의 파일 내용(`runtime-files`)을 셸이 있는 단계에 복사해 본다. distroless 안의 bun이 `.bun-version`과 같고, 이름이 `hc`인 파일이 하나도 없고, `/etc/claude-code`가 없다. 대리는 심링크 아닌 실행 파일이고, `BUN_BE_BUN=1 … --version`으로 찍은 내장 bun 판이 `.bun-version`과 같고, 환경 없이 띄우면 81로 끝난다(이 단계는 glibc라 실제로 뜬다). 최종 단계는 셸이 없어 `RUN`을 쓸 수 없기 때문이다.
+- `image-check`: 최종 이미지의 파일 내용(`runtime-files`)을 셸이 있는 단계에 복사해 본다. distroless 안의 bun이 `.bun-version`과 같고, 이름이 `hc`인 파일이 하나도 없고, `/etc/claude-code`가 없다. 대리는 심링크 아닌 실행 파일이고, `BUN_BE_BUN=1 … --version`으로 찍은 내장 bun 판이 `.bun-version`과 같고, 환경 없이 띄우면 81로 끝난다(이 단계는 glibc라 실제로 뜬다). Bun의 저작권 글과 그 글이 가리키는 라이선스 전문이 있고 비지 않았다. 최종 단계는 셸이 없어 `RUN`을 쓸 수 없기 때문이다.
 - `test`: `image-check`의 결과 파일을 받아 오므로 그 검사 뒤에만 돈다. 타입 검사(`bun run check`)와 시험(`bun run test`, 아래 "시험")을 돌린다. 공용 빌드가 PR과 main push에서 `--target test`로 이 단계를 돌린다.
 
 ## 본체 이미지
@@ -49,8 +50,8 @@ Dockerfile 단계는 `deps` → `agent-build` → `runtime-files` → `image-che
 podman build -f images/body/Containerfile .
 ```
 
-- **기반:** `alpine:<x.y.z>@sha256:…` 하나(musl, `runtime-files` 단계). 컴파일 단계는 `oven/bun:<.bun-version>-alpine@sha256:…`다. apk 패키지를 더하지 않는다: 붙이는 Claude Code 배포본이 요구하는 공유 라이브러리는 musl libc 하나이고(2.1.348에서 `scanelf -n`의 NEEDED가 `libc.musl-x86_64.so.1`뿐), 컴파일한 두 파일이 더 요구하는 `libstdc++.so.6`·`libgcc_s.so.1`은 컴파일 단계의 파일을 그대로 옮긴다.
-- **들이는 것:** 본체 init `/opt/olive/olive-body-init`과 MCP 연결기 `/opt/olive/olive-body-mcp`(`src/main/body-init.ts`·`body-mcp.ts`를 `bun build --compile --target=bun-linux-x64-musl`로 Bun 런타임째 묶은 파일, root 소유 0555, 각 약 98MiB), 옮긴 라이브러리 둘(root 소유 0444), 관리 설정 둘 `/etc/claude-code/managed-settings.json`·`managed-mcp.json`(`config/claude/`의 파일 그대로, root 소유 0444, 폴더 0755).
+- **기반:** `alpine:<x.y.z>@sha256:…` 하나(musl, `runtime-files` 단계). 컴파일 단계는 `oven/bun:<.bun-version>-alpine@sha256:…`이고, 라이선스 전문을 옮겨 오는 단계는 Dockerfile의 slim과 같은 이미지다. apk 패키지를 더하지 않는다: 붙이는 Claude Code 배포본이 요구하는 공유 라이브러리는 musl libc 하나이고(2.1.348에서 `scanelf -n`의 NEEDED가 `libc.musl-x86_64.so.1`뿐), 컴파일한 두 파일이 더 요구하는 `libstdc++.so.6`·`libgcc_s.so.1`은 컴파일 단계의 파일을 그대로 옮긴다.
+- **들이는 것:** 본체 init `/opt/olive/olive-body-init`과 MCP 연결기 `/opt/olive/olive-body-mcp`(`src/main/body-init.ts`·`body-mcp.ts`를 `bun build --compile --target=bun-linux-x64-musl`로 Bun 런타임째 묶은 파일, root 소유 0555, 각 약 98MiB), 옮긴 라이브러리 둘(root 소유 0444), 관리 설정 둘 `/etc/claude-code/managed-settings.json`·`managed-mcp.json`(`config/claude/`의 파일 그대로, root 소유 0444, 폴더 0755), Bun의 저작권 글(위 "이미지 계약"). Alpine에는 라이선스 전문이 없어 그 글이 가리키는 LGPL-2, LGPL-2.1, Apache-2.0을 Debian에서 `/usr/share/common-licenses`로 옮긴다.
 - **들이지 않는 것:** Claude Code 배포본. `/opt/claude`는 root 소유 0755의 빈 폴더이고 세션 파드 차트가 배포본을 그 자리에 읽기 전용으로 붙인다(아래 "Claude Code 배포본"). 이미지 안에 이름이 `claude`인 파일·폴더는 그 폴더 자신뿐이다.
 - **본체 init의 자리:** `/opt/olive/olive-body-init`. 세션 파드 차트가 본체 컨테이너 `command`의 첫 자리로 준다(homelab `session.body.initPath`). 필수 인자 넷은 중계 폴더(`/run/olive/relay`, `src/session/relay-layout.ts`의 `BODY_RELAY_DIR`과 같아야 한다. 연결기는 인자 없이 이 값으로 찾는다), 본체 폴더 `/b`, Claude 실행 파일 `/opt/claude/claude`, 제어 uid다(`src/body/config.ts`).
 - **연결기의 자리:** `managed-mcp.json`의 `command`와 Containerfile이 놓는 경로가 같아야 한다. Containerfile은 JSON을 읽지 못해 경로를 따로 적으므로 `test/images/body-image.test.ts`가 둘을 견준다.
@@ -58,7 +59,7 @@ podman build -f images/body/Containerfile .
 - **사용자와 쓰기:** 비root uid·gid **10002**(세션 실행기의 자격 소켓이 SO_PEERCRED로 대조하는 본체 uid). 이 uid나 모두가 쓸 수 있는 파일·폴더는 `/b`(10002 소유 0700, 세션 폴더의 뿌리. 파드가 디스크 emptyDir을 붙인다) 하나다. `/tmp`·`/var/tmp`도 0755로 닫는다. 루트 파일시스템은 읽기 전용 전제다.
 - **기본 명령:** 인자 없는 본체 init(`["/opt/olive/olive-body-init"]`)이라 81(설정)로 끝난다. `ENTRYPOINT`는 비어 있다. 파드가 `command`로 argv 전체를 준다.
 - **PID 1의 고아:** 본체 init(Bun)은 자기가 띄운 Claude만 거둔다. Claude의 후손이 부모를 잃으면 PID 1에 붙고, 끝난 뒤 좀비로 남는다(로컬 실행에서 확인). 본체 컨테이너가 끝나면 함께 사라진다.
-- **포트:** 적지 않는다(`EXPOSE` 없음). 빌드는 기반 이미지 둘 밖에서 파일을 받지 않는다(`ADD`·`wget`·`curl`·URL 없음).
+- **포트:** 적지 않는다(`EXPOSE` 없음). 빌드가 기반 이미지 밖에서 받는 파일은 Bun의 저작권 글 하나다(다른 `ADD`·`wget`·`curl`·URL 없음).
 
 ### Claude Code 배포본
 
@@ -70,11 +71,12 @@ podman build -f images/body/Containerfile .
 
 ### 빌드가 확인하는 것
 
-단계는 `body-build` → `runtime-files` → `image-check` → 최종 단계다.
+단계는 `body-build` → `license-files` → `runtime-files` → `image-check` → 최종 단계다.
 
 - `body-build`: 기반 이미지의 `bun --version`이 `.bun-version`과 같은지 본 뒤 두 진입점을 musl 대상으로 컴파일한다. 빌드 호스트와 같은 대상이라 런타임을 내려받지 않는다.
-- `runtime-files`: 최종 이미지의 파일 내용(본체 init·연결기, 옮긴 라이브러리, 관리 설정, 모드, 빈 `/opt/claude`, `/b`).
-- `image-check`: root로 `/opt/claude`가 root 소유 0755의 빈 폴더이고 이름이 `claude`인 파일·폴더가 그 폴더 자신 밖에 없는지(배포본 0개), 본체 init·연결기·라이브러리·관리 설정·`/b`의 소유와 모드, 10002나 모두가 쓸 수 있는 곳이 `/b` 하나인지 본다. 이어 uid 10002로 두 파일의 내장 bun 판(`BUN_BE_BUN=1 … --version`)이 `.bun-version`과 같은지, 진입점이 이 이미지에서 떠서 정한 코드로 끝나는지(본체 init 인자 없음 81, 연결기 상대 경로 인자 2, 빈 표준 입력 0) 본다.
+- `license-files`: 라이선스 전문을 옮겨 올 Debian 바탕. 아무것도 돌리지 않는다.
+- `runtime-files`: 최종 이미지의 파일 내용(본체 init·연결기, 옮긴 라이브러리, 관리 설정, 저작권 글과 라이선스 전문, 모드, 빈 `/opt/claude`, `/b`).
+- `image-check`: root로 `/opt/claude`가 root 소유 0755의 빈 폴더이고 이름이 `claude`인 파일·폴더가 그 폴더 자신 밖에 없는지(배포본 0개), 본체 init·연결기·라이브러리·관리 설정·`/b`의 소유와 모드, 10002나 모두가 쓸 수 있는 곳이 `/b` 하나인지, 저작권 글과 라이선스 전문이 비지 않았는지 본다. 이어 uid 10002로 두 파일의 내장 bun 판(`BUN_BE_BUN=1 … --version`)이 `.bun-version`과 같은지, 진입점이 이 이미지에서 떠서 정한 코드로 끝나는지(본체 init 인자 없음 81, 연결기 상대 경로 인자 2, 빈 표준 입력 0) 본다.
 - 최종 단계: `image-check`의 결과 파일을 bind로 붙여 보는 `RUN` 하나 뒤에 uid와 기본 명령만 얹는다. 그래서 `--target` 없이 빌드해도 검사가 먼저 돈다. 붙인 파일은 이미지에 남지 않는다.
 
 ### CI
@@ -109,10 +111,10 @@ podman build -f images/diagnosis/Containerfile .
 ```
 
 - **기반:** Dockerfile과 같은 `oven/bun` 둘(slim은 컴파일, distroless는 glibc 바탕). bun을 지운 파일만 `scratch`로 옮긴다. 기반 이미지의 `ENV`는 지울 수 없는데, 대리는 `BUN_*`가 있는 컨테이너에서 뜨기를 거절한다.
-- **들이는 것:** `/opt/olive/olive-diagnosis`, `/opt/olive/olive-diagnosis-mcp`(root 소유 0555), `/etc/claude-code/managed-settings.json`(`config/diagnosis/`의 파일 그대로).
+- **들이는 것:** `/opt/olive/olive-diagnosis`, `/opt/olive/olive-diagnosis-mcp`(root 소유 0555), `/etc/claude-code/managed-settings.json`(`config/diagnosis/`의 파일 그대로), Bun의 저작권 글(위 "이미지 계약").
 - **들이지 않는 것:** Claude Code 배포본, 셸, bun, kubectl, jq. `/opt/claude`는 빈 폴더이고 차트가 대조한 배포본을 읽기 전용으로 붙인다. 본체와 달리 **glibc용(`linux-x64`) 배포본**이다.
 - **사용자와 쓰기:** 비root uid·gid **10002**. 이 uid가 쓸 수 있는 곳은 이미지에 없다. 파드가 `/tmp`에 emptyDir을 붙인다. 루트 파일시스템은 읽기 전용 전제다.
-- **빌드가 확인하는 것:** `image-check`가 없어야 할 실행 파일, 소유와 모드, 쓰기 가능한 곳 0개를 본다. `run-check`가 최종 이미지와 같은 파일 위에서 uid 10002로 두 프로그램을 띄워 판과 종료 코드를 본다. 최종 단계가 두 단계에서 파일을 옮기므로 검사가 실패하면 이미지가 나오지 않는다.
+- **빌드가 확인하는 것:** `image-check`가 없어야 할 실행 파일, 소유와 모드, 쓰기 가능한 곳 0개, 저작권 글과 라이선스 전문이 비지 않았는지를 본다. `run-check`가 최종 이미지와 같은 파일 위에서 uid 10002로 두 프로그램을 띄워 판과 종료 코드를 본다. 최종 단계가 두 단계에서 파일을 옮기므로 검사가 실패하면 이미지가 나오지 않는다.
 
 ## 작성 역할 이미지
 
@@ -146,16 +148,19 @@ podman build -f images/reviewer/Containerfile .
 | 무엇 | 고정하는 자리 |
 |---|---|
 | Bun | `.bun-version`, Dockerfile의 두 FROM(태그와 digest), `package.json`의 `@types/bun` |
+| Bun의 저작권 글 | Dockerfile, `images/body/Containerfile`, `images/diagnosis/Containerfile`의 `ADD --checksum` 한 줄씩(`.bun-version`의 태그와 sha256)과 `test/images/bun-license.ts`의 sha256. `test/pins.test.ts`가 견준다: `build.yaml`이 올리는 이미지에 이 줄이 없거나, 이 줄이 있는 이미지끼리 태그나 해시가 다르면 실패한다 |
 | npm 패키지 | `package.json`의 정확한 버전, `bun.lock` |
 | 공용 빌드 | `.github/workflows/build.yaml`의 모든 job이 같은 `app-build-vX.Y.Z` 태그 ref(SHA로 바꾸지 않는다, 파일 주석) |
 | 본체 이미지의 Alpine | `images/body/Containerfile`의 `runtime-files` FROM(태그와 digest) |
-| 본체 이미지의 컴파일 Bun | `images/body/Containerfile`의 `body-build` FROM(`.bun-version` 판의 alpine 태그와 digest. Renovate의 bun 묶음이 함께 올린다) |
+| 본체 이미지의 컴파일 Bun | `images/body/Containerfile`의 `body-build` FROM(`.bun-version` 판의 alpine 태그와 digest. Renovate의 bun 묶음이 함께 올린다)과 `license-files` FROM(Dockerfile의 slim과 같은 태그와 digest. `test/images/body-image.test.ts`가 견준다) |
 | 진단 역할 이미지의 Bun | `images/diagnosis/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest. `test/images/diagnosis-image.test.ts`가 견준다) |
 | 작성 역할 이미지의 Bun과 도구 | `images/author/Containerfile`의 FROM(Dockerfile의 slim과 같은 태그와 digest)과 `ADD --checksum` 넷. 검증 명령이 쓰는 Bun의 해시는 `src/author/commands.ts`의 표와 같아야 한다(`test/images/author-image.test.ts`가 견준다) |
 | 자체 리뷰 역할 이미지의 Bun과 Codex | `images/reviewer/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest)과 `ADD --checksum` 셋. Codex의 판과 해시는 `src/reviewer/codex-config.ts`, `src/reviewer/codex.md`와 같아야 한다(`test/images/reviewer-image.test.ts`가 견준다) |
 | 본체의 Claude Code | homelab 세션 파드 차트 값(이 저장소에 사본 없음. 판을 바꾸면 측정을 다시 한다, 위 "Claude Code 배포본") |
 
 Renovate가 PR을 연다(자동 병합 없음). Bun 묶음(두 FROM, `.bun-version`, `@types/bun`)은 한 PR로 온다. 손으로 올릴 때는 네 자리를 함께 바꾸고 `bun install`로 `bun.lock`을 맞춘다. digest는 레지스트리에서 태그의 이미지 인덱스 digest를 읽는다. 어긋나면 `test/pins.test.ts`와 빌드의 버전 확인이 실패한다.
+
+Renovate는 Bun의 저작권 글을 올리지 못해 Bun 묶음의 PR은 시험에서 멈춘다. 새 태그의 `LICENSE.md`를 받아 sha256을 재고, 위 표의 자리를 그 PR에서 함께 바꾼다.
 
 `bun.lock`은 lockfile v2라 Bun 1.4.0 미만은 읽지 못하고 의존성을 다시 풀어 버린다. `bun --version`이 `.bun-version`과 같은지 먼저 본다(mise·setup-bun은 이 파일을 읽는다).
 
@@ -850,7 +855,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 환경
 
-빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 열여덟 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`와 `OLIVE_DIAGNOSIS_*` 일곱)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 한다(아래 "진단 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
+빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 스무 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`도 그렇다(아래 "작성 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
 
 | 이름 | 뜻 | 출처 | 없을 때 |
 |---|---|---|---|
@@ -883,6 +888,8 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_DIAGNOSIS_QUERY_LIMIT` | 관측 조회 횟수 상한. 예 `60`. 감독이 강제하지 않는다(같은 까닭) | 차트(진단을 켜는 값) | 위와 같음 |
 | `OLIVE_DIAGNOSIS_REQUEST_TOKENS` | 관리자 입력 하나에서 시작하는 실행들의 예산 합 한도(토큰). 예 `200000` | 차트(진단을 켜는 값) | 위와 같음. 실행 예산보다 작으면 91 |
 | `OLIVE_DIAGNOSIS_BRIEF_PROFILE` | 질문을 stdin으로 받는(`stdin: "brief"`) 진단 프로필의 revision. `OLIVE_PROFILE_REVISIONS`의 모든 칸이 이 값이어야 한다. **함정:** 감독은 프로필의 내용을 보지 못한다. `stdin: "brief"`가 없는 프로필의 revision을 여기 적으면 진단이 질문 없이 돈다 | 차트(진단을 켜는 값) | 위와 같음. 기대 revision과 다르면 91 |
+| `OLIVE_AUTHOR_ASSIGN_DEADLINE_MS` | 작성 배정 시각부터 실행의 기한까지(ms). 예 `2700000`(45분). 40분(`2400000`)보다 커야 한다: 작성 프로그램의 단계 상한을 더한 값(`src/supervisor/runtime/author-assign.ts`의 `AUTHOR_DEADLINE_MIN_MS`)이다. 이 시간 동안 진단도 기다린다 | 차트(작성을 켜는 값) | 작성 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 40분 이하면 91 |
+| `OLIVE_AUTHOR_RUN_TOKENS` | 작성 실행 하나의 예산(토큰). 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(작성을 켜는 값) | 위와 같음(기한의 40분 조건은 빼고) |
 
 서명 키는 경로만 환경에서 읽고 PEM 값은 감독에만 붙인 Secret 파일에서 읽는다(아래 "공개 저장소"). 실제 현관의 키 둘도 같다: 환경은 파일 경로만 주고, 키 내용은 기록·오류 글에 싣지 않는다.
 
@@ -908,7 +915,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **조립에 넘기는 것:** 필수 이웃은 현관 하나(`front-door`, D-222. 관측 중계가 감독에 붙는 길이 생기면 그 조각에서 다시 넣는다), 배정의 출처는 계약의 출처 이름 둘(`admin`·`alert`, `frontDoorOriginOf`), 현관 네임스페이스(`OLIVE_FRONTDOOR_NAMESPACE`, 연결 서버의 현관 신원 대조).
 - **현관 답 기다림:** 링크가 현관에 묻는 답(정지 기록·작업 조회)은 복원 단계 기한(30초)보다 5초 짧은 25초까지 기다린다. 붙었지만 답하지 않는 현관이면 1단계(정지 기록)는 모름이고 다음 주기에 같은 단계를 다시 부른다(재시작 없음). 4단계(작업 조회)는 답 없는 게시를 `unknown`으로 적고 넘어가며, 게시 여럿이 기한 하나를 나눠 쓰므로 둘 이상이 멎으면 단계 기한을 넘겨 96이다(`boot.md` "현관(O08)").
 - **운영 연결은 olive 밖의 허용도 필요하다:** 감독 env와 현관 재료는 homelab 차트의 `frontDoor.live`가 렌더한다. 운영 연결에는 homelab 차트 CI와 봇 링크의 운영 이름 허용도 필요하다(둘 다 실제 현관을 시험 클러스터 이름에서만 받는다).
-- **출력 생산자는 둘이다:** 출력 송신기(`src/supervisor/frontdoor/outputs.ts`)와 감독이 스스로 만든 답 글을 저장·등록하는 내부 연산(`src/supervisor/frontdoor/reply-candidates.ts`, D-233, 장부 판 17)을 부르는 곳은 시험 클러스터의 고정 답 도구(아래 "시험 고정 답")와 request_reply 처리기 후보(`src/supervisor/frontdoor/reply-tool.ts`) 둘이다. 처리기 후보와 그 다시 내기 루프(`src/supervisor/frontdoor/output-retry.ts`)는 세션 정책과 실제 현관이 함께 있을 때만 조립에 이어진다(세션 실행기의 `tool_call` 처리, `src/supervisor/runtime/boot.md` "세션 입출력 받기·보내기", `test/supervisor/frontdoor/outputs.test.ts`의 정적 시험). 현관의 후보 내용 조회는 자체 등록 갈래와 작업자 결과 보고 갈래 둘로 판정한다(`src/contract/v2.md` "후보 내용 조회", `boot.md`).
+- **출력 생산자는 둘이다:** 출력 송신기(`src/supervisor/frontdoor/outputs.ts`)와 감독이 스스로 만든 답 글을 저장·등록하는 내부 연산(`src/supervisor/frontdoor/reply-candidates.ts`, D-233, 장부 판 17)을 부르는 곳은 시험 클러스터의 고정 답 도구(아래 "시험 고정 답")와 request_reply 처리기 후보(`src/supervisor/frontdoor/reply-tool.ts`) 둘이다. 처리기 후보와 그 다시 내기 루프(`src/supervisor/frontdoor/output-retry.ts`)는 세션 정책과 실제 현관이 함께 있을 때만 조립에 이어진다(세션 실행기의 `tool_call` 처리, `src/supervisor/runtime/boot.md` "세션 입출력 받기·보내기", `test/supervisor/frontdoor/outputs.test.ts`의 정적 시험). 게시 도구의 처리기 후보(`src/supervisor/frontdoor/publication-tool.md`)도 송신기를 만들지만 조립에 이어져 있지 않아 게시 후보는 나가지 않는다. 현관의 후보 내용 조회는 자체 등록, 작업자 결과 보고, 낸 게시 후보의 변경 묶음 세 갈래로 판정한다(`src/contract/v2.md` "후보 내용 조회", `boot.md`).
 - **답 글은 봇의 공개 검사가 막을 꼴을 가려 나간다:** 봇은 Discord에 올리기 전에 글을 검사하고, 하나라도 걸리면 답 전체를 버린다. 그래서 request_reply 처리기가 답을 보관하기 전에 `src/supervisor/frontdoor/public-check.ts`를 지난다. 진단 설정과 무관하게 늘 한다. 가린 뒤 봇과 같은 판정의 사본으로 다시 보고, 그래도 걸리면 안내 글을 낸다. 관측 중계와 진단 메모는 이것을 지나지 않는다(진단은 파드 주소를 봐야 한다).
   - **가려서 내는 것:** 이메일, 사설 IP, `/home/`·`/Users/`·`/root/` 경로, 17~20자리 숫자, tailnet 이름과 주소를 `[masked:종류]`로 바꾼다. 이런 값이 든 답에서는 접속 정보(`사용자:비밀번호@주소`)의 `@` 앞도 통째로 가린다.
   - **답 전체가 안내 글이 되는 것:** GitHub 토큰, `sk-` 키, 개인 키의 머리줄, `"refresh_token":` 칸 가운데 하나라도 있는 답이다. 봇의 꼴은 비밀의 머리나 이름만 짚으므로 그 자리만 가리면 나머지가 나간다. 조각으로 쪼갠 tailnet 이름과 주소, 비밀번호에 `/`나 `@`가 든 것처럼 어디까지인지 알 수 없는 접속 정보도 같다. `https://…/pkg@1.2.3`처럼 경로에 `@`가 든 주소도 이것과 구별되지 않는다.
@@ -975,6 +982,18 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **켜면 대화의 답 글도 비밀 검사를 지난다.** 비밀로 보이는 값은 `[masked:…]`로 나가고, 가릴 자리를 짚지 못하면 안내 글이 대신 나간다. 코드 이야기의 `token = …` 꼴도 가려진다. 봇이 막을 꼴의 검사는 켜지 않아도 한다(위 "출력 생산자" 아래).
 - **기록:** `diagnosis_assign`(숫자), `worker_tools`(이었는가, 활성 진단 실행기 수), `worker_cancel`(취소의 전달). 질문과 메모의 글은 어느 기록에도 없다.
 - **종단 시험:** `test/e2e/diagnosis-roundtrip.test.ts`.
+
+### 작성 배정
+
+관리자의 "고쳐 줘"를 작성 작업자에게 맡기는 길을 켠다. 설명은 `src/supervisor/runtime/author-assign.md`다. 결과는 보관한 변경 묶음이고 PR은 만들지 않는다.
+
+- **켜기:** 진단이 켜진 감독에 환경 `OLIVE_AUTHOR_*` 둘을 넣는다. `OLIVE_PROFILE_REVISIONS`에 `code_author` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표(`src/supervisor/roles/policy.ts`)가 정한 작성 대상이 없으면 91이다.
+- **등록표에 활성 작성 실행기가 없으면** 감독은 뜨고 작성만 꺼진다.
+- **올리는 차례:** 작성 이미지와 실행기 → 감독의 `OLIVE_AUTHOR_*` → 기록 `author_tools`의 `linked`가 `true`인지 확인 → 본체 init의 다섯째 인자 `author`. 본체만 켜면 맡길 수 있다고 말하고 늘 거절당한다.
+- **끄는 차례:** 본체 init의 `author` 인자 → 감독의 `OLIVE_AUTHOR_*` → 관리 명령 `holds`의 `runs`에 `executor/code_author/`로 시작하는 `executorId`가 없는지 확인(`truncated`가 `false`일 때만 믿는다) → 등록표의 작성 줄과 작성 실행기. 시작하지 않은 작성은 감독이 스스로 닫는다. **함정:** 시작한 작성이 남은 채 실행기를 내리면 그 실행의 끝을 확인하지 못해 새 진단도 배정되지 않고, 관리자가 자리를 풀어야 한다(아래 "감독 관리 통로"의 "자리 풀기").
+- **감독은 작성 실행기에 진짜 구독 토큰을 보내지 않는다.** 고정 가짜 값을 보내고(`src/supervisor/dispatch/role-credential.ts`) 모델 중계가 자기 토큰으로 바꾼다. **함정:** 받은 값을 바꾸지 않는 중계를 붙이면 모든 작성이 로그인 실패로 끝난다.
+- **기록:** `author_assign`(숫자), `author_tools`(`linked`: 실제 현관, 세션 정책, 활성 진단·작성 실행기가 모두 있어 작성 도구를 이었는가. `authorExecutors`: 활성 작성 실행기 수), `author_base`(기준을 읽지 못한 까닭).
+- **종단 시험:** `test/e2e/author-roundtrip.test.ts`.
 
 ### 감독 관리 통로
 
@@ -1133,7 +1152,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 - **현관(O08):** 권위 정지 기록·게시 결과·현관과 관측 중계의 이웃 행을 주는 포트. 실제 현관과 시험 현관 대역이 모두 꺼져 있으면(기본) 셋 다 던지고(모름) 복원 1단계가 모름으로 남는다. 시험 값에서는 시험 현관 대역(위)이 대신한다. 실제 현관의 허용 이름은 위 "실제 현관" 절을 따른다.
 - **새 시작 지시(D-90 자동 닫기와의 관계):** D-90 박자의 증거 포트는 이 진입점에 있다(같은 답 줄의 증거·맡기지 않을 실행기, 프로세스당 증거 장부 하나). 그래도 실제 현관과 시험 현관 대역이 모두 꺼져 있으면 장부에 이미 있는 시작(앞 프로세스가 적은 것)이 닫히지 않는다: 순서기는 복원 5단계를 받아들인 뒤에만 박자를 부르는데, 현관 포트가 없어 복원 1단계를 되풀이하므로 D-90 박자는 늘 `skipped:restore_not_done`이고 그 실행은 그 상태(`preparing` 등) 그대로 남는다. 복원을 마친 뒤에도 닫히는 것은 D-90 조건을 모두 충족한 기존 시작뿐이다: 시한 뒤 반영된 빈 전체 인사가 그 실행을 싣지 않았고, **다른 장부 열기(앞 프로세스)의 송신 표식이 없어야 한다**. 앞 프로세스가 표식을 적고 실었을 수 있는 시작은 장부가 `sent_by_other_open`으로 거절해 닫지 않는다. 같은 박자의 새 인사 갈래(그 실행기의 인사가 시한 전뿐이면 연결을 한 번 닫아 다시 인사하게 함)도 복원 5단계 뒤에만 돌고, 장부가 거절할 시작이어도 연결은 닫힐 수 있다(`src/supervisor/dispatch/unreceived.md` "새 인사를 부르는 갈래"). 반영된 전체 인사가 아예 없는 실행기(`no_full`)는 이 갈래가 닫지 않으므로, 그 실행기의 받은 적 없는 시작은 관리자 닫기(D-91)로 간다. 이 진입점에서 새로 닫힐 시작이 생기지 않는 것은 증거가 아니라, 현관이 둘 다 꺼져 있으면 접수가 열리지 않고 현관이 있어도 아래 배정 정책이 운영 값에서 요청 한도 0·실행 계획 없음·사실 모름이라 새 시작이 적히지 않기 때문이다. 시험 값에서는 고정 T1 부탁(위 "시험 배정 값", D-130)만 배정 전 사실을 지나 새 시작이 적힐 수 있고, 나머지 부탁은 배정 전 사실 다섯이 모름이라 적히지 않는다(고정 계정은 `OLIVE_ACCOUNT_NAME`이 없거나 빈 값일 때만 비어 있다).
-- **배정 정책의 빈 칸(운영 값의 실행 계획·요청 한도·배정 전 사실):** 진단 설정이 있으면 진단 하나에만 채운다(위 "진단 배정"). 아래는 없을 때다. 채운 칸은 넷이다(`src/supervisor/runtime/assign-policy.md`). 등록행은 조립이 적용한 등록표 문서의 활성 행에서 만들고 키 식별은 등록표 상태(`keyFor`)의 답만 쓴다. 기대 프로필 revision은 `OLIVE_PROFILE_REVISIONS`에서, 고정 계정은 `OLIVE_ACCOUNT_NAME`에서(D-126. 없으면 비어 있어 고르기가 `no_account`로 보류한다), 자격 판은 `OLIVE_ACCOUNT_REVISION`에서 오고, 자격 참조 포트는 값 송신과 같은 파일 포트·정책의 `credentialPort`다. **자격은 후보가 있을 때만 묻는다:** 배정 박자는 자격 없이 먼저 고르고, 부탁·배정 전 사실·역할·대상·허용 표·등록행·기대 revision과 고정 계정을 모두 통과한 후보가 있을 때만 자격 참조를 묻는다(`src/supervisor/dispatch/assign-loop.md` "잇기"). 맞는 실행기가 없는 부탁에서는 자격 파일을 열지 않는다. 실행 계획·요청 한도·배정 전 사실은 시험 값에서만 시험 배정 값(위)이 채운다. **운영 값의 박자는 부탁을 고르기 전에 멈춘다:** 진입점의 요청 한도가 `{ admin: 0, alert: 0 }`이라, 접수가 열리고 박자 처음의 읽기가 모두 알려져도 `planNext`가 그 정책을 거절해 박자 전체가 `not_run`/`policy_rejected`로 끝난다. 시험 값에서는 한도가 양수라 그다음 배정 전 사실을 보고, 고정 T1 부탁(D-130)이 아니면 앞 실행 사실이 `true`면 `refused`/`prior_run_end_unconfirmed`, `false`면 근거 원천이 없는 다섯 사실로, 실행·점유 읽기 실패면 여섯 사실로 `evidence_missing` 보류된다(고르기는 사실을 역할·등록보다, `true`인 사실을 누락보다 먼저 본다). 기존 실행 줄의 값 송신(`borrowCredentialValue`)은 revision을 보지 않고 계정·방식·지문과 실행 상태·접수 문으로 판단한다. 기동 기록 `assign_inputs`(판 값이 있는가, 기대 revision의 쓰임 `none`·`single`·`split`, 계정 수), `test_assign`(시험 배정 값의 켜짐·실행 계획 수·요청 한도)와 `assign_policy`(등록행 수)에 채운 것이 남는다.
+- **배정 정책의 빈 칸(운영 값의 실행 계획·요청 한도·배정 전 사실):** 진단 설정이 있으면 진단에만 채우고(위 "진단 배정"), 작성 설정과 활성 작성 실행기까지 있으면 작성에도 채운다(위 "작성 배정"). 아래는 둘 다 없을 때다. 채운 칸은 넷이다(`src/supervisor/runtime/assign-policy.md`). 등록행은 조립이 적용한 등록표 문서의 활성 행에서 만들고 키 식별은 등록표 상태(`keyFor`)의 답만 쓴다. 기대 프로필 revision은 `OLIVE_PROFILE_REVISIONS`에서, 고정 계정은 `OLIVE_ACCOUNT_NAME`에서(D-126. 없으면 비어 있어 고르기가 `no_account`로 보류한다), 자격 판은 `OLIVE_ACCOUNT_REVISION`에서 오고, 자격 참조 포트는 값 송신과 같은 파일 포트·정책의 `roleCredentialPort`다(가짜 값을 받는 역할에는 파일을 열지 않는다). **자격은 후보가 있을 때만 묻는다:** 배정 박자는 자격 없이 먼저 고르고, 부탁·배정 전 사실·역할·대상·허용 표·등록행·기대 revision과 고정 계정을 모두 통과한 후보가 있을 때만 자격 참조를 묻는다(`src/supervisor/dispatch/assign-loop.md` "잇기"). 맞는 실행기가 없는 부탁에서는 자격 파일을 열지 않는다. 실행 계획·요청 한도·배정 전 사실은 시험 값에서만 시험 배정 값(위)이 채운다. **운영 값의 박자는 부탁을 고르기 전에 멈춘다:** 진입점의 요청 한도가 `{ admin: 0, alert: 0 }`이라, 접수가 열리고 박자 처음의 읽기가 모두 알려져도 `planNext`가 그 정책을 거절해 박자 전체가 `not_run`/`policy_rejected`로 끝난다. 시험 값에서는 한도가 양수라 그다음 배정 전 사실을 보고, 고정 T1 부탁(D-130)이 아니면 앞 실행 사실이 `true`면 `refused`/`prior_run_end_unconfirmed`, `false`면 근거 원천이 없는 다섯 사실로, 실행·점유 읽기 실패면 여섯 사실로 `evidence_missing` 보류된다(고르기는 사실을 역할·등록보다, `true`인 사실을 누락보다 먼저 본다). 기존 실행 줄의 값 송신(`borrowCredentialValue`)은 revision을 보지 않고 계정·방식·지문과 실행 상태·접수 문으로 판단한다. 기동 기록 `assign_inputs`(판 값이 있는가, 기대 revision의 쓰임 `none`·`single`·`split`, 계정 수), `test_assign`(시험 배정 값의 켜짐·실행 계획 수·요청 한도)와 `assign_policy`(등록행 수)에 채운 것이 남는다.
 - **도구 처리기를 부르는 길:** 처리기 포트를 만드는 자리(`RunningSupervisor.tools`)만 있다.
 - **장부 경보 `closed_run_started`의 전달(E16): 감독 로그 한 줄뿐(D-127).** 닫힌 실행의 늦은 시작 영수증마다 `ledger_alert` 한 줄(`reason: closed_run_started`, 실행 ID, `delivery`)을 남긴다. 상태 한 줄·지표·알림으로는 내지 않는다. 같은 영수증(실행 ID·영수증 ID)의 재전송은 프로세스에서 한 줄뿐이고, 감독이 다시 뜨면 다시 한 줄(`duplicate`)을 남긴다(`src/supervisor/runtime/boot.md` S43·"남는 한계").
 - **닫힌 실행의 "아직 돈다"는 답(E17): 경보 한 줄뿐이고 자리는 막지 않는다(D-128).** 닫힌 실행을 지정 실행기가 같은 세대의 `running`으로 답하면(인사·조회) 장부가 답에 경보(`closed_run_running`)를 싣고 감독이 E16과 같은 `ledger_alert` 한 줄(`coverage`)로 낸다(같은 실행의 같은 경보는 프로세스에서 한 줄). 상태·점유는 그대로라 같은 종류의 다음 시작은 막히지 않는다(`src/ledger/ledger.md` "닫힌 실행이 아직 돈다는 운영 답").

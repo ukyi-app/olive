@@ -5,11 +5,14 @@ import { readRequest, TARGET_NAMES, TARGETS } from "../../../src/author/request.
 import { ROLES } from "../../../src/contract/v1/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import type { AccountRef } from "../../../src/supervisor/accounts/fixed.ts";
+import { SUPERVISOR_ENV, settingsFromEnv } from "../../../src/main/supervisor.ts";
 import { PRE_ASSIGN_FACTS } from "../../../src/supervisor/dispatch/pick.ts";
+import type { RepositoryBaseRead } from "../../../src/supervisor/frontdoor/repository-base.ts";
+import { ROLE_POLICIES } from "../../../src/supervisor/roles/policy.ts";
 import { AUTHOR_DEADLINE_MIN_MS, AUTHOR_PURPOSE, authorFactSource, authorPort, authorSettingsFit, SELF_REPOSITORIES, withAuthor, withAuthorPolicy } from "../../../src/supervisor/runtime/author-assign.ts";
-import { diagnosisToolPolicy } from "../../../src/supervisor/runtime/diagnosis-assign.ts";
+import { DIAGNOSIS_ENV, diagnosisToolPolicy } from "../../../src/supervisor/runtime/diagnosis-assign.ts";
 import { briefReader, createToolPorts, type ToolAdapterDeps } from "../../../src/supervisor/runtime/tools-adapter.ts";
-import { createWorkerWiring, type ReadBase, type RepositoryBaseRead } from "../../../src/supervisor/runtime/worker-tool-wiring.ts";
+import { createWorkerWiring, type ReadBase } from "../../../src/supervisor/runtime/worker-tool-wiring.ts";
 import type { Origin } from "../../../src/supervisor/scheduler/queue.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { BRIEF_MAX_BYTES, storeBrief } from "../../../src/supervisor/scheduler/result-store.ts";
@@ -39,7 +42,7 @@ function world(over: { source?: string; accounts?: AccountRef[]; author?: boolea
     return requestId;
   };
   const read = briefReader(ledger, backend.backend);
-  const state = { at: 1_000, answer: PINNED as RepositoryBaseRead, asked: [] as string[], waits: [] as number[], during: () => {} };
+  const state = { at: 1_000, answer: PINNED as RepositoryBaseRead, asked: [] as string[], waits: [] as number[], during: () => {}, connected: true };
   const readBase: ReadBase = async (repository, { waitMs = Number.NaN } = {}) => {
     state.asked.push(repository);
     state.waits.push(waitMs);
@@ -64,7 +67,7 @@ function world(over: { source?: string; accounts?: AccountRef[]; author?: boolea
   });
   let owner = next(over.source);
   const call = (tool: "start_worker" | "worker_status", args: unknown, from = owner, waitedMs = 0) =>
-    wiring.handlers[tool]({ runId: session.runId, session: { id: session.sessionId, generation: session.runGeneration }, inputJobId: from, callId: id() }, args, waitedMs);
+    wiring.handlers[tool]({ runId: session.runId, session: { id: session.sessionId, generation: session.runGeneration }, inputJobId: from, callId: id() }, args, waitedMs, () => state.connected);
   const waiting = () => {
     const rows = ledger.listWaitingToolRequests();
     if (!rows.known) throw new Error("대기");
@@ -166,10 +169,15 @@ describe("접수", () => {
   test("기준은 도구의 답을 쥘 수 있는 시간 안에서만 기다리고, 감독의 끝 차례는 그 기다림을 바로 끝낸다", async () => {
     const w = world();
     await w.call("start_worker", change(), undefined, 20_000);
-    expect(w.state.waits).toEqual([30_000]);
-    const spent = world();
-    expect(await spent.call("start_worker", change(), undefined, 50_000)).toEqual({ outcome: "unknown", tool: "start_worker" });
-    expect(spent.state.asked).toEqual([]);
+    // 영수증을 기다린 시간은 단조 시계의 차라 소수다. 현관 링크는 정수의 기다림만 받으므로 내려서 넘기고, 1ms가 안 남으면 묻지 않는다.
+    const late = world();
+    await late.call("start_worker", change(), undefined, 26_000.25);
+    expect([w.state.waits, late.state.waits]).toEqual([[30_000], [23_999]]);
+    for (const waited of [49_999.5, 50_000]) {
+      const spent = world();
+      expect([waited, await spent.call("start_worker", change(), undefined, waited)]).toEqual([waited, { outcome: "unknown", tool: "start_worker" }]);
+      expect(spent.state.asked).toEqual([]);
+    }
     const stopping = world();
     stopping.state.answer = new Promise(() => {}) as never;
     const call = stopping.call("start_worker", change());
@@ -177,6 +185,20 @@ describe("접수", () => {
     stopping.wiring.stop();
     expect(await call).toEqual({ outcome: "unknown", tool: "start_worker" });
     expect(stopping.waiting()).toEqual([]);
+  });
+
+  test("기준을 읽는 동안 그 호출의 연결이 끊기거나 기준의 답과 함께 감독의 끝 차례가 오면 적지 않는다. 다시 이은 뒤의 같은 부탁은 받는다", async () => {
+    const cut = world();
+    cut.state.during = () => void (cut.state.connected = false);
+    expect(await cut.call("start_worker", change())).toEqual({ outcome: "unknown", tool: "start_worker" });
+    expect([cut.state.asked.length, cut.waiting()]).toEqual([1, []]);
+    cut.state.during = () => {};
+    cut.state.connected = true;
+    expect(await cut.call("start_worker", change())).toMatchObject({ outcome: "ok" });
+    const ending = world();
+    ending.state.during = () => ending.wiring.stop();
+    expect(await ending.call("start_worker", change())).toEqual({ outcome: "unknown", tool: "start_worker" });
+    expect([ending.state.asked.length, ending.waiting()]).toEqual([1, []]);
   });
 
   test("이번 입력에만 묶인다: 지난 입력의 ID로는 시작하지 못하고, 기준을 읽는 동안 다음 입력으로 넘어가도 적지 않는다", async () => {
@@ -284,8 +306,50 @@ test("실행 계획과 한도: 진단의 계획 뒤에 작성 하나를 더하�
   expect(made.plans.map(({ role }) => role)).toEqual(["diagnosis", "code_author"]);
   expect(made.plans[1]).toMatchObject({ budgetLeft: 1_000_000, runDurationMs: 2_700_000 });
   expect(made.queue).toEqual({ alertMaxWaitMs: 1, requestBudget: { admin: 1_200_000, alert: 100_000 } });
-  const fits = (assignDeadlineMs: number, runTokens = 1) => authorSettingsFit({ assignDeadlineMs, runTokens });
+  const fits = (assignDeadlineMs: number, runTokens = 1, adminTokens = 200_000) => authorSettingsFit({ assignDeadlineMs, runTokens }, adminTokens);
   expect([fits(AUTHOR_DEADLINE_MIN_MS), fits(AUTHOR_DEADLINE_MIN_MS + 1), fits(Number.NaN), fits(AUTHOR_DEADLINE_MIN_MS + 1, 0)]).toEqual([false, true, false, false]);
+  // 더한 한도가 안전한 정수인 데까지만 받는다.
+  const most = Number.MAX_SAFE_INTEGER - 200_000;
+  expect([fits(2_700_000, most), fits(2_700_000, most + 1)]).toEqual([true, false]);
+});
+
+describe("환경 값", () => {
+  const target = (role: "diagnosis" | "code_author") => ({ target: ROLE_POLICIES[role].target, namespace: `olive-${ROLE_POLICIES[role].target}`, roles: [role] });
+  const diagnosis: Record<string, string> = {
+    ...Object.fromEntries(SUPERVISOR_ENV.map((name) => [name, `/${name}`])),
+    OLIVE_SUPERVISOR_PORT: "8443",
+    OLIVE_ENVIRONMENT: "prod",
+    OLIVE_POLICY_REVISION: "policy-1",
+    OLIVE_TARGETS: JSON.stringify([target("diagnosis"), target("code_author")]),
+    OLIVE_PROFILE_REVISIONS: '{"diagnosis":"p-2","code_author":"p-2"}',
+    ...Object.fromEntries(DIAGNOSIS_ENV.map((name) => [name, "200000"])),
+    OLIVE_DIAGNOSIS_ASSIGN_DEADLINE_MS: "420000",
+    OLIVE_DIAGNOSIS_BRIEF_PROFILE: "p-2",
+  };
+  const [DEADLINE, TOKENS] = ["OLIVE_AUTHOR_ASSIGN_DEADLINE_MS", "OLIVE_AUTHOR_RUN_TOKENS"];
+  const on = { ...diagnosis, [DEADLINE]: "2700000", [TOKENS]: "1000000" };
+  const authorOf = (env: Record<string, string>) => {
+    const parsed = settingsFromEnv(env);
+    return parsed.ok ? (parsed.settings.author ?? null) : [parsed.name, parsed.problem];
+  };
+
+  test("둘 다 있으면 켜지고 둘 다 비면 꺼진다. 하나만 있거나 꼴이 틀리거나 기한이 40분을 넘지 않으면 그 이름으로 거절한다", () => {
+    expect(authorOf(on)).toEqual({ assignDeadlineMs: 2_700_000, runTokens: 1_000_000 });
+    for (const off of [{}, { [DEADLINE]: "", [TOKENS]: "" }]) expect(authorOf({ ...diagnosis, ...off })).toBeNull();
+    for (const name of [DEADLINE, TOKENS]) {
+      expect(authorOf({ ...on, [name]: "" })).toEqual([name, "missing"]);
+      for (const bad of ["0", "-1", "1.5", "1e7", "02700000", " 2700000", "45m", "9999999999"]) expect([bad, authorOf({ ...on, [name]: bad })]).toEqual([bad, [name, "invalid"]]);
+    }
+    expect([authorOf({ ...on, [DEADLINE]: "2400000" }), authorOf({ ...on, [DEADLINE]: "2400001" })]).toEqual([[DEADLINE, "invalid"], { assignDeadlineMs: 2_400_001, runTokens: 1_000_000 }]);
+  });
+
+  test("맡길 수 없는 조립은 뜨지 않는다: 진단이 꺼짐, 작성의 기대 revision이 없음, 작성의 대상이 없음", () => {
+    expect(authorOf({ ...on, ...Object.fromEntries(DIAGNOSIS_ENV.map((name) => [name, ""])) })).toEqual([DIAGNOSIS_ENV[0], "missing"]);
+    expect(authorOf({ ...on, OLIVE_PROFILE_REVISIONS: '{"diagnosis":"p-2"}' })).toEqual(["OLIVE_PROFILE_REVISIONS", "invalid"]);
+    for (const row of [[], [{ ...target("code_author"), roles: [] }], [{ ...target("code_author"), target: "other" }]]) expect(authorOf({ ...on, OLIVE_TARGETS: JSON.stringify([target("diagnosis"), ...row]) })).toEqual(["OLIVE_TARGETS", "invalid"]);
+    // 작성이 꺼져 있으면 셋 다 보지 않는다.
+    expect(authorOf({ ...diagnosis, OLIVE_PROFILE_REVISIONS: '{"diagnosis":"p-2"}', OLIVE_TARGETS: JSON.stringify([target("diagnosis")]) })).toBeNull();
+  });
 });
 
 test("허용 표: 작성을 더해도 다른 역할의 답은 진단의 표 그대로다", () => {
