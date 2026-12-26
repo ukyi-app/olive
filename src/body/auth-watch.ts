@@ -10,6 +10,7 @@
 // - 원문은 옮기지 않는다. 로그에 나가는 글자는 이 파일에 적힌 것과 차례 수뿐이다.
 // - 읽기는 기다리지 않는다. 실패하거나 늦어도 다음 차례에 다시 보고, 본체의 시작과 끝은 이것을 기다리지 않는다.
 import { constants, open } from "node:fs/promises";
+import { quietLog } from "../session/quiet-log.ts";
 
 // 본체 init이 모델 인증 확인의 기록을 읽는 간격과 상한.
 // - silentMs: 확인 요청은 저마다 한 시간에 한 번이다. 두 번을 거른 뒤에야 모름으로 본다.
@@ -169,7 +170,9 @@ export interface AuthWatchOptions {
 }
 
 export function watchAuth(options: AuthWatchOptions): { cancel(): void } {
-  const { path, timing, setTimer, log, read = readGrown } = options;
+  const { path, timing, setTimer, read = readGrown } = options;
+  // 한 줄이 던져도 그 뒤의 마지막 판정을 낸다. 여기서 던지면 받는 곳이 없어 본체 init이 끝난다.
+  const log = quietLog(options.log);
   const record = new AuthRecord(timing);
   let offset = 0;
   let reading = false;

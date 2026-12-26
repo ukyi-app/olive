@@ -136,8 +136,8 @@ test("인증 확인의 판정: 401 한 차례 뒤 두 요청의 마지막 결과
   expect(after([0, P401], [HOUR, P401], [2 * HOUR, P403], [2 * HOUR + 250, S403])).toBe("모델 인증 확인: 끊김(이어진 401 2차례, 정책 403, 설정 403)");
 });
 
-// 손으로 돌리는 시계 위의 감시. read를 주지 않으면 실제 파일을 읽는다.
-function watching(read: (offset: number) => Promise<GrownRead>) {
+// 손으로 돌리는 시계 위의 감시. read를 주지 않으면 실제 파일을 읽는다. fails가 참인 줄은 로그가 받은 뒤 던진다.
+function watching(read: (offset: number) => Promise<GrownRead>, fails: (text: string) => boolean = () => false) {
   const logs: string[] = [];
   let fire: (() => void) | null = null;
   const watch = watchAuth({
@@ -148,7 +148,10 @@ function watching(read: (offset: number) => Promise<GrownRead>) {
       fire = next;
       return () => (fire = null);
     },
-    log: (text) => logs.push(text),
+    log: (text) => {
+      logs.push(text);
+      if (fails(text)) throw new Error("주입한 로그 실패");
+    },
     read: (_path, offset) => read(offset),
   });
   const run = async (ms: number) => {
@@ -294,6 +297,23 @@ test("인증 감시: 한 차례에 읽는 결과 넷까지의 모든 차례에�
   expect(cases).toBe(4 * (6 + 6 * 18 + 6 * 18 ** 2 + 6 * 18 ** 3));
   expect(wrong.slice(0, 5), `${cases}개 가운데 ${wrong.length}개`).toEqual([]);
 }, 120_000);
+
+test("인증 감시: 로그가 던져도 그 뒤의 줄과 다음 차례의 판정을 그대로 낸다", async () => {
+  const seen = async (fails: (text: string) => boolean) => {
+    const batches: GrownRead[] = [
+      { kind: "failed" },
+      { kind: "read", lines: FIRST_HOUR, offset: 0 },
+      { kind: "read", lines: [SECOND_HOUR], offset: 0 },
+    ];
+    const w = watching(async () => batches.shift() ?? { kind: "read", lines: [], offset: 0 }, fails);
+    await w.run(4 * HOUR);
+    return w.logs;
+  };
+  const expected = ["모델 인증 확인의 기록을 읽지 못했다. 다시 본다", HEALTHY, SUSPECT, SUSPECT, LOST, UNKNOWN];
+  expect(await seen(() => false)).toEqual(expected);
+  expect(await seen((text) => text === HEALTHY), "정상 줄만").toEqual(expected);
+  expect(await seen(() => true), "모든 줄").toEqual(expected);
+});
 
 test("인증 감시: 앞서 성공한 요청의 줄이 더 오지 않으면 한 번 더 읽은 뒤 끊김을 한 번 알린다. 읽지 못하거나 읽기가 돌아오지 않아도 같다", async () => {
   const nexts: [string, () => Promise<GrownRead>, number][] = [
