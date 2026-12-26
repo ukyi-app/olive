@@ -68,6 +68,8 @@ export const SILENT_ALERT = "경보: 턴의 끝을 알리는 보고 없이 쉬�
 // 막힘이 이어지는 동안 BLOCKED_ALERT를 다시 내는 간격. 줄을 읽는 쪽(homelab의 vector)은 한 시간 넘게 묵은 줄을 버리고 다시 뜰 때 아직 긁히지 않은 값을 잃는다.
 // 어느 한 시간에도 두 줄이 들어가야 하나를 잃어도 다음 줄이 메운다: 이 간격에 상태를 보는 틈(TURN_CHECK_MS)을 더해도 30분보다 짧다.
 export const BLOCKED_REPEAT_MS = 20 * 60_000;
+// 지금 말의 턴이 정상으로 끝난 것을 받아들인 때에만 한 줄이다. 본체의 "턴을 놓아준다"는 제어가 버리는 늦은 성공에도 나오므로 멈춤이 풀린 증거는 이 줄이다.
+export const TURN_ACCEPTED = "정상으로 끝난 턴의 보고를 받아들였다";
 
 // 넣지 않은 말에 내는 글. 봇의 공개 검사에 걸리는 꼴이면 답 전체가 버려진다.
 const PUT_OFF = "이 말은 처리하지 않았으니 나중에 다시 보내 주세요.";
@@ -208,6 +210,7 @@ export class SessionInputs {
     if (opens(report.error)) {
       if (report.turn === null || waiting?.turn !== report.turn) return this.log("지금 말의 것이 아닌 턴의 보고를 버린다");
       this.opened.add(report.turn);
+      if (report.error === null) this.log(TURN_ACCEPTED);
     }
     this.turnEnded(report.error, failed);
   }

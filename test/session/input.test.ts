@@ -1565,7 +1565,7 @@ test("턴 끝 보고(실제 본체 포트): 줄에 선 판단이 있으면 보�
 }, 30_000);
 
 // 실제 MCP 연결기를 같은 도구 처리기에 잇고, Claude Code처럼 관리 훅으로 턴의 시작과 끝을 알린다. held가 풀릴 때까지 턴 끝의 보고는 제어에 닿지 않는다.
-function hooked(f: Awaited<ReturnType<typeof failing>>, held: Promise<void> = Promise.resolve()) {
+function hooked(f: Awaited<ReturnType<typeof failing>>, held: Promise<void> = Promise.resolve(), log: (line: string) => void = () => {}) {
   const server = createMcpServer({
     call: f.tool,
     report: async (report) => {
@@ -1573,7 +1573,7 @@ function hooked(f: Awaited<ReturnType<typeof failing>>, held: Promise<void> = Pr
       return f.tool(TURN_REPORT, encodeTurnReport(report));
     },
     write: () => {},
-    log: () => {},
+    log,
   });
   let rpc = 0;
   const call = (name: string, args: object) => server.handle(JSON.stringify({ jsonrpc: "2.0", id: ++rpc, method: "tools/call", params: { name, arguments: args } }));
@@ -1642,6 +1642,45 @@ test("턴 끝 보고(실제 본체 포트): 넣은 말마다 끝을 한 번만 �
   await until(() => f.textsTo(b).length === 1, 10_000);
   expect(f.textsTo(b)).toEqual([FAILURE_NOTICES.limit]);
   expect(f.sent()).toBe(2);
+}, 30_000);
+
+// 관측 쪽이 이 글로 멈춤을 푼다.
+const ACCEPTED = "정상으로 끝난 턴의 보고를 받아들였다";
+
+test("턴 끝 보고(실제 본체 포트): 지금 말의 성공을 받아들인 때에만 정한 줄 하나를 남기고, 다른 턴의 성공과 오류로 끝난 턴에는 남기지 않는다", async () => {
+  const f = await failing();
+  await f.talk();
+  await f.report(null, "A");
+  expect(f.alerts(ACCEPTED)).toBe(1);
+  // 이미 받은 끝이 다시 왔다.
+  await f.report(null, "A");
+  await f.talk();
+  await f.tool(TURN_REPORT, encodeTurnReport({ event: "start", turn: "B" }));
+  await f.report(null, "A");
+  await f.report(null, "X");
+  await f.report("server_error", "B");
+  expect(f.alerts(ACCEPTED)).toBe(1);
+  await f.talk();
+  await f.report(null, "C");
+  expect(f.alerts(ACCEPTED)).toBe(2);
+}, 30_000);
+
+test("턴 끝 보고(실제 연결기와 본체 포트): 보고를 잃은 턴으로 세션을 닫은 뒤 늦게 온 성공은 본체가 턴을 놓아주어도 받아들였다는 줄을 남기지 않는다", async () => {
+  const f = await failing();
+  const body: string[] = [];
+  const hooks = hooked(f, undefined, (line) => body.push(line));
+  await f.talk();
+  await f.spaced(1);
+  await hooks.start("A");
+  await hooks.reply("답");
+  f.state("done");
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  await until(() => f.alerts(SILENT_ALERT) === 1, 10_000);
+  await hooks.stop("A");
+  expect(body).toContain("턴을 놓아준다(답 호출 1번)");
+  expect(f.alerts(ACCEPTED)).toBe(0);
+  expect(f.broken()).toEqual([]);
 }, 30_000);
 
 test("턴 끝 보고(실제 본체 포트): 세션을 끝내기로 한 뒤의 성공 보고는 저장한 간격을 지우지 않는다", async () => {
