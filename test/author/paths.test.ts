@@ -4,7 +4,7 @@ import { pathProblem, placeProblems, protectedPaths } from "../../src/author/pat
 import { readText } from "../files.ts";
 
 // bot 저장소의 코드를 돌려 얻은 판정이다. 손으로 고치지 않는다(만드는 법은 src/author/bundle.md).
-const BOT = JSON.parse(await readText("test/author/fixtures/bot-verdicts.json")) as { paths: { path: string; problem: string | null; protected: boolean }[] };
+const BOT = JSON.parse(await readText("test/author/fixtures/bot-verdicts.json")) as { paths: { path: string; problem: string | null; protected: boolean }[]; same: { rule: string; path: string }[] };
 
 test("봇이 받는 경로는 받고 봇이 막는 경로는 막는다. 보호 경로의 판정은 같다", () => {
   const isProtected = protectedPaths([])!;
@@ -14,15 +14,20 @@ test("봇이 받는 경로는 받고 봇이 막는 경로는 막는다. 보호 �
   }
 });
 
+test("봇이 같다고 보는 두 이름은 보호 규칙에서도 한 트리의 자리에서도 같다", () => {
+  expect(BOT.same.length).toBeGreaterThan(0);
+  for (const { rule, path } of BOT.same) expect([rule, path, protectedPaths([rule])!(`${path}/a`), placeProblems([rule, path])(path)]).toEqual([rule, path, true, "path_collision"]);
+});
+
 test("받지 않는 이름마다 까닭이 있다", () => {
   const cases: Record<string, readonly string[]> = {
-    path_invalid: ["", "/a", "a/", "a//b", ".", "a/../b", "a\\b", "a\tb", "a\x7fb", "a\ud800", "가".repeat(171)],
-    path_noncanonical: ["cafe\u0301", "a\u200bb", "a\ufeff", "a\u202eb", "a\u2028b", "a\u115fb", "a\u034fb", "a\ue000b", "a\u0378b", "a\uff0fb", "a\uff3cb", "\uff0e\uff0e/a", "a/\u2024"],
+    path_invalid: ["", "/a", "a/", "a//b", ".", "a/../b", "a\\b", "a\tb", "a\x7fb", "a\ud800", "x".repeat(256), "가".repeat(86), `${"x/".repeat(256)}y`],
+    path_noncanonical: ["cafe\u0301", "a\u200bb", "a\ufeff", "a\u202eb", "a\u2028b", "a\u2029b", "a\u115fb", "a\u034fb", "a\ue000b", "a\u0378b", "a\uff0fb", "a\uff3cb", "\uff0e\uff0e/a", "a/\u2024"],
     path_git_alias: [".git", "a/.GIT/config", ".git./x", ".git ", ".git::$INDEX_ALLOCATION/x", ".git:x", "git~1/config", "GIT~2", "\uff0egit/config"],
-    path_windows: ["a:b", "a?", "a*", "a|b", 'a"b', "<a>", "a.", "a /b", "a\u00a0", "NUL", "src/aux.ts", "com1.txt", "COM\u00b9", "CLAUDE~1/x", "AGENTS~1.MD", "GITMOD~1"],
+    path_windows: ["a:b", "a?", "a*", "a|b", 'a"b', "<a>", "a.", "a /b", "a\u00a0", "NUL", "PRN", "src/aux.ts", "NUL .txt", "Lpt1 .txt", "CONIN$", "conout$.log", "com1.txt", "COM\u00b9", "CLAUDE~1/x", "AGENTS~1.MD", "GITMOD~1"],
   };
   for (const [reason, paths] of Object.entries(cases)) for (const path of paths) expect([path, pathProblem(path)]).toEqual([path, reason as never]);
-  for (const path of [".gitignore", ".github", "git", "a.git", "console.ts", "com.ts", "a~b", "notes.txt~", "backup~12345678.sql.gz", "가".repeat(170), "문서/첫 글.md", "[id]/page.tsx", "-x"]) expect([path, pathProblem(path)]).toEqual([path, null]);
+  for (const path of [".gitignore", ".github", "git", "a.git", "console.ts", "con a.ts", "conin", "com.ts", "a~b", "notes.txt~", "backup~12345678.sql.gz", "가".repeat(85), `${"x/".repeat(255)}yy`, "문서/첫 글.md", "[id]/page.tsx", "-x"]) expect([path, pathProblem(path)]).toEqual([path, null]);
 });
 
 test("대상 저장소에 더한 보호 경로는 그 파일과 그 폴더 아래 전부를 대소문자와 상관없이 막는다", () => {
@@ -39,10 +44,15 @@ test("한 트리에 함께 둘 수 없는 이름", () => {
   const problem = (path: string, ...others: string[]) => [placeProblems([path, ...others])(path), placeProblems([...others, path])(path)];
   expect(problem("a", "a/b")).toEqual(["file_directory_conflict", "file_directory_conflict"]);
   expect(problem("a/b", "a")).toEqual(["file_directory_conflict", "file_directory_conflict"]);
-  for (const [path, other] of [["src/A.ts", "src/a.ts"], ["src/A.ts/x", "src/a.ts"], ["src/LIB", "src/lib/x"], ["Docs/a", "docs/b"], ["stra\u00dfe", "STRASSE"], ["\uff41", "a"], ["\u03bf\u03c2", "\u03bf\u03c3"]] as const) {
+  for (const [path, other] of [["src/A.ts", "src/a.ts"], ["src/A.ts/x", "src/a.ts"], ["src/LIB", "src/lib/x"], ["Docs/a", "docs/b"], ["stra\u00dfe", "STRASSE"], ["\uff41", "a"], ["\u03bf\u03c2", "\u03bf\u03c3"], ["\u0390", "\u03aa\u0301"]] as const) {
     expect([path, ...problem(path, other)]).toEqual([path, "path_collision", "path_collision"]);
   }
   expect(problem("a/b", "a/c", "ab", "a.b", "b/a")).toEqual([null, null]);
+  // 깊은 경로 하나의 비용은 길이를 따라 는다. 앞 경로를 칸마다 새로 만들면 제곱으로 는다.
+  const deep = `${"a/".repeat(10_000)}z`;
+  const started = performance.now();
+  expect(problem(deep)).toEqual([null, null]);
+  expect(performance.now() - started).toBeLessThan(500);
   // 다른 자리의 충돌은 이 경로의 것이 아니다.
   expect(problem("src/x", "docs/A", "docs/a")).toEqual([null, null]);
 });
