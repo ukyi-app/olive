@@ -51,7 +51,7 @@
 | 까닭 | 뜻 | 다시 해 볼 만한가 |
 |---|---|---|
 | `repository_invalid`, `commit_invalid`, `proxy_invalid` | 인자가 틀렸다. 아무것도 보내지 않았다 | 아니다 |
-| `proxy_refused` | 프록시가 CONNECT를 거절했다. 허용 목록을 본다 | 아니다 |
+| `proxy_refused` | CONNECT가 실패했다. 프록시가 낸 상태는 모른다: 허용 목록의 거절(403)도 잠깐의 장애(503)도 같은 값이고 `code`도 같다 | **이 값만으로 정할 수 없다.** 프록시의 기록을 본다 |
 | `redirected` | 3xx. 따라가지 않는다. 저장소 이름이 바뀌었을 수 있다 | 아니다 |
 | `not_found` | 404, 410. 없거나 비공개다 | 아니다 |
 | `http_rejected`, `encoded` | 그 밖의 상태, 한 겹 더 눌린 응답 | 아니다 |

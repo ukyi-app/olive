@@ -91,11 +91,14 @@ test.each([
   expect(now.requests).toHaveLength(1);
 });
 
-test("받기: 한 겹 더 눌린 응답, 프록시의 거절, 닿지 않는 프록시, 끊긴 본문, 다른 이름의 인증서를 가른다", async () => {
+test("받기: 한 겹 더 눌린 응답, 열리지 않는 CONNECT, 닿지 않는 프록시, 끊긴 본문, 다른 이름의 인증서를 가른다", async () => {
   now.answer = send("200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 25", Bun.gzipSync(Buffer.from("bytes")));
   expect(await why()).toEqual(["encoded", "200"]);
-  now.connect = send("403 Forbidden\r\nContent-Length: 0");
-  expect(await why()).toEqual(["proxy_refused", "ERR_PROXY_TUNNEL"]);
+  // Bun은 CONNECT의 상태를 알려 주지 않는다. 허용 목록의 거절과 잠깐의 장애가 같은 값이다.
+  for (const status of ["403 Forbidden", "503 Service Unavailable"]) {
+    now.connect = send(`${status}\r\nContent-Length: 0`);
+    expect([status, await why()]).toEqual([status, ["proxy_refused", "ERR_PROXY_TUNNEL"]]);
+  }
   now.connect = null;
   expect(await why({ proxy: "http://127.0.0.1:1" })).toEqual(["network", "ECONNREFUSED"]);
   now.answer = (socket) => (send("200 OK\r\nContent-Length: 500", "abc")(socket), socket.end());

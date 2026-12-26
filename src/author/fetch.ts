@@ -20,7 +20,9 @@ export interface SourceRequest {
 export type FetchRejection =
   // 아무것도 보내지 않았다.
   | "repository_invalid" | "commit_invalid" | "proxy_invalid"
-  | "proxy_refused" | "redirected" | "not_found" | "http_rejected" | "encoded" | "too_large"
+  // CONNECT가 열리지 않았다. Bun이 프록시의 상태를 알려 주지 않아 거절(403)과 잠깐의 장애(503)를 가르지 못한다.
+  | "proxy_refused"
+  | "redirected" | "not_found" | "http_rejected" | "encoded" | "too_large"
   | "unavailable" | "network" | "timed_out" | "cancelled";
 
 // code는 HTTP 상태나 오류 코드다.
