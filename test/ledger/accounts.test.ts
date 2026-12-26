@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { type AccountCandidatesInput, type AccountEntry, type AccountFailureInput, type AccountMethod, type AccountSeat, type Ledger, LedgerInputError } from "../../src/ledger/index.ts";
 import { type AccountOrder, type AccountStatus, type Block, blockAfter, chooseCandidate, type ManualPick, recheckAt } from "../../src/supervisor/accounts/choose.ts";
 import { type FailureSignal, judgeFailure } from "../../src/supervisor/accounts/judge.ts";
+import { createSharedClock } from "../../src/supervisor/runtime/shared-clock.ts";
 import { digest, id, must, NOW, open, ready, session, tempDir, tempPath, worker } from "./helpers.ts";
 
 const MINUTE = 60_000;
@@ -376,7 +377,7 @@ test("같은 실패를 다시 적으면 한 번과 같고, 해제나 성공 뒤�
   expect(again(box.reopen(), NOW + 3)).toEqual(["settled", "settled", "settled"]);
   expect(read(box.ledger).accounts.flatMap((row) => row.blocks)).toEqual([]);
   // 다른 실행의 실패라도 해제와 같거나 이르면 관리자가 이미 본 막힘이다.
-  for (const [ref, signal] of [[FIRST, hook("authentication_failed")], [SECOND, hook("oauth_org_not_allowed")]] as const) expect(fail(box.ledger, ref, signal, NOW + 2).outcome).toBe("settled");
+  for (const [ref, signal] of [[FIRST, hook("authentication_failed")], [SECOND, hook("oauth_org_not_allowed")]] as const) expect(fail(box.ledger, ref, signal, NOW + 2, "diagnosis", NOW + 3).outcome).toBe("settled");
   expect(fail(box.ledger, FIRST, hook("authentication_failed"), NOW + 4).outcome).toBe("recorded");
   expect(fail(box.ledger, SECOND, hook("oauth_org_not_allowed"), NOW + 4).outcome).toBe("recorded");
   expect(read(box.ledger).accounts.flatMap((row) => row.blocks)).toEqual([{ state: "locked" }, { state: "waiting", seat: "diagnosis", since: NOW + 4 }]);
@@ -468,6 +469,35 @@ test("앞날로 적힌 해제 뒤의 새 실패는 버리지 않고 적고, 되�
     expect(fail(box.ledger, ref, signal, now + 1, "diagnosis", now + 3).outcome).toBe("settled");
     expect(block(box.ledger, ref)).toEqual([]);
     expect(fail(box.ledger, ref, signal, now + 4).outcome).toBe("recorded");
+  }
+});
+
+test("벽시계가 물러나 시계가 멈춘 동안 온 해제 뒤의 새 인증 실패와 거절은 버리지 않고 적고, 시계가 다시 간 뒤 한 번 더 풀면 끝난다", () => {
+  const cases = [
+    [FIRST, hook("authentication_failed"), (ledger: Ledger, now: number) => ledger.releaseAccountLock({ ...FIRST, now }), "all_blocked"],
+    [SECOND, hook("oauth_org_not_allowed"), (ledger: Ledger, now: number) => ledger.releaseAccountWait({ ...SECOND, seat: "diagnosis", now }), "account_waiting"],
+  ] as const;
+  for (const [ref, signal, release, blocked] of cases) {
+    const { ledger } = reopener();
+    let wall = NOW;
+    const clock = createSharedClock({ now: () => wall });
+    const choice = () => picked(choose(ledger, clock.now(), "diagnosis", { credits: [], subscriptions: [ref.account] }));
+    clock.now();
+    wall -= 10 * MINUTE;
+    const old = fail(ledger, ref, signal, clock.now());
+    expect(old.outcome).toBe("recorded");
+    wall += MINUTE;
+    expect(must(release(ledger, clock.now())).released).toBe(true);
+    expect(choice()).toBe(`${ref.account}/subscription`);
+    wall += MINUTE;
+    const fresh = fail(ledger, ref, signal, clock.now());
+    expect(fresh.outcome).toBe("recorded_clock_doubt");
+    expect(choice()).toBe(blocked);
+    wall = NOW + MINUTE;
+    expect(must(release(ledger, clock.now())).released).toBe(true);
+    for (const { input } of [old, fresh]) expect(must(ledger.recordAccountFailure({ ...input, now: clock.now() })).outcome).toBe("settled");
+    expect(choice()).toBe(`${ref.account}/subscription`);
+    expect(fail(ledger, ref, signal, wall + 1).outcome).toBe("recorded");
   }
 });
 

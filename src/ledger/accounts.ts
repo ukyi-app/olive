@@ -70,7 +70,7 @@ export interface AccountSuccessInput {
 }
 // 실패를 적은 답. 부르는 쪽의 다음 동작이 갈리는 만큼만 나눈다(src/supervisor/accounts/account-judge.md "장부").
 // - recorded: 적었다. settled: 이미 적은 실패이거나, 뒤의 실패·성공·해제가 이미 앞선다.
-// - recorded_clock_doubt: 적었다. 저장된 해제나 성공이 앞날이라 이미 풀린 실패의 되풀이일 수도 있다.
+// - recorded_clock_doubt: 적었다. 저장된 해제나 성공이 앞날이거나 실패, 해제, 지금이 모두 같은 때라, 이미 풀린 실패의 되풀이일 수도 있다.
 // - kept_locked: 잠긴 계정에 온 다른 실패라 적지 않았다. 다시 확인할 때가 없다.
 export type AccountFailureOutcome = "recorded" | "recorded_clock_doubt" | "settled" | "kept_locked";
 // 성공을 적은 답. cleared: 시각이 있는 상태를 지웠다. nothing_to_clear: 그 성공보다 앞선 상태가 없다. kept_locked: 잠금은 그대로다.
@@ -320,9 +320,10 @@ export function failureFitsRun({ cause, block }: AccountFailureInput, run: RunAc
 
 // 저장된 해제나 성공(settledAt)과 견준 이 때의 자리. 같은 때는 tie가 정한다.
 // doubtful: 저장된 때가 앞날이다. 시계가 튄 동안 적힌 값이라 이 때보다 정말 뒤의 일인지 알 수 없다. 이 때도 앞날이면 같은 시계에서 나온
-// 값끼리라 그대로 견준다.
+// 값끼리라 그대로 견준다. 지금까지 셋이 같은 때도 doubtful이다. 공유 시계는 벽시계가 물러난 동안 같은 때를 계속 내므로 앞뒤를 가를 수 없다.
 function against(at: number, settledAt: number | null, now: number, tie: "newer" | "older" = "older"): "newer" | "older" | "doubtful" {
   if (settledAt === null || at > settledAt || (at === settledAt && tie === "newer")) return "newer";
+  if (at === settledAt && now === settledAt) return "doubtful";
   return at <= now && settledAt > now ? "doubtful" : "older";
 }
 
