@@ -108,8 +108,8 @@
 
 봇이 게시 후보를 받아 PR을 만들 수 있게 된 뒤에, 아래 차례로 한다.
 
-1. **리뷰 배정.** `src/supervisor/roles/policy.ts`가 `pr_review`를 닫아 두었다. 배정할 때 그 리뷰가 본 작성 실행의 ID를 장부에 남긴다. 영수증에는 실행 ID가 없어 나중에 지문이나 시각으로는 짝을 고를 수 없다.
-2. **작업을 읽는 포트(`work`).** 부탁은 배정이 저장한 글, 두 결과는 `releaseResult`를 지난 것이다. 두 실행의 역할이 `code_author`와 `pr_review`이고, 맡긴 입력이 같고, 둘 다 정리까지 끝났고(`finalized`), 1에서 남긴 관계와 리뷰의 `snapshotDigest`가 맞을 때만 준다. 장부의 `settledResult`만으로는 정리가 끝났는지 알 수 없다.
+1. **리뷰 배정: 만들었고 꺼져 있다.** 켜는 차례와 남은 자격은 `src/supervisor/runtime/review-assign.md`에 있다. 리뷰가 본 작성 실행의 ID는 부탁의 키에 있다.
+2. **작업을 읽는 포트(`work`): 만들었고 부르는 곳이 없다.** `src/supervisor/runtime/review-assign.ts`의 `publicationWork`다. `readResult`에는 도구 어댑터(`createToolPorts`)의 `ledger.readResult`를, `read`에는 `briefReader`를 넘긴다.
 3. **처리기 표.** `src/supervisor/runtime/boot.ts`의 `make.toolCalls`에 넘기는 `handlers`에 `request_publication`을 더한다. `outputs.gate`는 `intake`, `replyWaitMs`는 링크에 준 값(`timing.restoreStepWaitMs - FRONT_REPLY_MARGIN_MS`), `monoNow`는 `deps.monoNow`이고, 처리기의 셋째 인자 `waitedMs`를 `call`에 그대로 넘긴다.
 4. **본체.** 셋을 함께 바꾼다: 도구의 꼴(`src/session/tool-wire.ts`의 `TOOLS`), 허용 목록(`config/claude/managed-settings.json`), 지시(`src/body/config.ts`의 "PR은 아직 만들지 않는다"와 거절 이름의 뜻). `TOOLS`에 바로 넣으면 고치는 일을 끈 본체에도 보이므로 그 스위치 뒤에 둔다.
 

@@ -6,29 +6,22 @@ import { dirname, resolve } from "node:path";
 import { type ArchiveFile, readArchive } from "../author/archive.ts";
 import { type Bundle, readBundle } from "../author/bundle.ts";
 import { fetchArchive } from "../author/fetch.ts";
-import { GIT_SHA, gitBlobSha, gitTreeSha, TreeError } from "../author/git-object.ts";
+import { gitBlobSha, gitTreeSha, TreeError } from "../author/git-object.ts";
 import { targetOf } from "../author/request.ts";
 import { leftoverProcesses } from "../author/verify.ts";
 import type { Result } from "../contract/v1/index.ts";
-import { QUESTION_MAX_BYTES } from "../diagnosis/settings.ts";
 import { readBundleFile } from "../executor/bundle-file.ts";
 import { rootWorkspace, TERMINATION_LOG } from "../executor/workspace.ts";
-import { decodeJson, fieldsOf, matching, oneOf, pickOf, settle, type ShapeReason, stringOf } from "../reader/strict.ts";
 import { REVIEW_LIMITS, type ReviewEnd, runReview } from "./codex.ts";
 import { credentialFrom } from "./codex-config.ts";
-import { REQUEST_MAX_CHARS } from "./instructions.ts";
 import { type Material, makeMaterial } from "./material.ts";
 import { secretGoingOut } from "./outgoing.ts";
+import { readReviewRequest, type ReviewRequest } from "./request.ts";
 import { type Ending, resultOf, type Stage } from "./result.ts";
 import { settleReview } from "./review.ts";
 
 // 대리가 이 프로그램을 띄우기 전에 묶음을 써 두는 자리. 대리가 실행마다 비우는 작업 공간의 바로 아래다.
 export const REVIEW_BUNDLE_FILE = "/tmp/olive-review.bundle";
-
-export const REQUEST_FORMAT = "olive-review-request/v1";
-// self_review: 작성 역할이 만든, 아직 게시하지 않은 묶음을 본다.
-export const REQUEST_KINDS = ["self_review"] as const;
-const REQUEST_FIELDS = ["format", "kind", "repository", "base_commit", "base_tree", "bundle_digest", "request"] as const;
 
 export interface RoleOptions {
   // 표준 입력으로 받은 바이트.
@@ -118,37 +111,14 @@ async function run(options: RoleOptions, steps: Steps): Promise<Ending> {
   return options.signal.aborted && ending.reviewed !== undefined ? { outcome: "failed", stage: "output", reason: "cancelled" } : ending;
 }
 
-interface Request {
-  readonly repository: string;
+interface Request extends ReviewRequest {
   // GitHub의 숫자 ID.
   readonly target: number;
-  readonly base_commit: string;
-  readonly base_tree: string;
-  readonly bundle_digest: string;
-  readonly request: string;
 }
 
 function requestOf({ input, auth }: RoleOptions): Request {
-  const read = settle((refuse: (reason: ShapeReason | "kind_unknown") => never) => {
-    const value = decodeJson(input, QUESTION_MAX_BYTES);
-    // 다른 종류의 부탁은 칸도 다르다. 칸을 세기 전에 가른다.
-    const { format, kind } = pickOf(value, ["format", "kind"]);
-    oneOf(format, [REQUEST_FORMAT]);
-    if (typeof kind === "string" && !(REQUEST_KINDS as readonly string[]).includes(kind)) return refuse("kind_unknown");
-    const fields = fieldsOf(value, REQUEST_FIELDS);
-    oneOf(fields.kind, REQUEST_KINDS);
-    return {
-      // "소유 계정/저장소".
-      repository: matching(fields.repository, /^[\x21-\x7e]{1,140}$/),
-      base_commit: matching(fields.base_commit, GIT_SHA),
-      base_tree: matching(fields.base_tree, GIT_SHA),
-      bundle_digest: matching(fields.bundle_digest, /^[0-9a-f]{64}$/),
-      request: stringOf(fields.request),
-    };
-  });
+  const read = readReviewRequest(input);
   if (!read.ok) return stop("request", read.reason === "kind_unknown" ? "kind_unknown" : "request_invalid");
-  // makeMaterial도 거절하지만 그때는 원본을 이미 받은 뒤다.
-  if (!read.request.isWellFormed() || read.request.trim() === "" || read.request.length > REQUEST_MAX_CHARS) return stop("request", "request_invalid");
   // 작성 역할이 고칠 수 있는 저장소만 리뷰한다.
   const target = targetOf(read.repository);
   if (target === null) return stop("request", "repository_refused");

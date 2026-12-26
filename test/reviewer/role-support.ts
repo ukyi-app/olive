@@ -1,7 +1,7 @@
 // 역할 프로그램의 시험과 측정이 함께 쓰는 부탁과 답.
 import { HOMELAB_SMOKE } from "../../src/author/request.ts";
 import type { MaterialInput } from "../../src/reviewer/material.ts";
-import { REQUEST_FORMAT } from "../../src/reviewer/run.ts";
+import { REQUEST_FORMAT } from "../../src/reviewer/request.ts";
 import { type Change, file, inputOf } from "./support.ts";
 
 export const BASE = [file("README.md", "hello\n"), file("src/x.ts", "하나\n둘\n셋\n")];
