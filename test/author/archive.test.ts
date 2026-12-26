@@ -66,7 +66,7 @@ const REFUSED: readonly (readonly [string, () => Uint8Array, string])[] = [
   ["합이 틀린 머리", () => of(file("a", "", { checksum: 1 })), "header_invalid"], ["ustar가 아닌 머리", () => of(file("a", "", { magic: "ustar  \0" })), "header_invalid"],
   ["8진수가 아닌 크기", () => of(file("a", "", { size: "0000000000z" })), "header_invalid"], ["빗금 없이 끝나는 폴더", () => of(folder("ab"), file("ab/x"), file("a", "", { type: "5" })), "header_invalid"], ["크기가 있는 폴더", () => of({ ...folder("a"), data: "x" }), "header_invalid"],
   ["적힌 크기보다 짧음", () => of(file("a", "x", { size: "00000100000" })), "tar_truncated"],
-  ["끝 표시가 없음", () => gz([...START, file("a")], Buffer.alloc(0)), "tar_truncated"],
+  ["끝 표시가 없음", () => gz([...START, file("a")], Buffer.alloc(0)), "tar_truncated"], ["끝 표시가 한 블록뿐", () => gz([...START, file("a")], Buffer.alloc(512)), "tar_truncated"],
   ["끝 뒤에 남는 바이트", () => gz([...START, file("a")], Buffer.from(`${"\0".repeat(1024)}x`)), "trailing_bytes"],
   ["gzip이 아님", () => tarOf(START), "archive_unreadable"], ["중간에 끊긴 gzip", () => of(file("a")).subarray(0, 60), "archive_unreadable"], ["빈 응답", () => new Uint8Array(), "archive_unreadable"],
 ];

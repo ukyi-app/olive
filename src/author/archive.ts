@@ -133,6 +133,8 @@ function readTar(tar: Buffer, commit: string, limits: ArchiveLimits): ArchiveFil
   if (top === null) throw new Refusal("top_folder_invalid");
   if (longName !== null) throw new Refusal("pax_unsupported");
   if (!isZero(tar.subarray(at))) throw new Refusal("trailing_bytes");
+  // tar의 끝은 0 블록 둘이다. 하나뿐이면 뒤가 잘렸을 수 있다.
+  if (tar.length - at < 2 * BLOCK) throw new Refusal("tar_truncated");
   for (const path of empty) throw new Refusal("empty_folder", path);
   // 빈 폴더가 없으므로 파일의 경로만 봐도 모든 폴더를 본다.
   const problemOf = placeProblems(files.map(({ path }) => path));

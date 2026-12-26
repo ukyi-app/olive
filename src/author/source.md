@@ -69,7 +69,7 @@
 |---|---|
 | `archive_unreadable` | gzip이 아니거나 깨졌거나 중간에 끊겼다. 끊긴 본문이면 다시 받아 볼 만하다 |
 | `tar_too_large`, `ratio_too_high`, `too_many_names`, `file_too_large` | 상한을 넘었다 |
-| `header_invalid`, `tar_truncated`, `trailing_bytes` | 머리의 합이나 칸이 틀렸다, 끝이 없다, 끝 뒤에 바이트가 있다 |
+| `header_invalid`, `tar_truncated`, `trailing_bytes` | 머리의 합이나 칸이 틀렸다, 끝(0 블록 둘)이 없거나 모자란다, 끝 뒤에 0이 아닌 바이트가 있다 |
 | `global_header_invalid`, `commit_mismatch` | 전역 머리가 없거나 커밋 말고 다른 것을 적었다, 다른 커밋이다 |
 | `pax_unsupported` | 파일 머리에 `path` 말고 다른 것이 있다. 100바이트가 넘는 심볼릭 링크도 이것이다 |
 | `link`, `special_file`, `entry_unsupported` | 심볼릭 링크와 하드 링크, 장치와 FIFO, 그 밖의 종류 |
