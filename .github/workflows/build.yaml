@@ -5,7 +5,10 @@
 # - build: olive 이미지(Dockerfile). 시험은 Dockerfile의 test 단계에서 돈다. main push면 GHCR push와
 #   homelab 배포 PR 단계까지 가고, homelab에 apps/olive가 없어 미등록 앱 요약만 남긴다.
 # - body: 세션 파드 본체 이미지(images/body/Containerfile). main push면 GHCR push와 attestation까지만 한다.
-# - diagnosis: 진단 역할 컨테이너 이미지(images/diagnosis/Containerfile). body와 같다.
+# - diagnosis, author: 역할 컨테이너 이미지(images/<job 이름>/Containerfile). body와 같다.
+# build 말고는 job 이름이 곧 images/ 아래 폴더 이름이고 이미지 접미사다. 역할 이미지를 더할 때는 job 하나를 같은 꼴로 더한다
+# (test/repo.test.ts가 꼴을 본다). PR에서는 짓기만 하고, main push에서는 같은 파일을 캐시 없이 다시 지어 올린다. 검사는 그 빌드 안에
+# 있어 실패하면 올릴 이미지가 나오지 않는다.
 name: build
 on:
   pull_request:
@@ -48,6 +51,22 @@ jobs:
       file: images/diagnosis/Containerfile
       context: .
       # Containerfile에 test 단계가 없다. 검사는 빌드 안의 image-check 단계가 한다.
+      test-target: ""
+      deploy-pr: false
+    # 상한은 build와 같다. deploy-pr job이 attestation에 id-token·attestations를 요청하므로 넷 다 준다.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+  author:
+    # 이미지는 ghcr.io/ukyi-app/olive-author:sha-<커밋>. 차트 값은 사람 PR로 바꾼다.
+    uses: ukyi-app/homelab/.github/workflows/app-build.yaml@app-build-v1.1.0
+    with:
+      image-suffix: -author
+      file: images/author/Containerfile
+      context: .
+      # Containerfile에 test 단계가 없다. 검사는 빌드 안의 image-check와 run-check 단계가 한다.
       test-target: ""
       deploy-pr: false
     # 상한은 build와 같다. deploy-pr job이 attestation에 id-token·attestations를 요청하므로 넷 다 준다.

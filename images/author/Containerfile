@@ -6,8 +6,8 @@
 # - 비root uid·gid 10002. 이 uid가 쓸 수 있는 곳은 이미지에 없고 setuid·setgid 파일도 없다. 파드가 /tmp와 /work에 emptyDir을 붙인다.
 #   /work가 따로인 까닭: Claude Code가 /tmp를 샌드박스 명령에게 쓰기로 열어 주므로 거기는 막아 두고, 막은 폴더 아래에서는 작업하지 못한다.
 # - 관리 설정(/etc/claude-code)이 없어야 한다. 그 안의 훅은 샌드박스 밖에서 돈다.
-# - 환경 변수를 하나도 두지 않는다. 대리는 BUN_*·LD_*·NODE_CHANNEL_FD가 있는 컨테이너에서 뜨기를 거절한다. 기반 이미지의 ENV는 지울 수 없어
-#   파일만 scratch로 옮긴다.
+# - 환경 변수를 하나도 두지 않는다. Bun과 glibc 로더가 BUN_*·LD_*·NODE_CHANNEL_FD를 대리의 코드보다 먼저 읽어 대리는 막지 못한다.
+#   그래서 run-check가 이 이름이 있으면 빌드를 멈춘다. 기반 이미지의 ENV는 지울 수 없어 파일만 scratch로 옮긴다.
 # - 기본 명령은 인자 없는 역할 프로그램이라 설정 오류로 끝난다. 파드는 대리를 띄우고, 대리가 역할 프로필대로 이 프로그램을 띄운다.
 # FROM은 Dockerfile의 것과 같은 판과 digest다. Renovate가 함께 올린다. 단 /opt/verifier의 Bun은 대상 저장소의 판이라 src/author/commands.ts의 표와
 # 함께만 올린다: 두 판이 갈리면 아래의 해시 대조에서 빌드가 멈춘다.
@@ -24,7 +24,7 @@ RUN expected="$(cat .bun-version)" && test -n "$expected" \
   && bun build --compile --target=bun-linux-x64 --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
     src/main/author.ts --outfile /out/olive-author
 
-# 최종 이미지의 파일을 /rootfs에 짜고 그대로 검사한다. 최종 단계가 이 단계와 run-check에서 복사하므로 검사가 실패하면 이미지가 나오지 않는다.
+# 최종 이미지의 파일을 /rootfs에 짜고 그대로 검사한다. 최종 단계가 이 단계와 run-check를 거치므로 검사가 실패하면 이미지가 나오지 않는다.
 # 검사는 RUN마다 && 사슬 하나다. ;로 끊기면 앞 검사의 실패가 묻힌다.
 # 샌드박스 도구는 Debian 안정판의 패키지다. 날짜로 고정한 보관소의 파일을 해시로 대조해 받는다. 미러에서는 새 수정판이 나오면 옛 판이 빠져
 # 빌드가 멈춘다. 자리는 /usr/bin이어야 한다: 작성 실행과 검증이 그 자리만 본다.
@@ -35,12 +35,17 @@ ADD --checksum=sha256:cde12afa15d6b1556c5e0564d22edf3b99e6b8fa94c59ccd8b8eebbb62
 ADD --checksum=sha256:3e35662fd5c46add561703e54031a1d8ad9df45811927689f0a51122b13be722 https://snapshot.debian.org/archive/debian/20261220T000000Z/pool/main/g/git/git_2.47.3-0+deb13u1_amd64.deb /debs/git.deb
 COPY --from=base-files / /rootfs/
 COPY --from=author-build --chmod=0555 /out/olive-author /rootfs/opt/olive/olive-author
+# Bun의 저작권 글. 역할 프로그램에 든 Bun과 검증 명령의 Bun이 같은 판이라 하나로 둘을 덮는다. oven/bun 이미지에는 이 글이 없다.
+# 이 글은 함께 링크된 것(JavaScriptCore 등)의 라이선스를 이름과 링크로만 적는다. LGPL과 Apache의 전문은 바탕의 common-licenses에 있다.
+ADD --checksum=sha256:362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd --chmod=0644 https://raw.githubusercontent.com/oven-sh/bun/bun-v1.4.5/LICENSE.md /rootfs/usr/share/doc/bun/LICENSE.md
 # 패키지에서 쓰는 파일만 옮긴다. git은 실행 파일 하나다: 원격 도우미와 perl 스크립트는 필요 없다.
+# 저작권 글도 함께 옮긴다. 공개 레지스트리에 올리는 이미지라, 이 도구들의 라이선스(GPL, LGPL 등)가 그 글을 함께 줄 것을 요구한다.
 RUN mkdir /pkg \
   && for name in bubblewrap socat libwrap0 git; do dpkg-deb -x "/debs/$name.deb" "/pkg/$name" || exit 1; done \
   && install -m 0755 /pkg/bubblewrap/usr/bin/bwrap /pkg/git/usr/bin/git /rootfs/usr/bin/ \
   && install -m 0755 "$(readlink -f /pkg/socat/usr/bin/socat)" /rootfs/usr/bin/socat \
   && install -m 0644 "$(readlink -f /pkg/libwrap0/usr/lib/x86_64-linux-gnu/libwrap.so.0)" /rootfs/usr/lib/x86_64-linux-gnu/libwrap.so.0 \
+  && for name in bubblewrap socat libwrap0 git; do install -D -m 0644 "/pkg/$name/usr/share/doc/$name/copyright" "/rootfs/usr/share/doc/$name/copyright" || exit 1; done \
   && mkdir -p /rootfs/opt/verifier/bun-1.4.5 /rootfs/opt/claude /rootfs/work \
   && mv /rootfs/usr/local/bin/bun /rootfs/opt/verifier/bun-1.4.5/bun \
   && chmod 0555 /rootfs/opt/verifier/bun-1.4.5/bun \
@@ -60,15 +65,26 @@ RUN echo "f05d28a3862f4b84395c7fa32480b835dd47482e80b7e7a49a115227f0c06083  /roo
   && tools="$(find /rootfs \( -name claude -o -name hc -o -name kubectl -o -name curl -o -name wget -o -name ssh -o -name node -o -name bunx -o -name '.env*' \) ! -path /rootfs/opt/claude -print)" && test -z "$tools" \
   && raised="$(find /rootfs -perm /6000 -print)" && test -z "$raised" \
   && writable="$(find /rootfs \( -type f -o -type d \) \( -perm -0002 -o -user 10002 -o -group 10002 \) -print)" && test -z "$writable" \
+  && test -s /rootfs/usr/share/doc/bubblewrap/copyright && test -s /rootfs/usr/share/doc/socat/copyright \
+  && test -s /rootfs/usr/share/doc/libwrap0/copyright && test -s /rootfs/usr/share/doc/git/copyright \
+  && test -s /rootfs/usr/share/doc/bun/LICENSE.md \
+  && test -s /rootfs/usr/share/common-licenses/GPL-2 && test -s /rootfs/usr/share/common-licenses/LGPL-2 \
+  && test -s /rootfs/usr/share/common-licenses/LGPL-2.1 && test -s /rootfs/usr/share/common-licenses/Apache-2.0 \
   && test -s /rootfs/etc/ssl/certs/ca-certificates.crt
 
-# 최종 이미지와 같은 파일 위에서 uid 10002가 도구와 역할 프로그램을 띄운다. BUN_BE_BUN=1이면 진입점 대신 내장 bun이 판을 찍는다.
-# 샌드박스가 서는지는 여기서 보지 못한다: 빌드의 격리가 이름공간을 막는다.
-FROM scratch AS run-check
+# 최종 이미지의 파일과 설정. run-check와 최종 단계가 함께 이 위에 서므로, 검사하는 사용자와 환경이 올라가는 이미지의 것이다.
+FROM scratch AS configured
 COPY --from=image-check /rootfs/ /
 USER 10002:10002
+CMD ["/opt/olive/olive-author"]
+
+# uid 10002가 도구와 역할 프로그램을 띄운다. BUN_BE_BUN=1이면 진입점 대신 내장 bun이 판을 찍는다.
+# 샌드박스가 서는지는 여기서 보지 못한다: 빌드의 격리가 이름공간을 막는다.
+FROM configured AS run-check
 RUN --mount=type=bind,from=author-build,source=/app,target=/mnt read -r expected < /mnt/.bun-version && test -n "$expected" \
   && test "$(id -u):$(id -g)" = "10002:10002" \
+  && variables="$(env)" && test -n "$variables" \
+  && refused="$(printf '%s\n' "$variables" | sed -n '/^\(BUN_\|LD_\|NODE_CHANNEL_FD=\)/p')" && test -z "$refused" \
   && program="$(BUN_BE_BUN=1 /opt/olive/olive-author --version)" && test "$program" = "$expected" \
   && test "$(bun --version)" = "1.4.5" \
   && test "$(bwrap --version)" = "bubblewrap 0.12.0" \
@@ -77,9 +93,6 @@ RUN --mount=type=bind,from=author-build,source=/app,target=/mnt read -r expected
   && bash --version | grep -q '^GNU bash, version 5\.2\.' \
   && { /opt/olive/olive-author; test "$?" -eq 130; }
 
-FROM scratch
-COPY --from=image-check /rootfs/ /
+FROM configured
 # 같은 파일을 한 번 더 옮긴다. 이 줄이 없으면 빌드가 최종 단계와 이어지지 않은 run-check를 건너뛴다.
 COPY --from=run-check /etc/passwd /etc/passwd
-USER 10002:10002
-CMD ["/opt/olive/olive-author"]
