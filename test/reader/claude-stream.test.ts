@@ -6,7 +6,7 @@ const S = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
 // 줄을 차례로 넣고 [곧바로 멈출 까닭, 끝]을 준다.
 function judge(events: readonly (object | string)[], ok = true) {
-  const stream = new ReaderStream({ model: "claude-sonnet-5-6", version: "2.1.358", sessionId: S, inputTokens: 100 });
+  const stream = new ReaderStream({ model: "claude-sonnet-5-6", version: "2.1.358", sessionId: S, inputTokens: 100, outputTokens: 50 });
   for (const event of events) stream.push(typeof event === "string" ? event : JSON.stringify(event));
   return { halt: stream.halt, end: stream.finish(ok) };
 }
@@ -45,11 +45,16 @@ test.each<[string, Failure, readonly (object | string)[]]>([
   ["서버 도구를 불렀다", "tool_use", [init(S), started(S), assistant(S, { content: [{ type: "server_tool_use", name: "web_search" }] })]],
   ["도구를 부르며 끝났다", "tool_use", [init(S), started(S), ended(S, "tool_use")]],
   ["답 뒤에 다시 물었다", "asked_again", [...HEAD, started(S)]],
+  // 입력은 따로 보면 둘 다 상한 안이다.
+  ["끊긴 응답 뒤에 다시 물었다", "asked_again", [init(S), started(S, { input_tokens: 60 }), block(S), started(S, { input_tokens: 60 }), ...FINE.slice(2, -1)]],
   ["출력 상한에서 끊겼다", "output_tokens", [init(S), started(S), ended(S, "max_tokens")]],
   ["모델이 거절했다", "refused", [init(S), started(S), ended(S, "refusal")]],
   ["모르는 까닭으로 끝났다", "unfinished", [init(S), started(S), ended(S, "pause_turn")]],
   ["입력이 상한을 넘었다", "input_tokens", [init(S), started(S, { input_tokens: 1, cache_creation_input_tokens: 50, cache_read_input_tokens: 50 })]],
   ["입력의 수를 모른다", "usage_unknown", [init(S), started(S, {})]],
+  ["시작을 보지 못한 응답이 끝났다", "usage_unknown", [init(S), ended(S, "end_turn")]],
+  ["출력의 수를 모른다", "usage_unknown", [init(S), started(S), ended(S, "end_turn", {})]],
+  ["출력이 상한을 넘었다", "output_tokens", [init(S), started(S), ended(S, "end_turn", { output_tokens: 51 })]],
   ["다른 모델이 답했다", "mismatch_model", [init(S), started(S), assistant(S, { model: "claude-opus-5-6" })]],
   ["다른 모델로 넘어갔다", "mismatch_model", [init(S), { type: "system", subtype: "model_refusal_fallback", session_id: S }]],
   ["다른 세션의 줄", "mismatch_session", [init(S), streamed(OTHER, { type: "message_stop" })]],
@@ -65,9 +70,9 @@ test.each<[string, Failure, readonly (object | string)[]]>([
   expect(judge([...events, result(S, "답")]).end).toEqual(stopped(reason));
 });
 
-test("입력의 상한은 꼭 맞는 수까지 받는다", () => {
+test("입력과 출력의 상한은 꼭 맞는 수까지 받는다", () => {
   const usage = { input_tokens: 40, cache_creation_input_tokens: 30, cache_read_input_tokens: 30 };
-  expect(judge([init(S), started(S, usage), ended(S, "end_turn"), TAIL]).end.kind).toBe("answered");
+  expect(judge([init(S), started(S, usage), ended(S, "end_turn", { output_tokens: 50 }), TAIL]).end.kind).toBe("answered");
 });
 
 const FORBIDDEN = { api_error: "request_forbidden", api_error_code: "request_forbidden" };
@@ -88,7 +93,8 @@ test("끝까지 오지 않은 흐름은 답이 아니다", () => {
   expect(judge([]).end).toEqual(stopped("no_init"));
   expect(judge(HEAD).end).toEqual(stopped("no_result"));
   expect(judge(FINE, false).end).toEqual(stopped("exit_nonzero"));
-  // 응답이 끝났다는 줄이 없는 결과, 글이 없는 결과.
+  // 응답이 시작된 적 없는 결과, 끝났다는 줄이 없는 결과, 글이 없는 결과.
+  expect(judge([init(S), TAIL]).end).toEqual(stopped("usage_unknown"));
   expect(judge([init(S), started(S), TAIL]).end).toEqual(stopped("unfinished"));
   expect(judge([...HEAD, result(S, undefined)]).end).toEqual(stopped("unfinished"));
 });

@@ -12,7 +12,7 @@ import { batchOf } from "./support.ts";
 const [claudeBin, base] = process.argv.slice(2) as [string, string];
 const TOKEN = "sk-ant-oat01-MEASURE-not-a-real-token-0123456789";
 
-type Reply = "answer" | "tool" | "cut" | "max_tokens" | "refusal" | "huge" | { readonly status: number; readonly error: object };
+type Reply = "answer" | "tool" | "cut" | "max_tokens" | "refusal" | "huge" | "long" | "uncounted" | { readonly status: number; readonly error: object };
 let reply: Reply = "answer";
 let requests: { auth: string; path: string; body: any }[] = [];
 
@@ -24,8 +24,9 @@ function sse(kind: string): Response {
     : [{ type: "text", text: "" }, { type: "text_delta", text: "ANSWER" }];
   const head = event("message_start", { message: { id: `msg_${requests.length}`, type: "message", role: "assistant", model: MODEL.name, content: [], stop_reason: null, stop_sequence: null, usage } })
     + event("content_block_start", { index: 0, content_block: block }) + event("content_block_delta", { index: 0, delta });
-  const stop = { answer: "end_turn", huge: "end_turn", tool: "tool_use" }[kind] ?? kind;
-  const tail = event("content_block_stop", { index: 0 }) + event("message_delta", { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 5 } }) + event("message_stop", {});
+  const stop = { answer: "end_turn", huge: "end_turn", long: "end_turn", uncounted: "end_turn", tool: "tool_use" }[kind] ?? kind;
+  const spent = kind === "uncounted" ? {} : { usage: { output_tokens: kind === "long" ? READER_LIMITS.outputTokens + 1 : 5 } };
+  const tail = event("content_block_stop", { index: 0 }) + event("message_delta", { delta: { stop_reason: stop, stop_sequence: null }, ...spent }) + event("message_stop", {});
   return new Response(kind === "cut" ? head : head + tail, { headers: { "content-type": "text/event-stream" } });
 }
 const api = Bun.serve({
@@ -69,6 +70,8 @@ await measure("max_tokens", "max_tokens");
 await measure("refusal", "refusal");
 await measure("cut", "cut");
 await measure("input_tokens", "huge");
+await measure("output_tokens", "long");
+await measure("usage_unknown", "uncounted");
 await measure("rate_limit_429", { status: 429, error: { type: "rate_limit_error", message: "x" } });
 await measure("forbidden_403", { status: 403, error: { type: "permission_error", message: "x" } });
 await measure("unauthorized_401", { status: 401, error: { type: "authentication_error", message: "x" } });

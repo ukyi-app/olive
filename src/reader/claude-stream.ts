@@ -18,6 +18,7 @@ export type Failure =
   | "billing"
   | "input_tokens"
   | "output_tokens"
+  // 입력이나 출력의 수가 흐름에 없어 상한을 지켰는지 모른다.
   | "usage_unknown"
   // 응답이 끝까지 오지 않았거나 모르는 까닭으로 끝났다.
   | "unfinished"
@@ -39,12 +40,14 @@ export interface Expected {
   readonly sessionId: string;
   // 입력(캐시 쓰기와 읽기 포함)의 상한.
   readonly inputTokens: number;
+  readonly outputTokens: number;
 }
 
 type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 const record = (value: unknown): Json => (isRecord(value) ? value : {});
 const list = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const isEmptyList = (value: unknown): boolean => Array.isArray(value) && value.length === 0;
 // server_tool_use, mcp_tool_use처럼 tool_use로 끝나는 것은 모두 도구 부름이다.
 const isCall = (block: unknown): boolean => String(record(block).type).endsWith("tool_use");
@@ -61,6 +64,9 @@ export class ReaderStream {
   halt: Failure | null = null;
 
   private started = false;
+  // 응답 하나가 시작됐다.
+  private asked = false;
+  // 그 응답이 출력의 상한 안에서 끝났다.
   private finished = false;
   private result: Json | null = null;
   // 마지막 assistant 줄의 오류. result에 없는 칸을 여기서 채운다.
@@ -113,6 +119,7 @@ export class ReaderStream {
       return classifyError(this.error.error, status, codes) ?? (result === null ? "no_result" : result.subtype === "success" ? "api_error" : "execution_error");
     }
     if (!ok) return "exit_nonzero";
+    if (!this.asked) return "usage_unknown";
     return this.finished && typeof result.result === "string" ? null : "unfinished";
   }
 
@@ -148,17 +155,22 @@ export class ReaderStream {
   // 함정: 답이 토큰 상한에서 끊기거나 모델이 거절하면 Claude Code가 그 뜻의 말을 지어 다시 묻는다. 끝난 까닭이 온 자리에서 멈춘다.
   private pushStream(event: Json): void {
     if (event.type === "message_start") {
-      if (this.finished) return this.stop("asked_again");
+      // 앞 응답이 끊긴 것이어도 멈춘다: 응답마다 입력을 따로 견주면 둘의 합이 상한을 넘을 수 있다.
+      if (this.asked) return this.stop("asked_again");
+      this.asked = true;
       const usage = record(record(event.message).usage);
       const parts = [usage.input_tokens, usage.cache_creation_input_tokens ?? 0, usage.cache_read_input_tokens ?? 0];
-      if (!parts.every((part) => Number.isSafeInteger(part) && (part as number) >= 0)) return this.stop("usage_unknown");
-      if ((parts as number[]).reduce((sum, part) => sum + part, 0) > this.expected.inputTokens) this.stop("input_tokens");
+      if (!parts.every(isCount)) return this.stop("usage_unknown");
+      if (parts.reduce((sum, part) => sum + part, 0) > this.expected.inputTokens) this.stop("input_tokens");
     } else if (event.type === "content_block_start") {
       if (isCall(event.content_block)) this.stop("tool_use");
     } else if (event.type === "message_delta") {
       const reason = record(event.delta).stop_reason;
-      if (FINISHED.has(reason)) this.finished = true;
-      else this.stop(UNFINISHED.get(reason) ?? "unfinished");
+      if (!FINISHED.has(reason)) return this.stop(UNFINISHED.get(reason) ?? "unfinished");
+      const output = record(event.usage).output_tokens;
+      if (!this.asked || !isCount(output)) return this.stop("usage_unknown");
+      if (output > this.expected.outputTokens) return this.stop("output_tokens");
+      this.finished = true;
     }
   }
 

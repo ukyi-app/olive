@@ -11,7 +11,7 @@ export const streamed = (session: string, event: object) => ({ type: "stream_eve
 export const started = (session: string, usage: object = { input_tokens: 10, cache_creation_input_tokens: 2, cache_read_input_tokens: 3 }) =>
   streamed(session, { type: "message_start", message: { model: MODEL.name, usage } });
 export const block = (session: string, content: object = { type: "text", text: "" }) => streamed(session, { type: "content_block_start", index: 0, content_block: content });
-export const ended = (session: string, reason: string) => streamed(session, { type: "message_delta", delta: { stop_reason: reason, stop_sequence: null } });
+export const ended = (session: string, reason: string, usage: object = { output_tokens: 5 }) => streamed(session, { type: "message_delta", delta: { stop_reason: reason, stop_sequence: null }, usage });
 export const assistant = (session: string, message: object = {}, change: object = {}) => ({
   type: "assistant", session_id: session, message: { model: MODEL.name, content: [{ type: "text", text: "{}" }], stop_reason: null, ...message }, ...change,
 });

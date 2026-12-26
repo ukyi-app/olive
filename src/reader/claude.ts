@@ -170,15 +170,16 @@ export async function runReader(options: ReaderOptions): Promise<ReaderEnd> {
   const abort = () => stop("cancelled");
   signal.addEventListener("abort", abort, { once: true });
 
-  const stream = new ReaderStream({ model: MODEL.name, version: CLAUDE_VERSION, sessionId, inputTokens });
+  const stream = new ReaderStream({ model: MODEL.name, version: CLAUDE_VERSION, sessionId, inputTokens, outputTokens: limits.outputTokens });
   const reader = child.stdout.getReader();
   const read = readLines(reader, limits, (line) => {
     // 멈추기로 한 뒤의 줄은 판정을 바꾸지 않는다.
     if (cause !== null) return;
     stream.push(line);
     if (stream.halt !== null) stop(stream.halt);
-  }).then((fits) => {
-    if (!fits) stop("stream_limit");
+  }).then((output) => {
+    if (output === "over") stop("stream_limit");
+    return output;
   });
 
   const code = await child.exited;
@@ -186,31 +187,41 @@ export async function runReader(options: ReaderOptions): Promise<ReaderEnd> {
   clearTimeout(killer);
   signal.removeEventListener("abort", abort);
   // 남은 후손이 표준 출력을 쥐고 있으면 끝이 오지 않는다. 이미 나온 줄을 읽을 만큼만 기다린다.
-  await Promise.race([read, Bun.sleep(500)]);
+  const output = await Promise.race([read, Bun.sleep(500)]);
   void reader.cancel().catch(() => {});
-  return cause === null ? stream.finish(code === 0) : stopped(cause);
+  if (cause !== null) return stopped(cause);
+  const end = stream.finish(code === 0);
+  // 끝까지 읽지 못했으면 뒤에 훅이나 도구의 흔적이 더 있었는지 모르므로 답을 받지 않는다.
+  return end.kind === "answered" && output !== "ended" ? stopped("invalid_stream") : end;
 }
 
-// 줄 하나나 전체가 상한을 넘으면 false. 줄이 끝나기 전에도 센다: 줄바꿈 없는 출력이 메모리를 채우지 못한다.
-async function readLines(reader: ReadableStreamDefaultReader<Uint8Array>, { lineBytes, streamBytes }: ReaderLimits, onLine: (line: string) => void): Promise<boolean> {
-  const decoder = new TextDecoder();
+// ended: 출력의 끝까지 읽었다. over: 줄 하나나 전체가 상한을 넘었다. broken: 읽다가 실패했다. 줄이 끝나기 전에도 센다: 줄바꿈 없는 출력이 메모리를 채우지 못한다.
+async function readLines(reader: ReadableStreamDefaultReader<Uint8Array>, { lineBytes, streamBytes }: ReaderLimits, onLine: (line: string) => void): Promise<"ended" | "over" | "broken"> {
   let total = 0;
-  let pending = "";
+  let parts: Uint8Array[] = [];
+  let pending = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
-      if (total > streamBytes) return false;
-      const lines = (pending + decoder.decode(value, { stream: true })).split("\n");
-      pending = lines.pop()!;
-      if ([...lines, pending].some((line) => line.length > lineBytes)) return false;
-      lines.forEach(onLine);
+      if (total > streamBytes) return "over";
+      let from = 0;
+      for (let at = value.indexOf(10); at >= 0; at = value.indexOf(10, from)) {
+        if (pending + at - from > lineBytes) return "over";
+        parts.push(value.subarray(from, at));
+        onLine(Buffer.concat(parts).toString("utf8"));
+        parts = [];
+        pending = 0;
+        from = at + 1;
+      }
+      pending += value.length - from;
+      if (pending > lineBytes) return "over";
+      parts.push(value.slice(from));
     }
   } catch {
-    // 읽기를 거둔 뒤다. 읽은 줄로 판정한다.
-    return true;
+    return "broken";
   }
-  if (pending !== "") onLine(pending);
-  return true;
+  if (pending > 0) onLine(Buffer.concat(parts).toString("utf8"));
+  return "ended";
 }

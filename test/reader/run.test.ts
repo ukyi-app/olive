@@ -49,7 +49,11 @@ test("검사를 지난 답은 닫힌 이름과 수의 항목, 표시로 싼 글 
 });
 
 test("빈 메모에는 고정 안내문을 싣고, 읽지 못했다는 답은 failed다", async () => {
-  expect((await role(JSON.stringify(answer({ note: "" })))).result.summary).toBe("읽기를 마쳤다. 작업자가 덧붙인 글은 없다.");
+  // 읽지 못한 결과에도 붙으므로 안내문은 읽기가 끝났다고 말하지 않는다.
+  for (const [status, outcome] of [["read", "completed"], ["partly_read", "completed"], ["not_read", "failed"]]) {
+    const { result } = await role(JSON.stringify(answer({ status, claims: [], note: "" })));
+    expect([status, result.outcome, result.summary]).toEqual([status, outcome, "작업자가 덧붙인 글은 없다."]);
+  }
   const { result } = await role(JSON.stringify(answer({ status: "not_read", claims: [] })));
   expect([result.outcome, itemsOf(result, "reason"), itemsOf(result, "status")]).toEqual(["failed", ["not_read"], ["not_read"]]);
   expect((await role(JSON.stringify(answer({ status: "partly_read" })))).result.outcome).toBe("completed");

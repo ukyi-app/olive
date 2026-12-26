@@ -8,7 +8,7 @@ import { LIMITS } from "../../src/diagnosis/limits.ts";
 import { CLAUDE_VERSION, READER_LIMITS, readerArgv, type ReaderOptions, runReader } from "../../src/reader/claude.ts";
 import { SYSTEM_PROMPT } from "../../src/reader/prompt.ts";
 import { SESSION, type Started, type Step } from "../author/fake-claude.ts";
-import { answered, init } from "./role-support.ts";
+import { answered, apiError, init } from "./role-support.ts";
 
 const TOKEN = "sk-ant-oat01-FAKE-not-a-real-token-0123456789";
 const RELAY = "http://203.0.113.7:8080";
@@ -118,11 +118,23 @@ test("끝내기: 취소하면 끝내고 cancelled다", async () => {
   expect(end).toEqual(stopped("cancelled"));
 });
 
-test("출력: 줄 하나나 전체가 상한을 넘으면 끝내고, 표준 출력을 쥔 자식이 남아도 기다리지 않는다", async () => {
+test("출력: 줄 하나나 전체가 상한을 넘으면 끝낸다", async () => {
   const flood: Step[] = [...START, { flood: 5_000 }, { hang: "polite" }];
   expect((await run(flood, { limits: { ...READER_LIMITS, lineBytes: 4_000 } })).end).toEqual(stopped("stream_limit"));
   expect((await run(flood, { limits: { ...READER_LIMITS, streamBytes: 4_000 } })).end).toEqual(stopped("stream_limit"));
+});
+
+test("출력: 줄의 상한은 글자가 아니라 바이트로 세고, 여러 조각으로 온 줄도 이어서 센다", async () => {
+  // 한 글자가 3바이트다. 파이프가 한 번에 나르는 양보다 훨씬 길어 여러 조각으로 온다.
+  const text = "가".repeat(340_000);
+  expect((await run(lines(answered(SESSION, text)))).end).toEqual({ kind: "answered", text });
+  expect((await run(lines(answered(SESSION, "가".repeat(350_000))))).end).toEqual(stopped("stream_limit"));
+});
+
+test("출력: 표준 출력을 쥔 자식이 남으면 기다리지 않고, 끝을 보지 못한 답을 받지 않는다", async () => {
   const began = performance.now();
-  expect((await run([...FINE, { orphanMs: 8_000 }])).end).toEqual({ kind: "answered", text: "답" });
+  expect((await run([...FINE, { orphanMs: 8_000 }])).end).toEqual(stopped("invalid_stream"));
+  // 이미 읽은 줄이 말한 실패는 그 이름으로 남는다.
+  expect((await run([...START, ...lines(apiError(SESSION, "rate_limit", 429)), { orphanMs: 8_000 }, { exit: 1 }])).end).toEqual(stopped("rate_limit"));
   expect(performance.now() - began).toBeLessThan(6_000);
 });

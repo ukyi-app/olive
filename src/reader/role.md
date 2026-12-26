@@ -34,10 +34,12 @@
 | `login_failed`, `refused` | 로그인이 거절됐다. 모델이 답하기를 거절했다 |
 | `mismatch_<무엇>` | 첫 줄이 정한 것과 다르다: `tools`, `mcp`, `skills`, `plugins`, `hooks`, `permission_mode`, `model`, `credential_source`, `version`, `session`. **켜진 도구가 하나라도 있으면 `mismatch_tools` 다** |
 | `tool_use` | 모델이 없는 도구를 부르려 했다 |
-| `asked_again` | 답이 끝난 뒤에 Claude Code가 스스로 다시 물었다 |
+| `asked_again` | 응답 하나가 시작된 뒤에 Claude Code가 스스로 다시 물었다. **앞 응답이 중간에 끊긴 것이어도 같다** |
 | `material_too_large`, `input_tokens` | 입력이 상한을 넘는다. 앞의 것은 띄우기 전의 어림, 뒤의 것은 API가 센 수다 |
-| `output_tokens` | 답이 출력 상한에서 끊겼다 |
-| `timed_out`, `cancelled`, `stream_limit` | 시간이 다 됐다. 신호를 받았다. 출력이 상한을 넘었다 |
+| `output_tokens` | 답이 출력 상한에서 끊겼거나, API가 센 출력이 상한을 넘는다 |
+| `usage_unknown` | 응답의 시작을 보지 못했거나, 시작의 입력 수나 끝의 출력 수가 없다. 상한을 지켰는지 모르므로 답을 받지 않는다 |
+| `invalid_stream` | 줄의 꼴이나 차례가 틀렸거나, 답은 왔지만 표준 출력의 끝을 보지 못했다 |
+| `timed_out`, `cancelled`, `stream_limit` | 시간이 다 됐다. 신호를 받았다. 출력의 줄 하나나 전체가 상한(바이트)을 넘었다 |
 | 나머지 | `claude.ts` 의 `NotStarted` 와 `claude-stream.ts` 의 `Failure` |
 
 ## 모델에 보이는 것 (`prompt.ts`)
@@ -53,8 +55,17 @@
 **`/etc/claude-code` 를 두지 않는다.** 빈 값이 아닌 관리 설정이 있으면 Claude Code가 내장 플러그인(`sec-default`)을 켜고, 읽기는 `mismatch_plugins` 로 멈춘다.
 
 - **첫 줄을 보고 멈춘다.** 다르면 그 자리에서 SIGTERM을 보내고 답을 받지 않는다. 함정: 실측에서는 그때 요청 하나가 이미 떠나 있었다. 막는 것은 답을 쓰는 것이지 첫 요청이 아니다.
-- **물음은 하나다.** API의 오류에는 Claude Code가 같은 요청을 두 번까지 다시 보낸다(429, 5xx). 답이 온 뒤의 요청은 `--max-turns 1` 로 막고, 그래도 오면 `asked_again` 으로 버린다.
+- **물음은 하나다.** 응답이 시작되기 전의 API 오류에는 Claude Code가 같은 요청을 두 번까지 다시 보낸다(429, 5xx). 답이 온 뒤의 요청은 `--max-turns 1` 로 막는다. 응답이 한 번 시작된 뒤에 둘째 응답이 시작되면 `asked_again` 으로 버린다.
+- **함정: 응답이 중간에 끊겨도 Claude Code는 다시 묻고, 두 응답의 시작이 모두 흐름에 온다(실측).** 응답마다 입력을 따로 견주면 둘의 합이 상한을 넘어도 지나간다. 멈춘 때는 둘째 요청이 이미 떠난 뒤다.
 - **함정: 출력 상한과 모델의 거절에서는 Claude Code가 지어낸 말로 다시 묻는다.** 끝난 까닭이 온 자리에서 멈추지만, 다음 요청이 떠난 뒤일 수 있다. 그 답은 받지 않는다.
+
+## 답을 받는 조건
+
+모델의 답은 아래가 모두 맞을 때만 검사기로 간다. 하나라도 확인하지 못하면 답이 온전해 보여도 버린다.
+
+- **응답의 시작이 정확히 하나이고 입력의 수가 상한 안이다.** 수는 `message_start` 의 `usage` 에서 읽는다.
+- **그 응답이 끝났고 출력의 수가 상한 안이다.** 수는 `message_delta` 의 `usage.output_tokens` 에서 읽는다. Claude Code는 API가 준 칸을 그대로 내보낸다(실측).
+- **표준 출력을 끝까지 읽었다.** 프로세스가 끝나고 500ms 안에 끝이 오지 않거나 읽다가 실패하면 `invalid_stream` 이다. 이미 읽은 줄이 한도나 로그인 같은 실패를 말했으면 그 까닭이 남는다.
 
 ## 상한 (`READER_LIMITS`)
 
@@ -103,7 +114,8 @@ bun test/reader/measure-claude.ts <Claude Code 실행 파일> <빈 폴더>
 ```
 
 - 모든 사례에서 `tools` 가 빈 목록, `attached` 가 `false`, `bearer` 가 `true` 여야 한다.
-- `answer` 는 요청 1번으로 `answered` 여야 한다. 나머지의 `end` 는 위 표의 이름이어야 한다.
+- `answer` 는 요청 1번으로 `answered` 여야 한다. 끝의 출력 수가 흐름에 오지 않으면 여기서 `usage_unknown` 이 나온다.
+- `cut` 은 `asked_again` 이어야 한다. 나머지의 `end` 는 위 표의 이름이어야 한다.
 
 ## 이 역할이 확인하지 못하는 것
 

@@ -6,7 +6,7 @@ import type { BodyView, Claim } from "./result.ts";
 
 export type Stage = "request" | "reader" | "result";
 
-const NO_NOTE = "읽기를 마쳤다. 작업자가 덧붙인 글은 없다.";
+const NO_NOTE = "작업자가 덧붙인 글은 없다.";
 // 항목의 수에 상한이 있어 주장을 묶어 싣는다. 가장 긴 주장 다섯 개도 항목 하나에 든다.
 const CLAIMS_PER_ITEM = 5;
 
