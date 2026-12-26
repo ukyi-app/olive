@@ -160,7 +160,7 @@ test("정적: 실행기 코드는 agent-listener.ts의 경로 유닉스 소켓 �
 // 환경은 진입점의 sessionSettingsFromEnv(process.env) 한 곳에서만 읽는다.
 // 예외(J7·D-259): 띄우는 곳은 child.ts 한 파일이고 그 계획을 만드는 곳은 body-port.ts 한 자리다. 듣는 곳은 경로 유닉스 소켓 셋이고 각각 한 파일이다:
 // credential-socket.ts(본체 init에게 자격을 한 번 넘긴다), relay-socket.ts(hc 중계 터미널 안에서 본체 init의 중계 연결 하나를 받는다),
-// tool-socket.ts(본체의 MCP 연결기가 도구 호출마다 붙는다). 셋 다 실행기 쪽 듣기와 같은 규칙(listenerProblems)을 지키고 상대의 uid를
+// tool-socket.ts(본체의 MCP 연결기가 도구 호출과 턴 끝 보고마다 붙는다). 셋 다 실행기 쪽 듣기와 같은 규칙(listenerProblems)을 지키고 상대의 uid를
 // 본체 uid와 대조한다(자격·중계는 첫 상대, 도구는 연결마다). 상대 uid를 읽는 bun:ffi는 credential-socket.ts 한 파일에서만 쓰고
 // 나머지 둘은 그 peerOfSocket을 가져다 쓴다.
 const SESSION_ENTRY = "src/main/session-executor.ts";
@@ -178,6 +178,7 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
     "src/session/child.ts",
     "src/session/config.ts",
     "src/session/credential-socket.ts",
+    "src/session/failed-turns.ts",
     "src/session/generation.ts",
     "src/session/input.ts",
     "src/session/listeners.ts",
@@ -193,6 +194,7 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
     "src/session/tool-socket.ts",
     "src/session/tool-wire.ts",
     "src/session/tools.ts",
+    "src/session/turn-report.ts",
     "src/session/watch.ts",
   ]);
   for (const file of [...sessionFiles, SESSION_ENTRY]) {
@@ -259,7 +261,7 @@ const LISTENS = /\bBun\.(serve|listen|udpSocket)\b|\bcreateServer\b|\.listen\(/;
 
 test("정적: 본체 init은 program.ts 한 곳에서만 띄우고 socket.ts의 경로 유닉스 소켓 붙기만 쓰며 듣지 않고 환경은 진입점 한 곳에서 출구 프록시만 읽는다", async () => {
   const bodyFiles = await list("src/body/**/*.ts");
-  expect(bodyFiles).toEqual(["src/body/config.ts", "src/body/connector.ts", "src/body/exit.ts", "src/body/init.ts", "src/body/mcp.ts", "src/body/program.ts", "src/body/reap.ts", "src/body/socket.ts", "src/body/sweep.ts"]);
+  expect(bodyFiles).toEqual(["src/body/auth-watch.ts", "src/body/config.ts", "src/body/connector.ts", "src/body/exit.ts", "src/body/init.ts", "src/body/mcp.ts", "src/body/program.ts", "src/body/reap.ts", "src/body/socket.ts", "src/body/sweep.ts"]);
   for (const file of [...bodyFiles, BODY_ENTRY, BODY_MCP_ENTRY]) {
     const source = await code(file);
     expect(SPAWNS.test(source), file).toBe(file === BODY_SPAWN);

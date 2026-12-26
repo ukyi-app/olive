@@ -55,8 +55,9 @@ export type BodyLaunch = { readonly kind: "started"; readonly broken?: Promise<B
 // status_unreadable(hc get 실패·읽지 못한 답), unavailable(띄운 본체가 없거나 읽는 중에 끊김: 상한·중단·본체 끝남).
 declare const insertTicket: unique symbol;
 export type InsertTicket = { readonly [insertTicket]: true };
+// ready의 afterError: 본체의 오류 상태를 failedTurn 덕에 받았다.
 export type InsertReadiness =
-  | { readonly kind: "ready"; readonly ticket: InsertTicket }
+  | { readonly kind: "ready"; readonly ticket: InsertTicket; readonly afterError?: boolean }
   | { readonly kind: "refused"; readonly reason: "not_idle" | "blocked" | "error" | "status_unknown" | "status_unreadable" | "unavailable" };
 // 입력 한 건을 보낸 결과(BodyInsert.send). refused는 넣지 않은 것이 확실하고, unconfirmed는 넣었는지 모른다. 이름은 로그에만 남기고 값(원문)을 싣지 않는다.
 export type InsertOutcome =
@@ -68,7 +69,9 @@ export type InsertOutcome =
 // 입력 넣기의 두 단계(src/session/input.ts가 부른다). read는 본체 상태를 읽어 기다리고, send는 그 결과로 요청을 동기로 띄운 뒤에야 답을 기다린다.
 // 부른 쪽은 read를 넣기 전 기록보다 먼저 부르고, 기록 뒤의 넣기 직전 검사와 send를 await 없이 잇는다(사이에 await를 두면 검사가 낡는다).
 export interface BodyInsert {
-  read(input: { readonly signal: AbortSignal }): Promise<InsertReadiness>;
+  // failedTurn: 마지막 턴이 오류로 끝난 것을 봤고 그 뒤 넣은 것이 없다. 이때만 오류 상태(error)를 받을 수 있는 것으로 본다. 오류 상태만으로는 도는
+  // 턴이 없다고 할 수 없다. probe: 넣으려는 읽기가 아니라 상태만 본다(거절 로그를 남기지 않는다).
+  read(input: { readonly signal: AbortSignal; readonly failedTurn?: boolean; readonly probe?: boolean }): Promise<InsertReadiness>;
   send(input: { readonly ticket: InsertTicket; readonly text: string; readonly signal: AbortSignal }): Promise<InsertOutcome>;
 }
 export interface BodyPort {
@@ -385,6 +388,13 @@ export class SessionStarter {
           : `세션 실행 ${runId}의 깨짐(${found.reason})을 적지 못했다`,
     );
     return outcome === "saved" ? found : null;
+  }
+
+  // 다음 말을 받을 수 없게 된 세션을 끝내고 새로 열게 한다(input.ts가 failed-turns.ts의 간격 안에서만 부른다). 감독은 깨짐 보고에 정지로 답하고
+  // 그 정지가 파드 전체를 다시 띄운 뒤 새 session_start와 새로 읽은 자격이 온다. 계약 v1의 원인 이름에 이 까닭이 없어 본체가 더는 답하지 못한다는
+  // 뜻에 가장 가까운 main_exited를 쓰고 로그의 근거(turn_failed)로 가른다. 보고를 적었으면 true다.
+  async reopen(runId: string): Promise<boolean> {
+    return (await this.reportBroken(runId, { cause: "main_exited", reason: "turn_failed" })) !== null;
   }
 
   // 앞 프로세스나 앞 세대가 정지 없이 남긴 실행을 깨짐으로 적는다. 기동 때 감독에 붙기 전에 한 번 부른다(runtime.ts).

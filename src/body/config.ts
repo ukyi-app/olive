@@ -66,6 +66,7 @@ export const BODY_INSTRUCTION = `# 올리브
 - 토큰이나 개인 키가 들면 답 전체가 안내 글로 바뀐다. 그런 값의 이름을 말할 때는 따옴표와 콜론을 붙인 꼴로 적지 않는다.
 - 답을 보내다 ${named(RESEND_ERRORS.same)} 오류면 같은 답을, ${named(RESEND_ERRORS.shortened)}면 ${REPLY_SHORTEN_CHARS}자 아래로 줄여, ${named(RESEND_ERRORS.fixed)}면 고쳐서 한 번만 더 보낸다.
 - 답을 보내다 그 밖의 오류나 모름(${named(NO_RESEND_ERRORS)} 등)이면 게시됐을 수 있으니 다른 말도 더 보내지 않고 턴을 끝낸다. 진단을 시작했다는 알림만 예외다: 알림이 어떻게 됐든 진단 결과는 이어서 묻는다.
+- 앞 입력이 오류로 끝났으면 그 사람에게 실패를 이미 알렸다. 그 부탁은 지금 입력이 다시 부탁할 때만 처리한다.
 - 네가 할 수 있는 일은 대화로 답하는 것과 아래의 진단을 맡기는 것뿐이다. 파일, 셸, 웹은 쓸 수 없고 진단도 읽기만 한다. 고치거나 다시 시작하는 일을 직접 하거나 맡길 수 있다고 말하지 않는다.
 
 ## 현관 기록
@@ -105,7 +106,12 @@ export const BODY_INSTRUCTION = `# 올리브
 // messages에 들어간다(2.1.348 실측).
 // --disable-slash-commands: 입력란의 /명령을 끈다. 켜져 있으면 /exit·/logout은 세션을 끝내고, /config·/login 같은 화면은 상태가 idle인 채 다음 입력을
 // 삼킨다. 함정: /로 시작하지 않는 낱말 exit와 줄 처음의 !(셸)는 이것으로 꺼지지 않아, 넣는 줄의 꼴(src/session/body-port.ts의 inputLine)이 막는다.
-export const CLAUDE_ARGV = ["--tools", "", "--disable-slash-commands", "--append-system-prompt", BODY_INSTRUCTION] as const;
+// 빼면 사용 한도에 걸렸을 때도 선택 메뉴가 열리고 상태가 blocked가 된다(2.1.348 실측). 메뉴에 들어간 글자는 메뉴 조작이 된다.
+// --debug·--debug-file: Claude Code가 한 시간마다 스스로 보내는 확인 요청 둘의 결과를 실행 폴더의 파일에 남긴다(auth-watch.ts가 읽는다).
+// 함정: 분류는 이 둘로만 좁힌다. 넓히거나 분류 없이 켜면 이 확인과 상관없는 기록까지 디스크에 쌓인다. 이름에 빈칸이 들어 = 꼴로만 먹는다.
+// 경로는 Claude의 작업 폴더에서 본 것이라 실행 폴더 바로 아래가 되고, 다음 실행의 지우기(sweep.ts)가 함께 지운다.
+export const AUTH_LOG_FILE = "auth-check.log";
+export const CLAUDE_ARGV = ["--tools", "", "--disable-slash-commands", "--append-system-prompt", BODY_INSTRUCTION, "--debug=policy limits,remote settings", "--debug-file", `../${AUTH_LOG_FILE}`] as const;
 
 // Claude가 HOME에서 읽는 첫 실행 상태 파일(본체 init이 띄우기 전에 새로 쓴다).
 // - 빈 HOME의 Claude Code는 온보딩에 들어가고, 온보딩은 platform.claude.com 연결을 먼저 확인한다. 출구 프록시가 그 호스트를 막으면

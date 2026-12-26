@@ -1,6 +1,6 @@
 // 진단 프로그램 대신 도는 고정 프로그램(종단 시험용). stdin의 질문 첫 낱말이 동작을 고르고, 받은 질문의 바이트를 작업 폴더에 남긴다.
 // 결과의 꼴은 진단 프로그램의 메모와 같다: 요약과, 이름표로 시작하는 항목.
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PRIVATE_KEY } from "../secret-scan/plants.ts";
 
@@ -15,6 +15,11 @@ switch (question.toString("utf8").split(" ")[0]) {
     break;
   case "멈춤":
     setInterval(() => {}, 1_000);
+    break;
+  case "기다림":
+    // 시험이 작업 폴더에 이 파일을 둘 때까지 돈다.
+    while (!existsSync(join(process.cwd(), "finish"))) await Bun.sleep(20);
+    memo("관찰: 끝까지 돌았다");
     break;
   case "비밀": {
     // 개인 키가 칸 둘에 걸쳐 있어 가릴 자리를 짚지 못하는 메모.

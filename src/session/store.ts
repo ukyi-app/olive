@@ -8,8 +8,12 @@
 //              낸 인수 영수증 ID, 접수한 시작(요청·본문 digest·접수한 세대·자격 지문·접수·시작 영수증 ID·깨짐 보고 ID). 자격 값은 없다.
 //   takeovers  인수 영수증을 낸 세대(표식 digest). 한 세대에 인수는 하나다: 그 세대의 시작 허가는 인수 하나에만 실린다.
 //   inputs     본체에 넣었거나 넣으려 한 세션 입력(input_job_id, 실행 ID, 만료, 넣은 세대의 표식 digest). 원문은 없다.
+//              넣지 않고 답할 수 없다는 글로 답한 입력도 여기 있다(input.ts의 putOff).
 //              넣기 전에 적고, hc가 넣지 않았다고 답했을 때만 지운다. 그래서 같은 input_job_id는 많아야 한 번 넣는다(제어가 다시 떠도).
 //   outbox     낸 영수증·보고(순번, 동작, 머리의 실행 세대, 본문, 받음 확인). receipt_input은 세션 입출력 판의 동작이고 나머지는 v1이다.
+//
+// 실패한 턴 때문에 세션을 새로 연 기록(reopens)은 session-reopens.json에 따로 둔다. session.json은 모르는 칸이 있으면 store_corrupt라, 거기에
+// 칸을 더하면 그 칸을 모르는 판으로 이미지를 되돌렸을 때 실행기가 뜨지 못한다. 이 파일은 읽지 못해도 기동을 막지 않는다.
 //
 // commit은 이 파일을 통째로 다시 쓴다. 그래서 실행 기록과 그 사건은 함께 적히거나 함께 적히지 않는다. 적지 못하면 메모리도 바꾸지 않고
 // false를 돌려준다(부르는 쪽은 그 사건을 보내지 않는다). 쓰기는 한 줄로 차례로 한다.
@@ -81,6 +85,12 @@ export interface SessionEvent {
 
 export type NewSessionEvent = Omit<SessionEvent, "seq" | "acked">;
 
+// 실패한 턴 때문에 이어서 세션을 새로 연 횟수와 마지막으로 연 시각(벽시계 ms). 연 적이 없거나 모델이 턴을 마친 뒤면 둘 다 0이다.
+export interface Reopens {
+  readonly count: number;
+  readonly last_at: number;
+}
+
 interface SessionDoc {
   rule: RuleState | null;
   runs: SessionRun[];
@@ -90,6 +100,7 @@ interface SessionDoc {
 }
 
 const FILE = "session.json";
+const REOPENS_FILE = "session-reopens.json";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const EMPTY: SessionDoc = { rule: null, runs: [], takeovers: [], inputs: [], outbox: [] };
@@ -214,6 +225,19 @@ function parseDoc(text: string): SessionDoc {
   return doc;
 }
 
+// 간격 표(failed-turns.ts의 REOPEN_DELAYS_MS)의 상한에 닿기에 넉넉한 횟수.
+const UNKNOWN_REOPENS = 100;
+// 없으면 연 적이 없다. 읽지 못했거나 꼴이 틀리면 방금 여러 번 연 것으로 본다: 모르는 채 처음 간격으로 두면 빠르게 되풀이될 수 있다.
+async function readReopens(path: string, now: number): Promise<Reopens> {
+  const unknown = { count: UNKNOWN_REOPENS, last_at: now };
+  try {
+    const value = JSON.parse(await readFile(path, "utf8")) as Reopens;
+    return keysAre(value, ["count", "last_at"]) && isGeneration(value.count, 0) && isGeneration(value.last_at, 0) ? value : unknown;
+  } catch (error) {
+    return (error as { code?: string } | null)?.code === "ENOENT" ? { count: 0, last_at: 0 } : unknown;
+  }
+}
+
 export class SessionStore {
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -221,6 +245,8 @@ export class SessionStore {
     readonly base: ExecutorStore,
     private readonly path: string,
     private doc: SessionDoc,
+    private readonly reopensPath: string,
+    private reopened: Reopens,
     private readonly write: (path: string, data: string) => Promise<void>,
   ) {}
 
@@ -236,7 +262,9 @@ export class SessionStore {
       text = null;
     }
     const doc = text === null ? structuredClone(EMPTY) : parseDoc(text);
-    return new SessionStore(base, path, doc, options.io?.writeDurable ?? writeDurable);
+    const reopensPath = join(dir, REOPENS_FILE);
+    const reopened = await readReopens(reopensPath, (options.now ?? Date.now)());
+    return new SessionStore(base, path, doc, reopensPath, reopened, options.io?.writeDurable ?? writeDurable);
   }
 
   get storageId(): string {
@@ -338,6 +366,23 @@ export class SessionStore {
   // 받음 확인. 모르는 id는 건너뛴다. 표시를 적지 못해도 장애로 두지 않는다: 다시 뜬 뒤 한 번 더 보낼 뿐이다.
   ack(ids: readonly string[]): Promise<boolean> {
     return this.commit((doc) => ({ doc: { ...doc, outbox: doc.outbox.map((event) => (ids.includes(event.id) ? { ...event, acked: true } : event)) } }));
+  }
+
+  reopens(): Reopens {
+    return this.reopened;
+  }
+
+  // 적었을 때만 메모리를 바꾼다. 적지 못하면 false다.
+  saveReopens(next: Reopens): Promise<boolean> {
+    return this.serial(async () => {
+      try {
+        await this.write(this.reopensPath, JSON.stringify(next));
+      } catch {
+        return false;
+      }
+      this.reopened = next;
+      return true;
+    });
   }
 
   private serial<T>(step: () => Promise<T>): Promise<T> {
