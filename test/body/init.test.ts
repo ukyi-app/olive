@@ -8,7 +8,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
-import { ASK_AGAIN_FROM, BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CONNECTOR_WATCH, CREDENTIAL_ENV, DIAGNOSIS, NO_RESEND_ERRORS, NO_WORKER, PROXY_ENV, PTY_SIZE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, RESULT_ASK_MAX, RESULT_HOLD_SECONDS, RESULT_MARKS, UNASSIGNED_PHASE } from "../../src/body/config.ts";
+import { AUTH_WATCH } from "../../src/body/auth-watch.ts";
+import { ASK_AGAIN_FROM, AUTH_LOG_FILE, BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CONNECTOR_WATCH, CREDENTIAL_ENV, DIAGNOSIS, NO_RESEND_ERRORS, NO_WORKER, PROXY_ENV, PTY_SIZE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, RESULT_ASK_MAX, RESULT_HOLD_SECONDS, RESULT_MARKS, UNASSIGNED_PHASE } from "../../src/body/config.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
 import { isInputContent } from "../../src/contract/v2/sources.ts";
@@ -119,6 +120,7 @@ function options(at: ReturnType<typeof layout>, extra: Partial<BodyInitOptions> 
     controlUid: ME,
     timing: { pollMs: 20, relayWaitMs: 2_000, stopGraceMs: 1_000, flushMs: 2_000 },
     connector: CONNECTOR,
+    auth: AUTH_WATCH,
     signal: controller.signal,
     setTimer: realTimer,
     log: (line) => logs.push(line),
@@ -149,7 +151,8 @@ test("본체 init: 제어 uid의 자격 소켓에서 값을 한 번 받고, 중�
   expect(facts.sha).toBe(sha256(SECRET));
   expect(facts.tty).toBe(true);
   // 기본 도구와 입력란의 /명령은 끄고, 지시는 요청의 system에 들어가는 자리로 준다.
-  expect(facts.argv).toEqual(["--tools", "", "--disable-slash-commands", "--append-system-prompt", BODY_INSTRUCTION]);
+  // 디버그 로그는 이 두 분류뿐이다. 분류를 넓히면 이 확인과 상관없는 기록까지 디스크에 쌓인다.
+  expect(facts.argv).toEqual(["--tools", "", "--disable-slash-commands", "--append-system-prompt", BODY_INSTRUCTION, "--debug=policy limits,remote settings", "--debug-file", "../auth-check.log"]);
   expect(facts.keys).toEqual(CLAUDE_ENV_KEYS);
   expect(facts.keys).toContain(CREDENTIAL_ENV);
   expect(facts.proxy).toBeNull();
@@ -351,6 +354,31 @@ test("출구 프록시 판정: 차트 꼴(http://호스트:포트)만 set이고,
   ];
   for (const [value, problem] of refused) expect(bodyProxyFromEnv({ [PROXY_ENV]: value }), JSON.stringify(value)).toEqual({ kind: "refused", problem });
 });
+
+test("본체 init: Claude의 확인 기록에서 읽은 결과를 정한 글 한 줄로 로그에 남기고 원문은 옮기지 않는다. 기록을 읽지 못해도 시작과 끝이 그대로다", async () => {
+  for (const readable of [true, false]) {
+    const at = layout("idle");
+    offer(at.credentialPath);
+    const relay = relayServer(at.relayPath);
+    const { settings, logs, controller } = options(at, { auth: { ...AUTH_WATCH, everyMs: 20 } });
+    const done = runBodyInit(settings);
+    await until(() => factsIn(relay.screen) !== null, 10_000);
+    // Claude가 여는 자리: argv의 상대 경로를 그 작업 폴더에서 푼 곳이다.
+    const facts = factsIn(relay.screen)!;
+    const path = join(facts.cwd, facts.argv.at(-1)!);
+    expect(path).toBe(join(at.bodyDir, at.run, AUTH_LOG_FILE));
+    if (readable) writeFileSync(path, "2026-12-26T02:25:46.693Z [DEBUG] Policy limits: fetch failed (auth 401) from api.anthropic.com \u2014 원문의 조각\n");
+    else mkdirSync(path);
+    const said = readable ? "모델 인증 확인: 의심(이어진 401 1차례, 정책 401, 설정 모름)" : "모델 인증 확인의 기록을 읽지 못했다. 다시 본다";
+    await until(() => logs.includes(said), 5_000);
+    expect(logs.filter((text) => text.startsWith("모델 인증 확인"))).toEqual([said]);
+    expect(logs.join("\n")).not.toContain("원문의 조각");
+    relay.socket!.write("ping\n");
+    await until(() => relay.screen.includes("got:ping"), 5_000);
+    controller.abort();
+    expect(await done).toBe(BODY_EXIT.stopped);
+  }
+}, 30_000);
 
 test("본체 init: SIGTERM을 무시하는 Claude는 유예(4초) 뒤 SIGKILL로 끝내고 5초 안에 0으로 끝난다", async () => {
   const at = layout("stubborn");

@@ -7,7 +7,7 @@
 //   (실측, README "본체 포트(제어 쪽)"). server stop을 받으면 holder에게 끊기를 알리고 holder가 끝난 뒤 끝난다.
 //   시험이 $HOME/fake-hc/die를 만들면 serve만 스스로 끝난다(core 끝남, holder는 남음).
 // - hold: holder. run.json의 argv를 표준 입출력 파이프로 띄운다. 그 프로그램의 출력을 screen.log에 쌓고(hc의 화면 상태 자리), FAKE_IDLE_OSC를
-//   FAKE_WORKING_OSC·FAKE_DONE_OSC를 보면 state.json을 그 상태 보고로 바꾼다(화면에서 마지막에 본 것). 띄운 프로그램의 pid는 relay.pid.
+//   FAKE_WORKING_OSC·FAKE_DONE_OSC·FAKE_BLOCKED_OSC·FAKE_ERROR_OSC를 보면 state.json을 그 상태 보고로 바꾼다(화면에서 마지막에 본 것). 띄운 프로그램의 pid는 relay.pid.
 //   프로그램이 끝나면 holder도 끝난다.
 //   close-terminal을 보면 프로그램의 표준 입력을 닫고(hc가 터미널을 닫음), server stop의 끊기를 보면 표준 입력을 닫고 SIGHUP을 띄운 핸들로 보낸다.
 //   남은 holder가 시험 프로세스보다 오래 살지 않게 120초 뒤에는 프로그램을 SIGKILL로 끝내고 끝난다.
@@ -33,12 +33,15 @@ import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "../../src/session/relay-layout.
 export const FAKE_IDLE_OSC = "\u001b]7501;idle\u0007";
 export const FAKE_WORKING_OSC = "\u001b]7501;working\u0007";
 export const FAKE_DONE_OSC = "\u001b]7501;done\u0007";
+// API 오류로 턴을 마치면 done 대신 인증·계정 오류는 blocked, 나머지는 error다(Claude Code 2.1.358·hc 0.1.23 실측).
+export const FAKE_BLOCKED_OSC = "\u001b]7501;blocked\u0007";
+export const FAKE_ERROR_OSC = "\u001b]7501;error\u0007";
 
 export type FakeHc = "idle" | "stubborn" | "quits" | "norun" | "deliver";
 
 const fakeHc = (mode: FakeHc) => `#!${process.execPath}
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-const MARKS = [["idle", "${FAKE_IDLE_OSC}"], ["working", "${FAKE_WORKING_OSC}"], ["done", "${FAKE_DONE_OSC}"]];
+const MARKS = [["idle", "${FAKE_IDLE_OSC}"], ["working", "${FAKE_WORKING_OSC}"], ["done", "${FAKE_DONE_OSC}"], ["blocked", "${FAKE_BLOCKED_OSC}"], ["error", "${FAKE_ERROR_OSC}"]];
 const dir = process.env.HOME + "/fake-hc";
 mkdirSync(dir, { recursive: true });
 // 상태 보고는 같은 폴더의 임시 파일에 다 쓴 뒤 rename으로 바꾼다. 다른 프로세스(get·connect·시험)가 쓰는 도중의 JSON을 읽지 않게 한다.

@@ -268,7 +268,8 @@ test("ledger-copy: R2가 자격을 거절하면 upload(115), 목록이 실패하
   expect(fake.objects.has(listFailed.line.object as string)).toBe(true);
 
   for (const line of lines) expect(leaks(line, fake)).toEqual([]);
-});
+  // 장부를 만들 때와 도는 쓰기의 fsync가 모두 동기라, 디스크가 느리면 작업 셋이 기본 상한 5초를 넘긴다.
+}, 30_000);
 
 test("ledger-copy: R2 자격 파일을 읽지 못하거나 꼴이 틀리면 material(111)로 끝나고 감독에 붙지 않는다", async () => {
   let calls = 0;
