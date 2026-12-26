@@ -1,0 +1,37 @@
+# 작성 역할 컨테이너 이미지(images/author/Containerfile)를 PR에서 짓고 검사한다. 검사는 빌드 안의 image-check와 run-check 단계가 한다.
+# 레지스트리에 올리지 않고 배포 PR도 내지 않는다: 이 이미지를 쓰는 차트가 없다. 그래서 build.yaml의 공통 빌드를 부르지 않는다.
+# 공통 빌드는 부르는 쪽이 레지스트리 쓰기와 서명 권한을 주어야만 돈다. 여기의 토큰은 저장소를 읽기만 한다.
+# uses:는 40자 커밋 SHA로 고정한다(build.yaml의 태그 ref 규칙은 배포 키 때문이고 이 파일엔 해당하지 않는다).
+name: author-image
+on:
+  pull_request:
+permissions: {}
+concurrency:
+  group: author-image-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  author-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 짓고 검사하기
+        # ADD --checksum과 RUN --mount에 BuildKit이 필요하다.
+        run: docker buildx build --platform linux/amd64 --file images/author/Containerfile --load --tag olive-author:check .
+
+      - name: 최종 이미지의 설정
+        # 빌드 안의 검사는 파일만 본다. BUN_*이나 LD_* 환경이 있으면 대리가 뜨기를 거절한다. PATH는 빌드 도구가 스스로 넣는다.
+        run: |
+          docker image inspect olive-author:check | jq -c '.[0].Config'
+          docker image inspect olive-author:check | jq -e '.[0].Config
+            | .User == "10002:10002" and .Cmd == ["/opt/olive/olive-author"] and (.ExposedPorts // {}) == {}
+            and ((.Env // []) | all(startswith("PATH=")))'

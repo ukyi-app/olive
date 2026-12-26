@@ -114,6 +114,20 @@ podman build -f images/diagnosis/Containerfile .
 - **사용자와 쓰기:** 비root uid·gid **10002**. 이 uid가 쓸 수 있는 곳은 이미지에 없다. 파드가 `/tmp`에 emptyDir을 붙인다. 루트 파일시스템은 읽기 전용 전제다.
 - **빌드가 확인하는 것:** `image-check`가 없어야 할 실행 파일, 소유와 모드, 쓰기 가능한 곳 0개를 본다. `run-check`가 최종 이미지와 같은 파일 위에서 uid 10002로 두 프로그램을 띄워 판과 종료 코드를 본다. 최종 단계가 두 단계에서 파일을 옮기므로 검사가 실패하면 이미지가 나오지 않는다.
 
+## 작성 역할 이미지
+
+작성 역할 컨테이너가 쓸 이미지다. **아직 배포하지 않는다:** 쓰는 차트가 없어 PR에서 짓고 검사하기만 하고 레지스트리에 올리지 않는다(`.github/workflows/author-image.yaml`). 프로그램과 프로필의 설명은 `src/author/author.md`에 있다.
+
+```bash
+podman build -f images/author/Containerfile .
+```
+
+- **기반:** Dockerfile의 slim과 같은 `oven/bun`(Debian)의 파일만 `scratch`로 옮긴다. 진단 이미지와 달리 셸이 있다: Claude Code의 Bash 도구와 샌드박스가 쓴다.
+- **들이는 것:** `/opt/olive/olive-author`, 샌드박스 도구(`/usr/bin`의 bwrap, socat, git), 검증 명령의 Bun(`/opt/verifier/`). 패키지는 날짜로 고정한 Debian 보관소(`snapshot.debian.org`)에서 받아 해시로 대조한다.
+- **들이지 않는 것:** Claude Code 배포본(`/opt/claude`는 붙일 자리다), 관리 설정(`/etc/claude-code`가 있으면 작성 실행이 뜨지 않는다), kubectl, curl, ssh.
+- **사용자와 쓰기:** 비root uid·gid **10002**. 이 uid가 쓸 수 있는 곳과 setuid·setgid 파일이 이미지에 없다. 파드가 `/tmp`와 `/work`에 볼륨을 붙인다.
+- **빌드가 확인하는 것:** `image-check`가 파일과 권한을, `run-check`가 uid 10002로 도구의 판과 프로그램의 종료 코드를 본다. 샌드박스가 서는지는 빌드에서 볼 수 없다.
+
 ## 버전 고정
 
 | 무엇 | 고정하는 자리 |
@@ -124,6 +138,7 @@ podman build -f images/diagnosis/Containerfile .
 | 본체 이미지의 Alpine | `images/body/Containerfile`의 `runtime-files` FROM(태그와 digest) |
 | 본체 이미지의 컴파일 Bun | `images/body/Containerfile`의 `body-build` FROM(`.bun-version` 판의 alpine 태그와 digest. Renovate의 bun 묶음이 함께 올린다) |
 | 진단 역할 이미지의 Bun | `images/diagnosis/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest. `test/images/diagnosis-image.test.ts`가 견준다) |
+| 작성 역할 이미지의 Bun과 도구 | `images/author/Containerfile`의 FROM(Dockerfile의 slim과 같은 태그와 digest)과 `ADD --checksum` 넷. 검증 명령이 쓰는 Bun의 해시는 `src/author/commands.ts`의 표와 같아야 한다(`test/images/author-image.test.ts`가 견준다) |
 | 본체의 Claude Code | homelab 세션 파드 차트 값(이 저장소에 사본 없음. 판을 바꾸면 측정을 다시 한다, 위 "Claude Code 배포본") |
 
 Renovate가 PR을 연다(자동 병합 없음). Bun 묶음(두 FROM, `.bun-version`, `@types/bun`)은 한 PR로 온다. 손으로 올릴 때는 네 자리를 함께 바꾸고 `bun install`로 `bun.lock`을 맞춘다. digest는 레지스트리에서 태그의 이미지 인덱스 digest를 읽는다. 어긋나면 `test/pins.test.ts`와 빌드의 버전 확인이 실패한다.
@@ -216,6 +231,7 @@ src/main/
 ├── body-init.ts    # 본체 init(세션 파드 본체 컨테이너 PID 1) 진입점: 고정 인자 넷 + 출구 프록시 환경 하나 → src/body/init.ts
 ├── body-mcp.ts     # 본체의 MCP 연결기(stdio) 진입점: 표준 입출력 → src/body/mcp.ts(환경을 읽지 않는다)
 ├── diagnosis.ts    # 진단 역할 프로그램 진입점: 표준 입력의 질문 → src/diagnosis/run.ts → 표준 출력의 결과
+├── author.ts       # 작성 역할 프로그램 진입점: 표준 입력의 부탁 → src/author/run.ts → 표준 출력의 결과와 변경 묶음 파일 하나
 ├── diagnosis-mcp.ts # 진단의 조회 도구 연결기(stdio) 진입점: 고정 인자 둘(환경을 읽지 않는다)
 ├── role-agent.ts   # 역할 컨테이너의 대리 진입점: 환경 → prepare → 제어 소켓에 붙음
 ├── agent-install.ts # init 컨테이너의 대리 설치(이미지의 대리 → 공유 볼륨)와 새 세대 표식(환경을 읽지 않는다)
@@ -242,7 +258,7 @@ src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tm
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
 src/ledger-copy/    # 장부 사본 작업: 감독과의 바이트 꼴(wire.ts, 양쪽의 원천), 받기·대조(fetch.ts), R2 객체 이름·보관 판정(objects.ts), R2 포트(store.ts), 올리기·되읽기·지우기(upload.ts), 한 바퀴와 종료 코드(job.ts)
 src/observation/    # 관측 중계(환경을 읽지 않는다): 허용 리소스 표(resources.ts), 요청 대조(request.ts), 로그·지표의 요청 대조(signals-request.ts)와 시간 범위 확인(logsql.ts·metricsql.ts), 로그·지표의 답(signals-answer.ts), 나가는 요청(upstream.ts), 가림(redact.ts)과 메시지에 되풀이된 값 찾기(echoes.ts), 줄인 모드에서 아는 칸만 남기기(facts.ts), 서버와 답(relay.ts), 설명은 src/observation/observation.md
-src/author/         # 작성 역할의 코드(환경을 읽지 않는다). 원본 받기(fetch.ts), 압축본 해석(archive.ts), 작업 공간(workspace.ts, 셋의 설명은 source.md)과 고정 명령을 네트워크 없는 bwrap 안에서 돌리는 검증 샌드박스(sandbox.ts, 설명은 sandbox.md)와 작업 폴더 하나에서 Claude Code를 샌드박스를 강제한 채 한 번 돌리는 작성 실행(claude.ts·claude-settings.ts·claude-stream.ts, 설명은 claude.md), 저장소 하나에서 바뀐 파일만 담는 변경 묶음의 짓기와 읽기(bundle.ts·paths.ts·git-object.ts, 바이트의 모양은 bundle.md), 고친 작업 폴더에서 그 묶음을 만드는 결과 수집(collect.ts)과 원본과 묶음만으로 검증할 소스를 새 폴더에 다시 짓기(source.ts, 둘의 설명은 collect.md), 그 소스를 정해진 명령(commands.ts)으로 검증해 영수증을 내고 나갈 바이트의 비밀을 검사하기(verify.ts, 설명은 verify.md)다. 부르는 진입점은 없다
+src/author/         # 작성 역할의 코드(환경을 읽지 않는다). 원본 받기(fetch.ts), 압축본 해석(archive.ts), 작업 공간(workspace.ts, 셋의 설명은 source.md)과 고정 명령을 네트워크 없는 bwrap 안에서 돌리는 검증 샌드박스(sandbox.ts, 설명은 sandbox.md)와 작업 폴더 하나에서 Claude Code를 샌드박스를 강제한 채 한 번 돌리는 작성 실행(claude.ts·claude-settings.ts·claude-stream.ts, 설명은 claude.md), 저장소 하나에서 바뀐 파일만 담는 변경 묶음의 짓기와 읽기(bundle.ts·paths.ts·git-object.ts, 바이트의 모양은 bundle.md), 고친 작업 폴더에서 그 묶음을 만드는 결과 수집(collect.ts)과 원본과 묶음만으로 검증할 소스를 새 폴더에 다시 짓기(source.ts, 둘의 설명은 collect.md), 그 소스를 정해진 명령(commands.ts)으로 검증해 영수증을 내고 나갈 바이트의 비밀을 검사하기(verify.ts, 설명은 verify.md)다. 이 부품들을 한 번의 실행으로 잇는 것은 run.ts, 모델에게 주는 고정 지시는 prompt.ts, 결과의 꼴은 result.ts다(설명은 author.md)
 src/diagnosis/      # 진단 역할 프로그램과 조회 도구의 연결기(환경을 읽지 않는다). 설명은 src/diagnosis/diagnosis.md
 src/reader/         # 격리 읽기 작업자에게 넘기는 원문 묶음과 그 결과의 모양, 결과 검사기(순수 모듈), 원문을 GitHub 공개 저장소에서 모으는 수집기(collect.ts). 설명은 src/reader/reader.md. 부르는 진입점은 없다
 src/github/         # 자격 없이 GitHub의 공개 자료를 CONNECT 프록시로만 받는 한 자리(get.ts). 작성 역할의 원본 받기와 격리 읽기의 수집기가 함께 쓴다
@@ -251,6 +267,7 @@ src/secret-scan/    # 비밀 검사(scan.ts, 비밀을 뜻하는 이름은 names
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
 images/body/        # 세션 파드 본체 이미지의 Containerfile(Claude Code 배포본은 세션 파드 차트가 붙인다)
 images/diagnosis/   # 진단 역할 이미지의 Containerfile(Claude Code 배포본은 차트가 붙인다)
+images/author/      # 작성 역할 이미지의 Containerfile(Claude Code 배포본은 파드가 붙인다. 레지스트리에 올리지 않는다)
 config/diagnosis/   # 진단 역할 이미지의 /etc/claude-code에 들어가는 관리 설정
 config/claude/      # 본체 이미지의 /etc/claude-code에 들어가는 관리 설정 둘
 contracts/fixtures/v2/frontdoor/  # v2 표본(accept/, reject/)
@@ -336,7 +353,7 @@ v1을 바꾸지 않고 실행기가 정한 동작이다. 감독 작업은 이것
 제어(`runtime.ts`의 `startExecutor`). 1~8은 감독 연결 전에 실패한다. 89는 감독 소켓을 시작한 뒤(첫 TLS 연결 전 포함) 일어날 수 있다. **94**(파드 전체 재시작을 부름)는 4 뒤의 회복 대조(연결 전)와 10의 붙은 뒤 잠금(대리 `hello` 뒤 감독 소켓을 시작한 순간부터, 첫 TLS 연결 성공 전 포함)에서 난다(아래 "회복"). 2의 재료 읽기, 3의 저장소 열기, 7의 `recover`는 각각 25초(`settleWaitMs`) 안에 끝나지 않으면 그 단계의 코드(사유 `timed_out`)로 끝난다. 정각 이후에 받은 결과는 상한 타이머보다 먼저 처리돼도 성공이든 실패든 같다(아래 "기한이 있는 기다림").
 
 1. 환경 읽기(`executor.ts`의 `settingsFromEnv`). 없거나 빈 값이거나 틀리면 **81**, 그 이름 하나를 찍는다. 연결 전에 거를 수 있는 꼴은 여기서 본다: 역할은 v1 역할 이름, 인스턴스는 실행기 이름(`executor/<역할>/<인스턴스>/<저장소 ID>`)의 칸(계약의 `parsePrincipal`), 정책 revision은 v1 revision 꼴, 주소는 `IPv4:포트`, 감독 DNS 이름은 RFC 1123 호스트 이름(대문자도 받고 그대로 넘긴다. TLS 정책이 인증서 SAN과 글자 그대로 견준다), 감독 URI는 `parseIdentityUri`의 감독 신원, 파드 UID는 소문자 UUID(`store.ts`의 `POD_UID`). 저장소를 만들기 전이다.
-2. 재료 읽기: 역할 프로필 JSON(칸이 `RoleProfile`과 정확히 같고, `stdin` 칸만 없어도 되며 있으면 `"brief"`(질문을 역할 프로그램의 stdin으로 넣음), `role`이 `OLIVE_ROLE`과 같음, `revision`은 v1 revision 꼴, 대리 링크의 `start`에 실림: argv 256개·고정 env 128개 이하이고, worker가 넘기는 출력 상한(64KiB)과 가장 긴 시간 값으로 인코딩한 `start`가 틀 크기 상한(65,536바이트) 안, `cwd`와 고정 env의 `HOME`(있으면)이 작업 공간 `/tmp` 자신이거나 그 아래의 정규형 경로), 효과 서명 개인 키(Ed25519 PEM), 감독 공개 키(Ed25519, 공개 형식 PEM `PUBLIC KEY`만. 개인 키·인증서 PEM은 거절), TLS 인증서·키·신뢰 묶음. **82**.
+2. 재료 읽기: 역할 프로필 JSON(칸이 `RoleProfile`과 정확히 같고, 없어도 되는 칸은 `stdin`과 `artifact` 둘이며 `stdin`은 있으면 `"brief"`(질문을 역할 프로그램의 stdin으로 넣음), `artifact`는 있으면 `"bytes"`(결과 묶음의 바이트를 받음)이고 작성 역할(`code_author`)만 쓸 수 있음, `role`이 `OLIVE_ROLE`과 같음, `revision`은 v1 revision 꼴, 대리 링크의 `start`에 실림: argv 256개·고정 env 128개 이하이고, worker가 넘기는 출력 상한(64KiB)과 가장 긴 시간 값으로 인코딩한 `start`가 틀 크기 상한(65,536바이트) 안, `cwd`와 고정 env의 `HOME`(있으면)이 작업 공간 `/tmp` 자신이거나 그 아래의 정규형 경로, 작성 역할(`code_author`)이면 `argv`의 셋째가 `OLIVE_AGENT_SOCKET`이 든 폴더와 글자까지 같음), 효과 서명 개인 키(Ed25519 PEM), 감독 공개 키(Ed25519, 공개 형식 PEM `PUBLIC KEY`만. 개인 키·인증서 PEM은 거절), TLS 인증서·키·신뢰 묶음. **82**.
 3. 저장소 열기. **83**. 열면 곧바로 저장소 ID 줄을 남긴다(아래 "저장소 ID 기록 줄").
 4. `WorkerExecutor`(기동 대조). **84**. 그 뒤 저장소에 회복 요청이 있을 때만 회복 대조(아래 "회복"): 세대 표식이 요청 때와 같거나 읽지 못하면 닫지 않고 **94**, 요청의 실행을 닫았는데 그 결과(사건과 실행 기록)를 파일에 적지 못했거나, 앞선 기동에서 종료 영수증만 적힌 실행의 실행 기록을 그 사건으로 맞추지 못했거나, 닫기가 거절되거나 요청을 지우지 못하면 **87**(87만으로 요청이 남았는지는 정해지지 않는다. 아래 "실패 코드와 파일"). 요청이 없으면 이 단계가 없다(차례·판단이 그 전과 같다). 아래 6의 잠금 판단은 회복 대조 뒤의 장부로 한다.
 5. 대리 소켓 듣기: 지난 기동의 소켓 파일은 지우고(소켓이 아닌 파일이면 거절), bind 동안 umask `0177`, 듣기 뒤 `0606`. **85**.

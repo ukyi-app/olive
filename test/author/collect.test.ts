@@ -138,6 +138,31 @@ for (const [name, make, expected] of BAD) {
   });
 }
 
+test("결과 수집: 묶음을 짓다 거절하면 몇 번째 파일인지와 걸린 보호 규칙을 주고, 폴더를 읽다 거절하면 둘 다 없다", async () => {
+  const place = async () => {
+    const got = await collect();
+    return got.state === "rejected" ? [got.reason, got.file, got.rule] : [got.state];
+  };
+  put(work, "README.md", "hello 2\n");
+  put(work, "docs/AGENTS.md", "x\n");
+  put(work, "z.txt", "x\n");
+  expect(await place()).toEqual(["protected_path", 2, "agents.md"]);
+  rmSync(join(work, "docs/AGENTS.md"));
+  put(work, "z.txt", new Uint8Array([0, 1]));
+  expect(await place()).toEqual(["content_binary", 2, null]);
+  symlinkSync("nowhere", join(work, "link"));
+  expect(await place()).toEqual(["symlink", null, null]);
+});
+
+test("결과 수집: 기준에 있던 LFS 포인터의 실행 비트만 바꾼 것은 받는다", async () => {
+  const pointer = Buffer.from("version https://git-lfs.github.com/spec/v1\noid sha256:0\n");
+  put(work, "big.bin", pointer, 0o755);
+  const got = await collectBundle(input({ base: leavesOf([...baseFiles(), { path: "big.bin", mode: "100644", content: pointer }]) }), [], go);
+  if (got.state !== "collected") throw new Error(JSON.stringify(got));
+  const read = readBundle(got.bundle, [], REPOSITORY);
+  expect(read.ok && read.head.entries.map(({ change, path }) => [change, path])).toEqual([["mode_changed", "big.bin"]]);
+});
+
 test("결과 수집: 유닉스 소켓을 거절한다", async () => {
   using server = Bun.listen({ unix: join(work, "sock"), socket: { data() {} } });
   expect(server).toBeDefined();
