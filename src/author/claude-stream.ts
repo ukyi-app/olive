@@ -138,7 +138,7 @@ function optionsOk(options: readonly string[]): boolean {
   return fits && options.length >= min && options.length <= max && new Set(shown).size === options.length;
 }
 
-// 칸이 빠지거나 더 있거나 꼴이 다르면 null. 선택지 밖에서는 길이와 개수만 넘친 것은 자른다: 요약이 길다고 한 일을 버리지 않는다.
+// 칸이 빠지거나 더 있거나 꼴이 다르면 null. 요약과 메모는 길이와 개수만 넘치면 자른다: 요약이 길다고 한 일을 버리지 않는다.
 export function parseOutput(value: unknown): AuthorOutput | null {
   if (!isRecord(value) || !hasExactly(value, OUTPUT_SCHEMA.required)) return null;
   const { status, summary, question, options } = value;
@@ -154,7 +154,8 @@ export function parseOutput(value: unknown): AuthorOutput | null {
   return {
     status,
     summary: clip(summary, TEXT_LIMITS.summaryChars),
-    question: clip(question, TEXT_LIMITS.questionChars),
+    // 원문 그대로 넘긴다: 여기서 자르면 보이지 않는 글자가 길이를 채워 질문이 사라지고, 비밀 검사는 잘린 비밀을 알아보지 못한다. 결과가 보이는 글로 자른다.
+    question,
     options: asks ? options : [],
     checks,
     risks,

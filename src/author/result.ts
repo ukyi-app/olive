@@ -38,7 +38,7 @@ const flat = (text: string, max: number = contract.RESULT_ITEM_MAX_CHARS - LABEL
   return chars.length <= max ? chars.join("") : `${chars.slice(0, max - 1).join("")}…`;
 };
 
-// 결과를 읽는 사람의 눈에 남는 글. 이것이 같은 두 선택지는 고를 수 없고, 비면 질문이 아니다.
+// 모델의 글을 결과에 싣는 모습. 이것이 같은 두 선택지는 고를 수 없고, 비면 질문이 아니다.
 export const visible = (text: string): string => flat(withoutInvisible(text));
 
 const summaryOf = ({ outcome, stage, reason }: Ending): string => {
@@ -50,7 +50,7 @@ const summaryOf = ({ outcome, stage, reason }: Ending): string => {
 
 // forbidden은 결과의 어디에도 있으면 안 되는 값(이 역할의 자격)이다.
 export function resultOf(ending: Ending, forbidden: readonly string[]): Result {
-  const clean = (text: string) => scanText(text).verdict === "clean" && !forbidden.some((secret) => text.includes(secret));
+  const clean = (text: string) => scanText(text).verdict === "clean" && !forbidden.some((secret) => text.includes(secret) || withoutInvisible(text).includes(secret));
   const { outcome, stage, reason, path = null, file = null, rule = null, code = null, words = [], skipped, receipt, logWithheld = false, cleanup } = ending;
   const items: Result["items"] = [];
   const add = (label: string, text: string, kind: Result["items"][number]["kind"] = "finding") => void items.push({ kind, text: `${label}: ${text}` });
@@ -71,9 +71,11 @@ export function resultOf(ending: Ending, forbidden: readonly string[]): Result {
   if (skipped !== undefined && skipped.sandbox_traces.length > 0) add("sandbox_traces", flat(skipped.sandbox_traces.join(" ")));
   if (skipped !== undefined && skipped.empty_folders > 0) add("empty_folders", String(skipped.empty_folders));
   // 하나씩 깨끗한 글도 이으면 비밀의 꼴이 될 수 있어 이어서 본다.
+  // 원문과 실을 글을 모두 본다: 실을 글은 잘려서 비밀의 앞부분만 남을 수 있고, 원문은 줄을 나누는 글자가 비밀의 꼴을 끊을 수 있다.
+  const shown = words.map(visible);
   const kind = outcome === "needs_input" ? "question" : "risk";
-  if (words.length > 0 && !clean(words.join("\n"))) add("model", WITHHELD, kind);
-  else for (const word of words.map((text) => flat(text))) if (word !== "") add("model", word, kind);
+  if (![words, shown].every((texts) => clean(texts.join("\n")))) add("model", WITHHELD, kind);
+  else for (const word of shown) if (word !== "") add("model", word, kind);
   return { role: "code_author", outcome, summary: summaryOf(ending), items, refs: [] };
 }
 

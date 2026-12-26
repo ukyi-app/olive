@@ -214,6 +214,27 @@ test("되묻기: 질문과 선택지를 싣고, 비밀로 보이면 하나도 �
   expect(itemsOf((await go({ author: ask(`이것? ${plain}`) })).result, "model")).toContain(`이것? ${plain}`);
 });
 
+test("되묻기: 보이지 않는 글자를 뺀 글을 싣고, 그 글이 비밀이면 싣지 않는다", async () => {
+  // 모델의 출력이 지나는 검사까지 함께 지난다.
+  const asked = async (question: string, options: string[], token = TOKEN) => {
+    const output = parseOutput({ ...OUTPUT, status: "needs_input", question, options });
+    if (output === null) return null;
+    const { result } = await go({ author: async () => ({ kind: "finished", output }) }, { auth: { method: "subscription", token } });
+    return itemsOf(result, "model");
+  };
+  expect(await asked("질문?", ["줄 바꿈", "줄\u202e바꿈"])).toEqual(["질문?", "줄 바꿈", "줄바꿈"]);
+  // 뒤의 수는 질문의 상한을 넘는다.
+  for (const hidden of [480, 5_000]) expect([hidden, await asked(`${"\u200b".repeat(hidden)}선택?`, ["가", "나"])]).toEqual([hidden, ["선택?", "가", "나"]]);
+  // 원문에는 자격이 그대로 있지 않고, 실을 글에서 이어지거나 잘린 앞부분만 남는다.
+  const plain = "plain-role-credential-of-this-run";
+  const split = `plain-role\u202e${plain.slice("plain-role".length)}`;
+  for (const question of [`이것? ${split}`, `${"가".repeat(460)} ${split}`]) expect(await asked(question, ["가", "나"], plain)).toEqual(["withheld"]);
+  // 원문은 비밀 검사가 놓치고, 제어 문자가 빈칸이 된 글만 비밀의 꼴이다.
+  const broken = "이것? password\u0007= Winter-harbor-42";
+  expect(scanText(broken).verdict).toBe("clean");
+  expect(await asked(broken, ["가", "나"])).toEqual(["withheld"]);
+});
+
 test("남은 자식: 잠깐 남았다가 끝나면 기다렸다가 잇는다", async () => {
   let looks = 0;
   expect<unknown>((await go({ leftover: async () => (++looks <= 3 ? 1 : 0) })).end).toEqual(["completed", "output", undefined]);
