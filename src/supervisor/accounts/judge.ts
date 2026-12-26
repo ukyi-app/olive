@@ -34,6 +34,8 @@ export const RULES = {
   api_auth_failed: rule("lock", "api", true),
   access_policy: rule("wait", "subscription", false),
   subscription_billing: rule("wait", "subscription", false),
+  // 취소와 로컬 상한처럼 API 오류가 아닌 까닭으로 멈춘 턴.
+  stopped: rule("wait", "none", false),
   service_error: rule("wait", "none", false),
   request_error: rule("wait", "none", false),
   // 크레딧 소진인지 결제 장애인지 가르지 못했다. 미상 가운데 이것만 그 API를 보류하고 넘어간다.
@@ -74,12 +76,18 @@ const HOOK_CAUSES: Readonly<Record<(typeof STOP_FAILURE_ERRORS)[number], Cause>>
 // Claude Code가 API 오류를 알리려고 지어낸 assistant 줄의 모델 이름.
 export const SYNTHETIC_MODEL = "<synthetic>";
 const SPEND_LIMIT_TEXT = "You have reached your specified workspace API usage limits";
-const REGAIN = /^\. You will regain access on (\d{4}-\d{2}-\d{2}) at 00:00 UTC/;
+const REGAIN = /^\. You will regain access on (\d{4}-\d{2}-\d{2}) at 00:00 UTC(?:$|\.(?:\s|$))/;
 
 type Json = Record<string, unknown>;
 const record = (value: unknown): Json => (typeof value === "object" && value !== null ? (value as Json) : {});
+// 다른 종류의 줄은 빈 줄로 본다. 재시도 줄(system/api_retry)에도 assistant 줄과 같은 이름의 error 칸이 있다.
+const lineOf = (type: string, value: unknown): Json => (record(value).type === type ? record(value) : {});
+// 장부가 받는 시각(src/ledger/input.ts의 time)과 같은 범위다.
+export const isTime = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 
 export function judgeFailure(method: AuthMethod, signal: FailureSignal): Verdict {
+  // result나 오류 사건이 먼저 와도 훅과 종료가 남아 있다.
+  if (signal.tool !== "interactive" && signal.exit === "running") return verdict("not_final");
   if (signal.tool === "headless") return judgeHeadless(method, signal);
   // 구독은 OpenCode에, API 키는 대화형에 쓰지 않는다. 어긋난 짝의 신호로 다른 자격을 잠그지 않는다.
   if (signal.tool === "opencode" && method === "api_key") return judgeOpenCode(signal);
@@ -90,43 +98,56 @@ export function judgeFailure(method: AuthMethod, signal: FailureSignal): Verdict
 function judgeHook({ event, error }: Extract<FailureSignal, { tool: "interactive" }>): Verdict {
   if (event === "Stop") return verdict("completed");
   if (event === "UserPromptSubmit") return verdict("not_final");
-  const known = event === "StopFailure" ? STOP_FAILURE_ERRORS.find((name) => name === error) : undefined;
-  return verdict(known === undefined ? "unrecognized" : HOOK_CAUSES[known]);
+  return verdict(event === "StopFailure" ? hookCause(error) : "unrecognized");
+}
+
+function hookCause(error: unknown): Cause {
+  const known = STOP_FAILURE_ERRORS.find((name) => name === error);
+  return known === undefined ? "unrecognized" : HOOK_CAUSES[known];
 }
 
 function judgeHeadless(method: AuthMethod, signal: Extract<FailureSignal, { tool: "headless" }>): Verdict {
   const last = record(signal.last);
   // 경고, 거절, 재시도(system/api_retry)는 result가 올 때까지 끝이 아니다.
-  if (last.type !== "result") return verdict(signal.exit === "running" ? "not_final" : "no_result");
-  // subtype은 실패한 턴에도 success다.
+  if (last.type !== "result") return verdict("no_result");
+  const end = last.is_error === false ? "completed" : "api_error";
+  // subtype은 API 오류로 실패한 턴에도 success다. 다른 끝이면 assistant 줄에 남은 오류는 그 턴을 끝낸 오류가 아니다.
+  const { subtype = "success", terminal_reason: reason = end, api_error_status: status } = last;
+  if (subtype !== "success" || reason !== end) return verdict("stopped");
   if (last.is_error === false) return verdict("completed");
-  if (last.is_error !== true) return verdict("unrecognized");
-  const assistant = record(signal.assistant);
-  const { api_error_status: status } = last;
+  // API 오류로 끝나면 종료 코드가 0이 아니다. 부딪히면 어느 쪽이 맞는지 모른다.
+  if (last.is_error !== true || signal.exit !== "failed") return verdict("unrecognized");
+  const assistant = lineOf("assistant", signal.assistant);
   const authFailed = assistant.error === "authentication_failed" && status === 401;
   if (method === "subscription") {
     if (assistant.error === "rate_limit" && last.api_error === "usage_limit_reached") return verdict("usage_limit_reached", latestReset(signal.rateLimit));
-    return authFailed ? verdict("subscription_auth_failed") : unclear(status);
+    if (authFailed) return verdict("subscription_auth_failed");
+    // 같은 이름이 훅으로도 온다. 어느 쪽으로 와도 그 역할이 기다린다.
+    const cause = hookCause(assistant.error);
+    return cause === "access_policy" || cause === "subscription_billing" ? verdict(cause) : unclear(status);
   }
   if (method !== "api_key") return verdict("unrecognized");
   if (authFailed && assistant.api_error_type === "authentication_error") return verdict("api_auth_failed");
   const synthetic = record(assistant.message).model === SYNTHETIC_MODEL && assistant.is_api_error_message === true;
   const spend = synthetic && status === 400 && last.api_error_type === "invalid_request_error" ? judgeSpendText(last.result, "API Error: 400 ") : null;
   if (spend !== null) return spend;
-  if (status === 402 || assistant.error === "billing_error") return verdict("api_billing_unclear");
+  if (status === 402 || (status === 400 && assistant.error === "billing_error")) return verdict("api_billing_unclear");
   return unclear(status);
 }
 
 function judgeOpenCode(signal: Extract<FailureSignal, { tool: "opencode" }>): Verdict {
   const event = record(signal.event);
-  if (event.type !== "error") return verdict(signal.exit === "running" ? "not_final" : signal.exit === "ok" ? "completed" : "no_result");
+  if (event.type !== "error") return verdict(signal.exit === "ok" ? "completed" : "no_result");
   const { type, status, response } = record(event.error);
+  if (type === "aborted") return verdict("stopped");
+  // provider.* 밖의 상태 코드는 이 계정의 API가 준 것이 아닐 수 있다.
+  if (signal.exit !== "failed" || typeof type !== "string" || !type.startsWith("provider.")) return verdict("unrecognized");
   const body = record(record(parseJson(record(response).body)).error);
   if (type === "provider.auth" && status === 401 && body.type === "authentication_error") return verdict("api_auth_failed");
   const spend = type === "provider.invalid-request" && status === 400 && body.type === "invalid_request_error" ? judgeSpendText(body.message, "") : null;
   if (spend !== null) return spend;
-  // provider.quota는 402, 결제 코드, 등급 상한의 429를 묶은 이름이다. 셋 다 같은 계정에서 기다려서는 풀리지 않는다.
-  if (type === "provider.quota" || status === 402) return verdict("api_billing_unclear");
+  // provider.quota는 등급 상한의 429도 묶는 이름이라 결제의 근거가 아니다.
+  if (status === 402 || (status === 400 && body.type === "billing_error")) return verdict("api_billing_unclear");
   return unclear(status);
 }
 
@@ -139,17 +160,17 @@ function judgeSpendText(text: unknown, lead: string): Verdict | null {
   const day = REGAIN.exec(text.slice(prefix.length))?.[1];
   const at = Date.parse(`${day}T00:00:00Z`);
   // 달력에 없는 날(2월 30일)을 다음 달로 넘겨 읽는 해석기가 있어 되돌려 견준다.
-  const real = !Number.isNaN(at) && new Date(at).toISOString().slice(0, 10) === day;
+  const real = isTime(at) && new Date(at).toISOString().slice(0, 10) === day;
   return verdict("workspace_spend_limit", real ? at : null);
 }
 
 // 거절된 창이 모두 풀리는 가장 늦은 시각(ms). 그 가운데 하나라도 모르면 모른다. 도구의 값은 unix 초다.
 function latestReset(event: unknown): number | null {
-  const info = record(record(event).rate_limit_info);
+  const info = record(lineOf("rate_limit_event", event).rate_limit_info);
   if (info.status !== "rejected") return null;
   const windows = Object.values(record(info.unifiedWindows)).map(record);
-  const resets = [info, ...windows.filter(({ status }) => status === "rejected")].map(({ resetsAt }) => resetsAt);
-  return resets.every((at): at is number => Number.isSafeInteger(at)) ? Math.max(...resets) * 1000 : null;
+  const resets = [info, ...windows.filter(({ status }) => status === "rejected")].map(({ resetsAt }) => (isTime(resetsAt) ? resetsAt * 1000 : Number.NaN));
+  return resets.every(isTime) ? Math.max(...resets) : null;
 }
 
 function parseJson(text: unknown): unknown {

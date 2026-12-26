@@ -56,7 +56,7 @@ describe("다시 확인하는 때", () => {
 test("판정이 계정에 남기는 상태", () => {
   const hook = (error: string): FailureSignal => ({ tool: "interactive", event: "StopFailure", error });
   const after = (method: AuthMethod, signal: FailureSignal) => blockAfter(judgeFailure(method, signal), NOW, null);
-  const quota: FailureSignal = { tool: "opencode", exit: "failed", event: { type: "error", error: { type: "provider.quota" } } };
+  const quota: FailureSignal = { tool: "opencode", exit: "failed", event: { type: "error", error: { type: "provider.quota", status: 402 } } };
   const spend = { error: { type: "invalid_request_error", message: "You have reached your specified workspace API usage limits." } };
   const limit: FailureSignal = { tool: "opencode", exit: "failed", event: { type: "error", error: { type: "provider.invalid-request", status: 400, response: { body: JSON.stringify(spend) } } } };
   expect(after("subscription", hook("rate_limit"))).toEqual({ state: "limited", recheckAt: NOW + 30 * MINUTE });
