@@ -11,7 +11,7 @@
 // - 같은 input_job_id는 많아야 한 번 넣는다. 넣기 전에 저장소에 적고(inputs), 넣지 않은 것이 확실할 때만 그 기록을 영수증과 한 commit으로 지운다:
 //   기록 뒤 넣기 직전 검사에 걸렸거나, 본체 포트가 hc connect를 띄우지 않았거나(읽은 core가 끝남·바뀜, 상한·중단), hc가 넣지 않았다고 답했을 때다.
 //   그 밖의 넣었는지 모르는 끝(hc connect를 띄운 뒤의 답 없음·끊김, 제어가 다시 뜸)은 넣은 것으로 본다(두 번 넣지 않는 쪽).
-//   이미 적힌 input_job_id의 새 전달은 넣지 않고 inserted다.
+//   이미 적힌 input_job_id의 새 전달은 넣지 않고 inserted다. 앞 실행이 맡은 입력이면 그 실행을 가리킨 영수증을 앞세운다(pointFirst).
 // - 같은 전달(input_id)의 메타가 다시 오면 앞서 낸 영수증을 다시 보낸다(같은 receipt_id). 영수증은 outbox에 있어 ack까지 다시 보낸다(peer).
 // - 넣기는 하나씩 한다. 받는 일(메타·값·철회)은 넣기를 기다리지 않는다: 넣는 동안에도 같은 연결의 session_stop을 처리해야 한다.
 // - 원문은 메모리에만 있다. 받은 값 배열은 글로 읽은 뒤 0으로 채우고, 저장소·로그·영수증에는 ID·이름만 쓴다. 함정: JS 문자열은 지울 수 없다.
@@ -149,7 +149,7 @@ export class SessionInputs {
   // 값 틀을 기다리는 전달(input_id로).
   private readonly pending = new Map<string, Pending>();
   private readonly withdrawn = new Set<string>();
-  // 앞 세션이 맡았다고 한 번 답한 (실행, 입력). 다시 오면 그 답이 받아들여지지 않은 것이라 이번 실행의 영수증으로 답한다.
+  // 앞 세션이 맡았다고 한 번 답한 (실행, 입력). 다시 오면 그 답이 받아들여지지 않은 것이라 이번 실행의 영수증만 낸다.
   private readonly pointed = new Set<string>();
   private work: Promise<void> = Promise.resolve();
   // 줄에 서 있거나 돌고 있는 넣기의 수.
@@ -517,7 +517,8 @@ export class SessionInputs {
     const seen = store.input(body.input_job_id);
     if (seen !== undefined) {
       log(`세션 입력 ${body.input_id}: 이미 넣은 입력이다(input_job_id ${body.input_job_id}). 다시 넣지 않는다`);
-      if (seen.run_id !== body.run_id && this.pointFirst(body, seen.run_id, epoch)) return;
+      if (seen.run_id !== body.run_id && !this.pointFirst(body, seen.run_id, epoch)) return;
+      // 앞 실행을 가리킨 영수증을 받지 않는 감독은 이 영수증이 있어야 이 말의 원문을 다시 읽지 않고 다음 말로 간다. 그 영수증을 받은 감독은 ack만 한다.
       return this.answer(body, epoch, inserted);
     }
     const before = this.recheck(body, epoch);
@@ -710,14 +711,14 @@ export class SessionInputs {
 
   // 이 말은 앞 세션의 본체에 있다. 처음 맡은 실행을 실어 답해야 감독이 그 세션의 말로 적고, 잊을 때 그 세션의 결과를 지운다.
   // 저장소에 적지 않고 한 번만 싣는다: 그 실행을 모르는 감독은 이 봉투를 거절하며 연결을 닫으므로, 적어 두면 붙을 때마다 다시 보내 끊긴다.
-  // 답하지 않았으면 false다.
+  // 이번 실행의 영수증을 뒤이어 내도 되면 true다. 그보다 먼저 싣는다: 감독은 한 전달에 먼저 온 넣음만 장부에 적는다.
   private pointFirst(body: SessionInput, firstRunId: string, epoch: number): boolean {
     const key = `${body.run_id}/${body.input_job_id}`;
-    if (this.pointed.has(key)) return false;
+    if (this.pointed.has(key)) return true;
     // 메타를 받은 연결이 끊겼으면 싣지 못한다. 감독은 새 연결로 다시 보내고 그때 처음처럼 답한다.
-    if (this.options.epoch() !== epoch) return true;
+    if (this.options.epoch() !== epoch) return false;
     const event = this.receiptOf(body, inserted, firstRunId);
-    if (event === undefined) return false;
+    if (event === undefined) return true;
     this.pointed.add(key);
     this.options.send({ ...event, seq: 0, acked: false }, epoch);
     this.log(`세션 입력 ${body.input_id}: 앞 실행 ${firstRunId}이 맡은 입력이라고 답했다`);
