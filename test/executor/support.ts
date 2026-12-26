@@ -11,6 +11,7 @@ import { type Action, type Bodies, type Envelope, limits, sealEnvelope, type Sea
 import type { ProcessCleanup } from "../../src/executor/containment.ts";
 import { type ArtifactSpool, createArtifactSpool } from "../../src/executor/artifact-spool.ts";
 import type { BriefSource } from "../../src/executor/brief-inbox.ts";
+import type { BundleSource } from "../../src/executor/bundle-inbox.ts";
 import { bunLauncher, type Launcher, type LaunchOutcome, type SpawnedChild } from "../../src/executor/launcher.ts";
 import { REPLY_WAIT_MS } from "../../src/executor/reply-wait.ts";
 import { type Connection, ExecutorLink, type Transport } from "../../src/executor/link.ts";
@@ -374,6 +375,9 @@ export interface RigOptions {
   // 주면 프로필이 질문을 stdin으로 받는 역할이 된다.
   briefs?: BriefSource;
   briefWaitMs?: number;
+  // 주면 프로필이 변경 묶음을 파일로 받는 역할이 된다(briefs와 함께, role은 pr_review).
+  bundles?: BundleSource;
+  bundleWaitMs?: number;
   role?: RoleProfile["role"];
   // 역할이 낸 것으로 칠 결과 묶음(또는 받지 못한 까닭). 띄우기의 결과에 끼워 넣는다. 원격이면 가짜 대리가 이것을 링크로 올린다.
   artifact?: LaunchOutcome["artifact"];
@@ -420,10 +424,13 @@ export async function rig(options: RigOptions = {}): Promise<Rig> {
       ...fakeProfile(options.mode ?? "complete", cwd, options.extraEnv, options.role),
       ...(options.briefs === undefined ? {} : { stdin: "brief" as const }),
       ...(options.carries ? { artifact: "bytes" as const } : {}),
+      ...(options.bundles === undefined ? {} : { inputFile: "bundle" as const }),
     },
     ...(options.carries ? { artifacts: options.spool ?? createArtifactSpool(dir) } : {}),
     briefs: options.briefs,
     briefWaitMs: options.briefWaitMs,
+    bundles: options.bundles,
+    bundleWaitMs: options.bundleWaitMs,
     policyRevision: "policy-r1",
     store,
     signingKey: executorKeys.privateKey,

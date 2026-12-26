@@ -8,9 +8,11 @@
 // - 경로에 파일이 이미 있으면 듣지 못한다(지우지 않는다). 지난 실행의 소켓을 지우는 일은 조립이 정한다.
 // - Bun의 socket.write는 다 쓰지 못하면 쓴 만큼만 돌려준다. 나머지는 이 파일의 사본으로 쥐고 drain에서 이어 쓰며, 다 쓴 사본은 0으로 채운다
 //   (값 틀이 섞여 있을 수 있다). 쥔 양이 상한을 넘으면 그 연결을 닫는다.
+import { ARTIFACT_FRAMES_MAX_BYTES } from "../transport/artifact.ts";
 import type { AgentLinkSession, AgentLinkTransport, RemoteAgent } from "./remote-agent.ts";
 
 // 다 못 쓴 바이트를 쥐는 상한. 링크의 말은 작고(봉투 64KiB, 값 틀 16KiB) 대리가 읽지 않으면 그 연결은 이미 이상하다.
+// 변경 묶음의 조각은 한 번에 오므로, 조각이 밀린 때부터 큐가 빌 때까지만 묶음 하나의 틀만큼 더 쥔다. 조각이 없는 링크의 상한은 이 값 그대로다.
 const PENDING_MAX_BYTES = 256 * 1024;
 
 // 연결 하나의 소켓에서 이 파일이 쓰는 면.
@@ -69,6 +71,7 @@ interface Peer {
   session: AgentLinkSession | null;
   pending: Uint8Array[];
   pendingBytes: number;
+  maxPending: number;
   open: boolean;
 }
 
@@ -110,11 +113,12 @@ export function listenForAgent(agent: RemoteAgent, options: AgentListenerOptions
       peer.pendingBytes -= head.length;
       head.fill(0);
     }
+    peer.maxPending = PENDING_MAX_BYTES;
     return true;
   };
 
   const transportOf = (peer: Peer): AgentLinkTransport => ({
-    write: (bytes) => {
+    write: (bytes, piece = false) => {
       if (!peer.open) throw new Error("closed");
       if (peer.pending.length === 0) {
         const wrote = peer.socket.write(bytes);
@@ -126,14 +130,15 @@ export function listenForAgent(agent: RemoteAgent, options: AgentListenerOptions
         peer.pending.push(copyOf(bytes));
         peer.pendingBytes += bytes.length;
       }
-      if (peer.pendingBytes > PENDING_MAX_BYTES) throw new Error("backlog");
+      if (piece) peer.maxPending = PENDING_MAX_BYTES + ARTIFACT_FRAMES_MAX_BYTES;
+      if (peer.pendingBytes > peer.maxPending) throw new Error("backlog");
     },
     close: () => shut(peer),
   });
 
   const handlers: UnixHandlers = {
     open: (socket) => {
-      const peer: Peer = { socket, session: null, pending: [], pendingBytes: 0, open: true };
+      const peer: Peer = { socket, session: null, pending: [], pendingBytes: 0, maxPending: PENDING_MAX_BYTES, open: true };
       peers.set(socket, peer);
       peer.session = agent.connect(transportOf(peer));
       if (peer.session === null) shut(peer);
