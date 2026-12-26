@@ -24,10 +24,10 @@
 | `request` | 부탁, 저장소, 자격의 종류를 본다 | `request_invalid`, `repository_refused`, `auth_not_subscription` |
 | `source` | 작업 볼륨을 비우고, 압축본을 받아 풀고, 트리를 견준다 | `work_root_invalid`(볼륨의 경로가 없거나 링크를 지난다. 비우지 않았다), `work_not_cleared`, 그리고 `source.md`의 까닭(`tree_mismatch` 등) |
 | `author` | Claude Code를 한 번 돌린다 | `needs_input`, `cannot_complete`, `rate_limit`·`billing`(`code:`는 풀리는 시각), `login_failed`, `refused`, `timed_out`, `cancelled`, `mismatch_<무엇>`, 그리고 `claude.ts`의 `NotStarted`와 `claude-stream.ts`의 `Failure` |
-| `processes` | 남은 프로세스가 0개가 되기를 3초까지 기다린다. 수집 앞과 끝의 정리에서 본다 | `author_running`, `author_unknown`(세지 못했다) |
+| `processes` | 남은 프로세스가 0개가 될 때까지 3초 동안 다시 센다. 이미 시작한 계수는 3초가 지나도 끝까지 기다린다. 수집 앞과 끝의 정리에서 본다 | `author_running`, `author_unknown`(세지 못했다) |
 | `collect` | 바뀐 것만 묶음으로 만든다 | **`no_changes`**(실패가 아니다), 그리고 `collect.md`의 까닭 |
 | `verify` | 원본과 묶음으로 새 폴더를 짓고 시험을 돌린다 | `command_failed`(`code:`는 종료 코드), `command_timed_out` 등 영수증의 `outcome`, 그리고 `verify.md`의 까닭(`secret_in_file` 등) |
-| `output` | 작업 볼륨을 비우고 묶음 파일을 쓴다 | 없으면 통과다. `work_not_cleared`, `bundle_not_written`, `cancelled` |
+| `output` | 작업 볼륨을 비우고 묶음 파일을 쓴다. 쓰는 동안 취소되면 쓴 파일을 지운다 | 없으면 통과다. `work_not_cleared`, `bundle_not_written`, `cancelled` |
 
 **원본을 받기 시작한 뒤에는 어떻게 끝나든 같은 정리를 한 번 지난다.** 남은 프로세스가 0개인 것을 보고 작업 볼륨을 비운다. 프로세스가 남았거나 세지 못했으면 비우지 않는다: 지우는 동안 쓸 수 있다.
 
