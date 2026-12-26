@@ -98,6 +98,27 @@ export interface AccountCandidates {
   readonly manual: AccountPick | null;
 }
 
+// 계정 표 셋(상태, 거절, 수동 선택)의 모든 줄. 막는 것이 없는 줄(block이 null)과 푼 거절(releasedAt이 있음)도 싣는다.
+export interface AccountView {
+  readonly states: readonly {
+    readonly account: string;
+    readonly method: AccountMethod;
+    readonly block: AccountBlock | null;
+    readonly cause: string | null;
+    // 막는 상태가 없으면 null이다.
+    readonly failedAt: number | null;
+    readonly lastSuccessAt: number | null;
+  }[];
+  readonly refusals: readonly {
+    readonly account: string;
+    readonly method: AccountMethod;
+    readonly cause: string;
+    readonly releasedAt: number | null;
+    readonly block: Extract<AccountBlock, { state: "waiting" }>;
+  }[];
+  readonly picks: readonly { readonly seat: AccountSeat; readonly manual: AccountPick }[];
+}
+
 // 실행 줄이 고정한 계정과 역할.
 export interface RunAccount {
   readonly runId: string;
@@ -264,7 +285,7 @@ const refusalOf = (row: RefusalRow) =>
     need(fits(row.method, "waiting", row.cause), "거절의 까닭");
     const releasedAt = maybe(row.released_at, (value) => time(value, "released_at"));
     need(releasedAt === null || releasedAt >= since, "거절보다 이른 해제");
-    return { account: accountOf(row.account), method: methodOf(row.method), releasedAt, block: { state: "waiting" as const, seat: seatOf(row.seat), since } };
+    return { account: accountOf(row.account), method: methodOf(row.method), cause: row.cause, releasedAt, block: { state: "waiting" as const, seat: seatOf(row.seat), since } };
   });
 
 const pickOf = (row: PickRow) =>
@@ -277,19 +298,30 @@ const pickOf = (row: PickRow) =>
 
 const keyOf = (ref: { account: string; method: string }) => `${ref.account}/${ref.method}`;
 
-// 등록 목록에 없는 계정의 줄도 꺼진 계정으로 싣는다. 빼면 그 계정의 거절이 사라져 거절당한 역할이 다음 계정으로 간다.
-export function readCandidates(db: Database, { seat, registered }: AccountCandidatesInput): AccountCandidates {
-  const entries = new Map(registered.map((entry) => [keyOf(entry), { ...entry, blocks: [] as AccountBlock[] }]));
+// 한 동기 구간에서 부른다. 표 셋을 읽는 사이에 다른 쓰기가 끼면 상태와 선택이 서로 다른 때의 것이 된다.
+export function readAccountView(db: Database): AccountView {
   const states = (db.query("SELECT * FROM account_states ORDER BY account, method").all() as StateRow[]).map(stateOf);
-  const refusals = (db.query("SELECT * FROM account_refusals ORDER BY account, method, seat").all() as RefusalRow[]).map(refusalOf).filter((row) => row.releasedAt === null);
-  for (const { account, method, block } of [...states, ...refusals]) {
+  const refusals = (db.query("SELECT * FROM account_refusals ORDER BY account, method, seat").all() as RefusalRow[]).map(refusalOf);
+  const picks = (db.query("SELECT * FROM account_picks ORDER BY seat").all() as PickRow[]).map(pickOf);
+  return {
+    states: states.map(({ account, method, block, cause, failedAt, lastSuccessAt }) => ({ account, method, block, cause, failedAt: block === null ? null : failedAt, lastSuccessAt })),
+    refusals,
+    picks,
+  };
+}
+
+export const readCandidates = (db: Database, input: AccountCandidatesInput): AccountCandidates => candidatesIn(readAccountView(db), input);
+
+// 등록 목록에 없는 계정의 줄도 꺼진 계정으로 싣는다. 빼면 그 계정의 거절이 사라져 거절당한 역할이 다음 계정으로 간다.
+export function candidatesIn(view: AccountView, { seat, registered }: AccountCandidatesInput): AccountCandidates {
+  const entries = new Map(registered.map((entry) => [keyOf(entry), { ...entry, blocks: [] as AccountBlock[] }]));
+  for (const { account, method, block } of [...view.states, ...view.refusals.filter((row) => row.releasedAt === null)]) {
     if (block === null) continue;
     const entry = entries.get(keyOf({ account, method })) ?? { account, method, enabled: false, blocks: [] };
     entry.blocks.push(block);
     entries.set(keyOf(entry), entry);
   }
-  const picks = (db.query("SELECT * FROM account_picks ORDER BY seat").all() as PickRow[]).map(pickOf);
-  return { accounts: [...entries.values()], manual: picks.find((row) => row.seat === seat)?.manual ?? null };
+  return { accounts: [...entries.values()], manual: view.picks.find((row) => row.seat === seat)?.manual ?? null };
 }
 
 export function readGrant(db: Database, account: string): AccountGrant | null {
