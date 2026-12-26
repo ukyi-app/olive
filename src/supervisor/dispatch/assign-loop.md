@@ -30,14 +30,14 @@ AssignLoopPolicy = {
 }
 
 TickResult =
-  | { kind: "not_run", reason: "malformed_now" | "intake_closed" | "stop_generation_unknown" | "policy_rejected" }
-  | { kind: "not_run", reason: "read_unknown", read: LoopRead }
+  | { kind: "not_run", reason: "malformed_now" | "intake_closed" | "stop_generation_unknown" | "policy_rejected", closed?: StartOutcome[] }
+  | { kind: "not_run", reason: "read_unknown", read: LoopRead, closed?: StartOutcome[] }
   | { kind: "ran", starts: StartOutcome[], requests: RequestOutcome[], halted: "intake_closed" | "beat_closed" | "threw" | null, haltedAt: HaltedAt | null }
 
 HaltedAt = { step: "start", runId: string } | { step: "assign", ref: string }
 ```
 
-`LoopRead`는 `waiting_requests`, `candidates`, `withheld`, `queue_view`, `runs`, `slot_holds`, `inputs`다. `halted`와 `haltedAt`은 아래 "박자가 멈출 때".
+`LoopRead`는 `waiting_requests`, `candidates`, `withheld`, `queue_view`, `runs`, `slot_holds`, `inputs`다. `halted`와 `haltedAt`은 아래 "박자가 멈출 때". `closed`는 새 일을 하지 못한 박자가 닫은 대기 실행(`author_off`, `review_off`)이고, 없으면 칸이 없다.
 
 | 부탁마다 (`RequestOutcome`) | 뜻 |
 |---|---|
@@ -59,7 +59,12 @@ HaltedAt = { step: "start", runId: string } | { step: "assign", ref: string }
 | `start_failed` + `failure` | `random_unavailable`(장부를 부르지 않음), `threw`, `malformed_answer`. 적혔는지 모르므로 지시를 만들지 않았다 |
 | `withheld` + `reason`, `executorId` | 이 호출은 `startRun`을 부르지 않았다(장부 쓰기·난수·송신 0, 그 실행을 `queued`에서 바꾸지 않았다). `listed`: 지정 실행기가 맡기지 않을 실행기다(`executorId`가 그 이름). `executor_unknown`: 실행 줄의 지정 실행기가 작업자 실행기 주체 이름으로 읽히지 않았다(집합이 비어 있어도). `withheld_unknown`: `startRun` 직전에 다시 읽은 집합이 모름이다. 이 둘은 `executorId: null`. `policy_mismatch`: 지정 실행기가 기대와 다른 정책 revision으로 인사해 있다(`executorId`가 그 이름) |
 | `policy_stale` + `closed` | 실행 줄의 정책 revision이 감독의 지금 기대와 다르다. 이 호출은 `startRun`을 부르지 않고 `recordStopInstruction`으로 그 대기 실행을 `not_started`로 닫았다(자리가 풀린다). `closed`가 거짓이면 닫기를 적지 못했고 다음 박자가 다시 한다 |
+| `bundle_unread` | 자체 리뷰가 볼 묶음을 지금은 읽지 못했다. `startRun`을 부르지 않았고 다음 박자가 다시 읽는다 |
+| `bundle_unusable` + `reason`, `closed` | 그 묶음이 보관소에 없거나(`missing`) 지문이 다르다(`mismatch`). 위와 같이 닫았다 |
+| `review_off` + `closed` | 자체 리뷰의 대기 실행인데 이 감독이 리뷰를 맡기지 않거나 지정 실행기의 활성 등록이 없다. 위와 같이 닫았다 |
 | `author_off` + `closed` | 작성(`code_author`)의 대기 실행인데 정책에 작성의 실행 계획이 없거나 지정 실행기의 활성 등록이 없다. `policy_stale`과 같은 길로 닫았다. 시작 후보가 아닌 대기 줄도 닫는다 |
+| `executor_absent` + `closed` | 작성이나 자체 리뷰인데 지정 실행기가 지금 붙어 있지 않다. `startRun`을 부르지 않고 위와 같이 닫았다 |
+| `candidates_unknown` | 작성이나 자체 리뷰의 지정 실행기가 붙어 있는지 지금은 읽지 못했다. `startRun`을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다 |
 | `not_worker` | 세션 후보다. 세션 실행의 시작은 세션 박자(`session-loop.md`)가 장부의 `startSession`으로 하고 이 박자는 내지 않는다 |
 
 결과에는 원문·자격 참조의 값·봉투·서명·nonce가 없다(시험이 결과의 JSON에 자격 digest와 서명이 없음을 본다). 부르는 쪽은 이 목록으로 기록과 지표를 만든다.
@@ -69,10 +74,10 @@ HaltedAt = { step: "start", runId: string } | { step: "assign", ref: string }
 1. `now`가 장부의 시각 꼴(양의 안전 정수 ms)이 아니면 `malformed_now`.
 2. **쓰기 전의 읽기.** 접수(`intakeOpen()`이 `true`가 아니면 `intake_closed`), 정지 세대(0 이상의 안전 정수가 아니면 `stop_generation_unknown`), 대기 부탁 목록, 후보 연결, 맡기지 않을 실행기(항목이 모두 작업자 실행기 주체 이름이 아니면 `withheld`, 아래 "맡기지 않을 실행기"), 시작 판단의 읽기 넷(`queueView`, `listRuns`, `slotHolds`, `listInputs`)을 이 차례로 읽는다. 하나라도 `known`이 불리언 `true`가 아니거나 던지거나 꼴이 틀리면(배열이 아님, 객체가 아닌 항목) 그 이름으로 `read_unknown`이다. `listRuns`의 대기 실행에 대한 `queueView`의 시작 불가 사유(`startBar`)는 명시적 `null`이거나 장부가 정한 이름(`StartBar`)이어야 하고, 줄이 없거나(두 읽기가 어긋남) 칸이 빠졌거나 다른 값이면 `queue_view`다. 이 검사는 행마다 본 범위에서다: 같은 실행의 `queueView` 행이 여럿이면 마지막 행만 보므로, 앞 행의 틀린 사유는 뒤의 정상 행에 가려져 시작이 불릴 수 있다(실제 장부는 한 실행에 한 행을 낸다). 읽기의 답은 받았으나 그 행을 해석하다 던지면(행의 칸 getter, 배열의 빈 원소) 구별된 결과 없이 박자가 예외로 끝난다(아래 "박자가 멈출 때").
 3. 그 읽기로 `planNext`의 입력을 만들어 부른다. 출처를 나누지 못한 입력(`originOf`가 `undefined`)은 넣지 않아 그 실행이 `input_unknown`으로 보류된다. `planNext`가 정책 검사에서 던지면 `policy_rejected`다.
-4. **시작.** 먼저 맡길 수 없게 된 작성의 대기 실행을 닫는다(`author_off`, 줄마다 접수를 다시 본다). 그다음 `planNext`의 후보마다: 세션이면 `not_worker`. 작업자면 접수를 다시 보고(닫혔으면 `halted`), 맡기지 않을 실행기를 다시 읽어 그 실행의 지정 실행기와 대조하고(걸리면 `withheld`, 그 실행은 건너뛴다), 난수 포트로 요청 ID를 만들어 `startRun`. 성공 답을 받은 뒤에만 `startDraft`(장부의 실행 줄, 그 요청 ID, 박자의 정지 세대, 장부의 `issuedAt`) → `sealDraft` → 송신 표식 → `sink.send`. 표식과 송신은 공유 함수 `sendInstruction`(`send-gate.md`) 하나로 하고, 표식은 `startRun`을 부른 그 장부 객체로 봉투의 실행·요청 ID를 봉한 시각(아래 "시각")에 적는다. 표식이 `ok`가 아니면 싣지 않는다(`start_unmarked`). 거절·예외이면 지시를 만들지 않는다. 성공 답은 초안에 필요한 칸(실행 줄과 `issuedAt`)만 검증하고, 이 모듈이 쓰지 않는 칸(성공 답의 별도 `credential` 등)은 보지 않는다.
+4. **시작.** 먼저 맡길 수 없게 된 작성과 자체 리뷰의 대기 실행을 닫는다(`author_off`, `review_off`). 그다음 `planNext`의 후보마다: 세션이면 `not_worker`. 작업자면 접수를 다시 보고(닫혔으면 `halted`), 맡기지 않을 실행기를 다시 읽어 그 실행의 지정 실행기와 대조하고(걸리면 `withheld`, 그 실행은 건너뛴다), 작성과 자체 리뷰면 후보 연결을 다시 읽어 그 실행기가 붙어 있는지 보고(없으면 닫는다), 난수 포트로 요청 ID를 만들어 `startRun`. 성공 답을 받은 뒤에만 `startDraft`(장부의 실행 줄, 그 요청 ID, 박자의 정지 세대, 장부의 `issuedAt`) → `sealDraft` → 송신 표식 → `sink.send`. 표식과 송신은 공유 함수 `sendInstruction`(`send-gate.md`) 하나로 하고, 표식은 `startRun`을 부른 그 장부 객체로 봉투의 실행·요청 ID를 봉한 시각(아래 "시각")에 적는다. 표식이 `ok`가 아니면 싣지 않는다(`start_unmarked`). 거절·예외이면 지시를 만들지 않는다. 성공 답은 초안에 필요한 칸(실행 줄과 `issuedAt`)만 검증하고, 이 모듈이 쓰지 않는 칸(성공 답의 별도 `credential` 등)은 보지 않는다.
 5. **잇기.** 대기 부탁마다 목록의 순서로: 사실 포트, (정책에 작성의 실행 계획이 있을 때만) 시작 판단의 읽기 넷 다시, 접수·맡기지 않을 실행기·후보 연결의 다시 읽기, 그 실행기를 뺀 후보로 자격 없이(`credential: null`) `pickAssignment`. 그 답이 `credential_unknown`(자격 앞의 검사를 통과한 후보와 고정 계정이 있다)일 때만 자격 포트를 부르고, 접수·맡기지 않을 실행기·후보 연결을 다시 읽어 그 자격으로 처음부터 다시 고른다. 다른 답이면 자격 포트를 부르지 않고 그 답이 그 부탁의 결과다. `assign`이면 고른 실행기를 같은 집합과 한 번 더 대조하고, 걸리지 않으면 난수 포트로 실행 ID를 만들어 `assignToolRequest`. 어느 답이든 그 부탁만의 결과이고 다음 부탁을 본다.
 
-2의 읽기에서 1~5의 어느 쓰기도 부르지 않는다. 읽기 하나라도 닫힘·모름·틀림이면 그 박자에는 잇기도 시작도 없다.
+2의 읽기에서 1~5의 어느 쓰기도 부르지 않는다. 읽기 하나라도 닫힘·모름·틀림이면 그 박자에는 잇기도 시작도 없다. 그때 부르는 쓰기는 하나다: 맡길 수 없게 된 작성과 자체 리뷰의 대기 실행을 닫는 것(아래 "맡기지 않을 실행기"의 `author_off`). 정지 세대나 실행 목록을 모르면 그것도 부르지 않는다.
 
 ### 박자가 멈출 때
 
@@ -111,7 +116,8 @@ HaltedAt = { step: "start", runId: string } | { step: "assign", ref: string }
 - **지정 실행기를 확인할 수 없으면 시작하지 않는다.** 실행 줄의 `executorId`가 작업자 실행기 주체 이름이 아니면(빠짐, 빈 문자열, 꼴이 틀림, 읽다 던짐) 집합이 비어 있어도 `executor_unknown`이다. 이름을 모르면 그 실행기가 집합에 있는지 가릴 수 없고, 시작 지시를 받을 쪽도 모른다. 빈 집합의 박자는 이 입력이 없을 때와 같되 이 한 곳만 다르다: 이 입력이 없으면 그런 실행도 시작되지만, 여기서는 시작하지 않는다(닫는 쪽). 실제 장부는 작업자 실행에 그 역할의 작업자 실행기 이름만 적으므로(배정의 입력 검사) 정상 행에서는 달라지는 것이 없다.
 - **정책이 다른 실행기의 대기 실행도 시작하지 않는다(`policy_mismatch`).** 새 부탁은 고르기가 인사의 정책 revision을 대조하지만, 배정된 뒤 실행기가 다른 정책으로 다시 붙은 대기 실행은 고르기를 지나지 않는다. 박자 처음에 읽은 후보 연결에서 기대(`policy.assignment.expected.policy_revision`)와 다른 작업자의 이름(`mismatchedWorkers`)을 모아 `startRun` 앞에서 집합 다음에 대조한다. 붙지 않은 실행기는 어긋난 것으로 세지 않는다. 그 뒤에 바뀐 인사와 재전송은 내보내기 포트의 몫이다(`runtime/boot.md` 정한 것 13).
 - **줄에 적힌 정책이 감독의 기대와 다른 대기 실행은 닫는다(`policy_stale`).** 시작 지시는 배정 때 적은 값을 싣고 실행기는 정책이 다른 지시를 답 없이 버린다. 그래서 정책을 올려 감독을 다시 띄운 뒤에 남은 대기 실행은 새 정책의 실행기가 붙어도 시작되지 않고, 보내면 자리만 쥔다. 지정 실행기가 붙어 있는지와 상관없이 닫는다. 정책이 맞는 줄은 위 항목대로 대기에 둔다: 그 실행기가 맞는 정책으로 다시 붙으면 시작할 수 있다.
-- **맡길 수 없게 된 작성의 대기 실행은 닫는다(`author_off`).** 시작을 적으면 받을 실행기가 없어 종료 근거가 오지 않고, 그 실행이 작업자 자리를 쥔다. 작성에만 건다: 다른 역할의 대기 실행은 등록이 빠져도 시작을 적는다. 실행 줄의 지정 실행기를 읽지 못하면 등록이 없다고 볼 근거가 없어 닫지 않는다.
+- **맡길 수 없게 된 작성과 자체 리뷰의 대기 실행은 닫는다(`author_off`, `review_off`).** 시작을 적으면 받을 실행기가 없어 종료 근거가 오지 않고, 그 실행이 작업자 자리를 쥔다. 다른 역할의 대기 실행은 등록이 빠져도 시작을 적는다. 실행 줄의 지정 실행기를 읽지 못하면 등록이 없다고 볼 근거가 없어 닫지 않는다. **접수가 닫혔거나 다른 읽기가 모름인 박자에서도 닫는다:** 끄는 동안 접수가 닫힌 감독이 이 줄을 남기면, 그 역할을 모르는 앞 이미지로 되돌렸을 때 그 감독이 시작을 적는다. 닫기는 새 일을 열지 않는다.
+- **지정 실행기가 끊긴 작성과 자체 리뷰의 대기 실행은 닫는다(`executor_absent`).** 붙지 않은 실행기에 시작을 적으면 지시는 실리지 않고 송신 표식만 남는다. 재전송 전에 감독이 다시 뜨면 자동 닫기(`unreceived.md`)가 다른 열기의 표식을 보고 거절하므로, 관리자가 풀 때까지 자리가 묶인다. 닫은 실행은 시작한 적이 없는 것이 확실하다. **진단에는 걸지 않는다:** 진단의 대기 실행은 실행기가 없어도 시작을 적고 재전송이 잇는다. 그래서 진단에는 위의 순서가 남는다(아래 "남는 한계").
 - **대기열의 맨 앞이 막히면 그 박자에는 어떤 작업자도 시작하지 않는다.** `planNext`는 작업자 슬롯 하나에 후보 하나를 낸다. 그 후보가 막히면(`withheld`) 이 박자는 그 실행을 건너뛰고, 대기열을 다시 계산해 다음 실행을 고르지 않는다. 그래서 그 실행이 시작 후보로 계속 뽑히는 동안 다른 실행기의 대기 실행도 시작되지 않는다(닫는 쪽). 그 실행기가 집합에서 빠지거나, 그 실행이 취소되는 등으로 `planNext`가 다른 후보를 내면 풀린다. 대기열의 순서 규칙은 `planNext`의 몫이라 이 박자가 바꾸지 않는다(아래 "남는 한계").
 
 ## 앞의 실행이 자리를 놓을 때까지
@@ -173,6 +179,9 @@ HaltedAt = { step: "start", runId: string } | { step: "assign", ref: string }
 
 - **시작을 장부에 적은 뒤 내보내기 포트가 기다리는 동안 그 실행기가 맡기지 않을 실행기 집합에 들어오면, 이미 만든 시작 봉투가 그 실행기에 실린다.** 이 박자의 판정은 `startRun` 직전이고 그때는 그 실행기가 집합에 없었다. 내보내기 포트를 부른 뒤 실제로 싣기까지의 사이는 이 박자가 보지 않으며, 포트를 부르기 전에 한 번 더 읽어도 그 사이는 남는다. 막는 자리는 내보내기 포트다(아래 "뒤 조각이 지킬 것").
 - **대기열 맨 앞이 막힌 실행기의 실행이면 그동안 어떤 작업자도 시작하지 않는다.** 시작 후보의 판단(`planNext`)이 작업자 후보를 하나만 내기 때문이다. 이 입력이 없으면 맨 앞 실행이 시작되어 슬롯을 쥐므로 뒤 실행이 기다리는 것은 같지만, 여기서는 아무 작업자도 시작하지 않은 채 기다린다. 막힌 후보 다음의 실행을 고를지는 뒤의 설계이고, 고른다면 같은 입력으로 공정성과 작업자 슬롯 하나의 보장을 함께 시험한다.
+
+- **진단의 실행기가 끊긴 사이 시작을 적고, 그 시작을 다시 보내기 전에 감독이 다시 뜨면 자리가 스스로 풀리지 않는다.** 실행은 `unknown_running`이 되고 자동 닫기는 `sent_by_other_open`으로 거절한다. 관리자가 `close-unconfirmed`로 닫는다(README "자리 풀기"). 감독이 다시 뜨지 않으면 자동 닫기가 푼다.
+- **끊긴 것을 감독이 아직 모르는 연결에 작성이나 자체 리뷰의 시작을 실으면 같은 일이 남는다.** 연결 표에는 붙어 있는 것으로 보인다.
 
 ## 뒤 조각이 지킬 것
 

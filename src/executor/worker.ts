@@ -36,6 +36,7 @@ import { ARTIFACT_PIECE_MAX_BYTES } from "../transport/framing.ts";
 import type { ArtifactSpool } from "./artifact-spool.ts";
 import type { BriefSource } from "./brief-inbox.ts";
 import type { BundleSource } from "./bundle-inbox.ts";
+import { type DeadlineClock, untilDeadline } from "./deadline.ts";
 import type { ProcessCleanup } from "./containment.ts";
 import { bunLauncher, type Launcher, type LaunchOutcome } from "./launcher.ts";
 import type { LinkPeer } from "./link.ts";
@@ -151,6 +152,15 @@ interface Active {
   exitedAt: number | null;
   done: Promise<void>;
 }
+
+// 상한 타이머와 같은 시간 기준의 단조 시계.
+const MONOTONIC: DeadlineClock = {
+  monoNow: () => performance.now(),
+  setTimer(ms, fire) {
+    const timer = setTimeout(fire, ms);
+    return () => clearTimeout(timer);
+  },
+};
 
 export type IntakeClosed = "stop_generation_unsaved" | "store_unavailable" | "store_inconsistent";
 
@@ -501,13 +511,19 @@ export class WorkerExecutor implements LinkPeer {
       }
       const bundles = this.bundles;
       if (bundles !== null) {
-        bundle = await abortable(() => bounded(bundles.take(runId), this.options.bundleWaitMs ?? BUNDLE_WAIT_MS, null), signal).catch(() => null);
+        // 함정: 타이머와 견주기만 하면 이벤트 루프가 밀렸을 때 상한 뒤에 온 묶음이 이긴다. 시각으로 판정한다.
+        const limit = MONOTONIC.monoNow() + (this.options.bundleWaitMs ?? BUNDLE_WAIT_MS);
+        const taken = await untilDeadline(bundles.take(runId), limit, MONOTONIC, signal);
+        bundle = taken.kind === "done" ? taken.value : null;
         const waited = this.launchBlocked(runId, active);
         if (bundle === null) return this.withoutBundle(runId, waited);
         if (waited !== null) return this.notStarted(runId, waited);
       }
-      value = await abortable(() => this.options.credentials.take(runId, record.credential_digest, signal), signal).catch(() => null);
+      // 묶음이 거절되면 자격을 기다리지 않는다. 그 실행은 띄우지 않을 것이 정해졌고, 기다리는 동안 하나뿐인 자리를 쥔다.
+      const wanted = bundles === null ? signal : AbortSignal.any([signal, bundles.refused(runId)]);
+      value = await abortable(() => this.options.credentials.take(runId, record.credential_digest, wanted), wanted).catch(() => null);
       const after = this.launchBlocked(runId, active);
+      if (bundles !== null && bundles.refusal(runId) !== null) return this.withoutBundle(runId, after);
       if (after !== null) return this.notStarted(runId, after);
       if (value === null || !credentialMatches(value, record.credential_digest)) return this.notStarted(runId, "failed");
       const text = credentialText(value);

@@ -9,7 +9,7 @@ import { assignmentFrom } from "../../../src/supervisor/runtime/assign-policy.ts
 import { TEST_T1_REQUEST, testAssignPolicy } from "../../../src/supervisor/runtime/test-assign.ts";
 import type { WriteFrameOptions } from "../../../src/supervisor/transport/server.ts";
 import { createFrameDecoder } from "../../../src/transport/framing.ts";
-import { digest, id, must } from "../../ledger/helpers.ts";
+import { digest, id, must, worker } from "../../ledger/helpers.ts";
 import { executorKey, FILES, WALL, world } from "./boot-world.ts";
 
 const DIAGNOSIS = "executor/diagnosis/0/store-a";
@@ -195,6 +195,17 @@ test("이미 배정된 대기 실행의 정책이 감독의 지금 기대와 다
   const next = t.assigned(OTHER, { owner: id(), dedupeKey: "start:next" });
   await t.pass(1_000);
   expect(t.starts().map((e) => (e.body as { run_id: string }).run_id)).toEqual([next]);
+  await t.end();
+});
+
+test("접수가 닫힌 채여도 리뷰를 맡기지 않는 감독은 대기 리뷰를 닫고, 그 사실을 assign_held 한 줄로 남긴다", async () => {
+  const t = await boot();
+  t.hooks.ports = (ports) => ({ ...ports, intake: { stopGeneration: () => ports.intake.stopGeneration(), intakeOpen: () => false } });
+  await t.open();
+  const { runId } = must(t.w.opened!.admitRun(worker({ role: "pr_review", executorId: "executor/pr_review/3/store-r", now: t.w.wall, deadlineAt: t.w.wall + 600_000 }))).run;
+  await t.pass(1_000);
+  expect([t.state(runId), t.starts()]).toEqual(["not_started", []]);
+  expect(t.named("assign_held")).toEqual([{ runId, reason: "review_off", closed: true }]);
   await t.end();
 });
 
