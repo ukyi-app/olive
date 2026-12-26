@@ -130,7 +130,7 @@ export function createConnector(deps: ConnectorDeps) {
     const made = toMaterial(read, built.query, Math.max(0, room(state) - MIN_ANSWER_BYTES / 2));
     if (!made.ok) return fail({ code: made.code, reason: null });
     const { material } = made;
-    note(material.partial ? "partial" : "ok", null, { window: material.window ?? place.window, next: material.next, ...(material.empty ? { empty: true } : {}), ...(material.newest ? { newest: true } : {}) });
+    note(material.partial ? "partial" : "ok", null, { window: material.window ?? place.window, next: material.next, ...(material.empty ? { empty: true } : {}), ...(material.newest ? { newest: true } : {}), ...(material.withheld ? { withheld: true } : {}) });
     reply(id, `${MATERIAL_OPEN}\n${material.text}\n${MATERIAL_CLOSE}\n${material.partial ? `답의 일부다. ${material.newest ? "새 줄부터 온 것이다. " : ""}` : ""}${left(state)}`);
   }
 

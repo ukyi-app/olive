@@ -203,7 +203,7 @@ function queryRefusal(query: string, source: SignalSource["kind"]): Refusal | nu
 }
 
 // 길 넷이 아니면 null이고, 그 요청은 Kubernetes 조회의 규칙(request.ts)이 받는다. 경로는 글자 그대로 견준다: 인코딩하거나 점을 넣은 경로는 여기 걸리지 않고 거기서 거절된다.
-export function parseSignalRequest(raw: RawRequest, authority: string, configured: boolean, now: number): ParsedSignal | null {
+export function parseSignalRequest(raw: RawRequest, authority: string, configured: boolean, freeText: boolean, now: number): ParsedSignal | null {
   const at = raw.target.indexOf("?");
   const path = at < 0 ? raw.target : raw.target.slice(0, at);
   if (!Object.hasOwn(ROUTES, path)) return null;
@@ -213,6 +213,8 @@ export function parseSignalRequest(raw: RawRequest, authority: string, configure
   const outer = envelopeRefusal(raw, authority);
   if (outer !== null) return refuse(outer);
   if (!configured) return refuse("not_configured");
+  // 질의를 읽기 전에 거절한다. 질의가 틀렸다고 먼저 답하면 부르는 쪽이 고쳐서 다시 묻는다.
+  if (!freeText && route.source.kind === "logs" && route.source.view === "query") return refuse("log_text_withheld");
   const read = readQuery(at < 0 ? null : raw.target.slice(at + 1), route.params, PATTERNS, ENCODED_MAX_BYTES);
   if (!read.ok) return refuse(read.reason);
   const { query, ...values } = read.values;

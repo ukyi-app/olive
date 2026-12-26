@@ -1,5 +1,5 @@
 // 변경 묶음의 짓기와 읽기. 고정 표본(fixtures/bundles.json)의 바이트와 SHA는 제품 코드가 아니라 다른 구현과 진짜 git이 냈다.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,25 +14,29 @@ interface Sample {
   bytes_b64: string;
   sha256: string;
   expect: string;
+  repository: number;
   base_tree: string;
   result_tree: string;
   title: string;
   body: string;
   changes: { path: string; file: { mode: FileMode; text: string } | null }[];
+  contents: [path: string, text: string][];
 }
 const FIXTURE = JSON.parse(await readText("test/author/fixtures/bundles.json")) as {
+  repository: number;
   base: TreeLeaf[];
   samples: Sample[];
   git: { blobs: { text: string; blob: string }[]; trees: { name: string; leaves: TreeLeaf[]; tree: string }[] };
 };
 const BOT = JSON.parse(await readText("test/author/fixtures/bot-verdicts.json")) as { blobs: { text: string; blob: string }[]; trees: { name: string; tree: string }[] };
 
+const REPOSITORY = FIXTURE.repository;
 const text = (value: string) => Buffer.from(value);
 const leaf = (path: string, content = "x\n", mode = "100644"): TreeLeaf => ({ path, mode, blob: gitBlobSha(text(content)) });
 const file = (path: string, content = "새 글\n", mode: FileMode = "100644") => ({ path, file: { mode, content: text(content) } });
 const gone = (path: string) => ({ path, file: null });
 const BASE = [leaf("README.md"), leaf("src/a.ts"), leaf("src/b.ts"), leaf("run", "#!/bin/sh\n", "100755")];
-const input = (changes: BundleInput["changes"], over: Partial<BundleInput> = {}): BundleInput => ({ base_commit: "c".repeat(40), base: BASE, changes, title: "fix: 고친다", body: "## Summary\n끝", ...over });
+const input = (changes: BundleInput["changes"], over: Partial<BundleInput> = {}): BundleInput => ({ repository: REPOSITORY, base_commit: "c".repeat(40), base: BASE, changes, title: "fix: 고친다", body: "## Summary\n끝", ...over });
 
 const built = (changes: BundleInput["changes"], over: Partial<BundleInput> = {}): Uint8Array => {
   const result = buildBundle(input(changes, over), []);
@@ -44,7 +48,7 @@ const buildFault = (changes: BundleInput["changes"], over: Partial<BundleInput> 
   return result.ok ? "ok" : [result.reason, result.path];
 };
 const readFault = (bytes: Uint8Array, protect: string[] = []) => {
-  const result = readBundle(bytes, protect);
+  const result = readBundle(bytes, protect, REPOSITORY);
   return result.ok ? "ok" : [result.reason, result.path];
 };
 const pack = (head: string | Uint8Array, content: Uint8Array = Buffer.alloc(0)): Buffer => {
@@ -67,27 +71,27 @@ const forged = (change: (head: any) => unknown, content = parts(GOOD).content) =
 const forgedEntry = (over: object) => forged((head) => ({ ...head, entries: [{ ...head.entries[0], ...over }, ...head.entries.slice(1)] }));
 
 test("고정 표본: 같은 입력으로 같은 바이트를 짓고, 읽어서 기준에 얹으면 git이 낸 결과 트리다", () => {
-  for (const { name, bytes_b64, sha256, base_tree, result_tree, title, body, changes } of FIXTURE.samples.filter((sample) => sample.expect === "ok")) {
+  const good = FIXTURE.samples.filter((sample) => sample.expect === "ok");
+  expect(good.length).toBeGreaterThan(0);
+  for (const { name, bytes_b64, sha256, repository, base_tree, result_tree, title, body, changes, contents } of good) {
     const bytes = Buffer.from(bytes_b64, "base64");
     expect([name, createHash("sha256").update(bytes).digest("hex")]).toEqual([name, sha256]);
-    const result = buildBundle({ base_commit: "c0".repeat(20), base: FIXTURE.base, title, body, changes: changes.map(({ path, file }) => ({ path, file: file && { mode: file.mode, content: text(file.text) } })) }, []);
+    const result = buildBundle({ repository, base_commit: "c0".repeat(20), base: FIXTURE.base, title, body, changes: changes.map(({ path, file }) => ({ path, file: file && { mode: file.mode, content: text(file.text) } })) }, []);
     expect([name, result.ok && Buffer.from(result.bytes).toString("base64")]).toEqual([name, bytes_b64]);
-    const bundle = readBundle(bytes, []);
+    const bundle = readBundle(bytes, [], repository);
     if (!bundle.ok) throw new Error(`${name}: ${bundle.reason}`);
-    expect([bundle.head.title, bundle.head.body, bundle.head.base_tree, bundle.head.result_tree]).toEqual([title, body, base_tree, result_tree]);
-    for (const { path, file } of changes) {
-      const content = bundle.contents.get(path);
-      if (content !== undefined) expect([path, Buffer.from(content).toString()]).toEqual([path, file!.text]);
-    }
+    expect([bundle.head.repository, bundle.head.title, bundle.head.body, bundle.head.base_tree, bundle.head.result_tree]).toEqual([repository, title, body, base_tree, result_tree]);
+    expect([name, [...bundle.contents].map(([path, content]) => [path, Buffer.from(content).toString()])]).toEqual([name, contents]);
     const applied = applyBundle(bundle, FIXTURE.base);
     expect([name, applied.ok && gitTreeSha(applied.leaves)]).toEqual([name, result_tree]);
   }
 });
 
 test("고정 표본: 거절해야 하는 바이트는 적힌 까닭으로 거절한다", () => {
+  expect(new Set(FIXTURE.samples.map(({ sha256 }) => sha256)).size).toBe(FIXTURE.samples.length - 1); // "기대한 저장소가 아님"만 받는 표본과 같은 바이트다.
   const refused = FIXTURE.samples.filter((sample) => sample.expect !== "ok");
   expect(refused.length).toBeGreaterThan(0);
-  for (const { name, bytes_b64, expect: reason } of refused) expect([name, readBundle(Buffer.from(bytes_b64, "base64"), [])]).toEqual([name, expect.objectContaining({ ok: false, reason })]);
+  for (const { name, bytes_b64, expect: reason } of refused) expect([name, readBundle(Buffer.from(bytes_b64, "base64"), [], REPOSITORY)]).toEqual([name, expect.objectContaining({ ok: false, reason })]);
 });
 
 // 이미지 빌드의 시험 단계에는 git이 없어 적어 둔 값과 대조한다. git이 있는 곳에서는 적어 둔 값이 지금의 git과 같은지도 본다.
@@ -117,10 +121,11 @@ test("blob과 트리의 식별자는 진짜 git, 봇과 같다", () => {
 });
 
 test("트리를 만들 수 없는 잎의 목록은 순서와 상관없이 던진다", () => {
-  for (const leaves of [[leaf("a"), leaf("a/b")], [leaf("a"), leaf("a")], [leaf("a//b")], [leaf("")], [leaf("a/..")], [leaf("a\0b")], [{ ...leaf("a"), mode: "100664" }], [{ ...leaf("a"), blob: "abc" }]]) {
+  for (const leaves of [[leaf("a"), leaf("a/b")], [leaf("a"), leaf("a")], [leaf("a//b")], [leaf("")], [leaf("a/..")], [leaf("a\0b")], [{ ...leaf("a"), mode: "100664" }], [{ ...leaf("a"), blob: "abc" }], [leaf("a\ud800")], [leaf("a/".repeat(2048) + "z")]]) {
     expect(() => gitTreeSha(leaves)).toThrow(TreeError);
     expect(() => gitTreeSha(leaves.toReversed())).toThrow(TreeError);
   }
+  expect(() => gitTreeSha([leaf("a/".repeat(2047) + "z")])).not.toThrow();
 });
 
 test("바이트의 길이와 머리의 표기", () => {
@@ -143,6 +148,8 @@ test("바이트의 길이와 머리의 표기", () => {
     json.replace('"title":', '"title":"가짜","title":'),
     json.replace("fix", "\\u0066ix"),
     json.replace(/"size":(\d+)/, '"size":$1.0'),
+    json.replace(/"size":(\d+)/, '"size":-0'),
+    json.replace(/"repository":(\d+)/, '"repository":9007199254740992'),
     json.replace(/"title":"[^"]*"/, '"title":"\\ud800"'),
     "[".repeat(200) + "]".repeat(200),
   ];
@@ -152,7 +159,7 @@ test("바이트의 길이와 머리의 표기", () => {
 test("머리의 칸과 제목, 본문", () => {
   for (const bad of ["null", "[]", '"x"', "{}"]) expect([bad, readFault(pack(bad))]).toEqual([bad, ["head_shape", null]]);
   expect(readFault(forged((head) => ({ ...head, format: "olive-change-bundle/v2", more: 1 })))).toEqual(["format_unknown", null]);
-  for (const over of [{ more: 1 }, { base_commit: "main" }, { base_tree: "A".repeat(40) }, { result_tree: "a".repeat(64) }, { entries: {} }, { format: 1 }]) expect([over, readFault(forged((head) => ({ ...head, ...over })))]).toEqual([over, ["head_shape", null]]);
+  for (const over of [{ more: 1 }, { base_commit: "main" }, { base_tree: "A".repeat(40) }, { result_tree: "a".repeat(64) }, { entries: {} }, { format: 1 }, { repository: 0 }, { repository: -1 }, { repository: "7" }]) expect([over, readFault(forged((head) => ({ ...head, ...over })))]).toEqual([over, ["head_shape", null]]);
   expect(readFault(forged(({ body, ...head }) => head))).toEqual(["head_shape", null]);
   for (const title of ["", "두\n줄", "a\u0085", 1, "x".repeat(257)]) expect([title, readFault(forged((head) => ({ ...head, title })))]).toEqual([title, ["title_invalid", null]]);
   for (const body of ["", "a\rb", "a\x1b[0m", null, "x".repeat(16_001)]) expect([body, readFault(forged((head) => ({ ...head, body })))]).toEqual([body, ["body_invalid", null]]);
@@ -182,6 +189,10 @@ test("목록의 항목: 칸, mode, 차례, 중복, 자리의 충돌", () => {
   // 이미 부딪혀 있던 이름을 지워 고치는 변경과 대소문자만 바꾸는 옮김은 받는다.
   expect(paths(["deleted", "A"], ["deleted", "a"])).toBe("ok");
   expect(paths(["added", "A"], ["deleted", "a"])).toBe("ok");
+  // 접으면 같아지는 이름이 섞여도, 기준에 파일과 폴더로 함께 있을 수 없는 이름은 걸린다.
+  expect(paths(["deleted", "A"], ["deleted", "a"], ["deleted", "a/b"])).toEqual(["file_directory_conflict", "a"]);
+  // 내용의 길이를 먼저 본다. 자리의 충돌은 경로의 칸마다 기억을 쓴다.
+  expect(readFault(forged((head) => ({ ...head, entries: ["a", "a/b"].map((path) => ({ ...head.entries[0], change: "added", path })) }), Buffer.alloc(0)))).toEqual(["bundle_truncated", "a"]);
 });
 
 test("내용: blob과 다른 바이트와 글이 아닌 바이트", () => {
@@ -206,7 +217,14 @@ test("상한 1MiB: 꼭 맞으면 짓고 읽고, 한 바이트 넘으면 둘 다 
   const size = room - (String(room).length - 1);
   const full = built([file("a", "x".repeat(size))]);
   expect([full.length, readFault(full)]).toEqual([1_048_576, "ok"]);
-  expect(buildFault([file("a", "x".repeat(size + 1))])).toEqual(["bundle_too_large", null]);
+  const concat = spyOn(Buffer, "concat");
+  try {
+    expect(buildFault([file("a", "x".repeat(size + 1))])).toEqual(["bundle_too_large", null]);
+    // 넘는 묶음은 이어 붙이기 전에 거절한다.
+    expect(Math.max(...concat.mock.results.map(({ value }) => (value as Buffer).length))).toBeLessThan(BUNDLE_MAX_BYTES);
+  } finally {
+    concat.mockRestore();
+  }
   expect(readFault(Buffer.concat([full, Buffer.from("x")]))).toEqual(["bundle_too_large", null]);
 });
 
@@ -224,13 +242,15 @@ test("보호 경로: 더하기, 고치기, 지우기, 옮기기가 모두 걸리
   expect(readFault(bytes)).toBe("ok");
   expect(readFault(bytes, ["infra"])).toEqual(["protected_path", "infra/main.tf"]);
   expect(buildFault([gone("infra/main.tf")], { base }, ["infra"])).toEqual(["protected_path", "infra/main.tf"]);
+  // 읽는 쪽은 짓는 쪽이 목록을 몰랐던 묶음에서도 고치기와 실행 비트를 막는다.
+  for (const change of [file("infra/main.tf"), file("infra/main.tf", "x\n", "100755")]) expect(readFault(built([change], { base }), ["infra"])).toEqual(["protected_path", "infra/main.tf"]);
   expect(readFault(bytes, ["infra/"])).toEqual(["protected_rule_invalid", null]);
   expect(buildFault([file("a")], {}, ["infra/**"])).toEqual(["protected_rule_invalid", null]);
 });
 
 test("기준 트리와 대조: 다른 기준, 특별한 mode, 거짓 항목, 거짓 결과 트리", () => {
   const apply = (bytes: Uint8Array, base: readonly TreeLeaf[] = BASE) => {
-    const bundle = readBundle(bytes, []);
+    const bundle = readBundle(bytes, [], REPOSITORY);
     if (!bundle.ok) return ["읽기", bundle.reason];
     const result = applyBundle(bundle, base);
     return result.ok ? result.leaves.map(({ path }) => path).sort() : [result.reason, result.path];
@@ -238,12 +258,14 @@ test("기준 트리와 대조: 다른 기준, 특별한 mode, 거짓 항목, 거
   expect(apply(GOOD)).toEqual(["README.md", "run", "src/a.ts", "src/c.ts"]);
   expect(apply(GOOD, BASE.slice(1))).toEqual(["base_tree_mismatch", null]);
   expect(apply(GOOD, [...BASE, BASE[0]!])).toEqual(["base_tree_mismatch", null]);
+  // 이름 없는 예외로 끝나지 않는다.
+  expect(apply(GOOD, [...BASE, leaf("a/".repeat(20_000) + "z")])).toEqual(["base_tree_mismatch", null]);
   expect(apply(GOOD, [...BASE, leaf("link", "x", "120000")])).toEqual(["base_special_mode", "link"]);
   expect(apply(forged((head) => ({ ...head, result_tree: "d".repeat(40) })))).toEqual(["result_tree_mismatch", null]);
   const lie = (change: string, path: string, over: object = {}) =>
     apply(forged((head) => ({ ...head, entries: [{ change, path, mode: "100644", blob: leaf(path).blob, ...(["added", "modified"].includes(change) && { size: 2 }), ...over }] }), ["added", "modified"].includes(change) ? text("x\n") : Buffer.alloc(0)));
-  // 있는 파일을 더했다, 내용이 같은데 고쳤다, 없는 파일을 고쳤다, 없는 파일을 지웠다, 지운 파일의 mode가 다르다, 바뀌지 않은 mode를 바꿨다.
-  for (const [change, path, over] of [["added", "src/a.ts"], ["modified", "src/a.ts"], ["modified", "none"], ["deleted", "none"], ["deleted", "src/a.ts", { mode: "100755" }], ["deleted", "src/a.ts", { blob: "d".repeat(40) }], ["mode_changed", "src/a.ts"], ["mode_changed", "none"]] as const) {
+  // 있는 파일을 더했다, 내용이 같은데 고쳤다, 없는 파일을 고쳤다, 없는 파일을 지웠다, 지운 파일의 mode가 다르다, 바뀌지 않은 mode를 바꿨다, mode와 함께 내용도 바뀌었다.
+  for (const [change, path, over] of [["added", "src/a.ts"], ["modified", "src/a.ts"], ["modified", "none"], ["deleted", "none"], ["deleted", "src/a.ts", { mode: "100755" }], ["deleted", "src/a.ts", { blob: "d".repeat(40) }], ["mode_changed", "src/a.ts"], ["mode_changed", "none"], ["mode_changed", "src/a.ts", { mode: "100755", blob: "d".repeat(40) }]] as const) {
     expect([change, path, lie(change, path, over)]).toEqual([change, path, ["base_entry_mismatch", path]]);
   }
   // 묶음만 봐서는 모르고 기준을 알아야 보이는 충돌.
@@ -262,6 +284,10 @@ test("짓기: 바뀌지 않은 파일은 빼고, 지을 수 없는 까닭은 읽
   expect(buildFault([file("src/a.ts", "x\n"), file("src/a.ts")])).toEqual(["entry_duplicate", "src/a.ts"]);
   expect(buildFault([file("src/A.ts")])).toEqual(["path_collision", "src/A.ts"]);
   expect(buildFault([file("src/a.ts/x")])).toEqual(["file_directory_conflict", "src/a.ts/x"]);
+  // 바뀌지 않은 파일의 이름은 경로 규칙을 지나지 않는다. 접으면 a/b/c가 되는 이름도 봇처럼 a와 부딪힌다.
+  expect(buildFault([file("a")], { base: [leaf("a\uff0fb/c")] })).toEqual(["file_directory_conflict", "a"]);
+  // 실행 비트만 바뀐 파일의 바이트는 묶음에 없어, 짓는 쪽만 볼 수 있다.
+  expect(buildFault([file("img", "a\0", "100755")], { base: [leaf("img", "a\0")] })).toEqual(["content_binary", "img"]);
   expect(buildFault([file("a\ud800")])).toEqual(["path_invalid", null]);
   expect(buildFault([file("a")], { title: "a\nb" })).toEqual(["title_invalid", null]);
   expect(buildFault([file("a")], { body: "\ud800" })).toEqual(["body_invalid", null]);

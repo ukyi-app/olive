@@ -1,9 +1,7 @@
-// 칸에서 가린 값이 메시지에 되풀이되는 자리를 찾는다. 두 겹이고 둘 다 자리([처음, 끝))만 돌려준다. 자르는 곳은 redact.ts다.
+// 칸에서 가린 값이 메시지에 되풀이되는 자리를 찾는다. 두 겹이고 둘 다 자리([처음, 끝))만 돌려준다. 비밀 검사가 찾은 자리와 합쳐 자르는 곳은 scan.ts의 scanField다.
 // 하나는 같은 객체에서 가린 값을 글에서 찾고(knownValues), 하나는 이벤트처럼 원래 칸이 없는 객체에서 알려진 앞말 뒤를 자른다(echoRanges).
 // 두 겹은 같은 원문을 따로 본다. 하나가 먼저 글을 바꾸면 다른 하나가 찾을 앞말이나 값이 깨진다.
-import { withoutInvisible } from "../secret-scan/scan.ts";
-
-export type Range = readonly [start: number, end: number];
+import { type Range, withoutInvisible } from "../secret-scan/scan.ts";
 
 type Cut = (text: string, from: number, head: string) => Range;
 
@@ -116,22 +114,6 @@ export function echoRanges(text: string): Range[] {
     }
   }
   return ranges;
-}
-
-export function cutRanges(text: string, ranges: readonly Range[], mask: string): { readonly text: string; readonly count: number } {
-  let out = "";
-  let at = 0;
-  let count = 0;
-  for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0] || b[1] - a[1])) {
-    if (end <= at) continue;
-    // 앞 자리와 겹치면 이미 낸 표시가 이 자리까지 덮는다.
-    if (start >= at && !(start === at && count > 0)) {
-      out += text.slice(at, start) + mask;
-      count += 1;
-    }
-    at = end;
-  }
-  return { text: out + text.slice(at), count };
 }
 
 // 메시지는 값을 %q, %#v, JSON으로 옮겨 적으며 역슬래시를 겹으로 붙이고 줄을 바꾼다. 양쪽에서 공백·따옴표·이스케이프를 빼고 견주면 몇 겹이든 같은 글이 된다.

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { inspect } from "node:util";
 import { type AuditLine, type Relay, type RelayDeps, startRelay } from "../../src/observation/relay.ts";
 import { buildSignalAnswer } from "../../src/observation/signals-answer.ts";
 import { parseSignalRequest } from "../../src/observation/signals-request.ts";
@@ -22,7 +23,7 @@ let audit: AuditLine[] = [];
 
 const start = (logsMetricsUrl: string | undefined, deps: Partial<RelayDeps> = {}) =>
   startRelay(
-    { port: 0, authority: AUTHORITY, apiUrl: api.url, tokenFile: "/token", caFile: "/ca.crt", ...(logsMetricsUrl === undefined ? {} : { logsMetricsUrl }) },
+    { port: 0, authority: AUTHORITY, apiUrl: api.url, tokenFile: "/token", caFile: "/ca.crt", freeText: true, ...(logsMetricsUrl === undefined ? {} : { logsMetricsUrl }) },
     { readText: async (path) => (path === "/token" ? TOKEN : api.ca), audit: (line) => void (isStranger(line) || audit.push(line)), now: () => Date.parse(NOW), upstreamWaitMs: 400, totalWaitMs: 700, ...deps },
   );
 
@@ -220,7 +221,7 @@ test("signals: 한도를 5분까지 넘긴 시각은 한도로 당겨 조회하�
 
 test("signals: hits의 창은 당기고 간격에 맞춘 뒤에도 48시간, 1시간, 지금을 넘지 않는다", () => {
   const now = Date.parse(NOW);
-  const ask = (params: Params) => parseSignalRequest({ method: "GET", target: at(HITS, { query: "*", ...params }), rawHeaders: ["Host", AUTHORITY] }, AUTHORITY, true, now)!;
+  const ask = (params: Params) => parseSignalRequest({ method: "GET", target: at(HITS, { query: "*", ...params }), rawHeaders: ["Host", AUTHORITY] }, AUTHORITY, true, true, now)!;
   let accepted = 0;
   for (const step of [60, 90, 420, 1_800, 3_600])
     for (const length of [1, 60, 600, HOUR - 1, HOUR, HOUR + 1, HOUR + SLACK])
@@ -545,9 +546,9 @@ test("signals: 색 코드가 끼어도, 본문이 JSON이어도, 값에 따옴�
   // 가린 자리 밖은 그대로다. 가릴 것이 없는 본문은 띄어쓰기까지, 가린 본문도 긴 정수의 자릿수까지 남는다.
   const plain = '{ "trace": 12345678901234567890, "msg": "fine", "ratio": 1.50 }';
   const quoted = '"{ \\"msg\\": \\"fine\\u0021\\" }"';
-  vmauth.answer = () => lines({ _msg: plain }, { _msg: quoted }, { _msg: '"just \\u0066ine"' }, { _msg: `{"trace":12345678901234567890,"env":[{"name":"DB_PASSWORD","value":"${secret}"}],"msg":"fine"}` }, { _msg: `${red("ERROR")} dial ${red("db")}:5432` });
+  vmauth.answer = () => lines({ _msg: plain }, { _msg: quoted }, { _msg: '"just \\u0066ine" 끝' }, { _msg: `{"trace":12345678901234567890,"env":[{"name":"DB_PASSWORD","value":"${secret}"}],"msg":"fine"}` }, { _msg: `${red("ERROR")} dial ${red("db")}:5432` });
   const { body } = await get(at(LOGS, { query: "*" }));
-  expect(body.untrusted.items.map(({ fields }) => fields!._msg!)).toEqual([plain, quoted, '"just \\u0066ine"', '{"trace":"12345678901234567890","env":[{"name":"DB_PASSWORD","value":"[masked]"}],"msg":"fine"}', "ERROR dial db:5432"]);
+  expect(body.untrusted.items.map(({ fields }) => fields!._msg!)).toEqual([plain, quoted, '"just \\u0066ine" 끝', '{"trace":"12345678901234567890","env":[{"name":"DB_PASSWORD","value":"[masked]"}],"msg":"fine"}', "ERROR dial db:5432"]);
 });
 
 test("signals: 쿠키와 인증 머리글은 칸으로 와도, 본문의 JSON이나 줄 글로 와도 값이 나오지 않고, 되풀이된 자리도 지운다", async () => {
@@ -566,6 +567,43 @@ test("signals: 쿠키와 인증 머리글은 칸으로 와도, 본문의 JSON이
   vmauth.answer = () => lines(...rows.map(([row]) => row));
   const { body } = await get(at(LOGS, { query: "*" }));
   expect(body.untrusted.items.map(({ fields }) => fields)).toEqual(rows.map(([, shown]) => shown));
+});
+
+test("signals: 이름과 값의 끝을 놓치기 쉬운 줄도 로그, hits, label에서 값이 나오지 않는다", async () => {
+  // 줄마다 다른 값이다. 같은 값이면 한 칸에서 가린 것이 다른 칸의 누락을 되풀이로 지운다.
+  let n = 0;
+  const next = () => plants.plain(`row-${(n += 1)}`);
+  const env = () => JSON.stringify({ env: [{ name: "DB_PASSWORD", value: next() }] });
+  const rows: readonly Record<string, string>[] = [
+    { _msg: `\u001b[31m${env()}\u001b[0m` }, { _msg: JSON.stringify({ status: env() }) }, { status: env() },
+    { _msg: JSON.stringify({ name: "DB_PWD", value: next() }) }, { name: "DB_PWD", value: next() }, { secretKey: next() }, { "http.request.header.x-auth": next() }, { x_auth: next() },
+    { _msg: `worker --token "${next()}"` }, { _msg: `worker --token '${next()}` },
+    { _msg: `password: first\n  ${next()}` }, { _msg: `password="$TOKEN"${next()}` },
+    { _msg: `postgres://app:demo'${next()}@db/app` },
+  ];
+  for (const [route, answer] of [
+    [LOGS, () => lines(...rows)],
+    [HITS, () => hits(...rows.map((fields) => ({ fields, timestamps: [NOW], values: [1], total: 1 })))],
+    [INSTANT, () => vector(...rows.map((metric) => ({ metric, value: [1, "1"] })))],
+  ] as const) {
+    vmauth.answer = answer;
+    const { status, text, body } = await get(at(route, { query: "up" }));
+    expect([route, status, body.untrusted.items.length, text.match(/plainfake-row-\d+/g)]).toEqual([route, 200, rows.length, null]);
+  }
+});
+
+test("signals: 여러 줄로 찍은 머리글 배열이 줄마다 나뉘어 와도 따옴표로 감싼 원소 하나뿐인 줄은 통째로 가린다", async () => {
+  const dump = inspect(["Host", "web.example", "Cookie", `session=${plants.plain("cookie")}; theme=dark`, "Authorization", `Token ${plants.plain("auth")}`, "X-Api-Key", plants.plain("key")]);
+  const rows = dump.split("\n");
+  expect(rows.length).toBe(10);
+  vmauth.answer = () => lines(...rows.map((_msg) => ({ _msg })));
+  const { status, text, body } = await get(at(LOGS, { query: "*" }));
+  expect([status, text.match(/plainfake-[a-z]+/g)]).toEqual([200, null]);
+  expect(body.untrusted.items.map(({ fields }) => fields!._msg!)).toEqual(["[", ...Array<string>(8).fill("[masked]"), "]"]);
+  // 원소 하나뿐인 줄이 아니면 남는다. 객체를 감싼 JSON 문자열은 풀어서 본다.
+  const kept = ["'a' and 'b'", "say 'hi',", '"{\\"msg\\":\\"fine\\"}"', "it's", "''a"];
+  vmauth.answer = () => lines(...['"plainfake-double",', "`plainfake-back`", '  "plainfake-\\"escaped"', ...kept].map((_msg) => ({ _msg })));
+  expect((await get(at(LOGS, { query: "*" }))).body.untrusted.items.map(({ fields }) => fields!._msg!)).toEqual(["[masked]", "[masked]", "[masked]", ...kept]);
 });
 
 test("signals: 이름 없이 온 value 칸은 가리고, 이름이 함께 온 설정 값과 중계가 싣는 수는 남긴다", async () => {
@@ -603,7 +641,7 @@ test("signals: 로그 한 줄이 다른 줄을 막지 못한다: 두 줄에 걸�
 });
 
 test("signals: 칸이 많은 줄도 칸 수에 비례하는 셈으로 2KiB에 맞춘다", () => {
-  const parsed = parseSignalRequest({ method: "GET", target: at(LOGS, { query: "*" }), rawHeaders: ["Host", AUTHORITY] }, AUTHORITY, true, Date.parse(NOW));
+  const parsed = parseSignalRequest({ method: "GET", target: at(LOGS, { query: "*" }), rawHeaders: ["Host", AUTHORITY] }, AUTHORITY, true, true, Date.parse(NOW));
   if (parsed === null || !parsed.ok) throw new Error("받는 요청이 아니다");
   const count = 2_000;
   const row = { ...Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, "x".repeat(200)])), _msg: "m".repeat(5_000), _time: NOW };
@@ -752,6 +790,9 @@ test("signals: upstream이 멈추거나 일부만 답하면 0건으로도 온전
     ["다른 형식", LOGS, () => new Response("<html>", { headers: { "content-type": "text/html" } }), 500, "blocked", "not_json"],
     ["줄 대신 JSON", LOGS, () => json({}), 500, "blocked", "unexpected_kind"],
     ["hits가 끊긴 JSON", HITS, () => new Response('{"hits":[', { headers: { "content-type": "application/json" } }), 500, "blocked", "not_json"],
+    ["hits와 함께 온 error", HITS, () => json({ status: "error", error: secret, hits: [] }), 502, "upstream_failed", "partial"],
+    ["hits와 함께 온 error 글", HITS, () => json({ error: secret, hits: [] }), 502, "upstream_failed", "partial"],
+    ["hits와 함께 온 다른 상태", HITS, () => json({ status: "timeout", hits: [] }), 502, "upstream_failed", "partial"],
     ["hits 없음", HITS, () => json({}), 500, "blocked", "unexpected_kind"],
     ["지표 isPartial", INSTANT, () => isPartial(vector()), 502, "upstream_failed", "partial"],
     ["범위 isPartial", RANGE, () => isPartial(matrix({ metric: {}, values: [[1, "1"]] })), 502, "upstream_failed", "partial"],
