@@ -47,9 +47,9 @@
 | `other_bundle` | 결과, 읽기 | 다른 묶음의 것이다 |
 | `finding_count`, `unknown_path` | 결과 | 지적이 20개를 넘는다. 바뀐 파일이 아니다 |
 | `line_range` | 결과 | 보여 준 덩어리 하나의 안이 아니거나, 그쪽에서 바뀐 줄을 품지 않는다 |
-| `text_empty`, `text_too_long`, `text_hidden_character` | 결과 | 지적의 글이 비었거나, 길거나, 숨은 글자가 있다. 제목의 줄바꿈과 이모지의 이형 선택자도 든다 |
+| `text_empty`, `text_too_long`, `text_hidden_character` | 결과 | 지적의 글이 비었거나(공백과 점자 빈칸뿐인 것도 든다), 길거나, 숨은 글자가 있다. 제목의 줄바꿈과 이모지의 이형 선택자도 든다 |
 | `pass_with_serious`, `pass_incomplete`, `changes_without_finding` | 결과 | 판정이 지적이나 빠진 것과 어긋난다 |
-| `receipt_unreadable`, `receipt_shape`, `receipt_inconsistent`, `rules_changed` | 읽기 | 표기, 칸, 앞뒤, 규칙의 판이 틀렸다 |
+| `receipt_unreadable`, `receipt_shape`, `receipt_inconsistent`, `rules_changed` | 읽기 | 표기, 칸, 앞뒤(지적이 20개를 넘는 것도 든다), 규칙의 판이 틀렸다 |
 
 ## 뒤 조각이 지킬 것
 

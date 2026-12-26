@@ -94,6 +94,8 @@ test("reviewer 결과: 지적의 글은 비지 않고, 상한 안이고, 보이�
   for (const [name, max] of [["title", 120], ["detail", 1_000], ["fix", 500]] as const) {
     const answers = ["가".repeat(max), "가".repeat(max + 1), " \n", null, "가\u202e나", "가\u001b[31m", "가\u2028나", "가\ud800"].map((value) => at({ [name]: value }));
     expect([name, ...answers]).toEqual([name, "ok", "text_too_long", "text_empty", "shape", ...Array(4).fill("text_hidden_character")]);
+    // 점자 빈칸은 보이는 글자로 분류되지만 빈칸으로 보인다.
+    expect([name, ...["\u2800", " \u2800\n\u3000\u2800", "가\u2800나"].map((value) => at({ [name]: value }))]).toEqual([name, "text_empty", "text_empty", "ok"]);
   }
   expect([at({ detail: "한 줄\n두 줄\t끝" }), at({ title: "한 줄\n두 줄" })]).toEqual(["ok", "text_hidden_character"]);
 });
@@ -136,7 +138,8 @@ test("reviewer 영수증: 같은 묶음, 같은 규칙, 앞뒤가 맞는 것만 
   for (const more of [{ bundle_digest: "0".repeat(64) }, { repository: 43 }, { base_commit: "0".repeat(40) }, { result_tree: "0".repeat(40) }]) expect([more, edited(more)]).toEqual([more, "other_bundle"]);
   expect(read(bytes, input.bundle, "0".repeat(64))).toBe("rules_changed");
   // 통과라고 적힌 영수증에 심각한 지적이나 빠진 것이 있으면 읽지 않는다.
-  for (const more of [{ findings: 1, serious: 1 }, { omitted: 1 }, { verdict: "cannot_review", findings: 1, serious: 2 }, { verdict: "changes_requested" }]) expect([more, edited(more)]).toEqual([more, "receipt_inconsistent"]);
+  for (const more of [{ findings: 1, serious: 1 }, { omitted: 1 }, { verdict: "cannot_review", findings: 1, serious: 2 }, { verdict: "changes_requested" }, { findings: 21 }, { verdict: "changes_requested", findings: Number.MAX_SAFE_INTEGER }]) expect([more, edited(more)]).toEqual([more, "receipt_inconsistent"]);
+  expect(edited({ findings: 20 })).toBe("ok");
   for (const more of [{ verdict: "approved" }, { note: "" }, { findings: -1 }, { reviewed_at: 0 }, { material_digest: "" }, { format: "olive-verification-receipt/v1" }]) expect([more, edited(more)]).toEqual([more, "receipt_shape"]);
   expect([read(encode(receipt)), read(encode("{")), read(encode(`${canonicalJson(receipt)} `)), read(new Uint8Array())]).toEqual(Array(4).fill("receipt_unreadable"));
 });

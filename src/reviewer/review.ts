@@ -8,7 +8,7 @@ import { canonicalJson } from "../contract/v1/index.ts";
 import { decodeJson, fieldsOf, listOf, matching, oneOf, positive, type Rejected, settle, type ShapeReason } from "../reader/strict.ts";
 import { withoutInvisible } from "../secret-scan/scan.ts";
 import type { Hunk } from "./diff.ts";
-import { FINDINGS_MAX, RESULT_FORMAT, RESULT_MAX_BYTES, RULES_REVISION, SERIOUS, SEVERITIES, SIDES, TEXT_MAX_CHARS, VERDICTS } from "./instructions.ts";
+import { FINDINGS_MAX, RECEIPT_FORMAT, RECEIPT_MAX_BYTES, RESULT_FORMAT, RESULT_MAX_BYTES, RULES_REVISION, SERIOUS, SEVERITIES, SIDES, TEXT_MAX_CHARS, VERDICTS } from "./instructions.ts";
 import type { Material } from "./material.ts";
 
 export type Verdict = (typeof VERDICTS)[number];
@@ -71,16 +71,17 @@ function isChangedPlace(hunks: readonly Hunk[], side: "old" | "new", from: numbe
   });
 }
 
+// U+2800(점자 빈칸)은 빈칸으로 보이지만 유니코드에서는 기호라 trim이 떼지 않는다.
+const BLANK = /^[\s\u2800]*$/;
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\p{Zl}\p{Zp}]/u;
 function textOf(value: unknown, maxChars: number, refuse: Refuse): string {
   if (typeof value !== "string") return refuse("shape");
-  if (value.trim() === "") return refuse("text_empty");
+  if (BLANK.test(value)) return refuse("text_empty");
   if ([...value].length > maxChars) return refuse("text_too_long");
   if (!value.isWellFormed() || CONTROL.test(value) || withoutInvisible(value) !== value) return refuse("text_hidden_character");
   return value;
 }
 
-export const RECEIPT_FORMAT = "olive-review-receipt/v1";
 const SHA256 = /^[0-9a-f]{64}$/;
 const count = (value: unknown): number => (value === 0 ? 0 : positive(value));
 const RECEIPT_FIELDS = ["format", "bundle_digest", "repository", "base_commit", "result_tree", "material_digest", "rules_revision", "verdict", "findings", "serious", "omitted", "reviewed_at"] as const;
@@ -127,7 +128,6 @@ export function settleReview(attempt: Attempt, material: Material, now: number):
 
 // 까닭의 이름은 검증 영수증을 읽을 때와 같다. 게시하는 쪽이 둘을 나란히 본다.
 export type ReceiptReason = "receipt_unreadable" | "receipt_shape" | "receipt_inconsistent" | "other_bundle" | "rules_changed";
-const RECEIPT_MAX_BYTES = 4_096;
 // 영수증과 묶음을 함께 받는다. head는 readBundle이 이 묶음에서 읽은 머리다.
 export function readReceipt(bytes: Uint8Array, bundle: Uint8Array, head: BundleHead, revision: string = RULES_REVISION): { readonly ok: true; readonly receipt: Receipt } | Rejected<ReceiptReason> {
   const refuse = (reason: ReceiptReason) => ({ ok: false, reason }) as const;
@@ -137,7 +137,7 @@ export function readReceipt(bytes: Uint8Array, bundle: Uint8Array, head: BundleH
   // 같은 뜻의 영수증은 바이트가 하나뿐이다.
   if (!Buffer.from(canonicalJson(receipt)).equals(bytes)) return refuse("receipt_unreadable");
   const { verdict, findings, serious, omitted } = receipt;
-  if (serious > findings || (verdict === "pass" && serious + omitted > 0) || (verdict === "changes_requested" && findings === 0)) return refuse("receipt_inconsistent");
+  if (findings > FINDINGS_MAX || serious > findings || (verdict === "pass" && serious + omitted > 0) || (verdict === "changes_requested" && findings === 0)) return refuse("receipt_inconsistent");
   if (receipt.bundle_digest !== createHash("sha256").update(bundle).digest("hex") || (["repository", "base_commit", "result_tree"] as const).some((name) => receipt[name] !== head[name])) return refuse("other_bundle");
   return receipt.rules_revision === revision ? { ok: true, receipt } : refuse("rules_changed");
 }
