@@ -1,7 +1,8 @@
 // 작업자 실행기가 결과 묶음의 원본을 맡고, 바이트를 결과보다 먼저 싣고, 받음 확인 뒤에만 지우는지. 역할이 묶음을 내는 자리는 띄우기의 결과에
 // 끼워 넣는다(support.ts의 artifact).
-import { expect, test } from "bun:test";
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, writeFileSync } from "node:fs";
+import { type FileHandle, open } from "node:fs/promises";
 import { join } from "node:path";
 import type { Envelope, Result } from "../../src/contract/v1/index.ts";
 import { type ArtifactSpool, createArtifactSpool } from "../../src/executor/artifact-spool.ts";
@@ -268,13 +269,29 @@ test("저장 장애가 168시간 이어졌다가 풀려 보고가 본문 없이 
   await until(() => originals(r).length === 0);
 });
 
+// dir을 디스크에 내리는 것만 실패시키고, 되돌리는 함수를 준다. 다른 파일과 폴더는 그대로 내려간다.
+// 폴더의 권한을 빼서 흉내 내지 않는다: 이미지의 test 단계는 root로 돌아 권한이 막지 못한다.
+async function failSync(dir: string): Promise<() => void> {
+  const probe = await open(dir, "r");
+  const proto = Object.getPrototypeOf(probe) as FileHandle;
+  await probe.close();
+  const sync = proto.sync;
+  const spy = spyOn(proto, "sync").mockImplementation(async function (this: FileHandle) {
+    if (readlinkSync(`/proc/self/fd/${this.fd}`) === dir) throw Object.assign(new Error("disk"), { code: "EIO" });
+    return sync.call(this);
+  });
+  return () => spy.mockRestore();
+}
+
 test("원본 폴더를 처음 만들 때 그 이름을 저장소에 내리지 못하면 맡지 않고, 내려질 때까지 다시 한다", async () => {
-  const dir = scratch();
+  const dir = realpathSync(scratch());
   const spool = createArtifactSpool(dir);
-  // 쓰기와 지나가기만 되고 폴더를 열어 내릴 수는 없다.
-  chmodSync(dir, 0o300);
-  for (const id of ["a", "b"]) await expect(spool.put(id, body(3))).rejects.toThrow("EACCES");
-  chmodSync(dir, 0o700);
+  const heal = await failSync(dir);
+  try {
+    for (const id of ["a", "b"]) await expect(spool.put(id, body(3))).rejects.toThrow("disk");
+  } finally {
+    heal();
+  }
   await spool.put("c", body(3));
   expect(spool.read("c")).toEqual(body(3));
 });
@@ -302,12 +319,15 @@ test("쓰다 끊긴 임시 파일과 보고가 없는 원본은 정리가 지우
   const { id } = await finished(r);
   const at = join(r.dir, "artifacts");
   const orphan = "77777777-7777-4777-8777-777777777777";
-  writeFileSync(join(at, orphan), "x");
-  writeFileSync(join(at, `${orphan}.abc.tmp`), "x");
-  chmodSync(at, 0o500);
+  const leftovers = [orphan, `${orphan}.abc.tmp`].map((name) => join(at, name));
+  // 그 이름에 폴더가 있으면 파일을 지우는 호출이 root에서도 실패한다.
+  for (const path of leftovers) mkdirSync(path);
   await r.worker.pruneArtifacts();
   expect(originals(r)).toHaveLength(3);
-  chmodSync(at, 0o700);
+  for (const path of leftovers) {
+    rmdirSync(path);
+    writeFileSync(path, "x");
+  }
   r.worker.tick();
   await until(() => originals(r).length === 1);
   expect(originals(r)).toEqual([id]);
