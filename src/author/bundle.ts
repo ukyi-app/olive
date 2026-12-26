@@ -5,7 +5,8 @@
 import { canonicalJson } from "../contract/v1/index.ts";
 import { limits as candidate } from "../contract/v2/index.ts";
 import { GIT_SHA, gitBlobSha, gitTreeSha, TreeError, type TreeLeaf } from "./git-object.ts";
-import { type PathProblem, type PlaceProblem, pathProblem, placeProblems, protectedPaths } from "./paths.ts";
+import { foldPath, type PathProblem, type PlaceProblem, pathProblem, placeProblems, protectedPaths } from "./paths.ts";
+import common from "./protected-paths.json";
 
 export const BUNDLE_FORMAT = "olive-change-bundle/v1";
 export const LENGTH_BYTES = 4;
@@ -51,13 +52,25 @@ export type BundleRejection =
   | "base_tree_mismatch" | "base_special_mode" | "base_entry_mismatch" | "result_tree_mismatch";
 
 // path는 경로 규칙을 지난 이름일 때만 있다. 규칙에 걸린 이름은 보이지 않는 글자나 제어 글자를 품을 수 있어 돌려주지 않는다.
-export type Rejected = { readonly ok: false; readonly reason: BundleRejection; readonly path: string | null };
+// 비밀 검사는 하지 않은 이름이다. 밖으로 낼 때는 path 대신 file과 rule을 쓴다.
+export type Rejected = {
+  readonly ok: false;
+  readonly reason: BundleRejection;
+  readonly path: string | null;
+  // 묶음의 entries에서 몇 번째인지. 1부터 센다.
+  readonly file: number | null;
+  // protected_path일 때 걸린 보호 목록의 글자. 묶음에서 온 글이 아니다.
+  readonly rule: string | null;
+};
 
 class Refusal extends Error {
   readonly path: string | null;
-  constructor(readonly reason: BundleRejection, path: string | null = null) {
+  readonly file: number | null;
+  // at은 entries에서의 자리이고 0부터 센다.
+  constructor(readonly reason: BundleRejection, path: string | null = null, at: number | null = null, readonly rule: string | null = null) {
     super(reason);
     this.path = path !== null && pathProblem(path) === null ? path : null;
+    this.file = at === null ? null : at + 1;
   }
 }
 
@@ -65,7 +78,7 @@ function settle<T extends object>(run: () => T): ({ readonly ok: true } & T) | R
   try {
     return { ok: true, ...run() };
   } catch (error) {
-    if (error instanceof Refusal) return { ok: false, reason: error.reason, path: error.path };
+    if (error instanceof Refusal) return { ok: false, reason: error.reason, path: error.path, file: error.file, rule: error.rule };
     throw error;
   }
 }
@@ -86,7 +99,7 @@ export function readBundle(bytes: Uint8Array, protect: readonly string[], reposi
     if (head.repository !== repository) throw new Refusal("repository_mismatch");
     // 자리의 충돌은 경로의 칸마다 기억을 쓰므로, 길이와 내용이 맞는 묶음에서만 본다.
     const contents = readContents(head, buffer.subarray(headEnd));
-    refuseProtected(head, isProtected);
+    refuseProtected(head, protect, isProtected);
     refuseBaseConflicts(head.entries);
     refuseClashes(head.entries, head.entries.filter(({ change }) => change !== "deleted").map(({ path }) => path));
     return { head, contents };
@@ -133,41 +146,41 @@ function parseEntries(values: readonly unknown[]): BundleEntry[] {
   const entries = values.map(parseEntry);
   for (const [at, { path }] of entries.entries()) {
     const order = at === 0 ? -1 : comparePaths(entries[at - 1]!.path, path);
-    if (order >= 0) throw new Refusal(order === 0 ? "entry_duplicate" : "entry_order", path);
+    if (order >= 0) throw new Refusal(order === 0 ? "entry_duplicate" : "entry_order", path, at);
   }
   return entries;
 }
 
-function parseEntry(value: unknown): BundleEntry {
-  if (!isFields(value)) throw new Refusal("entry_shape");
+function parseEntry(value: unknown, at: number): BundleEntry {
+  if (!isFields(value)) throw new Refusal("entry_shape", null, at);
   const { change, path, mode, blob, size } = value;
-  if (typeof path !== "string" || typeof mode !== "string" || !isSha(blob)) throw new Refusal("entry_shape");
+  if (typeof path !== "string" || typeof mode !== "string" || !isSha(blob)) throw new Refusal("entry_shape", null, at);
   const problem = pathProblem(path);
-  if (problem !== null) throw new Refusal(problem);
-  if (mode !== "100644" && mode !== "100755") throw new Refusal("entry_mode", path);
+  if (problem !== null) throw new Refusal(problem, null, at);
+  if (mode !== "100644" && mode !== "100755") throw new Refusal("entry_mode", path, at);
   if ((change === "deleted" || change === "mode_changed") && hasExactly(value, ["change", "path", "mode", "blob"])) return { change, path, mode, blob };
   if ((change === "added" || change === "modified") && hasExactly(value, ["change", "path", "mode", "blob", "size"]) && Number.isSafeInteger(size) && (size as number) >= 0) {
     return { change, path, mode, blob, size: size as number };
   }
-  throw new Refusal("entry_shape", path);
+  throw new Refusal("entry_shape", path, at);
 }
 
 const comparePaths = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
 // 기준에 함께 있을 수 없는 파일들을 지우거나 고쳤다고 적은 목록을 거절한다. 접지 않고 견준다: 접으면 같아지는 이름은 기준에 함께 있을 수 있고 지워서 고친다.
 function refuseBaseConflicts(entries: readonly BundleEntry[]): void {
-  const inBase = new Set(entries.filter(({ change }) => change !== "added").map(({ path }) => path));
-  for (const path of inBase) {
-    for (let at = path.indexOf("/"); at !== -1; at = path.indexOf("/", at + 1)) if (inBase.has(path.slice(0, at))) throw new Refusal("file_directory_conflict", path.slice(0, at));
+  const inBase = new Map(entries.flatMap(({ change, path }, at) => (change === "added" ? [] : [[path, at]])));
+  for (const path of inBase.keys()) {
+    for (let at = path.indexOf("/"); at !== -1; at = path.indexOf("/", at + 1)) if (inBase.has(path.slice(0, at))) throw new Refusal("file_directory_conflict", path.slice(0, at), inBase.get(path.slice(0, at)));
   }
 }
 
 // 결과 트리에서 부딪히는 자리. 지운 파일은 결과에 없어, 파일을 지우고 그 자리에 폴더를 두는 변경은 부딪히지 않는다.
 function refuseClashes(entries: readonly BundleEntry[], resultPaths: Iterable<string>): void {
   const problemOf = placeProblems(resultPaths);
-  for (const { change, path } of entries) {
+  for (const [at, { change, path }] of entries.entries()) {
     const problem = change === "deleted" ? null : problemOf(path);
-    if (problem !== null) throw new Refusal(problem, path);
+    if (problem !== null) throw new Refusal(problem, path, at);
   }
 }
 
@@ -177,26 +190,34 @@ function protectedOrRefuse(protect: readonly string[]): (path: string) => boolea
   return isProtected;
 }
 
-function refuseProtected({ entries }: BundleHead, isProtected: (path: string) => boolean): void {
-  for (const { path } of entries) if (isProtected(path)) throw new Refusal("protected_path", path);
+function refuseProtected({ entries }: BundleHead, protect: readonly string[], isProtected: (path: string) => boolean): void {
+  for (const [at, { path }] of entries.entries()) if (isProtected(path)) throw new Refusal("protected_path", path, at, ruleOf(path, protect));
+}
+
+// 걸린 보호 목록의 글자. 막을지는 protectedPaths가 정하고 여기서는 알릴 글만 찾는다. 경로에서 잘라 내지 않는다: 이름에 든 비밀이 섞인다.
+function ruleOf(path: string, protect: readonly string[]): string | null {
+  const names = foldPath(path).split("/");
+  const file = names.at(-1)!;
+  return common.folders.find((name) => names.includes(name)) ?? common.files.find((name) => name === file)
+    ?? common.file_patterns.find((pattern) => new RegExp(pattern).test(file)) ?? protect.find((rule) => protectedPaths([rule])?.(path)) ?? null;
 }
 
 function readContents(head: BundleHead, content: Buffer): Map<string, Uint8Array> {
   const contents = new Map<string, Uint8Array>();
   let from = 0;
-  for (const entry of head.entries) {
+  for (const [at, entry] of head.entries.entries()) {
     if (!("size" in entry)) continue;
     const to = from + entry.size;
-    if (to > content.length) throw new Refusal("bundle_truncated", entry.path);
+    if (to > content.length) throw new Refusal("bundle_truncated", entry.path, at);
     contents.set(entry.path, content.subarray(from, to));
     from = to;
   }
   if (from !== content.length) throw new Refusal("trailing_bytes");
-  for (const { path, blob } of head.entries) {
+  for (const [at, { path, blob }] of head.entries.entries()) {
     const bytes = contents.get(path);
     if (bytes === undefined) continue;
-    if (gitBlobSha(bytes) !== blob) throw new Refusal("content_mismatch", path);
-    if (!isTextFile(bytes)) throw new Refusal("content_binary", path);
+    if (gitBlobSha(bytes) !== blob) throw new Refusal("content_mismatch", path, at);
+    if (!isTextFile(bytes)) throw new Refusal("content_binary", path, at);
   }
   return contents;
 }
@@ -237,14 +258,14 @@ function baseTreeOf(base: readonly TreeLeaf[]): string {
 
 function applyEntries(entries: readonly BundleEntry[], base: readonly TreeLeaf[]): { leaves: TreeLeaf[]; tree: string } {
   const files = new Map(base.map((leaf) => [leaf.path, leaf]));
-  for (const { change, path, mode, blob } of entries) {
+  for (const [at, { change, path, mode, blob }] of entries.entries()) {
     const old = files.get(path);
     const fits =
       change === "added" ? old === undefined
       : change === "modified" ? old !== undefined && old.blob !== blob
       : change === "deleted" ? old !== undefined && old.blob === blob && old.mode === mode
       : old !== undefined && old.blob === blob && old.mode !== mode;
-    if (!fits) throw new Refusal("base_entry_mismatch", path);
+    if (!fits) throw new Refusal("base_entry_mismatch", path, at);
     if (change === "deleted") files.delete(path);
     else files.set(path, { path, mode, blob });
   }
@@ -296,7 +317,7 @@ export function buildBundle(input: BundleInput, protect: readonly string[]): { r
     }
     // 결과 트리는 경로를 검사한 뒤에야 셀 수 있어, 그때까지 기준 트리를 자리에 둔다.
     const draft = parseHead({ format: BUNDLE_FORMAT, repository: input.repository, base_commit: input.base_commit, base_tree, result_tree: base_tree, title: input.title, body: input.body, entries });
-    refuseProtected(draft, isProtected);
+    refuseProtected(draft, protect, isProtected);
     const head = Buffer.from(canonicalJson({ ...draft, result_tree: applyEntries(draft.entries, input.base).tree }));
     const length = Buffer.alloc(LENGTH_BYTES);
     length.writeUInt32BE(head.length);
