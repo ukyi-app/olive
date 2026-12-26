@@ -57,6 +57,9 @@ export interface AccountPorts {
   readonly registry: AccountRegistry;
   // 이 감독이 고른 계정으로 실제로 바꾸는가. 거짓이면 고르기는 장부에만 남고 고정 계정이 계속 돈다. 답에 그대로 실어 CLI가 거짓 약속을 하지 않게 한다.
   readonly switching: boolean;
+  // 고른 때를 읽는 시계. 공유 시계의 하한을 올리는 읽기(SharedClock.now)여야 한다: 하한이 그대로면 고른 뒤 물러난 시계로 적힌 거절이
+  // 고른 때보다 이르게 남아, 거절을 모르고 고른 선택이 그 거절을 넘는 예외가 된다.
+  readonly pickNow: () => number;
   // 자리 풀기와 같은 문.
   readonly gate: ReleasePorts["gate"];
   // 던져도 답은 그대로다.
@@ -146,20 +149,38 @@ function seatsOf(registry: AccountRegistry, view: AccountView, now: number): Acc
 
 const BYTES = new TextEncoder();
 
-// 답 한 줄이 상한 안에 들도록 계정 줄을 뺀다. 막힌 것이 없는 줄을 등록된 것부터 뺀다: 등록 밖의 줄과 잠긴 줄은 이 목록이 아니면 있는 줄도 모른다.
+// 상한을 넘을 때 줄을 남기는 순위. 작은 것부터 뺀다. 등록된 계정의 이름은 설정에도 있지만 등록 밖의 이름은 이 목록에만 있으므로, 막힌 줄은
+// 등록된 것을 먼저 뺀다. 역할을 기다리게 하는 등록 밖의 줄이 맨 뒤다: 빠지면 관리자가 멈춘 까닭인 계정의 이름을 알 길이 없다.
+function keepRank({ registered, state, waits }: AccountRow): number {
+  if (state === "none" && waits.length === 0) return registered ? 0 : 1;
+  return (registered ? 2 : 4) + (waits.length > 0 ? 1 : 0);
+}
+
+// 답 한 줄이 상한 안에 들도록 계정 줄을 뺀다. 순위가 같으면 뒤의 줄부터 뺀다.
 export function fitAccounts(accounts: Accounts): Accounts {
   let fitted = accounts;
   while (fitted.accounts.length > 0 && BYTES.encode(encodeReply({ kind: "accounts", accounts: fitted })).length > ADMIN_LIMITS.replyMaxBytes) {
-    const quiet = (registered: boolean) => fitted.accounts.findLastIndex((row) => row.registered === registered && row.state === "none" && row.waits.length === 0);
-    const drop = [quiet(true), quiet(false), fitted.accounts.length - 1].find((index) => index >= 0);
+    const lowest = Math.min(...fitted.accounts.map(keepRank));
+    const drop = fitted.accounts.findLastIndex((row) => keepRank(row) === lowest);
     fitted = { ...fitted, accounts: fitted.accounts.filter((_, index) => index !== drop), omitted: fitted.omitted + 1 };
   }
   return fitted;
 }
 
+const timeOf = (at: number): number | null => (Number.isSafeInteger(at) && at > 0 ? at : null);
+
 function clockOf(sources: AdminSources): number | null {
   const clock = sources.now();
-  return clock.state === "ok" && Number.isSafeInteger(clock.at) && clock.at > 0 ? clock.at : null;
+  return clock.state === "ok" ? timeOf(clock.at) : null;
+}
+
+// 공유 시계의 now는 원천이 던지면 던지고, 무효 값이면 그 값을 그대로 낸다.
+function pickTimeOf(ports: AccountPorts): number | null {
+  try {
+    return timeOf(ports.pickNow());
+  } catch {
+    return null;
+  }
 }
 
 export function accountReadHandler(command: "accounts" | "account-status", sources: AdminSources, ports: AccountPorts): (args: AdminArgs) => AdminReply {
@@ -230,7 +251,7 @@ export function accountWriteHandler(command: AccountWrite, sources: AdminSources
       const status = readStatus(sources);
       if (!status.known) return end(unknown(status.reason));
       if (!status.status.alive) return end(refused("not_alive"));
-      const now = clockOf(sources);
+      const now = command === "account-use" ? pickTimeOf(ports) : clockOf(sources);
       if (now === null) return end(unknown("clock_unavailable"));
       const ledger = ports.ledger;
       const read = ledger.peekAccounts();

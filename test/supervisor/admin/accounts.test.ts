@@ -1,10 +1,7 @@
 // 감독 관리 통로의 계정 명령 여섯. 처리기는 실제 임시 장부에 붙이고, 실패는 실제 판정이 남기는 꼴의 상태로 적는다.
 // 계정 이름과 시각은 이 시험이 지어낸 값이다.
-import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { readAccountView } from "../../../src/ledger/accounts.ts";
-import { classify } from "../../../src/ledger/errors.ts";
-import { ACCOUNT_BLOCK_KINDS, ACCOUNT_SEATS, type AccountBlock, type AccountMethod, type AccountSeat, type AccountView, type Ledger, loadMigrations, type Read } from "../../../src/ledger/index.ts";
+import { ACCOUNT_BLOCK_KINDS, ACCOUNT_SEATS, type AccountBlock, type AccountMethod, type AccountSeat, type Ledger, loadMigrations } from "../../../src/ledger/index.ts";
 import { ACCOUNT, AUTH_METHODS } from "../../../src/ledger/input.ts";
 import { type AccountRegistry, accountRegistry } from "../../../src/supervisor/accounts/registry.ts";
 import { type AccountNote, type AccountPorts, fitAccounts } from "../../../src/supervisor/admin/accounts.ts";
@@ -65,36 +62,10 @@ const without = (name: string) => ({
   orders: { orchestrator: { subscriptions: DOC.orders.orchestrator.subscriptions.filter((row) => row !== name) } },
 });
 
-// 장부는 자기 연결을 내주지 않고 파일은 그 연결만 연다. 그래서 장부의 읽기 하나가 부르는 연결을 붙잡아 조립이 이을 읽기를 만든다.
-function connectionOf(ledger: Ledger): Database {
-  const query = Database.prototype.query;
-  let found: Database | undefined;
-  Database.prototype.query = function (this: Database, ...args: Parameters<typeof query>) {
-    found ??= this;
-    return query.apply(this, args);
-  } as typeof query;
-  try {
-    ledger.readStop();
-  } finally {
-    Database.prototype.query = query;
-  }
-  if (found === undefined) throw new Error("연결을 찾지 못했다");
-  return found;
-}
-const peekOf = (ledger: Ledger) => {
-  const db = connectionOf(ledger);
-  return (): Read<AccountView> => {
-    try {
-      return { known: true, value: readAccountView(db) };
-    } catch (error) {
-      return { known: false, reason: classify(error) };
-    }
-  };
-};
-
 interface Over {
   at?: number;
   clock?: () => AdminClockReading;
+  pickNow?: () => number;
   registry?: AccountRegistry;
   gate?: ReturnType<AccountPorts["gate"]>;
   restored?: boolean;
@@ -105,7 +76,6 @@ interface Over {
 function desk(ledger: Ledger, base: Over = {}) {
   const calls: string[] = [];
   const notes: AccountNote[] = [];
-  const peekAccounts = peekOf(ledger);
   const write =
     <K extends "setAccountPick" | "clearAccountPick" | "releaseAccountLock" | "releaseAccountWait">(key: K) =>
     (...args: Parameters<Ledger[K]>) => {
@@ -123,9 +93,10 @@ function desk(ledger: Ledger, base: Over = {}) {
       now: o.clock ?? (() => ({ state: "ok", at: o.at ?? NOW })),
     };
     const ports = {
-      ledger: { setAccountPick: write("setAccountPick"), clearAccountPick: write("clearAccountPick"), releaseAccountLock: write("releaseAccountLock"), releaseAccountWait: write("releaseAccountWait"), peekAccounts, ...o.ledger },
+      ledger: { setAccountPick: write("setAccountPick"), clearAccountPick: write("clearAccountPick"), releaseAccountLock: write("releaseAccountLock"), releaseAccountWait: write("releaseAccountWait"), peekAccounts: () => ledger.peekAccounts(), ...o.ledger },
       registry: o.registry ?? registryOf(),
       switching: o.switching ?? false,
+      pickNow: o.pickNow ?? (() => o.at ?? NOW),
       gate: () => o.gate ?? "open",
       note: (note: AccountNote) => notes.push(note),
     } as AccountPorts;
@@ -304,6 +275,14 @@ describe("목록과 상태", () => {
     const many = fitAccounts({ ...full, accounts: [...Array.from({ length: 12 }, (_, i) => ({ ...locked, account: name(i) })), ...quiet, ...Array.from({ length: 12 }, (_, i) => row(i, { registered: false }))] });
     expect(many.accounts.filter((r) => r.state === "locked").length).toBe(12);
     expect(many.accounts.filter((r) => r.registered && r.state === "none")).toEqual([]);
+    // 등록된 계정이 모두 잠기고 기다려도, 역할을 기다리게 하는 등록 밖의 줄은 남는다. 등록 밖의 잠긴 줄은 그보다 먼저, 등록된 줄보다 나중에 뺀다.
+    const former = row(9, { registered: false, enabled: false, waits: [{ seat: "diagnosis", cause: "access_policy", since: NOW }] });
+    const outsideLocked = Array.from({ length: 20 }, (_, i) => ({ ...locked, account: name(i % 10), registered: false, enabled: false }));
+    const busy = Array.from({ length: 16 }, (_, i) => ({ ...locked, account: name(i % 8), waits: waiting.waits }));
+    const kept = fitAccounts({ ...full, accounts: [...busy, ...outsideLocked, former] });
+    expect(kept.accounts).toContainEqual(former);
+    expect(kept.accounts.filter((r) => r.registered)).toEqual([]);
+    expect(fitAccounts({ ...full, accounts: [former, ...busy, ...outsideLocked] }).accounts[0]).toEqual(former);
     // 계정 셋이 두 방식을 쓰고 모든 역할이 고른 답은 빼지 않고도 들어간다.
     const seats = ACCOUNT_SEAT_NAMES.map((seat) => ({ seat, next: { account: name(0), method: "subscription" as const }, idle: null, manual: "blocked" as const, pick: { account: name(1), method: "subscription" as const, pickedAt: NOW, until: NOW + 1 } }));
     expect(fitAccounts({ ...full, seats, accounts: [locked, waiting, ...quiet.slice(0, 4)] }).omitted).toBe(0);
@@ -470,6 +449,19 @@ describe("등록에서 빠진 계정", () => {
     expect(d.seat("orchestrator", removed)).toMatchObject({ next: SECOND });
   });
 
+  test("등록된 계정이 모두 잠겨 답이 상한을 넘어도 역할을 기다리게 한 등록 밖 계정의 이름은 목록에 남는다", () => {
+    const names = ["first", ...Array.from({ length: 7 }, (_, i) => `${"a".repeat(31)}${i}`)];
+    const registry = registryOf({ ...DOC, accounts: names.map((name) => ({ name, enabled: true, methods: ["subscription", "api_key"] })), orders: { orchestrator: { subscriptions: names }, diagnosis: { credits: [], subscriptions: names } } });
+    const ledger = fresh();
+    for (const account of names) for (const method of ["subscription", "api_key"] as const) lock(ledger, { account, method });
+    const former: Ref = { account: "former", method: "subscription" };
+    refuse(ledger, former, "diagnosis");
+    const seen = desk(ledger, { registry }).list();
+    expect(seen.omitted).toBeGreaterThan(0);
+    expect(seen.seats.find((row) => row.seat === "diagnosis")).toMatchObject({ next: null, idle: "account_waiting" });
+    expect(seen.accounts.find((row) => row.account === "former")).toMatchObject({ registered: false, waits: [{ seat: "diagnosis", cause: "access_policy" }] });
+  });
+
   test("선택만 남은 등록 밖 계정도 보이고 그 선택은 쓰이지 않는다. 방식 하나만 빠져도 그 방식의 줄이 등록 밖이다", () => {
     const ledger = fresh();
     const d = desk(ledger);
@@ -507,22 +499,55 @@ describe("시계", () => {
     const shared = createSharedClock({ now: () => wall });
     shared.now();
     refuse(ledger, FIRST, "orchestrator", NOW + HOUR);
-    const d = desk(ledger, { clock: () => shared.peek() });
+    const d = desk(ledger, { clock: () => shared.peek(), pickNow: () => shared.now() });
     const use = ["account-use", "second", "subscription", "orchestrator"];
     // 공유 시계는 물러난 벽시계를 따라가지 않고 같은 때에 멈춘다.
     wall = NOW;
     expect(d.outcome(use)).toBe("clock_behind");
     // 다시 띄운 감독의 시계는 물러난 값에서 시작한다.
-    expect(d.outcome(use, { clock: () => createSharedClock({ now: () => wall }).peek() })).toBe("clock_behind");
+    expect(d.outcome(use, { pickNow: () => createSharedClock({ now: () => wall }).now() })).toBe("clock_behind");
     expect(d.calls).toEqual([]);
     expect(d.seat("orchestrator")?.pick).toBeNull();
     wall = NOW + HOUR + 1;
     expect(d.send(use)).toMatchObject({ action: { outcome: "picked", effect: "used", until: NOW + HOUR + 1 + DAY } });
   });
 
+  test("고른 뒤 시계가 물러난 채 적힌 거절은 그 선택이 넘지 못한다", () => {
+    const ledger = fresh();
+    let wall = NOW;
+    const shared = createSharedClock({ now: () => wall });
+    shared.now();
+    const d = desk(ledger, { clock: () => shared.peek(), pickNow: () => shared.now() });
+    wall = NOW + 200;
+    expect(d.send(["account-use", "second", "subscription", "diagnosis"])).toMatchObject({ action: { outcome: "picked", effect: "used" } });
+    wall = NOW + 100;
+    refuse(ledger, FIRST, "diagnosis", shared.now());
+    wall = NOW + 201;
+    expect(d.seat("diagnosis")).toMatchObject({ next: null, idle: "account_waiting", manual: "blocked", pick: { ...SECOND, pickedAt: NOW + 200 } });
+    // 거절을 알고 다시 고르면 넘는다.
+    expect(d.send(["account-use", "second", "subscription", "diagnosis"])).toMatchObject({ action: { outcome: "picked", effect: "used" } });
+  });
+
+  test("하한을 올리는 것은 고르기뿐이다: 조회와 나머지 쓰기는 감독의 시계 판정을 바꾸지 않는다", () => {
+    const ledger = fresh();
+    lock(ledger, FIRST);
+    refuse(ledger, FIRST, "orchestrator");
+    let wall = NOW;
+    const shared = createSharedClock({ now: () => wall });
+    shared.now();
+    const d = desk(ledger, { clock: () => shared.peek(), pickNow: () => shared.now() });
+    wall = NOW + 200;
+    for (const argv of [["accounts"], ["account-status", "first"], ["account-auto", "orchestrator"], ["account-unlock", "first", "subscription"], ["account-resume", "first", "orchestrator"]]) d.send(argv);
+    wall = NOW + 100;
+    expect(shared.read()).toEqual({ state: "ok", at: NOW + 100 });
+  });
+
   test("시각을 읽지 못하면 아무것도 적지 않고 모름이다", () => {
     const d = desk(fresh(), { clock: () => ({ state: "unavailable" }) });
-    for (const argv of [["accounts"], ["account-use", "second", "subscription", "orchestrator"], ["account-unlock", "first", "subscription"]]) expect(d.outcome(argv), argv[0]).toBe("clock_unavailable");
+    for (const argv of [["accounts"], ["account-auto", "orchestrator"], ["account-unlock", "first", "subscription"]]) expect(d.outcome(argv), argv[0]).toBe("clock_unavailable");
+    const use = ["account-use", "second", "subscription", "orchestrator"];
+    for (const at of [0, -1, 1.5, Number.NaN]) expect(d.outcome(use, { pickNow: () => at }), String(at)).toBe("clock_unavailable");
+    expect(d.outcome(use, { pickNow: () => { throw new RangeError("clock_unavailable"); } })).toBe("clock_unavailable");
     expect(d.calls).toEqual([]);
   });
 });
