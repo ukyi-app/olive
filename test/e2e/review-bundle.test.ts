@@ -4,11 +4,11 @@
 // - 프로세스 정리: 호스트의 PID 공간에서 돌므로 띄운 자식의 핸들로만 끝내는 가짜를 쓴다. 작업 공간은 /tmp 대신 임시 폴더다.
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type * as tls from "node:tls";
 import { receiptIn } from "../../src/author/result.ts";
-import type { Envelope } from "../../src/contract/v1/index.ts";
+import { digestOf, type Envelope } from "../../src/contract/v1/index.ts";
 import { parseResult } from "../../src/contract/v1/result.ts";
 import { listenForAgent } from "../../src/executor/agent-listener.ts";
 import { INPUT_FILE } from "../../src/executor/bundle-file.ts";
@@ -104,7 +104,8 @@ async function world() {
   const placeInput = workspace.placeInput;
   workspace.placeInput = (bytes) => {
     placeInput(bytes);
-    placed.push({ mode: Bun.file(join(root, "olive-review.bundle")).size, same: Buffer.compare(readFileSync(join(root, "olive-review.bundle")), INPUT.bundle) === 0, spawned: launcher.spawned });
+    const path = join(root, "olive-review.bundle");
+    placed.push({ mode: statSync(path).mode & 0o777, same: Buffer.compare(readFileSync(path), INPUT.bundle) === 0, spawned: launcher.spawned });
   };
   const agentRuntime = Object.assign(new FakeRuntime(), { now: Date.now, setTimer: (ms: number, fire: () => void) => { const timer = setTimeout(fire, ms); return () => clearTimeout(timer); } });
   const lines: string[] = [];
@@ -155,7 +156,9 @@ async function world() {
     };
     return { runId, row, accepted: events("receipt_accepted")[0]! };
   };
-  return { root, peer, running, launcher, placed, lines, events, begin, state: (runId: string) => store!.run(runId)?.state, runtime: agentRuntime };
+  const finalize = (runId: string, result: unknown) =>
+    peer.socket.write(framed(fromSupervisor(clock(), running.worker.name, "result_finalize", { run_id: runId, outcome: "succeeded", result_digest: digestOf(result), stored_at: Date.now() }, { stop_generation: 0, run_generation: 1 })));
+  return { finalize, root, peer, running, launcher, placed, lines, events, begin, state: (runId: string) => store!.run(runId)?.state, runtime: agentRuntime };
 }
 
 test("역할이 읽는 자리와 대리가 쓰는 자리는 글자까지 같다", () => {
@@ -191,8 +194,10 @@ test("보관한 묶음이 실행기와 대리를 지나 역할의 파일이 되�
   await until(() => w.events("report_result").length > 0, 15_000);
   const result = parseResult((w.events("report_result")[0]!.body as { result: unknown }).result, "result");
   expect([result.role, result.outcome, result.items.some(({ text }) => text === "verdict: pass"), receiptIn(result) !== null]).toEqual(["pr_review", "completed", true, true]);
-  expect(w.placed).toEqual([{ mode: INPUT.bundle.length, same: true, spawned: 0 }]);
+  expect(w.placed).toEqual([{ mode: 0o600, same: true, spawned: 0 }]);
   expect(w.launcher.spawned).toBe(1);
+  // 감독이 결과를 보관했다고 알린 뒤에 작업 공간을 비운다.
+  w.finalize(run.runId, result);
   await until(() => w.events("receipt_cleaned").length > 0);
   expect([readdirSync(w.root), w.runtime.exits]).toEqual([[], []]);
 }, 30_000);

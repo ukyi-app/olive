@@ -64,7 +64,10 @@ test("instruction: 모르는 칸과 빠진 칸은 거절한다", async () => {
 
 test("instruction: 작업 시작의 역할은 실행기의 고정 역할과 같아야 한다", async () => {
   for (const role of ROLES) {
-    const result = await verifyCase(withBody(cases, keys, "task-start", (b) => void (b.role = role)));
+    const result = await verifyCase(withBody(cases, keys, "task-start", (b) => {
+      b.role = role;
+      if (role === "pr_review") b.bundle = { digest: "d".repeat(64), length: 1 };
+    }));
     expect(result.ok ? "ok" : result.reason, role).toBe(role === "diagnosis" ? "ok" : "role_mismatch");
   }
   expect(await verifyCase(withBody(cases, keys, "task-start", (b) => void (b.role = "session")))).toEqual({ ok: false, reason: "body_malformed" });
@@ -72,7 +75,7 @@ test("instruction: 작업 시작의 역할은 실행기의 고정 역할과 같�
 
 test("instruction: 변경 묶음의 지문과 길이는 pr_review의 시작에 반드시 있고, 다른 역할의 시작에는 모르는 칸이다", () => {
   const digest = "d".repeat(64);
-  const base = cases.find((c) => c.name === "task-start")!.message.body as Record<string, unknown>;
+  const base = cases.find((c) => c.name === "accept/task-start")!.message.body as Record<string, unknown>;
   const parse = (role: string, bundle?: unknown) => {
     const ctx = { recipient: { kind: "worker_executor", role }, header: { issued_at: ISSUED } } as unknown as Parameters<typeof parseTaskStart>[2];
     try {
