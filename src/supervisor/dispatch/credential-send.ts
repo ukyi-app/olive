@@ -8,13 +8,15 @@
 // 2. 쓰기 바로 앞(lastCheck)에서 계정 파일 읽기의 await 뒤에 바뀌었을 수 있는 것(정지 세대, 접수, 실행 줄, 시계와 기한)을 다시 본다.
 //    연결이 아직 그 주체의 인정된 연결인지는 서버가 본다.
 // 3. 값은 계정 파일을 다시 읽어 얻고 실행 줄의 지문과 같을 때만 보낸다(borrowCredentialValue). 읽기 상한은 정책의 maxBytes(≤ CREDENTIAL_MAX_BYTES).
+//    가짜 값을 받는 역할에는 파일을 읽지 않고 고정 가짜 값을 보낸다(role-credential.ts).
 // 4. 값과 틀은 결과·관측·예외 메시지에 싣지 않는다. 넘긴 틀은 settled 뒤에, 넘기지 못한 틀은 그 자리에서 0으로 채운다.
 import type { Ledger, Restorer, Run } from "../../ledger/index.ts";
 import { encodeCredentialFrame } from "../../transport/framing.ts";
-import { borrowCredentialValue, type CredentialBorrowRefusal, type CredentialFiles, type CredentialRefPolicy } from "../accounts/credential-ref.ts";
+import type { CredentialBorrowRefusal, CredentialFiles, CredentialRefPolicy } from "../accounts/credential-ref.ts";
 import { type ConnectionServer, NOT_WRITTEN_REASONS, type NotWrittenReason, type SendEnd } from "../transport/server.ts";
 import type { Clock } from "./ports.ts";
 import type { ForwardInput, ReceiptOutcome } from "./receipts.ts";
+import { borrowRoleCredential } from "./role-credential.ts";
 
 // 서버의 쓰기 문 하나. 조립은 영수증이 온 그 서버 객체를 넘긴다(연결 번호는 서버 객체마다 1부터다).
 export type CredentialSendServer = Pick<ConnectionServer, "writeFrame">;
@@ -160,6 +162,8 @@ export function acceptedStart(forward: ForwardInput["forward"], outcome: Receipt
 // 실행 줄에서 뒤에 쓰는 칸만 옮긴 평범한 사본.
 interface RunView {
   readonly credential: Pick<Run["credential"], "account" | "method" | "digest">;
+  // 세션 실행이면 null이다.
+  readonly role: string | null;
   readonly deadlineAt: number;
 }
 
@@ -176,7 +180,9 @@ function runBlock(ledger: CredentialSendLedger, target: Target): { readonly run:
   if (run.acceptedReceiptId === null) return { block: "not_accepted" };
   if (run.stopReceiptId !== null || run.cleanedReceiptId !== null || run.resultDigest !== null) return { block: "run_ended" };
   const credential = run.credential;
-  return { run: { credential: { account: credential.account, method: credential.method, digest: credential.digest }, deadlineAt: run.deadlineAt } };
+  // 작업자 줄에 역할이 없으면 세션처럼 진짜 값을 보내지 않게 표에 없는 이름으로 둔다.
+  const role = target.kind === "session" ? null : (run.role ?? "");
+  return { run: { role, credential: { account: credential.account, method: credential.method, digest: credential.digest }, deadlineAt: run.deadlineAt } };
 }
 
 // 질문 보내기(brief-send.ts)도 같은 확인을 쓴다.
@@ -274,7 +280,7 @@ export function createCredentialSender(ports: CredentialSendPorts): CredentialSe
       const expected = { generation: before.generation, digest: before.run.credential.digest };
 
       // 이 await와 아래 writeFrame 사이에 다른 await가 없다. 그 사이에 바뀐 것은 lastCheck가 다시 본다.
-      const borrowed = await borrowCredentialValue(ports.files, ports.policy, before.run.credential);
+      const borrowed = await borrowRoleCredential(ports.files, ports.policy, before.run.role, before.run.credential);
       if (!borrowed.ok) return finish(target, { kind: "unreadable", connection: target.connection, runId: target.runId, reason: borrowed.reason });
       const value = borrowed.value;
 

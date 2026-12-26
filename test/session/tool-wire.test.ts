@@ -9,7 +9,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../../src/contract/session-io/index.ts";
 import { callTool } from "../../src/body/socket.ts";
-import { RESEND_ERRORS } from "../../src/body/config.ts";
+import { AUTHOR, RESEND_ERRORS } from "../../src/body/config.ts";
 import { PROTOCOL_VERSIONS } from "../../src/body/mcp.ts";
 import { createRequestReply, REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
 import { handleToolCall, TOOL_NAMES as SUPERVISOR_TOOLS } from "../../src/supervisor/scheduler/tools.ts";
@@ -86,7 +86,7 @@ test("고치는 일을 켠 도구 목록: start_worker에 고를 수 있는 저�
   const same = AUTHOR_TOOLS.map((tool) => {
     if (tool.name !== "start_worker") return tool;
     const { target, ...properties } = tool.inputSchema.properties as Record<string, unknown>;
-    expect(target).toEqual({ type: "string", enum: [...TARGET_NAMES], description: expect.any(String) });
+    expect(target).toEqual({ type: "string", enum: [...TARGET_NAMES], description: expect.stringContaining(`role이 ${AUTHOR.role}일 때만`) });
     return { ...tool, inputSchema: { ...tool.inputSchema, properties } };
   });
   expect(JSON.stringify(same)).toBe(JSON.stringify(TOOLS));
