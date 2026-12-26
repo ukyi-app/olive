@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { CONNECTOR_PATH } from "../../src/body/config.ts";
 import { readText, root } from "../files.ts";
+import { BUN_LICENSE_PATH, bunLicenseAdd, fetching, licenseChecks } from "./bun-license.ts";
 
 // 본체 이미지(images/body/)의 계약: 기반 이미지 고정, Claude Code 배포본 없음과 붙일 자리, 본체 init·MCP 연결기의 musl 컴파일과 자리,
 // uid 10002, 쓰기 가능한 곳 /b 하나, 관리 설정의 자리.
@@ -46,9 +47,9 @@ function chain(run: string): string[] {
   return run.slice("RUN ".length).split(" && ");
 }
 
-test("본체 이미지: 단계는 body-build, runtime-files, image-check, 이름 없는 최종 단계 순서다(배포본을 받는 단계가 없다)", async () => {
+test("본체 이미지: 단계는 body-build, license-files, runtime-files, image-check, 이름 없는 최종 단계 순서다(배포본을 받는 단계가 없다)", async () => {
   const all = await stages();
-  expect(all.map((s) => s.name ?? "(final)")).toEqual(["body-build", "runtime-files", "image-check", "(final)"]);
+  expect(all.map((s) => s.name ?? "(final)")).toEqual(["body-build", "license-files", "runtime-files", "image-check", "(final)"]);
   expect(stage(all, "image-check").base).toBe("runtime-files");
   expect(all.at(-1)!.base).toBe("runtime-files");
 });
@@ -62,6 +63,12 @@ test("본체 이미지: body-build의 기반은 .bun-version 판의 oven/bun alp
   const match = /^oven\/bun:(\d+\.\d+\.\d+)-alpine@sha256:[0-9a-f]{64}$/.exec(stage(await stages(), "body-build").base);
   expect(match).not.toBeNull();
   expect(match![1]).toBe(pinned);
+});
+
+test("본체 이미지: license-files는 Dockerfile의 slim과 같은 판과 digest이고 아무 일도 하지 않는다", async () => {
+  const slim = /^FROM (\S+-slim@\S+) AS deps$/m.exec(await readText("Dockerfile"))?.[1];
+  expect(slim).toBeDefined();
+  expect(stage(await stages(), "license-files")).toEqual({ base: slim!, name: "license-files", lines: [] });
 });
 
 test("본체 이미지: body-build가 판을 대조한 뒤 두 진입점을 musl 대상으로 autoload 없이 컴파일한다", async () => {
@@ -108,9 +115,12 @@ test("본체 이미지: --from이 없는 COPY의 원본은 모두 저장소에 �
 
 // 배포본은 세션 파드 차트의 init이 받아 붙인다(고정 값의 원천은 차트 값). 이미지가 배포본을 들이는 길은 바깥에서 받기와 저장소·다른 단계에서
 // 복사하기 둘이라 둘 다 닫혀 있는지 본다. 공개 레지스트리에 올리는 이미지에 제3자 배포본이 실리지 않게 하는 계약이다.
-test("본체 이미지: 바깥에서 받는 줄(ADD·wget·curl·URL)이 없고, /opt/claude 아래로 복사하는 COPY가 없다", async () => {
-  const lines = (await stages()).flatMap((s) => s.lines);
-  expect(lines.filter((line) => /^ADD\b/i.test(line) || /\b(?:wget|curl)\b|https?:\/\//i.test(line))).toEqual([]);
+test("본체 이미지: 바깥에서 받는 줄(ADD·wget·curl·URL)은 Bun의 저작권 글 하나고, /opt/claude 아래로 복사하는 COPY가 없다", async () => {
+  const all = await stages();
+  const lines = all.flatMap((s) => s.lines);
+  const license = await bunLicenseAdd(BUN_LICENSE_PATH);
+  expect(fetching(lines)).toEqual([license]);
+  expect(stage(all, "runtime-files").lines).toContain(license);
   const copies = lines.filter((line) => line.startsWith("COPY "));
   expect(copies.length).toBeGreaterThan(0);
   for (const line of copies) expect(line.split(" ").at(-1)!.startsWith(CLAUDE_DIR), line).toBe(false);
@@ -118,13 +128,14 @@ test("본체 이미지: 바깥에서 받는 줄(ADD·wget·curl·URL)이 없고,
 
 // 컴파일한 Bun은 libstdc++·libgcc_s에 동적 링크된다(oven/bun alpine의 bun과 같다). 컴파일한 단계의 그 파일을 옮긴다.
 // 모드는 COPY에서 준다(뒤 RUN의 chmod는 파일을 새 층에 다시 적는다).
-test("본체 이미지: runtime-files가 body-build의 두 실행 파일과 두 공유 라이브러리를 정한 자리로 받는다", async () => {
-  const copies = stage(await stages(), "runtime-files").lines.filter((line) => line.startsWith("COPY --from=body-build "));
+test("본체 이미지: runtime-files가 다른 단계에서 받는 것은 두 실행 파일, 두 공유 라이브러리, 라이선스 전문 셋이다", async () => {
+  const copies = stage(await stages(), "runtime-files").lines.filter((line) => line.startsWith("COPY --from="));
   expect(copies).toEqual([
     `COPY --from=body-build --chmod=0555 /out/olive-body-init ${INIT_PATH}`,
     "COPY --from=body-build --chmod=0555 /out/olive-body-mcp /opt/olive/olive-body-mcp",
     "COPY --from=body-build --chmod=0444 /usr/lib/libstdc++.so.6.0.34 /usr/lib/libstdc++.so.6",
     "COPY --from=body-build --chmod=0444 /usr/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so.1",
+    "COPY --from=license-files /usr/share/common-licenses/LGPL-2 /usr/share/common-licenses/LGPL-2.1 /usr/share/common-licenses/Apache-2.0 /usr/share/common-licenses/",
   ]);
 });
 
@@ -167,6 +178,7 @@ test("본체 이미지: image-check가 빈 붙일 자리·배포본 0개·소유
     `test "$(stat -c '%u:%g:%a' /b)" = "10002:10002:700"`,
     'writable="$(find / -xdev \\( -path /proc -o -path /sys -o -path /dev \\) -prune -o \\( -type f -o -type d \\) \\( -perm -0002 -o -user 10002 -o -group 10002 \\) -print)"',
     'test "$writable" = "/b"',
+    ...licenseChecks(""),
   ]);
   // 판과 진입점은 root가 아니라 본체 uid로 띄워 본다(그 uid가 실행할 수 있는지도 함께 본다).
   // 진입점의 기대 종료 코드: 본체 init 인자 없음 81(BODY_EXIT.config), 연결기 상대 경로 인자 2, 빈 표준 입력 0(src/main/body-mcp.ts 머리).
