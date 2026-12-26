@@ -48,5 +48,6 @@ export const SOURCE_MAX_BYTES = 64 * 1024;
 export const SOURCE_CHUNK_MAX_BYTES = 32 * 1024;
 // 원문 하나를 이루는 서로 다른 위치의 최대 개수. 0부터 앞 조각의 끝에서만 이어 묻고 마지막 밖의 조각이 꽉 차므로 둘이다.
 export const SOURCE_MAX_CHUNKS = SOURCE_MAX_BYTES / SOURCE_CHUNK_MAX_BYTES;
-// B-F05 입력 자료의 인용 배열 길이 상한(빈 배열 포함).
+// B-F05 입력 자료의 인용 배열 길이 상한(빈 배열 포함). 기록이 제 칸(record)에 있는 판에서는 두 배열의 길이를 더해 센다: 같은 자료의
+// 개수 판정이 판에 따라 갈리지 않게.
 export const SOURCE_QUOTED_MAX = 2_000;
