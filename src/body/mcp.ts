@@ -29,13 +29,15 @@
 //   실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리면 두 번 답한다. 게시 전 거절이 확실한 호출(notPosted)만 그 답을 받은 때 도로 뺀다.
 //   되돌린 뒤의 Stop은 stop_hook_active가 참이다(2.1.348 실측). 되돌렸는데 참이 아니면 되돌린 그 훅이 다시 온 것이라 턴의 끝으로 보지 않는다.
 //   함정: 턴 도중에 연결기가 죽으면 Claude Code는 이 훅을 부르며 새로 띄우고(2.1.348 실측), 새 연결기는 앞 호출을 모른다. 그래서 뜬 뒤 턴의
-//   시작도 끝도 보지 못했으면 되돌리지 않는다. 새 연결기가 그 턴에 또 들어온 입력의 TURN_START를 받으면 시작을 본 것으로 알아 되돌릴 수 있다.
+//   시작도 끝도 보지 못했으면 되돌리지 않는다. 앞 연결기가 되돌린 그 훅이 다시 온 것일 수도 있어 성공으로 알리지도 않는다: 알리면 뒤이은
+//   실패의 글이 나가지 않고 다음 말이 그 세션에 들어간다. 되돌린 뒤의 Stop과 실패는 그 뒤에 와도 알린다. 새 연결기가 그 턴에 또 들어온
+//   입력의 TURN_START를 받으면 시작을 본 것으로 알아 되돌릴 수 있다.
 // - TURN_END(StopFailure): Claude Code는 이 훅의 답을 무시하고 그 턴을 다시 하지 않는다. 모델이 답할 수 없으므로, 답 호출이 0번이면 연결기가
 //   request_reply로 정한 글(FAILURE_NOTICES)을 보낸다. TURN_START로 시작을 본 턴의 첫 StopFailure에만 보낸다: 시작을 보지 못한 턴은 앞의 답
 //   호출을 모르거나 사람의 입력이 연 턴이 아닐 수 있어, 보내면 한 입력에 글이 둘 나갈 수 있다.
 //   함정: 제어는 호출을 받은 때 마지막으로 넣은 입력에 답을 묶는다. 늦게 보내면 다음 입력의 답이 되므로 이 훅 안에서 바로 보낸다.
-// - 턴이 시작할 때와 끝날 때(놓아준 Stop과 모든 StopFailure) 제어에 알린다(TURN_REPORT). 제어는 이것으로 본체에 다음 말을 넣을지, 세션을 새로 열지
-//   정한다(src/session/input.ts, src/session/failed-turns.ts). 함정: 실패를 알리는 글의 답을 받은 뒤에 알린다. 먼저 알리면 제어가 세션을 끝내면서 그 글을 거절할 수 있다.
+// - 턴이 시작할 때와 끝날 때(놓아준 Stop과 모든 StopFailure, 위의 알리지 않는 Stop은 빼고) 제어에 알린다(TURN_REPORT). 제어는 이것으로
+//   본체에 다음 말을 넣을지, 세션을 새로 열지 정한다(src/session/input.ts, src/session/failed-turns.ts). 함정: 실패를 알리는 글의 답을 받은 뒤에 알린다. 먼저 알리면 제어가 세션을 끝내면서 그 글을 거절할 수 있다.
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
@@ -81,6 +83,8 @@ export function createMcpServer(deps: McpDeps) {
   // 이번 턴의 prompt_id(훅이 아직 알리지 않았으면 null), 끝난 턴의 prompt_id, 이번 턴에 온 답 호출 수(게시 전에 거절된 것은 뺀다)와 되돌렸는지.
   let turn: string | null = null;
   const ended = new Set<string>();
+  // 시작을 보지 못한 채 놓아주고 끝을 알리지 않은 턴. 끝난 턴에 들어 있어도 실패나 되돌린 뒤의 Stop이 오면 그때 알린다.
+  let unreported: string | null = null;
   let marks = { replies: 0, nudged: false };
   const clearTurn = () => {
     marks = { replies: 0, nudged: false };
@@ -90,11 +94,12 @@ export function createMcpServer(deps: McpDeps) {
     clearTurn();
     ended.add(prompt);
     turn = null;
+    unreported = null;
   };
 
   // 이번 턴의 앞부분을 이 연결기가 보지 못했다(턴 도중에 떴거나 첫 TURN_START가 닿지 않았다). 앞의 답 호출이 있었는지 모른다.
   const blind = () => turn === null && ended.size === 0;
-  const counted = () => (blind() ? `턴의 시작을 보지 못해 앞의 답 호출은 모름, 본 답 호출 ${marks.replies}번` : `답 호출 ${marks.replies}번`);
+  const counted = (unseen: boolean) => (unseen ? `턴의 시작을 보지 못해 앞의 답 호출은 모름, 본 답 호출 ${marks.replies}번` : `답 호출 ${marks.replies}번`);
 
   // 훅의 답은 글 하나의 JSON이다. 빈 객체는 "그대로 간다"이다.
   const hookAnswer = (id: Id, value: object) => answer(id, { content: [{ type: "text", text: JSON.stringify(value) }], isError: false });
@@ -112,13 +117,17 @@ export function createMcpServer(deps: McpDeps) {
     const prompt = turnIdOf(args.prompt_id);
     const known = STOP_FAILURE_ERRORS.find((name) => name === args.error);
     const error = args.event === "StopFailure" ? (known ?? "unknown") : null;
-    const mine = prompt !== null && !ended.has(prompt) && (turn === null || turn === prompt);
+    // 함정: 훅 설정의 ${stop_hook_active}는 글자 "true"로 올 수 있다.
+    const active = String(args.stop_hook_active) === "true";
+    const late = prompt !== null && prompt === unreported && (error !== null || active);
+    const mine = prompt !== null && (late || !ended.has(prompt)) && (turn === null || turn === prompt);
+    const unseen = late || blind();
     if (!mine && opens(error)) {
       deps.log("지금 턴이 아닌 턴의 끝이라 버린다");
       return hookAnswer(id, {});
     }
     if (error !== null) {
-      deps.log(`턴이 오류로 끝났다(StopFailure ${known ?? "모르는 이름"}, ${counted()})`);
+      deps.log(`턴이 오류로 끝났다(StopFailure ${known ?? "모르는 이름"}, ${counted(unseen)})`);
       const unanswered = mine && turn === prompt && marks.replies === 0;
       if (mine) endTurn(prompt);
       if (unanswered) deps.log("답 없이 끝난 턴이라 실패를 알리는 글을 보낸다");
@@ -128,8 +137,6 @@ export function createMcpServer(deps: McpDeps) {
       await sent;
       return report({ event: "end", turn: prompt, error });
     }
-    // 함정: 훅 설정의 ${stop_hook_active}는 글자 "true"로 올 수 있다.
-    const active = String(args.stop_hook_active) === "true";
     if (marks.nudged && !active) {
       deps.log("되돌린 훅이 다시 와서 턴의 끝으로 보지 않는다");
       return hookAnswer(id, {});
@@ -140,9 +147,10 @@ export function createMcpServer(deps: McpDeps) {
       deps.log("답 호출 없이 턴이 끝나 한 번 되돌린다");
       return hookAnswer(id, { decision: "block", reason: NUDGE });
     }
-    deps.log(`턴을 놓아준다(${counted()}${active ? ", 되돌린 뒤" : ""})`);
+    deps.log(`턴을 놓아준다(${counted(unseen)}${active ? ", 되돌린 뒤" : ""}${unseen && !active ? ", 끝은 알리지 않는다" : ""})`);
     if (mine) endTurn(prompt);
     hookAnswer(id, {});
+    if (unseen && !active) return void (unreported = prompt);
     return report({ event: "end", turn: prompt, error: null });
   }
 

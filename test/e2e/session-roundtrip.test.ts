@@ -308,6 +308,20 @@ test("사용 한도: 앞 턴의 끝 훅이 그 턴 도중에 다시 와도 그 �
   expect(s.sessions()).toBe(1);
 }, 60_000);
 
+test("사용 한도: 첫 끝을 되돌린 직후 연결기가 바뀌고 같은 끝 훅이 다시 와도, 그 말에 실패 글이 나가고 다음 말은 모델에 닿지 않는다", async () => {
+  const s = await podSession();
+  const [start, limited] = failedTurn("rate_limit");
+  const stop = ["turn_end", { event: "Stop", prompt_id: (start![1] as { prompt_id: string }).prompt_id, stop_hook_active: "false" }];
+  const first = await s.sup.front.submit([start!, stop, ["restart-connector", {}], stop, limited!]);
+  await until(() => modelResults(s.w).filter((r) => r.name === "turn_end").length === 3, "마지막 훅");
+  const second = await s.say(goodTurn("닿으면 안 된다"));
+  // 답 없는 말이 실패 글을 받을 때까지 기다리면 고장이 시간 초과로만 보인다. 둘째 말의 글은 첫 말의 글보다 뒤에 나간다.
+  expect([first, second].map((input) => arrivals(s.w, input.bytes))).toEqual([1, 0]);
+  expect([first, second].map((input) => replies(s.sup, input.jobId))).toEqual([1, 1]);
+  expect(second.text).toStartWith("지금은 답할 수 없어요. 모델 사용이 제한돼 있어요.");
+  expect(modelResults(s.w).filter((r) => r.name === "turn_end").map((r) => (textOf(r) as { decision?: string }).decision ?? "pass")).toEqual(["block", "pass", "pass"]);
+}, 60_000);
+
 test("게시 전에 거절된 답만 있고 오류로 끝난 턴: 그 말에 실패를 알리는 글이 한 번 나간다", async () => {
   const s = await podSession();
   const [start, end] = failedTurn("rate_limit");
