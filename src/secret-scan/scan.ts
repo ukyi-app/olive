@@ -5,9 +5,9 @@
 //
 // 가릴 자리는 늘 받은 글의 자리로 기억하고(Draft), 자르는 것은 그 자리를 모두 모은 뒤 한 번이다. 다른 검사가 찾은 자리(scanField의 outside)도 같은 글의 자리로 받아 합친다.
 // 한 검사가 먼저 지운 글을 다른 검사가 보면, 앞의 것이 지운 이름이나 값이 뒤의 것의 단서였을 때 나머지가 샌다.
-import { HEADER_SCANS, type HeaderScan, type HeaderValue } from "./headers.ts";
+import { HEADER_SCANS, type HeaderScan, type HeaderValue, NEIGHBOR } from "./headers.ts";
 import { hasMark, isMark, markEnd, maskOf, NOT_MASKED, NOT_MASKED_USER } from "./mark.ts";
-import { LOGIN_NAME, SENSITIVE_NAME } from "./names.ts";
+import { LOGIN_NAME, SENSITIVE_NAME, VALKEY_AUTH } from "./names.ts";
 import { openEnds } from "./open-end.ts";
 
 export type FindingKind = "credential" | "assignment" | "email" | "tailnet_host" | "tailscale_ip" | "opaque" | "encoded";
@@ -119,7 +119,7 @@ const CREDENTIAL_RULES: readonly (Rule | ScanRule)[] = [
   { kind: "credential", pattern: new RegExp(`(?<before>(?<!\\S)(?:-u|--user)[ =]{0,2}(?!["']?\\d+:\\d+(?!\\S))(?<quote>\\\\?["'])[^\\s:"']{1,64}:)${NOT_MASKED}(?:(?!\\k<quote>)[^\\n]){1,256}`, "g") },
   { kind: "credential", pattern: new RegExp(`(?<before>(?<!\\S)(?:-u|--user)[ =]{0,2}(?!\\d+:\\d+(?!\\S))[^\\s:"']{1,64}:)${NOT_MASKED}[^\\s"']{1,256}`, "g") },
   { kind: "credential", pattern: new RegExp(`(?<before>\\b(?:(?:redis|valkey|keydb)-cli\\b[^\\n|;&]{0,256}?\\s-a\\s{1,4}|(?:mysql|mariadb)(?:dump|admin)?\\b[^\\n|;&]{0,256}?\\s-p|sshpass\\s{1,4}-p\\s{0,4})["']?)${NOT_MASKED}[^\\s"']{1,256}`, "g") },
-  { kind: "credential", pattern: new RegExp(`(?<before>\\b(?:requirepass|masterauth)["']?[ \\t=]{1,4}["']?)${NOT_MASKED}[^\\s"']{1,256}`, "gi") },
+  { kind: "credential", pattern: new RegExp(`(?<before>\\b(?:${VALKEY_AUTH})(?:\\\\{0,8}["'])?[ \\t=]{1,4}(?:\\\\{0,8}["'])?)${NOT_MASKED}(?:[^\\s"'\\\\]|\\\\(?!["'])){1,256}`, "gi") },
   { kind: "credential", pattern: new RegExp(`(?<![A-Za-z0-9_])(?:${PREFIXED})`, "g") },
   { kind: "credential", pattern: /(?<before>\b(?:bearer|basic)\s{1,4})(?=[^\s"',]{0,64}[0-9A-Z=])[A-Za-z0-9._~+\/=-]{8,8192}/gi, accept: (match) => /\s[^\s]*[0-9A-Z=]/.test(match) },
 ];
@@ -128,12 +128,21 @@ const CREDENTIAL_RULES: readonly (Rule | ScanRule)[] = [
 const IN_QUOTES = `(?:\\\\[^\\n]|(?!\\k<quote>)[^\\n\\\\]){1,4096}`;
 const IN_ESCAPED_QUOTES = `(?:\\\\\\\\(?:\\\\[^\\n]|[^\\n\\\\])|(?!\\k<quote>)[^\\n]){1,4096}`;
 
+// 목록으로 찍은 인자에서 옵션과 그 값(['--token', '값'], ["--token" "값"], ("--token", "값")). 값 없는 옵션 뒤에는 다음 옵션이 오므로 영문자뿐인 옵션 이름은 값으로 보지 않는다. 숫자가 섞이면 -로 시작하는 무작위 값과 갈리지 않는다.
+const NOT_OPTION = `(?!(?:--[a-z-]{0,40}|-[a-z])(?:\\\\?["']|=))`;
+const listedRules = (name: string): readonly Rule[] => [
+  { kind: "assignment", pattern: new RegExp(`(?<before>(?<=["'])--?[\\w.-]{0,40}?${name}["'],?${NEIGHBOR}(?<quote>["'])${NOT_MASKED}${NOT_OPTION})${IN_QUOTES}`, "gi") },
+  { kind: "assignment", pattern: new RegExp(`(?<before>(?<=["'])--?[\\w.-]{0,40}?${name}\\\\["'],?${NEIGHBOR}(?<quote>\\\\["'])${NOT_MASKED}${NOT_OPTION})${IN_ESCAPED_QUOTES}`, "gi") },
+];
+
 const assignmentRules = (name: string, next = `--|${name}\\\\{0,8}["']?\\s?[:=]`): readonly Rule[] => [
   // 이름="값", "이름":"값", 이스케이프된 따옴표까지. 닫는 따옴표가 없으면(잘린 글) 줄 끝까지다.
   { kind: "assignment", pattern: new RegExp(`(?<before>${name}\\\\?["']?\\s?[:=]\\s?(?<quote>["'])${NOT_MASKED})${IN_QUOTES}`, "gi") },
   { kind: "assignment", pattern: new RegExp(`(?<before>${name}\\\\?["']?\\s?[:=]\\s?(?<quote>\\\\["'])${NOT_MASKED})${IN_ESCAPED_QUOTES}`, "gi") },
   // ${이름}의 }는 값의 끝이 아니다. 거기서 끊으면 뒤에 붙은 값(${X}hunter2)이 남는다. 뒤에 값이 붙은 다음 비밀의 이름은 삼키지 않는다: 삼키면 그 값이 남는다.
   { kind: "assignment", pattern: new RegExp(`(?<before>${name}\\s?=\\s?)${NOT_MASKED}[^\\s"'&;,)}\\\\]{1,4096}(?:(?<=\\$\\{[^\\s"'{}]{0,256})\\}(?!${next})(?:(?!${next})[^\\s"'&;,)}\\\\]){0,4096}){0,64}`, "gi") },
+  // Go가 묶음을 찍은 꼴({Password:값 Host:db}, map[token:값]). 값에 공백이 들 수 있어 다음 칸이나 닫는 괄호까지 보고, 없으면 낱말 하나다. 콜론 규칙보다 먼저 봐야 공백 앞의 첫 낱말만 가리고 끝나지 않는다.
+  { kind: "assignment", pattern: new RegExp(`(?<before>(?<=[{\\[ ,][A-Za-z0-9_]{0,40})${name}:)${NOT_MASKED}(?![\\s/])(?:[^\\n{}\\[\\]]{1,512}?(?=\\s[A-Za-z_][A-Za-z0-9_]{0,40}:\\S|[}\\]])|[^\\s"',;{}\\[\\]]{1,4096})`, "gi") },
   // 콜론은 사람이 쓴 문장에도 나온다("invalid token: expired"). 값에 숫자가 있거나 그 줄이 "이름: 값"뿐일 때만 값으로 본다. "secret: 네임스페이스/이름: 까닭"은 Secret의 이름이다.
   { kind: "assignment", pattern: new RegExp(`(?<before>${name}:\\s?)${NOT_MASKED}(?=[^\\s"',;]{0,256}[0-9])[^\\s"',;]{6,4096}`, "gi"), accept: (match) => !/^secret:\s?[a-z0-9-]+\/[a-z0-9.-]+:$/.test(match) },
   // YAML에서 값이 다음 줄에 온 꼴. 이어지는 같은 들여쓰기의 줄까지다. 다음 줄이 "이름:"이면 묶음이다. 한 줄 규칙보다 먼저 봐야 "password: |"의 |만 가리고 끝나지 않는다.
@@ -141,19 +150,30 @@ const assignmentRules = (name: string, next = `--|${name}\\\\{0,8}["']?\\s?[:=]`
   { kind: "assignment", pattern: new RegExp(`(?<before>^[ \\t]{0,64}[A-Za-z0-9_.-]{0,64}?${name}:[ \\t]{1,8})${NOT_MASKED}(?![|>][+-]?[ \\t]{0,8}$)[^\\s"']{1,4096}(?=[ \\t]{0,8}$)`, "gim") },
   // 따옴표 없는 JSON 숫자.
   { kind: "assignment", pattern: new RegExp(`(?<before>${name}\\\\?["']\\s?:\\s?)-?[0-9][0-9.eE+-]{0,64}`, "gi") },
-  // Go가 묶음을 찍은 꼴({Password:값 Host:db}, map[token:값]). 값에 공백이 들 수 있어 다음 칸이나 닫는 괄호까지 보고, 없으면 낱말 하나다.
-  { kind: "assignment", pattern: new RegExp(`(?<before>(?<=[{\\[ ,][A-Za-z0-9_]{0,40})${name}:)${NOT_MASKED}(?![\\s/])(?:[^\\n{}\\[\\]]{1,512}?(?=\\s[A-Za-z_][A-Za-z0-9_]{0,40}:\\S|[}\\]])|[^\\s"',;{}\\[\\]]{1,4096})`, "gi") },
   // 긴 옵션 뒤에 공백을 두고 준 값. 따옴표로 감싼 것은 위의 이름="값"과 같은 규칙으로 읽는다.
   { kind: "assignment", pattern: new RegExp(`(?<before>--[a-z0-9-]{0,40}?${name}\\s{1,4}(?<quote>["'])${NOT_MASKED})${IN_QUOTES}`, "gi") },
   { kind: "assignment", pattern: new RegExp(`(?<before>--[a-z0-9-]{0,40}?${name}\\s{1,4}(?<quote>\\\\["'])${NOT_MASKED})${IN_ESCAPED_QUOTES}`, "gi") },
   { kind: "assignment", pattern: new RegExp(`(?<before>--[a-z0-9-]{0,40}?${name}\\s{1,4})${NOT_MASKED}(?!-|\\\\{1,8}["'])[^\\s"']{1,4096}`, "gi") },
+  ...listedRules(name),
 ];
+
+// SQL이 역할의 비밀번호를 정하는 꼴(ALTER ROLE app PASSWORD '값'). 이름과 값 사이에 =도 :도 없다. 값 속의 작은따옴표는 둘로 적는다.
+const SQL_PASSWORD: Rule = { kind: "assignment", pattern: new RegExp(`(?<before>\\bPASSWORD\\s{1,8}(?<quote>\\\\?')${NOT_MASKED})(?:\\k<quote>\\k<quote>|(?!\\k<quote>)[^\\n]){1,4096}`, "gi") };
+// PostgreSQL의 제약 오류(Key (id, token)=(3, 값) already exists.). 값마다 어느 칸인지 가를 수 없어(값에도 쉼표가 든다) 칸 하나라도 비밀을 뜻하면 모두 가린다. 칸은 식(lower(token))일 수 있다.
+const KEY_COLUMNS = "(?:[^()\\n]|\\([^()\\n]{0,128}\\)){1,512}\\)=\\(";
+const KEY_END = `\\)(?: (?:already exists|is |conflicts with )|\\.(?:\\\\?["']|\\n|$))`;
+const SQL_KEY: Rule = {
+  kind: "assignment",
+  pattern: new RegExp(`(?<before>\\bKey \\((?=${KEY_COLUMNS})(?=(?:(?!\\)=\\()[^\\n]){0,512}?(?:${SENSITIVE_NAME}|${LOGIN_NAME})(?![A-Za-z0-9_]))${KEY_COLUMNS})${NOT_MASKED}(?:(?!${KEY_END})[^\\n]){1,4096}`, "gi"),
+};
 
 // 쿠키와 세션의 규칙은 비밀 이름의 규칙이 다 가린 글에 건다. 순서가 바뀌면 "session_id= token: 값"에서 token:까지를 세션 값으로 가려 뒤의 값이 이름을 잃고 남는다.
 const ASSIGNMENT_RULES: readonly (Rule | ScanRule)[] = [
   ...assignmentRules(SENSITIVE_NAME),
   ...HEADER_SCANS.map((scan) => ({ kind: "assignment", scan }) as const),
   ...assignmentRules(LOGIN_NAME),
+  SQL_PASSWORD,
+  SQL_KEY,
   // OAuth의 인가 코드. code는 오류 번호나 나라에도 쓰는 이름이라 주소의 질의에서 여섯 자부터만 본다. JSON은 &를 \u0026으로도 적는다. 대문자와 밑줄뿐인 값(INVALID_ARGUMENT)은 오류의 이름이다.
   { kind: "assignment", pattern: new RegExp(`(?<before>(?:[?&]|&amp;|\\\\u0026)code=)${NOT_MASKED}[^\\s"'&#<>\\\\]{6,4096}`, "gi"), accept: (match) => !/^[^=]*=[A-Z_]+[),.;:\]}*`]*$/.test(match) },
   // curl -v가 받은 쿠키를 적는 줄. 값에도 따옴표가 들 수 있어 뒤의 고정 글까지다.
@@ -332,6 +352,15 @@ class Draft {
   }
 }
 
+function* valuesOf(rule: Rule | ScanRule, text: string): Generator<HeaderValue> {
+  if ("scan" in rule) return yield* rule.scan(text);
+  for (const match of text.matchAll(rule.pattern)) {
+    if (rule.accept !== undefined && !rule.accept(match[0])) continue;
+    const { before = "", quote } = (match.groups ?? {}) as { before?: string; quote?: string };
+    yield { nameAt: match.index, start: match.index + before.length, end: match.index + match[0].length, quote };
+  }
+}
+
 // 푼 글(base64, %40)은 토막 전체를 가리거나 남긴다. 거기서 자리표시를 봐주면 옆의 글까지 드러나므로 "mask"로 부른다.
 // 가린 값마다 onValue를 부른다. 이미 표시뿐인 값은 가릴 것이 없어 세지 않는다.
 function applyRules(draft: Draft, rules: readonly (Rule | ScanRule)[], counts: Map<FindingKind, number>, placeholders: "keep" | "mask", onValue?: (value: string) => void): void {
@@ -339,21 +368,14 @@ function applyRules(draft: Draft, rules: readonly (Rule | ScanRule)[], counts: M
     const { text } = draft;
     const { kind } = rule;
     const found: Span[] = [];
-    const add = ({ nameAt, start, end, quote }: HeaderValue): void => {
+    for (const { nameAt, start, end, quote } of valuesOf(rule, text)) {
       const value = text.slice(start, end);
-      if (placeholders === "keep" && kind === "assignment" && isPlaceholder(text, nameAt, start, value, quote)) return;
-      if (isMark(value)) return;
+      if (placeholders === "keep" && kind === "assignment" && isPlaceholder(text, nameAt, start, value, quote)) continue;
+      if (isMark(value)) continue;
       counts.set(kind, (counts.get(kind) ?? 0) + 1);
       onValue?.(value);
       found.push({ start, end, kind, mark: maskOf(kind) });
-    };
-    if ("scan" in rule) for (const value of rule.scan(text)) add(value);
-    else
-      for (const match of text.matchAll(rule.pattern)) {
-        if (rule.accept !== undefined && !rule.accept(match[0])) continue;
-        const { before = "", quote } = (match.groups ?? {}) as { before?: string; quote?: string };
-        add({ nameAt: match.index, start: match.index + before.length, end: match.index + match[0].length, quote });
-      }
+    }
     draft.add(found);
   }
 }
@@ -397,7 +419,7 @@ function maskEncoded(draft: Draft, counts: Map<FindingKind, number>): void {
 // 끝 글자에서 괄호를 뺀다: "ESC[{Password:값}"의 괄호가 사라지면 묶음의 규칙이 듣지 않는다. 대소문자를 가린다: 문자 집합 선택은 대문자와 숫자로만 끝나, 소문자까지 받으면 "ESC(password"의 p를 먹는다.
 const ANSI = /(?:(?:\x1b|(?<!\\)\\+(?:u001[bB]|x1[bB]|033|[eE]))(?:\[[0-?]*(?: q|[!$]p|[@-Za-z~])|[()][0-9A-Z])|\x9b[0-?]*(?: q|[!$]p|[@-Za-z~]))+/g;
 // 앞에 글자가 붙으면 규칙이 놓치는 비밀의 머리. 앞 경계(\b, lookbehind)가 있는 규칙의 첫 낱말이다.
-const SECRET_HEAD = `(?:${PREFIXED}|(?:bearer|basic|(?:redis|valkey|keydb)-cli|(?:mysql|mariadb)(?:dump|admin)?|sshpass|requirepass|masterauth)(?![A-Za-z0-9_])|100[.-][0-9]{2,3}[.-])`;
+const SECRET_HEAD = `(?:${PREFIXED}|(?:bearer|basic|(?:redis|valkey|keydb)-cli|(?:mysql|mariadb)(?:dump|admin)?|sshpass|${VALKEY_AUTH})(?![A-Za-z0-9_])|100[.-][0-9]{2,3}[.-])`;
 // 색이 바뀌는 자리는 비밀의 가운데일 수도, 앞뒤 낱말과의 경계일 수도 있다. 앞뒤의 글자를 보는 규칙이 있어, 경계인데 붙이면(foo + AKIA…) 비밀을 놓친다.
 const STARTS_SECRET = new RegExp(`(?:pass|${SECRET_HEAD})`, "iy");
 // 끝 글자로 읽힌 글자부터가 비밀의 머리이면 끝 글자가 빠진 깨진 이스케이프다("ESC[password"). 그 글자는 뒤 낱말의 것으로 남긴다.
@@ -469,6 +491,31 @@ export const scanText = (input: string): ScanResult => scan(input, DIRECT_RULES)
 // - outside가 같은 글에서 찾은 자리를 함께 가린다. cuts는 그 표시로 나간 자리의 수다.
 // - 값이 어디서 끝나는지 분명하지 않으면 남은 줄이나 칸까지 가린다(open-end.ts). 다음 줄까지 지우는 규칙이라 사람에게 가는 답과 칸을 이어서 견주는 결과 검사(result-release.ts)에는 쓰지 않는다.
 export const scanField = (input: string, outside?: Outside): { readonly result: ScanResult; readonly cuts: number } => scan(input, FIELD_RULES, outside);
+
+// 이름과 값이 이웃한 원소로 오는 규칙.
+const NEIGHBOR_RULES: readonly (Rule | ScanRule)[] = [...listedRules(SENSITIVE_NAME), ...listedRules(LOGIN_NAME), ...HEADER_SCANS.map((scan) => ({ kind: "assignment", scan }) as const)];
+
+// 배열에서 앞 원소가 이름을 말해 주는 값(["--token", 값], ["X-Api-Key", 값])의 번호. 원소를 하나씩 가리는 쪽은 가리기 전에 이것을 물어야 한다: 원소만 보면 값의 이름을 모르고, 이름이 먼저 가려지면 이은 글에서도 모른다.
+export function namedByNeighbor(items: readonly unknown[]): ReadonlySet<number> {
+  const named = new Set<number>();
+  if (items.filter((item) => typeof item === "string").length < 2) return named;
+  const starts: number[] = [];
+  let text = "";
+  for (const item of items) {
+    starts.push(text.length);
+    text += `${typeof item === "string" ? JSON.stringify(withoutInvisible(item)) : null},`;
+  }
+  for (const rule of NEIGHBOR_RULES) {
+    // 한 규칙이 찾은 자리는 앞에서부터 오므로 번호는 늘기만 한다.
+    let index = 0;
+    for (const { nameAt, start, end, quote } of valuesOf(rule, text)) {
+      while (index + 1 < starts.length && starts[index + 1]! <= start) index += 1;
+      const value = text.slice(start, end);
+      if (nameAt < starts[index]! && !isMark(value) && !isPlaceholder(text, nameAt, start, value, quote)) named.add(index);
+    }
+  }
+  return named;
+}
 
 // 이미 칸마다 가린 JSON 글 전체를 한 번 더 볼 때 쓴다. 이름 붙은 값 규칙은 뺀다: JSON에서는 "secretKey":"DB_PASSWORD"처럼 참조 이름이 값의 자리에 온다.
 export function residue(json: string): readonly FindingKind[] {

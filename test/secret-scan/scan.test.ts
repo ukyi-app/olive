@@ -605,6 +605,65 @@ test("secret-scan: 긴 옵션 뒤에 공백을 두고 따옴표로 감싼 값도
   for (const text of ['worker --token "$TOKEN" --fast', "worker --token '<토큰>'", 'worker --token-file "/run/token"', 'worker --tokens "3"']) expect([text, maskedText(text), fieldText(text)]).toEqual([text, text, text]);
 });
 
+test("secret-scan: 목록으로 찍은 인자에서 옵션 다음 원소를 가리고, 값 없는 옵션 뒤의 옵션과 비밀이 아닌 옵션의 값은 남긴다", () => {
+  const m = "[masked:assignment]";
+  const cases: readonly (readonly [string, string])[] = [
+    ["  spawnargs: [ '--token', 'plain horse', '--port', '80' ],", `  spawnargs: [ '--token', '${m}', '--port', '80' ],`],
+    ["Command '['mytool', '--db-password', 'plainhorse']' returned", `Command '['mytool', '--db-password', '${m}']' returned`],
+    ["Command ['mytool', '--db_password', \"plain'horse\"] failed", `Command ['mytool', '--db_password', "${m}"] failed`],
+    ['args ["--token" "plainhorse" "--port" "80"]', `args ["--token" "${m}" "--port" "80"]`],
+    ['args []string{"-api-key", "plainhorse"}', `args []string{"-api-key", "${m}"}`],
+    ["[\n    '--token',\n    'plainhorse',\n    '--port'\n  ]", `[\n    '--token',\n    '${m}',\n    '--port'\n  ]`],
+    ['INFO start {"argv":["--token","plain\\"horse"]}', `INFO start {"argv":["--token","${m}"]}`],
+    ['err="{\\"argv\\":[\\"--token\\",\\"plainhorse\\"]}"', `err="{\\"argv\\":[\\"--token\\",\\"${m}\\"]}"`],
+    ["['--session-id', 'plainhorse']", `['--session-id', '${m}']`],
+    // -로 시작하는 무작위 값은 옵션이 아니다.
+    ["['--token', '-plainhorse7']", `['--token', '${m}']`],
+    ["['--token', '--plainhorse7']", `['--token', '${m}']`],
+  ];
+  for (const [text, expected] of cases) expect([text, maskedText(text), fieldText(text)]).toEqual([text, expected, expected]);
+  for (const text of ["['--token', '--port', '80']", "['--token', '-v']", "['--preserve-credentials', '--', '/bin/true']", '["--token-file","/run/token"]', '["--tokens","3"]', "['--token', '$TOKEN']", '"token", "string"'])
+    expect([text, maskedText(text), fieldText(text)]).toEqual([text, text, text]);
+});
+
+test("secret-scan: PostgreSQL이 찍는 PASSWORD '값'과 제약 오류의 값을 가리고, 문장의 나머지와 비밀이 아닌 칸은 남긴다", () => {
+  const m = "[masked:assignment]";
+  const cases: readonly (readonly [string, string])[] = [
+    ["STATEMENT:  ALTER ROLE app WITH PASSWORD 'plain horse' VALID UNTIL 'infinity'", `STATEMENT:  ALTER ROLE app WITH PASSWORD '${m}' VALID UNTIL 'infinity'`],
+    ["create role app login password 'plain''horse'; select 'a'", `create role app login password '${m}'; select 'a'`],
+    ["CREATE ROLE app PASSWORD 'plainhorse", `CREATE ROLE app PASSWORD '${m}`],
+    ["'ALTER ROLE app PASSWORD \\'plainhorse\\' LOGIN'", `'ALTER ROLE app PASSWORD \\'${m}\\' LOGIN'`],
+    ["DETAIL:  Key (token)=(plainhorse) already exists.", `DETAIL:  Key (token)=(${m}) already exists.`],
+    ["DETAIL:  Key (id, api_key)=(3, plain) horse) is not present in table \"keys\".", `DETAIL:  Key (id, api_key)=(${m}) is not present in table "keys".`],
+    ['DETAIL:  Key (lower("apiToken"::text))=(plainhorse) already exists.', `DETAIL:  Key (lower("apiToken"::text))=(${m}) already exists.`],
+    ["Key (token)=(plainhorse) conflicts with existing key (token)=(plaincow).", `Key (token)=(${m}) conflicts with existing key (token)=(${m}).`],
+    ['err {"detail":"Key (token)=(plainhorse) already exists.","table":"s"}', `err {"detail":"Key (token)=(${m}) already exists.","table":"s"}`],
+    ["DETAIL:  Key (token)=(plainhorse", `DETAIL:  Key (token)=(${m}`],
+  ];
+  for (const [text, expected] of cases) expect([text, maskedText(text), fieldText(text)]).toEqual([text, expected, expected]);
+  for (const text of [
+    "Key (id, name)=(3, web) already exists.", "Key (token_type)=(a) already exists.", "Key (idempotency_key)=(run-1) already exists.", "Key (id)=(3) already exists. Key 이름은 (token)이다",
+    "ALTER ROLE app PASSWORD NULL", "PASSWORD '' 는 빈 비밀번호다", "PASSWORD 절에는 '값'을 적는다", "ALTER ROLE app PASSWORD '<비밀번호>'",
+  ])
+    expect([text, maskedText(text), fieldText(text)]).toEqual([text, text, text]);
+});
+
+test("secret-scan: Go 구조체의 값은 첫 낱말에 숫자가 있어도 다음 칸까지 가린다", () => {
+  expect(maskedText("{Host:db Password:horse7 battery Key:<nil>}")).toBe("{Host:db Password:[masked:assignment] Key:<nil>}");
+  expect(maskedText("map[db:web token:horse7 battery]")).toBe("map[db:web token:[masked:assignment]]");
+});
+
+// 가린 뒤의 답을 JSON으로 적으면 따옴표에 역슬래시가 붙는다. residue가 그것을 새 값으로 읽으면 중계가 답 전체를 막는다.
+test("secret-scan: Valkey 설정의 비밀번호는 따옴표가 이스케이프돼도 가리고, 가린 글을 JSON으로 적어도 남은 것으로 보지 않는다", () => {
+  for (const name of ["requirepass", "primaryauth", "masterauth"]) {
+    for (const [open, close] of [["", ""], ['"', '"'], ['\\"', '\\"']] as const) {
+      const text = `>>> 'CONFIG SET ${name} ${open}plainhorse${close} extra'`;
+      const expected = `>>> 'CONFIG SET ${name} ${open}[masked:credential]${close} extra'`;
+      expect([text, maskedText(text), residue(JSON.stringify({ text: expected }))]).toEqual([text, expected, []]);
+    }
+  }
+});
+
 test("secret-scan: 주소의 자격은 따옴표가 들어 있어도 마지막 @까지 가리고, 주소를 감싼 따옴표에서는 멈춘다", () => {
   const m = "[masked:credential]";
   const cases: readonly (readonly [string, string])[] = [
@@ -707,7 +766,7 @@ test("secret-scan: 상한 크기의 짓궂은 글도 정한 시간 안에 끝난
 }, 120_000);
 
 test("secret-scan: 값의 끝을 넓혀 보는 규칙과 밖에서 받은 자리도 상한 크기의 짓궂은 글에서 제곱으로 느려지지 않는다", () => {
-  const units = ['password="', "password='a'b ", "password: a\n", "password: a\n  b\n", "password: [masked]", 'password="[masked]', "password=[masked]\\", 'password=[masked]"', "password: [masked]\n\n", "- password: a1\n", "- ", "--token \"", "--token \\\"", '{Password:"a", ', "a://b:'", "a://'\"", "a://b:c'@", "a://b:',", "a://x'@", `${"a://'\"".repeat(100)}', @ `, "[masked]", "x_a_", "token.key_"];
+  const units = ['password="', "password='a'b ", "password: a\n", "password: a\n  b\n", "password: [masked]", 'password="[masked]', "password=[masked]\\", 'password=[masked]"', "password: [masked]\n\n", "- password: a1\n", "- ", "--token \"", "--token \\\"", "'--token', ", "\\\"--token\\\", ", "'--token', 'a", "'-", "Key (", "Key ((a)", "Key (token)=(", "Key (a)=(", "PASSWORD '", "PASSWORD ''", "{token:a1 ", '{Password:"a", ', "a://b:'", "a://'\"", "a://b:c'@", "a://b:',", "a://x'@", `${"a://'\"".repeat(100)}', @ `, "[masked]", "x_a_", "token.key_"];
   // 자격의 끝인 @가 글의 맨 뒤에만 있는 글.
   const far = ["a://", "a://'\""].map((unit) => [unit, "@"] as const);
   const size = 1024 * 1024;

@@ -14,7 +14,7 @@ export interface HeaderValue {
 }
 
 // 이름과 값이 이웃한 글자로 찍힌 꼴(['Cookie', 'a=b'], (b'cookie', b'a=b'))의 사이. 묶음을 여러 줄로 찍으면 줄이 바뀐다.
-const NEIGHBOR = `(?:[ \\t]{0,8}|(?:\\r?\\n|(?:\\\\{1,8}r)?\\\\{1,8}n)[ \\t]{1,64})b?(?=\\\\{0,8}["'])`;
+export const NEIGHBOR = `(?:[ \\t]{0,8}|(?:\\r?\\n|(?:\\\\{1,8}r)?\\\\{1,8}n)[ \\t]{1,64})b?(?=\\\\{0,8}["'])`;
 // Node는 원형 없는 객체를 이렇게 찍는다.
 const NULL_PROTOTYPE = "\\[Object: null prototype\\]\\s{0,8}\\{";
 // 이름을 굵게 쓴 마크다운(**Cookie:** 값, **Cookie**: 값)의 별표는 값이 아니다.
