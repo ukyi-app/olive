@@ -7,10 +7,10 @@ import { closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMcpServer, MODEL_CALL_META, NUDGE, TURN_END, TURN_START } from "../../src/body/mcp.ts";
-import { podLog } from "../../src/main/body-mcp.ts";
+import { authorOn, podLog } from "../../src/main/body-mcp.ts";
 import { STOP_FAILURE_ERRORS } from "../../src/contract/v1/index.ts";
 import { sealSessionEnvelope, VALUE_MAX_BYTES, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
-import { SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply } from "../../src/session/tool-wire.ts";
+import { AUTHOR_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS } from "../../src/session/tool-wire.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
 import type { TurnReport } from "../../src/session/turn-report.ts";
 import { createToolCalls, type ToolCallNote, type ToolHandler } from "../../src/supervisor/dispatch/tool-calls.ts";
@@ -31,6 +31,22 @@ async function answerFor(reply: ToolReply, name = "request_reply"): Promise<McpR
   return (JSON.parse(lines[0]!) as { result: McpResult }).result;
 }
 const supervisorSaid = (text: string) => answerFor({ kind: "result", value: new TextEncoder().encode(text) });
+
+test("도구 목록은 본체 init이 고치는 일을 켠 채 떴을 때만 저장소 칸이 있는 것이고, 그 인자를 읽지 못하면 꺼진 목록이다", async () => {
+  for (const [author, expected] of [[true, AUTHOR_TOOLS], [false, TOOLS], [undefined, TOOLS]] as const) {
+    const lines: string[] = [];
+    await createMcpServer({ author, call: async () => said({}), report: async () => said({}), write: (line) => lines.push(line), log: () => undefined }).handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
+    expect(lines).toEqual([JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: expected } })]);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "olive-cmdline-"));
+  try {
+    const path = join(dir, "cmdline");
+    writeFileSync(path, ["/opt/olive/olive-body-init", "/r", "/b", "/c", "1", "author", ""].join("\0"));
+    expect([authorOn(path), authorOn(join(dir, "none"))]).toEqual([true, false]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
 
 test("감독의 거절·모름 꼴은 감독이 낸 JSON 글 그대로 isError true로 싣는다", async () => {
   for (const text of [
