@@ -11,6 +11,7 @@
 | `0x00` | 봉투 | 봉투 바이트 | 1 ~ 65,536 (`MAX_MESSAGE_BYTES`) |
 | `0x01` | 자격 값 | 값 바이트(실행 ID·지문 100바이트는 빼고) | 1 ~ 16,384 (`CREDENTIAL_MAX_BYTES`) |
 | `0x02` | 값(세션 입출력 판의 원문) | 값 바이트(식별자·지문 100바이트는 빼고) | 1 ~ 65,536 (`VALUE_FRAME_MAX_BYTES`) |
+| `0x03` | 결과 조각(작성 역할의 결과 묶음) | 조각 머리 8바이트와 조각(실행 ID·지문 100바이트는 빼고) | 9 ~ 32,776 (`ARTIFACT_PIECE_HEAD_BYTES` + `ARTIFACT_PIECE_MAX_BYTES`) |
 | 그 밖 | 없음 | | 그 한 바이트에서 `frame_unknown_kind` |
 
 ## 봉투 틀
@@ -55,13 +56,30 @@
 
 **상한 `VALUE_FRAME_MAX_BYTES` = 65,536**은 계약의 `VALUE_MAX_BYTES`를 그대로 가져온 값이다(한 상수). 근거는 B-F05 입력 자료의 상한이고 계약 문서에 있다. 이 상한 때문에 값 틀을 받는 디코더의 미완성 틀 메모리 상한은 4 + 100 + 65,536 = 65,640바이트다(봉투 틀 65,540보다 100 크다).
 
-## 디코더 셋
+## 결과 조각 틀
+
+작성 역할이 낸 결과 묶음을 실행기 → 감독으로 나른다. 묶음 하나가 조각 여럿이고, 조각마다 틀 하나다. 배치는 값 틀과 같고 값 자리의 앞 8바이트가 조각 머리다.
+
+| 위치(바이트) | 크기 | 내용 |
+|---|---|---|
+| 0 | 1 | `0x03` |
+| 1 ~ 3 | 3 | 길이 L = 8 + 조각 바이트 |
+| 4 ~ 39 | 36 | 실행 ID. ASCII, UUID 꼴 |
+| 40 ~ 103 | 64 | **묶음 전체**의 SHA-256. 조각의 지문이 아니다 |
+| 104 ~ 107 | 4 | 묶음 전체의 길이(부호 없는 정수, big-endian) |
+| 108 ~ 111 | 4 | 이 조각이 시작하는 위치(부호 없는 정수, big-endian) |
+| 112 ~ 103+L | L − 8 | 조각. 해석하지 않는다 |
+
+이 모듈은 틀의 꼴만 본다. 조각의 차례·빠짐·넘침과 지문은 `artifact.ts`의 `ArtifactAssembler`가, 누구의 어느 실행인지는 감독의 보관소가 본다(`src/supervisor/scheduler/artifact-store.md`). 틀의 거절 사유는 `ARTIFACT_FRAME_REJECT_REASONS`이고, 거절하면 디코더가 끝나 연결이 닫힌다.
+
+## 디코더 넷
 
 | 함수 | 받는 틀 | 받지 않는 종류가 오면 |
 |---|---|---|
 | `createFrameDecoder` | 봉투만 | 머리 4바이트를 한 정수(16,777,216 이상)로 읽어 `frame_too_large`. 버퍼를 잡지 않고 디코더가 끝난다 |
 | `createMixedFrameDecoder` | 봉투와 자격 값 | 값 틀(`0x02`)은 `frame_unknown_kind`. 자격 값은 `{ kind: "credential", credential: { runId, digest, value } }`로 낸다 |
 | `createSessionFrameDecoder({ credential })` | 봉투와 값, `credential`이 참이면 자격 값도 | `frame_unknown_kind`. 값은 `{ kind: "value", value: { id, digest, value } }`로 낸다. 세션 실행기는 `credential: true`, 감독은 `false`(자격은 감독 → 실행기로만 간다) |
+| `createArtifactFrameDecoder` | 봉투와 결과 조각 | `frame_unknown_kind`(자격 값·값 틀 포함). 조각은 `{ kind: "artifact", piece: { runId, digest, total, offset, bytes } }`로 낸다. 감독이 작성 역할의 대상에서 온 연결에만 쓴다 |
 
 섞어 받는 디코더는 틀을 받은 순서대로 `frames`에 낸다. 봉투 틀은 봉투만 받는 디코더와 같은 검사, 같은 결과, 같은 `heldBytes()`다(`test/transport/credential-frame.test.ts`가 대조한다). 거절하면 디코더는 끝나고 다시 동기화하지 않는다.
 
@@ -102,6 +120,7 @@
 ## 메모리
 
 - push 호출 사이에 디코더가 쥐는 미완성 틀: 봉투 틀 4 + 65,536 = 65,540바이트, 자격 값 틀 4 + 100 + 16,384 = 16,488바이트, 값 틀 4 + 100 + 65,536 = 65,640바이트. 봉투만 받는 디코더와 섞어 받는 디코더의 `heldBytes()`는 65,540 이하, 세션 틀 디코더는 65,640 이하다.
+- 결과 조각 틀은 4 + 100 + 32,776 = 32,880바이트라 결과 조각 디코더의 `heldBytes()`는 봉투 틀의 상한(65,540) 이하다.
 - 한 번의 push가 돌려주는 바이트(봉투 바이트, 값 틀의 실행 ID·지문 100과 값)는 이 상한에 들지 않고 넣은 조각 + 직전에 쥐던 미완성 틀 이하다. 부르는 쪽이 조각의 크기로 묶는다.
 - 거절하거나 끝 알림이 틀의 중간에 오면 쥐던 버퍼를 놓는다. 덜 온 값 버퍼는 놓기 전에 0으로 채운다.
 
