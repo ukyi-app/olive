@@ -26,6 +26,7 @@ import { resultCheckTick } from "../../../src/supervisor/dispatch/result-check.t
 import { unreceivedTick } from "../../../src/supervisor/dispatch/unreceived.ts";
 import { createIssuance, type IssuancePorts } from "../../../src/supervisor/runtime/issuance.ts";
 import { createAnswerLines } from "../../../src/supervisor/runtime/answers.ts";
+import { selectAccount } from "../../../src/supervisor/accounts/fixed.ts";
 import { createQueryBook } from "../../../src/supervisor/runtime/query-book.ts";
 import { createSharedClock, type PeekableClock } from "../../../src/supervisor/runtime/shared-clock.ts";
 import { createStoreProbe } from "../../../src/supervisor/runtime/store-probe.ts";
@@ -169,6 +170,7 @@ export interface Captured {
 
 export function capturingMakers(captured: Captured, trace: Trace, over: Partial<SupervisorMakers> = {}): SupervisorMakers {
   return {
+    selectAccount,
     sharedClock: (source) => (captured.shared = createSharedClock(source)),
     restorer: (ledger, ports, clock, requiredPeers) => {
       trace.push("restorer");

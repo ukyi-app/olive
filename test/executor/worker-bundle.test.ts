@@ -104,7 +104,7 @@ for (const [name, reason, act] of BAD) {
   });
 }
 
-test("묶음 거절: 다 받은 뒤 자격을 기다리는 사이 조각이 더 오면 띄우지 않는다", async () => {
+test("묶음 거절: 다 받은 뒤 자격을 기다리는 사이 조각이 더 오면, 자격이 끝내 오지 않아도 그 자리에서 끝나고 다음 실행을 받는다", async () => {
   const w = await world();
   const hold = barrier();
   w.r.credentials.before = hold.pass;
@@ -112,10 +112,32 @@ test("묶음 거절: 다 받은 뒤 자격을 기다리는 사이 조각이 더 
   w.send(pieces(runId, BYTES));
   await hold.entered;
   w.send(pieces(runId, BYTES).slice(0, 1));
-  hold.open();
+  // 자격은 아직 풀지 않았다.
   await w.r.worker.idle();
   expect([w.launcher.calls.length, exitOf(w.r, runId)]).toEqual([0, ["failed"]]);
   expect(w.lines).toEqual([`묶음 없이 띄우지 않는다 run=${runId} reason=bundle_duplicate`]);
+  w.r.credentials.before = async () => {};
+  const next = await w.begin(BYTES);
+  w.send(pieces(next, BYTES));
+  await until(() => w.launcher.calls.length === 1);
+  hold.open();
+});
+
+test("묶음의 상한: 이벤트 루프가 밀려 상한 뒤에 처리된 묶음은 타이머보다 먼저 와도 쓰지 않는다", async () => {
+  const w = await world({ bundleWaitMs: 200 });
+  const asked = Promise.withResolvers<void>();
+  const take = w.bundles.take;
+  w.bundles.take = (runId) => {
+    asked.resolve();
+    return take(runId);
+  };
+  const runId = await w.begin(BYTES);
+  await asked.promise;
+  const from = performance.now();
+  while (performance.now() - from < 250);
+  w.send(pieces(runId, BYTES));
+  await w.r.worker.idle();
+  expect([w.launcher.calls.length, w.r.credentials.calls, exitOf(w.r, runId)]).toEqual([0, [], ["failed"]]);
 });
 
 test("묶음을 받는 중의 취소: 기다림 상한을 채우지 않고 cancelled로 끝나며, 뒤에 온 조각으로 띄우지 않는다", async () => {
