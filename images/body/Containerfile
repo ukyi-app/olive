@@ -28,6 +28,10 @@ RUN expected="$(cat .bun-version)" && test -n "$expected" \
   && bun build --compile --target=bun-linux-x64-musl --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
     src/main/body-mcp.ts --outfile /out/olive-body-mcp
 
+# Bun의 저작권 글이 이름으로만 가리키는 라이선스의 전문을 옮겨 올 Debian 바탕. Alpine에는 common-licenses가 없다.
+# Dockerfile의 slim과 같은 판과 digest다.
+FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS license-files
+
 # 최종 이미지의 파일 내용. 마지막 단계는 이 위에 실행 설정만 얹는다.
 # - 공유 라이브러리는 판이 박힌 실제 파일을 로더가 찾는 이름으로 옮긴다. Bun 판을 올려 파일 이름이 바뀌면 COPY가 실패해 빌드가 멈춘다.
 # - 큰 파일의 모드는 COPY --chmod로 준다. 뒤 RUN에서 chmod하면 파일 전체가 새 층에 다시 적혀 이미지가 그만큼 커진다.
@@ -37,6 +41,10 @@ COPY --from=body-build --chmod=0555 /out/olive-body-mcp /opt/olive/olive-body-mc
 COPY --from=body-build --chmod=0444 /usr/lib/libstdc++.so.6.0.34 /usr/lib/libstdc++.so.6
 COPY --from=body-build --chmod=0444 /usr/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so.1
 COPY config/claude/managed-settings.json config/claude/managed-mcp.json /etc/claude-code/
+# Bun의 저작권 글. 공개 레지스트리에 올리는 이미지인데 oven/bun 이미지에는 이 글이 없다. 태그는 .bun-version의 판이고, 판을 올리면 해시도 다시 잰다.
+# 이 글은 함께 링크된 것(JavaScriptCore 등)의 라이선스를 이름과 링크로만 적는다.
+ADD --checksum=sha256:362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd --chmod=0644 https://raw.githubusercontent.com/oven-sh/bun/bun-v1.4.5/LICENSE.md /usr/share/doc/bun/LICENSE.md
+COPY --from=license-files /usr/share/common-licenses/LGPL-2 /usr/share/common-licenses/LGPL-2.1 /usr/share/common-licenses/Apache-2.0 /usr/share/common-licenses/
 RUN chmod 0755 /etc/claude-code /tmp /var/tmp /opt/olive \
   && chmod 0444 /etc/claude-code/managed-settings.json /etc/claude-code/managed-mcp.json \
   && mkdir -m 0755 /opt/claude \
@@ -49,6 +57,7 @@ COPY .bun-version /build/
 # root로 본다: 붙일 자리 /opt/claude가 root 소유 0755의 빈 폴더이고 이름이 claude인 파일·폴더가 그 폴더 자신 밖에는 없고(배포본 0개),
 # 본체 init·연결기가 root 소유 0555, 옮긴 라이브러리가 root 소유 0444, 관리 설정 폴더와 두 파일이 root 소유 읽기 전용이고,
 # uid·gid 10002나 모두가 쓸 수 있는 파일·폴더가 /b(10002 소유 0700) 하나뿐이다. 장치·커널 폴더는 보지 않는다.
+# Bun의 저작권 글과 옮긴 라이선스 전문이 있고 비지 않았다.
 # 빈 폴더와 이름 검사는 대입으로 받아 비교한다: ls·find가 실패해도 빈 문자열이 찍혀 test -z가 통과하는 일을 막는다.
 RUN test -d /opt/claude && test ! -L /opt/claude \
   && test "$(stat -c '%u:%g:%a' /opt/claude)" = "0:0:755" \
@@ -65,7 +74,9 @@ RUN test -d /opt/claude && test ! -L /opt/claude \
   && test "$(stat -c '%u:%g:%a' /etc/claude-code/managed-mcp.json)" = "0:0:444" \
   && test "$(stat -c '%u:%g:%a' /b)" = "10002:10002:700" \
   && writable="$(find / -xdev \( -path /proc -o -path /sys -o -path /dev \) -prune -o \( -type f -o -type d \) \( -perm -0002 -o -user 10002 -o -group 10002 \) -print)" \
-  && test "$writable" = "/b"
+  && test "$writable" = "/b" \
+  && test -s /usr/share/doc/bun/LICENSE.md && test -s /usr/share/common-licenses/LGPL-2 \
+  && test -s /usr/share/common-licenses/LGPL-2.1 && test -s /usr/share/common-licenses/Apache-2.0
 # uid 10002로 띄워 본다.
 # - 본체 init·연결기: BUN_BE_BUN=1이면 진입점 대신 내장 bun으로 돌아 그 판을 찍는다(.bun-version과 같은지). 그다음 진입점을 탄다:
 #   인자 없는 본체 init은 81(설정), 상대 경로 인자의 연결기는 2(인자), 빈 표준 입력의 연결기는 0(입력 끝)이다. 이 이미지에서 로더가

@@ -33,6 +33,9 @@ RUN rm /rootfs/usr/local/bin/bun /rootfs/usr/local/bin/bunx
 COPY --from=diagnosis-build --chmod=0555 /out/olive-diagnosis /rootfs/opt/olive/olive-diagnosis
 COPY --from=diagnosis-build --chmod=0555 /out/olive-diagnosis-mcp /rootfs/opt/olive/olive-diagnosis-mcp
 COPY --chmod=0444 config/diagnosis/managed-settings.json /rootfs/etc/claude-code/managed-settings.json
+# Bun의 저작권 글. 공개 레지스트리에 올리는 이미지인데 oven/bun 이미지에는 이 글이 없다. 태그는 .bun-version의 판이고, 판을 올리면 해시도 다시 잰다.
+# 이 글은 함께 링크된 것(JavaScriptCore 등)의 라이선스를 이름과 링크로만 적는다. LGPL과 Apache의 전문은 바탕의 common-licenses에 있다.
+ADD --checksum=sha256:362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd --chmod=0644 https://raw.githubusercontent.com/oven-sh/bun/bun-v1.4.5/LICENSE.md /rootfs/usr/share/doc/bun/LICENSE.md
 RUN mkdir -m 0755 /rootfs/opt/claude \
   && mkdir -p /rootfs/var/tmp \
   && chmod 0755 /rootfs/tmp /rootfs/var/tmp /rootfs/var/lock /rootfs/opt /rootfs/opt/olive /rootfs/etc/claude-code \
@@ -44,6 +47,8 @@ RUN claude="$(ls -A /rootfs/opt/claude)" && test -z "$claude" \
   && test "$olive" = "$(printf '0:0:555:/rootfs/opt/olive/%s\n' olive-diagnosis olive-diagnosis-mcp)" \
   && test "$(stat -c '%u:%g:%a' /rootfs/etc/claude-code/managed-settings.json)" = "0:0:444" \
   && writable="$(find /rootfs \( -type f -o -type d \) \( -perm -0002 -o -user 10002 -o -group 10002 \) -print)" && test -z "$writable" \
+  && test -s /rootfs/usr/share/doc/bun/LICENSE.md && test -s /rootfs/usr/share/common-licenses/LGPL-2 \
+  && test -s /rootfs/usr/share/common-licenses/LGPL-2.1 && test -s /rootfs/usr/share/common-licenses/Apache-2.0 \
   && test -s /rootfs/etc/ssl/certs/ca-certificates.crt
 
 # 최종 이미지와 같은 파일 위에서, 그 로더와 라이브러리로 uid 10002가 두 프로그램을 띄운다. 이 바탕에는 셸이 없어 컴파일 단계의 것을 붙여 쓴다.

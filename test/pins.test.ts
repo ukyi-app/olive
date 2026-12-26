@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { readText } from "./files.ts";
+import { list, readText } from "./files.ts";
+import { BUN_LICENSE_PATH, bunLicenseAdd } from "./images/bun-license.ts";
 
 const pinned = (await readText(".bun-version")).trim();
 
@@ -37,6 +38,23 @@ test("pins: Dockerfile의 oven/bun 기반 이미지는 slim·distroless 둘이�
     return match![2];
   });
   expect(variants).toEqual(["slim", "distroless"]);
+});
+
+// 올리는 이미지의 목록은 build.yaml이 정한다. file이 없는 job은 공용 빌드의 기본값인 뿌리의 Dockerfile을 짓는다.
+// 아직 올리지 않는 이미지는 글이 없어도 되지만, 받는다면 같은 판의 같은 글이어야 한다.
+test("pins: build.yaml이 올리는 이미지는 모두 Bun의 저작권 글을 받고, 그 글을 받는 이미지는 모두 .bun-version의 태그와 같은 해시를 쓴다", async () => {
+  const { jobs } = Bun.YAML.parse(await readText(".github/workflows/build.yaml")) as { jobs: Record<string, { with?: { file?: string } }> };
+  const published = Object.values(jobs).map((job) => job.with?.file ?? "Dockerfile");
+  expect(published).toContain("Dockerfile");
+  const files = ["Dockerfile", ...(await list("images/*/Containerfile"))];
+  const expected = await Promise.all(["", "/rootfs"].map((rootfs) => bunLicenseAdd(`${rootfs}${BUN_LICENSE_PATH}`)));
+  const holders: string[] = [];
+  for (const file of files) {
+    const received = (await readText(file)).split("\n").filter((line) => !line.startsWith("#") && line.includes("oven-sh/bun/"));
+    for (const line of received) expect(expected, file).toContain(line);
+    if (received.length > 0) holders.push(file);
+  }
+  expect(published.filter((file) => !holders.includes(file))).toEqual([]);
 });
 
 // 본체의 인증 확인(src/body/auth-watch.ts)이 읽는 디버그 로그의 꼴을 실제로 잰 Claude Code의 판이다. 꼴이 바뀌어도 시험의 예문은 그대로라 통과하고,
