@@ -23,7 +23,7 @@
 | `OLIVE_OBSERVATION_FREE_TEXT` | 선택. `on` 한 낱말이면 자유 글까지 낸다. 없거나 다른 값(`true`, `1`, `ON`)이면 줄인 모드다. 거절하지 않는다 |
 
 - **프록시 환경(`HTTPS_PROXY` 등)이나 `BUN_CONFIG_VERBOSE_FETCH`가 있으면 뜨지 않는다.** 토큰이 든 요청이 프록시로 가거나, 토큰이 출력에 찍힌다.
-- **준비 확인:** `GET /readyz`. 토큰과 CA를 읽을 수 있으면 200, 아니면 503이다. API 서버와 vmauth가 답하는지는 보지 않는다.
+- **준비 확인:** `GET /readyz`. 토큰과 CA를 1초 안에 읽을 수 있으면 200, 아니면 503이다. API 서버와 vmauth가 답하는지는 보지 않는다.
 - **종료 코드:** 0(SIGTERM·SIGINT), 120(환경), 121(포트를 열지 못함).
 - **시작 로그(stderr):** 듣는 포트와 모드가 한 줄씩이다. `mode=facts_only`(줄인 모드) 또는 `mode=free_text`. 환경의 값은 적지 않는다.
 - **부르는 쪽의 신원은 확인하지 않는다.** NetworkPolicy가 진단 실행기 파드만 닿게 해야 한다.
@@ -59,16 +59,16 @@
 | `code` | HTTP | 뜻 |
 |---|---|---|
 | `forbidden` | 403 | 중계가 거절했다. upstream에 묻지 않았다. `reason`은 `request.ts`의 `Refusal` |
-| `not_found` | 404 | 그 이름의 객체나 CRD가 없다 |
+| `not_found` | 404 | API 서버가 그 이름의 객체가 없다고 답했다(`Status`의 `reason: NotFound`). 다른 꼴의 404는 주소나 경로가 틀린 것일 수 있어 `upstream_failed`이고 `status`가 404다. CRD가 없을 때 API 서버가 어느 꼴로 답하는지는 확인하지 않았다 |
 | `cursor_expired` | 410 | 커서가 5분을 넘겼거나, 중계가 다시 떴거나, 다른 경로의 것이다. 첫 쪽부터 묻는다 |
 | `too_large` | 413 | 받은 응답(2MiB)이나 가린 뒤 객체 하나(256KiB)가 상한을 넘었다. 하나도 보여 주지 못했다 |
 | `upstream_rejected` | 422 | upstream이 질의를 받지 않았다(셀렉터나 질의의 문법이 틀림). vmauth의 허용 경로에 없을 때도 400이라 이 코드다 |
 | `blocked` | 500 | 응답의 종류·대상이 물은 것과 다르거나, 남은 객체가 있다면서 이어 읽을 값이 없거나(`inconsistent_list`), 가림이 실패했거나, 가린 뒤에도 비밀 꼴이 남았다 |
-| `upstream_failed` | 502 | upstream에 닿지 못했거나, 오류·리다이렉트를 받았거나, 200 뒤에 끊겼거나(`network`), 일부만 답했다(`partial`) |
+| `upstream_failed` | 502 | upstream에 닿지 못했거나, 오류·리다이렉트를 받았거나, 200 뒤에 끊겼거나(`network`), 일부만 답했거나 hits에 오류를 함께 실었다(`partial`) |
 | `upstream_forbidden` | 502 | 중계의 ClusterRole에 그 리소스가 없다. 배포가 표와 어긋났다 |
 | `busy` | 503 | 앞 요청이 자리를 쥐고 있어 7초 안에 보내지 못했다 |
 | `relay_not_ready` | 503 | 토큰이나 CA 파일을 읽지 못했다 |
-| `upstream_timeout` | 504 | upstream이 5초 안에 답을 마치지 못했다. 연결을 끊었다 |
+| `upstream_timeout` | 504 | 토큰·CA 읽기와 upstream의 답이 합쳐 5초 안에 끝나지 않았다. 연결을 끊었다 |
 
 ## 로그와 지표
 
@@ -169,18 +169,18 @@
 
 ## 가림
 
-차례는 넷이고 앞의 것이 놓친 것을 뒤의 것이 본다. 로그 한 줄과 시계열의 label 묶음도 객체 하나로 보고 같은 차례를 지난다. 자르기는 그 뒤다. 그래서 `request`, `data`처럼 칸 표에 있는 이름은 로그에서도 통째로 가려진다. 칸의 글 전체가 JSON 객체나 배열이거나 그것을 다시 감싼 JSON 문자열이면 풀어서 그 안의 칸도 같은 규칙으로 본다. 가린 것이 있을 때만 다시 적으므로 띄어쓰기가 바뀔 수 있고, 2^53을 넘는 정수는 따옴표가 붙는다.
+칸의 자리로 가릴 수 있는 것은 통째로 가리고, 나머지 글은 되풀이와 비밀 검사가 **같은 원문에서 따로** 가릴 자리를 찾아 합친 뒤 한 번만 자른다. 하나가 먼저 자르면 다른 하나가 볼 이름이나 값이 사라진다(`--token`이 지워지면 뒤의 값은 이름이 없다). 겹친 자리는 표시 하나로 나간다. 로그 한 줄과 시계열의 label 묶음도 객체 하나로 보고 같은 차례를 지난다. 2KiB에 맞춰 자르기는 그 뒤다. 그래서 `request`, `data`처럼 칸 표에 있는 이름은 로그에서도 통째로 가려진다. **어느 칸이든**(종료 메시지, 이벤트의 `note`, `status`처럼 그대로 보여 주는 칸, 로그 본문) 글 전체가 JSON 객체나 배열이거나 그것을 다시 감싼 JSON 문자열이면 풀어서 그 안의 칸도 같은 규칙으로 본다. 색 코드로 감싼 JSON은 색을 뺀 뒤 푼다. 64겹보다 깊으면 그 칸만 `[masked:blocked]`다. 가린 것이 있을 때만 다시 적으므로 띄어쓰기가 바뀔 수 있고, 2^53을 넘는 정수는 따옴표가 붙는다.
 
 먼저 폭 없는 글자와 ANSI 색 코드를 지운다(`scan.ts`의 `withoutInvisible`). 실제 ESC와 글자로 적힌 `\u001b[…m` 꼴이 모두 대상이고, 답에도 남지 않는다. 끝 글자가 빠진 채 비밀의 머리에 붙은 깨진 이스케이프(`\e[password=…`)는 그 머리글자를 남기고 가린다.
 
-1. **칸의 자리(`redact.ts`):** env 값, annotation 값, `command`·`args`, HTTP 헤더 값, 쿠키와 `Authorization` 칸(`request_Cookie`, `http.request.header.cookie`), 세션 ID 칸, Argo의 helm·kustomize·plugin 설정, ExternalSecret 템플릿, ACME 토큰 등을 값과 상관없이 `[masked]`로 바꾼다. 경로가 아니라 칸 이름에 걸어 중첩 사본에도 듣는다. 처음 보는 칸도 이름의 끝말이 비밀을 뜻하면(`app.jwt_secret`, `DB_PASSWORD_PROD`) 가린다. `managedFields`는 없앤다.
+1. **칸의 자리(`redact.ts`):** env 값, annotation 값, `command`·`args`, HTTP 헤더 값, 쿠키와 `Authorization` 칸(`request_Cookie`, `http.request.header.cookie`), 세션 ID 칸, Argo의 helm·kustomize·plugin 설정, ExternalSecret 템플릿, ACME 토큰 등을 값과 상관없이 `[masked]`로 바꾼다. 경로가 아니라 칸 이름에 걸어 중첩 사본에도 듣는다. 처음 보는 칸도 이름이 비밀을 뜻하면(`app.jwt_secret`, `DB_PASSWORD_PROD`, `http.request.header.x-auth`) 가린다. 이름의 표와 판정은 `src/secret-scan/names.ts` 하나이고, 칸 이름, `{name, value}` 묶음, 머리글, 글 속의 `이름=값`이 모두 그것을 쓴다. Secret의 이름이나 키 이름을 적는 칸(`secretKey`, `serverTLSSecret`)은 ExternalSecret의 `data` 항목과 CNPG의 `certificates`에서만 남기고, 로그와 글 속 JSON에서는 가린다. 글 전체가 따옴표로 감싼 배열 원소 하나인 로그 줄(`'값',`)은 이름이 다른 줄에 있을 수 있어 통째로 가린다. `managedFields`는 없앤다.
 2. **메시지의 되풀이(`echoes.ts`):** 쿠버네티스와 Argo는 칸 값을 메시지에 다시 적는다. 두 겹으로 자른다.
    - 1에서 가린 값을 모아 **같은 객체의** 다른 글에서 지운다. 따옴표·줄바꿈·이스케이프가 바뀐 꼴도 찾는다. 네 글자보다 짧은 값, 메시지의 고정 낱말(`COMMON_WORDS`), 답에 보이는 이름·포트·이미지·경로(`:`, `@`, `/`로 나눈 조각까지), 시각, 한 낱말 `reason`과 같은 값은 지우지 않는다. `last-applied` 사본에만 있는 이름과 이미지는 보이는 값으로 치지 않는다.
    - 이벤트처럼 원래 칸이 없는 글은 알려진 앞말(`ECHOES`) 뒤를 자른다. 닫는 표시가 없으면 끝까지 자른다.
-3. **비밀 검사(`src/secret-scan/scan.ts`):** 남은 모든 글과 JSON 키에서 자격, 쿠키와 인증 머리글의 값(`headers.ts`), 이메일, tailnet 이름, Tailscale 주소를 `[masked:종류]`로 바꾼다. 자리를 짚을 수 없으면 그 칸 전체가 `[masked:blocked]`다.
+3. **비밀 검사(`src/secret-scan/scan.ts`):** 남은 모든 글과 JSON 키에서 자격, 쿠키와 인증 머리글의 값(`headers.ts`), 이메일, tailnet 이름, Tailscale 주소를 `[masked:종류]`로 바꾼다. 자리를 짚을 수 없으면 그 칸 전체가 `[masked:blocked]`다. 값이 어디서 끝나는지 분명하지 않으면(더 들여 쓴 다음 줄, 닫는 따옴표에 붙은 글, 닫히지 않은 따옴표) 남은 줄이나 칸까지 가린다(`open-end.ts`). 이 규칙은 중계에만 있다: 같은 검사를 쓰는 답 글과 결과 검사에서는 다음 줄의 설명까지 지우거나 결과 전체를 막는다.
 4. **마지막 확인:** 완성한 답 전체에 비밀 꼴이 남았으면 통째로 막는다(`secret_remains`). 로그와 지표의 항목은 자른 뒤에 하나씩 보고 그 항목만 비운다(`blocked: true`). 이어진 글로 보면 두 줄에 걸친 글이 비밀 꼴로 읽혀, 로그 한 줄이 답 전체를 막는다.
 
-**가림은 넘칠 수 있다.** 줄 글의 `Cookie: `와 `Authorization: `은 값이 어디서 끝나는지 알 수 없으면 줄 끝까지 가리므로 뒤에 붙은 상태 코드도 사라진다. env에만 있는 호스트 이름처럼 비밀이 아닌 값도 같은 객체의 메시지에서 `[masked]`가 된다.
+**가림은 넘칠 수 있다.** 여러 줄 로그에서 가린 값 바로 뒤의 들여 쓴 줄(스택 추적 등)과, 따옴표로만 감싼 한 줄 로그도 사라진다. 줄 글의 `Cookie: `와 `Authorization: `은 값이 어디서 끝나는지 알 수 없으면 줄 끝까지 가리므로 뒤에 붙은 상태 코드도 사라진다. env에만 있는 호스트 이름처럼 비밀이 아닌 값도 같은 객체의 메시지에서 `[masked]`가 된다.
 
 **못 잡는 것:**
 
@@ -194,7 +194,7 @@
 - **넓은 세션 이름:** `session=…`, `sid=…`은 쿠키 안이 아니면 남긴다. 올리브의 세션 이름과 실행 ID도 그 이름을 쓴다. `session_id`, `sessionid`, `JSESSIONID`, `connect.sid` 등은 UUID 꼴이어도 가린다: 로그인 세션인지 글로는 알 수 없다.
 - **소문자 16진 비밀:** digest와 구별되지 않아 이름이 붙어 있을 때만 가린다.
 - **Issuer의 `vault.auth.appRole.roleId`:** 비밀번호가 아닌 신원 값이라 남긴다.
-- **여러 로그 줄에 나뉜 비밀:** 줄마다 따로 검사한다. 줄마다 찍힌 PEM의 짧은 끝 줄은 남을 수 있다.
+- **여러 로그 줄에 나뉜 비밀:** 줄마다 따로 검사한다. 줄마다 찍힌 PEM의 짧은 끝 줄은 남을 수 있다. 여러 줄로 찍은 머리글 배열은 따옴표로 감싼 원소 하나뿐인 줄만 가린다. 한 줄에 원소가 둘 이상이거나, 따옴표가 없거나, 다른 글이 붙은 줄의 값은 이름이 앞줄에만 있으면 남는다. 확실히 막으려면 앱이 머리글을 찍기 전에 값을 빼야 한다.
 - **다른 글에 섞인 JSON 속 이름-값 쌍:** `sent {"name":"DB_PASSWORD","value":"…"}`처럼 앞뒤에 글이 붙은 JSON은 풀지 않는다. `"password":"…"`처럼 이름이 바로 붙은 값은 가린다.
 - **앞에 글이 붙고 두 겹 넘게 감싼 JSON:** `INFO sent {"body":"{\"body\":\"{…}\"}"}`처럼 안쪽 따옴표에 역슬래시가 여럿 붙으면 이름이 바로 붙은 값도 남는다.
 - **질의로 떼어 낸 칸:** 가림은 답에 함께 온 칸만 본다. `db_password` 칸의 값이 되풀이된 `_msg`만 받으면 꼴이 없는 값은 남는다. `delete`, `uniq by`, `top by`, `stats by`, `field_values`, 지표의 `sum by`도 같다. 로그 한 줄이나 label 묶음의 맨 위 칸 `value`는 `name`이 함께 오지 않으면 가리므로, `{name: "DB_PASSWORD", value: …}` 줄에 `| fields value`를 물어도 값은 나오지 않는다. 세는 질의의 결과에 `as value`로 이름을 붙이면 그 수도 가려지니 다른 이름을 쓴다.

@@ -113,6 +113,9 @@ export function envelopeRefusal(raw: RawRequest, authority: string): Refusal | n
   return null;
 }
 
+// 기록에 남길 리소스 이름. 부른 쪽이 적은 글을 그대로 옮기지 않도록 아는 이름만 받는다. 둘은 거절한 것을 기록에서 알아봐야 하는 리소스다.
+const AUDITED: ReadonlySet<string> = new Set([...RESOURCES.map(({ resource }) => resource), "secrets", "configmaps"]);
+
 type Located = { readonly ok: true; readonly target: Target } | { readonly ok: false; readonly reason: Refusal; readonly place: Place };
 
 function locate(path: string): Located {
@@ -134,7 +137,7 @@ function locate(path: string): Located {
   const namespace = inside ? rest[1]! : null;
   const [resourceName, name = null, ...extra] = inside ? rest.slice(2) : rest;
   const place: Place = {
-    resource: /^[a-z]{1,40}$/.test(resourceName!) ? resourceName! : null,
+    resource: AUDITED.has(resourceName!) ? resourceName! : null,
     namespace: namespace !== null && LABEL.test(namespace) ? namespace : null,
   };
   const resource = RESOURCES.find((known) => known.group === group && known.version === version && known.resource === resourceName);
