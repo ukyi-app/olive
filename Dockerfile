@@ -37,6 +37,9 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
 COPY src ./src
 COPY --from=agent-build /out/olive-agent /opt/olive/olive-agent
+# Bun의 저작권 글. 공개 레지스트리에 올리는 이미지인데 oven/bun 이미지에는 이 글이 없다. 태그는 .bun-version의 판이고, 판을 올리면 해시도 다시 잰다.
+# 이 글은 함께 링크된 것(JavaScriptCore 등)의 라이선스를 이름과 링크로만 적는다. LGPL과 Apache의 전문은 바탕의 common-licenses에 있다.
+ADD --checksum=sha256:362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd --chmod=0644 https://raw.githubusercontent.com/oven-sh/bun/bun-v1.4.5/LICENSE.md /usr/share/doc/bun/LICENSE.md
 
 # distroless에는 셸이 없어 최종 단계에서 RUN을 쓸 수 없다. 그래서 최종 이미지의 파일 내용을 셸이 있는 단계로 통째로
 # 복사해 검사한다. 최종 단계는 runtime-files에 실행 설정(USER·ENTRYPOINT·CMD)만 더하므로 파일 내용은 같다.
@@ -45,6 +48,7 @@ COPY --from=agent-build /out/olive-agent /opt/olive/olive-agent
 # - /etc/claude-code: 관리 설정이 있으면 옛 작성 어댑터가 시작을 거절한다(supervisor.md §5.1). 깨진 심링크도 막으려고 -L도 본다.
 # - 대리: 일반 실행 파일이고, BUN_BE_BUN=1이면 대리 대신 내장 bun으로 돌아 그 판을 찍는다(제어와 같은 판인지).
 #   이 단계는 glibc라 실제로 뜨므로, 환경 없이 띄우면 대리 진입점의 "환경 없음" 81로 끝나는지 본다(묶음이 진입점을 타는지).
+# - 저작권 글: Bun의 글과 그 글이 이름으로 가리키는 전문이 있고 비지 않았다.
 FROM deps AS image-check
 COPY --from=runtime-files / /rootfs/
 # - 판은 대입 한 줄로 받아 그 명령의 성공과 값 비교를 따로 && 로 잇는다. test "$(명령)" = "…"는 명령이 실패해도
@@ -58,6 +62,8 @@ RUN expected="$(cat /app/.bun-version)" && test -n "$expected" \
   && test -f /rootfs/opt/olive/olive-agent && test ! -L /rootfs/opt/olive/olive-agent && test -x /rootfs/opt/olive/olive-agent \
   && agent_version="$(env -i BUN_BE_BUN=1 /rootfs/opt/olive/olive-agent --version)" && test "$agent_version" = "$expected" \
   && { env -i /rootfs/opt/olive/olive-agent; test "$?" -eq 81; } \
+  && test -s /rootfs/usr/share/doc/bun/LICENSE.md && test -s /rootfs/usr/share/common-licenses/LGPL-2 \
+  && test -s /rootfs/usr/share/common-licenses/LGPL-2.1 && test -s /rootfs/usr/share/common-licenses/Apache-2.0 \
   && touch /image-check.ok
 
 # 위 검사 결과 파일을 받아 오는 것이 test가 image-check를 기다리게 하는 장치다. BuildKit은 목표 단계가 기대지 않는
