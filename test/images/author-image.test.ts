@@ -4,12 +4,11 @@ import { join } from "node:path";
 import { COMMANDS } from "../../src/author/commands.ts";
 import { HOMELAB_SMOKE } from "../../src/author/request.ts";
 import { AUTHOR_EXIT } from "../../src/main/author.ts";
-import { list, readText, root } from "../files.ts";
+import { readText, root } from "../files.ts";
 
 // 작성 역할 이미지(images/author/)의 계약. 이미지 안의 파일과 실행은 빌드의 image-check와 run-check가 보고, 여기서는 그 검사가 빠지지 않는지와
-// 빌드가 보지 못하는 것(고정, 기본 명령, 코드의 표와의 대조, 레지스트리에 올리지 않는 것)을 본다.
+// 빌드가 보지 못하는 것(고정, 기본 명령, 코드의 표와의 대조)을 본다. 레지스트리에 올리는 job의 꼴은 test/repo.test.ts가 본다.
 const FILE = "images/author/Containerfile";
-const WORKFLOW = ".github/workflows/author-image.yaml";
 
 interface Stage {
   readonly base: string;
@@ -76,18 +75,4 @@ test("작성 이미지: 검증 명령의 Bun은 표가 적은 자리와 해시�
 test("작성 이미지: 저장소에서 옮기는 파일이 모두 있다", async () => {
   const sources = (await stages(FILE)).flatMap(({ lines }) => lines).filter((line) => line.startsWith("COPY ") && !line.includes("--from=")).flatMap((line) => line.split(" ").slice(1, -1));
   expect(sources.filter((source) => !existsSync(join(root, source)))).toEqual([]);
-});
-
-test("작성 이미지: PR에서만 짓고, 저장소를 읽는 권한뿐이고, 레지스트리에 올리는 곳이 없다", async () => {
-  const text = await readText(WORKFLOW);
-  const workflow = Bun.YAML.parse(text) as { on: object; permissions: object; jobs: Record<string, { permissions: object; steps: { uses?: string; run?: string }[] }> };
-  expect([workflow.on, workflow.permissions]).toEqual([{ pull_request: null }, {}]);
-  expect(Object.values(workflow.jobs).map(({ permissions }) => permissions)).toEqual([{ contents: "read" }]);
-  const steps = Object.values(workflow.jobs).flatMap((job) => job.steps);
-  expect(steps.flatMap(({ uses }) => uses ?? []).filter((uses) => !/^actions\/checkout@[0-9a-f]{40}$/.test(uses))).toEqual([]);
-  const runs = steps.map(({ run }) => run ?? "").join("\n");
-  expect(runs).toContain(`--file ${FILE} `);
-  expect(runs).not.toMatch(/push|login|secrets/);
-  const others = (await list(".github/workflows/*")).filter((path) => path !== WORKFLOW);
-  for (const path of others) expect([path, (await readText(path)).includes("images/author")]).toEqual([path, false]);
 });

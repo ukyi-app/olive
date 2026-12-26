@@ -9,7 +9,7 @@
 ## 배포
 
 - homelab `apps/`에 등록하지 않는다. 감독은 모델 자격을 모두 쥐므로 main을 자동으로 따라가지 않는다(D-18).
-- main에 병합하면 homelab 공용 빌드(`app-build`)가 olive 이미지를 `ghcr.io/ukyi-app/olive`(공개 패키지)에, 본체 이미지(아래 "본체 이미지")를 `ghcr.io/ukyi-app/olive-body`에, 진단 역할 이미지(아래 "진단 역할 이미지")를 `ghcr.io/ukyi-app/olive-diagnosis`에 올린다(`.github/workflows/build.yaml`의 `build`·`body`·`diagnosis` job). 배포 PR은 만들지 않는다: `build` job은 homelab main에 `apps/olive/image.yaml`이 없어 미등록 앱 요약만 남기고, `body`·`diagnosis` job은 배포 PR 단계를 끈다(`deploy-pr: false`).
+- main에 병합하면 homelab 공용 빌드(`app-build`)가 olive 이미지를 `ghcr.io/ukyi-app/olive`(공개 패키지)에, 본체 이미지(아래 "본체 이미지")를 `ghcr.io/ukyi-app/olive-body`에, 역할 이미지(아래 "진단 역할 이미지", "작성 역할 이미지")를 `ghcr.io/ukyi-app/olive-<역할>`에 올린다. `.github/workflows/build.yaml`에 이미지마다 job이 하나다. 배포 PR은 만들지 않는다: `build` job은 homelab main에 `apps/olive/image.yaml`이 없어 미등록 앱 요약만 남기고, 나머지 job은 배포 PR 단계를 끈다(`deploy-pr: false`).
 - 배포는 homelab `platform/`의 값에 이미지 digest를 적는 사람 PR로만 한다.
 - main은 PR과 code owner 리뷰로만 바뀐다. `.github/CODEOWNERS`는 `* @ukkiee` 한 줄만 둔다.
 
@@ -116,7 +116,7 @@ podman build -f images/diagnosis/Containerfile .
 
 ## 작성 역할 이미지
 
-작성 역할 컨테이너가 쓸 이미지다. **아직 배포하지 않는다:** 쓰는 차트가 없어 PR에서 짓고 검사하기만 하고 레지스트리에 올리지 않는다(`.github/workflows/author-image.yaml`). 프로그램과 프로필의 설명은 `src/author/author.md`에 있다.
+작성 역할 컨테이너가 쓰는 이미지다. `build.yaml`의 `author` job이 PR에서는 짓기만 하고, main에서는 `ghcr.io/ukyi-app/olive-author:sha-<커밋>`으로 올리고 attestation을 만든다. 올려도 배포되지 않는다: homelab 차트 값(`author.image.digest`)은 사람 PR로 바꾼다. 프로그램과 프로필의 설명은 `src/author/author.md`에 있다.
 
 ```bash
 podman build -f images/author/Containerfile .
@@ -124,7 +124,7 @@ podman build -f images/author/Containerfile .
 
 - **기반:** Dockerfile의 slim과 같은 `oven/bun`(Debian)의 파일만 `scratch`로 옮긴다. 진단 이미지와 달리 셸이 있다: Claude Code의 Bash 도구와 샌드박스가 쓴다.
 - **들이는 것:** `/opt/olive/olive-author`, 샌드박스 도구(`/usr/bin`의 bwrap, socat, git), 검증 명령의 Bun(`/opt/verifier/`). 패키지는 날짜로 고정한 Debian 보관소(`snapshot.debian.org`)에서 받아 해시로 대조한다. 공개 이미지라 네 패키지의 저작권 글(`/usr/share/doc/<패키지>/copyright`)도 함께 둔다. 소스는 같은 날짜의 보관소에 있다.
-- **들이지 않는 것:** Claude Code 배포본(`/opt/claude`는 붙일 자리다), 관리 설정(`/etc/claude-code`가 있으면 작성 실행이 뜨지 않는다), kubectl, curl, ssh.
+- **들이지 않는 것:** Claude Code 배포본(`/opt/claude`는 붙일 자리다. 다시 나눠 줄 수 있는 라이선스가 없다), 관리 설정(`/etc/claude-code`가 있으면 작성 실행이 뜨지 않는다), kubectl, curl, ssh.
 - **사용자와 쓰기:** 비root uid·gid **10002**. 이 uid가 쓸 수 있는 곳과 setuid·setgid 파일이 이미지에 없다. 파드가 `/tmp`와 `/work`에 볼륨을 붙인다.
 - **빌드가 확인하는 것:** `image-check`가 파일과 권한을, `run-check`가 최종 이미지와 같은 설정 위에서 사용자, 환경(대리가 거절하는 이름이 없는지), 도구의 판, 프로그램의 종료 코드를 본다. 하나라도 실패하면 이미지가 나오지 않아 올라가지 않는다. 샌드박스가 서는지는 빌드에서 볼 수 없다.
 
@@ -268,7 +268,7 @@ src/secret-scan/    # 비밀 검사(scan.ts, 비밀을 뜻하는 이름은 names
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
 images/body/        # 세션 파드 본체 이미지의 Containerfile(Claude Code 배포본은 세션 파드 차트가 붙인다)
 images/diagnosis/   # 진단 역할 이미지의 Containerfile(Claude Code 배포본은 차트가 붙인다)
-images/author/      # 작성 역할 이미지의 Containerfile(Claude Code 배포본은 파드가 붙인다. 레지스트리에 올리지 않는다)
+images/author/      # 작성 역할 이미지의 Containerfile(Claude Code 배포본은 파드가 붙인다)
 config/diagnosis/   # 진단 역할 이미지의 /etc/claude-code에 들어가는 관리 설정
 config/claude/      # 본체 이미지의 /etc/claude-code에 들어가는 관리 설정 둘
 contracts/fixtures/v2/frontdoor/  # v2 표본(accept/, reject/)

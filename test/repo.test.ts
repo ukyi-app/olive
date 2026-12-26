@@ -1,18 +1,49 @@
 import { expect, test } from "bun:test";
 import { list, readText } from "./files.ts";
 
+interface Job {
+  readonly uses?: string;
+  readonly with?: Record<string, unknown>;
+  readonly permissions?: Record<string, string>;
+}
+const BUILD = ".github/workflows/build.yaml";
+const buildJobs = async () => (Bun.YAML.parse(await readText(BUILD)) as { jobs: Record<string, Job> }).jobs;
+
 test("repo: CODEOWNERS는 `* @ukkiee` 한 줄이다(줄을 더하면 homelab 자동 배포 조건이 멈춘다)", async () => {
   expect(await readText(".github/CODEOWNERS")).toBe("* @ukkiee\n");
 });
 
-// olive, 본체, 진단 역할 이미지가 공용 빌드를 한 번씩 부른다. 태그가 갈리면 이미지들이 다른 빌드 규칙으로 나온다.
-test("repo: build.yaml의 세 job은 공용 빌드를 SHA가 아닌 같은 app-build 태그 ref로 부른다", async () => {
-  const uses = [...(await readText(".github/workflows/build.yaml")).matchAll(/^\s*uses:\s*(\S+)/gm)].map((m) => m[1]);
-  expect(uses).toHaveLength(3);
+// 이미지마다 job 하나가 공용 빌드를 부른다. 태그가 갈리면 이미지들이 다른 빌드 규칙으로 나온다.
+test("repo: build.yaml의 모든 job은 공용 빌드를 SHA가 아닌 같은 app-build 태그 ref로 부른다", async () => {
+  const uses = Object.values(await buildJobs()).map((job) => job.uses);
   for (const ref of uses) {
     expect(ref).toMatch(/^ukyi-app\/homelab\/\.github\/workflows\/app-build\.yaml@app-build-v\d+\.\d+\.\d+$/);
   }
   expect(new Set(uses).size).toBe(1);
+});
+
+// job의 이름, 접미사, 파일이 갈리면 한 이미지가 다른 이미지의 이름으로 올라간다. 배포 PR은 접미사 없는 olive 이미지만 낸다.
+test("repo: build 말고는 job 이름이 images/ 아래 폴더 이름이고, 그 이미지를 olive-<이름>으로 배포 PR 없이 올린다", async () => {
+  const { build, ...images } = await buildJobs();
+  expect(build!.with).toBeUndefined();
+  expect(Object.keys(images)).toEqual(expect.arrayContaining(["body", "diagnosis", "author"]));
+  const permissions = { contents: "read", packages: "write", "id-token": "write", attestations: "write" };
+  expect(build!.permissions).toEqual(permissions);
+  const files = await list("images/*/Containerfile");
+  for (const [name, job] of Object.entries(images)) {
+    const path = `images/${name}/Containerfile`;
+    expect(files).toContain(path);
+    expect([name, job.with]).toEqual([name, { "image-suffix": `-${name}`, file: path, context: ".", "test-target": "", "deploy-pr": false }]);
+    expect([name, job.permissions]).toEqual([name, permissions]);
+  }
+});
+
+// 두 워크플로가 같은 이미지를 지으면 PR에서 검사한 규칙과 올리는 규칙이 갈릴 수 있다.
+test("repo: images/ 아래 이미지마다 그것을 짓는 워크플로가 하나다", async () => {
+  const workflows = await Promise.all((await list(".github/workflows/*")).map(readText));
+  for (const path of await list("images/*/Containerfile")) {
+    expect([path, workflows.filter((text) => text.includes(path)).length]).toEqual([path, 1]);
+  }
 });
 
 test("repo: Renovate는 자동 병합을 끄고 이미지를 digest로 고정한다", async () => {
