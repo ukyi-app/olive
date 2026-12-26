@@ -80,6 +80,14 @@ test("reader 결과: 모양을 어긴 결과는 맞는 부분이 있어도 버�
   expect(reasonOf({ ...good, claims: Array.from({ length: 20 }, () => claim) })).toBe("ok");
 });
 
+test("reader 결과: 줄 번호는 십진 정수 표기만 받는다", () => {
+  const written = (number: string) => reasonOf(JSON.stringify(good).replace('"from_line":1', `"from_line":${number}`));
+  expect(written("1")).toBe("ok");
+  // 앞의 둘은 해석하면 정확히 1이 되어, 해석한 값만 보면 고른 적 없는 줄이 통과한다.
+  for (const number of ["1.0000000000000001", "0.99999999999999999", "1.0", "1e0", "1E0", "10e-1"]) expect([number, written(number)]).toEqual([number, "shape"]);
+  expect(noteReason("1.0과 1e0을 말하는 글")).toBe("ok");
+});
+
 test("reader 결과: 이번 묶음에 없는 참조와 글의 줄을 벗어난 위치를 거절한다", () => {
   const other = batchOf([...EVIL], "1b9f6f0e-3c1d-4a52-9a77-5d1f2c3b4a59").sources[0]!.ref;
   const at = (ref: unknown, from_line: unknown, to_line: unknown) => reasonOf({ ...good, claims: [claim, { ...claim, ref, from_line, to_line }] });

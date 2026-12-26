@@ -71,6 +71,8 @@ test("reader 묶음: 옮기는 사이에 바뀐 바이트를 받지 않는다", 
   expect(edited((value) => (value.id = value.id.replace("0b", "1b")))).toBe("ref_mismatch");
   expect(edited((value) => (value.format = "olive-reader-batch/v2"))).toBe("shape");
   const text = JSON.stringify(wire());
+  expect(reasonOf(readBatch(encode(text.replace('"repository":42', '"repository":42.000000000000001'))))).toBe("shape");
+  expect(reasonOf(readBatch(encode(text.replace('"fetched_at":1766000000000', '"fetched_at":1766000000000.0001'))))).toBe("shape");
   expect(reasonOf(readBatch(encode(text.replace("{", '{"id":"x",'))))).toBe("duplicate_key");
   expect(reasonOf(readBatch(encode(`${text} ${" ".repeat(BATCH_MAX_BYTES)}`)))).toBe("too_large");
   expect(reasonOf(readBatch(encode(text.slice(0, -1))))).toBe("not_json");

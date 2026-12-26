@@ -5,38 +5,37 @@ export type ShapeReason = "too_large" | "not_json" | "duplicate_key" | "unknown_
 export type Rejected<R extends string> = { readonly ok: false; readonly reason: R };
 
 // 까닭의 이름만 싣는다. 칸 이름이나 값은 남이 고른 글이라 싣지 않는다.
-export class Refusal<R extends string> extends Error {
+class Refusal<R extends string> extends Error {
   constructor(readonly reason: R) {
     super(reason);
   }
 }
 
+const refuse = <R extends string>(reason: R): never => {
+  throw new Refusal(reason);
+};
+const refuseShape: (reason: ShapeReason) => never = refuse;
+
 export function settle<R extends string, T extends object>(run: (refuse: (reason: R) => never) => T): ({ readonly ok: true } & T) | Rejected<R> {
   try {
-    return {
-      ok: true,
-      ...run((reason) => {
-        throw new Refusal(reason);
-      }),
-    };
+    return { ok: true, ...run(refuse) };
   } catch (error) {
     if (error instanceof Refusal) return { ok: false, reason: error.reason };
     throw error;
   }
 }
 
-const refuseShape = (reason: ShapeReason): never => {
-  throw new Refusal(reason);
-};
-
 // JSON.parse는 같은 키를 뒤의 값으로 조용히 덮는다. 연결의 틀 디코더는 덮기 전에 중복 키, 깊이, 깨진 UTF-8을 본다.
 export function decodeJson(bytes: Uint8Array, maxBytes: number): unknown {
   if (bytes.length > maxBytes) return refuseShape("too_large");
   const framed = encodeFrame(bytes);
   if (!framed.ok) return refuseShape(framed.reason === "frame_too_large" ? "too_large" : "not_json");
-  const { envelopes, rejected } = createFrameDecoder().push(framed.frame);
+  const { rejected } = createFrameDecoder().push(framed.frame);
   if (rejected !== null) return refuseShape(rejected === "frame_duplicate_key" ? "duplicate_key" : "not_json");
-  return envelopes[0]!.value;
+  // 해석한 값만 보면 0.99999999999999999가 1로 통과한다. 그래서 적힌 글자를 본다.
+  return JSON.parse(new TextDecoder().decode(bytes), (_, value: unknown, context?: { readonly source?: string }) =>
+    typeof value === "number" && !/^-?[0-9]+$/.test(context?.source ?? "") ? refuseShape("shape") : value,
+  );
 }
 
 // 칸이 정확히 names인 객체.
