@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { applyBundle, buildBundle, BUNDLE_MAX_BYTES, type BundleHead, type BundleInput, type FileMode, readBundle } from "../../src/author/bundle.ts";
 import { gitBlobSha, gitTreeSha, TreeError, type TreeLeaf } from "../../src/author/git-object.ts";
 import { canonicalJson } from "../../src/contract/v1/index.ts";
+import common from "../../src/author/protected-paths.json";
 import { readText } from "../files.ts";
 
 interface Sample {
@@ -246,6 +247,44 @@ test("보호 경로: 더하기, 고치기, 지우기, 옮기기가 모두 걸리
   for (const change of [file("infra/main.tf"), file("infra/main.tf", "x\n", "100755")]) expect(readFault(built([change], { base }), ["infra"])).toEqual(["protected_path", "infra/main.tf"]);
   expect(readFault(bytes, ["infra/"])).toEqual(["protected_rule_invalid", null]);
   expect(buildFault([file("a")], {}, ["infra/**"])).toEqual(["protected_rule_invalid", null]);
+});
+
+test("거절: 걸린 항목이 entries에서 몇 번째인지 1부터 센다", () => {
+  const added = (path: string, over: object = {}) => ({ change: "added", path, mode: "100644", blob: gitBlobSha(text("")), size: 0, ...over });
+  const removed = (path: string) => ({ change: "deleted", path, mode: "100644", blob: gitBlobSha(text("")) });
+  const fault = (entries: readonly unknown[], content = "") => {
+    const result = readBundle(forged((head) => ({ ...head, entries }), text(content)), [], REPOSITORY);
+    return result.ok ? "ok" : [result.reason, result.file, result.rule];
+  };
+  for (const [entries, expected] of [
+    [[added("a"), 0], ["entry_shape", 2, null]],
+    [[added("a"), added("b", { blob: "x" })], ["entry_shape", 2, null]],
+    [[added("a"), added("b", { more: 1 })], ["entry_shape", 2, null]],
+    [[added("a"), added("b", { mode: "120000" })], ["entry_mode", 2, null]],
+    [[added("a"), added("b\\c")], ["path_invalid", 2, null]],
+    [[added("b"), added("a")], ["entry_order", 2, null]],
+    [[added("a"), added("a")], ["entry_duplicate", 2, null]],
+    [[added("a"), added("b", { size: 1 })], ["bundle_truncated", 2, null]],
+    [[added("a"), added("b", { blob: "d".repeat(40) })], ["content_mismatch", 2, null]],
+    [[added("a"), removed("b"), removed("b/c")], ["file_directory_conflict", 2, null]],
+    [[added("0"), added("A"), added("a")], ["path_collision", 2, null]],
+  ] as const) expect([entries, fault(entries)]).toEqual([entries, [...expected]]);
+  // 한 항목의 탓이 아니면 없다.
+  expect(fault([added("a")], "x")).toEqual(["trailing_bytes", null, null]);
+});
+
+test("보호 경로: 몇 번째 파일이 목록의 어느 글자에 걸렸는지 준다", () => {
+  const caught = (path: string, protect: string[] = []) => {
+    const result = buildBundle(input([file("0"), file(path)]), protect);
+    return result.ok ? "ok" : [result.reason, result.file, result.rule];
+  };
+  // 막는 판정은 paths.ts가 하고 글자는 여기서 따로 찾는다. 목록에 새 꼴이 늘었는데 글자를 못 찾으면 여기서 null이 된다.
+  for (const folder of common.folders) expect([folder, caught(`src/${folder.toUpperCase()}/x`)]).toEqual([folder, ["protected_path", 2, folder]]);
+  for (const name of common.files) expect([name, caught(`src/${name.toUpperCase()}`)]).toEqual([name, ["protected_path", 2, name]]);
+  const samples = [".gitleaks.toml", ".env.local", "my.pem", "service-account-1.json", "secret.yaml"];
+  expect(samples.map((name) => caught(`src/${name}`))).toEqual(common.file_patterns.map((pattern) => ["protected_path", 2, pattern]));
+  // 더한 목록은 접은 글자가 아니라 적힌 그대로 준다.
+  expect(caught("tools/ci/x", ["infra", "Tools/CI"])).toEqual(["protected_path", 2, "Tools/CI"]);
 });
 
 test("기준 트리와 대조: 다른 기준, 특별한 mode, 거짓 항목, 거짓 결과 트리", () => {
