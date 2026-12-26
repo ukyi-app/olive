@@ -92,6 +92,7 @@ test("압축본: 많이 눌린 것은 1MiB까지 받고, 넘으면 비율로 거
 
 test("압축본: 압축 폭탄은 상한까지만 푼다", () => {
   const child = Bun.spawnSync([process.execPath, "test/author/bomb.ts"], { cwd: root, stdin: Bun.gzipSync(new Uint8Array(512 * 1024 * 1024)) });
+  expect([child.exitCode, child.stderr.toString()]).toEqual([0, ""]);
   const { reason, grownMiB } = JSON.parse(child.stdout.toString()) as { reason: string; grownMiB: number };
   expect(reason).toBe("ratio_too_high");
   // 상한은 64MiB다. 끝까지 풀면 512MiB를 넘는다.
