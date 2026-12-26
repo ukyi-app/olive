@@ -6,7 +6,8 @@
 // - 둘 다 메모리에만 둔다: 제어가 다시 뜨면 본체도 새로 뜬다.
 // - 새로 열기: closed이거나, resumable인 턴이 ERROR_TURNS_MAX번 이어졌을 때다.
 // - 간격(REOPEN_DELAYS_MS)은 앞선 새로 열기부터 재고 저장소에 남긴다(store.ts의 reopens). 새로 열기는 파드 전체를 다시 띄우므로 메모리에만 두면
-//   매번 첫 간격이 된다. 모델이 마친 턴만 처음으로 돌린다.
+//   매번 첫 간격이 된다. 모델이 한 세션에서 턴 둘을 마쳐야 처음으로 돌린다: 하나로 돌리면 둘째 말의 끝을 늘 확인하지 못하는 본체가
+//   간격 없이 되풀이해 열린다.
 // - 사용 한도(limit)는 첫 간격 0을 건너뛰고, 실패한 때부터 잰다: 한도는 새 세션에서도 그대로라 바로 열면 파드만 다시 뜨고 다음 말이 또 실패한다.
 //   풀리는 시각은 StopFailure 훅에 오지 않는다.
 // - 새로 연 세션은 사람의 말이 와야 턴을 돌므로, 말이 없으면 새로 열기도 이어지지 않는다.
@@ -29,6 +30,8 @@ export class FailedTurns {
   private closing: { readonly kind: FailureKind; at: number } | null = null;
   // 이어서 오류로 끝난 턴의 수. 넣어도 지우지 않고, 모델이 마친 턴만 지운다.
   private streak = 0;
+  // 이 세션에서 모델이 마친 턴의 수.
+  private finished = 0;
   private reports = 0;
   // 적는 중이거나 적지 못한 간격의 기록. 저장소의 값보다 새것이다.
   private latest: Reopens | null = null;
@@ -56,10 +59,11 @@ export class FailedTurns {
       return;
     }
     this.streak = 0;
-    if (this.reopens().count === 0) return;
+    this.finished += 1;
+    if (this.finished < 2 || this.reopens().count === 0) return;
     // 적지 못하면 간격이 남아 늦게 여는 쪽으로 틀린다. 다음에 마친 턴이 다시 지운다.
     void this.save({ count: 0, last_at: 0 }).then((saved) => {
-      this.options.log(saved ? "모델이 턴을 마쳐 새로 열기의 간격을 처음으로 돌린다" : "새로 열기의 간격을 처음으로 돌리지 못했다");
+      this.options.log(saved ? "모델이 턴 둘을 마쳐 새로 열기의 간격을 처음으로 돌린다" : "새로 열기의 간격을 처음으로 돌리지 못했다");
     });
   }
 

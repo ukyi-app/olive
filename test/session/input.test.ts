@@ -1670,6 +1670,29 @@ test("턴 시작 보고(실제 연결기와 본체 포트): 식별자가 없는 
   expect(f.broken()).toEqual([]);
 }, 30_000);
 
+test("턴 식별자의 되풀이(실제 연결기와 본체 포트): 첫 답이 성공해도 새로 열기의 간격이 남아, 끝을 확인하지 못한 세션을 잇달아 새로 열지 않는다", async () => {
+  const f = await failing();
+  const hooks = hooked(f);
+  await f.spaced(1);
+  const say = async () => {
+    await f.talk();
+    await hooks.start("same");
+    await hooks.reply("답");
+    await hooks.stop("same");
+    f.state("done");
+  };
+  await say();
+  await say();
+  expect((await f.put()).receipt).toMatchObject(BUSY);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  await until(() => f.alerts(SILENT_ALERT) === 1, 10_000);
+  const { d, receipt } = await f.put();
+  expect(receipt).toMatchObject(INSERTED);
+  await until(() => f.textsTo(d).length === 1, 10_000);
+  expect(f.textsTo(d)).toEqual([WAITING_NOTICES.error]);
+  expect(f.broken()).toEqual([]);
+}, 30_000);
+
 test("보고를 잃은 idle·done(실제 본체 포트): 기다린 뒤에도 그대로면 까닭 모름으로 끝난 턴으로 보고 경보 한 줄과 글 하나를 내며 새로 연다", async () => {
   for (const word of ["idle", "done"]) {
     const f = await failing();
