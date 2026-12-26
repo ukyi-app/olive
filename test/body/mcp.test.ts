@@ -252,6 +252,30 @@ test("턴 끝: 끝난 턴이나 지금 턴이 아닌 턴의 끝 훅은 도는 �
   expect(c.reported.slice(from)).toHaveLength(1);
 });
 
+test("턴 끝: 세션을 끝내게 하는 실패는 어느 턴의 것이든 알리고, 도는 턴의 표시는 지우지 않으며 글도 보내지 않는다", async () => {
+  const c = connector();
+  await c.submit("p1");
+  await c.model("request_reply", { text: "답" });
+  const from = c.reported.length;
+  for (const id of ["p9", ""]) await c.fail(id, "rate_limit");
+  expect(c.reported.slice(from)).toEqual([
+    { event: "end", turn: "p9", error: "rate_limit" },
+    { event: "end", turn: null, error: "rate_limit" },
+  ]);
+  expect(c.calls).toHaveLength(1);
+  expect(await c.stop("p1")).toEqual({});
+});
+
+test("턴 끝: 되돌린 뒤의 끝은 stop_hook_active로 온다. 그 표시 없이 다시 온 훅은 끝으로 알리지 않는다", async () => {
+  const c = connector();
+  await c.submit("p1");
+  expect(await c.stop("p1")).toEqual(BLOCK);
+  expect(await c.stop("p1")).toEqual({});
+  expect(c.reports).toEqual([]);
+  await c.stop("p1", true);
+  expect(c.reports).toEqual([null]);
+});
+
 test("턴 보고: 시작의 답을 받은 뒤에 끝을 알린다. 두 보고는 연결이 달라 함께 보내면 차례가 바뀔 수 있다", async () => {
   const got: TurnReport[] = [];
   const first = Promise.withResolvers<ToolReply>();

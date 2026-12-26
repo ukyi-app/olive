@@ -11,7 +11,7 @@
 //   풀리는 시각은 StopFailure 훅에 오지 않는다.
 // - 새로 연 세션은 사람의 말이 와야 턴을 돌므로, 말이 없으면 새로 열기도 이어지지 않는다.
 import type { Reopens, SessionStore } from "./store.ts";
-import { FAILURE_KINDS, type FailureKind, RESUMABLE_ERRORS, type StopFailure } from "./turn-report.ts";
+import { FAILURE_KINDS, type FailureKind, opens, type StopFailure } from "./turn-report.ts";
 
 const MINUTE = 60_000;
 // n번 새로 연 뒤 다음 새로 열기까지의 간격. 끝의 값이 상한이다.
@@ -50,7 +50,7 @@ export class FailedTurns {
     this.canResume = false;
     if (error !== null) {
       this.streak += 1;
-      if (RESUMABLE_ERRORS.includes(error)) this.canResume = true;
+      if (opens(error)) this.canResume = true;
       // 표에 없는 이름도 넣지 않는 쪽이다.
       else this.closing ??= { kind: FAILURE_KINDS[error] ?? "error", at: this.options.now() };
       return;

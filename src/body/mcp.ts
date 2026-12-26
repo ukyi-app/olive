@@ -23,10 +23,11 @@
 //   되돌려 두 번 답한다.
 //   함정: 도구의 답이 120초를 넘으면 Claude Code는 그 호출을 뒤로 돌리고 턴을 끝낸 뒤, 답이 오면 사람의 입력 없이 새 prompt_id의 턴을 연다.
 //   그 턴은 되돌림 대상이 되므로 제어의 기다림 상한(TOOL_WAIT_MS)이 그보다 짧아야 한다.
-// - TURN_END: 이미 끝난 턴이나 지금 턴이 아닌 턴의 끝은 버린다. 같은 훅이 두 번 오거나 늦게 와서 도는 턴의 표시를 지우거나 제어에 그 턴이 끝났다고
-//   알리지 않게 한다. 버린 탓에 끝을 알리지 못한 턴은 제어가 기다린 뒤 까닭 모름으로 다룬다(src/session/input.ts).
+// - TURN_END: 이미 끝난 턴이나 지금 턴이 아닌 턴의 끝은 도는 턴의 표시를 건드리지 않고, 다음 말을 여는 끝(opens)이면 버린다. 세션을 끝내게 하는
+//   실패는 어느 턴의 것이든 알린다. 버린 탓에 끝을 알리지 못한 턴은 제어가 기다린 뒤 까닭 모름으로 다룬다(src/session/input.ts).
 // - TURN_END(Stop): 이번 턴의 답 호출이 0번이고 아직 되돌리지 않았으면 block으로 한 번 되돌린다. 호출은 답을 받은 때가 아니라 온 때 센다:
 //   실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리면 두 번 답한다. 게시 전 거절이 확실한 호출(notPosted)만 그 답을 받은 때 도로 뺀다.
+//   되돌린 뒤의 Stop은 stop_hook_active가 참이다(2.1.348 실측). 되돌렸는데 참이 아니면 되돌린 그 훅이 다시 온 것이라 턴의 끝으로 보지 않는다.
 //   함정: 턴 도중에 연결기가 죽으면 Claude Code는 이 훅을 부르며 새로 띄우고(2.1.348 실측), 새 연결기는 앞 호출을 모른다. 그래서 뜬 뒤 턴의
 //   시작도 끝도 보지 못했으면 되돌리지 않는다. 새 연결기가 그 턴에 또 들어온 입력의 TURN_START를 받으면 시작을 본 것으로 알아 되돌릴 수 있다.
 // - TURN_END(StopFailure): Claude Code는 이 훅의 답을 무시하고 그 턴을 다시 하지 않는다. 모델이 답할 수 없으므로, 답 호출이 0번이면 연결기가
@@ -41,7 +42,7 @@ import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
 import { encodeToolRequest, notPosted, supervisorFailure, TOOL_NAMES, TOOLS, type ToolError, type ToolName, type ToolReply } from "../session/tool-wire.ts";
-import { encodeTurnReport, EndedTurns, FAILURE_KINDS, FAILURE_NOTICES, TURN_REPORT, type TurnReport } from "../session/turn-report.ts";
+import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, opens, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
 import { callTool } from "./socket.ts";
 
 export const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -77,65 +78,70 @@ export function createMcpServer(deps: McpDeps) {
   const answer = (id: Id | null, result: unknown) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, result }));
   const error = (id: Id | null, code: number, message: string) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }));
 
-  // 이번 턴의 prompt_id(훅이 아직 알리지 않았으면 undefined), 끝난 턴의 prompt_id, 이번 턴에 온 답 호출 수(게시 전에 거절된 것은 뺀다)와 되돌렸는지.
-  let turn: string | undefined;
-  const ended = new EndedTurns();
+  // 이번 턴의 prompt_id(훅이 아직 알리지 않았으면 null), 끝난 턴의 prompt_id, 이번 턴에 온 답 호출 수(게시 전에 거절된 것은 뺀다)와 되돌렸는지.
+  let turn: string | null = null;
+  const ended = new Set<string>();
   let marks = { replies: 0, nudged: false };
   const clearTurn = () => {
     marks = { replies: 0, nudged: false };
   };
-  const promptOf = (args: Record<string, unknown>) => String(args.prompt_id);
   // 줄 서 있던 입력의 턴은 TURN_START 없이 이어서 시작한다. 그래서 끝날 때 지우고, 다음 턴의 id는 처음 온 훅에서 안다.
   const endTurn = (prompt: string) => {
     clearTurn();
     ended.add(prompt);
-    turn = undefined;
+    turn = null;
   };
 
   // 이번 턴의 앞부분을 이 연결기가 보지 못했다(턴 도중에 떴거나 첫 TURN_START가 닿지 않았다). 앞의 답 호출이 있었는지 모른다.
-  const blind = () => turn === undefined && ended.empty;
+  const blind = () => turn === null && ended.size === 0;
   const counted = () => (blind() ? `턴의 시작을 보지 못해 앞의 답 호출은 모름, 본 답 호출 ${marks.replies}번` : `답 호출 ${marks.replies}번`);
 
   // 훅의 답은 글 하나의 JSON이다. 빈 객체는 "그대로 간다"이다.
   const hookAnswer = (id: Id, value: object) => answer(id, { content: [{ type: "text", text: JSON.stringify(value) }], isError: false });
 
   async function turnStart(id: Id, args: Record<string, unknown>): Promise<void> {
-    const prompt = promptOf(args);
-    if (ended.has(prompt)) return hookAnswer(id, {});
-    if (turn !== undefined && prompt !== turn) clearTurn();
+    const prompt = turnIdOf(args.prompt_id);
+    if (prompt === null || ended.has(prompt)) return hookAnswer(id, {});
+    if (turn !== null && prompt !== turn) clearTurn();
     turn = prompt;
     hookAnswer(id, {});
     return report({ event: "start", turn: prompt });
   }
 
   async function turnEnd(id: Id, args: Record<string, unknown>): Promise<void> {
-    const prompt = promptOf(args);
-    if (ended.has(prompt) || (turn !== undefined && turn !== prompt)) {
+    const prompt = turnIdOf(args.prompt_id);
+    const known = STOP_FAILURE_ERRORS.find((name) => name === args.error);
+    const error = args.event === "StopFailure" ? (known ?? "unknown") : null;
+    const mine = prompt !== null && !ended.has(prompt) && (turn === null || turn === prompt);
+    if (!mine && opens(error)) {
       deps.log("지금 턴이 아닌 턴의 끝이라 버린다");
       return hookAnswer(id, {});
     }
-    if (args.event === "StopFailure") {
-      const known = STOP_FAILURE_ERRORS.find((name) => name === args.error);
+    if (error !== null) {
       deps.log(`턴이 오류로 끝났다(StopFailure ${known ?? "모르는 이름"}, ${counted()})`);
-      const unanswered = turn === prompt && marks.replies === 0;
-      endTurn(prompt);
+      const unanswered = mine && turn === prompt && marks.replies === 0;
+      if (mine) endTurn(prompt);
       if (unanswered) deps.log("답 없이 끝난 턴이라 실패를 알리는 글을 보낸다");
-      const sent = unanswered ? forward(REPLY_TOOL, new TextEncoder().encode(JSON.stringify({ text: FAILURE_NOTICES[FAILURE_KINDS[known ?? "unknown"]] }))) : null;
+      const sent = unanswered ? forward(REPLY_TOOL, new TextEncoder().encode(JSON.stringify({ text: FAILURE_NOTICES[FAILURE_KINDS[error]] }))) : null;
       // 감독의 답은 훅의 시한보다 늦을 수 있다. Claude Code를 붙잡지 않는다.
       hookAnswer(id, {});
       await sent;
-      return report({ event: "end", turn: prompt, error: known ?? "unknown" });
+      return report({ event: "end", turn: prompt, error });
     }
     // 함정: 훅 설정의 ${stop_hook_active}는 글자 "true"로 올 수 있다.
     const active = String(args.stop_hook_active) === "true";
-    if (marks.replies === 0 && !marks.nudged && !active && !blind()) {
+    if (marks.nudged && !active) {
+      deps.log("되돌린 훅이 다시 와서 턴의 끝으로 보지 않는다");
+      return hookAnswer(id, {});
+    }
+    if (marks.replies === 0 && !active && !blind()) {
       marks.nudged = true;
       turn = prompt;
       deps.log("답 호출 없이 턴이 끝나 한 번 되돌린다");
       return hookAnswer(id, { decision: "block", reason: NUDGE });
     }
-    deps.log(`턴을 놓아준다(${counted()}${marks.nudged || active ? ", 되돌린 뒤" : ""})`);
-    endTurn(prompt);
+    deps.log(`턴을 놓아준다(${counted()}${active ? ", 되돌린 뒤" : ""})`);
+    if (mine) endTurn(prompt);
     hookAnswer(id, {});
     return report({ event: "end", turn: prompt, error: null });
   }
