@@ -13,7 +13,7 @@
 import { chmod, lstat, mkdir, readdir, rmdir, truncate, unlink } from "node:fs/promises";
 import { posix } from "node:path";
 import type { BundleRefusal } from "../agent/link.ts";
-import { BUNDLE_FILE, readBundleFile } from "./bundle-file.ts";
+import { BUNDLE_FILE, INPUT_FILE, readBundleFile, removeInputFile, writeInputFile } from "./bundle-file.ts";
 
 // 역할 컨테이너에서 쓸 수 있는 볼륨은 이 자리의 role-tmp 하나다. 차트와 CI 경계 표가 이 경로를 고정한다.
 export const WORKSPACE_ROOT = "/tmp";
@@ -29,6 +29,10 @@ export interface RunWorkspace {
   enter(cwd: string): Promise<void>;
   // 루트 바로 아래의 결과 묶음 파일. 비우기 전에 읽는다. 동기인 까닭: 부르는 쪽이 취소를 본 뒤 읽을 때까지 다른 일이 끼지 않는다.
   bundle(): Uint8Array | "none" | BundleRefusal;
+  // 역할이 읽을 변경 묶음을 루트 바로 아래의 새 파일로 쓴다. 이미 있거나 쓰지 못하면 던지고, 쓰다 만 파일은 남기지 않는다. 동기인 까닭은 bundle과 같다.
+  placeInput(bytes: Uint8Array): void;
+  // placeInput이 만든 파일을 지운다. 지우지 못하면 던진다.
+  dropInput(): void;
 }
 
 // path가 root 자신이거나 그 아래인가. ".."·"."·겹친 "/"가 든 경로는 정규형이 아니라 거절한다(문자열 앞부분만 보고 루트 밖으로 나가지 않게).
@@ -53,6 +57,8 @@ export function rootWorkspace(root: string = WORKSPACE_ROOT, terminationLog: str
       await mkdir(cwd, { recursive: true, mode: 0o700 });
     },
     bundle: () => readBundleFile(posix.join(root, posix.basename(BUNDLE_FILE))),
+    placeInput: (bytes) => writeInputFile(posix.join(root, posix.basename(INPUT_FILE)), bytes),
+    dropInput: () => removeInputFile(posix.join(root, posix.basename(INPUT_FILE))),
   };
 }
 

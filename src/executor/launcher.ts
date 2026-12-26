@@ -53,6 +53,8 @@ export interface LaunchHooks {
   // 주면 이 바이트를 그대로 stdin에 넣고 닫는다. 주지 않으면 stdin을 열지 않는다. 계획(LaunchPlan)에 넣지 않는 까닭: 계획의 글은
   // 인자·환경으로 나가고 다른 프로세스가 /proc에서 읽을 수 있다. 받는 쪽은 run이 처음 돌아오기 전(첫 await 전)에 사본을 뜬다.
   stdin?: Uint8Array;
+  // 주면 띄우기 전에 역할 컨테이너의 정한 파일로 써 둘 변경 묶음이다. 파일은 대리가 쓰므로 원격 구현(remote-agent.ts)만 받는다.
+  inputFile?: Uint8Array;
   // 프로그램이 끝난 뒤 stdout이 닫히기를 기다리는 시간. 후손이 stdout을 쥐고 있으면 닫히지 않는다.
   drainMs?: number;
   // 중단을 보낸 뒤 프로그램의 끝을 기다리는 상한. 넘으면 ExitUnconfirmed로 끝내고 부르는 쪽이 남은 수를 센다.
@@ -82,6 +84,8 @@ export const bunLauncher: Launcher = {
   async run(plan, signal, hooks) {
     if (signal.aborted) throw new LaunchFailed("aborted");
     if (hooks.busy()) throw new LaunchFailed("cleanup_busy");
+    // 여기는 파일을 쓰지 않는다. 무시하면 역할이 묶음 없이 뜬다.
+    if (hooks.inputFile !== undefined) throw new LaunchFailed("spawn_failed");
     const input = hooks.stdin === undefined ? null : new Uint8Array(hooks.stdin);
     let child: ReturnType<typeof Bun.spawn<"ignore" | "pipe", "pipe", "ignore">>;
     try {

@@ -1,7 +1,7 @@
 // 감독 → 실행기 지시 여섯 가지의 본문. 실행기는 명령·이미지·볼륨·argv·환경을 지시에서 받지 않으므로 그런 칸이 없다.
 // 계정·모델·도구·이미지·경로는 역할 프로필에 고정돼 있고, 지시는 프로필·정책 revision으로 그 판을 가리키기만 한다.
 import { type BodyContext, BodyReject } from "./header.ts";
-import { RUN_LEASE_MAX_MS } from "./limits.ts";
+import { REVIEW_BUNDLE_MAX_BYTES, RUN_LEASE_MAX_MS } from "./limits.ts";
 import { ROLES } from "./role.ts";
 import { int, nullable, object, oneOf, pattern, revision, sha256, time, uuid } from "./schema.ts";
 
@@ -37,7 +37,7 @@ export const parseSessionStop = object({
   reason: oneOf(SESSION_STOP_REASONS),
 });
 
-const taskStartShape = object({
+const taskStartFields = {
   run_id: uuid,
   role: oneOf(ROLES),
   profile_revision: revision,
@@ -47,9 +47,16 @@ const taskStartShape = object({
   deadline_at: time,
   budget_tokens: int(1),
   credential,
-});
-export function parseTaskStart(value: unknown, path: string, ctx: BodyContext) {
-  const body = taskStartShape(value, path);
+};
+const taskStartShape = object(taskStartFields);
+// 자체 리뷰가 볼 변경 묶음. 바이트는 결과 조각 틀로 같은 연결에 따로 오고, 실행기는 지문과 길이가 이것과 같을 때만 띄운다.
+const reviewStartShape = object({ ...taskStartFields, bundle: object({ digest: sha256, length: int(1, REVIEW_BUNDLE_MAX_BYTES) }) });
+type TaskStartBody = ReturnType<typeof taskStartShape> & { readonly bundle?: ReturnType<typeof reviewStartShape>["bundle"] };
+
+export function parseTaskStart(value: unknown, path: string, ctx: BodyContext): TaskStartBody {
+  // bundle은 선택 칸이 아니다. 역할이 pr_review면 반드시 있고 다른 역할이면 모르는 칸이라, 있고 없음으로 digest가 갈리는 길이 없다.
+  const review = typeof value === "object" && value !== null && (value as { role?: unknown }).role === "pr_review";
+  const body: TaskStartBody = (review ? reviewStartShape : taskStartShape)(value, path);
   // 역할은 실행기 이름에 고정돼 있다. 다른 역할의 작업을 이 실행기에서 띄우지 않는다.
   if (ctx.recipient.kind !== "worker_executor" || ctx.recipient.role !== body.role) throw new BodyReject("role_mismatch");
   if (body.deadline_at <= ctx.header.issued_at) throw new BodyReject("body_malformed");

@@ -35,6 +35,7 @@ import { ARTIFACT_MAX_BYTES, type ArtifactClaim, artifactClaim, artifactFrames, 
 import { ARTIFACT_PIECE_MAX_BYTES } from "../transport/framing.ts";
 import type { ArtifactSpool } from "./artifact-spool.ts";
 import type { BriefSource } from "./brief-inbox.ts";
+import type { BundleSource } from "./bundle-inbox.ts";
 import type { ProcessCleanup } from "./containment.ts";
 import { bunLauncher, type Launcher, type LaunchOutcome } from "./launcher.ts";
 import type { LinkPeer } from "./link.ts";
@@ -88,6 +89,9 @@ export interface RunSpace {
 // 없는 것이다(감독이 그 사이 다시 떴거나, 저장한 질문이 없는 작업을 질문을 받는 역할에 맡겼다). 넘으면 띄우지 않고 실패로 끝내 자리를 놓는다.
 export const BRIEF_WAIT_MS = 30_000;
 
+// 내려받는 변경 묶음을 기다리는 상한(질문을 받은 뒤부터). 감독은 조각 하나가 소켓을 떠난 뒤에 다음 조각을 싣는다. 넘으면 띄우지 않고 실패로 끝낸다.
+export const BUNDLE_WAIT_MS = 60_000;
+
 // 결과 묶음이 딸린 보고를 다시 보내는 간격의 하한. 다시 보낼 때마다 묶음 전체가 나가므로 영수증보다 드물게 보낸다. 새 연결에서는 기다리지 않는다.
 export const ARTIFACT_RESEND_MS = 60_000;
 
@@ -102,6 +106,9 @@ export interface WorkerOptions {
   // 프로필의 stdin이 "brief"일 때만 쓴다. 그 프로필에 이것이 없으면 만들 때 던진다.
   briefs?: BriefSource;
   briefWaitMs?: number;
+  // 프로필의 inputFile이 켜졌을 때만 쓴다. 그 프로필에 이것이 없으면 만들 때 던진다.
+  bundles?: BundleSource;
+  bundleWaitMs?: number;
   // 프로필의 artifact가 켜졌을 때만 쓴다. 그 프로필에 이것이 없으면 만들 때 던진다.
   artifacts?: ArtifactSpool;
   cleanup: ProcessCleanup;
@@ -206,6 +213,8 @@ export class WorkerExecutor implements LinkPeer {
   private readonly launcher: Launcher;
   // 질문을 stdin으로 받는 역할일 때만 있다.
   private readonly briefs: BriefSource | null = null;
+  // 변경 묶음을 내려받는 역할일 때만 있다.
+  private readonly bundles: BundleSource | null = null;
   // 결과 묶음을 나르는 역할일 때만 있다.
   private readonly artifacts: ArtifactSpool | null = null;
   // 이 프로세스가 원본을 쓴 보고. 장부에 아직 보이지 않는 보고의 원본을 정리가 지우지 않게 한다.
@@ -224,6 +233,10 @@ export class WorkerExecutor implements LinkPeer {
     if (this.profile.stdin === "brief") {
       if (options.briefs === undefined) throw new Error("brief_source_missing");
       this.briefs = options.briefs;
+    }
+    if (this.profile.inputFile === "bundle") {
+      if (options.bundles === undefined) throw new Error("bundle_source_missing");
+      this.bundles = options.bundles;
     }
     if (this.profile.artifact === "bytes") {
       if (options.artifacts === undefined) throw new Error("artifact_spool_missing");
@@ -391,6 +404,8 @@ export class WorkerExecutor implements LinkPeer {
     if (runs.some((run) => HOLDS_SLOT.includes(run.state))) return true;
     // hello는 확정되지 않은 실행을 STATUS_MAX_RUNS개까지만 싣는다. 넘치면 감독이 장부 밖 점유를 볼 수 없으므로 그 전에 받지 않는다.
     if (runs.filter((run) => run.state !== "finalized").length >= limits.STATUS_MAX_RUNS) return true;
+    // 묶음을 볼 작업을 묶음을 받지 않는 프로필로 띄우지 않는다. 그 반대(묶음 칸이 없는 시작)는 띄우면 역할이 볼 것이 없다.
+    if ((body.bundle !== undefined) !== (this.bundles !== null)) return true;
     return body.profile_revision !== this.profile.revision || body.policy_revision !== this.options.policyRevision;
   }
 
@@ -413,6 +428,7 @@ export class WorkerExecutor implements LinkPeer {
     };
     this.active = active;
     this.briefs?.expect(runId, body.input_digest, epoch);
+    if (body.bundle !== undefined) this.bundles?.expect(runId, body.bundle, epoch);
     const finish = () => {
       if (this.active === active) this.active = undefined;
       try {
@@ -421,6 +437,7 @@ export class WorkerExecutor implements LinkPeer {
         // 우편함의 실패가 슬롯을 놓는 일을 막지 않는다
       }
       this.briefs?.forget(runId);
+      this.bundles?.forget(runId);
       // 자리를 놓은 이 동기 구간에서 미룬 확정을 처리한다. 다음 시작 지시가 먼저 자리를 잡으면 미룬 실행은 짧은 실행이 이어지는 동안 계속 밀린다.
       if (this.active === undefined) this.retryDeferredFinalize();
       release();
@@ -463,6 +480,7 @@ export class WorkerExecutor implements LinkPeer {
     let plan: LaunchPlan;
     let credential: string;
     let brief: Uint8Array | null = null;
+    let bundle: Uint8Array | null = null;
     // 받은 값의 바이트. 대조와 문자열 변환이 끝나면 띄우든 띄우지 않든 아래 finally가 0으로 채운다(문자열 사본은 지울 수 없다).
     let value: Uint8Array | null = null;
     try {
@@ -479,6 +497,13 @@ export class WorkerExecutor implements LinkPeer {
         brief = await abortable(() => bounded(briefs.take(runId), this.options.briefWaitMs ?? BRIEF_WAIT_MS, null), signal).catch(() => null);
         const waited = this.launchBlocked(runId, active);
         if (brief === null) return this.withoutBrief(runId, waited);
+        if (waited !== null) return this.notStarted(runId, waited);
+      }
+      const bundles = this.bundles;
+      if (bundles !== null) {
+        bundle = await abortable(() => bounded(bundles.take(runId), this.options.bundleWaitMs ?? BUNDLE_WAIT_MS, null), signal).catch(() => null);
+        const waited = this.launchBlocked(runId, active);
+        if (bundle === null) return this.withoutBundle(runId, waited);
         if (waited !== null) return this.notStarted(runId, waited);
       }
       value = await abortable(() => this.options.credentials.take(runId, record.credential_digest, signal), signal).catch(() => null);
@@ -500,6 +525,7 @@ export class WorkerExecutor implements LinkPeer {
     if (blocked !== null) return this.notStarted(runId, blocked);
     // 자격을 기다리는 사이 둘째 질문이 왔을 수 있다.
     if (this.briefs !== null && (brief === null || this.briefs.refusal(runId) !== null)) return this.withoutBrief(runId, null);
+    if (this.bundles !== null && (bundle === null || this.bundles.refusal(runId) !== null)) return this.withoutBundle(runId, null);
     let spawned = false;
     let outcome: LaunchOutcome | null = null;
     try {
@@ -515,6 +541,7 @@ export class WorkerExecutor implements LinkPeer {
         },
         outputBytes: this.options.outputBytes ?? 64 * 1024,
         ...(brief === null ? {} : { stdin: brief }),
+        ...(bundle === null ? {} : { inputFile: bundle }),
         drainMs: this.options.drainMs,
         exitWaitMs: this.exitWaitMs(),
       });
@@ -565,6 +592,11 @@ export class WorkerExecutor implements LinkPeer {
   // 질문을 받지 못한 실행. 계약의 끝은 failed 하나라 까닭은 기록 줄에만 남는다.
   private withoutBrief(runId: string, blocked: ExitKind | null): Promise<void> {
     this.options.log?.(`질문 없이 띄우지 않는다 run=${runId} reason=${this.briefs?.refusal(runId) ?? "brief_missing"}`);
+    return this.notStarted(runId, blocked ?? "failed");
+  }
+
+  private withoutBundle(runId: string, blocked: ExitKind | null): Promise<void> {
+    this.options.log?.(`묶음 없이 띄우지 않는다 run=${runId} reason=${this.bundles?.refusal(runId) ?? "bundle_missing"}`);
     return this.notStarted(runId, blocked ?? "failed");
   }
 
