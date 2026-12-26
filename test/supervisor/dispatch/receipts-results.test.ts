@@ -536,16 +536,16 @@ describe("결과 묶음: 작성 역할의 결과는 가리키는 바이트가 �
     const send = async (next: Look | null) =>
       handleForward(forward(await resultReport(reportId, runId, { ...RESULT, role, refs }, sender)), { ledger, random: countingRandom(), results: { backend, ledger, ...(next === null ? {} : { artifacts: { look: next } }) } });
     const reportId = id();
-    return { outcome: await send(look), send, backend, ledger };
+    return { outcome: await send(look), send, backend, ledger, runId };
   }
 
   test("바이트가 없으면 이름 붙은 까닭으로 거절해 보관도 장부 기록도 ack도 없고, 바이트가 온 뒤 같은 보고를 받는다", async () => {
-    const { outcome, send, backend, ledger } = await report([ref()], () => "missing");
+    const { outcome, send, backend, ledger, runId } = await report([ref()], () => "missing");
     expect(outcome).toMatchObject({ outcome: "result_refused", reason: "artifact_missing" });
     expect([keyCount(backend), resultRows(ledger).length]).toEqual([0, 0]);
     const asked: unknown[] = [];
-    expect((await send((claim) => (asked.push(claim), "kept"))).outcome).toBe("ack");
-    expect(asked).toEqual([claimed]);
+    expect((await send((run, claim) => (asked.push([run, claim]), "kept"))).outcome).toBe("ack");
+    expect(asked).toEqual([[runId, claimed]]);
     expect([keyCount(backend), resultRows(ledger).length]).toEqual([1, 1]);
   });
 

@@ -10,7 +10,7 @@
 | `results` | `sweepResults` | `peekEndedInputs({ scope: "input" })` | 부탁한 입력이 끝난 작업자 결과(장부에 적힌 것도) |
 | `orphans` | `sweepStored` | `peekReportedResults()`, `peekInstalledAt()` | 장부가 생긴 뒤에 보관됐고, 장부의 어느 보고도 가리키지 않고, `ORPHAN_GRACE_MS`보다 오래된 작업자 결과 |
 | `replies` | `sweepReplies` | `peekReplyRetention()`, `peekInstalledAt()` | 입력이 만료됐거나 잊힌 답 글, 등록되지 않았고 머리의 기한이 지난 답 글, 등록되지 않았고 장부가 생긴 뒤에 보관돼 `ORPHAN_GRACE_MS`가 지난 답 글 |
-| `artifacts` | `ArtifactStore.sweep` | 없음(파일의 보관 시각만 본다) | 보관한 지 `ARTIFACT_RETENTION_MS`가 된 결과 묶음. 작성 역할의 대상이 있는 감독에만 있다 |
+| `artifacts` | `ArtifactStore.sweep` | `peekEndedInputs({ scope: "input" })` | 부탁한 입력이 끝났거나 보관한 지 `ARTIFACT_RETENTION_MS`가 된 결과 묶음과, 쓰다 끊긴 임시 파일. 작성 역할의 대상이 있는 감독에만 있다 |
 
 ## 지키는 것
 

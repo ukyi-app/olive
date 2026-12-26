@@ -577,7 +577,7 @@ function handleResult(action: string, header: Record<string, unknown>, read: Rea
   if (isAuthor(from.sender)) {
     const claim = artifactClaim((result as Result).refs);
     if (claim === "invalid") return { outcome: "result_refused", ...base, reason: "artifact_ref_invalid" };
-    const kept = claim === null ? "kept" : (results.artifacts?.look(claim) ?? "missing");
+    const kept = claim === null ? "kept" : (results.artifacts?.look(runId, claim) ?? "missing");
     if (kept === "unknown") return { outcome: "result_unknown", ...base, at: "store" };
     if (kept !== "kept") return { outcome: "result_refused", ...base, reason: `artifact_${kept}` };
   }

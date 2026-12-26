@@ -15,11 +15,11 @@ import { WorkerExecutor } from "../../../src/executor/worker.ts";
 import { openLedger } from "../../../src/ledger/index.ts";
 import { bootSupervisor, type LogFields, type SupervisorDeps } from "../../../src/supervisor/runtime/boot.ts";
 import { openArtifactStore } from "../../../src/supervisor/scheduler/artifact-store.ts";
-import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
+import { createFileResultBackend, type FilePort, nodeFilePort } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { storeBrief } from "../../../src/supervisor/scheduler/result-store.ts";
 import { startConnectionServer } from "../../../src/supervisor/transport/server.ts";
 import { artifactFrames } from "../../../src/transport/artifact.ts";
-import { createTlsClient } from "../../../src/transport/tls-client.ts";
+import { createTlsClient, type VerifiedSupervisorConnection } from "../../../src/transport/tls-client.ts";
 import { FakeCleanup, fakeProfile, FakeSpace, POD_UID, recordingLauncher, scratch, until } from "../../executor/support.ts";
 import { id, must } from "../../ledger/helpers.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../../transport/certs.ts";
@@ -44,9 +44,15 @@ interface Options {
   spool?: (real: ArtifactSpool) => ArtifactSpool;
   // 연결의 송신에 끼어드는 자리.
   tap?: (link: ExecutorLink) => void;
+  // 맺은 TLS 소켓을 넘긴다.
+  wire?: (socket: VerifiedSupervisorConnection["socket"]) => void;
+  // 실행기의 시계를 앞으로 옮긴 만큼.
+  shift?: { ms: number };
+  // 감독의 묶음 폴더에만 쓰는 파일 포트.
+  files?: FilePort;
 }
 
-async function scene({ bundles, oldSupervisor, spool, tap }: Options) {
+async function scene({ bundles, oldSupervisor, spool, tap, wire, shift = { ms: 0 }, files: artifactFiles }: Options) {
   const time = loopbackTime();
   const pki = makePki();
   const leaf = pki.supervisor();
@@ -77,7 +83,7 @@ async function scene({ bundles, oldSupervisor, spool, tap }: Options) {
   const deps: SupervisorDeps = {
     readFile: async (file) => files.get(file)!,
     openLedger,
-    createResultBackend: createFileResultBackend,
+    createResultBackend: (options) => createFileResultBackend(options.dir.endsWith("/artifacts") ? { ...options, files: artifactFiles } : options),
     startServer: (options) => startConnectionServer(oldSupervisor ? { ...options, artifacts: undefined } : options),
     credentialFiles: { read: async () => ({ kind: "bytes", bytes: new Uint8Array(credential) }) },
     frontDoor: {
@@ -122,7 +128,7 @@ async function scene({ bundles, oldSupervisor, spool, tap }: Options) {
       space: new FakeSpace(),
       launcher: { run: async (plan, signal, hooks) => ({ ...(await launcher.run(plan, signal, hooks)), artifact: node.bundle }) },
       podUid: POD_UID,
-      now: time.wall,
+      now: () => time.wall() + shift.ms,
       drainMs: 100,
     });
     link = new ExecutorLink(worker, { now: time.wall });
@@ -130,7 +136,11 @@ async function scene({ bundles, oldSupervisor, spool, tap }: Options) {
     const own = pki.executor({ uris: ["spiffe://olive.internal/ns/olive-writer/executor/writer"] });
     const client = createTlsClient({ address: HOST, port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: { certificatePem: own.pem, privateKeyPem: own.keyPem, trustBundlePem: pki.ca.pem }, now: time.wall });
     const made = createExecutorSocket({
-      client,
+      client: { ...client, connect: async (...args) => {
+        const connection = await client.connect(...args);
+        wire?.(connection.socket);
+        return connection;
+      } },
       link,
       inbox: credentials,
       briefs,
@@ -166,10 +176,10 @@ async function scene({ bundles, oldSupervisor, spool, tap }: Options) {
       const read = ledger.getRun(runId);
       return read.known ? read.value?.state : "unknown";
     },
-    read(digest: string) {
+    read(runId: string, digest: string) {
       const store = openArtifactStore(results, createFileResultBackend);
       if (!store.ok) throw new Error(store.reason);
-      return store.store.read(digest);
+      return store.store.read(runId, digest);
     },
     ask(i = 0): string {
       const now = time.wall();
@@ -193,9 +203,9 @@ test("끝에서 끝: 1MiB 묶음이 감독의 디스크에 같은 바이트로 �
   const s = await scene({ bundles: [bytes] });
   const runId = s.ask();
   await until(() => s.acked(runId) && s.originals().length === 0, 15_000);
-  const read = s.read(sha(bytes));
+  const read = s.read(runId, sha(bytes));
   expect(read.status === "ok" && Buffer.compare(read.bytes, bytes)).toBe(0);
-  expect(s.stored()).toHaveLength(1);
+  expect(s.stored()).toEqual([runId]);
   expect(s.notes("artifact")).toEqual([{ kind: "kept", runId, digest: sha(bytes), bytes: MIB, reason: null }]);
 }, 30_000);
 
@@ -213,7 +223,7 @@ test("끝에서 끝: 조각을 보내다 끊기면 결과를 받지 않고, 다�
   await until(() => s.acked(runId), 15_000);
   expect(sent).toBeGreaterThanOrEqual(20 + 32);
   expect(s.notes("artifact").map((n) => n.kind)).toEqual(["kept"]);
-  expect(s.read(sha(bytes)).status).toBe("ok");
+  expect(s.read(runId, sha(bytes)).status).toBe("ok");
 }, 30_000);
 
 test("끝에서 끝: 감독이 받은 뒤 확인이 유실되면 다시 온 같은 묶음은 한 번만 보관되고 확인이 간다", async () => {
@@ -274,8 +284,74 @@ test("섞인 판: 앞 판의 감독은 첫 조각에서 연결을 닫고 결과�
   expect([s.acked(runId), s.stored(), s.originals().length]).toEqual([false, [], 1]);
 }, 30_000);
 
+test("섞인 판: 원본을 한 번 읽지 못해도 앞 판의 감독에게 바이트 없는 결과를 주지 않아, 확인도 없고 원본도 남는다", async () => {
+  let reads = 0;
+  const s = await scene({ bundles: [body(100_000)], oldSupervisor: true, spool: (real) => ({ ...real, read: (id) => (++reads === 1 ? null : real.read(id)) }) });
+  const runId = s.ask();
+  await until(() => s.state(runId) === "checking");
+  await Bun.sleep(300);
+  expect([reads, s.acked(runId), s.originals().length]).toEqual([1, false, 1]);
+}, 30_000);
+
+test("감독이 묶음 폴더를 디스크에 내리지 못하면 이름이 보여도 확인하지 않아 원본이 남고, 내려지면 받는다", async () => {
+  const disk = { broken: false, failures: 0 };
+  const link: { of?: ExecutorLink } = {};
+  const s = await scene({
+    bundles: [body(MIB)],
+    tap: (one) => void (link.of = one),
+    files: {
+      ...nodeFilePort,
+      fsync(fd) {
+        if (disk.broken && nodeFilePort.fstat(fd).kind === "directory") {
+          disk.failures++;
+          throw Object.assign(new Error("disk"), { code: "EIO" });
+        }
+        nodeFilePort.fsync(fd);
+      },
+    },
+  });
+  disk.broken = true;
+  const runId = s.ask();
+  // 첫째는 넣기, 둘째는 결과를 받기 앞의 확인이다.
+  await until(() => disk.failures >= 2, 15_000);
+  expect([s.stored().length, s.acked(runId), s.originals().length]).toEqual([1, false, 1]);
+  disk.broken = false;
+  link.of!.dropCurrent();
+  await until(() => s.acked(runId), 15_000);
+}, 30_000);
+
+test("실제 소켓의 송신이 밀려 있으면 60초가 몇 번 지나도 묶음은 한 벌만 쌓이고, 풀리면 그 한 벌로 확인받는다", async () => {
+  const shift = { ms: 0 };
+  const held: { socket?: VerifiedSupervisorConnection["socket"] } = {};
+  const s = await scene({
+    bundles: [body(MIB)],
+    shift,
+    wire(socket) {
+      const write = socket.write.bind(socket) as (frame: Uint8Array) => boolean;
+      socket.write = ((frame: Uint8Array) => {
+        if (held.socket === undefined && frame[0] === 3) {
+          held.socket = socket;
+          socket.cork();
+        }
+        return write(frame);
+      }) as typeof socket.write;
+    },
+  });
+  const runId = s.ask();
+  await until(() => s.sentReport(runId) && (held.socket?.writableLength ?? 0) > MIB, 15_000);
+  for (let i = 0; i < 3; i++) {
+    shift.ms += 60_001;
+    s.executors[0]!.worker.tick();
+  }
+  expect(held.socket!.writableLength).toBeLessThan(1.5 * MIB);
+  shift.ms = 0;
+  held.socket!.uncork();
+  await until(() => s.acked(runId), 15_000);
+  expect(s.notes("artifact").map((n) => n.kind)).toEqual(["kept"]);
+}, 30_000);
+
 test("섞인 판: 앞 판의 실행기가 바이트 없이 묶음을 가리키는 결과를 내면 감독은 artifact_missing으로 거절한다", async () => {
-  const s = await scene({ bundles: [body(100_000)], spool: (real) => ({ ...real, read: () => null }) });
+  const s = await scene({ bundles: [body(100_000)], tap: (link) => void (link.sendValue = () => {}) });
   const runId = s.ask();
   await until(() => s.notes("artifact").length > 0, 15_000);
   expect(s.notes("artifact")).toEqual([{ kind: "result_refused", runId, reason: "artifact_missing" }]);
@@ -287,8 +363,8 @@ test("여러 실행기가 함께 1MiB를 보내도 저마다의 바이트로 보
   const s = await scene({ bundles });
   const runs = bundles.map((_, i) => s.ask(i));
   await until(() => runs.every((run, i) => s.acked(run, i)), 25_000);
-  for (const bytes of bundles) {
-    const read = s.read(sha(bytes));
+  for (const [i, bytes] of bundles.entries()) {
+    const read = s.read(runs[i]!, sha(bytes));
     expect(read.status === "ok" && Buffer.compare(read.bytes, bytes)).toBe(0);
   }
   expect(s.stored()).toHaveLength(4);

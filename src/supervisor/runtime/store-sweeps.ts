@@ -138,7 +138,17 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
         return answer.status === "invalid" ? "failed" : "store";
       },
     },
-    ...(artifacts === undefined ? [] : [{ name: "artifacts" as const, run: (now: number) => artifacts.sweep(now) }]),
+    ...(artifacts === undefined
+      ? []
+      : [
+          {
+            name: "artifacts" as const,
+            run(now: number): Outcome {
+              const endings = ended("input", now);
+              return endings.known ? artifacts.sweep(now, endings.value) : "ledger";
+            },
+          },
+        ]),
   ];
 
   const orphanBefore = (now: number) => Math.max(0, now - ORPHAN_GRACE_MS);
