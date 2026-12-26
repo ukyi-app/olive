@@ -2,21 +2,26 @@
 // 인자, 답, 거절의 표와 이을 때 지킬 것은 publication-tool.md에 있다.
 //
 // 모델이 보내는 인자는 작업의 참조 하나({ ref })다. 승인, 영수증, 지문, 저장소, 제목을 받지 않는다: 모두 장부와 보관소에서 다시 읽는다.
-// 순서: 문맥(request_reply와 같은 admit) → 인자 → 열린 입력 → 그 입력의 작업 → 이미 낸 후보 → 판정(publication-judge.ts) → 송신기.
-// 거절과 모름은 장부에 쓰지 않고 싣지 않는다.
+// 순서: 문맥(request_reply와 같은 admit) → 인자 → 열린 입력 → 그 입력의 작업 → 이미 낸 후보 → 판정(publication-judge.ts) → 다시 본 입력 → 송신기.
+// 송신기를 부르기 전의 거절과 모름은 장부에 쓰지 않고 싣지 않는다. 송신기를 부른 뒤의 거절과 모름은 후보가 이미 적혔거나 나갔을 수 있다.
 // 함정: 이미 낸 후보를 찾은 때부터 송신기의 장부 쓰기까지 await를 두지 않는다. 그 사이에 같은 작업의 다른 호출이 끼면 후보가 둘이 된다.
+// 함정: 현관의 답을 기다린 뒤에는 게시 줄을 다시 읽는다. 기다리는 동안 게시 알림이나 다른 호출이 그 줄을 확정했을 수 있고, 확정은 늦게 온 답보다 앞선다.
 import type { AuthorRequest } from "../../author/request.ts";
-import { digestOf, type Result } from "../../contract/v1/index.ts";
+import type { Result } from "../../contract/v1/index.ts";
 import type { Ledger, Publication } from "../../ledger/index.ts";
 import { artifactClaim } from "../../transport/artifact.ts";
 import type { ArtifactStore } from "../scheduler/artifact-store.ts";
 import { PATTERNS } from "../scheduler/tools.ts";
-import { createFrontDoorOutputs, type OutputAttempt, type OutputDeps, type OutputLedger, type OutputOutcome } from "./outputs.ts";
+import { createFrontDoorOutputs, type DeliverOptions, type OutputDeps, type OutputLedger, type OutputOutcome, type SelfOpen } from "./outputs.ts";
 import { type JudgeRefusal, judgePublication } from "./publication-judge.ts";
+import { issuedPublication, publicationFields } from "./publication-output.ts";
 import { type AdmitPorts, type AdmitRefusal, admit, type Answer, ask, isPlainObject } from "./reply-tool.ts";
 
 export const REQUEST_PUBLICATION = "request_publication";
 const FRONT_DOOR = "front-door";
+// 호출 하나가 현관의 답을 기다리는 데 쓰는 시간의 상한. 세션 실행기가 도구의 답을 기다리는 시간(src/session/tools.ts의 TOOL_WAIT_MS)보다 짧고, 영수증을
+// 가장 오래 기다린 호출(dispatch/tool-calls.ts의 RECEIPT_WAIT_MS)도 현관의 답을 한 번은 기다릴 수 있는 값이다. 시험이 두 관계를 본다.
+export const PUBLICATION_HOLD_MS = 56_000;
 
 export const PUBLICATION_TOOL_REFUSALS = [
   "unknown_field",
@@ -61,11 +66,15 @@ export interface PublicationToolPorts extends AdmitPorts {
   readonly artifacts: Pick<ArtifactStore, "read">;
   // gate는 링크의 authority와 같은 조립의 접수 문이어야 한다(runtime/boot.md 정한 것 12).
   readonly outputs: OutputDeps & { readonly ledger: OutputLedger & Pick<Ledger, "frontDoorInputSource" | "publications" | "frontDoorSentOutput" | "frontDoorSentJob"> };
+  // 링크가 물음 하나의 답을 기다리는 시간. 링크에 준 값과 같아야 한다: 짧게 주면 호출이 PUBLICATION_HOLD_MS를 넘긴다.
+  readonly replyWaitMs: number;
+  // 단조 시계(밀리초).
+  readonly monoNow: () => number;
 }
 
 export interface PublicationTool {
-  // 던지지 않는다. unknown이면 같은 ref로 다시 부른다: 낸 후보가 있으면 그것을 묻는다.
-  call(handle: unknown, args: unknown): Promise<PublicationAnswer>;
+  // 던지지 않는다. unknown이면 같은 ref로 다시 부른다: 낸 후보가 있으면 그것을 묻는다. waitedMs는 이 호출이 이미 쓴 시간이다(dispatch/tool-calls.ts).
+  call(handle: unknown, args: unknown, waitedMs?: number): Promise<PublicationAnswer>;
 }
 
 type Refusal = Extract<PublicationAnswer, { outcome: "refused" | "unknown" }>;
@@ -75,8 +84,6 @@ const UNKNOWN = { outcome: "unknown", tool: REQUEST_PUBLICATION } as const;
 const refuse = (reason: PublicationRefusal, { field = null, detail = null }: { field?: string | null; detail?: string | null } = {}): Refusal => ({ outcome: "refused", tool: REQUEST_PUBLICATION, reason, field, detail });
 const isRefusal = (value: Finished | Refusal | string): value is Refusal => typeof value === "object" && "outcome" in value;
 
-const fieldsOf = (runId: string, digest: string, owner: string) => ({ kind: "pull_request", candidate_digest: digest, run_id: runId, input_job_id: owner }) as const;
-
 const settled = (jobId: string, outcome: unknown, prNumber: unknown): PublicationAnswer => {
   if (outcome === "not_posted") return refuse("front_door_refused");
   if (outcome !== "posted" || !Number.isSafeInteger(prNumber)) return UNKNOWN;
@@ -84,6 +91,7 @@ const settled = (jobId: string, outcome: unknown, prNumber: unknown): Publicatio
 };
 
 function toAnswer(outcome: OutputOutcome): PublicationAnswer {
+  if (outcome.kind === "not_sent" && outcome.reason === "input_closed") return refuse("input_closed");
   if (outcome.kind !== "answered") return UNKNOWN;
   const { status, attempt, publication } = outcome;
   if (status.state === "pending") return { outcome: "ok", tool: REQUEST_PUBLICATION, job_id: attempt.job.job_id, delivery: "pending" };
@@ -97,10 +105,21 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
   const { ledger, gate } = ports.outputs;
   const outputs = createFrontDoorOutputs(ports.outputs);
 
-  function finishedWork(owner: string, ref: string): Finished | Refusal {
+  // 후보를 낼 수 있는 입력인가. 열려 있으면 원문의 만료가 닫히는 시각이다.
+  function inputOpen(owner: string): SelfOpen {
     const input = ask(() => ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId: owner }));
-    if (input === undefined) return UNKNOWN;
-    if (input.value === null) return refuse("input_closed");
+    if (input === undefined) return { state: "unknown" };
+    return input.value === null ? { state: "closed" } : { state: "open", closesAt: input.value.expiresAt };
+  }
+  const inputRefusal = (owner: string): Refusal | null => {
+    const { state } = inputOpen(owner);
+    if (state === "open") return null;
+    return state === "closed" ? refuse("input_closed") : UNKNOWN;
+  };
+
+  function finishedWork(owner: string, ref: string): Finished | Refusal {
+    const closed = inputRefusal(owner);
+    if (closed !== null) return closed;
     const found = ask(() => ports.work({ owner, ref }));
     if (found === undefined) return UNKNOWN;
     const work = found.value;
@@ -109,35 +128,49 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
     return runId === null || author === null ? refuse("result_not_ready") : { ...work, runId, author };
   }
 
-  // 내도 되면 후보의 지문이다.
-  function judged({ runId, request, author, review }: Finished): string | Refusal {
+  // 지금 내도 되면 후보의 지문이다. 판정하는 사이 만료됐을 수 있어 입력을 마지막에 다시 본다.
+  function judged({ runId, owner, request, author, review }: Finished): string | Refusal {
     const claim = artifactClaim(author.refs);
     const bundle = claim === null || claim === "invalid" ? ({ status: "missing" } as const) : ports.artifacts.read(runId, claim.digest);
     const judgement = judgePublication({ runId, request, author, bundle, review });
-    if (judgement.verdict === "publish") return judgement.digest;
+    if (judgement.verdict === "publish") return inputRefusal(owner) ?? judgement.digest;
     return judgement.verdict === "unknown" ? UNKNOWN : refuse(judgement.reason, { detail: judgement.detail });
   }
 
-  // 장부에 적힌 후보의 본문을 다시 짓는다. 적을 때의 지문과 다르면 같은 작업이 아니므로 null이다.
-  function attemptOf({ frontJobId, candidateDigest }: Publication, runId: string, owner: string): OutputAttempt | null {
-    const query = { recipient: FRONT_DOOR, jobId: frontJobId };
-    const output = ask(() => ledger.frontDoorSentOutput(query))?.value;
-    const job = ask(() => ledger.frontDoorSentJob(query))?.value;
-    if (output == null || job == null) return null;
-    const { stopGeneration, executionGeneration } = output;
-    const body = { ...fieldsOf(runId, candidateDigest, owner), job_id: frontJobId, stop_generation: stopGeneration, execution_generation: executionGeneration };
-    if (digestOf(body) !== job.requestDigest) return null;
-    return { job: { job_id: frontJobId, action: "publication_candidate", request_digest: job.requestDigest }, body, stopGeneration, executionGeneration };
+  // 그 작성 실행의 게시 줄. 없으면 null, 읽지 못했거나 둘 이상이면 undefined다.
+  function rowOf(runId: string): Publication | null | undefined {
+    const listed = ask(() => ledger.publications());
+    if (listed === undefined) return undefined;
+    const [found = null, ...more] = listed.value.filter((row) => row.runId === runId);
+    return more.length > 0 ? undefined : found;
   }
 
-  async function again(handle: unknown, found: Publication, runId: string, owner: string, ref: string): Promise<PublicationAnswer> {
+  // 확정된 게시 줄의 답. 올렸다는 알림에는 PR 번호가 없어(src/contract/v2.md의 publication_changed) 번호를 아직 모르면 unknown이다.
+  function confirmed({ frontJobId, outcome }: Publication): PublicationAnswer {
+    const output = ask(() => ledger.frontDoorSentOutput({ recipient: FRONT_DOOR, jobId: frontJobId }));
+    return settled(frontJobId, outcome, output?.value?.prNumber);
+  }
+
+  // 낸 뒤의 답. 기다리는 동안 확정된 것이 있으면 그것이 답이다.
+  function sentAnswer(outcome: OutputOutcome, runId: string): PublicationAnswer {
+    const row = rowOf(runId);
+    const known = row?.state === "confirmed" ? confirmed(row) : UNKNOWN;
+    return known.outcome === "unknown" ? toAnswer(outcome) : known;
+  }
+
+  const conditions = (owner: string, room: () => boolean): DeliverOptions => ({ open: () => inputOpen(owner), mayLookup: room });
+
+  async function again(handle: unknown, found: Publication, runId: string, owner: string, ref: string, room: () => boolean): Promise<PublicationAnswer> {
     if (found.state === "confirmed") {
-      const output = ask(() => ledger.frontDoorSentOutput({ recipient: FRONT_DOOR, jobId: found.frontJobId }));
-      return settled(found.frontJobId, found.outcome, output?.value?.prNumber);
+      const known = confirmed(found);
+      if (known.outcome !== "unknown") return known;
     }
-    const attempt = attemptOf(found, runId, owner);
-    if (attempt === null) return UNKNOWN;
+    const attempt = issuedPublication(ledger, found, runId, owner);
+    if (attempt === null || attempt === "unknown" || !room()) return UNKNOWN;
     const asked = await outputs.lookup(attempt);
+    const row = rowOf(runId);
+    if (row === null || row === undefined) return UNKNOWN;
+    if (row.state === "confirmed") return confirmed(row);
     if (asked.kind !== "answered" || asked.status.state !== "unknown") return toAnswer(asked);
 
     // 현관이 그 후보를 모른다. 묻는 사이 정지, 취소, 정리가 왔을 수 있어 처음부터 다시 보고 같은 본문을 다시 싣는다.
@@ -151,24 +184,25 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
     const epoch = ask(() => ledger.runEpoch());
     if (digest !== found.candidateDigest || stop === null || epoch === undefined) return UNKNOWN;
     if (stop !== attempt.stopGeneration || epoch.value !== attempt.executionGeneration) return refuse("generation_changed");
-    return toAnswer(await outputs.resend(attempt));
+    if (!room()) return UNKNOWN;
+    return sentAnswer(await outputs.resend(attempt, conditions(owner, room)), runId);
   }
 
-  async function publish(handle: unknown, owner: string, ref: string): Promise<PublicationAnswer> {
+  async function publish(handle: unknown, owner: string, ref: string, room: () => boolean): Promise<PublicationAnswer> {
     const work = finishedWork(owner, ref);
     if (isRefusal(work)) return work;
-    const listed = ask(() => ledger.publications());
-    if (listed === undefined) return UNKNOWN;
-    const [found, ...more] = listed.value.filter(({ runId }) => runId === work.runId);
-    if (more.length > 0) return UNKNOWN;
-    if (found !== undefined) return again(handle, found, work.runId, owner, ref);
+    const { runId } = work;
+    const found = rowOf(runId);
+    if (found === undefined) return UNKNOWN;
+    if (found !== null) return again(handle, found, runId, owner, ref, room);
     const digest = judged(work);
     if (typeof digest !== "string") return digest;
-    return toAnswer(await outputs.issue({ action: "publication_candidate", fields: fieldsOf(work.runId, digest, owner) }));
+    if (!room()) return UNKNOWN;
+    return sentAnswer(await outputs.issue({ action: "publication_candidate", fields: publicationFields(runId, digest, owner) }, conditions(owner, room)), runId);
   }
 
   return {
-    async call(handle, args) {
+    async call(handle, args, waitedMs = 0) {
       const admitted = admit(ports, handle);
       if ("refused" in admitted) return admissionRefusal(admitted.refused);
       if (!isPlainObject(args)) return refuse("malformed_argument");
@@ -177,7 +211,10 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
       const { ref } = args;
       if (typeof ref !== "string" || !PATTERNS.uuid.test(ref)) return refuse("malformed_argument", { field: "ref" });
       try {
-        return await publish(handle, admitted.ctx.inputJobId, ref);
+        const from = ports.monoNow();
+        // 현관의 답 하나를 끝까지 기다릴 시간이 남았는가. 모자라면 시작하지 않고 unknown으로 답해 다음 호출이 잇는다. 시각을 읽지 못해 수가 아니면 거짓이다.
+        const room = () => PUBLICATION_HOLD_MS - waitedMs - (ports.monoNow() - from) >= ports.replyWaitMs;
+        return await publish(handle, admitted.ctx.inputJobId, ref, room);
       } catch {
         return UNKNOWN;
       }

@@ -7,6 +7,7 @@ import { INSERT_WAIT_MS } from "../../../src/session/input.ts";
 import { TOOL_WAIT_MS } from "../../../src/session/tools.ts";
 import { createToolCalls, PENDING_CALLS_MAX, RECEIPT_WAIT_MS, type ToolCallNote, type ToolHandler } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { SUPERVISOR_ENV, settingsFromEnv } from "../../../src/main/supervisor.ts";
+import { PUBLICATION_HOLD_MS } from "../../../src/supervisor/frontdoor/publication-tool.ts";
 import { FRONT_REPLY_MARGIN_MS } from "../../../src/supervisor/runtime/boot.ts";
 import { id, NOW, SESSION_EXECUTOR } from "../../ledger/helpers.ts";
 
@@ -308,4 +309,7 @@ test("영수증 기다림의 상한은 실행기의 넣기 상한보다 짧지 �
   const frontReplyMs = parsed.settings.timing.restoreStepWaitMs - FRONT_REPLY_MARGIN_MS;
   expect(RECEIPT_WAIT_MS).toBeGreaterThanOrEqual(INSERT_WAIT_MS);
   expect(RECEIPT_WAIT_MS + frontReplyMs).toBeLessThan(TOOL_WAIT_MS);
+  // 게시 도구는 이 상한 안에서만 현관의 답을 기다린다.
+  expect(RECEIPT_WAIT_MS + frontReplyMs).toBeLessThanOrEqual(PUBLICATION_HOLD_MS);
+  expect(PUBLICATION_HOLD_MS).toBeLessThan(TOOL_WAIT_MS);
 });
