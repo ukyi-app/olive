@@ -300,7 +300,7 @@ export class RoleAgent {
         drainMs: this.options.drainMs,
         exitWaitMs: this.options.exitWaitMs,
       });
-      // 제어는 exited를 받은 뒤에야 끝내기·세기·비우기를 보내므로, exited 앞에서 읽으면 작업 공간을 비우기 전이다.
+      // 실행이 열린 동안 온 비우기는 거절하므로(sweep) exited 앞에서 읽으면 작업 공간을 비우기 전이다. 끝내기는 취소 때 이보다 먼저 올 수 있다.
       const bundle = start.artifact ? await this.collect(run, outcome) : undefined;
       for (const message of outputMessages(runId, outcome.stdout)) this.tell(message);
       outcome.stdout.fill(0);

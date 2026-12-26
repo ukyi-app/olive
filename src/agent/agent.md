@@ -54,7 +54,7 @@
 
 ### 결과 묶음
 
-`start`에 `artifact`가 있으면 프로그램이 끝난 뒤, `exited`를 보내기 전에 `BUNDLE_FILE` 하나를 읽어 올린다. 제어는 `exited`를 받은 뒤에만 `terminate`·`count`·`clean`을 보내므로 늘 비우기 전이다.
+`start`에 `artifact`가 있으면 프로그램이 끝난 뒤, `exited`를 보내기 전에 `BUNDLE_FILE` 하나를 읽어 올린다. 실행이 열린 동안 온 `clean`은 대리가 비우지 않고 거절하므로(`left: null`) 늘 비우기 전이다. 아래는 정상 순서다. 취소되면 제어가 `exited`를 기다리지 않고 `terminate`를 먼저 보낸다.
 
 ```text
 start(artifact) → spawned → [프로그램 끝] → 남은 수 세기 → 파일 읽기 → output* → 0x03 조각* → exited(artifact) → terminate·count → clean
