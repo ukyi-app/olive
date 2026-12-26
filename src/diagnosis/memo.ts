@@ -2,7 +2,8 @@
 // 연결기의 조회 기록에서 코드가 적는다. 모델의 글이 없어도 결과가 나온다.
 import { canonicalJson, limits as contract, type Result } from "../contract/v1/index.ts";
 import { isKoreanProse } from "../secret-scan/headers.ts";
-import { residue, scanText } from "../secret-scan/scan.ts";
+import { withoutMarks } from "../secret-scan/mark.ts";
+import { residue, scanText, withoutInvisible } from "../secret-scan/scan.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { LOG_TEXT_WITHHELD, meaningOf } from "./relay-routes.ts";
 import type { Family, QueryRecord } from "./shared.ts";
@@ -21,6 +22,10 @@ const FAMILIES = Object.keys(FAMILY) as Family[];
 const LINE = new RegExp(`^(${Object.values(MEMO_LABELS).join("|")})\\s*[::]\\s*(.*)$`, "s");
 const sectionOf = (label: string) => (Object.keys(MEMO_LABELS) as Section[]).find((key) => MEMO_LABELS[key] === label)!;
 
+const BULLET = /^\s*(?:[-*•]|\d+[.)])\s+/;
+// 모델이 붙이곤 하는 목록 표시, 제목 표시, 굵은 글씨를 벗긴다.
+const bare = (raw: string) => raw.replace(/^[\s#>]*(?:(?:[-*•]|\d+[.)])\s+)?/, "").replaceAll("**", "").trim();
+
 // 이름표 줄이 하나도 없으면 null. 이름표 없는 줄은 앞 항목에 잇는다. 첫 이름표 앞의 글은 버리지 않고 요약 앞에 둔다.
 // clean은 앞줄에 설명 줄을 잇기 전에 앞줄을 가린다. 쿠키의 값은 줄 끝까지라, 이은 뒤에만 가리면 다음 줄의 결론까지 지워진다. 설명이 아닌 줄은 값의 뒷부분일 수 있어(password="앞⏎뒤") 가리지 않고 잇는다.
 export function parseMemo(text: string, clean: (line: string) => string = (line) => line): Memo | null {
@@ -30,9 +35,8 @@ export function parseMemo(text: string, clean: (line: string) => string = (line)
   // 마지막 항목에서 아직 가리지 않은 뒷부분의 자리. 줄마다 항목 전체를 다시 가리면 긴 항목에서 제곱으로 느려진다.
   let open = 0;
   for (const raw of text.split("\n")) {
-    // 모델이 붙이곤 하는 목록 표시, 제목 표시, 굵은 글씨를 벗긴다.
-    const bullet = /^\s*(?:[-*•]|\d+[.)])\s+/.test(raw);
-    const line = raw.replace(/^[\s#>]*(?:(?:[-*•]|\d+[.)])\s+)?/, "").replaceAll("**", "").trim();
+    const bullet = BULLET.test(raw);
+    const line = bare(raw);
     if (line === "") continue;
     const labelled = LINE.exec(line);
     if (labelled !== null) {
@@ -179,8 +183,36 @@ function pack(places: readonly string[], max: number, size: number, joinable: (l
   return out;
 }
 
+// "이름: 값"뿐인 줄. 앞줄에 이으면 비밀 검사가 값으로 보지 않으므로 잇기 전에 그 줄만 가린다. 따옴표, =, ;가 든 값은 다음 줄로 이어질 수 있어 두고, 남으면 exposes가 잡는다.
+const ALONE = /^[\w.-]+:\s+[^\s"'`=;]+$/;
+// 끝 줄도 본문 줄도 따라오지 않는 개인 키의 머리 줄. 비밀 검사는 끝 줄이 없으면 글 끝까지 키로 보므로, 머리 줄을 말하기만 한 메모가 통째로 사라진다. 글자뿐인 줄(CrashLoopBackOff)은 본문으로 치지 않는다.
+const LONE_KEY_HEAD = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?![\s\S]*(?:-----END |^[ \t]*(?=[A-Za-z]*[0-9+\/=])[A-Za-z0-9+\/=]{8,}[ \t]*$))/gm;
+
+// 줄을 합치기 전의 글. 줄의 경계와 들여쓰기로만 드러나는 비밀이 있어 둘은 남기고, 그 사이에 끼는 표시와 이름표는 벗긴다.
+const linesOf = (text: string): string =>
+  text
+    .split("\n")
+    .map((raw) => {
+      const line = bare(raw);
+      return /^(?:\s*[#>]+ ?)*(\s*)/.exec(raw)![1]! + (LINE.exec(line)?.[2] ?? line);
+    })
+    .join("\n")
+    .replace(LONE_KEY_HEAD, "");
+
+const countOf = (text: string, word: string) => text.split(word).length - 1;
+// 줄을 합치기 전의 글(source)에서 가려지는 낱말이 메모에 실을 글(shown)에 남았는가. 가릴 자리를 짚지 못하는 글도 남은 것으로 본다.
+// 가린 글과 나온 수를 견준다: 다른 자리에 드러나 있는 같은 낱말(postgres)은 남은 것이 아니다. 한글 설명은 값이 아니다.
+function exposes(source: string, shown: string): boolean {
+  const scanned = scanText(source);
+  if (scanned.verdict !== "masked") return scanned.verdict === "blocked";
+  const [kept, out] = [scanned.text, shown].map(withoutMarks) as [string, string];
+  const words = new Set(source.split("\n").filter((line) => !isKoreanProse(line.trim())).flatMap((line) => line.split(/[\s\p{Cc}]+/u)));
+  return [...words].some((word) => word !== "" && countOf(out, word) > countOf(kept, word));
+}
+
 export function buildResult(input: MemoInput): Result {
   const { queries } = input;
+  const visible = withoutInvisible(input.text);
   const clean = (text: string): string => {
     const line = oneLine(text);
     if (line === "") return "";
@@ -188,13 +220,21 @@ export function buildResult(input: MemoInput): Result {
     const scanned = scanText(line);
     return scanned.verdict === "blocked" ? WITHHELD : scanned.text;
   };
-  const memo = parseMemo(input.text, clean);
-  const loose = memo === null ? clean(input.text) : "";
+  const text = visible
+    .split("\n")
+    .map((raw) => (ALONE.test(bare(raw)) ? (BULLET.exec(raw)?.[0] ?? "") + clean(bare(raw)) : raw))
+    .join("\n");
+  const memo = parseMemo(text, clean);
+  const loose = memo === null ? clean(text) : "";
   const written = memo !== null || loose !== "";
   const reasons = ending(input, written);
   const asked = queries.filter(({ outcome }) => outcome !== "refused").length;
 
   const cleaned = memo === null ? null : (Object.fromEntries(Object.entries(memo).map(([section, lines]) => [section, lines.map(clean).filter((line) => line !== "")])) as Memo);
+
+  const source = linesOf(visible);
+  const exposed = exposes(source, cleaned === null ? loose : [clean(cleaned.summary.join(" ")), ...cleaned.observed, ...cleaned.guess, ...cleaned.unseen, ...cleaned.next].join("\n"));
+  const targets = queries.map(({ target }) => target);
 
   // use: 모델의 글을 싣는다. named: 조회문을 싣는다. 둘 다 거짓이면 코드가 정한 글과 수만 남는다.
   const compose = ({ use, named }: { readonly use: boolean; readonly named: boolean }, itemMax: number, summaryMax: number): Result => {
@@ -243,6 +283,9 @@ export function buildResult(input: MemoInput): Result {
     return residue(text).length > 0 || scanText(joined).verdict !== "clean" || input.forbidden.some((secret) => secret !== "" && text.includes(secret));
   };
   for (const parts of [{ use: true, named: true }, { use: true, named: false }, { use: false, named: true }]) {
+    if (parts.use && exposed) continue;
+    // 이은 자리의 구분 글자(" / ", "; ")가 끼면 쪼갠 토큰이 숨으므로 잇기 전의 줄로도 본다.
+    if (scanText([...(parts.use ? [source] : []), ...(parts.named ? targets : [])].join("\n")).verdict === "blocked") continue;
     if (leaks(compose(parts, contract.RESULT_ITEM_MAX_CHARS, contract.RESULT_SUMMARY_MAX_CHARS))) continue;
     // 계약의 전체 크기는 바이트로 재므로 한글이 많으면 글자 상한 안에서도 넘는다.
     for (const [itemMax, summaryMax] of [[contract.RESULT_ITEM_MAX_CHARS, 1_200], [350, 900], [240, 700], [160, 500]] as const) {
