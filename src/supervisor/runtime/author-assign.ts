@@ -1,0 +1,102 @@
+// 작성 배정: 접수의 판단(출처, 계정, 이미 적힌 부탁의 글, 자리), 배정 전 사실, 실행 계획. 파일·환경·시계·난수를 직접 읽지 않는다. 설명은 author-assign.md다.
+import { type AuthorRequest, readRequest, targetOf } from "../../author/request.ts";
+import { type Ledger, SLOT_FREE } from "../../ledger/index.ts";
+import { type AccountRef, selectAccount } from "../accounts/fixed.ts";
+import type { AssignLoopPolicy, FactSource } from "../dispatch/assign-loop.ts";
+import type { PreAssignFacts, RunPlan } from "../dispatch/pick.ts";
+import type { BriefReadAnswer, BriefReadInput } from "../scheduler/result-store.ts";
+import type { Origin } from "../scheduler/queue.ts";
+import { type Answer, AUTHOR_ROLE, type ToolAuthorPort, type ToolPolicyPort } from "../scheduler/tools.ts";
+import { type DiagnosisFactLedger, pinnedBrief } from "./diagnosis-assign.ts";
+import { priorRunFacts, UNKNOWN_FACTS } from "./prior-run.ts";
+
+// 작성 부탁의 목적. 하나뿐이라 재시도 키가 입력마다 하나이고, 그래서 입력 하나에 작성 작업도 하나다. 본체 지시(src/body/config.ts)가 같은 이름을
+// 적고 test/body/init.test.ts가 대조한다.
+export const AUTHOR_PURPOSE = "change";
+
+export interface AuthorSettings {
+  // 배정 시각부터 실행의 기한까지. 역할의 단계마다의 상한을 더한 값보다 길어야 한다(src/author/author.md "띄우기").
+  readonly assignDeadlineMs: number;
+  // 실행 하나의 예산(장부의 남은 예산).
+  readonly runTokens: number;
+}
+// 원본 2분, 작성 30분, 수집 1분, 시험 2분과 시작 대기, 보고의 여유. 이보다 짧으면 끝까지 간 작업의 결과를 실행기가 버린다.
+export const AUTHOR_DEADLINE_MIN_MS = 40 * 60_000;
+export const authorSettingsFit = ({ assignDeadlineMs, runTokens }: AuthorSettings): boolean =>
+  Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs > AUTHOR_DEADLINE_MIN_MS && Number.isSafeInteger(runTokens) && runTokens > 0;
+
+// 실행 줄의 snapshot digest. 기준은 부탁의 글에 고정돼 있어 "snapshot 없음"의 표지 "olive-author/no-snapshot"의 SHA-256이다.
+export const AUTHOR_SNAPSHOT_DIGEST = "ade79503879564ef84b5dac07a75c2ffdbfb31c331a9115c9bd34192058a389d";
+
+// 진단까지 채운 정책에 작성의 실행 계획을 더한다. 관리자 입력 하나가 진단과 작성을 하나씩 맡길 수 있어 요청 한도에 작성 하나의 예산을 더한다.
+// 진단은 입력마다 하나라 늘어난 몫을 쓰지 못한다. 경보의 한도는 그대로다: 경보에서는 작성을 맡기지 않는다.
+export function withAuthor(base: AssignLoopPolicy, { assignDeadlineMs, runTokens }: AuthorSettings): AssignLoopPolicy {
+  const plan: RunPlan = Object.freeze({ role: AUTHOR_ROLE, snapshotDigest: AUTHOR_SNAPSHOT_DIGEST, budgetLeft: runTokens, runDurationMs: assignDeadlineMs });
+  const { admin, alert } = base.queue.requestBudget;
+  return { ...base, plans: Object.freeze([...base.plans, plan]), queue: { ...base.queue, requestBudget: Object.freeze({ admin: admin + runTokens, alert }) } };
+}
+
+export const withAuthorPolicy = (base: ToolPolicyPort): ToolPolicyPort => ({
+  judge: (role, purpose) => (role !== AUTHOR_ROLE ? base.judge(role, purpose) : purpose === AUTHOR_PURPOSE ? "allowed" : "purpose_not_allowed"),
+});
+
+type ReadBrief = (query: BriefReadInput) => BriefReadAnswer;
+type OriginOf = (source: string) => Origin | undefined;
+const UNKNOWN = { known: false } as const;
+
+// 그 입력을 누가 시켰나. 장부의 접수 출처로만 정한다: 모델의 글이나 인용으로는 바뀌지 않는다. 입력이 없거나 모르는 출처면 undefined다.
+function originFor(ledger: Pick<Ledger, "listInputs">, originOf: OriginOf, owner: string): Origin | undefined {
+  const inputs = ledger.listInputs();
+  const entry = inputs.known ? inputs.value.find(({ requestId }) => requestId === owner) : undefined;
+  return entry === undefined ? undefined : originOf(entry.source);
+}
+
+export function authorPort(ledger: Pick<Ledger, "listInputs" | "listRuns" | "slotHolds">, read: ReadBrief, originOf: OriginOf, accounts: readonly AccountRef[]): Omit<ToolAuthorPort, "base"> {
+  return {
+    admit(owner) {
+      const origin = originFor(ledger, originOf, owner);
+      if (origin === undefined) return UNKNOWN;
+      if (origin !== "admin") return { known: true, value: "origin_not_allowed" };
+      return { known: true, value: selectAccount(AUTHOR_ROLE, accounts).kind === "fixed" ? "allowed" : "account_not_allowed" };
+    },
+    stored({ owner, content }, now): Answer<AuthorRequest | "expired" | null> {
+      const brief = read({ ref: content.sourceRef, owner, digest: content.inputDigest, now });
+      if (brief.status === "unknown") return UNKNOWN;
+      return { known: true, value: brief.status === "ok" ? readRequest(brief.bytes) : brief.status === "expired" ? "expired" : null };
+    },
+    // 배정과 시작을 막는 것과 같은 셈이다(scheduler/queue.ts의 slotBlock). 묻는 작업 자신은 아직 시작 전이라 세지 않는다.
+    busy() {
+      const [runs, holds] = [ledger.listRuns(), ledger.slotHolds()];
+      if (!runs.known || !holds.known) return UNKNOWN;
+      return { known: true, value: runs.value.some(({ kind, state }) => kind === "worker" && !SLOT_FREE.includes(state)) || holds.value.some(({ kind, holdsSlot }) => kind === "worker" && holdsSlot) };
+    },
+  };
+}
+
+// 올리브 자신과 올리브를 지키는 저장소. 고칠 수 있는 목록(TARGETS)에 실수로 들어가도 여기서 막는다. GitHub는 이름의 대소문자를 가르지 않는다.
+export const SELF_REPOSITORIES: readonly string[] = ["ukyi-app/homelab-bot", "ukyi-app/olive", "ukyi-app/homelab-app-template", "ukyi-app/homelab-bot-ops"];
+
+// 작성 부탁의 배정 전 사실. 저장한 글을 다시 읽어 부탁의 꼴이 맞을 때만 앞 실행 밖의 칸을 채우고, 근거를 읽지 못한 칸은 비운다(고르기가 보류한다).
+// - source_not_pinned: 커밋과 트리가 그 글 안에 있고 글의 digest가 장부의 줄과 같다.
+// - external_code: 고칠 수 있는 목록의 저장소면 도는 코드는 표에 고정된 명령과 관리자의 저장소뿐이고, 네트워크 없는 샌드박스 안이다
+//   (src/author/sandbox.md, claude.md). 목록에 바깥 사람이 쓰는 저장소를 더하면 이 근거가 거짓이 된다.
+export function authorFactSource(ledger: DiagnosisFactLedger & Pick<Ledger, "listInputs">, read: ReadBrief, now: () => number, originOf: OriginOf): FactSource {
+  return {
+    facts: (item): PreAssignFacts => {
+      const prior = priorRunFacts(ledger);
+      if (prior === UNKNOWN_FACTS) return UNKNOWN_FACTS;
+      const bytes = pinnedBrief({ role: AUTHOR_ROLE, purpose: AUTHOR_PURPOSE }, ledger, read, now, item);
+      const request = bytes === null ? null : readRequest(bytes);
+      if (request === null) return prior;
+      const origin = originFor(ledger, originOf, item.owner);
+      return Object.freeze({
+        ...prior,
+        role_purpose_not_allowed: false,
+        source_not_pinned: false,
+        self_repo_write: SELF_REPOSITORIES.includes(request.repository.toLowerCase()),
+        ...(targetOf(request.repository) === null ? {} : { external_code: false }),
+        ...(origin === undefined ? {} : { self_fix_basis_closed: origin !== "admin" }),
+      });
+    },
+  };
+}
