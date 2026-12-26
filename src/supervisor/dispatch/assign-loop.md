@@ -59,6 +59,9 @@ HaltedAt = { step: "start", runId: string } | { step: "assign", ref: string }
 | `start_failed` + `failure` | `random_unavailable`(장부를 부르지 않음), `threw`, `malformed_answer`. 적혔는지 모르므로 지시를 만들지 않았다 |
 | `withheld` + `reason`, `executorId` | 이 호출은 `startRun`을 부르지 않았다(장부 쓰기·난수·송신 0, 그 실행을 `queued`에서 바꾸지 않았다). `listed`: 지정 실행기가 맡기지 않을 실행기다(`executorId`가 그 이름). `executor_unknown`: 실행 줄의 지정 실행기가 작업자 실행기 주체 이름으로 읽히지 않았다(집합이 비어 있어도). `withheld_unknown`: `startRun` 직전에 다시 읽은 집합이 모름이다. 이 둘은 `executorId: null`. `policy_mismatch`: 지정 실행기가 기대와 다른 정책 revision으로 인사해 있다(`executorId`가 그 이름) |
 | `policy_stale` + `closed` | 실행 줄의 정책 revision이 감독의 지금 기대와 다르다. 이 호출은 `startRun`을 부르지 않고 `recordStopInstruction`으로 그 대기 실행을 `not_started`로 닫았다(자리가 풀린다). `closed`가 거짓이면 닫기를 적지 못했고 다음 박자가 다시 한다 |
+| `bundle_unread` | 자체 리뷰가 볼 묶음을 지금은 읽지 못했다. `startRun`을 부르지 않았고 다음 박자가 다시 읽는다 |
+| `bundle_unusable` + `reason`, `closed` | 그 묶음이 보관소에 없거나(`missing`) 지문이 다르다(`mismatch`). 위와 같이 닫았다 |
+| `review_off` + `closed` | 자체 리뷰의 대기 실행인데 이 감독이 리뷰를 맡기지 않거나 지정 실행기의 활성 등록이 없다. 위와 같이 닫았다 |
 | `author_off` + `closed` | 작성(`code_author`)의 대기 실행인데 정책에 작성의 실행 계획이 없거나 지정 실행기의 활성 등록이 없다. `policy_stale`과 같은 길로 닫았다. 시작 후보가 아닌 대기 줄도 닫는다 |
 | `not_worker` | 세션 후보다. 세션 실행의 시작은 세션 박자(`session-loop.md`)가 장부의 `startSession`으로 하고 이 박자는 내지 않는다 |
 

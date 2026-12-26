@@ -53,7 +53,7 @@ import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult,
 import type { LifecyclePolicy } from "../scheduler/lifecycle.ts";
 import { acceptArtifact, type ArtifactStore, openArtifactStore } from "../scheduler/artifact-store.ts";
 import type { FileBackendAnswer, FileBackendOptions } from "../scheduler/result-store-file.ts";
-import { type Answer, type AttachedWorkers, AUTHOR_ROLE, type ToolConfig, type ToolPolicyPort, type ToolPorts } from "../scheduler/tools.ts";
+import { type Answer, type AttachedWorkers, AUTHOR_ROLE, REVIEW_ROLE, type ToolConfig, type ToolPolicyPort, type ToolPorts } from "../scheduler/tools.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.ts";
 import { ledgerCandidates } from "../frontdoor/candidates.ts";
@@ -70,10 +70,13 @@ import { frontDoorPairProblem, ledgerCopyPairProblem } from "../transport/tls-se
 import { type ExecutorSlot, RegistryState, type RegistrySettings, SESSION_SLOT } from "../transport/registry.ts";
 import type { ConnectionServer, ConnectionServerOptions, Delivered, StartResult } from "../transport/server.ts";
 import { type AnswerLines, type AnswerNote, createAnswerEvidenceBook, createAnswerLines } from "./answers.ts";
+import { selectAccount } from "../accounts/fixed.ts";
 import { type BriefDesk, createBriefDesk } from "../dispatch/brief-send.ts";
+import { type BundleDesk, createBundleDesk } from "../dispatch/bundle-send.ts";
 import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
 import { authorFactSource, authorPort, type AuthorSettings, authorSettingsFit, withAuthor, withAuthorPolicy } from "./author-assign.ts";
 import { DIAGNOSIS_BRIEF_MAX_CHARS, DIAGNOSIS_ROLE, type DiagnosisSettings, diagnosisFactSource, diagnosisToolPolicy } from "./diagnosis-assign.ts";
+import { reviewBundleReader, reviewFactSource, reviewPort, type ReviewSettings, reviewSettingsFit, withReview } from "./review-assign.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
 import { createIssuance, type Issuance } from "./issuance.ts";
@@ -197,6 +200,8 @@ export interface SupervisorSettings {
   // 작성 배정의 값(author-assign.ts). 진단 설정 위에만 더한다. 활성 작성 실행기까지 있을 때만 작성 부탁을 받고, 없으면 진단만
   // 있을 때와 같다.
   readonly author?: AuthorSettings;
+  // 자체 리뷰 배정의 값(review-assign.ts). 작성 설정 위에만 더한다. 작성이 켜졌고 활성 리뷰 실행기까지 있을 때만 리뷰의 부탁을 받는다.
+  readonly review?: ReviewSettings;
   // 시험 고정 답(D-233, frontdoor/test-reply.ts). 참이고 실제 현관일 때만 표식 배정과 처리 루프를 조립한다. 없으면 꺼짐이다. 진입점은
   // OLIVE_ENVIRONMENT=vm, 실제 현관, 대역 꺼짐일 때만 참을 넘긴다(README "시험 고정 답"). 실제 현관이 아닌데 참이면 설정 오류다.
   readonly testReply?: boolean;
@@ -245,6 +250,8 @@ export interface SupervisorMakers {
   // 세션 입력 송신기와 같은 조건에서만 부른다(프로세스에 하나).
   readonly toolCalls: typeof createToolCalls;
   readonly storeProbe: typeof createStoreProbe;
+  // 배정이 역할의 계정을 고르는 함수. 역할 표가 방식을 비워 둔 역할(자체 리뷰)의 길을 시험이 끝까지 돌려 볼 때만 바꾼다.
+  readonly selectAccount: typeof selectAccount;
 }
 
 const MAKERS: SupervisorMakers = {
@@ -263,6 +270,7 @@ const MAKERS: SupervisorMakers = {
   sessionInput: createSessionInput,
   toolCalls: createToolCalls,
   storeProbe: createStoreProbe,
+  selectAccount,
 };
 
 export interface SupervisorDeps {
@@ -389,11 +397,11 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true });
 // 등록표 문서의 활성 실행기 행을 실행기 이름으로. 적용(RegistryState.apply)이 받아들인 같은 바이트에서만 부른다.
 // 필수 이웃에는 세션 실행기만 넣고 작업자 실행기는 넣지 않는다: 필수 이웃이면 작업자 하나가 없거나 늦는 것만으로 대화 접수가 닫히고,
 // 필수 실행기가 둘이 되어 2단계 앞에서 세션 실행기를 기다리지도 않는다. 빠진 작업자의 앞 실행은 장부의 실행 줄이 계속 자리를 막는다(boot.md).
-function activeExecutors(content: Uint8Array): { readonly sessions: string[]; readonly workers: string[]; readonly diagnosis: string[]; readonly authors: string[] } {
+function activeExecutors(content: Uint8Array): { readonly sessions: string[]; readonly workers: string[]; readonly diagnosis: string[]; readonly authors: string[]; readonly reviewers: string[] } {
   const doc = JSON.parse(UTF8.decode(content)) as { executors: { role: ExecutorSlot; instance: string; storage: string; active: boolean }[] };
   const active = doc.executors.filter((row) => row.active === true);
   const names = (rows: typeof active) => rows.map((row) => executorName(row.role, row.instance, row.storage));
-  return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)), diagnosis: names(active.filter((row) => row.role === DIAGNOSIS_ROLE)), authors: names(active.filter((row) => row.role === AUTHOR_ROLE)) };
+  return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)), diagnosis: names(active.filter((row) => row.role === DIAGNOSIS_ROLE)), authors: names(active.filter((row) => row.role === AUTHOR_ROLE)), reviewers: names(active.filter((row) => row.role === REVIEW_ROLE)) };
 }
 
 // 배정 박자가 맡기지 못한 부탁과 시작하지 않은 실행 가운데 까닭이 작업자 실행기 쪽에 있는 것. key는 같은 항목을 박자마다 되풀이해 적지 않게 묶는 이름이다.
@@ -401,7 +409,7 @@ function executorHolds(result: Extract<TickResult, { kind: "ran" }>): { readonly
   const out: { key: string; fields: LogFields }[] = [];
   for (const start of result.starts) {
     if (start.outcome === "withheld" && start.reason === "policy_mismatch") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.reason, executor: start.executorId } });
-    if (start.outcome === "policy_stale" || start.outcome === "author_off") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
+    if (start.outcome === "policy_stale" || start.outcome === "author_off" || start.outcome === "review_off" || start.outcome === "bundle_unusable") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
   }
   for (const request of result.requests) {
     if (request.outcome !== "skipped" || request.pick.kind !== "held" || request.pick.reason !== "no_executor") continue;
@@ -550,6 +558,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   const ledgerCopyNamespace = settings.ledgerCopyNamespace;
   if (ledgerCopyNamespace !== undefined && ledgerCopyPairProblem(true, ledgerCopyNamespace) !== null) return fail("config", SUPERVISOR_EXIT.config, "ledgerCopyNamespace");
   if (settings.author !== undefined && (settings.diagnosis === undefined || !authorSettingsFit(settings.author, settings.assign.queue.requestBudget.admin))) return fail("config", SUPERVISOR_EXIT.config, "author");
+  if (settings.review !== undefined && (settings.author === undefined || !reviewSettingsFit(settings.review, settings.assign.queue.requestBudget.admin + settings.author.runTokens))) return fail("config", SUPERVISOR_EXIT.config, "review");
   const testReplyOn = settings.testReply === true && liveFront !== null;
   const waitAlarm = createResultWaitAlarm(waitLimit);
   // 결과 없음 판정의 근거(실행기의 failed_stopped 답, D-147). 답 줄이 적고 결과 검사 박자가 읽는다. 프로세스에 하나다.
@@ -645,8 +654,11 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 배정의 등록행은 방금 적용한 같은 바이트와 그 상태에서만 만든다. 설정의 registrations 칸은 쓰지 않는다: 명단을 채우는 길은 적용 하나다(D-63).
   // 만들지 못하면 빈 목록이라 배정이 보류될 뿐 기동은 계속한다(assign-policy.ts). 등록표는 기동 때 한 번 읽으므로 프로세스 동안 같다.
   const author = settings.author !== undefined && executors.diagnosis.length > 0 && executors.authors.length > 0 ? settings.author : null;
+  const review = settings.review !== undefined && author !== null && executors.reviewers.length > 0 ? settings.review : null;
+  const authorPolicy = author === null ? settings.assign : withAuthor(settings.assign, author);
   const assignPolicy: AssignLoopPolicy = {
-    ...(author === null ? settings.assign : withAuthor(settings.assign, author)),
+    ...(review === null ? authorPolicy : withReview(authorPolicy, review)),
+    selectAccount: make.selectAccount,
     assignment: { ...settings.assign.assignment, registrations: registrationsFrom(registryRead.value, registry, settings.registry.targets) },
   };
   log("assign_policy", { registrations: assignPolicy.assignment.registrations.length });
@@ -657,6 +669,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   if (liveFront !== null && sessionPolicy === null) log("session_policy_missing", { sessionExecutors: executors.sessions.length, accounts: settings.assign.accounts.length });
   // 도구 처리기는 세션 정책과 실제 현관이 함께 있을 때만 만들어진다. 등록만 보고 참이라 하면 켜는 사람이 이어지지 않은 감독을 이어졌다고 읽는다.
   if (settings.author !== undefined) log("author_tools", { linked: author !== null && liveFront !== null && sessionPolicy !== null, authorExecutors: executors.authors.length });
+  if (settings.review !== undefined) log("review_tools", { linked: review !== null && liveFront !== null && sessionPolicy !== null, reviewExecutors: executors.reviewers.length });
   // 세션 틀 디코더(값 틀을 받는 디코더)를 쓸 배포 대상. 정책이 없으면 비어 모든 연결이 봉투만 받는다(transport/server.ts의 sessionTargets).
   const sessionTargets = sessionPolicy === null ? [] : settings.registry.targets.filter((entry) => entry.roles.includes(SESSION_SLOT)).map((entry) => entry.target);
 
@@ -1027,7 +1040,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         input,
       ),
     resend: (clock, policy, input) =>
-      make.ticks.resend({ ledger, intake, links: need(wire).links, clock, random: deps.random, signer: signing.signer, sink: need(wire).sink, beatValid: effectsOpen }, policy, input),
+      make.ticks.resend({ ledger, intake, links: need(wire).links, clock, random: deps.random, signer: signing.signer, sink: need(wire).sink, beatValid: effectsOpen, ...(bundles === null ? {} : { bundles }) }, policy, input),
     // 증거·맡기지 않을 실행기는 같은 답 줄의 것이다: confirm이 보는 연결(내보내기 포트의 answers)과 정지 세대(published)가 이 박자의
     // intake·배정과 같은 원천이어야 장부 직전의 확인이 닫기의 근거와 같은 줄을 본다(unreceived.md "같은 객체"). 답 줄은 부를 때
     // 읽는다(박자 함수 본문에서 위임한다).
@@ -1067,8 +1080,14 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   const diagnosisFacts = settings.diagnosis === undefined ? null : diagnosisFactSource(ledger, storedBrief, ledgerClock);
   const authorFacts = author === null ? null : authorFactSource(ledger, storedBrief, ledgerClock, assignPolicy.originOf);
   const otherFacts = diagnosisFacts ?? facts;
-  const roleFacts: FactSource = authorFacts === null ? otherFacts : { facts: (request) => (request.role === AUTHOR_ROLE ? authorFacts : otherFacts).facts(request) };
+  const reviewFacts = review === null || artifacts === undefined ? null : reviewFactSource(ledger, storedBrief, ledgerClock, assignPolicy.originOf, artifacts);
+  const roleFacts: FactSource =
+    authorFacts === null
+      ? otherFacts
+      : { facts: (request) => (request.role === AUTHOR_ROLE ? authorFacts : request.role === REVIEW_ROLE && reviewFacts !== null ? reviewFacts : otherFacts).facts(request) };
   let briefs: BriefDesk | null = null;
+  // 자체 리뷰를 맡기지 않는 감독에서는 null이다.
+  let bundles: BundleDesk | null = null;
   const assignPorts = () => ({
     ledger,
     intake,
@@ -1081,6 +1100,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     sink: need(wire).sink,
     beatValid: effectsOpen,
     briefs: need(briefs),
+    ...(bundles === null ? {} : { bundles }),
   });
   const sessionPorts = () => ({
     ledger,
@@ -1311,11 +1331,15 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   try {
     const queries = make.queries();
     // 자격 값 보내기와 같은 서버·장부·시계·두 문이다.
-    briefs = createBriefDesk({
+    const desk = {
       server: live,
       ledger,
       gate: { stopGeneration: () => published().stopGeneration(), intakeOpen: () => cycle.issuanceOpen() && effectsOpen() && published().intakeOpen() === true },
       clock: shared,
+    };
+    if (review !== null && artifacts !== undefined) bundles = createBundleDesk({ ...desk, read: reviewBundleReader(ledger, artifacts), observe: (note) => log("bundle", { ...note }) });
+    briefs = createBriefDesk({
+      ...desk,
       read: briefReader(ledger, backend.backend),
       observe: (note) => log("brief", { ...note }),
     });
@@ -1330,6 +1354,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       files: deps.credentialFiles,
       policy: settings.credentials,
       briefs,
+      ...(bundles === null ? {} : { bundles }),
       observe: (note) =>
         log("issuance", note.kind === "credential" ? { kind: note.note.kind, outcome: note.note.kind === "attempt" ? note.note.outcome : null } : note.kind === "shutdown" ? { kind: "shutdown", step: note.step } : { kind: note.kind }),
     });
@@ -1420,6 +1445,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           ...(artifacts === undefined ? {} : { artifacts }),
           cancel: { links: wire.links, clock: shared, signer: signing.signer, sink: wire.sink, observe: (note) => log("worker_cancel", cancelSummary(note)) },
         });
+        const reviewing = review === null ? {} : { review: reviewPort(ledger, storedBrief, assignPolicy) };
         const readBase: ReadBase | null =
           author === null
             ? null
@@ -1430,7 +1456,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
               };
         workerTools = createWorkerWiring({
           ...(readBase === null ? {} : { author: { port: authorPort(ledger, storedBrief, assignPolicy.originOf, assignPolicy.accounts), readBase } }),
-          ledger, ports: { ...ports, workers: { attached: attachedWorkers } }, now: ledgerClock, monoNow: () => deps.monoNow(), setTimer: deps.setTimer, programLimitMs: diagnosis.programLimitMs });
+          ledger, ports: { ...ports, ...reviewing, workers: { attached: attachedWorkers } }, now: ledgerClock, monoNow: () => deps.monoNow(), setTimer: deps.setTimer, programLimitMs: diagnosis.programLimitMs });
       }
       // request_reply의 내부 연산 의존은 시험 고정 답과 같은 값이다(문은 접수 문, 링크는 지금 링크, 결과 보관소는 같은 백엔드).
       // 다시 내기 루프의 쉼은 시험 고정 답의 쉼과 같은 값(박자 주기, 두 배씩, 상한 BACKOFF_MAX_BEATS 박자)이다. 관리자가 정할 값(J9)이다.

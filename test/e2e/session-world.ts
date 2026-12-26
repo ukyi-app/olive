@@ -10,6 +10,7 @@ import { assembleCandidate, type CandidateChunkReply, type Envelope, FRONTDOOR_C
 import { openLedger } from "../../src/ledger/index.ts";
 import { liveFrontDoorFrom } from "../../src/main/supervisor.ts";
 import { frontDoorOriginOf } from "../../src/supervisor/frontdoor/effects.ts";
+import { selectAccount } from "../../src/supervisor/accounts/fixed.ts";
 import { bootSupervisor, type LogFields, type SupervisorDeps } from "../../src/supervisor/runtime/boot.ts";
 import type { AuthorSettings } from "../../src/supervisor/runtime/author-assign.ts";
 import { type DiagnosisSettings, withDiagnosis } from "../../src/supervisor/runtime/diagnosis-assign.ts";
@@ -237,11 +238,14 @@ export interface DiagnosisOptions {
   readonly worker?: DiagnosisWorker;
   // 작성까지 켠 조립의 재료: 작성 설정, 작성 실행기 한 줄.
   readonly author?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker };
+  // 자체 리뷰까지 켠 조립의 재료. admitted가 참이면 역할 표가 비워 둔 방식을 이 시험에서만 구독 하나로 연다.
+  readonly review?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker; readonly admitted: boolean };
 }
 export const AUTHOR_TARGET = { target: "author", namespace: "olive-author", roles: ["code_author"] } as const;
+export const REVIEWER_TARGET = { target: "reviewer", namespace: "olive-reviewer", roles: ["pr_review"] } as const;
 
 // 등록표: 세션 실행기 한 줄(저장소 ID는 세션 실행기가 처음 열 때 만든 값)과, 있으면 진단 실행기 한 줄.
-function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined, author: DiagnosisWorker | undefined): Uint8Array {
+function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined, author: DiagnosisWorker | undefined, reviewer: DiagnosisWorker | undefined): Uint8Array {
   return new TextEncoder().encode(
     JSON.stringify({
       environment: "home",
@@ -250,6 +254,7 @@ function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined
         { target: SESSION_TARGET.target, role: "session", instance: "0", storage: storeId, public_key: rawPublicKey(w.keys.session.publicKey), active: true },
         ...(worker === undefined ? [] : [{ target: DIAGNOSIS_TARGET.target, role: "diagnosis", instance: "1", storage: worker.storeId, public_key: worker.publicKeyRaw, active: true }]),
         ...(author === undefined ? [] : [{ target: AUTHOR_TARGET.target, role: "code_author", instance: "2", storage: author.storeId, public_key: author.publicKeyRaw, active: true }]),
+        ...(reviewer === undefined ? [] : [{ target: REVIEWER_TARGET.target, role: "pr_review", instance: "3", storage: reviewer.storeId, public_key: reviewer.publicKeyRaw, active: true }]),
       ],
     }),
   );
@@ -277,24 +282,25 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     [FILES.privateKey, new TextEncoder().encode(supervisorLeaf.keyPem)],
     [FILES.trustBundle, new TextEncoder().encode(w.pki.ca.pem)],
     [FILES.signingKey, new TextEncoder().encode(pemOf.priv(w.keys.v1))],
-    [FILES.registry, registry(w, storeId, diagnosis?.worker, diagnosis?.author?.worker)],
+    [FILES.registry, registry(w, storeId, diagnosis?.worker, diagnosis?.author?.worker, diagnosis?.review?.worker)],
   ]);
   const base = baseSettings(w.ledger.path, w.results, {
     listen: { host: HOST, port: 0 },
     otherPeers: ["front-door"],
-    registry: { environment: "home", targets: [...(diagnosis === undefined ? [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] } as const] : [DIAGNOSIS_TARGET]), ...(diagnosis?.author === undefined ? [] : [AUTHOR_TARGET]), SESSION_TARGET] },
+    registry: { environment: "home", targets: [...(diagnosis === undefined ? [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] } as const] : [DIAGNOSIS_TARGET]), ...(diagnosis?.author === undefined ? [] : [AUTHOR_TARGET]), ...(diagnosis?.review === undefined ? [] : [REVIEWER_TARGET]), SESSION_TARGET] },
     credentials: { dir: "/accounts", keys: { subscription: "CLAUDE_CODE_OAUTH_TOKEN" }, maxBytes: 16_384, revisionOf: () => "cred-1" },
     timing: { beatEveryMs: 20, beatWaitMs: 5_000, restoreStepWaitMs: 7_000, startupWaitMs: 10_000, stopWaitMs: 10_000 },
   });
   const assignment =
     diagnosis === undefined
       ? base.assign.assignment
-      : { ...base.assign.assignment, allowed: [DIAGNOSIS_TARGET, ...(diagnosis.author === undefined ? [] : [AUTHOR_TARGET])].map(({ target, roles }) => ({ target, roles })), expected: { ...base.assign.assignment.expected, profile_revision: diagnosis.settings.briefProfile } };
+      : { ...base.assign.assignment, allowed: [DIAGNOSIS_TARGET, ...(diagnosis.author === undefined ? [] : [AUTHOR_TARGET]), ...(diagnosis.review === undefined ? [] : [REVIEWER_TARGET])].map(({ target, roles }) => ({ target, roles })), expected: { ...base.assign.assignment.expected, profile_revision: diagnosis.settings.briefProfile } };
   const settings = {
     ...base,
     assign: withDiagnosis({ ...base.assign, assignment, accounts: [ACCOUNT], originOf: frontDoorOriginOf }, diagnosis?.settings ?? null),
     ...(diagnosis === undefined ? {} : { diagnosis: diagnosis.settings }),
     ...(diagnosis?.author === undefined ? {} : { author: diagnosis.author.settings }),
+    ...(diagnosis?.review === undefined ? {} : { review: diagnosis.review.settings }),
   };
   const log = queue<{ event: string; fields: LogFields }>();
   const credentialReads: string[] = [];
@@ -330,7 +336,10 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     setTimer: time.setTimer,
     random: time.random,
     log: (event, fields = {}) => log.push({ event, fields }),
-    make: capturingMakers(captured, [], disk === undefined ? {} : { storeProbe: (ports) => createStoreProbe({ ...ports, everyMs: 200 }) }),
+    make: capturingMakers(captured, [], {
+      ...(disk === undefined ? {} : { storeProbe: (ports) => createStoreProbe({ ...ports, everyMs: 200 }) }),
+      ...(diagnosis?.review?.admitted === true ? { selectAccount: (role, accounts) => (role === "pr_review" ? { kind: "fixed", account: ACCOUNT } : selectAccount(role, accounts)) } : {}),
+    }),
   };
   const booted = await bootSupervisor(settings, deps, new AbortController().signal);
   if (!booted.ok) throw new Error(`감독이 뜨지 않았다: ${booted.step} ${booted.reason}`);

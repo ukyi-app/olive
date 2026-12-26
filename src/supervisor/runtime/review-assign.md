@@ -1,0 +1,82 @@
+# 자체 리뷰 배정
+
+작성 작업이 낸 변경을 다른 회사의 모델이 한 번 보게 맡기고 결과를 읽는다. 코드는 `review-assign.ts`(설정, 접수의 판단, 배정 전 사실, 관계 읽기)와 `src/supervisor/scheduler/tools.ts`의 `reviewBrief`(접수), `src/supervisor/scheduler/review-result.ts`(결과)다.
+
+**기본은 꺼짐이고, 켜도 지금은 배정되지 않는다.** `src/supervisor/roles/policy.ts`의 `pr_review` 방식 목록이 비어 있어 접수가 `account_not_allowed`로 끝난다. 리뷰어의 자격을 정할 때 그 목록을 채운다.
+
+## 흐름
+
+```
+start_worker {role: "pr_review", ref: 작성 작업의 ref}
+  → 접수: 작성 작업의 끝과 묶음 확인, 부탁의 글을 지어 저장
+  → 대기: 앞 작업자가 정리까지 마쳐 자리를 놓을 때까지
+  → 배정: 실행 줄의 snapshot digest = 묶음의 지문
+  → 시작: 묶음의 지문과 길이를 지시에 서명해 싣는다
+  → 접수 영수증: 질문, 묶음 조각, 자격 값
+  → 결과: worker_result의 review
+```
+
+## 부탁
+
+인자는 `role`과 `ref` 둘뿐이다. 저장소, 기준 커밋, 지문은 감독이 장부에 고정한 작성 부탁과 보관한 묶음에서 읽는다. 리뷰어에게 주는 사람의 말은 작성을 맡길 때의 글이고, 4,000자를 넘으면 앞에서부터 그만큼만 준다(`src/reviewer/request.ts`).
+
+| 거절 | 뜻 |
+|---|---|
+| `unknown_field`, `malformed_argument` | 인자의 꼴. 리뷰를 켜지 않은 감독에서는 `ref`가 모르는 칸이다 |
+| `not_found` | 이 입력이 맡긴 작업이 아니다 |
+| `result_not_ready` | 작성이 정리까지 끝나지 않았다 |
+| `change_not_passed` | 검증을 통과한 변경이 없다. 작성 작업이 아닌 것, 변경 없음, 실패, 영수증이나 기준이 묶음과 어긋난 것을 가르지 않는다 |
+| `bundle_lost` | 통과했는데 묶음이 보관소에 없다 |
+| `input_closed` | 맡긴 입력이 만료됐거나 취소됐거나 잊혔다 |
+| `input_not_fixed` | 작성을 맡길 때 저장한 글을 읽을 수 없다 |
+| `origin_not_allowed` | 관리자의 말이 아니다 |
+| `account_not_allowed` | 역할 표가 방식을 비워 두었거나 계정이 하나가 아니다 |
+| `review_attempts_exhausted` | 시작하지 못한 리뷰가 `REVIEW_ATTEMPTS_MAX`번이다. `ref`는 마지막 리뷰의 것이다 |
+
+읽지 못한 것은 모두 `unknown`이고 아무것도 적지 않는다.
+
+**작성 하나에 도는 리뷰는 하나다.** 같은 `ref`로 다시 부르면 이미 있는 리뷰를 돌려준다. 역할 프로그램이 뜨지 못한 채 끝난 것(배정 전에 거둠, 묶음을 받지 못함)만 새 리뷰가 된다. 한도에 걸린 리뷰와 도중에 실패한 리뷰는 다시 부탁할 수 없다: 다시 부르면 한도에 걸린 계정을 또 부르고, 원하는 판정이 나올 때까지 되풀이할 수 있다.
+
+**리뷰는 본체가 부탁한다.** 감독이 작성의 통과를 보고 스스로 배정하면 부탁 하나로 끝나지만, 맡긴 말이 취소됐거나 관리자가 PR을 원하지 않은 때에도 리뷰어의 한도를 쓴다.
+
+## 관계
+
+리뷰가 본 작성 실행의 ID는 부탁 줄의 키에 있다: `start_worker:<입력>:review:<작성 실행 ID>:<번호>`. 장부는 부탁 줄의 키를 바꾸거나 지우지 못하게 막는다. 목적의 꼴에는 콜론이 없어 다른 부탁의 키와 겹치지 않는다. 읽는 곳은 `reviewedRunOf` 하나다. **함정:** 키의 꼴을 바꾸면 이미 적힌 리뷰의 짝을 찾지 못한다.
+
+장부의 판은 그대로다. 앞 이미지도 이 장부를 연다. 다만 시작하지 않은 리뷰 줄이 남은 채 앞 이미지로 되돌리면, 그 감독은 묶음 없이 시작을 적고 지시를 만들지 못해 작업자 자리가 묶인다. 되돌리는 차례는 아래 "끄기"다.
+
+## 자리와 기한
+
+작성과 같은 규칙이다(`author-assign.md`): 작업자 자리는 하나이고, 앞 실행이 정리 영수증을 낼 때까지 뒤의 부탁을 배정하지 않는다. 기한은 배정 때부터 흐른다.
+
+**진단이 기다리는 가장 긴 시간**은 리뷰 하나에 `OLIVE_REVIEW_ASSIGN_DEADLINE_MS`와 정리 시간이다. 작성에 바로 이어지면 작성의 기한이 더해지고, 시작하지 못한 리뷰를 다시 부탁하면 그 수만큼 더해진다. 실행기가 사라져 끝을 확인하지 못하면 상한이 없다: 관리자가 자리를 풀어야 한다.
+
+묶음을 보관소에서 지금 읽지 못하면 시작하지 않고 다음 박자에 다시 읽는다(`bundle_unread`). 기한이 지나면 시작 후보에서 빠진다. 없거나 지문이 다르면 그 대기 실행을 닫는다(`bundle_unusable`).
+
+## 결과
+
+`worker_result`는 `review` 하나를 준다. 묶음의 바이트, 파일의 내용과 이름, 지적의 설명은 주지 않는다.
+
+| `state` | 뜻 |
+|---|---|
+| `reviewed` | 영수증이 보관한 묶음의 것이다. `verdict`(`pass`, `changes_requested`, `cannot_review`), 지적의 수 `findings`, 비밀 검사를 지난 제목 `titles`, 제목을 싣지 못한 수 `left_out` |
+| `failed` | 리뷰하지 못했다. `stage`와 `reason`은 역할이 낸 이름이다(`src/reviewer/role.md`). 한도는 `usage_limit`, `rate_limit`, `not_in_plan`이다 |
+| `bundle_lost` | 견줄 묶음이 보관소에 없다 |
+| `unverified` | 영수증이 없거나 이 묶음의 것이 아니다 |
+| `withheld` | 비밀로 보이는 글이 있어 결과 전체를 막았다 |
+
+**통과는 `verdict`가 `pass`인 것 하나뿐이다.** 지적이 0개여도 다른 판정이면 통과가 아니다.
+
+게시 도구가 쓸 짝은 `publicationWork`가 준다: 같은 입력, 두 역할, 둘 다 `finalized`, 키의 작성 실행 ID, 리뷰 실행의 snapshot digest가 모두 맞을 때만 리뷰를 싣는다. 조립에는 잇지 않았다.
+
+## 켜기
+
+1. 리뷰어의 자격을 정한다: `roles/policy.ts`의 `pr_review` 방식과 `credential`, 그 방식의 참조와 보낼 값(`src/supervisor/dispatch/role-credential.ts`), 계정 고르기(`src/supervisor/accounts/fixed.ts`는 모든 역할에 계정 하나를 고른다).
+2. 감독, 실행기의 제어, 대리를 설치하는 init을 같은 판으로 올린다(`src/executor/bundle-inbox.md` "섞인 판").
+3. 등록표에 대상 `reviewer`의 활성 `pr_review` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단, 작성과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다.
+4. `OLIVE_REVIEW_ASSIGN_DEADLINE_MS`(20분 초과)와 `OLIVE_REVIEW_RUN_TOKENS`를 넣고 기록 `review_tools`의 `linked`가 `true`인지 본다.
+5. 본체에 이 부탁을 알린다. **본체의 도구 스키마와 지시에는 아직 없다**(`src/session/tool-wire.ts`, `src/body/config.ts`).
+
+## 끄기
+
+본체의 지시 → 감독의 `OLIVE_REVIEW_*` → 관리 명령 `holds`에 `executor/pr_review/`로 시작하는 실행이 없는지 확인 → 실행기와 등록. 시작하지 않은 리뷰는 감독이 스스로 닫는다(`review_off`). 감독 이미지를 되돌리는 것은 그 뒤다.

@@ -1,6 +1,6 @@
 # 보관한 묶음 보내기 (`bundle-send.ts`)
 
-작성 역할이 낸 변경 묶음을 보관소에서 읽어 자체 리뷰 실행기로 보낸다. 받는 쪽은 `src/executor/bundle-inbox.md`다. **조립은 아직 이 모듈을 부르지 않는다.** 아래 "조립이 이을 자리"를 이어야 켜진다.
+작성 역할이 낸 변경 묶음을 보관소에서 읽어 자체 리뷰 실행기로 보낸다. 받는 쪽은 `src/executor/bundle-inbox.md`다. 조립은 자체 리뷰를 맡기는 감독에서만 이 모듈을 만든다(`src/supervisor/runtime/review-assign.md`). 기본은 꺼짐이다.
 
 ## 차례
 
@@ -19,11 +19,11 @@
 | `not_written` | 넘긴 바이트가 0이다 | 다음 접수 영수증에 다시 보낸다 |
 | `cut` | 일부만 넘겼거나 모른다 | 다시 보내지 않는다. 실행기가 실패로 끝낸다 |
 
-## 조립이 이을 자리
+## 조립이 잇는 자리
 
-- **`read`**: 리뷰 실행 ID와 지문을 받아 보관소의 `read(작성 실행 ID, 지문)`(`scheduler/artifact-store.ts`)을 부른다. 어느 작성 실행의 묶음인지는 이 모듈이 모른다.
+- **`read`**: 리뷰 실행 ID와 지문을 받아 보관소의 `read(작성 실행 ID, 지문)`(`scheduler/artifact-store.ts`)을 부른다. 어느 작성 실행의 묶음인지는 이 모듈이 모르고, `review-assign.ts`의 `reviewBundleReader`가 부탁의 키에서 읽는다.
 - **시작 박자**: `startRun` 앞에서 `claim`, `startDraft`에 `bundle`. 실행을 배정할 때 `snapshotDigest`를 묶음의 지문으로 적는다.
-- **재전송 박자**: `resend.ts`는 `bundle`을 넘기지 않으므로 자체 리뷰의 시작은 다시 나가지 않는다(`missing_field`). 다시 내려면 `claim({ runId, digest: snapshotDigest })`의 값을 `startDraft`에 넘긴다.
+- **재전송 박자**: 장부가 길이를 적지 않아 다시 낼 때마다 `claim`을 부른다. 확인하지 못하면 그 시작을 다시 내지 않는다(`withheld`, `bundle_unusable`).
 - **접수 영수증**: 질문 보내기 뒤에 `onReceipt`를 부른다. 돌려준 약속은 거절되지 않아 기다리지 않아도 된다.
 
 ## 한계

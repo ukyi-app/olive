@@ -1,0 +1,313 @@
+// 자체 리뷰의 접수, 시작과 다시 내기의 묶음, 결과 읽기, 게시의 짝. 처리기와 판정은 실제 코드이고 접수의 장부는 가짜, 시작의 장부는 실제 임시 장부다.
+// 끝에서 끝의 길은 test/e2e/review-roundtrip.test.ts가 본다.
+import { describe, expect, test } from "bun:test";
+import { readBundle } from "../../../src/author/bundle.ts";
+import { HOMELAB_SMOKE } from "../../../src/author/request.ts";
+import { canonicalJson, type Envelope, executorName, type Result, sealEnvelope } from "../../../src/contract/v1/index.ts";
+import { CODEX_VERSION, REVIEW_MODEL } from "../../../src/reviewer/codex-config.ts";
+import { FINDINGS_MAX, RECEIPT_FORMAT, REQUEST_MAX_CHARS, RULES_REVISION } from "../../../src/reviewer/instructions.ts";
+import { readReviewRequest } from "../../../src/reviewer/request.ts";
+import { resultOf } from "../../../src/reviewer/result.ts";
+import { type AssignLoopPorts, assignAndStartTick } from "../../../src/supervisor/dispatch/assign-loop.ts";
+import type { BundleClaim } from "../../../src/supervisor/dispatch/bundle-send.ts";
+import { resendTick } from "../../../src/supervisor/dispatch/resend.ts";
+import { publicationWork, REVIEW_DEADLINE_MIN_MS, reviewFromEnv, reviewPort, reviewSettingsFit, withReview } from "../../../src/supervisor/runtime/review-assign.ts";
+import type { AuthorChange } from "../../../src/supervisor/scheduler/author-result.ts";
+import { releaseResult } from "../../../src/supervisor/scheduler/result-release.ts";
+import { briefPlace, resultBody } from "../../../src/supervisor/scheduler/result-store.ts";
+import { reviewOutcome } from "../../../src/supervisor/scheduler/review-result.ts";
+import { handleToolCall, type Phase, REVIEW_ATTEMPTS_MAX, reviewedRunOf, reviewKeyOf, type StartContent, type ToolPorts, type WorkRecord } from "../../../src/supervisor/scheduler/tools.ts";
+import { artifactRef, sha256Hex } from "../../../src/transport/artifact.ts";
+import { digest, id, must, NOW, open, ready, tempPath, worker } from "../../ledger/helpers.ts";
+import { finding, inputFor } from "../../reviewer/role-support.ts";
+import { executorKey } from "./boot-world.ts";
+
+const INPUT = inputFor();
+const REPOSITORY = "ukyi-app/homelab-smoke";
+const REQUEST = { format: "olive-author-request/v1", repository: REPOSITORY, base_commit: INPUT.base_commit, base_tree: INPUT.base_tree, request: "인사말을 고친다" } as const;
+const PASSED: AuthorChange = { state: "changed", bundle_digest: INPUT.bundle_digest, changed_files: 2, verification: "passed" };
+const ok = <T>(value: T) => ({ known: true, value }) as const;
+
+function desk() {
+  const owner = id();
+  const [authorRef, authorRun] = [id(), id()];
+  const content = (role: StartContent["role"], purpose: string): StartContent => ({ role, purpose, sourceRef: `results/${id()}`, inputDigest: digest(purpose) });
+  const author = { ref: authorRef, owner, retryKey: `start_worker:${owner}:change`, content: content("code_author", "change"), phase: "finalized" as Phase };
+  const works: WorkRecord[] = [];
+  const state = { author: author as WorkRecord, change: PASSED as AuthorChange | undefined, valid: true, checksPassed: true, admit: "allowed" as "allowed" | "origin_not_allowed" | "account_not_allowed", unstarted: false, source: ok({ runId: authorRun, request: REQUEST }) as unknown, request: REQUEST.request };
+  const briefs: string[] = [];
+  const ports = {
+    ledger: {
+      liveSession: () => ok({ id: "session-1", generation: 1 }),
+      inputPinned: () => ok(true),
+      findByRetryKey: ({ retryKey }: { retryKey: string }) => ok(works.find((work) => work.retryKey === retryKey) ?? null),
+      readOwnedWork: (...asked: unknown[]) => ok([state.author, ...works].find((work) => JSON.stringify(asked).includes(work.ref)) ?? null),
+      readResult: () => ok({ state: "settled", checksPassed: state.checksPassed, valid: state.valid, cleanupPending: false, result: null, change: state.change }),
+      recordStart: ({ retryKey, content }: { retryKey: string; content: StartContent }) => {
+        const record: WorkRecord = { ref: id(), owner, retryKey, content, phase: "waiting_assignment" };
+        works.push(record);
+        return ok({ ok: true, record });
+      },
+      requestCancel: () => ({ known: false }),
+    },
+    briefs: {
+      place: (query: { owner: string; retryKey: string; brief: string }) => {
+        const place = briefPlace({ owner: query.owner, retryKey: query.retryKey, body: new TextEncoder().encode(query.brief) })!;
+        return ok({ sourceRef: place.ref, inputDigest: place.digest });
+      },
+      store: (query: { owner: string; retryKey: string; brief: string }) => {
+        briefs.push(query.brief);
+        const place = briefPlace({ owner: query.owner, retryKey: query.retryKey, body: new TextEncoder().encode(query.brief) })!;
+        return ok({ ok: true, sourceRef: place.ref, inputDigest: place.digest });
+      },
+    },
+    policy: { judge: () => "role_not_allowed" },
+    config: { purposeBriefMaxChars: 4_000 },
+    review: { admit: () => ok(state.admit), source: () => state.source, unstarted: () => ok(state.unstarted), busy: () => ok(false) },
+  } as unknown as ToolPorts;
+  const call = (args: unknown, given: ToolPorts = ports) => handleToolCall("start_worker", args, { session: { id: "session-1", generation: 1 }, requestId: owner, callId: id(), now: NOW, stop: { known: true, stopped: false } }, given);
+  const phase = (index: number, next: Phase) => void (works[index] = { ...works[index]!, phase: next });
+  return { owner, authorRef, authorRun, state, works, briefs, ports, call, phase, review: (over: object = {}) => call({ role: "pr_review", ref: authorRef, ...over }) };
+}
+const refused = (reason: string, field: string | null = null) => ({ outcome: "refused", tool: "start_worker", reason, field });
+
+describe("접수", () => {
+  test("인자는 작성 작업의 참조 하나다. 부탁의 글은 장부에 고정된 값으로 짓고, 본 작성 실행은 키에 남는다", () => {
+    const d = desk();
+    expect(d.review()).toEqual({ outcome: "ok", tool: "start_worker", ref: d.works[0]!.ref, phase: "waiting_assignment" } as never);
+    expect(d.briefs.map((brief) => readReviewRequest(new TextEncoder().encode(brief)))).toEqual([{ ok: true, repository: REPOSITORY, base_commit: INPUT.base_commit, base_tree: INPUT.base_tree, bundle_digest: INPUT.bundle_digest, request: REQUEST.request }]);
+    const [{ retryKey, content }] = d.works as [WorkRecord];
+    expect([content.role, reviewedRunOf({ owner: d.owner, retryKey, role: "pr_review" })]).toEqual(["pr_review", d.authorRun]);
+    // 다른 역할, 다른 입력, 모르는 꼴의 키는 리뷰의 관계가 아니다.
+    expect([{ owner: d.owner, retryKey, role: "code_author" }, { owner: id(), retryKey, role: "pr_review" }, { owner: d.owner, retryKey: `${retryKey}x`, role: "pr_review" }].map(reviewedRunOf)).toEqual([null, null, null]);
+    for (const [extra, field] of [["repository", "repository"], ["base_commit", "base_commit"], ["bundle_digest", "bundle_digest"], ["target", "target"], ["task", "task"]] as const) expect(d.review({ [extra]: "x" })).toMatchObject({ outcome: "refused", field });
+    expect(d.call({ role: "pr_review", ref: 1 })).toEqual(refused("malformed_argument", "ref") as never);
+    expect(d.works.length).toBe(1);
+  });
+
+  test("통과한 변경이 아니거나 열린 입력, 관리자, 계정이 아니면 까닭마다 거절하고 아무것도 적지 않는다", () => {
+    const cases: [string, (d: ReturnType<typeof desk>) => void, object][] = [
+      ["작성 전", (d) => (d.state.author = { ...d.state.author, phase: "running" as Phase }), refused("result_not_ready", "ref")],
+      ["정리 전", (d) => (d.state.author = { ...d.state.author, phase: "cleanup_pending" }), refused("result_not_ready", "ref")],
+      ["시작 못 함", (d) => (d.state.author = { ...d.state.author, phase: "not_started" }), refused("change_not_passed", "ref")],
+      ["진단", (d) => (d.state.author = { ...d.state.author, content: { ...d.state.author.content, role: "diagnosis" } }), refused("change_not_passed", "ref")],
+      ["남의 것", (d) => (d.state.author = { ...d.state.author, ref: id() }), refused("not_found")],
+      ["변경 없음", (d) => (d.state.change = { state: "no_changes" }), refused("change_not_passed", "ref")],
+      ["영수증이 어긋남", (d) => (d.state.change = { state: "unverified", reason: "other_bundle" }), refused("change_not_passed", "ref")],
+      ["결과 없음", (d) => (d.state.checksPassed = false), refused("change_not_passed", "ref")],
+      ["묶음 없음", (d) => (d.state.change = { state: "bundle_lost" }), refused("bundle_lost", "ref")],
+      ["닫힌 입력", (d) => (d.state.valid = false), refused("input_closed")],
+      ["그새 만료", (d) => (d.state.source = ok("expired")), refused("input_closed")],
+      ["부탁의 글", (d) => (d.state.source = ok(null)), refused("input_not_fixed", "ref")],
+      ["경보", (d) => (d.state.admit = "origin_not_allowed"), refused("origin_not_allowed")],
+      ["계정", (d) => (d.state.admit = "account_not_allowed"), refused("account_not_allowed")],
+      ["모름", (d) => (d.state.source = { known: false }), { outcome: "unknown", tool: "start_worker" }],
+    ];
+    for (const [name, act, expected] of cases) {
+      const d = desk();
+      act(d);
+      const answer = d.review() as unknown as Record<string, unknown>;
+      expect([name, answer.outcome, answer.reason, d.works, d.briefs]).toEqual([name, (expected as { outcome: string }).outcome, (expected as { reason?: string }).reason, [], []]);
+    }
+  });
+
+  test("도는 리뷰와 돈 리뷰(한도와 실패도)는 같은 작업을 돌려주고, 뜨지 못한 것만 상한까지 새로 맡긴다", () => {
+    const d = desk();
+    const { ref } = d.review() as { ref: string };
+    for (const phase of ["queued", "running", "cleanup_pending", "finalized", "failed_stopped"] as Phase[]) {
+      d.phase(0, phase);
+      expect([phase, d.review()]).toMatchObject([phase, { outcome: "ok", ref }]);
+    }
+    expect(d.works.length).toBe(1);
+    d.state.unstarted = true;
+    for (let attempt = 2; attempt <= REVIEW_ATTEMPTS_MAX; attempt += 1) {
+      d.phase(attempt - 2, attempt === 2 ? "finalized" : "not_started");
+      expect(d.review()).toMatchObject({ outcome: "ok" });
+      expect(d.works.at(-1)!.retryKey).toBe(reviewKeyOf(d.owner, d.authorRun, attempt));
+    }
+    d.phase(REVIEW_ATTEMPTS_MAX - 1, "not_started");
+    expect(d.review()).toMatchObject({ outcome: "refused", reason: "review_attempts_exhausted", ref: d.works.at(-1)!.ref });
+    expect(d.works.length).toBe(REVIEW_ATTEMPTS_MAX);
+  });
+
+  test("긴 부탁은 앞에서부터 상한까지만 옮기고 글자를 가르지 않는다", () => {
+    const d = desk();
+    d.state.source = ok({ runId: d.authorRun, request: { ...REQUEST, request: `${"가".repeat(REQUEST_MAX_CHARS - 1)}😀끝` } });
+    expect(d.review()).toMatchObject({ outcome: "ok" });
+    expect((JSON.parse(d.briefs[0]!) as { request: string }).request).toBe("가".repeat(REQUEST_MAX_CHARS - 1));
+  });
+
+  test("리뷰를 켜지 않은 감독에서는 ref가 모르는 칸이고 역할도 받지 않는다", () => {
+    const d = desk();
+    const { review: _, ...off } = d.ports;
+    expect(d.call({ role: "pr_review", ref: d.authorRef }, off)).toEqual(refused("unknown_field", "ref") as never);
+    expect(d.call({ role: "pr_review", task: { purpose: "review", brief: "봐 줘" } }, off)).toMatchObject({ outcome: "refused", reason: "role_not_allowed" });
+  });
+});
+
+test("접수의 판단: 관리자의 말이고 계정 하나로 정해질 때만 받고, 역할 표의 방식이 빈 지금은 계정이 있어도 거절한다. 뜬 적도 결과도 없는 실행만 뜨지 못한 것이다", () => {
+  const owner = id();
+  const [admin, alert, odd] = [id(), id(), id()];
+  const inputs = [[admin, "admin"], [alert, "alert"], [odd, "모르는 출처"]].map(([requestId, source]) => ({ requestId, source }));
+  const runs = [[null, null], ["receipt", null], [null, "digest"]].map(([startedReceiptId, resultDigest]) => ({ ref: id(), startedReceiptId, resultDigest }));
+  const ledger = { listInputs: () => ok(inputs), listRuns: () => ok(runs.map(({ ref, ...run }) => ({ ...run, inputRequestId: owner, dedupeKey: `tool_request:${ref}` }))), slotHolds: () => ok([]) } as never;
+  const originOf = (source: string) => (source === "admin" || source === "alert" ? source : undefined);
+  const account = { account: "acct-a", method: "subscription" } as const;
+  const port = (selectAccount?: () => { kind: "fixed"; account: typeof account }) => reviewPort(ledger, () => ({ status: "unknown" }) as never, { originOf, accounts: [account], ...(selectAccount === undefined ? {} : { selectAccount }) });
+  const open = port(() => ({ kind: "fixed", account }));
+  expect([admin, alert, odd, id()].map((asked) => open.admit(asked))).toEqual([ok("allowed"), ok("origin_not_allowed"), { known: false }, { known: false }]);
+  expect(port().admit(admin)).toEqual(ok("account_not_allowed"));
+  expect([...runs.map(({ ref }) => ref), id()].map((ref) => open.unstarted({ owner, ref } as WorkRecord))).toEqual([ok(true), ok(false), ok(false), { known: false }]);
+});
+
+describe("시작과 다시 내기", () => {
+  const ROW = { target: "reviewer", role: "pr_review", instance: "3", storage: "store-r", keyId: "key-r", active: true } as const;
+  const CLAIM = { digest: INPUT.bundle_digest, length: INPUT.bundle.length };
+  function queued() {
+    const time = { at: NOW };
+    const ledger = ready(open(tempPath(), { clock: () => time.at }));
+    const owner = id();
+    must(ledger.enqueueInput({ requestId: owner, source: "admin", sourceRef: { ref: `inbox/${owner}`, expiresAt: NOW + 7_200_000 }, receivedAt: NOW }));
+    const { runId } = must(ledger.admitRun(worker({ role: "pr_review", inputRequestId: owner, snapshotDigest: INPUT.bundle_digest, executorId: executorName("pr_review", ROW.instance, ROW.storage), deadlineAt: NOW + 1_500_000 }))).run;
+    const sent: Envelope[] = [];
+    const key = executorKey().privateKey;
+    const common = { ledger, random: { bytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)) }, signer: { seal: (input: Parameters<typeof sealEnvelope>[0]) => sealEnvelope(input, key) }, sink: { send: async (envelope: Envelope) => (sent.push(envelope), "sent" as const) }, intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 } };
+    const base = { assignment: { allowed: [], registrations: [ROW], expected: { profile_revision: "profile-1", policy_revision: "policy-1" } }, accounts: [], plans: [], queue: { alertMaxWaitMs: 60_000, requestBudget: { admin: 1, alert: 1 } }, originOf: () => "admin" as const };
+    const on = withReview(base, { assignDeadlineMs: 1_500_000, runTokens: 100_000 });
+    const beat = async (claim: BundleClaim | null, policy = on) => {
+      const asked: unknown[] = [];
+      const ports: AssignLoopPorts = {
+        ...common, connections: { candidates: () => ok([]) }, withheld: { executors: () => ok([]) }, facts: { facts: () => ({}) }, credentials: { reference: async () => ({ known: false }) },
+        ...(claim === null ? {} : { bundles: { claim: (query) => (asked.push(query), claim) } }),
+      };
+      const result = await assignAndStartTick(ports, policy, (time.at += 1));
+      if (result.kind !== "ran") throw new Error(JSON.stringify(result));
+      return { starts: result.starts, asked };
+    };
+    const stateOf = () => {
+      const run = ledger.getRun(runId);
+      return run.known ? run.value?.state : null;
+    };
+    return { time, runId, sent, common, base, on, beat, stateOf };
+  }
+
+  test("묶음의 지문과 길이를 확인한 뒤에만 시작을 적어 지시에 싣고, 다시 낼 때도 같은 묶음을 싣는다", async () => {
+    const q = queued();
+    const { starts, asked } = await q.beat({ kind: "ready", claim: CLAIM });
+    expect([starts.map((start) => start.outcome), asked, q.sent.map((envelope) => (envelope.body as { bundle?: unknown }).bundle), q.stateOf()]).toEqual([["sent"], [{ runId: q.runId, digest: INPUT.bundle_digest }], [CLAIM], "preparing"] as never);
+    q.time.at += 6_000;
+    const ports = { ...q.common, links: { mayIssue: () => ({ ok: true }) as const }, clock: { now: () => q.time.at } };
+    const again = async (bundles?: { claim: () => BundleClaim }) => {
+      const result = await resendTick({ ...ports, ...(bundles === undefined ? {} : { bundles }) }, { resendEveryMs: 5_000 }, { lastResends: [] });
+      return result.kind === "ran" ? result.instructions.map((one) => ("reason" in one ? one.reason : one.outcome)) : result.reason;
+    };
+    expect([await again(), await again({ claim: () => ({ kind: "unusable", reason: "missing" }) }), q.sent.length]).toEqual([["bundle_unusable"], ["bundle_unusable"], 1]);
+    expect(await again({ claim: () => ({ kind: "ready", claim: CLAIM }) })).toEqual(["resent"]);
+    expect(q.sent[1]).toMatchObject({ header: { request_id: q.sent[0]!.header.request_id }, body: q.sent[0]!.body });
+  });
+
+  test("지금 읽지 못한 묶음은 대기로 두고, 없거나 다른 묶음과 맡기지 않는 리뷰는 시작을 적지 않고 닫는다", async () => {
+    const off = (q: ReturnType<typeof queued>) => ({ ...q.on, plans: [] });
+    const unregistered = (q: ReturnType<typeof queued>) => ({ ...q.on, assignment: { ...q.on.assignment, registrations: [] } });
+    const ready: BundleClaim = { kind: "ready", claim: CLAIM };
+    const cases: [string, BundleClaim | null, ((q: ReturnType<typeof queued>) => ReturnType<typeof withReview>) | null, object, string][] = [
+      ["모름", { kind: "unusable", reason: "unknown" }, null, { outcome: "bundle_unread" }, "queued"],
+      ["포트 없음", null, null, { outcome: "bundle_unread" }, "queued"],
+      ["없음", { kind: "unusable", reason: "missing" }, null, { outcome: "bundle_unusable", reason: "missing", closed: true }, "not_started"],
+      ["다름", { kind: "unusable", reason: "mismatch" }, null, { outcome: "bundle_unusable", reason: "mismatch", closed: true }, "not_started"],
+      ["끔", ready, off, { outcome: "review_off", closed: true }, "not_started"],
+      ["등록 빠짐", ready, unregistered, { outcome: "review_off", closed: true }, "not_started"],
+    ];
+    for (const [name, claim, policy, expected, state] of cases) {
+      const q = queued();
+      const { starts } = await q.beat(claim, policy?.(q));
+      expect([name, starts, q.sent, q.stateOf()] as unknown[]).toEqual([name, [{ runId: q.runId, ...expected }], [], state]);
+    }
+  });
+});
+
+const HEAD = (() => {
+  const read = readBundle(INPUT.bundle, [], HOMELAB_SMOKE);
+  if (!read.ok) throw new Error(read.reason);
+  return read.head;
+})();
+const released = (result: Result): Result => {
+  const read = releaseResult(resultBody(result));
+  if (read.status !== "ok") throw new Error(read.status);
+  return read.result;
+};
+function reviewed(over: object = {}, findings: object[] = [], outcome: Result["outcome"] = "completed"): Result {
+  const receipt = {
+    format: RECEIPT_FORMAT, bundle_digest: INPUT.bundle_digest, repository: HOMELAB_SMOKE, base_commit: HEAD.base_commit, result_tree: HEAD.result_tree, material_digest: "a".repeat(64), rules_revision: RULES_REVISION,
+    tool: "codex", tool_version: CODEX_VERSION, model: REVIEW_MODEL, verdict: "pass", findings: findings.length, serious: 0, omitted: 0, reviewed_at: NOW, ...over,
+  };
+  return released(resultOf({ outcome, stage: "output", reason: null, reviewed: { receipt, bytes: new Uint8Array(Buffer.from(canonicalJson(receipt))), findings, paths: ["src/x.ts"] } } as never));
+}
+const REVIEW_REQUEST = { repository: REPOSITORY, base_commit: INPUT.base_commit, base_tree: INPUT.base_tree, bundle_digest: INPUT.bundle_digest, request: "인사말" };
+
+describe("결과", () => {
+  test("판정은 영수증이 보관한 그 묶음의 것일 때만이다. 다른 끝은 통과로 읽히지 않는다", () => {
+    const RUN = id();
+    const store = (runId: string, bundleDigest: string) => (runId === RUN && bundleDigest === INPUT.bundle_digest ? { status: "ok", bytes: INPUT.bundle } : { status: "absent" }) as never;
+    const read = (result: Result, runId = RUN, request: typeof REVIEW_REQUEST | null = REVIEW_REQUEST) => reviewOutcome(result, runId, request, { read: store });
+    expect(read(reviewed())).toEqual({ state: "reviewed", verdict: "pass", findings: 0, titles: [], left_out: 0 });
+    const many = Array.from({ length: FINDINGS_MAX }, (_, i) => finding({ severity: "P2", title: `지적 ${i}` }));
+    const shown = read(reviewed({ verdict: "changes_requested" }, many));
+    if (typeof shown === "string" || shown.state !== "reviewed") throw new Error(JSON.stringify(shown));
+    expect([shown.verdict, shown.findings, shown.titles[0], shown.titles.length + shown.left_out, shown.left_out > 0]).toEqual(["changes_requested", FINDINGS_MAX, "P2 지적 0", FINDINGS_MAX, true]);
+    expect(JSON.stringify(shown)).not.toMatch(/DETAIL-TEXT|FIX-TEXT|src\/x\.ts/);
+    expect(read(released(resultOf({ outcome: "failed", stage: "reviewer", reason: "usage_limit" })))).toEqual({ state: "failed", stage: "reviewer", reason: "usage_limit" });
+    expect(read(released({ role: "pr_review", outcome: "completed", summary: "통과", items: [{ kind: "finding", text: "verdict: pass" }], refs: [] }))).toEqual({ state: "unverified", reason: "receipt_missing" });
+    expect(read(reviewed({ bundle_digest: "b".repeat(64) }))).toEqual({ state: "unverified", reason: "other_bundle" });
+    expect(read(reviewed({ rules_revision: "b".repeat(64) }))).toEqual({ state: "unverified", reason: "rules_changed" });
+    expect(read(reviewed({}, [], "failed"))).toEqual({ state: "unverified", reason: "outcome_mismatch" });
+    expect([read(reviewed(), id()), read(reviewed(), RUN, null)]).toEqual([{ state: "bundle_lost" }, { state: "unverified", reason: "request_unreadable" }]);
+    expect(reviewOutcome(reviewed(), RUN, REVIEW_REQUEST, { read: () => ({ status: "unknown" }) as never })).toBe("unknown");
+  });
+
+  test("게시의 짝: 같은 입력, 두 역할, 둘 다 정리 끝, 키의 작성 실행, 묶음의 지문이 모두 맞을 때만 리뷰를 싣는다", () => {
+    const pair = (act: (p: { author: Record<string, unknown>; review: Record<string, unknown>; run: Record<string, unknown> }) => void = () => {}) => {
+      const [owner, ref, reviewRef, runId] = [id(), id(), id(), id()];
+      const author: Record<string, unknown> = { ref, owner, role: "code_author", dedupeKey: `start_worker:${owner}:change`, sourceRef: "results/a", inputDigest: digest("a"), phase: "finalized" };
+      const review: Record<string, unknown> = { ref: reviewRef, owner, role: "pr_review", dedupeKey: reviewKeyOf(owner, runId, 1), sourceRef: "results/b", inputDigest: digest("b"), phase: "finalized" };
+      const run: Record<string, unknown> = { runId: id(), inputRequestId: owner, dedupeKey: `tool_request:${reviewRef}`, role: "pr_review", snapshotDigest: INPUT.bundle_digest };
+      act({ author, review, run });
+      const written = { role: "code_author", outcome: "completed", summary: "끝", items: [], refs: [artifactRef({ digest: sha256Hex(INPUT.bundle), length: INPUT.bundle.length })] };
+      const rows = [author, review];
+      const work = publicationWork(
+        {
+          readToolRequest: ({ ref: asked }: { ref: string }) => ok(rows.find((row) => row.ref === asked) ?? null),
+          findToolRequest: ({ dedupeKey }: { dedupeKey: string }) => ok(rows.find((row) => row.dedupeKey === dedupeKey) ?? null),
+          listRuns: () => ok([{ runId, inputRequestId: owner, dedupeKey: `tool_request:${ref}`, role: "code_author", snapshotDigest: null }, run]),
+        } as never,
+        ((asked: string) => ok({ state: "settled", checksPassed: true, valid: true, cleanupPending: false, result: asked === ref ? written : reviewed() })) as never,
+        () => ({ status: "ok", bytes: new TextEncoder().encode(JSON.stringify(REQUEST)) }) as never,
+        () => NOW,
+      )({ owner, ref });
+      return work.known ? (work.value === null ? null : { mine: work.value.runId === runId && work.value.owner === owner, request: work.value.request?.repository, author: work.value.author?.role ?? null, review: work.value.review?.role ?? null }) : "unknown";
+    };
+    const whole = { mine: true, request: REPOSITORY as string, author: "code_author" as const, review: "pr_review" as const };
+    expect(pair()).toEqual(whole);
+    const without = { ...whole, review: null };
+    expect(pair(({ run }) => (run.snapshotDigest = digest("다른 묶음")))).toEqual(without);
+    expect(pair(({ review, author }) => (review.dedupeKey = reviewKeyOf(author.owner as string, id(), 1)))).toEqual(without);
+    expect(pair(({ review }) => (review.phase = "cleanup_pending"))).toEqual(without);
+    expect(pair(({ review }) => (review.role = "diagnosis"))).toEqual(without);
+    expect(pair(({ run }) => (run.inputRequestId = id()))).toEqual(without);
+    expect(pair(({ author }) => (author.phase = "cleanup_pending"))).toEqual({ ...without, author: null });
+    expect(pair(({ author }) => (author.role = "diagnosis"))).toBeNull();
+  });
+});
+
+test("설정: 둘 다 있거나 둘 다 없어야 하고 기한은 20분을 넘어야 한다. 한도에는 다시 부탁할 수 있는 수만큼 더한다", () => {
+  const env = (deadline?: string, tokens?: string) => reviewFromEnv({ OLIVE_REVIEW_ASSIGN_DEADLINE_MS: deadline, OLIVE_REVIEW_RUN_TOKENS: tokens });
+  expect(env()).toEqual({ ok: true, value: null });
+  expect(env("1500000")).toEqual({ ok: false, name: "OLIVE_REVIEW_RUN_TOKENS", problem: "missing" });
+  expect(env(String(REVIEW_DEADLINE_MIN_MS), "1000")).toEqual({ ok: false, name: "OLIVE_REVIEW_ASSIGN_DEADLINE_MS", problem: "invalid" });
+  expect(env("1500000", "0")).toMatchObject({ name: "OLIVE_REVIEW_RUN_TOKENS", problem: "invalid" });
+  expect(env("1500000", "1000")).toEqual({ ok: true, value: { assignDeadlineMs: 1_500_000, runTokens: 1_000 } });
+  expect(reviewSettingsFit({ assignDeadlineMs: 1_500_000, runTokens: 1 }, Number.MAX_SAFE_INTEGER)).toBe(false);
+  const base = { assignment: {} as never, accounts: [], plans: [], queue: { alertMaxWaitMs: 1, requestBudget: { admin: 10, alert: 7 } }, originOf: () => undefined };
+  const { plans, queue } = withReview(base, { assignDeadlineMs: 1_500_000, runTokens: 100 });
+  expect([plans, queue.requestBudget]).toEqual([[{ role: "pr_review", snapshotDigest: null, budgetLeft: 100, runDurationMs: 1_500_000 }], { admin: 10 + 100 * REVIEW_ATTEMPTS_MAX, alert: 7 }]);
+});

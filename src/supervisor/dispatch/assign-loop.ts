@@ -13,8 +13,8 @@
 //    장부의 미응답 지시로 한다).
 // 5. 맡기지 않을 실행기(withheld)에는 새 부탁을 잇지 않고, 그 실행기에 이미 배정된 대기 실행도 startRun 직전에 막는다.
 //    후보에서 빼기만 하면 이미 배정된 대기 실행은 장부 목록에서 따로 골라 시작되므로 두 자리 모두에서 본다.
-// 6. 줄의 정책 revision이 지금 기대와 다른 대기 실행과, 맡길 수 없게 된 작성의 대기 실행은 시작하지 않고 닫는다.
-// 7. 작성과 다른 작업자 실행은 앞의 실행이 자리를 놓을 때까지 뒤의 부탁을 배정하지 않는다: 기한은 배정 때부터 흐른다.
+// 6. 줄의 정책 revision이 지금 기대와 다른 대기 실행과, 맡길 수 없게 된 작성·자체 리뷰의 대기 실행은 시작하지 않고 닫는다.
+// 7. 작성·자체 리뷰와 다른 작업자 실행은 앞의 실행이 자리를 놓을 때까지 뒤의 부탁을 배정하지 않는다: 기한은 배정 때부터 흐른다.
 //
 // 시작 판단은 쓰기 전에 읽은 장부 하나로 한다. 그래서 이번 박자에 이은 실행은 다음 박자의 읽기에서 시작 후보가 된다.
 // 잇기 뒤에 다시 읽으면 그 읽기가 모름일 때 이미 이은 박자에 "모르면 잇지 않는다"를 지킬 수 없다.
@@ -38,10 +38,14 @@ import type { Candidate } from "../transport/connections.ts";
 import { newUuid, type RefusalReason as DraftRefusalReason, sealDraft, startDraft, type StartDraftInput } from "./envelopes.ts";
 import { type Pick as PickResult, pickAssignment, type PickInput, type PreAssignFacts, type RunPlan } from "./pick.ts";
 import type { BriefDesk, BriefFailure } from "./brief-send.ts";
+import type { BundleClaim, BundleDesk, BundleFailure } from "./bundle-send.ts";
 import type { CredentialPort, InstructionSink, Random, Signer } from "./ports.ts";
 import { callAfterGate, holdBeatValid, type MarkFailure, sendInstruction } from "./send-gate.ts";
 
-const AUTHOR = "code_author" satisfies Role;
+const REVIEW = "pr_review" satisfies Role;
+// 오래 도는 역할과, 그 역할을 맡길 수 없게 된 대기 실행을 닫을 때의 이름.
+const LONG: { readonly [R in Role]?: "author_off" | "review_off" } = { code_author: "author_off", [REVIEW]: "review_off" };
+const isLong = (role: string | null): role is keyof typeof LONG => role !== null && Object.hasOwn(LONG, role);
 
 // 장부 포트. 실제 장부(openLedger가 연 Ledger)가 그대로 맞는 꼴이다. markStartDispatch는 시작 봉투의 송신 표식이고,
 // startRun을 부른 그 장부 객체로 적는다(표식은 장부 열기마다 따로 센다).
@@ -89,6 +93,8 @@ export interface AssignLoopPorts {
   readonly beatValid?: () => boolean;
   // 저장한 질문을 startRun 앞에서 읽어 쥐는 자리(brief-send.ts). 빠지면 질문을 보지 않고 시작한다(이 부품 단독의 쓰임). 조립은 반드시 넘긴다.
   readonly briefs?: Pick<BriefDesk, "prepare">;
+  // 자체 리뷰가 볼 묶음의 지문과 길이를 startRun 앞에서 확인하는 자리(bundle-send.ts). 빠지면 자체 리뷰를 시작하지 않는다.
+  readonly bundles?: Pick<BundleDesk, "claim">;
 }
 
 // 배포가 넣는 값. 코드에 기본값이 없다.
@@ -99,6 +105,8 @@ export interface AssignLoopPolicy {
   readonly queue: SchedulerPolicy;
   // 접수 출처 이름(listInputs의 source)을 관리자·경보로 나누는 접수 정책. 모르면 undefined이고 그 입력의 실행은 planNext가 보류한다.
   readonly originOf: (source: string) => Origin | undefined;
+  // PickInput.selectAccount 그대로다.
+  readonly selectAccount?: typeof selectAccount;
 }
 
 export const LOOP_READS = ["waiting_requests", "candidates", "withheld", "queue_view", "runs", "slot_holds", "inputs"] as const;
@@ -170,12 +178,16 @@ export type StartOutcome =
   | { readonly runId: string; readonly outcome: "withheld"; readonly reason: WithheldReason; readonly executorId: string | null }
   // 실행 줄의 정책 revision이 감독의 지금 기대와 다르다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed가 거짓이면 닫기를 적지 못했다).
   | { readonly runId: string; readonly outcome: "policy_stale"; readonly closed: boolean }
-  // 작성의 대기 실행인데 작성을 맡기지 않는 감독이거나 지정 실행기의 활성 등록이 없다. 위와 같이 닫았다.
-  | { readonly runId: string; readonly outcome: "author_off"; readonly closed: boolean }
+  // 작성(author_off)이나 자체 리뷰(review_off)의 대기 실행인데 그 역할을 맡기지 않는 감독이거나 지정 실행기의 활성 등록이 없다. 위와 같이 닫았다.
+  | { readonly runId: string; readonly outcome: "author_off" | "review_off"; readonly closed: boolean }
   // 저장한 질문을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
   | { readonly runId: string; readonly outcome: "brief_unread" }
   // 저장한 질문을 쓸 수 없다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed가 거짓이면 닫기를 적지 못했다).
   | { readonly runId: string; readonly outcome: "brief_unusable"; readonly reason: BriefFailure; readonly closed: boolean }
+  // 자체 리뷰가 볼 묶음을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
+  | { readonly runId: string; readonly outcome: "bundle_unread" }
+  // 그 묶음이 보관소에 없거나 지문이 다르다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed는 위와 같다).
+  | { readonly runId: string; readonly outcome: "bundle_unusable"; readonly reason: Exclude<BundleFailure, "unknown">; readonly closed: boolean }
   // 세션 후보. 세션 실행의 시작은 증거 대조가 필요해 세션 박자(session-loop.ts)가 startSession으로 한다. 이 박자는 내지 않는다.
   | { readonly runId: string; readonly outcome: "not_worker" };
 
@@ -328,26 +340,28 @@ function stalePolicy(row: Run | undefined, expectedPolicy: string): boolean {
   }
 }
 
-const assignsAuthor = (policy: AssignLoopPolicy): boolean => policy.plans.some((plan) => plan.role === AUTHOR);
+const assignsLong = (policy: AssignLoopPolicy): boolean => policy.plans.some((plan) => isLong(plan.role));
 
-// 작성의 대기 실행을 지금 정책으로는 맡길 수 없는가(실행 계획이 없거나 지정 실행기의 활성 등록이 없음). 시작을 적으면 받을 실행기가 없어 종료
+// 작성이나 자체 리뷰의 대기 실행을 지금 정책으로는 맡길 수 없는가(실행 계획이 없거나 지정 실행기의 활성 등록이 없음). 시작을 적으면 받을 실행기가 없어 종료
 // 근거가 오지 않고, 그 실행이 하나뿐인 작업자 자리를 쥔다. 지정 실행기의 이름을 읽지 못하면 등록이 없다고 볼 근거가 없어 닫지 않는다.
-function authorOff(run: SchedulerRun, row: Run | undefined, policy: AssignLoopPolicy): boolean {
-  if (run.role !== AUTHOR || run.state !== "queued") return false;
-  if (!assignsAuthor(policy)) return true;
+function longOff(run: SchedulerRun, row: Run | undefined, policy: AssignLoopPolicy): "author_off" | "review_off" | null {
+  const { role } = run;
+  if (!isLong(role) || run.state !== "queued") return null;
+  const off = LONG[role]!;
+  if (!policy.plans.some((plan) => plan.role === role)) return off;
   const executorId: unknown = row?.executorId;
-  return isWorkerName(executorId) && !policy.assignment.registrations.some((entry) => entry.active && entry.role === AUTHOR && executorName(AUTHOR, entry.instance, entry.storage) === executorId);
+  return isWorkerName(executorId) && !policy.assignment.registrations.some((entry) => entry.active && entry.role === role && executorName(role, entry.instance, entry.storage) === executorId) ? off : null;
 }
 
 // 대기 실행의 취소는 지시를 내지 않고 그 자리에서 not_started로 닫고 자리를 놓는다. 닫을 실행은 이 박자의 읽기에서 queued인 줄뿐이고, 그 뒤로 이
-// 순환 밖에서 시작을 적는 곳이 없다.
-function closeStale(ports: AssignLoopPorts, runId: string, outcome: "policy_stale" | "author_off", stopGeneration: number, now: number): StartOutcome | "beat_closed" {
+// 순환 밖에서 시작을 적는 곳이 없다. 장부가 닫기를 적었는지를 돌려준다.
+function closeQueued(ports: AssignLoopPorts, runId: string, stopGeneration: number, now: number): boolean | "beat_closed" {
   const requestId = freshUuid(ports.random);
-  if (requestId === null) return { runId, outcome, closed: false };
+  if (requestId === null) return false;
   const stopInput = { runId, requestId, action: "task_cancel" as const, stopGeneration, now };
   const call = callAfterGate(() => { const ledger = ports.ledger; return { receiver: ledger, fn: ledger.recordStopInstruction, args: [stopInput] }; }, () => beatValid(ports));
   if (call.kind === "closed") return "beat_closed";
-  return { runId, outcome, closed: call.kind !== "threw" && isObject(call.value) && call.value.ok === true };
+  return call.kind !== "threw" && isObject(call.value) && call.value.ok === true;
 }
 
 function intakeOpen(intake: IntakeSource): boolean {
@@ -451,11 +465,11 @@ function readSchedule(ledger: AssignLoopLedger, policy: AssignLoopPolicy, now: n
   return { view: { runs: view, inputs: known, slotHolds: holds, now }, rows };
 }
 
-const isPair = (run: SchedulerRun, role: Role): boolean => run.kind === "worker" && (role === AUTHOR || run.role === AUTHOR);
-// 한쪽이 작성이고, 그 실행이 작업자 자리를 아직 놓지 않았는가. 종료 영수증이 와도 정리 영수증이 올 때까지는 자리를 쥔다.
+const isPair = (run: SchedulerRun, role: Role): boolean => run.kind === "worker" && (isLong(role) || isLong(run.role));
+// 한쪽이 작성이나 자체 리뷰이고, 그 실행이 작업자 자리를 아직 놓지 않았는가. 종료 영수증이 와도 정리 영수증이 올 때까지는 자리를 쥔다.
 const holdsSlot = (run: SchedulerRun, role: Role): boolean => isPair(run, role) && !SLOT_FREE.includes(run.state);
 
-// 이 역할의 부탁을 지금 배정하면 다른 실행이 자리를 놓을 때까지 기한을 쓰게 되는가(한쪽이 작성일 때만 본다). 읽지 못하면 null이다. 줄의
+// 이 역할의 부탁을 지금 배정하면 다른 실행이 자리를 놓을 때까지 기한을 쓰게 되는가(한쪽이 작성이나 자체 리뷰일 때만 본다). 읽지 못하면 null이다. 줄의
 // 차례(planNext의 순서)는 보지 않는다: 작업자 자리가 하나라 어느 쪽이 먼저 시작하든 남은 쪽은 앞 실행이 자리를 놓을 때까지 기한을 쓴다.
 function mustWait(ledger: AssignLoopLedger, policy: AssignLoopPolicy, role: Role, now: number): boolean | null {
   try {
@@ -489,13 +503,14 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
     // 시작 후보가 아닌 줄도 닫는다: 작성의 예산은 진단만의 한도를 넘을 수 있어, 작성을 끈 감독에서는 후보가 되지 못한 채 남는다.
     const off = new Set<string>();
     for (const run of snapshot.view.runs) {
-      if (!authorOff(run, snapshot.rows.get(run.runId), policy)) continue;
+      const outcome = longOff(run, snapshot.rows.get(run.runId), policy);
+      if (outcome === null) continue;
       at = { step: "start", runId: run.runId };
       if (!intakeOpen(ports.intake)) return halt("intake_closed");
-      const closed = closeStale(ports, run.runId, "author_off", snapshot.stopGeneration, now);
+      const closed = closeQueued(ports, run.runId, snapshot.stopGeneration, now);
       if (closed === "beat_closed") return halt("beat_closed");
       off.add(run.runId);
-      starts.push(closed);
+      starts.push({ runId: run.runId, outcome, closed });
     }
     // 시작을 먼저 한다: 판단은 박자 처음의 읽기로 했으므로, 잇기의 비동기 포트를 기다리는 동안 그 판단과 봉투의 시각이 낡지 않게 한다.
     for (const candidate of plan.candidates) {
@@ -509,9 +524,9 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
       const row = snapshot.rows.get(candidate.runId);
       const expectedPolicy = policy.assignment.expected.policy_revision;
       if (stalePolicy(row, expectedPolicy)) {
-        const stale = closeStale(ports, candidate.runId, "policy_stale", snapshot.stopGeneration, now);
-        if (stale === "beat_closed") return halt("beat_closed");
-        starts.push(stale);
+        const closed = closeQueued(ports, candidate.runId, snapshot.stopGeneration, now);
+        if (closed === "beat_closed") return halt("beat_closed");
+        starts.push({ runId: candidate.runId, outcome: "policy_stale", closed });
         continue;
       }
       const withheld = startWithheld(ports, row, () => mismatchedWorkers(snapshot.connections, expectedPolicy));
@@ -519,16 +534,16 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
         starts.push({ runId: candidate.runId, outcome: "withheld", ...withheld });
         continue;
       }
-      const started = await startOne(ports, candidate.runId, snapshot.stopGeneration, now);
+      const started = await startOne(ports, candidate.runId, row, snapshot.stopGeneration, now);
       if (started === "beat_closed") return halt("beat_closed");
       starts.push(started);
     }
-    let behindAuthor = false;
+    let behindLong = false;
     for (const request of snapshot.waiting) {
       at = { step: "assign", ref: request.ref };
-      const outcome = await assignOne(ports, policy, request, snapshot.view, now, behindAuthor);
+      const outcome = await assignOne(ports, policy, request, snapshot.view, now, behindLong);
       if (outcome === "intake_closed" || outcome === "beat_closed") return halt(outcome);
-      if (request.role === AUTHOR && assignsAuthor(policy) && awaitsPriorRun(outcome)) behindAuthor = true;
+      if (isLong(request.role) && assignsLong(policy) && awaitsPriorRun(outcome)) behindLong = true;
       requests.push(outcome);
     }
   } catch {
@@ -540,8 +555,8 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
 // 자격만 빠져 보류된 답. 자격 없이(null) 고른 답이 이것이면 자격 앞의 검사를 모두 통과한 후보와 고정 계정이 있다.
 const awaitsCredential = (outcome: RequestOutcome): boolean => outcome.outcome === "skipped" && outcome.pick.kind === "held" && outcome.pick.reason === "credential_unknown";
 
-// 앞의 실행이 자리를 놓기만 기다리는 답. 작성이 이 답이면 그 박자의 뒤 부탁도 기다린다: 보류된 작성은 실행 줄이 없어 mustWait에 보이지 않고, 뒤의
-// 진단을 대기 줄로 만들면 다음 박자가 그 줄부터 시작해 작성을 다시 앞지른다. 다른 까닭의 보류는 자리가 비어도 풀리지 않을 수 있어 세지 않는다.
+// 앞의 실행이 자리를 놓기만 기다리는 답. 작성이나 자체 리뷰가 이 답이면 그 박자의 뒤 부탁도 기다린다: 보류된 부탁은 실행 줄이 없어 mustWait에 보이지 않고, 뒤의
+// 진단을 대기 줄로 만들면 다음 박자가 그 줄부터 시작해 그 부탁을 다시 앞지른다. 다른 까닭의 보류는 자리가 비어도 풀리지 않을 수 있어 세지 않는다.
 const awaitsPriorRun = (outcome: RequestOutcome): boolean => outcome.outcome === "skipped" && outcome.pick.kind === "refused" && outcome.pick.reason === "prior_run_end_unconfirmed";
 
 // 지금의 접수, 맡기지 않을 실행기, 후보 연결을 다시 읽고 고른다. 비동기 포트(사실·자격)를 기다린 뒤마다 부른다: 그 사이 닫혔거나 바뀌었을 수 있다.
@@ -585,7 +600,7 @@ async function assignOne(
   request: WaitingToolRequest,
   atStart: SchedulerView,
   now: number,
-  behindAuthor: boolean,
+  behindLong: boolean,
 ): Promise<RequestOutcome | "intake_closed" | "beat_closed"> {
   const ref = request.ref;
   let facts: PreAssignFacts;
@@ -594,14 +609,15 @@ async function assignOne(
   } catch {
     facts = {};
   }
-  // 기다리게 하는 실행은 끝을 확인하지 못한 앞 실행과 같게 본다. 작성을 맡기는 감독은 부탁마다 장부를 다시 읽는다: 앞의 부탁이 방금 이 박자에서
-  // 대기 줄이 됐을 수 있다. 맡기지 않는 감독은 새 작성 줄을 만들지 않으므로, 끄기 전에 시작한 작성을 박자 처음의 읽기에서만 찾는다.
-  const waits = behindAuthor || (assignsAuthor(policy) ? mustWait(ports.ledger, policy, request.role, now) : atStart.runs.some((run) => holdsSlot(run, request.role)));
+  // 기다리게 하는 실행은 끝을 확인하지 못한 앞 실행과 같게 본다. 작성이나 자체 리뷰를 맡기는 감독은 부탁마다 장부를 다시 읽는다: 앞의 부탁이 방금 이 박자에서
+  // 대기 줄이 됐을 수 있다. 맡기지 않는 감독은 그런 줄을 새로 만들지 않으므로, 끄기 전에 시작한 것을 박자 처음의 읽기에서만 찾는다.
+  const waits = behindLong || (assignsLong(policy) ? mustWait(ports.ledger, policy, request.role, now) : atStart.runs.some((run) => holdsSlot(run, request.role)));
   if (waits !== false) facts = { ...facts, prior_run_end_unconfirmed: waits ?? undefined };
   const given: Omit<PickInput, "connections" | "intakeOpen" | "credential"> = {
     request: { ref, role: request.role, inputDigest: request.inputDigest, input: request.input },
     assignment: policy.assignment,
     accounts: policy.accounts,
+    ...(policy.selectAccount === undefined ? {} : { selectAccount: policy.selectAccount }),
     plans: policy.plans,
     facts,
     now,
@@ -614,7 +630,7 @@ async function assignOne(
   // 계정은 고르기와 같은 selectAccount로 정하고, 고르기가 다시 골라 대조한다(다르면 credential_mismatch).
   // 모르면 null이고 고르기가 credential_unknown으로 보류한다.
   let credential: CredentialRef | null = null;
-  const account = selectAccount(request.role, policy.accounts);
+  const account = (policy.selectAccount ?? selectAccount)(request.role, policy.accounts);
   if (account.kind === "fixed") {
     try {
       const answer: unknown = await ports.credentials.reference({ account: account.account.account, method: account.account.method, role: request.role });
@@ -650,7 +666,7 @@ async function assignOne(
   return { ref, outcome: "assign_failed", failure: "malformed_answer" };
 }
 
-async function startOne(ports: AssignLoopPorts, runId: string, stopGeneration: number, now: number): Promise<StartOutcome | "beat_closed"> {
+async function startOne(ports: AssignLoopPorts, runId: string, row: Run | undefined, stopGeneration: number, now: number): Promise<StartOutcome | "beat_closed"> {
   const requestId = freshUuid(ports.random);
   if (requestId === null) return { runId, outcome: "start_failed", failure: "random_unavailable" };
   // 여기서 startRun까지 await가 없다: 읽어 쥔 사본과 장부에 적는 시작이 같은 때의 것이다.
@@ -659,6 +675,17 @@ async function startOne(ports: AssignLoopPorts, runId: string, stopGeneration: n
     if (brief.kind === "beat_closed") return "beat_closed";
     if (brief.kind === "unread") return { runId, outcome: "brief_unread" };
     if (brief.kind === "unusable") return { runId, outcome: "brief_unusable", reason: brief.reason, closed: brief.closed };
+  }
+  // 묶음을 확인하지 못한 채 시작을 적으면 지시를 만들 수 없고(startDraft가 거절한다) 그 실행이 하나뿐인 작업자 자리를 쥔다.
+  let bundle: Extract<BundleClaim, { kind: "ready" }>["claim"] | undefined;
+  if (row?.role === REVIEW) {
+    const claimed: BundleClaim = ports.bundles === undefined ? { kind: "unusable", reason: "unknown" } : ports.bundles.claim({ runId, digest: row.snapshotDigest ?? "" });
+    if (claimed.kind === "ready") bundle = claimed.claim;
+    else if (claimed.reason === "unknown") return { runId, outcome: "bundle_unread" };
+    else {
+      const closed = closeQueued(ports, runId, stopGeneration, now);
+      return closed === "beat_closed" ? closed : { runId, outcome: "bundle_unusable", reason: claimed.reason, closed };
+    }
   }
   // 송신 표식은 startRun을 부른 이 장부 객체로 적는다(포트의 접근자가 부를 때마다 다른 객체를 내도 같은 열기에 남긴다).
   // 장부 포트 객체·메서드·인자 → 박자 유효 문 → 호출(callAfterGate). 마지막 외부 호출(난수, 장부 포트 얻기) 뒤다.
@@ -694,7 +721,7 @@ async function startOne(ports: AssignLoopPorts, runId: string, stopGeneration: n
 
   let drafted: ReturnType<typeof startDraft>;
   try {
-    drafted = startDraft({ run: run as unknown as StartDraftInput["run"], requestId, stopGeneration, issuedAt: answer.issuedAt as number | null | undefined });
+    drafted = startDraft({ run: run as unknown as StartDraftInput["run"], requestId, stopGeneration, issuedAt: answer.issuedAt as number | null | undefined, ...(bundle === undefined ? {} : { bundle }) });
   } catch {
     return notSent("draft_threw");
   }
