@@ -1,0 +1,51 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/base-lookup-before-handshake",
+  "description": "인사 전의 연결에 온 기준 묻기",
+  "base": "accept/base-lookup",
+  "changed": [
+    "context.handshake"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "handshake_required"
+  },
+  "keys": {
+    "supervisor": "2QbcKS8lWF0_rcNuX8fN3ruhQC1O1NvVQUsswWVaziA"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "none",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "fdf8f3e04bb96244612ea3ba3f6ccf71ffff9aa11d5a6a0964c32901b51d6d9c",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "base_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000e0",
+      "nonce": "000000000000000000000000000000e0"
+    },
+    "signature": "DM1iAMBoxlDIelafEsM19Ze-7OteViE46aLOETIHiu-YvkPWeVeemU548Om-RnwqKOSi5mFKHdhrUvAYYkHjCA",
+    "body": {
+      "repository": "example-org/example-app"
+    }
+  },
+  "signing_input": "{\"action\":\"base_lookup\",\"body_digest\":\"fdf8f3e04bb96244612ea3ba3f6ccf71ffff9aa11d5a6a0964c32901b51d6d9c\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000e0\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000e0\",\"sender\":\"supervisor\"}"
+}
