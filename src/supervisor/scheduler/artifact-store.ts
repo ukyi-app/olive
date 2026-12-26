@@ -150,6 +150,8 @@ export function openArtifactStore(resultDir: string, create: (options: FileBacke
       },
       runsOf(owners) {
         const tags = new Set(owners.map(ownerTagOf));
+        // 뜰 때 읽지 못한 묶음은 누구의 것인지 모른다. 다시 읽어 알게 된 것은 그 소유자로만 고른다.
+        for (const [key, { head }] of [...entries]) if (head === null) load(key);
         return [...entries].filter(([, { head }]) => head === null || tags.has(head.owner)).map(([key]) => key.slice(PREFIX.length));
       },
       sweep(now, ended, spared = []) {
