@@ -617,6 +617,9 @@ test("secret-scan: 주소의 자격은 따옴표가 들어 있어도 마지막 @
     ["dial postgres://a'pp:correct'horse@db/app failed", `dial postgres://${m}@db/app failed`],
     ["dial postgres://app:correct',horse@db/app failed", `dial postgres://${m}@db/app failed`],
   ];
+  // 규칙이 읽는 가장 긴 자격(이름 256자, 비밀번호 511자) 바로 뒤의 @까지 닿는다.
+  const longest = `${"n".repeat(256)}:${"p".repeat(511)}`;
+  expect(maskedText(`dial postgres://${longest}@db/app failed`)).toBe(`dial postgres://${m}@db/app failed`);
   for (const [text, expected] of cases) expect([text, maskedText(text), fieldText(text)]).toEqual([text, expected, expected]);
   for (const text of ["['http://web:8080', 'a@b']", "['http://web:8080','a@b']", '{"url":"http://web:8080","user":"a@b"}', '{\\"url\\":\\"http://web:8080\\",\\"user\\":\\"a@b\\"}', '<a href="http://web">a@b</a>', "http://web:8080/app@sha256:0a1b"]) expect([text, maskedText(text)]).toEqual([text, text]);
 });
@@ -704,11 +707,13 @@ test("secret-scan: 상한 크기의 짓궂은 글도 정한 시간 안에 끝난
 }, 120_000);
 
 test("secret-scan: 값의 끝을 넓혀 보는 규칙과 밖에서 받은 자리도 상한 크기의 짓궂은 글에서 제곱으로 느려지지 않는다", () => {
-  const units = ['password="', "password='a'b ", "password: a\n", "password: a\n  b\n", "password: [masked]", 'password="[masked]', "password=[masked]\\", 'password=[masked]"', "password: [masked]\n\n", "- password: a1\n", "- ", "--token \"", "--token \\\"", '{Password:"a", ', "a://b:'", "a://'\"", "a://b:c'@", "a://b:',", "[masked]", "x_a_", "token.key_"];
+  const units = ['password="', "password='a'b ", "password: a\n", "password: a\n  b\n", "password: [masked]", 'password="[masked]', "password=[masked]\\", 'password=[masked]"', "password: [masked]\n\n", "- password: a1\n", "- ", "--token \"", "--token \\\"", '{Password:"a", ', "a://b:'", "a://'\"", "a://b:c'@", "a://b:',", "a://x'@", `${"a://'\"".repeat(100)}', @ `, "[masked]", "x_a_", "token.key_"];
+  // 자격의 끝인 @가 글의 맨 뒤에만 있는 글.
+  const far = ["a://", "a://'\""].map((unit) => [unit, "@"] as const);
   const size = 1024 * 1024;
-  for (const unit of units) {
-    const text = unit.repeat(Math.ceil(size / unit.length));
+  for (const [unit, tail] of [...units.map((unit) => [unit, ""] as const), ...far]) {
+    const text = unit.repeat(Math.ceil(size / unit.length)) + tail;
     const ranges = Array.from({ length: 20_000 }, (_, i) => [i * 40, i * 40 + 3] as const);
-    expect(fastest(3_000, () => scanField(text, { ranges: () => ranges, mark: "[masked]" })), unit).toBeLessThan(3_000);
+    expect(fastest(3_000, () => scanField(text, { ranges: () => ranges, mark: "[masked]" })), unit + tail).toBeLessThan(3_000);
   }
 }, 120_000);

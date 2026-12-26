@@ -66,26 +66,41 @@ const PREFIXED = [
 // 주소 속 자격(스킴://이름:비밀번호@). 비밀번호에 @가 들 수 있어 마지막 @까지이고, "호스트:포트/이름@digest"는 자격이 아니다.
 // 비밀번호에는 따옴표도 들 수 있다. 뒤에 닫는 표시나 다음 글자 묶음이 이어질 때만 주소를 감싼 따옴표로 본다.
 const URL_SCHEME = /[a-z][a-z0-9+.-]{0,30}:\/\//gi;
-const URL_LOGIN = /[^\s\/:?#]{0,256}(?::(?!\d{1,5}[\/?#])\S{1,512}|[^\s\/?#]{0,256})/y;
-const URL_QUOTE = /\\*(["'])/g;
-const AFTER_URL = /[)\]}>.,;:]{0,8}(?:\s|$)|[)\]},;:]{1,8}\\*["'{[<]/y;
+const URL_NAME_MAX = 256;
+const URL_PASSWORD_MAX = 512;
+const URL_LOGIN = new RegExp(`[^\\s/:?#]{0,${URL_NAME_MAX}}(?::(?!\\d{1,5}[/?#])\\S{1,${URL_PASSWORD_MAX}}|[^\\s/?#]{0,${URL_NAME_MAX}})`, "y");
+// URL_LOGIN이 맞을 수 있는 가장 긴 글: 이름, 콜론, 비밀번호.
+const URL_LOGIN_MAX = URL_NAME_MAX + 1 + URL_PASSWORD_MAX;
+const URL_CLOSED = /["'](?=[)\]}>.,;:]{0,8}(?:\s|$)|[)\]},;:]{1,8}\\*["'{[<])/g;
+
+// from부터 pattern이 처음 맞는 자리(없으면 Infinity). from이 줄지 않게 불러야 한다: 찾은 자리를 지나기 전에는 다시 찾지 않아, 부르는 수가 많아도 글을 한 번만 훑는다.
+function nextIn(text: string, pattern: RegExp): (from: number) => number {
+  let at = -1;
+  return (from) => {
+    if (at < from) {
+      pattern.lastIndex = from;
+      at = pattern.exec(text)?.index ?? Infinity;
+    }
+    return at;
+  };
+}
 
 function* urlLogins(text: string): Generator<HeaderValue> {
   URL_SCHEME.lastIndex = 0;
+  // 스킴이 촘촘한 글에서 스킴마다 URL_LOGIN_MAX만큼 되풀이해 훑지 않게, 볼 자리를 먼저 찾아 둔다.
+  const nextAt = nextIn(text, /@/g);
+  const nextClosed = nextIn(text, URL_CLOSED);
+  // 여는 따옴표가 스킴 바로 앞에 있으면 같은 따옴표 뒤의 >도 주소의 끝이다(<a href="주소">).
+  const nextTagEnd: Readonly<Record<string, (from: number) => number>> = { '"': nextIn(text, /">/g), "'": nextIn(text, /'>/g) };
   for (let scheme = URL_SCHEME.exec(text); scheme !== null; scheme = URL_SCHEME.exec(text)) {
     const start = URL_SCHEME.lastIndex;
+    const end = Math.min(start + URL_LOGIN_MAX, nextClosed(start), nextTagEnd[text[scheme.index - 1] ?? ""]?.(start) ?? Infinity);
+    // 맨 앞의 @는 자격이 빈 주소라 세지 않는다.
+    if (nextAt(start + 1) >= end) continue;
     const marked = markEnd(text, start);
     if (marked > start && text[marked] === "@") continue;
     URL_LOGIN.lastIndex = start;
-    let login = URL_LOGIN.exec(text)?.[0] ?? "";
-    for (const quote of login.matchAll(URL_QUOTE)) {
-      const after = start + quote.index + quote[0].length;
-      AFTER_URL.lastIndex = after;
-      if (!AFTER_URL.test(text) && !(text[after] === ">" && text[scheme.index - 1] === quote[1])) continue;
-      login = login.slice(0, quote.index);
-      break;
-    }
-    const at = login.lastIndexOf("@");
+    const at = (URL_LOGIN.exec(text)?.[0] ?? "").slice(0, end - start).lastIndexOf("@");
     if (at <= 0) continue;
     yield { nameAt: scheme.index, start, end: start + at, quote: undefined };
     URL_SCHEME.lastIndex = start + at;
