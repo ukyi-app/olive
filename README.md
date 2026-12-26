@@ -29,6 +29,7 @@
 - **포트:** 이미지에 듣는 포트를 적지 않는다(`EXPOSE`·`PORT` 없음). 실행기는 TCP 포트를 듣지 않는다. 듣는 곳은 역할 컨테이너의 대리가 붙는 경로 유닉스 소켓 하나(`src/executor/agent-listener.ts`, D-102)뿐이고 abstract 소켓도 쓰지 않는다.
 - **들이지 않는 것:** hc 실행 파일, `/etc/claude-code`(관리 설정), 모델 CLI. 앞의 둘은 빌드가 확인한다. 관리 설정은 세션 파드 본체의 다른 이미지에 있고, Claude Code는 어느 이미지에도 없이 세션 파드 차트가 붙인다(아래 "본체 이미지").
 - **들이는 것: 대리 실행 파일 하나, glibc(D-107).** `/opt/olive/olive-agent`는 `src/main/role-agent.ts`를 `bun build --compile --target=bun-linux-x64`로 Bun 런타임째 묶은 파일이다(약 104MiB, 이미지가 그만큼 커진다). glibc 동적 링크(`/lib64/ld-linux-x86-64.so.2`)라 Alpine 같은 musl 이미지에서는 돌지 않는다. 실행 폴더의 `.env`·`bunfig.toml`을 읽지 않게 컴파일한다(대리는 역할 컨테이너의 작업 폴더에서 prepare 전에 뜬다). 이 이미지 안에서는 돌리지 않는다.
+- **저작권 글:** 공개 이미지라 담은 Bun의 저작권 글을 `/usr/share/doc/bun/LICENSE.md`에 둔다. 공식 저장소의 그 판 태그에서 받아 해시로 대조한다. 이 글은 함께 링크된 라이브러리의 라이선스를 이름과 링크로만 적는다. LGPL과 Apache의 전문은 바탕의 Debian이 `/usr/share/common-licenses`에 갖고 있고, 라이브러리마다의 저작권 글은 따로 넣지 않는다. 본체와 진단 역할 이미지도 같은 글을 같은 자리에 둔다.
 - **기반 이미지:** `oven/bun:<버전>-slim`(설치·시험 단계)과 `oven/bun:<버전>-distroless`(최종 단계, 셸 없음). 둘 다 digest로 고정한다.
 - **amd64 단일 빌드:** `app-build`가 `--platform linux/amd64`로 부른다.
 
@@ -38,7 +39,7 @@ Dockerfile 단계는 `deps` → `agent-build` → `runtime-files` → `image-che
 
 - `deps`: 기반 이미지(slim)의 `bun --version`이 `.bun-version`과 같다.
 - `agent-build`: `deps`의 bun으로 대리를 컴파일한다. 빌드 호스트와 같은 대상이라 내려받기가 없다.
-- `image-check`: 최종 이미지의 파일 내용(`runtime-files`)을 셸이 있는 단계에 복사해 본다. distroless 안의 bun이 `.bun-version`과 같고, 이름이 `hc`인 파일이 하나도 없고, `/etc/claude-code`가 없다. 대리는 심링크 아닌 실행 파일이고, `BUN_BE_BUN=1 … --version`으로 찍은 내장 bun 판이 `.bun-version`과 같고, 환경 없이 띄우면 81로 끝난다(이 단계는 glibc라 실제로 뜬다). 최종 단계는 셸이 없어 `RUN`을 쓸 수 없기 때문이다.
+- `image-check`: 최종 이미지의 파일 내용(`runtime-files`)을 셸이 있는 단계에 복사해 본다. distroless 안의 bun이 `.bun-version`과 같고, 이름이 `hc`인 파일이 하나도 없고, `/etc/claude-code`가 없다. 대리는 심링크 아닌 실행 파일이고, `BUN_BE_BUN=1 … --version`으로 찍은 내장 bun 판이 `.bun-version`과 같고, 환경 없이 띄우면 81로 끝난다(이 단계는 glibc라 실제로 뜬다). Bun의 저작권 글과 그 글이 가리키는 라이선스 전문이 있고 비지 않았다. 최종 단계는 셸이 없어 `RUN`을 쓸 수 없기 때문이다.
 - `test`: `image-check`의 결과 파일을 받아 오므로 그 검사 뒤에만 돈다. 타입 검사(`bun run check`)와 시험(`bun run test`, 아래 "시험")을 돌린다. 공용 빌드가 PR과 main push에서 `--target test`로 이 단계를 돌린다.
 
 ## 본체 이미지
@@ -49,8 +50,8 @@ Dockerfile 단계는 `deps` → `agent-build` → `runtime-files` → `image-che
 podman build -f images/body/Containerfile .
 ```
 
-- **기반:** `alpine:<x.y.z>@sha256:…` 하나(musl, `runtime-files` 단계). 컴파일 단계는 `oven/bun:<.bun-version>-alpine@sha256:…`다. apk 패키지를 더하지 않는다: 붙이는 Claude Code 배포본이 요구하는 공유 라이브러리는 musl libc 하나이고(2.1.348에서 `scanelf -n`의 NEEDED가 `libc.musl-x86_64.so.1`뿐), 컴파일한 두 파일이 더 요구하는 `libstdc++.so.6`·`libgcc_s.so.1`은 컴파일 단계의 파일을 그대로 옮긴다.
-- **들이는 것:** 본체 init `/opt/olive/olive-body-init`과 MCP 연결기 `/opt/olive/olive-body-mcp`(`src/main/body-init.ts`·`body-mcp.ts`를 `bun build --compile --target=bun-linux-x64-musl`로 Bun 런타임째 묶은 파일, root 소유 0555, 각 약 98MiB), 옮긴 라이브러리 둘(root 소유 0444), 관리 설정 둘 `/etc/claude-code/managed-settings.json`·`managed-mcp.json`(`config/claude/`의 파일 그대로, root 소유 0444, 폴더 0755).
+- **기반:** `alpine:<x.y.z>@sha256:…` 하나(musl, `runtime-files` 단계). 컴파일 단계는 `oven/bun:<.bun-version>-alpine@sha256:…`이고, 라이선스 전문을 옮겨 오는 단계는 Dockerfile의 slim과 같은 이미지다. apk 패키지를 더하지 않는다: 붙이는 Claude Code 배포본이 요구하는 공유 라이브러리는 musl libc 하나이고(2.1.348에서 `scanelf -n`의 NEEDED가 `libc.musl-x86_64.so.1`뿐), 컴파일한 두 파일이 더 요구하는 `libstdc++.so.6`·`libgcc_s.so.1`은 컴파일 단계의 파일을 그대로 옮긴다.
+- **들이는 것:** 본체 init `/opt/olive/olive-body-init`과 MCP 연결기 `/opt/olive/olive-body-mcp`(`src/main/body-init.ts`·`body-mcp.ts`를 `bun build --compile --target=bun-linux-x64-musl`로 Bun 런타임째 묶은 파일, root 소유 0555, 각 약 98MiB), 옮긴 라이브러리 둘(root 소유 0444), 관리 설정 둘 `/etc/claude-code/managed-settings.json`·`managed-mcp.json`(`config/claude/`의 파일 그대로, root 소유 0444, 폴더 0755), Bun의 저작권 글(위 "이미지 계약"). Alpine에는 라이선스 전문이 없어 그 글이 가리키는 LGPL-2, LGPL-2.1, Apache-2.0을 Debian에서 `/usr/share/common-licenses`로 옮긴다.
 - **들이지 않는 것:** Claude Code 배포본. `/opt/claude`는 root 소유 0755의 빈 폴더이고 세션 파드 차트가 배포본을 그 자리에 읽기 전용으로 붙인다(아래 "Claude Code 배포본"). 이미지 안에 이름이 `claude`인 파일·폴더는 그 폴더 자신뿐이다.
 - **본체 init의 자리:** `/opt/olive/olive-body-init`. 세션 파드 차트가 본체 컨테이너 `command`의 첫 자리로 준다(homelab `session.body.initPath`). 필수 인자 넷은 중계 폴더(`/run/olive/relay`, `src/session/relay-layout.ts`의 `BODY_RELAY_DIR`과 같아야 한다. 연결기는 인자 없이 이 값으로 찾는다), 본체 폴더 `/b`, Claude 실행 파일 `/opt/claude/claude`, 제어 uid다(`src/body/config.ts`).
 - **연결기의 자리:** `managed-mcp.json`의 `command`와 Containerfile이 놓는 경로가 같아야 한다. Containerfile은 JSON을 읽지 못해 경로를 따로 적으므로 `test/images/body-image.test.ts`가 둘을 견준다.
@@ -58,7 +59,7 @@ podman build -f images/body/Containerfile .
 - **사용자와 쓰기:** 비root uid·gid **10002**(세션 실행기의 자격 소켓이 SO_PEERCRED로 대조하는 본체 uid). 이 uid나 모두가 쓸 수 있는 파일·폴더는 `/b`(10002 소유 0700, 세션 폴더의 뿌리. 파드가 디스크 emptyDir을 붙인다) 하나다. `/tmp`·`/var/tmp`도 0755로 닫는다. 루트 파일시스템은 읽기 전용 전제다.
 - **기본 명령:** 인자 없는 본체 init(`["/opt/olive/olive-body-init"]`)이라 81(설정)로 끝난다. `ENTRYPOINT`는 비어 있다. 파드가 `command`로 argv 전체를 준다.
 - **PID 1의 고아:** 본체 init(Bun)은 자기가 띄운 Claude만 거둔다. Claude의 후손이 부모를 잃으면 PID 1에 붙고, 끝난 뒤 좀비로 남는다(로컬 실행에서 확인). 본체 컨테이너가 끝나면 함께 사라진다.
-- **포트:** 적지 않는다(`EXPOSE` 없음). 빌드는 기반 이미지 둘 밖에서 파일을 받지 않는다(`ADD`·`wget`·`curl`·URL 없음).
+- **포트:** 적지 않는다(`EXPOSE` 없음). 빌드가 기반 이미지 밖에서 받는 파일은 Bun의 저작권 글 하나다(다른 `ADD`·`wget`·`curl`·URL 없음).
 
 ### Claude Code 배포본
 
@@ -70,11 +71,12 @@ podman build -f images/body/Containerfile .
 
 ### 빌드가 확인하는 것
 
-단계는 `body-build` → `runtime-files` → `image-check` → 최종 단계다.
+단계는 `body-build` → `license-files` → `runtime-files` → `image-check` → 최종 단계다.
 
 - `body-build`: 기반 이미지의 `bun --version`이 `.bun-version`과 같은지 본 뒤 두 진입점을 musl 대상으로 컴파일한다. 빌드 호스트와 같은 대상이라 런타임을 내려받지 않는다.
-- `runtime-files`: 최종 이미지의 파일 내용(본체 init·연결기, 옮긴 라이브러리, 관리 설정, 모드, 빈 `/opt/claude`, `/b`).
-- `image-check`: root로 `/opt/claude`가 root 소유 0755의 빈 폴더이고 이름이 `claude`인 파일·폴더가 그 폴더 자신 밖에 없는지(배포본 0개), 본체 init·연결기·라이브러리·관리 설정·`/b`의 소유와 모드, 10002나 모두가 쓸 수 있는 곳이 `/b` 하나인지 본다. 이어 uid 10002로 두 파일의 내장 bun 판(`BUN_BE_BUN=1 … --version`)이 `.bun-version`과 같은지, 진입점이 이 이미지에서 떠서 정한 코드로 끝나는지(본체 init 인자 없음 81, 연결기 상대 경로 인자 2, 빈 표준 입력 0) 본다.
+- `license-files`: 라이선스 전문을 옮겨 올 Debian 바탕. 아무것도 돌리지 않는다.
+- `runtime-files`: 최종 이미지의 파일 내용(본체 init·연결기, 옮긴 라이브러리, 관리 설정, 저작권 글과 라이선스 전문, 모드, 빈 `/opt/claude`, `/b`).
+- `image-check`: root로 `/opt/claude`가 root 소유 0755의 빈 폴더이고 이름이 `claude`인 파일·폴더가 그 폴더 자신 밖에 없는지(배포본 0개), 본체 init·연결기·라이브러리·관리 설정·`/b`의 소유와 모드, 10002나 모두가 쓸 수 있는 곳이 `/b` 하나인지, 저작권 글과 라이선스 전문이 비지 않았는지 본다. 이어 uid 10002로 두 파일의 내장 bun 판(`BUN_BE_BUN=1 … --version`)이 `.bun-version`과 같은지, 진입점이 이 이미지에서 떠서 정한 코드로 끝나는지(본체 init 인자 없음 81, 연결기 상대 경로 인자 2, 빈 표준 입력 0) 본다.
 - 최종 단계: `image-check`의 결과 파일을 bind로 붙여 보는 `RUN` 하나 뒤에 uid와 기본 명령만 얹는다. 그래서 `--target` 없이 빌드해도 검사가 먼저 돈다. 붙인 파일은 이미지에 남지 않는다.
 
 ### CI
@@ -109,10 +111,10 @@ podman build -f images/diagnosis/Containerfile .
 ```
 
 - **기반:** Dockerfile과 같은 `oven/bun` 둘(slim은 컴파일, distroless는 glibc 바탕). bun을 지운 파일만 `scratch`로 옮긴다. 기반 이미지의 `ENV`는 지울 수 없는데, 대리는 `BUN_*`가 있는 컨테이너에서 뜨기를 거절한다.
-- **들이는 것:** `/opt/olive/olive-diagnosis`, `/opt/olive/olive-diagnosis-mcp`(root 소유 0555), `/etc/claude-code/managed-settings.json`(`config/diagnosis/`의 파일 그대로).
+- **들이는 것:** `/opt/olive/olive-diagnosis`, `/opt/olive/olive-diagnosis-mcp`(root 소유 0555), `/etc/claude-code/managed-settings.json`(`config/diagnosis/`의 파일 그대로), Bun의 저작권 글(위 "이미지 계약").
 - **들이지 않는 것:** Claude Code 배포본, 셸, bun, kubectl, jq. `/opt/claude`는 빈 폴더이고 차트가 대조한 배포본을 읽기 전용으로 붙인다. 본체와 달리 **glibc용(`linux-x64`) 배포본**이다.
 - **사용자와 쓰기:** 비root uid·gid **10002**. 이 uid가 쓸 수 있는 곳은 이미지에 없다. 파드가 `/tmp`에 emptyDir을 붙인다. 루트 파일시스템은 읽기 전용 전제다.
-- **빌드가 확인하는 것:** `image-check`가 없어야 할 실행 파일, 소유와 모드, 쓰기 가능한 곳 0개를 본다. `run-check`가 최종 이미지와 같은 파일 위에서 uid 10002로 두 프로그램을 띄워 판과 종료 코드를 본다. 최종 단계가 두 단계에서 파일을 옮기므로 검사가 실패하면 이미지가 나오지 않는다.
+- **빌드가 확인하는 것:** `image-check`가 없어야 할 실행 파일, 소유와 모드, 쓰기 가능한 곳 0개, 저작권 글과 라이선스 전문이 비지 않았는지를 본다. `run-check`가 최종 이미지와 같은 파일 위에서 uid 10002로 두 프로그램을 띄워 판과 종료 코드를 본다. 최종 단계가 두 단계에서 파일을 옮기므로 검사가 실패하면 이미지가 나오지 않는다.
 
 ## 작성 역할 이미지
 
@@ -146,16 +148,19 @@ podman build -f images/reviewer/Containerfile .
 | 무엇 | 고정하는 자리 |
 |---|---|
 | Bun | `.bun-version`, Dockerfile의 두 FROM(태그와 digest), `package.json`의 `@types/bun` |
+| Bun의 저작권 글 | Dockerfile, `images/body/Containerfile`, `images/diagnosis/Containerfile`의 `ADD --checksum` 한 줄씩(`.bun-version`의 태그와 sha256)과 `test/images/bun-license.ts`의 sha256. `test/pins.test.ts`가 견준다: `build.yaml`이 올리는 이미지에 이 줄이 없거나, 이 줄이 있는 이미지끼리 태그나 해시가 다르면 실패한다 |
 | npm 패키지 | `package.json`의 정확한 버전, `bun.lock` |
 | 공용 빌드 | `.github/workflows/build.yaml`의 모든 job이 같은 `app-build-vX.Y.Z` 태그 ref(SHA로 바꾸지 않는다, 파일 주석) |
 | 본체 이미지의 Alpine | `images/body/Containerfile`의 `runtime-files` FROM(태그와 digest) |
-| 본체 이미지의 컴파일 Bun | `images/body/Containerfile`의 `body-build` FROM(`.bun-version` 판의 alpine 태그와 digest. Renovate의 bun 묶음이 함께 올린다) |
+| 본체 이미지의 컴파일 Bun | `images/body/Containerfile`의 `body-build` FROM(`.bun-version` 판의 alpine 태그와 digest. Renovate의 bun 묶음이 함께 올린다)과 `license-files` FROM(Dockerfile의 slim과 같은 태그와 digest. `test/images/body-image.test.ts`가 견준다) |
 | 진단 역할 이미지의 Bun | `images/diagnosis/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest. `test/images/diagnosis-image.test.ts`가 견준다) |
 | 작성 역할 이미지의 Bun과 도구 | `images/author/Containerfile`의 FROM(Dockerfile의 slim과 같은 태그와 digest)과 `ADD --checksum` 넷. 검증 명령이 쓰는 Bun의 해시는 `src/author/commands.ts`의 표와 같아야 한다(`test/images/author-image.test.ts`가 견준다) |
 | 자체 리뷰 역할 이미지의 Bun과 Codex | `images/reviewer/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest)과 `ADD --checksum` 셋. Codex의 판과 해시는 `src/reviewer/codex-config.ts`, `src/reviewer/codex.md`와 같아야 한다(`test/images/reviewer-image.test.ts`가 견준다) |
 | 본체의 Claude Code | homelab 세션 파드 차트 값(이 저장소에 사본 없음. 판을 바꾸면 측정을 다시 한다, 위 "Claude Code 배포본") |
 
 Renovate가 PR을 연다(자동 병합 없음). Bun 묶음(두 FROM, `.bun-version`, `@types/bun`)은 한 PR로 온다. 손으로 올릴 때는 네 자리를 함께 바꾸고 `bun install`로 `bun.lock`을 맞춘다. digest는 레지스트리에서 태그의 이미지 인덱스 digest를 읽는다. 어긋나면 `test/pins.test.ts`와 빌드의 버전 확인이 실패한다.
+
+Renovate는 Bun의 저작권 글을 올리지 못해 Bun 묶음의 PR은 시험에서 멈춘다. 새 태그의 `LICENSE.md`를 받아 sha256을 재고, 위 표의 자리를 그 PR에서 함께 바꾼다.
 
 `bun.lock`은 lockfile v2라 Bun 1.4.0 미만은 읽지 못하고 의존성을 다시 풀어 버린다. `bun --version`이 `.bun-version`과 같은지 먼저 본다(mise·setup-bun은 이 파일을 읽는다).
 

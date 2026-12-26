@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { MODEL_TOOLS, SERVER_NAME } from "../../src/diagnosis/relay-routes.ts";
 import { DIAGNOSIS_EXIT } from "../../src/main/diagnosis.ts";
 import { readText, root } from "../files.ts";
+import { BUN_LICENSE_PATH, bunLicenseAdd, fetching, licenseChecks } from "./bun-license.ts";
 
 // 진단 역할 이미지(images/diagnosis/)의 계약. 이미지 안의 파일과 실행은 빌드의 image-check 단계가 보고, 여기서는 그 검사가 빠지지 않는지와
 // 빌드가 보지 못하는 것(고정, 최종 단계의 설정, 관리 설정과 코드의 대조)을 본다.
@@ -39,7 +40,14 @@ test("진단 이미지: 최종 단계는 검사한 파일을 옮기고 uid 10002
   const settings = "/etc/claude-code/managed-settings.json";
   // 둘째 COPY가 run-check를 빌드에 잇는다.
   expect(all.at(-1)!.lines).toEqual(["COPY --from=image-check /rootfs/ /", `COPY --from=run-check ${settings} ${settings}`, "USER 10002:10002", 'CMD ["/opt/olive/olive-diagnosis"]']);
-  expect(all.flatMap(({ lines }) => lines).filter((line) => /^(?:ENV|ARG|EXPOSE|ADD)\b|https?:\/\//.test(line))).toEqual([]);
+  expect(all.flatMap(({ lines }) => lines).filter((line) => /^(?:ENV|ARG|EXPOSE)\b/.test(line))).toEqual([]);
+});
+
+test("진단 이미지: 바깥에서 받는 줄은 image-check가 최종 파일에 놓는 Bun의 저작권 글 하나다", async () => {
+  const all = await stages(FILE);
+  const license = await bunLicenseAdd(`/rootfs${BUN_LICENSE_PATH}`);
+  expect(fetching(all.flatMap(({ lines }) => lines))).toEqual([license]);
+  expect(all.find(({ name }) => name === "image-check")!.lines).toContain(license);
 });
 
 test("진단 이미지: 두 진입점을 autoload 없이 glibc 대상으로 컴파일하고, 이미지의 바탕에서 uid 10002로 띄워 본다", async () => {
@@ -49,6 +57,7 @@ test("진단 이미지: 두 진입점을 autoload 없이 glibc 대상으로 컴�
   expect(chain(build!.lines.at(-1)!).slice(-2)).toEqual([`bun build ${flags} src/main/diagnosis.ts --outfile /out/olive-diagnosis`, `bun build ${flags} src/main/diagnosis-mcp.ts --outfile /out/olive-diagnosis-mcp`]);
   const files = chain(check!.lines.at(-1)!);
   for (const variable of ["claude", "tools", "writable"]) expect(files).toContain(`test -z "$${variable}"`);
+  for (const part of licenseChecks("/rootfs")) expect(files).toContain(part);
   expect(runs!.lines.slice(0, 2)).toEqual(["COPY --from=image-check /rootfs/ /", "USER 10002:10002"]);
   const [shell, flag, script] = JSON.parse(runs!.lines[2]!.slice(runs!.lines[2]!.indexOf("["))) as string[];
   const started = script!.split(" && ");
