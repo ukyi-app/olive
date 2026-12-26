@@ -265,6 +265,7 @@ function linkCarries(profile: RoleProfile): boolean {
       env: { ...profile.env },
       credential_env: profile.credentialEnv,
       ...(profile.stdin === "brief" ? { stdin_digest: LINK_PROBE.credential_digest } : {}),
+      ...(profile.artifact === "bytes" ? { artifact: true } : {}),
       ...LINK_PROBE,
     });
     return true;
@@ -646,6 +647,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
   const agent = new GreetedRemote(
     {
       credentialEnv: material.profile.credentialEnv,
+      artifact: material.profile.artifact === "bytes",
       runWindow: (runId) => store.run(runId),
       runtime: { setTimer: deps.setTimer, now: deps.monoNow },
       inheritedUnverified,
