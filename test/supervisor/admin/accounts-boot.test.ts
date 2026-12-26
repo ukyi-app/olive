@@ -189,15 +189,17 @@ test("여섯 명령이 관리 소켓을 지나 장부에 남고, 감독을 내�
 });
 
 describe("배정", () => {
-  // 부탁 하나를 넣고 배정된 실행의 계정과 자격을 읽은 계정을 낸다.
-  async function assigned(doc?: unknown, pick?: readonly string[]) {
+  // 부탁 하나를 넣고 배정된 실행의 계정과 자격을 읽은 계정을 낸다. jump는 pick을 부르는 동안만 벽시계가 앞서는 폭이다.
+  async function assigned(doc?: unknown, pick?: readonly string[], jump = 0, expected: object = { code: 0, out: { outcome: "picked", effect: "used", switching: false } }) {
     const s = supervisor(doc);
     const running = await started(s.w);
     await restored(s.w);
     const d = door(running);
     let seat: unknown;
     try {
-      if (pick !== undefined) expect(await d.run(...pick)).toMatchObject({ code: 0, out: { outcome: "picked", effect: "used", switching: false } });
+      s.w.wall += jump;
+      if (pick !== undefined) expect(await d.run(...pick)).toMatchObject(expected);
+      s.w.wall -= jump;
       seat = ((await d.run("accounts")).out!.seats as { seat: string; next: unknown }[]).find((row) => row.seat === "diagnosis")?.next;
     } finally {
       d.stop();
@@ -206,11 +208,17 @@ describe("배정", () => {
     const { owner, dedupeKey, role, purpose, sourceRef, inputDigest } = TEST_T1_REQUEST;
     must(ledger.enqueueInput({ requestId: owner, source: "admin-dm", sourceRef: { ref: sourceRef, expiresAt: s.w.wall + 3_600_000 }, receivedAt: s.w.wall }));
     must(ledger.recordToolRequest({ ref: id(), owner, dedupeKey, role, purpose, sourceRef, inputDigest, sessionId: "session-1", callId: id(), now: s.w.wall }));
+    const from = s.w.events.length;
     await pass(s.w, 1_000);
-    const runs = must({ ok: true as const, ...(ledger.listRuns() as { known: true; value: readonly { credential: { account: string; method: string } }[] }) }).value;
-    const got = { runs: runs.map((run) => [run.credential.account, run.credential.method]), reads: [...new Set(s.reads)], frames: s.frames() };
+    const runs = () => must({ ok: true as const, ...(ledger.listRuns() as { known: true; value: readonly { credential: { account: string; method: string } }[] }) }).value.map((run) => [run.credential.account, run.credential.method]);
+    const got = { runs: runs(), reads: [...new Set(s.reads)], frames: s.frames() };
+    const clocks = [...new Set(s.w.events.slice(from).filter((e) => e.event === "beat").map((e) => e.fields.clock))];
+    // 벽시계가 튀었던 때를 따라잡은 뒤의 배정.
+    s.w.wall += jump;
+    await pass(s.w, 1_000);
+    const later = runs();
     expect(await running.stop()).toBe(0);
-    return { got, seat };
+    return { got, seat, clocks, later };
   }
 
   test("등록 설정도 수동 선택도 배정의 계정을 바꾸지 않는다. 목록의 다음 후보만 바뀌고 답의 switching이 false다", async () => {
@@ -221,6 +229,14 @@ describe("배정", () => {
     const picked = await assigned(DOC, ["account-use", "acct-b", "subscription", "diagnosis"]);
     expect([file.got, picked.got]).toEqual([plain.got, plain.got]);
     expect([plain.seat, file.seat, picked.seat]).toEqual([FIXED, FIXED, OTHER]);
+  });
+
+  test("벽시계가 튄 순간의 거절된 고르기는 시계가 돌아온 뒤의 배정을 멈추지 않는다. 받아들인 고르기는 따라잡을 때까지 멈춘다", async () => {
+    const plain = await assigned();
+    const refused = await assigned(undefined, ["account-use", "acct-b", "subscription", "orchestrator", "1"], 60_000, { code: 1, out: null, err: expect.stringContaining("account_not_registered") });
+    expect([refused.clocks, refused.got]).toEqual([["ok"], plain.got]);
+    const picked = await assigned(undefined, ["account-use", "acct-a", "subscription", "diagnosis"], 60_000);
+    expect([picked.clocks, picked.got.runs, picked.later]).toEqual([["regressed"], [], plain.got.runs]);
   });
 });
 

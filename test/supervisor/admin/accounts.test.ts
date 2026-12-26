@@ -67,7 +67,7 @@ interface Over {
   clock?: () => AdminClockReading;
   pickNow?: () => number;
   registry?: AccountRegistry;
-  gate?: ReturnType<AccountPorts["gate"]>;
+  gate?: ReturnType<AccountPorts["gate"]> | AccountPorts["gate"];
   restored?: boolean;
   alive?: boolean;
   switching?: boolean;
@@ -97,7 +97,7 @@ function desk(ledger: Ledger, base: Over = {}) {
       registry: o.registry ?? registryOf(),
       switching: o.switching ?? false,
       pickNow: o.pickNow ?? (() => o.at ?? NOW),
-      gate: () => o.gate ?? "open",
+      gate: typeof o.gate === "function" ? o.gate : () => o.gate ?? "open",
       note: (note: AccountNote) => notes.push(note),
     } as AccountPorts;
     const call = requestOf(argv);
@@ -528,18 +528,62 @@ describe("시계", () => {
     expect(d.send(["account-use", "second", "subscription", "diagnosis"])).toMatchObject({ action: { outcome: "picked", effect: "used" } });
   });
 
-  test("하한을 올리는 것은 고르기뿐이다: 조회와 나머지 쓰기는 감독의 시계 판정을 바꾸지 않는다", () => {
-    const ledger = fresh();
-    lock(ledger, FIRST);
-    refuse(ledger, FIRST, "orchestrator");
+  // 벽시계가 200ms 튄 순간에 명령 하나를 부르고 100ms로 돌아온 뒤, 순서기가 읽을 시계의 답.
+  const jumped = (ledger: Ledger, argv: string[], over: Over = {}) => {
     let wall = NOW;
     const shared = createSharedClock({ now: () => wall });
     shared.now();
-    const d = desk(ledger, { clock: () => shared.peek(), pickNow: () => shared.now() });
+    const d = desk(ledger, { clock: () => shared.peek(), pickNow: () => shared.now(), ...over });
     wall = NOW + 200;
-    for (const argv of [["accounts"], ["account-status", "first"], ["account-auto", "orchestrator"], ["account-unlock", "first", "subscription"], ["account-resume", "first", "orchestrator"]]) d.send(argv);
+    const outcome = d.outcome(argv);
     wall = NOW + 100;
-    expect(shared.read()).toEqual({ state: "ok", at: NOW + 100 });
+    return { outcome, clock: shared.read().state, calls: d.calls };
+  };
+
+  test("하한을 올리는 것은 쓸 수 있는 고르기뿐이다: 거절된 고르기, 조회, 나머지 쓰기는 감독의 시계 판정을 바꾸지 않는다", () => {
+    const ledger = fresh();
+    lock(ledger, FIRST);
+    refuse(ledger, SECOND, "orchestrator");
+    refuse(ledger, FIRST, "diagnosis", NOW + HOUR);
+    const use = (account: string, method: string, seat: string, ...minutes: string[]) => ["account-use", account, method, seat, ...minutes];
+    for (const [argv, outcome, over] of [
+      [use("second", "subscription", "orchestrator", "0"), "duration_out_of_range"],
+      [use("second", "api_key", "orchestrator"), "method_not_allowed"],
+      [use("nobody", "subscription", "orchestrator"), "account_not_registered"],
+      [use("third", "subscription", "orchestrator"), "account_disabled"],
+      [use("second", "api_key", "diagnosis"), "credits_disabled", { registry: registryOf({ ...DOC, creditsEnabled: false }) }],
+      [use("spare", "subscription", "orchestrator"), "not_in_order"],
+      [use("first", "subscription", "orchestrator"), "method_locked"],
+      [use("second", "subscription", "orchestrator"), "account_waiting"],
+      [use("second", "subscription", "diagnosis"), "clock_behind"],
+      [use("second", "subscription", "diagnosis"), "ledger_unreadable", { ledger: { peekAccounts: () => ({ known: false, reason: "closed" }) } }],
+    ] as [string[], string, Over?][]) {
+      expect(jumped(ledger, argv, over), outcome).toEqual({ outcome, clock: "ok", calls: [] } as never);
+    }
+    const good = use("second", "subscription", "diagnosis");
+    for (const [gate, outcome] of [["late", "late"], ["closed", "not_alive"], ["restore_not_done", "restore_not_done"]] as const) {
+      expect(jumped(fresh(), good, { gate }), gate).toEqual({ outcome, clock: "ok", calls: [] });
+    }
+    for (const argv of [["accounts"], ["account-status", "first"], ["account-auto", "orchestrator"], ["account-unlock", "first", "subscription"], ["account-resume", "second", "orchestrator"]]) {
+      expect(jumped(ledger, argv).clock, argv[0]).toBe("ok");
+    }
+    // 대조군: 받아들인 고르기는 고른 때를 하한으로 남긴다.
+    expect(jumped(fresh(), good)).toEqual({ outcome: "picked", clock: "regressed", calls: ["setAccountPick"] });
+  });
+
+  test("거절을 본 뒤 벽시계가 물러나면 적을 때로 다시 보고, 넘지 못할 선택을 적지 않는다", () => {
+    const ledger = fresh();
+    refuse(ledger, FIRST, "diagnosis", NOW + 150);
+    const d = desk(ledger, { at: NOW + 200, pickNow: () => NOW + 100 });
+    expect(d.outcome(["account-use", "second", "subscription", "diagnosis"])).toBe("clock_behind");
+    expect(d.calls).toEqual([]);
+  });
+
+  test("고른 때를 읽는 사이 기한이 지나면 적지 않는다", () => {
+    let late = false;
+    const d = desk(fresh(), { gate: () => (late ? "late" : "open"), pickNow: () => ((late = true), NOW) });
+    expect(d.outcome(["account-use", "second", "subscription", "diagnosis"])).toBe("late");
+    expect(d.calls).toEqual([]);
   });
 
   test("시각을 읽지 못하면 아무것도 적지 않고 모름이다", () => {
