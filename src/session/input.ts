@@ -221,11 +221,13 @@ export class SessionInputs {
     });
   }
 
-  // 본체가 도구를 부른다. 받지 않아야 하면 false다.
-  bodyCall(name: string): boolean {
-    if (this.muted) return false;
-    if (this.word !== null && name === ("request_reply" satisfies ToolName)) this.word.calls += 1;
-    return true;
+  // 본체가 도구를 부른다. 받지 않아야 하면 null이다. 돌려주는 함수는 그 호출이 게시되지 않은 것이 확실할 때 답한 것으로 센 것을 되돌린다.
+  bodyCall(name: string): (() => void) | null {
+    if (this.muted) return null;
+    const { word } = this;
+    if (word === null || name !== ("request_reply" satisfies ToolName)) return () => {};
+    word.calls += 1;
+    return () => void (word.calls -= 1);
   }
 
   // 이 세대에 시작됐고 끝나지 않은 실행.

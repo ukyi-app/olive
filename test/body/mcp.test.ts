@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { createMcpServer, MODEL_CALL_META, NUDGE, TURN_END, TURN_START } from "../../src/body/mcp.ts";
 import { podLog } from "../../src/main/body-mcp.ts";
 import { STOP_FAILURE_ERRORS } from "../../src/contract/v1/index.ts";
-import { sealSessionEnvelope, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
+import { sealSessionEnvelope, VALUE_MAX_BYTES, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
 import { SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply } from "../../src/session/tool-wire.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
 import type { TurnReport } from "../../src/session/turn-report.ts";
@@ -194,16 +194,37 @@ test("턴 끝: 답 호출이 0번이면 한 번만 되돌리고, 다음 턴에�
   expect(await c.stop("p3", true)).toEqual({});
 });
 
-test("턴 끝: 답 호출이 있었으면 성공·거절·모름·실패·틀린 인자 모두 되돌리지 않는다", async () => {
+test("턴 끝: 답 호출이 있었으면 성공·까닭 모를 거절·모름·실패 모두 되돌리지 않는다", async () => {
   for (const reply of [said({ outcome: "ok" }), said({ outcome: "refused" }), said({ outcome: "unknown" }), { kind: "error", code: "timeout" }, { kind: "error", code: "control_unavailable" }] as const) {
     const c = connector(async () => reply);
     await c.submit("p1");
     await c.model("request_reply", { text: "답" });
     expect(await c.stop("p1"), JSON.stringify(reply)).toEqual({});
   }
-  const c = connector();
+});
+
+test("턴 끝: 게시 전에 확실히 거절된 답 호출은 세지 않아, 그것뿐인 턴은 되돌리고 오류로 끝나면 실패를 알리는 글을 보낸다", async () => {
+  type Case = [string, () => ToolReply, unknown];
+  const cases: Case[] = [
+    ...(["busy", "not_running", "too_large", "bad_arguments"] as const).map((code): Case => [code, () => ({ kind: "error", code }), { text: "답" }]),
+    ...["too_many_calls", "too_large", "malformed_argument", "unknown_field"].map((reason): Case => [reason, () => said({ outcome: "refused", tool: "request_reply", reason, field: null }), { text: "답" }]),
+    ["객체가 아닌 인자", () => said({ outcome: "ok" }), "글"],
+    ["상한을 넘는 인자", () => said({ outcome: "ok" }), { text: "가".repeat(VALUE_MAX_BYTES) }],
+  ];
+  for (const [name, reply, args] of cases) {
+    const c = connector(async () => reply());
+    await c.submit("p1");
+    await c.model("request_reply", args);
+    expect(await c.stop("p1"), name).toEqual(BLOCK);
+    await c.model("request_reply", args);
+    const before = c.calls.length;
+    await c.fail("p1");
+    expect(c.calls.slice(before), name).toEqual([LOGIN_FAILED]);
+  }
+  // 감독의 다른 거절은 게시 여부를 말해 주지 않는다.
+  const c = connector(async () => said({ outcome: "refused", tool: "request_reply", reason: "front_door_refused", field: null }));
   await c.submit("p1");
-  expect((await c.model("request_reply", "글")).error).toMatchObject({ code: -32602 });
+  await c.model("request_reply", { text: "답" });
   expect(await c.stop("p1")).toEqual({});
 });
 

@@ -39,7 +39,7 @@ import { type FailedTurnPaths, isSessionIo, SessionInputs } from "./input.ts";
 import { SessionPeer } from "./peer.ts";
 import type { BodyPort } from "./start.ts";
 import type { SessionStore } from "./store.ts";
-import { supervisorFailure, type ToolName, type ToolReply } from "./tool-wire.ts";
+import { notPosted, supervisorFailure, type ToolName, type ToolReply } from "./tool-wire.ts";
 import { SessionTools } from "./tools.ts";
 import { parseTurnReport, TURN_REPORT } from "./turn-report.ts";
 import { type DecodedValue, encodeValueFrame } from "../transport/framing.ts";
@@ -322,11 +322,16 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
   if (tools !== null) {
     attachTools!(async (name, args, signal) => {
       if (name === TURN_REPORT) return turnReport(args);
-      if (inputs?.bodyCall(name) === false) {
+      const uncount = inputs?.bodyCall(name);
+      if (uncount === null) {
         args.fill(0);
         return { kind: "error", code: "stopping" };
       }
-      return tools.call(name, args, signal);
+      let sent = false;
+      const answer = await tools.call(name, args, signal, () => (sent = true));
+      // 감독에 싣지 못했거나 게시 전에 거절된 답은 사람에게 가지 않았다.
+      if (!sent || notPosted(answer)) uncount?.();
+      return answer;
     });
   }
 

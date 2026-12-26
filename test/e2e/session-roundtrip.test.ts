@@ -308,6 +308,15 @@ test("사용 한도: 앞 턴의 끝 훅이 그 턴 도중에 다시 와도 그 �
   expect(s.sessions()).toBe(1);
 }, 60_000);
 
+test("게시 전에 거절된 답만 있고 오류로 끝난 턴: 그 말에 실패를 알리는 글이 한 번 나간다", async () => {
+  const s = await podSession();
+  const [start, end] = failedTurn("rate_limit");
+  const input = await s.say([start!, ["request_reply", { text: "" }], end!]);
+  expect(textOf(modelResults(s.w).find((r) => r.name === "request_reply"))).toMatchObject({ outcome: "refused", reason: "malformed_argument" });
+  expect(input.text).toBe("지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.");
+  expect(replies(s.sup, input.jobId)).toBe(1);
+}, 60_000);
+
 test("세션 파드 교체와 감독 재시작이 겹침: 새 세대의 깨짐 보고와 복원의 unknown_running이 함께 있어도 정지는 하나이고 새 세션도 하나다", async () => {
   const s = await answeredSession();
   await s.removePod();

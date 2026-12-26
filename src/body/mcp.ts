@@ -26,7 +26,7 @@
 // - TURN_END: 이미 끝난 턴이나 지금 턴이 아닌 턴의 끝은 버린다. 같은 훅이 두 번 오거나 늦게 와서 도는 턴의 표시를 지우거나 제어에 그 턴이 끝났다고
 //   알리지 않게 한다. 버린 탓에 끝을 알리지 못한 턴은 제어가 기다린 뒤 까닭 모름으로 다룬다(src/session/input.ts).
 // - TURN_END(Stop): 이번 턴의 답 호출이 0번이고 아직 되돌리지 않았으면 block으로 한 번 되돌린다. 호출은 답을 받은 때가 아니라 온 때 센다:
-//   실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리면 두 번 답한다.
+//   실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리면 두 번 답한다. 게시 전 거절이 확실한 호출(notPosted)만 그 답을 받은 때 도로 뺀다.
 //   함정: 턴 도중에 연결기가 죽으면 Claude Code는 이 훅을 부르며 새로 띄우고(2.1.348 실측), 새 연결기는 앞 호출을 모른다. 그래서 뜬 뒤 턴의
 //   시작도 끝도 보지 못했으면 되돌리지 않는다. 새 연결기가 그 턴에 또 들어온 입력의 TURN_START를 받으면 시작을 본 것으로 알아 되돌릴 수 있다.
 // - TURN_END(StopFailure): Claude Code는 이 훅의 답을 무시하고 그 턴을 다시 하지 않는다. 모델이 답할 수 없으므로, 답 호출이 0번이면 연결기가
@@ -40,7 +40,7 @@ import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
-import { encodeToolRequest, supervisorFailure, TOOL_NAMES, TOOLS, type ToolError, type ToolName, type ToolReply } from "../session/tool-wire.ts";
+import { encodeToolRequest, notPosted, supervisorFailure, TOOL_NAMES, TOOLS, type ToolError, type ToolName, type ToolReply } from "../session/tool-wire.ts";
 import { encodeTurnReport, EndedTurns, FAILURE_KINDS, FAILURE_NOTICES, TURN_REPORT, type TurnReport } from "../session/turn-report.ts";
 import { callTool } from "./socket.ts";
 
@@ -77,7 +77,7 @@ export function createMcpServer(deps: McpDeps) {
   const answer = (id: Id | null, result: unknown) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, result }));
   const error = (id: Id | null, code: number, message: string) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }));
 
-  // 이번 턴의 prompt_id(훅이 아직 알리지 않았으면 undefined), 끝난 턴의 prompt_id, 이번 턴에 온 답 호출 수와 되돌렸는지.
+  // 이번 턴의 prompt_id(훅이 아직 알리지 않았으면 undefined), 끝난 턴의 prompt_id, 이번 턴에 온 답 호출 수(게시 전에 거절된 것은 뺀다)와 되돌렸는지.
   let turn: string | undefined;
   const ended = new EndedTurns();
   let marks = { replies: 0, nudged: false };
@@ -150,9 +150,10 @@ export function createMcpServer(deps: McpDeps) {
     return (reporting = reporting.then(send, send));
   }
 
-  // 호출 하나를 제어에 넘기고 결과 이름을 남긴다. 돌려주는 것은 모델에게 줄 MCP 결과다.
-  async function forward(name: string, bytes: Uint8Array) {
+  // 호출 하나를 제어에 넘기고 결과 이름을 남긴다. 돌려주는 것은 모델에게 줄 MCP 결과다. uncount는 게시 전 거절이 확실할 때 부른다.
+  async function forward(name: string, bytes: Uint8Array, uncount: () => void = () => {}) {
     const reply = await deps.call(name, bytes);
+    if (notPosted(reply)) uncount();
     if (reply.kind === "error") {
       deps.log(`도구 ${name}: ${reply.code}`);
       return toolError(reply.code);
@@ -174,18 +175,23 @@ export function createMcpServer(deps: McpDeps) {
       deps.log("모르는 도구 호출을 거절했다");
       return error(id, RPC.params, "unknown tool");
     }
-    if (name === REPLY_TOOL) marks.replies += 1;
+    // 답이 온 때는 다른 턴일 수 있어, 센 턴의 표시를 쥐고 그것만 고친다.
+    const asked = name === REPLY_TOOL ? marks : { replies: 0 };
+    asked.replies += 1;
+    const uncount = () => void (asked.replies -= 1);
     if (!isRecord(args)) {
+      uncount();
       deps.log(`도구 ${name}: 인자가 객체가 아니다`);
       return error(id, RPC.params, "arguments must be an object");
     }
     const bytes = new TextEncoder().encode(JSON.stringify(args));
     if (bytes.length > VALUE_MAX_BYTES) {
       bytes.fill(0);
+      uncount();
       deps.log(`도구 ${name}: too_large`);
       return answer(id, toolError("too_large"));
     }
-    answer(id, await forward(name, bytes));
+    answer(id, await forward(name, bytes, uncount));
   }
 
   // 받은 줄 하나. tools/call은 답을 기다리는 동안 다음 줄을 막지 않도록 부른 쪽이 기다리지 않아도 된다.

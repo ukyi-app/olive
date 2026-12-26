@@ -1681,3 +1681,20 @@ test("실패 글(실제 연결기와 본체 포트): 실은 뒤 연결이 끊긴
   await until(() => f.textsTo(b).length === 1, 10_000);
   expect(f.textsTo(a)).toEqual([FAILURE_NOTICES.limit]);
 }, 30_000);
+
+test("실패 글(실제 본체 포트): 게시 전에 거절된 답 호출만 있었던 말에는 글을 내고, 게시됐을 수 있는 거절이 있었으면 내지 않는다", async () => {
+  for (const [reason, expected] of [["malformed_argument", [FAILURE_NOTICES.limit]], ["front_door_refused", []]] as const) {
+    const f = await failing();
+    const a = await f.talk();
+    f.supervisor.outcome = null;
+    const call = f.reply("답");
+    await until(() => f.letters.length === 1, 10_000);
+    f.letters[0]!.answer("refused", reason);
+    await call;
+    f.supervisor.outcome = "ok";
+    await f.report("rate_limit");
+    const { d: b } = await f.put();
+    await until(() => f.textsTo(b).length === 1, 10_000);
+    expect(f.textsTo(a).slice(1), reason).toEqual([...expected]);
+  }
+}, 60_000);
