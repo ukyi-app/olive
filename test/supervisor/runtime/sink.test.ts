@@ -814,7 +814,7 @@ const code = async (file: string) =>
 const writeFrameCalls = (source: string) => [...source.matchAll(/(?<![\w$])writeFrame\s*\((?![^)\n]*\)\s*:)/g)].length;
 
 describe("정적", () => {
-  test("src/에서 writeFrame을 부르는 파일은 runtime/sink.ts(한 자리)와 자격 값·질문 보내기(dispatch/credential-send.ts·brief-send.ts)뿐이다", async () => {
+  test("src/에서 writeFrame을 부르는 파일은 runtime/sink.ts(한 자리)와 자격 값·질문 보내기(dispatch/credential-send.ts·brief-send.ts)·묶음 보내기(bundle-send.ts)뿐이다", async () => {
     const callers: Record<string, number> = {};
     for (const file of await list("src/**/*.ts")) {
       const count = writeFrameCalls(await code(file));
@@ -827,7 +827,9 @@ describe("정적", () => {
     expect(callers["src/supervisor/dispatch/tool-calls.ts"]).toBe(2);
     // 질문 보내기는 값 틀 하나를 넘기는 한 자리다(dispatch/brief-send.md).
     expect(callers["src/supervisor/dispatch/brief-send.ts"]).toBe(1);
-    const named = new Set([SINK, "src/supervisor/dispatch/credential-send.ts", "src/supervisor/dispatch/brief-send.ts", "src/supervisor/dispatch/session-input.ts", "src/supervisor/dispatch/tool-calls.ts"]);
+    // 묶음 보내기는 조각 틀을 하나씩 넘기는 한 자리다(dispatch/bundle-send.md).
+    expect(callers["src/supervisor/dispatch/bundle-send.ts"]).toBe(1);
+    const named = new Set([SINK, "src/supervisor/dispatch/credential-send.ts", "src/supervisor/dispatch/brief-send.ts", "src/supervisor/dispatch/bundle-send.ts", "src/supervisor/dispatch/session-input.ts", "src/supervisor/dispatch/tool-calls.ts"]);
     expect(Object.keys(callers).filter((file) => !named.has(file))).toEqual([]);
     // 대조군: 선언은 세지 않고 호출은 센다.
     expect(writeFrameCalls("  writeFrame(connection: number, principal: string, frame: Uint8Array, options: WriteFrameOptions): WriteFrameResult {")).toBe(0);
