@@ -20,6 +20,8 @@ export const PAGE_MAX_BYTES = 256 * 1024;
 export const MAX_PAGES = 5;
 const UPSTREAM_WAIT_MS = 5_000;
 const TOTAL_WAIT_MS = 7_000;
+// kubelet이 준비 확인을 기다리는 시간의 기본값.
+const READY_WAIT_MS = 1_000;
 // API 서버의 continue 값은 etcd 정리 주기(기본 5분)가 지나면 쓸 수 없다.
 const CURSOR_TTL_MS = 5 * 60_000;
 const MAX_CURSORS = 256;
@@ -249,7 +251,7 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
   const server = createServer({ maxHeaderSize: 32 * 1024 }, (req: IncomingMessage, res: ServerResponse) => {
     // kubelet은 파드 주소를 Host로 부른다. 이 답에는 준비 여부뿐이라 Host를 보지 않는다.
     if (req.method === "GET" && req.url === READY_PATH) {
-      void upstream.ready().then((ready) => res.writeHead(ready ? 200 : 503, { "content-type": "text/plain" }).end(ready ? "ok" : "not ready"));
+      void upstream.ready(AbortSignal.timeout(Math.min(READY_WAIT_MS, upstreamWaitMs))).then((ready) => res.writeHead(ready ? 200 : 503, { "content-type": "text/plain" }).end(ready ? "ok" : "not ready"));
       return;
     }
     const gone = new AbortController();
