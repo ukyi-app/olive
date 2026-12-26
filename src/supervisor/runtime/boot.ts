@@ -1140,7 +1140,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 후보 내용 조회의 답. 묻기 상한이 프로세스 전체 값이라 연결마다 만들지 않는다. 기록은 갈래 이름뿐이다(내용·digest 없음).
       const candidates = ledgerCandidates({
         ledger,
-        backend: backend.backend,
+        backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }),
         gate: candidateIntake,
         now: ledgerClock,
         observe: (note) => log("frontdoor_candidate", note.kind === "limited" ? { kind: note.kind } : { kind: note.kind, cause: note.cause }),
