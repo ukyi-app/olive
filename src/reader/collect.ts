@@ -57,8 +57,8 @@ class Stop extends Error {
   }
 }
 
-// 응답을 읽는 함수를 받아, 요청 하나를 보내고 읽은 값을 돌려준다.
-type Api = <T>(path: `/${string}`, read: (value: unknown) => T, accept?: string) => Promise<T>;
+// 응답을 읽는 함수를 받아, 요청 하나를 보내고 읽은 값을 돌려준다. hasNext는 목록에 다음 쪽이 있는지다.
+type Api = <T>(path: `/${string}`, read: (value: unknown, hasNext: boolean) => T, accept?: string) => Promise<T>;
 
 export async function collect(target: Target, proxy: string, signal: AbortSignal, { limits = COLLECT_LIMITS, ca }: { readonly limits?: GetLimits; readonly ca?: string } = {}): Promise<Collected> {
   const deadline = performance.now() + limits.deadlineMs;
@@ -69,7 +69,7 @@ export async function collect(target: Target, proxy: string, signal: AbortSignal
     requests++;
     const got = await getPublic(`https://api.github.com${path}`, { proxy, headers, ca, limits: { ...limits, deadlineMs } }, signal);
     if (!got.ok) throw rateLimit(got.code, got.headers) ?? new Stop(got.reason, got.code);
-    const answer = settle(() => ({ value: read(decodeLargeJson(got.bytes)) }));
+    const answer = settle(() => ({ value: read(decodeLargeJson(got.bytes), hasNextPage(got.headers)) }));
     if (!answer.ok) throw new Stop("response_invalid", answer.reason);
     return answer.value;
   };
@@ -94,6 +94,9 @@ function targetOf(raw: unknown): Target {
   if (pathProblem(path) === "path_invalid") throw new Stop("target_invalid");
   return { kind, ...place, commit: matching(rest.commit, GIT_SHA), path };
 }
+
+// 다음 쪽이 있는지만 본다. 거기 적힌 주소는 쓰지 않고, <> 안의 글이 rel로 읽히지 않게 지운다.
+const hasNextPage = (headers: Headers): boolean => /;\s*rel="next"/.test((headers.get("link") ?? "").replaceAll(/<[^>]*>/g, ""));
 
 function rateLimit(code: string | null, headers: Headers | null): Stop | null {
   if (headers === null || (code !== "403" && code !== "429")) return null;
@@ -175,16 +178,17 @@ async function collectPull({ repository, repository_id, number }: Target & { kin
     let seen = 0;
     let more = total !== 0;
     for (let page = 1; more && page <= PAGES_MAX; page++) {
-      const items = await api(`${path}?per_page=${PAGE_ITEMS}&page=${page}`, (value) => listOf(value).map(read));
+      // 쪽이 짧아도 다음 쪽이 있을 수 있어 길이로 끝을 정하지 않는다.
+      const { items, hasNext } = await api(`${path}?per_page=${PAGE_ITEMS}&page=${page}`, (value, hasNext) => ({ items: listOf(value).map(read), hasNext }));
       for (const item of items) {
         seen++;
         if (item === "not_given") bag.omit({ part, at: seen, count: 1, bytes: null, reason: item });
         else if (item !== "empty") bag.add(part, seen, item);
       }
-      more = items.length >= PAGE_ITEMS;
+      more = hasNext;
     }
-    const left = total === null ? (more ? null : 0) : Math.max(0, total - seen);
-    if (left !== 0) bag.omit({ part, at: seen + 1, count: left, bytes: null, reason: more ? "page_limit" : "not_given" });
+    const left = Math.max(0, (total ?? 0) - seen) || null;
+    if (more || left !== null) bag.omit({ part, at: seen + 1, count: left, bytes: null, reason: more ? "page_limit" : "not_given" });
   }
 
   const again = await api(pullPath, pullOf);

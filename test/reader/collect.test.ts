@@ -4,11 +4,11 @@ import { BATCH_MAX_BYTES, readBatch, SOURCES_MAX } from "../../src/reader/batch.
 import { collect, COLLECT_LIMITS, REQUESTS_MAX, type Target } from "../../src/reader/collect.ts";
 import { decodeJson, decodeLargeJson, settle } from "../../src/reader/strict.ts";
 import { list, readText } from "../files.ts";
-import { CA, changed, close, contents, github, inline, PROXY, pullAnswers, remark, REPOSITORY, REPOSITORY_ID } from "./github.ts";
+import { type Answer, CA, changed, close, contents, FILE_PATH, github, inline, paged, PROXY, pullAnswers, remark, REPOSITORY, REPOSITORY_ID } from "./github.ts";
 import { COMMIT, encode } from "./support.ts";
 
 const PULL: Target = { kind: "pull_request", repository: REPOSITORY, repository_id: REPOSITORY_ID, number: 7 };
-const FILE: Target = { kind: "file", repository: REPOSITORY, repository_id: REPOSITORY_ID, commit: COMMIT, path: "docs/a b#?.md" };
+const FILE: Target = { kind: "file", repository: REPOSITORY, repository_id: REPOSITORY_ID, commit: COMMIT, path: FILE_PATH };
 
 beforeEach(() => void Object.assign(github, { answer: pullAnswers(), requests: [], connects: [] }));
 afterAll(close);
@@ -144,6 +144,56 @@ test("수집: 아주 많은 댓글과 파일에서도 요청은 상한까지만 
   expect((await collected()).omitted).toEqual([{ part: "comments", at: 2, count: 2, bytes: null, reason: "not_given" }]);
 });
 
+test("수집: 다음 쪽은 Link에 있을 때만 정해진 주소로 부르고, 상한에서 남으면 page_limit을 남긴다", async () => {
+  const empty = (length: number) => Array.from({ length }, () => remark(""));
+  const pages = (list: string, ...answers: readonly (readonly unknown[] | Response)[]): Answer => {
+    const rest = pullAnswers({ pull: { comments: 1 } });
+    return (path, page) => {
+      if (!path.endsWith(list)) return path.endsWith("issues/7/comments") ? [remark("댓글")] : rest(path, page);
+      const answer = answers[page - 1]!;
+      return answer instanceof Response ? answer : paged(answer, page, page < answers.length);
+    };
+  };
+  const asked = (list: string) => github.requests.map(({ url }) => url).filter((url) => url.includes(list));
+  const reviewsUrl = (page: number) => `https://api.github.com/repos/${REPOSITORY}/pulls/7/reviews?per_page=100&page=${page}`;
+  const last = { part: "reviews", count: null, bytes: null, reason: "page_limit" };
+
+  github.answer = pages("/reviews", empty(99), [remark("둘째 쪽")]);
+  const short = await collected();
+  expect(short.batch.sources.map(({ text }) => text)).toEqual(["제목\n\n본문", "둘째 쪽", "댓글"]);
+  expect(short.omitted).toEqual([]);
+  expect(asked("/reviews")).toEqual([reviewsUrl(1), reviewsUrl(2)]);
+
+  // 상한에서 끝난 것과 남은 것, 짧은 쪽으로 상한에 닿은 것.
+  for (const [answers, omitted] of [
+    [[empty(100), empty(100)], []],
+    [[empty(100), empty(100), empty(1)], [{ ...last, at: 201 }]],
+    [[empty(3), empty(2), empty(1)], [{ ...last, at: 6 }]],
+  ] as const) {
+    github.requests = [];
+    github.answer = pages("/reviews", ...answers);
+    expect((await collected()).omitted).toEqual(omitted as never);
+    expect(asked("/reviews")).toEqual([reviewsUrl(1), reviewsUrl(2)]);
+  }
+
+  // PR이 말한 수를 이미 채웠어도 다음 쪽이 있으면 남은 수를 모른다.
+  github.answer = pages("/issues/7/comments", [remark("c")], [remark("c")], []);
+  expect((await collected()).omitted).toEqual([{ ...last, part: "comments", at: 3 } as never]);
+
+  for (const [link, calls] of [
+    ['<https://example.com/evil?page=9>; rel="next"', 2],
+    ['<https://api.github.com/a?page=1>; rel="prev", <https://api.github.com/a?page=2>; rel="next"', 2],
+    ['<https://api.github.com/a?page=1>; rel="prev", <https://api.github.com/a?page=1>; rel="first"', 1],
+    ['<https://api.github.com/a?x=;rel="next">; rel="last"', 1],
+  ] as const) {
+    github.requests = [];
+    github.answer = pages("/reviews", Response.json([], { headers: { link } }), []);
+    // 리뷰 말고는 PR 두 번과 댓글 한 번이다.
+    expect([link, (await collected()).requests]).toEqual([link, calls + 3]);
+    expect([link, asked("/reviews")]).toEqual([link, [1, 2].slice(0, calls).map(reviewsUrl)]);
+  }
+});
+
 test("수집: 모으는 사이에 머리가 바뀌었거나 다른 저장소면 통째로 버린다", async () => {
   github.answer = pullAnswers({ comments: [remark("글")], last: { head: { sha: "b".repeat(40) } } });
   expect(await why()).toEqual(["moved", null]);
@@ -208,7 +258,8 @@ test("수집: 시간의 상한은 요청 하나가 아니라 모두를 더해 �
   const slow = (path: string, page: number) => new Response(new ReadableStream({
     async start(controller) {
       await Bun.sleep(150);
-      controller.enqueue(encode(answer(path, page)));
+      const value = answer(path, page);
+      controller.enqueue(encode(value instanceof Response ? await value.text() : value));
       controller.close();
     },
   }));
@@ -248,7 +299,7 @@ test("수집: 받을 수 없는 파일은 까닭의 이름으로 끝난다", asy
     ["저장소 밖을 가리키는 링크", { type: "symlink", target: "../x" }, ["not_a_file", null]],
     ["저장소 안의 파일을 가리키는 링크", contents("대상 파일의 글", { sha: gitBlobSha(Buffer.from("docs/target.md")) }), ["not_a_file", "blob_mismatch"]],
     ["하위 모듈", { type: "submodule", submodule_git_url: "git://example.org/x" }, ["not_a_file", null]],
-    ["내용을 비워 보낸 큰 파일", { type: "file", size: 2_000_000, sha: COMMIT, encoding: "none", content: "" }, ["too_large", null]],
+    ["내용을 비워 보낸 큰 파일", { type: "file", path: FILE_PATH, size: 2_000_000, sha: COMMIT, encoding: "none", content: "" }, ["too_large", null]],
     ["묶음에 들지 않는 파일", contents("a".repeat(BATCH_MAX_BYTES)), ["too_large", "too_large"]],
     ["글이 아닌 파일", contents(new Uint8Array([0xff, 0xfe])), ["not_text", null]],
     ["크기가 다른 내용", contents("글", { size: 4 }), ["response_invalid", "size_mismatch"]],

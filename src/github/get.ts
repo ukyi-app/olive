@@ -15,8 +15,8 @@ export type GetRejection =
   | "redirected" | "not_found" | "http_rejected" | "encoded" | "too_large"
   | "unavailable" | "network" | "timed_out" | "cancelled";
 
-// code는 HTTP 상태나 오류 코드다. headers는 응답의 머리를 보고 거절했을 때만 있다.
-export type Got = { readonly ok: true; readonly bytes: Uint8Array } | { readonly ok: false; readonly reason: GetRejection; readonly code: string | null; readonly headers: Headers | null };
+// code는 HTTP 상태나 오류 코드다. 거절의 headers는 응답의 머리를 보고 거절했을 때만 있다.
+export type Got = { readonly ok: true; readonly bytes: Uint8Array; readonly headers: Headers } | { readonly ok: false; readonly reason: GetRejection; readonly code: string | null; readonly headers: Headers | null };
 const rejected = (reason: GetRejection, code: string | null = null, headers: Headers | null = null) => ({ ok: false, reason, code, headers }) as const;
 
 class Refusal extends Error {
@@ -60,7 +60,7 @@ export async function getPublic(url: `https://${"api" | "codeload"}.github.com/$
       signal: AbortSignal.any([signal, stop.signal]),
     });
     checkResponse(response, limits.bytes);
-    return { ok: true, bytes: await readBody(response, limits.bytes) };
+    return { ok: true, bytes: await readBody(response, limits.bytes), headers: response.headers };
   } catch (error) {
     if (error instanceof Refusal) return rejected(error.reason, error.code, error.headers);
     if (signal.aborted) return rejected("cancelled");

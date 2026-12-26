@@ -9,7 +9,7 @@ const certificate = pki.supervisor({ dns: ["api.github.com"] });
 export const CA = pki.ca.pem;
 export const [REPOSITORY, REPOSITORY_ID] = ["acme/smoke", 42];
 
-type Answer = (path: string, page: number) => unknown;
+export type Answer = (path: string, page: number) => unknown;
 // 값이면 JSON으로, 바이트나 Response면 그대로 답한다.
 export const github = { answer: (() => null) as Answer, requests: [] as { method: string; url: string; headers: Record<string, string> }[], connects: [] as string[] };
 
@@ -54,10 +54,18 @@ export const changed = (patch: string | undefined, more: object = {}) => ({
   ...(patch === undefined ? {} : { patch }),
   ...more,
 });
+export const FILE_PATH = "docs/a b#?.md";
 export const contents = (text: string | Uint8Array, more: object = {}) => {
   const bytes = Buffer.from(text);
   // GitHub는 base64를 60자마다 줄바꿈한다.
-  return { type: "file", encoding: "base64", size: bytes.length, sha: gitBlobSha(bytes), content: bytes.toString("base64").replaceAll(/.{60}/g, "$&\n"), ...more };
+  return { type: "file", path: FILE_PATH, encoding: "base64", size: bytes.length, sha: gitBlobSha(bytes), content: bytes.toString("base64").replaceAll(/.{60}/g, "$&\n"), ...more };
+};
+
+// 다음 쪽이 있으면 Link에 적는다. GitHub는 거기에 이름 대신 숫자 ID로 된 주소를 쓴다.
+export const paged = (items: readonly unknown[], page: number, hasNext: boolean): Response => {
+  const link = (to: number, rel: string) => `<https://api.github.com/repositories/${REPOSITORY_ID}/list?per_page=100&page=${to}>; rel="${rel}"`;
+  const links = [...(page > 1 ? [link(page - 1, "prev")] : []), ...(hasNext ? [link(page + 1, "next"), link(page + 1, "last")] : []), ...(page > 1 ? [link(1, "first")] : [])];
+  return Response.json(items, { headers: links.length === 0 ? {} : { link: links.join(", ") } });
 };
 
 interface Pull {
@@ -74,9 +82,9 @@ export function pullAnswers({ reviews = [], review_comments = [], comments = [],
   const lists: Readonly<Record<string, readonly unknown[]>> = { "pulls/7/reviews": reviews, "pulls/7/comments": review_comments, "issues/7/comments": comments, "pulls/7/files": files };
   return (path, page) => {
     const list = lists[path.replace(`/repos/${REPOSITORY}/`, "")];
-    if (list !== undefined) return list.slice((page - 1) * 100, page * 100);
+    if (list !== undefined) return paged(list.slice((page - 1) * 100, page * 100), page, list.length > page * 100);
     return {
-      ...{ title: "제목", body: "본문", author_association: "CONTRIBUTOR", score: 0.5, head: { sha: COMMIT, repo: null }, base: { repo: { id: REPOSITORY_ID } } },
+      ...{ number: 7, title: "제목", body: "본문", author_association: "CONTRIBUTOR", score: 0.5, head: { sha: COMMIT, repo: null }, base: { repo: { id: REPOSITORY_ID } } },
       ...{ comments: comments.length, review_comments: review_comments.length, changed_files: files.length },
       ...pull,
       ...(reads++ > 0 ? last : {}),

@@ -26,5 +26,5 @@ export async function fetchArchive({ repository, commit, proxy }: SourceRequest,
   if (!REPOSITORY.test(repository)) return rejected("repository_invalid");
   if (!GIT_SHA.test(commit)) return rejected("commit_invalid");
   const got = await getPublic(`https://codeload.github.com/${repository}/tar.gz/${commit}`, { proxy, limits, ca }, signal);
-  return got.ok ? got : rejected(got.reason, got.code);
+  return got.ok ? { ok: true, bytes: got.bytes } : rejected(got.reason, got.code);
 }
