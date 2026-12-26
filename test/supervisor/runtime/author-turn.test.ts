@@ -1,0 +1,215 @@
+// 작성과 진단이 작업자 자리 하나를 나눠 쓸 때의 차례: 실제 임시 장부, 실제 질문 보관소, 실제 배정 전 사실, 실제 배정 박자로 여러 박자를 돌린다.
+// 가짜는 시계, 붙어 있는 실행기, 자격 참조, 보내기다. 기한과 예산은 종단 시험(test/e2e/author-roundtrip.test.ts)과 같은 숫자다.
+import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { TARGETS } from "../../../src/author/request.ts";
+import { executorName, sealEnvelope } from "../../../src/contract/v1/index.ts";
+import type { Run } from "../../../src/ledger/index.ts";
+import { type AssignLoopLedger, type AssignLoopPolicy, type AssignLoopPorts, assignAndStartTick } from "../../../src/supervisor/dispatch/assign-loop.ts";
+import { AUTHOR_PURPOSE, authorFactSource, withAuthor } from "../../../src/supervisor/runtime/author-assign.ts";
+import { DIAGNOSIS_PURPOSE, diagnosisFactSource, withDiagnosis } from "../../../src/supervisor/runtime/diagnosis-assign.ts";
+import { briefReader } from "../../../src/supervisor/runtime/tools-adapter.ts";
+import type { Origin } from "../../../src/supervisor/scheduler/queue.ts";
+import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
+import { storeBrief } from "../../../src/supervisor/scheduler/result-store.ts";
+import type { Candidate } from "../../../src/supervisor/transport/connections.ts";
+import { digest, from, id, must, NOW, open, ready, tempDir, tempPath } from "../../ledger/helpers.ts";
+import { executorKey } from "./boot-world.ts";
+
+const MINUTE = 60_000;
+const DIAGNOSIS_MS = 7 * MINUTE;
+const AUTHOR_MS = 45 * MINUTE;
+const AUTHOR = { assignDeadlineMs: AUTHOR_MS, runTokens: 100_000 };
+const SMOKE = TARGETS["homelab-smoke"];
+const REQUEST = JSON.stringify({ format: "olive-author-request/v1", repository: SMOKE.repository, base_commit: "c".repeat(40), base_tree: "d".repeat(40), request: "README의 인사말을 고친다" });
+type Name = "diagnosis" | "code_author";
+const ROWS = {
+  diagnosis: { target: "diagnosis", role: "diagnosis", instance: "0", storage: "store-a", keyId: "key-d", active: true },
+  code_author: { target: "author", role: "code_author", instance: "1", storage: "store-b", keyId: "key-a", active: true },
+} as const;
+const executorOf = (role: Name) => executorName(role, ROWS[role].instance, ROWS[role].storage);
+const connection = (role: Name, number: number): Candidate => ({
+  connection: number,
+  target: ROWS[role].target,
+  principal: { kind: "worker_executor", role, instance: ROWS[role].instance, storage: ROWS[role].storage },
+  keyId: ROWS[role].keyId,
+  hello: { profile_revision: "profile-1", policy_revision: "policy-1" },
+});
+const originOf = (source: string): Origin | undefined => (source === "admin" || source === "alert" ? source : undefined);
+
+// registered는 등록표에 활성으로 있는 실행기다. 작성은 설정과 활성 등록이 모두 있을 때만 켠다(조립과 같은 조건).
+function policyOf(author: boolean, registered: readonly Name[] = ["diagnosis", "code_author"]): AssignLoopPolicy {
+  const base = withDiagnosis(
+    {
+      assignment: {
+        allowed: [{ target: "diagnosis", roles: ["diagnosis"] }, { target: "author", roles: ["code_author"] }],
+        registrations: registered.map((role) => ROWS[role]),
+        expected: { profile_revision: "profile-1", policy_revision: "policy-1" },
+      },
+      accounts: [{ account: "acct-a", method: "subscription" }],
+      plans: [],
+      queue: { alertMaxWaitMs: MINUTE, requestBudget: { admin: 0, alert: 0 } },
+      originOf,
+    },
+    { programLimitMs: 5 * MINUTE, assignDeadlineMs: DIAGNOSIS_MS, runTokens: 200_000, outputTokens: 12_000, queryLimit: 60, requestTokens: 200_000, briefProfile: "profile-1" },
+  );
+  return author ? withAuthor(base, AUTHOR) : base;
+}
+
+function world() {
+  const time = { at: NOW };
+  const ledger = ready(open(tempPath(), { clock: () => time.at }));
+  const made = createFileResultBackend({ dir: tempDir(), maxRecordBytes: 20_480 });
+  if (made.status !== "ok") throw new Error("보관소");
+  const read = briefReader(ledger, made.backend);
+  const diagnosis = diagnosisFactSource(ledger, read, () => time.at);
+  const author = authorFactSource(ledger, read, () => time.at, originOf);
+  const signing = executorKey().privateKey;
+  // 박자가 부른 장부 연산의 차례와, 박자가 맡기지 않을 실행기.
+  const called: string[] = [];
+  const withheld: string[] = [];
+  const startIds = new Map<string, string>();
+  let override: Partial<AssignLoopLedger> = {};
+  const port = (name: keyof AssignLoopLedger) =>
+    ((...args: unknown[]) => {
+      called.push(name);
+      if (name === "startRun") startIds.set((args[0] as { runId: string }).runId, (args[0] as { requestId: string }).requestId);
+      return ((override[name] ?? ledger[name].bind(ledger)) as (...given: unknown[]) => unknown)(...args);
+    }) as never;
+  const ports: AssignLoopPorts = {
+    ledger: {
+      listWaitingToolRequests: port("listWaitingToolRequests"),
+      assignToolRequest: port("assignToolRequest"),
+      queueView: port("queueView"),
+      listRuns: port("listRuns"),
+      slotHolds: port("slotHolds"),
+      listInputs: port("listInputs"),
+      startRun: port("startRun"),
+      markStartDispatch: port("markStartDispatch"),
+      recordStopInstruction: port("recordStopInstruction"),
+    },
+    intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
+    connections: { candidates: () => ({ known: true, value: [connection("diagnosis", 1), connection("code_author", 2)] }) },
+    withheld: { executors: () => ({ known: true, value: [...withheld] }) },
+    facts: { facts: (request) => (request.role === "code_author" ? author : diagnosis).facts(request) },
+    credentials: { reference: async () => ({ known: true, credential: { account: "acct-a", method: "subscription", revision: "cred-1", digest: digest("credential") } }) },
+    random: { bytes: (length) => crypto.getRandomValues(new Uint8Array(length)) },
+    signer: { seal: (input) => sealEnvelope(input, signing) },
+    sink: { send: async () => "sent" },
+  };
+  const input = (source = "admin", expiresAt = NOW + 120 * MINUTE) => {
+    const owner = id();
+    must(ledger.enqueueInput({ requestId: owner, source, sourceRef: { ref: `inbox/${owner}`, expiresAt }, receivedAt: time.at }));
+    return owner;
+  };
+  // 부탁마다 시각이 1ms씩 는다: 대기 목록은 같은 입력 안에서 적은 시각의 차례다.
+  const ask = (role: Name, owner = input()) => {
+    time.at += 1;
+    const purpose = role === "code_author" ? AUTHOR_PURPOSE : DIAGNOSIS_PURPOSE;
+    const retryKey = `start_worker:${owner}:${purpose}`;
+    const body = new TextEncoder().encode(role === "code_author" ? REQUEST : "왜 다시 떴나");
+    const kept = storeBrief(made.backend, { owner, retryKey, body, now: time.at, expiresAt: NOW + 120 * MINUTE });
+    if (kept.status !== "stored") throw new Error(kept.status);
+    must(ledger.recordToolRequest({ ref: id(), owner, dedupeKey: retryKey, role, purpose, sourceRef: kept.ref, inputDigest: createHash("sha256").update(body).digest("hex"), sessionId: "session-1", callId: id(), now: time.at }));
+    return owner;
+  };
+  const runs = (): Run[] => {
+    const all = ledger.listRuns();
+    if (!all.known) throw new Error("실행");
+    return all.value;
+  };
+  const beat = async (policy: AssignLoopPolicy) => {
+    called.length = 0;
+    const result = await assignAndStartTick(ports, policy, (time.at += 1));
+    if (result.kind !== "ran") throw new Error(JSON.stringify(result));
+    return result;
+  };
+  // 그 역할의 도는 실행을 실패로 끝내고 자리를 놓는다.
+  const finish = (role: Name) => {
+    const run = runs().find((row) => row.role === role && row.state === "preparing")!;
+    must(ledger.applyReceipt({ action: "receipt_accepted", instruction: "task_start", receiptId: id(), runId: run.runId, instructionRequestId: startIds.get(run.runId)!, bodyDigest: digest(`accepted:${run.runId}`), now: time.at }, from(run)));
+    must(ledger.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId: run.runId, exit: "failed", bodyDigest: digest(run.runId), now: time.at }, from(run)));
+    const finalize = id();
+    must(ledger.recordFinalizeInstruction({ runId: run.runId, requestId: finalize, stopGeneration: 0, now: time.at, outcome: "failed", resultDigest: null, storedAt: time.at }));
+    must(ledger.applyReceipt({ action: "receipt_cleaned", receiptId: id(), runId: run.runId, instructionRequestId: finalize, bodyDigest: digest(finalize), now: time.at }, from(run)));
+  };
+  return {
+    ledger, time, called, withheld, input, ask, beat, finish, runs,
+    wrap: (over: Partial<AssignLoopLedger>) => void (override = over),
+    states: () => runs().map(({ role, state }) => [role, state]),
+    waiting: () => {
+      const rows = ledger.listWaitingToolRequests();
+      if (!rows.known) throw new Error("대기");
+      return rows.value.map(({ role }) => role);
+    },
+  };
+}
+
+describe("작성을 끈 감독이 되살린 작성 대기 줄", () => {
+  // 켠 감독이 배정만 하고 시작을 적기 전에 멈춘 장부.
+  const assigned = async (role: Name = "code_author") => {
+    const w = world();
+    w.ask(role);
+    await w.beat(policyOf(true));
+    expect(w.states()).toEqual([[role, "queued"]]);
+    return w;
+  };
+
+  test("설정을 껐거나 지정된 실행기의 활성 등록이 빠졌으면 시작을 적지 않고 닫고, 진단은 배정되고 시작한다", async () => {
+    for (const [name, off] of [["설정", policyOf(false)], ["등록", policyOf(true, ["diagnosis"])]] as const) {
+      const w = await assigned();
+      const { runId } = w.runs()[0]!;
+      w.ask("diagnosis");
+      const { starts } = await w.beat(off);
+      expect([name, starts]).toEqual([name, [{ runId, outcome: "author_off", closed: true }]]);
+      expect(w.called).not.toContain("startRun");
+      await w.beat(off);
+      expect([name, w.states()]).toEqual([name, [["code_author", "not_started"], ["diagnosis", "preparing"]]]);
+    }
+  });
+
+  test("예산이 진단만의 한도를 넘어 시작 후보가 되지 못하는 줄도 닫는다", async () => {
+    const w = world();
+    w.ask("code_author");
+    const on = policyOf(true);
+    await w.beat({ ...on, plans: on.plans.map((plan) => (plan.role === "code_author" ? { ...plan, budgetLeft: 250_000 } : plan)) });
+    await w.beat(policyOf(false));
+    expect(w.states()).toEqual([["code_author", "not_started"]]);
+  });
+
+  test("켜진 감독은 닫지 않고 시작하고, 이미 시작을 적은 작성은 꺼도 그대로 둔다", async () => {
+    const w = await assigned();
+    await w.beat(policyOf(true));
+    expect(w.states()).toEqual([["code_author", "preparing"]]);
+    await w.beat(policyOf(false));
+    expect(w.states()).toEqual([["code_author", "preparing"]]);
+  });
+
+  test("닫기를 적지 못하면 시작하지 않고 다음 박자가 다시 닫는다", async () => {
+    const w = await assigned();
+    w.wrap({ recordStopInstruction: () => ({ ok: false, reason: "ledger_unwritable" }) as never });
+    expect((await w.beat(policyOf(false))).starts).toMatchObject([{ outcome: "author_off", closed: false }]);
+    expect(w.states()).toEqual([["code_author", "queued"]]);
+    w.wrap({});
+    await w.beat(policyOf(false));
+    expect(w.states()).toEqual([["code_author", "not_started"]]);
+  });
+
+  test("진단의 대기 줄은 실행기의 등록이 빠져도 전처럼 시작을 적는다", async () => {
+    const w = await assigned("diagnosis");
+    await w.beat(policyOf(false, []));
+    expect(w.states()).toEqual([["diagnosis", "preparing"]]);
+  });
+});
+
+test("작성을 켠 적 없는 감독은 대기한 진단 둘을 한 박자에 배정하고, 장부를 부르는 차례에 더하는 것이 없다", async () => {
+  const w = world();
+  w.ask("diagnosis");
+  w.ask("diagnosis");
+  const reads = ["listWaitingToolRequests", "queueView", "listRuns", "slotHolds", "listInputs"];
+  await w.beat(policyOf(false));
+  expect(w.called).toEqual([...reads, "assignToolRequest", "assignToolRequest"]);
+  await w.beat(policyOf(false));
+  expect(w.called).toEqual([...reads, "startRun", "markStartDispatch"]);
+  expect(w.states()).toEqual([["diagnosis", "preparing"], ["diagnosis", "queued"]]);
+});

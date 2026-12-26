@@ -78,7 +78,7 @@ async function scene({ bundles, oldSupervisor, spool, tap, wire, shift = { ms: 0
   const settings = baseSettings(path, results, {
     registry: { environment: "home", targets: [TARGET] },
     credentials: { ...base.credentials, revisionOf: () => "cred-1" },
-    assign: { ...base.assign, assignment: { ...base.assign.assignment, allowed: [TARGET], expected: { profile_revision: "profile-1", policy_revision: "policy-1" } }, queue: { alertMaxWaitMs: 60_000, requestBudget: { admin: 1_000_000, alert: 1_000_000 } }, originOf: () => "admin" },
+    assign: { ...base.assign, assignment: { ...base.assign.assignment, allowed: [TARGET], expected: { profile_revision: "profile-1", policy_revision: "policy-1" } }, plans: [{ role: "code_author", snapshotDigest: "b".repeat(64), budgetLeft: 5_000, runDurationMs: 600_000 }], queue: { alertMaxWaitMs: 60_000, requestBudget: { admin: 1_000_000, alert: 1_000_000 } }, originOf: () => "admin" },
     timing: { beatEveryMs: 20, beatWaitMs: 5_000, restoreStepWaitMs: 10_000, startupWaitMs: 10_000, stopWaitMs: 10_000 },
   });
   const deps: SupervisorDeps = {

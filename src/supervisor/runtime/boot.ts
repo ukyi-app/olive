@@ -394,7 +394,7 @@ function executorHolds(result: Extract<TickResult, { kind: "ran" }>): { readonly
   const out: { key: string; fields: LogFields }[] = [];
   for (const start of result.starts) {
     if (start.outcome === "withheld" && start.reason === "policy_mismatch") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.reason, executor: start.executorId } });
-    if (start.outcome === "policy_stale") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
+    if (start.outcome === "policy_stale" || start.outcome === "author_off") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
   }
   for (const request of result.requests) {
     if (request.outcome !== "skipped" || request.pick.kind !== "held" || request.pick.reason !== "no_executor") continue;

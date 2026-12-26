@@ -13,7 +13,7 @@
 //    장부의 미응답 지시로 한다).
 // 5. 맡기지 않을 실행기(withheld)에는 새 부탁을 잇지 않고, 그 실행기에 이미 배정된 대기 실행도 startRun 직전에 막는다.
 //    후보에서 빼기만 하면 이미 배정된 대기 실행은 장부 목록에서 따로 골라 시작되므로 두 자리 모두에서 본다.
-// 6. 줄의 정책 revision이 지금 기대와 다른 대기 실행은 시작하지 않고 닫는다.
+// 6. 줄의 정책 revision이 지금 기대와 다른 대기 실행과, 맡길 수 없게 된 작성의 대기 실행은 시작하지 않고 닫는다.
 //
 // 시작 판단은 쓰기 전에 읽은 장부 하나로 한다. 그래서 이번 박자에 이은 실행은 다음 박자의 읽기에서 시작 후보가 된다.
 // 잇기 뒤에 다시 읽으면 그 읽기가 모름일 때 이미 이은 박자에 "모르면 잇지 않는다"를 지킬 수 없다.
@@ -38,6 +38,8 @@ import { type Pick as PickResult, pickAssignment, type PickInput, type PreAssign
 import type { BriefDesk, BriefFailure } from "./brief-send.ts";
 import type { CredentialPort, InstructionSink, Random, Signer } from "./ports.ts";
 import { callAfterGate, holdBeatValid, type MarkFailure, sendInstruction } from "./send-gate.ts";
+
+const AUTHOR = "code_author" satisfies Role;
 
 // 장부 포트. 실제 장부(openLedger가 연 Ledger)가 그대로 맞는 꼴이다. markStartDispatch는 시작 봉투의 송신 표식이고,
 // startRun을 부른 그 장부 객체로 적는다(표식은 장부 열기마다 따로 센다).
@@ -166,6 +168,8 @@ export type StartOutcome =
   | { readonly runId: string; readonly outcome: "withheld"; readonly reason: WithheldReason; readonly executorId: string | null }
   // 실행 줄의 정책 revision이 감독의 지금 기대와 다르다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed가 거짓이면 닫기를 적지 못했다).
   | { readonly runId: string; readonly outcome: "policy_stale"; readonly closed: boolean }
+  // 작성의 대기 실행인데 작성을 맡기지 않는 감독이거나 지정 실행기의 활성 등록이 없다. 위와 같이 닫았다.
+  | { readonly runId: string; readonly outcome: "author_off"; readonly closed: boolean }
   // 저장한 질문을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
   | { readonly runId: string; readonly outcome: "brief_unread" }
   // 저장한 질문을 쓸 수 없다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed가 거짓이면 닫기를 적지 못했다).
@@ -322,15 +326,26 @@ function stalePolicy(row: Run | undefined, expectedPolicy: string): boolean {
   }
 }
 
-// 대기 실행의 취소는 지시를 내지 않고 그 자리에서 not_started로 닫고 자리를 놓는다. 시작 후보는 이 박자의 읽기에서 queued인 줄뿐이고, 그 뒤로 이
+const assignsAuthor = (policy: AssignLoopPolicy): boolean => policy.plans.some((plan) => plan.role === AUTHOR);
+
+// 작성의 대기 실행을 지금 정책으로는 맡길 수 없는가(실행 계획이 없거나 지정 실행기의 활성 등록이 없음). 시작을 적으면 받을 실행기가 없어 종료
+// 근거가 오지 않고, 그 실행이 하나뿐인 작업자 자리를 쥔다. 지정 실행기의 이름을 읽지 못하면 등록이 없다고 볼 근거가 없어 닫지 않는다.
+function authorOff(run: SchedulerRun, row: Run | undefined, policy: AssignLoopPolicy): boolean {
+  if (run.role !== AUTHOR || run.state !== "queued") return false;
+  if (!assignsAuthor(policy)) return true;
+  const executorId: unknown = row?.executorId;
+  return isWorkerName(executorId) && !policy.assignment.registrations.some((entry) => entry.active && entry.role === AUTHOR && executorName(AUTHOR, entry.instance, entry.storage) === executorId);
+}
+
+// 대기 실행의 취소는 지시를 내지 않고 그 자리에서 not_started로 닫고 자리를 놓는다. 닫을 실행은 이 박자의 읽기에서 queued인 줄뿐이고, 그 뒤로 이
 // 순환 밖에서 시작을 적는 곳이 없다.
-function closeStale(ports: AssignLoopPorts, runId: string, stopGeneration: number, now: number): StartOutcome | "beat_closed" {
+function closeStale(ports: AssignLoopPorts, runId: string, outcome: "policy_stale" | "author_off", stopGeneration: number, now: number): StartOutcome | "beat_closed" {
   const requestId = freshUuid(ports.random);
-  if (requestId === null) return { runId, outcome: "policy_stale", closed: false };
+  if (requestId === null) return { runId, outcome, closed: false };
   const stopInput = { runId, requestId, action: "task_cancel" as const, stopGeneration, now };
   const call = callAfterGate(() => { const ledger = ports.ledger; return { receiver: ledger, fn: ledger.recordStopInstruction, args: [stopInput] }; }, () => beatValid(ports));
   if (call.kind === "closed") return "beat_closed";
-  return { runId, outcome: "policy_stale", closed: call.kind !== "threw" && isObject(call.value) && call.value.ok === true };
+  return { runId, outcome, closed: call.kind !== "threw" && isObject(call.value) && call.value.ok === true };
 }
 
 function intakeOpen(intake: IntakeSource): boolean {
@@ -447,8 +462,20 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
   // 시작·잇기에 들어선 뒤에는(따라서 장부에 쓰기가 한 번이라도 성공한 뒤에는) 예외를 박자 밖으로 내지 않는다. 내면 이미 장부에 적은 시작(recorded_not_sent·sent)과 이은 부탁의 결과를
   // 부르는 쪽이 잃고, 그 실행은 아무도 모르는 채 자리를 쥔다. 포트의 예외는 항목 안에서 구별된 결과가 되고, 이 catch는 그 밖의 예외를 받는다.
   try {
+    // 시작 후보가 아닌 줄도 닫는다: 작성의 예산은 진단만의 한도를 넘을 수 있어, 작성을 끈 감독에서는 후보가 되지 못한 채 남는다.
+    const off = new Set<string>();
+    for (const run of snapshot.view.runs) {
+      if (!authorOff(run, snapshot.rows.get(run.runId), policy)) continue;
+      at = { step: "start", runId: run.runId };
+      if (!intakeOpen(ports.intake)) return halt("intake_closed");
+      const closed = closeStale(ports, run.runId, "author_off", snapshot.stopGeneration, now);
+      if (closed === "beat_closed") return halt("beat_closed");
+      off.add(run.runId);
+      starts.push(closed);
+    }
     // 시작을 먼저 한다: 판단은 박자 처음의 읽기로 했으므로, 잇기의 비동기 포트를 기다리는 동안 그 판단과 봉투의 시각이 낡지 않게 한다.
     for (const candidate of plan.candidates) {
+      if (off.has(candidate.runId)) continue;
       at = { step: "start", runId: candidate.runId };
       if (candidate.kind !== "worker") {
         starts.push({ runId: candidate.runId, outcome: "not_worker" });
@@ -458,7 +485,7 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
       const row = snapshot.rows.get(candidate.runId);
       const expectedPolicy = policy.assignment.expected.policy_revision;
       if (stalePolicy(row, expectedPolicy)) {
-        const stale = closeStale(ports, candidate.runId, snapshot.stopGeneration, now);
+        const stale = closeStale(ports, candidate.runId, "policy_stale", snapshot.stopGeneration, now);
         if (stale === "beat_closed") return halt("beat_closed");
         starts.push(stale);
         continue;
