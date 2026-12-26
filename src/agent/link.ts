@@ -16,6 +16,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { ArtifactAssembler } from "../transport/artifact.ts";
 import {
   type ArtifactDecodeStep,
+  type ArtifactFrameDecoder,
   type ArtifactFrameRejectReason,
   type ArtifactPiece,
   createArtifactFrameDecoder,
@@ -439,7 +440,9 @@ export class ControlDecoder {
   }
 }
 
-function envelopesOnly(): { push(chunk: Uint8Array): ArtifactDecodeStep; end(): ArtifactDecodeStep } {
+type AgentFrames = Pick<ArtifactFrameDecoder, "push" | "end">;
+
+function envelopesOnly(): AgentFrames {
   const decoder = createFrameDecoder();
   const read = ({ envelopes, rejected }: DecodeStep): ArtifactDecodeStep => ({ frames: envelopes.map((envelope) => ({ kind: "envelope", envelope })), rejected });
   return { push: (chunk) => read(decoder.push(chunk)), end: () => read(decoder.end()) };
@@ -451,7 +454,7 @@ function envelopesOnly(): { push(chunk: Uint8Array): ArtifactDecodeStep; end(): 
 // 한 실행의 말이 끝나기 전에 다른 실행의 말이 섞이지 않는다. output 합은 maxOutputBytes 이하이고 exited의 stdout_bytes와 같다.
 // terminated·counted·cleaned의 seq는 오름차순이다. 어느 요청의 답인지(늦은 답, 없는 요청의 답)는 요청을 아는 제어가 따로 본다.
 export class AgentDecoder {
-  private readonly frames: { push(chunk: Uint8Array): ArtifactDecodeStep; end(): ArtifactDecodeStep };
+  private readonly frames: AgentFrames;
   private greeted = false;
   private running: { runId: RunId; bytes: number; pieces: ArtifactAssembler | null; bundle: Uint8Array | null } | null = null;
   private lastSeq = 0;
