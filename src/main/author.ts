@@ -34,8 +34,11 @@ async function main(): Promise<void> {
   if (["NO_PROXY", "no_proxy"].some((name) => process.env[name] !== undefined)) return fail(AUTHOR_EXIT.config, "환경 NO_PROXY가 있다");
 
   const stop = new AbortController();
+  // 신호는 열린 표준 입력의 읽기를 깨우지 않는다. 아직 시작한 일이 없으니 정리 없이 끝낸다.
+  const stopped = new Promise<null>((done) => stop.signal.addEventListener("abort", () => done(null), { once: true }));
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.on(signal, () => stop.abort());
-  const input = await Bun.stdin.bytes();
+  const input = await Promise.race([Bun.stdin.bytes(), stopped]);
+  if (input === null) return fail(AUTHOR_EXIT.stopped, "끝내라는 신호를 받았다");
   const result = await runRole({ input, claudeBin, workRoot, bundleFile: BUNDLE_FILE, hidden: [linkDir], auth: { method, token }, relayUrl, proxy: proxy.url, signal: stop.signal });
   if (stop.signal.aborted) return fail(AUTHOR_EXIT.stopped, "끝내라는 신호를 받았다");
   await Bun.write(Bun.stdout, JSON.stringify(result));

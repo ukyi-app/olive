@@ -448,3 +448,20 @@ test("진입점: 인자나 환경이 틀리면 130으로 끝나고, 까닭에 �
   const ends = await Promise.all(cases.map(([env, args]) => enter(env, args)));
   expect(ends).toEqual(cases.map(([, , reason]) => ({ stdout: "", stderr: `olive author: ${reason}\n`, code: 130 })));
 }, 20_000);
+
+test("진입점: 표준 입력을 기다리는 동안 끝내라는 신호가 오면 입력이 닫히지 않아도 143으로 끝난다", async () => {
+  const child = Bun.spawn([process.execPath, join(repo, "src/main/author.ts"), ...ARGS], { env: ENV, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  try {
+    child.stdin.write("{");
+    await child.stdin.flush();
+    // 처리기가 걸리기 전에 보낸 신호는 프로그램이 아니라 커널이 끝낸다.
+    const caught = () => BigInt(`0x${/^SigCgt:\s*(\w+)$/m.exec(readFileSync(`/proc/${child.pid}/status`, "utf8"))![1]}`) & (1n << 14n);
+    for (let wait = 0; caught() === 0n && wait < 500; wait++) await Bun.sleep(10);
+    child.kill("SIGTERM");
+    expect(await Promise.race([child.exited, Bun.sleep(3_000).then(() => "still running")])).toBe(143);
+    expect([await new Response(child.stdout).text(), await new Response(child.stderr).text()]).toEqual(["", "olive author: 끝내라는 신호를 받았다\n"]);
+  } finally {
+    child.stdin.end();
+    await child.exited;
+  }
+}, 20_000);
