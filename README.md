@@ -126,7 +126,7 @@ podman build -f images/author/Containerfile .
 - **들이는 것:** `/opt/olive/olive-author`, 샌드박스 도구(`/usr/bin`의 bwrap, socat, git), 검증 명령의 Bun(`/opt/verifier/`). 패키지는 날짜로 고정한 Debian 보관소(`snapshot.debian.org`)에서 받아 해시로 대조한다. 공개 이미지라 네 패키지의 저작권 글(`/usr/share/doc/<패키지>/copyright`)도 함께 둔다. 소스는 같은 날짜의 보관소에 있다.
 - **들이지 않는 것:** Claude Code 배포본(`/opt/claude`는 붙일 자리다. 다시 나눠 줄 수 있는 라이선스가 없다), 관리 설정(`/etc/claude-code`가 있으면 작성 실행이 뜨지 않는다), kubectl, curl, ssh.
 - **사용자와 쓰기:** 비root uid·gid **10002**. 이 uid가 쓸 수 있는 곳과 setuid·setgid 파일이 이미지에 없다. 파드가 `/tmp`와 `/work`에 볼륨을 붙인다.
-- **빌드가 확인하는 것:** `image-check`가 파일과 권한을, `run-check`가 최종 이미지와 같은 설정 위에서 사용자, 환경(대리가 거절하는 이름이 없는지), 도구의 판, 프로그램의 종료 코드를 본다. 하나라도 실패하면 이미지가 나오지 않아 올라가지 않는다. 샌드박스가 서는지는 빌드에서 볼 수 없다.
+- **빌드가 확인하는 것:** `image-check`가 파일과 권한을, `run-check`가 최종 이미지와 같은 설정 위에서 사용자, 환경(Bun과 glibc 로더가 대리보다 먼저 읽는 이름이 없는지), 도구의 판, 프로그램의 종료 코드를 본다. 하나라도 실패하면 이미지가 나오지 않아 올라가지 않는다. 샌드박스가 서는지는 빌드에서 볼 수 없다.
 
 ## 버전 고정
 
