@@ -22,7 +22,7 @@ const HOUR = 3_600_000;
 const CONFIRMED: JobStatus = { state: "confirmed", result: { outcome: "posted" } };
 const SESSION = { id: "session-a", generation: 3 };
 
-async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort, screen?: (text: string) => ScanResult) {
+async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort, screen?: (text: string) => ScanResult, starts?: boolean) {
   const real = ready(open(tempPath()));
   // 처리기가 장부를 부른 수. 거절 갈래는 0이어야 한다.
   const calls: string[] = [];
@@ -111,6 +111,7 @@ async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort, 
       session: port,
       stop: () => stop.value(),
       ...(screen === undefined ? {} : { screen }),
+      ...(starts === undefined ? {} : { starts }),
       replies: { ledger, gate: intake, current: () => link, now: () => NOW, random: { bytes: (n) => new Uint8Array(randomBytes(n)) }, backend },
     });
   const tool = make();
@@ -164,6 +165,30 @@ test("인자 꼴 밖(텍스트 하나 밖의 칸, 텍스트가 아님, 빈 글, 
   expect(refusals.map((answer) => refusesFailureField(JSON.stringify(answer)))).toEqual([true, ...cases.map(() => false)]);
   expect(w.calls).toEqual([]);
   expect(w.sent).toEqual([]);
+});
+
+test("목적: 켠 감독은 start를 그대로 내고 없으면 answer이며 모르는 값은 장부 없이 거절한다. 끈 감독은 어떤 값이 와도 answer로 낸다", async () => {
+  const purposes = (w: Awaited<ReturnType<typeof world>>) => w.sent.filter((e) => e.header.action === "reply_candidate").map((e) => (e.body as { purpose: string }).purpose);
+  for (const [args, purpose] of [[{ purpose: "start" }, "start"], [{ purpose: "answer" }, "answer"], [{}, "answer"]] as const) {
+    const on = await world(undefined, undefined, true);
+    expect((await on.tool.call({}, { text: "조사를 시작했어요", ...args })).answer).toMatchObject({ outcome: "ok", delivery: "confirmed" });
+    expect([args, purposes(on)]).toEqual([args, [purpose]]);
+  }
+  const strict = await world(undefined, undefined, true);
+  for (const purpose of ["Start", "", null, 1, ["start"]]) expect((await strict.tool.call({}, { text: "답", purpose })).answer).toEqual({ outcome: "refused", tool: "request_reply", reason: "malformed_argument", field: "purpose" });
+  expect([strict.calls, strict.sent]).toEqual([[], []]);
+  for (const purpose of ["start", "answer", "Start", null]) {
+    const off = await world();
+    expect((await off.tool.call({}, { text: "조사를 시작했어요", purpose })).answer).toMatchObject({ outcome: "ok", delivery: "confirmed" });
+    expect([purpose, purposes(off)]).toEqual([purpose, ["answer"]]);
+  }
+});
+
+test("목적: 비밀이 있어 안내 글로 바뀐 시작 알림도 start로 나간다", async () => {
+  const w = await world(undefined, scanText, true);
+  const { answer } = await w.tool.call({}, { text: '시작했어요 {"refresh_token":"fakevalue1234"}', purpose: "start" });
+  expect(answer).toMatchObject({ outcome: "ok", screened: "withheld" });
+  expect(w.sent.filter((e) => e.header.action === "reply_candidate").map((e) => (e.body as { purpose: string }).purpose)).toEqual(["start"]);
 });
 
 test("지난 세션·남의 입력: 거절이고 장부 호출이 0이다. 세션 포트가 모르면 unknown이다", async () => {

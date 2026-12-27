@@ -380,6 +380,32 @@ test("격리 읽기의 지시: 상태 여섯과 읽기에만 나는 거절마다
   expect(READING_ASK_MORE * RESULT_HOLD_MS).toBeGreaterThan(advised);
 });
 
+test("시작 알림의 목적을 켠 본체의 지시: 끈 지시에는 목적의 말이 없고, 켜면 가르는 규칙 두 줄과 맡긴 일마다의 첫 알림 자리에만 목적이 더해진다", () => {
+  for (const changes of [undefined, "author", "publish"] as const) {
+    for (const reading of [false, true]) {
+      for (const [pulls, memory] of [[false, false], [true, false], [false, true], [true, true]] as const) {
+        const base = { ...(changes === undefined ? {} : { changes }), ...(reading ? { reading } : {}), ...(pulls ? { pulls } : {}), ...(memory ? { memory } : {}) } as const;
+        const [off, on] = [instructionFor(base), instructionFor({ ...base, starts: true })];
+        expect([base, off.includes('"start"'), off.includes("목적")]).toEqual([base, false, false]);
+        const rules = on.split("\n").filter((line) => !off.includes(line) && line.startsWith("- ") && !line.startsWith("- ok인데"));
+        expect([base, rules.length]).toEqual([base, 2]);
+        // 시작이 아닌 글을 이름으로 가른다: 결과, 되묻기, 맡기지 못함은 답이다.
+        for (const word of ["끝나기 전에", "처음 보내는 알림에만", "결과를 담은 글, 되묻는 글, 맡기지 못했거나", "분명하지 않으면 넣지 않는다"]) expect(rules[0], word).toContain(word);
+        expect(rules[1]).toContain("purpose 없이 답을 꼭 보내고");
+        const step = '(purpose는 "start")';
+        // 진단은 늘, 나머지는 켠 일마다 한 자리다. 알림의 자리는 모두 "2."로 시작하는 단계다.
+        const steps = on.split("\n").filter((line) => line.includes(step));
+        expect([base, steps.length, steps.every((line) => line.startsWith("2. "))]).toEqual([base, 1 + Number(reading) + Number(pulls) + Number(changes !== undefined), true]);
+        // 일할 작업자가 없을 때는 2의 알림 대신 이 줄의 알림이 나간다. 표시가 빠지면 그 알림만 답으로 나간다.
+        const waiting = on.split("\n").filter((line) => line.startsWith("- ok인데 `workers`가 있음"));
+        expect([base, waiting.length, waiting[0]?.includes('(이 알림도 purpose는 "start")')]).toEqual([base, 1, true]);
+        const bare = rules.reduce((text, line) => text.replace(`\n${line}`, ""), on).replaceAll(step, "").replace('(이 알림도 purpose는 "start")', "");
+        expect(bare).toBe(off);
+      }
+    }
+  }
+});
+
 test("공개 PR 리뷰를 켠 본체의 지시: 끈 지시에 할 수 있는 일의 한 마디와 끝의 절을 더하고 알림의 예외만 다르다. 읽기와 함께 켜도 읽기의 절은 그대로다", () => {
   for (const changes of [undefined, "author", "publish"] as const) {
     for (const reading of [false, true]) {
@@ -710,7 +736,7 @@ test("본체 init: 고정 인자 넷이 없거나, 뒤의 켜는 낱말이나 �
   ]);
   for (const more of [["pull-review", "reading"], ["pull-review", "pull-review"], ["Pull-review"], ["pulls"]]) expect([more, words(...more).ok]).toEqual([more, false]);
   expect(words("author", "reading", "pull-review", "pull-review")).toEqual({ ok: false, problem: "count" });
-  // 지난 일 찾기의 낱말은 맨 끝이고 앞의 셋과 따로 켜진다.
+  // 지난 일 찾기의 낱말은 그 뒤이고 앞의 셋과 따로 켜진다.
   expect([words("search-memory"), words("reading", "search-memory"), words("pull-review", "search-memory"), words("publish", "reading", "pull-review", "search-memory")]).toEqual([
     { ok: true, settings: { ...fixed, memory: true } },
     { ok: true, settings: { ...fixed, reading: true, memory: true } },
@@ -718,11 +744,21 @@ test("본체 init: 고정 인자 넷이 없거나, 뒤의 켜는 낱말이나 �
     { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true, memory: true } },
   ]);
   for (const more of [["search-memory", "pull-review"], ["search-memory", "reading"], ["search-memory", "search-memory"], ["Search-Memory"], ["memory"]]) expect([more, words(...more).ok]).toEqual([more, false]);
+  // 시작 알림의 낱말은 맨 끝이고 앞의 넷과 따로 켜진다.
+  expect([words("reply-start"), words("author", "reply-start"), words("publish", "reading", "pull-review", "reply-start"), words("search-memory", "reply-start"), words("publish", "reading", "pull-review", "search-memory", "reply-start")]).toEqual([
+    { ok: true, settings: { ...fixed, starts: true } },
+    { ok: true, settings: { ...fixed, changes: "author", starts: true } },
+    { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true, starts: true } },
+    { ok: true, settings: { ...fixed, memory: true, starts: true } },
+    { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true, memory: true, starts: true } },
+  ]);
+  for (const more of [["reply-start", "pull-review"], ["reply-start", "search-memory"], ["reply-start", "reply-start"], ["Reply-start"], ["start"]]) expect([more, words(...more).ok]).toEqual([more, false]);
   const cmdline = (...argv: string[]) => switchesFromCmdline(["/opt/olive/olive-body-init", ...argv, ""].join("\0"));
   const on = (...more: string[]) => cmdline("/r", "/b", "/c", "1", ...more);
   expect([on("author"), on("publish"), on("reading"), on("publish", "reading"), on(), on("on"), cmdline("publish"), cmdline("reading"), switchesFromCmdline("")]).toEqual([{ changes: "author" }, { changes: "publish" }, { reading: true }, { changes: "publish", reading: true }, {}, {}, {}, {}, {}]);
   expect([on("pull-review"), on("author", "reading", "pull-review"), cmdline("pull-review")]).toEqual([{ pulls: true }, { changes: "author", reading: true, pulls: true }, {}]);
   expect([on("search-memory"), on("author", "search-memory"), cmdline("search-memory")]).toEqual([{ memory: true }, { changes: "author", memory: true }, {}]);
+  expect([on("reply-start"), on("reading", "reply-start"), on("search-memory", "reply-start"), cmdline("reply-start")]).toEqual([{ starts: true }, { reading: true, starts: true }, { memory: true, starts: true }, {}]);
   expect(bodySettingsFromArgv(["r", "/b", "/c", "1"])).toEqual({ ok: false, problem: "relay_dir" });
   expect(bodySettingsFromArgv(["/r", "b", "/c", "1"])).toEqual({ ok: false, problem: "body_dir" });
   expect(bodySettingsFromArgv(["/r", "/b", "c", "1"])).toEqual({ ok: false, problem: "claude_bin" });

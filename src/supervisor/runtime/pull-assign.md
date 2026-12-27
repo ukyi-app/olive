@@ -109,7 +109,7 @@ start_worker {role: "pr_review", repository: "<소유 계정/저장소>", number
 3. 감독 이미지와, **새 본체 이미지를 인자 없이** 올린다.
 4. **리뷰 실행기의 이미지를 새 판으로 올린 뒤, 역할 프로필의 `inputFile`을 `"bundle_or_pull_request"`로 바꾸고 다시 띄운다.** 순서를 바꾸면 앞 판의 실행기가 82로 뜨지 않는다. 자체 리뷰는 이 값에서도 그대로 돈다. 등록표에 대상 `reviewer`의 활성 `pr_review` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다. 자체 리뷰와 같은 실행기 하나를 쓴다.
 5. `OLIVE_PULL_REVIEW_ASSIGN_DEADLINE_MS`와 `OLIVE_PULL_REVIEW_RUN_TOKENS`(100,000 이상)를 넣고 기록 `pull_review_tools`의 `linked`와 `publication_tool`의 `pullReviews`가 `true`인지 본다.
-6. 본체 init의 맨 끝 인자로 `pull-review`를 준다(`src/body/config.ts`). 기한을 25분 이상으로 정했으면 본체가 더 묻는 횟수(`PULL_ASK_MORE`)도 함께 올린다.
+6. 본체 init에 인자 `pull-review`를 준다(차례는 README "본체 init"의 표). 기한을 25분 이상으로 정했으면 본체가 더 묻는 횟수(`PULL_ASK_MORE`)도 함께 올린다.
 
 ## 끄기
 

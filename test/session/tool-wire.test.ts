@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../../src/contract/session-io/index.ts";
+import { REPLY_PURPOSES } from "../../src/contract/v2/index.ts";
 import { callTool } from "../../src/body/socket.ts";
 import { AUTHOR, READING, RESEND_ERRORS, REVIEW } from "../../src/body/config.ts";
 import { PROTOCOL_VERSIONS } from "../../src/body/mcp.ts";
@@ -35,6 +36,7 @@ import {
   withMemory,
   withPulls,
   withReading,
+  withStarts,
 } from "../../src/session/tool-wire.ts";
 import { readText } from "../files.ts";
 import { scratch } from "../executor/support.ts";
@@ -62,7 +64,7 @@ test("도구 목록: 이름은 감독에 처리기가 있는 것뿐이고, 게�
 
 // 감독 처리기가 인자를 거절한 이유와 칸. 문맥은 처리기가 인자를 보기 전의 확인을 모두 지나는 값이다.
 const UUID = "00000000-0000-4000-8000-000000000001";
-async function refusal(tool: string, args: Record<string, unknown>, more: object = {}): Promise<{ reason: string; field: string | null } | null> {
+async function refusal(tool: string, args: Record<string, unknown>, more: { starts?: boolean } & Record<string, unknown> = {}): Promise<{ reason: string; field: string | null } | null> {
   if (tool === REQUEST_REPLY) {
     const reply = createRequestReply({
       session: {
@@ -71,6 +73,7 @@ async function refusal(tool: string, args: Record<string, unknown>, more: object
         processingInput: () => ({ known: true, value: UUID }),
       },
       stop: () => ({ known: true, stopped: false }),
+      ...(more.starts === undefined ? {} : { starts: more.starts }),
       replies: {} as never,
     });
     const answer = (await reply.call({}, args)).answer;
@@ -209,6 +212,23 @@ test("공개 PR 리뷰를 켠 도구 목록: start_worker에만 저장소와 번
     expect(await refusal("start_worker", rest, ports), field).toEqual({ reason: "malformed_argument", field });
   }
   for (const field of ["ref", "task", "target", "question"]) expect(await refusal("start_worker", { ...args, [field]: "x" }, ports), field).toEqual({ reason: "unknown_field", field });
+});
+
+test("시작 알림의 목적을 켠 도구 목록: request_reply에만 선택 칸 하나가 더해지고 끈 목록은 바이트까지 그대로다. 고를 수 있는 값은 계약의 목적과 같고 켠 감독이 받는 값이다", async () => {
+  for (const off of [TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withPulls(withReading(PUBLISH_TOOLS))]) {
+    const before = JSON.stringify(off);
+    const on = withStarts(off);
+    expect(JSON.stringify(off)).toBe(before);
+    const pick = (tools: readonly { name: string }[], own: boolean) => tools.filter(({ name }) => (name === REQUEST_REPLY) === own);
+    expect(JSON.stringify(pick(on, false))).toBe(JSON.stringify(pick(off, false)));
+    const [now, old] = [on, off].map((tools) => tools.find(({ name }) => name === REQUEST_REPLY)!.inputSchema as { properties: Record<string, unknown>; required: string[] });
+    const { purpose, ...properties } = now!.properties;
+    expect({ ...now, properties }).toEqual(old as never);
+    expect(purpose).toEqual({ type: "string", enum: [...REPLY_PURPOSES], description: expect.stringMatching(/결과를 담은 글, 되묻는 글.*answer/) });
+  }
+  // 글이 비어 거절된다: 목적의 검사는 지났다.
+  for (const purpose of REPLY_PURPOSES) expect(await refusal(REQUEST_REPLY, { text: "", purpose }, { starts: true })).toEqual({ reason: "malformed_argument", field: "text" });
+  expect(await refusal(REQUEST_REPLY, { text: "", purpose: "Start" }, { starts: true })).toEqual({ reason: "malformed_argument", field: "purpose" });
 });
 
 test("도구 목록: 각 도구의 필수 칸·닫힌 객체가 감독 처리기의 인자 검사와 같다", async () => {

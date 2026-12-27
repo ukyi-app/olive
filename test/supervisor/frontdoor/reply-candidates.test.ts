@@ -587,6 +587,30 @@ test("중단: 등록 뒤 송신 전(접수 문 닫힘)은 파일 1·출력 1·�
   expect(tableCounts(path)).toEqual({ outputs: 2, replies: 2, reports: 0 });
 });
 
+test("목적: 낸 때의 목적이 장부의 digest로 남는다. 다시 연 장부에서 부탁에 목적이 없어도 이미 낸 start의 내용을 주고 start로 다시 낸다. answer로 낸 것도 같다", async () => {
+  for (const [issued, later] of [["start", undefined], ["start", "answer"], ["answer", "start"]] as const) {
+    const path = tempPath();
+    const w = await world({ path });
+    const s = input(w.ledger);
+    // 현관의 답을 받지 못한 채 끝난다.
+    w.respond.effect = () => null;
+    expect(await w.replies.answer({ ...ask(s.jobId), purpose: issued })).toMatchObject({ kind: "answered", via: "lookup", status: { state: "unknown" } });
+    const first = w.sent.find((e) => e.header.action === "reply_candidate") as Envelope;
+    expect(first.body).toMatchObject({ purpose: issued });
+    w.ledger.close();
+
+    const again = await world({ path, dir: w.dir });
+    expect(await again.fetch(VECTOR.sha256)).toMatchObject({ state: "chunk", total: 37 });
+    expect(await again.replies.answer({ ...ask(s.jobId), ...(later === undefined ? {} : { purpose: later }) })).toMatchObject({ kind: "answered", via: "reply", status: POSTED });
+    const resent = again.sent.filter((e) => e.header.action === "reply_candidate");
+    expect(resent.map((e) => [e.body, e.header.body_digest])).toEqual([[first.body, first.header.body_digest]]);
+    again.ledger.close();
+    expect(tableCounts(path)).toEqual({ outputs: 1, replies: 1, reports: 0 });
+  }
+  const w = await world();
+  expect(await w.replies.answer({ ...ask(input(w.ledger).jobId), purpose: "done" as never })).toEqual({ kind: "refused", reason: "invalid_request" });
+});
+
 test("재시도의 문: 등록된 작업은 세대가 바뀌었거나 입력이 닫혔거나 파일이 없으면 다시 내지 않고 새 job_id도 만들지 않는다", async () => {
   const path = tempPath();
   const w = await world({ path });

@@ -30,7 +30,7 @@ import { type CandidateAnswer, type ReadGate, readCandidate, readReply, type Res
 import type { IntakeGate } from "./effects.ts";
 import type { CandidateReply, FrontDoorCandidates } from "./link.ts";
 import { issuedPublication, type PublicationKind, WITHDRAWN_ONLY_AT } from "./publication-output.ts";
-import { replyRequestDigest } from "./reply-candidates.ts";
+import { issuedPurpose } from "./reply-candidates.ts";
 
 // 묻기 남용의 상한(구현 값). 감독 프로세스 전체에서 이 창 안에 받은 묻기가 상한에 닿으면 창이 지날 때까지 답하지 않는다. 연결마다
 // 두지 않는다: 연결마다 두면 다시 붙을 때마다 상한이 새로 찬다. 128은 1MiB 후보(32조각) 넷을 1분에 받는 양이다.
@@ -153,8 +153,8 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
     for (const self of found.value) {
       if (!gate.open || gate.stop !== self.stopGeneration) continue;
       // 낸 효과 줄의 본문이 이 등록의 입력으로 정상 생성자가 만든 본문이어야 한다. 다르면 다른 입력의 출력에 붙은 등록이다.
-      const expected = replyRequestDigest({ inputJobId: self.inputJobId, candidateDigest, jobId: self.jobId, stopGeneration: self.stopGeneration, executionGeneration: self.executionGeneration });
-      if (expected === null || expected !== self.requestDigest) continue;
+      const fields = { inputJobId: self.inputJobId, candidateDigest, jobId: self.jobId, stopGeneration: self.stopGeneration, executionGeneration: self.executionGeneration };
+      if (issuedPurpose(fields, self.requestDigest) === null) continue;
       const answer = readReply(deps.backend, {
         ref: self.ref,
         outputJobId: self.jobId,

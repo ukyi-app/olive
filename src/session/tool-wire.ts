@@ -134,6 +134,19 @@ export const SEARCH_TOOL = {
   },
 } as const satisfies ListedTool;
 export const withMemory = (tools: readonly ListedTool[]): readonly ListedTool[] => [...tools, SEARCH_TOOL];
+// 시작 알림의 목적을 켠 본체에 내는 목록. 위의 어느 목록에나 더할 수 있다. 값은 src/contract/v2/effects.ts의 REPLY_PURPOSES와 같고 같은 시험이 대조한다.
+export function withStarts(tools: readonly ListedTool[]): readonly ListedTool[] {
+  const purpose = {
+    type: "string",
+    enum: ["start", "answer"],
+    description: "맡긴 일이 끝나기 전에 그 일로 처음 보내는 알림(시작했다, 맡겼다, 지금 일할 작업자가 없다)에만 start를 넣는다. 결과를 담은 글, 되묻는 글과 그 밖의 글은 모두 answer이고, 넣지 않으면 answer다.",
+  };
+  return tools.map((tool) =>
+    tool.name === ("request_reply" satisfies ToolName)
+      ? { ...tool, description: `${tool.description} 맡긴 일의 첫 알림도 이 도구로 보내고 purpose로 답과 가른다.`, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, purpose } } }
+      : tool,
+  );
+}
 export type ToolName = (typeof TOOLS)[number]["name"];
 // 제어가 감독에 나르는 이름. 제어는 본체가 무엇을 켰는지 모르므로 가장 넓은 목록이다. 끈 본체의 연결기는 자기 목록에 없는 이름을 제어에 넘기지 않는다.
 export const TOOL_NAMES: readonly string[] = withMemory(PUBLISH_TOOLS).map((tool) => tool.name);

@@ -1,8 +1,8 @@
 // 감독이 스스로 만든 답 글 후보를 저장·등록해 현관에 내는 내부 연산(D-233). src/에서 부르는 곳은 시험 클러스터의 고정 답 도구(test-reply.ts)와
 // 대화 도구 request_reply의 처리기 후보(reply-tool.ts) 둘이다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
 //
-// 받는 것은 셋뿐이다: 입력 job_id(장부가 이 현관이 queued로 확정한, 취소·잊음·만료가 없는 입력 한 건인지 확인한다), 호출 키(생산자와
-// UUID), 답 글 텍스트. 받는 쪽(front-door)과 purpose("answer")는 여기서 고정한다. 원문·인용·채널·webhook·파일 경로·자격은 받지 않는다:
+// 받는 것은 넷뿐이다: 입력 job_id(장부가 이 현관이 queued로 확정한, 취소·잊음·만료가 없는 입력 한 건인지 확인한다), 호출 키(생산자와
+// UUID), 답 글 텍스트, 목적(purpose, 없으면 answer). 받는 쪽(front-door)은 여기서 고정한다. 원문·인용·채널·webhook·파일 경로·자격은 받지 않는다:
 // 보낼 곳은 현관이 그 입력에서 고른다.
 //
 // 처음 내는 차례:
@@ -18,17 +18,19 @@
 //
 // 다시(호출 키의 등록이 있다): 같은 입력·같은 digest여야 한다(아니면 conflict). 등록의 job_id·두 세대로 같은 본문을 다시 만들어 장부의
 // request_digest와 대조하고, 보관된 파일을 대조한다. 세대가 바뀌었거나 입력이 닫혔거나 파일을 줄 수 없으면 내지 않는다. 새 job_id로도
-// 내지 않는다(정지·풀기 뒤 옛 답을 새 작업으로 보내지 않는다). 그 밖이면 같은 작업을 먼저 묻고(job_lookup), 현관이 모를 때만 같은 조건을
+// 내지 않는다(정지·풀기 뒤 옛 답을 새 작업으로 보내지 않는다). 목적은 이번 호출이 아니라 낸 본문의 것이다(issuedPurpose). 그 밖이면 같은 작업을 먼저 묻고(job_lookup), 현관이 모를 때만 같은 조건을
 // 다시 확인한 뒤 같은 본문을 다시 싣는다.
 //
 // 함정: 답 글 텍스트·바이트를 기록·예외·결과에 싣지 않는다. 결과는 갈래 이름과 송신기의 결과(job_id·digest)뿐이다.
 import { createHash } from "node:crypto";
 import { digestOf } from "../../contract/v1/index.ts";
+import { REPLY_PURPOSES } from "../../contract/v2/index.ts";
 import { type FrontDoorReplyCandidate, type FrontDoorSelfCandidateInput, type Ledger, REPLY_PRODUCER_KINDS, type ReplyProducerKind } from "../../ledger/index.ts";
 import { deleteStored, REPLY_MAX_BYTES, type ReplyClosures, readReply, type ResultBackend, storeReply } from "../scheduler/result-store.ts";
 import { createFrontDoorOutputs, type OutputAttempt, type OutputDeps, type OutputLedger, type OutputOutcome, type SelfOpen } from "./outputs.ts";
 
 const FRONT_DOOR = "front-door";
+export type ReplyPurpose = (typeof REPLY_PURPOSES)[number];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 // 호출 키. test_reply는 시험 고정 답이고 키는 반드시 그 입력 job_id다(입력마다 하나, 장부 판 17도 같은 CHECK). tool은 대화 도구(키 =
@@ -44,6 +46,8 @@ export interface ReplyRequest {
   readonly inputJobId: string;
   readonly callKey: ReplyCallKey;
   readonly text: string;
+  // 처음 낼 때의 목적. 없으면 answer다.
+  readonly purpose?: ReplyPurpose;
   readonly assigned?: ReplyAssigned;
 }
 
@@ -98,9 +102,12 @@ const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const onlyKeys = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).every((key) => keys.includes(key));
 
-function parse(request: unknown): { inputJobId: string; producer: ReplyProducerKind; key: string; text: string; assigned: ReplyAssigned | null } | null {
-  if (!isPlainObject(request) || !onlyKeys(request, ["inputJobId", "callKey", "text", "assigned"])) return null;
-  const { inputJobId, callKey, text } = request;
+export const isReplyPurpose = (value: unknown): value is ReplyPurpose => (REPLY_PURPOSES as readonly unknown[]).includes(value);
+
+function parse(request: unknown): { inputJobId: string; producer: ReplyProducerKind; key: string; text: string; purpose: ReplyPurpose; assigned: ReplyAssigned | null } | null {
+  if (!isPlainObject(request) || !onlyKeys(request, ["inputJobId", "callKey", "text", "purpose", "assigned"])) return null;
+  const { inputJobId, callKey, text, purpose = "answer" } = request;
+  if (!isReplyPurpose(purpose)) return null;
   if (typeof inputJobId !== "string" || !UUID.test(inputJobId) || typeof text !== "string") return null;
   if (!isPlainObject(callKey) || !onlyKeys(callKey, ["producer", "key"])) return null;
   const { producer, key } = callKey;
@@ -115,23 +122,37 @@ function parse(request: unknown): { inputJobId: string; producer: ReplyProducerK
     if (!Number.isSafeInteger(stopGeneration) || (stopGeneration as number) < 0 || !Number.isSafeInteger(executionGeneration) || (executionGeneration as number) < 1) return null;
     assigned = { jobId, stopGeneration: stopGeneration as number, executionGeneration: executionGeneration as number };
   }
-  return { inputJobId, producer: producer as ReplyProducerKind, key, text, assigned };
+  return { inputJobId, producer: producer as ReplyProducerKind, key, text, purpose, assigned };
 }
 
-// 정상 생성자가 만드는 답 글 출력 본문의 request_digest. 고정 필드(입력·purpose·digest)와 job_id·두 세대만으로 다시 만든다. 후보 조회는
-// 장부의 낸 효과 줄과 이 값을 대조해, 등록의 입력이 실제로 낸 본문의 입력과 같을 때만 그 등록을 근거로 쓴다. 만들지 못하면 null이다.
-export function replyRequestDigest(fields: { inputJobId: string; candidateDigest: string; jobId: string; stopGeneration: number; executionGeneration: number }): string | null {
+interface ReplyFields {
+  readonly inputJobId: string;
+  readonly candidateDigest: string;
+  readonly jobId: string;
+  readonly stopGeneration: number;
+  readonly executionGeneration: number;
+}
+
+// 정상 생성자가 만드는 답 글 출력 본문의 request_digest. 입력·목적·digest와 job_id·두 세대만으로 다시 만든다. 만들지 못하면 null이다.
+export function replyRequestDigest(fields: ReplyFields, purpose: ReplyPurpose = "answer"): string | null {
   try {
-    return digestOf(replyBody(fields));
+    return digestOf(replyBody(fields, purpose));
   } catch {
     return null;
   }
 }
 
-function replyBody(fields: { inputJobId: string; candidateDigest: string; jobId: string; stopGeneration: number; executionGeneration: number }) {
+// 장부에 적힌 request_digest(requestDigest)로 낸 본문의 목적. 후보 조회와 다시 내기는 이것으로 등록의 입력이 실제로 낸 본문의 입력과 같은지도 본다:
+// 어느 목적의 본문과도 다르면 null이고 그 등록을 근거로 쓰지 않는다.
+// 함정: 장부에는 목적의 칸이 없다. 시작 알림을 내는 스위치의 지금 값으로 정하면, 끈 뒤에 이미 낸 시작 알림의 내용을 주지 못한다.
+export function issuedPurpose(fields: ReplyFields, requestDigest: string): ReplyPurpose | null {
+  return REPLY_PURPOSES.find((purpose) => replyRequestDigest(fields, purpose) === requestDigest) ?? null;
+}
+
+function replyBody(fields: ReplyFields, purpose: ReplyPurpose) {
   return {
     input_job_id: fields.inputJobId,
-    purpose: "answer",
+    purpose,
     candidate_digest: fields.candidateDigest,
     job_id: fields.jobId,
     stop_generation: fields.stopGeneration,
@@ -215,11 +236,9 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
     if (found.inputJobId !== inputJobId || found.candidateDigest !== digest) return { kind: "refused", reason: "conflict" };
     if (assigned !== null && found.jobId !== assigned.jobId) return { kind: "refused", reason: "conflict" };
     const fields = { inputJobId, candidateDigest: digest, jobId: found.jobId, stopGeneration: found.stopGeneration, executionGeneration: found.executionGeneration };
-    const body = replyBody(fields);
-    const requestDigest = replyRequestDigest(fields);
-    if (requestDigest === null) return { kind: "unknown", stage: "ledger" };
     // 장부에 적은 원 요청과 다시 만든 본문이 다르면 같은 작업이 아니다. 다른 본문을 같은 job_id로 싣지 않는다.
-    if (requestDigest !== found.requestDigest) return { kind: "unknown", stage: "ledger" };
+    const purpose = issuedPurpose(fields, found.requestDigest);
+    if (purpose === null) return { kind: "unknown", stage: "ledger" };
     const self: FrontDoorSelfCandidateInput = {
       inputJobId,
       storedRef: found.storedRef,
@@ -228,8 +247,8 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
       dedupeKey: found.dedupeKey,
     };
     const attempt: OutputAttempt = {
-      job: { job_id: found.jobId, action: "reply_candidate", request_digest: requestDigest },
-      body,
+      job: { job_id: found.jobId, action: "reply_candidate", request_digest: found.requestDigest },
+      body: replyBody(fields, purpose),
       stopGeneration: found.stopGeneration,
       executionGeneration: found.executionGeneration,
       self,
@@ -261,7 +280,7 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
       if (parsed === null || bytes === null) return { kind: "refused", reason: "invalid_request" };
       if (bytes.length > REPLY_MAX_BYTES) return { kind: "refused", reason: "too_large" };
       const digest = sha256(bytes);
-      const { inputJobId, producer, key, assigned } = parsed;
+      const { inputJobId, producer, key, purpose, assigned } = parsed;
 
       let found: ReturnType<ReplyLedger["frontDoorReplyCandidate"]>;
       try {
@@ -275,7 +294,7 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
       const input = activeInput(inputJobId, producer);
       if (input === "unknown") return { kind: "unknown", stage: "ledger" };
       if (input === null) return { kind: "refused", reason: "input_closed" };
-      const draft = { action: "reply_candidate", fields: { input_job_id: inputJobId, purpose: "answer", candidate_digest: digest } } as const;
+      const draft = { action: "reply_candidate", fields: { input_job_id: inputJobId, purpose, candidate_digest: digest } } as const;
       const prepared = assigned === null ? outputs.prepare(draft) : outputs.prepare(draft, assigned.jobId);
       if ("kind" in prepared) return prepared;
       // 표식의 세대와 지금 세대가 다르면(정지·풀기 뒤) 옛 표식의 답을 새 세대의 작업으로 내지 않는다. 보관·장부 쓰기 전이다.
