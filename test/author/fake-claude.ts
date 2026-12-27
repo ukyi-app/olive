@@ -7,6 +7,8 @@ export const SESSION = "{SESSION}";
 export const TOKEN = "{TOKEN}";
 // 줄에 적으면 표준 입력의 batch_id로 바뀐다(격리 읽기의 자료에만 있다).
 export const BATCH = "{BATCH}";
+// 줄에 적으면 표준 입력의 bundle_digest로 바뀐다(리뷰의 자료에만 있다).
+export const DIGEST = "{DIGEST}";
 
 export type Step =
   | { readonly line: object }
@@ -34,8 +36,9 @@ if (import.meta.main) {
   appendFileSync(noteFile, `${JSON.stringify(started)}\n`);
   const session = argv[argv.indexOf("--session-id") + 1]!;
   const batch = /^batch_id: (\S+)$/m.exec(started.stdin)?.[1] ?? "";
+  const digest = /^bundle_digest: (\S+)$/m.exec(started.stdin)?.[1] ?? "";
   for (const step of JSON.parse(readFileSync(scriptFile, "utf8")) as Step[]) {
-    if ("line" in step) await Bun.write(Bun.stdout, `${JSON.stringify(step.line).replaceAll(SESSION, session).replaceAll(TOKEN, process.env.CLAUDE_CODE_OAUTH_TOKEN!).replaceAll(BATCH, batch)}\n`);
+    if ("line" in step) await Bun.write(Bun.stdout, `${JSON.stringify(step.line).replaceAll(SESSION, session).replaceAll(TOKEN, process.env.CLAUDE_CODE_OAUTH_TOKEN!).replaceAll(BATCH, batch).replaceAll(DIGEST, digest)}\n`);
     else if ("flood" in step) await Bun.write(Bun.stdout, "a".repeat(step.flood));
     else if ("orphanMs" in step) Bun.spawn(["/bin/sleep", String(step.orphanMs / 1000)], { stdin: "ignore", stdout: "inherit", stderr: "ignore" }).unref();
     else if ("write" in step) writeFileSync(step.write, step.text);

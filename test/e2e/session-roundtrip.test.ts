@@ -15,7 +15,10 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { CONNECTOR_WATCH } from "../../src/body/config.ts";
+import { callTool } from "../../src/body/socket.ts";
 import { assembleCandidate, type CandidateChunkReply } from "../../src/contract/v2/index.ts";
+import { TOOL_SOCKET } from "../../src/session/relay-layout.ts";
+import { encodeToolRequest } from "../../src/session/tool-wire.ts";
 import { fakeHcFiles, startOf } from "../session/fake-body.ts";
 import { writeNetDir } from "../session/proc-net-fixture.ts";
 import {
@@ -292,6 +295,25 @@ test("사용 한도: 그 세션에 더 넣지 않고 새 세션도 바로 열지
   expect(arrivals(s.w, failed.bytes)).toBe(1);
   for (const input of [failed, ...waiting]) expect(replies(s.sup, input.jobId)).toBe(1);
   expect(s.sessions()).toBe(1);
+}, 60_000);
+
+test("턴의 까닭: 까닭 칸이 든 답 글이 오면 감독의 기록에 실행 ID와 이름 한 줄이 남고 글은 그대로 한 번 나간다", async () => {
+  const s = await podSession();
+  // 연결기는 이 칸을 싣지 않으므로 도구 소켓에 직접 넣는다. 턴의 시작만 알려 그 말에 아직 답이 없게 둔다.
+  const input = await s.sup.front.submit([["turn_start", { prompt_id: "direct" }]]);
+  await s.sup.log.next((e) => e.event === "session_receipt" && e.fields.inputJobId === input.jobId && e.fields.kind === "applied", "입력의 반영");
+  const [run] = await readdir(s.w.dirs.relay);
+  const args = new TextEncoder().encode(JSON.stringify({ text: "지금은 답하지 못했어요.", turn_failure: "rate_limit" }));
+  const reply = await callTool(join(s.w.dirs.relay, run!, TOOL_SOCKET), encodeToolRequest("request_reply", args));
+  expect(reply.kind === "error" ? reply : JSON.parse(new TextDecoder().decode(reply.value))).toMatchObject({ outcome: "ok", delivery: "confirmed" });
+
+  const fields = (event: string) => s.sup.log.all().filter((e) => e.event === event).map((e) => e.fields);
+  await until(() => fields("turn_failure").length > 0, "까닭의 기록");
+  const { runId } = fields("session_input").find((f) => f.kind === "sent" && f.inputJobId === input.jobId)!;
+  expect(fields("turn_failure")).toEqual([{ runId: runId!, error: "rate_limit" }]);
+  expect(replies(s.sup, input.jobId)).toBe(1);
+  const output = s.sup.front.received.all().find((e) => e.header.action === "reply_candidate")!;
+  expect(await s.sup.front.textIn(output)).toBe("지금은 답하지 못했어요.");
 }, 60_000);
 
 test("사용 한도: 앞 턴의 끝 훅이 그 턴 도중에 다시 와도 그 뒤의 말은 모델에 닿지 않는다", async () => {

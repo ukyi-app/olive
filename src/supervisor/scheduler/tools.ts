@@ -127,7 +127,7 @@ export const TOOL_REFUSALS = [
   "change_not_passed",
   // 통과한 변경의 묶음이 보관소에 없다.
   "bundle_lost",
-  // 작성을 맡길 때의 글에 비밀로 보이는 것이 있다. 리뷰어는 다른 회사의 모델이라 넘기지 않는다.
+  // 작성을 맡길 때의 글에 비밀로 보이는 것이 있다. 부탁의 글은 리뷰 역할의 컨테이너까지 가므로 넘기지 않는다.
   "secret_in_request",
   // 앞선 리뷰가 모두 시작하지 못한 채 끝났고 다시 부탁할 수 있는 수를 넘었다. ref는 마지막 리뷰의 것이다.
   "review_attempts_exhausted",

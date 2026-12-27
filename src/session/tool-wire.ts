@@ -131,7 +131,7 @@ export const TOOL_ERRORS = [
   // 실행기가 멈추는 중이거나, 그 세대가 session_stop을 받았거나, 제어가 이미 그 턴의 말에 답할 수 없다고 알렸다(input.ts의 bodyCall).
   "stopping",
   "unknown_tool",
-  // 인자가 JSON 객체가 아니거나 요청 틀이 틀렸다.
+  // 인자가 JSON 객체가 아니거나 요청 틀이 틀렸거나, 모델이 까닭 칸(turn-report.ts의 TURN_FAILURE_FIELD)을 썼다.
   "bad_arguments",
   // 인자가 VALUE_MAX_BYTES를 넘는다.
   "too_large",

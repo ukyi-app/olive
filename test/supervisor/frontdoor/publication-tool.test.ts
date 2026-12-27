@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { COMMANDS } from "../../../src/author/commands.ts";
 import { gitBlobSha, gitTreeSha } from "../../../src/author/git-object.ts";
+import { AUTHOR_MODEL } from "../../../src/author/model.ts";
 import { protectedPaths } from "../../../src/author/paths.ts";
 import { HOMELAB_SMOKE, readRequest, requestText, TARGET_NAMES, TARGETS } from "../../../src/author/request.ts";
 import { resultOf as authorResult } from "../../../src/author/result.ts";
@@ -11,6 +12,7 @@ import { canonicalJson, type Result } from "../../../src/contract/v1/index.ts";
 import { FRONTDOOR_CONTRACT, type JobStatus } from "../../../src/contract/v2/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import { RULES_REVISION } from "../../../src/reviewer/instructions.ts";
+import { REVIEWER } from "../../../src/reviewer/model.ts";
 import { type Ending as ReviewEnding, resultOf as reviewResult } from "../../../src/reviewer/result.ts";
 import type { Receipt } from "../../../src/reviewer/review.ts";
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
@@ -58,10 +60,10 @@ function authorOf(made: Made, { over = {}, receipt = true }: { over?: object; re
   const result = authorResult({ outcome: "completed", stage: "output", reason: null, ...(receipt ? { receipt: Buffer.from(canonicalJson(value)) } : {}) }, []);
   return released({ ...result, refs: [artifactRef({ digest: sha256Hex(made.bytes), length: Math.min(made.bytes.length, ARTIFACT_MAX_BYTES) })] });
 }
-// 판과 모델은 잰 리뷰어의 값을 글로 적는다. 제품의 상수를 가져오면 그 상수가 바뀔 때 시험도 따라 바뀐다.
+// 역할이 실제로 이 도구, 판, 모델을 영수증에 적는지는 test/reviewer/claude.test.ts가 같은 판정으로 본다.
 function reviewOf(made: Made, over: Partial<Receipt> = {}, outcome: Result["outcome"] = "completed"): Result {
   const receipt: Receipt = {
-    format: "olive-review-receipt/v1", ...bound(made), material_digest: "a".repeat(64), rules_revision: RULES_REVISION, tool: "codex", tool_version: "0.180.0", model: "gpt-6.3-astra",
+    format: "olive-review-receipt/v1", ...bound(made), material_digest: "a".repeat(64), rules_revision: RULES_REVISION, tool: REVIEWER.tool, tool_version: REVIEWER.version, model: REVIEWER.model,
     verdict: "pass", findings: 0, serious: 0, omitted: 0, reviewed_at: NOW, ...over,
   };
   const ending: ReviewEnding = { outcome, stage: "review", reason: receipt.verdict === "pass" ? null : receipt.verdict, reviewed: { receipt, bytes: new Uint8Array(Buffer.from(canonicalJson(receipt))), findings: [], paths: ["README.md"] } };
@@ -193,8 +195,9 @@ test("하나라도 어긋나면 까닭을 답하고 장부 쓰기와 송신이 0
     ["통과라면서 끝내지 못한 리뷰", (w) => w.change({ review: reviewOf(GOOD, {}, "failed") }), refused("review_rejected", "outcome")],
     // 두 영수증의 지문은 맞고 결과에 적힌 지적의 수만 영수증(0개)과 다르다.
     ["지적의 수가 영수증과 다른 통과", (w) => w.change({ review: recounted(reviewOf(GOOD), "findings: 1 (P0 0, P1 1, P2 0, P3 0)") }), refused("review_rejected", "counts_mismatch")],
-    ["다른 판의 리뷰어", (w) => w.change({ review: reviewOf(GOOD, { tool_version: "0.180.1" }) }), refused("reviewer_not_accepted")],
-    ["다른 모델의 리뷰어", (w) => w.change({ review: reviewOf(GOOD, { model: "gpt-6.3-mini" }) }), refused("reviewer_not_accepted")],
+    ["다른 판의 리뷰어", (w) => w.change({ review: reviewOf(GOOD, { tool_version: "0.0.1" }) }), refused("reviewer_not_accepted")],
+    ["작성한 모델의 리뷰어", (w) => w.change({ review: reviewOf(GOOD, { model: AUTHOR_MODEL }) }), refused("reviewer_not_accepted")],
+    ["앞 판의 리뷰어", (w) => w.change({ review: reviewOf(GOOD, { tool: "codex" as never, tool_version: "0.180.0", model: "gpt-6.3-astra" }) }), refused("review_rejected", "receipt_shape")],
     ["상한 초과", (w) => useBundle(w, bundleOf({ text: "a".repeat(1024 * 1024) })), refused("too_large")],
     ["비밀이 든 제목", (w) => useBundle(w, bundleOf({ title: `fix: ${plants.GITHUB_TOKEN}` })), refused("secret_in_text", "title")],
     ["비밀이 든 본문", (w) => useBundle(w, bundleOf({ body: `토큰은 ${plants.MODEL_KEY}\n` })), refused("secret_in_text", "body")],

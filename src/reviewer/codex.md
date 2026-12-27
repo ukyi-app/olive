@@ -1,6 +1,6 @@
 # 리뷰 실행: Codex를 한 번 돌린다
 
-`runReview`(`codex.ts`)는 `makeMaterial` 이 낸 자료를 Codex에 한 번 주고, 마지막 답의 바이트나 닫힌 이름의 실패를 돌려준다. 돌려준 `attempt` 를 그대로 `settleReview` 에 넘긴다. 부르는 곳은 역할 프로그램이다([role.md](role.md)).
+`runReview`(`codex.ts`)는 `makeMaterial` 이 낸 자료를 Codex에 한 번 주고, 마지막 답의 바이트나 닫힌 이름의 실패를 돌려준다. 돌려준 `attempt` 를 그대로 `settleReview` 에 넘긴다. **지금은 부르는 곳이 없다:** 리뷰는 도구 없는 Claude Code로 돌고([role.md](role.md)), 영수증도 이 도구의 이름을 받지 않는다.
 
 ```ts
 const { end, attempt, reviewer } = await runReview({ codexBin, material: material.bytes, stateDir, auth, relayUrl, limits: REVIEW_LIMITS, signal });
