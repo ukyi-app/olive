@@ -58,7 +58,7 @@ export interface AccountLedger extends Pick<Ledger, "setAccountPick" | "clearAcc
 export interface AccountPorts {
   readonly ledger: AccountLedger;
   readonly registry: AccountRegistry;
-  // 이 감독이 그 역할의 계정을 고른 계정으로 실제로 바꾸는가. 거짓이면 고르기는 장부에만 남는다. CLI가 답의 switching을 약속으로 옮기므로, 역할 하나의
+  // 이 감독이 그 역할의 계정을 고른 계정으로 실제로 바꾸는가. 거짓이면 모델은 고른 계정으로 나가지 않는다(격리 읽기는 거짓이어도 고른 계정이 막히면 배정이 기다린다). CLI가 답의 switching을 약속으로 옮기므로, 역할 하나의
   // 명령과 목록의 역할 줄은 그 역할의 값을, 역할이 없는 쓰기의 답은 모든 역할이 참일 때만 참을 싣는다.
   readonly switches: (seat: AccountSeatName) => boolean;
   // 고른 때로 적을 공유 시계의 하한(PeekableClock.floor). 뒤에 적히는 거절의 때는 하한보다 이르지 않다. 0이면 아직 시각이 없다.

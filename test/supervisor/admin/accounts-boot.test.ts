@@ -144,7 +144,6 @@ describe("등록 설정이 없는 감독", () => {
     try {
       const { out } = await d.run("accounts");
       expect(out).toMatchObject({ source: "fixed", accounts: [{ ...FIXED, registered: true, state: "none" }] });
-      // 조사 역할은 구독을 쓸 수 없어 고정 계정으로는 후보가 없다. 배정(selectAccount)의 답과 같다.
       expect((out!.seats as { seat: string; next: unknown }[]).map((row) => [row.seat, row.next])).toEqual([["orchestrator", FIXED], ["diagnosis", FIXED], ["isolated_reader", FIXED], ["code_author", FIXED], ["pr_review", FIXED]]);
     } finally {
       d.stop();
