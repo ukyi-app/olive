@@ -1,6 +1,7 @@
 // Claude Code의 stream-json을 읽어 작성 실행의 끝을 닫힌 값으로 판정한다. 첫 줄(init)이 정한 것과 다르면 곧바로 멈출 까닭을 낸다.
 // 구조화된 칸만 본다. 오류의 글, 모델의 글, 도구의 입력과 출력은 읽지 않는다: 자격이나 남이 쓴 글이 섞일 수 있고, 글의 "401"은 근거가 아니다.
 // 줄의 꼴은 잰 판(claude.ts의 CLAUDE_VERSION)에 묶인다. 판을 올리면 다시 잰다(claude.md).
+import { sameModel, statesApiFailure } from "../claude/stream-lines.ts";
 import { creditsOn } from "../claude/usage-credits.ts";
 import { visible } from "./result.ts";
 
@@ -38,6 +39,7 @@ export type Failure =
   | "api_error"
   | "execution_error"
   | "exit_nonzero"
+  // 출력이 정한 꼴이 아니거나, 마지막 응답이 출력 상한에서 끊겼다.
   | "invalid_output"
   | "output_limit"
   // 계정의 추가 과금이 켜져 있다.
@@ -199,6 +201,8 @@ export class AuthorStream {
   halt: StreamEnd | null = null;
 
   private started = false;
+  // 부탁한 모델이 쓴 줄을 하나는 봤다. init과 result의 모델은 부탁한 이름이라 누가 답했는지의 근거가 못 된다.
+  private answered = false;
   private result: Json | null = null;
   // 마지막 assistant 줄의 오류와 끝난 까닭. result에 없는 칸을 여기서 채운다.
   private error: Json = {};
@@ -240,7 +244,7 @@ export class AuthorStream {
     if (this.halt !== null) return this.halt;
     if (!this.started) return { kind: "failed", reason: "no_init" };
     const { result } = this;
-    const failed = result === null || result.is_error !== false || result.subtype !== "success";
+    const failed = result === null || result.is_error !== false || result.subtype !== "success" || statesApiFailure(result);
     if (failed) {
       if (this.refused()) return { kind: "refused" };
       const pick = (key: string) => result?.[key] ?? this.detail[key];
@@ -252,9 +256,11 @@ export class AuthorStream {
     if (!ok) return { kind: "failed", reason: "exit_nonzero" };
     // 거절된 턴도 성공으로 끝날 수 있다. 결과가 거절이라고 적었으면 그 앞에 낸 출력이 남아 있어도 거절이다.
     const empty = result.structured_output === undefined || result.structured_output === null;
-    if (result.stop_reason === "refusal" || REFUSAL_ERRORS.has(result.api_error) || (empty && this.refused())) return { kind: "refused" };
-    const output = parseOutput(result.structured_output);
-    return output === null ? { kind: "failed", reason: "invalid_output" } : { kind: "finished", output };
+    if (result.stop_reason === "refusal" || (empty && this.refused())) return { kind: "refused" };
+    // 정상 종료의 이름을 정해 두고 견주지 않는다: 출력 도구로 끝난 턴은 tool_use, 그 뒤에 말을 더한 턴은 end_turn이다.
+    const output = result.stop_reason === "max_tokens" ? null : parseOutput(result.structured_output);
+    if (output === null) return { kind: "failed", reason: "invalid_output" };
+    return this.answered ? { kind: "finished", output } : { kind: "mismatch", what: "model" };
   }
 
   private fail(reason: Failure): void {
@@ -316,16 +322,11 @@ export class AuthorStream {
       if (!isRecord(block) || typeof block.type !== "string" || !block.type.endsWith("tool_use")) continue;
       if (block.name !== OUTPUT_TOOL && !(TOOLS as readonly unknown[]).includes(block.name)) return this.stop("tool_use");
     }
-    if (!this.sameModel(message.model)) return this.stop("model");
+    // 지어낸 오류 줄은 까닭을 읽으려고 지나 보내되 모델의 답으로 치지 않는다.
+    if (sameModel(message.model, this.expected.model)) this.answered = true;
+    else if (message.model !== SYNTHETIC_MODEL) return this.stop("model");
     if (event.error !== undefined) this.error = event;
     if (["api_error", "api_error_status", "api_error_code"].some((key) => event[key] !== undefined && event[key] !== null)) this.detail = event;
     if (message.stop_reason !== undefined && message.stop_reason !== null) this.stopReason = message.stop_reason;
-  }
-
-  // API는 별칭 없는 이름에 날짜를 붙여 답하기도 한다.
-  private sameModel(model: unknown): boolean {
-    const { model: expected } = this.expected;
-    if (model === SYNTHETIC_MODEL || model === expected) return true;
-    return typeof model === "string" && model.startsWith(`${expected}-`) && /^\d{8}$/.test(model.slice(expected.length + 1));
   }
 }
