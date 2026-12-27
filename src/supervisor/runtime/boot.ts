@@ -58,7 +58,7 @@ import { type Answer, type AttachedWorkers, AUTHOR_ROLE, READER_ROLE, REVIEW_ROL
 import { scanText } from "../../secret-scan/scan.ts";
 import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.ts";
 import { ledgerCandidates } from "../frontdoor/candidates.ts";
-import { readPullPin } from "../frontdoor/pull-request.ts";
+import { readAskedPull } from "../frontdoor/pull-request.ts";
 import { readRepositoryBase } from "../frontdoor/repository-base.ts";
 import { type LedgerEffects, ledgerAuthority, ledgerEffects } from "../frontdoor/effects.ts";
 import { createFrontDoorLink, FRONT_DOOR_PEER, type FrontDoorLink, type Inbound, linkFrontPeers, linkRecoveryQueries } from "../frontdoor/link.ts";
@@ -79,7 +79,7 @@ import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
 import { authorFactSource, authorPort, type AuthorSettings, authorSettingsFit, withAuthor, withAuthorPolicy } from "./author-assign.ts";
 import { DIAGNOSIS_BRIEF_MAX_CHARS, DIAGNOSIS_ROLE, type DiagnosisSettings, diagnosisFactSource, diagnosisToolPolicy } from "./diagnosis-assign.ts";
 import { publicationWork, reviewBundleReader, reviewFactSource, reviewPort, type ReviewSettings, reviewSettingsFit, withReview } from "./review-assign.ts";
-import { pullReviewFactSource, pullReviewPort, type PullReviewSettings, pullReviewSettingsFit, runPurpose, withPullReview } from "./pull-assign.ts";
+import { pullReviewFactSource, pullReviewPort, type PullReviewSettings, pullReviewSettingsFit, pullRunOf, runPurpose, withPullReview } from "./pull-assign.ts";
 import { readerFactSource, readerPort, type ReaderSettings, readerSettingsFit, withReader } from "./reader-assign.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
@@ -420,7 +420,7 @@ function executorHolds(result: TickResult): { readonly key: string; readonly fie
   const out: { key: string; fields: LogFields }[] = [];
   for (const start of result.kind === "ran" ? result.starts : (result.closed ?? [])) {
     if (start.outcome === "withheld" && (start.reason === "policy_mismatch" || start.reason === "not_attached" || start.reason === "profile_mismatch" || start.reason === "deadline_too_close")) out.push({ key: start.runId, fields: { runId: start.runId, reason: start.reason, executor: start.executorId } });
-    if (start.outcome === "policy_stale" || start.outcome === "author_off" || start.outcome === "review_off" || start.outcome === "pull_off" || start.outcome === "pull_unstartable" || start.outcome === "reader_off" || start.outcome === "executor_absent" || start.outcome === "profile_mismatch" || start.outcome === "deadline_too_close" || start.outcome === "bundle_unusable") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
+    if (start.outcome === "policy_stale" || start.outcome === "author_off" || start.outcome === "review_off" || start.outcome === "pull_off" || start.outcome === "reader_off" || start.outcome === "executor_absent" || start.outcome === "policy_mismatch" || start.outcome === "profile_mismatch" || start.outcome === "deadline_too_close" || start.outcome === "bundle_unusable") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
   }
   for (const request of result.kind === "ran" ? result.requests : []) {
     if (request.outcome !== "skipped" || request.pick.kind !== "held" || request.pick.reason !== "no_executor") continue;
@@ -1059,7 +1059,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         input,
       ),
     resend: (clock, policy, input) =>
-      make.ticks.resend({ ledger, intake, links: need(wire).links, clock, random: deps.random, signer: signing.signer, sink: need(wire).sink, beatValid: effectsOpen, ...(bundles === null ? {} : { bundles }) }, policy, input),
+      make.ticks.resend({ ledger, intake, links: need(wire).links, clock, random: deps.random, signer: signing.signer, sink: need(wire).sink, beatValid: effectsOpen, ...(bundles === null ? {} : { bundles }), isPullRun }, policy, input),
     // 증거·맡기지 않을 실행기는 같은 답 줄의 것이다: confirm이 보는 연결(내보내기 포트의 answers)과 정지 세대(published)가 이 박자의
     // intake·배정과 같은 원천이어야 장부 직전의 확인이 닫기의 근거와 같은 줄을 본다(unreceived.md "같은 객체"). 답 줄은 부를 때
     // 읽는다(박자 함수 본문에서 위임한다).
@@ -1115,6 +1115,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   const roleFacts: FactSource = { facts: (request) => (factsByRole.get(request.role) ?? otherFacts).facts(request) };
   // PR 리뷰를 끈 감독도 가른다: 켠 동안 적힌 대기 실행을 닫아야 한다.
   const purposeOf = runPurpose(ledger);
+  const isPullRun = pullRunOf(ledger);
   let briefs: BriefDesk | null = null;
   // 자체 리뷰를 맡기지 않는 감독에서는 null이다.
   let bundles: BundleDesk | null = null;
@@ -1370,7 +1371,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       gate: { stopGeneration: () => published().stopGeneration(), intakeOpen: () => cycle.issuanceOpen() && effectsOpen() && published().intakeOpen() === true },
       clock: shared,
     };
-    if (review !== null && artifacts !== undefined) bundles = createBundleDesk({ ...desk, read: reviewBundleReader(ledger, artifacts), observe: (note) => log("bundle", { ...note }) });
+    if (review !== null && artifacts !== undefined) bundles = createBundleDesk({ ...desk, read: reviewBundleReader(ledger, artifacts), isPullRun, observe: (note) => log("bundle", { ...note }) });
     briefs = createBriefDesk({
       ...desk,
       read: briefReader(ledger, backend.backend),
@@ -1448,17 +1449,18 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     });
     holder.lines = lines;
     if (sessionPolicy !== null && liveFront !== null) {
+      const source = createSourceReader({
+        ledger,
+        link: currentLink,
+        // 이 프로세스의 복원기 하나가 허가를 낸다. 버려진 허가는 이 프로세스에서 다시 열리지 않으므로(look의 halted·closedByFront) 같은 객체로 충분하다.
+        intakePermit: () => (intake.intakeOpen() ? restorer : null),
+        elapsed: () => deps.monoNow(),
+      });
       sessionInput = make.sessionInput({
         ledger,
         // 새 일의 문(접수 문)이다. 보내기는 새 입력을 세션에 넣는 일이다.
         gate: intake,
-        source: createSourceReader({
-          ledger,
-          link: currentLink,
-          // 이 프로세스의 복원기 하나가 허가를 낸다. 버려진 허가는 이 프로세스에서 다시 열리지 않으므로(look의 halted·closedByFront) 같은 객체로 충분하다.
-          intakePermit: () => (intake.intakeOpen() ? restorer : null),
-          elapsed: () => deps.monoNow(),
-        }),
+        source,
         signer: signing.session,
         ackSigner: signing.signer,
         wire: live,
@@ -1490,8 +1492,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
                 return answer;
               };
         const readPull: ReadPull = async (...asked) => {
-          const answer = await readPullPin(currentLink, ...asked);
-          if (answer.kind !== "pinned") log("pull_pin", { kind: answer.kind, why: answer.kind === "unavailable" ? answer.reason : answer.cause });
+          const answer = await readAskedPull({ source, link: currentLink, elapsed: () => deps.monoNow() }, ...asked);
+          if (answer.kind !== "pinned") log("pull_pin", { kind: answer.kind, ...("reason" in answer ? { why: answer.reason } : "cause" in answer ? { why: answer.cause } : {}) });
           return answer;
         };
         workerTools = createWorkerWiring({

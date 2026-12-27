@@ -51,12 +51,16 @@ const taskStartFields = {
 const taskStartShape = object(taskStartFields);
 // 자체 리뷰가 볼 변경 묶음. 바이트는 결과 조각 틀로 같은 연결에 따로 오고, 실행기는 지문과 길이가 이것과 같을 때만 띄운다.
 const reviewStartShape = object({ ...taskStartFields, bundle: object({ digest: sha256, length: int(1, REVIEW_BUNDLE_MAX_BYTES) }) });
-type TaskStartBody = ReturnType<typeof taskStartShape> & { readonly bundle?: ReturnType<typeof reviewStartShape>["bundle"] };
+// 묶음이 없는 리뷰가 볼 것. 공개 PR의 두 커밋은 서명된 input_digest가 가리키는 부탁에 있고 역할이 스스로 받는다.
+export const PULL_REQUEST_SUBJECT = "pull_request";
+const pullStartShape = object({ ...taskStartFields, subject: oneOf([PULL_REQUEST_SUBJECT]) });
+type TaskStartBody = ReturnType<typeof taskStartShape> & { readonly bundle?: ReturnType<typeof reviewStartShape>["bundle"]; readonly subject?: typeof PULL_REQUEST_SUBJECT };
 
 export function parseTaskStart(value: unknown, path: string, ctx: BodyContext): TaskStartBody {
-  // bundle은 선택 칸이 아니다. 역할이 pr_review면 반드시 있고 다른 역할이면 모르는 칸이라, 있고 없음으로 digest가 갈리는 길이 없다.
+  // 역할이 pr_review면 bundle과 subject 가운데 정확히 하나가 있고, 다른 역할이면 둘 다 모르는 칸이다. 둘 다 없는 리뷰는 bundle이 빠진 것이라, 묶음이 빠진
+  // 자체 리뷰가 PR 리뷰로 읽히는 길이 없다.
   const review = typeof value === "object" && value !== null && (value as { role?: unknown }).role === "pr_review";
-  const body: TaskStartBody = (review ? reviewStartShape : taskStartShape)(value, path);
+  const body: TaskStartBody = (review ? (Object.hasOwn(value, "subject") ? pullStartShape : reviewStartShape) : taskStartShape)(value, path);
   // 역할은 실행기 이름에 고정돼 있다. 다른 역할의 작업을 이 실행기에서 띄우지 않는다.
   if (ctx.recipient.kind !== "worker_executor" || ctx.recipient.role !== body.role) throw new BodyReject("role_mismatch");
   if (body.deadline_at <= ctx.header.issued_at) throw new BodyReject("body_malformed");

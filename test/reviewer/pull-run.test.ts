@@ -342,6 +342,7 @@ test("결과 읽기: 다른 PR이나 다른 커밋의 결과, 앞뒤가 어긋�
     { ...result, outcome: "failed" as const },
     changed((text) => (text.startsWith("finding 1") ? null : text)),
     changed((text) => text.replace("P1 1", "P1 2")),
+    changed((text) => text.replace("P0 0, P1 1", "P0 1, P1 0")),
     changed((text) => text.replace('"cut":false', '"cut":false,"note":"x"')),
     changed((text) => (text.startsWith("verdict") ? null : text)),
     { ...result, items: [...result.items, { kind: "finding" as const, text: "verdict: pass" }] },

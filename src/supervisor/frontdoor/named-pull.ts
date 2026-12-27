@@ -1,0 +1,53 @@
+// 관리자의 말에 적힌 PR 하나를 읽는다. 도구의 인자는 모델이 고른 값이라, 관리자가 말한 PR과 같은지를 여기서 본다.
+import { BASE_REPOSITORY } from "../../contract/v2/index.ts";
+
+// 링크와 이름에 쓰이지 않는 글자. 한글에서 끊으므로 바로 붙은 조사("#12를")는 번호에 섞이지 않는다.
+const BREAK = /[^\x21-\x7e]+|["'`<>()[\]{}|\\^,;]+/;
+// 글의 강조와 문장 부호. 링크의 끝에 붙으면 번호로 읽히지 않는다.
+const EDGE = /^[*_~:=]+|[*_~:=.!?]+$/g;
+const SITE = "https://github.com";
+
+// 읽을 수 없는 PR 표기가 섞이면 unclear다: 그것을 빼고 나머지로 정하면 관리자가 말한 것이 아닌 PR을 고를 수 있다.
+type Named = string | "unclear" | null;
+
+const nameOf = (repository: string, digits: string): Named => {
+  const number = Number(digits);
+  return BASE_REPOSITORY.test(repository) && Number.isSafeInteger(number) && number > 0 && String(number) === digits ? keyOf(repository, number) : "unclear";
+};
+// GitHub는 이름의 대소문자를 가리지 않는다.
+const keyOf = (repository: string, number: number): string => `${repository.toLowerCase()}#${number}`;
+
+function linkIn(text: string): Named {
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return "unclear";
+  }
+  const [, owner = "", name = "", kind, digits = ""] = url.pathname.split("/");
+  if (url.origin === SITE && url.username === "" && url.password === "" && kind === "pull") return nameOf(`${owner}/${name}`, digits);
+  return text.toLowerCase().includes("/pull/") ? "unclear" : null;
+}
+
+function shortIn(text: string): Named {
+  const at = text.indexOf("#");
+  const [repository, digits] = [text.slice(0, Math.max(0, at)), text.slice(at + 1)];
+  if (repository.includes("/") && /^\d/.test(digits)) return nameOf(repository, digits);
+  return text.toLowerCase().includes("/pull/") ? "unclear" : null;
+}
+
+function* pullsIn(request: string): Iterable<Named> {
+  for (const word of request.split(BREAK)) {
+    if (word.includes("://")) yield linkIn(word.slice(Math.max(0, word.indexOf("https://"))).replace(EDGE, ""));
+    else for (const part of word.split(/[:=]/)) yield shortIn(part.replace(EDGE, ""));
+  }
+}
+
+// 관리자의 말이 이 PR 하나만 가리키는가. source는 검사를 지난 입력 자료(isInputContent)다. 옮겨 온 글(quoted)과 기록(record)은 보지 않는다: 남이
+// 쓴 글의 링크가 리뷰할 PR을 정하게 된다. 저장소 없이 번호만 적은 말은 어느 PR인지 정하지 못한 것이다.
+export function namesPull(source: Uint8Array, repository: string, number: number): boolean {
+  const { request } = JSON.parse(new TextDecoder().decode(source)) as { readonly request: string };
+  const named = new Set(pullsIn(request));
+  named.delete(null);
+  return named.size === 1 && named.has(keyOf(repository, number));
+}

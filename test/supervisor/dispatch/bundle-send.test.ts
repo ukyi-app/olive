@@ -15,7 +15,7 @@ const BYTES = body(PIECE * 2 + 5);
 const DIGEST = sha256Hex(BYTES);
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-function world(over: { role?: string; read?: () => BundleRead; answers?: WriteFrameResult[]; ends?: SendEnd[] } = {}) {
+function world(over: { role?: string; read?: () => BundleRead; answers?: WriteFrameResult[]; ends?: SendEnd[]; isPullRun?: BundleDeskPorts["isPullRun"] } = {}) {
   const runId = randomUUID();
   const row = {
     runId, role: over.role ?? "pr_review", kind: "worker", state: "preparing", executorId: EXECUTOR, snapshotDigest: DIGEST, acceptedReceiptId: "r", stopReceiptId: null, cleanedReceiptId: null,
@@ -51,6 +51,7 @@ function world(over: { role?: string; read?: () => BundleRead; answers?: WriteFr
       return got;
     },
     observe: (note) => notes.push(note),
+    isPullRun: over.isPullRun ?? (() => false),
   };
   const receipt: [ForwardInput["forward"], ReceiptOutcome] = [
     { connection: 7, verified: { ok: true, action: "receipt_accepted", header: { action: "receipt_accepted", sender: EXECUTOR }, body: { receipt_id: "r", run_id: runId, instruction: "task_start" } } } as never,
@@ -115,6 +116,16 @@ test("보내지 않는 때: 다른 역할, 접수가 닫힘, 정지 세대를 �
     await other.desk.onReceipt(...other.receipt);
     expect([role, other.frames.length, other.reads.length, other.notes]).toEqual([role, 0, 0, []]);
   }
+  // 공개 PR 리뷰는 역할이 같지만 볼 묶음이 없다: 보관소를 읽지도, 빠졌다고 적지도 않는다. 자체 리뷰는 그대로 보낸다.
+  const pull = world({ isPullRun: () => true });
+  void pull.desk.onReceipt(...pull.receipt);
+  await tick();
+  expect([pull.frames.length, pull.reads.length, pull.notes]).toEqual([0, 0, []]);
+  const self = world({ isPullRun: () => false });
+  const sending = self.desk.onReceipt(...self.receipt);
+  await self.drain();
+  await sending;
+  expect(self.reads.length).toBe(1);
   for (const [shut, reason] of [[{ open: false }, "intake_closed"], [{ generation: null }, "stop_generation_unknown"]] as const) {
     const w = world();
     const before = { ...w.gate };

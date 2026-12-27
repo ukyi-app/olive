@@ -61,6 +61,22 @@ export function runPurpose(ledger: Pick<Ledger, "readToolRequest">): (run: Pick<
   };
 }
 
+// 실행 ID로 같은 것을 묻는다. 다시 보내기와 묶음 보내기가 쓴다. 읽지 못했으면 null이다. 던지지 않는다.
+export function pullRunOf(ledger: Pick<Ledger, "getRun" | "readToolRequest">): (runId: string) => boolean | null {
+  const purposeOf = runPurpose(ledger);
+  return (runId) => {
+    try {
+      const run = ledger.getRun(runId);
+      if (!run.known) return null;
+      if (run.value === null) return false;
+      const purpose = purposeOf(run.value);
+      return purpose.known ? purpose.value === PULL_PURPOSE : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
 // PR 리뷰 부탁의 배정 전 사실. 저장한 부탁을 역할과 같은 함수로 다시 읽었을 때만 앞 실행 밖의 칸을 채운다. 역할의 모델에 도구가 없어 받은 코드를 돌리거나
 // 저장소를 고칠 길이 없다: 도구를 하나라도 주면 TOOLLESS_CLEAR를 쓰지 않는다. 역할이 같은 다른 부탁은 other가 답한다.
 export function pullReviewFactSource(ledger: DiagnosisFactLedger & Pick<Ledger, "listInputs">, read: ReadBrief, now: () => number, originOf: AssignLoopPolicy["originOf"], other: FactSource): FactSource {
