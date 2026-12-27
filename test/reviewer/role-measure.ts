@@ -52,7 +52,7 @@ interface Asked {
   readonly path: string;
   readonly text: string;
 }
-let reply: Reply = {};
+let reply: Reply & { readonly tried: string } = { tried: TRIED };
 let posts: Asked[] = [];
 // 자체 리뷰의 답에 적을 바뀐 파일. 공개 PR 리뷰면 null이다.
 let reviewedPaths: readonly string[] | null = null;
@@ -60,8 +60,7 @@ let answerBytes = 0;
 const event = (type: string, data: object = {}) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
 function answer(body: string): Response {
   const digest = /bundle_digest: ([0-9a-f]{64})/.exec(body)?.[1] ?? "";
-  const { end, thinking = 0 } = reply;
-  const [verdict, tried = TRIED] = [reply.verdict ?? "pass", reply.tried];
+  const { end, thinking = 0, verdict = "pass", tried } = reply;
   const text = reply.text ?? JSON.stringify(reviewedPaths === null ? answerOf(digest, verdict, reply.findings) : { ...selfAnswerOf(digest, verdict, reply.findings), checked: reviewedPaths.map((path) => ({ path, tried })) });
   answerBytes = Buffer.byteLength(text);
   const [block, delta] = end === "tool_use"
@@ -143,7 +142,7 @@ function sizeOf(folder: string): number {
   }
 }
 async function measure(name: string, next: Reply, asking: Asking = selfReview(), { stopAtModel = false, bin = claudeBin } = {}): Promise<void> {
-  [reply, posts, connects, archives] = [next, [], [], asking.archives];
+  [reply, posts, connects, archives] = [{ tried: TRIED, ...next }, [], [], asking.archives];
   const bundle = asking.bundle === undefined ? null : readBundle(asking.bundle, [], HOMELAB_SMOKE);
   if (bundle?.ok === false) throw new Error(bundle.reason);
   [reviewedPaths, answerBytes] = [bundle?.head.entries.map(({ path }) => path) ?? null, 0];
@@ -190,7 +189,7 @@ async function measure(name: string, next: Reply, asking: Asking = selfReview(),
     ...(first === null ? {} : { model: first.model, tools: first.tools ?? null, max_tokens: first.max_tokens, effort: first.output_config, postedBytes: Buffer.byteLength(models[0]!.text), mentions: models[0]!.text.includes(`@${CANARY}`), attached: posts.some(({ text }) => text.includes(CANARY_TEXT)) }),
     bearer: models.every(({ auth }) => auth === `Bearer ${TOKEN}`), sentToken: posts.some(({ text }) => text.includes(TOKEN)),
     // 공개 PR 리뷰의 결과는 지적의 글을 싣는 것이 정상이다.
-    leaked: [TOKEN, GITHUB_TOKEN, ...(isSelfReview ? ["DETAIL-TEXT", "FIX-TEXT", TRIED] : [])].filter((text) => (stdout + stderr).includes(text)),
+    leaked: [TOKEN, GITHUB_TOKEN, ...(isSelfReview ? ["DETAIL-TEXT", "FIX-TEXT", reply.tried] : [])].filter((text) => (stdout + stderr).includes(text)),
     leftState: existsSync(STATE), leftProcesses: processes().filter((pid) => !own.has(pid)).length, claudeProcesses: claudes.size, peakMiB: peak,
   }));
 }

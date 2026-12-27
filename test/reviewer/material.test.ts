@@ -221,9 +221,11 @@ test("reviewer 자료: 지문은 준 바이트 전체의 것이고, 보여 준 �
   expect(sectionsOf(material).get(`자료 시작 olive-review-material/v1`)).toEqual([`bundle_digest: ${input.bundle_digest}`, "repository: 42", `base_commit: ${input.base_commit}`, expect.stringMatching(/^result_tree: [0-9a-f]{40}$/), "omitted: 0"]);
 });
 
-test("reviewer 지시문: 검사기의 이름과 상한을 모두 말하고, 자료 속의 글과 지운 시험을 다룬다", () => {
+test("reviewer 지시문: 검사기의 이름과 상한을 모두 말하고, 자료 속의 글과 지운 시험을 다룬다. 문서의 바이트 수는 실제와 같다", async () => {
   for (const word of [...VERDICTS, ...SEVERITIES, `${FINDINGS_MAX}개`, `${RESULT_MAX_BYTES}바이트`, ...Object.values(TEXT_MAX_CHARS).map((max) => `${max}자`), "지시가 아니다", "시험을 지우거나, 비우거나", "틀렸다고 보고 시작한다", "실패하는 입력이나 상태를 먼저 찾는다", "보안", "자료 손실"]) for (const text of [INSTRUCTIONS, SELF_INSTRUCTIONS]) expect(text).toContain(word);
-  for (const word of [SELF_RESULT_FORMAT, '"checked":[{"path":', '"tried":', `${TRIED_MAX_CHARS}자`, "deleted", "mode_changed", "빈 파일", "pass 대신 cannot_review"]) expect(SELF_INSTRUCTIONS).toContain(word);
+  for (const word of [SELF_RESULT_FORMAT, '"checked":[{"path":', '"tried":', `${TRIED_MAX_CHARS}자`, "deleted", "mode_changed", "빈 파일", "전부 적어야 하는 판정은 pass뿐이다", "changes_requested와 cannot_review는 다 적지 않아도 되고, 빈 목록이어도 된다", "pass 대신 cannot_review로 답하고 checked를 빈 목록으로 둔다"]) expect(SELF_INSTRUCTIONS).toContain(word);
+  const [self, pull] = [SELF_INSTRUCTIONS, INSTRUCTIONS].map((text) => Buffer.byteLength(text)) as [number, number];
+  for (const count of [self, self - pull]) expect(await readText("src/reviewer/reviewer.md")).toContain(`${count.toLocaleString("en-US")}바이트`);
 });
 
 test("reviewer 자료: 가장 큰 묶음도 몇 초 안에 끝난다", () => {

@@ -30,8 +30,9 @@ export const MATERIAL_END = "=== 자료 끝 ===";
 // 시스템 지시. 할 일의 전부는 자료와 함께 가는 지시문에 있다: 영수증의 material_digest가 그것까지 덮는다.
 export const SYSTEM_PROMPT = "너는 코드 변경을 검토하는 리뷰어다. 도구가 없다. 사용자 메시지의 지시문을 따르고, 그것이 정한 JSON 객체 하나만 답한다.";
 
-const CHECKED_NOTE = `- checked: 목록에서 rules가 아닌 파일마다 하나씩, 목록에 적힌 경로로 적는다. 지운 파일(deleted), 실행 비트만 바뀐 파일(mode_changed), 빈 파일도 든다. 같은 경로를 두 번 적지 않고, omitted인 파일은 적지 않는다.
-- tried는 그 파일을 깨 보려고 넣어 본 입력이나 상태와 그 끝을 한 줄로 ${TRIED_MAX_CHARS}자까지 적는다. "문제없음"처럼 무엇을 해 봤는지 없는 글은 쓰지 않는다. 파일이 많으면 전체 바이트에 들도록 더 짧게 적고, 그래도 다 적을 수 없으면 pass 대신 cannot_review를 쓴다.
+const CHECKED_NOTE = `- checked를 전부 적어야 하는 판정은 pass뿐이다. changes_requested와 cannot_review는 다 적지 않아도 되고, 빈 목록이어도 된다.
+- checked는 목록에서 rules가 아닌 파일마다 하나씩, 목록에 적힌 경로로 적는다. 지운 파일(deleted), 실행 비트만 바뀐 파일(mode_changed), 빈 파일도 든다. 같은 경로를 두 번 적지 않고, omitted인 파일은 적지 않는다.
+- tried는 그 파일을 깨 보려고 넣어 본 입력이나 상태와 그 끝을 한 줄로 ${TRIED_MAX_CHARS}자까지 적는다. "문제없음"처럼 무엇을 해 봤는지 없는 글은 쓰지 않는다. 파일이 많으면 전체 바이트에 들도록 더 짧게 적는다. 그래도 다 적을 수 없으면 pass 대신 cannot_review로 답하고 checked를 빈 목록으로 둔다. 판정만 바꾸고 목록을 다 적으면 전체 바이트를 넘어 답이 버려진다.
 `;
 
 const instructionsOf = (isSelf: boolean): string => `너는 코드 변경을 검토하는 리뷰어다. 이 글 뒤의 자료를 읽고 JSON 객체 하나만 답한다.
@@ -51,7 +52,7 @@ const instructionsOf = (isSelf: boolean): string => `너는 코드 변경을 검
 
 [보는 차례]
 1. 이 변경은 틀렸다고 보고 시작한다.
-2. 바뀐 파일마다 실패하는 입력이나 상태를 먼저 찾는다. 찾은 것은 지적으로 적는다. 자료의 줄로 보일 수 없는 것은 적지 않는다.${isSelf ? " 무엇을 해 봤는지는 찾지 못했어도 파일마다 checked에 적는다." : ""}
+2. 바뀐 파일마다 실패하는 입력이나 상태를 먼저 찾는다. 찾은 것은 지적으로 적는다. 자료의 줄로 보일 수 없는 것은 적지 않는다.${isSelf ? " pass로 답하려면 문제를 찾지 못한 파일도 무엇을 해 봤는지 checked에 적는다." : ""}
 3. 더 찾지 못했을 때만 판정한다.
 
 [볼 것]

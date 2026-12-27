@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { CHANGED_FILES_MAX } from "../../src/author/bundle.ts";
 import { canonicalJson } from "../../src/contract/v1/index.ts";
 import { RULES_REVISION } from "../../src/reviewer/instructions.ts";
 import { REVIEWER } from "../../src/reviewer/model.ts";
@@ -152,6 +153,22 @@ test("reviewer 영수증: 지난 결과만 영수증이 되고 지적의 글은 
   expect(Buffer.from(bytes).toString()).toBe(canonicalJson(receipt));
   expect(review.findings).toEqual([finding] as never);
   expect(receiptOf({ ...good, bundle_digest: partial.bundle_digest, checked: checkedOf(["logo.png"]), verdict: "cannot_review", findings: [] }, partial).receipt).toMatchObject({ verdict: "cannot_review", findings: 0, serious: 0, omitted: 1, checked: 0 });
+});
+
+test("reviewer 영수증: 반례를 다 적으면 상한을 넘는 변경은 통과하지 못하고, 목록을 비운 다른 판정은 영수증이 된다", () => {
+  // 경로가 41바이트인 파일 256개. 자료에는 다 실리지만, 한 글자씩만 적어도 답의 상한을 넘는다.
+  const paths = Array.from({ length: CHANGED_FILES_MAX }, (_, at) => `src/${"a".repeat(30)}-${String(at).padStart(3, "0")}.ts`);
+  const many = inputOf([], paths.map((path) => ({ path, to: "x\n" })));
+  const on = materialOf(many);
+  expect([paths.length, Buffer.byteLength(paths[0]!), on.changed.size, on.omitted.length]).toEqual([256, 41, 256, 0]);
+  const all = { ...pass, bundle_digest: on.bundle_digest, checked: checkedOf(paths, "x") };
+  for (const verdict of ["pass", "cannot_review"]) expect([verdict, settleReview({ state: "finished", result: encode({ ...all, verdict }) }, on, REVIEWER, NOW)]).toEqual([verdict, { state: "no_receipt", reason: "too_large" }]);
+  expect(reasonOf({ ...all, checked: [] }, on)).toBe("pass_unchecked");
+  for (const [verdict, findings] of [["cannot_review", []], ["changes_requested", [{ ...finding, path: paths[0], from_line: 1, to_line: 1 }]]] as const) {
+    const { receipt, bytes } = receiptOf({ ...all, checked: [], verdict, findings }, on);
+    expect(receipt).toMatchObject({ verdict, findings: findings.length, omitted: 0, checked: 0 });
+    expect(readReceipt(bytes, many.bundle, headOf(many.bundle))).toEqual({ ok: true, receipt });
+  }
 });
 
 test("reviewer 영수증: 실패, 자격 없음, 시간 초과, 틀린 결과는 모두 까닭의 이름만 있는 영수증 없음이다", () => {
