@@ -156,13 +156,13 @@ describe("보장 1: 맞는 실행기가 없으면 부르지 않는다", () => {
 
   test("계정이 없으면 no_account 보류다", () => {
     expect(pickAssignment(base({ accounts: [] }))).toEqual({ kind: "held", reason: "no_account", account: "no_account_injected" });
-    // 격리 읽기는 api_key만 받는다(policy.ts). 다른 방식의 계정으로 대신하지 않는다.
+    // 격리 읽기는 구독만 받는다(policy.ts). 다른 방식의 계정으로 대신하지 않는다.
     const reader = pickAssignment(
       base({
         request: { ...base().request, role: "isolated_reader" },
         connections: [conn(1, "r1", { target: "reader", principal: { kind: "worker_executor", role: "isolated_reader", instance: "r1", storage: "s1" } })],
         assignment: assignment({ allowed: [{ target: "reader", roles: ["isolated_reader"] }], registrations: [reg("r1", { target: "reader", role: "isolated_reader" })] }),
-        accounts: [{ account: "acct-a", method: "subscription" }],
+        accounts: [{ account: "acct-a", method: "api_key" }],
       }),
     );
     expect(reader).toEqual({ kind: "held", reason: "no_account", account: "method_not_allowed" });

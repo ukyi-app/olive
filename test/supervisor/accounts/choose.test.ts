@@ -86,10 +86,9 @@ describe("순서", () => {
     expect(names(candidatesFor("diagnosis", ORDER))).toEqual(subscriptions);
     expect(names(candidatesFor("diagnosis", { ...ORDER, creditsEnabled: "false" as unknown as boolean }))).toEqual(subscriptions);
     expect(names(candidatesFor("diagnosis", WITH_CREDITS))).toEqual(["second/api_key", "third/api_key", ...subscriptions]);
-    // 작성 역할의 프로그램은 구독 자격만 받는다.
+    // 작성과 격리 읽기의 프로그램은 구독 자격만 받는다. 리뷰와 기억은 이 순서 밖이다.
     expect(names(candidatesFor("code_author", WITH_CREDITS))).toEqual(subscriptions);
-    // 도구 없는 격리 읽기는 API 키로만 돈다. 리뷰와 기억은 이 순서 밖이다.
-    expect(names(candidatesFor("isolated_reader", WITH_CREDITS))).toEqual(["second/api_key", "third/api_key"]);
+    expect(names(candidatesFor("isolated_reader", WITH_CREDITS))).toEqual(subscriptions);
     for (const seat of ["pr_review", "memory_curator", "constructor"] as Seat[]) expect(candidatesFor(seat, WITH_CREDITS)).toEqual([]);
   });
 

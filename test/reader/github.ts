@@ -79,6 +79,19 @@ interface Pull {
   readonly pull?: object;
   readonly last?: object;
 }
+// 이슈 7번과 그 저장소. 상태를 답하려면 issue나 repository에 Response를 준다. 끝에 다시 읽을 때는 last도 덮는다.
+export function issueAnswers({ comments = [], issue = {}, last = {}, repository = { id: REPOSITORY_ID } }: { readonly comments?: readonly unknown[] | Response; readonly issue?: object; readonly last?: object; readonly repository?: object } = {}): Answer {
+  let reads = 0;
+  return (path, page) => {
+    const rest = path.replace(/^\/repos\/[^/]+\/[^/]+\/?/, "");
+    if (rest === "") return repository;
+    if (rest === "issues/7/comments") return comments instanceof Response ? comments : paged(comments.slice((page - 1) * 100, page * 100), page, comments.length > page * 100);
+    if (rest !== "issues/7") return new Response(null, { status: 500 });
+    const over = reads++ > 0 ? last : {};
+    const answer = [over, issue].find((one) => one instanceof Response);
+    return answer ?? { number: 7, title: "제목", body: "본문", author_association: "NONE", state: "open", user: { login: "someone" }, comments: comments instanceof Response ? 1 : comments.length, ...issue, ...over };
+  };
+}
 // 저장소의 이름은 보지 않는다. 다른 저장소로 답하려면 pull의 base를 바꾼다.
 export function pullAnswers({ reviews = [], review_comments = [], comments = [], files = [], pull = {}, last = {} }: Pull = {}): Answer {
   let reads = 0;

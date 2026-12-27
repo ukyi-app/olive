@@ -287,5 +287,5 @@ test("정적: 본체 init은 program.ts 한 곳에서만 띄우고 socket.ts의 
   expect(spawner).toContain("Bun.spawn([plan.program, ...plan.argv], {");
   const init = await code(BODY_INIT);
   expect([...init.matchAll(/\bspawnProgram\(/g)]).toHaveLength(1);
-  expect(init).toContain("{ program: options.claudeBin, argv: claudeArgvFor(options.changes), cwd: work, env, ...PTY_SIZE }");
+  expect(init).toContain("{ program: options.claudeBin, argv: claudeArgvFor(options), cwd: work, env, ...PTY_SIZE }");
 });

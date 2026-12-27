@@ -320,7 +320,7 @@ describe("고르기", () => {
     const credits = registryOf({ ...DOC, creditsEnabled: false });
     for (const [argv, reason, over] of [
       [use(SECOND_API, "orchestrator"), "method_not_allowed"],
-      [use(FIRST, "isolated_reader"), "method_not_allowed"],
+      [use(SECOND_API, "isolated_reader"), "method_not_allowed"],
       [use(FIRST, "pr_review"), "method_not_allowed"],
       [use({ account: "nobody", method: "subscription" }, "orchestrator"), "account_not_registered"],
       [use({ account: "gone", method: "subscription" }, "orchestrator"), "account_not_registered"],

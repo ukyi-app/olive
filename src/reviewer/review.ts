@@ -8,11 +8,23 @@ import { canonicalJson } from "../contract/v1/index.ts";
 import { decodeJson, fieldsOf, listOf, matching, oneOf, positive, type Rejected, settle, type ShapeReason } from "../reader/strict.ts";
 import { withoutInvisible } from "../secret-scan/scan.ts";
 import type { Hunk } from "./diff.ts";
-import { FINDINGS_MAX, RECEIPT_FORMAT, RECEIPT_MAX_BYTES, RESULT_FORMAT, RESULT_MAX_BYTES, RULES_REVISION, SERIOUS, SEVERITIES, SIDES, TEXT_MAX_CHARS, VERDICTS } from "./instructions.ts";
+import { FINDINGS_MAX, RECEIPT_FORMAT, RECEIPT_MAX_BYTES, RESULT_FORMAT, RESULT_MAX_BYTES, RULES_REVISION, SERIOUS, SEVERITIES, type Severity, SIDES, TEXT_MAX_CHARS, VERDICTS } from "./instructions.ts";
 import type { Material } from "./material.ts";
 
 export type Verdict = (typeof VERDICTS)[number];
-export type Finding = Readonly<ReturnType<typeof findingOf>>;
+export interface Finding extends Place {
+  readonly path: string;
+  readonly severity: Severity;
+  readonly title: string;
+  readonly detail: string;
+  readonly fix: string;
+}
+// old와 new는 그쪽의 줄 번호다. file이면 줄이 null이고 파일 전체를 말한다.
+export interface Place {
+  readonly side: (typeof SIDES)[number];
+  readonly from_line: number | null;
+  readonly to_line: number | null;
+}
 // 무엇이 봤는가. 띄운 쪽이 실제로 맞춘 값을 넘긴다.
 export interface Reviewer {
   readonly tool: (typeof TOOLS)[number];
@@ -30,9 +42,16 @@ export type ResultReason =
   | "pass_with_serious" | "pass_incomplete" | "changes_without_finding";
 type Refuse = (reason: ResultReason) => never;
 
+// 리뷰어가 적은 위치를 읽는다. hunks는 그 파일에서 보여 준 덩어리다.
+export type PlaceReader = (raw: Readonly<Record<keyof Place, unknown>>, hunks: readonly Hunk[], refuse: Refuse) => Place;
+export interface ReviewRules {
+  readonly findingsMax: number;
+  readonly placeOf: PlaceReader;
+}
+
 const seriousIn = (findings: readonly Finding[]): number => findings.filter(({ severity }) => SERIOUS.includes(severity)).length;
 
-export function checkReview(bytes: Uint8Array, material: Material): ({ readonly ok: true } & Review) | Rejected<ResultReason> {
+export function checkReview(bytes: Uint8Array, material: Pick<Material, "bundle_digest" | "omitted" | "changed">, { findingsMax, placeOf }: ReviewRules = { findingsMax: FINDINGS_MAX, placeOf: changedPlace }): ({ readonly ok: true } & Review) | Rejected<ResultReason> {
   return settle((refuse: Refuse) => {
     const fields = fieldsOf(decodeJson(bytes, RESULT_MAX_BYTES), ["format", "bundle_digest", "verdict", "findings"]);
     oneOf(fields.format, [RESULT_FORMAT]);
@@ -40,8 +59,8 @@ export function checkReview(bytes: Uint8Array, material: Material): ({ readonly 
     if (fields.bundle_digest !== material.bundle_digest) return refuse("other_bundle");
     const verdict = oneOf(fields.verdict, VERDICTS);
     const raw = listOf(fields.findings);
-    if (raw.length > FINDINGS_MAX) return refuse("finding_count");
-    const findings = raw.map((finding) => findingOf(finding, material, refuse));
+    if (raw.length > findingsMax) return refuse("finding_count");
+    const findings = raw.map((finding) => findingOf(finding, material.changed, placeOf, refuse));
     if (verdict === "pass" && seriousIn(findings) > 0) return refuse("pass_with_serious");
     if (verdict === "pass" && material.omitted.length > 0) return refuse("pass_incomplete");
     if (verdict === "changes_requested" && findings.length === 0) return refuse("changes_without_finding");
@@ -49,23 +68,24 @@ export function checkReview(bytes: Uint8Array, material: Material): ({ readonly 
   });
 }
 
-function findingOf(value: unknown, { changed }: Material, refuse: Refuse) {
+function findingOf(value: unknown, changed: Material["changed"], placeOf: PlaceReader, refuse: Refuse): Finding {
   const fields = fieldsOf(value, ["path", "side", "from_line", "to_line", "severity", "title", "detail", "fix"]);
   const { path } = fields;
   const hunks = typeof path === "string" ? changed.get(path) : undefined;
   if (typeof path !== "string" || hunks === undefined) return refuse("unknown_path");
-  // old와 new는 그쪽의 줄 번호다. file이면 줄이 null이고 파일 전체를 말한다.
-  const side = oneOf(fields.side, SIDES);
-  let [from_line, to_line]: [number | null, number | null] = [null, null];
-  if (side !== "file") {
-    [from_line, to_line] = [positive(fields.from_line), positive(fields.to_line)];
-    if (!isChangedPlace(hunks, side, from_line, to_line)) return refuse("line_range");
-  } else if (fields.from_line !== null || fields.to_line !== null) return refuse("line_range");
+  const place = placeOf(fields, hunks, refuse);
   const text = (name: keyof typeof TEXT_MAX_CHARS) => textOf(fields[name], TEXT_MAX_CHARS[name], refuse);
   const title = text("title");
   if (title.includes("\n")) return refuse("text_hidden_character");
-  return { path, side, from_line, to_line, severity: oneOf(fields.severity, SEVERITIES), title, detail: text("detail"), fix: text("fix") };
+  return { path, ...place, severity: oneOf(fields.severity, SEVERITIES), title, detail: text("detail"), fix: text("fix") };
 }
+
+const changedPlace: PlaceReader = (raw, hunks, refuse) => {
+  const side = oneOf(raw.side, SIDES);
+  if (side === "file") return raw.from_line === null && raw.to_line === null ? { side, from_line: null, to_line: null } : refuse("line_range");
+  const [from_line, to_line] = [positive(raw.from_line), positive(raw.to_line)];
+  return isChangedPlace(hunks, side, from_line, to_line) ? { side, from_line, to_line } : refuse("line_range");
+};
 
 // 보여 준 덩어리 하나의 안이고, 그쪽에서 바뀐 줄을 하나 이상 품는다.
 function isChangedPlace(hunks: readonly Hunk[], side: "old" | "new", from: number, to: number): boolean {

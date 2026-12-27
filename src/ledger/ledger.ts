@@ -269,6 +269,8 @@ export const REFUSALS = [
   "previous_session_live",
   // 앞 세션 실행에 session_stop 지시가 적힌 적이 없다.
   "session_stop_missing",
+  // recordToolRequest만 내는 거절. 같은 소유자가 함께 부탁할 수 없는 역할(EXCLUDED_ROLE)을 이미 부탁했다.
+  "excluded_by_request",
 ] as const;
 export type Refusal = (typeof REFUSALS)[number];
 export type Refused = { ok: false; reason: Refusal };
@@ -1448,6 +1450,10 @@ export interface WaitingToolRequest {
   inputDigest: string;
   input: { cancelled: boolean; expiresAt: number };
 }
+
+// 한 소유자가 함께 부탁할 수 없는 두 역할. 격리 읽기의 결과에는 남이 쓴 글에 속은 말이 들 수 있어, 그 말을 본 입력이 저장소를 고치는 일을 시키지 못하게 한다.
+// 먼저 적힌 부탁이 이긴다. 줄이 있는지만 보고 단계는 보지 않는다: 취소했거나 끝난 읽기의 결과도 이미 본체의 문맥에 있을 수 있다.
+export const EXCLUDED_ROLE: { readonly [R in Role]?: Role } = Object.freeze({ code_author: "isolated_reader", isolated_reader: "code_author" });
 
 // 새 부탁의 기록(recordToolRequest). ref는 새 줄을 만들 때만 쓰는 후보다. 장부는 난수를 직접 부르지 않으므로 부르는 쪽이 UUID를
 // 넘기고, 같은 (owner, dedupeKey)의 줄이 이미 있으면 그 줄의 참조를 돌려주고 후보는 버린다.
@@ -3410,6 +3416,7 @@ export class Ledger {
   // 배정 전 대기의 기록. 실행 줄·슬롯·실행기·자격을 만들지 않는다. 새 업무라 같은 트랜잭션에서 정지와 접수 허가를 다시 본다(쓰기 모드 start).
   // 같은 (소유자, 키)의 줄이 있으면 새 줄을 만들지 않고 그 줄을 돌려준다: 내용(역할·목적·원본·digest)이 같으면 existing, 다르면 conflict.
   // 다른 소유자의 같은 키는 보지 않는다. 소유자가 접수한 입력이 아니면 외래 키가 막는다(invariant_violation).
+  // 새 줄은 함께 부탁할 수 없는 역할(EXCLUDED_ROLE)의 줄이 없을 때만 넣는다. 부르는 쪽이 앞서 본 것은 이 트랜잭션까지의 틈을 막지 못한다.
   recordToolRequest(input: ToolRequestInput): { ok: true; outcome: "created" | "existing" | "conflict"; request: ToolRequest } | Refused {
     const v = exact(input, ["ref", "owner", "dedupeKey", "role", "purpose", "sourceRef", "inputDigest", "sessionId", "callId", "now"], "recordToolRequest");
     const row = {
@@ -3431,6 +3438,8 @@ export class Ledger {
         const sameContent = same.role === row.role && same.purpose === row.purpose && same.source_ref === row.source_ref && same.input_digest === row.input_digest;
         return { ok: true as const, outcome: sameContent ? ("existing" as const) : ("conflict" as const), request };
       }
+      const excluded = EXCLUDED_ROLE[row.role];
+      if (excluded !== undefined && this.#db.query("SELECT 1 FROM tool_requests WHERE owner = ? AND role = ? LIMIT 1").get(row.owner, excluded) !== null) throw new Refuse("excluded_by_request");
       this.#db
         .query(
           `INSERT INTO tool_requests (ref, owner, dedupe_key, role, purpose, source_ref, input_digest, session_id, call_id, phase, created_at)

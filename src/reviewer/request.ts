@@ -1,13 +1,14 @@
 // 자체 리뷰 부탁의 꼴. 부탁을 짓는 감독과 읽는 역할 프로그램이 함께 가져온다. 칸의 뜻은 role.md의 "부탁"에 있다.
 import { GIT_SHA } from "../author/git-object.ts";
 import { QUESTION_MAX_BYTES } from "../diagnosis/settings.ts";
-import { decodeJson, fieldsOf, matching, oneOf, pickOf, settle, type ShapeReason, stringOf } from "../reader/strict.ts";
+import { decodeJson, fieldsOf, matching, oneOf, pickOf, type Rejected, settle, type ShapeReason, stringOf } from "../reader/strict.ts";
 import { scanText } from "../secret-scan/scan.ts";
 import { REQUEST_MAX_CHARS } from "./instructions.ts";
 
 export const REQUEST_FORMAT = "olive-review-request/v1";
-// self_review: 작성 역할이 만든, 아직 게시하지 않은 묶음을 본다.
-export const REQUEST_KINDS = ["self_review"] as const;
+// self_review: 작성 역할이 만든, 아직 게시하지 않은 묶음을 본다. pull_review: 공개 PR을 두 커밋으로 본다(pull-request.ts).
+export type RequestKind = "self_review" | "pull_review";
+export type RequestReason = ShapeReason | "kind_unknown";
 const REQUEST_FIELDS = ["format", "kind", "repository", "base_commit", "base_tree", "bundle_digest", "request"] as const;
 
 export interface ReviewRequest {
@@ -20,15 +21,21 @@ export interface ReviewRequest {
   readonly request: string;
 }
 
-export function readReviewRequest(input: Uint8Array): ({ readonly ok: true } & ReviewRequest) | { readonly ok: false; readonly reason: ShapeReason | "kind_unknown" } {
-  return settle((refuse: (reason: ShapeReason | "kind_unknown") => never) => {
-    const value = decodeJson(input, QUESTION_MAX_BYTES);
-    // 다른 종류의 부탁은 칸도 다르다. 칸을 세기 전에 가른다.
-    const { format, kind } = pickOf(value, ["format", "kind"]);
-    oneOf(format, [REQUEST_FORMAT]);
-    if (typeof kind === "string" && !(REQUEST_KINDS as readonly string[]).includes(kind)) return refuse("kind_unknown");
-    const fields = fieldsOf(value, REQUEST_FIELDS);
-    oneOf(fields.kind, REQUEST_KINDS);
+// 부탁의 칸. kind가 아닌 다른 종류면 kind_unknown이다.
+export function fieldsOfKind<const N extends string>(input: Uint8Array, kind: RequestKind, names: readonly N[], refuse: (reason: RequestReason) => never): Readonly<Record<N, unknown>> {
+  const value = decodeJson(input, QUESTION_MAX_BYTES);
+  // 다른 종류의 부탁은 칸도 다르다. 칸을 세기 전에 가른다.
+  const given = pickOf(value, ["format", "kind"]);
+  oneOf(given.format, [REQUEST_FORMAT]);
+  if (typeof given.kind === "string" && given.kind !== kind) return refuse("kind_unknown");
+  const fields = fieldsOf(value, names);
+  oneOf(given.kind, [kind]);
+  return fields;
+}
+
+export function readReviewRequest(input: Uint8Array): ({ readonly ok: true } & ReviewRequest) | Rejected<RequestReason> {
+  return settle((refuse: (reason: RequestReason) => never) => {
+    const fields = fieldsOfKind(input, "self_review", REQUEST_FIELDS, refuse);
     const request = stringOf(fields.request);
     // makeMaterial도 거절하지만 그때는 원본을 이미 받은 뒤다.
     if (!request.isWellFormed() || request.trim() === "" || request.length > REQUEST_MAX_CHARS) return refuse("shape");

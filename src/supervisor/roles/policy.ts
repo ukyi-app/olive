@@ -36,8 +36,9 @@ export const ROLE_POLICIES: { readonly [R in Role]: RolePolicy } = Object.freeze
   // 방식: spec.md B-08, accounts.md §1(크레딧 단계 OpenCode의 API 키, 구독 단계 Claude Code).
   diagnosis: policy("diagnosis", ["api_key", "subscription"], "account"),
   // 대상: D-64(spec.md §5.1, supervisor.md §1.1). 배포 대상 reader에는 처음에 격리 읽기만 등록한다.
-  // 방식: spec.md B-08("claude -p(API 키)는 격리 읽기처럼 도구 없이 정해진 모양의 결과만 내는 경로에만").
-  isolated_reader: policy("reader", ["api_key"], "account"),
+  // 방식: 역할 프로그램이 구독 자격만 받는다(src/main/reader.ts의 OLIVE_READER_AUTH). API 키를 두면 고른 뒤 띄우기 전에 늘 실패한다.
+  // 자격: 남이 쓴 글을 읽는 컨테이너라 진짜 값을 보내지 않는다. 모델로 가는 길은 중계 하나다.
+  isolated_reader: policy("reader", ["subscription"], "placeholder"),
   // 대상: homelab platform/olive/author-target.yaml의 id author(namespace olive-author). 대상 원본의 writer(namespace sandbox)는 실행기가 아니라 감독의
   // 대상 표(OLIVE_TARGETS)에 실리지 않으므로, 그 이름으로 두면 작성 부탁이 배정되지 않는다.
   // 방식: 역할 프로그램이 구독 자격만 받는다(src/main/author.ts, src/author/run.ts의 auth_not_subscription). API 키를 두면 고른 뒤 원본을 받기 전에

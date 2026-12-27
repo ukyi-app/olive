@@ -9,6 +9,8 @@
 // 붙는 쪽이 먼저 쓰므로 답이 올 때 연결은 이미 완료됐고, 답을 쓴 쪽(제어)은 상대가 닫기를 기다리므로 쓰고 곧바로 닫는 일이 없다.
 import { TARGET_NAMES } from "../author/request.ts";
 import { TOOL_NAME, VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
+import { QUESTIONS } from "../reader/request.ts";
+import { READ_TARGET_NAMES } from "../reader/targets.ts";
 
 // 감독에 처리기가 있는 도구(src/supervisor/frontdoor/reply-tool.ts의 REQUEST_REPLY, src/supervisor/scheduler/tools.ts의 TOOL_NAMES)와
 // 그 인자 꼴. 본체 실행 파일에 감독 코드를 넣지 않으려고 따로 두고, 이름·칸이 감독 처리기와 같은지는 test/session/tool-wire.test.ts가 대조한다.
@@ -49,16 +51,43 @@ export const AUTHOR_TOOLS = TOOLS.map((tool) =>
     ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, target: { type: "string", enum: TARGET_NAMES, description: "고칠 저장소. role이 code_author일 때만 넣는다." } } } }
     : tool,
 );
+const REVIEW_REF = "리뷰할 변경 작업의 ref. role이 pr_review일 때만 넣고, 그때는 role과 ref만 넣는다.";
 // 초안 PR까지 부탁하는 본체에 내는 목록. 자체 리뷰의 부탁은 role과 ref뿐이라 task가 스키마에서 선택이 된다. 게시 도구의 이름과 칸은
 // src/supervisor/frontdoor/publication-tool.ts가 원천이다. 승인이나 영수증을 받는 칸을 두지 않는다: 감독이 장부에서 읽는다.
 export const PUBLISH_TOOLS = [
   ...AUTHOR_TOOLS.map((tool) =>
     tool.name === "start_worker"
-      ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, ref: { type: "string", description: "리뷰할 변경 작업의 ref. role이 pr_review일 때만 넣고, 그때는 role과 ref만 넣는다. 다른 role에는 task가 꼭 있어야 한다." } }, required: ["role"] } }
+      ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, ref: { type: "string", description: `${REVIEW_REF} 다른 role에는 task가 꼭 있어야 한다.` } }, required: ["role"] } }
       : tool,
   ),
   { name: "request_publication", description: "자체 리뷰를 통과한 변경 작업의 ref로 초안 PR을 현관에 부탁한다. 내도 되는지는 감독이 장부의 기록으로 정한다.", inputSchema: ref },
 ];
+export interface ListedTool {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: { readonly type: "object"; readonly properties: Readonly<Record<string, object>>; readonly required: readonly string[]; readonly additionalProperties: false };
+}
+// 격리 읽기를 켠 본체에 내는 목록. 위의 어느 목록에나 더할 수 있다. 읽기의 부탁은 닫힌 이름과 번호뿐이다: 글이나 주소를 받는 칸을 더하지 않는다.
+// 읽기의 부탁에는 task가 없어 스키마에서 선택이 되고, role마다 무엇이 꼭 있어야 하는지는 칸의 설명으로 알린다.
+export function withReading(tools: readonly ListedTool[]): readonly ListedTool[] {
+  return tools.map((tool) => {
+    if (tool.name !== "start_worker") return tool;
+    const { task, target, ref, ...rest } = tool.inputSchema.properties;
+    const only = "role이 isolated_reader일 때만 넣는다.";
+    const properties = {
+      ...rest,
+      task: { ...task, description: `role이 isolated_reader${ref === undefined ? "" : "나 pr_review"}이면 넣지 않는다. 다른 role에는 꼭 넣는다.` },
+      target:
+        target === undefined
+          ? { type: "string", enum: READ_TARGET_NAMES, description: `읽을 PR이 있는 저장소. ${only}` }
+          : { type: "string", enum: [...new Set<string>([...TARGET_NAMES, ...READ_TARGET_NAMES])], description: `role이 code_author이면 고칠 저장소(${TARGET_NAMES.join(", ")}), isolated_reader이면 읽을 PR이 있는 저장소(${READ_TARGET_NAMES.join(", ")}). 다른 role에는 넣지 않는다.` },
+      ...(ref === undefined ? {} : { ref: { ...ref, description: REVIEW_REF } }),
+      number: { type: "integer", minimum: 1, description: `읽을 PR의 번호. ${only}` },
+      question: { type: "string", enum: QUESTIONS, description: `summary는 무슨 말이 있는지, problems는 문제와 위험을 묻는다. ${only}` },
+    };
+    return { ...tool, inputSchema: { ...tool.inputSchema, properties, required: ["role"] } };
+  });
+}
 export type ToolName = (typeof TOOLS)[number]["name"];
 // 제어가 감독에 나르는 이름. 제어는 본체가 무엇을 켰는지 모르므로 가장 넓은 목록이다. 끈 본체의 연결기는 자기 목록에 없는 이름을 제어에 넘기지 않는다.
 export const TOOL_NAMES: readonly string[] = PUBLISH_TOOLS.map((tool) => tool.name);

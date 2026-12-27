@@ -5,9 +5,10 @@ import type { Batch, Source } from "./batch.ts";
 import type { Omitted } from "./collect.ts";
 import type { BodyView, Claim } from "./result.ts";
 
-export type Stage = "request" | "collect" | "reader" | "result";
+export const STAGES = ["request", "collect", "reader", "result"] as const;
+export type Stage = (typeof STAGES)[number];
 
-const NO_NOTE = "작업자가 덧붙인 글은 없다.";
+export const NO_NOTE = "작업자가 덧붙인 글은 없다.";
 // 항목의 수에 상한이 있어 묶어 싣는다. 종류마다 가장 긴 것이 이만큼 모여도 항목 하나의 글자 상한에 든다.
 const PER_ITEM = { claims: 5, sources: 9, omitted: 10 } as const;
 
@@ -19,7 +20,7 @@ const grouped = (label: keyof typeof PER_ITEM, texts: readonly string[]): Item[]
 };
 const claimText = ({ kind, ref, from_line, to_line }: Claim): string => `${kind} ${ref} ${from_line}-${to_line}`;
 const sourceText = ({ ref, kind, author }: Source): string => `${ref} ${kind} ${author}`;
-// 수집기가 모으는 것은 모두 커밋이 있다. 없으면 none이다.
+// 이슈의 글에는 커밋이 없어 none이다.
 const headOf = ({ sources }: Batch): string => sources.flatMap(({ place }) => ("commit" in place ? [place.commit] : []))[0] ?? "none";
 
 // retryAt은 epoch 밀리초로 받아, code에 싣는 모델 한도의 시각과 같은 unix 초로 적는다.
