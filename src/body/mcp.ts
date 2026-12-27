@@ -240,6 +240,15 @@ export function createMcpServer(deps: McpDeps) {
       deps.log(`도구 ${name}: too_large`);
       return answer(id, toolError("too_large"));
     }
+    // 끈 본체의 스키마에는 이 칸이 없지만 감독은 받는다. 넘기면 끈 본체의 글이 시작 알림으로 나갈 수 있어, 감독이 모르는 칸에 내는 거절을 여기서 낸다.
+    // 함정: 칸만 빼고 넘기면 거절돼야 할 글이 게시된다. 감독처럼 먼저 온 모르는 칸을 댄다.
+    if (name === REPLY_TOOL && deps.starts !== true && Object.hasOwn(args, "purpose")) {
+      bytes.fill(0);
+      uncount();
+      deps.log(`도구 ${name}: unknown_field`);
+      const field = Object.keys(args).find((key) => key !== "text");
+      return answer(id, { content: [{ type: "text", text: JSON.stringify({ outcome: "refused", tool: name, reason: "unknown_field", field }) }], isError: true });
+    }
     answer(id, await forward(name, bytes, uncount));
   }
 

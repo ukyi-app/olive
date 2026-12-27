@@ -396,6 +396,9 @@ test("시작 알림의 목적을 켠 본체의 지시: 끈 지시에는 목적�
         // 진단은 늘, 나머지는 켠 일마다 한 자리다. 알림의 자리는 모두 "2."로 시작하는 단계다.
         const steps = on.split("\n").filter((line) => line.includes(step));
         expect([base, steps.length, steps.every((line) => line.startsWith("2. "))]).toEqual([base, 1 + Number(reading) + Number(pulls) + Number(changes !== undefined), true]);
+        // 일할 작업자가 없을 때는 2의 알림 대신 이 줄의 알림이 나간다. 표시가 빠지면 그 알림만 답으로 나간다.
+        const waiting = on.split("\n").filter((line) => line.startsWith("- ok인데 `workers`가 있음"));
+        expect([base, waiting.length, waiting[0]?.includes('(이 알림도 purpose는 "start")')]).toEqual([base, 1, true]);
         const bare = rules.reduce((text, line) => text.replace(`\n${line}`, ""), on).replaceAll(step, "").replace('(이 알림도 purpose는 "start")', "");
         expect(bare).toBe(off);
       }

@@ -1066,7 +1066,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 시작 알림의 목적
 
-**맡긴 일이 끝나기 전에 보내는 첫 알림을 현관이 답으로 읽지 않게 한다.** 스위치는 둘이고 기본은 모두 꺼짐이다: 감독의 `OLIVE_REPLY_START`와 본체 init의 맨 끝 인자 `reply-start`. 둘 다 켜야 `purpose: "start"`가 나간다. 하나만 켜면 모든 글이 `answer`로 나간다.
+**맡긴 일이 끝나기 전에 보내는 첫 알림을 현관이 답으로 읽지 않게 한다.** 스위치는 둘이고 기본은 모두 꺼짐이다: 감독의 `OLIVE_REPLY_START`와 본체 init의 맨 끝 인자 `reply-start`. 둘 다 켜야 `purpose: "start"`가 나간다. 하나만 켜면 나가는 글은 모두 `answer`다.
 
 - **시작인 것:** `start_worker`로 맡긴 일이 끝나기 전에 그 일로 처음 보내는 알림뿐이다. 결과를 담은 글, 되묻는 글, 맡기지 못했거나 거뒀다는 글은 답이다. 본체가 `request_reply`의 `purpose`에 적고(`src/session/tool-wire.ts`의 `withStarts`), 칸이 없으면 답이다. 연결기와 제어가 내는 실패 글에는 칸이 없다.
 - **켜는 차례:** ① `start`를 받는 현관을 배포하고 앞 판의 현관이 모두 내려갔는지 본다. ② 이 감독을 꺼진 채, 이 본체를 인자 없이 올린다. ③ `OLIVE_REPLY_START=on`(기록 `reply_start`의 `mode=on`). ④ 본체 init의 맨 끝 인자 `reply-start`. 이 인자를 모르는 앞 판의 본체에 주면 81로 끝나 뜨지 않는다.
@@ -1075,7 +1075,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **본체가 칸을 잘못 적으면:**
   - 답을 `start`로 적음: 글은 그대로 게시되지만 현관이 답으로 세지 않아 완료 표시가 달리지 않는다.
   - 시작 알림에 칸을 빼거나 `answer`로 적음: 이 기능이 없을 때와 같다. 현관이 글의 낱말로 가르고, 틀리면 일이 끝나기 전에 완료 표시가 달린다.
-- **거절:** 켠 감독은 `start`·`answer`가 아닌 `purpose`를 `malformed_argument`로 거절한다. 꺼진 감독은 이 칸을 보지 않는다.
+- **거절:** 켠 감독은 `start`·`answer`가 아닌 `purpose`를 `malformed_argument`로 거절한다. 꺼진 감독은 이 칸을 보지 않는다. 꺼진 본체의 연결기는 이 칸이 든 답을 감독에 넘기지 않고 `unknown_field`로 거절하며 답 호출로 세지 않는다.
 
 ### 작성 배정
 
