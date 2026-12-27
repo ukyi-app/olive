@@ -1,6 +1,7 @@
 // Claude Code의 stream-json을 읽어 도구 없는 실행의 끝을 닫힌 값으로 판정한다. 첫 줄(init)에 도구가 하나라도 있으면 곧바로 멈출 까닭을 낸다.
 // 구조화된 칸과 마지막 답만 본다. 오류의 글은 읽지 않는다. 줄의 꼴은 잰 판(ask.ts의 CLAUDE_VERSION)에 묶인다.
 import { classifyError, REFUSAL_ERRORS, SYNTHETIC_MODEL } from "../author/claude-stream.ts";
+import { creditsOn } from "./usage-credits.ts";
 
 export type Mismatch = "tools" | "mcp" | "skills" | "plugins" | "hooks" | "permission_mode" | "model" | "credential_source" | "version" | "session";
 
@@ -16,6 +17,8 @@ export type Failure =
   | "login_failed"
   | "rate_limit"
   | "billing"
+  // 계정의 추가 과금이 켜져 있다.
+  | "usage_credits"
   | "input_tokens"
   | "output_tokens"
   // 입력이나 출력의 수가 흐름에 없어 상한을 지켰는지 모른다.
@@ -96,6 +99,7 @@ export class AskStream {
       if (this.result !== null) return this.stop("invalid_stream");
       this.result = event;
     } else if (type === "rate_limit_event") {
+      if (creditsOn(event)) return this.stop("usage_credits");
       const { status, resetsAt } = record(event.rate_limit_info);
       if (status === "rejected") this.resetsAt = Number.isSafeInteger(resetsAt) && (resetsAt as number) > 0 ? (resetsAt as number) : null;
     }

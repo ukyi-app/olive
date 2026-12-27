@@ -18,7 +18,7 @@ const end = await askClaude({ claudeBin, stateDir, auth, relayUrl, model: { name
 - **`stateDir` 은 없는 폴더여야 하고 그 부모는 있어야 한다.** 아니면 `state_dir_failed` 다. 역할이 이미 만든 폴더가 있으면 그 아래의 새 이름을 넘긴다. 여기서 지우지 않는다.
 - **결과의 꼴은 부르는 쪽이 읽는다.** `text` 는 모델이 쓴 글 그대로이고 믿지 않는 글이다. Claude Code의 `--json-schema` 를 쓰지 않는다: 그것은 도구(`StructuredOutput`)로 답하게 해 도구가 없다는 확인과 맞지 않는다.
 - **답에 자격이 들었는지는 보지 않는다. 부르는 쪽이 내보내기 전에 본다.** 어느 단계의 어떤 까닭으로 끝낼지가 역할의 결과에 든다. 읽기는 검사기를 지난 결과에 자격 전체가 있으면 버린다. 조각은 보지 않는다.
-- **`rate_limit` 과 `billing` 이면 다시 부르지 않는다.** `resetsAt` 은 이 둘에만 있을 수 있다.
+- **`rate_limit`, `billing`, `usage_credits` 면 다시 부르지 않는다.** `resetsAt` 은 앞의 둘에만 있을 수 있다.
 - **`/etc/claude-code` 를 이미지에 두지 않는다.** 빈 값이 아닌 관리 설정이 있으면 Claude Code가 내장 플러그인(`sec-default`)을 켜고, `mismatch_plugins` 로 멈춘다.
 
 까닭의 이름은 `ask.ts` 의 `NotStarted` 와 `StopReason`, `ask-stream.ts` 의 `Failure` 에 있다. 뜻은 [src/reader/role.md](../reader/role.md)의 `reader` 까닭 표와 같다. **이름을 더하면 읽기의 결과에도 그 이름이 생긴다:** 감독의 표(`src/supervisor/scheduler/reader-result.ts` 의 `FAILED_REASONS`)에 함께 더하고, 감독을 역할 이미지보다 먼저 올린다. 앞 판의 감독은 모르는 이름의 결과를 확인하지 못한 것으로 다룬다.
@@ -39,6 +39,14 @@ const end = await askClaude({ claudeBin, stateDir, auth, relayUrl, model: { name
 - **응답의 시작이 정확히 하나이고 입력의 수가 상한 안이다.** 수는 `message_start` 의 `usage` 에서 읽는다.
 - **그 응답이 끝났고 출력의 수가 상한 안이다.** 수는 `message_delta` 의 `usage.output_tokens` 에서 읽는다. Claude Code는 API가 준 칸을 그대로 내보낸다(실측).
 - **표준 출력을 끝까지 읽었다.** 프로세스가 끝나고 500ms 안에 끝이 오지 않거나 읽다가 실패하면 `invalid_stream` 이다. 이미 읽은 줄이 한도나 로그인 같은 실패를 말했으면 그 까닭이 남는다.
+
+## 추가 과금 (`usage-credits.ts`)
+
+계정의 추가 과금(usage credits)이 켜져 있으면 구독의 한도를 넘어서도 돈을 내며 계속 돈다. 그래서 한도 이벤트(`rate_limit_event`)의 `overageEnabled` 나 `isUsingOverage` 가 `true` 면 **답이 다 온 뒤에 알아도 버리고 `usage_credits` 로 끝낸다.** 진단과 작성의 스트림 판정도 이 함수를 쓴다. 풀려면 관리자가 계정 설정에서 끈다.
+
+- **출처:** `overageEnabled` 는 [공식 문서](https://code.claude.com/docs/en/agent-sdk/typescript#sdkratelimitevent)에 있고 한도의 경고(`allowed_warning`) 때 온다. `isUsingOverage` 는 문서에 없고 실측에서만 봤다(2.1.325, `false` 만). 판을 올리면 둘 다 다시 본다.
+- **`true` 하나만 본다.** `false`, 없음, `null`, 다른 형은 끝을 바꾸지 않는다. `overageStatus` 는 꺼진 계정의 정상 턴에도 `rejected` 로 와서 쓰지 않는다.
+- **막지 못하는 것:** 이미 나간 과금은 되돌리지 못한다. 칸이 오지 않으면 켜져 있어도 모른다. 첫 겹은 계정 설정에서 끄는 것이다.
 
 ## 판이나 인자를 바꾸면 다시 잰다
 

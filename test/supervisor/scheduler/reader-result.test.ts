@@ -58,6 +58,7 @@ describe("역할이 낸 결과", () => {
       [failedResult("collect", "rate_limited", "403", 1_800_000_000_000), { stage: "collect", reason: "rate_limited", retry_at: 1_800_000_000 }],
       [failedResult("reader", "rate_limit", "1800000000"), { stage: "reader", reason: "rate_limit", retry_at: 1_800_000_000 }],
       [failedResult("reader", "billing", "1800000000"), { stage: "reader", reason: "billing", retry_at: 1_800_000_000 }],
+      [failedResult("reader", "usage_credits"), { stage: "reader", reason: "usage_credits", retry_at: null }],
       [failedResult("reader", "timed_out"), { stage: "reader", reason: "timed_out", retry_at: null }],
       [failedResult("result", "note_secret"), { stage: "result", reason: "note_secret", retry_at: null }],
       [failedResult("request", "repository_unknown"), { stage: "request", reason: "repository_unknown", retry_at: null }],

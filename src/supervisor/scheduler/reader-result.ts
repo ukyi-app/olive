@@ -56,7 +56,7 @@ export const FAILED_REASONS: {
   collect: { ...GET, target_invalid: true, rate_limited: true, response_invalid: true, wrong_repository: true, moved: true, not_a_file: true, not_text: true },
   reader: {
     mismatch_tools: true, mismatch_mcp: true, mismatch_skills: true, mismatch_plugins: true, mismatch_hooks: true, mismatch_permission_mode: true, mismatch_model: true, mismatch_credential_source: true, mismatch_version: true, mismatch_session: true,
-    tool_use: true, asked_again: true, refused: true, request_forbidden: true, login_failed: true, rate_limit: true, billing: true, input_tokens: true, output_tokens: true, usage_unknown: true,
+    tool_use: true, asked_again: true, refused: true, request_forbidden: true, login_failed: true, rate_limit: true, billing: true, usage_credits: true, input_tokens: true, output_tokens: true, usage_unknown: true,
     unfinished: true, invalid_stream: true, no_init: true, no_result: true, api_error: true, execution_error: true, exit_nonzero: true,
     auth_not_subscription: true, credential_unusable: true, credential_exposed: true, relay_invalid: true, material_too_large: true, state_dir_failed: true, launch_failed: true,
     stream_limit: true, timed_out: true, cancelled: true,
