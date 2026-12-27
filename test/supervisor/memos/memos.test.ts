@@ -9,12 +9,12 @@ import { buildResult } from "../../../src/diagnosis/memo.ts";
 import type { QueryRecord } from "../../../src/diagnosis/shared.ts";
 import { memoOf, QUOTED_SUMMARY } from "../../../src/supervisor/memos/content.ts";
 import { MEMO_DIR, openMemoFiles } from "../../../src/supervisor/memos/files.ts";
-import { createMemoKeeper, createMemoSweep, listMemos, MEMO_HOLD_MAX_MS, MEMO_SWEEP_MAX, type MemoNote, readMemo } from "../../../src/supervisor/memos/memos.ts";
+import { createMemoKeeper, createMemoSweep, listMemos, MEMO_HOLD_MAX_MS, MEMO_SWEEP_MAX, type MemoNote } from "../../../src/supervisor/memos/memos.ts";
 import { WITHHELD_SUMMARY } from "../../../src/supervisor/scheduler/result-release.ts";
 import { createFileResultBackend, nodeFilePort } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { deleteStored, sweepResults } from "../../../src/supervisor/scheduler/result-store.ts";
 import { beginSession, id, must, NOW, open, ready, tempDir, tempPath } from "../../ledger/helpers.ts";
-import { ask, DAY, diagnosis, forget, HOUR, memoPath, QUESTION, result } from "./memo-world.ts";
+import { ask, DAY, diagnosis, forget, HOUR, memoPath, QUESTION, readKept, result } from "./memo-world.ts";
 
 const EXPIRY = NOW + 30 * DAY;
 
@@ -70,7 +70,7 @@ function world(max?: number) {
       keeper = start();
     },
     sweep: (purge = false) => createMemoSweep({ ledger, files, purge, log })(time.now),
-    read: (runId: string, now = time.now) => readMemo({ ledger, files }, { runId, now }),
+    read: (runId: string, now = time.now) => readKept({ ledger, files }, { runId, now }),
     list: (now = time.now) => listMemos(ledger, now),
     rows: () => {
       const read = ledger.peekMemos({ now: time.now });
@@ -144,7 +144,7 @@ test("확정된 진단의 메모가 남고, 원래 결과와 질문이 지워진
   expect(w.settle(run.runId)).toEqual(["kept"]);
   const memo = { status: "ok" as const, runId: run.runId, askedAt: NOW, keptAt: NOW, expiresAt: EXPIRY, summary: result().summary, items: result().items };
   expect(w.read(run.runId)).toEqual(memo);
-  expect(w.list()).toEqual({ status: "ok", memos: [{ runId: run.runId, askedAt: NOW, keptAt: NOW, expiresAt: EXPIRY }] });
+  expect(w.list()).toEqual({ status: "ok", memos: [expect.objectContaining({ runId: run.runId, askedAt: NOW, keptAt: NOW, expiresAt: EXPIRY })] });
   w.time.now = NOW + 8 * DAY;
   const swept = sweepResults(w.backend, { now: w.time.now }, { ended: (now) => w.ledger.peekEndedInputs({ now, scope: "result" }) });
   expect(swept).toMatchObject({ status: "ok", deleted: [expect.any(String)] });

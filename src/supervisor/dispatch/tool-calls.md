@@ -52,5 +52,5 @@ ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null,
 ## 남는 한계
 
 - **감독이 다시 뜨면 보낸 전달을 잊는다.** 입력을 넣은 뒤 영수증을 반영하기 전에 감독이 다시 뜨면, 새 전달을 보내기 전에 온 답 호출은 기다리지 않고 `not_own_input`이다.
-- **진단을 켜지 않은 조립에서 `start_worker`·`worker_status`·`worker_result`·`cancel_worker`는 처리기 표에 없어 `unknown_tool`이다.** 본체의 도구 목록에는 그대로 보인다(`runtime/worker-tool-wiring.md` "언제 잇나"). `request_publication`은 작성과 자체 리뷰가 모두 켜졌거나 공개 PR 리뷰가 켜진 조립에만 있다(`frontdoor/publication-tool.md` "켜기").
+- **진단을 켜지 않은 조립에서 `start_worker`·`worker_status`·`worker_result`·`cancel_worker`는 처리기 표에 없어 `unknown_tool`이다.** 본체의 도구 목록에는 그대로 보인다(`runtime/worker-tool-wiring.md` "언제 잇나"). `request_publication`은 작성과 자체 리뷰가 모두 켜졌거나 공개 PR 리뷰가 켜진 조립에만 있다(`frontdoor/publication-tool.md` "켜기"). `search_memory` 는 지난 일 찾기를 켠 조립에만 있다(`memory/search-memory.md`).
 - **같은 `call_id`의 답 재생은 처리기의 몫이다.** 이 모듈은 처리 중인 같은 열쇠만 막고, 끝난 뒤 같은 `call_id`가 다시 오면 처리기를 다시 부른다(`request_reply`는 장부의 호출 키로 같은 작업을 묻는다).

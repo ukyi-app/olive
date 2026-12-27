@@ -1,6 +1,6 @@
 # 진단 메모를 30일 남기기
 
-완료된 진단의 메모를 부탁받은 때부터 30일 남긴다. 원래 결과와 원문은 길어도 7일이면 지워지므로 메모는 따로 만든 사본이다. **기본은 꺼짐이다**(감독 환경 `OLIVE_MEMO_KEEP`, README "진단 메모 보관"). **메모를 찾아 주는 도구는 아직 없다:** `listMemos` 와 `readMemo` 를 부르는 운영 코드가 없다.
+완료된 진단의 메모를 부탁받은 때부터 30일 남긴다. 원래 결과와 원문은 길어도 7일이면 지워지므로 메모는 따로 만든 사본이다. **기본은 꺼짐이다**(감독 환경 `OLIVE_MEMO_KEEP`, README "진단 메모 보관"). 메모를 찾아 읽는 것은 지난 일 찾기 도구 하나다(`src/supervisor/memory/search-memory.md`).
 
 | 파일 | 하는 일 |
 |---|---|
@@ -56,17 +56,17 @@
 - **뜨는 시간은 메모의 수에 비례해 는다.** 길어도 지울 메모마다 지우기 한 번, `MEMO_SWEEP_MAX` 개마다 쓰기 시험 한 번이고, 그동안 서버는 열리지 않는다.
 - **풀리지 않는 때:** 볼륨을 채운 것이 메모가 아니거나, 장부가 같은 볼륨에 있어 색인을 닫는 쓰기까지 실패할 때다. 파일은 색인을 닫은 뒤에만 지운다. 볼륨을 늘리거나 다른 파일을 치운 뒤 다시 띄운다.
 
-## 읽기(다음 도구가 쓸 것)
+## 읽기
 
 ```ts
-listMemos(ledger, now)                         // { status: "ok", memos: MemoHead[] } | { status: "unknown" }
-readMemo({ ledger, files }, { runId, now })    // { status: "ok", ...MemoHead, summary, items }
+listMemos(ledger, now)                         // { status: "ok", memos: MemoEntry[] } | { status: "unknown" }
+readMemo(files, { runId, size, digest })       // { status: "ok", summary, items }
                                                // | { status: "absent" | "corrupt" | "unknown" }
-// MemoHead = { runId, askedAt, keptAt, expiresAt }
+// MemoEntry = { runId, askedAt, keptAt, expiresAt, size, digest, open }
 ```
 
 - **`unknown` 을 "없음"으로 바꾸지 않는다.** 장부를 읽지 못했거나 사본의 대조가 끝나지 않은 때다.
-- **`absent` 는 까닭을 가르지 않는다.** 담은 적 없음, 만료, 취소, 잊음이 같다.
+- **`readMemo` 는 색인을 보지 않는다.** 목록의 항목으로 파일의 크기와 지문만 견준다. 읽은 뒤 답에 싣기 직전에 `listMemos` 를 다시 불러, 그사이 만료, 취소, 잊음으로 닫힌 것을 뺀다.
 - **검증하지 않은 글이다.** 본체에 줄 때 그렇게 적는다. 비밀 검사는 읽을 때 다시 거친다.
 
 ## 기록(`memo_keep`)

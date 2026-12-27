@@ -1,0 +1,320 @@
+// 지난 일을 찾는 도구 search_memory의 처리기와 잇기. 장부의 장애 색인과 30일 메모만 보고, 장부와 파일에 아무것도 쓰지 않는다. 설명은 search-memory.md다.
+//
+// - 장부는 고장을 표시하지 않는 읽기(peek으로 시작하는 것)로만, 시각은 하한을 올리지 않는 clock.peek으로만 읽는다. 다른 읽기는 한 번 실패하면
+//   접수를 닫고 감독을 끝낸다: 찾기 하나가 실패한 것으로 다음 말까지 잃는다.
+// - 찾은 글은 모델이 옮겨 적은 남의 글일 수 있다. 메모의 글은 untrusted_로 시작하는 칸에만 싣고, 항목마다 검증 안 된 메모라는 표시와 두 때를 붙인다.
+// - 읽지 못한 것은 unknown이고, 다 보지 못한 것은 unseen의 수다. 둘 다 "찾지 못했다"가 아니다.
+// - 함정: 파일 읽기는 동기다. 조각마다 이벤트 루프에 돌려주지 않으면 메모가 많을 때 감독의 박자가 멈춘다. 쉬는 사이에 정지, 잊기, 만료가 올 수 있어
+//   답을 내기 바로 앞에서 다시 본다.
+import type { Ledger, MemoEntry } from "../../ledger/index.ts";
+import { scanText } from "../../secret-scan/scan.ts";
+import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
+import { admit, type AdmitPorts, type AdmitRefusal, isPlainObject } from "../frontdoor/reply-tool.ts";
+import type { MemoFiles } from "../memos/files.ts";
+import { listMemos, readMemo } from "../memos/memos.ts";
+import type { PeekableClock } from "../runtime/shared-clock.ts";
+import { CUT_MARK, WITHHELD_SUMMARY } from "../scheduler/result-release.ts";
+import type { AssignLoopPolicy } from "../dispatch/assign-loop.ts";
+
+export const SEARCH_MEMORY = "search_memory";
+// 찾는 범위. 첫째가 기본이다. 메모는 이 이름을 글자로 고를 때만 나온다.
+export const SEARCH_SCOPES = ["incidents", "memos"] as const;
+export type SearchScope = (typeof SEARCH_SCOPES)[number];
+// 메모 항목마다 붙는 표시.
+export const MEMO_LABEL = "검증 안 된 메모";
+
+export const SEARCH_LIMITS = {
+  // 찾는 말의 글자 수와 낱말 수.
+  wordsMaxChars: 80,
+  wordsMax: 5,
+  daysMax: 365,
+  // 돌려주는 항목의 수.
+  limitDefault: 5,
+  limitMax: 10,
+  // 한 번에 읽는 색인의 줄.
+  incidentRows: 1_000,
+  // 이벤트 루프를 놓지 않고 파일을 읽는 시간과, 한 번 찾는 데 쓰는 시간 전부.
+  sliceMs: 20,
+  budgetMs: 10_000,
+  // 메모 항목 하나와 답 전체의 글자. 항목이 많으면 저마다의 몫이 준다.
+  memoChars: 1_500,
+  answerChars: 10_000,
+} as const;
+// 도구의 답은 세션 실행기의 기다림(src/session/tools.ts의 TOOL_WAIT_MS) 안에 닿아야 한다. 이미 쓴 시간이 길면 그만큼 덜 찾는다.
+export const SEARCH_ANSWER_BY_MS = 50_000;
+
+export const SEARCH_REFUSALS = ["unknown_field", "malformed_argument", "input_closed", "origin_not_allowed", "memos_not_kept"] as const;
+export type SearchRefusal = AdmitRefusal | (typeof SEARCH_REFUSALS)[number];
+
+// 때는 모두 한국 시간이다.
+export interface FoundIncident {
+  readonly started_at: string;
+  readonly ended_at: string | null;
+  readonly started_by: "admin" | "alert" | null;
+  readonly alert_name: string | null;
+  readonly pr_number: number | null;
+  // 끝난 줄의 null은 정해지지 않았다는 뜻이다. 원인을 못 찾았다로 읽지 않는다.
+  readonly result: string | null;
+}
+export interface FoundMemo {
+  readonly label: typeof MEMO_LABEL;
+  readonly asked_at: string;
+  readonly expires_at: string;
+  readonly untrusted_summary: string;
+  readonly untrusted_lines: readonly string[];
+  // 요약이 잘렸거나 빠진 줄이 있다.
+  readonly cut: boolean;
+}
+type Found = { readonly scope: "incidents"; readonly found: readonly FoundIncident[] } | { readonly scope: "memos"; readonly found: readonly FoundMemo[] };
+export type SearchAnswer =
+  // more: 맞는 것이 더 있다. unseen: 범위 안에 있지만 보지 못했거나 견주지 못한 수. 0이 아니면 "없다"고 말할 수 없다.
+  | ({ readonly outcome: "ok"; readonly tool: typeof SEARCH_MEMORY; readonly more: boolean; readonly unseen: number } & Found)
+  | { readonly outcome: "refused"; readonly tool: typeof SEARCH_MEMORY; readonly reason: SearchRefusal; readonly field: string | null }
+  | { readonly outcome: "unknown"; readonly tool: typeof SEARCH_MEMORY };
+type NoAnswer = Exclude<SearchAnswer, { outcome: "ok" }>;
+
+export interface SearchMemoryDeps {
+  readonly ledger: Pick<Ledger, "peekTurn" | "peekIncidents" | "peekMemos">;
+  readonly files: Pick<MemoFiles, "read" | "list">;
+  // 감독이 메모를 보관하는가. 거짓이면 남은 메모가 있어도 찾지 않는다.
+  readonly memosKept: boolean;
+  readonly originOf: AssignLoopPolicy["originOf"];
+  // 하한을 올리지 않는 읽기만 쓴다. 올리면 다음 박자의 시계 판정이 바뀐다.
+  readonly clock: Pick<PeekableClock, "peek">;
+  // 단조 시계(밀리초).
+  readonly monoNow: () => number;
+  readonly setTimer: (ms: number, fire: () => void) => () => void;
+}
+
+export interface SearchMemory {
+  readonly handlers: Readonly<Record<typeof SEARCH_MEMORY, ToolHandler>>;
+  // 끝 차례에서 부른다. 찾던 호출은 다음 조각을 읽지 않고 unknown으로 끝난다.
+  stop(): void;
+}
+
+const DAY_MS = 86_400_000;
+const FRONT_DOOR = "front-door";
+const UNKNOWN: NoAnswer = Object.freeze({ outcome: "unknown", tool: SEARCH_MEMORY });
+const refuse = (reason: SearchRefusal, field: string | null = null): NoAnswer => ({ outcome: "refused", tool: SEARCH_MEMORY, reason, field });
+
+// 읽지 못하면 null이다.
+type SearchClock = () => number | null;
+
+interface Query {
+  readonly scope: SearchScope;
+  // 다듬은 낱말. 비었으면 가리지 않고 새것부터다.
+  readonly words: readonly string[];
+  readonly days: number | null;
+  readonly limit: number;
+}
+
+// 견줄 때만 쓰는 꼴: 전각과 반각, 대소문자, 띄어쓰기를 가르지 않는다.
+const fold = (text: string): string => text.normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
+const inRange = (value: unknown, max: number): value is number => Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= max;
+
+function wordsOf(value: unknown): readonly string[] | null {
+  if (typeof value !== "string" || !value.isWellFormed() || [...value].length > SEARCH_LIMITS.wordsMaxChars) return null;
+  const words = value.split(/\s+/u).map(fold).filter((word) => word !== "");
+  return words.length >= 1 && words.length <= SEARCH_LIMITS.wordsMax ? words : null;
+}
+
+function queryOf(args: unknown): Query | NoAnswer {
+  if (!isPlainObject(args)) return refuse("malformed_argument");
+  const { scope = SEARCH_SCOPES[0], words, days, limit = SEARCH_LIMITS.limitDefault, ...others } = args;
+  const [unknownField] = Object.keys(others);
+  if (unknownField !== undefined) return refuse("unknown_field", unknownField);
+  const known = SEARCH_SCOPES.find((name) => name === scope);
+  if (known === undefined) return refuse("malformed_argument", "scope");
+  const folded = words === undefined ? [] : wordsOf(words);
+  if (folded === null) return refuse("malformed_argument", "words");
+  if (days !== undefined && !inRange(days, SEARCH_LIMITS.daysMax)) return refuse("malformed_argument", "days");
+  if (!inRange(limit, SEARCH_LIMITS.limitMax)) return refuse("malformed_argument", "limit");
+  return { scope: known, words: folded, days: days ?? null, limit };
+}
+
+// 낱말마다 어느 줄에든 들어야 맞는 것이다. 줄을 이어 붙여 보지 않는다: 두 줄의 끝과 처음이 한 낱말로 읽힌다.
+const matches = (words: readonly string[], lines: readonly string[]): boolean => {
+  const folded = lines.map(fold);
+  return words.every((word) => folded.some((line) => line.includes(word)));
+};
+
+const kst = (at: number): string => `${new Date(at + 9 * 3_600_000).toISOString().slice(0, 19)}+09:00`;
+const sizeOf = (text: string): number => [...text].length;
+
+// 이름은 바깥에서 온 글이라 비밀 검사를 지난 것만 싣는다. 가릴 자리를 짚지 못했으면 이름이 없는 줄로 다룬다.
+function safeName(name: string | null): string | null {
+  if (name === null) return null;
+  const scanned = scanText(name);
+  return scanned.verdict === "blocked" ? null : scanned.text;
+}
+
+interface Hit {
+  readonly entry: MemoEntry;
+  readonly summary: string;
+  readonly lines: readonly string[];
+}
+
+// 몫 안에서 요약을 먼저, 그다음 찾는 낱말이 든 줄, 남으면 나머지 줄을 싣는다. 줄은 자르지 않고 통째로만 싣고 원래 차례를 지킨다.
+function shown({ entry, summary, lines }: Hit, words: readonly string[], share: number): FoundMemo {
+  const room = Math.floor((share * 2) / 5);
+  const head = sizeOf(summary) <= room ? summary : [...summary].slice(0, room - sizeOf(CUT_MARK)).join("") + CUT_MARK;
+  const wanted = lines.map((line) => words.some((word) => fold(line).includes(word)));
+  const picked = new Set<number>();
+  let left = share - sizeOf(head);
+  for (const want of [true, false]) {
+    for (const [at, line] of lines.entries()) {
+      if (wanted[at] !== want || sizeOf(line) > left) continue;
+      picked.add(at);
+      left -= sizeOf(line);
+    }
+  }
+  return {
+    label: MEMO_LABEL,
+    asked_at: kst(entry.askedAt),
+    expires_at: kst(entry.expiresAt),
+    untrusted_summary: head,
+    untrusted_lines: lines.filter((_, at) => picked.has(at)),
+    cut: head !== summary || picked.size < lines.length,
+  };
+}
+
+export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
+  const { ledger, files } = deps;
+  let ending = false;
+
+  // 찾기 하나의 시계. 그 찾기가 지금까지 본 가장 늦은 시각을 낸다. 함정: peek은 하한을 올리지 않아 벽시계가 뒤로 가면 앞에서 본 것보다 이른 값을 낸다.
+  // 그 값으로 만료를 보면 이미 만료된 것을 본 메모가 다시 열린다. 부를 때마다 새로 만든다: 나누면 다른 찾기가 본 시각으로 판단한다.
+  const searchClock = (): SearchClock => {
+    let latest = 0;
+    return () => {
+      const read = deps.clock.peek();
+      if (read.state !== "ok") return null;
+      latest = Math.max(latest, read.at);
+      return latest;
+    };
+  };
+
+  // 이 호출이 지금 지난 일을 읽어도 되는가. 되면 그 말의 원문이 만료되는 때(until)다.
+  function allowed(facts: ToolCallFacts, owner: string, nowAt: SearchClock): { readonly until: number } | NoAnswer {
+    const now = nowAt();
+    if (now === null) return UNKNOWN;
+    const turn = ledger.peekTurn({ sender: FRONT_DOOR, inputJobId: owner, now });
+    if (!turn.known) return UNKNOWN;
+    const { stop, session, processing, input } = turn.value;
+    const ports: AdmitPorts = {
+      session: {
+        context: () => ({ known: true, value: { session: facts.session, inputJobId: owner, callId: facts.callId } }),
+        liveSession: () => ({ known: true, value: session === null ? null : { id: session.sessionId, generation: session.generation } }),
+        processingInput: () => ({ known: true, value: processing }),
+      },
+      // 정지 기록이 없으면 정지인지 모른다. "정지 아님"으로 바꾸지 않는다.
+      stop: () => (stop === null ? { known: false } : { known: true, stopped: stop.stopped }),
+    };
+    const admitted = admit(ports, facts);
+    if ("refused" in admitted) return admitted.refused.outcome === "unknown" ? UNKNOWN : refuse(admitted.refused.reason);
+    const after = nowAt();
+    if (after === null) return UNKNOWN;
+    if (input === null || input.expiresAt <= after) return refuse("input_closed");
+    // 경보의 글은 사람이 쓰지 않았고 그 턴의 답은 사람이 묻지 않은 것이다. 그 글이 지난 메모를 끌어오게 두지 않는다.
+    const origin = deps.originOf(input.source);
+    if (origin === undefined) return UNKNOWN;
+    return origin === "admin" ? { until: input.expiresAt } : refuse("origin_not_allowed");
+  }
+
+  const sinceOf = ({ days }: Query, now: number): number => (days === null ? 0 : Math.max(0, now - days * DAY_MS));
+
+  function incidents(query: Query, nowAt: SearchClock): SearchAnswer {
+    const now = nowAt();
+    if (now === null) return UNKNOWN;
+    const read = ledger.peekIncidents({ since: sinceOf(query, now), max: SEARCH_LIMITS.incidentRows });
+    if (!read.known || read.value.held) return UNKNOWN;
+    const rows = read.value.rows.map((row) => ({ ...row, alertName: safeName(row.alertName) }));
+    const [searching, nameless] = [query.words.length > 0, rows.filter(({ alertName }) => alertName === null).length];
+    const hits = searching ? rows.filter(({ alertName }) => alertName !== null && matches(query.words, [alertName])) : rows;
+    const found = hits.slice(0, query.limit).map(
+      ({ startedAt, endedAt, source, alertName, prNumber, outcome }): FoundIncident => ({
+        started_at: kst(startedAt),
+        ended_at: endedAt === null ? null : kst(endedAt),
+        started_by: source === null ? null : (deps.originOf(source) ?? null),
+        alert_name: alertName,
+        pr_number: prNumber,
+        result: outcome,
+      }),
+    );
+    return { outcome: "ok", tool: SEARCH_MEMORY, scope: "incidents", found, more: hits.length > found.length, unseen: read.value.total - rows.length + (searching ? nameless : 0) };
+  }
+
+  async function memos(facts: ToolCallFacts, owner: string, query: Query, nowAt: SearchClock, waitedMs: number, connected: () => boolean): Promise<SearchAnswer> {
+    if (!deps.memosKept) return refuse("memos_not_kept");
+    const from = deps.monoNow();
+    const now = nowAt();
+    if (now === null) return UNKNOWN;
+    const since = sinceOf(query, now);
+    const listed = listMemos(ledger, now);
+    // 폴더를 보지 못하면 색인이 비었어도 없다고 하지 않는다.
+    if (listed.status !== "ok" || files.list() === null) return UNKNOWN;
+
+    const room = Math.min(SEARCH_LIMITS.budgetMs, SEARCH_ANSWER_BY_MS - waitedMs);
+    const [hits, compared, failed]: [Hit[], Set<string>, Set<string>] = [[], new Set(), new Set()];
+    let slice = from;
+    for (const entry of listed.memos) {
+      if (entry.askedAt < since) continue;
+      const at = deps.monoNow();
+      // 시계를 읽지 못해도(NaN) 멈추는 쪽이다.
+      if (!(at - from < room) || hits.length > query.limit) break;
+      if (!(at - slice < SEARCH_LIMITS.sliceMs)) {
+        await new Promise<void>((resolve) => void deps.setTimer(0, resolve));
+        if (ending || !connected()) return UNKNOWN;
+        slice = deps.monoNow();
+      }
+      const read = readMemo(files, entry);
+      if (read.status !== "ok") {
+        failed.add(entry.runId);
+        continue;
+      }
+      // 담은 뒤에 더해진 비밀 규칙이 글 전체를 막았다. 읽었지만 견주지 못한 것이다.
+      if (read.summary === WITHHELD_SUMMARY) continue;
+      compared.add(entry.runId);
+      const lines = read.items.map(({ text }) => text);
+      if (matches(query.words, [read.summary, ...lines])) hits.push({ entry, summary: read.summary, lines });
+    }
+
+    // 찾는 사이에 정지했거나, 잊었거나, 만료됐을 수 있다. 여기부터 답까지는 쉬지 않는다.
+    const still = allowed(facts, owner, nowAt);
+    if ("outcome" in still) return still;
+    const after = nowAt();
+    if (after === null) return UNKNOWN;
+    const again = listMemos(ledger, after);
+    if (again.status !== "ok") return UNKNOWN;
+    // 색인을 읽는 동안에도 시간은 흐른다. 취소, 잊기, 닫기는 이 사이에 끼어들 수 없고 만료만 지날 수 있다.
+    const end = nowAt();
+    if (end === null) return UNKNOWN;
+    if (still.until <= end) return refuse("input_closed");
+    const open = new Set(again.memos.filter(({ askedAt, expiresAt }) => askedAt >= since && expiresAt > end).map(({ runId }) => runId));
+    // 해 본 파일을 하나도 읽지 못했으면 폴더를 읽지 못한 것과 같다.
+    if (compared.size === 0 && [...failed].some((runId) => open.has(runId))) return UNKNOWN;
+    const alive = hits.filter(({ entry }) => open.has(entry.runId));
+    const picked = alive.slice(0, query.limit);
+    const share = Math.min(SEARCH_LIMITS.memoChars, Math.floor(SEARCH_LIMITS.answerChars / Math.max(1, picked.length)));
+    return {
+      outcome: "ok",
+      tool: SEARCH_MEMORY,
+      scope: "memos",
+      found: picked.map((hit) => shown(hit, query.words, share)),
+      more: alive.length > picked.length,
+      unseen: [...open].filter((runId) => !compared.has(runId)).length,
+    };
+  }
+
+  const handler: ToolHandler = async (facts, args, waitedMs, connected): Promise<SearchAnswer> => {
+    const owner = facts.inputJobId;
+    if (owner === null) return refuse("not_own_input");
+    const nowAt = searchClock();
+    const first = allowed(facts, owner, nowAt);
+    if ("outcome" in first) return first;
+    const query = queryOf(args);
+    if ("outcome" in query) return query;
+    return query.scope === "incidents" ? incidents(query, nowAt) : memos(facts, owner, query, nowAt, waitedMs, connected);
+  };
+  return { handlers: Object.freeze({ [SEARCH_MEMORY]: handler }), stop: () => void (ending = true) };
+}

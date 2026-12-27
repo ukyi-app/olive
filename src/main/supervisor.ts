@@ -92,6 +92,7 @@ export const SUPERVISOR_ENV = [
 // OLIVE_ACCOUNT_REVISION과 같아야 한다.
 // OLIVE_MEMO_KEEP: 완료된 진단의 메모를 30일 남기기(supervisor/memos/memos.ts). 없거나 빈 값이거나 off면 담지 않고, on이면 담고, purge면 담지 않고 남은
 // 메모를 모두 지운다. 그 밖의 값은 91이다. 이미 담긴 메모의 만료와 잊기는 이 값과 상관없이 돈다.
+// OLIVE_SEARCH_MEMORY: 지난 진단과 장애를 찾는 도구(supervisor/memory/search-memory.ts). 값의 규칙은 OLIVE_TEST_JOBS와 같다. 본체 init의 인자 search-memory보다 먼저 켠다.
 // OLIVE_DIAGNOSIS_*: 진단 배정의 숫자(runtime/diagnosis-assign.ts). 모두 비면 진단이 꺼지고, 일부만 있거나 꼴·서로의 관계가 틀리면 91이다.
 // 시험 작업(OLIVE_TEST_JOBS=on)과 함께 켜면 91이다: 같은 역할의 실행 계획이 둘이 된다.
 // OLIVE_AUTHOR_*: 작성 배정의 숫자(runtime/author-assign.ts). 둘 다 비면 작성이 꺼지고, 하나만 있거나 꼴·관계가 틀리면 91이다. 진단이 꺼졌거나,
@@ -116,6 +117,7 @@ export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_ACCOUNT_SWITCHING",
   "OLIVE_ACCOUNT_REVISIONS",
   "OLIVE_MEMO_KEEP",
+  "OLIVE_SEARCH_MEMORY",
   ...DIAGNOSIS_ENV,
   ...AUTHOR_ENV,
   ...REVIEW_ENV,
@@ -261,6 +263,8 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
   if (!accountRevisions.ok) return invalid("OLIVE_ACCOUNT_REVISIONS");
   const memoKeep = env.OLIVE_MEMO_KEEP ?? "";
   if (memoKeep !== "" && memoKeep !== "on" && memoKeep !== "off" && memoKeep !== "purge") return invalid("OLIVE_MEMO_KEEP");
+  const searchMemory = env.OLIVE_SEARCH_MEMORY ?? "";
+  if (searchMemory !== "" && searchMemory !== "on" && searchMemory !== "off") return invalid("OLIVE_SEARCH_MEMORY");
   const diagnosis = diagnosisFromEnv(env, profileRevisions.value);
   if (!diagnosis.ok) return diagnosis;
   if (diagnosis.value !== null && testJobs === "on") return invalid("OLIVE_TEST_JOBS");
@@ -363,6 +367,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       ...(accountRecord === "on" ? { accountRecord: true } : {}),
       ...(accountSwitching === "on" ? { accountSwitching: true } : {}),
       ...(memoKeep === "on" || memoKeep === "purge" ? { memoKeep } : {}),
+      ...(searchMemory === "on" ? { searchMemory: true } : {}),
       ...(diagnosis.value !== null ? { diagnosis: diagnosis.value } : {}),
       ...(author.value !== null ? { author: author.value } : {}),
       ...(review.value !== null ? { review: review.value } : {}),
