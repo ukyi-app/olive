@@ -18,21 +18,23 @@ const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}$)[A-Za-z0-9._-]{1
 const NUMBER = "(?<digits>[1-9][0-9]{0,9})(?![A-Za-z0-9])";
 const SHORT = new RegExp(`${START}${NAMES}#${NUMBER}`, "g");
 const LINK = new RegExp(`${START}https://[A-Za-z.]+/${NAMES}/pull/${NUMBER}`, "g");
-// 링크에서 번호 뒤에 이어질 수 있는 것: 화면 셋과 질의, 끝의 "/" 하나, 또는 경로가 아닌 글자. 화면과 질의 안의 숫자는 번호의 일부가 아니다.
-const LINK_REST = /(?:\/(?:files|commits|checks)(?![\w-])|[?#])[!-~]*|\/(?=[ \t\r\n가-힣]|$)|(?![/-])/y;
-// URL 해석이 다른 경로로 바꿔 읽는 것: "\", 퍼센트 부호, 거듭된 "/", "."과 ".." 구간.
-const REWRITTEN = /[\\%]|(?<!:)\/\/|\/\.{1,2}(?![\w.-])/;
+// 링크에서 번호 뒤에 이어질 수 있는 것: 온전한 화면 구간, 끝의 "/" 하나, 또는 경로가 아닌 글자. 화면 이름 뒤의 부호는 거기서 링크가 끝날 때만 받는다("/files."은 문장의 끝, "/files.txt"는 다른 구간).
+// 그 뒤의 질의와 조각은 번호를 바꾸지 못해 내용을 보지 않는다. 그 안에 적힌 다른 PR은 MARK가 센다.
+const LINK_REST = /(?:\/(?:files|commits|checks)(?![\w-])(?=[/?#]|\]\(|[!"$-.:->@[-`{-~]*(?:[ \t\r\n가-힣]|$))[!"$->@-~]*|\/(?=[?# \t\r\n가-힣]|$)|(?![/-]))(?:[?#][^ \t\r\n가-힣]*)?/y;
+// URL 해석이 다른 경로로 바꿔 읽는 것: "\", 퍼센트 부호, 거듭된 "/", "."과 ".." 구간. 거듭된 "/"는 링크의 맨 앞과, 표시 글도 링크인 마크다운("[링크](https://")의 이음새에서만 받는다.
+const REWRITTEN = /[\\%]|(?<!^https:|\]\(https:)\/\/|\/\.{1,2}(?![\w.-])/;
 // 번호 뒤에서 글자나 글의 끝이 나올 때까지 올 수 있는 것: ASCII 공백류와 숫자가 아닌 ASCII 부호.
 const TAIL = /[ \t\r\n!-/:-@[-`{-~]*(?:[A-Za-z가-힣]|$)/y;
 // PR을 가리켰을 수 있는 자리. 읽은 표기보다 많으면 읽지 못한 것이 있다. "#" 뒤에 처음 오는 글자가 영문자나 한글이면 번호가 아니다("C#·F#", 이모지가 든 제목 줄).
 // 함정: 한자의 숫자("三")는 유니코드에서 숫자가 아니라 글자다. 그래서 다른 문자 체계의 글자가 처음 와도 번호로 센다.
 // 낱자모("C# ㅋㅋ")는 한글이다. NFKC가 첫가끝 자모로 바꾸므로 그 범위도 둔다. 보이지 않는 채움 문자는 두 범위에서 뺀다.
-const MARK = /\/[Pp][Uu][Ll][Ll]\/|#(?:[^A-Za-z가-힣#\p{N}]*\p{N}|[^#\p{L}\p{N}]*(?![A-Za-z가-힣ㄱ-ㅣ\u1100-\u1112\u1161-\u1175\u11a8-\u11c2])\p{L})/gu;
+// 브라우저는 "\"를 "/"로 읽으므로 "pull"의 양옆에서 둘을 같게 센다.
+const MARK = /[\\/][Pp][Uu][Ll][Ll][\\/]|[Pp][Uu][Ll][Ll][\\/]\p{N}|#(?:[^A-Za-z가-힣#\p{N}]*\p{N}|[^#\p{L}\p{N}]*(?![A-Za-z가-힣ㄱ-ㅣ\u1100-\u1112\u1161-\u1175\u11a8-\u11c2])\p{L})/gu;
 
-// 링크가 여는 PR이 원문에서 읽은 그 PR인가. word는 첫 ASCII 공백까지의 낱말 전체다: 앞에서 자르면 뒤의 "/../13"을 놓친다.
-function opensAsWritten(word: string, repository: string, digits: string): boolean {
-  if (!/^[!-~]+(?:[가-힣]|$)/.test(word) || REWRITTEN.test(word) || !URL.canParse(word)) return false;
-  const { origin, pathname } = new URL(word);
+// 링크가 여는 PR이 원문에서 읽은 그 PR인가. path는 첫 ASCII 공백이나 질의, 조각의 앞까지 전부다: 더 앞에서 자르면 뒤의 "/../13"을 놓친다.
+function opensAsWritten(path: string, repository: string, digits: string): boolean {
+  if (!/^[!-~]+(?:[가-힣]|$)/.test(path) || REWRITTEN.test(path) || !URL.canParse(path)) return false;
+  const { origin, pathname } = new URL(path);
   const [, owner, repo, , last = ""] = pathname.split("/");
   // 번호의 구간에는 조사나 닫는 괄호가 붙어 있을 수 있어 숫자가 끝나는 데까지를 견준다.
   return origin === SITE && `${owner}/${repo}` === repository && /^[0-9]*/.exec(last)?.[0] === digits;
@@ -52,10 +54,9 @@ function pullsIn(request: string): Pull[] {
       const { owner = "", repo = "", digits = "" } = groups ?? {};
       const repository = `${owner}/${repo}`;
       const end = index + text.length;
-      if (pattern === LINK && !opensAsWritten(/^[^ \t\r\n]*/.exec(request.slice(index))?.[0] ?? "", repository, digits)) continue;
-      // 질의가 숫자로 시작하면("12?345") 번호와 가를 수 없어, 링크의 나머지를 건너뛰기 전에도 번호 바로 뒤를 본다.
-      const isEnded = [end, pattern === LINK ? endOf(LINK_REST, request, end) : end].every((from) => from !== null && endOf(TAIL, request, from) !== null);
-      if (REPOSITORY.test(repository) && isEnded) read.push({ owner, repo, number: Number(digits) });
+      if (pattern === LINK && !opensAsWritten(/^[^ \t\r\n?#]*/.exec(request.slice(index))?.[0] ?? "", repository, digits)) continue;
+      const from = pattern === LINK ? endOf(LINK_REST, request, end) : end;
+      if (REPOSITORY.test(repository) && from !== null && endOf(TAIL, request, from) !== null) read.push({ owner, repo, number: Number(digits) });
     }
   }
   return read;
