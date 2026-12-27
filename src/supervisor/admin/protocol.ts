@@ -408,6 +408,7 @@ export const LEDGER_REFUSALS = [
   "takeover_not_latest",
   "previous_session_live",
   "session_stop_missing",
+  "excluded_by_request",
 ] as const;
 export type LedgerRefusal = (typeof LEDGER_REFUSALS)[number];
 

@@ -6,13 +6,10 @@ import type { AssignLoopPolicy, FactSource } from "../dispatch/assign-loop.ts";
 import type { PreAssignFacts, RunPlan } from "../dispatch/pick.ts";
 import type { BriefReadAnswer, BriefReadInput } from "../scheduler/result-store.ts";
 import type { Origin } from "../scheduler/queue.ts";
-import { type Answer, AUTHOR_ROLE, type ToolAuthorPort, type ToolPolicyPort } from "../scheduler/tools.ts";
+import { type Answer, AUTHOR_PURPOSE, AUTHOR_ROLE, type ToolAuthorPort, type ToolPolicyPort } from "../scheduler/tools.ts";
+export { AUTHOR_PURPOSE };
 import { COUNT, type DiagnosisFactLedger, pinnedBrief } from "./diagnosis-assign.ts";
 import { priorRunFacts, UNKNOWN_FACTS } from "./prior-run.ts";
-
-// 작성 부탁의 목적. 하나뿐이라 재시도 키가 입력마다 하나이고, 그래서 입력 하나에 작성 작업도 하나다. 본체 지시(src/body/config.ts)가 같은 이름을
-// 적고 test/body/init.test.ts가 대조한다.
-export const AUTHOR_PURPOSE = "change";
 
 // 읽는 환경. 둘 다 있거나 둘 다 비어야 한다. 차례는 README의 환경 표와 같다.
 export const AUTHOR_ENV = ["OLIVE_AUTHOR_ASSIGN_DEADLINE_MS", "OLIVE_AUTHOR_RUN_TOKENS"] as const;
@@ -31,7 +28,7 @@ export const AUTHOR_DEADLINE_MIN_MS = 40 * 60_000;
 export const authorSettingsFit = ({ assignDeadlineMs, runTokens }: AuthorSettings, adminTokens: number): boolean =>
   Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs > AUTHOR_DEADLINE_MIN_MS && Number.isSafeInteger(runTokens) && runTokens > 0 && Number.isSafeInteger(adminTokens + runTokens);
 
-// 작성과 자체 리뷰의 환경 값은 [기한, 예산] 둘이다. 둘 다 비면 null, 하나만 있으면 missing이다.
+// 작성, 자체 리뷰, 격리 읽기의 환경 값은 [기한, 예산] 둘이다. 둘 다 비면 null, 하나만 있으면 missing이다.
 export function pairFromEnv<N extends string>(names: readonly [N, N], env: Readonly<Record<string, string | undefined>>, fits: (value: AuthorSettings) => boolean): { readonly ok: true; readonly value: AuthorSettings | null } | { readonly ok: false; readonly name: N; readonly problem: "missing" | "invalid" } {
   const raw = (name: N) => env[name] ?? "";
   if (names.every((name) => raw(name) === "")) return { ok: true, value: null };

@@ -80,6 +80,8 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 
 ## 켜기
 
+**새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 답이 나왔는지 보는 법은 README "감독을 다시 띄우기 전에"에 있다.
+
 1. 리뷰어의 자격을 정한다: `roles/policy.ts`의 `pr_review` 방식과 `credential`, 그 방식의 참조와 보낼 값(`src/supervisor/dispatch/role-credential.ts`), 계정 고르기(`src/supervisor/accounts/fixed.ts`는 모든 역할에 계정 하나를 고른다).
 2. 감독, 실행기의 제어, 대리를 설치하는 init을 같은 판으로 올린다(`src/executor/bundle-inbox.md` "섞인 판").
 3. 등록표에 대상 `reviewer`의 활성 `pr_review` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단, 작성과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다.
@@ -87,6 +89,8 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 5. 본체 init의 다섯째 인자를 `publish`로 바꾼다. 리뷰의 부탁(`start_worker`의 `ref` 칸)과 지시는 게시 도구와 함께 이 인자 뒤에 있다: 리뷰만 켠 본체는 없다. 먼저 볼 것은 `src/supervisor/frontdoor/publication-tool.md` "켜기"에 있다.
 
 ## 끄기
+
+**새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 답이 나왔는지 보는 법은 README "감독을 다시 띄우기 전에"에 있다.
 
 **이 차례대로만 한다.** 배정됐지만 시작하지 않은 리뷰가 남은 채 감독 이미지를 되돌리면, 앞 이미지가 시작을 적고 지시를 만들지 못해 작업자 자리가 묶이고 진단이 멈춘다.
 

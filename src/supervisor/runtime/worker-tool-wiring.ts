@@ -12,7 +12,7 @@ import { candidateName, mismatchedWorkers } from "../dispatch/assign-loop.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import type { RepositoryBaseOptions, RepositoryBaseRead } from "../frontdoor/repository-base.ts";
 import { type AssignmentContext, eligibleConnections } from "../roles/assign.ts";
-import { type AttachedWorkers, AUTHOR_ROLE, handleToolCall, REVIEW_ROLE, TOOL_NAMES, type ToolAnswer, type ToolAuthorPort, type ToolName, type ToolPorts } from "../scheduler/tools.ts";
+import { type AttachedWorkers, AUTHOR_ROLE, handleToolCall, READER_ROLE, REVIEW_ROLE, TOOL_NAMES, type ToolAnswer, type ToolAuthorPort, type ToolName, type ToolPorts } from "../scheduler/tools.ts";
 import type { Candidate } from "../transport/connections.ts";
 import { processingInputPort, stopPort } from "./session-ports.ts";
 
@@ -100,9 +100,9 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
       const owner = facts.inputJobId;
       if (owner === null || input.value !== owner) return { outcome: "refused", tool, reason: "not_own_input", field: null };
       const answer = handleToolCall(tool, args, { session: facts.session, requestId: owner, callId: facts.callId, now: deps.now(), stop: stopState() }, portsFor(base));
-      // 작성과 자체 리뷰에는 보통 걸리는 시간을 재 둔 값이 없다.
+      // 작성, 자체 리뷰, 격리 읽기에는 보통 걸리는 시간을 재 둔 값이 없다.
       const role = (args as { role?: unknown } | null)?.role;
-      return answer.outcome === "ok" && answer.tool === "start_worker" && role !== AUTHOR_ROLE && role !== REVIEW_ROLE ? { ...answer, usualMinutes: Math.ceil(deps.programLimitMs / 60_000) } : answer;
+      return answer.outcome === "ok" && answer.tool === "start_worker" && role !== AUTHOR_ROLE && role !== REVIEW_ROLE && role !== READER_ROLE ? { ...answer, usualMinutes: Math.ceil(deps.programLimitMs / 60_000) } : answer;
     } catch {
       return { outcome: "unknown", tool };
     }

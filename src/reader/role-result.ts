@@ -5,9 +5,10 @@ import type { Batch, Source } from "./batch.ts";
 import type { Omitted } from "./collect.ts";
 import type { BodyView, Claim } from "./result.ts";
 
-export type Stage = "request" | "collect" | "reader" | "result";
+export const STAGES = ["request", "collect", "reader", "result"] as const;
+export type Stage = (typeof STAGES)[number];
 
-const NO_NOTE = "작업자가 덧붙인 글은 없다.";
+export const NO_NOTE = "작업자가 덧붙인 글은 없다.";
 // 항목의 수에 상한이 있어 묶어 싣는다. 종류마다 가장 긴 것이 이만큼 모여도 항목 하나의 글자 상한에 든다.
 const PER_ITEM = { claims: 5, sources: 9, omitted: 10 } as const;
 
