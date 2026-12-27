@@ -1,12 +1,12 @@
 // 조립(boot.ts)에 이은 진단 메모. 실제 장부, 실제 파일, 실제 박자로 끈 감독이 앞과 같은지, 켠 감독이 담고 지우는지, 끄거나 지우기로 띄운 감독이 남은
 // 메모를 어떻게 하는지 본다.
 import { expect, test } from "bun:test";
-import { constants, existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { constants, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import { SWEEP_EVERY_MS } from "../../../src/supervisor/runtime/store-sweeps.ts";
 import { openMemoFiles } from "../../../src/supervisor/memos/files.ts";
-import { readMemo } from "../../../src/supervisor/memos/memos.ts";
+import { MEMO_SWEEP_MAX, readMemo } from "../../../src/supervisor/memos/memos.ts";
 import { createFileResultBackend, nodeFilePort } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { beginSession, must } from "../../ledger/helpers.ts";
 import { WALL, world } from "../runtime/boot-world.ts";
@@ -207,5 +207,37 @@ test("메모가 볼륨을 채워 쓰기 시험이 실패해도 지우기로 띄�
       expect(await made.running.stop()).toBe(0);
     } else expect([memoKeep, made.code, made.reason]).toEqual([memoKeep, 94, "result_dir:unwritable"]);
     expect(made.ok).toBe(memoKeep === "purge");
+  }
+});
+
+test("지우기로 뜰 때 첫 묶음을 하나도 지우지 못해도 나머지를 해 보고, 자리가 나면 멈춘다. 모두 지울 수 없으면 하나마다 한 번만 해 보고 94다", async () => {
+  const names = (head: string, count: number) => Array.from({ length: count }, (_, at) => `${head.repeat(8)}-0000-4000-8000-${String(at).padStart(12, "0")}`);
+  // 자리를 비우는 것은 둘째 묶음의 첫 메모다. 그 뒤의 것은 뜨는 데 필요하지 않다.
+  for (const [stubborn, loose] of [[names("0", MEMO_SWEEP_MAX), names("f", MEMO_SWEEP_MAX + 3)], [names("0", MEMO_SWEEP_MAX + 3), []]] as const) {
+    const tried: string[] = [];
+    const full = { until: "" };
+    const files = {
+      ...nodeFilePort,
+      open: (path: string, flags: number, mode?: number) => {
+        if ((flags & constants.O_CREAT) !== 0 && existsSync(full.until)) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        return nodeFilePort.open(path, flags, mode);
+      },
+      unlink: (path: string) => {
+        const name = basename(path);
+        if ([...stubborn, ...loose].includes(name)) tried.push(name);
+        if (stubborn.includes(name)) throw Object.assign(new Error("EIO"), { code: "EIO" });
+        nodeFilePort.unlink(path);
+      },
+    };
+    const w = world({ settings: { memoKeep: "purge" }, deps: { createResultBackend: (options) => createFileResultBackend({ ...options, files }) } });
+    const memos = join(w.settings.resultDir, "memos");
+    mkdirSync(memos, { recursive: true });
+    for (const name of [...stubborn, ...loose]) writeFileSync(join(memos, name), "글");
+    full.until = join(memos, loose[0] ?? stubborn[0]!);
+    const made = await w.boot();
+    expect(made.ok ? "떴다" : [made.code, made.reason]).toEqual(loose.length > 0 ? "떴다" : [94, "result_dir:unwritable"]);
+    expect(tried).toEqual([...stubborn, ...loose.slice(0, MEMO_SWEEP_MAX)]);
+    expect(readdirSync(memos).sort()).toEqual([...stubborn, ...loose.slice(MEMO_SWEEP_MAX)]);
+    if (made.ok) expect(await made.running.stop()).toBe(0);
   }
 });

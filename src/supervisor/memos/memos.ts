@@ -204,11 +204,12 @@ export type MemoSwept = { readonly deleted: readonly string[]; readonly failed: 
 // 읽히지 않게 닫고, 파일을 지우고, 줄을 지운다. 어디서 끊겨도 닫힌 줄과 줄 없는 파일은 읽히지 않고, 다음 정리가 이어서 지운다. 닫기는 트랜잭션
 // 하나라 한 번에 다 하고, 지우기는 MEMO_SWEEP_MAX개까지다.
 // held는 줄은 열려 있는데 파일이 없는 메모다. 줄은 기한이 되면 지워진다.
-export function createMemoSweep({ ledger, files, purge, log }: MemoSweepPorts): (now: number) => MemoSwept | "ledger" | "store" {
+// retry가 거짓이면 앞에서 지우지 못한 것은 다시 해 보지 않는다.
+export function createMemoSweep({ ledger, files, purge, log }: MemoSweepPorts): (now: number, retry?: boolean) => MemoSwept | "ledger" | "store" {
   let purged = false;
   // 지우지 못한 것. 오래전에 실패한 것부터다. 새것 뒤에 다시 해 본다: 앞에 두면 지울 수 없는 것이 한 번의 몫을 다 써 나머지가 영영 남는다.
   const stuck = new Set<string>();
-  return (now) => {
+  return (now, retry = true) => {
     const index = ledger.peekMemos({ now });
     if (!index.known) return "ledger";
     const { entries } = index.value;
@@ -221,7 +222,7 @@ export function createMemoSweep({ ledger, files, purge, log }: MemoSweepPorts): 
     const known = new Set(entries.map(({ runId }) => runId));
     const doomed = new Set([...due, ...found.filter((runId) => !known.has(runId))]);
     for (const runId of stuck) if (!doomed.has(runId)) stuck.delete(runId);
-    for (const runId of [...[...doomed].filter((each) => !stuck.has(each)), ...stuck].slice(0, MEMO_SWEEP_MAX)) {
+    for (const runId of [...[...doomed].filter((each) => !stuck.has(each)), ...(retry ? stuck : [])].slice(0, MEMO_SWEEP_MAX)) {
       const gone = files.remove(runId) && (!known.has(runId) || ledger.eraseMemo({ runId }).ok);
       stuck.delete(runId);
       if (!gone) stuck.add(runId);
@@ -246,7 +247,9 @@ export interface Memos {
     // 참이면 더 부르지 않아도 된다: 끈 감독이고 색인의 줄과 파일이 하나도 없음을 확인했다. 끈 감독은 새로 담지 않으므로 그 뒤에도 없다. 모르면 거짓이다.
     readonly finished: () => boolean;
   };
-  // 지우기 모드면 시계의 확인을 기다리지 않고 한 번의 몫을 지운다: 모두 지우는 데에는 때가 근거가 아니다. 하나라도 지웠으면 참이다.
+  // 지우기 모드면 시계의 확인을 기다리지 않고 한 번의 몫을 지운다: 모두 지우는 데에는 때가 근거가 아니다. 아직 해 보지
+  // 않은 메모를 하나라도 해 봤으면 참이다. 지운 수로 정하면 첫 묶음을 모두 지우지 못했을 때 멈추고, 다시 떠도 같은 묶음만 본다. 하나마다 한 번만 해
+  // 보므로 거짓이 될 때까지 되풀이해도 메모의 수만큼에서 끝난다.
   makeRoom(): boolean;
 }
 
@@ -266,8 +269,8 @@ export function createMemos(ports: Omit<MemoKeepPorts, "ledger" | "files"> & { r
     makeRoom() {
       const now = mode === "purge" ? clock.peek() : null;
       if (now?.state !== "ok") return false;
-      const swept = run(now.at);
-      return typeof swept === "object" && swept.deleted.length > 0;
+      const swept = run(now.at, false);
+      return typeof swept === "object" && swept.deleted.length + swept.failed.length > 0;
     },
   };
 }
