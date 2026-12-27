@@ -6,6 +6,9 @@ import { CONTINUITY_GAP_MS, LIMITS } from "../../src/diagnosis/limits.ts";
 import { unseenFrom } from "../../src/diagnosis/memo.ts";
 import type { QueryRecord } from "../../src/diagnosis/shared.ts";
 import type { Success } from "../../src/observation/relay.ts";
+import { buildSignalAnswer } from "../../src/observation/signals-answer.ts";
+import { parseSignalRequest } from "../../src/observation/signals-request.ts";
+import { redact } from "../../src/observation/redact.ts";
 import { readText } from "../files.ts";
 
 type Json = Record<string, unknown>;
@@ -117,7 +120,7 @@ test("때: 배제에 댄 조회는 두 근거 사이의 틈을 메우지 못하�
 
 test("칸 읽기: 정한 수까지 받고, 넘거나 빠지거나 모르는 칸이 있으면 통째로 거절한다", () => {
   // 글자는 코드 포인트로 센다.
-  const [ref, cause] = ["Q".repeat(16), "😀".repeat(200)];
+  const [ref, cause] = ["Q".repeat(16), `가${"😀".repeat(199)}`];
   const full = { evidence: [ref, ref, ref], excluded: Array(3).fill({ cause, refs: [ref, ref, ref] }), alternatives: [cause, cause, cause] };
   expect(readClaim(full)).toEqual(full);
   expect(readClaim({ evidence: [], excluded: [], alternatives: [] })).toEqual({ evidence: [], excluded: [], alternatives: [] });
@@ -140,13 +143,22 @@ test("칸 읽기: 정한 수까지 받고, 넘거나 빠지거나 모르는 칸�
     expect([JSON.stringify(wrong).slice(0, 80), readClaim(wrong)]).toEqual([JSON.stringify(wrong).slice(0, 80), null]);
 });
 
-test("칸 읽기: 보이는 글자가 없는 원인은 배제로도 대안으로도 받지 않는다", () => {
-  // 폭 없는 공백, 방향 제어, 이형 선택자, 한글 채움, 줄 구분자.
-  for (const blank of ["", " ", "\u200b", "\u202e", "\ufe0f", "\u3164", "\u2028", " \u200b\n"]) {
+test("칸 읽기: 글자나 숫자가 없는 원인은 배제로도 대안으로도 받지 않는다", () => {
+  const blanks = [
+    // 폭 없는 공백, 방향 제어, 이형 선택자, 줄 구분자, 색을 입히는 이스케이프.
+    ...["", " ", "\u200b", "\u202e", "\ufe0f", "\u2028", " \u200b\n", "\u001b[31m"],
+    // 유니코드에서 글자인데 보이지 않는 것: 한글 채움 넷과 이집트 상형문자의 빈칸 둘.
+    ...["\u3164", "\u115f", "\u1160", "\uffa0", "\u{13441}", "\u{13442}"],
+    // 빈칸으로 보이는 기호와 결합 글자: 점자 빈칸, 머리 없는 음표, 거란 문자의 채움.
+    ...["\u2800", " \u2800\u3164 ", "\u{1d159}", "\u{16fe4}"],
+    ...["?!", "…", "😀"],
+  ];
+  for (const blank of blanks) {
     const code = [blank, escape(blank)];
     expect([code, readClaim({ ...claim, excluded: [{ cause: blank, refs: ["Q3"] }] })]).toEqual([code, null]);
     expect([code, readClaim({ ...claim, alternatives: [blank] })]).toEqual([code, null]);
   }
+  for (const cause of ["가", "137", "\u2800OOM"]) expect([cause, readClaim({ ...claim, alternatives: [cause] })]).toEqual([cause, { ...claim, alternatives: [cause] }]);
 });
 
 const record = (id: string, over: Partial<GradedQuery> = {}): GradedQuery => ({ id, family: "kube", target: "/api/v1/pods", window: null, outcome: "ok", code: null, next: null, cursor: null, ...over });
@@ -223,6 +235,24 @@ test("0건인 조회를 다른 근거와 함께 대도 확실이 아니다", () 
 });
 
 // 중계의 답을 연결기에 지나게 해 얻은 기록으로 본다. 손으로 적은 기록은 실제로 빠지는 칸을 숨긴다.
+async function recorded(calls: readonly (readonly [name: string, args: Json])[], answer: (target: string, index: number) => object): Promise<QueryRecord[]> {
+  const records: QueryRecord[] = [];
+  const connector = createConnector({
+    ask: async (target) => {
+      const text = JSON.stringify(answer(target, records.length));
+      return { ok: true, status: 200, text, bytes: Buffer.byteLength(text) };
+    },
+    state: () => ({ message: 1, calls: ["t"], used: 1_000, context: 1_000, closed: null, closesAt: 0, limits: LIMITS }),
+    record: (entry) => void records.push(entry),
+    write: () => {},
+    sleep: async () => {},
+    now: () => 0,
+    countWaitMs: 0,
+  });
+  for (const [name, args] of calls) await connector.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { "claudecode/toolUseId": "t" } } }));
+  return records;
+}
+
 async function connected(mode: Pick<Success, "withheld">): Promise<Receipt[]> {
   const observedAt = at(20);
   const state = {
@@ -238,25 +268,14 @@ async function connected(mode: Pick<Success, "withheld">): Promise<Receipt[]> {
   } satisfies Success;
   const signals = (items: object[]) => ({ ok: true, observedAt, window: { start: at(0), end: at(20) }, ...mode, complete: true, truncated: null, untrusted: { notice: "자료", items } });
   const answers = [state, signals([{ fields: {}, total: 3, timestamps: [at(0)], values: [3] }]), signals([{ labels: { pod: "web-0" }, values: [[1, "2"]] }])];
-  const records: QueryRecord[] = [];
-  const connector = createConnector({
-    ask: async () => {
-      const text = JSON.stringify(answers[records.length]);
-      return { ok: true, status: 200, text, bytes: Buffer.byteLength(text) };
-    },
-    state: () => ({ message: 1, calls: ["t"], used: 1_000, context: 1_000, closed: null, closesAt: 0, limits: LIMITS }),
-    record: (entry) => void records.push(entry),
-    write: () => {},
-    sleep: async () => {},
-    now: () => 0,
-    countWaitMs: 0,
-  });
-  for (const [name, args] of [
-    ["kube_get", { path: "/api/v1/namespaces/web/pods/web-0" }],
-    ["logs_hits", { query: "error" }],
-    ["metrics_query_range", { query: "container_memory_working_set_bytes" }],
-  ] as const)
-    await connector.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { "claudecode/toolUseId": "t" } } }));
+  const records = await recorded(
+    [
+      ["kube_get", { path: "/api/v1/namespaces/web/pods/web-0" }],
+      ["logs_hits", { query: "error" }],
+      ["metrics_query_range", { query: "container_memory_working_set_bytes" }],
+    ],
+    (_, index) => answers[index]!,
+  );
   return receiptsFrom(records.map((entry, index) => ({ ...entry, id: `Q${index + 1}` })));
 }
 const BEST: GradeClaim = { evidence: ["Q1", "Q2"], excluded: [{ cause: "노드의 메모리 부족", refs: ["Q3"] }], alternatives: [] };
@@ -269,6 +288,37 @@ test("지금 연결기의 기록만으로 그럴듯까지 가고, 글을 다 보
     for (const id of ["Q1", "Q2", "Q3"]) expect([id, gradeOf({ evidence: [id], excluded: [], alternatives: [] }, real).grade]).toEqual([id, "plausible"]);
     expect(gradeOf(BEST, real)).toEqual(plausible("fact_missing", "single_source", "time_gap", "text_withheld"));
   }
+});
+
+test("창의 앞쪽에서 받은 로그 한 줄은 창이 지금까지 이어져도 지금 상태와 같은 때의 근거가 아니다", async () => {
+  // 바깥 창은 02:20~03:20이고, 질의가 그 안을 02:25~02:30으로 좁힌다.
+  const window = { start: at(-40), end: at(20) };
+  const line = at(-33);
+  const asked = async (lines: string) => {
+    let times: string[] = [];
+    const [query] = await recorded([["logs_query", { query: "_time:5m offset 50m error", ...window }]], (target) => {
+      const parsed = parseSignalRequest({ method: "GET", target, rawHeaders: ["Host", "relay.test:8080"] }, "relay.test:8080", true, true, Date.parse(at(20)));
+      if (parsed?.ok !== true) throw new Error("중계가 질의를 거절했다");
+      const built = buildSignalAnswer(redact, parsed.request, { format: "lines", text: lines });
+      if ("code" in built) throw new Error("중계가 답을 만들지 못했다");
+      times = (built.untrusted.items as { fields: { _time: string } }[]).map(({ fields }) => fields._time).sort();
+      return { ok: true, source: parsed.request.source, observedAt: at(20), window: parsed.request.window, ...built };
+    });
+    const span = times.length === 0 ? null : { start: times[0]!, end: times.at(-1)! };
+    return { ...query!, id: "Q4", checked: { items: times.length, span, source: LOG, fullText: true } } satisfies GradedQuery;
+  };
+  const graded = (query: GradedQuery, over: Partial<GradeClaim>) => gradeOf({ ...claim, ...over }, [pod, memory, node, ...receiptsFrom([query])]);
+  const found = await asked(`${JSON.stringify({ _time: line, _msg: "error", _stream: '{namespace="web",pod="web-0"}' })}\n`);
+  expect([found.outcome, found.window, found.checked]).toEqual(["ok", window, { items: 1, span: { start: line, end: line }, source: LOG, fullText: true }]);
+  expect(graded(found, { evidence: ["Q1", "Q4"] })).toEqual(plausible("time_gap"));
+  // 연결기가 때를 주지 않아도 기록의 창을 대신 쓰지 않는다.
+  expect(graded({ ...found, checked: { ...found.checked, span: undefined } }, { evidence: ["Q1", "Q4"] })).toEqual(plausible("fact_missing", "time_gap"));
+  // 창으로 채우면 확실이 되어 버린다. 이 입력에서 등급을 가르는 것은 때 하나다.
+  expect(graded({ ...found, checked: { ...found.checked, span: window } }, { evidence: ["Q1", "Q4"] })).toEqual(certain);
+  // "그 창에 없었다"는 배제가 되지 못한다.
+  const nothing = await asked("");
+  expect([nothing.outcome, nothing.checked.items]).toEqual(["ok", 0]);
+  expect(graded(nothing, { excluded: [{ cause: "앱의 오류", refs: ["Q4"] }] })).toEqual(plausible("fact_missing", "exclusion_unseen"));
 });
 
 test("줄인 모드의 답은 다른 칸을 모두 채워도 확실이 되지 않는다", async () => {

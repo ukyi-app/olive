@@ -44,7 +44,7 @@ export interface Span {
 export interface Checked {
   // 이 답에 든 실제 항목의 수. 질의가 지어낸 값(상수)은 항목이 아니다.
   readonly items: number | null;
-  // 자료를 본 때. 물은 창이나 계산한 시각이 아니라 실제로 읽은 구간이고, 한 시점이면 두 값이 같다.
+  // 실제로 받은 자료의 첫 시각과 끝 시각. 중계가 조회한 바깥 창이나 지표를 계산한 시각이 아니고, 받은 것의 때를 모르면 null이다. 한 시점이면 두 값이 같다.
   readonly span: Span | null;
   readonly source: Source | null;
   // 앱과 사람이 쓴 글을 하나도 빼지 않았다.
@@ -65,7 +65,7 @@ const rangeOf = (span: Span | null | undefined) => ({ start: Date.parse(span?.st
 // 칸마다 무엇이어야 확인된 것인가. Checked에 칸을 더하면 여기에도 더해야 타입이 맞는다. grade.md의 표와 글까지 같다.
 export const CHECKS: { readonly [K in keyof Checked]-?: { readonly means: string; readonly ok: (value: Checked[K] | undefined) => boolean } } = {
   items: { means: "실제 항목이 하나 이상 있었다", ok: (value) => Number.isSafeInteger(value) && value! > 0 },
-  span: { means: "자료를 본 때의 처음과 끝을 안다", ok: (value) => rangeOf(value).start <= rangeOf(value).end },
+  span: { means: "받은 자료의 첫 시각과 끝 시각을 안다", ok: (value) => rangeOf(value).start <= rangeOf(value).end },
   source: { means: "자료의 종류, 처음 만든 쪽, 대상을 안다", ok: (value) => KINDS.includes(value?.kind!) && ORIGINS.includes(value?.origin!) && typeof value?.object === "string" && value.object !== "" },
   fullText: { means: "뺀 글이 없다", ok: (value) => value === true },
   complete: { means: "잘리지 않았거나 온전한 답이 올 때까지 이어 읽었다", ok: (value) => value === true },
@@ -110,7 +110,7 @@ const citedIn = ({ claim }: Pick<Facts, "claim">) => [...claim.evidence, ...clai
 // grade.md의 표와 줄, 차례, 등급, 글이 같고, 그 표의 예를 시험이 그대로 돌린다(test/diagnosis/grade.test.ts).
 // claim_invalid는 칸을 읽지 못한 것이라 gradeOf가 먼저 가른다.
 export const RULES = [
-  { reason: "claim_invalid", grade: "unknown", when: "칸이 빠졌거나, 모르는 칸이 있거나, 상한을 넘었거나, 보이는 글자가 없는 글이 있다", hit: () => false },
+  { reason: "claim_invalid", grade: "unknown", when: "칸이 빠졌거나, 모르는 칸이 있거나, 상한을 넘었거나, 글자나 숫자가 없는 글이 있다", hit: () => false },
   { reason: "no_evidence", grade: "unknown", when: "원인을 지지하는 근거를 하나도 대지 않았다", hit: ({ claim }) => claim.evidence.length === 0 },
   { reason: "ref_missing", grade: "unknown", when: "근거나 배제에 댄 참조 가운데 영수증에 없는 것이 있다", hit: (facts) => citedIn(facts).some((ref) => facts.find(ref) === undefined) },
   { reason: "evidence_unseen", grade: "unknown", when: "근거로 댄 조회가 모두 답을 받지 못했거나 0건이다", hit: ({ claim, support }) => claim.evidence.length > 0 && support.length === 0 },
@@ -153,8 +153,10 @@ export function gradeOf(claim: GradeClaim | null, receipts: readonly Receipt[]):
   return { grade: "certain", reasons: [] };
 }
 
-// 메모와 같은 정리를 한 뒤에도 글이 남아야 있는 것이다. 보이지 않는 글자만으로 칸을 채우지 못한다.
-const isText = (value: unknown, max: number): value is string => typeof value === "string" && oneLine(withoutInvisible(value)) !== "" && [...value].length <= max;
+// 정리한 뒤 글자나 숫자가 하나는 남아야 글이다. 빈칸으로 보이는 기호(U+2800 따위)는 글자가 아니라 여기서 걸린다.
+// 한글 채움(U+3164 따위)은 유니코드에서 글자라 정리가 먼저 빼야 한다. 이집트 상형문자의 빈칸 둘은 글자인데 정리도 빼지 않는다.
+const LETTER = /(?![\u{13441}\u{13442}])[\p{L}\p{N}]/u;
+const isText = (value: unknown, max: number): value is string => typeof value === "string" && LETTER.test(oneLine(withoutInvisible(value))) && [...value].length <= max;
 const isList = <T>(value: unknown, max: number, item: (one: unknown) => one is T): value is T[] => Array.isArray(value) && value.length <= max && value.every(item);
 const hasOnly = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
@@ -181,7 +183,7 @@ const kubeSource = (target: string): Source | null => {
 };
 
 // 연결기의 조회 기록을 영수증으로 옮긴다. 기록에 없는 것은 지어내지 않고 모르는 것으로 둔다.
-// 기록의 window는 쓰지 않는다: 모델이 물은 창일 수 있고, 지표의 offset이나 [..]가 실제로 읽은 구간과 다르다.
+// 기록의 window는 쓰지 않는다: 물은 창이지 받은 자료의 때가 아니다. 로그 질의의 _time은 창을 더 좁히고, 지표의 offset이나 [..]는 창 밖을 읽는다.
 export function receiptsFrom(queries: readonly GradedQuery[]): Receipt[] {
   const finished = finishedOf(queries);
   return queries.map((query) => {
