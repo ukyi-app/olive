@@ -12,7 +12,7 @@
 
 ## 답 쥐기
 
-`worker_result`는 결과가 아직이면(`result_not_ready`) 최대 50초(`RESULT_HOLD_MS`) 쥐고 1초마다 처리기를 처음부터 다시 부른다. 세션 실행기가 도구의 답을 기다리는 60초보다 짧아야 모델이 `timeout` 대신 `result_not_ready`를 본다. 영수증을 기다린 시간(`waitedMs`)은 이 50초에서 뺀다.
+`worker_result`는 결과가 아직이면(`result_not_ready`) 최대 50초(`RESULT_HOLD_MS`) 쥐고 1초마다 처리기를 처음부터 다시 부른다. 세션 실행기가 도구의 답을 기다리는 60초보다 짧아야 모델이 `timeout` 대신 `result_not_ready`를 본다. 값 틀과 영수증을 기다린 시간(`waitedMs`)은 이 50초에서 뺀다.
 
 | 쥐는 동안 일어난 일 | 모델이 받는 답 |
 |---|---|
