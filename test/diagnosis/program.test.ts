@@ -488,14 +488,34 @@ test("추가 과금이 켜졌다는 표시가 아닌 한도 이벤트는 답의 
   expect(await run(jsonl(...events, RESULT, ...events))).toBe(plain);
 }, 30_000);
 
+const CREDITS_REASON = "계정의 추가 과금이 켜져 있어 모델의 답을 사용하지 않는다. 계정 설정에서 추가 과금을 끈 뒤 다시 부탁한다.";
+
 test("추가 과금이 켜져 있으면 모델의 글을 버리고, 끄고 다시 부탁하라고 적는다: 답 앞, 답 뒤", async () => {
   for (const [name, info] of CREDITS_ON.slice(0, 2))
     for (const ending of [jsonl(limitEvent(info), RESULT), jsonl(RESULT, limitEvent(info))]) {
       const s = await stage([{ ask: [PODS] }, { say: MEMO }], { ending });
       const result = accepted(await s.run());
-      const reason = "계정의 추가 과금이 켜져 있어 멈추고 모델의 답을 버렸다. 계정 설정에서 추가 과금을 끈 뒤 다시 부탁한다.";
-      expect([name, result.summary]).toEqual([name, `조회 1번까지 하고 결론을 내지 못했다. ${reason}`]);
+      expect([name, result.summary]).toEqual([name, `조회 1번까지 하고 결론을 내지 못했다. ${CREDITS_REASON}`]);
       // 모델이 쓴 항목과 계정의 실패로 읽힐 항목은 없고, 코드가 적은 본 곳은 남는다.
-      expect(texts(result)).toEqual([`멈춘 까닭: ${reason}`, "본 곳: Kubernetes 상태 /api/v1/namespaces/web/pods", expect.stringMatching(/^한계: /)]);
+      expect(texts(result)).toEqual([`멈춘 까닭: ${CREDITS_REASON}`, "본 곳: Kubernetes 상태 /api/v1/namespaces/web/pods", expect.stringMatching(/^한계: /)]);
     }
+}, 30_000);
+
+test("추가 과금이 켜졌는데 상태를 쓰지 못해도 모델을 곧 끝낸다", async () => {
+  const s = await stage([{ blockState: true }, { emit: [limitEvent(CREDITS_ON[0]![1])] }, { hang: "polite" }]);
+  const began = performance.now();
+  // 끝내지 못하면 이 신호가 대신 끝내 시험이 매달리지 않는다.
+  const result = accepted(await s.run({}, AbortSignal.timeout(8_000)));
+  expect(performance.now() - began).toBeLessThan(6_000);
+  expect(texts(result, "risk")).toContain(`멈춘 까닭: ${CREDITS_REASON}`);
+}, 30_000);
+
+test("출력의 끝을 보지 못해도 남은 글 전체가 추가 과금의 표시면 모델의 글을 버린다. 잘렸거나 다른 글이 붙었으면 표시로 읽지 않는다", async () => {
+  const mark = JSON.stringify(limitEvent(CREDITS_ON[0]![1]));
+  const run = async (rest: string) => {
+    const made = accepted(await (await stage([{ orphanMs: 6_000 }, { ask: [PODS] }, { say: MEMO }], { ending: jsonl(RESULT) + rest })).run());
+    return [rest, all(made).includes("OOMKilled"), texts(made, "risk").filter((text) => text.startsWith("멈춘 까닭:"))];
+  };
+  expect(await run(mark)).toEqual([mark, false, [`멈춘 까닭: ${CREDITS_REASON}`]]);
+  for (const rest of [mark.slice(0, -1), `${mark}{`]) expect(await run(rest)).toEqual([rest, true, [`멈춘 까닭: ${UNREAD} 뒷부분이 빠졌을 수 있다.`]]);
 }, 30_000);
