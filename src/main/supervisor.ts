@@ -86,6 +86,8 @@ export const SUPERVISOR_ENV = [
 // OLIVE_ACCOUNT_REGISTRY_FILE: 계정 등록 설정(accounts/registry.ts)의 파일 경로(배포 값). 관리 통로의 계정 명령만 보고, 파일은 조립이 읽는다.
 // 없거나 빈 값이면 고정 계정이 등록이고, 고정 계정도 없으면 등록은 0개다. 절대 경로가 아니거나, 읽지 못하거나, 설정이 틀리면 91이다.
 // OLIVE_ACCOUNT_RECORD: 모델의 실패를 계정 상태로 적기(accounts/record.ts). 값의 규칙은 OLIVE_TEST_JOBS와 같다.
+// OLIVE_MEMO_KEEP: 완료된 진단의 메모를 30일 남기기(supervisor/memos/memos.ts). 없거나 빈 값이거나 off면 담지 않고, on이면 담고, purge면 담지 않고 남은
+// 메모를 모두 지운다. 그 밖의 값은 91이다. 이미 담긴 메모의 만료와 잊기는 이 값과 상관없이 돈다.
 // OLIVE_DIAGNOSIS_*: 진단 배정의 숫자(runtime/diagnosis-assign.ts). 모두 비면 진단이 꺼지고, 일부만 있거나 꼴·서로의 관계가 틀리면 91이다.
 // 시험 작업(OLIVE_TEST_JOBS=on)과 함께 켜면 91이다: 같은 역할의 실행 계획이 둘이 된다.
 // OLIVE_AUTHOR_*: 작성 배정의 숫자(runtime/author-assign.ts). 둘 다 비면 작성이 꺼지고, 하나만 있거나 꼴·관계가 틀리면 91이다. 진단이 꺼졌거나,
@@ -107,6 +109,7 @@ export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_LEDGER_COPY_NAMESPACE",
   "OLIVE_ACCOUNT_REGISTRY_FILE",
   "OLIVE_ACCOUNT_RECORD",
+  "OLIVE_MEMO_KEEP",
   ...DIAGNOSIS_ENV,
   ...AUTHOR_ENV,
   ...REVIEW_ENV,
@@ -245,6 +248,8 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
   if (accountRegistryFile !== "" && !isAbsolute(accountRegistryFile)) return invalid("OLIVE_ACCOUNT_REGISTRY_FILE");
   const accountRecord = env.OLIVE_ACCOUNT_RECORD ?? "";
   if (accountRecord !== "" && accountRecord !== "on" && accountRecord !== "off") return invalid("OLIVE_ACCOUNT_RECORD");
+  const memoKeep = env.OLIVE_MEMO_KEEP ?? "";
+  if (memoKeep !== "" && memoKeep !== "on" && memoKeep !== "off" && memoKeep !== "purge") return invalid("OLIVE_MEMO_KEEP");
   const diagnosis = diagnosisFromEnv(env, profileRevisions.value);
   if (!diagnosis.ok) return diagnosis;
   if (diagnosis.value !== null && testJobs === "on") return invalid("OLIVE_TEST_JOBS");
@@ -345,6 +350,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       ...(ledgerCopyNamespace !== "" ? { ledgerCopyNamespace } : {}),
       ...(accountRegistryFile !== "" ? { accountRegistryFile } : {}),
       ...(accountRecord === "on" ? { accountRecord: true } : {}),
+      ...(memoKeep === "on" || memoKeep === "purge" ? { memoKeep } : {}),
       ...(diagnosis.value !== null ? { diagnosis: diagnosis.value } : {}),
       ...(author.value !== null ? { author: author.value } : {}),
       ...(review.value !== null ? { review: review.value } : {}),
@@ -510,6 +516,7 @@ async function main(): Promise<never> {
   // 시험 고정 답이 켜졌는지. 켜졌으면 이 감독이 새 admin 입력마다 고정 문구 하나를 낸다는 것을 기록만 보고도 알게.
   productionDeps.log("test_reply", { mode: parsed.settings.testReply === true ? "on" : "off" });
   if (parsed.settings.accountRecord === true) productionDeps.log("account_recording", { mode: "on" });
+  if (parsed.settings.memoKeep !== undefined) productionDeps.log("memo_keeping", { mode: parsed.settings.memoKeep });
   // 진단 배정의 숫자. 꺼졌으면 적지 않는다.
   if (parsed.settings.diagnosis !== undefined) productionDeps.log("diagnosis_assign", { ...parsed.settings.diagnosis });
   if (parsed.settings.author !== undefined) productionDeps.log("author_assign", { ...parsed.settings.author });
