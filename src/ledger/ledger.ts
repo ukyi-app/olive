@@ -1282,10 +1282,13 @@ export interface SettledResult {
   storedAt: number;
 }
 
-// 실행 하나의 자리(본체 또는 역할)와 방식, 관리자 입력(결과 보관소의 소유자), 확정된 결과. peekAccountRun만 낸다.
+// 실행 하나의 자리(본체 또는 역할)와 계정, 방식, 시작 지시를 처음 적은 때(시작하지 않았으면 null), 관리자 입력(결과 보관소의 소유자), 확정된 결과.
+// peekAccountRun만 낸다.
 export interface AccountRunPeek {
   seat: string;
+  account: string;
   method: string;
+  startedAt: number | null;
   inputRequestId: string | null;
   result: SettledResult | null;
 }
@@ -6703,11 +6706,28 @@ export class Ledger {
     return { runId, account: row.account, method: row.auth_method, seat: seatOfRun(row) };
   }
 
-  // 계정에 적을 실패를 판정할 때 보는 그 실행의 사실. 없는 실행이면 null이다. 실패해도 장부를 고장으로 표시하지 않는다.
+  // 계정에 적을 실패와 성공을 판정할 때 보는 그 실행의 사실. 없는 실행이면 null이다. 실패해도 장부를 고장으로 표시하지 않는다.
   peekAccountRun(runId: string): Read<AccountRunPeek | null> {
     return this.#peek(() => {
       const row = this.#runRow(runId);
-      return row === null ? null : { seat: seatOfRun(row), method: row.auth_method, inputRequestId: row.input_request_id, result: this.#settledResult(runId) };
+      if (row === null) return null;
+      const { at } = this.#db.query("SELECT MIN(issued_at) AS at FROM instructions WHERE run_id = ? AND action IN ('task_start', 'session_start')").get(runId) as { at: number | null };
+      return {
+        seat: seatOfRun(row),
+        account: row.account,
+        method: row.auth_method,
+        startedAt: at === null ? null : safe(at, "instructions.issued_at"),
+        inputRequestId: row.input_request_id,
+        result: this.#settledResult(runId),
+      };
+    });
+  }
+
+  // 그 입력을 받은 때. 없는 입력이면 null이다. peekAccountRun처럼 실패해도 장부를 고장으로 표시하지 않는다.
+  peekInputReceivedAt(requestId: string): Read<number | null> {
+    return this.#peek(() => {
+      const row = this.#db.query("SELECT received_at FROM inputs WHERE request_id = ?").get(requestId) as { received_at: number } | null;
+      return row === null ? null : safe(row.received_at, "inputs.received_at");
     });
   }
 
@@ -6721,10 +6741,12 @@ export class Ledger {
     });
   }
 
-  // 그 실행의 실제 일이 성공했다. outcome의 뜻은 AccountSuccessOutcome에 있다. 막는 쪽이 아니라 여는 쪽이라 실패한 장부에는 적지 않는다.
+  // 그 실행의 실제 일이 성공했다. outcome의 뜻은 AccountSuccessOutcome에 있다. 막는 쪽이 아니라 여는 쪽이라 실패한 장부에는 적지 않는다. 적다가
+  // 실패해도 장부를 고장으로 표시하지 않는다(aside).
   recordAccountSuccess(input: accounts.AccountSuccessInput): { ok: true; outcome: accounts.AccountSuccessOutcome } | Refused {
     const success = accounts.successInput(input);
-    return this.#write("account_success", "new", () => ({ ok: true as const, outcome: accounts.recordSuccess(this.#db, this.#runAccount(success.runId), success) }));
+    if (this.#broken !== null) return { ok: false, reason: "ledger_unwritable" };
+    return this.#write("account_success", "aside", () => ({ ok: true as const, outcome: accounts.recordSuccess(this.#db, this.#runAccount(success.runId), success) }));
   }
 
   // 관리자의 해제 둘. released가 거짓이면 그 잠금이나 대기가 없었다.

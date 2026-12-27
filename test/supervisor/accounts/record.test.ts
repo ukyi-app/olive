@@ -4,10 +4,13 @@ import { expect, test } from "bun:test";
 import { type Result, resultDigest, type Role, STOP_FAILURE_ERRORS } from "../../../src/contract/v1/index.ts";
 import { failureItem } from "../../../src/diagnosis/failure.ts";
 import { ACCOUNT_SEATS, type AccountMethod, type Ledger } from "../../../src/ledger/index.ts";
-import { type AccountRecordNote, CALLS_MAX, createAccountRecorder, HOLD_MAX_MS, WAITING_MAX } from "../../../src/supervisor/accounts/record.ts";
+import { type AccountRecordNote, CALLS_MAX, createAccountRecorder, HELD_MAX, HOLD_MAX_MS, WAITING_MAX } from "../../../src/supervisor/accounts/record.ts";
 import type { ClockReading } from "../../../src/supervisor/runtime/shared-clock.ts";
+import type { ToolCallFacts } from "../../../src/supervisor/dispatch/tool-calls.ts";
+import { createStoreSweeps } from "../../../src/supervisor/runtime/store-sweeps.ts";
+import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { type ResultBackend, resultBody, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
-import { digest, from, id, must, NOW, open, ready, session, tempPath, worker } from "../../ledger/helpers.ts";
+import { digest, from, id, must, NOW, open, ready, session, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -24,13 +27,20 @@ function memoryBackend(): ResultBackend {
   } as unknown as ResultBackend;
 }
 
-function world(faults: { at?: (point: string) => void } = {}) {
-  const ledger = ready(open(tempPath(), { faults: { at: (point) => faults.at?.(point) } }));
-  const backend = memoryBackend();
-  const time: { clock: ClockReading; callsOpen: boolean } = { clock: { state: "ok", at: LATER }, callsOpen: false };
+function world(faults: { at?: (point: string) => void } = {}, backend = memoryBackend()) {
+  // ledger는 장부의 시계다. 시작 지시의 때가 된다.
+  const time: { clock: ClockReading; callsOpen: boolean; ledger: number } = { clock: { state: "ok", at: LATER }, callsOpen: false, ledger: NOW };
+  // 장부를 읽은 수와 계정 줄을 커밋하려 한 수.
+  const used = { reads: 0, writes: 0 };
+  const at = (point: string) => {
+    if (point === "read") used.reads += 1;
+    if (point.startsWith("account_")) used.writes += 1;
+    faults.at?.(point);
+  };
+  const ledger = ready(open(tempPath(), { clock: () => time.ledger, faults: { at } }));
   const notes: AccountRecordNote[] = [];
   const recorder = createAccountRecorder({ ledger, backend, clock: { peek: () => time.clock }, callsOpen: () => time.callsOpen, log: (_event, fields) => void notes.push(fields) });
-  return { ledger, backend, time, notes, recorder };
+  return { ledger, backend, time, notes, recorder, used };
 }
 type World = ReturnType<typeof world>;
 
@@ -44,18 +54,24 @@ const refusals = (ledger: Ledger) => view(ledger).refusals.map(({ account, cause
 
 const sessionRun = (ledger: Ledger, method: AccountMethod = "subscription") => must(ledger.admitRun(session({ credential: credential(method) }))).run.runId;
 
-// 결과 보고와 결과 검사가 하는 차례 그대로 확정까지 올린 작업자 실행. storedAt은 결과를 받은 때다.
-function settled(w: World, items: Result["items"], over: { role?: Role; claims?: Role; method?: AccountMethod; storedAt?: number; keep?: boolean } = {}): string {
-  const { role = "diagnosis", claims = role, method = "subscription", storedAt = NOW, keep = true } = over;
-  const owner = id();
-  must(w.ledger.enqueueInput({ requestId: owner, source: "admin-dm", sourceRef: { ref: `inbox/${owner}`, expiresAt: NOW + 100 * HOUR }, receivedAt: NOW }));
-  const { run } = must(w.ledger.admitRun(worker({ role, executorId: `executor/${role}/0/store-a`, inputRequestId: owner, credential: credential(method) })));
+function said(w: World, receivedAt: number): string {
+  const requestId = id();
+  must(w.ledger.enqueueInput({ requestId, source: "admin-dm", sourceRef: { ref: `inbox/${requestId}`, expiresAt: NOW + 100 * HOUR }, receivedAt }));
+  return requestId;
+}
+
+// 결과 보고와 결과 검사가 하는 차례 그대로 확정까지 올린 작업자 실행. storedAt은 결과를 받은 때다. receive는 받는 자리가 판정을 넘긴 것이다.
+function settled(w: World, items: Result["items"], over: { role?: Role; claims?: Role; method?: AccountMethod; startedAt?: number; storedAt?: number; keep?: boolean; receive?: boolean; owner?: string } = {}): string {
+  const { role = "diagnosis", claims = role, method = "subscription", startedAt = NOW, storedAt = startedAt, keep = true, receive = false, owner = said(w, NOW) } = over;
+  const { run } = must(w.ledger.admitRun(worker({ role, executorId: `executor/${role}/0/store-a`, inputRequestId: owner, credential: credential(method), now: startedAt, deadlineAt: startedAt + HOUR })));
   const { runId } = run;
   const requestId = id();
-  must(w.ledger.startRun({ runId, requestId, stopGeneration: 0, now: NOW }));
+  w.time.ledger = startedAt;
+  must(w.ledger.startRun({ runId, requestId, stopGeneration: 0, now: startedAt }));
   must(w.ledger.applyReceipt({ action: "receipt_accepted", receiptId: id(), runId, instructionRequestId: requestId, instruction: "task_start", bodyDigest: digest("accepted"), now: NOW }, from(run)));
   must(w.ledger.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId, exit: "completed", bodyDigest: digest("stopped"), now: NOW }, from(run)));
   const result: Result = { role: claims, outcome: "failed", summary: "모델이 답하지 못했다", items, refs: [] };
+  if (receive) w.recorder.resultStored(runId, resultDigest(result), result);
   const stored = storeResult(keep ? w.backend : memoryBackend(), { runId, owner, digest: resultDigest(result), body: resultBody(result), now: storedAt });
   if (stored.status !== "stored") throw new Error(stored.status);
   const reportId = id();
@@ -193,7 +209,7 @@ test("장부나 기록이 던져도 tick은 던지지 않는다", () => {
     throw new Error("원문이 든 오류");
   };
   const notes: AccountRecordNote[] = [];
-  const ports = { ledger: { peekAccountRun: thrower, recordAccountFailure: thrower }, backend: memoryBackend(), clock: { peek: () => ({ state: "ok", at: NOW }) as const }, callsOpen: () => false };
+  const ports = { ledger: { peekAccountRun: thrower, peekAccounts: thrower, peekInputReceivedAt: thrower, recordAccountFailure: thrower, recordAccountSuccess: thrower }, backend: memoryBackend(), clock: { peek: () => ({ state: "ok", at: NOW }) as const }, callsOpen: () => false };
   const runId = id();
   for (const log of [(_event: string, fields: AccountRecordNote) => void notes.push(fields), thrower]) {
     const recorder = createAccountRecorder({ ...ports, log });
@@ -272,4 +288,201 @@ test("줄이 차면 새 신호를 버리고 한 줄씩 남기며, 한 번에 하
   };
   for (const callId of callIds) expect(again(callId)).toBe(1);
   expect([again(callIds[1]!), again(callIds[0]!)]).toEqual([0, 1]);
+});
+
+const MEMO: Result["items"] = [{ kind: "finding", text: "관찰: 파드 하나가 다시 떴다" }];
+const LIMITED = { state: "limited", recheckAt: NOW + 30 * MINUTE };
+const limit = (w: World, failedAt = NOW) => must(w.ledger.recordAccountFailure({ runId: sessionRun(w.ledger), cause: "rate_limit", block: { state: "limited", recheckAt: NOW + 30 * MINUTE }, failedAt, now: failedAt }));
+const blocks = (w: World) => states(w.ledger).map((row) => row.block);
+// 본체의 모델이 그 말의 턴에서 도구를 불렀다.
+async function called(w: World, runId: string, inputJobId: string | null, tool = "start_worker") {
+  const handlers = w.recorder.watchModel({ [tool]: async () => ({ outcome: "ok" }) });
+  await handlers[tool]!({ runId, inputJobId, session: { id: id(), generation: 1 }, callId: id(), receivedAt: LATER } satisfies ToolCallFacts, {}, 0, () => true);
+}
+// 계정에 적는 일이 쓴 장부의 읽기와 쓰기.
+function spent(w: World, act: () => void) {
+  const before = { ...w.used };
+  act();
+  return [w.used.reads - before.reads, w.used.writes - before.writes];
+}
+
+for (const receive of [true, false]) test(`한도 뒤에 시작한 진단이 끝까지 답하면 한도가 목록에서 사라지고, 한도와 같은 때나 그 앞에 시작한 진단의 늦은 결과는 지우지 못한다(${receive ? "받을 때 쥔 판정" : "결과 파일"})`, () => {
+  for (const [startedAt, cleared] of [[NOW + 1, true], [NOW, false], [NOW - 1, false]] as const) {
+    const w = world();
+    limit(w);
+    const runId = settled(w, MEMO, { startedAt, storedAt: NOW + 2 * MINUTE, receive, keep: !receive });
+    w.recorder.resultSettled(runId);
+    const [, writes] = spent(w, () => w.recorder.tick());
+    expect([startedAt, blocks(w), writes]).toEqual([startedAt, [cleared ? null : LIMITED], cleared ? 1 : 0] as never);
+    expect(w.notes).toEqual(cleared ? [{ runId, source: "result", outcome: "cleared", cause: null, reason: null }] : []);
+  }
+});
+
+test("모델이 답했다는 근거가 없는 진단, 자기 계정으로 돌지 않는 역할, 다른 방식의 성공은 한도를 지우지 않는다", () => {
+  const stopped: Result["items"][number] = { kind: "risk", text: "멈춘 까닭: 모델이 답하지 않았다." };
+  const cases: readonly [Result["items"], Parameters<typeof settled>[2]?][] = [[[]], [[{ kind: "risk", text: "못 본 것: 로그" }]], [[...MEMO, stopped]], [MEMO, { role: "isolated_reader", claims: "diagnosis" }], [MEMO, { method: "api_key" }]];
+  for (const [items, over] of cases) for (const receive of [true, false]) {
+    const w = world();
+    limit(w);
+    w.recorder.resultSettled(settled(w, items, { startedAt: NOW + 1, receive, ...over }));
+    expect([items, over, spent(w, () => w.recorder.tick())[1], blocks(w), w.notes]).toEqual([items, over, 0, [LIMITED], []] as never);
+  }
+});
+
+test("본체: 한도 뒤에 받은 말의 턴에서 모델이 도구를 부르면 지우고, 한도와 같은 때나 그 앞에 받은 말, 모르는 말, 말 없는 호출은 지우지 못한다", async () => {
+  for (const [name, receivedAt, cleared] of [["뒤", NOW + 1, true], ["같은 때", NOW, false], ["앞", NOW - 1, false], ["모르는 말", "unknown", false], ["말 없음", null, false]] as const) {
+    const w = world();
+    limit(w);
+    const runId = sessionRun(w.ledger);
+    await called(w, runId, typeof receivedAt === "number" ? said(w, receivedAt) : receivedAt === null ? null : id());
+    const [, writes] = spent(w, () => w.recorder.tick());
+    expect([name, blocks(w), writes]).toEqual([name, [cleared ? null : LIMITED], cleared ? 1 : 0] as never);
+    expect(w.notes).toEqual(cleared ? [{ runId, source: "turn", outcome: "cleared", cause: null, reason: null }] : []);
+  }
+});
+
+test("도구의 처리기를 싸도 받는 인자와 답이 그대로다", async () => {
+  const w = world();
+  const seen: unknown[] = [];
+  const connected = () => true;
+  const facts = { runId: id(), inputJobId: null, session: { id: id(), generation: 1 }, callId: id(), receivedAt: NOW };
+  const answer = { outcome: "ok" };
+  const wrapped = w.recorder.watchModel({ one: async (...given) => (seen.push(given), answer), two: async () => { throw new Error("처리기의 실패"); } });
+  expect(Object.keys(wrapped)).toEqual(["one", "two"]);
+  expect(await wrapped.one!(facts, { a: 1 }, 7, connected)).toBe(answer);
+  expect(seen).toEqual([[facts, { a: 1 }, 7, connected]]);
+  await expect(wrapped.two!(facts, {}, 0, connected)).rejects.toThrow("처리기의 실패");
+});
+
+test("관리자만 푸는 잠금과 역할의 대기는 성공이 와도 그대로이고 장부에 쓰지 않는다. 대기와 함께 걸린 한도만 지운다", async () => {
+  for (const [error, block] of [["authentication_failed", { state: "locked" }], ["oauth_org_not_allowed", { state: "waiting", seat: "orchestrator", since: NOW }]] as const) for (const limited of [false, true]) {
+    const w = world();
+    if (limited) limit(w, NOW - 1);
+    const runId = sessionRun(w.ledger);
+    w.recorder.turnFailed({ runId, callId: id(), error, receivedAt: NOW });
+    w.recorder.tick();
+    await called(w, runId, said(w, NOW + 1));
+    w.recorder.resultSettled(settled(w, MEMO, { startedAt: NOW + 1, receive: true }));
+    const writes = spent(w, () => { w.recorder.tick(); w.recorder.tick(); })[1];
+    const left = [...states(w.ledger), ...refusals(w.ledger)].map((row) => row.block).filter((each) => each !== null);
+    expect([error, limited, left, writes]).toEqual([error, limited, [block], error === "oauth_org_not_allowed" && limited ? 1 : 0] as never);
+  }
+});
+
+test("막힌 계정이 없으면 성공마다 장부를 한 번 읽을 뿐 쓰지 않고 기록도 없다", async () => {
+  const w = world();
+  const runId = sessionRun(w.ledger);
+  for (let i = 0; i < 20; i += 1) {
+    await called(w, runId, said(w, NOW + i));
+    expect(spent(w, () => w.recorder.tick())).toEqual([1, 0]);
+  }
+  w.recorder.resultSettled(settled(w, MEMO, { startedAt: NOW + 1, receive: true }));
+  expect(spent(w, () => w.recorder.tick())).toEqual([1, 0]);
+  expect([w.notes, states(w.ledger)]).toEqual([[], []]);
+});
+
+test("한 세션의 성공은 줄에서 한 자리만 쓰고 뒤에 받은 말의 것이 남으며, 끝나지 않은 도구 호출이 있으면 실패처럼 미룬다", async () => {
+  const w = world();
+  limit(w);
+  const runId = sessionRun(w.ledger);
+  w.time.callsOpen = true;
+  await called(w, runId, said(w, NOW - 1));
+  await called(w, runId, said(w, NOW + 1));
+  for (let i = 0; i < 3; i += 1) w.recorder.tick();
+  expect([w.notes, blocks(w)]).toEqual([[], [LIMITED]] as never);
+  w.time.callsOpen = false;
+  w.recorder.tick();
+  expect([w.notes.map((note) => note.outcome), blocks(w)]).toEqual([["cleared"], [null]]);
+  expect(spent(w, () => w.recorder.tick())).toEqual([0, 0]);
+});
+
+test("성공이 줄에 먼저 서 있어도 그 앞의 실패를 먼저 적어, 이미 풀린 한도가 남지 않는다", async () => {
+  const w = world();
+  const runId = sessionRun(w.ledger);
+  await called(w, runId, said(w, NOW + 1));
+  w.recorder.turnFailed({ runId, callId: id(), error: "rate_limit", receivedAt: NOW });
+  w.recorder.tick();
+  expect(blocks(w)).toEqual([LIMITED] as never);
+  w.recorder.tick();
+  expect([blocks(w), w.notes.map((note) => note.outcome)]).toEqual([[null], ["recorded", "cleared"]]);
+});
+
+test("줄이 성공으로 차 있으면 실패가 성공 하나를 밀어내고, 실패로 차 있으면 새 성공을 버린다", async () => {
+  const full = async (w: World) => { for (let i = 0; i < WAITING_MAX; i += 1) await called(w, id(), id()); };
+  const w = world();
+  await full(w);
+  const runId = sessionRun(w.ledger);
+  w.recorder.turnFailed({ runId, callId: id(), error: "rate_limit", receivedAt: NOW });
+  expect(w.notes.map(({ source, outcome, reason }) => [source, outcome, reason])).toEqual([["turn", "dropped", "too_many"]]);
+  expect(w.notes[0]!.runId).not.toBe(runId);
+  w.recorder.tick();
+  expect([w.notes.at(-1)!.outcome, blocks(w)]).toEqual(["recorded", [LIMITED]] as never);
+
+  const f = world();
+  const failures = Array.from({ length: WAITING_MAX }, () => id());
+  for (const callId of failures) f.recorder.turnFailed({ runId: id(), callId, error: "rate_limit", receivedAt: NOW });
+  const late = id();
+  await called(f, late, id());
+  expect(f.notes).toEqual([{ runId: late, source: "turn", outcome: "dropped", cause: null, reason: "too_many" }]);
+});
+
+test("적기를 미룬 사이에 원문 잊기가 결과 파일을 지워도, 받을 때 쥔 판정으로 실패가 적힌다", () => {
+  const made = createFileResultBackend({ dir: tempDir(), maxRecordBytes: 32_768 });
+  if (made.status !== "ok") throw new Error("보관소");
+  for (const receive of [true, false]) {
+    const w = world({}, made.backend);
+    const [owner, ref] = [id(), `source-store/${id()}`];
+    must(w.ledger.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest(owner), stopGeneration: 0, source: "admin", sourceRef: { ref, digest: digest("source"), expiresAt: NOW + 100 * HOUR }, now: NOW }));
+    const runId = settled(w, failing("usage_limit_reached"), { owner, receive });
+    w.time.callsOpen = true;
+    w.recorder.resultSettled(runId);
+    w.recorder.tick();
+    must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget"), sourceRef: ref, now: NOW }));
+    const sweeps = createStoreSweeps({ ledger: w.ledger, backend: made.backend, clock: { read: () => ({ state: "ok", at: LATER }) }, monoNow: () => 5_000, log: () => {} });
+    for (let i = 0; i < 4; i += 1) sweeps.tick();
+    const run = w.ledger.settledResult(runId);
+    if (!run.known || run.value === null) throw new Error("확정된 결과");
+    expect(made.backend.has(run.value.storedRef.replace("results/", "result/")).status).toBe("absent");
+    w.time.callsOpen = false;
+    w.recorder.tick();
+    // 쥔 판정이 없으면(감독이 다시 떴다) 파일을 읽지 못한 까닭만 남는다.
+    expect(w.notes).toEqual([{ runId, source: "result", outcome: receive ? "recorded" : "failed", cause: receive ? "usage_limit_reached" : null, reason: receive ? null : "result_absent" }]);
+    expect(blocks(w)).toEqual((receive ? [LIMITED] : []) as never);
+  }
+});
+
+test("쥔 판정의 지문이 확정된 결과와 다르면 결과 파일을 읽고, 쥔 수가 차면 성공부터 잊는다", () => {
+  const w = world();
+  const runId = settled(w, failing("rate_limit"));
+  w.recorder.resultStored(runId, digest("다른 결과"), { role: "diagnosis", outcome: "completed", summary: "끝", items: failing("subscription_auth_failed"), refs: [] });
+  w.recorder.resultSettled(runId);
+  w.recorder.tick();
+  expect(w.notes.map((note) => note.cause)).toEqual(["rate_limit"]);
+
+  const f = world();
+  const memo = (items: Result["items"]): Result => ({ role: "diagnosis", outcome: "completed", summary: "끝", items, refs: [] });
+  const failed = settled(f, failing("rate_limit"), { keep: false, receive: true });
+  for (let i = 0; i < HELD_MAX * 2; i += 1) f.recorder.resultStored(id(), digest(`${i}`), memo(MEMO));
+  f.recorder.resultSettled(failed);
+  f.recorder.tick();
+  expect(f.notes.map((note) => [note.outcome, note.cause])).toEqual([["recorded", "rate_limit"]]);
+});
+
+test("성공을 적거나 읽다가 장부가 실패해도 까닭 한 줄만 남고 장부의 건강과 다음 신호는 그대로다", async () => {
+  for (const [point, reason] of [["account_success:before_commit", "ledger_unwritable"], ["read", "ledger_unread"]] as const) {
+    let armed = false;
+    const w = world({ at: (at) => { if (armed && at === point) throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" }); } });
+    limit(w);
+    const runId = sessionRun(w.ledger);
+    const input = said(w, NOW + 1);
+    await called(w, runId, input);
+    armed = true;
+    w.recorder.tick();
+    armed = false;
+    expect(w.notes).toEqual([{ runId, source: "turn", outcome: "failed", cause: null, reason }]);
+    expect([w.ledger.health(), blocks(w)]).toEqual([{ writable: true }, [LIMITED]] as never);
+    await called(w, runId, input);
+    w.recorder.tick();
+    expect(blocks(w)).toEqual([null]);
+  }
 });

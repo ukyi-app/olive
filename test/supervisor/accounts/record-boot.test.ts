@@ -9,8 +9,9 @@ import { WALL, world } from "../runtime/boot-world.ts";
 
 const RESULT: Result = { role: "diagnosis", outcome: "failed", summary: "모델이 답하지 못했다", items: [failureItem({ cause: "subscription_auth_failed", opensAt: null })!], refs: [] };
 
-// 뜬 감독의 장부에 실패를 실은 진단의 결과를 보고하고, 판정한 뒤까지 박자를 돌린다. fail은 그 지점의 장부 연산을 실패시킨다.
-async function judged(accountRecord: boolean | undefined, fail: string | null = null) {
+// 뜬 감독의 장부에 실패를 실은 진단의 결과를 보고하고, 판정한 뒤까지 박자를 돌린다. fail은 그 지점의 장부 연산을 실패시킨다. lost면 보고를 받은 뒤
+// 결과 파일을 읽지 못한다.
+async function judged(accountRecord: boolean | undefined, fail: string | null = null, lost = false) {
   const w = world({ settings: accountRecord === undefined ? {} : { accountRecord } });
   let armed = false;
   let backend: ResultBackend | null = null;
@@ -20,8 +21,10 @@ async function judged(accountRecord: boolean | undefined, fail: string | null = 
     openLedger: (path, options) => openLedger(path, { ...options, faults: { at: (point: string) => { if (armed && point === fail) throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" }); } } }),
     createResultBackend: (options) => {
       const made = createResultBackend(options);
-      if (made.status === "ok") backend = made.backend;
-      return made;
+      if (made.status !== "ok") return made;
+      const kept = made.backend;
+      backend = new Proxy(kept, { get: (target, name) => (name === "read" ? (key: string) => (armed && lost && key.startsWith("result/") ? { status: "absent" } : kept.read(key)) : Reflect.get(target, name)) });
+      return { status: "ok", backend: backend as typeof kept };
     },
   };
   const booted = await w.boot();
@@ -40,6 +43,8 @@ async function judged(accountRecord: boolean | undefined, fail: string | null = 
   const stored = storeResult(backend!, { runId, owner, digest: resultDigest(RESULT), body: resultBody(RESULT), now: WALL });
   if (stored.status !== "stored") throw new Error(stored.status);
   must(ledger.recordReport({ reportId: id(), action: "report_result", runId, bodyDigest: digest("report"), storedRef: stored.ref, resultDigest: resultDigest(RESULT), signal: null, now: WALL }, from(run)));
+  // 보고 처리기가 보관한 뒤 부르는 자리다.
+  w.captured.lines!.ports.results.onStored?.(runId, resultDigest(RESULT), RESULT);
   const at = w.events.length;
   armed = true;
   for (let i = 0; i < 3; i += 1) await beat();
@@ -84,4 +89,10 @@ test("계정 줄을 적다가 장부가 실패해도 결과는 확정되고 감�
   });
   expect(broken.names.filter((name) => name !== "account_record")).toEqual(plain.names);
   expect([broken.health, broken.alive]).toEqual([{ writable: true }, true]);
+});
+
+test("보고를 받은 뒤 결과 파일이 사라져도 받을 때 쥔 판정으로 적힌다", async () => {
+  const [kept, lost] = [await judged(true), await judged(true, null, true)];
+  expect(kept.notes).toHaveLength(1);
+  expect(lost).toEqual(kept);
 });

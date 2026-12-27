@@ -6,7 +6,7 @@ import { isKoreanProse } from "../secret-scan/headers.ts";
 import { MARK, withoutMarks } from "../secret-scan/mark.ts";
 import { residue, scanText, withoutInvisible } from "../secret-scan/scan.ts";
 import type { Verdict } from "../supervisor/accounts/judge.ts";
-import { failureItem } from "./failure.ts";
+import { FAILURE_LABEL, failureItem } from "./failure.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { finishedOf, LOG_TEXT_WITHHELD, meaningOf } from "./relay-routes.ts";
 import type { Family, QueryRecord } from "./shared.ts";
@@ -14,6 +14,7 @@ import type { Family, QueryRecord } from "./shared.ts";
 export const MEMO_LABELS = { summary: "요약", observed: "관찰", guess: "추정", unseen: "못 본 것", next: "다음" } as const;
 type Section = keyof typeof MEMO_LABELS;
 export type Memo = Record<Section, string[]>;
+const STOPPED = "멈춘 까닭";
 
 export const WITHHELD = "비밀로 보이는 글이 있어 내지 않음";
 const LIMITATION = "저장소 선언과는 대조하지 않았다.";
@@ -263,6 +264,13 @@ const resultOf = ({ summary, items }: Draft): Result => ({
   refs: [],
 });
 
+// 모델이 스스로 끝까지 쓴 메모인가. outcome은 모델이 답하지 못해도 completed라 근거가 되지 않는다. 모델의 글이 실린 이름표가 있고, 멈춘 까닭과 실패 항목이
+// 없을 때만 참이다. 못 본 것은 코드도 적으므로 세지 않는다. 확인하지 못하는 메모(이름표 없는 글, 가린 메모)는 거짓이다.
+export function finishedByModel({ role, items }: Pick<Result, "role" | "items">): boolean {
+  const has = (label: string) => items.some(({ text }) => text.startsWith(`${label}: `));
+  return role === "diagnosis" && !has(STOPPED) && !has(FAILURE_LABEL) && [MEMO_LABELS.observed, MEMO_LABELS.guess, MEMO_LABELS.next].some(has);
+}
+
 const withoutLabel = (text: string) => text.slice(text.indexOf(": ") + 2);
 
 const sizeOf = (value: unknown) => Buffer.byteLength(canonicalJson(value));
@@ -383,7 +391,7 @@ export function buildResult(input: MemoInput): Result {
       ...labelled("risk", MEMO_LABELS.unseen, model("unseen"), 2),
       ...labelled("risk", MEMO_LABELS.unseen, failedFrom(queries).map((line) => [code(line)]), FAMILIES.length),
       ...labelled("risk", MEMO_LABELS.unseen, cutFrom(queries, named), 1),
-      ...labelled("risk", "멈춘 까닭", reasons.length === 0 ? [] : [[code(reasons.join(" "))]], 1),
+      ...labelled("risk", STOPPED, reasons.length === 0 ? [] : [[code(reasons.join(" "))]], 1),
       ...(failed === null ? [] : [{ kind: failed.kind, line: [code(failed.text)] }]),
       ...labelled("next_step", MEMO_LABELS.next, model("next"), nextMax),
       ...labelled("finding", "본 곳", places.length === 0 ? [[code("없음")]] : places, 2),

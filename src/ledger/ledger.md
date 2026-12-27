@@ -358,18 +358,19 @@
 
 ## 계정 상태(판 20)
 
-실패의 판정이 계정에 남긴 상태를 감독이 다시 떠도 잃지 않게 한다. 상태를 정하는 계산과 부르는 쪽이 지킬 것은 `src/supervisor/accounts/account-judge.md`에 있다. 관리자의 해제와 수동 선택은 감독 관리 통로의 계정 명령(README "계정")이 부르고, 실패는 감독이 적기를 켰을 때만 `src/supervisor/accounts/record.ts`가 적는다. **성공을 적는 함수는 부르는 곳이 없다.** SQL과 값 확인은 `accounts.ts`이고 `Ledger`의 함수는 트랜잭션과 거절만 맡는다.
+실패의 판정이 계정에 남긴 상태를 감독이 다시 떠도 잃지 않게 한다. 상태를 정하는 계산과 부르는 쪽이 지킬 것은 `src/supervisor/accounts/account-judge.md`에 있다. 관리자의 해제와 수동 선택은 감독 관리 통로의 계정 명령(README "계정")이 부르고, 실패와 성공은 감독이 적기를 켰을 때만 `src/supervisor/accounts/record.ts`가 적는다. SQL과 값 확인은 `accounts.ts`이고 `Ledger`의 함수는 트랜잭션과 거절만 맡는다.
 
 | 함수 | 하는 일 | 돌려주는 것 |
 |---|---|---|
 | `recordAccountFailure` | 상태나 거절 하나를 적는다. 계정·방식·역할은 실행 줄에 고정된 것을 쓴다 | `outcome`: `recorded`, `recorded_clock_doubt`, `settled`, `kept_locked`(아래 "적은 답"). 적지 못해도 장부를 고장으로 표시하지 않는다 |
-| `recordAccountSuccess` | 성공보다 앞선 시각 상태를 지우고 마지막 성공 때를 적는다 | `outcome`: `cleared`, `nothing_to_clear`, `kept_locked` |
+| `recordAccountSuccess` | 성공보다 앞선 시각 상태를 지우고 마지막 성공 때를 적는다 | `outcome`: `cleared`, `nothing_to_clear`, `kept_locked`. 적지 못해도 장부를 고장으로 표시하지 않는다 |
 | `releaseAccountLock`, `releaseAccountWait` | 관리자의 해제. 잠금 하나, 역할의 대기 하나 | `released`. 풀 것이 없었으면 거짓 |
 | `setAccountPick`, `clearAccountPick` | 수동 선택을 넣고 되돌린다 | `clearAccountPick`은 `cleared` |
 | `setAccountGrant`, `accountGrant` | 지급 예정을 넣고 읽는다 | 읽기는 값이나 `null` |
 | `accountCandidates` | `chooseCandidate`의 `accounts`와 `manual` | 등록 목록에 없는 계정의 줄은 `enabled: false`로 싣는다 |
-| `peekAccountRun` | 실행 하나의 역할(세션은 `orchestrator`), 방식, 부탁한 입력, 확정된 결과의 참조. 없는 실행은 `null` | 읽지 못하면 까닭. `peekAccounts`처럼 고장을 표시하지 않는다 |
-| `peekAccounts` | 상태, 거절, 수동 선택의 모든 줄. 관리 통로의 계정 명령이 읽는다 | 읽지 못하면 까닭. `peekHolds`처럼 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는다 |
+| `peekAccountRun` | 실행 하나의 역할(세션은 `orchestrator`), 계정, 방식, 시작 지시를 처음 적은 때(없으면 `null`), 부탁한 입력, 확정된 결과의 참조. 없는 실행은 `null` | 읽지 못하면 까닭. `peekAccounts`처럼 고장을 표시하지 않는다 |
+| `peekInputReceivedAt` | 그 입력을 받은 때. 없는 입력은 `null` | 위와 같다 |
+| `peekAccounts` | 상태, 거절, 수동 선택의 모든 줄. 관리 통로의 계정 명령과, 성공이 지울 줄이 있는지 보는 `record.ts`가 읽는다 | 읽지 못하면 까닭. `peekHolds`처럼 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는다 |
 
 - **푼 줄은 읽기에서 빠지고 표에는 푼 때가 남는다.** 줄을 지우면 해제 뒤에 되풀이해 온 같은 실패가 새 실패로 보여 다시 막는다. 푼 때와 같거나 이른 실패는 듣지 않는다(예외는 아래 "시계가 멈춘 동안"). 푼 때는 뒤에 한도나 성공이 와도 남는다.
 - **적은 차례가 아니라 일어난 때가 가른다.** 뒤늦게 도착한 사실도 때의 차례대로 적은 것과 같은 상태를 남긴다.
@@ -379,11 +380,11 @@
 - **함정, 겹친 뒤의 늦은 성공:** 긴 한도, 성공, 짧은 한도의 차례로 일어났는데 성공이 마지막에 적히면 긴 한도의 확인 때가 남는다. 한 줄에는 겹친 실패가 하나만 남기 때문이고, 더 오래 막는 쪽이다.
 - **앞날로 적힌 해제나 성공은 믿지 않는다.** 시계가 튄 동안 적힌 것이면 그 뒤의 진짜 실패와 풀린 실패의 되풀이를 가를 수 없다. 버리면 잠가야 할 계정이 열린 채 아무도 모르므로, 적고 `recorded_clock_doubt`로 답한다. 되풀이였으면 관리자가 한 번 더 푼다.
 - **시계가 멈춘 동안(실패의 때, 푼 때, 지금이 모두 같음)의 실패도 적고 `recorded_clock_doubt`로 답한다.** 공유 시계는 벽시계가 물러나면 따라잡을 때까지 같은 때를 내서 해제 뒤의 새 실패와 되풀이를 가를 수 없다. 대가로 그동안에는 이미 푼 실패의 되풀이도 다시 잠그고, 시계가 다시 간 뒤 한 번 더 풀면 끝난다. 잠금과 역할의 대기가 같다.
-- **읽지 못하는 줄이 하나라도 있으면 읽기 전체가 `{ known: false, reason: "corrupt" }`이고 장부는 고장이다**(고장을 표시하지 않는 `peekAccounts`와 `recordAccountFailure`는 까닭만 낸다). 건너뛰면 막힌 계정이 쓸 수 있는 것으로 보인다. 판 20 전의 장부도 빈 상태가 아니라 오류다.
+- **읽지 못하는 줄이 하나라도 있으면 읽기 전체가 `{ known: false, reason: "corrupt" }`이고 장부는 고장이다**(고장을 표시하지 않는 `peekAccounts`, `recordAccountFailure`, `recordAccountSuccess`는 까닭만 낸다). 건너뛰면 막힌 계정이 쓸 수 있는 것으로 보인다. 판 20 전의 장부도 빈 상태가 아니라 오류다.
 - **함정, 소진:** `exhausted`는 까닭의 이름이 없어 `cause`가 `NULL`이다. 까닭의 이름을 더하려면 `accounts.ts`의 짝 목록과 다음 판의 CHECK를 함께 고친다.
 - **적은 답**(`AccountFailureOutcome`, `AccountSuccessOutcome`)은 부르는 쪽의 다음 동작이 갈리는 만큼만 나눈다. 답마다 할 일은 `account-judge.md`의 "장부"에 있다.
 - **지급 예정을 바꿔도 이미 적힌 확인 때는 그대로다.** 다음 실패의 계산부터 쓰인다.
-- **실패한 장부에는 실패만 적는다**(`aside`: `continue`처럼 고장 난 장부에도 쓰지만, 자기 실패로 장부를 고장으로 표시하지 않는다. 계정 상태 한 줄 때문에 접수가 닫히고 감독이 끝나지 않게 한다. 되돌리지 못한 트랜잭션이 연결에 남았을 때만 고장이다). 성공, 해제, 선택, 지급 예정은 여는 쪽이라 거절한다(`new`).
+- **실패한 장부에는 실패만 적는다**(`aside`: `continue`처럼 고장 난 장부에도 쓰지만, 자기 실패로 장부를 고장으로 표시하지 않는다. 계정 상태 한 줄 때문에 접수가 닫히고 감독이 끝나지 않게 한다. 되돌리지 못한 트랜잭션이 연결에 남았을 때만 고장이다). 성공, 해제, 선택, 지급 예정은 여는 쪽이라 거절한다(`new`). 성공은 자기 실패로 장부를 고장으로 표시하지 않는 것만 실패와 같다.
 
 ## 스케줄러가 쓰는 읽기
 

@@ -1,11 +1,14 @@
-// 모델의 실패를 그 실행의 계정 상태로 장부에 적는다. 신호는 둘이다: 확정된 결과에 실린 까닭과, 본체의 턴이 실패한 까닭.
-// 무엇이 상태가 되는지는 judge.ts와 choose.ts의 blockAfter만 정하고, 여기는 신호를 그 판정에 넘기고 때를 정한다. 설명은 account-judge.md다.
+// 모델의 실패를 그 실행의 계정 상태로 장부에 적고, 모델이 다시 답하면 시각이 있는 상태를 지운다. 신호는 셋이다: 확정된 결과, 본체의 턴이 실패한
+// 까닭, 본체의 모델이 부른 도구. 무엇이 상태가 되는지는 judge.ts와 choose.ts의 blockAfter만 정하고, 여기는 신호를 그 판정에 넘기고 때를 정한다.
+// 설명은 account-judge.md다.
 //
-// 적는 것은 곁다리다. 신호를 받는 두 함수는 메모리의 줄에 넣기만 하고 장부와 파일은 tick만 만진다. tick은 한 번에 신호 하나만 보고 던지지 않는다.
+// 적는 것은 곁다리다. 신호를 받는 함수는 메모리만 만지고 장부와 파일은 tick만 만진다. tick은 한 번에 신호 하나만 보고 던지지 않는다.
 // 장부는 고장을 표시하지 않는 읽기와 쓰기로만 만진다. 실패는 기록 한 줄이고 다시 하지 않는다.
 import { failureOf } from "../../diagnosis/failure.ts";
-import type { STOP_FAILURE_ERRORS } from "../../contract/v1/index.ts";
-import type { AccountRunPeek, Ledger } from "../../ledger/index.ts";
+import type { Result, STOP_FAILURE_ERRORS } from "../../contract/v1/index.ts";
+import { finishedByModel } from "../../diagnosis/memo.ts";
+import type { AccountFailureOutcome, AccountRunPeek, AccountSuccessOutcome, AccountView, Ledger } from "../../ledger/index.ts";
+import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import { AUTH_METHODS, ROLE_POLICIES } from "../roles/policy.ts";
 import type { PeekableClock } from "../runtime/shared-clock.ts";
 import { releaseResult } from "../scheduler/result-release.ts";
@@ -13,8 +16,10 @@ import { readStored, type ReadGate, type ResultBackend } from "../scheduler/resu
 import { blockAfter, type Seat } from "./choose.ts";
 import { judgeFailure, type Verdict } from "./judge.ts";
 
-// 적기를 기다리는 신호의 상한. 장부 시계를 읽지 못하는 동안 줄이 자라지 않게 한다. 넘으면 새 신호를 버린다.
+// 적기를 기다리는 신호의 상한. 장부 시계를 읽지 못하는 동안 줄이 자라지 않게 한다. 넘으면 새 신호를 버리되, 실패일 수 있는 신호는 성공 하나를 밀어낸다.
 export const WAITING_MAX = 64;
+// 확정을 기다리는 결과의 판정을 기억하는 수. 넘으면 성공부터 잊는다. 잊은 것은 적을 때 결과 파일에서 읽는다.
+export const HELD_MAX = 64;
 // 기억하는 호출의 수. 넘으면 오래된 것부터 잊는다.
 export const CALLS_MAX = 256;
 // 끝나지 않은 도구 호출 때문에 신호 하나를 미루는 상한. 호출이 이어지거나 처리기가 끝나지 않아도 적히게 한다.
@@ -32,14 +37,14 @@ export type AccountRecordNote = {
   readonly runId: string;
   readonly source: "result" | "turn";
   // no_state: 계정 탓이 아니거나 모르는 까닭이라 상태를 바꾸지 않았다. dropped: 줄이 차서 버렸다. failed: 적지 못했다. 나머지는 장부의 답이다.
-  readonly outcome: "no_state" | "dropped" | "failed" | "recorded" | "recorded_clock_doubt" | "settled" | "kept_locked";
-  // 판정의 까닭 이름. 판정하지 못했으면 null이다.
+  readonly outcome: "no_state" | "dropped" | "failed" | AccountFailureOutcome | AccountSuccessOutcome;
+  // 판정의 까닭 이름. 성공이거나 판정하지 못했으면 null이다.
   readonly cause: Verdict["cause"] | null;
   readonly reason: string | null;
 };
 
 export interface AccountRecordPorts {
-  readonly ledger: Pick<Ledger, "peekAccountRun" | "recordAccountFailure">;
+  readonly ledger: Pick<Ledger, "peekAccountRun" | "peekAccounts" | "peekInputReceivedAt" | "recordAccountFailure" | "recordAccountSuccess">;
   readonly backend: ResultBackend;
   // 하한을 올리지 않는 읽기만 쓴다: 곁다리가 다음 박자의 시계 판정을 바꾸지 않게.
   readonly clock: Pick<PeekableClock, "peek">;
@@ -49,9 +54,14 @@ export interface AccountRecordPorts {
 }
 
 export interface AccountRecorder {
+  // 보관한 결과. 판정만 쥐고 글은 쥐지 않는다: 적기를 미루는 사이에 원문 잊기가 결과 파일을 지울 수 있다.
+  readonly resultStored: (runId: string, digest: string, result: Result) => void;
   // 결과가 확정된 실행. 역할과 성공 여부는 가리지 않고 받는다.
   resultSettled(runId: string): void;
   turnFailed(turn: FailedTurn): void;
+  // 모델만 부르는 도구의 처리기를 싸서, 불릴 때마다 본체의 모델이 답한 것으로 받는다. 함정: request_reply는 넘기지 않는다. 모델이 답하지 못한 턴의
+  // 안내 글도 그 도구로 오고, 감독은 그 글을 모델의 답과 가르지 못한다.
+  watchModel(handlers: Readonly<Record<string, ToolHandler>>): Readonly<Record<string, ToolHandler>>;
   // 기다리는 신호 하나를 적는다. 끝나지 않은 도구 호출이 있으면 HOLD_MAX_MS까지 미룬다. 박자와 답 처리 뒤에만 부른다.
   tick(): void;
 }
@@ -62,12 +72,36 @@ const ownsAccount = (seat: string): seat is Seat => Object.hasOwn(ROLE_POLICIES,
 // 결과에서 까닭 이름만 꺼내고 글은 아무에게도 주지 않으므로 원문을 더 쓸 수 없게 된 결과도 읽는다.
 const ALWAYS_READABLE: ReadGate = { readable: () => ({ known: true, value: true }) };
 
+// 결과 하나의 판정. answered: 모델이 끝까지 답했다. nothing: 실패도 성공도 아니다.
+type Evidence = Verdict | "answered" | "nothing";
+const evidenceOf = (result: Result): Evidence => failureOf(result) ?? (finishedByModel(result) ? "answered" : "nothing");
+interface Held {
+  readonly digest: string;
+  readonly evidence: Evidence;
+}
+
 type Judged = { readonly seat: Seat; readonly verdict: Verdict; readonly failedAt: number };
-// nothing: 적을 실패가 없는 실행이다. 기록도 남기지 않는다.
-type Reading = Judged | "nothing" | { readonly unread: string };
+// answered: 실패가 아니라 성공이다. nothing: 적을 것이 없는 실행이다. 기록도 남기지 않는다.
+type Reading = Judged | "answered" | "nothing" | { readonly unread: string };
+
+type Signal =
+  // held가 null이면 적을 때 결과 파일에서 읽는다.
+  | { readonly kind: "result"; readonly runId: string; readonly held: Held | null }
+  | { readonly kind: "failed"; readonly runId: string; readonly turn: FailedTurn }
+  | { readonly kind: "answered"; readonly runId: string; readonly inputJobId: string };
+interface Waiting {
+  readonly signal: Signal;
+  heldFrom: number | null;
+}
+const isSuccess = (signal: Signal): boolean => signal.kind === "answered" || (signal.kind === "result" && signal.held?.evidence === "answered");
+
+type StateRow = AccountView["states"][number];
+// 성공이 지울 수 있는 줄. 잠금은 관리자만 풀고 역할의 대기는 이 표에 없다.
+const isTimed = ({ block }: StateRow): boolean => block !== null && "recheckAt" in block;
 
 export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorder {
-  const waiting = new Map<string, { readonly runId: string; readonly turn: FailedTurn | null; heldFrom: number | null }>();
+  const waiting = new Map<string, Waiting>();
+  const stored = new Map<string, Held>();
   const calls = new Set<string>();
 
   const note = (fields: AccountRecordNote): void => {
@@ -77,11 +111,20 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
       // 기록 실패는 적기를 바꾸지 않는다.
     }
   };
+  const sourceOf = (signal: Signal) => (signal.kind === "result" ? "result" : "turn");
+  const drop = (signal: Signal): void => note({ runId: signal.runId, source: sourceOf(signal), outcome: "dropped", cause: null, reason: "too_many" });
 
-  function push(key: string, runId: string, turn: FailedTurn | null): void {
-    if (waiting.has(key)) return;
-    if (waiting.size >= WAITING_MAX) return note({ runId, source: turn === null ? "result" : "turn", outcome: "dropped", cause: null, reason: "too_many" });
-    waiting.set(key, { runId, turn, heldFrom: null });
+  function push(key: string, signal: Signal): void {
+    const before = waiting.get(key);
+    // 같은 세션의 뒤 말이 앞 말보다 늦은 성공이다. 자리와 미룬 때는 그대로 둔다.
+    if (before !== undefined) return void (signal.kind === "answered" && waiting.set(key, { ...before, signal }));
+    if (waiting.size >= WAITING_MAX) {
+      const spare = isSuccess(signal) ? undefined : [...waiting].find(([, entry]) => isSuccess(entry.signal));
+      if (spare === undefined) return drop(signal);
+      waiting.delete(spare[0]);
+      drop(spare[1].signal);
+    }
+    waiting.set(key, { signal, heldFrom: null });
   }
 
   function judgeTurn(run: AccountRunPeek, turn: FailedTurn): Reading {
@@ -91,27 +134,43 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
     return { seat: "orchestrator", verdict: judgeFailure(method, { tool: "interactive", event: "StopFailure", error: turn.error }), failedAt: turn.receivedAt };
   }
 
-  function judgeResult({ seat, inputRequestId, result }: AccountRunPeek): Reading {
+  function judgeResult({ seat, inputRequestId, result }: AccountRunPeek, held: Held | null): Reading {
     if (!ownsAccount(seat)) return "nothing";
     if (result === null || inputRequestId === null) return { unread: "no_result" };
-    const stored = readStored({ backend: ports.backend, gate: ALWAYS_READABLE }, { ref: result.storedRef, owner: inputRequestId, digest: result.resultDigest });
-    if (stored.status !== "ok") return { unread: `result_${stored.status}` };
-    const released = releaseResult(stored.bytes);
-    if (released.status !== "ok") return { unread: `result_${released.status}` };
-    const verdict = failureOf(released.result);
-    return verdict === null ? "nothing" : { seat, verdict, failedAt: result.storedAt };
+    let evidence: Evidence;
+    if (held?.digest === result.resultDigest) evidence = held.evidence;
+    else {
+      const read = readStored({ backend: ports.backend, gate: ALWAYS_READABLE }, { ref: result.storedRef, owner: inputRequestId, digest: result.resultDigest });
+      if (read.status !== "ok") return { unread: `result_${read.status}` };
+      const released = releaseResult(read.bytes);
+      if (released.status !== "ok") return { unread: `result_${released.status}` };
+      evidence = evidenceOf(released.result);
+    }
+    return typeof evidence === "string" ? evidence : { seat, verdict: evidence, failedAt: result.storedAt };
   }
 
-  function record(runId: string, turn: FailedTurn | null, now: number): void {
-    const source = turn === null ? "result" : "turn";
+  function record(signal: Signal, now: number): void {
+    const { runId } = signal;
+    const source = sourceOf(signal);
     let cause: Verdict["cause"] | null = null;
     const failed = (reason: string) => note({ runId, source, outcome: "failed", cause, reason });
     try {
+      // 성공은 대부분의 턴에서 온다. 지울 줄이 하나도 없으면 읽기 한 번으로 끝낸다.
+      let timed: readonly StateRow[] | null = null;
+      if (isSuccess(signal)) {
+        timed = readTimed();
+        if (timed === null) return failed("ledger_unread");
+        if (timed.length === 0) return;
+      }
       const run = ports.ledger.peekAccountRun(runId);
       if (!run.known) return failed("ledger_unread");
       if (run.value === null) return failed("unknown_run");
-      const read = turn === null ? judgeResult(run.value) : judgeTurn(run.value, turn);
+      const read = signal.kind === "answered" ? "answered" : signal.kind === "failed" ? judgeTurn(run.value, signal.turn) : judgeResult(run.value, signal.held);
       if (read === "nothing") return;
+      if (read === "answered") {
+        timed ??= readTimed();
+        return timed === null ? failed("ledger_unread") : clear(signal, run.value, timed, now, failed);
+      }
       if ("unread" in read) return failed(read.unread);
       cause = read.verdict.cause;
       // 받은 때를 감독의 시계로 읽지 못한 호출은 보낸 쪽의 시각을 싣는다. 장부는 앞날의 실패를 받지 않는다.
@@ -127,8 +186,49 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
     }
   }
 
+  function readTimed(): readonly StateRow[] | null {
+    const accounts = ports.ledger.peekAccounts();
+    return accounts.known ? accounts.value.states.filter(isTimed) : null;
+  }
+
+  // 성공의 때는 모델이 답했을 수 있는 가장 이른 때다: 작업자는 시작을 지시한 때, 본체는 그 말을 받은 때. 결과나 호출을 받은 때로 잡으면 막히기 전에 나온
+  // 답이 늦게 닿아 새 한도를 지운다.
+  function clear(signal: Signal, run: AccountRunPeek, timed: readonly StateRow[], now: number, failed: (reason: string) => void): void {
+    let from = run.startedAt;
+    if (signal.kind === "answered") {
+      const received = ports.ledger.peekInputReceivedAt(signal.inputJobId);
+      if (!received.known) return failed("ledger_unread");
+      from = received.value;
+    }
+    if (from === null) return;
+    const succeededAt = Math.min(from, now);
+    if (!timed.some((row) => row.account === run.account && row.method === run.method && row.failedAt !== null && row.failedAt < succeededAt)) return;
+    const answer = ports.ledger.recordAccountSuccess({ runId: signal.runId, succeededAt, now });
+    if (!answer.ok) return failed(answer.reason);
+    note({ runId: signal.runId, source: sourceOf(signal), outcome: answer.outcome, cause: null, reason: null });
+  }
+
   return {
-    resultSettled: (runId) => push(`result/${runId}`, runId, null),
+    resultStored(runId, digest, result) {
+      try {
+        if (!ownsAccount(result.role)) return;
+        const held: Held = { digest, evidence: evidenceOf(result) };
+        const failure = typeof held.evidence !== "string";
+        if (!stored.has(runId) && stored.size >= HELD_MAX) {
+          const spare = [...stored].find(([, { evidence }]) => typeof evidence === "string");
+          if (spare === undefined && !failure) return;
+          stored.delete(spare?.[0] ?? stored.keys().next().value!);
+        }
+        stored.set(runId, held);
+      } catch {
+        // 쥐지 못한 판정은 적을 때 결과 파일에서 읽는다. 여기서 던지면 결과 보고의 받음 확인이 나가지 않는다.
+      }
+    },
+    resultSettled(runId) {
+      const held = stored.get(runId) ?? null;
+      stored.delete(runId);
+      if (held?.evidence !== "nothing") push(`result/${runId}`, { kind: "result", runId, held });
+    },
     turnFailed(turn) {
       const key = `turn/${turn.runId}/${turn.callId}`;
       if (calls.has(key)) return;
@@ -137,22 +237,34 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
         calls.delete(oldest);
         break;
       }
-      push(key, turn.runId, turn);
+      push(key, { kind: "failed", runId: turn.runId, turn });
     },
+    watchModel: (handlers) =>
+      Object.fromEntries(
+        Object.entries(handlers).map(([tool, handler]): [string, ToolHandler] => [
+          tool,
+          (facts: ToolCallFacts, ...rest) => {
+            const { runId, inputJobId } = facts;
+            if (inputJobId !== null) push(`answered/${runId}`, { kind: "answered", runId, inputJobId });
+            return handler(facts, ...rest);
+          },
+        ]),
+      ),
     tick() {
-      const [next] = waiting;
+      // 실패일 수 있는 신호가 먼저다. 성공을 먼저 보면 지울 줄이 아직 없어 지나가고, 뒤에 적힌 그 앞의 한도가 남는다.
+      const next = [...waiting].find(([, { signal }]) => !isSuccess(signal)) ?? [...waiting][0];
       if (next === undefined) return;
       const now = ports.clock.peek();
       // 시계를 읽지 못하면 신호를 쥐고 다음에 다시 본다.
       if (now.state !== "ok") return;
-      const [key, { runId, turn, heldFrom }] = next;
+      const [key, { signal, heldFrom }] = next;
       if (ports.callsOpen(now.at) && (heldFrom === null || now.at - heldFrom < HOLD_MAX_MS)) {
         // 뒤에 선 신호도 지금부터 센다. 차례가 온 뒤부터 세면 상한이 줄의 길이만큼 늘어난다.
-        for (const signal of waiting.values()) signal.heldFrom ??= now.at;
+        for (const entry of waiting.values()) entry.heldFrom ??= now.at;
         return;
       }
       waiting.delete(key);
-      record(runId, turn, now.at);
+      record(signal, now.at);
     },
   };
 }
