@@ -41,9 +41,9 @@ COPY --from=body-build --chmod=0555 /out/olive-body-mcp /opt/olive/olive-body-mc
 COPY --from=body-build --chmod=0444 /usr/lib/libstdc++.so.6.0.34 /usr/lib/libstdc++.so.6
 COPY --from=body-build --chmod=0444 /usr/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so.1
 COPY config/claude/managed-settings.json config/claude/managed-mcp.json /etc/claude-code/
-# Bun의 저작권 글. 공개 레지스트리에 올리는 이미지인데 oven/bun 이미지에는 이 글이 없다. 태그는 .bun-version의 판이고, 판을 올리면 해시도 다시 잰다.
+# Bun의 저작권 글. 공개 레지스트리에 올리는 이미지인데 oven/bun 이미지에는 이 글이 없다. 저장소에 둔 원문이고, 폴더의 판은 .bun-version과 같아야 한다(test/pins.test.ts).
 # 이 글은 함께 링크된 것(JavaScriptCore 등)의 라이선스를 이름과 링크로만 적는다.
-ADD --checksum=sha256:362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd --chmod=0644 https://raw.githubusercontent.com/oven-sh/bun/bun-v1.4.5/LICENSE.md /usr/share/doc/bun/LICENSE.md
+COPY --chmod=0644 images/licenses/bun-1.4.5/LICENSE.md /usr/share/doc/bun/LICENSE.md
 COPY --from=license-files /usr/share/common-licenses/LGPL-2 /usr/share/common-licenses/LGPL-2.1 /usr/share/common-licenses/Apache-2.0 /usr/share/common-licenses/
 RUN chmod 0755 /etc/claude-code /tmp /var/tmp /opt/olive \
   && chmod 0444 /etc/claude-code/managed-settings.json /etc/claude-code/managed-mcp.json \
