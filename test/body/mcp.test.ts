@@ -587,6 +587,19 @@ test("실패 알림: 계정 확인 요구(verification_required)는 계정 문�
   expect(c.reports).toEqual(["account_on_hold"]);
 });
 
+test("실패 알림: 모델이 까닭 칸을 쓴 답은 제어에 넘기지 않고 거절하며 답 호출로 세지 않는다. 그 칸은 도구 스키마에 없다", async () => {
+  for (const turn_failure of ["rate_limit", "", null]) {
+    const c = connector();
+    await c.submit("p1");
+    expect((await c.model("request_reply", { text: "답", turn_failure })).result).toEqual({ content: [{ type: "text", text: '{"error":"bad_arguments"}' }], isError: true });
+    expect(c.calls).toEqual([]);
+    expect(await c.stop("p1")).toEqual(BLOCK);
+    await c.fail("p1");
+    expect(c.calls).toEqual([LOGIN_FAILED]);
+  }
+  expect(JSON.stringify([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withReading(PUBLISH_TOOLS)])).not.toContain("turn_failure");
+});
+
 test("실패 알림: 감독의 답이 늦어도 훅에는 바로 답한다", async () => {
   const pending = Promise.withResolvers<ToolReply>();
   const c = connector(() => pending.promise);
