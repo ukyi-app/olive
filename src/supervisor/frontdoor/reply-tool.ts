@@ -308,17 +308,19 @@ export function createRequestReply(ports: ReplyToolPorts): RequestReply {
       if (!beside.known) return { kind: "unknown", stage: "ledger" };
       return beside.value ? { kind: "halt", reason: "input_closed" } : null;
     };
+    // 쉬고 난 걸음. 조회와 다시 싣기도 등록한 글을 내는 걸음이라 같은 확인을 지난다.
+    const next = async (): Promise<RetryInput> => (registered ? (stillUnforgotten() ?? again()) : again());
     // 거절은 끝(halt), 모름은 기다린 뒤 다시 본다. 다시 읽은 문맥이 이 요청의 입력·호출 ID가 아니면 감독 쪽 결함이라 끝낸다.
     const fresh = async (): Promise<RetryInput> => {
-      if (registered) return stillUnforgotten() ?? again();
+      if (registered) return next();
       const admitted = admit(ports, handle);
       if ("refused" in admitted) return admitted.refused.outcome === "refused" ? { kind: "halt", reason: admitted.refused.reason } : { kind: "unknown", stage: "session" };
       if (admitted.ctx.inputJobId !== request.inputJobId || admitted.ctx.callId !== request.callKey.key) return { kind: "halt", reason: "context_invalid" };
       return again();
     };
     return runOutputRetry(seen(outcome), {
-      lookup: again,
-      resend: again,
+      lookup: next,
+      resend: next,
       fresh,
       now: gateRetryNow(ports.replies.gate, ports.replies.ledger),
       pause: (step, round, startsOver) => pace.pause(step, round, startsOver && !registered),
