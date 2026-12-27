@@ -15,6 +15,7 @@ import { type MemoFiles, openMemoFiles } from "../../../src/supervisor/memos/fil
 import { createMemoKeeper } from "../../../src/supervisor/memos/memos.ts";
 import { WITHHELD_SUMMARY } from "../../../src/supervisor/scheduler/result-release.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
+import { createSharedClock } from "../../../src/supervisor/runtime/shared-clock.ts";
 import { beginSession, digest, id, must, NOW, open, ready, tempDir, tempPath } from "../../ledger/helpers.ts";
 import { ask, DAY, diagnosis, forget, HOUR, memoPath, result } from "../memos/memo-world.ts";
 
@@ -283,6 +284,53 @@ test("마지막 색인을 읽는 동안 만료된 메모는 나오지 않고 못
   expect(await w.search()).toEqual(REFUSED("input_closed"));
   // 묻는 말의 원문은 하루 뒤에 만료된다.
   expect(await slow(NOW + 2 * HOUR, NOW + 2 * HOUR + DAY)).toEqual(REFUSED("input_closed"));
+});
+
+// 벽시계가 뒤로 가는 찾기. steps에 넣은 값을 먼저 내고, 비면 time.now다. 공유 시계는 실제 것이고 하한은 찾기 전의 시각이다.
+const backward = (start: number) => {
+  const w = world();
+  const steps: number[] = [];
+  w.done({ summary: "하나" });
+  w.done({ summary: "둘" });
+  w.time.now = start;
+  const clock = createSharedClock({ now: () => steps.shift() ?? w.time.now });
+  clock.now();
+  return { ...w, steps, clock, using: createSearchMemory({ ...w.deps, clock }) };
+};
+
+test("찾는 동안 벽시계가 만료 정각을 보였다가 돌아가도 만료된 메모는 나오지 않는다. 공유 시계의 하한은 오르지 않는다", async () => {
+  const end = NOW + 30 * DAY;
+  // 파일을 읽은 뒤의 몇 번째 읽기가 정각을 보든 같다. 0이 마지막 자격 확인의 첫 읽기다.
+  for (const nth of [0, 1, 2, 3]) {
+    const w = backward(end - 1);
+    w.hook.read = (n) => void (n === 2 && w.steps.push(...Array<number>(nth).fill(end - 1), end, end - 1, end - 1, end - 1));
+    expect([nth, await w.search({ scope: "memos" }, { using: w.using })]).toEqual([nth, { outcome: "ok", tool: SEARCH_MEMORY, scope: "memos", found: [], more: false, unseen: 0 }]);
+    expect([nth, w.seen.reads, w.steps.length, w.clock.floor()]).toEqual([nth, 2, nth, end - 1]);
+  }
+  // 묻는 말의 원문도 같다: 찾기 전에 본 만료를 찾은 뒤에 잊지 않는다.
+  const q = backward(NOW + HOUR);
+  await q.search({}, { using: q.using });
+  q.time.now = NOW + HOUR + DAY - 1;
+  q.steps.push(q.time.now, q.time.now, q.time.now + 1);
+  expect(await q.search({ scope: "memos" }, { using: q.using })).toEqual(REFUSED("input_closed"));
+  // 앞에서 읽은 시각이 있어도 지금 읽지 못하면 모름이다. 0은 시각이 아니다.
+  for (const nth of [0, 1, 2, 3]) {
+    const w = backward(end - 2);
+    w.hook.read = (n) => void (n === 2 && w.steps.push(...Array<number>(nth).fill(end - 2), 0));
+    expect([nth, await w.search({ scope: "memos" }, { using: w.using })]).toEqual([nth, UNKNOWN]);
+  }
+});
+
+test("함께 도는 두 찾기는 서로가 본 시각을 쓰지 않는다", async () => {
+  const end = NOW + 30 * DAY;
+  const w = backward(end - 1);
+  // 메모 하나를 읽을 때마다 쉬어 두 찾기가 번갈아 읽는다. 셋째 읽기는 먼저 부른 찾기의 마지막 메모다.
+  w.time.perRead = SEARCH_LIMITS.sliceMs;
+  w.hook.read = (n) => void (n === 3 && w.steps.push(end));
+  const [first, second] = await Promise.all([w.search({ scope: "memos" }, { using: w.using }), w.search({ scope: "memos" }, { using: w.using })]);
+  expect([w.seen.reads, w.steps.length]).toEqual([4, 0]);
+  expect(first).toMatchObject({ outcome: "ok", found: [], more: false, unseen: 0 });
+  expect(second).toMatchObject({ outcome: "ok", found: [{ untrusted_summary: expect.any(String) }, { untrusted_summary: expect.any(String) }], more: false, unseen: 0 });
 });
 
 test("사본에서 뜬 장부는 대조가 끝날 때까지 두 범위 모두 모름이다", () => {

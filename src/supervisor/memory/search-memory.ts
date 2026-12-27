@@ -97,6 +97,9 @@ const FRONT_DOOR = "front-door";
 const UNKNOWN: NoAnswer = Object.freeze({ outcome: "unknown", tool: SEARCH_MEMORY });
 const refuse = (reason: SearchRefusal, field: string | null = null): NoAnswer => ({ outcome: "refused", tool: SEARCH_MEMORY, reason, field });
 
+// 읽지 못하면 null이다.
+type SearchClock = () => number | null;
+
 interface Query {
   readonly scope: SearchScope;
   // 다듬은 낱말. 비었으면 가리지 않고 새것부터다.
@@ -179,13 +182,20 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
   const { ledger, files } = deps;
   let ending = false;
 
-  const nowAt = (): number | null => {
-    const read = deps.clock.peek();
-    return read.state === "ok" ? read.at : null;
+  // 찾기 하나의 시계. 그 찾기가 지금까지 본 가장 늦은 시각을 낸다. 함정: peek은 하한을 올리지 않아 벽시계가 뒤로 가면 앞에서 본 것보다 이른 값을 낸다.
+  // 그 값으로 만료를 보면 이미 만료된 것을 본 메모가 다시 열린다. 부를 때마다 새로 만든다: 나누면 다른 찾기가 본 시각으로 판단한다.
+  const searchClock = (): SearchClock => {
+    let latest = 0;
+    return () => {
+      const read = deps.clock.peek();
+      if (read.state !== "ok") return null;
+      latest = Math.max(latest, read.at);
+      return latest;
+    };
   };
 
   // 이 호출이 지금 지난 일을 읽어도 되는가. 되면 그 말의 원문이 만료되는 때(until)다.
-  function allowed(facts: ToolCallFacts, owner: string): { readonly until: number } | NoAnswer {
+  function allowed(facts: ToolCallFacts, owner: string, nowAt: SearchClock): { readonly until: number } | NoAnswer {
     const now = nowAt();
     if (now === null) return UNKNOWN;
     const turn = ledger.peekTurn({ sender: FRONT_DOOR, inputJobId: owner, now });
@@ -204,7 +214,7 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     if ("refused" in admitted) return admitted.refused.outcome === "unknown" ? UNKNOWN : refuse(admitted.refused.reason);
     const after = nowAt();
     if (after === null) return UNKNOWN;
-    if (input === null || input.expiresAt <= Math.max(now, after)) return refuse("input_closed");
+    if (input === null || input.expiresAt <= after) return refuse("input_closed");
     // 경보의 글은 사람이 쓰지 않았고 그 턴의 답은 사람이 묻지 않은 것이다. 그 글이 지난 메모를 끌어오게 두지 않는다.
     const origin = deps.originOf(input.source);
     if (origin === undefined) return UNKNOWN;
@@ -213,7 +223,7 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
 
   const sinceOf = ({ days }: Query, now: number): number => (days === null ? 0 : Math.max(0, now - days * DAY_MS));
 
-  function incidents(query: Query): SearchAnswer {
+  function incidents(query: Query, nowAt: SearchClock): SearchAnswer {
     const now = nowAt();
     if (now === null) return UNKNOWN;
     const read = ledger.peekIncidents({ since: sinceOf(query, now), max: SEARCH_LIMITS.incidentRows });
@@ -234,7 +244,7 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     return { outcome: "ok", tool: SEARCH_MEMORY, scope: "incidents", found, more: hits.length > found.length, unseen: read.value.total - rows.length + (searching ? nameless : 0) };
   }
 
-  async function memos(facts: ToolCallFacts, owner: string, query: Query, waitedMs: number, connected: () => boolean): Promise<SearchAnswer> {
+  async function memos(facts: ToolCallFacts, owner: string, query: Query, nowAt: SearchClock, waitedMs: number, connected: () => boolean): Promise<SearchAnswer> {
     if (!deps.memosKept) return refuse("memos_not_kept");
     const from = deps.monoNow();
     const now = nowAt();
@@ -270,16 +280,15 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     }
 
     // 찾는 사이에 정지했거나, 잊었거나, 만료됐을 수 있다. 여기부터 답까지는 쉬지 않는다.
-    const still = allowed(facts, owner);
+    const still = allowed(facts, owner, nowAt);
     if ("outcome" in still) return still;
     const after = nowAt();
     if (after === null) return UNKNOWN;
     const again = listMemos(ledger, after);
     if (again.status !== "ok") return UNKNOWN;
-    // 색인을 읽는 동안에도 시간은 흐른다. 취소, 잊기, 닫기는 이 사이에 끼어들 수 없고 만료만 지날 수 있다. 벽시계가 뒤로 가도 앞의 시각을 지킨다.
-    const last = nowAt();
-    if (last === null) return UNKNOWN;
-    const end = Math.max(after, last);
+    // 색인을 읽는 동안에도 시간은 흐른다. 취소, 잊기, 닫기는 이 사이에 끼어들 수 없고 만료만 지날 수 있다.
+    const end = nowAt();
+    if (end === null) return UNKNOWN;
     if (still.until <= end) return refuse("input_closed");
     const open = new Set(again.memos.filter(({ askedAt, expiresAt }) => askedAt >= since && expiresAt > end).map(({ runId }) => runId));
     // 해 본 파일을 하나도 읽지 못했으면 폴더를 읽지 못한 것과 같다.
@@ -300,11 +309,12 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
   const handler: ToolHandler = async (facts, args, waitedMs, connected): Promise<SearchAnswer> => {
     const owner = facts.inputJobId;
     if (owner === null) return refuse("not_own_input");
-    const first = allowed(facts, owner);
+    const nowAt = searchClock();
+    const first = allowed(facts, owner, nowAt);
     if ("outcome" in first) return first;
     const query = queryOf(args);
     if ("outcome" in query) return query;
-    return query.scope === "incidents" ? incidents(query) : memos(facts, owner, query, waitedMs, connected);
+    return query.scope === "incidents" ? incidents(query, nowAt) : memos(facts, owner, query, nowAt, waitedMs, connected);
   };
   return { handlers: Object.freeze({ [SEARCH_MEMORY]: handler }), stop: () => void (ending = true) };
 }
