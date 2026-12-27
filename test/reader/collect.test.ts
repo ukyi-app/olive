@@ -495,6 +495,6 @@ test("수집: 큰 JSON을 읽는 규칙이 틀 디코더와 같다", () => {
   expect(decodeLargeJson(encode('{"a":1.5,"b":1e0,"c":-3}'))).toEqual({ a: Number.NaN, b: Number.NaN, c: -3 });
 });
 
-test("수집: src/reader/와 src/github/은 환경을 읽거나 기록을 남기지 않는다", async () => {
-  for (const path of await list("src/{reader,github}/**/*.ts")) expect([path, (await readText(path)).match(/\b(?:process|Bun|import\.meta)\s*\.\s*env\b|\bconsole\s*\./)]).toEqual([path, null]);
+test("수집: src/reader/, src/claude/, src/github/은 환경을 읽거나 기록을 남기지 않는다", async () => {
+  for (const path of await list("src/{reader,claude,github}/**/*.ts")) expect([path, (await readText(path)).match(/\b(?:process|Bun|import\.meta)\s*\.\s*env\b|\bconsole\s*\./)]).toEqual([path, null]);
 });
