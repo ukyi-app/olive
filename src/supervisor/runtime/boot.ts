@@ -1203,6 +1203,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     unsettled: (runId: string, at: number) => sessionInput?.unsettled(runId, at) ?? [],
     beatValid: effectsOpen,
     ...(blockedNotice === null ? {} : { blocked: blockedNotice.notice }),
+    ...(accountRecorder === null ? {} : { accountBlocked: accountRecorder.sessionBlocked }),
   });
   let cycle: Cycle;
   try {

@@ -9,6 +9,7 @@ import { nextAccount } from "../../../src/supervisor/accounts/select.ts";
 import { type AccountRecordNote, CALLS_MAX, createAccountRecorder, HELD_MAX, HOLD_MAX_MS, UNREAD_MAX_MS, WAITING_MAX } from "../../../src/supervisor/accounts/record.ts";
 import type { ClockReading } from "../../../src/supervisor/runtime/shared-clock.ts";
 import type { ToolCallFacts } from "../../../src/supervisor/dispatch/tool-calls.ts";
+import { RESUMABLE_ERRORS } from "../../../src/session/turn-report.ts";
 import { createStoreSweeps } from "../../../src/supervisor/runtime/store-sweeps.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { type ResultBackend, resultBody, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
@@ -885,4 +886,87 @@ test("다시 뜬 뒤 같은 거절을 되풀이해 적어도 그 거절 뒤에 �
   refusedTurn(w, NOW + MINUTE);
   w.recorder.tick();
   expect([w.notes.at(-1)!.outcome, pickedAt(w)]).toEqual(["settled", NOW + MINUTE]);
+});
+
+// ---- 자기 실패로 계정이 막힌 본체 세션 ----
+
+// 이름마다 실패 하나를 적은 본체 세션과, 적기 앞뒤의 답.
+function blockedBy(error: (typeof STOP_FAILURE_ERRORS)[number], options: Parameters<typeof world>[2] = { switching: true }) {
+  const w = world({}, memoryBackend(), options);
+  const runId = sessionRun(w.ledger);
+  w.recorder.turnFailed({ runId, callId: id(), error, receivedAt: NOW });
+  const before = w.recorder.sessionBlocked(runId, LATER);
+  w.recorder.tick();
+  return { w, runId, before, after: w.recorder.sessionBlocked(runId, LATER) };
+}
+
+test("본체 세션을 끝내도 되는 때: 계정을 막고 세션을 닫는 이름을 적은 뒤뿐이다. 이어 쓰는 이름, 계정 탓이 아닌 이름, 고정 계정으로 도는 감독에서는 끝내지 않는다", () => {
+  const ends = ["account_on_hold", "authentication_failed", "billing_error", "oauth_org_not_allowed", "rate_limit"];
+  const seen = STOP_FAILURE_ERRORS.map((error) => [error, blockedBy(error)] as const);
+  expect(seen.filter(([, { before }]) => before)).toEqual([]);
+  expect(seen.filter(([, { after }]) => after).map(([error]) => error).sort()).toEqual(ends as never);
+  expect(STOP_FAILURE_ERRORS.filter((error) => blockedBy(error, {}).after)).toEqual([]);
+});
+
+test("본체 세션을 끝내도 되는 때: 계정을 막는 이름이어도 세션 실행기가 같은 세션에 다음 말을 넣는 이름이면 끝내지 않는다", () => {
+  // 지금 표에는 둘 다인 이름이 없다. 표가 바뀐 세션 실행기를 흉내 내 잠깐 더한다.
+  const table = RESUMABLE_ERRORS as string[];
+  table.push("rate_limit");
+  try {
+    const { w, runId, after } = blockedBy("rate_limit");
+    expect([w.notes.at(-1)!.outcome, after]).toEqual(["recorded", false]);
+    expect(states(w.ledger).map((row) => row.block?.state)).toEqual(["limited"]);
+    expect(w.recorder.sessionBlocked(runId, LATER)).toBe(false);
+  } finally {
+    table.pop();
+  }
+});
+
+test("본체 세션을 끝내도 되는 때: 같은 계정을 막은 진단의 한도나 다른 본체 실행의 실패로는 끝내지 않는다", () => {
+  const w = world({}, memoryBackend(), { switching: true });
+  const [mine, other] = [sessionRun(w.ledger), sessionRun(w.ledger)];
+  const diagnosis = settled(w, failing("usage_limit_reached", NOW + 3 * HOUR));
+  w.recorder.resultSettled(diagnosis);
+  w.recorder.tick();
+  w.recorder.turnFailed({ runId: other, callId: id(), error: "rate_limit", receivedAt: LATER });
+  w.recorder.tick();
+  expect(w.notes.map((note) => [note.runId, note.outcome])).toEqual([[diagnosis, "recorded"], [other, "recorded"]]);
+  expect([mine, other, diagnosis].map((runId) => w.recorder.sessionBlocked(runId, LATER))).toEqual([false, true, false]);
+});
+
+test("본체 세션을 끝내도 되는 때: 끝나지 않은 도구 호출이 있으면 기다리고, 끝나면 참이다", () => {
+  const { w, runId } = blockedBy("rate_limit");
+  w.time.callsOpen = true;
+  expect(w.recorder.sessionBlocked(runId, LATER)).toBe(false);
+  w.time.callsOpen = false;
+  expect(w.recorder.sessionBlocked(runId, LATER)).toBe(true);
+});
+
+test("본체 세션을 끝내도 되는 때: 적지 못한 실패로는 끝내지 않고 적힌 뒤에 끝낸다. 버린 실패로는 끝내지 않는다", () => {
+  const armed: { point: string | null } = { point: "account_failure:before_commit" };
+  const w = world(sqliteFault(armed), memoryBackend(), { switching: true });
+  const [runId, unknown] = [sessionRun(w.ledger), id()];
+  w.recorder.turnFailed({ runId, callId: id(), error: "rate_limit", receivedAt: NOW });
+  w.recorder.tick();
+  expect([w.notes.at(-1)!.outcome, w.recorder.sessionBlocked(runId, LATER)]).toEqual(["retrying", false]);
+  armed.point = null;
+  w.recorder.tick();
+  expect([w.notes.at(-1)!.outcome, w.recorder.sessionBlocked(runId, LATER)]).toEqual(["recorded", true]);
+  w.recorder.turnFailed({ runId: unknown, callId: id(), error: "rate_limit", receivedAt: NOW });
+  w.recorder.tick();
+  expect([w.notes.at(-1)!.outcome, w.recorder.sessionBlocked(unknown, LATER)]).toEqual(["failed", false]);
+});
+
+test("본체 세션을 끝내도 되는 때: 적은 뒤 관리자가 풀었거나, 적기 전에 이미 풀린 실패여도 세션은 닫혀 있으므로 끝낸다", () => {
+  const after = blockedBy("authentication_failed");
+  must(after.w.ledger.releaseAccountLock({ account: ACCOUNT, method: "subscription", now: LATER }));
+  expect([states(after.w.ledger).map((row) => row.block), after.w.recorder.sessionBlocked(after.runId, LATER)]).toEqual([[null], true]);
+
+  const w = world({}, memoryBackend(), { switching: true });
+  const runId = sessionRun(w.ledger);
+  must(w.ledger.recordAccountFailure({ runId, cause: "subscription_auth_failed", block: { state: "locked" }, failedAt: NOW, now: NOW }));
+  must(w.ledger.releaseAccountLock({ account: ACCOUNT, method: "subscription", now: NOW + 2 }));
+  w.recorder.turnFailed({ runId, callId: id(), error: "authentication_failed", receivedAt: NOW + 1 });
+  w.recorder.tick();
+  expect([w.notes.at(-1)!.outcome, states(w.ledger).map((row) => row.block), w.recorder.sessionBlocked(runId, LATER)]).toEqual(["settled", [null], true]);
 });

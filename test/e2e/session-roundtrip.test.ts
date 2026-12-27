@@ -225,11 +225,11 @@ const goodTurn = (text: string) => {
   const prompt_id = `g${++turns}`;
   return [["turn_start", { prompt_id }], ["request_reply", { text }], ["turn_end", { event: "Stop", prompt_id, stop_hook_active: "false" }]];
 };
-async function podSession(over: Parameters<typeof supervisor>[5] = {}, diagnosis?: Parameters<typeof supervisor>[2]) {
+async function podSession(over: Parameters<typeof supervisor>[5] = {}, diagnosis?: Parameters<typeof supervisor>[2], accounts?: Parameters<typeof supervisor>[6]) {
   const w = world();
   const probe = sessionExecutor(w, 9);
   expect(await probe.proc.exited).toBe(94);
-  const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim(), diagnosis, undefined, undefined, over);
+  const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim(), diagnosis, undefined, undefined, over, accounts);
   const pod = sessionPod(w, sup.port);
   await running(sup);
   // 낸 말 하나와 그 말에 나간 글.
@@ -352,6 +352,41 @@ for (const [who, turn] of [
   expect(fields("account_record").map((f) => f.outcome)).toEqual(expected.map((error) => (error === "unknown" ? "no_state" : "recorded")));
   expect(limited()).toEqual(first);
 }, 60_000);
+
+test("계정을 고르는 감독: 한도에 걸린 세션을 감독이 바로 끝내 다음 계정의 새 세션이 다음 말에 답하고, 그 계정도 걸리면 세션을 끝낸 뒤 감독이 직접 안내한다", async () => {
+  const [first, second] = ["acct-a", "acct-b"];
+  const s = await podSession({ accountRecord: true, accountSwitching: true }, undefined, {
+    schema: "olive-account-registry/v1",
+    creditsEnabled: false,
+    accounts: [first, second].map((name) => ({ name, enabled: true, methods: ["subscription"] })),
+    orders: { orchestrator: { subscriptions: [first, second] }, diagnosis: { credits: [], subscriptions: [first, second] }, isolated_reader: { subscriptions: [first] } },
+  });
+  const stops = () => beats(s.sup, "stopped").map((e) => e.fields.stops);
+  const used = () => {
+    const runs = s.sup.ledger.listRuns();
+    return runs.known ? runs.value.filter((run) => run.kind === "session").sort((a, b) => a.queueSeq - b.queueSeq).map((run) => run.credential.account) : null;
+  };
+  const failed = await s.say(failedTurn("rate_limit"));
+  expect(failed.text).toBe("지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.");
+  await until(() => stops().length === 1, "막힌 세션의 정지");
+  // 파드가 다시 뜨는 동안 온 말은 새 세션이 받는다.
+  const good = await s.say(goodTurn("다음 계정의 답"));
+  expect(good.text).toBe("다음 계정의 답");
+  expect(used()).toEqual([first, second]);
+
+  const again = await s.say(failedTurn("rate_limit"));
+  expect(again.text).toBe("지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.");
+  await until(() => stops().length === 2, "둘째 세션의 정지");
+  const last = await s.sup.front.submit(goodTurn("닿지 않는다"));
+  const notice = await s.sup.front.received.next((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === last.jobId, "감독의 안내", 20_000);
+  expect(await s.sup.front.textIn(notice)).toBe("지금은 답할 수 없어요. 모델 사용이 제한돼 있어요. 이 말은 처리하지 않았으니 나중에 다시 보내 주세요.");
+
+  for (const input of [failed, good, again]) expect(arrivals(s.w, input.bytes)).toBe(1);
+  expect(arrivals(s.w, last.bytes)).toBe(0);
+  for (const input of [failed, good, again, last]) expect(replies(s.sup, input.jobId)).toBe(1);
+  expect(stops()).toEqual(["account_blocked:stop_sent", "account_blocked:stop_sent"]);
+  expect([used(), s.sessions()]).toEqual([[first, second], 2]);
+}, 90_000);
 
 test("맡긴 뒤 실패한 턴: 시작을 알린 말에 결과를 전하지 못한다는 글이 하나 더 나가고, 맡긴 일을 거두고 답까지 한 말에는 더 나가지 않는다", async () => {
   // 등록만 되고 붙지 않은 진단 실행기다. 감독은 부탁을 실제로 접수하고 작업자를 기다린다.
