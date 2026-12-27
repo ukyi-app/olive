@@ -14,7 +14,7 @@ export interface SharedState {
   // 지금 응답의 입력. 다음 응답은 적어도 이만큼을 다시 읽는다.
   readonly context: number;
   readonly closed: Stop | null;
-  // 조회를 닫는 시각(epoch 밀리초). 모델에게 남은 시간을 알릴 때만 쓴다.
+  // 조회를 닫는 시각(epoch 밀리초). closed가 비어 있어도 이 시각부터는 묻지 않는다.
   readonly closesAt: number;
   readonly limits: Pick<Limits, "tokens" | "memoOutputTokens" | "queries" | "relayBytes" | "answerBytes">;
 }

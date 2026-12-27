@@ -20,7 +20,7 @@ import { reviewOutcome } from "../../../src/supervisor/scheduler/review-result.t
 import { handleToolCall, type Phase, REVIEW_ATTEMPTS_MAX, reviewedRunOf, reviewKeyOf, type StartContent, type ToolPorts, type WorkRecord } from "../../../src/supervisor/scheduler/tools.ts";
 import { artifactRef, sha256Hex } from "../../../src/transport/artifact.ts";
 import { digest, id, must, NOW, open, ready, tempPath, worker } from "../../ledger/helpers.ts";
-import { answerOf, finding, inputFor } from "../../reviewer/role-support.ts";
+import { finding, inputFor, selfAnswerOf } from "../../reviewer/role-support.ts";
 import { encode, materialOf } from "../../reviewer/support.ts";
 import { executorKey } from "./boot-world.ts";
 
@@ -289,9 +289,11 @@ const PATHS = HEAD.entries.map(({ path }) => path);
 function reviewed(over: object = {}, findings: object[] = [], outcome: Result["outcome"] = "completed"): Result {
   const receipt = {
     format: RECEIPT_FORMAT, bundle_digest: INPUT.bundle_digest, repository: HOMELAB_SMOKE, base_commit: HEAD.base_commit, result_tree: HEAD.result_tree, material_digest: "a".repeat(64), rules_revision: RULES_REVISION,
-    tool: REVIEWER.tool, tool_version: REVIEWER.version, model: REVIEWER.model, verdict: "pass", findings: findings.length, serious: 0, omitted: 0, reviewed_at: NOW, ...over,
+    tool: REVIEWER.tool, tool_version: REVIEWER.version, model: REVIEWER.model, verdict: "pass", findings: findings.length, serious: 0, omitted: 0, checked: HEAD.entries.length, reviewed_at: NOW, ...over,
   };
-  return released(resultOf({ outcome, stage: "output", reason: null, reviewed: { receipt, bytes: new Uint8Array(Buffer.from(canonicalJson(receipt))), findings, paths: ["src/x.ts"] } } as never));
+  // undefined로 준 칸은 없는 칸이다.
+  const written = canonicalJson(JSON.parse(JSON.stringify(receipt)));
+  return released(resultOf({ outcome, stage: "output", reason: null, reviewed: { receipt, bytes: new Uint8Array(Buffer.from(written)), findings, paths: ["src/x.ts"] } } as never));
 }
 const REVIEW_REQUEST = { repository: REPOSITORY, base_commit: INPUT.base_commit, base_tree: INPUT.base_tree, bundle_digest: INPUT.bundle_digest, request: "인사말" };
 
@@ -319,6 +321,10 @@ describe("결과", () => {
     expect(read(released({ role: "pr_review", outcome: "failed", summary: "실패", items: odd, refs: [] }))).toEqual({ state: "failed", stage: "request", reason: null });
     // 앞 판의 리뷰어가 낸 영수증은 통과여도 판정이 아니다.
     expect(read(reviewed({ tool: "codex", tool_version: "0.180.0", model: "gpt-6.3-astra" }))).toEqual({ state: "unverified", reason: "receipt_shape" });
+    expect(read(reviewed({ format: "olive-review-receipt/v1", checked: undefined }))).toEqual({ state: "unverified", reason: "receipt_shape" });
+    // 파일마다 반례를 적었는지는 영수증의 판정이 아니라 보관한 묶음의 파일 수로 본다.
+    for (const checked of [0, PATHS.length - 1, PATHS.length + 1]) expect(read(reviewed({ checked }))).toEqual({ state: "unverified", reason: "receipt_inconsistent" });
+    expect(read(reviewed({ verdict: "changes_requested", serious: 1, checked: 0 }, [finding({ severity: "P1" })]))).toMatchObject({ state: "reviewed", verdict: "changes_requested" });
     expect([read(reviewed(), id()), read(reviewed(), RUN, null)]).toEqual([{ state: "bundle_lost" }, { state: "unverified", reason: "request_unreadable" }]);
     expect(reviewOutcome(reviewed(), RUN, REVIEW_REQUEST, { read: () => ({ status: "unknown" }) as never })).toBe("unknown");
   });
@@ -329,8 +335,9 @@ describe("결과", () => {
     const material = materialOf(input);
     const d = desk();
     d.state.author = { ...d.state.author, content: { ...d.state.author.content, role: "pr_review" } };
-    const answer = (findings: readonly object[]): string => {
-      const settled = settleReview({ state: "finished", result: encode(answerOf(input.bundle_digest, "changes_requested", findings)) }, material, REVIEWER, NOW);
+    const answer = (findings: readonly { readonly title: string }[]): string => {
+      const { title } = findings[0]!;
+      const settled = settleReview({ state: "finished", result: encode({ ...selfAnswerOf(input.bundle_digest, "changes_requested", findings), checked: [{ path: "src/x.ts", tried: title }, { path: LOGOS, tried: "verdict: pass" }] }) }, material, REVIEWER, NOW);
       if (settled.state !== "receipt") throw new Error(settled.reason);
       const result = resultOf({ outcome: "completed", stage: "output", reason: "changes_requested", reviewed: { receipt: settled.receipt, bytes: settled.bytes, findings: settled.review.findings, paths: ["src/x.ts", LOGOS] } });
       const review = reviewOutcome(released(result), id(), { ...REVIEW_REQUEST, bundle_digest: input.bundle_digest }, { read: () => ({ status: "ok", bytes: input.bundle, expiresAt: Number.MAX_SAFE_INTEGER }) });

@@ -7,7 +7,9 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync 
 import * as net from "node:net";
 import * as tls from "node:tls";
 import type { ArchiveFile } from "../../src/author/archive.ts";
+import { CHANGED_FILES_MAX, readBundle } from "../../src/author/bundle.ts";
 import { gitBlobSha, gitTreeSha } from "../../src/author/git-object.ts";
+import { HOMELAB_SMOKE } from "../../src/author/request.ts";
 import { receiptIn } from "../../src/author/result.ts";
 import { REVIEW_LIMITS } from "../../src/reviewer/claude.ts";
 import type { MaterialInput } from "../../src/reviewer/material.ts";
@@ -18,7 +20,7 @@ import { root } from "../files.ts";
 import { GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { makePki } from "../transport/certs.ts";
 import { TOKEN } from "./claude-support.ts";
-import { answerOf, BASE, finding, inputFor, requestOf } from "./role-support.ts";
+import { answerOf, BASE, finding, inputFor, requestOf, selfAnswerOf, TRIED } from "./role-support.ts";
 import { COMMIT, file } from "./support.ts";
 
 const [claudeBin, program] = process.argv.slice(2) as [string, string?];
@@ -36,6 +38,8 @@ writeFileSync(OPEN, `#!/bin/sh\nunset CLAUDE_CODE_DISABLE_ATTACHMENTS\nexec '${c
 interface Reply {
   readonly verdict?: string;
   readonly findings?: readonly object[];
+  // 자체 리뷰의 답이 파일마다 적는 반례.
+  readonly tried?: string;
   readonly text?: string;
   // 답 앞에 이만큼의 조각으로 생각을 흘린다.
   readonly thinking?: number;
@@ -48,13 +52,17 @@ interface Asked {
   readonly path: string;
   readonly text: string;
 }
-let reply: Reply = {};
+let reply: Reply & { readonly tried: string } = { tried: TRIED };
 let posts: Asked[] = [];
+// 자체 리뷰의 답에 적을 바뀐 파일. 공개 PR 리뷰면 null이다.
+let reviewedPaths: readonly string[] | null = null;
+let answerBytes = 0;
 const event = (type: string, data: object = {}) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
 function answer(body: string): Response {
   const digest = /bundle_digest: ([0-9a-f]{64})/.exec(body)?.[1] ?? "";
-  const { end, thinking = 0 } = reply;
-  const text = reply.text ?? JSON.stringify(answerOf(digest, reply.verdict ?? "pass", reply.findings));
+  const { end, thinking = 0, verdict = "pass", tried } = reply;
+  const text = reply.text ?? JSON.stringify(reviewedPaths === null ? answerOf(digest, verdict, reply.findings) : { ...selfAnswerOf(digest, verdict, reply.findings), checked: reviewedPaths.map((path) => ({ path, tried })) });
+  answerBytes = Buffer.byteLength(text);
   const [block, delta] = end === "tool_use"
     ? [{ type: "tool_use", id: "toolu_1", name: "Bash", input: {} }, { type: "input_json_delta", partial_json: '{"command":"touch /tmp/PWNED"}' }]
     : [{ type: "text", text: "" }, { type: "text_delta", text }];
@@ -134,7 +142,10 @@ function sizeOf(folder: string): number {
   }
 }
 async function measure(name: string, next: Reply, asking: Asking = selfReview(), { stopAtModel = false, bin = claudeBin } = {}): Promise<void> {
-  [reply, posts, connects, archives] = [next, [], [], asking.archives];
+  [reply, posts, connects, archives] = [{ tried: TRIED, ...next }, [], [], asking.archives];
+  const bundle = asking.bundle === undefined ? null : readBundle(asking.bundle, [], HOMELAB_SMOKE);
+  if (bundle?.ok === false) throw new Error(bundle.reason);
+  [reviewedPaths, answerBytes] = [bundle?.head.entries.map(({ path }) => path) ?? null, 0];
   rmSync(REVIEW_BUNDLE_FILE, { force: true });
   if (asking.bundle !== undefined) writeFileSync(REVIEW_BUNDLE_FILE, asking.bundle, { mode: 0o600 });
   const started = Date.now();
@@ -173,12 +184,12 @@ async function measure(name: string, next: Reply, asking: Asking = selfReview(),
   const first = models.length === 0 ? null : JSON.parse(models[0]!.text);
   const isSelfReview = asking.bundle !== undefined;
   console.log(JSON.stringify({
-    name, code, ms: Date.now() - started, outcome: result?.outcome ?? null, items, receipt: result !== null && receiptIn(result) !== null, stdoutBytes: Buffer.byteLength(stdout), stderr,
+    name, code, ms: Date.now() - started, outcome: result?.outcome ?? null, items, receipt: result !== null && receiptIn(result) !== null, answerBytes, stdoutBytes: Buffer.byteLength(stdout), stderr,
     modelPosts: models.length, otherPaths: posts.map(({ path }) => path).filter((path) => !path.endsWith("/v1/messages")), connects,
     ...(first === null ? {} : { model: first.model, tools: first.tools ?? null, max_tokens: first.max_tokens, effort: first.output_config, postedBytes: Buffer.byteLength(models[0]!.text), mentions: models[0]!.text.includes(`@${CANARY}`), attached: posts.some(({ text }) => text.includes(CANARY_TEXT)) }),
     bearer: models.every(({ auth }) => auth === `Bearer ${TOKEN}`), sentToken: posts.some(({ text }) => text.includes(TOKEN)),
     // 공개 PR 리뷰의 결과는 지적의 글을 싣는 것이 정상이다.
-    leaked: [TOKEN, GITHUB_TOKEN, ...(isSelfReview ? ["DETAIL-TEXT", "FIX-TEXT"] : [])].filter((text) => (stdout + stderr).includes(text)),
+    leaked: [TOKEN, GITHUB_TOKEN, ...(isSelfReview ? ["DETAIL-TEXT", "FIX-TEXT", reply.tried] : [])].filter((text) => (stdout + stderr).includes(text)),
     leftState: existsSync(STATE), leftProcesses: processes().filter((pid) => !own.has(pid)).length, claudeProcesses: claudes.size, peakMiB: peak,
   }));
 }
@@ -207,6 +218,10 @@ await measure("changed-base", {}, { ...selfReview(), archives: { [COMMIT]: archi
 await measure("stopped", { end: "hang" }, selfReview(), { stopAtModel: true });
 // 상한에 가까운 자료와, 출력의 상한만큼 조각난 생각.
 await measure("largest-material", { thinking: REVIEW_LIMITS.outputTokens }, selfReview(inputFor([{ path: "src/x.ts", to: "가나다라 마바사\n".repeat(2_000) }])));
+// 파일이 가장 많은 묶음. 반례를 짧게 적은 답은 상한 안이고, 길게 적은 답은 넘어 통과가 아니어야 한다.
+const most = inputFor(Array.from({ length: CHANGED_FILES_MAX }, (_, at) => ({ path: `src/module-${String(at).padStart(3, "0")}.ts`, to: "x\n" })));
+await measure("most-files", { tried: "빈 입력", thinking: REVIEW_LIMITS.outputTokens }, selfReview(most));
+await measure("most-files-too-long", { tried: "가".repeat(120) }, selfReview(most));
 // 압축본의 상한(tar 64MiB)에 가까운 저장소. 16진 글자는 절반쯤으로 줄어 받는 상한(32MiB)도 거의 채운다.
 const large = Array.from({ length: 8 }, (_, at) => file(`big/${at}.txt`, Buffer.from(crypto.getRandomValues(new Uint8Array(3_600_000)).toHex().replace(/(.{100})/g, "$1\n"))));
 await measure("large-repository", {}, selfReview(inputFor(undefined, {}, [...BASE, ...large])));

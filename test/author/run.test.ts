@@ -27,7 +27,7 @@ import { readText, root as repo } from "../files.ts";
 import { EMAIL, GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { makePki } from "../transport/certs.ts";
 import { SESSION, type Started, type Step } from "./fake-claude.ts";
-import { init, OUTPUT, result as resultLine } from "./stream-events.ts";
+import { calls, init, OUTPUT, result as resultLine } from "./stream-events.ts";
 import { file, folder, gz, START } from "./tar.ts";
 
 const TOKEN = "sk-ant-oat01-FAKE-role-token-Zq81Xv47Lm";
@@ -446,7 +446,7 @@ test("끝에서 끝까지: 부탁에서 고친 파일, 묶음, 맞는 영수증�
   mkdirSync(join(image, "usr/bin"), { recursive: true });
   for (const tool of ["bwrap", "socat", "git", "bash"]) program(join(image, "usr/bin", tool), "exit 0");
   const [script, notes, claudeBin] = [join(image, "script.json"), join(image, "notes.json"), join(image, "claude")];
-  const steps: Step[] = [{ line: init(SESSION) }, { write: "README.md", text: "hello 2\n" }, { write: "src/new.ts", text: "new\n" }, { line: resultLine(SESSION) }];
+  const steps: Step[] = [{ line: init(SESSION) }, { write: "README.md", text: "hello 2\n" }, { write: "src/new.ts", text: "new\n" }, { line: calls(SESSION, "StructuredOutput") }, { line: resultLine(SESSION) }];
   writeFileSync(script, JSON.stringify(steps));
   program(claudeBin, `exec '${process.execPath}' '${join(import.meta.dir, "fake-claude.ts")}' '${script}' '${notes}' "$@"`);
 
