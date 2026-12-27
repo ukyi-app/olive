@@ -365,9 +365,10 @@
 
 | 함수 | 하는 일 | 돌려주는 것 |
 |---|---|---|
-| `recordAccountFailure` | 상태나 거절 하나를 적는다. 계정·방식·역할은 실행 줄에 고정된 것을 쓴다 | `outcome`: `recorded`, `recorded_clock_doubt`, `settled`, `kept_locked`(아래 "적은 답"). 적지 못해도 장부를 고장으로 표시하지 않는다 |
+| `recordAccountFailure` | 상태나 거절 하나를 적는다. 계정·방식·역할은 실행 줄에 고정된 것을 쓴다 | `outcome`: `recorded`, `recorded_clock_doubt`, `settled`, `kept_locked`(아래 "적은 답"). 적지 못해도 장부를 고장으로 표시하지 않는다. `settlePick`이면 거절을 적는 트랜잭션에서, 이 장부를 열기 전에 한 그 역할의 수동 선택이 거절보다 늦게 찍혀 있으면 고른 때를 거절의 때로 낮춘다. `firstTry`는 다시 적는 실패를 처음 적으려 한 때와 그때의 `accountReleases`다: 저장된 해제와 성공이 앞날인지는 그때로 가르고, 그 뒤에 이 객체가 푼 것은 찍힌 때와 상관없이 그 실패보다 뒤의 해제다. `onePerRun`은 확정된 결과에서 온 실패다: 거절 줄(풀렸어도)이나 같은 상태로 막고 있는 줄에 같은 실행이 남아 있으면 때를 견주지 않고 `settled`다 |
 | `recordAccountSuccess` | 성공보다 앞선 시각 상태를 지우고 마지막 성공 때를 적는다 | `outcome`: `cleared`, `nothing_to_clear`, `kept_locked`. 적지 못해도 장부를 고장으로 표시하지 않는다 |
 | `releaseAccountLock`, `releaseAccountWait` | 관리자의 해제. 잠금 하나, 역할의 대기 하나 | `released`. 풀 것이 없었으면 거짓 |
+| `accountReleases` | 이 장부를 연 뒤에 커밋한 해제의 수. 메모리의 값이다 | 장부를 읽지 못해도 답한다. 다시 열면 0부터다 |
 | `setAccountPick`, `clearAccountPick` | 수동 선택을 넣고 되돌린다 | `clearAccountPick`은 `cleared` |
 | `setAccountGrant`, `accountGrant` | 지급 예정을 넣고 읽는다 | 읽기는 값이나 `null` |
 | `accountCandidates` | `chooseCandidate`의 `accounts`와 `manual` | 등록 목록에 없는 계정의 줄은 `enabled: false`로 싣는다 |
@@ -381,7 +382,7 @@
   - 시각이 있는 상태는 마지막 성공보다 이르면 적히지 않는다. 같은 때의 성공과 실패는 실패가 남는다.
 - **시각이 있는 상태가 겹치면 더 늦게까지 막는 쪽이 남는다**(`limited`끼리, 그리고 `spend_limited`·`held`·`exhausted`의 모든 짝). 상태, 까닭, 실행, 확인 때는 그쪽의 것이다: 보이는 까닭이 확인 때를 설명해야 한다. 본 때(`failed_at`)만 가장 늦은 실패의 것이라, 두 실패 사이의 성공은 상태를 지우지 못한다.
 - **함정, 겹친 뒤의 늦은 성공:** 긴 한도, 성공, 짧은 한도의 차례로 일어났는데 성공이 마지막에 적히면 긴 한도의 확인 때가 남는다. 한 줄에는 겹친 실패가 하나만 남기 때문이고, 더 오래 막는 쪽이다.
-- **앞날로 적힌 해제나 성공은 믿지 않는다.** 시계가 튄 동안 적힌 것이면 그 뒤의 진짜 실패와 풀린 실패의 되풀이를 가를 수 없다. 버리면 잠가야 할 계정이 열린 채 아무도 모르므로, 적고 `recorded_clock_doubt`로 답한다. 되풀이였으면 관리자가 한 번 더 푼다.
+- **앞날로 적힌 해제나 성공은 믿지 않는다.** 시계가 튄 동안 적힌 것이면 그 뒤의 진짜 실패와 풀린 실패의 되풀이를 가를 수 없다. 버리면 잠가야 할 계정이 열린 채 아무도 모르므로, 적고 `recorded_clock_doubt`로 답한다. 되풀이였으면 관리자가 한 번 더 푼다. `onePerRun`으로 되풀이임을 아는 실패는 여기까지 오지 않는다.
 - **시계가 멈춘 동안(실패의 때, 푼 때, 지금이 모두 같음)의 실패도 적고 `recorded_clock_doubt`로 답한다.** 공유 시계는 벽시계가 물러나면 따라잡을 때까지 같은 때를 내서 해제 뒤의 새 실패와 되풀이를 가를 수 없다. 대가로 그동안에는 이미 푼 실패의 되풀이도 다시 잠그고, 시계가 다시 간 뒤 한 번 더 풀면 끝난다. 잠금과 역할의 대기가 같다.
 - **읽지 못하는 줄이 하나라도 있으면 읽기 전체가 `{ known: false, reason: "corrupt" }`이고 장부는 고장이다**(고장을 표시하지 않는 `peekAccounts`, `recordAccountFailure`, `recordAccountSuccess`는 까닭만 낸다). 건너뛰면 막힌 계정이 쓸 수 있는 것으로 보인다. 판 20 전의 장부도 빈 상태가 아니라 오류다.
 - **함정, 소진:** `exhausted`는 까닭의 이름이 없어 `cause`가 `NULL`이다. 까닭의 이름을 더하려면 `accounts.ts`의 짝 목록과 다음 판의 CHECK를 함께 고친다.

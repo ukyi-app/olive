@@ -70,7 +70,7 @@ interface Over {
   gate?: ReturnType<AccountPorts["gate"]> | AccountPorts["gate"];
   restored?: boolean;
   alive?: boolean;
-  switching?: boolean;
+  switches?: AccountPorts["switches"];
   ledger?: Partial<AccountPorts["ledger"]>;
 }
 function desk(ledger: Ledger, base: Over = {}) {
@@ -95,7 +95,7 @@ function desk(ledger: Ledger, base: Over = {}) {
     const ports = {
       ledger: { setAccountPick: write("setAccountPick"), clearAccountPick: write("clearAccountPick"), releaseAccountLock: write("releaseAccountLock"), releaseAccountWait: write("releaseAccountWait"), peekAccounts: () => ledger.peekAccounts(), ...o.ledger },
       registry: o.registry ?? registryOf(),
-      switching: o.switching ?? false,
+      switches: o.switches ?? (() => false),
       floor: o.floor ?? (() => o.at ?? NOW),
       gate: typeof o.gate === "function" ? o.gate : () => o.gate ?? "open",
       note: (note: AccountNote) => notes.push(note),

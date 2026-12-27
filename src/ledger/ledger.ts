@@ -2454,6 +2454,8 @@ interface AdmitChecked {
 
 // 그 실행이 앉은 자리. 세션 실행에는 역할이 없다.
 const seatOfRun = (row: RunRow): string => (row.kind === "session" ? "orchestrator" : (row.role ?? ""));
+// 관리자의 해제 하나가 푸는 자리. 역할이 없으면 계정과 방식의 잠금, 있으면 그 역할의 대기다.
+const releaseKey = ({ account, method, seat = "" }: { account: string; method: string; seat?: string }): string => `${account}/${method}/${seat}`;
 
 type WriteMode = "start" | "new" | "continue" | "aside";
 
@@ -2522,6 +2524,11 @@ export class Ledger {
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
   readonly #openId: string;
+  // 이 장부를 연 뒤에 관리자가 계정을 고른 역할.
+  readonly #pickedSeats = new Set<string>();
+  // 이 장부를 연 뒤에 커밋한 관리자의 해제의 수와, 잠금과 대기마다 마지막 해제가 몇 번째였는지. 다시 적는 실패와 해제의 앞뒤를 시계 없이 가른다.
+  #accountReleases = 0;
+  readonly #releasedAs = new Map<string, number>();
   // 어느 세션에도 넣지 않고 지나간 것이 확실한 입력의 순번(setProcessedSeq의 unsettled). 장부에는 넣은 것과 지나간 것을 가르는 칸이 없어 이 열기
   // 동안만 안다. 다시 연 장부는 지나간 입력도 넣은 것으로 세어 닫는 쪽으로 틀린다.
   readonly #passedOver = new Set<number>();
@@ -6851,13 +6858,32 @@ export class Ledger {
   }
 
   // 판정이 남긴 상태 하나를 그 실행의 계정에 적는다. outcome의 뜻은 AccountFailureOutcome에 있다. 실패해도 장부를 고장으로 표시하지 않는다(aside).
-  recordAccountFailure(input: accounts.AccountFailureInput): { ok: true; outcome: accounts.AccountFailureOutcome } | Refused {
+  // settlePick이면 이 장부를 열기 전에 한 수동 선택이 그 거절을 넘지 못하게 함께 낮춘다. 다시 뜨면 시계의 하한이 0부터라, 그 선택의 때는 뒤의
+  // 거절보다 늦게 찍혀 있을 수 있다.
+  // firstTry는 다시 적는 실패를 처음 적으려 한 때다. 그 뒤에 이 객체가 푼 것은 늘 그 실패보다 뒤의 해제이고, 나머지는 그때의 시계로 가른다.
+  // onePerRun은 확정된 결과에서 온 실패다. 결과는 실행마다 하나만 확정되므로, 줄에 남은 같은 실행의 실패는 때가 달라도 되풀이다. 턴이 여럿인 세션에는 넘기지 않는다.
+  recordAccountFailure(
+    input: accounts.AccountFailureInput,
+    { settlePick = false, firstTry, onePerRun = false }: { readonly settlePick?: boolean; readonly firstTry?: accounts.AccountFirstTry; readonly onePerRun?: boolean } = {},
+  ): { ok: true; outcome: accounts.AccountFailureOutcome } | Refused {
     const failure = accounts.failureInput(input);
     return this.#write("account_failure", "aside", () => {
       const run = this.#runAccount(failure.runId);
       if (!accounts.failureFitsRun(failure, run)) throw new Refuse("reference_mismatch");
-      return { ok: true as const, outcome: accounts.recordFailure(this.#db, run, failure) };
+      const released = this.#releasedAs.get(releaseKey(failure.block.state === "waiting" ? run : { account: run.account, method: run.method })) ?? 0;
+      const retry = firstTry === undefined ? {} : { judgedAt: firstTry.at, releasedSince: released > firstTry.releases };
+      return { ok: true as const, outcome: accounts.recordFailure(this.#db, run, failure, { pickIsOlder: settlePick && !this.#pickedSeats.has(run.seat), onePerRun, ...retry }) };
     });
+  }
+
+  // 이 장부를 연 뒤에 커밋한 관리자의 해제의 수. 메모리의 값이라 장부를 읽지 못할 때도 답한다.
+  accountReleases(): number {
+    return this.#accountReleases;
+  }
+
+  #noteRelease<T extends { ok: true; released: boolean } | Refused>(target: { account: string; method: string; seat?: string }, written: T): T {
+    if (written.ok && written.released) this.#releasedAs.set(releaseKey(target), (this.#accountReleases += 1));
+    return written;
   }
 
   // 그 실행의 실제 일이 성공했다. outcome의 뜻은 AccountSuccessOutcome에 있다. 막는 쪽이 아니라 여는 쪽이라 실패한 장부에는 적지 않는다. 적다가
@@ -6871,21 +6897,23 @@ export class Ledger {
   // 관리자의 해제 둘. released가 거짓이면 그 잠금이나 대기가 없었다.
   releaseAccountLock(input: { account: string; method: accounts.AccountMethod; now: number }): { ok: true; released: boolean } | Refused {
     const lock = accounts.lockInput(input);
-    return this.#write("account_release", "new", () => ({ ok: true as const, released: accounts.releaseLock(this.#db, lock) }));
+    return this.#noteRelease({ account: lock.account, method: lock.method }, this.#write("account_release", "new", () => ({ ok: true as const, released: accounts.releaseLock(this.#db, lock) })));
   }
 
   releaseAccountWait(input: { account: string; method: accounts.AccountMethod; seat: accounts.AccountSeat; now: number }): { ok: true; released: boolean } | Refused {
     const wait = accounts.waitInput(input);
-    return this.#write("account_release", "new", () => ({ ok: true as const, released: accounts.releaseWait(this.#db, wait) }));
+    return this.#noteRelease(wait, this.#write("account_release", "new", () => ({ ok: true as const, released: accounts.releaseWait(this.#db, wait) })));
   }
 
   // 역할마다 하나라 앞 선택을 바꾼다.
   setAccountPick(input: accounts.AccountPickInput): { ok: true } | Refused {
     const pick = accounts.pickInput(input);
-    return this.#write("account_pick", "new", () => {
+    const written = this.#write("account_pick", "new", () => {
       accounts.setPick(this.#db, pick);
       return { ok: true as const };
     });
+    if (written.ok) this.#pickedSeats.add(pick.seat);
+    return written;
   }
 
   // 자동 순서로 되돌린다. cleared가 거짓이면 선택이 없었다.
