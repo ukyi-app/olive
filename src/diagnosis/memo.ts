@@ -4,7 +4,7 @@ import { canonicalJson, limits as contract, type Result } from "../contract/v1/i
 import { echoesCredential } from "../claude/credential-echo.ts";
 import { isKoreanProse } from "../secret-scan/headers.ts";
 import { MARK, withoutMarks } from "../secret-scan/mark.ts";
-import { residue, scanText, withoutInvisible } from "../secret-scan/scan.ts";
+import { residue, scanSpans, scanText, type Span, withoutInvisible } from "../secret-scan/scan.ts";
 import type { Verdict } from "../supervisor/accounts/judge.ts";
 import { failureItem } from "./failure.ts";
 import type { Limits, Stop } from "./limits.ts";
@@ -224,26 +224,28 @@ const clip = (line: Line, max: number): Line => {
   return chars.length <= max ? line : [...slice(line, 0, chars.slice(0, max - CUT.length).join("").length), code(CUT)];
 };
 
-const INSERTED = new RegExp(`(${MARK}|${WITHHELD})`);
-// masked는 비밀 검사가 line의 몇 자리를 표시로 바꾼 글이다. 검사는 글만 돌려주므로 남은 글에 쓴 쪽을 다시 붙인다. 자리를 짚지 못하면 null이다.
-function relabel(line: Line, masked: string): Line | null {
-  // 가린 글에서는 보이지 않는 글자도 빠진다.
-  const base = masked === plain(line) ? line : line.map(({ from, text }) => piece(from, withoutInvisible(text)));
-  const text = plain(base);
-  const single = new Set(line.map(({ from }) => from)).size === 1;
-  const parts = masked.split(INSERTED);
+// spans(plain(line)의 자리)를 표시로 바꾼다. 표시가 여러 조각에 걸치면 시작한 조각의 자리에 한 번 넣는다.
+function masked(line: Line, spans: readonly Span[]): Line {
   const out: Piece[] = [];
+  let next = 0;
   let at = 0;
-  for (const [index, part] of parts.entries()) {
-    const inserted = index % 2 === 1;
-    const start = inserted ? at : index === parts.length - 1 ? text.length - part.length : text.indexOf(part, at);
-    const found = start >= at && text.startsWith(part, start);
-    if (!inserted && !single && !found) return null;
-    out.push(...(inserted ? [piece("mark", part)] : single ? [piece(line[0]!.from, part)] : slice(base, start, start + part.length)));
-    if (found) at = start + part.length;
+  for (const { from, text } of line) {
+    const end = at + text.length;
+    let kept = at;
+    for (let span = spans[next]; span !== undefined && span.start < end; span = spans[next]) {
+      if (span.start >= at) out.push(piece(from, text.slice(kept - at, span.start - at)), piece(span.kind === "invisible" ? from : "mark", span.mark));
+      kept = Math.min(span.end, end);
+      if (span.end > end) break;
+      next += 1;
+    }
+    out.push(piece(from, text.slice(kept - at)));
+    at = end;
   }
-  return out;
+  return out.filter(({ text }) => text !== "");
 }
+// 앞서 가린 글을 다시 읽으면 표시도 모델의 글로 들어온다. 모델이 흉내 낸 표시와는 갈리지 않아 둘 다 표시로 본다.
+const WRITTEN_MARK = new RegExp(`(${MARK}|${WITHHELD})`);
+const withMarks = (line: Line): Line => line.flatMap(({ from, text }) => text.split(WRITTEN_MARK).flatMap((part, at) => (part === "" ? [] : [piece(at % 2 === 1 ? "mark" : from, part)])));
 
 // 결과가 되기 전의 메모.
 interface Item {
@@ -333,8 +335,9 @@ export function buildResult(input: MemoInput): Result {
     const line = flatten(raw);
     const text = plain(line);
     if (text === "") return [];
-    const scanned = carries([text]) ? null : scanText(text);
-    return (scanned === null || scanned.verdict === "blocked" ? null : relabel(line, scanned.text)) ?? [piece("mark", WITHHELD)];
+    if (carries([text])) return [piece("mark", WITHHELD)];
+    const { result, spans } = scanSpans(text);
+    return result.verdict === "blocked" ? [piece("mark", WITHHELD)] : withMarks(masked(line, spans));
   };
   const cleanText = (text: string) => plain(clean([piece("model", text)]));
   const text = visible
