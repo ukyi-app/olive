@@ -4,7 +4,7 @@
 
 **기본은 꺼짐이다.** 작업자 도구가 이어진 감독에서 설정(`OLIVE_PULL_REVIEW_*` 둘)과 등록표의 활성 리뷰 실행기(역할 표의 대상 `reviewer`)가 모두 있을 때만 켜진다. 작성과 자체 리뷰가 꺼져 있어도 켤 수 있고, 자체 리뷰를 켠 채 이것만 끌 수 있다. 꺼진 감독에서 두 칸은 모르는 칸이고 현관에 묻지 않는다.
 
-**아직 켜지 않는다. 역할 표가 리뷰의 자격 방식을 비워 두었다**(`src/supervisor/roles/policy.ts`). 켜도 접수가 `account_not_allowed`로 끝난다.
+리뷰의 자격은 구독 하나다(`src/supervisor/roles/policy.ts`). 환경이 없어도 관리 통로의 계정 명령은 `pr_review` 역할을 보인다(`review-assign.md`의 첫머리).
 
 ## 흐름
 
@@ -27,7 +27,7 @@ start_worker {role: "pr_review", repository: "<소유 계정/저장소>", number
 |---|---|
 | `unknown_field`, `forbidden_field`, `malformed_argument` | 인자의 꼴 |
 | `origin_not_allowed` | 관리자의 말이 아니다(경보가 만든 입력) |
-| `account_not_allowed` | 지금 계정으로는 리뷰를 돌릴 수 없다 |
+| `account_not_allowed` | 접수가 받은 계정 목록이 구독 하나가 아니다. `OLIVE_ACCOUNT_NAME`이 없는 감독에서는 부탁이 접수까지 오지 않아 이 거절이 나지 않는다(`review-assign.md` "켜기"의 1) |
 | `pull_not_named` | 관리자의 말에 적힌 PR 하나와 인자가 다르다. 현관에 PR을 묻지 않았다(아래 "관리자가 말한 PR만 맡는다") |
 | `retry_conflict` | 이 입력에서 다른 PR을 이미 부탁했다 |
 | 현관의 여덟 이름(`PULL_UNAVAILABLE_REASONS`) | 현관이 PR을 고정하지 못했다. 뜻은 `src/contract/v2/pulls.ts`에 있다. **다시 물어도 되는 것은 `pull_changed`와 `read_failed`뿐이다**(`PULL_RETRYABLE`) |
@@ -72,7 +72,7 @@ start_worker {role: "pr_review", repository: "<소유 계정/저장소>", number
 - **snapshot digest는 리뷰할 변경의 이름이다**(역할의 `changeDigest`: 저장소, 번호, 두 커밋과 트리의 SHA-256).
 - **작업자 자리는 하나다.** 도는 동안 다른 작업자가 기다리고, 이것도 앞의 작업자를 기다린다.
 - **기한은 역할이 내놓은 상한(`src/reviewer/pull-limits.ts`의 `PULL_LIMITS`, 20분)보다 길어야 하고 22분(`1320000`)을 권한다.** 짧으면 끝까지 간 리뷰의 결과를 실행기가 버린다.
-- **예산은 예약량이고 관리자 입력의 한도에만 더한다.** 역할은 토큰의 상한을 내놓지 않아, 감독은 양의 정수인지만 본다.
+- **예산은 예약량이고 관리자 입력의 한도에만 더한다.** 자체 리뷰와 같은 하한(100,000토큰, `REVIEW_RUN_TOKENS_MIN`)보다 작으면 감독이 91로 끝난다. 자료의 상한과 답의 상한이 자체 리뷰와 같다(수는 `review-assign.md` "예산").
 
 ## 결과
 
@@ -102,13 +102,13 @@ start_worker {role: "pr_review", repository: "<소유 계정/저장소>", number
 
 ## 켜기
 
-**자격 방식이 정해진 뒤의 차례다. 실행기가 감독의 설정보다 먼저다:** 4를 마치기 전에 5로 가면 부탁마다 리뷰 없이 닫힌다.
+**실행기가 감독의 설정보다 먼저다:** 4를 마치기 전에 5로 가면 부탁마다 리뷰 없이 닫힌다.
 
 1. **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 보는 법은 README "감독을 다시 띄우기 전에"에 있다.
-2. 현관에서 PR 고정 조회, 리뷰할 저장소의 정책, **PR 리뷰의 게시**를 켠다. 앞의 둘이 꺼져 있으면 부탁이 `not_configured`나 `repository_not_allowed`로 끝나고, 게시가 꺼져 있으면 리뷰는 끝나지만 PR에 달리지 않는다. 게시만 따로 끄는 값은 감독에 없다.
+2. **리뷰에 쓸 계정을 본다**(`review-assign.md` "켜기"의 1): 고정 계정이 있고, 중계가 쓰는 계정의 추가 과금이 꺼져 있어야 한다. 고정 계정이 없으면 기동 기록에 `session_policy_missing`(`accounts: 0`)이 남고 5의 `pull_review_tools`가 `linked: false`다. 그다음 현관에서 PR 고정 조회, 리뷰할 저장소의 정책, **PR 리뷰의 게시**를 켠다. 앞의 둘이 꺼져 있으면 부탁이 `not_configured`나 `repository_not_allowed`로 끝나고, 게시가 꺼져 있으면 리뷰는 끝나지만 PR에 달리지 않는다. 게시만 따로 끄는 값은 감독에 없다.
 3. 감독 이미지와, **새 본체 이미지를 인자 없이** 올린다.
 4. **리뷰 실행기의 이미지를 새 판으로 올린 뒤, 역할 프로필의 `inputFile`을 `"bundle_or_pull_request"`로 바꾸고 다시 띄운다.** 순서를 바꾸면 앞 판의 실행기가 82로 뜨지 않는다. 자체 리뷰는 이 값에서도 그대로 돈다. 등록표에 대상 `reviewer`의 활성 `pr_review` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다. 자체 리뷰와 같은 실행기 하나를 쓴다.
-5. `OLIVE_PULL_REVIEW_ASSIGN_DEADLINE_MS`와 `OLIVE_PULL_REVIEW_RUN_TOKENS`를 넣고 기록 `pull_review_tools`의 `linked`와 `publication_tool`의 `pullReviews`가 `true`인지 본다.
+5. `OLIVE_PULL_REVIEW_ASSIGN_DEADLINE_MS`와 `OLIVE_PULL_REVIEW_RUN_TOKENS`(100,000 이상)를 넣고 기록 `pull_review_tools`의 `linked`와 `publication_tool`의 `pullReviews`가 `true`인지 본다.
 6. 본체 init의 맨 끝 인자로 `pull-review`를 준다(`src/body/config.ts`). 기한을 25분 이상으로 정했으면 본체가 더 묻는 횟수(`PULL_ASK_MORE`)도 함께 올린다.
 
 ## 끄기
@@ -121,6 +121,6 @@ start_worker {role: "pr_review", repository: "<소유 계정/저장소>", number
 4. **관리 명령 `runs`에 `role`이 `pr_review`이고 `state`가 `queued`인 줄이 0건인지 본다**(목록이 나오고 `truncated`가 `false`일 때만 믿는다). 있으면 이미지를 되돌리지 않고 기다린다. **함정:** 이 목록은 두 리뷰를 가르지 않는다. 자체 리뷰가 켜져 있으면 그 대기 줄도 보이므로, 자체 리뷰의 줄까지 0이 될 때 되돌린다.
 5. **관리 명령 `holds`의 `runs`와 `slotHolds`에 `executor/pr_review/`로 시작하는 `executorId`가 없는지 본다**(`truncated`가 `false`일 때만 믿는다).
 6. 자체 리뷰도 쓰지 않으면 등록표의 리뷰 줄과 실행기를 내린다. 실행기를 앞 판으로 되돌릴 때는 **프로필의 `inputFile`을 `"bundle"`로 먼저 되돌린다**: 앞 판은 새 값을 몰라 82로 뜨지 않는다.
-7. **감독 이미지를 되돌린다.** 배정 전 부탁은 앞 이미지에 남을 수 있지만 자리를 쥐지 않는다. **함정:** 만료 전에 다시 켜면 그 부탁이 배정될 수 있다.
+7. **감독 이미지를 되돌린다.** 등록 설정 파일의 `orders`에 `pr_review` 줄이 있으면 먼저 뺀다(`review-assign.md` "끄기"의 6). 배정 전 부탁은 앞 이미지에 남을 수 있지만 자리를 쥐지 않는다. **함정:** 만료 전에 다시 켜면 그 부탁이 배정될 수 있다.
 
 종단 시험은 `test/e2e/pull-review-roundtrip.test.ts`다. 접수부터 실제 실행기와 역할의 차례를 지나 본체의 답과 현관이 받는 후보의 내용까지 보고, GitHub와 모델과 현관만 가짜다.

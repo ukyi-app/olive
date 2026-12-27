@@ -4,15 +4,17 @@ import { describe, expect, test } from "bun:test";
 import { readBundle } from "../../../src/author/bundle.ts";
 import { HOMELAB_SMOKE } from "../../../src/author/request.ts";
 import { canonicalJson, type Envelope, executorName, type Result, sealEnvelope } from "../../../src/contract/v1/index.ts";
+import { REVIEW_LIMITS } from "../../../src/reviewer/claude.ts";
 import { FINDINGS_MAX, RECEIPT_FORMAT, REQUEST_MAX_CHARS, RULES_REVISION } from "../../../src/reviewer/instructions.ts";
 import { REVIEWER } from "../../../src/reviewer/model.ts";
 import { readReviewRequest } from "../../../src/reviewer/request.ts";
 import { resultOf } from "../../../src/reviewer/result.ts";
 import { settleReview } from "../../../src/reviewer/review.ts";
+import type { AccountRef } from "../../../src/supervisor/accounts/fixed.ts";
 import { type AssignLoopPorts, assignAndStartTick } from "../../../src/supervisor/dispatch/assign-loop.ts";
 import type { BundleClaim } from "../../../src/supervisor/dispatch/bundle-send.ts";
 import { resendTick } from "../../../src/supervisor/dispatch/resend.ts";
-import { publicationWork, REVIEW_DEADLINE_MIN_MS, reviewFromEnv, reviewPort, reviewSettingsFit, withReview } from "../../../src/supervisor/runtime/review-assign.ts";
+import { publicationWork, REVIEW_DEADLINE_MIN_MS, REVIEW_RUN_TOKENS_MIN, reviewFromEnv, reviewPort, reviewSettingsFit, withReview } from "../../../src/supervisor/runtime/review-assign.ts";
 import type { AuthorChange } from "../../../src/supervisor/scheduler/author-result.ts";
 import { releaseResult } from "../../../src/supervisor/scheduler/result-release.ts";
 import { briefPlace, resultBody } from "../../../src/supervisor/scheduler/result-store.ts";
@@ -161,16 +163,15 @@ describe("접수", () => {
   });
 });
 
-test("접수의 판단: 관리자의 말이고 계정 하나로 정해질 때만 받고, 역할 표의 방식이 빈 지금은 계정이 있어도 거절한다", () => {
+test("접수의 판단: 관리자의 말이고 구독 계정 하나로 정해질 때만 받는다. 계정이 없거나, 둘이거나, API 키면 거절한다", () => {
   const [admin, alert, odd] = [id(), id(), id()];
   const inputs = [[admin, "admin"], [alert, "alert"], [odd, "모르는 출처"]].map(([requestId, source]) => ({ requestId, source }));
   const ledger = { listInputs: () => ok(inputs), listRuns: () => ok([]), slotHolds: () => ok([]) } as never;
   const originOf = (source: string) => (source === "admin" || source === "alert" ? source : undefined);
   const account = { account: "acct-a", method: "subscription" } as const;
-  const port = (selectAccount?: () => { kind: "fixed"; account: typeof account }) => reviewPort(ledger, () => ({ status: "unknown" }) as never, { originOf, accounts: [account], ...(selectAccount === undefined ? {} : { selectAccount }) });
-  const open = port(() => ({ kind: "fixed", account }));
-  expect([admin, alert, odd, id()].map((asked) => open.admit(asked))).toEqual([ok("allowed"), ok("origin_not_allowed"), { known: false }, { known: false }]);
-  expect(port().admit(admin)).toEqual(ok("account_not_allowed"));
+  const port = (accounts: readonly AccountRef[]) => reviewPort(ledger, () => ({ status: "unknown" }) as never, { originOf, accounts });
+  expect([admin, alert, odd, id()].map((asked) => port([account]).admit(asked))).toEqual([ok("allowed"), ok("origin_not_allowed"), { known: false }, { known: false }]);
+  for (const accounts of [[], [account, { ...account, account: "acct-b" }], [{ ...account, method: "api_key" }]] as const) expect(port(accounts).admit(admin), JSON.stringify(accounts)).toEqual(ok("account_not_allowed"));
 });
 
 describe("시작과 다시 내기", () => {
@@ -398,14 +399,17 @@ describe("결과", () => {
   });
 });
 
-test("설정: 둘 다 있거나 둘 다 없어야 하고 기한은 20분을 넘어야 한다. 한도에는 리뷰 하나만큼 더한다", () => {
+test("설정: 둘 다 있거나 둘 다 없어야 하고 기한은 20분을 넘고 예산은 하한 이상이어야 한다. 한도에는 리뷰 하나만큼 더한다", () => {
   const env = (deadline?: string, tokens?: string) => reviewFromEnv({ OLIVE_REVIEW_ASSIGN_DEADLINE_MS: deadline, OLIVE_REVIEW_RUN_TOKENS: tokens });
   expect(env()).toEqual({ ok: true, value: null });
   expect(env("1500000")).toEqual({ ok: false, name: "OLIVE_REVIEW_RUN_TOKENS", problem: "missing" });
   expect(env(String(REVIEW_DEADLINE_MIN_MS), "1000")).toEqual({ ok: false, name: "OLIVE_REVIEW_ASSIGN_DEADLINE_MS", problem: "invalid" });
-  expect(env("1500000", "0")).toMatchObject({ name: "OLIVE_REVIEW_RUN_TOKENS", problem: "invalid" });
-  expect(env("1500000", "1000")).toEqual({ ok: true, value: { assignDeadlineMs: 1_500_000, runTokens: 1_000 } });
-  expect(reviewSettingsFit({ assignDeadlineMs: 1_500_000, runTokens: 1 }, Number.MAX_SAFE_INTEGER)).toBe(false);
+  for (const low of ["0", "1000", "99999"]) expect(env("1500000", low), low).toEqual({ ok: false, name: "OLIVE_REVIEW_RUN_TOKENS", problem: "invalid" });
+  expect(env("1500000", "100000")).toEqual({ ok: true, value: { assignDeadlineMs: 1_500_000, runTokens: 100_000 } });
+  const fits = (runTokens: number, adminTokens = 0) => reviewSettingsFit({ assignDeadlineMs: 1_500_000, runTokens }, adminTokens);
+  expect([fits(99_999), fits(100_000), fits(Number.NaN), fits(100_000, Number.MAX_SAFE_INTEGER)]).toEqual([false, true, false, false]);
+  // 역할이 한 번에 쓸 수 있는 양보다 작게 예약하지 않는다.
+  expect(REVIEW_RUN_TOKENS_MIN).toBeGreaterThanOrEqual(REVIEW_LIMITS.tokens);
   const base = { assignment: {} as never, accounts: [], plans: [], queue: { alertMaxWaitMs: 1, requestBudget: { admin: 10, alert: 7 } }, originOf: () => undefined };
   const { plans, queue } = withReview(base, { assignDeadlineMs: 1_500_000, runTokens: 100 });
   expect([plans, queue.requestBudget]).toEqual([[{ role: "pr_review", snapshotDigest: null, budgetLeft: 100, runDurationMs: 1_500_000 }], { admin: 110, alert: 7 }]);
