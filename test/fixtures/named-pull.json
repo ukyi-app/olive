@@ -217,5 +217,12 @@
   { "said": "https://github.com/example-org/example-app/pull/12?w=1를 3번 파일만", "read": { "state": "one", "pull": { "owner": "example-org", "repo": "example-app", "number": 12 } } },
   { "said": "https://github.com/example-org/example-app/pull/12#issuecomment-345", "read": { "state": "one", "pull": { "owner": "example-org", "repo": "example-app", "number": 12 } } },
   { "said": "example-org/example-app#12 말고 https://github.com/example-org/other\\pull/new", "read": { "state": "unclear" } },
-  { "said": "example-org/example-app#12 말고 https://github.com/example-org/other/pull\\new", "read": { "state": "unclear" } }
+  { "said": "example-org/example-app#12 말고 https://github.com/example-org/other/pull\\new", "read": { "state": "unclear" } },
+  { "said": "example-org/example-app#12 말고 #\ud83d\udd1f번 리뷰해 줘", "read": { "state": "unclear" } },
+  { "said": "https://github.com/example-org/example-app/pull/12 말고 #\ud83d\udd1f번 리뷰해 줘", "read": { "state": "unclear" } },
+  { "said": "example-org/example-app#12 말고 #\ud83d\udcaf번 리뷰해 줘", "read": { "state": "unclear" } },
+  { "said": "https://github.com/example-org/example-app/pull/12 말고 #\ud83d\udcaf번 리뷰해 줘", "read": { "state": "unclear" } },
+  { "said": "example-org/example-app#12 말고 pull/\ud83d\udd1f 리뷰해 줘", "read": { "state": "unclear" } },
+  { "said": "example-org/example-app#12 말고 pull/\ud83d\udcaf 리뷰해 줘", "read": { "state": "unclear" } },
+  { "said": "## \ud83d\udd59 리뷰 요청\nexample-org/example-app#12", "read": { "state": "one", "pull": { "owner": "example-org", "repo": "example-app", "number": 12 } } }
 ]
