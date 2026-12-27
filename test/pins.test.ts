@@ -41,7 +41,7 @@ test("pins: Dockerfile의 oven/bun 기반 이미지는 slim·distroless 둘이�
   expect(variants).toEqual(["slim", "distroless"]);
 });
 
-test("pins: 저장소에 둔 라이선스 글은 지금 쓰는 Bun과 Codex의 판의 것뿐이고, 재어 둔 sha256과 같은 바이트다", async () => {
+test("pins: 저장소에 둔 라이선스 글은 지금 쓰는 Bun의 판의 것뿐이고, 재어 둔 sha256과 같은 바이트다", async () => {
   const files = await list("images/licenses/**/*");
   const measured = await Promise.all(files.map(async (path) => [path, new Bun.CryptoHasher("sha256").update(await Bun.file(join(root, path)).bytes()).digest("hex")]));
   expect(Object.fromEntries(measured), 'README "버전 고정"의 라이선스 글 순서대로 새 태그의 글을 받고 test/images/licenses.ts의 해시를 고친다').toEqual(LICENSE_TEXTS);

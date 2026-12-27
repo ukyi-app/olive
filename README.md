@@ -132,16 +132,17 @@ podman build -f images/author/Containerfile .
 
 ## 자체 리뷰 역할 이미지
 
-자체 리뷰 역할 컨테이너가 쓸 이미지다. **아직 배포하지 않는다:** 쓰는 차트가 없어 PR에서 짓고 검사하기만 하고 레지스트리에 올리지 않는다(`.github/workflows/reviewer-image.yaml`). 프로그램과 프로필의 설명은 `src/reviewer/role.md`에 있다. **이 이미지로는 리뷰가 돌지 않는다:** 프로그램은 Claude Code를 띄우는데 이미지에는 그것을 붙일 `/opt/claude`가 없고 부르지 않는 Codex만 있다.
+자체 리뷰 역할 컨테이너가 쓸 이미지다. **아직 배포하지 않는다:** 쓰는 차트가 없어 PR에서 짓고 검사하기만 하고 레지스트리에 올리지 않는다(`.github/workflows/reviewer-image.yaml`). 프로그램과 프로필의 설명은 `src/reviewer/role.md`에 있다. 공개 PR 리뷰도 같은 프로그램과 이미지를 쓴다.
 
 ```bash
 podman build -f images/reviewer/Containerfile .
 ```
 
-- **들이는 것:** `/opt/olive/olive-reviewer`, Codex(`/opt/codex/codex`)와 그 LICENSE·NOTICE. Claude Code와 달리 Apache-2.0이라 이미지에 넣고, 압축본과 푼 파일을 해시로 대조한다.
-- **들이지 않는 것:** 셸, bun, git, 다른 실행 도구, `/etc/codex`.
+- **기반:** 진단 이미지와 같다. bun을 지운 distroless의 파일만 `scratch`로 옮긴다.
+- **들이는 것:** `/opt/olive/olive-reviewer`(root 소유 0555), Bun의 저작권 글.
+- **들이지 않는 것:** Claude Code 배포본(`/opt/claude`는 붙일 자리다. glibc용 `linux-x64`), 관리 설정(`/etc/claude-code`가 있으면 리뷰가 멈춘다), 셸, bun, git, bwrap, 다른 모델의 실행 도구.
 - **사용자와 쓰기:** 비root uid·gid **10002**. 이 uid가 쓸 수 있는 곳은 이미지에 없다. 파드가 `/tmp`에 메모리 볼륨을 붙인다. 루트 파일시스템은 읽기 전용 전제다.
-- **빌드가 확인하는 것:** `image-check`가 파일, 해시, 권한을, `run-check`가 uid 10002로 두 프로그램의 판과 종료 코드를 본다.
+- **빌드가 확인하는 것:** `image-check`가 파일과 권한을, `run-check`가 uid 10002로 프로그램의 판과 종료 코드를 본다. Claude Code가 이 이미지에서 뜨는지는 보지 않는다.
 
 ## 격리 읽기 역할 이미지
 
@@ -162,22 +163,22 @@ podman build -f images/reader/Containerfile .
 | 무엇 | 고정하는 자리 |
 |---|---|
 | Bun | `.bun-version`, Dockerfile의 두 FROM(태그와 digest), `package.json`의 `@types/bun` |
-| Bun과 Codex의 라이선스 글 | `images/licenses/<이름>-<판>/`의 원문, 그것을 옮기는 Dockerfile과 `images/*/Containerfile`의 `COPY`, `test/images/licenses.ts`의 sha256. `test/pins.test.ts`가 견준다: 폴더의 판이 `.bun-version`이나 `CODEX_VERSION`과 다르거나, 바이트가 해시와 다르거나, `build.yaml`이 올리는 이미지에 Bun의 글을 옮기는 줄이 없으면 실패한다 |
+| Bun의 라이선스 글 | `images/licenses/bun-<판>/`의 원문, 그것을 옮기는 Dockerfile과 `images/*/Containerfile`의 `COPY`, `test/images/licenses.ts`의 sha256. `test/pins.test.ts`가 견준다: 폴더의 판이 `.bun-version`과 다르거나, 바이트가 해시와 다르거나, `build.yaml`이 올리는 이미지에 Bun의 글을 옮기는 줄이 없으면 실패한다 |
 | npm 패키지 | `package.json`의 정확한 버전, `bun.lock` |
 | 공용 빌드 | `.github/workflows/build.yaml`의 모든 job이 같은 `app-build-vX.Y.Z` 태그 ref(SHA로 바꾸지 않는다, 파일 주석) |
 | 본체 이미지의 Alpine | `images/body/Containerfile`의 `runtime-files` FROM(태그와 digest) |
 | 본체 이미지의 컴파일 Bun | `images/body/Containerfile`의 `body-build` FROM(`.bun-version` 판의 alpine 태그와 digest. Renovate의 bun 묶음이 함께 올린다)과 `license-files` FROM(Dockerfile의 slim과 같은 태그와 digest. `test/images/body-image.test.ts`가 견준다) |
 | 진단 역할 이미지의 Bun | `images/diagnosis/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest. `test/images/diagnosis-image.test.ts`가 견준다) |
 | 작성 역할 이미지의 Bun과 도구 | `images/author/Containerfile`의 FROM(Dockerfile의 slim과 같은 태그와 digest)과 패키지 넷의 `ADD --checksum`. 검증 명령이 쓰는 Bun의 해시는 `src/author/commands.ts`의 표와 같아야 한다(`test/images/author-image.test.ts`가 견준다) |
-| 자체 리뷰 역할 이미지의 Bun과 Codex | `images/reviewer/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest)과 `ADD --checksum` 하나. Codex의 판과 해시는 `src/reviewer/codex-config.ts`, `src/reviewer/codex.md`와 같아야 한다(`test/images/reviewer-image.test.ts`가 견준다) |
+| 자체 리뷰 역할 이미지의 Bun | `images/reviewer/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest. `test/images/reviewer-image.test.ts`가 견준다) |
 | 격리 읽기 역할 이미지의 Bun | `images/reader/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest. `test/images/reader-image.test.ts`가 견준다) |
 | 본체의 Claude Code | homelab 세션 파드 차트 값(이 저장소에 사본 없음. 판을 바꾸면 측정을 다시 한다, 위 "Claude Code 배포본") |
 
 Renovate가 PR을 연다(자동 병합 없음). Bun 묶음(두 FROM, `.bun-version`, `@types/bun`)은 한 PR로 온다. 손으로 올릴 때는 네 자리를 함께 바꾸고 `bun install`로 `bun.lock`을 맞춘다. digest는 레지스트리에서 태그의 이미지 인덱스 digest를 읽는다. 어긋나면 `test/pins.test.ts`와 빌드의 버전 확인이 실패한다.
 
-Renovate는 라이선스 글을 올리지 못해 Bun 묶음의 PR은 시험에서 멈춘다. Codex의 판을 올릴 때도 같다. 그 PR에서 함께 바꾼다:
+Renovate는 라이선스 글을 올리지 못해 Bun 묶음의 PR은 시험에서 멈춘다. 그 PR에서 함께 바꾼다:
 
-1. 새 태그의 원문을 받는다. Bun은 `https://raw.githubusercontent.com/oven-sh/bun/bun-v<판>/LICENSE.md`, Codex는 `https://raw.githubusercontent.com/openai/codex/rust-v<판>/` 아래의 `LICENSE`와 `NOTICE`다.
+1. 새 태그의 원문을 받는다: `https://raw.githubusercontent.com/oven-sh/bun/bun-v<판>/LICENSE.md`.
 2. `images/licenses/`에 새 판의 폴더로 두고 옛 폴더를 지운다. 폴더 이름만 바꾸면 시험은 통과하지만 새 판의 글인지는 아무도 보지 않은 것이다.
 3. sha256을 재어 `test/images/licenses.ts`에 적고, `COPY` 줄의 판을 바꾼다.
 
@@ -306,13 +307,12 @@ src/claude/         # 도구 없는 Claude Code에 글 하나를 한 번 보이�
 src/github/         # 자격 없이 GitHub의 공개 자료를 CONNECT 프록시로만 받는 한 자리(get.ts). 작성 역할의 원본 받기와 격리 읽기의 수집기가 함께 쓴다
 src/reviewer/       # 자체 리뷰에 넘길 자료(material.ts·diff.ts), 지시문(instructions.ts), 결과 검사와 영수증(review.ts). 순수 모듈이다. 설명은 src/reviewer/reviewer.md. 이것들과 리뷰 실행을 한 번의 실행으로 잇는 것은 run.ts, 나갈 글의 비밀 검사는 outgoing.ts, 역할의 결과는 result.ts다(설명은 role.md). 공개 PR을 두 커밋으로 보는 부탁은 pull-*.ts다(설명은 pull.md)
 src/reviewer/claude.ts # 그 자료를 도구 없는 Claude Code에 한 번 보이는 리뷰 실행(띄우기는 src/claude/). 리뷰의 모델은 model.ts 하나에 있다
-src/reviewer/codex*.ts # 부르는 곳이 없는 Codex 리뷰 실행(codex.ts), 설정과 자격 파일(codex-config.ts), 이벤트 판정(codex-events.ts). 설명은 src/reviewer/codex.md
 src/secret-scan/    # 비밀 검사(scan.ts, 비밀을 뜻하는 이름은 names.ts, 쿠키와 인증 머리글은 headers.ts, 가림 표시는 mark.ts, 중계의 칸에서 끝이 분명하지 않은 값은 open-end.ts): 글에서 자격·이메일·tailnet 이름·Tailscale 주소를 가리거나 막는다. 밖으로 나가는 글을 다루는 곳이 함께 쓴다
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
 images/body/        # 세션 파드 본체 이미지의 Containerfile(Claude Code 배포본은 세션 파드 차트가 붙인다)
 images/diagnosis/   # 진단 역할 이미지의 Containerfile(Claude Code 배포본은 차트가 붙인다)
 images/author/      # 작성 역할 이미지의 Containerfile(Claude Code 배포본은 파드가 붙인다)
-images/reviewer/    # 자체 리뷰 역할 이미지의 Containerfile(Codex를 넣는다. 레지스트리에 올리지 않는다)
+images/reviewer/    # 자체 리뷰 역할 이미지의 Containerfile(Claude Code 배포본은 파드가 붙인다. 레지스트리에 올리지 않는다)
 images/reader/      # 격리 읽기 역할 이미지의 Containerfile(Claude Code 배포본은 파드가 붙인다. 레지스트리에 올리지 않는다)
 config/diagnosis/   # 진단 역할 이미지의 /etc/claude-code에 들어가는 관리 설정
 config/claude/      # 본체 이미지의 /etc/claude-code에 들어가는 관리 설정 둘

@@ -45,9 +45,9 @@ export const ROLE_POLICIES: { readonly [R in Role]: RolePolicy } = Object.freeze
   // 늘 실패한다.
   code_author: policy("author", ["subscription"], "placeholder"),
   // 대상: homelab platform/olive/reviewer-target.yaml의 id reviewer(namespace olive-reviewer). 이름이 다르면 리뷰 부탁이 배정되지 않는다.
-  // 방식: 실행 방식은 B-08이 Codex 구독으로 정했다(spec.md B-08, accounts.md §1은 이 작업자를 Claude 계정 순서 밖에 둔다).
-  // 비어 있는 것은 감독이 넘길 그 Codex 계정의 참조다. 참조는 공급자를 가르지 않으므로 일반 subscription을 열지 않는다. 비어 있는 동안에는
-  // 리뷰 배정(runtime/review-assign.ts)을 켜도 접수가 account_not_allowed로 거절한다.
+  // 방식: 역할 프로그램은 Claude 구독 자격만 받는다(src/main/reviewer.ts의 OLIVE_REVIEWER_AUTH). 그래도 비워 둔다: 채우는 것이 배정을 여는 일이라,
+  // 리뷰어의 계정을 정할 때 함께 채운다(runtime/review-assign.md의 "켜기"). 비어 있는 동안에는 리뷰 배정(runtime/review-assign.ts)을 켜도
+  // 접수가 account_not_allowed로 거절한다.
   // 자격: 정하기 전에 배정부터 열려도 진짜 값이 나가지 않는 쪽으로 둔다. 아래 기억 관리도 같다.
   pr_review: policy("reviewer", [], "placeholder"),
   // 대상·방식 모두 설계에 없다. 기억 관리기(spec.md 역할 표)는 "필요하면 그 실행 자격 하나"라고만 적었다.

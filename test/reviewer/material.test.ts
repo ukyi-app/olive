@@ -236,8 +236,8 @@ test("reviewer 자료: 가장 큰 묶음도 몇 초 안에 끝난다", () => {
 }, 60_000);
 
 test("reviewer: 이 폴더는 파일, 네트워크, 프로세스, 시계, 무작위 값을 쓰지 않는다", async () => {
-  // 리뷰어를 띄우는 두 파일과 역할의 차례(run.ts)는 파일과 시계를 쓴다. 띄우기, 환경, 기록은 codex.test.ts가 폴더 전체에서 본다.
-  const files = (await list("src/reviewer/**/*.ts")).filter((path) => !["src/reviewer/codex.ts", "src/reviewer/codex-config.ts", "src/reviewer/run.ts"].includes(path));
+  // 역할의 차례(run.ts)는 파일과 시계를 쓴다. 띄우기, 환경, 기록은 static.test.ts가 그 파일까지 본다.
+  const files = (await list("src/reviewer/**/*.ts")).filter((path) => path !== "src/reviewer/run.ts");
   expect(files.length).toBeGreaterThan(0);
   for (const path of files) expect([path, (await readText(path)).match(/node:(?!(?:crypto|buffer)")\w+|\bBun\.|\bprocess\.|\bconsole\.|\bfetch\(|\bDate\b|\brandom\w*\(/g)]).toEqual([path, null]);
 });
