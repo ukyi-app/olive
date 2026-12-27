@@ -15,10 +15,9 @@
 // 다시 싣는다. 새 job_id를 만들지 않는다. 확정 전이거나 답이 없으면 다음 조회까지 물러난다(BACKOFF_MAX_BEATS).
 // 함정: 답 글 처리를 수신 처리(link.ts의 receive, 효과 처리기의 apply) 안에서 기다리면 그 답을 받을 다음 봉투가 막힌다. 그래서 표식만
 // 트랜잭션에 남기고 일은 이 루프가 한다.
-import type { FrontDoorTestReplyMark, Ledger } from "../../ledger/index.ts";
+import { type FrontDoorTestReplyMark, isNoticeKey, type Ledger } from "../../ledger/index.ts";
 import type { Random } from "../dispatch/ports.ts";
-import { failsAgain } from "./outputs.ts";
-import { createReplyCandidates, type ReplyDeps, type ReplyOutcome } from "./reply-candidates.ts";
+import { createReplyCandidates, type ReplyDeps, replyFinished, type ReplyOutcome, replyReady, replyReason } from "./reply-candidates.ts";
 
 const FRONT_DOOR = "front-door";
 
@@ -52,7 +51,7 @@ export function testReplyMarks(random: Random): (source: string) => { replyJobId
   };
 }
 
-export type TestReplyLedger = ReplyDeps["ledger"] & Pick<Ledger, "frontDoorTestReplyMarks">;
+export type TestReplyLedger = ReplyDeps["ledger"] & Pick<Ledger, "frontDoorTestReplyMarks" | "peekReplyReads">;
 
 export type TestReplyDeps = Omit<ReplyDeps, "ledger"> & {
   readonly ledger: TestReplyLedger;
@@ -78,31 +77,15 @@ export interface TestReply {
   stop(): Promise<void>;
 }
 
-// 이 프로세스에서 그 표식을 더 볼 필요가 없는 결과. 현관이 확정했거나, 내부 연산이 영구히 내지 않는 결과다. 송신기 결과의 영구 실패는
-// 송신기의 다시 내기 규칙과 같은 판정(outputs.ts의 failsAgain)을 쓴다. 그 밖(모름, 싣지 못함, 현관이 받았지만 아직 확정 전)은 다음 바퀴에
-// 같은 job_id로 다시 본다.
-function finished(outcome: ReplyOutcome): boolean {
-  if (outcome.kind === "answered") return outcome.status.state === "confirmed";
-  if (outcome.kind === "refused" || outcome.kind === "withheld") return true;
-  if (outcome.kind === "unknown") return false;
-  return failsAgain(outcome);
-}
-
 // 같은 job_id로 다시 물어도 곧 달라지지 않을 결과: 현관이 받았지만 확정하지 않았거나, 답을 받지 못했다. 물러남의 대상이다.
 function waiting(outcome: ReplyOutcome): boolean {
   return (outcome.kind === "answered" && outcome.status.state !== "confirmed") || outcome.kind === "unanswered";
 }
 
-function reasonOf(outcome: ReplyOutcome): string | null {
-  if (outcome.kind === "refused" || outcome.kind === "withheld" || outcome.kind === "not_recorded" || outcome.kind === "not_sent" || outcome.kind === "not_prepared") return outcome.reason;
-  if (outcome.kind === "unknown") return outcome.stage;
-  if (outcome.kind === "unanswered") return outcome.cause;
-  return outcome.status.state;
-}
-
 export function createTestReply(deps: TestReplyDeps): TestReply {
   if (!Number.isSafeInteger(deps.everyMs) || deps.everyMs <= 0) throw new TypeError("everyMs는 양의 정수다");
   const replies = createReplyCandidates({ ledger: deps.ledger, gate: deps.gate, current: deps.current, now: deps.now, random: deps.random, backend: deps.backend });
+  const peeks = deps.ledger.peekReplyReads();
   // 이 프로세스에서 끝난 표식(입력 job_id). 재시작하면 비어 열린 표식을 다시 본다(같은 job_id로 묻기부터).
   const settled = new Set<string>();
   let started = false;
@@ -127,24 +110,18 @@ export function createTestReply(deps: TestReplyDeps): TestReply {
     }
   };
 
-  // 실제로 낼 수 있는 연결과 문. 던지면 아니다.
-  function ready(): boolean {
-    try {
-      const link = deps.current();
-      if (link === undefined || link.handshake() !== "agreed") return false;
-      return deps.gate.intakeOpen() === true && Number.isSafeInteger(deps.gate.stopGeneration());
-    } catch {
-      return false;
-    }
-  }
-
   // 실행 직전의 재확인. 같은 현관이 queued로 확정한 입력이 지금 장부 시각으로 열려 있고(취소·잊음·만료 없음) 두 세대가 표식 그대로인가.
   // 읽지 못한 것(장부·시계·세대 모름)은 닫힘으로 확정하지 않는다(unknown, 다음 바퀴에 다시 본다).
+  // 함정: 고정 안내(blocked-notice.ts)의 등록이 있는지도 다시 본다. 앞 표식의 답을 기다리는 사이 그 말에 등록될 수 있다. 이 읽기는 고장을 표시하지 않는다:
+  // 한 번의 실패로 감독이 끝나면 안 된다.
   function eligible(mark: FrontDoorTestReplyMark): "ok" | "input_closed" | "generation_changed" | "unknown" {
     try {
       const input = deps.ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId: mark.inputJobId });
       if (!input.known) return "unknown";
       if (input.value === null) return "input_closed";
+      const noticed = peeks.frontDoorReplyCandidate({ producerKind: "tool", dedupeKey: mark.inputJobId });
+      if (!noticed.known) return "unknown";
+      if (noticed.value !== null && isNoticeKey(noticed.value.producerKind, noticed.value.dedupeKey, noticed.value.inputJobId)) return "input_closed";
       const stop = deps.gate.stopGeneration();
       const epoch = deps.ledger.runEpoch();
       if (!Number.isSafeInteger(stop) || !epoch.known) return "unknown";
@@ -155,7 +132,7 @@ export function createTestReply(deps: TestReplyDeps): TestReply {
   }
 
   async function round(): Promise<void> {
-    if (stopped || !ready()) return;
+    if (stopped || !replyReady(deps)) return;
     let marks: FrontDoorTestReplyMark[];
     try {
       const read = deps.ledger.frontDoorTestReplyMarks({ sender: FRONT_DOOR });
@@ -169,7 +146,7 @@ export function createTestReply(deps: TestReplyDeps): TestReply {
     let calls = 0;
     for (const mark of order) {
       if (stopped || calls >= ROUND_MAX) return;
-      if (!ready()) return;
+      if (!replyReady(deps)) return;
       calls += 1;
       tried.set(mark.inputJobId, turn);
       const check = eligible(mark);
@@ -189,18 +166,18 @@ export function createTestReply(deps: TestReplyDeps): TestReply {
       } catch {
         outcome = { kind: "unknown", stage: "ledger" };
       }
-      if (finished(outcome)) {
+      if (replyFinished(outcome)) {
         settled.add(mark.inputJobId);
         waits.delete(mark.inputJobId);
       } else if (waiting(outcome)) {
-        const key = `${outcome.kind}:${reasonOf(outcome)}`;
+        const key = `${outcome.kind}:${replyReason(outcome)}`;
         const last = waits.get(mark.inputJobId);
         const delay = last !== undefined && last.key === key ? Math.min(last.delay * 2, BACKOFF_MAX_BEATS) : 1;
         waits.set(mark.inputJobId, { key, delay, due: beat + delay });
       } else {
         waits.delete(mark.inputJobId);
       }
-      note({ kind: "called", outcome: outcome.kind, reason: reasonOf(outcome) });
+      note({ kind: "called", outcome: outcome.kind, reason: replyReason(outcome) });
     }
   }
 

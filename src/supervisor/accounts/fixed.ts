@@ -15,9 +15,11 @@ export interface AccountRef {
 export const ACCOUNT_WAITS = ["no_candidate", "all_blocked", "account_waiting", "clock_invalid", "accounts_unread", "runs_unread", "failure_unrecorded", "account_confirming", "account_switch_capped"] as const;
 export type AccountWait = (typeof ACCOUNT_WAITS)[number];
 // 본체의 새 세션을 열지 않고 기다리는 까닭과, 계정을 다시 볼 때. opensAt은 근거가 있는 때만이다(select.ts의 createSessionSelect). 짐작이거나 모르면 null이다.
+// locked는 all_blocked 가운데 시각으로 풀릴 계정이 하나도 없을 때(모두 잠김)만 있다. opensAt이 null인 것만으로는 짐작한 한도와 가를 수 없다.
 export interface AccountHold {
   readonly reason: AccountWait;
   readonly opensAt: number | null;
+  readonly locked?: true;
 }
 
 export type AccountSelection =

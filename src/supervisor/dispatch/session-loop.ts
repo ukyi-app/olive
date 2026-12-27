@@ -42,6 +42,9 @@ export interface SessionLoopPorts {
   readonly unsettled: (runId: string, now: number) => readonly number[];
   // 박자 유효 문. 빠지면 늘 유효다(이 부품 단독의 쓰임). 조립은 반드시 넘긴다.
   readonly beatValid?: () => boolean;
+  // 쓸 계정이 없어 세션을 열지 않는 박자에 고르기의 답을 그대로 받는다(frontdoor/blocked-notice.ts). 기다리지 않는다: 답을 받은 자리와 기다리는 말에 안내를
+  // 적는 자리 사이에 쉼이 없어야 한다.
+  readonly blocked?: (hold: AccountHold) => void;
 }
 
 // 배포가 넣는 값. 코드에 기본값이 없다. 세션 대상이 없으면 조립이 이 값 대신 null을 넘긴다.
@@ -504,7 +507,14 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
 
   // 3. 계정. 연결과 증거보다 먼저 고른다: 뒤에 두면 실행기의 파드가 다시 뜨는 동안 쓸 계정이 없다는 까닭이 연결의 까닭에 가려진다.
   const account = policy.selectAccount === undefined ? policy.account : policy.selectAccount(all);
-  if ("reason" in account) return { kind: "held", reason: account.reason };
+  if ("reason" in account) {
+    try {
+      if (ports.blocked !== undefined && beatValid(ports)) ports.blocked(account);
+    } catch {
+      // 안내를 내지 못해도 세션 박자의 답은 같다. 다음 박자가 다시 부른다.
+    }
+    return { kind: "held", reason: account.reason };
+  }
   // 자격 참조를 기다리는 동안 관리자가 다른 계정을 고르거나 그 계정이 막힐 수 있다. 이 확인과 접수, 시작 지시 사이에는 await를 두지 않는다.
   const movedOn = (): HeldReason | null => {
     if (policy.selectAccount === undefined) return null;

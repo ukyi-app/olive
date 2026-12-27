@@ -63,6 +63,7 @@ import { ROLE_POLICIES } from "../roles/policy.ts";
 import { type Answer, type AttachedWorkers, AUTHOR_ROLE, READER_ROLE, REVIEW_ROLE, type ToolConfig, type ToolPolicyPort, type ToolPorts } from "../scheduler/tools.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.ts";
+import { type BlockedNotice, createBlockedNotice } from "../frontdoor/blocked-notice.ts";
 import { ledgerCandidates } from "../frontdoor/candidates.ts";
 import { readAskedPull } from "../frontdoor/pull-request.ts";
 import { readRepositoryBase } from "../frontdoor/repository-base.ts";
@@ -1138,6 +1139,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         }
         log("session_beat", sessionSummary(session));
         kickSessionInput(sessionPolicy.executorId);
+        blockedNotice?.beat();
       }
       return result;
     },
@@ -1203,6 +1205,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     sink: need(wire).sink,
     unsettled: (runId: string, at: number) => sessionInput?.unsettled(runId, at) ?? [],
     beatValid: effectsOpen,
+    ...(blockedNotice === null ? {} : { blocked: blockedNotice.notice }),
   });
   let cycle: Cycle;
   try {
@@ -1239,6 +1242,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   let frontRestartReady = false;
   // 시험 고정 답의 처리 루프(시험 허용일 때만). 수신 처리는 기다리지 않고, 입력을 받은 뒤 한 바퀴를 깨우기만 한다.
   let testReply: TestReply | null = null;
+  // 쓸 계정이 없는 동안의 고정 안내(세션 정책이 있고 실제 현관일 때만). 새 안내는 세션 박자의 blocked 포트가 여는데, 그 포트는 계정을 고르는 감독의
+  // 박자만 부른다. 이어 묻기는 고르지 않는 감독에서도 돈다.
+  let blockedNotice: BlockedNotice | null = null;
   const noteRestart = (inbound: Inbound | null) => {
     const signal = frontEffects?.restart() ?? null;
     if (signal === null || frontRestartReady) return;
@@ -1297,6 +1303,18 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           everyMs: timing.beatEveryMs,
           setTimer: deps.setTimer,
           observe: (note) => log("test_reply", note.kind === "skipped" ? { kind: note.kind, reason: note.reason } : { kind: note.kind, outcome: note.outcome, reason: note.reason }),
+        });
+      }
+      if (sessionPolicy !== null) {
+        blockedNotice = createBlockedNotice({
+          ledger,
+          backend: backend.backend,
+          gate: intake,
+          current: currentLink,
+          now: ledgerClock,
+          floor: () => shared.floor(),
+          random: deps.random,
+          observe: (note) => log("blocked_notice", { step: note.step, outcome: note.outcome, reason: note.reason }),
         });
       }
       receiver = make.frontDoorReceiver({
@@ -1702,6 +1720,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 시험 고정 답의 바퀴가 장부를 쓰는 중일 수 있다. 새 바퀴를 막고 도는 바퀴를 끝 차례의 기한 안에서 기다린 뒤 장부를 닫는다.
       const reply = testReply;
       if (reply !== null) await runBy(limit, () => reply.stop());
+      // 고정 안내의 이어 묻기도 답을 받은 뒤 장부를 읽고 적는다.
+      const notices = blockedNotice;
+      if (notices !== null) await runBy(limit, () => notices.stop());
       // 도구 호출의 처리기와 request_reply의 다시 내기 루프도 장부를 쓰는 중일 수 있다. 새 호출을 막고(도구 호출 먼저: 새 루프가 생기지 않게)
       // 도는 일을 같은 기한 안에서 기다린다.
       const calls = toolCalls;
