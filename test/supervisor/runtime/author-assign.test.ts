@@ -67,7 +67,7 @@ function world(over: { source?: string; accounts?: AccountRef[]; author?: boolea
   });
   let owner = next(over.source);
   const call = (tool: "start_worker" | "worker_status", args: unknown, from = owner, waitedMs = 0) =>
-    wiring.handlers[tool]({ runId: session.runId, session: { id: session.sessionId, generation: session.runGeneration }, inputJobId: from, callId: id() }, args, waitedMs, () => state.connected);
+    wiring.handlers[tool]({ runId: session.runId, session: { id: session.sessionId, generation: session.runGeneration }, inputJobId: from, callId: id(), receivedAt: NOW }, args, waitedMs, () => state.connected);
   const waiting = () => {
     const rows = ledger.listWaitingToolRequests();
     if (!rows.known) throw new Error("대기");

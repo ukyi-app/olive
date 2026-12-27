@@ -150,7 +150,8 @@ test("깨진 상태 줄 위에는 새 실패를 적지 않는다", () => {
   const failure = { runId, failedAt: NOW + 1, now: NOW + 1 };
   expect(ledger.recordAccountFailure({ ...failure, cause: "rate_limit", block: { state: "limited", recheckAt: NOW + 2 } })).toEqual({ ok: false, reason: "ledger_unwritable" });
   expect(ledger.recordAccountFailure({ ...failure, cause: "access_policy", block: { state: "waiting", seat: "diagnosis", since: NOW + 1 } })).toEqual({ ok: false, reason: "ledger_unwritable" });
-  expect(ledger.health()).toEqual({ writable: false, reason: "corrupt" });
+  // 계정 상태는 곁다리라, 적지 못해도 접수를 닫지 않는다.
+  expect(ledger.health()).toEqual({ writable: true });
 });
 
 test("상태와 거절의 줄은 지울 수 없고, 잠금은 그 뒤의 푼 때를 적지 않고는 풀리지 않으며, 기다리는 거절의 때는 뒤로 가지 않는다", () => {

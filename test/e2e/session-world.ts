@@ -12,7 +12,7 @@ import { openLedger } from "../../src/ledger/index.ts";
 import { liveFrontDoorFrom } from "../../src/main/supervisor.ts";
 import { frontDoorOriginOf } from "../../src/supervisor/frontdoor/effects.ts";
 import { selectAccount } from "../../src/supervisor/accounts/fixed.ts";
-import { bootSupervisor, type LogFields, type SupervisorDeps } from "../../src/supervisor/runtime/boot.ts";
+import { bootSupervisor, type LogFields, type SupervisorDeps, type SupervisorSettings } from "../../src/supervisor/runtime/boot.ts";
 import type { AuthorSettings } from "../../src/supervisor/runtime/author-assign.ts";
 import { type DiagnosisSettings, withDiagnosis } from "../../src/supervisor/runtime/diagnosis-assign.ts";
 import { createStoreProbe } from "../../src/supervisor/runtime/store-probe.ts";
@@ -274,7 +274,7 @@ export interface ResultDisk {
   locked: boolean;
 }
 
-export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk, time = loopbackTime()) {
+export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk, time = loopbackTime(), over: Pick<SupervisorSettings, "accountRecord"> = {}) {
   const keyFiles = new Map([
     ["/k/front-door.pub", pemOf.pub(w.keys.front)],
     ["/k/supervisor-v2.key", pemOf.priv(w.keys.v2)],
@@ -312,6 +312,7 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     ...(diagnosis?.review === undefined ? {} : { review: diagnosis.review.settings }),
     ...(diagnosis?.pulls === undefined ? {} : { pullReview: diagnosis.pulls.settings }),
     ...(diagnosis?.reader === undefined ? {} : { reader: diagnosis.reader.settings }),
+    ...over,
   };
   const log = queue<{ event: string; fields: LogFields }>();
   const credentialReads: string[] = [];

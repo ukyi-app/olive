@@ -224,11 +224,11 @@ const goodTurn = (text: string) => {
   const prompt_id = `g${++turns}`;
   return [["turn_start", { prompt_id }], ["request_reply", { text }], ["turn_end", { event: "Stop", prompt_id, stop_hook_active: "false" }]];
 };
-async function podSession() {
+async function podSession(over: Parameters<typeof supervisor>[5] = {}) {
   const w = world();
   const probe = sessionExecutor(w, 9);
   expect(await probe.proc.exited).toBe(94);
-  const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim());
+  const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim(), undefined, undefined, undefined, over);
   const pod = sessionPod(w, sup.port);
   await running(sup);
   // 낸 말 하나와 그 말에 나간 글.
@@ -297,8 +297,8 @@ test("사용 한도: 그 세션에 더 넣지 않고 새 세션도 바로 열지
   expect(s.sessions()).toBe(1);
 }, 60_000);
 
-test("턴의 까닭: 까닭 칸이 든 답 글이 오면 감독의 기록에 실행 ID와 이름 한 줄이 남고 글은 그대로 한 번 나간다", async () => {
-  const s = await podSession();
+for (const accountRecord of [false, true]) test(`턴의 까닭(계정에 적기 ${accountRecord ? "켬" : "끔"}): 까닭 칸이 든 답 글이 오면 감독의 기록에 실행 ID와 이름 한 줄이 남고 글은 그대로 한 번 나간다`, async () => {
+  const s = await podSession(accountRecord ? { accountRecord } : {});
   // 연결기는 이 칸을 싣지 않으므로 도구 소켓에 직접 넣는다. 턴의 시작만 알려 그 말에 아직 답이 없게 둔다.
   const input = await s.sup.front.submit([["turn_start", { prompt_id: "direct" }]]);
   await s.sup.log.next((e) => e.event === "session_receipt" && e.fields.inputJobId === input.jobId && e.fields.kind === "applied", "입력의 반영");
@@ -314,6 +314,12 @@ test("턴의 까닭: 까닭 칸이 든 답 글이 오면 감독의 기록에 실
   expect(replies(s.sup, input.jobId)).toBe(1);
   const output = s.sup.front.received.all().find((e) => e.header.action === "reply_candidate")!;
   expect(await s.sup.front.textIn(output)).toBe("지금은 답하지 못했어요.");
+  if (accountRecord) await until(() => fields("account_record").length > 0, "계정에 적은 기록");
+  expect(fields("account_record")).toEqual(accountRecord ? [{ runId: runId!, source: "turn", outcome: "recorded", cause: "rate_limit", reason: null }] : []);
+  const accounts = s.sup.ledger.peekAccounts();
+  expect(accounts.known && accounts.value.states.map((row) => [row.method, row.block?.state, row.cause])).toEqual(accountRecord ? [["subscription", "limited", "rate_limit"]] : []);
+  // 막힌 것으로 적힌 계정으로도 대화가 이어진다.
+  expect((await s.say(goodTurn("이어서"))).text).toBe("이어서");
 }, 60_000);
 
 test("사용 한도: 앞 턴의 끝 훅이 그 턴 도중에 다시 와도 그 뒤의 말은 모델에 닿지 않는다", async () => {
