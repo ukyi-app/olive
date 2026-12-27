@@ -16,6 +16,7 @@ import { REVIEW_LIMITS, runReview } from "../../src/reviewer/claude.ts";
 import { MATERIAL_MAX_BYTES, SYSTEM_PROMPT } from "../../src/reviewer/instructions.ts";
 import { isSameModel, REVIEW_MODEL, REVIEWER } from "../../src/reviewer/model.ts";
 import type { PullRequest } from "../../src/reviewer/pull-request.ts";
+import { readPullResult } from "../../src/reviewer/pull-result.ts";
 import { type RoleOptions, runRole, type Steps, STEPS } from "../../src/reviewer/run.ts";
 import { judgePublication } from "../../src/supervisor/frontdoor/publication-judge.ts";
 import { pullReviewOutcome } from "../../src/supervisor/scheduler/pull-review-result.ts";
@@ -25,6 +26,7 @@ import { limitEvent } from "../claude/limit-infos.ts";
 import { answered, apiError, block, ended, init, started } from "../claude/lines.ts";
 import { answering, fakeClaude, linesOf, saying, TOKEN } from "./claude-support.ts";
 import { list, readText } from "../files.ts";
+import { GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { answerOf, finding, inputFor, requestOf } from "./role-support.ts";
 import { encode, file } from "./support.ts";
 
@@ -85,6 +87,8 @@ function judged(result: Result) {
 
 const PASSING = answered(SESSION, "{}");
 const said = (change: object) => saying(JSON.stringify({ ...answerOf("0".repeat(64), "changes_requested", [finding(change)]) }));
+// 자격의 16자 조각을 둘로 나눈 것. 답에서는 사이에 다른 칸이 끼어 이어지지 않는다. 비밀 검사가 알아보는 자리(token-)를 피했다: 거기서 가려지면 실리지 않아 자격 검사가 볼 것이 없다.
+const [FORE, REAR] = [TOKEN.slice(14, 22), TOKEN.slice(22, 30)];
 const escaped = JSON.stringify({ title: TOKEN }).replace("sk-ant", "\\u0073k-ant").replaceAll("-", "\\u002d");
 
 // 이름, 가짜가 내는 줄, 결과의 단계와 까닭.
@@ -108,6 +112,10 @@ const CANNOT: readonly (readonly [string, readonly Step[], string, string])[] = 
   ["빈칸을 끼운 자격의 조각", said({ detail: [...TOKEN.slice(3, 19)].join(" ") }), "reviewer", "credential_in_answer"],
   ["이스케이프로 적은 자격", saying(escaped), "reviewer", "credential_in_answer"],
   ["두 칸에 나눈 자격", said({ title: TOKEN.slice(0, 15), detail: TOKEN.slice(15, 30) }), "reviewer", "credential_in_answer"],
+  ["두 지적의 제목에 나눈 자격", answering("pass", [finding({ severity: "P3", title: FORE }), finding({ severity: "P3", title: REAR })]), "reviewer", "credential_in_answer"],
+  // 결과는 심각한 것부터 싣는다.
+  ["결과의 차례에서만 이어지는 제목", answering("changes_requested", [finding({ severity: "P2", title: REAR }), finding({ severity: "P1", title: FORE })]), "reviewer", "credential_in_answer"],
+  ["가려질 제목을 사이에 둔 자격", answering("pass", [FORE, GITHUB_TOKEN, REAR].map((title) => finding({ severity: "P3", title }))), "reviewer", "credential_in_answer"],
 ];
 
 test("리뷰하지 못한 끝: 두 종류 모두 한 번만 띄우고, 까닭의 이름만 있고, 영수증이 없고, 게시는 거절된다", async () => {
@@ -143,6 +151,26 @@ test("리뷰한 끝: 통과만 게시로 가고, 지적과 판단하지 못함�
     expect<unknown[]>([verdict, itemOf(self.result, "verdict"), judged(self.result)]).toEqual([verdict, verdict, judgement]);
     expect(pullReviewOutcome(pull.result, PULL)).toMatchObject({ state: "reviewed", verdict });
     expect(itemOf(pull.result, "reviewer")).toBe(`${REVIEWER.tool} ${REVIEWER.version} ${REVIEWER.model}`);
+  }
+}, 30_000);
+
+test("설명에 걸쳐 나눈 자격: 설명을 싣는 공개 PR의 결과만 버린다. 설명이 잘린 자리에서 이어지는 것도 든다", async () => {
+  const long = "가".repeat(1_000);
+  const { result } = await review("pull_review", answering("pass", [finding({ severity: "P3", detail: long })]));
+  const cut = readPullResult(result, PULL)!.findings[0]!.detail!.length;
+  expect(cut).toBeGreaterThan(FORE.length);
+  expect(cut).toBeLessThan(long.length);
+  for (const [first, second] of [
+    [{ detail: FORE }, { title: REAR }],
+    [{ detail: FORE }, { detail: REAR }],
+    [{ title: FORE }, { detail: REAR }],
+    // 제목의 길이가 같아야 자르는 자리가 같다.
+    [{ detail: `${long.slice(0, cut - FORE.length)}${FORE}${long.slice(cut)}` }, { title: REAR }],
+  ]) {
+    const steps = answering("pass", [first, second].map((change) => finding({ severity: "P3", ...change })));
+    const [self, pull] = await Promise.all([review("self_review", steps), review("pull_review", steps)]);
+    expect([self.result.outcome, itemOf(self.result, "verdict")]).toEqual(["completed", "pass"]);
+    expect([pull.result.outcome, itemOf(pull.result, "stage"), itemOf(pull.result, "reason"), itemOf(pull.result, "verdict")]).toEqual(["failed", "reviewer", "credential_in_answer", undefined]);
   }
 }, 30_000);
 

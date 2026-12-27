@@ -117,10 +117,7 @@ export function readPullResult({ outcome, items }: Result, request: PullRequest)
   const omitted = /^binary (\d+), rules (\d+)$/.exec(only("omitted"));
   if (verdict === undefined || total === undefined || omitted === null || only("change") !== changeDigest(request)) return null;
   if (outcome !== (verdict === "cannot_review" ? "failed" : "completed")) return null;
-  const read = settle(() => ({ findings: items.flatMap(({ text }) => {
-    const found = /^finding \d+: (.*)$/s.exec(text);
-    return found === null ? [] : [findingOf(found[1]!)];
-  }) }));
+  const read = settle(() => ({ findings: findingsIn(items) }));
   if (!read.ok) return null;
   const { findings } = read;
   const left = valuesOf("findings_left_out").map(Number);
@@ -130,6 +127,24 @@ export function readPullResult({ outcome, items }: Result, request: PullRequest)
   // 뺀 지적이 있을 수 있어 수가 같을 필요는 없다. 실린 것이 선언보다 많으면, P1을 실은 채 심각한 지적이 없다고 말하는 결과가 된다.
   if (SEVERITIES.some((severity) => findings.filter((finding) => finding.severity === severity).length > severities[severity])) return null;
   return { verdict, severities, omitted: { binary: Number(omitted[1]), rules: Number(omitted[2]) }, findings, findings_left_out };
+}
+
+const findingsIn = (items: Result["items"]): readonly PullFinding[] =>
+  items.flatMap(({ text }) => {
+    const found = /^finding \d+: (.*)$/s.exec(text);
+    return found === null ? [] : [findingOf(found[1]!)];
+  });
+
+// 결과에 실린 지적의 글을 읽는 차례마다 늘어놓은 것. 실린 모습 그대로라 설명은 잘린 것이고, 가린 글은 없다.
+export function textsIn({ items }: Result): readonly (readonly string[])[] {
+  const shown = findingsIn(items).flatMap(({ title, detail }) => (title === null || detail === null ? [] : [{ title, detail }]));
+  return [
+    shown.map(({ title }) => title),
+    shown.map(({ detail }) => detail),
+    shown.flatMap(({ title, detail }) => [title, detail]),
+    // 항목의 JSON에는 설명이 먼저 온다.
+    shown.flatMap(({ title, detail }) => [detail, title]),
+  ];
 }
 
 function findingOf(text: string): PullFinding {
