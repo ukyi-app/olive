@@ -39,7 +39,7 @@ const end = await askClaude({ claudeBin, stateDir, auth, relayUrl, model: { name
 - **응답의 시작이 정확히 하나이고 입력의 수가 상한 안이다.** 수는 `message_start` 의 `usage` 에서 읽는다.
 - **그 응답이 끝났고 출력의 수가 상한 안이다.** 수는 `message_delta` 의 `usage.output_tokens` 에서 읽는다. Claude Code는 API가 준 칸을 그대로 내보낸다(실측).
 - **그 응답을 시작한 모델이 부탁한 모델이다.** `message_start` 의 `message.model` 을 본다. 이름이 없거나, 다르거나, 오류용 `<synthetic>` 이면 `mismatch_model` 이다. 날짜 8자리가 붙은 이름은 같은 모델로 본다. **함정: 첫 줄의 `model` 과 마지막 결과의 `modelUsage` 는 근거가 못 된다.** 다른 모델이 답해도 부탁한 이름이 적힌다(2.1.358 실측).
-- **마지막 결과가 실패를 적지 않았다.** `subtype` 이 `success` 이고 `is_error` 가 `false` 여도, `stop_reason` 이 정상 종료가 아니거나 `api_error_status`, `api_error`, `api_error_code` 가운데 하나라도 값이 있으면 그 까닭의 이름으로 버린다. 앞의 `message_delta` 가 정상으로 끝났다고 했어도 같다. 없거나 `null` 인 칸은 실패가 아니다. 답이 오기 전에 429나 500을 다시 보낸 뒤의 정상 답에서 `api_error_status` 는 `null` 이다(2.1.358 실측).
+- **마지막 결과가 턴이 끝까지 갔다고 적었다.** `subtype` 이 `success`, `is_error` 가 `false`, `terminal_reason` 이 `completed` 이고 `api_error` 로 시작하는 칸이 모두 없거나 `null` 이어야 한다(`stream-lines.ts`, 진단과 작성도 함께 쓴다). 앞의 셋은 빠져도 버린다. API의 실패를 적었으면 그 까닭의 이름이고, 그 밖에는 `execution_error` 다. 적힌 `stop_reason` 이 정상 종료가 아니어도 버린다. 앞의 `message_delta` 가 정상으로 끝났다고 했어도 같다. 답이 오기 전에 429나 500을 다시 보낸 뒤의 정상 답에서 `api_error_status` 는 `null` 이다(2.1.358 실측).
 - **표준 출력을 끝까지 읽었다.** 프로세스가 끝나고 500ms 안에 끝이 오지 않거나 읽다가 실패하면 `invalid_stream` 이다. 이미 읽은 줄이 한도나 로그인 같은 실패를 말했으면 그 까닭이 남는다.
 
 ## 추가 과금 (`usage-credits.ts`)

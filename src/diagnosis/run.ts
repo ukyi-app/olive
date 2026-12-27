@@ -75,7 +75,7 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
     },
   });
   let ok = false;
-  // 모델은 스스로 끝났는데 그 출력의 끝을 보지 못했다. 읽은 글과 조회 기록은 그대로 싣고 끝나지 않은 메모로 낸다.
+  // 모델은 스스로 끝났는데 그 출력의 끝을 보지 못했거나 읽지 못한 줄이 있다. 읽은 글과 조회 기록은 그대로 싣고 끝나지 않은 메모로 낸다.
   let unread = false;
   let hardStop = false;
   if (model !== null) {

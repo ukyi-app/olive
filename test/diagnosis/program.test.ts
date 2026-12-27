@@ -344,6 +344,9 @@ async function withEnd<T>(end: (controller: ReadableStreamDefaultController<Uint
   }
 }
 
+const jsonl = (...events: object[]) => events.map((event) => `${JSON.stringify(event)}\n`).join("");
+const RESULT = { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", terminal_reason: "completed" };
+
 const UNREAD = "모델의 출력을 끝까지 읽지 못했다.";
 const UNSEEN_ENDS: readonly (readonly [string, readonly Step[], (run: () => Promise<Result>) => Promise<Result>])[] = [
   ["남은 후손이 표준 출력을 쥔다", [{ orphanMs: 6_000 }], (run) => run()],
@@ -377,7 +380,7 @@ for (const [name, first, through] of UNSEEN_ENDS)
   }, 30_000);
 
 test("줄바꿈 없이 끝난 마지막 줄은 온전한 사건일 때만 읽고, 출력의 끝을 보지 못했으면 읽지 않는다", async () => {
-  const ENDING = JSON.stringify({ type: "result", subtype: "success", is_error: false });
+  const ENDING = JSON.stringify(RESULT);
   const result = async (more: Omit<Script, "steps">, ...last: Step[]) => accepted(await (await stage([{ ask: [PODS] }, { say: MEMO }, ...last], more)).run());
   expect(JSON.stringify(await result({ ending: ENDING }))).toBe(JSON.stringify(await result({})));
   const cut = async (ending: string, ...last: Step[]) => {
@@ -387,6 +390,9 @@ test("줄바꿈 없이 끝난 마지막 줄은 온전한 사건일 때만 읽고
   const unread = (ending: string) => [ending, [`멈춘 까닭: ${UNREAD} 뒷부분이 빠졌을 수 있다.`], "no_result"];
   // 숫자와 null은 JSON으로 읽히지만 사건이 아니다.
   for (const ending of [ENDING.slice(0, -1), `${ENDING}{`, "1", "null"]) expect(await cut(ending)).toEqual(unread(ending));
+  // 정상 결과 뒤의 깨진 줄은 줄바꿈으로 끝나도 같다. 빈 줄은 줄이 아니다.
+  for (const broken of ["null", "null\n", "{\n", "null\n\n"]) expect(await cut(`${ENDING}\n${broken}`)).toEqual([`${ENDING}\n${broken}`, [`멈춘 까닭: ${UNREAD} 뒷부분이 빠졌을 수 있다.`], undefined]);
+  expect(await cut(`${ENDING}\n\n \n`)).toEqual([`${ENDING}\n\n \n`, [], undefined]);
   expect(await cut(ENDING, { orphanMs: 6_000 })).toEqual(unread(ENDING));
 }, 30_000);
 
@@ -477,9 +483,6 @@ test("진입점: 설정이나 질문이 틀리면 모델을 띄우지 않고 정
   expect(readdirSync(s.work)).toEqual([]);
 });
 
-const jsonl = (...events: object[]) => events.map((event) => `${JSON.stringify(event)}\n`).join("");
-const RESULT = { type: "result", subtype: "success", is_error: false };
-
 const stopsOf = (result: Result) => texts(result, "risk").filter((text) => text.startsWith("멈춘 까닭:"));
 
 test("성공이라고 적힌 마지막 결과가 거절, 출력 상한, API 실패를 함께 적었으면 메모를 그대로 싣고 멈춘 까닭을 적는다", async () => {
@@ -487,7 +490,7 @@ test("성공이라고 적힌 마지막 결과가 거절, 출력 상한, API 실�
   const plain = await run({ stop_reason: "end_turn", terminal_reason: "completed", api_error_status: null });
   expect(stopsOf(plain)).toEqual([]);
   const cut = "모델이 메모를 끝내지 못하고 멈췄다. 뒷부분이 빠졌을 수 있다.";
-  for (const [change, reason] of [[{ stop_reason: "refusal" }, cut], [{ stop_reason: "max_tokens" }, cut], [{ api_error: "overloaded" }, cut], [{ api_error_status: 429 }, `모델 요청이 제한됐다. 사용량 한도인지는 확인하지 못했다. ${cut}`]] as const) {
+  for (const [change, reason] of [[{ stop_reason: "refusal" }, cut], [{ stop_reason: "max_tokens" }, cut], [{ api_error: "overloaded" }, cut], [{ api_error_type: "invalid_request_error" }, cut], [{ subtype: undefined }, cut], [{ api_error_status: 429 }, `모델 요청이 제한됐다. 사용량 한도인지는 확인하지 못했다. ${cut}`]] as const) {
     const made = await run(change);
     expect([change, stopsOf(made)]).toEqual([change, [`멈춘 까닭: ${reason}`]]);
     expect({ ...made, items: made.items.filter(({ text }) => !text.startsWith("멈춘 까닭:")) }).toEqual(plain);

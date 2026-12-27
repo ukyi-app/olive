@@ -3,7 +3,7 @@
 // - 입력(캐시 쓰기와 읽기 포함)은 응답이 시작될 때 message_start에 온다. 그 응답이 부른 도구가 돌기 전이다.
 // - 함정: assistant 메시지의 output_tokens는 자리만 채운 값이다. 진짜 출력은 응답 끝의 message_delta에 온다. 그래서 --include-partial-messages가
 //   있어야 하고, 응답이 흐르는 동안의 출력은 받은 글의 크기로 어림했다가 message_delta에서 실제 값으로 바꾼다.
-import { isStated, sameModel, statesApiFailure } from "../claude/stream-lines.ts";
+import { isCompleted, sameModel } from "../claude/stream-lines.ts";
 import { creditsOn } from "../claude/usage-credits.ts";
 import { type Exit, judgeFailure, type Verdict } from "../supervisor/accounts/judge.ts";
 import { type Limits, MODEL, type Stop } from "./limits.ts";
@@ -18,6 +18,8 @@ const outputOfBytes = (bytes: number): number => Math.ceil(bytes / 3);
 
 // 모델이 스스로 끝낸 응답. 상한이나 거절로 끝난 응답의 글은 쓰다 만 것이다.
 const FINISHED: ReadonlySet<unknown> = new Set(["end_turn", "stop_sequence", "tool_use"]);
+// 그 가운데 턴까지 끝낸 것. 도구를 부른 응답 뒤에는 다음 응답이 있어야 한다.
+const TURN_FINISHED: ReadonlySet<unknown> = new Set(["end_turn", "stop_sequence"]);
 
 // 턴이 이어지고 있다는 줄. result 뒤에 오면 앞의 result는 그 턴의 끝이 아니다. 상태, 알림, 한도의 경고는 result 뒤에 와도 끝을 되돌리지 않는다.
 // 성공한 result 뒤의 message_stop도 그렇다: 응답의 시작 없이 온 것은 이미 끝난 응답의 끝이다.
@@ -71,11 +73,11 @@ export class ModelStream {
     return this.pieces.at(-1)?.finished ?? true;
   }
 
-  // 턴의 마지막 줄이 실패를 함께 적지 않은 성공이다. 흐름의 응답이 정상으로 끝났다고 했어도 이 줄의 말이 다르면 완료가 아니다.
+  // 턴의 마지막 줄이 끝까지 갔다는 result다. 흐름의 응답이 정상으로 끝났다고 했어도 이 줄의 말이 다르면 완료가 아니다.
+  // verdict로 보지 않는다: 그 판정은 계정의 상태를 정하는 것이라 빠진 칸을 정상으로 채워 읽는다.
   get settled(): boolean {
     const { last } = this;
-    if (last === null || this.verdict("ok").cause !== "completed" || statesApiFailure(last)) return false;
-    return !isStated(last.stop_reason) || FINISHED.has(last.stop_reason);
+    return last?.type === "result" && isCompleted(last) && TURN_FINISHED.has(last.stop_reason);
   }
 
   // 쓰다 끊긴 줄을 메모에서 뺐다.
@@ -149,7 +151,9 @@ export class ModelStream {
 
   // 흐름에서 시작을 보지 못한 응답은 토큰을 세지 못했다. Claude Code가 지어낸 오류 글은 모델의 응답이 아니다.
   private checkSeen(message: Json): void {
-    if (message.model !== "<synthetic>" && !this.seen.has(message.id)) this.stop("usage_unknown");
+    if (message.model === "<synthetic>") return;
+    if (!sameModel(message.model, MODEL.name)) this.otherModel = true;
+    if (!this.seen.has(message.id)) this.stop("usage_unknown");
   }
 
   private pushStream(event: Json): void {

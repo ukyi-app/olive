@@ -30,7 +30,7 @@
 
 **계정의 추가 과금이 켜져 있으면 `failed`의 `usage_credits`다.** 출력이 다 온 뒤에 알아도 버린다. 보는 칸과 출처는 [src/claude/ask.md](../claude/ask.md) "추가 과금"에 있다.
 
-**성공이라고 적힌 결과도 그대로 믿지 않는다.** 같은 줄에 API의 실패가 적혀 있으면 실패로 가르고, 출력 상한에서 끊겼으면 `failed`의 `invalid_output`이다. 부탁한 모델이 쓴 assistant 줄이 하나도 없으면 `mismatch`의 `model`이다: 첫 줄과 결과의 모델은 부탁한 이름이라 누가 답했는지의 근거가 아니다. 정상으로 끝난 결과의 `stop_reason`은 `tool_use`일 수 있다.
+**성공이라고 적힌 결과도 그대로 믿지 않는다.** 마지막 결과가 턴이 끝까지 갔다고 적은 꼴(`src/claude/stream-lines.ts`의 `isCompleted`)이 아니면, API의 실패를 적었을 때는 그 실패로, 그 밖에는 `failed`의 `execution_error`로 가른다. `stop_reason`이 모델이 스스로 끝낸 이름(`tool_use`, `end_turn`, `stop_sequence`)이 아니면(출력 상한, 모르는 이름, 빠진 것) `failed`의 `invalid_output`이다. 결과 뒤에 assistant나 user 줄이 오면 턴이 이어진 것이라 `invalid_stream`이다. 부탁한 모델이 쓴 assistant 줄이 하나도 없으면 `mismatch`의 `model`이다: 첫 줄과 결과의 모델은 부탁한 이름이라 누가 답했는지의 근거가 아니다. 정상으로 끝난 결과의 `stop_reason`은 `tool_use`일 수 있다.
 
 **표준 출력의 끝을 보지 못하면 `failed`의 `invalid_stream`이다.** 남은 후손이 표준 출력을 쥐고 있거나 읽기가 실패한 때다. 뒤에 훅이나 정한 도구 밖의 부름이 더 있었는지 모르므로 출력이 좋아도 받지 않는다. 이미 읽은 줄이 말한 실패(한도, 로그인 따위)와 출력에 보인 자격(`credential_in_output`)은 그 이름으로 남는다.
 

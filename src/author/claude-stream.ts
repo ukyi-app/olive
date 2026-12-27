@@ -1,7 +1,7 @@
 // Claude Code의 stream-json을 읽어 작성 실행의 끝을 닫힌 값으로 판정한다. 첫 줄(init)이 정한 것과 다르면 곧바로 멈출 까닭을 낸다.
 // 구조화된 칸만 본다. 오류의 글, 모델의 글, 도구의 입력과 출력은 읽지 않는다: 자격이나 남이 쓴 글이 섞일 수 있고, 글의 "401"은 근거가 아니다.
 // 줄의 꼴은 잰 판(claude.ts의 CLAUDE_VERSION)에 묶인다. 판을 올리면 다시 잰다(claude.md).
-import { sameModel, statesApiFailure } from "../claude/stream-lines.ts";
+import { failedByApi, isCompleted, sameModel } from "../claude/stream-lines.ts";
 import { creditsOn } from "../claude/usage-credits.ts";
 import { visible } from "./result.ts";
 
@@ -30,7 +30,7 @@ export type Mismatch =
   | "model_switched";
 
 export type Failure =
-  // 줄이 JSON 객체가 아니거나, init이나 result가 둘이거나, 모델의 줄이나 result가 init보다 먼저 왔거나, 출력의 끝을 보지 못했다.
+  // 줄이 JSON 객체가 아니거나, init이나 result가 둘이거나, 모델의 줄이나 result가 init보다 먼저 왔거나, result 뒤에 턴이 이어졌거나, 출력의 끝을 보지 못했다.
   | "invalid_stream"
   // init 없이 끝났다. 샌드박스를 세우지 못한 끝도 이것이다.
   | "no_init"
@@ -39,7 +39,7 @@ export type Failure =
   | "api_error"
   | "execution_error"
   | "exit_nonzero"
-  // 출력이 정한 꼴이 아니거나, 마지막 응답이 출력 상한에서 끊겼다.
+  // 출력이 정한 꼴이 아니거나, 마지막 응답이 모델이 스스로 끝낸 것이 아니다(출력 상한 등).
   | "invalid_output"
   | "output_limit"
   // 계정의 추가 과금이 켜져 있다.
@@ -176,6 +176,8 @@ const LIMIT_KINDS: ReadonlyMap<unknown, "rate_limit" | "billing"> = new Map([
 const BILLING_CODE = /(?:^|_)(?:billing|credit|spend)(?:_|$)/;
 export const REFUSAL_ERRORS: ReadonlySet<unknown> = new Set(["dlp_request_denied", "safety_monitor_blocked"]);
 const SWITCHES: ReadonlySet<unknown> = new Set(["model_refusal_fallback", "model_fallback"]);
+// 모델이 스스로 끝낸 턴의 stop_reason. 출력 도구로 끝난 턴은 tool_use, 그 뒤에 말을 더한 턴은 나머지 둘이다.
+const FINISHED: ReadonlySet<unknown> = new Set(["tool_use", "end_turn", "stop_sequence"]);
 
 // 오류의 종류(assistant 줄의 error)가 먼저이고, 종류를 모를 때만 HTTP 상태를 본다.
 export function classifyError(kind: unknown, status: unknown, codes: readonly unknown[]): "login_failed" | "rate_limit" | "billing" | null {
@@ -227,6 +229,8 @@ export class AuthorStream {
     // 샌드박스를 세우지 못하면 init 없이 result 한 줄로 끝난다. 끝날 때까지 두고 finish가 no_init으로 닫는다.
     if (!this.started && type === "assistant") return this.fail("invalid_stream");
     if (this.started && !this.sameSession(event, type === "assistant" || type === "result")) return this.stop("session");
+    // result는 턴의 마지막 줄이다. 뒤에 턴이 이어지면 앞의 result는 끝이 아니고, 그 줄의 모델은 앞의 출력을 쓴 모델이 아니다.
+    if (this.result !== null && (type === "assistant" || type === "user")) return this.fail("invalid_stream");
     if (type === "assistant") this.pushAssistant(event);
     else if (type === "result") {
       if (this.result !== null) return this.fail("invalid_stream");
@@ -244,21 +248,19 @@ export class AuthorStream {
     if (this.halt !== null) return this.halt;
     if (!this.started) return { kind: "failed", reason: "no_init" };
     const { result } = this;
-    const failed = result === null || result.is_error !== false || result.subtype !== "success" || statesApiFailure(result);
-    if (failed) {
+    if (result === null || !isCompleted(result)) {
       if (this.refused()) return { kind: "refused" };
       const pick = (key: string) => result?.[key] ?? this.detail[key];
       const cause = classifyError(this.error.error, pick("api_error_status"), [pick("api_error"), pick("api_error_code")]);
       if (cause === "login_failed") return { kind: "login_failed" };
       if (cause !== null) return { kind: "limited", cause, resetsAt: this.resetsAt };
-      return { kind: "failed", reason: result === null ? "no_result" : result.subtype === "success" ? "api_error" : "execution_error" };
+      return { kind: "failed", reason: result === null ? "no_result" : failedByApi(result) ? "api_error" : "execution_error" };
     }
     if (!ok) return { kind: "failed", reason: "exit_nonzero" };
     // 거절된 턴도 성공으로 끝날 수 있다. 결과가 거절이라고 적었으면 그 앞에 낸 출력이 남아 있어도 거절이다.
     const empty = result.structured_output === undefined || result.structured_output === null;
     if (result.stop_reason === "refusal" || (empty && this.refused())) return { kind: "refused" };
-    // 정상 종료의 이름을 정해 두고 견주지 않는다: 출력 도구로 끝난 턴은 tool_use, 그 뒤에 말을 더한 턴은 end_turn이다.
-    const output = result.stop_reason === "max_tokens" ? null : parseOutput(result.structured_output);
+    const output = FINISHED.has(result.stop_reason) ? parseOutput(result.structured_output) : null;
     if (output === null) return { kind: "failed", reason: "invalid_output" };
     return this.answered ? { kind: "finished", output } : { kind: "mismatch", what: "model" };
   }

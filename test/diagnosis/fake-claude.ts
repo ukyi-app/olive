@@ -152,7 +152,7 @@ if (import.meta.main) {
       await new Promise(() => {});
     }
   }
-  if (script.ending === undefined) out({ type: "result", subtype: "success", is_error: false });
+  if (script.ending === undefined) out({ type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", terminal_reason: "completed" });
   else process.stdout.write(script.ending);
   process.exit(0);
 }

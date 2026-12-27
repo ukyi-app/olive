@@ -60,6 +60,9 @@ const halts: readonly [string, readonly (object | string)[], object][] = [
   ["init 앞의 다른 세션 결과", [result("22222222-2222-4222-8222-222222222222"), init(S)], failed("invalid_stream")],
   ["init 앞의 세션 없는 결과", [result(S, { session_id: undefined }), init(S)], failed("invalid_stream")],
   ["결과가 둘", [init(S), result(S), result(S)], failed("invalid_stream")],
+  // 앞의 출력을 누가 썼는지는 그 앞의 줄만 말한다.
+  ["결과 뒤에야 온 모델의 줄", [init(S), result(S), assistant(S)], failed("invalid_stream")],
+  ["모델의 줄과 결과 뒤에 이어진 턴", [init(S), assistant(S), result(S), { type: "user", session_id: S }], failed("invalid_stream")],
   ["JSON이 아닌 줄", [init(S), "Error: x"], failed("invalid_stream")],
   ["객체가 아닌 줄", ["[]"], failed("invalid_stream")],
 ];
@@ -96,6 +99,11 @@ const failures: readonly [string, readonly object[], object][] = [
   ["성공으로 끝났지만 오류의 이름만 적은 결과", [calls(S, "StructuredOutput"), result(S, { api_error: "overloaded" })], failed("api_error")],
   ["성공으로 끝났지만 안전 거절을 적은 결과", [calls(S, "StructuredOutput"), result(S, { api_error: "safety_monitor_blocked" })], { kind: "refused" }],
   ["출력을 낸 뒤의 출력 상한", [calls(S, "StructuredOutput"), result(S, { stop_reason: "max_tokens" })], failed("invalid_output")],
+  ["성공으로 끝났지만 오류의 종류만 적은 결과", [calls(S, "StructuredOutput"), result(S, { api_error_type: "invalid_request_error" })], failed("api_error")],
+  ["성공으로 끝났지만 중단을 적은 결과", [calls(S, "StructuredOutput"), result(S, { terminal_reason: "aborted_streaming" })], failed("execution_error")],
+  ["어떻게 끝났는지 적지 않은 결과", [calls(S, "StructuredOutput"), result(S, { terminal_reason: undefined })], failed("execution_error")],
+  ["모델이 스스로 끝내지 않은 출력", [calls(S, "StructuredOutput"), result(S, { stop_reason: "pause_turn" })], failed("invalid_output")],
+  ["끝난 까닭이 없는 출력", [calls(S, "StructuredOutput"), result(S, { stop_reason: null })], failed("invalid_output")],
   ["모델의 줄이 없는 출력", [result(S)], mismatch("model")],
   ["지어낸 줄뿐인 출력", [assistant(S, { model: "<synthetic>" }), result(S)], mismatch("model")],
   ["턴 안의 오류", [result(S, { is_error: true, subtype: "error_during_execution", structured_output: undefined })], failed("execution_error")],

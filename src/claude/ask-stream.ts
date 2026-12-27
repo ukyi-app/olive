@@ -1,7 +1,7 @@
 // Claude Code의 stream-json을 읽어 도구 없는 실행의 끝을 닫힌 값으로 판정한다. 첫 줄(init)에 도구가 하나라도 있으면 곧바로 멈출 까닭을 낸다.
 // 구조화된 칸과 마지막 답만 본다. 오류의 글은 읽지 않는다. 줄의 꼴은 잰 판(version.ts의 CLAUDE_VERSION)에 묶인다.
 import { classifyError, REFUSAL_ERRORS, SYNTHETIC_MODEL } from "../author/claude-stream.ts";
-import { isStated, sameModel, statesApiFailure } from "./stream-lines.ts";
+import { failedByApi, isCompleted, isStated, sameModel } from "./stream-lines.ts";
 import { creditsOn } from "./usage-credits.ts";
 
 export type Mismatch = "tools" | "mcp" | "skills" | "plugins" | "hooks" | "permission_mode" | "model" | "credential_source" | "version" | "session";
@@ -117,12 +117,12 @@ export class AskStream {
     const { result } = this;
     if (!this.started) return "no_init";
     // 성공이라고 적힌 결과도 같은 줄에 실패를 적었으면 답이 아니다.
-    if (result === null || result.is_error !== false || result.subtype !== "success" || statesApiFailure(result)) {
+    if (result === null || !isCompleted(result)) {
       const pick = (key: string) => result?.[key] ?? this.error[key];
       const [status, codes] = [pick("api_error_status"), [pick("api_error"), pick("api_error_code")]];
       if (result?.stop_reason === "refusal" || codes.some((code) => REFUSAL_ERRORS.has(code))) return "refused";
       if (status === 403 && codes.includes("request_forbidden")) return "request_forbidden";
-      return classifyError(this.error.error, status, codes) ?? (result === null ? "no_result" : result.subtype === "success" ? "api_error" : "execution_error");
+      return classifyError(this.error.error, status, codes) ?? (result === null ? "no_result" : failedByApi(result) ? "api_error" : "execution_error");
     }
     // 흐름의 message_delta가 정상으로 끝났다고 했어도 마지막 결과의 말이 다르면 믿지 않는다.
     if (isStated(result.stop_reason) && !FINISHED.has(result.stop_reason)) return UNFINISHED.get(result.stop_reason) ?? "unfinished";
