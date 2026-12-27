@@ -3,6 +3,7 @@
 // 파일은 부르는 쪽이 읽는다. 거절에는 닫힌 이름만 싣는다: 잘못 붙여 넣은 비밀이 까닭에 실려 로그로 나가지 않게.
 import { decodeJson, fieldsOf, listOf, matching, oneOf, settle, type ShapeReason } from "../../reader/strict.ts";
 import { AUTH_METHODS, type AuthMethod } from "../roles/policy.ts";
+import { HIDDEN_NAME, looksSecret } from "./alias.ts";
 import { type AccountOrder, methodsOf, type Seat, SEATS } from "./choose.ts";
 import { ACCOUNT_NAME, type AccountRef } from "./fixed.ts";
 
@@ -25,6 +26,7 @@ export interface AccountRegistry {
 
 export type AccountRegistryRefusal =
   | ShapeReason
+  | "secret_like_name"
   | "duplicate_account"
   | "duplicate_in_order"
   | "empty_order"
@@ -63,6 +65,7 @@ export function accountRegistry(content: Uint8Array | null, fixed: AccountRef | 
     for (const entry of accounts) {
       const row = fieldsOf(entry, ["name", "enabled", "methods"]);
       const account = matching(row.name, ACCOUNT_NAME);
+      if (account === HIDDEN_NAME || looksSecret(account)) refuse("secret_like_name");
       const enabled = flag(row.enabled, refuse);
       const methods = listOf(row.methods).map((method) => oneOf(method, AUTH_METHODS));
       if (methods.length === 0 || new Set(methods).size !== methods.length) refuse("shape");
