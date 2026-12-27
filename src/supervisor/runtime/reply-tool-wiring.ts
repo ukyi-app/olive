@@ -8,16 +8,16 @@
 // 함정: 처리 위치는 세션 줄들의 최댓값이라 세션이 바뀐 뒤 새 세션이 아직 입력을 받지 않았으면 앞 세션이 마지막에 받은 입력을 낸다
 // (장부에 세션마다의 처리 위치 읽기가 없다). 실행기가 싣는 input_job_id와 같아야 하므로 새 세션의 실행기가 그 입력을 싣지 않는 한 통과하지 않는다.
 //
-// 실패한 턴의 까닭: 본체의 연결기는 답 없이 실패한 턴의 안내 글에 까닭 이름 한 칸(TURN_FAILURE_FIELD)을 함께 싣는다. 여기서 그 칸을 떼고 나머지만
-// 처리기에 넘긴다. 그 칸이 어떤 값이어도 글의 판단은 칸이 없을 때와 같고, 글이 거절돼도 까닭은 넘긴다.
-// 함정: 장악된 본체는 까닭을 지어낼 수 있다.
+// 실패한 턴의 까닭: 답 글의 인자에 까닭 이름 한 칸(TURN_FAILURE_FIELD)이 함께 오면 여기서 그 칸을 떼고 나머지만 처리기에 넘긴다. 그 칸이 어떤
+// 값이어도 글의 판단은 칸이 없을 때와 같고, 글이 거절돼도 까닭은 넘긴다.
+// 함정: 이 칸을 막지 않는 본체의 모델과 장악된 본체는 까닭을 지어낼 수 있다.
 import { STOP_FAILURE_ERRORS } from "../../contract/v1/index.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import type { ReplyDeps } from "../frontdoor/reply-candidates.ts";
 import { createRequestReply, REQUEST_REPLY, type ReplyToolPorts, type ReplyToolResult } from "../frontdoor/reply-tool.ts";
 import { type SessionPortLedger, sessionPort, stopPort } from "./session-ports.ts";
 
-// 연결기가 싣는 칸의 이름. src/session/turn-report.ts의 같은 이름과 갈라지면 까닭 있는 글이 모두 unknown_field로 거절된다.
+// 까닭 칸의 이름. src/session/turn-report.ts의 같은 이름과 갈라지면 연결기가 모델의 칸을 막지 못하고, 연결기가 까닭을 실은 글은 unknown_field로 거절된다.
 export const TURN_FAILURE_FIELD = "turn_failure";
 export interface TurnFailure {
   readonly runId: string;
