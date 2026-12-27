@@ -7,9 +7,7 @@ import { CLAUDE_PATH, CREDENTIAL_ENV } from "../body/config.ts";
 import { tokensOfBytes } from "../diagnosis/limits.ts";
 import { relayUrlFrom } from "../diagnosis/settings.ts";
 import { AskStream, type Failure, type StreamEnd } from "./ask-stream.ts";
-
-// 줄의 꼴과, 끈 도구가 요청에서도 빠지는지를 이 판에서 쟀다. 바꾸면 부르는 역할마다 다시 잰다(ask.md).
-export const CLAUDE_VERSION = "2.1.358";
+import { CLAUDE_VERSION } from "./version.ts";
 
 export interface AskLimits {
   // 띄운 때부터 끝내라고 할 때까지.
@@ -44,8 +42,9 @@ export interface AskOptions {
   readonly signal: AbortSignal;
 }
 
+export type AuthProblem = "auth_not_subscription" | "credential_unusable";
 // 띄우기 전의 거절. 모델에 아무것도 보내지 않았다.
-export type NotStarted = "auth_not_subscription" | "credential_unusable" | "credential_exposed" | "relay_invalid" | "material_too_large" | "state_dir_failed" | "launch_failed";
+export type NotStarted = AuthProblem | "credential_exposed" | "relay_invalid" | "material_too_large" | "state_dir_failed" | "launch_failed";
 export type StopReason = Failure | NotStarted | "stream_limit" | "timed_out" | "cancelled";
 export type AskEnd = Extract<StreamEnd, { kind: "answered" }> | { readonly kind: "stopped"; readonly reason: StopReason; readonly resetsAt: number | null };
 
@@ -113,11 +112,17 @@ const TOKEN = /^[\x21-\x7e]{16,}$/;
 
 const stopped = (reason: StopReason): AskEnd => ({ kind: "stopped", reason, resetsAt: null });
 
+// 자격만 보고 아는 거절. askClaude도 띄우기 전에 부르고, 남의 글을 받기 전에 거절하려는 역할은 먼저 부른다.
+export function authProblem({ method, token }: AskOptions["auth"]): AuthProblem | null {
+  // sk-ant-api는 API 키의 머리다. 구독이라고 적고 키를 넣은 설정도 거절한다.
+  if (method !== "subscription" || token.startsWith("sk-ant-api")) return "auth_not_subscription";
+  return TOKEN.test(token) ? null : "credential_unusable";
+}
+
 export async function askClaude(options: AskOptions): Promise<AskEnd> {
   const { auth, relayUrl, stateDir, model, system, material, limits, signal } = options;
-  // sk-ant-api는 API 키의 머리다. 구독이라고 적고 키를 넣은 설정도 거절한다.
-  if (auth.method !== "subscription" || auth.token.startsWith("sk-ant-api")) return stopped("auth_not_subscription");
-  if (!TOKEN.test(auth.token)) return stopped("credential_unusable");
+  const problem = authProblem(auth);
+  if (problem !== null) return stopped(problem);
   if (relayUrlFrom(relayUrl) === null) return stopped("relay_invalid");
   if ([system, material].some((text) => text.includes(auth.token))) return stopped("credential_exposed");
   const inputTokens = limits.tokens - limits.outputTokens;

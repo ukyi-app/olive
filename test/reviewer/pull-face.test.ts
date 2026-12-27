@@ -2,7 +2,7 @@
 // 부르는 쪽은 역할의 실행 코드를 가져오지 않아 두 값이 갈라져도 모른다.
 import { expect, test } from "bun:test";
 import { FETCH_LIMITS } from "../../src/author/fetch.ts";
-import { REVIEW_LIMITS } from "../../src/reviewer/codex.ts";
+import { REVIEW_LIMITS } from "../../src/reviewer/claude.ts";
 import { PULL_LIMITS } from "../../src/reviewer/pull-limits.ts";
 import { PULL_FAILURES } from "../../src/reviewer/pull-reasons.ts";
 

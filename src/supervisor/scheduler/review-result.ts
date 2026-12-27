@@ -26,8 +26,6 @@ export type ReviewOutcome =
   | { readonly state: "withheld" };
 
 const NAME = /^[a-z][a-z0-9_]{0,63}$/;
-// 요금제의 이름을 붙인 까닭(src/reviewer/codex-config.ts의 PlanProblem). 본체에는 앞의 이름만 준다.
-const PLAN = /^plan_unsupported:[a-z0-9_]{1,63}$/;
 
 // released는 비밀 검사를 지난 결과여야 한다. authorRunId는 부탁의 키가 가리키는 작성 실행이다. 보관소를 읽지 못했으면 "unknown"이다.
 export function reviewOutcome(released: Result, authorRunId: string, request: ReviewRequest | null, artifacts: Pick<ArtifactStore, "read">): ReviewOutcome | "unknown" {
@@ -39,7 +37,7 @@ export function reviewOutcome(released: Result, authorRunId: string, request: Re
     // 상한에 맞추느라 항목을 뺀 결과다. 빠진 것이 영수증일 수 있어 리뷰하지 못한 것과 가른다.
     if (summary.endsWith(CUT_MARK)) return unverified("result_cut");
     if (released.outcome !== "failed") return unverified("receipt_missing");
-    const name = (label: string) => items.map(({ text }) => (text.startsWith(`${label}: `) ? text.slice(label.length + 2) : "")).map((text) => (PLAN.test(text) ? "plan_unsupported" : text)).find((text) => NAME.test(text)) ?? null;
+    const name = (label: string) => items.map(({ text }) => (text.startsWith(`${label}: `) ? text.slice(label.length + 2) : "")).find((text) => NAME.test(text)) ?? null;
     return { state: "failed", stage: name("stage"), reason: name("reason") };
   }
   const target = request === null ? null : targetOf(request.repository);

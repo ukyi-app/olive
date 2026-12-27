@@ -109,7 +109,7 @@ function textOf(value: unknown, maxChars: number, refuse: Refuse): string {
 }
 
 const SHA256 = /^[0-9a-f]{64}$/;
-const TOOLS = ["codex"] as const;
+const TOOLS = ["claude"] as const;
 const count = (value: unknown): number => (value === 0 ? 0 : positive(value));
 const RECEIPT_FIELDS = ["format", "bundle_digest", "repository", "base_commit", "result_tree", "material_digest", "rules_revision", "tool", "tool_version", "model", "verdict", "findings", "serious", "omitted", "reviewed_at"] as const;
 const receiptOf = (fields: Readonly<Record<(typeof RECEIPT_FIELDS)[number], unknown>>) => ({
@@ -134,7 +134,7 @@ const receiptOf = (fields: Readonly<Record<(typeof RECEIPT_FIELDS)[number], unkn
 });
 export type Receipt = Readonly<ReturnType<typeof receiptOf>>;
 
-// 결과가 나오지 않은 까닭. Codex를 띄우는 쪽이 고른다.
+// 결과가 나오지 않은 까닭. 리뷰어를 띄우는 쪽이 고른다.
 export type Failure = "reviewer_failed" | "credential_missing" | "timed_out" | "cancelled";
 export type Attempt = { readonly state: "finished"; readonly result: Uint8Array } | { readonly state: "failed"; readonly reason: Failure };
 export type Reviewed =

@@ -70,7 +70,7 @@ test("작성이 낸 묶음이 바이트까지 그대로 리뷰어에게 가고, 
 
   const limited = await s.sup.front.submit([ask("한도에 걸리는 부탁"), RESULT, ASK_REVIEW, RESULT, SAY]);
   expect(await s.said(limited.jobId)).toBe("답: ok");
-  expect(s.answers("worker_result").at(-1)).toMatchObject({ review: { state: "failed", stage: "reviewer", reason: "usage_limit" } });
+  expect(s.answers("worker_result").at(-1)).toMatchObject({ review: { state: "failed", stage: "reviewer", reason: "rate_limit" } });
   expect(s.runs().filter((run) => run.role === "pr_review").map((run) => run.state)).toEqual(["finalized", "finalized"]);
 }, 120_000);
 

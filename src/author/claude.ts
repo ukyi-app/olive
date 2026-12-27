@@ -3,14 +3,15 @@
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { CLAUDE_PATH, CREDENTIAL_ENV } from "../body/config.ts";
+import { echoesCredential } from "../claude/credential-echo.ts";
 import { questionInput } from "../diagnosis/claude.ts";
 import { relayUrlFrom } from "../diagnosis/settings.ts";
 import { authorSettings, LOOSE_DIRS, rulePathOk, writeRule } from "./claude-settings.ts";
 import { AuthorStream, OUTPUT_SCHEMA, type StreamEnd, TOOLS } from "./claude-stream.ts";
+import { AUTHOR_MODEL } from "./model.ts";
 
 // 권한, 샌드박스, 줄의 꼴을 이 판에서 쟀다. 바꾸면 다시 잰다(claude.md).
 export const CLAUDE_VERSION = "2.1.358";
-export const AUTHOR_MODEL = "claude-opus-5-5";
 
 export interface AuthorLimits {
   // 띄운 때부터 끝내라고 할 때까지.
@@ -156,14 +157,6 @@ async function sandboxWorks(signal: AbortSignal, root = "/"): Promise<boolean> {
 
 // 환경 값으로 그대로 쓸 수 있고, 출력에서 되찾을 만큼 긴 글.
 const TOKEN = /^[\x21-\x7e]{16,}$/;
-const ECHO_CHARS = 16;
-
-// 자격의 조각(16자)이 글에 있는가. 줄바꿈이나 빈칸을 끼워 넣은 것도 잡는다.
-function echoes(texts: readonly string[], token: string): boolean {
-  const text = texts.join("").replace(/\s+/g, "");
-  for (let at = 0; at + ECHO_CHARS <= token.length; at += 1) if (text.includes(token.slice(at, at + ECHO_CHARS))) return true;
-  return false;
-}
 
 const realPath = (path: string): boolean => {
   try {
@@ -264,7 +257,7 @@ export async function runAuthor(options: AuthorOptions): Promise<AuthorEnd> {
   const { summary, question, options: choices, checks, risks } = end.output;
   const written = [summary, question, ...choices, ...[...checks, ...risks].flatMap(({ text, path }) => [text, path])];
   // 끝을 보지 못했어도 자격이 보인 것은 그 이름으로 알린다.
-  if (echoes(written, auth.token)) return { kind: "failed", reason: "credential_in_output" };
+  if (echoesCredential(written, auth.token)) return { kind: "failed", reason: "credential_in_output" };
   // 끝까지 읽지 못했으면 뒤에 훅이나 도구의 흔적이 더 있었는지 모르므로 출력을 받지 않는다.
   return output === "ended" ? end : { kind: "failed", reason: "invalid_stream" };
 }

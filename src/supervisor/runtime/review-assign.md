@@ -1,6 +1,6 @@
 # 자체 리뷰 배정
 
-작성 작업이 낸 변경을 다른 회사의 모델이 한 번 보게 맡기고 결과를 읽는다. 코드는 `review-assign.ts`(설정, 접수의 판단, 배정 전 사실, 관계 읽기)와 `src/supervisor/scheduler/tools.ts`의 `reviewBrief`(접수), `src/supervisor/scheduler/review-result.ts`(결과)다.
+작성 작업이 낸 변경을 작성과 다른 모델이 한 번 보게 맡기고 결과를 읽는다. 코드는 `review-assign.ts`(설정, 접수의 판단, 배정 전 사실, 관계 읽기)와 `src/supervisor/scheduler/tools.ts`의 `reviewBrief`(접수), `src/supervisor/scheduler/review-result.ts`(결과)다.
 
 **기본은 꺼짐이고, 켜도 지금은 배정되지 않는다.** `src/supervisor/roles/policy.ts`의 `pr_review` 방식 목록이 비어 있어 접수가 `account_not_allowed`로 끝난다. 리뷰어의 자격을 정할 때 그 목록을 채운다.
 
@@ -65,7 +65,7 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 | `state` | 뜻 |
 |---|---|
 | `reviewed` | 영수증이 보관한 묶음의 것이다. `verdict`(`pass`, `changes_requested`, `cannot_review`), 지적의 수 `findings`, 심각도마다의 수 `severities`(`P0`, `P1`, `P2`, `P3`) |
-| `failed` | 리뷰하지 못했다. `stage`와 `reason`은 역할이 낸 이름이다(`src/reviewer/role.md`). 한도는 `usage_limit`, `rate_limit`, `not_in_plan`이다. 받지 않는 요금제는 이름을 빼고 `plan_unsupported`로만 준다 |
+| `failed` | 리뷰하지 못했다. `stage`와 `reason`은 역할이 낸 이름이다(`src/reviewer/role.md`). 한도와 결제는 `rate_limit`, `billing`, 켜진 추가 과금은 `usage_credits`다 |
 | `bundle_lost` | 견줄 묶음이 보관소에 없다 |
 | `unverified` | 영수증이 없거나 이 묶음의 것이 아니거나, 심각도마다의 수가 없거나 영수증의 수와 다르거나(`counts_mismatch`), 실행의 끝이 판정과 다르다. 판정이 `pass`나 `changes_requested`면 `completed`, `cannot_review`면 `failed`로 끝나야 한다 |
 | `withheld` | 비밀로 보이는 글이 있어 결과 전체를 막았다 |

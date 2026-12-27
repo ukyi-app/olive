@@ -45,7 +45,7 @@ import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
 import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, type ListedTool, PUBLISH_TOOLS, TOOLS, type ToolError, type ToolName, type ToolReply, withPulls, withReading } from "../session/tool-wire.ts";
-import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, opens, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
+import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, opens, TURN_FAILURE_FIELD, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
 import { AUTHOR, type BodySwitches, READING, REVIEW } from "./config.ts";
 import { callTool } from "./socket.ts";
 
@@ -224,6 +224,12 @@ export function createMcpServer(deps: McpDeps) {
       uncount();
       deps.log(`도구 ${name}: 인자가 객체가 아니다`);
       return error(id, RPC.params, "arguments must be an object");
+    }
+    // 감독은 이 칸을 실패한 턴의 까닭으로 읽는다. 모델이 쓴 것을 넘기면 지어낸 까닭이 남는다.
+    if (name === REPLY_TOOL && Object.hasOwn(args, TURN_FAILURE_FIELD)) {
+      uncount();
+      deps.log(`도구 ${name}: bad_arguments`);
+      return answer(id, toolError("bad_arguments"));
     }
     const bytes = new TextEncoder().encode(JSON.stringify(args));
     if (bytes.length > VALUE_MAX_BYTES) {
