@@ -81,7 +81,7 @@ import { authorFactSource, authorPort, type AuthorSettings, authorSettingsFit, w
 import { DIAGNOSIS_BRIEF_MAX_CHARS, DIAGNOSIS_ROLE, type DiagnosisSettings, diagnosisFactSource, diagnosisToolPolicy } from "./diagnosis-assign.ts";
 import { publicationWork, reviewBundleReader, reviewFactSource, reviewPort, type ReviewSettings, reviewSettingsFit, withReview } from "./review-assign.ts";
 import { pullPublicationWork, pullReviewBytes, pullReviewFactSource, pullReviewPort, type PullReviewSettings, pullReviewSettingsFit, pullRunOf, runPurpose, withPullReview } from "./pull-assign.ts";
-import { readerFactSource, readerPort, type ReaderSettings, readerSettingsFit, withReader } from "./reader-assign.ts";
+import { readerFactSource, readerPort, type ReaderSettings, readerSettingsFit, readerTokens, withReader } from "./reader-assign.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
 import { createIssuance, type Issuance } from "./issuance.ts";
@@ -575,7 +575,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   if (settings.review !== undefined && (settings.author === undefined || !reviewSettingsFit(settings.review, settings.assign.queue.requestBudget.admin + settings.author.runTokens))) return fail("config", SUPERVISOR_EXIT.config, "review");
   const adminTokens = settings.assign.queue.requestBudget.admin + (settings.author?.runTokens ?? 0) + (settings.review?.runTokens ?? 0);
   if (settings.reader !== undefined && (settings.diagnosis === undefined || !readerSettingsFit(settings.reader, adminTokens))) return fail("config", SUPERVISOR_EXIT.config, "reader");
-  if (settings.pullReview !== undefined && (settings.diagnosis === undefined || !pullReviewSettingsFit(settings.pullReview, adminTokens + (settings.reader?.runTokens ?? 0)))) return fail("config", SUPERVISOR_EXIT.config, "pullReview");
+  if (settings.pullReview !== undefined && (settings.diagnosis === undefined || !pullReviewSettingsFit(settings.pullReview, adminTokens + (settings.reader === undefined ? 0 : readerTokens(settings.reader))))) return fail("config", SUPERVISOR_EXIT.config, "pullReview");
   const testReplyOn = settings.testReply === true && liveFront !== null;
   const waitAlarm = createResultWaitAlarm(waitLimit);
   // 결과 없음 판정의 근거(실행기의 failed_stopped 답, D-147). 답 줄이 적고 결과 검사 박자가 읽는다. 프로세스에 하나다.

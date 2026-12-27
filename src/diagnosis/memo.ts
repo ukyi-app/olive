@@ -4,7 +4,7 @@ import { canonicalJson, limits as contract, type Result } from "../contract/v1/i
 import { echoesCredential } from "../claude/credential-echo.ts";
 import { isKoreanProse } from "../secret-scan/headers.ts";
 import { MARK, withoutMarks } from "../secret-scan/mark.ts";
-import { residue, scanText, withoutInvisible } from "../secret-scan/scan.ts";
+import { residue, scanSpans, scanText, type Span, withoutInvisible } from "../secret-scan/scan.ts";
 import type { Verdict } from "../supervisor/accounts/judge.ts";
 import { FAILURE_LABEL, failureItem } from "./failure.ts";
 import type { Limits, Stop } from "./limits.ts";
@@ -27,19 +27,34 @@ interface Piece {
   readonly from: "model" | "queries" | "mark" | "code";
   readonly text: string;
 }
-type Line = readonly Piece[];
+// lineOf만 만든다. 빈 조각이 없고 이웃한 조각은 쓴 쪽이 서로 다르다. 같은 쪽의 글이 둘로 나뉘어 있으면 그 사이에 걸친 표시를 조각마다 찾는 쪽이 놓친다.
+declare const settled: unique symbol;
+type Line = readonly Piece[] & { readonly [settled]: true };
 const piece = (from: Piece["from"], text: string): Piece => ({ from, text });
 const code = (text: string) => piece("code", text);
-const plain = (line: Line) => line.map(({ text }) => text).join("");
-const join = (lines: readonly Line[], separator: Piece): Line => lines.flatMap((line, at) => (at === 0 ? line : [separator, ...line]));
+function lineOf(pieces: readonly Piece[]): Line {
+  const out: Piece[] = [];
+  for (const { from, text } of pieces) {
+    if (text === "") continue;
+    const last = out.at(-1);
+    if (last?.from === from) out[out.length - 1] = piece(from, last.text + text);
+    else out.push(piece(from, text));
+  }
+  return out as unknown as Line;
+}
+const codeLine = (text: string) => lineOf([code(text)]);
+const plain = (pieces: readonly Piece[]) => pieces.map(({ text }) => text).join("");
+const join = (lines: readonly Line[], separator: Piece): Line => lineOf(lines.flatMap((line, at) => (at === 0 ? line : [separator, ...line])));
 const unique = (lines: readonly Line[]): Line[] => [...new Map(lines.map((line) => [plain(line), line])).values()];
 function slice(line: Line, start: number, end = Infinity): Line {
   let at = 0;
-  return line.flatMap(({ from, text }) => {
-    const kept = text.slice(Math.max(0, start - at), Math.max(0, end - at));
-    at += text.length;
-    return kept === "" ? [] : [piece(from, kept)];
-  });
+  return lineOf(
+    line.map(({ from, text }) => {
+      const kept = text.slice(Math.max(0, start - at), Math.max(0, end - at));
+      at += text.length;
+      return piece(from, kept);
+    }),
+  );
 }
 
 const FAMILY: Readonly<Record<Family, string>> = { kube: "Kubernetes 상태", logs: "로그", metrics: "지표" };
@@ -160,8 +175,8 @@ function cutFrom(queries: readonly QueryRecord[], named: boolean): Line[] {
   const cut = queries.filter((query) => query.outcome === "partial" && !finished.has(query));
   if (cut.length === 0) return [];
   const head = `조회 ${cut.length}번은 답의 일부만 봤다`;
-  const targets = cut.map(({ target, newest }) => [piece("queries", target), ...(newest ? [code(" (새 줄부터 본 것)")] : [])]);
-  return [named ? [code(`${head}: `), ...join(unique(targets), code("; "))] : [code(`${head}.`)]];
+  const targets = cut.map(({ target, newest }) => lineOf([piece("queries", target), code(newest ? " (새 줄부터 본 것)" : "")]));
+  return [named ? lineOf([code(`${head}: `), ...join(unique(targets), code("; "))]) : codeLine(`${head}.`)];
 }
 
 function placesFrom(queries: readonly QueryRecord[]): Line[] {
@@ -169,7 +184,7 @@ function placesFrom(queries: readonly QueryRecord[]): Line[] {
     const range = window === null ? "" : window.start === window.end ? ` (${window.start})` : ` (${window.start}~${window.end})`;
     // 이어 읽은 쪽이 빈 것은 앞쪽에서 다 봤다는 뜻이다.
     const none = outcome === "absent" ? " (대상 없음)" : empty && cursor === null ? " (0건)" : "";
-    return [code(`${FAMILY[family]} `), piece("queries", target), code(range + none)];
+    return lineOf([code(`${FAMILY[family]} `), piece("queries", target), code(range + none)]);
   });
   return unique(places);
 }
@@ -206,45 +221,48 @@ function ending({ stop, complete, unread, dropped, otherModel, limits }: MemoInp
 // 계약이 거절하는 글자(제어 문자, 줄 구분자, 방향 제어, 짝 없는 서로게이트)를 빼고 한 줄로 만든다. 조각의 경계에 걸친 빈칸도 이은 글에서처럼 하나로 본다.
 function flatten(line: Line): Line {
   let blank = false;
-  const out = line.map(({ from, text }) => {
+  const pieces = line.map(({ from, text }) => {
     const spaced = text.toWellFormed().replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ");
     const rest = blank && spaced.startsWith(" ") ? spaced.slice(1) : spaced;
     if (spaced !== "") blank = spaced.endsWith(" ");
     return piece(from, rest.replace(/[\p{Cf}\ufffd]/gu, ""));
   });
+  const out = lineOf(pieces);
   const text = plain(out);
   return slice(out, text.length - text.trimStart().length, text.trimEnd().length);
 }
-export const oneLine = (text: string) => plain(flatten([code(text)]));
+export const oneLine = (text: string) => plain(flatten(codeLine(text)));
 const CUT = "…(줄임)";
 // 전체 크기에 맞추느라 항목 하나를 줄이는 가장 낮은 상한.
 const SHORTEST_ITEM = 160;
 // 계약은 글자를 코드 포인트로 센다.
 const clip = (line: Line, max: number): Line => {
   const chars = [...plain(line)];
-  return chars.length <= max ? line : [...slice(line, 0, chars.slice(0, max - CUT.length).join("").length), code(CUT)];
+  return chars.length <= max ? line : lineOf([...slice(line, 0, chars.slice(0, max - CUT.length).join("").length), code(CUT)]);
 };
 
-const INSERTED = new RegExp(`(${MARK}|${WITHHELD})`);
-// masked는 비밀 검사가 line의 몇 자리를 표시로 바꾼 글이다. 검사는 글만 돌려주므로 남은 글에 쓴 쪽을 다시 붙인다. 자리를 짚지 못하면 null이다.
-function relabel(line: Line, masked: string): Line | null {
-  // 가린 글에서는 보이지 않는 글자도 빠진다.
-  const base = masked === plain(line) ? line : line.map(({ from, text }) => piece(from, withoutInvisible(text)));
-  const text = plain(base);
-  const single = new Set(line.map(({ from }) => from)).size === 1;
-  const parts = masked.split(INSERTED);
+// spans(plain(line)의 자리)를 표시로 바꾼다. 표시가 여러 조각에 걸치면 시작한 조각의 자리에 한 번 넣는다.
+function masked(line: Line, spans: readonly Span[]): Line {
   const out: Piece[] = [];
+  let next = 0;
   let at = 0;
-  for (const [index, part] of parts.entries()) {
-    const inserted = index % 2 === 1;
-    const start = inserted ? at : index === parts.length - 1 ? text.length - part.length : text.indexOf(part, at);
-    const found = start >= at && text.startsWith(part, start);
-    if (!inserted && !single && !found) return null;
-    out.push(...(inserted ? [piece("mark", part)] : single ? [piece(line[0]!.from, part)] : slice(base, start, start + part.length)));
-    if (found) at = start + part.length;
+  for (const { from, text } of line) {
+    const end = at + text.length;
+    let kept = at;
+    for (let span = spans[next]; span !== undefined && span.start < end; span = spans[next]) {
+      if (span.start >= at) out.push(piece(from, text.slice(kept - at, span.start - at)), piece(span.kind === "invisible" ? from : "mark", span.mark));
+      kept = Math.min(span.end, end);
+      if (span.end > end) break;
+      next += 1;
+    }
+    out.push(piece(from, text.slice(kept - at)));
+    at = end;
   }
-  return out;
+  return lineOf(out);
 }
+// 앞서 가린 글을 다시 읽으면 표시도 모델의 글로 들어온다. 모델이 흉내 낸 표시와는 갈리지 않아 둘 다 표시로 본다.
+const WRITTEN_MARK = new RegExp(`(${MARK}|${WITHHELD})`);
+const withMarks = (line: Line): Line => lineOf(line.flatMap(({ from, text }) => text.split(WRITTEN_MARK).map((part, at) => piece(at % 2 === 1 ? "mark" : from, part))));
 
 // 결과가 되기 전의 메모.
 interface Item {
@@ -281,7 +299,7 @@ function shorten(line: Line, over: number): Line | null {
   while (chars.length + CUT.length > SHORTEST_ITEM) {
     chars.pop();
     const kept = chars.join("");
-    if (sizeOf(kept + CUT) <= sizeOf(text) - over) return [...slice(line, 0, kept.length), code(CUT)];
+    if (sizeOf(kept + CUT) <= sizeOf(text) - over) return lineOf([...slice(line, 0, kept.length), code(CUT)]);
   }
   return null;
 }
@@ -295,13 +313,13 @@ function pack(places: readonly Line[], max: number, size: number, joinable: (lin
   for (const place of places) {
     const short = clip(place, 160);
     const last = out.at(-1);
-    const joined = join([last ?? [], short], code("; "));
+    const joined = last === undefined ? short : join([last, short], code("; "));
     if (last !== undefined && [...plain(joined)].length <= size && joinable(joined)) out[out.length - 1] = joined;
     else if (out.length < max) out.push(short);
     else break;
     used += 1;
   }
-  if (used < places.length) out[out.length - 1] = [...out.at(-1)!, code(` 외 ${places.length - used}곳`)];
+  if (used < places.length) out[out.length - 1] = lineOf([...out.at(-1)!, code(` 외 ${places.length - used}곳`)]);
   return out;
 }
 
@@ -337,25 +355,28 @@ export function buildResult(input: MemoInput): Result {
   const visible = withoutInvisible(input.text);
   // 자격 전체이거나 그 조각이 든 글.
   const carries = (texts: readonly string[]) => input.forbidden.some((value) => value !== "" && (texts.join("").includes(value) || echoesCredential(texts, value)));
+  const withheld = lineOf([piece("mark", WITHHELD)]);
   const clean = (raw: Line): Line => {
     const line = flatten(raw);
     const text = plain(line);
-    if (text === "") return [];
-    const scanned = carries([text]) ? null : scanText(text);
-    return (scanned === null || scanned.verdict === "blocked" ? null : relabel(line, scanned.text)) ?? [piece("mark", WITHHELD)];
+    if (text === "") return line;
+    if (carries([text])) return withheld;
+    const { result, spans } = scanSpans(text);
+    return result.verdict === "blocked" ? withheld : withMarks(masked(line, spans));
   };
-  const cleanText = (text: string) => plain(clean([piece("model", text)]));
+  const cleanModel = (text: string) => clean(lineOf([piece("model", text)]));
+  const cleanText = (text: string) => plain(cleanModel(text));
   const text = visible
     .split("\n")
     .map((raw) => (ALONE.test(bare(raw)) ? (BULLET.exec(raw)?.[0] ?? "") + cleanText(bare(raw)) : raw))
     .join("\n");
   const memo = parseMemo(text, cleanText);
-  const loose = memo === null ? clean([piece("model", text)]) : [];
+  const loose = memo === null ? cleanModel(text) : lineOf([]);
   const written = memo !== null || plain(loose) !== "";
   const reasons = ending(input, written);
   const asked = queries.filter(({ outcome }) => outcome !== "refused").length;
 
-  const cleaned = memo === null ? null : (Object.fromEntries(Object.entries(memo).map(([section, lines]) => [section, lines.map((line) => clean([piece("model", line)])).filter((line) => plain(line) !== "")])) as Record<Section, Line[]>);
+  const cleaned = memo === null ? null : (Object.fromEntries(Object.entries(memo).map(([section, lines]) => [section, lines.map(cleanModel).filter((line) => plain(line) !== "")])) as Record<Section, Line[]>);
 
   const source = linesOf(visible);
   // 모델의 글을 실리는 차례대로.
@@ -371,35 +392,35 @@ export function buildResult(input: MemoInput): Result {
     const model = (section: Section) => (use && cleaned !== null ? cleaned[section] : []);
     const undecided = `조회 ${asked}번까지 하고 결론을 내지 못했다.`;
     const body: Line = !use
-      ? [code(`${WITHHELD}. ${undecided}`)]
+      ? codeLine(`${WITHHELD}. ${undecided}`)
       : plain(summary) !== ""
         ? summary
         : memo !== null
-          ? [code("모델이 요약을 쓰지 않았다. 아래 항목이 메모의 전부다.")]
+          ? codeLine("모델이 요약을 쓰지 않았다. 아래 항목이 메모의 전부다.")
           : plain(loose) !== ""
-            ? [code("모델의 글(사실과 추정을 나누지 않음): "), ...loose]
-            : [code([undecided, ...reasons].join(" "))];
+            ? lineOf([code("모델의 글(사실과 추정을 나누지 않음): "), ...loose])
+            : codeLine([undecided, ...reasons].join(" "));
     const blind = queries.some(seen) ? "" : queries.some(({ code }) => code !== null && RELAY_DOWN.has(code)) ? "관측 중계가 답하지 않아 관측 자료를 하나도 보지 못했다. " : "관측 자료를 하나도 보지 못했다. ";
     // 하나씩 깨끗한 글도 이으면 비밀의 꼴이 된다(token="로 끝나는 조회문과 따옴표가 든 다음 조회문). 그런 조회문은 잇지 않는다: 이어서 가리면 다음 조회문까지 지워진다.
     // 다른 줄도 이은 뒤에 다시 검사한다.
-    const places = named ? pack(placesFrom(queries).map(clean), 2, itemMax - 20, (line) => plain(clean(line)) === plain(line)) : placeCounts(queries).map((line) => [code(line)]);
+    const places = named ? pack(placesFrom(queries).map(clean), 2, itemMax - 20, (line) => plain(clean(line)) === plain(line)) : placeCounts(queries).map(codeLine);
     const labelled = (kind: Item["kind"], label: string, lines: readonly Line[], max: number): Item[] =>
-      fold(lines, max).map((line) => ({ kind, line: clip([code(`${label}: `), ...clean(line)], itemMax) }));
+      fold(lines, max).map((line) => ({ kind, line: clip(lineOf([code(`${label}: `), ...clean(line)]), itemMax) }));
     const itemsWith = (nextMax: number): Item[] => [
       ...labelled("finding", MEMO_LABELS.observed, model("observed"), 5),
       ...labelled("question", MEMO_LABELS.guess, model("guess"), 3),
       ...labelled("risk", MEMO_LABELS.unseen, model("unseen"), 2),
-      ...labelled("risk", MEMO_LABELS.unseen, failedFrom(queries).map((line) => [code(line)]), FAMILIES.length),
+      ...labelled("risk", MEMO_LABELS.unseen, failedFrom(queries).map(codeLine), FAMILIES.length),
       ...labelled("risk", MEMO_LABELS.unseen, cutFrom(queries, named), 1),
-      ...labelled("risk", STOPPED, reasons.length === 0 ? [] : [[code(reasons.join(" "))]], 1),
-      ...(failed === null ? [] : [{ kind: failed.kind, line: [code(failed.text)] }]),
+      ...labelled("risk", STOPPED, reasons.length === 0 ? [] : [codeLine(reasons.join(" "))], 1),
+      ...(failed === null ? [] : [{ kind: failed.kind, line: codeLine(failed.text) }]),
       ...labelled("next_step", MEMO_LABELS.next, model("next"), nextMax),
-      ...labelled("finding", "본 곳", places.length === 0 ? [[code("없음")]] : places, 2),
-      ...labelled("risk", "한계", [[code(limitation(queries))]], 1),
+      ...labelled("finding", "본 곳", places.length === 0 ? [codeLine("없음")] : places, 2),
+      ...labelled("risk", "한계", [codeLine(limitation(queries))], 1),
     ];
     // 모든 자리가 찬 메모에 실패 항목이 더해지면 하나가 넘친다. 끝의 한계가 잘리지 않게 다음 할 일 둘을 한 줄로 잇는다.
     const full = itemsWith(2);
-    return { summary: clip([code(blind), ...body], summaryMax), items: (full.length > contract.RESULT_MAX_ITEMS ? itemsWith(1) : full).slice(0, contract.RESULT_MAX_ITEMS) };
+    return { summary: clip(lineOf([code(blind), ...body]), summaryMax), items: (full.length > contract.RESULT_MAX_ITEMS ? itemsWith(1) : full).slice(0, contract.RESULT_MAX_ITEMS) };
   };
 
   // 실패 항목이 든 메모가 전체 크기를 넘으면 모델이 쓴 가장 긴 줄 하나에서 넘친 만큼만 던다. 항목 상한을 낮추면 40바이트가 넘쳐도 긴 줄이 모두 잘린다.

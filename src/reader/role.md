@@ -28,7 +28,7 @@
 | `reader` | Claude Code를 한 번 돌린다 | 아래 표. `not_read` 는 작업자가 읽지 못했다고 답한 것이다(글과 항목은 싣는다) |
 | `result` | 마지막 답을 검사기에 넣고 결과를 만든다 | reader.md의 결과의 까닭, `summary_too_long`(표시까지 붙인 글이 2,000자를 넘는다), `credential_in_output` |
 
-**`collect` 의 `code:` 는 HTTP 상태나 오류의 이름이고, 없을 수 있다.** 이슈로 부탁한 번호가 PR이면 `target_invalid` 와 `pull_request` 다. `rate_limited` 에서 다시 열리는 때를 GitHub가 알려 주면 `retry_at:`(unix 초)이 붙는다. 없으면 1분 넘게 기다린다. GitHub가 준 글은 싣지 않는다.
+**`collect` 의 `code:` 는 HTTP 상태나 오류의 이름이고, 없을 수 있다.** 이슈로 부탁한 번호가 PR이면 `target_invalid` 와 `pull_request` 다. 옮겼거나 지웠거나 없는 이슈의 이름은 reader.md에 있고, 감독은 이 이름들만 본체에 준다. `rate_limited` 에서 다시 열리는 때를 GitHub가 알려 주면 `retry_at:`(unix 초)이 붙는다. 없으면 1분 넘게 기다린다. GitHub가 준 글은 싣지 않는다.
 
 **버린 답은 고치거나 다시 묻지 않는다.** 결과에는 까닭의 이름만 남고 답의 글은 남지 않는다.
 
@@ -84,6 +84,7 @@
 |---|---|
 | `batch:` | 묶음의 `id` |
 | `head:` | 읽은 PR의 머리 커밋. 이슈면 `none` 이다 |
+| `issue_state:` | `open` 이나 `closed`. **이슈에만 있다**: PR의 결과에는 항목도 없다 |
 | `status:`, `kind:`, `counts:` | 모델의 답의 닫힌 이름과 수 |
 | `sources:` | 원문마다 `참조 종류 쓴사람` 을 `; ` 로 잇는다. 쓴 사람은 reader.md의 네 구분이다 |
 | `omitted:` | 싣지 못한 것. `부분 까닭 수` 를 `; ` 로 잇고, 없으면 `none` 이다. 이름은 reader.md의 `omitted` 와 같다 |
