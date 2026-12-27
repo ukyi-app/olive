@@ -271,7 +271,7 @@ src/main/
 ├── diagnosis.ts    # 진단 역할 프로그램 진입점: 표준 입력의 질문 → src/diagnosis/run.ts → 표준 출력의 결과
 ├── author.ts       # 작성 역할 프로그램 진입점: 표준 입력의 부탁 → src/author/run.ts → 표준 출력의 결과와 변경 묶음 파일 하나
 ├── reader.ts       # 격리 읽기 역할 프로그램 진입점: 표준 입력의 부탁(질문과 읽을 PR) → src/reader/run.ts → 표준 출력의 결과
-├── reviewer.ts     # 자체 리뷰 역할 프로그램 진입점: 표준 입력의 부탁과 변경 묶음 파일 → src/reviewer/run.ts → 표준 출력의 결과
+├── reviewer.ts     # 자체 리뷰 역할 프로그램 진입점: 표준 입력의 부탁과 변경 묶음 파일(공개 PR이면 부탁만) → src/reviewer/run.ts → 표준 출력의 결과
 ├── diagnosis-mcp.ts # 진단의 조회 도구 연결기(stdio) 진입점: 고정 인자 둘(환경을 읽지 않는다)
 ├── role-agent.ts   # 역할 컨테이너의 대리 진입점: 환경 → prepare → 제어 소켓에 붙음
 ├── agent-install.ts # init 컨테이너의 대리 설치(이미지의 대리 → 공유 볼륨)와 새 세대 표식(환경을 읽지 않는다)
@@ -303,7 +303,7 @@ src/author/         # 작성 역할의 코드(환경을 읽지 않는다). 원�
 src/diagnosis/      # 진단 역할 프로그램과 조회 도구의 연결기(환경을 읽지 않는다). 설명은 src/diagnosis/diagnosis.md
 src/reader/         # 격리 읽기 작업자에게 넘기는 원문 묶음과 그 결과의 모양, 결과 검사기(순수 모듈), 원문을 GitHub 공개 저장소에서 모으는 수집기(collect.ts). 설명은 src/reader/reader.md. PR 하나의 글을 모아 도구 없는 Claude Code에 한 번 보이는 역할 프로그램은 run.ts, 부탁은 request.ts, 읽을 수 있는 저장소는 targets.ts, 모델에게 주는 글은 prompt.ts, 띄우기는 claude.ts·claude-stream.ts, 역할의 결과는 role-result.ts다(설명은 role.md)
 src/github/         # 자격 없이 GitHub의 공개 자료를 CONNECT 프록시로만 받는 한 자리(get.ts). 작성 역할의 원본 받기와 격리 읽기의 수집기가 함께 쓴다
-src/reviewer/       # 자체 리뷰에 넘길 자료(material.ts·diff.ts), 지시문(instructions.ts), 결과 검사와 영수증(review.ts). 순수 모듈이다. 설명은 src/reviewer/reviewer.md. 이것들과 리뷰 실행을 한 번의 실행으로 잇는 것은 run.ts, 나갈 글의 비밀 검사는 outgoing.ts, 역할의 결과는 result.ts다(설명은 role.md)
+src/reviewer/       # 자체 리뷰에 넘길 자료(material.ts·diff.ts), 지시문(instructions.ts), 결과 검사와 영수증(review.ts). 순수 모듈이다. 설명은 src/reviewer/reviewer.md. 이것들과 리뷰 실행을 한 번의 실행으로 잇는 것은 run.ts, 나갈 글의 비밀 검사는 outgoing.ts, 역할의 결과는 result.ts다(설명은 role.md). 공개 PR을 두 커밋으로 보는 부탁은 pull-*.ts다(설명은 pull.md)
 src/reviewer/codex*.ts # 그 자료로 도구 없는 Codex를 한 번 돌리는 리뷰 실행(codex.ts), 설정과 자격 파일(codex-config.ts), 이벤트 판정(codex-events.ts). 설명은 src/reviewer/codex.md
 src/secret-scan/    # 비밀 검사(scan.ts, 비밀을 뜻하는 이름은 names.ts, 쿠키와 인증 머리글은 headers.ts, 가림 표시는 mark.ts, 중계의 칸에서 끝이 분명하지 않은 값은 open-end.ts): 글에서 자격·이메일·tailnet 이름·Tailscale 주소를 가리거나 막는다. 밖으로 나가는 글을 다루는 곳이 함께 쓴다
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)

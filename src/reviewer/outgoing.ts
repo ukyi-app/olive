@@ -1,8 +1,9 @@
 // 리뷰어에게 넘길 글의 비밀 검사. 자료는 다른 회사의 모델로 나가므로 자료를 만들기 전에 본다.
 // 묶음에 대한 판정은 작성 역할의 검증(src/author/verify.ts)과 같아야 한다: 거기서 통과한 묶음이 여기서만 걸리면 게시할 길이 없다. 시험이 둘을 견준다.
 import type { ArchiveFile } from "../author/archive.ts";
-import type { Bundle } from "../author/bundle.ts";
+import type { Bundle, BundleHead } from "../author/bundle.ts";
 import { type FindingKind, type ScanResult, scanText, withoutInvisible } from "../secret-scan/scan.ts";
+import type { ChangeEntry } from "./material.ts";
 
 type SecretKind = FindingKind | "split_credential" | "residual";
 export interface OutgoingSecret {
@@ -12,8 +13,14 @@ export interface OutgoingSecret {
   readonly file: number | null;
 }
 
+// 묶음에서 이 검사가 보는 칸.
+export interface Outgoing {
+  readonly head: Pick<BundleHead, "title" | "body"> & { readonly entries: readonly ChangeEntry[] };
+  readonly contents: Bundle["contents"];
+}
+
 // 기준에 이미 있던 이름과 줄은 공개된 것이라 새로 나가는 비밀이 아니다. 시험의 가짜 비밀번호나 잠금 파일의 해시가 그렇다.
-export function secretGoingOut(request: string, { head, contents }: Bundle, base: readonly ArchiveFile[]): OutgoingSecret | null {
+export function secretGoingOut(request: string, { head, contents }: Outgoing, base: readonly ArchiveFile[]): OutgoingSecret | null {
   for (const [reason, text] of [["secret_in_request", request], ["secret_in_title", head.title], ["secret_in_body", head.body]] as const) {
     const code = kindOf(scanText(text));
     if (code !== null) return { reason, code, file: null };

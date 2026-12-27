@@ -16,6 +16,9 @@ import { REVIEW_LIMITS, type ReviewEnd, runReview } from "./codex.ts";
 import { credentialFrom } from "./codex-config.ts";
 import { type Material, makeMaterial } from "./material.ts";
 import { secretGoingOut } from "./outgoing.ts";
+import { type PullRequest, readPullRequest } from "./pull-request.ts";
+import { isPullEnding, type PullEnding, pullResultOf } from "./pull-result.ts";
+import { reviewPull } from "./pull-run.ts";
 import { readReviewRequest, type ReviewRequest } from "./request.ts";
 import { type Ending, resultOf, type Stage } from "./result.ts";
 import { settleReview } from "./review.ts";
@@ -89,15 +92,15 @@ export async function runRole(options: RoleOptions, steps: Steps = STEPS): Promi
     if (error instanceof Stopped) return error.ending;
     throw error;
   });
-  return resultOf(ending);
+  return isPullEnding(ending) ? pullResultOf(ending) : resultOf(ending);
 }
 
-async function run(options: RoleOptions, steps: Steps): Promise<Ending> {
+async function run(options: RoleOptions, steps: Steps): Promise<Ending | PullEnding> {
   const request = requestOf(options);
   await makeState(options.stateDir, steps);
-  let ending: Ending;
+  let ending: Ending | PullEnding;
   try {
-    ending = await reviewed(request, options, steps);
+    ending = "number" in request ? await pullReviewed(request, options, steps) : await reviewed(request, options, steps);
   } catch (error) {
     if (!(error instanceof Stopped)) {
       await cleanup(options.stateDir, steps).catch(() => null);
@@ -116,15 +119,20 @@ interface Request extends ReviewRequest {
   readonly target: number;
 }
 
-function requestOf({ input, auth }: RoleOptions): Request {
+function requestOf({ input, auth }: RoleOptions): Request | PullRequest {
+  const pull = readPullRequest(input);
+  const request = pull.ok ? pull : pull.reason === "kind_unknown" ? selfRequestOf(input) : stop("request", "request_invalid");
+  const credential = credentialFrom(auth, Date.now() + REVIEW_LIMITS.totalMs);
+  if (typeof credential === "string") return stop("request", credential);
+  return request;
+}
+
+function selfRequestOf(input: Uint8Array): Request {
   const read = readReviewRequest(input);
   if (!read.ok) return stop("request", read.reason === "kind_unknown" ? "kind_unknown" : "request_invalid");
   // 작성 역할이 고칠 수 있는 저장소만 리뷰한다.
   const target = targetOf(read.repository);
-  if (target === null) return stop("request", "repository_refused");
-  const credential = credentialFrom(auth, Date.now() + REVIEW_LIMITS.totalMs);
-  if (typeof credential === "string") return stop("request", credential);
-  return { ...read, target: target.id };
+  return target === null ? stop("request", "repository_refused") : { ...read, target: target.id };
 }
 
 async function makeState(folder: string, { isMemory }: Steps): Promise<void> {
@@ -162,10 +170,7 @@ async function cleanup(folder: string, { leftover, remove }: Steps): Promise<{ r
 
 async function reviewed(request: Request, options: RoleOptions, steps: Steps): Promise<Ending> {
   const material = await materialOf(request, options, steps);
-  const { codexBin, stateDir, auth, relayUrl, signal } = options;
-  const { end, attempt, reviewer } = await steps.review({ codexBin, material: material.bytes, stateDir, auth, relayUrl, limits: REVIEW_LIMITS, signal });
-  // attempt의 이름은 넷뿐이라 한도와 다른 실패를 가르지 못한다. 까닭은 end에서 읽는다.
-  if (end.kind !== "finished") return stop("reviewer", reasonOf(end), { reviewer });
+  const { attempt, reviewer } = await ask(material.bytes, options, steps);
   const settled = settleReview(attempt, material, reviewer, Date.now());
   if (settled.state !== "receipt") return stop("review", settled.reason, { reviewer });
   const { receipt, bytes, review } = settled;
@@ -176,6 +181,20 @@ async function reviewed(request: Request, options: RoleOptions, steps: Steps): P
     reviewer,
     reviewed: { receipt, bytes, findings: review.findings, paths: [...material.changed.keys()] },
   };
+}
+
+// 저장소를 허락하는 것은 부탁한 쪽이다. 여기서는 부탁의 두 트리와 같은 소스인지만 본다.
+const pullReviewed = (request: PullRequest, options: RoleOptions, steps: Steps): Promise<Ending | PullEnding> =>
+  reviewPull(request, {
+    source: (base_commit, base_tree) => source({ repository: request.repository, base_commit, base_tree }, options, steps),
+    ask: (material) => ask(material, options, steps),
+  });
+
+// 리뷰어를 한 번 부른다. 답이 없으면 멈춘다.
+async function ask(material: Uint8Array, { codexBin, stateDir, auth, relayUrl, signal }: RoleOptions, steps: Steps) {
+  const { end, attempt, reviewer } = await steps.review({ codexBin, material, stateDir, auth, relayUrl, limits: REVIEW_LIMITS, signal });
+  // attempt의 이름은 넷뿐이라 한도와 다른 실패를 가르지 못한다. 까닭은 end에서 읽는다.
+  return end.kind === "finished" ? { attempt, answer: end.answer, reviewer } : stop("reviewer", reasonOf(end), { reviewer });
 }
 
 function reasonOf(end: Exclude<ReviewEnd, { readonly kind: "finished" }>): string {
@@ -214,7 +233,7 @@ function bundleOf({ target, base_commit, base_tree, bundle_digest }: Request, pa
   return { bytes, bundle };
 }
 
-async function source({ repository, base_commit, base_tree }: Request, { proxy, signal }: RoleOptions, { download, unpack }: Steps): Promise<readonly ArchiveFile[]> {
+async function source({ repository, base_commit, base_tree }: Pick<Request, "repository" | "base_commit" | "base_tree">, { proxy, signal }: RoleOptions, { download, unpack }: Steps): Promise<readonly ArchiveFile[]> {
   const fetched = await download({ repository, commit: base_commit, proxy }, signal);
   if (!fetched.ok) return stop("source", fetched.reason, { code: fetched.code });
   const archive = await unpack(fetched.bytes, base_commit);
