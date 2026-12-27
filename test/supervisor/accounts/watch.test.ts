@@ -124,6 +124,17 @@ test("구독이 아닌 방식만 등록한 계정과, 이름의 꼴이 다른 �
   expect(odd.round()).toEqual([line("first"), line("second"), line("gone", ["locked"]), main(0)]);
 });
 
+test("비밀로 보이는 이름은 별칭의 꼴에 맞아도 싣지 않는다: 등록한 것도, 장부에만 남은 것도. 나머지 줄과 본체의 판정은 그대로다", () => {
+  const [registered, left] = ["a", "b"].map((letter) => `glpat-${letter.repeat(20)}`);
+  const { ledger, round } = world(registryOf([{ name: "first" }, { name: "second" }, { name: registered!, enabled: false }], ["first", "second"]));
+  fails(ledger, left!, { state: "waiting", seat: "orchestrator", since: NOW }, "access_policy");
+  expect(round()).toEqual(CLEAR);
+  must(ledger.releaseAccountWait({ account: left!, method: "subscription", seat: "orchestrator", now: NOW }));
+  lock(ledger, "first");
+  lock(ledger, "second");
+  expect(round()).toEqual([line("first", ["locked"]), line("second", ["locked"]), main(1)]);
+});
+
 test("장부를 읽지 못한 바퀴는 줄이 없고 장부는 고장이 아니다. 읽히면 다음 바퀴에 다시 낸다", () => {
   const { ledger, faults, round } = world();
   faults.armed = true;

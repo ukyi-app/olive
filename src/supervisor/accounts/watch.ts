@@ -4,6 +4,7 @@
 // 풀린 계정에도 0을 낸다: 줄이 사라지면 바깥의 경보가 풀리지 않는다. 읽지 못한 바퀴에는 줄을 내지 않는다: 지어낸 0은 경보를 거짓으로 끈다.
 // 싣는 것은 계정 이름과 0·1뿐이다. 까닭의 글, 시각, 실행 ID는 싣지 않는다.
 import type { AccountView, Ledger } from "../../ledger/index.ts";
+import { scanText } from "../../secret-scan/scan.ts";
 import type { PeekableClock } from "../runtime/shared-clock.ts";
 import type { Seat } from "./choose.ts";
 import { ACCOUNT_NAME } from "./fixed.ts";
@@ -68,7 +69,8 @@ export function createAccountWatch({ ledger, registry, clock, monoNow, log }: Ac
         const refused = (account: string, seat: Seat) => flag(view.refusals.some((row) => row.account === account && row.method === "subscription" && row.block.seat === seat && row.releasedAt === null));
         const { choice } = nextAccount(registry, view, "orchestrator", now);
         for (const account of names) {
-          if (!ACCOUNT_NAME.test(account)) continue;
+          // 별칭의 꼴은 토큰에도 맞는다. 별칭 자리에 잘못 적은 비밀이 1분마다 로그로 나가지 않게, 비밀로 보이는 이름은 줄을 내지 않는다.
+          if (!ACCOUNT_NAME.test(account) || scanText(account).verdict !== "clean") continue;
           const locked = view.states.some((row) => row.account === account && row.method === "subscription" && row.block?.state === "locked");
           log("account_watch", { account, locked: flag(locked), moved: flag(account === moved), refused_main: refused(account, "orchestrator"), refused_diagnosis: refused(account, "diagnosis") });
         }
