@@ -11,7 +11,7 @@
 // - 같은 input_job_id는 많아야 한 번 넣는다. 넣기 전에 저장소에 적고(inputs), 넣지 않은 것이 확실할 때만 그 기록을 영수증과 한 commit으로 지운다:
 //   기록 뒤 넣기 직전 검사에 걸렸거나, 본체 포트가 hc connect를 띄우지 않았거나(읽은 core가 끝남·바뀜, 상한·중단), hc가 넣지 않았다고 답했을 때다.
 //   그 밖의 넣었는지 모르는 끝(hc connect를 띄운 뒤의 답 없음·끊김, 제어가 다시 뜸)은 넣은 것으로 본다(두 번 넣지 않는 쪽).
-//   이미 적힌 input_job_id의 새 전달은 넣지 않고 inserted다.
+//   이미 적힌 input_job_id의 새 전달은 넣지 않고 inserted다. 앞 실행이 맡은 입력이면 그 실행을 가리킨 영수증을 앞세워 함께 적는다.
 // - 같은 전달(input_id)의 메타가 다시 오면 앞서 낸 영수증을 다시 보낸다(같은 receipt_id). 영수증은 outbox에 있어 ack까지 다시 보낸다(peer).
 // - 넣기는 하나씩 한다. 받는 일(메타·값·철회)은 넣기를 기다리지 않는다: 넣는 동안에도 같은 연결의 session_stop을 처리해야 한다.
 // - 원문은 메모리에만 있다. 받은 값 배열은 글로 읽은 뒤 0으로 채우고, 저장소·로그·영수증에는 ID·이름만 쓴다. 함정: JS 문자열은 지울 수 없다.
@@ -446,9 +446,7 @@ export class SessionInputs {
   }
 
   private meta(header: Header, body: SessionInput, epoch: number): void {
-    const receipt = this.options.store.inputReceipt(body.input_id);
-    if (receipt !== undefined) {
-      this.options.send(receipt, epoch);
+    if (this.repeat(body, epoch)) {
       this.log(`같은 세션 입력 전달을 다시 받았다(${body.input_id}). 같은 영수증을 다시 낸다`);
       return;
     }
@@ -510,11 +508,16 @@ export class SessionInputs {
     const { store } = this.options;
     const log = this.log;
     const { body, epoch } = pending;
-    const earlier = store.inputReceipt(body.input_id);
-    if (earlier !== undefined) return this.options.send(earlier, epoch);
-    if (store.input(body.input_job_id) !== undefined) {
+    if (this.repeat(body, epoch)) return;
+    const seen = store.input(body.input_job_id);
+    if (seen !== undefined) {
       log(`세션 입력 ${body.input_id}: 이미 넣은 입력이다(input_job_id ${body.input_job_id}). 다시 넣지 않는다`);
-      return this.answer(body, epoch, inserted);
+      if (seen.run_id === body.run_id) return this.answer(body, epoch, inserted);
+      // 이 말은 앞 세션의 본체에 있다. 처음 맡은 실행을 실어 답해야 감독이 그 세션의 말로 적고, 잊을 때 그 세션의 결과를 지운다.
+      // 그 영수증이 먼저다: 감독은 한 전달에 먼저 온 넣음만 장부에 적는다. 한 commit이라 다시 보낼 때도 둘이 이 차례로 간다.
+      // 앞 실행을 가리킨 영수증을 받지 않는 감독은 이번 실행의 영수증이 있어야 이 말의 원문을 다시 읽지 않고 다음 말로 간다.
+      log(`세션 입력 ${body.input_id}: 앞 실행 ${seen.run_id}이 맡은 입력이라고 답한다`);
+      return this.answer(body, epoch, inserted, { first: seen.run_id });
     }
     const before = this.recheck(body, epoch);
     if (before !== null) return this.answer(body, epoch, refused(before));
@@ -585,7 +588,7 @@ export class SessionInputs {
     });
     if (!saved) return this.log(`세션 입력 ${body.input_id}: 영수증을 적지 못해 답할 수 없다는 글을 내지 않는다`);
     if (late.refusal !== null) return this.answer(body, epoch, refused(late.refusal));
-    this.deliver(event, body, epoch, inserted);
+    this.deliver([event], body, epoch, inserted);
     if (!(await this.letter(`세션 입력 ${body.input_id}: 본체에 넣지 않고 답할 수 없다는 글을`, text, failed, stop))) this.revisitIn(OWED_RETRY_MS, failed);
   }
 
@@ -667,8 +670,8 @@ export class SessionInputs {
     if (!(await this.claim(body))) return;
     // 적는 await 뒤 넣기 직전에 다시 보고, 여기부터 send가 hc connect를 띄우기까지 await가 없다.
     const after = this.recheck(body, epoch);
-    if (after !== null) return this.answer(body, epoch, refused(after), true);
-    if (this.barred()) return this.answer(body, epoch, refused("busy"), true);
+    if (after !== null) return this.answer(body, epoch, refused(after), { unclaim: true });
+    if (this.barred()) return this.answer(body, epoch, refused("busy"), { unclaim: true });
     const restore = failed === undefined ? undefined : this.begin(failed);
     let sent: Phase<InsertOutcome>;
     try {
@@ -679,47 +682,59 @@ export class SessionInputs {
     if (sent.kind === "not_started") {
       restore?.();
       log(`세션 입력 ${body.input_id}: 보내기 상한을 걸지 못해 보내지 않았다`);
-      return this.answer(body, epoch, refused("busy"), true);
+      return this.answer(body, epoch, refused("busy"), { unclaim: true });
     }
     const outcome = sent.value;
     if (outcome.kind === "refused") {
       restore?.();
       log(`세션 입력 ${body.input_id}: 본체가 받지 않았다(${outcome.reason})`);
-      return this.answer(body, epoch, refused("busy"), true);
+      return this.answer(body, epoch, refused("busy"), { unclaim: true });
     }
     if (outcome.kind === "unconfirmed") log(`세션 입력 ${body.input_id}: 넣었는지 모른다(${outcome.reason}). 넣은 것으로 본다`);
     return this.answer(body, epoch, inserted);
   }
 
-  private receiptOf(body: SessionInput, decision: Decision): NewSessionEvent | undefined {
-    const runGeneration = this.options.store.runGeneration(body.run_id);
+  private receiptOf(body: SessionInput, decision: Decision, runId = body.run_id): NewSessionEvent | undefined {
+    const runGeneration = this.options.store.runGeneration(runId);
     if (runGeneration === undefined) return undefined;
     const id = randomUUID();
     return {
       id,
       action: "receipt_input",
-      run_id: body.run_id,
+      run_id: runId,
       run_generation: runGeneration,
-      body: { receipt_id: id, run_id: body.run_id, input_id: body.input_id, outcome: decision.outcome, refusal: decision.refusal, decided_at: this.options.now() },
+      body: { receipt_id: id, run_id: runId, input_id: body.input_id, outcome: decision.outcome, refusal: decision.refusal, decided_at: this.options.now() },
     };
   }
 
+  // 같은 전달에 이미 낸 영수증이 있으면 그대로 다시 싣는다.
+  private repeat(body: SessionInput, epoch: number): boolean {
+    const receipts = this.options.store.inputReceipts(body.input_id);
+    for (const receipt of receipts) this.options.send(receipt, epoch);
+    return receipts.length > 0;
+  }
+
   // 적은 영수증을 보낸다.
-  private deliver(event: NewSessionEvent, body: SessionInput, epoch: number, decision: Decision): void {
-    const written = this.options.store.event(event.id);
-    if (written !== undefined) this.options.send(written, epoch);
+  private deliver(events: readonly NewSessionEvent[], body: SessionInput, epoch: number, decision: Decision): void {
+    for (const { id } of events) {
+      const written = this.options.store.event(id);
+      if (written !== undefined) this.options.send(written, epoch);
+    }
     this.log(`세션 입력 ${body.input_id}: ${decision.outcome}${decision.refusal === null ? "" : `(${decision.refusal})`}`);
   }
 
-  // 영수증을 적고 보낸다. unclaim이면 넣으려 함의 기록을 같은 commit으로 지운다(넣지 않은 것이 확실할 때만).
-  private async answer(body: SessionInput, epoch: number, decision: Decision, unclaim = false): Promise<void> {
-    const event = this.receiptOf(body, decision);
-    if (event === undefined) return;
+  // 영수증을 적고 보낸다. first는 이 말을 먼저 맡은 앞 실행이고, 그 실행의 영수증을 이번 실행의 것 앞에 함께 적는다.
+  // unclaim이면 넣으려 함의 기록을 같은 commit으로 지운다(넣지 않은 것이 확실할 때만).
+  private async answer(body: SessionInput, epoch: number, decision: Decision, { first, unclaim = false }: { readonly first?: string; readonly unclaim?: boolean } = {}): Promise<void> {
+    const own = this.receiptOf(body, decision);
+    if (own === undefined) return;
+    const earlier = first === undefined ? undefined : this.receiptOf(body, decision, first);
+    const events = earlier === undefined ? [own] : [earlier, own];
     const saved = await this.options.store.commit((doc) => ({
       doc: unclaim ? { ...doc, inputs: doc.inputs.filter((input) => input.input_job_id !== body.input_job_id) } : doc,
-      events: [event],
+      events,
     }));
     if (!saved) return this.log(`세션 입력 ${body.input_id}: 영수증을 적지 못했다${unclaim ? ". 넣지 않은 입력의 기록이 남았다" : ""}`);
-    this.deliver(event, body, epoch, decision);
+    this.deliver(events, body, epoch, decision);
   }
 }

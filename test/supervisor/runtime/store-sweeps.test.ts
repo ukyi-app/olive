@@ -240,6 +240,35 @@ test("진단이 배정을 기다리고, 돌고, 결과를 보고해 확정을 �
   untouched(2);
 });
 
+test("작업자 결과는 같은 세션의 어느 말이든 잊으면 다음 정리에 사라지고, 다른 말의 만료나 취소로는 사라지지 않는다. 다른 세션의 결과는 남는다", () => {
+  const w = world();
+  const input = (hours: number) => {
+    const owner = id();
+    const ref = `source-store/${id()}`;
+    must(w.ledger.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest(owner), stopGeneration: 0, source: "admin", sourceRef: { ref, digest: digest("source"), expiresAt: NOW + hours * HOUR }, now: NOW }));
+    return { owner, ref };
+  };
+  const [forgotten, expiring, cancelled, asked, elsewhere] = [input(100), input(0.5), input(100), input(100), input(100)];
+  const first = beginSession(w.ledger);
+  must(w.ledger.setProcessedSeq({ sessionId: first.sessionId, processedSeq: 4 }));
+  const second = beginSession(w.ledger, { previous: first });
+  must(w.ledger.setProcessedSeq({ sessionId: second.sessionId, processedSeq: 5 }));
+  const body = bytes("메모");
+  const [mine, other] = [asked, elsewhere].map(({ owner }) => {
+    const stored = storeResult(w.backend, { runId: id(), owner, digest: sha(body), body, now: NOW });
+    if (stored.status !== "stored") throw new Error(stored.status);
+    return stored.ref.slice("results/".length);
+  });
+  must(w.ledger.cancelInput(cancelled.owner, NOW));
+  // 결과를 장부에 적지 않았으므로 만료는 지나되 고아의 유예(ORPHAN_GRACE_MS) 안에 머문다.
+  expect(steady(w, HOUR / 2)).toEqual([]);
+  expect(w.ledger.inputSource({ requestId: expiring.owner, now: NOW + HOUR / 2 })).toMatchObject({ value: { ended: true } });
+  expect(w.files()).toEqual([mine!, other!].sort());
+  must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget"), sourceRef: forgotten.ref, now: NOW }));
+  expect(steady(w, SWEEP_EVERY_MS)).toMatchObject([{ sweep: "results", outcome: "ok", deleted: 1 }]);
+  expect(w.files()).toEqual([other!]);
+});
+
 test("시작하지 않고 닫힌 진단(옛 정책의 대기 실행)의 질문은 닫힌 때가 아니라 부탁한 입력이 만료된 뒤의 정리가 지운다", () => {
   const w = world();
   const { run, brief } = assignedDiagnosis(w);

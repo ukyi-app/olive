@@ -165,6 +165,7 @@ export {
   type StopRecord,
   type TakeoverEvidence,
   type TaskCancelReason,
+  type SessionSource,
   SOURCE_SCOPES,
   type SourceScope,
   TOOL_REQUEST_PHASES,

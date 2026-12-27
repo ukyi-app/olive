@@ -13,6 +13,7 @@ import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { type LiveFrontDoor, type RunningSupervisor, SUPERVISOR_EXIT } from "../../../src/supervisor/runtime/boot.ts";
 import type { FrontDoorReceiver, FrontDoorSend } from "../../../src/supervisor/transport/frontdoor-socket.ts";
 import { createSessionInput } from "../../../src/supervisor/dispatch/session-input.ts";
+import type { SessionLoopPorts } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { createToolCalls, type ToolCallPorts } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { executorKey, FILES, registryDoc, SESSION_TARGET, type World, world } from "./boot-world.ts";
 
@@ -624,6 +625,23 @@ describe("실제 현관과 세션 정책", () => {
     expect(received).toBe(1);
     stop!();
     expect(unwatched).toBe(1);
+    expect(await running.stop()).toBe(0);
+  });
+
+  test("세션 박자가 받은 답 모르는 말의 목록은 같은 조립의 세션 입력 송신기의 것이다", async () => {
+    const f = frontWorld();
+    withSession(f);
+    const asked: [string, number][] = [];
+    f.w.deps = {
+      ...f.w.deps,
+      make: { ...f.w.deps.make, sessionInput: (given) => ({ ...createSessionInput(given), unsettled: (runId, now) => (asked.push([runId, now]), [7]) }) },
+    };
+    const running = await started(f);
+    // 세션 실행기가 붙지 않아 접수가 닫힌 채여도 복원이 끝나면 세션 박자는 불린다.
+    for (let i = 0; i < 60 && f.w.captured.beatPorts?.session === undefined; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    const ports = f.w.captured.beatPorts?.session as unknown as SessionLoopPorts | undefined;
+    expect(ports?.unsettled("run-1", 5)).toEqual([7]);
+    expect(asked).toEqual([["run-1", 5]]);
     expect(await running.stop()).toBe(0);
   });
 });
