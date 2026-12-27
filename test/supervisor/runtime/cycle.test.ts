@@ -1076,7 +1076,7 @@ function realWorld() {
     resultCheck: (now) => resultCheckTick({ ledger, intake }, now),
     life: (clock, input) => lifeTick({ ...base, clock }, { renewEveryMs: 10_000, answerTimeoutMs: 20_000 }, input),
     resend: async (clock, policy, input) => {
-      const result = await resendTick({ ...base, clock }, policy, input);
+      const result = await resendTick({ ...base, isPullRun: () => false, clock }, policy, input);
       const hook = hooks.afterResend;
       hooks.afterResend = null;
       hook?.();

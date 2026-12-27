@@ -13,11 +13,13 @@ import { resultOf } from "../../../src/reviewer/result.ts";
 import type { AccountRef } from "../../../src/supervisor/accounts/fixed.ts";
 import { selectAccount } from "../../../src/supervisor/accounts/fixed.ts";
 import { type AssignLoopPolicy, type AssignLoopPorts, assignAndStartTick } from "../../../src/supervisor/dispatch/assign-loop.ts";
+import { resendTick } from "../../../src/supervisor/dispatch/resend.ts";
 import { roleCredentialPort } from "../../../src/supervisor/dispatch/role-credential.ts";
-import type { PullRequestRead } from "../../../src/supervisor/frontdoor/pull-request.ts";
+import { type UnreceivedPorts, unreceivedTick } from "../../../src/supervisor/dispatch/unreceived.ts";
+import { type PullRequestRead, readAskedPull } from "../../../src/supervisor/frontdoor/pull-request.ts";
 import { ROLE_POLICIES } from "../../../src/supervisor/roles/policy.ts";
 import { DIAGNOSIS_ENV, diagnosisFactSource, diagnosisToolPolicy, withDiagnosis } from "../../../src/supervisor/runtime/diagnosis-assign.ts";
-import { PULL_REVIEW_ENV, pullReviewFactSource, pullReviewPort, pullReviewSettingsFit, runPurpose, withPullReview } from "../../../src/supervisor/runtime/pull-assign.ts";
+import { PULL_REVIEW_ENV, pullReviewFactSource, pullReviewPort, pullReviewSettingsFit, pullRunOf, runPurpose, withPullReview } from "../../../src/supervisor/runtime/pull-assign.ts";
 import { withReview } from "../../../src/supervisor/runtime/review-assign.ts";
 import { briefReader, createToolPorts, type ToolAdapterDeps } from "../../../src/supervisor/runtime/tools-adapter.ts";
 import { createWorkerWiring } from "../../../src/supervisor/runtime/worker-tool-wiring.ts";
@@ -51,8 +53,11 @@ function world({ source = "admin", pull: takes = true, isFit = true }: { source?
   const made = createFileResultBackend({ dir, maxRecordBytes: 20_480 });
   if (made.status !== "ok") throw new Error("보관소");
   const results = made.backend;
-  const state = { answer: { kind: "pinned", request: REQUEST } as PullRequestRead, asked: [] as [string, number][], during: async () => {}, isConnected: true };
+  const state = { answer: { kind: "pinned", request: REQUEST } as PullRequestRead, asked: [] as [string, number][], during: async () => {}, isConnected: true, said: `${REQUEST.repository}#${REQUEST.number} 리뷰해 줘` as string | null, quoted: [] as string[], reviewerPolicy: "policy-1" };
+  // 현관이 준 입력 원문. said가 null이면 읽지 못한 것이다.
+  const original = { read: async () => (state.said === null ? { kind: "unknown" as const } : { kind: "complete" as const, bytes: new TextEncoder().encode(JSON.stringify({ v: 2, request: state.said, quoted: state.quoted, record: state.quoted })) }) };
   const sent: Envelope[] = [];
+  const claims: unknown[] = [];
   const signing = executorKey().privateKey;
   const assignment = { allowed: NAMES.map((role) => ({ target: ROWS[role].target, roles: [role] })), registrations: NAMES.map((role) => ROWS[role]), expected: { profile_revision: "profile-1", policy_revision: "policy-1" } };
   // 역할 표가 리뷰의 방식을 비워 두어, 계정이 정해진 뒤의 길은 선택을 바꿔 본다.
@@ -68,20 +73,26 @@ function world({ source = "admin", pull: takes = true, isFit = true }: { source?
   });
   const wiring = createWorkerWiring({
     ledger, ports, now: clock, monoNow: () => 1_000, setTimer: () => () => {}, programLimitMs: 300_000,
-    ...(takes ? { pull: { port: pullReviewPort(ledger, brief, policy), readPull: async (repository, number) => (state.asked.push([repository, number]), await state.during(), state.answer) } } : {}),
+    ...(takes ? { pull: { port: pullReviewPort(ledger, brief, policy), readPull: async (owner, repository, number, options) => {
+      const read = await readAskedPull({ source: original, link: () => undefined, elapsed: () => 0 }, owner, repository, number, options);
+      if (read.kind !== "unknown" || read.cause !== "disconnected") return read;
+      state.asked.push([repository, number]);
+      await state.during();
+      return state.answer;
+    } } } : {}),
   });
   const facts = { diagnosis: diagnosisFactSource(ledger, brief, clock), pr_review: pullReviewFactSource(ledger, brief, clock, originOf, { facts: () => ({}) }) };
   const loop: AssignLoopPorts = {
     ledger,
     intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
-    connections: { candidates: () => ({ known: true, value: NAMES.map((role, at) => ({ connection: at + 1, target: ROWS[role].target, principal: { kind: "worker_executor", role, instance: ROWS[role].instance, storage: ROWS[role].storage }, keyId: ROWS[role].keyId, hello: { profile_revision: "profile-1", policy_revision: "policy-1" } })) }) },
+    connections: { candidates: () => ({ known: true, value: NAMES.map((role, at) => ({ connection: at + 1, target: ROWS[role].target, principal: { kind: "worker_executor", role, instance: ROWS[role].instance, storage: ROWS[role].storage }, keyId: ROWS[role].keyId, hello: { profile_revision: "profile-1", policy_revision: role === "pr_review" ? state.reviewerPolicy : "policy-1" } })) }) },
     withheld: { executors: () => ({ known: true, value: [] }) },
     facts: { facts: (request) => facts[request.role as Name].facts(request) },
     credentials: roleCredentialPort({ read: async () => ({ kind: "bytes", bytes: new TextEncoder().encode("value") }) }, { dir: "/accounts", keys: { subscription: "TOKEN" }, maxBytes: 4_096, revisionOf: () => "rev-1" }),
     random: { bytes: (length) => crypto.getRandomValues(new Uint8Array(length)) },
     signer: { seal: (input) => sealEnvelope(input, signing) },
     sink: { send: async (envelope) => (sent.push(envelope), "sent") },
-    bundles: { claim: () => ({ kind: "unusable", reason: "missing" }) },
+    bundles: { claim: (query) => (claims.push(query), { kind: "unusable", reason: "missing" }) },
     purposeOf: runPurpose(ledger),
   };
   const session = beginSession(ledger);
@@ -111,7 +122,7 @@ function world({ source = "admin", pull: takes = true, isFit = true }: { source?
     if (result.kind !== "ran") throw new Error(JSON.stringify(result));
     return result;
   };
-  // 배정된 리뷰를 장부에서 바로 시작시키고 끝낸다. 시작 지시를 만들 수 없는 동안에도 결과의 길을 보려는 것이다.
+  // 배정된 리뷰를 장부에서 바로 시작시키고 끝낸다. 실행기 없이 결과의 길만 보려는 것이다.
   const finish = (result: Result) => {
     const run = runs().find((row) => row.role === "pr_review" && row.state === "queued")!;
     const [{ runId }, mine, startId] = [run, from(run), id()];
@@ -126,7 +137,7 @@ function world({ source = "admin", pull: takes = true, isFit = true }: { source?
     must(ledger.recordFinalizeInstruction({ runId, requestId, stopGeneration: 0, now: time.at }));
     must(ledger.applyReceipt({ action: "receipt_cleaned", receiptId: id(), runId, instructionRequestId: requestId, bodyDigest: digest("cleaned"), now: time.at }, mine));
   };
-  return { time, state, dir, base, policy, ledger, brief, sent, session, waiting, runs, beat, finish, call, next: () => (owner = next()), owner: () => owner, start: (args: unknown) => call("start_worker", args), nothing: () => [waiting(), readdirSync(dir)] };
+  return { time, state, dir, base, policy, ledger, loop, brief, sent, claims, session, waiting, runs, beat, finish, call, next: () => (owner = next()), owner: () => owner, start: (args: unknown) => call("start_worker", args), nothing: () => [waiting(), readdirSync(dir)] };
 }
 
 const REVIEWER = { tool: "reviewer", version: "1.0.0", model: "model-a" } as const;
@@ -197,6 +208,21 @@ describe("접수", () => {
     }
   });
 
+  test("관리자의 말에 적힌 PR 하나와 인자가 같을 때만 현관에 묻는다. 다르거나, 없거나, 둘 이상이거나, 남의 글에만 있으면 거절하고 원문을 읽지 못하면 모름이다. 어느 쪽도 적지 않는다", async () => {
+    const [name, link] = [REQUEST.repository, `https://github.com/${REQUEST.repository}/pull/12`];
+    const w = world();
+    w.state.quoted = [`${link} 리뷰해 줘`];
+    for (const said of [`${name}#13 리뷰해 줘`, `example-org/other#12 리뷰해 줘`, "12번 PR 리뷰해 줘", "#12 리뷰해 줘", "그거 리뷰해 줘", `${name}#12랑 ${name}#13 리뷰해 줘`]) {
+      w.state.said = said;
+      expect([said, await w.start(ask()), w.nothing(), w.state.asked]).toEqual([said, refused("pull_not_named"), [[], []], []]);
+    }
+    w.state.said = null;
+    expect([await w.start(ask()), w.nothing(), w.state.asked]).toEqual([UNKNOWN, [[], []], []]);
+    w.state.said = `${link} 리뷰해 줘`;
+    expect(await w.start(ask())).toMatchObject({ outcome: "ok" });
+    expect(w.state.asked).toEqual([[name, 12]]);
+  });
+
   test("입력 하나에 PR 하나다: 같은 부탁은 커밋이 늘었어도 다시 묻지 않고 그 작업이고, 다른 PR은 retry_conflict다. 다음 입력에서는 새로 묻는다", async () => {
     const w = world();
     const { ref } = await w.start(ask());
@@ -241,21 +267,73 @@ test("현관에 묻는 동안 입력이 취소되거나 세션이나 입력이 �
 });
 
 describe("배정", () => {
-  test("변경의 이름과 제 기한으로 배정하고, 묶음을 요구하는 시작 지시를 만들 수 없는 동안은 시작을 적지 않고 닫아 자리를 비운다", async () => {
+  test("변경의 이름과 제 기한으로 배정하고, 묶음을 묻지 않은 채 subject를 실은 시작을 낸다. 다시 낼 때도 본문이 같고, 부탁의 목적을 읽지 못하면 내지 않는다", async () => {
     const w = world();
     const { ref } = await w.start(ask());
     await w.beat();
     const [run] = w.runs();
     expect(run).toMatchObject({ role: "pr_review", state: "queued", executorId: executorName("pr_review", "1", "store-1"), snapshotDigest: changeDigest(REQUEST), budgetLeft: PULL.runTokens });
     expect(run!.deadlineAt - w.time.at).toBe(PULL.assignDeadlineMs);
-    expect((await w.beat()).starts).toEqual([{ runId: run!.runId, outcome: "pull_unstartable", closed: true }]);
-    expect([w.runs()[0]!.state, w.sent]).toEqual(["not_started", []]);
+    expect((await w.beat()).starts).toMatchObject([{ runId: run!.runId, outcome: "sent" }]);
+    expect([w.runs()[0]!.state, w.claims, w.sent.length]).toEqual(["preparing", [], 1]);
+    const body = w.sent[0]!.body as Record<string, unknown>;
+    expect([body.role, body.subject, body.snapshot_digest, Object.hasOwn(body, "bundle")]).toEqual(["pr_review", "pull_request", changeDigest(REQUEST), false]);
+
+    w.time.at += 6_000;
+    const again = async (isPullRun: (runId: string) => boolean | null) => {
+      const result = await resendTick({ ...w.loop, ledger: w.ledger, links: { mayIssue: () => ({ ok: true }) as const }, clock: { now: () => w.time.at }, isPullRun }, { resendEveryMs: 5_000 }, { lastResends: [] });
+      // 세션의 시작도 답을 못 받은 지시라 함께 다시 나간다. 리뷰의 것만 본다.
+      return result.kind === "ran" ? result.instructions.filter((one) => "runId" in one && one.runId === run!.runId).map((one) => ("reason" in one ? one.reason : one.outcome)) : result.reason;
+    };
+    const starts = () => w.sent.filter((envelope) => envelope.header.action === "task_start");
+    expect([await again(() => null), await again(pullRunOf({ getRun: (runId: string) => w.ledger.getRun(runId), readToolRequest: () => ({ known: false }) } as never)), starts().length]).toEqual([["read_unknown"], ["read_unknown"], 1]);
+    expect(await again(pullRunOf(w.ledger))).toEqual(["resent"]);
+    expect(starts()[1]).toMatchObject({ header: { request_id: w.sent[0]!.header.request_id, body_digest: w.sent[0]!.header.body_digest }, body });
+    expect(w.claims).toEqual([]);
+    expect(await w.call("worker_status", { ref })).toMatchObject({ outcome: "ok" });
+  });
+
+  test("앞 판의 실행기는 그 시작을 계약에서 버려 답하지 않는다. 시한 뒤의 인사에 그 실행이 없으면 장부가 닫고, 본체는 이름 있는 거절을 받으며, 자리가 비어 다음 일이 시작된다", async () => {
+    const w = world();
+    const { ref } = await w.start(ask());
+    await w.beat();
+    await w.beat();
+    const [run] = w.runs();
+    // subject를 모르는 판이 아는 칸. 닫힌 스키마라 모르는 칸이 하나라도 있으면 봉투를 버리고 영수증을 내지 않는다.
+    const known = new Set(["run_id", "role", "profile_revision", "policy_revision", "snapshot_digest", "input_digest", "deadline_at", "budget_tokens", "credential", "bundle"]);
+    expect(Object.keys(w.sent[0]!.body as object).filter((key) => !known.has(key))).toEqual(["subject"]);
+    const issuedAt = w.sent[0]!.header.issued_at;
+    const executorId = run!.executorId!;
+    const close = (answeredAt: number) => {
+      const lastFull = { connection: 2, principal: executorId, stopGeneration: 0, runs: [], answeredAt, receivedAt: answeredAt };
+      const ports = {
+        ledger: w.ledger, evidence: { read: () => ({ known: true, tainted: false, pending: false, version: 1, lastFull }), confirm: () => "current" },
+        withheld: w.loop.withheld, intake: w.loop.intake, observationsSettled: () => true,
+      } as unknown as UnreceivedPorts;
+      const result = unreceivedTick(ports, w.time.at);
+      return result.kind === "ran" ? result.runs.map((one) => ("reason" in one ? one.reason : one.outcome)) : result.reason;
+    };
+    w.time.at = issuedAt + 20_000;
+    expect([close(w.time.at), w.runs()[0]!.state]).toEqual([["answer_too_early"], "preparing"]);
+    w.time.at = issuedAt + 31_000;
+    expect([close(w.time.at), w.runs()[0]!.state]).toEqual([["closed"], "not_started"]);
     expect(await w.call("worker_result", { ref })).toMatchObject({ outcome: "refused", reason: "result_check_failed" });
     w.next();
     await w.start(diagnose);
     await w.beat();
     await w.beat();
-    expect(w.sent.map(({ body }) => (body as { role: string }).role)).toEqual(["diagnosis"]);
+    expect(w.sent.map(({ body }) => (body as { role: string }).role)).toEqual(["pr_review", "diagnosis"]);
+  });
+
+  test("실행의 목적: PR 리뷰의 실행만 참이고, 장부가 모르면 null이다", async () => {
+    const w = world();
+    await w.start(ask());
+    await w.beat();
+    const { runId } = w.runs()[0]!;
+    const isPull = pullRunOf(w.ledger);
+    expect([isPull(runId), isPull(w.session.runId), isPull(id())]).toEqual([true, false, false]);
+    expect(pullRunOf({ getRun: () => ({ known: false }), readToolRequest: () => ({ known: false }) } as never)(runId)).toBeNull();
+    expect(pullRunOf({ getRun: () => { throw new Error("EIO"); } } as never)(runId)).toBeNull();
   });
 
   test("도는 진단이 자리를 놓을 때까지 기다린다", async () => {
@@ -269,6 +347,29 @@ describe("배정", () => {
     expect(await w.call("worker_status", { ref })).toMatchObject({ phase: "waiting_assignment", waiting: "another_worker" });
   });
 
+  test("배정한 뒤 리뷰 실행기가 다른 정책으로 다시 붙으면 그 박자에 닫고 뒤의 진단을 배정한다", async () => {
+    const w = world();
+    await w.start(ask());
+    await w.beat();
+    const { runId } = w.runs()[0]!;
+    w.state.reviewerPolicy = "policy-2";
+    w.next();
+    const { ref } = await w.start(diagnose);
+    expect(await w.beat()).toMatchObject({ starts: [{ runId, outcome: "policy_mismatch", closed: true }], requests: [{ ref, outcome: "assigned" }] });
+    expect(w.runs().find((run) => run.runId === runId)?.state).toBe("not_started");
+  });
+
+  test("진단까지 모두 끈 감독도 대기 리뷰를 닫는다", async () => {
+    const w = world();
+    await w.start(ask());
+    await w.beat();
+    const { runId } = w.runs()[0]!;
+    const off: AssignLoopPolicy = { ...w.policy, plans: [], queue: { ...w.policy.queue, requestBudget: { admin: 0, alert: 0 } } };
+    const tick = () => assignAndStartTick(w.loop, off, (w.time.at += 1));
+    expect(await tick()).toEqual({ kind: "not_run", reason: "policy_rejected", closed: [{ runId, outcome: "pull_off", closed: true }] });
+    expect(await tick()).toEqual({ kind: "not_run", reason: "policy_rejected" });
+  });
+
   test("PR 리뷰만 끄면 그 대기 실행만 닫고 자체 리뷰의 대기 실행은 그대로다. 자체 리뷰만 끄면 거꾸로다. 끈 뒤의 부탁은 배정하지 않는다", async () => {
     const kinds = [["pull_review", "pull_off"], ["review", "review_off"]] as const;
     for (const [planted, name] of kinds) {
@@ -278,9 +379,10 @@ describe("배정", () => {
         must(w.ledger.recordToolRequest({ ref, owner: w.owner(), dedupeKey: "planted", role: "pr_review", purpose: planted, sourceRef: `results/${id()}`, inputDigest: digest("brief"), sessionId: w.session.sessionId, callId: id(), now: NOW }));
         const { runId } = must(w.ledger.assignToolRequest({ ref, runId: id(), executorId: executorName("pr_review", "1", "store-1"), snapshotDigest: digest("snapshot"), profileRevision: "profile-1", policyRevision: "policy-1", credential: { ...SUBSCRIPTION, revision: "r", digest: digest("c") }, deadlineAt: NOW + 30 * MINUTE, budgetLeft: 100, now: NOW } as Parameters<Ledger["assignToolRequest"]>[0])).run;
         const { starts } = await w.beat(on === "review" ? withReview(w.base, REVIEW) : withPullReview(w.base, PULL));
-        // 켠 종류는 시작하러 가서 저마다의 까닭으로 끝난다.
-        const expected = planted !== on ? { runId, outcome: name, closed: true } : planted === "review" ? { runId, outcome: "bundle_unusable", reason: "missing", closed: true } : { runId, outcome: "pull_unstartable", closed: true };
-        expect([planted, on, starts]).toEqual([planted, on, [expected]] as never);
+        // 켠 종류는 시작하러 간다. 자체 리뷰는 묶음이 없어 닫히고, PR 리뷰는 묶음을 묻지 않고 나간다.
+        const expected = planted !== on ? { runId, outcome: name, closed: true } : planted === "review" ? { runId, outcome: "bundle_unusable", reason: "missing", closed: true } : { runId, outcome: "sent" };
+        expect([planted, on, starts]).toMatchObject([planted, on, [expected]] as never);
+        expect(w.claims.length).toBe(planted === on && planted === "review" ? 1 : 0);
       }
     }
     const w = world();
@@ -315,6 +417,7 @@ describe("결과", () => {
   test("역할이 낼 수 없는 판정은 전체를 버린다: 다른 변경, 심각한 지적이나 빠진 것이 있는 통과, 지적 없는 수정 요구, 어긋난 수, 두 판정, 참조", () => {
     const good = ended("changes_requested", [FINDING]);
     const swap = (label: string, text: string): Result => ({ ...good, items: good.items.map((item) => (item.text.startsWith(`${label}: `) ? { ...item, text: `${label}: ${text}` } : item)) });
+    const swapIn = (from: Result, old: string, next: string): Result => ({ ...from, items: from.items.map((item) => ({ ...item, text: item.text.replace(old, next) })) });
     const forged: [string, Result][] = [
       ["다른 변경", ended("pass", [], undefined, changeDigest({ ...REQUEST, head_commit: "f".repeat(40) }))],
       ["P1이 있는 통과", ended("pass", [FINDING])],
@@ -322,6 +425,7 @@ describe("결과", () => {
       ["규칙이 빠진 통과", ended("pass", [], { binary: 0, rules: 1 })],
       ["지적 없는 수정 요구", ended("changes_requested")],
       ["어긋난 수", swap("findings", "1 (P0 0, P1 0, P2 0, P3 0)")],
+      ["실린 P1이 수에는 없는 통과", swapIn(ended("pass", [{ ...FINDING, severity: "P2" }]), '"severity":"P2"', '"severity":"P1"')],
       ["모르는 판정", swap("verdict", "approved")],
       ["두 판정", { ...good, items: [...good.items, { kind: "finding", text: "verdict: pass" }] }],
       ["참조", { ...good, refs: [{ kind: "artifact", digest: digest("x") }] as unknown as Result["refs"] }],

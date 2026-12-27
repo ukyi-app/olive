@@ -21,6 +21,8 @@ const READABLE = new Set([
   "input_digest",
   // 결과 조각 틀로 온 변경 묶음의 지문·길이와 대조한다(묶음 자체는 본문에 없다).
   "bundle",
+  // 묶음 없는 리뷰라는 표시. 닫힌 값 하나이고 묶음을 기다릴지와 프로필이 받는지만 가른다.
+  "subject",
   "credential",
   "reason",
   "lease_until",
