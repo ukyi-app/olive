@@ -783,3 +783,93 @@ test("접수 뒤 시한: 세션 대상이 없으면(정책 null) 시한이 지�
   expect(instructions(w).filter((i) => i.action === "session_stop")).toEqual([]);
   expect(w.sent.filter((e) => e.header.action === "session_stop")).toEqual([]);
 });
+
+// ---- 계정을 고르는 감독 ----
+
+const PICKED = (account: string) => ({ account, method: "subscription" }) as const;
+// 고르는 함수를 넘긴 박자. answers의 답을 차례로 주고 마지막 답을 되풀이한다. asked는 부른 수, reads는 자격 참조를 물은 계정이다.
+function choosing(w: World, ...answers: ReturnType<NonNullable<SessionLoopPolicy["selectAccount"]>>[]) {
+  const seen = { asked: 0, reads: [] as string[], unknown: false };
+  const ports: SessionLoopPorts = {
+    ...w.ports,
+    credentials: { reference: async ({ account, method }) => (seen.reads.push(account), seen.unknown ? { known: false } : { known: true, credential: { account, method, revision: `rev-${account}`, digest: digest(account) } }) },
+  };
+  const selectAccount = () => answers[Math.min(seen.asked++, answers.length - 1)]!;
+  return { seen, tick: () => sessionTick(ports, { ...POLICY, selectAccount }, NOW) };
+}
+const accounts = (w: World) => (w.ledger.listRuns() as { value: { state: string; credential: { account: string } }[] }).value.map((r) => [r.credential.account, r.state]);
+
+test("계정 고르기: 고른 계정으로 접수하고 시작하며 한 박자에 한 번만 묻는다. 정지, 자리, 연결, 증거에서 끝난 박자는 묻지 않는다", async () => {
+  const w = world();
+  // 두 번째부터는 다른 답이다. 박자가 두 번 물으면 계정이 어긋난다.
+  const c = choosing(w, PICKED("acct-b"), PICKED("acct-c"));
+  expect(await c.tick()).toEqual({ kind: "held", reason: "rule_check_missing" });
+  w.setLinked(false);
+  ruleCheck(w);
+  expect(await c.tick()).toEqual({ kind: "held", reason: "executor_not_linked" });
+  expect(c.seen).toMatchObject({ asked: 0, reads: [] });
+  w.setLinked(true);
+  expect(await c.tick()).toMatchObject({ kind: "started", start: { kind: "sent" } });
+  expect(c.seen).toMatchObject({ asked: 1, reads: ["acct-b"] });
+  expect(accounts(w)).toEqual([["acct-b", "preparing"]]);
+  expect(w.sent.map((e) => (e.body as { credential: unknown }).credential)).toEqual([{ account: "acct-b", method: "subscription", revision: "rev-acct-b", digest: digest("acct-b") }]);
+  // 도는 세션은 고른 계정이 바뀌어도 그대로다.
+  expect(await c.tick()).toMatchObject({ kind: "idle" });
+  must(w.ledger.recordStopInstruction({ runId: sessionRuns(w)[0]!.runId, requestId: id(), action: "session_stop", stopGeneration: 0, now: NOW, reason: "daily_rotation" }));
+  expect(await c.tick()).toEqual({ kind: "held", reason: "takeover_missing" });
+  expect(c.seen.asked).toBe(1);
+});
+
+test("계정 고르기: 기다릴 까닭이면 접수도 시작도 하지 않고 그 까닭을 낸다. 대기 실행도 그대로 두고, 고를 수 있게 되면 시작한다", async () => {
+  for (const reason of ["all_blocked", "failure_unrecorded", "account_switch_capped"] as const) {
+    const w = world();
+    ruleCheck(w);
+    const c = choosing(w, reason, reason, PICKED("acct-a"));
+    expect(await c.tick()).toEqual({ kind: "held", reason });
+    expect(accounts(w)).toEqual([]);
+    must(w.ledger.admitRun(session()));
+    expect(await c.tick()).toEqual({ kind: "held", reason });
+    expect([accounts(w), w.sent, c.seen.reads]).toEqual([[["acct-a", "queued"]], [], []]);
+    expect(await c.tick()).toMatchObject({ kind: "started", start: { kind: "sent" } });
+    expect(accounts(w)).toEqual([["acct-a", "preparing"]]);
+  }
+});
+
+test("계정 고르기: 대기 실행의 계정이나 방식이 고른 것과 다르면 지시 없이 닫고, 다음 박자가 고른 계정으로 새로 접수한다", async () => {
+  for (const credential of [{ ...CREDENTIAL, account: "acct-b" }, { ...CREDENTIAL, method: "api_key" }]) {
+    const w = world();
+    ruleCheck(w);
+    const queued = must(w.ledger.admitRun(session({ credential }))).run.runId;
+    const c = choosing(w, PICKED("acct-a"));
+    expect(await c.tick()).toEqual({ kind: "stopped", stops: [{ cause: "queued_unstartable", runId: queued, outcome: "queued_closed" }], settles: [] });
+    expect([accounts(w), w.sent, c.seen.reads]).toEqual([[[credential.account, "not_started"]], [], []]);
+    expect(await c.tick()).toMatchObject({ kind: "started", start: { kind: "sent" } });
+    expect(accounts(w)).toEqual([[credential.account, "not_started"], ["acct-a", "preparing"]]);
+  }
+});
+
+test("계정 고르기: 고른 계정의 자격을 모르면 기다리고, 고정 계정이나 다른 계정의 자격을 묻지 않는다", async () => {
+  const w = world();
+  ruleCheck(w);
+  const c = choosing(w, PICKED("acct-b"));
+  c.seen.unknown = true;
+  expect(await c.tick()).toEqual({ kind: "held", reason: "credential_unknown" });
+  expect([accounts(w), c.seen.reads]).toEqual([[], ["acct-b"]]);
+});
+
+test("계정을 고르지 않는 감독: 접수의 입력은 고정 계정이고, 대기 실행의 계정이 달라도 그대로 시작한다", async () => {
+  const w = world();
+  const { admitRun } = w.ledger;
+  const inputs: unknown[] = [];
+  w.ledger.admitRun = (input) => (inputs.push(input), admitRun.call(w.ledger, input));
+  ruleCheck(w);
+  await w.tick();
+  expect(inputs).toEqual([
+    { kind: "session", runId: expect.any(String), dedupeKey: null, inputRequestId: null, role: null, snapshotDigest: null, inputDigest: null, profileRevision: "profile-1", policyRevision: "policy-1", executorId: SESSION_EXECUTOR, credential: CREDENTIAL, deadlineAt: NOW + 600_000, budgetLeft: 0, now: NOW },
+  ]);
+  const other = world();
+  ruleCheck(other);
+  must(other.ledger.admitRun(session({ credential: { ...CREDENTIAL, account: "acct-b" } })));
+  expect(await other.tick()).toMatchObject({ kind: "started", start: { kind: "sent" } });
+  expect(accounts(other)).toEqual([["acct-b", "preparing"]]);
+});

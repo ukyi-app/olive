@@ -9,9 +9,10 @@ export interface AccountRef {
   readonly method: AuthMethod;
 }
 
-// 고른 계정을 쓰는 감독(select.ts)이 배정하지 않고 기다리는 까닭. 앞의 넷은 choose.ts의 까닭 그대로다. unread 둘은 장부를 읽지 못했고, failure_unrecorded는
-// 받은 실패를 아직 적지 않았고, account_confirming은 그 계정을 다른 실행이 확인하고 있다.
-export const ACCOUNT_WAITS = ["no_candidate", "all_blocked", "account_waiting", "clock_invalid", "accounts_unread", "runs_unread", "failure_unrecorded", "account_confirming"] as const;
+// 고른 계정을 쓰는 감독(select.ts)이 배정하지 않거나 세션을 열지 않고 기다리는 까닭. 앞의 넷은 choose.ts의 까닭 그대로다. unread 둘은 장부를 읽지 못했고,
+// failure_unrecorded는 받은 실패를 아직 적지 않았고, account_confirming은 그 계정을 다른 실행이 확인하고 있고(작업자만), account_switch_capped는 본체의 계정이
+// 방금 바뀌어 저절로 또 바꾸지 않는다(본체만).
+export const ACCOUNT_WAITS = ["no_candidate", "all_blocked", "account_waiting", "clock_invalid", "accounts_unread", "runs_unread", "failure_unrecorded", "account_confirming", "account_switch_capped"] as const;
 export type AccountWait = (typeof ACCOUNT_WAITS)[number];
 
 export type AccountSelection =

@@ -38,7 +38,7 @@ import {
 import type { CredentialFiles, CredentialRefPolicy } from "../accounts/credential-ref.ts";
 import { type AccountRecorder, createAccountRecorder } from "../accounts/record.ts";
 import { ACCOUNT_REGISTRY_LIMITS, type AccountRegistry, accountRegistry, fixedRegistry } from "../accounts/registry.ts";
-import { createAccountSelect, switchesAccount, switchRefusal } from "../accounts/select.ts";
+import { createAccountSelect, createSessionSelect, switchesAccount, switchRefusal } from "../accounts/select.ts";
 import { roleCredentialPort } from "../dispatch/role-credential.ts";
 import { type AssignLoopPolicy, assignAndStartTick, type CandidateSource, candidateName, type FactSource, mismatchedWorkers, startableRuns, type TickResult, type WithheldSource } from "../dispatch/assign-loop.ts";
 import type { CancelDelivery } from "../dispatch/cancel.ts";
@@ -49,7 +49,7 @@ import type { AnswerSettlement, LedgerAlarm } from "../dispatch/receipts.ts";
 import { resendTick } from "../dispatch/resend.ts";
 import { createSessionInput, type SessionInputSender, type SessionInputTick, type SessionReceiptResult } from "../dispatch/session-input.ts";
 import { createToolCalls, type ToolCalls } from "../dispatch/tool-calls.ts";
-import { type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts";
+import { type SessionLoopPolicy, type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts";
 import { checkingRunIds, createResultWaitAlarm, createStoppedAnswerBook, RESULT_WAIT_ALERT_MS, type ResultCheckTickResult, resultCheckTick } from "../dispatch/result-check.ts";
 import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult, unreceivedTick } from "../dispatch/unreceived.ts";
 import { createSearchMemory, type SearchMemory } from "../memory/search-memory.ts";
@@ -648,7 +648,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     log("account_registry", { accounts: new Set(registeredAccounts.registered.map((row) => row.account)).size, seats: Object.keys(registeredAccounts.orders).length, creditsEnabled: registeredAccounts.creditsEnabled });
   }
   if (settings.accountSwitching === true) {
-    const refusal = switchRefusal(registeredAccounts, settings.reader === undefined ? ["diagnosis"] : ["diagnosis", "isolated_reader"], settings.credentials);
+    const refusal = switchRefusal(registeredAccounts, ["diagnosis", ...(settings.reader === undefined ? [] : (["isolated_reader"] as const)), "orchestrator"], settings.credentials);
     if (refusal !== null) return fail("config", SUPERVISOR_EXIT.config, `accountSwitching:${refusal}`);
   }
 
@@ -782,6 +782,11 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     settings.accountSwitching === true && accountRecorder !== null
       ? { ...assignPolicy, selectAccount: createAccountSelect({ ledger, registry: registeredAccounts, clock: shared, failurePending: accountRecorder.awaitFailures, startable: (now) => startableRuns(ledger, assignPolicy, now), fixed: make.selectAccount }) }
       : assignPolicy;
+  // 세션 박자에만 넘긴다. 도구의 접수와 세션 입력은 sessionPolicy의 고정 계정과 실행기 이름만 본다.
+  const sessionLoopPolicy: SessionLoopPolicy | null =
+    sessionPolicy !== null && settings.accountSwitching === true && accountRecorder !== null
+      ? { ...sessionPolicy, selectAccount: createSessionSelect({ ledger, registry: registeredAccounts, clock: shared, failurePending: accountRecorder.awaitFailures }) }
+      : sessionPolicy;
   // 서버는 아래에서 시작한다. 복원 포트 둘(이웃, 점유)은 2단계에서만 서버를 읽고, 2단계는 서버가 선 뒤의 주기에서만 부른다.
   let server: ConnectionServer | null = null;
   const table = () => {
@@ -1121,7 +1126,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       if (sessionPolicy !== null) {
         let session: SessionTickResult | null = null;
         try {
-          session = await make.ticks.session(sessionPorts(), sessionPolicy, now);
+          session = await make.ticks.session(sessionPorts(), sessionLoopPolicy, now);
         } catch {
           session = null;
         }

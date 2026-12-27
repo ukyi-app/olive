@@ -106,7 +106,7 @@ CredentialSendPorts = {
 
 ## 세션 시작
 
-세션 실행의 값도 같은 차례로 보낸다. 다른 것은 실행 종류의 짝뿐이다(`task_start` ↔ 작업자 실행, `session_start` ↔ 세션 실행. 장부는 `session_start`를 세션 실행에만 적는다). 지문은 `startSession` 성공 답의 `credential`과 같은 실행 줄의 참조(접수 때 고정 계정에서 받은 것)이고, 세션 시작 봉투에도 그 참조만 실린다. 시험은 `test/supervisor/dispatch/credential-send-session.test.ts`(실제 임시 장부에 세션 박자로 시작한 세션, 가짜 세션 실행기 연결).
+세션 실행의 값도 같은 차례로 보낸다. 다른 것은 실행 종류의 짝뿐이다(`task_start` ↔ 작업자 실행, `session_start` ↔ 세션 실행. 장부는 `session_start`를 세션 실행에만 적는다). 지문은 `startSession` 성공 답의 `credential`과 같은 실행 줄의 참조(접수 때 그 세션의 계정에서 받은 것)이고, 세션 시작 봉투에도 그 참조만 실린다. 시험은 `test/supervisor/dispatch/credential-send-session.test.ts`(실제 임시 장부에 세션 박자로 시작한 세션, 가짜 세션 실행기 연결).
 
 - **받는 쪽.** 세션 실행기의 값 받기(같은 연결에서만 받고, 시작 봉투의 지문과 맞을 때만 쓰고, 쓰지 않은 값을 0으로 채우기)는 세션 실행기 쪽의 일이다. 위 "정한 것" 2의 `duplicate` 이유(연결이 바뀐 실행은 띄우지 않음)도 세션 실행기 쪽이 같은 규칙을 지킬 때만 성립한다.
 - **세션 정지가 먼저 적히면 보내지 않는다.** 정지가 적힌 세션 실행은 `stopping`이라 읽기 앞이나 `lastCheck`에서 `not_preparing`으로 막힌다.

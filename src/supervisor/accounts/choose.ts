@@ -106,12 +106,17 @@ export type Choice = { readonly manual: ManualOutcome } & (
   | { readonly kind: "none"; readonly reason: "no_candidate" | "all_blocked" | "account_waiting" | "clock_invalid"; readonly recheckAt: number | null }
 );
 
-const same = (a: AccountRef, b: AccountRef): boolean => a.account === b.account && a.method === b.method;
+// 장부의 실행 줄은 방식을 글자로만 가진다.
+interface AccountKey {
+  readonly account: string;
+  readonly method: string;
+}
+export const sameAccount = (a: AccountKey, b: AccountKey): boolean => a.account === b.account && a.method === b.method;
 
 function acceptManual(manual: ManualPick | null, order: readonly AccountRef[], now: number): ManualOutcome {
   if (manual === null) return "none";
   // 앞날의 고른 때를 받으면 아직 오지 않은 거절까지 넘는다.
-  if (!isTime(manual.until) || !isTime(manual.pickedAt) || manual.pickedAt > now || !order.some((candidate) => same(candidate, manual.pick))) return "refused";
+  if (!isTime(manual.until) || !isTime(manual.pickedAt) || manual.pickedAt > now || !order.some((candidate) => sameAccount(candidate, manual.pick))) return "refused";
   return now < manual.until ? "used" : "expired";
 }
 
@@ -144,13 +149,13 @@ export function chooseCandidate(input: {
   // 모든 거절보다 뒤에 고른 계정 하나만 예외다. 꺼졌거나 순서에서 빠진 계정의 거절도 센다.
   const refused = Math.max(0, ...input.accounts.flatMap(({ blocks }) => blocks.map((block) => refusedAt(block, seat))));
   const rest = refused > 0 ? [] : order;
-  const line = live !== null && live.pickedAt > refused ? [live.pick, ...rest.filter((candidate) => !same(candidate, live.pick))] : rest;
+  const line = live !== null && live.pickedAt > refused ? [live.pick, ...rest.filter((candidate) => !sameAccount(candidate, live.pick))] : rest;
   let known = false;
   let earliest: number | null = null;
-  const outcome = (candidate: AccountRef | null): ManualOutcome => (live === null || (candidate !== null && same(candidate, live.pick)) ? accepted : "blocked");
+  const outcome = (candidate: AccountRef | null): ManualOutcome => (live === null || (candidate !== null && sameAccount(candidate, live.pick)) ? accepted : "blocked");
   for (const { account, method } of line) {
     const candidate = { account, method };
-    const row = input.accounts.find((status) => same(status, candidate));
+    const row = input.accounts.find((status) => sameAccount(status, candidate));
     if (row === undefined || row.enabled !== true) continue;
     known = true;
     const until = Math.max(0, ...row.blocks.map((block) => blockedUntil(block, seat)));
