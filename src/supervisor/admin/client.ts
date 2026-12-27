@@ -26,7 +26,6 @@ import {
   RELEASE_FIELDS,
   type ReleaseAnswer,
   releaseLine,
-  runsLine,
   statusLine,
   TEST_JOB_FIELDS,
   type TestJobRequest,
@@ -208,7 +207,6 @@ export const USAGE: EntryResult = {
   stderr: `${PREFIX}: 사용법: bun src/main/admin.ts ${[
     "status",
     "holds",
-    "runs",
     form("test-job", TEST_JOB_FIELDS),
     ...RELEASE_COMMANDS.map((command) => form(command, RELEASE_FIELDS[command])),
     "accounts",
@@ -218,12 +216,12 @@ export const USAGE: EntryResult = {
 
 const BYTES = new TextEncoder();
 
-// argv(실행 파일·진입점 뒤)에서 요청 하나. status·holds·runs·accounts는 인자가 없고, test-job은 TEST_JOB_FIELDS 차례의 값 여섯, 자리 풀기 쓰기는
+// argv(실행 파일·진입점 뒤)에서 요청 하나. status·holds·accounts는 인자가 없고, test-job은 TEST_JOB_FIELDS 차례의 값 여섯, 자리 풀기 쓰기는
 // RELEASE_FIELDS, 나머지 계정 명령은 ACCOUNT_FIELDS 차례의 값이다(account-use의 minutes만 뺄 수 있다). 수가 다르거나, 빈 값이
 // 있거나, 요청 한 줄이 감독의 상한(requestMaxBytes)을 넘으면 null이다(넘는 줄은 감독이 답하지 않고 닫는다). 값의 꼴은 감독이 본다.
 export function requestOf(argv: readonly string[]): AdminCall | null {
   const [word, ...rest] = argv;
-  if (word === "status" || word === "holds" || word === "runs" || word === "accounts") return rest.length === 0 ? { command: word } : null;
+  if (word === "status" || word === "holds" || word === "accounts") return rest.length === 0 ? { command: word } : null;
   let call: AdminCall;
   if (word === "test-job") {
     if (rest.length !== TEST_JOB_FIELDS.length || rest.some((value) => value === "")) return null;
@@ -247,7 +245,7 @@ export function commandOf(argv: readonly string[]): AdminCommand | null {
   return call?.command === "status" ? "status" : null;
 }
 
-// 명령마다 받을 수 있는 답이 다르다: status는 상태, test-job은 시험 작업, holds는 자리 목록, runs는 실행 목록, 자리 풀기 쓰기는 자리 풀기. 다른 명령의 답이
+// 명령마다 받을 수 있는 답이 다르다: status는 상태, test-job은 시험 작업, holds는 자리 목록, 자리 풀기 쓰기는 자리 풀기. 다른 명령의 답이
 // 오면 꼴이 틀린 답이다. 장부가 자리 풀기를 거절하면 stderr의 사유는 ledger_refused:<장부의 거절 이름>이다.
 // 자리 풀기 쓰기는 요청(AdminCall)을 받아 답의 runId·outcome·released를 대조한다. 다르거나 다른 명령의 답 꼴이거나 보낸 뒤 답을 잃으면
 // 감독이 적었는지 모르므로 write_unknown:<까닭>이다. 명령 이름만 받으면 대조할 runId가 없어 0을 내지 않는다.
@@ -270,19 +268,18 @@ const matchesAccount = (request: AdminCommand | AdminCall, command: AccountWrite
 
 export function exitFor(outcome: AskOutcome, request: AdminCommand | AdminCall = "status"): EntryResult {
   const command = typeof request === "string" ? request : request.command;
-  const subject = command === "status" ? "상태" : command === "test-job" ? "시험 작업" : command === "holds" ? "자리 목록" : command === "runs" ? "실행 목록" : isReleaseCommand(command) ? "자리 풀기" : "계정";
+  const subject = command === "status" ? "상태" : command === "test-job" ? "시험 작업" : command === "holds" ? "자리 목록" : isReleaseCommand(command) ? "자리 풀기" : "계정";
   const fail = (code: number, message: string): EntryResult => ({ code, stdout: "", stderr: `${PREFIX}: ${message}\n` });
   if (outcome.kind === "unreachable") return fail(ADMIN_EXIT.failed, `${subject} 모름: 감독에 닿지 못했다(${outcome.reason})`);
   if (outcome.kind === "failed") return fail(ADMIN_EXIT.failed, `${subject} 모름: 감독의 답을 받지 못했다(${outcome.reason})`);
   const unwritten = (why: string) => fail(ADMIN_EXIT.failed, `${subject} 모름: 장부에 적혔는지 모른다(write_unknown:${why})`);
   if (outcome.kind === "unanswered") return unwritten(outcome.reason);
   const reply = outcome.reply;
-  if (reply.kind === "status" || reply.kind === "test_job" || reply.kind === "holds" || reply.kind === "runs" || reply.kind === "release" || reply.kind === "accounts" || reply.kind === "account_action") {
+  if (reply.kind === "status" || reply.kind === "test_job" || reply.kind === "holds" || reply.kind === "release" || reply.kind === "accounts" || reply.kind === "account_action") {
     const ok = (line: string): EntryResult => ({ code: ADMIN_EXIT.ok, stdout: `${line}\n`, stderr: "" });
     if (command === "status" && reply.kind === "status") return ok(statusLine(reply.status));
     if (command === "test-job" && reply.kind === "test_job") return ok(testJobLine(reply));
     if (command === "holds" && reply.kind === "holds") return ok(holdsLine(reply.holds));
-    if (command === "runs" && reply.kind === "runs") return ok(runsLine(reply.runs));
     if (isReleaseCommand(command)) return reply.kind === "release" && matches(request, command, reply.release) ? ok(releaseLine(reply.release)) : unwritten("mismatched");
     if (isAccountWrite(command)) return reply.kind === "account_action" && matchesAccount(request, command, reply.action) ? ok(accountActionLine(reply.action)) : unwritten("mismatched");
     if (reply.kind === "accounts" && command === "accounts") return ok(accountsLine(reply.accounts));

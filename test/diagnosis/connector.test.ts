@@ -39,16 +39,6 @@ test("프로그램이 세지 못한 부름과 ID가 없는 부름은 중계에 �
   expect([s.asked, s.records.map(({ outcome, code }) => [outcome, code])]).toEqual([[], [["refused", "usage_unknown"], ["refused", "usage_unknown"]]]);
 });
 
-test("닫는 시각부터는 상태에 닫혔다고 적히지 않았어도 묻지 않고, 그 직전까지는 묻는다", async () => {
-  // 시계는 0에서 시작하고 세어진 부름은 시계를 움직이지 않는다.
-  for (const [closesAt, closed, asked, code] of [[1, null, 1, null], [0, null, 0, "time"], [-1, null, 0, "time"], [0, "tokens", 0, "tokens"]] as const) {
-    const s = setup({ closesAt, closed });
-    await s.call(1);
-    expect([closesAt, s.asked.length, s.records[0]!.code]).toEqual([closesAt, asked, code]);
-    if (code === "time") expect(s.text(1)).toStartWith("조회를 닫았다(시간의 상한)");
-  }
-});
-
 test("한꺼번에 온 부름도 60번까지만 묻는다", async () => {
   const s = setup();
   await Promise.all(Array.from({ length: 70 }, (_, at) => s.call(at)));

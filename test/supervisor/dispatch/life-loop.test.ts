@@ -1895,7 +1895,7 @@ describe("실패 확정의 stored_at(D-114): 예산 기록 같은 뒤 쓰기가 
 describe("정지 세대를 건넌 확정: 지금 세대의 확정이 없으면 새 요청 ID로 한 건, 같은 세대에서는 그 요청의 재전송만", () => {
   // 재전송 박자를 같은 장부·접수·시계·서명·내보내기로 묶는다. 연결은 늘 지시를 낼 수 있다. 간격 기억은 넘기지 않는다(재검토 재현과 같다).
   const resend = async (w: World) => {
-    const ports: ResendPorts = { ledger: w.ledger, isPullRun: () => false, intake: w.ports.intake, links: { mayIssue: () => ({ ok: true }) }, clock: w.ports.clock, random: w.ports.random, signer: w.ports.signer, sink: w.ports.sink };
+    const ports: ResendPorts = { ledger: w.ledger, intake: w.ports.intake, links: { mayIssue: () => ({ ok: true }) }, clock: w.ports.clock, random: w.ports.random, signer: w.ports.signer, sink: w.ports.sink };
     const result = await resendTick(ports, { resendEveryMs: 5_000 }, { lastResends: [] });
     if (result.kind !== "ran") throw new Error(`재전송 박자가 돌지 않음: ${JSON.stringify(result)}`);
     return result.instructions.filter((item) => "action" in item && item.action === "result_finalize").map((item) => item.outcome);

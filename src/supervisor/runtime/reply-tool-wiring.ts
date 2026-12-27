@@ -1,33 +1,23 @@
 // request_reply 처리기 후보(frontdoor/reply-tool.ts)를 세션 실행기의 도구 호출(dispatch/tool-calls.ts)에 잇는다. 세션 문맥 포트를 장부로
 // 채우고, 처리기가 낸 결과가 끝나지 않았으면 다시 내기 루프(follow)를 뒤에서 돌린다. 설명은 boot.md "세션 실행기의 도구 호출"이다.
 //
-// 세션 문맥 포트(session-ports.ts의 sessionPort):
+// 세션 문맥 포트:
 // - context: 그 호출을 받은 도구 호출 모듈이 만든 문맥(ToolCallFacts)만 받는다. 세션·세대는 그 모듈이 장부의 지금 세션에서 채운 값이다.
 // - liveSession: 도구 처리기와 같은 옮김(tools-adapter.ts의 liveSessionPort).
 // - processingInput: 장부의 처리 위치(세션 입력 보내기가 inserted 영수증에서 올린 값)의 입력. 처리 위치가 0이면 없음이다.
 // 함정: 처리 위치는 세션 줄들의 최댓값이라 세션이 바뀐 뒤 새 세션이 아직 입력을 받지 않았으면 앞 세션이 마지막에 받은 입력을 낸다
 // (장부에 세션마다의 처리 위치 읽기가 없다). 실행기가 싣는 input_job_id와 같아야 하므로 새 세션의 실행기가 그 입력을 싣지 않는 한 통과하지 않는다.
-//
-// 실패한 턴의 까닭: 답 글의 인자에 까닭 이름 한 칸(TURN_FAILURE_FIELD)이 함께 오면 여기서 그 칸을 떼고 나머지만 처리기에 넘긴다. 그 칸이 어떤
-// 값이어도 글의 판단은 칸이 없을 때와 같고, 글이 거절돼도 까닭은 넘긴다.
-// 함정: 이 칸을 막지 않는 본체의 모델과 장악된 본체는 까닭을 지어낼 수 있다.
-import { STOP_FAILURE_ERRORS } from "../../contract/v1/index.ts";
+import type { Ledger } from "../../ledger/index.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import type { ReplyDeps } from "../frontdoor/reply-candidates.ts";
-import { createRequestReply, REQUEST_REPLY, type ReplyToolPorts, type ReplyToolResult } from "../frontdoor/reply-tool.ts";
-import { type SessionPortLedger, sessionPort, stopPort } from "./session-ports.ts";
+import { type Answer, createRequestReply, REQUEST_REPLY, type ReplySessionPort, type ReplyToolPorts, type ReplyToolResult } from "../frontdoor/reply-tool.ts";
+import { processingInputPort, stopPort } from "./session-ports.ts";
+import { liveSessionPort } from "./tools-adapter.ts";
 
-// 까닭 칸의 이름. src/session/turn-report.ts의 같은 이름과 갈라지면 연결기가 모델의 칸을 막지 못하고, 연결기가 까닭을 실은 글은 unknown_field로 거절된다.
-export const TURN_FAILURE_FIELD = "turn_failure";
-export interface TurnFailure {
-  readonly runId: string;
-  readonly error: (typeof STOP_FAILURE_ERRORS)[number];
-  readonly callId: string;
-  readonly receivedAt: number;
-}
+export type ReplyWiringLedger = Pick<Ledger, "liveSession" | "queueView" | "listInputs" | "readStop">;
 
 export interface ReplyWiringDeps {
-  readonly ledger: SessionPortLedger;
+  readonly ledger: ReplyWiringLedger;
   // 답 글 내부 연산의 의존. ledger는 위와 같은 열기, gate는 조립의 접수 문이다(boot.md 정한 것 12).
   readonly replies: ReplyDeps;
   // 답 글의 비밀 검사. 진단 도구를 함께 잇는 조립만 넘긴다(reply-tool.ts의 screen).
@@ -36,8 +26,6 @@ export interface ReplyWiringDeps {
   readonly pace: { readonly everyMs: number; readonly maxBeats: number; readonly setTimer: (ms: number, fire: () => void) => () => void };
   // 기록. 갈래 이름만 싣는다. 던져도 무시한다.
   readonly observe?: (note: ReplyFollowNote) => void;
-  // 실패한 턴의 까닭. 그 글의 답이 정해진 뒤에 부르고, 던져도 무시한다. 함정: 다시 내기 루프는 아직 돌고 있을 수 있다.
-  readonly onTurnFailure?: (failure: TurnFailure) => void;
 }
 
 export type ReplyFollowNote = { readonly kind: "follow_end"; readonly end: string; readonly reason: string | null } | { readonly kind: "follow_skipped"; readonly reason: "stopping" | "already_following" };
@@ -49,11 +37,22 @@ export interface ReplyWiring {
   stop(): Promise<void>;
 }
 
-// 까닭 칸을 뗀 인자와 그 이름. 칸이 없으면 failure는 null이고, 목록에 없는 값과 글자가 아닌 값은 unknown이다.
-function splitFailure(args: unknown): { readonly args: unknown; readonly failure: TurnFailure["error"] | null } {
-  if (typeof args !== "object" || args === null || !Object.hasOwn(args, TURN_FAILURE_FIELD)) return { args, failure: null };
-  const { [TURN_FAILURE_FIELD]: name, ...rest } = args as Record<string, unknown>;
-  return { args: rest, failure: STOP_FAILURE_ERRORS.find((known) => known === name) ?? "unknown" };
+const known = <T>(value: T): Answer<T> => ({ known: true, value });
+const UNKNOWN = { known: false } as const;
+
+// 문맥 표지: 도구 호출 모듈이 넘긴 문맥 객체만 문맥으로 읽는다(다른 값은 모름).
+function sessionPort(ledger: ReplyWiringLedger, issued: WeakSet<object>): ReplySessionPort {
+  const live = liveSessionPort(ledger);
+  return {
+    context(call) {
+      if (typeof call !== "object" || call === null || !issued.has(call)) return UNKNOWN;
+      const facts = call as ToolCallFacts;
+      if (facts.inputJobId === null) return UNKNOWN;
+      return known({ session: { id: facts.session.id, generation: facts.session.generation }, inputJobId: facts.inputJobId, callId: facts.callId });
+    },
+    liveSession: live,
+    processingInput: processingInputPort(ledger),
+  };
 }
 
 export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {
@@ -117,28 +116,13 @@ export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {
     running.add(run);
   }
 
-  const reply = async (facts: ToolCallFacts, args: unknown): Promise<ReplyToolResult["answer"]> => {
+  const handler: ToolHandler = async (facts, args) => {
     // 실행기가 처리 중인 입력 없이 부른 답 글은 어느 입력의 답도 아니다(세션 계약의 input_job_id null).
     if (facts.inputJobId === null) return { outcome: "refused", tool: REQUEST_REPLY, reason: "not_own_input", field: null };
     issued.add(facts);
     const result = await tool.call(facts, args);
     follow(facts.callId, result);
     return result.answer;
-  };
-
-  const handler: ToolHandler = async (facts, given) => {
-    const { args, failure } = splitFailure(given);
-    try {
-      return await reply(facts, args);
-    } finally {
-      if (failure !== null) {
-        try {
-          deps.onTurnFailure?.({ runId: facts.runId, error: failure, callId: facts.callId, receivedAt: facts.receivedAt });
-        } catch {
-          // 까닭을 받는 쪽의 실패는 글의 답을 바꾸지 않는다.
-        }
-      }
-    }
   };
 
   async function stop(): Promise<void> {

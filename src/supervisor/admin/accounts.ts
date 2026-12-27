@@ -8,10 +8,9 @@
 //   정하면 그 뒤 물러난 시계로 적힌 거절을 그 선택이 넘는다.
 // - 이 파일에 await를 들이지 않는다. 계정 읽기와 쓰기 사이에 다른 장부 쓰기가 끼면 그 사이에 잠긴 계정을 고르게 된다.
 // - 계정 읽기(peekAccounts)를 거치지 않고 쓰지 않는다. 계정 표가 없는 옛 장부에 바로 쓰면 장부 전체가 고장으로 표시되고 감독이 끝난다.
-import { type AccountView, type Ledger, LedgerInputError, type Read } from "../../ledger/index.ts";
-import { candidatesFor, methodsOf, SEATS } from "../accounts/choose.ts";
+import { type AccountView, candidatesIn, type Ledger, LedgerInputError, type Read } from "../../ledger/index.ts";
+import { type AccountOrder, candidatesFor, chooseCandidate, type ManualPick, methodsOf, SEATS } from "../accounts/choose.ts";
 import type { AccountRegistry } from "../accounts/registry.ts";
-import { nextAccount, NO_ORDER } from "../accounts/select.ts";
 import {
   ACCOUNT_ALIAS,
   ACCOUNT_CAUSES,
@@ -58,9 +57,8 @@ export interface AccountLedger extends Pick<Ledger, "setAccountPick" | "clearAcc
 export interface AccountPorts {
   readonly ledger: AccountLedger;
   readonly registry: AccountRegistry;
-  // 이 감독이 그 역할의 계정을 고른 계정으로 실제로 바꾸는가. 거짓이면 고르기는 장부에만 남는다. CLI가 답의 switching을 약속으로 옮기므로, 역할 하나의
-  // 명령은 그 역할의 값을, 역할이 없는 답은 모든 역할이 참일 때만 참을 싣는다.
-  readonly switches: (seat: AccountSeatName) => boolean;
+  // 이 감독이 고른 계정으로 실제로 바꾸는가. 거짓이면 고르기는 장부에만 남고 고정 계정이 계속 돈다. 답에 그대로 실어 CLI가 거짓 약속을 하지 않게 한다.
+  readonly switching: boolean;
   // 고른 때로 적을 공유 시계의 하한(PeekableClock.floor). 뒤에 적히는 거절의 때는 하한보다 이르지 않다. 0이면 아직 시각이 없다.
   readonly floor: () => number;
   // 자리 풀기와 같은 문.
@@ -82,6 +80,7 @@ const refused = (reason: RefusedReason): AdminReply => ({ kind: "refused", reaso
 const unknown = (reason: UnknownReason): AdminReply => ({ kind: "unknown", reason });
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const among = <T extends string>(value: unknown, list: readonly T[]): T | undefined => list.find((known) => known === value);
+const NO_ORDER: AccountOrder = { credits: [], subscriptions: [] };
 const MINUTE = 60_000;
 
 // 칸이 정확히 그 명령의 것이고 꼴이 맞을 때만 읽는다. minutes의 범위는 여기서 보지 않는다(거절의 이름이 다르다).
@@ -99,8 +98,11 @@ const isRegistered = (registry: AccountRegistry, account: string) => registry.re
 const isKnown = (registry: AccountRegistry, view: AccountView, account: string) =>
   isRegistered(registry, account) || [...view.states, ...view.refusals].some((row) => row.account === account) || view.picks.some(({ manual }) => manual.pick.account === account);
 
-// 계정을 고를 수 있는 역할이 모두 바뀔 때만 참이다. 하나라도 아니면 목록의 다음 후보를 모두 실제 계정으로 읽게 할 수 없다.
-const switchesAll = (switches: AccountPorts["switches"]): boolean => SEATS.filter((seat) => methodsOf(seat).length > 0).every(switches);
+// 그 역할의 다음 후보. 실제로 고르는 쪽과 같은 두 함수(candidatesIn, chooseCandidate)로 센다.
+function chosen(registry: AccountRegistry, view: AccountView, seat: AccountSeatName, now: number, manual?: ManualPick) {
+  const read = candidatesIn(view, { seat, registered: registry.registered });
+  return { pick: read.manual, choice: chooseCandidate({ seat, order: registry.orders[seat] ?? NO_ORDER, accounts: read.accounts, manual: manual ?? read.manual, now }) };
+}
 
 // ---- 읽기 ----
 
@@ -134,7 +136,7 @@ function rowsOf(registry: AccountRegistry, view: AccountView): AccountRow[] {
 
 function seatsOf(registry: AccountRegistry, view: AccountView, now: number): AccountSeatRow[] {
   return SEATS.filter((seat) => methodsOf(seat).length > 0 || view.picks.some((row) => row.seat === seat)).map((seat) => {
-    const { pick, choice } = nextAccount(registry, view, seat, now);
+    const { pick, choice } = chosen(registry, view, seat, now);
     if (choice.kind === "none" && choice.reason === "clock_invalid") throw new RangeError("clock");
     return {
       seat,
@@ -183,11 +185,11 @@ export function accountReadHandler(command: "accounts" | "account-status", sourc
       if (now === null) return unknown("clock_unavailable");
       const read = ports.ledger.peekAccounts();
       if (read.known !== true) return unknown("ledger_unreadable");
-      const { registry } = ports;
+      const { registry, switching } = ports;
       if (only !== null && !isKnown(registry, read.value, only)) return refused("account_unknown");
       const accounts = rowsOf(registry, read.value).filter((row) => only === null || row.account === only);
       const { source, creditsEnabled } = registry;
-      return { kind: "accounts", accounts: fitAccounts({ at: now, source, switching: switchesAll(ports.switches), creditsEnabled, accounts, seats: seatsOf(registry, read.value, now), omitted: 0 }) };
+      return { kind: "accounts", accounts: fitAccounts({ at: now, source, switching, creditsEnabled, accounts, seats: seatsOf(registry, read.value, now), omitted: 0 }) };
     } catch {
       return unknown("read_threw");
     }
@@ -246,17 +248,17 @@ export function accountWriteHandler(command: AccountWrite, sources: AdminSources
       const ledger = ports.ledger;
       const read = ledger.peekAccounts();
       if (read.known !== true) return end(unknown("ledger_unreadable"));
-      const { registry } = ports;
+      const { registry, switching } = ports;
       if (account !== null && isKnown(registry, read.value, account)) target = { account, seat };
       let input: Record<string, unknown>;
-      let action: Omit<AccountAction, "outcome"> = { account, method, seat, until: null, effect: null, switching: seat === null ? switchesAll(ports.switches) : ports.switches(seat) };
+      let action: Omit<AccountAction, "outcome"> = { account, method, seat, until: null, effect: null, switching };
       if (command === "account-use") {
         const at = timeOf(ports.floor());
         if (at === null) return end(unknown("clock_unavailable"));
         const pick = { account, method, seat, pickedAt: at, until: at + minutes * MINUTE } as NewPick;
         const refusal = pickRefusal(registry, read.value, pick);
         if (refusal !== null) return end(refused(refusal));
-        const { choice } = nextAccount(registry, read.value, pick.seat, at, { pick: { account: pick.account, method: pick.method }, pickedAt: pick.pickedAt, until: pick.until });
+        const { choice } = chosen(registry, read.value, pick.seat, at, { pick: { account: pick.account, method: pick.method }, pickedAt: pick.pickedAt, until: pick.until });
         action = { ...action, until: pick.until, effect: choice.manual === "used" ? "used" : "blocked" };
         input = { ...pick, now: at };
       } else {

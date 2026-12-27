@@ -7,10 +7,10 @@ import { closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMcpServer, MODEL_CALL_META, NUDGE, TURN_END, TURN_START } from "../../src/body/mcp.ts";
-import { podLog, switchesOn } from "../../src/main/body-mcp.ts";
+import { authorOn, podLog } from "../../src/main/body-mcp.ts";
 import { STOP_FAILURE_ERRORS } from "../../src/contract/v1/index.ts";
 import { sealSessionEnvelope, VALUE_MAX_BYTES, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
-import { AUTHOR_TOOLS, PUBLISH_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS, withMemory, withPulls, withReading } from "../../src/session/tool-wire.ts";
+import { AUTHOR_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS } from "../../src/session/tool-wire.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
 import type { TurnReport } from "../../src/session/turn-report.ts";
 import { createToolCalls, type ToolCallNote, type ToolHandler } from "../../src/supervisor/dispatch/tool-calls.ts";
@@ -32,92 +32,19 @@ async function answerFor(reply: ToolReply, name = "request_reply"): Promise<McpR
 }
 const supervisorSaid = (text: string) => answerFor({ kind: "result", value: new TextEncoder().encode(text) });
 
-test("도구 목록은 본체 init이 켠 일을 따르고, 목록에 없는 게시 도구, publish가 아닌 본체의 자체 리뷰 부탁, 읽기를 끈 본체의 격리 읽기 부탁, 읽기만 켠 본체의 작성 부탁은 제어에 넘기지 않고 모르는 도구로 거절한다. 그 인자를 읽지 못하면 모두 꺼진 것이다", async () => {
-  const kinds = [["publish", PUBLISH_TOOLS, true], ["author", AUTHOR_TOOLS, false], [undefined, TOOLS, false]] as const;
-  for (const [changes, listed, publishes, reads] of kinds.flatMap(([...kind]) => [[...kind, false], [...kind, true]] as const)) {
-    const expected = reads ? withReading(listed) : listed;
+test("도구 목록은 본체 init이 고치는 일을 켠 채 떴을 때만 저장소 칸이 있는 것이고, 그 인자를 읽지 못하면 꺼진 목록이다", async () => {
+  for (const [author, expected] of [[true, AUTHOR_TOOLS], [false, TOOLS], [undefined, TOOLS]] as const) {
     const lines: string[] = [];
-    const called: string[] = [];
-    const server = createMcpServer({ ...(changes === undefined ? {} : { changes }), ...(reads ? { reading: true } : {}), call: async (name) => (called.push(name), said({})), report: async () => said({}), write: (line) => lines.push(line), log: () => undefined });
-    await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
+    await createMcpServer({ author, call: async () => said({}), report: async () => said({}), write: (line) => lines.push(line), log: () => undefined }).handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
     expect(lines).toEqual([JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: expected } })]);
-    await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "request_publication", arguments: {} } }));
-    expect(called).toEqual(publishes ? ["request_publication"] : []);
-    if (!publishes) expect(JSON.parse(lines[1]!)).toEqual({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "unknown tool" } });
-    const start = (n: number, role: string) => server.handle(JSON.stringify({ jsonrpc: "2.0", id: n, method: "tools/call", params: { name: "start_worker", arguments: { role, ref: RUN } } }));
-    called.length = 0;
-    await start(3, "pr_review");
-    expect([changes, called]).toEqual([changes, publishes ? ["start_worker"] : []]);
-    if (!publishes) expect(JSON.parse(lines[2]!)).toEqual({ jsonrpc: "2.0", id: 3, error: { code: -32602, message: "unknown tool" } });
-    called.length = 0;
-    await start(4, "isolated_reader");
-    expect([changes, reads, called]).toEqual([changes, reads, reads ? ["start_worker"] : []]);
-    if (!reads) expect(JSON.parse(lines.at(-1)!)).toEqual({ jsonrpc: "2.0", id: 4, error: { code: -32602, message: "unknown tool" } });
-    // 읽기를 켜면 작성의 부탁도 스키마에 맞는다. 작성을 켜지 않은 본체에서는 막고, 읽기를 끈 본체는 전처럼 넘긴다.
-    const writes = !(reads && changes === undefined);
-    called.length = 0;
-    await start(5, "code_author");
-    expect([changes, reads, called]).toEqual([changes, reads, writes ? ["start_worker"] : []]);
-    if (!writes) expect(JSON.parse(lines.at(-1)!)).toEqual({ jsonrpc: "2.0", id: 5, error: { code: -32602, message: "unknown tool" } });
-    // 진단의 부탁은 어느 본체든 그대로 넘긴다.
-    called.length = 0;
-    await start(6, "diagnosis");
-    expect([changes, reads, called]).toEqual([changes, reads, ["start_worker"]]);
   }
   const dir = mkdtempSync(join(tmpdir(), "olive-cmdline-"));
   try {
     const path = join(dir, "cmdline");
-    writeFileSync(path, ["/opt/olive/olive-body-init", "/r", "/b", "/c", "1", "publish", "reading", ""].join("\0"));
-    expect([switchesOn(path), switchesOn(join(dir, "none"))]).toEqual([{ changes: "publish", reading: true }, {}]);
+    writeFileSync(path, ["/opt/olive/olive-body-init", "/r", "/b", "/c", "1", "author", ""].join("\0"));
+    expect([authorOn(path), authorOn(join(dir, "none"))]).toEqual([true, false]);
   } finally {
     rmSync(dir, { recursive: true });
-  }
-});
-
-test("지난 일 찾기를 켠 본체의 목록은 끈 목록의 끝에 도구 하나를 더한 것이고, 끈 본체는 그 도구를 제어에 넘기지 않는다", async () => {
-  for (const [changes, listed] of [[undefined, TOOLS], ["author", AUTHOR_TOOLS], ["publish", PUBLISH_TOOLS]] as const) {
-    for (const [reading, pulls] of [[false, false], [true, false], [false, true], [true, true]] as const) {
-      const readable = reading ? withReading(listed) : listed;
-      const off = pulls ? withPulls(readable) : readable;
-      for (const memory of [false, true]) {
-        const [lines, called]: [string[], string[]] = [[], []];
-        const server = createMcpServer({ ...(changes === undefined ? {} : { changes }), ...(reading ? { reading } : {}), ...(pulls ? { pulls } : {}), ...(memory ? { memory } : {}), call: async (name) => (called.push(name), said({})), report: async () => said({}), write: (line) => lines.push(line), log: () => undefined });
-        await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
-        await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "search_memory", arguments: {} } }));
-        expect(lines[0]).toBe(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: memory ? withMemory(off) : off } }));
-        expect([changes, reading, pulls, memory, called]).toEqual([changes, reading, pulls, memory, memory ? ["search_memory"] : []]);
-        if (!memory) expect(JSON.parse(lines[1]!)).toEqual({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "unknown tool" } });
-      }
-    }
-  }
-});
-
-test("같은 역할의 두 리뷰는 부탁의 칸으로 갈라 켠 것만 넘긴다. 켠 PR 리뷰는 목록에 칸을 더하고, 끈 본체의 목록과 자체 리뷰의 막이는 그대로다", async () => {
-  const pull = { role: "pr_review", repository: "example-org/example-app", number: 12 };
-  const asks: [object, "self" | "pull" | "both"][] = [
-    [{ role: "pr_review", ref: RUN }, "self"], [{ role: "pr_review" }, "self"], [{ role: "pr_review", task: { purpose: "x", brief: "x" } }, "self"],
-    [pull, "pull"], [{ role: "pr_review", repository: "example-org/example-app" }, "pull"], [{ role: "pr_review", number: 12 }, "pull"], [{ ...pull, ref: RUN }, "both"],
-  ];
-  for (const [changes, listed] of [[undefined, TOOLS], ["author", AUTHOR_TOOLS], ["publish", PUBLISH_TOOLS]] as const) {
-    for (const pulls of [false, true]) {
-      for (const reading of [false, true]) {
-        const [lines, called]: [string[], string[]] = [[], []];
-        const server = createMcpServer({ ...(changes === undefined ? {} : { changes }), ...(reading ? { reading } : {}), ...(pulls ? { pulls } : {}), call: async (name) => (called.push(name), said({})), report: async () => said({}), write: (line) => lines.push(line), log: () => undefined });
-        await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
-        const readable = reading ? withReading(listed) : listed;
-        expect(lines).toEqual([JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: pulls ? withPulls(readable) : readable } })]);
-        for (const [args, kind] of asks) {
-          called.length = 0;
-          await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "start_worker", arguments: args } }));
-          const isOn = (kind === "pull" || changes === "publish") && (kind === "self" || pulls);
-          expect([changes, pulls, args, called]).toEqual([changes, pulls, args, isOn ? ["start_worker"] : []]);
-          if (!isOn) expect(JSON.parse(lines.at(-1)!)).toEqual({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "unknown tool" } });
-        }
-        called.length = 0;
-        await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "request_publication", arguments: { ref: RUN } } }));
-        expect([changes, pulls, called]).toEqual([changes, pulls, changes === "publish" || pulls ? ["request_publication"] : []]);
-      }
-    }
   }
 });
 
@@ -296,7 +223,7 @@ test("턴 끝: 게시 전에 확실히 거절된 답 호출은 세지 않아, �
   type Case = [string, () => ToolReply, unknown];
   const cases: Case[] = [
     ...(["busy", "not_running", "too_large", "bad_arguments"] as const).map((code): Case => [code, () => ({ kind: "error", code }), { text: "답" }]),
-    ...["too_many_calls", "value_missing", "value_mismatch", "too_large", "malformed_argument", "unknown_field"].map((reason): Case => [reason, () => said({ outcome: "refused", tool: "request_reply", reason, field: null }), { text: "답" }]),
+    ...["too_many_calls", "too_large", "malformed_argument", "unknown_field"].map((reason): Case => [reason, () => said({ outcome: "refused", tool: "request_reply", reason, field: null }), { text: "답" }]),
     ["객체가 아닌 인자", () => said({ outcome: "ok" }), "글"],
     ["상한을 넘는 인자", () => said({ outcome: "ok" }), { text: "가".repeat(VALUE_MAX_BYTES) }],
   ];
@@ -606,19 +533,6 @@ test("실패 알림: 계정 확인 요구(verification_required)는 계정 문�
   await c.fail("p1", "verification_required");
   expect(c.calls).toEqual([{ name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 계정에 문제가 있어 관리자 확인이 필요해요." } }]);
   expect(c.reports).toEqual(["account_on_hold"]);
-});
-
-test("실패 알림: 모델이 까닭 칸을 쓴 답은 제어에 넘기지 않고 거절하며 답 호출로 세지 않는다. 그 칸은 도구 스키마에 없다", async () => {
-  for (const turn_failure of ["rate_limit", "", null]) {
-    const c = connector();
-    await c.submit("p1");
-    expect((await c.model("request_reply", { text: "답", turn_failure })).result).toEqual({ content: [{ type: "text", text: '{"error":"bad_arguments"}' }], isError: true });
-    expect(c.calls).toEqual([]);
-    expect(await c.stop("p1")).toEqual(BLOCK);
-    await c.fail("p1");
-    expect(c.calls).toEqual([LOGIN_FAILED]);
-  }
-  expect(JSON.stringify([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withReading(PUBLISH_TOOLS)])).not.toContain("turn_failure");
 });
 
 test("실패 알림: 감독의 답이 늦어도 훅에는 바로 답한다", async () => {

@@ -310,9 +310,10 @@ export class SessionStore {
     return inputs.at(-1)?.input_job_id ?? null;
   }
 
-  // 그 전달(input_id)에 낸 영수증(순번 차례). 앞 실행이 맡은 입력이면 앞 실행의 것과 이번 실행의 것 둘이다.
-  inputReceipts(inputId: string): SessionEvent[] {
-    return this.doc.outbox.filter((e) => e.action === "receipt_input" && e.body.input_id === inputId).map((event) => structuredClone(event));
+  // 그 전달(input_id)에 낸 영수증.
+  inputReceipt(inputId: string): SessionEvent | undefined {
+    const event = this.doc.outbox.find((e) => e.action === "receipt_input" && e.body.input_id === inputId);
+    return event === undefined ? undefined : structuredClone(event);
   }
 
   // 그 세대에 넣은 입력의 가장 이른 만료(설계 2.9·4.2). 없으면 null이다. 세션 폴더는 이 시각 전에 교체돼야 한다.

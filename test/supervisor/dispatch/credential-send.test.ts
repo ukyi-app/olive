@@ -33,8 +33,8 @@ const sampleBytes = () => new TextEncoder().encode(SAMPLE);
 const DIGEST = createHash("sha256").update(sampleBytes()).digest("hex");
 const OTHER_DIGEST = "0".repeat(64);
 
-const EXEC = "executor/diagnosis/r1/s1";
-const OTHER_EXEC = "executor/diagnosis/r2/s2";
+const EXEC = "executor/isolated_reader/r1/s1";
+const OTHER_EXEC = "executor/isolated_reader/r2/s2";
 const RUN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const RUN_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const GEN = 3;
@@ -88,7 +88,7 @@ function runRow(over: Partial<Run> = {}): Run {
     runId: RUN,
     runGeneration: 1,
     kind: "worker",
-    role: "diagnosis",
+    role: "isolated_reader",
     queueSeq: 1,
     dedupeKey: null,
     inputRequestId: null,
@@ -778,9 +778,9 @@ const toFrame = (envelope: Envelope) => {
 };
 
 test("루프백: 실제 서버로 보낸 값 틀 하나를 실행기 쪽 섞어 받는 디코더가 같은 실행 ID·지문·값으로 받는다", async () => {
-  const settings: RegistrySettings = { environment: "home", targets: [{ target: "diagnosis", namespace: "olive-diagnosis", roles: ["diagnosis"] }] };
+  const settings: RegistrySettings = { environment: "home", targets: [{ target: "reader", namespace: "olive-reader", roles: ["isolated_reader"] }] };
   const doc = new TextEncoder().encode(
-    JSON.stringify({ environment: "home", revision: 1, executors: [{ target: "diagnosis", role: "diagnosis", instance: "r1", storage: "s1", public_key: K1.raw, active: true }] }),
+    JSON.stringify({ environment: "home", revision: 1, executors: [{ target: "reader", role: "isolated_reader", instance: "r1", storage: "s1", public_key: K1.raw, active: true }] }),
   );
   const applied = RegistryState.start(settings).apply({ kind: "content", content: doc });
   if (applied.kind !== "applied") throw new Error("시험 등록표가 적용되지 않았다");
@@ -806,7 +806,7 @@ test("루프백: 실제 서버로 보낸 값 틀 하나를 실행기 쪽 섞어 
   const server: ConnectionServer = started.server;
   cleanup.push(() => server.close());
 
-  const client = createTlsClient({ address: HOST, port: server.port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: material(pki.executor({ uris: ["spiffe://olive.internal/ns/olive-diagnosis/executor/diagnosis"] })), now: Date.now });
+  const client = createTlsClient({ address: HOST, port: server.port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: material(pki.executor()), now: Date.now });
   cleanup.push(() => client.close());
   const socket = (await client.connect()).socket;
   socket.on("error", () => {});

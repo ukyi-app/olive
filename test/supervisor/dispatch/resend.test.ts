@@ -56,7 +56,6 @@ function world(): World {
     },
   };
   const ports: ResendPorts = {
-    isPullRun: () => false,
     ledger: {
       unansweredInstructions: (() => {
         const real = () => ledger.unansweredInstructions();
@@ -893,7 +892,6 @@ describe("송신 표식: 재전송의 시작도 표식이 ok인 뒤에만 내보
   test("감독이 다시 뜬 뒤의 재전송은 새 열기의 표식을 남기고, 그 뒤 다시 연 장부의 자동 닫기는 그 실행을 닫지 않는다", async () => {
     const portsFor = (ledger: Ledger, at: number, sent: Envelope[]): ResendPorts => ({
       ledger,
-      isPullRun: () => false,
       intake: { intakeOpen: () => true },
       links: { mayIssue: () => ({ ok: true }) },
       clock: { now: () => at },
@@ -993,7 +991,6 @@ describe("모른다고 옮긴 실행: 시작은 다시 내지 않고 조회만 �
     const sent: Envelope[] = [];
     const ports: ResendPorts = {
       ledger: second,
-      isPullRun: () => false,
       intake: { intakeOpen: () => true },
       links: { mayIssue: () => ({ ok: true }) },
       clock: { now: () => NOW + 6_000 },

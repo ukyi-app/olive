@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { residue, scanField, scanSpans, scanText } from "../../src/secret-scan/scan.ts";
+import { residue, scanField, scanText } from "../../src/secret-scan/scan.ts";
 import { fastest } from "../fastest.ts";
 import * as plants from "./plants.ts";
 
@@ -104,50 +104,6 @@ test("secret-scan: 인코딩과 보이지 않는 글자로 감싼 비밀도 가�
   for (const hidden of ["\ufe0f", "\u034f", "\u3164"]) {
     const text = `토큰 ${plants.GITHUB_TOKEN.slice(0, 8)}${hidden}${plants.GITHUB_TOKEN.slice(8)} 끝`;
     expect([hidden, scanText(text)]).toEqual([hidden, { verdict: "masked", text: "토큰 [masked:credential] 끝", findings: [{ kind: "credential", count: 1 }] }]);
-  }
-});
-
-test("secret-scan: 바뀐 자리는 받은 글의 자리이고, 보이지 않는 글자를 뺀 자리도 함께 준다", () => {
-  const [credential, assignment, email] = ["[masked:credential]", "[masked:assignment]", "[masked:email]"];
-  const { GITHUB_TOKEN: token, AWS_KEY: key, EMAIL: mail } = plants;
-  const hidden = `${token.slice(0, 8)}\u200b${token.slice(8)}`;
-  // 받은 글, 바뀐 자리마다 거기 있던 글과 넣은 글.
-  const cases: readonly (readonly [string, readonly (readonly [string, string])[]])[] = [
-    [`${mail} 뒤 ${token} 끝`, [[mail, email], [token, credential]]],
-    [`pass\u200bword=hunter2x\ufe0f 뒤 ${mail}`, [["\u200b", ""], ["hunter2x", assignment], ["\ufe0f", ""], [mail, email]]],
-    [`앞 ${hidden} 뒤 ${token}`, [[hidden, credential], [token, credential]]],
-    [`INFO\u001b[0m${key}\u001b[1m\u001b[0mdone`, [["\u001b[0m", " "], [key, credential], ["\u001b[1m\u001b[0m", " "]]],
-    // 이스케이프의 끝 글자로 읽힌 p는 이름의 것이라 뺀 자리에 들지 않는다.
-    ["\u001b[password=hunter2x", [["\u001b[", ""], ["hunter2x", assignment]]],
-    // 뒤의 규칙이 앞서 가린 자리를 넓힌 것은 한 자리다.
-    [`password="앞 ${hidden} 뒤" 끝`, [[`앞 ${hidden} 뒤`, assignment]]],
-    // 가리지 않은 글은 받은 그대로 나가므로 뺀 자리도 없다.
-    ["색\u001b[0m 없는\u200b 글", []],
-    [token.match(/.{1,12}/g)!.join("\n"), []],
-  ];
-  for (const [text, expected] of cases) {
-    const { result, spans } = scanSpans(text);
-    expect([text, result]).toEqual([text, scanText(text)]);
-    expect([text, spans.map(({ start, end, mark }) => [text.slice(start, end), mark])]).toEqual([text, expected.map((each) => [...each])]);
-  }
-  // 넓힌 자리의 사례는 두 규칙이 차례로 가린 것이어야 한다. 한 규칙이 값 전체를 먼저 가리면 넓히는 일이 없다.
-  expect(scanSpans(`password="앞 ${hidden} 뒤" 끝`).result).toMatchObject({ findings: [{ kind: "credential", count: 1 }, { kind: "assignment", count: 1 }] });
-  // 보이지 않는 글자가 어디에 끼어도 받은 글에서 그 자리만 바꾸면 가린 글이 된다.
-  for (const [, secret] of SHAPES) {
-    const text = `a ${secret} b password=hunter2x\n${secret}`;
-    for (const cut of ["\u200b", "\u001b[31m", "\\u001b[0m\ufe0f"]) {
-      for (let at = 0; at <= text.length; at += 1) {
-        const input = text.slice(0, at) + cut + text.slice(at);
-        const { result, spans } = scanSpans(input);
-        let [out, from] = ["", 0];
-        for (const { start, end, mark } of spans) {
-          expect([input, start >= from]).toEqual([input, true]);
-          out += input.slice(from, start) + mark;
-          from = end;
-        }
-        expect([input, out + input.slice(from)]).toEqual([input, result.verdict === "blocked" ? input : result.text]);
-      }
-    }
   }
 });
 

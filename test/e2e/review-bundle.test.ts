@@ -1,5 +1,5 @@
 // 변경 묶음 내려보내기의 종단 시험: 가짜 감독(상호 TLS) → 실제 묶음 보내기 → 실제 작업자 실행기 → 실제 유닉스 소켓 → 실제 대리 → 묶음 파일 →
-// 자체 리뷰 역할의 실제 차례(가짜 Claude Code) → 영수증이 든 결과. 가짜와 그 이유:
+// 자체 리뷰 역할의 실제 차례(가짜 Codex) → 영수증이 든 결과. 가짜와 그 이유:
 // - 감독: 장부와 배정이 없다. 시작, 질문, 자격은 시험이 싣고 묶음만 bundle-send.ts가 싣는다.
 // - 프로세스 정리: 호스트의 PID 공간에서 돌므로 띄운 자식의 핸들로만 끝내는 가짜를 쓴다. 작업 공간은 /tmp 대신 임시 폴더다.
 import { afterEach, expect, test } from "bun:test";
@@ -16,6 +16,7 @@ import { type RunningExecutor, startExecutor } from "../../src/executor/runtime.
 import { ExecutorStore } from "../../src/executor/store.ts";
 import { rootWorkspace } from "../../src/executor/workspace.ts";
 import { connectUnix, runRoleAgent } from "../../src/main/role-agent.ts";
+import { CODEX_VERSION } from "../../src/reviewer/codex-config.ts";
 import { REVIEW_BUNDLE_FILE } from "../../src/reviewer/run.ts";
 import { type BundleNote, createBundleDesk } from "../../src/supervisor/dispatch/bundle-send.ts";
 import type { WriteFrameOptions } from "../../src/supervisor/transport/server.ts";
@@ -24,8 +25,8 @@ import { artifactFrames } from "../../src/transport/artifact.ts";
 import { createFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame } from "../../src/transport/framing.ts";
 import { createTlsClient } from "../../src/transport/tls-client.ts";
 import { Clock, executorKeys, FakeCleanup, fromSupervisor, POD_UID, recordingLauncher, scratch, sha256, supervisorKeys, until } from "../executor/support.ts";
-import { answeringSelf, fakeClaude, TOKEN } from "../reviewer/claude-support.ts";
-import { inputFor, requestOf } from "../reviewer/role-support.ts";
+import { fakeToken } from "../reviewer/codex-support.ts";
+import { answerOf, inputFor, requestOf } from "../reviewer/role-support.ts";
 import { FakeRuntime } from "../agent/support.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
 
@@ -48,6 +49,19 @@ const pem = (key: { export(options: { type: "pkcs8" | "spki"; format: "pem" }): 
 
 const INPUT = inputFor();
 const BRIEF = utf8(JSON.stringify(requestOf(INPUT)));
+
+// 자료에서 지문을 읽어 통과라고 답하는 가짜 Codex.
+function fakeCodex(): string {
+  const bin = join(scratch("olive-fake-codex-"), "codex");
+  writeFileSync(bin, `#!${process.execPath}
+if (process.argv[2] === "--version") { console.log("codex-cli ${CODEX_VERSION}"); process.exit(0); }
+const answer = ${JSON.stringify(answerOf("", "pass"))};
+answer.bundle_digest = /^bundle_digest: (.*)$/m.exec(await Bun.stdin.text())[1];
+for (const event of [{ type: "thread.started", thread_id: "t" }, { type: "turn.started" }, { type: "item.completed", item: { id: "i", type: "agent_message", text: JSON.stringify(answer) } }, { type: "turn.completed", usage: {} }]) console.log(JSON.stringify(event));
+`);
+  chmodSync(bin, 0o755);
+  return bin;
+}
 
 async function world() {
   const peers: { socket: tls.TLSSocket; got: Envelope[] }[] = [];
@@ -77,7 +91,7 @@ async function world() {
   const files: Record<string, string> = {
     profile: JSON.stringify({
       role: "pr_review", revision: "review-r1", program: process.execPath,
-      argv: [join(import.meta.dir, "fake-reviewer.ts"), fakeClaude(scratch("olive-fake-claude-"), answeringSelf("pass")).bin, join(root, "state"), join(root, "olive-review.bundle")],
+      argv: [join(import.meta.dir, "fake-reviewer.ts"), fakeCodex(), join(root, "state"), join(root, "olive-review.bundle"), scratch("olive-review-empty-")],
       cwd: join(root, "work"), env: { LANG: "C.UTF-8", HOME: join(root, "home") }, credentialEnv: "OLIVE_REVIEWER_TOKEN", stdin: "brief", inputFile: "bundle",
     }),
     signingKey: pem(executorKeys.privateKey, "pkcs8"), supervisorKey: pem(supervisorKeys.publicKey, "spki"), certificate: own.pem, privateKey: own.keyPem, trustBundle: pki.ca.pem,
@@ -124,7 +138,7 @@ async function world() {
 
   const peer = peers[0]!;
   const events = (action: string) => peers.flatMap((each) => each.got).filter((e) => e.header.action === action);
-  const token = utf8(TOKEN);
+  const token = utf8(fakeToken());
   // 시작을 보내고 접수 영수증을 받아 질문과 자격을 싣는다. 묶음은 부르는 시험이 싣는다.
   const begin = async (claim: { digest: string; length: number }) => {
     const runId = randomUUID();
@@ -156,7 +170,6 @@ test("보관한 묶음이 실행기와 대리를 지나 역할의 파일이 되�
   const notes: BundleNote[] = [];
   let row: object | null = null;
   const desk = createBundleDesk({
-    isPullRun: () => false,
     server: {
       writeFrame: (_connection: number, _principal: string, frame: Uint8Array, options: WriteFrameOptions) => {
         const stop = options.lastCheck();

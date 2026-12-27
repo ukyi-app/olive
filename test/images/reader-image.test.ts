@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { READER_EXIT } from "../../src/main/reader.ts";
 import { list, readText, root } from "../files.ts";
-import { BUN_LICENSE_PATH, bunLicenseCopy, fetching, licenseChecks } from "./licenses.ts";
+import { BUN_LICENSE_PATH, bunLicenseAdd, fetching, licenseChecks } from "./bun-license.ts";
 
 // 격리 읽기 역할 이미지(images/reader/)의 계약. 이미지 안의 파일과 실행은 빌드의 image-check와 run-check가 보고, 여기서는 그 검사가 빠지지 않는지와
 // 빌드가 보지 못하는 것(고정, 최종 단계의 설정, 레지스트리에 올리지 않는 것)을 본다.
@@ -39,9 +39,10 @@ test("읽기 이미지: 최종 단계는 검사한 파일을 옮기고 uid 10002
   expect((await stages(FILE)).flatMap(({ lines }) => lines).filter((line) => /^(?:ENV|ARG|EXPOSE|VOLUME)\b/.test(line))).toEqual([]);
 });
 
-test("읽기 이미지: 바깥에서 받는 줄이 없고, Bun의 저작권 글은 저장소의 것을 옮긴다", async () => {
-  expect(fetching((await stages(FILE)).flatMap(({ lines }) => lines))).toEqual([]);
-  expect(await linesOf("image-check")).toContain(bunLicenseCopy(`/rootfs${BUN_LICENSE_PATH}`));
+test("읽기 이미지: 바깥에서 받는 줄은 Bun의 저작권 글 하나다", async () => {
+  const license = await bunLicenseAdd(`/rootfs${BUN_LICENSE_PATH}`);
+  expect(fetching((await stages(FILE)).flatMap(({ lines }) => lines))).toEqual([license]);
+  expect(await linesOf("image-check")).toContain(license);
 });
 
 test("읽기 이미지: 진입점을 autoload 없이 glibc 대상으로 컴파일하고, 파일과 실행의 검사를 빠뜨리지 않는다", async () => {

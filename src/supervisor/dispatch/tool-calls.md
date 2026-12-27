@@ -4,9 +4,9 @@
 
 ```ts
 createToolCalls(ports: ToolCallPorts): ToolCalls
-ToolCalls = { onCall(connection, verified); onValue(connection, value); unfinished(now): boolean; stop(): Promise<void> }
-ToolHandler = (facts: ToolCallFacts, args: unknown, waitedMs: number, connected: () => boolean) => Promise<unknown>   // 결과 JSON. 던지면 unknown. waitedMs는 메타를 받은 때부터 처리기 앞까지 쓴 시간(값 틀과 영수증을 기다린 시간), connected는 그 호출이 온 연결이 지금도 인정되는가
-ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null, callId, receivedAt }   // receivedAt은 감독이 메타를 받은 때. 그때 시계를 읽지 못했으면 봉투의 issued_at
+ToolCalls = { onCall(connection, verified); onValue(connection, value); stop(): Promise<void> }
+ToolHandler = (facts: ToolCallFacts, args: unknown, waitedMs: number, connected: () => boolean) => Promise<unknown>   // 결과 JSON. 던지면 unknown. waitedMs는 처리기 앞에서 영수증을 기다린 시간, connected는 그 호출이 온 연결이 지금도 인정되는가
+ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null, callId }
 ```
 
 ## 받기 → 처리 → 답
@@ -35,12 +35,6 @@ ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null,
 | `{ outcome: "refused", tool, reason, field: null }` | 이 모듈의 거절(`TOOL_CALL_REFUSALS`): `unknown_tool`, `session_retired`, `value_missing`, `value_mismatch`, `malformed_argument`, `too_many_calls` |
 | `{ outcome: "unknown", tool }` | 장부를 읽지 못했거나 처리기가 던졌다. 같은 `call_id`로 다시 부르면 처리기가 같은 판단을 한다 |
 
-**함정:** 본체는 `request_reply`에서 `too_many_calls`, `value_missing`, `value_mismatch`, `malformed_argument`를 받으면 답을 새 `call_id`로 한 번 더 보낸다(`src/body/config.ts`의 `RESEND_ERRORS`). 처리기를 부른 뒤에 이 이름으로 답하면 같은 답이 두 번 게시된다.
-
-## 끝나지 않은 호출
-
-`unfinished(now)`는 시한이 남은 메타가 값을 기다리거나 처리 중인 호출(답을 싣기 전까지)이 있으면 참이다. 이벤트 루프를 막는 곁일(계정에 적기, `accounts/account-judge.md` "실패를 적는 곳")이 시작 전에 본다: 막힌 사이에 시한이 지나면 제때 온 값도 `value_missing`이 된다. 읽기만 하고 시한이 지난 메타를 거두지 않는다.
-
 ## 원문
 
 인자·결과는 값 틀로만 오간다. 기록(`ToolCallNote`)은 갈래 이름·연결 번호·도구 이름과, 결과 JSON의 `outcome`·`reason`이 닫힌 이름(`[a-z_]{1,40}`)일 때만 그 이름이다. 받은 값 바이트는 짝짓기·해석 뒤, 보낸 값 틀은 서버의 `settled` 뒤 0으로 채운다(`tool-calls-loopback.test.ts`가 기록·서버 사건에서 원문 표지의 정확 일치 0건을 본다).
@@ -52,5 +46,5 @@ ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null,
 ## 남는 한계
 
 - **감독이 다시 뜨면 보낸 전달을 잊는다.** 입력을 넣은 뒤 영수증을 반영하기 전에 감독이 다시 뜨면, 새 전달을 보내기 전에 온 답 호출은 기다리지 않고 `not_own_input`이다.
-- **진단을 켜지 않은 조립에서 `start_worker`·`worker_status`·`worker_result`·`cancel_worker`는 처리기 표에 없어 `unknown_tool`이다.** 본체의 도구 목록에는 그대로 보인다(`runtime/worker-tool-wiring.md` "언제 잇나"). `request_publication`은 작성과 자체 리뷰가 모두 켜졌거나 공개 PR 리뷰가 켜진 조립에만 있다(`frontdoor/publication-tool.md` "켜기"). `search_memory` 는 지난 일 찾기를 켠 조립에만 있다(`memory/search-memory.md`).
+- **진단을 켜지 않은 조립에서 `start_worker`·`worker_status`·`worker_result`·`cancel_worker`는 처리기 표에 없어 `unknown_tool`이다.** 본체의 도구 목록에는 그대로 보인다(`runtime/worker-tool-wiring.md` "언제 잇나").
 - **같은 `call_id`의 답 재생은 처리기의 몫이다.** 이 모듈은 처리 중인 같은 열쇠만 막고, 끝난 뒤 같은 `call_id`가 다시 오면 처리기를 다시 부른다(`request_reply`는 장부의 호출 키로 같은 작업을 묻는다).

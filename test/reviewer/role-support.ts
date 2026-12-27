@@ -11,9 +11,4 @@ export const inputFor = (changes: readonly Change[] = CHANGES, more: { title?: s
 export const requestOf = ({ base_commit, base_tree, bundle_digest, request }: MaterialInput) => ({ format: REQUEST_FORMAT, kind: "self_review", repository: "ukyi-app/homelab-smoke", base_commit, base_tree, bundle_digest, request });
 
 export const finding = (change: object = {}) => ({ path: "src/x.ts", side: "new", from_line: 2, to_line: 2, severity: "P1", title: "둘째 줄이 틀렸다", detail: "DETAIL-TEXT", fix: "FIX-TEXT", ...change });
-// 공개 PR 리뷰의 답.
 export const answerOf = (bundle_digest: string, verdict: string, findings: readonly object[] = []) => ({ format: "olive-review-result/v1", bundle_digest, verdict, findings });
-// 자체 리뷰의 답. 반례를 적은 글은 역할 밖 어디에도 나오면 안 되므로 알아볼 수 있는 글로 둔다.
-export const TRIED = "TRIED-TEXT";
-export const checkedOf = (paths: readonly string[], tried: string = TRIED) => paths.map((path) => ({ path, tried }));
-export const selfAnswerOf = (bundle_digest: string, verdict: string, findings: readonly object[] = [], paths: readonly string[] = CHANGES.map(({ path }) => path)) => ({ format: "olive-review-result/v2", bundle_digest, checked: checkedOf(paths), verdict, findings });

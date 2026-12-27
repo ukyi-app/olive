@@ -6,10 +6,13 @@ import type { AssignLoopPolicy, FactSource } from "../dispatch/assign-loop.ts";
 import type { PreAssignFacts, RunPlan } from "../dispatch/pick.ts";
 import type { BriefReadAnswer, BriefReadInput } from "../scheduler/result-store.ts";
 import type { Origin } from "../scheduler/queue.ts";
-import { type Answer, AUTHOR_PURPOSE, AUTHOR_ROLE, type ToolAuthorPort, type ToolPolicyPort } from "../scheduler/tools.ts";
-export { AUTHOR_PURPOSE };
+import { type Answer, AUTHOR_ROLE, type ToolAuthorPort, type ToolPolicyPort } from "../scheduler/tools.ts";
 import { COUNT, type DiagnosisFactLedger, pinnedBrief } from "./diagnosis-assign.ts";
 import { priorRunFacts, UNKNOWN_FACTS } from "./prior-run.ts";
+
+// 작성 부탁의 목적. 하나뿐이라 재시도 키가 입력마다 하나이고, 그래서 입력 하나에 작성 작업도 하나다. 본체 지시(src/body/config.ts)가 같은 이름을
+// 적고 test/body/init.test.ts가 대조한다.
+export const AUTHOR_PURPOSE = "change";
 
 // 읽는 환경. 둘 다 있거나 둘 다 비어야 한다. 차례는 README의 환경 표와 같다.
 export const AUTHOR_ENV = ["OLIVE_AUTHOR_ASSIGN_DEADLINE_MS", "OLIVE_AUTHOR_RUN_TOKENS"] as const;
@@ -28,16 +31,15 @@ export const AUTHOR_DEADLINE_MIN_MS = 40 * 60_000;
 export const authorSettingsFit = ({ assignDeadlineMs, runTokens }: AuthorSettings, adminTokens: number): boolean =>
   Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs > AUTHOR_DEADLINE_MIN_MS && Number.isSafeInteger(runTokens) && runTokens > 0 && Number.isSafeInteger(adminTokens + runTokens);
 
-// 작성, 두 리뷰, 격리 읽기의 환경 값은 [기한, 예산] 둘이다. 둘 다 비면 null, 하나만 있으면 missing이다. minTokens보다 작은 예산은 예산의 이름으로 거절한다.
-export function pairFromEnv<N extends string>(names: readonly [N, N], env: Readonly<Record<string, string | undefined>>, fits: (value: AuthorSettings) => boolean, minTokens = 1): { readonly ok: true; readonly value: AuthorSettings | null } | { readonly ok: false; readonly name: N; readonly problem: "missing" | "invalid" } {
+// 작성과 자체 리뷰의 환경 값은 [기한, 예산] 둘이다. 둘 다 비면 null, 하나만 있으면 missing이다.
+export function pairFromEnv<N extends string>(names: readonly [N, N], env: Readonly<Record<string, string | undefined>>, fits: (value: AuthorSettings) => boolean): { readonly ok: true; readonly value: AuthorSettings | null } | { readonly ok: false; readonly name: N; readonly problem: "missing" | "invalid" } {
   const raw = (name: N) => env[name] ?? "";
   if (names.every((name) => raw(name) === "")) return { ok: true, value: null };
   for (const name of names) if (raw(name) === "") return { ok: false, name, problem: "missing" };
   for (const name of names) if (!COUNT.test(raw(name))) return { ok: false, name, problem: "invalid" };
   const value: AuthorSettings = Object.freeze({ assignDeadlineMs: Number(raw(names[0])), runTokens: Number(raw(names[1])) });
-  // 위의 꼴을 지난 예산은 다른 한도(같은 꼴)와 더해도 늘 맞으므로 fits가 가르는 것은 기한뿐이다. 실제 한도와의 합은 조립(boot.ts)이 본다.
-  if (!fits(value)) return { ok: false, name: names[0], problem: "invalid" };
-  return value.runTokens < minTokens ? { ok: false, name: names[1], problem: "invalid" } : { ok: true, value };
+  // 위의 꼴을 지난 예산은 다른 한도(같은 꼴)와 더해도 늘 맞으므로 여기서 어긋나는 것은 기한뿐이다. 실제 한도와의 합은 조립(boot.ts)이 본다.
+  return fits(value) ? { ok: true, value } : { ok: false, name: names[0], problem: "invalid" };
 }
 
 export const authorFromEnv = (env: Readonly<Record<string, string | undefined>>): AuthorEnv => pairFromEnv(AUTHOR_ENV, env, (value) => authorSettingsFit(value, 0));
@@ -68,22 +70,13 @@ export function originFor(ledger: Pick<Ledger, "listInputs">, originOf: OriginOf
   return entry === undefined ? undefined : originOf(entry.source);
 }
 
-export function authorPort(ledger: Pick<Ledger, "listInputs" | "listRuns" | "slotHolds" | "changeRequestKey" | "finishedDiagnosis" | "inputSource">, read: ReadBrief, originOf: OriginOf, accounts: readonly AccountRef[]): Omit<ToolAuthorPort, "base"> {
+export function authorPort(ledger: Pick<Ledger, "listInputs" | "listRuns" | "slotHolds">, read: ReadBrief, originOf: OriginOf, accounts: readonly AccountRef[]): Omit<ToolAuthorPort, "base"> {
   return {
     admit(owner) {
       const origin = originFor(ledger, originOf, owner);
       if (origin === undefined) return UNKNOWN;
       if (origin !== "admin") return { known: true, value: "origin_not_allowed" };
       return { known: true, value: selectAccount(AUTHOR_ROLE, accounts).kind === "fixed" ? "allowed" : "account_not_allowed" };
-    },
-    requestedKey: (owner) => ledger.changeRequestKey({ owner }),
-    // 관리자의 말이나 경보가 맡겨 결과를 확정한 진단이고, 그 결과를 본체에 지금도 줄 수 있을 때다(결과를 주는 자리와 같은 범위: 거둠, 만료, 같은 세션의 잊음).
-    linkable(diagnosisRef, now) {
-      const diagnosis = ledger.finishedDiagnosis({ ref: diagnosisRef });
-      if (!diagnosis.known) return UNKNOWN;
-      if (diagnosis.value === null || originOf(diagnosis.value.source) === undefined) return { known: true, value: false };
-      const source = ledger.inputSource({ requestId: diagnosis.value.owner, now, scope: "result" });
-      return source.known ? { known: true, value: source.value !== null && !source.value.ended } : UNKNOWN;
     },
     stored({ owner, content }, now): Answer<AuthorRequest | "expired" | null> {
       const brief = read({ ref: content.sourceRef, owner, digest: content.inputDigest, now });

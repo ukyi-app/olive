@@ -8,7 +8,7 @@
 // 처음 내는 차례:
 // 1. B-F04 바이트({"v":1,"text":…})를 한 번 만들고 candidate_digest = SHA-256(그 바이트). 같은 바이트를 보관·해시·조각에 그대로 쓴다.
 // 2. 호출 키의 등록을 먼저 찾는다. 있으면 아래 "다시"다.
-// 3. 장부로 입력을 확인한다(frontDoorInputSource). 대화 도구의 답이면 같은 세션의 잊음도 본다(peekForgottenBeside). 등록 기한은 그 입력의 원문 만료다(입력보다 오래 두지 않는다).
+// 3. 장부로 입력을 확인한다(frontDoorInputSource). 등록 기한은 그 입력의 원문 만료다(입력보다 오래 두지 않는다).
 // 4. 송신기의 prepare가 새 job_id와 지금의 두 세대를 정한다.
 // 5. 결과 보관소에 그 job_id의 자리로 보관한다(storeReply: 배타 생성, 파일·폴더 fsync, 다시 읽어 대조한 뒤에만 참조).
 // 6. 송신기가 장부 묶음 쓰기 한 IMMEDIATE 트랜잭션(입력 재검사, 낸 출력·등록·낸 효과) → 접수 문 → 그 등록의 마지막 자격 확인(장부
@@ -55,7 +55,7 @@ export interface ReplyAssigned {
 
 // 한 번 부른 결과. 송신기의 결과(OutputOutcome)에 더해:
 // - refused: 내지 않았다. invalid_request(꼴), too_large(B-F04 바이트가 REPLY_MAX_BYTES 초과), input_closed(입력이 닫혔거나 이 현관의
-//   queued 입력이 아니거나, 대화 도구의 답인데 같은 세션의 말을 잊음), conflict(같은 호출 키에 다른 입력·내용).
+//   queued 입력이 아님), conflict(같은 호출 키에 다른 입력·내용).
 // - unknown: 장부·보관소를 읽거나 쓰지 못했다. 싣지 않았다.
 // - withheld: 등록된 작업을 다시 내지 않았다(세대가 바뀜, 입력이 닫힘, 보관된 답 글을 줄 수 없음).
 export type ReplyOutcome =
@@ -65,7 +65,7 @@ export type ReplyOutcome =
   | OutputOutcome;
 
 export type ReplyLedger = OutputLedger &
-  Pick<Ledger, "frontDoorInputSource" | "peekForgottenBeside" | "frontDoorReplyCandidate" | "frontDoorReplyRefRegistered" | "frontDoorSelfCandidateOpen" | "closeExpiredFrontDoorReplies">;
+  Pick<Ledger, "frontDoorInputSource" | "frontDoorReplyCandidate" | "frontDoorReplyRefRegistered" | "frontDoorSelfCandidateOpen" | "closeExpiredFrontDoorReplies">;
 
 export type ReplyDeps = Omit<OutputDeps, "ledger"> & {
   readonly ledger: ReplyLedger;
@@ -156,18 +156,12 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
   };
   const outputs = createFrontDoorOutputs({ ledger: deps.ledger, gate: deps.gate, current: deps.current, now: deps.now, random: deps.random, selfOpen, selfExpired });
 
-  // 장부의 입력 확인. null이면 닫힘(근거 없음), "unknown"이면 모름. 대화 도구의 답에는 같은 세션의 잊은 말이 옮겨져 있을 수 있다. 등록도 같은 것을
-  // 거절하지만 그 거절은 부른 쪽에 모름으로 가므로, 닫혔다고 답하려면 여기서 먼저 봐야 한다. 그 읽기에 실패하면 잊은 말이 없는 것으로 보고 이어 간다.
-  function activeInput(inputJobId: string, producer: ReplyProducerKind): { expiresAt: number; checkedAt: number } | null | "unknown" {
+  // 장부의 입력 확인. null이면 닫힘(근거 없음), "unknown"이면 모름.
+  function activeInput(inputJobId: string): { expiresAt: number; checkedAt: number } | null | "unknown" {
     try {
       const read = deps.ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId });
       if (!read.known) return "unknown";
-      if (read.value === null) return null;
-      if (producer === "tool") {
-        const forgotten = deps.ledger.peekForgottenBeside({ requestId: inputJobId });
-        if (forgotten.known && forgotten.value) return null;
-      }
-      return { expiresAt: read.value.expiresAt, checkedAt: read.value.checkedAt };
+      return read.value === null ? null : { expiresAt: read.value.expiresAt, checkedAt: read.value.checkedAt };
     } catch {
       return "unknown";
     }
@@ -272,7 +266,7 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
       if (!found.known) return { kind: "unknown", stage: "ledger" };
       if (found.value !== null) return again(found.value, inputJobId, digest, assigned);
 
-      const input = activeInput(inputJobId, producer);
+      const input = activeInput(inputJobId);
       if (input === "unknown") return { kind: "unknown", stage: "ledger" };
       if (input === null) return { kind: "refused", reason: "input_closed" };
       const draft = { action: "reply_candidate", fields: { input_job_id: inputJobId, purpose: "answer", candidate_digest: digest } } as const;

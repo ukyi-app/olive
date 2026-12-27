@@ -44,9 +44,8 @@ import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
-import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, type ListedTool, PUBLISH_TOOLS, TOOLS, type ToolError, type ToolName, type ToolReply, withMemory, withPulls, withReading } from "../session/tool-wire.ts";
-import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, opens, TURN_FAILURE_FIELD, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
-import { AUTHOR, type BodySwitches, READING, REVIEW } from "./config.ts";
+import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, TOOL_NAMES, TOOLS, type ToolError, type ToolName, type ToolReply } from "../session/tool-wire.ts";
+import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, opens, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
 import { callTool } from "./socket.ts";
 
 export const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -55,8 +54,9 @@ export const SERVER_INFO = { name: "olive", version: "1" } as const;
 // JSON-RPC 2.0의 오류 코드(명세 jsonrpc.org/specification).
 export const RPC = { parse: -32700, invalid: -32600, method: -32601, params: -32602 } as const;
 
-// 켠 일(BodySwitches)에 따라 도구 목록과, 모르는 도구로 거절하는 부탁이 달라진다.
-export interface McpDeps extends BodySwitches {
+export interface McpDeps {
+  // 고치는 일을 켠 본체인가. 도구 목록만 달라진다.
+  readonly author?: boolean;
   call(name: string, args: Uint8Array): Promise<ToolReply>;
   // 턴 하나의 시작이나 끝을 제어에 알린다.
   report(report: TurnReport): Promise<ToolReply>;
@@ -72,7 +72,6 @@ export const TURN_START = "turn_start";
 export const TURN_END = "turn_end";
 export const MODEL_CALL_META = "claudecode/toolUseId";
 const REPLY_TOOL = "request_reply" satisfies ToolName;
-const START_TOOL = "start_worker" satisfies ToolName;
 export const NUDGE = "방금 쓴 글은 사람에게 보이지 않는다. 그 답을 request_reply 도구로 보내라.";
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -81,23 +80,6 @@ const isId = (value: unknown): value is Id => typeof value === "string" || (type
 const toolError = (code: ToolError) => ({ content: [{ type: "text", text: JSON.stringify({ error: code }) }], isError: true });
 
 export function createMcpServer(deps: McpDeps) {
-  const listed: readonly ListedTool[] = deps.changes === undefined ? TOOLS : { author: AUTHOR_TOOLS, publish: PUBLISH_TOOLS }[deps.changes];
-  const readable = deps.reading === true ? withReading(listed) : listed;
-  const working = deps.pulls === true ? withPulls(readable) : readable;
-  const tools = deps.memory === true ? withMemory(working) : working;
-  // 끈 역할의 부탁. start_worker는 모든 목록에 있어 이름만 보면 끈 본체의 부탁도 감독까지 간다.
-  // 함정: 읽기를 켜면 start_worker에 저장소의 칸이 생겨 작성의 부탁도 스키마에 맞는다. 감독이 작성을 받고 있으면 접수되므로, 작성을 끈 본체는 여기서 막는다.
-  const offRoles: readonly unknown[] = [
-    ...(deps.reading === true ? [] : [READING.role]),
-    ...(deps.reading === true && deps.changes === undefined ? [AUTHOR.role] : []),
-  ];
-  // 자체 리뷰와 공개 PR 리뷰는 역할이 같아 칸으로 가른다. 자체 리뷰는 게시 도구와 함께 켠다. 두 꼴이 섞였으면 둘 다 켰을 때만 감독에 보내 거절을 받는다.
-  const reviewOff = (args: Record<string, unknown>) => {
-    const isPull = Object.hasOwn(args, "repository") || Object.hasOwn(args, "number");
-    const isSelf = !isPull || Object.hasOwn(args, "ref");
-    return (isPull && deps.pulls !== true) || (isSelf && deps.changes !== "publish");
-  };
-  const roleOff = (name: string, args: unknown) => name === START_TOOL && isRecord(args) && (args.role === REVIEW.role ? reviewOff(args) : offRoles.includes(args.role));
   const answer = (id: Id | null, result: unknown) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, result }));
   const error = (id: Id | null, code: number, message: string) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }));
 
@@ -213,7 +195,7 @@ export function createMcpServer(deps: McpDeps) {
     if ((name === TURN_START || name === TURN_END) && isRecord(args) && !(isRecord(params._meta) && MODEL_CALL_META in params._meta)) {
       return name === TURN_START ? turnStart(id, args) : turnEnd(id, args);
     }
-    if (typeof name !== "string" || !tools.some((tool) => tool.name === name) || roleOff(name, args)) {
+    if (typeof name !== "string" || !TOOL_NAMES.includes(name)) {
       deps.log("모르는 도구 호출을 거절했다");
       return error(id, RPC.params, "unknown tool");
     }
@@ -225,12 +207,6 @@ export function createMcpServer(deps: McpDeps) {
       uncount();
       deps.log(`도구 ${name}: 인자가 객체가 아니다`);
       return error(id, RPC.params, "arguments must be an object");
-    }
-    // 감독은 이 칸을 실패한 턴의 까닭으로 읽는다. 모델이 쓴 것을 넘기면 지어낸 까닭이 남는다.
-    if (name === REPLY_TOOL && Object.hasOwn(args, TURN_FAILURE_FIELD)) {
-      uncount();
-      deps.log(`도구 ${name}: bad_arguments`);
-      return answer(id, toolError("bad_arguments"));
     }
     const bytes = new TextEncoder().encode(JSON.stringify(args));
     if (bytes.length > VALUE_MAX_BYTES) {
@@ -268,7 +244,7 @@ export function createMcpServer(deps: McpDeps) {
       case "ping":
         return answer(id, {});
       case "tools/list":
-        return answer(id, { tools });
+        return answer(id, { tools: deps.author === true ? AUTHOR_TOOLS : TOOLS });
       case "tools/call":
         return callTool(id, params);
       default:

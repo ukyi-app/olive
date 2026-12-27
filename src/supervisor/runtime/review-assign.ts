@@ -7,7 +7,7 @@ import { type AccountRef, selectAccount } from "../accounts/fixed.ts";
 import type { AssignLoopPolicy, FactSource } from "../dispatch/assign-loop.ts";
 import type { ReadBundle } from "../dispatch/bundle-send.ts";
 import type { PreAssignFacts, RunPlan } from "../dispatch/pick.ts";
-import type { ChangeWork, PublicationToolPorts } from "../frontdoor/publication-tool.ts";
+import type { PublicationToolPorts } from "../frontdoor/publication-tool.ts";
 import type { ArtifactStore } from "../scheduler/artifact-store.ts";
 import type { BriefReadAnswer, BriefReadInput } from "../scheduler/result-store.ts";
 import { type Answer, AUTHOR_ROLE, REVIEW_ATTEMPTS_MAX, REVIEW_PURPOSE, REVIEW_ROLE, reviewedRunOf, reviewKeyOf, type ToolLedgerPort, type ToolReviewPort } from "../scheduler/tools.ts";
@@ -20,15 +20,11 @@ export const REVIEW_ENV = ["OLIVE_REVIEW_ASSIGN_DEADLINE_MS", "OLIVE_REVIEW_RUN_
 export type ReviewSettings = AuthorSettings;
 // 묶음 1분, 원본 2분, 리뷰 15분과 시작 대기, 보고의 여유. 이보다 짧으면 끝까지 간 리뷰의 결과를 실행기가 버린다.
 export const REVIEW_DEADLINE_MIN_MS = 20 * 60_000;
-// 자체 리뷰와 공개 PR 리뷰가 함께 쓰는 예산의 하한. 역할은 이 예산을 받지 않고 제 상한(src/reviewer/claude.ts의 REVIEW_LIMITS)까지 쓴다. 그보다 작게
-// 예약하면 장부의 합이 실제로 쓸 수 있는 양보다 적다. 수의 근거는 review-assign.md "예산"이다.
-export const REVIEW_RUN_TOKENS_MIN = 100_000;
 
-const deadlineFits = (ms: number): boolean => Number.isSafeInteger(ms) && ms > REVIEW_DEADLINE_MIN_MS;
-export const reviewTokensFit = (tokens: number): boolean => Number.isSafeInteger(tokens) && tokens >= REVIEW_RUN_TOKENS_MIN;
 // adminTokens는 리뷰를 더하기 전의 관리자 요청 한도다.
-export const reviewSettingsFit = ({ assignDeadlineMs, runTokens }: ReviewSettings, adminTokens: number): boolean => deadlineFits(assignDeadlineMs) && reviewTokensFit(runTokens) && Number.isSafeInteger(adminTokens + runTokens);
-export const reviewFromEnv = (env: Readonly<Record<string, string | undefined>>) => pairFromEnv(REVIEW_ENV, env, ({ assignDeadlineMs }) => deadlineFits(assignDeadlineMs), REVIEW_RUN_TOKENS_MIN);
+export const reviewSettingsFit = ({ assignDeadlineMs, runTokens }: ReviewSettings, adminTokens: number): boolean =>
+  Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs > REVIEW_DEADLINE_MIN_MS && Number.isSafeInteger(runTokens) && runTokens > 0 && Number.isSafeInteger(adminTokens + runTokens);
+export const reviewFromEnv = (env: Readonly<Record<string, string | undefined>>) => pairFromEnv(REVIEW_ENV, env, (value) => reviewSettingsFit(value, 0));
 
 // 작성까지 채운 정책에 리뷰의 실행 계획을 더한다. 한도에는 리뷰 하나만큼만 더한다: 다시 맡길 수 있는 리뷰(not_started)는 장부가 예산을 잡지 않는다. 실행 줄의 snapshot digest는 리뷰마다 다른 묶음의 지문이라 배정 전 사실이 낸다.
 export function withReview(base: AssignLoopPolicy, { assignDeadlineMs, runTokens }: ReviewSettings): AssignLoopPolicy {
@@ -79,7 +75,7 @@ export function reviewPort(ledger: Pick<Ledger, "listInputs" | "listRuns" | "slo
 }
 
 // 리뷰 부탁의 배정 전 사실과 볼 묶음의 지문. 저장한 부탁, 부탁의 키, 보관한 묶음이 서로 맞을 때만 앞 실행 밖의 칸을 채운다. 역할에 도구가 없어
-// (src/claude/ask.md) 저장소를 고치거나 코드를 돌릴 길이 없다: 도구를 하나라도 주면 TOOLLESS_CLEAR를 쓰지 않는다.
+// (src/reviewer/codex.md) 저장소를 고치거나 코드를 돌릴 길이 없다: 도구를 하나라도 주면 TOOLLESS_CLEAR를 쓰지 않는다.
 export function reviewFactSource(ledger: DiagnosisFactLedger & Pick<Ledger, "listInputs">, read: ReadBrief, now: () => number, originOf: AssignLoopPolicy["originOf"], artifacts: Artifacts): FactSource {
   return {
     facts: (item): PreAssignFacts => {
@@ -115,7 +111,7 @@ export function reviewBundleReader(ledger: Pick<Ledger, "getRun" | "readToolRequ
 
 // 게시 도구의 work 포트. 작성 작업 하나와 그 작업의 리뷰를 짝지어 준다. 리뷰는 부탁의 키가 그 작성 실행을 가리키고, 정리까지 끝났고, 실행 줄의
 // snapshot digest가 작성 결과의 묶음과 같을 때만 싣는다. readResult는 비밀 검사를 지난 결과만 내는 도구 어댑터의 것이다.
-export function publicationWork(ledger: Pick<Ledger, "readToolRequest" | "findToolRequest" | "listRuns">, readResult: ToolLedgerPort["readResult"], read: ReadBrief, now: () => number): (query: Parameters<PublicationToolPorts["work"]>[0]) => Answer<ChangeWork | null> {
+export function publicationWork(ledger: Pick<Ledger, "readToolRequest" | "findToolRequest" | "listRuns">, readResult: ToolLedgerPort["readResult"], read: ReadBrief, now: () => number): PublicationToolPorts["work"] {
   // 정리까지 끝난 작업의 결과. 아직이거나 결과 없이 끝났으면 null이다.
   const resultOf = (owner: string, ref: string, phase: string) => {
     if (phase !== "finalized") return known(null);

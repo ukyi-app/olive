@@ -5,7 +5,7 @@
 //   시험이 정한다. 스스로 부른 훅은 results에 남기지 않고, 답 없는 계획을 되돌리지 않게 stop_hook_active를 true로 보낸다.
 //   계획의 마지막 호출이 turn_end(StopFailure)면 done 대신 인증 오류는 blocked, 나머지는 error를 낸다.
 // - 표준 입력(PTY)의 줄 하나가 세션 입력 한 건이다. B-F05 입력 자료(JSON)의 request를 호출 계획 { calls: [[도구, 인자], ...] }으로 읽어
-//   tools/call을 차례로 부른다. 인자의 글에 든 $ref는 앞 답의 ref로, $first는 그 계획에서 처음 받은 ref로, $said는 앞 작업자 도구가 준 결과의 글(결과가 없으면 거절 이름이나 단계)로
+//   tools/call을 차례로 부른다. 인자의 글에 든 $ref는 앞 답의 ref로, $said는 앞 작업자 도구가 준 결과의 글(결과가 없으면 거절 이름이나 단계)로
 //   바꾼다. 호출의 셋째 칸(이름 배열)이 있으면 답의 거절 이름이나 단계가 그 안에 있는 동안 같은 호출을 되풀이한다.
 // - 실제 Claude Code처럼 뜰 때 실제 MCP 연결기(src/main/body-mcp.ts)를 관리 설정의 이름(argv[0])으로 하나 띄워 턴마다 그것을 쓴다. 그 연결기가
 //   죽으면 다시 띄우지 않고 그 뒤의 호출은 모두 "not connected" 오류다(2.1.348은 다시 띄우지만 다음 턴의 호출은 같은 오류다).
@@ -19,12 +19,12 @@
 // SHA-256과 MCP 답 그대로. 중계·hc 화면이 끊긴 뒤에도 시험이 읽을 수 있게 파일로 둔다.
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type BodySwitches, CONNECTOR_PATH } from "../../src/body/config.ts";
+import { CONNECTOR_PATH } from "../../src/body/config.ts";
 import { FAKE_BLOCKED_OSC, FAKE_DONE_OSC, FAKE_ERROR_OSC, FAKE_IDLE_OSC, FAKE_WORKING_OSC } from "../session/fake-body.ts";
 
 export const MCP_ENTRY = join(import.meta.dir, "../../src/main/body-mcp.ts");
 
-const script = (o: { readonly entry: string; readonly relayDir: string; readonly results: string; readonly plans: string }) => `#!${process.execPath}
+const script = (o: { readonly relayDir: string; readonly results: string; readonly plans: string }) => `#!${process.execPath}
 import { createHash } from "node:crypto";
 import { appendFileSync, readdirSync, readFileSync, renameSync } from "node:fs";
 const IDLE = ${JSON.stringify(FAKE_IDLE_OSC)};
@@ -47,7 +47,7 @@ const once = (name) => {
   }
 };
 function connect() {
-  const proc = Bun.spawn({ cmd: [${JSON.stringify(process.execPath)}, ${JSON.stringify(o.entry)}, ${JSON.stringify(o.relayDir)}], argv0: ${JSON.stringify(CONNECTOR_PATH)}, stdin: "pipe", stdout: "pipe", stderr: "ignore", env: { PATH: "/usr/bin:/bin" } });
+  const proc = Bun.spawn({ cmd: [${JSON.stringify(process.execPath)}, ${JSON.stringify(MCP_ENTRY)}, ${JSON.stringify(o.relayDir)}], argv0: ${JSON.stringify(CONNECTOR_PATH)}, stdin: "pipe", stdout: "pipe", stderr: "ignore", env: { PATH: "/usr/bin:/bin" } });
   const waiting = new Map();
   (async () => {
     let buffer = "";
@@ -74,9 +74,8 @@ function connect() {
 }
 let connector = once("no-connector") ? null : connect();
 let ref = "";
-let first = "";
 let said = "";
-const fill = (value) => (typeof value === "string" ? value.replaceAll("$first", () => first).replaceAll("$ref", () => ref).replaceAll("$said", () => said) : value);
+const fill = (value) => (typeof value === "string" ? value.replaceAll("$ref", () => ref).replaceAll("$said", () => said) : value);
 let turns = 0;
 async function mcp(calls, source) {
   if (connector === null || calls.some(([name]) => name === "turn_start" || name === "turn_end")) return plan(calls, source);
@@ -86,7 +85,6 @@ async function mcp(calls, source) {
   await connector.call("turn_end", { event: "Stop", prompt_id, stop_hook_active: "true" });
 }
 async function plan(calls, source) {
-  first = "";
   for (const [name, args, again] of calls) {
     if (name === "restart-connector") {
       connector.proc.stdin.end();
@@ -102,10 +100,7 @@ async function plan(calls, source) {
       try {
         body = JSON.parse(answer.result.content[0].text);
       } catch {}
-      if (typeof body.ref === "string") {
-        ref = body.ref;
-        first ||= ref;
-      }
+      if (typeof body.ref === "string") ref = body.ref;
       if (name !== "request_reply") said = body.result === undefined ? String(body.reason ?? body.phase ?? body.outcome ?? body.error) : [body.result.summary, ...body.result.items.map((item) => item.text)].join("\\n");
       if (again === undefined || !again.includes(body.reason ?? body.phase)) break;
       await Bun.sleep(50);
@@ -137,17 +132,13 @@ for await (const line of console) {
 }
 `;
 
-// 연결기는 PID 1의 인자로 켠 일을 안다. 시험에서는 PID 1이 본체 init이 아니므로, 켠 본체의 연결기는 같은 진입점의 main에 그 값을 바로 준다.
-export function installFakeModel(root: string, relayDir: string, switches: BodySwitches = {}) {
-  const off = Object.keys(switches).length === 0;
-  const entry = off ? MCP_ENTRY : join(root, "body-mcp.ts");
-  if (!off) writeFileSync(entry, `import { main } from ${JSON.stringify(MCP_ENTRY)};\nawait main(${JSON.stringify(switches)});\n`);
+export function installFakeModel(root: string, relayDir: string) {
   const path = join(root, "fake-model");
   const results = join(root, "model-results.jsonl");
   const plans = join(root, "model-plans");
   mkdirSync(plans, { recursive: true });
   writeFileSync(results, "");
-  writeFileSync(path, script({ entry, relayDir, results, plans }));
+  writeFileSync(path, script({ relayDir, results, plans }));
   chmodSync(path, 0o755);
   return { path, results, plans };
 }

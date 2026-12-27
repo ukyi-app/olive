@@ -1,6 +1,6 @@
 // 자체 리뷰 역할 프로그램의 진입점(역할 이미지의 /opt/olive/olive-reviewer). 실행기의 대리가 역할 프로필대로 띄운다.
 // 표준 입력으로 부탁의 바이트를, REVIEW_BUNDLE_FILE에서 변경 묶음을 받고, 표준 출력에 계약 v1의 결과 JSON 하나를 쓰고 0으로 끝난다. 리뷰하지 못했거나 고칠 것이 있어도 같다.
-// 인자는 둘이다: Claude Code 실행 파일, 새로 만들 실행 폴더(절대 경로). 환경은 넷이다: 자격, 자격의 방식, 모델 중계의 주소, 출구 프록시. 값은 어디에도 찍지 않는다.
+// 인자는 둘이다: Codex 실행 파일, 새로 만들 실행 폴더(절대 경로). 환경은 넷이다: 자격, 자격의 방식, 모델 중계의 주소, 출구 프록시. 값은 어디에도 찍지 않는다.
 import { isAbsolute } from "node:path";
 import { bodyProxyFromEnv, PROXY_ENV } from "../body/config.ts";
 import { relayUrlFrom } from "../diagnosis/settings.ts";
@@ -19,8 +19,8 @@ const fail = (code: number, reason: string): never => {
 };
 
 async function main(): Promise<void> {
-  const [claudeBin, stateDir, ...rest] = process.argv.slice(2);
-  if (claudeBin === undefined || stateDir === undefined || rest.length > 0 || ![claudeBin, stateDir].every(isAbsolute)) return fail(REVIEWER_EXIT.config, "인자가 틀렸다");
+  const [codexBin, stateDir, ...rest] = process.argv.slice(2);
+  if (codexBin === undefined || stateDir === undefined || rest.length > 0 || ![codexBin, stateDir].every(isAbsolute)) return fail(REVIEWER_EXIT.config, "인자가 틀렸다");
   // 구독만 받는다. API 키 방식은 여기서 끝난다.
   const method = process.env[AUTH_ENV];
   if (method !== "subscription") return fail(REVIEWER_EXIT.config, `환경 ${AUTH_ENV}이(가) 없거나 틀렸다`);
@@ -39,7 +39,7 @@ async function main(): Promise<void> {
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.on(signal, () => stop.abort());
   const input = await Promise.race([Bun.stdin.bytes(), stopped]);
   if (input === null) return fail(REVIEWER_EXIT.stopped, "끝내라는 신호를 받았다");
-  const result = await runRole({ input, bundleFile: REVIEW_BUNDLE_FILE, claudeBin, stateDir, auth: { method, token }, relayUrl, proxy: proxy.url, signal: stop.signal });
+  const result = await runRole({ input, bundleFile: REVIEW_BUNDLE_FILE, codexBin, stateDir, auth: { method, token }, relayUrl, proxy: proxy.url, signal: stop.signal });
   if (stop.signal.aborted) return fail(REVIEWER_EXIT.stopped, "끝내라는 신호를 받았다");
   await Bun.write(Bun.stdout, JSON.stringify(result));
   process.exit(0);

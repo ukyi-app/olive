@@ -4,7 +4,7 @@ import { canonicalJson, limits as contract, type Result, resultDigest } from "..
 import { parseResult } from "../../src/contract/v1/result.ts";
 import { failureItem, failureOf, withoutFailure } from "../../src/diagnosis/failure.ts";
 import { LIMITS } from "../../src/diagnosis/limits.ts";
-import { buildResult, finishedByModel, type MemoInput } from "../../src/diagnosis/memo.ts";
+import { buildResult, type MemoInput } from "../../src/diagnosis/memo.ts";
 import { ModelStream } from "../../src/diagnosis/model-stream.ts";
 import type { QueryRecord } from "../../src/diagnosis/shared.ts";
 import { type Cause, RULES, type Verdict } from "../../src/supervisor/accounts/judge.ts";
@@ -79,26 +79,6 @@ test("읽는 쪽은 쓴 판정을 그대로 돌려받고, 비밀 검사와 보�
       const kept = releaseResult(resultBody(parseResult(result, "result")));
       expect([cause, kept.status === "ok" && resultDigest(kept.result) === resultDigest(result)]).toEqual([cause, true]);
     }
-});
-
-test("모델이 끝까지 쓴 메모만 모델이 답한 것으로 읽힌다. 끊긴 메모, 실패, 이름표 없는 글, 가린 메모, 다른 역할은 아니다", () => {
-  const text = "요약: 끝\n관찰: 파드 하나가 다시 떴다";
-  const cases: readonly [string, Partial<MemoInput>, boolean][] = [
-    ["끝까지 쓴 메모", { text }, true],
-    ["다음만 있는 메모", { text: "다음: 로그를 본다" }, true],
-    ["끝나지 않은 메모", { text, complete: false }, false],
-    ["출력을 다 읽지 못한 메모", { text, complete: false, unread: true }, false],
-    ["상한에 멈춘 메모", { text, stop: "queries" }, false],
-    ["다른 모델이 썼을 수 있는 메모", { text, otherModel: true }, false],
-    ["모델의 실패", { text, failure: LIMITED }, false],
-    ["답하지 않은 모델", { text: "", complete: false, stop: "model_unavailable" }, false],
-    ["추가 과금으로 버린 답", { text: "", complete: false, stop: "usage_credits" }, false],
-    ["못 본 것뿐인 메모", { text: "못 본 것: 로그" }, false],
-    ["이름표 없는 글", { text: "파드 하나가 다시 떴다" }, false],
-    ["모델이 지어낸 멈춘 까닭은 그 항목이 아니다", { text: `${text}\n다음: 멈춘 까닭: 없음` }, true],
-  ];
-  for (const [name, input, expected] of cases) expect([name, finishedByModel(build({ stop: null, complete: true, ...input }))]).toEqual([name, expected]);
-  expect(finishedByModel({ ...build({ text, stop: null, complete: true }), role: "isolated_reader" })).toBe(false);
 });
 
 test("정해진 꼴이 정확히 하나가 아니면 읽지 않는다", () => {

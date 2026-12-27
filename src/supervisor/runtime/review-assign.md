@@ -1,10 +1,8 @@
 # 자체 리뷰 배정
 
-작성 작업이 낸 변경을 작성과 다른 모델이 한 번 보게 맡기고 결과를 읽는다. 코드는 `review-assign.ts`(설정, 접수의 판단, 배정 전 사실, 관계 읽기)와 `src/supervisor/scheduler/tools.ts`의 `reviewBrief`(접수), `src/supervisor/scheduler/review-result.ts`(결과)다.
+작성 작업이 낸 변경을 다른 회사의 모델이 한 번 보게 맡기고 결과를 읽는다. 코드는 `review-assign.ts`(설정, 접수의 판단, 배정 전 사실, 관계 읽기)와 `src/supervisor/scheduler/tools.ts`의 `reviewBrief`(접수), `src/supervisor/scheduler/review-result.ts`(결과)다.
 
-**기본은 꺼짐이다.** 작성이 켜진 감독에 설정(`OLIVE_REVIEW_*` 둘)과 등록표의 활성 리뷰 실행기(역할 표의 대상 `reviewer`)가 모두 있을 때만 켜진다. 다른 대상에 등록한 리뷰 실행기는 세지 않는다: 배정할 수 없어 부탁이 끝내 시작하지 못한다. 리뷰의 자격은 구독 하나다(`src/supervisor/roles/policy.ts`): 역할 프로그램이 API 키를 받으면 원본을 받기 전에 `auth_not_subscription`으로 끝난다.
-
-**환경이 없으면 리뷰 실행기가 등록돼 있어도 부탁의 답, 장부의 줄, 통신이 리뷰를 모르는 감독과 같다**(`test/e2e/review-roundtrip.test.ts`). **예외는 관리 통로의 계정 명령이다:** 역할 표만 보므로 환경이 없어도 `accounts`의 `seats`에 `pr_review` 줄이 있고, `account-use`로 이 역할의 구독 계정을 골라 장부에 적을 수 있다. 적어도 배정은 바뀌지 않는다(README "계정"의 `switching`).
+**기본은 꺼짐이고, 켜도 지금은 배정되지 않는다.** `src/supervisor/roles/policy.ts`의 `pr_review` 방식 목록이 비어 있어 접수가 `account_not_allowed`로 끝난다. 리뷰어의 자격을 정할 때 그 목록을 채운다.
 
 ## 흐름
 
@@ -20,7 +18,7 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 
 ## 부탁
 
-인자는 `role`과 `ref` 둘뿐이다. 저장소, 기준 커밋, 지문은 감독이 장부에 고정한 작성 부탁과 보관한 묶음에서 읽는다. 작성을 맡길 때의 글도 역할에 넘기지만(4,000자를 넘으면 앞에서부터 그만큼, `src/reviewer/request.ts`) 리뷰어가 읽는 자료에는 싣지 않는다(`src/reviewer/reviewer.md`). 비밀 검사는 자르기 전의 글 전체에 한다: 자르면 비밀을 알아볼 단서만 떨어져 나가고 값이 남을 수 있다.
+인자는 `role`과 `ref` 둘뿐이다. 저장소, 기준 커밋, 지문은 감독이 장부에 고정한 작성 부탁과 보관한 묶음에서 읽는다. 리뷰어에게 주는 사람의 말은 작성을 맡길 때의 글이고, 4,000자를 넘으면 앞에서부터 그만큼만 준다(`src/reviewer/request.ts`). 비밀 검사는 자르기 전의 글 전체에 한다: 자르면 비밀을 알아볼 단서만 떨어져 나가고 값이 남을 수 있다.
 
 | 거절 | 뜻 |
 |---|---|
@@ -32,7 +30,7 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 | `input_closed` | 맡긴 입력이 만료됐거나 취소됐거나 잊혔다 |
 | `input_not_fixed` | 작성을 맡길 때 저장한 글을 읽을 수 없다 |
 | `origin_not_allowed` | 관리자의 말이 아니다 |
-| `account_not_allowed` | 접수가 받은 계정 목록이 구독 하나가 아니다. **`OLIVE_ACCOUNT_NAME`이 없는 감독에서 보이는 것은 이 거절이 아니다**: 부탁이 접수까지 오지 않는다("켜기"의 1). 이 환경이 만드는 목록은 비었거나 구독 하나라, 다른 목록을 접수 함수나 조립에 직접 넘길 때만 난다 |
+| `account_not_allowed` | 역할 표가 방식을 비워 두었거나 계정이 하나가 아니다 |
 | `secret_in_request` | 작성을 맡길 때의 글에 비밀로 보이는 것이 있다. 리뷰어에게 넘기지 않고 저장하지도 않는다 |
 | `review_attempts_exhausted` | 시작하지 않고 닫힌 리뷰가 `REVIEW_ATTEMPTS_MAX`번이다. `ref`는 마지막 리뷰의 것이다 |
 
@@ -56,19 +54,6 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 
 **진단이 기다리는 가장 긴 시간**은 리뷰 하나에 `OLIVE_REVIEW_ASSIGN_DEADLINE_MS`와 정리 시간이다. 작성에 바로 이어지면 작성의 기한이 더해지고, 시작한 리뷰는 다시 맡기지 않으므로 작성 하나에 리뷰의 기한은 한 번만 더해진다. 실행기가 사라져 끝을 확인하지 못하면 상한이 없다: 관리자가 자리를 풀어야 한다.
 
-### 예산
-
-**예산은 100,000토큰 이상만 받는다**(`REVIEW_RUN_TOKENS_MIN`. 공개 PR 리뷰도 같은 값을 쓴다). 작으면 감독이 그 환경 이름을 대고 91로 끝난다. 이 값은 예약량이다: 역할은 이 예산을 받지 않고 제 상한(`src/reviewer/claude.ts`의 `REVIEW_LIMITS`)까지 쓴다.
-
-| 리뷰 한 번(어림) | 입력 | 출력(생각 포함) | 합 |
-|---|---|---|---|
-| 작은 변경 | 7,000 | 8,000 | 15,000 |
-| 가장 큰 변경 | 36,000 | 32,000 | 68,000 |
-
-입력은 자료의 상한 65,536바이트를 두 바이트에 토큰 하나로 어림한 것이고, 실제 모델이 세는 수는 재지 않았다. 하한은 가장 큰 변경에 여유를 둔 값이다. **함정:** 응답이 끊겨 Claude Code가 다시 물으면 136,000까지 쓸 수 있다. 역할은 그 답을 버리지만 사용량은 이미 나갔고, 하한만큼만 예약했으면 장부의 합이 그보다 적다.
-
-### 시작하지 못하는 때
-
 묶음을 보관소에서 지금 읽지 못하면 시작하지 않고 다음 박자에 다시 읽는다(`bundle_unread`). 기한이 지나면 시작 후보에서 빠진다. 없거나 지문이 다르면 그 대기 실행을 닫는다(`bundle_unusable`).
 
 배정한 뒤 시작하기 전에 지정 실행기가 끊겼으면 시작을 적지 않고 닫는다(`executor_absent`, 까닭은 `dispatch/assign-loop.md` "맡기지 않을 실행기"). 그 부탁은 `REVIEW_ATTEMPTS_MAX`의 하나를 쓴다. 감독이 다시 뜬 직후 실행기가 붙기 전의 대기 리뷰도 같다. 다른 프로필로 다시 붙었거나(`profile_mismatch`) 기한까지 송신 여유가 모자라도(`deadline_too_close`) 같다.
@@ -80,9 +65,9 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 | `state` | 뜻 |
 |---|---|
 | `reviewed` | 영수증이 보관한 묶음의 것이다. `verdict`(`pass`, `changes_requested`, `cannot_review`), 지적의 수 `findings`, 심각도마다의 수 `severities`(`P0`, `P1`, `P2`, `P3`) |
-| `failed` | 리뷰하지 못했다. `stage`와 `reason`은 역할이 낸 이름이다(`src/reviewer/role.md`). 한도와 결제는 `rate_limit`, `billing`, 켜진 추가 과금은 `usage_credits`다 |
+| `failed` | 리뷰하지 못했다. `stage`와 `reason`은 역할이 낸 이름이다(`src/reviewer/role.md`). 한도는 `usage_limit`, `rate_limit`, `not_in_plan`이다. 받지 않는 요금제는 이름을 빼고 `plan_unsupported`로만 준다 |
 | `bundle_lost` | 견줄 묶음이 보관소에 없다 |
-| `unverified` | 영수증이 없거나 이 묶음의 것이 아니거나, 다른 판의 리뷰 이미지가 냈거나(`receipt_shape`, `rules_changed`), 통과인데 반례를 적은 파일의 수가 묶음의 바뀐 파일 수와 다르거나(`receipt_inconsistent`), 심각도마다의 수가 없거나 영수증의 수와 다르거나(`counts_mismatch`), 실행의 끝이 판정과 다르다. 판정이 `pass`나 `changes_requested`면 `completed`, `cannot_review`면 `failed`로 끝나야 한다 |
+| `unverified` | 영수증이 없거나 이 묶음의 것이 아니거나, 심각도마다의 수가 없거나 영수증의 수와 다르거나(`counts_mismatch`), 실행의 끝이 판정과 다르다. 판정이 `pass`나 `changes_requested`면 `completed`, `cannot_review`면 `failed`로 끝나야 한다 |
 | `withheld` | 비밀로 보이는 글이 있어 결과 전체를 막았다 |
 
 **통과는 `verdict`가 `pass`인 것 하나뿐이다.** 지적이 0개여도 다른 판정이면 통과가 아니다.
@@ -91,25 +76,21 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 
 **감독에서 제목이 남는 곳은 결과 보관소뿐이다**(`OLIVE_RESULT_DIR`의 그 리뷰 실행의 기록, 맡긴 입력이 끝나면 지운다). 꺼내 보는 관리 명령은 없다(`src/supervisor/admin/protocol.ts`의 `ADMIN_COMMANDS`). 설명과 고치는 법은 역할이 결과에 싣지 않아 보관되지 않는다.
 
-게시 도구가 쓸 짝은 `publicationWork`가 준다: 같은 입력, 두 역할, 둘 다 `finalized`, 키의 작성 실행 ID, 리뷰 실행의 snapshot digest가 모두 맞을 때만 리뷰를 싣는다. 조립은 자체 리뷰가 켜졌을 때 게시 도구에 이것을 준다(`publication-tool-wiring.ts`).
+게시 도구가 쓸 짝은 `publicationWork`가 준다: 같은 입력, 두 역할, 둘 다 `finalized`, 키의 작성 실행 ID, 리뷰 실행의 snapshot digest가 모두 맞을 때만 리뷰를 싣는다. 조립에는 잇지 않았다.
 
 ## 켜기
 
-**새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 답이 나왔는지 보는 법은 README "감독을 다시 띄우기 전에"에 있다.
-
-1. **리뷰에 쓸 계정을 본다.** 감독의 고정 계정(`OLIVE_ACCOUNT_NAME`)이 필요하다. 없으면 감독은 뜨지만 세션 정책이 없어 도구 처리기를 만들지 않는다: 기동 기록에 `session_policy_missing`(`accounts: 0`)이 남고, 4의 `review_tools`가 `linked: false`이며, 리뷰만이 아니라 모든 대화가 세션에 닿지 않는다. 실제로 쓰는 구독은 모델 중계의 것이고, **그 계정의 추가 과금(Usage credits)이 꺼져 있어야 한다:** 켜져 있으면 역할이 답을 `usage_credits`로 버리지만 이미 나간 과금은 되돌리지 못한다. **함정:** 중계가 다른 계정을 쓰면 장부에 적힌 계정 이름과 실제로 쓴 계정이 다르다.
+1. 리뷰어의 자격을 정한다: `roles/policy.ts`의 `pr_review` 방식과 `credential`, 그 방식의 참조와 보낼 값(`src/supervisor/dispatch/role-credential.ts`), 계정 고르기(`src/supervisor/accounts/fixed.ts`는 모든 역할에 계정 하나를 고른다).
 2. 감독, 실행기의 제어, 대리를 설치하는 init을 같은 판으로 올린다(`src/executor/bundle-inbox.md` "섞인 판").
 3. 등록표에 대상 `reviewer`의 활성 `pr_review` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단, 작성과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다.
-4. `OLIVE_REVIEW_ASSIGN_DEADLINE_MS`(20분 초과)와 `OLIVE_REVIEW_RUN_TOKENS`(100,000 이상)를 넣고 기록 `review_tools`의 `linked`가 `true`인지 본다. `false`면 `reviewExecutors`(대상 `reviewer`의 활성 리뷰 실행기 수)가 0인지, `session_policy_missing`이 있는지부터 본다.
-5. 본체 init의 다섯째 인자를 `publish`로 바꾼다. 리뷰의 부탁(`start_worker`의 `ref` 칸)과 지시는 게시 도구와 함께 이 인자 뒤에 있다: 리뷰만 켠 본체는 없다. 먼저 볼 것은 `src/supervisor/frontdoor/publication-tool.md` "켜기"에 있다.
+4. `OLIVE_REVIEW_ASSIGN_DEADLINE_MS`(20분 초과)와 `OLIVE_REVIEW_RUN_TOKENS`를 넣고 기록 `review_tools`의 `linked`가 `true`인지 본다.
+5. 본체에 이 부탁을 알린다. **본체의 도구 스키마와 지시에는 아직 없다**(`src/session/tool-wire.ts`, `src/body/config.ts`).
 
 ## 끄기
 
-**새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 답이 나왔는지 보는 법은 README "감독을 다시 띄우기 전에"에 있다.
-
 **이 차례대로만 한다.** 배정됐지만 시작하지 않은 리뷰가 남은 채 감독 이미지를 되돌리면, 앞 이미지가 시작을 적고 지시를 만들지 못해 작업자 자리가 묶이고 진단이 멈춘다.
 
-1. **본체 init의 다섯째 인자를 `author`로 돌린다.** 연결기(`src/body/mcp.ts`)가 자체 리뷰의 부탁을 감독에 넘기지 않고 모르는 도구로 거절한다. **함정:** 그 거절이 없는 앞 판의 연결기가 섞여 있으면 부탁이 감독까지 온다. 그때는 2에서 감독의 리뷰 설정을 뺀 뒤부터 접수가 닫힌다.
+1. **본체의 지시를 끈다.** 새 부탁이 오지 않는다.
 2. **감독의 `OLIVE_REVIEW_*` 둘을 빼고 다시 띄운다. 이미지는 그대로 둔다.** 이 감독은 복원을 마친 뒤 배정 박자마다 정지 세대와 실행 목록을 읽고, 박자가 유효할 때 대기 리뷰의 닫기를 시도한다(`review_off`). 접수가 닫혀 있어도 시도한다. 읽지 못했거나 닫기를 적지 못한 박자에는 남으므로 3에서 확인한다.
 3. **대기 리뷰가 없는지 본다.** 관리 명령 `status`가 `restore_not_done`이 아니라 상태 한 줄을 내고 `queued`가 `0`이면 된다. `0`은 배정 전 부탁과 대기 실행이 모두 없다는 뜻이다.
    - **`queued`가 양수면 0이 될 때까지 되돌리지 않는다.** 이 이미지를 그대로 두면 리뷰는 꺼진 채이고 다음 박자가 다시 닫는다. 만료된 배정 전 부탁도 세므로 0이 되지 않을 수 있다.
@@ -118,4 +99,4 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 4. **도는 리뷰가 없는지 본다.** 관리 명령 `holds`의 `truncated`가 `false`이고, `runs`와 `slotHolds` 둘 다에 `executorId`가 `executor/pr_review/`로 시작하는 줄이 없어야 한다. `holds`에는 대기 리뷰가 보이지 않으므로 3을 대신하지 못한다.
    - **`slotHolds`를 빼고 보면 놓친다.** 장부에 없는 리뷰가 돌고 있던 것을 복원이 찾으면 `queued`가 `0`이고 `runs`가 비어도 점유가 `slotHolds`에만 남고, 이미 진단을 막고 있다. 푸는 법은 README의 "자리 풀기"(`release-hold`)다.
 5. **등록표의 리뷰 줄과 리뷰 실행기를 내린다.** 도는 리뷰가 남은 채 내리면 끝을 확인하지 못해 관리자가 자리를 풀어야 한다.
-6. **감독 이미지를 되돌린다.** 등록 설정 파일(`OLIVE_ACCOUNT_REGISTRY_FILE`)의 `orders`에 `pr_review` 줄이 있으면 먼저 뺀다: 역할 표가 리뷰의 방식을 비워 둔 앞 이미지는 그 줄을 `method_not_allowed`로 거절해 91로 끝난다.
+6. **감독 이미지를 되돌린다.**

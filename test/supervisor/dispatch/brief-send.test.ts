@@ -16,13 +16,13 @@ import type { WriteFrameOptions, WriteFrameResult } from "../../../src/superviso
 import { createSessionFrameDecoder } from "../../../src/transport/framing.ts";
 import { id, must, NOW, open, ready, tempDir, tempPath } from "../../ledger/helpers.ts";
 
-const EXECUTOR = "executor/diagnosis/r1/s1";
+const EXECUTOR = "executor/isolated_reader/r1/s1";
 const MARK = "QUESTION-MARK-7f3a";
 const utf8 = (text: string) => new TextEncoder().encode(text);
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const keys = generateKeyPairSync("ed25519");
 const POLICY: AssignLoopPolicy = {
-  assignment: { allowed: [{ target: "diagnosis", roles: ["diagnosis"] }], registrations: [{ target: "diagnosis", role: "diagnosis", instance: "r1", storage: "s1", keyId: "key-r1", active: true }], expected: { profile_revision: "prof-1", policy_revision: "pol-1" } },
+  assignment: { allowed: [{ target: "reader", roles: ["isolated_reader"] }], registrations: [{ target: "reader", role: "isolated_reader", instance: "r1", storage: "s1", keyId: "key-r1", active: true }], expected: { profile_revision: "prof-1", policy_revision: "pol-1" } },
   accounts: [{ account: "acct-a", method: "api_key" }],
   plans: [],
   queue: { alertMaxWaitMs: 60_000, requestBudget: { admin: 1_000_000, alert: 1_000_000 } },
@@ -70,7 +70,7 @@ function world(over: Partial<BriefDeskPorts> = {}) {
   const ports: AssignLoopPorts = {
     ledger,
     intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
-    connections: { candidates: () => ({ known: true, value: [{ connection: 1, target: "diagnosis", principal: { kind: "worker_executor", role: "diagnosis", instance: "r1", storage: "s1" }, keyId: "key-r1", hello: POLICY.assignment.expected }] }) },
+    connections: { candidates: () => ({ known: true, value: [{ connection: 1, target: "reader", principal: { kind: "worker_executor", role: "isolated_reader", instance: "r1", storage: "s1" }, keyId: "key-r1", hello: POLICY.assignment.expected }] }) },
     withheld: { executors: () => ({ known: true, value: [] }) },
     facts: { facts: () => ({}) },
     credentials: { reference: async () => ({ known: false }) as never },
@@ -94,7 +94,7 @@ function world(over: Partial<BriefDeskPorts> = {}) {
       sourceRef = stored.ref;
       digest = stored.digest;
     }
-    const request = must(ledger.recordToolRequest({ ref: id(), owner, dedupeKey: retryKey, role: "diagnosis", purpose: "read", sourceRef, inputDigest: digest, sessionId: "session-1", callId: id(), now: NOW })).request;
+    const request = must(ledger.recordToolRequest({ ref: id(), owner, dedupeKey: retryKey, role: "isolated_reader", purpose: "read", sourceRef, inputDigest: digest, sessionId: "session-1", callId: id(), now: NOW })).request;
     const runId = id();
     must(ledger.assignToolRequest({ ref: request.ref, runId, snapshotDigest: "b".repeat(64), profileRevision: "prof-1", policyRevision: "pol-1", executorId: EXECUTOR, credential: { account: "acct-a", method: "api_key", revision: "cred-1", digest: "c".repeat(64) }, deadlineAt: NOW + 600_000, budgetLeft: 5_000, now: NOW }));
     return { runId, sourceRef, file: join(dir, sourceRef.slice("results/".length)), requestRef: request.ref };

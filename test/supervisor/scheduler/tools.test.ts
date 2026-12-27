@@ -822,9 +822,9 @@ describe("정적", () => {
     expect(moduleStateSites(source)).toEqual([]);
     expect(code).not.toMatch(/Date\.now|new Date|Math\.random|randomUUID|performance\.now|process\.|setTimeout|setInterval|Bun\.|node:/);
     const imports = [...code.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]);
-    // request.ts 셋, pull-request.ts, targets.ts, pull-purpose.ts는 부탁의 꼴과 이름뿐이고, 결과를 읽는 네 파일에서는 형만 가져온다.
-    expect(imports.sort()).toEqual(["../../author/request.ts", "../../contract/v1/index.ts", "../../contract/v2/index.ts", "../../ledger/index.ts", "../../reader/request.ts", "../../reader/targets.ts", "../../reviewer/pull-request.ts", "../../reviewer/request.ts", "./author-result.ts", "./pull-purpose.ts", "./pull-review-result.ts", "./reader-result.ts", "./review-result.ts"]);
-    for (const name of ["author", "pull-review", "reader", "review"]) expect(code).toMatch(new RegExp(`^import type \\{[^}]*\\} from "\\./${name}-result\\.ts";$`, "m"));
+    // request.ts 둘은 부탁의 꼴과 저장소 이름뿐이고, 결과를 읽는 두 파일에서는 형만 가져온다.
+    expect(imports.sort()).toEqual(["../../author/request.ts", "../../contract/v1/index.ts", "../../ledger/index.ts", "../../reviewer/request.ts", "./author-result.ts", "./review-result.ts"]);
+    for (const name of ["author", "review"]) expect(code).toMatch(new RegExp(`^import type \\{[^}]*\\} from "\\./${name}-result\\.ts";$`, "m"));
   });
 
   test("대조군: 모듈 상태를 더하면 상태 자리 목록이 달라진다", async () => {

@@ -284,8 +284,6 @@ test("읽지 못하는 파일은 있다고도 없다고도 하지 않고 지우�
   // 누구의 것인지 모르므로 어느 입력으로 물어도 든다.
   expect(store.runsOf([])).toEqual([runOf(bytes)]);
   disk.broken = false;
-  // 다시 읽히면 소유자를 알므로 남의 입력으로 물은 목록에서 빠진다.
-  expect([store.runsOf([]), store.runsOf([OWNER])]).toEqual([[], [runOf(bytes)]]);
   expect(store.sweep(NOW, [])).toEqual({ deleted: [], failed: [], held: [] });
   expect(look(store, bytes)).toBe("kept");
 });

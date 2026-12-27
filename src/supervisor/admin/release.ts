@@ -58,9 +58,9 @@ export type ReleaseNote = {
 
 // 조립(runtime/boot.ts)이 늘 만드는 포트.
 export interface ReleasePorts {
-  // 장부의 쓰기 넷과 장부를 고장으로 표시하지 않는 읽기 셋(holds의 peekHolds, 두 닫기의 앞 상태 peekRunState, 실행 목록의 peekRuns)만 담은 객체.
+  // 장부의 쓰기 넷과 장부를 고장으로 표시하지 않는 읽기 둘(holds의 peekHolds, 두 닫기의 앞 상태 peekRunState)만 담은 객체.
   // 처리기는 문을 보기 직전에 쓰기 칸을 꺼낸다.
-  readonly ledger: Pick<Ledger, "closeRunByOperator" | "abandonResult" | "releaseSlotHold" | "waiveFinalize" | "peekHolds" | "peekRunState" | "peekRuns">;
+  readonly ledger: Pick<Ledger, "closeRunByOperator" | "abandonResult" | "releaseSlotHold" | "waiveFinalize" | "peekHolds" | "peekRunState">;
   // 조립의 문 하나: 끝 차례·끝낼 사유(closed), 복원 5단계(restore_not_done), 박자 기한(closed)을 보고 맨 끝에 단조 시각으로 요청 기한
   // limit 정각 전인지 본다(late, 시각을 읽지 못해도 late). 장부를 읽지 않고 래치를 움직이지 않는다. 접수 허가는 보지 않는다.
   readonly gate: (limit: number) => "open" | "closed" | "restore_not_done" | "late";

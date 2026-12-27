@@ -1,5 +1,4 @@
 // 검증 명령의 표. 저장소(GitHub의 숫자 ID)와 명령의 ID로만 고른다. 부탁이나 모델의 글에서 온 argv, 경로, 환경변수가 들어올 자리는 없다.
-import { basename } from "node:path";
 import { digestOf } from "../contract/v1/index.ts";
 import { TARGETS } from "./request.ts";
 import { type SandboxCommand, sandboxArgv } from "./sandbox.ts";
@@ -21,9 +20,6 @@ export function commandTable(rows: readonly (readonly [repository: number, id: s
 
 // 대상 저장소가 자기 Dockerfile에서 쓰는 판이다. 올리브의 .bun-version과 따로 움직인다. 해시는 oven/bun:1.4.5-slim 이미지의 실행 파일(linux x64)이다.
 const BUN = { path: "/opt/verifier/bun-1.4.5/bun", sha256: "f05d28a3862f4b84395c7fa32480b835dd47482e80b7e7a49a115227f0c06083" };
-
-// 사람과 리뷰어에게 보이는 명령의 이름. 실행 파일의 폴더는 뺀다.
-export const commandText = ({ argv: [program = "", ...rest] }: SandboxCommand): string => [basename(program), ...rest].join(" ");
 
 const SMOKE = TARGETS["homelab-smoke"];
 

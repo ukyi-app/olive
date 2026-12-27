@@ -31,8 +31,7 @@
 //   세션 입출력 판 greeted인 세션 실행기 연결에서만. 머리 contract가 그 판이면 v1 표 대신 dispatch/session-input.ts의 checkSessionIo로
 //                  검증하고(같은 nonce 저장소·정지 세대·실행 세대), 맞춤 때의 주체·키·복원기와 같을 때 session_io를 낸다. 어느 동작을 받는지는
 //                  그 판의 방향 표가 가른다(receipt_input·tool_call). 인사 전이면 검증 없이 out_of_order, 작업자 실행기 연결이면 서명·nonce에
-//                  닿지 않고 wrong_direction으로 닫는다(src/contract/session-io.md "v1과의 관계"). 장부가 모르는 실행의 넣음 영수증은
-//                  주체·키·복원기까지 같은 확인을 지나면 버리고 연결을 둔다(checkSessionIo의 unknown_run_receipt).
+//                  닿지 않고 wrong_direction으로 닫는다(src/contract/session-io.md "v1과의 관계").
 // 인정되지 않은 연결의 status_report는 새 출력이 없다: 맞춤·인사 전은 검증 없이 out_of_order로 닫고, 옛 복원기로 맞춘 연결은
 // restore_changed로 닫고, 닫혔거나(닫는 중 포함) 지운 연결·밀려난 연결의 것은 버린다.
 // 맞춤 요청은 실행기 주체(작업자·세션)만 받는다(syncRequest). 세션 실행기도 같은 순서·같은 시한으로 맞추고 인사하며, 인사 뒤의 것도 같은 forward로
@@ -361,8 +360,7 @@ export class Connections {
     });
     // 머리 contract로 이 갈래에 왔으므로 v1은 나오지 않는다. 나오면 판이 섞인 것이라 거절로 다룬다.
     if (result.kind === "v1") return { kind: "session_io", connection: conn.id, seq: conn.seq, at: ctx.now, result: { kind: "refused", reason: "unknown_contract" }, keyId: null };
-    const header = result.kind === "verified" ? result.verified.header : result.kind === "unknown_run_receipt" ? result.header : null;
-    const keyId = header === null ? null : (registry.keyFor(conn.peer, header.sender)?.keyId ?? null);
+    const keyId = result.kind === "verified" ? (registry.keyFor(conn.peer, result.verified.header.sender)?.keyId ?? null) : null;
     return { kind: "session_io", connection: conn.id, seq: conn.seq, at: ctx.now, result, keyId };
   }
 
@@ -470,11 +468,11 @@ class Draft {
       return this.close(conn, "rejected", got.reason === "not_session_executor" ? "wrong_direction" : "contract_mismatch");
     }
     if (got.kind === "rejected") return this.close(conn, "rejected", got.reason);
-    const header = got.kind === "verified" ? got.verified.header : got.header;
-    if (checked.keyId === null || !ctx.registry.stillTrusts(conn.peer, header.sender, checked.keyId)) return this.close(conn, "registry");
-    if (this.bound(conn, header, checked.keyId, ctx) === null) return;
+    const verified = got.verified;
+    if (checked.keyId === null || !ctx.registry.stillTrusts(conn.peer, verified.header.sender, checked.keyId)) return this.close(conn, "registry");
+    if (this.bound(conn, verified.header, checked.keyId, ctx) === null) return;
     if (conn.phase !== "greeted") return this.close(conn, "out_of_order");
-    if (got.kind === "verified") this.outputs.push({ kind: "session_io", connection: conn.id, verified: got.verified });
+    this.outputs.push({ kind: "session_io", connection: conn.id, verified });
   }
 
   private syncRequest(

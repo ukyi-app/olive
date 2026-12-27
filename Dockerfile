@@ -37,9 +37,9 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
 COPY src ./src
 COPY --from=agent-build /out/olive-agent /opt/olive/olive-agent
-# Bun의 저작권 글. 공개 레지스트리에 올리는 이미지인데 oven/bun 이미지에는 이 글이 없다. 저장소에 둔 원문이고, 폴더의 판은 .bun-version과 같아야 한다(test/pins.test.ts).
+# Bun의 저작권 글. 공개 레지스트리에 올리는 이미지인데 oven/bun 이미지에는 이 글이 없다. 태그는 .bun-version의 판이고, 판을 올리면 해시도 다시 잰다.
 # 이 글은 함께 링크된 것(JavaScriptCore 등)의 라이선스를 이름과 링크로만 적는다. LGPL과 Apache의 전문은 바탕의 common-licenses에 있다.
-COPY --chmod=0644 images/licenses/bun-1.4.5/LICENSE.md /usr/share/doc/bun/LICENSE.md
+ADD --checksum=sha256:362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd --chmod=0644 https://raw.githubusercontent.com/oven-sh/bun/bun-v1.4.5/LICENSE.md /usr/share/doc/bun/LICENSE.md
 
 # distroless에는 셸이 없어 최종 단계에서 RUN을 쓸 수 없다. 그래서 최종 이미지의 파일 내용을 셸이 있는 단계로 통째로
 # 복사해 검사한다. 최종 단계는 runtime-files에 실행 설정(USER·ENTRYPOINT·CMD)만 더하므로 파일 내용은 같다.

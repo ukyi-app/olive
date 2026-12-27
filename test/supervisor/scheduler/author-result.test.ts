@@ -48,7 +48,7 @@ function change({ ending = passed(), claimed = BUNDLE, stored = { status: "ok", 
   const released = releaseResult(resultBody(result));
   if (released.status !== "ok") throw new Error(released.status);
   const asked: unknown[] = [];
-  const answer = authorChange(released.result, RUN, request, { read: (...args) => (asked.push(args), stored.status === "ok" ? { ...stored, expiresAt: Number.MAX_SAFE_INTEGER } : stored) });
+  const answer = authorChange(released.result, RUN, request, { read: (...args) => (asked.push(args), stored) });
   return { answer, asked };
 }
 

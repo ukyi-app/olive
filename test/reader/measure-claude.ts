@@ -6,9 +6,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MODEL } from "../../src/diagnosis/limits.ts";
 import { materialOf } from "../../src/reader/prompt.ts";
-import type { AskLimits } from "../../src/claude/ask.ts";
-import { type ReaderOptions, runReader } from "../../src/reader/claude.ts";
-import { READER_LIMITS } from "../../src/reader/limits.ts";
+import { type ReaderLimits, type ReaderOptions, READER_LIMITS, runReader } from "../../src/reader/claude.ts";
 import { batchOf } from "./support.ts";
 
 const [claudeBin, base] = process.argv.slice(2) as [string, string];
@@ -43,7 +41,7 @@ const api = Bun.serve({
 });
 
 let count = 0;
-async function measure(name: string, next: Reply, change: Partial<ReaderOptions> = {}, limits: Partial<AskLimits> = {}): Promise<void> {
+async function measure(name: string, next: Reply, change: Partial<ReaderOptions> = {}, limits: Partial<ReaderLimits> = {}): Promise<void> {
   reply = next;
   requests = [];
   const canary = join(base, "canary.txt");

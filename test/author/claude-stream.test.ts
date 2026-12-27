@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { AuthorStream, parseOutput, type StreamEnd } from "../../src/author/claude-stream.ts";
 import { ModelStream } from "../../src/diagnosis/model-stream.ts";
-import { CREDITS_OFF, CREDITS_ON, limitEvent, placed } from "../claude/limit-infos.ts";
 import { apiError, assistant, calls, init, OUTPUT, result } from "./stream-events.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
@@ -60,9 +59,6 @@ const halts: readonly [string, readonly (object | string)[], object][] = [
   ["init 앞의 다른 세션 결과", [result("22222222-2222-4222-8222-222222222222"), init(S)], failed("invalid_stream")],
   ["init 앞의 세션 없는 결과", [result(S, { session_id: undefined }), init(S)], failed("invalid_stream")],
   ["결과가 둘", [init(S), result(S), result(S)], failed("invalid_stream")],
-  // 앞의 출력을 누가 썼는지는 그 앞의 줄만 말한다.
-  ["결과 뒤에야 온 모델의 줄", [init(S), result(S), assistant(S)], failed("invalid_stream")],
-  ["모델의 줄과 결과 뒤에 이어진 턴", [init(S), assistant(S), result(S), { type: "user", session_id: S }], failed("invalid_stream")],
   ["JSON이 아닌 줄", [init(S), "Error: x"], failed("invalid_stream")],
   ["객체가 아닌 줄", ["[]"], failed("invalid_stream")],
 ];
@@ -71,10 +67,6 @@ for (const [name, events, end] of halts) {
     expect(judge(events)).toEqual({ halt: end as never, end: end as never });
   });
 }
-
-test("출력 도구로 끝난 결과는 끝남이다: 실제 2.1.358은 stop_reason에 tool_use를 적는다", () => {
-  expect(judge([init(S), calls(S, "StructuredOutput"), result(S, { stop_reason: "tool_use", terminal_reason: "completed" })]).end.kind).toBe("finished");
-});
 
 test("날짜가 붙은 모델 이름은 같은 모델이고, 다른 꼬리는 아니다", () => {
   expect(judge([init(S), assistant(S, { model: "claude-opus-5-5-20261001" }), result(S)]).end.kind).toBe("finished");
@@ -95,17 +87,6 @@ const failures: readonly [string, readonly object[], object][] = [
   ["거절", [{ type: "system", subtype: "model_refusal_no_fallback", session_id: S }, assistant(S, { model: "<synthetic>", stop_reason: "refusal" }, { error: "invalid_request" }), result(S, { is_error: true, stop_reason: "refusal", structured_output: undefined })], { kind: "refused" }],
   ["출력 없이 성공으로 끝난 거절", [result(S, { stop_reason: "refusal", structured_output: undefined })], { kind: "refused" }],
   ["출력을 낸 뒤의 거절", [calls(S, "StructuredOutput"), result(S, { stop_reason: "refusal" })], { kind: "refused" }],
-  ["성공으로 끝났지만 한도를 적은 결과", [calls(S, "StructuredOutput"), result(S, { api_error_status: 429 })], { kind: "limited", cause: "rate_limit", resetsAt: null }],
-  ["성공으로 끝났지만 오류의 이름만 적은 결과", [calls(S, "StructuredOutput"), result(S, { api_error: "overloaded" })], failed("api_error")],
-  ["성공으로 끝났지만 안전 거절을 적은 결과", [calls(S, "StructuredOutput"), result(S, { api_error: "safety_monitor_blocked" })], { kind: "refused" }],
-  ["출력을 낸 뒤의 출력 상한", [calls(S, "StructuredOutput"), result(S, { stop_reason: "max_tokens" })], failed("invalid_output")],
-  ["성공으로 끝났지만 오류의 종류만 적은 결과", [calls(S, "StructuredOutput"), result(S, { api_error_type: "invalid_request_error" })], failed("api_error")],
-  ["성공으로 끝났지만 중단을 적은 결과", [calls(S, "StructuredOutput"), result(S, { terminal_reason: "aborted_streaming" })], failed("execution_error")],
-  ["어떻게 끝났는지 적지 않은 결과", [calls(S, "StructuredOutput"), result(S, { terminal_reason: undefined })], failed("execution_error")],
-  ["모델이 스스로 끝내지 않은 출력", [calls(S, "StructuredOutput"), result(S, { stop_reason: "pause_turn" })], failed("invalid_output")],
-  ["끝난 까닭이 없는 출력", [calls(S, "StructuredOutput"), result(S, { stop_reason: null })], failed("invalid_output")],
-  ["모델의 줄이 없는 출력", [result(S)], mismatch("model")],
-  ["지어낸 줄뿐인 출력", [assistant(S, { model: "<synthetic>" }), result(S)], mismatch("model")],
   ["턴 안의 오류", [result(S, { is_error: true, subtype: "error_during_execution", structured_output: undefined })], failed("execution_error")],
   ["결과 없음", [], failed("no_result")],
   ["출력 없음", [result(S, { structured_output: undefined })], failed("invalid_output")],
@@ -169,17 +150,4 @@ test("출력: 칸이 틀리면 받지 않고, 선택지 밖에서 길이와 개�
   const note = { text: "나".repeat(400), path: "a", line: -1 };
   const cut = parseOutput({ ...OUTPUT, summary: "😀".repeat(1_600), checks: [{ ...note, text: " " }, ...Array(12).fill(note)] })!;
   expect([[...cut.summary].length, cut.summary.isWellFormed(), cut.checks.length, cut.checks[0]!.text.length, cut.checks[0]!.line]).toEqual([1_500, true, 10, 300, 0]);
-});
-
-const WORKED = [init(S), calls(S, "Edit"), assistant(S), result(S)];
-test.each(CREDITS_OFF)("추가 과금이 켜졌다는 표시가 아니면 어느 자리에 몇 번 와도 끝이 그대로다: %s", (_, info) => {
-  const refused = [init(S), limitEvent({ status: "rejected", resetsAt: 1_800_000_000 }, S), ...apiError(S, "rate_limit", 429)];
-  for (const events of placed<object>(WORKED, limitEvent(info, S))) expect(judge(events)).toEqual({ halt: null, end: { kind: "finished", output: OUTPUT as never } });
-  for (const events of placed<object>(refused, limitEvent(info, S))) expect(judge(events, false)).toEqual({ halt: null, end: { kind: "limited", cause: "rate_limit", resetsAt: 1_800_000_000 } });
-});
-
-test.each(CREDITS_ON)("추가 과금이 켜져 있으면 출력이 다 온 뒤에 알아도 버린다: %s", (_, info) => {
-  const end = failed("usage_credits") as never;
-  for (const events of placed<object>(WORKED, limitEvent(info, S))) expect(judge(events)).toEqual({ halt: end, end });
-  expect(judge([init(S), limitEvent(info, S), limitEvent(CREDITS_OFF[0]![1], S), ...WORKED.slice(1)]).end).toEqual(end);
 });

@@ -8,7 +8,7 @@
 //    메모리에 두는 것은 영수증을 반영하지 않은 전달(input_id → 입력·세션·순번), 실행마다 답을 기다리는 전달 하나, 다시 보내지 않는 거절을 받은
 //    입력, busy를 받은 입력의 쉼 하나뿐이라, 감독이 다시 떠도 장부만으로 같은 입력을 고른다.
 // 3. 원문은 값 틀로만 간다. 봉투·결과·기록·예외 메시지에 원문이 없고, 쓰지 않은 원문과 넘긴 값 틀은 0으로 채운다.
-// 4. 원문을 읽는 await 뒤에 바뀌었을 수 있는 것(정지 세대, 접수, 지금 세션, 실행 상태, 그 세션의 말의 잊음, 연결)은 쓰기 직전(lastCheck)에 다시 본다.
+// 4. 원문을 읽는 await 뒤에 바뀌었을 수 있는 것(정지 세대, 접수, 지금 세션, 실행 상태, 연결)은 쓰기 직전(lastCheck)에 다시 본다.
 // 5. 장부에 쓰는 것은 inserted 영수증의 setProcessedSeq 하나다. 처리 위치는 뒤로 가지 않으므로 같은 영수증을 다시 받아도 같다.
 import { CONTRACT as V1_CONTRACT, type Envelope as V1Envelope, limits, parsePrincipal, type RejectReason, type VerifyContext } from "../../contract/v1/index.ts";
 import {
@@ -27,9 +27,8 @@ import { encodeFrame, encodeValueFrame } from "../../transport/framing.ts";
 import type { ConnectionServer } from "../transport/server.ts";
 import { ackDraft, newUuid, sealDraft } from "./envelopes.ts";
 import type { Clock, Random, Signer } from "./ports.ts";
-import { sessionForgotten } from "./session-source.ts";
 
-export type SessionInputLedger = Pick<Ledger, "liveSession" | "getRun" | "queueView" | "frontDoorInputSource" | "sessionSource" | "setProcessedSeq">;
+export type SessionInputLedger = Pick<Ledger, "liveSession" | "getRun" | "queueView" | "frontDoorInputSource" | "setProcessedSeq">;
 
 // 세션 입출력 판의 봉하기. 구현은 sealSessionEnvelope(input, 감독 개인 키) 그대로다(v1 Signer와 같은 키).
 export interface SessionSigner {
@@ -78,10 +77,6 @@ export const INPUT_RECEIPT_WAIT_MS = limits.MESSAGE_TTL_MS + limits.DELIVERY_MAX
 
 // 봉할 때·쓸 때 봉투 시한에 남아 있어야 하는 시간(envelopes.ts의 SEND_MARGIN_MS와 같은 값).
 const SEND_MARGIN_MS = limits.DELIVERY_MAX_MS + limits.CLOCK_SKEW_MS;
-
-// 그 입력이 본체에 없다는 답이 되는 거절. 실행기는 이미 넣은 입력인지 먼저 보고, 넣은 것이면 inserted로 답한다. 나머지 거절(값이 없거나 어긋남, 철회)은
-// 그것을 보기 전에도 나와 그 전달 하나만 넣지 않았다는 뜻이다.
-const NOT_IN_SESSION: ReadonlySet<InputRefusal> = new Set(["busy", "expired", "stopping"]);
 
 // 같은 입력을 새 전달로 다시 보내는 거절과 다시 보내지 않는 거절(session-io.md의 receipt_input 표).
 const RESEND: ReadonlySet<InputRefusal> = new Set(["busy", "value_missing", "value_mismatch"]);
@@ -158,9 +153,6 @@ export interface SessionInputSender {
   // 그 실행에 보낸 그 입력의 전달 가운데 영수증을 반영하지 않은 것이 있으면, 영수증을 반영한 때(inserted·refused 모두) done을 한 번 부른다.
   // 답은 그만 기다리는 함수다. 그런 전달이 없으면 null이다.
   watchReceipt(runId: string, inputJobId: string, done: () => void): (() => void) | null;
-  // 그 실행에 보냈고 now까지 INPUT_RECEIPT_WAIT_MS를 기다려도 답을 모르는 입력의 순번. 세션 박자가 그 가운데 잊은 말이 있는지 본다(session-source.ts).
-  // 다시 보낸 전달의 답을 아직 기다리는 입력은 들지 않는다: 답이 오면 바꾸지 않아도 될 수 있다.
-  unsettled(runId: string, now: number): readonly number[];
 }
 
 const wipe = (...buffers: (Uint8Array | null)[]): void => {
@@ -186,8 +178,6 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
   // 보냈고 영수증을 반영하지 않은 전달. inflight와 달리 기다림 한도가 지나거나 연결이 바뀌어도 남는다: 늦게 온 영수증도 그 전달의 세션·순번으로
   // 반영한다. 반영하면 지운다.
   const sent = new Map<string, Delivery>();
-  // sent에 남은 전달 가운데 본체에 없는 것이 드러난 것.
-  const absent = new WeakSet<Delivery>();
   // 실행마다 답을 기다리는 전달 하나.
   const inflight = new Map<string, Delivery>();
   // 다시 보내지 않는 거절을 받은 (실행, 입력). 이 프로세스에서만 기억한다: 다시 뜬 감독은 장부(취소·만료)가 거를 때까지 한 번 더 보낼 수 있다.
@@ -198,17 +188,6 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
   let running = false;
 
   const sameInput = (a: { runId: string; inputJobId: string }, b: { runId: string; inputJobId: string }) => a.runId === b.runId && a.inputJobId === b.inputJobId;
-  const waitingAt = (delivery: Delivery, now: number): boolean => now - delivery.sentAt < INPUT_RECEIPT_WAIT_MS;
-  // 그 실행에 보냈고 답을 모르는 전달. 뒤에 보낸 전달의 답으로 본체에 없는 것이 드러난 것은 뺀다.
-  const outstanding = (runId: string): Delivery[] => [...sent.values()].filter((delivery) => delivery.runId === runId && !absent.has(delivery));
-  const seqsOf = (deliveries: readonly Delivery[]): readonly number[] => [...new Set(deliveries.map((delivery) => delivery.seq))];
-  const unsettled = (runId: string, now: number): readonly number[] => {
-    const deliveries = outstanding(runId);
-    const awaited = new Set(seqsOf(deliveries.filter((delivery) => waitingAt(delivery, now))));
-    return seqsOf(deliveries).filter((seq) => !awaited.has(seq));
-  };
-  // 그 세션에 더 넣지 않는가. 박자와 달리 답을 기다리는 중인 말도 센다: 잊은 말이 들어간 것으로 드러나면 그 세션은 끝나고, 그사이 넣은 뒷말의 턴이 끊긴다.
-  const endingSession = (runId: string): boolean => sessionForgotten(ports.ledger, runId, seqsOf(outstanding(runId)));
   // 영수증 하나를 반영했다. 넣음은 같은 입력의 다른 전달도 끝낸다(실행기는 같은 입력을 한 번만 넣는다). 거절도 기다림을 끝낸다: 그 영수증 전의
   // 호출은 넣지 않은 입력을 가리켰으므로, 다시 보낸 전달이 들어간 뒤 그 입력의 답으로 나가면 안 된다.
   const settleReceipt = (delivery: Delivery, inserted: boolean): void => {
@@ -242,7 +221,6 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       const run = ports.ledger.getRun(base.runId);
       if (!run.known) return "ledger_unavailable";
       if (run.value === null || run.value.state !== "running" || run.value.executorId !== executorId) return "run_not_running";
-      if (endingSession(base.runId)) return "input_forgotten";
       if (ports.wire.recognized(executorId) !== connection) return "connection_changed";
       return null;
     } catch {
@@ -289,7 +267,7 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
     // 답을 기다리는 전달이 같은 연결에서 아직 기다릴 시간 안이면 새 입력을 보내지 않는다(한 번에 한 건).
     const waiting = inflight.get(runId);
     if (waiting !== undefined) {
-      if (waiting.connection === connection && waitingAt(waiting, now)) return skip("awaiting_receipt");
+      if (waiting.connection === connection && now - waiting.sentAt < INPUT_RECEIPT_WAIT_MS) return skip("awaiting_receipt");
       inflight.delete(runId);
     }
 
@@ -304,8 +282,6 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
     const evidence = ports.ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId });
     if (!evidence.known) return skip("ledger_unavailable");
     if (evidence.value === null) return skip("no_source");
-    // 끝낼 세션이면 이 말은 대기열에 두고 다음 세션에 넣는다. 잊은 말의 답을 기다리는 동안 박자마다 원문을 묻지 않게 읽기 전에도 본다.
-    if (endingSession(runId)) return finish({ kind: "not_sent", inputJobId, reason: "input_forgotten" });
 
     const read = await ports.source.read(inputJobId);
     if (read.kind !== "complete") return skip(read.kind === "unavailable" ? "source_unavailable" : read.kind === "rejected" ? "source_rejected" : read.kind === "unknown" ? "source_unknown" : "no_source");
@@ -412,19 +388,14 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       ack(connection, sender, body.receipt_id);
       return done({ kind: "ignored", reason: "unknown_input" }, body.input_id);
     }
-    // 다른 실행을 가리키는 영수증은 넣음일 때만 본다: 그 말을 앞 세션이 이미 넣었다는 답이다. 정말 앞 세션의 실행인지는 장부가 본다.
-    const firstRunId = delivery.runId === body.run_id ? null : body.run_id;
-    if (delivery.executorId !== sender || (firstRunId !== null && body.outcome !== "inserted")) return done({ kind: "ignored", reason: "run_mismatch" }, body.input_id);
+    if (delivery.runId !== body.run_id || delivery.executorId !== sender) return done({ kind: "ignored", reason: "run_mismatch" }, body.input_id);
     if (body.outcome === "inserted") {
       let written: Awaited<ReturnType<SessionInputLedger["setProcessedSeq"]>>;
       try {
-        // 이 세션에 보냈고 답을 모르는 말은 들어갔을 수 있다. 그 밖에 이번에 지나가는 말은 이 세션에 없다.
-        const source = firstRunId === null ? { unsettled: seqsOf(outstanding(delivery.runId)) } : { firstRunId };
-        written = ports.ledger.setProcessedSeq({ sessionId: delivery.sessionId, processedSeq: delivery.seq, ...source });
+        written = ports.ledger.setProcessedSeq({ sessionId: delivery.sessionId, processedSeq: delivery.seq });
       } catch {
         return done({ kind: "ledger_refused", reason: "ledger_threw" }, body.input_id);
       }
-      if (!written.ok && firstRunId !== null && (written.reason === "reference_mismatch" || written.reason === "unknown_run")) return done({ kind: "ignored", reason: "run_mismatch" }, body.input_id);
       // 적지 못하면 ack하지 않는다: 실행기가 같은 영수증을 다시 보내고 그때 다시 적는다.
       if (!written.ok) return done({ kind: "ledger_refused", reason: written.reason }, body.input_id);
       // 같은 입력을 다시 보낸 전달도 함께 끝났다. 그 답을 기다리면 다음 입력이 늦어진다.
@@ -436,14 +407,6 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
     const refusal = body.refusal as InputRefusal;
     const resend = RESEND.has(refusal);
     if (inflight.get(delivery.runId)?.inputId === delivery.inputId) inflight.delete(delivery.runId);
-    // 실행기는 전달을 온 차례로 하나씩 처리하고 Map은 보낸 차례를 지킨다: 먼저 보낸 전달도 본체에 없다. 그 전달을 지우지는 않는다: 늦게 온 그 답도 기다림과
-    // 쉼을 바꾸므로 그대로 받는다.
-    if (NOT_IN_SESSION.has(refusal)) {
-      for (const earlier of sent.values()) {
-        if (earlier === delivery) break;
-        if (sameInput(earlier, delivery)) absent.add(earlier);
-      }
-    }
     settleReceipt(delivery, false);
     if (refusal === "busy") {
       const longer = rest !== null && sameInput(rest.delivery, delivery) && rest.delivery.connection === delivery.connection ? rest.ms * 2 : BUSY_REST_FIRST_MS;
@@ -460,7 +423,7 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
     return () => void watchers.delete(watcher);
   }
 
-  return { tick, onReceipt, watchReceipt, unsettled };
+  return { tick, onReceipt, watchReceipt };
 }
 
 // 받는 쪽의 판 고르기. 봉투 머리의 contract로 검증기를 고른다(session-io.md). 세션 입출력 판은 세션 실행기 연결에서만 검증한다:
@@ -469,8 +432,6 @@ export type SessionIoCheck =
   | { readonly kind: "v1" }
   | { readonly kind: "refused"; readonly reason: "unknown_contract" | "not_session_executor" | "principal_mismatch" }
   | { readonly kind: "rejected"; readonly reason: RejectReason }
-  // 장부가 모르는 실행을 가리킨 넣음 영수증. 연결의 주체가 서명했고 정지 세대도 맞다. 받는 쪽은 이 봉투만 버린다.
-  | { readonly kind: "unknown_run_receipt"; readonly header: SessionVerified["header"] }
   | { readonly kind: "verified"; readonly verified: SessionVerified };
 
 export async function checkSessionIo(raw: unknown, connectionPrincipal: string, ctx: VerifyContext): Promise<SessionIoCheck> {
@@ -479,14 +440,7 @@ export async function checkSessionIo(raw: unknown, connectionPrincipal: string, 
   if (contract !== SESSION_CONTRACT) return { kind: "refused", reason: "unknown_contract" };
   if (parsePrincipal(connectionPrincipal)?.kind !== "session_executor") return { kind: "refused", reason: "not_session_executor" };
   const result = await verifySessionEnvelope(raw, ctx);
-  if (!result.ok) {
-    // unknown_run은 서명, 받는 쪽, 시한, 본문의 꼴과 digest, 정지 세대를 모두 지난 봉투에만 나온다(verifySessionEnvelope의 차례). 그래서 아래 칸을 믿고 읽는다.
-    const { header, body } = raw as { header: SessionVerified["header"]; body: { outcome?: unknown } };
-    // 앞 실행이 이미 넣은 말이라는 답이다. 옛 사본으로 복구한 장부는 그 실행을 모른다. 연결을 닫으면 뒤이은 이번 실행의 영수증이 닿지 않아 뒷말이 기다리다
-    // 만료된다.
-    if (result.reason === "unknown_run" && header.sender === connectionPrincipal && header.action === "receipt_input" && body.outcome === "inserted") return { kind: "unknown_run_receipt", header };
-    return { kind: "rejected", reason: result.reason };
-  }
+  if (!result.ok) return { kind: "rejected", reason: result.reason };
   if (result.header.sender !== connectionPrincipal) return { kind: "refused", reason: "principal_mismatch" };
   return { kind: "verified", verified: result };
 }
