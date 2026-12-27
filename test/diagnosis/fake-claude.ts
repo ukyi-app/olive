@@ -1,7 +1,7 @@
 // 시험용 가짜 Claude Code. 받은 --mcp-config대로 연결기를 실제로 띄우고, 정해 둔 대본대로 stream-json을 낸다.
 // 줄의 꼴과 차례(message_start의 입력 토큰, 자리만 채운 assistant의 출력, message_delta의 실제 출력, 부름의 _meta)는 Claude Code 2.1.358의 실행에서 옮겼다.
 // 인자: <대본 JSON 파일> <기록 파일> <Claude Code의 인자…>
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type Step =
@@ -13,6 +13,10 @@ export type Step =
   | { readonly unseen: true }
   // status는 API가 준 상태 코드다. 비우면 코드를 모르는 오류다. assistant와 result는 그 줄에 더할 칸이고, before는 그 앞에 낼 줄이다.
   | { readonly apiError: string; readonly status?: number; readonly assistant?: object; readonly result?: object; readonly before?: readonly object[] }
+  // 이 줄들을 그대로 낸다.
+  | { readonly emit: readonly object[] }
+  // 프로그램이 상태를 더 쓰지 못하게 한다: 쓰는 파일의 자리에 폴더를 둔다.
+  | { readonly blockState: true }
   | { readonly hang: "polite" | "stubborn" }
   // 표준 출력을 쥔 자식을 남긴다.
   | { readonly orphanMs: number }
@@ -125,6 +129,10 @@ if (import.meta.main) {
       out({ type: "assistant", message: { id: "synthetic", model: "<synthetic>", content: [{ type: "text", text: step.apiError }] }, ...step.assistant });
       out({ type: "result", subtype: "success", is_error: true, api_error_status: step.status ?? null, result: step.apiError, ...step.result });
       process.exit(1);
+    } else if ("emit" in step) {
+      for (const line of step.emit) out(line);
+    } else if ("blockState" in step) {
+      mkdirSync(join(launch.args[0]!, "state.json.next"));
     } else if ("orphanMs" in step) {
       Bun.spawn(["/bin/sleep", String(step.orphanMs / 1_000)], { stdin: "ignore", stdout: "inherit", stderr: "ignore" }).unref();
     } else if ("hang" in step) {

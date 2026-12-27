@@ -1,5 +1,6 @@
 // Claude Code를 띄우는 단 한 자리. 실행 파일의 경로 밖의 인자와 환경은 여기서 고정 값으로만 만든다. 질문은 인자와 환경에 싣지 않고 stdin으로만 준다.
 import { CLAUDE_PATH, CREDENTIAL_ENV, PROXY_ENV } from "../body/config.ts";
+import { creditsOn } from "../claude/usage-credits.ts";
 import { type Limits, MODEL } from "./limits.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
 import { MODEL_TOOLS, SERVER_NAME } from "./relay-routes.ts";
@@ -96,9 +97,9 @@ export function startModel(plan: ClaudePlan, input: string, options: { readonly 
   };
   const reader = child.stdout.getReader();
   let abandoned = false;
+  const decoder = new TextDecoder();
+  let buffer = "";
   const read = (async () => {
-    const decoder = new TextDecoder();
-    let buffer = "";
     for (;;) {
       const { done, value } = await reader.read();
       if (done) {
@@ -122,6 +123,15 @@ export function startModel(plan: ClaudePlan, input: string, options: { readonly 
     const whole = await Promise.race([read, Bun.sleep(500).then(() => false)]);
     abandoned = true;
     void reader.cancel().catch(() => {});
+    if (!whole) {
+      try {
+        // 끝을 보지 못한 글은 사건으로 읽지 않는다. 추가 과금의 표시만 예외다: 놓치면 싣지 말아야 할 답이 나간다.
+        const rest = buffer + decoder.decode();
+        if (creditsOn(JSON.parse(rest))) options.onLine(rest);
+      } catch {
+        // 온전한 JSON이 아니면 표시가 있었는지 알 수 없다. 상태를 쓰지 못한 것이면 표시는 이미 남았다.
+      }
+    }
     return { ok: code === 0, whole };
   })();
   return { ended, stop };
