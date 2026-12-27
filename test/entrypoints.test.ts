@@ -478,6 +478,16 @@ test("entrypoints: 자체 리뷰 역할 프로그램에서 닿는 코드는 듣�
   expect(having(/\bverifyBundle\b/)).toEqual(["src/author/verify.ts"]);
 });
 
+test("entrypoints: 격리 읽기 역할 프로그램에서 닿는 코드는 듣지도 나가지도 않고, 띄우는 곳은 src/reader/claude.ts 하나다. 수집기와 진단의 실행에 닿지 않는다", async () => {
+  const files = await reachable("src/main/reader.ts");
+  const having = (pattern: RegExp) => [...files].filter(([, source]) => pattern.test(source)).map(([path]) => relative(root, path)).sort();
+  expect(having(anyListening)).toEqual([]);
+  // settings.ts는 주소의 꼴만 본다.
+  expect(having(/(?<![.\w])fetch\(|\bBun\.connect\b|\bnode:(?:http|https|http2|tls|net|dgram)\b/)).toEqual(["src/diagnosis/settings.ts"]);
+  expect(having(/\bnode:child_process\b|\bBun\.(?:spawn|spawnSync|\$)/)).toEqual(["src/reader/claude.ts"]);
+  expect([...files.get(join(root, "src/reader/claude.ts"))!.matchAll(/\bBun\.spawn\(/g)]).toHaveLength(1);
+});
+
 test("entrypoints: observation-relay는 환경이 없으면 첫 이름을 한 줄 찍고 120으로 끝난다", () => {
   const result = run("src/main/observation-relay.ts");
   expect(result.exitCode).toBe(120);
@@ -485,9 +495,9 @@ test("entrypoints: observation-relay는 환경이 없으면 첫 이름을 한 �
   expect(result.stderr.toString()).toBe(`olive observation-relay ${pkg.version}: 환경 OLIVE_OBSERVATION_PORT이(가) 없다\n`);
 });
 
-// 환경을 읽는 곳은 열두 진입점뿐이다(장부 초기화와 결과 폴더 준비는 감독과 같은 이름 하나씩만, 본체 init은 출구 프록시 이름 하나만 읽는다). 조립(src/executor/runtime.ts, src/supervisor/runtime/boot.ts)과 핵심(src/executor/, src/agent/,
+// 환경을 읽는 곳은 열세 진입점뿐이다(장부 초기화와 결과 폴더 준비는 감독과 같은 이름 하나씩만, 본체 init은 출구 프록시 이름 하나만 읽는다). 조립(src/executor/runtime.ts, src/supervisor/runtime/boot.ts)과 핵심(src/executor/, src/agent/,
 // src/supervisor/)은 값으로만 받는다.
-test("entrypoints: src/에서 환경을 읽는 파일은 src/main/author.ts·src/main/body-init.ts·src/main/diagnosis.ts·src/main/executor.ts·src/main/ledger-copy.ts·src/main/ledger-init.ts·src/main/observation-relay.ts·src/main/result-dir-init.ts·src/main/reviewer.ts·src/main/role-agent.ts·src/main/session-executor.ts·src/main/supervisor.ts 열둘뿐이다", async () => {
+test("entrypoints: src/에서 환경을 읽는 파일은 src/main/author.ts·src/main/body-init.ts·src/main/diagnosis.ts·src/main/executor.ts·src/main/ledger-copy.ts·src/main/ledger-init.ts·src/main/observation-relay.ts·src/main/reader.ts·src/main/result-dir-init.ts·src/main/reviewer.ts·src/main/role-agent.ts·src/main/session-executor.ts·src/main/supervisor.ts 열셋뿐이다", async () => {
   const readsEnv = /\bprocess\.env\b|\bBun\.env\b|import\.meta\.env/;
   // 대조군: 세 꼴을 모두 잡고, 주석 줄은 빼고 본다(아래 필터).
   expect(["process.env.PORT", "Bun.env.PORT", "import.meta.env.PORT"].every((sample) => readsEnv.test(sample))).toBe(true);
@@ -507,6 +517,7 @@ test("entrypoints: src/에서 환경을 읽는 파일은 src/main/author.ts·src
     "src/main/ledger-copy.ts",
     "src/main/ledger-init.ts",
     "src/main/observation-relay.ts",
+    "src/main/reader.ts",
     "src/main/result-dir-init.ts",
     "src/main/reviewer.ts",
     "src/main/role-agent.ts",
