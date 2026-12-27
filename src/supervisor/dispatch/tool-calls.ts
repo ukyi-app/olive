@@ -114,6 +114,9 @@ export interface ToolCalls {
   onCall(connection: number, verified: SessionVerified): void;
   // 서버가 받은 차례대로 넘긴 값 틀. 넘겨받은 값은 이 함수가 0으로 채운다.
   onValue(connection: number, value: DecodedValue): void;
+  // now에 시한이 남은 메타가 값을 기다리거나 처리 중인 호출이 있는가. 이벤트 루프를 막는 곁일은 그동안 시작하지 않는다: 막힌 사이에 메타의 시한이
+  // 지나면 제때 온 값도 value_missing이 된다. 값이 끝내 오지 않은 메타는 시한부터 세지 않는다.
+  unfinished(now: number): boolean;
   // 새 호출을 받지 않고, 영수증을 기다리는 호출은 처리기를 부르지 않은 채 끝내고, 처리 중인 호출(처리기와 답 싣기)이 끝나기를 기다린다.
   stop(): Promise<void>;
 }
@@ -392,6 +395,8 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     }
   }
 
+  const unfinished = (now: number): boolean => inflight.size > 0 || [...pending.values()].some((entry) => entry.header.expires_at > now);
+
   async function stop(): Promise<void> {
     stopping = true;
     pending.clear();
@@ -399,5 +404,5 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     while (inflight.size > 0) await Promise.allSettled([...inflight]);
   }
 
-  return { onCall, onValue, stop };
+  return { onCall, onValue, unfinished, stop };
 }

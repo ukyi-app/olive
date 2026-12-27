@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { type Result, resultDigest, type Role, STOP_FAILURE_ERRORS } from "../../../src/contract/v1/index.ts";
 import { failureItem } from "../../../src/diagnosis/failure.ts";
 import { ACCOUNT_SEATS, type AccountMethod, type Ledger } from "../../../src/ledger/index.ts";
-import { type AccountRecordNote, CALLS_MAX, createAccountRecorder, WAITING_MAX } from "../../../src/supervisor/accounts/record.ts";
+import { type AccountRecordNote, CALLS_MAX, createAccountRecorder, HOLD_MAX_MS, WAITING_MAX } from "../../../src/supervisor/accounts/record.ts";
 import type { ClockReading } from "../../../src/supervisor/runtime/shared-clock.ts";
 import { type ResultBackend, resultBody, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
 import { digest, from, id, must, NOW, open, ready, session, tempPath, worker } from "../../ledger/helpers.ts";
@@ -27,9 +27,9 @@ function memoryBackend(): ResultBackend {
 function world(faults: { at?: (point: string) => void } = {}) {
   const ledger = ready(open(tempPath(), { faults: { at: (point) => faults.at?.(point) } }));
   const backend = memoryBackend();
-  const time: { clock: ClockReading } = { clock: { state: "ok", at: LATER } };
+  const time: { clock: ClockReading; callsOpen: boolean } = { clock: { state: "ok", at: LATER }, callsOpen: false };
   const notes: AccountRecordNote[] = [];
-  const recorder = createAccountRecorder({ ledger, backend, clock: { peek: () => time.clock }, log: (_event, fields) => void notes.push(fields) });
+  const recorder = createAccountRecorder({ ledger, backend, clock: { peek: () => time.clock }, callsOpen: () => time.callsOpen, log: (_event, fields) => void notes.push(fields) });
   return { ledger, backend, time, notes, recorder };
 }
 type World = ReturnType<typeof world>;
@@ -193,7 +193,7 @@ test("장부나 기록이 던져도 tick은 던지지 않는다", () => {
     throw new Error("원문이 든 오류");
   };
   const notes: AccountRecordNote[] = [];
-  const ports = { ledger: { peekAccountRun: thrower, recordAccountFailure: thrower }, backend: memoryBackend(), clock: { peek: () => ({ state: "ok", at: NOW }) as const } };
+  const ports = { ledger: { peekAccountRun: thrower, recordAccountFailure: thrower }, backend: memoryBackend(), clock: { peek: () => ({ state: "ok", at: NOW }) as const }, callsOpen: () => false };
   const runId = id();
   for (const log of [(_event: string, fields: AccountRecordNote) => void notes.push(fields), thrower]) {
     const recorder = createAccountRecorder({ ...ports, log });
@@ -216,6 +216,40 @@ test("시계를 읽지 못하는 동안은 신호를 쥐고 있다가 읽히면 
   w.recorder.turnFailed({ runId, callId: id(), error: "rate_limit", receivedAt: LATER + HOUR });
   w.recorder.tick();
   expect([w.notes.at(-1)!.outcome, states(w.ledger).map((row) => row.failedAt)]).toEqual(["recorded", [LATER]]);
+});
+
+test("끝나지 않은 도구 호출이 있으면 신호를 쥐고, 끝나면 다음 tick이 받은 때로 적는다", () => {
+  const w = world();
+  const runId = sessionRun(w.ledger);
+  w.time.callsOpen = true;
+  w.recorder.turnFailed({ runId, callId: id(), error: "rate_limit", receivedAt: NOW });
+  for (let i = 0; i < 3; i += 1) w.recorder.tick();
+  expect([w.notes, states(w.ledger)]).toEqual([[], []]);
+  w.time.callsOpen = false;
+  w.recorder.tick();
+  expect([w.notes.map((note) => note.outcome), states(w.ledger).map((row) => row.failedAt)]).toEqual([["recorded"], [NOW]]);
+});
+
+test("도구 호출이 끝없이 이어져도 신호마다 처음 미룬 때부터 5분이면 한 주기에 하나씩 적고, 그 뒤에 온 신호는 다시 미룬다", () => {
+  expect(HOLD_MAX_MS).toBe(5 * MINUTE);
+  const w = world();
+  const runs = Array.from({ length: 3 }, () => id());
+  const tickAt = (at: number) => {
+    w.time.clock = { state: "ok", at };
+    w.recorder.tick();
+    return w.notes.map((note) => note.runId);
+  };
+  w.time.callsOpen = true;
+  w.recorder.resultSettled(runs[0]!);
+  w.recorder.resultSettled(runs[1]!);
+  expect(tickAt(LATER)).toEqual([]);
+  expect(tickAt(LATER + 5 * MINUTE - 1)).toEqual([]);
+  w.recorder.resultSettled(runs[2]!);
+  expect(tickAt(LATER + 5 * MINUTE)).toEqual([runs[0]!]);
+  expect(tickAt(LATER + 5 * MINUTE + 1)).toEqual([runs[0]!, runs[1]!]);
+  expect(tickAt(LATER + 5 * MINUTE + 2)).toEqual([runs[0]!, runs[1]!]);
+  expect(tickAt(LATER + 10 * MINUTE + 1)).toEqual([runs[0]!, runs[1]!]);
+  expect(tickAt(LATER + 10 * MINUTE + 2)).toEqual(runs);
 });
 
 test("줄이 차면 새 신호를 버리고 한 줄씩 남기며, 한 번에 하나씩만 적는다. 오래된 호출은 잊는다", () => {

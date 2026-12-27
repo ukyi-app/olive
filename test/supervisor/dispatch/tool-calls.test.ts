@@ -135,6 +135,26 @@ test("메타 봉투의 시한(정각 포함)이 지난 뒤 온 값은 value_miss
   expect(answers(w.notes).map((n) => n.answer)).toEqual(["refused:value_missing"]);
 });
 
+test("끝나지 않은 호출은 시한이 남은 메타와 답을 싣기 전의 호출이다. 값이 오지 않은 메타는 시한 정각부터 세지 않는다", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const w = world(async () => (await gate, {}));
+  const args = bytesOf("{}");
+  expect(w.calls.unfinished(NOW)).toBe(false);
+  const lost = await verifiedCall(args);
+  w.calls.onCall(7, lost);
+  const end = lost.header.expires_at;
+  expect([w.calls.unfinished(end - 1), w.calls.unfinished(end)]).toEqual([true, false]);
+  const call = await verifiedCall(args);
+  w.calls.onCall(7, call);
+  w.calls.onValue(7, { id: (call.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
+  expect(w.calls.unfinished(end)).toBe(true);
+  release();
+  await settle();
+  expect([answers(w.notes).length, w.calls.unfinished(end)]).toEqual([1, false]);
+  await w.calls.stop();
+});
+
 test("값을 기다리는 호출이 연결에 상한만큼 있으면 다음 호출은 too_many_calls로 바로 답한다. 같은 call_id의 메타가 다시 오면 받지 않는다", async () => {
   const w = world();
   const args = bytesOf("{}");

@@ -4,7 +4,7 @@
 
 ```ts
 createToolCalls(ports: ToolCallPorts): ToolCalls
-ToolCalls = { onCall(connection, verified); onValue(connection, value); stop(): Promise<void> }
+ToolCalls = { onCall(connection, verified); onValue(connection, value); unfinished(now): boolean; stop(): Promise<void> }
 ToolHandler = (facts: ToolCallFacts, args: unknown, waitedMs: number, connected: () => boolean) => Promise<unknown>   // 결과 JSON. 던지면 unknown. waitedMs는 메타를 받은 때부터 처리기 앞까지 쓴 시간(값 틀과 영수증을 기다린 시간), connected는 그 호출이 온 연결이 지금도 인정되는가
 ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null, callId, receivedAt }   // receivedAt은 감독이 메타를 받은 때. 그때 시계를 읽지 못했으면 봉투의 issued_at
 ```
@@ -34,6 +34,10 @@ ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null,
 |---|---|
 | `{ outcome: "refused", tool, reason, field: null }` | 이 모듈의 거절(`TOOL_CALL_REFUSALS`): `unknown_tool`, `session_retired`, `value_missing`, `value_mismatch`, `malformed_argument`, `too_many_calls` |
 | `{ outcome: "unknown", tool }` | 장부를 읽지 못했거나 처리기가 던졌다. 같은 `call_id`로 다시 부르면 처리기가 같은 판단을 한다 |
+
+## 끝나지 않은 호출
+
+`unfinished(now)`는 시한이 남은 메타가 값을 기다리거나 처리 중인 호출(답을 싣기 전까지)이 있으면 참이다. 이벤트 루프를 막는 곁일(계정에 적기, `accounts/account-judge.md` "실패를 적는 곳")이 시작 전에 본다: 막힌 사이에 시한이 지나면 제때 온 값도 `value_missing`이 된다. 읽기만 하고 시한이 지난 메타를 거두지 않는다.
 
 ## 원문
 

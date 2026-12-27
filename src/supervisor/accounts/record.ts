@@ -17,6 +17,8 @@ import { judgeFailure, type Verdict } from "./judge.ts";
 export const WAITING_MAX = 64;
 // 기억하는 호출의 수. 넘으면 오래된 것부터 잊는다.
 export const CALLS_MAX = 256;
+// 끝나지 않은 도구 호출 때문에 신호 하나를 미루는 상한. 호출이 이어지거나 처리기가 끝나지 않아도 적히게 한다.
+export const HOLD_MAX_MS = 5 * 60_000;
 
 export interface FailedTurn {
   readonly runId: string;
@@ -41,6 +43,8 @@ export interface AccountRecordPorts {
   readonly backend: ResultBackend;
   // 하한을 올리지 않는 읽기만 쓴다: 곁다리가 다음 박자의 시계 판정을 바꾸지 않게.
   readonly clock: Pick<PeekableClock, "peek">;
+  // 지금 끝나지 않은 도구 호출이 있는가. 적기는 동기라 그동안 적으면 호출의 시한이 지나 사람이 답을 받지 못할 수 있다.
+  readonly callsOpen: (now: number) => boolean;
   readonly log: (event: "account_record", fields: AccountRecordNote) => void;
 }
 
@@ -48,7 +52,7 @@ export interface AccountRecorder {
   // 결과가 확정된 실행. 역할과 성공 여부는 가리지 않고 받는다.
   resultSettled(runId: string): void;
   turnFailed(turn: FailedTurn): void;
-  // 기다리는 신호 하나를 적는다. 박자와 답 처리 뒤에만 부른다.
+  // 기다리는 신호 하나를 적는다. 끝나지 않은 도구 호출이 있으면 HOLD_MAX_MS까지 미룬다. 박자와 답 처리 뒤에만 부른다.
   tick(): void;
 }
 
@@ -63,7 +67,7 @@ type Judged = { readonly seat: Seat; readonly verdict: Verdict; readonly failedA
 type Reading = Judged | "nothing" | { readonly unread: string };
 
 export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorder {
-  const waiting = new Map<string, { readonly runId: string; readonly turn: FailedTurn | null }>();
+  const waiting = new Map<string, { readonly runId: string; readonly turn: FailedTurn | null; heldFrom: number | null }>();
   const calls = new Set<string>();
 
   const note = (fields: AccountRecordNote): void => {
@@ -77,7 +81,7 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
   function push(key: string, runId: string, turn: FailedTurn | null): void {
     if (waiting.has(key)) return;
     if (waiting.size >= WAITING_MAX) return note({ runId, source: turn === null ? "result" : "turn", outcome: "dropped", cause: null, reason: "too_many" });
-    waiting.set(key, { runId, turn });
+    waiting.set(key, { runId, turn, heldFrom: null });
   }
 
   function judgeTurn(run: AccountRunPeek, turn: FailedTurn): Reading {
@@ -141,7 +145,12 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
       const now = ports.clock.peek();
       // 시계를 읽지 못하면 신호를 쥐고 다음에 다시 본다.
       if (now.state !== "ok") return;
-      const [key, { runId, turn }] = next;
+      const [key, { runId, turn, heldFrom }] = next;
+      if (ports.callsOpen(now.at) && (heldFrom === null || now.at - heldFrom < HOLD_MAX_MS)) {
+        // 뒤에 선 신호도 지금부터 센다. 차례가 온 뒤부터 세면 상한이 줄의 길이만큼 늘어난다.
+        for (const signal of waiting.values()) signal.heldFrom ??= now.at;
+        return;
+      }
       waiting.delete(key);
       record(runId, turn, now.at);
     },
