@@ -13,7 +13,7 @@ import { type BlockedNoticeNote, createBlockedNotice, NOTICE_BACKOFF_MAX_BEATS, 
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
 import { maskForPublic } from "../../../src/supervisor/frontdoor/public-check.ts";
 import { ledgerReplyClosures, replyContent } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
-import { createTestReply, TEST_REPLY_TEXT } from "../../../src/supervisor/frontdoor/test-reply.ts";
+import { createTestReply, TEST_REPLY_TEXT, type TestReplyNote } from "../../../src/supervisor/frontdoor/test-reply.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { sweepReplies } from "../../../src/supervisor/scheduler/result-store.ts";
 import { beginSession, digest, id, must, NOW, open, ready, SESSION_EXECUTOR, tempDir, tempPath } from "../../ledger/helpers.ts";
@@ -50,7 +50,8 @@ function front() {
 
 // 감독 하나. 같은 path와 dir로 다시 만들면 다시 뜬 감독이다.
 function supervisor(f: ReturnType<typeof front>, path = tempPath(), results?: string, at: (point: string) => void = () => {}) {
-  const time = { at: NOW };
+  // floor가 null이면 하한이 지금 시각과 같다.
+  const time = { at: NOW, floor: null as number | null };
   const gate = { open: true, stop: 0 as number | null };
   const picked = { answer: LIMITED as AccountHold | AccountRef };
   const ledger = ready(open(path, { clock: () => time.at, faults: { at } }));
@@ -62,7 +63,7 @@ function supervisor(f: ReturnType<typeof front>, path = tempPath(), results?: st
   const notes: BlockedNoticeNote[] = [];
   const random = { bytes: (n: number) => crypto.getRandomValues(new Uint8Array(n)) };
   const intake = { intakeOpen: () => gate.open, stopGeneration: () => gate.stop };
-  const notices = createBlockedNotice({ ledger, backend, gate: intake, current: () => f.link, now: () => time.at, random, observe: (note) => notes.push(note) });
+  const notices = createBlockedNotice({ ledger, backend, gate: intake, current: () => f.link, now: () => time.at, random, floor: () => time.floor ?? time.at, observe: (note) => notes.push(note) });
   // 실행기는 끊겨 있다.
   const ports: SessionLoopPorts = {
     ledger,
@@ -275,24 +276,60 @@ describe("이어 묻기", () => {
     expect([f.sent.length, f.looked.length]).toEqual([1, settled]);
   });
 
-  test("새 말이 박자마다 네 자리를 다 채워도 이어 물을 안내가 한 자리를 먼저 받아, 만료 전에 현관에 닿는다", async () => {
+  test("새 말이 박자마다 네 자리를 다 채워도 이어 물을 안내가 그 수만큼 먼저 받아, 모두 만료 전에 현관에 닿는다", async () => {
+    for (const lost of [1, 3, NOTICE_MAX]) {
+      const f = front();
+      f.state.status = null;
+      const s = supervisor(f);
+      const first = Array.from({ length: lost }, () => say(s.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("곧 만료"), expiresAt: NOW + 3_000 } }).jobId);
+      await s.beat();
+      Object.assign(f.state, { status: POSTED, known: false });
+      const later: string[] = [];
+      for (const second of [1, 2]) {
+        s.time.at = NOW + second * 1_000;
+        for (let i = 0; i < NOTICE_MAX; i += 1) later.push(say(s.ledger).jobId);
+        const before = f.sent.length;
+        await s.beat();
+        expect([lost, f.sent.length - before]).toEqual([lost, NOTICE_MAX]);
+      }
+      expect([lost, toWhom(f).filter((to) => first.includes(to)).sort()]).toEqual([lost, [...first, ...first].sort()]);
+      await s.beat(2);
+      expect([lost, toWhom(f).filter((to) => !first.includes(to)), s.pending()]).toEqual([lost, later, []]);
+    }
+  });
+
+  test("이어 물을 안내를 읽지 못한 박자에는 새 안내를 열지 않고, 읽히면 연다", async () => {
+    const f = front();
+    const s = supervisor(f);
+    const word = say(s.ledger);
+    const read = s.ledger.peekOpenNotices.bind(s.ledger);
+    s.ledger.peekOpenNotices = () => ({ known: false, reason: "io" });
+    await s.beat(2);
+    expect([f.sent, s.pending()]).toEqual([[], [word.jobId]]);
+    s.ledger.peekOpenNotices = read;
+    await s.beat();
+    expect(toWhom(f)).toEqual([word.jobId]);
+  });
+
+  test("하한이 늦어 이미 만료된 안내가 열린 것으로 보여도 묻지도 싣지도 않는다. 하한이 아직 없으면 그 박자를 건너뛴다", async () => {
     const f = front();
     f.state.status = null;
-    const s = supervisor(f);
-    const first = say(s.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("곧 만료"), expiresAt: NOW + 3_000 } });
-    await s.beat();
-    Object.assign(f.state, { status: POSTED, known: false });
-    const later: string[] = [];
-    for (const second of [1, 2]) {
-      s.time.at = NOW + second * 1_000;
-      for (let i = 0; i < NOTICE_MAX; i += 1) later.push(say(s.ledger).jobId);
-      const before = f.sent.length;
-      await s.beat();
-      expect(f.sent.length - before).toBe(NOTICE_MAX);
+    const first = supervisor(f);
+    say(first.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest("곧 만료"), expiresAt: NOW + 3_000 } });
+    await first.beat();
+    first.ledger.close();
+    const g = front();
+    const again = supervisor(g, first.path, first.dir);
+    Object.assign(again.time, { at: NOW + 4_000, floor: 0 });
+    again.notices.beat();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(again.notes).toEqual([]);
+    again.time.floor = NOW + 2_000;
+    for (let i = 0; i < 3; i += 1) {
+      again.notices.beat();
+      await new Promise((resolve) => setImmediate(resolve));
     }
-    expect(toWhom(f).filter((to) => to === first.jobId)).toHaveLength(2);
-    await s.beat(2);
-    expect([toWhom(f).filter((to) => to !== first.jobId), s.pending()]).toEqual([later, []]);
+    expect([g.looked, g.sent, again.notes]).toEqual([[], [], [{ step: "resume", outcome: "withheld", reason: "input_closed" }]]);
   });
 
   test("이어 물을 안내가 넷보다 많으면 만료가 가까운 것부터 묻는다", async () => {
@@ -301,7 +338,8 @@ describe("이어 묻기", () => {
     const first = supervisor(f);
     const hours = [5, 2, 6, 1, 4, 3];
     for (const hour of hours) say(first.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest(`${hour}`), expiresAt: NOW + hour * HOUR } });
-    await first.beat(2);
+    // 넷이 밀린 둘째 박자에는 새 안내가 없고, 셋째 박자에 나머지 둘이 등록된다.
+    await first.beat(3);
     first.ledger.close();
     const jobs = new Map(f.sent.map((body, i) => [body.job_id, hours[i]]));
     const g = front();
@@ -498,9 +536,9 @@ describe("읽기 한 번의 실패", () => {
 describe("시험 고정 답과 겹칠 때", () => {
   // 표식이 달린 관리자의 말과, 부를 때마다 한 바퀴를 도는 시험 고정 답.
   const marked = (ledger: Ledger) => say(ledger, { testReplyMark: { replyJobId: id() } });
-  function testReply(s: ReturnType<typeof supervisor>, f: ReturnType<typeof front>) {
+  function testReply(s: ReturnType<typeof supervisor>, f: ReturnType<typeof front>, notes: TestReplyNote[] = []) {
     const fires: (() => void)[] = [];
-    const loop = createTestReply({ ledger: s.ledger, backend: s.backend, gate: s.intake, current: () => f.link, now: () => s.time.at, random: s.random, everyMs: 1_000, setTimer: (_ms, fire) => (fires.push(fire), () => {}) });
+    const loop = createTestReply({ ledger: s.ledger, backend: s.backend, gate: s.intake, current: () => f.link, now: () => s.time.at, random: s.random, everyMs: 1_000, setTimer: (_ms, fire) => (fires.push(fire), () => {}), observe: (note) => notes.push(note) });
     return () => {
       loop.kick();
       for (const fire of fires.splice(0)) fire();
@@ -539,14 +577,31 @@ describe("시험 고정 답과 겹칠 때", () => {
     await s.beat(3);
     expect(texts(f)).toEqual([[first!, "시험 답"], [words.find((word) => word !== first)!, "안내"]]);
   });
+
+  test("안내가 등록됐는지 보는 읽기가 한 번 실패해도 장부는 고장으로 표시되지 않고, 그 표식은 다음 바퀴에 답한다", async () => {
+    const f = front();
+    const fault = { left: 0 };
+    const s = supervisor(f, undefined, undefined, (point) => {
+      if (point === "read" && fault.left > 0 && (fault.left -= 1) === 0) throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
+    });
+    const notes: TestReplyNote[] = [];
+    const round = testReply(s, f, notes);
+    const word = marked(s.ledger);
+    // 표식의 목록, 원문의 근거 다음의 읽기다.
+    fault.left = 3;
+    await round();
+    expect([fault.left, notes, f.sent, s.ledger.health()]).toEqual([0, [{ kind: "skipped", reason: "unknown" }], [], { writable: true }]);
+    await round();
+    expect(texts(f)).toEqual([[word.jobId, "시험 답"]]);
+  });
 });
 
-test("장부의 두 읽기는 시계가 무효면 모름이고, 그 때문에 장부가 고장으로 표시되지 않는다", () => {
+test("안내할 입력의 읽기는 시계가 무효면 모름이고, 그 때문에 장부가 고장으로 표시되지 않는다", () => {
   const s = supervisor(front());
   const word = say(s.ledger);
   expect(s.ledger.peekNoticeInputs({ sender: "front-door" })).toEqual({ known: true, value: [word.jobId] });
   s.time.at = Number.NaN;
-  expect([s.ledger.peekNoticeInputs({ sender: "front-door" }), s.ledger.peekOpenNotices({ sender: "front-door" })]).toEqual([{ known: false, reason: "clock_unavailable" }, { known: false, reason: "clock_unavailable" }]);
+  expect(s.ledger.peekNoticeInputs({ sender: "front-door" })).toEqual({ known: false, reason: "clock_unavailable" });
   s.time.at = NOW;
   expect(s.pending()).toEqual([word.jobId]);
 });

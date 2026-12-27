@@ -1309,6 +1309,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           gate: intake,
           current: currentLink,
           now: ledgerClock,
+          floor: () => shared.floor(),
           random: deps.random,
           observe: (note) => log("blocked_notice", { step: note.step, outcome: note.outcome, reason: note.reason }),
         });

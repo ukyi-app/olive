@@ -3305,13 +3305,14 @@ export class Ledger {
   }
 
   // 등록했고 지금도 낼 수 있는 고정 안내의 입력 job_id를 먼저 닫히는 차례로 낸다(공용 조회는 늦게 닫히는 차례다). 현관이 확정했는지는 장부에 없어 확정한
-  // 것도 든다. 실패와 시계는 peekNoticeInputs와 같다.
-  peekOpenNotices(query: { sender: string }): Read<string[]> | { known: false; reason: "clock_unavailable" } {
-    const sender = oneOf(exact(query, ["sender"], "peekOpenNotices").sender, FRONTDOOR_PARTIES, "sender");
-    if (this.#closed) return { known: false, reason: "closed" };
-    const at = this.#validClock();
-    if (at === null) return { known: false, reason: "clock_unavailable" };
-    return this.#peek(() => (this.#replyCandidates ? this.#selectOpenSelfCandidates(at, `c.recipient = ? AND ${NOTICE_REPLY}`, [sender]).map((row) => row.inputJobId).reverse() : []));
+  // 것도 든다. 실패해도 장부를 고장으로 표시하지 않는다.
+  // 만료는 받은 at으로만 거르고 장부 시계를 읽지 않는다: 박자마다 부르는 조회가 시계를 읽으면, 낼 안내가 하나도 없는 감독에서도 공유 시계의 하한이 오른다.
+  peekOpenNotices(query: { sender: string; at: number }): Read<string[]> {
+    const v = exact(query, ["sender", "at"], "peekOpenNotices");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const at = time(v.at, "at");
+    // 등록 기한은 아래 조회의 만료 조건에 이미 들지만 따로 준다: 빠지면 지난 안내마다 다른 표를 이어 본 뒤에야 거른다.
+    return this.#peek(() => (this.#replyCandidates ? this.#selectOpenSelfCandidates(at, `c.recipient = ? AND ${NOTICE_REPLY} AND c.expires_at > ?`, [sender, at]).map((row) => row.inputJobId).reverse() : []));
   }
 
   // ---- 작업 부탁(start_worker) ----
@@ -6609,7 +6610,7 @@ export class Ledger {
     return row !== null && row !== undefined;
   }
 
-  #selectOpenSelfCandidates(at: number, where: string, params: string[]): FrontDoorSelfCandidate[] {
+  #selectOpenSelfCandidates(at: number, where: string, params: (string | number)[]): FrontDoorSelfCandidate[] {
     const rows = this.#db
       .query(
         `SELECT c.stored_ref, c.job_id, c.input_job_id, c.producer_kind, c.dedupe_key, i.seq, c.candidate_digest, s.request_digest, o.stop_generation, o.execution_generation,
