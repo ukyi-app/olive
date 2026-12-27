@@ -33,6 +33,8 @@ export {
   type AnswerSightingsInput,
   APPROVAL_FACT_STATES,
   type AssignToolRequestInput,
+  changeBasisOf,
+  changeKeyOf,
   type DeferredLoss,
   type Delivery,
   type EnvelopeFrom,

@@ -45,8 +45,12 @@ export function withReader(base: AssignLoopPolicy, { assignDeadlineMs, runTokens
 
 const known = <T>(value: T) => ({ known: true, value }) as const;
 
-export function readerPort(ledger: Pick<Ledger, "listInputs" | "listRuns" | "slotHolds">, policy: Pick<AssignLoopPolicy, "originOf" | "accounts" | "selectAccount">): ToolReaderPort {
+export function readerPort(ledger: Pick<Ledger, "changeRequestKey" | "listInputs" | "listRuns" | "slotHolds">, policy: Pick<AssignLoopPolicy, "originOf" | "accounts" | "selectAccount">): ToolReaderPort {
   return {
+    changeRequested(owner) {
+      const key = ledger.changeRequestKey({ owner });
+      return key.known ? known(key.value !== null) : { known: false };
+    },
     admit(owner) {
       const origin = originFor(ledger, policy.originOf, owner);
       if (origin === undefined) return { known: false };
