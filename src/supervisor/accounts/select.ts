@@ -1,5 +1,5 @@
 // 배정이 부탁 하나에 쓸 계정과 본체의 새 세션이 쓸 계정을 고른다. 장부의 계정 상태와 등록 설정으로 choose.ts의 판단을 부르고, 기다릴 까닭을 이름으로 낸다. 설명은 account-judge.md의 "고른 계정을 쓰는 곳"이다.
-// 스위치를 켠 감독만 만든다. 부를 때마다 장부를 다시 읽으므로 답이 바뀔 수 있다: 부르는 쪽이 부탁마다(dispatch/assign-loop.ts), 박자마다(dispatch/session-loop.ts) 한 번만 부른다.
+// 스위치를 켠 감독만 만든다. 부를 때마다 장부를 다시 읽으므로 답이 바뀔 수 있다: 배정은 부탁마다 한 번만 부르고(dispatch/assign-loop.ts), 세션 박자는 자격 참조를 읽은 뒤 한 번 더 불러 답이 같을 때만 연다(dispatch/session-loop.ts).
 import type { Role } from "../../contract/v1/index.ts";
 import { type AccountView, candidatesIn, type Ledger, type Run, SLOT_FREE } from "../../ledger/index.ts";
 import { ROLE_POLICIES } from "../roles/policy.ts";
@@ -107,7 +107,7 @@ export const SESSION_SWITCH_WINDOW_MS = 60 * 60_000;
 export type SessionSelect = (runs: readonly Run[]) => AccountRef | AccountHold;
 
 export interface SessionSelectPorts extends Pick<AccountSelectPorts, "registry" | "clock" | "failurePending"> {
-  readonly ledger: Pick<Ledger, "peekAccounts" | "peekAccountRun" | "sessionSeqAtAccountAuto">;
+  readonly ledger: Pick<Ledger, "peekAccounts" | "peekAccountRun">;
   // 지금 업무일이 시작한 때. 하루 교체의 경계(dispatch/session-loop.ts의 rotationBoundaryAt)를 넘긴다. 이 파일은 그 모듈을 import하지 않는다: 관리 명령이
   // 이 파일을 쓰므로 세션의 송신이 관리 통로에 딸려 온다.
   readonly dayStart: (now: number) => number;
@@ -143,18 +143,22 @@ export function createSessionSelect(ports: SessionSelectPorts): SessionSelect {
     // 시작하지 않은 실행은 계정을 쓰지 않았다.
     const opened = runs.filter((run) => run.kind === "session" && run.state !== "not_started" && run.state !== "queued").sort((a, b) => a.queueSeq - b.queueSeq);
     const last = opened.at(-1);
-    if (last === undefined || sameAccount(last.credential, choice.candidate)) return choice.candidate;
+    if (last === undefined) return choice.candidate;
+    const isLast = (account: string) => account === last.credential.account;
+    const lastBlock = blocked(last.credential.account);
+    if (lastBlock === undefined && sameAccount(last.credential, choice.candidate)) return choice.candidate;
     const lastStart = startOf(last.runId);
     if (lastStart === null) return hold("runs_unread");
-    const staying = among(line.filter((account) => account === last.credential.account));
+    const staying = among(line.filter(isLast));
     const stay = staying.kind === "candidate" && sameAccount(staying.candidate, last.credential) ? staying.candidate : null;
-    const auto = ports.ledger.sessionSeqAtAccountAuto();
-    const fromFront = lastStart < ports.dayStart(now) || (auto !== null && last.queueSeq <= auto);
+    // 그 세션을 연 뒤의 한도가 남은 계정은 확인할 때가 됐어도 멀쩡하지 않다: 그대로 두면 막히지 않은 계정을 두고 같은 계정만 거듭 연다.
+    const healthy = stay !== null && (lastBlock === undefined || (lastBlock.failedAt !== null && lastBlock.failedAt < lastStart));
     let target = choice.candidate;
-    if (stay !== null && !fromFront) {
-      // 풀리는 시각을 모르는 앞 계정은 확인할 때가 됐어도 뺀다: 아직 막혀 있으면 상한 때문에 멀쩡한 마지막 계정을 두고 기다리게 된다.
-      const back = among(line.filter((account) => account === last.credential.account || blocked(account) === undefined || knownAt(account) !== null));
-      target = back.kind === "candidate" ? back.candidate : stay;
+    if (!healthy || lastStart >= ports.dayStart(now)) {
+      // 풀리는 시각을 짐작한 계정은 확인할 때가 됐어도 먼저 보지 않는다: 아직 막혀 있으면 상한 때문에 멀쩡한 계정을 두고 기다리게 된다.
+      const sure = among(line.filter((account) => (healthy && isLast(account)) || blocked(account) === undefined || knownAt(account) !== null));
+      const rest = sure.kind === "candidate" ? sure : among([...line.filter((account) => !isLast(account)), ...line.filter(isLast)]);
+      if (rest.kind === "candidate") target = rest.candidate;
     }
     if (sameAccount(target, last.credential)) return target;
     const switched = opened.findLast((run, i) => i > 0 && !sameAccount(run.credential, opened[i - 1]!.credential));

@@ -202,16 +202,16 @@ describe("본체의 새 세션", () => {
   type Opened = readonly [account: string, startedMinutesAgo: number, state?: LedgerRunState];
   // opened는 장부의 세션 실행이다(만든 차례대로). 실행 줄의 꼴은 실제 장부에서 얻고 계정, 때, 상태만 바꾼다. 만든 때는 시작한 때보다 늘 한참 앞이다: 고르기가
   // 만든 때로 세면 어긋난다.
-  // time.day는 업무일이 시작한 때다. 처음에는 opened의 모든 세션보다 앞이다. time.auto는 관리자가 자동 순서로 되돌렸을 때의 마지막 순번이다.
+  // time.day는 업무일이 시작한 때다. 처음에는 opened의 모든 세션보다 앞이다.
   function body(opened: readonly Opened[] = [], over: Partial<SessionSelectPorts> = {}) {
-    const time = { at: NOW, pending: false, day: NOW - 12 * HOUR, auto: null as number | null };
+    const time = { at: NOW, pending: false, day: NOW - 12 * HOUR };
     const ledger = ready(open(tempPath(), { clock: () => time.at }));
     const { run } = must(ledger.admitRun(session()));
     const rows = opened.map(([account, ago, state = "finalized"], i) => ({ ...run, runId: id(), queueSeq: i + 1, credential: credential(account), createdAt: NOW - ago * MINUTE - 13 * HOUR, state }));
     const starts = new Map<string, number>(opened.map(([, ago], i) => [rows[i]!.runId, NOW - ago * MINUTE]));
     const registry = registryOf({ ...DOC, accounts: DOC.accounts.map((row) => ({ ...row, enabled: true })), orders: { ...DOC.orders, orchestrator: { subscriptions: ["first", "second", "third"] } } });
     const choose = createSessionSelect({
-      ledger: { peekAccounts: () => ledger.peekAccounts(), peekAccountRun: (runId) => ({ known: true, value: { startedAt: starts.get(runId) ?? null } as AccountRunPeek }), sessionSeqAtAccountAuto: () => time.auto },
+      ledger: { peekAccounts: () => ledger.peekAccounts(), peekAccountRun: (runId) => ({ known: true, value: { startedAt: starts.get(runId) ?? null } as AccountRunPeek }) },
       registry,
       clock: { peek: () => ({ state: "ok", at: time.at }) },
       failurePending: () => time.pending,
@@ -293,7 +293,7 @@ describe("본체의 새 세션", () => {
     const unread = { known: false, reason: "ledger_unreadable" } as never;
     const thrown = () => { throw new Error("secret-looking text"); };
     limit(ledger, "second", NOW + HOUR);
-    const read: SessionSelectPorts["ledger"] = { peekAccounts: () => ledger.peekAccounts(), peekAccountRun: () => ({ known: true, value: { startedAt: NOW } as AccountRunPeek }), sessionSeqAtAccountAuto: () => null };
+    const read: SessionSelectPorts["ledger"] = { peekAccounts: () => ledger.peekAccounts(), peekAccountRun: () => ({ known: true, value: { startedAt: NOW } as AccountRunPeek }) };
     const started = (startedAt: number | null) => ({ known: true as const, value: { startedAt } as AccountRunPeek });
     // 마지막 실행의 때는 읽히고 바뀐 실행의 때만 읽지 못한다.
     let asked = 0;
@@ -354,31 +354,56 @@ describe("본체의 새 세션", () => {
     expect(select()).toEqual({ account: "first", method: "subscription" });
   });
 
-  test("마지막 계정이 멀쩡하면 그대로 쓴다. 앞 계정으로는 막힌 적이 없거나, 받은 시각이 지났거나, 새 업무일의 첫 세션이거나, 관리자가 자동 순서로 되돌린 뒤의 첫 세션일 때만 돌아간다", () => {
+  test("마지막 계정이 멀쩡하면 그대로 쓴다. 앞 계정으로는 막힌 적이 없거나, 받은 시각이 지났거나, 새 업무일의 첫 세션일 때만 돌아간다", () => {
     const opened: readonly Opened[] = [["first", 300], ["second", 120]];
     type Front = "clean" | "passed" | "ahead" | "guess";
     const today = NOW - 200 * MINUTE;
     const next = NOW - 119 * MINUTE;
-    const cases: [string, Front, { day?: number; auto?: number }, string][] = [
-      ["막힌 적이 없다", "clean", { day: today }, "first"],
-      ["받은 시각이 지났다", "passed", { day: today }, "first"],
-      ["받은 시각이 앞날이다", "ahead", { day: today }, "second"],
-      ["받은 시각이 앞날이면 새 업무일에도 건너뛴다", "ahead", { day: next }, "second"],
-      ["짐작한 때가 지났다", "guess", { day: today }, "second"],
-      ["짐작이어도 새 업무일의 첫 세션이다", "guess", { day: next }, "first"],
-      ["마지막 세션이 업무일의 경계에 열렸다", "guess", { day: NOW - 120 * MINUTE }, "second"],
-      ["짐작이어도 자동 순서로 되돌린 뒤의 첫 세션이다", "guess", { day: today, auto: 2 }, "first"],
-      ["자동 순서로 되돌린 뒤에 이미 세션을 열었다", "guess", { day: today, auto: 1 }, "second"],
+    const cases: [string, Front, number, string][] = [
+      ["막힌 적이 없다", "clean", today, "first"],
+      ["받은 시각이 지났다", "passed", today, "first"],
+      ["받은 시각이 앞날이다", "ahead", today, "second"],
+      ["받은 시각이 앞날이면 새 업무일에도 건너뛴다", "ahead", next, "second"],
+      ["짐작한 때가 지났다", "guess", today, "second"],
+      ["짐작이어도 새 업무일의 첫 세션이다", "guess", next, "first"],
+      ["마지막 세션이 업무일의 경계에 열렸다", "guess", NOW - 120 * MINUTE, "second"],
     ];
-    for (const [name, front, { day, auto = null }, expected] of cases) {
+    for (const [name, front, day, expected] of cases) {
       const { ledger, time, pick } = body(opened);
       if (front === "guess") guessed(ledger, "first", NOW - 125 * MINUTE);
       else if (front !== "clean") fails(ledger, "first", { state: "limited", recheckAt: front === "passed" ? NOW : NOW + 1 }, "usage_limit_reached", NOW - 125 * MINUTE);
-      Object.assign(time, { day, auto });
+      time.day = day;
       expect([name, pick()]).toEqual([name, expected]);
-      // 마지막 계정이 막혔으면 때와 상관없이 차례의 다음 후보다.
+      // 마지막 계정이 막혔으면 때와 상관없이 맨 앞부터 보되, 짐작한 계정보다 막힌 적 없는 계정이 먼저다.
       limit(ledger, "second", NOW + HOUR);
-      expect([name, pick()]).toEqual([name, front === "ahead" ? "third" : "first"]);
+      expect([name, pick()]).toEqual([name, front === "ahead" || front === "guess" ? "third" : "first"]);
+    }
+  });
+
+  test("마지막 계정이 그 세션을 시작한 뒤 한도에 걸렸으면 확인할 때가 됐어도 그대로 두지 않는다: 막힌 적 없거나 받은 시각이 지난 계정, 짐작한 때가 지난 다른 계정, 방금 실패한 계정의 차례다", () => {
+    type Block = "clean" | "passed" | "locked" | number;
+    // 끝의 칸은 새 업무일의 첫 세션일 때의 답이다. 없으면 같다.
+    const cases: [string, readonly Opened[], readonly [Block, Block, Block], string, string?][] = [
+      ["막힌 적 없는 뒤 계정이 짐작한 앞 계정보다 먼저다", [["first", 300], ["second", 120]], [125, 100, "clean"], "third"],
+      ["받은 시각이 지난 앞 계정이 먼저다", [["first", 300], ["second", 120]], ["passed", 100, "clean"], "first"],
+      ["모두 짐작이면 방금 실패한 계정은 맨 뒤다", [["first", 300], ["second", 120]], ["locked", 100, 90], "third"],
+      ["차례의 첫 계정이 방금 실패했어도 맨 뒤다", [["first", 120]], [100, 90, "locked"], "second"],
+      ["다른 계정이 모두 막혔으면 방금 실패한 계정이다", [["first", 300], ["second", 120]], ["locked", 100, "locked"], "second"],
+      ["시작하기 전의 실패뿐이면 그대로다", [["first", 300], ["second", 120]], [125, 121, "clean"], "second", "first"],
+      ["바뀐 지 한 시간이 안 됐으면 방금 실패한 계정으로만 연다", [["first", 300], ["second", 59]], [125, 50, "clean"], "second"],
+    ];
+    for (const newDay of [false, true]) {
+      for (const [name, opened, blocks, expected, onNewDay = expected] of cases) {
+        const { ledger, time, pick } = body(opened);
+        blocks.forEach((block, i) => {
+          const account = ["first", "second", "third"][i]!;
+          if (typeof block === "number") guessed(ledger, account, NOW - block * MINUTE);
+          else if (block === "locked") fails(ledger, account, { state: "locked" }, "subscription_auth_failed");
+          else if (block === "passed") fails(ledger, account, { state: "limited", recheckAt: NOW }, "usage_limit_reached", NOW - 125 * MINUTE);
+        });
+        time.day = newDay ? NOW - 1 : NOW - 12 * HOUR;
+        expect([name, newDay, pick()]).toEqual([name, newDay, newDay ? onNewDay : expected]);
+      }
     }
   });
 
@@ -421,20 +446,5 @@ describe("본체의 새 세션", () => {
     must(ledger.releaseAccountLock({ ...ref("first"), now: NOW }));
     expect(gate(ref("first"))).toBeNull();
     expect(createSessionCredentialGate({ peekAccounts: () => ({ known: false, reason: "corrupt" }) as never })(ref("third"))).toBe("account_unread");
-  });
-
-  test("자동 순서로 되돌린 자리는 실제 장부가 안다: 선택이 없었어도 되돌린 것이고, 다른 역할의 되돌림과 다시 연 장부는 모른다", () => {
-    const path = tempPath();
-    const ledger = ready(open(path));
-    const opens = () => must(ledger.admitRun(session())).run.queueSeq;
-    expect(ledger.sessionSeqAtAccountAuto()).toBeNull();
-    const before = opens();
-    must(ledger.clearAccountPick({ seat: "diagnosis" }));
-    expect(ledger.sessionSeqAtAccountAuto()).toBeNull();
-    expect(must(ledger.clearAccountPick({ seat: "orchestrator" })).cleared).toBe(false);
-    expect(ledger.sessionSeqAtAccountAuto()).toBe(before);
-    expect(opens()).toBeGreaterThan(ledger.sessionSeqAtAccountAuto()!);
-    ledger.close();
-    expect(open(path).sessionSeqAtAccountAuto()).toBeNull();
   });
 });
