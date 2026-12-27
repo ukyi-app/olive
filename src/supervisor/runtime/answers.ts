@@ -28,7 +28,7 @@
 import { type Envelope, executorName, type RunStatus } from "../../contract/v1/index.ts";
 import type { Restorer } from "../../ledger/index.ts";
 import type { WithheldSource } from "../dispatch/assign-loop.ts";
-import { type Draft, sealDraft } from "../dispatch/envelopes.ts";
+import { ackDraft, type Draft, sealDraft } from "../dispatch/envelopes.ts";
 import { type HelloAnswerOutcome, type HelloConnectionTable, type HelloRetry, passHelloAnswer, retryHelloAnswer } from "../dispatch/hello-answers.ts";
 import type { Clock, Random, Signer } from "../dispatch/ports.ts";
 import {
@@ -44,6 +44,7 @@ import {
   type SentQuery,
 } from "../dispatch/receipts.ts";
 import { type StoppedAnswerBook, stoppedAnswersOf } from "../dispatch/result-check.ts";
+import type { TurnEnds, TurnEndTake } from "../dispatch/turn-ends.ts";
 import type { UnreceivedConfirm, UnreceivedEvidence, UnreceivedEvidenceRead, UnreceivedFull } from "../dispatch/unreceived.ts";
 import type { Delivered } from "../transport/server.ts";
 import type { Cycle } from "./cycle.ts";
@@ -83,6 +84,8 @@ export interface AnswerLinePorts {
   // 실행기의 failed_stopped 답을 결과 검사 박자에 넘기는 자리(D-147, result-check.ts의 StoppedAnswerBook). 처리기가 status_matched로 낸
   // 상태 보고에서 stoppedAnswersOf가 고른 것만 적는다. 빠지면 적지 않는다(결과 없음 판정이 없고 그 실행은 checking으로 자리를 쥔다).
   readonly stopped?: Pick<StoppedAnswerBook, "note">;
+  // 턴의 끝 보고를 두는 메모리. 빠지면 두지 않고 ack하지 않는다.
+  readonly turnEnds?: Pick<TurnEnds, "take">;
 }
 
 // 실행기마다 변경 번호·오염·마지막 반영 인사를 쥐는 장부. 프로세스에 하나를 만들어 그 프로세스의 답 줄마다 넘긴다.
@@ -168,6 +171,7 @@ export type AnswerNote =
   | { readonly kind: "backlog"; readonly executor: string; readonly outcome: BacklogOutcome }
   | { readonly kind: "hello"; readonly executor: string; readonly outcome: HelloAnswerOutcome }
   | { readonly kind: "ack"; readonly connection: number; readonly id: string; readonly result: AckOutcome | "seal_refused" | "seal_threw" }
+  | { readonly kind: "turn_end"; readonly connection: number; readonly result: TurnEndTake | "failed" }
   // 뜻밖의 예외. 그 뒤 맡기지 않을 실행기 집합은 known: false다.
   | { readonly kind: "fault"; readonly where: "deliver" | "drain" };
 
@@ -541,6 +545,22 @@ export function createAnswerLines(ports: AnswerLinePorts): AnswerLines {
     if (outcome.outcome === "ack") writeAck(forward.connection, outcome.ack, now);
   };
 
+  // 턴의 끝 보고. 장부·줄·증거·오염을 바꾸지 않고 메모리에 둔 뒤 ack한다. 계약의 ack는 재전송을 멈추라는 뜻뿐이라 장부에 적었다는 말이 아니다.
+  // 여기서 난 예외가 deliver에 닿으면 모든 실행기가 오염되므로 안에서 끝낸다. 두지 못했으면 ack가 없고 실행기가 다시 붙을 때 다시 보낸다.
+  const passTurnEnd = (connection: number, report: Parameters<TurnEnds["take"]>[0]): void => {
+    try {
+      const now = readNow();
+      const result = now === null ? "failed" : (ports.turnEnds?.take(report, now) ?? "failed");
+      note({ kind: "turn_end", connection, result });
+      const generation = stopGeneration();
+      if (now === null || generation === null || (result !== "kept" && result !== "duplicate")) return;
+      const drafted = ackDraft({ recipient: report.header.sender, stopGeneration: generation, ids: [report.body.report_id] }, ports.random);
+      if (drafted.ok) writeAck(connection, drafted.draft, now);
+    } catch {
+      note({ kind: "turn_end", connection, result: "failed" });
+    }
+  };
+
   // 밀린 사본만 다시 넘긴다. 남은 사본이 있으면 false. 줄의 상태를 먼저 옮기고 기록한다(기록기가 결과를 고쳐도 쥔 사본은 그대로다).
   const replay = (executorId: string, line: Line, now: number): boolean => {
     if (line.backlog.length === 0) return true;
@@ -846,6 +866,10 @@ export function createAnswerLines(ports: AnswerLinePorts): AnswerLines {
         return executorId;
       }
       case "forward": {
+        if (output.verified.action === "report_hook_event") {
+          passTurnEnd(output.connection, output.verified);
+          return null;
+        }
         const verified: unknown = output.verified;
         const header = isRecord(verified) ? verified.header : undefined;
         const sender = isRecord(header) ? header.sender : undefined;

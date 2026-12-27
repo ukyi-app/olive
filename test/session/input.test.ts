@@ -2335,57 +2335,6 @@ test("턴의 끝 보고(켬): 연결이 끊긴 사이의 실패는 다시 붙을
   expect(hookReports(f.r)).toEqual([]);
 }, 30_000);
 
-// 기대값의 근거: 보고를 받는 장부 쓰기가 실패하면 감독은 뒤에 온 답을 등록하지 못한다. 글의 답이 온 뒤에는 등록이 끝나 있다.
-test("턴의 끝 보고(켬): 제어가 맡은 실패 글이나 모델의 답이 감독의 답을 기다리는 동안에는 보고가 나가지 않고, 답이 온 뒤에 나간다", async () => {
-  for (const error of ["server_error", null] as const) {
-    const f = await failing(true);
-    await f.talk();
-    f.supervisor.outcome = null;
-    const answering = error === null ? f.reply("답") : null;
-    if (answering !== null) await until(() => f.letters.length === 1, 10_000);
-    await f.report(error);
-    await until(() => f.letters.length === 1, 10_000);
-    await Bun.sleep(100);
-    expect(hookReports(f.r)).toEqual([]);
-    f.letters[0]!.answer("ok");
-    await answering;
-    await until(() => hookReports(f.r).length === 1, 10_000);
-    expect(hookReports(f.r)[0]!.body.error).toBe(error);
-    expect(f.letters).toHaveLength(1);
-  }
-}, 60_000);
-
-test("턴의 끝 보고(켬): 다시 붙어도 싣지 못한 실패 글과 도는 말의 글이 먼저이고, 확인받지 못한 앞 보고도 그 뒤에 다시 간다", async () => {
-  const f = await failing(true);
-  const errors = () => hookReports(f.r).map(({ body }) => body.error);
-  await f.talk();
-  await f.r.cut();
-  await f.report("server_error");
-  await until(() => f.r.logs.some((line) => line.endsWith("답을 받지 못했다(supervisor_unavailable)")), 10_000);
-  f.supervisor.outcome = null;
-  await f.r.rejoin();
-  await f.lapse((ms) => ms === OWED_RETRY_MS);
-  await until(() => f.letters.length === 1, 10_000);
-  await Bun.sleep(100);
-  expect(errors()).toEqual([]);
-  f.letters[0]!.answer("ok");
-  await until(() => errors().length === 1, 10_000);
-
-  // 앞 보고를 확인받지 못한 채 다음 말의 턴이 도는 사이에 다시 붙는다.
-  await f.talk();
-  await f.r.cut();
-  await f.r.rejoin();
-  await Bun.sleep(100);
-  expect(errors()).toEqual([]);
-  await f.report("overloaded");
-  await until(() => f.letters.length === 2, 10_000);
-  await Bun.sleep(100);
-  expect(errors()).toEqual([]);
-  f.letters[1]!.answer("ok");
-  await until(() => errors().length === 2, 10_000);
-  expect(errors()).toEqual(["server_error", "overloaded"]);
-}, 60_000);
-
 test("턴의 끝 보고(켬): 끊긴 사이의 보고가 상한을 넘으면 오래된 것부터 버리고 버릴 때마다 정한 글 한 줄을 남긴다", async () => {
   const r = await boot(fakeBody().port, await prepared(), { turnReports: true });
   const runId = await startRun(r);

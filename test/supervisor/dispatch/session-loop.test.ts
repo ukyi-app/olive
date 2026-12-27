@@ -9,7 +9,6 @@ import type { SendOutcome } from "../../../src/supervisor/dispatch/ports.ts";
 import { limits } from "../../../src/contract/v1/index.ts";
 import { SESSION_START_TIMING } from "../../../src/session/config.ts";
 import {
-  HOOK_SETTLES_MAX,
   rotationBoundaryAt,
   SESSION_ACCEPTED_START_MS,
   SESSION_ACCEPTED_STOP_AFTER_MS,
@@ -22,19 +21,15 @@ import {
 import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, session, takeoverInput, tempPath } from "../../ledger/helpers.ts";
 
 const keys = generateKeyPairSync("ed25519");
-// 감독의 박자 기한(src/main/supervisor.ts의 TIMING.beatWaitMs)과 같은 값.
-const BEAT_WAIT_MS = 5_000;
 const POLICY: SessionLoopPolicy = { executorId: SESSION_EXECUTOR, account: { account: "acct-a", method: "subscription" }, policyRevision: "policy-1", deadlineMs: 600_000 };
 const CREDENTIAL = { account: "acct-a", method: "subscription", revision: "cred-3", digest: digest("credential bytes") };
 
-// commitMs: 장부 커밋 하나가 쓰는 시간. 주면 박자 유효 문은 spent가 박자 기한(5초)을 넘기 전까지만 열려 있다.
-function world(path = tempPath(), commitMs = 0) {
-  const beat = { spent: 0 };
+function world(path = tempPath()) {
   let at = NOW;
   let linked = true;
   let outcome: SendOutcome = "sent";
   const sent: Envelope[] = [];
-  const ledger: Ledger = ready(open(path, { clock: () => at, faults: { at: (point) => void (point.endsWith(":before_commit") && (beat.spent += commitMs)) } }));
+  const ledger: Ledger = ready(open(path, { clock: () => at }));
   const ports: SessionLoopPorts = {
     ledger,
     intake: {
@@ -59,11 +54,9 @@ function world(path = tempPath(), commitMs = 0) {
         return outcome;
       },
     },
-    beatValid: () => beat.spent < BEAT_WAIT_MS,
   };
   return {
     path,
-    beat,
     ledger,
     ports,
     sent,
@@ -493,72 +486,6 @@ test("깨짐 보고: 정지를 적지 못하면 보고를 마치지 않고 남�
   expect(pendingBroken(w)).toEqual([reportId]);
   (w.ports as { random: unknown }).random = random;
   expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "broken_report", outcome: "stop_sent" }], settles: [{ reportId, outcome: "settled" }] });
-});
-
-// 세션 실행기의 턴 끝 보고를 영수증 처리기와 같은 쓰기로 적는다.
-function hookReport(w: World, runId: string, stopFailure: "rate_limit" | null = "rate_limit") {
-  const reportId = id();
-  const run = (w.ledger.getRun(runId) as { value: { runGeneration: number; executorId: string } }).value;
-  const signal = { kind: "hook" as const, event: stopFailure === null ? ("Stop" as const) : ("StopFailure" as const), sessionId: runId, turnId: id(), stopFailure, observedAt: NOW };
-  must(w.ledger.recordReport({ reportId, action: "report_hook_event", runId, bodyDigest: digest(`hook:${reportId}`), storedRef: null, resultDigest: null, signal, now: NOW }, { sender: run.executorId, runGeneration: run.runGeneration }));
-  return reportId;
-}
-const pendingHooks = (w: World) => (w.ledger.pendingReports() as { value: { action: string }[] }).value.filter((r) => r.action === "report_hook_event").length;
-
-test("훅 보고: 도는 세션의 것은 정지 없이 마치고, 적힌 이름은 장부에 남는다", async () => {
-  const w = world();
-  const runId = await runningSession(w);
-  const reportId = hookReport(w, runId);
-  expect(await w.tick()).toEqual({ kind: "idle", reason: "session_live", runId });
-  expect(pendingHooks(w)).toBe(0);
-  expect(stopReasons(w)).toEqual([]);
-  const evidence = w.ledger.sessionEvidence({ executorId: SESSION_EXECUTOR, previousRunId: null });
-  if (!evidence.known) throw new Error("증거를 읽지 못함");
-  expect(evidence.value.reports).toMatchObject([{ reportId, settled: true, signal: { event: "StopFailure", stopFailure: "rate_limit" } }]);
-});
-
-test("훅 보고: 많이 쌓였고 장부의 커밋이 느려도 한 박자는 커밋 하나만 더 쓰고, 정지와 시작을 적는 박자는 훅 보고를 다음으로 넘긴다", async () => {
-  const w = world(tempPath(), 50);
-  const first = await runningSession(w);
-  const total = 2 * HOOK_SETTLES_MAX + 1;
-  for (let n = 0; n < total; n += 1) hookReport(w, first, n % 2 === 0 ? "rate_limit" : null);
-  // 박자마다 쓴 시간을 새로 잰다.
-  const tick = async () => {
-    w.beat.spent = 0;
-    return [await w.tick(), w.beat.spent, pendingHooks(w)] as const;
-  };
-  expect(await tick()).toEqual([{ kind: "idle", reason: "session_live", runId: first }, 50, HOOK_SETTLES_MAX + 1]);
-  w.setTime(BOUNDARY + WAIT);
-  expect(await tick()).toEqual([expect.objectContaining({ kind: "stopped", stops: [expect.objectContaining({ cause: "daily_rotation", outcome: "stop_sent" })] }), 50, HOOK_SETTLES_MAX + 1]);
-  handover(w, first);
-  const [started, , left] = await tick();
-  expect(started).toMatchObject({ kind: "started", start: { kind: "sent", generation: 2 } });
-  expect(left).toBe(HOOK_SETTLES_MAX + 1);
-  expect(await tick()).toEqual([expect.objectContaining({ kind: "idle" }), 50, 1]);
-});
-
-test("훅 보고: 마치는 쓰기가 실패하거나 박자의 기한이 지났으면 남기고, 그 박자의 결과와 다음 정지는 그대로다", async () => {
-  for (const broken of [false, true]) {
-    const w = world();
-    const first = await runningSession(w);
-    hookReport(w, first);
-    if (broken) (w.ports as { ledger: unknown }).ledger = new Proxy(w.ledger, { get: (target, key) => (key === "settleHookReports" ? () => { throw new Error("장부 쓰기 실패"); } : typeof Reflect.get(target, key) === "function" ? Reflect.get(target, key).bind(target) : Reflect.get(target, key)) });
-    else w.beat.spent = BEAT_WAIT_MS;
-    expect(await w.tick()).toEqual({ kind: "idle", reason: "session_live", runId: first });
-    expect(pendingHooks(w)).toBe(1);
-    w.beat.spent = 0;
-    w.setTime(BOUNDARY + WAIT);
-    expect(await w.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "daily_rotation", outcome: "stop_sent" }] });
-  }
-});
-
-test("훅 보고: 저장소가 바뀌어 다른 이름이 된 앞 실행기의 것도 마친다", async () => {
-  const w = world();
-  const first = await runningSession(w);
-  hookReport(w, first);
-  const next = { ...POLICY, executorId: `${SESSION_EXECUTOR.slice(0, SESSION_EXECUTOR.lastIndexOf("/"))}/${id()}` };
-  expect(await sessionTick(w.ports, next, NOW)).toMatchObject({ kind: "held", reason: "slot_other_executor" });
-  expect(pendingHooks(w)).toBe(0);
 });
 
 // 접수됐지만 시작되지 않은 세션 실행의 시한. 기대 시각은 세션 실행기의 상한(src/session/config.ts SESSION_START_TIMING)과 계약의

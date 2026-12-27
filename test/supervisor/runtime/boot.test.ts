@@ -155,6 +155,9 @@ describe("같은 객체(S1~S9)", () => {
     // nonce는 장부의 기록으로 한 번만 성공한다(S36).
     expect(options.nonces.consume(EXECUTOR, "a".repeat(32), WALL)).toBe(true);
     expect(options.nonces.consume(EXECUTOR, "a".repeat(32), WALL)).toBe(false);
+    // 턴의 끝 보고의 nonce는 장부가 아닌 저장소다: 한쪽에 쓴 nonce를 다른 쪽이 모른다.
+    expect(options.turnEndNonces!.consume(EXECUTOR, "a".repeat(32), WALL)).toBe(true);
+    expect(options.turnEndNonces!.consume(EXECUTOR, "a".repeat(32), WALL)).toBe(false);
     await running.stop();
   });
 

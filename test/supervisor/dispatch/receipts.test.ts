@@ -24,7 +24,7 @@ import {
   type ReceiptOutcome,
   type SentQuery,
 } from "../../../src/supervisor/dispatch/receipts.ts";
-import { digest, id, must, NOW, open, ready, SESSION_EXECUTOR, session, startedWorker, tempPath, WORKER_EXECUTOR } from "../../ledger/helpers.ts";
+import { digest, id, NOW, open, SESSION_EXECUTOR, startedWorker, tempPath, WORKER_EXECUTOR } from "../../ledger/helpers.ts";
 
 // 실행기 이름·키·실행 줄은 이 시험이 지어 넣는 자료다. 키는 실행마다 새로 만든다.
 // WORKER_EXECUTOR는 장부 도우미가 실행 줄의 지정 실행기로 적는 이름이고, OTHER는 같은 역할의 다른 인스턴스다.
@@ -204,7 +204,6 @@ describe("보장 1: from은 검증된 머리에서만 온다", () => {
       await verified("receipt_cleaned", WORKER_EXECUTOR, { receipt_id: id(), run_id: runId, instruction_request_id: id(), cleaned_at: NOW }, 4, gen),
       await verified("receipt_session_takeover", SESSION_EXECUTOR, { receipt_id: id(), previous_run_id: runId, new_generation_marker_digest: marker, start_permit_id: id(), taken_over_at: NOW }, 4, gen),
       await verified("report_session_broken", SESSION_EXECUTOR, { report_id: id(), run_id: runId, cause: "relay_lost", generation_marker_digest: marker, observed_at: NOW }, 4, gen),
-      await verified("report_hook_event", SESSION_EXECUTOR, { report_id: id(), run_id: runId, session_id: id(), prompt_id: id(), event: "Stop", error: null, observed_at: NOW }, 4, gen),
     ];
     for (const v of cases) {
       const spy = spyLedger();
@@ -422,35 +421,6 @@ describe("보장 4: 결과 보고는 보관 포트 없이 받지 않는다(보�
     expect(spy.calls).toHaveLength(0);
   });
 
-  test("결과 본문이 없는 훅 보고는 signal과 함께 recordReport로 가고 ack가 나간다(실제 장부)", async () => {
-    const ledger = ready(open(tempPath()));
-    const admitted = must(ledger.admitRun(session()));
-    const reportId = id();
-    const sessionId = id();
-    const promptId = id();
-    const v = await verified(
-      "report_hook_event",
-      SESSION_EXECUTOR,
-      { report_id: reportId, run_id: admitted.run.runId, session_id: sessionId, prompt_id: promptId, event: "StopFailure", error: "rate_limit", observed_at: NOW - 10 },
-      1,
-      (runId) => ledger.runGeneration(runId),
-    );
-    expectAck(handleForward(forward(v), { ledger, random: fakeRandom() }), reportId, SESSION_EXECUTOR, "new");
-    expect(ledger.pendingReports()).toEqual({
-      known: true,
-      value: [
-        {
-          reportId,
-          action: "report_hook_event",
-          runId: admitted.run.runId,
-          storedRef: null,
-          resultDigest: null,
-          signal: { kind: "hook", event: "StopFailure", sessionId, turnId: promptId, stopFailure: "rate_limit", observedAt: NOW - 10 },
-        },
-      ],
-    });
-  });
-
   test("세션 깨짐 보고는 원인·표식 digest를 signal로 옮긴다(가짜 장부)", async () => {
     const marker = digest("marker");
     const v = await verified("report_session_broken", SESSION_EXECUTOR, { report_id: id(), run_id: id(), cause: "main_exited", generation_marker_digest: marker, observed_at: NOW }, 1, () => 1);
@@ -628,6 +598,7 @@ describe("동작별 처리 표와 구별된 거절", () => {
     expect(handleForward(forward(as("receipt_eaten")), { ledger: untouchable, random: fakeRandom() })).toEqual({ outcome: "rejected", reason: "unknown_action" });
     expect(handleForward(forward(as("hello")), { ledger: untouchable, random: fakeRandom() })).toEqual({ outcome: "rejected", reason: "connection_layer" });
     expect(handleForward(forward(as("stop_sync_request")), { ledger: untouchable, random: fakeRandom() })).toEqual({ outcome: "rejected", reason: "connection_layer" });
+    expect(handleForward(forward(as("report_hook_event")), { ledger: untouchable, random: fakeRandom() })).toEqual({ outcome: "rejected", reason: "memory_only" });
   });
 
   test("꼴이 틀린 본문·입력은 예외가 아니라 구별된 거절이고 장부를 부르지 않는다", async () => {

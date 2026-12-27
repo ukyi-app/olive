@@ -23,6 +23,7 @@ import { createSessionInput } from "../../../src/supervisor/dispatch/session-inp
 import { createToolCalls } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { resultCheckTick } from "../../../src/supervisor/dispatch/result-check.ts";
+import { createTurnEnds, type TurnEnds } from "../../../src/supervisor/dispatch/turn-ends.ts";
 import { unreceivedTick } from "../../../src/supervisor/dispatch/unreceived.ts";
 import { createIssuance, type IssuancePorts } from "../../../src/supervisor/runtime/issuance.ts";
 import { createAnswerLines } from "../../../src/supervisor/runtime/answers.ts";
@@ -150,6 +151,7 @@ export interface Captured {
   issuance?: { value: ReturnType<typeof createIssuance>; ports: IssuancePorts };
   sink?: { value: ReturnType<typeof createWireSink>; ports: WireSinkPorts };
   lines?: { value: AnswerLines; ports: AnswerLinePorts };
+  turnEnds?: TurnEnds;
   // 박자마다 마지막으로 넘긴 포트 묶음(박자 유효 문의 같은 객체 단언).
   beatPorts?: Partial<Record<"linkLoss" | "resultCheck" | "life" | "resend" | "unreceived" | "assign" | "session", { readonly beatValid?: () => boolean }>>;
   // 세션 박자를 부른 횟수. 세션 대상이 없는 설정(이 세계의 기본)에서는 0이어야 한다.
@@ -197,6 +199,7 @@ export function capturingMakers(captured: Captured, trace: Trace, over: Partial<
       captured.sink = { value, ports };
       return value;
     },
+    turnEnds: (since) => (captured.turnEnds = createTurnEnds(since)),
     lines: (ports) => {
       trace.push("lines");
       const real = createAnswerLines(ports);

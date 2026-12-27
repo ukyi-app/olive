@@ -15,6 +15,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { CONNECTOR_WATCH } from "../../src/body/config.ts";
+import { limits } from "../../src/contract/v1/index.ts";
 import { assembleCandidate, type CandidateChunkReply } from "../../src/contract/v2/index.ts";
 import { fakeHcFiles, startOf } from "../session/fake-body.ts";
 import { writeNetDir } from "../session/proc-net-fixture.ts";
@@ -221,6 +222,18 @@ const goodTurn = (text: string) => {
   const prompt_id = `g${++turns}`;
   return [["turn_start", { prompt_id }], ["request_reply", { text }], ["turn_end", { event: "Stop", prompt_id, stop_hook_active: "false" }]];
 };
+// 감독의 메모리에 있는 턴의 끝(받은 차례). 장부에는 한 줄도 없어야 한다.
+function turnEnds(sup: Awaited<ReturnType<typeof supervisor>>) {
+  const runs = sup.ledger.listRuns();
+  if (!runs.known) throw new Error("실행을 읽지 못함");
+  for (const executorId of new Set(runs.value.map((run) => run.executorId))) {
+    const read = sup.ledger.sessionEvidence({ executorId, previousRunId: null });
+    if (!read.known) throw new Error("장부의 보고를 읽지 못함");
+    expect(read.value.reports.filter((report) => report.signal?.kind === "hook")).toEqual([]);
+  }
+  return runs.value.flatMap((run) => sup.turnEnds.recent(run.runId).ends).sort((a, b) => a.receivedAt - b.receivedAt);
+}
+// on이면 감독이 뜬 뒤 시계 차이만큼 지난 세션을 낸다. 그 안에 발행된 턴의 끝은 감독이 두지 않는다(turn-ends.ts).
 async function podSession(turnReports: string | null = null) {
   const w = world();
   w.turnReports = turnReports;
@@ -229,6 +242,7 @@ async function podSession(turnReports: string | null = null) {
   const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim());
   const pod = sessionPod(w, sup.port);
   await running(sup);
+  if (turnReports === "on") await Bun.sleep(limits.CLOCK_SKEW_MS);
   // 낸 말 하나와 그 말에 나간 글.
   const say = async (calls: unknown[][]) => {
     const input = await sup.front.submit(calls);
@@ -236,13 +250,7 @@ async function podSession(turnReports: string | null = null) {
     const output = sup.front.received.all().find((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === input.jobId)!;
     return { ...input, text: await sup.front.textIn(output) };
   };
-  const executorId = `executor/session/0/${readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim()}`;
-  // 감독의 장부에 적힌 턴의 끝(받은 차례).
-  const ends = () => {
-    const read = sup.ledger.sessionEvidence({ executorId, previousRunId: null });
-    if (!read.known) throw new Error("장부의 보고를 읽지 못함");
-    return read.value.reports.flatMap((r) => (r.signal?.kind === "hook" ? [{ id: r.reportId, settled: r.settled, event: r.signal.event, error: r.signal.stopFailure, turn: r.signal.turnId }] : []));
-  };
+  const ends = () => turnEnds(sup);
   return { w, sup, pod, say, ends, sessions: () => beats(sup, "sent").length };
 }
 
@@ -425,20 +433,19 @@ for (const [what, error, expected] of [
   ["정책 거절", "oauth_org_not_allowed", "oauth_org_not_allowed"],
   ["모르는 실패", "brand_new_error", "unknown"],
 ] as const) {
-  test(`턴의 끝 보고(켬): ${what}로 끝난 턴이 감독의 장부에 한 줄로 적히고 마친 것으로 닫힌다`, async () => {
+  test(`턴의 끝 보고(켬): ${what}로 끝난 턴이 감독의 메모리에 한 번 남고 장부에는 적히지 않는다`, async () => {
     const s = await podSession("on");
     await s.say(goodTurn("앞의 성공"));
     const turn = randomUUID();
     const failed = await s.say([["turn_start", { prompt_id: turn }], ["turn_end", { event: "StopFailure", prompt_id: turn, error }]]);
-    await until(() => s.ends().filter((e) => e.settled).length === 2, "장부에 적히고 마친 보고");
+    await until(() => s.ends().length === 2, "감독이 둔 보고");
     // 새로 뜬 실행기는 앞의 끝을 모르므로 첫 성공도 한 번 낸다.
-    expect(s.ends()).toMatchObject([{ settled: true, event: "Stop", error: null }, { settled: true, event: "StopFailure", error: expected, turn }]);
-    expect(s.sup.ledger.pendingReports()).toEqual({ known: true, value: [] });
+    expect(s.ends()).toMatchObject([{ event: "Stop", error: null }, { event: "StopFailure", error: expected, turnId: turn }]);
     expect(replies(s.sup, failed.jobId)).toBe(1);
   }, 60_000);
 }
 
-test("턴의 끝 보고(켬): 서버 오류마다 한 줄, 성공은 실패 뒤 한 번만 적히고, 끊긴 사이의 보고도 다시 붙으면 한 줄이고, 다시 떠도 연결이 끊기지 않는다", async () => {
+test("턴의 끝 보고(켬): 서버 오류마다 하나, 성공은 실패 뒤 한 번만 남고, 끊긴 사이의 보고도 다시 붙으면 하나이고, 다시 떠도 연결이 끊기지 않는다", async () => {
   const w = world();
   w.turnReports = "on";
   const probe = sessionExecutor(w, 9);
@@ -451,14 +458,11 @@ test("턴의 끝 보고(켬): 서버 오류마다 한 줄, 성공은 실패 뒤 
   const body = bodyInit(w);
   const exec = sessionExecutor(w, port);
   await running(sup);
-  const ends = () => {
-    const read = sup.ledger.sessionEvidence({ executorId: `executor/session/0/${storeId}`, previousRunId: null });
-    if (!read.known) throw new Error("장부의 보고를 읽지 못함");
-    return read.value.reports.flatMap((r) => (r.signal?.kind === "hook" ? [[r.signal.event as string, r.signal.stopFailure as string | null, r.settled]] : []));
-  };
+  await Bun.sleep(limits.CLOCK_SKEW_MS);
+  const ends = () => turnEnds(sup).map((end) => [end.event as string, end.error as string | null]);
   for (const calls of [failedTurn("server_error"), failedTurn("overloaded"), goodTurn("하나"), goodTurn("둘")]) await answered(sup, (await sup.front.submit(calls)).jobId);
-  const three = [["StopFailure", "server_error", true], ["StopFailure", "overloaded", true], ["Stop", null, true]];
-  await until(() => ends().filter((e) => e[2]).length === 3, "앞의 세 보고");
+  const three = [["StopFailure", "server_error"], ["StopFailure", "overloaded"], ["Stop", null]];
+  await until(() => ends().length === 3, "앞의 세 보고");
   expect(ends()).toEqual(three);
 
   // 답은 냈고 턴은 아직 도는 사이에 끊긴다. 끝은 끊긴 채로 온다.
@@ -470,8 +474,8 @@ test("턴의 끝 보고(켬): 서버 오류마다 한 줄, 성공은 실패 뒤 
   await until(() => modelResults(w).some((r) => r.source === "plan" && r.name === "turn_end"), "끊긴 사이에 끝난 턴");
   expect(ends()).toEqual(three);
   relay.target.port = sup.port;
-  const four = [...three, ["StopFailure", "server_error", true]];
-  await until(() => ends().filter((e) => e[2]).length === 4, "다시 붙은 뒤의 보고", 25_000);
+  const four = [...three, ["StopFailure", "server_error"]];
+  await until(() => ends().length === 4, "다시 붙은 뒤의 보고", 25_000);
   expect(ends()).toEqual(four);
 
   // 보고를 파일에서 다시 읽으면 어긋난 한 줄이 연결마다 거절되어 세션이 열리지 않는다. 저장소에 그런 파일이 있어도 새 세션이 열리고 말에 답한다.
@@ -487,28 +491,24 @@ test("턴의 끝 보고(켬): 서버 오류마다 한 줄, 성공은 실패 뒤 
   sessionPod({ ...w, podUid: randomUUID() }, port);
   await until(() => beats(sup, "sent").length === 2, "새 세션의 session_start", 25_000);
   for (const text of ["새 세션 하나", "새 세션 둘"]) await answered(sup, (await sup.front.submit(goodTurn(text))).jobId);
-  await until(() => ends().filter((e) => e[2]).length === 5, "새 세션의 첫 성공");
-  expect(ends()).toEqual([...four, ["Stop", null, true]]);
-  expect(sup.ledger.pendingReports()).toEqual({ known: true, value: [] });
+  await until(() => ends().length === 5, "새 세션의 첫 성공");
+  expect(ends()).toEqual([...four, ["Stop", null]]);
 }, 120_000);
 
-// 연결기가 턴의 시작을 보지 못한 실패라 글은 제어가 낸다. 장부가 고장 나면 감독은 그 뒤의 답을 등록하지 않고, 이미 넣은 말은 다시 보내지 않는다.
-for (const [what, point] of [["받는", "report"], ["마치는", "hook_settle"]] as const) {
-  test(`턴의 끝 보고(켬): 보고를 ${what} 커밋이 실패해 장부가 고장 나도 제어가 맡은 실패 안내는 그 전에 한 번 나간다`, async () => {
-    const s = await podSession("on");
-    s.w.failCommit = point;
-    const input = await s.sup.front.submit([["turn_end", { event: "StopFailure", prompt_id: randomUUID(), error: "server_error" }]]);
-    // 고장이 실제로 났다는 근거: 장부를 못 쓰는 감독은 96으로 끝난다.
-    expect(await s.sup.done).toBe(96);
-    const outputs = s.sup.front.received.all().filter((e) => e.header.action === "reply_candidate");
-    expect(outputs.map((e) => (e.body as { input_job_id?: unknown }).input_job_id)).toEqual([input.jobId]);
-    // 박자가 늦게 돌면 뒤에 등록한 안내도 나간다. 차례로 본다.
-    expect(s.w.commits.filter((name) => ["frontdoor_output", "report", "hook_settle"].includes(name)).slice(0, 2)).toEqual(["frontdoor_output", "report"]);
-  }, 60_000);
-}
+// 같은 세션이 이어지는 실패만 쓴다. 새 세션을 여는 실패는 깨짐 보고를 같은 이름의 커밋으로 적어, 그 보고의 실패와 섞인다.
+test("턴의 끝 보고(켬): 보고를 받거나 마치는 이름의 커밋이 모두 실패해도 안내와 뒤의 답이 나가고 감독이 끝나지 않는다", async () => {
+  const s = await podSession("on");
+  s.w.failCommits.push("report", "hook_settle");
+  for (const error of ["server_error", "overloaded"]) expect((await s.say(failedTurn(error))).text).toStartWith("지금은 답하지 못했어요.");
+  await until(() => s.ends().length === 2, "감독이 둔 보고");
+  expect((await s.say(goodTurn("다음 말"))).text).toBe("다음 말");
+  await until(() => s.ends().length === 3, "회복의 보고");
+  expect(s.w.commits.filter((name) => s.w.failCommits.includes(name))).toEqual([]);
+  expect(s.sup.ledger.intakeOpen()).toBe(true);
+}, 60_000);
 
 for (const value of [null, "off"]) {
-  test(`턴의 끝 보고(끔, 값 ${value}): 실패와 그 뒤의 성공이 감독의 장부에 한 줄도 남지 않는다`, async () => {
+  test(`턴의 끝 보고(끔, 값 ${value}): 실패와 그 뒤의 성공이 감독의 장부에도 메모리에도 남지 않는다`, async () => {
     const s = await podSession(value);
     for (const calls of [failedTurn("server_error"), goodTurn("회복"), failedTurn("rate_limit")]) await s.say(calls);
     await s.say(goodTurn("닿지 않는 말"));

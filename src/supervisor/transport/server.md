@@ -105,6 +105,7 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 | `restorer` | `() => StopGenerationSource` | `check`·`step`마다 부르는 순간의 복원기(`closed`를 넣을 때는 읽지 않는다). `recognized`는 부를 때마다 읽는다. `writeFrame`은 인정을 볼 때 한 번 읽고, `lastCheck`가 쓴다고 답한 뒤 연결이 열려 있고 처음 객체의 세대로 여전히 인정될 때만 한 번 더 읽어(재확인의 마지막 외부 읽기) 두 객체가 같아야 쓴다(위 "틀 쓰기 면" 2). 읽힌 순간 게시된 객체를 돌려줘야 한다. 던지면 세대를 모르는 복원기(`stopGeneration() === null`)로 넘긴다(인정되는 연결이 없다) |
 | `runGeneration` | `(runId) => number \| undefined` | `check`(hello·status_report의 실행 세대 대조) |
 | `nonces` | `NonceStore` | `check`. 던지거나 거절된 약속이면 그 연결을 `check_failed`로 닫는다 |
+| `turnEndNonces`(선택) | `NonceStore` | `report_hook_event`의 `check`. 메모리 저장소다: 장부에 적다 실패하면 접수가 닫힌다. 다시 뜨면 비므로 앞 감독이 받은 봉투는 `dispatch/turn-ends.ts`가 발행 시각으로 가른다. 없으면 `nonces`를 쓴다 |
 | `reply` | `ReplyTools` | `step`(맞춤 답 서명, 요청 ID, nonce) |
 | `settings` | `ConnectionSettings` | `Connections.start`에 그대로(동시 연결 상한, 재접속 제한, hello 대기) |
 | `deliver` | `(Delivered) => void` | 아래 표. 던지면 그 연결을 `deliver_failed`로 닫고, 같은 출력 묶음에서 그 연결의 남은 `occupancy`·`candidate`·`forward`는 넘기지 않는다(닫힘의 `withdrawn`과 다른 연결의 출력은 넘긴다) |
@@ -272,7 +273,7 @@ TLS는 맺을 때만 상대 인증서의 기간을 본다. 맺은 연결은 그 
 - **외부 nonce 저장소의 완료·취소를 조립에서 다룬다.** 서버를 닫는 시점에 이미 저장소를 기다리는 검증은 남을 수 있다(`close()`는 진행 중인 검증을 취소하거나 기다리지 않는다. 늦게 끝난 결과는 `late_dropped`로 버린다).
 - **`deliver`는 던지지 않는다.** 던지면 그 연결이 닫힌다. `forward`는 `handleForward`로, `occupancy`(`full`)는 `passHelloAnswer`로 잇는다. 후보 표시는 실행 권한을 주지 않는다.
 - **서버를 새로 시작하면 연결 번호가 1부터다.** 연결 번호로 묶은 기다리는 조회·밀린 사본은 서버 객체와 함께 버린다.
-- **`nonces`는 동시에 불려도, 재시작을 지나도 한 번만 성공한다.** `reply`의 요청 ID·nonce는 암호학적 난수이고 `seal`은 키를 내주지 않는다(계약 v1 구현 인수 조건 2).
+- **`nonces`는 동시에 불려도, 재시작을 지나도 한 번만 성공한다.** `turnEndNonces`는 재시작을 지나지 못하므로 받는 쪽이 앞 감독의 봉투를 버린다. `reply`의 요청 ID·nonce는 암호학적 난수이고 `seal`은 키를 내주지 않는다(계약 v1 구현 인수 조건 2).
 - **`reloadMaterial`을 주기로 부르고 세 파일을 한 벌로 넘긴다.** 서버에는 타이머가 없다. 부르지 않으면 자기 재료는 시작 때의 것이고 좁아진 신뢰 묶음도 맺은 연결에 적용되지 않는다. 파일을 읽지 못하면 부르지 않는다(빈 글자를 넘기면 `rejected`로 끝나지만 경보의 사유가 읽기 실패와 갈리지 않는다). 감독 조립은 60초마다 부른다(`src/supervisor/runtime/boot.md` 정한 것 11).
 - **`tick()`의 주기가 만료 뒤 남는 시간의 상한이다.** `writeFrame`·`recognized`는 시계를 읽지 않으므로 만료 정각 뒤 첫 박자(또는 그 연결에 바이트가 온 때)까지 그 연결에 지시·값 틀을 쓸 수 있다.
 - **키 유출 때의 순서(정지 → 폐기 판 → `registry().readout().revision` 대조 → 옛 연결 차단 확인 → 풀기)는 런북의 일이다.** 이 서버는 `applyRegistry`가 돌아오기 전에 믿지 않는 연결을 닫는다.

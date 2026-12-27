@@ -8,7 +8,6 @@
 // - ack: 그 id의 사건을 다시 보내지 않게 표시한다. 기다리던 보고(rule_missing)가 확인되면 onAcked로 알린다.
 // - 턴의 끝(turnEnded): 감독이 계정 상태를 짐작하는 신호라 메모리에만 두고, 받음 확인이 올 때까지 연결마다 다시 보낸다. 저장소에 적으면 그
 //   쓰기가 영수증과 정지의 쓰기를 늦추고, 어긋난 파일 하나가 재연결마다 거절된다. 프로세스가 끝나면 보내지 못한 것은 잃는다.
-//   보내는 곳은 sendTurnEnds 하나이고 mayReport가 참일 때만 보낸다: 감독이 이 보고를 적다 장부가 고장 나면 뒤에 온 답 글을 등록하지 못한다.
 // - session_start: 본체 포트(options.start)가 있으면 SessionStarter(src/session/start.ts)가 처리한다. 없으면 기록 한 줄만 남긴다.
 //   인사의 runs는 지금 세대에 접수하고 정지를 받지 않은 실행이다(본체가 떴으면 running, 그 전이면 preparing).
 // - 다른 지시는 기록 한 줄만 남기고 처리하지 않는다(run_renew·status_query는 뒤 조각).
@@ -54,8 +53,6 @@ export interface SessionPeerOptions {
   readonly onRestart: (reason: string) => void;
   // 받음 확인이 온 사건 ID들(저장소에 표시한 뒤).
   readonly onAcked?: (ids: readonly string[]) => void;
-  // 턴의 끝을 지금 보내도 되는가. 없으면 늘 된다.
-  readonly mayReport?: () => boolean;
   // session_start를 처리할 재료. 없으면 session_start는 기록 한 줄만 남긴다.
   readonly start?: Pick<SessionStarterOptions, "bodyPort" | "credentials" | "timing" | "setTimer">;
 }
@@ -79,8 +76,7 @@ export class SessionPeer implements LinkPeer {
   private incoming: unknown = undefined;
   // 정지는 하나씩 처리한다: 같은 요청의 두 봉투가 겹쳐 와도 영수증을 하나만 만든다.
   private stops: Promise<void> = Promise.resolve();
-  // sent는 마지막으로 보낸 연결이다.
-  private turnEnds: { readonly body: Bodies["report_hook_event"]; readonly generation: number; sent: number | null }[] = [];
+  private turnEnds: { readonly body: Bodies["report_hook_event"]; readonly generation: number }[] = [];
   // 새로 뜬 실행기는 앞의 끝을 모르므로 실패로 두고 첫 성공을 한 번 보낸다: 풀린 계정이 잠긴 채로 남는 쪽보다 낫다.
   private lastTurnFailed = true;
 
@@ -172,21 +168,10 @@ export class SessionPeer implements LinkPeer {
 
   resendUnacked(): void {
     for (const event of this.options.store.unacked()) this.emit(this.sealEvent(event), null);
-    this.sendTurnEnds();
+    for (const { body, generation } of this.turnEnds) this.emit(this.seal("report_hook_event", body, generation), null);
   }
 
-  // 지금 연결에 아직 보내지 않은 턴의 끝을 보낸다. mayReport가 거짓이면 두고, 참이 될 수 있는 때마다 조립이 다시 부른다.
-  sendTurnEnds(): void {
-    const epoch = this.outlet.epoch();
-    if (epoch === null || this.options.mayReport?.() === false) return;
-    for (const end of this.turnEnds) {
-      if (end.sent === epoch) continue;
-      end.sent = epoch;
-      this.emit(this.seal("report_hook_event", end.body, end.generation), epoch);
-    }
-  }
-
-  // 끝난 턴 하나를 감독에 보낼 것으로 쥔다(보내기는 sendTurnEnds). 실패(error)는 늘, 성공(null)은 앞의 끝이 실패일 때만 쥔다.
+  // 끝난 턴 하나를 감독에 알린다. 실패(error)는 늘, 성공(null)은 앞의 끝이 실패일 때만 보낸다.
   // 계약의 두 식별자는 비울 수 없는 UUID다. 세션 실행기는 감독의 세션 ID도 Claude Code의 세션 ID도 받지 않으므로, 세션마다 하나인 실행 ID를
   // session_id에 싣는다. 턴의 식별자를 모르거나 UUID가 아니면 보고 자신의 ID를 prompt_id에 실어 어느 턴도 가리키지 않게 한다.
   turnEnded(runId: string, turn: string | null, error: StopFailure | null): void {
@@ -203,9 +188,10 @@ export class SessionPeer implements LinkPeer {
       observed_at: this.options.now(),
     };
     // 봉하기가 계약의 꼴을 본다. 틀리면 여기서 던져, 재연결마다 봉하지 못할 보고를 쥐지 않는다.
-    this.seal("report_hook_event", body, generation);
+    const envelope = this.seal("report_hook_event", body, generation);
     this.lastTurnFailed = error !== null;
-    this.turnEnds.push({ body, generation, sent: null });
+    this.turnEnds.push({ body, generation });
+    this.emit(envelope, null);
     if (this.turnEnds.length <= TURN_ENDS_MAX) return;
     this.turnEnds.shift();
     this.options.log(TURN_END_DROPPED);
@@ -223,9 +209,10 @@ export class SessionPeer implements LinkPeer {
     }
     if (verified.action === "ack") {
       const ids = verified.body.ids;
+      const held = this.turnEnds.length;
       this.turnEnds = this.turnEnds.filter(({ body }) => !ids.includes(body.report_id));
-      // 저장소에 없는 id뿐이면 쓰지 않는다: 이 처리가 저장소의 쓰기를 기다리는 동안 같은 연결의 다음 지시(정지 포함)가 기다린다.
-      if (ids.every((id) => this.options.store.event(id) === undefined)) return;
+      // 턴의 끝뿐이면 저장소에 쓰지 않는다: 이 처리가 저장소의 쓰기를 기다리는 동안 같은 연결의 다음 지시(정지 포함)가 기다린다.
+      if (held - this.turnEnds.length === ids.length) return;
       await this.options.store.ack(ids);
       this.options.onAcked?.(ids);
       return;

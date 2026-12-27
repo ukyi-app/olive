@@ -195,6 +195,8 @@ export interface CheckContext {
   // 감독 장부가 아는 실행의 세대(hello·status_report의 실행 세대 대조). 모르면 undefined.
   readonly runGeneration: (runId: string) => number | undefined;
   readonly nonces: NonceStore;
+  // report_hook_event의 nonce만 여기에 쓴다. 없으면 nonces에 쓴다.
+  readonly turnEndNonces?: NonceStore;
 }
 
 export interface StepContext {
@@ -339,7 +341,8 @@ export class Connections {
       stopGeneration,
       stopSyncChallenge: null,
       runGeneration: ctx.runGeneration,
-      nonces: ctx.nonces,
+      // action은 서명 전의 값이지만, nonce는 서명까지 맞은 봉투만 쓰므로 그때는 서명된 값과 같다.
+      nonces: action === "report_hook_event" ? (ctx.turnEndNonces ?? ctx.nonces) : ctx.nonces,
     });
     const keyId = result.ok ? (registry.keyFor(conn.peer, result.header.sender)?.keyId ?? null) : null;
     return { kind: "verified", connection: id, seq: conn.seq, at: ctx.now, result, keyId };

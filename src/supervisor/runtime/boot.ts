@@ -48,6 +48,7 @@ import { resendTick } from "../dispatch/resend.ts";
 import { createSessionInput, type SessionInputSender, type SessionInputTick, type SessionReceiptResult } from "../dispatch/session-input.ts";
 import { createToolCalls, type ToolCalls } from "../dispatch/tool-calls.ts";
 import { type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts";
+import { createTurnEnds } from "../dispatch/turn-ends.ts";
 import { checkingRunIds, createResultWaitAlarm, createStoppedAnswerBook, RESULT_WAIT_ALERT_MS, type ResultCheckTickResult, resultCheckTick } from "../dispatch/result-check.ts";
 import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult, unreceivedTick } from "../dispatch/unreceived.ts";
 import type { LifecyclePolicy } from "../scheduler/lifecycle.ts";
@@ -59,7 +60,7 @@ import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.t
 import { ledgerCandidates } from "../frontdoor/candidates.ts";
 import { readRepositoryBase } from "../frontdoor/repository-base.ts";
 import { type LedgerEffects, ledgerAuthority, ledgerEffects } from "../frontdoor/effects.ts";
-import { createFrontDoorLink, FRONT_DOOR_PEER, type FrontDoorLink, type Inbound, linkFrontPeers, linkRecoveryQueries } from "../frontdoor/link.ts";
+import { createFrontDoorLink, createNonceBook, FRONT_DOOR_PEER, type FrontDoorLink, type Inbound, linkFrontPeers, linkRecoveryQueries } from "../frontdoor/link.ts";
 import { createSourceReader } from "../frontdoor/sources.ts";
 import { BACKOFF_MAX_BEATS, createTestReply, type TestReply, testReplyMarks } from "../frontdoor/test-reply.ts";
 import { recoveryPorts } from "../frontdoor/recovery.ts";
@@ -240,6 +241,7 @@ export interface SupervisorMakers {
   readonly issuance: typeof createIssuance;
   readonly sink: typeof createWireSink;
   readonly lines: typeof createAnswerLines;
+  readonly turnEnds: typeof createTurnEnds;
   readonly ticks: BeatTicks;
   // 실제 현관에서만 부른다. 처리기는 프로세스에 하나, 수신은 하나, 링크와 권위 값은 연결마다 하나다.
   readonly frontDoorEffects: typeof ledgerEffects;
@@ -263,6 +265,7 @@ const MAKERS: SupervisorMakers = {
   issuance: createIssuance,
   sink: createWireSink,
   lines: createAnswerLines,
+  turnEnds: createTurnEnds,
   ticks: { linkLoss: linkLossTick, resultCheck: resultCheckTick, life: lifeTick, resend: resendTick, unreceived: unreceivedTick, assign: assignAndStartTick, session: sessionTick },
   frontDoorEffects: ledgerEffects,
   frontDoorAuthority: ledgerAuthority,
@@ -1281,6 +1284,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       restorer: published,
       runGeneration: (runId) => ledger.runGeneration(runId),
       nonces: ledger.nonceStore(),
+      turnEndNonces: createNonceBook(ledgerClock),
       reply: signing.reply,
       settings: settings.connection,
       deliver: (output) => deliver(output),
@@ -1396,6 +1400,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       },
       issuanceOpen: issuance.issuanceOpen,
     });
+    const turnEnds = make.turnEnds(ledgerClock());
     lines = make.lines({
       table: () => live.table(),
       restorer: published,
@@ -1411,9 +1416,11 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 프로세스에 하나인 D-90 증거 장부. 답 줄을 다시 만드는 길이 생기면 같은 장부를 넘겨야 번호가 이어지고 앞 줄이 쥔 답이 오염으로 남는다.
       evidenceBook: createAnswerEvidenceBook(),
       stopped: stoppedAnswers,
+      turnEnds,
       observe: (note) => {
         if (note.kind === "fault") log("answer_fault", { where: note.where });
         else if (note.kind === "hello") log("hello", { outcome: note.outcome.kind });
+        else if (note.kind === "turn_end") log("turn_end", { kind: note.result, dropped: turnEnds.dropped() });
         // 바이트가 없어 받지 않은 작성 결과는 ack가 없어 되풀이된다. 다른 기록에는 까닭이 없다.
         else if (note.kind === "receipt" && note.outcome.outcome === "result_refused" && note.outcome.reason.startsWith("artifact_")) log("artifact", { kind: "result_refused", runId: note.outcome.runId, reason: note.outcome.reason });
         // 답 줄은 장부 반영·ack 초안·줄의 상태를 정한 뒤에 기록하고 기록의 예외를 삼킨다(answers.ts의 note). 그래서 경보 줄은 ack·장부·줄을 바꾸지 않는다.

@@ -1,7 +1,6 @@
 // 세션 박자: 세션 실행기 하나에 세션 실행을 접수하고, 장부가 받은 증거(규칙 확인, 교체면 인수)로 startSession을 부른 뒤
 // 그 성공 답으로만 session_start를 내보낸다. 닿지 않은 세션 시작, 모른다고 옮긴 세션 실행, 깨짐 보고를 받은 세션 실행(D-52),
 // 하루 교체 시각을 지난 세션 실행, 접수됐지만 시한 안에 시작되지 않은 세션 실행에는 session_stop을 적고 한 번 내보낸다. 받은 깨짐 보고는 정지가 적힌 뒤에 마친다(settleReport).
-// 받은 훅 보고(턴의 끝)는 판단에 쓰지 않고, 적은 것도 내보낸 것도 없는 박자의 끝에 마치기만 한다(settleHooks).
 // 상태를 갖지 않는다: 장부·접수·연결 후보·자격 참조·난수·서명·내보내기는 포트로, 정책과 지금 시각은 인자로 받는다.
 // 감독이 다시 떠도 장부만 다시 읽어 이어 간다(대기 세션 실행을 다시 쓰고, 적힌 시작·정지를 새로 만들지 않는다). 하루 교체도
 // 장부의 세션 시작 발행 시각과 지금 시각만으로 정하므로 재시작 뒤에도 같은 판단이다.
@@ -25,7 +24,7 @@ import { callAfterGate, holdBeatValid, sendInstruction } from "./send-gate.ts";
 
 export type SessionLoopLedger = Pick<
   Ledger,
-  "listRuns" | "instructionTimes" | "unansweredInstructions" | "pendingReports" | "sessionEvidence" | "admitRun" | "startSession" | "recordStopInstruction" | "settleReport" | "settleHookReports"
+  "listRuns" | "instructionTimes" | "unansweredInstructions" | "pendingReports" | "sessionEvidence" | "admitRun" | "startSession" | "recordStopInstruction" | "settleReport"
 >;
 
 export interface SessionLoopPorts {
@@ -111,9 +110,6 @@ export function rotationDue(startedAt: number, now: number): boolean {
   const boundary = rotationBoundaryAt(now);
   return startedAt < boundary && now >= boundary + DAILY_ROTATION.turnWaitMs;
 }
-
-// 한 박자에 마치는 훅 보고의 수. 나머지는 다음 박자가 마친다.
-export const HOOK_SETTLES_MAX = 100;
 
 export const SESSION_READS = ["runs", "instruction_times", "unanswered", "reports", "candidates", "evidence"] as const;
 export type SessionRead = (typeof SESSION_READS)[number];
@@ -415,22 +411,7 @@ async function credentialOf(ports: SessionLoopPorts, account: AccountRef): Promi
   }
 }
 
-// 쌓인 훅 보고를 한 트랜잭션으로 마친다. 마치지 못하면 반영 전으로 남아 뒤의 박자가 다시 마친다.
-function settleHooks(ports: SessionLoopPorts, now: number): void {
-  const pending = read<readonly { reportId: string; action: string }[]>(() => ports.ledger.pendingReports()) ?? [];
-  const reportIds = pending.filter((row) => row.action === "report_hook_event").slice(0, HOOK_SETTLES_MAX).map((row) => row.reportId);
-  if (reportIds.length === 0) return;
-  callAfterGate(() => { const ledger = ports.ledger; return { receiver: ledger, fn: ledger.settleHookReports, args: [{ reportIds, now }] }; }, () => beatValid(ports));
-}
-
 export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPolicy | null, now: number): Promise<SessionTickResult> {
-  const result = await decide(ports, policy, now);
-  // 정지나 시작을 적은 박자는 이미 시간을 썼으므로 훅 보고를 다음 박자로 넘긴다.
-  if (result.kind === "idle" || result.kind === "held") settleHooks(ports, now);
-  return result;
-}
-
-async function decide(ports: SessionLoopPorts, policy: SessionLoopPolicy | null, now: number): Promise<SessionTickResult> {
   if (policy === null) return { kind: "not_run", reason: "no_session_target" };
   if (!isTime(now)) return { kind: "not_run", reason: "malformed_now" };
   let open = false;

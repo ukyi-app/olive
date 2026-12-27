@@ -93,8 +93,6 @@ export interface FailedTurnPaths {
   readonly calling: () => boolean;
   // 그 실행의 턴 하나가 끝났다. 감독에 알리는 쪽만 쓰고, 여기의 판단은 그 결과를 기다리거나 보지 않는다.
   readonly onEnded?: (runId: string, turn: string | null, error: StopFailure | null) => void;
-  // quiet가 참이 됐을 수 있다. 던지지 않아야 한다: 넣기 줄이 멈춘다.
-  readonly onSettled?: () => void;
 }
 
 export interface SessionInputsOptions {
@@ -195,11 +193,6 @@ export class SessionInputs {
     return this.pending.size > 0 || this.queued > 0;
   }
 
-  // 감독에 아직 닿지 않은 글이나 답이 없는가: 넣는 중인 말, 끝을 보지 못한 턴, 제어가 낼 글, 감독의 답을 기다리는 호출이 모두 없다.
-  quiet(): boolean {
-    return !this.stopped && !this.busy() && this.waiting === null && this.owed === null && this.options.failed?.calling() !== true;
-  }
-
   // 실행기가 멈춘다: 기다리는 값과 진행 중인 넣기를 끊는다.
   stop(): void {
     this.stopped = true;
@@ -240,7 +233,7 @@ export class SessionInputs {
     // 이미 내기로 한 글은 앞서 실패한 말의 것이라 지우지 않는다.
     if (this.owed === null && error === null) this.word = null;
     else if (error !== null && this.word?.calls === 0) this.owed = FAILURE_NOTICES[FAILURE_KINDS[error]];
-    if (this.judging || (this.owed === null && error === null)) return failed.onSettled?.();
+    if (this.judging || (this.owed === null && error === null)) return;
     this.judging = true;
     this.enqueue(() => {
       this.judging = false;
@@ -495,7 +488,6 @@ export class SessionInputs {
       .catch(() => this.log("세션 입력 처리가 던졌다"))
       .finally(() => {
         this.queued--;
-        this.options.failed?.onSettled?.();
       });
   }
 

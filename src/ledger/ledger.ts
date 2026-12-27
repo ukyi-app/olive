@@ -5111,19 +5111,6 @@ export class Ledger {
     });
   }
 
-  // 훅 보고 여럿을 한 트랜잭션으로 반영했다고 적는다: 쌓인 만큼 커밋하면 부르는 박자가 기한을 넘긴다. 이미 반영했거나 훅 보고가 아닌 ID는 그대로 둔다.
-  settleHookReports(input: { reportIds: readonly string[]; now: number }): { ok: true } | Refused {
-    const v = exact(input, ["reportIds", "now"], "settleHookReports");
-    if (!Array.isArray(v.reportIds)) throw new LedgerInputError("reportIds: 배열이 아니다");
-    const reportIds = v.reportIds.map((id: unknown) => str(id, UUID, "reportIds"));
-    const now = time(v.now, "now");
-    return this.#write("hook_settle", "continue", () => {
-      const settle = this.#db.query("UPDATE deliveries SET applied_at = ? WHERE id = ? AND applied_at IS NULL AND action = 'report_hook_event'");
-      for (const id of reportIds) settle.run(now, id);
-      return { ok: true as const };
-    });
-  }
-
   conflicts(): Read<{ id: string; firstDigest: string; otherDigest: string }[]> {
     return this.#read(() =>
       (this.#db.query("SELECT id, first_digest, other_digest FROM receipt_conflicts ORDER BY seq").all() as { id: string; first_digest: string; other_digest: string }[]).map(
