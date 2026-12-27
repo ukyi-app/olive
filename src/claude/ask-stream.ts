@@ -51,9 +51,13 @@ const isRecord = (value: unknown): value is Json => typeof value === "object" &&
 const record = (value: unknown): Json => (isRecord(value) ? value : {});
 const list = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
 const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+const isStated = (value: unknown): boolean => value !== undefined && value !== null;
 const isEmptyList = (value: unknown): boolean => Array.isArray(value) && value.length === 0;
 // server_tool_use, mcp_tool_use처럼 tool_use로 끝나는 것은 모두 도구 부름이다.
 const isCall = (block: unknown): boolean => String(record(block).type).endsWith("tool_use");
+
+// result가 API의 실패를 적는 칸. 정상으로 끝난 실행에는 없거나 null이다.
+const API_FAILURE = ["api_error_status", "api_error", "api_error_code"] as const;
 
 const FINISHED: ReadonlySet<unknown> = new Set(["end_turn", "stop_sequence"]);
 const UNFINISHED: ReadonlyMap<unknown, Failure> = new Map([
@@ -115,13 +119,16 @@ export class AskStream {
   private failure(ok: boolean): Failure | null {
     const { result } = this;
     if (!this.started) return "no_init";
-    if (result === null || result.is_error !== false || result.subtype !== "success") {
+    // 성공이라고 적힌 결과도 같은 줄에 실패를 적었으면 답이 아니다. 답이 오기 전의 재시도는 이 칸들에 남지 않는다.
+    if (result === null || result.is_error !== false || result.subtype !== "success" || API_FAILURE.some((key) => isStated(result[key]))) {
       const pick = (key: string) => result?.[key] ?? this.error[key];
       const [status, codes] = [pick("api_error_status"), [pick("api_error"), pick("api_error_code")]];
       if (result?.stop_reason === "refusal" || codes.some((code) => REFUSAL_ERRORS.has(code))) return "refused";
       if (status === 403 && codes.includes("request_forbidden")) return "request_forbidden";
       return classifyError(this.error.error, status, codes) ?? (result === null ? "no_result" : result.subtype === "success" ? "api_error" : "execution_error");
     }
+    // 흐름의 message_delta가 정상으로 끝났다고 했어도 마지막 결과의 말이 다르면 믿지 않는다.
+    if (isStated(result.stop_reason) && !FINISHED.has(result.stop_reason)) return UNFINISHED.get(result.stop_reason) ?? "unfinished";
     if (!ok) return "exit_nonzero";
     if (!this.asked) return "usage_unknown";
     return this.finished && typeof result.result === "string" ? null : "unfinished";
@@ -162,7 +169,10 @@ export class AskStream {
       // 앞 응답이 끊긴 것이어도 멈춘다: 응답마다 입력을 따로 견주면 둘의 합이 상한을 넘을 수 있다.
       if (this.asked) return this.stop("asked_again");
       this.asked = true;
-      const usage = record(record(event.message).usage);
+      const message = record(event.message);
+      // assistant 줄 없이 끝나는 흐름에서는 누가 답했는지가 여기에만 있다. init과 result의 모델은 부탁한 이름이라 근거가 못 된다.
+      if (!this.sameModel(message.model)) return this.stop("mismatch_model");
+      const usage = record(message.usage);
       const parts = [usage.input_tokens, usage.cache_creation_input_tokens ?? 0, usage.cache_read_input_tokens ?? 0];
       if (!parts.every(isCount)) return this.stop("usage_unknown");
       if (parts.reduce((sum, part) => sum + part, 0) > this.expected.inputTokens) this.stop("input_tokens");
@@ -181,14 +191,15 @@ export class AskStream {
   private pushAssistant(event: Json): void {
     const message = record(event.message);
     if (list(message.content).some(isCall)) return this.stop("tool_use");
-    if (!this.sameModel(message.model)) return this.stop("mismatch_model");
+    // 지어낸 오류 줄은 까닭을 읽으려고 지나 보낸다. 모델을 확인한 근거는 message_start다.
+    if (message.model !== SYNTHETIC_MODEL && !this.sameModel(message.model)) return this.stop("mismatch_model");
     if (event.error !== undefined) this.error = event;
   }
 
   // API는 별칭 없는 이름에 날짜를 붙여 답하기도 한다.
   private sameModel(model: unknown): boolean {
     const { model: expected } = this.expected;
-    if (model === SYNTHETIC_MODEL || model === expected) return true;
+    if (model === expected) return true;
     return typeof model === "string" && model.startsWith(`${expected}-`) && /^\d{8}$/.test(model.slice(expected.length + 1));
   }
 }

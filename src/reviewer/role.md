@@ -8,7 +8,7 @@
 
 자료와 영수증의 꼴은 [reviewer.md](reviewer.md), 도구를 끄는 것과 답을 받는 조건은 [src/claude/ask.md](../claude/ask.md)에 있다.
 
-**지금 이미지(`images/reviewer/`)로는 이 프로그램이 리뷰하지 못한다.** 그 이미지는 Codex를 담고 있고 Claude Code를 붙일 자리(`/opt/claude`)가 없다. 배정을 켜기 전에 이미지부터 바꾼다.
+**이미지(`images/reviewer/`)에는 Claude Code가 없다.** 파드가 `/opt/claude` 에 읽기 전용으로 붙이지 않으면 리뷰가 돌지 않는다.
 
 ## 부탁
 
@@ -55,7 +55,7 @@
 | `usage_credits` | 계정의 추가 과금이 켜져 있어, 답이 다 왔어도 버렸다. 관리자가 계정 설정에서 끈다 |
 | `output_tokens`, `asked_again`, `unfinished` | 답이 끊겼다. 출력의 상한에는 보이지 않는 생각도 든다 |
 | `tool_use` | 없는 도구를 부르려 했다 |
-| `credential_in_answer` | 답에 이 실행의 자격이 16자 조각으로라도 있다. 빈칸을 끼우거나, JSON의 이스케이프로 적거나, 칸 둘에 나눠 적은 것도 든다. 뒤집거나 다른 글자로 바꿔 적은 것은 잡지 못한다 |
+| `credential_in_answer` | 답에 이 실행의 자격이 16자 조각으로라도 있다. 빈칸을 끼우거나, JSON의 이스케이프로 적거나, 칸 둘에 나눠 적은 것도 든다. 지적 여럿에 나눠 적어 결과에 실리는 글(자체 리뷰는 제목, 공개 PR은 제목과 설명)에서만 이어지는 것도 든다: 결과를 지은 뒤 실린 차례대로 다시 본다(`run.ts` 의 `echoesInResult`). 비밀로 보여 가린 글은 실리지 않으므로 이 둘째 검사에서 빠진다. 뒤집거나 다른 글자로 바꿔 적은 것은 잡지 못한다 |
 | `timed_out`, `cancelled` | 15분이 지났다. 신호를 받았다 |
 | 그 밖 | `src/claude/ask.ts` 의 `StopReason` 이다. 뜻은 [src/reader/role.md](../reader/role.md)의 `reader` 까닭 표와 같다 |
 
@@ -94,9 +94,9 @@
 - **`/tmp` 에 메모리 볼륨을 붙인다**(`emptyDir` 의 `medium: Memory`). Claude Code가 제 설정 폴더(실행 폴더 아래)에 무엇을 적는지는 이 프로그램이 정하지 못하고, 강제로 끝나면 지우지도 못한다. tmpfs가 아니면 `state_not_memory` 로 멈춘다. 실행 폴더는 미리 만들지 않는다.
 - **자격은 고정 가짜 값을 준다.** 모델로 가는 길은 중계 하나이고 진짜 값은 중계가 바꿔 넣는다. 어느 계정인지도 중계가 정한다. API 키는 받지 않는다. 중계에 리뷰의 모델을 열어 두지 않으면 `request_forbidden` 이다.
 - **나가는 길은 둘이다.** 모델은 `OLIVE_MODEL_RELAY_URL` 의 중계로만, 기준 소스는 `HTTPS_PROXY` 를 거쳐 `codeload.github.com:443` 으로만 간다. 이 프로그램은 다른 길을 막지 않으므로 네트워크 정책이 막는다. DNS는 쓰지 않아도 된다(프록시를 주소로 적을 때). `NO_PROXY` 가 있으면 130으로 끝난다.
-- **Claude Code는 glibc용 배포본을 붙이고 판은 `src/claude/version.ts` 와 같아야 한다.** 다르면 `mismatch_version` 이다.
+- **Claude Code는 glibc용 배포본을 `/opt/claude` 에 붙이고 판은 `src/claude/version.ts` 와 같아야 한다.** 다르면 `mismatch_version` 이다.
 - **이미지나 파드에 `/etc/claude-code` 를 두지 않는다.** 관리 설정이 있으면 `mismatch_plugins` 로 멈춘다([src/claude/ask.md](../claude/ask.md)).
-- **대리의 seccomp 필터 아래에서 돈다.** 막은 호출을 쓰면 끝나는 필터(`seal("kill")`)를 걸고 `role-measure.ts` 의 사례를 모두 돌려 같은 결과를 얻었다. 이미지 밖에서 소스로 쟀으므로, 이미지를 바꾸면 그 이미지에서 다시 잰다. Bun이나 Claude Code의 판을 올릴 때도 같다.
+- **대리의 seccomp 필터 아래에서 돈다.** 막은 호출을 쓰면 끝나는 필터(`seal("kill")`)를 걸고 이 이미지 안에서 `role-measure.ts` 의 사례를 모두 돌려, 걸지 않았을 때와 같은 결과를 얻었다. 바탕 이미지, Bun, Claude Code의 판을 올리면 다시 잰다.
 - **실행의 기한은 20분보다 길게 준다.** 원본 2분, 리뷰 15분이 각각의 상한이다.
 - **메모리는 768MiB 이상을 준다.** 아래 "상한"의 실측에서 두 프로세스의 상주 메모리를 더한 최고값이 392MiB였다. `/tmp` 의 파일과 커널이 읽어 둔 실행 파일도 컨테이너의 한도에 든다. 컨테이너 전체의 최고값은 재지 않았다.
 
@@ -116,6 +116,7 @@
 
 실제 Claude Code를 네트워크 없는 자리에서 가짜 모델 서버에 붙인다. 명령은 `test/reviewer/role-measure.ts` 의 머리에 있다.
 
+- **이미지 안에서 잴 때:** `BUN_BE_BUN=1` 이면 역할 프로그램이 Bun으로 돈다. 그것으로 저장소의 이 스크립트를 띄우고 둘째 인자로 `/opt/olive/olive-reviewer` 를 준다. 이미지에 셸이 없으므로 `at-path-control` 이 쓸 `/bin/sh` 를 그때만 붙인다.
 - 모델에 닿은 모든 사례에서 `tools` 가 빈 목록, `bearer` 가 `true`, `leaked` 가 빈 목록이어야 한다.
 - **`at-path` 의 `attached` 는 `false`, `at-path-control` 은 `true` 여야 한다.** 자료의 `@경로` 를 이스케이프하지 않으므로, 파일이 붙지 않게 막는 것은 첨부를 끄는 환경 하나다. 대조는 그 환경만 뺀 것이고, 붙지 않으면 이 실측이 아무것도 말해 주지 않는다.
 - 2.1.358에서 잰 최고값(상주 메모리): 역할 프로그램 280MiB(압축본 둘이 상한에 가까울 때), Claude Code 155MiB(상한에 가까운 자료와 32,000조각의 생각), 같은 때의 합 392MiB.

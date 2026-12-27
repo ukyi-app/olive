@@ -13,6 +13,8 @@ function judge(events: readonly (object | string)[], ok = true) {
 }
 const stopped = (reason: Failure, resetsAt: number | null = null) => ({ kind: "stopped", reason, resetsAt }) as const;
 const FINE = answered(S, "답");
+// 모델의 이름만 바꾼 응답의 시작.
+const startedBy = (model?: string) => streamed(S, { type: "message_start", message: { model, usage: { input_tokens: 10 } } });
 const [HEAD, TAIL] = [FINE.slice(0, -1), FINE.at(-1)!];
 
 test("답 하나가 끝까지 오면 마지막 답의 글을 준다", () => {
@@ -20,6 +22,8 @@ test("답 하나가 끝까지 오면 마지막 답의 글을 준다", () => {
   // init 앞의 다른 system 줄, 빈 줄, 모르는 종류의 줄, 날짜가 붙은 모델 이름은 지나간다.
   const extra = [{ type: "system", subtype: "ui_invalidate", session_id: S }, "", ...HEAD, assistant(S, { model: "claude-sonnet-5-6-20261001" }), { type: "new_kind" }, TAIL];
   expect(judge(extra).end).toEqual({ kind: "answered", text: "답" });
+  // 답의 줄 없이 응답의 시작과 끝만 와도 날짜가 붙은 이름은 같은 모델이다.
+  expect(judge([init(S), startedBy("claude-sonnet-5-6-20261001"), ended(S, "end_turn"), TAIL]).end).toEqual({ kind: "answered", text: "답" });
 });
 
 test.each<[Failure, object]>([
@@ -57,6 +61,9 @@ test.each<[string, Failure, readonly (object | string)[]]>([
   ["출력의 수를 모른다", "usage_unknown", [init(S), started(S), ended(S, "end_turn", {})]],
   ["출력이 상한을 넘었다", "output_tokens", [init(S), started(S), ended(S, "end_turn", { output_tokens: 51 })]],
   ["다른 모델이 답했다", "mismatch_model", [init(S), started(S), assistant(S, { model: "claude-opus-5-6" })]],
+  ["다른 모델이 응답을 시작했다", "mismatch_model", [init(S), startedBy("claude-opus-5-6"), ended(S, "end_turn")]],
+  ["응답을 시작한 모델을 모른다", "mismatch_model", [init(S), startedBy(), ended(S, "end_turn")]],
+  ["지어낸 이름은 응답을 시작한 모델이 아니다", "mismatch_model", [init(S), startedBy("<synthetic>"), ended(S, "end_turn")]],
   ["다른 모델로 넘어갔다", "mismatch_model", [init(S), { type: "system", subtype: "model_refusal_fallback", session_id: S }]],
   ["다른 세션의 줄", "mismatch_session", [init(S), streamed(OTHER, { type: "message_stop" })]],
   ["세션이 없는 결과", "mismatch_session", [...HEAD, { ...TAIL, session_id: undefined }]],
@@ -88,6 +95,29 @@ test.each<[string, Failure, number | null, readonly object[]]>([
   ["턴의 상한", "execution_error", null, [init(S), result(S, undefined, { subtype: "error_max_turns", is_error: true })]],
 ])("API의 오류를 닫힌 이름으로 가른다: %s", (_, reason, resetsAt, events) => {
   expect(judge(events, false)).toEqual({ halt: null, end: stopped(reason, resetsAt) });
+});
+
+test.each<[string, Failure, object]>([
+  ["거절", "refused", { stop_reason: "refusal" }],
+  ["출력 상한", "output_tokens", { stop_reason: "max_tokens" }],
+  ["모르는 까닭", "unfinished", { stop_reason: "pause_turn" }],
+  ["한도", "rate_limit", { api_error_status: 429 }],
+  ["결제", "billing", { api_error_status: 402 }],
+  ["정책 거절", "request_forbidden", { api_error_status: 403, ...FORBIDDEN }],
+  ["안전 거절의 이름", "refused", { api_error: "safety_monitor_blocked" }],
+  ["모르는 오류의 이름", "api_error", { api_error_code: "new_code" }],
+  ["서버 오류", "api_error", { api_error_status: 500 }],
+])("성공으로 끝난 마지막 결과가 실패를 함께 적었으면 앞의 정상 종료를 믿지 않는다: %s", (_, reason, change) => {
+  expect(judge([...HEAD, result(S, "답", change)])).toEqual({ halt: null, end: stopped(reason) });
+});
+
+test("답이 오기 전의 재시도와 한도의 경고는 정상 답을 버리지 않는다", () => {
+  const retry = { type: "system", subtype: "api_retry", attempt: 1, max_retries: 2, error_status: 429, error: "rate_limit", session_id: S };
+  const warning = { type: "rate_limit_event", session_id: S, rate_limit_info: { status: "allowed_warning" } };
+  const [first, ...rest] = HEAD;
+  for (const change of [{}, { stop_reason: "stop_sequence" }, { stop_reason: null }, { api_error: null, api_error_code: null }]) {
+    expect(judge([first!, retry, ...rest, warning, result(S, "답", change)])).toEqual({ halt: null, end: { kind: "answered", text: "답" } });
+  }
 });
 
 test("끝까지 오지 않은 흐름은 답이 아니다", () => {
