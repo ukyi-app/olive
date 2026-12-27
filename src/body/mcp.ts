@@ -44,7 +44,7 @@ import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
-import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, type ListedTool, PUBLISH_TOOLS, TOOLS, type ToolError, type ToolName, type ToolReply, withReading } from "../session/tool-wire.ts";
+import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, type ListedTool, PUBLISH_TOOLS, TOOLS, type ToolError, type ToolName, type ToolReply, withPulls, withReading } from "../session/tool-wire.ts";
 import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, opens, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
 import { AUTHOR, type BodySwitches, READING, REVIEW } from "./config.ts";
 import { callTool } from "./socket.ts";
@@ -82,15 +82,21 @@ const toolError = (code: ToolError) => ({ content: [{ type: "text", text: JSON.s
 
 export function createMcpServer(deps: McpDeps) {
   const listed: readonly ListedTool[] = deps.changes === undefined ? TOOLS : { author: AUTHOR_TOOLS, publish: PUBLISH_TOOLS }[deps.changes];
-  const tools = deps.reading === true ? withReading(listed) : listed;
-  // 끈 역할의 부탁. 자체 리뷰는 게시 도구와 함께 켠다. start_worker는 모든 목록에 있어 이름만 보면 끈 본체의 부탁도 감독까지 간다.
+  const readable = deps.reading === true ? withReading(listed) : listed;
+  const tools = deps.pulls === true ? withPulls(readable) : readable;
+  // 끈 역할의 부탁. start_worker는 모든 목록에 있어 이름만 보면 끈 본체의 부탁도 감독까지 간다.
   // 함정: 읽기를 켜면 start_worker에 저장소의 칸이 생겨 작성의 부탁도 스키마에 맞는다. 감독이 작성을 받고 있으면 접수되므로, 작성을 끈 본체는 여기서 막는다.
   const offRoles: readonly unknown[] = [
-    ...(deps.changes === "publish" ? [] : [REVIEW.role]),
     ...(deps.reading === true ? [] : [READING.role]),
     ...(deps.reading === true && deps.changes === undefined ? [AUTHOR.role] : []),
   ];
-  const roleOff = (name: string, args: unknown) => name === START_TOOL && isRecord(args) && offRoles.includes(args.role);
+  // 자체 리뷰와 공개 PR 리뷰는 역할이 같아 칸으로 가른다. 자체 리뷰는 게시 도구와 함께 켠다. 두 꼴이 섞였으면 둘 다 켰을 때만 감독에 보내 거절을 받는다.
+  const reviewOff = (args: Record<string, unknown>) => {
+    const isPull = Object.hasOwn(args, "repository") || Object.hasOwn(args, "number");
+    const isSelf = !isPull || Object.hasOwn(args, "ref");
+    return (isPull && deps.pulls !== true) || (isSelf && deps.changes !== "publish");
+  };
+  const roleOff = (name: string, args: unknown) => name === START_TOOL && isRecord(args) && (args.role === REVIEW.role ? reviewOff(args) : offRoles.includes(args.role));
   const answer = (id: Id | null, result: unknown) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, result }));
   const error = (id: Id | null, code: number, message: string) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }));
 

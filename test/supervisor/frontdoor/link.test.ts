@@ -30,7 +30,6 @@ import {
   linkFrontPeers,
   linkRecoveryQueries,
   type PublicationRequestOf,
-  type PullRequestLink,
 } from "../../../src/supervisor/frontdoor/link.ts";
 import { FrontDoorUnknownError, recoveryPorts } from "../../../src/supervisor/frontdoor/recovery.ts";
 import { readRepositoryBase } from "../../../src/supervisor/frontdoor/repository-base.ts";
@@ -93,7 +92,7 @@ interface Timer {
 }
 
 interface Harness {
-  link: FrontDoorLink & PullRequestLink;
+  link: FrontDoorLink;
   sent: Envelope[];
   timers: Timer[];
   supervisorKey: KeyObject;

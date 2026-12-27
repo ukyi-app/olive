@@ -27,10 +27,13 @@ import { newUuid } from "../dispatch/envelopes.ts";
 import type { Random } from "../dispatch/ports.ts";
 import { readRequest } from "../../author/request.ts";
 import { withoutFailure } from "../../diagnosis/failure.ts";
+import { readPullRequest } from "../../reviewer/pull-request.ts";
 import { readReviewRequest } from "../../reviewer/request.ts";
 import type { ArtifactStore } from "../scheduler/artifact-store.ts";
 import { type AuthorChange, authorChange } from "../scheduler/author-result.ts";
 import { releaseResult } from "../scheduler/result-release.ts";
+import { PULL_PURPOSE } from "../scheduler/pull-purpose.ts";
+import { type PullReviewOutcome, pullReviewOutcome } from "../scheduler/pull-review-result.ts";
 import { type Reading, readingOf } from "../scheduler/reader-result.ts";
 import { type ReviewOutcome, reviewOutcome } from "../scheduler/review-result.ts";
 import { type BriefReadAnswer, type BriefReadInput, briefPlace, deleteStored, readBrief, type ReadGate, readStored, type ResultBackend, storeBrief } from "../scheduler/result-store.ts";
@@ -321,7 +324,7 @@ const RESULT_BY_PHASE: Readonly<Record<Phase, "waiting" | "read" | "none">> = {
 };
 
 const NOT_READY: Answer<ResultView> = Object.freeze({ known: true, value: Object.freeze({ state: "none" }) });
-const settled = (over: { readonly checksPassed?: false; readonly valid?: false; readonly cleanupPending?: true; readonly result?: Result; readonly change?: AuthorChange; readonly review?: ReviewOutcome; readonly reading?: Reading }): Answer<ResultView> => ({
+const settled = (over: { readonly checksPassed?: false; readonly valid?: false; readonly cleanupPending?: true; readonly result?: Result; readonly change?: AuthorChange; readonly review?: ReviewOutcome; readonly pullReview?: PullReviewOutcome; readonly reading?: Reading }): Answer<ResultView> => ({
   known: true,
   value: { state: "settled", checksPassed: true, valid: true, cleanupPending: false, result: null, ...over },
 });
@@ -365,9 +368,17 @@ function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick
     // 장부의 결과 줄에는 역할이 없다. 부탁의 줄에서 읽는다. 보관소가 없는 감독도 읽는다: 역할을 모르고 내주면 격리 읽기의 글이 진단의 결과로 나간다.
     const asking: unknown = ledger.readToolRequest({ owner, ref });
     if (!isPlainObject(asking) || asking.known !== true || !isPlainObject(asking.value) || asking.value.owner !== owner || asking.value.ref !== ref) return UNKNOWN;
-    const { role, sourceRef, inputDigest, dedupeKey } = asking.value;
+    const { role, purpose, sourceRef, inputDigest, dedupeKey } = asking.value;
     // 역할의 글이 든 result는 싣지 않는다.
     if (role === READER_ROLE) return settled({ reading: readingOf(released.result) });
+    // 묶음 보관소가 없는 감독과 PR 리뷰를 끈 감독도 이 길로 읽는다: 아래로 떨어지면 지적의 글이 진단의 결과로 나간다.
+    if (role === REVIEW_ROLE && purpose === PULL_PURPOSE) {
+      if (typeof sourceRef !== "string" || typeof inputDigest !== "string") return UNKNOWN;
+      const brief = readStoredBrief({ ref: sourceRef, owner, digest: inputDigest, now });
+      if (brief.status === "unknown") return UNKNOWN;
+      const request = brief.status === "ok" ? readPullRequest(brief.bytes) : null;
+      return settled({ pullReview: pullReviewOutcome(released.result, request?.ok === true ? request : null) });
+    }
     // 모델 실패의 항목은 감독만 읽는다.
     if (artifacts === undefined || (role !== AUTHOR_ROLE && role !== REVIEW_ROLE)) return settled({ result: withoutFailure(released.result) });
     if (typeof result.runId !== "string" || typeof sourceRef !== "string" || typeof inputDigest !== "string") return UNKNOWN;
