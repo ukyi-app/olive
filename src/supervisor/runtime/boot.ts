@@ -1624,6 +1624,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           log("turn_failure", { runId: failure.runId, error: failure.error });
           accountRecorder?.turnFailed(failure);
         },
+        ...(accountRecorder === null ? {} : { onModelReply: accountRecorder.modelReplied }),
       });
       const modelTools = { ...workerTools?.handlers, ...publication, ...searchMemory?.handlers };
       toolCalls = make.toolCalls({

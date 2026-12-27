@@ -19,7 +19,7 @@ import { ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.t
 import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontdoor/effects.ts";
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
 import { noticeArgs, TURN_FAILURE_FIELD as CONNECTOR_FIELD } from "../../../src/session/turn-report.ts";
-import { createReplyWiring, type ReplyFollowNote, type ReplyWiring, TURN_FAILURE_FIELD, type TurnFailure } from "../../../src/supervisor/runtime/reply-tool-wiring.ts";
+import { createReplyWiring, type ModelReply, type ReplyFollowNote, type ReplyWiring, TURN_FAILURE_FIELD, type TurnFailure } from "../../../src/supervisor/runtime/reply-tool-wiring.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { RegistryState } from "../../../src/supervisor/transport/registry.ts";
 import { type ConnectionServer, type ServerNote, startConnectionServer } from "../../../src/supervisor/transport/server.ts";
@@ -170,6 +170,8 @@ interface Supervisor {
   readonly waits: { ms: number; fire: () => void; cancelled: boolean }[];
   // 받은 까닭. receiver.throws가 참이면 받은 뒤 던진다.
   readonly failures: TurnFailure[];
+  // 모델이 쓴 글로 받은 것. receiver.throws를 같이 따른다.
+  readonly modelReplies: ModelReply[];
   readonly receiver: { throws: boolean };
   // 도구 호출 모듈과 잇기 조각이 부른 장부의 연산 이름(부른 차례).
   readonly ledgerCalls: string[];
@@ -178,7 +180,7 @@ interface Supervisor {
 
 // 감독 한 프로세스의 흉내: 장부 열기 하나, 연결 서버 하나, 도구 호출 모듈 하나, request_reply 잇기 조각 하나. 조립(boot.ts)처럼 session_io의
 // tool_call을 도구 호출 모듈로, receipt_input을 세션 입력 송신기로, 서버의 값 틀을 도구 호출 모듈의 onValue로 넘긴다.
-async function supervisor(path: string, clock: { now: number }, backend: ReturnType<typeof makeBackend>): Promise<Supervisor> {
+async function supervisor(path: string, clock: { now: number }, backend: ReturnType<typeof makeBackend>, starts = false): Promise<Supervisor> {
   const ledger = ready(open(path, { clock: () => clock.now }));
   const intake: IntakeGate = { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => GEN };
   const restorer = { stopGeneration: () => GEN, intakeOpen: () => ledger.intakeOpen() };
@@ -219,6 +221,7 @@ async function supervisor(path: string, clock: { now: number }, backend: ReturnT
   const front = await frontDoor(ledger, intake, clock, backend);
   const random = { bytes: (n: number) => getRandomValues(new Uint8Array(n)) };
   const failures: TurnFailure[] = [];
+  const modelReplies: ModelReply[] = [];
   const receiver = { throws: false };
   const ledgerCalls: string[] = [];
   const counted = new Proxy(ledger, {
@@ -243,9 +246,14 @@ async function supervisor(path: string, clock: { now: number }, backend: ReturnT
         return () => void (timer.cancelled = true);
       },
     },
+    ...(starts ? { starts } : {}),
     observe: (note) => notes.push(note),
     onTurnFailure: (failure) => {
       failures.push(failure);
+      if (receiver.throws) throw new Error("받는 쪽 실패");
+    },
+    onModelReply: (reply) => {
+      modelReplies.push(reply);
       if (receiver.throws) throw new Error("받는 쪽 실패");
     },
   });
@@ -291,7 +299,7 @@ async function supervisor(path: string, clock: { now: number }, backend: ReturnT
     ledger.close();
   };
   cleanup.push(close);
-  return { ledger, server, front, calls: box.calls, wiring, notes, timers, inputs, texts, waits, failures, receiver, ledgerCalls, close };
+  return { ledger, server, front, calls: box.calls, wiring, notes, timers, inputs, texts, waits, failures, modelReplies, receiver, ledgerCalls, close };
 }
 
 interface Peer {
@@ -463,11 +471,11 @@ const answerArgs = (text: string) => JSON.stringify({ text });
 // 기록·서버 사건에 원문 표지가 나온 수(정확 일치).
 const leaks = (sup: Supervisor) => JSON.stringify(sup.notes).split(SECRET_TEXT).length - 1;
 
-async function world() {
+async function world(starts = false) {
   const clock = { now: NOW };
   const path = tempPath();
   const backend = makeBackend();
-  const sup = await supervisor(path, clock, backend);
+  const sup = await supervisor(path, clock, backend, starts);
   const peer = await connect(sup.server.port, sessionLeaf);
   await greet(sup, peer, SESSION_EXECUTOR, sessionKeys.privateKey, clock.now);
   const run = await runningSession(sup, clock.now);
@@ -822,4 +830,111 @@ test("까닭 칸: 글이 거절돼도(정지, 처리 중 입력 없음, 틀린 �
   expect(w.sup.failures).toEqual(sent);
   expect(sent).toHaveLength(refusals.length);
   expect(replySends(w.sup.front)).toBe(0);
+});
+
+// ---- 모델이 쓴 답 글을 계정의 성공으로 세기 ----
+
+const MINUTE = 60_000;
+const limitedAt = (failedAt: number) => ({ state: "limited", recheckAt: failedAt + 30 * MINUTE }) as const;
+// 말을 받기(NOW) 1분 앞에 그 계정에 걸린 한도와, 실제 장부에 적는 실제 부품. 부품에는 잇기 조각이 넘긴 신호만 준다.
+async function limitedWorld(starts = false, switching = false) {
+  const w = await world(starts);
+  const before = NOW - MINUTE;
+  must(w.sup.ledger.recordAccountFailure({ runId: w.run.runId, cause: "rate_limit", block: limitedAt(before), failedAt: before, now: before }));
+  const notes: unknown[] = [];
+  const recorder = createAccountRecorder({
+    ledger: w.sup.ledger,
+    backend: w.backend,
+    clock: { peek: () => ({ state: "ok", at: w.clock.now }) },
+    monoNow: () => 0,
+    callsOpen: () => false,
+    repliesDue: () => false,
+    switching,
+    log: (_event, { outcome }) => void notes.push(outcome),
+    onOverdue: () => undefined,
+  });
+  const table = () => {
+    const read = w.sup.ledger.peekAccounts();
+    if (!read.known) throw new Error(read.reason);
+    return read.value;
+  };
+  let replies = 0;
+  let failures = 0;
+  // 받은 신호를 모두 넘기고, 줄이 빌 때까지 적는다.
+  const record = () => {
+    for (; failures < w.sup.failures.length; failures += 1) recorder.turnFailed(w.sup.failures[failures]!);
+    for (; replies < w.sup.modelReplies.length; replies += 1) recorder.modelReplied(w.sup.modelReplies[replies]!);
+    for (let i = 0; i < 4; i += 1) recorder.tick();
+  };
+  const block = () => table().states.map((row) => row.block);
+  const say = (args: object, options: CallOptions = {}) => callTool(w.peer, w.clock.now, w.run, "request_reply", JSON.stringify(args), { inputJobId: w.jobId, ...options });
+  return { ...w, recorder, notes, table, record, block, say };
+}
+type LimitedWorld = Awaited<ReturnType<typeof limitedWorld>>;
+
+test("성공으로 세는 답: 도구 없이 쓴 글, 시작 글, 현관이 답하지 못한 글은 그 말 앞에 걸린 한도를 지우고, 같은 호출이 다시 와도 표가 같다", async () => {
+  const cases: [string, object, (w: LimitedWorld) => void, string][] = [
+    ["답", { text: SECRET_TEXT }, () => undefined, "ok"],
+    ["시작 글", { text: SECRET_TEXT, purpose: "start" }, () => undefined, "ok"],
+    ["현관이 없음", { text: SECRET_TEXT }, (w) => void (w.sup.front.away = true), "unknown"],
+  ];
+  for (const [name, args, prepare, outcome] of cases) {
+    const w = await limitedWorld(true);
+    prepare(w);
+    const { answer, callId } = await w.say(args);
+    w.record();
+    expect([name, answer.outcome, w.block(), w.notes]).toEqual([name, outcome, [null], ["cleared"]]);
+    const first = w.table();
+    w.clock.now += MINUTE;
+    w.sup.front.respond.lookup = () => CONFIRMED;
+    await w.say(args, { callId });
+    w.record();
+    expect([name, w.sup.modelReplies.length, w.table(), w.notes]).toEqual([name, 2, first, ["cleared"]]);
+  }
+}, 60_000);
+
+test("성공으로 세지 않는 답: 까닭 칸이 있는 글은 이름이 무엇이든, 거절된 호출은 까닭이 무엇이든 한도를 지우지 않고 장부의 계정 표를 바꾸지 않는다", async () => {
+  const stay: [string, object, (w: LimitedWorld) => CallOptions | void][] = [
+    ...["unknown", "overloaded", "brand_new_error", null, ""].map((turn_failure): (typeof stay)[number] => [`칸 ${turn_failure}`, { text: SECRET_TEXT, turn_failure }, () => undefined]),
+    ["모르는 칸", { text: SECRET_TEXT, other: 1 }, () => undefined],
+    ["틀린 글", { text: 7 }, () => undefined],
+    ["너무 긴 글", { text: "가".repeat(20_000) }, () => undefined],
+    ["틀린 목적", { text: SECRET_TEXT, purpose: "end" }, () => undefined],
+    ["말 없음", { text: SECRET_TEXT }, () => ({ inputJobId: null })],
+    ["지난 말", { text: SECRET_TEXT }, (w) => processing(w.sup, submit(w.sup, NOW, "input-b"))],
+    ["끝난 세션", { text: SECRET_TEXT }, (w) => void must(w.sup.ledger.recordStopInstruction({ runId: w.run.runId, requestId: id(), action: "session_stop", stopGeneration: GEN, now: NOW }))],
+    ["정지 중", { text: SECRET_TEXT }, (w) => void must(w.sup.ledger.applyStop({ generation: 1, stopped: true, now: NOW }))],
+    ["현관의 거절", { text: SECRET_TEXT }, (w) => void (w.sup.front.respond.effect = () => ({ state: "confirmed", result: { outcome: "refused" } }))],
+  ];
+  for (const [name, args, prepare] of stay) {
+    const w = await limitedWorld(true);
+    const options = prepare(w) ?? {};
+    const before = w.table();
+    const { answer } = await w.say(args, options);
+    w.record();
+    expect([name, answer.outcome, w.sup.modelReplies, w.table()]).toEqual([name, "turn_failure" in args ? "ok" : "refused", [], before]);
+  }
+}, 60_000);
+
+for (const late of [false, true]) test(`답한 뒤 한도로 실패한 턴: 그 한도가 남고, ${late ? "실패를 적은 뒤 늦게 온 같은 말의 답도" : "먼저 온 답은"} 한도를 지우거나 막힌 세션의 정지를 없애지 않는다`, async () => {
+  const w = await limitedWorld(false, true);
+  const FAILED = NOW + 2 * MINUTE;
+  const answerNow = async () => {
+    expect((await w.say({ text: SECRET_TEXT })).answer.outcome).toBe("ok");
+    w.record();
+  };
+  if (!late) await answerNow();
+  w.clock.now = FAILED;
+  await w.say({ text: SECRET_TEXT, turn_failure: "rate_limit" });
+  w.record();
+  expect([w.block(), w.recorder.sessionBlocked!(w.run.runId, w.clock.now)]).toEqual([[limitedAt(FAILED)], true]);
+  w.clock.now = FAILED + MINUTE;
+  if (late) await answerNow();
+  expect([w.sup.modelReplies.length, w.block(), w.recorder.sessionBlocked!(w.run.runId, w.clock.now)]).toEqual([1, [limitedAt(FAILED)], true]);
+});
+
+test("답 글을 성공으로 받는 쪽이 던져도 모델이 받는 답은 그대로다", async () => {
+  const w = await limitedWorld();
+  w.sup.receiver.throws = true;
+  expect([(await w.say({ text: SECRET_TEXT })).answer.outcome, w.sup.modelReplies]).toEqual(["ok", [{ runId: w.run.runId, inputJobId: w.jobId }]]);
 });
