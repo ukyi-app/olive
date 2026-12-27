@@ -301,14 +301,22 @@ test("본체 지시: 줄이라고 적은 글자 수는 한글로 채워도 감�
   expect(replyContent("가".repeat(REPLY_SHORTEN_CHARS))!.length).toBeLessThanOrEqual(REPLY_MAX_BYTES);
 });
 
-test("본체 지시: 관리하는 일은 하지 않고 호스트의 CLI로 안내하며, 대는 명령은 homelab CLI에 있는 넷뿐이다", () => {
+test("본체 지시: 관리하는 일은 하지 않고 호스트의 CLI로 안내하며, 대는 명령은 homelab CLI가 그대로 받는 꼴뿐이다", () => {
   for (const text of [BODY_INSTRUCTION, AUTHOR_INSTRUCTION]) {
     const lines = text.split("\n").filter((line) => line.includes("homelab olive"));
     expect(lines).toHaveLength(1);
-    // homelab 저장소의 cli/README.md에 있는 이름이다.
-    expect([...lines[0]!.matchAll(/`(homelab[^`]*)`/g)].map((match) => match[1]!)).toEqual(["homelab olive account", "homelab olive stop on", "homelab olive stop off", "homelab olive start"]);
+    // homelab 저장소의 cli/README.md에 있는 이름과 인자다. 동작이나 인자가 빠지면 CLI가 사용법 오류로 끝난다.
+    expect([...lines[0]!.matchAll(/`(homelab[^`]*)`/g)].map((match) => match[1]!)).toEqual([
+      "homelab olive account list --apply",
+      "homelab olive account use <계정> <역할> --apply",
+      "homelab olive account auto <역할> --apply",
+      "homelab olive account --help",
+      "homelab olive stop on --apply",
+      "homelab olive stop off --apply",
+      "homelab olive start --apply",
+    ]);
     // --apply가 없으면 계획만 보이고 끝난다. 빠지면 정지한 줄 알고 돌아선다.
-    for (const part of ["계정 바꾸기와 등록", "비상 정지와 정지 풀기", "켜고 끄기", "배포", "설정 바꾸기", "이 대화에서 하지 않는다", "진단에 맡기지 않고", "했다거나 하겠다고 말하지 않으며", "호스트에서", "`--apply`를 붙여야", "지어내지 않는다"]) expect(lines[0], part).toContain(part);
+    for (const part of ["계정 바꾸기와 등록", "비상 정지와 정지 풀기", "켜고 끄기", "배포", "설정 바꾸기", "이 대화에서 하지 않는다", "진단에 맡기지 않고", "했다거나 하겠다고 말하지 않으며", "호스트에서", "`--apply`를 빼면 계정 보기까지 계획만 나온다", "`<계정>`과 `<역할>`은 짐작해 채우지 않고 그대로 적으며", "지어내지 않는다"]) expect(lines[0], part).toContain(part);
   }
 });
 
