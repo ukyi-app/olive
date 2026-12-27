@@ -23,7 +23,7 @@
 | `receipt_cleaned` | 작업자 | 없음 | `ledger_receipt` | `applyReceipt` | 장부가 `ok`일 때. 이미 정리가 확정된 실행에 온 다른 id의 유효한 정리 영수증(정지 세대를 건너 확정을 다시 낸 실행에서 확정 요청마다 하나)도 장부가 받은 기록만 남기고 `new`로 답해 ack한다(`src/ledger/ledger.md` "증거") |
 | `receipt_session_takeover` | 세션(앞 세션 또는 대기 세션 실행의 지정 실행기, 재전송은 처음 낸 쪽) | 없음 | `ledger_receipt` | `applyReceipt` | 장부가 `ok`일 때. 인수 증거의 저장만 확인한다 |
 | `report_session_broken` | 세션 | 없음 | `ledger_report` | `recordReport`(`signal`: 원인, 표식 digest, 관측 시각) | 장부가 `ok`일 때 |
-| `report_hook_event` | 세션 | 없음 | 거절 `memory_only` | 부르지 않음. 답 줄이 `turn-ends.ts`의 메모리에 두고 이 처리기로 넘기지 않는다(`session-loop.md` "턴의 끝 보고") | 답 줄이 메모리에 둔 뒤 낸다 |
+| `report_hook_event` | 세션 | 없음 | `ledger_report`. 턴의 끝(`Stop`·`StopFailure`)은 답 줄이 먼저 갈라 여기로 넘기지 않는다(`session-loop.md` "턴의 끝 보고") | `recordReport`(`signal`: 사건, `session_id`, 턴 ID = `prompt_id`, 오류 종류, 관측 시각) | 장부가 `ok`일 때 |
 | `report_result` | 작업자 | **있음** | `ledger_result` | `getRun`(실행이 `not_started`면 `instructionTimes`도)으로 거른 뒤, 보관소가 참조를 낸 때만 `recordReport`(`storedRef`: 보관 참조, `resultDigest`: 결과 digest, `signal`: `null`). 결과를 버린 실행이면 보관 없이 `recordAbandonedReport`(`bodyDigest`: 머리의 본문 digest) | 장부가 `ok`일 때 |
 | `report_rule_check` | 세션(재전송은 처음 낸 쪽) | 없음 | `ledger_rule_check` | `applyRuleCheck`(본문 칸 그대로, `from`: `{ sender: 머리의 sender }`) | 장부가 `ok`일 때. 규칙 확인 증거의 저장만 확인한다 |
 | `status_report` | 둘 다 | 없음 | `status_reply` | 대조되고 연결이 맞을 때만 `applyExecutorAnswer`(`partial`) | 없음(상태 보고에는 id가 없고 실행기가 다시 보내지 않는다) |
@@ -31,7 +31,7 @@
 | 감독이 내는 동작(지시 여섯, `status_query`, `ack`, `stop_sync_reply`) | 감독 | | 거절 `not_executor_action` | 부르지 않음 | 없음 |
 | 계약에 없는 이름 | | | 거절 `unknown_action` | 부르지 않음 | 없음 |
 
-본문에서 읽는 칸의 타입이 틀리면 `rejected`·`body_malformed`(`field`에 칸 이름), `forward`·머리가 틀리면 `rejected`·`input_malformed`다. `now`는 장부에 쓸 동작(영수증 다섯, 세션 깨짐 보고, 규칙 확인, 결과 보고)과, `status_report`에서는 대조되고 연결이 맞아 장부를 부르기 직전에만 검사하고 틀리면 `input_malformed`다. 그래서 `now`가 틀려도 맞지 않은 상태 보고는 `status_unmatched`다. 결과 보고는 `report_id`·`run_id`·`result`(객체) 다음에 `now`를 보고, 그 뒤에 결과 포트를 본다. `status_report`의 `forward.connection`은 요청 ID·실행기·실행 집합이 맞은 뒤 조회의 연결과 견주기 직전에 보고(안전 정수가 아니면 `input_malformed`·`forward.connection`), `backlog`(아래 "밀린 답". 틀리면 `input_malformed`·`backlog`)는 대조되고 연결이 맞은 뒤에만 본다. 어느 거절도 장부를 부르지 않는다. 본문 전체의 v1 형식 검사는 연결 판단이 이미 끝냈고, 이 모듈은 분기마다 필요한 칸만 읽는다. 예외를 던지지 않는다. 값의 꼴(UUID, digest 등)은 계약 검증과 장부가 다시 본다. 장부가 입력을 거부하며 던진 것(`LedgerInputError`)은 `ledger_failed`·`threw`다.
+본문에서 읽는 칸의 타입이 틀리면 `rejected`·`body_malformed`(`field`에 칸 이름), `forward`·머리가 틀리면 `rejected`·`input_malformed`다. `now`는 장부에 쓸 동작(영수증 다섯, 훅·세션 깨짐 보고, 규칙 확인, 결과 보고)과, `status_report`에서는 대조되고 연결이 맞아 장부를 부르기 직전에만 검사하고 틀리면 `input_malformed`다. 그래서 `now`가 틀려도 맞지 않은 상태 보고는 `status_unmatched`다. 결과 보고는 `report_id`·`run_id`·`result`(객체) 다음에 `now`를 보고, 그 뒤에 결과 포트를 본다. `status_report`의 `forward.connection`은 요청 ID·실행기·실행 집합이 맞은 뒤 조회의 연결과 견주기 직전에 보고(안전 정수가 아니면 `input_malformed`·`forward.connection`), `backlog`(아래 "밀린 답". 틀리면 `input_malformed`·`backlog`)는 대조되고 연결이 맞은 뒤에만 본다. 어느 거절도 장부를 부르지 않는다. 본문 전체의 v1 형식 검사는 연결 판단이 이미 끝냈고, 이 모듈은 분기마다 필요한 칸만 읽는다. 예외를 던지지 않는다. 값의 꼴(UUID, digest 등)은 계약 검증과 장부가 다시 본다. 장부가 입력을 거부하며 던진 것(`LedgerInputError`)은 `ledger_failed`·`threw`다.
 
 장부 입력으로 옮기지 않는 본문 칸: `started_at`, `stopped_at`, `remaining_processes`(계약이 0만 받는다), `cleaned_at`. 장부의 `ReceiptInput`에 그 칸이 없다. `bodyDigest`는 머리의 `body_digest`이고 `now`는 부르는 쪽이 넘긴 값이다.
 

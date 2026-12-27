@@ -4,12 +4,12 @@
 // 저장소에 없고 세대별 만료 최솟값을 남긴다). 영수증은 감독 쪽 규칙(verifySessionEnvelope)으로 검증한다.
 import { afterEach, expect, test } from "bun:test";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { cpSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type * as tls from "node:tls";
 import { type Envelope as IoEnvelope, sealSessionEnvelope, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
 import { createMcpServer, TURN_END, TURN_START } from "../../src/body/mcp.ts";
-import { ACTION_SPECS, type Bodies, type Envelope } from "../../src/contract/v1/index.ts";
+import { ACTION_SPECS, type Bodies, type Envelope, sealEnvelope, verifyEnvelope } from "../../src/contract/v1/index.ts";
 import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
 import { type SessionSettings, sessionSettingsFromEnv } from "../../src/session/config.ts";
 import { writeDurable } from "../../src/executor/store.ts";
@@ -18,11 +18,12 @@ import { markerDigest, settleGeneration } from "../../src/session/generation.ts"
 import { BLOCKED_ALERT, BLOCKED_NOTICE, ERROR_ALERT, INSERT_READ_WAIT_MS, INSERT_WAIT_MS, OWED_RETRY_MS, REPORT_WAIT_MS, SILENT_ALERT, TURN_CHECK_MS, WAITING_NOTICES } from "../../src/session/input.ts";
 import { type SessionDeps, startSessionExecutor } from "../../src/session/runtime.ts";
 import type { BodyPort, InsertOutcome, InsertTicket, ToolHandler } from "../../src/session/start.ts";
-import { TURN_END_DROPPED, TURN_ENDS_MAX } from "../../src/session/peer.ts";
 import { SessionStore } from "../../src/session/store.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
 import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, type StopFailure, TURN_REPORT } from "../../src/session/turn-report.ts";
 import { INPUT_RECEIPT_WAIT_MS } from "../../src/supervisor/dispatch/session-input.ts";
+import { createTurnEnds } from "../../src/supervisor/dispatch/turn-ends.ts";
+import { type AnswerLinePorts, createAnswerLines } from "../../src/supervisor/runtime/answers.ts";
 import { startTlsServer, type TlsServer } from "../../src/supervisor/transport/tls-server.ts";
 import { createSessionFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame } from "../../src/transport/framing.ts";
 import { createTlsClient } from "../../src/transport/tls-client.ts";
@@ -139,8 +140,13 @@ function heldBody() {
 
 type Prepared = Awaited<ReturnType<typeof prepared>>;
 
-// failLog가 참인 줄은 로그가 던진다(진단 로그 실패 주입). onCall은 도구 호출의 값 틀까지 받았을 때 부른다. write는 저장소의 파일 쓰기를 갈음한다.
-async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: string) => boolean; onCall?: (peer: Peer, callId: string) => void; turnReports?: boolean; write?: typeof writeDurable } = {}) {
+// failLog가 참인 줄은 로그가 던진다(진단 로그 실패 주입). onCall은 도구 호출의 값 틀까지 받았을 때 부른다. write는 저장소의 파일 쓰기를 갈음하고,
+// marker는 받은 봉투의 nonce를 파일로 적기 직전에 부른다.
+async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: string) => boolean; onCall?: (peer: Peer, callId: string) => void; turnReports?: boolean; write?: typeof writeDurable; marker?: () => void } = {}) {
+  const createMarker = async (path: string) => {
+    options.marker?.();
+    writeFileSync(path, "", { flag: "wx" });
+  };
   const supervisorLeaf = pki.supervisor();
   const peers: Peer[] = [];
   const server: TlsServer = await startTlsServer({
@@ -181,7 +187,7 @@ async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: str
       if (text === undefined) throw new Error("ENOENT");
       return text;
     },
-    openStore: async (dir, now) => (store = await SessionStore.open(dir, { now, io: { writeDurable: options.write ?? writeDurable } })),
+    openStore: async (dir, now) => (store = await SessionStore.open(dir, { now, io: { writeDurable: options.write ?? writeDurable, createMarker } })),
     createTlsClient,
     wallNow: () => Date.now() + ahead.ms,
     monoNow: () => performance.now() + mono.ms,
@@ -1065,10 +1071,10 @@ const MINUTE = 60_000;
 
 // 시작된 실행 하나와, 연결기 대신 턴의 끝을 알리는 자리. 상태는 가짜 hc의 보고로 정하고, 감독은 답 글마다 supervisor.outcome으로 바로 답한다
 // (null이면 답을 미룬다). letters는 감독에 닿은 답 글과 그 글이 묶인 말이다.
-// gate.sending은 본체에 보내기 직전에, gate.write는 저장소의 쓰기마다 부른다.
+// gate.sending은 본체에 보내기 직전에, gate.marker는 받은 봉투의 nonce를 적기 직전에 부른다.
 async function failing(turnReports = false) {
   const body = realBody();
-  const gate = { sending: async () => {}, write: async () => {} };
+  const gate = { sending: async () => {}, marker: () => {} };
   const insert: BodyPort["insert"] = {
     ...body.port.insert!,
     send: async (...args) => {
@@ -1105,11 +1111,7 @@ async function failing(turnReports = false) {
     letters.push({ jobId: call.input_job_id, text: JSON.parse(peer.values.get(callId)!).text, answer });
     if (supervisor.outcome !== null) answer(supervisor.outcome);
   };
-  const write: typeof writeDurable = async (path, data) => {
-    await gate.write();
-    return writeDurable(path, data);
-  };
-  const r = await boot({ ...body.port, insert, attachTools: (h) => (handler = h) }, await prepared(), { onCall, turnReports, write });
+  const r = await boot({ ...body.port, insert, attachTools: (h) => (handler = h) }, await prepared(), { onCall, turnReports, marker: () => gate.marker() });
   const runId = await startRun(r);
   const hc = body.hc();
   const state = (word: string, records: unknown[] = []) => hc.setState({ reported: true, status: { state: word }, records });
@@ -2274,7 +2276,6 @@ test("실패 글(실제 본체 포트): 게시 전에 거절된 답 호출만 �
 
 // 감독이 받은 턴의 끝. 본문은 계약의 파서를 지나야 한다.
 const hookReports = (r: Booted) => r.peer.got.filter((e) => e.header.action === "report_hook_event").map((e) => ({ header: e.header, body: ACTION_SPECS.report_hook_event.parse(e.body, undefined as never) as Bodies["report_hook_event"] }));
-const ackReports = (r: Booted) => r.peer.socket.write(frame(fromSupervisor(r.clock, r.name, "ack", { ids: hookReports(r).map(({ body }) => body.report_id) }, { stop_generation: 0 })));
 
 test("턴의 끝 보고(켬): 실패는 매번, 성공은 새로 뜬 뒤와 실패 뒤의 첫 번째만 감독에 가고, 정한 이름과 식별자만 싣는다", async () => {
   const f = await failing(true);
@@ -2314,64 +2315,105 @@ test("턴의 끝 보고(켬): 이름을 모르거나 읽지 못한 끝은 unknow
   }
 }, 30_000);
 
-test("턴의 끝 보고(켬): 연결이 끊긴 사이의 실패는 다시 붙을 때마다 같은 보고로 가고, 받음 확인 뒤에는 가지 않는다", async () => {
+test("턴의 끝 보고(켬): 끊긴 사이에 끝난 턴이 여럿이면 다시 맞춰질 때마다 마지막 끝 하나만 같은 보고로 밀린 영수증 뒤에 가고, 다음 말의 영수증과 글은 그대로 나간다", async () => {
   const f = await failing(true);
   await f.talk();
   await f.reply("실패 글");
   await f.r.cut();
   await f.report("server_error");
-  await f.r.rejoin();
-  await until(() => hookReports(f.r).length === 1, 10_000);
-  const { body } = hookReports(f.r)[0]!;
-  await f.r.cut();
-  await f.r.rejoin();
-  await until(() => hookReports(f.r).length === 1, 10_000);
-  expect(hookReports(f.r)[0]!.body).toEqual(body);
-  ackReports(f.r);
-  await Bun.sleep(100);
-  await f.r.cut();
-  await f.r.rejoin();
-  await Bun.sleep(100);
+  const last = randomUUID();
+  for (const [turn, error] of [[randomUUID(), "rate_limit"], [last, "overloaded"]] as const) f.r.running.peer.turnEnded(f.runId, turn, error);
+  const ids = new Set<string>();
+  for (let n = 0; n < 2; n += 1) {
+    await f.r.rejoin();
+    await until(() => hookReports(f.r).length > 0, 10_000);
+    await Bun.sleep(100);
+    const [report, ...rest] = hookReports(f.r);
+    expect(rest).toEqual([]);
+    expect(report!.body).toMatchObject({ event: "StopFailure", error: "overloaded", prompt_id: last });
+    ids.add(report!.body.report_id);
+    const actions = f.r.peer.got.map((e) => e.header.action as string);
+    expect(actions.at(-1)).toBe("report_hook_event");
+    expect(actions).toContain("receipt_input");
+    // 확인을 기다리는 보고가 아니라서 인사의 목록에 없다.
+    const hello = f.r.peer.got.find((e) => e.header.action === "hello")!;
+    expect((hello.body as { unacked_ids: string[] }).unacked_ids).not.toContain(report!.body.report_id);
+    if (n === 0) await f.r.cut();
+  }
+  expect(ids.size).toBe(1);
+  const next = await f.talk();
+  await f.ended("rate_limit");
+  expect(f.textsTo(next)).toEqual([FAILURE_NOTICES.limit]);
+}, 30_000);
+
+test("턴의 끝 보고(켬): 보고를 싣다가 던져도 그 말의 글과 다음 말의 영수증, 글이 그대로 나간다", async () => {
+  const f = await failing(true);
+  const { peer } = f.r.running;
+  const { outlet } = peer as unknown as { outlet: Parameters<typeof peer.attach>[0] };
+  peer.attach({
+    epoch: () => outlet.epoch(),
+    drop: (epoch) => outlet.drop(epoch),
+    dropCurrent: () => outlet.dropCurrent(),
+    send: (envelope) => {
+      if (envelope.header.action === "report_hook_event") throw new Error("주입한 싣기 실패");
+      outlet.send(envelope);
+    },
+  });
+  for (const error of ["server_error", "rate_limit"] as const) {
+    const said = await f.talk();
+    await f.ended(error);
+    expect(f.textsTo(said)).toEqual([FAILURE_NOTICES[FAILURE_KINDS[error]]]);
+  }
+  expect(f.alerts("턴의 끝을 감독에 알리지 못했다")).toBe(2);
   expect(hookReports(f.r)).toEqual([]);
 }, 30_000);
 
-test("턴의 끝 보고(켬): 끊긴 사이의 보고가 상한을 넘으면 오래된 것부터 버리고 버릴 때마다 정한 글 한 줄을 남긴다", async () => {
-  const r = await boot(fakeBody().port, await prepared(), { turnReports: true });
-  const runId = await startRun(r);
-  await r.cut();
-  const turns = Array.from({ length: TURN_ENDS_MAX + 3 }, () => randomUUID());
-  for (const turn of turns) r.running.peer.turnEnded(runId, turn, "rate_limit");
-  await r.rejoin();
-  await until(() => hookReports(r).length === TURN_ENDS_MAX, 10_000);
-  expect(hookReports(r).map(({ body }) => body.prompt_id)).toEqual(turns.slice(3));
-  expect(r.logs.filter((line) => line === TURN_END_DROPPED)).toHaveLength(3);
-}, 30_000);
-
-// 기대값의 근거: 감독은 inserted 영수증을 받아야 그 말의 답 글을 싣는다. 늦으면 not_own_input으로 거절하고 사람은 안내를 받지 못한다.
-test("턴의 끝 보고(켬): 앞 보고의 받음 확인이 다음 말을 넣는 사이에 와도 그 말의 영수증이 저장을 기다리지 않고 실패 글보다 먼저 간다", async () => {
+// 감독의 자리에는 실제 답 줄을 둔다. 답 줄이 보고에 봉투를 하나라도 돌려주면 세션은 그 nonce를 적다 실패해 연결을 끊고, 감독의 답을 기다리던 안내가
+// 끝난다. 실은 안내라 제어도 다시 내지 않으므로 사람은 아무 글도 받지 못한다.
+test("턴의 끝 보고(켬): 감독이 앞 보고를 받는 사이 세션의 nonce 쓰기가 실패해도, 넣는 중인 다음 말의 실패 안내가 그 연결에서 나간다", async () => {
   const f = await failing(true);
+  const notes: string[] = [];
+  const lines = createAnswerLines({
+    restorer: () => ({ stopGeneration: () => 0, intakeOpen: () => true }),
+    clock: { now: Date.now },
+    random: { bytes: (n) => new Uint8Array(randomBytes(n)) },
+    signer: { seal: (input) => sealEnvelope(input, supervisorKeys.privateKey) },
+    wire: { answers: { current: () => true }, writeAck: (_connection, envelope) => (f.r.peer.socket.write(frame(envelope)), "sent") },
+    turnEnds: createTurnEnds(1),
+    observe: (note) => notes.push(note.kind === "turn_end" ? note.result : note.kind),
+  } satisfies Partial<AnswerLinePorts> as unknown as AnswerLinePorts);
   await f.talk();
   await f.ended("server_error");
   await until(() => hookReports(f.r).length === 1, 10_000);
-  // 받음 확인이 일으킨 쓰기가 있으면 끝나지 않는다.
-  let open = () => {};
+  const verified = await verifyEnvelope(f.r.peer.got.find((e) => e.header.action === "report_hook_event"), {
+    now: Date.now(),
+    expectedRecipient: "supervisor",
+    publicKeyFor: () => signing.publicKey,
+    stopGeneration: 0,
+    runGeneration: () => RUN_GENERATION,
+    nonces: { consume: () => true },
+  });
+  if (!verified.ok) throw new Error(verified.reason);
+
+  let notice: ReturnType<typeof f.reply> | null = null;
+  const epoch = f.r.running.peer.epoch();
   f.gate.sending = async () => {
-    f.gate.write = () => new Promise((resolve) => (open = resolve));
-    ackReports(f.r);
-    await Bun.sleep(200);
-    f.gate.write = async () => {};
+    f.gate.marker = () => {
+      throw Object.assign(new Error("주입한 표식 쓰기 실패"), { code: "EIO" });
+    };
+    lines.deliver({ kind: "forward", connection: 1, verified });
+    f.supervisor.outcome = null;
+    notice = f.reply(FAILURE_NOTICES.limit);
+    await until(() => f.letters.length === 2, 10_000);
+    await Bun.sleep(100);
+    f.gate.marker = () => {};
   };
-  try {
-    const second = await f.talk();
-    await f.ended("rate_limit");
-    expect(f.textsTo(second)).toEqual([FAILURE_NOTICES.limit]);
-    const at = (match: (body: Record<string, unknown>) => boolean) => f.r.peer.got.findIndex((e) => match(e.body as unknown as Record<string, unknown>));
-    const receipt = at((body) => body.receipt_id !== undefined && body.input_id === second.inputId);
-    expect(receipt).toBeGreaterThan(-1);
-    expect(receipt).toBeLessThan(at((body) => body.call_id !== undefined && body.input_job_id === second.jobId));
-  } finally {
-    open();
-  }
+  const second = await f.talk();
+  expect(notes).toEqual(["kept"]);
+  f.letters[1]!.answer("ok");
+  expect((await notice!).kind).toBe("result");
+  expect(f.textsTo(second)).toEqual([FAILURE_NOTICES.limit]);
+  expect(f.r.running.peer.epoch()).toBe(epoch);
 }, 30_000);
 
 test("턴의 끝 보고(끔): 실패와 그 뒤의 성공에도, 다시 붙은 뒤에도 보내지 않는다", async () => {

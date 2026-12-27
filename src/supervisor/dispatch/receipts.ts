@@ -211,8 +211,7 @@ export const EXECUTOR_ACTION_HANDLING = Object.freeze({
   receipt_cleaned: "ledger_receipt",
   receipt_session_takeover: "ledger_receipt",
   report_session_broken: "ledger_report",
-  // 장부에 적지 않는 보고. 답 줄(runtime/answers.ts)이 turn-ends.ts의 메모리에 두고 여기로 넘기지 않는다.
-  report_hook_event: "memory_only",
+  report_hook_event: "ledger_report",
   // 결과 본문을 싣는 보고. 보관소가 낸 참조와 digest로만 장부의 storedRef·resultDigest를 채운다.
   report_result: "ledger_result",
   // 세션 계약의 증거(D-51). recordReport가 받는 꼴이 아니어서 장부의 applyRuleCheck로 따로 넘긴다.
@@ -232,8 +231,6 @@ export const REJECT_REASONS = [
   "not_executor_action",
   // 연결 판단의 몫(hello, stop_sync_request)
   "connection_layer",
-  // 장부에 적지 않는 보고(report_hook_event)
-  "memory_only",
   // forward·머리·now가 꼴에 맞지 않음
   "input_malformed",
   // 본문에서 읽는 칸이 꼴에 맞지 않음
@@ -412,20 +409,28 @@ function ruleCheckInput(read: Reader, bodyDigest: string, now: number): Paramete
   };
 }
 
-// 세션 깨짐 보고 → 장부 입력. 업무를 잇는 구조화 칸(signal)을 v1 본문에서 옮긴다(ledger.md "실제 연결").
-function brokenReportInput(read: Reader, bodyDigest: string, now: number): ReportInput {
+// 훅·세션 깨짐 보고 → 장부 입력. 업무를 잇는 구조화 칸(signal)을 v1 본문에서 옮긴다(ledger.md "실제 연결"). 훅의 턴 ID는 prompt_id다.
+function reportInput(action: "report_session_broken" | "report_hook_event", read: Reader, bodyDigest: string, now: number): ReportInput {
+  const base = { reportId: read.text("report_id"), action, runId: read.text("run_id"), bodyDigest, storedRef: null, resultDigest: null, now };
+  if (action === "report_session_broken") {
+    return {
+      ...base,
+      signal: {
+        kind: "session_broken",
+        cause: read.text("cause") as Extract<NonNullable<ReportInput["signal"]>, { kind: "session_broken" }>["cause"],
+        markerDigest: read.text("generation_marker_digest"),
+        observedAt: read.time("observed_at"),
+      },
+    };
+  }
   return {
-    reportId: read.text("report_id"),
-    action: "report_session_broken",
-    runId: read.text("run_id"),
-    bodyDigest,
-    storedRef: null,
-    resultDigest: null,
-    now,
+    ...base,
     signal: {
-      kind: "session_broken",
-      cause: read.text("cause") as Extract<NonNullable<ReportInput["signal"]>, { kind: "session_broken" }>["cause"],
-      markerDigest: read.text("generation_marker_digest"),
+      kind: "hook",
+      event: read.text("event") as Extract<NonNullable<ReportInput["signal"]>, { kind: "hook" }>["event"],
+      sessionId: read.text("session_id"),
+      turnId: read.text("prompt_id"),
+      stopFailure: read.nullableText("error") as Extract<NonNullable<ReportInput["signal"]>, { kind: "hook" }>["stopFailure"],
       observedAt: read.time("observed_at"),
     },
   };
@@ -935,7 +940,7 @@ export function handleForward(input: ForwardInput, ports: ReceiptPorts): Receipt
   const action = verified.action as string;
   if (!Object.hasOwn(EXECUTOR_ACTION_HANDLING, action)) return reject(fromSupervisor(action) ? "not_executor_action" : "unknown_action");
   const handling = EXECUTOR_ACTION_HANDLING[action as ExecutorAction];
-  if (handling === "connection_layer" || handling === "memory_only") return reject(handling);
+  if (handling === "connection_layer") return reject("connection_layer");
   const body = verified.body as unknown;
   if (!isRecord(body)) return reject("body_malformed", "body");
   if (handling === "status_reply") return handleStatus(input, header.sender, header.issued_at, body, ports.ledger);
@@ -956,7 +961,7 @@ export function handleForward(input: ForwardInput, ports: ReceiptPorts): Receipt
       const sender = header.sender;
       return settle(action, check.reportId, () => ledger.applyRuleCheck(check, { sender }), sender, input.stopGeneration, ports.random);
     }
-    const report = brokenReportInput(read, header.body_digest, input.now);
+    const report = reportInput(action as "report_session_broken" | "report_hook_event", read, header.body_digest, input.now);
     return settle(action, report.reportId, () => ledger.recordReport(report, from), header.sender, input.stopGeneration, ports.random);
   } catch (error) {
     if (error instanceof BodyFault) return reject("body_malformed", error.field);

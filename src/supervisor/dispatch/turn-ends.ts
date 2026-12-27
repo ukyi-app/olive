@@ -1,9 +1,19 @@
-// 세션 실행기가 알린 턴의 끝(report_hook_event)을 두는 감독의 메모리. 계정 상태를 짐작하는 신호라 감독이 다시 뜨면 잃어도 된다.
+// 세션 실행기가 알린 턴의 끝(report_hook_event의 Stop, StopFailure)을 두는 감독의 메모리. 계정 상태를 짐작하는 신호라 감독이 다시 뜨면 잃어도 된다.
 // 장부에 적지 않는다: 장부는 쓰기가 한 번 실패하면 접수를 닫으므로, 잃어도 되는 이 보고가 이미 넣은 말의 답과 실패 안내를 잃게 한다.
+// 받음 확인(ack)도 내지 않는다: 만들려면 정지 세대를 장부에서 읽어야 하고, 받은 세션은 그 nonce를 파일에 적어야 한다. 그래서 실행기는 연결이 다시
+// 맞춰질 때마다 마지막 보고를 또 보낸다. 읽는 쪽은 이 신호가 한 번만 온다고 가정하지 않는다(session-loop.md "턴의 끝 보고").
 // 값은 계약의 이름·식별자·시각뿐이고 본체의 주장이다. 낸 실행기가 그 실행의 지정 실행기인지도 보지 않으므로 읽는 쪽이 executorId로 대조한다.
 import { limits, type Verified } from "../../contract/v1/index.ts";
 
 type TurnEndReport = Extract<Verified, { action: "report_hook_event" }>;
+
+// 메모리에 두는 보고인가. 같은 동작의 UserPromptSubmit은 턴의 끝이 아니라서 다른 보고처럼 장부로 간다. nonce를 어디에 적을지(connections.ts)와
+// 답 줄이 어디로 넘길지(answers.ts)가 갈라지지 않게 두 곳이 이 함수를 쓴다. 봉투를 검증하기 전의 값도 받는다.
+export function isTurnEnd(action: unknown, body: unknown): boolean {
+  if (action !== "report_hook_event" || typeof body !== "object" || body === null) return false;
+  const event = (body as { event?: unknown }).event;
+  return event === "Stop" || event === "StopFailure";
+}
 
 // 실행 하나에서 쥐는 최근 보고의 수와, 보고를 쥐는 최근 실행의 수. 넘으면 오래된 것부터 버린다.
 export const TURN_ENDS_PER_RUN = 16;
@@ -23,7 +33,7 @@ export interface TurnEnd {
   readonly receivedAt: number;
 }
 
-// early: 앞 감독이 이미 받은 봉투의 되풀이일 수 있어 두지 않았다.
+// early: 앞 감독이 이미 받은 봉투의 되풀이일 수 있어 두지 않았다. 벽시계가 뒤로 간 채 다시 뜨면 되풀이도 kept가 된다.
 export type TurnEndTake = "kept" | "duplicate" | "early";
 
 export interface TurnEnds {

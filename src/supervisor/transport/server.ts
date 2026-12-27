@@ -90,7 +90,7 @@ export interface ConnectionServerOptions {
   // 감독 장부가 아는 실행의 세대. 모르면 undefined.
   readonly runGeneration: (runId: string) => number | undefined;
   readonly nonces: NonceStore;
-  // 턴의 끝 보고(report_hook_event)의 nonce를 두는 메모리 저장소. 장부의 nonces에 적다 실패하면 접수가 닫혀, 잃어도 되는 보고가 답을 잃게 한다.
+  // 턴의 끝 보고(dispatch/turn-ends.ts의 isTurnEnd)의 nonce를 두는 메모리 저장소. 장부의 nonces에 적다 실패하면 접수가 닫혀, 잃어도 되는 보고가 답을 잃게 한다.
   // 감독이 다시 뜨면 비므로 앞 감독이 받은 봉투의 되풀이는 받는 쪽(dispatch/turn-ends.ts)이 발행 시각으로 가른다. 없으면 nonces에 쓴다.
   readonly turnEndNonces?: NonceStore;
   // 맞춤 답의 서명과 요청 ID·nonce. 개인 키는 seal 안에 있고 이 모듈은 쥐지 않는다.

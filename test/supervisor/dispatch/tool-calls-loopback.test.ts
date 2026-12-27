@@ -170,9 +170,9 @@ interface Supervisor {
   readonly waits: { ms: number; fire: () => void; cancelled: boolean }[];
   readonly lines: AnswerLines;
   readonly turnEnds: TurnEnds;
-  // 장부의 디스크. on인 동안 장부가 닿는 모든 쓰기 자리가 SQLITE_IOERR를 던지고 그 자리의 이름이 points에 남는다. 읽기는 그대로다.
-  // changes는 이 감독이 연 뒤 바꾼 줄 수다(장부는 배타로 열려 다른 연결이 볼 수 없다).
-  readonly disk: { on: boolean; readonly points: string[]; changes: () => number };
+  // 장부의 디스크. touched는 장부가 닿은 읽기와 쓰기 자리다. common은 연결 서버가 봉투마다 하는 공통 검증(정지 세대, 실행 세대)의 읽기인가다.
+  // on인 동안 공통 검증의 읽기가 아닌 모든 자리가 SQLITE_IOERR를 던진다. changes는 이 감독이 연 뒤 바꾼 줄 수다(장부는 배타로 열려 다른 연결이 볼 수 없다).
+  readonly disk: { on: boolean; readonly touched: { point: string; common: boolean }[]; changes: () => number };
   close(): Promise<void>;
 }
 
@@ -180,22 +180,33 @@ interface Supervisor {
 // tool_call을 도구 호출 모듈로, receipt_input을 세션 입력 송신기로, 서버의 값 틀을 도구 호출 모듈의 onValue로 넘긴다.
 // 다른 v1 봉투(영수증, 턴의 끝 보고)는 조립처럼 답 줄로 넘긴다.
 async function supervisor(path: string, clock: { now: number }, backend: ReturnType<typeof makeBackend>, take?: TurnEnds["take"]): Promise<Supervisor> {
-  const disk = { on: false, points: [] as string[], changes: () => 0 };
+  const disk = { on: false, touched: [] as { point: string; common: boolean }[], changes: () => 0 };
+  let checking = 0;
+  const common = <T>(read: () => T): T => {
+    checking += 1;
+    try {
+      return read();
+    } finally {
+      checking -= 1;
+    }
+  };
   const ledger = ready(
     open(path, {
       clock: () => clock.now,
       faults: {
         onOpen: (db) => void (disk.changes = () => (db.query("SELECT total_changes() AS n").get() as { n: number }).n),
         at: (point) => {
-          if (!disk.on || point === "read") return;
-          disk.points.push(point);
+          disk.touched.push({ point, common: checking > 0 });
+          if (!disk.on || checking > 0) return;
           throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
         },
       },
     }),
   );
   const intake: IntakeGate = { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => GEN };
-  const restorer = { stopGeneration: () => GEN, intakeOpen: () => ledger.intakeOpen() };
+  // 실제 복원기처럼 정지 세대를 물을 때마다 장부를 읽는다. 값은 GEN으로 고정이다: 장부에만 적은 정지가 연결을 닫지 않아야 하는 시험이 있다.
+  const restorer = { stopGeneration: () => (ledger.readStop().known ? GEN : null), intakeOpen: () => ledger.intakeOpen() };
+  const checkedRestorer = { ...restorer, stopGeneration: () => common(restorer.stopGeneration) };
   const notes: (ServerNote | ToolCallNote | ReplyFollowNote | AnswerNote)[] = [];
   const turnEnds = createTurnEnds(clock.now);
   const timers: { ms: number; fire: () => void; cancelled: boolean }[] = [];
@@ -209,11 +220,8 @@ async function supervisor(path: string, clock: { now: number }, backend: ReturnT
     material: material(supervisorLeaf),
     clock: () => clock.now,
     registry,
-    restorer: () => restorer,
-    runGeneration: (runId) => {
-      const run = ledger.getRun(runId);
-      return run.known && run.value !== null ? run.value.runGeneration : undefined;
-    },
+    restorer: () => checkedRestorer,
+    runGeneration: (runId) => common(() => ledger.runGeneration(runId)),
     nonces: ledger.nonceStore(),
     turnEndNonces: createNonceBook(() => clock.now),
     reply: {
@@ -697,46 +705,72 @@ test("다시 내기 루프: 현관이 받고 확정 전(pending)이면 ok·pendi
   expect(leaks(w.sup)).toBe(0);
 });
 
-// 세션 실행기가 낸 턴의 끝 보고 하나의 봉투와, 그 확인이 왔는지.
-function turnEnd(w: World, reportId = id()) {
-  const body = { report_id: reportId, run_id: w.run.runId, session_id: w.run.runId, prompt_id: id(), event: "StopFailure", error: "server_error", observed_at: w.clock.now };
+// 세션 실행기가 낸 훅 보고 하나의 봉투와, 그 확인이 온 수.
+function turnEnd(w: World, reportId = id(), event = "StopFailure") {
+  const body = { report_id: reportId, run_id: w.run.runId, session_id: w.run.runId, prompt_id: id(), event, error: event === "StopFailure" ? "server_error" : null, observed_at: w.clock.now };
   return v1From(SESSION_EXECUTOR, sessionKeys.privateKey, w.clock.now, "report_hook_event", body, w.run.runGeneration);
 }
 const acked = (peer: Peer, reportId: string) => peer.envelopes.filter((e) => e.header.action === "ack" && (e.body.ids as string[]).includes(reportId)).length;
 const turnEndNotes = (sup: Supervisor) => sup.notes.flatMap((n) => (n.kind === "turn_end" ? [n.result] : []));
 // 감독이 뜬 때의 봉투로 보지 않을 만큼 시계를 옮긴다.
 const settle = (w: World) => void (w.clock.now += limits.CLOCK_SKEW_MS + 1);
-// 보고 하나를 보내 확인이 올 때까지 장부의 모든 쓰기를 고장 낸다. 고장은 그 뒤 풀리므로, 닿은 쓰기가 하나라도 있으면 접수가 닫힌 채로 남는다.
+// 보고 하나를 보내 감독이 둘 때까지 공통 검증 밖의 장부 읽기와 쓰기를 모두 고장 낸다. 고장은 그 뒤 풀리므로, 닿은 자리가 하나라도 있으면 접수가 닫힌
+// 채로 남는다.
 async function turnEndOnBrokenDisk(w: World): Promise<void> {
-  const reportId = id();
+  const seen = turnEndNotes(w.sup).length;
   w.sup.disk.on = true;
-  w.peer.send(turnEnd(w, reportId));
-  await until(() => acked(w.peer, reportId) === 1, "보고의 확인");
+  w.peer.send(turnEnd(w));
+  await until(() => turnEndNotes(w.sup).length > seen, "보고의 기록");
   w.sup.disk.on = false;
+  expect(turnEndNotes(w.sup).slice(seen)).toEqual(["kept"]);
 }
 
-test("턴의 끝 보고는 장부의 줄을 하나도 바꾸지 않고 메모리에 남으며, 다시 온 같은 보고도 확인만 다시 받는다", async () => {
-  const w = await world();
-  settle(w);
-  const before = w.sup.disk.changes();
-  const reportId = id();
-  w.peer.send(turnEnd(w, reportId));
-  await until(() => acked(w.peer, reportId) === 1, "첫 확인");
-  w.peer.send(turnEnd(w, reportId));
-  await until(() => acked(w.peer, reportId) === 2, "둘째 확인");
-  expect(w.sup.disk.changes()).toBe(before);
+test("턴의 끝 보고는 메모리에만 남는다: 보고가 없을 때와 견줘 더한 것은 공통 검증의 장부 읽기뿐이고, 쓰기와 감독이 보내는 봉투는 같다", async () => {
+  const run = async (reports: number) => {
+    const w = await world();
+    settle(w);
+    const from = { touched: w.sup.disk.touched.length, sent: w.peer.envelopes.length };
+    const reportId = id();
+    for (let n = 1; n <= reports; n += 1) {
+      w.peer.send(turnEnd(w, reportId));
+      await until(() => turnEndNotes(w.sup).length === n, "보고의 기록");
+    }
+    // 뒤의 답이 닿았으면 그 앞에 보낸 봉투도 모두 닿았다.
+    await reply(w, w.jobId);
+    const touched = w.sup.disk.touched.slice(from.touched);
+    const of = (common: boolean) => touched.filter((t) => t.common === common).map((t) => t.point);
+    return { w, reportId, own: of(false), common: of(true), sent: w.peer.envelopes.slice(from.sent).map((e) => e.header.action) };
+  };
+  const without = await run(0);
+  const twice = await run(2);
+  expect(without.own.filter((point) => point !== "read").length).toBeGreaterThan(0);
+  expect(twice.own).toEqual(without.own);
+  expect(twice.sent).toEqual(without.sent);
+  expect(twice.common.length).toBeGreaterThan(without.common.length);
+  expect(new Set(twice.common)).toEqual(new Set(["read"]));
+  const { w, reportId } = twice;
   expect(turnEndNotes(w.sup)).toEqual(["kept", "duplicate"]);
   expect(w.sup.turnEnds.recent(w.run.runId).ends).toMatchObject([{ reportId, executorId: SESSION_EXECUTOR, runId: w.run.runId, runGeneration: w.run.runGeneration, event: "StopFailure", error: "server_error" }]);
-  // 대조: 답 하나는 같은 수를 올린다.
-  await reply(w, w.jobId);
-  expect(w.sup.disk.changes()).toBeGreaterThan(before);
 });
 
-test("턴의 끝 보고를 받는 동안 장부의 모든 쓰기가 실패해도 접수가 닫히지 않고, 처리 중인 입력의 답과 다음 입력의 답이 나간다", async () => {
+test("턴의 끝이 아닌 훅 보고(UserPromptSubmit)는 메모리에 두지 않고, 다른 보고처럼 nonce와 함께 장부에 적고 확인한다", async () => {
+  const w = await world();
+  settle(w);
+  const [prompt, stop] = [id(), id()];
+  const envelopes = [turnEnd(w, prompt, "UserPromptSubmit"), turnEnd(w, stop, "Stop")];
+  for (const envelope of envelopes) w.peer.send(envelope);
+  await until(() => acked(w.peer, prompt) === 1 && turnEndNotes(w.sup).length === 1, "확인과 기록");
+  expect(w.sup.turnEnds.recent(w.run.runId).ends.map((end) => end.reportId)).toEqual([stop]);
+  expect(w.sup.ledger.pendingReports()).toMatchObject({ known: true, value: [{ reportId: prompt, signal: { kind: "hook", event: "UserPromptSubmit" } }] });
+  expect(acked(w.peer, stop)).toBe(0);
+  const nonces = w.sup.ledger.nonceStore();
+  expect(envelopes.map(({ header }) => nonces.consume(SESSION_EXECUTOR, header.nonce, header.expires_at))).toEqual([false, true]);
+});
+
+test("턴의 끝 보고를 받는 동안 공통 검증 밖의 장부 읽기와 쓰기가 모두 실패해도 접수가 닫히지 않고, 처리 중인 입력의 답과 다음 입력의 답이 나간다", async () => {
   const w = await world();
   settle(w);
   await turnEndOnBrokenDisk(w);
-  expect(w.sup.disk.points).toEqual([]);
   expect(w.sup.ledger.intakeOpen()).toBe(true);
   expect((await reply(w, w.jobId)).answer).toMatchObject({ outcome: "ok", delivery: "confirmed" });
   const b = await delivered(w, "input-b");
@@ -749,7 +783,7 @@ test("턴의 끝 보고를 받는 동안 장부의 모든 쓰기가 실패해도
   expect(replySends(w.sup.front)).toBe(2);
 });
 
-test("보관이 한 번 실패한 안내가 다시 내기를 기다리는 사이 턴의 끝 보고가 오고 그때 장부의 쓰기가 실패해도 안내는 한 번 나간다", async () => {
+test("보관이 한 번 실패한 안내가 다시 내기를 기다리는 사이 턴의 끝 보고가 오고 그때 공통 검증 밖의 장부 읽기와 쓰기가 모두 실패해도 안내는 한 번 나간다", async () => {
   const real = makeBackend();
   let failures = 1;
   const w = await world({ backend: { ...real, putNew: (key, bytes) => (failures-- > 0 ? { status: "unknown" } : real.putNew(key, bytes)) } as typeof real });
@@ -762,10 +796,9 @@ test("보관이 한 번 실패한 안내가 다시 내기를 기다리는 사이
   w.sup.timers[0]!.fire();
   await until(() => replySends(w.sup.front) > 0, "다시 낸 안내");
   expect(replySends(w.sup.front)).toBe(1);
-  expect(w.sup.disk.points).toEqual([]);
 });
 
-test("턴의 끝 보고를 두다 예외가 나도 확인만 없다: 연결, 닫기의 증거, 뒤의 영수증과 답, 접수는 그대로다", async () => {
+test("턴의 끝 보고를 두다 예외가 나도 연결, 닫기의 증거, 뒤의 영수증과 답, 접수는 그대로다", async () => {
   const w = await world({
     take: () => {
       throw new Error("두기 실패");
@@ -787,13 +820,13 @@ test("턴의 끝 보고를 두다 예외가 나도 확인만 없다: 연결, 닫
   expect(w.sup.ledger.intakeOpen()).toBe(true);
 });
 
-test("감독이 다시 뜨면 둔 보고가 사라진다. 앞 감독이 받은 봉투가 되풀이되면 두지도 확인하지도 않고 연결은 남으며, 새로 봉한 보고는 둔다", async () => {
+test("감독이 다시 뜨면 둔 보고가 사라진다. 앞 감독이 받은 봉투가 되풀이되면 두지 않고 연결은 남으며, 새로 봉한 보고는 둔다", async () => {
   const w = await world();
   settle(w);
   const reportId = id();
   const envelope = turnEnd(w, reportId);
   w.peer.send(envelope);
-  await until(() => acked(w.peer, reportId) === 1, "앞 감독의 확인");
+  await until(() => turnEndNotes(w.sup).length === 1, "앞 감독의 기록");
   await w.sup.close();
   const next = await supervisor(w.path, w.clock, w.backend);
   const peer = await connect(next.server.port, sessionLeaf);
@@ -802,7 +835,7 @@ test("감독이 다시 뜨면 둔 보고가 사라진다. 앞 감독이 받은 �
   await until(() => turnEndNotes(next).length === 1, "되풀이의 기록");
   settle(w);
   peer.send(turnEnd(w, reportId));
-  await until(() => acked(peer, reportId) === 1, "새 봉투의 확인");
+  await until(() => turnEndNotes(next).length === 2, "새 봉투의 기록");
   expect(turnEndNotes(next)).toEqual(["early", "kept"]);
   expect(next.turnEnds.recent(w.run.runId).ends).toHaveLength(1);
   expect(peer.closed()).toBe(false);
