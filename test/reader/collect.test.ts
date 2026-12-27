@@ -426,9 +426,9 @@ test("수집: 이슈는 저장소의 숫자 ID를 확인한 뒤 제목과 본문
   ]);
   for (const { place } of got.batch.sources) expect(place).toEqual({ repository: REPOSITORY_ID, issue: 7 });
   expect(readBatch(got.bytes)).toEqual({ ok: true, batch: got.batch });
-  expect(got.omitted).toEqual([]);
+  expect([got.omitted, got.issue_state]).toEqual([[], "closed"]);
   const base = `https://api.github.com/repos/${REPOSITORY}`;
-  const urls = [base, `${base}/issues/7`, `${base}/issues/7/comments?per_page=100&page=1`, `${base}/issues/7`];
+  const urls = [base, `${base}/issues/7`, `${base}/issues/7/comments?per_page=100&page=1`, `${base}/issues/7`, base];
   expect(github.requests.map(({ method, url }) => [method, url])).toEqual(urls.map((url) => ["GET", url]));
   expect(got.requests).toBe(urls.length);
   expect(github.connects).toEqual(urls.map(() => "CONNECT api.github.com:443 HTTP/1.1"));
@@ -436,7 +436,10 @@ test("수집: 이슈는 저장소의 숫자 ID를 확인한 뒤 제목과 본문
   // 본문이 없는 이슈와 댓글이 없는 이슈.
   Object.assign(github, { answer: issueAnswers({ issue: { body: null } }), requests: [] });
   const quiet = await collected(ISSUE);
-  expect([quiet.batch.sources.map(({ text }) => text), quiet.requests]).toEqual([["제목\n\n"], 3]);
+  expect([quiet.batch.sources.map(({ text }) => text), quiet.issue_state, quiet.requests]).toEqual([["제목\n\n"], "open", 4]);
+  // PR에는 이 칸이 없다.
+  github.answer = pullAnswers();
+  expect(Object.hasOwn(await collected(), "issue_state")).toBe(false);
 });
 
 test("수집: 이슈로 부탁한 번호가 PR이면 댓글을 모으지 않고 정한 이름으로 끝난다", async () => {
@@ -459,6 +462,11 @@ test("수집: 저장소가 바뀌거나 보이지 않는 것과, 옮겼거나 �
     ["장애", { issue: status(503) }, ["unavailable", "503"], 2],
     ["댓글을 읽는 사이에 옮긴 이슈", { comments: status(301, away) }, ["redirected", "issue_transferred"], 3],
     ["끝에 보니 옮긴 이슈", { last: status(301, away) }, ["redirected", "issue_transferred"], 3],
+    ["모르는 상태의 이슈", { issue: { state: "draft" } }, ["response_invalid", "shape"], 2],
+    // 모으는 사이에 저장소가 바뀌었다. 이슈의 응답만으로는 보이지 않는다.
+    ["그사이 다른 저장소가 이어받은 이름", { lastRepository: { id: 43 } }, ["wrong_repository", null], 4],
+    ["그사이 이름이 바뀐 저장소", { lastRepository: status(301, away) }, ["redirected", "301"], 4],
+    ["그사이 비공개가 된 저장소", { lastRepository: status(404) }, ["not_found", "404"], 4],
   ];
   for (const [label, answers, expected, requests] of cases) {
     Object.assign(github, { answer: issueAnswers(answers), requests: [] });
@@ -468,16 +476,21 @@ test("수집: 저장소가 바뀌거나 보이지 않는 것과, 옮겼거나 �
 });
 
 test("수집: 모으는 사이에 이슈의 댓글 수나 글이 바뀌면 통째로 버린다", async () => {
-  for (const last of [{ comments: 0 }, { comments: 2 }, { title: "다른 제목" }, { body: "고친 본문" }]) {
+  for (const last of [{ comments: 0 }, { comments: 2 }, { title: "다른 제목" }, { body: "고친 본문" }, { state: "closed" }]) {
     github.answer = issueAnswers({ comments: [remark("글")], last });
     expect([last, await why(ISSUE)]).toEqual([last, ["moved", null]]);
   }
+  // 처음과 끝에는 하나인데 목록에는 둘이 왔다. 적게 온 것은 빠진 수로 남긴다.
+  github.answer = issueAnswers({ issue: { comments: 1 }, comments: [remark("A"), remark("B")] });
+  expect(await why(ISSUE)).toEqual(["moved", null]);
+  github.answer = issueAnswers({ issue: { comments: 3 }, comments: [remark("A"), remark("B")] });
+  expect((await collected(ISSUE)).omitted).toEqual([{ part: "comments", at: 3, count: 1, bytes: null, reason: "not_given" }]);
 });
 
 test("수집: 이슈의 댓글도 쪽의 상한까지만 부르고, 읽지 않은 수를 남긴다", async () => {
   github.answer = issueAnswers({ comments: Array.from({ length: 250 }, () => remark("")) });
   const got = await collected(ISSUE);
-  expect([got.requests, got.batch.sources.length]).toEqual([5, 1]);
+  expect([got.requests, got.batch.sources.length]).toEqual([6, 1]);
   expect(got.omitted).toEqual([{ part: "comments", at: 201, count: 50, bytes: null, reason: "page_limit" }]);
 });
 

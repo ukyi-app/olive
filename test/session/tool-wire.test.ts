@@ -16,7 +16,7 @@ import { createRequestReply, REQUEST_REPLY } from "../../src/supervisor/frontdoo
 import { handleToolCall, TOOL_NAMES as SUPERVISOR_TOOLS } from "../../src/supervisor/scheduler/tools.ts";
 import { serveTools } from "../../src/session/tool-socket.ts";
 import { TARGET_NAMES } from "../../src/author/request.ts";
-import { QUESTIONS } from "../../src/reader/request.ts";
+import { QUESTIONS, TARGET_KINDS } from "../../src/reader/request.ts";
 import { READ_TARGET_NAMES } from "../../src/reader/targets.ts";
 import {
   AUTHOR_TOOLS,
@@ -127,7 +127,7 @@ test("초안 PR까지 켠 도구 목록: start_worker에 ref 칸이 더 있고 t
   for (const field of ["approval", "approved", "receipt", "repository"]) expect(await tool.call({}, { ref: UUID, [field]: "x" })).toMatchObject({ reason: "unknown_field", field });
 });
 
-test("격리 읽기를 켠 도구 목록: start_worker에만 읽기의 칸이 더해지고 그 밖의 도구와 role의 칸은 그대로다. 읽기의 칸은 닫힌 이름과 번호뿐이고 감독이 받는 네 칸이다", async () => {
+test("격리 읽기를 켠 도구 목록: start_worker에만 읽기의 칸이 더해지고 그 밖의 도구와 role의 칸은 그대로다. 읽기의 칸은 닫힌 이름과 번호뿐이고 감독이 받는 다섯 칸이다", async () => {
   type Start = { properties: Record<string, { type: string; enum?: readonly string[]; description?: string }>; required: readonly string[]; additionalProperties: boolean };
   const start = (tools: readonly { name: string; inputSchema: object }[]) => tools.find(({ name }) => name === "start_worker")!.inputSchema as Start;
   for (const [off, more] of [[TOOLS, []], [AUTHOR_TOOLS, []], [PUBLISH_TOOLS, ["ref"]]] as const) {
@@ -137,7 +137,7 @@ test("격리 읽기를 켠 도구 목록: start_worker에만 읽기의 칸이 �
     const rest = (tools: readonly { name: string }[]) => tools.filter(({ name }) => name !== "start_worker");
     expect(JSON.stringify(rest(on))).toBe(JSON.stringify(rest(off)));
     const { properties, required, additionalProperties } = start(on);
-    expect([Object.keys(properties).toSorted(), required, additionalProperties]).toEqual([["number", "question", "role", "target", "task", ...more].toSorted(), ["role"], false]);
+    expect([Object.keys(properties).toSorted(), required, additionalProperties]).toEqual([["kind", "number", "question", "role", "target", "task", ...more].toSorted(), ["role"], false]);
     expect(properties.role as object).toEqual(start(off).properties.role!);
     // 진단과 변경의 부탁에 드는 칸은 설명만 바뀐다.
     const { description, ...task } = properties.task!;
@@ -147,6 +147,9 @@ test("격리 읽기를 켠 도구 목록: start_worker에만 읽기의 칸이 �
     expect(properties.target).toEqual({ type: "string", enum: expect.any(Array), description: expect.stringContaining(READING.role) });
     expect(new Set(properties.target!.enum)).toEqual(new Set([...(off === TOOLS ? [] : TARGET_NAMES), ...READ_TARGET_NAMES]));
     expect(properties.number as object).toEqual({ type: "integer", minimum: 1, description: expect.stringContaining(`role이 ${READING.role}일 때만`) });
+    // 넣지 않은 부탁은 PR이다. 이 말이 빠지면 모델이 이슈의 번호만 넣고 PR을 읽힌다.
+    expect(properties.kind as object).toEqual({ type: "string", enum: [...TARGET_KINDS], description: expect.stringContaining("넣지 않으면 PR이다") });
+    expect(properties.kind!.description).toContain(`role이 ${READING.role}일 때만`);
     expect(properties.question as object).toEqual({ type: "string", enum: [...QUESTIONS], description: expect.stringContaining(`role이 ${READING.role}일 때만`) });
     // 읽기의 부탁에는 task가 없다. 다른 role에 늘 있어야 한다는 말이 남으면 모델이 읽기에도 task를 붙여 거절당한다.
     if (more.length > 0) expect(properties.ref!.description).not.toContain("task");
@@ -159,6 +162,7 @@ test("격리 읽기를 켠 도구 목록: start_worker에만 읽기의 칸이 �
     const { [field]: _, ...rest } = args;
     expect(await refusal("start_worker", rest, ports), field).toEqual({ reason: "malformed_argument", field });
   }
+  for (const kind of TARGET_KINDS) expect(await refusal("start_worker", { ...args, kind }, ports), kind).toBeNull();
   for (const field of ["task", "ref"]) expect(await refusal("start_worker", { ...args, [field]: "x" }, ports), field).toEqual({ reason: "unknown_field", field });
 });
 

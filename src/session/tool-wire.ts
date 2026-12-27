@@ -9,7 +9,7 @@
 // 붙는 쪽이 먼저 쓰므로 답이 올 때 연결은 이미 완료됐고, 답을 쓴 쪽(제어)은 상대가 닫기를 기다리므로 쓰고 곧바로 닫는 일이 없다.
 import { TARGET_NAMES } from "../author/request.ts";
 import { TOOL_NAME, VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
-import { QUESTIONS } from "../reader/request.ts";
+import { QUESTIONS, TARGET_KINDS } from "../reader/request.ts";
 import { READ_TARGET_NAMES } from "../reader/targets.ts";
 
 // 감독에 처리기가 있는 도구(src/supervisor/frontdoor/reply-tool.ts의 REQUEST_REPLY, src/supervisor/scheduler/tools.ts의 TOOL_NAMES)와
@@ -79,10 +79,11 @@ export function withReading(tools: readonly ListedTool[]): readonly ListedTool[]
       task: { ...task, description: `role이 isolated_reader${ref === undefined ? "" : "나 pr_review"}이면 넣지 않는다. 다른 role에는 꼭 넣는다.` },
       target:
         target === undefined
-          ? { type: "string", enum: READ_TARGET_NAMES, description: `읽을 PR이 있는 저장소. ${only}` }
-          : { type: "string", enum: [...new Set<string>([...TARGET_NAMES, ...READ_TARGET_NAMES])], description: `role이 code_author이면 고칠 저장소(${TARGET_NAMES.join(", ")}), isolated_reader이면 읽을 PR이 있는 저장소(${READ_TARGET_NAMES.join(", ")}). 다른 role에는 넣지 않는다.` },
+          ? { type: "string", enum: READ_TARGET_NAMES, description: `읽을 PR이나 이슈가 있는 저장소. ${only}` }
+          : { type: "string", enum: [...new Set<string>([...TARGET_NAMES, ...READ_TARGET_NAMES])], description: `role이 code_author이면 고칠 저장소(${TARGET_NAMES.join(", ")}), isolated_reader이면 읽을 PR이나 이슈가 있는 저장소(${READ_TARGET_NAMES.join(", ")}). 다른 role에는 넣지 않는다.` },
       ...(ref === undefined ? {} : { ref: { ...ref, description: REVIEW_REF } }),
-      number: { type: "integer", minimum: 1, description: `읽을 PR의 번호. ${only}` },
+      kind: { type: "string", enum: TARGET_KINDS, description: `읽을 것의 종류. 이슈면 issue를 넣는다. 넣지 않으면 PR이다. ${only}` },
+      number: { type: "integer", minimum: 1, description: `읽을 PR이나 이슈의 번호. ${only}` },
       question: { type: "string", enum: QUESTIONS, description: `summary는 무슨 말이 있는지, problems는 문제와 위험을 묻는다. ${only}` },
     };
     return { ...tool, inputSchema: { ...tool.inputSchema, properties, required: ["role"] } };
@@ -100,7 +101,7 @@ export function withPulls(tools: readonly ListedTool[]): readonly ListedTool[] {
       task: { ...task, description: `role이 ${number === undefined ? "" : "isolated_reader나 "}pr_review이면 넣지 않는다. 다른 role에는 꼭 넣는다.` },
       ...(ref === undefined ? {} : { ref: { ...ref, description: "리뷰할 변경 작업의 ref. role이 pr_review이고 맡긴 변경을 리뷰할 때만 넣고, 그때는 role과 ref만 넣는다." } }),
       repository: { type: "string", description: `리뷰할 PR이 있는 저장소("소유 계정/저장소"). ${only}` },
-      number: { type: "integer", minimum: 1, description: number === undefined ? `리뷰할 PR의 번호. ${only}` : "role이 isolated_reader이면 읽을 PR의 번호, role이 pr_review이고 공개 PR을 리뷰할 때면 리뷰할 PR의 번호. 다른 부탁에는 넣지 않는다." },
+      number: { type: "integer", minimum: 1, description: number === undefined ? `리뷰할 PR의 번호. ${only}` : "role이 isolated_reader이면 읽을 PR이나 이슈의 번호, role이 pr_review이고 공개 PR을 리뷰할 때면 리뷰할 PR의 번호. 다른 부탁에는 넣지 않는다." },
     };
     return { ...tool, inputSchema: { ...tool.inputSchema, properties, required: ["role"] } };
   });
