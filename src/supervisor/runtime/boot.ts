@@ -53,6 +53,7 @@ import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult,
 import type { LifecyclePolicy } from "../scheduler/lifecycle.ts";
 import { acceptArtifact, type ArtifactStore, openArtifactStore } from "../scheduler/artifact-store.ts";
 import type { FileBackendAnswer, FileBackendOptions } from "../scheduler/result-store-file.ts";
+import { ROLE_POLICIES } from "../roles/policy.ts";
 import { type Answer, type AttachedWorkers, AUTHOR_ROLE, READER_ROLE, REVIEW_ROLE, type ToolConfig, type ToolPolicyPort, type ToolPorts } from "../scheduler/tools.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.ts";
@@ -401,11 +402,12 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true });
 // 등록표 문서의 활성 실행기 행을 실행기 이름으로. 적용(RegistryState.apply)이 받아들인 같은 바이트에서만 부른다.
 // 필수 이웃에는 세션 실행기만 넣고 작업자 실행기는 넣지 않는다: 필수 이웃이면 작업자 하나가 없거나 늦는 것만으로 대화 접수가 닫히고,
 // 필수 실행기가 둘이 되어 2단계 앞에서 세션 실행기를 기다리지도 않는다. 빠진 작업자의 앞 실행은 장부의 실행 줄이 계속 자리를 막는다(boot.md).
+// readers는 역할 표의 대상까지 맞는 행만이다: 다른 대상의 실행기에는 배정하지 못해, 그것만 보고 켜면 부탁을 받아 두고 끝내 맡기지 못한다.
 function activeExecutors(content: Uint8Array): { readonly sessions: string[]; readonly workers: string[]; readonly diagnosis: string[]; readonly authors: string[]; readonly reviewers: string[]; readonly readers: string[] } {
-  const doc = JSON.parse(UTF8.decode(content)) as { executors: { role: ExecutorSlot; instance: string; storage: string; active: boolean }[] };
+  const doc = JSON.parse(UTF8.decode(content)) as { executors: { role: ExecutorSlot; instance: string; storage: string; active: boolean; target: string }[] };
   const active = doc.executors.filter((row) => row.active === true);
   const names = (rows: typeof active) => rows.map((row) => executorName(row.role, row.instance, row.storage));
-  return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)), diagnosis: names(active.filter((row) => row.role === DIAGNOSIS_ROLE)), authors: names(active.filter((row) => row.role === AUTHOR_ROLE)), reviewers: names(active.filter((row) => row.role === REVIEW_ROLE)), readers: names(active.filter((row) => row.role === READER_ROLE)) };
+  return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)), diagnosis: names(active.filter((row) => row.role === DIAGNOSIS_ROLE)), authors: names(active.filter((row) => row.role === AUTHOR_ROLE)), reviewers: names(active.filter((row) => row.role === REVIEW_ROLE)), readers: names(active.filter((row) => row.role === READER_ROLE && row.target === ROLE_POLICIES[READER_ROLE].target)) };
 }
 
 // 배정 박자가 맡기지 못한 부탁과 시작하지 않은 실행 가운데 까닭이 작업자 실행기 쪽에 있는 것. key는 같은 항목을 박자마다 되풀이해 적지 않게 묶는 이름이다.

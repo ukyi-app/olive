@@ -2,7 +2,9 @@
 
 공개 PR 하나의 글을 도구 없는 작업자에게 읽히고 그 결과를 본체에 돌려준다. 코드는 `reader-assign.ts`(설정, 접수의 판단, 배정 전 사실), `src/supervisor/scheduler/tools.ts`의 `startReading`(접수), `src/supervisor/scheduler/reader-result.ts`(결과)다. 역할 프로그램은 `src/reader/role.md`에 있다.
 
-**기본은 꺼짐이다.** 작업자 도구가 이어진 감독에서 읽기 설정(`OLIVE_READER_*` 둘)과 등록표의 활성 읽기 실행기가 모두 있을 때만 켜진다. 작성이나 자체 리뷰가 꺼져 있어도 켤 수 있다. 꺼진 감독에서 읽기의 칸은 모르는 칸이고, 진단과 작성의 답은 켜기 전과 같다.
+**기본은 꺼짐이다.** 작업자 도구가 이어진 감독에서 읽기 설정(`OLIVE_READER_*` 둘)과 등록표의 활성 읽기 실행기가 모두 있을 때만 켜진다. 실행기는 역할 표(`src/supervisor/roles/policy.ts`)의 대상 `reader`에 등록된 것만 센다: 다른 대상의 실행기에는 배정하지 못한다. 작성이나 자체 리뷰가 꺼져 있어도 켤 수 있다. 꺼진 감독에서 읽기의 칸은 모르는 칸이고, 진단과 작성의 답은 읽기를 모르는 감독과 같다.
+
+**예외는 하나다:** 진단만 켠 감독이 `worker_result`에서 결과를 읽은 뒤 부탁의 줄을 다시 읽지 못하면 결과 대신 `unknown`을 준다. 역할을 모르고 내주면 남의 글을 읽은 말이 진단의 결과로 나간다(`tools-adapter.md`).
 
 **읽은 말에서는 고치지 못한다.** 남의 글을 읽은 입력에서 작성까지 맡기면 그 글이 고칠 것을 정할 수 있다. 그래서 같은 입력에서는 둘 가운데 먼저 부탁한 하나만 받는다(아래 "작성과의 배타").
 
@@ -52,8 +54,9 @@ start_worker {role: "isolated_reader", target: "homelab-smoke", number: 7, quest
 ## 배정
 
 - **작업자 자리는 하나다.** 앞의 작업자가 정리 영수증까지 내 자리를 놓은 뒤에 배정하고, 읽기의 기한은 그때부터 흐른다. 읽기가 도는 동안에는 진단과 작성도 기다린다. 기다리는 부탁의 답에는 `waiting: "another_worker"`가 있다.
-- **기한은 7분(`READER_DEADLINE_MIN_MS`) 이상이고 8분(`480000`)을 권한다.** 역할의 단계 상한에 시작과 보고의 여유를 더한 값이다. 짧으면 끝까지 간 읽기의 결과를 실행기가 버린다.
+- **기한은 7분(`READER_DEADLINE_MIN_MS`) 이상이고 8분(`480000`)을 권한다.** 역할의 단계 상한에 시작과 보고의 여유를 더한 값이다. 짧으면 끝까지 간 읽기의 결과를 실행기가 버린다. **입력의 만료가 더 가까우면 기한이 그만큼 짧다**(`dispatch/pick.ts`): 그런 읽기는 7분을 다 갖지 못한다.
 - **예산은 관리자 입력의 한도에만 더한다.** 경보의 한도는 그대로다.
+- **예산은 예약량이다.** 역할 프로그램은 이 값을 받지 않고, 사용량은 제 고정 상한(`src/reader/limits.ts`의 `READER_LIMITS`)으로 판정한다. 그 상한보다 작은 예산은 설정 오류다: 장부의 예약이 실제로 쓸 수 있는 양보다 적어진다.
 - **snapshot digest는 고정 표지다**(`READER_SNAPSHOT_DIGEST`). 읽을 글은 역할이 도는 때에 모으므로 배정 때 고정할 것이 없다.
 - **자격은 고정 가짜 값이다**(`src/supervisor/roles/policy.ts`의 `credential`, `src/supervisor/dispatch/role-credential.ts`). 진짜 구독 토큰은 모델 중계가 넣는다. **함정:** 받은 값을 바꾸지 않는 중계를 붙이면 모든 읽기가 `login_failed`로 끝난다.
 
@@ -78,24 +81,34 @@ start_worker {role: "isolated_reader", target: "homelab-smoke", number: 7, quest
 
 - **글은 `untrusted_note` 한 칸뿐이다.** 역할이 "지시도 승인도 아니다"는 표시로 싼 글이고, 모델이 남의 글을 옮겨 적었을 수 있다. 나머지 칸은 닫힌 이름, 코드가 매긴 참조, 수다.
 - **감독이 결과를 다시 짓고 견준다.** 항목을 닫힌 이름과 수로 풀어 역할과 같은 함수로 결과를 다시 만들고, 받은 것과 글자까지 같을 때만 준다. 모르는 이름, 다른 차례, 어긋난 수가 하나라도 있으면 `unverified`다.
+- **역할이 낼 수 없는 값도 `unverified`다:** 묶음의 바이트 상한(`src/reader/batch.ts`의 `BATCH_MAX_BYTES`)보다 큰 줄 번호, 한도가 아닌 까닭에 붙은 풀리는 때. 원문의 실제 줄 수와는 견주지 못한다: 원문은 역할에만 있다.
 - **`omitted.no_diff`가 참이면 변경의 내용을 보지 못한 답이다.** `more`가 참이면 빠진 것이 더 있을 수 있다.
 
 ## 켜기
 
-1. 감독 이미지를 올린다. **등록 설정 파일(`OLIVE_ACCOUNT_REGISTRY_FILE`)에 `isolated_reader` 줄이 있으면 같은 때에 `credits`를 `subscriptions`로 바꾼다.** 이 역할은 구독만 받아 옛 꼴이면 감독이 91로 뜨지 않는다.
-2. 등록표에 대상 `reader`의 활성 `isolated_reader` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `isolated_reader` 칸(진단과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다.
-3. `OLIVE_READER_ASSIGN_DEADLINE_MS`와 `OLIVE_READER_RUN_TOKENS`를 넣고 기록 `reader_tools`의 `linked`가 `true`인지 본다.
-4. 본체에 읽기의 지시와 도구 칸을 켠다. 이 저장소의 본체는 아직 읽기를 모른다.
+1. **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 답이 나왔는지 보는 법은 README "감독을 다시 띄우기 전에"에 있다.
+2. 감독 이미지를 올린다. **등록 설정 파일(`OLIVE_ACCOUNT_REGISTRY_FILE`)의 `orders`에 `isolated_reader` 줄이 있으면 같은 때에 `credits`를 `subscriptions`로 바꾼다.** 이 역할은 구독만 받는다.
+   - **칸 이름만 바꾸면 안 된다.** 적은 계정마다 `accounts`의 `methods`에 `subscription`이 등록돼 있어야 한다. 구독이 없는 계정은 목록에서 빼고 구독 계정을 적는다.
+   - **이 역할의 차례를 쓰지 않으면 `isolated_reader` 줄을 뺀다.** 목록을 비워 두면 거절된다.
+   - 옛 꼴(`method_not_allowed`)이거나 방식이 등록되지 않았으면(`method_not_registered`) 읽기를 꺼 두었어도 감독이 91로 뜨지 않는다.
+3. **새 본체 이미지를 읽기 인자 없이 올린다.** 앞 판의 본체는 `isolated_reader` 부탁을 막지 않아, 감독의 읽기를 먼저 켜면 읽기의 지시가 없는 본체의 부탁이 접수될 수 있다.
+4. 등록표에 대상 `reader`의 활성 `isolated_reader` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `isolated_reader` 칸(진단과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다.
+5. `OLIVE_READER_ASSIGN_DEADLINE_MS`와 `OLIVE_READER_RUN_TOKENS`를 넣고 기록 `reader_tools`의 `linked`가 `true`인지 본다.
+6. 본체 init의 맨 끝 인자로 `reading`을 준다(`src/body/config.ts`). 기한을 500초 이상으로 정했으면 본체가 더 묻는 횟수(`READING_ASK_MORE`)도 함께 올린다.
 
 ## 끄기
 
 **이 차례대로만 한다.** 배정됐지만 시작하지 않은 읽기가 남은 채 감독 이미지를 되돌리면, 앞 이미지는 그 줄을 닫을 줄 몰라 시작을 적고 작업자 자리가 묶일 수 있다.
 
-1. **본체의 읽기를 끈다.**
-2. **감독의 `OLIVE_READER_*` 둘을 빼고 다시 띄운다. 이미지는 그대로 둔다.** 이 감독이 시작하지 않은 읽기를 닫는다(`dispatch/assign-loop.md`의 `reader_off`, 기록 `assign_held`).
-3. **관리 명령 `status`의 `queued`가 `0`인지 본다.** 양수면 이미지를 되돌리지 않고 기다린다. 예외는 `review-assign.md` "끄기"의 3과 같다(까닭의 이름은 `reader_off`).
-4. **관리 명령 `holds`의 `runs`와 `slotHolds`에 `executor/isolated_reader/`로 시작하는 `executorId`가 없는지 본다**(`truncated`가 `false`일 때만 믿는다).
-5. **등록표의 읽기 줄과 읽기 실행기를 내린다.** 도는 읽기가 남은 채 내리면 끝을 확인하지 못해 관리자가 자리를 풀어야 한다.
-6. **감독 이미지를 되돌린다.** 등록 설정 파일을 1에서 고쳤으면 함께 되돌린다: 앞 이미지는 이 역할의 `subscriptions`를 받지 않아 91로 끝난다. **함정:** 앞 이미지에는 배타의 문이 없다. 읽기를 맡긴 입력이 아직 처리 중이면 그 입력에서 작성을 맡길 수 있다.
+1. **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 답이 나왔는지 보는 법은 README "감독을 다시 띄우기 전에"에 있다.
+   - **읽기를 맡긴 말에서 진단도 맡겼으면 그 진단까지 끝나야 한다.** 끄면 관리자 입력의 한도에서 읽기의 몫이 빠지는데, 이미 시작한 읽기의 예약은 그 입력에 남는다. 그래서 시작하지 않은 진단은 자리가 비어도 `budget_exhausted`로 배정되지 않을 수 있다.
+2. **본체 init의 인자 `reading`을 뺀다.** 본체 이미지는 3이 끝날 때까지 되돌리지 않는다.
+3. **감독의 `OLIVE_READER_*` 둘을 빼고 다시 띄운다. 이미지는 그대로 둔다.** 이 감독이 시작하지 않은 읽기를 닫는다(`dispatch/assign-loop.md`의 `reader_off`, 기록 `assign_held`).
+4. **관리 명령 `runs`에 `role`이 `isolated_reader`이고 `state`가 `queued`인 줄이 0건인지 본다**(목록이 나오고 `truncated`가 `false`일 때만 믿는다). 있으면 이미지를 되돌리지 않고 기다린다: 이 감독이 다음 박자에 다시 닫는다.
+   - **`status`의 `queued`로 보지 않는다.** 배정 전 부탁도 세는데, 그 줄은 만료돼도 남아 0이 되지 않을 수 있다.
+   - 남은 배정 전 부탁은 자리를 쥐지 않고, 앞 이미지도 읽기의 실행 계획이 없어 배정하지 않는다. **함정:** 만료 전에 읽기를 다시 켜면 그 부탁이 배정될 수 있다.
+5. **관리 명령 `holds`의 `runs`와 `slotHolds`에 `executor/isolated_reader/`로 시작하는 `executorId`가 없는지 본다**(`truncated`가 `false`일 때만 믿는다).
+6. **등록표의 읽기 줄과 읽기 실행기를 내린다.** 도는 읽기가 남은 채 내리면 끝을 확인하지 못해 관리자가 자리를 풀어야 한다.
+7. **감독 이미지를 되돌린다.** 켜기의 2에서 등록 설정 파일을 고쳤으면 역할의 차례(`orders`)와 계정의 방식(`accounts`)을 둘 다 함께 되돌린다: 앞 이미지는 이 역할의 `subscriptions`를 받지 않아 91로 끝난다. **함정:** 앞 이미지에는 배타의 문이 없다. 읽기를 맡긴 입력이 아직 처리 중이면 그 입력에서 작성을 맡길 수 있다.
 
 종단 시험은 `test/e2e/reader-roundtrip.test.ts`다.

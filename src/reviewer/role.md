@@ -16,7 +16,7 @@
 {"format":"olive-review-request/v1","kind":"self_review","repository":"ukyi-app/homelab-smoke","base_commit":"<40자>","base_tree":"<40자>","bundle_digest":"<64자>","request":"<부탁의 요약>"}
 ```
 
-- **`kind` 는 `self_review` 하나다.** 다른 값은 `kind_unknown` 이다. 남의 PR을 보는 일은 다른 값과 다른 칸으로 더한다.
+- **이 문서의 `kind` 는 `self_review` 다.** 공개 PR을 두 커밋으로 보는 `pull_review` 는 칸도 결과도 다르고 [pull.md](pull.md)에 있다. 그 밖의 값은 `kind_unknown` 이다.
 - **저장소는 작성 역할이 고칠 수 있는 것만 받는다**(`src/author/request.ts` 의 `TARGETS`). 거기에 더하면 리뷰도 그 저장소를 받는다.
 - **`base_commit`, `base_tree`, `bundle_digest` 는 부르는 쪽이 원 요청과 작성 결과에서 아는 값이다.** 묶음에서 읽어 넘기지 않는다.
 - **`request` 는 4,000자까지다.** 다른 회사의 모델로 나가므로 비밀로 보이는 글이 있으면 멈춘다. 이메일 주소도 걸린다.
