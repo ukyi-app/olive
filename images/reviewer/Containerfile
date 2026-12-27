@@ -1,8 +1,9 @@
 # 자체 리뷰와 공개 PR 리뷰의 역할 컨테이너가 쓰는 이미지. 빌드 문맥은 저장소 뿌리다: podman build -f images/reviewer/Containerfile .
-# 레지스트리에 올리지 않고 PR에서 짓기만 한다(.github/workflows/reviewer-image.yaml). 프로그램과 프로필의 설명은 src/reviewer/role.md에 있다.
+# PR에서는 짓기만 하고 main에서 공개 레지스트리에 올린다(.github/workflows/build.yaml의 reviewer job). 프로그램과 프로필의 설명은 src/reviewer/role.md에 있다.
 # Claude Code 배포본(glibc용 linux-x64)은 넣지 않는다. 다시 나눠 줄 수 있는 라이선스가 없다. 파드가 /opt/claude에 읽기 전용으로 붙인다.
 # /etc/claude-code를 두지 않는다. 관리 설정이 있으면 Claude Code가 내장 플러그인을 켜서 리뷰가 mismatch_plugins로 멈춘다.
-# 환경 변수를 두지 않는다. 대리는 BUN_*·LD_*·NODE_CHANNEL_FD가 있는 컨테이너에서 뜨기를 거절하고 기반 이미지의 ENV는 지울 수 없어, 파일만 scratch로 옮긴다.
+# 환경 변수를 두지 않는다. Bun과 glibc 로더가 BUN_*·LD_*·NODE_CHANNEL_FD를 대리의 코드보다 먼저 읽어 대리는 막지 못한다.
+# 그래서 run-check가 이 이름이 있으면 빌드를 멈춘다. 기반 이미지의 ENV는 지울 수 없어 파일만 scratch로 옮긴다.
 # 컴파일에서 autoload를 끄는 까닭: 컴파일 파일은 기본으로 실행 폴더의 .env와 bunfig.toml(preload 포함)을 읽는데, 이 프로그램은 역할 uid가 쓰는 폴더에서 뜬다.
 # 두 FROM의 판과 digest는 Dockerfile과 같다(test/images/reviewer-image.test.ts가 견준다).
 FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS reviewer-build
@@ -17,7 +18,7 @@ RUN expected="$(cat .bun-version)" && test -n "$expected" \
 # glibc와 CA 묶음만 있는 바탕. bun은 image-check가 지운다.
 FROM oven/bun:1.4.5-distroless@sha256:3a210956422ad81cf7532e1fc1f2eb9275d6ef4c2337a9d25d530f798e80726a AS base-files
 
-# 최종 이미지의 파일을 /rootfs에 짜고 그대로 검사한다. 최종 단계가 이 단계와 run-check에서 복사하므로 검사가 실패하면 이미지가 나오지 않는다.
+# 최종 이미지의 파일을 /rootfs에 짜고 그대로 검사한다. 최종 단계가 이 단계와 run-check를 거치므로 검사가 실패하면 이미지가 나오지 않는다.
 # 검사는 RUN마다 && 사슬 하나다. ;로 끊기면 앞 검사의 실패가 묻힌다.
 FROM reviewer-build AS image-check
 COPY --from=base-files / /rootfs/
@@ -31,9 +32,9 @@ RUN mkdir -m 0755 /rootfs/opt/claude \
   && mkdir -p /rootfs/var/tmp \
   && chmod 0755 /rootfs/tmp /rootfs/var/tmp /rootfs/var/lock /rootfs/opt /rootfs/opt/olive \
   && chown 0:0 /rootfs/tmp /rootfs/var/tmp /rootfs/var/lock /rootfs/opt /rootfs/opt/olive
-# 이름으로 찾는 검사는 대입으로 받아 비교한다: find가 실패해도 빈 글이 찍혀 test -z가 통과하는 일을 막는다.
+# 이름으로 찾는 검사는 대입으로 받아 비교한다: find가 실패해도 빈 글이 찍혀 test -z가 통과하는 일을 막는다. -e는 깨진 심링크를 없다고 하므로 -L도 본다.
 RUN claude="$(ls -A /rootfs/opt/claude)" && test -z "$claude" \
-  && test ! -e /rootfs/etc/claude-code \
+  && test ! -e /rootfs/etc/claude-code && test ! -L /rootfs/etc/claude-code \
   && tools="$(find /rootfs \( -name bun -o -name bunx -o -name nodebun -o -name node -o -name claude -o -name codex -o -name bwrap -o -name socat -o -name hc -o -name kubectl -o -name jq -o -name sh -o -name bash -o -name dash -o -name busybox -o -name curl -o -name wget -o -name ssh -o -name git -o -name python3 -o -name perl -o -name apt -o -name dpkg \) ! -type d -print)" && test -z "$tools" \
   && programs="$(find /rootfs/opt ! -type d -exec stat -c '%u:%g:%a:%n' {} +)" && test "$programs" = "0:0:555:/rootfs/opt/olive/olive-reviewer" \
   && raised="$(find /rootfs -perm /6000 -print)" && test -z "$raised" \
@@ -42,16 +43,18 @@ RUN claude="$(ls -A /rootfs/opt/claude)" && test -z "$claude" \
   && test -s /rootfs/usr/share/common-licenses/LGPL-2.1 && test -s /rootfs/usr/share/common-licenses/Apache-2.0 \
   && test -s /rootfs/etc/ssl/certs/ca-certificates.crt
 
-# 최종 이미지와 같은 파일 위에서, 그 로더와 라이브러리로 uid 10002가 프로그램을 띄운다. 이 바탕에는 셸이 없어 컴파일 단계의 것을 붙여 쓴다.
-# BUN_BE_BUN=1이면 진입점 대신 내장 bun이 판을 찍는다. chroot로는 볼 수 없다: /dev와 /proc이 없으면 Bun이 뜨지 못한다.
-FROM scratch AS run-check
+# 최종 이미지의 파일과 설정. run-check와 최종 단계가 함께 이 위에 서므로, 검사하는 사용자와 환경이 올라가는 이미지의 것이다.
+FROM scratch AS configured
 COPY --from=image-check /rootfs/ /
-USER 10002:10002
-RUN --mount=type=bind,from=reviewer-build,source=/,target=/mnt ["/mnt/usr/bin/dash", "-c", "read -r expected < /mnt/app/.bun-version && test -n \"$expected\" && program=\"$(BUN_BE_BUN=1 /opt/olive/olive-reviewer --version)\" && test \"$program\" = \"$expected\" && { /opt/olive/olive-reviewer; test \"$?\" -eq 130; }"]
-
-FROM scratch
-COPY --from=image-check /rootfs/ /
-# 같은 파일을 한 번 더 옮긴다. 이 줄이 없으면 빌드가 최종 단계와 이어지지 않은 run-check를 건너뛴다.
-COPY --from=run-check /usr/share/doc/bun/LICENSE.md /usr/share/doc/bun/LICENSE.md
 USER 10002:10002
 CMD ["/opt/olive/olive-reviewer"]
+
+# 최종 이미지의 로더와 라이브러리로 uid 10002가 프로그램을 띄운다. 이 바탕에는 셸과 id가 없어 컴파일 단계의 것을 붙여 쓴다. id의 라이브러리도 거기 있다.
+# 환경은 셸의 export -p로 본다: 밖의 명령으로 보면 그 명령에 준 LD_LIBRARY_PATH가 섞인다.
+# BUN_BE_BUN=1이면 진입점 대신 내장 bun이 판을 찍는다. chroot로는 볼 수 없다: /dev와 /proc이 없으면 Bun이 뜨지 못한다.
+FROM configured AS run-check
+RUN --mount=type=bind,from=reviewer-build,source=/,target=/mnt ["/mnt/usr/bin/dash", "-c", "read -r expected < /mnt/app/.bun-version && test -n \"$expected\" && user=\"$(LD_LIBRARY_PATH=/mnt/usr/lib/x86_64-linux-gnu /mnt/usr/bin/id -u):$(LD_LIBRARY_PATH=/mnt/usr/lib/x86_64-linux-gnu /mnt/usr/bin/id -g)\" && test \"$user\" = \"10002:10002\" && variables=\"$(export -p)\" && test -n \"$variables\" && test \"${variables#*export BUN_}\" = \"$variables\" && test \"${variables#*export LD_}\" = \"$variables\" && test \"${variables#*export NODE_CHANNEL_FD}\" = \"$variables\" && program=\"$(BUN_BE_BUN=1 /opt/olive/olive-reviewer --version)\" && test \"$program\" = \"$expected\" && { /opt/olive/olive-reviewer; test \"$?\" -eq 130; }"]
+
+FROM configured
+# 같은 파일을 한 번 더 옮긴다. 이 줄이 없으면 빌드가 최종 단계와 이어지지 않은 run-check를 건너뛴다.
+COPY --from=run-check /usr/share/doc/bun/LICENSE.md /usr/share/doc/bun/LICENSE.md

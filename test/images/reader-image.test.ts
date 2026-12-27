@@ -49,7 +49,7 @@ test("읽기 이미지: 진입점을 autoload 없이 glibc 대상으로 컴파�
   const files = chain((await linesOf("image-check")).at(-1)!);
   for (const variable of ["claude", "tools", "raised", "writable"]) expect(files).toContain(`test -z "$${variable}"`);
   expect(files).toContain('test "$programs" = "0:0:555:/rootfs/opt/olive/olive-reader"');
-  expect(files).toContain("test ! -e /rootfs/etc/claude-code");
+  for (const flag of ["-e", "-L"]) expect(files).toContain(`test ! ${flag} /rootfs/etc/claude-code`);
   for (const part of licenseChecks("/rootfs")) expect(files).toContain(part);
   for (const name of ["sh", "bash", "dash", "busybox", "git", "bwrap", "codex", "bun", "claude", "curl", "kubectl"]) expect(files.find((part) => part.startsWith("tools="))).toContain(` -name ${name} `);
   const run = await linesOf("run-check");

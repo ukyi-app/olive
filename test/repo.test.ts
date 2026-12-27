@@ -26,7 +26,7 @@ test("repo: build.yaml의 모든 job은 공용 빌드를 SHA가 아닌 같은 ap
 test("repo: build 말고는 job 이름이 images/ 아래 폴더 이름이고, 그 이미지를 olive-<이름>으로 배포 PR 없이 올린다", async () => {
   const { build, ...images } = await buildJobs();
   expect(build!.with).toBeUndefined();
-  expect(Object.keys(images)).toEqual(expect.arrayContaining(["body", "diagnosis", "author"]));
+  expect(Object.keys(images)).toEqual(expect.arrayContaining(["body", "diagnosis", "author", "reviewer"]));
   const permissions = { contents: "read", packages: "write", "id-token": "write", attestations: "write" };
   expect(build!.permissions).toEqual(permissions);
   const files = await list("images/*/Containerfile");

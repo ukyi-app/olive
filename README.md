@@ -9,7 +9,7 @@
 ## 배포
 
 - homelab `apps/`에 등록하지 않는다. 감독은 모델 자격을 모두 쥐므로 main을 자동으로 따라가지 않는다(D-18).
-- main에 병합하면 homelab 공용 빌드(`app-build`)가 olive 이미지를 `ghcr.io/ukyi-app/olive`(공개 패키지)에, 본체 이미지(아래 "본체 이미지")를 `ghcr.io/ukyi-app/olive-body`에, 역할 이미지(아래 "진단 역할 이미지", "작성 역할 이미지")를 `ghcr.io/ukyi-app/olive-<역할>`에 올린다. `.github/workflows/build.yaml`에 이미지마다 job이 하나다. 배포 PR은 만들지 않는다: `build` job은 homelab main에 `apps/olive/image.yaml`이 없어 미등록 앱 요약만 남기고, 나머지 job은 배포 PR 단계를 끈다(`deploy-pr: false`).
+- main에 병합하면 homelab 공용 빌드(`app-build`)가 olive 이미지를 `ghcr.io/ukyi-app/olive`(공개 패키지)에, 본체 이미지(아래 "본체 이미지")를 `ghcr.io/ukyi-app/olive-body`에, 역할 이미지(아래 "진단 역할 이미지", "작성 역할 이미지", "자체 리뷰 역할 이미지")를 `ghcr.io/ukyi-app/olive-<역할>`에 올린다. `.github/workflows/build.yaml`에 이미지마다 job이 하나다. 배포 PR은 만들지 않는다: `build` job은 homelab main에 `apps/olive/image.yaml`이 없어 미등록 앱 요약만 남기고, 나머지 job은 배포 PR 단계를 끈다(`deploy-pr: false`).
 - 배포는 homelab `platform/`의 값에 이미지 digest를 적는 사람 PR로만 한다.
 - main은 PR과 code owner 리뷰로만 바뀐다. `.github/CODEOWNERS`는 `* @ukkiee` 한 줄만 둔다.
 
@@ -132,17 +132,17 @@ podman build -f images/author/Containerfile .
 
 ## 자체 리뷰 역할 이미지
 
-자체 리뷰 역할 컨테이너가 쓸 이미지다. **아직 배포하지 않는다:** 쓰는 차트가 없어 PR에서 짓고 검사하기만 하고 레지스트리에 올리지 않는다(`.github/workflows/reviewer-image.yaml`). 프로그램과 프로필의 설명은 `src/reviewer/role.md`에 있다. 공개 PR 리뷰도 같은 프로그램과 이미지를 쓴다.
+자체 리뷰 역할 컨테이너가 쓰는 이미지다. `build.yaml`의 `reviewer` job이 PR에서는 짓기만 하고, main에서는 `ghcr.io/ukyi-app/olive-reviewer:sha-<커밋>`으로 올리고 attestation을 만든다. 올려도 배포되지 않는다: homelab 차트 값(`reviewer.image.digest`)은 사람 PR로 바꾼다. 프로그램과 프로필의 설명은 `src/reviewer/role.md`에 있다. 공개 PR 리뷰도 같은 프로그램과 이미지를 쓴다.
 
 ```bash
 podman build -f images/reviewer/Containerfile .
 ```
 
 - **기반:** 진단 이미지와 같다. bun을 지운 distroless의 파일만 `scratch`로 옮긴다.
-- **들이는 것:** `/opt/olive/olive-reviewer`(root 소유 0555), Bun의 저작권 글.
-- **들이지 않는 것:** Claude Code 배포본(`/opt/claude`는 붙일 자리다. glibc용 `linux-x64`), 관리 설정(`/etc/claude-code`가 있으면 리뷰가 멈춘다), 셸, bun, git, bwrap, 다른 모델의 실행 도구.
+- **들이는 것:** `/opt/olive/olive-reviewer`(root 소유 0555), 공개 이미지라 함께 두는 Bun의 저작권 글(`/usr/share/doc/bun/LICENSE.md`, 위 "이미지 계약"). 함께 링크된 라이브러리마다의 저작권 글은 따로 넣지 않는다.
+- **들이지 않는 것:** Claude Code 배포본(`/opt/claude`는 붙일 자리다. glibc용 `linux-x64`. 다시 나눠 줄 수 있는 라이선스가 없다), 관리 설정(`/etc/claude-code`가 있으면 리뷰가 멈춘다), 셸, bun, git, bwrap, 다른 모델의 실행 도구.
 - **사용자와 쓰기:** 비root uid·gid **10002**. 이 uid가 쓸 수 있는 곳은 이미지에 없다. 파드가 `/tmp`에 메모리 볼륨을 붙인다. 루트 파일시스템은 읽기 전용 전제다.
-- **빌드가 확인하는 것:** `image-check`가 파일과 권한을, `run-check`가 uid 10002로 프로그램의 판과 종료 코드를 본다. Claude Code가 이 이미지에서 뜨는지는 보지 않는다.
+- **빌드가 확인하는 것:** `image-check`가 파일과 권한을, `run-check`가 최종 이미지와 같은 설정 위에서 사용자, 환경(Bun과 glibc 로더가 대리보다 먼저 읽는 이름이 없는지), 프로그램의 판과 종료 코드를 본다. 하나라도 실패하면 이미지가 나오지 않아 올라가지 않는다. Claude Code가 이 이미지에서 뜨는지는 보지 않는다.
 
 ## 격리 읽기 역할 이미지
 
@@ -312,7 +312,7 @@ contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
 images/body/        # 세션 파드 본체 이미지의 Containerfile(Claude Code 배포본은 세션 파드 차트가 붙인다)
 images/diagnosis/   # 진단 역할 이미지의 Containerfile(Claude Code 배포본은 차트가 붙인다)
 images/author/      # 작성 역할 이미지의 Containerfile(Claude Code 배포본은 파드가 붙인다)
-images/reviewer/    # 자체 리뷰 역할 이미지의 Containerfile(Claude Code 배포본은 파드가 붙인다. 레지스트리에 올리지 않는다)
+images/reviewer/    # 자체 리뷰 역할 이미지의 Containerfile(Claude Code 배포본은 파드가 붙인다)
 images/reader/      # 격리 읽기 역할 이미지의 Containerfile(Claude Code 배포본은 파드가 붙인다. 레지스트리에 올리지 않는다)
 config/diagnosis/   # 진단 역할 이미지의 /etc/claude-code에 들어가는 관리 설정
 config/claude/      # 본체 이미지의 /etc/claude-code에 들어가는 관리 설정 둘
