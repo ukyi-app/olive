@@ -41,7 +41,7 @@ import type { BodyPort } from "./start.ts";
 import type { SessionStore } from "./store.ts";
 import { supervisorFailure, type ToolName, type ToolReply } from "./tool-wire.ts";
 import { SessionTools } from "./tools.ts";
-import { parseTurnReport, TURN_REPORT } from "./turn-report.ts";
+import { noticeArgs, parseTurnReport, refusesFailureField, TURN_REPORT } from "./turn-report.ts";
 import { type DecodedValue, encodeValueFrame } from "../transport/framing.ts";
 import type { Transport } from "../executor/link.ts";
 
@@ -278,12 +278,18 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
           },
         });
   // 제어가 스스로 내는 답 글 하나. 모델의 답과 같은 길이라 감독은 마지막으로 받은 것으로 적은 입력에 묶는다. 함정: 감독의 거절·모름도 result로 온다.
-  const reply: FailedTurnPaths["reply"] = async (text, signal) => {
+  const letter = async (args: Uint8Array, signal: AbortSignal) => {
     let sent = false;
-    const answer = await tools!.call("request_reply" satisfies ToolName, new TextEncoder().encode(JSON.stringify({ text })), signal, () => (sent = true));
-    if (answer.kind === "error") return { sent, failure: answer.code };
-    const failure = supervisorFailure(new TextDecoder().decode(answer.value));
+    const answer = await tools!.call("request_reply" satisfies ToolName, args, signal, () => (sent = true));
+    if (answer.kind === "error") return { sent, failure: answer.code, unread: false };
+    const said = new TextDecoder().decode(answer.value);
     answer.value.fill(0);
+    return { sent, failure: supervisorFailure(said), unread: refusesFailureField(said) };
+  };
+  // 까닭 칸을 모르는 감독의 거절은 게시 전이라, 칸 없이 한 번 더 내도 글이 둘 나가지 않는다.
+  const reply: FailedTurnPaths["reply"] = async (text, why, signal) => {
+    const first = await letter(noticeArgs(text, why), signal);
+    const { sent, failure } = first.unread ? await letter(new TextEncoder().encode(JSON.stringify({ text })), signal) : first;
     return { sent, failure };
   };
   const insert = deps.bodyPort?.insert;

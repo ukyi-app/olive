@@ -13,7 +13,7 @@ import { STOP_FAILURE_ERRORS } from "../../src/contract/v1/index.ts";
 import { sealSessionEnvelope, VALUE_MAX_BYTES, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
 import { AUTHOR_TOOLS, PUBLISH_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS, withMemory, withPulls, withReading, withStarts } from "../../src/session/tool-wire.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
-import type { TurnReport } from "../../src/session/turn-report.ts";
+import { FAILURE_NOTICES, type TurnReport } from "../../src/session/turn-report.ts";
 import { createToolCalls, type ToolCallNote, type ToolHandler } from "../../src/supervisor/dispatch/tool-calls.ts";
 import { maskForPublic } from "../../src/supervisor/frontdoor/public-check.ts";
 import { createRequestReply, type ReplyToolAnswer } from "../../src/supervisor/frontdoor/reply-tool.ts";
@@ -559,7 +559,7 @@ test("턴 끝: StopFailure는 되돌리지 않고 정한 오류 이름만 남긴
   expect(c.logs.join()).not.toContain("비밀");
 });
 
-const LOGIN_FAILED = { name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 로그인에 문제가 있어 관리자 확인이 필요해요." } };
+const LOGIN_FAILED = { name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 로그인에 문제가 있어 관리자 확인이 필요해요.", turn_failure: "authentication_failed" } };
 
 test("실패 알림: 답 없이 인증 실패로 끝난 턴마다 글 하나를 보내고, 같은 턴의 훅이 다시 와도 더 보내지 않는다", async () => {
   const c = connector();
@@ -604,25 +604,29 @@ test("실패 알림: 시작을 보지 못한 턴(턴 도중에 다시 뜬 연결
   expect(c.calls).toHaveLength(1);
 });
 
-test("실패 알림: 오류 종류마다 봇의 공개 검사를 지나는 글이고 오류 이름을 싣지 않으며, 계정과 로그인 문제만 관리자를 부른다", async () => {
+test("실패 알림: 오류 종류마다 봇의 공개 검사를 지나는 글이고 글에 오류 이름을 싣지 않으며, 계정과 로그인 문제만 관리자를 부른다. 까닭 칸에는 정한 이름만 싣는다", async () => {
+  const texts = new Set<string>();
   const needsAdmin = new Set(["authentication_failed", "oauth_org_not_allowed", "cloud_credential_error", "account_on_hold", "billing_error"]);
   for (const error of [...STOP_FAILURE_ERRORS, "new_error_name"]) {
     const c = connector();
     await c.submit("p1");
     await c.fail("p1", error);
     expect(c.calls, error).toHaveLength(1);
-    const { text } = c.calls[0]!.args as { text: string };
+    const { text, ...rest } = c.calls[0]!.args as { text: string };
+    expect(rest, error).toEqual({ turn_failure: error === "new_error_name" ? "unknown" : error });
+    texts.add(text);
     expect(text, error).not.toMatch(/[a-z_]/i);
     expect(maskForPublic(text), error).toBe(text);
     expect(text.includes("관리자"), error).toBe(needsAdmin.has(error));
   }
+  expect([...texts].sort()).toEqual(Object.values(FAILURE_NOTICES).sort());
 });
 
 test("실패 알림: 계정 확인 요구(verification_required)는 계정 문제로 알리고 보고한다", async () => {
   const c = connector();
   await c.submit("p1");
   await c.fail("p1", "verification_required");
-  expect(c.calls).toEqual([{ name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 계정에 문제가 있어 관리자 확인이 필요해요." } }]);
+  expect(c.calls).toEqual([{ name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 계정에 문제가 있어 관리자 확인이 필요해요.", turn_failure: "account_on_hold" } }]);
   expect(c.reports).toEqual(["account_on_hold"]);
 });
 
