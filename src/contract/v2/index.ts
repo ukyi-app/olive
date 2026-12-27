@@ -186,6 +186,15 @@ export {
   type PullUnavailableReason,
 } from "./pulls.ts";
 export {
+  REVIEW_SEVERITIES,
+  REVIEW_VERDICTS,
+  type ReviewContent,
+  type ReviewFinding,
+  type ReviewSeverity,
+  readReviewContent,
+  reviewContentOf,
+} from "./reviews.ts";
+export {
   isInputContent,
   SOURCE_BUNDLE,
   SOURCE_CONTENT_FIELD,
