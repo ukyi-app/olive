@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { CONNECTOR_PATH } from "../../src/body/config.ts";
 import { readText, root } from "../files.ts";
-import { BUN_LICENSE_PATH, bunLicenseAdd, fetching, licenseChecks } from "./bun-license.ts";
+import { BUN_LICENSE_PATH, bunLicenseCopy, fetching, licenseChecks } from "./licenses.ts";
 
 // 본체 이미지(images/body/)의 계약: 기반 이미지 고정, Claude Code 배포본 없음과 붙일 자리, 본체 init·MCP 연결기의 musl 컴파일과 자리,
 // uid 10002, 쓰기 가능한 곳 /b 하나, 관리 설정의 자리.
@@ -108,19 +108,18 @@ test("본체 이미지: --from이 없는 COPY의 원본은 모두 저장소에 �
   const sources = (await stages())
     .flatMap((s) => s.lines)
     .filter((line) => line.startsWith("COPY ") && !line.startsWith("COPY --from="))
-    .flatMap((line) => line.split(" ").slice(1, -1));
+    .flatMap((line) => line.split(" ").slice(1, -1).filter((part) => !part.startsWith("--")));
   expect(sources.length).toBeGreaterThan(0);
   for (const source of sources) expect(existsSync(join(root, source)), source).toBe(true);
 });
 
 // 배포본은 세션 파드 차트의 init이 받아 붙인다(고정 값의 원천은 차트 값). 이미지가 배포본을 들이는 길은 바깥에서 받기와 저장소·다른 단계에서
 // 복사하기 둘이라 둘 다 닫혀 있는지 본다. 공개 레지스트리에 올리는 이미지에 제3자 배포본이 실리지 않게 하는 계약이다.
-test("본체 이미지: 바깥에서 받는 줄(ADD·wget·curl·URL)은 Bun의 저작권 글 하나고, /opt/claude 아래로 복사하는 COPY가 없다", async () => {
+test("본체 이미지: 바깥에서 받는 줄(ADD·wget·curl·URL)이 없고, Bun의 저작권 글은 저장소의 것을 옮기고, /opt/claude 아래로 복사하는 COPY가 없다", async () => {
   const all = await stages();
   const lines = all.flatMap((s) => s.lines);
-  const license = await bunLicenseAdd(BUN_LICENSE_PATH);
-  expect(fetching(lines)).toEqual([license]);
-  expect(stage(all, "runtime-files").lines).toContain(license);
+  expect(fetching(lines)).toEqual([]);
+  expect(stage(all, "runtime-files").lines).toContain(bunLicenseCopy(BUN_LICENSE_PATH));
   const copies = lines.filter((line) => line.startsWith("COPY "));
   expect(copies.length).toBeGreaterThan(0);
   for (const line of copies) expect(line.split(" ").at(-1)!.startsWith(CLAUDE_DIR), line).toBe(false);

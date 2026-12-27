@@ -1,0 +1,64 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/pull-reply-not-configured",
+  "description": "현관에서 이 조회나 리뷰 정책이 꺼졌다",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "front-door": "qYk5ybSAafnjR2JU4TmbXUW571yOIJLZrgDOwIJXF0Y"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-0000000000f0": {
+        "action": "pull_lookup",
+        "job": null,
+        "body": {
+          "repository": "example-org/example-app",
+          "number": 42
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "a3ede780bef1dc1454943e1a5bd0d1aa4d9f9d386f780040c1d371a7d9ca13f9",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "pull_reply",
+      "request_id": "00000000-0000-4000-8000-0000000000f4",
+      "nonce": "000000000000000000000000000000f4"
+    },
+    "signature": "T-dtf0EvbIz8pglwRNz3WhfiwQ6RBKjLmv-HJBgegH7Hyj9Izu-irP8b3j-olB2D5I-m9NpFgSBV9kOKQ1_GDw",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-0000000000f0",
+      "repository": "example-org/example-app",
+      "number": 42,
+      "pull": {
+        "state": "unavailable",
+        "reason": "not_configured"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"pull_reply\",\"body_digest\":\"a3ede780bef1dc1454943e1a5bd0d1aa4d9f9d386f780040c1d371a7d9ca13f9\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000f4\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000f4\",\"sender\":\"front-door\"}"
+}
