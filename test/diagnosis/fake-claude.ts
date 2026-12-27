@@ -22,6 +22,8 @@ export interface Script {
   readonly steps: readonly Step[];
   // 광고된 도구에 더할 이름.
   readonly extraTools?: readonly string[];
+  // 마지막 result 줄 대신 그대로 쓸 글. 줄바꿈을 더하지 않는다.
+  readonly ending?: string;
 }
 
 export type Note =
@@ -134,6 +136,7 @@ if (import.meta.main) {
       await new Promise(() => {});
     }
   }
-  out({ type: "result", subtype: "success", is_error: false });
+  if (script.ending === undefined) out({ type: "result", subtype: "success", is_error: false });
+  else process.stdout.write(script.ending);
   process.exit(0);
 }

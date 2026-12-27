@@ -22,6 +22,8 @@ const marks = (result: Result) => result.items.filter(({ text }) => text.startsW
 const limitLine = (status: string, resetsAt: unknown = RESET) => ({ type: "rate_limit_event", rate_limit_info: { status, resetsAt } });
 const assistant = (error: string, over: object = {}) => ({ type: "assistant", message: { model: "<synthetic>", content: [{ type: "text", text: PRIVATE }] }, is_api_error_message: true, error, ...over });
 const ended = (status: number | null, over: object = {}) => ({ type: "result", subtype: "success", is_error: true, terminal_reason: "api_error", api_error_status: status, result: PRIVATE, ...over });
+const SUCCESS = { type: "result", subtype: "success", is_error: false };
+const flow = (type: string) => ({ type: "stream_event", event: { type } });
 const WEEKLY = [assistant("rate_limit"), ended(429, { api_error: "usage_limit_reached" })];
 
 test("모델이 끝난 모습이 판정의 이름과 응답이 준 시각만 든 항목이 된다", () => {
@@ -47,6 +49,13 @@ test("모델이 끝난 모습이 판정의 이름과 응답이 준 시각만 든
     ["새 result가 오면 그것이 끝이다", [ended(401), ...WEEKLY], "usage_limit_reached -"],
     ["result 뒤의 경고와 알림은 끝을 되돌리지 않는다", [limitLine("rejected"), ...WEEKLY, limitLine("allowed_warning"), { type: "system", subtype: "status" }, { type: "new_notice" }], "usage_limit_reached 1900000000000"],
     ["정상 완료 뒤의 경고와 알림", [{ type: "result", subtype: "success", is_error: false }, limitLine("allowed_warning"), { type: "system", subtype: "status" }, { type: "new_notice" }], null, "ok"],
+    ["정상 완료 뒤에 홀로 온 응답의 끝", [SUCCESS, flow("message_stop")], null, "ok"],
+    ["정상 완료 뒤의 알림과 응답의 끝", [SUCCESS, { type: "system", subtype: "status" }, flow("message_stop")], null, "ok"],
+    ["정상 완료 뒤에 시작한 응답", [SUCCESS, flow("message_start")], "no_result -", "ok"],
+    ["정상 완료 뒤에 시작해 끝난 응답", [SUCCESS, flow("message_start"), flow("message_stop")], "no_result -", "ok"],
+    ["정상 완료와 응답의 끝 뒤에 시작한 응답", [SUCCESS, flow("message_stop"), flow("message_start")], "no_result -", "ok"],
+    ["정상 완료와 응답의 끝 뒤에 온 오류", [SUCCESS, flow("message_stop"), assistant("rate_limit")], "no_result -", "ok"],
+    ["다른 까닭으로 멈춘 뒤의 응답의 끝", [ended(null, { subtype: "error_max_turns", terminal_reason: "max_turns" }), flow("message_stop")], "no_result -"],
     ["재시도 줄은 assistant의 오류가 아니다", [{ type: "system", subtype: "api_retry", error: "authentication_failed" }, ended(401)], "unrecognized -"],
     ["정상 종료와 오류가 부딪힘", WEEKLY, "unrecognized -", "ok"],
     ["경고 뒤의 정상 완료", [limitLine("rejected"), assistant("rate_limit"), { type: "result", subtype: "success", is_error: false }], null, "ok"],

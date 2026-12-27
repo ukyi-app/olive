@@ -18,6 +18,7 @@ const outputOfBytes = (bytes: number): number => Math.ceil(bytes / 3);
 const FINISHED: ReadonlySet<unknown> = new Set(["end_turn", "stop_sequence", "tool_use"]);
 
 // 턴이 이어지고 있다는 줄. result 뒤에 오면 앞의 result는 그 턴의 끝이 아니다. 상태, 알림, 한도의 경고는 result 뒤에 와도 끝을 되돌리지 않는다.
+// 성공한 result 뒤의 message_stop도 그렇다: 응답의 시작 없이 온 것은 이미 끝난 응답의 끝이다.
 const TURN_LINES: ReadonlySet<unknown> = new Set(["assistant", "user", "stream_event", "result"]);
 
 export class ModelStream {
@@ -101,16 +102,19 @@ export class ModelStream {
     return this.failure === "model_limited" ? "model_throttled" : this.failure;
   }
 
-  push(event: unknown): void {
-    if (!isRecord(event)) return;
+  // 사건의 꼴이 아니면 false.
+  push(event: unknown): boolean {
+    if (!isRecord(event)) return false;
     const rejected = event.type === "rate_limit_event" && isRecord(event.rate_limit_info) && event.rate_limit_info.status === "rejected";
     if (rejected) this.rejectedLimit = event;
     else if (event.type === "assistant" && typeof event.error === "string") this.failedAssistant = event;
-    if (rejected || TURN_LINES.has(event.type) || (event.type === "system" && event.subtype === "api_retry")) this.last = event;
+    const lateStop = event.type === "stream_event" && isRecord(event.event) && event.event.type === "message_stop" && this.verdict("ok").cause === "completed";
+    if (rejected || (TURN_LINES.has(event.type) && !lateStop) || (event.type === "system" && event.subtype === "api_retry")) this.last = event;
     if (event.type === "system" && event.subtype === "init") this.checkTools(event.tools);
     else if (event.type === "stream_event" && isRecord(event.event)) this.pushStream(event.event);
     else if (event.type === "assistant" && isRecord(event.message)) this.checkSeen(event.message);
     else if (event.type === "result") this.checkFailure(event.api_error_status);
+    return true;
   }
 
   private stop(reason: Stop): void {

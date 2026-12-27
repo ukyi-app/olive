@@ -351,6 +351,10 @@ const UNSEEN_ENDS: readonly (readonly [string, readonly Step[], (run: () => Prom
     controller.enqueue(new TextEncoder().encode('{"type":"assis'));
     controller.close();
   }, run)],
+  ["마지막 글자가 끊긴다", [], (run) => withEnd((controller) => {
+    controller.enqueue(new TextEncoder().encode("가").subarray(0, 1));
+    controller.close();
+  }, run)],
 ];
 for (const [name, first, through] of UNSEEN_ENDS)
   test(`모델이 0으로 끝나도 출력의 끝을 보지 못하면 완료로 내지 않고, 본 것과 이미 읽은 까닭은 남긴다: ${name}`, async () => {
@@ -370,6 +374,20 @@ for (const [name, first, through] of UNSEEN_ENDS)
     const limited = await result({ ask: [PODS] }, { apiError: "fake-error-text", status: 429, assistant: { error: "rate_limit" }, result: { api_error: "usage_limit_reached" } });
     expect([reasons(limited), failureOf(limited)?.cause]).toEqual([["멈춘 까닭: 모델의 사용량 한도에 걸렸다."], "usage_limit_reached"]);
   }, 30_000);
+
+test("줄바꿈 없이 끝난 마지막 줄은 온전한 사건일 때만 읽고, 출력의 끝을 보지 못했으면 읽지 않는다", async () => {
+  const ENDING = JSON.stringify({ type: "result", subtype: "success", is_error: false });
+  const result = async (more: Omit<Script, "steps">, ...last: Step[]) => accepted(await (await stage([{ ask: [PODS] }, { say: MEMO }, ...last], more)).run());
+  expect(JSON.stringify(await result({ ending: ENDING }))).toBe(JSON.stringify(await result({})));
+  const cut = async (ending: string, ...last: Step[]) => {
+    const made = await result({ ending }, ...last);
+    return [ending, texts(made, "risk").filter((text) => text.startsWith("멈춘 까닭:")), failureOf(made)?.cause];
+  };
+  const unread = (ending: string) => [ending, [`멈춘 까닭: ${UNREAD} 뒷부분이 빠졌을 수 있다.`], "no_result"];
+  // 숫자와 null은 JSON으로 읽히지만 사건이 아니다.
+  for (const ending of [ENDING.slice(0, -1), `${ENDING}{`, "1", "null"]) expect(await cut(ending)).toEqual(unread(ending));
+  expect(await cut(ENDING, { orphanMs: 6_000 })).toEqual(unread(ENDING));
+}, 30_000);
 
 test("응답 상한에서 끊기고 이어지지 않은 줄은 메모에 없고, 뺐다고 알린다", async () => {
   const cut = "요약: 원인은 메모리다.\n관찰: 재시작은 7번이 아니";

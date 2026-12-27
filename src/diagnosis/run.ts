@@ -56,12 +56,13 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
       try {
         event = JSON.parse(line);
       } catch {
-        return;
+        return false;
       }
       const before = [stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join();
-      stream.push(event);
+      const known = stream.push(event);
       if ([stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join() !== before) share();
       if (stream.halt !== null) model?.stop();
+      return known;
     },
   });
   let ok = false;
