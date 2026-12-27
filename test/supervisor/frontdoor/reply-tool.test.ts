@@ -13,7 +13,7 @@ import { createFrontDoorLink, createNonceBook, type FrontDoorLink } from "../../
 import { CLOSED_REPLY_SESSION, createRequestReply, REPLY_WITHHELD_NOTICE, type ReplyCallContext, type ReplySession, type ReplySessionPort, type ReplyStop, type ReplyToolRefusal } from "../../../src/supervisor/frontdoor/reply-tool.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { refusesFailureField } from "../../../src/session/turn-report.ts";
-import { digest, id, must, NOW, open, ready, tempDir, tempPath } from "../../ledger/helpers.ts";
+import { beginSession, digest, id, must, NOW, open, ready, tempDir, tempPath } from "../../ledger/helpers.ts";
 import { type ScanResult, scanText } from "../../../src/secret-scan/scan.ts";
 import * as plants from "../../secret-scan/plants.ts";
 
@@ -23,11 +23,14 @@ const CONFIRMED: JobStatus = { state: "confirmed", result: { outcome: "posted" }
 const SESSION = { id: "session-a", generation: 3 };
 
 async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort, screen?: (text: string) => ScanResult, starts?: boolean) {
-  const real = ready(open(tempPath()));
+  const time = { now: NOW };
+  const real = ready(open(tempPath(), { clock: () => time.now }));
   // 처리기가 장부를 부른 수. 거절 갈래는 0이어야 한다.
   const calls: string[] = [];
   // once가 켜져 있으면 다음 등록 조회 한 번이 던진다(처리기가 장부 모름으로 끝나는 첫 호출).
-  const fail = { once: false };
+  // epoch는 장부가 내는 실행 세대에 더하는 수다. unreadable이면 답 글 파일을 읽지 못하고, away면 지금 현관 링크가 없다.
+  // refuse면 장부가 새 등록을 적지 않는다.
+  const fail = { once: false, epoch: 0, unreadable: false, away: false, refuse: false };
   const ledger = new Proxy(real, {
     get(target, prop) {
       const value = Reflect.get(target, prop, target);
@@ -37,30 +40,32 @@ async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort, 
           throw new Error("장부");
         };
       }
+      if (fail.refuse && prop === "recordFrontDoorOutput") return () => ({ ok: false, reason: "intake_closed" });
+      if (fail.epoch !== 0 && prop === "runEpoch") return () => ({ known: true, value: (real.runEpoch() as { value: number }).value + fail.epoch });
       return typeof value === "function" ? (...args: unknown[]) => (calls.push(String(prop)), value.apply(target, args)) : value;
     },
   }) as Ledger;
   const made = createFileResultBackend({ dir: tempDir(), maxRecordBytes: 64 * 1024 });
   if (made.status !== "ok") throw new Error("backend");
-  const backend = made.backend;
+  const backend = { ...made.backend, read: (key: string) => (fail.unreadable ? ({ status: "unknown", reason: "io" } as const) : made.backend.read(key)) };
   const supervisor = generateKeyPairSync("ed25519");
   const front = generateKeyPairSync("ed25519");
   const sent: Envelope[] = [];
-  const gate = { open: true, stop: 0 };
+  const gate: { open: boolean; stop: number | null } = { open: true, stop: 0 };
   const respond = { effect: (): JobStatus | null => CONFIRMED, lookup: (): JobStatus | null => ({ state: "unknown" }) };
   const intake: IntakeGate = { intakeOpen: () => gate.open, stopGeneration: () => gate.stop };
   const fromFront = (action: string, body: unknown): Envelope =>
-    FRONTDOOR_CONTRACT.seal({ sender: "front-door", recipient: "supervisor", action, request_id: id(), issued_at: NOW, nonce: randomBytes(16).toString("hex"), body }, front.privateKey);
+    FRONTDOOR_CONTRACT.seal({ sender: "front-door", recipient: "supervisor", action, request_id: id(), issued_at: time.now, nonce: randomBytes(16).toString("hex"), body }, front.privateKey);
   let link!: FrontDoorLink;
   link = createFrontDoorLink({
-    now: () => NOW,
+    now: () => time.now,
     frontDoorKey: () => front.publicKey,
     seal: (input) => FRONTDOOR_CONTRACT.seal(input, supervisor.privateKey),
     random: { bytes: (n) => new Uint8Array(randomBytes(n)) },
     policyRevision: POLICY,
     // 송신기의 gate와 같은 객체다(runtime/boot.md 정한 것 12).
     authority: ledgerAuthority(real, intake),
-    nonces: createNonceBook(() => NOW),
+    nonces: createNonceBook(() => time.now),
     send: (envelope) => {
       sent.push(envelope);
       const action = envelope.header.action;
@@ -74,7 +79,7 @@ async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort, 
     },
     answers: ledgerAnswers(real),
     effects: { apply: () => ({ state: "unknown" }) },
-    candidates: ledgerCandidates({ ledger: real, backend, gate: intake, now: () => NOW, observe: () => undefined }),
+    candidates: ledgerCandidates({ ledger: real, backend, gate: intake, now: () => time.now, observe: () => undefined }),
     setTimer: (ms, fire) => {
       const t = setTimeout(fire, ms);
       return () => clearTimeout(t);
@@ -84,6 +89,7 @@ async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort, 
   await link.receive(fromFront("handshake", { policy_revision: POLICY }));
   sent.length = 0;
   const inputJobId = id();
+  const inputRef = `source-store/${id()}`;
   expect(
     must(
       real.applyFrontDoorInput({
@@ -92,7 +98,7 @@ async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort, 
         requestDigest: digest(`input_submit ${inputJobId}`),
         stopGeneration: 0,
         source: "admin",
-        sourceRef: { ref: `source-store/${id()}`, digest: digest(`source ${inputJobId}`), expiresAt: NOW + HOUR },
+        sourceRef: { ref: inputRef, digest: digest(`source ${inputJobId}`), expiresAt: NOW + HOUR },
         now: NOW,
       }),
     ).job.outcome,
@@ -112,11 +118,11 @@ async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort, 
       stop: () => stop.value(),
       ...(screen === undefined ? {} : { screen }),
       ...(starts === undefined ? {} : { starts }),
-      replies: { ledger, gate: intake, current: () => link, now: () => NOW, random: { bytes: (n) => new Uint8Array(randomBytes(n)) }, backend },
+      replies: { ledger, gate: intake, current: () => (fail.away ? undefined : link), now: () => time.now, random: { bytes: (n) => new Uint8Array(randomBytes(n)) }, backend },
     });
   const tool = make();
   const replySends = () => sent.filter((e) => e.header.action === "reply_candidate").length;
-  return { ledger: real, calls, fail, sent, gate, respond, ctx, stop, live, tool, make, replySends };
+  return { ledger: real, time, inputRef, calls, fail, sent, gate, respond, ctx, stop, live, tool, make, replySends };
 }
 
 test("세션 문맥 모름(세션 계약 전의 닫힌 포트): unknown이고 장부 호출·송신이 0이다", async () => {
@@ -361,6 +367,145 @@ test("follow의 처음 걸음(첫 호출이 장부 모름): 세션이 바뀌었�
     expect({ name, end }).toMatchObject({ name, end: expected });
     expect({ name, sends: w.replySends() }).toEqual({ name, sends: name === "그대로" ? 1 : 0 });
   }
+});
+
+// 등록한 글을 다시 읽지 못하는 동안의 순서. 세션의 일은 등록한 글을 막지 않고, 글을 닫는 일은 언제 와도 막는다.
+type ToolWorld = Awaited<ReturnType<typeof world>>;
+const jobsSent = (w: ToolWorld) => w.sent.filter((e) => e.header.action === "reply_candidate").map((e) => (e.body as { job_id: string }).job_id);
+// 링크 없이 등록만 한 첫 호출. 그 뒤로 답 글 파일을 읽지 못한다.
+async function registeredUnread(w: ToolWorld) {
+  w.fail.away = true;
+  const first = await w.tool.call({}, { text: "답" });
+  expect(first.outcome).toMatchObject({ kind: "unanswered", cause: "no_link" });
+  w.fail.away = false;
+  w.fail.unreadable = true;
+  return { first, jobId: (first.outcome as { attempt: { job: { job_id: string } } }).attempt.job.job_id };
+}
+
+test("등록한 글의 파일을 576초까지 읽지 못하고 그 세션이 600.5초에 끝나도, 639초의 다음 시도가 등록한 job_id로 한 번 낸다", async () => {
+  const w = await world();
+  const { first, jobId } = await registeredUnread(w);
+  let at = 0;
+  const rests: [number, boolean][] = [];
+  const end = await w.tool.follow(first, {
+    // 운영의 쉼(박자 1초 × 2의 거듭제곱, 64박자까지).
+    pause: async (_step, round, fresh) => {
+      at += Math.min(2 ** (round - 1), 64);
+      rests.push([at, fresh]);
+      w.time.now = NOW + at * 1_000;
+      if (at >= 576) w.fail.unreadable = false;
+      if (at >= 600.5) w.live.session = null;
+      return round <= 20;
+    },
+  });
+  expect({ end: end?.kind, sent: jobsSent(w), at }).toEqual({ end: "done", sent: [jobId], at: 639 });
+  // 등록한 글은 처음 걸음을 기다린다고 알리지 않는다: 그 값을 보고 세션의 정지가 기다린다.
+  expect(rests.filter(([, fresh]) => fresh)).toEqual([]);
+});
+
+test("등록한 글의 파일을 읽지 못하는 사이의 일: 세션이 끝나거나 다음 말로 넘어가도 한 번 나가고, 취소·잊음·만료·정지·풀기·실행 세대 바뀜 뒤에는 나가지 않는다", async () => {
+  const forget = (w: ToolWorld, ref: string) => must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest(`forget ${ref}`), sourceRef: ref, now: w.time.now }));
+  const halt = (w: ToolWorld, generation: number, stopped: boolean) => {
+    must(w.ledger.applyStop({ generation, stopped, now: w.time.now }));
+    w.gate.stop = generation;
+    w.gate.open = !stopped;
+    w.stop.value = () => ({ known: true, stopped });
+  };
+  const done = { kind: "done" };
+  const closed = { kind: "halted", reason: "input_closed" };
+  const moved = { kind: "halted", reason: "generation_changed" };
+  // 넷째 걸음 앞에서 되돌리는 일이 있으면 마지막 칸이다.
+  const cases: [string, (w: ToolWorld) => void, object, number, ((w: ToolWorld) => void)?][] = [
+    ["일 없음", () => undefined, done, 1],
+    ["세션이 끝남", (w) => (w.live.session = null), done, 1],
+    ["다음 세션이 열림", (w) => (w.live.session = { id: "session-b", generation: 4 }), done, 1],
+    ["그 세션이 다음 말을 받음", (w) => (w.live.input = id()), done, 1],
+    ["정지를 읽지 못하다가 같은 세대로 읽힘", (w) => ((w.gate.stop = null), (w.stop.value = () => ({ known: false }))), done, 1, (w) => ((w.gate.stop = 0), (w.stop.value = () => ({ known: true, stopped: false })))],
+    ["취소", (w) => must(w.ledger.applyFrontDoorCancel({ sender: "front-door", jobId: id(), requestDigest: digest("cancel"), inputJobId: w.ctx.inputJobId, now: w.time.now })), closed, 0],
+    ["그 말을 잊음", (w) => forget(w, w.inputRef), closed, 0],
+    ["만료", (w) => (w.time.now += HOUR), closed, 0],
+    ["정지", (w) => halt(w, 1, true), moved, 0],
+    ["정지한 뒤 풀림", (w) => (halt(w, 1, true), halt(w, 2, false)), moved, 0],
+    ["실행 세대 바뀜", (w) => (w.fail.epoch = 1), moved, 0],
+  ];
+  const seen: unknown[] = [];
+  for (const [name, change, , , back] of cases) {
+    // 일이 생긴 뒤 바로 읽히는 순서와, 두 번 더 읽지 못한 뒤에 읽히는 순서.
+    for (const unread of [0, 2]) {
+      const w = await world();
+      const { first, jobId } = await registeredUnread(w);
+      const end = await w.tool.follow(first, {
+        pause: async (_step, round) => {
+          if (round === 2) change(w);
+          if (round === 4) back?.(w);
+          if (round === 2 + unread) w.fail.unreadable = false;
+          return round <= 8;
+        },
+      });
+      seen.push([name, unread, end?.kind === "halted" ? end : { kind: end?.kind }, w.sent.map((e) => [e.header.action, (e.body as { job_id: string }).job_id === jobId])]);
+    }
+  }
+  expect(seen).toEqual(cases.flatMap(([name, , end, sends]) => [0, 2].map((unread) => [name, unread, end, sends === 0 ? [] : [["job_lookup", true], ["reply_candidate", true]]])));
+});
+
+test("등록한 글의 파일을 읽지 못하는 사이 같은 세션의 다른 말을 잊으면, 세션이 끝난 뒤에도 그 글은 나가지 않는다", async () => {
+  const w = await world();
+  const other = { jobId: id(), ref: `source-store/${id()}` };
+  must(w.ledger.applyFrontDoorInput({ sender: "front-door", jobId: other.jobId, requestDigest: digest("other"), stopGeneration: 0, source: "admin", sourceRef: { ref: other.ref, digest: digest("other source"), expiresAt: NOW + HOUR }, now: NOW }));
+  must(w.ledger.setProcessedSeq({ sessionId: beginSession(w.ledger).sessionId, processedSeq: 2 }));
+  const { first } = await registeredUnread(w);
+  const end = await w.tool.follow(first, {
+    pause: async (_step, round) => {
+      if (round === 2) {
+        must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget other"), sourceRef: other.ref, now: NOW }));
+        w.live.session = null;
+        w.fail.unreadable = false;
+      }
+      return round <= 8;
+    },
+  });
+  expect([end, w.replySends()]).toEqual([{ kind: "halted", reason: "input_closed" }, 0]);
+});
+
+test("등록하지 못한 글은 세션이 끝나면 나가지 않는다. 다시 내다가 등록한 뒤에는 세션이 끝나도 한 번 나간다", async () => {
+  for (const [when, how, kind, expected, sends] of [
+    ["등록 전", "once", "unknown", { kind: "halted", reason: "session_retired" }, 0],
+    ["등록 전", "refuse", "not_recorded", { kind: "halted", reason: "session_retired" }, 0],
+    ["등록 뒤", "once", "unknown", { kind: "done" }, 1],
+    ["등록 뒤", "refuse", "not_recorded", { kind: "done" }, 1],
+  ] as const) {
+    const w = await world();
+    w.fail[how] = true;
+    const first = await w.tool.call({}, { text: "답" });
+    expect(first.outcome?.kind).toBe(kind);
+    w.fail[how] = false;
+    const rests: boolean[] = [];
+    const end = await w.tool.follow(first, {
+      pause: async (_step, round, fresh) => {
+        rests.push(fresh);
+        w.fail.away = round === 1;
+        if (round === 1 && when === "등록 전") w.live.session = null;
+        if (round === 2) w.fail.unreadable = true;
+        if (round === 3) w.live.session = null;
+        if (round === 4) w.fail.unreadable = false;
+        return round <= 8;
+      },
+    });
+    expect({ when, how, end, sends: w.replySends() }).toMatchObject({ when, how, end: expected, sends });
+    expect({ when, how, rests }).toEqual({ when, how, rests: when === "등록 전" ? [true] : [true, false, false, false] });
+  }
+});
+
+test("읽기 실패가 없으면 현관에 가는 봉투의 수와 차례는 등록한 글의 확정을 볼 때까지 묻기뿐이고, 현관이 모를 때만 같은 글을 한 번 더 낸다", async () => {
+  const w = await world();
+  w.respond.effect = () => ({ state: "pending" });
+  const answers: JobStatus[] = [{ state: "pending" }, { state: "unknown" }, CONFIRMED];
+  w.respond.lookup = () => answers.shift()!;
+  const first = await w.tool.call({}, { text: "답" });
+  const end = await w.tool.follow(first, { pause: async (_step, round) => round <= 8 });
+  expect(end?.kind).toBe("done");
+  expect(w.sent.map((e) => e.header.action)).toEqual(["reply_candidate", "job_lookup", "job_lookup", "reply_candidate", "job_lookup"]);
+  expect(new Set(jobsSent(w)).size).toBe(1);
 });
 
 // follow의 처음 걸음에서 다시 거치는 admit의 두 갈래(reply-tool.ts의 fresh): 세션 포트가 모르면 끝내지 않고 기다렸다가 다시 보고,

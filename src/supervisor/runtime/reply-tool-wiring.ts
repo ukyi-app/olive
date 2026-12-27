@@ -48,7 +48,7 @@ export interface ReplyWiring {
   // tool-calls.ts의 처리기 표에 그대로 넣는 표(도구 이름 request_reply → 처리기).
   readonly handlers: Readonly<Record<typeof REQUEST_REPLY, ToolHandler>>;
   // 그 실행의 답 글 가운데 처음 걸음부터 다시 내야 하는 것이 있는가. 그 걸음은 같은 세션이 살아 있는지를 다시 보므로, 그동안 세션을 끝내면 글이 나가지 않는다.
-  // 처음 걸음이 도는 동안에도 참이다. 등록한 글을 묻거나 다시 싣는 걸음은 세션을 보지 않아 세지 않는다.
+  // 처음 걸음이 도는 동안에도 참이다. 한 번 등록한 글은 그 뒤에 읽기를 실패해도 세션을 보지 않아 세지 않는다.
   unregistered(runId: string): boolean;
   // 새 루프를 열지 않고, 쉬는 루프를 깨워 끝내고, 도는 걸음이 끝나기를 기다린다.
   stop(): Promise<void>;

@@ -11,8 +11,9 @@
 // - 포트가 모르거나 던지거나 꼴 밖의 값을 내면 unknown이다. 빈 성공으로 바꾸지 않는다.
 // - 정지 중과 정지를 모를 때는 문맥만으로 거절해 장부를 부르지 않는다(§4 공통 "정지 중에는 모든 새 호출을 거절").
 // - 다시 내기 루프(follow)의 처음 걸음(fresh)은 장부에 새 등록을 낼 수 있는 걸음이라 call과 같은 admit을 그 시점에 다시 거친다. 첫 호출이
-//   장부 모름으로 끝난 뒤 세션이 바뀌었거나 정지됐으면 새로 등록하지 않고 멈춘다(halt). 등록이 있는 걸음(같은 job_id로 묻기, 같은 본문
-//   다시 내기)은 다시 거치지 않는다: 내부 연산이 등록의 세대·입력을 싣기 직전에 다시 본다.
+//   장부 모름으로 끝난 뒤 세션이 바뀌었거나 정지됐으면 새로 등록하지 않고 멈춘다(halt).
+// - 루프가 등록을 한 번 봤으면 그 뒤의 모든 걸음은 admit을 거치지 않고 그 등록만 이어 묻는다(resume). 보관 파일이나 장부를 잠깐 읽지 못한
+//   걸음 뒤에도 같다. 세션이 끝나도 등록한 글은 나가야 하고, 내면 안 되는 글(취소·잊음·만료·정지·세대 바뀜)은 내부 연산이 싣기 직전에 막는다.
 // - 같은 호출 ID의 같은 결과는 내부 연산의 호출 키(생산자 tool, 키 = 호출 ID)가 지킨다: 장부 등록이 있으면 새 job_id를 만들지 않고 같은
 //   작업을 묻는다. 같은 호출 ID에 다른 텍스트는 retry_conflict다.
 // 송신기를 잇는 값(gate·current·now·random)은 내부 연산의 의존(ReplyDeps)으로 받는다. gate는 링크의 authority와 같은 조립의 접수 문이어야
@@ -124,7 +125,7 @@ export interface ReplyToolResult {
 export interface RequestReply {
   call(call: unknown, args: unknown): Promise<ReplyToolResult>;
   // 끝나지 않은 결과를 retryStep 규칙대로 따라간다. 걸음마다 같은 호출 키로 내부 연산을 다시 부른다(등록이 있으면 같은 작업을 묻고, 현관이
-  // 모를 때만 같은 본문을 다시 싣는다). 쉼과 기록은 부른 쪽이 정한다.
+  // 모를 때만 같은 본문을 다시 싣는다). 쉼과 기록은 부른 쪽이 정한다. 쉼에 주는 fresh는 다음 걸음이 세션을 보는가이고, 등록을 본 뒤에는 늘 거짓이다.
   follow(result: ReplyToolResult, pace: Pick<RetryPorts, "pause" | "observe">): Promise<RetryEnd | null>;
 }
 
@@ -280,26 +281,34 @@ export function createRequestReply(ports: ReplyToolPorts): RequestReply {
   async function follow(result: ReplyToolResult, pace: Pick<RetryPorts, "pause" | "observe">): Promise<RetryEnd | null> {
     const { handle, outcome, request } = result;
     if (outcome === null || request === null) return null;
+    // 이 글의 등록을 봤는가. 걸음의 결과 하나로는 가르지 못한다: 등록하지 못한 것도, 등록을 찾은 뒤 보관 파일을 읽지 못한 것도 unknown이고,
+    // 등록한 글을 다시 싣다가 장부가 거절한 것도 not_recorded다.
+    let registered = false;
+    const seen = (outcome: ReplyOutcome): RetryInput => {
+      if (outcome.kind === "not_sent" || outcome.kind === "answered" || outcome.kind === "unanswered") registered = true;
+      return toRetry(outcome);
+    };
     const again = async (): Promise<RetryInput> => {
       try {
-        return toRetry(await replies.answer(request));
+        return seen(await (registered ? replies.resume(request.callKey) : replies.answer(request)));
       } catch {
         return { kind: "unknown", stage: "ledger" };
       }
     };
     // 거절은 끝(halt), 모름은 기다린 뒤 다시 본다. 다시 읽은 문맥이 이 요청의 입력·호출 ID가 아니면 감독 쪽 결함이라 끝낸다.
     const fresh = async (): Promise<RetryInput> => {
+      if (registered) return again();
       const admitted = admit(ports, handle);
       if ("refused" in admitted) return admitted.refused.outcome === "refused" ? { kind: "halt", reason: admitted.refused.reason } : { kind: "unknown", stage: "session" };
       if (admitted.ctx.inputJobId !== request.inputJobId || admitted.ctx.callId !== request.callKey.key) return { kind: "halt", reason: "context_invalid" };
       return again();
     };
-    return runOutputRetry(toRetry(outcome), {
+    return runOutputRetry(seen(outcome), {
       lookup: again,
       resend: again,
       fresh,
       now: gateRetryNow(ports.replies.gate, ports.replies.ledger),
-      pause: pace.pause,
+      pause: (step, round, startsOver) => pace.pause(step, round, startsOver && !registered),
       ...(pace.observe === undefined ? {} : { observe: pace.observe }),
     });
   }

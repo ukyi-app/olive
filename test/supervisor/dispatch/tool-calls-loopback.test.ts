@@ -10,8 +10,9 @@ import { checkValue, sealSessionEnvelope, valueDigestOf, valueMetaOf, verifySess
 import { type Envelope, limits, parsePrincipal, rawPublicKey, sealEnvelope, STOP_FAILURE_ERRORS } from "../../../src/contract/v1/index.ts";
 import { type Envelope as FrontEnvelope, FRONTDOOR_CONTRACT, type JobStatus } from "../../../src/contract/v2/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
+import { createAccountRecorder, REPLIES_DUE_MAX_MS } from "../../../src/supervisor/accounts/record.ts";
 import { BUSY_REST_FIRST_MS, createSessionInput, type SessionInputSender } from "../../../src/supervisor/dispatch/session-input.ts";
-import { type SessionLoopPolicy, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
+import { type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { createToolCalls, RECEIPT_WAIT_MS, type ToolCallNote, type ToolCalls } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
 import { ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
@@ -102,6 +103,8 @@ interface FrontDoor {
   readonly link: FrontDoorLink;
   readonly sent: FrontEnvelope[];
   readonly respond: { effect: () => JobStatus | null; lookup: () => JobStatus | null };
+  // 참이면 지금 붙은 현관 연결이 없다.
+  away: boolean;
 }
 
 async function frontDoor(ledger: Ledger, intake: IntakeGate, clock: { now: number }, backend: ReturnType<typeof makeBackend>): Promise<FrontDoor> {
@@ -142,7 +145,7 @@ async function frontDoor(ledger: Ledger, intake: IntakeGate, clock: { now: numbe
   });
   await link.receive(fromFront("handshake", { policy_revision: POLICY }));
   sent.length = 0;
-  return { link, sent, respond };
+  return { link, sent, respond, away: false };
 }
 
 function makeBackend() {
@@ -230,7 +233,7 @@ async function supervisor(path: string, clock: { now: number }, backend: ReturnT
   });
   const wiring = createReplyWiring({
     ledger: counted,
-    replies: { ledger: counted, backend, gate: intake, current: () => front.link, now: () => clock.now, random },
+    replies: { ledger: counted, backend, gate: intake, current: () => (front.away ? undefined : front.link), now: () => clock.now, random },
     pace: {
       everyMs: EVERY_MS,
       maxBeats: MAX_BEATS,
@@ -348,29 +351,28 @@ async function greet(sup: Supervisor, peer: Peer, principal: string, key: KeyObj
   return sup.server.recognized(principal)!;
 }
 
+// 세션 박자의 포트. 낸 지시는 sent에 모은다.
+const loopPorts = (sup: Supervisor, sent: Envelope[]): SessionLoopPorts => ({
+  ledger: sup.ledger,
+  intake: { intakeOpen: () => sup.ledger.intakeOpen(), stopGeneration: () => GEN },
+  connections: {
+    candidates: () => ({
+      known: true,
+      value: [{ connection: 1, target: "session", principal: parsePrincipal(SESSION_EXECUTOR)!, keyId: "k", hello: { profile_revision: "profile-1", policy_revision: "policy-1" } }],
+    }),
+  },
+  credentials: { reference: async () => ({ known: true, credential: CREDENTIAL }) },
+  random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
+  signer: { seal: (input) => sealEnvelope(input, supervisorKeys.privateKey) },
+  sink: { send: async (envelope) => (sent.push(envelope), "sent") },
+  unsettled: () => [],
+});
+
 // 규칙 확인으로 세션을 열고(세션 박자) 접수·시작 영수증을 장부에 적어 running으로 올린다.
 async function runningSession(sup: Supervisor, at: number) {
   must(sup.ledger.applyRuleCheck(ruleCheckInput(digest(`marker:${id()}`), id()), { sender: SESSION_EXECUTOR }));
   const sent: Envelope[] = [];
-  const tick = await sessionTick(
-    {
-      ledger: sup.ledger,
-      intake: { intakeOpen: () => sup.ledger.intakeOpen(), stopGeneration: () => GEN },
-      connections: {
-        candidates: () => ({
-          known: true,
-          value: [{ connection: 1, target: "session", principal: parsePrincipal(SESSION_EXECUTOR)!, keyId: "k", hello: { profile_revision: "profile-1", policy_revision: "policy-1" } }],
-        }),
-      },
-      credentials: { reference: async () => ({ known: true, credential: CREDENTIAL }) },
-      random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
-      signer: { seal: (input) => sealEnvelope(input, supervisorKeys.privateKey) },
-      sink: { send: async (envelope) => (sent.push(envelope), "sent") },
-      unsettled: () => [],
-    },
-    LOOP_POLICY,
-    at,
-  );
+  const tick = await sessionTick(loopPorts(sup, sent), LOOP_POLICY, at);
   expect(tick).toMatchObject({ kind: "started" });
   const start = sent.at(-1)!;
   const runId = (start.body as { run_id: string }).run_id;
@@ -694,6 +696,64 @@ test("다시 내기 루프: 보관하지 못한 답 글은 등록할 때까지 �
   w.sup.timers[1]!.fire();
   await until(() => w.sup.timers.length === 3, "등록한 뒤의 쉼");
   expect([due(), replySends(w.sup.front)]).toEqual([[false, false], 1]);
+});
+
+// 막힌 세션의 정지와 등록한 글의 다시 내기를 1초 박자로 함께 돌린다. 시각은 등록한 때부터 센 초이고 박자는 0.5초마다 어긋나 있다.
+for (const [what, open, stopAt] of [
+  ["낼 글로 세지 않아 다음 박자에", false, 1.5],
+  ["끝나지 않은 다른 도구 호출 때문에 기다림의 상한인 10분에", true, 600.5],
+] as const) test(`막힌 세션과 등록한 글: 등록 직후부터 576초까지 그 파일을 읽지 못해도, 세션의 정지는 ${what} 한 번 적히고 글은 639초에 등록한 job_id로 한 번 나간다`, async () => {
+  const w = await world();
+  const { sup, clock } = w;
+  let at = 0;
+  const recorder = createAccountRecorder({
+    ledger: sup.ledger,
+    backend: w.backend,
+    clock: { peek: () => ({ state: "ok", at: clock.now }) },
+    monoNow: () => at * 1_000,
+    callsOpen: () => false,
+    repliesDue: (runId, now) => open || sup.calls.unfinished(now) || sup.wiring.unregistered(runId),
+    switching: true,
+    log: () => undefined,
+    onOverdue: () => undefined,
+  });
+  sup.front.away = true;
+  const { answer } = await callTool(w.peer, clock.now, w.run, "request_reply", JSON.stringify({ text: SECRET_TEXT, turn_failure: "rate_limit" }), { inputJobId: w.jobId });
+  expect(answer.outcome).toBe("unknown");
+  sup.front.away = false;
+  const { read } = w.backend;
+  w.backend.read = () => ({ status: "unknown", reason: "io" });
+  const registered = sup.ledger.frontDoorReplyRetention();
+  const jobIds = registered.known ? registered.value.map((row) => row.jobId) : [];
+  expect(jobIds).toHaveLength(1);
+
+  const stops: [number, unknown][] = [];
+  const sends: [number, string][] = [];
+  const ended = () => sup.notes.filter((n) => n.kind === "follow_end");
+  let armed = 0;
+  let due = sup.timers[0]!.ms / 1_000;
+  for (let beat = 0.5; beat < 700; beat += 1) {
+    while (ended().length === 0 && due <= beat) {
+      at = due;
+      clock.now = NOW + at * 1_000;
+      if (at >= 576) w.backend.read = read;
+      sup.timers[armed]!.fire();
+      armed += 1;
+      await until(() => sup.timers.length > armed || ended().length > 0, "다음 쉼이나 루프 끝");
+      if (sup.timers.length > armed) due = at + sup.timers[armed]!.ms / 1_000;
+      for (const e of sup.front.sent.filter((e) => e.header.action === "reply_candidate").slice(sends.length)) sends.push([at, (e.body as { job_id: string }).job_id]);
+    }
+    at = beat;
+    clock.now = NOW + at * 1_000;
+    const tick = await sessionTick({ ...loopPorts(sup, []), accountBlocked: recorder.sessionBlocked! }, LOOP_POLICY, clock.now);
+    if (tick.kind === "stopped") for (const stop of tick.stops) stops.push([at, stop.cause]);
+    // 조립처럼 세션 박자가 앞이고 계정에 적기가 뒤다. 까닭은 0.5초 박자에 닿는다.
+    if (beat === 0.5) recorder.turnFailed(sup.failures[0]!);
+    recorder.tick();
+  }
+  expect({ stops, sends, ended: ended() }).toEqual({ stops: [[stopAt, "account_blocked"]], sends: [[639, jobIds[0]!]], ended: [{ kind: "follow_end", end: "done", reason: null }] });
+  expect(REPLIES_DUE_MAX_MS).toBe(600_000);
+  expect(leaks(sup)).toBe(0);
 });
 
 // ---- 실패한 턴의 까닭 ----
