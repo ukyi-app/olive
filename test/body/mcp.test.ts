@@ -32,7 +32,7 @@ async function answerFor(reply: ToolReply, name = "request_reply"): Promise<McpR
 }
 const supervisorSaid = (text: string) => answerFor({ kind: "result", value: new TextEncoder().encode(text) });
 
-test("도구 목록은 본체 init이 켠 일을 따르고, 목록에 없는 게시 도구, publish가 아닌 본체의 자체 리뷰 부탁, 읽기를 끈 본체의 격리 읽기 부탁은 제어에 넘기지 않고 모르는 도구로 거절한다. 그 인자를 읽지 못하면 모두 꺼진 것이다", async () => {
+test("도구 목록은 본체 init이 켠 일을 따르고, 목록에 없는 게시 도구, publish가 아닌 본체의 자체 리뷰 부탁, 읽기를 끈 본체의 격리 읽기 부탁, 읽기만 켠 본체의 작성 부탁은 제어에 넘기지 않고 모르는 도구로 거절한다. 그 인자를 읽지 못하면 모두 꺼진 것이다", async () => {
   const kinds = [["publish", PUBLISH_TOOLS, true], ["author", AUTHOR_TOOLS, false], [undefined, TOOLS, false]] as const;
   for (const [changes, listed, publishes, reads] of kinds.flatMap(([...kind]) => [[...kind, false], [...kind, true]] as const)) {
     const expected = reads ? withReading(listed) : listed;
@@ -53,10 +53,16 @@ test("도구 목록은 본체 init이 켠 일을 따르고, 목록에 없는 게
     await start(4, "isolated_reader");
     expect([changes, reads, called]).toEqual([changes, reads, reads ? ["start_worker"] : []]);
     if (!reads) expect(JSON.parse(lines.at(-1)!)).toEqual({ jsonrpc: "2.0", id: 4, error: { code: -32602, message: "unknown tool" } });
-    // 다른 역할의 부탁은 어느 본체든 그대로 넘긴다.
+    // 읽기를 켜면 작성의 부탁도 스키마에 맞는다. 작성을 켜지 않은 본체에서는 막고, 읽기를 끈 본체는 전처럼 넘긴다.
+    const writes = !(reads && changes === undefined);
     called.length = 0;
-    for (const [at, role] of ["diagnosis", "code_author"].entries()) await start(5 + at, role);
-    expect([changes, called]).toEqual([changes, ["start_worker", "start_worker"]]);
+    await start(5, "code_author");
+    expect([changes, reads, called]).toEqual([changes, reads, writes ? ["start_worker"] : []]);
+    if (!writes) expect(JSON.parse(lines.at(-1)!)).toEqual({ jsonrpc: "2.0", id: 5, error: { code: -32602, message: "unknown tool" } });
+    // 진단의 부탁은 어느 본체든 그대로 넘긴다.
+    called.length = 0;
+    await start(6, "diagnosis");
+    expect([changes, reads, called]).toEqual([changes, reads, ["start_worker"]]);
   }
   const dir = mkdtempSync(join(tmpdir(), "olive-cmdline-"));
   try {
