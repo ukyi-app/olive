@@ -1,0 +1,64 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/pull-reply-repository-not-public",
+  "description": "자격 없이는 읽을 수 없는 저장소다. 리뷰 역할도 자격 없이 받으므로 시작할 수 없다",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "front-door": "qYk5ybSAafnjR2JU4TmbXUW571yOIJLZrgDOwIJXF0Y"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-0000000000f0": {
+        "action": "pull_lookup",
+        "job": null,
+        "body": {
+          "repository": "example-org/example-app",
+          "number": 42
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "db06ff1da99e3a794b0efe38d499d06ad309ba8cd34eb27eb2547a82c7ddfc3a",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "pull_reply",
+      "request_id": "00000000-0000-4000-8000-0000000000f3",
+      "nonce": "000000000000000000000000000000f3"
+    },
+    "signature": "yrNYPY4coO_MtonUHr1eKnwnarJxg_3A0SzCz3MQBs9c_7hEtftg28dxDSnng1XanwCtU6_VHnBBz1jXsQ4qCA",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-0000000000f0",
+      "repository": "example-org/example-app",
+      "number": 42,
+      "pull": {
+        "state": "unavailable",
+        "reason": "repository_not_public"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"pull_reply\",\"body_digest\":\"db06ff1da99e3a794b0efe38d499d06ad309ba8cd34eb27eb2547a82c7ddfc3a\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000f3\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000f3\",\"sender\":\"front-door\"}"
+}
