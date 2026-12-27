@@ -433,7 +433,7 @@ test("하루 교체: 감독이 경계 동안 꺼져 있었어도 다시 뜬 감�
   expect(instructions(again).filter((i) => i.action === "session_stop")).toEqual([{ run_id: first, action: "session_stop", reason: "daily_rotation" }]);
 });
 
-// ---- 넣은 말의 잊음과 만료 직전 ----
+// ---- 넣은 말의 잊음 ----
 // 본체의 대화 기록은 넣은 말의 사본이다. 잊은 말과 만료가 닥친 말은 도는 턴을 기다리지 않고 세션째 버린다(supervisor.md §6의 1).
 const HOUR = 60 * 60_000;
 // 입력 하나를 받는다. 받은 차례가 순번(1부터)이다.
@@ -519,46 +519,18 @@ test("잊음: 넣지 않은 대기 말을 잊으면 뒤의 말을 넣으며 지�
   }
 });
 
-test("만료 직전: 넣은 말의 가장 이른 만료 60초 전에 정지하고, 새 세션은 그 만료를 지나도 다시 정지하지 않는다", async () => {
+test("만료는 교체의 까닭이 아니다: 넣은 말의 만료가 닥치거나 지나도 하루 교체까지 그대로다", async () => {
   const w = world();
   const first = await runningSession(w);
-  const expiry = NOW + 5 * HOUR;
-  for (const at of [NOW + 168 * HOUR, expiry, NOW + 168 * HOUR]) received(w, at);
+  const expiry = NOW + HOUR;
+  for (const at of [NOW + 168 * HOUR, expiry, NOW + 30_000]) received(w, at);
   insertedUpTo(w, 3);
-  await idleAt(w, first, [expiry - 60_001]);
-  w.setTime(expiry - 60_000);
-  expect(await stoppedBy(w)).toEqual([["input_expiring", first, "stop_sent"]]);
-  expect(stopReasons(w)).toEqual([[first, "daily_rotation"]]);
-  const second = await nextSession(w, first, expiry - 59_000);
-  await idleAt(w, second, [expiry - 59_000, expiry, expiry + 60_000]);
+  await idleAt(w, first, [NOW + 1_000, NOW + 30_000, expiry - 60_000, expiry - 1, expiry, expiry + 60_000, BOUNDARY + WAIT - 1]);
+  w.setTime(BOUNDARY + WAIT);
+  expect(await stoppedBy(w)).toEqual([["daily_rotation", first, "stop_sent"]]);
 });
 
-test("만료 직전: 만료가 60초 안인 새 말을 넣으면 그 세션만 한 번 바뀌고, 다음 세션은 같은 말로 바뀌지 않는다", async () => {
-  const w = world();
-  const first = await runningSession(w);
-  received(w, NOW + 30_000);
-  await idleAt(w, first, [NOW + 1_000]);
-  insertedUpTo(w, 1);
-  expect(await stoppedBy(w)).toEqual([["input_expiring", first, "stop_sent"]]);
-  // 새 세션이 그 말의 만료보다 먼저 떠도 같다.
-  const second = await nextSession(w, first, NOW + 2_000);
-  await idleAt(w, second, [NOW + 2_000, NOW + 30_000, NOW + 90_000]);
-  received(w, NOW + 168 * HOUR);
-  insertedUpTo(w, 2);
-  await idleAt(w, second, [NOW + 91_000]);
-});
-
-test("만료 직전: 감독이 오래 꺼져 있던 동안 만료된 대기 말은 넣은 적이 없어, 그 뒤에 뜬 세션이 지나가도 바뀌지 않는다", async () => {
-  const w = world();
-  received(w, NOW + HOUR);
-  received(w, NOW + 168 * HOUR);
-  w.setTime(NOW + 2 * HOUR);
-  const first = await runningSession(w, NOW + 2 * HOUR);
-  insertedUpTo(w, 2);
-  await idleAt(w, first, [NOW + 2 * HOUR, NOW + 3 * HOUR]);
-});
-
-test("넣은 말의 수명을 읽지 못하면 하루 교체의 때가 지났어도 정지도 시작도 하지 않고, 읽히면 정지한다", async () => {
+test("넣은 말을 잊었는지 읽지 못하면 하루 교체의 때가 지났어도 정지도 시작도 하지 않고, 읽히면 정지한다", async () => {
   const w = world();
   const first = await runningSession(w);
   const said = received(w, NOW + 168 * HOUR);
@@ -571,7 +543,6 @@ test("넣은 말의 수명을 읽지 못하면 하루 교체의 때가 지났어
     ["던짐", () => { throw new Error("장부"); }],
     ["세션 줄 없음", () => ({ known: true, value: null })],
     ["잊음 칸이 꼴 밖", () => ({ known: true, value: { expiresAt: null, forgotten: 1 } })],
-    ["만료 칸이 꼴 밖", () => ({ known: true, value: { expiresAt: "곧", forgotten: false } })],
   ];
   for (const [name, sessionSource] of answers) {
     (w.ports as { ledger: unknown }).ledger = new Proxy(real, {

@@ -8,7 +8,7 @@
 //    메모리에 두는 것은 영수증을 반영하지 않은 전달(input_id → 입력·세션·순번), 실행마다 답을 기다리는 전달 하나, 다시 보내지 않는 거절을 받은
 //    입력, busy를 받은 입력의 쉼 하나뿐이라, 감독이 다시 떠도 장부만으로 같은 입력을 고른다.
 // 3. 원문은 값 틀로만 간다. 봉투·결과·기록·예외 메시지에 원문이 없고, 쓰지 않은 원문과 넘긴 값 틀은 0으로 채운다.
-// 4. 원문을 읽는 await 뒤에 바뀌었을 수 있는 것(정지 세대, 접수, 지금 세션, 실행 상태, 그 세션의 말의 잊음과 만료, 연결)은 쓰기 직전에 다시 본다.
+// 4. 원문을 읽는 await 뒤에 바뀌었을 수 있는 것(정지 세대, 접수, 지금 세션, 실행 상태, 그 세션의 말의 잊음, 연결)은 쓰기 직전(lastCheck)에 다시 본다.
 // 5. 장부에 쓰는 것은 inserted 영수증의 setProcessedSeq 하나다. 처리 위치는 뒤로 가지 않으므로 같은 영수증을 다시 받아도 같다.
 import { CONTRACT as V1_CONTRACT, type Envelope as V1Envelope, limits, parsePrincipal, type RejectReason, type VerifyContext } from "../../contract/v1/index.ts";
 import {
@@ -27,7 +27,7 @@ import { encodeFrame, encodeValueFrame } from "../../transport/framing.ts";
 import type { ConnectionServer } from "../transport/server.ts";
 import { ackDraft, newUuid, sealDraft } from "./envelopes.ts";
 import type { Clock, Random, Signer } from "./ports.ts";
-import { inputExpiring, type SessionSourcePorts, sessionSourceState } from "./session-source.ts";
+import { sessionForgotten } from "./session-source.ts";
 
 export type SessionInputLedger = Pick<Ledger, "liveSession" | "getRun" | "queueView" | "frontDoorInputSource" | "sessionSource" | "setProcessedSeq">;
 
@@ -158,9 +158,9 @@ export interface SessionInputSender {
   // 그 실행에 보낸 그 입력의 전달 가운데 영수증을 반영하지 않은 것이 있으면, 영수증을 반영한 때(inserted·refused 모두) done을 한 번 부른다.
   // 답은 그만 기다리는 함수다. 그런 전달이 없으면 null이다.
   watchReceipt(runId: string, inputJobId: string, done: () => void): (() => void) | null;
-  // 그 실행에 보냈고 now까지 INPUT_RECEIPT_WAIT_MS를 기다려도 답을 모르는 입력의 순번. 들어갔을 수 있어 그 세션의 말로 센다(session-source.ts).
-  // 다시 보낸 전달의 답을 아직 기다리는 입력은 들지 않는다.
-  readonly unsettled: SessionSourcePorts["unsettled"];
+  // 그 실행에 보냈고 now까지 INPUT_RECEIPT_WAIT_MS를 기다려도 답을 모르는 입력의 순번. 세션 박자가 그 가운데 잊은 말이 있는지 본다(session-source.ts).
+  // 다시 보낸 전달의 답을 아직 기다리는 입력은 들지 않는다: 답이 오면 바꾸지 않아도 될 수 있다.
+  unsettled(runId: string, now: number): readonly number[];
 }
 
 const wipe = (...buffers: (Uint8Array | null)[]): void => {
@@ -186,6 +186,8 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
   // 보냈고 영수증을 반영하지 않은 전달. inflight와 달리 기다림 한도가 지나거나 연결이 바뀌어도 남는다: 늦게 온 영수증도 그 전달의 세션·순번으로
   // 반영한다. 반영하면 지운다.
   const sent = new Map<string, Delivery>();
+  // sent에 남은 전달 가운데 본체에 없는 것이 드러난 것.
+  const absent = new WeakSet<Delivery>();
   // 실행마다 답을 기다리는 전달 하나.
   const inflight = new Map<string, Delivery>();
   // 다시 보내지 않는 거절을 받은 (실행, 입력). 이 프로세스에서만 기억한다: 다시 뜬 감독은 장부(취소·만료)가 거를 때까지 한 번 더 보낼 수 있다.
@@ -197,19 +199,24 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
 
   const sameInput = (a: { runId: string; inputJobId: string }, b: { runId: string; inputJobId: string }) => a.runId === b.runId && a.inputJobId === b.inputJobId;
   const waitingAt = (delivery: Delivery, now: number): boolean => now - delivery.sentAt < INPUT_RECEIPT_WAIT_MS;
+  // 그 실행에 보냈고 답을 모르는 전달. 뒤에 보낸 전달의 답으로 본체에 없는 것이 드러난 것은 뺀다.
+  const outstanding = (runId: string): Delivery[] => [...sent.values()].filter((delivery) => delivery.runId === runId && !absent.has(delivery));
+  const seqsOf = (deliveries: readonly Delivery[]): readonly number[] => [...new Set(deliveries.map((delivery) => delivery.seq))];
   const unsettled = (runId: string, now: number): readonly number[] => {
-    const deliveries = [...sent.values()].filter((delivery) => delivery.runId === runId);
-    const awaited = new Set(deliveries.filter((delivery) => waitingAt(delivery, now)).map((delivery) => delivery.seq));
-    return [...new Set(deliveries.map((delivery) => delivery.seq))].filter((seq) => !awaited.has(seq));
+    const deliveries = outstanding(runId);
+    const awaited = new Set(seqsOf(deliveries.filter((delivery) => waitingAt(delivery, now))));
+    return seqsOf(deliveries).filter((seq) => !awaited.has(seq));
   };
-  // 영수증 하나를 반영했다. 넣음은 같은 입력의 다른 전달도 끝낸다(실행기는 같은 입력을 한 번만 넣는다). 본체에 없다는 거절은 먼저 보낸 전달도
-  // 끝낸다: 실행기는 전달을 온 차례로 하나씩 처리한다. 남겨 두면 넣지 않은 말의 만료로 세션이 바뀐다. 거절도 기다림을 끝낸다: 그 영수증 전의
+  // 그 세션에 더 넣지 않을 까닭. 박자와 달리 답을 기다리는 중인 말도 센다: 잊은 말이 들어간 것으로 드러나면 그 세션은 끝나고, 그사이 넣은 뒷말의 턴이 끊긴다.
+  const endingSession = (runId: string): "input_forgotten" | "session_source_unknown" | null => {
+    const forgotten = sessionForgotten(ports.ledger, runId, () => seqsOf(outstanding(runId)));
+    return forgotten === "unknown" ? "session_source_unknown" : forgotten ? "input_forgotten" : null;
+  };
+  // 영수증 하나를 반영했다. 넣음은 같은 입력의 다른 전달도 끝낸다(실행기는 같은 입력을 한 번만 넣는다). 거절도 기다림을 끝낸다: 그 영수증 전의
   // 호출은 넣지 않은 입력을 가리켰으므로, 다시 보낸 전달이 들어간 뒤 그 입력의 답으로 나가면 안 된다.
-  const settleReceipt = (delivery: Delivery, settles: "all" | "earlier" | "this"): void => {
-    // Map은 보낸 차례를 지킨다.
-    const same = [...sent.values()].filter((other) => sameInput(other, delivery));
-    const settled = settles === "this" ? [delivery] : settles === "all" ? same : same.slice(0, same.indexOf(delivery) + 1);
-    for (const other of settled) sent.delete(other.inputId);
+  const settleReceipt = (delivery: Delivery, inserted: boolean): void => {
+    sent.delete(delivery.inputId);
+    if (inserted) for (const other of [...sent.values()]) if (sameInput(other, delivery)) sent.delete(other.inputId);
     for (const watcher of [...watchers]) {
       if (!sameInput(watcher, delivery)) continue;
       watchers.delete(watcher);
@@ -225,9 +232,8 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
     }
   };
 
-  // 원문을 읽은 뒤와 쓰기 직전에 같은 함수로 다시 본다. 문자열은 보내지 않는 까닭이다. 보내도 되면 넣은 말의 가장 이른 만료를 내고, 부르는 쪽이
-  // 그 뒤에 읽은 시각과 견준다: writeFrame은 lastCheck 뒤에 인정을 다시 보므로 여기서 읽은 시각은 쓸 때 낡아 있다.
-  const recheck = (base: Base, connection: number, executorId: string, now: number): string | { readonly sessionExpiresAt: number | null } => {
+  // 원문을 읽은 뒤와 쓰기 직전에 같은 함수로 다시 본다.
+  const recheck = (base: Base, connection: number, executorId: string): string | null => {
     try {
       const generation = ports.gate.stopGeneration();
       if (generation === null) return "stop_generation_unknown";
@@ -239,11 +245,10 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       const run = ports.ledger.getRun(base.runId);
       if (!run.known) return "ledger_unavailable";
       if (run.value === null || run.value.state !== "running" || run.value.executorId !== executorId) return "run_not_running";
-      // 끝낼 세션이면 이 말은 대기열에 두고 다음 세션에 넣는다.
-      const source = sessionSourceState({ ledger: ports.ledger, unsettled }, base.runId, now);
-      if (source.kind !== "live") return source.kind === "unknown" ? "session_source_unknown" : source.kind;
+      const ending = endingSession(base.runId);
+      if (ending !== null) return ending;
       if (ports.wire.recognized(executorId) !== connection) return "connection_changed";
-      return { sessionExpiresAt: source.expiresAt };
+      return null;
     } catch {
       return "check_threw";
     }
@@ -297,15 +302,15 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
     const head = view.value.inputs.pending[0];
     if (head === undefined) return skip("no_pending_input");
     const inputJobId = head.requestId;
-    // 연결이 바뀌면 같은 입력은 바로 다시 보내지만, 앞 입력이 그사이 끝났으면 뒤 입력은 앞 입력의 답이나 기다림 한도를 기다린다: 앞 입력이 들어갔는지
-    // 모르는 채 넣으면 그 세션이 앞 입력 때문에 닫힐 때 뒤 입력의 턴이 끊긴다.
-    if ([...sent.values()].some((other) => other.runId === runId && other.inputJobId !== inputJobId && waitingAt(other, now))) return skip("awaiting_receipt");
     // 앞 입력을 건너뛰고 뒤 입력을 넣으면 처리 위치가 앞 입력을 지나간다(setProcessedSeq는 최댓값). 그래서 맨 앞에서 멈춘다.
     if (finals.has(`${runId}/${inputJobId}`)) return skip("refused_hold");
     if (rest !== null && sameInput(rest.delivery, { runId, inputJobId }) && rest.delivery.connection === connection && now - rest.delivery.sentAt < rest.ms) return skip("session_busy");
     const evidence = ports.ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId });
     if (!evidence.known) return skip("ledger_unavailable");
     if (evidence.value === null) return skip("no_source");
+    // 끝낼 세션이면 이 말은 대기열에 두고 다음 세션에 넣는다. 잊은 말의 답을 기다리는 동안 박자마다 원문을 묻지 않게 읽기 전에도 본다.
+    const ending = endingSession(runId);
+    if (ending !== null) return finish({ kind: "not_sent", inputJobId, reason: ending });
 
     const read = await ports.source.read(inputJobId);
     if (read.kind !== "complete") return skip(read.kind === "unavailable" ? "source_unavailable" : read.kind === "rejected" ? "source_rejected" : read.kind === "unknown" ? "source_unknown" : "no_source");
@@ -317,12 +322,10 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       const digest = evidence.value.digest;
       if (bytes.length === 0 || bytes.length > VALUE_MAX_BYTES || valueDigestOf(bytes) !== digest) return skip("value_mismatch");
       const base: Base = { stopGeneration, sessionId, runId };
-      const after = recheck(base, connection, executorId, now);
-      if (typeof after === "string") return finish({ kind: "not_sent", inputJobId, reason: after });
-      let { sessionExpiresAt } = after;
+      const after = recheck(base, connection, executorId);
+      if (after !== null) return finish({ kind: "not_sent", inputJobId, reason: after });
       const issuedAt = readNow(ports.clock);
       if (issuedAt === null) return skip("ledger_unavailable");
-      if (inputExpiring(sessionExpiresAt, issuedAt)) return finish({ kind: "not_sent", inputJobId, reason: "input_expiring" });
       const expiresAt = evidence.value.expiresAt;
       if (expiresAt - issuedAt < SEND_MARGIN_MS) return skip("input_expired");
       const inputId = newUuid(ports.random);
@@ -351,16 +354,10 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       if (!meta.ok || !value.ok) return skip("frame_failed");
       valueFrame = value.frame;
       const envelopeEnd = envelope.header.expires_at;
-      const lastCheck = () => {
-        const checked = recheck(base, connection, executorId, now);
-        if (typeof checked === "string") return checked;
-        sessionExpiresAt = checked.sessionExpiresAt;
-        return null;
-      };
+      const lastCheck = () => recheck(base, connection, executorId);
       const finalCheck = () => {
         const at = readNow(ports.clock);
         if (at === null) return "clock_unavailable";
-        if (inputExpiring(sessionExpiresAt, at)) return "input_expiring";
         if (envelopeEnd - at < SEND_MARGIN_MS) return "too_late";
         return expiresAt - at < SEND_MARGIN_MS ? "input_expired" : null;
       };
@@ -427,8 +424,8 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       let written: Awaited<ReturnType<SessionInputLedger["setProcessedSeq"]>>;
       try {
         // 이 세션에 보냈고 답을 모르는 말은 들어갔을 수 있다. 그 밖에 이번에 지나가는 말은 이 세션에 없다.
-        const unknown = [...sent.values()].filter((other) => other.runId === delivery.runId).map((other) => other.seq);
-        written = ports.ledger.setProcessedSeq({ sessionId: delivery.sessionId, processedSeq: delivery.seq, ...(firstRunId === null ? { unsettled: unknown } : { firstRunId }) });
+        const source = firstRunId === null ? { unsettled: seqsOf(outstanding(delivery.runId)) } : { firstRunId };
+        written = ports.ledger.setProcessedSeq({ sessionId: delivery.sessionId, processedSeq: delivery.seq, ...source });
       } catch {
         return done({ kind: "ledger_refused", reason: "ledger_threw" }, body.input_id);
       }
@@ -438,13 +435,21 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       // 같은 입력을 다시 보낸 전달도 함께 끝났다. 그 답을 기다리면 다음 입력이 늦어진다.
       const waiting = inflight.get(delivery.runId);
       if (waiting !== undefined && sameInput(waiting, delivery)) inflight.delete(delivery.runId);
-      settleReceipt(delivery, "all");
+      settleReceipt(delivery, true);
       return done({ kind: "applied", inputJobId: delivery.inputJobId, processedSeq: delivery.seq, ack: ack(connection, sender, body.receipt_id) }, body.input_id);
     }
     const refusal = body.refusal as InputRefusal;
     const resend = RESEND.has(refusal);
     if (inflight.get(delivery.runId)?.inputId === delivery.inputId) inflight.delete(delivery.runId);
-    settleReceipt(delivery, NOT_IN_SESSION.has(refusal) ? "earlier" : "this");
+    // 실행기는 전달을 온 차례로 하나씩 처리하고 Map은 보낸 차례를 지킨다: 먼저 보낸 전달도 본체에 없다. 그 전달을 지우지는 않는다: 늦게 온 그 답도 기다림과
+    // 쉼을 바꾸므로 그대로 받는다.
+    if (NOT_IN_SESSION.has(refusal)) {
+      for (const earlier of sent.values()) {
+        if (earlier === delivery) break;
+        if (sameInput(earlier, delivery)) absent.add(earlier);
+      }
+    }
+    settleReceipt(delivery, false);
     if (refusal === "busy") {
       const longer = rest !== null && sameInput(rest.delivery, delivery) && rest.delivery.connection === delivery.connection ? rest.ms * 2 : BUSY_REST_FIRST_MS;
       rest = { delivery, ms: Math.min(longer, BUSY_REST_MAX_MS) };

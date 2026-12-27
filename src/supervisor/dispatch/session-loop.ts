@@ -1,6 +1,6 @@
 // 세션 박자: 세션 실행기 하나에 세션 실행을 접수하고, 장부가 받은 증거(규칙 확인, 교체면 인수)로 startSession을 부른 뒤
 // 그 성공 답으로만 session_start를 내보낸다. 닿지 않은 세션 시작, 모른다고 옮긴 세션 실행, 깨짐 보고를 받은 세션 실행(D-52),
-// 넣은 말을 잊었거나 그 만료가 닥친 세션 실행, 하루 교체 시각을 지난 세션 실행, 접수됐지만 시한 안에 시작되지 않은 세션 실행에는 session_stop을 적고 한 번 내보낸다. 받은 깨짐 보고는 정지가 적힌 뒤에 마친다(settleReport).
+// 넣은 말을 잊은 세션 실행, 하루 교체 시각을 지난 세션 실행, 접수됐지만 시한 안에 시작되지 않은 세션 실행에는 session_stop을 적고 한 번 내보낸다. 받은 깨짐 보고는 정지가 적힌 뒤에 마친다(settleReport).
 // 상태를 갖지 않는다: 장부·접수·연결 후보·자격 참조·난수·서명·내보내기는 포트로, 정책과 지금 시각은 인자로 받는다.
 // 감독이 다시 떠도 장부만 다시 읽어 이어 간다(대기 세션 실행을 다시 쓰고, 적힌 시작·정지를 새로 만들지 않는다). 하루 교체도
 // 장부의 세션 시작 발행 시각과 지금 시각만으로 정하므로 재시작 뒤에도 같은 판단이다.
@@ -21,7 +21,7 @@ import type { CandidateSource } from "./assign-loop.ts";
 import { newUuid, sealDraft, sessionStartDraft, stopDraft } from "./envelopes.ts";
 import type { CredentialPort, InstructionSink, Random, Signer } from "./ports.ts";
 import { callAfterGate, holdBeatValid, sendInstruction } from "./send-gate.ts";
-import { sessionEnding, type SessionSourcePorts } from "./session-source.ts";
+import { sessionForgotten } from "./session-source.ts";
 
 export type SessionLoopLedger = Pick<
   Ledger,
@@ -38,7 +38,7 @@ export interface SessionLoopPorts {
   readonly signer: Signer;
   readonly sink: InstructionSink;
   // 세션 입력 송신기의 것. 송신기가 없으면 보낸 말도 없어 빈 목록이다.
-  readonly unsettled: SessionSourcePorts["unsettled"];
+  readonly unsettled: (runId: string, now: number) => readonly number[];
   // 박자 유효 문. 빠지면 늘 유효다(이 부품 단독의 쓰임). 조립은 반드시 넘긴다.
   readonly beatValid?: () => boolean;
 }
@@ -61,15 +61,14 @@ export const SESSION_START_UNREACHED_MS = (ACTION_SPECS.session_start.lifetimeMs
 
 // 정지를 적는 까닭과 그 session_stop의 사유. 시작이 닿지 않았거나 실행기 쪽 세션을 모르는 것은 세션이 깨진 것과 같은 전체 재시작으로
 // 푼다(D-52). 시작할 수 없게 된 대기 실행을 닫는 정지는 지시 없이 not_started로 끝나 사유가 실행기에 닿지 않는다.
-// 잊음과 만료 직전은 하루 교체와 같은 사유로 낸다: 굳은 계약 v1의 사유에 따로 없고, 실행기가 할 일도 같다. 무엇이었는지는 이 까닭으로 기록에 남는다.
-export type StopCause = "broken_report" | "start_unreached" | "accepted_not_started" | "unknown_running" | "input_forgotten" | "input_expiring" | "daily_rotation" | "queued_unstartable";
+// 잊음은 하루 교체와 같은 사유로 낸다: 굳은 계약 v1의 사유에 따로 없고, 실행기가 할 일도 같다. 무엇이었는지는 이 까닭으로 기록에 남는다.
+export type StopCause = "broken_report" | "start_unreached" | "accepted_not_started" | "unknown_running" | "input_forgotten" | "daily_rotation" | "queued_unstartable";
 export const STOP_REASONS: Readonly<Record<StopCause, (typeof SESSION_STOP_REASONS)[number]>> = {
   broken_report: "session_broken",
   start_unreached: "session_broken",
   accepted_not_started: "session_broken",
   unknown_running: "session_broken",
   input_forgotten: "daily_rotation",
-  input_expiring: "daily_rotation",
   daily_rotation: "daily_rotation",
   queued_unstartable: "session_broken",
 };
@@ -260,7 +259,7 @@ function seal(ports: SessionLoopPorts, drafted: ReturnType<typeof stopDraft> | R
 // 종료 지시가 이미 적힌 실행(lastStopAt)은 어떤 까닭으로도 다시 정지하지 않는다. 그 밖의 차례:
 // - 깨짐 보고(D-52): preparing·running·unknown_running이고 반영 전 깨짐 보고가 있다. 접수됐지만 시작되지 않은 preparing도 포함한다.
 // - unknown_running: 실행기 쪽 세션을 모른다.
-// - 잊음·만료 직전: running이고 그 세션의 말(넣은 말, 보냈는데 끝내 답을 모르는 말) 하나라도 잊었거나 가장 이른 만료가 가깝다(session-source.ts). 도는 턴을 기다리지 않는다.
+// - 잊음: running이고 그 세션의 말(넣은 말, 보냈는데 끝내 답을 모르는 말)을 하나라도 잊었다(session-source.ts). 도는 턴을 기다리지 않는다.
 //   새 세션은 앞 세션이 지나간 순번 뒤만 세므로 같은 말로 다시 정지하지 않는다. preparing에는 아직 넣은 말이 없다.
 // - 하루 교체: running이고 세션 시작 발행 시각(instructionTimes의 lease.issuedAt, 세션 실행에는 갱신이 없다)이 교체 경계보다 앞이며
 //   경계 + 기다림이 지났다(rotationDue). preparing은 교체하지 않는다: 시작이 끝나 running이 된 뒤 같은 규칙으로 본다.
@@ -282,9 +281,9 @@ function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boole
   if (run.state === "unknown_running") return "unknown_running";
   if (run.state === "running") {
     if (!isTime(startedAt)) return "instruction_times";
-    const ending = sessionEnding(ports, run.runId, now);
-    if (ending === "unknown") return "session_source";
-    if (ending !== null) return ending;
+    const forgotten = sessionForgotten(ports.ledger, run.runId, () => ports.unsettled(run.runId, now));
+    if (forgotten === "unknown") return "session_source";
+    if (forgotten) return "input_forgotten";
     return rotationDue(startedAt, now) ? "daily_rotation" : null;
   }
   if (run.acceptedReceiptId !== null) {
