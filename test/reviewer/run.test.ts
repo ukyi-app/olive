@@ -21,8 +21,8 @@ import { scanText } from "../../src/secret-scan/scan.ts";
 import { file as tarFile, folder as tarFolder, gz, START } from "../author/tar.ts";
 import { readText, root as repo } from "../files.ts";
 import { EMAIL, GITHUB_TOKEN } from "../secret-scan/plants.ts";
-import { answering, fakeClaude, TOKEN } from "./claude-support.ts";
-import { answerOf, BASE, finding, inputFor, requestOf } from "./role-support.ts";
+import { answeringSelf, fakeClaude, TOKEN } from "./claude-support.ts";
+import { BASE, finding, inputFor, requestOf, selfAnswerOf, TRIED } from "./role-support.ts";
 import { encode, file, sha256 } from "./support.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-")));
@@ -47,7 +47,7 @@ function optionsOf(over: Partial<RoleOptions> = {}, input: MaterialInput = INPUT
 
 const stops = (reason: ReviewStop): Steps["review"] => async () => ({ kind: "stopped", reason });
 const answers = (value: unknown): Steps["review"] => async () => ({ kind: "answered", answer: encode(value) });
-const verdict = (name: string, findings: readonly object[] = [], digest = INPUT.bundle_digest) => answers(answerOf(digest, name, findings));
+const verdict = (name: string, findings: readonly object[] = [], digest = INPUT.bundle_digest) => answers(selfAnswerOf(digest, name, findings));
 
 type Call = Exclude<keyof Steps, "authorModel" | "isMemory" | "leftover" | "remove">;
 function fakes(change: Partial<Steps> = {}, files = INPUT.files) {
@@ -73,10 +73,10 @@ async function go(change: Partial<Steps> = {}, over: Partial<RoleOptions> = {}, 
   const options = optionsOf(over, input);
   const { steps, calls, work } = fakes(change, input.files);
   const result = await runRole(options, steps);
-  // 어떤 끝이든 계약의 꼴이고, 참조가 없고, 자격과 지적의 설명이 없다.
+  // 어떤 끝이든 계약의 꼴이고, 참조가 없고, 자격과 지적의 설명과 반례의 글이 없다.
   expect(parseResult(JSON.parse(JSON.stringify(result)), "result")).toEqual(result);
   expect([result.role, result.refs]).toEqual(["pr_review", []]);
-  for (const text of [TOKEN, "DETAIL-TEXT", "FIX-TEXT"]) expect(JSON.stringify(result)).not.toContain(text);
+  for (const text of [TOKEN, "DETAIL-TEXT", "FIX-TEXT", TRIED]) expect(JSON.stringify(result)).not.toContain(text);
   // 판정, 영수증, 지적의 수는 함께 있거나 함께 없다.
   expect(new Set([itemsOf(result, "verdict").length === 1, receiptIn(result) !== null, itemsOf(result, "findings").length === 1]).size).toBe(1);
   return { result, options, calls, work: work(), left: existsSync(options.stateDir), end: [result.outcome, itemsOf(result, "stage")[0], itemsOf(result, "reason")[0]] };
@@ -133,6 +133,8 @@ test.each<[string, Partial<Steps>, Call | null, string, string]>([
   ["JSON이 아닌 답", { review: answers("문제가 없다") }, "review", "review", "not_json"],
   ["다른 묶음의 답", { review: verdict("pass", [], "0".repeat(64)) }, "review", "review", "other_bundle"],
   ["심각한 지적이 든 통과", { review: verdict("pass", [finding()]) }, "review", "review", "pass_with_serious"],
+  ["반례를 적지 않은 파일이 있는 통과", { review: answers(selfAnswerOf(INPUT.bundle_digest, "pass", [], ["README.md"])) }, "review", "review", "pass_unchecked"],
+  ["앞 판의 답", { review: answers({ format: "olive-review-result/v1", bundle_digest: INPUT.bundle_digest, verdict: "pass", findings: [] }) }, "review", "review", "shape"],
   ["지적 없는 수정 요청", { review: verdict("changes_requested") }, "review", "review", "changes_without_finding"],
   ["묶음 밖의 파일", { review: verdict("changes_requested", [finding({ path: "src/other.ts" })]) }, "review", "review", "unknown_path"],
 ])("실패(%s): 뒤 단계를 부르지 않고, 까닭을 가르고, 영수증도 판정도 지적의 수도 없다", async (_, change, last, stage, reason) => {
@@ -355,7 +357,7 @@ const archive = gz([...START, tarFile("README.md", "hello\n"), tarFolder("src"),
 const real: Steps = { ...STEPS, isMemory: () => true, leftover: async () => 0, download: async () => ({ ok: true, bytes: archive }) };
 
 test("끝에서 끝까지: 실제 압축본과 리뷰 실행을 지나 영수증까지 가고, 자격은 환경 이름 하나에만 있고, 폴더와 프로세스가 남지 않는다", async () => {
-  const fake = fakeClaude(fresh(), answering("changes_requested", [finding()]));
+  const fake = fakeClaude(fresh(), answeringSelf("changes_requested", [finding()]));
   const options = optionsOf({ claudeBin: fake.bin });
   const result = await runRole(options, real);
   expect([result.outcome, itemsOf(result, "verdict"), titlesOf(result)]).toEqual(["completed", ["changes_requested"], ["P1 file 2 new 2-2 | 둘째 줄이 틀렸다"]]);

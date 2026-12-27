@@ -32,7 +32,7 @@ const pass = other || request.request.startsWith("통과");
 const verdict = pass ? "pass" : "changes_requested";
 const receipt = {
   format: RECEIPT_FORMAT, bundle_digest: other ? "f".repeat(64) : request.bundle_digest, repository, base_commit, result_tree, material_digest: "a".repeat(64), rules_revision: RULES_REVISION,
-  tool: REVIEWER.tool, tool_version: REVIEWER.version, model: REVIEWER.model, verdict, findings: pass ? 0 : 1, serious: pass ? 0 : 1, omitted: 0, reviewed_at: 1_800_000_000_000,
+  tool: REVIEWER.tool, tool_version: REVIEWER.version, model: REVIEWER.model, verdict, findings: pass ? 0 : 1, serious: pass ? 0 : 1, omitted: 0, checked: read.head.entries.length, reviewed_at: 1_800_000_000_000,
 } as const;
 const finding = { path: "README.md", side: "new", from_line: 1, to_line: 1, severity: "P1", title: "인사말이 틀렸다", detail: "DETAIL-TEXT", fix: "FIX-TEXT" } as const;
 process.stdout.write(JSON.stringify(resultOf(
