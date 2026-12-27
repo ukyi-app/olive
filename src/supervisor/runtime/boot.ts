@@ -930,15 +930,16 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     },
     stopGeneration: (): number | null => restorer.stopGeneration(),
   };
-  // 후보 내용 조회(candidates.ts)의 접수 문. 같은 판정 하나에서 허가를 한 번 읽되 셋을 가른다: 열림은 true, 닫힘(복원이 닫힌 판정으로 끝남,
-  // 현관의 정지·풀기로 닫힘)은 false, 판정 불능(5단계의 결과를 받기 전, 장부 건강·허가를 읽지 못함 등 끝낼 사유, 끝내는 중, 박자 기한 지남)은
-  // 던진다. 후보 포트는 던짐을 답하지 않음(모름)으로 옮긴다. 함정: 판정 불능을 false로 넘기면 줄 수 있는 후보를 unavailable로 확정해 보낸다.
-  // 현관은 그 답으로 글을 버리므로, 감독이 곧 복원을 마치거나 다시 떠도 회수되지 않는다.
+  // 후보 내용 조회(candidates.ts)의 접수 문. 같은 판정 하나에서 허가를 한 번 읽되 셋을 가른다: 열림은 true, 닫힘(받아들인 허가를 현관의 정지·풀기가
+  // 버림)은 false, 판정 불능(받아들인 허가가 아직 없음, 장부 건강·허가를 읽지 못함 등 끝낼 사유, 끝내는 중, 박자 기한 지남)은 던진다. 후보
+  // 포트는 던짐을 답하지 않음(모름)으로 옮긴다. 함정: 판정 불능을 false로 넘기면 줄 수 있는 후보를 unavailable로 확정해 보낸다. 현관은 그
+  // 답으로 글을 버리므로 감독이 다시 떠 접수를 열어도 회수되지 않는다. 복원이 필수 실행기 빠짐으로 닫힌 채 끝난 감독도 그 실행기가 돌아오면
+  // 다시 떠서 연다(REJOINED). 정지로 닫힌 것은 장부의 후보 읽기가 이 문보다 먼저 거르므로 허가가 없어도 unavailable이다.
   const candidateIntake = {
     intakeOpen: (): boolean => {
       if (exitCode !== 0) throw new Error("intake_unknown");
       const view = look();
-      if (view.seen !== null || stage < 5) throw new Error("intake_unknown");
+      if (view.seen !== null || !granted) throw new Error("intake_unknown");
       if (beatLimit !== null && pastLimit(deps, beatLimit)) throw new Error("intake_unknown");
       return view.open;
     },

@@ -451,8 +451,8 @@ describe("풀기 거절의 까닭과 D-222", () => {
   });
 });
 
-// 접수가 열린 감독에서 낸 답 글 하나(보관, 장부의 등록과 낸 출력)와 그 내용의 digest.
-async function issuedReply(f: Front): Promise<string> {
+// 접수가 열린 감독에서 낸 답 글 하나(보관, 장부의 등록과 낸 출력)의 내용 digest와 그 답이 가리키는 입력.
+async function issuedReply(f: Front): Promise<{ digest: string; inputJobId: string }> {
   const ledger = f.w.opened;
   if (ledger === null) throw new Error("장부를 열지 않았다");
   const jobId = randomUUID();
@@ -486,7 +486,7 @@ async function issuedReply(f: Front): Promise<string> {
       selfCandidate: { inputJobId, storedRef: stored.ref, expiresAt, producerKind: "tool", dedupeKey: randomUUID() },
     }),
   ).toMatchObject({ ok: true });
-  return digest;
+  return { digest, inputJobId };
 }
 const askCandidate = (f: Front, digest: string) => f.effect("candidate_fetch", { candidate_digest: digest, offset: 0 });
 const pieces = (f: Front) => f.sent.filter((e) => e.header.action === "candidate_chunk").map((e) => (e.body as { piece: { state: string } }).piece.state);
@@ -496,7 +496,7 @@ test("후보 조회의 접수 문(실제 조립): 복원기의 허가 읽기가 
   f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend };
   const run = await started(f);
   await untilOpen(f.w);
-  const digest = await issuedReply(f);
+  const { digest } = await issuedReply(f);
   const ask = () => askCandidate(f, digest);
   expect(await ask()).toMatchObject({ kind: "replied", sent: true });
   expect((f.sent.at(-1)?.body as { piece?: { state?: string } }).piece?.state).toBe("chunk");
@@ -513,28 +513,45 @@ test("후보 조회의 접수 문(실제 조립): 복원기의 허가 읽기가 
   expect(await run.stop()).toBe(96);
 });
 
-describe("다시 뜬 감독이 복원을 마치기 전의 후보 조회", () => {
-  // 앞 감독이 답 글 하나를 내고 끝난 뒤, 같은 장부와 결과 보관소로 뜬 감독. digest는 그 답 글의 것이다.
-  async function restarted(change: (f: Front) => void): Promise<{ f: Front; run: RunningSupervisor; digest: string }> {
+describe("다시 뜬 감독이 접수를 열기 전의 후보 조회", () => {
+  // 앞 감독의 장부와 결과 보관소로 뜬 감독.
+  async function again(from: Front, change: (f: Front) => void = () => {}): Promise<{ f: Front; run: RunningSupervisor }> {
+    const f = frontWorld();
+    f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend };
+    f.w.settings = { ...f.w.settings, ledgerPath: from.w.settings.ledgerPath, resultDir: from.w.settings.resultDir };
+    change(f);
+    return { f, run: await started(f) };
+  }
+  // 앞 감독이 답 글 하나를 내고 끝난 뒤 다시 뜬 감독.
+  async function restarted(change: (f: Front) => void) {
     const before = frontWorld();
     before.w.deps = { ...before.w.deps, createResultBackend: createFileResultBackend };
     const first = await started(before);
     await untilOpen(before.w);
-    const digest = await issuedReply(before);
+    const reply = await issuedReply(before);
     expect(await first.stop()).toBe(0);
-    const f = frontWorld();
-    f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend };
-    f.w.settings = { ...f.w.settings, ledgerPath: before.w.settings.ledgerPath, resultDir: before.w.settings.resultDir };
-    change(f);
-    return { f, run: await started(f), digest };
+    return { ...(await again(before, change)), ...reply };
+  }
+  // 필수 세션 실행기 한 줄. attached의 값은 연결 표에 인사해 있는 그 실행기의 정책이고, null이면 붙어 있지 않다.
+  function withExecutor(f: Front, attached: { policy: string | null }): void {
+    f.w.settings = { ...f.w.settings, registry: { environment: "home", targets: [SESSION_TARGET] } };
+    f.w.files.set(FILES.registry, async () => registryDoc([{ publicKeyRaw: executorKey().raw, slot: "session" }]));
+    const who = "executor/session/0/store-a";
+    const row = <T>(value: (policy: string) => T): T[] => (attached.policy === null ? [] : [value(attached.policy)]);
+    (f.w.fake.server as unknown as { table: () => unknown }).table = () => ({
+      candidates: () => row((policy) => ({ connection: 1, target: "session", keyId: "key-1", principal: parsePrincipal(who), hello: { profile_revision: "", policy_revision: policy } })),
+      occupancy: () => row(() => ({ executorId: who, coverage: "full", runs: [] })),
+      greetedCounts: () => new Map(row(() => [who, 1] as const)),
+    });
   }
   const NOT_ANSWERED = { kind: "replied", action: "candidate_fetch", sent: false };
   const lastStep = (f: Front) => f.w.events.findLast((e) => e.event === "restore_step")?.fields.step ?? 0;
   const beat = (f: Front) => f.w.time.advance(f.w.settings.timing.beatEveryMs);
   async function untilStep(f: Front, step: number): Promise<void> {
-    for (let i = 0; i < 30 && lastStep(f) !== step; i += 1) await beat(f);
+    for (let i = 0; i < 300 && lastStep(f) !== step; i += 1) await beat(f);
     expect(lastStep(f)).toBe(step);
   }
+  const closedBecause = (f: Front) => f.w.events.findLast((e) => e.event === "restore_step")?.fields.closedBecause;
 
   test("단계마다, 1단계가 거듭 실패하는 동안에도, 5단계의 결과를 받기 직전에도 답하지 않고, 복원을 마치면 같은 연결에서 같은 묻기에 조각을 준다", async () => {
     const { f, run, digest } = await restarted((next) => (next.answerLookups = false));
@@ -589,18 +606,50 @@ describe("다시 뜬 감독이 복원을 마치기 전의 후보 조회", () => 
     }
   });
 
-  test("복원을 마쳤는데 필수 실행기가 빠져 닫힌 접수는 unavailable이다", async () => {
-    const { f, run, digest } = await restarted((next) => {
-      next.w.settings = { ...next.w.settings, registry: { environment: "home", targets: [SESSION_TARGET] } };
-      next.w.files.set(FILES.registry, async () => registryDoc([{ publicKeyRaw: executorKey().raw, slot: "session" }]));
-    });
-    await untilStep(f, 4);
-    expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
+  test("필수 실행기가 빠져 닫힌 채 복원이 끝난 감독은 답하지 않고, 실행기가 돌아와 다시 뜬 감독이 같은 묻기에 조각을 준다", async () => {
+    const attached: { policy: string | null } = { policy: null };
+    const { f, run, digest } = await restarted((next) => withExecutor(next, attached));
     await untilStep(f, 5);
-    expect(f.w.events.findLast((e) => e.event === "restore_step")?.fields).toMatchObject({ intakeMayOpen: false, closedBecause: "peer_unconfirmed,occupancy_unconfirmed" });
-    expect(await askCandidate(f, digest)).toMatchObject({ sent: true });
-    expect(pieces(f)).toEqual(["unavailable"]);
-    expect(await run.stop()).toBe(0);
+    expect(closedBecause(f)).toBe("peer_unconfirmed,occupancy_unconfirmed");
+    expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
+    await f.w.time.advance(5_000);
+    expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
+    expect(pieces(f)).toEqual([]);
+    attached.policy = POLICY;
+    for (let i = 0; i < 20; i += 1) await beat(f);
+    expect(await run.done).toBe(SUPERVISOR_EXIT.rejoined);
+
+    const next = await again(f, (made) => withExecutor(made, attached));
+    await untilOpen(next.f.w);
+    expect(await askCandidate(next.f, digest)).toMatchObject({ sent: true });
+    expect(pieces(next.f)).toEqual(["chunk"]);
+    // 접수를 연 뒤 실행기가 끊겨도 접수는 열려 있다. 정지 준비가 허가를 버리면 줄 수 없음이다.
+    attached.policy = null;
+    for (let i = 0; i < 20; i += 1) await beat(next.f);
+    expect(await askCandidate(next.f, digest)).toMatchObject({ sent: true });
+    expect(await next.f.effect("stop_prepare", { job_id: randomUUID(), stop_generation: 4 })).toMatchObject({ status: { result: { outcome: "prepared" } } });
+    expect(await askCandidate(next.f, digest)).toMatchObject({ sent: true });
+    expect(await next.f.effect("stop_commit", { job_id: randomUUID(), stop_generation: 4 })).toMatchObject({ status: { result: { outcome: "stopped" } } });
+    expect(await askCandidate(next.f, digest)).toMatchObject({ sent: true });
+    expect(pieces(next.f)).toEqual(["chunk", "chunk", "unavailable", "unavailable"]);
+    expect(await next.run.stop()).toBe(0);
+  });
+
+  test("실행기의 정책이 어긋나 닫힌 감독은 오래 돌아도 답하지 않는다. 그동안 거둔 입력과 정지 준비는 unavailable이다", async () => {
+    for (const withdrawn of ["취소", "정지 준비"]) {
+      const { f, run, digest, inputJobId } = await restarted((next) => withExecutor(next, { policy: "policy-0" }));
+      await untilStep(f, 5);
+      expect(closedBecause(f)).toBe("policy_mismatch");
+      for (let i = 0; i < 3; i += 1) {
+        await f.w.time.advance(60_000);
+        expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
+      }
+      if (withdrawn === "취소") expect(await f.effect("input_cancel", { job_id: randomUUID(), input_job_id: inputJobId })).toMatchObject({ status: { state: "confirmed" } });
+      else expect(await f.effect("stop_prepare", { job_id: randomUUID(), stop_generation: 4 })).toMatchObject({ status: { result: { outcome: "prepared" } } });
+      expect(await askCandidate(f, digest)).toMatchObject({ sent: true });
+      expect([withdrawn, pieces(f)]).toEqual([withdrawn, ["unavailable"]]);
+      expect(await run.stop()).toBe(0);
+    }
   });
 });
 

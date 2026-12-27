@@ -20,7 +20,7 @@
 // 낸 적 없음, 보관 자리가 장부에 없음, 기한 지남·잊음·취소, 보관소에서 지워짐은 모두 unavailable 한 값이다(v2.md "줄 수 없음": 갈래를
 // 나누면 짧은 글을 추측해 해시로 묻는 쪽이 그 글의 존재를 안다).
 // 다른 입력의 온전한 기록도 unavailable이다(그 입력으로는 줄 수 없음).
-// 답하지 않음(undefined): 장부·시계·보관소·접수 문을 읽지 못함(모름. 감독이 복원을 마치기 전의 접수 문도 여기다),
+// 답하지 않음(undefined): 장부·시계·보관소·접수 문을 읽지 못함(모름. 다시 뜬 감독이 접수를 아직 한 번도 열지 않은 것도 여기다),
 // 답 글과 작업자 결과의 기록 손상, 묻기 상한을 넘음. 현관에는 시간 초과(모름)라 같은 묻기를 다시 낸다.
 // 함정: 내용 바이트와 digest를 기록·예외에 싣지 않는다. observe는 갈래 이름만 받는다.
 import { candidatePieceOf, type CandidatePiece, limits } from "../../contract/v2/index.ts";
@@ -80,7 +80,7 @@ export interface CandidateDeps {
   readonly artifacts?: Pick<ArtifactStore, "read">;
   readonly reviews?: PublicationBytes;
   // 조립의 접수 문(runtime/boot.ts의 candidateIntake). 자체 갈래는 열려 있고 정지 세대가 낸 출력의 것과 같을 때만 준다. 닫힘은 false,
-  // 판정 불능(복원을 마치기 전 포함)은 던져야 한다(답하지 않음). 판정 불능을 false로 주면 줄 수 있는 후보를 unavailable로 확정한다.
+  // 판정 불능(접수를 아직 한 번도 열지 않음 포함)은 던져야 한다(답하지 않음). 판정 불능을 false로 주면 줄 수 있는 후보를 unavailable로 확정한다.
   readonly gate: IntakeGate;
   // 장부 시계(Unix epoch 밀리초). 묻기 상한의 창을 잰다.
   readonly now: () => number;
