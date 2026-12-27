@@ -19,8 +19,8 @@ const OTHER = "policy-2";
 const ACCOUNT = { account: "acct-a", method: "subscription" } as const;
 const RESEND_EVERY_MS = 5_000;
 
-// expected는 감독이 기대하는 정책 revision이다.
-async function boot(expected: string = SAME) {
+// expected는 감독이 기대하는 정책 revision이다. prior를 주면 멈춘 그 감독의 장부와 시각을 이어받아 다시 뜬다.
+async function boot(expected: string = SAME, prior?: { readonly w: { readonly settings: { readonly ledgerPath: string }; readonly wall: number } }) {
   const plan = testAssignPolicy();
   const w = world({
     settings: {
@@ -38,6 +38,10 @@ async function boot(expected: string = SAME) {
     },
     deps: { credentialFiles: { read: async () => ({ kind: "bytes", bytes: new TextEncoder().encode("test-credential") }) } },
   });
+  if (prior !== undefined) {
+    w.settings = { ...w.settings, ledgerPath: prior.w.settings.ledgerPath };
+    w.wall = prior.w.wall;
+  }
   const row = { target: TARGET.target, role: "diagnosis", instance: "0", storage: "store-a", public_key: executorKey().raw, active: true };
   w.files.set(FILES.registry, async () => new TextEncoder().encode(JSON.stringify({ environment: "home", revision: 1, executors: [row] })));
   // 배정 박자에 넘기는 포트와 그 결과에 시험이 끼어드는 자리.
@@ -180,6 +184,39 @@ test("이미 배정된 대기 실행: 실행기가 정책이 다른 채 붙어 �
   await t.pass(1_000);
   expect(t.starts().map((e) => (e.body as { run_id: string }).run_id)).toEqual([runId]);
   await t.end();
+});
+
+test("배정된 뒤 실행기가 끊김: 시작을 적지 않고 대기로 두어, 감독이 다시 떠도 작업자 자리가 비어 있고 다시 붙으면 같은 실행이 시작한다", async () => {
+  const before = await boot();
+  await before.open();
+  before.hello(SAME);
+  let runId = "";
+  // 배정한 박자와 시작하는 박자 사이에 끊긴다.
+  before.hooks.result = (result) => {
+    const made = result.kind === "ran" ? result.requests.find((request) => request.outcome === "assigned") : undefined;
+    if (made?.outcome !== "assigned") return;
+    runId = made.runId;
+    before.drop();
+  };
+  before.ask();
+  await before.pass(1_000);
+  const cut = [before.state(runId), before.named("assign_held")];
+  await before.end();
+
+  const after = await boot(SAME, before);
+  await after.open();
+  // 앞 감독이 적은 시작이 있었다면 그 지시의 시한이 지나고도 남는다.
+  await after.pass(60_000);
+  const restarted = [after.state(runId), after.w.opened!.slotFree("worker"), after.starts().length];
+  after.hello(SAME);
+  await after.pass(1_000);
+  const back = [after.state(runId), after.starts().map((e) => (e.body as { run_id: string }).run_id)];
+  expect({ cut, restarted, back }).toEqual({
+    cut: ["queued", [{ runId, reason: "not_attached", executor: DIAGNOSIS }]],
+    restarted: ["queued", { known: true, value: true }, 0],
+    back: ["preparing", [runId]],
+  });
+  await after.end();
 });
 
 test("이미 배정된 대기 실행의 정책이 감독의 지금 기대와 다름: 맞는 실행기가 붙어도 옛 정책의 시작을 내지 않고 not_started로 닫아 자리를 놓는다", async () => {

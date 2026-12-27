@@ -393,26 +393,10 @@ describe("작성을 끈 감독이 되살린 작성 대기 줄", () => {
     expect(w.states()).toEqual([["code_author", "not_started"]]);
   });
 
-  test("진단의 대기 줄은 실행기의 등록이 빠졌거나 연결이 끊겨도 전처럼 시작을 적는다", async () => {
-    for (const cut of [false, true]) {
-      const w = await assigned("diagnosis");
-      if (cut) w.attached.delete("diagnosis");
-      await w.beat(policyOf(false, []));
-      expect([cut, w.states()]).toEqual([cut, [["diagnosis", "preparing"]]]);
-    }
-  });
-
-  test("배정된 뒤 작성 실행기가 끊겼으면 시작을 적지 않고 닫고, 뒤의 진단이 시작한다", async () => {
-    const w = await assigned();
-    const { runId } = w.runs()[0]!;
-    w.ask("diagnosis");
-    w.attached.delete("code_author");
-    const { starts } = await w.beat(policyOf(true));
-    expect(starts).toEqual([{ runId, outcome: "executor_absent", closed: true }]);
-    expect(w.called.filter((name) => name === "startRun" || name === "markStartDispatch")).toEqual([]);
-    await w.beat(policyOf(true));
-    await w.beat(policyOf(true));
-    expect(w.states()).toEqual([["code_author", "not_started"], ["diagnosis", "preparing"]]);
+  test("진단의 대기 줄은 실행기의 등록이 빠져도 붙어 있으면 시작을 적는다", async () => {
+    const w = await assigned("diagnosis");
+    await w.beat(policyOf(false, []));
+    expect(w.states()).toEqual([["diagnosis", "preparing"]]);
   });
 });
 
@@ -425,4 +409,42 @@ test("작성을 켠 적 없는 감독은 대기한 진단 둘을 한 박자에 �
   await w.beat(policyOf(false));
   expect(w.called).toEqual([...READS, "startRun", "markStartDispatch"]);
   expect(w.states()).toEqual([["diagnosis", "preparing"], ["diagnosis", "queued"]]);
+});
+
+describe("배정된 뒤 지정 실행기가 끊긴 진단과 작성", () => {
+  for (const [role, behind, deadline] of [["diagnosis", "code_author", DIAGNOSIS_MS], ["code_author", "diagnosis", AUTHOR_MS]] as const) {
+    const cut = async () => {
+      const w = world();
+      w.ask(role);
+      await w.beat(policyOf(true));
+      const { runId } = w.runs()[0]!;
+      w.attached.delete(role);
+      w.ask(behind);
+      const { starts } = await w.beat(policyOf(true));
+      expect(starts).toEqual([{ runId, outcome: "withheld", reason: "not_attached", executorId: executorOf(role) }]);
+      expect(w.called.filter((name) => name === "startRun" || name === "markStartDispatch" || name === "recordStopInstruction")).toEqual([]);
+      expect([w.states(), w.waiting()]).toEqual([[[role, "queued"]], [behind]]);
+      return { w, runId };
+    };
+
+    test(`${role}: 시작을 적지 않고 대기로 두고, 다시 붙으면 같은 실행이 시작한다`, async () => {
+      const { w, runId } = await cut();
+      w.attached.add(role);
+      const { starts } = await w.beat(policyOf(true));
+      expect(starts).toMatchObject([{ runId, outcome: "sent" }]);
+      expect([w.states(), w.waiting()]).toEqual([[[role, "preparing"]], [behind]]);
+    });
+
+    test(`${role}: 끝내 붙지 않으면 제 기한까지만 뒤의 ${behind} 부탁을 붙들고, 기한이 지난 줄은 다시 붙어도 시작하지 않는다`, async () => {
+      const { w } = await cut();
+      w.time.at = w.runs()[0]!.deadlineAt - 2;
+      await w.beat(policyOf(true));
+      expect([w.states(), w.waiting()]).toEqual([[[role, "queued"]], [behind]]);
+      w.time.at += deadline;
+      w.attached.add(role);
+      await w.beat(policyOf(true));
+      await w.beat(policyOf(true));
+      expect([w.states(), w.waiting()]).toEqual([[[role, "queued"], [behind, "preparing"]], []]);
+    });
+  }
 });

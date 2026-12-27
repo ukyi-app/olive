@@ -408,7 +408,7 @@ function activeExecutors(content: Uint8Array): { readonly sessions: string[]; re
 function executorHolds(result: TickResult): { readonly key: string; readonly fields: LogFields }[] {
   const out: { key: string; fields: LogFields }[] = [];
   for (const start of result.kind === "ran" ? result.starts : (result.closed ?? [])) {
-    if (start.outcome === "withheld" && start.reason === "policy_mismatch") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.reason, executor: start.executorId } });
+    if (start.outcome === "withheld" && (start.reason === "policy_mismatch" || start.reason === "not_attached")) out.push({ key: start.runId, fields: { runId: start.runId, reason: start.reason, executor: start.executorId } });
     if (start.outcome === "policy_stale" || start.outcome === "author_off" || start.outcome === "review_off" || start.outcome === "executor_absent" || start.outcome === "bundle_unusable") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
   }
   for (const request of result.kind === "ran" ? result.requests : []) {

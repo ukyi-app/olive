@@ -14,7 +14,7 @@
 // 5. 맡기지 않을 실행기(withheld)에는 새 부탁을 잇지 않고, 그 실행기에 이미 배정된 대기 실행도 startRun 직전에 막는다.
 //    후보에서 빼기만 하면 이미 배정된 대기 실행은 장부 목록에서 따로 골라 시작되므로 두 자리 모두에서 본다.
 // 6. 줄의 정책 revision이 지금 기대와 다른 대기 실행과, 맡길 수 없게 된 작성·자체 리뷰의 대기 실행은 시작하지 않고 닫는다. 뒤의 닫기는 접수가
-//    닫혔거나 다른 읽기가 모름이어도 한다. 지정 실행기가 지금 붙어 있지 않은 작성·자체 리뷰도 시작을 적지 않고 닫는다.
+//    닫혔거나 다른 읽기가 모름이어도 한다. 지정 실행기가 지금 붙어 있지 않으면 어느 역할이든 시작을 적지 않는다: 자체 리뷰는 닫고 나머지는 대기로 둔다.
 // 7. 작성·자체 리뷰와 다른 작업자 실행은 앞의 실행이 자리를 놓을 때까지 뒤의 부탁을 배정하지 않는다: 기한은 배정 때부터 흐른다.
 //
 // 시작 판단은 쓰기 전에 읽은 장부 하나로 한다. 그래서 이번 박자에 이은 실행은 다음 박자의 읽기에서 시작 후보가 된다.
@@ -119,14 +119,15 @@ export type NotPicked = Exclude<PickResult, { kind: "assign" }>;
 // 맡기지 않을 실행기 때문에 쓰지 않은 이유. listed는 그 실행기가 집합에 있고, executor_unknown은 대기 실행의 지정 실행기가
 // 작업자 실행기 이름으로 읽히지 않았고(집합이 비어 있어도), withheld_unknown은 쓰기 직전에 다시 읽은 집합이 모름이다.
 // policy_mismatch는 대기 실행의 지정 실행기가 감독의 기대와 다른 정책 revision으로 인사해 있다(mismatchedWorkers).
-export type WithheldReason = "listed" | "executor_unknown" | "withheld_unknown" | "policy_mismatch";
+// not_attached는 대기 실행의 지정 실행기가 지금 붙어 있지 않다.
+export type WithheldReason = "listed" | "executor_unknown" | "withheld_unknown" | "policy_mismatch" | "not_attached";
 
 export type RequestOutcome =
   | { readonly ref: string; readonly outcome: "skipped"; readonly pick: NotPicked }
   // 맞는 실행기가 맡기지 않을 실행기뿐이다(listed: 그 실행기를 빼지 않았다면 고르기가 고른 실행기), 또는 집합을 다시 읽지 못했다.
   // 이 호출이 그 부탁을 잇지 않았다는 뜻이고 그 부탁의 지금 장부 상태는 보장하지 않는다(겹친 박자의 다른 호출이 이미 이었을 수 있다).
   // 기존의 no_executor(지금의 연결·정책 조합에 맞는 후보 없음)와 다르다.
-  | { readonly ref: string; readonly outcome: "withheld"; readonly reason: Exclude<WithheldReason, "executor_unknown" | "policy_mismatch">; readonly executorId: string | null }
+  | { readonly ref: string; readonly outcome: "withheld"; readonly reason: Exclude<WithheldReason, "executor_unknown" | "policy_mismatch" | "not_attached">; readonly executorId: string | null }
   // 고르기 직전에 다시 읽은 후보 연결이 모름이다(던짐, known이 true가 아님, 꼴이 틀림). 그 고르기 뒤의 효과(자격 조회·잇기)를 부르지 않았다.
   | { readonly ref: string; readonly outcome: "candidates_unknown" }
   | { readonly ref: string; readonly outcome: "assigned"; readonly runId: string; readonly executorId: string }
@@ -175,13 +176,13 @@ export type StartOutcome =
   // 장부를 부르지 않았거나(random_unavailable) 장부가 던졌거나 답이 성공·거절의 꼴이 아니다. 적혔는지 모르므로 지시를 만들지 않는다.
   | { readonly runId: string; readonly outcome: "start_failed"; readonly failure: "random_unavailable" | "threw" | "malformed_answer" }
   // 맡기지 않을 실행기에 배정된 대기 실행이거나 그것을 가리지 못했다. 이 호출은 startRun을 부르지 않았다(그 실행을 queued에서 바꾸지 않았다).
-  // executorId는 listed일 때의 지정 실행기이고 나머지는 null이다.
+  // executorId는 지정 실행기이고, executor_unknown과 withheld_unknown이면 null이다.
   | { readonly runId: string; readonly outcome: "withheld"; readonly reason: WithheldReason; readonly executorId: string | null }
   // 실행 줄의 정책 revision이 감독의 지금 기대와 다르다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed가 거짓이면 닫기를 적지 못했다).
   | { readonly runId: string; readonly outcome: "policy_stale"; readonly closed: boolean }
   // 작성(author_off)이나 자체 리뷰(review_off)의 대기 실행인데 그 역할을 맡기지 않는 감독이거나 지정 실행기의 활성 등록이 없다. 위와 같이 닫았다.
   | { readonly runId: string; readonly outcome: "author_off" | "review_off"; readonly closed: boolean }
-  // 작성이나 자체 리뷰인데 지정 실행기가 지금 붙어 있지 않다. startRun을 부르지 않고 위와 같이 닫았다.
+  // 자체 리뷰인데 지정 실행기가 지금 붙어 있지 않다. startRun을 부르지 않고 위와 같이 닫았다. 다른 역할은 withheld의 not_attached다.
   | { readonly runId: string; readonly outcome: "executor_absent"; readonly closed: boolean }
   // 위를 가릴 후보 연결을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
   | { readonly runId: string; readonly outcome: "candidates_unknown" }
@@ -571,19 +572,21 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
         continue;
       }
       // 붙지 않은 실행기에 시작을 적으면 송신 표식만 남는다. 다시 보내기 전에 감독이 다시 뜨면 자동 닫기가 그 표식 때문에 거절되어 관리자가 풀 때까지
-      // 자리가 묶인다. 진단에는 걸지 않는다: 진단의 대기 줄은 실행기가 없어도 시작을 적고 재전송이 잇는다.
-      if (isLong(row?.role ?? null)) {
-        const attached = isAttached(ports, row?.executorId);
-        if (attached === null) {
-          starts.push({ runId: candidate.runId, outcome: "candidates_unknown" });
-          continue;
-        }
-        if (!attached) {
-          const closed = closeQueued(ports, candidate.runId, snapshot.stopGeneration, now);
-          if (closed === "beat_closed") return halt("beat_closed");
-          starts.push({ runId: candidate.runId, outcome: "executor_absent", closed });
-          continue;
-        }
+      // 자리가 묶인다. 자체 리뷰만 닫는다: 닫힌 리뷰는 다시 부탁할 수 있지만, 닫힌 진단과 작성은 같은 부탁을 다시 불러도 끝난 그 작업이다.
+      const attached = isAttached(ports, row?.executorId);
+      if (attached === null) {
+        starts.push({ runId: candidate.runId, outcome: "candidates_unknown" });
+        continue;
+      }
+      if (!attached && row?.role === REVIEW) {
+        const closed = closeQueued(ports, candidate.runId, snapshot.stopGeneration, now);
+        if (closed === "beat_closed") return halt("beat_closed");
+        starts.push({ runId: candidate.runId, outcome: "executor_absent", closed });
+        continue;
+      }
+      if (!attached) {
+        starts.push({ runId: candidate.runId, outcome: "withheld", reason: "not_attached", executorId: row?.executorId ?? null });
+        continue;
       }
       const started = await startOne(ports, candidate.runId, row, snapshot.stopGeneration, now);
       if (started === "beat_closed") return halt("beat_closed");
