@@ -107,6 +107,22 @@ test("세션에 넣은 말들의 수명: 가장 이른 만료와 잊음을 내�
   expect(() => w.ledger.sessionSource({ runId: "세션" })).toThrow(LedgerInputError);
 });
 
+test("보냈고 답을 모르는 말을 실으면 처리 위치 뒤라도 그 세션의 수명에 센다. 장부는 그것을 기억하지 않는다", () => {
+  const w = world();
+  const [a, b, c] = [w.input(NOW + 50 * HOUR), w.input(NOW + 5 * HOUR), w.input(NOW + 9 * HOUR)];
+  const s = beginSession(w.ledger);
+  inserted(w.ledger, s.sessionId, a.seq);
+  const of = (unsettled?: readonly number[]) => w.ledger.sessionSource({ runId: s.runId, ...(unsettled === undefined ? {} : { unsettled }) });
+  const value = (expiresAt: number, forgotten: boolean) => ({ known: true, value: { expiresAt, forgotten } }) as const;
+  expect(of([b.seq])).toEqual(value(NOW + 5 * HOUR, false));
+  expect(of([c.seq])).toEqual(value(NOW + 9 * HOUR, false));
+  w.forget(c.ref);
+  expect(of([c.seq])).toMatchObject({ known: true, value: { forgotten: true } });
+  for (const none of [undefined, []]) expect(of(none)).toEqual(value(NOW + 50 * HOUR, false));
+  expect(() => of(["1"] as never)).toThrow(LedgerInputError);
+  expect(() => of("1" as never)).toThrow(LedgerInputError);
+});
+
 test("하나라도 잊으면 닫힌다: 먼저 넣은 입력이든 나중에 넣은 입력이든 같다. 취소는 그 입력만 닫는다", () => {
   for (const [name, pick] of [["먼저", 0], ["나중", 2]] as const) {
     const w = world();

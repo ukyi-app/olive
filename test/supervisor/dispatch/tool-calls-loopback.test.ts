@@ -343,6 +343,7 @@ async function runningSession(sup: Supervisor, at: number) {
       random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
       signer: { seal: (input) => sealEnvelope(input, supervisorKeys.privateKey) },
       sink: { send: async (envelope) => (sent.push(envelope), "sent") },
+      unsettled: () => [],
     },
     LOOP_POLICY,
     at,

@@ -54,6 +54,7 @@ function world(path = tempPath()) {
         return outcome;
       },
     },
+    unsettled: () => [],
   };
   return {
     path,

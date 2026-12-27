@@ -16,7 +16,7 @@ import type { SourceReader } from "../../../src/supervisor/frontdoor/sources.ts"
 import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { BUSY_REST_FIRST_MS, BUSY_REST_MAX_MS, checkSessionIo, createSessionInput, INPUT_RECEIPT_WAIT_MS, type SessionInputNote, type SessionInputPolicy, type SessionInputSender, type SessionInputSource, type SessionInputSourceRead } from "../../../src/supervisor/dispatch/session-input.ts";
-import { type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
+import { DAILY_ROTATION, rotationBoundaryAt, type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
 import type { SendEnd, WriteFrameOptions, WriteFrameResult } from "../../../src/supervisor/transport/server.ts";
 import { createSessionFrameDecoder } from "../../../src/transport/framing.ts";
 import { MemoryNonces } from "../../contract/support.ts";
@@ -61,6 +61,7 @@ function world(path = tempPath()) {
     random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
     signer: { seal: (input) => sealEnvelope(input, supervisorKeys.privateKey) },
     sink: { send: async (envelope) => (sentV1.push(envelope), "sent") },
+    unsettled: (runId, now) => built.sender.unsettled(runId, now),
   };
   const wire = {
     connection: 1 as number | null,
@@ -113,7 +114,7 @@ function world(path = tempPath()) {
       random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
       observe: (note) => notes.push(note),
     });
-  return {
+  const built = {
     path,
     state,
     ledger,
@@ -148,6 +149,7 @@ function world(path = tempPath()) {
       return jobId;
     },
   };
+  return built;
 }
 type World = ReturnType<typeof world>;
 
@@ -193,9 +195,9 @@ const forgetSource = (w: World, ref: string) => {
   must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId, requestDigest: digest(`forget ${jobId}`), sourceRef: ref, now: w.state.now }));
 };
 // 참조를 아는 입력 한 건.
-function said(w: World, text: string) {
+function said(w: World, text: string, left = HOUR) {
   const ref = `source-store/${id()}`;
-  const jobId = w.submit(text, { sourceRef: { ref, digest: createHash("sha256").update(text).digest("hex"), expiresAt: w.state.now + HOUR } });
+  const jobId = w.submit(text, { sourceRef: { ref, digest: createHash("sha256").update(text).digest("hex"), expiresAt: w.state.now + left } });
   return { jobId, ref };
 }
 const resultEnded = (w: World, requestId: string) => {
@@ -777,6 +779,14 @@ async function sessionExecutor(w: World, dir: string, runs: { earlier: Session; 
   return {
     link,
     inserted,
+    // 다음 저장 한 번이 실패한다. 실패한 저장은 메모리에도 남지 않는다(store.ts의 commit).
+    failNextCommit() {
+      const commit = store.commit.bind(store);
+      store.commit = async () => {
+        store.commit = commit;
+        return false;
+      };
+    },
     // 다시 붙으면 다시 보낼 영수증. 감독이 지금까지 보낸 ack를 먼저 적는다.
     async unacked() {
       const acks = (await executorReads(w)).envelope.filter((e) => e.action === "ack");
@@ -908,20 +918,151 @@ for (const rules of ["앞 실행을 가리킨 영수증을 모르는 감독", "�
   });
 }
 
-test("보낸 적 없는 대기 말을 잊으면 뒤의 말을 넣어도 세션이 바뀌지 않는다. 보냈고 답을 모르는 말을 잊었으면 바뀐다", async () => {
-  for (const delivered of [false, true]) {
+test("보낸 적 없는 대기 말을 잊으면 뒤의 말을 넣어도 세션이 바뀌지 않는다", async () => {
+  const w = world();
+  const s = await running(w);
+  said(w, "앞말");
+  const waiting = said(w, "기다리는 말");
+  said(w, "뒷말");
+  await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted");
+  forgetSource(w, waiting.ref);
+  w.state.now += INPUT_RECEIPT_WAIT_MS;
+  expect(await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted")).toMatchObject({ kind: "applied", processedSeq: 3 });
+  expect(await w.loop()).toMatchObject({ kind: "idle", reason: "session_live" });
+});
+
+const live = (runId: string) => ({ kind: "idle", reason: "session_live", runId }) as const;
+const awaiting = { kind: "skipped", reason: "awaiting_receipt" } as const;
+
+for (const [ending, cause] of [["만료되면", "input_expiring"], ["잊으면", "input_forgotten"]] as const) {
+  test(`실행기의 저장이 한 번 실패해 답을 모르는 앞말이 ${ending} 뒷말을 넣기 전에 세션이 바뀌고, 뒷말은 새 세션이 받는다`, async () => {
+    // 박자가 먼저 보든 송신이 먼저 보든 같다.
+    for (const beatFirst of [false, true]) {
+      const w = world();
+      const s = await running(w);
+      const a = said(w, "앞말", cause === "input_expiring" ? 34_000 : HOUR);
+      const b = said(w, "뒷말");
+      // 앞 세션이 앞말을 넣었고, 그 영수증을 반영하기 전에 감독이 다시 뜨고 세션이 바뀐다.
+      inputIdOf(await w.sender.tick(POLICY));
+      stopSession(w, s.runId);
+      const second = await nextRunning(w, s);
+      w.sender = w.make();
+      const executor = await sessionExecutor(w, tempDir(), { earlier: s, live: second, heldJobId: a.jobId });
+      const from = w.wire.handed.length;
+      expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: a.jobId, runId: second.runId });
+      executor.failNextCommit();
+      expect(await executor.take(from)).toEqual([]);
+      if (cause === "input_forgotten") forgetSource(w, a.ref);
+      // 답을 기다리는 동안에는 말이 끝났어도 세션을 바꾸지 않는다.
+      for (const at of [0, 34_000, INPUT_RECEIPT_WAIT_MS - 1]) {
+        w.state.now = NOW + at;
+        expect(await w.sender.tick(POLICY)).toEqual(awaiting);
+        expect(await w.loop()).toEqual(live(second.runId));
+      }
+      w.state.now = NOW + INPUT_RECEIPT_WAIT_MS;
+      const handed = w.wire.handed.length;
+      const stopped = { kind: "stopped", stops: [{ cause, runId: second.runId }] };
+      if (beatFirst) expect(await w.loop()).toMatchObject(stopped);
+      expect(await w.sender.tick(POLICY)).toEqual(beatFirst ? { kind: "skipped", reason: "no_live_session" } : { kind: "not_sent", inputJobId: b.jobId, reason: cause });
+      expect(w.wire.handed.length).toBe(handed);
+      if (!beatFirst) expect(await w.loop()).toMatchObject(stopped);
+      expect(pendingIds(w)).toEqual([b.jobId]);
+      const third = await nextRunning(w, second);
+      const sent = await w.sender.tick(POLICY);
+      expect(sent).toMatchObject({ kind: "sent", inputJobId: b.jobId, runId: third.runId });
+      expect(await receipt(w, third, inputIdOf(sent), "inserted")).toMatchObject({ kind: "applied", inputJobId: b.jobId });
+      expect(await w.loop()).toEqual(live(third.runId));
+      expect(resultEnded(w, b.jobId)).toBe(false);
+    }
+  });
+}
+
+test("답이 온 말로는 세션이 헛바뀌지 않는다: 만료가 가까운 말의 거절, 한도 뒤에 온 거절과 넣음", async () => {
+  for (const refusal of ["busy", "expired", "stopping", "withdrawn", "value_missing"] as const) {
     const w = world();
     const s = await running(w);
-    said(w, "앞말");
-    const waiting = said(w, "기다리는 말");
-    said(w, "뒷말");
-    await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted");
-    if (delivered) expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: waiting.jobId });
-    forgetSource(w, waiting.ref);
-    w.state.now += INPUT_RECEIPT_WAIT_MS;
-    expect(await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted")).toMatchObject({ kind: "applied", processedSeq: 3 });
-    expect(await w.loop(), String(delivered)).toMatchObject(delivered ? { kind: "stopped", stops: [{ cause: "input_forgotten" }] } : { kind: "idle", reason: "session_live" });
+    said(w, "앞말", 34_000);
+    const b = said(w, "뒷말");
+    const first = inputIdOf(await w.sender.tick(POLICY));
+    expect(await w.loop()).toEqual(live(s.runId));
+    w.state.now += 5_000;
+    await receipt(w, s, first, refusal);
+    for (const at of [5_000, 34_000, INPUT_RECEIPT_WAIT_MS]) {
+      w.state.now = NOW + at;
+      expect(await w.loop(), refusal).toEqual(live(s.runId));
+    }
+    expect(await w.sender.tick(POLICY), refusal).toMatchObject({ kind: "sent", inputJobId: b.jobId, runId: s.runId });
   }
+  for (const outcome of ["expired", "inserted"] as const) {
+    const w = world();
+    const s = await running(w);
+    const a = said(w, "앞말", outcome === "inserted" ? HOUR : 34_000);
+    const b = said(w, "뒷말");
+    const first = inputIdOf(await w.sender.tick(POLICY));
+    w.state.now += INPUT_RECEIPT_WAIT_MS;
+    await receipt(w, s, first, outcome);
+    expect(await w.loop(), outcome).toEqual(live(s.runId));
+    expect(await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted")).toMatchObject({ kind: "applied", inputJobId: b.jobId });
+    expect(await w.loop(), outcome).toEqual(live(s.runId));
+    if (outcome === "inserted") {
+      forgetSource(w, a.ref);
+      expect(await w.loop()).toMatchObject({ kind: "stopped", stops: [{ cause: "input_forgotten" }] });
+    }
+  }
+});
+
+test("다시 보낸 전달이 본체에 없다고 거절되면 답을 잃은 앞 전달도 끝난다. 그 전달만 넣지 않았다는 거절이면 앞 전달은 남아 만료 직전에 세션이 바뀐다", async () => {
+  for (const [refusal, swaps] of [["busy", false], ["value_missing", true]] as const) {
+    const w = world();
+    const s = await running(w);
+    const left = INPUT_RECEIPT_WAIT_MS + 70_000;
+    const a = said(w, "앞말", left);
+    inputIdOf(await w.sender.tick(POLICY));
+    w.state.now = NOW + INPUT_RECEIPT_WAIT_MS;
+    const again = await w.sender.tick(POLICY);
+    expect(again).toMatchObject({ kind: "sent", inputJobId: a.jobId });
+    // 다시 보낸 전달의 답을 기다리는 동안에는 앞 전달로 끊지 않는다.
+    w.state.now = NOW + left - 60_000;
+    expect(await w.loop(), refusal).toEqual(live(s.runId));
+    await receipt(w, s, inputIdOf(again), refusal);
+    expect(await w.loop(), refusal).toMatchObject(swaps ? { kind: "stopped", stops: [{ cause: "input_expiring" }] } : live(s.runId));
+  }
+});
+
+test("답을 기다리던 앞말이 끝난 뒤 연결이 바뀌면, 뒷말은 앞말의 답이나 기다림 한도를 기다린다", async () => {
+  for (const answered of [true, false]) {
+    const w = world();
+    const s = await running(w);
+    const a = said(w, "앞말");
+    const b = said(w, "뒷말");
+    const first = inputIdOf(await w.sender.tick(POLICY));
+    forgetSource(w, a.ref);
+    w.wire.connection = 2;
+    expect(await w.sender.tick(POLICY)).toEqual(awaiting);
+    expect(await w.loop()).toEqual(live(s.runId));
+    if (answered) await receipt(w, s, first, "busy");
+    else w.state.now += INPUT_RECEIPT_WAIT_MS;
+    expect(await w.sender.tick(POLICY)).toMatchObject(answered ? { kind: "sent", inputJobId: b.jobId } : { kind: "not_sent", inputJobId: b.jobId, reason: "input_forgotten" });
+    expect(await w.loop()).toMatchObject(answered ? live(s.runId) : { kind: "stopped", stops: [{ cause: "input_forgotten" }] });
+  }
+});
+
+test("답을 모르는 말의 끝과 하루 교체의 때가 겹쳐도 세션은 한 번만 바뀐다", async () => {
+  const w = world();
+  const s = await running(w);
+  const due = rotationBoundaryAt(NOW) + 24 * HOUR + DAILY_ROTATION.turnWaitMs;
+  w.state.now = due - INPUT_RECEIPT_WAIT_MS;
+  said(w, "앞말", 34_000);
+  const b = said(w, "뒷말");
+  inputIdOf(await w.sender.tick(POLICY));
+  expect(await w.loop()).toEqual(live(s.runId));
+  w.state.now = due;
+  const stops = await w.loop();
+  expect(stops).toMatchObject({ kind: "stopped", stops: [{ runId: s.runId }] });
+  expect(await w.loop()).toMatchObject({ kind: "held" });
+  const next = await nextRunning(w, s);
+  expect(await receipt(w, next, inputIdOf(await w.sender.tick(POLICY)), "inserted")).toMatchObject({ kind: "applied", inputJobId: b.jobId });
+  expect(await w.loop()).toEqual(live(next.runId));
 });
 
 test("요청기가 준 원문이 장부의 원문 digest와 다르면 보내지 않고 원문을 0으로 채운다", async () => {

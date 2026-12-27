@@ -3221,13 +3221,16 @@ export class Ledger {
 
   // 그 실행의 세션에 넣은 입력들의 수명. 세션을 새로 열지(세션 박자)와 그 세션에 더 넣어도 되는지(세션 입력 보내기)를 이 읽기 하나로 정한다.
   // 세션을 시작한 적이 없는 실행이면 null이다.
-  // 넣었다는 영수증이 아직 오지 않은 입력은 세지 않는다: 대기 입력은 다음 세션의 것이기도 해서, 세면 교체가 되풀이된다.
-  sessionSource(query: { runId: string }): Read<SessionSource | null> {
-    const v = exact(query, ["runId"], "sessionSource");
+  // 넣었다는 영수증이 아직 오지 않은 입력은 세지 않는다: 대기 입력은 다음 세션의 것이기도 해서, 세면 교체가 되풀이된다. unsettled는 그 가운데 이
+  // 세션에 보냈고 답을 모르는 입력의 순번이다. 들어갔을 수 있어 함께 센다. 장부는 보낸 것을 적지 않으므로 부르는 쪽이 싣는다.
+  sessionSource(query: { runId: string; unsettled?: readonly number[] }): Read<SessionSource | null> {
+    const v = exact(query, ["runId", "unsettled"], "sessionSource");
     const runId = str(v.runId, UUID, "runId");
+    if (v.unsettled !== undefined && !Array.isArray(v.unsettled)) throw new LedgerInputError("unsettled: 배열이 아니다");
+    const unsettled = ((v.unsettled ?? []) as unknown[]).map((each) => count(each, "unsettled"));
     return this.#read(() => {
       const span = this.#sessionSpans().find((each) => each.runId === runId);
-      return span === undefined ? null : this.#spanSource(span);
+      return span === undefined ? null : this.#spanSource(span, unsettled);
     });
   }
 
@@ -3263,14 +3266,16 @@ export class Ledger {
   // 범위에 든 입력의 가장 이른 만료와, 잊은 것이 있는가. 세션을 시작하기 전에 이미 만료된 입력은 그 세션에 넣은 적이 없으므로 뺀다:
   // 넣으면 감독이 오래 꺼져 있던 뒤의 첫 세션에서 모든 부탁이 닫힌다. 잊은 입력은 언제 넣었는지 시계로 가를 수 없을 때가 있어 늘 센다.
   // 취소는 세지 않는다: 넣기 전에 취소한 대기 입력과 구별되지 않고, 취소는 원문을 지우라는 뜻이 아니다.
-  #spanSource(span: SessionSpan): SessionSource {
+  // unsettled는 범위 밖이어도 세는 순번이다.
+  #spanSource(span: SessionSpan, unsettled: readonly number[] = []): SessionSource {
     const forgotten = this.#sourceDigestColumn ? "source_forgotten" : "0";
     const row = this.#db
       .query(
         `SELECT MIN(source_expires_at) AS expires_at, MAX(${forgotten}) AS forgotten FROM inputs
-          WHERE seq > ? AND seq <= ? AND (${forgotten} <> 0 OR source_expires_at > ?) AND seq NOT IN (SELECT value FROM json_each(?))`,
+          WHERE ((seq > ? AND seq <= ? AND seq NOT IN (SELECT value FROM json_each(?))) OR seq IN (SELECT value FROM json_each(?)))
+            AND (${forgotten} <> 0 OR source_expires_at > ?)`,
       )
-      .get(span.from, span.to, span.startedAt, JSON.stringify([...this.#passedOver])) as { expires_at: number | null; forgotten: number | null };
+      .get(span.from, span.to, JSON.stringify([...this.#passedOver]), JSON.stringify(unsettled), span.startedAt) as { expires_at: number | null; forgotten: number | null };
     return { expiresAt: row.expires_at === null ? null : safe(row.expires_at, "inputs.source_expires_at"), forgotten: (row.forgotten ?? 0) !== 0 };
   }
 
