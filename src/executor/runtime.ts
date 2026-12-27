@@ -49,7 +49,7 @@ import { createCredentialInbox } from "./credential-inbox.ts";
 import { untilDeadline } from "./deadline.ts";
 import type { Launcher } from "./launcher.ts";
 import { ExecutorLink } from "./link.ts";
-import { fixProfile, inputFileFits, ProfileError, type RoleProfile } from "./profile.ts";
+import { fixProfile, type InputFile, inputFileFits, ProfileError, type RoleProfile } from "./profile.ts";
 import { createReconnectGate } from "./reconnect-gate.ts";
 import { type AgentLinkSession, type AgentLinkTransport, type DistrustReason, RemoteAgent, type RemoteAgentOptions } from "./remote-agent.ts";
 import { createExecutorSocket, type ExecutorSocket, type ReceivePolicy, type ReconnectPolicy, type SocketEvent } from "./socket.ts";
@@ -269,7 +269,7 @@ function linkCarries(profile: RoleProfile): boolean {
       credential_env: profile.credentialEnv,
       ...(profile.stdin === "brief" ? { stdin_digest: LINK_PROBE.credential_digest } : {}),
       ...(profile.artifact === "bytes" ? { artifact: true } : {}),
-      ...(profile.inputFile === "bundle" ? { input_file: { digest: LINK_PROBE.credential_digest, length: ARTIFACT_MAX_BYTES } } : {}),
+      ...(profile.inputFile !== undefined ? { input_file: { digest: LINK_PROBE.credential_digest, length: ARTIFACT_MAX_BYTES } } : {}),
       ...LINK_PROBE,
     });
     return true;
@@ -310,7 +310,7 @@ export function parseProfile(text: string): RoleProfile {
     credentialEnv: value.credentialEnv,
     ...(value.stdin === "brief" ? { stdin: "brief" as const } : {}),
     ...(value.artifact === "bytes" ? { artifact: "bytes" as const } : {}),
-    ...(value.inputFile === "bundle" ? { inputFile: "bundle" as const } : {}),
+    ...(value.inputFile === undefined ? {} : { inputFile: value.inputFile as InputFile }),
   });
   if (!linkCarries(profile)) throw new MaterialError("profile_link_unencodable");
   // 대리는 실행 사이에 작업 공간(/tmp) 전체를 비운다(D-154). 작업 폴더와 HOME이 그 밖이면 모델 CLI가 쓴 파일(자격 파일 포함)이 정리 밖에 남는다.
@@ -879,7 +879,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
     inbox,
     // 질문을 받지 않는 역할에는 넘기지 않는다: 값 틀은 지금처럼 모르는 틀이고 그 연결을 닫는다.
     ...(material.profile.stdin === "brief" ? { briefs } : {}),
-    ...(material.profile.inputFile === "bundle" ? { bundles } : {}),
+    ...(material.profile.inputFile !== undefined ? { bundles } : {}),
     policy: settings.reconnect,
     receive: settings.receive,
     timer: socketTimer,

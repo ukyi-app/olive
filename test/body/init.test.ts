@@ -397,7 +397,7 @@ test("공개 PR 리뷰의 지시: 상태와 현관의 거절마다 할 말이 �
     return found[0]!;
   };
   const said = [...section.matchAll(/^- (`.*?): /gm)].flatMap((match) => namesIn(match[1]!));
-  for (const name of [...PULL_REVIEW_STATES, ...PULL_UNAVAILABLE_REASONS, "malformed_argument", "origin_not_allowed", "account_not_allowed", "retry_conflict"]) expect(said, name).toContain(name);
+  for (const name of [...PULL_REVIEW_STATES, ...PULL_UNAVAILABLE_REASONS, "pull_not_named", "malformed_argument", "origin_not_allowed", "account_not_allowed", "retry_conflict"]) expect(said, name).toContain(name);
   type Reviewed = Extract<PullReviewOutcome, { state: "reviewed" }>;
   type Failed = Extract<PullReviewOutcome, { state: "failed" }>;
   const fields: readonly (keyof Reviewed | keyof Failed | keyof Reviewed["omitted"])[] = ["verdict", "severities", "omitted", "binary", "rules", "stage", "reason"];

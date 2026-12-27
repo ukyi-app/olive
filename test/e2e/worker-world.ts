@@ -23,13 +23,16 @@ export async function identity() {
 }
 
 export const AUTHORING = { role: "code_author", instance: "2", target: AUTHOR_TARGET, program: "fake-author.ts", env: "CLAUDE_CODE_OAUTH_TOKEN", profile: { artifact: "bytes" } } as const;
-export const REVIEWING = { role: "pr_review", instance: "3", target: REVIEWER_TARGET, program: "fake-review.ts", env: "OLIVE_REVIEWER_TOKEN", profile: { inputFile: "bundle" } } as const;
+export const REVIEWING = { role: "pr_review", instance: "3", target: REVIEWER_TARGET, program: "fake-review.ts", env: "OLIVE_REVIEWER_TOKEN", profile: { inputFile: "bundle_or_pull_request" } } as const;
+// 공개 PR 리뷰를 받는다고 적지 않은 리뷰 실행기.
+export const REVIEWING_BUNDLES = { ...REVIEWING, profile: { inputFile: "bundle" } } as const;
 
-export function workerExecutor(w: World, port: number, { store, key }: Awaited<ReturnType<typeof identity>>, as: typeof AUTHORING | typeof REVIEWING) {
+export function workerExecutor(w: World, port: number, { store, key }: Awaited<ReturnType<typeof identity>>, as: typeof AUTHORING | typeof REVIEWING | typeof REVIEWING_BUNDLES) {
   const time = loopbackTime();
   const cwd = scratch("olive-worker-cwd-");
   const cleaner = new FakeCleanup();
   const launcher = recordingLauncher(cleaner);
+  const lines: string[] = [];
   const briefs = createBriefInbox();
   const bundles = as.role === "pr_review" ? { bundles: createBundleInbox() } : {};
   let link: ExecutorLink | null = null;
@@ -57,7 +60,7 @@ export function workerExecutor(w: World, port: number, { store, key }: Awaited<R
       },
     },
     podUid: POD_UID,
-    log: () => {},
+    log: (line) => lines.push(line),
     now: time.wall,
     drainMs: 100,
   });
@@ -82,5 +85,5 @@ export function workerExecutor(w: World, port: number, { store, key }: Awaited<R
   });
   made.socket.start();
   tick();
-  return { launcher, file: (name: string) => new Uint8Array(readFileSync(join(cwd, name))), received: () => readFileSync(join(cwd, "received-request.bin"), "utf8"), credential: () => readFileSync(join(cwd, "received-credential.txt"), "utf8") };
+  return { launcher, lines, file: (name: string) => new Uint8Array(readFileSync(join(cwd, name))), received: () => readFileSync(join(cwd, "received-request.bin"), "utf8"), credential: () => readFileSync(join(cwd, "received-credential.txt"), "utf8") };
 }

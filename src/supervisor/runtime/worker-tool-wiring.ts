@@ -10,7 +10,7 @@ import type { Role } from "../../contract/v1/index.ts";
 import type { Ledger } from "../../ledger/index.ts";
 import { candidateName, mismatchedWorkers } from "../dispatch/assign-loop.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
-import type { PullRequestRead } from "../frontdoor/pull-request.ts";
+import type { AskedPullOptions, AskedPullRead } from "../frontdoor/pull-request.ts";
 import type { RepositoryBaseOptions, RepositoryBaseRead } from "../frontdoor/repository-base.ts";
 import { type AssignmentContext, eligibleConnections } from "../roles/assign.ts";
 import { type AttachedWorkers, AUTHOR_ROLE, handleToolCall, READER_ROLE, REVIEW_ROLE, TOOL_NAMES, type ToolAnswer, type ToolAuthorPort, type ToolName, type ToolPorts, type ToolPullPort } from "../scheduler/tools.ts";
@@ -38,8 +38,8 @@ export function attachedWorkersOf(connections: readonly Candidate[], role: Role,
 // 저장소의 지금 기준을 현관에 묻는다. waitMs 안에 끝나고, signal이 멈추면 바로 끝난다.
 export type ReadBase = (repository: string, options?: RepositoryBaseOptions) => Promise<RepositoryBaseRead>;
 
-// PR 하나의 고정 커밋을 현관에 묻는다. 끝나는 때는 위와 같다.
-export type ReadPull = (repository: string, number: number, options?: RepositoryBaseOptions) => Promise<PullRequestRead>;
+// 그 입력에서 관리자가 말한 PR과 인자를 견주고, 같으면 고정 커밋을 현관에 묻는다. 끝나는 때는 위와 같다.
+export type ReadPull = (inputJobId: string, repository: string, number: number, options: AskedPullOptions) => Promise<AskedPullRead>;
 
 export interface WorkerWiringDeps {
   readonly ledger: Pick<Ledger, "queueView" | "listInputs" | "readStop">;
@@ -80,12 +80,12 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
 
   // 호출 하나가 현관에 물을 것과 그 답. 처리기는 동기라 스스로 묻지 못한다: 답이 없으면 물을 것만 적고 모름으로 끝난다.
   interface Lookup {
-    ask: ((options: RepositoryBaseOptions) => Promise<void>) | null;
+    ask: ((options: AskedPullOptions) => Promise<void>) | null;
     base: RepositoryBaseRead | null;
-    pull: PullRequestRead | null;
+    pull: AskedPullRead | null;
   }
   const newLookup = (): Lookup => ({ ask: null, base: null, pull: null });
-  const portsFor = (lookup: Lookup): ToolPorts => ({
+  const portsFor = (lookup: Lookup, owner: string): ToolPorts => ({
     ...deps.ports,
     ...(author === undefined
       ? {}
@@ -107,8 +107,9 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
             ...pull.port,
             pin(repository, number) {
               const { pull: read } = lookup;
-              if (read === null) lookup.ask = async (options) => void (lookup.pull = await pull.readPull(repository, number, options));
+              if (read === null) lookup.ask = async (options) => void (lookup.pull = await pull.readPull(owner, repository, number, options));
               if (read === null || read.kind === "unknown") return { known: false };
+              if (read.kind === "not_named") return { known: true, value: "pull_not_named" };
               return { known: true, value: read.kind === "pinned" ? read.request : read.reason };
             },
           } satisfies ToolPullPort,
@@ -121,7 +122,7 @@ export function createWorkerWiring(deps: WorkerWiringDeps): WorkerWiring {
       if (!input.known) return { outcome: "unknown", tool };
       const owner = facts.inputJobId;
       if (owner === null || input.value !== owner) return { outcome: "refused", tool, reason: "not_own_input", field: null };
-      const answer = handleToolCall(tool, args, { session: facts.session, requestId: owner, callId: facts.callId, now: deps.now(), stop: stopState() }, portsFor(lookup));
+      const answer = handleToolCall(tool, args, { session: facts.session, requestId: owner, callId: facts.callId, now: deps.now(), stop: stopState() }, portsFor(lookup, owner));
       // 작성, 두 리뷰, 격리 읽기에는 보통 걸리는 시간을 재 둔 값이 없다.
       const role = (args as { role?: unknown } | null)?.role;
       return answer.outcome === "ok" && answer.tool === "start_worker" && role !== AUTHOR_ROLE && role !== REVIEW_ROLE && role !== READER_ROLE ? { ...answer, usualMinutes: Math.ceil(deps.programLimitMs / 60_000) } : answer;
