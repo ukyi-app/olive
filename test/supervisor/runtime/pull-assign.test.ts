@@ -1,7 +1,7 @@
 // 공개 PR 리뷰 배정(src/supervisor/runtime/pull-assign.ts)과 그 접수, 현관에 묻는 동안의 규칙, 결과 읽기. 실제 임시 장부, 실제 질문 보관소, 실제 처리기와 잇기 조각,
 // 실제 배정 박자로 돈다. 가짜는 시계, 붙어 있는 실행기, 현관의 답, 계정의 선택, 보내기다. 실제 감독과 현관 연결 위의 길은 test/e2e/pull-review-roundtrip.test.ts가 본다.
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Envelope, executorName, type Result, resultDigest, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import { PULL_UNAVAILABLE_REASONS, readReviewContent } from "../../../src/contract/v2/index.ts";
@@ -464,24 +464,34 @@ describe("결과", () => {
     return { w, query, content, files: { brief, result }, read: () => w.bytes.read(runId, content.digest) };
   };
 
-  test("보관한 결과나 부탁이 손상되면 현관에는 없음이 아니라 모름이다. 지워졌으면 없음이고, 본체의 답은 둘 다 그대로다", async () => {
+  test("보관한 결과나 부탁으로 같은 내용을 다시 지을 수 없으면 손상이든 지워짐이든 없음이고, 읽기 자체가 실패했을 때만 모름이다. 손상과 지워짐에서 본체의 답은 같다", async () => {
     // 본문의 끝, 머리의 길이, 머리의 소유자 표식 가운데 하나만 바꾼다.
-    const flips = { body: (bytes: Buffer) => bytes.length - 2, length: () => 0, owner: (bytes: Buffer) => bytes.indexOf('"owner') + 12 };
+    const flip = (at: (bytes: Buffer) => number) => (path: string) => {
+      const bytes = readFileSync(path);
+      bytes[at(bytes)]! ^= 1;
+      writeFileSync(path, bytes);
+    };
+    const lost: [string, (path: string) => void][] = [["본문", flip((bytes) => bytes.length - 2)], ["길이", flip(() => 0)], ["소유자", flip((bytes) => bytes.indexOf('"owner') + 12)], ["지워짐", (path) => rmSync(path)]];
     for (const name of ["result", "brief"] as const) {
       const told = name === "result" ? { outcome: "refused", reason: "result_check_failed" } : { outcome: "ok", pull_review: { state: "unverified" } };
-      for (const [part, at] of Object.entries(flips)) {
+      for (const [how, damage] of lost) {
         const f = await finished();
-        const bytes = readFileSync(f.files[name]);
-        bytes[at(bytes)]! ^= 1;
-        writeFileSync(f.files[name], bytes);
-        expect([name, part, f.read()]).toEqual([name, part, { status: "unknown" }]);
+        damage(f.files[name]);
+        expect([name, how, f.read()]).toEqual([name, how, { status: "missing" }]);
         expect(await f.w.call("worker_result", { ref: f.query.ref })).toMatchObject(told);
       }
+      // 보관소는 심볼릭 링크를 따라가지 않고 읽지 못했다고 답한다.
       const f = await finished();
       rmSync(f.files[name]);
-      expect([name, f.read()]).toEqual([name, { status: "missing" }]);
-      expect(await f.w.call("worker_result", { ref: f.query.ref })).toMatchObject(told);
+      symlinkSync(f.w.dir, f.files[name]);
+      expect([name, f.read()]).toEqual([name, { status: "unknown" }]);
     }
+    // 부탁의 머리에서 기한만 바뀌면 손상과 만료를 가를 수 없다. 어느 쪽으로 읽히든 답이 같다.
+    const f = await finished();
+    const [until, forged] = [NOW + 180 * MINUTE, NOW + 5 * MINUTE];
+    writeFileSync(f.files.brief, readFileSync(f.files.brief, "latin1").replace(String(until), String(forged)), "latin1");
+    f.w.time.at = forged;
+    expect(f.read()).toEqual({ status: "missing" });
   });
 
   test("다시 지은 바이트의 기한은 결과, 저장한 부탁, 세션 가운데 가장 이른 것이고, 그 정각부터 없음이다", async () => {
@@ -496,18 +506,6 @@ describe("결과", () => {
     const later = await finished();
     later.w.next(early);
     expect(later.read()).toMatchObject({ status: "ok", expiresAt: early });
-  });
-
-  test("결과가 손상됐어도 같은 세션의 앞 입력이 먼저 만료되면 그 정각부터 없음이다", async () => {
-    const early = NOW + 60 * MINUTE;
-    const f = await finished((w) => (w.next(early), w.next()));
-    const bytes = readFileSync(f.files.result);
-    bytes[bytes.length - 2]! ^= 1;
-    writeFileSync(f.files.result, bytes);
-    f.w.time.at = early - 1;
-    expect(f.read()).toEqual({ status: "unknown" });
-    f.w.time.at = early;
-    expect(f.read()).toEqual({ status: "missing" });
   });
 
   test("역할이 낼 수 있는 실패는 단계와 까닭으로, 역할이 결과를 내지 못했으면 둘 다 빈 채로, 비밀로 막혔으면 withheld로 나간다", () => {

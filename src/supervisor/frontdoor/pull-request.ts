@@ -3,7 +3,7 @@
 import type { NoAnswerCause, PullUnavailableReason } from "../../contract/v2/index.ts";
 import type { PullRequest } from "../../reviewer/pull-request.ts";
 import type { FrontDoorLink } from "./link.ts";
-import { namesPull } from "./named-pull.ts";
+import { isSamePull, readNamedPull } from "./named-pull.ts";
 import type { RepositoryBaseOptions } from "./repository-base.ts";
 
 // unavailable은 현관이 답한 것이고, unknown은 답을 받지 못한 것이다(끊김, 시간 초과, 이 묻기를 모르는 앞 판의 현관). 둘을 섞지 않는다.
@@ -23,6 +23,15 @@ export async function readPullPin(link: () => Pick<FrontDoorLink, "lookupPullReq
   if (pull.state === "unavailable") return { kind: "unavailable", reason: pull.reason };
   const { repository_id, base, head } = pull;
   return { kind: "pinned", request: { repository, repository_id, number, base_commit: base.commit, base_tree: base.tree, head_commit: head.commit, head_tree: head.tree } };
+}
+
+// 관리자의 말이 이 PR 하나만 가리키는가. source는 검사를 지난 입력 자료(isInputContent)다. 옮겨 온 글(quoted)과 기록(record)은 보지 않는다: 남이
+// 쓴 글의 링크가 리뷰할 PR을 정하게 된다. 저장소 없이 번호만 적은 말은 어느 PR인지 정하지 못한 것이다.
+export function namesPull(source: Uint8Array, repository: string, number: number): boolean {
+  const { request } = JSON.parse(new TextDecoder().decode(source)) as { readonly request: string };
+  const named = readNamedPull(request);
+  const [owner = "", repo = ""] = repository.split("/");
+  return named.state === "one" && isSamePull(named.pull, { owner, repo, number });
 }
 
 export interface AskedPullDeps {

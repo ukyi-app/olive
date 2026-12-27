@@ -36,7 +36,7 @@ import { PULL_PURPOSE } from "../scheduler/pull-purpose.ts";
 import { type PullReviewOutcome, pullReviewOutcome } from "../scheduler/pull-review-result.ts";
 import { type Reading, readingOf } from "../scheduler/reader-result.ts";
 import { type ReviewOutcome, reviewOutcome } from "../scheduler/review-result.ts";
-import { type BriefReadAnswer, type BriefReadInput, briefPlace, deleteStored, readBrief, type ReadGate, readStored, type ResultBackend, slotStatus, storeBrief } from "../scheduler/result-store.ts";
+import { type BriefReadAnswer, type BriefReadInput, briefPlace, deleteStored, readBrief, type ReadGate, readStored, type ResultBackend, storeBrief } from "../scheduler/result-store.ts";
 import {
   type Answer,
   AUTHOR_ROLE,
@@ -341,16 +341,11 @@ interface ReleasedResult {
   // 부탁한 입력의 원문이 끝나는 때. 결과도 그때 지워진다.
   readonly expiresAt: number;
 }
-// 확정한 결과인데 보관소에서 쓸 수 있는 꼴로 읽지 못했다. isCorrupt가 거짓이면 보관소가 없다고 답한 것이다.
-interface LostResult {
-  readonly lostRef: string;
-  readonly isCorrupt: boolean;
-}
 // 끝난 작업의 결과. 순서: 부탁(소유자) → 입력의 끝(만료 정각·취소, 같은 세션의 잊음) → 단계 → 정리 대기 → 보관소 → 비밀 검사와 자르기.
 // 그 소유자의 부탁이 아니면 남의 것이든 없는 것이든 같은 모름이다(처리기는 이 앞에서 not_found로 답한다).
 // 입력의 끝은 보관소에 닿기 전에 본다: 정리가 이미 지운 결과가 "깨짐"으로 보이지 않게 한다.
 // 확정한 결과인데 보관소에 없거나 digest가 다르면 검사를 지난 결과라고 할 수 없다(result_check_failed). 다시 물어도 같아서 모름과 가른다.
-function releasedOf(ledger: ResultLedger, results: ResultBackend, { ref, owner, now }: { readonly ref: string; readonly owner: string; readonly now: number }): Answer<ResultView> | ReleasedResult | LostResult {
+function releasedOf(ledger: ResultLedger, results: ResultBackend, { ref, owner, now }: { readonly ref: string; readonly owner: string; readonly now: number }): Answer<ResultView> | ReleasedResult {
   const read: unknown = ledger.toolRequestResult({ owner, ref });
   if (!isPlainObject(read) || read.known !== true || !isPlainObject(read.value)) return UNKNOWN;
   const { owner: rowOwner, ref: rowRef, phase, result } = read.value;
@@ -369,10 +364,10 @@ function releasedOf(ledger: ResultLedger, results: ResultBackend, { ref, owner, 
   const { storedRef, resultDigest } = result;
   if (typeof storedRef !== "string" || typeof resultDigest !== "string") return UNKNOWN;
   const stored = readStored({ backend: results, gate: ALWAYS_READABLE }, { ref: storedRef, owner, digest: resultDigest });
-  if (stored.status === "absent" || stored.status === "corrupt") return { lostRef: storedRef, isCorrupt: stored.status === "corrupt" };
+  if (stored.status === "absent" || stored.status === "corrupt") return NO_RESULT;
   if (stored.status !== "ok") return UNKNOWN;
   const released = releaseResult(stored.bytes);
-  if (released.status === "corrupt") return { lostRef: storedRef, isCorrupt: true };
+  if (released.status === "corrupt") return NO_RESULT;
   if (released.status !== "ok") return UNKNOWN;
   return { released: released.result, runId: result.runId, expiresAt: source.expiresAt };
 }
@@ -382,7 +377,6 @@ function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick
   return guarded((ref: string, asked: { readonly owner: string; readonly now: number }): Answer<ResultView> => {
     const { owner, now } = asked;
     const got = releasedOf(ledger, results, { ref, owner, now });
-    if ("lostRef" in got) return NO_RESULT;
     if (!("released" in got)) return got;
     const { released, runId } = got;
     // 장부의 결과 줄에는 역할이 없다. 부탁의 줄에서 읽는다. 보관소가 없는 감독도 읽는다: 역할을 모르고 내주면 격리 읽기의 글이 진단의 결과로 나간다.
@@ -419,11 +413,10 @@ function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick
 export type PullReviewRead =
   // 그 입력이 맡긴 공개 PR 리뷰가 아니다.
   | { readonly state: "other" }
-  // 본체의 worker_result도 결과를 주지 않는 작업이다: 아직 결과가 확정되지 않았거나, 결과 없이 끝났거나, 입력이 끝났다.
-  | { readonly state: "no_result"; readonly isDamaged: boolean }
-  // expiresAt은 결과, 저장한 부탁, 세션의 기한 가운데 가장 이른 것이다. 하나라도 지나면 같은 내용을 다시 지을 수 없다.
-  | { readonly state: "finished"; readonly runId: string; readonly expiresAt: number; readonly request: PullRequest | null; readonly isDamaged: boolean; readonly released: Result };
-// isDamaged는 보관한 결과나 부탁이 있는데 쓸 수 없다는 뜻이다. 지워졌거나 만료된 것과 가른다: 현관에 없음으로 답하면 그 게시가 올리지 않음으로 확정된다.
+  // 본체의 worker_result도 결과를 주지 않는 작업이다: 아직 결과가 확정되지 않았거나, 결과 없이 끝났거나, 입력이 끝났거나, 보관한 결과가 없거나 손상됐다.
+  | { readonly state: "no_result" }
+  // expiresAt은 결과, 저장한 부탁, 세션의 기한 가운데 가장 이른 것이다. 하나라도 지나면 같은 내용을 다시 지을 수 없다. request가 null이면 저장한 부탁이 없거나 만료됐거나 손상됐다.
+  | { readonly state: "finished"; readonly runId: string; readonly expiresAt: number; readonly request: PullRequest | null; readonly released: Result };
 export type PullReviewReader = (query: { readonly owner: string; readonly ref: string; readonly now: number }) => Answer<PullReviewRead>;
 
 // 공개 PR 리뷰의 결과를 글까지 읽는다. 게시 후보를 짓는 감독 안의 코드만 쓴다: 남의 코드를 읽은 모델의 글이라 본체에 주는 답(ResultView)에는 싣지 않는다.
@@ -435,25 +428,15 @@ export function pullReviewReader(ledger: ResultLedger, results: ResultBackend): 
     const row = asked.value;
     if (row === null || row.owner !== owner || row.ref !== ref || row.role !== REVIEW_ROLE || row.purpose !== PULL_PURPOSE) return { known: true, value: { state: "other" } };
     const got = releasedOf(ledger, results, { ref, owner, now });
-    if ("lostRef" in got) {
-      // 맡긴 입력이 살아 있어도 같은 세션의 다른 입력이 먼저 끝났으면 손상이 아니라 만료다. 손상으로 답하면 확정할 수 있는 답이 맡긴 입력의 기한까지 늦어진다.
-      const brief = readStoredBrief({ ref: row.sourceRef, owner, digest: row.inputDigest, now });
-      if (brief.status === "unknown") return UNKNOWN;
-      if (brief.status === "expired") return { known: true, value: { state: "no_result", isDamaged: false } };
-      const slot = got.isCorrupt ? "present" : slotStatus(results, got.lostRef);
-      return slot === "unknown" ? UNKNOWN : { known: true, value: { state: "no_result", isDamaged: slot === "present" } };
-    }
-    if (!("released" in got)) return got.known ? { known: true, value: { state: "no_result", isDamaged: false } } : UNKNOWN;
+    if (!("released" in got)) return got.known ? { known: true, value: { state: "no_result" } } : UNKNOWN;
     const { released, runId } = got;
     const brief = readStoredBrief({ ref: row.sourceRef, owner, digest: row.inputDigest, now });
     const session = sourceOf(ledger, owner, now, "session");
     if (typeof runId !== "string" || brief.status === "unknown" || typeof session === "string") return UNKNOWN;
-    const slot = brief.status === "absent" ? slotStatus(results, row.sourceRef) : "present";
-    if (slot === "unknown") return UNKNOWN;
     const parsed = brief.status === "ok" ? readPullRequest(brief.bytes) : null;
     const request = parsed?.ok === true ? parsed : null;
     const expiresAt = Math.min(got.expiresAt, session.expiresAt, brief.status === "ok" ? brief.expiresAt : Number.POSITIVE_INFINITY);
-    return { known: true, value: { state: "finished", runId, expiresAt, request, isDamaged: request === null && brief.status !== "expired" && slot === "present", released } };
+    return { known: true, value: { state: "finished", runId, expiresAt, request, released } };
   });
 }
 

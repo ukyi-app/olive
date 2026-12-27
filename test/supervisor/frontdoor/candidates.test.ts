@@ -301,7 +301,7 @@ test("PR 리뷰의 후보: 리뷰로 낸 것만 리뷰의 바이트로 주고 �
   expect(change.portOf(false, reviews).piece(change.contentDigest, 0)).toEqual(UNAVAILABLE);
 });
 
-test("PR 리뷰의 후보: 같은 내용을 낸 실행이 둘이면 어느 쪽이 손상돼도 다른 쪽으로 주고, 줄 수 있는 것이 끝까지 없을 때만 답하지 않는다", async () => {
+test("PR 리뷰의 후보: 같은 내용을 낸 실행이 둘이면 어느 쪽이 없거나 읽히지 않아도 다른 쪽으로 준다. 줄 수 있는 것이 끝까지 없으면, 하나라도 읽지 못했을 때만 답하지 않는다", async () => {
   const bytes = new TextEncoder().encode("변경 묶음");
   const w = bundled(bytes);
   const runs = [w.runId, w.author()];
@@ -315,9 +315,9 @@ test("PR 리뷰의 후보: 같은 내용을 낸 실행이 둘이면 어느 쪽�
     };
     return [w.portOf(false, { read }).piece(w.contentDigest, 0)?.state, [...w.notes]];
   };
-  for (const damaged of runs) {
-    expect(piece((run) => (run === damaged ? "unknown" : "ok"))).toEqual(["chunk", []]);
-    expect(piece((run) => (run === damaged ? "unknown" : "missing"))).toEqual([undefined, [unread]]);
+  for (const lost of runs) {
+    for (const status of ["unknown", "missing"] as const) expect(piece((run) => (run === lost ? status : "ok"))).toEqual(["chunk", []]);
+    expect(piece((run) => (run === lost ? "unknown" : "missing"))).toEqual([undefined, [unread]]);
   }
   expect(piece(() => "unknown")).toEqual([undefined, [unread]]);
   expect(piece(() => "missing")).toEqual(["unavailable", []]);

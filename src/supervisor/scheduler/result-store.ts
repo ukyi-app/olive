@@ -436,13 +436,6 @@ export function readCandidate(
   return { status: "ok", total: record.body.length, offset, bytes };
 }
 
-// 그 참조의 자리에 기록이 있는가. 읽기(readStored, readBrief)는 머리가 깨져 소유자를 확인할 수 없는 기록도 없는 것과 같은 absent로 답한다.
-// 그 참조의 주인을 장부로 이미 확인한 감독 안의 코드가 손상과 없음을 가를 때만 쓴다: 다른 쪽에 이 답을 주면 남의 기록이 있음이 드러난다.
-export function slotStatus(backend: ResultBackend, ref: string): "present" | "absent" | "unknown" {
-  const match = matches(ref, REF) ? REF.exec(ref) : null;
-  return match === null ? "unknown" : backendStatus(() => backend.has(keyOf(match[1] as string)), ["present", "absent"] as const);
-}
-
 // ---- 지우기와 정리 ----
 
 // 잊기·만료의 집행. 지운 뒤 다시 물어 없음을 확인해야 deleted다.

@@ -94,6 +94,8 @@ export function pullPublicationWork(read: PullReviewReader, now: () => number, o
 }
 
 // 낸 리뷰 후보의 바이트. 따로 보관하지 않고 낼 때와 같은 결과와 부탁에서 다시 짓는다. 지문이 다르면(그 사이 감독이 짓는 법이 바뀐 것) 내주지 않는다.
+// 같은 바이트를 다시 지을 수 없으면 까닭을 가르지 않고 missing이다: 만료를 적은 머리까지 손상될 수 있어 손상과 만료를 가를 근거가 없고, 다시 물어도 같다.
+// unknown은 읽기 자체가 실패한 것뿐이다.
 export function pullReviewBytes(ledger: Pick<Ledger, "getRun">, read: PullReviewReader, now: () => number): PublicationBytes {
   return {
     read(runId, digest) {
@@ -105,7 +107,6 @@ export function pullReviewBytes(ledger: Pick<Ledger, "getRun">, read: PullReview
         if (owner === null || ref === null) return { status: "missing" };
         const found = read({ owner, ref, now: now() });
         if (!found.known) return { status: "unknown" };
-        if (found.value.state !== "other" && found.value.isDamaged) return { status: "unknown" };
         if (found.value.state !== "finished" || found.value.runId !== runId) return { status: "missing" };
         const { released, request, expiresAt } = found.value;
         const content = pullReviewContent(released, request);
