@@ -27,8 +27,8 @@ FROM oven/bun:1.4.5-distroless@sha256:3a210956422ad81cf7532e1fc1f2eb9275d6ef4c23
 # 검사는 RUN마다 && 사슬 하나다. ;로 끊기면 앞 검사의 실패가 묻힌다.
 FROM reviewer-build AS image-check
 ADD --checksum=sha256:5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008 https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-x86_64-unknown-linux-musl.tar.gz /codex/codex.tar.gz
-ADD --checksum=sha256:d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc https://raw.githubusercontent.com/openai/codex/rust-v0.180.0/LICENSE /codex/LICENSE
-ADD --checksum=sha256:9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915 https://raw.githubusercontent.com/openai/codex/rust-v0.180.0/NOTICE /codex/NOTICE
+# 저장소에 둔 원문이고, 폴더의 판은 CODEX_VERSION과 같아야 한다(test/pins.test.ts).
+COPY images/licenses/codex-0.180.0/LICENSE images/licenses/codex-0.180.0/NOTICE /codex/
 COPY --from=base-files / /rootfs/
 # 마지막 폴더에는 bun을 가리키는 링크만 있다. bun을 지우면 끊어진다.
 RUN rm -r /rootfs/usr/local/bin/bun /rootfs/usr/local/bin/bunx /rootfs/usr/local/bun-node-fallback-bin

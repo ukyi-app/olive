@@ -29,7 +29,7 @@
 - **포트:** 이미지에 듣는 포트를 적지 않는다(`EXPOSE`·`PORT` 없음). 실행기는 TCP 포트를 듣지 않는다. 듣는 곳은 역할 컨테이너의 대리가 붙는 경로 유닉스 소켓 하나(`src/executor/agent-listener.ts`, D-102)뿐이고 abstract 소켓도 쓰지 않는다.
 - **들이지 않는 것:** hc 실행 파일, `/etc/claude-code`(관리 설정), 모델 CLI. 앞의 둘은 빌드가 확인한다. 관리 설정은 세션 파드 본체의 다른 이미지에 있고, Claude Code는 어느 이미지에도 없이 세션 파드 차트가 붙인다(아래 "본체 이미지").
 - **들이는 것: 대리 실행 파일 하나, glibc(D-107).** `/opt/olive/olive-agent`는 `src/main/role-agent.ts`를 `bun build --compile --target=bun-linux-x64`로 Bun 런타임째 묶은 파일이다(약 104MiB, 이미지가 그만큼 커진다). glibc 동적 링크(`/lib64/ld-linux-x86-64.so.2`)라 Alpine 같은 musl 이미지에서는 돌지 않는다. 실행 폴더의 `.env`·`bunfig.toml`을 읽지 않게 컴파일한다(대리는 역할 컨테이너의 작업 폴더에서 prepare 전에 뜬다). 이 이미지 안에서는 돌리지 않는다.
-- **저작권 글:** 공개 이미지라 담은 Bun의 저작권 글을 `/usr/share/doc/bun/LICENSE.md`에 둔다. 공식 저장소의 그 판 태그에서 받아 해시로 대조한다. 이 글은 함께 링크된 라이브러리의 라이선스를 이름과 링크로만 적는다. LGPL과 Apache의 전문은 바탕의 Debian이 `/usr/share/common-licenses`에 갖고 있고, 라이브러리마다의 저작권 글은 따로 넣지 않는다. 본체와 진단 역할 이미지도 같은 글을 같은 자리에 둔다.
+- **저작권 글:** 공개 이미지라 담은 Bun의 저작권 글을 `/usr/share/doc/bun/LICENSE.md`에 둔다. 공식 저장소의 그 판 태그에 있는 원문을 `images/licenses/` 폴더에 두고 옮긴다. 이 글은 함께 링크된 라이브러리의 라이선스를 이름과 링크로만 적는다. LGPL과 Apache의 전문은 바탕의 Debian이 `/usr/share/common-licenses`에 갖고 있고, 라이브러리마다의 저작권 글은 따로 넣지 않는다. 본체와 진단 역할 이미지도 같은 글을 같은 자리에 둔다.
 - **기반 이미지:** `oven/bun:<버전>-slim`(설치·시험 단계)과 `oven/bun:<버전>-distroless`(최종 단계, 셸 없음). 둘 다 digest로 고정한다.
 - **amd64 단일 빌드:** `app-build`가 `--platform linux/amd64`로 부른다.
 
@@ -162,20 +162,24 @@ podman build -f images/reader/Containerfile .
 | 무엇 | 고정하는 자리 |
 |---|---|
 | Bun | `.bun-version`, Dockerfile의 두 FROM(태그와 digest), `package.json`의 `@types/bun` |
-| Bun의 저작권 글 | Dockerfile, `images/body/Containerfile`, `images/diagnosis/Containerfile`의 `ADD --checksum` 한 줄씩(`.bun-version`의 태그와 sha256)과 `test/images/bun-license.ts`의 sha256. `test/pins.test.ts`가 견준다: `build.yaml`이 올리는 이미지에 이 줄이 없거나, 이 줄이 있는 이미지끼리 태그나 해시가 다르면 실패한다 |
+| Bun과 Codex의 라이선스 글 | `images/licenses/<이름>-<판>/`의 원문, 그것을 옮기는 Dockerfile과 `images/*/Containerfile`의 `COPY`, `test/images/licenses.ts`의 sha256. `test/pins.test.ts`가 견준다: 폴더의 판이 `.bun-version`이나 `CODEX_VERSION`과 다르거나, 바이트가 해시와 다르거나, `build.yaml`이 올리는 이미지에 Bun의 글을 옮기는 줄이 없으면 실패한다 |
 | npm 패키지 | `package.json`의 정확한 버전, `bun.lock` |
 | 공용 빌드 | `.github/workflows/build.yaml`의 모든 job이 같은 `app-build-vX.Y.Z` 태그 ref(SHA로 바꾸지 않는다, 파일 주석) |
 | 본체 이미지의 Alpine | `images/body/Containerfile`의 `runtime-files` FROM(태그와 digest) |
 | 본체 이미지의 컴파일 Bun | `images/body/Containerfile`의 `body-build` FROM(`.bun-version` 판의 alpine 태그와 digest. Renovate의 bun 묶음이 함께 올린다)과 `license-files` FROM(Dockerfile의 slim과 같은 태그와 digest. `test/images/body-image.test.ts`가 견준다) |
 | 진단 역할 이미지의 Bun | `images/diagnosis/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest. `test/images/diagnosis-image.test.ts`가 견준다) |
 | 작성 역할 이미지의 Bun과 도구 | `images/author/Containerfile`의 FROM(Dockerfile의 slim과 같은 태그와 digest)과 `ADD --checksum` 넷. 검증 명령이 쓰는 Bun의 해시는 `src/author/commands.ts`의 표와 같아야 한다(`test/images/author-image.test.ts`가 견준다) |
-| 자체 리뷰 역할 이미지의 Bun과 Codex | `images/reviewer/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest)과 `ADD --checksum` 셋. Codex의 판과 해시는 `src/reviewer/codex-config.ts`, `src/reviewer/codex.md`와 같아야 한다(`test/images/reviewer-image.test.ts`가 견준다) |
-| 격리 읽기 역할 이미지의 Bun | `images/reader/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest)과 `ADD --checksum` 하나(`test/images/reader-image.test.ts`가 견준다) |
+| 자체 리뷰 역할 이미지의 Bun과 Codex | `images/reviewer/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest)과 `ADD --checksum` 하나. Codex의 판과 해시는 `src/reviewer/codex-config.ts`, `src/reviewer/codex.md`와 같아야 한다(`test/images/reviewer-image.test.ts`가 견준다) |
+| 격리 읽기 역할 이미지의 Bun | `images/reader/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest. `test/images/reader-image.test.ts`가 견준다) |
 | 본체의 Claude Code | homelab 세션 파드 차트 값(이 저장소에 사본 없음. 판을 바꾸면 측정을 다시 한다, 위 "Claude Code 배포본") |
 
 Renovate가 PR을 연다(자동 병합 없음). Bun 묶음(두 FROM, `.bun-version`, `@types/bun`)은 한 PR로 온다. 손으로 올릴 때는 네 자리를 함께 바꾸고 `bun install`로 `bun.lock`을 맞춘다. digest는 레지스트리에서 태그의 이미지 인덱스 digest를 읽는다. 어긋나면 `test/pins.test.ts`와 빌드의 버전 확인이 실패한다.
 
-Renovate는 Bun의 저작권 글을 올리지 못해 Bun 묶음의 PR은 시험에서 멈춘다. 새 태그의 `LICENSE.md`를 받아 sha256을 재고, 위 표의 자리를 그 PR에서 함께 바꾼다.
+Renovate는 라이선스 글을 올리지 못해 Bun 묶음의 PR은 시험에서 멈춘다. Codex의 판을 올릴 때도 같다. 그 PR에서 함께 바꾼다:
+
+1. 새 태그의 원문을 받는다. Bun은 `https://raw.githubusercontent.com/oven-sh/bun/bun-v<판>/LICENSE.md`, Codex는 `https://raw.githubusercontent.com/openai/codex/rust-v<판>/` 아래의 `LICENSE`와 `NOTICE`다.
+2. `images/licenses/`에 새 판의 폴더로 두고 옛 폴더를 지운다. 폴더 이름만 바꾸면 시험은 통과하지만 새 판의 글인지는 아무도 보지 않은 것이다.
+3. sha256을 재어 `test/images/licenses.ts`에 적고, `COPY` 줄의 판을 바꾼다.
 
 `bun.lock`은 lockfile v2라 Bun 1.4.0 미만은 읽지 못하고 의존성을 다시 풀어 버린다. `bun --version`이 `.bun-version`과 같은지 먼저 본다(mise·setup-bun은 이 파일을 읽는다).
 

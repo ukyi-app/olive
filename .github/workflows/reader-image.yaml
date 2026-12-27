@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
 
       - name: 짓고 검사하기
-        # ADD --checksum과 RUN --mount에 BuildKit이 필요하다.
+        # RUN --mount에 BuildKit이 필요하다.
         run: docker buildx build --platform linux/amd64 --file images/reader/Containerfile --load --tag olive-reader:check .
 
       - name: 최종 이미지의 설정
