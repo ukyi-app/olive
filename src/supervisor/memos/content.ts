@@ -20,7 +20,16 @@ const PARTLY_SEEN = new RegExp(`^${MEMO_LABELS.unseen}: 조회 \\d+번은 답의
 
 // 이어진 낱말이 이만큼 같으면 옮겨 적은 것으로 본다.
 const QUOTE_WORDS = 4;
-const wordsOf = (text: string): string[] => text.normalize("NFC").toLowerCase().match(/[\p{L}\p{N}]+(?:[-._/:@][\p{L}\p{N}]+)*/gu) ?? [];
+// 날짜와 시각은 낱말로 세지 않는다: 언제를 물은 질문의 답은 같은 때를 적는다. 세면 "12-28 05:40 한국 시간"만으로 네 낱말이 되어 그 관찰이 빠진다.
+const WHEN = /^(?:(?:\d{4}-)?\d{2}-\d{2}(?:t[\d:.]+z?)?|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?z?)?)$/;
+const ZONE = /^(?:한국|시간|한국시간|kst|utc)$/;
+function wordsOf(text: string): string[] {
+  let when = false;
+  return (text.normalize("NFC").toLowerCase().match(/[\p{L}\p{N}]+(?:[-._/:@][\p{L}\p{N}]+)*/gu) ?? []).filter((word) => {
+    when = WHEN.test(word) || (when && ZONE.test(word));
+    return !when;
+  });
+}
 const chain = (words: readonly string[]) => ` ${words.join(" ")} `;
 
 // 글에 질문이 옮겨져 있는가. 짧은 문장은 두 낱말부터 통째로 든 것만 본다. 낱말 하나는 보지 않는다: 자원의 이름은 진단에도 질문에도 나온다.

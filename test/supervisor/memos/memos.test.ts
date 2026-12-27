@@ -128,11 +128,23 @@ test("부탁한 말을 옮긴 줄은 빼고, 요약이면 정한 글로 바꾸�
   expect(short("관찰: web-0이 급하다.")).toMatchObject({ memo: { items: [{}] } });
 });
 
-test("질문과 때가 같은 관찰은 옮긴 글로 보지 않는다: 진단에 시킨 시각의 꼴은 네 낱말이 되지 않는다", () => {
+test("질문과 때가 같은 것은 옮긴 글로 보지 않고, 시각이 끼어도 옮긴 글은 뺀다", () => {
   const at = /"(\d\d-\d\d \d\d:\d\d [^"]+)"처럼/.exec(SYSTEM_PROMPT)?.[1];
-  const seen = result({ summary: `${at}, web 응답이 끊겼다.`, items: [{ kind: "finding", text: `관찰: web의 up 값이 0이었다 (${at}).` }] });
   expect(at).toStartWith("12-28 05:40");
-  expect(memoOf(seen, "12-28 05:40 한국 시간 전후 web 장애 원인을 알려 줘.")).toMatchObject({ memo: { summary: seen.summary, items: seen.items } });
+  const seen = (when: string) => result({ summary: `${when}, web 응답이 끊겼다.`, items: [{ kind: "finding", text: `관찰: web의 up 값이 0이었다 (${when}).` }] });
+  for (const [when, question] of [
+    [at!, "12-28 05:40 한국 시간 전후 web 장애 원인을 알려 줘."],
+    [at!, `${at}. web 장애 원인을 알려 줘.`],
+    [at!, "12-28 05:40 한국시간. web 장애 원인을 알려 줘."],
+    [at!, `${at} web 장애 원인을 알려 줘.`],
+    ["12-27 23:40~12-28 00:10 한국 시간", "12-27 23:40~12-28 00:10 한국 시간에 web이 왜 죽었나?"],
+    ["2026-12-27T20:40:00.000Z", "2026-12-27T20:40:00.000Z UTC. web 장애 원인을 알려 줘."],
+  ] as const) {
+    const { summary, items } = seen(when);
+    expect(memoOf(seen(when), question)).toMatchObject({ memo: { summary, items } });
+  }
+  const copied = result({ items: [{ kind: "finding", text: "관찰: 결제 화면이 12-28 05:41 한국 시간 자꾸 멈춘다" }, { kind: "finding", text: "관찰: 응답 시간 초과" }] });
+  expect(memoOf(copied, "결제 화면이 자꾸 멈춘다. 응답 시간!")).toMatchObject({ memo: { items: [] } });
 });
 
 test("실패한 진단, 비밀로 막힌 결과, 부탁한 말만 남는 결과는 담지 않는다", () => {
