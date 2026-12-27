@@ -24,7 +24,7 @@ import { fakeHcFiles, startOf } from "../session/fake-body.ts";
 import { writeNetDir } from "../session/proc-net-fixture.ts";
 import {
   answered, answeredSession, arrivals, beats, bodyInit, CHART_PROXY, cleanUp, count, ME, MODEL_ENV_KEYS, modelResults, proxy, replies, running, SECRET, sessionExecutor, sessionPod, sha256, SHORT_CONNECTOR_LIMIT,
-  STOP_GENERATION, supervisor, textOf, until, world,
+  STOP_GENERATION, firstBoot, supervisor, textOf, until, world,
 } from "./session-world.ts";
 
 afterEach(cleanUp);
@@ -432,6 +432,33 @@ for (const fault of ["value_missing", "value_mismatch"] as const) {
     expect([first, second, third].map((input) => arrivals(s.w, input.bytes))).toEqual([1, 1, 1]);
   }, 60_000);
 }
+
+// 스위치를 끈 감독은 꺼진 채 뜬 감독이다: 켠 채 낸 글의 목적을 그 스위치로 짐작하면 내용을 주지 못한다.
+test("시작 알림의 목적: 켠 본체와 감독에서 한 말의 시작 알림은 start, 결과는 answer로 나간다. 감독만 끄고 다시 띄워도 이미 낸 start의 내용을 주고, 그 뒤 본체가 적은 목적은 거절 없이 answer로 나간다", async () => {
+  const w = world(undefined, { starts: true });
+  const storeId = await firstBoot(w);
+  const sup = await supervisor(w, storeId, undefined, undefined, undefined, { replyStart: true });
+  const relay = proxy();
+  relay.target.port = sup.port;
+  sessionPod(w, await relay.listening);
+  await running(sup);
+  const outputs = (from: typeof sup, jobId: string) => from.front.received.all().filter((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === jobId);
+  const purposes = (from: typeof sup, jobId: string) => outputs(from, jobId).map((e) => (e.body as { purpose: string }).purpose);
+  const input = await sup.front.submit([["request_reply", { text: "조사를 시작했어요", purpose: "start" }], ["request_reply", { text: "조사 결과예요" }]]);
+  await until(() => replies(sup, input.jobId) === 2, "시작 알림과 결과");
+  expect(purposes(sup, input.jobId)).toEqual(["start", "answer"]);
+  const [start, answer] = outputs(sup, input.jobId);
+  expect([await sup.front.textIn(start!), await sup.front.textIn(answer!)]).toEqual(["조사를 시작했어요", "조사 결과예요"]);
+
+  await sup.stop();
+  const off = await supervisor(w, storeId);
+  relay.target.port = off.port;
+  await running(off);
+  expect(await off.front.textIn(start!)).toBe("조사를 시작했어요");
+  const next = await off.front.submit([["request_reply", { text: "다시 시작했어요", purpose: "start" }]]);
+  await answered(off, next.jobId);
+  expect(purposes(off, next.jobId)).toEqual(["answer"]);
+}, 60_000);
 
 test("세션 파드 교체와 감독 재시작이 겹침: 새 세대의 깨짐 보고와 복원의 unknown_running이 함께 있어도 정지는 하나이고 새 세션도 하나다", async () => {
   const s = await answeredSession();

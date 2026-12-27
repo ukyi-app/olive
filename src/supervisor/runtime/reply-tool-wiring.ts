@@ -32,6 +32,8 @@ export interface ReplyWiringDeps {
   readonly replies: ReplyDeps;
   // 답 글의 비밀 검사. 진단 도구를 함께 잇는 조립만 넘긴다(reply-tool.ts의 screen).
   readonly screen?: ReplyToolPorts["screen"];
+  // 시작 알림을 목적 start로 내는가(reply-tool.ts의 starts).
+  readonly starts?: ReplyToolPorts["starts"];
   // 다시 내기 루프의 쉼: round번째 걸음 앞에서 everyMs × min(2^(round−1), maxBeats)를 쉰다.
   readonly pace: { readonly everyMs: number; readonly maxBeats: number; readonly setTimer: (ms: number, fire: () => void) => () => void };
   // 기록. 갈래 이름만 싣는다. 던져도 무시한다.
@@ -58,7 +60,7 @@ function splitFailure(args: unknown): { readonly args: unknown; readonly failure
 
 export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {
   const issued = new WeakSet<object>();
-  const tool = createRequestReply({ session: sessionPort(deps.ledger, issued), stop: stopPort(deps.ledger), replies: deps.replies, ...(deps.screen === undefined ? {} : { screen: deps.screen }) });
+  const tool = createRequestReply({ session: sessionPort(deps.ledger, issued), stop: stopPort(deps.ledger), replies: deps.replies, ...(deps.screen === undefined ? {} : { screen: deps.screen }), ...(deps.starts === undefined ? {} : { starts: deps.starts }) });
   const running = new Set<Promise<void>>();
   // 루프가 도는 호출 ID. 같은 호출 ID의 다시 부름은 같은 작업을 묻는 루프를 하나 더 열지 않는다.
   const following = new Set<string>();

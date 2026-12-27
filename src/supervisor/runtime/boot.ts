@@ -238,6 +238,8 @@ export interface SupervisorSettings {
   // 지난 일을 찾는 도구(memory/search-memory.ts)를 세션에 잇는가. 참이고 실제 현관과 세션 정책이 있을 때만 잇는다. 진단 배정과는 따로다. 메모는 memoKeep이
   // on일 때만 찾는다.
   readonly searchMemory?: boolean;
+  // 본체가 시작 알림이라고 적은 글을 현관에 목적 start로 내는가(frontdoor/reply-tool.ts의 starts). 현관이 그 목적을 받을 때만 켠다.
+  readonly replyStart?: boolean;
 }
 
 export type LogFields = Readonly<Record<string, string | number | boolean | null>>;
@@ -1571,6 +1573,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         replies: { ledger, backend: backend.backend, gate: intake, current: currentLink, now: ledgerClock, random: deps.random },
         // 진단 결과나 지난 메모(남이 쓴 로그가 섞인 글)가 세션에 들어오는 조립에서만 답 글에 비밀 검사를 건다. 대화만 되는 조립의 답은 봇이 막을 꼴만 본다.
         ...(linked || searchMemory !== null ? { screen: scanText } : {}),
+        ...(settings.replyStart === true ? { starts: true } : {}),
         pace: { everyMs: timing.beatEveryMs, maxBeats: BACKOFF_MAX_BEATS, setTimer: deps.setTimer },
         observe: (note) => log("reply_follow", note),
         onTurnFailure: (failure) => {
