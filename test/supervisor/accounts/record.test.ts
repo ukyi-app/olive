@@ -712,6 +712,79 @@ test("다시 적는 사이에 관리자가 새로 고른 것은 거절 뒤의 �
   }
 });
 
+test("이미 푼 진단의 같은 보고는 시계가 해제의 때보다 물러나 있어도 대기를 되살리지 않고 새 선택을 낮추지 않는다. 다른 실행의 거절은 그대로 적는다", () => {
+  const SECOND = 1_000;
+  const registry = { ...fixedRegistry(null), registered: [ACCOUNT, "acct-b"].map((account) => ({ account, method: "subscription" as const, enabled: true })), orders: { diagnosis: { credits: [], subscriptions: [ACCOUNT, "acct-b"] } } };
+  for (const fault of [null, ...FIRST_TRIES]) for (const same of [true, false]) {
+    const [path, inner] = [tempPath(), memoryBackend()];
+    const first = world({}, inner, { switching: true, path });
+    // 다른 실행은 시작하지 않은 것으로 둔다: 결과까지 낸 실행은 정리될 때까지 자리를 쥐어 뒤의 진단이 시작하지 못한다.
+    const runId = same ? settled(first, failing("access_policy"), { storedAt: LATER }) : must(first.ledger.admitRun(worker({ credential: credential() }))).run.runId;
+    if (same) {
+      first.recorder.resultSettled(runId);
+      first.recorder.tick();
+    } else must(first.ledger.recordAccountFailure({ runId, cause: "access_policy", block: { state: "waiting", seat: "diagnosis", since: LATER }, failedAt: LATER, now: LATER }));
+    expect(active(first)).toEqual(["access_policy"]);
+    freed(first.ledger, "access_policy", LATER + 20 * SECOND);
+    const pickedAt = LATER + 25 * SECOND;
+    must(first.ledger.setAccountPick({ seat: "diagnosis", account: "acct-b", method: "subscription", pickedAt, until: pickedAt + HOUR, now: pickedAt }));
+    first.ledger.close();
+
+    const armed: { point: string | null } = { point: null };
+    const disk = { on: false };
+    const backend = { ...inner, read: (key: string) => (disk.on ? { status: "unknown" } : inner.read(key)) } as unknown as ResultBackend;
+    const w = world(sqliteFault(armed), backend, { switching: true, path });
+    w.time.clock = { state: "ok", at: LATER + 19 * SECOND };
+    w.recorder.resultSettled(same ? runId : settled(w, failing("access_policy"), { storedAt: LATER }));
+    armed.point = fault;
+    disk.on = fault === "file";
+    w.recorder.tick();
+    armed.point = null;
+    disk.on = false;
+    w.time.clock = { state: "ok", at: LATER + 26 * SECOND };
+    w.recorder.tick();
+    const last = w.notes.at(-1)!.outcome;
+    const manual = view(w.ledger).picks[0]!.manual.pickedAt;
+    expect([fault, same, last, active(w), manual]).toEqual([fault, same, ...(same ? ["settled", [], pickedAt] : ["recorded_clock_doubt", ["access_policy"], LATER])] as never);
+    expect([fault, same, w.notes.length]).toEqual([fault, same, fault === null ? 1 : 2]);
+    const { choice } = nextAccount(registry, view(w.ledger), "diagnosis", LATER + 26 * SECOND);
+    expect([fault, same, choice.kind === "candidate" ? choice.candidate.account : choice.reason]).toEqual([fault, same, same ? "acct-b" : "account_waiting"]);
+  }
+});
+
+test("받은 때가 앞날이라 낮춰 적은 결과가 시계가 지난 뒤 또 와도 같은 실패다: 그사이의 해제와 선택, 적힌 때가 그대로다", () => {
+  const replayed = (cause: Parameters<typeof failing>[0], between: (w: World) => void) => {
+    const w = world({}, memoryBackend(), { switching: true });
+    const runId = settled(w, failing(cause), { storedAt: LATER + HOUR });
+    w.recorder.resultSettled(runId);
+    w.recorder.tick();
+    between(w);
+    const before = view(w.ledger);
+    w.time.clock = { state: "ok", at: LATER + 2 * HOUR };
+    w.recorder.resultSettled(runId);
+    w.recorder.tick();
+    expect([cause, w.notes.map((note) => note.outcome)]).toEqual([cause, ["recorded", "settled"]]);
+    expect(view(w.ledger)).toEqual(before);
+  };
+  replayed("access_policy", (w) => freed(w.ledger, "access_policy", LATER + 1));
+  replayed("access_policy", (w) => must(w.ledger.setAccountPick({ seat: "diagnosis", account: "acct-b", method: "subscription", pickedAt: LATER + 1, until: LATER + 9 * HOUR, now: LATER + 1 })));
+  replayed("subscription_auth_failed", () => {});
+  replayed("rate_limit", () => {});
+});
+
+test("한 세션의 여러 턴은 저마다 새 실패다: 관리자가 푼 뒤의 거절은 같은 실행이어도 다시 막는다", () => {
+  const w = world({}, memoryBackend(), { switching: true });
+  const runId = sessionRun(w.ledger);
+  const refusedAt = (receivedAt: number) => {
+    w.recorder.turnFailed({ runId, callId: id(), error: "oauth_org_not_allowed", receivedAt });
+    w.recorder.tick();
+  };
+  refusedAt(NOW);
+  must(w.ledger.releaseAccountWait({ account: ACCOUNT, method: "subscription", seat: "orchestrator", now: NOW + 1 }));
+  refusedAt(NOW + 2);
+  expect([w.notes.map((note) => note.outcome), active(w)]).toEqual([["recorded", "recorded"], ["access_policy"]]);
+});
+
 test("파일에서 읽은 실패는 쓰기를 다시 하는 사이에 원문 잊기가 파일을 지워도 적힌다. 파일을 읽지 못하는 사이에 같은 보고가 또 와도 그 판정으로 적힌다", () => {
   const made = createFileResultBackend({ dir: tempDir(), maxRecordBytes: 32_768 });
   if (made.status !== "ok") throw new Error("보관소");

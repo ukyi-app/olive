@@ -227,7 +227,7 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
         return false;
       }
       const failure = { runId, cause, block, failedAt, now };
-      const answer = ports.switching ? ports.ledger.recordAccountFailure(failure, { settlePick: true, firstTry: entry.firstTry }) : ports.ledger.recordAccountFailure(failure);
+      const answer = ports.switching ? ports.ledger.recordAccountFailure(failure, { settlePick: true, onePerRun: signal.kind === "result", firstTry: entry.firstTry }) : ports.ledger.recordAccountFailure(failure);
       // 나머지 거절은 값이 그 실행이나 장부의 규칙과 맞지 않는 것이라 다시 해도 같다.
       if (!answer.ok) return answer.reason === "ledger_unwritable" ? again(answer.reason) : failed(answer.reason);
       note({ runId, source, outcome: answer.outcome, cause, reason: null });

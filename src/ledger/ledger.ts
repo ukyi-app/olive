@@ -6799,9 +6799,10 @@ export class Ledger {
   // settlePick이면 이 장부를 열기 전에 한 수동 선택이 그 거절을 넘지 못하게 함께 낮춘다. 다시 뜨면 시계의 하한이 0부터라, 그 선택의 때는 뒤의
   // 거절보다 늦게 찍혀 있을 수 있다.
   // firstTry는 다시 적는 실패를 처음 적으려 한 때다. 그 뒤에 이 객체가 푼 것은 늘 그 실패보다 뒤의 해제이고, 나머지는 그때의 시계로 가른다.
+  // onePerRun은 확정된 결과에서 온 실패다. 결과는 실행마다 하나만 확정되므로, 줄에 남은 같은 실행의 실패는 때가 달라도 되풀이다. 턴이 여럿인 세션에는 넘기지 않는다.
   recordAccountFailure(
     input: accounts.AccountFailureInput,
-    { settlePick = false, firstTry }: { readonly settlePick?: boolean; readonly firstTry?: accounts.AccountFirstTry } = {},
+    { settlePick = false, firstTry, onePerRun = false }: { readonly settlePick?: boolean; readonly firstTry?: accounts.AccountFirstTry; readonly onePerRun?: boolean } = {},
   ): { ok: true; outcome: accounts.AccountFailureOutcome } | Refused {
     const failure = accounts.failureInput(input);
     return this.#write("account_failure", "aside", () => {
@@ -6809,7 +6810,7 @@ export class Ledger {
       if (!accounts.failureFitsRun(failure, run)) throw new Refuse("reference_mismatch");
       const released = this.#releasedAs.get(releaseKey(failure.block.state === "waiting" ? run : { account: run.account, method: run.method })) ?? 0;
       const retry = firstTry === undefined ? {} : { judgedAt: firstTry.at, releasedSince: released > firstTry.releases };
-      return { ok: true as const, outcome: accounts.recordFailure(this.#db, run, failure, { pickIsOlder: settlePick && !this.#pickedSeats.has(run.seat), ...retry }) };
+      return { ok: true as const, outcome: accounts.recordFailure(this.#db, run, failure, { pickIsOlder: settlePick && !this.#pickedSeats.has(run.seat), onePerRun, ...retry }) };
     });
   }
 
