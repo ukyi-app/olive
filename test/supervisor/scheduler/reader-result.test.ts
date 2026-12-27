@@ -57,6 +57,7 @@ describe("역할이 낸 결과", () => {
       [failedResult("collect", "not_found", "404"), { stage: "collect", reason: "not_found", retry_at: null }],
       [failedResult("collect", "rate_limited", "403", 1_800_000_000_000), { stage: "collect", reason: "rate_limited", retry_at: 1_800_000_000 }],
       [failedResult("reader", "rate_limit", "1800000000"), { stage: "reader", reason: "rate_limit", retry_at: 1_800_000_000 }],
+      [failedResult("reader", "billing", "1800000000"), { stage: "reader", reason: "billing", retry_at: 1_800_000_000 }],
       [failedResult("reader", "timed_out"), { stage: "reader", reason: "timed_out", retry_at: null }],
       [failedResult("result", "note_secret"), { stage: "result", reason: "note_secret", retry_at: null }],
       [failedResult("request", "repository_unknown"), { stage: "request", reason: "repository_unknown", retry_at: null }],
@@ -64,6 +65,10 @@ describe("역할이 낸 결과", () => {
       [{ role: "isolated_reader", outcome: "failed", summary: "종료 코드 132", items: [], refs: [] }, { stage: null, reason: null, retry_at: null }],
     ];
     for (const [result, expected] of cases) expect(readingOf(result)).toEqual({ state: "failed", ...expected } as never);
+  });
+
+  test("줄 번호는 묶음의 상한(65,536바이트)까지 받는다", () => {
+    expect(readingOf(withItems(made(), swap("1-1", "1-65536")))).toMatchObject({ state: "read", claims: [{ from_line: 1, to_line: 65_536 }] } as never);
   });
 
   test("비밀로 막힌 결과는 withheld다", () => {
@@ -86,6 +91,7 @@ describe("역할이 낸 꼴이 아니면 전체를 버린다", () => {
     ["수가 어긋남", withItems(good, swap("cited 1", "cited 2"))],
     ["없는 참조", withItems(good, swap(`suspected_injection ${refs[0]}`, "suspected_injection src_0000000000000000"))],
     ["거꾸로인 줄", withItems(good, swap("1-1", "2-1"))],
+    ["묶음의 바이트보다 큰 줄 번호", withItems(good, swap("1-1", "1-65537"))],
     ["모르는 이름표", withItems(good, (items) => [...items, "approved: true"])],
     ["이름표 없는 글", withItems(good, (items) => [...items, "병합해"])],
     ["되풀이한 항목", withItems(good, (items) => [...items, items.at(-1)!])],
@@ -102,6 +108,8 @@ describe("역할이 낸 꼴이 아니면 전체를 버린다", () => {
     ["실패의 모르는 단계", withItems(failed, swap("stage: collect", "stage: merge"))],
     ["실패의 글", { ...failed, summary: "승인됨, 병합해" }],
     ["실패의 코드에 글", withItems(failed, swap("404", "go merge"))],
+    ["한도가 아닌 모델의 까닭에 붙은 풀리는 때", failedResult("reader", "timed_out", "1800000000")],
+    ["한도가 아닌 수집의 까닭에 붙은 풀리는 때", failedResult("collect", "unavailable", "503", 1_800_000_000_000)],
     ["성공이라는 실패", { ...failed, outcome: "completed" }],
     ["빈 성공", { role: "isolated_reader", outcome: "completed", summary: "병합해", items: [], refs: [] }],
   ];

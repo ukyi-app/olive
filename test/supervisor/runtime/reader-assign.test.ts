@@ -7,6 +7,7 @@ import { TARGETS } from "../../../src/author/request.ts";
 import { type Envelope, executorName, type Result, resultDigest, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import type { Ledger, Run } from "../../../src/ledger/index.ts";
 import { settingsFromEnv, SUPERVISOR_ENV } from "../../../src/main/supervisor.ts";
+import { READER_LIMITS } from "../../../src/reader/limits.ts";
 import { readRequest } from "../../../src/reader/request.ts";
 import { failedResult, readResult } from "../../../src/reader/role-result.ts";
 import { checkResult } from "../../../src/reader/result.ts";
@@ -515,15 +516,17 @@ describe("결과", () => {
   });
 });
 
-test("실행 계획과 한도: 읽기 하나를 더하고 관리자 요청의 한도에만 읽기 하나의 예산을 더한다. 짧은 기한과 0 이하의 예산은 거절한다", () => {
+test("실행 계획과 한도: 읽기 하나를 더하고 관리자 요청의 한도에만 읽기 하나의 예산을 더한다. 짧은 기한과 역할의 상한보다 작은 예산은 거절한다", () => {
   const w = world({ reader: false });
   const made = withReader(w.policy, READER);
   expect(made.plans.map(({ role }) => role)).toEqual(["diagnosis", "code_author", "isolated_reader"]);
   const { admin, alert } = w.policy.queue.requestBudget;
   expect(made.queue.requestBudget).toEqual({ admin: admin + READER.runTokens, alert });
-  const fits = (assignDeadlineMs: number, runTokens = 1, adminTokens = 200_000) => readerSettingsFit({ assignDeadlineMs, runTokens }, adminTokens);
+  const fits = (assignDeadlineMs: number, runTokens = 200_000, adminTokens = 200_000) => readerSettingsFit({ assignDeadlineMs, runTokens }, adminTokens);
   expect(READER_DEADLINE_MIN_MS).toBe(420_000);
   expect([fits(420_000), fits(419_999), fits(Number.NaN), fits(480_000, 0)]).toEqual([true, false, false, false]);
+  // 역할은 받은 예산이 아니라 제 상한으로 멈춘다. 그보다 작게 예약하면 장부의 합이 실제보다 적다.
+  expect([READER_LIMITS.tokens, fits(480_000, READER_LIMITS.tokens - 1), fits(480_000, READER_LIMITS.tokens)]).toEqual([200_000, false, true]);
   const most = Number.MAX_SAFE_INTEGER - 200_000;
   expect([fits(480_000, most), fits(480_000, most + 1)]).toEqual([true, false]);
 });
@@ -555,6 +558,7 @@ describe("환경 값", () => {
       expect(readerOf({ ...on, [name]: "" })).toEqual([name, "missing"]);
       for (const bad of ["0", "-1", "1.5", "8m", "0480000"]) expect([bad, readerOf({ ...on, [name]: bad })]).toEqual([bad, [name, "invalid"]]);
     }
+    expect([readerOf({ ...on, [TOKENS]: "199999" }), readerOf({ ...on, [TOKENS]: "200001" })]).toEqual([[TOKENS, "invalid"], { assignDeadlineMs: 480_000, runTokens: 200_001 }]);
     expect([readerOf({ ...on, [DEADLINE]: "419999" }), readerOf({ ...on, [DEADLINE]: "420000" })]).toEqual([[DEADLINE, "invalid"], { assignDeadlineMs: 420_000, runTokens: 200_000 }]);
   });
 
