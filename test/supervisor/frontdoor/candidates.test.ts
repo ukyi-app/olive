@@ -7,8 +7,8 @@ import { executorName, limits as v1Limits } from "../../../src/contract/v1/index
 import { assembleCandidate, type CandidateFetchOutcome, type CandidatePiece, type Envelope, FRONTDOOR_CONTRACT, limits } from "../../../src/contract/v2/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
-import { CANDIDATE_FETCH_MAX_PER_WINDOW, CANDIDATE_FETCH_WINDOW_MS, type CandidateNote, ledgerCandidates, type PublicationBytes } from "../../../src/supervisor/frontdoor/candidates.ts";
-import { type CandidateReply, createFrontDoorLink, createNonceBook, type FrontDoorCandidates } from "../../../src/supervisor/frontdoor/link.ts";
+import { CANDIDATE_FETCH_MAX_PER_WINDOW, CANDIDATE_FETCH_WINDOW_MS, type CandidateNote, IntakeUnopened, ledgerCandidates, type PublicationBytes } from "../../../src/supervisor/frontdoor/candidates.ts";
+import { type CandidateReply, createFrontDoorLink, createNonceBook, type FrontDoorCandidates, HELD_FETCH_MS, HELD_FETCHES_MAX } from "../../../src/supervisor/frontdoor/link.ts";
 import { createFrontDoorOutputs } from "../../../src/supervisor/frontdoor/outputs.ts";
 import { type PublicationKind, publicationFields } from "../../../src/supervisor/frontdoor/publication-output.ts";
 import { openArtifactStore } from "../../../src/supervisor/scheduler/artifact-store.ts";
@@ -139,7 +139,7 @@ function bundled(bytes: Uint8Array = new TextEncoder().encode("변경 묶음")) 
     return runId;
   };
   const runId = author();
-  const gate = { open: true, stop: 0, broken: false };
+  const gate = { open: true, stop: 0, broken: false, unopened: false };
   const state = { reading: () => {}, store: "real" as "real" | "unknown" | "missing", overrides: {} as Record<string, unknown> };
   const reads: string[] = [];
   const ledger = new Proxy(real, {
@@ -165,16 +165,22 @@ function bundled(bytes: Uint8Array = new TextEncoder().encode("변경 묶음")) 
       gate: {
         intakeOpen: () => {
           if (gate.broken) throw new Error("latched");
+          if (gate.unopened) throw new IntakeUnopened();
           return gate.open;
         },
         stopGeneration: () => gate.stop,
+        onOpened: () => () => {},
       },
       now: () => time.at,
       observe: (note) => notes.push(note),
     });
   const candidates = portOf(true);
-  return { real, time, owner, source, runId, author, contentDigest, gate, state, reads, issue, notes, portOf, ask: (offset = 0) => candidates.piece(contentDigest, offset) };
+  return { real, time, owner, source, runId, author, contentDigest, gate, state, reads, issue, notes, portOf, ask: (offset = 0) => given(candidates.piece(contentDigest, offset)) };
 }
+const given = (reply: ReturnType<FrontDoorCandidates["piece"]>): CandidateReply | undefined => {
+  if (reply?.state === "unopened") throw new Error("접수를 열지 않았다");
+  return reply;
+};
 type Bundled = ReturnType<typeof bundled>;
 // 링크가 봉투에 옮기는 조각의 칸. 기한과 다시 판정은 싣지 않는다.
 const onWire = (reply: CandidateReply | undefined): CandidatePiece => {
@@ -324,13 +330,13 @@ test("PR 리뷰의 후보: 같은 내용을 낸 실행이 둘이면 어느 쪽�
 });
 
 // 감독 링크 하나와 현관 쪽 봉투. candidates가 없으면 후보 포트 없는 연결이다.
-async function linked(candidates?: FrontDoorCandidates) {
+async function linked(candidates?: FrontDoorCandidates, now: () => number = () => NOW) {
   const supervisor = generateKeyPairSync("ed25519");
   const front = generateKeyPairSync("ed25519");
   const sent: Envelope[] = [];
   const ledger = open(tempPath());
   const link = createFrontDoorLink({
-    now: () => NOW,
+    now,
     frontDoorKey: () => front.publicKey,
     seal: (input) => FRONTDOOR_CONTRACT.seal(input, supervisor.privateKey),
     random: { bytes: (n) => new Uint8Array(randomBytes(n)) },
@@ -345,7 +351,7 @@ async function linked(candidates?: FrontDoorCandidates) {
     replyWaitMs: 1_000,
   });
   const fromFront = (action: string, body: unknown) =>
-    FRONTDOOR_CONTRACT.seal({ sender: "front-door", recipient: "supervisor", action, request_id: id(), issued_at: NOW, nonce: randomBytes(16).toString("hex"), body }, front.privateKey);
+    FRONTDOOR_CONTRACT.seal({ sender: "front-door", recipient: "supervisor", action, request_id: id(), issued_at: now(), nonce: randomBytes(16).toString("hex"), body }, front.privateKey);
   await link.receive(fromFront("handshake", { policy_revision: "policy-7" }));
   sent.length = 0;
   return { link, sent, fromFront };
@@ -389,4 +395,86 @@ test("연결: 후보 포트가 답하지 않으면 답을 싣지 않고, 후보 
   const bare = await linked();
   expect(await bare.link.receive(bare.fromFront("candidate_fetch", { candidate_digest: digest("x"), offset: 0 }))).toEqual({ kind: "unhandled", action: "candidate_fetch", job: null });
   expect(bare.sent).toEqual([]);
+});
+
+test("접수를 아직 열지 않음: 자격 없는 묻기는 바로 줄 수 없음이고, 자격 있는 묻기의 다시 판정은 그때의 장부와 접수 문을 보며 묻기 상한을 세지 않는다", async () => {
+  const w = bundled();
+  w.gate.unopened = true;
+  const candidates = w.portOf(true);
+  expect(candidates.piece(w.contentDigest, 0)).toEqual(UNAVAILABLE);
+  await w.issue();
+  const asked = Array.from({ length: CANDIDATE_FETCH_MAX_PER_WINDOW - 1 }, () => candidates.piece(w.contentDigest, 0));
+  expect(new Set(asked.map((reply) => reply?.state))).toEqual(new Set(["unopened"]));
+  const first = asked[0];
+  if (first?.state !== "unopened") throw new Error("들고 있을 묻기가 아니다");
+  expect(first.again()).toBeUndefined();
+  w.gate.unopened = false;
+  expect(candidates.piece(w.contentDigest, 0)).toBeUndefined();
+  expect(w.notes.at(-1)).toEqual({ kind: "limited" });
+  expect(first.again()).toMatchObject({ state: "chunk" });
+  w.gate.stop = 1;
+  expect(first.again()).toEqual(UNAVAILABLE);
+});
+
+// 접수를 열지 않은 후보 포트. fires는 링크가 맡긴 부름이고, 다시 판정은 늘 줄 수 없음이다.
+function unopened() {
+  const fires = new Set<() => void>();
+  const candidates: FrontDoorCandidates = {
+    piece: () => ({
+      state: "unopened",
+      onOpened: (fire) => {
+        fires.add(fire);
+        return () => void fires.delete(fire);
+      },
+      again: () => ({ state: "unavailable" }),
+    }),
+  };
+  return { candidates, fires };
+}
+const HELD = { kind: "replied", action: "candidate_fetch", sent: false } as const;
+
+test("들고 있는 묻기: 받는 줄을 막지 않고, 상한까지만 들고 있다가 열리면 물은 차례로 한 번씩 답한다", async () => {
+  const port = unopened();
+  const w = await linked(port.candidates);
+  const asked: string[] = [];
+  for (let i = 0; i < HELD_FETCHES_MAX + 2; i += 1) {
+    const fetch = w.fromFront("candidate_fetch", { candidate_digest: digest(`답 ${i}`), offset: 0 });
+    asked.push(fetch.header.request_id);
+    expect(await w.link.receive(fetch)).toEqual(HELD);
+  }
+  expect(await w.link.receive(w.fromFront("job_lookup", { job_id: id(), action: "input_submit", request_digest: digest("작업") }))).toMatchObject({ kind: "replied", sent: true });
+  expect(w.sent.splice(0).map((e) => e.header.action)).toEqual(["job_status"]);
+  for (const fire of port.fires) fire();
+  // 뒤에 온 봉투의 처리가 끝났으면 그 앞에 선 답도 모두 실렸다.
+  await w.link.receive(null);
+  expect(w.sent.map((e) => (e.body as { in_reply_to: string }).in_reply_to)).toEqual(asked.slice(0, HELD_FETCHES_MAX));
+});
+
+test("들고 있는 묻기: 현관의 시한이 된 것은 답하지 않고 자리를 비운다. 연결이 닫히면 모두 버린다", async () => {
+  let now = NOW;
+  const port = unopened();
+  const w = await linked(port.candidates, () => now);
+  const ask = async () => {
+    const fetch = w.fromFront("candidate_fetch", { candidate_digest: digest("답"), offset: 0 });
+    expect(await w.link.receive(fetch)).toEqual(HELD);
+    return fetch.header.request_id;
+  };
+  for (let i = 0; i < HELD_FETCHES_MAX; i += 1) await ask();
+  now += HELD_FETCH_MS;
+  await ask();
+  expect(port.fires.size).toBe(1);
+  now += 1;
+  const last = await ask();
+  now += HELD_FETCH_MS - 1;
+  for (const fire of port.fires) fire();
+  await w.link.receive(null);
+  expect(w.sent.map((e) => (e.body as { in_reply_to: string }).in_reply_to)).toEqual([last]);
+
+  await ask();
+  const fires = [...port.fires];
+  w.link.close();
+  expect(port.fires.size).toBe(0);
+  for (const fire of fires) fire();
+  await w.link.receive(null);
+  expect(w.sent).toHaveLength(1);
 });
