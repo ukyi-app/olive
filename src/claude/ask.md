@@ -17,7 +17,7 @@ const end = await askClaude({ claudeBin, stateDir, auth, relayUrl, model: { name
 - **`material` 의 `@경로` 는 부르는 쪽이 이스케이프한다.** 하지 않으면 첨부를 막는 것은 환경 하나(`CLAUDE_CODE_DISABLE_ATTACHMENTS`)뿐이다. 그런 역할은 이스케이프하지 않은 자료로도 실측한다.
 - **`stateDir` 은 없는 폴더여야 하고 그 부모는 있어야 한다.** 아니면 `state_dir_failed` 다. 역할이 이미 만든 폴더가 있으면 그 아래의 새 이름을 넘긴다. 여기서 지우지 않는다.
 - **결과의 꼴은 부르는 쪽이 읽는다.** `text` 는 모델이 쓴 글 그대로이고 믿지 않는 글이다. Claude Code의 `--json-schema` 를 쓰지 않는다: 그것은 도구(`StructuredOutput`)로 답하게 해 도구가 없다는 확인과 맞지 않는다.
-- **답에 자격이 들었는지는 보지 않는다. 부르는 쪽이 내보내기 전에 본다.** 어느 단계의 어떤 까닭으로 끝낼지가 역할의 결과에 든다. 읽기는 검사기를 지난 결과에 자격 전체가 있으면 버린다. 조각은 보지 않는다. 리뷰와 작성은 16자 조각까지 본다(`credential-echo.ts`).
+- **답에 자격이 들었는지는 보지 않는다. 부르는 쪽이 내보내기 전에 본다.** 어느 단계의 어떤 까닭으로 끝낼지가 역할의 결과에 든다. 읽기는 검사기를 지난 결과에 자격 전체가 있으면 버린다. 조각은 보지 않는다. 리뷰, 작성, 진단은 16자 조각까지 본다(`credential-echo.ts`).
 - **`rate_limit`, `billing`, `usage_credits` 면 다시 부르지 않는다.** `resetsAt` 은 앞의 둘에만 있을 수 있다.
 - **`/etc/claude-code` 를 이미지에 두지 않는다.** 빈 값이 아닌 관리 설정이 있으면 Claude Code가 내장 플러그인(`sec-default`)을 켜고, `mismatch_plugins` 로 멈춘다.
 

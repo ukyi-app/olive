@@ -1,6 +1,7 @@
 // 메모를 계약 v1의 결과로 만든다. 모델의 글에서 이름표 줄을 읽고, 모델이 쓰든 안 쓰든 드러나야 하는 것(본 곳, 못 본 것, 멈춘 까닭, 한계)은
 // 연결기의 조회 기록에서 코드가 적는다. 모델의 글이 없어도 결과가 나온다.
 import { canonicalJson, limits as contract, type Result } from "../contract/v1/index.ts";
+import { echoesCredential } from "../claude/credential-echo.ts";
 import { isKoreanProse } from "../secret-scan/headers.ts";
 import { withoutMarks } from "../secret-scan/mark.ts";
 import { residue, scanText, withoutInvisible } from "../secret-scan/scan.ts";
@@ -77,7 +78,7 @@ export interface MemoInput {
   readonly dropped?: boolean;
   // 모델이 끝난 모습의 판정. 실패면 감독이 읽을 항목 하나를 더한다.
   readonly failure?: Verdict | null;
-  // 어떤 글에도 나오면 안 되는 값.
+  // 어떤 글에도 조각으로라도 나오면 안 되는 값.
   readonly forbidden: readonly string[];
   readonly limits: Limits;
 }
@@ -240,10 +241,12 @@ function exposes(source: string, shown: string): boolean {
 export function buildResult(input: MemoInput): Result {
   const { queries } = input;
   const visible = withoutInvisible(input.text);
+  // 자격 전체이거나 그 조각이 든 글.
+  const carries = (texts: readonly string[]) => input.forbidden.some((value) => value !== "" && (texts.join("").includes(value) || echoesCredential(texts, value)));
   const clean = (text: string): string => {
     const line = oneLine(text);
     if (line === "") return "";
-    if (input.forbidden.some((value) => value !== "" && line.includes(value))) return WITHHELD;
+    if (carries([line])) return WITHHELD;
     const scanned = scanText(line);
     return scanned.verdict === "blocked" ? WITHHELD : scanned.text;
   };
@@ -260,7 +263,9 @@ export function buildResult(input: MemoInput): Result {
   const cleaned = memo === null ? null : (Object.fromEntries(Object.entries(memo).map(([section, lines]) => [section, lines.map(clean).filter((line) => line !== "")])) as Memo);
 
   const source = linesOf(visible);
-  const exposed = exposes(source, cleaned === null ? loose : [clean(cleaned.summary.join(" ")), ...cleaned.observed, ...cleaned.guess, ...cleaned.unseen, ...cleaned.next].join("\n"));
+  // 모델의 글을 실리는 차례대로.
+  const shown = cleaned === null ? [loose] : [clean(cleaned.summary.join(" ")), ...cleaned.observed, ...cleaned.guess, ...cleaned.unseen, ...cleaned.next];
+  const exposed = exposes(source, shown.join("\n"));
   const targets = queries.map(({ target }) => target);
   const failed = input.failure == null ? null : failureItem(input.failure);
 
@@ -324,12 +329,13 @@ export function buildResult(input: MemoInput): Result {
     const text = JSON.stringify(value);
     const { summary, items } = value;
     const joined = [summary, ...items.map((item) => item.text.slice(item.text.indexOf(": ") + 2))].join("\n");
-    return residue(text).length > 0 || scanText(joined).verdict !== "clean" || input.forbidden.some((secret) => secret !== "" && text.includes(secret));
+    return residue(text).length > 0 || scanText(joined).verdict !== "clean" || carries([text]) || carries([joined]);
   };
   for (const parts of [{ use: true, named: true }, { use: true, named: false }, { use: false, named: true }]) {
     if (parts.use && exposed) continue;
     // 이은 자리의 구분 글자(" / ", "; ")가 끼면 쪼갠 토큰이 숨으므로 잇기 전의 줄로도 본다.
     if (scanText([...(parts.use ? [source] : []), ...(parts.named ? targets : [])].join("\n")).verdict === "blocked") continue;
+    if (carries([...(parts.use ? shown : []), ...(parts.named ? targets : [])])) continue;
     if (leaks(compose(parts, contract.RESULT_ITEM_MAX_CHARS, contract.RESULT_SUMMARY_MAX_CHARS))) continue;
     // 계약의 전체 크기는 바이트로 재므로 한글이 많으면 글자 상한 안에서도 넘는다.
     for (const [itemMax, summaryMax] of [[contract.RESULT_ITEM_MAX_CHARS, 1_200], [350, 900], [240, 700], [SHORTEST_ITEM, 500]] as const) {

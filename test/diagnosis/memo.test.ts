@@ -165,6 +165,60 @@ test("비밀의 꼴을 말하기만 한 메모는 결론과 관찰이 남는다"
   }
 });
 
+// 꼴로는 비밀인지 알 수 없는 값이다. 다른 검사가 먼저 가리면 이 검사를 본 것이 아니다.
+const OWN = "OWN-not-a-real-credential-mQ7x2Vb9Lk4Tz8Rm";
+const PIECE = OWN.slice(-16);
+const HALVES = [PIECE.slice(0, 8), PIECE.slice(8)] as const;
+const kept = (over: Partial<MemoInput>) => {
+  const { summary, items } = build({ forbidden: [OWN], ...over });
+  return [summary, ...items.map(({ text }) => text)];
+};
+
+test("자격: 조각이 든 줄은 자격 전체가 든 줄처럼 그 줄만 내지 않는다", () => {
+  for (const value of [OWN, PIECE, PIECE.match(/.{1,5}/g)!.join(" "), PIECE.match(/.{1,5}/g)!.join("\u200b"), PIECE.match(/.{1,5}/g)!.join("\n")]) {
+    const lines = kept({ text: `요약: 끝\n관찰: 재시작 7번.\n관찰: 값은 ${value}\n다음: 본다.` });
+    expect([value, ...lines.slice(0, 4)]).toEqual([value, "끝", "관찰: 재시작 7번.", "관찰: 비밀로 보이는 글이 있어 내지 않음", "다음: 본다."]);
+  }
+  // 이름표 없는 글과 조회문.
+  expect(kept({ text: `값은 ${PIECE} 이다.` }).join("\n")).not.toContain(PIECE);
+  expect(kept({ queries: [query({ family: "logs", target: `"${PIECE}"` })] })).toEqual(["끝", expect.stringMatching(/^본 곳: .*비밀로 보이는 글이 있어 내지 않음/), expect.stringMatching(/^한계: /)]);
+});
+
+test("자격: 여러 줄에 나눠 실린 차례로만 이어지는 조각이 있으면 모델의 글을 빼고, 조회 기록과 멈춘 까닭은 남긴다", () => {
+  const [front, back] = HALVES;
+  const splits = [
+    `요약: 끝\n관찰: ${front}\n관찰: ${back}`,
+    `관찰: ${back}\n요약: 끝 ${front}`,
+    // 코드가 적는 줄이 사이에 끼는 자리와, 자리가 모자라 " / "로 이은 자리.
+    `요약: 끝\n못 본 것: ${front}\n다음: ${back}`,
+    `요약: 끝\n${"관찰: 재시작.\n".repeat(5)}관찰: ${front}\n관찰: ${back}`,
+  ];
+  for (const text of splits) {
+    const lines = kept({ text, stop: "queries" });
+    expect([text, lines.filter((line) => HALVES.some((half) => line.includes(half)))]).toEqual([text, []]);
+    expect(lines).toEqual(["비밀로 보이는 글이 있어 내지 않음. 조회 1번까지 하고 결론을 내지 못했다.", "멈춘 까닭: 조회 횟수 상한(60번)에 닿아 멈췄다.", "본 곳: Kubernetes 상태 /api/v1/pods", expect.stringMatching(/^한계: /)]);
+  }
+  // 조회문 둘에 나뉜 것은 조회문만 뺀다.
+  const places = kept({ queries: HALVES.map((half) => query({ family: "logs", target: half })) });
+  expect(places).toEqual(["끝", expect.stringMatching(/^본 곳: 로그 2번/), expect.stringMatching(/^한계: /)]);
+});
+
+test("자격: 해시, 지문, 커밋, 파드와 자격의 머리글자를 말하는 보통 메모는 글자까지 그대로다", () => {
+  // 실제 자격과 같은 머리를 쓴다. 메모가 그 머리를 말하기만 한 것은 조각이 아니다.
+  const forbidden = [`${["sk", "ant", "oat01"].join("-")}-${"Zq81Xw".repeat(16)}`];
+  const text = [
+    "요약: web-7c9d8f6b5d-x2x4z가 커밋 a197541c6f22f9b2685ccfc736f1d78801e81c82 뒤로 죽는다.",
+    `관찰: 이미지는 ghcr.io/example/web@sha256:${"9f86d081884c7d65".repeat(4)}이다.`,
+    "관찰: UID 0f8fad5b-d9cb-469f-a165-70867728950e, ReplicaSet web-7c9d8f6b5d, 노드 worker-01.",
+    "관찰: 로그에 sk-ant-oat01-로 시작하는 값이 없다는 오류가 있다.",
+    "추정: resourceVersion 184467440737 뒤에 설정이 바뀌었다.",
+    "다음: kubectl -n web rollout undo deployment/web 을 검토한다.",
+  ].join("\n");
+  const plain = build({ text });
+  expect(plain.summary).toContain("a197541c6f22f9b2685ccfc736f1d78801e81c82");
+  expect(build({ text, forbidden })).toEqual(plain);
+});
+
 test("파드 이름, 이미지 지문, UID는 비밀로 보지 않는다", () => {
   const line = `관찰: web-7c9d8f6b5d-x2x4z의 이미지는 sha256:${"ab12".repeat(16)}이고 UID는 0f8fad5b-d9cb-469f-a165-70867728950e다.`;
   expect(texts({ text: `요약: 끝\n${line}` })).toContain(line);
