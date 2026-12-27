@@ -49,8 +49,19 @@ export const AUTHOR_TOOLS = TOOLS.map((tool) =>
     ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, target: { type: "string", enum: TARGET_NAMES, description: "고칠 저장소. role이 code_author일 때만 넣는다." } } } }
     : tool,
 );
+// 초안 PR까지 부탁하는 본체에 내는 목록. 자체 리뷰의 부탁은 role과 ref뿐이라 task가 스키마에서 선택이 된다. 게시 도구의 이름과 칸은
+// src/supervisor/frontdoor/publication-tool.ts가 원천이다. 승인이나 영수증을 받는 칸을 두지 않는다: 감독이 장부에서 읽는다.
+export const PUBLISH_TOOLS = [
+  ...AUTHOR_TOOLS.map((tool) =>
+    tool.name === "start_worker"
+      ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, ref: { type: "string", description: "리뷰할 변경 작업의 ref. role이 pr_review일 때만 넣고, 그때는 role과 ref만 넣는다. 다른 role에는 task가 꼭 있어야 한다." } }, required: ["role"] } }
+      : tool,
+  ),
+  { name: "request_publication", description: "자체 리뷰를 통과한 변경 작업의 ref로 초안 PR을 현관에 부탁한다. 내도 되는지는 감독이 장부의 기록으로 정한다.", inputSchema: ref },
+];
 export type ToolName = (typeof TOOLS)[number]["name"];
-export const TOOL_NAMES: readonly string[] = TOOLS.map((tool) => tool.name);
+// 제어가 감독에 나르는 이름. 제어는 본체가 무엇을 켰는지 모르므로 가장 넓은 목록이다. 끈 본체의 연결기는 자기 목록에 없는 이름을 제어에 넘기지 않는다.
+export const TOOL_NAMES: readonly string[] = PUBLISH_TOOLS.map((tool) => tool.name);
 
 // 모델에게 도구 오류로 돌려주는 이름. 모델(과 사람)이 다음 행동을 가를 수 있게 원인마다 다르다.
 export const TOOL_ERRORS = [

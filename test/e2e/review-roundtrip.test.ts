@@ -1,6 +1,6 @@
 // 자체 리뷰 부탁 한 바퀴의 종단 시험: 작성이 낸 변경을 같은 입력의 start_worker {role, ref}로 맡긴다 → 접수, 배정, 묶음을 붙인 시작 → 실제 리뷰 실행기(상호 TLS)가
 // 질문, 묶음, 자격을 받아 띄움 → worker_result의 판정. 가짜는 author-roundtrip.test.ts와 같고 리뷰 프로그램(fake-review.ts)을 더한다. 역할 표가 비워 둔 방식은
-// 이 시험의 조립에서만 연다.
+// 이 시험의 조립에서만 연다. 통과한 변경의 게시(request_publication)도 여기서 본다: 두 영수증을 만드는 길이 같다.
 import { afterEach, expect, test } from "bun:test";
 import { createPublicKey } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -102,15 +102,15 @@ function workerExecutor(w: World, port: number, { store, key }: Awaited<ReturnTy
   return { launcher, file: (name: string) => new Uint8Array(readFileSync(join(cwd, name))), received: () => readFileSync(join(cwd, "received-request.bin"), "utf8"), credential: () => readFileSync(join(cwd, "received-credential.txt"), "utf8") };
 }
 
-async function scene(admitted: boolean) {
-  const w = world();
+async function scene(admitted: boolean, { reviews = true, changes }: { readonly reviews?: boolean; readonly changes?: "publish" } = {}) {
+  const w = world(undefined, changes);
   w.repositories[SMOKE.repository] = PINNED;
   const storeId = await firstBoot(w);
   const [diagnosis, author, reviewer] = [await identity(), await identity(), await identity()];
   const row = (who: typeof author) => ({ storeId: who.store.storageId, publicKeyRaw: who.key.raw });
   const relay = proxy();
   const port = await relay.listening;
-  const sup = await supervisor(w, storeId, { settings: DIAGNOSIS, worker: row(diagnosis), author: { settings: AUTHOR, worker: row(author) }, review: { settings: REVIEW, worker: row(reviewer), admitted } });
+  const sup = await supervisor(w, storeId, { settings: DIAGNOSIS, worker: row(diagnosis), author: { settings: AUTHOR, worker: row(author) }, ...(reviews ? { review: { settings: REVIEW, worker: row(reviewer), admitted } } : {}) });
   relay.target.port = sup.port;
   const [writing, reviewing] = [workerExecutor(w, port, author, AUTHORING), workerExecutor(w, port, reviewer, REVIEWING)];
   bodyInit(w);
@@ -126,11 +126,12 @@ async function scene(admitted: boolean) {
     if (!read.known) throw new Error("실행");
     return read.value;
   };
-  return { w, sup, writing, reviewing, said, runs, answers: (name: string) => modelResults(w).filter((r) => r.name === name).map(textOf) };
+  const published = () => sup.front.received.all().filter((e) => e.header.action === "publication_candidate");
+  return { w, sup, writing, reviewing, said, runs, published, answers: (name: string) => modelResults(w).filter((r) => r.name === name).map(textOf) };
 }
 
 test("작성이 낸 묶음이 바이트까지 그대로 리뷰어에게 가고, 그 묶음의 판정과 지적의 수만 돌아온다. 한도로 끝난 리뷰도 다음 부탁의 자리를 막지 않는다", async () => {
-  const s = await scene(true);
+  const s = await scene(true, { changes: "publish" });
   const reads = s.sup.credentialReads.length;
   const input = await s.sup.front.submit([ask("README의 인사말을 고친다"), RESULT, ASK_REVIEW, RESULT, SAY]);
   expect(await s.said(input.jobId)).toBe("답: ok");
@@ -156,8 +157,53 @@ test("작성이 낸 묶음이 바이트까지 그대로 리뷰어에게 가고, 
 }, 120_000);
 
 test("역할 표가 방식을 비워 둔 지금은 켜도 접수가 거절하고 리뷰 실행을 만들지 않는다", async () => {
-  const s = await scene(false);
+  const s = await scene(false, { changes: "publish" });
   const input = await s.sup.front.submit([ask("README의 인사말을 고친다"), RESULT, ASK_REVIEW, SAY]);
   expect(await s.said(input.jobId)).toBe("답: account_not_allowed");
   expect([s.runs().map((run) => run.role).filter((role) => role === "pr_review"), s.sup.ledger.listWaitingToolRequests(), s.reviewing.launcher.spawned]).toEqual([[], { known: true, value: [] }, 0]);
+}, 120_000);
+
+const PUBLISH = ["request_publication", { ref: "$first" }];
+const linked = (s: Awaited<ReturnType<typeof scene>>) => s.sup.log.all().filter((e) => e.event === "publication_tool").map((e) => e.fields);
+
+test("두 영수증이 같은 묶음에 있는 변경만 후보 하나로 나가고, 같은 부름을 다시 해도 하나다. 리뷰가 없거나 통과가 아니거나 다른 묶음의 것이거나 검증이 없으면 까닭만 돌아온다", async () => {
+  const s = await scene(true, { changes: "publish" });
+  expect(linked(s)).toEqual([{ linked: true }]);
+  const refused = async (calls: unknown[][]) => {
+    const input = await s.sup.front.submit([...calls, SAY]);
+    await s.said(input.jobId);
+    expect(s.published()).toEqual([]);
+    return s.answers("request_publication").at(-1);
+  };
+  const no = (reason: string, field: string | null = null) => ({ outcome: "refused", tool: "request_publication", reason, field, detail: expect.anything() });
+  // 리뷰를 맡기지 않은 변경. 승인했다는 칸은 받지 않는다.
+  expect(await refused([ask("통과할 인사말"), RESULT, ["request_publication", { ref: "$first", approved: true }]])).toEqual({ ...no("unknown_field", "approved"), detail: null });
+  expect(await refused([ask("통과할 인사말"), RESULT, PUBLISH])).toEqual({ ...no("review_missing"), detail: null });
+  expect(await refused([ask("고칠 점이 있는 인사말"), RESULT, ASK_REVIEW, RESULT, PUBLISH])).toMatchObject({ outcome: "refused", reason: "changes_requested" });
+  expect(await refused([ask("다른 묶음의 영수증"), RESULT, ASK_REVIEW, RESULT, PUBLISH])).toMatchObject({ outcome: "refused", reason: "review_rejected" });
+  expect(await refused([ask("실패하는 부탁"), RESULT, PUBLISH])).toMatchObject({ outcome: "refused", reason: "not_changed" });
+
+  const input = await s.sup.front.submit([ask("통과할 인사말"), RESULT, ASK_REVIEW, RESULT, PUBLISH, PUBLISH, SAY]);
+  expect(await s.said(input.jobId)).toBe("답: ok");
+  const bundle = s.writing.file("bundle.bin");
+  const ours = s.runs().filter((run) => run.role === "code_author");
+  expect(s.published().map((e) => e.body)).toEqual([expect.objectContaining({ kind: "pull_request", candidate_digest: sha256(bundle), run_id: ours.at(-1)!.runId, input_job_id: input.jobId })]);
+  expect(s.answers("request_publication").slice(-2)).toEqual([1, 2].map(() => expect.objectContaining({ outcome: "ok", delivery: "pending" })));
+  expect(Buffer.compare(await s.sup.front.bytesIn(s.published()[0]!), bundle)).toBe(0);
+}, 180_000);
+
+test("자체 리뷰를 켜지 않은 감독은 게시 도구를 모르는 도구로 거절하고 후보를 내지 않는다", async () => {
+  const s = await scene(false, { reviews: false, changes: "publish" });
+  const input = await s.sup.front.submit([ask("통과할 인사말"), RESULT, PUBLISH, SAY]);
+  await s.said(input.jobId);
+  expect([linked(s), s.published(), s.answers("request_publication")]).toEqual([[], [], [expect.objectContaining({ reason: "unknown_tool" })]]);
+}, 120_000);
+
+test("감독만 켜고 본체를 켜지 않으면 자체 리뷰의 부탁과 게시 도구를 연결기가 거절하고 리뷰 실행이 생기지 않는다", async () => {
+  const s = await scene(true);
+  const input = await s.sup.front.submit([ask("통과할 인사말"), RESULT, ASK_REVIEW, PUBLISH, SAY]);
+  await s.said(input.jobId);
+  const errors = (name: string) => modelResults(s.w).filter((r) => r.name === name).map((r) => r.answer?.error?.message);
+  expect([linked(s), s.published(), errors("start_worker"), errors("request_publication")]).toEqual([[{ linked: true }], [], [undefined, "unknown tool"], ["unknown tool"]]);
+  expect([s.runs().filter((run) => run.role === "pr_review"), s.reviewing.launcher.spawned]).toEqual([[], 0]);
 }, 120_000);
