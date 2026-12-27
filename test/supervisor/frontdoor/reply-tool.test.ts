@@ -12,6 +12,7 @@ import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontd
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
 import { CLOSED_REPLY_SESSION, createRequestReply, REPLY_WITHHELD_NOTICE, type ReplyCallContext, type ReplySession, type ReplySessionPort, type ReplyStop, type ReplyToolRefusal } from "../../../src/supervisor/frontdoor/reply-tool.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
+import { refusesFailureField } from "../../../src/session/turn-report.ts";
 import { digest, id, must, NOW, open, ready, tempDir, tempPath } from "../../ledger/helpers.ts";
 import { type ScanResult, scanText } from "../../../src/secret-scan/scan.ts";
 import * as plants from "../../secret-scan/plants.ts";
@@ -158,6 +159,10 @@ test("인자 꼴 밖(텍스트 하나 밖의 칸, 텍스트가 아님, 빈 글, 
   for (const [args, reason, field] of cases) {
     expect({ args: typeof args, answer: (await w.tool.call({}, args)).answer }).toEqual({ args: typeof args, answer: { outcome: "refused", tool: "request_reply", reason, field } });
   }
+  // 까닭 칸을 떼지 않는 감독의 거절이다. 세션 실행기는 이 거절만 보고 칸 없이 다시 낸다.
+  const withField = (await w.tool.call({}, { text: "답", turn_failure: "rate_limit" })).answer;
+  const refusals = [withField, ...(await Promise.all(cases.map(async ([args]) => (await w.tool.call({}, args)).answer)))];
+  expect(refusals.map((answer) => refusesFailureField(JSON.stringify(answer)))).toEqual([true, ...cases.map(() => false)]);
   expect(w.calls).toEqual([]);
   expect(w.sent).toEqual([]);
 });

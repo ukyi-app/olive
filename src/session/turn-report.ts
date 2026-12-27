@@ -10,10 +10,20 @@ import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 export const TURN_REPORT = "turn_report";
 // 감독이 답 글(request_reply)의 인자에서 실패한 턴의 까닭으로 읽는 칸. 연결기는 모델의 호출에 이 칸이 있으면 거절한다. 감독은 이 폴더를 가져오지
 // 않아 같은 이름을 src/supervisor/runtime/reply-tool-wiring.ts에 따로 둔다(tool-calls-loopback.test.ts가 대조한다).
-// 함정: 이 칸을 모르는 감독은 글까지 게시 전에 거절하고, 그 거절이 제어에 닿기 전에 연결이 끊기면 사람이 받는 글이 없다. 그런 감독에 붙을 수 있는
-// 연결기는 실패를 알리는 글에 이 칸을 싣지 않는다.
+// 함정: 이 칸을 모르는 감독은 글까지 게시 전에 거절한다. 제어가 그 거절을 받으면 칸 없이 한 번 더 내지만(runtime.ts의 reply), 거절이 제어에 닿기 전에
+// 연결이 끊기면 사람이 받는 글이 없다. 그래서 감독을 먼저 올리고 나중에 되돌린다(README "본체와 제어의 판을 함께 올리고 함께 되돌린다").
 export const TURN_FAILURE_FIELD = "turn_failure";
 export type StopFailure = (typeof STOP_FAILURE_ERRORS)[number];
+
+// 실패를 알리는 고정 글 하나의 인자. 연결기와 제어의 모든 고정 글이 이것을 지난다. 까닭을 모르거나 이미 실은 실패면 unknown을 싣는다: 감독은 unknown으로
+// 계정 상태를 바꾸지 않고, 칸을 빼면 모델이 쓴 답과 가를 수 없다.
+export const noticeArgs = (text: string, failure: StopFailure): Uint8Array => new TextEncoder().encode(JSON.stringify({ text, [TURN_FAILURE_FIELD]: failure }));
+
+// 감독이 까닭 칸을 몰라 글을 게시 전에 거절한 답인가.
+export function refusesFailureField(answer: string): boolean {
+  const { outcome, reason, field } = (JSON.parse(answer) ?? {}) as { outcome?: unknown; reason?: unknown; field?: unknown };
+  return outcome === "refused" && reason === "unknown_field" && field === TURN_FAILURE_FIELD;
+}
 
 // 같은 세션이 다음 말을 받아도 되는 까닭. 서버 쪽의 일시 오류로 확인된 이름만 둔다: 사용 한도로 거절된 턴 뒤에는 화면에 선택 메뉴가 열릴 수 있고, 그때
 // 넣은 글자는 메뉴 조작이 되며 선택지에 유료 크레딧으로 바꾸기가 있다. 여기 없는 이름과 새 이름의 세션에는 아무것도 넣지 않는다.

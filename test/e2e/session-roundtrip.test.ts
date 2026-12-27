@@ -300,7 +300,7 @@ test("사용 한도: 그 세션에 더 넣지 않고 새 세션도 바로 열지
 
 for (const accountRecord of [false, true]) test(`턴의 까닭(계정에 적기 ${accountRecord ? "켬" : "끔"}): 까닭 칸이 든 답 글이 오면 감독의 기록에 실행 ID와 이름 한 줄이 남고 글은 그대로 한 번 나간다`, async () => {
   const s = await podSession(accountRecord ? { accountRecord } : {});
-  // 연결기는 이 칸을 싣지 않으므로 도구 소켓에 직접 넣는다. 턴의 시작만 알려 그 말에 아직 답이 없게 둔다.
+  // 턴을 끝내지 않고 까닭만 보내려고 도구 소켓에 직접 넣는다. 턴의 시작만 알려 그 말에 아직 답이 없게 둔다.
   const input = await s.sup.front.submit([["turn_start", { prompt_id: "direct" }]]);
   await s.sup.log.next((e) => e.event === "session_receipt" && e.fields.inputJobId === input.jobId && e.fields.kind === "applied", "입력의 반영");
   const [run] = await readdir(s.w.dirs.relay);
@@ -326,6 +326,31 @@ for (const accountRecord of [false, true]) test(`턴의 까닭(계정에 적기 
   await until(() => fields("beat").length > beats + 5, "답 뒤의 박자");
   const after = s.sup.ledger.peekAccounts();
   expect(after.known && after.value.states.map((row) => row.block?.state)).toEqual(accountRecord ? ["limited"] : []);
+}, 60_000);
+
+for (const [who, turn] of [
+  ["연결기", failedTurn("rate_limit")],
+  // 답을 다 한 뒤 실패해 그 말에는 실패 글이 없다. 까닭은 제어가 다음 말의 글에 싣는다.
+  ["제어", [["turn_start", { prompt_id: "told" }], ["request_reply", { text: "답" }], ["turn_end", { event: "StopFailure", prompt_id: "told", error: "rate_limit" }]]],
+] as const) test(`턴의 까닭: ${who}의 글이 실은 한도가 계정에 한 번 적히고, 그 뒤에 온 말의 글은 그 한도를 다시 적지 않는다`, async () => {
+  const s = await podSession({ accountRecord: true });
+  const fields = (event: string) => s.sup.log.all().filter((e) => e.event === event).map((e) => e.fields);
+  await s.say(turn as unknown[][]);
+  const limited = () => {
+    const accounts = s.sup.ledger.peekAccounts();
+    return accounts.known ? accounts.value.states.map((row) => [row.block?.state, row.cause, row.failedAt]) : null;
+  };
+  const waiting = [await s.say(goodTurn("하나"))];
+  await until(() => fields("account_record").some((f) => f.outcome === "recorded"), "계정에 적은 기록");
+  const first = limited();
+  expect(first).toEqual([["limited", "rate_limit", expect.any(Number)]]);
+  waiting.push(await s.say(goodTurn("둘")));
+  for (const input of waiting) expect(input.text).toStartWith("지금은 답할 수 없어요. 모델 사용이 제한돼 있어요.");
+  const expected = who === "연결기" ? ["rate_limit", "unknown", "unknown"] : ["rate_limit", "unknown"];
+  await until(() => fields("account_record").length === expected.length, "나머지 글의 기록");
+  expect(fields("turn_failure").map((f) => f.error)).toEqual(expected);
+  expect(fields("account_record").map((f) => f.outcome)).toEqual(expected.map((error) => (error === "unknown" ? "no_state" : "recorded")));
+  expect(limited()).toEqual(first);
 }, 60_000);
 
 test("맡긴 뒤 실패한 턴: 시작을 알린 말에 결과를 전하지 못한다는 글이 하나 더 나가고, 맡긴 일을 거두고 답까지 한 말에는 더 나가지 않는다", async () => {
