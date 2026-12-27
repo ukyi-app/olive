@@ -380,6 +380,11 @@ describe("계정 바꾸기를 켠 감독", () => {
     must(ledger.recordAccountFailure({ runId: run.runId, cause: "usage_limit_reached", block: { state: "limited", recheckAt }, failedAt: at, now: at }));
     must(ledger.recordStopInstruction({ runId: run.runId, requestId: id(), action: "task_cancel", stopGeneration: 0, now: at }));
   }
+  function asked({ opened, wall }: Pick<World, "opened" | "wall">): string {
+    const owner = id();
+    must(opened!.enqueueInput({ requestId: owner, source: "admin-dm", sourceRef: { ref: `inbox/${owner}`, expiresAt: wall + 3_600_000 }, receivedAt: wall }));
+    return owner;
+  }
   function ask1(w: World): void {
     const { owner, dedupeKey, role, purpose, sourceRef, inputDigest } = TEST_T1_REQUEST;
     must(w.opened!.enqueueInput({ requestId: owner, source: "admin-dm", sourceRef: { ref: sourceRef, expiresAt: w.wall + 3_600_000 }, receivedAt: w.wall }));
@@ -461,8 +466,10 @@ describe("계정 바꾸기를 켠 감독", () => {
     expect(await running.stop()).toBe(0);
   });
 
-  test("한도로 끝난 결과가 확정된 바로 그 박자에는 배정하지 않고, 그 한도를 적은 다음 박자에 다음 계정으로 배정한다", async () => {
-    const s = supervisor(DOC, ON);
+  // 보관소를 꺼내 쥔 감독. ledgerPath를 주면 앞의 감독이 쓰던 장부를 잇는다.
+  async function diagnosing(over: Partial<World["settings"]> = {}, wall?: number) {
+    const s = supervisor(DOC, { ...ON, ...over });
+    if (wall !== undefined) s.w.wall = wall;
     let backend: ResultBackend | null = null;
     const { createResultBackend } = s.w.deps;
     s.w.deps = { ...s.w.deps, createResultBackend: (options) => {
@@ -472,25 +479,78 @@ describe("계정 바꾸기를 켠 감독", () => {
     } };
     const running = await started(s.w);
     await restored(s.w);
-    const ledger = s.w.opened!;
-    const now = s.w.wall;
-    const owner = id();
-    must(ledger.enqueueInput({ requestId: owner, source: "admin-dm", sourceRef: { ref: `inbox/${owner}`, expiresAt: now + 3_600_000 }, receivedAt: now }));
-    const { run } = must(ledger.admitRun(worker({ inputRequestId: owner, executorId: "executor/diagnosis/0/store-a", credential: { ...FIXED, revision: "rev-a", digest: digest("cred") }, now, deadlineAt: now + 600_000 })));
-    const { runId } = run;
-    const requestId = id();
-    must(ledger.startRun({ runId, requestId, stopGeneration: 0, now }));
-    must(ledger.applyReceipt({ action: "receipt_accepted", instruction: "task_start", receiptId: id(), runId, instructionRequestId: requestId, bodyDigest: digest("accepted"), now }, from(run)));
-    must(ledger.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId, exit: "completed", bodyDigest: digest("stopped"), now }, from(run)));
-    const result: Result = { role: "diagnosis", outcome: "failed", summary: "모델이 답하지 못했다", items: [failureItem({ cause: "usage_limit_reached", opensAt: null })!], refs: [] };
-    const stored = storeResult(backend!, { runId, owner, digest: resultDigest(result), body: resultBody(result), now });
-    if (stored.status !== "stored") throw new Error(stored.status);
-    must(ledger.recordReport({ reportId: id(), action: "report_result", runId, bodyDigest: digest("report"), storedRef: stored.ref, resultDigest: resultDigest(result), signal: null, now }, from(run)));
-    s.w.captured.lines!.ports.results.onStored?.(runId, resultDigest(result), result);
+    // 고정 계정으로 돈 진단이 그 까닭으로 끝나고 결과까지 받았다. 확정은 다음 박자가 한다.
+    const ends = (cause: Parameters<typeof failureItem>[0]["cause"]): void => {
+      const ledger = s.w.opened!;
+      const now = s.w.wall;
+      const owner = asked(s.w);
+      const { run } = must(ledger.admitRun(worker({ inputRequestId: owner, executorId: "executor/diagnosis/0/store-a", credential: { ...FIXED, revision: "rev-a", digest: digest("cred") }, now, deadlineAt: now + 600_000 })));
+      const { runId } = run;
+      const requestId = id();
+      must(ledger.startRun({ runId, requestId, stopGeneration: 0, now }));
+      must(ledger.applyReceipt({ action: "receipt_accepted", instruction: "task_start", receiptId: id(), runId, instructionRequestId: requestId, bodyDigest: digest("accepted"), now }, from(run)));
+      must(ledger.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId, exit: "completed", bodyDigest: digest("stopped"), now }, from(run)));
+      const result: Result = { role: "diagnosis", outcome: "failed", summary: "모델이 답하지 못했다", items: [failureItem({ cause, opensAt: null })!], refs: [] };
+      const stored = storeResult(backend!, { runId, owner, digest: resultDigest(result), body: resultBody(result), now });
+      if (stored.status !== "stored") throw new Error(stored.status);
+      must(ledger.recordReport({ reportId: id(), action: "report_result", runId, bodyDigest: digest("report"), storedRef: stored.ref, resultDigest: resultDigest(result), signal: null, now }, from(run)));
+      s.w.captured.lines!.ports.results.onStored?.(runId, resultDigest(result), result);
+    };
+    return { ...s, running, ends };
+  }
+
+  test("한도로 끝난 결과가 확정된 바로 그 박자에는 배정하지 않고, 그 한도를 적은 다음 박자에 다음 계정으로 배정한다. 적다가 몇 번 실패해도 적힐 때까지 기다린다", async () => {
+    for (const faults of [0, 3]) {
+      const s = await diagnosing();
+      const ledger = s.w.opened!;
+      const record = ledger.recordAccountFailure.bind(ledger);
+      let left = faults;
+      ledger.recordAccountFailure = (...args) => (left > 0 ? (left -= 1, { ok: false, reason: "ledger_unwritable" }) : record(...args));
+      s.ends("usage_limit_reached");
+      ask1(s.w);
+      await pass(s.w, 1_000);
+      expect([faults, left, live(s.w), held(s.w)]).toEqual([faults, 0, [["acct-a", "rev-a"], ["acct-b", "rev-b"]], ["failure_unrecorded"]]);
+      expect(await s.running.stop()).toBe(0);
+    }
+  });
+
+  test("시작 기한이 지난 채 줄에 남은 확인 실행은 자리를 쥐지 않는다: 새 부탁이 그 계정의 확인을 맡아 배정된다", async () => {
+    let stale = "";
+    const s = await on(DOC, (ledger, at) => {
+      limited(ledger, "acct-a", at, at + MINUTE);
+      const credential = { ...FIXED, revision: "rev-old", digest: digest("cred") };
+      stale = must(ledger.admitRun(worker({ inputRequestId: asked({ opened: ledger, wall: at }), credential, now: at, deadlineAt: at + 2 * MINUTE }))).run.runId;
+    });
+    s.w.wall += 3 * MINUTE;
     ask1(s.w);
     await pass(s.w, 1_000);
-    expect([live(s.w), held(s.w)]).toEqual([[["acct-a", "rev-a"], ["acct-b", "rev-b"]], ["failure_unrecorded"]]);
-    expect(await running.stop()).toBe(0);
+    expect([live(s.w), held(s.w)]).toEqual([[["acct-a", "rev-old"], ["acct-a", "rev-a"]], []]);
+    expect(s.w.opened!.getRun(stale)).toMatchObject({ value: { state: "queued" } });
+    expect(await s.running.stop()).toBe(0);
+  });
+
+  test("다시 뜨며 시계가 물러난 뒤의 거절은 그전에 고른 계정이 넘지 못한다. 고른 때가 지나도 기다리고, 관리자가 새로 고르면 나간다", async () => {
+    const first = await on(DOC, () => {});
+    const picked = first.w.wall;
+    must(first.w.opened!.setAccountPick({ seat: "diagnosis", account: "acct-b", method: "subscription", pickedAt: picked, until: picked + 60 * MINUTE, now: picked }));
+    expect(await first.running.stop()).toBe(0);
+
+    const s = await diagnosing({ ledgerPath: first.w.ledgerPath }, picked - 2 * MINUTE);
+    s.ends("access_policy");
+    await pass(s.w, 1_000);
+    s.w.wall = picked + MINUTE;
+    ask1(s.w);
+    await pass(s.w, 1_000);
+    expect([live(s.w), held(s.w)]).toEqual([[["acct-a", "rev-a"]], ["account_waiting"]]);
+    const d = door(s.running);
+    try {
+      expect(await d.run("account-use", "acct-b", "subscription", "diagnosis")).toMatchObject({ code: 0, out: { effect: "used" } });
+    } finally {
+      d.stop();
+    }
+    await pass(s.w, 1_000);
+    expect(live(s.w)).toEqual([["acct-a", "rev-a"], ["acct-b", "rev-b"]]);
+    expect(await s.running.stop()).toBe(0);
   });
 
   test("계정 상태를 읽지 못하는 동안은 고정 계정으로도 배정하지 않는다. 읽히면 배정한다", async () => {

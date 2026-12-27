@@ -362,13 +362,18 @@ function against(at: number, settledAt: number | null, now: number, tie: "newer"
 const until = (block: AccountBlock | null): number => (block === null ? 0 : "recheckAt" in block ? block.recheckAt : Number.POSITIVE_INFINITY);
 
 // 앞뒤를 가르지 못하는 실패는 버리지 않고 적는다. 잘못 막은 계정은 관리자가 다시 풀지만, 버린 잠금은 아무도 모른다.
-export function recordFailure(db: Database, run: RunAccount, { cause, block, failedAt, now }: AccountFailureInput): AccountFailureOutcome {
+// pickIsOlder면 그 역할의 수동 선택은 때가 어떻게 찍혔든 이 거절보다 먼저 고른 것이다. 고른 때를 거절의 때로 낮춰 그 선택이 거절을 넘지 못하게 한다.
+export function recordFailure(db: Database, run: RunAccount, { cause, block, failedAt, now }: AccountFailureInput, pickIsOlder = false): AccountFailureOutcome {
   if (block.state === "waiting") {
     const row = db.query("SELECT * FROM account_refusals WHERE account = ? AND method = ? AND seat = ?").get(run.account, run.method, run.seat) as RefusalRow | null;
     const before = row === null ? null : refusalOf(row);
     const place = against(failedAt, before?.releasedAt ?? null, now);
-    if (place === "older" || (before !== null && before.releasedAt === null && failedAt <= before.block.since)) return "settled";
+    const known = before !== null && before.releasedAt === null && failedAt <= before.block.since;
+    // 같은 실행의 거절은 되풀이다. 그 거절 뒤에 고른 선택을 낮추면 안 된다.
+    if (place === "older" || (known && (!pickIsOlder || row?.run_id === run.runId))) return "settled";
     past(failedAt, now, "failedAt");
+    if (pickIsOlder) db.query("UPDATE account_picks SET picked_at = ? WHERE seat = ? AND picked_at > ?").run(failedAt, run.seat, failedAt);
+    if (known) return "settled";
     db.query(
       `INSERT INTO account_refusals (account, method, seat, cause, run_id, refused_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (account, method, seat) DO UPDATE SET cause = excluded.cause, run_id = excluded.run_id, refused_at = excluded.refused_at, released_at = NULL`,

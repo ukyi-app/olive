@@ -40,7 +40,7 @@ import { type AccountRecorder, createAccountRecorder } from "../accounts/record.
 import { ACCOUNT_REGISTRY_LIMITS, type AccountRegistry, accountRegistry, fixedRegistry } from "../accounts/registry.ts";
 import { createAccountSelect, switchesAccount, switchRefusal } from "../accounts/select.ts";
 import { roleCredentialPort } from "../dispatch/role-credential.ts";
-import { type AssignLoopPolicy, assignAndStartTick, type CandidateSource, candidateName, type FactSource, mismatchedWorkers, type TickResult, type WithheldSource } from "../dispatch/assign-loop.ts";
+import { type AssignLoopPolicy, assignAndStartTick, type CandidateSource, candidateName, type FactSource, mismatchedWorkers, startableRuns, type TickResult, type WithheldSource } from "../dispatch/assign-loop.ts";
 import type { CancelDelivery } from "../dispatch/cancel.ts";
 import { lifeTick } from "../dispatch/life-loop.ts";
 import { linkLossTick } from "../dispatch/link-loss.ts";
@@ -758,11 +758,11 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   }
   // 정리를 부르는 곳은 주기(loop)다. 여기서 만드는 까닭은 장부에 아직 아무것도 적지 않은 때의 마지막 시각을 읽어야 하기 때문이다.
   const sweeps = createStoreSweeps({ ledger, backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }), clock: shared, monoNow: deps.monoNow, log });
-  const accountRecorder: AccountRecorder | null = settings.accountRecord === true ? createAccountRecorder({ ledger, backend: backend.backend, clock: shared, callsOpen: (now) => toolCalls?.unfinished(now) ?? false, log }) : null;
+  const accountRecorder: AccountRecorder | null = settings.accountRecord === true ? createAccountRecorder({ ledger, backend: backend.backend, clock: shared, callsOpen: (now) => toolCalls?.unfinished(now) ?? false, switching: settings.accountSwitching === true, log }) : null;
   // 배정 박자에만 넘긴다. 부탁의 접수는 assignPolicy의 고정 계정으로 본다: 고른 계정으로 보면 모두 막힌 동안의 부탁을 기다리지 않고 거절한다.
   const loopPolicy: AssignLoopPolicy =
     settings.accountSwitching === true && accountRecorder !== null
-      ? { ...assignPolicy, selectAccount: createAccountSelect({ ledger, registry: registeredAccounts, clock: shared, failurePending: accountRecorder.awaitFailures, fixed: make.selectAccount }) }
+      ? { ...assignPolicy, selectAccount: createAccountSelect({ ledger, registry: registeredAccounts, clock: shared, failurePending: accountRecorder.awaitFailures, startable: (now) => startableRuns(ledger, assignPolicy, now), fixed: make.selectAccount }) }
       : assignPolicy;
   // 서버는 아래에서 시작한다. 복원 포트 둘(이웃, 점유)은 2단계에서만 서버를 읽고, 2단계는 서버가 선 뒤의 주기에서만 부른다.
   let server: ConnectionServer | null = null;

@@ -4,6 +4,8 @@ import { expect, test } from "bun:test";
 import { type Result, resultDigest, type Role, STOP_FAILURE_ERRORS } from "../../../src/contract/v1/index.ts";
 import { failureItem } from "../../../src/diagnosis/failure.ts";
 import { ACCOUNT_SEATS, type AccountMethod, type Ledger } from "../../../src/ledger/index.ts";
+import { fixedRegistry } from "../../../src/supervisor/accounts/registry.ts";
+import { nextAccount } from "../../../src/supervisor/accounts/select.ts";
 import { type AccountRecordNote, CALLS_MAX, createAccountRecorder, HELD_MAX, HOLD_MAX_MS, WAITING_MAX } from "../../../src/supervisor/accounts/record.ts";
 import type { ClockReading } from "../../../src/supervisor/runtime/shared-clock.ts";
 import type { ToolCallFacts } from "../../../src/supervisor/dispatch/tool-calls.ts";
@@ -27,7 +29,8 @@ function memoryBackend(): ResultBackend {
   } as unknown as ResultBackend;
 }
 
-function world(faults: { at?: (point: string) => void } = {}, backend = memoryBackend()) {
+// switching은 적힌 상태로 배정의 계정을 고르는 감독이다. path를 주면 앞의 감독이 쓰던 장부를 잇는다.
+function world(faults: { at?: (point: string) => void } = {}, backend = memoryBackend(), { switching = false, path = tempPath() } = {}) {
   // ledger는 장부의 시계다. 시작 지시의 때가 된다.
   const time: { clock: ClockReading; callsOpen: boolean; ledger: number } = { clock: { state: "ok", at: LATER }, callsOpen: false, ledger: NOW };
   // 장부를 읽은 수와 계정 줄을 커밋하려 한 수.
@@ -37,9 +40,9 @@ function world(faults: { at?: (point: string) => void } = {}, backend = memoryBa
     if (point.startsWith("account_")) used.writes += 1;
     faults.at?.(point);
   };
-  const ledger = ready(open(tempPath(), { clock: () => time.ledger, faults: { at } }));
+  const ledger = ready(open(path, { clock: () => time.ledger, faults: { at } }));
   const notes: AccountRecordNote[] = [];
-  const recorder = createAccountRecorder({ ledger, backend, clock: { peek: () => time.clock }, callsOpen: () => time.callsOpen, log: (_event, fields) => void notes.push(fields) });
+  const recorder = createAccountRecorder({ ledger, backend, clock: { peek: () => time.clock }, callsOpen: () => time.callsOpen, switching, log: (_event, fields) => void notes.push(fields) });
   return { ledger, backend, time, notes, recorder, used };
 }
 type World = ReturnType<typeof world>;
@@ -209,7 +212,7 @@ test("장부나 기록이 던져도 tick은 던지지 않는다", () => {
     throw new Error("원문이 든 오류");
   };
   const notes: AccountRecordNote[] = [];
-  const ports = { ledger: { peekAccountRun: thrower, peekAccounts: thrower, peekInputReceivedAt: thrower, recordAccountFailure: thrower, recordAccountSuccess: thrower }, backend: memoryBackend(), clock: { peek: () => ({ state: "ok", at: NOW }) as const }, callsOpen: () => false };
+  const ports = { ledger: { peekAccountRun: thrower, peekAccounts: thrower, peekInputReceivedAt: thrower, recordAccountFailure: thrower, recordAccountSuccess: thrower }, backend: memoryBackend(), clock: { peek: () => ({ state: "ok", at: NOW }) as const }, callsOpen: () => false, switching: false };
   const runId = id();
   for (const log of [(_event: string, fields: AccountRecordNote) => void notes.push(fields), thrower]) {
     const recorder = createAccountRecorder({ ...ports, log });
@@ -513,4 +516,138 @@ test("받았지만 확정되지 않은 실패는 배정을 기다리게 하지 �
   const result: Result = { role: "diagnosis", outcome: "failed", summary: "모델이 답하지 못했다", items: failing("usage_limit_reached"), refs: [] };
   w.recorder.resultStored(run.runId, resultDigest(result), result);
   expect(w.recorder.awaitFailures()).toBe(false);
+});
+
+const sqliteFault = (armed: { point: string | null }, code = "SQLITE_IOERR") => ({ at: (point: string) => { if (point === armed.point) throw Object.assign(new Error("disk I/O error"), { code }); } });
+// 켜고 끌 수 있는 읽기 고장. 실제 보관소의 입출력 오류가 내는 답이다.
+function flaky(fault: { on: boolean }): ResultBackend {
+  const inner = memoryBackend();
+  return { ...inner, read: (key: string) => (fault.on ? { status: "unknown" } : inner.read(key)) } as unknown as ResultBackend;
+}
+
+test("배정을 정하는 감독은 잠깐 적지 못한 실패를 쥐고 적힐 때까지 배정을 기다리게 한다. 기록은 한 줄이고 실패의 때는 처음 그대로다", () => {
+  for (const [name, reason] of [["account_failure:before_commit", "ledger_unwritable"], ["read", "ledger_unread"], ["file", "result_unknown"]] as const) {
+    const armed: { point: string | null } = { point: null };
+    const disk = { on: false };
+    const w = world(sqliteFault(armed), flaky(disk), { switching: true });
+    const runId = settled(w, failing("access_policy"), { receive: name !== "file" });
+    w.recorder.resultSettled(runId);
+    armed.point = name;
+    disk.on = name === "file";
+    for (let i = 0; i < 3; i += 1) {
+      w.recorder.tick();
+      expect([name, w.recorder.awaitFailures()]).toEqual([name, true]);
+    }
+    const cause = name === "account_failure:before_commit" ? "access_policy" : null;
+    expect([name, w.notes]).toEqual([name, [{ runId, source: "result", outcome: "retrying", cause, reason }]]);
+    armed.point = null;
+    disk.on = false;
+    w.time.clock = { state: "ok", at: LATER + 1 };
+    w.recorder.tick();
+    expect([name, refusals(w.ledger).map((row) => row.block), w.recorder.awaitFailures(), w.notes.length]).toEqual([name, [{ state: "waiting", seat: "diagnosis", since: NOW }], false, 2]);
+  }
+});
+
+test("다시 적는 실패의 때는 첫 시도의 때를 넘지 않아, 그사이 관리자가 푼 잠금을 다시 걸지 않는다", () => {
+  for (const point of ["account_failure:before_commit", "read"]) {
+    const armed: { point: string | null } = { point: null };
+    const w = world(sqliteFault(armed), memoryBackend(), { switching: true });
+    // 받은 때가 앞날로 읽혀 지금으로 낮춰 적는 실패다.
+    w.recorder.resultSettled(settled(w, failing("subscription_auth_failed"), { storedAt: LATER + HOUR, receive: true }));
+    armed.point = point;
+    w.recorder.tick();
+    armed.point = null;
+    must(w.ledger.recordAccountFailure({ runId: sessionRun(w.ledger), cause: "subscription_auth_failed", block: { state: "locked" }, failedAt: LATER, now: LATER }));
+    must(w.ledger.releaseAccountLock({ account: ACCOUNT, method: "subscription", now: LATER + 1 }));
+    w.time.clock = { state: "ok", at: LATER + 2 };
+    w.recorder.tick();
+    expect([point, w.notes.at(-1)!.outcome, states(w.ledger).map((row) => row.block), w.recorder.awaitFailures()]).toEqual([point, "settled", [null], false]);
+  }
+});
+
+test("다시 해도 적히지 않는 실패는 한 번에 버려 배정을 멈추지 않는다. 읽지 못하는 결과 파일은 5분까지만 다시 읽고, 그동안 다른 실패를 막지 않는다", () => {
+  const cases: readonly (readonly [string, (w: World) => string])[] = [
+    ["unknown_run", () => id()],
+    ["reference_mismatch", (w) => settled(w, failing("subscription_auth_failed"), { method: "api_key", receive: true })],
+    ["result_absent", (w) => settled(w, failing("rate_limit"), { keep: false })],
+  ];
+  for (const [reason, prepare] of cases) {
+    const w = world({}, memoryBackend(), { switching: true });
+    w.recorder.resultSettled(prepare(w));
+    w.recorder.tick();
+    expect([w.notes.map((note) => [note.outcome, note.reason]), w.recorder.awaitFailures()]).toEqual([[["failed", reason]], false]);
+  }
+  // 깨진 줄은 확정을 기다리는 판정을 볼 때에도 배정을 붙잡지 않는다.
+  const armed: { point: string | null } = { point: null };
+  const broken = world(sqliteFault(armed, "SQLITE_CORRUPT"), memoryBackend(), { switching: true });
+  settled(broken, failing("rate_limit"), { receive: true });
+  armed.point = "read";
+  broken.recorder.awaitFailures();
+  broken.recorder.tick();
+  expect([broken.notes.map((note) => [note.outcome, note.reason]), broken.recorder.awaitFailures()]).toEqual([[["failed", "ledger_unread"]], false]);
+
+  const disk = { on: false };
+  const w = world({}, flaky(disk), { switching: true });
+  const [lost, other] = [settled(w, failing("rate_limit")), sessionRun(w.ledger)];
+  disk.on = true;
+  w.recorder.resultSettled(lost);
+  w.recorder.turnFailed({ runId: other, callId: id(), error: "rate_limit", receivedAt: NOW });
+  w.recorder.tick();
+  w.recorder.tick();
+  expect(w.notes.map((note) => [note.runId, note.outcome])).toEqual([[lost, "retrying"], [other, "recorded"]]);
+  w.time.clock = { state: "ok", at: LATER + HOLD_MAX_MS - 1 };
+  w.recorder.tick();
+  expect(w.recorder.awaitFailures()).toBe(true);
+  w.time.clock = { state: "ok", at: LATER + HOLD_MAX_MS };
+  w.recorder.tick();
+  expect([w.notes.slice(2).map((note) => [note.runId, note.outcome, note.reason]), w.recorder.awaitFailures()]).toEqual([[[lost, "failed", "result_unknown"]], false]);
+});
+
+// 본체의 턴이 정책으로 거절당했다.
+const refusedTurn = (w: World, receivedAt: number, runId = sessionRun(w.ledger)) => (w.recorder.turnFailed({ runId, callId: id(), error: "oauth_org_not_allowed", receivedAt }), runId);
+const pickB = (ledger: Ledger, at: number) => must(ledger.setAccountPick({ seat: "orchestrator", account: "acct-b", method: "subscription", pickedAt: at, until: at + HOUR, now: at }));
+const pickedAt = (w: World) => view(w.ledger).picks[0]!.manual.pickedAt;
+
+test("다시 뜨기 전에 고른 계정은 때가 거절보다 늦게 찍혔어도 그 거절을 넘지 못한다. 이번 감독이 거절 뒤에 받은 고르기만 넘는다", () => {
+  const picked = LATER + MINUTE;
+  const registry = { ...fixedRegistry(null), registered: [ACCOUNT, "acct-b"].map((account) => ({ account, method: "subscription" as const, enabled: true })), orders: { orchestrator: { credits: [], subscriptions: [ACCOUNT, "acct-b"] } } };
+  const next = (w: World, at: number) => {
+    const { choice } = nextAccount(registry, view(w.ledger), "orchestrator", at);
+    return choice.kind === "candidate" ? choice.candidate.account : choice.reason;
+  };
+  // recordedAt이 고른 때를 지난 것은 적기가 늦어진 것이다.
+  for (const [switching, recordedAt] of [[true, LATER], [true, picked + 1], [false, LATER]] as const) {
+    const path = tempPath();
+    const before = ready(open(path));
+    pickB(before, picked);
+    before.close();
+    const w = world({}, memoryBackend(), { switching, path });
+    refusedTurn(w, LATER);
+    w.time.clock = { state: "ok", at: recordedAt };
+    w.recorder.tick();
+    expect([switching, recordedAt, pickedAt(w), next(w, picked + 1)]).toEqual([switching, recordedAt, ...(switching ? [LATER, "account_waiting"] : [picked, "acct-b"])] as never);
+    if (!switching) continue;
+    // 받은 뒤 적기 전에 고른 것도 거절 뒤의 고르기다.
+    refusedTurn(w, picked + 2);
+    pickB(w.ledger, picked + 3);
+    w.time.clock = { state: "ok", at: picked + 4 };
+    w.recorder.tick();
+    expect([refusals(w.ledger).map((row) => row.block.since), next(w, picked + 4)]).toEqual([[picked + 2], "acct-b"]);
+  }
+});
+
+test("다시 뜬 뒤 같은 거절을 되풀이해 적어도 그 거절 뒤에 고른 계정은 그대로고, 앞의 거절보다 이르게 읽힌 새 거절은 그 계정도 막는다", () => {
+  const path = tempPath();
+  const first = world({}, memoryBackend(), { switching: true, path });
+  const runId = refusedTurn(first, LATER);
+  first.recorder.tick();
+  pickB(first.ledger, LATER + 1);
+  first.ledger.close();
+  const w = world({}, first.backend, { switching: true, path });
+  refusedTurn(w, LATER, runId);
+  w.recorder.tick();
+  expect([w.notes.at(-1)!.outcome, pickedAt(w)]).toEqual(["settled", LATER + 1]);
+  refusedTurn(w, NOW + MINUTE);
+  w.recorder.tick();
+  expect([w.notes.at(-1)!.outcome, pickedAt(w)]).toEqual(["settled", NOW + MINUTE]);
 });

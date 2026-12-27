@@ -480,8 +480,11 @@ function readAll(ports: AssignLoopPorts, policy: AssignLoopPolicy, now: number):
   return "kind" in schedule ? schedule : { stopGeneration: stopGeneration as number, waiting, connections, ...schedule };
 }
 
+type ScheduleLedger = Pick<AssignLoopLedger, "queueView" | "listRuns" | "slotHolds" | "listInputs">;
+type SchedulePolicy = Pick<AssignLoopPolicy, "queue" | "originOf">;
+
 // 시작 판단의 읽기 넷과 그 해석. 하나라도 모름이면 그 읽기의 이름을 낸다.
-function readSchedule(ledger: AssignLoopLedger, policy: AssignLoopPolicy, now: number): Pick<Snapshot, "view" | "rows"> | Extract<TickResult, { kind: "not_run" }> {
+function readSchedule(ledger: ScheduleLedger, policy: SchedulePolicy, now: number): Pick<Snapshot, "view" | "rows"> | Extract<TickResult, { kind: "not_run" }> {
   let queue: unknown;
   try {
     // 다른 읽기와 같이 불리언 true일 때만 안 것으로 친다("false" 같은 값은 참으로 읽히지 않게).
@@ -539,6 +542,17 @@ function readSchedule(ledger: AssignLoopLedger, policy: AssignLoopPolicy, now: n
     if (origin !== undefined) known.push({ requestId: input.requestId, origin, receivedAt: input.receivedAt, expiresAt: input.expiresAt, cancelled: input.cancelled });
   }
   return { view: { runs: view, inputs: known, slotHolds: holds, now }, rows };
+}
+
+// 자리와 차례만 오면 지금 시작할 수 있는 작업자 실행의 ID. 읽지 못하면 null이다. 기한이 지났거나 입력이 끝난 줄은 닫히지 않은 채 남으므로, 줄 선
+// 상태만 보고 곧 돌 실행으로 세면 안 된다.
+export function startableRuns(ledger: ScheduleLedger, policy: SchedulePolicy, now: number): readonly string[] | null {
+  try {
+    const schedule = readSchedule(ledger, policy, now);
+    return "kind" in schedule ? null : startable(planNext(schedule.view, policy.queue), "worker");
+  } catch {
+    return null;
+  }
 }
 
 const isPair = (run: SchedulerRun, role: Role): boolean => run.kind === "worker" && (isLong(role) || isLong(run.role));

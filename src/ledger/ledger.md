@@ -362,7 +362,7 @@
 
 | 함수 | 하는 일 | 돌려주는 것 |
 |---|---|---|
-| `recordAccountFailure` | 상태나 거절 하나를 적는다. 계정·방식·역할은 실행 줄에 고정된 것을 쓴다 | `outcome`: `recorded`, `recorded_clock_doubt`, `settled`, `kept_locked`(아래 "적은 답"). 적지 못해도 장부를 고장으로 표시하지 않는다 |
+| `recordAccountFailure` | 상태나 거절 하나를 적는다. 계정·방식·역할은 실행 줄에 고정된 것을 쓴다 | `outcome`: `recorded`, `recorded_clock_doubt`, `settled`, `kept_locked`(아래 "적은 답"). 적지 못해도 장부를 고장으로 표시하지 않는다. `settlePick`이면 거절을 적는 트랜잭션에서, 이 장부를 열기 전에 한 그 역할의 수동 선택이 거절보다 늦게 찍혀 있으면 고른 때를 거절의 때로 낮춘다 |
 | `recordAccountSuccess` | 성공보다 앞선 시각 상태를 지우고 마지막 성공 때를 적는다 | `outcome`: `cleared`, `nothing_to_clear`, `kept_locked`. 적지 못해도 장부를 고장으로 표시하지 않는다 |
 | `releaseAccountLock`, `releaseAccountWait` | 관리자의 해제. 잠금 하나, 역할의 대기 하나 | `released`. 풀 것이 없었으면 거짓 |
 | `setAccountPick`, `clearAccountPick` | 수동 선택을 넣고 되돌린다 | `clearAccountPick`은 `cleared` |

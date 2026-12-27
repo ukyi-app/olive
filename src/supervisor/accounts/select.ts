@@ -45,18 +45,24 @@ export interface AccountSelectPorts {
   readonly clock: Pick<PeekableClock, "peek">;
   // 받았지만 아직 장부에 적지 않은 실패가 있는가(record.ts의 awaitFailures). 그대로 고르면 방금 막힌 계정이 나온다.
   readonly failurePending: () => boolean;
+  // 자리와 차례만 오면 시작할 수 있는 작업자 실행의 ID(dispatch/assign-loop.ts의 startableRuns). 읽지 못하면 null이다.
+  readonly startable: (now: number) => readonly string[] | null;
   // 바꾸지 않는 역할의 고르기.
   readonly fixed: typeof selectAccount;
 }
 
 export function createAccountSelect(ports: AccountSelectPorts): typeof selectAccount {
-  // 확인할 때가 된 계정은 실행 하나로만 확인한다. 여럿을 맡기면 아직 막혀 있을 때 모두 실패한다. 줄 선 실행과 자리를 쥔 실행을 센다: 자리를 놓기
-  // 전에는 그 답이 장부에 없을 수 있다.
-  const confirming = ({ account, method }: AccountRef): AccountWait | null => {
+  // 확인할 때가 된 계정은 실행 하나로만 확인한다. 여럿을 맡기면 아직 막혀 있을 때 모두 실패한다. 자리를 쥔 실행과 곧 시작할 줄 선 실행을 센다: 자리를
+  // 놓기 전에는 그 답이 장부에 없을 수 있다. 시작할 수 없게 된 줄은 세지 않는다: 닫히지 않고 남아 그 계정의 확인을 영영 막는다.
+  const confirming = ({ account, method }: AccountRef, now: number): AccountWait | null => {
     const runs = ports.ledger.listRuns();
     if (!runs.known) return "runs_unread";
-    const busy = runs.value.some((run) => ownsAccount(run.role) && (run.state === "queued" || !SLOT_FREE.includes(run.state)) && run.credential.account === account && run.credential.method === method);
-    return busy ? "account_confirming" : null;
+    const mine = runs.value.filter((run) => ownsAccount(run.role) && (run.state === "queued" || !SLOT_FREE.includes(run.state)) && run.credential.account === account && run.credential.method === method);
+    if (mine.some((run) => run.state !== "queued")) return "account_confirming";
+    if (mine.length === 0) return null;
+    const ready = ports.startable(now);
+    if (ready === null) return "runs_unread";
+    return mine.some((run) => ready.includes(run.runId)) ? "account_confirming" : null;
   };
   const choose = (role: SwitchedRole): AccountRef | AccountWait => {
     if (ports.failurePending()) return "failure_unrecorded";
@@ -66,7 +72,7 @@ export function createAccountSelect(ports: AccountSelectPorts): typeof selectAcc
     if (!read.known) return "accounts_unread";
     const { choice } = nextAccount(ports.registry, read.value, role, now.at);
     if (choice.kind === "none") return choice.reason;
-    return (choice.confirming ? confirming(choice.candidate) : null) ?? choice.candidate;
+    return (choice.confirming ? confirming(choice.candidate, now.at) : null) ?? choice.candidate;
   };
   return (role, injected): AccountSelection => {
     if (!isSwitched(role)) return ports.fixed(role, injected);

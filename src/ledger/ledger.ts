@@ -2471,6 +2471,8 @@ export class Ledger {
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
   readonly #openId: string;
+  // 이 장부를 연 뒤에 관리자가 계정을 고른 역할.
+  readonly #pickedSeats = new Set<string>();
   // 어느 세션에도 넣지 않고 지나간 것이 확실한 입력의 순번(setProcessedSeq의 unsettled). 장부에는 넣은 것과 지나간 것을 가르는 칸이 없어 이 열기
   // 동안만 안다. 다시 연 장부는 지나간 입력도 넣은 것으로 세어 닫는 쪽으로 틀린다.
   readonly #passedOver = new Set<number>();
@@ -6732,12 +6734,14 @@ export class Ledger {
   }
 
   // 판정이 남긴 상태 하나를 그 실행의 계정에 적는다. outcome의 뜻은 AccountFailureOutcome에 있다. 실패해도 장부를 고장으로 표시하지 않는다(aside).
-  recordAccountFailure(input: accounts.AccountFailureInput): { ok: true; outcome: accounts.AccountFailureOutcome } | Refused {
+  // settlePick이면 이 장부를 열기 전에 한 수동 선택이 그 거절을 넘지 못하게 함께 낮춘다. 다시 뜨면 시계의 하한이 0부터라, 그 선택의 때는 뒤의
+  // 거절보다 늦게 찍혀 있을 수 있다.
+  recordAccountFailure(input: accounts.AccountFailureInput, { settlePick = false }: { readonly settlePick?: boolean } = {}): { ok: true; outcome: accounts.AccountFailureOutcome } | Refused {
     const failure = accounts.failureInput(input);
     return this.#write("account_failure", "aside", () => {
       const run = this.#runAccount(failure.runId);
       if (!accounts.failureFitsRun(failure, run)) throw new Refuse("reference_mismatch");
-      return { ok: true as const, outcome: accounts.recordFailure(this.#db, run, failure) };
+      return { ok: true as const, outcome: accounts.recordFailure(this.#db, run, failure, settlePick && !this.#pickedSeats.has(run.seat)) };
     });
   }
 
@@ -6763,10 +6767,12 @@ export class Ledger {
   // 역할마다 하나라 앞 선택을 바꾼다.
   setAccountPick(input: accounts.AccountPickInput): { ok: true } | Refused {
     const pick = accounts.pickInput(input);
-    return this.#write("account_pick", "new", () => {
+    const written = this.#write("account_pick", "new", () => {
       accounts.setPick(this.#db, pick);
       return { ok: true as const };
     });
+    if (written.ok) this.#pickedSeats.add(pick.seat);
+    return written;
   }
 
   // 자동 순서로 되돌린다. cleared가 거짓이면 선택이 없었다.

@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import type { Role } from "../../../src/contract/v1/index.ts";
 import { ACCOUNT_SEATS, type AccountBlock, type AccountMethod, type AccountSeat, type Ledger } from "../../../src/ledger/index.ts";
 import { ACCOUNT_WAITS, selectAccount } from "../../../src/supervisor/accounts/fixed.ts";
+import { startableRuns } from "../../../src/supervisor/dispatch/assign-loop.ts";
 import { type AccountRegistry, accountRegistry, fixedRegistry } from "../../../src/supervisor/accounts/registry.ts";
 import { type AccountSelectPorts, createAccountSelect, switchesAccount, switchRefusal } from "../../../src/supervisor/accounts/select.ts";
 import { digest, id, must, NOW, open, ready, session, tempPath, worker } from "../../ledger/helpers.ts";
@@ -23,16 +24,23 @@ const registryOf = (doc: object = DOC): AccountRegistry => {
 };
 const credential = (account: string, method: AccountMethod = "subscription") => ({ account, method, revision: "cred-1", digest: digest("cred-1") });
 
+const QUEUE = { queue: { alertMaxWaitMs: HOUR, requestBudget: { admin: 100_000, alert: 100_000 } }, originOf: () => "admin" as const };
+
 function world(over: Partial<AccountSelectPorts> = {}) {
-  const ledger = ready(open(tempPath()));
   const time = { at: NOW, pending: false };
-  const select = createAccountSelect({ ledger, registry: registryOf(), clock: { peek: () => ({ state: "ok", at: time.at }) }, failurePending: () => time.pending, fixed: selectAccount, ...over });
+  const ledger = ready(open(tempPath(), { clock: () => time.at }));
+  const select = createAccountSelect({ ledger, registry: registryOf(), clock: { peek: () => ({ state: "ok", at: time.at }) }, failurePending: () => time.pending, startable: (now) => startableRuns(ledger, QUEUE, now), fixed: selectAccount, ...over });
   // 고른 계정의 이름이나 기다리는 까닭.
   const pick = (role: Role = "diagnosis") => {
     const got = select(role, FIXED);
     return got.kind === "fixed" ? got.account.account : got.reason;
   };
   return { ledger, time, pick };
+}
+function asked(ledger: Ledger): string {
+  const requestId = id();
+  must(ledger.enqueueInput({ requestId, source: "admin-dm", sourceRef: { ref: `inbox/${requestId}`, expiresAt: NOW + 2 * HOUR }, receivedAt: NOW }));
+  return requestId;
 }
 // 그 계정의 실행이 실패했다고 적는다. 실행은 남기지 않는다.
 function fails(ledger: Ledger, account: string, block: AccountBlock, cause: Parameters<Ledger["recordAccountFailure"]>[0]["cause"], failedAt = NOW) {
@@ -81,11 +89,11 @@ test("확인할 때가 된 계정은 실행 하나만 맡는다: 그 계정의 �
   const { ledger, time, pick } = world();
   limit(ledger, "first", NOW + 1);
   time.at = NOW + 1;
-  must(ledger.admitRun(session({ credential: credential("first") })));
-  must(ledger.admitRun(worker({ credential: credential("second") })));
-  must(ledger.admitRun(worker({ role: "isolated_reader", executorId: "executor/isolated_reader/0/store-a", credential: credential("first") })));
+  must(ledger.admitRun(session({ credential: credential("first"), inputRequestId: asked(ledger) })));
+  must(ledger.admitRun(worker({ credential: credential("second"), inputRequestId: asked(ledger) })));
+  must(ledger.admitRun(worker({ role: "isolated_reader", executorId: "executor/isolated_reader/0/store-a", credential: credential("first"), inputRequestId: asked(ledger) })));
   expect(pick()).toBe("first");
-  const { run } = must(ledger.admitRun(worker({ credential: credential("first") })));
+  const { run } = must(ledger.admitRun(worker({ credential: credential("first"), inputRequestId: asked(ledger) })));
   expect(pick()).toBe("account_confirming");
   must(ledger.startRun({ runId: run.runId, requestId: id(), stopGeneration: 0, now: NOW }));
   expect(pick()).toBe("account_confirming");
@@ -94,17 +102,47 @@ test("확인할 때가 된 계정은 실행 하나만 맡는다: 그 계정의 �
   expect(pick()).toBe("second");
 });
 
+test("시작할 수 없게 된 줄은 확인을 맡은 것으로 세지 않는다. 시작한 실행은 기한이 지나도 자리를 놓을 때까지 센다", () => {
+  const cases: [string, (ledger: Ledger, input: string, runId: string) => void, string][] = [
+    ["곧 시작할 줄", () => {}, "account_confirming"],
+    ["취소한 입력", (ledger, input) => void must(ledger.cancelInput(input, NOW)), "first"],
+    ["바닥난 요청 예산", (ledger, input) => void must(ledger.recordBudget({ runId: must(ledger.admitRun(worker({ credential: credential("second"), inputRequestId: input }))).run.runId, budgetLeft: 0, now: NOW })), "first"],
+  ];
+  for (const [name, spoil, expected] of cases) {
+    const { ledger, time, pick } = world();
+    limit(ledger, "first", NOW + 1);
+    time.at = NOW + 1;
+    const input = asked(ledger);
+    const { run } = must(ledger.admitRun(worker({ credential: credential("first"), inputRequestId: input })));
+    spoil(ledger, input, run.runId);
+    expect([name, pick()]).toEqual([name, expected]);
+  }
+  for (const started of [false, true]) {
+    const { ledger, time, pick } = world();
+    limit(ledger, "first", NOW + 1);
+    const { run } = must(ledger.admitRun(worker({ credential: credential("first"), inputRequestId: asked(ledger), deadlineAt: NOW + 600_000 })));
+    if (started) must(ledger.startRun({ runId: run.runId, requestId: id(), stopGeneration: 0, now: NOW }));
+    time.at = NOW + 600_000 - 1;
+    expect([started, pick()]).toEqual([started, "account_confirming"]);
+    time.at = NOW + 600_000;
+    expect([started, pick()]).toEqual([started, started ? "account_confirming" : "first"]);
+  }
+});
+
 test("읽지 못하면 고르지 않는다: 계정 상태, 실행 목록, 시계, 던짐, 아직 적지 않은 실패마다 까닭이 다르고 고정 계정으로 물러나지 않는다", () => {
   const unread = { known: false, reason: "ledger_unreadable" } as never;
   const thrown = () => { throw new Error("secret-looking text"); };
   const { ledger } = world();
   limit(ledger, "first", NOW + 1);
+  // 줄 선 실행이 있어야 시작할 수 있는지를 묻는다.
+  must(ledger.admitRun(worker({ credential: credential("first"), inputRequestId: asked(ledger) })));
   const over = (ports: Partial<AccountSelectPorts["ledger"]>) => ({ clock: { peek: () => ({ state: "ok" as const, at: NOW + 1 }) }, ledger: { peekAccounts: () => ledger.peekAccounts(), listRuns: () => ledger.listRuns(), ...ports } });
   const cases: [Partial<AccountSelectPorts>, string][] = [
     [over({}), "first"],
     [over({ peekAccounts: () => unread }), "accounts_unread"],
     [over({ peekAccounts: thrown }), "accounts_unread"],
     [over({ listRuns: () => unread }), "runs_unread"],
+    [{ ...over({}), startable: () => null }, "runs_unread"],
     [{ ...over({}), clock: { peek: () => ({ state: "unavailable" }) as never } }, "clock_invalid"],
     [{ ...over({}), failurePending: () => true }, "failure_unrecorded"],
     [{ ...over({}), failurePending: thrown }, "accounts_unread"],
