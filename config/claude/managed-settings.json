@@ -8,7 +8,8 @@
       "mcp__olive__worker_status",
       "mcp__olive__worker_result",
       "mcp__olive__cancel_worker",
-      "mcp__olive__request_publication"
+      "mcp__olive__request_publication",
+      "mcp__olive__search_memory"
     ],
     "deny": [
       "Bash",

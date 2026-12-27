@@ -14,6 +14,7 @@ import { PROTOCOL_VERSIONS } from "../../src/body/mcp.ts";
 import { createPublicationTool, REQUEST_PUBLICATION } from "../../src/supervisor/frontdoor/publication-tool.ts";
 import { createRequestReply, REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
 import { handleToolCall, TOOL_NAMES as SUPERVISOR_TOOLS } from "../../src/supervisor/scheduler/tools.ts";
+import { SEARCH_MEMORY } from "../../src/supervisor/memory/search-memory.ts";
 import { serveTools } from "../../src/session/tool-socket.ts";
 import { TARGET_NAMES } from "../../src/author/request.ts";
 import { QUESTIONS, TARGET_KINDS } from "../../src/reader/request.ts";
@@ -31,6 +32,7 @@ import {
   TOOL_REQUEST_MAX_BYTES,
   ToolFrameReader,
   TOOLS,
+  withMemory,
   withPulls,
   withReading,
 } from "../../src/session/tool-wire.ts";
@@ -48,13 +50,14 @@ const realTimer = (ms: number, fire: () => void) => {
   return () => clearTimeout(handle);
 };
 
-test("도구 목록: 이름은 감독에 처리기가 있는 것뿐이고, 게시 도구는 초안 PR이나 공개 PR 리뷰를 켠 목록에만 있다. 관리 설정의 허용과 제어가 나르는 이름은 가장 넓은 목록과 같다", async () => {
+test("도구 목록: 이름은 감독에 처리기가 있는 것뿐이고, 게시 도구는 초안 PR이나 공개 PR 리뷰를 켠 목록에만, 지난 일을 찾는 도구는 그것을 켠 목록에만 있다. 관리 설정의 허용과 제어가 나르는 이름은 가장 넓은 목록과 같다", async () => {
   const base = [REQUEST_REPLY, ...SUPERVISOR_TOOLS].toSorted();
   const all = [...base, REQUEST_PUBLICATION].toSorted();
-  expect([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withReading(TOOLS), withPulls(TOOLS), withPulls(PUBLISH_TOOLS)].map((tools) => tools.map((tool): string => tool.name).toSorted())).toEqual([base, base, all, base, all, all]);
+  const widest = [...all, SEARCH_MEMORY].toSorted();
+  expect([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withReading(TOOLS), withPulls(TOOLS), withPulls(PUBLISH_TOOLS), withMemory(TOOLS), withMemory(PUBLISH_TOOLS)].map((tools) => tools.map((tool): string => tool.name).toSorted())).toEqual([base, base, all, base, all, all, [...base, SEARCH_MEMORY].toSorted(), widest]);
   const settings = JSON.parse(await readText("config/claude/managed-settings.json")) as { permissions: { allow: string[] } };
-  expect(settings.permissions.allow.toSorted()).toEqual(all.map((name) => `mcp__olive__${name}`).toSorted());
-  expect(TOOL_NAMES.toSorted()).toEqual(all);
+  expect(settings.permissions.allow.toSorted()).toEqual(widest.map((name) => `mcp__olive__${name}`).toSorted());
+  expect(TOOL_NAMES.toSorted()).toEqual(widest);
 });
 
 // 감독 처리기가 인자를 거절한 이유와 칸. 문맥은 처리기가 인자를 보기 전의 확인을 모두 지나는 값이다.

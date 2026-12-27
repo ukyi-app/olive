@@ -10,7 +10,7 @@ import { createMcpServer, MODEL_CALL_META, NUDGE, TURN_END, TURN_START } from ".
 import { podLog, switchesOn } from "../../src/main/body-mcp.ts";
 import { STOP_FAILURE_ERRORS } from "../../src/contract/v1/index.ts";
 import { sealSessionEnvelope, VALUE_MAX_BYTES, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
-import { AUTHOR_TOOLS, PUBLISH_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS, withPulls, withReading } from "../../src/session/tool-wire.ts";
+import { AUTHOR_TOOLS, PUBLISH_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS, withMemory, withPulls, withReading } from "../../src/session/tool-wire.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
 import { FAILURE_NOTICES, type TurnReport } from "../../src/session/turn-report.ts";
 import { createToolCalls, type ToolCallNote, type ToolHandler } from "../../src/supervisor/dispatch/tool-calls.ts";
@@ -71,6 +71,24 @@ test("도구 목록은 본체 init이 켠 일을 따르고, 목록에 없는 게
     expect([switchesOn(path), switchesOn(join(dir, "none"))]).toEqual([{ changes: "publish", reading: true }, {}]);
   } finally {
     rmSync(dir, { recursive: true });
+  }
+});
+
+test("지난 일 찾기를 켠 본체의 목록은 끈 목록의 끝에 도구 하나를 더한 것이고, 끈 본체는 그 도구를 제어에 넘기지 않는다", async () => {
+  for (const [changes, listed] of [[undefined, TOOLS], ["author", AUTHOR_TOOLS], ["publish", PUBLISH_TOOLS]] as const) {
+    for (const [reading, pulls] of [[false, false], [true, false], [false, true], [true, true]] as const) {
+      const readable = reading ? withReading(listed) : listed;
+      const off = pulls ? withPulls(readable) : readable;
+      for (const memory of [false, true]) {
+        const [lines, called]: [string[], string[]] = [[], []];
+        const server = createMcpServer({ ...(changes === undefined ? {} : { changes }), ...(reading ? { reading } : {}), ...(pulls ? { pulls } : {}), ...(memory ? { memory } : {}), call: async (name) => (called.push(name), said({})), report: async () => said({}), write: (line) => lines.push(line), log: () => undefined });
+        await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
+        await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "search_memory", arguments: {} } }));
+        expect(lines[0]).toBe(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: memory ? withMemory(off) : off } }));
+        expect([changes, reading, pulls, memory, called]).toEqual([changes, reading, pulls, memory, memory ? ["search_memory"] : []]);
+        if (!memory) expect(JSON.parse(lines[1]!)).toEqual({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "unknown tool" } });
+      }
+    }
   }
 });
 
