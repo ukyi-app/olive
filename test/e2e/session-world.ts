@@ -291,6 +291,8 @@ function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined
 // 결과 폴더의 잠금. 잠그면 새 파일을 만들지 못한다. 이것을 넘긴 감독은 쓰기 시험을 운영보다 자주 한다.
 export interface ResultDisk {
   locked: boolean;
+  // 쓰기 시험의 간격. 잇달아 두 번 실패하면 감독이 끝나므로, 그보다 오래 잠그고 도는 감독을 보는 시험은 늘린다.
+  readonly probeEveryMs?: number;
 }
 
 export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk, time = loopbackTime(), over: Pick<SupervisorSettings, "accountRecord" | "accountSwitching" | "memoKeep" | "searchMemory" | "replyStart"> = {}, accountRegistry?: object) {
@@ -370,7 +372,7 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     random: time.random,
     log: (event, fields = {}) => log.push({ event, fields }),
     make: capturingMakers(captured, [], {
-      ...(disk === undefined ? {} : { storeProbe: (ports) => createStoreProbe({ ...ports, everyMs: 200 }) }),
+      ...(disk === undefined ? {} : { storeProbe: (ports) => createStoreProbe({ ...ports, everyMs: disk.probeEveryMs ?? 200 }) }),
     }),
   };
   const booted = await bootSupervisor(settings, deps, new AbortController().signal);

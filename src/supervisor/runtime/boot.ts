@@ -777,7 +777,18 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   }
   // 정리를 부르는 곳은 주기(loop)다. 여기서 만드는 까닭은 장부에 아직 아무것도 적지 않은 때의 마지막 시각을 읽어야 하기 때문이다.
   const sweeps = createStoreSweeps({ ledger, backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }), memos: memos.sweep, clock: shared, monoNow: deps.monoNow, log });
-  const accountRecorder: AccountRecorder | null = settings.accountRecord === true ? createAccountRecorder({ ledger, backend: backend.backend, clock: shared, callsOpen: (now) => toolCalls?.unfinished(now) ?? false, switching: settings.accountSwitching === true, log }) : null;
+  const accountRecorder: AccountRecorder | null =
+    settings.accountRecord === true
+      ? createAccountRecorder({
+          ledger,
+          backend: backend.backend,
+          clock: shared,
+          callsOpen: (now) => toolCalls?.unfinished(now) ?? false,
+          repliesDue: (runId, now) => toolCalls?.unfinished(now) === true || replyWiring?.unregistered(runId) === true,
+          switching: settings.accountSwitching === true,
+          log,
+        })
+      : null;
   // 배정 박자에만 넘긴다. 부탁의 접수는 assignPolicy의 고정 계정으로 본다: 고른 계정으로 보면 모두 막힌 동안의 부탁을 기다리지 않고 거절한다.
   const loopPolicy: AssignLoopPolicy =
     settings.accountSwitching === true && accountRecorder !== null
@@ -1203,7 +1214,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     unsettled: (runId: string, at: number) => sessionInput?.unsettled(runId, at) ?? [],
     beatValid: effectsOpen,
     ...(blockedNotice === null ? {} : { blocked: blockedNotice.notice }),
-    ...(accountRecorder === null ? {} : { accountBlocked: accountRecorder.sessionBlocked }),
+    ...(accountRecorder?.sessionBlocked === undefined ? {} : { accountBlocked: accountRecorder.sessionBlocked }),
   });
   let cycle: Cycle;
   try {

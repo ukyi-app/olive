@@ -225,11 +225,11 @@ const goodTurn = (text: string) => {
   const prompt_id = `g${++turns}`;
   return [["turn_start", { prompt_id }], ["request_reply", { text }], ["turn_end", { event: "Stop", prompt_id, stop_hook_active: "false" }]];
 };
-async function podSession(over: Parameters<typeof supervisor>[5] = {}, diagnosis?: Parameters<typeof supervisor>[2], accounts?: Parameters<typeof supervisor>[6]) {
+async function podSession(over: Parameters<typeof supervisor>[5] = {}, diagnosis?: Parameters<typeof supervisor>[2], accounts?: Parameters<typeof supervisor>[6], disk?: Parameters<typeof supervisor>[3]) {
   const w = world();
   const probe = sessionExecutor(w, 9);
   expect(await probe.proc.exited).toBe(94);
-  const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim(), diagnosis, undefined, undefined, over, accounts);
+  const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim(), diagnosis, disk, undefined, over, accounts);
   const pod = sessionPod(w, sup.port);
   await running(sup);
   // 낸 말 하나와 그 말에 나간 글.
@@ -353,14 +353,16 @@ for (const [who, turn] of [
   expect(limited()).toEqual(first);
 }, 60_000);
 
+const registryOf = (names: string[]) => ({
+  schema: "olive-account-registry/v1",
+  creditsEnabled: false,
+  accounts: names.map((name) => ({ name, enabled: true, methods: ["subscription"] })),
+  orders: { orchestrator: { subscriptions: names }, diagnosis: { credits: [], subscriptions: names }, isolated_reader: { subscriptions: names.slice(0, 1) } },
+});
+
 test("계정을 고르는 감독: 한도에 걸린 세션을 감독이 바로 끝내 다음 계정의 새 세션이 다음 말에 답하고, 그 계정도 걸리면 세션을 끝낸 뒤 감독이 직접 안내한다", async () => {
   const [first, second] = ["acct-a", "acct-b"];
-  const s = await podSession({ accountRecord: true, accountSwitching: true }, undefined, {
-    schema: "olive-account-registry/v1",
-    creditsEnabled: false,
-    accounts: [first, second].map((name) => ({ name, enabled: true, methods: ["subscription"] })),
-    orders: { orchestrator: { subscriptions: [first, second] }, diagnosis: { credits: [], subscriptions: [first, second] }, isolated_reader: { subscriptions: [first] } },
-  });
+  const s = await podSession({ accountRecord: true, accountSwitching: true }, undefined, registryOf([first, second]));
   const stops = () => beats(s.sup, "stopped").map((e) => e.fields.stops);
   const used = () => {
     const runs = s.sup.ledger.listRuns();
@@ -387,6 +389,31 @@ test("계정을 고르는 감독: 한도에 걸린 세션을 감독이 바로 �
   expect(stops()).toEqual(["account_blocked:stop_sent", "account_blocked:stop_sent"]);
   expect([used(), s.sessions()]).toEqual([[first, second], 2]);
 }, 90_000);
+
+for (const [when, texts] of [
+  ["보관소가 돌아오면 그 글이 나간 뒤에", ["지금은 답하지 못했어요. 모델 사용이 제한돼 있어요."]],
+  ["그 말이 취소돼 글을 낼 수 없게 되면 그때", []],
+] as const) {
+  test(`계정을 고르는 감독: 실패 글을 보관하지 못해 다시 내는 동안에는 막힌 세션을 끝내지 않고, ${when} 끝낸다`, async () => {
+    const disk = { locked: false, probeEveryMs: 60_000 };
+    const s = await podSession({ accountRecord: true, accountSwitching: true }, undefined, registryOf(["acct-a"]), disk);
+    const logged = (event: string) => s.sup.log.all().filter((e) => e.event === event).map((e) => e.fields);
+    const stops = () => beats(s.sup, "stopped").map((e) => e.fields.stops);
+    disk.locked = true;
+    const failed = await s.sup.front.submit(failedTurn("rate_limit"));
+    await until(() => logged("account_record").length === 1, "계정 실패의 기록");
+    await Bun.sleep(1_200);
+    expect({ recorded: logged("account_record").map((f) => f.outcome), stops: stops(), ended: logged("reply_follow") }).toEqual({ recorded: ["recorded"], stops: [], ended: [] });
+    if (texts.length > 0) disk.locked = false;
+    else await s.sup.front.statusOf({ job_id: randomUUID(), input_job_id: failed.jobId }, "input_cancel");
+    await until(() => stops().length === 1, "막힌 세션의 정지");
+    const mine = s.sup.front.received.all().filter((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === failed.jobId);
+    expect(mine).toHaveLength(texts.length);
+    disk.locked = false;
+    expect(await Promise.all(mine.map((output) => s.sup.front.textIn(output)))).toEqual([...texts]);
+    expect(stops()).toEqual(["account_blocked:stop_sent"]);
+  }, 60_000);
+}
 
 test("맡긴 뒤 실패한 턴: 시작을 알린 말에 결과를 전하지 못한다는 글이 하나 더 나가고, 맡긴 일을 거두고 답까지 한 말에는 더 나가지 않는다", async () => {
   // 등록만 되고 붙지 않은 진단 실행기다. 감독은 부탁을 실제로 접수하고 작업자를 기다린다.

@@ -678,6 +678,24 @@ test("다시 내기 루프: 현관이 받고 확정 전(pending)이면 ok·pendi
   expect(leaks(w.sup)).toBe(0);
 });
 
+test("다시 내기 루프: 보관하지 못한 답 글은 등록할 때까지 그 실행의 등록하지 못한 글로 세고, 등록한 뒤 현관의 확정을 묻는 동안에는 세지 않는다", async () => {
+  const w = await world();
+  const { putNew } = w.backend;
+  const due = () => [w.run.runId, id()].map((runId) => w.sup.wiring.unregistered(runId));
+  w.sup.front.respond.effect = w.sup.front.respond.lookup = () => ({ state: "pending" });
+  w.backend.putNew = () => ({ status: "unknown", reason: "io" });
+  expect(due()).toEqual([false, false]);
+  const first = await callTool(w.peer, w.clock.now, w.run, "request_reply", answerArgs(SECRET_TEXT), { inputJobId: w.jobId });
+  expect([first.answer.outcome, w.sup.calls.unfinished(w.clock.now), due(), replySends(w.sup.front)]).toEqual(["unknown", false, [true, false], 0]);
+  w.sup.timers[0]!.fire();
+  await until(() => w.sup.timers.length === 2, "둘째 쉼");
+  expect(due()).toEqual([true, false]);
+  w.backend.putNew = putNew;
+  w.sup.timers[1]!.fire();
+  await until(() => w.sup.timers.length === 3, "등록한 뒤의 쉼");
+  expect([due(), replySends(w.sup.front)]).toEqual([[false, false], 1]);
+});
+
 // ---- 실패한 턴의 까닭 ----
 
 // 답 글 하나를 보내고 그 호출이 남긴 것: 모델이 받는 답, 현관과 세션 실행기에 간 봉투, 장부의 연산. 식별자는 호출마다 달라 뺀다.

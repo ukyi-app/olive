@@ -33,7 +33,8 @@ function memoryBackend(): ResultBackend {
 // switching은 적힌 상태로 배정의 계정을 고르는 감독이다. path를 주면 앞의 감독이 쓰던 장부를 잇는다.
 function world(faults: { at?: (point: string) => void } = {}, backend = memoryBackend(), { switching = false, path = tempPath() } = {}) {
   // ledger는 장부의 시계다. 시작 지시의 때가 된다.
-  const time: { clock: ClockReading; callsOpen: boolean; ledger: number } = { clock: { state: "ok", at: LATER }, callsOpen: false, ledger: NOW };
+  // due는 도구 호출이 끝난 뒤에도 답 글을 다시 내야 하는 실행이다.
+  const time: { clock: ClockReading; callsOpen: boolean; due: string | null; ledger: number } = { clock: { state: "ok", at: LATER }, callsOpen: false, due: null, ledger: NOW };
   // 장부를 읽은 수와 계정 줄을 커밋하려 한 수.
   const used = { reads: 0, writes: 0 };
   const at = (point: string) => {
@@ -43,7 +44,7 @@ function world(faults: { at?: (point: string) => void } = {}, backend = memoryBa
   };
   const ledger = ready(open(path, { clock: () => time.ledger, faults: { at } }));
   const notes: AccountRecordNote[] = [];
-  const recorder = createAccountRecorder({ ledger, backend, clock: { peek: () => time.clock }, callsOpen: () => time.callsOpen, switching, log: (_event, fields) => void notes.push(fields) });
+  const recorder = createAccountRecorder({ ledger, backend, clock: { peek: () => time.clock }, callsOpen: () => time.callsOpen, repliesDue: (runId) => time.callsOpen || time.due === runId, switching, log: (_event, fields) => void notes.push(fields) });
   return { ledger, backend, time, notes, recorder, used };
 }
 type World = ReturnType<typeof world>;
@@ -213,7 +214,7 @@ test("장부나 기록이 던져도 tick은 던지지 않는다", () => {
     throw new Error("원문이 든 오류");
   };
   const notes: AccountRecordNote[] = [];
-  const ports = { ledger: { peekAccountRun: thrower, peekAccounts: thrower, peekInputReceivedAt: thrower, accountReleases: thrower, recordAccountFailure: thrower, recordAccountSuccess: thrower }, backend: memoryBackend(), clock: { peek: () => ({ state: "ok", at: NOW }) as const }, callsOpen: () => false, switching: false };
+  const ports = { ledger: { peekAccountRun: thrower, peekAccounts: thrower, peekInputReceivedAt: thrower, accountReleases: thrower, recordAccountFailure: thrower, recordAccountSuccess: thrower }, backend: memoryBackend(), clock: { peek: () => ({ state: "ok", at: NOW }) as const }, callsOpen: () => false, repliesDue: () => false, switching: false };
   const runId = id();
   for (const log of [(_event: string, fields: AccountRecordNote) => void notes.push(fields), thrower]) {
     const recorder = createAccountRecorder({ ...ports, log });
@@ -895,9 +896,9 @@ function blockedBy(error: (typeof STOP_FAILURE_ERRORS)[number], options: Paramet
   const w = world({}, memoryBackend(), options);
   const runId = sessionRun(w.ledger);
   w.recorder.turnFailed({ runId, callId: id(), error, receivedAt: NOW });
-  const before = w.recorder.sessionBlocked(runId, LATER);
+  const before = w.recorder.sessionBlocked?.(runId, LATER);
   w.recorder.tick();
-  return { w, runId, before, after: w.recorder.sessionBlocked(runId, LATER) };
+  return { w, runId, before, after: w.recorder.sessionBlocked?.(runId, LATER) };
 }
 
 test("본체 세션을 끝내도 되는 때: 계정을 막고 세션을 닫는 이름을 적은 뒤뿐이다. 이어 쓰는 이름, 계정 탓이 아닌 이름, 고정 계정으로 도는 감독에서는 끝내지 않는다", () => {
@@ -906,6 +907,7 @@ test("본체 세션을 끝내도 되는 때: 계정을 막고 세션을 닫는 �
   expect(seen.filter(([, { before }]) => before)).toEqual([]);
   expect(seen.filter(([, { after }]) => after).map(([error]) => error).sort()).toEqual(ends as never);
   expect(STOP_FAILURE_ERRORS.filter((error) => blockedBy(error, {}).after)).toEqual([]);
+  expect([{}, { switching: true }].map((options) => "sessionBlocked" in world({}, memoryBackend(), options).recorder)).toEqual([false, true]);
 });
 
 test("본체 세션을 끝내도 되는 때: 계정을 막는 이름이어도 세션 실행기가 같은 세션에 다음 말을 넣는 이름이면 끝내지 않는다", () => {
@@ -916,7 +918,7 @@ test("본체 세션을 끝내도 되는 때: 계정을 막는 이름이어도 �
     const { w, runId, after } = blockedBy("rate_limit");
     expect([w.notes.at(-1)!.outcome, after]).toEqual(["recorded", false]);
     expect(states(w.ledger).map((row) => row.block?.state)).toEqual(["limited"]);
-    expect(w.recorder.sessionBlocked(runId, LATER)).toBe(false);
+    expect(w.recorder.sessionBlocked?.(runId, LATER)).toBe(false);
   } finally {
     table.pop();
   }
@@ -931,15 +933,38 @@ test("본체 세션을 끝내도 되는 때: 같은 계정을 막은 진단의 �
   w.recorder.turnFailed({ runId: other, callId: id(), error: "rate_limit", receivedAt: LATER });
   w.recorder.tick();
   expect(w.notes.map((note) => [note.runId, note.outcome])).toEqual([[diagnosis, "recorded"], [other, "recorded"]]);
-  expect([mine, other, diagnosis].map((runId) => w.recorder.sessionBlocked(runId, LATER))).toEqual([false, true, false]);
+  expect([other, mine, diagnosis].map((runId) => w.recorder.sessionBlocked?.(runId, LATER))).toEqual([true, false, false]);
 });
 
 test("본체 세션을 끝내도 되는 때: 끝나지 않은 도구 호출이 있으면 기다리고, 끝나면 참이다", () => {
   const { w, runId } = blockedBy("rate_limit");
   w.time.callsOpen = true;
-  expect(w.recorder.sessionBlocked(runId, LATER)).toBe(false);
+  expect(w.recorder.sessionBlocked?.(runId, LATER)).toBe(false);
   w.time.callsOpen = false;
-  expect(w.recorder.sessionBlocked(runId, LATER)).toBe(true);
+  expect(w.recorder.sessionBlocked?.(runId, LATER)).toBe(true);
+});
+
+test("본체 세션을 끝내도 되는 때: 그 실행의 답 글을 다시 내야 하면 적기는 미루지 않고 끝내기만 기다린다. 다른 실행의 답 글은 기다리지 않는다", () => {
+  const w = world({}, memoryBackend(), { switching: true });
+  const runId = sessionRun(w.ledger);
+  w.time.due = runId;
+  w.recorder.turnFailed({ runId, callId: id(), error: "rate_limit", receivedAt: NOW });
+  w.recorder.tick();
+  expect([w.notes.at(-1)!.outcome, w.recorder.sessionBlocked?.(runId, LATER)]).toEqual(["recorded", false]);
+  w.time.due = id();
+  expect(w.recorder.sessionBlocked?.(runId, LATER)).toBe(true);
+});
+
+test("본체 세션을 끝내도 되는 때: 다음 세션을 물으면 앞 실행은 잊고, 늦게 적힌 앞 실행의 실패는 지금 실행의 기억을 밀어내지 않는다", () => {
+  const { w, runId: ended } = blockedBy("rate_limit");
+  const running = sessionRun(w.ledger);
+  const ask = (runId: string) => w.recorder.sessionBlocked?.(runId, LATER);
+  expect([ask(ended), ask(running), ask(ended)]).toEqual([true, false, false]);
+  for (const runId of [running, ended]) {
+    w.recorder.turnFailed({ runId, callId: id(), error: "rate_limit", receivedAt: LATER });
+    w.recorder.tick();
+  }
+  expect([ask(running), ask(ended)]).toEqual([true, false]);
 });
 
 test("본체 세션을 끝내도 되는 때: 적지 못한 실패로는 끝내지 않고 적힌 뒤에 끝낸다. 버린 실패로는 끝내지 않는다", () => {
@@ -948,19 +973,19 @@ test("본체 세션을 끝내도 되는 때: 적지 못한 실패로는 끝내�
   const [runId, unknown] = [sessionRun(w.ledger), id()];
   w.recorder.turnFailed({ runId, callId: id(), error: "rate_limit", receivedAt: NOW });
   w.recorder.tick();
-  expect([w.notes.at(-1)!.outcome, w.recorder.sessionBlocked(runId, LATER)]).toEqual(["retrying", false]);
+  expect([w.notes.at(-1)!.outcome, w.recorder.sessionBlocked?.(runId, LATER)]).toEqual(["retrying", false]);
   armed.point = null;
   w.recorder.tick();
-  expect([w.notes.at(-1)!.outcome, w.recorder.sessionBlocked(runId, LATER)]).toEqual(["recorded", true]);
+  expect([w.notes.at(-1)!.outcome, w.recorder.sessionBlocked?.(runId, LATER)]).toEqual(["recorded", true]);
   w.recorder.turnFailed({ runId: unknown, callId: id(), error: "rate_limit", receivedAt: NOW });
   w.recorder.tick();
-  expect([w.notes.at(-1)!.outcome, w.recorder.sessionBlocked(unknown, LATER)]).toEqual(["failed", false]);
+  expect([w.notes.at(-1)!.outcome, w.recorder.sessionBlocked?.(unknown, LATER)]).toEqual(["failed", false]);
 });
 
 test("본체 세션을 끝내도 되는 때: 적은 뒤 관리자가 풀었거나, 적기 전에 이미 풀린 실패여도 세션은 닫혀 있으므로 끝낸다", () => {
   const after = blockedBy("authentication_failed");
   must(after.w.ledger.releaseAccountLock({ account: ACCOUNT, method: "subscription", now: LATER }));
-  expect([states(after.w.ledger).map((row) => row.block), after.w.recorder.sessionBlocked(after.runId, LATER)]).toEqual([[null], true]);
+  expect([states(after.w.ledger).map((row) => row.block), after.w.recorder.sessionBlocked?.(after.runId, LATER)]).toEqual([[null], true]);
 
   const w = world({}, memoryBackend(), { switching: true });
   const runId = sessionRun(w.ledger);
@@ -968,5 +993,5 @@ test("본체 세션을 끝내도 되는 때: 적은 뒤 관리자가 풀었거�
   must(w.ledger.releaseAccountLock({ account: ACCOUNT, method: "subscription", now: NOW + 2 }));
   w.recorder.turnFailed({ runId, callId: id(), error: "authentication_failed", receivedAt: NOW + 1 });
   w.recorder.tick();
-  expect([w.notes.at(-1)!.outcome, states(w.ledger).map((row) => row.block), w.recorder.sessionBlocked(runId, LATER)]).toEqual(["settled", [null], true]);
+  expect([w.notes.at(-1)!.outcome, states(w.ledger).map((row) => row.block), w.recorder.sessionBlocked?.(runId, LATER)]).toEqual(["settled", [null], true]);
 });

@@ -55,6 +55,8 @@ export interface AccountRecordPorts {
   readonly clock: Pick<PeekableClock, "peek">;
   // 지금 끝나지 않은 도구 호출이 있는가. 적기는 동기라 그동안 적으면 호출의 시한이 지나 사람이 답을 받지 못할 수 있다.
   readonly callsOpen: (now: number) => boolean;
+  // 그 본체 실행에 아직 글을 낼 일이 남았는가: 끝나지 않은 도구 호출이나, 그 세션이 살아 있어야 다시 낼 수 있는 답 글. 참인 동안 세션을 끝내면 그 글이 거절된다.
+  readonly repliesDue: (runId: string, now: number) => boolean;
   // 배정이 적힌 상태로 계정을 고르는 감독인가. 거짓이면 실패를 다시 적지 않고 수동 선택도 만지지 않는다.
   readonly switching: boolean;
   readonly log: (event: "account_record", fields: AccountRecordNote) => void;
@@ -69,9 +71,10 @@ export interface AccountRecorder {
   // 모델만 부르는 도구의 처리기를 싸서, 불릴 때마다 본체의 모델이 답한 것으로 받는다. 함정: request_reply는 넘기지 않는다. 모델이 답하지 못한 턴의
   // 안내 글도 그 도구로 오고, 감독은 그 글을 모델의 답과 가르지 못한다.
   watchModel(handlers: Readonly<Record<string, ToolHandler>>): Readonly<Record<string, ToolHandler>>;
-  // 자기 실패로 계정이 막힌 본체 세션을 지금 끝내도 되는가. 장부를 읽지 않는다: 그 뒤 계정이 풀렸어도 그 세션은 더 답하지 않는다. 끝나지 않은 도구 호출이
-  // 있으면 거짓이다: 끝내면 사람에게 갈 글이 거절된다. 고정 계정으로 도는 감독에서는 늘 거짓이다: 끝내면 막힌 계정으로 곧바로 다시 연다.
-  sessionBlocked(runId: string, now: number): boolean;
+  // 자기 실패로 계정이 막힌 본체 세션을 지금 끝내도 되는가. 장부를 읽지 않는다: 그 뒤 계정이 풀렸어도 그 세션은 더 답하지 않는다. 글을 낼 일이 남았으면
+  // 거짓이다(repliesDue). 고정 계정으로 도는 감독에는 없다: 끝내면 막힌 계정으로 곧바로 다시 연다.
+  // 함정: 도는 세션의 실행만 묻는다. 묻는 실행이 아닌 기억은 끝난 실행의 것으로 보고 지운다.
+  readonly sessionBlocked?: (runId: string, now: number) => boolean;
   // 받았지만 아직 적지 않은 실패가 있는가. 배정이 계정을 고르기 전에 묻는다(select.ts). 참이면 그 배정이 기다리므로 다음 tick은 실패를 미루지 않는다: 미루면
   // 본체가 그 배정의 결과를 기다리는 호출 때문에 HOLD_MAX_MS까지 서로 기다린다.
   awaitFailures(): boolean;
@@ -125,7 +128,8 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
   const stored = new Map<string, Held>();
   const calls = new Set<string>();
   // 자기 실패를 장부에 적었고 더 답하지 않는 본체 실행. 메모리로 충분하다: 감독이 다시 뜨면 도는 세션은 모두 새로 열린다.
-  const blockedSessions = new Set<string>();
+  // 고정 계정으로 도는 감독에는 없다.
+  const blockedSessions = ports.switching ? new Set<string>() : null;
   let awaited = false;
 
   const note = (fields: AccountRecordNote): void => {
@@ -237,7 +241,7 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
       // 나머지 거절은 값이 그 실행이나 장부의 규칙과 맞지 않는 것이라 다시 해도 같다.
       if (!answer.ok) return answer.reason === "ledger_unwritable" ? again(answer.reason) : failed(answer.reason);
       // 답의 이름은 가리지 않는다: 이미 풀린 실패(settled)여도 세션은 닫혀 있다. 같은 세션이 다음 말을 받는 까닭이면 도는 대화라 끝내지 않는다.
-      if (ports.switching && signal.kind === "failed" && !opens(signal.turn.error)) blockedSessions.add(runId);
+      if (signal.kind === "failed" && !opens(signal.turn.error)) blockedSessions?.add(runId);
       note({ runId, source, outcome: answer.outcome, cause, reason: null });
       return false;
     } catch {
@@ -306,7 +310,14 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
           },
         ]),
       ),
-    sessionBlocked: (runId, now) => blockedSessions.has(runId) && !ports.callsOpen(now),
+    ...(blockedSessions === null
+      ? {}
+      : {
+          sessionBlocked: (runId: string, now: number) => {
+            for (const known of blockedSessions) if (known !== runId) blockedSessions.delete(known);
+            return blockedSessions.has(runId) && !ports.repliesDue(runId, now);
+          },
+        }),
     awaitFailures() {
       let unread = false;
       // 결과 검사가 확정한 뒤 던지면 그 결과는 resultSettled로 오지 않는다. 확정되지 않은 결과는 기다리지 않는다: 끝내 확정되지 않을 수 있다.
