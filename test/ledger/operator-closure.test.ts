@@ -623,12 +623,12 @@ test("마지막 시각: 띄우기 전에 낸 갱신은 그 갱신의 발행 + �
 
 // ---- D-94: 받은 적 없는 실행도 관리자가 닫을 수 있고, 그 기록은 늘 실패다 ----
 
-// 배정 박자의 포트. 연결 후보가 없어 시작 봉투를 봉하거나 보내지 않는다(장부의 시작 기록까지만 본다). 배정할 부탁도 없어 사실·자격은 읽지 않는다.
+// 배정 박자의 포트. 지정 실행기는 붙어 있고, 서명이 던져 시작 봉투를 보내지 않는다(장부의 시작 기록까지만 본다). 배정할 부탁도 없어 사실·자격은 읽지 않는다.
 function tickPorts(ledger: Ledger): AssignLoopPorts {
   return {
     ledger,
     intake: { intakeOpen: () => true, stopGeneration: () => 0 },
-    connections: { candidates: () => ({ known: true, value: [] }) },
+    connections: { candidates: () => ({ known: true, value: [{ connection: 1, target: "diagnosis", principal: { kind: "worker_executor", role: "diagnosis", instance: "0", storage: "store-a" }, keyId: "key-1", hello: { profile_revision: "profile-1", policy_revision: "policy-1" } }] }) },
     withheld: { executors: () => ({ known: true, value: [] }) },
     facts: {
       facts: () => {
