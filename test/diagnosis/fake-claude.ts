@@ -11,8 +11,8 @@ export type Step =
   | { readonly say: string; readonly input?: number; readonly output?: number; readonly open?: true; readonly stop?: string }
   // 스트림에 시작이 없는 응답(진행 중에 토큰을 셀 수 없는 꼴).
   | { readonly unseen: true }
-  // status는 API가 준 상태 코드다. 비우면 코드를 모르는 오류다.
-  | { readonly apiError: string; readonly status?: number }
+  // status는 API가 준 상태 코드다. 비우면 코드를 모르는 오류다. assistant와 result는 그 줄에 더할 칸이고, before는 그 앞에 낼 줄이다.
+  | { readonly apiError: string; readonly status?: number; readonly assistant?: object; readonly result?: object; readonly before?: readonly object[] }
   | { readonly hang: "polite" | "stubborn" }
   | { readonly die: number | "SIGKILL" };
 
@@ -117,8 +117,9 @@ if (import.meta.main) {
     } else if ("unseen" in step) {
       out({ type: "assistant", message: { id: "msg_unseen", model: "claude-fake", usage: { output_tokens: 1 } } });
     } else if ("apiError" in step) {
-      out({ type: "assistant", message: { id: "synthetic", model: "<synthetic>", content: [{ type: "text", text: step.apiError }] } });
-      out({ type: "result", subtype: "success", is_error: true, api_error_status: step.status ?? null, result: step.apiError });
+      for (const line of step.before ?? []) out(line);
+      out({ type: "assistant", message: { id: "synthetic", model: "<synthetic>", content: [{ type: "text", text: step.apiError }] }, ...step.assistant });
+      out({ type: "result", subtype: "success", is_error: true, api_error_status: step.status ?? null, result: step.apiError, ...step.result });
       process.exit(1);
     } else if ("hang" in step) {
       if (step.hang === "stubborn") process.on("SIGTERM", () => {});
