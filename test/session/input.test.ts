@@ -2489,31 +2489,23 @@ test("답을 낸 뒤 실패한 턴(실제 본체 포트): 연결이 없어 싣�
 }, 30_000);
 
 for (const word of ["idle", "error", "blocked"]) {
-  test(`답을 낸 뒤 실패한 턴(실제 본체 포트): 끝의 보고 없이 ${word}로 멈춘 말도 남은 일이 있을 때만 글이 하나 더 나간다`, async () => {
-    for (const left of [true, false]) {
-      const f = await failing();
-      const a = await f.talk();
-      await f.ask(started().answer);
-      await f.reply(NOTE);
-      await f.ask(finished().answer);
-      if (!left) await f.reply("답");
-      const before = f.letters.length;
-      f.state(word);
-      await f.lapse((ms) => ms === TURN_CHECK_MS);
-      await f.lapse((ms) => ms === REPORT_WAIT_MS);
-      if (word === "blocked") {
-        await until(() => f.alerts(BLOCKED_ALERT) === 1, 10_000);
-        await f.lapse((ms) => ms === TURN_CHECK_MS);
-        // 막힌 턴은 이어져 답할 수 있다. 그 말의 글은 뒤의 말이 와서 더 답할 수 없게 될 때 나간다.
-        await looked(f);
-        expect(f.letters.length).toBe(before);
-        const { d } = await f.put();
-        await until(() => f.textsTo(d).length === 1, 10_000);
-        expect(f.letters.at(-1)).toMatchObject({ jobId: d.jobId, text: BLOCKED_NOTICE });
-      } else await until(() => f.broken().length === 1, 10_000);
-      expect(f.textsTo(a).slice(before)).toEqual(left ? [`${ERROR} ${ASK_AGAIN}`] : []);
-    }
-  }, 60_000);
+  test(`답을 낸 뒤 멈춘 턴(실제 본체 포트): 끝의 보고 없이 ${word}로 멈춘 말에는 남은 일이 있어도 글을 더 내지 않는다`, async () => {
+    const f = await failing();
+    const a = await f.talk();
+    await f.ask(started().answer);
+    await f.reply(NOTE);
+    await f.ask(finished().answer);
+    f.state(word);
+    await f.lapse((ms) => ms === TURN_CHECK_MS);
+    await f.lapse((ms) => ms === REPORT_WAIT_MS);
+    if (word === "blocked") {
+      await until(() => f.alerts(BLOCKED_ALERT) === 1, 10_000);
+      const { d } = await f.put();
+      await until(() => f.textsTo(d).length === 1, 10_000);
+      expect(f.textsTo(d)).toEqual([BLOCKED_NOTICE]);
+    } else await until(() => f.broken().length === 1, 10_000);
+    expect(f.textsTo(a)).toEqual([NOTE]);
+  }, 30_000);
 }
 
 test("답을 낸 뒤 실패한 턴(실제 본체 포트): 막힌 동안 연결이 끊긴 채 그 턴이 실패로 끝나면 다시 연결된 뒤 그 까닭과 남은 일을 알린다", async () => {
@@ -2539,7 +2531,6 @@ for (const [name, before, between, notice] of [
   ["게시를 부탁하면 GitHub부터 확인하라고 한다", [started(), NOTE, finished()], [published], CHECK_GITHUB],
   ["결과를 받기만 하면 남은 일을 알린다", [started(), NOTE], [finished()], ASK_AGAIN],
   ["일을 거두기만 하면 남은 일을 알린다", [started(), NOTE], [cancelled], ASK_AGAIN],
-  ["새 일을 맡기면 남은 일을 알린다", [NOTE], [started()], ASK_AGAIN],
   ["결과를 답하면 더 내지 않는다", [started(), NOTE, finished()], ["답"], null],
   ["게시를 부탁하고 답하면 더 내지 않는다", [started(), NOTE, finished()], [published, "답"], null],
 ] as const satisfies readonly (readonly [string, readonly (string | Asked)[], readonly (string | Asked)[], string | null])[]) {
@@ -2635,24 +2626,22 @@ test("다른 턴의 늦은 실패(실제 연결기와 본체 포트): 첫 답이
   expect(f.textsTo(b)).toEqual([WAITING_NOTICES.limit]);
 }, 30_000);
 
-test("다른 턴의 늦은 실패(실제 연결기와 본체 포트): 남은 일이 있던 말도 결과 답을 낼 수 있고, 답하지 못한 채 다음 말이 오면 그 앞에 남은 일을 알린다", async () => {
-  for (const answers of [true, false]) {
+test("다른 턴의 늦은 실패(실제 연결기와 본체 포트): 답을 낸 말은 결과 답을 낼 수 있고, 답하지 못한 채 다음 말이 와도 글을 더 내지 않는다. 식별자 없는 실패도 같다", async () => {
+  for (const [other, answers] of [["X", true], ["X", false], [undefined, false]] as const) {
     const f = await failing();
+    const hooks = hooked(f);
     const a = await f.talk();
-    await hooked(f).start("A");
+    await hooks.start("A");
     await f.ask(started().answer);
     await f.reply(NOTE);
-    await f.report("rate_limit", "X");
+    await hooks.fail(other, "rate_limit");
     await until(() => f.r.logs.some((line) => line.startsWith(WAITS)), 10_000);
     expect((await f.ask(finished().answer)).kind).toBe("result");
     if (answers) expect((await f.reply("답")).kind).toBe("result");
     const { d: b } = await f.put();
     await until(() => f.textsTo(b).length === 1, 10_000);
-    expect(f.letters.map(({ jobId, text }) => ({ jobId, text }))).toEqual([
-      { jobId: a.jobId, text: NOTE },
-      { jobId: a.jobId, text: answers ? "답" : `${LIMIT} ${ASK_AGAIN}` },
-      { jobId: b.jobId, text: WAITING_NOTICES.limit },
-    ]);
+    expect(f.textsTo(a)).toEqual(answers ? [NOTE, "답"] : [NOTE]);
+    expect(f.textsTo(b)).toEqual([WAITING_NOTICES.limit]);
   }
 }, 60_000);
 
@@ -2673,27 +2662,93 @@ test("다른 턴의 늦은 실패(실제 연결기와 본체 포트): 아직 답
   expect(f.textsTo(a)).toEqual([NOTE, "답"]);
 }, 30_000);
 
-test("다른 턴의 늦은 실패(실제 연결기와 본체 포트): 세션을 바로 새로 열어야 하면 남은 일을 먼저 알리고, 싣지 못한 동안에는 본체의 답을 받는다", async () => {
-  for (const cut of [false, true]) {
-    const f = await failing();
-    const a = await f.talk();
-    await hooked(f).start("A");
-    await f.ask(started().answer);
-    await f.reply(NOTE);
-    if (cut) await f.r.cut();
-    await f.report("authentication_failed", "X");
-    if (cut) {
-      await until(() => f.r.logs.some((line) => line.endsWith("답을 받지 못했다(supervisor_unavailable)")), 10_000);
-      expect(f.r.store().unacked().map((event) => event.action)).not.toContain("report_session_broken");
-      await f.r.rejoin();
-      expect((await f.ask(finished().answer)).kind).toBe("result");
-      expect((await f.reply("답")).kind).toBe("result");
-      await f.lapse((ms) => ms === OWED_RETRY_MS);
-    }
-    await until(() => f.broken().length === 1, 10_000);
-    expect(f.textsTo(a)).toEqual([NOTE, cut ? "답" : `${FAILURE_NOTICES.login} ${ASK_AGAIN}`]);
-  }
-}, 60_000);
+// 새로 열기의 간격을 적는 저장을 잡아 둔다. 그동안 세션은 살아 있고 본체의 호출은 감독에 닿는다.
+function heldReopen(f: Failing) {
+  const store = f.r.store();
+  const save = store.saveReopens.bind(store);
+  const gate = Promise.withResolvers<void>();
+  const held = { saving: false, release: () => gate.resolve() };
+  store.saveReopens = async (reopens) => {
+    held.saving = true;
+    await gate.promise;
+    return save(reopens);
+  };
+  return held;
+}
+// 새로 열 때까지의 간격. 이름 있는 다른 타이머의 시간과 겹치지 않아야 그 타이머를 가려 울릴 수 있다.
+const REOPENS_IN = 4_500;
+async function reopensAt(f: Failing, due: number) {
+  await Bun.sleep(Math.max(0, due - Date.now()) + 50);
+  await f.lapse((ms) => ms <= REOPENS_IN && ms > OWED_RETRY_MS);
+}
+
+test("다른 턴의 늦은 실패(실제 연결기와 본체 포트): 첫 답이 게시 전에 거절된 채 새로 열 때가 와도 글을 내지 않고, 간격을 적는 동안 고친 답이 나간다", async () => {
+  const f = await failing();
+  const a = await f.talk();
+  await hooked(f).start("A");
+  const due = Date.now() + REOPENS_IN;
+  await f.spaced(1, due - 10 * MINUTE);
+  const held = heldReopen(f);
+  f.supervisor.outcome = null;
+  const first = f.reply("");
+  await until(() => f.letters.length === 1, 10_000);
+  await f.report("authentication_failed", "X");
+  await until(() => f.r.logs.some((line) => line.startsWith(WAITS)), 10_000);
+  f.letters[0]!.answer("refused", "malformed_argument");
+  await first;
+  f.supervisor.outcome = "ok";
+  await reopensAt(f, due);
+  await until(() => held.saving || f.letters.length > 1, 10_000);
+  expect((await f.reply("고친 답")).kind).toBe("result");
+  held.release();
+  await until(() => f.broken().length === 1, 10_000);
+  expect(f.textsTo(a)).toEqual(["", "고친 답"]);
+}, 30_000);
+
+test("다른 턴의 늦은 실패(실제 연결기와 본체 포트): 답을 낸 말에 일이 남은 채 새로 열 때가 와도 글을 내지 않고, 간격을 적는 동안 결과 답이 나간다", async () => {
+  const f = await failing();
+  const a = await f.talk();
+  await hooked(f).start("A");
+  await f.reply("앞의 결과");
+  const due = Date.now() + REOPENS_IN;
+  await f.spaced(1, due - 10 * MINUTE);
+  const held = heldReopen(f);
+  await f.report("authentication_failed", "X");
+  await until(() => f.r.logs.some((line) => line.startsWith(WAITS)), 10_000);
+  await f.ask(started().answer);
+  await f.reply(NOTE);
+  await f.ask(finished().answer);
+  await reopensAt(f, due);
+  await until(() => held.saving || f.letters.length > 2, 10_000);
+  expect((await f.reply("답")).kind).toBe("result");
+  held.release();
+  await until(() => f.broken().length === 1, 10_000);
+  expect(f.textsTo(a)).toEqual(["앞의 결과", NOTE, "답"]);
+}, 30_000);
+
+test("답을 낸 뒤 끝의 보고 없이 멈춘 턴(실제 본체 포트): 간격이 남은 동안 온 다음 말은 앞 말의 글을 기다리지 않고 받은 것으로 적히며, 새 세션으로 넘어가지 않는다", async () => {
+  const f = await failing();
+  const a = await f.talk();
+  await f.ask(started().answer);
+  await f.reply(NOTE);
+  const due = Date.now() + REOPENS_IN;
+  await f.spaced(1, due - 10 * MINUTE);
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  await until(() => f.r.logs.some((line) => line.startsWith(WAITS)), 10_000);
+  // 감독은 글의 답을 간격이 끝난 뒤에 준다.
+  f.supervisor.outcome = null;
+  const b = delivery(f.runId);
+  send(f.r, b);
+  await until(() => f.letters.length === 2, 10_000);
+  await Bun.sleep(Math.max(0, due - Date.now()) + 50);
+  f.letters[1]!.answer("ok");
+  f.supervisor.outcome = "ok";
+  expect(await receiptFor(f.r, b.inputId, f.runId)).toMatchObject(INSERTED);
+  await until(() => f.textsTo(b).length === 1, 10_000);
+  expect(f.textsTo(a)).toEqual([NOTE]);
+  expect(f.textsTo(b)).toEqual([WAITING_NOTICES.error]);
+}, 30_000);
 
 test("답을 낸 뒤 실패한 턴: 거둘 것이 없다는 거절을 듣기 전에 물은 결과가 아직이라고 와도 그 일은 남아 있다", () => {
   const bytes = (value: object) => new TextEncoder().encode(JSON.stringify(value));

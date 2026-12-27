@@ -24,9 +24,9 @@
 // - 보고 없는 error·idle·done·blocked는 REPORT_WAIT_MS를 기다려 다시 본다. blocked가 아니면 까닭 모름으로 끝난 턴으로 보고, blocked면 온 말마다 글만 내고
 //   세션은 둔다(확인창일 수 있다). working은 끝내지 않는다. 다음 말이 없어도 알아차리게 넣은 뒤에는 TURN_CHECK_MS마다 상태를 본다.
 // - 넣은 말에 답이 됐을 수 있는 답 도구 호출이 한 번도 없었거나, 답한 뒤에도 맡긴 일이나 게시의 부탁이 남았으면(word.ts) 실패 글은 제어가 낸다. 할 말을 다 한
-//   턴의 실패는 알리지 않는다. 답을 낸 말의 글은 바로 그 턴이 실패로 끝났다는 보고를 받았거나(turnReported), 뒤의 말을 적거나 세션을 새로 열어 그 말의 답을 더
-//   받을 수 없게 되기 직전(leave)에만 낸다: 막힘은 풀릴 수 있고 다른 턴의 실패는 그 말의 끝이 아니라, 미리 내면 본체가 곧 낼 답을 막는다.
-//   낼지와 문장은 싣기 직전의 그 말의 기억으로 정한다: 그 사이에도 본체의 호출이 감독에 닿는다.
+//   턴의 실패는 알리지 않는다. 답을 낸 말의 글은 바로 그 턴이 실패로 끝났다는 보고(turnReported)로만 만든다: 막힘은 풀릴 수 있고 다른 턴의 실패는 그 말의 끝이
+//   아니며, 세션을 새로 열기 직전에도 본체의 답이 나갈 수 있어, 먼저 내면 그 답을 막는다. 그런 보고를 받지 못한 말의 남은 일은 알리지 못한다.
+//   그 글을 낼지와 문장은 싣기 직전의 그 말의 기억으로 정한다: 그 사이에도 본체의 호출이 감독에 닿는다.
 //   낸 뒤에는 본체의 호출을 받지 않는다(muted): 늦게 온 답이 나가면 한 말에 글이 둘이거나 다음 말의 답이 된다. 감독과 연결이 없어 싣지 못한 글은
 //   남겨 두고, 그 글을 내기 전에는 다음 말을 적지도 세션을 끝내지도 않는다.
 // - 철회는 메모리에만 둔다(WITHDRAWN_MAX개까지). 제어가 다시 뜨면 잊는다: 감독도 전달 기록을 메모리에만 두어 다시 뜬 뒤에는 새 전달로 보낸다.
@@ -158,9 +158,9 @@ const refused = (refusal: InputRefusal): Decision => ({ outcome: "refused", refu
 // 턴 끝의 보고 없이는 까닭을 모르는 본체의 상태. silent는 넣은 말의 끝을 보지 못했는데 쉬고 있는 상태(idle·done)다.
 type Suspect = "blocked" | "error" | "silent";
 
-// 제어가 내야 할 글. 턴이 실패한 말이면 까닭(kind)뿐이고, 넣지 않은 말이면 정해진 글이다. own이 아니면 그 말의 턴이 끝났다는 보고 없이 정한 것이라, 싣기 전에
-// 본체가 답을 냈으면 내지 않는다.
-type Owed = { readonly kind: FailureKind; readonly own: boolean } | { readonly text: string };
+// 제어가 내야 할 글. 바로 그 말의 턴이 실패로 끝났으면 까닭(kind)뿐이고 문장은 싣기 직전에 정한다. 그 밖에는 정해진 글(text)이고, 싣기 전에 본체가 답을
+// 냈으면 내지 않는다.
+type Owed = { readonly kind: FailureKind } | { readonly text: string };
 
 export class SessionInputs {
   // 값 틀을 기다리는 전달(input_id로).
@@ -248,7 +248,8 @@ export class SessionInputs {
     const unheard = this.word?.unheard() ?? null;
     // 이미 내기로 한 글은 앞서 실패한 말의 것이라 지우지 않는다.
     if (this.owed === null && error === null) this.word = null;
-    else if (error !== null && (unheard === "silent" || (own && unheard !== null))) this.owed = { kind: FAILURE_KINDS[error], own };
+    else if (error !== null && own && unheard !== null) this.owed = { kind: FAILURE_KINDS[error] };
+    else if (error !== null && unheard === "silent") this.owed = { text: FAILURE_NOTICES[FAILURE_KINDS[error]] };
     if (this.judging || (this.owed === null && error === null)) return;
     this.judging = true;
     this.enqueue(() => {
@@ -283,11 +284,7 @@ export class SessionInputs {
     }
     if (!turns.mayReopen()) return this.check(failed, stop);
     const wait = turns.waitMs();
-    if (wait === 0) {
-      if (await this.leave(failed, stop)) await this.reopen(failed, runId);
-      else this.revisitIn(OWED_RETRY_MS, failed);
-      return;
-    }
+    if (wait === 0) return void (await this.reopen(failed, runId));
     this.log(`실패한 턴 뒤 새 세션을 열기까지 ${Math.ceil(wait / 1_000)}초 기다린다`);
     this.revisitIn(wait, failed);
   }
@@ -313,7 +310,7 @@ export class SessionInputs {
     // 상태를 읽는 사이 정지가 적혔으면 경보만 내지 않는다.
     if (this.liveRun() !== null && (this.noted !== "told" || this.options.monoNow() >= this.noteDue)) this.alertBlocked();
     this.stuck = true;
-    if (this.word?.unheard() === "silent") this.owed = { kind: "error", own: false };
+    if (this.word?.unheard() === "silent") this.owed = { text: FAILURE_NOTICES.error };
     this.revisitIn((await this.payOwed(failed, stop)) ? TURN_CHECK_MS : OWED_RETRY_MS, failed);
   }
 
@@ -389,19 +386,8 @@ export class SessionInputs {
   private async payOwed(failed: FailedTurnPaths, stop: AbortSignal): Promise<boolean> {
     const { owed, word } = this;
     this.owed = null;
-    if (owed === null || word === null || ("own" in owed && !owed.own && word.unheard() !== "silent")) return true;
+    if (owed === null || word === null || ("text" in owed && word.unheard() !== "silent")) return true;
     return this.letter(UNFINISHED, owed, word, failed, stop);
-  }
-
-  // 뒤의 말을 적거나 세션을 새로 열어 마지막 말의 답을 더 받을 수 없게 되기 직전에 부른다. 사람이 들을 것이 남았으면 글을 낸다. false면 싣지 못했으니 넘어가지
-  // 않는다. 그 글은 남겨 두지 않는다: 그 말의 턴이 아직 돌 수 있어 본체의 답을 계속 받고, 넘어갈 때 다시 정한다.
-  private async leave(failed: FailedTurnPaths, stop: AbortSignal): Promise<boolean> {
-    if (!(await this.payOwed(failed, stop))) return false;
-    const { word } = this;
-    if (word === null || (await this.letter(UNFINISHED, { kind: failed.turns.closed ?? "error", own: true }, word, failed, stop))) return true;
-    this.owed = null;
-    this.muted = false;
-    return false;
   }
 
   // 마지막으로 받은 것으로 적은 말(word)에 글 하나를 낸다. 사람이 더 들을 것이 없으면 내지 않는다. 싣지 않은 것이 확실하면 남겨 두고 false다. 실은 글은
@@ -630,7 +616,7 @@ export class SessionInputs {
 
   // 더 넣지 않기로 한 세션에 온 말. 본체의 상태를 보지 않는다.
   private async turnAway(body: SessionInput, epoch: number, kind: FailureKind, failed: FailedTurnPaths, stop: AbortSignal): Promise<void> {
-    if (!(await this.leave(failed, stop))) return this.answer(body, epoch, refused("busy"));
+    if (!(await this.payOwed(failed, stop))) return this.answer(body, epoch, refused("busy"));
     if (failed.turns.waitMs() === 0 && (await this.reopen(failed, body.run_id))) return this.answer(body, epoch, refused(this.recheck(body, epoch) ?? "busy"));
     return this.putOff(body, epoch, WAITING_NOTICES[kind], failed, stop);
   }
@@ -677,7 +663,7 @@ export class SessionInputs {
       const { turns } = failed;
       if (turns.closed !== null) return this.turnAway(body, epoch, turns.closed, failed, stop);
       if (turns.mayReopen() && turns.waitMs() === 0) {
-        if (await this.leave(failed, stop)) await this.reopen(failed, body.run_id);
+        if (await this.payOwed(failed, stop)) await this.reopen(failed, body.run_id);
         return this.answer(body, epoch, refused(this.recheck(body, epoch) ?? "busy"));
       }
       if (this.barred()) {
@@ -687,7 +673,6 @@ export class SessionInputs {
       const state = this.unexplained(readiness);
       if (state === "blocked" && this.stuck) {
         this.alertBlocked();
-        if (!(await this.leave(failed, stop))) return this.answer(body, epoch, refused("busy"));
         return this.putOff(body, epoch, BLOCKED_NOTICE, failed, stop);
       }
       if (state !== null) this.doubt(state, failed);
