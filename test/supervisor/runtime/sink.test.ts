@@ -474,6 +474,7 @@ describe("시간은 쓰기 바로 앞(finalCheck)에서 본다: 그 앞의 동�
     const result = await resendTick(
       {
         ledger,
+        isPullRun: () => false,
         intake: source,
         links: wire.links,
         sink: wire.sink,

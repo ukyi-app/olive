@@ -773,6 +773,7 @@ async function resendOnce(ledger: Ledger, at: number): Promise<Envelope[]> {
   const sent: Envelope[] = [];
   const ports: ResendPorts = {
     ledger,
+    isPullRun: () => false,
     intake: { intakeOpen: () => true },
     links: { mayIssue: () => ({ ok: true }) },
     clock: { now: () => at },

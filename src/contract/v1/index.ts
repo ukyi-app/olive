@@ -19,7 +19,7 @@ export {
 } from "./envelope.ts";
 export { REJECT_REASONS, type RejectReason, TRANSPORT_REASONS } from "./errors.ts";
 export { type Action, ACTIONS, type Header, NONCE } from "./header.ts";
-export { advancesStopGeneration, INSTRUCTIONS, type InstructionAction, SESSION_STOP_REASONS, TASK_CANCEL_REASONS } from "./instruction.ts";
+export { advancesStopGeneration, INSTRUCTIONS, type InstructionAction, PULL_REQUEST_SUBJECT, SESSION_STOP_REASONS, TASK_CANCEL_REASONS } from "./instruction.ts";
 export * as limits from "./limits.ts";
 export { CONTRACT } from "./limits.ts";
 export { executorName, parsePrincipal, type Principal } from "./principal.ts";

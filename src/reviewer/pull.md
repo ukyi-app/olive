@@ -57,7 +57,7 @@ finding 2: {"cut":false,"detail":"...","from_line":null,"path":"README.md","seve
 
 ## 부르는 쪽이 갖출 것
 
-- **묶음 없이 띄우는 길이 있어야 한다.** 계약 v1의 시작 지시는 `pr_review` 에 묶음을 요구하고(`src/contract/v1/instruction.ts` 의 `parseTaskStart`), 프로필의 `inputFile` 이 `bundle` 인 실행기는 묶음이 없는 시작 지시를 접수하지 않는다(`src/executor/worker.ts` 의 `refusesStart`).
+- **실행기의 프로필은 `inputFile` 이 `bundle_or_pull_request` 여야 한다.** `bundle` 이면 실행기가 이 리뷰를 띄우지 않고 닫는다(`src/executor/bundle-inbox.md`). 시작 지시에는 묶음 대신 `subject` 를 싣는다(`src/contract/v1.md`).
 - **실행의 기한은 20분(`pull-limits.ts` 의 `PULL_LIMITS`)보다 길게 준다.** 압축본 둘이 2분씩, 리뷰가 15분까지 걸리고 시작과 보고의 여유가 더 든다.
 - **메모리는 자체 리뷰와 같은 768MiB 이상을 준다.** 압축본 둘이 상한에 가까울 때(각 31MB, 푼 크기 57MB) 역할 프로그램의 최고값은 341MiB였다. Codex의 몫은 [role.md](role.md)에 있다.
 

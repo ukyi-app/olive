@@ -150,6 +150,10 @@ interface Active {
   cause: ExitKind | null;
   // 프로그램이 끝난 것을 안 시각. 종료를 기한·임대와 대조한다.
   exitedAt: number | null;
+  // 이 실행의 묶음을 받을 우편함. 묶음이 없는 시작이면 null이다.
+  readonly bundles: BundleSource | null;
+  // 묶음 없이 띄우는 시작(공개 PR 리뷰)인가.
+  readonly isPull: boolean;
   done: Promise<void>;
 }
 
@@ -244,7 +248,7 @@ export class WorkerExecutor implements LinkPeer {
       if (options.briefs === undefined) throw new Error("brief_source_missing");
       this.briefs = options.briefs;
     }
-    if (this.profile.inputFile === "bundle") {
+    if (this.profile.inputFile !== undefined) {
       if (options.bundles === undefined) throw new Error("bundle_source_missing");
       this.bundles = options.bundles;
     }
@@ -414,8 +418,9 @@ export class WorkerExecutor implements LinkPeer {
     if (runs.some((run) => HOLDS_SLOT.includes(run.state))) return true;
     // hello는 확정되지 않은 실행을 STATUS_MAX_RUNS개까지만 싣는다. 넘치면 감독이 장부 밖 점유를 볼 수 없으므로 그 전에 받지 않는다.
     if (runs.filter((run) => run.state !== "finalized").length >= limits.STATUS_MAX_RUNS) return true;
-    // 묶음을 볼 작업을 묶음을 받지 않는 프로필로 띄우지 않는다. 그 반대(묶음 칸이 없는 시작)는 띄우면 역할이 볼 것이 없다.
-    if ((body.bundle !== undefined) !== (this.bundles !== null)) return true;
+    // 묶음을 볼 작업을 묶음을 받지 않는 프로필로 띄우지 않는다. 묶음도 subject도 없는 시작은 역할이 볼 것이 없다. subject가 있는 시작은 띄우지 않을
+    // 프로필이어도 접수해 바로 닫는다(execute): 답하지 않으면 감독이 받은 적 없는 실행으로 판정할 때까지 자리가 묶인다.
+    if (body.subject === undefined && (body.bundle !== undefined) !== (this.bundles !== null)) return true;
     return body.profile_revision !== this.profile.revision || body.policy_revision !== this.options.policyRevision;
   }
 
@@ -434,11 +439,13 @@ export class WorkerExecutor implements LinkPeer {
       controller: new AbortController(),
       cause: null,
       exitedAt: null,
+      bundles: body.bundle === undefined ? null : this.bundles,
+      isPull: body.subject !== undefined,
       done: new Promise((resolve) => (release = resolve)),
     };
     this.active = active;
     this.briefs?.expect(runId, body.input_digest, epoch);
-    if (body.bundle !== undefined) this.bundles?.expect(runId, body.bundle, epoch);
+    if (body.bundle !== undefined) active.bundles?.expect(runId, body.bundle, epoch);
     const finish = () => {
       if (this.active === active) this.active = undefined;
       try {
@@ -487,6 +494,7 @@ export class WorkerExecutor implements LinkPeer {
   private async execute(runId: string, active: Active): Promise<void> {
     const record = this.store.run(runId)!;
     const signal = active.controller.signal;
+    const { bundles } = active;
     let plan: LaunchPlan;
     let credential: string;
     let brief: Uint8Array | null = null;
@@ -497,6 +505,10 @@ export class WorkerExecutor implements LinkPeer {
       // 접수를 적는 사이 연결이 바뀌거나 취소됐을 수 있다. 준비를 시작하기 전에 본다.
       const ready = this.launchBlocked(runId, active);
       if (ready !== null) return this.notStarted(runId, ready);
+      if (active.isPull && this.profile.inputFile !== "bundle_or_pull_request") {
+        this.options.log?.(`PR 리뷰를 띄우지 않는다 run=${runId} reason=pull_request_not_in_profile`);
+        return this.notStarted(runId, "failed");
+      }
       await abortable(() => this.options.space.prepare(runId, signal), signal);
       // 자격을 요청하기 직전과 받은 직후에 다시 본다(연결, 세대, 취소, 기한, 임대).
       const before = this.launchBlocked(runId, active);
@@ -509,7 +521,6 @@ export class WorkerExecutor implements LinkPeer {
         if (brief === null) return this.withoutBrief(runId, waited);
         if (waited !== null) return this.notStarted(runId, waited);
       }
-      const bundles = this.bundles;
       if (bundles !== null) {
         // 함정: 타이머와 견주기만 하면 이벤트 루프가 밀렸을 때 상한 뒤에 온 묶음이 이긴다. 시각으로 판정한다.
         const limit = MONOTONIC.monoNow() + (this.options.bundleWaitMs ?? BUNDLE_WAIT_MS);
@@ -541,7 +552,7 @@ export class WorkerExecutor implements LinkPeer {
     if (blocked !== null) return this.notStarted(runId, blocked);
     // 자격을 기다리는 사이 둘째 질문이 왔을 수 있다.
     if (this.briefs !== null && (brief === null || this.briefs.refusal(runId) !== null)) return this.withoutBrief(runId, null);
-    if (this.bundles !== null && (bundle === null || this.bundles.refusal(runId) !== null)) return this.withoutBundle(runId, null);
+    if (bundles !== null && (bundle === null || bundles.refusal(runId) !== null)) return this.withoutBundle(runId, null);
     let spawned = false;
     let outcome: LaunchOutcome | null = null;
     try {

@@ -63,7 +63,6 @@ HaltedAt = { step: "start", runId: string } | { step: "assign", ref: string }
 | `bundle_unusable` + `reason`, `closed` | 그 묶음이 보관소에 없거나(`missing`) 지문이 다르다(`mismatch`). 위와 같이 닫았다 |
 | `review_off` + `closed` | 자체 리뷰의 대기 실행인데 이 감독이 리뷰를 맡기지 않거나 지정 실행기의 활성 등록이 없다. 위와 같이 닫았다 |
 | `pull_off` + `closed` | 공개 PR 리뷰의 대기 실행인데 이 감독이 PR 리뷰를 맡기지 않거나 지정 실행기의 활성 등록이 없다. 위와 같이 닫았다. 자체 리뷰와 역할이 같아 부탁의 목적으로 가른다(`runtime/pull-assign.md` "배정") |
-| `pull_unstartable` + `closed` | 공개 PR 리뷰의 시작 지시를 만들 수 없다: 계약 v1의 시작 지시는 이 역할에 묶음을 요구하는데 PR 리뷰에는 묶음이 없다. `startRun`을 부르지 않고 위와 같이 닫았다. 적은 뒤에 만들지 못하면 그 실행이 작업자 자리를 쥔다 |
 | `reader_off` + `closed` | 격리 읽기의 대기 실행인데 이 감독이 읽기를 맡기지 않거나 지정 실행기의 활성 등록이 없다. 위와 같이 닫았다 |
 | `author_off` + `closed` | 작성(`code_author`)의 대기 실행인데 정책에 작성의 실행 계획이 없거나 지정 실행기의 활성 등록이 없다. `policy_stale`과 같은 길로 닫았다. 시작 후보가 아닌 대기 줄도 닫는다 |
 | `executor_absent`, `profile_mismatch`, `deadline_too_close` + `closed` | 작성이나 자체 리뷰가 위 `withheld`의 `not_attached`, `profile_mismatch`, `deadline_too_close`와 같은 까닭에 걸렸다. 시작을 적지 않고 위와 같이 닫았다 |

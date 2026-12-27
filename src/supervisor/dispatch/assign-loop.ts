@@ -20,7 +20,7 @@
 //
 // 시작 판단은 쓰기 전에 읽은 장부 하나로 한다. 그래서 이번 박자에 이은 실행은 다음 박자의 읽기에서 시작 후보가 된다.
 // 잇기 뒤에 다시 읽으면 그 읽기가 모름일 때 이미 이은 박자에 "모르면 잇지 않는다"를 지킬 수 없다.
-import { type Envelope, executorName, parsePrincipal, type Role } from "../../contract/v1/index.ts";
+import { type Envelope, executorName, parsePrincipal, PULL_REQUEST_SUBJECT, type Role } from "../../contract/v1/index.ts";
 import {
   type CredentialRef,
   type InputEntry,
@@ -202,8 +202,6 @@ export type StartOutcome =
   | { readonly runId: string; readonly outcome: "brief_unread" }
   // 저장한 질문을 쓸 수 없다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed가 거짓이면 닫기를 적지 못했다).
   | { readonly runId: string; readonly outcome: "brief_unusable"; readonly reason: BriefFailure; readonly closed: boolean }
-  // 공개 PR 리뷰의 시작 지시를 만들 수 없다: 계약 v1의 시작 지시는 이 역할에 묶음을 요구하는데 PR 리뷰에는 묶음이 없다. startRun을 부르지 않고 위와 같이 닫았다.
-  | { readonly runId: string; readonly outcome: "pull_unstartable"; readonly closed: boolean }
   // 자체 리뷰가 볼 묶음이나, 리뷰 실행이 맡은 부탁의 목적을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
   | { readonly runId: string; readonly outcome: "bundle_unread" }
   // 그 묶음이 보관소에 없거나 지문이 다르다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed는 위와 같다).
@@ -764,11 +762,7 @@ async function startOne(ports: AssignLoopPorts, runId: string, row: Run | undefi
   let bundle: Extract<BundleClaim, { kind: "ready" }>["claim"] | undefined;
   const isPull = row?.role === REVIEW && isPullRun(ports, row);
   if (isPull === null) return { runId, outcome: "bundle_unread" };
-  if (isPull) {
-    const closed = closeQueued(ports, runId, stopGeneration, now);
-    return closed === "beat_closed" ? closed : { runId, outcome: "pull_unstartable", closed };
-  }
-  if (row?.role === REVIEW) {
+  if (row?.role === REVIEW && !isPull) {
     const claimed: BundleClaim = ports.bundles === undefined ? { kind: "unusable", reason: "unknown" } : ports.bundles.claim({ runId, digest: row.snapshotDigest ?? "" });
     if (claimed.kind === "ready") bundle = claimed.claim;
     else if (claimed.reason === "unknown") return { runId, outcome: "bundle_unread" };
@@ -812,7 +806,7 @@ async function startOne(ports: AssignLoopPorts, runId: string, row: Run | undefi
 
   let drafted: ReturnType<typeof startDraft>;
   try {
-    drafted = startDraft({ run: run as unknown as StartDraftInput["run"], requestId, stopGeneration, issuedAt: answer.issuedAt as number | null | undefined, ...(bundle === undefined ? {} : { bundle }) });
+    drafted = startDraft({ run: run as unknown as StartDraftInput["run"], requestId, stopGeneration, issuedAt: answer.issuedAt as number | null | undefined, ...(bundle === undefined ? {} : { bundle }), ...(isPull ? { subject: PULL_REQUEST_SUBJECT } : {}) });
   } catch {
     return notSent("draft_threw");
   }

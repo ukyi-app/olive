@@ -287,7 +287,7 @@ src/executor/       # 작업자 실행기의 핵심(환경을 읽지 않는다. 
 ├── tls-reload.ts   # TLS 파일 셋 읽기와 다시 붙을 때마다 다시 읽는 클라이언트(작업자·세션 실행기가 함께 쓴다)
 ├── reconnect-gate.ts # 앞 연결의 지시 처리가 끝난 뒤에만 다시 붙는 문(작업자·세션 실행기가 함께 쓴다)
 ├── deadline.ts     # 단조 시계의 절대 기한으로 판정하는 기다림(두 실행기의 조립, tls-reload.ts, reconnect-gate.ts가 함께 쓴다)
-├── bundle-inbox.ts # 받은 변경 묶음을 작업자에게 한 번 넘기는 우편함(프로필의 inputFile이 "bundle"일 때만, 설명은 bundle-inbox.md)
+├── bundle-inbox.ts # 받은 변경 묶음을 작업자에게 한 번 넘기는 우편함(프로필에 inputFile이 있을 때만, 설명은 bundle-inbox.md)
 ├── brief-inbox.ts  # 받은 질문을 작업자에게 한 번 넘기는 우편함(프로필의 stdin이 "brief"일 때만, 설명은 brief-inbox.md)
 ├── profile.ts      # 역할 프로필, 허용 목록 환경, 자격 digest 대조
 ├── launcher.ts     # 역할 프로그램 띄우기(띄우는 곳은 여기 하나)
@@ -399,7 +399,7 @@ v1을 바꾸지 않고 실행기가 정한 동작이다. 감독 작업은 이것
 제어(`runtime.ts`의 `startExecutor`). 1~8은 감독 연결 전에 실패한다. 89는 감독 소켓을 시작한 뒤(첫 TLS 연결 전 포함) 일어날 수 있다. **94**(파드 전체 재시작을 부름)는 4 뒤의 회복 대조(연결 전)와 10의 붙은 뒤 잠금(대리 `hello` 뒤 감독 소켓을 시작한 순간부터, 첫 TLS 연결 성공 전 포함)에서 난다(아래 "회복"). 2의 재료 읽기, 3의 저장소 열기, 7의 `recover`는 각각 25초(`settleWaitMs`) 안에 끝나지 않으면 그 단계의 코드(사유 `timed_out`)로 끝난다. 정각 이후에 받은 결과는 상한 타이머보다 먼저 처리돼도 성공이든 실패든 같다(아래 "기한이 있는 기다림").
 
 1. 환경 읽기(`executor.ts`의 `settingsFromEnv`). 없거나 빈 값이거나 틀리면 **81**, 그 이름 하나를 찍는다. 연결 전에 거를 수 있는 꼴은 여기서 본다: 역할은 v1 역할 이름, 인스턴스는 실행기 이름(`executor/<역할>/<인스턴스>/<저장소 ID>`)의 칸(계약의 `parsePrincipal`), 정책 revision은 v1 revision 꼴, 주소는 `IPv4:포트`, 감독 DNS 이름은 RFC 1123 호스트 이름(대문자도 받고 그대로 넘긴다. TLS 정책이 인증서 SAN과 글자 그대로 견준다), 감독 URI는 `parseIdentityUri`의 감독 신원, 파드 UID는 소문자 UUID(`store.ts`의 `POD_UID`). 저장소를 만들기 전이다.
-2. 재료 읽기: 역할 프로필 JSON(칸이 `RoleProfile`과 정확히 같고, 없어도 되는 칸은 `stdin`, `artifact`, `inputFile` 셋이며 `stdin`은 있으면 `"brief"`(질문을 역할 프로그램의 stdin으로 넣음), `artifact`는 있으면 `"bytes"`(결과 묶음의 바이트를 받음)이고 작성 역할(`code_author`)만 쓸 수 있음, `inputFile`은 있으면 `"bundle"`(감독이 내려보낸 변경 묶음을 역할의 파일로 써 둠)이고 `stdin`을 켠 자체 리뷰 역할(`pr_review`)만 쓸 수 있음, `role`이 `OLIVE_ROLE`과 같음, `revision`은 v1 revision 꼴, 대리 링크의 `start`에 실림: argv 256개·고정 env 128개 이하이고, worker가 넘기는 출력 상한(64KiB)과 가장 긴 시간 값으로 인코딩한 `start`가 틀 크기 상한(65,536바이트) 안, `cwd`와 고정 env의 `HOME`(있으면)이 작업 공간 `/tmp` 자신이거나 그 아래의 정규형 경로, 작성 역할(`code_author`)이면 `argv`의 셋째가 `OLIVE_AGENT_SOCKET`이 든 폴더와 글자까지 같음), 효과 서명 개인 키(Ed25519 PEM), 감독 공개 키(Ed25519, 공개 형식 PEM `PUBLIC KEY`만. 개인 키·인증서 PEM은 거절), TLS 인증서·키·신뢰 묶음. **82**.
+2. 재료 읽기: 역할 프로필 JSON(칸이 `RoleProfile`과 정확히 같고, 없어도 되는 칸은 `stdin`, `artifact`, `inputFile` 셋이며 `stdin`은 있으면 `"brief"`(질문을 역할 프로그램의 stdin으로 넣음), `artifact`는 있으면 `"bytes"`(결과 묶음의 바이트를 받음)이고 작성 역할(`code_author`)만 쓸 수 있음, `inputFile`은 있으면 `"bundle"`(감독이 내려보낸 변경 묶음을 역할의 파일로 써 둠)이나 `"bundle_or_pull_request"`(거기에 더해 묶음 없는 공개 PR 리뷰도 띄움)이고 `stdin`을 켠 리뷰 역할(`pr_review`)만 쓸 수 있음, `role`이 `OLIVE_ROLE`과 같음, `revision`은 v1 revision 꼴, 대리 링크의 `start`에 실림: argv 256개·고정 env 128개 이하이고, worker가 넘기는 출력 상한(64KiB)과 가장 긴 시간 값으로 인코딩한 `start`가 틀 크기 상한(65,536바이트) 안, `cwd`와 고정 env의 `HOME`(있으면)이 작업 공간 `/tmp` 자신이거나 그 아래의 정규형 경로, 작성 역할(`code_author`)이면 `argv`의 셋째가 `OLIVE_AGENT_SOCKET`이 든 폴더와 글자까지 같음), 효과 서명 개인 키(Ed25519 PEM), 감독 공개 키(Ed25519, 공개 형식 PEM `PUBLIC KEY`만. 개인 키·인증서 PEM은 거절), TLS 인증서·키·신뢰 묶음. **82**.
 3. 저장소 열기. **83**. 열면 곧바로 저장소 ID 줄을 남긴다(아래 "저장소 ID 기록 줄").
 4. `WorkerExecutor`(기동 대조). **84**. 그 뒤 저장소에 회복 요청이 있을 때만 회복 대조(아래 "회복"): 세대 표식이 요청 때와 같거나 읽지 못하면 닫지 않고 **94**, 요청의 실행을 닫았는데 그 결과(사건과 실행 기록)를 파일에 적지 못했거나, 앞선 기동에서 종료 영수증만 적힌 실행의 실행 기록을 그 사건으로 맞추지 못했거나, 닫기가 거절되거나 요청을 지우지 못하면 **87**(87만으로 요청이 남았는지는 정해지지 않는다. 아래 "실패 코드와 파일"). 요청이 없으면 이 단계가 없다(차례·판단이 그 전과 같다). 아래 6의 잠금 판단은 회복 대조 뒤의 장부로 한다.
 5. 대리 소켓 듣기: 지난 기동의 소켓 파일은 지우고(소켓이 아닌 파일이면 거절), bind 동안 umask `0177`, 듣기 뒤 `0606`. **85**.
@@ -538,6 +538,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
   - **되돌릴 때:** 묶음이 있는 결과의 `ack`를 모두 받은 뒤 실행기를 되돌린다. 앞 판의 실행기는 저장소의 `artifacts/`를 읽지 않아, 남은 결과를 바이트 없이 다시 보낸다. 감독의 `artifacts/`는 앞 판의 감독이 지우지 않으므로 더 쓰지 않으면 손으로 지운다.
 - **결과 묶음을 켜기 전에 제어 이미지와 대리를 설치하는 init 이미지를 같은 digest로 올린다.** 되돌릴 때는 프로필의 `artifact`를 먼저 끈다. 대리만 앞 판이면 그 실행은 프로그램을 띄우지 못하고 잠긴다. 제어만 앞 판이면 묶음이 조용히 빠진 성공이 나갈 수 있다(`src/agent/agent.md` "섞인 판").
 - **자체 리뷰의 묶음 내려받기를 켜기 전에 감독, 실행기의 제어 이미지, 대리를 설치하는 init 이미지를 같은 판으로 올린다.** 이미지를 바꾸는 순서는 위 결과 묶음의 것을 따른다. 셋이 모두 바뀐 뒤에만 감독이 `pr_review`에 일을 맡긴다. 되돌릴 때는 맡기는 것을 먼저 끄고, 끝나지 않은 리뷰 실행이 없을 때 실행기를 되돌린다. 프로필에는 `"stdin": "brief"`와 `"inputFile": "bundle"`이 함께 있어야 한다. 어느 하나가 앞 판이면 리뷰어는 묶음 없이 뜨지 않는다(`src/executor/bundle-inbox.md` "섞인 판"). 대리만 앞 판이면 그 실행이 잠겨 파드를 다시 띄워야 한다.
+- **공개 PR 리뷰를 켜기 전에 리뷰 실행기의 제어 이미지를 올리고, 그다음 프로필의 `inputFile`을 `"bundle_or_pull_request"`로 바꾼다.** 되돌릴 때는 값을 `"bundle"`로 먼저 되돌린다: 앞 판의 제어는 새 값을 몰라 82로 뜨지 않는다. 대리는 바꾸지 않아도 된다(`src/supervisor/runtime/pull-assign.md` "켜기").
 - **회복의 차트(D-104, H-split 뒤의 homelab PR):** 이 저장소는 계약(코드 94, 표식 경로·꼴, 요청 파일)만 정한다. 차트가 없으면 94로 끝나도 제어만 다시 떠 94를 되풀이하고 그 실행은 닫히지 않는다(관리자 닫기, D-91).
   - 제어 컨테이너: 컨테이너 수준 `restartPolicy: Always`를 적고 `restartPolicyRules`에 `action: RestartAllContainers`, `exitCodes: {operator: In, values: [94]}` 하나를 둔다(규칙을 쓰면 컨테이너 수준 `restartPolicy`가 있어야 한다). 다른 코드(81~89 등)에는 걸지 않는다. 감독·init·역할 컨테이너에는 이 규칙을 두지 않는다: 94는 작업자 제어 컨테이너 안에서만 다른 코드와 겹치지 않는다(감독 진입점도 94를 쓸 수 있다).
   - 제어 전용 emptyDir(예: `olive-generation`): init에는 쓰기로, 제어에는 읽기 전용으로 둘 다 `/opt/olive-generation`에 붙인다. 역할 컨테이너에는 붙이지 않는다(역할 쪽이 표식을 바꾸면 거짓 0이 된다).
@@ -1070,12 +1071,14 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 공개 PR 리뷰 배정
 
-공개 PR 하나의 두 커밋을 고정해 리뷰 작업자에게 맡기고 판정과 수만 받는다. **기본은 꺼짐이고 아직 켜지 않는다:** 계약 v1의 시작 지시가 리뷰 역할에 변경 묶음을 요구해, 켜도 감독이 그 실행을 시작하지 못하고 닫는다. 부탁의 꼴, 결과, 켜고 끄는 차례는 `src/supervisor/runtime/pull-assign.md`에 있다.
+공개 PR 하나의 두 커밋을 고정해 리뷰 작업자에게 맡기고 판정과 수만 받는다. **기본은 꺼짐이고 아직 켜지 않는다:** 역할 표가 리뷰의 자격 방식을 비워 두어, 켜도 부탁이 `account_not_allowed`로 끝난다. 부탁의 꼴, 결과, 켜고 끄는 차례는 `src/supervisor/runtime/pull-assign.md`에 있다.
 
 - **켜는 값:** 진단이 켜진 감독에 환경 `OLIVE_PULL_REVIEW_*` 둘을 넣는다. 작성과 자체 리뷰는 꺼져 있어도 된다. `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 대상 `reviewer`가 없으면 91이다. 등록표에 그 대상의 활성 리뷰 실행기가 없으면 감독은 뜨고 PR 리뷰만 꺼진다.
+- **실행기가 먼저다:** 리뷰 실행기의 이미지와 프로필의 `inputFile`(`"bundle_or_pull_request"`)을 감독의 설정보다 먼저 바꾼다. 감독은 실행기가 받을 수 있는지 미리 알지 못해, 늦으면 부탁이 리뷰 없이 닫힌다.
 - **켜거나 끄기 전에:** 새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다.
 - **끄는 차례:** 본체 init의 인자 `pull-review` → 감독의 `OLIVE_PULL_REVIEW_*`(이미지는 그대로) → 관리 명령 `runs`에 `pr_review`의 `queued`가 0건이고 `holds`의 `runs`와 `slotHolds`에 `executor/pr_review/`로 시작하는 `executorId`가 없는지 확인(둘 다 `truncated`가 `false`일 때만 믿는다) → 감독 이미지. 자체 리뷰를 켠 채 이것만 끌 때는 앞의 둘까지다. **함정:** 두 명령은 자체 리뷰의 줄과 구별하지 않는다.
 - **기록:** `pull_review_assign`(숫자), `pull_review_tools`(`linked`: PR 리뷰의 부탁을 이었는가. `reviewExecutors`: 대상 `reviewer`의 활성 리뷰 실행기 수), `pull_pin`(현관이 PR을 고정하지 못했을 때의 `kind`와 `why`. 저장소와 번호는 남기지 않는다).
+- **남은 일:** 리뷰의 자격 방식을 정하는 것(`src/supervisor/roles/policy.ts`), 지적을 PR에 게시하는 것.
 - **종단 시험:** `test/e2e/pull-review-roundtrip.test.ts`.
 
 ### 감독 관리 통로

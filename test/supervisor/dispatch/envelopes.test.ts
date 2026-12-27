@@ -344,6 +344,16 @@ describe("보장 4: 만든 봉투는 계약 v1의 검증기를 통과한다", ()
     expect(sealDraft(ok(startDraft({ ...base, bundle: { ...bundle, length: 1_048_577 } })), NOW, ports()).ok).toBe(false);
   });
 
+  test("시작: 공개 PR 리뷰는 묶음 대신 subject를 싣고, 둘을 함께 주거나 다른 역할에 주면 만들지 않는다. 봉한 본문은 계약이 받는다", async () => {
+    const reviewer = executorName("pr_review", "inst-1", "store-1");
+    const base = { run: { ...run, role: "pr_review", executorId: reviewer } as typeof run, requestId: REQ_ID, stopGeneration: STOP_GEN, issuedAt: startIssuedAt, subject: "pull_request" } as const;
+    const refused = { ok: false, reason: "input_malformed", field: "subject" } as const;
+    expect([startDraft({ ...base, bundle: { digest: DIGEST, length: 1 } }), startDraft({ ...base, run }), startDraft({ ...base, subject: "bundle" as never })]).toEqual([refused, refused, refused]);
+    const verified = await verifyEnvelope(sealed(ok(startDraft(base)), NOW), ctx(reviewer, NOW, false));
+    expect(verified).toMatchObject({ ok: true, body: { role: "pr_review", subject: "pull_request" } });
+    expect(verified.ok && Object.hasOwn(verified.body, "bundle")).toBe(false);
+  });
+
   test("발행 시각이 지금보다 늦으면 issued_in_future, 시각이 정수가 아니면 bad_time", () => {
     const draft = drafts().task_start.draft;
     expect(sealDraft(draft, startIssuedAt - 1, ports())).toEqual({ ok: false, reason: "issued_in_future" });
