@@ -8,6 +8,9 @@
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 
 export const TURN_REPORT = "turn_report";
+// 연결기가 실패를 알리는 글(request_reply)의 인자에 글과 함께 싣는 까닭 이름의 칸. 제어는 인자를 풀지 않고 나르고 감독이 읽는다. 감독은 이 폴더를 가져오지
+// 않아 같은 이름을 src/supervisor/runtime/reply-tool-wiring.ts에 따로 둔다(tool-calls-loopback.test.ts가 대조한다).
+export const TURN_FAILURE_FIELD = "turn_failure";
 export type StopFailure = (typeof STOP_FAILURE_ERRORS)[number];
 
 // 같은 세션이 다음 말을 받아도 되는 까닭. 서버 쪽의 일시 오류로 확인된 이름만 둔다: 사용 한도로 거절된 턴 뒤에는 화면에 선택 메뉴가 열릴 수 있고, 그때

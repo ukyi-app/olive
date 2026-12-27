@@ -34,8 +34,10 @@
 //   실패의 글이 나가지 않고 다음 말이 그 세션에 들어간다. 되돌린 뒤의 Stop과 실패는 그 뒤에 와도 알린다. 새 연결기가 그 턴에 또 들어온
 //   입력의 TURN_START를 받으면 시작을 본 것으로 알아 되돌릴 수 있다.
 // - TURN_END(StopFailure): Claude Code는 이 훅의 답을 무시하고 그 턴을 다시 하지 않는다. 모델이 답할 수 없으므로, 답 호출이 0번이면 연결기가
-//   request_reply로 정한 글(FAILURE_NOTICES)을 보낸다. TURN_START로 시작을 본 턴의 첫 StopFailure에만 보낸다: 시작을 보지 못한 턴은 앞의 답
-//   호출을 모르거나 사람의 입력이 연 턴이 아닐 수 있어, 보내면 한 입력에 글이 둘 나갈 수 있다.
+//   request_reply로 정한 글(FAILURE_NOTICES)과 정한 오류 이름(TURN_FAILURE_FIELD)을 보낸다. 이름은 감독이 읽고 사람에게 가지 않는다. 같은 도구라
+//   모델도 그 칸을 쓸 수 있으므로 모델의 호출에 있으면 제어에 넘기지 않고 거절한다.
+//   TURN_START로 시작을 본 턴의 첫 StopFailure에만 보낸다: 시작을 보지 못한 턴은 앞의 답 호출을 모르거나 사람의 입력이 연 턴이 아닐 수 있어,
+//   보내면 한 입력에 글이 둘 나갈 수 있다.
 //   함정: 제어는 호출을 받은 때 마지막으로 넣은 입력에 답을 묶는다. 늦게 보내면 다음 입력의 답이 되므로 이 훅 안에서 바로 보낸다.
 // - 턴이 시작할 때와 끝날 때(놓아준 Stop과 모든 StopFailure, 위의 알리지 않는 Stop은 빼고) 제어에 알린다(TURN_REPORT). 제어는 이것으로
 //   본체에 다음 말을 넣을지, 세션을 새로 열지 정한다(src/session/input.ts, src/session/failed-turns.ts). 함정: 실패를 알리는 글의 답을 받은 뒤에 알린다. 먼저 알리면 제어가 세션을 끝내면서 그 글을 거절할 수 있다.
@@ -45,7 +47,7 @@ import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
 import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, type ListedTool, PUBLISH_TOOLS, TOOLS, type ToolError, type ToolName, type ToolReply, withPulls, withReading } from "../session/tool-wire.ts";
-import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, opens, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
+import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, opens, TURN_FAILURE_FIELD, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
 import { AUTHOR, type BodySwitches, READING, REVIEW } from "./config.ts";
 import { callTool } from "./socket.ts";
 
@@ -158,7 +160,7 @@ export function createMcpServer(deps: McpDeps) {
       const unanswered = mine && !late && turn === prompt && marks.replies === 0;
       if (mine) endTurn(prompt);
       if (unanswered) deps.log("답 없이 끝난 턴이라 실패를 알리는 글을 보낸다");
-      const sent = unanswered ? forward(REPLY_TOOL, new TextEncoder().encode(JSON.stringify({ text: FAILURE_NOTICES[FAILURE_KINDS[error]] }))) : null;
+      const sent = unanswered ? forward(REPLY_TOOL, new TextEncoder().encode(JSON.stringify({ text: FAILURE_NOTICES[FAILURE_KINDS[error]], [TURN_FAILURE_FIELD]: error }))) : null;
       // 감독의 답은 훅의 시한보다 늦을 수 있다. Claude Code를 붙잡지 않는다.
       hookAnswer(id, {});
       await sent;
@@ -224,6 +226,11 @@ export function createMcpServer(deps: McpDeps) {
       uncount();
       deps.log(`도구 ${name}: 인자가 객체가 아니다`);
       return error(id, RPC.params, "arguments must be an object");
+    }
+    if (name === REPLY_TOOL && Object.hasOwn(args, TURN_FAILURE_FIELD)) {
+      uncount();
+      deps.log(`도구 ${name}: bad_arguments`);
+      return answer(id, toolError("bad_arguments"));
     }
     const bytes = new TextEncoder().encode(JSON.stringify(args));
     if (bytes.length > VALUE_MAX_BYTES) {

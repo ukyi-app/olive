@@ -520,7 +520,7 @@ test("턴 끝: StopFailure는 되돌리지 않고 정한 오류 이름만 남긴
   expect(c.logs.join()).not.toContain("비밀");
 });
 
-const LOGIN_FAILED = { name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 로그인에 문제가 있어 관리자 확인이 필요해요." } };
+const LOGIN_FAILED = { name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 로그인에 문제가 있어 관리자 확인이 필요해요.", turn_failure: "authentication_failed" } };
 
 test("실패 알림: 답 없이 인증 실패로 끝난 턴마다 글 하나를 보내고, 같은 턴의 훅이 다시 와도 더 보내지 않는다", async () => {
   const c = connector();
@@ -565,14 +565,15 @@ test("실패 알림: 시작을 보지 못한 턴(턴 도중에 다시 뜬 연결
   expect(c.calls).toHaveLength(1);
 });
 
-test("실패 알림: 오류 종류마다 봇의 공개 검사를 지나는 글이고 오류 이름을 싣지 않으며, 계정과 로그인 문제만 관리자를 부른다", async () => {
+test("실패 알림: 오류 종류마다 봇의 공개 검사를 지나는 글이고 글에는 오류 이름이 없으며, 정한 이름은 따로 한 칸에 싣고, 계정과 로그인 문제만 관리자를 부른다", async () => {
   const needsAdmin = new Set(["authentication_failed", "oauth_org_not_allowed", "cloud_credential_error", "account_on_hold", "billing_error"]);
   for (const error of [...STOP_FAILURE_ERRORS, "new_error_name"]) {
     const c = connector();
     await c.submit("p1");
     await c.fail("p1", error);
     expect(c.calls, error).toHaveLength(1);
-    const { text } = c.calls[0]!.args as { text: string };
+    const { text, ...rest } = c.calls[0]!.args as { text: string };
+    expect(rest, error).toEqual({ turn_failure: error === "new_error_name" ? "unknown" : error });
     expect(text, error).not.toMatch(/[a-z_]/i);
     expect(maskForPublic(text), error).toBe(text);
     expect(text.includes("관리자"), error).toBe(needsAdmin.has(error));
@@ -583,8 +584,21 @@ test("실패 알림: 계정 확인 요구(verification_required)는 계정 문�
   const c = connector();
   await c.submit("p1");
   await c.fail("p1", "verification_required");
-  expect(c.calls).toEqual([{ name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 계정에 문제가 있어 관리자 확인이 필요해요." } }]);
+  expect(c.calls).toEqual([{ name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 계정에 문제가 있어 관리자 확인이 필요해요.", turn_failure: "account_on_hold" } }]);
   expect(c.reports).toEqual(["account_on_hold"]);
+});
+
+test("실패 알림: 모델이 까닭 칸을 쓴 답은 제어에 넘기지 않고 거절하며 답 호출로 세지 않는다. 그 칸은 도구 스키마에 없다", async () => {
+  for (const turn_failure of ["rate_limit", "", null]) {
+    const c = connector();
+    await c.submit("p1");
+    expect((await c.model("request_reply", { text: "답", turn_failure })).result).toEqual({ content: [{ type: "text", text: '{"error":"bad_arguments"}' }], isError: true });
+    expect(c.calls).toEqual([]);
+    expect(await c.stop("p1")).toEqual(BLOCK);
+    await c.fail("p1");
+    expect(c.calls).toEqual([LOGIN_FAILED]);
+  }
+  expect(JSON.stringify([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withReading(PUBLISH_TOOLS)])).not.toContain("turn_failure");
 });
 
 test("실패 알림: 감독의 답이 늦어도 훅에는 바로 답한다", async () => {

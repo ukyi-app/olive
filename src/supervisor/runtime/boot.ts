@@ -1518,6 +1518,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         ...(linked ? { screen: scanText } : {}),
         pace: { everyMs: timing.beatEveryMs, maxBeats: BACKOFF_MAX_BEATS, setTimer: deps.setTimer },
         observe: (note) => log("reply_follow", note),
+        onTurnFailure: ({ runId, error }) => log("turn_failure", { runId, error }),
       });
       toolCalls = make.toolCalls({
         ledger,

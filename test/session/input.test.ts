@@ -1066,8 +1066,9 @@ const MINUTE = 60_000;
 async function failing() {
   const body = realBody();
   let handler: ToolHandler | null = null;
-  const supervisor = { outcome: "ok" as string | null };
-  const letters: { jobId: string; text: string; answer: (outcome: string, reason?: string) => void }[] = [];
+  // strict면 글 말고 다른 칸이 있는 답 글을 게시 전에 거절한다(까닭 칸을 모르는 앞 감독).
+  const supervisor = { outcome: "ok" as string | null, strict: false };
+  const letters: { jobId: string; text: string; args: object; answer: (outcome: string, reason?: string) => void }[] = [];
   const onCall = (peer: Peer, callId: string) => {
     const envelope = peer.got.find((e) => (e.header.action as string) === "tool_call" && (e.body as { call_id?: string }).call_id === callId)!;
     const call = envelope.body as { run_id: string; input_job_id: string };
@@ -1091,8 +1092,10 @@ async function failing() {
       peer.socket.write(frame(meta));
       peer.socket.write(valueFrame(callId, text));
     };
-    letters.push({ jobId: call.input_job_id, text: JSON.parse(peer.values.get(callId)!).text, answer });
-    if (supervisor.outcome !== null) answer(supervisor.outcome);
+    const args = JSON.parse(peer.values.get(callId)!) as { text: string };
+    letters.push({ jobId: call.input_job_id, text: args.text, args, answer });
+    if (supervisor.strict && Object.keys(args).some((key) => key !== "text")) answer("refused", "unknown_field");
+    else if (supervisor.outcome !== null) answer(supervisor.outcome);
   };
   const r = await boot({ ...body.port, attachTools: (h) => (handler = h) }, await prepared(), { onCall });
   const runId = await startRun(r);
@@ -2241,7 +2244,7 @@ test("실패 글(실제 연결기와 본체 포트): 실은 뒤 연결이 끊긴
 }, 30_000);
 
 test("실패 글(실제 본체 포트): 게시 전에 거절된 답 호출만 있었던 말에는 글을 내고, 게시됐을 수 있는 거절이 있었으면 내지 않는다", async () => {
-  for (const [reason, expected] of [["malformed_argument", [FAILURE_NOTICES.limit]], ["front_door_refused", []]] as const) {
+  for (const [reason, expected] of [["malformed_argument", [FAILURE_NOTICES.limit]], ["unknown_field", [FAILURE_NOTICES.limit]], ["front_door_refused", []]] as const) {
     const f = await failing();
     const a = await f.talk();
     f.supervisor.outcome = null;
@@ -2254,5 +2257,22 @@ test("실패 글(실제 본체 포트): 게시 전에 거절된 답 호출만 �
     const { d: b } = await f.put();
     await until(() => f.textsTo(b).length === 1, 10_000);
     expect(f.textsTo(a).slice(1), reason).toEqual([...expected]);
+  }
+}, 60_000);
+
+test("섞인 판(실제 연결기와 본체 포트): 까닭 칸을 모르는 앞 감독이 연결기의 실패 글을 거절하면 제어가 같은 글을 칸 없이 한 번 낸다", async () => {
+  for (const error of ["rate_limit", "authentication_failed", "server_error"] as const) {
+    const f = await failing();
+    f.supervisor.strict = true;
+    const hooks = hooked(f);
+    const a = await f.talk();
+    await hooks.start("A");
+    f.state("error");
+    await hooks.fail("A", error);
+    await until(() => f.letters.length === 2, 10_000);
+    // 다음 말의 영수증은 앞말의 글을 다 낸 뒤에 온다.
+    await f.put();
+    const text = FAILURE_NOTICES[FAILURE_KINDS[error]];
+    expect(f.letters.filter((l) => l.jobId === a.jobId).map((l) => l.args), error).toEqual([{ text, turn_failure: error }, { text }]);
   }
 }, 60_000);
