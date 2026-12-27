@@ -154,6 +154,9 @@ export interface StartDraftInput {
   // startRun에 넘긴 요청 ID와 정지 세대.
   requestId: string;
   stopGeneration: number;
+  // 자체 리뷰(pr_review)의 실행이 볼 변경 묶음. 그 역할이면 반드시 있고, 지문은 실행 줄의 snapshotDigest와 같아야 한다: 다시 낼 때 장부가 아는
+  // 것은 그 칸뿐이라 둘이 다르면 처음과 같은 본문을 만들 수 없다. 다른 역할이면 주지 않는다.
+  bundle?: { readonly digest: string; readonly length: number };
   // 장부가 시작 트랜잭션에서 정한 발행 시각(instructionTimes(runId).lease.issuedAt). 모르면 null.
   // 함정: 그 실행에 갱신이 적히면 lease.issuedAt은 갱신의 시각이 된다. 갱신 뒤에 시작 지시를 다시 만들 때는 그 지시 줄의 발행 시각
   // (장부 unansweredInstructions 항목의 issuedAt)을 넘긴다. 다른 시각을 실으면 실행기가 정하는 임대 끝과 장부가 계산하는 임대 끝이 갈라진다.
@@ -171,6 +174,9 @@ export function startDraft(input: StartDraftInput): Drafted<"task_start"> {
   const principal = parsePrincipal(run.executorId);
   const role = ROLES.find((r) => r === run.role);
   if (role === undefined || principal?.kind !== "worker_executor" || principal.role !== role) return refuse("role_mismatch");
+  const { bundle } = input;
+  if ((role === "pr_review") !== (bundle !== undefined)) return refuse(role === "pr_review" ? "missing_field" : "input_malformed", { field: "bundle" });
+  if (bundle !== undefined && bundle.digest !== run.snapshotDigest) return refuse("input_malformed", { field: "bundle" });
   if (run.budgetLeft < 1) return refuse("budget_exhausted");
   const issuedAt = input.issuedAt as number;
   if (run.deadlineAt <= issuedAt) return refuse("deadline_not_after_issue");
@@ -192,6 +198,7 @@ export function startDraft(input: StartDraftInput): Drafted<"task_start"> {
       budget_tokens: run.budgetLeft,
       // method는 장부에서 문자열이다. 계약 밖의 값이면 봉할 때 계약이 body_malformed로 거절한다.
       credential: { ...run.credential } as Bodies["task_start"]["credential"],
+      ...(bundle === undefined ? {} : { bundle: { digest: bundle.digest, length: bundle.length } }),
     },
   });
 }

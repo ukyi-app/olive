@@ -1,0 +1,65 @@
+# 자체 리뷰 역할 컨테이너의 이미지. glibc 위에 역할 프로그램과 Codex만 둔다. 셸, bun, 다른 실행 도구가 없다.
+# 빌드 문맥은 저장소 뿌리다: podman build -f images/reviewer/Containerfile .
+# - amd64 단일 빌드. 실행기의 대리(olive-agent)가 glibc 로더를 쓴다. Codex의 musl 배포본은 정적 파일이라 로더가 필요 없다.
+# - Codex는 이미지에 넣는다. Apache-2.0이라 다시 나눠 줄 수 있고, 라이선스와 NOTICE를 함께 두어야 한다. Claude Code는 그런 라이선스가 없어
+#   다른 역할의 이미지에서는 파드가 붙인다.
+# - /etc/codex가 없어야 한다. 기계의 설정이 이 실행의 설정과 섞이고, 있으면 리뷰가 뜨지 않는다.
+# - 비root uid·gid 10002. 이 uid가 쓸 수 있는 곳은 이미지에 없다. 파드가 /tmp에 메모리 볼륨을 붙인다. 루트 파일시스템은 읽기 전용 전제다.
+# - 환경 변수를 하나도 두지 않는다. 대리는 BUN_*·LD_*·NODE_CHANNEL_FD가 있는 컨테이너에서 뜨기를 거절한다. 기반 이미지의 ENV는 지울 수 없어
+#   파일만 scratch로 옮긴다.
+# - 기본 명령은 인자 없는 역할 프로그램이라 설정 오류로 끝난다. 파드는 대리를 띄우고, 대리가 역할 프로필대로 이 프로그램을 띄운다.
+# 두 FROM은 Dockerfile의 것과 같은 판과 digest다. Renovate가 함께 올린다. Codex의 판은 src/reviewer/codex-config.ts의 CODEX_VERSION과 함께만 올린다.
+
+# autoload를 끄는 까닭: 컴파일 파일은 기본으로 실행 폴더의 .env와 bunfig.toml(preload 포함)을 읽는데, 이 프로그램은 역할 uid가 쓰는 폴더에서 뜬다.
+FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS reviewer-build
+WORKDIR /app
+COPY .bun-version ./
+COPY src ./src
+RUN expected="$(cat .bun-version)" && test -n "$expected" \
+  && version="$(bun --version)" && test "$version" = "$expected" \
+  && bun build --compile --target=bun-linux-x64 --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+    src/main/reviewer.ts --outfile /out/olive-reviewer
+
+# glibc와 CA 묶음만 있는 바탕. bun은 image-check가 지운다.
+FROM oven/bun:1.4.5-distroless@sha256:3a210956422ad81cf7532e1fc1f2eb9275d6ef4c2337a9d25d530f798e80726a AS base-files
+
+# 최종 이미지의 파일을 /rootfs에 짜고 그대로 검사한다. 최종 단계가 이 단계와 run-check에서 복사하므로 검사가 실패하면 이미지가 나오지 않는다.
+# 검사는 RUN마다 && 사슬 하나다. ;로 끊기면 앞 검사의 실패가 묻힌다.
+FROM reviewer-build AS image-check
+ADD --checksum=sha256:5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008 https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-x86_64-unknown-linux-musl.tar.gz /codex/codex.tar.gz
+ADD --checksum=sha256:d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc https://raw.githubusercontent.com/openai/codex/rust-v0.180.0/LICENSE /codex/LICENSE
+ADD --checksum=sha256:9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915 https://raw.githubusercontent.com/openai/codex/rust-v0.180.0/NOTICE /codex/NOTICE
+COPY --from=base-files / /rootfs/
+# 마지막 폴더에는 bun을 가리키는 링크만 있다. bun을 지우면 끊어진다.
+RUN rm -r /rootfs/usr/local/bin/bun /rootfs/usr/local/bin/bunx /rootfs/usr/local/bun-node-fallback-bin
+COPY --from=reviewer-build --chmod=0555 /out/olive-reviewer /rootfs/opt/olive/olive-reviewer
+RUN mkdir -p -m 0755 /rootfs/opt/codex /rootfs/var/tmp \
+  && tar -xzf /codex/codex.tar.gz -C /codex --no-same-owner codex-x86_64-unknown-linux-musl \
+  && install -m 0555 /codex/codex-x86_64-unknown-linux-musl /rootfs/opt/codex/codex \
+  && install -m 0444 /codex/LICENSE /codex/NOTICE /rootfs/opt/codex/ \
+  && chmod 0755 /rootfs/tmp /rootfs/var/tmp /rootfs/var/lock /rootfs/opt /rootfs/opt/olive \
+  && chown 0:0 /rootfs/tmp /rootfs/var/tmp /rootfs/var/lock /rootfs/opt /rootfs/opt/olive
+# 이름으로 찾는 검사는 대입으로 받아 비교한다: find가 실패해도 빈 글이 찍혀 test -z가 통과하는 일을 막는다.
+RUN echo "046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b  /rootfs/opt/codex/codex" | sha256sum -c - \
+  && managed="$(find /rootfs/etc -name '*codex*' -print)" && test -z "$managed" \
+  && tools="$(find /rootfs \( -name bun -o -name bunx -o -name nodebun -o -name node -o -name claude -o -name hc -o -name kubectl -o -name jq -o -name sh -o -name bash -o -name dash -o -name busybox -o -name curl -o -name wget -o -name ssh -o -name git -o -name bwrap -o -name python3 -o -name perl -o -name apt -o -name dpkg \) ! -type d -print)" && test -z "$tools" \
+  && programs="$(find /rootfs/opt -type f -perm /0111 -exec stat -c '%u:%g:%a:%n' {} + | sort)" \
+  && test "$programs" = "$(printf '0:0:555:/rootfs/opt/%s\n' codex/codex olive/olive-reviewer)" \
+  && raised="$(find /rootfs -perm /6000 -print)" && test -z "$raised" \
+  && writable="$(find /rootfs \( -type f -o -type d \) \( -perm -0002 -o -user 10002 -o -group 10002 \) -print)" && test -z "$writable" \
+  && test -s /rootfs/opt/codex/LICENSE && test -s /rootfs/opt/codex/NOTICE \
+  && test -s /rootfs/etc/ssl/certs/ca-certificates.crt
+
+# 최종 이미지와 같은 파일 위에서 uid 10002가 두 프로그램을 띄운다. 이 바탕에는 셸이 없어 컴파일 단계의 것을 붙여 쓴다.
+# BUN_BE_BUN=1이면 진입점 대신 내장 bun이 판을 찍는다.
+FROM scratch AS run-check
+COPY --from=image-check /rootfs/ /
+USER 10002:10002
+RUN --mount=type=bind,from=reviewer-build,source=/,target=/mnt ["/mnt/usr/bin/dash", "-c", "read -r expected < /mnt/app/.bun-version && test -n \"$expected\" && program=\"$(BUN_BE_BUN=1 /opt/olive/olive-reviewer --version)\" && test \"$program\" = \"$expected\" && codex=\"$(/opt/codex/codex --version)\" && test \"$codex\" = \"codex-cli 0.180.0\" && { /opt/olive/olive-reviewer; test \"$?\" -eq 130; }"]
+
+FROM scratch
+COPY --from=image-check /rootfs/ /
+# 같은 파일을 한 번 더 옮긴다. 이 줄이 없으면 빌드가 최종 단계와 이어지지 않은 run-check를 건너뛴다.
+COPY --from=run-check /opt/codex/NOTICE /opt/codex/NOTICE
+USER 10002:10002
+CMD ["/opt/olive/olive-reviewer"]

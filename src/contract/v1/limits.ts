@@ -64,6 +64,10 @@ export const RESULT_ITEM_MAX_CHARS = 500;
 export const RESULT_MAX_ITEMS = 20;
 export const RESULT_MAX_REFS = 32;
 
+// 자체 리뷰의 시작 지시가 가리키는 변경 묶음의 최대 길이. v1에 고정(받는 쪽이 body_malformed로 거절한다). 나르는 틀의 상한
+// (src/transport/artifact.ts의 ARTIFACT_MAX_BYTES)과 같아야 한다(test/contract/instruction.test.ts).
+export const REVIEW_BUNDLE_MAX_BYTES = 1024 * 1024;
+
 // 전송 메시지 한 번에 담는 개수. v1에 고정.
 export const STATUS_MAX_RUNS = 8;
 export const ACK_MAX_IDS = 32;

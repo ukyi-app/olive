@@ -1,5 +1,5 @@
 // 관리 통로의 정적 확인: 효과는 시험 작업 넣기(test-job.ts)의 장부 쓰기 recordToolRequest 하나와 자리 풀기(release.ts)의 장부 쓰기 넷
-// (closeRunByOperator·abandonResult·releaseSlotHold·waiveFinalize)뿐이고 송신은 없으며, 도구 처리기의 포트를 다시 쓰지 않고(S42), 관리 진입점은 이 폴더의
+// (closeRunByOperator·abandonResult·releaseSlotHold·waiveFinalize), 계정(accounts.ts)의 장부 쓰기 넷뿐이고 송신은 없으며, 도구 처리기의 포트를 다시 쓰지 않고(S42), 관리 진입점은 이 폴더의
 // 말과 붙는 쪽만 끌어온다. 실제 조립에서 부른 장부 메서드·장부 파일·송신 수는 admin.test.ts·test-job.test.ts·release.test.ts가 본다.
 import { expect, test } from "bun:test";
 import { dirname, join, relative } from "node:path";
@@ -20,20 +20,23 @@ const ADMIN_DIR = "src/supervisor/admin/";
 const LEDGER_MEMBERS: Record<string, readonly string[]> = {
   "test-job.ts": ["recordToolRequest", "listInputs", "listWaitingToolRequests"],
   "release.ts": ["closeRunByOperator", "abandonResult", "releaseSlotHold", "waiveFinalize", "peekHolds", "peekRunState"],
+  // 비상 정지와 한도를 푸는 장부 연산은 여기 없다.
+  "accounts.ts": ["setAccountPick", "clearAccountPick", "releaseAccountLock", "releaseAccountWait", "peekAccounts"],
 };
 // 장부 쓰기. 허용한 파일에서도 쓰기마다 정확히 한 자리에서 꺼낸다.
-const LEDGER_WRITES = ["recordToolRequest", "closeRunByOperator", "abandonResult", "releaseSlotHold", "waiveFinalize"] as const;
+const LEDGER_WRITES = ["recordToolRequest", "closeRunByOperator", "abandonResult", "releaseSlotHold", "waiveFinalize", "setAccountPick", "clearAccountPick", "releaseAccountLock", "releaseAccountWait"] as const;
 // 장부 포트를 점 접근 밖의 값으로 쓰는 자리. 이것 밖에서 ledger를 값으로 쓰면(구조 분해, 별칭, 인자로 넘기기) 멤버 검사가 그 뒤의 접근을
 // 보지 못한다. test-job.ts는 포트 타입, 쓰기를 꺼내려는 별칭 하나, 쓰기를 부를 때의 this 하나만 둔다.
 const LEDGER_VALUES: Record<string, readonly string[]> = {
   "test-job.ts": ['readonly ledger: Pick<Ledger, "recordToolRequest" | "listInputs" | "listWaitingToolRequests">;', "const ledger = ports.ledger;", "record.call(ledger, input)"],
   "release.ts": ['readonly ledger: Pick<Ledger, "closeRunByOperator" | "abandonResult" | "releaseSlotHold" | "waiveFinalize" | "peekHolds" | "peekRunState">;', "const ledger = ports.ledger;", ".call(ledger, input)"],
+  "accounts.ts": ["readonly ledger: AccountLedger;", "const ledger = ports.ledger;", ".call(ledger, input)"],
 };
 // 폴더 안에서 import할 수 있는 것. 장부는 상태 읽기(status.ts)만, 그것도 공개 면(index.ts)으로만 본다.
 const IMPORTS: Record<string, readonly string[]> = {
   "protocol.ts": [],
   "status.ts": ["../../ledger/index.ts", "./protocol.ts"],
-  "commands.ts": ["./protocol.ts", "./release.ts", "./status.ts", "./test-job.ts"],
+  "commands.ts": ["./accounts.ts", "./protocol.ts", "./release.ts", "./status.ts", "./test-job.ts"],
   "listener.ts": ["./protocol.ts"],
   "client.ts": ["./protocol.ts"],
   // 시험 작업: 장부는 쓰기 입력의 꼴(input.ts)과 타입만, 참조·호출 ID는 envelopes.ts의 newUuid로.
@@ -41,11 +44,14 @@ const IMPORTS: Record<string, readonly string[]> = {
   // 자리 풀기: 장부는 공개 면의 타입·입력 오류·포기 사유 목록과 입력의 꼴(input.ts)만. holds의 다음 행동은 수명 박자와 같은 확정
   // outcome 식(life-loop.ts의 failedOutcome)을 쓴다. 그 모듈에서 가져오는 런타임 바인딩은 RUNTIME_BINDINGS가 그 하나로 좁힌다.
   "release.ts": ["../../ledger/index.ts", "../../ledger/input.ts", "../dispatch/life-loop.ts", "./protocol.ts", "./status.ts"],
+  // 계정: 장부는 공개 면의 순수 합치기와 입력 오류만. 다음 후보와 방식은 배정이 쓸 판단(choose.ts)과 같은 함수로 센다.
+  "accounts.ts": ["../../ledger/index.ts", "../accounts/choose.ts", "./protocol.ts", "./status.ts"],
 };
 // import 경로마다 가져올 수 있는 런타임 바인딩(타입만 가져오는 것은 세지 않는다). 경로 표는 모듈만 보므로, 순수 판정 하나만 쓰는 모듈의
 // 박자 실행 함수(lifeTick 등)는 여기서 막는다. 이름공간·기본 import는 무엇이든 꺼낼 수 있어 거절한다.
 const RUNTIME_BINDINGS: Record<string, Record<string, readonly string[]>> = {
   "release.ts": { "../dispatch/life-loop.ts": ["failedOutcome"] },
+  "accounts.ts": { "../../ledger/index.ts": ["candidatesIn", "LedgerInputError"] },
 };
 function bindingProblems(name: string, source: string): string[] {
   const problems: string[] = [];
@@ -99,7 +105,7 @@ function adminProblems(name: string, source: string): string[] {
   return problems;
 }
 
-test("정적: 관리 통로 폴더는 장부를 test-job.ts의 recordToolRequest 하나와 읽기 둘, release.ts의 자리 풀기 쓰기 넷과 읽기 둘로만 꺼내고(구조 분해·별칭으로 꺼내는 것도 센다), 연결에 싣거나 도구 처리기의 포트를 쓰는 글이 없으며, 듣는 곳은 listener.ts 하나다", async () => {
+test("정적: 관리 통로 폴더는 장부를 test-job.ts의 recordToolRequest 하나와 읽기 둘, release.ts의 자리 풀기 쓰기 넷과 읽기 둘, accounts.ts의 계정 쓰기 넷과 읽기 하나로만 꺼내고(구조 분해·별칭으로 꺼내는 것도 센다), 연결에 싣거나 도구 처리기의 포트를 쓰는 글이 없으며, 듣는 곳은 listener.ts 하나다", async () => {
   const files = await list(`${ADMIN_DIR}*.ts`);
   expect(files.map((file) => file.slice(ADMIN_DIR.length))).toEqual(Object.keys(IMPORTS).sort());
   for (const file of files) expect(adminProblems(file.slice(ADMIN_DIR.length), await code(file)), file).toEqual([]);
@@ -128,6 +134,11 @@ test("정적: 관리 통로 폴더는 장부를 test-job.ts의 recordToolRequest
   expect(adminProblems("release.ts", `${release}\nconst w = ports.ledger.recordToolRequest;`)).toEqual(["ledger.recordToolRequest", "recordToolRequest 1곳"]);
   expect(adminProblems("commands.ts", `${await code(`${ADMIN_DIR}commands.ts`)}\nconst w = release.ledger.closeRunByOperator;`)).toEqual(["ledger.closeRunByOperator", "closeRunByOperator 1곳"]);
   expect(adminProblems("release.ts", `${release}\nconst { closeRunByOperator: w } = ports.ledger;`)).toEqual(["ledger 값"]);
+  // 대조군: 계정 명령이 정지를 풀거나, 고장을 표시하는 읽기로 바꾸거나, 다른 파일이 계정을 쓰면 잡는다.
+  const accounts = await code(`${ADMIN_DIR}accounts.ts`);
+  expect(adminProblems("accounts.ts", `${accounts}\nports.ledger.applyStop(x);`)).toEqual(["ledger.applyStop"]);
+  expect(adminProblems("accounts.ts", `${accounts}\nports.ledger.accountCandidates(x);`)).toEqual(["ledger.accountCandidates"]);
+  expect(adminProblems("commands.ts", `${await code(`${ADMIN_DIR}commands.ts`)}\nconst w = accounts.ledger.setAccountPick;`)).toEqual(["ledger.setAccountPick", "setAccountPick 1곳"]);
 });
 
 // 조립이 관리 통로에 넘기는 묶음(boot.ts의 const admin). 부르는 것은 복원기의 부작용 없는 상태 읽기, 공유 시계의 peek, Object.freeze뿐이다.
@@ -145,16 +156,16 @@ function adminBlockCalls(boot: string): string[] | null {
 test("정적: 조립이 관리 통로에 넘기는 묶음은 복원기의 상태 읽기·공유 시계의 peek만 부르고, 그 묶음이 진입점의 관리 처리기에 그대로 간다", async () => {
   const boot = await code("src/supervisor/runtime/boot.ts");
   expect(adminBlockCalls(boot)).toEqual(ADMIN_BLOCK_CALLS);
-  expect(boot).toContain("return { ok: true, running: { stop: () => finish(\"stop\"), done: settled, tools, admin, testJob, release } };");
+  expect(boot).toContain("return { ok: true, running: { stop: () => finish(\"stop\"), done: settled, tools, admin, testJob, release, accounts } };");
   // 대조군: 묶음 안에 쓰기 하나를 끼우거나 끝낼 사유를 읽으면 목록이 달라진다.
   expect(adminBlockCalls(boot.replace("view: (cap: number) => restorer.statusView(cap),", "view: (cap: number) => (ledger.setPause(null), restorer.statusView(cap)),"))).toContain("ledger.setPause");
   expect(adminBlockCalls(boot.replace("now: () => shared.peek(),", "now: () => shared.read(),"))).toContain("shared.read");
   expect(adminBlockCalls(boot.replace("view: (cap: number) => restorer.statusView(cap),", "view: (cap: number) => (restorer.intakeOpen(), restorer.statusView(cap)),"))).toContain("restorer.intakeOpen");
   expect(adminBlockCalls(boot.replace("alive: !stopping && exitCode === 0 && halted === null,", "alive: haltReason() === null,"))).toContain("haltReason");
-  // 진입점은 관리 처리기를 running.admin, 시험 작업 포트(running.testJob, 꺼져 있으면 null), 자리 풀기 포트(running.release) 하나씩으로 만들고,
+  // 진입점은 관리 처리기를 running.admin, 시험 작업 포트(running.testJob, 꺼져 있으면 null), 자리 풀기 포트(running.release), 계정 포트(running.accounts) 하나씩으로 만들고,
   // 도구 처리기의 포트(running.tools)를 관리 통로에 넘기지 않는다(S42).
   const main = await code("src/main/supervisor.ts");
-  expect([...main.matchAll(/createAdminHandlers\(([^)]*)\)/g)].map((match) => match[1])).toEqual(["running.admin, running.testJob, running.release"]);
+  expect([...main.matchAll(/createAdminHandlers\(([^)]*)\)/g)].map((match) => match[1])).toEqual(["running.admin, running.testJob, running.release, running.accounts"]);
   expect(/\.tools\b/.test(main)).toBe(false);
   // 소유자를 가리지 않는 읽기는 도구 처리기의 포트에 잇지 않는다(S42의 다른 절반).
   expect(/listWaitingToolRequests/.test(await code("src/supervisor/runtime/tools-adapter.ts"))).toBe(false);
@@ -205,6 +216,27 @@ test("정적: 조립이 자리 풀기에 넘기는 묶음은 설정과 무관하
   expect(releaseBlockCalls(boot.replace("=> ledger.abandonResult(input)", "=> (ledger.markResult(input as never), ledger.abandonResult(input))"))).toContain("ledger.markResult");
 });
 
+// 조립이 계정 명령에 넘기는 묶음(boot.ts의 const accounts). 설정 없이 늘 만들고, 부르는 것은 장부 쓰기 넷, 고장을 표시하지 않는 읽기 peekAccounts,
+// 고른 때로 적을 공유 시계의 하한(floor), 기록 한 줄뿐이다. now·read·peek는 부르지 않는다. 문은 자리 풀기의 것을 그대로 쓴다.
+const ACCOUNTS_HEAD = "  const accounts: AccountPorts = Object.freeze({\n";
+const ACCOUNTS_BLOCK_CALLS = ["Object.freeze", "ledger.setAccountPick", "ledger.clearAccountPick", "ledger.releaseAccountLock", "ledger.releaseAccountWait", "ledger.peekAccounts", "shared.floor", "log"];
+function accountsBlock(boot: string): string | null {
+  const start = boot.indexOf(ACCOUNTS_HEAD);
+  if (start < 0 || boot.indexOf(ACCOUNTS_HEAD, start + 1) >= 0) return null;
+  const end = boot.indexOf("\n  });\n", start);
+  return end < 0 ? null : boot.slice(start + ACCOUNTS_HEAD.length, end);
+}
+
+test("정적: 조립이 계정 명령에 넘기는 묶음은 늘 있고, 장부 쓰기 넷과 고장을 표시하지 않는 읽기 하나만 담으며 전환을 켜지 않는다. 본체의 계정은 고정 계정에서 온다", async () => {
+  const boot = await code("src/supervisor/runtime/boot.ts");
+  const block = accountsBlock(boot);
+  expect([...(block ?? "").matchAll(/([\w$.]+)\s*\(/g)].map((match) => match[1]!).filter((name) => name !== "input:" && name !== "fields:")).toEqual(ACCOUNTS_BLOCK_CALLS);
+  expect(block).toContain("\n    switching: false,\n");
+  expect(block).toContain("\n    gate: release.gate,\n");
+  expect(boot).toContain("  readonly accounts: AccountPorts;\n");
+  expect([...boot.matchAll(/\bsessionPolicyFrom\(([^;]*)\);/g)].map((match) => match[1]!.includes("settings.assign.accounts"))).toEqual([true]);
+});
+
 // 관리 통로가 닿는 부품 쪽 읽기의 몸통(메서드 머리부터 같은 들여쓰기의 닫는 괄호까지). 머리가 정확히 한 번 있어야 한다.
 function body(source: string, head: string): string | null {
   const start = source.indexOf(head);
@@ -217,6 +249,7 @@ const LEDGER_PEEK = "\n  peekStatus(cap: number, attempt: RestoreAttempt | null)
 const LEDGER_PEEK_HOLDS = "\n  peekHolds(cap: number): Read<HoldsPeek> {";
 const LEDGER_SLOT_HELD = "\n  #slotHeld(kind: RunKind): boolean {";
 const LEDGER_PEEK_RUN = "\n  peekRunState(runId: string): Read<LedgerRunState | null> {";
+const LEDGER_PEEK_ACCOUNTS = "\n  peekAccounts(): Read<accounts.AccountView> {";
 const LEDGER_FAILED_FACTS = "\n  #failedFacts(row: RunRow): FailedStop | null {";
 const RESTORER_VIEW = "\n  statusView(cap: number): Read<StatusPeek> {";
 const CLOCK_PEEK = "\n    peek(): ClockReading {";
@@ -236,6 +269,8 @@ test("정적: 관리 통로가 닿는 부품 쪽 읽기는 상태를 바꾸지 �
   const runState = body(ledgerSource, LEDGER_PEEK_RUN);
   const failedFacts = body(ledgerSource, LEDGER_FAILED_FACTS);
   expect([ledger, restorer, clock, holds, slotHeld, runState, failedFacts].map((found) => found !== null)).toEqual([true, true, true, true, true, true, true]);
+  // 계정 표의 읽기는 고장을 표시하지 않는 감싸개(#peek) 하나만 지난다.
+  expect(calls(body(ledgerSource, LEDGER_PEEK_ACCOUNTS)!)).toEqual(["this.#peek", "accounts.readAccountView"]);
   expect(LEDGER_MUTATION.exec(ledger!)).toBeNull();
   expect(LEDGER_MUTATION.exec(holds!)).toBeNull();
   expect(LEDGER_MUTATION.exec(slotHeld!)).toBeNull();

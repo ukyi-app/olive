@@ -1,0 +1,52 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/base-lookup-branch-field",
+  "description": "묻기에 브랜치 칸(branch). 어느 브랜치의 끝인지는 현관이 정한다",
+  "base": "accept/base-lookup",
+  "changed": [
+    "message.body.branch"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "unknown_field"
+  },
+  "keys": {
+    "supervisor": "2QbcKS8lWF0_rcNuX8fN3ruhQC1O1NvVQUsswWVaziA"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "7ca5cffef3b10206a17d7ea1e1a78bde3a1bf275901b4e35f8f8a77eacdb9fb6",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "base_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000e0",
+      "nonce": "000000000000000000000000000000e0"
+    },
+    "signature": "0M9-HSBwdIDWy5ktXwWav5gqwVw-Sv7jkrFHlfVVuCvF8OlWUwJOdR90C3hnIo5lOkL-Btz9rig0Hi1iU9ilAQ",
+    "body": {
+      "repository": "example-org/example-app",
+      "branch": "main"
+    }
+  },
+  "signing_input": "{\"action\":\"base_lookup\",\"body_digest\":\"7ca5cffef3b10206a17d7ea1e1a78bde3a1bf275901b4e35f8f8a77eacdb9fb6\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000e0\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000e0\",\"sender\":\"supervisor\"}"
+}

@@ -1,0 +1,54 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/base-lookup-from-front-door",
+  "description": "현관이 자기 키로 서명해 감독에게 낸 기준 묻기. 묻는 쪽은 감독뿐이다",
+  "base": "accept/base-lookup",
+  "changed": [
+    "message.header.sender",
+    "message.header.recipient",
+    "context.expected_recipient",
+    "keys"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "wrong_direction"
+  },
+  "keys": {
+    "front-door": "8Wd5tcv93W0wQG8mwAP1HFy908HS__3hxbQ3fj2HkM0"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "fdf8f3e04bb96244612ea3ba3f6ccf71ffff9aa11d5a6a0964c32901b51d6d9c",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "base_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000e0",
+      "nonce": "000000000000000000000000000000e0"
+    },
+    "signature": "mVjkBveA6I7LANauxfeI_-bpjzvfD8nnSwpLb0c42-Qai5-B1W68GFSDPRQbYxRMnHnbhigZ7VlqkSKduQZNCg",
+    "body": {
+      "repository": "example-org/example-app"
+    }
+  },
+  "signing_input": "{\"action\":\"base_lookup\",\"body_digest\":\"fdf8f3e04bb96244612ea3ba3f6ccf71ffff9aa11d5a6a0964c32901b51d6d9c\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000e0\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000e0\",\"sender\":\"front-door\"}"
+}

@@ -34,18 +34,22 @@
 // - 기한이 있는 기다림은 결과를 받아들이는 때의 단조 시각으로 판정한다(untilDeadline, hello는 받은 시각). 기한 정각 이후면 상한 타이머보다
 //   먼저 처리된 결과여도 만료다. 타이머는 깨우는 수단이다.
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
+import { dirname } from "node:path";
 import { encodeControl } from "../agent/link.ts";
 import { type Role, ROLES } from "../contract/v1/index.ts";
+import { ARTIFACT_MAX_BYTES } from "../transport/artifact.ts";
 import { type TlsClient, TlsConnectError, type TlsClientOptions } from "../transport/tls-client.ts";
 import type { RawTlsMaterial } from "../transport/tls-policy.ts";
 import type { UnixListening } from "./agent-listener.ts";
 import type { ProcessCleanup } from "./containment.ts";
+import { createArtifactSpool } from "./artifact-spool.ts";
 import { createBriefInbox } from "./brief-inbox.ts";
+import { createBundleInbox } from "./bundle-inbox.ts";
 import { createCredentialInbox } from "./credential-inbox.ts";
 import { untilDeadline } from "./deadline.ts";
 import type { Launcher } from "./launcher.ts";
 import { ExecutorLink } from "./link.ts";
-import { fixProfile, ProfileError, type RoleProfile } from "./profile.ts";
+import { fixProfile, inputFileFits, ProfileError, type RoleProfile } from "./profile.ts";
 import { createReconnectGate } from "./reconnect-gate.ts";
 import { type AgentLinkSession, type AgentLinkTransport, type DistrustReason, RemoteAgent, type RemoteAgentOptions } from "./remote-agent.ts";
 import { createExecutorSocket, type ExecutorSocket, type ReceivePolicy, type ReconnectPolicy, type SocketEvent } from "./socket.ts";
@@ -216,8 +220,8 @@ interface Material {
 }
 
 const PROFILE_KEYS = ["argv", "credentialEnv", "cwd", "env", "program", "revision", "role"];
-// 있을 수도 없을 수도 있는 칸. 없으면 역할 프로그램의 stdin을 열지 않는다.
-const PROFILE_OPTIONAL_KEYS = ["stdin"];
+// 있을 수도 없을 수도 있는 칸. 없으면 역할 프로그램의 stdin을 열지 않고, 결과 묶음을 받지 않는다.
+const PROFILE_OPTIONAL_KEYS = ["stdin", "artifact", "inputFile"];
 
 // 계약 v1의 revision 꼴(hello의 profile_revision·policy_revision). 계약의 공개 면이 이 정규식을 내지 않아 여기 다시 두고,
 // 계약 스키마의 것과 같은지는 시험이 대조한다. 진입점이 OLIVE_POLICY_REVISION을 볼 때도 쓴다.
@@ -264,6 +268,8 @@ function linkCarries(profile: RoleProfile): boolean {
       env: { ...profile.env },
       credential_env: profile.credentialEnv,
       ...(profile.stdin === "brief" ? { stdin_digest: LINK_PROBE.credential_digest } : {}),
+      ...(profile.artifact === "bytes" ? { artifact: true } : {}),
+      ...(profile.inputFile === "bundle" ? { input_file: { digest: LINK_PROBE.credential_digest, length: ARTIFACT_MAX_BYTES } } : {}),
       ...LINK_PROBE,
     });
     return true;
@@ -285,6 +291,8 @@ export function parseProfile(text: string): RoleProfile {
   const required = Object.keys(value).filter((key) => !PROFILE_OPTIONAL_KEYS.includes(key));
   if (required.sort().join(",") !== PROFILE_KEYS.join(",")) throw new MaterialError("profile_fields");
   if (Object.hasOwn(value, "stdin") && value.stdin !== "brief") throw new MaterialError("profile_stdin");
+  if (Object.hasOwn(value, "artifact") && (value.artifact !== "bytes" || value.role !== "code_author")) throw new MaterialError("profile_artifact");
+  if (Object.hasOwn(value, "inputFile") && !inputFileFits(value)) throw new MaterialError("profile_input_file");
   const strings = (items: unknown) => Array.isArray(items) && items.every((item) => typeof item === "string");
   const env = value.env;
   const envOk = typeof env === "object" && env !== null && !Array.isArray(env) && Object.values(env).every((item) => typeof item === "string");
@@ -301,6 +309,8 @@ export function parseProfile(text: string): RoleProfile {
     env: env as Record<string, string>,
     credentialEnv: value.credentialEnv,
     ...(value.stdin === "brief" ? { stdin: "brief" as const } : {}),
+    ...(value.artifact === "bytes" ? { artifact: "bytes" as const } : {}),
+    ...(value.inputFile === "bundle" ? { inputFile: "bundle" as const } : {}),
   });
   if (!linkCarries(profile)) throw new MaterialError("profile_link_unencodable");
   // 대리는 실행 사이에 작업 공간(/tmp) 전체를 비운다(D-154). 작업 폴더와 HOME이 그 밖이면 모델 CLI가 쓴 파일(자격 파일 포함)이 정리 밖에 남는다.
@@ -326,6 +336,8 @@ async function readMaterial(settings: ExecutorSettings, readText: ExecutorDeps["
   ]);
   const profile = parseProfile(profileText);
   if (profile.role !== settings.role) throw new MaterialError("profile_role_mismatch");
+  // 작성 역할은 셋째 인자의 폴더를 모델에게 숨긴다. 다른 폴더를 숨기면 모델의 셸이 대리의 소켓에 붙고, 원격이 두 번째 연결로 잠긴다.
+  if (profile.role === "code_author" && profile.argv[2] !== dirname(settings.agentSocket)) throw new MaterialError("profile_link_dir_mismatch");
   let signingKey: KeyObject;
   let supervisorKey: KeyObject;
   try {
@@ -471,6 +483,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
   // 우편함은 소켓과 worker가 함께 쓰는 하나다. epoch는 offer·take 안에서만 읽으므로 link를 뒤에 만들어도 된다.
   const inbox = createCredentialInbox({ epoch: () => link?.epoch() ?? null });
   const briefs = createBriefInbox();
+  const bundles = createBundleInbox();
 
   // 원격은 기동 대조 뒤에 만든다(아래). worker에는 그 원격으로 넘기는 자리를 준다. worker는 생성자에서 이 셋을 부르지 않는다
   // (프로세스 정리·공간·띄우기는 recover와 지시 처리부터 쓴다).
@@ -506,6 +519,8 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
       supervisorKey: material.supervisorKey,
       credentials: inbox,
       briefs,
+      bundles,
+      ...(material.profile.artifact === "bytes" ? { artifacts: createArtifactSpool(settings.storeDir) } : {}),
       cleanup,
       space,
       podUid: settings.podUid,
@@ -524,6 +539,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
     await bounded(() => worker.eraseBodies(), timing.settleWaitMs, deps).catch((error: unknown) => deps.log(`결과 본문: 기동 때 지우기를 마치지 못했다(${reasonOf(error)})`));
     if (stop?.aborted) return stopped("worker");
   }
+  if (material.profile.artifact === "bytes") await bounded(() => worker.pruneArtifacts(), timing.settleWaitMs, deps).catch((error: unknown) => deps.log(`결과 묶음: 기동 때 정리를 마치지 못했다(${reasonOf(error)})`));
 
   // 기동 전부터 끝을 맺지 못한 실행은 공간이 사라졌다는 따로 된 확인이 있어야 닫는다. 그 확인은 아래 회복 대조(D-104의 새 세대 표식) 하나다.
   // 회복 대조 뒤에도 끝을 맺지 못한 실행이 하나라도 남았거나 장부를 설명하지 못하면 원격을 처음부터 잠근다: 그 실행을 지금 붙을 대리의 0으로 닫지 않는다.
@@ -641,6 +657,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
   const agent = new GreetedRemote(
     {
       credentialEnv: material.profile.credentialEnv,
+      artifact: material.profile.artifact === "bytes",
       runWindow: (runId) => store.run(runId),
       runtime: { setTimer: deps.setTimer, now: deps.monoNow },
       inheritedUnverified,
@@ -862,6 +879,7 @@ export async function startExecutor(settings: ExecutorSettings, deps: ExecutorDe
     inbox,
     // 질문을 받지 않는 역할에는 넘기지 않는다: 값 틀은 지금처럼 모르는 틀이고 그 연결을 닫는다.
     ...(material.profile.stdin === "brief" ? { briefs } : {}),
+    ...(material.profile.inputFile === "bundle" ? { bundles } : {}),
     policy: settings.reconnect,
     receive: settings.receive,
     timer: socketTimer,

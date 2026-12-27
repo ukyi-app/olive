@@ -7,6 +7,7 @@
 // 연결기가 붙어 요청을 쓰고, 제어는 요청을 다 받은 뒤에만 답을 쓰고, 답을 다 읽은 연결기가 닫는다.
 // 함정: Bun은 붙는 쪽이 연결 완료를 처리하기 전에 온 바이트를 버리고 ECONNRESET을 낼 수 있다(자격 소켓에서 본 경합). 이 차례에서는
 // 붙는 쪽이 먼저 쓰므로 답이 올 때 연결은 이미 완료됐고, 답을 쓴 쪽(제어)은 상대가 닫기를 기다리므로 쓰고 곧바로 닫는 일이 없다.
+import { TARGET_NAMES } from "../author/request.ts";
 import { TOOL_NAME, VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 
 // 감독에 처리기가 있는 도구(src/supervisor/frontdoor/reply-tool.ts의 REQUEST_REPLY, src/supervisor/scheduler/tools.ts의 TOOL_NAMES)와
@@ -42,6 +43,12 @@ export const TOOLS = [
   { name: "worker_result", description: "끝난 작업자 실행의 결과를 받는다.", inputSchema: ref },
   { name: "cancel_worker", description: "작업자 실행의 취소를 부탁한다.", inputSchema: ref },
 ] as const;
+// 고치는 일을 켠 본체에 내는 목록. start_worker에 고칠 저장소의 칸 하나가 더 있다. role마다 필수인지가 달라 스키마에서는 선택이고 감독이 본다.
+export const AUTHOR_TOOLS = TOOLS.map((tool) =>
+  tool.name === "start_worker"
+    ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, target: { type: "string", enum: TARGET_NAMES, description: "고칠 저장소. role이 code_author일 때만 넣는다." } } } }
+    : tool,
+);
 export type ToolName = (typeof TOOLS)[number]["name"];
 export const TOOL_NAMES: readonly string[] = TOOLS.map((tool) => tool.name);
 

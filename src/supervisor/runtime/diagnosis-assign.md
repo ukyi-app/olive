@@ -30,5 +30,5 @@
 
 ## 남는 한계
 
-- **진단 말고 다른 작업자 역할을 함께 켤 수 없다.** 배정이 역할마다 다른 기대 revision을 받지 못해 `OLIVE_PROFILE_REVISIONS`의 모든 칸이 같은 값이어야 한다(`assign-policy.ts`의 `assignmentFrom`).
+- **진단 말고 다른 작업자 역할은 revision이 같을 때만 함께 켤 수 있다.** 배정이 역할마다 다른 기대 revision을 받지 못해 `OLIVE_PROFILE_REVISIONS`의 모든 칸이 같은 값이어야 한다(`assign-policy.ts`의 `assignmentFrom`).
 - **입력 하나에 진단 하나다.** 재시도 키가 요청과 목적으로 정해진다.

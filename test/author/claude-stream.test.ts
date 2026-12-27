@@ -136,6 +136,10 @@ test("출력: 묻는 끝에는 질문과 선택지 2~4개가 있어야 하고, �
   for (const options of [[], ["가"], ["가", "나", "다", "라", "마"], ["가", " "], ["가", 1], ["가", "가"], ["가", "가 "], ["가", "나".repeat(101)]]) expect(parseOutput({ ...ask, options })).toBeNull();
   expect(parseOutput({ ...ask, options: ["가", "나".repeat(100)] })).toMatchObject({ options: ["가", "나".repeat(100)] });
   expect(parseOutput({ ...ask, question: " " })).toBeNull();
+  // 결과에 적을 때 빈칸이 되거나 눈에 보이지 않는 글자뿐이거나, 그런 글자만 다르다.
+  for (const change of [{ question: "\u202e" }, { question: "\u200b" }, { options: ["가", "\u2028"] }, { options: ["줄 바꿈", "줄\n바꿈"] }, { options: ["가", "\u202e가"] }, { options: ["가", "가\u200b"] }]) expect([change, parseOutput({ ...ask, ...change })]).toEqual([change, null]);
+  // 원문은 그대로 둔다: 비밀 검사는 고치지 않은 글을 본다.
+  expect(parseOutput({ ...ask, question: "어느\n쪽?\u202e" })).toMatchObject({ question: "어느\n쪽?\u202e" });
   expect(parseOutput({ ...OUTPUT, question: "남은 질문" })).toBeNull();
   expect(parseOutput({ ...OUTPUT, options: ["버린다"] })).toMatchObject({ options: [] });
 });

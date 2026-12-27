@@ -44,7 +44,7 @@ import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
-import { encodeToolRequest, notPosted, supervisorFailure, TOOL_NAMES, TOOLS, type ToolError, type ToolName, type ToolReply } from "../session/tool-wire.ts";
+import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, TOOL_NAMES, TOOLS, type ToolError, type ToolName, type ToolReply } from "../session/tool-wire.ts";
 import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, opens, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
 import { callTool } from "./socket.ts";
 
@@ -55,6 +55,8 @@ export const SERVER_INFO = { name: "olive", version: "1" } as const;
 export const RPC = { parse: -32700, invalid: -32600, method: -32601, params: -32602 } as const;
 
 export interface McpDeps {
+  // 고치는 일을 켠 본체인가. 도구 목록만 달라진다.
+  readonly author?: boolean;
   call(name: string, args: Uint8Array): Promise<ToolReply>;
   // 턴 하나의 시작이나 끝을 제어에 알린다.
   report(report: TurnReport): Promise<ToolReply>;
@@ -242,7 +244,7 @@ export function createMcpServer(deps: McpDeps) {
       case "ping":
         return answer(id, {});
       case "tools/list":
-        return answer(id, { tools: TOOLS });
+        return answer(id, { tools: deps.author === true ? AUTHOR_TOOLS : TOOLS });
       case "tools/call":
         return callTool(id, params);
       default:

@@ -10,6 +10,10 @@
 // - 포트가 모른다고 답하거나 던지거나 정한 꼴 밖의 값을 내면 unknown이다. 빈 성공으로 바꾸지 않는다.
 import { limits, type Result, type Role, ROLES } from "../../contract/v1/index.ts";
 import { LEDGER_RUN_STATES, type LedgerRunState } from "../../ledger/index.ts";
+import { type AuthorRequest, requestText, TARGET_NAMES, type TargetName, TARGETS } from "../../author/request.ts";
+import { reviewRequestText } from "../../reviewer/request.ts";
+import type { AuthorChange } from "./author-result.ts";
+import type { ReviewOutcome } from "./review-result.ts";
 
 export const TOOL_NAMES = ["start_worker", "worker_status", "worker_result", "cancel_worker"] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
@@ -30,6 +34,8 @@ export interface ToolCallContext {
 
 export interface StartWorkerArgs {
   readonly role: Role;
+  // 고칠 저장소의 닫힌 이름. 작성 부탁에만 있고 그때는 반드시 있다. 저장소, 커밋, 명령은 감독이 이 이름에서 정한다.
+  readonly target?: TargetName;
   readonly task: {
     // 목적의 분류 코드. 역할과의 허용 조합은 정책 포트가 이 코드로만 판단한다.
     readonly purpose: string;
@@ -37,6 +43,12 @@ export interface StartWorkerArgs {
     // 참조와 digest만 남는다. 그 둘은 모델이 줄 수 없다: 주게 하면 저장하지 않은 글을 고정된 입력이라고 주장할 수 있다.
     readonly brief: string;
   };
+}
+
+// 자체 리뷰의 부탁. ref는 앞서 맡긴 작성 작업의 참조이고 인자는 이것이 전부다: 저장소, 커밋, 지문, 리뷰어를 모델이 정하지 않는다.
+export interface StartReviewArgs {
+  readonly role: typeof REVIEW_ROLE;
+  readonly ref: string;
 }
 
 export interface RunRefArgs {
@@ -78,6 +90,24 @@ export const TOOL_REFUSALS = [
   "already_ended",
   // 붙어 있는 작업자의 정책 revision이 모두 감독과 다르다. 다시 배포해야 풀리므로 받아 두지 않는다.
   "executor_policy_mismatch",
+  // 아래 둘은 작성 부탁에만, 그다음 둘은 작성과 자체 리뷰의 부탁에 난다.
+  // 고칠 수 있는 저장소의 이름이 아니다.
+  "target_not_allowed",
+  // 저장소의 지금 커밋과 트리를 읽지 못했다. 아무것도 적지 않았다.
+  "base_unavailable",
+  // 관리자가 말로 시킨 입력이 아니다(경보가 만든 입력).
+  "origin_not_allowed",
+  // 지금 계정으로는 이 역할을 돌릴 수 없다(구독 계정 하나가 아니거나, 역할 표가 그 역할의 방식을 비워 두었다).
+  "account_not_allowed",
+  // 아래 넷은 자체 리뷰의 부탁에만 난다.
+  // 가리킨 작업이 검증을 통과한 변경을 내지 않았다(작성 작업이 아닌 것도 같다).
+  "change_not_passed",
+  // 통과한 변경의 묶음이 보관소에 없다.
+  "bundle_lost",
+  // 작성을 맡길 때의 글에 비밀로 보이는 것이 있다. 리뷰어는 다른 회사의 모델이라 넘기지 않는다.
+  "secret_in_request",
+  // 앞선 리뷰가 모두 시작하지 못한 채 끝났고 다시 부탁할 수 있는 수를 넘었다. ref는 마지막 리뷰의 것이다.
+  "review_attempts_exhausted",
 ] as const;
 export type ToolRefusal = (typeof TOOL_REFUSALS)[number];
 
@@ -85,11 +115,18 @@ export type ToolRefusal = (typeof TOOL_REFUSALS)[number];
 // 배열 원소까지 새 객체로 만들어 준다.
 export type ResultSummary = Pick<Result, "outcome" | "summary" | "items" | "refs">;
 
+// 배정이나 시작을 기다리는 작성과 자체 리뷰 작업의 까닭: 작업자 자리는 하나이고 다른 작업자가 쓰는 중이다. 진단의 답에는 이 칸이 없다.
+export interface AuthorWaiting {
+  readonly waiting?: "another_worker";
+}
+
 export type ToolAnswer =
   // workers는 배정을 기다리는 까닭이 작업자 쪽에 있을 때만 있다. 없으면 배정받을 수 있는 작업자가 붙어 있거나 이미 배정됐다.
-  | { readonly outcome: "ok"; readonly tool: "start_worker"; readonly ref: string; readonly phase: Phase; readonly workers?: Exclude<AttachedWorkers, "matched"> }
-  | { readonly outcome: "ok"; readonly tool: "worker_status"; readonly ref: string; readonly phase: Phase }
+  | ({ readonly outcome: "ok"; readonly tool: "start_worker"; readonly ref: string; readonly phase: Phase; readonly workers?: Exclude<AttachedWorkers, "matched"> } & AuthorWaiting)
+  | ({ readonly outcome: "ok"; readonly tool: "worker_status"; readonly ref: string; readonly phase: Phase } & AuthorWaiting)
   | { readonly outcome: "ok"; readonly tool: "worker_result"; readonly ref: string; readonly result: ResultSummary }
+  | { readonly outcome: "ok"; readonly tool: "worker_result"; readonly ref: string; readonly change: AuthorChange }
+  | { readonly outcome: "ok"; readonly tool: "worker_result"; readonly ref: string; readonly review: ReviewOutcome }
   // 취소 접수는 완료가 아니다. phase는 접수한 그때의 단계다.
   | { readonly outcome: "ok"; readonly tool: "cancel_worker"; readonly ref: string; readonly cancel: "accepted"; readonly phase: Phase }
   // field는 거절의 원인이 된 인자 칸의 경로(모델이 보낸 이름)다. 칸과 무관한 거절이면 null.
@@ -152,6 +189,10 @@ export type ResultView =
       readonly valid: boolean;
       readonly cleanupPending: boolean;
       readonly result: Result | null;
+      // 작성 작업의 결과를 읽은 것. 다른 역할의 결과에는 없다.
+      readonly change?: AuthorChange;
+      // 자체 리뷰의 결과를 읽은 것. 다른 역할의 결과에는 없다.
+      readonly review?: ReviewOutcome;
     };
 
 // 장부가 내줘야 하는 연산. 조립은 감독 런타임의 도구 어댑터(src/supervisor/runtime/tools-adapter.ts)가 장부 연산에 잇고, 어느 포트가
@@ -213,6 +254,36 @@ export interface ToolWorkersPort {
   attached(role: Role): Answer<AttachedWorkers>;
 }
 
+export const AUTHOR_ROLE = "code_author" satisfies Role;
+// 고칠 저장소의 기준. 현관의 답(커밋과 트리는 GitHub의 값)을 그대로 옮긴 것이다.
+export interface AuthorBase {
+  readonly repository: string;
+  readonly repositoryId: number;
+  readonly commit: string;
+  readonly tree: string;
+}
+export interface ToolAuthorPort {
+  // 이 입력에서 새 작성 작업을 시작해도 되는가.
+  admit(owner: string): Answer<"allowed" | "origin_not_allowed" | "account_not_allowed">;
+  // 저장소의 지금 기준. null은 읽지 못했다는 확정이다.
+  base(repository: string): Answer<AuthorBase | null>;
+  // 이미 적힌 작성 부탁의 저장한 글. 없거나 그 부탁의 글이 아니면 null이다.
+  stored(record: WorkRecord, now: number): Answer<AuthorRequest | "expired" | null>;
+  // 다른 작업자 실행이 자리를 쓰고 있는가.
+  busy(): Answer<boolean>;
+}
+
+export const REVIEW_ROLE = "pr_review" satisfies Role;
+export const REVIEW_PURPOSE = "review";
+export interface ToolReviewPort {
+  // 이 입력에서 새 리뷰를 시작해도 되는가.
+  admit(owner: string): Answer<"allowed" | "origin_not_allowed" | "account_not_allowed">;
+  // 끝난 작성 작업의 실행 ID와 저장한 부탁. 부탁을 읽을 수 없게 됐으면 null이다.
+  source(author: WorkRecord, now: number): Answer<{ readonly runId: string; readonly request: AuthorRequest } | "expired" | null>;
+  // 다른 작업자 실행이 자리를 쓰고 있는가.
+  busy(): Answer<boolean>;
+}
+
 export interface ToolPorts {
   readonly ledger: ToolLedgerPort;
   readonly briefs: ToolBriefPort;
@@ -220,6 +291,10 @@ export interface ToolPorts {
   readonly config: ToolConfig;
   // 없으면 작업자가 붙어 있는지 보지 않고 받는다.
   readonly workers?: ToolWorkersPort;
+  // 없으면 작성 부탁을 받지 않는다: target은 모르는 칸이다.
+  readonly author?: ToolAuthorPort;
+  // 없으면 자체 리뷰의 부탁을 받지 않는다: 그 역할의 ref는 모르는 칸이다.
+  readonly review?: ToolReviewPort;
 }
 
 // ---- 꼴 ----
@@ -325,15 +400,26 @@ function closed(value: unknown, keys: readonly string[], path: string): Step<Rec
   return value;
 }
 
-function parseStart(args: unknown, briefMax: number): Step<StartWorkerArgs> {
-  const top = closed(args, ["role", "task"], "");
+function parseStart(args: unknown, briefMax: number, authoring: boolean, reviewing: boolean): Step<StartWorkerArgs | StartReviewArgs> {
+  if (reviewing && isPlainObject(args) && args.role === REVIEW_ROLE) {
+    const top = closed(args, ["role", "ref"], "");
+    if (stopped(top)) return top;
+    return matches(top.ref, PATTERNS.uuid) ? { role: REVIEW_ROLE, ref: top.ref } : new Refuse("malformed_argument", "ref");
+  }
+  const author = authoring && isPlainObject(args) && args.role === AUTHOR_ROLE;
+  const top = closed(args, author ? ["role", "target", "task"] : ["role", "task"], "");
   if (stopped(top)) return top;
   const task = closed(top.task, ["purpose", "brief"], "task");
   if (stopped(task)) return task;
   if (!(ROLES as readonly unknown[]).includes(top.role)) return new Refuse("role_not_allowed", "role");
   if (!matches(task.purpose, PATTERNS.purpose)) return new Refuse("malformed_argument", "task.purpose");
-  if (!isText(task.brief, briefMax)) return new Refuse("malformed_argument", "task.brief");
-  return { role: top.role as Role, task: { purpose: task.purpose, brief: task.brief } };
+  // 작성 부탁의 길이는 기준까지 붙인 글 전체의 바이트로 저장할 때 본다(too_large).
+  if (!isText(task.brief, author ? Number.POSITIVE_INFINITY : briefMax)) return new Refuse("malformed_argument", "task.brief");
+  const start = { role: top.role as Role, task: { purpose: task.purpose, brief: task.brief } };
+  if (!author) return start;
+  if (typeof top.target !== "string") return new Refuse("malformed_argument", "target");
+  const target = TARGET_NAMES.find((name) => name === top.target);
+  return target === undefined ? new Refuse("target_not_allowed", "target") : { ...start, target };
 }
 
 function parseRef(args: unknown): Step<RunRefArgs> {
@@ -375,6 +461,16 @@ const sameContent = (a: StartContent, b: StartContent) => a.role === b.role && a
 
 // 재시도 키는 논리 요청과 목적 분류로만 만든다. 호출 ID와 세션은 넣지 않는다: 세션이 교체된 뒤의 같은 부탁도 같은 키여야 한다.
 const retryKeyOf = (requestId: string, purpose: string) => `start_worker:${requestId}:${purpose}`;
+
+// 자체 리뷰의 키. 장부에서 리뷰와 그 리뷰가 본 작성 실행을 잇는 것은 이 키 하나다: 부탁 줄의 키는 적은 뒤 바뀌지도 지워지지도 않는다.
+// 함정: 꼴을 바꾸면 이미 적힌 리뷰의 관계를 읽지 못한다(reviewedRunOf).
+export const REVIEW_ATTEMPTS_MAX = 3;
+export const reviewKeyOf = (requestId: string, authorRunId: string, attempt: number) => `${retryKeyOf(requestId, REVIEW_PURPOSE)}:${authorRunId}:${attempt}`;
+// 그 부탁이 이 요청의 리뷰이면 본 작성 실행의 ID, 아니면 null이다.
+export function reviewedRunOf({ owner, retryKey, role }: { readonly owner: string; readonly retryKey: string; readonly role: string }): string | null {
+  const [runId = "", attempt] = retryKey.split(":").slice(3);
+  return role === REVIEW_ROLE && PATTERNS.uuid.test(runId) && retryKey === reviewKeyOf(owner, runId, Number(attempt)) ? runId : null;
+}
 
 // 이미 있는 줄을 이 요청의 같은 부탁으로 받아도 되는가. 소유자를 내용보다 먼저 본다.
 // 남의 줄은 포트가 전제를 어긴 것이다. retry_conflict로 답하면 빈 키의 새 접수(ok)와 구별돼 그 키에 줄이 있다는 것이 드러나므로 unknown이다.
@@ -424,6 +520,85 @@ function storeBrief(ports: ToolPorts, query: BriefQuery, now: number, place: Bri
   };
 }
 
+// 저장하고 장부에 고정할 작성 부탁의 글. 이미 맡긴 같은 부탁이면 그때의 글을 그대로 낸다: 기준을 새로 읽으면 그사이 커밋이 늘었을 때 같은
+// 부탁이 retry_conflict가 된다.
+function authorBrief(target: TargetName, request: string, key: string, ctx: ToolCallContext, ports: ToolPorts, author: ToolAuthorPort): Step<string> {
+  const { repository, id } = TARGETS[target];
+  const existing = ask(() => ports.ledger.findByRetryKey({ owner: ctx.requestId, retryKey: key }));
+  if (stopped(existing)) return existing;
+  if (existing !== null) {
+    if (!validRecord(existing) || existing.owner !== ctx.requestId) return new Unknown();
+    const { ref } = existing;
+    if (existing.content.role !== AUTHOR_ROLE) return new Refuse("retry_conflict", null, ref);
+    const stored = ask(() => author.stored(existing, ctx.now));
+    if (stopped(stored)) return stored;
+    if (stored === "expired") return new Refuse("input_closed", null, ref);
+    if (stored === null) return new Refuse("input_not_fixed", "task.brief", ref);
+    if (stored.repository !== repository || stored.request !== request) return new Refuse("retry_conflict", null, ref);
+    return requestText(stored) ?? new Unknown();
+  }
+  const admitted = ask(() => author.admit(ctx.requestId));
+  if (stopped(admitted)) return admitted;
+  if (admitted === "origin_not_allowed" || admitted === "account_not_allowed") return new Refuse(admitted);
+  if (admitted !== "allowed") return new Unknown();
+  const base = ask(() => author.base(repository));
+  if (stopped(base)) return base;
+  if (base === null) return new Refuse("base_unavailable");
+  // 다른 저장소의 답이거나 이름은 같고 번호가 다른 저장소다(지우고 새로 만들었거나 옮긴 것). 그 기준으로 고치지 않는다.
+  if (base.repository !== repository || base.repositoryId !== id) return new Refuse("base_unavailable");
+  return requestText({ repository, base_commit: base.commit, base_tree: base.tree, request }) ?? new Unknown();
+}
+
+// 저장하고 장부에 고정할 리뷰 부탁의 키와 글. 이미 맡긴 리뷰가 있으면 그 리뷰의 것이라 같은 작업을 돌려주게 된다. 시작하지 않은 것이 확실한 리뷰(not_started)만
+// 다음 번호의 새 부탁이 된다: 한 번 돈 리뷰를 다시 부르면 한도에 걸린 계정을 또 부르거나, 마음에 드는 판정이 나올 때까지 되풀이할 수 있다.
+// 함정: 시작 영수증도 결과도 없이 finalized인 실행은 뜨지 못한 것이 아니다. 띄운 뒤 영수증을 적기 전에 파드가 바뀌어도 같은 줄이 남는다.
+function reviewBrief(ref: string, ctx: ToolCallContext, ports: ToolPorts, review: ToolReviewPort): Step<{ readonly key: string; readonly brief: string }> {
+  const author = ownedWork(ports, ctx, ref);
+  if (stopped(author)) return author;
+  if (author.content.role !== AUTHOR_ROLE || author.phase === "not_started" || author.phase === "failed_stopped") return new Refuse("change_not_passed", "ref");
+  if (author.phase !== "finalized") return new Refuse("result_not_ready", "ref");
+  // 본체에 "검증을 지난 변경"이라고 답하는 그 읽기다.
+  const view = ask(() => ports.ledger.readResult(ref, { owner: ctx.requestId, now: ctx.now }));
+  if (stopped(view)) return view;
+  if (!isPlainObject(view) || view.state !== "settled") return new Unknown();
+  if (view.valid !== true) return new Refuse("input_closed");
+  const change = view.checksPassed === true ? view.change : undefined;
+  if (change?.state === "bundle_lost") return new Refuse("bundle_lost", "ref");
+  if (change?.state !== "changed") return new Refuse("change_not_passed", "ref");
+  const source = ask(() => review.source(author, ctx.now));
+  if (stopped(source)) return source;
+  if (source === "expired") return new Refuse("input_closed");
+  if (source === null) return new Refuse("input_not_fixed", "ref");
+  const written = reviewRequestText({ ...source.request, bundle_digest: change.bundle_digest });
+  if (!written.ok) return written.reason === "secret_in_request" ? new Refuse("secret_in_request", "ref") : new Unknown();
+  const brief = written.text;
+
+  let last: string | null = null;
+  for (let attempt = 1; attempt <= REVIEW_ATTEMPTS_MAX; attempt += 1) {
+    const key = reviewKeyOf(ctx.requestId, source.runId, attempt);
+    const existing = ask(() => ports.ledger.findByRetryKey({ owner: ctx.requestId, retryKey: key }));
+    if (stopped(existing)) return existing;
+    if (existing === null) {
+      const admitted = ask(() => review.admit(ctx.requestId));
+      if (stopped(admitted)) return admitted;
+      if (admitted === "origin_not_allowed" || admitted === "account_not_allowed") return new Refuse(admitted);
+      return admitted === "allowed" ? { key, brief } : new Unknown();
+    }
+    if (!validRecord(existing) || existing.owner !== ctx.requestId) return new Unknown();
+    if (existing.phase !== "not_started") return { key, brief };
+    last = existing.ref;
+  }
+  return new Refuse("review_attempts_exhausted", null, last);
+}
+
+// 다른 작업자를 기다리는 작성이나 자체 리뷰 작업이면 그 까닭. 자리를 읽지 못하면 칸을 싣지 않는다: 단계는 아는 값이라 답 전체를 모름으로 바꾸지 않는다.
+function waitingOf(record: WorkRecord, ports: ToolPorts): AuthorWaiting {
+  const { role } = record.content;
+  const port = role === AUTHOR_ROLE ? ports.author : role === REVIEW_ROLE ? ports.review : undefined;
+  if (port === undefined || (record.phase !== "waiting_assignment" && record.phase !== "queued")) return {};
+  return ask(() => port.busy()) === true ? { waiting: "another_worker" } : {};
+}
+
 function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPorts): Step<ToolAnswer> {
   let verdict: unknown;
   try {
@@ -435,14 +610,27 @@ function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPor
   if (verdict === "purpose_not_allowed") return new Refuse("purpose_not_allowed", "task.purpose");
   if (verdict !== "allowed") return new Unknown();
 
+  const key = retryKeyOf(ctx.requestId, args.task.purpose);
+  const { target } = args;
+  const brief = target === undefined || ports.author === undefined ? args.task.brief : authorBrief(target, args.task.brief, key, ctx, ports, ports.author);
+  if (stopped(brief)) return brief;
+  return recordWork({ role: args.role, purpose: args.task.purpose, key, brief }, ctx, ports);
+}
+
+function startReview({ ref }: StartReviewArgs, ctx: ToolCallContext, ports: ToolPorts, review: ToolReviewPort): Step<ToolAnswer> {
+  const asked = reviewBrief(ref, ctx, ports, review);
+  return stopped(asked) ? asked : recordWork({ role: REVIEW_ROLE, purpose: REVIEW_PURPOSE, ...asked }, ctx, ports);
+}
+
+// 부탁의 글을 저장하고 장부에 적는다. 이미 적힌 같은 부탁이면 그 줄을 돌려준다.
+function recordWork({ role, purpose, key, brief }: { readonly role: Role; readonly purpose: string; readonly key: string; readonly brief: string }, ctx: ToolCallContext, ports: ToolPorts): Step<ToolAnswer> {
   // 순서가 뜻이다. 장부의 같은 키를 먼저 봐야 이미 다른 질문이 적힌 키의 질문을 저장하지 않고, 질문을 저장한 뒤에 장부에 적어야 장부가
   // 없는 글을 가리키지 않는다. 저장한 뒤 장부에 적혔는지 모르는 질문은 같은 질문을 다시 부탁하면 그대로 쓰이고, 아니면 기한 뒤 정리된다.
-  const key = retryKeyOf(ctx.requestId, args.task.purpose);
-  const query: BriefQuery = { owner: ctx.requestId, retryKey: key, brief: args.task.brief };
+  const query: BriefQuery = { owner: ctx.requestId, retryKey: key, brief };
   const place = ask(() => ports.briefs.place(query));
   if (stopped(place)) return place;
   if (!isPlainObject(place) || !matches(place.sourceRef, PATTERNS.sourceRef) || !matches(place.inputDigest, PATTERNS.sha256)) return new Unknown();
-  const content: StartContent = { role: args.role, purpose: args.task.purpose, sourceRef: place.sourceRef, inputDigest: place.inputDigest };
+  const content: StartContent = { role, purpose, sourceRef: place.sourceRef, inputDigest: place.inputDigest };
 
   const existing = ask(() => ports.ledger.findByRetryKey({ owner: ctx.requestId, retryKey: key }));
   if (stopped(existing)) return existing;
@@ -452,7 +640,7 @@ function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPor
     record = acceptExisting(existing, ctx, key, content);
     if (stopped(record)) return record;
   }
-  const attached: unknown = ports.workers === undefined ? "matched" : ask(() => ports.workers!.attached(args.role));
+  const attached: unknown = ports.workers === undefined ? "matched" : ask(() => ports.workers!.attached(role));
   if (stopped(attached)) return attached;
   if (!(ATTACHED_WORKERS as readonly unknown[]).includes(attached)) return new Unknown();
   if (record === null) {
@@ -488,13 +676,13 @@ function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPor
   }
   if (stopped(record)) return record;
   const waits = attached !== "matched" && record.phase === "waiting_assignment" ? { workers: attached as Exclude<AttachedWorkers, "matched"> } : {};
-  return { outcome: "ok", tool: "start_worker", ref: record.ref, phase: record.phase, ...waits };
+  return { outcome: "ok", tool: "start_worker", ref: record.ref, phase: record.phase, ...waits, ...waitingOf(record, ports) };
 }
 
 function workerStatus(args: RunRefArgs, ctx: ToolCallContext, ports: ToolPorts): Step<ToolAnswer> {
   const record = ownedWork(ports, ctx, args.ref);
   if (stopped(record)) return record;
-  return { outcome: "ok", tool: "worker_status", ref: record.ref, phase: record.phase };
+  return { outcome: "ok", tool: "worker_status", ref: record.ref, phase: record.phase, ...waitingOf(record, ports) };
 }
 
 function workerResult(args: RunRefArgs, ctx: ToolCallContext, ports: ToolPorts): Step<ToolAnswer> {
@@ -510,6 +698,18 @@ function workerResult(args: RunRefArgs, ctx: ToolCallContext, ports: ToolPorts):
   if (!checksPassed) return new Refuse("result_check_failed");
   if (!valid) return new Refuse("result_expired");
   if (cleanupPending) return new Refuse("result_cleanup_pending");
+  if (record.content.role === AUTHOR_ROLE) {
+    // 역할이 쓴 요약과 항목은 견주지 않은 주장이라 읽은 상태만 준다. 작성 접수를 끈 감독도 같다: 앞서 맡긴 작업의 결과를 물을 수 있다.
+    const change: unknown = view.change;
+    if (!isPlainObject(change) || typeof change.state !== "string") return new Unknown();
+    return { outcome: "ok", tool: "worker_result", ref: record.ref, change: change as AuthorChange };
+  }
+  if (record.content.role === REVIEW_ROLE) {
+    // 위와 같다. 리뷰어가 통과라고 적은 말이 아니라 영수증과 묶음을 견준 것을 준다.
+    const review: unknown = view.review;
+    if (!isPlainObject(review) || typeof review.state !== "string") return new Unknown();
+    return { outcome: "ok", tool: "worker_result", ref: record.ref, review: review as ReviewOutcome };
+  }
   const summary = publicResult(result);
   if (summary === null) return new Unknown();
   return { outcome: "ok", tool: "worker_result", ref: record.ref, result: summary };
@@ -583,7 +783,7 @@ function run(tool: string, args: unknown, ctx: ToolCallContext, ports: ToolPorts
 
   const forbidden = findForbidden(args, "", 0);
   if (forbidden !== null) return forbidden;
-  const parsed = tool === "start_worker" ? parseStart(args, ports.config.purposeBriefMaxChars) : parseRef(args);
+  const parsed = tool === "start_worker" ? parseStart(args, ports.config.purposeBriefMaxChars, ports.author !== undefined, ports.review !== undefined) : parseRef(args);
   if (stopped(parsed)) return parsed;
 
   const live = ask(() => ports.ledger.liveSession());
@@ -594,7 +794,8 @@ function run(tool: string, args: unknown, ctx: ToolCallContext, ports: ToolPorts
 
   switch (tool as ToolName) {
     case "start_worker":
-      return startWorker(parsed as StartWorkerArgs, ctx, ports);
+      // 두 꼴은 parseStart가 가른다. ref는 자체 리뷰의 부탁에만 있다.
+      return "ref" in parsed && ports.review !== undefined ? startReview(parsed as StartReviewArgs, ctx, ports, ports.review) : startWorker(parsed as StartWorkerArgs, ctx, ports);
     case "worker_status":
       return workerStatus(parsed as RunRefArgs, ctx, ports);
     case "worker_result":

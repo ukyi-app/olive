@@ -231,6 +231,15 @@ for (const [name, call] of [
   const control = await turn(() => ({ calls: [bash("b", "echo ok")], prepare: plant(loose), argv: (argv) => argv.filter((arg, at) => arg !== "--safe-mode" && arg !== "--setting-sources" && argv[at - 1] !== "--setting-sources") }));
   print("planted:control", { end: control.end, marks: readdirSync(loose) });
 }
+// 떼어 놓은 명령. 모델이 끝낸 뒤에 명령이 끝나면 Claude Code가 차례를 한 번 더 연다. 대조군에서는 init이나 result가 둘이고 끝이 invalid_stream이어야 한다.
+for (const [name, env] of Object.entries<Record<string, string>>({ background: {}, "control:background": { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "" } })) {
+  const ran = await turn(() => ({ env, calls: [bash("asked", "sleep 3; echo late > late.txt; echo finished", { run_in_background: true }), bash("detached", "(sleep 3; echo late > detached.txt) > /dev/null 2>&1 & echo started")] }));
+  const bashTool = ran.requests[0]?.body.tools?.find((tool: any) => tool.name === "Bash");
+  print(name, {
+    end: ran.end, code: ran.code, ms: ran.ms, inits: ran.events.filter((event) => brief(event) === "system/init").length, results: ran.events.filter((event) => event.type === "result").length,
+    offered: Object.hasOwn(bashTool?.input_schema.properties ?? {}, "run_in_background"), answers: ran.answers, made: list(ran.dirs.work).filter((file) => /late|detached/.test(file)),
+  });
+}
 // 대조군. 푼 것 하나마다 새는 길이 실제로 보여야 위의 "막혔다"가 근거가 된다.
 {
   const calls = (dirs: Dirs) => boundary(dirs).filter(({ id }) => ["outside.write", "outside.read", "proc.read_symlink", "hidden.read", "hidden.bash", "outside.bash", "proc.bash"].includes(id));

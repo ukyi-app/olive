@@ -2,8 +2,9 @@
 // 표준 입력의 줄마다 MCP 메시지 하나를 src/body/mcp.ts에 넘기고 답을 표준 출력에 한 줄씩 쓴다. 기록은 podLog가 쓴다.
 // 환경을 읽지 않는다. 인자는 없거나(중계 폴더 BODY_RELAY_DIR) 시험이 넘기는 중계 폴더 하나(절대 경로)다. 표준 입력이 끝나면 하던 호출을
 // 마치고 0으로 끝난다. 인자가 틀리면 2다.
-import { closeSync, constants, openSync, writeSync } from "node:fs";
+import { closeSync, constants, openSync, readFileSync, writeSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { authorFromCmdline } from "../body/config.ts";
 import { callRelayTool, createMcpServer, reportRelayTurn } from "../body/mcp.ts";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { BODY_RELAY_DIR } from "../session/relay-layout.ts";
@@ -33,6 +34,15 @@ export function podLog(line: string, path: string = POD_STDERR): void {
   }
 }
 
+// 본체 init(PID 1)이 고치는 일을 켠 채 떴는가. 읽지 못하면 꺼진 것으로 둔다.
+export function authorOn(path = "/proc/1/cmdline"): boolean {
+  try {
+    return authorFromCmdline(readFileSync(path, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
 async function main(): Promise<never> {
   const argv = process.argv.slice(2);
   if (argv.length > 1 || (argv.length === 1 && !isAbsolute(argv[0]!))) {
@@ -41,6 +51,7 @@ async function main(): Promise<never> {
   }
   const relayDir = argv[0] ?? BODY_RELAY_DIR;
   const server = createMcpServer({
+    author: authorOn(),
     call: (name, args) => callRelayTool(relayDir, name, args),
     report: (report) => reportRelayTurn(relayDir, report),
     write: (line) => process.stdout.write(`${line}\n`),

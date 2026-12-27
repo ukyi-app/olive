@@ -1,5 +1,5 @@
-// 본체 init의 진입점(세션 파드 본체 컨테이너의 PID 1). 인자 넷을 값으로 바꾸고 src/body/init.ts에 넘긴다.
-// 인자 넷은 차트가 본체 컨테이너의 command로 준다(README "본체 init(본체 쪽)"). 환경은 출구 프록시 이름 하나(PROXY_ENV)만 여기서 한 번
+// 본체 init의 진입점(세션 파드 본체 컨테이너의 PID 1). 인자를 값으로 바꾸고 src/body/init.ts에 넘긴다.
+// 인자는 차트가 본체 컨테이너의 command로 준다(README "본체 init(본체 쪽)"). 환경은 출구 프록시 이름 하나(PROXY_ENV)만 여기서 한 번
 // 읽는다(bodyProxyFromEnv). 꼴이 틀리면 81로 끝나고, 없으면 Claude에 넘기지 않고 이어 간다(세션 ns 밖의 시험·로컬).
 // PID 1일 때만 물려받은 고아를 거둔다(src/body/reap.ts). 시험·로컬처럼 PID 1이 아니면 켜지 않는다.
 import { AUTH_WATCH } from "../body/auth-watch.ts";

@@ -2,7 +2,7 @@
 // (test/transport/certs.ts, 파일을 쓰지 않는다). 실행기 쪽은 기존 tls-client.ts와 바이트 틀로 흉내 내고 봉투는 계약 v1로 실제 서명한다.
 // 서버의 시계는 시험이 쥔 값이다. nonce 저장소는 시험이 한 번씩 붙잡아 검증이 오래 걸리는 순간을 만든다.
 import { afterEach, describe, expect, test } from "bun:test";
-import { generateKeyPairSync, type KeyObject } from "node:crypto";
+import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
 import * as tls from "node:tls";
 import { type Envelope, limits, type NonceStore, rawPublicKey, type RunStatus, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import { Connections, type Event, type ReplyTools, type StopGenerationSource } from "../../../src/supervisor/transport/connections.ts";
@@ -17,6 +17,7 @@ import {
   type WriteFrameOptions,
   type WriteFrameResult,
 } from "../../../src/supervisor/transport/server.ts";
+import { artifactFrames } from "../../../src/transport/artifact.ts";
 import { createFrameDecoder, encodeFrame } from "../../../src/transport/framing.ts";
 import { KEEPALIVE_INITIAL_DELAY_MS, KEEPALIVE_OPTIONS } from "../../../src/transport/keepalive.ts";
 import { libcSocketOptions, type SocketOptionName } from "../../../src/transport/keepalive-ffi.ts";
@@ -2327,5 +2328,109 @@ describe("(9) 자기 재료 바꾸기: 세 파일이 맞을 때만 TLS 문맥과
     const h = await start();
     await h.server.close();
     expect(h.server.reloadMaterial(supervisorMaterial(pki2.supervisor(), pki2.ca))).toEqual({ kind: "stopping" });
+  });
+});
+
+describe("결과 조각: 받을 대상의 인정된 연결에서만 잇고, 봉투와 받은 차례를 지킨다", () => {
+  const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+  const bundle = (length: number, seed = 1) => Uint8Array.from({ length }, (_, i) => (i * 131 + (i >> 8) + seed) & 0xff);
+  const pieces = (bytes: Uint8Array) => Buffer.concat([...artifactFrames(RUN, sha(bytes), bytes)]);
+  type Taken = { principal: string; runId: string; digest: string; bytes: Uint8Array; reports: number };
+  async function carrier(targets: string[] = ["reader"], throws = false) {
+    const taken: Taken[] = [];
+    const reports = () => h.delivered.filter((d) => d.kind === "forward").length;
+    const h: Harness = await start({
+      artifacts: {
+        targets,
+        take: (principal, { runId, digest, bytes }) => {
+          taken.push({ principal, runId, digest, bytes, reports: reports() });
+          if (throws) throw new Error("take");
+        },
+      },
+    });
+    return { h, taken, reports, rejected: () => h.notes.filter((n) => n.kind === "artifact_rejected").map((n) => (n as { reason: string }).reason) };
+  }
+
+  test("앞 봉투의 전달 → 묶음 → 뒤 봉투의 전달 차례이고, 앞 봉투의 검증이 늦어도 바뀌지 않는다", async () => {
+    const { h, taken, reports } = await carrier();
+    const a = await greet(h, K1, R1);
+    const gate = h.nonces.hold();
+    const bytes = bundle(100_000);
+    a.sendBytes(Buffer.concat([frame(statusReport(K1, R1, h.clock.t)), pieces(bytes), frame(statusReport(K1, R1, h.clock.t))]));
+    await Bun.sleep(50);
+    expect(taken).toEqual([]);
+    gate.release();
+    await until(() => reports() === 2);
+    expect(taken.map((t) => [t.principal, t.runId, t.digest, t.reports])).toEqual([[R1, RUN, sha(bytes), 1]]);
+    expect(Buffer.compare(taken[0]!.bytes, bytes)).toBe(0);
+  });
+
+  test("받을 대상이 아닌 연결과 받는 쪽이 없는 서버는 첫 조각에서 연결을 닫는다", async () => {
+    const other = await carrier(["writer"]);
+    const plain = await start();
+    for (const h of [other.h, plain]) {
+      const a = await greet(h, K1, R1);
+      a.sendBytes(pieces(bundle(10)));
+      await until(() => h.closedNotes(a.id).length === 1);
+      expect(h.closedNotes(a.id)).toEqual([{ kind: "closed", connection: a.id, cause: "frame", frame: "frame_too_large" }]);
+    }
+    expect(other.taken).toEqual([]);
+  });
+
+  test("인사 전의 조각은 버리고 까닭을 남긴다. 연결은 그대로 맞춰지고 뒤의 묶음을 받는다", async () => {
+    const { h, taken, rejected } = await carrier();
+    const a = await connect(h);
+    a.sendBytes(pieces(bundle(50_000)));
+    await until(() => rejected().length === 1);
+    expect(rejected()).toEqual(["artifact_not_recognized"]);
+    a.send(syncRequest(K1, R1, h.clock.t));
+    await until(() => a.frames.length === 1);
+    // 맞춤은 했고 인사는 하지 않은 때도 같다.
+    a.sendBytes(pieces(bundle(50_000)));
+    await until(() => rejected().length === 2);
+    a.send(hello(K1, R1, h.clock.t));
+    await until(() => phaseOf(h, a) === "greeted");
+    expect(rejected()).toEqual(["artifact_not_recognized", "artifact_not_recognized"]);
+    expect(taken).toEqual([]);
+    a.sendBytes(pieces(bundle(50_000)));
+    await until(() => taken.length === 1);
+    expect(h.closedNotes(a.id)).toEqual([]);
+  });
+
+  test("어긋난 묶음은 까닭을 한 번 남기고 버리며 연결은 살아 있다. 받는 쪽이 던져도 같다", async () => {
+    const { h, taken, rejected } = await carrier();
+    const a = await greet(h, K1, R1);
+    const bytes = bundle(100_000);
+    const frames = [...artifactFrames(RUN, sha(bytes), bytes)];
+    a.sendBytes(Buffer.concat([frames[0]!, frames[2]!, frames[3]!, pieces(bytes)]));
+    await until(() => taken.length === 1);
+    expect(rejected()).toEqual(["artifact_out_of_order"]);
+    expect(h.closedNotes(a.id)).toEqual([]);
+
+    const bad = await carrier(["reader"], true);
+    const b = await greet(bad.h, K1, R1);
+    b.sendBytes(pieces(bytes));
+    await until(() => bad.rejected().length === 1);
+    expect(bad.rejected()).toEqual(["artifact_take_failed"]);
+    expect(bad.h.closedNotes(b.id)).toEqual([]);
+  });
+
+  test("줄에 선 조각은 2MiB까지만 쥔다. 넘친 묶음은 버리고 까닭은 한 번이며, 줄이 비면 다시 받는다", async () => {
+    const { h, taken, reports, rejected } = await carrier();
+    const a = await greet(h, K1, R1);
+    const gate = h.nonces.hold();
+    const [one, two, three] = [1, 2, 3].map((seed) => bundle(1_048_576, seed)) as [Uint8Array, Uint8Array, Uint8Array];
+    a.sendBytes(Buffer.concat([frame(statusReport(K1, R1, h.clock.t)), pieces(one), pieces(two), pieces(three)]));
+    await until(() => rejected().length > 0);
+    await Bun.sleep(100);
+    const link = (h.server as unknown as { links: Map<number, { queuedPieces: number }> }).links.get(a.id)!;
+    expect(link.queuedPieces).toBe(2_097_152);
+    gate.release();
+    await until(() => reports() === 1 && taken.length === 2);
+    expect(rejected()).toEqual(["artifact_backlog"]);
+    a.sendBytes(pieces(three));
+    await until(() => taken.length === 3);
+    expect(taken.map((t) => t.digest)).toEqual([one, two, three].map(sha));
+    expect(link.queuedPieces).toBe(0);
   });
 });

@@ -18,7 +18,7 @@ import type { PeerOf } from "../session/credential-socket.ts";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET, RUN_NAME } from "../session/relay-layout.ts";
 import { BODY_EXIT, type BodyExitCode } from "./exit.ts";
 import { type AUTH_WATCH, watchAuth } from "./auth-watch.ts";
-import { AUTH_LOG_FILE, CLAUDE_ARGV, CLAUDE_PATH, CLAUDE_STATE_FILE, CREDENTIAL_ENV, PROXY_ENV, PTY_SIZE, claudeFirstRunState, type BodySettings } from "./config.ts";
+import { AUTH_LOG_FILE, AUTHOR_CLAUDE_ARGV, CLAUDE_ARGV, CLAUDE_PATH, CLAUDE_STATE_FILE, CREDENTIAL_ENV, PROXY_ENV, PTY_SIZE, claudeFirstRunState, type BodySettings } from "./config.ts";
 import { type ConnectorWatchOptions, findConnector, lookAtConnector, watchConnector } from "./connector.ts";
 import { type BodyProgram, spawnProgram } from "./program.ts";
 import { attachRelay, receiveCredential, type Relay } from "./socket.ts";
@@ -200,7 +200,7 @@ export async function runBodyInit(options: BodyInitOptions): Promise<BodyExitCod
       [CREDENTIAL_ENV]: new TextDecoder().decode(value),
     };
     const spawned = spawnProgram(
-      { program: options.claudeBin, argv: CLAUDE_ARGV, cwd: work, env, ...PTY_SIZE },
+      { program: options.claudeBin, argv: options.author === true ? AUTHOR_CLAUDE_ARGV : CLAUDE_ARGV, cwd: work, env, ...PTY_SIZE },
       { graceMs: options.timing.stopGraceMs, setTimer: options.setTimer, onOutput: (bytes) => sink.write(bytes) },
     );
     delete env[CREDENTIAL_ENV];

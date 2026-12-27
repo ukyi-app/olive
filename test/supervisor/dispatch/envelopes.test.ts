@@ -332,6 +332,18 @@ describe("보장 4: 만든 봉투는 계약 v1의 검증기를 통과한다", ()
     expect(sealDraft(late, NOW - 1, ports())).toEqual({ ok: false, reason: "deadline_too_close" });
   });
 
+  test("시작: 자체 리뷰는 실행 줄의 지문과 같은 묶음이 있어야 하고, 다른 역할은 묶음을 받지 않는다. 봉한 본문은 계약이 받는다", async () => {
+    const reviewer = executorName("pr_review", "inst-1", "store-1");
+    const base = { run: { ...run, role: "pr_review", executorId: reviewer } as typeof run, requestId: REQ_ID, stopGeneration: STOP_GEN, issuedAt: startIssuedAt };
+    const bundle = { digest: DIGEST, length: 1_048_576 };
+    expect(startDraft(base)).toEqual({ ok: false, reason: "missing_field", field: "bundle" });
+    expect(startDraft({ ...base, bundle: { ...bundle, digest: "e".repeat(64) } })).toEqual({ ok: false, reason: "input_malformed", field: "bundle" });
+    expect(startDraft({ ...base, run, bundle })).toEqual({ ok: false, reason: "input_malformed", field: "bundle" });
+    const envelope = sealed(ok(startDraft({ ...base, bundle })), NOW);
+    expect(await verifyEnvelope(envelope, ctx(reviewer, NOW, false))).toMatchObject({ ok: true, body: { role: "pr_review", bundle } });
+    expect(sealDraft(ok(startDraft({ ...base, bundle: { ...bundle, length: 1_048_577 } })), NOW, ports()).ok).toBe(false);
+  });
+
   test("발행 시각이 지금보다 늦으면 issued_in_future, 시각이 정수가 아니면 bad_time", () => {
     const draft = drafts().task_start.draft;
     expect(sealDraft(draft, startIssuedAt - 1, ports())).toEqual({ ok: false, reason: "issued_in_future" });
