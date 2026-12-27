@@ -1,6 +1,7 @@
 // Claude Code를 띄우는 단 한 자리. 실행 파일의 경로 밖의 인자와 환경은 여기서 고정 값으로만 만든다. 질문은 인자와 환경에 싣지 않고 stdin으로만 준다.
 import { CLAUDE_PATH, CREDENTIAL_ENV, PROXY_ENV } from "../body/config.ts";
 import { creditsOn } from "../claude/usage-credits.ts";
+import { koreanMinute } from "./korean-time.ts";
 import { type Limits, MODEL } from "./limits.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
 import { MODEL_TOOLS, SERVER_NAME } from "./relay-routes.ts";
@@ -66,9 +67,10 @@ export function claudeEnv(plan: Pick<ClaudePlan, "home" | "token" | "proxy" | "l
   };
 }
 
-// 질문을 JSON 글로 싼다. @를 남기면 Claude Code가 그 뒤의 경로를 파일로 읽고, 글이 /로 시작하면 자기 명령으로 읽는다.
+// 질문을 JSON 글로 싼다. now_kst는 모델이 메모의 시각을 옮길 때 견줄 값이고, 조회에 그대로 넣지 않게 now와 꼴을 다르게 둔다.
+// @를 남기면 Claude Code가 그 뒤의 경로를 파일로 읽고, 글이 /로 시작하면 자기 명령으로 읽는다.
 export function questionInput(question: string, now: Date): string {
-  return JSON.stringify({ now: now.toISOString(), question }).replace(/[@<>\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return JSON.stringify({ now: now.toISOString(), now_kst: koreanMinute(now.getTime()), question }).replace(/[@<>\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 export interface Model {

@@ -7,6 +7,7 @@ import { MARK, withoutMarks } from "../secret-scan/mark.ts";
 import { residue, scanSpans, scanText, type Span, withoutInvisible } from "../secret-scan/scan.ts";
 import type { Verdict } from "../supervisor/accounts/judge.ts";
 import { FAILURE_LABEL, failureItem } from "./failure.ts";
+import { koreanWindow } from "./korean-time.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { finishedOf, LOG_TEXT_WITHHELD, meaningOf } from "./relay-routes.ts";
 import type { Family, QueryRecord } from "./shared.ts";
@@ -181,7 +182,7 @@ function cutFrom(queries: readonly QueryRecord[], named: boolean): Line[] {
 
 function placesFrom(queries: readonly QueryRecord[]): Line[] {
   const places = queries.filter(seen).map(({ family, target, window, outcome, empty, cursor }) => {
-    const range = window === null ? "" : window.start === window.end ? ` (${window.start})` : ` (${window.start}~${window.end})`;
+    const range = window === null ? "" : ` (${koreanWindow(window)})`;
     // 이어 읽은 쪽이 빈 것은 앞쪽에서 다 봤다는 뜻이다.
     const none = outcome === "absent" ? " (대상 없음)" : empty && cursor === null ? " (0건)" : "";
     return lineOf([code(`${FAMILY[family]} `), piece("queries", target), code(range + none)]);
