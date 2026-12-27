@@ -480,6 +480,22 @@ test("진입점: 설정이나 질문이 틀리면 모델을 띄우지 않고 정
 const jsonl = (...events: object[]) => events.map((event) => `${JSON.stringify(event)}\n`).join("");
 const RESULT = { type: "result", subtype: "success", is_error: false };
 
+const stopsOf = (result: Result) => texts(result, "risk").filter((text) => text.startsWith("멈춘 까닭:"));
+
+test("상태를 쓰지 못해도 남은 줄을 읽는다: 메모가 남고, 뒤에 온 추가 과금 표시를 놓치지 않는다", async () => {
+  const blocked = (ending: string) => stage([{ ask: [PODS] }, { blockState: true }, { say: MEMO }], { ending });
+  const made = accepted(await (await blocked(jsonl(RESULT))).run());
+  expect([made.summary, stopsOf(made)]).toEqual(["web-0이 메모리 상한에 닿아 되풀이해 죽는다.", []]);
+  const credits = accepted(await (await blocked(jsonl(limitEvent(CREDITS_ON[0]![1]), RESULT))).run());
+  expect([all(credits).includes("추가 과금이 켜져 있어"), all(credits).includes("OOMKilled")]).toEqual([true, false]);
+  // 다시 쓸 수 있게 되면 조회가 이어진다.
+  const back = await stage([{ ask: [PODS] }, { blockState: true }, { say: "본다" }, { blockState: false }, { ask: [PODS] }, { say: MEMO }]);
+  expect([stopsOf(accepted(await back.run())), back.api.requests.length]).toEqual([[], 2]);
+  // 조회를 닫는 타이머에서 쓰지 못해도 메모가 나온다.
+  const late = await stage([{ ask: [PODS] }, { blockState: true }, { hang: "polite" }]);
+  expect(all(accepted(await late.run({ totalMs: 4_000, memoMs: 1_000, finishMs: 1_000, graceMs: 500 })))).toContain("시간 상한");
+}, 30_000);
+
 test("추가 과금이 켜졌다는 표시가 아닌 한도 이벤트는 답의 앞뒤에 여러 번 와도 결과가 바이트까지 같다", async () => {
   const run = async (ending: string) => JSON.stringify(accepted(await (await stage([{ ask: [PODS] }, { say: MEMO }], { ending })).run()));
   const events = CREDITS_OFF.map(([, info]) => limitEvent(info));

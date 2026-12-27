@@ -1,7 +1,7 @@
 // 시험용 가짜 Claude Code. 받은 --mcp-config대로 연결기를 실제로 띄우고, 정해 둔 대본대로 stream-json을 낸다.
 // 줄의 꼴과 차례(message_start의 입력 토큰, 자리만 채운 assistant의 출력, message_delta의 실제 출력, 부름의 _meta)는 Claude Code 2.1.358의 실행에서 옮겼다.
 // 인자: <대본 JSON 파일> <기록 파일> <Claude Code의 인자…>
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 
 export type Step =
@@ -15,8 +15,8 @@ export type Step =
   | { readonly apiError: string; readonly status?: number; readonly assistant?: object; readonly result?: object; readonly before?: readonly object[] }
   // 이 줄들을 그대로 낸다.
   | { readonly emit: readonly object[] }
-  // 프로그램이 상태를 더 쓰지 못하게 한다: 쓰는 파일의 자리에 폴더를 둔다.
-  | { readonly blockState: true }
+  // 프로그램이 상태 파일을 쓰지 못하게 하거나(true) 되돌린다.
+  | { readonly blockState: boolean }
   | { readonly hang: "polite" | "stubborn" }
   // 표준 출력을 쥔 자식을 남긴다.
   | { readonly orphanMs: number }
@@ -82,12 +82,13 @@ if (import.meta.main) {
   out({ type: "system", subtype: "init", tools, mcp_servers: [{ name: server, status: "connected" }] });
 
   const stream = (event: object) => out({ type: "stream_event", event, parent_tool_use_id: null });
+  const model = "claude-fake";
   let messages = 0;
   const begin = (input: number) => {
     const id = `msg_${++messages}`;
     // 입력을 세 칸에 나눠 싣는다. 한 칸만 세면 상한 시험이 깨진다.
     const cached = Math.floor(input / 3);
-    stream({ type: "message_start", message: { id, model: "claude-fake", usage: { input_tokens: input - 2 * cached, cache_creation_input_tokens: cached, cache_read_input_tokens: cached, output_tokens: 1 } } });
+    stream({ type: "message_start", message: { id, model, usage: { input_tokens: input - 2 * cached, cache_creation_input_tokens: cached, cache_read_input_tokens: cached, output_tokens: 1 } } });
     return id;
   };
   const finish = (reason: string, output: number) => {
@@ -106,7 +107,7 @@ if (import.meta.main) {
           stream({ type: "content_block_stop", index });
           return rpc("tools/call", { name: tool, arguments: args, _meta: { "claudecode/toolUseId": callId } });
         });
-        out({ type: "assistant", message: { id, model: "claude-fake", usage: { output_tokens: 1 } } });
+        out({ type: "assistant", message: { id, model, usage: { output_tokens: 1 } } });
         finish("tool_use", step.output ?? 10);
         for (const { result } of await Promise.all(asked)) {
           note({ kind: "answer", text: result.content[0].text, isError: result.isError });
@@ -120,10 +121,10 @@ if (import.meta.main) {
       for (const piece of step.say.match(/[\s\S]{1,40}/gu) ?? []) stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: piece } });
       if (step.open) continue;
       stream({ type: "content_block_stop", index: 0 });
-      out({ type: "assistant", message: { id, model: "claude-fake", usage: { output_tokens: 1 } } });
+      out({ type: "assistant", message: { id, model, usage: { output_tokens: 1 } } });
       finish(step.stop ?? "end_turn", step.output ?? 50);
     } else if ("unseen" in step) {
-      out({ type: "assistant", message: { id: "msg_unseen", model: "claude-fake", usage: { output_tokens: 1 } } });
+      out({ type: "assistant", message: { id: "msg_unseen", model, usage: { output_tokens: 1 } } });
     } else if ("apiError" in step) {
       for (const line of step.before ?? []) out(line);
       out({ type: "assistant", message: { id: "synthetic", model: "<synthetic>", content: [{ type: "text", text: step.apiError }] }, ...step.assistant });
@@ -131,10 +132,14 @@ if (import.meta.main) {
       process.exit(1);
     } else if ("emit" in step) {
       for (const line of step.emit) out(line);
-    } else if ("blockState" in step) {
-      mkdirSync(join(launch.args[0]!, "state.json.next"));
     } else if ("orphanMs" in step) {
       Bun.spawn(["/bin/sleep", String(step.orphanMs / 1_000)], { stdin: "ignore", stdout: "inherit", stderr: "ignore" }).unref();
+    } else if ("blockState" in step) {
+      // 앞의 줄을 프로그램이 다 쓴 뒤에 막는다.
+      await Bun.sleep(200);
+      const next = join(launch.args[0]!, "state.json.next");
+      if (step.blockState) mkdirSync(next);
+      else rmdirSync(next);
     } else if ("hang" in step) {
       if (step.hang === "stubborn") process.on("SIGTERM", () => {});
       await new Promise(() => setInterval(() => {}, 1_000));

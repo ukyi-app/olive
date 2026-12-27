@@ -48,6 +48,15 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
     });
   // 연결기가 뜨기 전에 있어야 한다.
   share();
+  // 모델이 뜬 뒤의 쓰기는 던지지 않는다: 줄을 읽다가 던지면 남은 출력을 읽지 못해 뒤에 온 추가 과금 표시를 놓치고, 타이머에서 던지면 메모 없이 죽는다.
+  // 쓰지 못한 동안 연결기는 새 부름이 세어진 것을 보지 못해 조회하지 않는다.
+  const update = () => {
+    try {
+      share();
+    } catch {
+      // 상태가 다음에 바뀔 때 다시 쓴다.
+    }
+  };
 
   const model = startModel(plan, questionInput(options.question, new Date()), {
     graceMs: limits.graceMs,
@@ -60,12 +69,8 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
       }
       const before = [stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join();
       const known = stream.push(event);
-      try {
-        if ([stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join() !== before) share();
-      } finally {
-        // 상태를 쓰지 못해 읽기가 여기서 끝나도, 멈춰야 할 모델은 남기지 않는다.
-        if (stream.halt !== null) model?.stop();
-      }
+      if ([stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join() !== before) update();
+      if (stream.halt !== null) model?.stop();
       return known;
     },
   });
@@ -76,7 +81,7 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
   if (model !== null) {
     const closing = setTimeout(() => {
       timedOut = true;
-      share();
+      update();
     }, closesAt - Date.now());
     const hard = setTimeout(() => {
       hardStop = true;
