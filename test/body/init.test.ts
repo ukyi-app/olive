@@ -208,7 +208,7 @@ test("본체 지시: 다시 보낼 오류와 보내지 않을 오류의 목록�
   // 답 글이 현관에 가기 전의 거절: 제어가 싣기 전(src/session/tools.ts의 forward), 감독이 처리기를 부르기 전(tool-calls.ts), 처리기가 장부에
   // 적기 전(reply-tool.ts의 인자 검사, reply-candidates.ts의 길이 검사).
   expect(RESEND_ERRORS).toEqual({
-    same: ["busy", "not_running", "too_many_calls"],
+    same: ["busy", "not_running", "too_many_calls", "value_missing", "value_mismatch"],
     shortened: ["too_large"],
     fixed: ["bad_arguments", "malformed_argument", "unknown_field"],
   });

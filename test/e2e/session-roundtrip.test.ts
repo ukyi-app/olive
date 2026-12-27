@@ -373,6 +373,37 @@ test("게시 전에 거절된 답만 있고 오류로 끝난 턴: 그 말에 실
   expect(replies(s.sup, input.jobId)).toBe(1);
 }, 60_000);
 
+for (const fault of ["value_missing", "value_mismatch"] as const) {
+  test(`감독이 답의 값을 받지 못함(${fault}): 같은 답을 다시 보내면 게시는 하나이고, 두 번째도 거절되면 게시 없이 한 번만 되돌린 뒤 턴이 끝나 다음 말에 답한다`, async () => {
+    const s = await podSession();
+    const refused = { outcome: "refused", tool: "request_reply", reason: fault, field: null };
+    const answers = () => modelResults(s.w).filter((r) => r.name === "request_reply").map(textOf);
+    const ends = () => modelResults(s.w).filter((r) => r.name === "turn_end").map((r) => (textOf(r) as { decision?: string }).decision ?? "pass");
+
+    s.w.valueFaults.push(fault);
+    const [start, reply, end] = goodTurn("하나");
+    const first = await s.say([start!, reply!, reply!, end!]);
+    await until(() => ends().length === 1, "첫 턴의 끝");
+    expect(answers()).toEqual([refused, expect.objectContaining({ outcome: "ok" })]);
+    expect(first.text).toBe("하나");
+    expect(ends()).toEqual(["pass"]);
+
+    s.w.valueFaults.push(fault, fault);
+    const [begin, lost, stop] = goodTurn("닿지 않는다");
+    const again = [stop![0], { ...(stop![1] as object), stop_hook_active: "true" }];
+    const second = await s.sup.front.submit([begin!, lost!, lost!, stop!, again]);
+    await until(() => ends().length === 3, "둘째 턴의 끝");
+    expect(answers().slice(2)).toEqual([refused, refused]);
+    expect(ends().slice(1)).toEqual(["block", "pass"]);
+
+    // 셋째 말의 글은 앞의 두 말에 더 나갈 글보다 뒤에 나간다.
+    const third = await s.say(goodTurn("셋"));
+    expect(third.text).toBe("셋");
+    expect([first, second, third].map((input) => replies(s.sup, input.jobId))).toEqual([1, 0, 1]);
+    expect([first, second, third].map((input) => arrivals(s.w, input.bytes))).toEqual([1, 1, 1]);
+  }, 60_000);
+}
+
 test("세션 파드 교체와 감독 재시작이 겹침: 새 세대의 깨짐 보고와 복원의 unknown_running이 함께 있어도 정지는 하나이고 새 세션도 하나다", async () => {
   const s = await answeredSession();
   await s.removePod();
