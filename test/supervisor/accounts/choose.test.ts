@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AuthMethod } from "../../../src/supervisor/roles/policy.ts";
-import { type AccountOrder, type AccountStatus, type Block, blockAfter, candidatesFor, chooseCandidate, type Grant, type ManualPick, recheckAt, type Seat } from "../../../src/supervisor/accounts/choose.ts";
+import { type AccountOrder, type AccountStatus, type Block, blockAfter, candidatesFor, chooseCandidate, type Grant, knownRecheck, type ManualPick, recheckAt, type Seat } from "../../../src/supervisor/accounts/choose.ts";
 import { type FailureSignal, judgeFailure } from "../../../src/supervisor/accounts/judge.ts";
 
 const MINUTE = 60_000;
@@ -52,6 +52,16 @@ describe("다시 확인하는 때", () => {
     expect(at("held", null, grantOn(20, "date"))).toBe(NOW + DAY);
     expect(at("held", null, { at: NOW + HOUR, precision: "time" })).toBe(NOW + HOUR);
     expect(at("held", null, grantOn(5, "time"))).toBe(NOW + DAY);
+  });
+
+  test("받은 풀리는 시각에서 나온 때만 진짜다. 짐작, 한도가 아닌 상태, 무효한 때는 없다", () => {
+    const seen = (state: "limited" | "spend_limited", opensAt: number | null) => knownRecheck({ state, recheckAt: at(state, opensAt) }, NOW);
+    expect(seen("limited", NOW + 5 * HOUR)).toBe(NOW + 5 * HOUR + MINUTE);
+    expect(seen("spend_limited", NOW + 5 * HOUR)).toBe(NOW + 5 * HOUR);
+    // 받았지만 쓸 수 없는 시각도 짐작이 된다.
+    for (const opensAt of [null, NOW - DAY, NOW + 33 * DAY]) for (const state of ["limited", "spend_limited"] as const) expect([state, opensAt, seen(state, opensAt)]).toEqual([state, opensAt, null]);
+    const none: Block[] = [LOCKED, waiting(), { state: "exhausted", recheckAt: NOW + DAY }, { state: "held", recheckAt: NOW + HOUR }, limited(Number.NaN)];
+    for (const block of none) expect(knownRecheck(block, NOW), block.state).toBeNull();
   });
 
   test("무효한 지급 예정일은 모르는 것이고, 실패한 때가 무효면 확인 때도 없다", () => {

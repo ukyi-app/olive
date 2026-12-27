@@ -60,6 +60,14 @@ export function recheckAt(state: TimedState, { failedAt, opensAt, grant }: Seen)
   }
 }
 
+// 다시 확인할 때가 도구가 준 풀리는 시각에서 나왔으면 그 때, 짐작이면 null이다. 장부에는 풀리는 시각이 따로 없어 시각을 모를 때의 계산과 견준다.
+// 함정: 짐작한 한도 위에 더 일찍 풀리는 한도가 겹치면 장부가 실패한 때만 뒤로 옮겨(src/ledger/accounts.ts의 recordFailure) 짐작이 진짜로 보인다. 그 때는
+// 실제로 풀리는 시각보다 늦은 쪽으로만 틀린다.
+export function knownRecheck(block: Block, failedAt: number): number | null {
+  if (block.state !== "limited" && block.state !== "spend_limited") return null;
+  return isTime(block.recheckAt) && block.recheckAt !== recheckAt(block.state, { failedAt, opensAt: null, grant: null }) ? block.recheckAt : null;
+}
+
 // 판정이 그 실행의 계정·방식에 남길 상태. null이면 계정 상태를 바꾸지 않는다.
 export function blockAfter(verdict: Verdict, seat: Seat, failedAt: number, grant: Grant | null): Block | null {
   if (verdict.place === "none") return null;
@@ -106,12 +114,17 @@ export type Choice = { readonly manual: ManualOutcome } & (
   | { readonly kind: "none"; readonly reason: "no_candidate" | "all_blocked" | "account_waiting" | "clock_invalid"; readonly recheckAt: number | null }
 );
 
-const same = (a: AccountRef, b: AccountRef): boolean => a.account === b.account && a.method === b.method;
+// 장부의 실행 줄은 방식을 글자로만 가진다.
+interface AccountKey {
+  readonly account: string;
+  readonly method: string;
+}
+export const sameAccount = (a: AccountKey, b: AccountKey): boolean => a.account === b.account && a.method === b.method;
 
 function acceptManual(manual: ManualPick | null, order: readonly AccountRef[], now: number): ManualOutcome {
   if (manual === null) return "none";
   // 앞날의 고른 때를 받으면 아직 오지 않은 거절까지 넘는다.
-  if (!isTime(manual.until) || !isTime(manual.pickedAt) || manual.pickedAt > now || !order.some((candidate) => same(candidate, manual.pick))) return "refused";
+  if (!isTime(manual.until) || !isTime(manual.pickedAt) || manual.pickedAt > now || !order.some((candidate) => sameAccount(candidate, manual.pick))) return "refused";
   return now < manual.until ? "used" : "expired";
 }
 
@@ -144,13 +157,13 @@ export function chooseCandidate(input: {
   // 모든 거절보다 뒤에 고른 계정 하나만 예외다. 꺼졌거나 순서에서 빠진 계정의 거절도 센다.
   const refused = Math.max(0, ...input.accounts.flatMap(({ blocks }) => blocks.map((block) => refusedAt(block, seat))));
   const rest = refused > 0 ? [] : order;
-  const line = live !== null && live.pickedAt > refused ? [live.pick, ...rest.filter((candidate) => !same(candidate, live.pick))] : rest;
+  const line = live !== null && live.pickedAt > refused ? [live.pick, ...rest.filter((candidate) => !sameAccount(candidate, live.pick))] : rest;
   let known = false;
   let earliest: number | null = null;
-  const outcome = (candidate: AccountRef | null): ManualOutcome => (live === null || (candidate !== null && same(candidate, live.pick)) ? accepted : "blocked");
+  const outcome = (candidate: AccountRef | null): ManualOutcome => (live === null || (candidate !== null && sameAccount(candidate, live.pick)) ? accepted : "blocked");
   for (const { account, method } of line) {
     const candidate = { account, method };
-    const row = input.accounts.find((status) => same(status, candidate));
+    const row = input.accounts.find((status) => sameAccount(status, candidate));
     if (row === undefined || row.enabled !== true) continue;
     known = true;
     const until = Math.max(0, ...row.blocks.map((block) => blockedUntil(block, seat)));

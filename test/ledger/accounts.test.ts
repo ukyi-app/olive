@@ -1,7 +1,7 @@
 // 계정 상태(판 20)의 쓰기와 읽기: 무엇이 남고 무엇이 풀리는지, 다시 연 뒤에도 같은 후보가 나오는지.
 // 실패는 실제 판정(judgeFailure)과 계산(blockAfter)의 결과로 적고, 읽은 값은 그대로 chooseCandidate에 넣는다.
-import type { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { describe, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { type AccountCandidatesInput, type AccountEntry, type AccountFailureInput, type AccountMethod, type AccountSeat, type Ledger, LedgerInputError } from "../../src/ledger/index.ts";
 import { type AccountOrder, type AccountStatus, type Block, blockAfter, chooseCandidate, type ManualPick, recheckAt } from "../../src/supervisor/accounts/choose.ts";
@@ -552,6 +552,24 @@ test("수동 선택의 고른 때와 끝은 다시 연 뒤에도 그대로라, �
   expect(must(box.ledger.clearAccountPick({ seat: "orchestrator" })).cleared).toBe(false);
   expect(must(box.ledger.clearAccountPick({ seat: "diagnosis" })).cleared).toBe(true);
   expect(read(box.reopen()).manual).toBeNull();
+});
+
+test("자동 순서로 되돌리는 쓰기는 실행 표를 읽지 않는다: 그 표만 읽지 못해도 어느 역할의 선택이든 지우고 접수 허가가 남는다", () => {
+  for (const seat of ["diagnosis", "orchestrator"] as const) {
+    const { ledger } = reopener();
+    must(ledger.setAccountPick({ seat, ...SECOND, pickedAt: NOW, until: NOW + HOUR, now: NOW }));
+    const query = Database.prototype.query;
+    const broken = spyOn(Database.prototype, "query").mockImplementation(function (this: Database, sql: string) {
+      if (/\bruns\b/.test(sql)) throw new Error("disk I/O error");
+      return query.call(this, sql);
+    } as typeof query);
+    try {
+      expect([seat, ledger.clearAccountPick({ seat })]).toEqual([seat, { ok: true, cleared: true }]);
+    } finally {
+      broken.mockRestore();
+    }
+    expect([read(ledger, seat).manual, ledger.intakeOpen()]).toEqual([null, true]);
+  }
 });
 
 test("등록 목록에서 빠지거나 꺼진 계정의 거절도 읽힌다. 빠지면 거절당한 역할이 다음 계정으로 간다", () => {

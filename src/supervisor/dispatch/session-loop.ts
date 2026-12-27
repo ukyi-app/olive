@@ -16,7 +16,8 @@
 // 6. 한 실행에 정지는 하나다: 종료 지시가 이미 적힌 실행(instructionTimes의 lastStopAt)에는 어떤 이유로도 다시 적지 않는다.
 import { ACTION_SPECS, type Envelope, executorName, limits, parsePrincipal, type SESSION_STOP_REASONS } from "../../contract/v1/index.ts";
 import { type CredentialRef, type Ledger, REFUSALS as LEDGER_REFUSALS, type Refusal as LedgerRefusal, type Restorer, type Run, type SessionEvidence } from "../../ledger/index.ts";
-import type { AccountRef } from "../accounts/fixed.ts";
+import { sameAccount } from "../accounts/choose.ts";
+import type { AccountHold, AccountRef, AccountWait } from "../accounts/fixed.ts";
 import type { CandidateSource } from "./assign-loop.ts";
 import { newUuid, sealDraft, sessionStartDraft, stopDraft } from "./envelopes.ts";
 import type { CredentialPort, InstructionSink, Random, Signer } from "./ports.ts";
@@ -49,6 +50,9 @@ export interface SessionLoopPolicy {
   readonly executorId: string;
   // 세션 실행이 쓸 고정 계정(감독 계정과 같은 것, D-126).
   readonly account: AccountRef;
+  // 새 세션이 쓸 계정을 장부의 계정 상태로 고른다(accounts/select.ts의 createSessionSelect). 부를 때마다 답이 바뀔 수 있어, 자격 참조를 기다린 박자는
+  // 한 번 더 불러 같은 계정일 때만 연다. 이 칸이 있으면 고정 계정을 쓰지 않는다. 없으면 고정 계정이다.
+  readonly selectAccount?: (runs: readonly Run[]) => AccountRef | AccountHold;
   // 실행기 인사에서 기대하는 정책 revision. 인사의 값이 다르면 접수하지 않는다.
   readonly policyRevision: string;
   // 접수할 때 실행 줄에 적는 기한(접수 시각부터, ms). 장부의 시작 불가 판정(deadline_passed)에만 쓰인다.
@@ -133,7 +137,11 @@ export type HeldReason =
   | "rule_check_order_unknown"
   | "rule_check_unproven"
   | "queued_ambiguous"
-  | "credential_unknown";
+  | "credential_unknown"
+  // 자격 참조를 읽는 사이 고를 계정이 바뀌었다(계정을 고르는 감독만).
+  | "account_changed"
+  // 고를 계정이 없거나 계정 상태를 읽지 못했다(계정을 고르는 감독만).
+  | AccountWait;
 
 export type NotSentReason = "beat_closed" | "draft_refused" | "seal_refused" | "seal_threw" | "sink_unavailable" | "no_connection" | "too_late_to_send" | "send_threw" | "send_answer_malformed";
 
@@ -494,7 +502,17 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
   if (holder !== undefined && (holder.state === "preparing" || holder.state === "running")) return { kind: "idle", reason: "session_live", runId: holder.runId };
   const previousRunId = holder?.runId ?? null;
 
-  // 3. 실행기 연결과 증거.
+  // 3. 계정. 연결과 증거보다 먼저 고른다: 뒤에 두면 실행기의 파드가 다시 뜨는 동안 쓸 계정이 없다는 까닭이 연결의 까닭에 가려진다.
+  const account = policy.selectAccount === undefined ? policy.account : policy.selectAccount(all);
+  if ("reason" in account) return { kind: "held", reason: account.reason };
+  // 자격 참조를 기다리는 동안 관리자가 다른 계정을 고르거나 그 계정이 막힐 수 있다. 이 확인과 접수, 시작 지시 사이에는 await를 두지 않는다.
+  const movedOn = (): HeldReason | null => {
+    if (policy.selectAccount === undefined) return null;
+    const again = policy.selectAccount(all);
+    return "reason" in again ? again.reason : sameAccount(again, account) ? null : "account_changed";
+  };
+
+  // 4. 실행기 연결과 증거.
   const hello = linkedHello(ports, executorId);
   if (hello === "unknown") return { kind: "not_run", reason: "read_unknown", read: "candidates" };
   if (hello === null) return { kind: "held", reason: "executor_not_linked" };
@@ -504,13 +522,31 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
   const chosen = choose(evidence, executorId, previousRunId);
   if (typeof chosen === "string") return { kind: "held", reason: chosen };
 
-  // 4. 대기 세션 실행: 있으면 그 하나를 쓰고, 없으면 접수한다.
+  // 5. 대기 세션 실행: 있으면 그 하나를 쓰고, 없으면 접수한다.
   const queued = sessions.filter((r) => r.executorId === executorId && r.state === "queued");
   if (queued.length > 1) return { kind: "held", reason: "queued_ambiguous" };
   let run = queued[0];
+  // 대기 실행은 접수 때의 계정과 자격 참조로 시작한다. 그사이 고른 계정이나 그 계정의 판이 바뀌었으면 닫고, 다음 박자가 새로 접수한다. 지문까지 보는 까닭은
+  // 지문만 바뀐 실행도 값을 받지 못해 시작하지 못하기 때문이다.
+  if (run !== undefined && policy.selectAccount !== undefined) {
+    let stale = !sameAccount(run.credential, account);
+    if (!stale) {
+      const current = await credentialOf(ports, account);
+      if (current === null) return { kind: "held", reason: "credential_unknown" };
+      const moved = movedOn();
+      if (moved !== null) return { kind: "held", reason: moved };
+      stale = current.revision !== run.credential.revision || current.digest !== run.credential.digest;
+    }
+    if (stale) {
+      const closed = await stopOne(ports, run, generation, now, "queued_unstartable");
+      return closed === "beat_closed" ? { kind: "not_run", reason: "beat_closed" } : { kind: "stopped", stops: [closed], settles: [] };
+    }
+  }
   if (run === undefined) {
-    const credential = await credentialOf(ports, policy.account);
+    const credential = await credentialOf(ports, account);
     if (credential === null) return { kind: "held", reason: "credential_unknown" };
+    const moved = movedOn();
+    if (moved !== null) return { kind: "held", reason: moved };
     const runId = uuid(ports.random);
     if (runId === null) return { kind: "started", start: { kind: "failed", step: "admit", failure: "random_unavailable" } };
     const admitInput = {

@@ -300,7 +300,7 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
       ),
     awaitFailures() {
       let unread = false;
-      // 결과가 확정된 박자의 배정은 resultSettled보다 먼저 돈다. 확정되지 않은 결과는 기다리지 않는다: 끝내 확정되지 않을 수 있다.
+      // 결과 검사가 확정한 뒤 던지면 그 결과는 resultSettled로 오지 않는다. 확정되지 않은 결과는 기다리지 않는다: 끝내 확정되지 않을 수 있다.
       for (const [runId, { evidence }] of [...stored]) {
         if (typeof evidence === "string") continue;
         const run = ports.ledger.peekAccountRun(runId);

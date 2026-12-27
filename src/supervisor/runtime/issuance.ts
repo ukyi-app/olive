@@ -11,7 +11,7 @@
 //    닫기 실패는 고정된 이름의 오류로만 알린다.
 // 시계·난수·타이머·소켓을 직접 쓰지 않는다. 모두 포트로 받는다.
 import type { CredentialFiles, CredentialRefPolicy } from "../accounts/credential-ref.ts";
-import { type CredentialSendGate, type CredentialSendLedger, type CredentialSendNote, type CredentialSendServer, createCredentialSender } from "../dispatch/credential-send.ts";
+import { type CredentialSendGate, type CredentialSendLedger, type CredentialSendNote, type CredentialSendPorts, type CredentialSendServer, createCredentialSender } from "../dispatch/credential-send.ts";
 import type { BriefDesk } from "../dispatch/brief-send.ts";
 import type { BundleDesk } from "../dispatch/bundle-send.ts";
 import type { Clock } from "../dispatch/ports.ts";
@@ -34,6 +34,8 @@ export interface IssuancePorts {
   readonly files: CredentialFiles;
   // 계정 폴더 정책(maxBytes ≤ CREDENTIAL_MAX_BYTES).
   readonly policy: CredentialRefPolicy;
+  // 세션의 자격 값을 보내기 앞에 볼 계정의 상태. 빠지면 보지 않는다.
+  readonly sessionAccount?: CredentialSendPorts["sessionAccount"];
   // 저장한 질문 보내기. 같은 영수증에 자격 값보다 먼저 부른다. 빠지면 질문을 보내지 않는다.
   readonly briefs?: Pick<BriefDesk, "onReceipt">;
   // 자체 리뷰가 볼 묶음 보내기. 빠지면 보내지 않는다. 자격 값은 묶음을 기다리지 않는다: 실행기는 묶음을 다 받은 뒤에만 자격 값을 쓴다.
@@ -89,6 +91,7 @@ export function createIssuance(ports: IssuancePorts): Issuance {
     clock: ports.clock,
     files: ports.files,
     policy: ports.policy,
+    ...(ports.sessionAccount === undefined ? {} : { sessionAccount: ports.sessionAccount }),
     observe: (note) => record({ kind: "credential", note }),
   });
 

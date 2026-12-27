@@ -34,6 +34,8 @@ export interface CredentialSendPorts {
   readonly files: CredentialFiles;
   // 계정 폴더 정책. maxBytes가 CREDENTIAL_MAX_BYTES보다 크면 읽지 않고 보내지 않는다.
   readonly policy: CredentialRefPolicy;
+  // 세션 실행의 계정을 지금도 쓸 수 있는가. 못 쓰면 그 이름이다. 읽기 앞과 lastCheck가 함께 본다. 동기 읽기여야 한다. 빠지면 보지 않는다.
+  readonly sessionAccount?: (ref: Pick<Run["credential"], "account" | "method">) => "account_locked" | "account_unread" | null;
   // 기록용. 동기 예외는 무시한다. 돌려준 약속은 보지 않으므로 비동기 기록기는 자기 거절을 스스로 처리한다.
   readonly observe?: (note: CredentialSendNote) => void;
 }
@@ -73,6 +75,9 @@ export const CREDENTIAL_SEND_BLOCKS = [
   "run_ended",
   // 실행 줄의 지문이 읽은 값의 지문과 달라졌다.
   "credential_changed",
+  // 시작을 지시한 뒤 그 세션의 계정이 잠겼다.
+  "account_locked",
+  "account_unread",
 ] as const;
 export type CredentialSendBlock = (typeof CREDENTIAL_SEND_BLOCKS)[number];
 
@@ -261,7 +266,16 @@ export function createCredentialSender(ports: CredentialSendPorts): CredentialSe
     return result;
   };
 
-  const check = (target: Target, expected: Parameters<typeof checkTarget>[2]) => checkTarget(ports, target, expected);
+  const check = (target: Target, expected: Parameters<typeof checkTarget>[2]): ReturnType<typeof checkTarget> => {
+    const seen = checkTarget(ports, target, expected);
+    if ("block" in seen || target.kind !== "session" || ports.sessionAccount === undefined) return seen;
+    try {
+      const block = ports.sessionAccount(seen.run.credential);
+      return block === null ? seen : { block };
+    } catch {
+      return { block: "account_unread" };
+    }
+  };
 
   return {
     async onReceipt(forward, outcome) {

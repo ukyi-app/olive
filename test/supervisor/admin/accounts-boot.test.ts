@@ -12,17 +12,19 @@ import { ask, type ClientDeps, exitFor, requestOf } from "../../../src/superviso
 import { answerLine, createAdminHandlers } from "../../../src/supervisor/admin/commands.ts";
 import { listenAdmin } from "../../../src/supervisor/admin/listener.ts";
 import { ADMIN_SOCKET_MODE } from "../../../src/supervisor/admin/protocol.ts";
+import { rotationBoundaryAt } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { assignmentFrom } from "../../../src/supervisor/runtime/assign-policy.ts";
 import type { RunningSupervisor } from "../../../src/supervisor/runtime/boot.ts";
 import { TEST_T1_REQUEST, testAssignPolicy } from "../../../src/supervisor/runtime/test-assign.ts";
 import { type ResultBackend, resultBody, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
 import type { WriteFrameOptions } from "../../../src/supervisor/transport/server.ts";
-import { digest, from, id, must, NOW, open, ready, session, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
-import { executorKey, FILES, loopbackTime, type World, world } from "../runtime/boot-world.ts";
+import { digest, from, id, must, NOW, open, ready, ruleCheckInput, session, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
+import { executorKey, FILES, loopbackTime, SESSION_TARGET, type World, world } from "../runtime/boot-world.ts";
 
 const REGISTRY = "/m/account-registry.json";
 const FIXED = { account: "acct-a", method: "subscription" } as const;
 const OTHER = { account: "acct-b", method: "subscription" } as const;
+const BODY_EXECUTOR = "executor/session/1/store-s";
 const DAY = 24 * 60 * 60_000;
 const DOC = {
   schema: "olive-account-registry/v1",
@@ -32,8 +34,8 @@ const DOC = {
 };
 const bytes = (value: unknown) => new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value));
 
-// 진단 실행기 하나가 붙은 감독. doc이 undefined면 등록 설정이 없는 감독이다.
-function supervisor(doc?: unknown, over: Partial<World["settings"]> = {}) {
+// 진단 실행기 하나가 붙은 감독. doc이 undefined면 등록 설정이 없는 감독이다. body면 세션 실행기도 하나 붙는다.
+function supervisor(doc?: unknown, over: Partial<World["settings"]> = {}, body = false) {
   const target = { target: "diagnosis", namespace: "olive-diagnosis", roles: ["diagnosis"] } as const;
   const executor = "executor/diagnosis/0/store-a";
   const plan = testAssignPolicy();
@@ -41,7 +43,7 @@ function supervisor(doc?: unknown, over: Partial<World["settings"]> = {}) {
   const base = world().settings.assign;
   const w = world({
     settings: {
-      registry: { environment: "home", targets: [target] },
+      registry: { environment: "home", targets: body ? [target, SESSION_TARGET] : [target] },
       testAssign: true,
       credentials: { dir: "/accounts", keys: { subscription: "CLAUDE_CODE_OAUTH_TOKEN" }, maxBytes: 16_384, revisionOf: () => "cred-1" },
       assign: { ...base, assignment: assignmentFrom([target], { diagnosis: "profile-1" }, "policy-1").context, accounts: [FIXED], plans: plan.plans, queue: { alertMaxWaitMs: 60_000, requestBudget: plan.requestBudget }, originOf: () => "admin" },
@@ -50,11 +52,11 @@ function supervisor(doc?: unknown, over: Partial<World["settings"]> = {}) {
     },
     deps: { credentialFiles: { read: async (location) => (reads.push(location.account), { kind: "bytes", bytes: bytes("test-credential") }) } },
   });
-  w.files.set(FILES.registry, async () => bytes({ environment: "home", revision: 1, executors: [{ target: target.target, role: "diagnosis", instance: "0", storage: "store-a", public_key: executorKey().raw, active: true }] }));
+  w.files.set(FILES.registry, async () => bytes({ environment: "home", revision: 1, executors: [{ target: target.target, role: "diagnosis", instance: "0", storage: "store-a", public_key: executorKey().raw, active: true }, ...(body ? [{ target: SESSION_TARGET.target, role: "session", instance: "1", storage: "store-s", public_key: executorKey().raw, active: true }] : [])] }));
   if (doc !== undefined) w.files.set(REGISTRY, async () => bytes(doc));
   const server = w.fake.server as unknown as Record<string, unknown>;
   const sent: string[] = [];
-  server.recognized = (who: string) => (who === executor ? 1 : null);
+  server.recognized = (who: string) => (who === executor ? 1 : body && who === BODY_EXECUTOR ? 2 : null);
   server.writeFrame = (_connection: number, _who: string, frame: Uint8Array, options: WriteFrameOptions) => {
     const refusal = options.lastCheck?.() ?? options.finalCheck?.() ?? null;
     if (refusal !== null) return { kind: "not_written", reason: "refused", refusal };
@@ -70,10 +72,14 @@ function supervisor(doc?: unknown, over: Partial<World["settings"]> = {}) {
         principal: parsePrincipal(executor),
         hello: { profile_revision: "profile-1", policy_revision: "policy-1" },
       },
+      ...(body ? [{ connection: 2, target: SESSION_TARGET.target, keyId: "session-key", principal: parsePrincipal(BODY_EXECUTOR), hello: { profile_revision: "profile-1", policy_revision: "policy-1" } }] : []),
     ],
-    occupancy: () => [{ executorId: executor, coverage: "full", runs: [] }],
-    greetedCounts: () => new Map([[executor, 1]]),
-    get: (key: number) => (key === 1 ? { id: 1, phase: "greeted", sync: { principal: executor, generation: 0 }, greeting: { issued_at: w.wall, runs: [] } } : undefined),
+    occupancy: () => [executor, ...(body ? [BODY_EXECUTOR] : [])].map((executorId) => ({ executorId, coverage: "full", runs: [] })),
+    greetedCounts: () => new Map([executor, ...(body ? [BODY_EXECUTOR] : [])].map((name) => [name, 1])),
+    get: (key: number) => {
+      const principal = key === 1 ? executor : body && key === 2 ? BODY_EXECUTOR : undefined;
+      return principal === undefined ? undefined : { id: key, phase: "greeted", sync: { principal, generation: 0 }, greeting: { issued_at: w.wall, runs: [] } };
+    },
   });
   return { w, reads, sent, frames: () => sent.length };
 }
@@ -467,8 +473,8 @@ describe("계정 바꾸기를 켠 감독", () => {
   });
 
   // 보관소를 꺼내 쥔 감독. ledgerPath를 주면 앞의 감독이 쓰던 장부를 잇는다.
-  async function diagnosing(over: Partial<World["settings"]> = {}, wall?: number) {
-    const s = supervisor(DOC, { ...ON, ...over });
+  async function diagnosing(over: Partial<World["settings"]> = {}, wall?: number, body = false) {
+    const s = supervisor(DOC, { ...ON, ...over }, body);
     if (wall !== undefined) s.w.wall = wall;
     let backend: ResultBackend | null = null;
     const { createResultBackend } = s.w.deps;
@@ -616,15 +622,15 @@ describe("계정 바꾸기를 켠 감독", () => {
     expect(await s.running.stop()).toBe(0);
   });
 
-  test("관리자가 고른 계정으로 배정한다. 답의 switching은 진단만 true이고, 본체와 중계의 자격을 쓰는 역할과 목록은 false다", async () => {
+  test("관리자가 고른 계정으로 배정한다. 답의 switching은 본체와 진단이 true이고, 중계의 자격을 쓰는 역할과 목록은 false다", async () => {
     const doc = { ...DOC, orders: { ...DOC.orders, isolated_reader: { subscriptions: ["acct-a", "acct-b"] } } };
     const s = await on(doc, () => {});
     const d = door(s.running);
     try {
-      for (const [seat, switching] of [["diagnosis", true], ["orchestrator", false], ["isolated_reader", false]] as const) {
+      for (const [seat, switching] of [["diagnosis", true], ["orchestrator", true], ["isolated_reader", false]] as const) {
         expect(await d.run("account-use", "acct-b", "subscription", seat), seat).toMatchObject({ code: 0, out: { outcome: "picked", switching } });
       }
-      expect(await d.run("account-auto", "orchestrator")).toMatchObject({ code: 0, out: { switching: false } });
+      expect(await d.run("account-auto", "orchestrator")).toMatchObject({ code: 0, out: { switching: true } });
       expect((await d.run("accounts")).out).toMatchObject({ switching: false });
     } finally {
       d.stop();
@@ -635,11 +641,127 @@ describe("계정 바꾸기를 켠 감독", () => {
     expect(await s.running.stop()).toBe(0);
   });
 
+  // 본체의 새 세션을 여는 증거를 적고 박자를 돌린다. 세션 박자의 결과와 접수의 입력을 낸다.
+  async function opening(over: Partial<World["settings"]>, before: (ledger: Ledger, at: number) => void) {
+    const s = supervisor(DOC, over, true);
+    const running = await started(s.w);
+    await restored(s.w);
+    const ledger = s.w.opened!;
+    before(ledger, s.w.wall);
+    const admitted: { kind: string; credential: { account: string; revision: string } }[] = [];
+    const admitRun = ledger.admitRun.bind(ledger);
+    ledger.admitRun = (input) => (admitted.push(input), admitRun(input));
+    let peeks = 0;
+    const peek = ledger.peekAccounts.bind(ledger);
+    ledger.peekAccounts = () => (peeks += 1, peek());
+    const opens = () => must(ledger.applyRuleCheck({ ...ruleCheckInput(digest(`marker:${id()}`), id()), checkedAt: s.w.wall, now: s.w.wall }, { sender: BODY_EXECUTOR }));
+    const beats = () => s.w.events.filter((e) => e.event === "session_beat").map((e) => e.fields);
+    return { ...s, running, admitted, peeks: () => peeks, opens, beats };
+  }
+
+  test("본체의 새 세션도 장부의 상태로 고른 계정의 자격과 판으로 열린다. 끈 감독은 계정 상태를 읽지 않고 고정 계정으로 연다", async () => {
+    const off = { credentials: ON.credentials };
+    for (const [over, expected] of [[ON, ["acct-b", "rev-b"]], [off, ["acct-a", "rev-a"]], [{ ...off, accountRecord: true }, ["acct-a", "rev-a"]]] as const) {
+      const s = await opening(over, (ledger, at) => limited(ledger, "acct-a", at, at + 30 * MINUTE));
+      s.opens();
+      await pass(s.w, 1_000);
+      expect(s.admitted.map((input) => [input.kind, input.credential.account, input.credential.revision])).toEqual([["session", ...expected]]);
+      expect([[...new Set(s.reads)], s.peeks() > 0]).toEqual([[expected[0]], over === ON]);
+      expect(s.beats()).toContainEqual({ kind: "sent" });
+      expect(await s.running.stop()).toBe(0);
+    }
+  });
+
+  test("받은 실패를 장부에 적기 전에는 본체의 세션도 열지 않고, 적은 뒤 다음 계정으로 연다", async () => {
+    const s = await diagnosing({}, undefined, true);
+    const ledger = s.w.opened!;
+    const record = ledger.recordAccountFailure.bind(ledger);
+    ledger.recordAccountFailure = () => ({ ok: false, reason: "ledger_unwritable" });
+    s.ends("usage_limit_reached");
+    const opens = { ...ruleCheckInput(digest("marker"), id()), checkedAt: s.w.wall, now: s.w.wall };
+    must(ledger.applyRuleCheck(opens, { sender: BODY_EXECUTOR }));
+    await pass(s.w, 1_000);
+    const last = () => s.w.events.filter((e) => e.event === "session_beat").at(-1)!.fields;
+    expect([live(s.w), last()]).toEqual([[["acct-a", "rev-a"]], { kind: "held", reason: "failure_unrecorded" }]);
+    ledger.recordAccountFailure = record;
+    await pass(s.w, 1_000);
+    expect(live(s.w)).toEqual([["acct-a", "rev-a"], ["acct-b", "rev-b"]]);
+    expect(await s.running.stop()).toBe(0);
+  });
+
+  test("앞의 감독이 받은 로그인 실패도 같은 박자의 본체와 진단이 계정을 고르기 전에 안다: 잠긴 계정으로는 한 번도 나가지 않는다", async () => {
+    const s = await diagnosing({}, undefined, true);
+    const ledger = s.w.opened!;
+    s.ends("subscription_auth_failed", false);
+    must(ledger.applyRuleCheck({ ...ruleCheckInput(digest("marker"), id()), checkedAt: s.w.wall, now: s.w.wall }, { sender: BODY_EXECUTOR }));
+    const from = s.w.events.length;
+    await pass(s.w, 1_000);
+    const beats = s.w.events.slice(from).filter((e) => e.event === "session_beat").map((e) => e.fields);
+    expect(beats[0]).toEqual({ kind: "held", reason: "failure_unrecorded" });
+    expect(beats).toContainEqual({ kind: "sent" });
+    // 앞의 것은 앞의 감독이 돌린 진단이다.
+    expect(live(s.w)).toEqual([["acct-a", "rev-a"], ["acct-b", "rev-b"]]);
+    expect(await s.running.stop()).toBe(0);
+  });
+
+  test("세션의 자격 값을 보내기 앞에 잠금을 보는 것은 계정을 고르는 감독뿐이다", async () => {
+    const off = { credentials: ON.credentials };
+    for (const [over, wired] of [[ON, true], [off, false], [{ ...off, accountRecord: true }, false]] as const) {
+      const s = await opening(over, () => {});
+      expect(s.w.captured.issuance!.ports.sessionAccount !== undefined).toBe(wired);
+      expect(await s.running.stop()).toBe(0);
+    }
+  });
+
+  test("모두 막힌 동안 본체의 세션을 열지 않고 session_beat에 까닭을 남기며, 확인할 때가 되면 연다", async () => {
+    const s = await opening(ON, (ledger, at) => {
+      limited(ledger, "acct-a", at, at + MINUTE);
+      limited(ledger, "acct-b", at, at + 30 * MINUTE);
+    });
+    // 규칙 확인이 아직 없어도 계정의 까닭이 먼저 보인다.
+    await pass(s.w, 1_000);
+    expect(s.beats().at(-1)).toEqual({ kind: "held", reason: "all_blocked" });
+    s.opens();
+    await pass(s.w, 1_000);
+    expect([s.admitted, s.reads, s.beats().at(-1)]).toEqual([[], [], { kind: "held", reason: "all_blocked" }]);
+    s.w.wall += MINUTE;
+    await pass(s.w, 1_000);
+    expect(s.admitted.map((input) => input.credential.account)).toEqual(["acct-a"]);
+    expect(await s.running.stop()).toBe(0);
+  });
+
+  test("풀리는 시각을 모르는 앞 계정으로는 하루 교체의 경계 뒤 첫 세션에서만 돌아간다", async () => {
+    for (const [ago, expected] of [[0, "acct-b"], [1, "acct-a"]] as const) {
+      const s = await opening(ON, (ledger, at) => {
+        const boundary = rotationBoundaryAt(at);
+        limited(ledger, "acct-a", at - 30 * MINUTE, at);
+        const { run } = must(ledger.admitRun(session({ credential: { ...OTHER, revision: "rev-b", digest: digest("rev-b") } })));
+        must(ledger.recordStopInstruction({ runId: run.runId, requestId: id(), action: "session_stop", stopGeneration: 0, now: at, reason: "daily_rotation" }));
+        // 시작했다가 끝난 세션 하나로 보이게 한다. 시작한 때만 경계의 앞뒤로 옮긴다.
+        const listRuns = ledger.listRuns.bind(ledger);
+        ledger.listRuns = () => {
+          const read = listRuns();
+          return read.known ? { known: true, value: read.value.map((row) => (row.runId === run.runId ? { ...row, state: "finalized" } : row)) } : read;
+        };
+        const peekAccountRun = ledger.peekAccountRun.bind(ledger);
+        ledger.peekAccountRun = (runId) => {
+          const read = peekAccountRun(runId);
+          return read.known && read.value !== null && runId === run.runId ? { known: true, value: { ...read.value, startedAt: boundary - ago } } : read;
+        };
+      });
+      s.opens();
+      await pass(s.w, 1_000);
+      expect([ago, s.admitted.map((input) => input.credential.account)]).toEqual([ago, [expected]]);
+      expect(await s.running.stop()).toBe(0);
+    }
+  });
+
   test("적기를 켜지 않았거나, 후보의 판이 없거나, 켜진 후보가 없으면 재료를 읽기 전에 91이다", async () => {
     const cases: [unknown, Partial<World["settings"]>, string][] = [
       [DOC, { accountRecord: false }, "record_off"],
       [DOC, { credentials: { ...ON.credentials, revisionOf: (name: string) => (name === "acct-a" ? "rev-a" : null) } }, "diagnosis:revision_missing"],
       [{ ...DOC, orders: { orchestrator: DOC.orders.orchestrator } }, {}, "diagnosis:no_candidate"],
+      [{ ...DOC, accounts: DOC.accounts.map((row) => ({ ...row, enabled: row.name === FIXED.account })), orders: { ...DOC.orders, orchestrator: { subscriptions: [OTHER.account] } } }, {}, "orchestrator:no_candidate"],
     ];
     for (const [doc, over, reason] of cases) {
       const { w } = supervisor(doc, { ...ON, ...over });
