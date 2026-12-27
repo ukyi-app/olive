@@ -220,6 +220,8 @@ test("자격: 실리지 않는 조회나 코드가 적는 글이 사이에 끼�
     ["모델의 못 본 것과 일부만 본 조회", [at("up"), at(back, { outcome: "partial" })], `요약: 끝\n못 본 것: ${front}`],
     ["모델의 다음을 사이에 둔 일부만 본 조회와 본 곳", [at(back), at(front, { outcome: "partial" })], "요약: 끝\n다음: 본다."],
     ["일부만 본 조회와 모델의 다음", [at(front, { outcome: "partial" }), at("up")], `요약: 끝\n다음: ${back}`],
+    ["가린 표시", [at(back)], `요약: 끝\n다음: ${front} ${plants.EMAIL}`],
+    ["가린 조회문과 그 뒤의 구분 글자", [at(`${plants.EMAIL} ${front}`, { outcome: "partial" }), at(`${back} ${plants.EMAIL} up`, { outcome: "partial", newest: true })]],
   ];
   for (const [name, queries, text] of splits) {
     const lines = kept({ queries, ...(text === undefined ? {} : { text }) });
@@ -232,6 +234,47 @@ test("자격: 실리지 않는 조회나 코드가 적는 글이 사이에 끼�
   const pieces = plants.GITHUB_TOKEN.match(/.{1,12}/g)!;
   const shown = JSON.stringify(build({ queries: pieces.flatMap((piece) => [at(piece), failed]) }));
   expect(pieces.filter((piece) => shown.includes(piece))).toEqual([]);
+});
+
+test("자격: 코드가 넣은 글이 상한의 어느 글자에서 잘려도, 그 앞뒤로 이어지는 조각은 내지 않는다", () => {
+  const [front, back] = HALVES;
+  const at = (target: string, over: Partial<QueryRecord> = {}) => query({ family: "metrics", target, outcome: "partial", ...over });
+  const padded = (count: number) => `up{job!="${"x".repeat(count)}"} or ${front}`;
+  const window = { start: "2026-01-02T03:00:00Z", end: "2026-01-02T03:20:00Z" };
+  // 다시 물은 자리는 한 번만 실린다. 기록의 차례로는 두 조각 사이에 다른 조회가 있고, 실린 차례로는 없다.
+  const up = at("up", { outcome: "ok" });
+  const around = (found: QueryRecord) => [up, found, up, at(back, { outcome: "ok" })];
+  const next = `요약: 끝\n다음: ${back}`;
+  const long = "가".repeat(600);
+  const full = ["요약", ...Array(5).fill("관찰"), ...Array(3).fill("추정"), "못 본 것", "못 본 것"].map((label) => `${label}: ${long}`).join("\n");
+  // 앞 조각 바로 뒤에 코드가 넣는 글(잘릴 수 있는 것과 그 뒤에 이어지는 것), 앞 조각을 미는 채움의 범위, 메모.
+  const cases: readonly (readonly [string, string, string, readonly [number, number], (count: number) => Partial<MemoInput>])[] = [
+    ["조회문 사이", "; ", "", [430, 465], (count) => ({ text: next, queries: [at(padded(count)), at('up{job!=""}')] })],
+    ["새 줄", " (새 줄부터 본 것); ", "", [400, 465], (count) => ({ text: next, queries: [at(padded(count), { newest: true }), at('up{job!=""}')] })],
+    ["전체 크기에 맞춘 항목", " (새 줄부터 본 것); ", "", [130, 330], (count) => ({ text: `${full}\n다음: ${back} ${long}\n다음: ${long}`, queries: [at(padded(count), { newest: true }), at('up{job!=""}')] })],
+    ["시각", ` (${window.start}~${window.end})`, "; 지표 ", [70, 140], (count) => ({ queries: around(at(padded(count), { outcome: "ok", window })) })],
+    ["대상 없음", " (대상 없음)", "; 지표 ", [100, 140], (count) => ({ queries: around(at(padded(count), { outcome: "absent", code: "not_found" })) })],
+    ["0건", " (0건)", "; 지표 ", [100, 140], (count) => ({ queries: around(at(padded(count), { outcome: "ok", empty: true })) })],
+    ["모델의 줄 사이", " / ", "", [470, 495], (count) => ({ text: `요약: 끝\n${"관찰: 재시작.\n".repeat(4)}관찰: ${"x".repeat(count)} ${front}\n관찰: 그 뒤로는 재시작이 없다.\n추정: ${back}` })],
+  ];
+  for (const [name, inserted, following, [from, to], input] of cases) {
+    const cutAt = new Set<number>();
+    for (let count = from; count <= to; count += 1) {
+      const open = kept({ ...input(count), forbidden: [] });
+      const lines = kept(input(count));
+      // 검사하지 않은 메모에서 앞 조각 뒤에 남은 글이 코드가 넣은 글의 앞부분뿐이면 두 조각이 이어진 것이다.
+      const rest = open.find((line) => line.includes(front))?.split(front)[1]!.split("…(줄임)");
+      const joined = rest !== undefined && (inserted.startsWith(rest[0]!) || rest[0]!.startsWith(inserted + following + back));
+      if (joined && rest.length > 1) cutAt.add(rest[0]!.length);
+      expect([name, count, HALVES.every((half) => lines.some((line) => line.includes(half)))]).toEqual([name, count, rest !== undefined && !joined]);
+      if (rest !== undefined && !joined) expect(lines).toEqual(open);
+    }
+    // 뒤에 다른 조회문이나 줄이 이어지지 않으면 자른 표시의 길이만큼은 늘 함께 잘려, 끝 쪽 글자에서만 잘리는 자리가 없다.
+    const deepest = following === "" ? inserted.length : inserted.length - [..."…(줄임)"].length - 1;
+    expect([name, [...cutAt].sort((a, b) => a - b)]).toEqual([name, Array.from({ length: deepest + 1 }, (_, length) => length)]);
+  }
+  // 조회문만 빠지고 일부만 본 조회의 수와 모델의 다음 할 일은 남는다.
+  for (const count of [445, 446]) expect(kept(cases[0]![4](count))).toEqual(expect.arrayContaining(["못 본 것: 조회 2번은 답의 일부만 봤다.", `다음: ${back}`]));
 });
 
 test("실리지 않는 조회문에만 자격이 있으면 본 곳의 조회문을 그대로 싣는다", () => {
@@ -297,6 +340,11 @@ test("조회문을 어떻게 이어도 모델의 결론, 못 본 것의 수, 멈
         if (!kept) lost.push(`${outcome} ${a} + ${b}`);
       }
   expect(lost).toEqual([]);
+});
+
+test("비밀의 머리글자를 말하는 조회문 뒤에 가린 조회문이 있으면, 그 뒤의 글을 머리글자에 잇지 않는다", () => {
+  const queries = [`"${["sk", "ant", ""].join("-")}"`, plants.EMAIL, "m".repeat(40)].map((target) => query({ family: "logs", target, outcome: "partial" }));
+  expect(texts({ queries })).toContain(`못 본 것: 조회 3번은 답의 일부만 봤다: ${queries[0]!.target}; [masked:email]; ${queries[2]!.target}`);
 });
 
 test("이으면 비밀의 꼴이 되는 조회문은 항목을 나눠 둘 다 읽히게 적는다", () => {
