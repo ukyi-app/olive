@@ -383,6 +383,28 @@ describe("배정", () => {
     });
   }
 
+  // 앞 실행이 아직 대기 줄이면 앞 실행의 종료 사실(prior-run.ts)은 막지 않는다. 함께 배정하면 뒤의 실행이 기다리는 동안 제 기한을 쓴다.
+  for (const [first, args, second, later, duration] of [["diagnosis", diagnose, "isolated_reader", read(), 8 * MINUTE], ["isolated_reader", read(), "diagnosis", diagnose, 7 * MINUTE]] as const) {
+    test(`작성을 끈 감독: 함께 기다리던 ${first}와 ${second} 가운데 하나만 배정하고, 뒤의 일은 자리가 빈 뒤에 배정돼 제 기한을 모두 갖는다`, async () => {
+      const w = world({ author: false });
+      await w.start(args);
+      w.time.at += 1;
+      w.next();
+      await w.start(later);
+      await w.beat();
+      expect([w.runs().map(({ role, state }) => [role, state]), w.waiting().map((row) => row.role)]).toEqual([[[first, "queued"]], [second]]);
+      await w.beat();
+      expect([w.runs().map(({ role, state }) => [role, state]), w.waiting().map((row) => row.role)]).toEqual([[[first, "preparing"]], [second]]);
+      w.time.at += 20 * MINUTE;
+      w.finish(first, first === "isolated_reader" ? GOOD : { role: first, ...PLAIN });
+      await w.beat();
+      const at = w.time.at;
+      await w.beat();
+      expect(w.runs().map(({ role, state }) => [role, state])).toEqual([[first, "finalized"], [second, "preparing"]]);
+      expect(w.runs()[1]!.deadlineAt - at).toBe(duration);
+    });
+  }
+
   test("도는 읽기의 뒤에서 진단과 작성도 기다린다", async () => {
     const w = world();
     await w.start(read());
