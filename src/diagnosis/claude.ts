@@ -51,7 +51,7 @@ export function claudeEnv(plan: Pick<ClaudePlan, "home" | "token" | "proxy" | "l
     DISABLE_AUTOUPDATER: "1",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(plan.limits.responseOutputTokens),
-    // 질문의 @경로를 파일 내용으로 바꾸지 않게 한다. 바뀌면 질문 글이 자격이 든 /proc/self/environ을 모델에게 읽힌다. 첫 겹은 questionInput이다.
+    // 질문의 @경로를 파일 내용으로 바꾸지 않게 한다. 바뀌면 질문 글이 자격이 든 /proc/self/environ을 모델에게 읽힌다. 첫 겹은 아래의 wrapped다.
     CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
     // 켜져 있으면 조회 도구 대신 도구를 찾는 도구가 모델에게 간다.
     ENABLE_TOOL_SEARCH: "false",
@@ -67,11 +67,12 @@ export function claudeEnv(plan: Pick<ClaudePlan, "home" | "token" | "proxy" | "l
   };
 }
 
-// 질문을 JSON 글로 싼다. now_kst는 모델이 메모의 시각을 옮길 때 견줄 값이고, 조회에 그대로 넣지 않게 now와 꼴을 다르게 둔다.
-// @를 남기면 Claude Code가 그 뒤의 경로를 파일로 읽고, 글이 /로 시작하면 자기 명령으로 읽는다.
-export function questionInput(question: string, now: Date): string {
-  return JSON.stringify({ now: now.toISOString(), now_kst: koreanMinute(now.getTime()), question }).replace(/[@<>\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
-}
+// JSON 글로 싼다. @를 남기면 Claude Code가 그 뒤의 경로를 파일로 읽고, 글이 /로 시작하면 자기 명령으로 읽는다.
+const wrapped = (value: object): string => JSON.stringify(value).replace(/[@<>\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+// 작성 역할도 쓴다(src/author/claude.ts).
+export const questionInput = (question: string, now: Date): string => wrapped({ now: now.toISOString(), question });
+// now_kst는 모델이 메모의 시각을 옮길 때 견줄 값이다. 조회에 그대로 넣지 않게 now와 꼴을 다르게 둔다.
+export const diagnosisInput = (question: string, now: Date): string => wrapped({ now: now.toISOString(), now_kst: koreanMinute(now.getTime()), question });
 
 export interface Model {
   // 프로세스가 끝났다. ok는 0으로 끝났다는 뜻이고, whole은 표준 출력을 끝까지 읽었고 빈 줄이 아닌 모든 줄이 온전한 사건이었다는 뜻이다.

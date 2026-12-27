@@ -1,7 +1,7 @@
 // Claude Code에 주는 인자와 환경의 전부, 그리고 합의한 상한. 하나를 빼거나 더하면 여기서 실패한다.
 // 값마다의 까닭은 src/diagnosis/claude.ts와 limits.ts에 있다.
 import { expect, test } from "bun:test";
-import { claudeArgv, claudeEnv, questionInput } from "../../src/diagnosis/claude.ts";
+import { claudeArgv, claudeEnv, diagnosisInput, questionInput } from "../../src/diagnosis/claude.ts";
 import { LIMITS } from "../../src/diagnosis/limits.ts";
 import { SYSTEM_PROMPT } from "../../src/diagnosis/prompt.ts";
 
@@ -52,7 +52,10 @@ test("Claude Code의 환경 전체: 프록시는 있을 때만 더한다", () =>
 });
 
 test("질문의 입력: 지금을 UTC와 한국 시간으로 함께 준다. 한국에서 먼저 바뀐 날과 해도 옮긴다", () => {
-  expect(JSON.parse(questionInput("왜 죽나?", new Date("2026-12-31T15:05:59.999Z")))).toEqual({ now: "2026-12-31T15:05:59.999Z", now_kst: "2027-01-01 00:05", question: "왜 죽나?" });
+  const now = new Date("2026-12-31T15:05:59.999Z");
+  expect(diagnosisInput("@a 왜 죽나?", now)).toBe('{"now":"2026-12-31T15:05:59.999Z","now_kst":"2027-01-01 00:05","question":"\\u0040a 왜 죽나?"}');
+  // 작성 역할의 입력에는 더하지 않는다.
+  expect(questionInput("@a 고쳐라", now)).toBe('{"now":"2026-12-31T15:05:59.999Z","question":"\\u0040a 고쳐라"}');
 });
 
 test("시스템 지시: 메모의 시각은 한국 시간으로만, 조회의 시각은 UTC로 적게 한다", () => {

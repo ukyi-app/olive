@@ -3,7 +3,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Result } from "../contract/v1/index.ts";
-import { type ClaudePlan, questionInput, startModel } from "./claude.ts";
+import { type ClaudePlan, diagnosisInput, startModel } from "./claude.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { buildResult } from "./memo.ts";
 import { ModelStream } from "./model-stream.ts";
@@ -58,7 +58,7 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
     }
   };
 
-  const model = startModel(plan, questionInput(options.question, new Date()), {
+  const model = startModel(plan, diagnosisInput(options.question, new Date()), {
     graceMs: limits.graceMs,
     onLine: (line) => {
       let event: unknown;
