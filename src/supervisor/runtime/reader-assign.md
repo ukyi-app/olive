@@ -91,9 +91,10 @@ start_worker {role: "isolated_reader", target: "homelab-smoke", number: 7, quest
    - **칸 이름만 바꾸면 안 된다.** 적은 계정마다 `accounts`의 `methods`에 `subscription`이 등록돼 있어야 한다. 구독이 없는 계정은 목록에서 빼고 구독 계정을 적는다.
    - **이 역할의 차례를 쓰지 않으면 `isolated_reader` 줄을 뺀다.** 목록을 비워 두면 거절된다.
    - 옛 꼴(`method_not_allowed`)이거나 방식이 등록되지 않았으면(`method_not_registered`) 읽기를 꺼 두었어도 감독이 91로 뜨지 않는다.
-3. 등록표에 대상 `reader`의 활성 `isolated_reader` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `isolated_reader` 칸(진단과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다.
-4. `OLIVE_READER_ASSIGN_DEADLINE_MS`와 `OLIVE_READER_RUN_TOKENS`를 넣고 기록 `reader_tools`의 `linked`가 `true`인지 본다.
-5. 본체에 읽기의 지시와 도구 칸을 켠다. 이 저장소의 본체는 아직 읽기를 모른다.
+3. **새 본체 이미지를 읽기 인자 없이 올린다.** 앞 판의 본체는 `isolated_reader` 부탁을 막지 않아, 감독의 읽기를 먼저 켜면 읽기의 지시가 없는 본체의 부탁이 접수될 수 있다.
+4. 등록표에 대상 `reader`의 활성 `isolated_reader` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `isolated_reader` 칸(진단과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다.
+5. `OLIVE_READER_ASSIGN_DEADLINE_MS`와 `OLIVE_READER_RUN_TOKENS`를 넣고 기록 `reader_tools`의 `linked`가 `true`인지 본다.
+6. 본체 init의 맨 끝 인자로 `reading`을 준다(`src/body/config.ts`). 기한을 500초 이상으로 정했으면 본체가 더 묻는 횟수(`READING_ASK_MORE`)도 함께 올린다.
 
 ## 끄기
 
@@ -101,7 +102,7 @@ start_worker {role: "isolated_reader", target: "homelab-smoke", number: 7, quest
 
 1. **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 답이 나왔는지 보는 법은 README "감독을 다시 띄우기 전에"에 있다.
    - **읽기를 맡긴 말에서 진단도 맡겼으면 그 진단까지 끝나야 한다.** 끄면 관리자 입력의 한도에서 읽기의 몫이 빠지는데, 이미 시작한 읽기의 예약은 그 입력에 남는다. 그래서 시작하지 않은 진단은 자리가 비어도 `budget_exhausted`로 배정되지 않을 수 있다.
-2. **본체의 읽기를 끈다.**
+2. **본체 init의 인자 `reading`을 뺀다.** 본체 이미지는 3이 끝날 때까지 되돌리지 않는다.
 3. **감독의 `OLIVE_READER_*` 둘을 빼고 다시 띄운다. 이미지는 그대로 둔다.** 이 감독이 시작하지 않은 읽기를 닫는다(`dispatch/assign-loop.md`의 `reader_off`, 기록 `assign_held`).
 4. **관리 명령 `runs`에 `role`이 `isolated_reader`이고 `state`가 `queued`인 줄이 0건인지 본다**(목록이 나오고 `truncated`가 `false`일 때만 믿는다). 있으면 이미지를 되돌리지 않고 기다린다: 이 감독이 다음 박자에 다시 닫는다.
    - **`status`의 `queued`로 보지 않는다.** 배정 전 부탁도 세는데, 그 줄은 만료돼도 남아 0이 되지 않을 수 있다.

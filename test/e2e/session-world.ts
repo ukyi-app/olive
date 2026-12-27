@@ -5,7 +5,7 @@ import { constants, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import { join } from "node:path";
 import * as tls from "node:tls";
-import type { BodyChanges } from "../../src/body/config.ts";
+import { BODY_READING, type BodySwitches } from "../../src/body/config.ts";
 import { rawPublicKey } from "../../src/contract/v1/index.ts";
 import { assembleCandidate, type CandidateChunkReply, type Envelope, FRONTDOOR_CONTRACT } from "../../src/contract/v2/index.ts";
 import { openLedger } from "../../src/ledger/index.ts";
@@ -104,8 +104,8 @@ function lines(stream: ReadableStream<Uint8Array>, into: string[]) {
   })();
 }
 
-// 한 시험의 고정 재료와 폴더. changes는 본체에 켠 고치는 일이고 본체 init의 다섯째 인자와 연결기의 도구 목록에 함께 닿는다.
-export function world(pki = makePki(), changes?: BodyChanges) {
+// 한 시험의 고정 재료와 폴더. switches는 본체에 켠 일이고 본체 init의 뒤쪽 인자와 연결기의 도구 목록에 함께 닿는다.
+export function world(pki = makePki(), switches: BodySwitches = {}) {
   const root = scratch("olive-e2e-");
   const keys = { v1: generateKeyPairSync("ed25519"), v2: generateKeyPairSync("ed25519"), front: generateKeyPairSync("ed25519"), session: generateKeyPairSync("ed25519") };
   const dirs = Object.fromEntries(["store", "tls", "trust", "relay", "sessions", "body", "bin"].map((name) => [name, join(root, name)])) as Record<
@@ -121,7 +121,7 @@ export function world(pki = makePki(), changes?: BodyChanges) {
   const signingKey = join(root, "signing.key");
   writeFileSync(signingKey, pemOf.priv(keys.session));
   const { hcBin } = installFakes(root, "deliver");
-  const model = installFakeModel(root, dirs.relay, changes);
+  const model = installFakeModel(root, dirs.relay, switches);
   const ledger = installedLedger();
   const results = resultDir();
   const marker = join(root, "marker");
@@ -132,7 +132,7 @@ export function world(pki = makePki(), changes?: BodyChanges) {
   const stop = { generation: STOP_GENERATION, stopped: false };
   // 현관이 아는 저장소의 기준(base_reply의 base). 없는 이름은 허용하지 않은 저장소다.
   const repositories: Record<string, object> = {};
-  return { changes, stop, repositories, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
+  return { switches, stop, repositories, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
 }
 export type World = ReturnType<typeof world>;
 
@@ -174,7 +174,7 @@ export function sessionExecutor(w: World, port: number) {
 }
 
 export function bodyInit(w: World, preload?: string) {
-  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME), ...(w.changes === undefined ? [] : [w.changes])], {
+  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME), ...(w.switches.changes === undefined ? [] : [w.switches.changes]), ...(w.switches.reading === true ? [BODY_READING] : [])], {
     stdout: "pipe",
     stderr: "pipe",
     env: { PATH: process.env.PATH ?? "", HTTPS_PROXY: CHART_PROXY, ...BODY_DECOYS },

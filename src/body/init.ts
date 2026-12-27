@@ -200,7 +200,7 @@ export async function runBodyInit(options: BodyInitOptions): Promise<BodyExitCod
       [CREDENTIAL_ENV]: new TextDecoder().decode(value),
     };
     const spawned = spawnProgram(
-      { program: options.claudeBin, argv: claudeArgvFor(options.changes), cwd: work, env, ...PTY_SIZE },
+      { program: options.claudeBin, argv: claudeArgvFor(options), cwd: work, env, ...PTY_SIZE },
       { graceMs: options.timing.stopGraceMs, setTimer: options.setTimer, onOutput: (bytes) => sink.write(bytes) },
     );
     delete env[CREDENTIAL_ENV];

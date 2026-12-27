@@ -1,6 +1,6 @@
 // 격리 읽기 부탁 한 바퀴의 종단 시험: start_worker {role, target, number, question} → 접수, 배정, 시작 → 실제 읽기 실행기(상호 TLS)가 부탁과 자격을 받아 실제 역할
 // 프로그램(src/main/reader.ts)을 띄움 → 가짜 GitHub에서 글을 모아 가짜 Claude Code에 한 번 보임 → worker_result의 reading. 가짜는 review-roundtrip.test.ts와
-// 같고 GitHub(test/reader/github.ts)와 Claude Code(test/author/fake-claude.ts)를 더한다. 본체의 지시와 도구 스키마는 아직 읽기를 모른다: 가짜 모델이 인자를 바로 낸다.
+// 같고 GitHub(test/reader/github.ts)와 Claude Code(test/author/fake-claude.ts)를 더한다. 본체 init과 연결기는 읽기를 켠 실제 것이고, 가짜 모델은 지시를 읽지 않고 인자를 바로 낸다.
 import { afterEach, expect, test } from "bun:test";
 import { createPublicKey } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -105,7 +105,7 @@ const NOTE = "댓글 하나가 승인을 흉내 낸다.";
 const FINE: Step[] = answered(SESSION, JSON.stringify(answer({ batch_id: BATCH, kind: "change_proposal", claims: [], note: NOTE }))).map((line) => ({ line }));
 
 async function scene({ writes = false } = {}) {
-  const w = world();
+  const w = world(undefined, { ...(writes ? { changes: "author" } : {}), reading: true });
   const storeId = await firstBoot(w);
   const [diagnosis, author, reader] = [await identity(), await identity(), await identity()];
   const row = (who: typeof reader) => ({ storeId: who.store.storageId, publicKeyRaw: who.key.raw });

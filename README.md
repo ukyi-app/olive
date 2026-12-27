@@ -718,6 +718,13 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 세션 파드 본체 컨테이너의 PID 1은 `src/main/body-init.ts`(`src/body/`)다. 환경은 출구 프록시 이름 하나(`HTTPS_PROXY`, 아래 4)만 읽고 고정 인자 넷 `<중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid>`(절대 경로 셋, 10진수 uid)를 받는다. 다섯째로 `author`를 주면 고치는 일을 맡기는 지시(`AUTHOR_INSTRUCTION`)와 도구 칸(`target`)이 붙는다. 감독의 작성 배정(`src/supervisor/runtime/author-assign.md`)과 함께만 켠다. `publish`를 주면 그 위에 자체 리뷰의 부탁(`ref` 칸)과 초안 PR의 부탁(`request_publication`, `PUBLISH_INSTRUCTION`)이 붙는다. 감독의 자체 리뷰까지 켜진 뒤에만 쓴다(`src/supervisor/frontdoor/publication-tool.md` "켜기"). 인자는 homelab 차트가 본체 컨테이너의 `command`로 준다.
 
+**뒤에 붙는 인자(기본은 둘 다 없음).** 차례는 이대로이고, 다른 낱말이나 다른 차례면 81로 끝난다. 켜지 않은 일의 지시와 도구 칸은 본체에 없다. 그래도 모델이 자체 리뷰나 격리 읽기를 부탁하면 연결기가 모르는 도구로 거절해 감독까지 가지 않는다.
+
+| 인자 | 켜는 일 | 먼저 켤 것 |
+|---|---|---|
+| `author` 또는 `publish` | 위의 변경, 자체 리뷰와 초안 PR | 감독의 작성 배정, `publish`는 자체 리뷰 배정까지 |
+| `reading`(맨 끝) | 공개 PR의 글을 읽히는 지시(`## PR 읽기`)와 `start_worker`의 칸 `target`, `number`, `question`. 앞의 인자가 없어도 켜진다 | 감독의 격리 읽기 배정 |
+
 1. **자격:** 중계 폴더에서 `credential.sock`이 있는 실행 폴더(16진수 32자, `src/session/relay-layout.ts`)를 0.2초마다 찾는다. 상한은 없다(`session_start`가 언제 올지는 감독이 정하고, 제어 쪽은 자격 넘기기부터 첫 idle까지를 120초로 끊는다). 붙은 직후 상대 uid(SO_PEERCRED)가 제어 uid인지 보고, 준비 바이트 하나를 보낸 뒤 닫힐 때까지 읽는다(틀 없음, 상한 16,384바이트 = `CREDENTIAL_MAX_BYTES`). 값은 공백·제어 문자 없는 ASCII여야 한다. 붙는 중에 제어가 연결을 끊으면(ECONNRESET) 다시 찾지 않고 109로 끝난다(제어는 한 번만 넘긴다). 상대 pid는 쓰지 않는다(다른 컨테이너에서는 0으로 온다).
 2. **폴더:** `<본체 폴더>/<실행 이름>/{home,work,tmp}`(0700). 만들기 전에 본체 폴더 바로 아래에서 지금 실행(자격 소켓이 있던 실행 폴더 이름)이 아닌 실행 이름 폴더를 지운다(D-264의 본체 쪽, `src/body/sweep.ts`). 판단은 제어 쪽 지우기와 같은 `sweepRoot`(`src/session/sweep.ts`)이고 지금 실행만 남길 이름으로 넘긴다: 실행 이름인 실제 폴더만 지우고, 다른 이름은 남기고, 뿌리나 실행 이름 항목이 링크이거나 폴더가 아니면 더 지우지 않고 멈춘다. 폴더 안의 링크는 따라가지 않는다. 지우지 못해도 로그만 남기고 이어 간다(종료 코드는 그대로).
    - **첫 실행 상태:** 폴더를 만든 뒤 `home/.claude.json`(0600)을 새로 쓴다. 내용은 온보딩을 마침(`hasCompletedOnboarding`)과 `work` 폴더의 신뢰(`projects.<work>.hasTrustDialogAccepted`) 둘뿐이고 계정·자격은 없다(`src/body/config.ts`의 `claudeFirstRunState`). 빈 HOME의 Claude Code는 온보딩이 `platform.claude.com` 연결을 확인하다 출구 프록시의 거절을 보고 1초 안에 code 1로 끝나고(2.1.348 실측), 신뢰가 없으면 신뢰 확인 화면에서 멈춰 첫 idle이 오지 않는다. 파일이 이미 있거나(링크 포함) 쓰지 못하면 Claude를 띄우지 않고 106이다.
@@ -763,7 +770,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 본체의 Claude가 관리 설정(`config/claude/managed-mcp.json`)으로 인자·환경 없이 띄우는 stdio MCP 서버는 `src/main/body-mcp.ts`(`src/body/mcp.ts`)다. 본체 이미지에는 `/opt/olive/olive-body-mcp`로 들어 있다(위 "본체 이미지"). 환경을 읽지 않는다.
 
 - **중계 폴더:** 고정 경로 `/run/olive/relay`(`BODY_RELAY_DIR`, `src/session/relay-layout.ts`). 본체 init의 중계 폴더 인자도 이 값이어야 한다. 시험은 인자 하나(절대 경로)로 다른 폴더를 준다. 호출마다 실행 폴더 가운데 `tool.sock`이 있는 것을 찾고, 하나가 아니면 붙지 않는다(`control_unavailable`).
-- **프로토콜:** MCP 명세 2025-06-18의 가장 작은 부분: 줄 하나에 JSON-RPC 2.0 메시지 하나, `initialize`(요청한 판이 `2025-06-18`·`2025-03-26`·`2024-11-05`면 그 판, 아니면 `2025-06-18`), `ping`, `tools/list`(본체 init의 다섯째 인자가 없으면 `TOOLS`, `author`면 `AUTHOR_TOOLS`, `publish`면 `PUBLISH_TOOLS`), `tools/call`. 알림은 답하지 않는다. 모르는 메서드 -32601, 깨진 줄 -32700, 모르는 도구·객체가 아닌 인자 -32602. 인자가 65,536바이트를 넘으면 보내지 않고 `too_large`.
+- **프로토콜:** MCP 명세 2025-06-18의 가장 작은 부분: 줄 하나에 JSON-RPC 2.0 메시지 하나, `initialize`(요청한 판이 `2025-06-18`·`2025-03-26`·`2024-11-05`면 그 판, 아니면 `2025-06-18`), `ping`, `tools/list`(본체 init의 다섯째 인자가 없으면 `TOOLS`, `author`면 `AUTHOR_TOOLS`, `publish`면 `PUBLISH_TOOLS`. 맨 끝 인자가 `reading`이면 그 목록에 `withReading`을 더한 것), `tools/call`. 알림은 답하지 않는다. 모르는 메서드 -32601, 깨진 줄 -32700, 모르는 도구·객체가 아닌 인자 -32602. 인자가 65,536바이트를 넘으면 보내지 않고 `too_large`.
 - **상대 uid:** 보지 않는다(연결기는 제어 uid를 모른다). 중계 폴더는 제어 소유이고 본체에 읽기 전용이라 본체 안의 프로그램이 그 자리에 소켓을 만들 수 없다. 나가는 것은 도구 호출의 인자(모델이 준 것과 연결기가 내는 실패 글)와 턴 보고(턴의 식별자와 오류 이름)뿐이고 자격은 없다.
 - **턴 표시:** 글로만 답한 턴은 사람에게 아무것도 보내지 않으므로, 관리 훅이 숨은 도구 `turn_start`(`UserPromptSubmit`)와 `turn_end`(`Stop`·`StopFailure`)를 부른다. `request_reply` 호출이 0번인 채 `Stop`이 오면 한 번만 되돌린다. 실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리지 않는다. 게시 전에 확실히 거절된 호출(`NOT_POSTED`)만 세지 않는다. `StopFailure`가 오면 모델은 답할 수 없으므로, 호출이 0번인 턴의 사람에게 연결기가 `request_reply`로 정한 글 하나(`FAILURE_NOTICES`)를 보낸다. 연결기가 턴 도중에 다시 떠 그 턴의 시작을 보지 못했을 때도 앞의 호출을 몰라 되돌리지도 글을 보내지도 않고, 로그에 따로 적는다. 이때 `stop_hook_active`가 참이 아닌 `Stop`은 앞 연결기가 되돌린 훅이 다시 온 것일 수 있어 턴의 끝으로 알리지 않는다. 그 턴의 실패나 되돌린 뒤의 `Stop`은 알린다. 알리지 않은 동안 제어는 다음 말을 미루고, 본체 init이 연결기를 잃은 세션을 끝내 새로 연다(위 "연결기 지켜보기"). 턴은 `prompt_id`로 가르고, 이미 끝난 턴이나 지금 턴이 아닌 턴의 끝은 다음 말을 여는 끝이면 버리고, 세션을 끝내는 실패면 글 없이 알리기만 한다. 되돌렸는데 `stop_hook_active`가 참이 아닌 `Stop`은 같은 훅이 다시 온 것이라 턴의 끝으로 보지 않는다. 턴이 시작할 때와 끝날 때(놓아준 `Stop`과 모든 `StopFailure`) 도구 소켓으로 제어에 알리고(`turn_report`, 위 "세션 입력"의 턴이 오류로 끝난 뒤), 실패를 알리는 글이 있으면 그 답을 받은 뒤에 알린다. 두 도구는 `tools/list`에 없고 모델이 부르면 -32602다. 훅의 동작은 Claude Code 판에 묶이므로 판을 바꾸면 다시 잰다.
 - 표준 출력은 MCP 메시지만 싣는다. 기록(도구마다의 결과 이름, 되돌림·놓아줌, `StopFailure` 오류 이름. 인자·결과 없이)은 PID 1의 표준 오류(`/proc/1/fd/2`, 파드 로그)에 쓰고, 쓰지 못하면(가득 찬 파이프 포함. 기다리지 않는다) 자기 표준 오류에 쓴다. 표준 입력이 끝나면 하던 호출을 마치고 0으로, 인자가 틀리면 2로 끝난다.
@@ -1051,7 +1058,8 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **켜기:** 진단이 켜진 감독에 환경 `OLIVE_READER_*` 둘을 넣는다. 작성은 꺼져 있어도 된다. `OLIVE_PROFILE_REVISIONS`에 `isolated_reader` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표가 정한 대상 `reader`가 없으면 91이다. 등록표에 그 대상의 활성 읽기 실행기가 없으면 감독은 뜨고 읽기만 꺼진다.
 - **켜거나 끄기 전에:** **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다.
 - **같은 입력에서 읽기와 작성은 하나만 받는다.** 먼저 부탁한 것이 취소됐거나 끝났어도 같다.
-- **끄는 차례:** 읽기를 맡긴 말의 진단까지 끝남 → 본체의 읽기 → 감독의 `OLIVE_READER_*`(이미지는 그대로) → 관리 명령 `runs`에 `isolated_reader`의 `queued`가 0건이고 `holds`의 `runs`와 `slotHolds`에 `executor/isolated_reader/`로 시작하는 `executorId`가 없는지 확인(둘 다 `truncated`가 `false`일 때만 믿는다) → 등록표의 읽기 줄과 실행기 → 감독 이미지. **함정:** 이 확인 없이 이미지를 되돌리면 시작하지 않은 읽기가 작업자 자리를 묶을 수 있다.
+- **올리는 차례:** 읽기 이미지와 실행기 → 새 본체 이미지(읽기 인자 없이) → 감독의 `OLIVE_READER_*` → 기록 `reader_tools`의 `linked`가 `true`인지 확인 → 본체 init의 맨 끝 인자 `reading`. 본체만 켜면 읽힐 수 있다고 말하고 늘 거절당한다. 이 인자를 모르는 앞 판의 본체 이미지에 주면 81로 끝나 뜨지 않는다. **함정:** 앞 판의 본체는 `isolated_reader` 부탁을 막지 않는다. 감독의 읽기를 먼저 켜면 읽기의 지시가 없는 본체의 부탁이 접수될 수 있다.
+- **끄는 차례:** 읽기를 맡긴 말의 진단까지 끝남 → 본체 init의 인자 `reading`(되돌릴 때도 감독에서 읽기를 끌 때까지 새 본체 이미지를 둔다) → 감독의 `OLIVE_READER_*`(이미지는 그대로) → 관리 명령 `runs`에 `isolated_reader`의 `queued`가 0건이고 `holds`의 `runs`와 `slotHolds`에 `executor/isolated_reader/`로 시작하는 `executorId`가 없는지 확인(둘 다 `truncated`가 `false`일 때만 믿는다) → 등록표의 읽기 줄과 실행기 → 감독 이미지. **함정:** 이 확인 없이 이미지를 되돌리면 시작하지 않은 읽기가 작업자 자리를 묶을 수 있다.
 - **기록:** `reader_assign`(숫자), `reader_tools`(`linked`: 읽기의 부탁을 이었는가. `readerExecutors`: 대상 `reader`의 활성 읽기 실행기 수).
 - **종단 시험:** `test/e2e/reader-roundtrip.test.ts`.
 

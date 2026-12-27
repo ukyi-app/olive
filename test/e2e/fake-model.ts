@@ -19,7 +19,7 @@
 // SHA-256과 MCP 답 그대로. 중계·hc 화면이 끊긴 뒤에도 시험이 읽을 수 있게 파일로 둔다.
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type BodyChanges, CONNECTOR_PATH } from "../../src/body/config.ts";
+import { type BodySwitches, CONNECTOR_PATH } from "../../src/body/config.ts";
 import { FAKE_BLOCKED_OSC, FAKE_DONE_OSC, FAKE_ERROR_OSC, FAKE_IDLE_OSC, FAKE_WORKING_OSC } from "../session/fake-body.ts";
 
 export const MCP_ENTRY = join(import.meta.dir, "../../src/main/body-mcp.ts");
@@ -137,10 +137,11 @@ for await (const line of console) {
 }
 `;
 
-// 연결기는 PID 1의 인자로 켠 고치는 일을 안다. 시험에서는 PID 1이 본체 init이 아니므로, 켠 본체의 연결기는 같은 진입점의 main에 그 값을 바로 준다.
-export function installFakeModel(root: string, relayDir: string, changes?: BodyChanges) {
-  const entry = changes === undefined ? MCP_ENTRY : join(root, "body-mcp.ts");
-  if (changes !== undefined) writeFileSync(entry, `import { main } from ${JSON.stringify(MCP_ENTRY)};\nawait main(${JSON.stringify(changes)});\n`);
+// 연결기는 PID 1의 인자로 켠 일을 안다. 시험에서는 PID 1이 본체 init이 아니므로, 켠 본체의 연결기는 같은 진입점의 main에 그 값을 바로 준다.
+export function installFakeModel(root: string, relayDir: string, switches: BodySwitches = {}) {
+  const off = Object.keys(switches).length === 0;
+  const entry = off ? MCP_ENTRY : join(root, "body-mcp.ts");
+  if (!off) writeFileSync(entry, `import { main } from ${JSON.stringify(MCP_ENTRY)};\nawait main(${JSON.stringify(switches)});\n`);
   const path = join(root, "fake-model");
   const results = join(root, "model-results.jsonl");
   const plans = join(root, "model-plans");
