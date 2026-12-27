@@ -103,7 +103,7 @@ function workerExecutor(w: World, port: number, { store, key }: Awaited<ReturnTy
 }
 
 async function scene(admitted: boolean, { reviews = true, changes }: { readonly reviews?: boolean; readonly changes?: "publish" } = {}) {
-  const w = world(undefined, changes);
+  const w = world(undefined, changes === undefined ? {} : { changes });
   w.repositories[SMOKE.repository] = PINNED;
   const storeId = await firstBoot(w);
   const [diagnosis, author, reviewer] = [await identity(), await identity(), await identity()];
