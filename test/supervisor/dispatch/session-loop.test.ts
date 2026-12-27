@@ -952,12 +952,12 @@ test("계정 고르기: 접수한 뒤 61분을 줄 서 있다가 시작한 세�
   expect(accounts(w).map(([account]) => account)).toEqual(names);
 });
 
-test("계정 고르기: 여는 세션마다 풀리는 시각을 모르는 한도에 걸리면 막힌 적 없는 계정으로 넘어가고, 모두 걸린 뒤에는 방금 실패한 계정을 맨 뒤로 돌린다", async () => {
+test("계정 고르기: 여는 세션마다 풀리는 시각을 모르는 한도에 걸리면 막힌 적 없는 계정으로 넘어가고, 모두 걸린 뒤에는 방금 실패한 계정의 다음부터 차례로 돌아 셋째에도 차례가 온다", async () => {
   const w = world();
   const { tick, minute, fails } = rotating(w);
   ruleCheck(w);
   // 세션 실행기의 새로 열기 간격(session/failed-turns.ts)에 인수 1분을 더한 때다.
-  const opens = [[0, "acct-a"], [12, "acct-b"], [44, "acct-b"], [106, "acct-c"], [168, "acct-a"], [230, "acct-b"]] as const;
+  const opens = [[0, "acct-a"], [12, "acct-b"], [44, "acct-b"], [106, "acct-c"], [168, "acct-a"], [230, "acct-b"], [292, "acct-c"]] as const;
   for (const [n, account] of opens) {
     minute(n);
     expect([n, await tick()]).toMatchObject([n, SENT]);

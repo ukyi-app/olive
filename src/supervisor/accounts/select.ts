@@ -157,7 +157,9 @@ export function createSessionSelect(ports: SessionSelectPorts): SessionSelect {
     if (!healthy || lastStart >= ports.dayStart(now)) {
       // 풀리는 시각을 짐작한 계정은 확인할 때가 됐어도 먼저 보지 않는다: 아직 막혀 있으면 상한 때문에 멀쩡한 계정을 두고 기다리게 된다.
       const sure = among(line.filter((account) => (healthy && isLast(account)) || blocked(account) === undefined || knownAt(account) !== null));
-      const rest = sure.kind === "candidate" ? sure : among([...line.filter((account) => !isLast(account)), ...line.filter(isLast)]);
+      // 모두 짐작이면 마지막 계정의 다음부터 한 바퀴를 본다: 맨 앞부터 보면 앞의 계정만 되풀이해 열려 뒤의 계정은 풀려도 차례가 오지 않는다.
+      const next = line.findIndex(isLast) + 1;
+      const rest = sure.kind === "candidate" ? sure : among([...line.slice(next), ...line.slice(0, next)]);
       if (rest.kind === "candidate") target = rest.candidate;
     }
     if (sameAccount(target, last.credential)) return target;
