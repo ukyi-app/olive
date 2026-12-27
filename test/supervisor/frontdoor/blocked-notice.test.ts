@@ -360,6 +360,57 @@ describe("이어 묻기", () => {
     expect(again.notes).toEqual(open.map(() => ({ step: "resume", outcome: "answered", reason: "confirmed" })));
   });
 
+  test("이어 물을 것을 고른 뒤에 만료된 안내는 자리를 바로 내줘, 아직 열린 넷이 모두 같은 박자에 닿는다", async () => {
+    const until = (ms: number) => ({ sourceRef: { ref: `source-store/${id()}`, digest: digest(`${ms}`), expiresAt: NOW + ms } });
+    const f = front();
+    f.state.status = null;
+    const first = supervisor(f);
+    const words = [10_000, 10_200, 10_300, 10_400, 10_500].map((ms) => say(first.ledger, until(ms)).jobId);
+    await first.beat(2);
+    first.ledger.close();
+
+    const g = front();
+    g.state.known = false;
+    const again = supervisor(g, first.path, first.dir);
+    // 고를 때 읽은 시각은 만료 전이고, 그 뒤로는 첫 안내만 만료된 시각이다.
+    let read = 0;
+    Object.defineProperty(again.time, "at", { get: () => NOW + (read++ === 0 ? 9_999 : 10_001) });
+    again.time.floor = NOW + 9_999;
+    again.notices.beat();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(toWhom(g)).toEqual(words.slice(1));
+    expect(again.notes.map(({ outcome }) => outcome).sort()).toEqual(["answered", "answered", "answered", "answered", "withheld"]);
+  });
+
+  test("이어 묻기의 자리가 모두 찬 박자에는 시계를 읽지 않는다. 자리가 나면 남은 안내를 묻는다", async () => {
+    const f = front();
+    f.state.status = null;
+    const s = supervisor(f);
+    for (let i = 0; i <= NOTICE_MAX; i += 1) say(s.ledger);
+    await s.beat(2);
+    s.ledger.close();
+
+    const g = front();
+    let release = () => {};
+    g.state.hold = new Promise((resolve) => (release = resolve));
+    const again = supervisor(g, s.path, s.dir);
+    again.time.floor = NOW;
+    let read = 0;
+    Object.defineProperty(again.time, "at", { get: () => (read += 1, NOW) });
+    again.notices.beat();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect([g.looked.length, read > 0]).toEqual([NOTICE_MAX, true]);
+    read = 0;
+    again.notices.beat();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect([g.looked.length, read]).toEqual([NOTICE_MAX, 0]);
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+    again.notices.beat();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(g.looked.length).toBe(NOTICE_MAX + 1);
+  });
+
   test("이어 물을 안내가 있어도 시각을 모르는 박자에는 묻지 않고, 알게 되면 묻는다", async () => {
     const f = front();
     f.state.status = null;
