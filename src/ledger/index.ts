@@ -134,6 +134,7 @@ export {
   type RuleCheckEvidence,
   type RuleCheckFrom,
   type Run,
+  type RunPeek,
   type RunSightingObservation,
   type SessionEvidence,
   type SessionReportEvidence,
