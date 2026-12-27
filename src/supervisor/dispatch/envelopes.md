@@ -36,7 +36,7 @@
 
 봉투를 만들지 않을 때는 `{ ok: false, reason }`이다(`REFUSAL_REASONS`). 값을 지어내지 않는다.
 
-- **입력이 모자람:** `issued_at_unknown`(시작·갱신의 발행 시각 모름), `lease_unknown`(갱신의 임대 끝 모름), `missing_field`(`field`에 칸 이름. 자체 리뷰의 시작에 `bundle`이 없는 것도 든다), `random_unavailable`(난수 포트가 길이가 다른 값을 줌).
+- **입력이 모자람:** `issued_at_unknown`(시작·갱신의 발행 시각 모름), `lease_unknown`(갱신의 임대 끝 모름), `missing_field`(`field`에 칸 이름), `random_unavailable`(난수 포트가 길이가 다른 값을 줌).
 - **꼴·관계:** `input_malformed`(입력·`run`·`session`·초안이 객체가 아니거나 모르는 동작 이름, `field`에 칸 이름), `stop_generation_invalid`(0 이상의 안전 정수가 아님), `run_generation_invalid`(실행에 묶인 지시는 1 이상, 조회·ack는 0이 아님), `not_worker_run`(작업 시작인데 세션 실행), `not_session_run`(세션 시작인데 작업자 실행), `recipient_invalid`(동작의 받는 쪽 종류가 아님), `role_mismatch`, `budget_exhausted`, `lease_out_of_range`(발급 시각 이하이거나 발급 + `RUN_LEASE_MAX_MS` 초과), `deadline_not_after_issue`, `run_ids_invalid`(1~8개, 중복 없음), `ids_invalid`(1~32개, 중복 없음).
 - **봉하는 때:** `bad_time`, `issued_in_future`(장부의 발행 시각이 `now`보다 늦음), `deadline_passed`(작업 기한이 `now` 이하), `deadline_too_close`(작업 기한까지 `DELIVERY_MAX_MS + CLOCK_SKEW_MS`보다 적게 남음), `too_late_to_send`(남은 시한이 `DELIVERY_MAX_MS + CLOCK_SKEW_MS`보다 짧음), `seal_refused`(계약의 `SealError`, `sealReason`에 계약 사유), `signer_mismatch`(서명 포트가 돌려준 봉투가 넘긴 값과 다르거나 서명이 v1이 읽을 수 없는 꼴).
 
@@ -52,7 +52,7 @@
 | `Random` | `bytes(length): Uint8Array` | 암호학적 난수(CSPRNG). 요청 ID·nonce·실행 ID가 모두 여기서 온다 |
 | `Signer` | `seal(input: SealInput): Envelope` | 감독의 개인 키로 계약의 `sealEnvelope`를 그대로 부른다. 키는 이 구현만 쥔다. 모듈은 서명의 꼴은 보고, 서명의 진위는 보지 않는다 |
 | `InstructionSink` | `send(envelope): Promise<"sent" \| "no_connection" \| "too_late_to_send">` | 실제로 싣는 시각에 연결, 봉투 시한과 (시작이면) 작업 기한의 여유를 다시 본다. `sent`는 받았다는 뜻이 아니다 |
-| `CredentialPort` | `reference({ account, method, role? })` | 자격의 revision·digest를 붙인다. 배정 박자(`assign-loop.ts`)가 고른 계정마다 부탁의 역할과 함께 부르고, 조립은 `role-credential.ts`의 `roleCredentialPort`를 넘긴다 |
+| `CredentialPort` | `reference({ account, method })` | 자격의 revision·digest를 붙인다. 배정 박자(`assign-loop.ts`)가 고른 계정마다 부르고, 조립은 `credential-ref.ts`의 `credentialPort`를 넘긴다 |
 
 ## 세션 시작 (`sessionStartDraft`)
 

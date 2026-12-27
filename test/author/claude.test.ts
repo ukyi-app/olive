@@ -1,5 +1,5 @@
 // 인자와 환경의 전부, 띄우기 전의 거절, 끝내기, 자격이 남지 않는 것. 실제 Claude Code의 경계는 measure-claude.ts로 잰다.
-import { afterAll, expect, spyOn, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -111,7 +111,6 @@ test("Claude Code의 환경 전체: 도구의 환경에서 자격을 지우고, 
     ANTHROPIC_BASE_URL: "http://203.0.113.7:8080",
     CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
     CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
-    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
     CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1",
     ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
@@ -255,45 +254,12 @@ test("0이 아닌 값으로 끝나면 결과가 좋아도 끝남이 아니다", 
   expect((await run([...FINE, { exit: 3 }])).end).toEqual({ kind: "failed", reason: "exit_nonzero" });
 });
 
-const LIMITED = [START, line({ type: "assistant", session_id: SESSION, error: "rate_limit", message: { model: "<synthetic>", content: [] } }), line({ type: "result", subtype: "success", is_error: true, session_id: SESSION, api_error_status: 429, result: "x" })];
-const UNSEEN: readonly [string, readonly Step[], AuthorEnd][] = [
-  ["좋은 출력은 받지 않는다", FINE, { kind: "failed", reason: "invalid_stream" }],
-  ["출력에 보인 자격은 그 이름으로 남는다", [START, line(result(SESSION, { structured_output: { ...OUTPUT, summary: `값은 ${TOKEN_MARK}` } }))], { kind: "failed", reason: "credential_in_output" }],
-  ["이미 읽은 한도는 그 이름으로 남는다", LIMITED, { kind: "limited", cause: "rate_limit", resetsAt: null }],
-];
-for (const [name, steps, expected] of UNSEEN) {
-  test(`남은 후손이 표준 출력을 쥐고 있으면 기다리지 않는다: ${name}`, async () => {
-    const began = Date.now();
-    expect((await run([...steps, { orphanMs: 5_000 }])).end).toEqual(expected);
-    expect(Date.now() - began).toBeLessThan(4_000);
-  });
-
-  test(`줄을 다 읽은 뒤 읽기가 실패한다: ${name}`, async () => {
-    const spawn = Bun.spawn;
-    let broke = 0;
-    const spy = spyOn(Bun, "spawn").mockImplementation(((...args: Parameters<typeof spawn>) => {
-      const child = spawn(...args);
-      // 샌드박스 확인은 출력을 읽지 않는다.
-      if (!(child.stdout instanceof ReadableStream)) return child;
-      const lines = child.stdout.getReader();
-      const stdout = new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          const { done, value } = await lines.read();
-          if (!done) return controller.enqueue(value);
-          broke += 1;
-          controller.error(new Error("read failed"));
-        },
-      });
-      return Object.defineProperty(child, "stdout", { value: stdout });
-    }) as typeof spawn);
-    try {
-      expect((await run(steps)).end).toEqual(expected);
-    } finally {
-      spy.mockRestore();
-    }
-    expect(broke).toBe(1);
-  });
-}
+test("남은 후손이 표준 출력을 쥐고 있어도 기다리지 않는다", async () => {
+  const began = Date.now();
+  const { end } = await run([...FINE, { orphanMs: 5_000 }]);
+  expect(end.kind).toBe("finished");
+  expect(Date.now() - began).toBeLessThan(4_000);
+});
 
 test("자격은 환경 이름 하나로만 가고, 인자와 입력과 파일에 남지 않는다", async () => {
   const { at, started } = await run(FINE);

@@ -1,6 +1,6 @@
 # 실패 신호의 판정과 다음 후보
 
-턴 하나가 실패했을 때 다음 계정으로 넘어갈지, 기다릴지, 잠글지를 정하는 순수한 계산이다. 파일·네트워크·시계·장부를 쓰지 않는다. 결과를 적고 되살리는 자리는 감독 장부다(아래 "장부"). 감독 관리 통로의 계정 명령(README "계정")이 목록과 고르기의 답을 셀 때 `chooseCandidate` 를 부른다. 진단 역할 프로그램은 `judgeFailure` 를 불러 까닭의 이름과 풀리는 시각을 결과에 싣고, 그것을 판정으로 되읽는 함수는 `failureOf` 다(`src/diagnosis/failure.ts`). 감독에 `failureOf` 를 부르는 곳은 아직 없어 이 판정은 장부에 적히지 않는다. **배정과 본체는 부르지 않고 고정 계정(`fixed.ts`)으로 돈다.**
+턴 하나가 실패했을 때 다음 계정으로 넘어갈지, 기다릴지, 잠글지를 정하는 순수한 계산이다. 파일·네트워크·시계·장부를 쓰지 않는다. **아직 부르는 곳이 없다.**
 
 ```text
 judgeFailure(방식, 신호)              → 까닭, 종류, 상태가 걸리는 자리, 넘어가는가, 풀리는 시각   (judge.ts)
@@ -53,33 +53,6 @@ chooseCandidate(역할, 순서, 상태, …)  → 다음 후보 하나, 또는 �
 - 크레딧이 꺼져 있으면 API 키로만 도는 역할(`isolated_reader`)에는 후보가 없다.
 - 등록된 상태 줄이 없는 후보는 쓰지 않는다.
 
-## 등록 설정
-
-어느 계정이 어떤 방식으로 등록됐고 역할마다 어떤 차례로 쓰는지는 배포가 준 JSON 파일 하나다. `registry.ts` 의 `accountRegistry(바이트, 고정 계정)` 가 읽는다. 파일을 여는 일은 부르는 쪽이 하고, `ACCOUNT_REGISTRY_LIMITS.maxBytes` 보다 한 바이트 더까지만 읽는다: 넘친 파일은 끝까지 읽지 않고 `too_large` 로 거절된다.
-
-```json
-{
-  "schema": "olive-account-registry/v1",
-  "creditsEnabled": false,
-  "accounts": [
-    { "name": "first", "enabled": true, "methods": ["subscription"] },
-    { "name": "second", "enabled": true, "methods": ["subscription", "api_key"] }
-  ],
-  "orders": {
-    "orchestrator": { "subscriptions": ["first", "second"] },
-    "diagnosis": { "credits": ["second"], "subscriptions": ["first", "second"] },
-    "isolated_reader": { "credits": ["second"] }
-  }
-}
-```
-
-- **설정이 없으면(`null`) 고정 계정 하나다.** 고정 계정도 없으면 등록은 0개다. 역할마다의 다음 후보가 `selectAccount` 의 답과 같다.
-- **역할의 칸은 그 역할이 쓸 수 있는 방식과 정확히 같다**(`ROLE_POLICIES`). 본체는 `subscriptions` 뿐이고, 두 방식을 받는 역할은 쓰지 않을 방식을 빈 목록으로 적는다. 본체의 차례는 꼭 있어야 하고, 적지 않은 작업자 역할에는 후보가 없다.
-- **꺼진 계정(`enabled: false`)은 등록과 차례에 둔 채 끈다.** 지우면 장부의 상태가 등록 밖으로 보인다.
-- **고정 계정은 등록에 켜진 채 있어야 한다**(`fixed_not_registered`). 실제로 도는 계정이 빠지면 관리자가 보는 목록이 거짓이 된다.
-- 틀린 설정은 통째로 거절하고 까닭은 닫힌 이름(`AccountRegistryRefusal`)만 낸다. 적힌 값을 까닭에 싣지 않는다: 잘못 붙여 넣은 비밀이 로그로 나간다.
-- 계정의 수와 파일의 크기는 `ACCOUNT_REGISTRY_LIMITS` 가 정한다. 계정이 많으면 관리 통로의 목록 한 줄이 넘쳐 막힌 것이 없는 줄부터 빠지고, 역할을 기다리게 하는 등록 밖의 줄이 끝까지 남는다(`omitted`).
-
 ## 다시 확인하는 때
 
 | 상태 | 정하는 자리 |
@@ -91,39 +64,6 @@ chooseCandidate(역할, 순서, 상태, …)  → 다음 후보 하나, 또는 �
 - 지급 예정일을 날짜까지만 알면 그날(UTC)이 끝난 뒤에 확인한다. 달력의 1일로 미루지 않는다.
 - 도구가 준 풀리는 시각이 실패한 때보다 앞이거나 `OPENS_WITHIN` 보다 멀면 모르는 것으로 본다.
 - 확인할 때가 된 후보는 `confirming` 으로 나온다. 실제 일이 성공하면 시각이 있는 상태만 지운다.
-
-## 장부
-
-계산의 결과와 입력은 감독 장부의 네 표에 남는다. 표와 함수는 `src/ledger/ledger.md` 의 "계정 상태(판 20)", 칸과 제약은 `src/ledger/migrations/0020-account-states.sql` 에 있다.
-
-```text
-실패   judgeFailure → blockAfter(…, accountGrant) → recordAccountFailure   null이면 적지 않는다
-성공   recordAccountSuccess                                                시각이 있는 상태만 지운다
-고르기 accountCandidates → chooseCandidate
-```
-
-적은 답(`outcome`)마다 할 일:
-
-| 답 | 뜻 | 부르는 쪽 |
-|---|---|---|
-| 실패 `recorded` | 적었다 | 알리고 다음 후보를 고른다 |
-| 실패 `recorded_clock_doubt` | 적었다. 저장된 해제나 성공이 앞날이거나 실패, 해제, 지금이 모두 같은 때라 이미 풀린 실패의 되풀이일 수도 있다 | `recorded` 처럼 하고, 시계와 이 상태를 관리자가 확인하게 알린다 |
-| 실패 `settled` | 이미 적었거나, 뒤의 실패·성공·해제가 앞선다 | 다시 알리지 않는다 |
-| 실패 `kept_locked` | 잠긴 계정에 온 다른 실패라 적지 않았다 | 다시 확인할 때를 알리지 않는다. 관리자의 해제를 기다린다 |
-| 성공 `cleared` | 시각이 있는 상태를 지웠다 | 풀렸다고 알린다 |
-| 성공 `nothing_to_clear` | 그 성공보다 앞선 상태가 없다. 더 늦은 실패는 남아 있을 수 있다 | 할 일이 없다 |
-| 성공 `kept_locked` | 성공은 잠금을 풀지 않는다 | 잠긴 계정이 돌았다고 관리자에게 알린다. 해제는 관리자가 정한다 |
-
-부르는 쪽이 지킬 것:
-
-- **`failedAt` 은 감독이 그 실패를 처음 본 때다.** 되풀이해 적을 때 지금 시각을 새로 넣으면 다른 실패가 되어, 관리자가 푼 잠금이 다시 걸린다.
-- **실패나 성공의 때가 `now` 보다 뒤면 장부가 던지고 아무것도 적지 않는다**(`LedgerInputError`). 감독이 다시 뜬 뒤 시계가 물러나면 생긴다. 그 실패를 버리지 말고 `now` 가 그 때에 이른 뒤 같은 값으로 다시 적는다.
-- **`pickedAt` 은 관리자가 고른 때다.** 적용된 때를 넣으면 거절 전에 고른 선택이 그 거절의 예외가 된다.
-- **읽기가 실패하면 고르지 않는다.** 빈 목록으로 바꿔 넣으면 잠긴 계정이 쓸 수 있는 것으로 보인다.
-- **`accountCandidates` 에는 등록된 계정을 모두 넘긴다.** 꺼진 계정은 `enabled: false` 다. 목록에 없는 계정의 거절도 답에 실리므로 답을 걸러 내지 않는다.
-- **등록에서 지운 계정의 잠금과 대기는 풀리지 않는다.** 장부의 줄은 등록과 따로 남아 거절당한 역할을 계속 막고, 계정 목록에 등록 밖(`registered: false`)으로 보인다. 설정을 읽는 쪽은 장부를 보지 않으므로 삭제를 거절하지 않는다: 거절하면 설정 하나 때문에 감독이 뜨지 못한다. 관리자가 등록 밖인 채로도 풀 수 있다.
-- **계정 상태를 기한으로 지우지 않는다.** 자료 만료(168시간)는 이 표들을 건드리지 않는다.
-- 까닭이나 상태를 더하면 `src/ledger/accounts.ts` 의 짝 목록과 다음 판의 이관을 함께 고친다(`test/ledger/ledger-v20.test.ts` 가 대조한다).
 
 ## 표본의 출처
 

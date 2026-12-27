@@ -27,8 +27,6 @@
 //    withheld(clock_unavailable)다.
 import { ACTION_SPECS, type Envelope, limits } from "../../contract/v1/index.ts";
 import { LEDGER_RUN_STATES, type Ledger, type Restorer, type UnansweredInstruction } from "../../ledger/index.ts";
-import type { ArtifactClaim } from "../../transport/artifact.ts";
-import type { BundleDesk } from "./bundle-send.ts";
 import { type Drafted, type DraftAction, finalizeDraft, type RefusalReason as DraftRefusalReason, sealDraft, sessionStartDraft, startDraft, stopDraft } from "./envelopes.ts";
 import type { Clock, InstructionSink, Random, Signer } from "./ports.ts";
 import { type MarkFailure, sendInstruction } from "./send-gate.ts";
@@ -67,8 +65,6 @@ export interface ResendPorts {
   // 얻은 뒤, 시작의 표식 바로 앞과 모든 송신 바로 앞에서 본다. 거짓·던짐이면 그 뒤를 하지 않는다(withheld beat_closed). 빠지면 늘
   // 유효다(이 부품 단독의 쓰임). 조립은 반드시 넘긴다.
   readonly beatValid?: () => boolean;
-  // 자체 리뷰의 시작이 가리킬 묶음의 지문과 길이(bundle-send.ts). 장부는 길이를 적지 않아 다시 낼 때마다 보관소에서 잰다. 빠지면 그 시작을 다시 내지 않는다.
-  readonly bundles?: Pick<BundleDesk, "claim">;
 }
 
 export interface ResendPolicy {
@@ -101,10 +97,9 @@ type Head = { readonly requestId: string; readonly runId: string; readonly actio
 // run_unknown: 장부가 모른다고 옮긴(unknown_running) 실행의 시작(조회만 한다, D-92).
 // stop_recorded: 같은 실행에 종료가 적힌 시작(열자마자 닫힐 실행을 열지 않는다).
 // read_unknown: 싣기 직전의 다시 읽기가 모름이거나 같은 요청 ID의 칸(머리 칸과 본문을 다시 만들 칸)이 처음 읽은 것과 다르다.
-// bundle_unusable: 자체 리뷰의 묶음을 보관소에서 확인하지 못했다.
 // beat_closed: 공유 함수 안에서 본 박자 유효 문이 닫혀 싣지 않았다. 표식 앞의 문이면 표식이 없고, 시작의 표식 뒤 마지막 판정의 문이면
 // 표식이 남는다.
-export type Withheld = "run_unknown" | "stop_recorded" | "intake_closed" | "no_connection" | "link_unknown" | "clock_unavailable" | "read_unknown" | "bundle_unusable" | "beat_closed" | "check_malformed";
+export type Withheld = "run_unknown" | "stop_recorded" | "intake_closed" | "no_connection" | "link_unknown" | "clock_unavailable" | "read_unknown" | "beat_closed" | "check_malformed";
 
 export type ResendOutcome =
   // 같은 요청을 새 봉투에 담아 실었다(sent는 받았다는 뜻이 아니다). sealedAt은 봉할 때 읽은 시각이다.
@@ -392,13 +387,13 @@ const sameInstruction = (a: Item, b: Item): boolean =>
   (a.rebuild === null || b.rebuild === null ? a.rebuild === b.rebuild : sameValues(a.rebuild, b.rebuild));
 
 // 항목의 값만으로 만든 초안. 실행 줄을 따로 읽지 않는다. 정지 세대는 항목의 값(처음 지시의 세대)이다.
-function redraft(item: Item, rebuild: Rebuild, bundle: ArtifactClaim | undefined): Drafted<DraftAction> {
+function redraft(item: Item, rebuild: Rebuild): Drafted<DraftAction> {
   const run = { runId: item.runId, runGeneration: item.runGeneration, executorId: item.executorId };
   const head = { requestId: item.requestId, stopGeneration: item.stopGeneration };
   switch (rebuild.action) {
     case "task_start": {
       const { action: _, ...fields } = rebuild;
-      return startDraft({ run: { ...run, kind: "worker", ...fields }, ...head, issuedAt: item.issuedAt, ...(bundle === undefined ? {} : { bundle }) });
+      return startDraft({ run: { ...run, kind: "worker", ...fields }, ...head, issuedAt: item.issuedAt });
     }
     case "session_start": {
       const { action: _, profileRevision, policyRevision, credential, ...session } = rebuild;
@@ -532,14 +527,6 @@ async function resendOne(ctx: Context, planned: Item, trace: Trace): Promise<Res
   const link = linkVerdict(ctx.ports.links, item.executorId, action);
   if (link !== null) return withheld(link);
 
-  // 파일을 읽는 동안 흐른 시간도 아래의 시각 확인에 들게 그 앞에서 읽는다.
-  let bundle: ArtifactClaim | undefined;
-  if (rebuild.action === "task_start" && rebuild.role === "pr_review") {
-    const claimed = ctx.ports.bundles?.claim({ runId: item.runId, digest: rebuild.snapshotDigest });
-    if (claimed?.kind !== "ready") return withheld("bundle_unusable");
-    bundle = claimed.claim;
-  }
-
   // 시작은 판단한 뒤에도 연결·서명 포트 안에서 시각이 흐른다. 봉하기 직전과 내보내기 직전에 다시 읽어 발행 + 한도를 다시 본다.
   // 함정: 이 읽기는 작업 기한의 여유를 보지 않는다(sealDraft만 그 규칙을 갖고, 다시 부르면 다시 서명한다). 그 여유와
   // 마지막으로 읽은 뒤에 흐른 시간은 실제로 싣는 순간의 내보내기 포트가 본다(InstructionSink의 조건).
@@ -559,7 +546,7 @@ async function resendOne(ctx: Context, planned: Item, trace: Trace): Promise<Res
   // 여기부터 내보내기까지 await가 없다. 취소·확정은 위에서 읽은 at으로, 시작은 연결 확인 뒤에 다시 읽은 시각으로 봉한다.
   let envelope: Envelope;
   try {
-    const drafted = redraft(item, rebuild, bundle);
+    const drafted = redraft(item, rebuild);
     if (!drafted.ok) return { ...head, outcome: "not_sealed", reason: drafted.reason, ...(drafted.field === undefined ? {} : { field: drafted.field }) };
     let sealed: ReturnType<typeof sealDraft>;
     try {

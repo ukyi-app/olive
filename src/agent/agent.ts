@@ -9,21 +9,18 @@
 // 링크를 닫고 정리를 한 번 돌린 뒤 대리가 끝난다. 대리는 그 공간의 PID 1이므로 끝나면 커널이 공간의 나머지를 SIGKILL로 끝낸다.
 // 그래서 정리가 멈추거나 실패해도 상한(enforceWaitMs) 뒤에는 끝난다. 끝난 뒤의 남은 수는 제어가 알 수 없다(링크 끊김 = 모름).
 //
-// 역할 프로그램에게서 받는 것은 stdout 바이트와, start가 청했을 때의 결과 묶음 파일 하나뿐이고 해석하지 않는다. stdout은 상한까지 모아 output
-// 조각으로, 묶음은 결과 조각 틀로 넘긴다(해석은 제어의 일이다).
+// 역할 프로그램에게서 받는 것은 stdout 바이트뿐이고 해석하지 않는다. 상한까지 모아 output 조각으로 넘긴다(해석은 제어의 일이다).
 // 시계·타이머·끝내기는 주입받는다. 신호와 /proc은 PidSpace.record가 만든 정리 코어로만, 띄우기는 Launcher로만, 파일은 RunWorkspace로만 한다.
 import { limits } from "../contract/v1/index.ts";
 import { PidSpace, type PidSpaceTiming, type ProcessCleanup } from "../executor/containment.ts";
-import { bunLauncher, LaunchFailed, type Launcher, type LaunchOutcome } from "../executor/launcher.ts";
+import { bunLauncher, LaunchFailed, type Launcher } from "../executor/launcher.ts";
 import { credentialText, type LaunchPlan } from "../executor/profile.ts";
 import { AGENT_ENFORCE_GRACE_MS, REPLY_WAIT_MS } from "../executor/reply-wait.ts";
 import { rootWorkspace, type RunWorkspace, WORKSPACE_ROOT } from "../executor/workspace.ts";
-import { artifactFrames, sha256Hex } from "../transport/artifact.ts";
 import { makeNonDumpable } from "./dumpable.ts";
 import { seal } from "./seal.ts";
 import {
   type AgentMessage,
-  type BundleRefusal,
   ControlDecoder,
   discardStart,
   encodeAgent,
@@ -47,8 +44,8 @@ export type AgentExitReason = keyof typeof AGENT_EXIT;
 
 // 링크 한 개의 쓰기와 닫기. 실제 소켓은 진입점이 이어 주고, 받은 바이트는 receive로, 끊김은 linkClosed로 넘긴다.
 export interface AgentTransport {
-  // 쓰기에 실패하면 던진다. 대리는 그것을 링크 끊김으로 다룬다. artifact는 결과 조각 틀이라는 표시다: 한 번에 많이 오므로 밀릴 수 있는 양이 다르다.
-  write(bytes: Uint8Array, artifact?: boolean): void;
+  // 쓰기에 실패하면 던진다. 대리는 그것을 링크 끊김으로 다룬다.
+  write(bytes: Uint8Array): void;
   close(): void;
 }
 
@@ -263,15 +260,11 @@ export class RoleAgent {
       value?.fill(0);
     }
     const input = start.stdin?.take() ?? null;
-    const inputFile = start.inputFile?.take() ?? null;
     // 띄우기가 끝나거나 띄우지 않기로 하면 지운다. launcher는 자기 사본을 쓴다.
-    void this.launch(run, start, plan, input, inputFile).finally(() => {
-      input?.fill(0);
-      inputFile?.fill(0);
-    });
+    void this.launch(run, start, plan, input).finally(() => input?.fill(0));
   }
 
-  private async launch(run: Run, start: StartMessage, plan: LaunchPlan | null, input: Uint8Array | null, inputFile: Uint8Array | null): Promise<void> {
+  private async launch(run: Run, start: StartMessage, plan: LaunchPlan | null, input: Uint8Array | null): Promise<void> {
     const runId = run.runId;
     const notSpawned = (reason: NotSpawnedReason) => this.ended(run, { type: "not_spawned", run_id: runId, reason });
     if (plan === null) return notSpawned("refused");
@@ -290,15 +283,6 @@ export class RoleAgent {
     // 만드는 사이에도 바뀌었을 수 있다. 여기서 launcher의 spawn까지 await가 없다.
     const beforeSpawn = this.stale(run);
     if (beforeSpawn !== null) return notSpawned(beforeSpawn);
-    if (inputFile !== null) {
-      // 디코더가 지문까지 맞춘 온전한 묶음이다. 쓰는 사이에도 시간은 흐르므로 띄우기 전에 한 번 더 본다.
-      if (!this.placeInput(inputFile)) return notSpawned("spawn_failed");
-      const afterWrite = this.stale(run);
-      if (afterWrite !== null) {
-        this.dropInput();
-        return notSpawned(afterWrite);
-      }
-    }
     let spawned = false;
     try {
       const outcome = await this.launcher.run(plan, run.controller.signal, {
@@ -313,11 +297,8 @@ export class RoleAgent {
         drainMs: this.options.drainMs,
         exitWaitMs: this.options.exitWaitMs,
       });
-      // 실행이 열린 동안 온 비우기는 거절하므로(sweep) exited 앞에서 읽으면 작업 공간을 비우기 전이다. 끝내기는 취소 때 이보다 먼저 올 수 있다.
-      const bundle = start.artifact ? await this.collect(run, outcome) : undefined;
       for (const message of outputMessages(runId, outcome.stdout)) this.tell(message);
       outcome.stdout.fill(0);
-      if (bundle instanceof Uint8Array) for (const frame of artifactFrames(runId, sha256Hex(bundle), bundle)) this.put(() => frame, true);
       this.ended(run, {
         type: "exited",
         run_id: runId,
@@ -325,43 +306,12 @@ export class RoleAgent {
         signal: outcome.exit.signal,
         overflow: outcome.overflow,
         stdout_bytes: outcome.overflow ? 0 : outcome.stdout.length,
-        ...(bundle === undefined ? {} : { artifact: bundle instanceof Uint8Array ? "sent" : bundle }),
       });
     } catch (error) {
-      if (!spawned) {
-        if (inputFile !== null) this.dropInput();
-        return notSpawned(error instanceof LaunchFailed ? error.code : "spawn_failed");
-      }
+      if (!spawned) return notSpawned(error instanceof LaunchFailed ? error.code : "spawn_failed");
       // 끝을 확인하지 못했다(ExitUnconfirmed 등). 남은 수는 제어가 묻는다.
       this.ended(run, { type: "unconfirmed", run_id: runId });
     }
-  }
-
-  private placeInput(bytes: Uint8Array): boolean {
-    try {
-      this.workspace.placeInput(bytes);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  // 띄우지 않을 실행의 묶음을 남기지 않는다. 지우지 못한 파일은 다음 start가 비지 않은 공간(space_not_clean)으로 본다.
-  private dropInput(): void {
-    try {
-      this.workspace.dropInput();
-    } catch {
-      // 위와 같다.
-    }
-  }
-
-  // 역할이 남긴 결과 묶음을 읽는다. 남은 프로세스가 있으면 읽는 동안 파일이 바뀔 수 있어, 0을 확인하지 못하면 파일이 있는지도 보지 않는다.
-  private async collect(run: Run, outcome: LaunchOutcome): Promise<Uint8Array | "none" | BundleRefusal> {
-    if (outcome.exit.code !== 0 || outcome.overflow) return "not_finished";
-    if ((await this.space.survivors().catch(() => null)) !== 0) return "leftover";
-    // 세는 사이 취소나 기한이 왔을 수 있다. 여기서 읽기까지 await가 없다.
-    if (run.controller.signal.aborted || this.expired(run)) return "stopped";
-    return this.workspace.bundle();
   }
 
   // await 뒤에 효과(폴더 만들기, 띄우기)를 내기 전의 다시 보기. 띄우면 안 되는 사유, 없으면 null.
@@ -414,13 +364,9 @@ export class RoleAgent {
 
   // 메서드 이름이 send가 아닌 까닭: src/의 송신 자리 목록(start-send.test.ts)은 감독 쪽 내보내기 포트의 자리다. 링크 쓰기는 그 목록 밖이다.
   private tell(message: AgentMessage): void {
-    this.put(() => encodeAgent(message));
-  }
-
-  private put(frame: () => Uint8Array, artifact = false): void {
     if (this.closing || this.transport === null) return;
     try {
-      this.transport.write(frame(), artifact);
+      this.transport.write(encodeAgent(message));
     } catch {
       this.enforce("link_closed");
     }

@@ -9,10 +9,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Action, type Bodies, type Envelope, limits, sealEnvelope, type SealInput } from "../../src/contract/v1/index.ts";
 import type { ProcessCleanup } from "../../src/executor/containment.ts";
-import { type ArtifactSpool, createArtifactSpool } from "../../src/executor/artifact-spool.ts";
 import type { BriefSource } from "../../src/executor/brief-inbox.ts";
-import type { BundleSource } from "../../src/executor/bundle-inbox.ts";
-import { bunLauncher, type Launcher, type LaunchOutcome, type SpawnedChild } from "../../src/executor/launcher.ts";
+import { bunLauncher, type Launcher, type SpawnedChild } from "../../src/executor/launcher.ts";
 import { REPLY_WAIT_MS } from "../../src/executor/reply-wait.ts";
 import { type Connection, ExecutorLink, type Transport } from "../../src/executor/link.ts";
 import type { CredentialSource, RoleProfile } from "../../src/executor/profile.ts";
@@ -95,18 +93,10 @@ export function fromSupervisor<A extends Action>(
 
 export class FakeTransport implements Transport {
   sent: Envelope[] = [];
-  // 봉투와 봉투 아닌 틀을 실은 차례대로 둔다.
-  wire: (Envelope | Uint8Array)[] = [];
   closed = false;
-  unsent = () => 0;
   send(envelope: Envelope) {
     if (this.closed) throw new Error("closed");
     this.sent.push(envelope);
-    this.wire.push(envelope);
-  }
-  sendValue(frame: Uint8Array) {
-    if (this.closed) throw new Error("closed");
-    this.wire.push(frame);
   }
   close() {
     this.closed = true;
@@ -326,12 +316,12 @@ export function recordingLauncher(cleanup: FakeCleanup): Launcher & { spawned: n
   return launcher;
 }
 
-export function fakeProfile(mode: string, cwd: string, extraEnv: Record<string, string> = {}, role: RoleProfile["role"] = "diagnosis"): RoleProfile {
+export function fakeProfile(mode: string, cwd: string, extraEnv: Record<string, string> = {}): RoleProfile {
   return {
-    role,
+    role: "diagnosis",
     revision: "diagnosis-r1",
     program: process.execPath,
-    argv: [FAKE_ROLE, mode, role],
+    argv: [FAKE_ROLE, mode, "diagnosis"],
     cwd,
     env: { LANG: "C.UTF-8", OLIVE_ROLE: "diagnosis", ...extraEnv },
     credentialEnv: "OLIVE_CREDENTIAL",
@@ -375,19 +365,9 @@ export interface RigOptions {
   // 주면 프로필이 질문을 stdin으로 받는 역할이 된다.
   briefs?: BriefSource;
   briefWaitMs?: number;
-  // 주면 프로필이 변경 묶음을 파일로 받는 역할이 된다(briefs와 함께, role은 pr_review).
-  bundles?: BundleSource;
-  bundleWaitMs?: number;
-  role?: RoleProfile["role"];
-  // 역할이 낸 것으로 칠 결과 묶음(또는 받지 못한 까닭). 띄우기의 결과에 끼워 넣는다. 원격이면 가짜 대리가 이것을 링크로 올린다.
-  artifact?: LaunchOutcome["artifact"];
-  // 결과 묶음을 나르는 프로필로 띄운다. spool은 원본 자리의 실패를 넣는 자리다.
-  carries?: boolean;
-  spool?: ArtifactSpool;
   // 원격 구현을 쓰고 대리 자리를 시험이 정한다(주지 않으면 implementation.remote일 때 FakeAgent).
   // runtime을 주면 원격 구현의 타이머·단조 시계를 시험이 정한다(주지 않으면 실제 타이머와 performance.now).
-  // artifact를 주면 프로필과 상관없이 원격이 묶음을 청할지를 정한다(묶음을 청할 줄 모르는 앞 판의 제어).
-  remote?: { attach?: (remote: RemoteAgent) => void; inheritedUnverified?: boolean; runtime?: RemoteAgentRuntime; artifact?: boolean };
+  remote?: { attach?: (remote: RemoteAgent) => void; inheritedUnverified?: boolean; runtime?: RemoteAgentRuntime };
 }
 
 export async function rig(options: RigOptions = {}): Promise<Rig> {
@@ -399,15 +379,12 @@ export async function rig(options: RigOptions = {}): Promise<Rig> {
   const space = new FakeSpace();
   const credentials = new FakeCredentials();
   const launcher = recordingLauncher(cleanup);
-  const { artifact } = options;
-  const producing: Launcher = artifact === undefined ? launcher : { run: async (plan, signal, hooks) => ({ ...(await launcher.run(plan, signal, hooks)), artifact }) };
-  let parts: { cleanup: ProcessCleanup; space: RunSpace; launcher: Launcher } = { cleanup, space, launcher: producing };
+  let parts: { cleanup: ProcessCleanup; space: RunSpace; launcher: Launcher } = { cleanup, space, launcher };
   let remote: RemoteAgent | undefined;
   if (implementation.remote || options.remote !== undefined) {
     // 다시 연 저장소(make({ dir }))는 파드 전체 재시작을 확인한 기동으로 친다. 확인 없는 기동의 잠금은 remote-agent.test.ts가 본다.
     remote = new RemoteAgent({
       credentialEnv: "OLIVE_CREDENTIAL",
-      artifact: options.remote?.artifact ?? options.carries ?? false,
       runWindow: (id) => store.run(id),
       runtime: options.remote?.runtime ?? realTimers,
       inheritedUnverified: options.remote?.inheritedUnverified ?? false,
@@ -415,22 +392,14 @@ export async function rig(options: RigOptions = {}): Promise<Rig> {
       replyWaitMs: options.exitWaitMs ?? REPLY_WAIT_MS,
     });
     if (options.remote?.attach !== undefined) options.remote.attach(remote);
-    else new FakeAgent(producing, cleanup, { drainMs: 100, exitWaitMs: options.exitWaitMs }).attach(remote);
+    else new FakeAgent(launcher, cleanup, { drainMs: 100, exitWaitMs: options.exitWaitMs }).attach(remote);
     parts = { cleanup: remote.cleanup, space: remote.space(space), launcher: remote.launcher };
   }
   const worker = new WorkerExecutor({
     instance: "worker-1",
-    profile: {
-      ...fakeProfile(options.mode ?? "complete", cwd, options.extraEnv, options.role),
-      ...(options.briefs === undefined ? {} : { stdin: "brief" as const }),
-      ...(options.carries ? { artifact: "bytes" as const } : {}),
-      ...(options.bundles === undefined ? {} : { inputFile: "bundle" as const }),
-    },
-    ...(options.carries ? { artifacts: options.spool ?? createArtifactSpool(dir) } : {}),
+    profile: { ...fakeProfile(options.mode ?? "complete", cwd, options.extraEnv), ...(options.briefs === undefined ? {} : { stdin: "brief" as const }) },
     briefs: options.briefs,
     briefWaitMs: options.briefWaitMs,
-    bundles: options.bundles,
-    bundleWaitMs: options.bundleWaitMs,
     policyRevision: "policy-r1",
     store,
     signingKey: executorKeys.privateKey,
@@ -509,7 +478,7 @@ export async function start(r: Rig, options: { stop?: number; runId?: string; va
   const runId = options.runId ?? randomUUID();
   const value = options.value ?? credentialValue();
   r.credentials.values.set(runId, value);
-  const envelope = fromSupervisor(r.clock, r.worker.name, "task_start", taskStartBody(r, runId, options.digest ?? sha256(value), { role: r.worker.profile.role, ...options.body }), {
+  const envelope = fromSupervisor(r.clock, r.worker.name, "task_start", taskStartBody(r, runId, options.digest ?? sha256(value), options.body), {
     stop_generation: options.stop ?? 0,
     run_generation: 1,
   });

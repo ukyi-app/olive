@@ -76,7 +76,6 @@ function fakes(respond: { fn: Respond }) {
       lookupJob: () => Promise.resolve({ answered: false, cause: "disconnected" }),
       sendOutput: () => Promise.resolve({ answered: false, cause: "disconnected" }),
       fetchSourcePiece: () => Promise.resolve({ answered: false, cause: "disconnected" }),
-      lookupRepositoryBase: () => Promise.resolve({ answered: false, cause: "disconnected" }),
       peerRow: () => undefined,
       close: () => {
         fake.closed = true;

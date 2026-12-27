@@ -50,14 +50,12 @@ export const PRE_ASSIGN_FACTS = [
   "prior_run_end_unconfirmed",
 ] as const;
 export type PreAssignFact = (typeof PRE_ASSIGN_FACTS)[number];
-// snapshotDigest는 거절의 조건이 아니라 그 부탁이 볼 자료의 지문이다. 실행 계획이 부탁마다 다르다고 한 역할(RunPlan.snapshotDigest가 null)만 쓴다.
-export type PreAssignFacts = { readonly [F in PreAssignFact]?: boolean } & { readonly snapshotDigest?: string };
+export type PreAssignFacts = { readonly [F in PreAssignFact]?: boolean };
 
 // 역할 하나의 실행 정책. 숫자는 배포가 넣는다: 진단 밖 역할의 예산은 설계에 없고 이 판단은 숫자를 지어내지 않는다.
 export interface RunPlan {
   readonly role: Role;
-  // null이면 부탁마다 다르다. 그때는 배정 전 사실이 낸 값을 쓰고, 그 값이 없으면 보류한다(snapshot_unknown).
-  readonly snapshotDigest: string | null;
+  readonly snapshotDigest: string;
   // 실행 줄에 적을 남은 예산. 1 이상이어야 한다(장부의 startRun이 1 미만을 시작하지 않는다).
   readonly budgetLeft: number;
   // 배정 시각부터 기한까지의 길이(ms).
@@ -71,8 +69,6 @@ export interface PickInput {
   readonly assignment: AssignmentContext;
   // 배포가 주입한 계정 참조. 고르는 것은 selectAccount(부탁의 역할로)다.
   readonly accounts: readonly AccountRef[];
-  // 계정을 고르는 함수. 빠지면 selectAccount다. 역할 표가 방식을 비워 둔 역할까지 끝까지 돌려 보는 시험만 넣는다.
-  readonly selectAccount?: typeof selectAccount;
   // 고른 계정의 자격 revision·digest. 배정 박자가 CredentialPort로 얻어 넘긴다. null이면 모름.
   readonly credential: CredentialRef | null;
   readonly plans: readonly RunPlan[];
@@ -100,7 +96,7 @@ export type Pick =
   // 맞는 실행기가 없다. holds는 연결마다 judgeAssignment의 보류 그대로이고 연결 번호 순이다.
   | { readonly kind: "held"; readonly reason: "no_executor"; readonly holds: readonly { readonly connection: number; readonly reason: HoldReason }[] }
   | { readonly kind: "held"; readonly reason: "no_account"; readonly account: Extract<AccountSelection, { kind: "none" }>["reason"] }
-  | { readonly kind: "held"; readonly reason: "credential_unknown" | "credential_mismatch" | "plan_missing" | "snapshot_unknown" }
+  | { readonly kind: "held"; readonly reason: "credential_unknown" | "credential_mismatch" | "plan_missing" }
   // 입력의 꼴이 틀렸다(부르는 쪽이나 주입 자료의 결함). assign은 judgeAssignment의 입력 거절 그대로다.
   | { readonly kind: "input_rejected"; readonly reason: PickRejectReason }
   | { readonly kind: "input_rejected"; readonly reason: "assignment_input"; readonly assign: InputRejectReason };
@@ -131,7 +127,7 @@ function validPlan(plan: unknown): plan is RunPlan {
   if (!isObject(plan)) return false;
   return (
     isRole(plan.role) &&
-    (plan.snapshotDigest === null || matches(plan.snapshotDigest, PATTERNS.sha256)) &&
+    matches(plan.snapshotDigest, PATTERNS.sha256) &&
     Number.isSafeInteger(plan.budgetLeft) &&
     (plan.budgetLeft as number) >= 1 &&
     Number.isSafeInteger(plan.runDurationMs) &&
@@ -184,7 +180,7 @@ export function pickAssignment(input: PickInput): Pick {
   if (passed.length === 0) return { kind: "held", reason: "no_executor", holds: holds.sort((a, b) => a.connection - b.connection) };
   const chosen = passed.sort(byExecutor)[0] as (typeof passed)[number];
 
-  const account = (input.selectAccount ?? selectAccount)(request.role, input.accounts);
+  const account = selectAccount(request.role, input.accounts);
   if (account.kind === "none") return { kind: "held", reason: "no_account", account: account.reason };
 
   const credential = input.credential;
@@ -199,8 +195,6 @@ export function pickAssignment(input: PickInput): Pick {
   // 행이 없는 것과 행에 숫자 칸이 빠진 것은 같은 "정책 값 없음"이다. 있는데 틀린 값만 꼴 오류다.
   if (plan === undefined || plan.budgetLeft === undefined || plan.runDurationMs === undefined) return { kind: "held", reason: "plan_missing" };
   if (!validPlan(plan)) return { kind: "input_rejected", reason: "malformed_plan" };
-  const snapshotDigest = plan.snapshotDigest ?? facts.snapshotDigest;
-  if (!matches(snapshotDigest, PATTERNS.sha256)) return { kind: "held", reason: "snapshot_unknown" };
 
   // 기한은 입력의 만료보다 늦지 않게 자른다. 입력이 만료된 실행은 장부가 시작하지 않으므로, 더 긴 기한은 쓸 수 없는 약속이다.
   const deadlineAt = Math.min(now + plan.runDurationMs, request.input.expiresAt);
@@ -213,7 +207,7 @@ export function pickAssignment(input: PickInput): Pick {
     candidate: c,
     input: Object.freeze({
       ref: request.ref,
-      snapshotDigest,
+      snapshotDigest: plan.snapshotDigest,
       profileRevision: c.profile_revision,
       policyRevision: c.policy_revision,
       executorId: chosen.name,

@@ -769,18 +769,6 @@ describe("맡기지 않을 실행기", () => {
     expect([u.log, u.sent.length, runStates(u.ledger).get(queued), waitingRefs(u.ledger)]).toEqual([[], 0, "queued", [ref]]);
   });
 
-  test("시작 직전에 다시 읽은 후보 연결이 모름이면 시작을 적지 않고 대기로 두고, 읽히면 시작한다", async () => {
-    const w = world();
-    w.enqueueRequest();
-    await assignAndStartTick(w.ports, POLICY, NOW);
-    let reads = 0;
-    const flaky = { candidates: () => ((reads += 1) === 1 ? w.ports.connections.candidates() : ({ known: false } as const)) };
-    w.log.length = 0;
-    const { starts } = ran(await assignAndStartTick({ ...w.ports, connections: flaky }, POLICY, NOW));
-    expect([starts, w.log]).toEqual([[{ runId: expect.any(String), outcome: "candidates_unknown" }], []]);
-    expect(ran(await assignAndStartTick(w.ports, POLICY, NOW)).starts).toMatchObject([{ outcome: "sent" }]);
-  });
-
   test("다른 실행기에 맞는 부탁은 그 실행기로 잇고 그 실행기의 대기 실행은 시작된다. 뺀 실행기가 맞지 않았으면 기존의 no_executor다", async () => {
     const w = world();
     withConnections(w, [CONNECTION, CONNECTION2]);

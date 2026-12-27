@@ -1059,7 +1059,7 @@ function realWorld() {
   const hooks = { afterResend: null as (() => void) | null };
   const assignPorts = {
     ...base,
-    connections: { candidates: () => ({ known: true, value: [{ connection: 1, target: "diagnosis", principal: { kind: "worker_executor", role: "diagnosis", instance: "0", storage: "store-a" }, keyId: "key-1", hello: { profile_revision: "profile-1", policy_revision: "policy-1" } }] }) },
+    connections: { candidates: () => ({ known: true, value: [] }) },
     withheld: { executors: () => ({ known: true, value: [] }) },
     facts: { facts: () => ({}) },
     credentials: { reference: async () => ({ known: false }) },
@@ -1180,24 +1180,6 @@ describe("공유 시계", () => {
     });
     expect(throwing.read()).toEqual({ state: "unavailable" });
     expect(() => throwing.now()).toThrow(RangeError);
-  });
-
-  test("floor()는 누가 읽어 확정한 하한만 낸다: 원천을 읽지 않고, 하한을 올리지 않고, 아무도 읽지 않았으면 0이다", () => {
-    let wall = 1_000;
-    let reads = 0;
-    const shared = createSharedClock({ now: () => ((reads += 1), wall) });
-    expect([shared.floor(), shared.peek(), shared.floor(), reads]).toEqual([0, { state: "ok", at: 1_000 }, 0, 1]);
-    shared.now();
-    wall = 2_000;
-    expect([shared.floor(), shared.floor(), reads]).toEqual([1_000, 1_000, 2]);
-    // floor()가 하한을 올렸으면 1,500은 물러난 시계다.
-    wall = 1_500;
-    expect([shared.read(), shared.floor()]).toEqual([{ state: "ok", at: 1_500 }, 1_500]);
-    for (const other of [1_499, Number.NaN]) {
-      wall = other;
-      shared.read();
-      expect(shared.floor()).toBe(1_500);
-    }
   });
 
   test("순서기는 createSharedClock이 만든 시계만 받는다", () => {

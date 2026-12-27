@@ -3,7 +3,7 @@
 // 파일·저장소 열기·대리 듣기·TLS 클라이언트·타이머는 가짜다. 마지막 사례만 루프백의 실제 상호 TLS로 감독 흉내에 붙는다.
 import { afterEach, expect, test } from "bun:test";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type * as tls from "node:tls";
 import { ControlDecoder, encodeAgent, encodeControl, type ReceivedControl } from "../../src/agent/link.ts";
@@ -648,60 +648,6 @@ test("프로필의 stdin: 칸이 없으면 받지 않고, \"brief\"만 받으며
   const files = contents();
   files.set(FILES.profile, JSON.stringify({ ...PROFILE, stdin: "brief" }));
   expect(await begin(harness({ files }))).toMatchObject({ ok: true });
-});
-
-test("프로필의 inputFile: pr_review가 stdin과 함께 \"bundle\"로 켤 때만 받고, 다른 역할이나 다른 값은 기동을 막는다", async () => {
-  const review = { ...PROFILE, role: "pr_review", stdin: "brief", inputFile: "bundle" };
-  expect(parseProfile(JSON.stringify(review))).toMatchObject({ role: "pr_review", inputFile: "bundle" });
-  expect(Object.hasOwn(parseProfile(JSON.stringify({ ...PROFILE, stdin: "brief" })), "inputFile")).toBe(false);
-  const bad = [
-    ...["diagnosis", "code_author", "isolated_reader"].map((role) => ({ ...review, role })),
-    { ...PROFILE, role: "pr_review", inputFile: "bundle" },
-    ...["bytes", "", null, true].map((inputFile) => ({ ...review, inputFile })),
-  ];
-  for (const profile of bad) {
-    const files = contents();
-    files.set(FILES.profile, JSON.stringify(profile));
-    expect(await begin(harness({ files }), settings({ role: profile.role as "pr_review" })), JSON.stringify(profile)).toMatchObject({ ok: false, step: "material", code: EXECUTOR_EXIT.material, reason: "profile_input_file" });
-  }
-  const files = contents();
-  files.set(FILES.profile, JSON.stringify(review));
-  expect(await begin(harness({ files }), settings({ role: "pr_review" }))).toMatchObject({ ok: true });
-});
-
-const AUTHOR_PROFILE = { ...PROFILE, role: "code_author", argv: ["/opt/claude/claude", "/work", "/olive/link"] };
-
-test("작성 역할의 링크 폴더: 프로필의 셋째 인자가 대리 소켓의 폴더와 글자까지 같을 때만 뜬다", async () => {
-  const start = (argv: readonly string[], role = "code_author") => {
-    const files = contents();
-    files.set(FILES.profile, JSON.stringify({ ...PROFILE, role, argv }));
-    return begin(harness({ files }), settings({ role: role as "code_author" }));
-  };
-  const [claude, work, link] = AUTHOR_PROFILE.argv as [string, string, string];
-  for (const argv of [[], [claude, work], [claude, work, "/olive"], [claude, work, "/olive/link/"], [claude, work, "/olive/link/agent.sock"], [claude, work, "/olive/empty"], [claude, link, work]]) {
-    expect(await start(argv), argv.join(" ")).toMatchObject({ ok: false, step: "material", code: EXECUTOR_EXIT.material, reason: "profile_link_dir_mismatch" });
-  }
-  expect(await start([claude, work, link])).toMatchObject({ ok: true });
-  // 다른 역할의 인자에는 이 뜻이 없다.
-  expect(await start([claude, work, "/olive/empty"], "diagnosis")).toMatchObject({ ok: true });
-});
-
-test("프로필의 artifact: 켠 작성 실행기는 원본 자리를 worker에 넘기고 기동 때 보고 없는 원본을 지운다. 켜지 않은 실행기는 넘기지도 지우지도 않는다", async () => {
-  for (const artifact of [{ artifact: "bytes" }, {}]) {
-    const files = contents();
-    files.set(FILES.profile, JSON.stringify({ ...AUTHOR_PROFILE, ...artifact }));
-    const s = settings({ role: "code_author" });
-    const orphan = join(s.storeDir, "artifacts", randomUUID());
-    mkdirSync(join(s.storeDir, "artifacts"), { recursive: true });
-    writeFileSync(orphan, "x");
-    const result = await begin(harness({ files }), s);
-    if (!result.ok) throw new Error(result.reason);
-    const on = "artifact" in artifact;
-    expect(optionsOf(result.running.worker).artifacts !== undefined).toBe(on);
-    // 원격도 같은 칸으로 묶음을 청한다. 갈리면 역할이 남긴 묶음이 조용히 사라진다.
-    expect(optionsOf(result.running.remote).artifact).toBe(on);
-    expect(existsSync(orphan)).toBe(!on);
-  }
 });
 
 test("연결이 먼저 닫힌 뒤 지시 처리가 던져도 89로 끝나고, 같은 프로세스가 감독에 다시 붙지 않는다(루프백 TLS)", async () => {
@@ -1379,17 +1325,6 @@ test("프로필 크기 검사는 제품 출력 상한(64KiB)으로 인코딩한 
     }
     expect(result, String(n)).toMatchObject({ ok: true });
     if (result.ok) expect(optionsOf(result.running.worker).outputBytes).toBe(65_536);
-  }
-  // 묶음을 청하는 프로필의 start에는 `,"artifact":true` 16바이트가 더 실린다. 작성 역할은 뒤의 두 인자가 있어야 떠서 그만큼 첫 인자가 짧다.
-  const [, work, link] = AUTHOR_PROFILE.argv as [string, string, string];
-  const room = 65_184 - `,"${work}","${link}"`.length;
-  for (const [n, result] of [
-    [room, { ok: true }],
-    [room + 1, { ok: false, reason: "profile_link_unencodable" }],
-  ] as const) {
-    const files = contents();
-    files.set(FILES.profile, JSON.stringify({ ...AUTHOR_PROFILE, artifact: "bytes", argv: ["x".repeat(n), work, link] }));
-    expect(await begin(harness({ files }), settings({ role: "code_author" })), String(n)).toMatchObject(result);
   }
 });
 

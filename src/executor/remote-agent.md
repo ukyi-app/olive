@@ -12,7 +12,6 @@
 ```ts
 const remote = new RemoteAgent({
   credentialEnv: profile.credentialEnv,
-  artifact: profile.artifact === "bytes",       // start마다 결과 묶음을 청하고 결과 조각 틀을 받는다. worker의 프로필과 같은 값
   runWindow: (runId) => store.run(runId),       // 시작 메시지의 deadline_at·lease_until
   runtime: { setTimer, now },                   // 주입 타이머(renew 맞춤, 응답 기한, 중단 뒤 끝 기다리기)와 단조 시계(응답 기한의 판정)
   inheritedUnverified,                          // 아래 "뒤 조각"
@@ -25,8 +24,7 @@ new WorkerExecutor({ ..., launcher: remote.launcher, cleanup: remote.cleanup, sp
 
 - 링크의 실행 ID는 worker의 실행 ID다. `space(inner).prepare(runId)`가 준비를 마친 실행 ID를 남기고 바로 다음 `launcher.run`이 한 번 꺼낸다(worker는 준비 → 자격 → 띄우기 차례로 부른다). 중단된 준비가 늦게 끝나면 남기지 않는다.
 - `space(inner).clean(runId)`는 `inner.clean`이 true일 때만 대리에게 `clean`을 묻고, 아래 "정리 확인"의 조건을 모두 지난 `cleaned`의 `left`가 0일 때만 true다. 실행기 조립(`runtime.ts`)의 `inner`는 제어 쪽에 지울 것이 없어 늘 true이고, 정리 영수증의 근거는 대리의 답 하나다(D-146·D-153).
-- 계획의 환경에서 `credentialEnv`의 값만 떼어 `start` 바로 뒤의 값 틀(`encodeCredentialFrame`)로 보내고, JSON의 `env`에는 싣지 않는다. launcher의 `stdin` 훅이 있으면 그 바이트를 자격 값 틀 뒤의 stdin 값 틀(`encodeValueFrame`)로 보낸다. 이 틀들은 한 버퍼로 한 번에 쓴다(사이에 다른 쓰기가 끼지 않는다). `inputFile` 훅이 있으면 `start`에 `input_file`(지문과 길이)을 싣고, 이어서 같은 동기 구간에 묶음의 조각 틀을 모두 쓴다. 링크가 쓰기를 받지 못하면 그 실행은 `ExitUnconfirmed`다. 쓴 뒤 값과 틀을 0으로 채운다.
-- `agent-listener.ts`는 소켓이 받지 못한 나머지를 256KiB까지 쥔다. 내려보내는 조각이 밀린 때부터 큐가 빌 때까지만 묶음 하나의 틀(`ARTIFACT_FRAMES_MAX_BYTES`)만큼 더 쥔다.
+- 계획의 환경에서 `credentialEnv`의 값만 떼어 `start` 바로 뒤의 값 틀(`encodeCredentialFrame`)로 보내고, JSON의 `env`에는 싣지 않는다. launcher의 `stdin` 훅이 있으면 그 바이트를 자격 값 틀 뒤의 stdin 값 틀(`encodeValueFrame`)로 보낸다. 이 틀들은 한 버퍼로 한 번에 쓴다(사이에 다른 쓰기가 끼지 않는다). 쓴 뒤 값과 틀을 0으로 채운다.
 - 실행 중(`starting`·`running`)에는 `renewEveryMs`(기본 1초)마다 `runWindow`의 임대 끝이 늘었는지 보고 늘었으면 `renew`를 보낸다. 대리의 스스로 집행이 worker의 임대를 따라가게 한다.
 - 중단(취소·기한·임대)이면 `terminate`를 보내고 `exitWaitMs` 안에 끝(`exited`·`unconfirmed`·`not_spawned`)을 듣지 못하면 `ExitUnconfirmed`로 돌아간다. 그 실행의 단계는 그대로 남아 늦게 온 끝을 받는다.
 - 시작을 보낸 뒤 `replyWaitMs` 안에 `spawned`·`not_spawned`가 없으면 `terminate`를 보내고 `ExitUnconfirmed`로 돌아간다. worker는 띄우지 않은 실행으로 센다. 그 계수 때 단계가 아직 `starting`(답 없음)이거나 늦은 `spawned`로 `running`이면 계수는 `null`이고 실행은 `unknown_running`이다. 단계는 남아 늦은 답을 받는다. 기한 타이머가 돌기 전에 기한 뒤의 답이 와도 같은 길이다(아래 "증거의 기한"). 타이머가 기한보다 먼저 돌면(소수 밀리초의 내림) 시계를 다시 보고 남은 시간을 올림해 다시 건다. 기한 전의 답은 버리지 않는다.
@@ -45,8 +43,7 @@ new WorkerExecutor({ ..., launcher: remote.launcher, cleanup: remote.cleanup, sp
 | `not_spawned(run, 사유)` | `starting`, 같은 실행, 시작 기한 안 | `ended`. `LaunchFailed`(`aborted`·`cleanup_busy`는 그대로, 나머지는 `spawn_failed`) |
 | `spawned(run)`·`not_spawned(run)` | `starting`, 같은 실행, 시작 기한 뒤(타이머가 아직 안 돌았어도) | 띄우기는 `ExitUnconfirmed`로 끝나고 `terminate`를 보낸다(시작 상한과 같은 길). 단계는 받은 말대로 `running`·`ended`가 되지만 worker의 훅은 부르지 않는다. `ended`가 된 뒤 새로 센 0은 실패 종료로 닫는다(위 "늦은 `not_spawned`") |
 | `output(run)` | `running`, 같은 실행, 합이 시작의 `output_bytes` 이하 | 모은다. 넘으면 잠금(`output_over_limit`) |
-| `exited(run)` | `running`, 같은 실행 | `ended`. 받은 때 worker의 `exited` 훅(제어가 끝을 아는 시각). 묶음을 청했으면 온전한 묶음은 `LaunchOutcome.artifact`의 바이트, 올리지 않은 까닭은 `{ refused }`, `none`이면 칸이 없다 |
-| 결과 조각 틀 | 묶음을 청한 연결의 `running`, 같은 실행, `exited` 앞 | 디코더가 잇고 지문을 맞춘다. 어긋나거나 덜 왔으면 잠금(`link_rejected`). 청하지 않은 연결이면 머리에서 거절이다 |
+| `exited(run)` | `running`, 같은 실행 | `ended`. 받은 때 worker의 `exited` 훅(제어가 끝을 아는 시각) |
 | `unconfirmed(run)` | `running`, 같은 실행 | `ended`. `ExitUnconfirmed` |
 | 위 실행의 말이 단계·실행 ID와 어긋남 | 아무 때 | 잠금(`out_of_phase`, 디코더가 먼저 잡으면 `link_rejected`) |
 | `terminated(seq)` | 그 seq의 `terminate`를 기다림 | `terminate()`가 풀린다(기한 뒤에 와도 물리적 대기는 여기서 끝난다). **0의 증거가 아니다** |
@@ -86,7 +83,7 @@ new WorkerExecutor({ ..., launcher: remote.launcher, cleanup: remote.cleanup, sp
 
 1. **띄우기 보류 중의 계수:** `start`를 보낸 뒤 `spawned`·`not_spawned` 전. 묻지 않는다.
 2. **실행 중의 계수:** `spawned` 뒤 끝 전. 묻지 않는다.
-3. **실행 중 링크 끊김·쓰기 실패:** `start`를 보낸 뒤 그 실행이 0으로 닫히기 전이면 잠금(`link_lost_mid_run`). 받던 묶음의 조각은 버린다. 묶음을 청할 줄 모르는 앞 판의 대리도 `start`를 거절하고 끝나므로 이 길이다(`src/agent/agent.md` "섞인 판"). 기다리던 요청은 `null`·거절, 띄우는 중이면 `ExitUnconfirmed`.
+3. **실행 중 링크 끊김·쓰기 실패:** `start`를 보낸 뒤 그 실행이 0으로 닫히기 전이면 잠금(`link_lost_mid_run`). 기다리던 요청은 `null`·거절, 띄우는 중이면 `ExitUnconfirmed`.
 4. **두 번째 연결:** 연결이 살아 있는데(`hello` 전이라도) 또 연결이 오면 두 연결을 닫고 잠금(`second_connection`). 쉬는 동안이어도 같다.
 5. **계약 밖의 말:** 디코더 거절, 틀 중간의 끊김, 단계·실행 ID가 어긋난 실행의 말, 보낸 적 없는 seq, 종류가 다른 답, 출력 상한 초과. 잠금.
 6. **상한 안에 답 없음:** 최종 계수가 늦으면 worker의 `bounded`가 `null`로 끝내고, 늦게 온 0은 이 객체에서도 `ended`를 닫지 않는다. `terminate`의 답이 늦으면 그 시도의 계수는 제때 0이어도 쓰지 않는다. 시작의 답이 늦으면 끝내기를 보내고 띄웠는지 모르는 채 돌아간다(늦은 `not_spawned`로 `ended`가 된 뒤 새로 센 0은 예외다: 위 "조립"의 실패 종료).
@@ -128,7 +125,6 @@ new WorkerExecutor({ ..., launcher: remote.launcher, cleanup: remote.cleanup, sp
 ## 시험
 
 - `test/executor/remote-agent.test.ts`: 시험이 대리 자리에서 링크의 말을 직접 정해 worker 전체를 지난다. 대조군(0 → `receipt_stopped`), 띄우기 보류, 대리 죽음과 새 `hello`, 늦은 답과 `terminated`만의 답, 늦은 끝내기, 늦은 최종 계수(원격 단계·연결 세대까지), 응답 시각(시계만 기한을 넘기고 타이머는 돌지 않은 계수·끝내기·시작의 답, 기한 직전 대조군), 두 번째 연결(계수 대기 중, 쉬는 동안), 0 아닌 수·모름, 순서 틀림·모르는 말 다섯, 출력 상한, 시작 응답 상한, 잘린 틀, 끝의 시각, 깊은 결과(R16)·끝난 뒤 임대(R11)·nonce 장애(F10), 확인 없는 기동, 자격 값의 자리, renew 맞춤.
-- `test/executor/remote-artifact.test.ts`: 결과 묶음이 실제 소켓을 지나 결과의 참조와 원본이 되는 것, 받지 못한 까닭, 취소·끊김, 섞인 판.
 - `test/executor/remote-clean.test.ts`: 확정 → `clean` → `cleaned` 0 → `receipt_cleaned`·`finalized`, 남은 수·모름 뒤 재전송으로 처음 의도의 영수증 ID, 기한 넘김·늦은 0·기다리는 동안 다시 묻지 않음, 대기 중 끊김(잠그지 않음) 뒤 새 대리, 대기 중 감독 연결 교체(그 0으로 첫 영수증 0건, 새 연결의 재전송 뒤에만 처음 의도의 ID로 발행), 실행 중 단계에서 묻지 않음, 영수증 직전의 우편함 0.
 - `test/executor/remote-start-timer.test.ts`: 시작 기한의 타이머가 정각보다 먼저 돌아도 기한 안의 `spawned`를 시작으로 기록하고, 다시 건 기다림이 기한에 닿으면 끝내기를 보낸다.
 - `test/executor/agent-listener.test.ts`: 스크래치 경로 소켓에 실제 대리 핵심(`RoleAgent`, 가짜 launcher·정리 코어)을 붙여 `hello → start → exited → terminate → count 0`이 `receipt_stopped`의 0까지 닿는 것, 실제 대리의 끝내기 응답만·최종 계수만 늦은 경우, 실제 소켓의 두 번째 연결, 경로·권한 거절, 다 못 쓴 바이트의 이어 쓰기와 0 채우기, 이어 쓰기 예외의 정리, 공개 면.
