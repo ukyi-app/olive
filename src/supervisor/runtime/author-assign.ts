@@ -28,15 +28,16 @@ export const AUTHOR_DEADLINE_MIN_MS = 40 * 60_000;
 export const authorSettingsFit = ({ assignDeadlineMs, runTokens }: AuthorSettings, adminTokens: number): boolean =>
   Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs > AUTHOR_DEADLINE_MIN_MS && Number.isSafeInteger(runTokens) && runTokens > 0 && Number.isSafeInteger(adminTokens + runTokens);
 
-// 작성, 자체 리뷰, 격리 읽기의 환경 값은 [기한, 예산] 둘이다. 둘 다 비면 null, 하나만 있으면 missing이다.
-export function pairFromEnv<N extends string>(names: readonly [N, N], env: Readonly<Record<string, string | undefined>>, fits: (value: AuthorSettings) => boolean): { readonly ok: true; readonly value: AuthorSettings | null } | { readonly ok: false; readonly name: N; readonly problem: "missing" | "invalid" } {
+// 작성, 두 리뷰, 격리 읽기의 환경 값은 [기한, 예산] 둘이다. 둘 다 비면 null, 하나만 있으면 missing이다. minTokens보다 작은 예산은 예산의 이름으로 거절한다.
+export function pairFromEnv<N extends string>(names: readonly [N, N], env: Readonly<Record<string, string | undefined>>, fits: (value: AuthorSettings) => boolean, minTokens = 1): { readonly ok: true; readonly value: AuthorSettings | null } | { readonly ok: false; readonly name: N; readonly problem: "missing" | "invalid" } {
   const raw = (name: N) => env[name] ?? "";
   if (names.every((name) => raw(name) === "")) return { ok: true, value: null };
   for (const name of names) if (raw(name) === "") return { ok: false, name, problem: "missing" };
   for (const name of names) if (!COUNT.test(raw(name))) return { ok: false, name, problem: "invalid" };
   const value: AuthorSettings = Object.freeze({ assignDeadlineMs: Number(raw(names[0])), runTokens: Number(raw(names[1])) });
-  // 위의 꼴을 지난 예산은 다른 한도(같은 꼴)와 더해도 늘 맞으므로 여기서 어긋나는 것은 기한뿐이다. 실제 한도와의 합은 조립(boot.ts)이 본다.
-  return fits(value) ? { ok: true, value } : { ok: false, name: names[0], problem: "invalid" };
+  // 위의 꼴을 지난 예산은 다른 한도(같은 꼴)와 더해도 늘 맞으므로 fits가 가르는 것은 기한뿐이다. 실제 한도와의 합은 조립(boot.ts)이 본다.
+  if (!fits(value)) return { ok: false, name: names[0], problem: "invalid" };
+  return value.runTokens < minTokens ? { ok: false, name: names[1], problem: "invalid" } : { ok: true, value };
 }
 
 export const authorFromEnv = (env: Readonly<Record<string, string | undefined>>): AuthorEnv => pairFromEnv(AUTHOR_ENV, env, (value) => authorSettingsFit(value, 0));

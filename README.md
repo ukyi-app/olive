@@ -928,11 +928,11 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_AUTHOR_ASSIGN_DEADLINE_MS` | 작성 배정 시각부터 실행의 기한까지(ms). 예 `2700000`(45분). 40분(`2400000`)보다 커야 한다: 작성 프로그램의 단계 상한을 더한 값(`src/supervisor/runtime/author-assign.ts`의 `AUTHOR_DEADLINE_MIN_MS`)이다. 이 시간 동안 진단도 기다린다 | 차트(작성을 켜는 값) | 작성 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 40분 이하면 91 |
 | `OLIVE_AUTHOR_RUN_TOKENS` | 작성 실행 하나의 예산(토큰). 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(작성을 켜는 값) | 위와 같음(기한의 40분 조건은 빼고) |
 | `OLIVE_REVIEW_ASSIGN_DEADLINE_MS` | 자체 리뷰의 배정 시각부터 실행의 기한까지(ms). 예 `1500000`(25분). 20분(`1200000`)보다 커야 한다: 역할 프로그램의 단계 상한을 더한 값(`src/supervisor/runtime/review-assign.ts`의 `REVIEW_DEADLINE_MIN_MS`)이다. 이 시간 동안 진단도 기다린다 | 차트(자체 리뷰를 켜는 값) | 자체 리뷰 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 20분 이하이거나, 작성이 꺼져 있으면 91 |
-| `OLIVE_REVIEW_RUN_TOKENS` | 자체 리뷰 실행 하나의 예산(토큰). 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(자체 리뷰를 켜는 값) | 위와 같음(기한의 20분 조건은 빼고) |
+| `OLIVE_REVIEW_RUN_TOKENS` | 자체 리뷰 실행 하나의 예산(토큰). `100000` 이상이어야 한다: 가장 큰 리뷰 한 번의 어림 68,000에 여유를 둔 값(`src/supervisor/runtime/review-assign.ts`의 `REVIEW_RUN_TOKENS_MIN`)이다. 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(자체 리뷰를 켜는 값) | 위와 같음(기한의 20분 조건은 빼고). `100000`보다 작아도 91 |
 | `OLIVE_READER_ASSIGN_DEADLINE_MS` | 격리 읽기의 배정 시각부터 실행의 기한까지(ms). 권하는 값은 `480000`(8분)이다. 7분(`420000`) 이상이어야 한다: 역할 프로그램의 단계 상한에 여유를 더한 값(`src/supervisor/runtime/reader-assign.ts`의 `READER_DEADLINE_MIN_MS`)이다. 이 시간 동안 진단과 작성도 기다린다 | 차트(격리 읽기를 켜는 값) | 격리 읽기 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 7분보다 짧거나, 진단이 꺼져 있으면 91 |
 | `OLIVE_READER_RUN_TOKENS` | 격리 읽기 실행 하나의 예산(토큰). 예 `200000`. 이 값은 예약량이다: 감독은 장부에 적고 관리자 입력의 예산 합 한도에 이 값의 두 배를 더한다(입력 하나가 PR과 이슈를 하나씩 읽힐 수 있다). 사용량은 역할 프로그램이 이 값과 상관없이 제 고정 상한(`src/reader/limits.ts`의 `READER_LIMITS.tokens`)으로 판정한다 | 차트(격리 읽기를 켜는 값) | 위와 같음(기한의 7분 조건은 빼고). 역할의 고정 상한보다 작아도 91 |
 | `OLIVE_PULL_REVIEW_ASSIGN_DEADLINE_MS` | 공개 PR 리뷰의 배정 시각부터 실행의 기한까지(ms). 권하는 값은 `1320000`(22분)이다. 20분(`1200000`)보다 커야 한다: 역할이 내놓은 상한(`src/reviewer/pull-limits.ts`의 `PULL_LIMITS`)이다. 이 시간 동안 다른 작업자도 기다린다 | 차트(공개 PR 리뷰를 켜는 값) | 공개 PR 리뷰 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 20분 이하이거나, 진단이 꺼져 있으면 91 |
-| `OLIVE_PULL_REVIEW_RUN_TOKENS` | 공개 PR 리뷰 실행 하나의 예산(토큰). 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(공개 PR 리뷰를 켜는 값) | 위와 같음(기한의 20분 조건은 빼고) |
+| `OLIVE_PULL_REVIEW_RUN_TOKENS` | 공개 PR 리뷰 실행 하나의 예산(토큰). `100000` 이상이어야 한다: 가장 큰 리뷰 한 번의 어림 68,000에 여유를 둔 값(`src/supervisor/runtime/review-assign.ts`의 `REVIEW_RUN_TOKENS_MIN`)이다. 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(공개 PR 리뷰를 켜는 값) | 위와 같음(기한의 20분 조건은 빼고). `100000`보다 작아도 91 |
 
 서명 키는 경로만 환경에서 읽고 PEM 값은 감독에만 붙인 Secret 파일에서 읽는다(아래 "공개 저장소"). 실제 현관의 키 둘도 같다: 환경은 파일 경로만 주고, 키 내용은 기록·오류 글에 싣지 않는다.
 
@@ -990,7 +990,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 시험 클러스터의 시험 작업 하나가 배정까지 갈 수 있게, 배정 정책의 빈 칸 셋(실행 계획·요청 한도·배정 전 사실)을 시험 값에서만 채운다(O-D). 코드는 `src/supervisor/runtime/test-assign.ts`, 실행 계획·요청 한도를 넣는 곳은 진입점(`settingsFromEnv`), 사실 공급자를 고르는 곳은 조립(`boot.ts`, 설정 `testAssign`)이다.
 
 - **켜기:** `OLIVE_TEST_JOBS=on`일 때만이다(시험 현관 대역의 켜짐과 따로 본다). **운영 값(없음·빈 값·`off`)에서는 바뀐 것이 없다:** 실행 계획 없음, 요청 한도 `{ admin: 0, alert: 0 }`(배정 박자가 `policy_rejected`), 배정 전 사실은 모두 모름. 기동 기록 `test_assign mode=off|on plans=<수> requestBudget=admin:<수>,alert:<수>`에 남는다(`test/entrypoints.test.ts`).
-- **T1 역할은 진단(`diagnosis`)이다.** D-118의 고정 프로그램(모델 없음)을 돌린다. 고정 계정의 방식이 구독 하나라(`OLIVE_ACCOUNT_NAME`, D-126) 구독을 받는 역할이어야 하고(`roles/policy.ts`에서 진단·작성 둘), 진단은 작성 역할(`code_author`)이 아니다. 실행 계획은 이 역할 하나뿐이다. 다른 역할의 부탁은 고정 T1 부탁이 아니라서 그보다 앞의 배정 전 사실에서 멈춘다: 앞 실행 사실이 `true`면 `refused`/`prior_run_end_unconfirmed`, `false`면 다섯 이름, 실행·점유 읽기 실패면 여섯 이름의 `evidence_missing`으로 보류된다.
+- **T1 역할은 진단(`diagnosis`)이다.** D-118의 고정 프로그램(모델 없음)을 돌린다. 고정 계정의 방식이 구독 하나라(`OLIVE_ACCOUNT_NAME`, D-126) 구독을 받는 역할이어야 하고(`roles/policy.ts`의 방식 목록), 진단은 작성 역할(`code_author`)이 아니다. 실행 계획은 이 역할 하나뿐이다. 다른 역할의 부탁은 고정 T1 부탁이 아니라서 그보다 앞의 배정 전 사실에서 멈춘다: 앞 실행 사실이 `true`면 `refused`/`prior_run_end_unconfirmed`, `false`면 다섯 이름, 실행·점유 읽기 실패면 여섯 이름의 `evidence_missing`으로 보류된다.
 - **시험 숫자(T1 실측 뒤 조정):** 한 자리(`TEST_ASSIGN_NUMBERS`)에서만 정한다.
 
 | 값 | 시험 숫자 | 까닭과 함정 |
@@ -1063,9 +1063,9 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 자체 리뷰 배정
 
-작성이 낸 변경을 작성과 다른 모델이 한 번 보게 맡긴다. 같은 회사의 모델이라 같은 실수를 함께 놓칠 수 있다. **기본은 꺼짐이고, 지금은 켜도 접수가 `account_not_allowed`로 끝난다:** 리뷰어의 자격을 정하지 않았다. 켜고 끄는 차례, 거절의 뜻, 진단이 기다리는 시간은 `src/supervisor/runtime/review-assign.md`에 있다.
+작성이 낸 변경을 작성과 다른 모델이 한 번 보게 맡긴다. 같은 회사의 모델이라 같은 실수를 함께 놓칠 수 있다. **기본은 꺼짐이다.** 구독 자격으로만 돈다. 켜고 끄는 차례, 거절의 뜻, 진단이 기다리는 시간은 `src/supervisor/runtime/review-assign.md`에 있다.
 
-- **켜기:** 작성이 켜진 감독에 환경 `OLIVE_REVIEW_*` 둘을 넣는다. `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표가 정한 대상 `reviewer`가 없으면 91이다.
+- **켜기:** 작성이 켜진 감독에 환경 `OLIVE_REVIEW_*` 둘을 넣는다. `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표가 정한 대상 `reviewer`가 없으면 91이다. 등록표에 그 대상의 활성 리뷰 실행기가 없으면 감독은 뜨고 리뷰만 꺼진다(기록 `review_tools`의 `reviewExecutors`가 0).
 - **켜거나 끄기 전에:** **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다.
 - **초안 PR의 부탁:** 이 스위치가 켜진 감독만 게시 도구 `request_publication`으로 변경을 낸다(기록 `publication_tool`). 본체는 다섯째 인자를 `publish`로 바꿔야 부른다. 검증과 리뷰의 통과가 같은 묶음에 있는 변경만 나간다(`src/supervisor/frontdoor/publication-tool.md`).
 - **끄는 차례:** 본체 init의 다섯째 인자를 `author`로 → 감독의 `OLIVE_REVIEW_*`(이미지는 그대로) → 관리 명령 `status`의 `queued`가 `0`인지, `holds`의 `runs`와 `slotHolds`에 `executor/pr_review/`로 시작하는 `executorId`가 없는지 확인(`truncated`가 `false`일 때만 믿는다) → 등록표의 리뷰 줄과 리뷰 실행기 → 감독 이미지. `queued`가 양수면 되돌리지 않고 0을 기다린다. 예외 하나는 `src/supervisor/runtime/review-assign.md` "끄기"에 있다. **함정:** 이 확인 없이 감독 이미지를 되돌리면, 시작하지 않은 리뷰가 작업자 자리를 묶어 진단이 멈춘다. `holds`에는 시작하지 않은 리뷰가 보이지 않는다.
@@ -1085,7 +1085,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 공개 PR 리뷰 배정
 
-공개 PR 하나의 두 커밋을 고정해 리뷰 작업자에게 맡기고 판정과 수만 받는다. 지적은 본체를 거치지 않고 현관의 게시 후보로만 나간다. **기본은 꺼짐이고 아직 켜지 않는다:** 역할 표가 리뷰의 자격 방식을 비워 두어, 켜도 부탁이 `account_not_allowed`로 끝난다. 부탁의 꼴, 결과, 켜고 끄는 차례는 `src/supervisor/runtime/pull-assign.md`에 있다.
+공개 PR 하나의 두 커밋을 고정해 리뷰 작업자에게 맡기고 판정과 수만 받는다. 지적은 본체를 거치지 않고 현관의 게시 후보로만 나간다. **기본은 꺼짐이다.** 구독 자격으로만 돈다. 부탁의 꼴, 결과, 켜고 끄는 차례는 `src/supervisor/runtime/pull-assign.md`에 있다.
 
 - **켜는 값:** 진단이 켜진 감독에 환경 `OLIVE_PULL_REVIEW_*` 둘을 넣는다. 작성과 자체 리뷰는 꺼져 있어도 된다. `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 대상 `reviewer`가 없으면 91이다. 등록표에 그 대상의 활성 리뷰 실행기가 없으면 감독은 뜨고 PR 리뷰만 꺼진다.
 - **관리자의 말에 PR이 적혀 있어야 맡긴다:** 링크(`https://github.com/<소유 계정>/<저장소>/pull/<번호>`)나 `<소유 계정>/<저장소>#<번호>` 하나다. 번호만 말하거나, 다른 PR이거나, 번호 뒤에 다른 숫자가 이어지면 감독이 `pull_not_named`로 거절하고 본체가 되묻는다.
@@ -1094,7 +1094,6 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **켜거나 끄기 전에:** 새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다. **끄거나 감독 이미지를 바꿀 때는 이미 낸 리뷰가 현관에서 `posted`나 `not_posted`로 확정될 때까지도 기다린다:** 그 전에 끄면 그 리뷰는 PR에 달리지 않는다.
 - **끄는 차례:** 본체 init의 인자 `pull-review` → 감독의 `OLIVE_PULL_REVIEW_*`(이미지는 그대로) → 관리 명령 `runs`에 `pr_review`의 `queued`가 0건이고 `holds`의 `runs`와 `slotHolds`에 `executor/pr_review/`로 시작하는 `executorId`가 없는지 확인(둘 다 `truncated`가 `false`일 때만 믿는다) → 감독 이미지. 자체 리뷰를 켠 채 이것만 끌 때는 앞의 둘까지다. **함정:** 두 명령은 자체 리뷰의 줄과 구별하지 않는다.
 - **기록:** `pull_review_assign`(숫자), `pull_review_tools`(`linked`: PR 리뷰의 부탁을 이었는가. `reviewExecutors`: 대상 `reviewer`의 활성 리뷰 실행기 수), `pull_pin`(PR을 고정하지 못했을 때의 `kind`와 `why`. `not_named`는 관리자가 말한 PR과 인자가 다른 것이고 `why`가 없다. 저장소와 번호는 남기지 않는다).
-- **남은 일:** 리뷰의 자격 방식을 정하는 것(`src/supervisor/roles/policy.ts`).
 - **종단 시험:** `test/e2e/pull-review-roundtrip.test.ts`.
 
 ### 감독 관리 통로

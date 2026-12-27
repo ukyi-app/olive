@@ -359,6 +359,7 @@ describe("환경 값", () => {
     };
     expect(reviewOf()).toEqual({ assignDeadlineMs: 1_500_000, runTokens: 300_000 });
     expect(reviewOf({ OLIVE_REVIEW_ASSIGN_DEADLINE_MS: "", OLIVE_REVIEW_RUN_TOKENS: "" })).toBeNull();
+    expect(reviewOf({ OLIVE_REVIEW_RUN_TOKENS: "99999" })).toEqual(["OLIVE_REVIEW_RUN_TOKENS", "invalid"]);
     expect(reviewOf({ [DEADLINE]: "", [TOKENS]: "" })).toEqual([DEADLINE, "missing"]);
     expect(reviewOf({ OLIVE_PROFILE_REVISIONS: diagnosis.OLIVE_PROFILE_REVISIONS! })).toEqual(["OLIVE_PROFILE_REVISIONS", "invalid"]);
     expect(reviewOf({ OLIVE_TARGETS: diagnosis.OLIVE_TARGETS! })).toEqual(["OLIVE_TARGETS", "invalid"]);

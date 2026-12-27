@@ -20,11 +20,15 @@ export const REVIEW_ENV = ["OLIVE_REVIEW_ASSIGN_DEADLINE_MS", "OLIVE_REVIEW_RUN_
 export type ReviewSettings = AuthorSettings;
 // 묶음 1분, 원본 2분, 리뷰 15분과 시작 대기, 보고의 여유. 이보다 짧으면 끝까지 간 리뷰의 결과를 실행기가 버린다.
 export const REVIEW_DEADLINE_MIN_MS = 20 * 60_000;
+// 자체 리뷰와 공개 PR 리뷰가 함께 쓰는 예산의 하한. 역할은 이 예산을 받지 않고 제 상한(src/reviewer/claude.ts의 REVIEW_LIMITS)까지 쓴다. 그보다 작게
+// 예약하면 장부의 합이 실제로 쓸 수 있는 양보다 적다. 수의 근거는 review-assign.md "예산"이다.
+export const REVIEW_RUN_TOKENS_MIN = 100_000;
 
+const deadlineFits = (ms: number): boolean => Number.isSafeInteger(ms) && ms > REVIEW_DEADLINE_MIN_MS;
+export const reviewTokensFit = (tokens: number): boolean => Number.isSafeInteger(tokens) && tokens >= REVIEW_RUN_TOKENS_MIN;
 // adminTokens는 리뷰를 더하기 전의 관리자 요청 한도다.
-export const reviewSettingsFit = ({ assignDeadlineMs, runTokens }: ReviewSettings, adminTokens: number): boolean =>
-  Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs > REVIEW_DEADLINE_MIN_MS && Number.isSafeInteger(runTokens) && runTokens > 0 && Number.isSafeInteger(adminTokens + runTokens);
-export const reviewFromEnv = (env: Readonly<Record<string, string | undefined>>) => pairFromEnv(REVIEW_ENV, env, (value) => reviewSettingsFit(value, 0));
+export const reviewSettingsFit = ({ assignDeadlineMs, runTokens }: ReviewSettings, adminTokens: number): boolean => deadlineFits(assignDeadlineMs) && reviewTokensFit(runTokens) && Number.isSafeInteger(adminTokens + runTokens);
+export const reviewFromEnv = (env: Readonly<Record<string, string | undefined>>) => pairFromEnv(REVIEW_ENV, env, ({ assignDeadlineMs }) => deadlineFits(assignDeadlineMs), REVIEW_RUN_TOKENS_MIN);
 
 // 작성까지 채운 정책에 리뷰의 실행 계획을 더한다. 한도에는 리뷰 하나만큼만 더한다: 다시 맡길 수 있는 리뷰(not_started)는 장부가 예산을 잡지 않는다. 실행 줄의 snapshot digest는 리뷰마다 다른 묶음의 지문이라 배정 전 사실이 낸다.
 export function withReview(base: AssignLoopPolicy, { assignDeadlineMs, runTokens }: ReviewSettings): AssignLoopPolicy {

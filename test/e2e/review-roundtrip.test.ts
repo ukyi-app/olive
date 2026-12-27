@@ -1,6 +1,5 @@
 // 자체 리뷰 부탁 한 바퀴의 종단 시험: 작성이 낸 변경을 같은 입력의 start_worker {role, ref}로 맡긴다 → 접수, 배정, 묶음을 붙인 시작 → 실제 리뷰 실행기(상호 TLS)가
-// 질문, 묶음, 자격을 받아 띄움 → worker_result의 판정. 가짜는 author-roundtrip.test.ts와 같고 리뷰 프로그램(fake-review.ts)을 더한다. 역할 표가 비워 둔 방식은
-// 이 시험의 조립에서만 연다. 통과한 변경의 게시(request_publication)도 여기서 본다: 두 영수증을 만드는 길이 같다.
+// 질문, 묶음, 자격을 받아 띄움 → worker_result의 판정. 가짜는 author-roundtrip.test.ts와 같고 리뷰 프로그램(fake-review.ts)을 더한다. 통과한 변경의 게시(request_publication)도 여기서 본다: 두 영수증을 만드는 길이 같다.
 import { afterEach, expect, test } from "bun:test";
 import { gitTreeSha } from "../../src/author/git-object.ts";
 import { TARGETS } from "../../src/author/request.ts";
@@ -20,7 +19,8 @@ const ASK_REVIEW = ["start_worker", { role: "pr_review", ref: "$ref" }];
 const RESULT = ["worker_result", { ref: "$ref" }, ["result_not_ready", "result_cleanup_pending"]];
 const SAY = ["request_reply", { text: "답: $said" }];
 
-async function scene(admitted: boolean, { reviews = true, changes }: { readonly reviews?: boolean; readonly changes?: "publish" } = {}) {
+// reviews: on은 환경과 실행기가 다 있는 감독, registered는 실행기만 등록되고 환경이 없는 감독, none은 둘 다 없는 감독이다.
+async function scene({ reviews = "on", changes }: { readonly reviews?: "on" | "registered" | "none"; readonly changes?: "publish" } = {}) {
   const w = world(undefined, changes === undefined ? {} : { changes });
   w.repositories[SMOKE.repository] = PINNED;
   const storeId = await firstBoot(w);
@@ -28,7 +28,7 @@ async function scene(admitted: boolean, { reviews = true, changes }: { readonly 
   const row = (who: typeof author) => ({ storeId: who.store.storageId, publicKeyRaw: who.key.raw });
   const relay = proxy();
   const port = await relay.listening;
-  const sup = await supervisor(w, storeId, { settings: DIAGNOSIS, worker: row(diagnosis), author: { settings: AUTHOR, worker: row(author) }, ...(reviews ? { review: { settings: REVIEW, worker: row(reviewer), admitted } } : {}) });
+  const sup = await supervisor(w, storeId, { settings: DIAGNOSIS, worker: row(diagnosis), author: { settings: AUTHOR, worker: row(author) }, ...(reviews === "none" ? {} : { review: { ...(reviews === "on" ? { settings: REVIEW } : {}), worker: row(reviewer) } }) });
   relay.target.port = sup.port;
   const [writing, reviewing] = [workerExecutor(w, port, author, AUTHORING), workerExecutor(w, port, reviewer, REVIEWING)];
   bodyInit(w);
@@ -49,7 +49,7 @@ async function scene(admitted: boolean, { reviews = true, changes }: { readonly 
 }
 
 test("작성이 낸 묶음이 바이트까지 그대로 리뷰어에게 가고, 그 묶음의 판정과 지적의 수만 돌아온다. 한도로 끝난 리뷰도 다음 부탁의 자리를 막지 않는다", async () => {
-  const s = await scene(true, { changes: "publish" });
+  const s = await scene({ changes: "publish" });
   const reads = s.sup.credentialReads.length;
   const input = await s.sup.front.submit([ask("README의 인사말을 고친다"), RESULT, ASK_REVIEW, RESULT, SAY]);
   expect(await s.said(input.jobId)).toBe("답: ok");
@@ -74,18 +74,35 @@ test("작성이 낸 묶음이 바이트까지 그대로 리뷰어에게 가고, 
   expect(s.runs().filter((run) => run.role === "pr_review").map((run) => run.state)).toEqual(["finalized", "finalized"]);
 }, 120_000);
 
-test("역할 표가 방식을 비워 둔 지금은 켜도 접수가 거절하고 리뷰 실행을 만들지 않는다", async () => {
-  const s = await scene(false, { changes: "publish" });
-  const input = await s.sup.front.submit([ask("README의 인사말을 고친다"), RESULT, ASK_REVIEW, SAY]);
-  expect(await s.said(input.jobId)).toBe("답: account_not_allowed");
-  expect([s.runs().map((run) => run.role).filter((role) => role === "pr_review"), s.sup.ledger.listWaitingToolRequests(), s.reviewing.launcher.spawned]).toEqual([[], { known: true, value: [] }, 0]);
-}, 120_000);
+test("환경이 없는 감독은 리뷰 실행기가 등록돼 있어도 답의 바이트, 장부의 줄, 현관에 보내는 종류가 리뷰를 모르는 감독과 같다", async () => {
+  const seen = [];
+  for (const reviews of ["none", "registered"] as const) {
+    const s = await scene({ reviews, changes: "publish" });
+    const input = await s.sup.front.submit([ask("통과할 인사말"), RESULT, ASK_REVIEW, PUBLISH, SAY]);
+    await s.said(input.jobId);
+    const [, ...asked] = modelResults(s.w).filter((r) => r.name === "start_worker" || r.name === "request_publication").map((r) => r.answer!.result!.content[0]!.text);
+    expect([reviews, asked]).toEqual([reviews, [
+      '{"outcome":"refused","tool":"start_worker","reason":"unknown_field","field":"ref"}',
+      '{"outcome":"refused","tool":"request_publication","reason":"unknown_tool","field":null}',
+    ]]);
+    const [run, ...others] = s.runs().filter(({ role }) => role !== null);
+    expect([reviews, others, s.sup.ledger.listWaitingToolRequests(), s.reviewing.launcher.spawned]).toEqual([reviews, [], { known: true, value: [] }, 0]);
+    seen.push({
+      run: [run!.role, run!.budgetLeft, run!.deadlineAt! - run!.createdAt],
+      sent: [...new Set(s.sup.front.received.all().map((e) => e.header.action))].sort(),
+      logged: [...new Set(s.sup.log.all().map((e) => e.event))].filter((event) => /review|pull|publication|bundle/.test(event)),
+    });
+    await cleanUp();
+  }
+  expect(seen[1]).toEqual(seen[0]!);
+  expect(seen[1]!.logged).toEqual([]);
+}, 240_000);
 
 const PUBLISH = ["request_publication", { ref: "$first" }];
 const linked = (s: Awaited<ReturnType<typeof scene>>) => s.sup.log.all().filter((e) => e.event === "publication_tool").map((e) => e.fields);
 
 test("두 영수증이 같은 묶음에 있는 변경만 후보 하나로 나가고, 같은 부름을 다시 해도 하나다. 리뷰가 없거나 통과가 아니거나 다른 묶음의 것이거나 검증이 없으면 까닭만 돌아온다", async () => {
-  const s = await scene(true, { changes: "publish" });
+  const s = await scene({ changes: "publish" });
   expect(linked(s)).toEqual([{ linked: true }]);
   const refused = async (calls: unknown[][]) => {
     const input = await s.sup.front.submit([...calls, SAY]);
@@ -110,15 +127,8 @@ test("두 영수증이 같은 묶음에 있는 변경만 후보 하나로 나가
   expect(Buffer.compare(await s.sup.front.bytesIn(s.published()[0]!), bundle)).toBe(0);
 }, 180_000);
 
-test("자체 리뷰를 켜지 않은 감독은 게시 도구를 모르는 도구로 거절하고 후보를 내지 않는다", async () => {
-  const s = await scene(false, { reviews: false, changes: "publish" });
-  const input = await s.sup.front.submit([ask("통과할 인사말"), RESULT, PUBLISH, SAY]);
-  await s.said(input.jobId);
-  expect([linked(s), s.published(), s.answers("request_publication")]).toEqual([[], [], [expect.objectContaining({ reason: "unknown_tool" })]]);
-}, 120_000);
-
 test("감독만 켜고 본체를 켜지 않으면 자체 리뷰의 부탁과 게시 도구를 연결기가 거절하고 리뷰 실행이 생기지 않는다", async () => {
-  const s = await scene(true);
+  const s = await scene();
   const input = await s.sup.front.submit([ask("통과할 인사말"), RESULT, ASK_REVIEW, PUBLISH, SAY]);
   await s.said(input.jobId);
   const errors = (name: string) => modelResults(s.w).filter((r) => r.name === name).map((r) => r.answer?.error?.message);
