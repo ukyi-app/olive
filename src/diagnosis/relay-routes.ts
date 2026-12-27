@@ -134,7 +134,9 @@ export const ROUTE_NAMES = Object.keys(ROUTES) as RouteName[];
 export const familyOf = (name: RouteName): Family => ROUTES[name].family;
 // Claude Code가 MCP 도구에 붙이는 이름.
 export const modelToolName = (name: string): string => `mcp__${SERVER_NAME}__${name}`;
-export const MODEL_TOOLS: readonly string[] = ROUTE_NAMES.map(modelToolName);
+// 중계를 부르지 않는 도구 하나의 이름. 도구는 causes.ts에 있다.
+export const CAUSES_TOOL_NAME = "note_causes";
+export const MODEL_TOOLS: readonly string[] = [...ROUTE_NAMES, CAUSES_TOOL_NAME].map(modelToolName);
 
 export const TOOLS = ROUTE_NAMES.map((name) => {
   const route: Route = ROUTES[name];
@@ -398,10 +400,14 @@ export interface Material {
   readonly window: RelayQuery["window"];
   // 온전한 답인데 0건이다.
   readonly empty?: true;
+  // 답의 일부만 왔고 온 것에는 항목이 하나도 없다. 나머지에 있을 수 있어 0건은 아니다.
+  readonly blank?: true;
   // 잘린 로그 답이 새 줄부터 온 것이다. 어느 쪽인지 모르면 비운다.
   readonly newest?: true;
   // 줄인 모드의 답이다: 앱과 사람이 쓴 글을 빼고 왔다. 뺀 것이 하나도 없어도 붙는다.
   readonly withheld?: true;
+  // 맞는 로그 줄이 하나 이상이다. 파이프가 있으면 항목이 줄인지 셈의 결과인지 모르므로 비운다.
+  readonly counted?: true;
 }
 
 // JSON에서 이 글자들은 문자열 안에만 온다. 글자째 이스케이프해도 뜻이 같다.
@@ -443,7 +449,9 @@ export function toMaterial({ body, text }: { readonly body: Json; readonly text:
   const empty = rows !== null && (rows.every((row) => isObject(row) && row.total === 0) || countsNothing(params.query ?? "", rows));
   const newest = rows !== null && isObject(body.truncated) && isNewestFirst(params.query ?? "", body.truncated.reason, rows);
   const withheld = isObject(body.withheld);
-  const made = (json: string, partial: boolean, next: string | null): ReturnType<typeof toMaterial> => ({ ok: true, material: { text: json, partial, next, window, ...(empty && !partial ? { empty } : {}), ...(newest ? { newest } : {}), ...(withheld ? { withheld } : {}) } });
+  // fields는 로그의 답에만 있다. 따옴표 속의 |도 파이프로 본다.
+  const counted = rows !== null && !empty && rows.every((row) => isObject(row) && isObject(row.fields)) && !(params.query ?? "|").includes("|");
+  const made = (json: string, partial: boolean, next: string | null): ReturnType<typeof toMaterial> => ({ ok: true, material: { text: json, partial, next, window, ...(empty ? (partial ? { blank: true } : { empty }) : {}), ...(newest ? { newest } : {}), ...(withheld ? { withheld } : {}), ...(counted ? { counted } : {}) } });
   const tooLarge = { ok: false, code: "answer_too_large" } as const;
   const window = isObject(body.window) && instant(body.window.start) && instant(body.window.end) ? { start: body.window.start, end: body.window.end } : null;
   const partial = body.complete !== true;

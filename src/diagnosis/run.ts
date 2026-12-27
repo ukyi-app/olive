@@ -3,11 +3,12 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Result } from "../contract/v1/index.ts";
+import { type Causes, causesFrom } from "./causes.ts";
 import { type ClaudePlan, questionInput, startModel } from "./claude.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { buildResult } from "./memo.ts";
 import { ModelStream } from "./model-stream.ts";
-import { readQueries, type QueryRecord, writeState } from "./shared.ts";
+import { readCauses, readQueries, type QueryRecord, writeState } from "./shared.ts";
 
 export interface DiagnosisOptions {
   readonly question: string;
@@ -99,8 +100,11 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
   }
 
   let queries: QueryRecord[] = [];
+  // 조회 기록을 읽지 못하면 원인도 싣지 않는다: 배제나 추정을 받치는 조회가 있는지 알 수 없다.
+  let causes: Causes | null = null;
   try {
     queries = readQueries(runDir);
+    causes = causesFrom(readCauses(runDir))?.causes ?? null;
   } catch {
     // 기록을 읽지 못해도 모델의 글은 낸다. 본 곳은 "없음"이 되고 요약 앞에 보지 못했다고 붙는다.
   }
@@ -109,8 +113,9 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
   const stop = stream.halt ?? (hardStop ? "time" : null) ?? stream.reason(exit) ?? refused ?? (stream.message === 0 && !unread ? "model_unavailable" : null);
   // 이 프로그램이 끝낸 모델의 끝은 계정의 실패가 아니다.
   const failure = stream.halt !== null || hardStop || options.signal.aborted ? null : stream.verdict(exit);
-  const complete = ok && !unread && stream.halt === null && stream.settled && stream.ended && stream.memo.trim() !== "";
+  const { text, ended, dropped } = stream.written;
+  const complete = ok && !unread && stream.halt === null && stream.settled && ended && text.trim() !== "";
   // 추가 과금으로 돈 답은 싣지 않는다. 조회 기록은 연결기가 적은 것이라 남긴다.
-  const text = stream.halt === "usage_credits" ? "" : stream.memo;
-  return buildResult({ text, queries, stop, complete, unread, dropped: stream.dropped, otherModel: stream.otherModel, failure, forbidden: [options.token], limits });
+  const barred = stream.halt === "usage_credits";
+  return buildResult({ text: barred ? "" : text, causes: barred ? null : causes, queries, stop, complete, unread, dropped, otherModel: stream.otherModel, failure, forbidden: [options.token], limits });
 }

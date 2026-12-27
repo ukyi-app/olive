@@ -6,6 +6,7 @@ import { isKoreanProse } from "../secret-scan/headers.ts";
 import { MARK, withoutMarks } from "../secret-scan/mark.ts";
 import { residue, scanSpans, scanText, type Span, withoutInvisible } from "../secret-scan/scan.ts";
 import type { Verdict } from "../supervisor/accounts/judge.ts";
+import { CAUSE_LABELS, CAUSES, type Causes, excludedFrom, isUnbacked } from "./causes.ts";
 import { FAILURE_LABEL, failureItem } from "./failure.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { finishedOf, LOG_TEXT_WITHHELD, meaningOf } from "./relay-routes.ts";
@@ -106,6 +107,8 @@ export function parseMemo(text: string, clean: (line: string) => string = (line)
 export interface MemoInput {
   readonly text: string;
   readonly queries: readonly QueryRecord[];
+  // 모델이 도구로 고른 원인.
+  readonly causes?: Causes | null;
   // 조회를 닫거나 모델을 끝낸 까닭.
   readonly stop: Stop | null;
   // 모델이 스스로 글을 마쳤다.
@@ -289,6 +292,9 @@ export function finishedByModel({ role, items }: Pick<Result, "role" | "items">)
   return role === "diagnosis" && !has(STOPPED) && !has(FAILURE_LABEL) && [MEMO_LABELS.observed, MEMO_LABELS.guess, MEMO_LABELS.next].some(has);
 }
 
+// 추정이 없다고 적은 줄.
+const isNone = (text: string): boolean => /^(?:해당\s*)?없(?:음|다|습니다)\.?$/.test(text.trim());
+
 const withoutLabel = (text: string) => text.slice(text.indexOf(": ") + 2);
 
 const sizeOf = (value: unknown) => Buffer.byteLength(canonicalJson(value));
@@ -446,6 +452,22 @@ export function buildResult(input: MemoInput): Result {
     // 표시를 떼면 가린 값의 이름(password=)이 뒤의 글을 값으로 삼으므로, 꼴로 찾는 검사에는 표시를 남긴다.
     return carries(by("model")) || carries(by("queries")) || carries(by("model", "queries")) || scanText(by("model", "queries", "mark").join("\n")).verdict === "blocked";
   };
+  const { causes } = input;
+  const guesses = (cleaned?.guess ?? []).filter((line) => !isNone(plain(line))).length;
+  const seenIn = (families: readonly Family[]) => FAMILIES.filter((family) => families.includes(family)).map((family) => FAMILY[family]).join(", ");
+  const item = (kind: Item["kind"], label: string, text: string): Item => ({ kind, line: codeLine(`${label}: ${text}`) });
+  // 모델이 도구로 고른 원인. 글은 모두 코드가 정한 것이라 비밀 검사를 거치지 않는다.
+  const added: readonly Item[] = causes == null ? [] : [
+    ...(guesses > 0 && isUnbacked(causes, queries) ? [item("risk", MEMO_LABELS.unseen, `${guesses > 1 ? "첫 " : ""}추정을 뒷받침하는 조회를 확인하지 못했다.`)] : []),
+    ...[...excludedFrom(causes, queries)].map(([cause, families]) => item("finding", CAUSE_LABELS.excluded, `${CAUSES[cause]} (${seenIn(families)}로 확인)`)),
+    ...[...new Set(causes.alternatives)].map((cause) => item("question", CAUSE_LABELS.left, CAUSES[cause])),
+  ];
+  // 다 지은 메모의 끝에 남는 자리만큼만 붙인다. 다른 줄은 바꾸지 않는다. 모델의 글을 뺀 메모에는 붙이지 않는다: 알림이 가리키는 추정이 없다.
+  const withCauses = (draft: Draft): Draft =>
+    added.reduce((out, one) => {
+      const next = { ...out, items: [...out.items, one] };
+      return next.items.length > contract.RESULT_MAX_ITEMS || sizeOf(resultOf(next)) > contract.RESULT_MAX_BYTES ? out : next;
+    }, draft);
   for (const parts of [{ use: true, named: true }, { use: true, named: false }, { use: false, named: true }]) {
     if (parts.use && exposed) continue;
     // 이은 자리의 구분 글자(" / ", "; ")가 끼면 쪼갠 토큰이 숨으므로 잇기 전의 줄로도 본다.
@@ -456,7 +478,7 @@ export function buildResult(input: MemoInput): Result {
     for (const [itemMax, summaryMax] of [[contract.RESULT_ITEM_MAX_CHARS, 1_200], [350, 900], [240, 700], [SHORTEST_ITEM, 500]] as const) {
       const draft = trimmed(compose(parts, itemMax, summaryMax));
       const result = resultOf(draft);
-      if (sizeOf(result) <= contract.RESULT_MAX_BYTES && !leaks(draft)) return result;
+      if (sizeOf(result) <= contract.RESULT_MAX_BYTES && !leaks(draft)) return parts.use ? resultOf(withCauses(draft)) : result;
     }
   }
   return resultOf(compose({ use: false, named: false }, contract.RESULT_ITEM_MAX_CHARS, contract.RESULT_SUMMARY_MAX_CHARS));

@@ -244,6 +244,7 @@ async function recorded(calls: readonly (readonly [name: string, args: Json])[],
     },
     state: () => ({ message: 1, calls: ["t"], used: 1_000, context: 1_000, closed: null, closesAt: 1, limits: LIMITS }),
     record: (entry) => void records.push(entry),
+    keep: () => {},
     write: () => {},
     sleep: async () => {},
     now: () => 0,
@@ -276,7 +277,7 @@ async function connected(mode: Pick<Success, "withheld">): Promise<Receipt[]> {
     ],
     (_, index) => answers[index]!,
   );
-  return receiptsFrom(records.map((entry, index) => ({ ...entry, id: `Q${index + 1}` })));
+  return receiptsFrom(records);
 }
 const BEST: GradeClaim = { evidence: ["Q1", "Q2"], excluded: [{ cause: "노드의 메모리 부족", refs: ["Q3"] }], alternatives: [] };
 

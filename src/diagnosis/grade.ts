@@ -84,7 +84,7 @@ interface Facts {
 }
 
 // 0건이라고 확인된 답만 뺀다. 몇 건인지 모르는 답은 그럴듯까지는 받친다.
-const shows = (receipt: Receipt | undefined): receipt is Receipt => receipt?.answered === true && receipt.items !== 0;
+export const shows = (receipt: Receipt | undefined): receipt is Receipt => receipt?.answered === true && receipt.items !== 0;
 
 function independent({ source: a }: Receipt, { source: b }: Receipt): boolean {
   if (a === null || b === null || !CHECKS.source.ok(a) || !CHECKS.source.ok(b)) return false;
@@ -174,8 +174,7 @@ export function readClaim(value: unknown): GradeClaim | null {
 }
 
 // 조회 기록에 연결기가 더해야 할 칸. checked는 중계의 답에서 코드가 읽은 것만 담는다. 없으면 모름이다.
-// id는 기록을 쓰는 쪽이 붙여야 한다: 읽는 쪽은 깨진 줄을 버리므로 줄 번호로 매기면 뒤의 참조가 다른 조회를 가리킨다.
-export type GradedQuery = QueryRecord & { readonly id: string; readonly checked?: Partial<Pick<Checked, "items" | "span" | "source" | "fullText">> };
+export type GradedQuery = QueryRecord & { readonly checked?: Partial<Pick<Checked, "items" | "span" | "source" | "fullText">> };
 
 const kubeSource = (target: string): Source | null => {
   const found = kubeSourceOf(target);
@@ -187,12 +186,12 @@ const kubeSource = (target: string): Source | null => {
 export function receiptsFrom(queries: readonly GradedQuery[]): Receipt[] {
   const finished = finishedOf(queries);
   return queries.map((query) => {
-    const { id, family, target, outcome, empty, withheld, checked } = query;
+    const { id, family, target, outcome, empty, blank, withheld, checked } = query;
     const absent = outcome === "absent";
     return {
       id,
       answered: absent || outcome === "ok" || outcome === "partial",
-      items: absent || empty === true ? 0 : (checked?.items ?? null),
+      items: absent || empty === true || blank === true ? 0 : (checked?.items ?? null),
       span: checked?.span ?? null,
       // 로그와 지표의 질의는 모델의 글이라 무엇의 자료인지 말해 주지 않는다.
       source: family === "kube" ? kubeSource(target) : (checked?.source ?? null),

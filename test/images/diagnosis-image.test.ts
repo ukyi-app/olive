@@ -72,7 +72,7 @@ test("진단 이미지: 저장소에서 옮기는 파일이 모두 있다", asyn
   expect(sources).toContain("config/diagnosis/managed-settings.json");
 });
 
-test("진단 관리 설정: 허락하는 것은 조회 도구뿐이고, 막는 목록은 본체와 같고, 훅이 없다", async () => {
+test("진단 관리 설정: 허락하는 것은 조회 도구와 원인을 넘기는 도구뿐이고, 막는 목록은 본체와 같고, 훅이 없다", async () => {
   const settings = JSON.parse(await readText("config/diagnosis/managed-settings.json"));
   const body = JSON.parse(await readText("config/claude/managed-settings.json"));
   expect(settings.permissions).toEqual({ ...body.permissions, allow: [...MODEL_TOOLS] });

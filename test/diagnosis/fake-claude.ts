@@ -1,13 +1,13 @@
 // 시험용 가짜 Claude Code. 받은 --mcp-config대로 연결기를 실제로 띄우고, 정해 둔 대본대로 stream-json을 낸다.
 // 줄의 꼴과 차례(message_start의 입력 토큰, 자리만 채운 assistant의 출력, message_delta의 실제 출력, 부름의 _meta)는 Claude Code 2.1.358의 실행에서 옮겼다.
 // 인자: <대본 JSON 파일> <기록 파일> <Claude Code의 인자…>
-import { appendFileSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MODEL } from "../../src/diagnosis/limits.ts";
 
 export type Step =
-  // 조회 도구를 부르는 응답 하나. times번 되풀이하고, untilClosed면 연결기가 닫았다고 할 때까지 되풀이한다.
-  | { readonly ask: readonly { readonly tool: string; readonly args: object }[]; readonly input?: number; readonly output?: number; readonly times?: number; readonly untilClosed?: true; readonly pauseMs?: number }
+  // 도구를 부르는 응답 하나. first는 같은 응답에서 부름보다 먼저 쓴 글이다. times번 되풀이하고, untilClosed면 연결기가 닫았다고 할 때까지 되풀이한다.
+  | { readonly ask: readonly { readonly tool: string; readonly args: object }[]; readonly first?: string; readonly input?: number; readonly output?: number; readonly times?: number; readonly untilClosed?: true; readonly pauseMs?: number }
   // 글을 쓰는 응답 하나. open이면 응답을 끝내지 않는다. stop은 응답이 끝난 까닭이다(비우면 end_turn).
   | { readonly say: string; readonly input?: number; readonly output?: number; readonly open?: true; readonly stop?: string }
   // 스트림에 시작이 없는 응답(진행 중에 토큰을 셀 수 없는 꼴).
@@ -18,6 +18,8 @@ export type Step =
   | { readonly emit: readonly object[] }
   // 프로그램이 상태 파일을 쓰지 못하게 하거나(true) 되돌린다.
   | { readonly blockState: boolean }
+  // 프로그램과 연결기가 주고받는 폴더의 파일을 이 글로 바꾼다. null이면 폴더를 두어 읽지도 쓰지도 못하게 한다.
+  | { readonly put: string; readonly text: string | null }
   | { readonly hang: "polite" | "stubborn" }
   // 표준 출력을 쥔 자식을 남긴다.
   | { readonly orphanMs: number }
@@ -103,6 +105,11 @@ if (import.meta.main) {
     if ("ask" in step) {
       for (let round = 0, closed = false; round < (step.untilClosed ? 1_000 : (step.times ?? 1)) && !(step.untilClosed && closed); round += 1) {
         const id = begin(step.input ?? 100);
+        if (step.first !== undefined) {
+          stream({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+          stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: step.first } });
+          stream({ type: "content_block_stop", index: 0 });
+        }
         const asked = step.ask.map(({ tool, args }, index) => {
           const callId = `toolu_${++calls}`;
           stream({ type: "content_block_start", index, content_block: { type: "tool_use", id: callId, name: `mcp__${server}__${tool}`, input: {} } });
@@ -143,6 +150,11 @@ if (import.meta.main) {
       const next = join(launch.args[0]!, "state.json.next");
       if (step.blockState) mkdirSync(next);
       else rmdirSync(next);
+    } else if ("put" in step) {
+      const path = join(launch.args[0]!, step.put);
+      rmSync(path, { recursive: true, force: true });
+      if (step.text === null) mkdirSync(path);
+      else writeFileSync(path, step.text);
     } else if ("hang" in step) {
       if (step.hang === "stubborn") process.on("SIGTERM", () => {});
       await new Promise(() => setInterval(() => {}, 1_000));

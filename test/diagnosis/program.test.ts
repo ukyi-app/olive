@@ -6,12 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseResult, type Result } from "../../src/contract/v1/result.ts";
 import { failureOf } from "../../src/diagnosis/failure.ts";
+import { finishedByModel } from "../../src/diagnosis/memo.ts";
 import { LIMITS, type Limits, MODEL } from "../../src/diagnosis/limits.ts";
 import { diagnose } from "../../src/diagnosis/run.ts";
 import { type AuditLine, startRelay } from "../../src/observation/relay.ts";
 import { root } from "../files.ts";
 import { type FakeApi, json, startFakeApi } from "../observation/fake-api.ts";
-import { type FakeVmauth, hits, lines, startFakeVmauth } from "../observation/fake-vmauth.ts";
+import { type FakeVmauth, hits, lines, startFakeVmauth, vector } from "../observation/fake-vmauth.ts";
 import * as plants from "../secret-scan/plants.ts";
 import { CREDITS_OFF, CREDITS_ON, limitEvent } from "../claude/limit-infos.ts";
 import type { Note, Script, Step } from "./fake-claude.ts";
@@ -145,10 +146,10 @@ test("진입점: 질문을 조회와 메모로 바꿔 계약 v1의 결과 하나
   for (const [place, text] of Object.entries(places)) expect([place, text.includes(TOKEN)]).toEqual([place, false]);
 }, 30_000);
 
-test("모델이 쓸 수 있는 도구는 조회 도구 다섯뿐이다: 실행 인자와 실제로 광고된 목록", async () => {
+test("모델이 쓸 수 있는 도구는 조회 도구 다섯과 원인을 넘기는 도구 하나뿐이다: 실행 인자와 실제로 광고된 목록", async () => {
   const s = await stage([{ say: MEMO }]);
   await s.run();
-  const names = ["kube_get", "logs_hits", "logs_query", "metrics_query", "metrics_query_range"].map((name) => `mcp__observation__${name}`);
+  const names = ["kube_get", "logs_hits", "logs_query", "metrics_query", "metrics_query_range", "note_causes"].map((name) => `mcp__observation__${name}`);
   const notes = s.notes();
   expect([...notes.find((note) => note.kind === "tools")!.names].sort()).toEqual(names);
   const { argv } = notes.find((note) => note.kind === "start")!;
@@ -192,6 +193,94 @@ test("줄인 모드의 중계: 모델은 표시와 건수로만 답하고, 표�
   // 표시의 뜻은 두 모드가 함께 쓰는 지시문에 있다.
   expect(s.notes().find((note) => note.kind === "start")!.argv.join("\n")).toContain("보여 주지 않은 것이지 없는 것이 아니다");
 }, 30_000);
+
+const HITS = { tool: "logs_hits", args: { query: '{app="web"} error' } };
+const UP = { tool: "metrics_query", args: { query: "up" } };
+const noted = (args: object, more: Omit<Extract<Step, { ask: unknown }>, "ask"> = {}): Step => ({ ask: [{ tool: "note_causes", args }], ...more });
+const CAUSES = { evidence: ["Q9"], excluded: [{ cause: "image", refs: ["Q1"] }, { cause: "app", refs: ["Q2"] }, { cause: "load", refs: ["Q3", "Q1"] }], alternatives: ["config"] };
+const NOTICE = "못 본 것: 추정을 뒷받침하는 조회를 확인하지 못했다.";
+const ADDED = [NOTICE, "배제: 이미지 문제 (Kubernetes 상태로 확인)", "배제: 부하 증가 (Kubernetes 상태, 지표로 확인)", "남은 원인: 설정 오류"];
+
+test("원인을 넘기는 도구: 넘긴 칸이 실제 조회 기록과 맞을 때만 메모의 끝에 실리고, 실패해도 메모는 부르지 않은 것과 같다", async () => {
+  const run = async (steps: readonly Step[], freeText = false) => {
+    const vmauth = startFakeVmauth();
+    cleanups.push(() => vmauth.close());
+    // Q2의 건수는 0이고, Q3은 줄인 모드의 지표다.
+    vmauth.answer = ({ path }) => (path.includes("logsql") ? hits() : vector({ metric: { __name__: "up", pod: "web-0" }, value: [1_767_323_045, "1"] }));
+    const s = await stage([{ ask: [PODS] }, { ask: [HITS] }, { ask: [UP] }, ...steps], {}, vmauth, freeText);
+    // 중계가 조회한 시각은 실행마다 다르다.
+    const result = JSON.parse(JSON.stringify(accepted(await s.run())).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "때")) as Result;
+    expect([s.notes().filter(({ kind }) => kind === "start").length, finishedByModel(result)]).toEqual([1, true]);
+    expect(s.answers().slice(0, 3).map(({ text, isError }) => [text.split("\n").at(-1), isError, text.includes('"withheld":')])).toEqual([1, 2, 3].map((at) => [`조회 번호: Q${at}`, false, !freeText]));
+    return { ...result, answers: s.answers().slice(3) };
+  };
+  const { answers: _, ...plain } = await run([{ say: MEMO }]);
+  const lines = async (...steps: Step[]) => texts(await run(steps));
+  expect(await lines(noted(CAUSES), { say: MEMO })).toEqual([...texts(plain), ...ADDED]);
+  // 앞의 것 대신 마지막 것을 쓰고, 꼴이 틀린 것은 앞의 것을 지우지 않는다.
+  expect(await lines(noted({ ...CAUSES, alternatives: ["node"] }), noted(CAUSES), noted({}), { say: MEMO })).toEqual([...texts(plain), ...ADDED]);
+  // 메모를 먼저 쓰고 부른 뒤 다시 쓰지 않아도 그 메모가 남는다.
+  expect(await lines(noted(CAUSES, { first: MEMO }), { say: "메모를 마쳤다." })).toEqual([...texts(plain), ...ADDED]);
+  for (const steps of [
+    [noted({ ...CAUSES, alternatives: "config" }), { say: MEMO }],
+    [{ put: "causes.json.next", text: null }, noted(CAUSES), { say: MEMO }],
+    [noted(CAUSES), { put: "causes.json", text: "{" }, { say: MEMO }],
+    [noted(CAUSES), { put: "causes.json", text: '{"evidence":[]}' }, { say: MEMO }],
+    [noted(CAUSES), { put: "causes.json", text: null }, { say: MEMO }],
+  ] satisfies Step[][]) {
+    const { answers, ...result } = await run(steps);
+    expect([steps, result, answers.length]).toEqual([steps, plain, 1]);
+  }
+  // 조회 기록을 읽지 못하면 배제를 받칠 조회를 모른다.
+  const lost = await run([noted(CAUSES), { put: "queries.jsonl", text: null }, { say: MEMO }]);
+  expect([lost.summary.endsWith(plain.summary), all(lost).includes("배제"), all(lost).includes("남은 원인"), all(lost).includes("뒷받침")]).toEqual([true, false, false, false]);
+  // 추가 과금으로 돈 모델이 넘긴 원인은 그 메모와 함께 버린다.
+  const paid = await stage([{ ask: [PODS] }, noted(CAUSES), { say: MEMO }, { emit: [limitEvent(CREDITS_ON[0]![1])] }], {}, undefined, false);
+  expect(all(accepted(await paid.run()))).not.toMatch(/배제|남은 원인|뒷받침/);
+  // 글을 준 중계에서도 같다: 새 줄에는 모델이 쓴 글이 없다.
+  const { answers: __, ...open } = await run([{ say: MEMO }], true);
+  expect(texts(await run([noted(CAUSES), { say: MEMO }], true))).toEqual([...texts(open), ...ADDED]);
+}, 60_000);
+
+test("원인을 넘기는 도구: 상한 바로 앞에서 불러도 메모를 잃지 않는다. 헛부름 하나와 같은 몫을 쓴다", async () => {
+  const input = 15_000;
+  const tokens = await stage([{ ask: [PODS], untilClosed: true, input }, { say: MEMO, input }], {}, undefined, false);
+  await tokens.run();
+  const times = tokens.api.requests.length;
+  // 토큰: 마지막으로 답을 받은 조회 바로 뒤. 출력: 메모와 응답 하나의 몫만 남은 때. 시간: 조회를 닫는 때를 지나며.
+  const cases: readonly (readonly [string, readonly Step[], Partial<Limits>])[] = [
+    ["토큰", [{ ask: [PODS], times, input }, noted(CAUSES, { input, output: 600 }), { say: MEMO, input, output: 1_000 }], {}],
+    ["출력", [{ ask: [PODS], times: 3, output: 2_000 }, noted(CAUSES, { output: 2_000 }), { say: MEMO, output: 3_000 }], {}],
+    ["시간", [{ ask: [PODS], pauseMs: 1_200 }, noted(CAUSES, { pauseMs: 600 }), { say: MEMO }], { totalMs: 11_500, memoMs: 8_000, finishMs: 2_000 }],
+  ];
+  for (const [name, steps, limits] of cases) {
+    const s = await stage(steps, {}, undefined, false);
+    const result = accepted(await s.run(limits));
+    expect([name, finishedByModel(result), result.summary, texts(result, "next_step"), all(result).includes("멈춘 까닭"), texts(result).includes(ADDED[1]!)]).toEqual([name, true, "web-0이 메모리 상한에 닿아 되풀이해 죽는다.", ["다음: 메모리 상한을 올릴지 정한다."], false, true]);
+  }
+  // 닫힌 뒤 곧바로 메모를 쓴 실행과 응답의 수가 같다.
+  expect([times + 2, (times + 2) * input < 200_000]).toEqual([tokens.answers().length + 1, true]);
+}, 60_000);
+
+test("원인을 넘기는 도구: 조회를 닫은 뒤에 불러도 메모가 온전히 나간다", async () => {
+  const repeats = (input: number): readonly Step[] => [{ ask: [PODS], untilClosed: true, input }, noted(CAUSES, { input, output: 600 }), { say: MEMO, input, output: 1_000 }];
+  // 문맥의 크기에 따라 닫히는 자리와 상한 사이가 다르다. 두 번 읽는 셈이면 17,000에서 넘친다.
+  // 출력은 헛부름 2,000, 원인 600, 메모 1,000을 더해도 12,000 안이다. 시간은 닫힌 뒤의 8초 안이다.
+  const cases: readonly (readonly [string, readonly Step[], Partial<Limits>])[] = [
+    ["토큰 상한", repeats(15_000), {}],
+    ["토큰 상한", repeats(17_000), {}],
+    ["출력 토큰 상한", [{ ask: [PODS], untilClosed: true, output: 2_000 }, noted(CAUSES, { output: 600 }), { say: MEMO, output: 1_000 }], {}],
+    ["시간 상한", [{ ask: [PODS], untilClosed: true, pauseMs: 100 }, noted(CAUSES, { pauseMs: 300 }), { say: MEMO }], { totalMs: 11_500, memoMs: 8_000, finishMs: 2_000 }],
+  ];
+  for (const [name, steps, limits] of cases) {
+    const s = await stage(steps, {}, undefined, false);
+    const result = accepted(await s.run(limits));
+    const lines = texts(result);
+    expect([name, result.summary, lines.filter((text) => /^(관찰|추정|다음):/.test(text)).length, lines.includes(ADDED[1]!)]).toEqual([name, "web-0이 메모리 상한에 닿아 되풀이해 죽는다.", 3, true]);
+    // 멈춘 까닭은 조회를 닫은 상한 하나뿐이고, 메모를 끝내지 못했다는 말이 없다.
+    expect([name, ...lines.filter((text) => text.startsWith("멈춘 까닭:"))]).toEqual([name, expect.stringMatching(new RegExp(`^멈춘 까닭: ${name}\\([^)]*\\)이 가까워 조회를 멈췄다\\.$`))]);
+  }
+}, 60_000);
 
 test("조회 도구 밖의 도구가 하나라도 광고되면 묻기 전에 멈추고 메모로 알린다", async () => {
   const s = await stage([{ ask: [PODS] }, { say: MEMO }], { extraTools: ["Bash"] });

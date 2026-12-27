@@ -92,10 +92,11 @@ function world(max?: number) {
 // ---- 무엇을 담는가 ----
 
 test("진단이 만드는 모든 줄 가운데 조회문이 든 줄은 빼고, 못 본 것이 있었다는 사실은 남긴다", () => {
-  const query = (over: Partial<QueryRecord> = {}): QueryRecord => ({ family: "logs", target: '{app="결제"}', window: null, outcome: "ok", code: null, next: null, cursor: null, ...over });
+  const query = (over: Partial<QueryRecord> = {}): QueryRecord => ({ id: "Q1", family: "logs", target: '{app="결제"}', window: null, outcome: "ok", code: null, next: null, cursor: null, ...over });
   const full = buildResult({
     text: "요약: 끝\n관찰: 하나\n추정: 둘\n못 본 것: 셋\n다음: 넷",
-    queries: [query(), query({ outcome: "partial", next: "c1", target: '{app="고객"}' }), query({ family: "metrics", outcome: "failed", code: "no_answer" })],
+    queries: [query({ counted: true, withheld: true }), query({ id: "Q2", outcome: "partial", next: "c1", target: '{app="고객"}', withheld: true }), query({ id: "Q3", family: "metrics", outcome: "failed", code: "no_answer" })],
+    causes: { evidence: ["Q3"], excluded: [{ cause: "node", refs: ["Q1"] }], alternatives: ["app"] },
     stop: "queries",
     complete: true,
     forbidden: [],
@@ -107,6 +108,7 @@ test("진단이 만드는 모든 줄 가운데 조회문이 든 줄은 빼고, �
   expect(JSON.stringify(made.memo)).not.toContain("app=");
   // 뺀 것은 "본 곳" 하나이고 나머지 줄은 차례까지 그대로다.
   expect(made.memo.items.map(({ text }) => text)).toEqual(full.items.map(({ text }) => text).filter((text) => !text.startsWith("본 곳: ")).map((text) => text.replace(/일부만 봤다: .*$/, "일부만 봤다")));
+  expect(made.memo.items.map(({ text }) => text)).toEqual(expect.arrayContaining(["배제: 노드 문제 (로그로 확인)", "남은 원인: 앱 자체의 오류", "못 본 것: 추정을 뒷받침하는 조회를 확인하지 못했다."]));
   expect(made.memo.items.some(({ text }) => text === "못 본 것: 조회 1번은 답의 일부만 봤다")).toBe(true);
 });
 

@@ -4,7 +4,7 @@ import { isAbsolute } from "node:path";
 import { createConnector } from "../diagnosis/connector.ts";
 import { fetchRelay } from "../diagnosis/relay-client.ts";
 import { relayUrlFrom } from "../diagnosis/settings.ts";
-import { appendQuery, readState } from "../diagnosis/shared.ts";
+import { appendQuery, readState, writeCauses } from "../diagnosis/shared.ts";
 
 // 중계가 API 서버를 기다리는 상한보다 길어야 중계가 낸 실패의 이름을 받는다.
 const RELAY_TIMEOUT_MS = 20_000;
@@ -21,6 +21,7 @@ async function main(): Promise<void> {
     ask: (target, maxBytes) => fetchRelay(relayUrl, target, maxBytes, RELAY_TIMEOUT_MS),
     state: () => readState(dir),
     record: (entry) => appendQuery(dir, entry),
+    keep: (causes) => writeCauses(dir, causes),
     write: (line) => void process.stdout.write(`${line}\n`),
     sleep: (ms) => Bun.sleep(ms),
     now: Date.now,
