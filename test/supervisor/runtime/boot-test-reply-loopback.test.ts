@@ -2,21 +2,25 @@
 // 실제 상호 TLS로 가짜 현관이 붙는다. 가짜 현관은 계약의 공개 면(FRONTDOOR_CONTRACT.seal, 바이트 틀, assembleCandidate)만 쓴다.
 // 새 admin 입력 하나 → 바로 답 queued → 링크 밖 처리 루프의 고정 답 하나 → 현관의 후보 조회로 같은 37바이트 조립을 보고, 같은 입력의
 // 재전달·다른 출처·재시작(같은 job_id로만 묻고 다시 냄)·시험 허용을 끈 재시작(새 시험 출력 0)에서 파일·낸 출력·싣기 수를 대조한다.
+// 쓸 계정이 없는 동안의 고정 안내도 같은 조립으로 본다(맨 아래).
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, type KeyObject, randomBytes, randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
 import * as tls from "node:tls";
+import { sealEnvelope } from "../../../src/contract/v1/index.ts";
 import { assembleCandidate, type CandidateChunkReply, type Envelope, FRONTDOOR_CONTRACT } from "../../../src/contract/v2/index.ts";
 import { openLedger } from "../../../src/ledger/index.ts";
 import { liveFrontDoorFrom } from "../../../src/main/supervisor.ts";
 import { frontDoorOriginOf } from "../../../src/supervisor/frontdoor/effects.ts";
-import { bootSupervisor, type LogFields, SUPERVISOR_EXIT, type SupervisorDeps } from "../../../src/supervisor/runtime/boot.ts";
+import { bootSupervisor, type LogFields, SUPERVISOR_EXIT, type SupervisorDeps, type SupervisorSettings } from "../../../src/supervisor/runtime/boot.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { startConnectionServer } from "../../../src/supervisor/transport/server.ts";
 import { createFrameDecoder, encodeFrame } from "../../../src/transport/framing.ts";
-import { makePki, SUPERVISOR_DNS } from "../../transport/certs.ts";
-import { baseSettings, type Captured, capturingMakers, FILES, installedLedger, loopbackTime, registryDoc, resultDir } from "./boot-world.ts";
+import { createTlsClient } from "../../../src/transport/tls-client.ts";
+import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../../transport/certs.ts";
+import { digest, id, must, ready, worker } from "../../ledger/helpers.ts";
+import { baseSettings, type Captured, capturingMakers, executorKey, FILES, installedLedger, loopbackTime, registryDoc, resultDir, SESSION_TARGET } from "./boot-world.ts";
 
 const HOST = "127.0.0.1";
 const NAMESPACE = "olive-frontdoor";
@@ -80,7 +84,7 @@ function world() {
 type World = ReturnType<typeof world>;
 
 // 감독 하나를 띄우고 가짜 현관이 붙어 인사·복원(정지 기록 세대 3)까지 마친다.
-async function session(w: World, testReply: boolean) {
+async function session(w: World, testReply: boolean, over: { settings?: Partial<SupervisorSettings>; files?: [string, Uint8Array][]; bodyKey?: KeyObject } = {}) {
   const keyFiles = new Map([
     ["/k/front-door.pub", pem.pub(w.front)],
     ["/k/supervisor-v2.key", pem.priv(w.v2)],
@@ -97,12 +101,13 @@ async function session(w: World, testReply: boolean) {
     [FILES.trustBundle, new TextEncoder().encode(w.pki.ca.pem)],
     [FILES.signingKey, new TextEncoder().encode(pem.priv(w.v1))],
     [FILES.registry, registryDoc()],
+    ...(over.files ?? []),
   ]);
   const base = baseSettings(w.path, w.results, {
     otherPeers: ["front-door"],
     timing: { beatEveryMs: 20, beatWaitMs: 5_000, restoreStepWaitMs: 7_000, startupWaitMs: 10_000, stopWaitMs: 10_000 },
   });
-  const settings = { ...base, assign: { ...base.assign, originOf: frontDoorOriginOf }, ...(testReply ? { testReply: true } : {}) };
+  const settings = { ...base, assign: { ...base.assign, originOf: frontDoorOriginOf }, ...(testReply ? { testReply: true } : {}), ...over.settings };
   const log = queue<{ event: string; fields: LogFields }>();
   const captured: Captured = { pumps: 0, delivers: 0 };
   const time = loopbackTime();
@@ -175,9 +180,34 @@ async function session(w: World, testReply: boolean) {
   await received.next((e) => e.header.action === "handshake_reply", "인사의 답");
   const lookup = await received.next((e) => e.header.action === "stop_record_lookup", "정지 기록 조회");
   put("stop_record", { in_reply_to: lookup.header.request_id, record: { state: "recorded", generation: 3, stopped: false } });
+  const body = over.bodyKey === undefined ? null : (await log.next((e) => e.event === "restore_step" && e.fields.step === 1, "복원 1단계"), await attachBody(w, port, over.bodyKey));
   const step5 = await log.next((e) => e.event === "restore_step" && e.fields.step === 5, "복원 5단계");
   expect(step5.fields).toMatchObject({ intakeMayOpen: true });
-  return { put, received, statusOf, answerOutput, log, stop, ended, running };
+  return { put, received, statusOf, answerOutput, log, stop, ended, running, body };
+}
+
+// 세션 실행기의 시험 클라이언트. 인사까지 마친다. 등록된 세션 실행기가 붙어야 감독이 복원을 마친다.
+async function attachBody(w: World, port: number, key: KeyObject) {
+  const leaf = w.pki.executor({ uris: [`spiffe://olive.internal/ns/${SESSION_TARGET.namespace}/executor/${SESSION_TARGET.target}`] });
+  const client = createTlsClient({ address: HOST, port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: { certificatePem: leaf.pem, privateKeyPem: leaf.keyPem, trustBundlePem: w.pki.ca.pem }, now: Date.now });
+  cleanup.push(() => client.close());
+  const { socket } = await client.connect();
+  socket.on("error", () => {});
+  const decoder = createFrameDecoder();
+  const envelopes = queue<{ header: { action: string } }>();
+  socket.on("data", (chunk: Buffer) => {
+    for (const decoded of decoder.push(new Uint8Array(chunk)).envelopes) envelopes.push(decoded.value as { header: { action: string } });
+  });
+  const put = (action: string, stopGeneration: number, body: unknown) => {
+    const header = { sender: "executor/session/0/store-a", recipient: "supervisor", action, request_id: randomUUID(), stop_generation: stopGeneration, run_generation: 0, issued_at: Date.now(), nonce: randomBytes(16).toString("hex"), body };
+    const encoded = encodeFrame(new TextEncoder().encode(JSON.stringify(sealEnvelope(header as never, key))));
+    if (!encoded.ok) throw new Error(encoded.reason);
+    socket.write(encoded.frame);
+  };
+  put("stop_sync_request", 0, { challenge: randomBytes(16).toString("hex") });
+  await envelopes.next((e) => e.header.action === "stop_sync_reply", "정지 맞춤 답");
+  put("hello", 3, { profile_revision: "profile-1", policy_revision: POLICY, runs: [], unacked_ids: [] });
+  return { close: () => client.close() };
 }
 
 const adminInput = (source = "admin") => ({
@@ -315,4 +345,95 @@ test("재시작: 열린 표식은 같은 job_id로만 다시 묻고 현관이 �
   await third.stop();
   expect(counts(w.path)).toEqual({ marks: 1, outputs: 1, replies: 1 });
   expect(filesIn(w.results)).toBe(1);
+}, 60_000);
+
+const HOUR = 3_600_000;
+const ACCOUNTS = ["acct-a", "acct-b"] as const;
+const DOC = {
+  schema: "olive-account-registry/v1",
+  creditsEnabled: false,
+  accounts: ACCOUNTS.map((name) => ({ name, enabled: true, methods: ["subscription"] })),
+  orders: { orchestrator: { subscriptions: ACCOUNTS }, diagnosis: { credits: [], subscriptions: ACCOUNTS } },
+};
+// 본체의 세션 실행기가 있는 감독. switching이면 본체의 계정을 고른다.
+const withBody = (w: World, switching: boolean): Parameters<typeof session>[2] => {
+  const base = baseSettings(w.path, w.results);
+  const key = executorKey();
+  return {
+    bodyKey: key.privateKey,
+    files: [
+      [FILES.registry, registryDoc([{ publicKeyRaw: key.raw, slot: "session" }])],
+      ["/m/account-registry.json", new TextEncoder().encode(JSON.stringify(DOC))],
+    ],
+    settings: {
+      registry: { ...base.registry, targets: [...base.registry.targets, SESSION_TARGET] },
+      credentials: { ...base.credentials, revisionOf: () => "rev-1" },
+      assign: { ...base.assign, accounts: [{ account: "acct-a", method: "subscription" }], originOf: frontDoorOriginOf },
+      accountRegistryFile: "/m/account-registry.json",
+      accountRecord: true,
+      ...(switching ? { accountSwitching: true } : {}),
+    },
+  };
+};
+// 감독이 뜨기 전의 장부에 두 계정의 한도를 적는다.
+function limitBoth(path: string, at: number, recheckAt: number): void {
+  const opened = openLedger(path, { clock: () => at, mode: "reopen" });
+  if (!opened.ok) throw new Error(opened.reason);
+  const ledger = ready(opened.ledger);
+  for (const account of ACCOUNTS) {
+    const { run } = must(ledger.admitRun(worker({ credential: { account, method: "subscription", revision: "rev-1", digest: digest("rev-1") }, now: at, deadlineAt: at + HOUR })));
+    must(ledger.recordAccountFailure({ runId: run.runId, cause: "usage_limit_reached", block: { state: "limited", recheckAt }, failedAt: at, now: at }));
+    must(ledger.recordStopInstruction({ runId: run.runId, requestId: id(), action: "task_cancel", stopGeneration: 0, now: at }));
+  }
+  ledger.close();
+}
+const pendingIn = (path: string) => {
+  const opened = openLedger(path, { clock: Date.now, mode: "reopen" });
+  if (!opened.ok) throw new Error(opened.reason);
+  const read = opened.ledger.queueView();
+  opened.ledger.close();
+  if (!read.known) throw new Error(read.reason);
+  return read.value.inputs.pending.map((row) => row.requestId);
+};
+
+test("쓸 계정이 없는 감독: 본체의 연결이 끊겨도 관리자의 말마다 안내가 하나 나가고 경보는 대기에 남는다. 다시 떠도 같은 작업만 묻는다. 계정을 고르지 않는 감독은 아무것도 내지 않는다", async () => {
+  const w = world();
+  limitBoth(w.path, Date.now(), Date.now() + 90 * 60_000);
+  const s = await session(w, false, withBody(w, true));
+  s.body!.close();
+  const [alert, word] = [adminInput("alert"), adminInput()];
+  for (const input of [alert, word]) expect(await s.statusOf("input_submit", input)).toEqual({ state: "confirmed", result: { outcome: "queued" } });
+  const out = await s.received.next((e) => e.header.action === "reply_candidate", "고정 안내");
+  expect(out.body).toMatchObject({ input_job_id: word.job_id, purpose: "answer", stop_generation: 3 });
+  const { candidate_digest: candidate, job_id: outputJobId } = out.body as { candidate_digest: string; job_id: string };
+  const ask = s.put("candidate_fetch", { candidate_digest: candidate, offset: 0 });
+  const chunk = await s.received.next((e) => e.header.action === "candidate_chunk" && (e.body as { in_reply_to?: unknown }).in_reply_to === ask.header.request_id, "후보 조각");
+  const assembled = assembleCandidate(candidate, [{ answered: true, reply: chunk.body as CandidateChunkReply }]);
+  expect(assembled.kind === "complete" ? (JSON.parse(new TextDecoder().decode(assembled.bytes)) as { text: string }).text : assembled.kind).toMatch(/^지금은 답할 수 없어요\. 모델 사용이 제한돼 있어요\. (\d+월 \d+일 )?\d\d:\d\d쯤 풀려요\. 이 말은 처리하지 않았으니 나중에 다시 보내 주세요\.$/);
+  // 바로 답을 주지 않고 끝낸다.
+  await settle(300);
+  await s.stop();
+  expect(outputsOf(s.received)).toHaveLength(1);
+  expect(pendingIn(w.path)).toEqual([alert.job_id]);
+
+  const again = await session(w, false, withBody(w, true));
+  const asked = await again.received.next((e) => e.header.action === "job_lookup", "다시 뜬 뒤 같은 작업 조회");
+  expect((asked.body as { job_id: string }).job_id).toBe(outputJobId);
+  again.put("job_status", { in_reply_to: asked.header.request_id, job_id: outputJobId, action: "reply_candidate", request_digest: (asked.body as { request_digest: string }).request_digest, status: { state: "confirmed", result: { outcome: "posted" } } });
+  const noted = await again.log.next((e) => e.event === "blocked_notice", "이어 묻기의 기록");
+  expect(noted.fields).toEqual({ step: "resume", outcome: "answered", reason: "confirmed" });
+  await settle(300);
+  await again.stop();
+  expect(outputsOf(again.received)).toEqual([]);
+
+  // 계정을 고르지 않는 감독은 새 말을 대기에 두기만 하고, 이미 안내한 말은 되살리지 않는다.
+  const off = await session(w, false, withBody(w, false));
+  const later = adminInput();
+  expect(await off.statusOf("input_submit", later)).toEqual({ state: "confirmed", result: { outcome: "queued" } });
+  await settle(300);
+  await off.stop();
+  expect(off.received.all().filter((e) => e.header.action === "reply_candidate" || e.header.action === "job_lookup")).toEqual([]);
+  expect(off.log.all().filter((e) => e.event === "blocked_notice")).toEqual([]);
+  expect([pendingIn(w.path), counts(w.path)]).toEqual([[alert.job_id, later.job_id], { marks: 0, outputs: 1, replies: 1 }]);
+  for (const each of [s, again, off]) expect(each.log.all().filter((e) => e.event === "fatal" || e.event === "shutdown_incomplete")).toEqual([]);
 }, 60_000);

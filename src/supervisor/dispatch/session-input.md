@@ -11,7 +11,7 @@
 3. **지금 세션.** 장부 `liveSession()`이 `null`이면 `no_live_session`(`session_stop`을 적은 실행 포함). 그 실행이 `running`이 아니면 `run_not_running`(접수만 된 `preparing`), 지정 실행기가 정책의 실행기가 아니면 `other_executor`. 봉투의 `run_id`와 머리 `run_generation`은 이 실행 줄의 것이다.
 4. **연결.** 서버의 `recognized(실행기)`가 없으면 `not_linked`.
 5. **한 번에 한 건.** 같은 실행에 답을 기다리는 전달이 있고, 같은 연결이고, 보낸 뒤 `INPUT_RECEIPT_WAIT_MS`(메타 수명 30,000 + 전달 상한 + 시계 차이) 안이면 `awaiting_receipt`. 연결이 바뀌었거나 그 시간이 지났으면 새 전달을 보낸다.
-6. **입력.** 장부 `queueView()`의 처리 위치 뒤 대기 입력(취소·만료 뺌) 맨 앞 하나. 없으면 `no_pending_input`. 그 입력이 이 감독에서 다시 보내지 않는 거절을 받았으면 `refused_hold`(뒤 입력으로 건너뛰지 않는다: 처리 위치는 최댓값이라 건너뛰면 앞 입력을 처리한 것으로 적는다). 그 입력이 같은 실행·같은 연결에서 `busy`를 받고 쉬는 중이면 `session_busy`(아래 "busy 뒤의 쉼"). 현관 원문 근거(`frontDoorInputSource`)가 없으면 `no_source`. 끝낼 세션이면 원문을 읽지 않고 보내지 않는다(아래 "잊은 말이 있는 세션").
+6. **입력.** 장부 `queueView()`의 처리 위치 뒤 대기 입력(취소·만료, 처리하지 않았다고 안내한 입력 뺌) 맨 앞 하나. 없으면 `no_pending_input`. 그 입력이 이 감독에서 다시 보내지 않는 거절을 받았으면 `refused_hold`(뒤 입력으로 건너뛰지 않는다: 처리 위치는 최댓값이라 건너뛰면 앞 입력을 처리한 것으로 적는다). 그 입력이 같은 실행·같은 연결에서 `busy`를 받고 쉬는 중이면 `session_busy`(아래 "busy 뒤의 쉼"). 현관 원문 근거(`frontDoorInputSource`)가 없으면 `no_source`. 끝낼 세션이면 원문을 읽지 않고 보내지 않는다(아래 "잊은 말이 있는 세션").
 7. **원문.** 원문 요청기(`frontdoor/sources.ts`)로 읽고(`await` 하나), 길이(1~65,536)와 SHA-256이 장부의 원문 digest와 같을 때만 쓴다(`value_mismatch`).
 8. **다시 보기.** `await` 뒤에 정지 세대·접수·지금 세션·실행 상태·끝낼 세션인지·연결을 다시 본다. 쓰기 직전의 `lastCheck`도 같은 함수이고, `finalCheck`는 시계로 봉투 시한과 입력 만료의 여유(전달 상한 + 시계 차이)를 본다.
 9. **보내기.** 메타 틀 다음에 값 틀을 같은 연결로 넘긴다. 메타의 `expires_at`은 장부의 원문 만료다. 메타를 넘긴 순간부터 답을 기다리는 전달이다. 값 틀을 넘기지 못하면 `value_not_sent`이고 실행기가 `value_missing`으로 답한다.

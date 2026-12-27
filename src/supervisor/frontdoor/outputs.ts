@@ -1,7 +1,7 @@
 // 감독의 출력 효과(답·카드·게시·진행 후보)를 현관에 내는 송신기. 출력을 부르는 생산자(도구 request_reply·request_approval·
 // request_publication과 진행 단계)는 O10이다(D-223): 이 모듈은 포트다. src/에서 송신기를 만드는 곳은 감독이 만든 답 글의 내부 연산
-// (reply-candidates.ts, D-233)과 게시 도구의 처리기(publication-tool.ts, 잇는 곳은 runtime/publication-tool-wiring.ts) 둘이고, 답 글의 내부 연산을 부르는 생산자는 시험 클러스터의 고정 답 도구(test-reply.ts)와 request_reply 처리기
-// 후보(reply-tool.ts) 둘이다. 처리기 후보는 잇기 조각(runtime/reply-tool-wiring.ts)만 만든다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
+// (reply-candidates.ts, D-233)과 게시 도구의 처리기(publication-tool.ts, 잇는 곳은 runtime/publication-tool-wiring.ts) 둘이고, 답 글의 내부 연산을 부르는 생산자는 시험 클러스터의 고정 답 도구(test-reply.ts), request_reply 처리기
+// 후보(reply-tool.ts), 쓸 계정이 없을 때의 고정 안내(blocked-notice.ts) 셋이다. 처리기 후보는 잇기 조각(runtime/reply-tool-wiring.ts)만 만든다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
 //
 // 내는 차례. 하나라도 막히면 싣지 않는다.
 // 1. 장부 묶음 쓰기(recordFrontDoorOutput, 쓰기 모드 start): 낸 효과 줄과 내용 줄(게시면 게시 연결까지)을 싣기 전에 한 트랜잭션으로 적는다.
@@ -328,7 +328,7 @@ export interface RetryNow {
   readonly executionGeneration: number | null;
 }
 
-// 같은 본문을 다시 내도 늘 같은 거절을 받는 결과(위 discard의 실패들). 시험 고정 답의 처리 루프(test-reply.ts)도 이 판정으로 표식을 끝낸다.
+// 같은 본문을 다시 내도 늘 같은 거절을 받는 결과(위 discard의 실패들). 시험 고정 답과 쓸 계정이 없을 때의 고정 안내도 이 판정으로 더 묻기를 끝낸다(reply-candidates.ts의 replyFinished).
 // reference_mismatch는 장부가 같은 입력에 늘 같은 거절을 낸다(src/ledger/ledger.md "자체 후보 등록").
 export function failsAgain(previous: OutputOutcome): boolean {
   if (previous.kind === "not_recorded") return previous.reason === "conflict" || previous.reason === "ledger_input" || previous.reason === "reference_mismatch";

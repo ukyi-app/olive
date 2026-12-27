@@ -109,6 +109,7 @@ export {
   type InstructionInput,
   type InstructionRebuild,
   type InstructionTimes,
+  isNoticeKey,
   type Ledger,
   type LiveSession,
   type LostRun,

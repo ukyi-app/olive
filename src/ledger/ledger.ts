@@ -811,6 +811,11 @@ export interface FrontDoorOutputInput {
 export const REPLY_PRODUCER_KINDS = ["test_reply", "tool"] as const;
 export type ReplyProducerKind = (typeof REPLY_PRODUCER_KINDS)[number];
 
+// 감독이 세션 없이 관리자의 말 하나에 낸 고정 안내의 등록인가(src/supervisor/frontdoor/blocked-notice.ts). 키가 그 입력의 job_id라 입력마다 하나이고, 이 등록이
+// 곧 그 말의 닫힘이다. 본체의 답은 제어가 호출마다 새로 뽑은 ID를 키로 써서 겹치지 않는다. NOTICE_REPLY는 같은 조건의 SQL이다.
+export const isNoticeKey = (producerKind: string, dedupeKey: string, inputJobId: string): boolean => producerKind === "tool" && dedupeKey === inputJobId;
+const NOTICE_REPLY = "c.producer_kind = 'tool' AND c.dedupe_key = c.input_job_id";
+
 // 자체 후보 등록의 칸. storedRef는 결과 보관소가 그 출력 job_id의 자리로 낸 참조(results/<UUID>), expiresAt은 등록 기한(입력의 원문 만료
 // 이하). producerKind·dedupeKey가 호출 키다(키는 UUID: 원문에서 온 자유 문자열을 받지 않는다).
 export interface FrontDoorSelfCandidateInput {
@@ -3246,20 +3251,49 @@ export class Ledger {
     return safe((this.#db.query("SELECT COALESCE(MAX(processed_seq), 0) AS n FROM sessions").get() as { n: number }).n, "processed_seq");
   }
 
-  // 재시작 뒤 새 세션이 이어받을 입력. 처리 위치 뒤의 입력을 순번대로 내고, 취소·만료는 따로 낸다(전하지 않는다).
+  // 재시작 뒤 새 세션이 이어받을 입력. 처리 위치 뒤의 입력을 순번대로 내고, 취소·만료는 따로 낸다(전하지 않는다). 처리하지 않았다고 이미 안내한 입력은 어느
+  // 쪽에도 내지 않는다. 이 조건을 안내를 켜는 값에 묶으면, 끈 뒤에 안내한 말이 되살아나 처리된다.
   #pendingInputs(now: number): PendingInputs {
     const processedSeq = this.#processedSeq();
     const rows = this.#db
-      .query(`SELECT request_id, seq, source_ref, source_expires_at, cancelled_at, ${this.#sourceDigestColumn ? "source_forgotten" : "0"} AS forgotten FROM inputs WHERE seq > ? ORDER BY seq`)
-      .all(processedSeq) as { request_id: string; seq: number; source_ref: string; source_expires_at: number; cancelled_at: number | null; forgotten: number }[];
+      .query(`SELECT request_id, seq, source_ref, source_expires_at, cancelled_at, ${this.#sourceDigestColumn ? "source_forgotten" : "0"} AS forgotten,
+                ${this.#replyCandidates ? `EXISTS (SELECT 1 FROM frontdoor_reply_candidates c WHERE ${NOTICE_REPLY} AND c.dedupe_key = inputs.request_id)` : "0"} AS noticed
+           FROM inputs WHERE seq > ? ORDER BY seq`)
+      .all(processedSeq) as { request_id: string; seq: number; source_ref: string; source_expires_at: number; cancelled_at: number | null; forgotten: number; noticed: number }[];
     const out: PendingInputs = { processedSeq, pending: [], cancelled: [], expired: [] };
     for (const row of rows) {
       if (row.cancelled_at !== null) out.cancelled.push(row.request_id);
       // 잊은 입력은 원문 조회의 근거가 없어 보낼 수 없다. 당겨진 만료로만 거르면 잊은 때보다 이른 시계로 다시 뜬 감독에서 맨 앞을 막는다.
       else if (row.source_expires_at <= now || row.forgotten !== 0) out.expired.push(row.request_id);
-      else out.pending.push({ requestId: row.request_id, seq: row.seq, sourceRef: { ref: row.source_ref, expiresAt: row.source_expires_at } });
+      else if (row.noticed === 0) out.pending.push({ requestId: row.request_id, seq: row.seq, sourceRef: { ref: row.source_ref, expiresAt: row.source_expires_at } });
     }
     return out;
+  }
+
+  // 고정 안내를 낼 수 있는 입력: 이 현관이 queued로 확정한, 출처가 admin인 대기 입력의 job_id를 순번대로 낸다. 판 17 전의 장부는 빈 목록이다.
+  // 실패해도 장부를 고장으로 표시하지 않는다. 시계가 무효면 clock_unavailable이다: 모든 기한이 지난 것으로 읽으면 기다리는 말이 없는 것처럼 보인다.
+  peekNoticeInputs(query: { sender: string }): Read<string[]> | { known: false; reason: "clock_unavailable" } {
+    const sender = oneOf(exact(query, ["sender"], "peekNoticeInputs").sender, FRONTDOOR_PARTIES, "sender");
+    if (this.#closed) return { known: false, reason: "closed" };
+    const at = this.#validClock();
+    if (at === null) return { known: false, reason: "clock_unavailable" };
+    return this.#peek(() => {
+      if (!this.#replyCandidates) return [];
+      const asked = this.#db.query(
+        `SELECT 1 AS x FROM frontdoor_received_jobs r JOIN inputs i ON i.request_id = r.job_id
+         WHERE r.sender = ? AND r.job_id = ? AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued' AND i.source = 'admin'`,
+      );
+      return this.#pendingInputs(at).pending.map((row) => row.requestId).filter((requestId) => asked.get(sender, requestId) !== null);
+    });
+  }
+
+  // 등록했고 지금도 낼 수 있는 고정 안내의 입력 job_id. 현관이 확정했는지는 장부에 없어 확정한 것도 든다. 실패와 시계는 peekNoticeInputs와 같다.
+  peekOpenNotices(query: { sender: string }): Read<string[]> | { known: false; reason: "clock_unavailable" } {
+    const sender = oneOf(exact(query, ["sender"], "peekOpenNotices").sender, FRONTDOOR_PARTIES, "sender");
+    if (this.#closed) return { known: false, reason: "closed" };
+    const at = this.#validClock();
+    if (at === null) return { known: false, reason: "clock_unavailable" };
+    return this.#peek(() => (this.#replyCandidates ? this.#selectOpenSelfCandidates(at, `c.recipient = ? AND ${NOTICE_REPLY}`, [sender]).map((row) => row.inputJobId) : []));
   }
 
   // ---- 작업 부탁(start_worker) ----
@@ -6432,7 +6466,7 @@ export class Ledger {
   // ---- 자체 후보(판 17) ----
 
   // 등록의 입력 대조(묶음 쓰기의 트랜잭션 안). 같은 현관이 queued로 확정한 입력이어야 하고 취소·잊음·만료가 없어야 한다. 대화 도구의 답 글은 같은
-  // 세션의 다른 말을 잊었어도 등록하지 않는다.
+  // 세션의 다른 말을 잊었어도 등록하지 않는다(#replyForgotten).
   #requireReplyInput(recipient: string, self: SelfCandidate, at: number): void {
     const row = this.#db
       .query(
@@ -6443,7 +6477,7 @@ export class Ledger {
     if (row === null) throw new Refuse("reference_mismatch");
     if (row.cancelled_at !== null) throw new Refuse("input_cancelled");
     if (row.source_forgotten !== 0 || row.source_expires_at <= at || self.expiresAt <= at) throw new Refuse("input_expired");
-    if (this.#replyForgotten()({ producer_kind: self.producerKind, input_job_id: self.inputJobId, seq: row.seq })) throw new Refuse("input_expired");
+    if (this.#replyForgotten()({ producer_kind: self.producerKind, dedupe_key: self.dedupeKey, input_job_id: self.inputJobId, seq: row.seq })) throw new Refuse("input_expired");
     if (self.expiresAt > row.source_expires_at) throw new Refuse("reference_mismatch");
     const taken = this.#db
       .query("SELECT 1 AS x FROM frontdoor_reply_candidates WHERE (producer_kind = ? AND dedupe_key = ?) OR stored_ref = ? LIMIT 1")
@@ -6451,10 +6485,11 @@ export class Ledger {
     if (taken !== null) throw new Refuse("reference_mismatch");
   }
 
-  // 답 글 하나가 같은 세션의 잊음으로 닫혔는가. 등록·조회·보존 목록이 이 판정 하나를 쓴다. 시험 고정 답은 글이 고정이라 세션의 말이 들지 않는다.
-  #replyForgotten(): (row: { producer_kind: string; input_job_id: string; seq: number }) => boolean {
+  // 답 글 하나가 같은 세션의 잊음으로 닫혔는가. 등록·조회·보존 목록이 이 판정 하나를 쓴다. 시험 고정 답과 고정 안내는 글이 고정이라 세션의 말이 들지
+  // 않는다. 안내를 여기서 닫으면, 마지막 세션에 잊은 말이 있을 때 그 뒤의 안내가 모두 막힌다: 대기 입력은 그 세션의 것으로 친다(#spansOf).
+  #replyForgotten(): (row: { producer_kind: string; dedupe_key: string; input_job_id: string; seq: number }) => boolean {
     const beside = this.#forgottenBeside();
-    return (row) => row.producer_kind === "tool" && beside(row.input_job_id, row.seq);
+    return (row) => row.producer_kind === "tool" && !isNoticeKey(row.producer_kind, row.dedupe_key, row.input_job_id) && beside(row.input_job_id, row.seq);
   }
 
   #replyCandidate(where: string, ...params: string[]): FrontDoorReplyCandidate | null {
@@ -6551,7 +6586,7 @@ export class Ledger {
   #selectOpenSelfCandidates(at: number, where: string, params: string[]): FrontDoorSelfCandidate[] {
     const rows = this.#db
       .query(
-        `SELECT c.stored_ref, c.job_id, c.input_job_id, c.producer_kind, i.seq, c.candidate_digest, s.request_digest, o.stop_generation, o.execution_generation,
+        `SELECT c.stored_ref, c.job_id, c.input_job_id, c.producer_kind, c.dedupe_key, i.seq, c.candidate_digest, s.request_digest, o.stop_generation, o.execution_generation,
                 MIN(c.expires_at, i.source_expires_at) AS closes_at
          FROM frontdoor_reply_candidates c
          JOIN frontdoor_sent_outputs o ON o.recipient = c.recipient AND o.job_id = c.job_id AND o.action = 'reply_candidate' AND o.candidate_digest = c.candidate_digest
@@ -6571,6 +6606,7 @@ export class Ledger {
       job_id: string;
       input_job_id: string;
       producer_kind: ReplyProducerKind;
+      dedupe_key: string;
       seq: number;
       candidate_digest: string;
       request_digest: string;
@@ -6692,13 +6728,13 @@ export class Ledger {
       (at) => {
         closeAll(at);
         const confirm = this.#db.query(
-          `SELECT c.producer_kind, c.input_job_id, i.seq,
+          `SELECT c.producer_kind, c.dedupe_key, c.input_job_id, i.seq,
                   (i.source_forgotten <> 0 OR EXISTS (SELECT 1 FROM frontdoor_reply_closures k WHERE k.recipient = c.recipient AND k.job_id = c.job_id)) AS closed
            FROM frontdoor_reply_candidates c JOIN inputs i ON i.request_id = c.input_job_id WHERE ${where}`,
         );
         const forgotten = this.#replyForgotten();
         return jobIds.filter((jobId) => {
-          const row = confirm.get(recipient, jobId) as { producer_kind: string; input_job_id: string; seq: number; closed: number } | null;
+          const row = confirm.get(recipient, jobId) as { producer_kind: string; dedupe_key: string; input_job_id: string; seq: number; closed: number } | null;
           return row !== null && (row.closed !== 0 || forgotten(row));
         });
       },
@@ -7068,11 +7104,11 @@ export class Ledger {
     if (!this.#replyCandidates) return [];
     const rows = this.#db
       .query(
-        `SELECT c.stored_ref, c.job_id, c.input_job_id, c.producer_kind, i.seq, MIN(c.expires_at, i.source_expires_at) AS closes_at,
+        `SELECT c.stored_ref, c.job_id, c.input_job_id, c.producer_kind, c.dedupe_key, i.seq, MIN(c.expires_at, i.source_expires_at) AS closes_at,
                 (i.source_forgotten <> 0 OR EXISTS (SELECT 1 FROM frontdoor_reply_closures k WHERE k.recipient = c.recipient AND k.job_id = c.job_id)) AS closed
          FROM frontdoor_reply_candidates c JOIN inputs i ON i.request_id = c.input_job_id ORDER BY c.recorded_at, c.job_id`,
       )
-      .all() as { stored_ref: string; job_id: string; input_job_id: string; producer_kind: string; seq: number; closes_at: number; closed: number }[];
+      .all() as { stored_ref: string; job_id: string; input_job_id: string; producer_kind: string; dedupe_key: string; seq: number; closes_at: number; closed: number }[];
     if (rows.length === 0) return [];
     const forgotten = this.#replyForgotten();
     return rows.map((row) => ({

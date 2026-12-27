@@ -317,22 +317,23 @@ describe("본체의 새 세션", () => {
     fails(ledger, account, block as AccountBlock, "rate_limit", failedAt);
   };
 
-  test("기다릴 때는 까닭과 함께 다시 볼 때를 낸다: 가장 이른 확인 때가 받은 시각에서 나왔을 때만이고, 짐작이면 없다", () => {
+  test("기다릴 때는 까닭과 함께 다시 볼 때를 낸다: 가장 이른 확인 때가 받은 시각에서 나왔을 때만이고, 짐작이면 없다. 시각으로 풀릴 계정이 하나도 없으면 잠김이라고 함께 낸다", () => {
     const lock = (ledger: Ledger, account: string) => fails(ledger, account, { state: "locked" }, "subscription_auth_failed");
     const known = (minutes: number) => (ledger: Ledger, account: string) => limit(ledger, account, NOW + minutes * MINUTE);
     const guess = (ledger: Ledger, account: string) => guessed(ledger, account, NOW);
-    const cases: [string, readonly ((ledger: Ledger, account: string) => void)[], number | null][] = [
+    const cases: [string, readonly ((ledger: Ledger, account: string) => void)[], number | null, { locked?: true }?][] = [
       ["모두 짐작", [guess, guess, guess], null],
-      ["모두 잠김", [lock, lock, lock], null],
+      ["모두 잠김", [lock, lock, lock], null, { locked: true }],
+      ["하나만 짐작", [lock, guess, lock], null],
       ["받은 시각 하나", [lock, known(90), lock], NOW + 90 * MINUTE],
       ["받은 시각 가운데 이른 것", [known(90), known(45), known(200)], NOW + 45 * MINUTE],
       ["짐작이 받은 시각보다 이르다", [guess, known(90), lock], null],
       ["받은 시각이 짐작보다 이르다", [guess, known(20), lock], NOW + 20 * MINUTE],
     ];
-    for (const [name, blocks, opensAt] of cases) {
+    for (const [name, blocks, opensAt, locked = {}] of cases) {
       const { ledger, select } = body();
       blocks.forEach((block, i) => block(ledger, ["first", "second", "third"][i]!));
-      expect([name, select()]).toEqual([name, { reason: "all_blocked", opensAt }]);
+      expect([name, select()]).toEqual([name, { reason: "all_blocked", opensAt, ...locked }]);
     }
     const refused = body();
     limit(refused.ledger, "second", NOW + HOUR);

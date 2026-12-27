@@ -791,10 +791,14 @@ test("접수 뒤 시한: 세션 대상이 없으면(정책 null) 시한이 지�
 const PICKED = (account: string) => ({ account, method: "subscription" }) as const;
 // 고르는 함수를 넘긴 박자. answers의 답을 차례로 주고 마지막 답을 되풀이한다. asked는 부른 수, reads는 자격 참조를 물은 계정이다.
 function choosing(w: World, ...answers: ReturnType<NonNullable<SessionLoopPolicy["selectAccount"]>>[]) {
+  return choosingWith(w, {}, ...answers);
+}
+function choosingWith(w: World, over: Partial<SessionLoopPorts>, ...answers: ReturnType<NonNullable<SessionLoopPolicy["selectAccount"]>>[]) {
   const seen = { asked: 0, reads: [] as string[], unknown: false };
   const ports: SessionLoopPorts = {
     ...w.ports,
     credentials: { reference: async ({ account, method }) => (seen.reads.push(account), seen.unknown ? { known: false } : { known: true, credential: { account, method, revision: `rev-${account}`, digest: digest(account) } }) },
+    ...over,
   };
   const selectAccount = () => answers[Math.min(seen.asked++, answers.length - 1)]!;
   return { seen, tick: () => sessionTick(ports, { ...POLICY, selectAccount }, NOW) };
@@ -832,6 +836,23 @@ test("계정 고르기: 실행기가 끊겼거나 증거가 없어도 고를 계
   w.setLinked(false);
   expect(await c.tick()).toEqual({ kind: "held", reason: "all_blocked" });
   expect(await w.tick()).toEqual({ kind: "held", reason: "executor_not_linked" });
+});
+
+test("계정 고르기: 기다릴 까닭이면 고르기의 답 그대로를 blocked에 한 번 넘기고, 그 자리가 던져도 박자의 답은 같다. 계정을 골랐거나 박자가 닫혔거나 고르지 않는 감독이면 부르지 않는다", async () => {
+  const held = { reason: "all_blocked", opensAt: null, locked: true } as const;
+  const w = world();
+  const given: unknown[] = [];
+  const blocked = (hold: unknown) => {
+    given.push(hold);
+    throw new Error("안내를 내지 못했다");
+  };
+  const c = choosingWith(w, { blocked }, held, PICKED("acct-a"));
+  expect(await c.tick()).toEqual({ kind: "held", reason: "all_blocked" });
+  expect(given).toEqual([held]);
+  await c.tick();
+  expect(await choosingWith(w, { blocked, beatValid: () => false }, held).tick()).toEqual({ kind: "held", reason: "all_blocked" });
+  await sessionTick({ ...w.ports, blocked }, POLICY, NOW);
+  expect(given).toHaveLength(1);
 });
 
 test("계정 고르기: 기다릴 까닭이면 접수도 시작도 하지 않고 그 까닭을 낸다. 대기 실행도 그대로 두고, 고를 수 있게 되면 시작한다", async () => {

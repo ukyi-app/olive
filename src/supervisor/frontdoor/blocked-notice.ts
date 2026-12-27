@@ -1,0 +1,132 @@
+// 본체가 쓸 모델 계정이 없어 새 세션을 열지 못하는 동안, 기다리는 관리자의 말에 감독이 직접 내는 고정 안내. 계정을 고르는 감독이고 실제 현관일 때만
+// 조립(runtime/boot.ts)이 만든다.
+//
+// 하는 것 둘:
+// 1. 안내(notice): 세션 박자가 고르기의 답(기다리는 까닭)을 받은 자리에서 부른다. 출처가 admin인 대기 입력마다 답 글 내부 연산(reply-candidates.ts)을 부른다.
+//    경보가 올린 입력은 글 없이 대기에 둔다: 다시 보낼 사람이 없다.
+// 2. 이어 묻기(beat): 박자마다 부른다. 등록했지만 현관의 확정을 보지 못한 안내를 같은 job_id로 묻고, 현관이 모를 때만 같은 바이트를 다시 싣는다.
+//
+// 말 하나에 글 하나다. 호출 키가 그 입력의 job_id라 장부가 둘째 등록을 받지 않고, 등록된 입력은 대기열에서 빠진다(ledger.ts의 #pendingInputs). 기록과 닫힘이 한
+// 트랜잭션이라, 등록된 말은 감독이 다시 떠도 계정이 풀려도 세션에 가지 않는다.
+//
+// 함정: 등록까지 기다림을 두지 않는다. 고르기의 답과 등록 사이에 쉬면 그사이 세션이 열려 처리될 말에 "처리하지 않았다"는 글이 나간다.
+// 함정: 이어 묻기는 등록의 바이트로만 한다. 까닭과 시각은 박자마다 달라진다.
+import type { Ledger } from "../../ledger/index.ts";
+import type { AccountHold } from "../accounts/fixed.ts";
+import { DAILY_ROTATION } from "../dispatch/session-loop.ts";
+import { createReplyCandidates, type ReplyDeps, replyFinished, type ReplyOutcome, replyReady, replyReason } from "./reply-candidates.ts";
+
+const FRONT_DOOR = "front-door";
+
+// 한 박자에 새로 부르는 수이자 답을 함께 기다리는 수의 상한. 새 안내와 이어 묻기를 함께 센다.
+export const NOTICE_MAX = 4;
+// 끝나지 않은 안내를 다시 볼 때까지의 박자 수는 1, 2, 4, …로 늘고 여기서 멈춘다. 박자 1초에서 약 1분이다. 메모리에만 있어 다시 뜬 감독은 바로 묻는다.
+export const NOTICE_BACKOFF_MAX_BEATS = 64;
+
+const MINUTE_MS = 60_000;
+const two = (n: number) => String(n).padStart(2, "0");
+
+// 관리자가 읽을 시각(Asia/Seoul). 오늘이 아니면 날짜를 붙인다. 분 아래는 올린다: 내리면 아직 열리지 않은 때를 말한다.
+function clockOf(at: number, now: number): string {
+  const local = (ms: number) => new Date(ms + DAILY_ROTATION.utcOffsetMs);
+  const then = local(Math.ceil(at / MINUTE_MS) * MINUTE_MS);
+  const time = `${two(then.getUTCHours())}:${two(then.getUTCMinutes())}`;
+  return then.toISOString().slice(0, 10) === local(now).toISOString().slice(0, 10) ? time : `${then.getUTCMonth() + 1}월 ${then.getUTCDate()}일 ${time}`;
+}
+
+// 머리와 끝은 세션의 글(src/session/input.ts의 WAITING_NOTICES)과 글자까지 같아야 한다: 봇이 머리로 실패를 알아본다. 맞는지는 시험이 대조한다.
+const notice = (why: string) => `지금은 답할 수 없어요. ${why} 이 말은 처리하지 않았으니 나중에 다시 보내 주세요.`;
+
+// 기다리는 까닭의 글. 글을 내지 않는 까닭이면 null이다: 계정 상태를 아직 모르는 것이라 다음 박자에 다시 본다.
+export function noticeText({ reason, opensAt, locked }: AccountHold, now: number): string | null {
+  if (reason === "all_blocked") {
+    if (locked === true) return notice("모델 로그인에 문제가 있어 관리자 확인이 필요해요.");
+    return notice(`모델 사용이 제한돼 있어요.${opensAt === null ? "" : ` ${clockOf(opensAt, now)}쯤 풀려요.`}`);
+  }
+  if (reason === "account_waiting") return notice("모델 계정에 문제가 있어 관리자 확인이 필요해요.");
+  if (reason === "account_switch_capped") return notice(`모델 계정을 바꾼 지 얼마 안 돼 아직 다시 바꾸지 않아요.${opensAt === null ? "" : ` ${clockOf(opensAt, now)}부터 다시 바꿀 수 있어요.`}`);
+  return null;
+}
+
+export type BlockedNoticeDeps = Omit<ReplyDeps, "ledger"> & {
+  readonly ledger: ReplyDeps["ledger"] & Pick<Ledger, "peekNoticeInputs" | "peekOpenNotices">;
+  // 기록 한 줄. 갈래 이름뿐이다(글과 job_id 없음). 던져도 무시한다.
+  readonly observe?: (note: BlockedNoticeNote) => void;
+};
+
+// step: 새로 냈는가(notice), 이미 등록한 것을 이어 물었는가(resume).
+export interface BlockedNoticeNote {
+  readonly step: "notice" | "resume";
+  readonly outcome: ReplyOutcome["kind"];
+  readonly reason: string;
+}
+
+export interface BlockedNotice {
+  // 기다리는 관리자의 말에 안내를 낸다. 등록까지 마치고 돌아오며, 현관의 답은 기다리지 않는다.
+  notice(hold: AccountHold): void;
+  // 박자의 끝에 한 번 부른다. 이어 물을 안내를 부르고 다음 박자의 몫을 연다.
+  beat(): void;
+  // 새로 부르지 않게 하고 도는 일이 끝나기를 기다린다.
+  stop(): Promise<void>;
+}
+
+export function createBlockedNotice(deps: BlockedNoticeDeps): BlockedNotice {
+  const replies = createReplyCandidates(deps);
+  let stopped = false;
+  let beats = 0;
+  // 이 박자에 부른 수.
+  let called = 0;
+  // 입력마다 답을 기다리는 일.
+  const flying = new Map<string, Promise<void>>();
+  // 이 프로세스에서 더 볼 필요가 없는 입력. 확정 여부는 장부에 없어 다시 뜬 감독은 한 번씩 다시 묻는다.
+  const settled = new Set<string>();
+  const waits = new Map<string, { readonly delay: number; readonly due: number }>();
+
+  function call(step: BlockedNoticeNote["step"], inputs: readonly string[], ask: (inputJobId: string) => Promise<ReplyOutcome>): void {
+    for (const inputJobId of inputs) {
+      if (Math.max(called, flying.size) >= NOTICE_MAX) return;
+      if (settled.has(inputJobId) || flying.has(inputJobId) || (waits.get(inputJobId)?.due ?? 0) > beats) continue;
+      called += 1;
+      const done = ask(inputJobId)
+        .catch((): ReplyOutcome => ({ kind: "unknown", stage: "ledger" }))
+        .then((outcome) => {
+          flying.delete(inputJobId);
+          if (replyFinished(outcome)) {
+            settled.add(inputJobId);
+            waits.delete(inputJobId);
+          } else {
+            const delay = Math.min((waits.get(inputJobId)?.delay ?? 0.5) * 2, NOTICE_BACKOFF_MAX_BEATS);
+            waits.set(inputJobId, { delay, due: beats + delay });
+          }
+          try {
+            deps.observe?.({ step, outcome: outcome.kind, reason: replyReason(outcome) });
+          } catch {
+            // 기록 실패는 일에 영향을 주지 않는다.
+          }
+        });
+      flying.set(inputJobId, done);
+    }
+  }
+
+  return {
+    notice(hold) {
+      if (stopped || !replyReady(deps)) return;
+      const text = noticeText(hold, deps.now());
+      if (text === null) return;
+      const waiting = deps.ledger.peekNoticeInputs({ sender: FRONT_DOOR });
+      if (waiting.known) call("notice", waiting.value, (inputJobId) => replies.answer({ inputJobId, callKey: { producer: "tool", key: inputJobId }, text }));
+    },
+    beat() {
+      beats += 1;
+      if (!stopped && replyReady(deps)) {
+        const open = deps.ledger.peekOpenNotices({ sender: FRONT_DOOR });
+        if (open.known) call("resume", open.value, (inputJobId) => replies.resume({ producer: "tool", key: inputJobId }));
+      }
+      called = 0;
+    },
+    async stop() {
+      stopped = true;
+      await Promise.all(flying.values());
+    },
+  };
+}

@@ -135,6 +135,7 @@ export function createSessionSelect(ports: SessionSelectPorts): SessionSelect {
       return row === undefined || row.block === null || row.failedAt === null ? null : knownRecheck(row.block, row.failedAt);
     };
     const choice = among(line);
+    if (choice.kind === "none" && choice.reason === "all_blocked" && choice.recheckAt === null) return { ...hold("all_blocked"), locked: true };
     // 가장 이른 확인 때가 짐작이면 뒤의 진짜 시각도 내지 않는다: 그보다 먼저 열릴 수 있다.
     if (choice.kind === "none") return hold(choice.reason, choice.reason === "all_blocked" && line.some((account) => knownAt(account) === choice.recheckAt) ? choice.recheckAt : null);
     // 관리자가 고른 계정은 돌아가는 규칙과 상한을 받지 않는다.
