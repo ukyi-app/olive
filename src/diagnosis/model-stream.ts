@@ -17,6 +17,9 @@ const outputOfBytes = (bytes: number): number => Math.ceil(bytes / 3);
 // 모델이 스스로 끝낸 응답. 상한이나 거절로 끝난 응답의 글은 쓰다 만 것이다.
 const FINISHED: ReadonlySet<unknown> = new Set(["end_turn", "stop_sequence", "tool_use"]);
 
+// 턴이 이어지고 있다는 줄. result 뒤에 오면 앞의 result는 그 턴의 끝이 아니다. 상태, 알림, 한도의 경고는 result 뒤에 와도 끝을 되돌리지 않는다.
+const TURN_LINES: ReadonlySet<unknown> = new Set(["assistant", "user", "stream_event", "result"]);
+
 export class ModelStream {
   // 시작한 응답의 수.
   message = 0;
@@ -37,7 +40,7 @@ export class ModelStream {
   private pieces: { text: string; finished: boolean }[] = [];
   private piece: { text: string; finished: boolean } | null = null;
   private toolsChecked = false;
-  // 판정에 넘길 줄. 오류의 글이 들어 있으므로 판정의 이름과 시각만 밖으로 낸다.
+  // 판정에 넘길 줄. 오류의 글이 들어 있으므로 판정의 이름과 시각만 밖으로 낸다. last는 result가 아니라 턴의 마지막 줄이다.
   private last: Json | null = null;
   private failedAssistant: Json | null = null;
   private rejectedLimit: Json | null = null;
@@ -100,9 +103,10 @@ export class ModelStream {
 
   push(event: unknown): void {
     if (!isRecord(event)) return;
-    if (event.type === "result") this.last = event;
+    const rejected = event.type === "rate_limit_event" && isRecord(event.rate_limit_info) && event.rate_limit_info.status === "rejected";
+    if (rejected) this.rejectedLimit = event;
     else if (event.type === "assistant" && typeof event.error === "string") this.failedAssistant = event;
-    else if (event.type === "rate_limit_event" && isRecord(event.rate_limit_info) && event.rate_limit_info.status === "rejected") this.rejectedLimit = event;
+    if (rejected || TURN_LINES.has(event.type) || (event.type === "system" && event.subtype === "api_retry")) this.last = event;
     if (event.type === "system" && event.subtype === "init") this.checkTools(event.tools);
     else if (event.type === "stream_event" && isRecord(event.event)) this.pushStream(event.event);
     else if (event.type === "assistant" && isRecord(event.message)) this.checkSeen(event.message);
