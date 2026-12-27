@@ -67,7 +67,7 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 | `reviewed` | 영수증이 보관한 묶음의 것이다. `verdict`(`pass`, `changes_requested`, `cannot_review`), 지적의 수 `findings`, 심각도마다의 수 `severities`(`P0`, `P1`, `P2`, `P3`) |
 | `failed` | 리뷰하지 못했다. `stage`와 `reason`은 역할이 낸 이름이다(`src/reviewer/role.md`). 한도와 결제는 `rate_limit`, `billing`, 켜진 추가 과금은 `usage_credits`다 |
 | `bundle_lost` | 견줄 묶음이 보관소에 없다 |
-| `unverified` | 영수증이 없거나 이 묶음의 것이 아니거나, 심각도마다의 수가 없거나 영수증의 수와 다르거나(`counts_mismatch`), 실행의 끝이 판정과 다르다. 판정이 `pass`나 `changes_requested`면 `completed`, `cannot_review`면 `failed`로 끝나야 한다 |
+| `unverified` | 영수증이 없거나 이 묶음의 것이 아니거나, 다른 판의 리뷰 이미지가 냈거나(`receipt_shape`, `rules_changed`), 통과인데 반례를 적은 파일의 수가 묶음의 바뀐 파일 수와 다르거나(`receipt_inconsistent`), 심각도마다의 수가 없거나 영수증의 수와 다르거나(`counts_mismatch`), 실행의 끝이 판정과 다르다. 판정이 `pass`나 `changes_requested`면 `completed`, `cannot_review`면 `failed`로 끝나야 한다 |
 | `withheld` | 비밀로 보이는 글이 있어 결과 전체를 막았다 |
 
 **통과는 `verdict`가 `pass`인 것 하나뿐이다.** 지적이 0개여도 다른 판정이면 통과가 아니다.
