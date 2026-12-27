@@ -2,29 +2,14 @@
 // 질문, 묶음, 자격을 받아 띄움 → worker_result의 판정. 가짜는 author-roundtrip.test.ts와 같고 리뷰 프로그램(fake-review.ts)을 더한다. 역할 표가 비워 둔 방식은
 // 이 시험의 조립에서만 연다. 통과한 변경의 게시(request_publication)도 여기서 본다: 두 영수증을 만드는 길이 같다.
 import { afterEach, expect, test } from "bun:test";
-import { createPublicKey } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { gitTreeSha } from "../../src/author/git-object.ts";
 import { TARGETS } from "../../src/author/request.ts";
-import { createArtifactSpool } from "../../src/executor/artifact-spool.ts";
-import { createBriefInbox } from "../../src/executor/brief-inbox.ts";
-import { createBundleInbox } from "../../src/executor/bundle-inbox.ts";
-import { createCredentialInbox } from "../../src/executor/credential-inbox.ts";
-import { ExecutorLink } from "../../src/executor/link.ts";
-import { createExecutorSocket } from "../../src/executor/socket.ts";
-import { ExecutorStore } from "../../src/executor/store.ts";
-import { WorkerExecutor } from "../../src/executor/worker.ts";
-import { createTlsClient } from "../../src/transport/tls-client.ts";
-import { FakeCleanup, FakeSpace, POD_UID, recordingLauncher, scratch } from "../executor/support.ts";
-import { executorKey, loopbackTime } from "../supervisor/runtime/boot-world.ts";
-import { SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
 import { BASE } from "./fake-author.ts";
-import { AUTHOR_TARGET, bodyInit, cleanUp, cleanups, firstBoot, HOST, modelResults, POLICY, proxy, REVIEWER_TARGET, running, SECRET, sessionExecutor, sha256, supervisor, textOf, until, type World, world } from "./session-world.ts";
+import { bodyInit, cleanUp, firstBoot, modelResults, proxy, running, SECRET, sessionExecutor, sha256, supervisor, textOf, until, world } from "./session-world.ts";
+import { AUTHORING, identity, PROFILE, REVIEWING, workerExecutor } from "./worker-world.ts";
 
 afterEach(cleanUp);
 
-const PROFILE = "profile-1";
 const DIAGNOSIS = { programLimitMs: 300_000, assignDeadlineMs: 420_000, runTokens: 200_000, outputTokens: 12_000, queryLimit: 60, requestTokens: 200_000, briefProfile: PROFILE };
 const AUTHOR = { assignDeadlineMs: 45 * 60_000, runTokens: 1_000_000 };
 const REVIEW = { assignDeadlineMs: 25 * 60_000, runTokens: 300_000 };
@@ -34,73 +19,6 @@ const ask = (brief: string) => ["start_worker", { role: "code_author", target: "
 const ASK_REVIEW = ["start_worker", { role: "pr_review", ref: "$ref" }];
 const RESULT = ["worker_result", { ref: "$ref" }, ["result_not_ready", "result_cleanup_pending"]];
 const SAY = ["request_reply", { text: "답: $said" }];
-
-async function identity() {
-  return { store: await ExecutorStore.open(scratch(), { now: loopbackTime().wall }), key: executorKey() };
-}
-
-const AUTHORING = { role: "code_author", instance: "2", target: AUTHOR_TARGET, program: "fake-author.ts", env: "CLAUDE_CODE_OAUTH_TOKEN", profile: { artifact: "bytes" } } as const;
-const REVIEWING = { role: "pr_review", instance: "3", target: REVIEWER_TARGET, program: "fake-review.ts", env: "OLIVE_REVIEWER_TOKEN", profile: { inputFile: "bundle" } } as const;
-
-function workerExecutor(w: World, port: number, { store, key }: Awaited<ReturnType<typeof identity>>, as: typeof AUTHORING | typeof REVIEWING) {
-  const time = loopbackTime();
-  const cwd = scratch("olive-worker-cwd-");
-  const cleaner = new FakeCleanup();
-  const launcher = recordingLauncher(cleaner);
-  const briefs = createBriefInbox();
-  const bundles = as.role === "pr_review" ? { bundles: createBundleInbox() } : {};
-  let link: ExecutorLink | null = null;
-  const credentials = createCredentialInbox({ epoch: () => link?.epoch() ?? null });
-  const bundle = join(cwd, "bundle.bin");
-  const worker = new WorkerExecutor({
-    instance: as.instance,
-    profile: { role: as.role, revision: PROFILE, program: process.execPath, argv: [join(import.meta.dir, as.program)], cwd, env: { LANG: "C.UTF-8" }, credentialEnv: as.env, stdin: "brief", ...as.profile },
-    policyRevision: POLICY,
-    store,
-    signingKey: key.privateKey,
-    supervisorKey: createPublicKey(w.keys.v1.publicKey.export({ type: "spki", format: "pem" }).toString()),
-    credentials,
-    briefs,
-    ...bundles,
-    artifacts: createArtifactSpool((store as unknown as { dir: string }).dir),
-    cleanup: cleaner,
-    space: new FakeSpace(),
-    launcher: {
-      run: async (plan, signal, hooks) => {
-        // 같은 컨테이너의 띄우기는 묶음 파일을 받지 않는다(launcher.ts). 대리가 하는 쓰기를 여기서 한다.
-        const { inputFile, ...rest } = hooks;
-        if (inputFile !== undefined) writeFileSync(join(cwd, "input.bin"), inputFile);
-        return { ...(await launcher.run(plan, signal, rest)), ...(existsSync(bundle) ? { artifact: new Uint8Array(readFileSync(bundle)) } : {}) };
-      },
-    },
-    podUid: POD_UID,
-    log: () => {},
-    now: time.wall,
-    drainMs: 100,
-  });
-  link = new ExecutorLink(worker, { now: time.wall });
-  const own = w.pki.executor({ uris: [`spiffe://olive.internal/ns/${as.target.namespace}/executor/${as.target.target}`] });
-  const client = createTlsClient({ address: HOST, port, supervisorDnsName: SUPERVISOR_DNS, supervisorUri: SUPERVISOR_URI, material: { certificatePem: own.pem, privateKeyPem: own.keyPem, trustBundlePem: w.pki.ca.pem }, now: time.wall });
-  const timer = { set: (fire: () => void, ms: number) => time.setTimer(ms, fire), clear: (handle: unknown) => (handle as () => void)() };
-  const made = createExecutorSocket({ client, link, inbox: credentials, briefs, ...bundles, policy: { initialDelayMs: 50, maxDelayMs: 200, multiplier: 2, jitterRatio: 0 }, receive: { maxQueuedBytes: 262_144 }, timer, random: () => 0, expiry: { now: time.wall, timer }, onEvent: () => {} });
-  if (!made.ok) throw new Error(made.reason);
-  let cancelTick = () => {};
-  const tick = () => {
-    link.tick();
-    worker.tick();
-    cancelTick = time.setTimer(100, tick);
-  };
-  cleanups.push(async () => {
-    cancelTick();
-    made.socket.stop();
-    client.close();
-    for (const child of cleaner.children) child.signal("SIGKILL");
-    await Promise.all([...cleaner.children].map((child) => child.exited));
-  });
-  made.socket.start();
-  tick();
-  return { launcher, file: (name: string) => new Uint8Array(readFileSync(join(cwd, name))), received: () => readFileSync(join(cwd, "received-request.bin"), "utf8"), credential: () => readFileSync(join(cwd, "received-credential.txt"), "utf8") };
-}
 
 async function scene(admitted: boolean, { reviews = true, changes }: { readonly reviews?: boolean; readonly changes?: "publish" } = {}) {
   const w = world(undefined, changes === undefined ? {} : { changes });

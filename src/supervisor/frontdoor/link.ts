@@ -8,7 +8,7 @@
 // (candidates)의 조각으로 답한다. 감독의 출력 효과 하나를 싣고 그 바로 답을 기다리는 길(sendOutput)을 송신기(outputs.ts)에 준다.
 // 입력 원문의 조각 하나를 묻고 그 답을 기다리는 길(fetchSourcePiece)을 원문 요청기(sources.ts)에 준다. 받은 조각은 기록하지 않는다.
 // 저장소 하나의 기준 커밋과 트리를 묻는 길(lookupRepositoryBase)을 기준 조회(repository-base.ts)에 준다.
-// 리뷰할 PR의 두 커밋과 트리를 묻는 길(lookupPullRequest)을 부르는 쪽에 준다.
+// 리뷰할 PR의 두 커밋과 트리를 묻는 길(lookupPullRequest)을 PR 고정 조회(pull-request.ts)에 준다.
 // 하지 않는 것: 바이트 틀(크기 상한·중복 키)과 TLS, 재접속, 키의 출처(D-68 미정). 키와 서명은 포트로 받는다.
 import type { KeyObject } from "node:crypto";
 import {
@@ -211,17 +211,13 @@ export interface FrontDoorLink {
   // disconnected다. 다른 저장소를 되풀이한 답은 계약이 reply_mismatch로 거절해 이 기다림을 끝내지 않는다. 저장소 이름의 꼴이 틀리면
   // 계약의 SealError를 던진다. 이 묻기를 모르는 현관은 봉투를 버리기만 하므로 결과는 timeout이다.
   lookupRepositoryBase(repository: string, options?: SourceFetchOptions): Promise<RepositoryBaseOutcome>;
+  // 열린 PR 하나의 두 커밋(머리, 대상 브랜치와 갈라진 커밋)과 그 트리를 현관에 묻는다(pull_lookup). 싣는 조건, 다른 저장소나 번호의 답,
+  // 틀린 꼴, 이 묻기를 모르는 현관은 lookupRepositoryBase와 같다.
+  lookupPullRequest(repository: string, number: number, options?: SourceFetchOptions): Promise<PullRequestOutcome>;
   // 복원 2단계의 현관 이웃 행. 인사 전이나 닫힌 뒤에는 undefined(모름)다.
   peerRow(): PeerContractAnswer | undefined;
   // 연결이 끝났다. 기다리던 물음은 모두 disconnected로 끝나고, 이 뒤에 받은 봉투는 검증하지 않는다.
   close(): void;
-}
-
-// PR 묻기의 길. FrontDoorLink와 따로 둔다: 조립은 연결을 칸마다 옮겨 감싸므로, 감싼 연결에는 조립이 이 길을 옮길 때까지 묻는 함수가 없다.
-export interface PullRequestLink {
-  // 열린 PR 하나의 두 커밋(머리, 대상 브랜치와 갈라진 커밋)과 그 트리를 현관에 묻는다(pull_lookup). 싣는 조건, 다른 저장소나 번호의 답,
-  // 틀린 꼴, 이 묻기를 모르는 현관은 lookupRepositoryBase와 같다.
-  lookupPullRequest(repository: string, number: number, options?: SourceFetchOptions): Promise<PullRequestOutcome>;
 }
 
 // 조회 하나에 실을 답. closesAt·expired는 후보 조각의 기한과 그 기한이 지났을 때의 다시 판정이다(본문에 싣지 않는다).
@@ -268,7 +264,7 @@ function nonceFrom(random: Random): string {
 // 권위 값을 읽지 못하면 닫힌 쪽(접수 닫힘, 세대 모름)으로 검증한다. 효과가 거절될 뿐 인사와 조회는 그대로 된다.
 const CLOSED_AUTHORITY = { intakeOpen: false, generations: { stop: { known: false }, execution: { known: false } } } as const;
 
-export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink & PullRequestLink {
+export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
   if (!Number.isSafeInteger(deps.replyWaitMs) || deps.replyWaitMs <= 0) throw new TypeError("replyWaitMs는 양의 정수다");
   if (typeof deps.policyRevision !== "string" || deps.policyRevision === "") throw new TypeError("policyRevision이 비었다");
 

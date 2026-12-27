@@ -35,6 +35,7 @@ import {
 } from "../../ledger/index.ts";
 import { type AccountRef, selectAccount } from "../accounts/fixed.ts";
 import type { AssignmentContext } from "../roles/assign.ts";
+import { PULL_PURPOSE } from "../scheduler/pull-purpose.ts";
 import { type Origin, planNext, type SchedulerInput, type SchedulerPolicy, type SchedulerRun, type SchedulerView, startable } from "../scheduler/queue.ts";
 import type { Candidate } from "../transport/connections.ts";
 import { newUuid, type RefusalReason as DraftRefusalReason, SEND_MARGIN_MS, sealDraft, startDraft, type StartDraftInput } from "./envelopes.ts";
@@ -46,7 +47,8 @@ import { callAfterGate, holdBeatValid, type MarkFailure, sendInstruction } from 
 
 const REVIEW = "pr_review" satisfies Role;
 // 다른 작업자가 자리를 놓을 때까지 배정하지 않는 역할과, 그 역할을 맡길 수 없게 된 대기 실행을 닫을 때의 이름.
-type LongOff = "author_off" | "review_off" | "reader_off";
+// pull_off는 자체 리뷰와 역할이 같은 공개 PR 리뷰의 것이다.
+type LongOff = "author_off" | "review_off" | "pull_off" | "reader_off";
 const LONG: { readonly [R in Role]?: LongOff } = { code_author: "author_off", [REVIEW]: "review_off", isolated_reader: "reader_off" };
 const isLong = (role: string | null): role is keyof typeof LONG => role !== null && Object.hasOwn(LONG, role);
 
@@ -98,6 +100,8 @@ export interface AssignLoopPorts {
   readonly briefs?: Pick<BriefDesk, "prepare">;
   // 자체 리뷰가 볼 묶음의 지문과 길이를 startRun 앞에서 확인하는 자리(bundle-send.ts). 빠지면 자체 리뷰를 시작하지 않는다.
   readonly bundles?: Pick<BundleDesk, "claim">;
+  // 리뷰 실행이 맡은 부탁의 목적(runtime/pull-assign.ts의 runPurpose). 실행 줄에는 두 리뷰를 가를 칸이 없다. 빠지면 모두 자체 리뷰로 본다.
+  readonly purposeOf?: (run: Run) => { readonly known: true; readonly value: string | null } | { readonly known: false };
 }
 
 // 배포가 넣는 값. 코드에 기본값이 없다.
@@ -188,7 +192,7 @@ export type StartOutcome =
   | { readonly runId: string; readonly outcome: "withheld"; readonly reason: WithheldReason; readonly executorId: string | null }
   // 실행 줄의 정책 revision이 감독의 지금 기대와 다르다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed가 거짓이면 닫기를 적지 못했다).
   | { readonly runId: string; readonly outcome: "policy_stale"; readonly closed: boolean }
-  // 작성(author_off), 자체 리뷰(review_off), 격리 읽기(reader_off)의 대기 실행인데 그 역할을 맡기지 않는 감독이거나 지정 실행기의 활성 등록이 없다. 위와 같이 닫았다.
+  // 작성(author_off), 자체 리뷰(review_off), 공개 PR 리뷰(pull_off), 격리 읽기(reader_off)의 대기 실행인데 그 역할을 맡기지 않는 감독이거나 지정 실행기의 활성 등록이 없다. 위와 같이 닫았다.
   | { readonly runId: string; readonly outcome: LongOff; readonly closed: boolean }
   // 작성, 자체 리뷰, 격리 읽기를 HoldBack의 까닭으로 시작하지 않고 위와 같이 닫았다(CLOSED_AS). 다른 역할은 같은 까닭의 withheld다.
   | { readonly runId: string; readonly outcome: (typeof CLOSED_AS)[HoldBack]; readonly closed: boolean }
@@ -198,7 +202,9 @@ export type StartOutcome =
   | { readonly runId: string; readonly outcome: "brief_unread" }
   // 저장한 질문을 쓸 수 없다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed가 거짓이면 닫기를 적지 못했다).
   | { readonly runId: string; readonly outcome: "brief_unusable"; readonly reason: BriefFailure; readonly closed: boolean }
-  // 자체 리뷰가 볼 묶음을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
+  // 공개 PR 리뷰의 시작 지시를 만들 수 없다: 계약 v1의 시작 지시는 이 역할에 묶음을 요구하는데 PR 리뷰에는 묶음이 없다. startRun을 부르지 않고 위와 같이 닫았다.
+  | { readonly runId: string; readonly outcome: "pull_unstartable"; readonly closed: boolean }
+  // 자체 리뷰가 볼 묶음이나, 리뷰 실행이 맡은 부탁의 목적을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
   | { readonly runId: string; readonly outcome: "bundle_unread" }
   // 그 묶음이 보관소에 없거나 지문이 다르다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed는 위와 같다).
   | { readonly runId: string; readonly outcome: "bundle_unusable"; readonly reason: Exclude<BundleFailure, "unknown">; readonly closed: boolean }
@@ -209,7 +215,7 @@ export type StartOutcome =
 // 멈춘 대기 부탁의 ref를 읽지 못하면(ref getter, 목록의 빈 원소) 앞서 결과를 낸 항목이나 null로 남는다.
 export type HaltedAt = { readonly step: "start"; readonly runId: string } | { readonly step: "assign"; readonly ref: string };
 
-// not_run의 closed는 새 일을 하지 못한 박자가 닫은 대기 실행(author_off, review_off, reader_off)이다. 없으면 칸이 없다.
+// not_run의 closed는 새 일을 하지 못한 박자가 닫은 대기 실행(LongOff)이다. 없으면 칸이 없다.
 export type TickResult =
   | { readonly kind: "not_run"; readonly reason: "malformed_now" | "intake_closed" | "stop_generation_unknown" | "policy_rejected"; readonly closed?: readonly StartOutcome[] }
   | { readonly kind: "not_run"; readonly reason: "read_unknown"; readonly read: LoopRead; readonly closed?: readonly StartOutcome[] }
@@ -359,13 +365,26 @@ const assignsLong = (policy: AssignLoopPolicy): boolean => policy.plans.some((pl
 
 // 작성, 자체 리뷰, 격리 읽기의 대기 실행을 지금 정책으로는 맡길 수 없는가(실행 계획이 없거나 지정 실행기의 활성 등록이 없음). 시작을 적으면 받을 실행기가 없어 종료
 // 근거가 오지 않고, 그 실행이 하나뿐인 작업자 자리를 쥔다. 지정 실행기의 이름을 읽지 못하면 등록이 없다고 볼 근거가 없어 닫지 않는다.
-function longOff(run: Pick<SchedulerRun, "role" | "state">, row: Run | undefined, policy: AssignLoopPolicy): LongOff | null {
+function longOff(ports: AssignLoopPorts, run: Pick<SchedulerRun, "role" | "state">, row: Run | undefined, policy: AssignLoopPolicy): LongOff | null {
   const { role } = run;
   if (!isLong(role) || run.state !== "queued") return null;
-  const off = LONG[role]!;
-  if (!policy.plans.some((plan) => plan.role === role)) return off;
+  const isPull = role === REVIEW && isPullRun(ports, row);
+  const off = isPull === true ? "pull_off" : LONG[role]!;
+  // 어느 리뷰인지 읽지 못했으면 둘 다 맡기지 않는 감독만 닫는다.
+  if (!policy.plans.some((plan) => plan.role === role && (isPull === null || (plan.purpose === PULL_PURPOSE) === isPull))) return off;
   const executorId: unknown = row?.executorId;
   return isWorkerName(executorId) && !policy.assignment.registrations.some((entry) => entry.active && entry.role === role && executorName(role, entry.instance, entry.storage) === executorId) ? off : null;
+}
+
+// 공개 PR 리뷰의 실행인가. 읽지 못했으면 null이다.
+function isPullRun({ purposeOf }: AssignLoopPorts, row: Run | undefined): boolean | null {
+  if (purposeOf === undefined || row === undefined) return false;
+  try {
+    const purpose = purposeOf(row);
+    return purpose.known === true ? purpose.value === PULL_PURPOSE : null;
+  } catch {
+    return null;
+  }
 }
 
 // 대기 실행의 취소는 지시를 내지 않고 그 자리에서 not_started로 닫고 자리를 놓는다. 닫을 실행은 이 박자의 읽기에서 queued인 줄뿐이고, 그 뒤로 이
@@ -382,7 +401,7 @@ function closeQueued(ports: AssignLoopPorts, runId: string, stopGeneration: numb
 // 맡길 수 없게 된 작성, 자체 리뷰, 격리 읽기의 대기 실행을 모두 닫아 closed에 적는다. 박자 유효 문이 닫히면 그 자리의 실행 ID를 돌려준다.
 function closeOff(ports: AssignLoopPorts, policy: AssignLoopPolicy, lines: Iterable<readonly [Pick<SchedulerRun, "runId" | "role" | "state">, Run | undefined]>, stopGeneration: number, now: number, closed: StartOutcome[]): string | null {
   for (const [run, row] of lines) {
-    const outcome = longOff(run, row, policy);
+    const outcome = longOff(ports, run, row, policy);
     if (outcome === null) continue;
     const done = closeQueued(ports, run.runId, stopGeneration, now);
     if (done === "beat_closed") return run.runId;
@@ -743,6 +762,12 @@ async function startOne(ports: AssignLoopPorts, runId: string, row: Run | undefi
   }
   // 묶음을 확인하지 못한 채 시작을 적으면 지시를 만들 수 없고(startDraft가 거절한다) 그 실행이 하나뿐인 작업자 자리를 쥔다.
   let bundle: Extract<BundleClaim, { kind: "ready" }>["claim"] | undefined;
+  const isPull = row?.role === REVIEW && isPullRun(ports, row);
+  if (isPull === null) return { runId, outcome: "bundle_unread" };
+  if (isPull) {
+    const closed = closeQueued(ports, runId, stopGeneration, now);
+    return closed === "beat_closed" ? closed : { runId, outcome: "pull_unstartable", closed };
+  }
   if (row?.role === REVIEW) {
     const claimed: BundleClaim = ports.bundles === undefined ? { kind: "unusable", reason: "unknown" } : ports.bundles.claim({ runId, digest: row.snapshotDigest ?? "" });
     if (claimed.kind === "ready") bundle = claimed.claim;
