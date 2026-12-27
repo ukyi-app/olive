@@ -1,35 +1,36 @@
-// 읽기 부탁의 꼴: 닫힌 질문 하나와 원문 묶음 하나. 표는 role.md에 있다.
-// 글을 받는 칸을 더하지 않는다: 부탁의 글이 있으면 모델에게 남의 글과 관리자의 글이 섞여 가고, 남의 글이 부탁인 척할 자리가 생긴다.
-import { VALUE_FRAME_MAX_BYTES } from "../transport/framing.ts";
-import { type Batch, type BatchReason, readBatch } from "./batch.ts";
-import { decodeJson, fieldsOf, oneOf, type Rejected, settle, type ShapeReason } from "./strict.ts";
+// 읽기 부탁의 꼴: 닫힌 질문 하나와 읽을 PR 하나. 표는 role.md에 있다.
+// 글이나 주소를 받는 칸을 더하지 않는다: 글이 있으면 모델에게 남의 글과 관리자의 글이 섞여 가고, 주소가 있으면 남의 글이 고른 곳을 읽게 된다.
+import type { Target } from "./collect.ts";
+import { decodeJson, fieldsOf, oneOf, positive, type Rejected, settle, type ShapeReason } from "./strict.ts";
+import { READ_TARGET_NAMES, READ_TARGETS, type ReadTargetName } from "./targets.ts";
 
-export const REQUEST_FORMAT = "olive-reader-request/v1";
+export const REQUEST_FORMAT = "olive-reader-request/v2";
 export const QUESTIONS = ["summary", "problems"] as const;
 export type Question = (typeof QUESTIONS)[number];
-// 부탁을 역할 프로그램까지 나르는 값 틀의 상한이다. 묶음의 상한과 같은 크기라, 상한까지 찬 묶음은 부탁의 나머지 칸만큼 넘친다.
-export const REQUEST_MAX_BYTES = VALUE_FRAME_MAX_BYTES;
+// 닫힌 이름과 번호뿐이라 가장 긴 부탁도 이보다 훨씬 짧다.
+export const REQUEST_MAX_BYTES = 1_024;
 
 export interface ReaderRequest {
   readonly question: Question;
-  readonly batch: Batch;
+  readonly target: { readonly kind: "pull_request"; readonly repository: ReadTargetName; readonly number: number };
 }
-// batch_로 시작하는 것은 묶음의 까닭이고 나머지는 부탁의 까닭이다.
-export type RequestReason = ShapeReason | "question_unknown" | `batch_${BatchReason}`;
+export type RequestReason = ShapeReason | "question_unknown" | "repository_unknown";
 
-export function readRequest(bytes: Uint8Array): ({ readonly ok: true } & ReaderRequest) | Rejected<RequestReason> {
+// target은 수집기에 줄 대상이다. 저장소의 전체 이름과 숫자 ID는 부탁이 아니라 표에서 온다.
+export function readRequest(bytes: Uint8Array): { readonly ok: true; readonly question: Question; readonly target: Target } | Rejected<RequestReason> {
   return settle((refuse: (reason: RequestReason) => never) => {
-    const fields = fieldsOf(decodeJson(bytes, REQUEST_MAX_BYTES), ["format", "question", "batch"]);
+    const fields = fieldsOf(decodeJson(bytes, REQUEST_MAX_BYTES), ["format", "question", "target"]);
     oneOf(fields.format, [REQUEST_FORMAT]);
     const question = QUESTIONS.find((known) => known === fields.question) ?? refuse("question_unknown");
-    // 묶음의 해석기는 바이트를 받는다. 중복 키와 숫자의 표기는 위의 해석에서 이미 보았다.
-    const read = readBatch(new TextEncoder().encode(JSON.stringify(fields.batch)));
-    return read.ok ? { question, batch: read.batch } : refuse(`batch_${read.reason}`);
+    const target = fieldsOf(fields.target, ["kind", "repository", "number"]);
+    const kind = oneOf(target.kind, ["pull_request"]);
+    const { repository, id } = READ_TARGETS[READ_TARGET_NAMES.find((name) => name === target.repository) ?? refuse("repository_unknown")];
+    return { question, target: { kind, repository, repository_id: id, number: positive(target.number) } };
   });
 }
 
-// 부탁의 바이트. 상한을 넘으면 null이다: 묶음을 더 작게 다시 모아야 한다.
-export function requestBytes({ question, batch }: ReaderRequest): Uint8Array | null {
-  const bytes = new TextEncoder().encode(JSON.stringify({ format: REQUEST_FORMAT, question, batch }));
-  return bytes.length > REQUEST_MAX_BYTES ? null : bytes;
+// 부탁의 바이트. readRequest가 읽지 못할 부탁은 짓지 않고 null이다.
+export function requestBytes({ question, target: { kind, repository, number } }: ReaderRequest): Uint8Array | null {
+  const bytes = new TextEncoder().encode(JSON.stringify({ format: REQUEST_FORMAT, question, target: { kind, repository, number } }));
+  return readRequest(bytes).ok ? bytes : null;
 }
