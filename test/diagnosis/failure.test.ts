@@ -13,7 +13,7 @@ import { resultBody } from "../../src/supervisor/scheduler/result-store.ts";
 
 const RESET = 1_900_000_000;
 const PRIVATE = "req_011 someone@example.com Example Org";
-const query = (over: Partial<QueryRecord> = {}): QueryRecord => ({ family: "kube", target: "/api/v1/pods", window: null, outcome: "ok", code: null, next: null, cursor: null, ...over });
+const query = (over: Partial<QueryRecord> = {}): QueryRecord => ({ id: "Q1", family: "kube", target: "/api/v1/pods", window: null, outcome: "ok", code: null, next: null, cursor: null, ...over });
 const build = (over: Partial<MemoInput> = {}) => buildResult({ text: "요약: 끝", queries: [query()], stop: null, complete: true, forbidden: [], limits: LIMITS, ...over });
 const verdict = (cause: Cause, opensAt: number | null = null): Verdict => ({ cause, ...RULES[cause], opensAt });
 const LIMITED = verdict("usage_limit_reached", RESET * 1000);

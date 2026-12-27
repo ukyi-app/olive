@@ -8,7 +8,7 @@ import { creditsOn } from "../claude/usage-credits.ts";
 import { type Exit, judgeFailure, type Verdict } from "../supervisor/accounts/judge.ts";
 import { type Limits, MODEL, type Stop } from "./limits.ts";
 import { parseMemo } from "./memo.ts";
-import { MODEL_TOOLS } from "./relay-routes.ts";
+import { CAUSES_TOOL_NAME, MODEL_TOOLS, modelToolName } from "./relay-routes.ts";
 
 type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -46,6 +46,8 @@ export class ModelStream {
   // 응답마다의 글. 마지막 도구 부름 뒤의 것만 메모다: 그 앞의 글은 조사 도중의 혼잣말이다.
   private pieces: { text: string; finished: boolean }[] = [];
   private piece: { text: string; finished: boolean } | null = null;
+  // 메모를 다 쓴 뒤에 원인을 넘기는 도구를 불렀을 때의 그 메모. 뒤에 메모를 다시 쓰지 않으면 이것이 메모다.
+  private early: { text: string; finished: boolean }[] = [];
   private toolsChecked = false;
   // 판정에 넘길 줄. 오류의 글이 들어 있으므로 판정의 이름과 시각만 밖으로 낸다. last는 result가 아니라 턴의 마지막 줄이다.
   private last: Json | null = null;
@@ -70,7 +72,13 @@ export class ModelStream {
 
   // 마지막 응답의 글이 끝까지 왔다.
   get ended(): boolean {
-    return this.pieces.at(-1)?.finished ?? true;
+    return this.written.at(-1)?.finished ?? true;
+  }
+
+  private get written(): { text: string; finished: boolean }[] {
+    const { early, pieces } = this;
+    if (early.length === 0) return pieces;
+    return pieces.at(-1)?.finished === true && parseMemo(pieces.map(({ text }) => text).join("")) !== null ? pieces : early;
   }
 
   // 턴의 마지막 줄이 끝까지 갔다는 result다. 흐름의 응답이 정상으로 끝났다고 했어도 이 줄의 말이 다르면 완료가 아니다.
@@ -95,9 +103,10 @@ export class ModelStream {
       dropped ||= text.slice(at).trim() !== "";
       text = text.slice(0, at);
     };
-    this.pieces.forEach((piece, at) => {
+    const { written } = this;
+    written.forEach((piece, at) => {
       const first = piece.text.split("\n", 1)[0]!;
-      if (this.pieces[at - 1]?.finished === false && (first.trim() === "" || parseMemo(first) !== null)) dropCut();
+      if (written[at - 1]?.finished === false && (first.trim() === "" || parseMemo(first) !== null)) dropCut();
       text += piece.text;
     });
     if (!this.ended) dropCut();
@@ -178,6 +187,12 @@ export class ModelStream {
       case "content_block_start": {
         const block = isRecord(event.content_block) ? event.content_block : {};
         if (block.type === "tool_use") {
+          if (block.name !== modelToolName(CAUSES_TOOL_NAME)) this.early = [];
+          else {
+            // 도구를 부르기 시작했으면 그 앞의 글은 끝까지 온 것이다.
+            if (this.piece !== null) this.piece.finished = true;
+            if ((parseMemo(this.memo)?.summary.length ?? 0) > 0) this.early = this.written;
+          }
           this.pieces = [];
           this.piece = null;
           if (typeof block.id === "string") this.calls.push(block.id);

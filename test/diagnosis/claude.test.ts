@@ -9,7 +9,7 @@ test("합의한 상한: 5분, 토큰 200,000, 출력 12,000, 조회 60번", () =
   expect(LIMITS).toMatchObject({ totalMs: 300_000, tokens: 200_000, outputTokens: 12_000, queries: 60 });
 });
 
-test("Claude Code의 인자 전체: 모델과 effort를 고정하고 조회 도구 말고는 닫는다", () => {
+test("Claude Code의 인자 전체: 모델과 effort를 고정하고 조회 도구와 원인을 넘기는 도구 말고는 닫는다", () => {
   expect(claudeArgv({ connectorBin: "/opt/connector", runDir: "/work/run", relayUrl: "http://203.0.113.7:8080" })).toEqual([
     "-p",
     "--model", "claude-sonnet-5-6",
@@ -20,7 +20,7 @@ test("Claude Code의 인자 전체: 모델과 effort를 고정하고 조회 도�
     "--tools", "",
     "--strict-mcp-config",
     "--mcp-config", '{"mcpServers":{"observation":{"type":"stdio","command":"/opt/connector","args":["/work/run","http://203.0.113.7:8080"],"env":{}}}}',
-    "--allowedTools", "mcp__observation__kube_get,mcp__observation__logs_query,mcp__observation__logs_hits,mcp__observation__metrics_query,mcp__observation__metrics_query_range",
+    "--allowedTools", "mcp__observation__kube_get,mcp__observation__logs_query,mcp__observation__logs_hits,mcp__observation__metrics_query,mcp__observation__metrics_query_range,mcp__observation__note_causes",
     "--permission-mode", "dontAsk",
     "--setting-sources", "",
     "--disable-slash-commands",

@@ -8,7 +8,7 @@ import type { QueryRecord } from "../../src/diagnosis/shared.ts";
 import { fastest } from "../fastest.ts";
 import * as plants from "../secret-scan/plants.ts";
 
-const query = (over: Partial<QueryRecord> = {}): QueryRecord => ({ family: "kube", target: "/api/v1/pods", window: null, outcome: "ok", code: null, next: null, cursor: null, ...over });
+const query = (over: Partial<QueryRecord> = {}): QueryRecord => ({ id: "Q1", family: "kube", target: "/api/v1/pods", window: null, outcome: "ok", code: null, next: null, cursor: null, ...over });
 const build = (over: Partial<MemoInput> = {}) => buildResult({ text: "요약: 끝", queries: [query()], stop: null, complete: true, forbidden: [], limits: LIMITS, ...over });
 const texts = (over: Partial<MemoInput>) => build(over).items.map(({ text }) => text);
 

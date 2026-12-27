@@ -3,6 +3,7 @@
 // 원문(관리자의 말, 스레드의 글)은 7일이 지나거나 잊으면 사라져야 하는데 메모는 더 오래 남는다. 그래서 원문이 옮겨질 수 있는 칸은 싣지 않는다.
 // 감독은 원문을 갖고 있지 않다. 진단 모델이 본 부탁의 글은 저장한 질문 하나뿐이라, 모델이 쓴 줄은 그 질문과 견준다.
 import type { Result } from "../../contract/v1/index.ts";
+import { CAUSE_LABELS } from "../../diagnosis/causes.ts";
 import { failureOf } from "../../diagnosis/failure.ts";
 import { MEMO_LABELS } from "../../diagnosis/memo.ts";
 import { WITHHELD_SUMMARY } from "../scheduler/result-release.ts";
@@ -13,7 +14,7 @@ export const QUOTED_SUMMARY = "요약에 부탁한 말과 같은 글이 있어 �
 // 싣는 줄의 이름표. 목록 밖의 줄은 싣지 않는다: 진단이 줄의 종류를 늘려도 원문이 옮겨질 수 있는 줄이 저절로 남지 않게.
 // "본 곳"은 모델이 쓴 조회문이라 뺀다. 조회문에는 부탁한 말의 낱말이 그대로 들어간다.
 const STATED = [MEMO_LABELS.observed, MEMO_LABELS.guess, MEMO_LABELS.next];
-const LABELS = [...STATED, MEMO_LABELS.unseen, "멈춘 까닭", "한계"];
+const LABELS = [...STATED, CAUSE_LABELS.excluded, CAUSE_LABELS.left, MEMO_LABELS.unseen, "멈춘 까닭", "한계"];
 const labelOf = (text: string) => LABELS.find((label) => text.startsWith(`${label}: `));
 // 이 줄의 뒤에는 조회문이 이어진다. 못 본 것이 있었다는 사실은 남긴다: 빠지면 다 본 것으로 읽힌다.
 const PARTLY_SEEN = new RegExp(`^${MEMO_LABELS.unseen}: 조회 \\d+번은 답의 일부만 봤다`);

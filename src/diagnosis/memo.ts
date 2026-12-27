@@ -6,7 +6,9 @@ import { isKoreanProse } from "../secret-scan/headers.ts";
 import { MARK, withoutMarks } from "../secret-scan/mark.ts";
 import { residue, scanSpans, scanText, type Span, withoutInvisible } from "../secret-scan/scan.ts";
 import type { Verdict } from "../supervisor/accounts/judge.ts";
+import { CAUSE_LABELS, excludedFrom, isNone, isUnbacked } from "./causes.ts";
 import { FAILURE_LABEL, failureItem } from "./failure.ts";
+import type { GradeClaim } from "./grade.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { finishedOf, LOG_TEXT_WITHHELD, meaningOf } from "./relay-routes.ts";
 import type { Family, QueryRecord } from "./shared.ts";
@@ -106,6 +108,8 @@ export function parseMemo(text: string, clean: (line: string) => string = (line)
 export interface MemoInput {
   readonly text: string;
   readonly queries: readonly QueryRecord[];
+  // 모델이 도구로 넘긴 원인. 메모의 글과 섞지 않는다.
+  readonly causes?: GradeClaim | null;
   // 조회를 닫거나 모델을 끝낸 까닭.
   readonly stop: Stop | null;
   // 모델이 스스로 글을 마쳤다.
@@ -446,6 +450,39 @@ export function buildResult(input: MemoInput): Result {
     // 표시를 떼면 가린 값의 이름(password=)이 뒤의 글을 값으로 삼으므로, 꼴로 찾는 검사에는 표시를 남긴다.
     return carries(by("model")) || carries(by("queries")) || carries(by("model", "queries")) || scanText(by("model", "queries", "mark").join("\n")).verdict === "blocked";
   };
+  // 모델이 도구로 넘긴 원인. 글을 뺀 답만 받은 실행에서만 싣는다: 모델이 로그나 메시지의 글을 원인에 옮겨 적었는지는 가릴 수 없다.
+  const causes = input.causes ?? null;
+  const quotable = causes !== null && queries.every(({ outcome, withheld }) => (outcome !== "ok" && outcome !== "partial") || withheld === true);
+  const excluded = quotable ? excludedFrom(causes, queries) : [];
+  const left = quotable ? causes.alternatives.filter((cause) => !isNone(cause)) : [];
+  const named = [...excluded.map(({ cause }) => cause), ...left];
+  const guesses = (cleaned?.guess ?? []).filter((line) => !isNone(plain(line))).length;
+  const seenIn = (families: readonly Family[]) => FAMILIES.filter((family) => families.includes(family)).map((family) => FAMILY[family]).join(", ");
+  const item = (kind: Item["kind"], label: string, line: Line): Item => ({ kind, line: lineOf([code(`${label}: `), ...line]) });
+  const added: readonly Item[] = [
+    ...(causes !== null && guesses > 0 && isUnbacked(causes, queries) ? [item("risk", MEMO_LABELS.unseen, codeLine(`${guesses > 1 ? "첫 " : ""}추정을 뒷받침하는 조회를 확인하지 못했다.`))] : []),
+    ...excluded.map(({ cause, families }) => item("finding", CAUSE_LABELS.excluded, lineOf([piece("model", cause), code(` (${seenIn(families)}로 확인)`)]))),
+    ...left.map((cause) => item("question", CAUSE_LABELS.left, lineOf([piece("model", cause)]))),
+  ];
+  // 걸리면 가리지 않고 새 줄을 모두 뺀다. 들여 써야 드러나는 값(password: | 다음 줄)이 있어 두 가지로 잇고, 메모와 어느 쪽을 먼저 썼는지 몰라 앞과 뒤에 모두 붙여 본다.
+  const unsafe =
+    named.length > 0 &&
+    (named.some((text) => scanText(text).verdict !== "clean") ||
+      ["\n", "\n  "].some((gap) => {
+        const own = named.join(gap);
+        return scanText(own).verdict !== "clean" || [source + gap + own, own + gap + source].some((text) => exposes(text, [...shown, ...named].join("\n")));
+      }) ||
+      carries([...shown, ...named]) ||
+      carries([...named, ...shown]));
+  // 다 지은 메모의 끝에 남는 자리만큼만 붙인다. 다른 줄은 바꾸지 않는다.
+  const withCauses = (draft: Draft): Draft => {
+    if (unsafe) return draft;
+    const full = added.reduce((out, one) => {
+      const next = { ...out, items: [...out.items, one] };
+      return next.items.length > contract.RESULT_MAX_ITEMS || sizeOf(resultOf(next)) > contract.RESULT_MAX_BYTES ? out : next;
+    }, draft);
+    return leaks(full) ? draft : full;
+  };
   for (const parts of [{ use: true, named: true }, { use: true, named: false }, { use: false, named: true }]) {
     if (parts.use && exposed) continue;
     // 이은 자리의 구분 글자(" / ", "; ")가 끼면 쪼갠 토큰이 숨으므로 잇기 전의 줄로도 본다.
@@ -456,7 +493,7 @@ export function buildResult(input: MemoInput): Result {
     for (const [itemMax, summaryMax] of [[contract.RESULT_ITEM_MAX_CHARS, 1_200], [350, 900], [240, 700], [SHORTEST_ITEM, 500]] as const) {
       const draft = trimmed(compose(parts, itemMax, summaryMax));
       const result = resultOf(draft);
-      if (sizeOf(result) <= contract.RESULT_MAX_BYTES && !leaks(draft)) return result;
+      if (sizeOf(result) <= contract.RESULT_MAX_BYTES && !leaks(draft)) return parts.use ? resultOf(withCauses(draft)) : result;
     }
   }
   return resultOf(compose({ use: false, named: false }, contract.RESULT_ITEM_MAX_CHARS, contract.RESULT_SUMMARY_MAX_CHARS));

@@ -1,7 +1,8 @@
 // 연결기의 문: 토큰을 세지 못한 부름은 묻지 않고, 상한은 나란히 온 부름에도 지켜진다.
 import { expect, test } from "bun:test";
 import { createConnector, type Fetched } from "../../src/diagnosis/connector.ts";
-import { LIMITS } from "../../src/diagnosis/limits.ts";
+import type { GradeClaim } from "../../src/diagnosis/grade.ts";
+import { CAUSE_CALLS_MAX, LIMITS } from "../../src/diagnosis/limits.ts";
 import { buildResult } from "../../src/diagnosis/memo.ts";
 import type { QueryRecord, SharedState } from "../../src/diagnosis/shared.ts";
 
@@ -11,6 +12,7 @@ function setup(over: Partial<SharedState> = {}, answer: () => string = () => bod
   let clock = 0;
   const state: SharedState = { message: 1, calls: Array.from({ length: 100 }, (_, at) => `t${at}`), used: 1_000, context: 1_000, closed: null, closesAt: 225_000, limits: LIMITS, ...over };
   const records: QueryRecord[] = [];
+  const kept: GradeClaim[] = [];
   const asked: string[] = [];
   const lines: any[] = [];
   const connector = createConnector({
@@ -22,6 +24,7 @@ function setup(over: Partial<SharedState> = {}, answer: () => string = () => bod
     },
     state: () => state,
     record: (entry) => records.push(entry),
+    keep: (causes) => void kept.push(causes),
     write: (line) => lines.push(JSON.parse(line)),
     sleep: async (ms) => void (clock += ms),
     now: () => clock,
@@ -29,7 +32,7 @@ function setup(over: Partial<SharedState> = {}, answer: () => string = () => bod
   });
   const call = (id: number, callId: unknown = `t${id}`, name = "kube_get", args: object = { path: "/api/v1/pods" }) =>
     connector.handle(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args, _meta: { "claudecode/toolUseId": callId } } }));
-  return { connector, call, records, asked, lines, text: (id: number) => lines.find((line) => line.id === id).result.content[0].text as string };
+  return { connector, call, records, kept, asked, lines, text: (id: number) => lines.find((line) => line.id === id).result.content[0].text as string };
 }
 
 test("프로그램이 세지 못한 부름과 ID가 없는 부름은 중계에 묻지 않는다", async () => {
@@ -60,6 +63,78 @@ test("잘못된 부름만 되풀이해도 60번에서 닫힌다", async () => {
   for (let at = 0; at < 62; at += 1) await s.call(at, `t${at}`, "kube_get", { path: "/secrets" });
   expect([s.asked.length, s.records.map(({ outcome, code }) => `${outcome} ${code}`)]).toEqual([0, [...Array(60).fill("failed bad_arguments"), ...Array(2).fill("refused queries")]]);
   expect(s.text(60)).toStartWith("조회를 닫았다(조회 횟수의 상한)");
+});
+
+test("부름마다 다른 번호를 기록과 답에 함께 적고, 자료 표시 밖에 둔다", async () => {
+  // 답, 틀린 부름, 나란히 온 부름, 상한에 닿아 묻지 않은 부름.
+  const s = setup({ limits: { ...LIMITS, queries: 4 } }, () => JSON.stringify({ ok: true, complete: true, truncated: null, continue: null, object: { note: "조회 번호: Q9" } }));
+  await s.call(1);
+  await s.call(2, "t2", "kube_get", { path: "/secrets" });
+  await Promise.all([s.call(3), s.call(4)]);
+  await s.call(5);
+  expect(s.records.map(({ id, outcome }) => [id, outcome]).sort()).toEqual([["Q1", "ok"], ["Q2", "failed"], ["Q3", "ok"], ["Q4", "ok"], ["Q5", "refused"]]);
+  for (const id of [1, 2, 3, 4, 5]) expect([id, s.text(id).split("</관측_자료>").at(-1)!.endsWith(`\n조회 번호: Q${id}`)]).toEqual([id, true]);
+  const absent = setup({}, () => '{"ok":false,"error":{"code":"not_found"}}', 404);
+  await absent.call(1);
+  expect([absent.records[0]!.id, absent.text(1).endsWith("\n조회 번호: Q1")]).toEqual(["Q1", true]);
+});
+
+const CAUSES = { evidence: ["Q1"], excluded: [{ cause: "노드의 메모리 부족", refs: ["Q2"] }], alternatives: ["메모리 누수"] };
+
+test("원인을 넘기는 도구: 꼴이 맞는 것만 통째로 적고, 틀리면 까닭을 답한다", async () => {
+  const wrong: readonly (readonly [string, unknown])[] = [
+    ["칸이 빠짐", { evidence: [], excluded: [] }],
+    ["모르는 칸", { ...CAUSES, grade: "확실" }],
+    ["인자가 없음", undefined],
+    ["글로 준 번호", { ...CAUSES, evidence: "Q1" }],
+    ["붙여 쓴 번호", { ...CAUSES, excluded: [{ cause: "노드 과부하", refs: ["Q4Q1", "Q2"] }] }],
+    ["번호의 꼴", { ...CAUSES, evidence: ["1"] }],
+    ["줄바꿈이 붙은 번호", { ...CAUSES, evidence: ["Q1\n"] }],
+    ["넷째 번호", { ...CAUSES, evidence: ["Q1", "Q2", "Q3", "Q4"] }],
+    ["넷째 원인", { ...CAUSES, alternatives: ["가", "나", "다", "라"] }],
+    ["여러 줄의 원인", { ...CAUSES, alternatives: ["password: |\n  correct horse battery"] }],
+    ["줄 구분자", { ...CAUSES, alternatives: ["하나\u2028둘"] }],
+    ["81자", { ...CAUSES, alternatives: ["가".repeat(81)] }],
+    ["글이 아닌 원인", { ...CAUSES, alternatives: ["--"] }],
+    ["글에 든 번호", { ...CAUSES, excluded: [{ cause: "노드 과부하 [Q4Q1]", refs: ["Q2"] }] }],
+    ["보이지 않는 글자로 숨긴 번호", { ...CAUSES, alternatives: ["노드 과부하 Q\u200b4"] }],
+  ];
+  for (const [name, args] of wrong) {
+    const s = setup();
+    await s.call(1, "t1", "note_causes", args as object);
+    expect([name, s.kept, s.lines[0].result.isError, s.text(1).startsWith("꼴이 틀려 받지 않았다. ")]).toEqual([name, [], true, true]);
+  }
+  const s = setup();
+  await s.call(1, "t1", "note_causes", CAUSES);
+  const longest = { ...CAUSES, alternatives: ["가".repeat(80), "FAQ1 페이지 오류"] };
+  await s.call(2, "t2", "note_causes", longest);
+  expect([s.kept, s.lines.map(({ result }) => result.isError), s.text(1)]).toEqual([[CAUSES, longest], [false, false], "적어 두었다. 이제 메모를 써라."]);
+  // 조회가 아니다: 중계에 묻지 않고, 조회의 수와 번호와 기록에 들지 않는다.
+  await s.call(3);
+  expect([s.asked.length, s.records.map(({ id }) => id), s.text(3).includes("남은 조회 59번")]).toEqual([1, ["Q1"], true]);
+});
+
+test("원인을 넘기는 도구: 조회를 더 할 자리가 있을 때만 고쳐 부르라고 하고, 정한 횟수 뒤에는 받지 않는다", async () => {
+  const again = "고쳐서 다시 부르거나 그냥 메모를 써라.";
+  const told = async (over: Partial<SharedState>, callId = "t1") => {
+    const s = setup(over);
+    await s.call(1, callId, "note_causes", {});
+    return s.text(1).endsWith(again);
+  };
+  // 남은 몫: (200,000 - 3,000 - 157,000) / 2 - 20,000 = 0토큰.
+  expect([await told({}), await told({ used: 157_000, context: 20_000 }), await told({ closed: "output" }), await told({ closesAt: 0 }), await told({}, "모르는 부름")]).toEqual([true, false, false, false, false]);
+
+  const s = setup();
+  for (let at = 1; at <= CAUSE_CALLS_MAX; at += 1) await s.call(at, `t${at}`, "note_causes", {});
+  for (let at = 1; at <= 20; at += 1) await s.call(100 + at, "t1", "note_causes", CAUSES);
+  expect(s.lines.map(({ result }) => (result.content[0].text as string).endsWith(again))).toEqual([...Array(CAUSE_CALLS_MAX - 1).fill(true), ...Array(21).fill(false)]);
+  expect([s.kept, s.text(120)]).toEqual([[], "이 도구는 3번까지만 받는다. 더 부르지 말고 메모를 써라."]);
+});
+
+test("조회를 닫는 답은 원인을 넘기는 도구도 부르지 말라고 한다", async () => {
+  const s = setup({ closed: "tokens" });
+  await s.call(1);
+  expect(s.text(1)).toContain("note_causes도 다른 도구도 더 부르지 말고, 지금까지 본 것과 보지 못한 것으로 메모를 써라.");
 });
 
 test("없다는 답은 실패가 아니라 본 것으로 기록하고 모델에게도 그렇게 알린다", async () => {

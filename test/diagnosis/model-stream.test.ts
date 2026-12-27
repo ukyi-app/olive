@@ -44,6 +44,46 @@ test("응답 상한에서 끊긴 줄은 이어 쓴 것만 싣는다", () => {
   expect(written({ text: cut, stop: "refusal" })).toEqual(["요약: 원인은 메모리다.\n", false, true]);
 });
 
+test("메모를 쓴 뒤에 원인을 넘기는 도구를 불러도 그 메모가 남고, 온전히 다시 쓴 메모가 있으면 그것을 쓴다", () => {
+  const memo = "요약: 원인은 메모리다.\n다음: 상한을 본다.";
+  const NOTE = "mcp__observation__note_causes";
+  let stop = "tool_use";
+  const turn = (first: string, tool: string, ...after: readonly Response[]) => {
+    const stream = new ModelStream({ tokens: 200_000, outputTokens: 12_000, memoOutputTokens: 3_000 });
+    stream.push({ type: "system", subtype: "init", tools: MODEL_TOOLS });
+    const send = (event: object) => stream.push({ type: "stream_event", event });
+    const say = (text: string) => {
+      send({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+      send({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } });
+    };
+    const start = (id: string) => send({ type: "message_start", message: { id, usage: { input_tokens: 10, output_tokens: 1 } } });
+    const end = (stop: string) => send({ type: "message_delta", delta: { stop_reason: stop }, usage: { output_tokens: 10 } });
+    start("m0");
+    if (first !== "") say(first);
+    send({ type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "t1", name: tool, input: {} } });
+    end(stop);
+    after.forEach(({ text, stop }, at) => {
+      start(`n${at}`);
+      if (text !== "") say(text);
+      if (stop !== null) end(stop);
+    });
+    return [stream.memo, stream.ended, stream.dropped];
+  };
+  const kept = [memo, true, false];
+  // 마지막 줄에 줄바꿈이 없어도 끊긴 줄이 아니다.
+  expect(turn(memo, NOTE)).toEqual(kept);
+  for (const after of [{ text: "", stop: "end_turn" }, { text: "메모를 마쳤다.", stop: "end_turn" }, { text: "요약: 원인은 메모", stop: null }]) expect([after, turn(memo, NOTE, after)]).toEqual([after, kept]);
+  const again = "요약: 다시 쓴 메모";
+  expect(turn(memo, NOTE, { text: again, stop: "end_turn" })).toEqual([again, true, false]);
+  // 부르기 전의 혼잣말은 메모가 아니고, 조회를 더 했으면 앞의 메모는 낡은 것이다.
+  expect(turn("이제 원인을 넘긴다.", NOTE, { text: again, stop: "end_turn" })).toEqual([again, true, false]);
+  expect(turn("이제 원인을 넘긴다.", NOTE)).toEqual(["", true, false]);
+  expect(turn(memo, "mcp__observation__kube_get", { text: "", stop: "end_turn" })).toEqual(["", true, false]);
+  // 인자를 쓰다 끊긴 부름 뒤에도 같다.
+  stop = "max_tokens";
+  expect([turn("", NOTE, { text: again, stop: "end_turn" }), turn(memo, NOTE, { text: "", stop: "end_turn" })]).toEqual([[again, true, false], kept]);
+});
+
 // 글 하나를 끝까지 쓴 턴과, 그 끝에서 밖으로 보이는 값 전부.
 const streamed = (event: object) => ({ type: "stream_event", event });
 const INIT = { type: "system", subtype: "init", tools: MODEL_TOOLS };

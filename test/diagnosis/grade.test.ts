@@ -120,7 +120,7 @@ test("때: 배제에 댄 조회는 두 근거 사이의 틈을 메우지 못하�
 
 test("칸 읽기: 정한 수까지 받고, 넘거나 빠지거나 모르는 칸이 있으면 통째로 거절한다", () => {
   // 글자는 코드 포인트로 센다.
-  const [ref, cause] = ["Q".repeat(16), `가${"😀".repeat(199)}`];
+  const [ref, cause] = ["Q".repeat(16), `가${"😀".repeat(79)}`];
   const full = { evidence: [ref, ref, ref], excluded: Array(3).fill({ cause, refs: [ref, ref, ref] }), alternatives: [cause, cause, cause] };
   expect(readClaim(full)).toEqual(full);
   expect(readClaim({ evidence: [], excluded: [], alternatives: [] })).toEqual({ evidence: [], excluded: [], alternatives: [] });
@@ -244,6 +244,7 @@ async function recorded(calls: readonly (readonly [name: string, args: Json])[],
     },
     state: () => ({ message: 1, calls: ["t"], used: 1_000, context: 1_000, closed: null, closesAt: 1, limits: LIMITS }),
     record: (entry) => void records.push(entry),
+    keep: () => {},
     write: () => {},
     sleep: async () => {},
     now: () => 0,
@@ -276,7 +277,7 @@ async function connected(mode: Pick<Success, "withheld">): Promise<Receipt[]> {
     ],
     (_, index) => answers[index]!,
   );
-  return receiptsFrom(records.map((entry, index) => ({ ...entry, id: `Q${index + 1}` })));
+  return receiptsFrom(records);
 }
 const BEST: GradeClaim = { evidence: ["Q1", "Q2"], excluded: [{ cause: "노드의 메모리 부족", refs: ["Q3"] }], alternatives: [] };
 
