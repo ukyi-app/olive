@@ -39,6 +39,7 @@ import type { CredentialFiles, CredentialRefPolicy } from "../accounts/credentia
 import { type AccountRecorder, createAccountRecorder } from "../accounts/record.ts";
 import { ACCOUNT_REGISTRY_LIMITS, type AccountRegistry, accountRegistry, fixedRegistry } from "../accounts/registry.ts";
 import { createAccountSelect, createSessionCredentialGate, createSessionSelect, switchesAccount, switchRefusal } from "../accounts/select.ts";
+import { createAccountWatch } from "../accounts/watch.ts";
 import { roleCredentialPort } from "../dispatch/role-credential.ts";
 import { type AssignLoopPolicy, assignAndStartTick, type CandidateSource, candidateName, type FactSource, mismatchedWorkers, startableRuns, type TickResult, type WithheldSource } from "../dispatch/assign-loop.ts";
 import type { CancelDelivery } from "../dispatch/cancel.ts";
@@ -1068,6 +1069,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     executors.diagnosis.length === 0
       ? null
       : createWorkerWatch({ role: "diagnosis", attached: attachedWorkers, heldSince: () => ledger.peekWorkerSlotSince(), now: shared.peek, monoNow: () => deps.monoNow(), log });
+  // 계정 바꾸기를 켠 감독이 1분마다 적는 구독 계정의 상태 줄. 정지 중에도 적는다: 멈추면 바깥의 경보가 풀린 것을 알지 못한다.
+  const accountWatch = settings.accountSwitching === true ? createAccountWatch({ ledger, registry: registeredAccounts, clock: shared, monoNow: () => deps.monoNow(), log }) : null;
 
   // 5. 순서기를 서버보다 먼저 만든다: 정책이 범위 밖이면 소켓을 열기 전에 끝낸다. 박자 여섯은 아래에서 만드는 객체에 부를 때 위임한다.
   let wire: WireSink | null = null;
@@ -1965,6 +1968,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 장부를 읽지 않아야 하고, 그 전에 온 잊기·취소는 어차피 다음 주기에 읽는다.
       if (stage >= 5 && !stopping) sweeps.tick();
       if (stage >= 5 && !stopping) accountRecorder?.tick();
+      // 적는 부품 바로 뒤에서 본다: 이번 주기에 적힌 실패와 성공이 같은 줄에 든다.
+      if (stage >= 5 && !stopping) accountWatch?.tick();
       if (stage >= 5 && !stopping) memos.keeper?.tick();
       // 복원 전과 접수가 닫힌 동안에도 시험한다: 그때도 기존 실행의 결과 보고를 보관해야 한다. 먼저 시작된 끝 차례의 코드는 바꾸지 않는다.
       if (!stopping && !storeProbe.tick() && !stopping) return void finish("result_dir_unwritable");
