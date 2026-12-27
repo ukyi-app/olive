@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { type Failure, AskStream } from "../../src/claude/ask-stream.ts";
 import { answered, apiError, assistant, block, ended, init, result, started, streamed } from "./lines.ts";
+import { CREDITS_OFF, CREDITS_ON, limitEvent, placed } from "./limit-infos.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
@@ -97,4 +98,16 @@ test("끝까지 오지 않은 흐름은 답이 아니다", () => {
   expect(judge([init(S), TAIL]).end).toEqual(stopped("usage_unknown"));
   expect(judge([init(S), started(S), TAIL]).end).toEqual(stopped("unfinished"));
   expect(judge([...HEAD, result(S, undefined)]).end).toEqual(stopped("unfinished"));
+});
+
+test.each(CREDITS_OFF)("추가 과금이 켜졌다는 표시가 아니면 어느 자리에 몇 번 와도 끝이 그대로다: %s", (_, info) => {
+  const refused = [init(S), rejected, ...apiError(S, "rate_limit", 429)];
+  for (const events of placed<object>(FINE, limitEvent(info, S))) expect(judge(events)).toEqual({ halt: null, end: { kind: "answered", text: "답" } });
+  for (const events of placed<object>(refused, limitEvent(info, S))) expect(judge(events, false)).toEqual({ halt: null, end: stopped("rate_limit", 1_800_000_000) });
+});
+
+test.each(CREDITS_ON)("추가 과금이 켜져 있으면 답이 다 온 뒤에 알아도 버린다: %s", (_, info) => {
+  for (const events of placed<object>(FINE, limitEvent(info, S))) expect(judge(events)).toEqual({ halt: "usage_credits", end: stopped("usage_credits") });
+  // 뒤에 온 꺼짐 표시로 뒤집히지 않는다.
+  expect(judge([init(S), limitEvent(info, S), limitEvent(CREDITS_OFF[0]![1], S), ...FINE.slice(1)]).end).toEqual(stopped("usage_credits"));
 });

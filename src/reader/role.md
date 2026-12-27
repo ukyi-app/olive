@@ -35,6 +35,7 @@
 | `reader` 의 까닭 | 뜻 |
 |---|---|
 | `rate_limit`, `billing` | 한도와 결제다. `code:` 는 풀리는 시각(unix 초)이고 모르면 없다. **다시 부르지 않는다** |
+| `usage_credits` | 계정의 추가 과금이 켜져 있어 답을 버렸다. 계정 설정에서 끈 뒤 다시 부탁한다. 보는 칸과 출처는 [src/claude/ask.md](../claude/ask.md) "추가 과금"에 있다 |
 | `request_forbidden` | 정책 거절(403)이다. **중계가 허용하지 않은 모델도 이 꼴이므로** 자격을 바꾸기 전에 중계의 허용 모델부터 본다 |
 | `login_failed`, `refused` | 로그인이 거절됐다. 모델이 답하기를 거절했다 |
 | `mismatch_<무엇>` | 첫 줄이 정한 것과 다르다: `tools`, `mcp`, `skills`, `plugins`, `hooks`, `permission_mode`, `model`, `credential_source`, `version`, `session`. **켜진 도구가 하나라도 있으면 `mismatch_tools` 다** |

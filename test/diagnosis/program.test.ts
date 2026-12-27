@@ -13,6 +13,7 @@ import { root } from "../files.ts";
 import { type FakeApi, json, startFakeApi } from "../observation/fake-api.ts";
 import { type FakeVmauth, hits, lines, startFakeVmauth } from "../observation/fake-vmauth.ts";
 import * as plants from "../secret-scan/plants.ts";
+import { CREDITS_OFF, CREDITS_ON, limitEvent } from "../claude/limit-infos.ts";
 import type { Note, Script, Step } from "./fake-claude.ts";
 
 const TOKEN = "fake-diagnosis-token-Zq81";
@@ -475,3 +476,26 @@ test("진입점: 설정이나 질문이 틀리면 모델을 띄우지 않고 정
   expect(spawn(good, new Uint8Array(16_385).fill(0x61))[0]).toBe(131);
   expect(readdirSync(s.work)).toEqual([]);
 });
+
+const jsonl = (...events: object[]) => events.map((event) => `${JSON.stringify(event)}\n`).join("");
+const RESULT = { type: "result", subtype: "success", is_error: false };
+
+test("추가 과금이 켜졌다는 표시가 아닌 한도 이벤트는 답의 앞뒤에 여러 번 와도 결과가 바이트까지 같다", async () => {
+  const run = async (ending: string) => JSON.stringify(accepted(await (await stage([{ ask: [PODS] }, { say: MEMO }], { ending })).run()));
+  const events = CREDITS_OFF.map(([, info]) => limitEvent(info));
+  const plain = await run(jsonl(RESULT));
+  expect(plain).toContain("OOMKilled");
+  expect(await run(jsonl(...events, RESULT, ...events))).toBe(plain);
+}, 30_000);
+
+test("추가 과금이 켜져 있으면 모델의 글을 버리고, 끄고 다시 부탁하라고 적는다: 답 앞, 답 뒤", async () => {
+  for (const [name, info] of CREDITS_ON.slice(0, 2))
+    for (const ending of [jsonl(limitEvent(info), RESULT), jsonl(RESULT, limitEvent(info))]) {
+      const s = await stage([{ ask: [PODS] }, { say: MEMO }], { ending });
+      const result = accepted(await s.run());
+      const reason = "계정의 추가 과금이 켜져 있어 멈추고 모델의 답을 버렸다. 계정 설정에서 추가 과금을 끈 뒤 다시 부탁한다.";
+      expect([name, result.summary]).toEqual([name, `조회 1번까지 하고 결론을 내지 못했다. ${reason}`]);
+      // 모델이 쓴 항목과 계정의 실패로 읽힐 항목은 없고, 코드가 적은 본 곳은 남는다.
+      expect(texts(result)).toEqual([`멈춘 까닭: ${reason}`, "본 곳: Kubernetes 상태 /api/v1/namespaces/web/pods", expect.stringMatching(/^한계: /)]);
+    }
+}, 30_000);
