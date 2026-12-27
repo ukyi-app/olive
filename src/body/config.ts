@@ -32,7 +32,7 @@ export type BodyArgvResult = { readonly ok: true; readonly settings: BodySetting
 // 함정: 도구를 다시 부르면 호출 ID가 새로 생겨 감독이 같은 답인지 모른다. 그래서 답 글이 현관에 가기 전에만 나는 이름만 둔다.
 // 이름의 원천은 src/session/tool-wire.ts의 TOOL_ERRORS와 감독의 거절 이름이고 test/body/init.test.ts가 대조한다.
 export const RESEND_ERRORS = {
-  same: ["busy", "not_running", "too_many_calls"],
+  same: ["busy", "not_running", "too_many_calls", "value_missing", "value_mismatch"],
   shortened: ["too_large"],
   fixed: ["bad_arguments", "malformed_argument", "unknown_field"],
 } as const;

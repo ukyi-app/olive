@@ -35,6 +35,8 @@ ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null,
 | `{ outcome: "refused", tool, reason, field: null }` | 이 모듈의 거절(`TOOL_CALL_REFUSALS`): `unknown_tool`, `session_retired`, `value_missing`, `value_mismatch`, `malformed_argument`, `too_many_calls` |
 | `{ outcome: "unknown", tool }` | 장부를 읽지 못했거나 처리기가 던졌다. 같은 `call_id`로 다시 부르면 처리기가 같은 판단을 한다 |
 
+**함정:** 본체는 `request_reply`에서 `too_many_calls`, `value_missing`, `value_mismatch`, `malformed_argument`를 받으면 답을 새 `call_id`로 한 번 더 보낸다(`src/body/config.ts`의 `RESEND_ERRORS`). 처리기를 부른 뒤에 이 이름으로 답하면 같은 답이 두 번 게시된다.
+
 ## 끝나지 않은 호출
 
 `unfinished(now)`는 시한이 남은 메타가 값을 기다리거나 처리 중인 호출(답을 싣기 전까지)이 있으면 참이다. 이벤트 루프를 막는 곁일(계정에 적기, `accounts/account-judge.md` "실패를 적는 곳")이 시작 전에 본다: 막힌 사이에 시한이 지나면 제때 온 값도 `value_missing`이 된다. 읽기만 하고 시한이 지난 메타를 거두지 않는다.
