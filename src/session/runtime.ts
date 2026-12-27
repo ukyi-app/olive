@@ -37,6 +37,7 @@ import { markerDigest, settleGeneration } from "./generation.ts";
 import { FailedTurns } from "./failed-turns.ts";
 import { type FailedTurnPaths, isSessionIo, SessionInputs } from "./input.ts";
 import { SessionPeer } from "./peer.ts";
+import { quietLog } from "./quiet-log.ts";
 import type { BodyPort } from "./start.ts";
 import type { SessionStore } from "./store.ts";
 import { notPosted, supervisorFailure, type ToolName, type ToolReply } from "./tool-wire.ts";
@@ -179,7 +180,6 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
     return fail("store", SESSION_EXIT.store, error);
   }
   deps.log(storageIdLine(store.storageId));
-  if (settings.turnReports) await store.openTurnReports();
   if (stop?.aborted) return stopped("store");
 
   step("generation");
@@ -287,12 +287,14 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
     answer.value.fill(0);
     return { sent, failure };
   };
-  // 적은 뒤에만 보낸다. 연결이 없으면 다음 연결의 재전송이 보낸다.
-  const onEnded: FailedTurnPaths["onEnded"] = (run_id, turn, error) =>
-    void store.recordTurn({ run_id, turn, error, at: deps.wallNow() }).then((made) => {
-      if (made === "unsaved") deps.log("턴의 끝을 알리는 보고를 적지 못해 감독에 보내지 않는다");
-      else if (made !== "skipped") peer.deliver(made, null);
-    });
+  // 넣기와 새로 열기를 정하는 길 위에서 불린다. 던지면 그 판단이 멈춘다.
+  const onEnded: FailedTurnPaths["onEnded"] = (runId, turn, error) => {
+    try {
+      peer.turnEnded(runId, turn, error);
+    } catch {
+      quietLog(deps.log)("턴의 끝을 감독에 알리지 못했다");
+    }
+  };
   const insert = deps.bodyPort?.insert;
   const inputs =
     insert === undefined

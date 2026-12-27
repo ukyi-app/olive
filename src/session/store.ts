@@ -14,23 +14,20 @@
 //
 // 실패한 턴 때문에 세션을 새로 연 기록(reopens)은 session-reopens.json에 따로 둔다. session.json은 모르는 칸이 있으면 store_corrupt라, 거기에
 // 칸을 더하면 그 칸을 모르는 판으로 이미지를 되돌렸을 때 실행기가 뜨지 못한다. 이 파일은 읽지 못해도 기동을 막지 않는다.
-// 감독에 내는 턴의 끝(report_hook_event)도 같은 이유로 outbox에 넣지 않고 session-turn-reports.json에 따로 둔다: 모르는 동작이 있는 outbox도
-// store_corrupt다. 받음 확인이 온 보고는 그 파일에서 지운다(다시 낼 지시가 없다). openTurnReports를 부르지 않으면 이 파일을 읽지도 쓰지도 않는다.
 //
 // commit은 이 파일을 통째로 다시 쓴다. 그래서 실행 기록과 그 사건은 함께 적히거나 함께 적히지 않는다. 적지 못하면 메모리도 바꾸지 않고
 // false를 돌려준다(부르는 쪽은 그 사건을 보내지 않는다). 쓰기는 한 줄로 차례로 한다.
 // ack는 다시 보내기를 멈추는 표시일 뿐 기록을 지우지 않는다: 같은 지시가 다시 오면 같은 영수증을 낸다(작업자 저장소와 같은 규칙).
 // 본문은 적기 전과 읽을 때 모두 계약 파서(ACTION_SPECS의 parse: receipt.ts·report.ts)를 지난다. 읽을 때 틀리면 store_corrupt(83)다.
-import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ACTION_SPECS as SESSION_IO_SPECS } from "../contract/session-io/index.ts";
-import { ACTION_SPECS, type InstructionAction, SESSION_STOP_REASONS, type STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
+import { ACTION_SPECS, type InstructionAction, SESSION_STOP_REASONS } from "../contract/v1/index.ts";
 import { ExecutorStore, POD_UID, StoreError, type StoreOptions, writeDurable } from "../executor/store.ts";
 
 export type SessionStopReason = (typeof SESSION_STOP_REASONS)[number];
 export type RuleOutcome = "rule_present" | "rule_missing";
-export type SessionEventAction = "receipt_accepted" | "receipt_started" | "receipt_session_takeover" | "report_rule_check" | "report_session_broken" | "report_hook_event" | "receipt_input";
+export type SessionEventAction = "receipt_accepted" | "receipt_started" | "receipt_session_takeover" | "report_rule_check" | "report_session_broken" | "receipt_input";
 
 export interface RuleState {
   readonly pod_uid: string;
@@ -94,20 +91,6 @@ export interface Reopens {
   readonly last_at: number;
 }
 
-// 끝난 턴 하나. turn은 본체가 알린 식별자이고 모르면 null이다. error가 null이면 모델이 마친 턴이다.
-export interface EndedTurn {
-  readonly run_id: string;
-  readonly turn: string | null;
-  readonly error: (typeof STOP_FAILURE_ERRORS)[number] | null;
-  readonly at: number;
-}
-
-// failed는 마지막으로 적은 끝이 실패인가이다. 세션이 바뀌어도 실패 뒤의 첫 성공을 알아보게 파일에 둔다.
-interface TurnReportsDoc {
-  readonly failed: boolean;
-  readonly reports: readonly SessionEvent[];
-}
-
 interface SessionDoc {
   rule: RuleState | null;
   runs: SessionRun[];
@@ -118,8 +101,7 @@ interface SessionDoc {
 
 const FILE = "session.json";
 const REOPENS_FILE = "session-reopens.json";
-const TURN_REPORTS_FILE = "session-turn-reports.json";
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const EMPTY: SessionDoc = { rule: null, runs: [], takeovers: [], inputs: [], outbox: [] };
 
@@ -134,7 +116,7 @@ const parseReceiptInput = (body: unknown) => SESSION_IO_SPECS.receipt_input.pars
 // 세 동작의 파서는 받는 맥락을 쓰지 않는다(actions.ts의 plain). 맥락을 쓰는 파서로 바뀌면 던지고, 아래 대조가 false가 되어 적지 않는다.
 const parseBody = (action: Exclude<SessionEventAction, "receipt_input">, body: unknown) => ACTION_SPECS[action].parse(body, undefined as never) as Record<string, unknown>;
 
-// session.json에 적는 사건 본문의 계약 대조(report_hook_event는 이 파일에 적지 않으므로 false다). 동작마다 그 동작의 파서를 지나고, 사건의 id·실행이 본문과 같아야 한다.
+// 사건 본문의 계약 대조. 동작마다 그 동작의 파서를 지나고, 사건의 id·실행이 본문과 같아야 한다.
 function checkEvent(event: NewSessionEvent): boolean {
   try {
     switch (event.action) {
@@ -168,42 +150,6 @@ function checkEvent(event: NewSessionEvent): boolean {
     return false;
   }
   return false;
-}
-
-const EVENT_KEYS = ["id", "seq", "action", "run_id", "run_generation", "body", "acked"] as const;
-
-function checkTurnReport(event: SessionEvent): boolean {
-  try {
-    const report = parseBody("report_hook_event", event.body);
-    return (
-      keysAre(event, EVENT_KEYS) &&
-      event.action === "report_hook_event" &&
-      event.acked === false &&
-      isGeneration(event.seq, 1) &&
-      isGeneration(event.run_generation, 1) &&
-      report.report_id === event.id &&
-      report.run_id === event.run_id
-    );
-  } catch {
-    return false;
-  }
-}
-
-// 읽지 못했거나 꼴이 틀리면 남은 보고를 버리고, 앞의 끝은 실패로 본다: 성공 하나를 더 보내는 쪽이 실패가 풀린 것을 빠뜨리는 쪽보다 낫다.
-async function readTurnReports(path: string): Promise<TurnReportsDoc> {
-  const unknown = { failed: true, reports: [] };
-  try {
-    const value = JSON.parse(await readFile(path, "utf8")) as TurnReportsDoc;
-    const ok =
-      keysAre(value, ["failed", "reports"]) &&
-      typeof value.failed === "boolean" &&
-      Array.isArray(value.reports) &&
-      value.reports.every(checkTurnReport) &&
-      new Set(value.reports.map((event) => event.id)).size === value.reports.length;
-    return ok ? value : unknown;
-  } catch (error) {
-    return (error as { code?: string } | null)?.code === "ENOENT" ? { failed: false, reports: [] } : unknown;
-  }
 }
 
 function parseDoc(text: string): SessionDoc {
@@ -250,7 +196,7 @@ function parseDoc(text: string): SessionDoc {
     (run.start === null || startOk(run.start)) &&
     (run.takeover_receipt_id === null || isUuid(run.takeover_receipt_id));
   const eventOk = (event: SessionEvent) =>
-    keysAre(event, EVENT_KEYS) &&
+    keysAre(event, ["id", "seq", "action", "run_id", "run_generation", "body", "acked"]) &&
     isGeneration(event.seq, 1) &&
     typeof event.acked === "boolean" &&
     isGeneration(event.run_generation, 0) &&
@@ -294,13 +240,10 @@ async function readReopens(path: string, now: number): Promise<Reopens> {
 
 export class SessionStore {
   private queue: Promise<unknown> = Promise.resolve();
-  // 감독에 낼 턴의 끝. null이면 켜지 않았다.
-  private turns: TurnReportsDoc | null = null;
 
   private constructor(
     readonly base: ExecutorStore,
     private readonly path: string,
-    private readonly turnsPath: string,
     private doc: SessionDoc,
     private readonly reopensPath: string,
     private reopened: Reopens,
@@ -321,7 +264,7 @@ export class SessionStore {
     const doc = text === null ? structuredClone(EMPTY) : parseDoc(text);
     const reopensPath = join(dir, REOPENS_FILE);
     const reopened = await readReopens(reopensPath, (options.now ?? Date.now)());
-    return new SessionStore(base, path, join(dir, TURN_REPORTS_FILE), doc, reopensPath, reopened, options.io?.writeDurable ?? writeDurable);
+    return new SessionStore(base, path, doc, reopensPath, reopened, options.io?.writeDurable ?? writeDurable);
   }
 
   get storageId(): string {
@@ -393,9 +336,9 @@ export class SessionStore {
       });
   }
 
-  // 다시 보낼 것: 받음 확인이 없는 사건(순번 차례)과 그 뒤에 아직 확인되지 않은 턴의 끝.
+  // 다시 보낼 것: 받음 확인이 없는 사건(순번 차례).
   unacked(): SessionEvent[] {
-    return structuredClone([...this.doc.outbox.filter((event) => !event.acked), ...(this.turns?.reports ?? [])]);
+    return this.doc.outbox.filter((event) => !event.acked).map((event) => structuredClone(event));
   }
 
   // 지속 전이의 한 자리. change가 새 기록과 새 사건을 정하고, 사건은 순번을 받아 같은 파일에 함께 적힌다.
@@ -421,59 +364,8 @@ export class SessionStore {
   }
 
   // 받음 확인. 모르는 id는 건너뛴다. 표시를 적지 못해도 장애로 두지 않는다: 다시 뜬 뒤 한 번 더 보낼 뿐이다.
-  async ack(ids: readonly string[]): Promise<boolean> {
-    const [marked, dropped] = await Promise.all([
-      this.commit((doc) => ({ doc: { ...doc, outbox: doc.outbox.map((event) => (ids.includes(event.id) ? { ...event, acked: true } : event)) } })),
-      this.dropTurnReports(ids),
-    ]);
-    return marked && dropped;
-  }
-
-  // 턴의 끝을 감독에 내는 기록을 켠다. 앞서 확인받지 못한 보고를 이어받는다.
-  async openTurnReports(): Promise<void> {
-    this.turns = await readTurnReports(this.turnsPath);
-  }
-
-  // 끝난 턴 하나를 보고로 적는다. 실패는 늘, 성공은 앞의 끝이 실패일 때만 적는다. 적을 것이 없으면 "skipped", 적지 못했으면 "unsaved"다.
-  // 계약의 두 식별자는 비울 수 없는 UUID다. 세션 실행기는 감독의 세션 ID도 Claude Code의 세션 ID도 받지 않으므로, 세션마다 하나인 실행 ID를
-  // session_id에 싣는다. 턴의 식별자를 모르거나 UUID가 아니면 보고 자신의 ID를 prompt_id에 실어 어느 턴도 가리키지 않게 한다.
-  recordTurn({ run_id, turn, error, at }: EndedTurn): Promise<SessionEvent | "skipped" | "unsaved"> {
-    return this.serial(async () => {
-      const { turns } = this;
-      const run_generation = this.runGeneration(run_id);
-      if (turns === null || run_generation === undefined || (error === null && !turns.failed)) return "skipped";
-      const id = randomUUID();
-      const event: SessionEvent = {
-        id,
-        seq: turns.reports.reduce((max, report) => Math.max(max, report.seq), 0) + 1,
-        action: "report_hook_event",
-        run_id,
-        run_generation,
-        body: { report_id: id, run_id, session_id: run_id, prompt_id: isUuid(turn) ? turn : id, event: error === null ? "Stop" : "StopFailure", error, observed_at: at },
-        acked: false,
-      };
-      if (!checkTurnReport(event)) return "unsaved";
-      return (await this.saveTurnReports({ failed: error !== null, reports: [...turns.reports, event] })) ? event : "unsaved";
-    });
-  }
-
-  private dropTurnReports(ids: readonly string[]): Promise<boolean> {
-    return this.serial(async () => {
-      const { turns } = this;
-      const reports = turns?.reports.filter((event) => !ids.includes(event.id));
-      return turns === null || reports!.length === turns.reports.length || this.saveTurnReports({ ...turns, reports: reports! });
-    });
-  }
-
-  // 적었을 때만 메모리를 바꾼다. serial 안에서만 부른다.
-  private async saveTurnReports(next: TurnReportsDoc): Promise<boolean> {
-    try {
-      await this.write(this.turnsPath, JSON.stringify(next));
-    } catch {
-      return false;
-    }
-    this.turns = next;
-    return true;
+  ack(ids: readonly string[]): Promise<boolean> {
+    return this.commit((doc) => ({ doc: { ...doc, outbox: doc.outbox.map((event) => (ids.includes(event.id) ? { ...event, acked: true } : event)) } }));
   }
 
   reopens(): Reopens {

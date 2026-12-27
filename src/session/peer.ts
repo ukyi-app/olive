@@ -6,6 +6,8 @@
 //   같은 요청 ID·같은 본문 digest의 정지가 다시 오면 앞서 낸 접수 영수증을 다시 보내고 재시작을 더 부르지 않는다.
 //   같은 요청 ID에 다른 본문이거나, 적을 때 그 실행의 행이 다른 실행 세대면 영수증 없이 기록 한 줄만 남긴다. 실행 하나에 재시작을 부르는 것은 그 실행의 첫 정지뿐이다.
 // - ack: 그 id의 사건을 다시 보내지 않게 표시한다. 기다리던 보고(rule_missing)가 확인되면 onAcked로 알린다.
+// - 턴의 끝(turnEnded): 감독이 계정 상태를 짐작하는 신호라 메모리에만 두고, 받음 확인이 올 때까지 연결마다 다시 보낸다. 저장소에 적으면 그
+//   쓰기가 영수증과 정지의 쓰기를 늦추고, 어긋난 파일 하나가 재연결마다 거절된다. 프로세스가 끝나면 보내지 못한 것은 잃는다.
 // - session_start: 본체 포트(options.start)가 있으면 SessionStarter(src/session/start.ts)가 처리한다. 없으면 기록 한 줄만 남긴다.
 //   인사의 runs는 지금 세대에 접수하고 정지를 받지 않은 실행이다(본체가 떴으면 running, 그 전이면 preparing).
 // - 다른 지시는 기록 한 줄만 남기고 처리하지 않는다(run_renew·status_query는 뒤 조각).
@@ -28,7 +30,12 @@ import { type Bodies as IoBodies, sealSessionEnvelope } from "../contract/sessio
 import type { LinkPeer } from "../executor/link.ts";
 import type { Outlet } from "../executor/worker.ts";
 import { SessionStarter, type SessionStarterOptions } from "./start.ts";
-import type { NewSessionEvent, SessionEvent, SessionRun, SessionStore } from "./store.ts";
+import { type NewSessionEvent, type SessionEvent, type SessionRun, type SessionStore, UUID } from "./store.ts";
+import type { StopFailure } from "./turn-report.ts";
+
+// 확인받지 못한 턴의 끝을 쥐는 상한. 넘치면 가장 오래된 것을 버린다.
+export const TURN_ENDS_MAX = 64;
+export const TURN_END_DROPPED = "감독이 확인하지 않은 턴의 끝 보고가 상한을 넘어 가장 오래된 것을 버렸다";
 
 export interface SessionPeerOptions {
   readonly instance: string;
@@ -69,6 +76,9 @@ export class SessionPeer implements LinkPeer {
   private incoming: unknown = undefined;
   // 정지는 하나씩 처리한다: 같은 요청의 두 봉투가 겹쳐 와도 영수증을 하나만 만든다.
   private stops: Promise<void> = Promise.resolve();
+  private turnEnds: { readonly body: Bodies["report_hook_event"]; readonly generation: number }[] = [];
+  // 새로 뜬 실행기는 앞의 끝을 모르므로 실패로 두고 첫 성공을 한 번 보낸다: 풀린 계정이 잠긴 채로 남는 쪽보다 낫다.
+  private lastTurnFailed = true;
 
   constructor(private readonly options: SessionPeerOptions) {
     this.name = executorName("session", options.instance, options.store.storageId);
@@ -150,10 +160,7 @@ export class SessionPeer implements LinkPeer {
         profile_revision: this.options.profileRevision,
         policy_revision: this.options.policyRevision,
         runs,
-        unacked_ids: this.options.store
-          .unacked()
-          .map((event) => event.id)
-          .slice(0, limits.ACK_MAX_IDS),
+        unacked_ids: [...this.options.store.unacked().map((event) => event.id), ...this.turnEnds.map(({ body }) => body.report_id)].slice(0, limits.ACK_MAX_IDS),
       },
       0,
     );
@@ -161,6 +168,33 @@ export class SessionPeer implements LinkPeer {
 
   resendUnacked(): void {
     for (const event of this.options.store.unacked()) this.emit(this.sealEvent(event), null);
+    for (const { body, generation } of this.turnEnds) this.emit(this.seal("report_hook_event", body, generation), null);
+  }
+
+  // 끝난 턴 하나를 감독에 알린다. 실패(error)는 늘, 성공(null)은 앞의 끝이 실패일 때만 보낸다.
+  // 계약의 두 식별자는 비울 수 없는 UUID다. 세션 실행기는 감독의 세션 ID도 Claude Code의 세션 ID도 받지 않으므로, 세션마다 하나인 실행 ID를
+  // session_id에 싣는다. 턴의 식별자를 모르거나 UUID가 아니면 보고 자신의 ID를 prompt_id에 실어 어느 턴도 가리키지 않게 한다.
+  turnEnded(runId: string, turn: string | null, error: StopFailure | null): void {
+    const generation = this.options.store.runGeneration(runId);
+    if (generation === undefined || (error === null && !this.lastTurnFailed)) return;
+    const id = randomUUID();
+    const body: Bodies["report_hook_event"] = {
+      report_id: id,
+      run_id: runId,
+      session_id: runId,
+      prompt_id: turn !== null && UUID.test(turn) ? turn : id,
+      event: error === null ? "Stop" : "StopFailure",
+      error,
+      observed_at: this.options.now(),
+    };
+    // 봉하기가 계약의 꼴을 본다. 틀리면 여기서 던져, 재연결마다 봉하지 못할 보고를 쥐지 않는다.
+    const envelope = this.seal("report_hook_event", body, generation);
+    this.lastTurnFailed = error !== null;
+    this.turnEnds.push({ body, generation });
+    this.emit(envelope, null);
+    if (this.turnEnds.length <= TURN_ENDS_MAX) return;
+    this.turnEnds.shift();
+    this.options.log(TURN_END_DROPPED);
   }
 
   async handle(verified: Verified, epoch: number): Promise<void> {
@@ -175,6 +209,9 @@ export class SessionPeer implements LinkPeer {
     }
     if (verified.action === "ack") {
       const ids = verified.body.ids;
+      this.turnEnds = this.turnEnds.filter(({ body }) => !ids.includes(body.report_id));
+      // 저장소에 없는 id뿐이면 쓰지 않는다: 이 처리가 저장소의 쓰기를 기다리는 동안 같은 연결의 다음 지시(정지 포함)가 기다린다.
+      if (ids.every((id) => this.options.store.event(id) === undefined)) return;
       await this.options.store.ack(ids);
       this.options.onAcked?.(ids);
       return;

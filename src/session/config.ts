@@ -30,7 +30,7 @@ export const SESSION_ENV = [
 export const SESSION_BODY_SWITCH = "OLIVE_SESSION_BODY";
 export const SESSION_BODY_ENV = ["OLIVE_HC_BIN", "OLIVE_RELAY_DIR", "OLIVE_SESSION_DIR"] as const;
 
-// 턴의 실패를 감독에 보고하는 스위치. 없거나 off면 보고를 적지도 보내지도 않는다(기본 꺼짐). 본체 포트가 꺼져 있으면 끝나는 턴이 없어 하는 일이 없다.
+// 턴의 실패를 감독에 보고하는 스위치. 없거나 off면 보고를 만들지 않는다(기본 꺼짐). 본체 포트가 꺼져 있으면 끝나는 턴이 없어 하는 일이 없다.
 export const SESSION_TURN_REPORTS_SWITCH = "OLIVE_SESSION_TURN_REPORTS";
 
 // 본체 포트의 고정 값(설계 2.1·2.3의 5~8).

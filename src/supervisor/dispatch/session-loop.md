@@ -33,7 +33,7 @@
    - "가장 늦은"은 그 줄의 시각(규칙 확인의 `checkedAt`, 인수의 `takenOverAt`)으로만 정한다. 가장 늦은 시각을 둘 이상이 나누거나 시각이 읽히지 않으면 고르지 않고 `rule_check_order_unknown`·`takeover_order_unknown`으로 보류한다. 장부 읽기의 줄 순서는 쓰지 않는다: 시각이 같은 줄 사이의 차례는 무작위 ID라, 그것으로 고르면 같은 밀리초의 늦은 `rule_missing`이 `rule_present`에 가려질 수 있다. 출구는 실행기가 더 늦은 시각의 증거를 내는 것이다.
 5. **대기 실행.** 이 실행기의 `queued` 세션 실행이 하나면 그것을 쓰고(감독 재시작 뒤 남은 것 포함), 없으면 접수한다(`admitRun` kind `session`). 둘 이상이면 `queued_ambiguous`로 보류한다(장부의 `session_candidate_ambiguous`). 접수는 증거와 연결이 있을 때만 해서 대기 실행이 쌓이지 않는다.
 6. **시작.** `startSession`(인계는 없음) → 성공 답의 실행 줄·`issuedAt`과 넘긴 근거로 `sessionStartDraft` → 봉하기 → `sendInstruction`(표식 없음). 내보내지 못하면 장부에 적힌 그대로 두고 재전송 박자가 다시 낸다.
-7. **훅 보고.** 반영 전 훅 보고(`report_hook_event`, 세션 실행기가 알린 턴의 끝)는 위의 판단이 끝난 뒤 `settleReport`로 마치기만 한다. 위의 어느 판단도 이것을 보지 않는다: 쌓였거나 마치기가 실패해도 정지·교체·시작은 같은 박자에 그대로 된다. 한 박자에 `HOOK_SETTLES_MAX`개까지이고 나머지는 다음 박자가 마친다. 저장소가 바뀌어 이름이 달라진 앞 세션 실행기의 보고도 마친다. 마친 뒤에도 이름과 시각은 장부에 남아 `sessionEvidence`의 `reports`로 읽는다. 마친 결과는 답의 `hookSettles`에만 있고 `session_beat` 줄에는 싣지 않는다.
+7. **훅 보고.** 반영 전 훅 보고(`report_hook_event`, 세션 실행기가 알린 턴의 끝)는 마치기만 한다. 위의 어느 판단도 이것을 보지 않는다. 결과가 `idle`이나 `held`인 박자의 끝에 `HOOK_SETTLES_MAX`개까지 `settleHookReports` 한 번(커밋 하나)으로 마치고, 정지나 시작을 다룬 박자와 기한이 지난 박자는 다음 박자로 넘긴다. 남은 것과 마치지 못한 것도 뒤의 박자가 마친다. 저장소가 바뀌어 이름이 달라진 앞 세션 실행기의 보고도 마친다. 마친 뒤에도 이름과 시각은 장부에 남아 `sessionEvidence`의 `reports`로 읽는다. 결과와 `session_beat` 줄에는 싣지 않는다.
 
 ## 하루 교체
 
