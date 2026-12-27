@@ -1,7 +1,8 @@
 // 부탁 하나로 PR이나 이슈의 글을 모으고, 모델에 한 번 보이고, 결과 하나를 돌려준다. 까닭의 표와 부르는 쪽이 갖출 것은 role.md에 있다.
 // 검사를 지나지 못한 답은 통째로 버린다. 고쳐서 받거나 다시 묻는 길을 더하지 않는다: 남의 글이 고칠 때까지 되풀이해 시도할 수 있다.
+import type { AskEnd } from "../claude/ask.ts";
 import type { Result } from "../contract/v1/index.ts";
-import { type ReaderEnd, type ReaderOptions, runReader } from "./claude.ts";
+import { type ReaderOptions, runReader } from "./claude.ts";
 import { collect, type Collected, type Target } from "./collect.ts";
 import { READER_LIMITS } from "./limits.ts";
 import { materialOf } from "./prompt.ts";
@@ -19,7 +20,7 @@ export interface RoleOptions extends Omit<ReaderOptions, "material" | "limits"> 
 // 바깥에 닿는 두 단계. 시험이 실패를 넣고 부른 횟수를 세는 자리다.
 export interface Steps {
   readonly collect: (target: Target, proxy: string, signal: AbortSignal) => Promise<Collected>;
-  readonly read: (options: ReaderOptions) => Promise<ReaderEnd>;
+  readonly read: (options: ReaderOptions) => Promise<AskEnd>;
 }
 
 export async function runRole({ input, proxy, ...options }: RoleOptions, steps: Steps = { collect, read: runReader }): Promise<Result> {
