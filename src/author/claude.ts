@@ -261,11 +261,12 @@ export async function runAuthor(options: AuthorOptions): Promise<AuthorEnd> {
   if (cause !== null) return cause;
   const end = stream.finish(code === 0);
   if (end.kind !== "finished") return end;
-  // 끝까지 읽지 못했으면 뒤에 훅이나 도구의 흔적이 더 있었는지 모르므로 출력을 받지 않는다.
-  if (output !== "ended") return { kind: "failed", reason: "invalid_stream" };
   const { summary, question, options: choices, checks, risks } = end.output;
   const written = [summary, question, ...choices, ...[...checks, ...risks].flatMap(({ text, path }) => [text, path])];
-  return echoes(written, auth.token) ? { kind: "failed", reason: "credential_in_output" } : end;
+  // 끝을 보지 못했어도 자격이 보인 것은 그 이름으로 알린다.
+  if (echoes(written, auth.token)) return { kind: "failed", reason: "credential_in_output" };
+  // 끝까지 읽지 못했으면 뒤에 훅이나 도구의 흔적이 더 있었는지 모르므로 출력을 받지 않는다.
+  return output === "ended" ? end : { kind: "failed", reason: "invalid_stream" };
 }
 
 // ended: 출력의 끝까지 읽었다. over: 줄 하나나 전체가 상한을 넘었다. broken: 읽다가 실패했다. 줄이 끝나기 전에도 센다: 줄바꿈 없는 출력이 메모리를 채우지 못한다.

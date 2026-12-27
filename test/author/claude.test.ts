@@ -258,6 +258,7 @@ test("0이 아닌 값으로 끝나면 결과가 좋아도 끝남이 아니다", 
 const LIMITED = [START, line({ type: "assistant", session_id: SESSION, error: "rate_limit", message: { model: "<synthetic>", content: [] } }), line({ type: "result", subtype: "success", is_error: true, session_id: SESSION, api_error_status: 429, result: "x" })];
 const UNSEEN: readonly [string, readonly Step[], AuthorEnd][] = [
   ["좋은 출력은 받지 않는다", FINE, { kind: "failed", reason: "invalid_stream" }],
+  ["출력에 보인 자격은 그 이름으로 남는다", [START, line(result(SESSION, { structured_output: { ...OUTPUT, summary: `값은 ${TOKEN_MARK}` } }))], { kind: "failed", reason: "credential_in_output" }],
   ["이미 읽은 한도는 그 이름으로 남는다", LIMITED, { kind: "limited", cause: "rate_limit", resetsAt: null }],
 ];
 for (const [name, steps, expected] of UNSEEN) {
