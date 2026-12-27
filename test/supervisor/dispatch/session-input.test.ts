@@ -303,6 +303,27 @@ test("inserted 영수증은 장부의 처리 위치를 그 입력까지 올리�
   expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: second });
 });
 
+test("그 세션의 훅 보고가 반영 전으로 쌓여 있어도 입력이 나가고 영수증이 반영되며, 박자가 보고를 마친 뒤에도 같다", async () => {
+  const w = world();
+  const s = await running(w);
+  const jobs = [w.submit(), w.submit("second input body")];
+  for (let n = 0; n < 150; n += 1) {
+    const reportId = id();
+    const signal = { kind: "hook" as const, event: "StopFailure" as const, sessionId: s.runId, turnId: id(), stopFailure: "rate_limit" as const, observedAt: NOW };
+    must(w.ledger.recordReport({ reportId, action: "report_hook_event", runId: s.runId, bodyDigest: digest(`hook:${reportId}`), storedRef: null, resultDigest: null, signal, now: NOW }, s.from));
+  }
+  const waiting = () => (w.ledger.pendingReports() as { value: unknown[] }).value.length;
+  for (const [n, left] of [150, 50].entries()) {
+    expect(waiting()).toBe(left);
+    const sent = await w.sender.tick(POLICY);
+    expect(sent).toMatchObject({ kind: "sent", inputJobId: jobs[n] });
+    expect(await receipt(w, s, inputIdOf(sent), "inserted")).toMatchObject({ kind: "applied", inputJobId: jobs[n] });
+    expect(await w.loop()).toMatchObject({ kind: "idle", reason: "session_live" });
+  }
+  expect(waiting()).toBe(0);
+  expect(pendingIds(w)).toEqual([]);
+});
+
 for (const refusal of ["busy", "value_missing", "value_mismatch"] as const) {
   test(`${refusal} 거절은 같은 입력을 새 input_id의 새 전달로 다시 보낸다`, async () => {
     const w = world();
