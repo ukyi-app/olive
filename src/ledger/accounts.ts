@@ -63,6 +63,11 @@ export interface AccountFailureInput {
   failedAt: number;
   now: number;
 }
+// 적지 못한 실패를 처음 적으려 한 때와, 그때까지 이 장부 객체가 커밋한 해제의 수(Ledger.accountReleases).
+export interface AccountFirstTry {
+  readonly at: number;
+  readonly releases: number;
+}
 export interface AccountSuccessInput {
   runId: string;
   succeededAt: number;
@@ -363,11 +368,19 @@ const until = (block: AccountBlock | null): number => (block === null ? 0 : "rec
 
 // 앞뒤를 가르지 못하는 실패는 버리지 않고 적는다. 잘못 막은 계정은 관리자가 다시 풀지만, 버린 잠금은 아무도 모른다.
 // pickIsOlder면 그 역할의 수동 선택은 때가 어떻게 찍혔든 이 거절보다 먼저 고른 것이다. 고른 때를 거절의 때로 낮춰 그 선택이 거절을 넘지 못하게 한다.
-export function recordFailure(db: Database, run: RunAccount, { cause, block, failedAt, now }: AccountFailureInput, pickIsOlder = false): AccountFailureOutcome {
+// judgedAt은 저장된 해제와 성공이 앞날인지 가르는 때다. 다시 적는 실패는 처음 적으려 한 때로 가른다: 지금으로 가르면 그사이 시계가 지나간 옛 해제가
+// 뒤의 해제로 보여 실패를 버린다. releasedSince면 그 뒤에 관리자가 푼 것이라 찍힌 때와 상관없이 해제가 앞선다.
+export function recordFailure(
+  db: Database,
+  run: RunAccount,
+  { cause, block, failedAt, now }: AccountFailureInput,
+  { pickIsOlder = false, judgedAt = now, releasedSince = false }: { readonly pickIsOlder?: boolean; readonly judgedAt?: number; readonly releasedSince?: boolean } = {},
+): AccountFailureOutcome {
+  const afterRelease = (releasedAt: number | null) => (releasedSince ? "older" : against(failedAt, releasedAt, judgedAt));
   if (block.state === "waiting") {
     const row = db.query("SELECT * FROM account_refusals WHERE account = ? AND method = ? AND seat = ?").get(run.account, run.method, run.seat) as RefusalRow | null;
     const before = row === null ? null : refusalOf(row);
-    const place = against(failedAt, before?.releasedAt ?? null, now);
+    const place = afterRelease(before?.releasedAt ?? null);
     const known = before !== null && before.releasedAt === null && failedAt <= before.block.since;
     // 같은 실행의 거절은 되풀이다. 그 거절 뒤에 고른 선택을 낮추면 안 된다.
     if (place === "older" || (known && (!pickIsOlder || row?.run_id === run.runId))) return "settled";
@@ -384,9 +397,9 @@ export function recordFailure(db: Database, run: RunAccount, { cause, block, fai
   const held = before?.block ?? null;
   const locks = block.state === "locked";
   if (held?.state === "locked" && !locks) return "kept_locked";
-  const places = [against(failedAt, before?.releasedAt ?? null, now)];
+  const places = [afterRelease(before?.releasedAt ?? null)];
   // 성공은 잠금을 풀지 못하므로 먼저 적힌 더 늦은 성공도 잠금을 막지 못한다. 같은 때의 성공과 실패는 적은 차례와 상관없이 실패가 남는다.
-  if (!locks) places.push(against(failedAt, before?.lastSuccessAt ?? null, now, "newer"));
+  if (!locks) places.push(against(failedAt, before?.lastSuccessAt ?? null, judgedAt, "newer"));
   const latest = failedAt > (before?.failedAt ?? 0);
   // 더 늦게까지 막는 쪽의 상태와 까닭이 남는다. 화면에 보이는 까닭이 다시 확인할 때를 설명해야 한다.
   const wins = until(block) > until(held) || (until(block) === until(held) && latest);

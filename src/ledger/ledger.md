@@ -364,9 +364,10 @@
 
 | 함수 | 하는 일 | 돌려주는 것 |
 |---|---|---|
-| `recordAccountFailure` | 상태나 거절 하나를 적는다. 계정·방식·역할은 실행 줄에 고정된 것을 쓴다 | `outcome`: `recorded`, `recorded_clock_doubt`, `settled`, `kept_locked`(아래 "적은 답"). 적지 못해도 장부를 고장으로 표시하지 않는다. `settlePick`이면 거절을 적는 트랜잭션에서, 이 장부를 열기 전에 한 그 역할의 수동 선택이 거절보다 늦게 찍혀 있으면 고른 때를 거절의 때로 낮춘다 |
+| `recordAccountFailure` | 상태나 거절 하나를 적는다. 계정·방식·역할은 실행 줄에 고정된 것을 쓴다 | `outcome`: `recorded`, `recorded_clock_doubt`, `settled`, `kept_locked`(아래 "적은 답"). 적지 못해도 장부를 고장으로 표시하지 않는다. `settlePick`이면 거절을 적는 트랜잭션에서, 이 장부를 열기 전에 한 그 역할의 수동 선택이 거절보다 늦게 찍혀 있으면 고른 때를 거절의 때로 낮춘다. `firstTry`는 다시 적는 실패를 처음 적으려 한 때와 그때의 `accountReleases`다: 저장된 해제와 성공이 앞날인지는 그때로 가르고, 그 뒤에 이 객체가 푼 것은 찍힌 때와 상관없이 그 실패보다 뒤의 해제다 |
 | `recordAccountSuccess` | 성공보다 앞선 시각 상태를 지우고 마지막 성공 때를 적는다 | `outcome`: `cleared`, `nothing_to_clear`, `kept_locked`. 적지 못해도 장부를 고장으로 표시하지 않는다 |
 | `releaseAccountLock`, `releaseAccountWait` | 관리자의 해제. 잠금 하나, 역할의 대기 하나 | `released`. 풀 것이 없었으면 거짓 |
+| `accountReleases` | 이 장부를 연 뒤에 커밋한 해제의 수. 메모리의 값이다 | 장부를 읽지 못해도 답한다. 다시 열면 0부터다 |
 | `setAccountPick`, `clearAccountPick` | 수동 선택을 넣고 되돌린다 | `clearAccountPick`은 `cleared` |
 | `setAccountGrant`, `accountGrant` | 지급 예정을 넣고 읽는다 | 읽기는 값이나 `null` |
 | `accountCandidates` | `chooseCandidate`의 `accounts`와 `manual` | 등록 목록에 없는 계정의 줄은 `enabled: false`로 싣는다 |

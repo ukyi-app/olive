@@ -480,7 +480,8 @@ describe("계정 바꾸기를 켠 감독", () => {
     const running = await started(s.w);
     await restored(s.w);
     // 고정 계정으로 돈 진단이 그 까닭으로 끝나고 결과까지 받았다. 확정은 다음 박자가 한다.
-    const ends = (cause: Parameters<typeof failureItem>[0]["cause"]): void => {
+    // receive가 거짓이면 결과를 받은 것은 앞의 감독이다: 판정은 결과 파일에만 있다.
+    const ends = (cause: Parameters<typeof failureItem>[0]["cause"], receive = true): void => {
       const ledger = s.w.opened!;
       const now = s.w.wall;
       const owner = asked(s.w);
@@ -494,9 +495,19 @@ describe("계정 바꾸기를 켠 감독", () => {
       const stored = storeResult(backend!, { runId, owner, digest: resultDigest(result), body: resultBody(result), now });
       if (stored.status !== "stored") throw new Error(stored.status);
       must(ledger.recordReport({ reportId: id(), action: "report_result", runId, bodyDigest: digest("report"), storedRef: stored.ref, resultDigest: resultDigest(result), signal: null, now }, from(run)));
-      s.w.captured.lines!.ports.results.onStored?.(runId, resultDigest(result), result);
+      if (receive) s.w.captured.lines!.ports.results.onStored?.(runId, resultDigest(result), result);
     };
-    return { ...s, running, ends };
+    // 계정 쓰기 한 번을 실패시키고, 그 직후에 then을 한다.
+    const failOnce = (then: (runId: string) => void): void => {
+      const ledger = s.w.opened!;
+      const record = ledger.recordAccountFailure.bind(ledger);
+      ledger.recordAccountFailure = ({ runId }) => {
+        ledger.recordAccountFailure = record;
+        then(runId);
+        return { ok: false, reason: "ledger_unwritable" };
+      };
+    };
+    return { ...s, running, ends, failOnce, files: () => backend! };
   }
 
   test("한도로 끝난 결과가 확정된 바로 그 박자에는 배정하지 않고, 그 한도를 적은 다음 박자에 다음 계정으로 배정한다. 적다가 몇 번 실패해도 적힐 때까지 기다린다", async () => {
@@ -551,6 +562,44 @@ describe("계정 바꾸기를 켠 감독", () => {
     await pass(s.w, 1_000);
     expect(live(s.w)).toEqual([["acct-a", "rev-a"], ["acct-b", "rev-b"]]);
     expect(await s.running.stop()).toBe(0);
+  });
+
+  // 거절을 적다가 한 번 실패한 뒤, 관리자가 새로 고르기 전에는 거절당한 계정도 다음 계정도 나가지 않아야 한다.
+  async function keepsWaiting(s: Awaited<ReturnType<typeof diagnosing>>): Promise<void> {
+    await pass(s.w, 1_000);
+    ask1(s.w);
+    await pass(s.w, 1_000);
+    // cred-1은 앞 감독의 장부를 꾸민 실행이다.
+    expect([live(s.w).filter(([, revision]) => revision !== "cred-1"), held(s.w)]).toEqual([[["acct-a", "rev-a"]], ["account_waiting"]]);
+    expect(await s.running.stop()).toBe(0);
+  }
+
+  test("거절을 다시 적는 사이에 시계가 옛 해제와 옛 선택의 때를 지나도 그 거절은 남는다", async () => {
+    // 앞 감독의 시계가 앞서 있는 동안 관리자가 a의 대기를 풀고 b를 골랐다.
+    const first = await on(DOC, () => {});
+    const freed = first.w.wall;
+    failed(first.w.opened!, FIXED, "diagnosis", freed - MINUTE);
+    must(first.w.opened!.releaseAccountWait({ ...FIXED, seat: "diagnosis", now: freed }));
+    must(first.w.opened!.setAccountPick({ seat: "diagnosis", ...OTHER, pickedAt: freed + 5_000, until: freed + 60 * MINUTE, now: freed + 5_000 }));
+    expect(await first.running.stop()).toBe(0);
+    const s = await diagnosing({ ledgerPath: first.w.ledgerPath }, freed - 30_000);
+    s.failOnce(() => void (s.w.wall = freed + 6_000));
+    s.ends("access_policy");
+    await keepsWaiting(s);
+  });
+
+  test("결과 파일에서 읽은 거절은 다시 적는 사이에 그 파일이 지워져도 남는다", async () => {
+    const s = await diagnosing();
+    const erased: string[] = [];
+    s.failOnce((runId) => {
+      const run = s.w.opened!.settledResult(runId);
+      if (!run.known || run.value === null) return;
+      const key = run.value.storedRef.replace("results/", "result/");
+      erased.push(s.files().remove(key).status, s.files().read(key).status);
+    });
+    s.ends("access_policy", false);
+    await keepsWaiting(s);
+    expect(erased).toEqual(["removed", "absent"]);
   });
 
   test("계정 상태를 읽지 못하는 동안은 고정 계정으로도 배정하지 않는다. 읽히면 배정한다", async () => {

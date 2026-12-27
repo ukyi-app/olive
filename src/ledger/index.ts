@@ -10,6 +10,7 @@ export {
   type AccountEntry,
   type AccountFailureInput,
   type AccountFailureOutcome,
+  type AccountFirstTry,
   type AccountGrant,
   type AccountGrantInput,
   type AccountMethod,

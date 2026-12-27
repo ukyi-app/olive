@@ -4,11 +4,11 @@
 //
 // 적는 것은 곁다리다. 신호를 받는 함수는 메모리만 만지고 장부와 파일은 tick만 만진다. tick은 한 번에 신호 하나만 보고 던지지 않는다.
 // 장부는 고장을 표시하지 않는 읽기와 쓰기로만 만진다. 적지 못한 것은 기록 한 줄이고 다시 하지 않는다. 배정이 적힌 상태로 계정을 고르는
-// 감독(switching)만 잠깐의 까닭으로 적지 못한 실패를 쥐고 다시 적는다: 버리면 막힌 계정이 다음 배정에 다시 나온다.
+// 감독(switching)만 잠깐의 까닭으로 적지 못한 실패를 처음 시도에서 안 것과 함께 쥐고 다시 적는다: 버리면 막힌 계정이 다음 배정에 다시 나온다.
 import { failureOf } from "../../diagnosis/failure.ts";
 import type { Result, STOP_FAILURE_ERRORS } from "../../contract/v1/index.ts";
 import { finishedByModel } from "../../diagnosis/memo.ts";
-import type { AccountFailureOutcome, AccountRunPeek, AccountSuccessOutcome, AccountView, Ledger } from "../../ledger/index.ts";
+import type { AccountFailureOutcome, AccountFirstTry, AccountRunPeek, AccountSuccessOutcome, AccountView, Ledger } from "../../ledger/index.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import { AUTH_METHODS, ROLE_POLICIES } from "../roles/policy.ts";
 import type { PeekableClock } from "../runtime/shared-clock.ts";
@@ -48,7 +48,7 @@ export type AccountRecordNote = {
 };
 
 export interface AccountRecordPorts {
-  readonly ledger: Pick<Ledger, "peekAccountRun" | "peekAccounts" | "peekInputReceivedAt" | "recordAccountFailure" | "recordAccountSuccess">;
+  readonly ledger: Pick<Ledger, "peekAccountRun" | "peekAccounts" | "peekInputReceivedAt" | "accountReleases" | "recordAccountFailure" | "recordAccountSuccess">;
   readonly backend: ResultBackend;
   // 하한을 올리지 않는 읽기만 쓴다: 곁다리가 다음 박자의 시계 판정을 바꾸지 않게.
   readonly clock: Pick<PeekableClock, "peek">;
@@ -99,11 +99,16 @@ type Signal =
   | { readonly kind: "result"; readonly runId: string; readonly held: Held | null }
   | { readonly kind: "failed"; readonly runId: string; readonly turn: FailedTurn }
   | { readonly kind: "answered"; readonly runId: string; readonly inputJobId: string };
+// 다시 적는 신호는 앞의 시도에서 안 것을 쥔다. 바뀐 시계와 파일로 처음부터 다시 판단하면 그사이 지난 옛 해제나 지워진 파일이 실패를 버리게 한다.
 interface Waiting {
-  readonly signal: Signal;
+  // 결과 파일에서 읽은 판정은 held로 옮겨 둔다.
+  signal: Signal;
   heldFrom: number | null;
-  // 적다가 실패한 신호를 처음 적으려 한 때. 실패의 때는 이보다 늦게 적지 않는다: 시도마다 새로 잡으면 그사이 관리자가 푼 잠금이 다시 걸린다.
-  triedAt?: number;
+  // 적다가 실패한 신호를 처음 적으려 한 때와 그때까지의 해제. 실패의 때는 이보다 늦게 적지 않는다: 시도마다 새로 잡으면 그사이 관리자가 푼 잠금이
+  // 다시 걸린다. 그 뒤의 해제인지는 장부가 가른다(recordAccountFailure의 firstTry).
+  firstTry?: AccountFirstTry;
+  // 결과 파일을 처음 읽지 못한 때. 장부가 막혀 있던 시간은 파일을 기다린 시간이 아니다.
+  unreadFrom?: number;
 }
 const isSuccess = (signal: Signal): boolean => signal.kind === "answered" || (signal.kind === "result" && signal.held?.evidence === "answered");
 
@@ -129,8 +134,13 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
 
   function push(key: string, signal: Signal): void {
     const before = waiting.get(key);
-    // 같은 세션의 뒤 말이 앞 말보다 늦은 성공이다. 자리와 미룬 때는 그대로 둔다.
-    if (before !== undefined) return void (signal.kind === "answered" && waiting.set(key, { ...before, signal }));
+    if (before !== undefined) {
+      // 파일을 읽지 못해 다시 보는 사이에 같은 보고가 또 와서 판정을 알게 됐다.
+      const learned = before.firstTry !== undefined && before.signal.kind === "result" && before.signal.held === null && signal.kind === "result" && signal.held !== null && !isSuccess(signal);
+      // 같은 세션의 뒤 말이 앞 말보다 늦은 성공이다. 자리와 미룬 때는 그대로 둔다.
+      if (signal.kind === "answered" || learned) waiting.set(key, { ...before, signal });
+      return;
+    }
     if (waiting.size >= WAITING_MAX) {
       const spare = isSuccess(signal) ? undefined : [...waiting].find(([, entry]) => isSuccess(entry.signal));
       if (spare === undefined) return drop(signal);
@@ -153,7 +163,8 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
     return { seat: "orchestrator", verdict: judgeFailure(method, { tool: "interactive", event: "StopFailure", error: turn.error }), failedAt: turn.receivedAt };
   }
 
-  function judgeResult({ seat, inputRequestId, result }: AccountRunPeek, held: Held | null): Reading {
+  function judgeResult({ seat, inputRequestId, result }: AccountRunPeek, entry: Waiting, signal: Extract<Signal, { kind: "result" }>): Reading {
+    const { held } = signal;
     if (!ownsAccount(seat)) return "nothing";
     if (result === null || inputRequestId === null) return { unread: "no_result" };
     let evidence: Evidence;
@@ -164,6 +175,7 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
       const released = releaseResult(read.bytes);
       if (released.status !== "ok") return { unread: `result_${released.status}` };
       evidence = evidenceOf(released.result);
+      entry.signal = { ...signal, held: { digest: result.resultDigest, evidence } };
     }
     return typeof evidence === "string" ? evidence : { seat, verdict: evidence, failedAt: result.storedAt };
   }
@@ -175,11 +187,11 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
     const source = sourceOf(signal);
     let cause: Verdict["cause"] | null = null;
     const failed = (reason: string): false => (note({ runId, source, outcome: "failed", cause, reason }), false);
-    // 잠깐의 까닭으로 적지 못했다. until을 넘기면 버린다.
-    const again = (reason: string, until = Number.POSITIVE_INFINITY): boolean => {
-      if (!ports.switching || isSuccess(signal) || now - (entry.triedAt ?? now) >= until) return failed(reason);
-      if (entry.triedAt === undefined) note({ runId, source, outcome: "retrying", cause, reason });
-      entry.triedAt ??= now;
+    // 잠깐의 까닭으로 적지 못했다.
+    const again = (reason: string): boolean => {
+      if (!ports.switching || isSuccess(signal)) return failed(reason);
+      if (entry.firstTry === undefined) note({ runId, source, outcome: "retrying", cause, reason });
+      entry.firstTry ??= { at: now, releases: ports.ledger.accountReleases() };
       return true;
     };
     try {
@@ -193,7 +205,7 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
       const run = ports.ledger.peekAccountRun(runId);
       if (!run.known) return run.reason === "corrupt" ? failed("ledger_unread") : again("ledger_unread");
       if (run.value === null) return failed("unknown_run");
-      const read = signal.kind === "answered" ? "answered" : signal.kind === "failed" ? judgeTurn(run.value, signal.turn) : judgeResult(run.value, signal.held);
+      const read = signal.kind === "answered" ? "answered" : signal.kind === "failed" ? judgeTurn(run.value, signal.turn) : judgeResult(run.value, entry, signal);
       if (read === "nothing") return false;
       if (read === "answered") {
         timed ??= readTimed();
@@ -201,10 +213,13 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
         clear(signal, run.value, timed, now, failed);
         return false;
       }
-      if ("unread" in read) return read.passing === true ? again(read.unread, UNREAD_MAX_MS) : failed(read.unread);
+      if ("unread" in read) {
+        entry.unreadFrom ??= now;
+        return read.passing === true && now - entry.unreadFrom < UNREAD_MAX_MS ? again(read.unread) : failed(read.unread);
+      }
       cause = read.verdict.cause;
       // 받은 때를 감독의 시계로 읽지 못한 호출은 보낸 쪽의 시각을 싣는다. 장부는 앞날의 실패를 받지 않는다.
-      const failedAt = Math.min(read.failedAt, entry.triedAt ?? now, now);
+      const failedAt = Math.min(read.failedAt, entry.firstTry?.at ?? now, now);
       // 지급 예정은 구독의 상태에 쓰이지 않는다. API 키의 보류는 예정을 모르면 하루 뒤에 다시 본다.
       const block = blockAfter(read.verdict, read.seat, failedAt, null);
       if (block === null) {
@@ -212,7 +227,7 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
         return false;
       }
       const failure = { runId, cause, block, failedAt, now };
-      const answer = ports.switching ? ports.ledger.recordAccountFailure(failure, { settlePick: true }) : ports.ledger.recordAccountFailure(failure);
+      const answer = ports.switching ? ports.ledger.recordAccountFailure(failure, { settlePick: true, firstTry: entry.firstTry }) : ports.ledger.recordAccountFailure(failure);
       // 나머지 거절은 값이 그 실행이나 장부의 규칙과 맞지 않는 것이라 다시 해도 같다.
       if (!answer.ok) return answer.reason === "ledger_unwritable" ? again(answer.reason) : failed(answer.reason);
       note({ runId, source, outcome: answer.outcome, cause, reason: null });
