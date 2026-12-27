@@ -451,11 +451,8 @@ describe("풀기 거절의 까닭과 D-222", () => {
   });
 });
 
-test("후보 조회의 접수 문(실제 조립): 복원기의 허가 읽기가 던지면 확정 답(unavailable)을 보내지 않고 답하지 않는다. 다음 박자가 intake_unreadable로 끝낸다", async () => {
-  const f = frontWorld();
-  f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend };
-  const run = await started(f);
-  await untilOpen(f.w);
+// 접수가 열린 감독에서 낸 답 글 하나(보관, 장부의 등록과 낸 출력)와 그 내용의 digest.
+async function issuedReply(f: Front): Promise<string> {
   const ledger = f.w.opened;
   if (ledger === null) throw new Error("장부를 열지 않았다");
   const jobId = randomUUID();
@@ -489,7 +486,18 @@ test("후보 조회의 접수 문(실제 조립): 복원기의 허가 읽기가 
       selfCandidate: { inputJobId, storedRef: stored.ref, expiresAt, producerKind: "tool", dedupeKey: randomUUID() },
     }),
   ).toMatchObject({ ok: true });
-  const ask = () => f.effect("candidate_fetch", { candidate_digest: digest, offset: 0 });
+  return digest;
+}
+const askCandidate = (f: Front, digest: string) => f.effect("candidate_fetch", { candidate_digest: digest, offset: 0 });
+const pieces = (f: Front) => f.sent.filter((e) => e.header.action === "candidate_chunk").map((e) => (e.body as { piece: { state: string } }).piece.state);
+
+test("후보 조회의 접수 문(실제 조립): 복원기의 허가 읽기가 던지면 확정 답(unavailable)을 보내지 않고 답하지 않는다. 다음 박자가 intake_unreadable로 끝낸다", async () => {
+  const f = frontWorld();
+  f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend };
+  const run = await started(f);
+  await untilOpen(f.w);
+  const digest = await issuedReply(f);
+  const ask = () => askCandidate(f, digest);
   expect(await ask()).toMatchObject({ kind: "replied", sent: true });
   expect((f.sent.at(-1)?.body as { piece?: { state?: string } }).piece?.state).toBe("chunk");
   const restorer = f.w.captured.restorer?.value;
@@ -503,6 +511,97 @@ test("후보 조회의 접수 문(실제 조립): 복원기의 허가 읽기가 
   await f.w.time.advance(f.w.settings.timing.beatEveryMs);
   expect(fatal(f.w)).toMatchObject({ reason: "intake_unreadable" });
   expect(await run.stop()).toBe(96);
+});
+
+describe("다시 뜬 감독이 복원을 마치기 전의 후보 조회", () => {
+  // 앞 감독이 답 글 하나를 내고 끝난 뒤, 같은 장부와 결과 보관소로 뜬 감독. digest는 그 답 글의 것이다.
+  async function restarted(change: (f: Front) => void): Promise<{ f: Front; run: RunningSupervisor; digest: string }> {
+    const before = frontWorld();
+    before.w.deps = { ...before.w.deps, createResultBackend: createFileResultBackend };
+    const first = await started(before);
+    await untilOpen(before.w);
+    const digest = await issuedReply(before);
+    expect(await first.stop()).toBe(0);
+    const f = frontWorld();
+    f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend };
+    f.w.settings = { ...f.w.settings, ledgerPath: before.w.settings.ledgerPath, resultDir: before.w.settings.resultDir };
+    change(f);
+    return { f, run: await started(f), digest };
+  }
+  const NOT_ANSWERED = { kind: "replied", action: "candidate_fetch", sent: false };
+  const lastStep = (f: Front) => f.w.events.findLast((e) => e.event === "restore_step")?.fields.step ?? 0;
+  const beat = (f: Front) => f.w.time.advance(f.w.settings.timing.beatEveryMs);
+  async function untilStep(f: Front, step: number): Promise<void> {
+    for (let i = 0; i < 30 && lastStep(f) !== step; i += 1) await beat(f);
+    expect(lastStep(f)).toBe(step);
+  }
+
+  test("단계마다, 1단계가 거듭 실패하는 동안에도, 5단계의 결과를 받기 직전에도 답하지 않고, 복원을 마치면 같은 연결에서 같은 묻기에 조각을 준다", async () => {
+    const { f, run, digest } = await restarted((next) => (next.answerLookups = false));
+    // 붙었지만 정지 기록을 답하지 않는 현관: 1단계가 끝나지 않는다.
+    for (let i = 0; i < 80; i += 1) {
+      await beat(f);
+      if (i % 20 === 0) expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
+    }
+    expect(f.w.events.some((e) => e.event === "restore_retry")).toBe(true);
+    // 낸 적 없는 내용은 복원 전에도 줄 수 없음이다.
+    expect(pieces(f)).toEqual([]);
+    expect(await askCandidate(f, "0".repeat(64))).toMatchObject({ sent: true });
+    expect(pieces(f)).toEqual(["unavailable"]);
+
+    // 5단계는 허가를 장부에 낸 뒤 그 결과만 늦게 돌려준다.
+    const restorer = f.w.captured.restorer!.value;
+    const step5 = restorer.step5.bind(restorer);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    restorer.step5 = async () => {
+      const result = await step5();
+      await held;
+      return result;
+    };
+    f.answerLookups = true;
+    for (const step of [1, 2, 3, 4]) {
+      await untilStep(f, step);
+      expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
+    }
+    await beat(f);
+    expect(restorer.intakeOpen()).toBe(true);
+    expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
+    expect(pieces(f)).toEqual(["unavailable"]);
+
+    release();
+    await untilOpen(f.w);
+    expect(await askCandidate(f, digest)).toMatchObject({ sent: true });
+    expect(pieces(f)).toEqual(["unavailable", "chunk"]);
+    expect(fatal(f.w)).toBeNull();
+    expect(await run.stop()).toBe(0);
+  });
+
+  test("정지됐거나 정지 세대가 달라진 것을 1단계가 적었으면 복원을 마치기 전에도 마친 뒤에도 unavailable이다", async () => {
+    for (const stopped of [true, false]) {
+      const { f, run, digest } = await restarted((next) => (next.record = { state: "recorded", generation: 4, stopped }));
+      await untilStep(f, 1);
+      expect(await askCandidate(f, digest)).toMatchObject({ sent: true });
+      await untilStep(f, 5);
+      expect(await askCandidate(f, digest)).toMatchObject({ sent: true });
+      expect(pieces(f)).toEqual(["unavailable", "unavailable"]);
+      expect(await run.stop()).toBe(0);
+    }
+  });
+
+  test("복원을 마쳤는데 필수 실행기가 빠져 닫힌 접수는 unavailable이다", async () => {
+    const { f, run, digest } = await restarted((next) => {
+      next.w.settings = { ...next.w.settings, registry: { environment: "home", targets: [SESSION_TARGET] } };
+      next.w.files.set(FILES.registry, async () => registryDoc([{ publicKeyRaw: executorKey().raw, slot: "session" }]));
+    });
+    await untilStep(f, 4);
+    expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
+    await untilStep(f, 5);
+    expect(f.w.events.findLast((e) => e.event === "restore_step")?.fields).toMatchObject({ intakeMayOpen: false, closedBecause: "peer_unconfirmed,occupancy_unconfirmed" });
+    expect(await askCandidate(f, digest)).toMatchObject({ sent: true });
+    expect(pieces(f)).toEqual(["unavailable"]);
+    expect(await run.stop()).toBe(0);
+  });
 });
 
 describe("실제 현관과 세션 정책", () => {
