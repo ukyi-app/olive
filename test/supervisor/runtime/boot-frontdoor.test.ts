@@ -14,7 +14,9 @@ import { type LiveFrontDoor, type RunningSupervisor, SUPERVISOR_EXIT } from "../
 import type { FrontDoorReceiver, FrontDoorSend } from "../../../src/supervisor/transport/frontdoor-socket.ts";
 import { createSessionInput } from "../../../src/supervisor/dispatch/session-input.ts";
 import type { SessionLoopPorts } from "../../../src/supervisor/dispatch/session-loop.ts";
-import { createToolCalls, type ToolCallPorts } from "../../../src/supervisor/dispatch/tool-calls.ts";
+import { createToolCalls, type ToolCallPorts, type ToolCalls } from "../../../src/supervisor/dispatch/tool-calls.ts";
+import { valueDigestOf } from "../../../src/contract/session-io/index.ts";
+import { grant, must, session } from "../../ledger/helpers.ts";
 import { executorKey, FILES, registryDoc, SESSION_TARGET, type World, world } from "./boot-world.ts";
 
 const NAMESPACE = "olive";
@@ -626,6 +628,63 @@ describe("실제 현관과 세션 정책", () => {
     stop!();
     expect(unwatched).toBe(1);
     expect(await running.stop()).toBe(0);
+  });
+
+  test("값을 기다리는 도구 호출이 있으면 계정에 적기를 미룬다: 적는 동안 메타의 시한이 지나 답이 버려지지 않고, 호출이 끝나면 적힌다", async () => {
+    const f = frontWorld();
+    withSession(f);
+    f.w.settings = { ...f.w.settings, accountRecord: true };
+    let calls: ToolCalls | null = null;
+    let given: ToolCallPorts | null = null;
+    let live: { runId: string; sessionId: string; generation: number } | null = null;
+    let handled = 0;
+    const { openLedger } = f.w.deps;
+    f.w.deps = {
+      ...f.w.deps,
+      // 계정 줄을 커밋하는 동안 메타의 수명만큼 시간이 흐른다(느린 디스크).
+      openLedger: (path, options) => openLedger(path, { ...options, faults: { at: (point: string) => { if (point === "account_failure:before_commit") f.w.wall += 30_000; } } }),
+      make: {
+        ...f.w.deps.make,
+        toolCalls: (ports) => {
+          given = ports;
+          return (calls = createToolCalls({ ...ports, ledger: { liveSession: () => ({ known: true, value: live }) }, handlers: { echo: async () => ((handled += 1), {}) } }));
+        },
+      },
+    };
+    const running = await started(f);
+    const beat = () => f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    for (let i = 0; i < 60 && !f.w.events.some((e) => e.event === "restore_step" && e.fields.step === 5); i += 1) await beat();
+    const ledger = f.w.opened!;
+    grant(ledger);
+    const { runId } = must(ledger.admitRun(session({ now: f.w.wall, deadlineAt: f.w.wall + 600_000 }))).run;
+    live = { runId, sessionId: randomUUID(), generation: 1 };
+    const facts = { runId, session: { id: live.sessionId, generation: 1 }, inputJobId: null, callId: randomUUID(), receivedAt: f.w.wall };
+    const args = new TextEncoder().encode("{}");
+    const body = { call_id: randomUUID(), run_id: runId, input_job_id: null, tool: "echo", value_digest: valueDigestOf(args), value_length: args.length };
+    const verified = { action: "tool_call", header: { sender: "executor/session/0/store-s", run_generation: 1, issued_at: f.w.wall, expires_at: f.w.wall + 30_000 }, body } as unknown as Parameters<ToolCalls["onCall"]>[1];
+
+    const recorded = () => f.w.events.filter((e) => e.event === "account_record").map((e) => e.fields.outcome);
+    await given!.handlers.request_reply!(facts, { text: "안내", turn_failure: "rate_limit" }, 0, () => true);
+    calls!.onCall(7, verified);
+    for (let i = 0; i < 3; i += 1) await beat();
+    expect(f.w.events.filter((e) => e.event === "turn_failure")).toHaveLength(1);
+    calls!.onValue(7, { id: body.call_id, digest: body.value_digest, value: args.slice() });
+    await flushAll(f.w);
+    expect([handled, f.w.events.filter((e) => e.event === "tool_call" && e.fields.kind === "value").map((e) => e.fields.outcome), recorded()]).toEqual([1, ["matched"], []]);
+    for (let i = 0; i < 2; i += 1) await beat();
+    expect(recorded()).toEqual(["recorded"]);
+
+    // 값이 끝내 오지 않은 메타는 시한까지만 미룬다.
+    await given!.handlers.request_reply!({ ...facts, callId: randomUUID() }, { text: "안내", turn_failure: "rate_limit" }, 0, () => true);
+    const lost = { ...verified, header: { ...verified.header, expires_at: f.w.wall + 30_000 }, body: { ...body, call_id: randomUUID() } } as unknown as typeof verified;
+    calls!.onCall(7, lost);
+    f.w.wall += 29_999;
+    await beat();
+    expect(recorded()).toHaveLength(1);
+    f.w.wall += 1;
+    await beat();
+    expect(recorded()).toHaveLength(2);
+    await running.stop();
   });
 
   test("세션 박자가 받은 답 모르는 말의 목록은 같은 조립의 세션 입력 송신기의 것이다", async () => {

@@ -96,6 +96,16 @@ test("OLIVE_ACCOUNT_REGISTRY_FILE: 없음·빈 값은 등록 설정 없음(조�
   for (const bad of ["registry.json", "./registry.json"]) expect(parsed(bad), bad).toEqual({ ok: false, name: "OLIVE_ACCOUNT_REGISTRY_FILE", problem: "invalid" });
 });
 
+test("OLIVE_ACCOUNT_RECORD: 없음·빈 값·off는 꺼짐(조립에 칸도 없다), on은 켬, 그 밖의 값은 그 이름으로 invalid다", () => {
+  const parsed = (value?: string) => settingsFromEnv(value === undefined ? FULL : { ...FULL, OLIVE_ACCOUNT_RECORD: value });
+  for (const none of [undefined, "", "off"]) {
+    const off = parsed(none);
+    expect([none, off.ok, off.ok && Object.hasOwn(off.settings, "accountRecord")]).toEqual([none, true, false]);
+  }
+  expect(parsed("on")).toMatchObject({ ok: true, settings: { accountRecord: true } });
+  for (const bad of ["ON", "true", "1", " on", "on "]) expect(parsed(bad), bad).toEqual({ ok: false, name: "OLIVE_ACCOUNT_RECORD", problem: "invalid" });
+});
+
 test("README의 감독 환경 표는 진입점이 읽는 이름(필수, 그 뒤 선택)과 같은 차례다", async () => {
   const readme = await readText("README.md");
   const section = readme.slice(readme.indexOf("## 감독 진입점"), readme.indexOf("## 공개 저장소"));

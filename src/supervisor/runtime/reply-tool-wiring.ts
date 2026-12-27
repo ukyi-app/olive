@@ -22,6 +22,8 @@ export const TURN_FAILURE_FIELD = "turn_failure";
 export interface TurnFailure {
   readonly runId: string;
   readonly error: (typeof STOP_FAILURE_ERRORS)[number];
+  readonly callId: string;
+  readonly receivedAt: number;
 }
 
 export interface ReplyWiringDeps {
@@ -131,7 +133,7 @@ export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {
     } finally {
       if (failure !== null) {
         try {
-          deps.onTurnFailure?.({ runId: facts.runId, error: failure });
+          deps.onTurnFailure?.({ runId: facts.runId, error: failure, callId: facts.callId, receivedAt: facts.receivedAt });
         } catch {
           // 까닭을 받는 쪽의 실패는 글의 답을 바꾸지 않는다.
         }

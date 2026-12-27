@@ -1282,6 +1282,14 @@ export interface SettledResult {
   storedAt: number;
 }
 
+// 실행 하나의 자리(본체 또는 역할)와 방식, 관리자 입력(결과 보관소의 소유자), 확정된 결과. peekAccountRun만 낸다.
+export interface AccountRunPeek {
+  seat: string;
+  method: string;
+  inputRequestId: string | null;
+  result: SettledResult | null;
+}
+
 // failed_stopped 작업자 실행의 확정 본문(outcome·stored_at)을 정하는 데 쓰는 장부 사실. failedStop만 낸다.
 export interface FailedStop {
   runId: string;
@@ -2392,7 +2400,10 @@ interface AdmitChecked {
   credential: CredentialRef;
 }
 
-type WriteMode = "start" | "new" | "continue";
+// 그 실행이 앉은 자리. 세션 실행에는 역할이 없다.
+const seatOfRun = (row: RunRow): string => (row.kind === "session" ? "orchestrator" : (row.role ?? ""));
+
+type WriteMode = "start" | "new" | "continue" | "aside";
 
 export class Ledger {
   // 한 번 쓰기·읽기가 실패하면 다시 열 때까지 새 일의 근거를 주지 않는다(일시 오류인지 가를 수 없다).
@@ -2508,8 +2519,11 @@ export class Ledger {
   // mode "start": 새 접수·새 실행·자격 발급·게시. 건강, 트랜잭션 안에서 읽은 지금의 정지 기록, 그 정지 상태의 접수 허가가 공통 전제다.
   // mode "new": 새 일의 근거가 되는 기록(규칙 확인, 풀기). 장부가 한 번이라도 실패했으면 시도하지 않는다.
   // mode "continue": 정지·종료·영수증처럼 진행 중인 것을 닫는 기록. 실패한 뒤에도 가능한 만큼 시도한다.
+  // mode "aside": 감독의 일이 기대지 않는 곁다리 기록. 시도하는 조건은 continue와 같고, 실패해도 장부를 고장으로 표시하지 않는다: 표시하면 접수가
+  // 닫히고 감독이 끝난다. 장부가 정말 고장이면 다음의 다른 쓰기가 표시한다. 되돌리지 못한 트랜잭션이 남았을 때만 표시한다: 두면 뒤의 쓰기가 그
+  // 안에 들어가 커밋되지 않는다.
   #write<T extends object>(point: string, mode: WriteMode, fn: () => T): T | Refused {
-    if (this.#closed || (mode !== "continue" && this.#broken !== null)) return { ok: false, reason: "ledger_unwritable" };
+    if (this.#closed || (mode !== "continue" && mode !== "aside" && this.#broken !== null)) return { ok: false, reason: "ledger_unwritable" };
     try {
       return this.#db
         .transaction(() => {
@@ -2524,7 +2538,7 @@ export class Ledger {
       if (error instanceof LedgerInputError) throw error;
       const refusal = constraintRefusal(error);
       if (refusal !== undefined) return { ok: false, reason: refusal };
-      this.#fail(classify(error));
+      if (mode !== "aside" || this.#db.inTransaction) this.#fail(classify(error));
       return { ok: false, reason: "ledger_unwritable" };
     }
   }
@@ -6686,13 +6700,21 @@ export class Ledger {
   #runAccount(runId: string): accounts.RunAccount {
     const row = this.#runRow(runId);
     if (row === null) throw new Refuse("unknown_run");
-    return { runId, account: row.account, method: row.auth_method, seat: row.kind === "session" ? "orchestrator" : (row.role ?? "") };
+    return { runId, account: row.account, method: row.auth_method, seat: seatOfRun(row) };
   }
 
-  // 판정이 남긴 상태 하나를 그 실행의 계정에 적는다. outcome의 뜻은 AccountFailureOutcome에 있다.
+  // 계정에 적을 실패를 판정할 때 보는 그 실행의 사실. 없는 실행이면 null이다. 실패해도 장부를 고장으로 표시하지 않는다.
+  peekAccountRun(runId: string): Read<AccountRunPeek | null> {
+    return this.#peek(() => {
+      const row = this.#runRow(runId);
+      return row === null ? null : { seat: seatOfRun(row), method: row.auth_method, inputRequestId: row.input_request_id, result: this.#settledResult(runId) };
+    });
+  }
+
+  // 판정이 남긴 상태 하나를 그 실행의 계정에 적는다. outcome의 뜻은 AccountFailureOutcome에 있다. 실패해도 장부를 고장으로 표시하지 않는다(aside).
   recordAccountFailure(input: accounts.AccountFailureInput): { ok: true; outcome: accounts.AccountFailureOutcome } | Refused {
     const failure = accounts.failureInput(input);
-    return this.#write("account_failure", "continue", () => {
+    return this.#write("account_failure", "aside", () => {
       const run = this.#runAccount(failure.runId);
       if (!accounts.failureFitsRun(failure, run)) throw new Refuse("reference_mismatch");
       return { ok: true as const, outcome: accounts.recordFailure(this.#db, run, failure) };

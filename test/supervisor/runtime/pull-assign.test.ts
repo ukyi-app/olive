@@ -107,7 +107,7 @@ function world({ source = "admin", pull: takes = true, isFit = true }: { source?
   };
   let owner = next();
   const call = async (tool: "start_worker" | "worker_status" | "worker_result", args: unknown) =>
-    (await wiring.handlers[tool]({ runId: session.runId, session: { id: session.sessionId, generation: session.runGeneration }, inputJobId: owner, callId: id() }, args, 0, () => state.isConnected)) as unknown as Record<string, unknown>;
+    (await wiring.handlers[tool]({ runId: session.runId, session: { id: session.sessionId, generation: session.runGeneration }, inputJobId: owner, callId: id(), receivedAt: NOW }, args, 0, () => state.isConnected)) as unknown as Record<string, unknown>;
   const waiting = () => {
     const rows = ledger.listWaitingToolRequests();
     if (!rows.known) throw new Error("대기");
