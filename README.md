@@ -29,7 +29,7 @@
 - **포트:** 이미지에 듣는 포트를 적지 않는다(`EXPOSE`·`PORT` 없음). 실행기는 TCP 포트를 듣지 않는다. 듣는 곳은 역할 컨테이너의 대리가 붙는 경로 유닉스 소켓 하나(`src/executor/agent-listener.ts`, D-102)뿐이고 abstract 소켓도 쓰지 않는다.
 - **들이지 않는 것:** hc 실행 파일, `/etc/claude-code`(관리 설정), 모델 CLI. 앞의 둘은 빌드가 확인한다. 관리 설정은 세션 파드 본체의 다른 이미지에 있고, Claude Code는 어느 이미지에도 없이 세션 파드 차트가 붙인다(아래 "본체 이미지").
 - **들이는 것: 대리 실행 파일 하나, glibc(D-107).** `/opt/olive/olive-agent`는 `src/main/role-agent.ts`를 `bun build --compile --target=bun-linux-x64`로 Bun 런타임째 묶은 파일이다(약 104MiB, 이미지가 그만큼 커진다). glibc 동적 링크(`/lib64/ld-linux-x86-64.so.2`)라 Alpine 같은 musl 이미지에서는 돌지 않는다. 실행 폴더의 `.env`·`bunfig.toml`을 읽지 않게 컴파일한다(대리는 역할 컨테이너의 작업 폴더에서 prepare 전에 뜬다). 이 이미지 안에서는 돌리지 않는다.
-- **저작권 글:** 공개 이미지라 담은 Bun의 저작권 글을 `/usr/share/doc/bun/LICENSE.md`에 둔다. 공식 저장소의 그 판 태그에서 받아 해시로 대조한다. 이 글은 함께 링크된 라이브러리의 라이선스를 이름과 링크로만 적는다. LGPL과 Apache의 전문은 바탕의 Debian이 `/usr/share/common-licenses`에 갖고 있고, 라이브러리마다의 저작권 글은 따로 넣지 않는다. 본체와 진단 역할 이미지도 같은 글을 같은 자리에 둔다.
+- **저작권 글:** 공개 이미지라 담은 Bun의 저작권 글을 `/usr/share/doc/bun/LICENSE.md`에 둔다. 공식 저장소의 그 판 태그에 있는 원문을 `images/licenses/` 폴더에 두고 옮긴다. 이 글은 함께 링크된 라이브러리의 라이선스를 이름과 링크로만 적는다. LGPL과 Apache의 전문은 바탕의 Debian이 `/usr/share/common-licenses`에 갖고 있고, 라이브러리마다의 저작권 글은 따로 넣지 않는다. 본체와 진단 역할 이미지도 같은 글을 같은 자리에 둔다.
 - **기반 이미지:** `oven/bun:<버전>-slim`(설치·시험 단계)과 `oven/bun:<버전>-distroless`(최종 단계, 셸 없음). 둘 다 digest로 고정한다.
 - **amd64 단일 빌드:** `app-build`가 `--platform linux/amd64`로 부른다.
 
@@ -162,20 +162,24 @@ podman build -f images/reader/Containerfile .
 | 무엇 | 고정하는 자리 |
 |---|---|
 | Bun | `.bun-version`, Dockerfile의 두 FROM(태그와 digest), `package.json`의 `@types/bun` |
-| Bun의 저작권 글 | Dockerfile, `images/body/Containerfile`, `images/diagnosis/Containerfile`의 `ADD --checksum` 한 줄씩(`.bun-version`의 태그와 sha256)과 `test/images/bun-license.ts`의 sha256. `test/pins.test.ts`가 견준다: `build.yaml`이 올리는 이미지에 이 줄이 없거나, 이 줄이 있는 이미지끼리 태그나 해시가 다르면 실패한다 |
+| Bun과 Codex의 라이선스 글 | `images/licenses/<이름>-<판>/`의 원문, 그것을 옮기는 Dockerfile과 `images/*/Containerfile`의 `COPY`, `test/images/licenses.ts`의 sha256. `test/pins.test.ts`가 견준다: 폴더의 판이 `.bun-version`이나 `CODEX_VERSION`과 다르거나, 바이트가 해시와 다르거나, `build.yaml`이 올리는 이미지에 Bun의 글을 옮기는 줄이 없으면 실패한다 |
 | npm 패키지 | `package.json`의 정확한 버전, `bun.lock` |
 | 공용 빌드 | `.github/workflows/build.yaml`의 모든 job이 같은 `app-build-vX.Y.Z` 태그 ref(SHA로 바꾸지 않는다, 파일 주석) |
 | 본체 이미지의 Alpine | `images/body/Containerfile`의 `runtime-files` FROM(태그와 digest) |
 | 본체 이미지의 컴파일 Bun | `images/body/Containerfile`의 `body-build` FROM(`.bun-version` 판의 alpine 태그와 digest. Renovate의 bun 묶음이 함께 올린다)과 `license-files` FROM(Dockerfile의 slim과 같은 태그와 digest. `test/images/body-image.test.ts`가 견준다) |
 | 진단 역할 이미지의 Bun | `images/diagnosis/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest. `test/images/diagnosis-image.test.ts`가 견준다) |
 | 작성 역할 이미지의 Bun과 도구 | `images/author/Containerfile`의 FROM(Dockerfile의 slim과 같은 태그와 digest)과 `ADD --checksum` 넷. 검증 명령이 쓰는 Bun의 해시는 `src/author/commands.ts`의 표와 같아야 한다(`test/images/author-image.test.ts`가 견준다) |
-| 자체 리뷰 역할 이미지의 Bun과 Codex | `images/reviewer/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest)과 `ADD --checksum` 셋. Codex의 판과 해시는 `src/reviewer/codex-config.ts`, `src/reviewer/codex.md`와 같아야 한다(`test/images/reviewer-image.test.ts`가 견준다) |
-| 격리 읽기 역할 이미지의 Bun | `images/reader/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest)과 `ADD --checksum` 하나(`test/images/reader-image.test.ts`가 견준다) |
+| 자체 리뷰 역할 이미지의 Bun과 Codex | `images/reviewer/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest)과 `ADD --checksum` 하나. Codex의 판과 해시는 `src/reviewer/codex-config.ts`, `src/reviewer/codex.md`와 같아야 한다(`test/images/reviewer-image.test.ts`가 견준다) |
+| 격리 읽기 역할 이미지의 Bun | `images/reader/Containerfile`의 두 FROM(Dockerfile의 두 FROM과 같은 태그와 digest. `test/images/reader-image.test.ts`가 견준다) |
 | 본체의 Claude Code | homelab 세션 파드 차트 값(이 저장소에 사본 없음. 판을 바꾸면 측정을 다시 한다, 위 "Claude Code 배포본") |
 
 Renovate가 PR을 연다(자동 병합 없음). Bun 묶음(두 FROM, `.bun-version`, `@types/bun`)은 한 PR로 온다. 손으로 올릴 때는 네 자리를 함께 바꾸고 `bun install`로 `bun.lock`을 맞춘다. digest는 레지스트리에서 태그의 이미지 인덱스 digest를 읽는다. 어긋나면 `test/pins.test.ts`와 빌드의 버전 확인이 실패한다.
 
-Renovate는 Bun의 저작권 글을 올리지 못해 Bun 묶음의 PR은 시험에서 멈춘다. 새 태그의 `LICENSE.md`를 받아 sha256을 재고, 위 표의 자리를 그 PR에서 함께 바꾼다.
+Renovate는 라이선스 글을 올리지 못해 Bun 묶음의 PR은 시험에서 멈춘다. Codex의 판을 올릴 때도 같다. 그 PR에서 함께 바꾼다:
+
+1. 새 태그의 원문을 받는다. Bun은 `https://raw.githubusercontent.com/oven-sh/bun/bun-v<판>/LICENSE.md`, Codex는 `https://raw.githubusercontent.com/openai/codex/rust-v<판>/` 아래의 `LICENSE`와 `NOTICE`다.
+2. `images/licenses/`에 새 판의 폴더로 두고 옛 폴더를 지운다. 폴더 이름만 바꾸면 시험은 통과하지만 새 판의 글인지는 아무도 보지 않은 것이다.
+3. sha256을 재어 `test/images/licenses.ts`에 적고, `COPY` 줄의 판을 바꾼다.
 
 `bun.lock`은 lockfile v2라 Bun 1.4.0 미만은 읽지 못하고 의존성을 다시 풀어 버린다. `bun --version`이 `.bun-version`과 같은지 먼저 본다(mise·setup-bun은 이 파일을 읽는다).
 
@@ -203,7 +207,7 @@ bun run check   # 타입 검사
 bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단계와 같은 명령)
 ```
 
-`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 열세 진입점(`author`·`body-init`·`diagnosis`·`executor`·`ledger-copy`·`ledger-init`·`observation-relay`·`reader`·`result-dir-init`·`reviewer`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 비밀 검사의 꼴과 경계(`secret-scan/`), 관측 중계의 허용 경로·우회 거절·가림·상한·실패 코드·기록(가짜 API 서버와 실제 진입점 프로세스 포함, `observation/`), 진단 역할 프로그램의 메모·상한·도구 목록·자격이 새지 않음(가짜 모델과 실제 연결기 프로세스, 실제 관측 중계, 가짜 API 서버, `diagnosis/`), 진단 역할 이미지의 단계와 관리 설정(`images/diagnosis-image`), 격리 읽기의 부탁·자료 싸기·첫 줄과 끝의 판정·검사를 지난 답만 결과가 되는 것(가짜 실행 파일, `reader/`)과 그 이미지(`images/reader-image`), 검증 샌드박스의 인자·시작 표식·멈추기·판정, Claude Code 작성 실행의 인자·환경·띄우기 전의 거절·끝의 판정(가짜 실행 파일), 결과 수집의 거절과 읽는 사이의 바뀜, 다시 지은 소스의 트리, 검증의 차례와 영수증과 내보내기 전 비밀 검사(가짜 bwrap과 가짜 `/proc`), 띄우는 곳이 두 파일이라는 것(`author/`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출·깨짐 감시와 수신점 검사·앞 세대 폴더 지우기·종료 코드 표(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·본체 init·연결기의 musl 컴파일과 자리(연결기는 관리 설정의 `command`와 대조)·배포본 없음과 빈 붙일 자리(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`), 실제 감독 조립과 세션 실행기 조립·본체 init·MCP 연결기 프로세스를 가짜 hc·가짜 모델·가짜 현관과 함께 돌린 세션 한 바퀴(`e2e/`).
+`test/`가 지금 지키는 계약: 고정한 버전이 서로 같다(`pins`), Dockerfile에 단계와 확인 줄이 있다(`dockerfile`), 대리를 glibc 대상으로 컴파일해 image-check가 본다(`dockerfile`), 대리 설치가 복사·sha256 대조·모드 0555·덮어쓰기를 하고 실패마다 정한 코드로 끝난다(`agent-install`), 진입점이 정해진 코드로 끝나고 실행기 쪽 코드의 듣는 API는 `agent-listener.ts`의 경로 유닉스 소켓 하나뿐이며 대리 쪽은 듣지 않고 환경을 읽는 곳은 `src/main/`의 열세 진입점(`author`·`body-init`·`diagnosis`·`executor`·`ledger-copy`·`ledger-init`·`observation-relay`·`reader`·`result-dir-init`·`reviewer`·`role-agent`·`session-executor`·`supervisor`)뿐이다(`entrypoints`), 결과 폴더 준비가 결과 보관 폴더를 0700으로 만들거나 고치고 그 밖은 고치지 않고 정한 코드로 끝난다(`result-dir-init`), `CODEOWNERS`·`build.yaml`·Renovate 정책(`repo`), 비밀 검사의 꼴과 경계(`secret-scan/`), 관측 중계의 허용 경로·우회 거절·가림·상한·실패 코드·기록(가짜 API 서버와 실제 진입점 프로세스 포함, `observation/`), 진단 역할 프로그램의 메모·상한·도구 목록·자격이 새지 않음(가짜 모델과 실제 연결기 프로세스, 실제 관측 중계, 가짜 API 서버, `diagnosis/`), 진단 역할 이미지의 단계와 관리 설정(`images/diagnosis-image`), 격리 읽기의 부탁·글 모으기·모으지 못하면 모델을 띄우지 않는 것·자료 싸기·첫 줄과 끝의 판정·검사를 지난 답만 결과가 되는 것(가짜 GitHub와 가짜 실행 파일, `reader/`)과 그 이미지(`images/reader-image`), 검증 샌드박스의 인자·시작 표식·멈추기·판정, Claude Code 작성 실행의 인자·환경·띄우기 전의 거절·끝의 판정(가짜 실행 파일), 결과 수집의 거절과 읽는 사이의 바뀜, 다시 지은 소스의 트리, 검증의 차례와 영수증과 내보내기 전 비밀 검사(가짜 bwrap과 가짜 `/proc`), 띄우는 곳이 두 파일이라는 것(`author/`), 계약 `olive-control/v1`과 그 fixture(`contract/`), 작업자 실행기의 지시 처리·지속 상태·연결 수명·정리(`executor/`), 세션 실행기의 설정·맞춤·인사·다시 붙기·세대 판단(규칙 확인·인수)·`session_stop`·재전송·`session_start`와 자격 받기·세션 입력 넣기·도구 호출·깨짐 감시와 수신점 검사·앞 세대 폴더 지우기·종료 코드 표(실제 MCP 연결기 프로세스와 실제 도구 소켓 포함, 가짜 본체 포트와, 가짜 hc·가짜 본체 프로세스에 붙인 실제 본체 포트, `session/`), 본체 이미지의 단계·확인 줄·본체 init·연결기의 musl 컴파일과 자리(연결기는 관리 설정의 `command`와 대조)·배포본 없음과 빈 붙일 자리(`images/body-image`), 본체 관리 설정의 키와 값(`config/claude-managed`), 실제 감독 조립과 세션 실행기 조립·본체 init·MCP 연결기 프로세스를 가짜 hc·가짜 모델·가짜 현관과 함께 돌린 세션 한 바퀴(`e2e/`).
 
 **`bun test`가 아니라 `bun run test`다.** `bun test`는 시험이 0개인 파일(빈 파일, 블록 주석으로 감싼 파일)을 결과에서 빼고 0으로 끝난다. `bun run test`는 `test/run.ts`를 돌린다. 시험 하나의 상한은 Bun의 기본값 5초가 아니라 20초이고, 시험이 스스로 정한 상한은 그대로다. `test/run.ts`가 `bun test --reporter=junit`의 결과 파일을 읽어 다음이면 실패한다.
 
@@ -234,11 +238,11 @@ bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단�
 
 ## 계약 `olive-control/v2` (현관)
 
-현관과 감독 사이의 계약이다(D-65·D-66·D-68). 실행기 연결은 `olive-control/v1`을 그대로 쓰고, 감독은 연결의 상대마다 판을 대조한다. 코드는 `src/contract/v2/`이고 다른 코드는 `index.ts`만 import한다. 요약은 `src/contract/v2.md`(맨 위에 동작 서른의 전체 표).
+현관과 감독 사이의 계약이다(D-65·D-66·D-68). 실행기 연결은 `olive-control/v1`을 그대로 쓰고, 감독은 연결의 상대마다 판을 대조한다. 코드는 `src/contract/v2/`이고 다른 코드는 `index.ts`만 import한다. 요약은 `src/contract/v2.md`(맨 위에 동작 서른둘의 전체 표).
 
-- **굳은 판이다.** 판 규칙(위 v1 절)이 v2에도 같아서, 칸, 동작, 받는 쪽 거절 경계(`v2.md` "상한"의 받는 쪽 값 포함)를 바꾸려면 새 판을 만든다. 입력 자료(B-F05)의 꼴만 자료 안의 `v`로 따로 올린다(`v2.md` "판을 올리고 되돌리는 순서"). 굳은 뒤 같은 판에 더한 것은 저장소 기준 조회 쌍 하나이고, 있던 동작은 그대로다(`v2.md` "저장소 기준 조회"). 근거: 후보로 표시한 판은 현관(O08)이 표본으로 자기 검증기를 독립 검증한 뒤 후보 표시를 떼는 PR에서 굳고(관리자 결정 2026-11-20, D-87), 떼는 때는 시험 클러스터에서 입력·답 글·후보 내용 조회를 붙여 본 뒤 운영 연결 직전이다(D-229). D-229가 알고 정한 대가: 시범에서 쓰지 않는 묶음(카드·게시·이벤트, 관측)은 표본 검증만으로 굳었다. 표본은 현관의 독립 검증기가 바이트 그대로 재생하는 상호 운용의 기준이다. 실행기 계약 v1의 판 규칙은 그대로다.
+- **굳은 판이다.** 판 규칙(위 v1 절)이 v2에도 같아서, 칸, 동작, 받는 쪽 거절 경계(`v2.md` "상한"의 받는 쪽 값 포함)를 바꾸려면 새 판을 만든다. 입력 자료(B-F05)의 꼴만 자료 안의 `v`로 따로 올린다(`v2.md` "판을 올리고 되돌리는 순서"). 굳은 뒤 같은 판에 더한 것은 저장소 기준 조회 쌍과 PR 고정 조회 쌍이고, 있던 동작은 그대로다(`v2.md` "저장소 기준 조회", "PR 고정 조회"). 근거: 후보로 표시한 판은 현관(O08)이 표본으로 자기 검증기를 독립 검증한 뒤 후보 표시를 떼는 PR에서 굳고(관리자 결정 2026-11-20, D-87), 떼는 때는 시험 클러스터에서 입력·답 글·후보 내용 조회를 붙여 본 뒤 운영 연결 직전이다(D-229). D-229가 알고 정한 대가: 시범에서 쓰지 않는 묶음(카드·게시·이벤트, 관측)은 표본 검증만으로 굳었다. 표본은 현관의 독립 검증기가 바이트 그대로 재생하는 상호 운용의 기준이다. 실행기 계약 v1의 판 규칙은 그대로다.
 - **v1과 다른 점.** 정지·실행 세대는 머리가 아니라 효과 동작의 본문에 실려 서명에 묶이고, 받는 쪽이 자기 권위 값과 대조해 옛 세대를 거절한다. 연결은 인사(`handshake`)로 시작해 판과 정책 revision을 대조한다. 정책이 어긋난 연결에서는 뜻이 고정된 사실의 조회와 정지의 준비·확정만 받는다. 효과 요청은 (보낸 쪽, `job_id`)로 가리키는 작업이고, 그 결과는 `job_lookup`·`job_status`로 묻는다. 서명 바이트는 v1 공개 면의 `canonicalJson`·`digestOf`로 만들어 정규화가 한 벌이다.
-- **표본.** `contracts/fixtures/v2/frontdoor/accept/`와 `reject/`(통과 71, 거절 151). `bun run fixtures:v2`로 다시 만든다. v1 생성기(`bun run fixtures`)와 따로이고 v1 폴더에는 쓰지 않는다. 개인 키를 남기지 않는 것과 늘 전부 다시 만드는 것은 v1 표본과 같다.
+- **표본.** `contracts/fixtures/v2/frontdoor/accept/`와 `reject/`(통과 81, 거절 169). `bun run fixtures:v2`로 다시 만든다. v1 생성기(`bun run fixtures`)와 따로이고 v1 폴더에는 쓰지 않는다. 개인 키를 남기지 않는 것과 늘 전부 다시 만드는 것은 v1 표본과 같다.
 - **내용 벡터.** `contracts/fixtures/v2/content/`에 비서명 바이트 벡터 둘(B-F05 입력 자료 `b-f05-input-v1.json`, B-F04 답 글 내용 `b-f04-reply-v1.json`, 규칙은 `v2.md`). 봉투 표본이 아니라 위 수에 들지 않고 `fixtures:v2`가 만들지 않는다. 다른 구현은 바이트 그대로 복사해 대조한다. 입력 자료 v1·v2를 함께 견주는 표본은 `contracts/fixtures/input-material/`에 있다.
 
 ## 계약 `olive-control/v3` 세션 입출력
@@ -266,7 +270,7 @@ src/main/
 ├── body-mcp.ts     # 본체의 MCP 연결기(stdio) 진입점: 표준 입출력 → src/body/mcp.ts(환경을 읽지 않는다)
 ├── diagnosis.ts    # 진단 역할 프로그램 진입점: 표준 입력의 질문 → src/diagnosis/run.ts → 표준 출력의 결과
 ├── author.ts       # 작성 역할 프로그램 진입점: 표준 입력의 부탁 → src/author/run.ts → 표준 출력의 결과와 변경 묶음 파일 하나
-├── reader.ts       # 격리 읽기 역할 프로그램 진입점: 표준 입력의 부탁(질문과 원문 묶음) → src/reader/run.ts → 표준 출력의 결과
+├── reader.ts       # 격리 읽기 역할 프로그램 진입점: 표준 입력의 부탁(질문과 읽을 PR) → src/reader/run.ts → 표준 출력의 결과
 ├── reviewer.ts     # 자체 리뷰 역할 프로그램 진입점: 표준 입력의 부탁과 변경 묶음 파일 → src/reviewer/run.ts → 표준 출력의 결과
 ├── diagnosis-mcp.ts # 진단의 조회 도구 연결기(stdio) 진입점: 고정 인자 둘(환경을 읽지 않는다)
 ├── role-agent.ts   # 역할 컨테이너의 대리 진입점: 환경 → prepare → 제어 소켓에 붙음
@@ -297,7 +301,7 @@ src/ledger-copy/    # 장부 사본 작업: 감독과의 바이트 꼴(wire.ts, 
 src/observation/    # 관측 중계(환경을 읽지 않는다): 허용 리소스 표(resources.ts), 요청 대조(request.ts), 로그·지표의 요청 대조(signals-request.ts)와 시간 범위 확인(logsql.ts·metricsql.ts), 로그·지표의 답(signals-answer.ts), 나가는 요청(upstream.ts), 가림(redact.ts)과 메시지에 되풀이된 값 찾기(echoes.ts), 줄인 모드에서 아는 칸만 남기기(facts.ts), 서버와 답(relay.ts), 설명은 src/observation/observation.md
 src/author/         # 작성 역할의 코드(환경을 읽지 않는다). 원본 받기(fetch.ts), 압축본 해석(archive.ts), 작업 공간(workspace.ts, 셋의 설명은 source.md)과 고정 명령을 네트워크 없는 bwrap 안에서 돌리는 검증 샌드박스(sandbox.ts, 설명은 sandbox.md)와 작업 폴더 하나에서 Claude Code를 샌드박스를 강제한 채 한 번 돌리는 작성 실행(claude.ts·claude-settings.ts·claude-stream.ts, 설명은 claude.md), 저장소 하나에서 바뀐 파일만 담는 변경 묶음의 짓기와 읽기(bundle.ts·paths.ts·git-object.ts, 바이트의 모양은 bundle.md), 고친 작업 폴더에서 그 묶음을 만드는 결과 수집(collect.ts)과 원본과 묶음만으로 검증할 소스를 새 폴더에 다시 짓기(source.ts, 둘의 설명은 collect.md), 그 소스를 정해진 명령(commands.ts)으로 검증해 영수증을 내고 나갈 바이트의 비밀을 검사하기(verify.ts, 설명은 verify.md)다. 이 부품들을 한 번의 실행으로 잇는 것은 run.ts, 모델에게 주는 고정 지시는 prompt.ts, 결과의 꼴은 result.ts다(설명은 author.md)
 src/diagnosis/      # 진단 역할 프로그램과 조회 도구의 연결기(환경을 읽지 않는다). 설명은 src/diagnosis/diagnosis.md
-src/reader/         # 격리 읽기 작업자에게 넘기는 원문 묶음과 그 결과의 모양, 결과 검사기(순수 모듈), 원문을 GitHub 공개 저장소에서 모으는 수집기(collect.ts, 부르는 진입점은 없다). 설명은 src/reader/reader.md. 묶음 하나를 도구 없는 Claude Code에 한 번 보이는 역할 프로그램은 run.ts, 부탁은 request.ts, 모델에게 주는 글은 prompt.ts, 띄우기는 claude.ts·claude-stream.ts, 역할의 결과는 role-result.ts다(설명은 role.md)
+src/reader/         # 격리 읽기 작업자에게 넘기는 원문 묶음과 그 결과의 모양, 결과 검사기(순수 모듈), 원문을 GitHub 공개 저장소에서 모으는 수집기(collect.ts). 설명은 src/reader/reader.md. PR 하나의 글을 모아 도구 없는 Claude Code에 한 번 보이는 역할 프로그램은 run.ts, 부탁은 request.ts, 읽을 수 있는 저장소는 targets.ts, 모델에게 주는 글은 prompt.ts, 띄우기는 claude.ts·claude-stream.ts, 역할의 결과는 role-result.ts다(설명은 role.md)
 src/github/         # 자격 없이 GitHub의 공개 자료를 CONNECT 프록시로만 받는 한 자리(get.ts). 작성 역할의 원본 받기와 격리 읽기의 수집기가 함께 쓴다
 src/reviewer/       # 자체 리뷰에 넘길 자료(material.ts·diff.ts), 지시문(instructions.ts), 결과 검사와 영수증(review.ts). 순수 모듈이다. 설명은 src/reviewer/reviewer.md. 이것들과 리뷰 실행을 한 번의 실행으로 잇는 것은 run.ts, 나갈 글의 비밀 검사는 outgoing.ts, 역할의 결과는 result.ts다(설명은 role.md)
 src/reviewer/codex*.ts # 그 자료로 도구 없는 Codex를 한 번 돌리는 리뷰 실행(codex.ts), 설정과 자격 파일(codex-config.ts), 이벤트 판정(codex-events.ts). 설명은 src/reviewer/codex.md

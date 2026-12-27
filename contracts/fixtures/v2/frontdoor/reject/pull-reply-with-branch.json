@@ -1,0 +1,76 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/pull-reply-with-branch",
+  "description": "머리에 브랜치 이름(ref). 브랜치 이름도 PR을 올린 쪽이 정한 글이다",
+  "base": "accept/pull-reply-pinned",
+  "changed": [
+    "message.body.pull.head.ref"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "unknown_field"
+  },
+  "keys": {
+    "front-door": "qYk5ybSAafnjR2JU4TmbXUW571yOIJLZrgDOwIJXF0Y"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-0000000000f0": {
+        "action": "pull_lookup",
+        "job": null,
+        "body": {
+          "repository": "example-org/example-app",
+          "number": 42
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "35c02a7ee914f71217a5a86de496c9b7220cebcb5552ee0876d2bbfd89ca375e",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "pull_reply",
+      "request_id": "00000000-0000-4000-8000-0000000000f1",
+      "nonce": "000000000000000000000000000000f1"
+    },
+    "signature": "KB0fjLtN3IvzDin92o8W8zBZ-mdjkitw5Jw1U51uISKvpjjSQCpdE4uCM8qm52uEumZkRe2mtRVstQ2m5H35BA",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-0000000000f0",
+      "repository": "example-org/example-app",
+      "number": 42,
+      "pull": {
+        "state": "pinned",
+        "repository_id": 1234567,
+        "draft": false,
+        "base": {
+          "commit": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+          "tree": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+        },
+        "head": {
+          "commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+          "tree": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
+          "ref": "feature"
+        }
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"pull_reply\",\"body_digest\":\"35c02a7ee914f71217a5a86de496c9b7220cebcb5552ee0876d2bbfd89ca375e\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000f1\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000f1\",\"sender\":\"front-door\"}"
+}

@@ -1,0 +1,67 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/pull-reply-with-error-text",
+  "description": "답할 수 없음에 오류의 글(detail). GitHub의 오류에는 주소나 저장소 밖의 정보가 들 수 있다",
+  "base": "accept/pull-reply-repository-not-allowed",
+  "changed": [
+    "message.body.pull.detail"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "unknown_field"
+  },
+  "keys": {
+    "front-door": "qYk5ybSAafnjR2JU4TmbXUW571yOIJLZrgDOwIJXF0Y"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-0000000000f0": {
+        "action": "pull_lookup",
+        "job": null,
+        "body": {
+          "repository": "example-org/example-app",
+          "number": 42
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "6652997e06d34f625f7559bb84c9a587805dcf220abda81a068ceeced0fc2b80",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "pull_reply",
+      "request_id": "00000000-0000-4000-8000-0000000000f2",
+      "nonce": "000000000000000000000000000000f2"
+    },
+    "signature": "UZ9KidKc7fC8r9q0q2AJUg8OErepgC5E9TdIQ2lN07VavvC81k6X16pZc0dTFj4EmLISUqzEojWxpESixfPfDg",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-0000000000f0",
+      "repository": "example-org/example-app",
+      "number": 42,
+      "pull": {
+        "state": "unavailable",
+        "reason": "repository_not_allowed",
+        "detail": "HTTP 404"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"pull_reply\",\"body_digest\":\"6652997e06d34f625f7559bb84c9a587805dcf220abda81a068ceeced0fc2b80\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000f2\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000f2\",\"sender\":\"front-door\"}"
+}
