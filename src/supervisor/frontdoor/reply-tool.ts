@@ -14,6 +14,7 @@
 //   장부 모름으로 끝난 뒤 세션이 바뀌었거나 정지됐으면 새로 등록하지 않고 멈춘다(halt).
 // - 루프가 등록을 한 번 봤으면 그 뒤의 모든 걸음은 admit을 거치지 않고 그 등록만 이어 묻는다(resume). 보관 파일이나 장부를 잠깐 읽지 못한
 //   걸음 뒤에도 같다. 세션이 끝나도 등록한 글은 나가야 하고, 내면 안 되는 글(취소·잊음·만료·정지·세대 바뀜)은 내부 연산이 싣기 직전에 막는다.
+//   같은 세션의 잊음은 쉬고 난 걸음마다 먼저 따로 읽고, 읽지 못하면 내지 않고 기다린다.
 // - 같은 호출 ID의 같은 결과는 내부 연산의 호출 키(생산자 tool, 키 = 호출 ID)가 지킨다: 장부 등록이 있으면 새 job_id를 만들지 않고 같은
 //   작업을 묻는다. 같은 호출 ID에 다른 텍스트는 retry_conflict다.
 // 송신기를 잇는 값(gate·current·now·random)은 내부 연산의 의존(ReplyDeps)으로 받는다. gate는 링크의 authority와 같은 조립의 접수 문이어야
@@ -28,7 +29,7 @@ import type { ScanResult } from "../../secret-scan/scan.ts";
 import { PATTERNS } from "../scheduler/tools.ts";
 import { gateRetryNow, type RetryEnd, type RetryInput, type RetryPorts, runOutputRetry } from "./output-retry.ts";
 import { maskForPublic } from "./public-check.ts";
-import { createReplyCandidates, isReplyPurpose, replyContent, type ReplyDeps, type ReplyOutcome, type ReplyRequest } from "./reply-candidates.ts";
+import { createReplyCandidates, isReplyPurpose, replyContent, type ReplyDeps, type ReplyLedger, type ReplyOutcome, type ReplyRequest } from "./reply-candidates.ts";
 
 export const REQUEST_REPLY = "request_reply";
 
@@ -295,9 +296,21 @@ export function createRequestReply(ports: ReplyToolPorts): RequestReply {
         return { kind: "unknown", stage: "ledger" };
       }
     };
+    // 세션이 잊음 때문에 끝났으면 그 세션에서 쓴 글도 거둔다. 함정: 내부 연산은 잊음을 읽지 못하면 잊은 말이 없는 것으로 이어 가므로, 세션을 보지
+    // 않는 걸음은 여기서 먼저 가르고 읽지 못하면 기다린다.
+    const stillUnforgotten = (): RetryInput | null => {
+      let beside: ReturnType<ReplyLedger["peekForgottenBesideStrict"]>;
+      try {
+        beside = ports.replies.ledger.peekForgottenBesideStrict({ requestId: request.inputJobId });
+      } catch {
+        return { kind: "unknown", stage: "ledger" };
+      }
+      if (!beside.known) return { kind: "unknown", stage: "ledger" };
+      return beside.value ? { kind: "halt", reason: "input_closed" } : null;
+    };
     // 거절은 끝(halt), 모름은 기다린 뒤 다시 본다. 다시 읽은 문맥이 이 요청의 입력·호출 ID가 아니면 감독 쪽 결함이라 끝낸다.
     const fresh = async (): Promise<RetryInput> => {
-      if (registered) return again();
+      if (registered) return stillUnforgotten() ?? again();
       const admitted = admit(ports, handle);
       if ("refused" in admitted) return admitted.refused.outcome === "refused" ? { kind: "halt", reason: admitted.refused.reason } : { kind: "unknown", stage: "session" };
       if (admitted.ctx.inputJobId !== request.inputJobId || admitted.ctx.callId !== request.callKey.key) return { kind: "halt", reason: "context_invalid" };

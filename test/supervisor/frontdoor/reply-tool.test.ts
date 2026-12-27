@@ -24,13 +24,22 @@ const SESSION = { id: "session-a", generation: 3 };
 
 async function world(sessionPort?: (ctx: ReplyCallContext) => ReplySessionPort, screen?: (text: string) => ScanResult, starts?: boolean) {
   const time = { now: NOW };
-  const real = ready(open(tempPath(), { clock: () => time.now }));
-  // 처리기가 장부를 부른 수. 거절 갈래는 0이어야 한다.
-  const calls: string[] = [];
   // once가 켜져 있으면 다음 등록 조회 한 번이 던진다(처리기가 장부 모름으로 끝나는 첫 호출).
   // epoch는 장부가 내는 실행 세대에 더하는 수다. unreadable이면 답 글 파일을 읽지 못하고, away면 지금 현관 링크가 없다.
-  // refuse면 장부가 새 등록을 적지 않는다.
-  const fail = { once: false, epoch: 0, unreadable: false, away: false, refuse: false };
+  // refuse면 장부가 새 등록을 적지 않는다. forget이면 잊음을 가르는 조회만 실패한다.
+  const fail = { once: false, epoch: 0, unreadable: false, away: false, refuse: false, forget: false };
+  const real = ready(
+    open(tempPath(), {
+      clock: () => time.now,
+      faults: {
+        at: (point) => {
+          if (fail.forget && point === "forget_read") throw new Error("읽기 오류");
+        },
+      },
+    }),
+  );
+  // 처리기가 장부를 부른 수. 거절 갈래는 0이어야 한다.
+  const calls: string[] = [];
   const ledger = new Proxy(real, {
     get(target, prop) {
       const value = Reflect.get(target, prop, target);
@@ -465,6 +474,36 @@ test("등록한 글의 파일을 읽지 못하는 사이 같은 세션의 다른
     },
   });
   expect([end, w.replySends()]).toEqual([{ kind: "halted", reason: "input_closed" }, 0]);
+});
+
+test("등록한 글의 파일을 읽지 못한 뒤 잊음도 읽지 못하면 내지 않고 기다린다. 읽히면 잊은 말이 있을 때 거두고 없을 때 한 번 낸다", async () => {
+  for (const [forgotten, heals, expected, sends] of [
+    [true, false, { kind: "paused_out" }, 0],
+    [true, true, { kind: "halted", reason: "input_closed" }, 0],
+    [false, true, { kind: "done" }, 1],
+  ] as const) {
+    const w = await world();
+    const other = { jobId: id(), ref: `source-store/${id()}` };
+    must(w.ledger.applyFrontDoorInput({ sender: "front-door", jobId: other.jobId, requestDigest: digest("other"), stopGeneration: 0, source: "admin", sourceRef: { ref: other.ref, digest: digest("other source"), expiresAt: NOW + HOUR }, now: NOW }));
+    must(w.ledger.setProcessedSeq({ sessionId: beginSession(w.ledger).sessionId, processedSeq: 2 }));
+    const { first } = await registeredUnread(w);
+    const end = await w.tool.follow(first, {
+      pause: async (_step, round) => {
+        if (round === 2) {
+          if (forgotten) must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget other"), sourceRef: other.ref, now: NOW }));
+          w.live.session = null;
+          w.fail.unreadable = false;
+          w.fail.forget = true;
+        }
+        if (round === 5 && heals) {
+          expect(w.sent).toEqual([]);
+          w.fail.forget = false;
+        }
+        return round <= 8;
+      },
+    });
+    expect({ forgotten, heals, end, sends: w.replySends() }).toMatchObject({ forgotten, heals, end: expected, sends });
+  }
 });
 
 test("등록하지 못한 글은 세션이 끝나면 나가지 않는다. 다시 내다가 등록한 뒤에는 세션이 끝나도 한 번 나간다", async () => {

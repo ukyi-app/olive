@@ -70,7 +70,7 @@ export type ReplyOutcome =
   | OutputOutcome;
 
 export type ReplyLedger = OutputLedger &
-  Pick<Ledger, "frontDoorInputSource" | "peekForgottenBeside" | "frontDoorReplyCandidate" | "frontDoorReplyRefRegistered" | "frontDoorSelfCandidateOpen" | "closeExpiredFrontDoorReplies">;
+  Pick<Ledger, "frontDoorInputSource" | "peekForgottenBeside" | "peekForgottenBesideStrict" | "frontDoorReplyCandidate" | "frontDoorReplyRefRegistered" | "frontDoorSelfCandidateOpen" | "closeExpiredFrontDoorReplies">;
 
 export type ReplyDeps = Omit<OutputDeps, "ledger" | "reads"> & {
   readonly ledger: ReplyLedger;
