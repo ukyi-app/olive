@@ -513,6 +513,7 @@
 | `inputSource({ requestId, now, scope? })` | `Read<InputSource \| null>`. 소유자 입력(`scope`가 `session`이면 그 세션에 넣은 입력 전체, `result`면 잊음만 세션 전체)의 원문 만료와 끝났는지. 아래 "입력 원문의 수명" | `briefs.store`·`inputPinned`·`readResult`(결과 보관소와 함께) |
 | `sessionSource({ runId, unsettled? })` | `Read<SessionSource \| null>`. 그 실행의 세션에 넣은 입력의 가장 이른 만료와 잊은 것이 있는지. 실패해도 고장을 표시하지 않고 접수 허가를 버리지 않는다. 이미 고장인 장부는 값을 내지 않는다. 같은 절 | 없음(세션 박자와 세션 입력 보내기가 읽는다) |
 | `peekForgottenBeside({ requestId })` | `Read<boolean>`. 그 입력을 넣은 세션의 입력을 하나라도 잊었는지. 접수하지 않은 입력이면 `false`다. 고장 표시는 `sessionSource`와 같다. 같은 절 | 없음(답 글 내부 연산이 등록 전에 읽는다) |
+| `peekTurn({ sender, inputJobId, now })` | `Read<TurnPeek>`. 정지 기록, 지금 세션, 처리 위치의 입력, 물은 입력의 접수 출처와 만료를 한 번에 읽는다. 저마다 `readStop`, `liveSession`, `queueView`, `frontDoorInputSource` 와 같은 식이다. 물은 입력을 `now` 에 쓸 수 없으면 `input` 이 `null` 이다. 장부의 시계를 읽지 않으므로, 읽는 사이의 만료는 부르는 쪽이 다시 견준다. 고장 표시는 `sessionSource`와 같다 | 없음(지난 일 찾기가 읽는다) |
 | `endedInputs({ now })` | `Read<string[]>`. 원문을 더 쓸 수 없는 입력의 요청 ID. 같은 절 | 없음 |
 | `peekEndedInputs({ now, scope })` | `Read<string[]>`. `inputSource`가 같은 `scope`로 끝났다고 답하는 입력 전부. 같은 절 | 없음(질문과 작업자 결과의 정리가 읽는다) |
 

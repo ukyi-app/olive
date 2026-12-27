@@ -25,15 +25,22 @@ type Incidents = Extract<Ok, { scope: "incidents" }>;
 function world({ kept = true, source = "admin" as "admin" | "alert" } = {}) {
   const [path, dir] = [tempPath(), tempDir()];
   const time = { now: NOW, mono: 0, perRead: 0 };
-  const fault = { ledger: false };
-  const ledger = ready(open(path, { clock: () => time.now, faults: { at: (point) => { if (fault.ledger && point === "read") throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" }); } } }));
+  // nth가 0이 아니면 그 수만큼 뒤의 장부 읽기 하나만 실패한다.
+  const fault = { nth: 0 };
+  const seen = { reads: 0, rests: 0, ledgerReads: 0, ledgerClock: 0, commits: 0 };
+  const at = (point: string) => {
+    if (point.endsWith(":before_commit")) seen.commits += 1;
+    if (point !== "read") return;
+    seen.ledgerReads += 1;
+    if (fault.nth > 0 && (fault.nth -= 1) === 0) throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
+  };
+  const ledger = ready(open(path, { clock: () => ((seen.ledgerClock += 1), time.now), faults: { at } }));
   const made = createFileResultBackend({ dir, maxRecordBytes: 32_768 });
   if (made.status !== "ok") throw new Error(made.reason);
   const { backend } = made;
   const real = openMemoFiles(dir, createFileResultBackend);
   // 파일 하나를 읽을 때마다 부른다. 찾는 도중에 일어나는 일을 만든다.
   const hook = { read: (_: number) => {}, rest: () => {} };
-  const seen = { reads: 0, rests: 0 };
   const files: MemoFiles = { ...real, read: (runId) => {
     const read = real.read(runId);
     time.mono += time.perRead;
@@ -100,7 +107,7 @@ function world({ kept = true, source = "admin" as "admin" | "alert" } = {}) {
     if (answer.outcome !== "ok") throw new Error(JSON.stringify(answer));
     return answer as Incidents;
   };
-  return { path, dir, time, fault, ledger, deps, clock, files: real, hook, seen, tool, done, search, memos, incidents, asked: () => asked! };
+  return { path, dir, time, fault, live: liveNow, ledger, deps, clock, files: real, hook, seen, tool, done, search, memos, incidents, asked: () => asked! };
 }
 type Refused = Extract<SearchAnswer, { outcome: "refused" }>;
 const REFUSED = (reason: Refused["reason"], field: string | null = null): SearchAnswer => ({ outcome: "refused", tool: SEARCH_MEMORY, reason, field });
@@ -198,12 +205,7 @@ test("찾는 사이에 잊거나 만료된 것은 이미 읽었어도 나오지 
 });
 
 test("장부, 시계, 메모 폴더를 읽지 못하면 모름이고 빈 답이 아니다. 파일 하나만 못 읽으면 못 본 수에 든다", async () => {
-  const empty = world();
   const cases: [string, SearchAnswer | object][] = [];
-  await empty.search();
-  empty.fault.ledger = true;
-  // 장부 전체를 읽지 못하면 정지인지를 몰라 먼저 거절된다. 두 읽기만 실패한 때는 아래에서 따로 본다.
-  for (const args of [{}, { scope: "memos" }]) expect(await empty.search(args)).toEqual(REFUSED("stop_unknown"));
   const w = world();
   w.done();
   const [changed, lost] = [w.done({ summary: "바뀐 파일" }), w.done({ summary: "없어진 파일" })];
@@ -224,6 +226,63 @@ test("장부, 시계, 메모 폴더를 읽지 못하면 모름이고 빈 답이 
   writeFileSync(memoPath(w.dir, changed.runId), "x");
   rmSync(memoPath(w.dir, lost.runId));
   expect(await w.search({ scope: "memos" })).toMatchObject({ outcome: "ok", found: [{ untrusted_summary: result().summary }], more: false, unseen: 2 });
+});
+
+test("찾는 동안의 장부 읽기가 어느 것이든 한 번 실패하면 그 찾기만 모름이고 접수는 열려 있다. 장부에 쓰지 않고 장부의 시계도 읽지 않는다", async () => {
+  for (const scope of SEARCH_SCOPES) {
+    const w = world();
+    w.done();
+    await w.search();
+    const facts = { runId: id(), session: w.live(), inputJobId: w.asked(), callId: id(), receivedAt: NOW };
+    const call = () => w.tool.handlers[SEARCH_MEMORY](facts, { scope }, 0, () => true);
+    const before = { ...w.seen };
+    expect(await call()).toMatchObject({ outcome: "ok", found: [{}] });
+    const reads = w.seen.ledgerReads - before.ledgerReads;
+    expect(reads).toBeGreaterThan(1);
+    expect([scope, w.seen.commits - before.commits, w.seen.ledgerClock - before.ledgerClock]).toEqual([scope, 0, 0]);
+    for (let nth = 1; nth <= reads; nth += 1) {
+      w.fault.nth = nth;
+      expect([scope, nth, await call(), w.fault.nth, w.ledger.health(), w.ledger.intakeOpen()]).toEqual([scope, nth, UNKNOWN, 0, { writable: true }, true]);
+    }
+    expect(await call()).toMatchObject({ outcome: "ok", found: [{}] });
+  }
+});
+
+test("마지막 색인을 읽는 동안 만료된 메모는 나오지 않고 못 본 수에도 들지 않는다. 묻는 말의 원문이 그사이 만료되면 거절이다", async () => {
+  // 두 번째 목록을 계산한 뒤, 돌려주기 바로 앞에서 시계를 옮긴다.
+  const slow = async (start: number, until: number) => {
+    const w = world();
+    w.done({ summary: "하나" });
+    w.time.now = NOW + HOUR;
+    w.done({ summary: "둘" });
+    w.time.now = start;
+    await w.search();
+    const index = w.ledger.peekMemos.bind(w.ledger);
+    let calls = 0;
+    w.ledger.peekMemos = (query) => {
+      const read = index(query);
+      if ((calls += 1) === 2) w.time.now = until;
+      return read;
+    };
+    const answer = await w.search({ scope: "memos" });
+    expect(calls).toBe(2);
+    return answer;
+  };
+  const end = NOW + 30 * DAY;
+  expect(await slow(end - 2, end - 1)).toMatchObject({ outcome: "ok", found: [{ untrusted_summary: "둘" }, { untrusted_summary: "하나" }], unseen: 0 });
+  expect(await slow(end - 1, end)).toMatchObject({ outcome: "ok", found: [{ untrusted_summary: "둘" }], more: false, unseen: 0 });
+  // 자격을 읽는 동안 원문이 만료되면 색인만 찾을 때도 거절이다.
+  const w = world();
+  await w.search();
+  const turn = w.ledger.peekTurn.bind(w.ledger);
+  w.ledger.peekTurn = (query) => {
+    const read = turn(query);
+    w.time.now = NOW + DAY;
+    return read;
+  };
+  expect(await w.search()).toEqual(REFUSED("input_closed"));
+  // 묻는 말의 원문은 하루 뒤에 만료된다.
+  expect(await slow(NOW + 2 * HOUR, NOW + 2 * HOUR + DAY)).toEqual(REFUSED("input_closed"));
 });
 
 test("사본에서 뜬 장부는 대조가 끝날 때까지 두 범위 모두 모름이다", () => {

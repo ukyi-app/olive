@@ -178,6 +178,7 @@ export {
   type ToolRequestInput,
   type ToolRequestPhase,
   type ToolRequestResult,
+  type TurnPeek,
   type UnansweredInstruction,
   type UnansweredInstructions,
   type UnreceivedClosureInput,

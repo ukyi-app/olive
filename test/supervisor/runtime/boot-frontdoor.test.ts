@@ -5,8 +5,10 @@
 // 단계 기한보다 짧음, 현관이 바뀔 때 옛 링크의 물음)도 여기서 본다. 실제 TLS 위의 한 바퀴는 boot-frontdoor-loopback.test.ts다.
 import { describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { parsePrincipal } from "../../../src/contract/v1/index.ts";
 import { type Envelope, FRONTDOOR_CONTRACT } from "../../../src/contract/v2/index.ts";
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
+import { frontDoorOriginOf } from "../../../src/supervisor/frontdoor/effects.ts";
 import { replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
@@ -14,9 +16,10 @@ import { type LiveFrontDoor, type RunningSupervisor, SUPERVISOR_EXIT } from "../
 import type { FrontDoorReceiver, FrontDoorSend } from "../../../src/supervisor/transport/frontdoor-socket.ts";
 import { createSessionInput } from "../../../src/supervisor/dispatch/session-input.ts";
 import type { SessionLoopPorts } from "../../../src/supervisor/dispatch/session-loop.ts";
+import type { SharedClock } from "../../../src/supervisor/runtime/shared-clock.ts";
 import { createToolCalls, type ToolCallPorts, type ToolCalls } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { valueDigestOf } from "../../../src/contract/session-io/index.ts";
-import { grant, must, session } from "../../ledger/helpers.ts";
+import { beginSession, grant, must, session } from "../../ledger/helpers.ts";
 import { executorKey, FILES, registryDoc, SESSION_TARGET, type World, world } from "./boot-world.ts";
 
 const NAMESPACE = "olive";
@@ -615,6 +618,77 @@ describe("실제 현관과 세션 정책", () => {
       ["현관", null, { linked: false, memos: false }],
       ["세션", null, { linked: false, memos: false }],
     ]);
+  });
+
+  test("지난 일 찾기의 장부 읽기가 어느 것이든 한 번 실패해도 그 찾기만 모름이다: 다음 말이 접수되고 감독은 계속 돌며, 공유 시계의 하한도 오르지 않는다", async () => {
+    const f = frontWorld();
+    withSession(f);
+    f.record = { state: "recorded", generation: 0, stopped: false };
+    f.w.settings = { ...f.w.settings, assign: { ...f.w.settings.assign, originOf: frontDoorOriginOf }, searchMemory: true, memoKeep: "on" };
+    let given: ToolCallPorts | null = null;
+    // nth가 0이 아니면 그 수만큼 뒤의 장부 읽기 하나만 실패한다.
+    const fault = { nth: 0, reads: 0 };
+    const { openLedger } = f.w.deps;
+    const at = (point: string) => {
+      if (point !== "read") return;
+      fault.reads += 1;
+      if (fault.nth > 0 && (fault.nth -= 1) === 0) throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
+    };
+    f.w.deps = {
+      ...f.w.deps,
+      createResultBackend: createFileResultBackend,
+      openLedger: (path, options) => openLedger(path, { ...options, faults: { at } }),
+      make: { ...f.w.deps.make, toolCalls: (ports) => createToolCalls((given = ports)) },
+    };
+    // 세션 실행기가 붙어 있어야 접수가 열린다. 연결 1번이 역할 표의 그 실행기다.
+    const who = "executor/session/0/store-a";
+    const server = f.w.fake.server as unknown as Record<string, unknown>;
+    server.recognized = (principal: string) => (principal === who ? 1 : null);
+    server.table = () => ({
+      candidates: () => [{ connection: 1, target: SESSION_TARGET.target, keyId: "key-1", principal: parsePrincipal(who), hello: { profile_revision: "", policy_revision: POLICY } }],
+      occupancy: () => [{ executorId: who, coverage: "full", runs: [] }],
+      greetedCounts: () => new Map([[who, 1]]),
+      get: (key: number) => (key === 1 ? { id: 1, phase: "greeted", sync: { principal: who, generation: 0 }, greeting: { issued_at: f.w.wall, runs: [] } } : undefined),
+    });
+    const running = await started(f);
+    f.w.fake.options!.deliver({ kind: "occupancy", connection: 1, answer: { executorId: who, coverage: "full", runs: [] }, issuedAt: f.w.wall });
+    const beat = () => f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    await untilOpen(f.w);
+    const ledger = f.w.opened!;
+    const submit = async () => {
+      const jobId = randomUUID();
+      const source_ref = { ref: `sources/${randomUUID()}`, digest: createHash("sha256").update(jobId).digest("hex"), expires_at: f.w.wall + 600_000 };
+      expect(await f.effect("input_submit", { job_id: jobId, stop_generation: 0, source: "admin", source_ref })).toMatchObject({ status: { result: { outcome: "queued" } } });
+      return jobId;
+    };
+    const inputJobId = await submit();
+    const { runId, sessionId } = beginSession(ledger, { now: f.w.wall });
+    must(ledger.setProcessedSeq({ sessionId, processedSeq: 1 }));
+    const live = ledger.liveSession();
+    if (!live.known || live.value === null) throw new Error("세션 없음");
+    const facts = { runId, session: { id: sessionId, generation: live.value.generation }, inputJobId, callId: randomUUID(), receivedAt: f.w.wall };
+    for (const scope of ["incidents", "memos"]) {
+      const call = () => given!.handlers.search_memory!(facts, { scope }, 0, () => true);
+      const before = fault.reads;
+      expect(await call()).toMatchObject({ outcome: "ok", found: [], unseen: 0 });
+      const reads = fault.reads - before;
+      expect(reads).toBeGreaterThan(1);
+      for (let nth = 1; nth <= reads; nth += 1) {
+        fault.nth = nth;
+        expect([scope, nth, await call(), fault.nth, ledger.health()]).toEqual([scope, nth, { outcome: "unknown", tool: "search_memory" }, 0, { writable: true }]);
+        await submit();
+      }
+    }
+    // 찾는 때의 벽시계가 앞서 있었어도 되돌아온 뒤의 박자가 시계 후퇴로 보지 않는다.
+    const clock = given!.clock as SharedClock;
+    f.w.wall += 5_000;
+    expect(await given!.handlers.search_memory!(facts, { scope: "memos" }, 0, () => true)).toMatchObject({ outcome: "ok" });
+    f.w.wall -= 5_000;
+    expect(clock.read().state).toBe("ok");
+    const count = beats(f.w);
+    await beat();
+    expect([fatal(f.w), beats(f.w) > count]).toEqual([null, true]);
+    expect(await running.stop()).toBe(0);
   });
 
   test("두 리뷰는 역할 표의 대상에 붙는 활성 리뷰 실행기만 세고 그것이 있을 때만 이어진다. 고정 계정이 없으면 세션 정책이 없어 이어지지 않는다", async () => {

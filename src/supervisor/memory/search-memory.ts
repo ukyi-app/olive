@@ -1,5 +1,7 @@
 // 지난 일을 찾는 도구 search_memory의 처리기와 잇기. 장부의 장애 색인과 30일 메모만 보고, 장부와 파일에 아무것도 쓰지 않는다. 설명은 search-memory.md다.
 //
+// - 장부는 고장을 표시하지 않는 읽기(peek으로 시작하는 것)로만, 시각은 하한을 올리지 않는 clock.peek으로만 읽는다. 다른 읽기는 한 번 실패하면
+//   접수를 닫고 감독을 끝낸다: 찾기 하나가 실패한 것으로 다음 말까지 잃는다.
 // - 찾은 글은 모델이 옮겨 적은 남의 글일 수 있다. 메모의 글은 untrusted_로 시작하는 칸에만 싣고, 항목마다 검증 안 된 메모라는 표시와 두 때를 붙인다.
 // - 읽지 못한 것은 unknown이고, 다 보지 못한 것은 unseen의 수다. 둘 다 "찾지 못했다"가 아니다.
 // - 함정: 파일 읽기는 동기다. 조각마다 이벤트 루프에 돌려주지 않으면 메모가 많을 때 감독의 박자가 멈춘다. 쉬는 사이에 정지, 잊기, 만료가 올 수 있어
@@ -7,11 +9,9 @@
 import type { Ledger, MemoEntry } from "../../ledger/index.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
-import { admit, type AdmitPorts, type AdmitRefusal, ask, isPlainObject } from "../frontdoor/reply-tool.ts";
+import { admit, type AdmitPorts, type AdmitRefusal, isPlainObject } from "../frontdoor/reply-tool.ts";
 import type { MemoFiles } from "../memos/files.ts";
 import { listMemos, readMemo } from "../memos/memos.ts";
-import { originFor } from "../runtime/author-assign.ts";
-import { type SessionPortLedger, sessionPort, stopPort } from "../runtime/session-ports.ts";
 import type { PeekableClock } from "../runtime/shared-clock.ts";
 import { CUT_MARK, WITHHELD_SUMMARY } from "../scheduler/result-release.ts";
 import type { AssignLoopPolicy } from "../dispatch/assign-loop.ts";
@@ -74,7 +74,7 @@ export type SearchAnswer =
 type NoAnswer = Exclude<SearchAnswer, { outcome: "ok" }>;
 
 export interface SearchMemoryDeps {
-  readonly ledger: SessionPortLedger & Pick<Ledger, "frontDoorInputSource" | "peekIncidents" | "peekMemos">;
+  readonly ledger: Pick<Ledger, "peekTurn" | "peekIncidents" | "peekMemos">;
   readonly files: Pick<MemoFiles, "read" | "list">;
   // 감독이 메모를 보관하는가. 거짓이면 남은 메모가 있어도 찾지 않는다.
   readonly memosKept: boolean;
@@ -177,27 +177,40 @@ function shown({ entry, summary, lines }: Hit, words: readonly string[], share: 
 
 export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
   const { ledger, files } = deps;
-  const issued = new WeakSet<ToolCallFacts>();
-  const ports: AdmitPorts = { session: sessionPort(ledger, issued), stop: stopPort(ledger) };
   let ending = false;
-
-  // 이 호출이 지금 지난 일을 읽어도 되는가. 되면 null이다.
-  function barred(facts: ToolCallFacts, owner: string): NoAnswer | null {
-    const admitted = admit(ports, facts);
-    if ("refused" in admitted) return admitted.refused.outcome === "unknown" ? UNKNOWN : refuse(admitted.refused.reason);
-    const input = ask(() => ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId: owner }));
-    if (input === undefined) return UNKNOWN;
-    if (input.value === null) return refuse("input_closed");
-    // 경보의 글은 사람이 쓰지 않았고 그 턴의 답은 사람이 묻지 않은 것이다. 그 글이 지난 메모를 끌어오게 두지 않는다.
-    const origin = originFor(ledger, deps.originOf, owner);
-    if (origin === undefined) return UNKNOWN;
-    return origin === "admin" ? null : refuse("origin_not_allowed");
-  }
 
   const nowAt = (): number | null => {
     const read = deps.clock.peek();
     return read.state === "ok" ? read.at : null;
   };
+
+  // 이 호출이 지금 지난 일을 읽어도 되는가. 되면 그 말의 원문이 만료되는 때(until)다.
+  function allowed(facts: ToolCallFacts, owner: string): { readonly until: number } | NoAnswer {
+    const now = nowAt();
+    if (now === null) return UNKNOWN;
+    const turn = ledger.peekTurn({ sender: FRONT_DOOR, inputJobId: owner, now });
+    if (!turn.known) return UNKNOWN;
+    const { stop, session, processing, input } = turn.value;
+    const ports: AdmitPorts = {
+      session: {
+        context: () => ({ known: true, value: { session: facts.session, inputJobId: owner, callId: facts.callId } }),
+        liveSession: () => ({ known: true, value: session === null ? null : { id: session.sessionId, generation: session.generation } }),
+        processingInput: () => ({ known: true, value: processing }),
+      },
+      // 정지 기록이 없으면 정지인지 모른다. "정지 아님"으로 바꾸지 않는다.
+      stop: () => (stop === null ? { known: false } : { known: true, stopped: stop.stopped }),
+    };
+    const admitted = admit(ports, facts);
+    if ("refused" in admitted) return admitted.refused.outcome === "unknown" ? UNKNOWN : refuse(admitted.refused.reason);
+    const after = nowAt();
+    if (after === null) return UNKNOWN;
+    if (input === null || input.expiresAt <= Math.max(now, after)) return refuse("input_closed");
+    // 경보의 글은 사람이 쓰지 않았고 그 턴의 답은 사람이 묻지 않은 것이다. 그 글이 지난 메모를 끌어오게 두지 않는다.
+    const origin = deps.originOf(input.source);
+    if (origin === undefined) return UNKNOWN;
+    return origin === "admin" ? { until: input.expiresAt } : refuse("origin_not_allowed");
+  }
+
   const sinceOf = ({ days }: Query, now: number): number => (days === null ? 0 : Math.max(0, now - days * DAY_MS));
 
   function incidents(query: Query): SearchAnswer {
@@ -257,13 +270,18 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     }
 
     // 찾는 사이에 정지했거나, 잊었거나, 만료됐을 수 있다. 여기부터 답까지는 쉬지 않는다.
-    const gone = barred(facts, owner);
-    if (gone !== null) return gone;
+    const still = allowed(facts, owner);
+    if ("outcome" in still) return still;
     const after = nowAt();
     if (after === null) return UNKNOWN;
     const again = listMemos(ledger, after);
     if (again.status !== "ok") return UNKNOWN;
-    const open = new Set(again.memos.filter(({ askedAt }) => askedAt >= since).map(({ runId }) => runId));
+    // 색인을 읽는 동안에도 시간은 흐른다. 취소, 잊기, 닫기는 이 사이에 끼어들 수 없고 만료만 지날 수 있다. 벽시계가 뒤로 가도 앞의 시각을 지킨다.
+    const last = nowAt();
+    if (last === null) return UNKNOWN;
+    const end = Math.max(after, last);
+    if (still.until <= end) return refuse("input_closed");
+    const open = new Set(again.memos.filter(({ askedAt, expiresAt }) => askedAt >= since && expiresAt > end).map(({ runId }) => runId));
     // 해 본 파일을 하나도 읽지 못했으면 폴더를 읽지 못한 것과 같다.
     if (compared.size === 0 && [...failed].some((runId) => open.has(runId))) return UNKNOWN;
     const alive = hits.filter(({ entry }) => open.has(entry.runId));
@@ -282,9 +300,8 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
   const handler: ToolHandler = async (facts, args, waitedMs, connected): Promise<SearchAnswer> => {
     const owner = facts.inputJobId;
     if (owner === null) return refuse("not_own_input");
-    issued.add(facts);
-    const bar = barred(facts, owner);
-    if (bar !== null) return bar;
+    const first = allowed(facts, owner);
+    if ("outcome" in first) return first;
     const query = queryOf(args);
     if ("outcome" in query) return query;
     return query.scope === "incidents" ? incidents(query) : memos(facts, owner, query, waitedMs, connected);

@@ -967,6 +967,15 @@ export interface FrontDoorInputSource {
 // 장부를 고장으로 표시하지 않는다(장부 자체는 읽을 수 있다).
 export type FrontDoorInputSourceRead = Read<FrontDoorInputSource | null> | { known: false; reason: "clock_unavailable" };
 
+// peekTurn의 답. processing은 처리 위치의 입력이고 처리 위치가 0이면 null이다. input은 물은 입력의 원문을 now에 쓸 수 있을 때의 접수 출처와 만료이고,
+// 취소, 잊음, 만료, 모르는 입력이면 null이다.
+export interface TurnPeek {
+  stop: StopRecord | null;
+  session: LiveSession | null;
+  processing: string | null;
+  input: { source: string; expiresAt: number } | null;
+}
+
 // 현관 취소(input_cancel) 하나의 적용. jobId는 취소 자신의 작업 ID, inputJobId는 취소할 입력의 요청 ID다.
 export interface FrontDoorInputCancelInput {
   sender: string;
@@ -3225,9 +3234,13 @@ export class Ledger {
     );
   }
 
+  #processedSeq(): number {
+    return safe((this.#db.query("SELECT COALESCE(MAX(processed_seq), 0) AS n FROM sessions").get() as { n: number }).n, "processed_seq");
+  }
+
   // 재시작 뒤 새 세션이 이어받을 입력. 처리 위치 뒤의 입력을 순번대로 내고, 취소·만료는 따로 낸다(전하지 않는다).
   #pendingInputs(now: number): PendingInputs {
-    const processedSeq = safe((this.#db.query("SELECT COALESCE(MAX(processed_seq), 0) AS n FROM sessions").get() as { n: number }).n, "processed_seq");
+    const processedSeq = this.#processedSeq();
     const rows = this.#db
       .query(`SELECT request_id, seq, source_ref, source_expires_at, cancelled_at, ${this.#sourceDigestColumn ? "source_forgotten" : "0"} AS forgotten FROM inputs WHERE seq > ? ORDER BY seq`)
       .all(processedSeq) as { request_id: string; seq: number; source_ref: string; source_expires_at: number; cancelled_at: number | null; forgotten: number }[];
@@ -5298,13 +5311,15 @@ export class Ledger {
   // 그 실행이 다른 상태면 null이다. session_stop을 적은 실행(stopping)과 모른다고 옮긴 실행(unknown_running)은 되살리지 않는다.
   // 최신 줄만 본다: 그 줄이 끝났으면 더 앞선 줄이 살아 있어도 null이다(교체는 앞 실행을 같은 커밋에서 끝내므로 정상 이력에는 없다).
   liveSession(): Read<LiveSession | null> {
-    return this.#read(() => {
-      const row = this.#db
-        .query("SELECT s.session_id, s.start_seq, s.run_id, r.state FROM sessions s JOIN runs r ON r.run_id = s.run_id ORDER BY s.start_seq DESC LIMIT 1")
-        .get() as { session_id: string; start_seq: number; run_id: string; state: LedgerRunState } | null;
-      if (row === null || (row.state !== "preparing" && row.state !== "running")) return null;
-      return { sessionId: row.session_id, generation: safe(row.start_seq, "sessions.start_seq"), runId: row.run_id };
-    });
+    return this.#read(() => this.#liveSession());
+  }
+
+  #liveSession(): LiveSession | null {
+    const row = this.#db
+      .query("SELECT s.session_id, s.start_seq, s.run_id, r.state FROM sessions s JOIN runs r ON r.run_id = s.run_id ORDER BY s.start_seq DESC LIMIT 1")
+      .get() as { session_id: string; start_seq: number; run_id: string; state: LedgerRunState } | null;
+    if (row === null || (row.state !== "preparing" && row.state !== "running")) return null;
+    return { sessionId: row.session_id, generation: safe(row.start_seq, "sessions.start_seq"), runId: row.run_id };
   }
 
   // 받아 적은 세션 증거를 실행기 기준으로 읽는다. previousRunId를 주면 인수와 보고를 그 실행의 것으로 좁힌다(규칙 확인은 실행에 속하지 않는다).
@@ -6124,26 +6139,46 @@ export class Ledger {
     };
     const at = clockNow();
     if (at === null) return { known: false, reason: "clock_unavailable" };
-    const read = this.#read(() => {
-      if (!this.#frontDoorJobs || !this.#sourceDigestColumn) return null;
-      const row = this.#db
-        .query(
-          `SELECT i.source_ref, i.source_digest, i.source_expires_at FROM frontdoor_received_jobs r JOIN inputs i ON i.request_id = r.job_id
-           WHERE r.sender = ? AND r.job_id = ? AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued'
-             AND i.source_digest IS NOT NULL AND i.source_forgotten = 0 AND i.cancelled_at IS NULL AND i.source_expires_at > ?`,
-        )
-        .get(sender, inputJobId, at) as { source_ref: string; source_digest: string; source_expires_at: number } | null;
-      if (row === null) return null;
-      // 꼴이 틀린 줄은 근거로 쓰지 않는다(닫힌 쪽). 지문은 판 16의 CHECK가, 참조는 쓰기의 검사가 이미 막는다.
-      if (!SOURCE_REF.test(row.source_ref) || !SHA256.test(row.source_digest)) return null;
-      return { inputJobId, ref: row.source_ref, digest: row.source_digest, expiresAt: safe(row.source_expires_at, "inputs.source_expires_at"), checkedAt: at };
-    });
+    const read = this.#read(() => this.#frontDoorSource(sender, inputJobId, at));
     if (!read.known || read.value === null) return read;
     const after = clockNow();
     if (after === null) return { known: false, reason: "clock_unavailable" };
     const checkedAt = Math.max(at, after);
     if (read.value.expiresAt <= checkedAt) return { known: true, value: null };
     return { known: true, value: { ...read.value, checkedAt } };
+  }
+
+  #frontDoorSource(sender: string, inputJobId: string, at: number): FrontDoorInputSource | null {
+    if (!this.#frontDoorJobs || !this.#sourceDigestColumn) return null;
+    const row = this.#db
+      .query(
+        `SELECT i.source_ref, i.source_digest, i.source_expires_at FROM frontdoor_received_jobs r JOIN inputs i ON i.request_id = r.job_id
+         WHERE r.sender = ? AND r.job_id = ? AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued'
+           AND i.source_digest IS NOT NULL AND i.source_forgotten = 0 AND i.cancelled_at IS NULL AND i.source_expires_at > ?`,
+      )
+      .get(sender, inputJobId, at) as { source_ref: string; source_digest: string; source_expires_at: number } | null;
+    if (row === null) return null;
+    // 꼴이 틀린 줄은 근거로 쓰지 않는다(닫힌 쪽). 지문은 판 16의 CHECK가, 참조는 쓰기의 검사가 이미 막는다.
+    if (!SOURCE_REF.test(row.source_ref) || !SHA256.test(row.source_digest)) return null;
+    return { inputJobId, ref: row.source_ref, digest: row.source_digest, expiresAt: safe(row.source_expires_at, "inputs.source_expires_at"), checkedAt: at };
+  }
+
+  // 읽기만 하는 도구가 자기 호출을 받아도 되는지 정하는 사실 한 묶음. readStop, liveSession, queueView의 처리 위치, frontDoorInputSource와 같은 식으로
+  // 읽되, 실패해도 장부를 고장으로 표시하지 않고 장부의 시계도 읽지 않는다: 도구 하나의 읽기 오류로 접수가 닫히고 감독이 끝나면 안 된다.
+  // 함정: 만료는 넘겨받은 now로만 거른다. 읽는 사이에 지난 만료는 부르는 쪽이 expiresAt을 읽은 뒤의 시각과 다시 견준다.
+  peekTurn(query: { sender: string; inputJobId: string; now: number }): Read<TurnPeek> {
+    const v = exact(query, ["sender", "inputJobId", "now"], "peekTurn");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const inputJobId = str(v.inputJobId, UUID, "inputJobId");
+    const now = time(v.now, "now");
+    return this.#peek(() => {
+      const seq = this.#processedSeq();
+      const at = seq === 0 ? null : (this.#db.query("SELECT request_id FROM inputs WHERE seq = ?").get(seq) as { request_id: string } | null);
+      if (seq !== 0 && at === null) throw new LedgerUnavailableError("corrupt", "sessions.processed_seq: 그 순번의 입력이 없다");
+      const open = this.#frontDoorSource(sender, inputJobId, now);
+      const from = open === null ? null : (this.#db.query("SELECT source FROM inputs WHERE request_id = ?").get(inputJobId) as { source: string });
+      return { stop: this.#stopRow(), session: this.#liveSession(), processing: at?.request_id ?? null, input: open === null || from === null ? null : { source: from.source, expiresAt: open.expiresAt } };
+    });
   }
 
   frontDoorJob(query: { sender: string; jobId: string }): Read<FrontDoorReceivedJob | null> {
