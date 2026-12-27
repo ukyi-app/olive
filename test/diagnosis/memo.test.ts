@@ -193,6 +193,8 @@ test("자격: 여러 줄에 나눠 실린 차례로만 이어지는 조각이 �
     // 코드가 적는 줄이 사이에 끼는 자리와, 자리가 모자라 " / "로 이은 자리.
     `요약: 끝\n못 본 것: ${front}\n다음: ${back}`,
     `요약: 끝\n${"관찰: 재시작.\n".repeat(5)}관찰: ${front}\n관찰: ${back}`,
+    // 색 코드를 빼야 이어지는 표시.
+    `요약: 끝\n관찰: password=demo ${front} [mas\\e[3**1mked:email]\n관찰: ${back}`,
   ];
   for (const text of splits) {
     const lines = kept({ text, stop: "queries" });
@@ -226,6 +228,7 @@ test("자격: 실리지 않는 조회나 코드가 적는 글이 사이에 끼�
     ["가린 표시", [at(back)], `요약: 끝\n다음: ${front} ${plants.EMAIL}`],
     ["모델이 옮겨 적은 표시", [at(back)], `요약: 끝\n다음: ${front} [masked:email]`],
     ["가린 값 안에 구분 글자와 같은 글이 있는 조회문", [at(`${front} ${KEY_LINE}`, { outcome: "partial" }), at("up"), at(`${plants.EMAIL} ${back}`, { outcome: "partial" })]],
+    ["색 코드를 빼야 이어지는 표시가 든 조회문", [at(`${plants.EMAIL} ${front} [mas\\e[31mked:email]`, { outcome: "partial" }), at("up"), at(back, { outcome: "partial" })]],
     ["가린 조회문과 그 뒤의 구분 글자", [at(`${plants.EMAIL} ${front}`, { outcome: "partial" }), at(`${back} ${plants.EMAIL} up`, { outcome: "partial", newest: true })]],
   ];
   for (const [name, queries, text] of splits) {
