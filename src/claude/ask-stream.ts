@@ -1,6 +1,7 @@
 // Claude Code의 stream-json을 읽어 도구 없는 실행의 끝을 닫힌 값으로 판정한다. 첫 줄(init)에 도구가 하나라도 있으면 곧바로 멈출 까닭을 낸다.
 // 구조화된 칸과 마지막 답만 본다. 오류의 글은 읽지 않는다. 줄의 꼴은 잰 판(version.ts의 CLAUDE_VERSION)에 묶인다.
 import { classifyError, REFUSAL_ERRORS, SYNTHETIC_MODEL } from "../author/claude-stream.ts";
+import { isStated, sameModel, statesApiFailure } from "./stream-lines.ts";
 import { creditsOn } from "./usage-credits.ts";
 
 export type Mismatch = "tools" | "mcp" | "skills" | "plugins" | "hooks" | "permission_mode" | "model" | "credential_source" | "version" | "session";
@@ -51,13 +52,9 @@ const isRecord = (value: unknown): value is Json => typeof value === "object" &&
 const record = (value: unknown): Json => (isRecord(value) ? value : {});
 const list = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
 const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
-const isStated = (value: unknown): boolean => value !== undefined && value !== null;
 const isEmptyList = (value: unknown): boolean => Array.isArray(value) && value.length === 0;
 // server_tool_use, mcp_tool_use처럼 tool_use로 끝나는 것은 모두 도구 부름이다.
 const isCall = (block: unknown): boolean => String(record(block).type).endsWith("tool_use");
-
-// result가 API의 실패를 적는 칸. 정상으로 끝난 실행에는 없거나 null이다.
-const API_FAILURE = ["api_error_status", "api_error", "api_error_code"] as const;
 
 const FINISHED: ReadonlySet<unknown> = new Set(["end_turn", "stop_sequence"]);
 const UNFINISHED: ReadonlyMap<unknown, Failure> = new Map([
@@ -119,8 +116,8 @@ export class AskStream {
   private failure(ok: boolean): Failure | null {
     const { result } = this;
     if (!this.started) return "no_init";
-    // 성공이라고 적힌 결과도 같은 줄에 실패를 적었으면 답이 아니다. 답이 오기 전의 재시도는 이 칸들에 남지 않는다.
-    if (result === null || result.is_error !== false || result.subtype !== "success" || API_FAILURE.some((key) => isStated(result[key]))) {
+    // 성공이라고 적힌 결과도 같은 줄에 실패를 적었으면 답이 아니다.
+    if (result === null || result.is_error !== false || result.subtype !== "success" || statesApiFailure(result)) {
       const pick = (key: string) => result?.[key] ?? this.error[key];
       const [status, codes] = [pick("api_error_status"), [pick("api_error"), pick("api_error_code")]];
       if (result?.stop_reason === "refusal" || codes.some((code) => REFUSAL_ERRORS.has(code))) return "refused";
@@ -171,7 +168,7 @@ export class AskStream {
       this.asked = true;
       const message = record(event.message);
       // assistant 줄 없이 끝나는 흐름에서는 누가 답했는지가 여기에만 있다. init과 result의 모델은 부탁한 이름이라 근거가 못 된다.
-      if (!this.sameModel(message.model)) return this.stop("mismatch_model");
+      if (!sameModel(message.model, this.expected.model)) return this.stop("mismatch_model");
       const usage = record(message.usage);
       const parts = [usage.input_tokens, usage.cache_creation_input_tokens ?? 0, usage.cache_read_input_tokens ?? 0];
       if (!parts.every(isCount)) return this.stop("usage_unknown");
@@ -192,14 +189,7 @@ export class AskStream {
     const message = record(event.message);
     if (list(message.content).some(isCall)) return this.stop("tool_use");
     // 지어낸 오류 줄은 까닭을 읽으려고 지나 보낸다. 모델을 확인한 근거는 message_start다.
-    if (message.model !== SYNTHETIC_MODEL && !this.sameModel(message.model)) return this.stop("mismatch_model");
+    if (message.model !== SYNTHETIC_MODEL && !sameModel(message.model, this.expected.model)) return this.stop("mismatch_model");
     if (event.error !== undefined) this.error = event;
-  }
-
-  // API는 별칭 없는 이름에 날짜를 붙여 답하기도 한다.
-  private sameModel(model: unknown): boolean {
-    const { model: expected } = this.expected;
-    if (model === expected) return true;
-    return typeof model === "string" && model.startsWith(`${expected}-`) && /^\d{8}$/.test(model.slice(expected.length + 1));
   }
 }
