@@ -55,7 +55,7 @@
 | `usage_credits` | 계정의 추가 과금이 켜져 있어, 답이 다 왔어도 버렸다. 관리자가 계정 설정에서 끈다 |
 | `output_tokens`, `asked_again`, `unfinished` | 답이 끊겼다. 출력의 상한에는 보이지 않는 생각도 든다 |
 | `tool_use` | 없는 도구를 부르려 했다 |
-| `credential_in_answer` | 답에 이 실행의 자격이 16자 조각으로라도 있다. 빈칸을 끼우거나, JSON의 이스케이프로 적거나, 칸 둘에 나눠 적은 것도 든다. 뒤집거나 다른 글자로 바꿔 적은 것은 잡지 못한다 |
+| `credential_in_answer` | 답에 이 실행의 자격이 16자 조각으로라도 있다. 빈칸을 끼우거나, JSON의 이스케이프로 적거나, 칸 둘에 나눠 적은 것도 든다. 지적 여럿에 나눠 적어 결과에 실리는 글(자체 리뷰는 제목, 공개 PR은 제목과 설명)에서만 이어지는 것도 든다: 결과를 지은 뒤 실린 차례대로 다시 본다(`run.ts` 의 `echoesInResult`). 비밀로 보여 가린 글은 실리지 않으므로 이 둘째 검사에서 빠진다. 뒤집거나 다른 글자로 바꿔 적은 것은 잡지 못한다 |
 | `timed_out`, `cancelled` | 15분이 지났다. 신호를 받았다 |
 | 그 밖 | `src/claude/ask.ts` 의 `StopReason` 이다. 뜻은 [src/reader/role.md](../reader/role.md)의 `reader` 까닭 표와 같다 |
 

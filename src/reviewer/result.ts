@@ -72,6 +72,13 @@ export function resultOf(ending: Ending): Result {
   return { role: "pr_review", outcome, summary: summaryOf(ending), items, refs: [] };
 }
 
+// 결과에 실린 지적의 제목. 실린 차례 그대로이고, 가린 것은 뺀다.
+export const titlesIn = ({ items }: Result): readonly string[] =>
+  items.flatMap(({ text }) => {
+    const title = /^finding \d+\/\d+: [^|]*\| (.*)$/s.exec(text)?.[1];
+    return title === undefined || title === WITHHELD ? [] : [title];
+  });
+
 const COUNTS = new RegExp(`^findings: (\\d+) \\(${SEVERITIES.map((severity) => `${severity} (\\d+)`).join(", ")}\\)$`);
 // 심각도마다의 지적 수. 글이 없거나 영수증의 수와 어긋나면 null이다. 항목의 상한 때문에 실리지 않은 지적이 있어 `finding` 항목을 세지 않는다.
 export function severitiesIn({ items }: Result, { findings, serious }: Receipt): Readonly<Record<Severity, number>> | null {

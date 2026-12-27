@@ -12,18 +12,19 @@ import { AUTHOR_MODEL } from "../author/model.ts";
 import { targetOf } from "../author/request.ts";
 import { leftoverProcesses } from "../author/verify.ts";
 import { authProblem } from "../claude/ask.ts";
+import { echoesCredential } from "../claude/credential-echo.ts";
 import type { Result } from "../contract/v1/index.ts";
 import { readBundleFile } from "../executor/bundle-file.ts";
 import { rootWorkspace, TERMINATION_LOG } from "../executor/workspace.ts";
-import { runReview } from "./claude.ts";
+import { type ReviewStop, runReview } from "./claude.ts";
 import { type Material, makeMaterial } from "./material.ts";
 import { isSameModel, REVIEWER } from "./model.ts";
 import { secretGoingOut } from "./outgoing.ts";
 import { type PullRequest, readPullRequest } from "./pull-request.ts";
-import { isPullEnding, type PullEnding, pullResultOf } from "./pull-result.ts";
+import { isPullEnding, type PullEnding, pullResultOf, textsIn } from "./pull-result.ts";
 import { reviewPull } from "./pull-run.ts";
 import { readReviewRequest, type ReviewRequest } from "./request.ts";
-import { type Ending, resultOf, type Stage } from "./result.ts";
+import { type Ending, resultOf, type Stage, titlesIn } from "./result.ts";
 import { settleReview } from "./review.ts";
 
 // 대리가 이 프로그램을 띄우기 전에 묶음을 써 두는 자리. 대리가 실행마다 비우는 작업 공간의 바로 아래다.
@@ -107,6 +108,7 @@ async function run(options: RoleOptions, steps: Steps): Promise<Ending | PullEnd
   let ending: Ending | PullEnding;
   try {
     ending = "number" in request ? await pullReviewed(request, options, steps) : await reviewed(request, options, steps);
+    if (echoesInResult(ending, options.auth.token)) stop("reviewer", "credential_in_answer" satisfies ReviewStop, { reviewer: ending.reviewer });
   } catch (error) {
     if (!(error instanceof Stopped)) {
       await cleanup(options.stateDir, steps).catch(() => null);
@@ -118,6 +120,12 @@ async function run(options: RoleOptions, steps: Steps): Promise<Ending | PullEnd
   // 영수증은 정리까지 끝난 실행의 것만 낸다. 이미 실패한 끝은 그 까닭이 먼저다.
   if (dirty !== null) return ending.reviewed === undefined ? { ...ending, cleanup: dirty.reason } : { outcome: "failed", ...dirty };
   return options.signal.aborted && ending.reviewed !== undefined ? { outcome: "failed", stage: "output", reason: "cancelled" } : ending;
+}
+
+// 답의 글에서는 다른 칸이 사이에 끼어 떨어져 있던 자격의 조각이, 글만 골라 싣는 결과에서는 이어질 수 있다. 결과를 지어 실린 차례대로 다시 본다.
+function echoesInResult(ending: Ending | PullEnding, token: string): boolean {
+  const shown = isPullEnding(ending) ? textsIn(pullResultOf(ending)) : [titlesIn(resultOf(ending))];
+  return shown.some((texts) => echoesCredential(texts, token));
 }
 
 interface Request extends ReviewRequest {
