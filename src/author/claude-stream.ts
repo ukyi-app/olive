@@ -28,7 +28,7 @@ export type Mismatch =
   | "model_switched";
 
 export type Failure =
-  // 줄이 JSON 객체가 아니거나, init이나 result가 둘이거나, 모델의 줄이나 result가 init보다 먼저 왔다.
+  // 줄이 JSON 객체가 아니거나, init이나 result가 둘이거나, 모델의 줄이나 result가 init보다 먼저 왔거나, 출력의 끝을 보지 못했다.
   | "invalid_stream"
   // init 없이 끝났다. 샌드박스를 세우지 못한 끝도 이것이다.
   | "no_init"
