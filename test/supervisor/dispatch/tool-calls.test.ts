@@ -209,12 +209,13 @@ test("장부의 지금 세션이 다른 실행이면(바뀐 세션) 처리기를
   same.calls.onCall(7, next);
   same.calls.onValue(7, { id: (next.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
   await same.calls.stop();
-  expect(seen).toEqual([{ runId: RUN, session: { id: SESSION.sessionId, generation: SESSION.generation }, inputJobId: (next.body as { input_job_id: string }).input_job_id, callId: (next.body as { call_id: string }).call_id }]);
+  expect(seen).toEqual([{ runId: RUN, session: { id: SESSION.sessionId, generation: SESSION.generation }, inputJobId: (next.body as { input_job_id: string }).input_job_id, callId: (next.body as { call_id: string }).call_id, receivedAt: NOW }]);
 });
 
 test("처리기는 메타를 받은 때부터 이미 쓴 시간을 받는다. 값 틀과 영수증을 기다린 시간이고, 영수증 뒤의 시각을 읽지 못하면 그 기다림의 상한으로 센다", async () => {
   const waited: unknown[] = [];
-  const handler: ToolHandler = async (_facts, _args, waitedMs) => (waited.push(waitedMs), { outcome: "ok" });
+  const received: number[] = [];
+  const handler: ToolHandler = async (facts, _args, waitedMs) => (waited.push(waitedMs), received.push(facts.receivedAt), { outcome: "ok" });
   const direct = world(handler);
   const args = bytesOf("{}");
   const call = await verifiedCall(args);
@@ -233,6 +234,8 @@ test("처리기는 메타를 받은 때부터 이미 쓴 시간을 받는다. �
   for (const done of [...blind.receipts.watching]) done();
   await settle();
   expect(waited).toEqual([9_000, 21_000, 9_000 + RECEIPT_WAIT_MS]);
+  // 받은 때는 얼마나 기다렸는지와 상관없이 메타를 받은 때다.
+  expect(received).toEqual([NOW, NOW, NOW]);
 });
 
 test("처리기는 그 호출이 온 연결이 아직 인정되는지 기다린 뒤에도 물을 수 있다. 끊겼거나 다른 연결로 바뀌었으면 거짓이다", async () => {

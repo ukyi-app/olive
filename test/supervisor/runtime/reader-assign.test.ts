@@ -137,7 +137,7 @@ function world({ source = "admin", accounts = [SUBSCRIPTION], author: writes = t
   };
   let owner = next();
   const ask = async (tool: "start_worker" | "worker_status" | "worker_result", args: unknown) =>
-    (await now.wiring.handlers[tool]({ runId: session.runId, session: { id: session.sessionId, generation: session.runGeneration }, inputJobId: owner, callId: id() }, args, 0, () => true)) as unknown as Record<string, unknown>;
+    (await now.wiring.handlers[tool]({ runId: session.runId, session: { id: session.sessionId, generation: session.runGeneration }, inputJobId: owner, callId: id(), receivedAt: NOW }, args, 0, () => true)) as unknown as Record<string, unknown>;
   const waiting = () => {
     const rows = now.ledger.listWaitingToolRequests();
     if (!rows.known) throw new Error("대기");

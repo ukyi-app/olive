@@ -6,7 +6,7 @@
 createToolCalls(ports: ToolCallPorts): ToolCalls
 ToolCalls = { onCall(connection, verified); onValue(connection, value); stop(): Promise<void> }
 ToolHandler = (facts: ToolCallFacts, args: unknown, waitedMs: number, connected: () => boolean) => Promise<unknown>   // 결과 JSON. 던지면 unknown. waitedMs는 메타를 받은 때부터 처리기 앞까지 쓴 시간(값 틀과 영수증을 기다린 시간), connected는 그 호출이 온 연결이 지금도 인정되는가
-ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null, callId }
+ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null, callId, receivedAt }   // receivedAt은 감독이 메타를 받은 때. 그때 시계를 읽지 못했으면 봉투의 issued_at
 ```
 
 ## 받기 → 처리 → 답

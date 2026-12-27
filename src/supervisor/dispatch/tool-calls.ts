@@ -40,6 +40,8 @@ export interface ToolCallFacts {
   // 실행기가 지금 처리 중이라고 실은 입력(넣은 session_input의 input_job_id). 없으면 null.
   readonly inputJobId: string | null;
   readonly callId: string;
+  // 메타를 받은 때(감독 시계). 그때 시계를 읽지 못했으면 실행기가 봉투에 적은 때다.
+  readonly receivedAt: number;
 }
 
 // 처리기. 모델에게 줄 결과(JSON으로 옮길 수 있는 값)를 낸다. 던지면 unknown으로 답한다.
@@ -291,6 +293,7 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
       session: live.session,
       inputJobId: entry.body.input_job_id,
       callId: entry.body.call_id,
+      receivedAt: entry.receivedAt,
     };
     try {
       return await handler(facts, args, waitedMs, () => stillConnected(entry));
