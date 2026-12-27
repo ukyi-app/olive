@@ -110,11 +110,18 @@ export function createBlockedNotice(deps: BlockedNoticeDeps): BlockedNotice {
     return Number.isSafeInteger(at) && at > 0 ? dueAt(at) : [];
   }
 
+  // inputs의 앞에서부터 그 갈래의 자리가 찰 때까지 부른다.
   function call(step: BlockedNoticeNote["step"], inputs: readonly string[], ask: (inputJobId: string) => Promise<ReplyOutcome>): void {
     const mine = flying[step];
-    for (const inputJobId of inputs) {
-      if (mine.size >= NOTICE_MAX) return;
-      if (!ready(inputJobId)) continue;
+    const rest = inputs.values();
+    const fill = (): void => {
+      while (!stopped && mine.size < NOTICE_MAX) {
+        const next = rest.next();
+        if (next.done === true) return;
+        if (ready(next.value)) start(next.value);
+      }
+    };
+    const start = (inputJobId: string): void => {
       const done = ask(inputJobId)
         .catch((): ReplyOutcome => ({ kind: "unknown", stage: "ledger" }))
         .then((outcome) => {
@@ -132,9 +139,13 @@ export function createBlockedNotice(deps: BlockedNoticeDeps): BlockedNotice {
           } catch {
             // 기록 실패는 일에 영향을 주지 않는다.
           }
+          // 목록을 고른 뒤 만료된 안내는 현관에 묻지 않고 거둔다. 그 자리를 바로 넘기지 않으면 만료가 가까운 뒤의 것이 이 박자를 놓친다.
+          // 새 안내에는 하지 않는다: 부르는 것이 곧 등록이라, 보낼 수 없는 동안 기다리는 말을 모두 글 없이 닫는다.
+          if (step === "resume" && outcome.kind === "withheld") fill();
         });
       mine.set(inputJobId, done);
-    }
+    };
+    fill();
   }
 
   return {
@@ -147,7 +158,8 @@ export function createBlockedNotice(deps: BlockedNoticeDeps): BlockedNotice {
       call("notice", waiting.value, (inputJobId) => replies.answer({ inputJobId, callKey: { producer: "tool", key: inputJobId }, text }));
     },
     beat() {
-      if (!stopped) call("resume", resumable(), (inputJobId) => replies.resume({ producer: "tool", key: inputJobId }));
+      // 자리가 없으면 목록도 보지 않는다. 시계를 읽는 것만으로 모두가 쓰는 하한이 올라, 벽시계가 튄 순간이면 다른 말이 만료로 읽힌다.
+      if (!stopped && flying.resume.size < NOTICE_MAX) call("resume", resumable(), (inputJobId) => replies.resume({ producer: "tool", key: inputJobId }));
       round += 1;
     },
     async stop() {

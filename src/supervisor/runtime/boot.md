@@ -67,6 +67,7 @@ SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { 
      - `linked`는 새 부탁을 배정받을 수 있는 진단 실행기가 붙어 있는가(`attachedWorkersOf`가 `matched`)이고, `held_s`는 작업자 자리를 쥔 가장 오래된 것의 나이(초)다(`peekWorkerSlotSince`). 작업자 자리는 하나라 다른 역할의 실행이 쥔 시간도 센다.
      - 정지 세대, 장부, 시계 가운데 하나라도 모르거나, 벽시계가 자리의 시작 시각보다 뒤로 가 있어 나이를 모르면 그 1분은 줄이 없다. 0이나 1로 채우지 않는다.
      - 정지 중에도 적는다. 연결과 자리는 정지와 무관하게 아는 값이고, 정지 중에 조용할지는 정지 기록을 보는 바깥의 경보가 정한다. 여기서 끄면 풀린 직후의 줄 없음과 고장의 줄 없음을 가르지 못한다.
+   - **1분마다의 계정 줄(`account_watch`, `account_watch_main`, `accounts/watch.ts`):** `OLIVE_ACCOUNT_SWITCHING=on`일 때만 만든다. 5단계 뒤 처음 한 번과 그 뒤 60초마다, 계정 실패를 적는 부품의 바로 뒤에서 적는다. 정지 중에도 적는다. 끄면 읽기도 줄도 없다. 칸의 뜻은 `accounts/account-judge.md`의 "알림이 읽는 상태 줄"이고 꼴은 `boot-account-watch.test.ts`가 고정한다.
 
 14. **결과 보관소의 시험(`store-probe.ts`): 뜰 때 한 번, 그 뒤 60초(`STORE_PROBE_EVERY_MS`)마다 기록 하나를 넣고 지운다.** 질문, 작업자 결과, 답 글이 모두 보관소에 들어간 뒤에야 다음으로 가므로, 쓰지 못하는 감독은 장부가 멀쩡해도 답을 내지 못한다. 뜰 때 못 쓰면 서버를 열기 전에 94(`result_dir:unwritable`)이고, `OLIVE_MEMO_KEEP=purge` 면 그 전에 진단 메모를 지우며 다시 시험한다(`memos/memos.md` "볼륨이 꽉 찼을 때"). 도는 중에 두 번 잇달아 못 쓰면 96(`result_dir_unwritable`)이다. 한 번의 실패는 `store_probe`(`reason`: `unwritable`) 한 줄만 남기고 계속 돈다. 기록에는 까닭의 이름만 있고 경로와 오류의 글은 없다.
    - **넣는 길:** 질문을 넣는 `storeBrief` 그대로다(임시 이름에 쓰기, 디스크에 내리기, 이름 붙이기, 다시 읽어 대조). 본문은 질문의 상한(`BRIEF_MAX_BYTES`)이다. 앞서 남은 시험 기록을 먼저 지운다: 남아 있으면 넣기가 쓰지 않고 "이미 있다"로 끝난다. 뒤의 지우기까지 확인해야 성공이다.
