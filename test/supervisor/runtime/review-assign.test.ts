@@ -333,7 +333,7 @@ describe("결과", () => {
       const settled = settleReview({ state: "finished", result: encode(answerOf(input.bundle_digest, "changes_requested", findings)) }, material, { tool: "codex", version: CODEX_VERSION, model: REVIEW_MODEL }, NOW);
       if (settled.state !== "receipt") throw new Error(settled.reason);
       const result = resultOf({ outcome: "completed", stage: "output", reason: "changes_requested", reviewed: { receipt: settled.receipt, bytes: settled.bytes, findings: settled.review.findings, paths: ["src/x.ts", LOGOS] } });
-      const review = reviewOutcome(released(result), id(), { ...REVIEW_REQUEST, bundle_digest: input.bundle_digest }, { read: () => ({ status: "ok", bytes: input.bundle }) });
+      const review = reviewOutcome(released(result), id(), { ...REVIEW_REQUEST, bundle_digest: input.bundle_digest }, { read: () => ({ status: "ok", bytes: input.bundle, expiresAt: Number.MAX_SAFE_INTEGER }) });
       const ledger = { ...d.ports.ledger, readResult: () => ok({ state: "settled", checksPassed: true, valid: true, cleanupPending: false, result, review }) };
       return JSON.stringify(d.use("worker_result", { ref: d.authorRef }, { ...d.ports, ledger } as ToolPorts));
     };
