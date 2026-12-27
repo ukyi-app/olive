@@ -14,6 +14,8 @@ export type Step =
   // status는 API가 준 상태 코드다. 비우면 코드를 모르는 오류다. assistant와 result는 그 줄에 더할 칸이고, before는 그 앞에 낼 줄이다.
   | { readonly apiError: string; readonly status?: number; readonly assistant?: object; readonly result?: object; readonly before?: readonly object[] }
   | { readonly hang: "polite" | "stubborn" }
+  // 표준 출력을 쥔 자식을 남긴다.
+  | { readonly orphanMs: number }
   | { readonly die: number | "SIGKILL" };
 
 export interface Script {
@@ -121,6 +123,8 @@ if (import.meta.main) {
       out({ type: "assistant", message: { id: "synthetic", model: "<synthetic>", content: [{ type: "text", text: step.apiError }] }, ...step.assistant });
       out({ type: "result", subtype: "success", is_error: true, api_error_status: step.status ?? null, result: step.apiError, ...step.result });
       process.exit(1);
+    } else if ("orphanMs" in step) {
+      Bun.spawn(["/bin/sleep", String(step.orphanMs / 1_000)], { stdin: "ignore", stdout: "inherit", stderr: "ignore" }).unref();
     } else if ("hang" in step) {
       if (step.hang === "stubborn") process.on("SIGTERM", () => {});
       await new Promise(() => setInterval(() => {}, 1_000));

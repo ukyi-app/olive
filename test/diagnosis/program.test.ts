@@ -1,6 +1,6 @@
 // 진단 한 번을 실제 프로세스로 돌린다: 역할 프로그램, 가짜 Claude Code, 연결기, 실제 관측 중계, 가짜 API 서버.
 // 프로세스는 띄운 핸들로만 끝낸다. 연결기는 표준 입력이 닫히면 스스로 끝난다.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -315,6 +315,59 @@ test("모델의 실패는 이름과 풀리는 시각만 든 항목으로 실리�
   const stopped = accepted(await (await stage([{ hang: "polite" }])).run({}, abort.signal));
   for (const result of [halted, late, stopped]) expect(texts(result).filter((text) => text.startsWith("모델 실패"))).toEqual([]);
 }, 30_000);
+
+// 가짜 모델의 출력을 모두 읽은 뒤의 끝을 바꾼다. 진단이 띄우는 프로세스는 모델 하나다.
+async function withEnd<T>(end: (controller: ReadableStreamDefaultController<Uint8Array>) => void, run: () => Promise<T>): Promise<T> {
+  const spawn = Bun.spawn;
+  let reached = 0;
+  const spy = spyOn(Bun, "spawn").mockImplementation(((...args: Parameters<typeof spawn>) => {
+    const child = spawn(...args);
+    const lines = (child.stdout as ReadableStream<Uint8Array>).getReader();
+    const stdout = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const { done, value } = await lines.read();
+        if (!done) return controller.enqueue(value);
+        reached += 1;
+        end(controller);
+      },
+    });
+    return Object.defineProperty(child, "stdout", { value: stdout });
+  }) as typeof spawn);
+  try {
+    return await run();
+  } finally {
+    spy.mockRestore();
+    expect(reached).toBe(1);
+  }
+}
+
+const UNREAD = "모델의 출력을 끝까지 읽지 못했다.";
+const UNSEEN_ENDS: readonly (readonly [string, readonly Step[], (run: () => Promise<Result>) => Promise<Result>])[] = [
+  ["남은 후손이 표준 출력을 쥔다", [{ orphanMs: 6_000 }], (run) => run()],
+  ["읽기가 실패한다", [], (run) => withEnd((controller) => controller.error(new Error("read failed")), run)],
+  ["마지막 줄이 끊긴다", [], (run) => withEnd((controller) => {
+    controller.enqueue(new TextEncoder().encode('{"type":"assis'));
+    controller.close();
+  }, run)],
+];
+for (const [name, first, through] of UNSEEN_ENDS)
+  test(`모델이 0으로 끝나도 출력의 끝을 보지 못하면 완료로 내지 않고, 본 것과 이미 읽은 까닭은 남긴다: ${name}`, async () => {
+    const result = async (...steps: Step[]) => {
+      const s = await stage([...first, ...steps]);
+      const began = performance.now();
+      const made = accepted(await through(() => s.run()));
+      expect(performance.now() - began).toBeLessThan(5_000);
+      return made;
+    };
+    const reasons = (made: Result) => texts(made, "risk").filter((text) => text.startsWith("멈춘 까닭:"));
+    const memo = await result({ ask: [PODS] }, { say: MEMO });
+    expect([memo.summary, reasons(memo), failureOf(memo)]).toEqual(["web-0이 메모리 상한에 닿아 되풀이해 죽는다.", [`멈춘 까닭: ${UNREAD} 뒷부분이 빠졌을 수 있다.`], null]);
+    expect(texts(memo)).toEqual(expect.arrayContaining(["관찰: web-0의 마지막 종료 사유는 OOMKilled다.", "본 곳: Kubernetes 상태 /api/v1/namespaces/web/pods"]));
+    // 응답을 하나도 읽지 못한 것은 모델이 답하지 않았다는 근거가 아니다.
+    expect(reasons(await result())).toEqual([`멈춘 까닭: ${UNREAD}`]);
+    const limited = await result({ ask: [PODS] }, { apiError: "fake-error-text", status: 429, assistant: { error: "rate_limit" }, result: { api_error: "usage_limit_reached" } });
+    expect([reasons(limited), failureOf(limited)?.cause]).toEqual([["멈춘 까닭: 모델의 사용량 한도에 걸렸다."], "usage_limit_reached"]);
+  }, 30_000);
 
 test("응답 상한에서 끊기고 이어지지 않은 줄은 메모에 없고, 뺐다고 알린다", async () => {
   const cut = "요약: 원인은 메모리다.\n관찰: 재시작은 7번이 아니";

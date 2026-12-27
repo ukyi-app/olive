@@ -71,8 +71,8 @@ export function questionInput(question: string, now: Date): string {
 }
 
 export interface Model {
-  // 표준 출력의 줄이 모두 전해지고 프로세스가 끝났다. ok는 0으로 끝났다는 뜻이다.
-  readonly ended: Promise<{ readonly ok: boolean }>;
+  // 프로세스가 끝났다. ok는 0으로 끝났다는 뜻이고, whole은 표준 출력을 끝까지 읽어 모든 줄을 전했다는 뜻이다.
+  readonly ended: Promise<{ readonly ok: boolean; readonly whole: boolean }>;
   // SIGTERM, 유예, SIGKILL. 여러 번 불러도 한 번이다.
   stop(): void;
 }
@@ -100,21 +100,22 @@ export function startModel(plan: ClaudePlan, input: string, options: { readonly 
     let buffer = "";
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return;
+      // 줄바꿈 없이 남은 글은 쓰다 끊긴 줄이다.
+      if (done) return buffer === "";
       buffer += decoder.decode(value, { stream: true });
       for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
         options.onLine(buffer.slice(0, at));
         buffer = buffer.slice(at + 1);
       }
     }
-  })().catch(() => {});
+  })().catch(() => false);
   const ended = (async () => {
     const code = await child.exited;
     clearTimeout(killer);
     // 남은 후손이 표준 출력을 쥐고 있으면 끝이 오지 않는다. 이미 나온 줄을 읽을 만큼만 기다린다.
-    await Promise.race([read, Bun.sleep(500)]);
+    const whole = await Promise.race([read, Bun.sleep(500).then(() => false)]);
     void reader.cancel().catch(() => {});
-    return { ok: code === 0 };
+    return { ok: code === 0, whole };
   })();
   return { ended, stop };
 }

@@ -65,6 +65,8 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
     },
   });
   let ok = false;
+  // 모델은 스스로 끝났는데 그 출력의 끝을 보지 못했다. 읽은 글과 조회 기록은 그대로 싣고 끝나지 않은 메모로 낸다.
+  let unread = false;
   let hardStop = false;
   if (model !== null) {
     const closing = setTimeout(() => {
@@ -78,7 +80,9 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
     const abort = () => model.stop();
     options.signal.addEventListener("abort", abort, { once: true });
     if (options.signal.aborted) abort();
-    ({ ok } = await model.ended);
+    const end = await model.ended;
+    ok = end.ok;
+    unread = end.ok && !end.whole;
     clearTimeout(closing);
     clearTimeout(hard);
     options.signal.removeEventListener("abort", abort);
@@ -91,9 +95,9 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
     // 기록을 읽지 못해도 모델의 글은 낸다. 본 곳은 "없음"이 되고 요약 앞에 보지 못했다고 붙는다.
   }
   const refused = queries.find(({ outcome }) => outcome === "refused")?.code as Stop | undefined;
-  const stop = stream.halt ?? (hardStop ? "time" : null) ?? stream.failure ?? refused ?? (stream.message === 0 ? "model_unavailable" : null);
+  const stop = stream.halt ?? (hardStop ? "time" : null) ?? stream.failure ?? refused ?? (stream.message === 0 && !unread ? "model_unavailable" : null);
   // 이 프로그램이 끝낸 모델의 끝은 계정의 실패가 아니다.
   const failure = stream.halt !== null || hardStop || options.signal.aborted ? null : stream.verdict(ok ? "ok" : "failed");
-  const complete = ok && stream.halt === null && stream.ended && stream.memo.trim() !== "";
-  return buildResult({ text: stream.memo, queries, stop, complete, dropped: stream.dropped, failure, forbidden: [options.token], limits });
+  const complete = ok && !unread && stream.halt === null && stream.ended && stream.memo.trim() !== "";
+  return buildResult({ text: stream.memo, queries, stop, complete, unread, dropped: stream.dropped, failure, forbidden: [options.token], limits });
 }
