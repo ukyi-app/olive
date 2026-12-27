@@ -31,7 +31,7 @@ const DOC = {
 const bytes = (value: unknown) => new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value));
 
 // 진단 실행기 하나가 붙은 감독. doc이 undefined면 등록 설정이 없는 감독이다.
-function supervisor(doc?: unknown) {
+function supervisor(doc?: unknown, over: Partial<World["settings"]> = {}) {
   const target = { target: "diagnosis", namespace: "olive-diagnosis", roles: ["diagnosis"] } as const;
   const executor = "executor/diagnosis/0/store-a";
   const plan = testAssignPolicy();
@@ -44,18 +44,19 @@ function supervisor(doc?: unknown) {
       credentials: { dir: "/accounts", keys: { subscription: "CLAUDE_CODE_OAUTH_TOKEN" }, maxBytes: 16_384, revisionOf: () => "cred-1" },
       assign: { ...base, assignment: assignmentFrom([target], { diagnosis: "profile-1" }, "policy-1").context, accounts: [FIXED], plans: plan.plans, queue: { alertMaxWaitMs: 60_000, requestBudget: plan.requestBudget }, originOf: () => "admin" },
       ...(doc === undefined ? {} : { accountRegistryFile: REGISTRY }),
+      ...over,
     },
     deps: { credentialFiles: { read: async (location) => (reads.push(location.account), { kind: "bytes", bytes: bytes("test-credential") }) } },
   });
   w.files.set(FILES.registry, async () => bytes({ environment: "home", revision: 1, executors: [{ target: target.target, role: "diagnosis", instance: "0", storage: "store-a", public_key: executorKey().raw, active: true }] }));
   if (doc !== undefined) w.files.set(REGISTRY, async () => bytes(doc));
   const server = w.fake.server as unknown as Record<string, unknown>;
-  let frames = 0;
+  const sent: string[] = [];
   server.recognized = (who: string) => (who === executor ? 1 : null);
-  server.writeFrame = (_connection: number, _who: string, _frame: Uint8Array, options: WriteFrameOptions) => {
+  server.writeFrame = (_connection: number, _who: string, frame: Uint8Array, options: WriteFrameOptions) => {
     const refusal = options.lastCheck?.() ?? options.finalCheck?.() ?? null;
     if (refusal !== null) return { kind: "not_written", reason: "refused", refusal };
-    frames += 1;
+    sent.push(Buffer.from(frame).toString("latin1"));
     return { kind: "written" };
   };
   server.table = () => ({
@@ -72,7 +73,7 @@ function supervisor(doc?: unknown) {
     greetedCounts: () => new Map([[executor, 1]]),
     get: (key: number) => (key === 1 ? { id: 1, phase: "greeted", sync: { principal: executor, generation: 0 }, greeting: { issued_at: w.wall, runs: [] } } : undefined),
   });
-  return { w, reads, frames: () => frames };
+  return { w, reads, sent, frames: () => sent.length };
 }
 async function started(w: World): Promise<RunningSupervisor> {
   const result = await w.boot();
@@ -363,5 +364,144 @@ describe("등록 설정의 읽기", () => {
     stop.abort();
     expect(await pending).toMatchObject({ ok: false, step: "aborted", code: 0 });
     expect(w.trace.filter((line) => line.startsWith("read:"))).toEqual([`read:${REGISTRY}`]);
+  });
+});
+
+describe("계정 바꾸기를 켠 감독", () => {
+  const MINUTE = 60_000;
+  const REVISIONS: Readonly<Record<string, string>> = { [FIXED.account]: "rev-a", [OTHER.account]: "rev-b" };
+  const ON = { accountRecord: true, accountSwitching: true, credentials: { ...supervisor().w.settings.credentials, revisionOf: (name: string) => REVISIONS[name] ?? null } };
+
+  // 그 계정의 실행이 실패했다고 적는다. 실행은 자리를 쥐지 않게 닫는다.
+  function limited(ledger: Ledger, account: string, at: number, recheckAt: number): void {
+    const { run } = must(ledger.admitRun(worker({ credential: { account, method: "subscription", revision: "cred-1", digest: digest("cred-1") } })));
+    must(ledger.recordAccountFailure({ runId: run.runId, cause: "usage_limit_reached", block: { state: "limited", recheckAt }, failedAt: at, now: at }));
+    must(ledger.recordStopInstruction({ runId: run.runId, requestId: id(), action: "task_cancel", stopGeneration: 0, now: at }));
+  }
+  function ask1(w: World): void {
+    const { owner, dedupeKey, role, purpose, sourceRef, inputDigest } = TEST_T1_REQUEST;
+    must(w.opened!.enqueueInput({ requestId: owner, source: "admin-dm", sourceRef: { ref: sourceRef, expiresAt: w.wall + 3_600_000 }, receivedAt: w.wall }));
+    must(w.opened!.recordToolRequest({ ref: id(), owner, dedupeKey, role, purpose, sourceRef, inputDigest, sessionId: "session-1", callId: id(), now: w.wall }));
+  }
+  const live = (w: World) => {
+    const read = w.opened!.listRuns();
+    if (!read.known) throw new Error(read.reason);
+    return read.value.filter((run) => run.state !== "not_started").map(({ credential }) => [credential.account, credential.revision]);
+  };
+  const held = (w: World) => w.events.filter((e) => e.event === "assign_held").map((e) => e.fields.reason);
+  async function on(doc: unknown, before: (ledger: Ledger, at: number) => void, over: Partial<World["settings"]> = {}) {
+    const s = supervisor(doc, { ...ON, ...over });
+    const running = await started(s.w);
+    await restored(s.w);
+    before(s.w.opened!, s.w.wall);
+    return { ...s, running };
+  }
+
+  test("한도인 앞 계정을 건너뛰고 다음 계정의 자격 파일과 판으로 배정한다. 같은 장부에서 끈 감독은 고정 계정으로 배정한다", async () => {
+    for (const [over, expected, reads] of [[{}, ["acct-b", "rev-b"], ["acct-b"]], [{ accountSwitching: false }, ["acct-a", "rev-a"], ["acct-a"]]] as const) {
+      const s = await on(DOC, (ledger, at) => limited(ledger, "acct-a", at, at + 30 * MINUTE), over);
+      ask1(s.w);
+      await pass(s.w, 1_000);
+      expect([live(s.w), [...new Set(s.reads)], held(s.w)]).toEqual([[expected], reads, []] as never);
+      expect(s.frames()).toBeGreaterThan(0);
+      expect(await s.running.stop()).toBe(0);
+    }
+  });
+
+  test("끈 감독은 막힌 계정이 장부에 있어도 없을 때와 같다: 보낸 바이트, 기록, 자격 읽기, 실행 줄이 같고 배정이 계정 상태를 읽지 않는다. 켜면 다르다", async () => {
+    const signing = supervisor().w.files.get(FILES.signingKey)!;
+    const run = async (blocked: boolean, over: Partial<World["settings"]>) => {
+      let peeks = 0;
+      const s = supervisor(DOC, { credentials: ON.credentials, ...over });
+      s.w.files.set(FILES.signingKey, signing);
+      let seed = 0;
+      s.w.deps = { ...s.w.deps, random: { bytes: (n) => new Uint8Array(n).fill((seed += 1) & 255) } };
+      const running = await started(s.w);
+      await restored(s.w);
+      const ledger = s.w.opened!;
+      if (blocked) limited(ledger, "acct-a", s.w.wall, s.w.wall + 30 * MINUTE);
+      const peek = ledger.peekAccounts.bind(ledger);
+      ledger.peekAccounts = () => (peeks += 1, peek());
+      const from = s.w.events.length;
+      ask1(s.w);
+      await pass(s.w, 1_000);
+      const { sent, reads } = s;
+      const got = { sent: [...sent], reads: [...reads], runs: live(s.w), peeks, events: s.w.events.slice(from).filter((e) => e.event !== "beat_time") };
+      expect(await running.stop()).toBe(0);
+      return got;
+    };
+    const plain = await run(false, {});
+    expect([plain.sent.length > 0, plain.runs, plain.peeks]).toEqual([true, [["acct-a", "rev-a"]], 0]);
+    expect(await run(true, { accountSwitching: false })).toEqual(plain);
+    const switched = await run(true, { accountRecord: true, accountSwitching: true });
+    expect([switched.runs, switched.peeks > 0]).toEqual([[["acct-b", "rev-b"]], true]);
+  });
+
+  test("모두 막히면 배정하지 않고 까닭 한 줄만 남긴다. 다시 뜬 감독도 적힌 상태로 기다리고, 확인할 때가 되면 앞 계정으로 배정한다", async () => {
+    const first = await on(DOC, (ledger, at) => {
+      limited(ledger, "acct-a", at, at + MINUTE);
+      limited(ledger, "acct-b", at, at + 30 * MINUTE);
+    });
+    ask1(first.w);
+    await pass(first.w, 1_000);
+    expect([live(first.w), first.reads, held(first.w)]).toEqual([[], [], ["all_blocked"]]);
+    expect(await first.running.stop()).toBe(0);
+
+    const again = supervisor(DOC, { ...ON, ledgerPath: first.w.ledgerPath });
+    again.w.wall = first.w.wall;
+    const running = await started(again.w);
+    await restored(again.w);
+    await pass(again.w, 1_000);
+    expect([live(again.w), held(again.w)]).toEqual([[], ["all_blocked"]]);
+    again.w.wall += MINUTE;
+    await pass(again.w, 1_000);
+    expect(live(again.w)).toEqual([["acct-a", "rev-a"]]);
+    expect(await running.stop()).toBe(0);
+  });
+
+  test("계정 상태를 읽지 못하는 동안은 고정 계정으로도 배정하지 않는다. 읽히면 배정한다", async () => {
+    const s = await on(DOC, () => {});
+    const ledger = s.w.opened!;
+    const peek = ledger.peekAccounts.bind(ledger);
+    ledger.peekAccounts = () => ({ known: false, reason: "ledger_unreadable" }) as never;
+    ask1(s.w);
+    await pass(s.w, 1_000);
+    expect([live(s.w), held(s.w)]).toEqual([[], ["accounts_unread"]]);
+    ledger.peekAccounts = peek;
+    await pass(s.w, 1_000);
+    expect(live(s.w)).toEqual([["acct-a", "rev-a"]]);
+    expect(await s.running.stop()).toBe(0);
+  });
+
+  test("관리자가 고른 계정으로 배정한다. 답의 switching은 진단만 true이고, 본체와 중계의 자격을 쓰는 역할과 목록은 false다", async () => {
+    const doc = { ...DOC, orders: { ...DOC.orders, isolated_reader: { subscriptions: ["acct-a", "acct-b"] } } };
+    const s = await on(doc, () => {});
+    const d = door(s.running);
+    try {
+      for (const [seat, switching] of [["diagnosis", true], ["orchestrator", false], ["isolated_reader", false]] as const) {
+        expect(await d.run("account-use", "acct-b", "subscription", seat), seat).toMatchObject({ code: 0, out: { outcome: "picked", switching } });
+      }
+      expect(await d.run("account-auto", "orchestrator")).toMatchObject({ code: 0, out: { switching: false } });
+      expect((await d.run("accounts")).out).toMatchObject({ switching: false });
+    } finally {
+      d.stop();
+    }
+    ask1(s.w);
+    await pass(s.w, 1_000);
+    expect(live(s.w)).toEqual([["acct-b", "rev-b"]]);
+    expect(await s.running.stop()).toBe(0);
+  });
+
+  test("적기를 켜지 않았거나, 후보의 판이 없거나, 켜진 후보가 없으면 재료를 읽기 전에 91이다", async () => {
+    const cases: [unknown, Partial<World["settings"]>, string][] = [
+      [DOC, { accountRecord: false }, "record_off"],
+      [DOC, { credentials: { ...ON.credentials, revisionOf: (name: string) => (name === "acct-a" ? "rev-a" : null) } }, "diagnosis:revision_missing"],
+      [{ ...DOC, orders: { orchestrator: DOC.orders.orchestrator } }, {}, "diagnosis:no_candidate"],
+    ];
+    for (const [doc, over, reason] of cases) {
+      const { w } = supervisor(doc, { ...ON, ...over });
+      expect(await w.boot(), reason).toEqual({ ok: false, step: "config", code: 91, reason: `accountSwitching:${reason}` });
+      expect([w.trace.filter((line) => line.startsWith("read:") && line !== `read:${REGISTRY}`), w.fake.starts]).toEqual([[], 0]);
+    }
   });
 });

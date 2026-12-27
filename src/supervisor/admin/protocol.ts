@@ -242,14 +242,14 @@ export interface AccountRow {
 }
 export interface AccountSeatRow {
   readonly seat: AccountSeatName;
-  // 지금 고르면 나올 후보. switching이 거짓이면 실제로 도는 계정이 아니라 계산이다.
+  // 지금 고르면 나올 후보. 목록의 switching이 거짓이면 실제로 도는 계정이라는 보장이 없는 계산이다.
   readonly next: { readonly account: string; readonly method: AccountMethodName } | null;
   // next가 있으면 null이다.
   readonly idle: (typeof ACCOUNT_IDLE)[number] | null;
   readonly manual: (typeof ACCOUNT_MANUAL)[number];
   readonly pick: { readonly account: string; readonly method: AccountMethodName; readonly pickedAt: number; readonly until: number } | null;
 }
-// omitted: 답 한 줄의 상한 때문에 뺀 계정 줄의 수. switching: 이 감독이 고른 계정으로 실제로 바꾸는가.
+// omitted: 답 한 줄의 상한 때문에 뺀 계정 줄의 수. switching: 계정을 고를 수 있는 역할이 모두 고른 계정으로 바뀌는가.
 export interface Accounts {
   readonly at: number;
   readonly source: "fixed" | "file";
@@ -267,7 +267,8 @@ export const ACCOUNT_OUTCOMES = {
   "account-resume": ["resumed", "nothing_to_resume"],
 } as const satisfies { readonly [Command in AccountWrite]: readonly string[] };
 export type AccountOutcome = (typeof ACCOUNT_OUTCOMES)[AccountWrite][number];
-// 요청에 없는 칸은 null이다. until과 effect는 picked에만 있다. effect가 blocked면 적었지만 그 계정이 지금 막혀 있다.
+// 요청에 없는 칸은 null이다. until과 effect는 picked에만 있다. effect가 blocked면 적었지만 그 계정이 지금 막혀 있다. switching은 그
+// 역할이 고른 계정으로 바뀌는가이고, 역할이 없는 답은 목록과 같다.
 export interface AccountAction {
   readonly outcome: AccountOutcome;
   readonly account: string | null;

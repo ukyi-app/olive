@@ -38,6 +38,7 @@ import {
 import type { CredentialFiles, CredentialRefPolicy } from "../accounts/credential-ref.ts";
 import { type AccountRecorder, createAccountRecorder } from "../accounts/record.ts";
 import { ACCOUNT_REGISTRY_LIMITS, type AccountRegistry, accountRegistry, fixedRegistry } from "../accounts/registry.ts";
+import { createAccountSelect, switchesAccount, switchRefusal } from "../accounts/select.ts";
 import { roleCredentialPort } from "../dispatch/role-credential.ts";
 import { type AssignLoopPolicy, assignAndStartTick, type CandidateSource, candidateName, type FactSource, mismatchedWorkers, type TickResult, type WithheldSource } from "../dispatch/assign-loop.ts";
 import type { CancelDelivery } from "../dispatch/cancel.ts";
@@ -73,7 +74,7 @@ import { frontDoorPairProblem, ledgerCopyPairProblem } from "../transport/tls-se
 import { type ExecutorSlot, RegistryState, type RegistrySettings, SESSION_SLOT } from "../transport/registry.ts";
 import type { ConnectionServer, ConnectionServerOptions, Delivered, StartResult } from "../transport/server.ts";
 import { type AnswerLines, type AnswerNote, createAnswerEvidenceBook, createAnswerLines } from "./answers.ts";
-import { selectAccount } from "../accounts/fixed.ts";
+import { ACCOUNT_WAITS, selectAccount } from "../accounts/fixed.ts";
 import { type BriefDesk, createBriefDesk } from "../dispatch/brief-send.ts";
 import { type BundleDesk, createBundleDesk } from "../dispatch/bundle-send.ts";
 import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
@@ -221,11 +222,13 @@ export interface SupervisorSettings {
   // 장부 사본 작업(D-266)의 네임스페이스. 있을 때만 연결 서버에 사본 내주기(transport/ledger-copy-socket.ts)를 잇는다. 없으면 사본 작업
   // 인증서는 identity_mismatch로 거절된다(기본 꺼짐). 꼴이 틀리면 설정 오류다.
   readonly ledgerCopyNamespace?: string;
-  // 계정 등록 설정(accounts/registry.ts)의 파일 경로. 관리 통로의 계정 명령만 본다: 배정과 세션은 assign.accounts의 고정 계정으로 돈다.
+  // 계정 등록 설정(accounts/registry.ts)의 파일 경로. 관리 통로의 계정 명령과 계정 바꾸기(accountSwitching)가 본다. 세션은 assign.accounts의 고정 계정으로 돈다.
   // 없으면 그 고정 계정 하나가 등록이다. 있는데 읽지 못하거나 틀리면 설정 오류다: 고정 계정으로 물러나면 관리자가 보는 등록이 배포한 설정과 달라진다.
   readonly accountRegistryFile?: string;
-  // 모델의 실패를 계정 상태로 적는가(accounts/record.ts). 참일 때만 그 부품을 만든다. 적힌 상태는 배정의 계정을 바꾸지 않는다.
+  // 모델의 실패를 계정 상태로 적는가(accounts/record.ts). 참일 때만 그 부품을 만든다. 적힌 상태는 accountSwitching이 참일 때만 배정의 계정을 바꾼다.
   readonly accountRecord?: boolean;
+  // 작업자의 배정이 장부의 상태를 보고 고른 계정을 쓰는가(accounts/select.ts). accountRecord가 참일 때만 받는다. 없으면 고정 계정이다.
+  readonly accountSwitching?: boolean;
 }
 
 export type LogFields = Readonly<Record<string, string | number | boolean | null>>;
@@ -418,7 +421,7 @@ function activeExecutors(content: Uint8Array): { readonly sessions: string[]; re
   return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)), diagnosis: names(active.filter((row) => row.role === DIAGNOSIS_ROLE)), authors: names(active.filter((row) => row.role === AUTHOR_ROLE)), reviewers: names(placed(REVIEW_ROLE)), readers: names(placed(READER_ROLE)) };
 }
 
-// 배정 박자가 맡기지 못한 부탁과 시작하지 않은 실행 가운데 까닭이 작업자 실행기 쪽에 있는 것. key는 같은 항목을 박자마다 되풀이해 적지 않게 묶는 이름이다.
+// 배정 박자가 맡기지 못한 부탁과 시작하지 않은 실행 가운데 까닭이 작업자 실행기나 고를 계정 쪽에 있는 것. key는 같은 항목을 박자마다 되풀이해 적지 않게 묶는 이름이다.
 function executorHolds(result: TickResult): { readonly key: string; readonly fields: LogFields }[] {
   const out: { key: string; fields: LogFields }[] = [];
   for (const start of result.kind === "ran" ? result.starts : (result.closed ?? [])) {
@@ -426,7 +429,10 @@ function executorHolds(result: TickResult): { readonly key: string; readonly fie
     if (start.outcome === "policy_stale" || start.outcome === "author_off" || start.outcome === "review_off" || start.outcome === "pull_off" || start.outcome === "reader_off" || start.outcome === "executor_absent" || start.outcome === "policy_mismatch" || start.outcome === "profile_mismatch" || start.outcome === "deadline_too_close" || start.outcome === "bundle_unusable") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
   }
   for (const request of result.kind === "ran" ? result.requests : []) {
-    if (request.outcome !== "skipped" || request.pick.kind !== "held" || request.pick.reason !== "no_executor") continue;
+    if (request.outcome !== "skipped" || request.pick.kind !== "held") continue;
+    // 고정 계정이 없는 까닭은 기동 기록(assign_inputs)에 있다. 여기는 고를 계정을 기다리는 까닭만 적는다.
+    if (request.pick.reason === "no_account" && (ACCOUNT_WAITS as readonly string[]).includes(request.pick.account)) out.push({ key: request.ref, fields: { ref: request.ref, reason: request.pick.account } });
+    if (request.pick.reason !== "no_executor") continue;
     out.push({ key: request.ref, fields: { ref: request.ref, reason: request.pick.reason, holds: tally(request.pick.holds.map((hold) => hold.reason)) } });
   }
   return out;
@@ -576,6 +582,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   const adminTokens = settings.assign.queue.requestBudget.admin + (settings.author?.runTokens ?? 0) + (settings.review?.runTokens ?? 0);
   if (settings.reader !== undefined && (settings.diagnosis === undefined || !readerSettingsFit(settings.reader, adminTokens))) return fail("config", SUPERVISOR_EXIT.config, "reader");
   if (settings.pullReview !== undefined && (settings.diagnosis === undefined || !pullReviewSettingsFit(settings.pullReview, adminTokens + (settings.reader === undefined ? 0 : readerTokens(settings.reader))))) return fail("config", SUPERVISOR_EXIT.config, "pullReview");
+  if (settings.accountSwitching === true && settings.accountRecord !== true) return fail("config", SUPERVISOR_EXIT.config, "accountSwitching:record_off");
   const testReplyOn = settings.testReply === true && liveFront !== null;
   const waitAlarm = createResultWaitAlarm(waitLimit);
   // 결과 없음 판정의 근거(실행기의 failed_stopped 답, D-147). 답 줄이 적고 결과 검사 박자가 읽는다. 프로세스에 하나다.
@@ -628,6 +635,10 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     if (!parsed.ok) return fail("config", SUPERVISOR_EXIT.config, `accountRegistry:${parsed.reason}`);
     registeredAccounts = parsed.registry;
     log("account_registry", { accounts: new Set(registeredAccounts.registered.map((row) => row.account)).size, seats: Object.keys(registeredAccounts.orders).length, creditsEnabled: registeredAccounts.creditsEnabled });
+  }
+  if (settings.accountSwitching === true) {
+    const refusal = switchRefusal(registeredAccounts, settings.reader === undefined ? ["diagnosis"] : ["diagnosis", "isolated_reader"], settings.credentials);
+    if (refusal !== null) return fail("config", SUPERVISOR_EXIT.config, `accountSwitching:${refusal}`);
   }
 
   // 2. 재료. 바이트로 읽어 넘긴다. 비었거나 읽지 못하면 소켓을 열기 전에 끝낸다. TLS 세 파일은 기동 뒤 9가 주기마다 다시 읽는다.
@@ -748,6 +759,11 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 정리를 부르는 곳은 주기(loop)다. 여기서 만드는 까닭은 장부에 아직 아무것도 적지 않은 때의 마지막 시각을 읽어야 하기 때문이다.
   const sweeps = createStoreSweeps({ ledger, backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }), clock: shared, monoNow: deps.monoNow, log });
   const accountRecorder: AccountRecorder | null = settings.accountRecord === true ? createAccountRecorder({ ledger, backend: backend.backend, clock: shared, callsOpen: (now) => toolCalls?.unfinished(now) ?? false, log }) : null;
+  // 배정 박자에만 넘긴다. 부탁의 접수는 assignPolicy의 고정 계정으로 본다: 고른 계정으로 보면 모두 막힌 동안의 부탁을 기다리지 않고 거절한다.
+  const loopPolicy: AssignLoopPolicy =
+    settings.accountSwitching === true && accountRecorder !== null
+      ? { ...assignPolicy, selectAccount: createAccountSelect({ ledger, registry: registeredAccounts, clock: shared, failurePending: accountRecorder.awaitFailures, fixed: make.selectAccount }) }
+      : assignPolicy;
   // 서버는 아래에서 시작한다. 복원 포트 둘(이웃, 점유)은 2단계에서만 서버를 읽고, 2단계는 서버가 선 뒤의 주기에서만 부른다.
   let server: ConnectionServer | null = null;
   const table = () => {
@@ -1077,7 +1093,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       return make.ticks.unreceived({ ledger, evidence: answered.evidence, withheld: answered.withheld, intake, observationsSettled: unreceivedSettled, beatValid: effectsOpen, rehello }, now);
     },
     assign: async (now) => {
-      const result = await make.ticks.assign(assignPorts(), assignPolicy, now);
+      const result = await make.ticks.assign(assignPorts(), loopPolicy, now);
       noteHolds(result);
       if (sessionPolicy !== null) {
         let session: SessionTickResult | null = null;
@@ -1987,7 +2003,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     note: (fields: ReleaseNote) => log("admin_release", fields),
   });
   // 계정 명령의 포트. 설정 없이 늘 만들고 문은 자리 풀기와 같다. 읽기는 고장을 표시하지 않는 peekAccounts 하나다: 사람이 부른 조회의 일시
-  // 오류가 접수를 닫고 감독을 끝내지 않게. switching은 배정과 본체가 고른 계정으로 바꾸기 전에는 false다: 참이면 CLI가 하지 않는 전환을 알린다.
+  // 오류가 접수를 닫고 감독을 끝내지 않게.
   const accounts: AccountPorts = Object.freeze({
     ledger: Object.freeze({
       setAccountPick: (input: Parameters<Ledger["setAccountPick"]>[0]) => ledger.setAccountPick(input),
@@ -1997,7 +2013,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       peekAccounts: () => ledger.peekAccounts(),
     }),
     registry: registeredAccounts,
-    switching: false,
+    switches: settings.accountSwitching === true ? switchesAccount : () => false,
     floor: () => shared.floor(),
     gate: release.gate,
     note: (fields: AccountNote) => log("admin_account", fields),

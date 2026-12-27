@@ -121,7 +121,7 @@ start_worker {role: "isolated_reader", target: "homelab-smoke", kind: "issue", n
 1. **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 답이 나왔는지 보는 법은 README "감독을 다시 띄우기 전에"에 있다.
 2. 감독 이미지를 올린다. **등록 설정 파일(`OLIVE_ACCOUNT_REGISTRY_FILE`)의 `orders`에 `isolated_reader` 줄이 있으면 같은 때에 `credits`를 `subscriptions`로 바꾼다.** 이 역할은 구독만 받는다.
    - **칸 이름만 바꾸면 안 된다.** 적은 계정마다 `accounts`의 `methods`에 `subscription`이 등록돼 있어야 한다. 구독이 없는 계정은 목록에서 빼고 구독 계정을 적는다.
-   - **이 역할의 차례를 쓰지 않으면 `isolated_reader` 줄을 뺀다.** 목록을 비워 두면 거절된다.
+   - **이 역할의 차례를 쓰지 않으면 `isolated_reader` 줄을 뺀다.** 목록을 비워 두면 거절된다. 계정 바꾸기(`OLIVE_ACCOUNT_SWITCHING=on`)와 읽기를 함께 켜면 이 줄이 있어야 하고(없으면 91), 중계가 쓰는 계정만 적는다(`accounts/account-judge.md` "고른 계정을 쓰는 곳").
    - 옛 꼴(`method_not_allowed`)이거나 방식이 등록되지 않았으면(`method_not_registered`) 읽기를 꺼 두었어도 감독이 91로 뜨지 않는다.
 3. **새 본체 이미지를 읽기 인자 없이 올린다.** 앞 판의 본체는 `isolated_reader` 부탁을 막지 않아, 감독의 읽기를 먼저 켜면 읽기의 지시가 없는 본체의 부탁이 접수될 수 있다.
 4. 등록표에 대상 `reader`의 활성 `isolated_reader` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `isolated_reader` 칸(진단과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다.

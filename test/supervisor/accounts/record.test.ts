@@ -486,3 +486,31 @@ test("성공을 적거나 읽다가 장부가 실패해도 까닭 한 줄만 남
     expect(blocks(w)).toEqual([null]);
   }
 });
+
+test("배정이 묻는 기다림: 확정된 실패만 기다리고, 기다리게 한 실패는 도구 호출이 끝나지 않아도 다음 차례에 적는다. 성공은 기다리지 않는다", () => {
+  const w = world();
+  w.time.callsOpen = true;
+  expect(w.recorder.awaitFailures()).toBe(false);
+  // 결과를 받았고 확정은 됐지만 박자의 끝(resultSettled)은 아직이다.
+  const runId = settled(w, failing("usage_limit_reached", NOW + 3 * HOUR), { receive: true });
+  expect(w.recorder.awaitFailures()).toBe(true);
+  w.recorder.resultSettled(runId);
+  w.recorder.tick();
+  expect([w.notes.map((note) => note.outcome), w.recorder.awaitFailures()]).toEqual([["recorded"], false]);
+
+  // 묻지 않았으면 앞과 같이 미룬다.
+  w.recorder.turnFailed({ runId: sessionRun(w.ledger), callId: id(), error: "rate_limit", receivedAt: NOW });
+  w.recorder.tick();
+  expect(w.notes).toHaveLength(1);
+  expect(w.recorder.awaitFailures()).toBe(true);
+  w.recorder.tick();
+  expect([w.notes.length, w.recorder.awaitFailures()]).toEqual([2, false]);
+});
+
+test("받았지만 확정되지 않은 실패는 배정을 기다리게 하지 않는다", () => {
+  const w = world();
+  const { run } = must(w.ledger.admitRun(worker({ credential: credential() })));
+  const result: Result = { role: "diagnosis", outcome: "failed", summary: "모델이 답하지 못했다", items: failing("usage_limit_reached"), refs: [] };
+  w.recorder.resultStored(run.runId, resultDigest(result), result);
+  expect(w.recorder.awaitFailures()).toBe(false);
+});

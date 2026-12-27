@@ -33,7 +33,7 @@ import {
   type StartBar,
   type WaitingToolRequest,
 } from "../../ledger/index.ts";
-import { type AccountRef, selectAccount } from "../accounts/fixed.ts";
+import { type AccountRef, type AccountSelection, selectAccount } from "../accounts/fixed.ts";
 import type { AssignmentContext } from "../roles/assign.ts";
 import { PULL_PURPOSE } from "../scheduler/pull-purpose.ts";
 import { type Origin, planNext, type SchedulerInput, type SchedulerPolicy, type SchedulerRun, type SchedulerView, startable } from "../scheduler/queue.ts";
@@ -702,11 +702,14 @@ async function assignOne(
   // 대기 줄이 됐을 수 있다. 맡기지 않는 감독은 그런 줄을 새로 만들지 않으므로, 끄기 전에 시작한 것을 박자 처음의 읽기에서만 찾는다.
   const waits = behindLong || (assignsLong(policy) ? mustWait(ports.ledger, policy, request.role, now) : atStart.runs.some((run) => holdsSlot(run, request.role)));
   if (waits !== false) facts = { ...facts, prior_run_end_unconfirmed: waits ?? undefined };
+  // 계정은 부탁마다 한 번만 고른다. 고르는 함수가 장부를 읽으면 자격을 기다리는 사이 답이 바뀔 수 있고, 그러면 물은 자격과 고른 계정이 달라 보류된다.
+  let selected: AccountSelection | undefined;
+  const selectOnce: typeof selectAccount = (role, accounts) => (selected ??= (policy.selectAccount ?? selectAccount)(role, accounts));
   const given: Omit<PickInput, "connections" | "intakeOpen" | "credential"> = {
     request: { ref, role: request.role, inputDigest: request.inputDigest, input: request.input },
     assignment: policy.assignment,
     accounts: policy.accounts,
-    ...(policy.selectAccount === undefined ? {} : { selectAccount: policy.selectAccount }),
+    selectAccount: selectOnce,
     plans: policy.plans,
     facts,
     now,
@@ -716,10 +719,10 @@ async function assignOne(
   // credential_unknown일 때만 묻는다. 맡기지 않을 실행기를 빼서 후보가 없어도 빼지 않은 고르기가 자격까지 닿으면 묻는다: 그래야 listed를 가린다.
   const first = decide(ports, ref, { ...given, credential: null });
   if (first === "intake_closed" || ("outcome" in first && !awaitsCredential(first))) return first;
-  // 계정은 고르기와 같은 selectAccount로 정하고, 고르기가 다시 골라 대조한다(다르면 credential_mismatch).
+  // 고르기가 쓴 그 계정의 자격을 묻는다. 답이 다른 계정의 것이면 고르기가 credential_mismatch로 보류한다.
   // 모르면 null이고 고르기가 credential_unknown으로 보류한다.
   let credential: CredentialRef | null = null;
-  const account = (policy.selectAccount ?? selectAccount)(request.role, policy.accounts);
+  const account = selectOnce(request.role, policy.accounts);
   if (account.kind === "fixed") {
     try {
       const answer: unknown = await ports.credentials.reference({ account: account.account.account, method: account.account.method, role: request.role });

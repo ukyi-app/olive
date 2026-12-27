@@ -28,7 +28,7 @@ import { createFrontDoorKeys, FrontDoorKeyError, type FrontDoorKeyName } from ".
 import { FRONT_DOOR_PEER } from "../supervisor/frontdoor/link.ts";
 import { TEST_FRONT_DOOR_ENVIRONMENT, testFrontDoorPorts, testOriginOf } from "../supervisor/frontdoor/test-double.ts";
 import { frontDoorPairProblem, ledgerCopyPairProblem } from "../supervisor/transport/tls-server.ts";
-import { accountFromEnv, accountRevisionFromEnv, assignmentFrom, type ProfileUse, profileRevisionsFromEnv } from "../supervisor/runtime/assign-policy.ts";
+import { accountFromEnv, accountRevisionFromEnv, accountRevisionsFromEnv, assignmentFrom, type ProfileUse, profileRevisionsFromEnv } from "../supervisor/runtime/assign-policy.ts";
 import { AUTHOR_ENV, authorFromEnv } from "../supervisor/runtime/author-assign.ts";
 import { PULL_REVIEW_ENV, pullReviewFromEnv } from "../supervisor/runtime/pull-assign.ts";
 import { READER_ENV, readerFromEnv } from "../supervisor/runtime/reader-assign.ts";
@@ -83,9 +83,13 @@ export const SUPERVISOR_ENV = [
 // 켜지 않는다(관리 명령·시험 배정과 따로다). 운영 값에서 켠 것을 거절하는 차트 CI는 homelab의 일이다.
 // OLIVE_LEDGER_COPY_NAMESPACE: 장부 사본 작업(D-266)의 네임스페이스(배포 값). 사본 작업 신원 URI의 ns와 글자까지 대조한다(tls-server.ts의
 // ledgerCopyNamespace). 없거나 빈 값이면 사본 내주기를 열지 않는다(기본 꺼짐). 꼴이 틀리면 91이다.
-// OLIVE_ACCOUNT_REGISTRY_FILE: 계정 등록 설정(accounts/registry.ts)의 파일 경로(배포 값). 관리 통로의 계정 명령만 보고, 파일은 조립이 읽는다.
+// OLIVE_ACCOUNT_REGISTRY_FILE: 계정 등록 설정(accounts/registry.ts)의 파일 경로(배포 값). 관리 통로의 계정 명령과 계정 바꾸기가 보고, 파일은 조립이 읽는다.
 // 없거나 빈 값이면 고정 계정이 등록이고, 고정 계정도 없으면 등록은 0개다. 절대 경로가 아니거나, 읽지 못하거나, 설정이 틀리면 91이다.
 // OLIVE_ACCOUNT_RECORD: 모델의 실패를 계정 상태로 적고 성공으로 지우기(accounts/record.ts). 값의 규칙은 OLIVE_TEST_JOBS와 같다.
+// OLIVE_ACCOUNT_SWITCHING: 작업자의 배정이 장부의 계정 상태를 보고 고른 계정을 쓰기(accounts/select.ts). 값의 규칙은 OLIVE_TEST_JOBS와 같고, "on"은
+// OLIVE_ACCOUNT_RECORD도 "on"일 때만 받는다: 실패가 적히지 않으면 막힌 계정을 계속 고른다. 켤 수 없는 등록과 판은 조립이 91로 끝낸다.
+// OLIVE_ACCOUNT_REVISIONS: 계정마다의 자격 판 { "<별칭>": "<revision>" }. 계정 바꾸기를 켰을 때만 쓰고, 꼴은 늘 본다. 고정 계정을 적으면
+// OLIVE_ACCOUNT_REVISION과 같아야 한다.
 // OLIVE_DIAGNOSIS_*: 진단 배정의 숫자(runtime/diagnosis-assign.ts). 모두 비면 진단이 꺼지고, 일부만 있거나 꼴·서로의 관계가 틀리면 91이다.
 // 시험 작업(OLIVE_TEST_JOBS=on)과 함께 켜면 91이다: 같은 역할의 실행 계획이 둘이 된다.
 // OLIVE_AUTHOR_*: 작성 배정의 숫자(runtime/author-assign.ts). 둘 다 비면 작성이 꺼지고, 하나만 있거나 꼴·관계가 틀리면 91이다. 진단이 꺼졌거나,
@@ -107,6 +111,8 @@ export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_LEDGER_COPY_NAMESPACE",
   "OLIVE_ACCOUNT_REGISTRY_FILE",
   "OLIVE_ACCOUNT_RECORD",
+  "OLIVE_ACCOUNT_SWITCHING",
+  "OLIVE_ACCOUNT_REVISIONS",
   ...DIAGNOSIS_ENV,
   ...AUTHOR_ENV,
   ...REVIEW_ENV,
@@ -245,6 +251,11 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
   if (accountRegistryFile !== "" && !isAbsolute(accountRegistryFile)) return invalid("OLIVE_ACCOUNT_REGISTRY_FILE");
   const accountRecord = env.OLIVE_ACCOUNT_RECORD ?? "";
   if (accountRecord !== "" && accountRecord !== "on" && accountRecord !== "off") return invalid("OLIVE_ACCOUNT_RECORD");
+  const accountSwitching = env.OLIVE_ACCOUNT_SWITCHING ?? "";
+  if (accountSwitching !== "" && accountSwitching !== "on" && accountSwitching !== "off") return invalid("OLIVE_ACCOUNT_SWITCHING");
+  if (accountSwitching === "on" && accountRecord !== "on") return invalid("OLIVE_ACCOUNT_SWITCHING");
+  const accountRevisions = accountRevisionsFromEnv(env.OLIVE_ACCOUNT_REVISIONS, account.value, accountRevision.value);
+  if (!accountRevisions.ok) return invalid("OLIVE_ACCOUNT_REVISIONS");
   const diagnosis = diagnosisFromEnv(env, profileRevisions.value);
   if (!diagnosis.ok) return diagnosis;
   if (diagnosis.value !== null && testJobs === "on") return invalid("OLIVE_TEST_JOBS");
@@ -311,9 +322,9 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
         keys: { subscription: "CLAUDE_CODE_OAUTH_TOKEN" },
         maxBytes: CREDENTIAL_MAX_BYTES,
         // 고정 계정 하나의 자격 판(D-111). 없으면 모름이고 새 자격 참조를 만들지 않는다(credential-ref.md). 계정·방식을 가리지 않는 것은
-        // 배정이 묻는 계정이 selectAccount가 고른 하나뿐이기 때문이다(둘 이상이면 고르지 않는다). 계정별 판이 필요해지면(O17) 원천을 새로 정한다.
+        // 배정이 묻는 계정이 selectAccount가 고른 하나뿐이기 때문이다(둘 이상이면 고르지 않는다). 계정 바꾸기를 켜면 계정마다의 판을 쓴다.
         // 이미 접수된 실행의 값 송신(borrowCredentialValue)은 revision을 보지 않고 계정·방식·지문과 실행 상태·접수 문으로 판단한다.
-        revisionOf: () => revision,
+        revisionOf: accountSwitching === "on" ? (name) => accountRevisions.value.get(name) ?? null : () => revision,
       },
       // 배정 정책. 허용 표와 기대 revision은 대상 표·역할별 기대 프로필 revision에서(runtime/assign-policy.ts의 assignmentFrom), 등록행은
       // 조립이 적용한 등록표에서 채운다(여기서는 비운다). 계정은 별칭 env 하나에서 고정 계정 하나다(D-126). 별칭이 없으면 비어 있고
@@ -345,6 +356,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       ...(ledgerCopyNamespace !== "" ? { ledgerCopyNamespace } : {}),
       ...(accountRegistryFile !== "" ? { accountRegistryFile } : {}),
       ...(accountRecord === "on" ? { accountRecord: true } : {}),
+      ...(accountSwitching === "on" ? { accountSwitching: true } : {}),
       ...(diagnosis.value !== null ? { diagnosis: diagnosis.value } : {}),
       ...(author.value !== null ? { author: author.value } : {}),
       ...(review.value !== null ? { review: review.value } : {}),
@@ -510,6 +522,7 @@ async function main(): Promise<never> {
   // 시험 고정 답이 켜졌는지. 켜졌으면 이 감독이 새 admin 입력마다 고정 문구 하나를 낸다는 것을 기록만 보고도 알게.
   productionDeps.log("test_reply", { mode: parsed.settings.testReply === true ? "on" : "off" });
   if (parsed.settings.accountRecord === true) productionDeps.log("account_recording", { mode: "on" });
+  if (parsed.settings.accountSwitching === true) productionDeps.log("account_switching", { mode: "on" });
   // 진단 배정의 숫자. 꺼졌으면 적지 않는다.
   if (parsed.settings.diagnosis !== undefined) productionDeps.log("diagnosis_assign", { ...parsed.settings.diagnosis });
   if (parsed.settings.author !== undefined) productionDeps.log("author_assign", { ...parsed.settings.author });

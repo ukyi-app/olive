@@ -62,6 +62,9 @@ export interface AccountRecorder {
   // 모델만 부르는 도구의 처리기를 싸서, 불릴 때마다 본체의 모델이 답한 것으로 받는다. 함정: request_reply는 넘기지 않는다. 모델이 답하지 못한 턴의
   // 안내 글도 그 도구로 오고, 감독은 그 글을 모델의 답과 가르지 못한다.
   watchModel(handlers: Readonly<Record<string, ToolHandler>>): Readonly<Record<string, ToolHandler>>;
+  // 받았지만 아직 적지 않은 실패가 있는가. 배정이 계정을 고르기 전에 묻는다(select.ts). 참이면 그 배정이 기다리므로 다음 tick은 실패를 미루지 않는다: 미루면
+  // 본체가 그 배정의 결과를 기다리는 호출 때문에 HOLD_MAX_MS까지 서로 기다린다.
+  awaitFailures(): boolean;
   // 기다리는 신호 하나를 적는다. 끝나지 않은 도구 호출이 있으면 HOLD_MAX_MS까지 미룬다. 박자와 답 처리 뒤에만 부른다.
   tick(): void;
 }
@@ -103,6 +106,7 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
   const waiting = new Map<string, Waiting>();
   const stored = new Map<string, Held>();
   const calls = new Set<string>();
+  let awaited = false;
 
   const note = (fields: AccountRecordNote): void => {
     try {
@@ -125,6 +129,12 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
       drop(spare[1].signal);
     }
     waiting.set(key, { signal, heldFrom: null });
+  }
+
+  function settle(runId: string): void {
+    const held = stored.get(runId) ?? null;
+    stored.delete(runId);
+    if (held?.evidence !== "nothing") push(`result/${runId}`, { kind: "result", runId, held });
   }
 
   function judgeTurn(run: AccountRunPeek, turn: FailedTurn): Reading {
@@ -224,11 +234,7 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
         // 쥐지 못한 판정은 적을 때 결과 파일에서 읽는다. 여기서 던지면 결과 보고의 받음 확인이 나가지 않는다.
       }
     },
-    resultSettled(runId) {
-      const held = stored.get(runId) ?? null;
-      stored.delete(runId);
-      if (held?.evidence !== "nothing") push(`result/${runId}`, { kind: "result", runId, held });
-    },
+    resultSettled: settle,
     turnFailed(turn) {
       const key = `turn/${turn.runId}/${turn.callId}`;
       if (calls.has(key)) return;
@@ -250,7 +256,21 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
           },
         ]),
       ),
+    awaitFailures() {
+      let unread = false;
+      // 결과가 확정된 박자의 배정은 resultSettled보다 먼저 돈다. 확정되지 않은 결과는 기다리지 않는다: 끝내 확정되지 않을 수 있다.
+      for (const [runId, { evidence }] of [...stored]) {
+        if (typeof evidence === "string") continue;
+        const run = ports.ledger.peekAccountRun(runId);
+        if (!run.known) unread = true;
+        else if (run.value !== null && run.value.result !== null) settle(runId);
+      }
+      if (unread || [...waiting.values()].some(({ signal }) => !isSuccess(signal))) awaited = true;
+      return awaited;
+    },
     tick() {
+      const hurried = awaited;
+      awaited = false;
       // 실패일 수 있는 신호가 먼저다. 성공을 먼저 보면 지울 줄이 아직 없어 지나가고, 뒤에 적힌 그 앞의 한도가 남는다.
       const next = [...waiting].find(([, { signal }]) => !isSuccess(signal)) ?? [...waiting][0];
       if (next === undefined) return;
@@ -258,7 +278,7 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
       // 시계를 읽지 못하면 신호를 쥐고 다음에 다시 본다.
       if (now.state !== "ok") return;
       const [key, { signal, heldFrom }] = next;
-      if (ports.callsOpen(now.at) && (heldFrom === null || now.at - heldFrom < HOLD_MAX_MS)) {
+      if (!(hurried && !isSuccess(signal)) && ports.callsOpen(now.at) && (heldFrom === null || now.at - heldFrom < HOLD_MAX_MS)) {
         // 뒤에 선 신호도 지금부터 센다. 차례가 온 뒤부터 세면 상한이 줄의 길이만큼 늘어난다.
         for (const entry of waiting.values()) entry.heldFrom ??= now.at;
         return;
