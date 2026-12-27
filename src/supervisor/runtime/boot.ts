@@ -1142,6 +1142,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     random: deps.random,
     signer: signing.signer,
     sink: need(wire).sink,
+    unsettled: (runId: string, at: number) => sessionInput?.unsettled(runId, at) ?? [],
     beatValid: effectsOpen,
   });
   let cycle: Cycle;

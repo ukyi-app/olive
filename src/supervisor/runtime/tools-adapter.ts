@@ -244,7 +244,7 @@ export function liveSessionPort(ledger: LiveSessionLedger): () => Answer<{ reado
 export type BriefLedger = Pick<Ledger, "inputSource">;
 
 // 부탁한 입력의 원문 수명. none은 접수하지 않은 입력, unknown은 읽지 못함이다. 본체가 쓴 질문은 그 세션의 다른 입력에서 나온 내용을 담을
-// 수 있어 session으로, 작업자의 결과는 부탁한 입력 하나를 따라 input으로 본다.
+// 수 있어 session으로 본다. 작업자의 결과는 기한이 부탁한 입력의 만료이고 그 질문의 말을 잊으면 닫히므로 result로 본다.
 function sourceOf(ledger: BriefLedger, requestId: string, now: number, scope: SourceScope): { readonly expiresAt: number; readonly ended: boolean } | "none" | "unknown" {
   const read: unknown = ledger.inputSource({ requestId, now, scope });
   if (!isPlainObject(read) || read.known !== true || !Object.hasOwn(read, "value")) return "unknown";
@@ -331,10 +331,10 @@ const settled = (over: { readonly checksPassed?: false; readonly valid?: false; 
 const EXPIRED = settled({ valid: false });
 const NO_RESULT = settled({ checksPassed: false });
 
-// 결과의 기한은 부탁한 입력의 수명 하나이고 장부가 답한다. 보관소의 기록에서 따로 볼 기한이 없다.
+// 결과의 기한은 부탁한 입력의 수명과 같은 세션의 잊음이고 장부가 답한다. 보관소의 기록에서 따로 볼 기한이 없다.
 const ALWAYS_READABLE: ReadGate = { readable: () => ({ known: true, value: true }) };
 
-// 끝난 작업의 결과. 순서: 부탁(소유자) → 입력의 끝(만료 정각·잊음·취소) → 단계 → 정리 대기 → 보관소 → 비밀 검사와 자르기.
+// 끝난 작업의 결과. 순서: 부탁(소유자) → 입력의 끝(만료 정각·취소, 같은 세션의 잊음) → 단계 → 정리 대기 → 보관소 → 비밀 검사와 자르기.
 // 그 소유자의 부탁이 아니면 남의 것이든 없는 것이든 같은 모름이다(처리기는 이 앞에서 not_found로 답한다).
 // 입력의 끝은 보관소에 닿기 전에 본다: 정리가 이미 지운 결과가 "깨짐"으로 보이지 않게 한다.
 // 확정한 결과인데 보관소에 없거나 digest가 다르면 검사를 지난 결과라고 할 수 없다(result_check_failed). 다시 물어도 같아서 모름과 가른다.
@@ -348,7 +348,7 @@ function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick
     if (rowOwner !== owner || rowRef !== ref || !(PHASES as readonly unknown[]).includes(phase)) return UNKNOWN;
     if (result !== null && !isPlainObject(result)) return UNKNOWN;
 
-    const source = sourceOf(ledger, owner, now, "input");
+    const source = sourceOf(ledger, owner, now, "result");
     if (typeof source === "string") return UNKNOWN;
     if (source.ended) return EXPIRED;
 

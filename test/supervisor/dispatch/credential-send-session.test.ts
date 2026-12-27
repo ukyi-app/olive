@@ -54,6 +54,7 @@ function world() {
     random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
     signer: { seal: (input) => sealEnvelope(input, keys.privateKey) },
     sink: { send: async (envelope) => (sent.push(envelope), "sent") },
+    unsettled: () => [],
   };
 
   // 계정 파일: 읽을 때마다 새 버퍼를 빌려주고 남긴다(0으로 채워졌는지 본다). hold면 release까지 붙든다.
