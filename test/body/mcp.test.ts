@@ -10,7 +10,7 @@ import { createMcpServer, MODEL_CALL_META, NUDGE, TURN_END, TURN_START } from ".
 import { podLog, switchesOn } from "../../src/main/body-mcp.ts";
 import { STOP_FAILURE_ERRORS } from "../../src/contract/v1/index.ts";
 import { sealSessionEnvelope, VALUE_MAX_BYTES, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
-import { AUTHOR_TOOLS, PUBLISH_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS, withPulls, withReading } from "../../src/session/tool-wire.ts";
+import { AUTHOR_TOOLS, PUBLISH_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS, withPulls, withReading, withStarts } from "../../src/session/tool-wire.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
 import type { TurnReport } from "../../src/session/turn-report.ts";
 import { createToolCalls, type ToolCallNote, type ToolHandler } from "../../src/supervisor/dispatch/tool-calls.ts";
@@ -71,6 +71,18 @@ test("도구 목록은 본체 init이 켠 일을 따르고, 목록에 없는 게
     expect([switchesOn(path), switchesOn(join(dir, "none"))]).toEqual([{ changes: "publish", reading: true }, {}]);
   } finally {
     rmSync(dir, { recursive: true });
+  }
+});
+
+test("시작 알림의 목적은 켠 본체의 목록에만 있고, 모델이 넣은 목적은 인자 그대로 넘어간다", async () => {
+  for (const starts of [false, true]) {
+    const [lines, called]: [string[], unknown[]] = [[], []];
+    const server = createMcpServer({ ...(starts ? { starts } : {}), call: async (_name, args) => (called.push(JSON.parse(new TextDecoder().decode(args))), said({})), report: async () => said({}), write: (line) => lines.push(line), log: () => undefined });
+    await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
+    expect(lines).toEqual([JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: starts ? withStarts(TOOLS) : TOOLS } })]);
+    const args = { text: "조사를 시작했어요", purpose: "start" };
+    await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "request_reply", arguments: args } }));
+    expect(called).toEqual([args]);
   }
 });
 

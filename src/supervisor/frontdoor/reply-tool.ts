@@ -2,7 +2,7 @@
 // 계약 파일로 정한다(supervisor.md §4). 이 처리기를 만드는 곳은 잇기 조각(runtime/reply-tool-wiring.ts) 하나이고, 조립은 세션 정책과 실제
 // 현관이 함께 있을 때만 그 조각을 부른다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
 //
-// 모델이 보내는 인자는 답 글 텍스트 하나({ text })다. URL·경로·목적지·채널·계정·입력 ID를 받지 않는다: 보낼 곳은 현관이 그 입력에서 고르고,
+// 모델이 보내는 인자는 답 글 텍스트(text)와, 없어도 되는 목적(purpose: start나 answer)뿐이다. URL·경로·목적지·채널·계정·입력 ID를 받지 않는다: 보낼 곳은 현관이 그 입력에서 고르고,
 // 어느 입력의 답인지는 인자 밖의 문맥이 정한다. 모르는 칸은 거절한다.
 // 문맥(세션 ID·세대, 그 세션에 건넨 현관 입력의 job_id, 호출 ID)은 세션 포트로만 받는다. 세션 계약(O09) 전의 포트는 CLOSED_REPLY_SESSION이고
 // 늘 모름이라, 그 포트로 만든 처리기는 장부를 한 번도 부르지 않고 unknown으로 답한다.
@@ -27,7 +27,7 @@ import type { ScanResult } from "../../secret-scan/scan.ts";
 import { PATTERNS } from "../scheduler/tools.ts";
 import { gateRetryNow, type RetryEnd, type RetryInput, type RetryPorts, runOutputRetry } from "./output-retry.ts";
 import { maskForPublic } from "./public-check.ts";
-import { createReplyCandidates, replyContent, type ReplyDeps, type ReplyOutcome, type ReplyRequest } from "./reply-candidates.ts";
+import { createReplyCandidates, isReplyPurpose, replyContent, type ReplyDeps, type ReplyOutcome, type ReplyRequest } from "./reply-candidates.ts";
 
 export const REQUEST_REPLY = "request_reply";
 
@@ -74,6 +74,8 @@ export interface ReplyToolPorts {
   readonly replies: ReplyDeps;
   // 답 글의 비밀 검사(src/secret-scan/scan.ts의 scanText). 없으면 봇이 막을 꼴만 본다.
   readonly screen?: (text: string) => ScanResult;
+  // 목적이 start인 글을 그대로 내는가. 참이 아니면 목적의 칸을 보지 않고 모두 답으로 낸다: 거절하면 이 칸을 먼저 켠 본체의 알림이 사람에게 가지 않는다.
+  readonly starts?: boolean;
 }
 
 export const REPLY_TOOL_REFUSALS = [
@@ -258,11 +260,13 @@ export function createRequestReply(ports: ReplyToolPorts): RequestReply {
     const ctx = admitted.ctx;
 
     if (!isPlainObject(args)) return done(refuse("malformed_argument"));
-    for (const key of Object.keys(args)) if (key !== "text") return done(refuse("unknown_field", key));
+    for (const key of Object.keys(args)) if (key !== "text" && key !== "purpose") return done(refuse("unknown_field", key));
     if (typeof args.text !== "string") return done(refuse("malformed_argument", "text"));
+    const purpose = ports.starts === true && args.purpose !== undefined ? args.purpose : "answer";
+    if (!isReplyPurpose(purpose)) return done(refuse("malformed_argument", "purpose"));
 
     const safe = screenText(ports.screen, args.text);
-    const request: ReplyRequest = { inputJobId: ctx.inputJobId, callKey: { producer: "tool", key: ctx.callId }, text: safe.text };
+    const request: ReplyRequest = { inputJobId: ctx.inputJobId, callKey: { producer: "tool", key: ctx.callId }, text: safe.text, purpose };
     let outcome: ReplyOutcome;
     try {
       outcome = await replies.answer(request);

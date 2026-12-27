@@ -127,7 +127,7 @@ start_worker {role: "isolated_reader", target: "homelab-smoke", kind: "issue", n
 3. **새 본체 이미지를 읽기 인자 없이 올린다.** 앞 판의 본체는 `isolated_reader` 부탁을 막지 않아, 감독의 읽기를 먼저 켜면 읽기의 지시가 없는 본체의 부탁이 접수될 수 있다.
 4. 등록표에 대상 `reader`의 활성 `isolated_reader` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `isolated_reader` 칸(진단과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다.
 5. `OLIVE_READER_ASSIGN_DEADLINE_MS`와 `OLIVE_READER_RUN_TOKENS`를 넣고 기록 `reader_tools`의 `linked`가 `true`인지 본다.
-6. 본체 init의 맨 끝 인자로 `reading`을 준다(`src/body/config.ts`). 기한을 500초 이상으로 정했으면 본체가 더 묻는 횟수(`READING_ASK_MORE`)도 함께 올린다.
+6. 본체 init에 인자 `reading`을 준다(차례는 README "본체 init"의 표). 기한을 500초 이상으로 정했으면 본체가 더 묻는 횟수(`READING_ASK_MORE`)도 함께 올린다.
 
 ## 끄기
 
