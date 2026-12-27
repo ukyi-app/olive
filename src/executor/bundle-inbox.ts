@@ -15,6 +15,8 @@ export interface BundleSource {
   expect(runId: string, claim: ArtifactClaim, epoch: number): void;
   take(runId: string): Promise<Uint8Array | null>;
   refusal(runId: string): BundleInboxRefusal | null;
+  // 거절이 서는 때 중단되는 신호. 묶음을 받은 뒤의 다른 기다림(자격)을 거절된 실행이 끝까지 채우지 않게 한다. 기다린다고 적지 않은 실행이면 이미 중단돼 있다.
+  refused(runId: string): AbortSignal;
   forget(runId: string): void;
 }
 
@@ -30,6 +32,7 @@ interface Waiting {
   readonly incoming: ExpectedArtifact;
   bytes: Uint8Array | null;
   refused: BundleInboxRefusal | null;
+  readonly refusing: AbortController;
   wake: ((bytes: Uint8Array | null) => void) | null;
 }
 
@@ -49,6 +52,7 @@ export function createBundleInbox(): BundleInbox {
   const refuse = (run: Waiting, reason: BundleInboxRefusal) => {
     run.refused ??= reason;
     clear(run);
+    run.refusing.abort();
   };
   const drop = (run: Waiting) => {
     if (waiting === run) waiting = null;
@@ -67,7 +71,7 @@ export function createBundleInbox(): BundleInbox {
   return {
     expect(runId, claim, epoch) {
       if (waiting !== null) drop(waiting);
-      waiting = { runId, epoch, incoming: new ExpectedArtifact(runId, claim), bytes: null, refused: null, wake: null };
+      waiting = { runId, epoch, incoming: new ExpectedArtifact(runId, claim), bytes: null, refused: null, refusing: new AbortController(), wake: null };
     },
     take(runId) {
       const run = of(runId);
@@ -79,6 +83,7 @@ export function createBundleInbox(): BundleInbox {
       });
     },
     refusal: (runId) => of(runId)?.refused ?? null,
+    refused: (runId) => of(runId)?.refusing.signal ?? AbortSignal.abort(),
     forget(runId) {
       const run = of(runId);
       if (run !== null) drop(run);

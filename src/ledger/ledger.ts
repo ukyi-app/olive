@@ -149,6 +149,35 @@ export interface HoldsPeek {
   readonly workerSlotFree: boolean;
 }
 
+// 관리 통로의 runs 읽기(Ledger.peekRuns)가 내는 실행 줄 하나. 끝난 까닭은 여기서 정하지 않고 판정할 사실만 싣는다. 입력 ID, 중복 키, 계정,
+// 저장 참조처럼 부탁이나 사람을 가리키는 칸은 싣지 않는다.
+export interface RunPeek {
+  readonly runId: string;
+  readonly kind: RunKind;
+  readonly role: string | null;
+  readonly executorId: string;
+  readonly state: LedgerRunState;
+  // runs.updated_at. 상태를 옮긴 쓰기가 적은 시각이다. 함정: 예산 기록(recordBudget)도 이 칸을 바꾼다.
+  readonly changedAt: number;
+  // 아래 넷은 끝난 줄(finalized·not_started)에서만 참이거나 값이 있다.
+  // 확정된 결과의 digest가 있는 finalized 작업자 줄인가.
+  readonly hasResult: boolean;
+  // 관리자가 실패로 닫은 not_started 줄인가.
+  readonly closedByOperator: boolean;
+  // 시작하지 않고 대기에서 닫힌 줄이고, 닫힌 때까지 그 입력이 취소돼 있었는가. 대기에서 닫을 때 장부는 까닭을 적지 않으므로(#recordStop)
+  // 그 밖의 까닭(정책이 바뀜, 본체의 취소 등)으로 닫힌 줄은 거짓이다.
+  readonly cancelledInQueue: boolean;
+  // 결과 없이 finalized가 된 작업자 줄의 outcome 재료(failedStop과 같은 읽기).
+  readonly outcomeFacts: Pick<FailedStop, "requestedCancel" | "exit"> | null;
+}
+
+// open은 자리를 쥔 줄, 대기 줄의 차례이고 각각 새 순번부터다. ended는 끝난 때가 늦은 것부터다. more: open이 상한에서 멈췄다.
+export interface RunsPeek {
+  readonly open: readonly RunPeek[];
+  readonly ended: readonly RunPeek[];
+  readonly more: boolean;
+}
+
 export const REFUSALS = [
   "ledger_unwritable",
   "intake_closed",
@@ -169,6 +198,7 @@ export const REFUSALS = [
   "run_generation_stale",
   "not_startable",
   "deadline_passed",
+  "deadline_too_close",
   "budget_grows",
   "publication_confirmed",
   "publication_conflict",
@@ -239,6 +269,8 @@ export const REFUSALS = [
   "previous_session_live",
   // 앞 세션 실행에 session_stop 지시가 적힌 적이 없다.
   "session_stop_missing",
+  // recordToolRequest만 내는 거절. 같은 소유자가 함께 부탁할 수 없는 역할(EXCLUDED_ROLE)을 이미 부탁했다.
+  "excluded_by_request",
 ] as const;
 export type Refusal = (typeof REFUSALS)[number];
 export type Refused = { ok: false; reason: Refusal };
@@ -1111,9 +1143,11 @@ export interface StartRunInput {
   stopGeneration: number;
   // 호출자가 본 시각. 꼴만 확인한다. 기한 판정과 발행 시각은 장부의 시계 한 번으로 정한다.
   now: number;
+  // 시작 지시를 실을 때 실행 기한까지 남아 있어야 하는 시간(ms). 모자라면 deadline_too_close이고 아무것도 적지 않는다. 빠지면 기한이 지났는지만 본다.
+  sendMarginMs?: number;
 }
 
-export interface StartSessionInput extends StartRunInput {
+export interface StartSessionInput extends Omit<StartRunInput, "sendMarginMs"> {
   sessionId: string;
   generationMarkerDigest: string;
   takeoverReceiptId: string | null;
@@ -1416,6 +1450,10 @@ export interface WaitingToolRequest {
   inputDigest: string;
   input: { cancelled: boolean; expiresAt: number };
 }
+
+// 한 소유자가 함께 부탁할 수 없는 두 역할. 격리 읽기의 결과에는 남이 쓴 글에 속은 말이 들 수 있어, 그 말을 본 입력이 저장소를 고치는 일을 시키지 못하게 한다.
+// 먼저 적힌 부탁이 이긴다. 줄이 있는지만 보고 단계는 보지 않는다: 취소했거나 끝난 읽기의 결과도 이미 본체의 문맥에 있을 수 있다.
+export const EXCLUDED_ROLE: { readonly [R in Role]?: Role } = Object.freeze({ code_author: "isolated_reader", isolated_reader: "code_author" });
 
 // 새 부탁의 기록(recordToolRequest). ref는 새 줄을 만들 때만 쓰는 후보다. 장부는 난수를 직접 부르지 않으므로 부르는 쪽이 UUID를
 // 넘기고, 같은 (owner, dedupeKey)의 줄이 이미 있으면 그 줄의 참조를 돌려주고 후보는 버린다.
@@ -2763,6 +2801,39 @@ export class Ledger {
     }
   }
 
+  // 감독 관리 통로의 runs 읽기 하나(README "감독 관리 통로"): 끝나지 않은 실행을 open개까지, 끝난 실행을 ended개까지. peekHolds와 같이 실패해도
+  // 장부를 고장으로 표시하지 않고 허가를 버리지 않는다. 함정: 끝난 줄을 고르는 훑기는 실행 표 크기만큼 돈다(peekStatus의 개수와 같다).
+  peekRuns(limits: { open: number; ended: number }): Read<RunsPeek> {
+    for (const cap of [limits.open, limits.ended]) if (!Number.isSafeInteger(cap) || cap < 1) throw new LedgerInputError("limits: 1 이상의 안전 정수여야 한다");
+    return this.#peek(() => {
+      const terminal = TERMINAL.map(() => "?").join(", ");
+      const open = this.#db.query(`SELECT * FROM runs WHERE state NOT IN (${terminal}) ORDER BY state = 'queued', queue_seq DESC LIMIT ?`).all(...TERMINAL, limits.open + 1) as RunRow[];
+      const ended = this.#db.query(`SELECT * FROM runs WHERE state IN (${terminal}) ORDER BY updated_at DESC, queue_seq DESC LIMIT ?`).all(...TERMINAL, limits.ended) as RunRow[];
+      return { open: open.slice(0, limits.open).map((row) => this.#runPeek(row)), ended: ended.map((row) => this.#runPeek(row)), more: open.length > limits.open };
+    });
+  }
+
+  #runPeek(row: RunRow): RunPeek {
+    const finalized = row.kind === "worker" && row.state === "finalized";
+    const facts = finalized && row.result_digest === null ? this.#outcomeFacts(row) : null;
+    const neverStarted = row.state === "not_started" && !this.#closedAfterStart(row);
+    return {
+      runId: row.run_id,
+      kind: row.kind,
+      role: row.role,
+      executorId: row.executor_id,
+      state: row.state,
+      changedAt: safe(row.updated_at, "runs.updated_at"),
+      hasResult: finalized && row.result_digest !== null,
+      closedByOperator: row.state === "not_started" && this.#operatorClosed(row.run_id),
+      cancelledInQueue:
+        neverStarted &&
+        row.input_request_id !== null &&
+        this.#db.query("SELECT 1 AS x FROM inputs WHERE request_id = ? AND cancelled_at <= ?").get(row.input_request_id, row.updated_at) !== null,
+      outcomeFacts: facts === null ? null : { requestedCancel: facts.requestedCancel, exit: facts.exit },
+    };
+  }
+
   // 작업자 자리를 쥔 실행과 점유 관측 가운데 가장 오래된 것의 시작 시각. 자리가 비어 있으면 null이다. 감독의 상태 줄(runtime/worker-watch.ts)이
   // 읽는 관측이라, 실패해도 장부를 고장으로 표시하지 않고 허가를 버리지 않는다.
   // 시작은 그 실행의 첫 task_start다. 갱신(run_renew)은 세지 않고, 지시 줄은 고칠 수 없으므로 감독이 다시 떠도 같은 값이다. 점유 관측의
@@ -3345,6 +3416,7 @@ export class Ledger {
   // 배정 전 대기의 기록. 실행 줄·슬롯·실행기·자격을 만들지 않는다. 새 업무라 같은 트랜잭션에서 정지와 접수 허가를 다시 본다(쓰기 모드 start).
   // 같은 (소유자, 키)의 줄이 있으면 새 줄을 만들지 않고 그 줄을 돌려준다: 내용(역할·목적·원본·digest)이 같으면 existing, 다르면 conflict.
   // 다른 소유자의 같은 키는 보지 않는다. 소유자가 접수한 입력이 아니면 외래 키가 막는다(invariant_violation).
+  // 새 줄은 함께 부탁할 수 없는 역할(EXCLUDED_ROLE)의 줄이 없을 때만 넣는다. 부르는 쪽이 앞서 본 것은 이 트랜잭션까지의 틈을 막지 못한다.
   recordToolRequest(input: ToolRequestInput): { ok: true; outcome: "created" | "existing" | "conflict"; request: ToolRequest } | Refused {
     const v = exact(input, ["ref", "owner", "dedupeKey", "role", "purpose", "sourceRef", "inputDigest", "sessionId", "callId", "now"], "recordToolRequest");
     const row = {
@@ -3366,6 +3438,8 @@ export class Ledger {
         const sameContent = same.role === row.role && same.purpose === row.purpose && same.source_ref === row.source_ref && same.input_digest === row.input_digest;
         return { ok: true as const, outcome: sameContent ? ("existing" as const) : ("conflict" as const), request };
       }
+      const excluded = EXCLUDED_ROLE[row.role];
+      if (excluded !== undefined && this.#db.query("SELECT 1 FROM tool_requests WHERE owner = ? AND role = ? LIMIT 1").get(row.owner, excluded) !== null) throw new Refuse("excluded_by_request");
       this.#db
         .query(
           `INSERT INTO tool_requests (ref, owner, dedupe_key, role, purpose, source_ref, input_digest, session_id, call_id, phase, created_at)
@@ -3548,11 +3622,12 @@ export class Ledger {
   // issuedAt은 이 시작 지시에 적은 발행 시각(장부 시계)이고 넘긴 now가 아니다. task_start 머리의 issued_at에 그대로 싣는다.
   // 이미 시작한 실행을 다시 부르면 transition_denied라 발행 시각은 성공 답에만 있다.
   startRun(input: StartRunInput): { ok: true; run: Run; credential: CredentialRef; issuedAt: number } | Refused {
-    const v = exact(input, ["runId", "requestId", "stopGeneration", "now"], "startRun");
+    const v = exact(input, ["runId", "requestId", "stopGeneration", "now", "sendMarginMs"], "startRun");
     const runId = str(v.runId, UUID, "runId");
     const requestId = str(v.requestId, UUID, "requestId");
     const stopGeneration = count(v.stopGeneration, "stopGeneration");
     time(v.now, "now");
+    const sendMarginMs = v.sendMarginMs === undefined ? 0 : count(v.sendMarginMs, "sendMarginMs");
     return this.#write("start", "start", () => {
       this.#requireStopGeneration(stopGeneration);
       const now = this.#ledgerNow();
@@ -3560,6 +3635,8 @@ export class Ledger {
       // v1 task_start로 만들 수 있는 실행만 자리를 잡는다(입력 digest, 1 이상의 예산, 역할과 지정 실행기).
       const principal = parsePrincipal(row.executor_id);
       if (row.input_digest === null || row.budget_left < 1 || principal?.kind !== "worker_executor" || principal.role !== row.role) throw new Refuse("not_startable");
+      // 실을 수 없는 시작을 적으면 받은 실행기가 없는 실행이 자리를 쥔다.
+      if (row.deadline_at - now < sendMarginMs) throw new Refuse("deadline_too_close");
       this.#setState(row, "preparing", now);
       // 본문의 budget_tokens는 이 시각의 남은 예산이다. 실행 줄의 값은 뒤에 줄 수 있어 지시 줄에 따로 적는다.
       this.#insertInstruction({ requestId, runId, action: "task_start", stopGeneration, issuedAt: now }, { budgetLeft: row.budget_left });
@@ -5015,12 +5092,18 @@ export class Ledger {
   // failedStop과 peekHolds가 같은 식으로 읽는 확정 재료. failed_stopped 작업자 줄이 아니면 null이다. 장부를 바꾸지 않는다.
   #failedFacts(row: RunRow): FailedStop | null {
     if (row.kind !== "worker" || row.state !== "failed_stopped" || row.stop_receipt_id === null) return null;
+    const facts = this.#outcomeFacts(row);
+    return { runId: row.run_id, ...facts };
+  }
+
+  // 결과 없이 끝난 작업자 줄의 outcome 재료. 확정 전(#failedFacts)과 확정 뒤(peekRuns)가 같은 식으로 읽는다. 장부를 바꾸지 않는다.
+  #outcomeFacts(row: RunRow): Omit<FailedStop, "runId"> {
     const reasons = (
       this.#db.query(`SELECT ${this.#rebuildColumns ? "reason" : "NULL AS reason"} FROM instructions WHERE run_id = ? AND action = 'task_cancel'`).all(row.run_id) as { reason: string | null }[]
     ).map((cancel) => cancel.reason);
     const requestedCancel = reasons.includes("requested") ? true : reasons.includes(null) ? null : false;
     const { stoppedAt, exit } = stopFacts(row);
-    return { runId: row.run_id, stoppedAt, requestedCancel, exit };
+    return { stoppedAt, requestedCancel, exit };
   }
 
   // 결과 밖의 보고(세션 깨짐, 훅 사건)를 반영했다고 적는다. 결과 보고는 markResult의 reportId로 적는다.
@@ -6519,6 +6602,11 @@ export class Ledger {
   accountCandidates(query: accounts.AccountCandidatesInput): Read<accounts.AccountCandidates> {
     const wanted = accounts.candidatesInput(query);
     return this.#read(() => accounts.readCandidates(this.#db, wanted));
+  }
+
+  // 관리 통로의 계정 명령이 읽는 계정 표 전부. 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는다.
+  peekAccounts(): Read<accounts.AccountView> {
+    return this.#peek(() => accounts.readAccountView(this.#db));
   }
 
   // 자체 후보의 보존 목록(물리 삭제의 근거). 등록마다 min(등록 기한, 지금 원문 만료)와 닫힘 표식(잊음 또는 닫힘 관측)을 낸다. 취소는

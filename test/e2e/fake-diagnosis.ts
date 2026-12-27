@@ -6,6 +6,7 @@ import { PRIVATE_KEY } from "../secret-scan/plants.ts";
 
 const question = readFileSync(0);
 writeFileSync(join(process.cwd(), "received-question.bin"), question);
+writeFileSync(join(process.cwd(), "received-credential.txt"), process.env.CLAUDE_CODE_OAUTH_TOKEN ?? "");
 const memo = (summary: string, ...items: string[]) =>
   process.stdout.write(JSON.stringify({ role: "diagnosis", outcome: "completed", summary, items: items.map((text) => ({ kind: "finding", text })), refs: [] }));
 

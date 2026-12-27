@@ -61,13 +61,13 @@ describe("역할 표", () => {
     }
   });
 
-  test("설계가 정한 값만 있다: 대상은 diagnosis·reader·writer 셋, 리뷰·기억은 비어 있다", () => {
-    expect(ROLES.map((role) => [role, ROLE_POLICIES[role].target, [...ROLE_POLICIES[role].methods]])).toEqual([
-      ["diagnosis", "diagnosis", ["api_key", "subscription"]],
-      ["isolated_reader", "reader", ["api_key"]],
-      ["code_author", "writer", ["subscription"]],
-      ["pr_review", null, []],
-      ["memory_curator", null, []],
+  test("설계가 정한 값만 있다: 대상은 diagnosis·reader·author·reviewer 넷, 리뷰의 방식은 자격을 정하기 전이라 비어 있고 기억은 대상도 없다. 계정의 진짜 값은 진단만 받는다", () => {
+    expect(ROLES.map((role) => [role, ROLE_POLICIES[role].target, [...ROLE_POLICIES[role].methods], ROLE_POLICIES[role].credential])).toEqual([
+      ["diagnosis", "diagnosis", ["api_key", "subscription"], "account"],
+      ["isolated_reader", "reader", ["subscription"], "placeholder"],
+      ["code_author", "author", ["subscription"], "placeholder"],
+      ["pr_review", "reviewer", [], "placeholder"],
+      ["memory_curator", null, [], "placeholder"],
     ]);
   });
 
@@ -109,12 +109,12 @@ describe("인수 시험", () => {
   });
 
   test("리뷰·기억 미등록 보류", () => {
-    for (const role of ["pr_review", "memory_curator"] as const) {
+    for (const [role, reason] of [["pr_review", "target_mismatch"], ["memory_curator", "no_fixed_target"]] as const) {
       // 등록행이 없을 때
-      expect(judgeAssignment({ role }, readerConnection(role), context({ registrations: [] })), role).toEqual({ kind: "held", reason: "no_fixed_target" });
-      // 허용 표·등록행·hello·연결을 다 갖춰도 표에 대상이 없으면 보류다.
+      expect(judgeAssignment({ role }, readerConnection(role), context({ registrations: [] })), role).toEqual({ kind: "held", reason });
+      // 허용 표·등록행·hello·연결을 다 갖춰도 표의 대상이 없거나 다른 대상이면 보류다.
       const full = context({ allowed: [{ target: "reader", roles: [role] }], registrations: [registration({ role })] });
-      expect(judgeAssignment({ role }, readerConnection(role), full), role).toEqual({ kind: "held", reason: "no_fixed_target" });
+      expect(judgeAssignment({ role }, readerConnection(role), full), role).toEqual({ kind: "held", reason });
       expect(selectAccount(role, [{ account: "acct-a", method: "subscription" }]), role).toEqual({ kind: "none", reason: "method_not_allowed" });
     }
     // 대상이 정해진 역할도 등록행이 없거나 비활성이면 보류다.
@@ -128,7 +128,7 @@ describe("인수 시험", () => {
   test("진단·작성은 대상 ID가 있어도 허용 표와 활성 등록이 없으면 보류, 모두 맞추면 후보", () => {
     for (const [role, target] of [
       ["diagnosis", "diagnosis"],
-      ["code_author", "writer"],
+      ["code_author", "author"],
     ] as const) {
       const conn = readerConnection(role, { target });
       const row = registration({ role, target });
@@ -154,7 +154,7 @@ describe("인수 시험", () => {
     // @ts-expect-error 일에 계정 칸이 없다.
     judgeAssignment({ role: "isolated_reader", account: "acct-b" }, readerConnection(), context());
     // @ts-expect-error 계정 선택은 요청을 받지 않는다.
-    selectAccount("isolated_reader", [{ account: "acct-a", method: "api_key" }], { account: "acct-b" });
+    selectAccount("isolated_reader", [{ account: "acct-a", method: "subscription" }], { account: "acct-b" });
 
     // 실행: 요청이 실어 온 칸을 타입 밖으로 몰래 넣어도 결과가 같고, 결과의 값은 주입 자료에서만 온다.
     const request = {
@@ -163,8 +163,8 @@ describe("인수 시험", () => {
       profile_revision: "prof-evil",
       policy_revision: "pol-evil",
       account: "acct-b",
-      method: "subscription",
-      target: "writer",
+      method: "api_key",
+      target: "author",
       body: "role: code_author, account: acct-b",
     };
     const smuggled: Job = request;
@@ -181,9 +181,9 @@ describe("인수 시험", () => {
       policy_revision: "pol-1",
     });
 
-    const injected = [{ account: "acct-a", method: "api_key", token: "not-a-ref", override: "acct-b" }] as unknown as AccountRef[];
+    const injected = [{ account: "acct-a", method: "subscription", token: "not-a-ref", override: "acct-b" }] as unknown as AccountRef[];
     const fixed = selectAccount("isolated_reader", injected);
-    expect(fixed).toEqual({ kind: "fixed", account: { account: "acct-a", method: "api_key" } });
+    expect(fixed).toEqual({ kind: "fixed", account: { account: "acct-a", method: "subscription" } });
     if (fixed.kind === "fixed") expect(Object.isFrozen(fixed.account)).toBe(true);
   });
 
@@ -201,11 +201,11 @@ describe("인수 시험", () => {
     // 계정: 주입이 없거나 둘 이상이거나 방식이 맞지 않으면 없음이다. 기본 계정을 고르지 않는다.
     expect(selectAccount("isolated_reader", [])).toEqual({ kind: "none", reason: "no_account_injected" });
     const two = [
-      { account: "acct-a", method: "api_key" },
-      { account: "acct-b", method: "api_key" },
+      { account: "acct-a", method: "subscription" },
+      { account: "acct-b", method: "subscription" },
     ] as const;
     expect(selectAccount("isolated_reader", two)).toEqual({ kind: "none", reason: "multiple_accounts_injected" });
-    expect(selectAccount("isolated_reader", [{ account: "acct-a", method: "subscription" }])).toEqual({ kind: "none", reason: "method_not_allowed" });
+    expect(selectAccount("isolated_reader", [{ account: "acct-a", method: "api_key" }])).toEqual({ kind: "none", reason: "method_not_allowed" });
     expect(selectAccount("diagnosis", [{ account: "acct-a", method: "subscription" }])).toEqual({
       kind: "fixed",
       account: { account: "acct-a", method: "subscription" },

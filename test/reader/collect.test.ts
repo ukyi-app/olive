@@ -1,17 +1,16 @@
-import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { beforeEach, expect, spyOn, test } from "bun:test";
 import { gitBlobSha } from "../../src/author/git-object.ts";
 import { BATCH_MAX_BYTES, readBatch, SOURCES_MAX } from "../../src/reader/batch.ts";
 import { collect, COLLECT_LIMITS, REQUESTS_MAX, type Target } from "../../src/reader/collect.ts";
 import { decodeJson, decodeLargeJson, settle } from "../../src/reader/strict.ts";
 import { list, readText } from "../files.ts";
-import { type Answer, CA, changed, close, contents, FILE_PATH, github, inline, paged, PROXY, pullAnswers, remark, REPOSITORY, REPOSITORY_ID } from "./github.ts";
+import { type Answer, CA, changed, contents, FILE_PATH, github, inline, paged, PROXY, pullAnswers, remark, REPOSITORY, REPOSITORY_ID } from "./github.ts";
 import { COMMIT, encode } from "./support.ts";
 
 const PULL: Target = { kind: "pull_request", repository: REPOSITORY, repository_id: REPOSITORY_ID, number: 7 };
 const FILE: Target = { kind: "file", repository: REPOSITORY, repository_id: REPOSITORY_ID, commit: COMMIT, path: FILE_PATH };
 
 beforeEach(() => void Object.assign(github, { answer: pullAnswers(), requests: [], connects: [] }));
-afterAll(close);
 
 const run = (target: unknown = PULL, limits: Partial<typeof COLLECT_LIMITS> = {}, signal = new AbortController().signal) => collect(target as Target, PROXY, signal, { ca: CA, limits: { ...COLLECT_LIMITS, ...limits } });
 const collected = async (target: unknown = PULL) => {

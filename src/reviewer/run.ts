@@ -6,29 +6,25 @@ import { dirname, resolve } from "node:path";
 import { type ArchiveFile, readArchive } from "../author/archive.ts";
 import { type Bundle, readBundle } from "../author/bundle.ts";
 import { fetchArchive } from "../author/fetch.ts";
-import { GIT_SHA, gitBlobSha, gitTreeSha, TreeError } from "../author/git-object.ts";
+import { gitBlobSha, gitTreeSha, TreeError } from "../author/git-object.ts";
 import { targetOf } from "../author/request.ts";
 import { leftoverProcesses } from "../author/verify.ts";
 import type { Result } from "../contract/v1/index.ts";
-import { QUESTION_MAX_BYTES } from "../diagnosis/settings.ts";
 import { readBundleFile } from "../executor/bundle-file.ts";
 import { rootWorkspace, TERMINATION_LOG } from "../executor/workspace.ts";
-import { decodeJson, fieldsOf, matching, oneOf, pickOf, settle, type ShapeReason, stringOf } from "../reader/strict.ts";
 import { REVIEW_LIMITS, type ReviewEnd, runReview } from "./codex.ts";
 import { credentialFrom } from "./codex-config.ts";
-import { REQUEST_MAX_CHARS } from "./instructions.ts";
 import { type Material, makeMaterial } from "./material.ts";
 import { secretGoingOut } from "./outgoing.ts";
+import { type PullRequest, readPullRequest } from "./pull-request.ts";
+import { isPullEnding, type PullEnding, pullResultOf } from "./pull-result.ts";
+import { reviewPull } from "./pull-run.ts";
+import { readReviewRequest, type ReviewRequest } from "./request.ts";
 import { type Ending, resultOf, type Stage } from "./result.ts";
 import { settleReview } from "./review.ts";
 
 // 대리가 이 프로그램을 띄우기 전에 묶음을 써 두는 자리. 대리가 실행마다 비우는 작업 공간의 바로 아래다.
 export const REVIEW_BUNDLE_FILE = "/tmp/olive-review.bundle";
-
-export const REQUEST_FORMAT = "olive-review-request/v1";
-// self_review: 작성 역할이 만든, 아직 게시하지 않은 묶음을 본다.
-export const REQUEST_KINDS = ["self_review"] as const;
-const REQUEST_FIELDS = ["format", "kind", "repository", "base_commit", "base_tree", "bundle_digest", "request"] as const;
 
 export interface RoleOptions {
   // 표준 입력으로 받은 바이트.
@@ -96,15 +92,15 @@ export async function runRole(options: RoleOptions, steps: Steps = STEPS): Promi
     if (error instanceof Stopped) return error.ending;
     throw error;
   });
-  return resultOf(ending);
+  return isPullEnding(ending) ? pullResultOf(ending) : resultOf(ending);
 }
 
-async function run(options: RoleOptions, steps: Steps): Promise<Ending> {
+async function run(options: RoleOptions, steps: Steps): Promise<Ending | PullEnding> {
   const request = requestOf(options);
   await makeState(options.stateDir, steps);
-  let ending: Ending;
+  let ending: Ending | PullEnding;
   try {
-    ending = await reviewed(request, options, steps);
+    ending = "number" in request ? await pullReviewed(request, options, steps) : await reviewed(request, options, steps);
   } catch (error) {
     if (!(error instanceof Stopped)) {
       await cleanup(options.stateDir, steps).catch(() => null);
@@ -118,43 +114,25 @@ async function run(options: RoleOptions, steps: Steps): Promise<Ending> {
   return options.signal.aborted && ending.reviewed !== undefined ? { outcome: "failed", stage: "output", reason: "cancelled" } : ending;
 }
 
-interface Request {
-  readonly repository: string;
+interface Request extends ReviewRequest {
   // GitHub의 숫자 ID.
   readonly target: number;
-  readonly base_commit: string;
-  readonly base_tree: string;
-  readonly bundle_digest: string;
-  readonly request: string;
 }
 
-function requestOf({ input, auth }: RoleOptions): Request {
-  const read = settle((refuse: (reason: ShapeReason | "kind_unknown") => never) => {
-    const value = decodeJson(input, QUESTION_MAX_BYTES);
-    // 다른 종류의 부탁은 칸도 다르다. 칸을 세기 전에 가른다.
-    const { format, kind } = pickOf(value, ["format", "kind"]);
-    oneOf(format, [REQUEST_FORMAT]);
-    if (typeof kind === "string" && !(REQUEST_KINDS as readonly string[]).includes(kind)) return refuse("kind_unknown");
-    const fields = fieldsOf(value, REQUEST_FIELDS);
-    oneOf(fields.kind, REQUEST_KINDS);
-    return {
-      // "소유 계정/저장소".
-      repository: matching(fields.repository, /^[\x21-\x7e]{1,140}$/),
-      base_commit: matching(fields.base_commit, GIT_SHA),
-      base_tree: matching(fields.base_tree, GIT_SHA),
-      bundle_digest: matching(fields.bundle_digest, /^[0-9a-f]{64}$/),
-      request: stringOf(fields.request),
-    };
-  });
-  if (!read.ok) return stop("request", read.reason === "kind_unknown" ? "kind_unknown" : "request_invalid");
-  // makeMaterial도 거절하지만 그때는 원본을 이미 받은 뒤다.
-  if (!read.request.isWellFormed() || read.request.trim() === "" || read.request.length > REQUEST_MAX_CHARS) return stop("request", "request_invalid");
-  // 작성 역할이 고칠 수 있는 저장소만 리뷰한다.
-  const target = targetOf(read.repository);
-  if (target === null) return stop("request", "repository_refused");
+function requestOf({ input, auth }: RoleOptions): Request | PullRequest {
+  const pull = readPullRequest(input);
+  const request = pull.ok ? pull : pull.reason === "kind_unknown" ? selfRequestOf(input) : stop("request", "request_invalid");
   const credential = credentialFrom(auth, Date.now() + REVIEW_LIMITS.totalMs);
   if (typeof credential === "string") return stop("request", credential);
-  return { ...read, target: target.id };
+  return request;
+}
+
+function selfRequestOf(input: Uint8Array): Request {
+  const read = readReviewRequest(input);
+  if (!read.ok) return stop("request", read.reason === "kind_unknown" ? "kind_unknown" : "request_invalid");
+  // 작성 역할이 고칠 수 있는 저장소만 리뷰한다.
+  const target = targetOf(read.repository);
+  return target === null ? stop("request", "repository_refused") : { ...read, target: target.id };
 }
 
 async function makeState(folder: string, { isMemory }: Steps): Promise<void> {
@@ -192,10 +170,7 @@ async function cleanup(folder: string, { leftover, remove }: Steps): Promise<{ r
 
 async function reviewed(request: Request, options: RoleOptions, steps: Steps): Promise<Ending> {
   const material = await materialOf(request, options, steps);
-  const { codexBin, stateDir, auth, relayUrl, signal } = options;
-  const { end, attempt, reviewer } = await steps.review({ codexBin, material: material.bytes, stateDir, auth, relayUrl, limits: REVIEW_LIMITS, signal });
-  // attempt의 이름은 넷뿐이라 한도와 다른 실패를 가르지 못한다. 까닭은 end에서 읽는다.
-  if (end.kind !== "finished") return stop("reviewer", reasonOf(end), { reviewer });
+  const { attempt, reviewer } = await ask(material.bytes, options, steps);
   const settled = settleReview(attempt, material, reviewer, Date.now());
   if (settled.state !== "receipt") return stop("review", settled.reason, { reviewer });
   const { receipt, bytes, review } = settled;
@@ -206,6 +181,20 @@ async function reviewed(request: Request, options: RoleOptions, steps: Steps): P
     reviewer,
     reviewed: { receipt, bytes, findings: review.findings, paths: [...material.changed.keys()] },
   };
+}
+
+// 저장소를 허락하는 것은 부탁한 쪽이다. 여기서는 부탁의 두 트리와 같은 소스인지만 본다.
+const pullReviewed = (request: PullRequest, options: RoleOptions, steps: Steps): Promise<Ending | PullEnding> =>
+  reviewPull(request, {
+    source: (base_commit, base_tree) => source({ repository: request.repository, base_commit, base_tree }, options, steps),
+    ask: (material) => ask(material, options, steps),
+  });
+
+// 리뷰어를 한 번 부른다. 답이 없으면 멈춘다.
+async function ask(material: Uint8Array, { codexBin, stateDir, auth, relayUrl, signal }: RoleOptions, steps: Steps) {
+  const { end, attempt, reviewer } = await steps.review({ codexBin, material, stateDir, auth, relayUrl, limits: REVIEW_LIMITS, signal });
+  // attempt의 이름은 넷뿐이라 한도와 다른 실패를 가르지 못한다. 까닭은 end에서 읽는다.
+  return end.kind === "finished" ? { attempt, answer: end.answer, reviewer } : stop("reviewer", reasonOf(end), { reviewer });
 }
 
 function reasonOf(end: Exclude<ReviewEnd, { readonly kind: "finished" }>): string {
@@ -244,7 +233,7 @@ function bundleOf({ target, base_commit, base_tree, bundle_digest }: Request, pa
   return { bytes, bundle };
 }
 
-async function source({ repository, base_commit, base_tree }: Request, { proxy, signal }: RoleOptions, { download, unpack }: Steps): Promise<readonly ArchiveFile[]> {
+async function source({ repository, base_commit, base_tree }: Pick<Request, "repository" | "base_commit" | "base_tree">, { proxy, signal }: RoleOptions, { download, unpack }: Steps): Promise<readonly ArchiveFile[]> {
   const fetched = await download({ repository, commit: base_commit, proxy }, signal);
   if (!fetched.ok) return stop("source", fetched.reason, { code: fetched.code });
   const archive = await unpack(fetched.bytes, base_commit);

@@ -28,7 +28,7 @@ export type Mismatch =
   | "model_switched";
 
 export type Failure =
-  // 줄이 JSON 객체가 아니거나, init이나 result가 둘이거나, 모델의 줄이나 result가 init보다 먼저 왔다.
+  // 줄이 JSON 객체가 아니거나, init이나 result가 둘이거나, 모델의 줄이나 result가 init보다 먼저 왔거나, 출력의 끝을 보지 못했다.
   | "invalid_stream"
   // init 없이 끝났다. 샌드박스를 세우지 못한 끝도 이것이다.
   | "no_init"
@@ -169,7 +169,7 @@ const LIMIT_KINDS: ReadonlyMap<unknown, "rate_limit" | "billing"> = new Map([
 ]);
 // 결제 쪽 식별자. 낱말 경계로만 맞춘다: credential은 credit이 아니다.
 const BILLING_CODE = /(?:^|_)(?:billing|credit|spend)(?:_|$)/;
-const REFUSAL_ERRORS: ReadonlySet<unknown> = new Set(["dlp_request_denied", "safety_monitor_blocked"]);
+export const REFUSAL_ERRORS: ReadonlySet<unknown> = new Set(["dlp_request_denied", "safety_monitor_blocked"]);
 const SWITCHES: ReadonlySet<unknown> = new Set(["model_refusal_fallback", "model_fallback"]);
 
 // 오류의 종류(assistant 줄의 error)가 먼저이고, 종류를 모를 때만 HTTP 상태를 본다.

@@ -2,7 +2,7 @@
 // 리뷰어의 글은 지적의 제목만, 비밀 검사를 지난 것만 싣는다. 설명, 고치는 법, 파일 이름은 싣지 않는다.
 import { limits as contract, type Result } from "../contract/v1/index.ts";
 import { scanText } from "../secret-scan/scan.ts";
-import { SEVERITIES } from "./instructions.ts";
+import { SERIOUS, SEVERITIES, type Severity } from "./instructions.ts";
 import type { Finding, Receipt, Reviewer } from "./review.ts";
 
 export type Stage = "request" | "state" | "bundle" | "source" | "secrets" | "material" | "reviewer" | "review" | "processes" | "output";
@@ -16,7 +16,7 @@ export interface Reviewed {
   readonly paths: readonly string[];
 }
 
-export interface Ending {
+export interface Ending<R = Reviewed> {
   readonly outcome: Result["outcome"];
   readonly stage: Stage;
   // 판정이 pass일 때만 null이다.
@@ -28,8 +28,8 @@ export interface Ending {
   readonly code?: string | null;
   // 리뷰어를 부른 뒤에만 있다.
   readonly reviewer?: Reviewer;
-  // 영수증이 있을 때만 있다.
-  readonly reviewed?: Reviewed;
+  // 판정이 있을 때만 있다.
+  readonly reviewed?: R;
   // 실패한 뒤의 정리까지 실패했을 때 그 까닭.
   readonly cleanup?: string;
 }
@@ -70,6 +70,15 @@ export function resultOf(ending: Ending): Result {
     addFindings(reviewed, contract.RESULT_MAX_ITEMS - items.length, add);
   }
   return { role: "pr_review", outcome, summary: summaryOf(ending), items, refs: [] };
+}
+
+const COUNTS = new RegExp(`^findings: (\\d+) \\(${SEVERITIES.map((severity) => `${severity} (\\d+)`).join(", ")}\\)$`);
+// 심각도마다의 지적 수. 글이 없거나 영수증의 수와 어긋나면 null이다. 항목의 상한 때문에 실리지 않은 지적이 있어 `finding` 항목을 세지 않는다.
+export function severitiesIn({ items }: Result, { findings, serious }: Receipt): Readonly<Record<Severity, number>> | null {
+  const [total, ...counts] = items.map(({ text }) => COUNTS.exec(text)).find((found) => found !== null)?.slice(1).map(Number) ?? [];
+  const sum = (of: readonly Severity[]) => SEVERITIES.reduce((all, severity, at) => all + (of.includes(severity) ? counts[at]! : 0), 0);
+  if (total !== findings || sum(SEVERITIES) !== findings || sum(SERIOUS) !== serious) return null;
+  return Object.fromEntries(SEVERITIES.map((severity, at) => [severity, counts[at]!])) as Record<Severity, number>;
 }
 
 // 심각한 것부터 싣고, 자리가 모자라면 덜 심각한 것을 뺀 뒤 그 수를 적는다. 전체의 수는 늘 적는다.

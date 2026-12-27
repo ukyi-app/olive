@@ -26,8 +26,9 @@ import { resultCheckTick } from "../../../src/supervisor/dispatch/result-check.t
 import { unreceivedTick } from "../../../src/supervisor/dispatch/unreceived.ts";
 import { createIssuance, type IssuancePorts } from "../../../src/supervisor/runtime/issuance.ts";
 import { createAnswerLines } from "../../../src/supervisor/runtime/answers.ts";
+import { selectAccount } from "../../../src/supervisor/accounts/fixed.ts";
 import { createQueryBook } from "../../../src/supervisor/runtime/query-book.ts";
-import { createSharedClock, type SharedClock } from "../../../src/supervisor/runtime/shared-clock.ts";
+import { createSharedClock, type PeekableClock } from "../../../src/supervisor/runtime/shared-clock.ts";
 import { createStoreProbe } from "../../../src/supervisor/runtime/store-probe.ts";
 import { createWireSink, type WireSinkPorts } from "../../../src/supervisor/runtime/sink.ts";
 import type { ConnectionServer, ConnectionServerOptions, MaterialReload, StartResult } from "../../../src/supervisor/transport/server.ts";
@@ -142,7 +143,7 @@ export function fakeServer(trace: Trace): FakeServer {
 
 // 조립의 생성자를 감싸 넘긴 인자와 만든 객체를 적는다.
 export interface Captured {
-  shared?: SharedClock;
+  shared?: PeekableClock;
   restorer?: { value: Restorer; ledger: Ledger; ports: RestorePorts; clock: () => number; requiredPeers: readonly string[] };
   cycle?: { value: Cycle; deps: CycleDeps };
   queries?: ReturnType<typeof createQueryBook>;
@@ -169,6 +170,7 @@ export interface Captured {
 
 export function capturingMakers(captured: Captured, trace: Trace, over: Partial<SupervisorMakers> = {}): SupervisorMakers {
   return {
+    selectAccount,
     sharedClock: (source) => (captured.shared = createSharedClock(source)),
     restorer: (ledger, ports, clock, requiredPeers) => {
       trace.push("restorer");

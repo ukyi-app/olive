@@ -48,7 +48,7 @@ export interface DiagnosisSettings {
 export type DiagnosisEnv = { readonly ok: true; readonly value: DiagnosisSettings | null } | { readonly ok: false; readonly name: DiagnosisEnvName; readonly problem: "missing" | "invalid" };
 
 // 앞에 0이 붙거나 부호·단위·구분 기호가 든 값은 받지 않는다. 자릿수 상한은 오타 하나로 며칠짜리 기한이 되는 것을 막는다.
-const COUNT = /^[1-9][0-9]{0,8}$/;
+export const COUNT = /^[1-9][0-9]{0,8}$/;
 
 // 함정: 감독이 실제로 지키는 것은 배정 기한, 실행 예산, 요청 한도, 프로필 revision이다. 프로그램의 상한, 출력 토큰, 조회 횟수는 계약 v1에
 // 실행기로 보낼 칸이 없어 진단 프로그램이 자기 값으로 지킨다. 여기서는 서로 어긋난 값을 거르고 기동 기록에 남긴다.

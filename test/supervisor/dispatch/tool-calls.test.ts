@@ -7,6 +7,7 @@ import { INSERT_WAIT_MS } from "../../../src/session/input.ts";
 import { TOOL_WAIT_MS } from "../../../src/session/tools.ts";
 import { createToolCalls, PENDING_CALLS_MAX, RECEIPT_WAIT_MS, type ToolCallNote, type ToolHandler } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { SUPERVISOR_ENV, settingsFromEnv } from "../../../src/main/supervisor.ts";
+import { PUBLICATION_HOLD_MS } from "../../../src/supervisor/frontdoor/publication-tool.ts";
 import { FRONT_REPLY_MARGIN_MS } from "../../../src/supervisor/runtime/boot.ts";
 import { id, NOW, SESSION_EXECUTOR } from "../../ledger/helpers.ts";
 
@@ -211,34 +212,54 @@ test("장부의 지금 세션이 다른 실행이면(바뀐 세션) 처리기를
   expect(seen).toEqual([{ runId: RUN, session: { id: SESSION.sessionId, generation: SESSION.generation }, inputJobId: (next.body as { input_job_id: string }).input_job_id, callId: (next.body as { call_id: string }).call_id }]);
 });
 
-test("처리기는 영수증을 기다리느라 이미 쓴 시간을 받는다. 기다리지 않았으면 0이고, 시각을 읽지 못하면 기다림의 상한이다", async () => {
+test("처리기는 메타를 받은 때부터 이미 쓴 시간을 받는다. 값 틀과 영수증을 기다린 시간이고, 영수증 뒤의 시각을 읽지 못하면 그 기다림의 상한으로 센다", async () => {
   const waited: unknown[] = [];
   const handler: ToolHandler = async (_facts, _args, waitedMs) => (waited.push(waitedMs), { outcome: "ok" });
   const direct = world(handler);
   const args = bytesOf("{}");
   const call = await verifiedCall(args);
   direct.calls.onCall(7, call);
+  direct.clock.now += 9_000;
   direct.calls.onValue(7, { id: (call.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
   await settle();
   const late = world(handler);
-  await held(late);
+  await held(late, 9_000);
   late.clock.now += 12_000;
   for (const done of [...late.receipts.watching]) done();
   await settle();
   const blind = world(handler);
-  await held(blind);
+  await held(blind, 9_000);
   blind.clock.now = Number.NaN;
   for (const done of [...blind.receipts.watching]) done();
   await settle();
-  expect(waited).toEqual([0, 12_000, RECEIPT_WAIT_MS]);
+  expect(waited).toEqual([9_000, 21_000, 9_000 + RECEIPT_WAIT_MS]);
+});
+
+test("처리기는 그 호출이 온 연결이 아직 인정되는지 기다린 뒤에도 물을 수 있다. 끊겼거나 다른 연결로 바뀌었으면 거짓이다", async () => {
+  const seen: boolean[] = [];
+  const w = world(async (_facts, _args, _waitedMs, connected) => {
+    for (const now of [7, null, 9]) {
+      w.wire.recognized.value = now;
+      await settle();
+      seen.push(connected());
+    }
+    return { outcome: "ok" };
+  });
+  const args = bytesOf("{}");
+  const call = await verifiedCall(args);
+  w.calls.onCall(7, call);
+  w.calls.onValue(7, { id: (call.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
+  await w.calls.stop();
+  expect(seen).toEqual([true, false, false]);
 });
 
 // 영수증을 기다리는 호출 하나를 연다.
-async function held(w: ReturnType<typeof world>) {
+async function held(w: ReturnType<typeof world>, valueAfterMs = 0) {
   w.receipts.waiting = true;
   const args = bytesOf("{}");
   const call = await verifiedCall(args);
   w.calls.onCall(7, call);
+  w.clock.now += valueAfterMs;
   w.calls.onValue(7, { id: (call.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
   await settle();
 }
@@ -308,4 +329,7 @@ test("영수증 기다림의 상한은 실행기의 넣기 상한보다 짧지 �
   const frontReplyMs = parsed.settings.timing.restoreStepWaitMs - FRONT_REPLY_MARGIN_MS;
   expect(RECEIPT_WAIT_MS).toBeGreaterThanOrEqual(INSERT_WAIT_MS);
   expect(RECEIPT_WAIT_MS + frontReplyMs).toBeLessThan(TOOL_WAIT_MS);
+  // 게시 도구는 이 상한 안에서만 현관의 답을 기다린다.
+  expect(RECEIPT_WAIT_MS + frontReplyMs).toBeLessThanOrEqual(PUBLICATION_HOLD_MS);
+  expect(PUBLICATION_HOLD_MS).toBeLessThan(TOOL_WAIT_MS);
 });

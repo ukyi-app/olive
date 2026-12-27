@@ -1,6 +1,6 @@
 # 자체 리뷰 역할 프로그램
 
-작성 역할이 만든 변경 묶음 하나를 Codex에 한 번 보이고, 묶음의 지문에 묶인 영수증을 결과로 낸다. 작업자 실행기의 대리가 역할 프로필대로 띄운다. **PR을 만들거나 고치지 않고 GitHub 자격도 받지 않는다.** 감독은 아직 이 역할에 일을 배정하지 않고, 이미지를 쓰는 차트도 없다. **묶음을 컨테이너에 써 두는 쪽도 아직 없다.**
+작성 역할이 만든 변경 묶음 하나를 Codex에 한 번 보이고, 묶음의 지문에 묶인 영수증을 결과로 낸다. 작업자 실행기의 대리가 역할 프로필대로 띄운다. **PR을 만들거나 고치지 않고 GitHub 자격도 받지 않는다.** 감독의 배정은 만들어져 있지만 꺼져 있고(`src/supervisor/runtime/review-assign.md`), 이 이미지를 쓰는 차트의 자리(homelab `platform/olive`)도 꺼져 있다. 묶음은 감독이 내려보내고 대리가 띄우기 전에 파일로 써 둔다(`src/executor/bundle-inbox.md`).
 
 **통과는 `verdict: pass` 와 영수증이 함께 있을 때뿐이다.** `outcome: completed` 는 리뷰가 끝났다는 뜻이고 통과라는 뜻이 아니다. 게시하는 쪽은 영수증을 `readReceipt` 로 묶음과 견준다.
 
@@ -16,7 +16,7 @@
 {"format":"olive-review-request/v1","kind":"self_review","repository":"ukyi-app/homelab-smoke","base_commit":"<40자>","base_tree":"<40자>","bundle_digest":"<64자>","request":"<부탁의 요약>"}
 ```
 
-- **`kind` 는 `self_review` 하나다.** 다른 값은 `kind_unknown` 이다. 남의 PR을 보는 일은 다른 값과 다른 칸으로 더한다.
+- **이 문서의 `kind` 는 `self_review` 다.** 공개 PR을 두 커밋으로 보는 `pull_review` 는 칸도 결과도 다르고 [pull.md](pull.md)에 있다. 그 밖의 값은 `kind_unknown` 이다.
 - **저장소는 작성 역할이 고칠 수 있는 것만 받는다**(`src/author/request.ts` 의 `TARGETS`). 거기에 더하면 리뷰도 그 저장소를 받는다.
 - **`base_commit`, `base_tree`, `bundle_digest` 는 부르는 쪽이 원 요청과 작성 결과에서 아는 값이다.** 묶음에서 읽어 넘기지 않는다.
 - **`request` 는 4,000자까지다.** 다른 회사의 모델로 나가므로 비밀로 보이는 글이 있으면 멈춘다. 이메일 주소도 걸린다.
@@ -72,6 +72,7 @@
 | `env` | `OLIVE_REVIEWER_AUTH=subscription`, `OLIVE_MODEL_RELAY_URL=http://<IP>:<포트>`, `HTTPS_PROXY=http://<호스트>:<포트>` |
 | `credentialEnv` | `OLIVE_REVIEWER_TOKEN` |
 | `stdin` | `brief` |
+| `inputFile` | `bundle`. 없으면 묶음이 내려오지 않아 실행기가 리뷰의 시작 지시를 받지 않는다. 파일의 자리는 정해져 있어 argv에 넣지 않는다 |
 
 - **`/tmp` 에 메모리 볼륨을 붙인다**(`emptyDir` 의 `medium: Memory`). Codex가 도는 동안 자격 파일이 실행 폴더에 있고, 강제로 끝나면 이 프로그램이 지우지 못한다. tmpfs가 아니면 `state_not_memory` 로 멈춘다. 실행 폴더는 미리 만들지 않는다.
 - **자격은 구독 로그인의 access token 하나이고 15분보다 오래 살아야 한다.** 중계가 자격을 바꿔 넣으면 같은 꼴의 가짜를 준다([codex.md](codex.md)의 "자격").

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { REVIEWER_EXIT } from "../../src/main/reviewer.ts";
 import { CODEX_VERSION } from "../../src/reviewer/codex-config.ts";
 import { list, readText, root } from "../files.ts";
+import { CODEX_TEXTS } from "./licenses.ts";
 
 // 자체 리뷰 역할 이미지(images/reviewer/)의 계약. 이미지 안의 파일과 실행은 빌드의 image-check와 run-check가 보고, 여기서는 그 검사가 빠지지 않는지와
 // 빌드가 보지 못하는 것(고정, 최종 단계의 설정, 코드와 문서와의 대조, 레지스트리에 올리지 않는 것)을 본다.
@@ -39,14 +40,14 @@ test("리뷰 이미지: 최종 단계는 검사한 파일을 옮기고 uid 10002
   expect((await stages(FILE)).flatMap(({ lines }) => lines).filter((line) => /^(?:ENV|ARG|EXPOSE|VOLUME)\b/.test(line))).toEqual([]);
 });
 
-test("리뷰 이미지: Codex의 판과 해시는 코드와 codex.md의 것이고, 밖에서 받는 셋을 모두 해시로 대조한다", async () => {
+test("리뷰 이미지: Codex의 판과 해시는 코드와 codex.md의 것이고, 밖에서 받는 것은 해시로 대조하는 압축본 하나이며 라이선스 글은 저장소의 것을 옮긴다", async () => {
   const doc = await readText("src/reviewer/codex.md");
   const [archive, binary] = [/압축본\(`\.tar\.gz`\) sha256: `([0-9a-f]{64})`/, /푼 실행 파일 sha256: `([0-9a-f]{64})`/].map((pattern) => pattern.exec(doc)![1]!);
   const lines = (await stages(FILE)).flatMap((one) => one.lines);
   const added = lines.filter((line) => line.startsWith("ADD "));
   expect(lines.filter((line) => /https?:\/\//.test(line))).toEqual(added);
-  expect(added[0]).toBe(`ADD --checksum=sha256:${archive} https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-x86_64-unknown-linux-musl.tar.gz /codex/codex.tar.gz`);
-  expect(added.slice(1).map((line) => /^ADD --checksum=sha256:[0-9a-f]{64} (\S+) \/codex\/\w+$/.exec(line)?.[1])).toEqual(["LICENSE", "NOTICE"].map((name) => `https://raw.githubusercontent.com/openai/codex/rust-v${CODEX_VERSION}/${name}`));
+  expect(added).toEqual([`ADD --checksum=sha256:${archive} https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-x86_64-unknown-linux-musl.tar.gz /codex/codex.tar.gz`]);
+  expect(await linesOf("image-check")).toContain(`COPY ${CODEX_TEXTS.join(" ")} /codex/`);
   expect(chain((await linesOf("image-check")).at(-1)!)[0]).toBe(`echo "${binary} /rootfs/opt/codex/codex" | sha256sum -c -`);
 });
 

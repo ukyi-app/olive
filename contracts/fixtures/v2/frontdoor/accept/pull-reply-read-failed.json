@@ -1,0 +1,64 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/pull-reply-read-failed",
+  "description": "현관이 GitHub에서 읽지 못했다(오류, 한도, 규칙과 다른 응답). 원인의 글은 싣지 않고, 다시 물어도 된다",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "front-door": "qYk5ybSAafnjR2JU4TmbXUW571yOIJLZrgDOwIJXF0Y"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-0000000000f0": {
+        "action": "pull_lookup",
+        "job": null,
+        "body": {
+          "repository": "example-org/example-app",
+          "number": 42
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "b42dde3fefbfc4596645778b5449521ea2ca4ea12d3fd81242795164373ffd1b",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "pull_reply",
+      "request_id": "00000000-0000-4000-8000-0000000000f9",
+      "nonce": "000000000000000000000000000000f9"
+    },
+    "signature": "LiNkkn1eRKuesnnwE5vFiGi-wyfFavYBP8BuqIsJGTjXIyYChnbr-Rac1lhZO502V84OrRhXytXP7ejF5lrWDg",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-0000000000f0",
+      "repository": "example-org/example-app",
+      "number": 42,
+      "pull": {
+        "state": "unavailable",
+        "reason": "read_failed"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"pull_reply\",\"body_digest\":\"b42dde3fefbfc4596645778b5449521ea2ca4ea12d3fd81242795164373ffd1b\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000f9\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000f9\",\"sender\":\"front-door\"}"
+}
