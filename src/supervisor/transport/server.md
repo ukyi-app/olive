@@ -110,6 +110,7 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 | `deliver` | `(Delivered) => void` | 아래 표. 던지면 그 연결을 `deliver_failed`로 닫고, 같은 출력 묶음에서 그 연결의 남은 `occupancy`·`candidate`·`forward`는 넘기지 않는다(닫힘의 `withdrawn`과 다른 연결의 출력은 넘긴다) |
 | `observe` | `(ServerNote) => void` | 기록. 던져도 무시한다 |
 | `sessionTargets` | `readonly string[]`(선택) | 세션 틀 디코더를 쓸 배포 대상. 아래 "세션 대상 연결" |
+| `artifacts` | `{ targets, take }`(선택) | 결과 조각을 받을 배포 대상과 다 이은 묶음을 받는 쪽. 아래 "작성 대상 연결" |
 | `maxPendingWriteBytes` | 1부터 `Number.MAX_SAFE_INTEGER`까지의 정수(바이트) | `writeFrame`의 대기량 상한. 기본값이 없다(진입점이 넣는다). 범위 밖이거나 빠지면 서버가 `Connections.start`보다 먼저 `bad_settings`로 거절한다. 시작할 때 한 번 읽은 그 값으로 비교한다(뒤에 칸을 바꿔도 적용되지 않는다. 바꾸려면 서버를 다시 시작한다) |
 
 시계를 읽는 자리(던지면 닫히는 것):
@@ -147,6 +148,14 @@ closeConnection(connection: number): { kind: "closed" } | { kind: "not_open" } |
 - **값 틀을 받는 디코더는 세션 대상 연결에만 둔다.** `sessionTargets`에 든 배포 대상의 TLS 신원으로 맺은 연결은 `createSessionFrameDecoder({ credential: false })`(봉투와 값 틀 0x02)를, 그 밖의 연결은 봉투만 받는 디코더를 쓴다. 등록표는 세션 대상에 세션 실행기 행만 받으므로(`registry.ts`, `session` 자리와 작업자 역할을 한 대상에 섞지 않는다) 세션 대상 연결의 주체는 세션 실행기뿐이다. 작업자 연결은 지금처럼 값 틀의 첫 바이트에서 `frame`으로 닫힌다. 자격 틀은 감독 → 실행기로만 가므로 어느 연결에서도 받지 않는다.
 - **받은 값 틀은 판단에 넘기지 않는다.** 값 틀 받는 쪽(`values`)이 있으면 값 틀을 봉투와 같은 줄에 받은 차례대로 세우고, 그 앞 봉투의 판단과 전달(`deliver`)이 끝난 뒤 받는 쪽에 넘긴다. 봉투가 검증을 기다리는 동안 뒤에 온 값 틀이 먼저 넘어가지 않으므로, 받는 쪽은 메타(`session_io`)를 먼저 받고 값을 뒤에 받는다(짝짓기는 받는 쪽, `dispatch/tool-calls.md`). 넘긴 값 바이트는 받는 쪽이 0으로 채우고, 받는 쪽이 던지면 서버가 채운다. 닫힌 연결의 줄에 남은 값도 서버가 채운다. 받는 쪽이 없으면 바로 0으로 채워 버린다(기록 `value_dropped`, 식별자·지문·값 없음). 계약도 짝 없는 값 틀은 0으로 채워 버리라고 한다(`src/contract/session-io.md` "구현이 지킬 것"). 어느 쪽이든 연결은 닫지 않는다.
 - **봉투의 판 고르기는 연결 판단의 일이다.** 머리 `contract`가 세션 입출력 판이면 `connections.ts`가 인사 뒤 세션 실행기 연결에서만 검증해 `session_io`를 낸다. 작업자 연결은 `rejected`(`wrong_direction`), 인사 전은 `out_of_order`로 닫고 둘 다 서명·nonce에 닿지 않는다.
+
+## 작성 대상 연결
+
+- **결과 조각을 받는 디코더는 `artifacts.targets`의 연결에만 둔다.** 그 밖의 연결(진단, 세션 포함)은 결과 조각 틀의 첫 바이트에서 `frame`으로 닫힌다. `artifacts`가 없는 서버는 어느 연결에서도 받지 않는다.
+- **조각은 봉투와 같은 줄에 선다.** 앞 봉투의 판단과 전달이 끝난 뒤 조각을 잇고, 뒤 봉투는 그 뒤에 판단한다. 그래서 바이트 뒤에 실은 결과가 처리될 때 바이트는 이미 보관됐거나 거절됐다.
+- **인정된 연결의 조각만 잇는다.** 인사 전이나 복원기가 바뀐 뒤의 조각은 버린다(`artifact_not_recognized`). 다 이은 묶음은 연결의 주체와 함께 `take`에 넘긴다.
+- **조각이 어긋나도 연결을 닫지 않는다.** 그 묶음만 버리고 기록 `artifact_rejected`에 까닭을 남긴다(`src/transport/artifact.ts`의 `ARTIFACT_REJECT_REASONS`). 위치 0부터 다시 오면 새로 잇는다. 틀의 꼴이 틀리면 다른 틀처럼 연결을 닫는다.
+- **연결 하나가 쥐는 바이트:** 줄에 선 조각은 `QUEUED_PIECES_MAX_BYTES`까지이고 넘는 조각은 버린다(`artifact_backlog`). 여기에 잇는 중인 묶음 하나가 더해진다.
 
 ## 정한 것
 

@@ -151,7 +151,7 @@ function slotFrom(domainAndId: string): string {
 const refOf = (slot: string) => `results/${slot}`;
 const keyOf = (slot: string) => `${KEY_PREFIX}${slot}`;
 // 소유자는 원래 값 대신 이 값으로 둔다. 백엔드 사본만으로 어느 요청의 결과인지 바로 읽히지 않게 한다.
-const ownerTagOf = (owner: string) => sha256Text(`olive/result-store/v1/owner\u0000${owner}`);
+export const ownerTagOf = (owner: string) => sha256Text(`olive/result-store/v1/owner\u0000${owner}`);
 
 // ---- 기록의 바이트 ----
 

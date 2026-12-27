@@ -143,7 +143,7 @@ const ledgerRefused = (refusal: LedgerRefusal): AdminReply => ({ kind: "refused"
 
 describe("말의 꼴", () => {
   test("명령 표는 자리 풀기 여섯을 더하고, 칸 이름은 장부 연산의 입력 이름이며, 장부의 거절 이름·실행 상태와 같은 목록을 쓴다", () => {
-    expect(ADMIN_COMMANDS).toEqual(["status", "test-job", "holds", "close-unconfirmed", "abandon-result", "close-store-reset", "release-hold", "waive-finalize"]);
+    expect(ADMIN_COMMANDS).toEqual(["status", "test-job", "holds", "close-unconfirmed", "abandon-result", "close-store-reset", "release-hold", "waive-finalize", "accounts", "account-status", "account-use", "account-auto", "account-unlock", "account-resume"]);
     expect(RELEASE_FIELDS).toEqual({
       "close-unconfirmed": ["runId", "fromState", "podName", "podStartedAt"],
       "abandon-result": ["runId", "reason", "stopReceiptId"],

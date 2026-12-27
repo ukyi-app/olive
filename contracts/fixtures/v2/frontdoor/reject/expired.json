@@ -12,7 +12,7 @@
     "reason": "expired"
   },
   "keys": {
-    "front-door": "YjewtIfzfWngv75J9TBvD28UYuMfborkaVww0s4FNJI"
+    "front-door": "8Wd5tcv93W0wQG8mwAP1HFy908HS__3hxbQ3fj2HkM0"
   },
   "context": {
     "now": 1795046400000,
@@ -43,7 +43,7 @@
       "request_id": "00000000-0000-4000-8000-000000000010",
       "nonce": "00000000000000000000000000000001"
     },
-    "signature": "5nkzLJnJ0ViKrIPa0vCjwkzBmu59Edqd0Be0shPuNHwAJxMlSMoM9VvYbkRcpM3tViPl8vSKOzRc72BeREkQBg",
+    "signature": "6ntPqdgix8HrqWXEOjWx7ogOiIccjo-VmWEVlQSqkst2Qa-CgauzxIr8qGxcO9ae_AuEy1l0Wh4gRnBYn9MiAw",
     "body": {
       "policy_revision": "policy-7"
     }

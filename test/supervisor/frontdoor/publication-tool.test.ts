@@ -1,0 +1,377 @@
+// 게시 도구(publication-tool.ts)와 그 판정(publication-judge.ts). 장부는 실제 장부이고 현관 링크와 보관소는 대역이다. 결과는 두 역할의 코드(resultOf)로
+// 만들어 비밀 검사(releaseResult)를 지난 것이고, 묶음은 제품의 짓기를 쓰지 않고 바이트를 직접 짓는다: 짓는 쪽이 거절하는 묶음도 읽는 쪽에 와야 한다.
+import { expect, test } from "bun:test";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { COMMANDS } from "../../../src/author/commands.ts";
+import { gitBlobSha, gitTreeSha } from "../../../src/author/git-object.ts";
+import { protectedPaths } from "../../../src/author/paths.ts";
+import { HOMELAB_SMOKE, readRequest, requestText, TARGET_NAMES, TARGETS } from "../../../src/author/request.ts";
+import { resultOf as authorResult } from "../../../src/author/result.ts";
+import { canonicalJson, type Result } from "../../../src/contract/v1/index.ts";
+import { FRONTDOOR_CONTRACT, type JobStatus } from "../../../src/contract/v2/index.ts";
+import type { Ledger } from "../../../src/ledger/index.ts";
+import { RULES_REVISION } from "../../../src/reviewer/instructions.ts";
+import { type Ending as ReviewEnding, resultOf as reviewResult } from "../../../src/reviewer/result.ts";
+import type { Receipt } from "../../../src/reviewer/review.ts";
+import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
+import { REPOSITORY_PROTECTED } from "../../../src/supervisor/frontdoor/publication-judge.ts";
+import { createPublicationTool, PUBLICATION_HOLD_MS, type PublicationAnswer, type PublicationRefusal, type PublicationWork } from "../../../src/supervisor/frontdoor/publication-tool.ts";
+import { releaseResult } from "../../../src/supervisor/scheduler/result-release.ts";
+import { resultBody } from "../../../src/supervisor/scheduler/result-store.ts";
+import { ARTIFACT_MAX_BYTES, artifactRef, sha256Hex } from "../../../src/transport/artifact.ts";
+import { readText } from "../../files.ts";
+import { digest, id, must, NOW, open, startedWorker, tempPath } from "../../ledger/helpers.ts";
+import * as plants from "../../secret-scan/plants.ts";
+
+const COMMIT = "c".repeat(40);
+const leaf = (path: string, text: string) => ({ path, mode: "100644" as const, blob: gitBlobSha(Buffer.from(text)) });
+const BASE = [leaf("README.md", "hello\n")];
+const BASE_TREE = gitTreeSha(BASE);
+
+interface Made {
+  readonly bytes: Uint8Array;
+  readonly result_tree: string;
+}
+function bundleOf({ title = "fix: 인사말을 고친다", body = "왜 고치는지\n", path = "README.md", text = "hello 2\n" } = {}): Made {
+  const file = leaf(path, text);
+  const result_tree = gitTreeSha([...BASE.filter((old) => old.path !== path), file]);
+  const entries = [{ change: path === "README.md" ? "modified" : "added", ...file, size: Buffer.byteLength(text) }];
+  const head = Buffer.from(canonicalJson({ format: "olive-change-bundle/v1", repository: HOMELAB_SMOKE, base_commit: COMMIT, base_tree: BASE_TREE, result_tree, title, body, entries }));
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(head.length);
+  return { bytes: new Uint8Array(Buffer.concat([length, head, Buffer.from(text)])), result_tree };
+}
+const GOOD = bundleOf();
+const OTHER = bundleOf({ text: "hello 3\n" });
+
+const released = (result: Result): Result => {
+  const read = releaseResult(resultBody(result));
+  if (read.status !== "ok") throw new Error(read.status);
+  return read.result;
+};
+const bound = ({ bytes, result_tree }: Made) => ({ bundle_digest: sha256Hex(bytes), repository: HOMELAB_SMOKE, base_commit: COMMIT, result_tree });
+function authorOf(made: Made, { over = {}, receipt = true }: { over?: object; receipt?: boolean } = {}): Result {
+  const value = {
+    format: "olive-verification-receipt/v1", ...bound(made), command_id: "smoke-test", commands_revision: COMMANDS.revision, tool_digest: COMMANDS.find(HOMELAB_SMOKE, "smoke-test")!.toolchain.sha256,
+    outcome: "passed", exit_code: 0, log_digest: "b".repeat(64), log_bytes: 7, verified_at: NOW, ...over,
+  };
+  const result = authorResult({ outcome: "completed", stage: "output", reason: null, ...(receipt ? { receipt: Buffer.from(canonicalJson(value)) } : {}) }, []);
+  return released({ ...result, refs: [artifactRef({ digest: sha256Hex(made.bytes), length: Math.min(made.bytes.length, ARTIFACT_MAX_BYTES) })] });
+}
+// 판과 모델은 잰 리뷰어의 값을 글로 적는다. 제품의 상수를 가져오면 그 상수가 바뀔 때 시험도 따라 바뀐다.
+function reviewOf(made: Made, over: Partial<Receipt> = {}, outcome: Result["outcome"] = "completed"): Result {
+  const receipt: Receipt = {
+    format: "olive-review-receipt/v1", ...bound(made), material_digest: "a".repeat(64), rules_revision: RULES_REVISION, tool: "codex", tool_version: "0.180.0", model: "gpt-6.3-astra",
+    verdict: "pass", findings: 0, serious: 0, omitted: 0, reviewed_at: NOW, ...over,
+  };
+  const ending: ReviewEnding = { outcome, stage: "review", reason: receipt.verdict === "pass" ? null : receipt.verdict, reviewed: { receipt, bytes: new Uint8Array(Buffer.from(canonicalJson(receipt))), findings: [], paths: ["README.md"] } };
+  return released(reviewResult(ending));
+}
+const requestOf = (over: object = {}) => readRequest(new TextEncoder().encode(requestText({ repository: "ukyi-app/homelab-smoke", base_commit: COMMIT, base_tree: BASE_TREE, request: "인사말을 고친다", ...over })!));
+
+const PENDING: JobStatus = { state: "pending" };
+const POSTED: JobStatus = { state: "confirmed", result: { outcome: "posted", pr_number: 17 } };
+const SESSION = { id: "session-a", generation: 3 };
+// 운영의 링크가 답 하나를 기다리는 시간. 실제 설정과의 관계는 dispatch/tool-calls.test.ts가 본다.
+const REPLY_WAIT_MS = 25_000;
+// 이 도구가 거절하는 길에서 불러도 되는 장부 함수. 나머지는 쓰기로 본다.
+const READS = ["frontDoorInputSource", "publications", "frontDoorSentOutput", "frontDoorSentJob", "runEpoch"];
+
+function world() {
+  const time = { at: NOW, mono: 5_000 };
+  const real = open(tempPath(), { clock: () => time.at });
+  const { runId } = startedWorker(real);
+  const owner = id();
+  const source = { ref: `source-store/${id()}`, digest: digest("원문"), expiresAt: NOW + 3_600_000 };
+  must(real.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest("입력"), stopGeneration: 0, source: "admin", sourceRef: source, now: NOW }));
+  const calls: string[] = [];
+  // 끼워 넣는 것: unread는 읽지 못하는 장부 함수, written은 후보를 장부에 적은 직후에 부른다.
+  const hooks = { unread: "", written: () => {}, read: () => {} };
+  const ledger = new Proxy(real, {
+    get(target, name) {
+      const value = Reflect.get(target, name, target);
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        calls.push(String(name));
+        if (name === hooks.unread) return { known: false, reason: "io_error" };
+        const result = value.apply(target, args);
+        if (name === "recordFrontDoorOutput") hooks.written();
+        return result;
+      };
+    },
+  }) as Ledger;
+  const key = generateKeyPairSync("ed25519").privateKey;
+  const sent: { job_id: string; candidate_digest: string }[] = [];
+  const asked: string[] = [];
+  const deadlines: (number | undefined)[] = [];
+  const front = { send: (): JobStatus | null => PENDING, lookup: (): JobStatus | null => PENDING };
+  const reply = (status: JobStatus | null) => (status === null ? { answered: false, cause: "timeout" } : { answered: true, status });
+  const link = {
+    async sendOutput(job: { action: string; request_digest: string }, body: { job_id: string; candidate_digest: string }, options?: { closesAt?: number }) {
+      // 계약이 받지 않는 본문이면 여기서 던진다.
+      const { header } = FRONTDOOR_CONTRACT.seal({ sender: "supervisor", recipient: "front-door", action: job.action, request_id: id(), issued_at: NOW, nonce: randomBytes(16).toString("hex"), body }, key);
+      expect(header.body_digest).toBe(job.request_digest);
+      sent.push(body);
+      deadlines.push(options?.closesAt);
+      return reply(front.send());
+    },
+    async lookupJob(job: { job_id: string }) {
+      asked.push(job.job_id);
+      return reply(front.lookup());
+    },
+  } as unknown as FrontDoorLink;
+  const ref = id();
+  const state = {
+    stopped: false,
+    stopGeneration: 0,
+    processing: owner,
+    work: { ref, owner, runId, request: requestOf(), author: authorOf(GOOD), review: reviewOf(GOOD) } as PublicationWork | null,
+    stored: { status: "ok", bytes: GOOD.bytes } as { status: "ok"; bytes: Uint8Array } | { status: "missing" | "unknown" },
+  };
+  const tool = createPublicationTool({
+    session: {
+      context: () => ({ known: true, value: { session: SESSION, inputJobId: owner, callId: id() } }),
+      liveSession: () => ({ known: true, value: SESSION }),
+      processingInput: () => ({ known: true, value: state.processing }),
+    },
+    stop: () => ({ known: true, stopped: state.stopped }),
+    work: () => ({ known: true, value: state.work }),
+    artifacts: { read: () => (hooks.read(), state.stored) },
+    replyWaitMs: REPLY_WAIT_MS,
+    monoNow: () => time.mono,
+    outputs: { ledger, gate: { intakeOpen: () => true, stopGeneration: () => state.stopGeneration }, current: () => link, now: () => time.at, random: { bytes: (n) => new Uint8Array(randomBytes(n)) } },
+  });
+  const change = (over: Partial<PublicationWork>) => void (state.work = { ...state.work!, ...over });
+  const publications = () => {
+    const read = real.publications();
+    if (!read.known) throw new Error(read.reason);
+    return read.value;
+  };
+  // 현관의 게시 알림. PR 번호는 싣지 않는다.
+  const notify = (outcome: "posted" | "not_posted") =>
+    must(real.applyFrontDoorPublication({ sender: "front-door", jobId: id(), requestDigest: digest(id()), publicationJobId: sent[0]!.job_id, candidateDigest: sent[0]!.candidate_digest, seq: 1, state: outcome, now: time.at }));
+  return { real, runId, owner, ref, source, time, hooks, calls, sent, asked, deadlines, front, state, change, publications, notify, call: (args: unknown = { ref }, waitedMs?: number) => tool.call({}, args, waitedMs) };
+}
+type World = ReturnType<typeof world>;
+const useBundle = (w: World, made: Made) => {
+  w.change({ author: authorOf(made), review: reviewOf(made) });
+  w.state.stored = { status: "ok", bytes: made.bytes };
+};
+const refused = (reason: PublicationRefusal, detail: string | null = null, field: string | null = null): PublicationAnswer => ({ outcome: "refused", tool: "request_publication", reason, field, detail });
+const UNKNOWN: PublicationAnswer = { outcome: "unknown", tool: "request_publication" };
+function untouched(w: World) {
+  expect(w.calls.filter((name) => !READS.includes(name))).toEqual([]);
+  expect([w.sent, w.asked, w.publications()]).toEqual([[], [], []]);
+}
+
+test("두 영수증이 보관한 묶음의 것이면 그 묶음의 지문을 PR 후보로 한 번 낸다", async () => {
+  const w = world();
+  const answer = await w.call();
+  expect(w.sent).toEqual([{ kind: "pull_request", candidate_digest: sha256Hex(GOOD.bytes), run_id: w.runId, input_job_id: w.owner, job_id: expect.any(String), stop_generation: 0, execution_generation: 1 } as never]);
+  expect(answer).toEqual({ outcome: "ok", tool: "request_publication", job_id: w.sent[0]!.job_id, delivery: "pending" });
+  expect(w.calls.filter((name) => !READS.includes(name))).toEqual(["recordFrontDoorOutput"]);
+});
+
+test("하나라도 어긋나면 까닭을 답하고 장부 쓰기와 송신이 0번이다", async () => {
+  const cases: [string, (w: World) => void, PublicationAnswer][] = [
+    ["검증 영수증이 없음", (w) => w.change({ author: authorOf(GOOD, { receipt: false }) }), refused("verification_rejected", "receipt_missing")],
+    ["리뷰 실행이 없음", (w) => w.change({ review: null }), refused("review_missing")],
+    ["리뷰하지 못한 실행", (w) => w.change({ review: released(reviewResult({ outcome: "failed", stage: "reviewer", reason: "timed_out" })) }), refused("review_missing", "receipt")],
+    ["다른 역할이 낸 리뷰 영수증", (w) => w.change({ review: { ...reviewOf(GOOD), role: "code_author" } }), refused("review_missing", "role")],
+    ["검증 영수증이 다른 묶음의 것", (w) => w.change({ author: authorOf(GOOD, { over: bound(OTHER) }) }), refused("verification_rejected", "other_bundle")],
+    ["리뷰 영수증이 다른 묶음의 것", (w) => w.change({ review: reviewOf(OTHER) }), refused("review_rejected", "other_bundle")],
+    ["막는 저장소", (w) => w.change({ request: requestOf({ repository: "ukyi-app/olive" }) }), refused("repository_not_allowed")],
+    ["읽을 수 없는 부탁", (w) => w.change({ request: null }), refused("request_unreadable")],
+    ["배정 때와 다른 기준 커밋", (w) => w.change({ request: requestOf({ base_commit: "d".repeat(40) }) }), refused("other_base")],
+    ["배정 때와 다른 기준 트리", (w) => w.change({ request: requestOf({ base_tree: "d".repeat(40) }) }), refused("other_base")],
+    ["보호 경로", (w) => useBundle(w, bundleOf({ path: ".github/workflows/x.yaml" })), refused("protected_path", ".github")],
+    ["검증 실패", (w) => w.change({ author: authorOf(GOOD, { over: { outcome: "failed", exit_code: 1 } }) }), refused("verification_rejected", "receipt_not_passed")],
+    ["변경을 내지 않은 작성 실행", (w) => w.change({ author: released(authorResult({ outcome: "completed", stage: "collect", reason: "no_changes" }, [])) }), refused("not_changed", "no_changes")],
+    ["지적이 0개인 cannot_review", (w) => w.change({ review: reviewOf(GOOD, { verdict: "cannot_review" }, "failed") }), refused("cannot_review")],
+    ["고칠 것이 있다는 리뷰", (w) => w.change({ review: reviewOf(GOOD, { verdict: "changes_requested", findings: 1 }) }), refused("changes_requested")],
+    ["통과라면서 끝내지 못한 리뷰", (w) => w.change({ review: reviewOf(GOOD, {}, "failed") }), refused("review_rejected", "outcome")],
+    ["다른 판의 리뷰어", (w) => w.change({ review: reviewOf(GOOD, { tool_version: "0.180.1" }) }), refused("reviewer_not_accepted")],
+    ["다른 모델의 리뷰어", (w) => w.change({ review: reviewOf(GOOD, { model: "gpt-6.3-mini" }) }), refused("reviewer_not_accepted")],
+    ["상한 초과", (w) => useBundle(w, bundleOf({ text: "a".repeat(1024 * 1024) })), refused("too_large")],
+    ["비밀이 든 제목", (w) => useBundle(w, bundleOf({ title: `fix: ${plants.GITHUB_TOKEN}` })), refused("secret_in_text", "title")],
+    ["비밀이 든 본문", (w) => useBundle(w, bundleOf({ body: `토큰은 ${plants.MODEL_KEY}\n` })), refused("secret_in_text", "body")],
+    ["봇이 막을 본문", (w) => useBundle(w, bundleOf({ body: "파드 주소는 10.0.12.34 이다\n" })), refused("not_public", "body")],
+    ["비밀이 든 새 파일 이름", (w) => useBundle(w, bundleOf({ path: `docs/${plants.GITHUB_TOKEN}.md` })), refused("secret_in_text", "path")],
+    ["보관소에서 묶음이 사라짐", (w) => void (w.state.stored = { status: "missing" }), refused("bundle_lost")],
+    ["보관소를 읽지 못함", (w) => void (w.state.stored = { status: "unknown" }), UNKNOWN],
+    ["아직 끝나지 않은 작업", (w) => w.change({ author: null }), refused("result_not_ready")],
+    ["다른 입력이 맡긴 작업", (w) => w.change({ owner: id() }), refused("not_found")],
+    ["없는 작업", (w) => void (w.state.work = null), refused("not_found")],
+    ["정지", (w) => void (w.state.stopped = true), refused("stopped")],
+    ["처리 중이 아닌 입력의 호출", (w) => void (w.state.processing = id()), refused("not_own_input")],
+    ["취소된 입력", (w) => void must(w.real.cancelInput(w.owner, NOW)), refused("input_closed")],
+  ];
+  for (const [label, prepare, expected] of cases) {
+    const w = world();
+    prepare(w);
+    expect([label, await w.call()]).toEqual([label, expected]);
+    untouched(w);
+  }
+});
+
+test("모델이 준 승인과 영수증은 읽지 않고 거절한다. 인자는 작업의 참조 하나다", async () => {
+  const w = world();
+  for (const field of ["approved", "receipt", "bundle_digest", "repository", "title"]) expect(await w.call({ ref: w.ref, [field]: "pass" })).toEqual(refused("unknown_field", null, field));
+  for (const ref of [undefined, 7, "", w.ref.toUpperCase()]) expect(await w.call({ ref })).toEqual(refused("malformed_argument", null, "ref"));
+  expect(await w.call(w.ref)).toEqual(refused("malformed_argument"));
+  expect(w.calls).toEqual([]);
+  untouched(w);
+});
+
+test("같은 작업을 다시 부르거나 함께 불러도 후보는 하나이고, 확정된 뒤에는 장부의 결과를 답한다", async () => {
+  const w = world();
+  const [first, second] = await Promise.all([w.call(), w.call()]);
+  expect(second).toEqual(first);
+  w.front.lookup = () => POSTED;
+  const posted: PublicationAnswer = { outcome: "ok", tool: "request_publication", job_id: w.sent[0]!.job_id, delivery: "posted", pr_number: 17 };
+  expect(await w.call()).toEqual(posted);
+  const questions = w.asked.length;
+  // 게시한 뒤에는 묶음이 보관소에서 지워진다.
+  w.state.stored = { status: "missing" };
+  expect(await w.call()).toEqual(posted);
+  expect([w.sent.length, w.publications().length, w.asked.length]).toEqual([1, 1, questions]);
+
+  const no = world();
+  no.front.send = () => ({ state: "confirmed", result: { outcome: "not_posted" } });
+  for (let round = 0; round < 2; round++) expect(await no.call()).toEqual(refused("front_door_refused"));
+  expect([no.sent.length, no.asked.length]).toEqual([1, 0]);
+});
+
+// 낸 뒤 현관의 답을 모두 잃었고, 이제 현관은 그 후보를 모른다고 답한다.
+const lost = async () => {
+  const w = world();
+  w.front.send = () => null;
+  w.front.lookup = () => null;
+  expect(await w.call()).toEqual(UNKNOWN);
+  w.front.lookup = () => ({ state: "unknown" });
+  w.front.send = () => PENDING;
+  return w;
+};
+
+test("현관이 후보를 모르면 근거를 다시 읽어 견준 뒤 같은 후보를 다시 싣는다. 그 사이 어긋났으면 싣지 않는다", async () => {
+  const w = await lost();
+  expect(await w.call()).toMatchObject({ outcome: "ok", job_id: w.sent[0]!.job_id });
+  expect(w.sent[1]).toEqual(w.sent[0]!);
+  expect(w.publications()).toHaveLength(1);
+
+  const cases: [(w: World) => void, PublicationAnswer][] = [
+    [(w) => void (w.state.stored = { status: "missing" }), refused("bundle_lost")],
+    [(w) => w.change({ review: null }), refused("review_missing")],
+    [(w) => void (w.state.stopGeneration = 1), refused("generation_changed")],
+    [(w) => void (w.front.lookup = () => ((w.state.stopped = true), { state: "unknown" })), refused("stopped")],
+  ];
+  for (const [prepare, expected] of cases) {
+    const w = await lost();
+    prepare(w);
+    expect(await w.call()).toEqual(expected);
+    expect([w.sent.length, w.publications().length]).toEqual([1, 1]);
+  }
+});
+
+test("판정하는 사이 입력이 만료되면 처음 내기도 다시 싣기도 하지 않는다. 만료 1ms 전이면 내고, 그 만료를 싣기의 기한으로 넘긴다", async () => {
+  const w = world();
+  w.hooks.read = () => void (w.time.at = w.source.expiresAt);
+  expect(await w.call()).toEqual(refused("input_closed"));
+  untouched(w);
+
+  const early = world();
+  early.hooks.read = () => void (early.time.at = early.source.expiresAt - 1);
+  expect(await early.call()).toMatchObject({ outcome: "ok", delivery: "pending" });
+  expect(early.deadlines).toEqual([early.source.expiresAt]);
+
+  const again = await lost();
+  again.hooks.read = () => void (again.time.at = again.source.expiresAt);
+  expect(await again.call()).toEqual(refused("input_closed"));
+  expect(again.sent).toHaveLength(1);
+
+  // 장부에 적는 동안 만료됐다. 줄은 남지만 싣지 않는다.
+  const slow = world();
+  slow.hooks.written = () => void (slow.time.at = slow.source.expiresAt);
+  expect(await slow.call()).toEqual(refused("input_closed"));
+  expect([slow.sent, slow.asked, slow.publications().length]).toEqual([[], [], 1]);
+});
+
+test("올렸다는 알림이 번호보다 먼저 오면 같은 작업을 물어 번호를 채운다. 묻지 못해도 다시 싣지 않는다", async () => {
+  const w = world();
+  await w.call();
+  w.notify("posted");
+  for (const answer of [null, { state: "unknown" }, PENDING] as const) {
+    w.front.lookup = () => answer;
+    expect(await w.call()).toEqual(UNKNOWN);
+  }
+  w.front.lookup = () => POSTED;
+  const posted: PublicationAnswer = { outcome: "ok", tool: "request_publication", job_id: w.sent[0]!.job_id, delivery: "posted", pr_number: 17 };
+  for (let round = 0; round < 2; round++) expect(await w.call()).toEqual(posted);
+  expect(w.asked).toEqual(Array(4).fill(w.sent[0]!.job_id));
+  expect(w.sent).toHaveLength(1);
+});
+
+test("묻는 동안 확정된 거절은 늦게 온 답보다 앞서고, 그 후보를 다시 싣지 않는다", async () => {
+  for (const late of [PENDING, { state: "unknown" }, null] as const) {
+    const w = await lost();
+    w.front.lookup = () => (w.notify("not_posted"), late);
+    expect(await w.call()).toEqual(refused("front_door_refused"));
+    expect(w.sent).toHaveLength(1);
+  }
+
+  const both = await lost();
+  const answers: JobStatus[] = [{ state: "confirmed", result: { outcome: "not_posted" } }, { state: "unknown" }];
+  both.front.lookup = () => answers.shift()!;
+  expect(await Promise.all([both.call(), both.call()])).toEqual([refused("front_door_refused"), refused("front_door_refused")]);
+  expect(both.sent).toHaveLength(1);
+
+  // 내는 동안 온 거절도 같다.
+  const first = world();
+  first.front.send = () => (first.notify("not_posted"), PENDING);
+  expect(await first.call()).toEqual(refused("front_door_refused"));
+
+  // 확정됐는지 읽지 못하면 싣지 않는다.
+  const blind = await lost();
+  blind.front.lookup = () => ((blind.hooks.unread = "publications"), { state: "unknown" });
+  expect(await blind.call()).toEqual(UNKNOWN);
+  expect(blind.sent).toHaveLength(1);
+});
+
+test("현관의 답을 끝까지 기다릴 시간이 없으면 시작하지 않고 unknown으로 답한다. 다음 호출이 잇는다", async () => {
+  const waits = (w: World, sendMs: number, lookupMs: number, found: JobStatus | null) => {
+    w.front.send = () => ((w.time.mono += sendMs), null);
+    w.front.lookup = () => ((w.time.mono += lookupMs), found);
+  };
+  // [이미 쓴 시간, 싣기, 묻기]. 답을 모두 잃는다.
+  for (const [waited, sent, asked] of [[0, 1, 1], [6_001, 1, 0], [31_000, 1, 0], [31_001, 0, 0]] as const) {
+    const w = world();
+    const from = w.time.mono;
+    waits(w, REPLY_WAIT_MS, REPLY_WAIT_MS, null);
+    expect(await w.call(undefined, waited)).toEqual(UNKNOWN);
+    expect([waited, w.sent.length, w.asked.length, w.publications().length]).toEqual([waited, sent, asked, sent]);
+    expect(waited + w.time.mono - from).toBeLessThanOrEqual(PUBLICATION_HOLD_MS);
+  }
+  // 앞 호출이 싣고 한 번 물었다. 늦게 온 "모른다" 뒤의 다시 싣기.
+  for (const [waited, sent, asked] of [[0, 2, 2], [8_000, 1, 2], [31_001, 1, 1]] as const) {
+    const w = await lost();
+    const from = w.time.mono;
+    waits(w, REPLY_WAIT_MS, 24_000, { state: "unknown" });
+    expect(await w.call(undefined, waited)).toEqual(UNKNOWN);
+    expect([waited, w.sent.length, w.asked.length]).toEqual([waited, sent, asked]);
+    expect(waited + w.time.mono - from).toBeLessThanOrEqual(PUBLICATION_HOLD_MS);
+  }
+  const broken = world();
+  broken.time.mono = Number.NaN;
+  expect(await broken.call()).toEqual(UNKNOWN);
+  untouched(broken);
+});
+
+test("저장소마다 더한 보호 경로의 판정은 봇과 같다", async () => {
+  // homelab-bot의 isProtectedPath(path, 저장소)를 돌려 얻은 값이다. 손으로 고치지 않는다(publication-tool.md).
+  const bot = JSON.parse(await readText("test/supervisor/frontdoor/fixtures/bot-protected.json")) as Record<string, { path: string; protected: boolean }[]>;
+  expect(Object.keys(bot).sort()).toEqual(TARGET_NAMES.map((name) => TARGETS[name].repository as string).sort());
+  for (const name of TARGET_NAMES) {
+    const isProtected = protectedPaths(REPOSITORY_PROTECTED[name])!;
+    for (const { path, protected: expected } of bot[TARGETS[name].repository]!) expect([name, path, isProtected(path)]).toEqual([name, path, expected]);
+  }
+});

@@ -1,0 +1,85 @@
+# 작성 역할 컨테이너의 이미지. Debian(glibc) 위에 역할 프로그램, 샌드박스 도구, 검증 명령의 Bun을 둔다.
+# 빌드 문맥은 저장소 뿌리다: podman build -f images/author/Containerfile .
+# - amd64 단일 빌드. 실행기의 대리(olive-agent)와 Claude Code의 linux-x64 배포본이 glibc 로더를 쓴다.
+# - Claude Code 배포본은 이 이미지에 없다. /opt/claude는 root 소유 0755의 빈 폴더(붙일 자리)이고, 차트의 init이 판·크기·sha256으로 대조한
+#   배포본을 읽기 전용으로 붙인다.
+# - 비root uid·gid 10002. 이 uid가 쓸 수 있는 곳은 이미지에 없고 setuid·setgid 파일도 없다. 파드가 /tmp와 /work에 emptyDir을 붙인다.
+#   /work가 따로인 까닭: Claude Code가 /tmp를 샌드박스 명령에게 쓰기로 열어 주므로 거기는 막아 두고, 막은 폴더 아래에서는 작업하지 못한다.
+# - 관리 설정(/etc/claude-code)이 없어야 한다. 그 안의 훅은 샌드박스 밖에서 돈다.
+# - 환경 변수를 하나도 두지 않는다. 대리는 BUN_*·LD_*·NODE_CHANNEL_FD가 있는 컨테이너에서 뜨기를 거절한다. 기반 이미지의 ENV는 지울 수 없어
+#   파일만 scratch로 옮긴다.
+# - 기본 명령은 인자 없는 역할 프로그램이라 설정 오류로 끝난다. 파드는 대리를 띄우고, 대리가 역할 프로필대로 이 프로그램을 띄운다.
+# FROM은 Dockerfile의 것과 같은 판과 digest다. Renovate가 함께 올린다. 단 /opt/verifier의 Bun은 대상 저장소의 판이라 src/author/commands.ts의 표와
+# 함께만 올린다: 두 판이 갈리면 아래의 해시 대조에서 빌드가 멈춘다.
+
+FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS base-files
+
+# autoload를 끄는 까닭: 컴파일 파일은 기본으로 실행 폴더의 .env와 bunfig.toml(preload 포함)을 읽는데, 이 프로그램은 역할 uid가 쓰는 폴더에서 뜬다.
+FROM base-files AS author-build
+WORKDIR /app
+COPY .bun-version ./
+COPY src ./src
+RUN expected="$(cat .bun-version)" && test -n "$expected" \
+  && version="$(bun --version)" && test "$version" = "$expected" \
+  && bun build --compile --target=bun-linux-x64 --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+    src/main/author.ts --outfile /out/olive-author
+
+# 최종 이미지의 파일을 /rootfs에 짜고 그대로 검사한다. 최종 단계가 이 단계와 run-check에서 복사하므로 검사가 실패하면 이미지가 나오지 않는다.
+# 검사는 RUN마다 && 사슬 하나다. ;로 끊기면 앞 검사의 실패가 묻힌다.
+# 샌드박스 도구는 Debian 안정판의 패키지다. 날짜로 고정한 보관소의 파일을 해시로 대조해 받는다. 미러에서는 새 수정판이 나오면 옛 판이 빠져
+# 빌드가 멈춘다. 자리는 /usr/bin이어야 한다: 작성 실행과 검증이 그 자리만 본다.
+FROM base-files AS image-check
+ADD --checksum=sha256:70aca4fa8daeacb677ec00e8063eb586f08ae3d94b1f11e684370b5524c43431 https://snapshot.debian.org/archive/debian/20261220T000000Z/pool/main/b/bubblewrap/bubblewrap_0.12.0-1~deb13u1_amd64.deb /debs/bubblewrap.deb
+ADD --checksum=sha256:c87c1e6eccc6d5828138dda794d28a7f283fe4e4010074fffbe4dc8354eef08d https://snapshot.debian.org/archive/debian/20261220T000000Z/pool/main/s/socat/socat_1.8.0.3-1+deb13u1_amd64.deb /debs/socat.deb
+ADD --checksum=sha256:cde12afa15d6b1556c5e0564d22edf3b99e6b8fa94c59ccd8b8eebbb62dc19ec https://snapshot.debian.org/archive/debian/20261220T000000Z/pool/main/t/tcp-wrappers/libwrap0_7.6.q-36_amd64.deb /debs/libwrap0.deb
+ADD --checksum=sha256:3e35662fd5c46add561703e54031a1d8ad9df45811927689f0a51122b13be722 https://snapshot.debian.org/archive/debian/20261220T000000Z/pool/main/g/git/git_2.47.3-0+deb13u1_amd64.deb /debs/git.deb
+COPY --from=base-files / /rootfs/
+COPY --from=author-build --chmod=0555 /out/olive-author /rootfs/opt/olive/olive-author
+# 패키지에서 쓰는 파일만 옮긴다. git은 실행 파일 하나다: 원격 도우미와 perl 스크립트는 필요 없다.
+RUN mkdir /pkg \
+  && for name in bubblewrap socat libwrap0 git; do dpkg-deb -x "/debs/$name.deb" "/pkg/$name" || exit 1; done \
+  && install -m 0755 /pkg/bubblewrap/usr/bin/bwrap /pkg/git/usr/bin/git /rootfs/usr/bin/ \
+  && install -m 0755 "$(readlink -f /pkg/socat/usr/bin/socat)" /rootfs/usr/bin/socat \
+  && install -m 0644 "$(readlink -f /pkg/libwrap0/usr/lib/x86_64-linux-gnu/libwrap.so.0)" /rootfs/usr/lib/x86_64-linux-gnu/libwrap.so.0 \
+  && mkdir -p /rootfs/opt/verifier/bun-1.4.5 /rootfs/opt/claude /rootfs/work \
+  && mv /rootfs/usr/local/bin/bun /rootfs/opt/verifier/bun-1.4.5/bun \
+  && chmod 0555 /rootfs/opt/verifier/bun-1.4.5/bun \
+  && rm -r /rootfs/usr/local/bin/bunx /rootfs/usr/local/bin/docker-entrypoint.sh /rootfs/usr/local/bun-node-fallback-bin /rootfs/home/bun \
+  && ln -s /opt/verifier/bun-1.4.5/bun /rootfs/usr/local/bin/bun \
+  && echo 'role:x:10002:10002::/tmp:/usr/sbin/nologin' >> /rootfs/etc/passwd && echo 'role:x:10002:' >> /rootfs/etc/group \
+  && find /rootfs -perm /6000 -exec chmod a-s {} + \
+  && find /rootfs -type d -perm -0002 -exec chmod 0755 {} +
+# 찾는 검사는 대입으로 받아 비교한다: find가 실패해도 빈 글이 찍혀 test -z가 통과하는 일을 막는다.
+RUN echo "f05d28a3862f4b84395c7fa32480b835dd47482e80b7e7a49a115227f0c06083  /rootfs/opt/verifier/bun-1.4.5/bun" | sha256sum -c - \
+  && mounts="$(ls -A /rootfs/opt/claude /rootfs/work)" && test "$mounts" = "$(printf '/rootfs/opt/claude:\n\n/rootfs/work:')" \
+  && owned="$(stat -c '%u:%g:%a:%n' /rootfs/opt/claude /rootfs/work /rootfs/tmp /rootfs/usr/bin/bwrap)" \
+  && test "$owned" = "$(printf '0:0:755:/rootfs/%s\n' opt/claude work tmp usr/bin/bwrap)" \
+  && programs="$(stat -c '%u:%g:%a:%n' /rootfs/opt/olive/* /rootfs/opt/verifier/*/*)" \
+  && test "$programs" = "$(printf '0:0:555:/rootfs/opt/%s\n' olive/olive-author verifier/bun-1.4.5/bun)" \
+  && managed="$(find /rootfs/etc -name 'claude*' -print)" && test -z "$managed" \
+  && tools="$(find /rootfs \( -name claude -o -name hc -o -name kubectl -o -name curl -o -name wget -o -name ssh -o -name node -o -name bunx -o -name '.env*' \) ! -path /rootfs/opt/claude -print)" && test -z "$tools" \
+  && raised="$(find /rootfs -perm /6000 -print)" && test -z "$raised" \
+  && writable="$(find /rootfs \( -type f -o -type d \) \( -perm -0002 -o -user 10002 -o -group 10002 \) -print)" && test -z "$writable" \
+  && test -s /rootfs/etc/ssl/certs/ca-certificates.crt
+
+# 최종 이미지와 같은 파일 위에서 uid 10002가 도구와 역할 프로그램을 띄운다. BUN_BE_BUN=1이면 진입점 대신 내장 bun이 판을 찍는다.
+# 샌드박스가 서는지는 여기서 보지 못한다: 빌드의 격리가 이름공간을 막는다.
+FROM scratch AS run-check
+COPY --from=image-check /rootfs/ /
+USER 10002:10002
+RUN --mount=type=bind,from=author-build,source=/app,target=/mnt read -r expected < /mnt/.bun-version && test -n "$expected" \
+  && test "$(id -u):$(id -g)" = "10002:10002" \
+  && program="$(BUN_BE_BUN=1 /opt/olive/olive-author --version)" && test "$program" = "$expected" \
+  && test "$(bun --version)" = "1.4.5" \
+  && test "$(bwrap --version)" = "bubblewrap 0.12.0" \
+  && test "$(git --version)" = "git version 2.47.3" \
+  && socat -V | grep -q '^socat version 1\.8\.0\.3 ' \
+  && bash --version | grep -q '^GNU bash, version 5\.2\.' \
+  && { /opt/olive/olive-author; test "$?" -eq 130; }
+
+FROM scratch
+COPY --from=image-check /rootfs/ /
+# 같은 파일을 한 번 더 옮긴다. 이 줄이 없으면 빌드가 최종 단계와 이어지지 않은 run-check를 건너뛴다.
+COPY --from=run-check /etc/passwd /etc/passwd
+USER 10002:10002
+CMD ["/opt/olive/olive-author"]

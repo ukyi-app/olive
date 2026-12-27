@@ -71,7 +71,7 @@ AssignmentInput = Omit<AssignToolRequestInput, "runId">
 | 스스로 고치는 작성인데 근거 문이 닫힘(D-34) | 사실 `self_fix_basis_closed`. 없으면 보류 | 없음 |
 | 앞 실행의 종료 미확인 | 사실 `prior_run_end_unconfirmed`. 없으면 보류 | 없음(실행 목록을 받지 않음) |
 
-사실을 채우는 어댑터는 진단 설정의 `runtime/diagnosis-assign.ts`와 시험 값의 `runtime/test-assign.ts` 둘이고 함께 켜지지 않는다. 값마다 결과가 다르다.
+사실을 채우는 어댑터는 진단 설정의 `runtime/diagnosis-assign.ts`와 시험 값의 `runtime/test-assign.ts` 둘이고 함께 켜지지 않는다. 진단 설정 위에 작성 설정을 더하면 작성 부탁만 `runtime/author-assign.ts`가 채운다(`runtime/author-assign.md`). 값마다 결과가 다르다.
 
 - **진단 설정:** 앞 실행의 종료는 시험 값과 같은 판정으로 채우고, 나머지 다섯은 저장한 질문의 digest까지 맞는 진단 부탁에만 `false`로 채운다(`runtime/diagnosis-assign.md`).
 - **둘 다 없음:** 조립이 여섯 사실을 모두 모름으로 넘겨 늘 보류한다.

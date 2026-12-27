@@ -151,11 +151,11 @@ test.each<[string, () => unknown]>([
   expect(now.connects).toHaveLength(2);
 });
 
-test("받기: src/author/에서 네트워크에 닿는 곳은 fetch.ts의 한 부름이다", async () => {
+test("받기: src/author/, src/reader/, src/github/에서 네트워크에 닿는 곳은 github/get.ts의 한 부름이다", async () => {
   const calls: string[] = [];
-  for (const path of await list("src/author/**/*.ts")) {
+  for (const path of await list("src/{author,reader,github}/**/*.ts")) {
     const code = (await readText(path)).replaceAll(/^\s*\/\/.*$/gm, "");
     for (const [found] of code.matchAll(/(?<![.\w])fetch\(|\bBun\.(?:connect|listen|serve|udpSocket)\b|\bnode:(?:http|https|http2|tls|net|dgram)\b|\bWebSocket\b/g)) calls.push(`${path} ${found}`);
   }
-  expect(calls).toEqual(["src/author/fetch.ts fetch("]);
+  expect(calls).toEqual(["src/github/get.ts fetch("]);
 });

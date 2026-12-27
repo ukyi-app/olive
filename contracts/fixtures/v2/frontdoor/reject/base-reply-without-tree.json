@@ -1,0 +1,65 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/base-reply-without-tree",
+  "description": "트리가 없는 기준. 작업자는 트리로 압축본을 대조하므로 커밋만으로는 시작할 수 없다",
+  "base": "accept/base-reply-pinned",
+  "changed": [
+    "message.body.base.tree"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "body_malformed"
+  },
+  "keys": {
+    "front-door": "8Wd5tcv93W0wQG8mwAP1HFy908HS__3hxbQ3fj2HkM0"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-0000000000e0": {
+        "action": "base_lookup",
+        "job": null,
+        "body": {
+          "repository": "example-org/example-app"
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "114b034b469c0cbd73d0dfb09c515d45826fcf681a3465d65ba82ef58f77b35e",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "base_reply",
+      "request_id": "00000000-0000-4000-8000-0000000000e1",
+      "nonce": "000000000000000000000000000000e1"
+    },
+    "signature": "XfTbPYL5nhz44oG1CNghSvyYoC17SdsA6wVv2ImtbgpCuy4sApLvO6wq6BB0QLpMxOiZ1FcCZ2jjes8m0ruGBQ",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-0000000000e0",
+      "repository": "example-org/example-app",
+      "base": {
+        "state": "pinned",
+        "repository_id": 1234567,
+        "commit": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"base_reply\",\"body_digest\":\"114b034b469c0cbd73d0dfb09c515d45826fcf681a3465d65ba82ef58f77b35e\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000e1\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000e1\",\"sender\":\"front-door\"}"
+}

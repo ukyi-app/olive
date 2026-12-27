@@ -5,7 +5,7 @@
 ```ts
 createToolCalls(ports: ToolCallPorts): ToolCalls
 ToolCalls = { onCall(connection, verified); onValue(connection, value); stop(): Promise<void> }
-ToolHandler = (facts: ToolCallFacts, args: unknown, waitedMs: number) => Promise<unknown>   // 결과 JSON. 던지면 unknown. waitedMs는 처리기 앞에서 영수증을 기다린 시간
+ToolHandler = (facts: ToolCallFacts, args: unknown, waitedMs: number, connected: () => boolean) => Promise<unknown>   // 결과 JSON. 던지면 unknown. waitedMs는 처리기 앞에서 영수증을 기다린 시간, connected는 그 호출이 온 연결이 지금도 인정되는가
 ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null, callId }
 ```
 

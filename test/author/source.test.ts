@@ -1,8 +1,8 @@
 // 검증용 소스: 기준 원본과 묶음만으로 지은 폴더가 묶음의 결과 트리와 같고, 다르면 아무것도 남지 않는다.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { chmodSync, constants, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import * as disk from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectBundle } from "../../src/author/collect.ts";
@@ -15,7 +15,7 @@ const go = new AbortController().signal;
 let root: string;
 let bundle: Uint8Array;
 beforeEach(async () => {
-  root = await realpath(await mkdtemp(join(tmpdir(), "olive-source-")));
+  root = await disk.realpath(await disk.mkdtemp(join(tmpdir(), "olive-source-")));
   const work = join(root, "work");
   await writeWorkspace({ folder: work, files: baseFiles(), base_tree: BASE_TREE }, go);
   editWork(work);
@@ -25,7 +25,7 @@ beforeEach(async () => {
   // 다시 짓는 데 작업 폴더를 쓰면 여기서 걸린다.
   rmSync(work, { recursive: true });
 });
-afterEach(() => rm(root, { recursive: true, force: true }));
+afterEach(() => disk.rm(root, { recursive: true, force: true }));
 const plan = (over: Partial<SourcePlan> = {}): SourcePlan => ({ folder: join(root, "source"), files: baseFiles(), base_tree: BASE_TREE, repository: REPOSITORY, bundle, ...over });
 const EXPECTED: readonly (readonly [string, string, number])[] = [
   ["README.md", "hello 2\n", 0o644],
@@ -90,6 +90,34 @@ test("소스 다시 짓기: 쓴 폴더가 결과 트리와 다르거나 취소�
   expect(readdirSync(root)).toEqual([]);
   expect(await rebuildSource(plan(), [], AbortSignal.abort())).toMatchObject({ ok: false, reason: "cancelled" });
   expect(readdirSync(root)).toEqual([]);
+});
+
+test.each(["stat", "close"] as const)("소스 다시 짓기: 다시 재는 동안 폴더나 파일의 %s가 입출력 오류를 내면 거절하고 지은 것을 지운다", async (method) => {
+  const open = disk.open;
+  // 폴더는 연 뒤에 한 번, 이름을 읽기 전에 한 번 더 stat을 본다. nth는 몇 번째 부름이 실패하는가다.
+  const cases = [["/source", null, 1], ["/docs", "docs", 1], ["/README.md", "README.md", 1], ...(method === "stat" ? [["/source", null, 2], ["/docs", "docs", 2]] as const : [])] as const;
+  for (const [target, path, nth] of cases) {
+    let broke = 0;
+    const spy = spyOn(disk, "open").mockImplementation((async (at: string, flags: number | string, mode?: number) => {
+      const handle = await open(at, flags, mode);
+      // 쓰는 쪽도 같은 파일을 연다. 읽으려고 연 것만 고장 낸다.
+      if (!at.endsWith(target) || typeof flags !== "number" || (flags & constants.O_CREAT) !== 0) return handle;
+      const real = handle[method].bind(handle) as () => Promise<unknown>;
+      let calls = 0;
+      return Object.defineProperty(handle, method, { value: async (...args: never[]) => {
+        const got = await (real as (...all: never[]) => Promise<unknown>)(...args);
+        if (++calls !== nth) return got;
+        broke++;
+        throw Object.assign(new Error("EIO"), { code: "EIO" });
+      } });
+    }) as unknown as typeof disk.open);
+    try {
+      expect([target, nth, await rebuildSource(plan(), [], go)]).toEqual([target, nth, { ok: false, reason: "unreadable", path, code: "EIO" }]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect([broke > 0, readdirSync(root)]).toEqual([true, []]);
+  }
 });
 
 test("소스 다시 짓기: 지우지 못하면 cleanup_failed다", async () => {

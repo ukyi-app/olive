@@ -59,7 +59,8 @@ let xml: string | undefined;
 try {
   const scratch = join(dir, "tmp");
   mkdirSync(scratch);
-  run = Bun.spawn([process.execPath, "test", "--reporter=junit", `--reporter-outfile=${report}`], {
+  // 느린 CI 실행기에서는 감독의 무거운 시험이 Bun의 기본 상한 5초를 넘는다.
+  run = Bun.spawn([process.execPath, "test", "--timeout=20000", "--reporter=junit", `--reporter-outfile=${report}`], {
     cwd: root,
     stdin: "inherit",
     stdout: "inherit",

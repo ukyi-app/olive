@@ -7,6 +7,7 @@ import type * as tls from "node:tls";
 import { type Envelope, limits } from "../../src/contract/v1/index.ts";
 import { type CredentialInbox, createCredentialInbox } from "../../src/executor/credential-inbox.ts";
 import { type BriefInbox, createBriefInbox } from "../../src/executor/brief-inbox.ts";
+import { type BundleInbox, createBundleInbox } from "../../src/executor/bundle-inbox.ts";
 import type { Connection, Transport } from "../../src/executor/link.ts";
 import type { StoreIo } from "../../src/executor/store.ts";
 import {
@@ -20,6 +21,7 @@ import {
   type SocketEvent,
 } from "../../src/executor/socket.ts";
 import { startTlsServer, type TlsServer } from "../../src/supervisor/transport/tls-server.ts";
+import { artifactFrames } from "../../src/transport/artifact.ts";
 import { createFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame, FRAME_MAX_BODY_BYTES, FRAME_PREFIX_BYTES, type MixedFrameDecoder } from "../../src/transport/framing.ts";
 import { KEEPALIVE_INITIAL_DELAY_MS, KEEPALIVE_OPTIONS } from "../../src/transport/keepalive.ts";
 import { libcSocketOptions, type SocketOptionName } from "../../src/transport/keepalive-ffi.ts";
@@ -183,6 +185,7 @@ async function setup(
     renew?: ExecutorSocketOptions["renew"];
     executorLeaf?: Issued;
     briefs?: BriefInbox;
+    bundles?: BundleInbox;
   } = {},
 ): Promise<Setup> {
   let peers: Peer[] = [];
@@ -221,6 +224,7 @@ async function setup(
       expiry: { now: () => clock.t, timer: expiryTimer, ...options.expiry },
       renew: options.renew,
       ...(options.briefs === undefined ? {} : { briefs: options.briefs }),
+      ...(options.bundles === undefined ? {} : { bundles: options.bundles }),
       onEvent: (e) => events.push(e),
     }),
   );
@@ -543,6 +547,47 @@ test("질문: 맞추기 전에 온 값 틀은 value_not_synced로, 질문을 받
   peer.socket.write(briefFrame(randomUUID(), randomBytes(16)));
   await until(() => closedReasons(closed).length === 1);
   expect(closedReasons(closed)).toEqual(["frame_unknown_kind"]);
+});
+
+test("묶음: 1MiB의 조각이 줄의 상한과 상관없이 우편함에 같은 바이트로 닿는다. 받는 도중 연결이 끝나면 거절로 끝난다", async () => {
+  const bytes = new Uint8Array(randomBytes(1_048_576));
+  for (const cut of [false, true]) {
+    const bundles = createBundleInbox();
+    const s = await setup({ briefs: createBriefInbox(), bundles });
+    s.socket.start();
+    const peer = await syncPeer(s, 0);
+    const runId = randomUUID();
+    bundles.expect(runId, { digest: sha256(bytes), length: bytes.length }, s.r.link.epoch()!);
+    const taken = bundles.take(runId);
+    const frames = [...artifactFrames(runId, sha256(bytes), bytes)];
+    for (const piece of cut ? frames.slice(0, 5) : frames) peer.socket.write(piece);
+    if (cut) {
+      await Bun.sleep(20);
+      peer.socket.destroy();
+      expect([await taken, bundles.refusal(runId)]).toEqual([null, "bundle_connection_closed"]);
+    } else {
+      expect(sha256((await taken)!)).toBe(sha256(bytes));
+      expect(closedReasons(s)).toEqual([]);
+    }
+  }
+});
+
+test("묶음: 맞추기 전에 온 조각은 value_not_synced로, 묶음을 받지 않는 실행기에 온 조각은 frame_unknown_kind로 그 연결을 닫는다", async () => {
+  const [piece] = [...artifactFrames(randomUUID(), sha256("묶음"), new Uint8Array(3))];
+  const early = await setup({ briefs: createBriefInbox(), bundles: createBundleInbox() });
+  early.socket.start();
+  await until(() => (early.peers[0]?.got.length ?? 0) >= 1);
+  early.peers[0]!.socket.write(piece!);
+  await until(() => closedReasons(early).length === 1);
+  expect(closedReasons(early)).toEqual(["value_not_synced"]);
+  for (const briefs of [undefined, createBriefInbox()]) {
+    const closed = await setup({ briefs });
+    closed.socket.start();
+    const peer = await syncPeer(closed, 0);
+    peer.socket.write(piece!);
+    await until(() => closedReasons(closed).length === 1);
+    expect(closedReasons(closed)).toEqual(["frame_unknown_kind"]);
+  }
 });
 
 test("새 연결: 앞 연결이 끝나면 그 대기값과 남은 프레임을 버리고, 늦게 끝난 처리는 새 연결의 맞춤이 되지 않는다", async () => {

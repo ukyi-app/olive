@@ -204,6 +204,13 @@ function rank(entry: { run: SchedulerRun; input: SchedulerInput }, now: number, 
   return [1, entry.run.queueSeq];
 }
 
+// 자기 사유로는 막히지 않은 대기 실행의 보류 이름. 자리와 차례만 기다린다.
+const WAITS: readonly HoldReason[] = ["waiting_turn", "slot_occupied", "slot_end_unconfirmed", "slot_cleanup_pending", "slot_hold_observed"];
+
+// 자리와 차례만 오면 시작할 수 있는 대기 실행(이번 후보 포함)의 실행 ID.
+export const startable = ({ candidates, held }: QueueDecision, kind: RunKind): string[] =>
+  [...candidates, ...held.filter(({ reason }) => WAITS.includes(reason))].filter((run) => run.kind === kind).map(({ runId }) => runId);
+
 export function planNext(view: SchedulerView, policy: SchedulerPolicy): QueueDecision {
   const limits = checkPolicy(policy);
   const decision: QueueDecision = { candidates: [], held: [] };

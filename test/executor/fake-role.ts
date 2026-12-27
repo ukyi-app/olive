@@ -42,6 +42,10 @@ switch (mode) {
     descendant("inherit");
     done();
     break;
+  case "claim-artifact":
+    // 묶음을 넘기지 않고 결과에 묶음 참조만 적는다.
+    process.stdout.write(JSON.stringify({ ...result, refs: [{ kind: "artifact", ref: "bytes:10", digest: "a".repeat(64) }] }));
+    break;
   case "echo-credential": {
     // 받은 자격을 결과의 모든 글 칸에 되쓴다(결과로 자격이 새는 길의 시험용).
     const value = process.env.OLIVE_CREDENTIAL ?? "";

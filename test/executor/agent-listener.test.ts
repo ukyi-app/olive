@@ -19,7 +19,7 @@ afterEach(() => {
 const result = new TextEncoder().encode(JSON.stringify({ role: "diagnosis", outcome: "completed", summary: "끝", items: [], refs: [] }));
 
 function newRemote() {
-  return new RemoteAgent({ credentialEnv: "OLIVE_CREDENTIAL", runWindow: () => undefined, runtime: realTimers, inheritedUnverified: false, replyWaitMs: 1_000 });
+  return new RemoteAgent({ credentialEnv: "OLIVE_CREDENTIAL", artifact: false, runWindow: () => undefined, runtime: realTimers, inheritedUnverified: false, replyWaitMs: 1_000 });
 }
 
 // 실제 경로 소켓에 실제 대리 핵심을 붙인 rig. onCount는 worker가 원격 survivors()를 부를 때마다 먼저 불린다.

@@ -650,9 +650,23 @@ describe("모름은 빈 성공이 아니다", () => {
     w.results[ref] = { state: "settled", checksPassed: true, valid: true, cleanupPending: false, result: RESULT };
     const ok = handleToolCall("worker_result", { ref }, ctx(), p.ports);
     expect(JSON.stringify(ok)).toBe(JSON.stringify({ outcome: "ok", tool: "worker_result", ref, result: { outcome: RESULT.outcome, summary: RESULT.summary, items: RESULT.items, refs: RESULT.refs } }));
-    if (ok.outcome !== "ok" || ok.tool !== "worker_result") throw new Error(JSON.stringify(ok));
+    if (ok.outcome !== "ok" || ok.tool !== "worker_result" || !("result" in ok)) throw new Error(JSON.stringify(ok));
     expect(ok.result.items[0]).not.toBe(item);
     expect(ok.result.refs[0]).not.toBe(source);
+  });
+
+  test("작성 부탁의 결과는 작성 접수가 꺼져 있어도 읽은 상태만 주고, 상태가 없으면 역할의 결과 대신 unknown이다", () => {
+    const w = world();
+    const ref = startedRef(handleToolCall("start_worker", startArgs(), ctx(), fakePorts(w).ports));
+    const started = w.works[0] as WorkRecord;
+    w.works[0] = { ...started, phase: "ready_result", content: { ...started.content, role: "code_author" } };
+    const view = { state: "settled", checksPassed: true, valid: true, cleanupPending: false, result: { ...RESULT, role: "code_author" } } as const;
+    const { ports } = fakePorts(w);
+    expect(ports.author).toBeUndefined();
+    w.results[ref] = view;
+    expect(handleToolCall("worker_result", { ref }, ctx(), ports)).toEqual({ outcome: "unknown", tool: "worker_result" });
+    w.results[ref] = { ...view, change: { state: "no_changes" } };
+    expect(handleToolCall("worker_result", { ref }, ctx(), ports)).toEqual({ outcome: "ok", tool: "worker_result", ref, change: { state: "no_changes" } });
   });
 
   test("정책 포트가 정한 세 답 밖의 값을 내면 목적 불허가 아니라 unknown이다", () => {
@@ -808,7 +822,9 @@ describe("정적", () => {
     expect(moduleStateSites(source)).toEqual([]);
     expect(code).not.toMatch(/Date\.now|new Date|Math\.random|randomUUID|performance\.now|process\.|setTimeout|setInterval|Bun\.|node:/);
     const imports = [...code.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]);
-    expect(imports.sort()).toEqual(["../../contract/v1/index.ts", "../../ledger/index.ts"]);
+    // request.ts 둘은 부탁의 꼴과 저장소 이름뿐이고, 결과를 읽는 두 파일에서는 형만 가져온다.
+    expect(imports.sort()).toEqual(["../../author/request.ts", "../../contract/v1/index.ts", "../../ledger/index.ts", "../../reviewer/request.ts", "./author-result.ts", "./review-result.ts"]);
+    for (const name of ["author", "review"]) expect(code).toMatch(new RegExp(`^import type \\{[^}]*\\} from "\\./${name}-result\\.ts";$`, "m"));
   });
 
   test("대조군: 모듈 상태를 더하면 상태 자리 목록이 달라진다", async () => {
