@@ -20,6 +20,7 @@ registrationsFrom(content, registry, targets): readonly Registration[]
 |---|---|---|
 | 고정 계정(`accounts`) | `OLIVE_ACCOUNT_NAME`(D-126, 계정 Secret을 붙이는 차트 값 `supervisor.account.name`. 계정 폴더 이름 꼴 `ACCOUNT_NAME`, 방식은 `subscription`) | 없음·빈 값: 빈 목록. 고르기가 `no_account`로 보류하고 자격 참조를 묻지 않는다(파일 읽기 0). 꼴이 틀리면 진입점 91 |
 | 자격 판(`credentials.revisionOf`) | `OLIVE_ACCOUNT_REVISION`(D-111, v1 revision 꼴) | 없음·빈 값: 모름(null). 자격 참조가 파일을 열지 않고 `revision_unknown`이라 배정이 `credential_unknown`으로 보류. 별칭과 판이 함께 있어야 자격 참조가 생긴다. 꼴이 틀리면 진입점 91 |
+| 계정마다의 판(`credentials.revisionOf`, 계정 바꾸기를 켰을 때) | `OLIVE_ACCOUNT_REVISIONS`(`{ "<별칭>": "<revision>" }`)와 고정 계정의 위 판 | 목록에 없는 계정은 모름(null). 진단의 후보가 그러면 기동에서 91. 꼴이 틀리거나 고정 계정의 판과 다르면 꺼져 있어도 진입점 91 |
 | 허용 표·기대 프로필 revision(`assignment.allowed`·`expected`) | `OLIVE_PROFILE_REVISIONS`(JSON 객체 `{ "<v1 역할>": "<revision>" }`) | 없음·빈 값·빈 객체: 기대값이 비어 모든 연결이 보류된다. 사유는 판단의 차례대로라, 역할·대상·허용 표·등록행 검사를 통과한 연결이 `expected_revision_missing`이고 그 앞에서 걸린 연결은 그 사유다(허용 표에 없으면 `target_not_allowed`, 등록행이 없으면 `not_registered`). JSON 객체가 아니거나 모르는 역할·꼴이 틀린 revision·거듭된 역할 칸이면 진입점 91 |
 | 등록행(`assignment.registrations`) | 조립이 적용한 등록표 문서(같은 바이트)와 그 상태(`RegistryState.keyFor`) | 빈 목록: 등록행 검사까지 도달한 연결이 `not_registered`다. 그 앞에서 걸린 연결은 그 사유다(역할이 허용 표에 없으면 `target_not_allowed`) |
 
@@ -36,6 +37,6 @@ registrationsFrom(content, registry, targets): readonly Registration[]
 
 ## 이 모듈에 없는 것
 
-- **둘 이상의 계정과 계정별 판:** 별칭도 판도 하나다. 계정의 순서·전환과 계정별 판은 O17의 일이다.
+- **계정의 순서와 고르기:** 여기서 주입하는 계정은 고정 계정 하나다. 둘 이상의 계정은 등록 설정과 `accounts/select.ts`가 정한다(`accounts/account-judge.md` "고른 계정을 쓰는 곳").
 - **실행 계획·요청 한도·배정 전 사실:** 진단 설정(`OLIVE_DIAGNOSIS_*`)이 있으면 `diagnosis-assign.ts`가 진단에 채우고(`diagnosis-assign.md`), 그 위에 작성 설정(`OLIVE_AUTHOR_*`)과 활성 진단·작성 실행기가 있으면 `author-assign.ts`가 작성에도 채운다(`author-assign.md`). 시험 값(`OLIVE_TEST_JOBS=on`)에서는 `test-assign.ts`가 채운다(README "시험 배정 값"). 진단 설정도 시험 값도 없으면 진입점은 실행 계획이 없고 요청 한도가 `{ admin: 0, alert: 0 }`이라 `planNext`가 그 정책을 거절하고, 박자는 부탁을 고르기 전에 `not_run`/`policy_rejected`로 끝난다. 시험 값에서는 한도가 양수라 그다음 고르기가 배정 전 사실을 먼저 본다. 재시도 키까지 고정 T1 부탁(D-130)과 같고 앞 실행의 종료를 장부에서 확인한 부탁만 다섯 사실을 지나 역할·등록·계정 고르기로 가고, 그 밖의 부탁은 배정되지 않고, 고르기가 `true`인 사실을 누락보다 먼저 보므로 결과가 앞 실행 사실로 갈린다: 앞 실행의 종료 미확인이 `true`면 `refused`/`prior_run_end_unconfirmed`, `false`면 근거 원천이 없는 다섯 사실로 `evidence_missing` 보류, 실행·점유를 읽지 못한 박자면(고정 부탁도) 여섯 사실로 `evidence_missing` 보류다.
 - **자격 참조 포트 자체:** 조립이 `roleCredentialPort(deps.credentialFiles, settings.credentials)`로 한 번 만든다(`dispatch/role-credential.ts`, 파일 읽기는 `accounts/credential-ref.md`). 값 송신과 같은 파일 포트·정책이다.

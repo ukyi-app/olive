@@ -106,7 +106,7 @@ function workerExecutor(w: World, port: number, { store, key }: Identity, policy
 }
 
 // 진단을 켠 감독과 세션, 진단 실행기가 모두 붙어 말을 받을 수 있는 상태.
-async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean; disk?: ResultDisk; accountRecord?: boolean } = {}) {
+async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean; disk?: ResultDisk; accountRecord?: boolean; switchingIn?: object } = {}) {
   const w = world();
   const storeId = await firstBoot(w);
   const id = await workerIdentity();
@@ -115,7 +115,7 @@ async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "atta
   const relay = proxy();
   const port = await relay.listening;
   const boot = async () => {
-    const sup = await supervisor(w, storeId, options, over.disk, undefined, over.accountRecord === undefined ? {} : { accountRecord: over.accountRecord });
+    const sup = await supervisor(w, storeId, options, over.disk, undefined, { ...(over.accountRecord === undefined ? {} : { accountRecord: over.accountRecord }), ...(over.switchingIn === undefined ? {} : { accountRecord: true, accountSwitching: true }) }, over.switchingIn);
     relay.target.port = sup.port;
     return sup;
   };
@@ -217,6 +217,24 @@ test("모델의 한도로 끝난 진단: 켜면 그 계정에 한도가 적히�
   }
   expect(said_[1]).toBe(said_[0]!);
 }, 90_000);
+
+test("계정 바꾸기를 켬: 진단이 차례의 첫 계정으로 나갔다가 한도로 끝나면, 다음 질문의 진단은 다음 계정으로 끝까지 간다. 본체는 고정 계정 그대로다", async () => {
+  const names = ["acct-b", "acct-a"];
+  const s = await scene({
+    switchingIn: {
+      schema: "olive-account-registry/v1",
+      creditsEnabled: false,
+      accounts: names.map((name) => ({ name, enabled: true, methods: ["subscription"] })),
+      orders: { orchestrator: { subscriptions: ["acct-a"] }, diagnosis: { credits: [], subscriptions: names } },
+    },
+  });
+  const input = await s.sup.front.submit([ask("한도 질문"), RESULT, SAY]);
+  await said(s.sup, input.jobId);
+  await nextQuestionEnds(s.sup);
+  expect(runs(s.sup).map((run) => run.credential.account)).toEqual(names);
+  const all = s.sup.ledger.listRuns();
+  expect(all.known && all.value.filter((run) => run.kind === "session").map((run) => run.credential.account)).toEqual(["acct-a"]);
+}, 60_000);
 
 test("진단이 도는 동안 모델이 거둠: 도는 프로세스가 끝나고 결과 없음으로 답하며 다음 질문이 끝까지 간다", async () => {
   const s = await scene();

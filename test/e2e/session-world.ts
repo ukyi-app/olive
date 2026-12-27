@@ -293,7 +293,7 @@ export interface ResultDisk {
   locked: boolean;
 }
 
-export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk, time = loopbackTime(), over: Pick<SupervisorSettings, "accountRecord"> = {}) {
+export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk, time = loopbackTime(), over: Pick<SupervisorSettings, "accountRecord" | "accountSwitching"> = {}, accountRegistry?: object) {
   const keyFiles = new Map([
     ["/k/front-door.pub", pemOf.pub(w.keys.front)],
     ["/k/supervisor-v2.key", pemOf.priv(w.keys.v2)],
@@ -312,6 +312,7 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     [FILES.signingKey, new TextEncoder().encode(pemOf.priv(w.keys.v1))],
     [FILES.registry, registry(w, storeId, diagnosis?.worker, diagnosis?.author?.worker, (diagnosis?.review ?? diagnosis?.pulls)?.worker, diagnosis?.reader?.worker)],
   ]);
+  if (accountRegistry !== undefined) files.set("/m/account-registry.json", new TextEncoder().encode(JSON.stringify(accountRegistry)));
   const base = baseSettings(w.ledger.path, w.results, {
     listen: { host: HOST, port: 0 },
     otherPeers: ["front-door"],
@@ -332,6 +333,7 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     ...(diagnosis?.pulls?.settings === undefined ? {} : { pullReview: diagnosis.pulls.settings }),
     ...(diagnosis?.reader === undefined ? {} : { reader: diagnosis.reader.settings }),
     ...over,
+    ...(accountRegistry === undefined ? {} : { accountRegistryFile: "/m/account-registry.json" }),
   };
   const log = queue<{ event: string; fields: LogFields }>();
   const credentialReads: string[] = [];

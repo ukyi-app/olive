@@ -106,6 +106,30 @@ test("OLIVE_ACCOUNT_RECORD: 없음·빈 값·off는 꺼짐(조립에 칸도 없�
   for (const bad of ["ON", "true", "1", " on", "on "]) expect(parsed(bad), bad).toEqual({ ok: false, name: "OLIVE_ACCOUNT_RECORD", problem: "invalid" });
 });
 
+test("OLIVE_ACCOUNT_SWITCHING: 없음·빈 값·off는 꺼짐(조립에 칸도 없고 판은 계정을 가리지 않는다), on은 적기도 on일 때만 켬이다", () => {
+  const env = { ...FULL, OLIVE_ACCOUNT_NAME: "acct-a", OLIVE_ACCOUNT_REVISION: "rev-a", OLIVE_ACCOUNT_RECORD: "on" };
+  const parsed = (value: string | undefined, over: Record<string, string> = {}) => settingsFromEnv({ ...env, ...over, ...(value === undefined ? {} : { OLIVE_ACCOUNT_SWITCHING: value }) });
+  const revisions = (got: ReturnType<typeof parsed>) => (got.ok ? ["acct-a", "acct-b", "constructor"].map((name) => got.settings.credentials.revisionOf(name, "subscription")) : got);
+  const listed = { OLIVE_ACCOUNT_REVISIONS: '{"acct-b":"rev-b"}' };
+  for (const none of [undefined, "", "off"]) {
+    const off = parsed(none, listed);
+    expect([none, off.ok && Object.hasOwn(off.settings, "accountSwitching"), revisions(off)]).toEqual([none, false, ["rev-a", "rev-a", "rev-a"]]);
+  }
+  expect(parsed("on")).toMatchObject({ ok: true, settings: { accountSwitching: true } });
+  expect([revisions(parsed("on")), revisions(parsed("on", listed))]).toEqual([["rev-a", null, null], ["rev-a", "rev-b", null]]);
+  const refused = { ok: false, name: "OLIVE_ACCOUNT_SWITCHING", problem: "invalid" } as const;
+  for (const bad of ["ON", "true", "1", " on"]) expect(parsed(bad), bad).toEqual(refused);
+  for (const record of ["", "off"]) expect(parsed("on", { OLIVE_ACCOUNT_RECORD: record }), record).toEqual(refused);
+});
+
+test("OLIVE_ACCOUNT_REVISIONS: 꼴이 틀리거나 거듭된 별칭, 고정 계정의 다른 판은 꺼져 있어도 그 이름으로 invalid다. 같은 판은 받는다", () => {
+  const parsed = (value: string) => settingsFromEnv({ ...FULL, OLIVE_ACCOUNT_NAME: "acct-a", OLIVE_ACCOUNT_REVISION: "rev-a", OLIVE_ACCOUNT_REVISIONS: value });
+  for (const good of ["", "{}", '{"acct-a":"rev-a","acct-b":"rev-b"}']) expect(parsed(good).ok, good).toBe(true);
+  for (const bad of ["[]", "null", "x", '{"Acct":"r"}', '{"__proto__":"r"}', '{"acct-b":1}', '{"acct-b":""}', '{"acct-b":"r1","acct-b":"r2"}', '{"acct-a":"rev-b"}']) {
+    expect(parsed(bad), bad).toEqual({ ok: false, name: "OLIVE_ACCOUNT_REVISIONS", problem: "invalid" });
+  }
+});
+
 test("OLIVE_MEMO_KEEP: 없음·빈 값·off는 꺼짐(조립에 칸도 없다), on과 purge는 그 값, 그 밖의 값은 그 이름으로 invalid다", () => {
   const parsed = (value?: string) => settingsFromEnv(value === undefined ? FULL : { ...FULL, OLIVE_MEMO_KEEP: value });
   for (const none of [undefined, "", "off"]) {
