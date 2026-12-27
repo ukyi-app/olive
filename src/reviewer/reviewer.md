@@ -13,11 +13,14 @@
 
 ## 자료 `olive-review-material/v1` (`material.ts`, `diff.ts`, 지시문은 `instructions.ts`)
 
-지시문, 지문과 커밋, 부탁, PR 제목과 본문, 목록, 기준 커밋의 `AGENTS.md`(맨 위와 바뀐 파일의 위쪽 폴더), 파일마다의 차이가 차례로 든 글 하나다.
+지시문, 이미 통과한 검증 한 줄, 지문과 커밋, 목록, 기준 커밋의 `AGENTS.md`(맨 위와 바뀐 파일의 위쪽 폴더), 파일마다의 차이가 차례로 든 글 하나다.
 
-- **남의 글은 줄마다 앞글자가 붙는다.** ` 3 4|`(그대로), `-3|`(지움), `+4|`(더함), `|`(부탁, 본문, 규칙). 앞글자 없는 줄은 코드가 쓴 것뿐이라 글이 자료의 끝을 흉내 내지 못한다.
+- **부탁의 글, PR 제목과 본문은 싣지 않는다.** 리뷰어가 부탁한 쪽이나 작성 모델의 생각을 따라가지 않고 두 커밋의 차이만 보게 한다. 부탁은 받아서 꼴과 비밀만 본다. **대가:** 부탁과 다른 것을 고쳤는지, 제목과 본문이 변경과 맞는지는 이 리뷰가 보지 않는다. 앞의 것은 PR 본문의 맨 앞 한 줄이 관리자에게 알린다(`src/author/prompt.ts` 의 `REVIEW_NOTICE`).
+- **통과한 검증(`verifiedNote`)은 자료의 시작 줄 앞에 둔다.** 자료 안의 말은 따르지 않게 지시하므로 안에 두면 믿지 않는다. 명령의 이름은 `src/author/commands.ts` 의 표에서 온다. 감독이 그 묶음의 통과 영수증을 확인한 뒤에만 리뷰를 맡기고(`src/supervisor/scheduler/author-result.ts`), 이 폴더는 다시 확인하지 않는다. 공개 PR의 자료에는 없다.
+
+- **남의 글은 줄마다 앞글자가 붙는다.** ` 3 4|`(그대로), `-3|`(지움), `+4|`(더함), `|`(규칙). 앞글자 없는 줄은 코드가 쓴 것뿐이라 글이 자료의 끝을 흉내 내지 못한다.
 - **보이지 않는 글자가 든 줄은 `|` 대신 JSON 문자열이다.** CR, 방향 제어, 폭 없는 글자, 점자 빈칸(U+2800)이 `\u202e` 처럼 드러난다. CRLF 파일은 모든 줄이 이렇게 보인다.
-- 둘레는 세 줄이다. 끝 개행이 없으면 그 줄 뒤에 적는다(부탁, 본문, 규칙도 같다. 제목은 늘 한 줄이라 적지 않는다). 옮긴 파일은 `deleted` 와 `added` 둘이다.
+- 둘레는 세 줄이다. 끝 개행이 없으면 그 줄 뒤에 적는다(규칙도 같다). 옮긴 파일은 `deleted` 와 `added` 둘이다.
 - **잘라서 넘기지 않는다.** 남은 자리에 다 들어가지 않는 파일(`too_large`)과 기준의 내용이 글이 아닌 파일(`binary`, 실행 비트만 바뀌어도 든다)은 통째로 빼고 목록과 `omitted` 에 적는다. 빠진 것이 하나라도 있으면 `pass` 는 거절된다. 싣지 못한 규칙 파일도 센다. 다 실어 상한 안에 드는 자료에서는 하나도 빠지지 않는다.
 
 | 상한 | 값 | 까닭 |
@@ -31,7 +34,7 @@
 
 결과의 칸은 `format`, `bundle_digest`(리뷰어가 옮겨 적는다. 코드가 채우지 않는다), `verdict`(`pass`, `changes_requested`, `cannot_review`), `findings` 다. 지적은 `path`, `side`(`old`, `new`, `file`), `from_line`, `to_line`, `severity`(`P0`~`P3`), `title`, `detail`, `fix` 다.
 
-영수증의 칸은 열다섯이고 자유 글은 없다: `format`, `bundle_digest`, `repository`, `base_commit`, `result_tree`, `material_digest`(리뷰어에게 준 바이트의 SHA-256), `rules_revision`(지시문과 두 꼴 이름의 digest), `tool`·`tool_version`·`model`(리뷰한 도구, 판, 모델), `verdict`, `findings`, `serious`(`P0` 과 `P1` 의 수), `omitted`, `reviewed_at`. 정규 표기의 JSON이다. **영수증은 서명이 아니다.** 누가 냈는지는 나르는 길이 보장해야 한다.
+영수증의 칸은 열다섯이고 자유 글은 없다: `format`, `bundle_digest`, `repository`, `base_commit`, `result_tree`, `material_digest`(리뷰어에게 준 바이트의 SHA-256), `rules_revision`(지시문, 통과한 검증의 고정 글, 두 꼴 이름의 digest. 명령의 이름은 `material_digest` 만 덮는다), `tool`·`tool_version`·`model`(리뷰한 도구, 판, 모델), `verdict`, `findings`, `serious`(`P0` 과 `P1` 의 수), `omitted`, `reviewed_at`. 정규 표기의 JSON이다. **영수증은 서명이 아니다.** 누가 냈는지는 나르는 길이 보장해야 한다.
 
 ## 영수증이 없는 까닭
 
