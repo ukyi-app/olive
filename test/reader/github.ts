@@ -41,7 +41,9 @@ const proxy = net.createServer((client) => {
 });
 await new Promise<void>((done) => proxy.listen(0, "127.0.0.1", done));
 export const PROXY = `http://127.0.0.1:${(proxy.address() as net.AddressInfo).port}`;
-export const close = () => (proxy.close(), origin.stop(true));
+// 이 모듈은 시험 파일들이 함께 쓴다. 한 파일이 닫으면 다음 파일이 붙지 못해서 닫지 않고, 프로세스의 끝만 막지 않게 한다.
+proxy.unref();
+origin.unref();
 
 // GitHub의 응답에서 쓰는 칸과, 쓰지 않는 칸 하나씩.
 export const remark = (body: string | null, more: object = {}) => ({ id: 1, body, author_association: "NONE", user: { login: "someone" }, ...more });
@@ -77,11 +79,12 @@ interface Pull {
   readonly pull?: object;
   readonly last?: object;
 }
+// 저장소의 이름은 보지 않는다. 다른 저장소로 답하려면 pull의 base를 바꾼다.
 export function pullAnswers({ reviews = [], review_comments = [], comments = [], files = [], pull = {}, last = {} }: Pull = {}): Answer {
   let reads = 0;
   const lists: Readonly<Record<string, readonly unknown[]>> = { "pulls/7/reviews": reviews, "pulls/7/comments": review_comments, "issues/7/comments": comments, "pulls/7/files": files };
   return (path, page) => {
-    const list = lists[path.replace(`/repos/${REPOSITORY}/`, "")];
+    const list = lists[path.replace(/^\/repos\/[^/]+\/[^/]+\//, "")];
     if (list !== undefined) return paged(list.slice((page - 1) * 100, page * 100), page, list.length > page * 100);
     return {
       ...{ number: 7, title: "제목", body: "본문", author_association: "CONTRIBUTOR", score: 0.5, head: { sha: COMMIT, repo: null }, base: { repo: { id: REPOSITORY_ID } } },
