@@ -47,6 +47,9 @@ export type ReplyFollowNote = { readonly kind: "follow_end"; readonly end: strin
 export interface ReplyWiring {
   // tool-calls.ts의 처리기 표에 그대로 넣는 표(도구 이름 request_reply → 처리기).
   readonly handlers: Readonly<Record<typeof REQUEST_REPLY, ToolHandler>>;
+  // 그 실행의 답 글 가운데 처음 걸음부터 다시 내야 하는 것이 있는가. 그 걸음은 같은 세션이 살아 있는지를 다시 보므로, 그동안 세션을 끝내면 글이 나가지 않는다.
+  // 처음 걸음이 도는 동안에도 참이다. 한 번 등록한 글은 그 뒤에 읽기를 실패해도 세션을 보지 않아 세지 않는다.
+  unregistered(runId: string): boolean;
   // 새 루프를 열지 않고, 쉬는 루프를 깨워 끝내고, 도는 걸음이 끝나기를 기다린다.
   stop(): Promise<void>;
 }
@@ -62,8 +65,8 @@ export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {
   const issued = new WeakSet<object>();
   const tool = createRequestReply({ session: sessionPort(deps.ledger, issued), stop: stopPort(deps.ledger), replies: deps.replies, ...(deps.screen === undefined ? {} : { screen: deps.screen }), ...(deps.starts === undefined ? {} : { starts: deps.starts }) });
   const running = new Set<Promise<void>>();
-  // 루프가 도는 호출 ID. 같은 호출 ID의 다시 부름은 같은 작업을 묻는 루프를 하나 더 열지 않는다.
-  const following = new Set<string>();
+  // 루프가 도는 호출 ID와 그 실행. 같은 호출 ID의 다시 부름은 같은 작업을 묻는 루프를 하나 더 열지 않는다. fresh는 쉴 때마다 루프가 알려 준 값이다.
+  const following = new Map<string, { readonly runId: string; fresh: boolean }>();
   const waking = new Set<() => void>();
   let stopping = false;
 
@@ -75,7 +78,7 @@ export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {
     }
   };
 
-  const pause = (_step: string, round: number): Promise<boolean> => {
+  const pause = (round: number): Promise<boolean> => {
     if (stopping) return Promise.resolve(false);
     const beats = Math.min(2 ** Math.max(0, round - 1), deps.pace.maxBeats);
     return new Promise<boolean>((resolve) => {
@@ -99,13 +102,19 @@ export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {
     });
   };
 
-  function follow(callId: string, result: ReplyToolResult): void {
+  function follow({ callId, runId }: ToolCallFacts, result: ReplyToolResult): void {
     if (result.outcome === null) return;
     if (stopping) return note({ kind: "follow_skipped", reason: "stopping" });
     if (following.has(callId)) return note({ kind: "follow_skipped", reason: "already_following" });
-    following.add(callId);
+    const entry = { runId, fresh: true };
+    following.set(callId, entry);
     const run = tool
-      .follow(result, { pause })
+      .follow(result, {
+        pause: (_step, round, fresh) => {
+          entry.fresh = fresh;
+          return pause(round);
+        },
+      })
       .then(
         (end) => {
           if (end !== null) note({ kind: "follow_end", end: end.kind, reason: end.kind === "halted" ? end.reason : null });
@@ -124,7 +133,7 @@ export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {
     if (facts.inputJobId === null) return { outcome: "refused", tool: REQUEST_REPLY, reason: "not_own_input", field: null };
     issued.add(facts);
     const result = await tool.call(facts, args);
-    follow(facts.callId, result);
+    follow(facts, result);
     return result.answer;
   };
 
@@ -149,5 +158,7 @@ export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {
     while (running.size > 0) await Promise.allSettled([...running]);
   }
 
-  return { handlers: Object.freeze({ [REQUEST_REPLY]: handler }), stop };
+  const unregistered = (runId: string): boolean => [...following.values()].some((entry) => entry.runId === runId && entry.fresh);
+
+  return { handlers: Object.freeze({ [REQUEST_REPLY]: handler }), unregistered, stop };
 }

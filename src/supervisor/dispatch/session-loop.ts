@@ -1,6 +1,6 @@
 // 세션 박자: 세션 실행기 하나에 세션 실행을 접수하고, 장부가 받은 증거(규칙 확인, 교체면 인수)로 startSession을 부른 뒤
 // 그 성공 답으로만 session_start를 내보낸다. 닿지 않은 세션 시작, 모른다고 옮긴 세션 실행, 깨짐 보고를 받은 세션 실행(D-52),
-// 넣은 말을 잊은 세션 실행, 하루 교체 시각을 지난 세션 실행, 접수됐지만 시한 안에 시작되지 않은 세션 실행에는 session_stop을 적고 한 번 내보낸다. 받은 깨짐 보고는 정지가 적힌 뒤에 마친다(settleReport).
+// 넣은 말을 잊은 세션 실행, 하루 교체 시각을 지난 세션 실행, 자기 실패로 계정이 막힌 세션 실행, 접수됐지만 시한 안에 시작되지 않은 세션 실행에는 session_stop을 적고 한 번 내보낸다. 받은 깨짐 보고는 정지가 적힌 뒤에 마친다(settleReport).
 // 상태를 갖지 않는다: 장부·접수·연결 후보·자격 참조·난수·서명·내보내기는 포트로, 정책과 지금 시각은 인자로 받는다.
 // 감독이 다시 떠도 장부만 다시 읽어 이어 간다(대기 세션 실행을 다시 쓰고, 적힌 시작·정지를 새로 만들지 않는다). 하루 교체도
 // 장부의 세션 시작 발행 시각과 지금 시각만으로 정하므로 재시작 뒤에도 같은 판단이다.
@@ -40,6 +40,8 @@ export interface SessionLoopPorts {
   readonly sink: InstructionSink;
   // 세션 입력 송신기의 것. 송신기가 없으면 보낸 말도 없어 빈 목록이다.
   readonly unsettled: (runId: string, now: number) => readonly number[];
+  // 자기 실패로 계정이 막혀 더 답하지 않는 세션이고 지금 끝내도 되는가(accounts/record.ts의 sessionBlocked). 적힌 상태로 계정을 고르지 않는 감독에는 없다.
+  readonly accountBlocked?: (runId: string, now: number) => boolean;
   // 박자 유효 문. 빠지면 늘 유효다(이 부품 단독의 쓰임). 조립은 반드시 넘긴다.
   readonly beatValid?: () => boolean;
   // 쓸 계정이 없어 세션을 열지 않는 박자에 고르기의 답을 그대로 받는다(frontdoor/blocked-notice.ts). 기다리지 않는다: 답을 받은 자리와 기다리는 말에 안내를
@@ -69,7 +71,7 @@ export const SESSION_START_UNREACHED_MS = (ACTION_SPECS.session_start.lifetimeMs
 // 정지를 적는 까닭과 그 session_stop의 사유. 시작이 닿지 않았거나 실행기 쪽 세션을 모르는 것은 세션이 깨진 것과 같은 전체 재시작으로
 // 푼다(D-52). 시작할 수 없게 된 대기 실행을 닫는 정지는 지시 없이 not_started로 끝나 사유가 실행기에 닿지 않는다.
 // 잊음은 하루 교체와 같은 사유로 낸다: 굳은 계약 v1의 사유에 따로 없고, 실행기가 할 일도 같다. 무엇이었는지는 이 까닭으로 기록에 남는다.
-export type StopCause = "broken_report" | "start_unreached" | "accepted_not_started" | "unknown_running" | "input_forgotten" | "daily_rotation" | "queued_unstartable";
+export type StopCause = "broken_report" | "start_unreached" | "accepted_not_started" | "unknown_running" | "input_forgotten" | "daily_rotation" | "account_blocked" | "queued_unstartable";
 export const STOP_REASONS: Readonly<Record<StopCause, (typeof SESSION_STOP_REASONS)[number]>> = {
   broken_report: "session_broken",
   start_unreached: "session_broken",
@@ -77,6 +79,7 @@ export const STOP_REASONS: Readonly<Record<StopCause, (typeof SESSION_STOP_REASO
   unknown_running: "session_broken",
   input_forgotten: "daily_rotation",
   daily_rotation: "daily_rotation",
+  account_blocked: "account_switch",
   queued_unstartable: "session_broken",
 };
 
@@ -274,6 +277,8 @@ function seal(ports: SessionLoopPorts, drafted: ReturnType<typeof stopDraft> | R
 //   새 세션은 앞 세션이 지나간 순번 뒤만 세므로 같은 말로 다시 정지하지 않는다. preparing에는 아직 넣은 말이 없다.
 // - 하루 교체: running이고 세션 시작 발행 시각(instructionTimes의 lease.issuedAt, 세션 실행에는 갱신이 없다)이 교체 경계보다 앞이며
 //   경계 + 기다림이 지났다(rotationDue). preparing은 교체하지 않는다: 시작이 끝나 running이 된 뒤 같은 규칙으로 본다.
+// - 계정 막힘: running이고 그 세션 자신의 실패로 자기 계정이 막혔으며 글을 낼 일이 남지 않았거나 기다릴 상한이 지났다(accountBlocked). 갈 계정이 있는지는 보지 않는다:
+//   없으면 자리가 비어야 기다리는 말에 안내가 나간다(blocked).
 // - 접수됐지만 시작되지 않음: preparing이고 접수 영수증이 있고 session_start 발행 + SESSION_ACCEPTED_STOP_AFTER_MS가 지났다. 시작
 //   영수증이 오면 running이 되어 여기에 닿지 않는다. 정지를 적은 뒤 늦게 온 시작 영수증은 장부가 받아 적기만 하고 stopping을 되돌리지
 //   않으므로, 그 실행은 정지·인수의 길을 그대로 간다.
@@ -293,7 +298,8 @@ function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boole
   if (run.state === "running") {
     if (!isTime(startedAt)) return "instruction_times";
     if (sessionForgotten(ports.ledger, run.runId, ports.unsettled(run.runId, now))) return "input_forgotten";
-    return rotationDue(startedAt, now) ? "daily_rotation" : null;
+    if (rotationDue(startedAt, now)) return "daily_rotation";
+    return ports.accountBlocked?.(run.runId, now) === true ? "account_blocked" : null;
   }
   if (run.acceptedReceiptId !== null) {
     if (!isTime(startedAt)) return "instruction_times";

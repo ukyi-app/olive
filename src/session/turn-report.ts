@@ -8,8 +8,8 @@
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 
 export const TURN_REPORT = "turn_report";
-// 감독이 답 글(request_reply)의 인자에서 실패한 턴의 까닭으로 읽는 칸. 연결기는 모델의 호출에 이 칸이 있으면 거절한다. 감독은 이 폴더를 가져오지
-// 않아 같은 이름을 src/supervisor/runtime/reply-tool-wiring.ts에 따로 둔다(tool-calls-loopback.test.ts가 대조한다).
+// 감독이 답 글(request_reply)의 인자에서 실패한 턴의 까닭으로 읽는 칸. 연결기는 모델의 호출에 이 칸이 있으면 거절한다. 감독은 같은
+// 이름을 src/supervisor/runtime/reply-tool-wiring.ts에 따로 둔다(tool-calls-loopback.test.ts가 대조한다).
 // 함정: 이 칸을 모르는 감독은 글까지 게시 전에 거절한다. 제어가 그 거절을 받으면 칸 없이 한 번 더 내지만(runtime.ts의 reply), 거절이 제어에 닿기 전에
 // 연결이 끊기면 사람이 받는 글이 없다. 그래서 감독을 먼저 올리고 나중에 되돌린다(README "본체와 제어의 판을 함께 올리고 함께 되돌린다").
 export const TURN_FAILURE_FIELD = "turn_failure";
@@ -28,7 +28,7 @@ export function refusesFailureField(answer: string): boolean {
 // 같은 세션이 다음 말을 받아도 되는 까닭. 서버 쪽의 일시 오류로 확인된 이름만 둔다: 사용 한도로 거절된 턴 뒤에는 화면에 선택 메뉴가 열릴 수 있고, 그때
 // 넣은 글자는 메뉴 조작이 되며 선택지에 유료 크레딧으로 바꾸기가 있다. 여기 없는 이름과 새 이름의 세션에는 아무것도 넣지 않는다.
 export const RESUMABLE_ERRORS: readonly StopFailure[] = ["overloaded", "server_error"];
-// 이 끝 뒤에 같은 세션이 다음 말을 받을 수 있는가.
+// 이 끝 뒤에 같은 세션이 다음 말을 받을 수 있는가. 감독도 이것으로 도는 세션을 끝내도 되는지 가른다(src/supervisor/accounts/record.ts).
 export const opens = (error: StopFailure | null): boolean => error === null || RESUMABLE_ERRORS.includes(error);
 
 // 사람에게 보내는 글과 새로 열기의 간격을 가르는 갈래. 이어 받을지는 RESUMABLE_ERRORS만 정한다.
