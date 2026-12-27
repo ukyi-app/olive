@@ -4,12 +4,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { GIT_SHA, gitBlobSha } from "../author/git-object.ts";
 import { pathProblem } from "../author/paths.ts";
 import { type GetLimits, type GetRejection, getPublic, REPOSITORY } from "../github/get.ts";
-import { type Batch, BATCH_MAX_BYTES, type CollectedSource, makeBatch } from "./batch.ts";
+import { type Batch, BATCH_MAX_BYTES, type CollectedSource, makeBatch, type Place } from "./batch.ts";
 import { count, decodeLargeJson, fieldsOf, listOf, matching, oneOf, pickOf, positive, settle, stringOf, utf8Of } from "./strict.ts";
 
 // repository_id는 GitHub의 숫자 ID다. 이름은 다른 저장소가 이어받을 수 있어 둘을 대조한다.
 export type Target =
-  | { readonly kind: "pull_request"; readonly repository: string; readonly repository_id: number; readonly number: number }
+  | { readonly kind: "pull_request" | "issue"; readonly repository: string; readonly repository_id: number; readonly number: number }
   | { readonly kind: "file"; readonly repository: string; readonly repository_id: number; readonly commit: string; readonly path: string };
 
 // deadlineMs는 모든 요청을 더한 시간, bytes는 응답 하나의 크기다.
@@ -19,7 +19,7 @@ const PAGES_MAX = 2;
 
 const LISTS = ["reviews", "review_comments", "comments", "files"] as const;
 type List = (typeof LISTS)[number];
-// PR을 처음과 끝에 한 번씩 읽는다.
+// PR을 처음과 끝에 한 번씩 읽는다. 이슈와 파일은 이보다 적다.
 export const REQUESTS_MAX = 2 + LISTS.length * PAGES_MAX;
 
 // 묶음에 넣지 못한 것. at은 GitHub가 준 목록에서의 차례(1부터)이고, 거기서부터 count개다.
@@ -41,7 +41,7 @@ export interface Omitted {
 
 export type CollectRejection =
   | GetRejection
-  // 아무것도 보내지 않았다.
+  // 닫힌 모양이 아니라 아무것도 보내지 않았거나, 이슈로 부탁한 번호가 PR이다(code는 pull_request).
   | "target_invalid"
   | "rate_limited" | "response_invalid" | "wrong_repository" | "moved" | "not_a_file" | "not_text";
 
@@ -76,7 +76,7 @@ export async function collect(target: Target, proxy: string, signal: AbortSignal
   try {
     const checked = settle(() => ({ target: targetOf(target) }));
     if (!checked.ok) throw new Stop("target_invalid");
-    const bag = await (checked.target.kind === "file" ? collectFile(checked.target, api) : collectPull(checked.target, api));
+    const bag = await collectTarget(checked.target, api);
     const made = bag.close();
     // 요청의 타이머는 본문을 받으면 꺼진다. 마지막 응답을 읽는 시간은 여기서만 보인다.
     if (performance.now() >= deadline) throw new Stop("timed_out");
@@ -88,10 +88,10 @@ export async function collect(target: Target, proxy: string, signal: AbortSignal
 }
 
 function targetOf(raw: unknown): Target {
-  const kind = oneOf(pickOf(raw, ["kind"]).kind, ["pull_request", "file"]);
+  const kind = oneOf(pickOf(raw, ["kind"]).kind, ["pull_request", "issue", "file"]);
   const { repository, repository_id, ...rest } = fieldsOf(raw, ["kind", "repository", "repository_id", ...(kind === "file" ? (["commit", "path"] as const) : (["number"] as const))]);
   const place = { repository: matching(repository, REPOSITORY), repository_id: positive(repository_id) };
-  if (kind === "pull_request") return { kind, ...place, number: positive(rest.number) };
+  if (kind !== "file") return { kind, ...place, number: positive(rest.number) };
   const path = stringOf(rest.path);
   // 다른 문제는 파일을 쓸 때만 뜻이 있다.
   if (pathProblem(path) === "path_invalid") throw new Stop("target_invalid");
@@ -139,7 +139,7 @@ class Bag {
   readonly #id = randomUUID();
   readonly #sources: CollectedSource[] = [];
   readonly #omitted: Omitted[] = [];
-  constructor(readonly place: { readonly repository: number; readonly commit: string }) {}
+  constructor(readonly place: Place) {}
 
   add(part: Omitted["part"], at: number, { kind, author, text }: Pick<CollectedSource, "kind" | "author" | "text">): void {
     const source = { kind, place: this.place, sha256: createHash("sha256").update(text).digest("hex"), fetched_at: Date.now(), author, text };
@@ -161,9 +161,16 @@ class Bag {
   }
 }
 
-async function collectFile({ repository, repository_id, commit, path }: Target & { kind: "file" }, api: Api): Promise<Bag> {
+const collectTarget = (target: Target, api: Api): Promise<Bag> => (target.kind === "file" ? collectFile(target, api) : target.kind === "issue" ? collectIssue(target, api) : collectPull(target, api));
+
+async function checkRepository({ repository, repository_id }: Target, api: Api): Promise<void> {
   const id = await api(`/repos/${repository}`, (value) => positive(pickOf(value, ["id"]).id));
   if (id !== repository_id) throw new Stop("wrong_repository");
+}
+
+async function collectFile(target: Target & { kind: "file" }, api: Api): Promise<Bag> {
+  const { repository, repository_id, commit, path } = target;
+  await checkRepository(target, api);
   const bytes = await api(`/repos/${repository}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${commit}`, (value) => {
     if (pickOf(value, ["type"]).type !== "file") throw new Stop("not_a_file");
     const file = pickOf(value, ["path", "size", "sha", "encoding", "content"]);
@@ -186,7 +193,7 @@ async function collectFile({ repository, repository_id, commit, path }: Target &
   return bag;
 }
 
-async function collectPull({ repository, repository_id, number }: Target & { kind: "pull_request" }, api: Api): Promise<Bag> {
+async function collectPull({ repository, repository_id, number }: Target & { number: number }, api: Api): Promise<Bag> {
   const pullPath = `/repos/${repository}/pulls/${number}` as const;
   const readPull = async () => {
     const pull = await api(pullPath, pullOf);
@@ -199,37 +206,77 @@ async function collectPull({ repository, repository_id, number }: Target & { kin
   bag.add("description", 1, { kind: "pull_request", author: pull.author, text: pull.text });
 
   // 묶음에 넣는 차례다.
-  const lists: Readonly<Record<List, readonly [path: `/${string}`, total: number | null, read: (item: unknown) => Item]>> = {
+  const lists: Readonly<Record<List, ListOf>> = {
     reviews: [`${pullPath}/reviews`, null, commentOf],
     review_comments: [`${pullPath}/comments`, pull.reviewComments, reviewCommentOf],
     comments: [`/repos/${repository}/issues/${number}/comments`, pull.comments, commentOf],
     files: [`${pullPath}/files`, pull.files, fileOf],
   };
-  for (const part of LISTS) {
-    const [path, total, read] = lists[part];
-    let seen = 0;
-    let more = total !== 0;
-    // 마지막으로 읽은 쪽 뒤에 남은 것이 있거나, 없는지 알 수 없다.
-    let open = false;
-    for (let page = 1; more && page <= PAGES_MAX; page++) {
-      const { items, linked } = await api(`${path}?per_page=${PAGE_ITEMS}&page=${page}`, (value, linked) => ({ items: listOf(value).map(read), linked }));
-      for (const item of items) {
-        seen++;
-        if (item === "not_given") bag.omit({ part, at: seen, count: 1, bytes: null, reason: item });
-        else if (item !== "empty") bag.add(part, seen, item);
-      }
-      // 쪽이 짧아도 Link에 다음 쪽이 있을 수 있고, 꽉 찬 쪽은 Link가 무어라 하든 한 쪽 더 읽어 본다.
-      const full = items.length >= PAGE_ITEMS;
-      more = full || linked === true;
-      open = linked ?? full;
-    }
-    const left = Math.max(0, (total ?? 0) - seen) || null;
-    if (open || left !== null) bag.omit({ part, at: seen + 1, count: left, bytes: null, reason: open ? "page_limit" : "not_given" });
-  }
+  for (const part of LISTS) await addList(bag, part, lists[part], api);
 
   const again = await readPull();
   if ((["head", "comments", "reviewComments", "files"] as const).some((name) => again[name] !== pull[name])) throw new Stop("moved");
   return bag;
+}
+
+// 이슈의 주소에서만 뜻이 정해지는 HTTP 상태. 저장소를 먼저 확인했으므로 저장소의 이름이 바뀌었거나 저장소가 보이지 않는 것이 아니다.
+const ISSUE_CODES: ReadonlyMap<string | null, string> = new Map([
+  ["301", "issue_transferred"],
+  ["404", "issue_not_found"],
+  ["410", "issue_deleted"],
+]);
+
+async function collectIssue(target: Target & { number: number }, api: Api): Promise<Bag> {
+  const { repository, repository_id, number } = target;
+  // 이슈의 응답에는 저장소의 이름만 있고 숫자 ID가 없다.
+  await checkRepository(target, api);
+  const issueApi: Api = async (path, read, accept) => {
+    try {
+      return await api(path, read, accept);
+    } catch (error) {
+      throw error instanceof Stop && ISSUE_CODES.has(error.code) ? new Stop(error.reason, ISSUE_CODES.get(error.code)) : error;
+    }
+  };
+  const issuePath = `/repos/${repository}/issues/${number}` as const;
+  const readIssue = async () => {
+    const issue = await issueApi(issuePath, issueOf);
+    if (issue.number !== number) throw new Stop("response_invalid", "other_target");
+    // GitHub는 PR도 이슈의 주소로 준다. 그대로 담으면 diff와 리뷰가 빠졌다는 표시 없이 PR을 읽은 결과가 된다.
+    if (issue.isPull) throw new Stop("target_invalid", "pull_request");
+    return issue;
+  };
+  const issue = await readIssue();
+  const bag = new Bag({ repository: repository_id, issue: number });
+  bag.add("description", 1, { kind: "repository_issue", author: issue.author, text: issue.text });
+  await addList(bag, "comments", [`${issuePath}/comments`, issue.comments, commentOf], issueApi);
+  const again = await readIssue();
+  // 이슈에는 머리 커밋이 없어 제목과 본문의 글로 견준다.
+  if (again.comments !== issue.comments || again.text !== issue.text) throw new Stop("moved");
+  return bag;
+}
+
+// total은 GitHub가 미리 말한 수이고, 말하지 않으면 null이다.
+type ListOf = readonly [path: `/${string}`, total: number | null, read: (item: unknown) => Item];
+
+async function addList(bag: Bag, part: List, [path, total, read]: ListOf, api: Api): Promise<void> {
+  let seen = 0;
+  let more = total !== 0;
+  // 마지막으로 읽은 쪽 뒤에 남은 것이 있거나, 없는지 알 수 없다.
+  let open = false;
+  for (let page = 1; more && page <= PAGES_MAX; page++) {
+    const { items, linked } = await api(`${path}?per_page=${PAGE_ITEMS}&page=${page}`, (value, linked) => ({ items: listOf(value).map(read), linked }));
+    for (const item of items) {
+      seen++;
+      if (item === "not_given") bag.omit({ part, at: seen, count: 1, bytes: null, reason: item });
+      else if (item !== "empty") bag.add(part, seen, item);
+    }
+    // 쪽이 짧아도 Link에 다음 쪽이 있을 수 있고, 꽉 찬 쪽은 Link가 무어라 하든 한 쪽 더 읽어 본다.
+    const full = items.length >= PAGE_ITEMS;
+    more = full || linked === true;
+    open = linked ?? full;
+  }
+  const left = Math.max(0, (total ?? 0) - seen) || null;
+  if (open || left !== null) bag.omit({ part, at: seen + 1, count: left, bytes: null, reason: open ? "page_limit" : "not_given" });
 }
 
 type Item = Pick<CollectedSource, "kind" | "author" | "text"> | "empty" | "not_given";
@@ -246,6 +293,7 @@ const ASSOCIATIONS: ReadonlyMap<unknown, CollectedSource["author"]> = new Map([
 ]);
 const authorOf = (association: unknown) => ASSOCIATIONS.get(association) ?? "unknown";
 const bodyOf = (body: unknown) => (body === null ? "" : stringOf(body));
+const titledOf = (title: unknown, body: unknown) => `${stringOf(title)}\n\n${bodyOf(body)}`;
 
 function pullOf(value: unknown) {
   const { number, title, body, author_association, head, base, comments, review_comments, changed_files } = pickOf(value, ["number", "title", "body", "author_association", "head", "base", "comments", "review_comments", "changed_files"]);
@@ -254,10 +302,22 @@ function pullOf(value: unknown) {
     number: positive(number),
     head: matching(pickOf(head, ["sha"]).sha, GIT_SHA),
     author: authorOf(author_association),
-    text: `${stringOf(title)}\n\n${bodyOf(body)}`,
+    text: titledOf(title, body),
     comments: count(comments),
     reviewComments: count(review_comments),
     files: count(changed_files),
+  };
+}
+
+function issueOf(value: unknown) {
+  const issue = pickOf(value, ["number", "title", "body", "author_association", "comments"]);
+  return {
+    number: positive(issue.number),
+    author: authorOf(issue.author_association),
+    text: titledOf(issue.title, issue.body),
+    comments: count(issue.comments),
+    // 이슈의 응답에는 이 칸이 아예 없다.
+    isPull: Object.hasOwn(issue, "pull_request"),
   };
 }
 
