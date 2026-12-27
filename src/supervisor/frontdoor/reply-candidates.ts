@@ -8,7 +8,7 @@
 // 처음 내는 차례:
 // 1. B-F04 바이트({"v":1,"text":…})를 한 번 만들고 candidate_digest = SHA-256(그 바이트). 같은 바이트를 보관·해시·조각에 그대로 쓴다.
 // 2. 호출 키의 등록을 먼저 찾는다. 있으면 아래 "다시"다.
-// 3. 장부로 입력을 확인한다(frontDoorInputSource). 대화 도구의 답이면 같은 세션의 잊음도 본다(inputSource). 등록 기한은 그 입력의 원문 만료다(입력보다 오래 두지 않는다).
+// 3. 장부로 입력을 확인한다(frontDoorInputSource). 대화 도구의 답이면 같은 세션의 잊음도 본다(peekForgottenBeside). 등록 기한은 그 입력의 원문 만료다(입력보다 오래 두지 않는다).
 // 4. 송신기의 prepare가 새 job_id와 지금의 두 세대를 정한다.
 // 5. 결과 보관소에 그 job_id의 자리로 보관한다(storeReply: 배타 생성, 파일·폴더 fsync, 다시 읽어 대조한 뒤에만 참조).
 // 6. 송신기가 장부 묶음 쓰기 한 IMMEDIATE 트랜잭션(입력 재검사, 낸 출력·등록·낸 효과) → 접수 문 → 그 등록의 마지막 자격 확인(장부
@@ -65,7 +65,7 @@ export type ReplyOutcome =
   | OutputOutcome;
 
 export type ReplyLedger = OutputLedger &
-  Pick<Ledger, "frontDoorInputSource" | "inputSource" | "frontDoorReplyCandidate" | "frontDoorReplyRefRegistered" | "frontDoorSelfCandidateOpen" | "closeExpiredFrontDoorReplies">;
+  Pick<Ledger, "frontDoorInputSource" | "peekForgottenBeside" | "frontDoorReplyCandidate" | "frontDoorReplyRefRegistered" | "frontDoorSelfCandidateOpen" | "closeExpiredFrontDoorReplies">;
 
 export type ReplyDeps = Omit<OutputDeps, "ledger"> & {
   readonly ledger: ReplyLedger;
@@ -157,19 +157,17 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
   const outputs = createFrontDoorOutputs({ ledger: deps.ledger, gate: deps.gate, current: deps.current, now: deps.now, random: deps.random, selfOpen, selfExpired });
 
   // 장부의 입력 확인. null이면 닫힘(근거 없음), "unknown"이면 모름. 대화 도구의 답에는 같은 세션의 잊은 말이 옮겨져 있을 수 있다. 등록도 같은 것을
-  // 거절하지만 그 거절은 부른 쪽에 모름으로 가므로, 닫혔다고 답하려면 여기서 먼저 봐야 한다.
+  // 거절하지만 그 거절은 부른 쪽에 모름으로 가므로, 닫혔다고 답하려면 여기서 먼저 봐야 한다. 그 읽기에 실패하면 잊은 말이 없는 것으로 보고 이어 간다.
   function activeInput(inputJobId: string, producer: ReplyProducerKind): { expiresAt: number; checkedAt: number } | null | "unknown" {
     try {
       const read = deps.ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId });
       if (!read.known) return "unknown";
       if (read.value === null) return null;
-      const { expiresAt, checkedAt } = read.value;
       if (producer === "tool") {
-        const session = deps.ledger.inputSource({ requestId: inputJobId, now: checkedAt, scope: "result" });
-        if (!session.known) return "unknown";
-        if (session.value === null || session.value.ended) return null;
+        const forgotten = deps.ledger.peekForgottenBeside({ requestId: inputJobId });
+        if (forgotten.known && forgotten.value) return null;
       }
-      return { expiresAt, checkedAt };
+      return { expiresAt: read.value.expiresAt, checkedAt: read.value.checkedAt };
     } catch {
       return "unknown";
     }

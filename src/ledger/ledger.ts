@@ -3282,9 +3282,9 @@ export class Ledger {
       if (row === null) return null;
       const own = { expiresAt: safe(row.source_expires_at, "inputs.source_expires_at"), ended: row.ended !== 0 };
       if (scope === "input") return own;
+      if (scope === "result") return { ...own, ended: own.ended || this.#forgottenBeside()(requestId, safe(row.seq, "inputs.seq")) };
       return this.#spansOf(requestId, safe(row.seq, "inputs.seq")).reduce((source, span) => {
         const { expiresAt, forgotten } = this.#spanSource(span);
-        if (scope === "result") return { ...source, ended: source.ended || forgotten };
         return expiresAt === null ? source : { expiresAt: Math.min(source.expiresAt, expiresAt), ended: source.ended || forgotten || expiresAt <= now };
       }, own);
     });
@@ -3351,17 +3351,42 @@ export class Ledger {
     return { expiresAt: row.expires_at === null ? null : safe(row.expires_at, "inputs.source_expires_at"), forgotten: (row.forgotten ?? 0) !== 0 };
   }
 
+  // 잊음을 가르려고만 읽는 조회. 실패하면 잊은 말이 없을 때의 값(none)으로 이어 가고 장부를 고장으로 표시하지 않는다: 잊은 말이 없는 대화가 이 읽기의
+  // 실패로 답을 잃으면 안 된다. 잊은 말은 다음에 읽힐 때 처리한다. 같은 자리의 다른 읽기와 쓰기의 실패는 여기에 넣지 않는다.
+  // 함정: SQLite는 읽기 오류에도 열린 트랜잭션을 스스로 되돌릴 수 있다. 그때 이어 가면 남은 쓰기가 하나씩 따로 굳으므로 그 실패는 그대로 던진다.
+  #forgetRead<T>(none: T, fn: () => T): T {
+    const inside = this.#db.inTransaction;
+    try {
+      this.#faults.at("forget_read");
+      return fn();
+    } catch (error) {
+      if (inside && !this.#db.inTransaction) throw error;
+      return none;
+    }
+  }
+
   // 그 입력을 넣은 세션에서 잊은 것이 있는가. 같은 세션의 본체가 쓴 답 글에는 잊은 말이 옮겨져 있을 수 있고, 있는지는 글을 보고 알 수 없다.
-  // 세션의 범위는 이 함수를 받을 때 한 번 읽는다: 받은 자리에서 바로 쓰고 쥐고 있지 않는다.
+  // 세션의 범위는 처음 물을 때 한 번 읽는다: 받은 자리에서 바로 쓰고 쥐고 있지 않는다.
   #forgottenBeside(): (requestId: string, seq: number) => boolean {
-    const spans = this.#sessionSpans();
+    let spans: SessionSpan[] | null = null;
     const seen = new Map<SessionSpan, boolean>();
     return (requestId, seq) =>
-      this.#spansOf(requestId, seq, spans).some((span) => {
-        const forgotten = seen.get(span) ?? this.#spanSource(span).forgotten;
-        seen.set(span, forgotten);
-        return forgotten;
-      });
+      this.#forgetRead(false, () =>
+        this.#spansOf(requestId, seq, (spans ??= this.#sessionSpans())).some((span) => {
+          const forgotten = seen.get(span) ?? this.#spanSource(span).forgotten;
+          seen.set(span, forgotten);
+          return forgotten;
+        }),
+      );
+  }
+
+  // 그 입력을 넣은 세션에서 잊은 것이 있는가. 접수하지 않은 입력이면 false다. 실패해도 장부를 고장으로 표시하지 않는다.
+  peekForgottenBeside(query: { requestId: string }): Read<boolean> {
+    const requestId = str(exact(query, ["requestId"], "peekForgottenBeside").requestId, UUID, "requestId");
+    return this.#peek(() => {
+      const row = this.#db.query("SELECT seq FROM inputs WHERE request_id = ?").get(requestId) as { seq: number } | null;
+      return row !== null && this.#forgottenBeside()(requestId, safe(row.seq, "inputs.seq"));
+    });
   }
 
   #endedInputs(now: number): string[] {
@@ -3426,7 +3451,11 @@ export class Ledger {
     const v = exact(input, ["now", "scope"], "peekEndedInputs");
     const now = time(v.now, "now");
     const scope = oneOf(v.scope, SOURCE_SCOPES, "scope");
-    return this.#peek(() => (scope === "input" ? this.#endedInputs(now) : this.#endedInSession(now, scope)));
+    return this.#peek(() => {
+      if (scope === "session") return this.#endedInSession(now, scope);
+      const own = this.#endedInputs(now);
+      return scope === "input" ? own : this.#forgetRead(own, () => this.#endedInSession(now, scope));
+    });
   }
 
   // 결과 보고가 적은 결과의 자리 전부. 확정했는지와 상관없다: 아직 검사하지 않은 결과도 장부가 가리키는 글이다.
@@ -5264,7 +5293,7 @@ export class Ledger {
     let passed: number[] = [];
     const written = this.#write("processed", "continue", () => {
       if (unsettled !== null) {
-        const rows = this.#db.query("SELECT seq FROM inputs WHERE seq > (SELECT COALESCE(MAX(processed_seq), 0) FROM sessions) AND seq < ?").all(seq) as { seq: number }[];
+        const rows = this.#forgetRead([], () => this.#db.query("SELECT seq FROM inputs WHERE seq > (SELECT COALESCE(MAX(processed_seq), 0) FROM sessions) AND seq < ?").all(seq) as { seq: number }[]);
         passed = rows.map((row) => row.seq).filter((each) => !unsettled.has(each));
       }
       const target = firstRunId === null ? sessionId : this.#earlierSession(firstRunId, sessionId);
@@ -5277,13 +5306,16 @@ export class Ledger {
     return written;
   }
 
+  // 읽지 못해도 reference_mismatch다: 부르는 쪽은 그 영수증을 넘기고, 뒤이어 온 이번 실행의 영수증으로 처리 위치를 올린다.
   #earlierSession(runId: string, sessionId: string): string {
-    const row = this.#db
-      .query(
-        `SELECT f.session_id FROM sessions f JOIN runs a ON a.run_id = f.run_id JOIN sessions s ON s.session_id = ? JOIN runs b ON b.run_id = s.run_id
-          WHERE f.run_id = ? AND f.start_seq < s.start_seq AND a.executor_id = b.executor_id`,
-      )
-      .get(sessionId, runId) as { session_id: string } | null;
+    const row = this.#forgetRead(null, () =>
+      this.#db
+        .query(
+          `SELECT f.session_id FROM sessions f JOIN runs a ON a.run_id = f.run_id JOIN sessions s ON s.session_id = ? JOIN runs b ON b.run_id = s.run_id
+            WHERE f.run_id = ? AND f.start_seq < s.start_seq AND a.executor_id = b.executor_id`,
+        )
+        .get(sessionId, runId) as { session_id: string } | null,
+    );
     if (row === null) throw new Refuse("reference_mismatch");
     return row.session_id;
   }

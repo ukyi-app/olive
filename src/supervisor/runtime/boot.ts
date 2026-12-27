@@ -48,7 +48,6 @@ import { resendTick } from "../dispatch/resend.ts";
 import { createSessionInput, type SessionInputSender, type SessionInputTick, type SessionReceiptResult } from "../dispatch/session-input.ts";
 import { createToolCalls, type ToolCalls } from "../dispatch/tool-calls.ts";
 import { type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts";
-import { createSessionForgotten } from "../dispatch/session-source.ts";
 import { checkingRunIds, createResultWaitAlarm, createStoppedAnswerBook, RESULT_WAIT_ALERT_MS, type ResultCheckTickResult, resultCheckTick } from "../dispatch/result-check.ts";
 import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult, unreceivedTick } from "../dispatch/unreceived.ts";
 import type { LifecyclePolicy } from "../scheduler/lifecycle.ts";
@@ -1024,8 +1023,6 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 세션 입력 송신기(아래 7에서 만든다). 세션 정책과 실제 현관이 함께 있을 때만 있다: 입력 원문은 현관에만 있고(원문 요청기),
   // 정책이 없으면 세션 실행기가 없다. 없으면 보내기·영수증 반영이 모두 0이다.
   let sessionInput: SessionInputSender | null = null;
-  // 세션 박자와 송신기가 함께 쓴다(session-source.ts).
-  const forgotten = createSessionForgotten(ledger);
   // 세션 실행기의 도구 호출(dispatch/tool-calls.ts)과 그 request_reply 처리기(runtime/reply-tool-wiring.ts). 송신기와 같은 조건에서만
   // 아래 7에서 만든다. 값 틀은 서버가 받은 차례대로 도구 호출 모듈에 넘긴다(만들기 전이면 0으로 채워 버린다).
   let toolCalls: ToolCalls | null = null;
@@ -1081,9 +1078,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           session = null;
         }
         log("session_beat", sessionSummary(session));
-        // 잊은 말이 있는지 읽지 못한 박자는 하루 교체도 미뤘다. 곧 닫힐 세션에 새 말을 넣지 않게 보내기도 쉰다.
-        const unread = session?.kind === "not_run" && session.reason === "read_unknown" && session.read === "session_source";
-        if (!unread) kickSessionInput(sessionPolicy.executorId);
+        kickSessionInput(sessionPolicy.executorId);
       }
       return result;
     },
@@ -1140,7 +1135,6 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   });
   const sessionPorts = () => ({
     ledger,
-    forgotten,
     intake,
     connections: candidates,
     credentials,
@@ -1456,7 +1450,6 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     if (sessionPolicy !== null && liveFront !== null) {
       sessionInput = make.sessionInput({
         ledger,
-        forgotten,
         // 새 일의 문(접수 문)이다. 보내기는 새 입력을 세션에 넣는 일이다.
         gate: intake,
         source: createSourceReader({

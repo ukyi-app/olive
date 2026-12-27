@@ -11,7 +11,6 @@ import { type Envelope, limits, parsePrincipal, rawPublicKey, sealEnvelope, veri
 import type { Ledger } from "../../../src/ledger/index.ts";
 import { createSessionInput, type SessionInputSender, type SessionInputSourceRead } from "../../../src/supervisor/dispatch/session-input.ts";
 import { type SessionLoopPolicy, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
-import { createSessionForgotten } from "../../../src/supervisor/dispatch/session-source.ts";
 import { RegistryState } from "../../../src/supervisor/transport/registry.ts";
 import { type ConnectionServer, type Delivered, type ServerNote, startConnectionServer } from "../../../src/supervisor/transport/server.ts";
 import { createSessionFrameDecoder, encodeFrame, encodeValueFrame } from "../../../src/transport/framing.ts";
@@ -134,7 +133,6 @@ async function supervisor(path: string, clock: { now: number }, sources = new Ma
   cleanup.push(() => server.close());
   box.sender = createSessionInput({
     ledger,
-    forgotten: createSessionForgotten(ledger),
     gate: { stopGeneration: () => restorer.stopGeneration(), intakeOpen: () => restorer.intakeOpen() },
     source: {
       async read(inputJobId: string): Promise<SessionInputSourceRead> {
@@ -227,7 +225,6 @@ async function runningSession(sup: Supervisor, at: number) {
       signer: { seal: (input) => sealEnvelope(input, supervisorKeys.privateKey) },
       sink: { send: async (envelope) => (sent.push(envelope), "sent") },
       unsettled: () => [],
-      forgotten: createSessionForgotten(sup.ledger),
     },
     LOOP_POLICY,
     at,

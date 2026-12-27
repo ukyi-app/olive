@@ -27,9 +27,9 @@ import { encodeFrame, encodeValueFrame } from "../../transport/framing.ts";
 import type { ConnectionServer } from "../transport/server.ts";
 import { ackDraft, newUuid, sealDraft } from "./envelopes.ts";
 import type { Clock, Random, Signer } from "./ports.ts";
-import type { SessionForgotten } from "./session-source.ts";
+import { sessionForgotten } from "./session-source.ts";
 
-export type SessionInputLedger = Pick<Ledger, "liveSession" | "getRun" | "queueView" | "frontDoorInputSource" | "setProcessedSeq">;
+export type SessionInputLedger = Pick<Ledger, "liveSession" | "getRun" | "queueView" | "frontDoorInputSource" | "sessionSource" | "setProcessedSeq">;
 
 // 세션 입출력 판의 봉하기. 구현은 sealSessionEnvelope(input, 감독 개인 키) 그대로다(v1 Signer와 같은 키).
 export interface SessionSigner {
@@ -38,8 +38,6 @@ export interface SessionSigner {
 
 export interface SessionInputPorts {
   readonly ledger: SessionInputLedger;
-  // 그 세션의 말을 잊었는가. 세션 박자와 같은 것을 넘긴다.
-  readonly forgotten: Pick<SessionForgotten, "beforeInput">;
   readonly gate: Pick<Restorer, "stopGeneration" | "intakeOpen">;
   // 입력 원문 요청기(frontdoor/sources.ts의 createSourceReader가 만드는 것). 장부의 원문 digest로 대조한 바이트만 complete로 준다.
   // 그 모듈을 import하지 않는다: 요청기를 import하고 만드는 곳은 조립(runtime/boot.ts) 한 자리이고 정적 시험(test/supervisor/frontdoor/sources.test.ts)이 지킨다.
@@ -209,11 +207,8 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
     const awaited = new Set(seqsOf(deliveries.filter((delivery) => waitingAt(delivery, now))));
     return seqsOf(deliveries).filter((seq) => !awaited.has(seq));
   };
-  // 그 세션에 더 넣지 않을 까닭. 박자와 달리 답을 기다리는 중인 말도 센다: 잊은 말이 들어간 것으로 드러나면 그 세션은 끝나고, 그사이 넣은 뒷말의 턴이 끊긴다.
-  const endingSession = (runId: string): "input_forgotten" | "session_source_unknown" | null => {
-    const forgotten = ports.forgotten.beforeInput(runId, () => seqsOf(outstanding(runId)));
-    return forgotten === "unknown" ? "session_source_unknown" : forgotten ? "input_forgotten" : null;
-  };
+  // 그 세션에 더 넣지 않는가. 박자와 달리 답을 기다리는 중인 말도 센다: 잊은 말이 들어간 것으로 드러나면 그 세션은 끝나고, 그사이 넣은 뒷말의 턴이 끊긴다.
+  const endingSession = (runId: string): boolean => sessionForgotten(ports.ledger, runId, seqsOf(outstanding(runId)));
   // 영수증 하나를 반영했다. 넣음은 같은 입력의 다른 전달도 끝낸다(실행기는 같은 입력을 한 번만 넣는다). 거절도 기다림을 끝낸다: 그 영수증 전의
   // 호출은 넣지 않은 입력을 가리켰으므로, 다시 보낸 전달이 들어간 뒤 그 입력의 답으로 나가면 안 된다.
   const settleReceipt = (delivery: Delivery, inserted: boolean): void => {
@@ -247,8 +242,7 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       const run = ports.ledger.getRun(base.runId);
       if (!run.known) return "ledger_unavailable";
       if (run.value === null || run.value.state !== "running" || run.value.executorId !== executorId) return "run_not_running";
-      const ending = endingSession(base.runId);
-      if (ending !== null) return ending;
+      if (endingSession(base.runId)) return "input_forgotten";
       if (ports.wire.recognized(executorId) !== connection) return "connection_changed";
       return null;
     } catch {
@@ -311,8 +305,7 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
     if (!evidence.known) return skip("ledger_unavailable");
     if (evidence.value === null) return skip("no_source");
     // 끝낼 세션이면 이 말은 대기열에 두고 다음 세션에 넣는다. 잊은 말의 답을 기다리는 동안 박자마다 원문을 묻지 않게 읽기 전에도 본다.
-    const ending = endingSession(runId);
-    if (ending !== null) return finish({ kind: "not_sent", inputJobId, reason: ending });
+    if (endingSession(runId)) return finish({ kind: "not_sent", inputJobId, reason: "input_forgotten" });
 
     const read = await ports.source.read(inputJobId);
     if (read.kind !== "complete") return skip(read.kind === "unavailable" ? "source_unavailable" : read.kind === "rejected" ? "source_rejected" : read.kind === "unknown" ? "source_unknown" : "no_source");

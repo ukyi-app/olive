@@ -1,6 +1,7 @@
 // 세션 전체로 본 원문의 수명(inputSource와 peekEndedInputs의 scope "session"·"result", 세션 박자가 읽는 sessionSource). 본체가 쓴 질문에는 같은 세션의 다른 입력에서 나온 내용이
 // 섞일 수 있어, 그 세션에 넣은 입력 가운데 가장 이른 만료를 따르고 하나라도 잊으면 닫힌다. 실제 장부 파일에 공개 쓰기로 세션과 처리
 // 위치를 적고 본다. 두 읽기는 늘 같은 입력을 닫혔다고 해야 하므로 view가 물을 때마다 대조한다.
+import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { type Ledger, LedgerInputError, loadMigrations, SOURCE_SCOPES, type SourceScope } from "../../src/ledger/index.ts";
@@ -353,4 +354,56 @@ test("sessionSource가 실패해도 장부는 쓸 수 있고 접수 허가가 �
   failing = false;
   expect(w.ledger.intakeOpen()).toBe(false);
   expect(read()).toMatchObject({ known: false });
+});
+
+test("잊음을 가르는 조회가 실패하면 잊은 말이 없을 때의 답을 내고 장부와 접수 허가는 그대로다. 부탁한 입력의 만료와 취소는 여전히 닫는다", () => {
+  let failing = false;
+  const faults = {
+    at(point: string) {
+      if (point === "forget_read" && failing) throw new Error("읽기 오류");
+    },
+  };
+  const w = world({ faults });
+  const [gone, asked, soon, passed, last] = [9, 9, 1, 9, 9].map((hours) => w.input(NOW + hours * HOUR));
+  const first = beginSession(w.ledger);
+  must(w.ledger.setProcessedSeq({ sessionId: first.sessionId, processedSeq: 3 }));
+  w.forget(gone!.ref);
+  const beside = () => w.ledger.peekForgottenBeside({ requestId: asked!.owner });
+  expect(w.view(asked!.owner, NOW, "result")).toMatchObject({ ended: true });
+  expect(beside()).toEqual({ known: true, value: true });
+  failing = true;
+  expect(w.view(asked!.owner, NOW, "result")).toEqual({ expiresAt: NOW + 9 * HOUR, ended: false });
+  expect(w.view(soon!.owner, NOW + HOUR, "result")).toMatchObject({ ended: true });
+  expect(beside()).toEqual({ known: true, value: false });
+  // 처음 맡은 실행의 세션을 모르면 그 영수증을 넘긴다. 처리 위치는 이번 실행의 영수증이 올린다.
+  const second = beginSession(w.ledger, { previous: first });
+  expect(w.ledger.setProcessedSeq({ sessionId: second.sessionId, processedSeq: 4, firstRunId: first.runId })).toEqual({ ok: false, reason: "reference_mismatch" });
+  // 지나간 말이 무엇인지 모르면 넣은 것으로 센다.
+  must(w.ledger.setProcessedSeq({ sessionId: second.sessionId, processedSeq: last!.seq, unsettled: [last!.seq] }));
+  failing = false;
+  expect(w.view(last!.owner, NOW, "result")).toMatchObject({ ended: false });
+  w.forget(passed!.ref);
+  expect(w.view(last!.owner, NOW, "result")).toMatchObject({ ended: true });
+  expect([w.ledger.health(), w.ledger.intakeOpen()]).toEqual([{ writable: true }, true]);
+});
+
+test("잊음을 가르는 조회의 실패가 열린 트랜잭션까지 되돌렸으면 이어 쓰지 않고 장부를 고장으로 표시한다", () => {
+  let db: Database | null = null;
+  let failing = false;
+  const faults = {
+    onOpen: (opened: Database) => void (db = opened),
+    at(point: string) {
+      if (point !== "forget_read" || !failing) return;
+      // SQLite가 읽기 오류에서 스스로 되돌린 것과 같다.
+      db!.run("ROLLBACK");
+      throw new Error("읽기 오류");
+    },
+  };
+  const w = world({ faults });
+  const a = w.input(NOW + HOUR);
+  const s = beginSession(w.ledger);
+  failing = true;
+  expect(w.ledger.setProcessedSeq({ sessionId: s.sessionId, processedSeq: a.seq, unsettled: [a.seq] })).toEqual({ ok: false, reason: "ledger_unwritable" });
+  expect(db!.query("SELECT processed_seq FROM sessions").all()).toEqual([{ processed_seq: 0 }]);
+  expect(w.ledger.intakeOpen()).toBe(false);
 });

@@ -21,11 +21,11 @@ import type { CandidateSource } from "./assign-loop.ts";
 import { newUuid, sealDraft, sessionStartDraft, stopDraft } from "./envelopes.ts";
 import type { CredentialPort, InstructionSink, Random, Signer } from "./ports.ts";
 import { callAfterGate, holdBeatValid, sendInstruction } from "./send-gate.ts";
-import type { SessionForgotten } from "./session-source.ts";
+import { sessionForgotten } from "./session-source.ts";
 
 export type SessionLoopLedger = Pick<
   Ledger,
-  "listRuns" | "instructionTimes" | "unansweredInstructions" | "pendingReports" | "sessionEvidence" | "admitRun" | "startSession" | "recordStopInstruction" | "settleReport"
+  "listRuns" | "instructionTimes" | "sessionSource" | "unansweredInstructions" | "pendingReports" | "sessionEvidence" | "admitRun" | "startSession" | "recordStopInstruction" | "settleReport"
 >;
 
 export interface SessionLoopPorts {
@@ -37,8 +37,6 @@ export interface SessionLoopPorts {
   readonly random: Random;
   readonly signer: Signer;
   readonly sink: InstructionSink;
-  // 그 세션의 말을 잊었는가. 세션 입력 송신기와 같은 것을 넘긴다.
-  readonly forgotten: Pick<SessionForgotten, "beat">;
   // 세션 입력 송신기의 것. 송신기가 없으면 보낸 말도 없어 빈 목록이다.
   readonly unsettled: (runId: string, now: number) => readonly number[];
   // 박자 유효 문. 빠지면 늘 유효다(이 부품 단독의 쓰임). 조립은 반드시 넘긴다.
@@ -118,7 +116,7 @@ export function rotationDue(startedAt: number, now: number): boolean {
   return startedAt < boundary && now >= boundary + DAILY_ROTATION.turnWaitMs;
 }
 
-export const SESSION_READS = ["runs", "instruction_times", "session_source", "unanswered", "reports", "candidates", "evidence"] as const;
+export const SESSION_READS = ["runs", "instruction_times", "unanswered", "reports", "candidates", "evidence"] as const;
 export type SessionRead = (typeof SESSION_READS)[number];
 
 // 시작하지 않고 기다리는 이유. 장부에 아무것도 쓰지 않았다.
@@ -270,7 +268,7 @@ function seal(ports: SessionLoopPorts, drafted: ReturnType<typeof stopDraft> | R
 //   않으므로, 그 실행은 정지·인수의 길을 그대로 간다.
 // - 닿지 않은 시작: preparing이고 그 session_start가 아직 답(접수 영수증)을 받지 못했고 발행 + SESSION_START_UNREACHED_MS가 지났다.
 //   답을 받은 지시는 미응답 목록에서 빠지므로 목록에 없으면 닿은 시작이다.
-function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boolean, unanswered: () => readonly { runId: string; action: string; issuedAt: number }[] | null): StopCause | null | "instruction_times" | "session_source" | "unanswered" {
+function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boolean, unanswered: () => readonly { runId: string; action: string; issuedAt: number }[] | null): StopCause | null | "instruction_times" | "unanswered" {
   if (run.state !== "preparing" && run.state !== "running" && run.state !== "unknown_running") return null;
   let startedAt: unknown = null;
   if (run.state !== "preparing" || broken || run.acceptedReceiptId !== null) {
@@ -283,9 +281,7 @@ function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boole
   if (run.state === "unknown_running") return "unknown_running";
   if (run.state === "running") {
     if (!isTime(startedAt)) return "instruction_times";
-    const forgotten = ports.forgotten.beat(run.runId, () => ports.unsettled(run.runId, now));
-    if (forgotten === "unknown") return "session_source";
-    if (forgotten) return "input_forgotten";
+    if (sessionForgotten(ports.ledger, run.runId, ports.unsettled(run.runId, now))) return "input_forgotten";
     return rotationDue(startedAt, now) ? "daily_rotation" : null;
   }
   if (run.acceptedReceiptId !== null) {
@@ -465,7 +461,7 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
   for (const run of mine) {
     const reports = broken.get(run.runId) ?? [];
     const cause = stopCause(ports, run, now, reports.length > 0, unanswered);
-    if (cause === "instruction_times" || cause === "session_source" || cause === "unanswered") return { kind: "not_run", reason: "read_unknown", read: cause };
+    if (cause === "instruction_times" || cause === "unanswered") return { kind: "not_run", reason: "read_unknown", read: cause };
     if (cause !== null || reports.length > 0) plans.push({ run, cause, reports });
   }
   if (plans.length > 0) {

@@ -17,7 +17,6 @@ import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { BUSY_REST_FIRST_MS, BUSY_REST_MAX_MS, checkSessionIo, createSessionInput, INPUT_RECEIPT_WAIT_MS, type SessionInputNote, type SessionInputPolicy, type SessionInputSender, type SessionInputSource, type SessionInputSourceRead } from "../../../src/supervisor/dispatch/session-input.ts";
 import { DAILY_ROTATION, rotationBoundaryAt, type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
-import { createSessionForgotten } from "../../../src/supervisor/dispatch/session-source.ts";
 import type { SendEnd, WriteFrameOptions, WriteFrameResult } from "../../../src/supervisor/transport/server.ts";
 import { createSessionFrameDecoder } from "../../../src/transport/framing.ts";
 import { MemoryNonces } from "../../contract/support.ts";
@@ -65,11 +64,8 @@ function world(path = tempPath()) {
     }
   };
   const sentV1: Envelope[] = [];
-  // 조립처럼 박자와 송신기가 하나를 함께 쓴다.
-  const forgotten = createSessionForgotten(ledger);
   const loopPorts: SessionLoopPorts = {
     ledger,
-    forgotten,
     intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
     connections: {
       candidates: () => ({
@@ -109,18 +105,17 @@ function world(path = tempPath()) {
   const lent: Uint8Array[] = [];
   const reads: string[] = [];
   const sources = new Map<string, string>();
-  let sourceHook: (() => void) | null = null;
+  let sourceHook: (() => unknown) | null = null;
   const notes: SessionInputNote[] = [];
   const intake = { open: true, generation: 0 as number | null };
   const make = () =>
     createSessionInput({
       ledger,
-      forgotten,
       gate: { stopGeneration: () => intake.generation, intakeOpen: () => intake.open && ledger.intakeOpen() },
       source: {
         async read(inputJobId: string): Promise<SessionInputSourceRead> {
           reads.push(inputJobId);
-          sourceHook?.();
+          await sourceHook?.();
           const text = sources.get(inputJobId);
           if (text === undefined) return { kind: "no_source" };
           const bytes = new TextEncoder().encode(text);
@@ -147,7 +142,7 @@ function world(path = tempPath()) {
     intake,
     sender: make(),
     make,
-    sourceHook: (hook: (() => void) | null) => (sourceHook = hook),
+    sourceHook: (hook: (() => unknown) | null) => (sourceHook = hook),
     sources: (jobId: string, text: string) => void sources.set(jobId, text),
     loop: () => sessionTick(loopPorts, LOOP_POLICY, state.now),
     // 현관이 확정한 입력 한 건(원문 digest를 장부에 적는다). 원문은 원문 요청기 흉내가 준다.
@@ -323,7 +318,7 @@ const inputIdOf = (result: Awaited<ReturnType<World["sender"]["tick"]>>) => {
 test("세션 정책이 null이면 어떤 포트도 읽지 않고 쓰지 않는다", async () => {
   const touched: string[] = [];
   const trap = new Proxy({}, { get: (_t, key) => (touched.push(String(key)), () => { throw new Error("닿음"); }) });
-  const sender = createSessionInput({ ledger: trap as never, forgotten: trap as never, gate: trap as never, source: trap as never, signer: trap as never, ackSigner: trap as never, wire: trap as never, clock: trap as never, random: trap as never, observe: () => touched.push("observe") });
+  const sender = createSessionInput({ ledger: trap as never, gate: trap as never, source: trap as never, signer: trap as never, ackSigner: trap as never, wire: trap as never, clock: trap as never, random: trap as never, observe: () => touched.push("observe") });
   expect(await sender.tick(null)).toEqual({ kind: "skipped", reason: "no_session_target" });
   expect(touched).toEqual([]);
 });
@@ -683,24 +678,7 @@ for (const [when, arm] of [
   });
 }
 
-test("그 세션에 잊은 말이 있는지 읽지 못하면 더 넣지 않고 원문도 읽지 않는다. 읽히면 다음 박자에 보낸다", async () => {
-  const w = world();
-  const s = await running(w);
-  said(w, "앞말");
-  const b = said(w, "뒷말");
-  await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted");
-  const [handed, reads] = [w.wire.handed.length, w.reads.length];
-  const real = w.ledger.sessionSource.bind(w.ledger);
-  for (const broken of [() => ({ known: false, reason: "io" }) as never, () => { throw new Error("장부"); }]) {
-    w.ledger.sessionSource = broken;
-    expect(await w.sender.tick(POLICY)).toEqual({ kind: "not_sent", inputJobId: b.jobId, reason: "session_source_unknown" });
-  }
-  expect([w.wire.handed.length, w.reads.length]).toEqual([handed, reads]);
-  w.ledger.sessionSource = real;
-  expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: b.jobId });
-});
-
-test("잊은 말이 있을 때 읽기가 줄곧 실패하면 한 박자를 기다린 뒤 뒷말을 넣고, 읽히는 박자에 세션을 바꾼다", async () => {
+test("그 세션에 잊은 말이 있는지 읽지 못하면 잊은 말이 없는 것으로 보고 뒷말을 바로 보낸다. 잊은 말이 있으면 읽히는 박자에 세션을 바꾼다", async () => {
   const w = world();
   const s = await running(w);
   const a = said(w, "앞말");
@@ -708,12 +686,45 @@ test("잊은 말이 있을 때 읽기가 줄곧 실패하면 한 박자를 기�
   await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted");
   forgetSource(w, a.ref);
   w.state.unreadable = true;
-  expect(await w.loop()).toEqual({ kind: "not_run", reason: "read_unknown", read: "session_source" });
-  expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "not_sent", reason: "session_source_unknown" });
   expect(await w.loop()).toEqual(live(s.runId));
   expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: b.jobId, runId: s.runId });
+  expect([w.ledger.health(), w.ledger.intakeOpen()]).toEqual([{ writable: true }, true]);
   w.state.unreadable = false;
   expect(await w.loop()).toMatchObject({ kind: "stopped", stops: [{ cause: "input_forgotten", runId: s.runId }] });
+});
+
+test("원문을 읽는 사이의 박자가 잊음을 읽지 못해도 하루 교체는 그 박자에 정지를 적고, 읽던 말은 옛 세션이 아니라 새 세션이 받는다", async () => {
+  const w = world();
+  const s = await running(w);
+  w.state.now = ROTATES_AT - 1;
+  const b = said(w, "첫 말");
+  let beat: Awaited<ReturnType<World["loop"]>> | null = null;
+  w.sourceHook(async () => {
+    if (beat !== null) return;
+    w.state.now = ROTATES_AT;
+    w.state.unreadable = true;
+    beat = await w.loop();
+    w.state.unreadable = false;
+  });
+  expect(await w.sender.tick(POLICY)).toEqual({ kind: "not_sent", inputJobId: b.jobId, reason: "session_changed" });
+  expect(beat!).toMatchObject({ kind: "stopped", stops: [{ cause: "daily_rotation", runId: s.runId }] });
+  expect(w.wire.handed.length).toBe(0);
+  const next = await nextRunning(w, s);
+  const sent = await w.sender.tick(POLICY);
+  expect(sent).toMatchObject({ kind: "sent", inputJobId: b.jobId, runId: next.runId });
+  expect(await receipt(w, next, inputIdOf(sent), "inserted")).toMatchObject({ kind: "applied", inputJobId: b.jobId });
+});
+
+test("원문 만료가 가까운 말의 메타를 쓴 뒤 값을 쓰기 직전에만 잊음을 읽지 못해도 값까지 보낸다", async () => {
+  const w = world();
+  const s = await running(w);
+  const b = said(w, "첫 말", 20_000);
+  let writes = 0;
+  w.wire.beforeCheck = () => void (w.state.unreadable = (writes += 1) === 2);
+  const sent = await w.sender.tick(POLICY);
+  expect(sent).toMatchObject({ kind: "sent", inputJobId: b.jobId });
+  expect(writes).toBe(2);
+  expect(await receipt(w, s, inputIdOf(sent), "inserted")).toMatchObject({ kind: "applied", inputJobId: b.jobId });
 });
 
 test("앞 세션이 이미 넣은 말을 다시 보내면, 처음 맡은 실행을 가리킨 영수증이 그 앞 세션의 처리 위치를 올린다. 그 말을 잊으면 앞 세션의 결과만 닫힌다", async () => {
@@ -1134,8 +1145,6 @@ async function orderOf(talk: Talk): Promise<string[]> {
       order.push(`${at} 정지 ${beat.stops.map((stop) => stop.cause).join()}`);
       swapAt = at + SWAP_SECONDS;
     }
-    // 조립은 잊음을 읽지 못한 박자에 보내기를 깨우지 않는다.
-    if (beat.kind === "not_run" && beat.reason === "read_unknown") continue;
     const tick = await w.sender.tick(POLICY);
     if (tick.kind !== "sent") continue;
     const name = nameOf(tick.inputJobId);
@@ -1167,22 +1176,13 @@ test("잊은 말이 하나도 없으면 잊음을 모르던 판과 같은 차례
   for (const talk of TALKS) expect(await orderOf(talk), talk.name).toEqual([...talk.order]);
 });
 
-// 실패한 박자의 바로 다음 박자에 끊기거나 취소되는 때는 뺀다. 한 박자 늦은 말은 그 일을 겪고 나가므로 차례가 다른 것이 맞다.
-test("잊음을 묻는 읽기가 어느 박자에 한 번 실패하거나 그때부터 줄곧 실패해도, 같은 대화가 많아야 한 박자 늦게 같은 차례로 이어진다", async () => {
-  const split = (order: readonly string[]) => order.map((each) => [Number(each.slice(0, each.indexOf(" "))), each.slice(each.indexOf(" ") + 1)] as const);
-  for (const talk of TALKS) {
-    const usual = split(talk.order);
-    for (const at of new Set(usual.map(([when]) => when))) {
-      if ((talk.does ?? []).some(([when]) => when === at + 1)) continue;
+test("잊음을 묻는 읽기가 어느 박자에 한 번 실패하거나 그때부터 줄곧 실패해도 같은 대화의 차례와 시각이 그대로다", async () => {
+  for (const talk of TALKS)
+    for (const at of new Set(talk.order.map((each) => Number(each.slice(0, each.indexOf(" "))))))
       for (const ends of [true, false]) {
         const does = [...(talk.does ?? []), [at, "못 읽음"] as const, ...(ends ? [[at + 1, "읽힘"] as const] : [])];
-        const got = split(await orderOf({ ...talk, does }));
-        const label = `${talk.name}, ${at}초부터 ${ends ? "한 박자" : "끝까지"}`;
-        expect(got.map(([, what]) => what), label).toEqual(usual.map(([, what]) => what));
-        for (const [index, [when]] of got.entries()) expect(when - usual[index]![0], label).toBeOneOf([0, 1]);
+        expect(await orderOf({ ...talk, does }), `${talk.name}, ${at}초부터 ${ends ? "한 박자" : "끝까지"}`).toEqual([...talk.order]);
       }
-    }
-  }
 }, 60_000);
 
 test("요청기가 준 원문이 장부의 원문 digest와 다르면 보내지 않고 원문을 0으로 채운다", async () => {
