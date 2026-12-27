@@ -370,7 +370,6 @@
 | `releaseAccountLock`, `releaseAccountWait` | 관리자의 해제. 잠금 하나, 역할의 대기 하나 | `released`. 풀 것이 없었으면 거짓 |
 | `accountReleases` | 이 장부를 연 뒤에 커밋한 해제의 수. 메모리의 값이다 | 장부를 읽지 못해도 답한다. 다시 열면 0부터다 |
 | `setAccountPick`, `clearAccountPick` | 수동 선택을 넣고 되돌린다 | `clearAccountPick`은 `cleared` |
-| `sessionSeqAtAccountAuto` | 이 장부를 연 뒤 본체의 선택을 마지막으로 되돌렸을 때(지울 선택이 없었어도)의 가장 뒤 실행 순번. 메모리의 값이라 다시 연 장부는 모른다 | 순번이나 `null` |
 | `setAccountGrant`, `accountGrant` | 지급 예정을 넣고 읽는다 | 읽기는 값이나 `null` |
 | `accountCandidates` | `chooseCandidate`의 `accounts`와 `manual` | 등록 목록에 없는 계정의 줄은 `enabled: false`로 싣는다 |
 | `peekAccountRun` | 실행 하나의 역할(세션은 `orchestrator`), 계정, 방식, 시작 지시를 처음 적은 때(없으면 `null`), 부탁한 입력, 확정된 결과의 참조. 없는 실행은 `null` | 읽지 못하면 까닭. `peekAccounts`처럼 고장을 표시하지 않는다 |

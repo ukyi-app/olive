@@ -50,8 +50,8 @@ export interface SessionLoopPolicy {
   readonly executorId: string;
   // 세션 실행이 쓸 고정 계정(감독 계정과 같은 것, D-126).
   readonly account: AccountRef;
-  // 새 세션이 쓸 계정을 장부의 계정 상태로 고른다(accounts/select.ts의 createSessionSelect). 부를 때마다 답이 바뀔 수 있어 한 박자에 한 번만 부른다. 이 칸이 있으면
-  // 고정 계정을 쓰지 않는다. 없으면 고정 계정이다.
+  // 새 세션이 쓸 계정을 장부의 계정 상태로 고른다(accounts/select.ts의 createSessionSelect). 부를 때마다 답이 바뀔 수 있어, 자격 참조를 기다린 박자는
+  // 한 번 더 불러 같은 계정일 때만 연다. 이 칸이 있으면 고정 계정을 쓰지 않는다. 없으면 고정 계정이다.
   readonly selectAccount?: (runs: readonly Run[]) => AccountRef | AccountHold;
   // 실행기 인사에서 기대하는 정책 revision. 인사의 값이 다르면 접수하지 않는다.
   readonly policyRevision: string;
@@ -138,6 +138,8 @@ export type HeldReason =
   | "rule_check_unproven"
   | "queued_ambiguous"
   | "credential_unknown"
+  // 자격 참조를 읽는 사이 고를 계정이 바뀌었다(계정을 고르는 감독만).
+  | "account_changed"
   // 고를 계정이 없거나 계정 상태를 읽지 못했다(계정을 고르는 감독만).
   | AccountWait;
 
@@ -503,6 +505,12 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
   // 3. 계정. 연결과 증거보다 먼저 고른다: 뒤에 두면 실행기의 파드가 다시 뜨는 동안 쓸 계정이 없다는 까닭이 연결의 까닭에 가려진다.
   const account = policy.selectAccount === undefined ? policy.account : policy.selectAccount(all);
   if ("reason" in account) return { kind: "held", reason: account.reason };
+  // 자격 참조를 기다리는 동안 관리자가 다른 계정을 고르거나 그 계정이 막힐 수 있다. 이 확인과 접수, 시작 지시 사이에는 await를 두지 않는다.
+  const movedOn = (): HeldReason | null => {
+    if (policy.selectAccount === undefined) return null;
+    const again = policy.selectAccount(all);
+    return "reason" in again ? again.reason : sameAccount(again, account) ? null : "account_changed";
+  };
 
   // 4. 실행기 연결과 증거.
   const hello = linkedHello(ports, executorId);
@@ -525,6 +533,8 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
     if (!stale) {
       const current = await credentialOf(ports, account);
       if (current === null) return { kind: "held", reason: "credential_unknown" };
+      const moved = movedOn();
+      if (moved !== null) return { kind: "held", reason: moved };
       stale = current.revision !== run.credential.revision || current.digest !== run.credential.digest;
     }
     if (stale) {
@@ -535,6 +545,8 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
   if (run === undefined) {
     const credential = await credentialOf(ports, account);
     if (credential === null) return { kind: "held", reason: "credential_unknown" };
+    const moved = movedOn();
+    if (moved !== null) return { kind: "held", reason: moved };
     const runId = uuid(ports.random);
     if (runId === null) return { kind: "started", start: { kind: "failed", step: "admit", failure: "random_unavailable" } };
     const admitInput = {

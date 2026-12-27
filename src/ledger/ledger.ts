@@ -2529,7 +2529,6 @@ export class Ledger {
   // 이 장부를 연 뒤에 커밋한 관리자의 해제의 수와, 잠금과 대기마다 마지막 해제가 몇 번째였는지. 다시 적는 실패와 해제의 앞뒤를 시계 없이 가른다.
   #accountReleases = 0;
   readonly #releasedAs = new Map<string, number>();
-  #sessionSeqAtAuto: number | null = null;
   // 어느 세션에도 넣지 않고 지나간 것이 확실한 입력의 순번(setProcessedSeq의 unsettled). 장부에는 넣은 것과 지나간 것을 가르는 칸이 없어 이 열기
   // 동안만 안다. 다시 연 장부는 지나간 입력도 넣은 것으로 세어 닫는 쪽으로 틀린다.
   readonly #passedOver = new Set<number>();
@@ -6920,20 +6919,7 @@ export class Ledger {
   // 자동 순서로 되돌린다. cleared가 거짓이면 선택이 없었다.
   clearAccountPick(input: { seat: accounts.AccountSeat }): { ok: true; cleared: boolean } | Refused {
     const seat = accounts.pickSeat(input);
-    let lastSeq = 0;
-    const written = this.#write("account_pick", "new", () => {
-      lastSeq = (this.#db.query("SELECT COALESCE(MAX(queue_seq), 0) AS seq FROM runs").get() as { seq: number }).seq;
-      return { ok: true as const, cleared: accounts.clearPick(this.#db, seat) };
-    });
-    // 지운 선택이 없어도 관리자가 자동 순서를 고른 것이다.
-    if (written.ok && seat === "orchestrator") this.#sessionSeqAtAuto = lastSeq;
-    return written;
-  }
-
-  // 이 장부를 연 뒤에 관리자가 본체를 자동 순서로 마지막에 되돌렸을 때의 가장 뒤 실행 순번. 되돌린 적이 없으면 null이다. 그 뒤에 연 세션인지를 시계 없이
-  // 가른다. 장부에는 되돌린 때를 적는 칸이 없어 다시 연 장부는 모른다.
-  sessionSeqAtAccountAuto(): number | null {
-    return this.#sessionSeqAtAuto;
+    return this.#write("account_pick", "new", () => ({ ok: true as const, cleared: accounts.clearPick(this.#db, seat) }));
   }
 
   // 이미 적힌 상태의 다시 확인할 때는 바꾸지 않는다. 다음 실패부터 쓰인다.
