@@ -28,6 +28,7 @@ CredentialSendPorts = {
   clock: Clock                                          // 장부와 같은 시계
   files: CredentialFiles                                // 계정 파일 포트
   policy: CredentialRefPolicy                           // 계정 폴더 정책(maxBytes ≤ 16,384)
+  sessionAccount?: (ref) => 까닭 | null                 // 세션의 계정을 지금도 쓸 수 있는가(동기 읽기). 계정을 고르는 감독만 넘긴다
   observe?: (note: CredentialSendNote) => void          // 기록. 던져도 무시
 }
 ```
@@ -63,7 +64,8 @@ CredentialSendPorts = {
 
 1. 복원기의 `stopGeneration()`과 `intakeOpen()`. 던지면 `gate_failed`, 세대가 `null`이면 `stop_generation_unknown`, 기준과 다르면 `stop_generation_changed`, 접수가 `true`가 아니면 `intake_closed`.
 2. 장부 `getRun(실행 ID)`(동기). 모름·던짐 `ledger_unavailable`, 없음 `run_unknown`, 지정 실행기가 다름 `not_assigned`, `task_start`인데 작업자 실행이 아님 `not_worker`, `session_start`인데 세션 실행이 아님 `not_session`, `preparing` 아님 `not_preparing`, 접수 영수증 없음 `not_accepted`, 종료·정리 영수증이나 결과가 있음 `run_ended`, 지문이 기준과 다름 `credential_changed`.
-3. 시계. 던지거나 안전 정수가 아니면 `clock_failed`, 작업 기한 정각부터 `deadline_passed`. 시계를 마지막에 읽는다: 기한을 `write`에 가장 가까운 시각으로 본다.
+3. 시계. 던지거나 안전 정수가 아니면 `clock_failed`, 작업 기한 정각부터 `deadline_passed`. 시계를 장부 뒤에 읽는다: 기한을 `write`에 가까운 시각으로 본다.
+4. 세션 실행이고 `sessionAccount`가 있으면 그 계정의 상태. 잠겼으면 `account_locked`, 읽지 못하거나 던지면 `account_unread`(아래 "세션 시작").
 
 ## 0으로 채우는 자리
 
@@ -85,8 +87,8 @@ CredentialSendPorts = {
 
 | 조건(`server.md`) | 이 모듈 |
 |---|---|
-| `lastCheck`는 동기이고 기다리거나 서버를 다시 부르거나 복원 상태를 바꾸지 않는다 | `lastCheck`는 복원기의 두 읽기, 장부의 동기 읽기, 시계만 부른다. 서버 포트는 `writeFrame` 하나만 받는다 |
-| 그 앞에서 본 값을 믿지 않는다 | 정지 세대·접수·실행 줄·시계를 `lastCheck`에서 다시 읽는다. 앞에서 본 것은 견줄 기준(세대, 지문)으로만 쓴다 |
+| `lastCheck`는 동기이고 기다리거나 서버를 다시 부르거나 복원 상태를 바꾸지 않는다 | `lastCheck`는 복원기의 두 읽기, 장부의 동기 읽기(실행 줄, 세션이면 계정 상태), 시계만 부른다. 서버 포트는 `writeFrame` 하나만 받는다 |
+| 그 앞에서 본 값을 믿지 않는다 | 정지 세대·접수·실행 줄·시계·세션 계정의 잠금을 `lastCheck`에서 다시 읽는다. 앞에서 본 것은 견줄 기준(세대, 지문)으로만 쓴다 |
 | 자격 값은 접수된 그 연결·그 실행과 지금의 실행 상태를 `lastCheck`에서 본다 | 연결은 영수증이 온 `forward.connection`으로만 쓴다. 실행 줄은 `lastCheck`에서 다시 읽는다 |
 | `recognized`의 번호는 후보를 고르는 데만 | `recognized`를 부르지 않는다. 실었는지는 `writeFrame`의 결과로 정한다 |
 | 틀은 한 호출에 하나를 통째로 | 값 틀 하나를 한 번의 `writeFrame`으로 넘긴다 |
@@ -109,6 +111,9 @@ CredentialSendPorts = {
 세션 실행의 값도 같은 차례로 보낸다. 다른 것은 실행 종류의 짝뿐이다(`task_start` ↔ 작업자 실행, `session_start` ↔ 세션 실행. 장부는 `session_start`를 세션 실행에만 적는다). 지문은 `startSession` 성공 답의 `credential`과 같은 실행 줄의 참조(접수 때 그 세션의 계정에서 받은 것)이고, 세션 시작 봉투에도 그 참조만 실린다. 시험은 `test/supervisor/dispatch/credential-send-session.test.ts`(실제 임시 장부에 세션 박자로 시작한 세션, 가짜 세션 실행기 연결).
 
 - **받는 쪽.** 세션 실행기의 값 받기(같은 연결에서만 받고, 시작 봉투의 지문과 맞을 때만 쓰고, 쓰지 않은 값을 0으로 채우기)는 세션 실행기 쪽의 일이다. 위 "정한 것" 2의 `duplicate` 이유(연결이 바뀐 실행은 띄우지 않음)도 세션 실행기 쪽이 같은 규칙을 지킬 때만 성립한다.
+- **계정을 고르는 감독은 시작을 지시한 뒤에 잠긴 계정의 값을 보내지 않는다.** 계정은 시작 지시 앞에서 고르므로, 그 뒤에 적힌 구독 인증 실패는 여기서만 보인다. 한도는 막지 않는다: 값을 막아도 세션이 끝나는 것은 같고, 풀린 한도까지 막힌다. 다른 계정의 값을 대신 싣지 않는다: 시작 봉투의 지문과 맞지 않는다.
+  - **그 실행의 끝:** 세션 실행기가 자격을 기다리다 30초(`credential_timeout`)에 깨짐 보고를 내고, 세션 박자가 `session_stop`(`broken_report`)을 적는다. 실행기가 보고도 못 내면 `accepted_not_started`가 끝낸다. 본체는 뜨지 않고 모델도 불리지 않는다.
+  - **다음 세션:** 다음 세대의 인수 뒤 세션 박자가 다시 고른다. 잠긴 계정은 빠지고 다음 후보로 연다. 값을 받지 못한 실행도 시작을 지시한 실행이라 상한에 센다: 그 실행이 바로 계정을 바꾼 실행이면 그 시작부터 60분은 `account_switch_capped`로 기다린다. 읽지 못해 막힌 것이면 읽히는 때에 같은 계정으로 다시 열 수 있다.
 - **세션 정지가 먼저 적히면 보내지 않는다.** 정지가 적힌 세션 실행은 `stopping`이라 읽기 앞이나 `lastCheck`에서 `not_preparing`으로 막힌다.
 
 ## 이 모듈에 없는 것

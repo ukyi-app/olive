@@ -20,6 +20,7 @@ IssuancePorts = {
   ledger: Pick<Ledger, "getRun">                          // 답 줄의 handleForward가 쓴 그 장부 객체
   clock: Clock                                            // 장부와 같은 공유 시계
   files, policy                                           // 계정 파일 포트, 계정 폴더 정책(maxBytes ≤ 16,384)
+  sessionAccount?                                         // 송신기에 그대로 넘긴다. 계정을 고르는 감독만 준다(dispatch/credential-send.md "세션 시작")
   observe?: (IssuanceNote) => void                        // 동기 기록기. 던져도 무시
 }
 ```

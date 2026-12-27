@@ -12,6 +12,7 @@ import { ask, type ClientDeps, exitFor, requestOf } from "../../../src/superviso
 import { answerLine, createAdminHandlers } from "../../../src/supervisor/admin/commands.ts";
 import { listenAdmin } from "../../../src/supervisor/admin/listener.ts";
 import { ADMIN_SOCKET_MODE } from "../../../src/supervisor/admin/protocol.ts";
+import { rotationBoundaryAt } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { assignmentFrom } from "../../../src/supervisor/runtime/assign-policy.ts";
 import type { RunningSupervisor } from "../../../src/supervisor/runtime/boot.ts";
 import { TEST_T1_REQUEST, testAssignPolicy } from "../../../src/supervisor/runtime/test-assign.ts";
@@ -688,11 +689,38 @@ describe("계정 바꾸기를 켠 감독", () => {
     expect(await s.running.stop()).toBe(0);
   });
 
+  test("앞의 감독이 받은 로그인 실패도 같은 박자의 본체와 진단이 계정을 고르기 전에 안다: 잠긴 계정으로는 한 번도 나가지 않는다", async () => {
+    const s = await diagnosing({}, undefined, true);
+    const ledger = s.w.opened!;
+    s.ends("subscription_auth_failed", false);
+    must(ledger.applyRuleCheck({ ...ruleCheckInput(digest("marker"), id()), checkedAt: s.w.wall, now: s.w.wall }, { sender: BODY_EXECUTOR }));
+    const from = s.w.events.length;
+    await pass(s.w, 1_000);
+    const beats = s.w.events.slice(from).filter((e) => e.event === "session_beat").map((e) => e.fields);
+    expect(beats[0]).toEqual({ kind: "held", reason: "failure_unrecorded" });
+    expect(beats).toContainEqual({ kind: "sent" });
+    // 앞의 것은 앞의 감독이 돌린 진단이다.
+    expect(live(s.w)).toEqual([["acct-a", "rev-a"], ["acct-b", "rev-b"]]);
+    expect(await s.running.stop()).toBe(0);
+  });
+
+  test("세션의 자격 값을 보내기 앞에 잠금을 보는 것은 계정을 고르는 감독뿐이다", async () => {
+    const off = { credentials: ON.credentials };
+    for (const [over, wired] of [[ON, true], [off, false], [{ ...off, accountRecord: true }, false]] as const) {
+      const s = await opening(over, () => {});
+      expect(s.w.captured.issuance!.ports.sessionAccount !== undefined).toBe(wired);
+      expect(await s.running.stop()).toBe(0);
+    }
+  });
+
   test("모두 막힌 동안 본체의 세션을 열지 않고 session_beat에 까닭을 남기며, 확인할 때가 되면 연다", async () => {
     const s = await opening(ON, (ledger, at) => {
       limited(ledger, "acct-a", at, at + MINUTE);
       limited(ledger, "acct-b", at, at + 30 * MINUTE);
     });
+    // 규칙 확인이 아직 없어도 계정의 까닭이 먼저 보인다.
+    await pass(s.w, 1_000);
+    expect(s.beats().at(-1)).toEqual({ kind: "held", reason: "all_blocked" });
     s.opens();
     await pass(s.w, 1_000);
     expect([s.admitted, s.reads, s.beats().at(-1)]).toEqual([[], [], { kind: "held", reason: "all_blocked" }]);
@@ -700,6 +728,32 @@ describe("계정 바꾸기를 켠 감독", () => {
     await pass(s.w, 1_000);
     expect(s.admitted.map((input) => input.credential.account)).toEqual(["acct-a"]);
     expect(await s.running.stop()).toBe(0);
+  });
+
+  test("풀리는 시각을 모르는 앞 계정으로는 하루 교체의 경계 뒤 첫 세션에서만 돌아간다", async () => {
+    for (const [ago, expected] of [[0, "acct-b"], [1, "acct-a"]] as const) {
+      const s = await opening(ON, (ledger, at) => {
+        const boundary = rotationBoundaryAt(at);
+        limited(ledger, "acct-a", at - 30 * MINUTE, at);
+        const { run } = must(ledger.admitRun(session({ credential: { ...OTHER, revision: "rev-b", digest: digest("rev-b") } })));
+        must(ledger.recordStopInstruction({ runId: run.runId, requestId: id(), action: "session_stop", stopGeneration: 0, now: at, reason: "daily_rotation" }));
+        // 시작했다가 끝난 세션 하나로 보이게 한다. 시작한 때만 경계의 앞뒤로 옮긴다.
+        const listRuns = ledger.listRuns.bind(ledger);
+        ledger.listRuns = () => {
+          const read = listRuns();
+          return read.known ? { known: true, value: read.value.map((row) => (row.runId === run.runId ? { ...row, state: "finalized" } : row)) } : read;
+        };
+        const peekAccountRun = ledger.peekAccountRun.bind(ledger);
+        ledger.peekAccountRun = (runId) => {
+          const read = peekAccountRun(runId);
+          return read.known && read.value !== null && runId === run.runId ? { known: true, value: { ...read.value, startedAt: boundary - ago } } : read;
+        };
+      });
+      s.opens();
+      await pass(s.w, 1_000);
+      expect([ago, s.admitted.map((input) => input.credential.account)]).toEqual([ago, [expected]]);
+      expect(await s.running.stop()).toBe(0);
+    }
   });
 
   test("적기를 켜지 않았거나, 후보의 판이 없거나, 켜진 후보가 없으면 재료를 읽기 전에 91이다", async () => {

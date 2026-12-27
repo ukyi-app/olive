@@ -60,6 +60,14 @@ export function recheckAt(state: TimedState, { failedAt, opensAt, grant }: Seen)
   }
 }
 
+// 다시 확인할 때가 도구가 준 풀리는 시각에서 나왔으면 그 때, 짐작이면 null이다. 장부에는 풀리는 시각이 따로 없어 시각을 모를 때의 계산과 견준다.
+// 함정: 짐작한 한도 위에 더 일찍 풀리는 한도가 겹치면 장부가 실패한 때만 뒤로 옮겨(src/ledger/accounts.ts의 recordFailure) 짐작이 진짜로 보인다. 그 때는
+// 실제로 풀리는 시각보다 늦은 쪽으로만 틀린다.
+export function knownRecheck(block: Block, failedAt: number): number | null {
+  if (block.state !== "limited" && block.state !== "spend_limited") return null;
+  return isTime(block.recheckAt) && block.recheckAt !== recheckAt(block.state, { failedAt, opensAt: null, grant: null }) ? block.recheckAt : null;
+}
+
 // 판정이 그 실행의 계정·방식에 남길 상태. null이면 계정 상태를 바꾸지 않는다.
 export function blockAfter(verdict: Verdict, seat: Seat, failedAt: number, grant: Grant | null): Block | null {
   if (verdict.place === "none") return null;

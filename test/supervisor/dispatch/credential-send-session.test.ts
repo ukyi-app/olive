@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { type Envelope, parsePrincipal, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import type { CredentialFiles, CredentialRefPolicy } from "../../../src/supervisor/accounts/credential-ref.ts";
+import { createSessionCredentialGate } from "../../../src/supervisor/accounts/select.ts";
 import { type CredentialSendNote, createCredentialSender } from "../../../src/supervisor/dispatch/credential-send.ts";
 import type { ForwardInput, ReceiptOutcome } from "../../../src/supervisor/dispatch/receipts.ts";
 import { type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
@@ -37,7 +38,8 @@ interface Handed {
   readonly settled: (end: SendEnd) => void;
 }
 
-function world() {
+// locks가 참이면 계정을 고르는 감독의 확인(select.ts의 createSessionCredentialGate)을 함께 넘긴다.
+function world(locks = false) {
   const path = tempPath();
   const ledger: Ledger = ready(open(path, { clock: () => NOW }));
   const sent: Envelope[] = [];
@@ -94,6 +96,7 @@ function world() {
     clock: { now: () => NOW },
     files,
     policy: FILE_POLICY,
+    ...(locks ? { sessionAccount: createSessionCredentialGate(ledger) } : {}),
     observe: (note) => notes.push(note),
   });
   return {
@@ -218,4 +221,41 @@ test("계정 파일을 읽는 동안 세션 정지가 적히면 쓰기 앞에서
   release();
   expect(await pending).toEqual({ kind: "not_written", connection: 1, runId: s.runId, reason: "refused", refusal: "not_preparing" });
   expect([w.refusals, w.handed.length, w.lent.every((b) => b.every((x) => x === 0))]).toEqual([["not_preparing"], 0, true]);
+});
+
+// 시작을 지시한 뒤 같은 계정의 다른 실행이 로그인에 실패해 계정이 잠겼다.
+function lock(w: World, account = "acct-a") {
+  const { run } = must(w.ledger.admitRun(worker({ credential: { ...CREDENTIAL, account } })));
+  must(w.ledger.recordAccountFailure({ runId: run.runId, cause: "subscription_auth_failed", block: { state: "locked" }, failedAt: NOW, now: NOW }));
+}
+
+test("계정을 고르는 감독: 시작을 지시한 뒤 그 계정이 잠겼거나 상태를 읽지 못하면 값을 보내지 않는다. 다른 계정의 잠금은 막지 않고, 고르지 않는 감독은 보지 않는다", async () => {
+  const before = world(true);
+  const s = await startedSession(before);
+  lock(before);
+  expect(await before.sender.onReceipt(...accepted(before, s))).toEqual({ kind: "blocked", connection: 1, runId: s.runId, reason: "account_locked" });
+  expect([before.reads(), before.handed.length]).toEqual([0, 0]);
+
+  const during = world(true);
+  const d = await startedSession(during);
+  const release = during.hold();
+  const pending = during.sender.onReceipt(...accepted(during, d));
+  lock(during);
+  release();
+  expect(await pending).toEqual({ kind: "not_written", connection: 1, runId: d.runId, reason: "refused", refusal: "account_locked" });
+  expect([during.handed.length, during.lent.every((b) => b.every((x) => x === 0))]).toEqual([0, true]);
+
+  for (const peek of [() => ({ known: false, reason: "corrupt" }) as never, () => { throw new Error("secret-looking text"); }]) {
+    const unread = world(true);
+    const u = await startedSession(unread);
+    unread.ledger.peekAccounts = peek;
+    expect(await unread.sender.onReceipt(...accepted(unread, u))).toEqual({ kind: "blocked", connection: 1, runId: u.runId, reason: "account_unread" });
+  }
+
+  for (const [locks, account] of [[true, "acct-b"], [false, "acct-a"]] as const) {
+    const w = world(locks);
+    const o = await startedSession(w);
+    lock(w, account);
+    expect(await w.sender.onReceipt(...accepted(w, o))).toEqual({ kind: "written", connection: 1, runId: o.runId });
+  }
 });

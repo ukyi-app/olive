@@ -2,11 +2,14 @@
 // ../admin/accounts-boot.test.ts가 본다. 계정 이름과 시각은 이 시험이 지어낸 값이다.
 import { describe, expect, test } from "bun:test";
 import type { Role } from "../../../src/contract/v1/index.ts";
-import { ACCOUNT_SEATS, type AccountBlock, type AccountMethod, type AccountSeat, type Ledger, type LedgerRunState } from "../../../src/ledger/index.ts";
+import { ACCOUNT_SEATS, type AccountBlock, type AccountMethod, type AccountRunPeek, type AccountSeat, type Ledger, type LedgerRunState } from "../../../src/ledger/index.ts";
+import { blockAfter } from "../../../src/supervisor/accounts/choose.ts";
 import { ACCOUNT_WAITS, selectAccount } from "../../../src/supervisor/accounts/fixed.ts";
+import { judgeFailure } from "../../../src/supervisor/accounts/judge.ts";
 import { startableRuns } from "../../../src/supervisor/dispatch/assign-loop.ts";
+import { rotationBoundaryAt } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { type AccountRegistry, accountRegistry, fixedRegistry } from "../../../src/supervisor/accounts/registry.ts";
-import { type AccountSelectPorts, createAccountSelect, createSessionSelect, SESSION_SWITCH_WINDOW_MS, switchesAccount, switchRefusal } from "../../../src/supervisor/accounts/select.ts";
+import { type AccountSelectPorts, createAccountSelect, createSessionCredentialGate, createSessionSelect, SESSION_SWITCH_WINDOW_MS, type SessionSelectPorts, switchesAccount, switchRefusal } from "../../../src/supervisor/accounts/select.ts";
 import { digest, id, must, NOW, open, ready, session, tempPath, worker } from "../../ledger/helpers.ts";
 
 const HOUR = 60 * 60_000;
@@ -196,23 +199,28 @@ test("켤 수 없는 설정: 켜진 후보가 없거나, 자격의 판이나 키
 
 describe("본체의 새 세션", () => {
   const MINUTE = 60_000;
-  type Opened = readonly [account: string, minutesAgo: number, state?: LedgerRunState];
-  // opened는 장부의 세션 실행이다(만든 차례대로). 실행 줄의 꼴은 실제 장부에서 얻고 계정, 만든 때, 상태만 바꾼다.
-  function body(opened: readonly Opened[] = [], over: Partial<AccountSelectPorts> = {}) {
-    const time = { at: NOW, pending: false };
+  type Opened = readonly [account: string, startedMinutesAgo: number, state?: LedgerRunState];
+  // opened는 장부의 세션 실행이다(만든 차례대로). 실행 줄의 꼴은 실제 장부에서 얻고 계정, 때, 상태만 바꾼다. 만든 때는 시작한 때보다 늘 한참 앞이다: 고르기가
+  // 만든 때로 세면 어긋난다.
+  // time.day는 업무일이 시작한 때다. 처음에는 opened의 모든 세션보다 앞이다. time.auto는 관리자가 자동 순서로 되돌렸을 때의 마지막 순번이다.
+  function body(opened: readonly Opened[] = [], over: Partial<SessionSelectPorts> = {}) {
+    const time = { at: NOW, pending: false, day: NOW - 12 * HOUR, auto: null as number | null };
     const ledger = ready(open(tempPath(), { clock: () => time.at }));
     const { run } = must(ledger.admitRun(session()));
-    const rows = opened.map(([account, ago, state = "finalized"], i) => ({ ...run, runId: id(), queueSeq: i + 1, credential: credential(account), createdAt: NOW - ago * MINUTE, state }));
+    const rows = opened.map(([account, ago, state = "finalized"], i) => ({ ...run, runId: id(), queueSeq: i + 1, credential: credential(account), createdAt: NOW - ago * MINUTE - 13 * HOUR, state }));
+    const starts = new Map<string, number>(opened.map(([, ago], i) => [rows[i]!.runId, NOW - ago * MINUTE]));
     const registry = registryOf({ ...DOC, accounts: DOC.accounts.map((row) => ({ ...row, enabled: true })), orders: { ...DOC.orders, orchestrator: { subscriptions: ["first", "second", "third"] } } });
-    const select = createSessionSelect({
-      ledger: { peekAccounts: () => ledger.peekAccounts(), listRuns: () => ({ known: true, value: rows }) },
+    const choose = createSessionSelect({
+      ledger: { peekAccounts: () => ledger.peekAccounts(), peekAccountRun: (runId) => ({ known: true, value: { startedAt: starts.get(runId) ?? null } as AccountRunPeek }), sessionSeqAtAccountAuto: () => time.auto },
       registry,
       clock: { peek: () => ({ state: "ok", at: time.at }) },
       failurePending: () => time.pending,
+      dayStart: () => time.day,
       ...over,
     });
-    const pick = () => { const got = select(); return typeof got === "string" ? got : got.account; };
-    return { ledger, time, registry, pick };
+    const select = () => choose(rows);
+    const pick = () => { const got = select(); return "reason" in got ? got.reason : got.account; };
+    return { ledger, time, registry, rows, select, pick };
   }
 
   test("본체의 차례에서 막히지 않은 앞 계정을 고른다. 모두 막히거나, 거절당했거나, 적지 않은 실패가 있으면 기다린다", () => {
@@ -254,7 +262,7 @@ describe("본체의 새 세션", () => {
       ["앞 계정이 풀렸고 마지막 계정이 막혔다", [["first", 90], ["second", 59]], ["second"], "account_switch_capped"],
       ["고른 계정이 마지막 계정과 같다", [["second", 90], ["first", 1]], ["second"], "first"],
       ["바뀐 실행이 시작하지 않았다", [["first", 90], ["second", 59, "not_started"], ["third", 1, "queued"]], ["first"], "second"],
-      ["만든 때가 앞날로 읽힌다", [["first", 90], ["second", -5]], ["first", "second"], "account_switch_capped"],
+      ["시작한 때가 앞날로 읽힌다", [["first", 90], ["second", -5]], ["first", "second"], "account_switch_capped"],
     ];
     for (const [name, opened, blocked, expected] of cases) {
       const { ledger, pick } = body(opened);
@@ -284,15 +292,148 @@ describe("본체의 새 세션", () => {
     const { ledger } = body();
     const unread = { known: false, reason: "ledger_unreadable" } as never;
     const thrown = () => { throw new Error("secret-looking text"); };
-    const read = { peekAccounts: () => ledger.peekAccounts(), listRuns: () => ledger.listRuns() };
-    const cases: [Partial<AccountSelectPorts>, string][] = [
+    limit(ledger, "second", NOW + HOUR);
+    const read: SessionSelectPorts["ledger"] = { peekAccounts: () => ledger.peekAccounts(), peekAccountRun: () => ({ known: true, value: { startedAt: NOW } as AccountRunPeek }), sessionSeqAtAccountAuto: () => null };
+    const started = (startedAt: number | null) => ({ known: true as const, value: { startedAt } as AccountRunPeek });
+    // 마지막 실행의 때는 읽히고 바뀐 실행의 때만 읽지 못한다.
+    let asked = 0;
+    const cases: [Partial<SessionSelectPorts>, string][] = [
       [{ ledger: { ...read, peekAccounts: () => unread } }, "accounts_unread"],
       [{ ledger: { ...read, peekAccounts: thrown } }, "accounts_unread"],
-      [{ ledger: { ...read, listRuns: () => unread } }, "runs_unread"],
-      [{ ledger: { ...read, listRuns: thrown } }, "accounts_unread"],
+      [{ ledger: { ...read, peekAccountRun: () => unread } }, "runs_unread"],
+      [{ ledger: { ...read, peekAccountRun: () => ({ known: true, value: null }) } }, "runs_unread"],
+      [{ ledger: { ...read, peekAccountRun: () => started(null) } }, "runs_unread"],
+      [{ ledger: { ...read, peekAccountRun: () => ((asked += 1) === 1 ? started(NOW) : unread) } }, "runs_unread"],
+      [{ ledger: { ...read, peekAccountRun: thrown } }, "accounts_unread"],
       [{ clock: { peek: () => ({ state: "unavailable" }) as never } }, "clock_invalid"],
       [{ failurePending: thrown }, "accounts_unread"],
     ];
-    for (const [ports, expected] of cases) expect(body([], ports).pick(), expected).toBe(expected);
+    for (const [ports, expected] of cases) expect(body([["first", 300], ["second", 120]], ports).select(), expected).toEqual({ reason: expected as never, opensAt: null });
+  });
+
+  // 풀리는 시각을 모르는 한도. 확인할 때는 실제 판정이 정한다.
+  const guessed = (ledger: Ledger, account: string, failedAt: number) => {
+    const block = blockAfter(judgeFailure("subscription", { tool: "interactive", event: "StopFailure", error: "rate_limit" }), "orchestrator", failedAt, null);
+    fails(ledger, account, block as AccountBlock, "rate_limit", failedAt);
+  };
+
+  test("기다릴 때는 까닭과 함께 다시 볼 때를 낸다: 가장 이른 확인 때가 받은 시각에서 나왔을 때만이고, 짐작이면 없다", () => {
+    const lock = (ledger: Ledger, account: string) => fails(ledger, account, { state: "locked" }, "subscription_auth_failed");
+    const known = (minutes: number) => (ledger: Ledger, account: string) => limit(ledger, account, NOW + minutes * MINUTE);
+    const guess = (ledger: Ledger, account: string) => guessed(ledger, account, NOW);
+    const cases: [string, readonly ((ledger: Ledger, account: string) => void)[], number | null][] = [
+      ["모두 짐작", [guess, guess, guess], null],
+      ["모두 잠김", [lock, lock, lock], null],
+      ["받은 시각 하나", [lock, known(90), lock], NOW + 90 * MINUTE],
+      ["받은 시각 가운데 이른 것", [known(90), known(45), known(200)], NOW + 45 * MINUTE],
+      ["짐작이 받은 시각보다 이르다", [guess, known(90), lock], null],
+      ["받은 시각이 짐작보다 이르다", [guess, known(20), lock], NOW + 20 * MINUTE],
+    ];
+    for (const [name, blocks, opensAt] of cases) {
+      const { ledger, select } = body();
+      blocks.forEach((block, i) => block(ledger, ["first", "second", "third"][i]!));
+      expect([name, select()]).toEqual([name, { reason: "all_blocked", opensAt }]);
+    }
+    const refused = body();
+    limit(refused.ledger, "second", NOW + HOUR);
+    const { run } = must(refused.ledger.admitRun(session({ credential: credential("first") })));
+    must(refused.ledger.recordAccountFailure({ runId: run.runId, cause: "access_policy", block: { state: "waiting", seat: "orchestrator", since: NOW }, failedAt: NOW, now: NOW }));
+    expect(refused.select()).toEqual({ reason: "account_waiting", opensAt: null });
+    refused.time.pending = true;
+    expect(refused.select()).toEqual({ reason: "failure_unrecorded", opensAt: null });
+  });
+
+  test("상한에 걸리면 마지막으로 바뀐 때부터 한 시간 뒤를 낸다. 막힌 계정의 풀리는 시각이나 같은 계정으로 다시 연 때가 아니다", () => {
+    const { ledger, time, select } = body([["first", 200], ["third", 100], ["second", 40], ["second", 5]]);
+    limit(ledger, "second", NOW + 3 * HOUR);
+    expect(select()).toEqual({ reason: "account_switch_capped", opensAt: NOW + 20 * MINUTE });
+    time.at = NOW + 20 * MINUTE - 1;
+    expect(select()).toEqual({ reason: "account_switch_capped", opensAt: NOW + 20 * MINUTE });
+    time.at = NOW + 20 * MINUTE;
+    expect(select()).toEqual({ account: "first", method: "subscription" });
+  });
+
+  test("마지막 계정이 멀쩡하면 그대로 쓴다. 앞 계정으로는 막힌 적이 없거나, 받은 시각이 지났거나, 새 업무일의 첫 세션이거나, 관리자가 자동 순서로 되돌린 뒤의 첫 세션일 때만 돌아간다", () => {
+    const opened: readonly Opened[] = [["first", 300], ["second", 120]];
+    type Front = "clean" | "passed" | "ahead" | "guess";
+    const today = NOW - 200 * MINUTE;
+    const next = NOW - 119 * MINUTE;
+    const cases: [string, Front, { day?: number; auto?: number }, string][] = [
+      ["막힌 적이 없다", "clean", { day: today }, "first"],
+      ["받은 시각이 지났다", "passed", { day: today }, "first"],
+      ["받은 시각이 앞날이다", "ahead", { day: today }, "second"],
+      ["받은 시각이 앞날이면 새 업무일에도 건너뛴다", "ahead", { day: next }, "second"],
+      ["짐작한 때가 지났다", "guess", { day: today }, "second"],
+      ["짐작이어도 새 업무일의 첫 세션이다", "guess", { day: next }, "first"],
+      ["마지막 세션이 업무일의 경계에 열렸다", "guess", { day: NOW - 120 * MINUTE }, "second"],
+      ["짐작이어도 자동 순서로 되돌린 뒤의 첫 세션이다", "guess", { day: today, auto: 2 }, "first"],
+      ["자동 순서로 되돌린 뒤에 이미 세션을 열었다", "guess", { day: today, auto: 1 }, "second"],
+    ];
+    for (const [name, front, { day, auto = null }, expected] of cases) {
+      const { ledger, time, pick } = body(opened);
+      if (front === "guess") guessed(ledger, "first", NOW - 125 * MINUTE);
+      else if (front !== "clean") fails(ledger, "first", { state: "limited", recheckAt: front === "passed" ? NOW : NOW + 1 }, "usage_limit_reached", NOW - 125 * MINUTE);
+      Object.assign(time, { day, auto });
+      expect([name, pick()]).toEqual([name, expected]);
+      // 마지막 계정이 막혔으면 때와 상관없이 차례의 다음 후보다.
+      limit(ledger, "second", NOW + HOUR);
+      expect([name, pick()]).toEqual([name, front === "ahead" ? "third" : "first"]);
+    }
+  });
+
+  test("짐작한 앞 계정만 건너뛴다: 그 사이의 막힌 적 없는 계정으로는 돌아간다. 돌아가는 것도 상한을 받고 관리자가 고른 계정은 받지 않는다", () => {
+    const middle = body([["first", 300], ["third", 120]]);
+    guessed(middle.ledger, "first", NOW - 125 * MINUTE);
+    expect(middle.pick()).toBe("second");
+    const recent = body([["first", 300], ["second", 59]]);
+    guessed(recent.ledger, "first", NOW - 60 * MINUTE);
+    recent.time.day = NOW - 1;
+    expect(recent.pick()).toBe("second");
+    must(recent.ledger.setAccountPick({ seat: "orchestrator", account: "first", method: "subscription", pickedAt: NOW, until: NOW + HOUR, now: NOW }));
+    recent.time.day = NOW - 12 * HOUR;
+    expect(recent.pick()).toBe("first");
+  });
+
+  test("새 업무일은 하루 교체의 경계다: 04:00 Asia/Seoul 앞에 연 세션 뒤의 첫 세션에서만 앞 계정부터 다시 보고, 꺼져 있다가 늦게 떠도 같다", () => {
+    const four = Date.parse("2026-12-28T04:00:00+09:00");
+    const cases: [string, string, string][] = [
+      ["2026-12-27T20:00:00+09:00", "2026-12-28T03:59:59+09:00", "second"],
+      ["2026-12-27T20:00:00+09:00", "2026-12-28T04:00:00+09:00", "first"],
+      ["2026-12-27T20:00:00+09:00", "2026-12-30T11:00:00+09:00", "first"],
+      ["2026-12-28T04:05:00+09:00", "2026-12-28T23:00:00+09:00", "second"],
+    ];
+    for (const [last, now, expected] of cases) {
+      const [openedAt, at] = [Date.parse(last), Date.parse(now)];
+      const { ledger, pick } = body([["first", (NOW - openedAt) / MINUTE + 300], ["second", (NOW - openedAt) / MINUTE]], { clock: { peek: () => ({ state: "ok", at }) }, dayStart: rotationBoundaryAt });
+      guessed(ledger, "first", four - 24 * HOUR);
+      expect([now, pick()]).toEqual([now, expected]);
+    }
+  });
+
+  test("자격 값을 보내기 앞의 확인: 그 계정과 방식의 잠금과 읽지 못함만 막는다. 한도와 다른 계정의 잠금은 막지 않는다", () => {
+    const { ledger } = body();
+    const gate = createSessionCredentialGate(ledger);
+    const ref = (account: string, method: AccountMethod = "subscription") => ({ account, method });
+    fails(ledger, "first", { state: "locked" }, "subscription_auth_failed");
+    limit(ledger, "second", NOW + HOUR);
+    expect([gate(ref("first")), gate(ref("first", "api_key")), gate(ref("second")), gate(ref("third"))]).toEqual(["account_locked", null, null, null]);
+    must(ledger.releaseAccountLock({ ...ref("first"), now: NOW }));
+    expect(gate(ref("first"))).toBeNull();
+    expect(createSessionCredentialGate({ peekAccounts: () => ({ known: false, reason: "corrupt" }) as never })(ref("third"))).toBe("account_unread");
+  });
+
+  test("자동 순서로 되돌린 자리는 실제 장부가 안다: 선택이 없었어도 되돌린 것이고, 다른 역할의 되돌림과 다시 연 장부는 모른다", () => {
+    const path = tempPath();
+    const ledger = ready(open(path));
+    const opens = () => must(ledger.admitRun(session())).run.queueSeq;
+    expect(ledger.sessionSeqAtAccountAuto()).toBeNull();
+    const before = opens();
+    must(ledger.clearAccountPick({ seat: "diagnosis" }));
+    expect(ledger.sessionSeqAtAccountAuto()).toBeNull();
+    expect(must(ledger.clearAccountPick({ seat: "orchestrator" })).cleared).toBe(false);
+    expect(ledger.sessionSeqAtAccountAuto()).toBe(before);
+    expect(opens()).toBeGreaterThan(ledger.sessionSeqAtAccountAuto()!);
+    ledger.close();
+    expect(open(path).sessionSeqAtAccountAuto()).toBeNull();
   });
 });
