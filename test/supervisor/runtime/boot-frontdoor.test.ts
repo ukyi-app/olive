@@ -594,6 +594,44 @@ describe("실제 현관과 세션 정책", () => {
     ]);
   });
 
+  test("두 리뷰는 역할 표의 대상에 붙는 활성 리뷰 실행기만 세고 그것이 있을 때만 이어진다. 고정 계정이 없으면 세션 정책이 없어 이어지지 않는다", async () => {
+    const seen: unknown[] = [];
+    for (const [name, targets] of [["맞는 대상", ["reviewer"]], ["다른 대상", ["reviewer-alt"]], ["두 대상", ["reviewer", "reviewer-alt"]], ["비활성", []], ["계정 없음", ["reviewer"]]] as const) {
+      const f = frontWorld();
+      withSession(f);
+      const { settings } = f.w;
+      const row = (target: string, role: string, instance: string, active = true) => ({ target, role, instance, storage: "store-a", public_key: executorKey().raw, active });
+      f.w.settings = {
+        ...settings,
+        registry: { ...settings.registry, targets: [{ target: "diagnosis", namespace: "olive-diagnosis", roles: ["diagnosis"] }, { target: "author", namespace: "olive-author", roles: ["code_author"] }, { target: "reviewer", namespace: "olive-reviewer", roles: ["pr_review"] }, { target: "reviewer-alt", namespace: "olive-reviewer-alt", roles: ["pr_review"] }, SESSION_TARGET] },
+        ...(name === "계정 없음" ? { assign: { ...settings.assign, accounts: [] } } : {}),
+        diagnosis: { programLimitMs: 300_000, assignDeadlineMs: 420_000, runTokens: 1, outputTokens: 1, queryLimit: 1, requestTokens: 1, briefProfile: "p-1" },
+        author: { assignDeadlineMs: 2_700_000, runTokens: 1 },
+        review: { assignDeadlineMs: 1_500_000, runTokens: 100_000 },
+        pullReview: { assignDeadlineMs: 1_320_000, runTokens: 100_000 },
+      };
+      const rows = [row("diagnosis", "diagnosis", "0"), row("author", "code_author", "1"), row("session", "session", "2"), ...(["reviewer", "reviewer-alt"] as const).map((target, at) => row(target, "pr_review", String(at + 3), (targets as readonly string[]).includes(target)))];
+      f.w.files.set(FILES.registry, async () => new TextEncoder().encode(JSON.stringify({ environment: "home", revision: 1, executors: rows })));
+      f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend };
+      const booted = await f.w.boot();
+      if (!booted.ok) throw new Error(`${name} ${booted.step} ${booted.reason}`);
+      const fields = (event: string) => f.w.events.filter((e) => e.event === event).map((e) => e.fields);
+      seen.push([name, fields("review_tools"), fields("pull_review_tools"), fields("publication_tool"), missing(f.w)]);
+      await booted.running.stop();
+    }
+    const on = [{ linked: true, reviewExecutors: 1 }];
+    const off = [{ linked: false, reviewExecutors: 0 }];
+    const publishes = [{ linked: true, changes: true, pullReviews: true }];
+    const unlinked = [{ linked: false, reviewExecutors: 1 }];
+    expect(seen).toEqual([
+      ["맞는 대상", on, on, publishes, []],
+      ["다른 대상", off, off, [], []],
+      ["두 대상", on, on, publishes, []],
+      ["비활성", off, off, [], []],
+      ["계정 없음", unlinked, unlinked, [], [{ sessionExecutors: 1, accounts: 0 }]],
+    ]);
+  });
+
   test("도구 호출 모듈이 받은 영수증 지켜보기는 같은 조립의 세션 입력 송신기의 것이다: 실행·입력을 그대로 넘기고, 송신기가 알리면 풀리고, 그만두기도 송신기에 닿는다", async () => {
     const f = frontWorld();
     withSession(f);

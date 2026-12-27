@@ -27,7 +27,7 @@ start_worker {role: "pr_review", repository: "<소유 계정/저장소>", number
 |---|---|
 | `unknown_field`, `forbidden_field`, `malformed_argument` | 인자의 꼴 |
 | `origin_not_allowed` | 관리자의 말이 아니다(경보가 만든 입력) |
-| `account_not_allowed` | 감독의 고정 계정(`OLIVE_ACCOUNT_NAME`)이 없거나, 하나가 아니거나, 구독이 아니다 |
+| `account_not_allowed` | 접수가 받은 계정 목록이 구독 하나가 아니다. `OLIVE_ACCOUNT_NAME`이 없는 감독에서는 부탁이 접수까지 오지 않아 이 거절이 나지 않는다(`review-assign.md` "켜기"의 1) |
 | `pull_not_named` | 관리자의 말에 적힌 PR 하나와 인자가 다르다. 현관에 PR을 묻지 않았다(아래 "관리자가 말한 PR만 맡는다") |
 | `retry_conflict` | 이 입력에서 다른 PR을 이미 부탁했다 |
 | 현관의 여덟 이름(`PULL_UNAVAILABLE_REASONS`) | 현관이 PR을 고정하지 못했다. 뜻은 `src/contract/v2/pulls.ts`에 있다. **다시 물어도 되는 것은 `pull_changed`와 `read_failed`뿐이다**(`PULL_RETRYABLE`) |
@@ -105,7 +105,7 @@ start_worker {role: "pr_review", repository: "<소유 계정/저장소>", number
 **실행기가 감독의 설정보다 먼저다:** 4를 마치기 전에 5로 가면 부탁마다 리뷰 없이 닫힌다.
 
 1. **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 보는 법은 README "감독을 다시 띄우기 전에"에 있다.
-2. **리뷰에 쓸 계정을 본다**(`review-assign.md` "켜기"의 1): 고정 계정이 있고, 중계가 쓰는 계정의 추가 과금이 꺼져 있어야 한다. 그다음 현관에서 PR 고정 조회, 리뷰할 저장소의 정책, **PR 리뷰의 게시**를 켠다. 앞의 둘이 꺼져 있으면 부탁이 `not_configured`나 `repository_not_allowed`로 끝나고, 게시가 꺼져 있으면 리뷰는 끝나지만 PR에 달리지 않는다. 게시만 따로 끄는 값은 감독에 없다.
+2. **리뷰에 쓸 계정을 본다**(`review-assign.md` "켜기"의 1): 고정 계정이 있고, 중계가 쓰는 계정의 추가 과금이 꺼져 있어야 한다. 고정 계정이 없으면 기동 기록에 `session_policy_missing`(`accounts: 0`)이 남고 5의 `pull_review_tools`가 `linked: false`다. 그다음 현관에서 PR 고정 조회, 리뷰할 저장소의 정책, **PR 리뷰의 게시**를 켠다. 앞의 둘이 꺼져 있으면 부탁이 `not_configured`나 `repository_not_allowed`로 끝나고, 게시가 꺼져 있으면 리뷰는 끝나지만 PR에 달리지 않는다. 게시만 따로 끄는 값은 감독에 없다.
 3. 감독 이미지와, **새 본체 이미지를 인자 없이** 올린다.
 4. **리뷰 실행기의 이미지를 새 판으로 올린 뒤, 역할 프로필의 `inputFile`을 `"bundle_or_pull_request"`로 바꾸고 다시 띄운다.** 순서를 바꾸면 앞 판의 실행기가 82로 뜨지 않는다. 자체 리뷰는 이 값에서도 그대로 돈다. 등록표에 대상 `reviewer`의 활성 `pr_review` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다. 자체 리뷰와 같은 실행기 하나를 쓴다.
 5. `OLIVE_PULL_REVIEW_ASSIGN_DEADLINE_MS`와 `OLIVE_PULL_REVIEW_RUN_TOKENS`(100,000 이상)를 넣고 기록 `pull_review_tools`의 `linked`와 `publication_tool`의 `pullReviews`가 `true`인지 본다.

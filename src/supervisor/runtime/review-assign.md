@@ -2,7 +2,7 @@
 
 작성 작업이 낸 변경을 작성과 다른 모델이 한 번 보게 맡기고 결과를 읽는다. 코드는 `review-assign.ts`(설정, 접수의 판단, 배정 전 사실, 관계 읽기)와 `src/supervisor/scheduler/tools.ts`의 `reviewBrief`(접수), `src/supervisor/scheduler/review-result.ts`(결과)다.
 
-**기본은 꺼짐이다.** 작성이 켜진 감독에 설정(`OLIVE_REVIEW_*` 둘)과 등록표의 활성 리뷰 실행기가 모두 있을 때만 켜진다. 리뷰의 자격은 구독 하나다(`src/supervisor/roles/policy.ts`): 역할 프로그램이 API 키를 받으면 원본을 받기 전에 `auth_not_subscription`으로 끝난다.
+**기본은 꺼짐이다.** 작성이 켜진 감독에 설정(`OLIVE_REVIEW_*` 둘)과 등록표의 활성 리뷰 실행기(역할 표의 대상 `reviewer`)가 모두 있을 때만 켜진다. 다른 대상에 등록한 리뷰 실행기는 세지 않는다: 배정할 수 없어 부탁이 끝내 시작하지 못한다. 리뷰의 자격은 구독 하나다(`src/supervisor/roles/policy.ts`): 역할 프로그램이 API 키를 받으면 원본을 받기 전에 `auth_not_subscription`으로 끝난다.
 
 **환경이 없으면 리뷰 실행기가 등록돼 있어도 부탁의 답, 장부의 줄, 통신이 리뷰를 모르는 감독과 같다**(`test/e2e/review-roundtrip.test.ts`). **예외는 관리 통로의 계정 명령이다:** 역할 표만 보므로 환경이 없어도 `accounts`의 `seats`에 `pr_review` 줄이 있고, `account-use`로 이 역할의 구독 계정을 골라 장부에 적을 수 있다. 적어도 배정은 바뀌지 않는다(README "계정"의 `switching`).
 
@@ -32,7 +32,7 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 | `input_closed` | 맡긴 입력이 만료됐거나 취소됐거나 잊혔다 |
 | `input_not_fixed` | 작성을 맡길 때 저장한 글을 읽을 수 없다 |
 | `origin_not_allowed` | 관리자의 말이 아니다 |
-| `account_not_allowed` | 감독의 고정 계정(`OLIVE_ACCOUNT_NAME`)이 없거나, 하나가 아니거나, 구독이 아니다 |
+| `account_not_allowed` | 접수가 받은 계정 목록이 구독 하나가 아니다. **`OLIVE_ACCOUNT_NAME`이 없는 감독에서 보이는 것은 이 거절이 아니다**: 부탁이 접수까지 오지 않는다("켜기"의 1). 이 환경이 만드는 목록은 비었거나 구독 하나라, 다른 목록을 접수 함수나 조립에 직접 넘길 때만 난다 |
 | `secret_in_request` | 작성을 맡길 때의 글에 비밀로 보이는 것이 있다. 리뷰어에게 넘기지 않고 저장하지도 않는다 |
 | `review_attempts_exhausted` | 시작하지 않고 닫힌 리뷰가 `REVIEW_ATTEMPTS_MAX`번이다. `ref`는 마지막 리뷰의 것이다 |
 
@@ -97,10 +97,10 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 
 **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 답이 나왔는지 보는 법은 README "감독을 다시 띄우기 전에"에 있다.
 
-1. **리뷰에 쓸 계정을 본다.** 접수에는 감독의 고정 계정(`OLIVE_ACCOUNT_NAME`)이 필요하다. 실제로 쓰는 구독은 모델 중계의 것이고, **그 계정의 추가 과금(Usage credits)이 꺼져 있어야 한다:** 켜져 있으면 역할이 답을 `usage_credits`로 버리지만 이미 나간 과금은 되돌리지 못한다. **함정:** 중계가 다른 계정을 쓰면 장부에 적힌 계정 이름과 실제로 쓴 계정이 다르다.
+1. **리뷰에 쓸 계정을 본다.** 감독의 고정 계정(`OLIVE_ACCOUNT_NAME`)이 필요하다. 없으면 감독은 뜨지만 세션 정책이 없어 도구 처리기를 만들지 않는다: 기동 기록에 `session_policy_missing`(`accounts: 0`)이 남고, 4의 `review_tools`가 `linked: false`이며, 리뷰만이 아니라 모든 대화가 세션에 닿지 않는다. 실제로 쓰는 구독은 모델 중계의 것이고, **그 계정의 추가 과금(Usage credits)이 꺼져 있어야 한다:** 켜져 있으면 역할이 답을 `usage_credits`로 버리지만 이미 나간 과금은 되돌리지 못한다. **함정:** 중계가 다른 계정을 쓰면 장부에 적힌 계정 이름과 실제로 쓴 계정이 다르다.
 2. 감독, 실행기의 제어, 대리를 설치하는 init을 같은 판으로 올린다(`src/executor/bundle-inbox.md` "섞인 판").
 3. 등록표에 대상 `reviewer`의 활성 `pr_review` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단, 작성과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다.
-4. `OLIVE_REVIEW_ASSIGN_DEADLINE_MS`(20분 초과)와 `OLIVE_REVIEW_RUN_TOKENS`(100,000 이상)를 넣고 기록 `review_tools`의 `linked`가 `true`인지 본다.
+4. `OLIVE_REVIEW_ASSIGN_DEADLINE_MS`(20분 초과)와 `OLIVE_REVIEW_RUN_TOKENS`(100,000 이상)를 넣고 기록 `review_tools`의 `linked`가 `true`인지 본다. `false`면 `reviewExecutors`(대상 `reviewer`의 활성 리뷰 실행기 수)가 0인지, `session_policy_missing`이 있는지부터 본다.
 5. 본체 init의 다섯째 인자를 `publish`로 바꾼다. 리뷰의 부탁(`start_worker`의 `ref` 칸)과 지시는 게시 도구와 함께 이 인자 뒤에 있다: 리뷰만 켠 본체는 없다. 먼저 볼 것은 `src/supervisor/frontdoor/publication-tool.md` "켜기"에 있다.
 
 ## 끄기
