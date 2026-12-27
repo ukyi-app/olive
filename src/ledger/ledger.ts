@@ -70,6 +70,7 @@ import {
   time,
   UUID,
 } from "./input.ts";
+import * as memos from "./memos.ts";
 import { appliedCount, applyMigration, BOOTSTRAP, loadMigrations, migrate, type Migration, validateMigrations } from "./migrate.ts";
 import { latestOpenRecord, publishSnapshot, removeQuietly, sealSnapshot, SIDECARS, SNAPSHOT_UNOPENED, type SnapshotFailure, SnapshotRefused, snapshotTarget } from "./snapshot.ts";
 import { LEDGER_RUN_STATES, type LedgerRunState, mayTransition, type RunKind, SLOT_FREE, TERMINAL } from "./states.ts";
@@ -2480,6 +2481,8 @@ export class Ledger {
   readonly #testReplyMarkTable: boolean;
   // 판 19(0019-incident-diagnoses)의 장애 색인 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서 줄이 없는 것으로 읽는다.
   readonly #incidents: boolean;
+  // 판 21(0021-diagnosis-memos)의 진단 메모 색인. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서 담은 메모가 없는 것으로 읽는다.
+  readonly #memos: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
@@ -2511,6 +2514,7 @@ export class Ledger {
     this.#replyCandidates = sqlOf(db, "frontdoor_reply_candidates") !== null;
     this.#testReplyMarkTable = sqlOf(db, "frontdoor_test_reply_marks") !== null;
     this.#incidents = sqlOf(db, "incident_diagnoses") !== null;
+    this.#memos = sqlOf(db, "diagnosis_memos") !== null;
     this.#openId = crypto.randomUUID();
   }
 
@@ -6851,6 +6855,103 @@ export class Ledger {
   // 관리 통로의 계정 명령이 읽는 계정 표 전부. 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는다.
   peekAccounts(): Read<accounts.AccountView> {
     return this.#peek(() => accounts.readAccountView(this.#db));
+  }
+
+  // ---- 진단 메모의 색인(판 21, ledger.md "진단 메모의 색인") ----
+  // 모두 곁다리다: 읽기는 #peek, 쓰기는 aside라 실패해도 장부를 고장으로 표시하지 않는다.
+
+  // 그 소유자의 메모를 두면 안 되는가: 부탁을 취소했거나, 그 말이나 같은 세션의 말을 하나라도 잊었다.
+  // #forgottenBeside를 쓰지 않는다: 그 읽기는 실패를 "잊은 것 없음"으로 이어 가는데, 메모는 읽지 못하면 담지도 읽히지도 않아야 한다.
+  #memoWithdrawn(): (owner: string) => boolean {
+    this.#faults.at("memo_forget_read");
+    const spans = this.#sessionSpans();
+    const seen = new Map<SessionSpan, boolean>();
+    return (owner) => {
+      const row = this.#db.query("SELECT seq, cancelled_at, source_forgotten FROM inputs WHERE request_id = ?").get(owner) as { seq: number; cancelled_at: number | null; source_forgotten: number } | null;
+      if (row === null) throw new LedgerUnavailableError("corrupt", "diagnosis_memos: 부탁한 입력이 없는 줄");
+      if (row.cancelled_at !== null || row.source_forgotten !== 0) return true;
+      return this.#spansOf(owner, safe(row.seq, "inputs.seq"), spans).some((span) => {
+        const forgotten = seen.get(span) ?? this.#forgottenWithin(span);
+        seen.set(span, forgotten);
+        return forgotten;
+      });
+    };
+  }
+
+  // 그 세션의 범위에 잊은 말이 하나라도 있는가. #spanSource와 달리 #passedOver를 빼지 않는다: 다시 뜬 송신기는 앞 감독이 보낸 말을 몰라, 본체에 들어간
+  // 말도 넣지 않은 것으로 기억될 수 있다. 메모는 원문보다 오래 남으므로 넣지 않은 말을 잊어 닫히는 쪽을 고른다.
+  #forgottenWithin({ from, to }: SessionSpan): boolean {
+    return this.#db.query("SELECT 1 AS x FROM inputs WHERE seq > ? AND seq <= ? AND source_forgotten <> 0 LIMIT 1").get(from, to) !== null;
+  }
+
+  #memoSource(runId: string, now: number): memos.MemoSource | null {
+    const run = this.#runRow(runId);
+    if (run === null || run.kind !== "worker" || run.role !== "diagnosis" || run.input_request_id === null) return null;
+    const owner = run.input_request_id;
+    const input = this.#db.query("SELECT received_at, source_expires_at FROM inputs WHERE request_id = ?").get(owner) as { received_at: number; source_expires_at: number } | null;
+    if (input === null) throw new LedgerUnavailableError("corrupt", "runs: 부탁한 입력이 없는 줄");
+    const askedAt = safe(input.received_at, "inputs.received_at");
+    if (this.#snapshotHeld()) return { owner, askedAt, bar: "snapshot_held", brief: null, result: null };
+    const brief = this.#db.query("SELECT source_ref AS ref, input_digest AS digest FROM tool_requests WHERE run_id = ?").get(runId) as { ref: string; digest: string } | null;
+    const result = run.state === "ready_result" || run.state === "cleanup_pending" || run.state === "finalized" ? this.#settledResult(runId) : null;
+    const bar = (): memos.MemoBar | null => {
+      if (memos.isKept(this.#db, runId)) return "kept";
+      if (result === null) return "not_settled";
+      if (this.#memoWithdrawn()(owner)) return "withdrawn";
+      return safe(input.source_expires_at, "inputs.source_expires_at") <= now || askedAt + memos.MEMO_RETENTION_MS <= now ? "expired" : null;
+    };
+    return { owner, askedAt, bar: bar(), brief, result: result === null ? null : { storedRef: result.storedRef, resultDigest: result.resultDigest } };
+  }
+
+  // 메모를 만들 때 보는 그 진단의 사실. 진단이 아니거나 부탁한 입력이 없는 실행이면 null이다. 사본의 대조가 끝나지 않았으면 글의 자리를 내지 않는다.
+  peekMemoSource(query: { runId: string; now: number }): Read<memos.MemoSource | null> {
+    const v = exact(query, ["runId", "now"], "peekMemoSource");
+    const runId = str(v.runId, UUID, "runId");
+    const now = time(v.now, "now");
+    return this.#peek(() => (this.#memos ? this.#memoSource(runId, now) : null));
+  }
+
+  // 결과가 확정됐는데 메모가 없는 진단의 실행. 감독이 뜰 때, 담기 전에 끝난 앞 감독의 것을 잇는다. 담을 수 있는지는 peekMemoSource가 정한다.
+  peekMissingMemos(query: { now: number }): Read<string[]> {
+    const now = time(exact(query, ["now"], "peekMissingMemos").now, "now");
+    return this.#peek(() => (this.#memos ? memos.missingRuns(this.#db, now) : []));
+  }
+
+  // 색인에 있는 줄의 수. 닫힌 줄도 센다.
+  peekMemoCount(): Read<number> {
+    return this.#peek(() => (this.#memos ? memos.countEntries(this.#db) : 0));
+  }
+
+  // 색인 전부. held는 사본에서 뜬 장부의 대조가 끝나지 않았다는 뜻이다: 사본 뒤의 잊기를 모르므로 그동안은 읽지 않는다.
+  peekMemos(query: { now: number }): Read<{ entries: memos.MemoEntry[]; held: boolean }> {
+    const now = time(exact(query, ["now"], "peekMemos").now, "now");
+    return this.#peek(() => ({ entries: this.#memos ? memos.readEntries(this.#db, now, () => this.#memoWithdrawn()) : [], held: this.#snapshotHeld() }));
+  }
+
+  // 메모 하나를 색인에 적는다. 파일을 디스크에 둔 뒤에만 부른다. 담아도 되는지는 이 트랜잭션에서 다시 본다.
+  recordMemo(input: memos.MemoRecordInput): { ok: true; outcome: "recorded" | "full" | memos.MemoBar } | Refused {
+    const memo = memos.recordInput(input);
+    return this.#write("memo_record", "aside", () => {
+      if (this.#snapshotHeld()) throw new Refuse("snapshot_hold");
+      const source = this.#memos ? this.#memoSource(memo.runId, memo.now) : null;
+      if (source === null) throw new Refuse("unknown_run");
+      return { ok: true as const, outcome: source.bar ?? memos.insertMemo(this.#db, memo, source.askedAt) };
+    });
+  }
+
+  // 지우는 차례의 첫 걸음: 이 줄들을 읽히지 않게 닫는다. 파일은 그 뒤에 지운다.
+  closeMemos(input: { runIds: readonly string[]; now: number }): { ok: true } | Refused {
+    const close = memos.closeInput(input);
+    return this.#write("memo_close", "aside", () => {
+      memos.closeEntries(this.#db, close);
+      return { ok: true as const };
+    });
+  }
+
+  // 지우는 차례의 마지막 걸음: 파일이 없음을 확인한 닫힌 줄을 지운다. erased가 거짓이면 없거나 아직 열린 줄이다.
+  eraseMemo(input: { runId: string }): { ok: true; erased: boolean } | Refused {
+    const runId = str(exact(input, ["runId"], "eraseMemo").runId, UUID, "runId");
+    return this.#write("memo_erase", "aside", () => ({ ok: true as const, erased: this.#memos && memos.eraseEntry(this.#db, runId) }));
   }
 
   // 자체 후보의 보존 목록(물리 삭제의 근거). 등록마다 min(등록 기한, 지금 원문 만료)와 닫힘 표식(잊음, 같은 세션의 잊음, 닫힘 관측)을 낸다. 취소는

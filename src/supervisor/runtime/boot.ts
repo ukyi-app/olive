@@ -51,6 +51,8 @@ import { createToolCalls, type ToolCalls } from "../dispatch/tool-calls.ts";
 import { type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts";
 import { checkingRunIds, createResultWaitAlarm, createStoppedAnswerBook, RESULT_WAIT_ALERT_MS, type ResultCheckTickResult, resultCheckTick } from "../dispatch/result-check.ts";
 import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult, unreceivedTick } from "../dispatch/unreceived.ts";
+import { openMemoFiles } from "../memos/files.ts";
+import { createMemos, type MemoMode } from "../memos/memos.ts";
 import type { LifecyclePolicy } from "../scheduler/lifecycle.ts";
 import { acceptArtifact, type ArtifactStore, openArtifactStore } from "../scheduler/artifact-store.ts";
 import type { FileBackendAnswer, FileBackendOptions } from "../scheduler/result-store-file.ts";
@@ -226,6 +228,9 @@ export interface SupervisorSettings {
   readonly accountRegistryFile?: string;
   // 모델의 실패를 계정 상태로 적는가(accounts/record.ts). 참일 때만 그 부품을 만든다. 적힌 상태는 배정의 계정을 바꾸지 않는다.
   readonly accountRecord?: boolean;
+  // 진단 메모를 30일 남기는가(memos/memos.ts). 없으면 새로 담지 않는다. purge는 담지 않고 남은 것을 모두 지운다. 이미 담긴 메모의 만료와 잊기는 이 값과
+  // 상관없이 돈다.
+  readonly memoKeep?: Exclude<MemoMode, "off">;
 }
 
 export type LogFields = Readonly<Record<string, string | number | boolean | null>>;
@@ -727,8 +732,13 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     closeLedger();
     return fail("ledger", SUPERVISOR_EXIT.ledger, `result_dir:${backend.reason}`);
   }
+  const memos = createMemos({ ledger, backend: backend.backend, files: openMemoFiles(settings.resultDir, deps.createResultBackend), mode: settings.memoKeep ?? "off", clock: shared, callsOpen: (now) => toolCalls?.unfinished(now) ?? false, log });
   // 함정: 장부의 잠금을 쥔 뒤에만 시험한다. 시험 기록의 자리는 하나라, 같은 폴더를 쓰는 앞 감독이 아직 살아 있으면 서로의 기록을 지운다.
-  if (!probeStore(backend.backend)) {
+  // 지우기 모드면 쓰지 못할 때 메모부터 지우고 다시 시험한다: 메모가 볼륨을 채웠으면 그것을 지울 감독이 여기서 끝나 버린다.
+  // 이때 장부에 적는 메모의 닫은 때는 아래의 정리가 읽는 마지막 시각(peekLastSeenAt)에 들지 않는다.
+  let writable = probeStore(backend.backend);
+  while (!writable && memos.makeRoom()) writable = probeStore(backend.backend);
+  if (!writable) {
     closeLedger();
     return fail("ledger", SUPERVISOR_EXIT.ledger, "result_dir:unwritable");
   }
@@ -746,7 +756,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     artifacts = made.store;
   }
   // 정리를 부르는 곳은 주기(loop)다. 여기서 만드는 까닭은 장부에 아직 아무것도 적지 않은 때의 마지막 시각을 읽어야 하기 때문이다.
-  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }), clock: shared, monoNow: deps.monoNow, log });
+  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }), memos: memos.sweep, clock: shared, monoNow: deps.monoNow, log });
   const accountRecorder: AccountRecorder | null = settings.accountRecord === true ? createAccountRecorder({ ledger, backend: backend.backend, clock: shared, callsOpen: (now) => toolCalls?.unfinished(now) ?? false, log }) : null;
   // 서버는 아래에서 시작한다. 복원 포트 둘(이웃, 점유)은 2단계에서만 서버를 읽고, 2단계는 서버가 선 뒤의 주기에서만 부른다.
   let server: ConnectionServer | null = null;
@@ -936,8 +946,11 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   };
 
   const noteSettledResults = (report: BeatReport): void => {
-    if (accountRecorder === null || report.kind !== "ran" || report.resultCheck.kind !== "returned" || report.resultCheck.result.kind !== "ran") return;
-    for (const run of report.resultCheck.result.runs) if (run.outcome === "judged") accountRecorder.resultSettled(run.runId);
+    if ((accountRecorder === null && memos.keeper === null) || report.kind !== "ran" || report.resultCheck.kind !== "returned" || report.resultCheck.result.kind !== "ran") return;
+    for (const run of report.resultCheck.result.runs) if (run.outcome === "judged") {
+      accountRecorder?.resultSettled(run.runId);
+      memos.keeper?.resultSettled(run.runId);
+    }
   };
 
   // 결과 기다림 경보(D-151)와 결과 기다림 조회의 등록부 정리. 경보는 실행마다 이 프로세스에서 한 줄만 남긴다(result-check.ts의
@@ -1892,6 +1905,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 장부를 읽지 않아야 하고, 그 전에 온 잊기·취소는 어차피 다음 주기에 읽는다.
       if (stage >= 5 && !stopping) sweeps.tick();
       if (stage >= 5 && !stopping) accountRecorder?.tick();
+      if (stage >= 5 && !stopping) memos.keeper?.tick();
       // 복원 전과 접수가 닫힌 동안에도 시험한다: 그때도 기존 실행의 결과 보고를 보관해야 한다. 먼저 시작된 끝 차례의 코드는 바꾸지 않는다.
       if (!stopping && !storeProbe.tick() && !stopping) return void finish("result_dir_unwritable");
       await sleep(timing.beatEveryMs);

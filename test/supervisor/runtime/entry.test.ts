@@ -106,6 +106,16 @@ test("OLIVE_ACCOUNT_RECORD: 없음·빈 값·off는 꺼짐(조립에 칸도 없�
   for (const bad of ["ON", "true", "1", " on", "on "]) expect(parsed(bad), bad).toEqual({ ok: false, name: "OLIVE_ACCOUNT_RECORD", problem: "invalid" });
 });
 
+test("OLIVE_MEMO_KEEP: 없음·빈 값·off는 꺼짐(조립에 칸도 없다), on과 purge는 그 값, 그 밖의 값은 그 이름으로 invalid다", () => {
+  const parsed = (value?: string) => settingsFromEnv(value === undefined ? FULL : { ...FULL, OLIVE_MEMO_KEEP: value });
+  for (const none of [undefined, "", "off"]) {
+    const off = parsed(none);
+    expect([none, off.ok, off.ok && Object.hasOwn(off.settings, "memoKeep")]).toEqual([none, true, false]);
+  }
+  for (const mode of ["on", "purge"]) expect(parsed(mode)).toMatchObject({ ok: true, settings: { memoKeep: mode } });
+  for (const bad of ["ON", "true", "1", " on", "delete"]) expect(parsed(bad), bad).toEqual({ ok: false, name: "OLIVE_MEMO_KEEP", problem: "invalid" });
+});
+
 test("README의 감독 환경 표는 진입점이 읽는 이름(필수, 그 뒤 선택)과 같은 차례다", async () => {
   const readme = await readText("README.md");
   const section = readme.slice(readme.indexOf("## 감독 진입점"), readme.indexOf("## 공개 저장소"));
