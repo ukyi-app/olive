@@ -28,6 +28,13 @@ const TURN_LINES: ReadonlySet<unknown> = new Set(["assistant", "user", "stream_e
 
 type Piece = { text: string; finished: boolean };
 
+// 이름표 뒤에 내용이 하나라도 있는가. 첫 이름표 앞의 글은 parseMemo가 요약에 넣으므로 떼고 본다.
+const filled = (text: string): boolean => {
+  const lines = text.split("\n");
+  const from = lines.findIndex((line) => parseMemo(line) !== null);
+  return from !== -1 && Object.values(parseMemo(lines.slice(from).join("\n"))!).some((items) => items.length > 0);
+};
+
 export class ModelStream {
   // 시작한 응답의 수.
   message = 0;
@@ -66,12 +73,13 @@ export class ModelStream {
     return this.input + this.output;
   }
 
-  // 메모로 쓸 글. 묶음이 여럿이면 이름표 뒤에 내용이 하나라도 있는 마지막 것이고, 어디에도 없으면 글이 있는 마지막 것이다.
+  // 메모로 쓸 글. 묶음이 여럿이면 이름표 뒤에 내용이 하나라도 있는 것 가운데 끝까지 온 마지막 것이고, 끝까지 온 것이 없으면 그 마지막 것이다.
+  // 이름표에 내용이 있는 묶음이 없으면 글이 있는 마지막 것이다.
   // dropped: 쓰다 끊긴 줄을 뺐다. ended: 마지막 응답의 글이 끝까지 왔다.
   get written(): { readonly text: string; readonly dropped: boolean; readonly ended: boolean } {
     const all = this.parts.map((pieces) => this.joined(pieces));
-    const labelled = all.findLast(({ text }) => Object.values(parseMemo(withoutInvisible(text)) ?? {}).some((lines) => lines.length > 0));
-    return labelled ?? all.findLast(({ text }) => text.trim() !== "") ?? all.at(-1)!;
+    const labelled = all.filter(({ text }) => filled(withoutInvisible(text)));
+    return labelled.findLast(({ ended }) => ended) ?? labelled.at(-1) ?? all.findLast(({ text }) => text.trim() !== "") ?? all.at(-1)!;
   }
 
   // 턴의 마지막 줄이 끝까지 갔다는 result다. 흐름의 응답이 정상으로 끝났다고 했어도 이 줄의 말이 다르면 완료가 아니다.

@@ -67,7 +67,7 @@ test("원인을 넘기는 도구 앞뒤의 글: 끊긴 줄을 정리한 뒤 내�
   const memo = "요약: 재시작\n관찰: OOMKilled\n추정: 상한 부족\n다음: 상한 확인";
   const kept = [memo, true, false];
   // 도구 뒤에 내용이 없다.
-  for (const after of [[], [end("")], [end("메모를 마쳤다.")], [end("요약:")], [end("요약: \u200b")], [end("요약:\n관찰:\n- **추정:**")], [cut("요약: 미완"), end("\n")], [{ text: "요약: 원인은 메모", stop: null }]])
+  for (const after of [[], [end("")], [end("메모를 마쳤다.")], [end("요약:")], [end("메모를 마쳤다.\n요약:")], [end("요약: \u200b")], [end("요약:\n관찰:\n- **추정:**")], [cut("요약: 미완"), end("\n")], [{ text: "요약: 원인은 메모", stop: null }]])
     expect([after, called(before(memo), NOTE, ...after)]).toEqual([after, kept]);
   // 요약 없이 써도 메모다.
   const items = memo.slice(memo.indexOf("관찰"));
@@ -75,8 +75,10 @@ test("원인을 넘기는 도구 앞뒤의 글: 끊긴 줄을 정리한 뒤 내�
   // 다시 쓴 메모가 있으면 그것이다. 이어 써야 이름표가 되는 글도 같다.
   expect(called(before(memo), NOTE, end("요약: 교정\n관찰: 다시 확인"))).toEqual(["요약: 교정\n관찰: 다시 확인", true, false]);
   expect(called(before(memo), NOTE, cut("정정"), end("요약: 배포 문제"))).toEqual(["요약: 배포 문제", true, true]);
-  // 끝까지 썼는지와 줄을 뺐는지도 고른 글의 것이다.
-  expect(called(before(memo), NOTE, { text: "요약: 교정\n관찰: 재시", stop: null })).toEqual(["요약: 교정\n", false, true]);
+  // 다시 쓰다 끊겼으면 끝까지 온 앞의 메모다. 앞에 메모가 없으면 끊긴 것이라도 쓰고, 끝까지 썼는지와 줄을 뺐는지도 고른 글의 것이다.
+  const torn = { text: "요약: 교정\n관찰: 재시", stop: null };
+  expect(called(before(memo), NOTE, torn)).toEqual(kept);
+  expect(called(before("이제 원인을 넘긴다."), NOTE, torn)).toEqual(["요약: 교정\n", false, true]);
   // 여러 번 불렀으면 내용이 있는 마지막 것이다.
   expect(called(before("요약: 처음"), NOTE, before(memo), NOTE, before("다시 넘긴다."), NOTE, end(""))).toEqual(kept);
   // 이름표를 쓰지 않은 글은 메모를 밀어내지 못하지만, 그것뿐이면 버리지 않는다.
