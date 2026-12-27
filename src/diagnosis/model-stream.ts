@@ -17,6 +17,10 @@ const outputOfBytes = (bytes: number): number => Math.ceil(bytes / 3);
 // 모델이 스스로 끝낸 응답. 상한이나 거절로 끝난 응답의 글은 쓰다 만 것이다.
 const FINISHED: ReadonlySet<unknown> = new Set(["end_turn", "stop_sequence", "tool_use"]);
 
+// 턴이 이어지고 있다는 줄. result 뒤에 오면 앞의 result는 그 턴의 끝이 아니다. 상태, 알림, 한도의 경고는 result 뒤에 와도 끝을 되돌리지 않는다.
+// 성공한 result 뒤의 message_stop도 그렇다: 응답의 시작 없이 온 것은 이미 끝난 응답의 끝이다.
+const TURN_LINES: ReadonlySet<unknown> = new Set(["assistant", "user", "stream_event", "result"]);
+
 export class ModelStream {
   // 시작한 응답의 수.
   message = 0;
@@ -26,7 +30,7 @@ export class ModelStream {
   close: Stop | null = null;
   // 모델을 곧바로 끝낼 까닭.
   halt: Stop | null = null;
-  // API가 거절해 모델이 답하지 못했을 때 메모에 적을 문장. 계정의 상태를 정하는 근거는 이것이 아니라 verdict다.
+  // API가 거절한 상태 코드의 갈래. 메모에 적을 문장은 reason이 고르고, 계정의 상태를 정하는 근거는 verdict다.
   failure: Stop | null = null;
 
   private input = 0;
@@ -37,7 +41,7 @@ export class ModelStream {
   private pieces: { text: string; finished: boolean }[] = [];
   private piece: { text: string; finished: boolean } | null = null;
   private toolsChecked = false;
-  // 판정에 넘길 줄. 오류의 글이 들어 있으므로 판정의 이름과 시각만 밖으로 낸다.
+  // 판정에 넘길 줄. 오류의 글이 들어 있으므로 판정의 이름과 시각만 밖으로 낸다. last는 result가 아니라 턴의 마지막 줄이다.
   private last: Json | null = null;
   private failedAssistant: Json | null = null;
   private rejectedLimit: Json | null = null;
@@ -92,15 +96,25 @@ export class ModelStream {
     return judgeFailure("subscription", { tool: "headless", exit, last: this.last, assistant: this.failedAssistant, rateLimit: this.rejectedLimit });
   }
 
-  push(event: unknown): void {
-    if (!isRecord(event)) return;
-    if (event.type === "result") this.last = event;
+  // API가 거절해 모델이 답하지 못했을 때 메모에 적을 문장. 429에는 잠깐의 제한도 들어, 한도라고 적는 것은 판정이 한도로 가렸을 때뿐이다.
+  reason(exit: Exit): Stop | null {
+    if (this.verdict(exit).cause === "usage_limit_reached") return "model_limited";
+    return this.failure === "model_limited" ? "model_throttled" : this.failure;
+  }
+
+  // 사건의 꼴이 아니면 false.
+  push(event: unknown): boolean {
+    if (!isRecord(event)) return false;
+    const rejected = event.type === "rate_limit_event" && isRecord(event.rate_limit_info) && event.rate_limit_info.status === "rejected";
+    if (rejected) this.rejectedLimit = event;
     else if (event.type === "assistant" && typeof event.error === "string") this.failedAssistant = event;
-    else if (event.type === "rate_limit_event" && isRecord(event.rate_limit_info) && event.rate_limit_info.status === "rejected") this.rejectedLimit = event;
+    const lateStop = event.type === "stream_event" && isRecord(event.event) && event.event.type === "message_stop" && this.verdict("ok").cause === "completed";
+    if (rejected || (TURN_LINES.has(event.type) && !lateStop) || (event.type === "system" && event.subtype === "api_retry")) this.last = event;
     if (event.type === "system" && event.subtype === "init") this.checkTools(event.tools);
     else if (event.type === "stream_event" && isRecord(event.event)) this.pushStream(event.event);
     else if (event.type === "assistant" && isRecord(event.message)) this.checkSeen(event.message);
     else if (event.type === "result") this.checkFailure(event.api_error_status);
+    return true;
   }
 
   private stop(reason: Stop): void {
@@ -114,7 +128,7 @@ export class ModelStream {
     else if (MODEL_TOOLS.some((name) => !names.includes(name))) this.stop("tools_missing");
   }
 
-  // 메모의 문장은 상태 코드로만 고른다. 429에는 잠깐의 제한도 들어 계정의 한도라는 근거가 되지 못한다. 코드가 없으면 API의 거절이 아니다.
+  // 코드가 없으면 API의 거절이 아니다.
   private checkFailure(status: unknown): void {
     if (typeof status !== "number") return;
     this.failure = status === 401 || status === 403 ? "model_refused" : status === 429 ? "model_limited" : "model_unavailable";
