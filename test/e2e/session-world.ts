@@ -5,7 +5,7 @@ import { constants, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import { join } from "node:path";
 import * as tls from "node:tls";
-import { BODY_PULLS, BODY_READING, BODY_STARTS, type BodySwitches } from "../../src/body/config.ts";
+import { BODY_MEMORY, BODY_PULLS, BODY_READING, BODY_STARTS, type BodySwitches } from "../../src/body/config.ts";
 import { rawPublicKey } from "../../src/contract/v1/index.ts";
 import { assembleCandidate, type CandidateChunkReply, type Envelope, FRONTDOOR_CONTRACT } from "../../src/contract/v2/index.ts";
 import { openLedger } from "../../src/ledger/index.ts";
@@ -195,7 +195,7 @@ export function sessionExecutor(w: World, port: number) {
 }
 
 export function bodyInit(w: World, preload?: string) {
-  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME), ...(w.switches.changes === undefined ? [] : [w.switches.changes]), ...(w.switches.reading === true ? [BODY_READING] : []), ...(w.switches.pulls === true ? [BODY_PULLS] : []), ...(w.switches.starts === true ? [BODY_STARTS] : [])], {
+  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME), ...(w.switches.changes === undefined ? [] : [w.switches.changes]), ...(w.switches.reading === true ? [BODY_READING] : []), ...(w.switches.pulls === true ? [BODY_PULLS] : []), ...(w.switches.memory === true ? [BODY_MEMORY] : []), ...(w.switches.starts === true ? [BODY_STARTS] : [])], {
     stdout: "pipe",
     stderr: "pipe",
     env: { PATH: process.env.PATH ?? "", HTTPS_PROXY: CHART_PROXY, ...BODY_DECOYS },
@@ -293,7 +293,7 @@ export interface ResultDisk {
   locked: boolean;
 }
 
-export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk, time = loopbackTime(), over: Pick<SupervisorSettings, "accountRecord" | "replyStart"> = {}) {
+export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk, time = loopbackTime(), over: Pick<SupervisorSettings, "accountRecord" | "accountSwitching" | "memoKeep" | "searchMemory" | "replyStart"> = {}, accountRegistry?: object) {
   const keyFiles = new Map([
     ["/k/front-door.pub", pemOf.pub(w.keys.front)],
     ["/k/supervisor-v2.key", pemOf.priv(w.keys.v2)],
@@ -312,6 +312,7 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     [FILES.signingKey, new TextEncoder().encode(pemOf.priv(w.keys.v1))],
     [FILES.registry, registry(w, storeId, diagnosis?.worker, diagnosis?.author?.worker, (diagnosis?.review ?? diagnosis?.pulls)?.worker, diagnosis?.reader?.worker)],
   ]);
+  if (accountRegistry !== undefined) files.set("/m/account-registry.json", new TextEncoder().encode(JSON.stringify(accountRegistry)));
   const base = baseSettings(w.ledger.path, w.results, {
     listen: { host: HOST, port: 0 },
     otherPeers: ["front-door"],
@@ -332,6 +333,7 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     ...(diagnosis?.pulls?.settings === undefined ? {} : { pullReview: diagnosis.pulls.settings }),
     ...(diagnosis?.reader === undefined ? {} : { reader: diagnosis.reader.settings }),
     ...over,
+    ...(accountRegistry === undefined ? {} : { accountRegistryFile: "/m/account-registry.json" }),
   };
   const log = queue<{ event: string; fields: LogFields }>();
   const credentialReads: string[] = [];

@@ -13,7 +13,7 @@ import { type SessionEvent, SessionStore } from "../../../src/session/store.ts";
 import { ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
 import { replyContent, replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
 import { openMemoFiles } from "../../../src/supervisor/memos/files.ts";
-import { createMemoKeeper, createMemoSweep, type MemoNote, readMemo } from "../../../src/supervisor/memos/memos.ts";
+import { createMemoKeeper, createMemoSweep, type MemoNote } from "../../../src/supervisor/memos/memos.ts";
 import type { SourceReader } from "../../../src/supervisor/frontdoor/sources.ts";
 import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
@@ -22,7 +22,7 @@ import { DAILY_ROTATION, rotationBoundaryAt, type SessionLoopPolicy, type Sessio
 import type { SendEnd, WriteFrameOptions, WriteFrameResult } from "../../../src/supervisor/transport/server.ts";
 import { createSessionFrameDecoder } from "../../../src/transport/framing.ts";
 import { MemoryNonces } from "../../contract/support.ts";
-import { diagnosis, result as diagnosed } from "../memos/memo-world.ts";
+import { diagnosis, readKept, result as diagnosed } from "../memos/memo-world.ts";
 import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, takeoverInput, tempDir, tempPath, WORKER_EXECUTOR, worker } from "../../ledger/helpers.ts";
 
 // 원문 표본. 이름·UUID·digest 어디에도 나올 수 없는 꼴이다. 새는지는 불리언으로만 단언한다(실패 진단문에 표본이 실리지 않게).
@@ -657,7 +657,7 @@ test("다시 뜬 감독이 넣은 줄 모르는 말을 잊으면, 같은 세션�
     const notes: MemoNote[] = [];
     const keeper = createMemoKeeper({ ledger: w.ledger, backend: made.backend, files, clock: { peek: () => ({ state: "ok", at: w.state.now }) }, callsOpen: () => false, log: (_, note) => void notes.push(note) });
     for (let i = 0; i < 3; i += 1) keeper.tick();
-    const read = () => readMemo({ ledger: w.ledger, files }, { runId: run.runId, now: w.state.now }).status;
+    const read = () => readKept({ ledger: w.ledger, files }, { runId: run.runId, now: w.state.now }).status;
     const sweep = createMemoSweep({ ledger: w.ledger, files, purge: false, log: () => {} });
     if (when === "after") {
       expect([notes[0]?.outcome, read()]).toEqual(["kept", "ok"]);

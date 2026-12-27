@@ -13,7 +13,7 @@ PickInput = {
   request: WaitingRequest       // { ref, role, inputDigest, input: { cancelled, expiresAt } }
   connections: Candidate[]      // Connections.candidates(...)의 출력 그대로
   assignment: AssignmentContext // roles/assign.ts의 허용 표·등록행·기대 revision
-  accounts: AccountRef[]        // 배포가 주입한 계정 참조(고르는 것은 selectAccount)
+  accounts: AccountRef[]        // 배포가 주입한 계정 참조(고르는 것은 selectAccount, 없으면 accounts/fixed.ts의 것)
   credential: CredentialRef | null // 고른 계정의 revision·digest. null이면 모름
   plans: RunPlan[]              // 역할마다 { role, purpose?, snapshotDigest, budgetLeft, runDurationMs }
   facts: PreAssignFacts         // 아래 "배정 전 거절" 표의 사실
@@ -84,7 +84,7 @@ AssignmentInput = Omit<AssignToolRequestInput, "runId">
 
 ## 다시 만들지 않는 것
 
-역할·대상·등록·revision의 대조는 `roles/assign.ts`의 `judgeAssignment`, 계정은 `accounts/fixed.ts`의 `selectAccount`가 한다. 이 모듈은 그 결과를 옮길 뿐 검사를 다시 쓰지 않는다. 다른 역할의 실행기는 `judgeAssignment`가 `principal_role_mismatch`로 보류하므로 대신 고르지 않는다.
+역할·대상·등록·revision의 대조는 `roles/assign.ts`의 `judgeAssignment`, 계정은 `accounts/fixed.ts`의 `selectAccount`가 한다. 계정 바꾸기를 켠 감독의 배정 박자는 `accounts/select.ts`가 고른 답을 그 자리에 넣는다. 이 모듈은 그 결과를 옮길 뿐 검사를 다시 쓰지 않는다. 다른 역할의 실행기는 `judgeAssignment`가 `principal_role_mismatch`로 보류하므로 대신 고르지 않는다.
 
 ## 뒤 조각이 지킬 것
 

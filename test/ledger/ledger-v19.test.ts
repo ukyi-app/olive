@@ -577,7 +577,12 @@ test("읽기: 실행 ID로 한 줄, 경보 이름으로 늦게 시작한 것부�
   expect(recent("NodeMemoryHigh", 5)).toEqual({ known: true, value: [] });
   for (const limit of [0, -1, 1.5, INCIDENT_READ_MAX + 1]) expect(() => recent("KubeJobFailed", limit), String(limit)).toThrow(LedgerInputError);
   expect(() => again.diagnosisIncident({ runId: "x" })).toThrow(LedgerInputError);
+  // 훑는 읽기는 이름과 상관없이 늦게 시작한 것부터이고, 다 싣지 못한 수를 total로 알린다.
+  const page = (since: number, max: number) => again.peekIncidents({ since, max });
+  expect(page(NOW + 1_000, 2)).toEqual({ known: true, value: { rows: [{ ...last, source: null }, { runId: d, alertName: null, startedAt: NOW + 3_000, endedAt: NOW + 3_001, prNumber: null, outcome: null, source: null }], total: 4, held: false } });
+  for (const [since, max] of [[-1, 1], [0, 1.5], [0, -1]] as const) expect(() => page(since, max), String([since, max])).toThrow(LedgerInputError);
   again.close();
+  expect(page(0, 1)).toEqual({ known: false, reason: "closed" });
   expect(lineOf(b)).toEqual({ known: false, reason: "closed" });
   expect(recent("KubeJobFailed", 1)).toEqual({ known: false, reason: "closed" });
 });

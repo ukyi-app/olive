@@ -350,6 +350,15 @@ function safe(value: unknown, where: string): number {
   return value as number;
 }
 
+const incidentOf = (row: IncidentRow): IncidentDiagnosis => ({
+  runId: row.run_id,
+  alertName: row.alert_name,
+  startedAt: safe(row.started_at, "incident_diagnoses.started_at"),
+  endedAt: row.ended_at === null ? null : safe(row.ended_at, "incident_diagnoses.ended_at"),
+  prNumber: row.pr_number === null ? null : safe(row.pr_number, "incident_diagnoses.pr_number"),
+  outcome: row.outcome,
+});
+
 // 실행 줄에 적힌 종료 영수증 exit(판 8). 목록 밖의 값이면 그 값으로 확정을 정하지 않고 corrupt로 닫는다.
 function storedExit(value: unknown): StopExit {
   if (!(STOP_EXITS as readonly unknown[]).includes(value)) throw new LedgerUnavailableError("corrupt", "runs.stop_exit: 계약의 exit가 아니다");
@@ -924,6 +933,23 @@ export interface IncidentDiagnosis {
 // 한 번에 읽는 장애 색인 줄 수의 상한.
 export const INCIDENT_READ_MAX = 100;
 
+// 장애 색인을 훑은 답. total은 같은 조건의 줄 전부의 수라, rows보다 크면 다 보지 못한 것이다. held는 사본에서 뜬 장부의 대조가 끝나지 않았다는 뜻이다.
+export interface IncidentPage {
+  // source는 그 진단을 부탁한 입력의 접수 출처다. 입력 없이 만든 실행이면 null이다.
+  rows: (IncidentDiagnosis & { source: string | null })[];
+  total: number;
+  held: boolean;
+}
+
+interface IncidentRow {
+  run_id: string;
+  alert_name: string | null;
+  started_at: number;
+  ended_at: number | null;
+  pr_number: number | null;
+  outcome: IncidentOutcome | null;
+}
+
 export type FrontDoorTestReplyMarksRead = Read<FrontDoorTestReplyMark[]> | { known: false; reason: "clock_unavailable" };
 
 // 원문 조회의 근거 하나(frontDoorInputSource): 현관이 queued로 확정한 입력의 원문 참조·원문 digest·지금의 유효 만료와, 그 판정에 쓴 장부
@@ -940,6 +966,15 @@ export interface FrontDoorInputSource {
 // frontDoorInputSource의 답. 장부 읽기의 모름에 더해, 이 조회가 믿을 장부 시각을 얻지 못한 모름(clock_unavailable)이 있다. 이 모름은
 // 장부를 고장으로 표시하지 않는다(장부 자체는 읽을 수 있다).
 export type FrontDoorInputSourceRead = Read<FrontDoorInputSource | null> | { known: false; reason: "clock_unavailable" };
+
+// peekTurn의 답. processing은 처리 위치의 입력이고 처리 위치가 0이면 null이다. input은 물은 입력의 원문을 now에 쓸 수 있을 때의 접수 출처와 만료이고,
+// 취소, 잊음, 만료, 모르는 입력이면 null이다.
+export interface TurnPeek {
+  stop: StopRecord | null;
+  session: LiveSession | null;
+  processing: string | null;
+  input: { source: string; expiresAt: number } | null;
+}
 
 // 현관 취소(input_cancel) 하나의 적용. jobId는 취소 자신의 작업 ID, inputJobId는 취소할 입력의 요청 ID다.
 export interface FrontDoorInputCancelInput {
@@ -2419,6 +2454,8 @@ interface AdmitChecked {
 
 // 그 실행이 앉은 자리. 세션 실행에는 역할이 없다.
 const seatOfRun = (row: RunRow): string => (row.kind === "session" ? "orchestrator" : (row.role ?? ""));
+// 관리자의 해제 하나가 푸는 자리. 역할이 없으면 계정과 방식의 잠금, 있으면 그 역할의 대기다.
+const releaseKey = ({ account, method, seat = "" }: { account: string; method: string; seat?: string }): string => `${account}/${method}/${seat}`;
 
 type WriteMode = "start" | "new" | "continue" | "aside";
 
@@ -2487,6 +2524,11 @@ export class Ledger {
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
   readonly #openId: string;
+  // 이 장부를 연 뒤에 관리자가 계정을 고른 역할.
+  readonly #pickedSeats = new Set<string>();
+  // 이 장부를 연 뒤에 커밋한 관리자의 해제의 수와, 잠금과 대기마다 마지막 해제가 몇 번째였는지. 다시 적는 실패와 해제의 앞뒤를 시계 없이 가른다.
+  #accountReleases = 0;
+  readonly #releasedAs = new Map<string, number>();
   // 어느 세션에도 넣지 않고 지나간 것이 확실한 입력의 순번(setProcessedSeq의 unsettled). 장부에는 넣은 것과 지나간 것을 가르는 칸이 없어 이 열기
   // 동안만 안다. 다시 연 장부는 지나간 입력도 넣은 것으로 세어 닫는 쪽으로 틀린다.
   readonly #passedOver = new Set<number>();
@@ -3199,9 +3241,13 @@ export class Ledger {
     );
   }
 
+  #processedSeq(): number {
+    return safe((this.#db.query("SELECT COALESCE(MAX(processed_seq), 0) AS n FROM sessions").get() as { n: number }).n, "processed_seq");
+  }
+
   // 재시작 뒤 새 세션이 이어받을 입력. 처리 위치 뒤의 입력을 순번대로 내고, 취소·만료는 따로 낸다(전하지 않는다).
   #pendingInputs(now: number): PendingInputs {
-    const processedSeq = safe((this.#db.query("SELECT COALESCE(MAX(processed_seq), 0) AS n FROM sessions").get() as { n: number }).n, "processed_seq");
+    const processedSeq = this.#processedSeq();
     const rows = this.#db
       .query(`SELECT request_id, seq, source_ref, source_expires_at, cancelled_at, ${this.#sourceDigestColumn ? "source_forgotten" : "0"} AS forgotten FROM inputs WHERE seq > ? ORDER BY seq`)
       .all(processedSeq) as { request_id: string; seq: number; source_ref: string; source_expires_at: number; cancelled_at: number | null; forgotten: number }[];
@@ -5272,13 +5318,15 @@ export class Ledger {
   // 그 실행이 다른 상태면 null이다. session_stop을 적은 실행(stopping)과 모른다고 옮긴 실행(unknown_running)은 되살리지 않는다.
   // 최신 줄만 본다: 그 줄이 끝났으면 더 앞선 줄이 살아 있어도 null이다(교체는 앞 실행을 같은 커밋에서 끝내므로 정상 이력에는 없다).
   liveSession(): Read<LiveSession | null> {
-    return this.#read(() => {
-      const row = this.#db
-        .query("SELECT s.session_id, s.start_seq, s.run_id, r.state FROM sessions s JOIN runs r ON r.run_id = s.run_id ORDER BY s.start_seq DESC LIMIT 1")
-        .get() as { session_id: string; start_seq: number; run_id: string; state: LedgerRunState } | null;
-      if (row === null || (row.state !== "preparing" && row.state !== "running")) return null;
-      return { sessionId: row.session_id, generation: safe(row.start_seq, "sessions.start_seq"), runId: row.run_id };
-    });
+    return this.#read(() => this.#liveSession());
+  }
+
+  #liveSession(): LiveSession | null {
+    const row = this.#db
+      .query("SELECT s.session_id, s.start_seq, s.run_id, r.state FROM sessions s JOIN runs r ON r.run_id = s.run_id ORDER BY s.start_seq DESC LIMIT 1")
+      .get() as { session_id: string; start_seq: number; run_id: string; state: LedgerRunState } | null;
+    if (row === null || (row.state !== "preparing" && row.state !== "running")) return null;
+    return { sessionId: row.session_id, generation: safe(row.start_seq, "sessions.start_seq"), runId: row.run_id };
   }
 
   // 받아 적은 세션 증거를 실행기 기준으로 읽는다. previousRunId를 주면 인수와 보고를 그 실행의 것으로 좁힌다(규칙 확인은 실행에 속하지 않는다).
@@ -6098,26 +6146,46 @@ export class Ledger {
     };
     const at = clockNow();
     if (at === null) return { known: false, reason: "clock_unavailable" };
-    const read = this.#read(() => {
-      if (!this.#frontDoorJobs || !this.#sourceDigestColumn) return null;
-      const row = this.#db
-        .query(
-          `SELECT i.source_ref, i.source_digest, i.source_expires_at FROM frontdoor_received_jobs r JOIN inputs i ON i.request_id = r.job_id
-           WHERE r.sender = ? AND r.job_id = ? AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued'
-             AND i.source_digest IS NOT NULL AND i.source_forgotten = 0 AND i.cancelled_at IS NULL AND i.source_expires_at > ?`,
-        )
-        .get(sender, inputJobId, at) as { source_ref: string; source_digest: string; source_expires_at: number } | null;
-      if (row === null) return null;
-      // 꼴이 틀린 줄은 근거로 쓰지 않는다(닫힌 쪽). 지문은 판 16의 CHECK가, 참조는 쓰기의 검사가 이미 막는다.
-      if (!SOURCE_REF.test(row.source_ref) || !SHA256.test(row.source_digest)) return null;
-      return { inputJobId, ref: row.source_ref, digest: row.source_digest, expiresAt: safe(row.source_expires_at, "inputs.source_expires_at"), checkedAt: at };
-    });
+    const read = this.#read(() => this.#frontDoorSource(sender, inputJobId, at));
     if (!read.known || read.value === null) return read;
     const after = clockNow();
     if (after === null) return { known: false, reason: "clock_unavailable" };
     const checkedAt = Math.max(at, after);
     if (read.value.expiresAt <= checkedAt) return { known: true, value: null };
     return { known: true, value: { ...read.value, checkedAt } };
+  }
+
+  #frontDoorSource(sender: string, inputJobId: string, at: number): FrontDoorInputSource | null {
+    if (!this.#frontDoorJobs || !this.#sourceDigestColumn) return null;
+    const row = this.#db
+      .query(
+        `SELECT i.source_ref, i.source_digest, i.source_expires_at FROM frontdoor_received_jobs r JOIN inputs i ON i.request_id = r.job_id
+         WHERE r.sender = ? AND r.job_id = ? AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued'
+           AND i.source_digest IS NOT NULL AND i.source_forgotten = 0 AND i.cancelled_at IS NULL AND i.source_expires_at > ?`,
+      )
+      .get(sender, inputJobId, at) as { source_ref: string; source_digest: string; source_expires_at: number } | null;
+    if (row === null) return null;
+    // 꼴이 틀린 줄은 근거로 쓰지 않는다(닫힌 쪽). 지문은 판 16의 CHECK가, 참조는 쓰기의 검사가 이미 막는다.
+    if (!SOURCE_REF.test(row.source_ref) || !SHA256.test(row.source_digest)) return null;
+    return { inputJobId, ref: row.source_ref, digest: row.source_digest, expiresAt: safe(row.source_expires_at, "inputs.source_expires_at"), checkedAt: at };
+  }
+
+  // 읽기만 하는 도구가 자기 호출을 받아도 되는지 정하는 사실 한 묶음. readStop, liveSession, queueView의 처리 위치, frontDoorInputSource와 같은 식으로
+  // 읽되, 실패해도 장부를 고장으로 표시하지 않고 장부의 시계도 읽지 않는다: 도구 하나의 읽기 오류로 접수가 닫히고 감독이 끝나면 안 된다.
+  // 함정: 만료는 넘겨받은 now로만 거른다. 읽는 사이에 지난 만료는 부르는 쪽이 expiresAt을 읽은 뒤의 시각과 다시 견준다.
+  peekTurn(query: { sender: string; inputJobId: string; now: number }): Read<TurnPeek> {
+    const v = exact(query, ["sender", "inputJobId", "now"], "peekTurn");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const inputJobId = str(v.inputJobId, UUID, "inputJobId");
+    const now = time(v.now, "now");
+    return this.#peek(() => {
+      const seq = this.#processedSeq();
+      const at = seq === 0 ? null : (this.#db.query("SELECT request_id FROM inputs WHERE seq = ?").get(seq) as { request_id: string } | null);
+      if (seq !== 0 && at === null) throw new LedgerUnavailableError("corrupt", "sessions.processed_seq: 그 순번의 입력이 없다");
+      const open = this.#frontDoorSource(sender, inputJobId, now);
+      const from = open === null ? null : (this.#db.query("SELECT source FROM inputs WHERE request_id = ?").get(inputJobId) as { source: string });
+      return { stop: this.#stopRow(), session: this.#liveSession(), processing: at?.request_id ?? null, input: open === null || from === null ? null : { source: from.source, expiresAt: open.expiresAt } };
+    });
   }
 
   frontDoorJob(query: { sender: string; jobId: string }): Read<FrontDoorReceivedJob | null> {
@@ -6737,22 +6805,23 @@ export class Ledger {
 
   #incidentRows(where: string, params: (string | number)[]): IncidentDiagnosis[] {
     if (!this.#incidents) return [];
-    const rows = this.#db.query(`SELECT run_id, alert_name, started_at, ended_at, pr_number, outcome FROM incident_diagnoses ${where}`).all(...params) as {
-      run_id: string;
-      alert_name: string | null;
-      started_at: number;
-      ended_at: number | null;
-      pr_number: number | null;
-      outcome: IncidentOutcome | null;
-    }[];
-    return rows.map((row) => ({
-      runId: row.run_id,
-      alertName: row.alert_name,
-      startedAt: safe(row.started_at, "incident_diagnoses.started_at"),
-      endedAt: row.ended_at === null ? null : safe(row.ended_at, "incident_diagnoses.ended_at"),
-      prNumber: row.pr_number === null ? null : safe(row.pr_number, "incident_diagnoses.pr_number"),
-      outcome: row.outcome,
-    }));
+    return (this.#db.query(`SELECT run_id, alert_name, started_at, ended_at, pr_number, outcome FROM incident_diagnoses ${where}`).all(...params) as IncidentRow[]).map(incidentOf);
+  }
+
+  // since부터 시작한 줄을 늦게 시작한 것부터 max개까지. 부탁을 취소했거나 그 말을 잊은 진단의 줄은 rows에도 total에도 없다. 같은 세션의 다른 말을
+  // 잊은 것은 보지 않는다: 이 표에는 말에서 온 글이 없다. 실패해도 장부를 고장으로 표시하지 않는다.
+  peekIncidents(query: { since: number; max: number }): Read<IncidentPage> {
+    const v = exact(query, ["since", "max"], "peekIncidents");
+    const [since, max] = [count(v.since, "since"), count(v.max, "max")];
+    return this.#peek(() => {
+      const held = this.#snapshotHeld();
+      if (!this.#incidents) return { rows: [], total: 0, held };
+      const from = `FROM incident_diagnoses d JOIN runs r ON r.run_id = d.run_id LEFT JOIN inputs i ON i.request_id = r.input_request_id
+        WHERE d.started_at >= ? AND (i.request_id IS NULL OR (i.cancelled_at IS NULL AND i.source_forgotten = 0))`;
+      const rows = this.#db.query(`SELECT d.*, i.source AS source ${from} ORDER BY d.started_at DESC, d.run_id DESC LIMIT ?`).all(since, max) as (IncidentRow & { source: string | null })[];
+      const { n } = this.#db.query(`SELECT COUNT(*) AS n ${from}`).get(since) as { n: number };
+      return { rows: rows.map((row) => ({ ...incidentOf(row), source: row.source })), total: n, held };
+    });
   }
 
   // ---- 계정 상태(판 20, ledger.md "계정 상태") ----
@@ -6789,13 +6858,32 @@ export class Ledger {
   }
 
   // 판정이 남긴 상태 하나를 그 실행의 계정에 적는다. outcome의 뜻은 AccountFailureOutcome에 있다. 실패해도 장부를 고장으로 표시하지 않는다(aside).
-  recordAccountFailure(input: accounts.AccountFailureInput): { ok: true; outcome: accounts.AccountFailureOutcome } | Refused {
+  // settlePick이면 이 장부를 열기 전에 한 수동 선택이 그 거절을 넘지 못하게 함께 낮춘다. 다시 뜨면 시계의 하한이 0부터라, 그 선택의 때는 뒤의
+  // 거절보다 늦게 찍혀 있을 수 있다.
+  // firstTry는 다시 적는 실패를 처음 적으려 한 때다. 그 뒤에 이 객체가 푼 것은 늘 그 실패보다 뒤의 해제이고, 나머지는 그때의 시계로 가른다.
+  // onePerRun은 확정된 결과에서 온 실패다. 결과는 실행마다 하나만 확정되므로, 줄에 남은 같은 실행의 실패는 때가 달라도 되풀이다. 턴이 여럿인 세션에는 넘기지 않는다.
+  recordAccountFailure(
+    input: accounts.AccountFailureInput,
+    { settlePick = false, firstTry, onePerRun = false }: { readonly settlePick?: boolean; readonly firstTry?: accounts.AccountFirstTry; readonly onePerRun?: boolean } = {},
+  ): { ok: true; outcome: accounts.AccountFailureOutcome } | Refused {
     const failure = accounts.failureInput(input);
     return this.#write("account_failure", "aside", () => {
       const run = this.#runAccount(failure.runId);
       if (!accounts.failureFitsRun(failure, run)) throw new Refuse("reference_mismatch");
-      return { ok: true as const, outcome: accounts.recordFailure(this.#db, run, failure) };
+      const released = this.#releasedAs.get(releaseKey(failure.block.state === "waiting" ? run : { account: run.account, method: run.method })) ?? 0;
+      const retry = firstTry === undefined ? {} : { judgedAt: firstTry.at, releasedSince: released > firstTry.releases };
+      return { ok: true as const, outcome: accounts.recordFailure(this.#db, run, failure, { pickIsOlder: settlePick && !this.#pickedSeats.has(run.seat), onePerRun, ...retry }) };
     });
+  }
+
+  // 이 장부를 연 뒤에 커밋한 관리자의 해제의 수. 메모리의 값이라 장부를 읽지 못할 때도 답한다.
+  accountReleases(): number {
+    return this.#accountReleases;
+  }
+
+  #noteRelease<T extends { ok: true; released: boolean } | Refused>(target: { account: string; method: string; seat?: string }, written: T): T {
+    if (written.ok && written.released) this.#releasedAs.set(releaseKey(target), (this.#accountReleases += 1));
+    return written;
   }
 
   // 그 실행의 실제 일이 성공했다. outcome의 뜻은 AccountSuccessOutcome에 있다. 막는 쪽이 아니라 여는 쪽이라 실패한 장부에는 적지 않는다. 적다가
@@ -6809,21 +6897,23 @@ export class Ledger {
   // 관리자의 해제 둘. released가 거짓이면 그 잠금이나 대기가 없었다.
   releaseAccountLock(input: { account: string; method: accounts.AccountMethod; now: number }): { ok: true; released: boolean } | Refused {
     const lock = accounts.lockInput(input);
-    return this.#write("account_release", "new", () => ({ ok: true as const, released: accounts.releaseLock(this.#db, lock) }));
+    return this.#noteRelease({ account: lock.account, method: lock.method }, this.#write("account_release", "new", () => ({ ok: true as const, released: accounts.releaseLock(this.#db, lock) })));
   }
 
   releaseAccountWait(input: { account: string; method: accounts.AccountMethod; seat: accounts.AccountSeat; now: number }): { ok: true; released: boolean } | Refused {
     const wait = accounts.waitInput(input);
-    return this.#write("account_release", "new", () => ({ ok: true as const, released: accounts.releaseWait(this.#db, wait) }));
+    return this.#noteRelease(wait, this.#write("account_release", "new", () => ({ ok: true as const, released: accounts.releaseWait(this.#db, wait) })));
   }
 
   // 역할마다 하나라 앞 선택을 바꾼다.
   setAccountPick(input: accounts.AccountPickInput): { ok: true } | Refused {
     const pick = accounts.pickInput(input);
-    return this.#write("account_pick", "new", () => {
+    const written = this.#write("account_pick", "new", () => {
       accounts.setPick(this.#db, pick);
       return { ok: true as const };
     });
+    if (written.ok) this.#pickedSeats.add(pick.seat);
+    return written;
   }
 
   // 자동 순서로 되돌린다. cleared가 거짓이면 선택이 없었다.

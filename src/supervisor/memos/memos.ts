@@ -37,48 +37,30 @@ const ALWAYS_READABLE: ReadGate = { readable: () => ({ known: true, value: true 
 
 // ---- 읽기 ----
 
-export interface MemoHead {
-  readonly runId: string;
-  // 부탁을 받은 때와 담은 때.
-  readonly askedAt: number;
-  readonly keptAt: number;
-  readonly expiresAt: number;
-}
-const headOf = ({ runId, askedAt, keptAt, expiresAt }: MemoEntry): MemoHead => ({ runId, askedAt, keptAt, expiresAt });
-
 type Index = Pick<Ledger, "peekMemos">;
-// 지금 읽을 수 있는 줄. 장부를 읽지 못했거나, 사본에서 뜬 장부라 그 뒤의 잊기를 모르면 null이다.
-function openEntries(ledger: Index, now: number): MemoEntry[] | null {
-  const read = ledger.peekMemos({ now });
-  return read.known && !read.value.held ? read.value.entries.filter(({ open }) => open) : null;
-}
 
-// 지금 읽을 수 있는 메모의 목록. 늦게 부탁한 것부터다. unknown을 "없음"으로 바꾸지 않는다.
-export function listMemos(ledger: Index, now: number): { readonly status: "ok"; readonly memos: readonly MemoHead[] } | { readonly status: "unknown" } {
-  const entries = openEntries(ledger, now);
-  return entries === null ? { status: "unknown" } : { status: "ok", memos: entries.map(headOf) };
+// 지금 읽을 수 있는 메모의 목록. 늦게 부탁한 것부터다. unknown은 장부를 읽지 못했거나, 사본에서 뜬 장부라 그 뒤의 잊기를 모르는 것이다. "없음"으로 바꾸지 않는다.
+export function listMemos(ledger: Index, now: number): { readonly status: "ok"; readonly memos: readonly MemoEntry[] } | { readonly status: "unknown" } {
+  const read = ledger.peekMemos({ now });
+  return read.known && !read.value.held ? { status: "ok", memos: read.value.entries.filter(({ open }) => open) } : { status: "unknown" };
 }
 
 export type MemoReadAnswer =
-  | (MemoHead & { readonly status: "ok"; readonly summary: Result["summary"]; readonly items: Result["items"] })
-  // 담은 적이 없거나, 30일이 지났거나, 취소했거나, 잊었다. 가르지 않는다.
+  | { readonly status: "ok"; readonly summary: Result["summary"]; readonly items: Result["items"] }
+  // 목록에 있던 메모의 파일이 없다. 그사이 지웠을 수 있다.
   | { readonly status: "absent" }
   // 파일이 색인의 지문과 다르다.
   | { readonly status: "corrupt" }
   | { readonly status: "unknown" };
 
-// 메모 하나. 비밀 검사를 다시 거친다: 담은 뒤에 규칙이 늘 수 있다. 검증하지 않은 글이므로 부르는 쪽이 그렇게 적어 준다.
-export function readMemo({ ledger, files }: { readonly ledger: Index; readonly files: Pick<MemoFiles, "read"> }, { runId, now }: { readonly runId: string; readonly now: number }): MemoReadAnswer {
-  const entries = openEntries(ledger, now);
-  if (entries === null) return { status: "unknown" };
-  const entry = entries.find((each) => each.runId === runId);
-  if (entry === undefined) return { status: "absent" };
+// 목록에서 고른 메모 하나의 글. 비밀 검사를 다시 거친다: 담은 뒤에 규칙이 늘 수 있다. 검증하지 않은 글이므로 부르는 쪽이 그렇게 적어 준다.
+// 함정: 색인을 다시 읽지 않는다. 목록을 받은 뒤에 쉬었으면, 그사이 잊었거나 만료된 것을 내지 않게 부르는 쪽이 글을 내기 바로 앞에서 listMemos를 다시 본다.
+export function readMemo(files: Pick<MemoFiles, "read">, { runId, size, digest }: Pick<MemoEntry, "runId" | "size" | "digest">): MemoReadAnswer {
   const file = files.read(runId);
   if (file.status !== "ok") return { status: file.status };
-  if (file.bytes.length !== entry.size || sha256(file.bytes) !== entry.digest) return { status: "corrupt" };
+  if (file.bytes.length !== size || sha256(file.bytes) !== digest) return { status: "corrupt" };
   const released = releaseResult(file.bytes);
-  if (released.status !== "ok") return { status: released.status };
-  return { status: "ok", ...headOf(entry), summary: released.result.summary, items: released.result.items };
+  return released.status === "ok" ? { status: "ok", summary: released.result.summary, items: released.result.items } : { status: released.status };
 }
 
 // ---- 담기 ----
