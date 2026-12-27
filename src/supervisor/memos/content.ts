@@ -23,37 +23,14 @@ const QUOTE_WORDS = 4;
 const wordsOf = (text: string): string[] => text.normalize("NFC").toLowerCase().match(/[\p{L}\p{N}]+(?:[-._/:@][\p{L}\p{N}]+)*/gu) ?? [];
 const chain = (words: readonly string[]) => ` ${words.join(" ")} `;
 
-// 언제인지만 말하는 낱말(날짜, 시각, 바로 뒤의 시간대)의 자리. 뒤에 붙은 조사는 함께 본다.
-const WHEN = /^(?:(?:\d{4}-)?(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:t[\d:.]+z?)?|(?:[01]?\d|2[0-4]):[0-5]\d(?::[0-5]\d(?:\.\d+)?z?)?)[가-힣]*$/;
-const ZONES = [[/^한국$/, /^시간[가-힣]*$/], [/^(?:한국시간|utc|kst)[가-힣]*$/]];
-function timesIn(words: readonly string[]): ReadonlySet<number> {
-  const times = new Set<number>();
-  for (const [at, word] of words.entries()) {
-    if (!WHEN.test(word)) continue;
-    const zone = ZONES.find((parts) => parts.every((part, next) => part.test(words[at + 1 + next] ?? ""))) ?? [];
-    for (let next = 0; next <= zone.length; next += 1) times.add(at + next);
-  }
-  return times;
-}
-
 // 글에 질문이 옮겨져 있는가. 짧은 문장은 두 낱말부터 통째로 든 것만 본다. 낱말 하나는 보지 않는다: 자원의 이름은 진단에도 질문에도 나온다.
-// 때도 그렇다: 언제를 물은 질문의 답은 같은 때를 적는다. 그래서 때를 뺀 낱말이 둘은 들 때까지 늘려 견준다.
 function quoteFinder(question: string): (text: string) => boolean {
   const quotes = new Set<string>();
   const all = wordsOf(question);
-  const times = timesIn(all);
-  for (const start of all.keys()) {
-    let said = 0;
-    for (let end = start; end < all.length; end += 1) {
-      if (!times.has(end)) said += 1;
-      if (end - start + 1 < QUOTE_WORDS || said < 2) continue;
-      quotes.add(chain(all.slice(start, end + 1)));
-      break;
-    }
-  }
+  for (let at = 0; at + QUOTE_WORDS <= all.length; at += 1) quotes.add(chain(all.slice(at, at + QUOTE_WORDS)));
   for (const sentence of question.split(/\n|[.!?。]\s/)) {
     const words = wordsOf(sentence);
-    if (words.length < QUOTE_WORDS && words.length - timesIn(words).size >= 2) quotes.add(chain(words));
+    if (words.length >= 2 && words.length < QUOTE_WORDS) quotes.add(chain(words));
   }
   return (text) => {
     const words = chain(wordsOf(text));

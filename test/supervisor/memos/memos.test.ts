@@ -6,7 +6,6 @@ import type { Result } from "../../../src/contract/v1/index.ts";
 import { failureItem } from "../../../src/diagnosis/failure.ts";
 import { LIMITS } from "../../../src/diagnosis/limits.ts";
 import { buildResult } from "../../../src/diagnosis/memo.ts";
-import { SYSTEM_PROMPT } from "../../../src/diagnosis/prompt.ts";
 import type { QueryRecord } from "../../../src/diagnosis/shared.ts";
 import { memoOf, QUOTED_SUMMARY } from "../../../src/supervisor/memos/content.ts";
 import { MEMO_DIR, openMemoFiles } from "../../../src/supervisor/memos/files.ts";
@@ -126,32 +125,6 @@ test("부탁한 말을 옮긴 줄은 빼고, 요약이면 정한 글로 바꾸�
   const short = (text: string) => memoOf(result({ items: [{ kind: "finding", text }] }), "web-0 봐줘. 급하다");
   expect(short("관찰: web-0 봐줘 라고 했다.")).toMatchObject({ memo: { items: [] } });
   expect(short("관찰: web-0이 급하다.")).toMatchObject({ memo: { items: [{}] } });
-});
-
-test("때만 같은 것은 옮긴 글로 보지 않고, 때가 낀 말을 그대로 옮긴 글은 뺀다", () => {
-  const at = /"(\d\d-\d\d \d\d:\d\d [^"]+)"처럼/.exec(SYSTEM_PROMPT)?.[1] ?? "";
-  expect(at).toStartWith("12-28 05:40");
-  const night = "12-27 23:40~12-28 00:10 한국 시간";
-  const memo = (question: string, summary: string, observed: string) => memoOf(result({ summary, items: [{ kind: "finding", text: `관찰: ${observed}` }] }), question);
-  for (const [question, when] of [
-    ["12-28 05:40 한국 시간 전후 web 장애 원인을 알려 줘.", at],
-    ["12-28 05:40 한국시간. web 장애 원인을 알려 줘.", at],
-    [`${at}. web 장애 원인을 알려 줘.`, at],
-    [`${at} web 장애 원인을 알려 줘.`, at],
-    [`${at}에 web이 왜 죽었나?`, `${at}에`],
-    [`${night}. web 장애 원인을 알려 줘.`, night],
-    ["web 05:40 장애?", at],
-  ] as const) {
-    const [summary, observed] = [`${when}, web 응답이 끊겼다.`, `web 장애 건수는 0이었다 (${when}).`];
-    expect(memo(question, summary, observed)).toMatchObject({ memo: { summary, items: [{ text: `관찰: ${observed}` }] } });
-  }
-  for (const [question, observed] of [
-    ["급여 이체 12-28 05:40 중단 원인을 확인해 줘.", "급여 이체 12-28 05:40 중단 직후 up 값이 0이었다."],
-    ["급여 12-28 05:40 한국 시간 이체 중단 원인을 확인해 줘.", "급여 12-28 05:40 한국 시간 이체가 아니라 급여 12-28 05:40 한국 시간 이체"],
-    ["한국 리전. 장애 원인을 알려 줘.", "12-28 05:40 한국 시간, 한국 리전 응답이 끊겼다."],
-    ["시간 초과. 장애 원인을 알려 줘.", "05:40 시간 초과 3건."],
-    ["포트 80-90. 장애 원인을 알려 줘.", "포트 80-90 응답이 끊겼다."],
-  ] as const) expect(memo(question, "응답이 끊겼다.", observed)).toMatchObject({ memo: { items: [] } });
 });
 
 test("실패한 진단, 비밀로 막힌 결과, 부탁한 말만 남는 결과는 담지 않는다", () => {
