@@ -227,7 +227,7 @@ bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단�
 감독, 실행기, 현관이 함께 쓰는 계약(서명 봉투, 지시 여섯, 영수증, 보고, 전송 규칙, 거절 사유)이다. 코드는 `src/contract/v1/`이고 다른 코드는 `index.ts`만 import한다. 요약 표는 `src/contract/v1.md`.
 
 - 입출력이 없는 순수 모듈이다. 시계, 키, 세대, nonce 저장소, 무작위 값은 인자로 받는다. `test/contract/static.test.ts`가 import와 API를 막는다.
-- **판 규칙:** main에 병합된 판 안에서 칸, 동작, 받는 쪽 거절 경계(수명 상한, 시계 오차, 맞춤 대기 기한, 임대 상한, 크기·개수 상한, 허용 값, 거절 사유)를 바꾸지 않는다. 바꾸면 새 판을 만든다. 예외는 하나다: `pr_review`의 `task_start`에 있는 `bundle` 칸은 굳은 뒤 더했다. 그 역할의 시작을 보내는 감독도 받는 실행기도 배포되기 전이고 다른 역할의 바이트와 표본은 그대로다(`src/contract/v1.md` "지시"). `v2`는 현관 계약(아래)의 이름이고, 실행기 계약의 다음 판의 이름은 그때 정한다. 병합 전의 판은 아직 아무도 고정하지 않았으므로 그 PR 안에서 고친다. `limits.ts`에서 "기본값(관리자 미확정)"으로 적은 것은 내는 쪽 기본값(예: 맞춤 봉투의 발급 수명 `STOP_SYNC_TTL_MS`)과 운영 숫자(전달 상한, 갱신·끊김 시간 등)뿐이다. 이것들은 받는 쪽 경계 안에서만 같은 판에서 바꾼다(예: `STOP_SYNC_TTL_MS`는 `STOP_SYNC_TTL_MAX_MS` 15초 이하). 경계와의 관계는 시험이 지킨다.
+- **판 규칙:** main에 병합된 판 안에서 칸, 동작, 받는 쪽 거절 경계(수명 상한, 시계 오차, 맞춤 대기 기한, 임대 상한, 크기·개수 상한, 허용 값, 거절 사유)를 바꾸지 않는다. 바꾸면 새 판을 만든다. 예외는 둘이고 모두 `pr_review`의 `task_start`에 굳은 뒤 더한 칸이다: 자체 리뷰의 `bundle`과 공개 PR 리뷰의 `subject`. 그 역할의 시작을 보내는 감독도 받는 실행기도 배포되기 전이고 다른 역할의 바이트와 표본은 그대로다(`src/contract/v1.md` "지시"). 두 칸 모두 모르는 판의 실행기는 그 시작을 버리므로 **리뷰 실행기를 감독의 설정보다 먼저 올린다**(아래 "공개 PR 리뷰를 켜기 전에"로 시작하는 줄). `v2`는 현관 계약(아래)의 이름이고, 실행기 계약의 다음 판의 이름은 그때 정한다. 병합 전의 판은 아직 아무도 고정하지 않았으므로 그 PR 안에서 고친다. `limits.ts`에서 "기본값(관리자 미확정)"으로 적은 것은 내는 쪽 기본값(예: 맞춤 봉투의 발급 수명 `STOP_SYNC_TTL_MS`)과 운영 숫자(전달 상한, 갱신·끊김 시간 등)뿐이다. 이것들은 받는 쪽 경계 안에서만 같은 판에서 바꾼다(예: `STOP_SYNC_TTL_MS`는 `STOP_SYNC_TTL_MAX_MS` 15초 이하). 경계와의 관계는 시험이 지킨다.
 
 ### fixture
 
@@ -728,7 +728,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 |---|---|---|
 | `author` 또는 `publish` | 위의 변경, 자체 리뷰와 초안 PR | 감독의 작성 배정, `publish`는 자체 리뷰 배정까지 |
 | `reading`(앞의 인자 뒤) | 공개 PR의 글을 읽히는 지시(`## PR 읽기`)와 `start_worker`의 칸 `target`, `number`, `question`. 앞의 인자가 없어도 켜진다 | 감독의 격리 읽기 배정 |
-| `pull-review`(맨 끝) | 공개 PR의 코드를 리뷰에 맡기는 지시(`## PR 리뷰`)와 `start_worker`의 칸 `repository`, `number`. 앞의 인자가 없어도 켜진다 | 감독의 공개 PR 리뷰 배정 |
+| `pull-review`(맨 끝) | 공개 PR의 코드를 리뷰에 맡기는 지시(`## PR 리뷰`), `start_worker`의 칸 `repository`, `number`, 끝난 리뷰를 PR에 달아 달라는 부탁(`request_publication`). 앞의 인자가 없어도 켜진다 | 감독의 공개 PR 리뷰 배정 |
 
 1. **자격:** 중계 폴더에서 `credential.sock`이 있는 실행 폴더(16진수 32자, `src/session/relay-layout.ts`)를 0.2초마다 찾는다. 상한은 없다(`session_start`가 언제 올지는 감독이 정하고, 제어 쪽은 자격 넘기기부터 첫 idle까지를 120초로 끊는다). 붙은 직후 상대 uid(SO_PEERCRED)가 제어 uid인지 보고, 준비 바이트 하나를 보낸 뒤 닫힐 때까지 읽는다(틀 없음, 상한 16,384바이트 = `CREDENTIAL_MAX_BYTES`). 값은 공백·제어 문자 없는 ASCII여야 한다. 붙는 중에 제어가 연결을 끊으면(ECONNRESET) 다시 찾지 않고 109로 끝난다(제어는 한 번만 넘긴다). 상대 pid는 쓰지 않는다(다른 컨테이너에서는 0으로 온다).
 2. **폴더:** `<본체 폴더>/<실행 이름>/{home,work,tmp}`(0700). 만들기 전에 본체 폴더 바로 아래에서 지금 실행(자격 소켓이 있던 실행 폴더 이름)이 아닌 실행 이름 폴더를 지운다(D-264의 본체 쪽, `src/body/sweep.ts`). 판단은 제어 쪽 지우기와 같은 `sweepRoot`(`src/session/sweep.ts`)이고 지금 실행만 남길 이름으로 넘긴다: 실행 이름인 실제 폴더만 지우고, 다른 이름은 남기고, 뿌리나 실행 이름 항목이 링크이거나 폴더가 아니면 더 지우지 않고 멈춘다. 폴더 안의 링크는 따라가지 않는다. 지우지 못해도 로그만 남기고 이어 간다(종료 코드는 그대로).
@@ -957,7 +957,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **조립에 넘기는 것:** 필수 이웃은 현관 하나(`front-door`, D-222. 관측 중계가 감독에 붙는 길이 생기면 그 조각에서 다시 넣는다), 배정의 출처는 계약의 출처 이름 둘(`admin`·`alert`, `frontDoorOriginOf`), 현관 네임스페이스(`OLIVE_FRONTDOOR_NAMESPACE`, 연결 서버의 현관 신원 대조).
 - **현관 답 기다림:** 링크가 현관에 묻는 답(정지 기록·작업 조회)은 복원 단계 기한(30초)보다 5초 짧은 25초까지 기다린다. 붙었지만 답하지 않는 현관이면 1단계(정지 기록)는 모름이고 다음 주기에 같은 단계를 다시 부른다(재시작 없음). 4단계(작업 조회)는 답 없는 게시를 `unknown`으로 적고 넘어가며, 게시 여럿이 기한 하나를 나눠 쓰므로 둘 이상이 멎으면 단계 기한을 넘겨 96이다(`boot.md` "현관(O08)").
 - **운영 연결은 olive 밖의 허용도 필요하다:** 감독 env와 현관 재료는 homelab 차트의 `frontDoor.live`가 렌더한다. 운영 연결에는 homelab 차트 CI와 봇 링크의 운영 이름 허용도 필요하다(둘 다 실제 현관을 시험 클러스터 이름에서만 받는다).
-- **출력 생산자는 둘이다:** 출력 송신기(`src/supervisor/frontdoor/outputs.ts`)와 감독이 스스로 만든 답 글을 저장·등록하는 내부 연산(`src/supervisor/frontdoor/reply-candidates.ts`, D-233, 장부 판 17)을 부르는 곳은 시험 클러스터의 고정 답 도구(아래 "시험 고정 답")와 request_reply 처리기 후보(`src/supervisor/frontdoor/reply-tool.ts`) 둘이다. 처리기 후보와 그 다시 내기 루프(`src/supervisor/frontdoor/output-retry.ts`)는 세션 정책과 실제 현관이 함께 있을 때만 조립에 이어진다(세션 실행기의 `tool_call` 처리, `src/supervisor/runtime/boot.md` "세션 입출력 받기·보내기", `test/supervisor/frontdoor/outputs.test.ts`의 정적 시험). 게시 도구의 처리기(`src/supervisor/frontdoor/publication-tool.md`)도 송신기를 만들고, 작성과 자체 리뷰가 모두 켜진 감독에만 이어진다. 기본은 꺼짐이라 게시 후보는 나가지 않는다. 현관의 후보 내용 조회는 자체 등록, 작업자 결과 보고, 낸 게시 후보의 변경 묶음 세 갈래로 판정한다(`src/contract/v2.md` "후보 내용 조회", `boot.md`).
+- **출력 생산자는 둘이다:** 출력 송신기(`src/supervisor/frontdoor/outputs.ts`)와 감독이 스스로 만든 답 글을 저장·등록하는 내부 연산(`src/supervisor/frontdoor/reply-candidates.ts`, D-233, 장부 판 17)을 부르는 곳은 시험 클러스터의 고정 답 도구(아래 "시험 고정 답")와 request_reply 처리기 후보(`src/supervisor/frontdoor/reply-tool.ts`) 둘이다. 처리기 후보와 그 다시 내기 루프(`src/supervisor/frontdoor/output-retry.ts`)는 세션 정책과 실제 현관이 함께 있을 때만 조립에 이어진다(세션 실행기의 `tool_call` 처리, `src/supervisor/runtime/boot.md` "세션 입출력 받기·보내기", `test/supervisor/frontdoor/outputs.test.ts`의 정적 시험). 게시 도구의 처리기(`src/supervisor/frontdoor/publication-tool.md`)도 송신기를 만들고, 작성과 자체 리뷰가 모두 켜졌거나 공개 PR 리뷰가 켜진 감독에만 이어진다. 기본은 꺼짐이라 게시 후보는 나가지 않는다. 현관의 후보 내용 조회는 자체 등록, 작업자 결과 보고, 낸 게시 후보(변경 묶음, 공개 PR 리뷰의 내용) 세 갈래로 판정한다(`src/contract/v2.md` "후보 내용 조회", `boot.md`).
 - **답 글은 봇의 공개 검사가 막을 꼴을 가려 나간다:** 봇은 Discord에 올리기 전에 글을 검사하고, 하나라도 걸리면 답 전체를 버린다. 그래서 request_reply 처리기가 답을 보관하기 전에 `src/supervisor/frontdoor/public-check.ts`를 지난다. 진단 설정과 무관하게 늘 한다. 가린 뒤 봇과 같은 판정의 사본으로 다시 보고, 그래도 걸리면 안내 글을 낸다. 관측 중계와 진단 메모는 이것을 지나지 않는다(진단은 파드 주소를 봐야 한다).
   - **가려서 내는 것:** 이메일, 사설 IP, `/home/`·`/Users/`·`/root/` 경로, 17~20자리 숫자, tailnet 이름과 주소를 `[masked:종류]`로 바꾼다. 이런 값이 든 답에서는 접속 정보(`사용자:비밀번호@주소`)의 `@` 앞도 통째로 가린다.
   - **답 전체가 안내 글이 되는 것:** GitHub 토큰, `sk-` 키, 개인 키의 머리줄, `"refresh_token":` 칸 가운데 하나라도 있는 답이다. 봇의 꼴은 비밀의 머리나 이름만 짚으므로 그 자리만 가리면 나머지가 나간다. 조각으로 쪼갠 tailnet 이름과 주소, 비밀번호에 `/`나 `@`가 든 것처럼 어디까지인지 알 수 없는 접속 정보도 같다. `https://…/pkg@1.2.3`처럼 경로에 `@`가 든 주소도 이것과 구별되지 않는다.
@@ -1056,7 +1056,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 - **켜기:** 작성이 켜진 감독에 환경 `OLIVE_REVIEW_*` 둘을 넣는다. `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표가 정한 대상 `reviewer`가 없으면 91이다.
 - **켜거나 끄기 전에:** **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다.
-- **초안 PR의 부탁:** 이 스위치가 켜진 감독에만 게시 도구 `request_publication`이 생긴다(기록 `publication_tool`). 본체는 다섯째 인자를 `publish`로 바꿔야 부른다. 검증과 리뷰의 통과가 같은 묶음에 있는 변경만 나간다(`src/supervisor/frontdoor/publication-tool.md`).
+- **초안 PR의 부탁:** 이 스위치가 켜진 감독만 게시 도구 `request_publication`으로 변경을 낸다(기록 `publication_tool`). 본체는 다섯째 인자를 `publish`로 바꿔야 부른다. 검증과 리뷰의 통과가 같은 묶음에 있는 변경만 나간다(`src/supervisor/frontdoor/publication-tool.md`).
 - **끄는 차례:** 본체 init의 다섯째 인자를 `author`로 → 감독의 `OLIVE_REVIEW_*`(이미지는 그대로) → 관리 명령 `status`의 `queued`가 `0`인지, `holds`의 `runs`와 `slotHolds`에 `executor/pr_review/`로 시작하는 `executorId`가 없는지 확인(`truncated`가 `false`일 때만 믿는다) → 등록표의 리뷰 줄과 리뷰 실행기 → 감독 이미지. `queued`가 양수면 되돌리지 않고 0을 기다린다. 예외 하나는 `src/supervisor/runtime/review-assign.md` "끄기"에 있다. **함정:** 이 확인 없이 감독 이미지를 되돌리면, 시작하지 않은 리뷰가 작업자 자리를 묶어 진단이 멈춘다. `holds`에는 시작하지 않은 리뷰가 보이지 않는다.
 
 ### 격리 읽기 배정
@@ -1073,15 +1073,16 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 공개 PR 리뷰 배정
 
-공개 PR 하나의 두 커밋을 고정해 리뷰 작업자에게 맡기고 판정과 수만 받는다. **기본은 꺼짐이고 아직 켜지 않는다:** 역할 표가 리뷰의 자격 방식을 비워 두어, 켜도 부탁이 `account_not_allowed`로 끝난다. 부탁의 꼴, 결과, 켜고 끄는 차례는 `src/supervisor/runtime/pull-assign.md`에 있다.
+공개 PR 하나의 두 커밋을 고정해 리뷰 작업자에게 맡기고 판정과 수만 받는다. 지적은 본체를 거치지 않고 현관의 게시 후보로만 나간다. **기본은 꺼짐이고 아직 켜지 않는다:** 역할 표가 리뷰의 자격 방식을 비워 두어, 켜도 부탁이 `account_not_allowed`로 끝난다. 부탁의 꼴, 결과, 켜고 끄는 차례는 `src/supervisor/runtime/pull-assign.md`에 있다.
 
 - **켜는 값:** 진단이 켜진 감독에 환경 `OLIVE_PULL_REVIEW_*` 둘을 넣는다. 작성과 자체 리뷰는 꺼져 있어도 된다. `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 대상 `reviewer`가 없으면 91이다. 등록표에 그 대상의 활성 리뷰 실행기가 없으면 감독은 뜨고 PR 리뷰만 꺼진다.
-- **관리자의 말에 PR이 적혀 있어야 맡긴다:** 링크(`https://github.com/<소유 계정>/<저장소>/pull/<번호>`)나 `<소유 계정>/<저장소>#<번호>` 하나다. 번호만 말하거나 다른 PR이면 감독이 `pull_not_named`로 거절하고 본체가 되묻는다.
+- **관리자의 말에 PR이 적혀 있어야 맡긴다:** 링크(`https://github.com/<소유 계정>/<저장소>/pull/<번호>`)나 `<소유 계정>/<저장소>#<번호>` 하나다. 번호만 말하거나, 다른 PR이거나, 번호 뒤에 다른 숫자가 이어지면 감독이 `pull_not_named`로 거절하고 본체가 되묻는다.
 - **실행기가 먼저다:** 리뷰 실행기의 이미지와 프로필의 `inputFile`(`"bundle_or_pull_request"`)을 감독의 설정보다 먼저 바꾼다. 감독은 실행기가 받을 수 있는지 미리 알지 못해, 늦으면 부탁이 리뷰 없이 닫힌다.
-- **켜거나 끄기 전에:** 새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다.
+- **PR에 다는 것은 현관이다:** 끝난 리뷰를 본체가 `request_publication`으로 부탁하면 감독이 후보 하나를 낸다. 이 스위치가 함께 켜고 따로 끄는 값은 없다. 댓글 리뷰만 달리고 승인이나 병합은 없다(`src/supervisor/frontdoor/publication-tool.md` "PR 리뷰 후보").
+- **켜거나 끄기 전에:** 새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다. **끄거나 감독 이미지를 바꿀 때는 이미 낸 리뷰가 현관에서 `posted`나 `not_posted`로 확정될 때까지도 기다린다:** 그 전에 끄면 그 리뷰는 PR에 달리지 않는다.
 - **끄는 차례:** 본체 init의 인자 `pull-review` → 감독의 `OLIVE_PULL_REVIEW_*`(이미지는 그대로) → 관리 명령 `runs`에 `pr_review`의 `queued`가 0건이고 `holds`의 `runs`와 `slotHolds`에 `executor/pr_review/`로 시작하는 `executorId`가 없는지 확인(둘 다 `truncated`가 `false`일 때만 믿는다) → 감독 이미지. 자체 리뷰를 켠 채 이것만 끌 때는 앞의 둘까지다. **함정:** 두 명령은 자체 리뷰의 줄과 구별하지 않는다.
 - **기록:** `pull_review_assign`(숫자), `pull_review_tools`(`linked`: PR 리뷰의 부탁을 이었는가. `reviewExecutors`: 대상 `reviewer`의 활성 리뷰 실행기 수), `pull_pin`(PR을 고정하지 못했을 때의 `kind`와 `why`. `not_named`는 관리자가 말한 PR과 인자가 다른 것이고 `why`가 없다. 저장소와 번호는 남기지 않는다).
-- **남은 일:** 리뷰의 자격 방식을 정하는 것(`src/supervisor/roles/policy.ts`), 지적을 PR에 게시하는 것.
+- **남은 일:** 리뷰의 자격 방식을 정하는 것(`src/supervisor/roles/policy.ts`).
 - **종단 시험:** `test/e2e/pull-review-roundtrip.test.ts`.
 
 ### 감독 관리 통로

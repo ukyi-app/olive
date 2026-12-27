@@ -54,13 +54,14 @@ export const AUTHOR_TOOLS = TOOLS.map((tool) =>
 const REVIEW_REF = "리뷰할 변경 작업의 ref. role이 pr_review일 때만 넣고, 그때는 role과 ref만 넣는다.";
 // 초안 PR까지 부탁하는 본체에 내는 목록. 자체 리뷰의 부탁은 role과 ref뿐이라 task가 스키마에서 선택이 된다. 게시 도구의 이름과 칸은
 // src/supervisor/frontdoor/publication-tool.ts가 원천이다. 승인이나 영수증을 받는 칸을 두지 않는다: 감독이 장부에서 읽는다.
+const PUBLICATION = "request_publication";
 export const PUBLISH_TOOLS = [
   ...AUTHOR_TOOLS.map((tool) =>
     tool.name === "start_worker"
       ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, ref: { type: "string", description: `${REVIEW_REF} 다른 role에는 task가 꼭 있어야 한다.` } }, required: ["role"] } }
       : tool,
   ),
-  { name: "request_publication", description: "자체 리뷰를 통과한 변경 작업의 ref로 초안 PR을 현관에 부탁한다. 내도 되는지는 감독이 장부의 기록으로 정한다.", inputSchema: ref },
+  { name: PUBLICATION, description: "자체 리뷰를 통과한 변경 작업의 ref로 초안 PR을 현관에 부탁한다. 내도 되는지는 감독이 장부의 기록으로 정한다.", inputSchema: ref },
 ];
 export interface ListedTool {
   readonly name: string;
@@ -89,9 +90,16 @@ export function withReading(tools: readonly ListedTool[]): readonly ListedTool[]
   });
 }
 // 공개 PR 리뷰를 켠 본체에 내는 목록. 위의 어느 목록에나 더할 수 있다. 부탁은 저장소의 이름과 번호뿐이다: 커밋은 감독이 현관에 물어 정하고, 글이나 주소를 받는
-// 칸을 더하지 않는다. 자체 리뷰와 역할이 같아, 어느 칸끼리 함께 넣는지를 칸의 설명으로 알린다.
+// 칸을 더하지 않는다. 자체 리뷰와 역할이 같아, 어느 칸끼리 함께 넣는지를 칸의 설명으로 알린다. 끝난 리뷰를 PR에 달아 달라는 부탁은 초안 PR과 같은 도구다.
 export function withPulls(tools: readonly ListedTool[]): readonly ListedTool[] {
-  return tools.map((tool) => {
+  const publishes = tools.some((tool) => tool.name === PUBLICATION);
+  const publication = {
+    name: PUBLICATION,
+    description: `${publishes ? "자체 리뷰를 통과한 변경 작업의 ref로 초안 PR을, " : ""}끝난 공개 PR 리뷰의 ref로 그 PR에 다는 댓글 리뷰를 현관에 부탁한다. 내도 되는지와 무엇을 다는지는 감독이 장부의 기록으로 정한다.`,
+    inputSchema: ref,
+  };
+  const listed = tools.map((tool) => {
+    if (tool.name === PUBLICATION) return publication;
     if (tool.name !== "start_worker") return tool;
     const { task, ref, number, ...rest } = tool.inputSchema.properties;
     const only = "role이 pr_review이고 공개 PR을 리뷰할 때만 넣고, 그때는 role, repository, number만 넣는다.";
@@ -104,6 +112,7 @@ export function withPulls(tools: readonly ListedTool[]): readonly ListedTool[] {
     };
     return { ...tool, inputSchema: { ...tool.inputSchema, properties, required: ["role"] } };
   });
+  return publishes ? listed : [...listed, publication];
 }
 export type ToolName = (typeof TOOLS)[number]["name"];
 // 제어가 감독에 나르는 이름. 제어는 본체가 무엇을 켰는지 모르므로 가장 넓은 목록이다. 끈 본체의 연결기는 자기 목록에 없는 이름을 제어에 넘기지 않는다.

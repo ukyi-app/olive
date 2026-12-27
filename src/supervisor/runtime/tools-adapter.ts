@@ -27,7 +27,7 @@ import { newUuid } from "../dispatch/envelopes.ts";
 import type { Random } from "../dispatch/ports.ts";
 import { readRequest } from "../../author/request.ts";
 import { withoutFailure } from "../../diagnosis/failure.ts";
-import { readPullRequest } from "../../reviewer/pull-request.ts";
+import { type PullRequest, readPullRequest } from "../../reviewer/pull-request.ts";
 import { readReviewRequest } from "../../reviewer/request.ts";
 import type { ArtifactStore } from "../scheduler/artifact-store.ts";
 import { type AuthorChange, authorChange } from "../scheduler/author-result.ts";
@@ -334,65 +334,109 @@ const NO_RESULT = settled({ checksPassed: false });
 // 결과의 기한은 부탁한 입력의 수명과 같은 세션의 잊음이고 장부가 답한다. 보관소의 기록에서 따로 볼 기한이 없다.
 const ALWAYS_READABLE: ReadGate = { readable: () => ({ known: true, value: true }) };
 
+type ResultLedger = Pick<ToolLedger, "inputSource" | "toolRequestResult" | "readToolRequest">;
+interface ReleasedResult {
+  readonly released: Result;
+  readonly runId: unknown;
+  // 부탁한 입력의 원문이 끝나는 때. 결과도 그때 지워진다.
+  readonly expiresAt: number;
+}
 // 끝난 작업의 결과. 순서: 부탁(소유자) → 입력의 끝(만료 정각·취소, 같은 세션의 잊음) → 단계 → 정리 대기 → 보관소 → 비밀 검사와 자르기.
 // 그 소유자의 부탁이 아니면 남의 것이든 없는 것이든 같은 모름이다(처리기는 이 앞에서 not_found로 답한다).
 // 입력의 끝은 보관소에 닿기 전에 본다: 정리가 이미 지운 결과가 "깨짐"으로 보이지 않게 한다.
 // 확정한 결과인데 보관소에 없거나 digest가 다르면 검사를 지난 결과라고 할 수 없다(result_check_failed). 다시 물어도 같아서 모름과 가른다.
+function releasedOf(ledger: ResultLedger, results: ResultBackend, { ref, owner, now }: { readonly ref: string; readonly owner: string; readonly now: number }): Answer<ResultView> | ReleasedResult {
+  const read: unknown = ledger.toolRequestResult({ owner, ref });
+  if (!isPlainObject(read) || read.known !== true || !isPlainObject(read.value)) return UNKNOWN;
+  const { owner: rowOwner, ref: rowRef, phase, result } = read.value;
+  if (rowOwner !== owner || rowRef !== ref || !(PHASES as readonly unknown[]).includes(phase)) return UNKNOWN;
+  if (result !== null && !isPlainObject(result)) return UNKNOWN;
+
+  const source = sourceOf(ledger, owner, now, "result");
+  if (typeof source === "string") return UNKNOWN;
+  if (source.ended) return EXPIRED;
+
+  const way = RESULT_BY_PHASE[phase as Phase];
+  if (way === "waiting" || (phase === "ready_result" && result === null)) return NOT_READY;
+  if (way === "none" || result === null) return NO_RESULT;
+
+  if (phase === "cleanup_pending") return settled({ cleanupPending: true });
+  const { storedRef, resultDigest } = result;
+  if (typeof storedRef !== "string" || typeof resultDigest !== "string") return UNKNOWN;
+  const stored = readStored({ backend: results, gate: ALWAYS_READABLE }, { ref: storedRef, owner, digest: resultDigest });
+  if (stored.status === "absent" || stored.status === "corrupt") return NO_RESULT;
+  if (stored.status !== "ok") return UNKNOWN;
+  const released = releaseResult(stored.bytes);
+  if (released.status === "corrupt") return NO_RESULT;
+  if (released.status !== "ok") return UNKNOWN;
+  return { released: released.result, runId: result.runId, expiresAt: source.expiresAt };
+}
+
 function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick<ArtifactStore, "read">): ToolLedgerPort["readResult"] {
   const readStoredBrief = briefReader(ledger, results);
   return guarded((ref: string, asked: { readonly owner: string; readonly now: number }): Answer<ResultView> => {
     const { owner, now } = asked;
-    const read: unknown = ledger.toolRequestResult({ owner, ref });
-    if (!isPlainObject(read) || read.known !== true || !isPlainObject(read.value)) return UNKNOWN;
-    const { owner: rowOwner, ref: rowRef, phase, result } = read.value;
-    if (rowOwner !== owner || rowRef !== ref || !(PHASES as readonly unknown[]).includes(phase)) return UNKNOWN;
-    if (result !== null && !isPlainObject(result)) return UNKNOWN;
-
-    const source = sourceOf(ledger, owner, now, "result");
-    if (typeof source === "string") return UNKNOWN;
-    if (source.ended) return EXPIRED;
-
-    const way = RESULT_BY_PHASE[phase as Phase];
-    if (way === "waiting" || (phase === "ready_result" && result === null)) return NOT_READY;
-    if (way === "none" || result === null) return NO_RESULT;
-
-    if (phase === "cleanup_pending") return settled({ cleanupPending: true });
-    const { storedRef, resultDigest } = result;
-    if (typeof storedRef !== "string" || typeof resultDigest !== "string") return UNKNOWN;
-    const stored = readStored({ backend: results, gate: ALWAYS_READABLE }, { ref: storedRef, owner, digest: resultDigest });
-    if (stored.status === "absent" || stored.status === "corrupt") return NO_RESULT;
-    if (stored.status !== "ok") return UNKNOWN;
-    const released = releaseResult(stored.bytes);
-    if (released.status === "corrupt") return NO_RESULT;
-    if (released.status !== "ok") return UNKNOWN;
+    const got = releasedOf(ledger, results, { ref, owner, now });
+    if (!("released" in got)) return got;
+    const { released, runId } = got;
     // 장부의 결과 줄에는 역할이 없다. 부탁의 줄에서 읽는다. 보관소가 없는 감독도 읽는다: 역할을 모르고 내주면 격리 읽기의 글이 진단의 결과로 나간다.
     const asking: unknown = ledger.readToolRequest({ owner, ref });
     if (!isPlainObject(asking) || asking.known !== true || !isPlainObject(asking.value) || asking.value.owner !== owner || asking.value.ref !== ref) return UNKNOWN;
     const { role, purpose, sourceRef, inputDigest, dedupeKey } = asking.value;
     // 역할의 글이 든 result는 싣지 않는다.
-    if (role === READER_ROLE) return settled({ reading: readingOf(released.result) });
+    if (role === READER_ROLE) return settled({ reading: readingOf(released) });
     // 묶음 보관소가 없는 감독과 PR 리뷰를 끈 감독도 이 길로 읽는다: 아래로 떨어지면 지적의 글이 진단의 결과로 나간다.
     if (role === REVIEW_ROLE && purpose === PULL_PURPOSE) {
       if (typeof sourceRef !== "string" || typeof inputDigest !== "string") return UNKNOWN;
       const brief = readStoredBrief({ ref: sourceRef, owner, digest: inputDigest, now });
       if (brief.status === "unknown") return UNKNOWN;
       const request = brief.status === "ok" ? readPullRequest(brief.bytes) : null;
-      return settled({ pullReview: pullReviewOutcome(released.result, request?.ok === true ? request : null) });
+      return settled({ pullReview: pullReviewOutcome(released, request?.ok === true ? request : null) });
     }
     // 모델 실패의 항목은 감독만 읽는다.
-    if (artifacts === undefined || (role !== AUTHOR_ROLE && role !== REVIEW_ROLE)) return settled({ result: withoutFailure(released.result) });
-    if (typeof result.runId !== "string" || typeof sourceRef !== "string" || typeof inputDigest !== "string") return UNKNOWN;
+    if (artifacts === undefined || (role !== AUTHOR_ROLE && role !== REVIEW_ROLE)) return settled({ result: withoutFailure(released) });
+    if (typeof runId !== "string" || typeof sourceRef !== "string" || typeof inputDigest !== "string") return UNKNOWN;
     const brief = readStoredBrief({ ref: sourceRef, owner, digest: inputDigest, now });
     if (brief.status === "unknown") return UNKNOWN;
     if (role === REVIEW_ROLE) {
       const authorRunId = typeof dedupeKey === "string" ? reviewedRunOf({ owner, retryKey: dedupeKey, role }) : null;
       if (authorRunId === null) return UNKNOWN;
       const request = brief.status === "ok" ? readReviewRequest(brief.bytes) : null;
-      const review = reviewOutcome(released.result, authorRunId, request?.ok === true ? request : null, artifacts);
-      return review === "unknown" ? UNKNOWN : settled({ result: released.result, review });
+      const review = reviewOutcome(released, authorRunId, request?.ok === true ? request : null, artifacts);
+      return review === "unknown" ? UNKNOWN : settled({ result: released, review });
     }
-    const change = authorChange(released.result, result.runId, brief.status === "ok" ? readRequest(brief.bytes) : null, artifacts);
-    return change === "unknown" ? UNKNOWN : settled({ result: released.result, change });
+    const change = authorChange(released, runId, brief.status === "ok" ? readRequest(brief.bytes) : null, artifacts);
+    return change === "unknown" ? UNKNOWN : settled({ result: released, change });
+  });
+}
+
+export type PullReviewRead =
+  // 그 입력이 맡긴 공개 PR 리뷰가 아니다.
+  | { readonly state: "other" }
+  // 본체의 worker_result도 결과를 주지 않는 작업이다: 아직 결과가 확정되지 않았거나, 결과 없이 끝났거나, 입력이 끝났거나, 보관한 결과가 없거나 손상됐다.
+  | { readonly state: "no_result" }
+  // expiresAt은 결과, 저장한 부탁, 세션의 기한 가운데 가장 이른 것이다. 하나라도 지나면 같은 내용을 다시 지을 수 없다. request가 null이면 저장한 부탁이 없거나 만료됐거나 손상됐다.
+  | { readonly state: "finished"; readonly runId: string; readonly expiresAt: number; readonly request: PullRequest | null; readonly released: Result };
+export type PullReviewReader = (query: { readonly owner: string; readonly ref: string; readonly now: number }) => Answer<PullReviewRead>;
+
+// 공개 PR 리뷰의 결과를 글까지 읽는다. 게시 후보를 짓는 감독 안의 코드만 쓴다: 남의 코드를 읽은 모델의 글이라 본체에 주는 답(ResultView)에는 싣지 않는다.
+export function pullReviewReader(ledger: ResultLedger, results: ResultBackend): PullReviewReader {
+  const readStoredBrief = briefReader(ledger, results);
+  return guarded(({ owner, ref, now }: Parameters<PullReviewReader>[0]): Answer<PullReviewRead> => {
+    const asked = ledger.readToolRequest({ owner, ref });
+    if (!asked.known) return UNKNOWN;
+    const row = asked.value;
+    if (row === null || row.owner !== owner || row.ref !== ref || row.role !== REVIEW_ROLE || row.purpose !== PULL_PURPOSE) return { known: true, value: { state: "other" } };
+    const got = releasedOf(ledger, results, { ref, owner, now });
+    if (!("released" in got)) return got.known ? { known: true, value: { state: "no_result" } } : UNKNOWN;
+    const { released, runId } = got;
+    const brief = readStoredBrief({ ref: row.sourceRef, owner, digest: row.inputDigest, now });
+    const session = sourceOf(ledger, owner, now, "session");
+    if (typeof runId !== "string" || brief.status === "unknown" || typeof session === "string") return UNKNOWN;
+    const parsed = brief.status === "ok" ? readPullRequest(brief.bytes) : null;
+    const request = parsed?.ok === true ? parsed : null;
+    const expiresAt = Math.min(got.expiresAt, session.expiresAt, brief.status === "ok" ? brief.expiresAt : Number.POSITIVE_INFINITY);
+    return { known: true, value: { state: "finished", runId, expiresAt, request, released } };
   });
 }
 
