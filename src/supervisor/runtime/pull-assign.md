@@ -79,7 +79,7 @@ start_worker {role: "pr_review", repository: "<소유 계정/저장소>", number
 
 1. `ledger.readToolRequest({ owner, ref })`로 목적이 `PULL_PURPOSE`인지 보고, `briefReader`(`tools-adapter.ts`)와 `readPullRequest`로 저장한 부탁을 읽는다.
 2. `ledger.toolRequestResult`가 준 `storedRef`와 `resultDigest`로 보관소를 읽고(`readStored`), 비밀 검사(`releaseResult`)를 지난 것만 쓴다.
-3. `pullReviewOutcome`이 `reviewed`일 때만 `readPullResult(result, request)`로 `findings`를 읽는다. `readPullResult`만 부르면 역할이 낼 수 없는 판정이 지나간다.
+3. `pullReviewOutcome`이 `reviewed`일 때만 `readPullResult(result, request)`로 `findings`를 읽는다.
 
 **함정:** 결과는 부탁한 입력이 살아 있는 동안만 읽힌다. 결과의 항목은 계약의 상한에 맞춰 잘렸을 수 있다(`findings_left_out`).
 

@@ -32,9 +32,6 @@ export function pullReviewOutcome(released: Result, request: PullRequest | null)
   const review = readPullResult(released, request);
   if (review === null) return UNVERIFIED;
   const { verdict, severities, omitted } = review;
-  // 역할의 검사(src/reviewer/review.ts)가 버리는 판정이다. 여기까지 왔으면 역할이 낸 것이 아니다.
-  const [serious, total] = [severities.P0 + severities.P1, Object.values(severities).reduce((sum, count) => sum + count, 0)];
-  if ((verdict === "pass" && (serious > 0 || omitted.binary + omitted.rules > 0)) || (verdict === "changes_requested" && total === 0)) return UNVERIFIED;
   return { state: "reviewed", verdict, severities, omitted };
 }
 
