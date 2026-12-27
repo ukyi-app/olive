@@ -476,20 +476,25 @@ test("등록한 글의 파일을 읽지 못하는 사이 같은 세션의 다른
   expect([end, w.replySends()]).toEqual([{ kind: "halted", reason: "input_closed" }, 0]);
 });
 
-test("등록한 글의 파일을 읽지 못한 뒤 잊음도 읽지 못하면 내지 않고 기다린다. 읽히면 잊은 말이 있을 때 거두고 없을 때 한 번 낸다", async () => {
-  for (const [forgotten, heals, expected, sends] of [
+test("등록한 글을 이어 묻다가 잊음을 읽지 못하면 내지 않고 기다린다. 읽히면 잊은 말이 있을 때 거두고 없을 때 한 번 낸다", async () => {
+  // 다음 걸음이 처음 걸음(파일을 읽지 못한 뒤)일 때와 조회(현관 연결만 없던 뒤)일 때.
+  const cases = [
     [true, false, { kind: "paused_out" }, 0],
     [true, true, { kind: "halted", reason: "input_closed" }, 0],
     [false, true, { kind: "done" }, 1],
-  ] as const) {
+  ] as const;
+  for (const [step, forgotten, heals, expected, sends] of (["fresh", "lookup"] as const).flatMap((step) => cases.map((row) => [step, ...row] as const))) {
     const w = await world();
     const other = { jobId: id(), ref: `source-store/${id()}` };
     must(w.ledger.applyFrontDoorInput({ sender: "front-door", jobId: other.jobId, requestDigest: digest("other"), stopGeneration: 0, source: "admin", sourceRef: { ref: other.ref, digest: digest("other source"), expiresAt: NOW + HOUR }, now: NOW }));
     must(w.ledger.setProcessedSeq({ sessionId: beginSession(w.ledger).sessionId, processedSeq: 2 }));
     const { first } = await registeredUnread(w);
+    if (step === "lookup") w.fail.unreadable = false;
+    const steps: string[] = [];
     const end = await w.tool.follow(first, {
-      pause: async (_step, round) => {
-        if (round === 2) {
+      pause: async (taken, round) => {
+        steps.push(taken);
+        if (round === (step === "fresh" ? 2 : 1)) {
           if (forgotten) must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget other"), sourceRef: other.ref, now: NOW }));
           w.live.session = null;
           w.fail.unreadable = false;
@@ -502,7 +507,8 @@ test("등록한 글의 파일을 읽지 못한 뒤 잊음도 읽지 못하면 �
         return round <= 8;
       },
     });
-    expect({ forgotten, heals, end, sends: w.replySends() }).toMatchObject({ forgotten, heals, end: expected, sends });
+    expect({ step, forgotten, heals, end, sends: w.replySends() }).toMatchObject({ step, forgotten, heals, end: expected, sends });
+    expect(steps[step === "fresh" ? 1 : 0]).toBe(step === "fresh" ? "wait" : "lookup");
   }
 });
 
