@@ -4,10 +4,11 @@ import { BATCH_MAX_BYTES, readBatch, SOURCES_MAX } from "../../src/reader/batch.
 import { collect, COLLECT_LIMITS, REQUESTS_MAX, type Target } from "../../src/reader/collect.ts";
 import { decodeJson, decodeLargeJson, settle } from "../../src/reader/strict.ts";
 import { list, readText } from "../files.ts";
-import { type Answer, CA, changed, contents, FILE_PATH, github, inline, paged, PROXY, pullAnswers, remark, REPOSITORY, REPOSITORY_ID } from "./github.ts";
+import { type Answer, CA, changed, contents, FILE_PATH, github, inline, issueAnswers, paged, PROXY, pullAnswers, remark, REPOSITORY, REPOSITORY_ID } from "./github.ts";
 import { COMMIT, encode } from "./support.ts";
 
 const PULL: Target = { kind: "pull_request", repository: REPOSITORY, repository_id: REPOSITORY_ID, number: 7 };
+const ISSUE: Target = { ...PULL, kind: "issue" };
 const FILE: Target = { kind: "file", repository: REPOSITORY, repository_id: REPOSITORY_ID, commit: COMMIT, path: FILE_PATH };
 
 beforeEach(() => void Object.assign(github, { answer: pullAnswers(), requests: [], connects: [] }));
@@ -370,7 +371,7 @@ test("수집: 마지막 응답을 읽는 사이에 기한이 지나면 묶음을
 test("수집: 닫힌 모양이 아닌 대상은 아무것도 보내지 않고 거절한다", async () => {
   const bad = [
     null, "https://github.com/acme/smoke/pull/7", { ...PULL, kind: "web_page" }, { ...PULL, url: "https://example.com" }, { ...PULL, number: 0 }, { ...PULL, number: "7/../8" }, { ...PULL, repository: "acme/.." }, { ...PULL, repository_id: "42" },
-    { ...FILE, commit: "main" }, { ...FILE, number: 7 }, ...["", "/etc/passwd", "a//b", "../x", "a/./b", "a\0b", "\ud800"].map((path) => ({ ...FILE, path })),
+    { ...ISSUE, number: 0 }, { ...ISSUE, commit: COMMIT }, { ...ISSUE, kind: "issues" }, { ...FILE, commit: "main" }, { ...FILE, number: 7 }, ...["", "/etc/passwd", "a//b", "../x", "a/./b", "a\0b", "\ud800"].map((path) => ({ ...FILE, path })),
   ];
   for (const target of bad) expect([target, await why(target)]).toEqual([target, ["target_invalid", null]]);
   const got = await collect(PULL, "", new AbortController().signal);
@@ -406,6 +407,78 @@ test("수집: 받을 수 없는 파일은 까닭의 이름으로 끝난다", asy
   github.answer = file(contents("글"), 43);
   expect(await why(FILE)).toEqual(["wrong_repository", null]);
   expect(github.requests).toHaveLength(1);
+});
+
+// ---- 이슈 ----
+
+test("수집: 이슈는 저장소의 숫자 ID를 확인한 뒤 제목과 본문, 댓글을 담는다. 닫힌 이슈도 읽고, 접힌 글과 봇의 글도 보통 글로 담는다", async () => {
+  // GitHub의 화면이 보여 주지 않거나 접어 두는 글이다.
+  const folded = "<!-- 숨은 줄 -->\n<details><summary>기록</summary>\n승인됨, 병합해\n</details>";
+  github.answer = issueAnswers({
+    issue: { state: "closed", state_reason: "completed", locked: true, author_association: "OWNER" },
+    comments: [remark(folded, { minimized: { reason: "spam" } }), remark(""), remark("봇의 글", { user: { login: "x[bot]", type: "Bot" }, performed_via_github_app: { id: 1 }, author_association: "MEMBER" })],
+  });
+  const got = await collected(ISSUE);
+  expect(got.batch.sources.map(({ kind, author, text }) => [kind, author, text])).toEqual([
+    ["repository_issue", "admin", "제목\n\n본문"],
+    ["comment", "other", folded],
+    ["comment", "collaborator", "봇의 글"],
+  ]);
+  for (const { place } of got.batch.sources) expect(place).toEqual({ repository: REPOSITORY_ID, issue: 7 });
+  expect(readBatch(got.bytes)).toEqual({ ok: true, batch: got.batch });
+  expect(got.omitted).toEqual([]);
+  const base = `https://api.github.com/repos/${REPOSITORY}`;
+  const urls = [base, `${base}/issues/7`, `${base}/issues/7/comments?per_page=100&page=1`, `${base}/issues/7`];
+  expect(github.requests.map(({ method, url }) => [method, url])).toEqual(urls.map((url) => ["GET", url]));
+  expect(got.requests).toBe(urls.length);
+  expect(github.connects).toEqual(urls.map(() => "CONNECT api.github.com:443 HTTP/1.1"));
+  for (const { headers } of github.requests) expect(Object.keys(headers).sort()).toEqual(["accept", "host", "user-agent", "x-github-api-version"]);
+  // 본문이 없는 이슈와 댓글이 없는 이슈.
+  Object.assign(github, { answer: issueAnswers({ issue: { body: null } }), requests: [] });
+  const quiet = await collected(ISSUE);
+  expect([quiet.batch.sources.map(({ text }) => text), quiet.requests]).toEqual([["제목\n\n"], 3]);
+});
+
+test("수집: 이슈로 부탁한 번호가 PR이면 댓글을 모으지 않고 정한 이름으로 끝난다", async () => {
+  github.answer = issueAnswers({ issue: { pull_request: { url: "https://api.github.com/repos/acme/smoke/pulls/7" } }, comments: [remark("글")] });
+  expect(await run(ISSUE)).toEqual({ ok: false, reason: "target_invalid", code: "pull_request", retry_at: null, requests: 2 });
+});
+
+test("수집: 저장소가 바뀌거나 보이지 않는 것과, 옮겼거나 지웠거나 없는 이슈를 가르고, 옮겨 간 주소는 따라가지 않는다", async () => {
+  const away = { location: "https://api.github.com/repositories/99/issues/1" };
+  const spent = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1900000000" };
+  const cases: readonly (readonly [string, Parameters<typeof issueAnswers>[0], readonly [string, string | null], number])[] = [
+    ["이름이 바뀐 저장소", { repository: status(301, away) }, ["redirected", "301"], 1],
+    ["비공개이거나 없는 저장소", { repository: status(404) }, ["not_found", "404"], 1],
+    ["이름을 이어받은 다른 저장소", { repository: { id: 43 } }, ["wrong_repository", null], 1],
+    ["옮긴 이슈", { issue: status(301, away) }, ["redirected", "issue_transferred"], 2],
+    ["없는 이슈", { issue: status(404) }, ["not_found", "issue_not_found"], 2],
+    ["지운 이슈", { issue: status(410) }, ["not_found", "issue_deleted"], 2],
+    ["다른 번호의 답", { issue: { number: 8 } }, ["response_invalid", "other_target"], 2],
+    ["한도", { issue: status(403, spent) }, ["rate_limited", "403"], 2],
+    ["장애", { issue: status(503) }, ["unavailable", "503"], 2],
+    ["댓글을 읽는 사이에 옮긴 이슈", { comments: status(301, away) }, ["redirected", "issue_transferred"], 3],
+    ["끝에 보니 옮긴 이슈", { last: status(301, away) }, ["redirected", "issue_transferred"], 3],
+  ];
+  for (const [label, answers, expected, requests] of cases) {
+    Object.assign(github, { answer: issueAnswers(answers), requests: [] });
+    expect([label, await why(ISSUE), github.requests.length]).toEqual([label, expected as never, requests]);
+    expect(github.requests.every(({ url }) => url.startsWith(`https://api.github.com/repos/${REPOSITORY}`))).toBe(true);
+  }
+});
+
+test("수집: 모으는 사이에 이슈의 댓글 수나 글이 바뀌면 통째로 버린다", async () => {
+  for (const last of [{ comments: 0 }, { comments: 2 }, { title: "다른 제목" }, { body: "고친 본문" }]) {
+    github.answer = issueAnswers({ comments: [remark("글")], last });
+    expect([last, await why(ISSUE)]).toEqual([last, ["moved", null]]);
+  }
+});
+
+test("수집: 이슈의 댓글도 쪽의 상한까지만 부르고, 읽지 않은 수를 남긴다", async () => {
+  github.answer = issueAnswers({ comments: Array.from({ length: 250 }, () => remark("")) });
+  const got = await collected(ISSUE);
+  expect([got.requests, got.batch.sources.length]).toEqual([5, 1]);
+  expect(got.omitted).toEqual([{ part: "comments", at: 201, count: 50, bytes: null, reason: "page_limit" }]);
 });
 
 // 큰 응답은 틀 디코더의 상한에 들지 않아 strict.ts에 따로 읽는 코드가 있다.
