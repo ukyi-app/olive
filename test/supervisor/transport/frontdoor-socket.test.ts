@@ -219,7 +219,8 @@ describe("연결 하나", () => {
     const r = await rig();
     const first = await door(r.port, r.notes);
     first.write(frame(HANDSHAKE));
-    await until(() => r.receiver.current() === r.made[0]!.link);
+    // 서버가 답을 실은 때와 이쪽 소켓이 그 틀을 읽은 때는 다르다.
+    await until(() => r.receiver.current() === r.made[0]!.link && first.frames.length > 0);
     expect(first.frames).toEqual([{ header: { action: "handshake_reply" }, body: { n: 1 } }]);
 
     const second = await door(r.port, r.notes);
