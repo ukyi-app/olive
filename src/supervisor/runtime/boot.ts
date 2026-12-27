@@ -62,7 +62,7 @@ import { ROLE_POLICIES } from "../roles/policy.ts";
 import { type Answer, type AttachedWorkers, AUTHOR_ROLE, READER_ROLE, REVIEW_ROLE, type ToolConfig, type ToolPolicyPort, type ToolPorts } from "../scheduler/tools.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.ts";
-import { ledgerCandidates } from "../frontdoor/candidates.ts";
+import { type CandidateGate, IntakeUnopened, ledgerCandidates } from "../frontdoor/candidates.ts";
 import { readAskedPull } from "../frontdoor/pull-request.ts";
 import { readRepositoryBase } from "../frontdoor/repository-base.ts";
 import { type LedgerEffects, ledgerAuthority, ledgerEffects } from "../frontdoor/effects.ts";
@@ -930,20 +930,28 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     },
     stopGeneration: (): number | null => restorer.stopGeneration(),
   };
-  // 후보 내용 조회(candidates.ts)의 접수 문. 같은 판정 하나에서 허가를 한 번 읽되 셋을 가른다: 열림은 true, 닫힘(받아들인 허가를 현관의 정지·풀기가
-  // 버림)은 false, 판정 불능(받아들인 허가가 아직 없음, 장부 건강·허가를 읽지 못함 등 끝낼 사유, 끝내는 중, 박자 기한 지남)은 던진다. 후보
-  // 포트는 던짐을 답하지 않음(모름)으로 옮긴다. 함정: 판정 불능을 false로 넘기면 줄 수 있는 후보를 unavailable로 확정해 보낸다. 현관은 그
+  // 5단계의 허가를 받아들일 때 한 번씩 부를 것(들고 있는 후보 묻기). kickRestore가 부르고 비운다.
+  const openWaiters = new Set<() => void>();
+  // 후보 내용 조회(candidates.ts)의 접수 문. 같은 판정 하나에서 허가를 한 번 읽되 넷을 가른다: 열림은 true, 닫힘(받아들인 허가를 현관의 정지·풀기가
+  // 버림)은 false, 아직 열지 않음(받아들인 허가가 아직 없음. 5단계의 결과를 받기 직전 포함)은 IntakeUnopened, 판정 불능(장부 건강·허가를 읽지
+  // 못함 등 끝낼 사유, 끝내는 중, 박자 기한 지남)은 그 밖의 값을 던진다. 아직 열지 않은 동안의 묻기는 링크가 들고 있다가 onOpened로 답한다.
+  // 후보 포트는 판정 불능을 답하지 않음(모름)으로 옮긴다. 함정: 그 둘을 false로 넘기면 줄 수 있는 후보를 unavailable로 확정해 보낸다. 현관은 그
   // 답으로 글을 버리므로 감독이 다시 떠 접수를 열어도 회수되지 않는다. 복원이 필수 실행기 빠짐으로 닫힌 채 끝난 감독도 그 실행기가 돌아오면
   // 다시 떠서 연다(REJOINED). 정지로 닫힌 것은 장부의 후보 읽기가 이 문보다 먼저 거르므로 허가가 없어도 unavailable이다.
-  const candidateIntake = {
+  const candidateIntake: CandidateGate = {
     intakeOpen: (): boolean => {
       if (exitCode !== 0) throw new Error("intake_unknown");
       const view = look();
-      if (view.seen !== null || !granted) throw new Error("intake_unknown");
+      if (typeof view.seen === "string") throw new Error("intake_unknown");
       if (beatLimit !== null && pastLimit(deps, beatLimit)) throw new Error("intake_unknown");
+      if (!granted) throw new IntakeUnopened();
       return view.open;
     },
     stopGeneration: (): number | null => restorer.stopGeneration(),
+    onOpened: (fire) => {
+      openWaiters.add(fire);
+      return () => void openWaiters.delete(fire);
+    },
   };
   // D-90 박자의 관측 문. 닫기마다 이 칸을 다시 보므로(unreceived.ts의 readGate) 효과의 문이 닫히면 다음 닫기를 적지 않는다.
   const unreceivedSettled = (): boolean => observationsSettled() && effectsOpen();
@@ -1271,7 +1279,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         ...(pullReview === null ? {} : { reviews: pullReviewBytes(ledger, pullReviewReader(ledger, backend.backend), ledgerClock) }),
         gate: candidateIntake,
         now: ledgerClock,
-        observe: (note) => log("frontdoor_candidate", note.kind === "limited" ? { kind: note.kind } : { kind: note.kind, cause: note.cause }),
+        observe: (note) => log("frontdoor_candidate", note.kind === "unknown" ? { kind: note.kind, cause: note.cause } : { kind: note.kind }),
       });
       // 시험 고정 답. 문은 출력 송신기와 같은 조립의 접수 문(intake), 링크는 지금 링크, 결과 보관소는 후보 조회와 같은 백엔드다.
       // 주기는 서버가 선 뒤에 시작한다(아래 8).
@@ -1808,6 +1816,10 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         if (stopping) return;
         if (step5 !== null) log("restore_step", { step: 5, intakeMayOpen: granted, closedBecause: step5.closedBecause.join(",") });
         else log("restore_step", { step: stage });
+        if (granted) {
+          for (const fire of openWaiters) fire();
+          openWaiters.clear();
+        }
         // 정지·사본 보류·장부 고장·판 어긋남·현관이나 관측 중계 빠짐이 섞이면 세우지 않는다: 재시작해도 다시 닫힌다.
         const why = step5?.closedBecause ?? [];
         if (step5 !== null && !granted && onlyExecutorsMissing && why.includes("occupancy_unconfirmed") && why.every((reason) => ONLY_PEERS.includes(reason))) {

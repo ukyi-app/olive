@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { parsePrincipal } from "../../../src/contract/v1/index.ts";
 import { type Envelope, FRONTDOOR_CONTRACT } from "../../../src/contract/v2/index.ts";
-import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
+import { type FrontDoorLink, HELD_FETCH_MS } from "../../../src/supervisor/frontdoor/link.ts";
 import { frontDoorOriginOf } from "../../../src/supervisor/frontdoor/effects.ts";
 import { replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
@@ -452,7 +452,7 @@ describe("풀기 거절의 까닭과 D-222", () => {
 });
 
 // 접수가 열린 감독에서 낸 답 글 하나(보관, 장부의 등록과 낸 출력)의 내용 digest와 그 답이 가리키는 입력.
-async function issuedReply(f: Front): Promise<{ digest: string; inputJobId: string }> {
+async function issuedReply(f: Front, text = "x"): Promise<{ digest: string; inputJobId: string; sourceRef: string; expiresAt: number }> {
   const ledger = f.w.opened;
   if (ledger === null) throw new Error("장부를 열지 않았다");
   const jobId = randomUUID();
@@ -461,7 +461,7 @@ async function issuedReply(f: Front): Promise<{ digest: string; inputJobId: stri
   const epoch = ledger.runEpoch();
   if (!epoch.known) throw new Error("실행 세대 모름");
   const executionGeneration = epoch.value;
-  const body = new TextEncoder().encode('{"v":1,"text":"x"}');
+  const body = new TextEncoder().encode(JSON.stringify({ v: 1, text }));
   const digest = createHash("sha256").update(body).digest("hex");
   const expiresAt = f.w.wall + 60_000;
   const submit = { job_id: inputJobId, stop_generation: stopGeneration, source: "admin", source_ref: { ref: `sources/${randomUUID()}`, digest, expires_at: expiresAt } };
@@ -486,7 +486,7 @@ async function issuedReply(f: Front): Promise<{ digest: string; inputJobId: stri
       selfCandidate: { inputJobId, storedRef: stored.ref, expiresAt, producerKind: "tool", dedupeKey: randomUUID() },
     }),
   ).toMatchObject({ ok: true });
-  return { digest, inputJobId };
+  return { digest, inputJobId, sourceRef: submit.source_ref.ref, expiresAt };
 }
 const askCandidate = (f: Front, digest: string) => f.effect("candidate_fetch", { candidate_digest: digest, offset: 0 });
 const pieces = (f: Front) => f.sent.filter((e) => e.header.action === "candidate_chunk").map((e) => (e.body as { piece: { state: string } }).piece.state);
@@ -513,6 +513,8 @@ test("후보 조회의 접수 문(실제 조립): 복원기의 허가 읽기가 
   expect(await run.stop()).toBe(96);
 });
 
+const chunks = (f: Front) => f.sent.filter((e) => e.header.action === "candidate_chunk").map((e) => e.body as { candidate_digest: string; piece: { state: string } });
+
 describe("다시 뜬 감독이 접수를 열기 전의 후보 조회", () => {
   // 앞 감독의 장부와 결과 보관소로 뜬 감독.
   async function again(from: Front, change: (f: Front) => void = () => {}): Promise<{ f: Front; run: RunningSupervisor }> {
@@ -523,7 +525,7 @@ describe("다시 뜬 감독이 접수를 열기 전의 후보 조회", () => {
     return { f, run: await started(f) };
   }
   // 앞 감독이 답 글 하나를 내고 끝난 뒤 다시 뜬 감독.
-  async function restarted(change: (f: Front) => void) {
+  async function restarted(change: (f: Front) => void = () => {}) {
     const before = frontWorld();
     before.w.deps = { ...before.w.deps, createResultBackend: createFileResultBackend };
     const first = await started(before);
@@ -553,20 +555,8 @@ describe("다시 뜬 감독이 접수를 열기 전의 후보 조회", () => {
   }
   const closedBecause = (f: Front) => f.w.events.findLast((e) => e.event === "restore_step")?.fields.closedBecause;
 
-  test("단계마다, 1단계가 거듭 실패하는 동안에도, 5단계의 결과를 받기 직전에도 답하지 않고, 복원을 마치면 같은 연결에서 같은 묻기에 조각을 준다", async () => {
-    const { f, run, digest } = await restarted((next) => (next.answerLookups = false));
-    // 붙었지만 정지 기록을 답하지 않는 현관: 1단계가 끝나지 않는다.
-    for (let i = 0; i < 80; i += 1) {
-      await beat(f);
-      if (i % 20 === 0) expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
-    }
-    expect(f.w.events.some((e) => e.event === "restore_retry")).toBe(true);
-    // 낸 적 없는 내용은 복원 전에도 줄 수 없음이다.
-    expect(pieces(f)).toEqual([]);
-    expect(await askCandidate(f, "0".repeat(64))).toMatchObject({ sent: true });
-    expect(pieces(f)).toEqual(["unavailable"]);
-
-    // 5단계는 허가를 장부에 낸 뒤 그 결과만 늦게 돌려준다.
+  // 5단계가 허가를 장부에 낸 뒤 그 결과만 늦게 돌려주게 한다. 돌려준 함수를 부르면 결과가 온다.
+  function delayStep5(f: Front): () => void {
     const restorer = f.w.captured.restorer!.value;
     const step5 = restorer.step5.bind(restorer);
     let release!: () => void;
@@ -576,20 +566,104 @@ describe("다시 뜬 감독이 접수를 열기 전의 후보 조회", () => {
       await held;
       return result;
     };
+    return release;
+  }
+
+  test("복원 중에 물은 A는 접수가 열린 그 박자에 답을 받고, 곧바로 물은 B도 답을 받는다", async () => {
+    const { f, run, digest } = await restarted();
+    await untilStep(f, 1);
+    expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
+    await untilStep(f, 4);
+    expect(chunks(f)).toEqual([]);
+    await beat(f);
+    expect(lastStep(f)).toBe(5);
+    expect(chunks(f)).toMatchObject([{ candidate_digest: digest, piece: { state: "chunk" } }]);
+    const b = await issuedReply(f, "y");
+    expect(await askCandidate(f, b.digest)).toMatchObject({ sent: true });
+    expect(chunks(f).slice(1)).toMatchObject([{ candidate_digest: b.digest, piece: { state: "chunk" } }]);
+    expect(await run.stop()).toBe(0);
+  });
+
+  test("들고 있는 동안 취소, 잊기, 만료, 정지가 걸린 묻기에는 접수가 열려도 내용을 주지 않는다", async () => {
+    type Held = Awaited<ReturnType<typeof restarted>>;
+    const prepare = async ({ f }: Held) => expect(await f.effect("stop_prepare", { job_id: randomUUID(), stop_generation: 4 })).toMatchObject({ status: { result: { outcome: "prepared" } } });
+    const cases: [string, (held: Held) => unknown, string[]][] = [
+      ["취소", async ({ f, inputJobId }) => expect(await f.effect("input_cancel", { job_id: randomUUID(), input_job_id: inputJobId })).toMatchObject({ status: { state: "confirmed" } }), ["unavailable"]],
+      ["잊기", async ({ f, sourceRef }) => expect(await f.effect("source_forgotten", { job_id: randomUUID(), source_ref: sourceRef })).toMatchObject({ status: { state: "confirmed" } }), ["unavailable"]],
+      ["만료", ({ f, expiresAt }) => void (f.w.wall = expiresAt), ["unavailable"]],
+      // 접수가 열리지 않아 답할 때가 오지 않는다.
+      ["5단계 전의 정지 준비", prepare, []],
+    ];
+    for (const [label, change, expected] of cases) {
+      const held = await restarted();
+      const { f, run, digest, expiresAt } = held;
+      f.w.wall = expiresAt - 5_000;
+      await untilStep(f, 3);
+      expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
+      await change(held);
+      await untilStep(f, 5);
+      expect([label, pieces(f)]).toEqual([label, expected]);
+      expect(await askCandidate(f, digest)).toMatchObject({ sent: true });
+      expect([label, pieces(f)]).toEqual([label, [...expected, "unavailable"]]);
+      expect(await run.stop()).toBe(0);
+    }
+    // 장부가 허가를 낸 뒤 조립이 받기 전에 온 정지 준비.
+    const late = await restarted();
+    const release = delayStep5(late.f);
+    await untilStep(late.f, 4);
+    await beat(late.f);
+    expect(await askCandidate(late.f, late.digest)).toEqual(NOT_ANSWERED);
+    await prepare(late);
+    release();
+    await untilStep(late.f, 5);
+    expect(pieces(late.f)).toEqual(["unavailable"]);
+    expect(await late.run.stop()).toBe(0);
+  });
+
+  test("연결이 닫혔다 다시 붙으면 앞 연결에서 들고 있던 묻기에는 답하지 않는다", async () => {
+    const { f, run, digest } = await restarted();
+    await untilStep(f, 2);
+    expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
+    f.link!.close();
+    await f.connect();
+    expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
+    await untilOpen(f.w);
+    expect(f.sentOn.filter(([, action]) => action === "candidate_chunk")).toEqual([[2, "candidate_chunk"]]);
+    expect(await run.stop()).toBe(0);
+  });
+
+  test("단계마다, 1단계가 거듭 실패하는 동안에도, 5단계의 결과를 받기 직전에도 들고 있다가, 복원을 마치면 시한이 남은 묻기에 조각을 준다", async () => {
+    const { f, run, digest } = await restarted((next) => (next.answerLookups = false));
+    // 붙었지만 정지 기록을 답하지 않는 현관: 1단계가 끝나지 않는다.
+    for (let i = 0; i < 80; i += 1) {
+      await beat(f);
+      if (i % 20 === 0) expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
+    }
+    // 여기까지 물은 넷은 현관의 시한이 지난다.
+    f.w.wall += HELD_FETCH_MS;
+    expect(f.w.events.some((e) => e.event === "restore_retry")).toBe(true);
+    // 낸 적 없는 내용은 복원 전에도 줄 수 없음이다.
+    expect(pieces(f)).toEqual([]);
+    expect(await askCandidate(f, "0".repeat(64))).toMatchObject({ sent: true });
+    expect(pieces(f)).toEqual(["unavailable"]);
+
+    const release = delayStep5(f);
     f.answerLookups = true;
     for (const step of [1, 2, 3, 4]) {
       await untilStep(f, step);
       expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
     }
     await beat(f);
-    expect(restorer.intakeOpen()).toBe(true);
+    expect(f.w.captured.restorer!.value.intakeOpen()).toBe(true);
     expect(await askCandidate(f, digest)).toEqual(NOT_ANSWERED);
     expect(pieces(f)).toEqual(["unavailable"]);
 
     release();
     await untilOpen(f.w);
+    const waited = Array.from({ length: 5 }, () => "chunk");
+    expect(pieces(f)).toEqual(["unavailable", ...waited]);
     expect(await askCandidate(f, digest)).toMatchObject({ sent: true });
-    expect(pieces(f)).toEqual(["unavailable", "chunk"]);
+    expect(pieces(f)).toEqual(["unavailable", ...waited, "chunk"]);
     expect(fatal(f.w)).toBeNull();
     expect(await run.stop()).toBe(0);
   });

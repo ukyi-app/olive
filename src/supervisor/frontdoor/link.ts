@@ -80,8 +80,16 @@ export interface FrontDoorEffects {
 // 않는다. 마지막 장부 확인과 봉하기 사이에 흐른 시간이 기한 안에 들게 하는 자리다. 그때 링크는 expired(issued_at)를 부른다: 후보 포트가
 // 그 등록의 닫힘을 장부에 커밋한 뒤 같은 묻기를 다시 판정한 답을 낸다(다른 등록·작업자 결과가 없으면 unavailable). 커밋하지 못했으면
 // undefined이고 답하지 않는다. issued_at을 읽지 못하면(시계 무효) 만료를 확정할 수 없으므로 답하지 않는다.
+// unopened는 감독이 접수를 아직 한 번도 열지 않은 것이다: 링크가 묻기를 들고 있다가 onOpened가 부르면 again으로 다시 판정해 답한다.
 export interface FrontDoorCandidates {
-  piece(candidateDigest: string, offset: number): CandidateReply | undefined;
+  piece(candidateDigest: string, offset: number): CandidateReply | CandidateUnopened | undefined;
+}
+
+// onOpened는 접수가 처음 열릴 때 fire를 한 번 부르게 맡기고 취소를 돌려준다. again은 그때의 장부와 접수 문으로 처음부터 판정한 답이다.
+export interface CandidateUnopened {
+  readonly state: "unopened";
+  readonly onOpened: (fire: () => void) => () => void;
+  readonly again: () => CandidateReply | undefined;
 }
 
 export type CandidateReply = CandidatePiece & { readonly closesAt?: number; readonly expired?: (observedAt: number) => CandidateReply | undefined };
@@ -111,6 +119,12 @@ export interface SendOptions {
   readonly closesAt?: number;
   readonly expire?: (observedAt: number) => boolean;
 }
+
+// 접수가 처음 열릴 때까지 연결 하나가 들고 있는 후보 묻기의 상한과 시한. 넘친 묻기와 시한이 지난 묻기에는 답하지 않는다.
+// 현관의 답 글·변경·리뷰 발송은 저마다 한 번에 하나씩 묻는다. 시한이 지난 것과 그 다음 것이 잠깐 겹쳐도 이 수 안이다.
+export const HELD_FETCHES_MAX = 8;
+// 현관이 답을 기다리는 시간(homelab-bot의 olive-link.ts requestTimeoutMs)과 같다. 그 뒤의 답은 현관이 reply_mismatch로 버린다.
+export const HELD_FETCH_MS = 10_000;
 
 // 한 조회의 답에서 만료를 보고 다시 판정하는 횟수의 상한. 한 번마다 등록 하나가 닫히므로 보통 같은 digest의 등록 수에서 끝난다.
 const EXPIRED_ROUNDS_MAX = 16;
@@ -170,7 +184,8 @@ export type PullRequestOutcome = { readonly answered: true; readonly pull: Pinne
 // - answered: 이 연결에서 기다리던 요청의 답이었다.
 // - late: 답으로 검증됐지만 검증을 마치기 전에 그 기다림이 끝났다(시간 초과·닫힘). 버린다.
 // - replied: 현관의 조회(job_lookup·execution_generation_lookup·candidate_fetch)였다. sent는 답 봉투를 실었는가. false면(실행 세대를 모름,
-//   후보 포트가 답하지 않음, 봉하기·싣기 실패, 그 사이 닫힘) 현관에는 답 없음(모름)이다. 후보 내용과 digest는 싣지 않는다(기록에 남지 않게).
+//   후보 포트가 답하지 않음, 봉하기·싣기 실패, 그 사이 닫힘) 현관에는 답 없음(모름)이다. 접수가 처음 열릴 때까지 들고 있는 후보 묻기도
+//   false이고, 답은 뒤에 따로 나간다. 후보 내용과 digest는 싣지 않는다(기록에 남지 않게).
 // - effect: 현관의 효과였다. status는 처리기가 돌려준 결과이고, null이면 처리하지 못했다(처리기가 던짐, 그 사이 닫힘). sent는 그 결과를
 //   job_status로 실었는가. status가 null이거나 sent가 false면 현관에는 답 없음(모름)이다.
 // - unhandled: 받아도 되는 봉투지만 이 연결에 처리기가 없다(후보 포트 없는 연결의 후보 내용 조회). 답하지 않는다.
@@ -242,6 +257,12 @@ interface Pending {
   readonly settle: (outcome: { answered: true; body: unknown } | { answered: false; cause: NoAnswerCause }) => void;
 }
 
+// 접수가 처음 열리기를 기다리는 후보 묻기 하나.
+interface HeldFetch {
+  readonly since: number;
+  cancel: () => void;
+}
+
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
 // 소문자 UUID(v4 표기). 지어낸 ID로 대신하지 않는다: 난수를 얻지 못하면 던진다.
@@ -271,6 +292,7 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
   let state: HandshakeState = "none";
   let closed = false;
   const pending = new Map<string, Pending>();
+  const held = new Set<HeldFetch>();
   let chain: Promise<unknown> = Promise.resolve();
 
   function authorityNow(): { intakeOpen: boolean; generations: GenerationAuthorities } {
@@ -367,23 +389,61 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
       return { kind: "answered", action: verified.action };
     }
     if (verified.class === "query" && isAnsweredQuery(verified.action)) {
-      let answer = answerOf(verified.action, verified.body, verified.header.request_id);
-      let sent = false;
-      // 봉하기 직전에 조각의 기한이 지났으면 후보 포트가 닫힘을 커밋하고 다시 판정한 답을 싣는다. 처음부터 정각에 시작한 묻기와 같은 답이다.
-      for (let round = 0; answer !== undefined && !closed; round += 1) {
-        try {
-          sent = await sealAndSend(answer.action, requestIdFrom(deps.random), answer.body, undefined, answer.closesAt);
-          break;
-        } catch (error) {
-          sent = false;
-          if (!(error instanceof PastDeadline) || answer.expired === undefined || round >= EXPIRED_ROUNDS_MAX) break;
-          answer = answer.expired(error.observedAt);
-        }
-      }
+      const sent = await sendAnswer(answerOf(verified.action, verified.body, verified.header.request_id));
       return { kind: "replied", action: verified.action, sent };
     }
     if (verified.class === "effect" && verified.job !== null) return applyEffect(verified.action, verified.body, verified.job, verified.header.request_id);
     return { kind: "unhandled", action: verified.action, job: verified.job };
+  }
+
+  // 조회의 답 하나를 싣는다. 실었는가를 돌려준다.
+  // 봉하기 직전에 조각의 기한이 지났으면 후보 포트가 닫힘을 커밋하고 다시 판정한 답을 싣는다. 처음부터 정각에 시작한 묻기와 같은 답이다.
+  async function sendAnswer(first: QueryAnswer | undefined): Promise<boolean> {
+    let answer = first;
+    for (let round = 0; answer !== undefined && !closed; round += 1) {
+      try {
+        return await sealAndSend(answer.action, requestIdFrom(deps.random), answer.body, undefined, answer.closesAt);
+      } catch (error) {
+        if (!(error instanceof PastDeadline) || answer.expired === undefined || round >= EXPIRED_ROUNDS_MAX) return false;
+        answer = answer.expired(error.observedAt);
+      }
+    }
+    return false;
+  }
+
+  // 시계를 읽지 못하면 시한이 지난 것으로 본다.
+  function lapsed(item: HeldFetch): boolean {
+    try {
+      return !(deps.now() - item.since < HELD_FETCH_MS);
+    } catch {
+      return true;
+    }
+  }
+
+  function release(item: HeldFetch): void {
+    held.delete(item);
+    item.cancel();
+  }
+
+  // 접수가 처음 열릴 때까지 묻기 하나를 들고 있는다. 받는 줄은 바로 놓는다: 접수를 여는 복원의 답이 같은 줄로 온다.
+  // 타이머를 두지 않는다: 시한은 새 묻기가 올 때와 답할 때 보고, 남은 것은 연결이 닫힐 때 버린다. 열린 뒤의 답은 받는 줄의 차례를 따라
+  // 하나씩 싣는다.
+  function hold(asked: CandidateFetch, inReplyTo: string, unopened: CandidateUnopened): void {
+    if (closed) return;
+    const item: HeldFetch = { since: deps.now(), cancel: () => {} };
+    for (const other of [...held]) if (lapsed(other)) release(other);
+    if (held.size >= HELD_FETCHES_MAX) return;
+    held.add(item);
+    item.cancel = unopened.onOpened(() => {
+      chain = chain
+        .then(() => {
+          if (!held.has(item)) return false;
+          release(item);
+          if (lapsed(item)) return false;
+          return sendAnswer(candidateReplyAnswer(asked, inReplyTo, unopened.again()));
+        })
+        .catch(() => undefined);
+    });
   }
 
   // 효과 하나를 처리기에 넘기고 그 결과를 바로 답으로 싣는다. 작업은 검증기가 원본에서 읽은 값을 그대로 되풀이한다(현관이 기다리는 작업과
@@ -441,12 +501,15 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
   }
 
   // candidate_fetch의 답: 물은 digest·위치를 되풀이하고 조각은 후보 포트에서 얻는다. 포트가 답하지 않거나 던지면 답하지 않는다(모름).
+  // 접수를 아직 열지 않았다고 하면 지금은 답하지 않고 들고 있는다.
   // 조각의 칸만 옮긴다(다른 칸이 실리지 않게). 꼴이 틀린 조각은 봉하기가 거절해 실리지 않는다. 조각의 기한(closesAt)은 본문에 싣지 않고
   // 봉하기 직전의 대조에 넘긴다. 기한이 지났을 때의 다시 판정(expired)도 같은 꼴로 옮긴다.
   function candidateAnswer(asked: CandidateFetch, inReplyTo: string): QueryAnswer | undefined {
     let piece: CandidateReply | undefined;
     try {
-      piece = deps.candidates?.piece(asked.candidate_digest, asked.offset);
+      const found = deps.candidates?.piece(asked.candidate_digest, asked.offset);
+      if (found?.state === "unopened") hold(asked, inReplyTo, found);
+      else piece = found;
     } catch {
       piece = undefined;
     }
@@ -548,6 +611,7 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
   function shut(): void {
     if (closed) return;
     closed = true;
+    for (const item of [...held]) release(item);
     const waiting = [...pending.values()];
     pending.clear();
     for (const entry of waiting) entry.settle({ answered: false, cause: "disconnected" });

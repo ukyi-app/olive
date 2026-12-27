@@ -20,15 +20,17 @@
 // 낸 적 없음, 보관 자리가 장부에 없음, 기한 지남·잊음·취소, 보관소에서 지워짐은 모두 unavailable 한 값이다(v2.md "줄 수 없음": 갈래를
 // 나누면 짧은 글을 추측해 해시로 묻는 쪽이 그 글의 존재를 안다).
 // 다른 입력의 온전한 기록도 unavailable이다(그 입력으로는 줄 수 없음).
-// 답하지 않음(undefined): 장부·시계·보관소·접수 문을 읽지 못함(모름. 다시 뜬 감독이 접수를 아직 한 번도 열지 않은 것도 여기다),
-// 답 글과 작업자 결과의 기록 손상, 묻기 상한을 넘음. 현관에는 시간 초과(모름)라 같은 묻기를 다시 낸다.
+// 답하지 않음(undefined): 장부·시계·보관소·접수 문을 읽지 못함(모름), 답 글과 작업자 결과의 기록 손상, 묻기 상한을 넘음. 현관에는
+// 시간 초과(모름)라 같은 묻기를 다시 낸다.
+// 아직 열지 않음(unopened): 접수 문만 남았는데 다시 뜬 감독이 접수를 한 번도 열지 않았다. 링크가 그 묻기를 들고 있다가 접수가 처음 열릴 때
+// again으로 처음부터 다시 판정한다. 현관의 발송은 한 줄이라 답이 없으면 시한까지 다음 답을 고르지 못한다. 내용은 미리 읽지 않는다.
 // 함정: 내용 바이트와 digest를 기록·예외에 싣지 않는다. observe는 갈래 이름만 받는다.
 import { candidatePieceOf, type CandidatePiece, limits } from "../../contract/v2/index.ts";
 import type { FrontDoorSelfCandidate, Ledger, Publication } from "../../ledger/index.ts";
 import type { ArtifactStore } from "../scheduler/artifact-store.ts";
 import { type CandidateAnswer, type ReadGate, readCandidate, readReply, type ResultBackend } from "../scheduler/result-store.ts";
 import type { IntakeGate } from "./effects.ts";
-import type { CandidateReply, FrontDoorCandidates } from "./link.ts";
+import type { CandidateReply, CandidateUnopened, FrontDoorCandidates } from "./link.ts";
 import { issuedPublication, type PublicationKind, WITHDRAWN_ONLY_AT } from "./publication-output.ts";
 import { issuedPurpose } from "./reply-candidates.ts";
 
@@ -53,20 +55,34 @@ export type CandidateLedger = Pick<
   | "runEpoch"
 >;
 
-// 접수 문 읽기. 던지거나, 열려 있는데 정지 세대를 읽지 못하면(null) null(판정 불능)이다: 닫힘이나 세대 어긋남으로 바꾸면 줄 수 있는
-// 후보를 unavailable로 확정한다. 닫힌 문은 세대를 보지 않는다.
-function gateOf(gate: IntakeGate): { open: false } | { open: true; stop: number } | null {
+// 접수 문이 던지는 값: 이 감독이 접수를 아직 한 번도 열지 않았다. 다른 판정 불능과 달리 열리면 답할 수 있다.
+export class IntakeUnopened extends Error {
+  constructor() {
+    super("intake_unopened");
+    this.name = "IntakeUnopened";
+  }
+}
+
+// 후보 조회의 접수 문. onOpened는 접수가 처음 열릴 때 fire를 한 번 부르게 맡긴다. 돌려준 함수는 취소다. 없으면 들고 있지 않는다.
+export interface CandidateGate extends IntakeGate {
+  onOpened?(fire: () => void): () => void;
+}
+
+// 접수 문 읽기. IntakeUnopened는 unopened다. 그 밖에 던지거나, 열려 있는데 정지 세대를 읽지 못하면(null) null(판정 불능)이다: 닫힘이나
+// 세대 어긋남으로 바꾸면 줄 수 있는 후보를 unavailable로 확정한다. 닫힌 문은 세대를 보지 않는다.
+function gateOf(gate: IntakeGate): { open: false } | { open: true; stop: number } | "unopened" | null {
   try {
     if (gate.intakeOpen() !== true) return { open: false };
     const stop = gate.stopGeneration();
     return Number.isSafeInteger(stop) ? { open: true, stop: stop as number } : null;
-  } catch {
-    return null;
+  } catch (error) {
+    return error instanceof IntakeUnopened ? "unopened" : null;
   }
 }
 
-// 기록용 갈래. limited: 상한을 넘어 답하지 않음. unknown: 장부·보관소·접수 문을 읽지 못함(손상 포함). 내용·digest는 싣지 않는다.
-export type CandidateNote = { readonly kind: "limited" } | { readonly kind: "unknown"; readonly cause: "ledger" | "store" | "corrupt" | "clock" | "gate" };
+// 기록용 갈래. limited: 상한을 넘어 답하지 않음. unopened: 접수를 아직 열지 않음. unknown: 장부·보관소·접수 문을 읽지 못함(손상 포함).
+// 내용·digest는 싣지 않는다.
+export type CandidateNote = { readonly kind: "limited" | "unopened" } | { readonly kind: "unknown"; readonly cause: "ledger" | "store" | "corrupt" | "clock" | "gate" };
 
 // 게시 후보의 바이트를 읽는 곳. expiresAt은 그 바이트를 줄 수 있는 끝이다(정각부터 주지 않는다). 지문이 다른 바이트는 missing이어야 한다.
 export interface PublicationBytes {
@@ -80,14 +96,18 @@ export interface CandidateDeps {
   readonly artifacts?: Pick<ArtifactStore, "read">;
   readonly reviews?: PublicationBytes;
   // 조립의 접수 문(runtime/boot.ts의 candidateIntake). 자체 갈래는 열려 있고 정지 세대가 낸 출력의 것과 같을 때만 준다. 닫힘은 false,
-  // 판정 불능(접수를 아직 한 번도 열지 않음 포함)은 던져야 한다(답하지 않음). 판정 불능을 false로 주면 줄 수 있는 후보를 unavailable로 확정한다.
-  readonly gate: IntakeGate;
+  // 아직 한 번도 열지 않음은 IntakeUnopened를, 그 밖의 판정 불능은 다른 값을 던져야 한다. 둘을 false로 주면 줄 수 있는 후보를 unavailable로
+  // 확정한다.
+  readonly gate: CandidateGate;
   // 장부 시계(Unix epoch 밀리초). 묻기 상한의 창을 잰다.
   readonly now: () => number;
   readonly observe?: (note: CandidateNote) => void;
 }
 
 const STORED_IS_READABLE: ReadGate = { readable: () => ({ known: true, value: true }) };
+
+// 다시 판정한 답에는 들고 있을 묻기가 없다. 그때도 열리지 않았으면 답하지 않는다.
+const answered = (found: CandidateReply | "unopened" | undefined): CandidateReply | undefined => (found === "unopened" ? undefined : found);
 
 export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
   const sources: readonly (readonly [PublicationKind, Pick<ArtifactStore, "read"> | PublicationBytes])[] = [
@@ -128,12 +148,13 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
   // 자체 갈래 하나의 마지막 확인(송신 경계). 조각을 읽은 뒤 같은 등록을 장부 시각으로 다시 판정하고 접수 문을 다시 본다. 묻기 상한을
   // 다시 세지 않는다. 이 확인과 링크의 봉하기·소켓 쓰기 사이에는 기다림이 없다(link.ts의 조회 답은 piece를 부른 뒤 바로 봉해 싣는다).
   // 열려 있으면 그 판정이 쓴 기한(closesAt)을 낸다.
-  const stillOpen = (self: FrontDoorSelfCandidate): number | false | "ledger" | "clock" | "gate" => {
+  const stillOpen = (self: FrontDoorSelfCandidate): number | false | "ledger" | "clock" | "gate" | "unopened" => {
     const again = deps.ledger.frontDoorSelfCandidateOpen({ recipient: FRONT_DOOR, jobId: self.jobId });
     if (!again.known) return again.reason === "clock_unavailable" ? "clock" : "ledger";
     if (again.value === null || again.value.ref !== self.ref || again.value.inputJobId !== self.inputJobId) return false;
     const gate = gateOf(deps.gate);
     if (gate === null) return "gate";
+    if (gate === "unopened") return gate;
     return gate.open && gate.stop === again.value.stopGeneration ? again.value.closesAt : false;
   };
   // 링크가 봉하기 직전에 유효한 시각(observedAt)으로 이 등록의 기한이 지났음을 봤다. 닫힘을 장부에 커밋했다고 읽힐 때만 true다.
@@ -144,12 +165,13 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
   // 자체 갈래. null이면 이 갈래로는 줄 수 없음(작업자 갈래를 본다), 문자열이면 답하지 않는다(그 갈래의 모름).
   // 같은 digest의 등록이 여럿이면 늦게 닫히는 차례로 본다. 한 등록으로 줄 수 없음(파일 없음, 다른 입력의 기록, 기한, 낸 본문의 입력이
   // 등록과 다름, 접수 닫힘)이면 다음 등록을 본다. 손상·장애는 다음으로 넘어가지 않고 답하지 않는다.
-  const selfPiece = (candidateDigest: string, offset: number): { answer: CandidateAnswer; closesAt: number | null; jobId: string } | null | "ledger" | "clock" | "gate" => {
+  const selfPiece = (candidateDigest: string, offset: number): { answer: CandidateAnswer; closesAt: number | null; jobId: string } | null | "ledger" | "clock" | "gate" | "unopened" => {
     const found = deps.ledger.frontDoorSelfCandidate({ recipient: FRONT_DOOR, candidateDigest });
     if (!found.known) return found.reason === "clock_unavailable" ? "clock" : "ledger";
     if (found.value.length === 0) return null;
     const gate = gateOf(deps.gate);
     if (gate === null) return "gate";
+    if (gate === "unopened") return gate;
     for (const self of found.value) {
       if (!gate.open || gate.stop !== self.stopGeneration) continue;
       // 낸 효과 줄의 본문이 이 등록의 입력으로 정상 생성자가 만든 본문이어야 한다. 다르면 다른 입력의 출력에 붙은 등록이다.
@@ -186,7 +208,7 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
   };
   // 게시 갈래. null이면 줄 수 없음, 문자열이면 답하지 않는다(그 갈래의 모름). 두 실행이 같은 내용을 냈으면 줄이 둘이고, 하나라도 자격이 있으면 준다.
   // seenAt은 링크가 이미 본 시각이다. 다시 읽은 시계가 그보다 이르면 이것을 쓴다.
-  const publicationPiece = (candidateDigest: string, offset: number, seenAt = 0): CandidateReply | null | "ledger" | "store" | "gate" | "clock" => {
+  const publicationPiece = (candidateDigest: string, offset: number, seenAt = 0): CandidateReply | null | "ledger" | "store" | "gate" | "clock" | "unopened" => {
     const { ledger } = deps;
     const listed = ledger.publications();
     if (!listed.known) return "ledger";
@@ -207,6 +229,7 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
       if (!input.known || !epoch.known) return "ledger";
       if (input.value === null || input.value.ended) continue;
       const gate = gateOf(deps.gate);
+      if (gate === "unopened") return gate;
       if (gate === null || !gate.open) return "gate";
       if (gate.stop !== issued.stopGeneration || epoch.value !== issued.executionGeneration) continue;
       const stored = source.read(row.runId, candidateDigest);
@@ -221,21 +244,23 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
       return {
         ...candidatePieceOf(stored.bytes, offset),
         closesAt: stored.expiresAt,
-        expired: (observedAt) => publicationReply(candidateDigest, offset, observedAt),
+        expired: (observedAt) => answered(publicationReply(candidateDigest, offset, observedAt)),
       };
     }
     return isStoreUnread ? "store" : null;
   };
-  const publicationReply = (candidateDigest: string, offset: number, seenAt?: number): CandidateReply | undefined => {
+  const publicationReply = (candidateDigest: string, offset: number, seenAt?: number): CandidateReply | "unopened" | undefined => {
     const found = publicationPiece(candidateDigest, offset, seenAt);
+    if (found === "unopened") return found;
     if (typeof found !== "string") return found ?? { state: "unavailable" };
     note({ kind: "unknown", cause: found });
     return undefined;
   };
   // 묻기 하나의 판정(묻기 상한은 부르는 쪽이 센다). 자체 갈래의 조각에는 링크가 기한 경과를 봤을 때 부를 다시 판정(expired)을 단다:
   // 닫힘을 커밋한 뒤 같은 판정을 다시 해 다른 등록이나 작업자 갈래, 없으면 unavailable을 낸다. 커밋하지 못하면 답하지 않는다.
-  const decide = (candidateDigest: string, offset: number): CandidateReply | undefined => {
+  const decide = (candidateDigest: string, offset: number): CandidateReply | "unopened" | undefined => {
     const found = selfPiece(candidateDigest, offset);
+    if (found === "unopened") return found;
     if (found === "ledger" || found === "clock" || found === "gate") {
       note({ kind: "unknown", cause: found });
       return undefined;
@@ -253,7 +278,7 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
             note({ kind: "unknown", cause: "ledger" });
             return undefined;
           }
-          return decide(candidateDigest, offset);
+          return answered(decide(candidateDigest, offset));
         },
       };
     }
@@ -293,9 +318,18 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
     return undefined;
   };
   return {
-    piece(candidateDigest: string, offset: number): CandidateReply | undefined {
+    piece(candidateDigest: string, offset: number): CandidateReply | CandidateUnopened | undefined {
       if (!admit()) return undefined;
-      return decide(candidateDigest, offset);
+      const found = decide(candidateDigest, offset);
+      if (found !== "unopened") return found;
+      note({ kind: "unopened" });
+      if (deps.gate.onOpened === undefined) return undefined;
+      return {
+        state: "unopened",
+        onOpened: (fire) => deps.gate.onOpened?.(fire) ?? (() => {}),
+        // 묻기 상한은 받을 때 이미 셌다.
+        again: () => answered(decide(candidateDigest, offset)),
+      };
     },
   };
 }
