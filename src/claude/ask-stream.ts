@@ -1,4 +1,4 @@
-// Claude Code의 stream-json을 읽어 읽기 실행의 끝을 닫힌 값으로 판정한다. 첫 줄(init)에 도구가 하나라도 있으면 곧바로 멈출 까닭을 낸다.
+// Claude Code의 stream-json을 읽어 도구 없는 실행의 끝을 닫힌 값으로 판정한다. 첫 줄(init)에 도구가 하나라도 있으면 곧바로 멈출 까닭을 낸다.
 // 구조화된 칸과 마지막 답만 본다. 오류의 글은 읽지 않는다. 줄의 꼴은 잰 판(ask.ts의 CLAUDE_VERSION)에 묶인다.
 import { classifyError, REFUSAL_ERRORS, SYNTHETIC_MODEL } from "../author/claude-stream.ts";
 
@@ -59,7 +59,7 @@ const UNFINISHED: ReadonlyMap<unknown, Failure> = new Map([
   ["max_tokens", "output_tokens"],
 ]);
 
-export class ReaderStream {
+export class AskStream {
   // 모델을 곧바로 끝낼 까닭. 서면 뒤의 줄을 읽지 않는다.
   halt: Failure | null = null;
 
