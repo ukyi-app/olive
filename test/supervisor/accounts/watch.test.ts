@@ -124,15 +124,25 @@ test("구독이 아닌 방식만 등록한 계정과, 이름의 꼴이 다른 �
   expect(odd.round()).toEqual([line("first"), line("second"), line("gone", ["locked"]), main(0)]);
 });
 
-test("비밀로 보이는 이름은 별칭의 꼴에 맞아도 싣지 않는다: 등록한 것도, 장부에만 남은 것도. 나머지 줄과 본체의 판정은 그대로다", () => {
-  const [registered, left] = ["a", "b"].map((letter) => `glpat-${letter.repeat(20)}`);
-  const { ledger, round } = world(registryOf([{ name: "first" }, { name: "second" }, { name: registered!, enabled: false }], ["first", "second"]));
-  fails(ledger, left!, { state: "waiting", seat: "orchestrator", since: NOW }, "access_policy");
-  expect(round()).toEqual(CLEAR);
-  must(ledger.releaseAccountWait({ account: left!, method: "subscription", seat: "orchestrator", now: NOW }));
-  lock(ledger, "first");
-  lock(ledger, "second");
-  expect(round()).toEqual([line("first", ["locked"]), line("second", ["locked"]), main(1)]);
+test("비밀로 보이는 이름은 별칭의 꼴에 맞아도 싣지 않고 hidden 한 줄로 합친다: 등록한 것도, 장부에만 남은 것도, 앞에 글자가 붙은 것도", () => {
+  const token = (letter: string) => `glpat-${letter.repeat(20)}`;
+  // 검사기는 sk- 뒤에 긴 소문자가 이어지는 정상 별칭도 비밀로 본다. 그 계정이 잠긴 것은 보여야 한다.
+  const team = "sk-claude-primary-01";
+  const { ledger, round } = world(registryOf([{ name: team }, { name: "second" }, { name: token("a"), enabled: false }, { name: `acct${token("b")}`, enabled: false }], [team, "second"]));
+  fails(ledger, `x${token("c")}`, { state: "waiting", seat: "diagnosis", since: NOW }, "access_policy", "diagnosis");
+  expect(round()).toEqual([line("hidden", ["refused_diagnosis"]), line("second"), main(0)]);
+  must(ledger.releaseAccountWait({ account: `x${token("c")}`, method: "subscription", seat: "diagnosis", now: NOW }));
+  expect(round()).toEqual([line("hidden"), line("second"), main(0)]);
+  lock(ledger, team);
+  expect(round()).toEqual([line("hidden", ["locked"]), line("second"), main(0)]);
+  limit(ledger, "second", NOW + 30 * MINUTE);
+  expect(round()).toEqual([line("hidden", ["locked"]), line("second"), main(1)]);
+});
+
+test("맨 앞 계정의 이름이 비밀로 보여도 넘어간 것은 hidden 줄에 보인다", () => {
+  const { ledger, round } = world(registryOf([{ name: "sk-claude-primary-01" }, { name: "second" }]));
+  limit(ledger, "sk-claude-primary-01", NOW + 30 * MINUTE);
+  expect(round()).toEqual([line("hidden", ["moved"]), line("second"), main(0)]);
 });
 
 test("장부를 읽지 못한 바퀴는 줄이 없고 장부는 고장이 아니다. 읽히면 다음 바퀴에 다시 낸다", () => {
