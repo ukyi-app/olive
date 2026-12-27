@@ -5,7 +5,6 @@ import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { readArchive } from "../../src/author/archive.ts";
 import { gitBlobSha, gitTreeSha } from "../../src/author/git-object.ts";
-import { attemptOf } from "../../src/reviewer/codex.ts";
 import { changeDigest, readPullRequest } from "../../src/reviewer/pull-request.ts";
 import { runRole, type Steps, STEPS } from "../../src/reviewer/run.ts";
 import { briefReader } from "../../src/supervisor/runtime/tools-adapter.ts";
@@ -13,7 +12,7 @@ import { pullReviewOutcome } from "../../src/supervisor/scheduler/pull-review-re
 import { createFileResultBackend } from "../../src/supervisor/scheduler/result-store-file.ts";
 import { file as tarFile, folder, gz, pax, TOP } from "../author/tar.ts";
 import { scratch } from "../executor/support.ts";
-import { fakeToken } from "../reviewer/codex-support.ts";
+import { TOKEN } from "../reviewer/claude-support.ts";
 import { answerOf, finding } from "../reviewer/role-support.ts";
 import { encode, file } from "../reviewer/support.ts";
 import { bodyInit, cleanUp, firstBoot, modelResults, proxy, running, sessionExecutor, supervisor, textOf, until, world } from "./session-world.ts";
@@ -97,11 +96,10 @@ test("PR의 저장소와 번호로 부탁하면 감독이 현관에 한 번 물�
     unpack: (bytes, commit) => readArchive(bytes, commit),
     review: async ({ material }) => {
       const digest = /^bundle_digest: (.*)$/m.exec(Buffer.from(material).toString("utf8"))![1]!;
-      const end = { kind: "finished", answer: encode(answerOf(digest, "changes_requested", [finding()])) } as const;
-      return { end, attempt: attemptOf(end), reviewer: { tool: "codex", version: "0.0.0", model: "model" } };
+      return { kind: "answered", answer: encode(answerOf(digest, "changes_requested", [finding()])) };
     },
   } as Steps;
-  const result = await runRole({ input: brief.bytes, bundleFile: "/absent/bundle", codexBin: "/absent/bin", stateDir: join(scratch(), "state"), auth: { method: "subscription", token: fakeToken() }, relayUrl: "http://203.0.113.7:8080", proxy: "http://127.0.0.1:1", signal: new AbortController().signal }, steps);
+  const result = await runRole({ input: brief.bytes, bundleFile: "/absent/bundle", claudeBin: "/absent/bin", stateDir: join(scratch(), "state"), auth: { method: "subscription", token: TOKEN }, relayUrl: "http://203.0.113.7:8080", proxy: "http://127.0.0.1:1", signal: new AbortController().signal }, steps);
   expect(pullReviewOutcome(result, request)).toEqual({ state: "reviewed", verdict: "changes_requested", severities: { P0: 0, P1: 1, P2: 0, P3: 0 }, omitted: { binary: 0, rules: 0 } });
 }, 120_000);
 

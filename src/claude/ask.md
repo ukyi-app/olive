@@ -11,17 +11,17 @@ const end = await askClaude({ claudeBin, stateDir, auth, relayUrl, model: { name
 // { kind: "answered", text } 또는 { kind: "stopped", reason, resetsAt }
 ```
 
-- **역할이 고르는 것은 `model`, `system`, `limits` 다.** 역할의 파일 하나(읽기는 `src/reader/claude.ts`)가 모델과 지시를 상수로 채운다. 부탁이나 남의 글에서 받지 않는다.
+- **역할이 고르는 것은 `model`, `system`, `limits` 다.** 역할의 파일 하나(읽기는 `src/reader/claude.ts`, 리뷰는 `src/reviewer/claude.ts`)가 모델과 지시를 상수로 채운다. 부탁이나 남의 글에서 받지 않는다.
 - **도구, 설정, 환경, 인자, API 키를 넘기는 칸은 없고, 더하지 않는다.** 구독이 아닌 방식이나 API 키 꼴의 값은 띄우기 전에 `auth_not_subscription` 으로 끝난다.
 - **남의 글은 `material` 에만 싣는다.** 표준 입력으로 간다. `system` 은 인자라 같은 기계의 프로세스 목록에 보인다.
 - **`material` 의 `@경로` 는 부르는 쪽이 이스케이프한다.** 하지 않으면 첨부를 막는 것은 환경 하나(`CLAUDE_CODE_DISABLE_ATTACHMENTS`)뿐이다. 그런 역할은 이스케이프하지 않은 자료로도 실측한다.
 - **`stateDir` 은 없는 폴더여야 하고 그 부모는 있어야 한다.** 아니면 `state_dir_failed` 다. 역할이 이미 만든 폴더가 있으면 그 아래의 새 이름을 넘긴다. 여기서 지우지 않는다.
 - **결과의 꼴은 부르는 쪽이 읽는다.** `text` 는 모델이 쓴 글 그대로이고 믿지 않는 글이다. Claude Code의 `--json-schema` 를 쓰지 않는다: 그것은 도구(`StructuredOutput`)로 답하게 해 도구가 없다는 확인과 맞지 않는다.
-- **답에 자격이 들었는지는 보지 않는다. 부르는 쪽이 내보내기 전에 본다.** 어느 단계의 어떤 까닭으로 끝낼지가 역할의 결과에 든다. 읽기는 검사기를 지난 결과에 자격 전체가 있으면 버린다. 조각은 보지 않는다.
+- **답에 자격이 들었는지는 보지 않는다. 부르는 쪽이 내보내기 전에 본다.** 어느 단계의 어떤 까닭으로 끝낼지가 역할의 결과에 든다. 읽기는 검사기를 지난 결과에 자격 전체가 있으면 버린다. 조각은 보지 않는다. 리뷰와 작성은 16자 조각까지 본다(`credential-echo.ts`).
 - **`rate_limit`, `billing`, `usage_credits` 면 다시 부르지 않는다.** `resetsAt` 은 앞의 둘에만 있을 수 있다.
 - **`/etc/claude-code` 를 이미지에 두지 않는다.** 빈 값이 아닌 관리 설정이 있으면 Claude Code가 내장 플러그인(`sec-default`)을 켜고, `mismatch_plugins` 로 멈춘다.
 
-까닭의 이름은 `ask.ts` 의 `NotStarted` 와 `StopReason`, `ask-stream.ts` 의 `Failure` 에 있다. 뜻은 [src/reader/role.md](../reader/role.md)의 `reader` 까닭 표와 같다. **이름을 더하면 읽기의 결과에도 그 이름이 생긴다:** 감독의 표(`src/supervisor/scheduler/reader-result.ts` 의 `FAILED_REASONS`)에 함께 더하고, 감독을 역할 이미지보다 먼저 올린다. 앞 판의 감독은 모르는 이름의 결과를 확인하지 못한 것으로 다룬다.
+까닭의 이름은 `ask.ts` 의 `NotStarted` 와 `StopReason`, `ask-stream.ts` 의 `Failure` 에 있다. 뜻은 [src/reader/role.md](../reader/role.md)의 `reader` 까닭 표와 같다. **이름을 더하면 읽기와 리뷰의 결과에도 그 이름이 생긴다:** 감독의 두 표(`src/supervisor/scheduler/reader-result.ts` 의 `FAILED_REASONS`, `src/reviewer/pull-reasons.ts`)에 함께 더하고, 감독을 역할 이미지보다 먼저 올린다. 앞 판의 감독은 모르는 이름의 결과를 확인하지 못한 것으로 다룬다.
 
 ## 도구가 없는 것
 
@@ -50,4 +50,4 @@ const end = await askClaude({ claudeBin, stateDir, auth, relayUrl, model: { name
 
 ## 판이나 인자를 바꾸면 다시 잰다
 
-시험의 Claude Code는 가짜다. `CLAUDE_VERSION`, 인자, 환경을 바꾸면 **부르는 역할마다** 실제 바이너리를 네트워크 없는 자리에서 가짜 API에 붙여 잰다. 읽기의 명령과 볼 것은 role.md의 "판이나 인자를 바꾸면 다시 잰다"에 있다. 읽기가 넘기는 값의 전부는 `test/reader/fixtures/claude-launch.json` 과 견준다.
+시험의 Claude Code는 가짜다. `CLAUDE_VERSION`, 인자, 환경을 바꾸면 **부르는 역할마다** 실제 바이너리를 네트워크 없는 자리에서 가짜 API에 붙여 잰다. 명령과 볼 것은 [읽기의 role.md](../reader/role.md)와 [리뷰의 role.md](../reviewer/role.md)의 "바꾸면 다시 잰다"에 있다. 읽기가 넘기는 값의 전부는 `test/reader/fixtures/claude-launch.json` 과 견준다.

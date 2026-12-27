@@ -2,20 +2,22 @@
 // 비밀이 보이면 리뷰어를 띄우지 않는다. 까닭의 표와 부르는 쪽이 갖출 것은 role.md에 있다.
 import { statfsSync } from "node:fs";
 import { mkdir, realpath, rmdir } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { type ArchiveFile, readArchive } from "../author/archive.ts";
 import { type Bundle, readBundle } from "../author/bundle.ts";
 import { COMMANDS, commandText } from "../author/commands.ts";
 import { fetchArchive } from "../author/fetch.ts";
 import { gitBlobSha, gitTreeSha, TreeError } from "../author/git-object.ts";
+import { AUTHOR_MODEL } from "../author/model.ts";
 import { targetOf } from "../author/request.ts";
 import { leftoverProcesses } from "../author/verify.ts";
+import { authProblem } from "../claude/ask.ts";
 import type { Result } from "../contract/v1/index.ts";
 import { readBundleFile } from "../executor/bundle-file.ts";
 import { rootWorkspace, TERMINATION_LOG } from "../executor/workspace.ts";
-import { REVIEW_LIMITS, type ReviewEnd, runReview } from "./codex.ts";
-import { credentialFrom } from "./codex-config.ts";
+import { runReview } from "./claude.ts";
 import { type Material, makeMaterial } from "./material.ts";
+import { isSameModel, REVIEWER } from "./model.ts";
 import { secretGoingOut } from "./outgoing.ts";
 import { type PullRequest, readPullRequest } from "./pull-request.ts";
 import { isPullEnding, type PullEnding, pullResultOf } from "./pull-result.ts";
@@ -31,8 +33,8 @@ export interface RoleOptions {
   // 표준 입력으로 받은 바이트.
   readonly input: Uint8Array;
   readonly bundleFile: string;
-  readonly codexBin: string;
-  // 이 실행이 새로 만들 폴더. 자격 파일이 잠깐 놓이므로 부모가 메모리 파일 시스템이어야 한다. 끝날 때 지운다.
+  readonly claudeBin: string;
+  // 이 실행이 새로 만들 폴더. 끝날 때 지운다. Claude Code가 제 설정 폴더에 무엇을 적는지는 이 프로그램이 정하지 못하고 강제로 끝나면 지우지도 못해, 부모가 메모리 파일 시스템이어야 한다.
   readonly stateDir: string;
   readonly auth: { readonly method: string; readonly token: string };
   readonly relayUrl: string;
@@ -42,6 +44,8 @@ export interface RoleOptions {
 
 // 단계마다의 실제 부품. 시험이 실패를 넣고 부른 횟수를 세는 자리다.
 export interface Steps {
+  // 작성 역할의 모델. 리뷰하는 모델과 같으면 시작하지 않는다.
+  readonly authorModel: () => string;
   readonly isMemory: (path: string) => boolean;
   readonly open: (path: string) => ReturnType<typeof readBundleFile>;
   readonly download: typeof fetchArchive;
@@ -54,6 +58,7 @@ export interface Steps {
 
 const TMPFS = 0x01021994;
 export const STEPS: Steps = {
+  authorModel: () => AUTHOR_MODEL,
   isMemory: (path) => statfsSync(path).type === TMPFS,
   open: (path) => readBundleFile(path),
   download: fetchArchive,
@@ -97,7 +102,7 @@ export async function runRole(options: RoleOptions, steps: Steps = STEPS): Promi
 }
 
 async function run(options: RoleOptions, steps: Steps): Promise<Ending | PullEnding> {
-  const request = requestOf(options);
+  const request = requestOf(options, steps);
   await makeState(options.stateDir, steps);
   let ending: Ending | PullEnding;
   try {
@@ -122,12 +127,12 @@ interface Request extends ReviewRequest {
   readonly verified: string;
 }
 
-function requestOf({ input, auth }: RoleOptions): Request | PullRequest {
+function requestOf({ input, auth }: RoleOptions, { authorModel }: Steps): Request | PullRequest {
   const pull = readPullRequest(input);
   const request = pull.ok ? pull : pull.reason === "kind_unknown" ? selfRequestOf(input) : stop("request", "request_invalid");
-  const credential = credentialFrom(auth, Date.now() + REVIEW_LIMITS.totalMs);
-  if (typeof credential === "string") return stop("request", credential);
-  return request;
+  if (isSameModel(REVIEWER.model, authorModel())) return stop("request", "same_model");
+  const problem = authProblem(auth);
+  return problem === null ? request : stop("request", problem);
 }
 
 function selfRequestOf(input: Uint8Array): Request {
@@ -174,8 +179,8 @@ async function cleanup(folder: string, { leftover, remove }: Steps): Promise<{ r
 
 async function reviewed(request: Request, options: RoleOptions, steps: Steps): Promise<Ending> {
   const material = await materialOf(request, options, steps);
-  const { attempt, reviewer } = await ask(material.bytes, options, steps);
-  const settled = settleReview(attempt, material, reviewer, Date.now());
+  const { answer, reviewer } = await ask(material.bytes, options, steps);
+  const settled = settleReview({ state: "finished", result: answer }, material, reviewer, Date.now());
   if (settled.state !== "receipt") return stop("review", settled.reason, { reviewer });
   const { receipt, bytes, review } = settled;
   return {
@@ -195,24 +200,10 @@ const pullReviewed = (request: PullRequest, options: RoleOptions, steps: Steps):
   });
 
 // 리뷰어를 한 번 부른다. 답이 없으면 멈춘다.
-async function ask(material: Uint8Array, { codexBin, stateDir, auth, relayUrl, signal }: RoleOptions, steps: Steps) {
-  const { end, attempt, reviewer } = await steps.review({ codexBin, material, stateDir, auth, relayUrl, limits: REVIEW_LIMITS, signal });
-  // attempt의 이름은 넷뿐이라 한도와 다른 실패를 가르지 못한다. 까닭은 end에서 읽는다.
-  return end.kind === "finished" ? { attempt, answer: end.answer, reviewer } : stop("reviewer", reasonOf(end), { reviewer });
-}
-
-function reasonOf(end: Exclude<ReviewEnd, { readonly kind: "finished" }>): string {
-  switch (end.kind) {
-    case "not_started":
-    case "failed":
-      return end.reason;
-    case "limited":
-      return end.cause;
-    case "login_failed":
-    case "timed_out":
-    case "cancelled":
-      return end.kind;
-  }
+async function ask(material: Uint8Array, { claudeBin, stateDir, auth, relayUrl, signal }: RoleOptions, steps: Steps) {
+  // 실행 틀은 없는 폴더만 받아 스스로 만든다. stateDir은 makeState가 이미 만들었다.
+  const end = await steps.review({ claudeBin, material, stateDir: join(stateDir, "claude"), auth, relayUrl, signal });
+  return end.kind === "answered" ? { answer: end.answer, reviewer: REVIEWER } : stop("reviewer", end.reason, { reviewer: REVIEWER });
 }
 
 // 원본과 묶음의 바이트를 이 함수 안에만 둔다: 리뷰어가 도는 동안 메모리에 남지 않는다.

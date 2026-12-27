@@ -2,7 +2,7 @@
 
 자체 리뷰와 같은 역할 프로그램이 부탁의 종류 `pull_review` 를 받으면 하는 일이다. 공개 저장소의 PR 하나를 **두 커밋의 차이로** 보고, 파일과 줄이 있는 지적을 결과로 낸다. 부르는 곳은 감독의 배정이다(`src/supervisor/runtime/pull-assign.md`, 기본 꺼짐). PR에 글을 쓰지 않고 GitHub 자격도 받지 않는다.
 
-실행 폴더, 정리, Codex 실행, 종료 코드는 자체 리뷰와 같다([role.md](role.md), [codex.md](codex.md)). 묶음 파일은 열지 않는다.
+실행 폴더, 정리, 모델과 상한, 종료 코드는 자체 리뷰와 같다([role.md](role.md)). 묶음 파일은 열지 않는다.
 
 ## 부탁 (`pull-request.ts`)
 
@@ -23,7 +23,7 @@
 
 | 단계 | 하는 일 | 까닭 |
 |---|---|---|
-| `request` | 부탁과 자격의 꼴을 본다 | `request_invalid` 와 자격의 까닭 |
+| `request` | 부탁, 두 역할의 모델, 자격의 꼴을 본다 | `request_invalid`, `same_model`, 자격의 까닭 |
 | `source` | 기준과 머리의 압축본을 차례로 받아 풀고 트리를 견준다 | `tree_mismatch`, `commit_mismatch`, `link`(심볼릭 링크), `empty_folder`(하위 모듈), 상한을 넘은 저장소는 `too_large`, `tar_too_large`, `too_many_names` 등 [source.md](../author/source.md)의 이름 |
 | `material` | 차이를 만든다 | `nothing_changed`, `material_too_large` |
 | `secrets` | 바뀐 글 파일의 새 내용과 새 이름에서 비밀을 본다 | `secret_in_file`, `secret_in_path`. 기준에 이미 있던 줄은 걸리지 않는다. 이메일 주소도 걸린다 |
@@ -39,7 +39,7 @@
 ```text
 stage: output
 reason: changes_requested
-reviewer: codex <판> <모델>
+reviewer: claude <판> <모델>
 change: <부탁의 저장소, 번호, 커밋, 트리를 묶은 SHA-256>
 verdict: changes_requested
 omitted: binary 0, rules 0
@@ -59,7 +59,7 @@ finding 2: {"cut":false,"detail":"...","from_line":null,"path":"README.md","seve
 
 - **묶음 없이 띄우는 길이 있어야 한다.** 계약 v1의 시작 지시는 `pr_review` 에 묶음을 요구하고(`src/contract/v1/instruction.ts` 의 `parseTaskStart`), 프로필의 `inputFile` 이 `bundle` 인 실행기는 묶음이 없는 시작 지시를 접수하지 않는다(`src/executor/worker.ts` 의 `refusesStart`).
 - **실행의 기한은 20분(`pull-limits.ts` 의 `PULL_LIMITS`)보다 길게 준다.** 압축본 둘이 2분씩, 리뷰가 15분까지 걸리고 시작과 보고의 여유가 더 든다.
-- **메모리는 자체 리뷰와 같은 768MiB 이상을 준다.** 압축본 둘이 상한에 가까울 때(각 31MB, 푼 크기 57MB) 역할 프로그램의 최고값은 341MiB였다. Codex의 몫은 [role.md](role.md)에 있다.
+- **메모리는 자체 리뷰와 같은 768MiB 이상을 준다.** 압축본 둘이 상한에 가까울 때(각 31MB, 푼 크기 57MB) 역할 프로그램의 최고값은 341MiB였다. Claude Code의 몫은 [role.md](role.md)에 있다.
 
 ## 확인하지 못하는 것
 

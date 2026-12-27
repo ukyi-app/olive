@@ -42,10 +42,8 @@ export function pullReviewOutcome(released: Result, request: PullRequest | null)
 function failureOf({ outcome, summary, items }: Result): PullReviewOutcome {
   const [stageText = "", reasonText = ""] = items.map(({ text }) => text);
   const stage = (Object.keys(PULL_FAILURES) as PullStage[]).find((name) => stageText === `stage: ${name}`);
-  const given = reasonText.startsWith("reason: ") ? reasonText.slice("reason: ".length) : "";
-  // 요금제의 이름은 떼고 준다.
-  const reason = given.split(":")[0]!;
+  const reason = reasonText.startsWith("reason: ") ? reasonText.slice("reason: ".length) : "";
   if (stage === undefined || outcome !== "failed" || !Object.hasOwn(PULL_FAILURES[stage], reason)) return UNVERIFIED;
-  const rebuilt = resultOf({ outcome, stage, reason: given });
+  const rebuilt = resultOf({ outcome, stage, reason });
   return rebuilt.summary === summary && rebuilt.items.every(({ text }, at) => text === items[at]?.text) ? { state: "failed", stage, reason } : UNVERIFIED;
 }
