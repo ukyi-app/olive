@@ -1,15 +1,11 @@
-import { CODEX_VERSION } from "../../src/reviewer/codex-config.ts";
 import { readText } from "../files.ts";
 
 const BUN_TEXT = `images/licenses/bun-${(await readText(".bun-version")).trim()}/LICENSE.md`;
-export const CODEX_TEXTS = ["LICENSE", "NOTICE"].map((name) => `images/licenses/codex-${CODEX_VERSION}/${name}`);
 
 // 이미지에 넣으려고 저장소에 둔 라이선스 글과 그 sha256. 공식 저장소의 그 판 태그에 있는 파일과 바이트까지 같다.
 // 경로에 지금 쓰는 판이 들어가므로, 판을 올리면 새 태그의 글을 받아 새 폴더에 두고 다시 재기 전까지 test/pins.test.ts가 실패한다.
 export const LICENSE_TEXTS: Readonly<Record<string, string>> = {
   [BUN_TEXT]: "362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd",
-  [CODEX_TEXTS[0]!]: "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
-  [CODEX_TEXTS[1]!]: "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915",
 };
 
 export const BUN_LICENSE_PATH = "/usr/share/doc/bun/LICENSE.md";

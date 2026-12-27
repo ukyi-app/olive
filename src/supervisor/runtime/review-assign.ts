@@ -75,7 +75,7 @@ export function reviewPort(ledger: Pick<Ledger, "listInputs" | "listRuns" | "slo
 }
 
 // 리뷰 부탁의 배정 전 사실과 볼 묶음의 지문. 저장한 부탁, 부탁의 키, 보관한 묶음이 서로 맞을 때만 앞 실행 밖의 칸을 채운다. 역할에 도구가 없어
-// (src/reviewer/codex.md) 저장소를 고치거나 코드를 돌릴 길이 없다: 도구를 하나라도 주면 TOOLLESS_CLEAR를 쓰지 않는다.
+// (src/claude/ask.md) 저장소를 고치거나 코드를 돌릴 길이 없다: 도구를 하나라도 주면 TOOLLESS_CLEAR를 쓰지 않는다.
 export function reviewFactSource(ledger: DiagnosisFactLedger & Pick<Ledger, "listInputs">, read: ReadBrief, now: () => number, originOf: AssignLoopPolicy["originOf"], artifacts: Artifacts): FactSource {
   return {
     facts: (item): PreAssignFacts => {
