@@ -1035,7 +1035,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 감독 관리 통로
 
-`homelab olive status --apply`가 감독 상태를 읽는 길이다(D-60). CLI가 감독 컨테이너에서 `bun src/main/admin.ts status`를 kubectl exec로 부르고, 관리 진입점은 감독 프로세스가 듣는 경로 유닉스 소켓에 붙어 요청 한 줄을 쓰고 답 한 줄을 받는다. 현관이 꺼져 있어도 본다. 같은 통로에 시험 클러스터 전용 명령 `test-job`(시험 작업 넣기, D-98·D-101)과 관리자 자리 풀기(`holds`와 쓰기 다섯, D-149 ④·D-156, 다섯째는 장부 판 10의 `waive-finalize`), 계정 명령 여섯(아래 "계정")이 있다(아래). 코드는 `src/supervisor/admin/`(말 `protocol.ts`, 상태 읽기 `status.ts`, 시험 작업 `test-job.ts`, 자리 풀기 `release.ts`, 계정 `accounts.ts`, 명령 디스패치 `commands.ts`, 듣기 `listener.ts`, 붙기 `client.ts`)다.
+`homelab olive status --apply`가 감독 상태를 읽는 길이다(D-60). CLI가 감독 컨테이너에서 `bun src/main/admin.ts status`를 kubectl exec로 부르고, 관리 진입점은 감독 프로세스가 듣는 경로 유닉스 소켓에 붙어 요청 한 줄을 쓰고 답 한 줄을 받는다. 현관이 꺼져 있어도 본다. 같은 통로에 시험 클러스터 전용 명령 `test-job`(시험 작업 넣기, D-98·D-101)과 관리자 자리 풀기(`holds`와 쓰기 다섯, D-149 ④·D-156, 다섯째는 장부 판 10의 `waive-finalize`), 실행 목록 읽기 `runs`(아래 "실행 목록"), 계정 명령 여섯(아래 "계정")이 있다(아래). 코드는 `src/supervisor/admin/`(말 `protocol.ts`, 상태 읽기 `status.ts`, 시험 작업 `test-job.ts`, 자리 풀기 `release.ts`, 실행 목록 `runs.ts`, 계정 `accounts.ts`, 명령 디스패치 `commands.ts`, 듣기 `listener.ts`, 붙기 `client.ts`)다.
 
 - **소켓:** `/tmp/olive-admin.sock`(코드 상수, 환경으로 받지 않는다). 감독이 기동을 마친 직후, 복원 전부터 듣고 권한을 `0600`으로 둔다. 감독과 exec로 들어온 진입점은 같은 컨테이너의 같은 uid다. 경로에 지난 프로세스의 소켓이 남아 있으면(emptyDir는 컨테이너 재시작에도 남는다) 지우고 듣는다. 소켓이 아닌 파일이면 지우지 않고 듣지 않는다. 듣지 못해도 감독은 계속 돈다: 기록에 `admin_listen_failed`가 남고 상태 조회는 "닿지 못함"(1)이 된다. 정상 끝 차례 뒤에는 소켓 파일이 사라진다.
 - **감독의 두 번째 듣기:** 감독의 듣기는 연결 서버의 TCP와 이 소켓 둘이다. 이 소켓은 실행기 쪽 듣기와 같은 규칙(unix 경로 하나, TCP·abstract 없음)을 지킨다(`test/entrypoints.test.ts`).
@@ -1043,12 +1043,12 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **현관 이상 신호:** 감독의 상태 답(관리 통로의 말)에는 상태 한 줄과 따로 `signals` 칸이 있다. 현관이 알린 사실 가운데 적용하지 않은 것의 건수다: `unknownTarget`(감독이 낸 적 없는 대상을 가리킨 병합·승인·게시 사실, D-214), `conflict`(이미 적용된 병합과 다른 병합 관측), `candidateMismatch`(낸 게시와 후보 digest가 다른 게시 사실). 같은 고장 표시 없는 장부 읽기(`peekStatus`)로 세고 상한에서 멈춘다. 사실 표를 지우지 않아 건수가 줄지 않으므로, 상한(1,000,000)에 닿은 수는 999,999에서 포화한 값으로 내고 상태는 알려진 값 그대로다(이 수는 상태 판정과 무관하다). 음수처럼 꼴이 틀린 수만 상태 전체가 모름(`out_of_range`)이다. 관리 진입점의 stdout 상태 한 줄(v1)에는 싣지 않는다: CLI가 칸을 정확히 대조하므로 싣으려면 판을 올리고 CLI와 함께 바꾼다. 경보 판정은 하지 않는다(O16).
 - **상태 조회는 감독 상태를 바꾸지 않는다:** 조립(`boot.ts`의 `const admin`)이 넘기는 것은 조립 상태(변수 읽기), 복원기의 `statusView`(장부 `peekStatus` 한 번), 공유 시계의 `peek`뿐이다. `peekStatus`는 다른 장부 읽기와 달리 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는다: 그 조회만 `ledger_unreadable`(1)이고 감독의 접수·끝 차례는 그대로다. 장부가 정말 고장이면 감독 자신의 다음 읽기·쓰기가 본다. `peek`는 `now()`가 낼 값을 읽되 공유 하한을 올리지 않아, 조회가 다음 박자의 시계 판정(`regressed`)을 바꾸지 않는다. 장부 쓰기·송신·끝낼 사유의 래치(`look()`)를 부르지 않고, 도구 처리기의 포트(`RunningSupervisor.tools`)를 쓰지 않는다(S42). 상태 읽기는 한 동기 구간이라 읽는 사이에 장부가 바뀌지 않는다. 개수는 줄을 객체로 펼치지 않고 1,000,000에서 멈춰 센다. 함정: 조건에 맞는 줄을 찾는 훑기는 실행 표 크기만큼 돈다(상태 칸에 색인이 없다). 끝난 실행 10만 줄에서 조회 1회 약 8ms, 100만 줄에서 약 91ms였다(메모리 DB, 11회 중앙값). 관리 조회는 사람이 부르는 드문 명령이라 이 비용을 받아들인다. 색인은 장부 판을 올리는 PR에서 더한다.
 - **이미 생긴 끝낼 사유:** 감독의 박자가 아직 붙잡지 않았어도 장부가 이미 고장으로 표시됐으면 조회는 `ledger_unreadable`(1)이고, 받아들인 접수 허가가 장부에서 사라졌거나 받아들이지 않은 허가가 열려 있으면 `alive:false`다. 래치(`look()`)는 부르지 않고 같은 읽기의 값만 견준다.
-- **명령:** 요청은 `{"command":"status"}` 한 줄, 시험 작업은 `{"command":"test-job","owner":…,"key":…,"role":…,"purpose":…,"sourceRef":…,"inputDigest":…}` 한 줄, 자리 풀기는 `{"command":"holds"}`이거나 쓰기 명령 이름과 그 칸(아래 "자리 풀기", 값은 모두 문자열) 한 줄이다. 계정은 `{"command":"accounts"}`이거나 명령 이름과 그 칸(`protocol.ts`의 `ACCOUNT_FIELDS`, 값은 모두 문자열) 한 줄이다. 새 명령은 `protocol.ts`의 `ADMIN_COMMANDS`와 `commands.ts`의 처리기 표에 함께 더한다.
+- **명령:** 요청은 `{"command":"status"}` 한 줄, 시험 작업은 `{"command":"test-job","owner":…,"key":…,"role":…,"purpose":…,"sourceRef":…,"inputDigest":…}` 한 줄, 자리 풀기는 `{"command":"holds"}`이거나 쓰기 명령 이름과 그 칸(아래 "자리 풀기", 값은 모두 문자열) 한 줄이다. 실행 목록은 `{"command":"runs"}` 한 줄이다. 계정은 `{"command":"accounts"}`이거나 명령 이름과 그 칸(`protocol.ts`의 `ACCOUNT_FIELDS`, 값은 모두 문자열) 한 줄이다. 새 명령은 `protocol.ts`의 `ADMIN_COMMANDS`와 `commands.ts`의 처리기 표에 함께 더한다.
 
 **시험 작업 넣기(`test-job`).** 본체 세션(O10) 없이 시험 클러스터에서 실제 연결 위의 "작업 한 바퀴"를 보려고 배정 대기 부탁 한 줄을 넣는다. `bun src/main/admin.ts test-job <owner> <key> <role> <purpose> <sourceRef> <inputDigest>`이고 성공하면 stdout에 `{"schema":"olive-test-job/v1","outcome":"created"|"existing","ref":"<부탁 참조>"}` 한 줄이다.
 
 - **켜기:** 감독 환경 `OLIVE_TEST_JOBS=on`일 때만 받는다. 꺼져 있으면 조립(`boot.ts`의 `const testJob`)이 쓰기 포트를 만들지 않고 처리기는 칸을 보지 않고 늘 `disabled`(1)다. 켜졌는지는 감독 기록 `admin_listening testJobs=…`에 남는다.
-- **효과는 장부 쓰기 하나:** 본체의 `start_worker`가 도구 어댑터로 적는 것과 같은 장부 연산 `recordToolRequest` 한 번이다(같은 표 `tool_requests`, 단계 `waiting_assignment`, 세션 칸은 고정 값 `admin-test-job`, 호출 ID·참조 후보는 감독의 CSPRNG, 기록 시각은 공유 시계의 `peek`). 조립은 그 쓰기 하나와 장부 읽기 둘(`listInputs`·`listWaitingToolRequests`, 아래 "배정될 수 있는가")만 담아 넘긴다. 설정이 끄는 것은 이 `recordToolRequest` 쓰기 하나다: 자리 풀기의 장부 쓰기 넷(`closeRunByOperator`·`abandonResult`·`releaseSlotHold`·`waiveFinalize`)은 설정과 무관하게 늘 켜져 있다(아래 "자리 풀기"). 관리 통로 폴더에서 장부 멤버를 꺼내는 곳은 `test-job.ts`(이 셋)와 `release.ts`(자리 풀기의 쓰기 넷과 고장을 표시하지 않는 읽기 둘)뿐이다(구조 분해·별칭으로 꺼내는 것도 센다, `test/supervisor/admin/static.test.ts`). 송신은 없다.
+- **효과는 장부 쓰기 하나:** 본체의 `start_worker`가 도구 어댑터로 적는 것과 같은 장부 연산 `recordToolRequest` 한 번이다(같은 표 `tool_requests`, 단계 `waiting_assignment`, 세션 칸은 고정 값 `admin-test-job`, 호출 ID·참조 후보는 감독의 CSPRNG, 기록 시각은 공유 시계의 `peek`). 조립은 그 쓰기 하나와 장부 읽기 둘(`listInputs`·`listWaitingToolRequests`, 아래 "배정될 수 있는가")만 담아 넘긴다. 설정이 끄는 것은 이 `recordToolRequest` 쓰기 하나다: 자리 풀기의 장부 쓰기 넷(`closeRunByOperator`·`abandonResult`·`releaseSlotHold`·`waiveFinalize`)은 설정과 무관하게 늘 켜져 있다(아래 "자리 풀기"). 관리 통로 폴더에서 장부 멤버를 꺼내는 곳은 `test-job.ts`(이 셋)와 `release.ts`(자리 풀기의 쓰기 넷과 고장을 표시하지 않는 읽기 둘), `runs.ts`(고장을 표시하지 않는 읽기 하나), `accounts.ts`(아래 "계정")뿐이다(구조 분해·별칭으로 꺼내는 것도 센다, `test/supervisor/admin/static.test.ts`). 송신은 없다.
 - **도구 경로와의 관계:** 도구 처리기(`scheduler/tools.ts`)와 그 포트(`RunningSupervisor.tools`)를 거치지 않는다. 그래서 처리기가 장부 전에 보는 세션(`liveSession`)·입력 고정(`inputPinned`)·정책(`judge`)은 보지 않는다. 장부의 검사는 그대로 지난다: **소유자(`owner`)는 장부가 이미 접수한 입력(`inputs`의 요청 ID)이어야 한다**(외래 키. 아니면 `invariant_violation`(1)이고 아무것도 적히지 않는다). 이 명령은 소유자 입력을 만들지 않는다. 같은 트랜잭션에서 정지·접수 허가를 다시 본다(쓰기 모드 `start`).
 - **배정될 수 있는가:** 소유자 입력이 취소·만료된 부탁은 배정이 늘 거절하고(`input_cancelled`·`input_expired`) 지우는 관리 명령이 없다. 그래서 쓰기 전에 장부 읽기 `listInputs`로 소유자 입력을 보고, 취소됐거나 만료(공유 시계 `peek`가 만료 시각 정각 이후)면 `owner_inactive`(1)이고 아무것도 적지 않는다. 장부에 없는 소유자는 여기서 거절하지 않고 위의 외래 키가 막는다. 대기 한도는 **배정될 수 있는 대기만** 센다: 상태의 `queued`가 한도에 닿았을 때만 `listWaitingToolRequests`를 읽어 소유자 입력이 취소·만료된 대기 부탁을 뺀다. 그런 막힌 줄은 그대로 남는다(정리는 관리자 닫기, 뒤 조각). **함정:** 이 두 읽기는 `peekStatus`와 달리 실패하면 장부를 고장으로 표시하고 접수 허가를 버린다(쓰기의 실패와 같다). 그래서 켜진 감독에서만 있다.
 - **배정이 보는 출처:** 시험 작업은 출처를 따로 두지 않는다. 배정 박자는 소유자 입력의 `source`를 정책의 `originOf`로 나누고, 나누지 못한 입력의 일은 보류한다. 운영 값의 배정 정책은 요청 한도가 0이고 실행 계획·배정 전 사실이 비어 있어 배정하지 않는다. 시험 값(이 명령이 켜진 값)에서는 시험 배정 값(위)이 채우고, 배정 전 사실 다섯은 고정 T1 부탁(위 "시험 배정 값")만 지나며 그 밖의 부탁은 앞 실행 사실이 `true`면 `refused`/`prior_run_end_unconfirmed`, `false`면 다섯 이름, 실행·점유 읽기 실패면 여섯 이름의 `evidence_missing`으로 보류된다(고정 계정은 `OLIVE_ACCOUNT_NAME`이 없거나 빈 값일 때만 비어 있다. `originOf`는 대역 출처만 `admin`이고 대역이 없으면 늘 없음). 대역 없음(기본)에서는 현관이 없어 복원 5단계를 마치지 못하므로 이 명령은 `restore_not_done`(3)이다. 시험 현관 대역(위)이 켜지면 5단계 뒤 대역의 소유자 입력으로 부탁 한 줄이 적힌다.
@@ -1085,6 +1085,25 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **다음 행동(`next`, 앞 상태로 정한다):** `close_unconfirmed`는 작업자 `unknown_running`·`stopping`(종료 확인 없음), `abandon_result`는 작업자 `checking`(미반영 결과 보고가 있으면 장부가 `report_pending`, 사유 없는 취소만 있으면 `outcome_unknown`으로 거절한다. `report_pending`이면 결과 검사 박자가 그 보고를 판정하기를 기다린다. `outcome_unknown`이면 결과를 기다리거나(보고가 오면 결과 검사가 판정한다), D-158의 전제(그 실행기 저장소를 비우고 작업자 파드를 새로 띄움)를 확인한 뒤 저장소 비움 닫기로 간다. 저장소를 비우면 그 실행기의 다른 기록도 잃는다), `wait_cleanup`은 `ready_result`·`cleanup_pending`·지금 정지 세대의 확정 지시가 이미 적힌 `failed_stopped`(실행기가 그 확정의 정리 영수증을 낼 수 있다. 수명 박자도 `already_recorded`를 확정 outcome·실패 시각보다 먼저 본다. `finalizeSent`는 세대를 가리지 않으므로 이 판단에 쓰지 않는다)·확정할 수 있는 `failed_stopped`(실패 시각이 있고 수명 박자와 같은 식(`failedOutcome`)으로 확정 outcome을 정할 수 있음. 확정·정리 영수증을 기다린다. 실행기가 영영 돌아오지 않으면 저장소를 비운 뒤 `close-store-reset`, `cleanup_pending`은 그 목록 밖), `close_store_reset`은 지금 정지 세대의 확정 지시가 없고 실패 시각은 있으나 확정 outcome을 장부 사실로 정할 수 없는 `failed_stopped`(사유 없는 취소 지시가 있거나 종료 exit를 모름. 수명 박자가 `finalize_withheld`/`outcome_unknown`으로 확정을 보류해 기다려도 자리가 풀리지 않는다. D-158의 전제를 확인한 뒤 `close-store-reset`), `none`은 `preparing`·`running`(진행 중), 지금 정지 세대의 확정 지시가 없고 실패 시각이 없는 `failed_stopped`(판 8 전에 실패한 줄, 장부 초기화, D-162), 세션 줄이다.
 - **기록:** 쓰기 요청마다 감독 로그 `admin_release` 한 줄(`command`, `runId`(칸 검사를 지난 요청만), `result`(`closed`·`abandoned`·`hold_released`·`waived`·`refused`·`unknown`), `reason`(통로의 사유, 장부가 거절했으면 장부의 거절 이름), `slotFree`)이다. 파드 이름은 옮기지 않는다: 운영 장부의 근거 줄에만 남는다. `holds`는 기록하지 않는다.
 - **함정:** `holds`와 쓰기 뒤의 자리 읽기는 `peekStatus`처럼 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는 `peekHolds`다. 관리 통로는 늘 켜져 있어, 사람이 부른 조회의 일시 오류가 접수를 닫고 감독을 끝내면 안 된다. 장부가 이미 고장으로 표시됐으면 `holds`는 `ledger_unreadable`이고, 쓰기도 장부를 부르기 전의 상태 읽기에서 `ledger_unreadable`(1, 적힌 것 없음)이다. 쓰기 트랜잭션에서 고장을 처음 만나면 장부가 `ledger_unwritable`로 거절하고(`ledger_refused:ledger_unwritable`, 적힌 것 없음), 장부가 고장으로 표시되므로 그 뒤의 요청은 앞의 `ledger_unreadable`이다.
+
+**실행 목록(`runs`).** 도는 실행, 대기 실행, 최근에 끝난 실행과 그 까닭을 한 번에 보는 읽기다. `holds`는 자리를 쥔 실행만 내므로 시작 전 실행과 끝난 실행은 이것으로 본다. 인자가 없고, 설정 없이 늘 받는다.
+
+- **한 줄:** `{"schema":"olive-runs/v1","runs":[…],"truncated":…}`. 줄마다 칸은 여섯이다: `runId`, `role`(`session`이나 계약의 역할 이름), `executorId`, `state`(장부의 실행 상태), `changedAt`(그 상태가 된 장부 시각, Unix epoch 밀리초), `reason`(끝난 까닭, 끝나지 않았으면 `null`). **이름·단계·시각만 싣는다:** 질문, 결과, 오류의 글과 입력 ID, 계정, 경로, digest를 담는 칸을 더하지 않는다.
+- **차례:** 자리를 쥔 것, 대기(`queued`), 끝난 것(`finalized`·`not_started`)이고 각각 새 것부터다. 끝난 것은 늦게 끝난 열(`RUNS_LIMITS.ended`)까지만 싣는다.
+- **끝난 까닭(`reason`):**
+
+  | 이름 | 뜻 |
+  |---|---|
+  | `completed` | 결과의 digest가 적힌 채 확정됐다 |
+  | `cancelled` | 수명 박자의 확정 판정(`failedOutcome`)이 취소다. 시작 전에 닫힌 실행은 닫힌 때까지 그 입력이 취소돼 있었을 때다 |
+  | `deadline` | 같은 판정이 실패이고 종료 영수증이 기한이라고 적었다 |
+  | `failed` | 같은 판정이 실패다. 관리자가 닫은 실행(`not_started`)도 이것이다 |
+  | `unknown` | 장부의 사실로 위 넷 가운데 하나로 정하지 못한다 |
+
+- **`not_started`의 `unknown`은 시작하지 않았다는 뜻이고 까닭만 모른다:** 대기 실행을 닫을 때 장부는 까닭을 적지 않는다. 본체의 취소, 바뀐 정책, 쓸 수 없는 질문으로 닫힌 실행이 모두 이것이다. 실행기가 받은 적 없어 닫힌 실행(D-90)도 같다. 세션은 늘 `unknown`이다: 결과도 확정도 없다.
+- **배정 전 부탁은 나오지 않는다:** 부탁은 배정될 때 실행 줄이 되므로 그 전에는 실행 ID도 실행기도 없다. `status`의 `queued`가 이 목록의 `queued` 줄 수보다 크면 그 차이가 배정 전 부탁이다(`truncated`가 `false`일 때. 두 답은 따로 읽으므로 그 사이에 배정된 것만큼 어긋날 수 있다).
+- **잘림(`truncated`):** 답 한 줄이 4,096바이트를 넘으면 뒤의 줄부터 뺀다. 끝난 것의 오래된 것, 대기의 오래된 것 차례로 빠지고 도는 것이 끝까지 남는다. 끝나지 않은 실행을 장부에서 64줄(`RUNS_LIMITS.open`)까지만 읽고 멈춘 것도 `true`다. 끝난 것이 열을 넘어 싣지 않은 것은 잘림이 아니다.
+- **감독의 상태를 바꾸지 않는다:** 장부 읽기는 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는 `peekRuns` 하나이고, 기록을 남기지 않는다. 함정: 끝난 줄을 고르는 훑기는 실행 표 크기만큼 돈다(`status`의 개수와 같다).
 
 **계정.** 관리자가 구독 계정과 API 키의 상태를 보고, 역할 하나가 잠시 쓸 계정을 고르고, 잠금과 거절을 푸는 길이다. 읽기 둘과 장부 쓰기마다 명령 하나다. 고르기는 장부에 적기만 하고 도는 실행을 바꾸지 않는다. **답의 `switching`이 `false`면 고른 것이 실제 실행에 쓰이지 않는다**(배정과 본체는 `OLIVE_ACCOUNT_NAME`의 고정 계정으로 돈다).
 | 명령과 인자 | 하는 일 | 성공의 `outcome` |
@@ -1128,13 +1147,16 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | 1 | 자리 풀기를 통로가 거절했다. 적힌 것 없음 | `malformed`(칸 수·꼴, 파드 이름 규칙), `not_alive`(끝 차례·끝낼 사유·문 닫힘), `late`, `pod_started_later`(파드 시각이 감독 시계보다 늦음), `state_changed`(두 닫기: 지금 상태가 `fromState`와 다름, `holds`를 다시 읽는다), `disabled`(포트 없음: 조립 밖의 시험에서만) |
 | 1 | 자리 풀기: 쓰기를 부르기 전에 멈췄다(적힌 것 없음) | `ledger_unreadable`(`holds`·상태 읽기), `stop_unrecorded`, `clock_unavailable`, `out_of_range`, `read_threw` |
 | 1 | 자리 풀기: 쓰기를 불렀지만 답이 넘긴 값과 맞지 않거나 던졌다. 진입점이 쓰기 요청을 다 보낸 뒤 답 한 줄을 받지 못했거나 받은 답이 요청과 맞지 않는다. **적혔는지 모른다** | `write_unknown`, `write_unknown:<closed·too_long·malformed·timeout·clock·mismatched>` |
+| 0 | 실행 목록: `runs` 한 줄을 stdout에 | 없음 |
+| 3 | 실행 목록: 복원 5단계 전. 장부를 읽지 않는다 | `restore_not_done` |
+| 1 | 실행 목록을 읽지 못했거나 거절했다 | `ledger_unreadable`, `out_of_range`(정한 이름 밖의 역할), `read_threw`, `malformed`, `disabled`(포트 없음: 조립 밖의 시험에서만) |
 | 0 | 계정: 읽기는 `olive-accounts/v1` 한 줄, 쓰기는 `olive-account-action/v1` 한 줄을 stdout에. 할 일이 없었던 `nothing_to_*`도 0이다 | 없음 |
 | 3 | 계정: 복원 5단계 전. 장부를 부르지 않는다 | `restore_not_done` |
 | 1 | 계정을 통로가 거절했다. 적힌 것 없음 | `malformed`, `account_unknown`, `account_not_registered`, `account_disabled`, `method_not_allowed`, `credits_disabled`, `not_in_order`, `method_locked`, `account_waiting`, `clock_behind`, `duration_out_of_range`, `unlock_subscription_only`(뜻은 `protocol.ts`의 `REFUSED_REASONS`), `not_alive`, `late`, `disabled`(포트 없음) |
 | 1 | 계정을 장부가 거절했다. 적힌 것 없음 | `ledger_refused:<장부의 거절 이름>` |
 | 1 | 계정: 쓰기를 부르기 전에 멈췄다(적힌 것 없음) | `ledger_unreadable`, `stop_unrecorded`, `clock_unavailable`, `out_of_range`, `read_threw` |
 | 1 | 계정: 쓰기의 답을 믿을 수 없다. **적혔는지 모른다.** `accounts`로 다시 읽는다 | `write_unknown`, `write_unknown:<closed·too_long·malformed·timeout·clock·mismatched>` |
-| 64 | 인자가 `status`·`holds`·`accounts` 하나이거나, `test-job`과 값 여섯, 자리 풀기 쓰기나 계정 명령과 그 칸 수의 값(빈 값 없음, 요청 한 줄 1,024바이트 이하)이 아니다 | 사용법 |
+| 64 | 인자가 `status`·`holds`·`runs`·`accounts` 하나이거나, `test-job`과 값 여섯, 자리 풀기 쓰기나 계정 명령과 그 칸 수의 값(빈 값 없음, 요청 한 줄 1,024바이트 이하)이 아니다 | 사용법 |
 
 **기한과 상한.** 기한은 기다림을 시작하기 전에 정하고, 받는 순간의 단조 시각으로 판정한다(정각 이후면 타이머가 아직 불리지 않았어도 만료). 시각을 읽지 못하면 기한이 지난 것으로 본다.
 
@@ -1148,6 +1170,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | 동시 관리 연결 | 4 | | 연결을 받는 순간 | `busy`를 답하고 닫음(1) |
 | 시험 작업·자리 풀기·계정: 쓰기 | 요청 받기 기한(`serverWaitMs`, 2초) | 연결을 받은 순간 | 쓰기 바로 앞(문 다음) | `late`(1), 적지 않음 |
 | 자리 풀기: `holds` | 장부에서 64줄(`RELEASE_LIMITS.holdsReadCap`), 답 한 줄 4,096바이트 | | 읽기·답을 만들 때 | 뒤의 줄을 빼고 `truncated: true` |
+| 실행 목록: `runs` | 끝나지 않은 실행 64줄(`RUNS_LIMITS.open`), 끝난 실행 10줄(`RUNS_LIMITS.ended`), 답 한 줄 4,096바이트 | | 읽기·답을 만들 때 | 오래된 줄을 빼고 `truncated: true`(끝난 실행의 10줄은 잘림으로 세지 않음) |
 | 시험 작업: 대기 | 1(`TEST_JOB_LIMITS.maxQueued`). 배정될 수 있는 대기(상태 한 줄의 `queued`: 배정 전 부탁 + 자리를 받기 전 실행, 출처 가리지 않음. 여기서 소유자 입력이 취소·만료된 대기 부탁을 뺀 수)가 이 수 이상이면 받지 않는다. 작업 자리는 통틀어 하나다 | | 상태 읽기, 한도에 닿으면 `listWaitingToolRequests` | `limit`(1) |
 
 **뒤 조각이 지켜야 할 것.**
@@ -1156,6 +1179,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **homelab CLI:** 지금 CLI는 0이 아닌 코드를 모두 "감독 관리 진입점이 실패했다(exit N)"로 낸다. 3을 "복원 전이라 상태 모름"으로, 1을 "감독에 닿지 못함·읽지 못함"으로 보이는 일은 CLI 쪽 작업이다. stdout은 0일 때만 읽는다.
 - **차트 짝(homelab), 시험 작업:** `OLIVE_TEST_JOBS`는 시험 클러스터의 값에서만 `on`으로 둔다. **운영 값에서 `on`이면 CI가 거절한다**(차트 쪽 확인은 그 PR의 일이다. 이 저장소의 기본은 꺼짐이고, `on`·`off` 밖의 값은 감독이 91로 뜨지 않는다). 소유자 입력은 현관(O08)이나 시험 현관 대역이 장부에 접수한 것만 쓴다: 이 명령이 입력을 만들지 않으므로 현관도 대역도 없는 클러스터에서는 한 바퀴를 볼 수 없다. `OLIVE_TEST_FRONTDOOR`도 같은 규칙이다: 시험 값에서만 `on`, 운영 값에서 `on`이면 CI가 거절한다. 감독은 그 `on`을 `OLIVE_ENVIRONMENT`가 `vm`일 때만 받으므로(D-125), 차트 쪽은 VM 값의 `registry.environment`를 `vm`으로 두고, CI가 대역 켜짐과 그 이름을 함께 대조한다(둘 다 뒤 homelab PR의 일). `OLIVE_TEST_REPLY`(위 "시험 고정 답")도 VM 값에서만 `on`이고, 운영 값에서 켠 것을 거절하는 CI는 homelab의 일이다. 감독은 그 `on`을 `vm` + 실제 현관 + 대역 꺼짐에서만 받는다.
 - **homelab CLI, 시험 작업:** `homelab olive`의 시험 작업 명령은 `bun src/main/admin.ts test-job …`을 같은 exec로 부르고 0일 때만 stdout의 `olive-test-job/v1` 한 줄을 읽는다. `write_unknown`·`timeout`이면 같은 키로 다시 부르기 전에 `status`의 `queued`를 본다(위 "같은 키로 다시 부르기").
+- **homelab CLI, 실행 목록:** 0일 때만 stdout의 `olive-runs/v1` 한 줄을 읽고 모르는 판은 해석하지 않는다. 이 명령을 모르는 옛 감독 이미지의 진입점은 사용법 오류(64)로 끝나므로, 64면 `status`와 `holds`만으로 보인다. 목록에서 빠진 실행을 완료로 적지 않는다: 열보다 오래전에 끝났거나 잘렸을 수 있다.
 - **homelab CLI, 자리 풀기(`homelab olive release`, D-160):** `holds`를 읽어 실행마다 다음 행동과 절차를 보이고, 쓰기 전에 `holds`를 다시 읽어 맞는 명령 하나만 부른다. 0일 때만 stdout의 `olive-holds/v2`·`olive-release/v1` 한 줄을 읽고 모르는 판은 해석하지 않는다. 결과 포기(`abandon_result`)를 안내할 때 `checkingSince`부터 지금까지를 기다린 시간으로 보인다. 1이면 stderr의 `ledger_refused:<이름>`으로 장부의 거절 이름을 그대로 보인다(`pod_started_too_early`는 파드를 한 번 더 바꾸고, `start_may_launch`는 `closableAt`과 지시 이력으로 "기다린 뒤 파드 교체"와 "기다려도 안 됨"을 가른다, ledger.md "관리자 닫기를 부르는 쪽". 확정 멈춤(장부 판 10)의 거절 `reference_mismatch`(넘긴 실행기가 그 실행의 지정 실행기가 아님)·`not_operator_closed`·`waiver_exists`(이 실행에 멈춤 근거가 이미 있음, 이번 요청의 근거라는 뜻은 아님)·`finalize_not_due`의 다음 행동은 ledger.md "판 10의 확정 멈춤을 부르는 쪽"). 확정 멈춤의 `executorId`는 그 실행을 닫을 때 holds에서 본 그 실행의 `executorId`를 넘긴다. **배포 차례는 CLI가 먼저다:** `waive-finalize`와 장부 판 10의 새 거절 이름 셋·`waived`를 읽는 CLI를 판 10 이미지(digest)보다 먼저 배포한다(CLI는 목록 밖 거절 이름이 붙은 답을 해석하지 않는다. 판 9 이미지의 관리 진입점은 이 명령을 사용법 오류(64)로 거절한다). `released`와 `slotFree`를 두 줄로 따로 보이고, 실행기 쪽 출구가 들어가기 전에는 "감독 쪽 자리가 풀려도 실행기가 새 시작을 거절할 수 있다"를 함께 보인다. 파드 이름과 뜬 시각은 쿠버네티스에서 새 파드의 것을 읽어 넘기고 지어내지 않는다(D-97). 결과 포기의 사유는 사람이 고르고, 종료 영수증 ID는 `holds`의 값을 그대로 넘긴다. `write_unknown`·`timeout`이면 다시 쓰기 전에 `holds`를 읽는다. 확정 멈춤만은 `holds`로 확인할 수 없어 같은 근거로 다시 요청하고, `waived`·`waiver_exists`면 멈춘 것으로, `finalize_not_due`면 근거 줄 없이 멈출 것이 없는 것으로 보인다(위 "장부의 거절").
 
 ### 장부 사본 작업

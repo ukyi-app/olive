@@ -149,6 +149,35 @@ export interface HoldsPeek {
   readonly workerSlotFree: boolean;
 }
 
+// 관리 통로의 runs 읽기(Ledger.peekRuns)가 내는 실행 줄 하나. 끝난 까닭은 여기서 정하지 않고 판정할 사실만 싣는다. 입력 ID, 중복 키, 계정,
+// 저장 참조처럼 부탁이나 사람을 가리키는 칸은 싣지 않는다.
+export interface RunPeek {
+  readonly runId: string;
+  readonly kind: RunKind;
+  readonly role: string | null;
+  readonly executorId: string;
+  readonly state: LedgerRunState;
+  // runs.updated_at. 상태를 옮긴 쓰기가 적은 시각이다. 함정: 예산 기록(recordBudget)도 이 칸을 바꾼다.
+  readonly changedAt: number;
+  // 아래 넷은 끝난 줄(finalized·not_started)에서만 참이거나 값이 있다.
+  // 확정된 결과의 digest가 있는 finalized 작업자 줄인가.
+  readonly hasResult: boolean;
+  // 관리자가 실패로 닫은 not_started 줄인가.
+  readonly closedByOperator: boolean;
+  // 시작하지 않고 대기에서 닫힌 줄이고, 닫힌 때까지 그 입력이 취소돼 있었는가. 대기에서 닫을 때 장부는 까닭을 적지 않으므로(#recordStop)
+  // 그 밖의 까닭(정책이 바뀜, 본체의 취소 등)으로 닫힌 줄은 거짓이다.
+  readonly cancelledInQueue: boolean;
+  // 결과 없이 finalized가 된 작업자 줄의 outcome 재료(failedStop과 같은 읽기).
+  readonly outcomeFacts: Pick<FailedStop, "requestedCancel" | "exit"> | null;
+}
+
+// open은 자리를 쥔 줄, 대기 줄의 차례이고 각각 새 순번부터다. ended는 끝난 때가 늦은 것부터다. more: open이 상한에서 멈췄다.
+export interface RunsPeek {
+  readonly open: readonly RunPeek[];
+  readonly ended: readonly RunPeek[];
+  readonly more: boolean;
+}
+
 export const REFUSALS = [
   "ledger_unwritable",
   "intake_closed",
@@ -2766,6 +2795,39 @@ export class Ledger {
     }
   }
 
+  // 감독 관리 통로의 runs 읽기 하나(README "감독 관리 통로"): 끝나지 않은 실행을 open개까지, 끝난 실행을 ended개까지. peekHolds와 같이 실패해도
+  // 장부를 고장으로 표시하지 않고 허가를 버리지 않는다. 함정: 끝난 줄을 고르는 훑기는 실행 표 크기만큼 돈다(peekStatus의 개수와 같다).
+  peekRuns(limits: { open: number; ended: number }): Read<RunsPeek> {
+    for (const cap of [limits.open, limits.ended]) if (!Number.isSafeInteger(cap) || cap < 1) throw new LedgerInputError("limits: 1 이상의 안전 정수여야 한다");
+    return this.#peek(() => {
+      const terminal = TERMINAL.map(() => "?").join(", ");
+      const open = this.#db.query(`SELECT * FROM runs WHERE state NOT IN (${terminal}) ORDER BY state = 'queued', queue_seq DESC LIMIT ?`).all(...TERMINAL, limits.open + 1) as RunRow[];
+      const ended = this.#db.query(`SELECT * FROM runs WHERE state IN (${terminal}) ORDER BY updated_at DESC, queue_seq DESC LIMIT ?`).all(...TERMINAL, limits.ended) as RunRow[];
+      return { open: open.slice(0, limits.open).map((row) => this.#runPeek(row)), ended: ended.map((row) => this.#runPeek(row)), more: open.length > limits.open };
+    });
+  }
+
+  #runPeek(row: RunRow): RunPeek {
+    const finalized = row.kind === "worker" && row.state === "finalized";
+    const facts = finalized && row.result_digest === null ? this.#outcomeFacts(row) : null;
+    const neverStarted = row.state === "not_started" && !this.#closedAfterStart(row);
+    return {
+      runId: row.run_id,
+      kind: row.kind,
+      role: row.role,
+      executorId: row.executor_id,
+      state: row.state,
+      changedAt: safe(row.updated_at, "runs.updated_at"),
+      hasResult: finalized && row.result_digest !== null,
+      closedByOperator: row.state === "not_started" && this.#operatorClosed(row.run_id),
+      cancelledInQueue:
+        neverStarted &&
+        row.input_request_id !== null &&
+        this.#db.query("SELECT 1 AS x FROM inputs WHERE request_id = ? AND cancelled_at <= ?").get(row.input_request_id, row.updated_at) !== null,
+      outcomeFacts: facts === null ? null : { requestedCancel: facts.requestedCancel, exit: facts.exit },
+    };
+  }
+
   // 작업자 자리를 쥔 실행과 점유 관측 가운데 가장 오래된 것의 시작 시각. 자리가 비어 있으면 null이다. 감독의 상태 줄(runtime/worker-watch.ts)이
   // 읽는 관측이라, 실패해도 장부를 고장으로 표시하지 않고 허가를 버리지 않는다.
   // 시작은 그 실행의 첫 task_start다. 갱신(run_renew)은 세지 않고, 지시 줄은 고칠 수 없으므로 감독이 다시 떠도 같은 값이다. 점유 관측의
@@ -5021,12 +5083,18 @@ export class Ledger {
   // failedStop과 peekHolds가 같은 식으로 읽는 확정 재료. failed_stopped 작업자 줄이 아니면 null이다. 장부를 바꾸지 않는다.
   #failedFacts(row: RunRow): FailedStop | null {
     if (row.kind !== "worker" || row.state !== "failed_stopped" || row.stop_receipt_id === null) return null;
+    const facts = this.#outcomeFacts(row);
+    return { runId: row.run_id, ...facts };
+  }
+
+  // 결과 없이 끝난 작업자 줄의 outcome 재료. 확정 전(#failedFacts)과 확정 뒤(peekRuns)가 같은 식으로 읽는다. 장부를 바꾸지 않는다.
+  #outcomeFacts(row: RunRow): Omit<FailedStop, "runId"> {
     const reasons = (
       this.#db.query(`SELECT ${this.#rebuildColumns ? "reason" : "NULL AS reason"} FROM instructions WHERE run_id = ? AND action = 'task_cancel'`).all(row.run_id) as { reason: string | null }[]
     ).map((cancel) => cancel.reason);
     const requestedCancel = reasons.includes("requested") ? true : reasons.includes(null) ? null : false;
     const { stoppedAt, exit } = stopFacts(row);
-    return { runId: row.run_id, stoppedAt, requestedCancel, exit };
+    return { stoppedAt, requestedCancel, exit };
   }
 
   // 결과 밖의 보고(세션 깨짐, 훅 사건)를 반영했다고 적는다. 결과 보고는 markResult의 reportId로 적는다.
