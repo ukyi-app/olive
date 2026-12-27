@@ -111,11 +111,15 @@ export function createTestReply(deps: TestReplyDeps): TestReply {
 
   // 실행 직전의 재확인. 같은 현관이 queued로 확정한 입력이 지금 장부 시각으로 열려 있고(취소·잊음·만료 없음) 두 세대가 표식 그대로인가.
   // 읽지 못한 것(장부·시계·세대 모름)은 닫힘으로 확정하지 않는다(unknown, 다음 바퀴에 다시 본다).
+  // 함정: 표식을 다시 읽어 아직 있는지 본다. 앞 표식의 답을 기다리는 사이 그 말에 고정 안내(blocked-notice.ts)가 등록될 수 있다.
   function eligible(mark: FrontDoorTestReplyMark): "ok" | "input_closed" | "generation_changed" | "unknown" {
     try {
       const input = deps.ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId: mark.inputJobId });
       if (!input.known) return "unknown";
       if (input.value === null) return "input_closed";
+      const marks = deps.ledger.frontDoorTestReplyMarks({ sender: FRONT_DOOR });
+      if (!marks.known) return "unknown";
+      if (!marks.value.some((open) => open.inputJobId === mark.inputJobId)) return "input_closed";
       const stop = deps.gate.stopGeneration();
       const epoch = deps.ledger.runEpoch();
       if (!Number.isSafeInteger(stop) || !epoch.known) return "unknown";

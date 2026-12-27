@@ -26,7 +26,7 @@
 import { createHash } from "node:crypto";
 import { digestOf } from "../../contract/v1/index.ts";
 import { REPLY_PURPOSES } from "../../contract/v2/index.ts";
-import { type FrontDoorReplyCandidate, type FrontDoorSelfCandidateInput, isNoticeKey, type Ledger, REPLY_PRODUCER_KINDS, type ReplyProducerKind } from "../../ledger/index.ts";
+import { type FrontDoorReplyCandidate, type FrontDoorSelfCandidateInput, isNoticeKey, type Ledger, REPLY_PRODUCER_KINDS, type ReplyProducerKind, type ReplyReads } from "../../ledger/index.ts";
 import { deleteStored, REPLY_MAX_BYTES, type ReplyClosures, readReply, type ResultBackend, storeReply } from "../scheduler/result-store.ts";
 import { createFrontDoorOutputs, failsAgain, type OutputAttempt, type OutputDeps, type OutputLedger, type OutputOutcome, type SelfOpen } from "./outputs.ts";
 
@@ -72,8 +72,10 @@ export type ReplyOutcome =
 export type ReplyLedger = OutputLedger &
   Pick<Ledger, "frontDoorInputSource" | "peekForgottenBeside" | "frontDoorReplyCandidate" | "frontDoorReplyRefRegistered" | "frontDoorSelfCandidateOpen" | "closeExpiredFrontDoorReplies">;
 
-export type ReplyDeps = Omit<OutputDeps, "ledger"> & {
+export type ReplyDeps = Omit<OutputDeps, "ledger" | "reads"> & {
   readonly ledger: ReplyLedger;
+  // 등록, 입력의 근거, 실행 세대를 읽는 자리. 빠지면 ledger다. 읽기 한 번의 실패로 감독을 끝내면 안 되는 생산자가 장부의 peekReplyReads를 준다.
+  readonly reads?: ReplyReads;
   // 결과 보관소의 백엔드(조립의 결과 보관 폴더와 같은 것).
   readonly backend: ResultBackend;
 };
@@ -192,6 +194,7 @@ function replyBody(fields: ReplyFields, purpose: ReplyPurpose) {
 }
 
 export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
+  const reads = deps.reads ?? deps.ledger;
   // 송신 경계의 마지막 확인: 장부에 적힌 그 등록이 지금 장부 시각으로도 열려 있고 같은 자리·입력인가.
   // 열려 있으면 그 확인이 판정에 쓴 기한을 낸다: 링크가 봉하기 직전에 읽은 시각과 대조한다.
   const selfOpen = (attempt: OutputAttempt): SelfOpen => {
@@ -206,14 +209,14 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
     const read = deps.ledger.closeExpiredFrontDoorReplies({ recipient: FRONT_DOOR, jobIds: [attempt.job.job_id], observedAt });
     return read.known && read.value.includes(attempt.job.job_id);
   };
-  const outputs = createFrontDoorOutputs({ ledger: deps.ledger, gate: deps.gate, current: deps.current, now: deps.now, random: deps.random, selfOpen, selfExpired });
+  const outputs = createFrontDoorOutputs({ ledger: deps.ledger, reads, gate: deps.gate, current: deps.current, now: deps.now, random: deps.random, selfOpen, selfExpired });
 
   // 장부의 입력 확인. null이면 닫힘(근거 없음), "unknown"이면 모름. 대화 도구의 답에는 같은 세션의 잊은 말이 옮겨져 있을 수 있다. 등록도 같은 것을
   // 거절하지만 그 거절은 부른 쪽에 모름으로 가므로, 닫혔다고 답하려면 여기서 먼저 봐야 한다. 그 읽기에 실패하면 잊은 말이 없는 것으로 보고 이어 간다.
   // 고정 안내에는 세션의 말이 없어 장부와 똑같이 보지 않는다.
   function activeInput(inputJobId: string, producer: ReplyProducerKind, key: string): { expiresAt: number; checkedAt: number } | null | "unknown" {
     try {
-      const read = deps.ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId });
+      const read = reads.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId });
       if (!read.known) return "unknown";
       if (read.value === null) return null;
       if (producer === "tool" && !isNoticeKey(producer, key, inputJobId)) {
@@ -232,7 +235,7 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
     let epoch: ReturnType<OutputLedger["runEpoch"]>;
     try {
       stop = deps.gate.stopGeneration();
-      epoch = deps.ledger.runEpoch();
+      epoch = reads.runEpoch();
     } catch {
       return { kind: "unknown", stage: "ledger" };
     }
@@ -298,7 +301,7 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
   // 맡긴다). 함정: 이 호출의 키로만 찾으면, 같은 자리를 재사용해 등록한 다른 호출의 파일을 지운다.
   function dropOrphan(ref: string): void {
     try {
-      const read = deps.ledger.frontDoorReplyRefRegistered({ storedRef: ref });
+      const read = reads.frontDoorReplyRefRegistered({ storedRef: ref });
       if (read.known && read.value === false) deleteStored(deps.backend, ref);
     } catch {
       // 남긴다.
@@ -307,7 +310,7 @@ export function createReplyCandidates(deps: ReplyDeps): ReplyCandidates {
 
   function registered(callKey: ReplyCallKey): FrontDoorReplyCandidate | null | "unknown" {
     try {
-      const read = deps.ledger.frontDoorReplyCandidate({ producerKind: callKey.producer, dedupeKey: callKey.key });
+      const read = reads.frontDoorReplyCandidate({ producerKind: callKey.producer, dedupeKey: callKey.key });
       return read.known ? read.value : "unknown";
     } catch {
       return "unknown";

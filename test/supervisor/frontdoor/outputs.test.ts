@@ -398,7 +398,7 @@ test("복원 포트: 링크의 조회 답이 실은 pr_number를 옮기고, 번�
   await expect(zero.publications.lookup(jobId)).rejects.toThrow("invalid_reply");
 });
 
-test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산과 게시 도구의 처리기 둘, 게시 도구의 처리기를 만드는 곳은 그 잇기 조각(runtime/publication-tool-wiring.ts) 하나, 답 글 내부 연산을 부르는 생산자는 시험 고정 답 도구, request_reply 처리기 후보, 쓸 계정이 없을 때의 고정 안내 셋이고, 조립은 시험 허용 조건 안에서 시험 도구의 팩터리 둘을, 본체의 계정을 고를 때만 고정 안내의 팩터리를 부르며, 처리기 후보는 그 잇기 조각(runtime/reply-tool-wiring.ts) 하나만 만들고 다시 내기 루프는 처리기 후보만 부른다", async () => {
+test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산과 게시 도구의 처리기 둘, 게시 도구의 처리기를 만드는 곳은 그 잇기 조각(runtime/publication-tool-wiring.ts) 하나, 답 글 내부 연산을 부르는 생산자는 시험 고정 답 도구, request_reply 처리기 후보, 쓸 계정이 없을 때의 고정 안내 셋이고, 조립은 시험 허용 조건 안에서 시험 도구의 팩터리 둘을, 세션 정책이 있을 때만 고정 안내의 팩터리를 부르며, 처리기 후보는 그 잇기 조각(runtime/reply-tool-wiring.ts) 하나만 만들고 다시 내기 루프는 처리기 후보만 부른다", async () => {
   // 수는 실행 코드에서 이름이 나온 수다(정의·import·호출·장부 입력 검사의 이름표). 장부의 두 쓰기 메서드는 따로 센다.
   expect(await usesInSrc("recordFrontDoorOutput")).toEqual({ "src/ledger/ledger.ts": 2, "src/supervisor/frontdoor/outputs.ts": 1 });
   expect(await usesInSrc("recordFrontDoorSentJob")).toEqual({ "src/ledger/ledger.ts": 2 });
@@ -463,8 +463,9 @@ test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 
   expect(count(`(?<![\\w$])const ${gate} = settings\\.testReply === true && liveFront !== null;`)).toBe(1);
   expect(count("testReplyMarks\\(")).toBe(1);
   expect(count("createTestReply\\(")).toBe(1);
-  // 고정 안내는 세션 박자가 계정을 고를 때만 만든다.
-  expect(boot).toMatch(/(?<![\w$.])if \(sessionLoopPolicy\?\.selectAccount !== undefined\) \{ blockedNotice = createBlockedNotice\(\{/);
+  // 고정 안내는 세션 정책이 있으면 만든다. 계정을 고를 때만 만들면, 등록한 안내가 끈 감독에서 현관에 닿지 못한다. 끈 감독이 새 안내를 내지 않는 것은
+  // boot-test-reply-loopback.test.ts가 본다.
+  expect(boot).toMatch(/(?<![\w$.])if \(sessionPolicy !== null\) \{ blockedNotice = createBlockedNotice\(\{/);
   expect(count("createBlockedNotice\\(")).toBe(1);
 });
 

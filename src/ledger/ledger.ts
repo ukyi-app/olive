@@ -972,6 +972,10 @@ export interface FrontDoorInputSource {
 // 장부를 고장으로 표시하지 않는다(장부 자체는 읽을 수 있다).
 export type FrontDoorInputSourceRead = Read<FrontDoorInputSource | null> | { known: false; reason: "clock_unavailable" };
 
+// 감독이 만든 답 글을 낼 때의 장부 읽기 넷(peekReplyReads).
+export type ReplyReads = Pick<Ledger, "runEpoch" | "frontDoorInputSource" | "frontDoorReplyCandidate" | "frontDoorReplyRefRegistered">;
+type Reader = <T>(fn: () => T) => Read<T>;
+
 // peekTurn의 답. processing은 처리 위치의 입력이고 처리 위치가 0이면 null이다. input은 물은 입력의 원문을 now에 쓸 수 있을 때의 접수 출처와 만료이고,
 // 취소, 잊음, 만료, 모르는 입력이면 null이다.
 export interface TurnPeek {
@@ -3192,6 +3196,18 @@ export class Ledger {
     return this.#read(() => this.#epoch());
   }
 
+  // 답 글을 낼 때 쓰는 읽기 넷과 같은 답을 내되, 실패해도 장부를 고장으로 표시하지 않는다: 고정 안내를 이어 묻는 읽기 한 번의 오류로 접수가 닫히고
+  // 감독이 끝나면 안 된다.
+  peekReplyReads(): ReplyReads {
+    const peek: Reader = (fn) => this.#peek(fn);
+    return {
+      runEpoch: () => peek(() => this.#epoch()),
+      frontDoorInputSource: (query) => this.#readInputSource(query, peek),
+      frontDoorReplyCandidate: (query) => this.#readReplyCandidate(query, peek),
+      frontDoorReplyRefRegistered: (query) => this.#readReplyRef(query, peek),
+    };
+  }
+
   // ---- 입력·대기열 ----
 
   // 같은 요청 ID는 같은 순번을 돌려준다.
@@ -3269,7 +3285,8 @@ export class Ledger {
     return out;
   }
 
-  // 고정 안내를 낼 수 있는 입력: 이 현관이 queued로 확정한, 출처가 admin인 대기 입력의 job_id를 순번대로 낸다. 판 17 전의 장부는 빈 목록이다.
+  // 고정 안내를 낼 수 있는 입력: 이 현관이 queued로 확정한, 출처가 admin인 대기 입력의 job_id를 순번대로 낸다. 판 17 전의 장부는 빈 목록이다. 시험 고정
+  // 답을 등록한 입력은 뺀다: 한 말에 나가는 고정 글은 먼저 등록된 하나다.
   // 실패해도 장부를 고장으로 표시하지 않는다. 시계가 무효면 clock_unavailable이다: 모든 기한이 지난 것으로 읽으면 기다리는 말이 없는 것처럼 보인다.
   peekNoticeInputs(query: { sender: string }): Read<string[]> | { known: false; reason: "clock_unavailable" } {
     const sender = oneOf(exact(query, ["sender"], "peekNoticeInputs").sender, FRONTDOOR_PARTIES, "sender");
@@ -3280,19 +3297,21 @@ export class Ledger {
       if (!this.#replyCandidates) return [];
       const asked = this.#db.query(
         `SELECT 1 AS x FROM frontdoor_received_jobs r JOIN inputs i ON i.request_id = r.job_id
-         WHERE r.sender = ? AND r.job_id = ? AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued' AND i.source = 'admin'`,
+         WHERE r.sender = ? AND r.job_id = ? AND r.action = 'input_submit' AND r.state = 'confirmed' AND r.outcome = 'queued' AND i.source = 'admin'
+           AND NOT EXISTS (SELECT 1 FROM frontdoor_reply_candidates c WHERE c.producer_kind = 'test_reply' AND c.dedupe_key = r.job_id)`,
       );
       return this.#pendingInputs(at).pending.map((row) => row.requestId).filter((requestId) => asked.get(sender, requestId) !== null);
     });
   }
 
-  // 등록했고 지금도 낼 수 있는 고정 안내의 입력 job_id. 현관이 확정했는지는 장부에 없어 확정한 것도 든다. 실패와 시계는 peekNoticeInputs와 같다.
+  // 등록했고 지금도 낼 수 있는 고정 안내의 입력 job_id를 먼저 닫히는 차례로 낸다(공용 조회는 늦게 닫히는 차례다). 현관이 확정했는지는 장부에 없어 확정한
+  // 것도 든다. 실패와 시계는 peekNoticeInputs와 같다.
   peekOpenNotices(query: { sender: string }): Read<string[]> | { known: false; reason: "clock_unavailable" } {
     const sender = oneOf(exact(query, ["sender"], "peekOpenNotices").sender, FRONTDOOR_PARTIES, "sender");
     if (this.#closed) return { known: false, reason: "closed" };
     const at = this.#validClock();
     if (at === null) return { known: false, reason: "clock_unavailable" };
-    return this.#peek(() => (this.#replyCandidates ? this.#selectOpenSelfCandidates(at, `c.recipient = ? AND ${NOTICE_REPLY}`, [sender]).map((row) => row.inputJobId) : []));
+    return this.#peek(() => (this.#replyCandidates ? this.#selectOpenSelfCandidates(at, `c.recipient = ? AND ${NOTICE_REPLY}`, [sender]).map((row) => row.inputJobId).reverse() : []));
   }
 
   // ---- 작업 부탁(start_worker) ----
@@ -6165,6 +6184,10 @@ export class Ledger {
   // 함정: 유효성과 checkedAt은 조회가 끝난 뒤의 시각으로 정한다. 조회 전에 읽은 시각을 쓰면 조회하는 사이 지난 만료를 유효로 내고, 부르는
   // 쪽은 이미 끝난 수명을 남은 수명으로 잰다. 조회 전 시각은 SQL의 거르기에만 쓰고, 두 시각 중 늦은 쪽으로 다시 판정한다.
   frontDoorInputSource(query: { sender: string; inputJobId: string }): FrontDoorInputSourceRead {
+    return this.#readInputSource(query, (fn) => this.#read(fn));
+  }
+
+  #readInputSource(query: { sender: string; inputJobId: string }, reader: Reader): FrontDoorInputSourceRead {
     const v = exact(query, ["sender", "inputJobId"], "frontDoorInputSource");
     const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
     const inputJobId = str(v.inputJobId, UUID, "inputJobId");
@@ -6180,7 +6203,7 @@ export class Ledger {
     };
     const at = clockNow();
     if (at === null) return { known: false, reason: "clock_unavailable" };
-    const read = this.#read(() => this.#frontDoorSource(sender, inputJobId, at));
+    const read = reader(() => this.#frontDoorSource(sender, inputJobId, at));
     if (!read.known || read.value === null) return read;
     const after = clockNow();
     if (after === null) return { known: false, reason: "clock_unavailable" };
@@ -6534,10 +6557,14 @@ export class Ledger {
 
   // 호출 키로 찾은 등록(중단 뒤 같은 job_id·세대로 본문을 다시 만들 때). 판 17 전의 장부는 null이다.
   frontDoorReplyCandidate(query: { producerKind: string; dedupeKey: string }): Read<FrontDoorReplyCandidate | null> {
+    return this.#readReplyCandidate(query, (fn) => this.#read(fn));
+  }
+
+  #readReplyCandidate(query: { producerKind: string; dedupeKey: string }, reader: Reader): Read<FrontDoorReplyCandidate | null> {
     const v = exact(query, ["producerKind", "dedupeKey"], "frontDoorReplyCandidate");
     const producerKind = oneOf(v.producerKind, REPLY_PRODUCER_KINDS, "producerKind");
     const dedupeKey = str(v.dedupeKey, UUID, "dedupeKey");
-    return this.#read(() => (this.#replyCandidates ? this.#replyCandidate("c.producer_kind = ? AND c.dedupe_key = ?", producerKind, dedupeKey) : null));
+    return reader(() => (this.#replyCandidates ? this.#replyCandidate("c.producer_kind = ? AND c.dedupe_key = ?", producerKind, dedupeKey) : null));
   }
 
   // 무효·던짐이면 null인 장부 시각. #ledgerNow와 달리 무효를 "모든 기한이 지남"으로 바꾸지 않는다: 부르는 쪽이 모름과 닫힘을 가른다.
@@ -6744,9 +6771,13 @@ export class Ledger {
   // 저장 참조 하나를 가리키는 등록이 있는가(어느 호출의 것이든, 다른 표와 잇지 않는 등록 표 하나의 읽기). 장부가 적지 않은 출력의
   // 파일을 지우기 전에 다른 호출의 등록이 그 파일을 가리키지 않는지 본다. 판 17 전의 장부는 false다.
   frontDoorReplyRefRegistered(query: { storedRef: string }): Read<boolean> {
+    return this.#readReplyRef(query, (fn) => this.#read(fn));
+  }
+
+  #readReplyRef(query: { storedRef: string }, reader: Reader): Read<boolean> {
     const v = exact(query, ["storedRef"], "frontDoorReplyRefRegistered");
     const storedRef = str(v.storedRef, RESULT_REF, "storedRef");
-    return this.#read(() => {
+    return reader(() => {
       if (!this.#replyCandidates) return false;
       const row = this.#db.query("SELECT 1 AS hit FROM frontdoor_reply_candidates WHERE stored_ref = ? LIMIT 1").get(storedRef);
       return row !== null && row !== undefined;
@@ -6754,7 +6785,8 @@ export class Ledger {
   }
 
   // 시험 고정 답의 대기 표식 중 입력이 아직 열린 것(판 18). 그 현관의 입력이 취소·잊음이 없고 원문 만료가 장부 시각보다 뒤인 줄만
-  // 표식을 적은 차례로 낸다. 닫힌 입력의 표식은 다시 열리지 않으므로 내지 않는다. 판 18 전의 장부는 빈 목록이다.
+  // 표식을 적은 차례로 낸다. 닫힌 입력의 표식은 다시 열리지 않으므로 내지 않는다. 고정 안내를 등록한 입력의 표식도 내지 않는다(peekNoticeInputs와 짝이다).
+  // 판 18 전의 장부는 빈 목록이다.
   // 함정: 시각은 #ledgerNow를 쓰지 않는다(무효를 "모든 기한이 지남"으로 바꿔 열린 표식을 빈 목록으로 확정한다). 시계가 무효면 clock_unavailable이다.
   frontDoorTestReplyMarks(query: { sender: string }): FrontDoorTestReplyMarksRead {
     const v = exact(query, ["sender"], "frontDoorTestReplyMarks");
@@ -6769,6 +6801,7 @@ export class Ledger {
           `SELECT m.sender, m.input_job_id, m.stop_generation, m.execution_generation, m.reply_job_id, m.marked_at
            FROM frontdoor_test_reply_marks m JOIN inputs i ON i.request_id = m.input_job_id
            WHERE m.sender = ? AND i.cancelled_at IS NULL AND i.source_forgotten = 0 AND i.source_expires_at > ?
+             AND NOT EXISTS (SELECT 1 FROM frontdoor_reply_candidates c WHERE ${NOTICE_REPLY} AND c.dedupe_key = m.input_job_id)
            ORDER BY m.marked_at, m.input_job_id`,
         )
         .all(sender, at) as { sender: FrontDoorParty; input_job_id: string; stop_generation: number; execution_generation: number; reply_job_id: string; marked_at: number }[];
