@@ -16,7 +16,7 @@ export interface Reviewed {
   readonly paths: readonly string[];
 }
 
-export interface Ending {
+export interface Ending<R = Reviewed> {
   readonly outcome: Result["outcome"];
   readonly stage: Stage;
   // 판정이 pass일 때만 null이다.
@@ -28,8 +28,8 @@ export interface Ending {
   readonly code?: string | null;
   // 리뷰어를 부른 뒤에만 있다.
   readonly reviewer?: Reviewer;
-  // 영수증이 있을 때만 있다.
-  readonly reviewed?: Reviewed;
+  // 판정이 있을 때만 있다.
+  readonly reviewed?: R;
   // 실패한 뒤의 정리까지 실패했을 때 그 까닭.
   readonly cleanup?: string;
 }
