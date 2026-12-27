@@ -12,6 +12,8 @@ import { SessionInputs } from "../../../src/session/input.ts";
 import { type SessionEvent, SessionStore } from "../../../src/session/store.ts";
 import { ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
 import { replyContent, replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
+import { openMemoFiles } from "../../../src/supervisor/memos/files.ts";
+import { createMemoKeeper, createMemoSweep, type MemoNote, readMemo } from "../../../src/supervisor/memos/memos.ts";
 import type { SourceReader } from "../../../src/supervisor/frontdoor/sources.ts";
 import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
@@ -20,6 +22,7 @@ import { DAILY_ROTATION, rotationBoundaryAt, type SessionLoopPolicy, type Sessio
 import type { SendEnd, WriteFrameOptions, WriteFrameResult } from "../../../src/supervisor/transport/server.ts";
 import { createSessionFrameDecoder } from "../../../src/transport/framing.ts";
 import { MemoryNonces } from "../../contract/support.ts";
+import { diagnosis, result as diagnosed } from "../memos/memo-world.ts";
 import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, takeoverInput, tempDir, tempPath, WORKER_EXECUTOR, worker } from "../../ledger/helpers.ts";
 
 // 원문 표본. 이름·UUID·digest 어디에도 나올 수 없는 꼴이다. 새는지는 불리언으로만 단언한다(실패 진단문에 표본이 실리지 않게).
@@ -626,6 +629,44 @@ test("감독이 다시 뜨면 장부만으로 같은 판단을 한다: 반영한
   })();
   expect(late).toEqual({ kind: "ignored", reason: "unknown_input" });
   expect(pendingIds(again)).toEqual([second]);
+});
+
+test("다시 뜬 감독이 넣은 줄 모르는 말을 잊으면, 같은 세션의 뒷말로 부탁한 진단의 메모는 담기지도 읽히지도 않고 지워진다. 결과의 판정은 그대로다", async () => {
+  // 담은 뒤에 잊는 경우는 앞말을 취소해 뒷말이 먼저 나가게 한다.
+  for (const when of ["before", "after"] as const) {
+    const first = world();
+    const s = await running(first);
+    const a = said(first, "야간 배치가 세 번 중단됐다", 168 * HOUR);
+    const lost = inputIdOf(await first.sender.tick(POLICY));
+    first.ledger.close();
+
+    const w = world(first.path);
+    expect(await receipt(w, s, lost, "inserted")).toEqual({ kind: "ignored", reason: "unknown_input" });
+    if (when === "before") forgetSource(w, a.ref);
+    else must(w.ledger.cancelInput(a.jobId, w.state.now));
+    const b = said(w, "앞서 말한 문제를 진단해 줘", 168 * HOUR);
+    expect(await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted")).toMatchObject({ kind: "applied", inputJobId: b.jobId });
+
+    const dir = tempDir();
+    const made = createFileResultBackend({ dir, maxRecordBytes: 64 * 1024 });
+    const live = w.ledger.liveSession();
+    if (made.status !== "ok" || !live.known || live.value === null) throw new Error("보관소나 세션");
+    const run = diagnosis(w.ledger, made.backend, { owner: b.jobId, sessionId: live.value.sessionId, question: "야간 배치가 멈추는 원인을 조사해 줘", now: w.state.now });
+    run.report(diagnosed({ summary: "야간 배치가 세 번 중단됐다" }));
+    const files = openMemoFiles(dir, createFileResultBackend);
+    const notes: MemoNote[] = [];
+    const keeper = createMemoKeeper({ ledger: w.ledger, backend: made.backend, files, clock: { peek: () => ({ state: "ok", at: w.state.now }) }, callsOpen: () => false, log: (_, note) => void notes.push(note) });
+    for (let i = 0; i < 3; i += 1) keeper.tick();
+    const read = () => readMemo({ ledger: w.ledger, files }, { runId: run.runId, now: w.state.now }).status;
+    const sweep = createMemoSweep({ ledger: w.ledger, files, purge: false, log: () => {} });
+    if (when === "after") {
+      expect([notes[0]?.outcome, read()]).toEqual(["kept", "ok"]);
+      forgetSource(w, a.ref);
+    } else expect(notes).toEqual([{ runId: run.runId, outcome: "skipped", reason: "withdrawn" }]);
+    expect([when, read(), resultEnded(w, b.jobId)]).toEqual([when, "absent", false]);
+    w.state.now += 8 * 24 * HOUR;
+    expect([read(), sweep(w.state.now), files.list()]).toEqual(["absent", { deleted: when === "after" ? [run.runId] : [], failed: [], held: [] }, []]);
+  }
 });
 
 test("running이 아닌 세션(접수만 된 preparing, session_stop을 적은 stopping)에는 보내지 않는다", async () => {

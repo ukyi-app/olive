@@ -889,7 +889,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 환경
 
-빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 스물여덟 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`·`OLIVE_ACCOUNT_RECORD`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘, `OLIVE_REVIEW_*` 둘, `OLIVE_READER_*` 둘, `OLIVE_PULL_REVIEW_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`, `OLIVE_REVIEW_*`, `OLIVE_READER_*`, `OLIVE_PULL_REVIEW_*`도 저마다 그렇다(아래 "작성 배정", "자체 리뷰 배정", "격리 읽기 배정", "공개 PR 리뷰 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
+빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 스물아홉 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`·`OLIVE_ACCOUNT_RECORD`·`OLIVE_MEMO_KEEP`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘, `OLIVE_REVIEW_*` 둘, `OLIVE_READER_*` 둘, `OLIVE_PULL_REVIEW_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`, `OLIVE_REVIEW_*`, `OLIVE_READER_*`, `OLIVE_PULL_REVIEW_*`도 저마다 그렇다(아래 "작성 배정", "자체 리뷰 배정", "격리 읽기 배정", "공개 PR 리뷰 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
 
 | 이름 | 뜻 | 출처 | 없을 때 |
 |---|---|---|---|
@@ -917,6 +917,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_LEDGER_COPY_NAMESPACE` | 장부 사본 작업(D-266)의 네임스페이스. 사본 작업 인증서 URI(`spiffe://olive.internal/ns/<ns>/ledger-copy`)의 ns와 글자까지 대조하고, 있을 때만 같은 TLS 포트에서 사본을 내준다(아래 "장부 사본 작업") | 차트 짝(homelab, 사본 작업을 켜는 PR. 아직 없다) | 사본 내주기 없음: 사본 작업 인증서는 `identity_mismatch`로 끊긴다. 네임스페이스 꼴이 아니면 91 |
 | `OLIVE_ACCOUNT_REGISTRY_FILE` | 계정 등록 설정 파일의 절대 경로. 계정 이름, 켬과 끔, 방식, 역할의 차례만 담는다(꼴은 `src/supervisor/accounts/account-judge.md` "등록 설정"). **관리 통로의 계정 명령만 본다:** 배정과 본체는 `OLIVE_ACCOUNT_NAME`의 고정 계정으로 돌고, 이 파일이 있어도 계정이 스스로 바뀌지 않는다. 기동 때 한 번 읽으므로 고친 뒤에는 감독을 다시 띄운다 | 차트(계정을 둘 이상 등록할 때) | 파일을 읽지 않는다. `OLIVE_ACCOUNT_NAME`이 있으면 그 고정 계정 하나가 등록이고, 그것도 없으면 등록은 0개다. 상대 경로, 읽기 실패, 10초 넘김, 크기 상한(`registry.ts`의 `ACCOUNT_REGISTRY_LIMITS`) 넘김, 틀린 설정은 91. `OLIVE_ACCOUNT_NAME`이 있는데 그 계정이 설정에서 빠지거나 꺼져 있어도 91 |
 | `OLIVE_ACCOUNT_RECORD` | `on`이면 진단과 본체의 모델이 실패한 까닭을 그 실행의 계정 상태로 장부에 적고, 모델이 다시 답하면 한도를 지운다(아래 "계정"). `off`는 없는 것과 같다. **배정은 그대로다:** 적힌 상태가 실제로 쓰는 계정을 바꾸지 않는다 | 차트(계정 상태를 적기 시작할 때) | 적지 않는다. `on`·`off`가 아닌 값은 91 |
+| `OLIVE_MEMO_KEEP` | `on`이면 완료된 진단의 메모를 부탁받은 때부터 30일 남긴다. `purge`면 담지 않고 남은 메모를 모두 지운다. `off`는 없는 것과 같다(아래 "진단 메모 보관") | 차트(메모를 남기기 시작할 때) | 담지 않는다. 이미 담긴 메모의 만료와 잊기는 그대로 돈다. `on`·`off`·`purge`가 아닌 값은 91 |
 | `OLIVE_DIAGNOSIS_PROGRAM_LIMIT_MS` | 진단 프로그램이 스스로 멈추고 그때까지 본 것을 메모로 내는 상한(ms). 예 `300000`(5분). **감독이 강제하지 않는다:** 계약 v1에 실행기로 보낼 칸이 없어 프로그램이 자기 값으로 지킨다. 프로그램의 값과 같게 적는다 | 차트(진단을 켜는 값) | 진단 꺼짐. 아래 일곱 가운데 일부만 있거나, 1~9자리 양의 정수가 아니면 91 |
 | `OLIVE_DIAGNOSIS_ASSIGN_DEADLINE_MS` | 배정 시각부터 실행의 기한까지(ms). 예 `420000`(7분). 이 시각을 넘기면 감독이 멈추고 실행기가 결과를 버린다. 프로그램 상한 + 60,000 이상이어야 한다 | 차트(진단을 켜는 값) | 위와 같음. 여유가 1분보다 짧으면 91 |
 | `OLIVE_DIAGNOSIS_RUN_TOKENS` | 실행 하나의 예산(토큰). 예 `200000`. 감독은 장부에 적고, 도는 동안의 사용량은 프로그램이 지킨다 | 차트(진단을 켜는 값) | 위와 같음 |
@@ -1034,6 +1035,16 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **켜면 대화의 답 글도 비밀 검사를 지난다.** 비밀로 보이는 값은 `[masked:…]`로 나가고, 가릴 자리를 짚지 못하면 안내 글이 대신 나간다. 코드 이야기의 `token = …` 꼴도 가려진다. 봇이 막을 꼴의 검사는 켜지 않아도 한다(위 "출력 생산자" 아래).
 - **기록:** `diagnosis_assign`(숫자), `worker_tools`(이었는가, 활성 진단 실행기 수), `worker_cancel`(취소의 전달). 질문과 메모의 글은 어느 기록에도 없다.
 - **종단 시험:** `test/e2e/diagnosis-roundtrip.test.ts`.
+
+### 진단 메모 보관
+
+`OLIVE_MEMO_KEEP=on` 이면 완료된 진단의 메모가 `OLIVE_RESULT_DIR` 아래 `memos/` 에 30일 남는다. 무엇을 싣고 빼는지, 언제 사라지는지는 `src/supervisor/memos/memos.md` 에 있다. **메모를 찾아 주는 도구는 아직 없다.**
+
+- **켜기 전에:** 결과 볼륨에 최대 16MiB(메모 1,000개)가 더 든다. 볼륨이 꽉 차면 감독이 뜨지 못하므로 여유를 먼저 본다. 원문은 7일이면 지워지지만, 모델이 바꿔 말한 글은 메모에 30일 남을 수 있다. 처음 켜면 지난 7일 안에 끝난 진단도 담긴다.
+- **끄는 순서:** ① `purge` 로 띄운다. ② 기록에 `memo_keep` 의 `outcome=purged` 가 나올 때까지 기다린다. 남은 줄과 파일이 0이라는 뜻이다. 1분에 50개씩 지워 1,000개면 20분쯤이고, 오래 꺼져 있다 떴거나 시계가 뛰었으면 한 시간이 더 걸린다. ③ `off` 로 바꾼다. 바로 `off` 로 바꾸면 남은 메모는 저마다의 30일까지 남는다.
+- **결과 볼륨이 꽉 차 감독이 94(`result_dir:unwritable`)로 뜨지 못하면** `purge` 로 띄운다. 쓰기 시험이 실패할 때 메모부터 50개씩 지우고 다시 시험한다. 지우지 못한 메모가 있어도 나머지를 한 번씩 해 보므로, 뜨는 시간이 남은 메모의 수만큼 는다. 그래도 94면 볼륨을 채운 것이 메모가 아니거나, 메모를 지우지 못하거나, 장부에도 쓰지 못하는 것이다: 볼륨을 늘리거나 다른 파일을 치운다.
+- **메모를 다시 켜면** 지운 메모 가운데 원문의 기한이 남은 진단은 다시 담긴다.
+- **이미지를 되돌리지 못한다:** 이 판의 감독이 한 번 뜨면 켜지 않았어도 장부가 판 21이 되고, 앞 이미지의 감독은 `too_new` 로 뜨지 못한다(`src/ledger/ledger.md` "마이그레이션").
 
 ### 작성 배정
 
