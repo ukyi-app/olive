@@ -2,7 +2,7 @@
 // 작업자의 글은 표시로 싼 채 summary에만 싣는다. 항목에는 닫힌 이름, 코드가 매긴 참조, 커밋, 수만 든다.
 import { limits as contract, type Result } from "../contract/v1/index.ts";
 import type { Batch, Source } from "./batch.ts";
-import type { Omitted } from "./collect.ts";
+import type { IssueState, Omitted } from "./collect.ts";
 import type { BodyView, Claim } from "./result.ts";
 
 export const STAGES = ["request", "collect", "reader", "result"] as const;
@@ -52,7 +52,7 @@ function omittedTexts({ sources }: Batch, omitted: readonly Omitted[]): string[]
 }
 
 // 작업자가 읽지 못했다고 한 결과(not_read)는 모양이 맞아도 failed다. 싼 글이 summary의 상한을 넘으면 null이다: 자르면 닫는 표시가 사라져 뒤의 글까지 작업자의 말이 된다.
-export function readResult({ batch, omitted }: { readonly batch: Batch; readonly omitted: readonly Omitted[] }, { head, note }: BodyView): Result | null {
+export function readResult({ batch, omitted, issue_state }: { readonly batch: Batch; readonly omitted: readonly Omitted[]; readonly issue_state?: IssueState | undefined }, { head, note }: BodyView): Result | null {
   const { status, kind, counts, claims } = head;
   const summary = note ?? NO_NOTE;
   if ([...summary].length > contract.RESULT_SUMMARY_MAX_CHARS) return null;
@@ -65,6 +65,7 @@ export function readResult({ batch, omitted }: { readonly batch: Batch; readonly
       ...(status === "not_read" ? [item("stage", "reader" satisfies Stage), item("reason", status)] : []),
       item("batch", batch.id),
       item("head", headOf(batch)),
+      ...(issue_state === undefined ? [] : [item("issue_state", issue_state)]),
       item("status", status),
       item("kind", kind),
       item("counts", `sources ${counts.sources}, cited ${counts.cited}, claims ${counts.claims}`),
