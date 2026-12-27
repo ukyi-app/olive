@@ -1,6 +1,7 @@
 // 세션 박자: 세션 실행기 하나에 세션 실행을 접수하고, 장부가 받은 증거(규칙 확인, 교체면 인수)로 startSession을 부른 뒤
 // 그 성공 답으로만 session_start를 내보낸다. 닿지 않은 세션 시작, 모른다고 옮긴 세션 실행, 깨짐 보고를 받은 세션 실행(D-52),
 // 하루 교체 시각을 지난 세션 실행, 접수됐지만 시한 안에 시작되지 않은 세션 실행에는 session_stop을 적고 한 번 내보낸다. 받은 깨짐 보고는 정지가 적힌 뒤에 마친다(settleReport).
+// 받은 훅 보고(턴의 끝)는 판단에 쓰지 않고, 박자의 판단이 끝난 뒤에 마치기만 한다.
 // 상태를 갖지 않는다: 장부·접수·연결 후보·자격 참조·난수·서명·내보내기는 포트로, 정책과 지금 시각은 인자로 받는다.
 // 감독이 다시 떠도 장부만 다시 읽어 이어 간다(대기 세션 실행을 다시 쓰고, 적힌 시작·정지를 새로 만들지 않는다). 하루 교체도
 // 장부의 세션 시작 발행 시각과 지금 시각만으로 정하므로 재시작 뒤에도 같은 판단이다.
@@ -111,6 +112,9 @@ export function rotationDue(startedAt: number, now: number): boolean {
   return startedAt < boundary && now >= boundary + DAILY_ROTATION.turnWaitMs;
 }
 
+// 한 박자에 마치는 훅 보고의 수. 많이 쌓였어도 박자의 시간을 다 쓰지 않게 한다. 나머지는 다음 박자가 마친다.
+export const HOOK_SETTLES_MAX = 100;
+
 export const SESSION_READS = ["runs", "instruction_times", "unanswered", "reports", "candidates", "evidence"] as const;
 export type SessionRead = (typeof SESSION_READS)[number];
 
@@ -165,7 +169,7 @@ export type StopOutcome = { readonly cause: StopCause } & (
   | { readonly runId: string; readonly outcome: "stop_failed"; readonly failure: "random_unavailable" | "threw" | "malformed_answer" }
 );
 
-// 깨짐 보고를 마친 결과. 마치지 못한 보고는 장부에 반영 전으로 남아 다음 박자가 다시 마친다.
+// 보고를 마친 결과. 마치지 못한 보고는 장부에 반영 전으로 남아 다음 박자가 다시 마친다.
 export type SettleOutcome =
   | { readonly reportId: string; readonly outcome: "settled" }
   | { readonly reportId: string; readonly outcome: "settle_refused"; readonly reason: LedgerRefusal }
@@ -311,20 +315,23 @@ async function stopOne(ports: SessionLoopPorts, run: Run, stopGeneration: number
 // 정지가 장부에 적혔다(내보냈든 못 했든, 대기 실행을 닫았든). 이때만 그 실행의 깨짐 보고를 마친다.
 const STOP_RECORDED: readonly StopOutcome["outcome"][] = ["stop_sent", "stop_recorded_not_sent", "queued_closed"];
 
-// 반영 전 깨짐 보고를 우리 세션 실행마다 모은다(보고 ID 목록, 장부의 차례). 한 줄이라도 꼴이 틀리면 목록 전체가 모름(null)이다.
+// 반영 전 깨짐 보고를 우리 세션 실행마다 모으고(보고 ID 목록, 장부의 차례), 세션 실행의 훅 보고를 hooks에 담는다. 한 줄이라도 꼴이 틀리면 목록 전체가 모름(null)이다.
 // 보고의 표식 digest는 대조하지 않는다: 깨짐 보고는 지정 실행기·세대가 맞아야 장부에 적히고(recordReport), 맞지 않는 표식이라고
 // 무시하면 깨진 세션이 남는다. 잘못된 정지의 비용은 전체 재시작 한 번이다.
-function brokenReports(ports: SessionLoopPorts, runIds: ReadonlySet<string>): Map<string, string[]> | null {
+function brokenReports(ports: SessionLoopPorts, runIds: ReadonlySet<string>, sessionIds: ReadonlySet<string>, hooks: string[]): Map<string, string[]> | null {
   const value = read<unknown>(() => ports.ledger.pendingReports());
   if (!Array.isArray(value)) return null;
   const byRun = new Map<string, string[]>();
+  const ended: string[] = [];
   for (const row of value as unknown[]) {
     if (!isObject(row) || typeof row.reportId !== "string" || typeof row.action !== "string" || typeof row.runId !== "string") return null;
+    if (row.action === "report_hook_event" && sessionIds.has(row.runId)) ended.push(row.reportId);
     if (row.action !== "report_session_broken" || !runIds.has(row.runId)) continue;
     const list = byRun.get(row.runId) ?? [];
     list.push(row.reportId);
     byRun.set(row.runId, list);
   }
+  hooks.push(...ended.slice(0, HOOK_SETTLES_MAX));
   return byRun;
 }
 
@@ -411,7 +418,20 @@ async function credentialOf(ports: SessionLoopPorts, account: AccountRef): Promi
   }
 }
 
-export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPolicy | null, now: number): Promise<SessionTickResult> {
+// hookSettles는 이 박자가 마친 훅 보고다(없으면 칸이 없다). 정지·교체·시작이 끝난 뒤에 마치므로 쌓인 훅 보고나 그 쓰기의 실패가 앞의 일을 미루지 않는다.
+export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPolicy | null, now: number): Promise<SessionTickResult & { readonly hookSettles?: readonly SettleOutcome[] }> {
+  const hooks: string[] = [];
+  const result = await decide(ports, policy, now, hooks);
+  const hookSettles: SettleOutcome[] = [];
+  for (const reportId of hooks) {
+    const settled = settleOne(ports, reportId, now);
+    if (settled === "beat_closed") break;
+    hookSettles.push(settled);
+  }
+  return hookSettles.length === 0 ? result : { ...result, hookSettles };
+}
+
+async function decide(ports: SessionLoopPorts, policy: SessionLoopPolicy | null, now: number, hooks: string[]): Promise<SessionTickResult> {
   if (policy === null) return { kind: "not_run", reason: "no_session_target" };
   if (!isTime(now)) return { kind: "not_run", reason: "malformed_now" };
   let open = false;
@@ -439,8 +459,10 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
   // 1. 정지와 깨짐 보고 마치기. 판단을 모두 읽은 뒤에 쓴다(하나라도 모르면 이 박자는 쓰지 않는다).
   // 미응답 지시는 처음 필요할 때 한 번만 읽는다.
   const mine = sessions.filter((r) => r.executorId === executorId);
-  const broken = mine.length === 0 ? new Map<string, string[]>() : brokenReports(ports, new Set(mine.map((r) => r.runId)));
-  if (broken === null) return { kind: "not_run", reason: "read_unknown", read: "reports" };
+  // 훅 보고는 다른 실행기의 옛 세션 것도 마친다: 저장소가 바뀐 뒤에는 그 보고를 마칠 박자가 따로 없다.
+  const idsOf = (runs: readonly Run[]) => new Set(runs.map((r) => r.runId));
+  const broken = sessions.length === 0 ? new Map<string, string[]>() : brokenReports(ports, idsOf(mine), idsOf(sessions), hooks);
+  if (broken === null && mine.length > 0) return { kind: "not_run", reason: "read_unknown", read: "reports" };
   let items: readonly { runId: string; action: string; issuedAt: number }[] | null | undefined;
   const unanswered = () => {
     if (items === undefined) {
@@ -451,7 +473,7 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
   };
   const plans: { run: Run; cause: StopCause | null; reports: readonly string[] }[] = [];
   for (const run of mine) {
-    const reports = broken.get(run.runId) ?? [];
+    const reports = broken?.get(run.runId) ?? [];
     const cause = stopCause(ports, run, now, reports.length > 0, unanswered);
     if (cause === "instruction_times" || cause === "unanswered") return { kind: "not_run", reason: "read_unknown", read: cause };
     if (cause !== null || reports.length > 0) plans.push({ run, cause, reports });

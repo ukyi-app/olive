@@ -131,7 +131,9 @@ export function world(pki = makePki()) {
   const stop = { generation: STOP_GENERATION, stopped: false };
   // 현관이 아는 저장소의 기준(base_reply의 base). 없는 이름은 허용하지 않은 저장소다.
   const repositories: Record<string, object> = {};
-  return { stop, repositories, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
+  // 턴의 실패를 감독에 보고할지(OLIVE_SESSION_TURN_REPORTS). null이면 환경을 주지 않는다.
+  const turnReports = null as string | null;
+  return { turnReports, stop, repositories, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
 }
 export type World = ReturnType<typeof world>;
 
@@ -155,6 +157,7 @@ export function sessionExecutor(w: World, port: number) {
       OLIVE_SIGNING_KEY_FILE: w.signingKey,
       OLIVE_POD_UID: w.podUid,
       OLIVE_SESSION_BODY: "on",
+      ...(w.turnReports === null ? {} : { OLIVE_SESSION_TURN_REPORTS: w.turnReports }),
       OLIVE_HC_BIN: w.hcBin,
       OLIVE_RELAY_DIR: w.dirs.relay,
       OLIVE_SESSION_DIR: w.dirs.sessions,

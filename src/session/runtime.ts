@@ -179,6 +179,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
     return fail("store", SESSION_EXIT.store, error);
   }
   deps.log(storageIdLine(store.storageId));
+  if (settings.turnReports) await store.openTurnReports();
   if (stop?.aborted) return stopped("store");
 
   step("generation");
@@ -286,6 +287,12 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
     answer.value.fill(0);
     return { sent, failure };
   };
+  // 적은 뒤에만 보낸다. 연결이 없으면 다음 연결의 재전송이 보낸다.
+  const onEnded: FailedTurnPaths["onEnded"] = (run_id, turn, error) =>
+    void store.recordTurn({ run_id, turn, error, at: deps.wallNow() }).then((made) => {
+      if (made === "unsaved") deps.log("턴의 끝을 알리는 보고를 적지 못해 감독에 보내지 않는다");
+      else if (made !== "skipped") peer.deliver(made, null);
+    });
   const insert = deps.bodyPort?.insert;
   const inputs =
     insert === undefined
@@ -310,10 +317,11 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
                   reopen: async (runId) => (await peer.starter?.reopen(runId)) === true,
                   reply,
                   calling: () => tools.busy(),
+                  ...(settings.turnReports ? { onEnded } : {}),
                 },
               }),
         });
-  // 연결기의 턴 보고는 감독에 가지 않고 여기서 끝난다.
+  // 연결기의 턴 보고. 감독에는 SessionInputs가 받아들인 끝만 onEnded로 간다.
   const turnReport = (args: Uint8Array): ToolReply => {
     const report = parseTurnReport(args);
     inputs?.turnReported(report);

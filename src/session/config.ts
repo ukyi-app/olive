@@ -30,6 +30,9 @@ export const SESSION_ENV = [
 export const SESSION_BODY_SWITCH = "OLIVE_SESSION_BODY";
 export const SESSION_BODY_ENV = ["OLIVE_HC_BIN", "OLIVE_RELAY_DIR", "OLIVE_SESSION_DIR"] as const;
 
+// 턴의 실패를 감독에 보고하는 스위치. 없거나 off면 보고를 적지도 보내지도 않는다(기본 꺼짐). 본체 포트가 꺼져 있으면 끝나는 턴이 없어 하는 일이 없다.
+export const SESSION_TURN_REPORTS_SWITCH = "OLIVE_SESSION_TURN_REPORTS";
+
 // 본체 포트의 고정 값(설계 2.1·2.3의 5~8).
 // - uid: 본체 컨테이너의 uid/gid 10002. 자격·중계 소켓은 이 uid의 연결에만 값을 넘기고 바이트를 잇는다.
 // - pollMs: 중계 소켓이 생겼는지와 hc get의 상태를 다시 보는 간격 0.5초.
@@ -74,6 +77,7 @@ export interface SessionSettings {
   readonly files: SessionFiles;
   // 본체 포트를 켤 때의 경로. null이면 진입점이 본체 포트를 넘기지 않는다.
   readonly body: SessionBodySettings | null;
+  readonly turnReports: boolean;
   // settleWaitMs는 다시 붙을 때의 기다림 하나의 상한이다(단조 시계): 앞 연결의 지시 처리(넘으면 89), TLS 파일 셋 읽기(넘으면 옛 재료로 붙는다).
   readonly timing: Pick<ExecutorSettings["timing"], "tickMs" | "stopWaitMs" | "settleWaitMs"> & {
     readonly credentialWaitMs: number;
@@ -107,10 +111,9 @@ export function sessionSettingsFromEnv(env: Readonly<Record<string, string | und
   }
   if (!POD_UID.test(value("OLIVE_POD_UID"))) return invalid("OLIVE_POD_UID");
   // 스위치는 on·off 둘만 받는다. 다른 값은 켜지도 꺼지지도 않은 채 넘어가지 않고 81이다.
-  const bodySwitch = env[SESSION_BODY_SWITCH] ?? "";
-  if (bodySwitch !== "" && bodySwitch !== "on" && bodySwitch !== "off") return invalid(SESSION_BODY_SWITCH);
+  for (const name of [SESSION_BODY_SWITCH, SESSION_TURN_REPORTS_SWITCH]) if (!["", "on", "off"].includes(env[name] ?? "")) return invalid(name);
   let body: SessionBodySettings | null = null;
-  if (bodySwitch === "on") {
+  if (env[SESSION_BODY_SWITCH] === "on") {
     for (const name of SESSION_BODY_ENV) {
       const path = env[name] ?? "";
       if (path === "") return { ok: false, name, problem: "missing" };
@@ -139,6 +142,7 @@ export function sessionSettingsFromEnv(env: Readonly<Record<string, string | und
         trustBundle: join(trustDir, "ca-bundle.pem"),
       },
       body,
+      turnReports: env[SESSION_TURN_REPORTS_SWITCH] === "on",
       timing: { tickMs: TIMING.tickMs, stopWaitMs: TIMING.stopWaitMs, settleWaitMs: TIMING.settleWaitMs, ...SESSION_START_TIMING },
       reconnect: RECONNECT,
       receive: RECEIVE,

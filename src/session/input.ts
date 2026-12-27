@@ -91,6 +91,8 @@ export interface FailedTurnPaths {
   readonly reply: (text: string, signal: AbortSignal) => Promise<{ readonly sent: boolean; readonly failure: string | null }>;
   // 감독의 답을 기다리는 도구 호출이 있는가. 있으면 상태가 무엇이든 턴이 아직 끝나지 않았거나, 연결기가 까닭을 알리기 전에 실패 글을 내는 중이다.
   readonly calling: () => boolean;
+  // 그 실행의 턴 하나가 끝났다. 감독에 알리는 쪽만 쓰고, 여기의 판단은 그 결과를 기다리거나 보지 않는다.
+  readonly onEnded?: (runId: string, turn: string | null, error: StopFailure | null) => void;
 }
 
 export interface SessionInputsOptions {
@@ -206,7 +208,7 @@ export class SessionInputs {
   turnReported(report: TurnReport | null): void {
     const { failed } = this.options;
     if (failed === undefined || this.stopped || failed.turns.closed !== null || this.liveRun() === null) return;
-    if (report === null) return this.turnEnded("unknown", failed);
+    if (report === null) return this.turnEnded(null, "unknown", failed);
     const { waiting } = this;
     if (report.event === "start") {
       if (waiting !== null && report.turn !== null && !this.opened.has(report.turn)) waiting.turn ??= report.turn;
@@ -217,10 +219,12 @@ export class SessionInputs {
       this.opened.add(report.turn);
       if (report.error === null) this.log(TURN_ACCEPTED);
     }
-    this.turnEnded(report.error, failed);
+    this.turnEnded(report.turn, report.error, failed);
   }
 
-  private turnEnded(error: StopFailure | null, failed: FailedTurnPaths): void {
+  private turnEnded(turn: string | null, error: StopFailure | null, failed: FailedTurnPaths): void {
+    const runId = this.liveRun();
+    if (runId !== null) failed.onEnded?.(runId, turn, error);
     this.waiting = null;
     this.cancelRevisit();
     this.suspect = null;
@@ -287,7 +291,7 @@ export class SessionInputs {
     if (this.suspect !== state) return this.doubt(state, failed);
     if (state !== "blocked") {
       this.log(state === "error" ? ERROR_ALERT : SILENT_ALERT);
-      return this.turnEnded("unknown", failed);
+      return this.turnEnded(this.waiting?.turn ?? null, "unknown", failed);
     }
     // 상태를 읽는 사이 정지가 적혔으면 경보만 내지 않는다.
     if (this.liveRun() !== null && (this.noted !== "told" || this.options.monoNow() >= this.noteDue)) this.alertBlocked();

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type * as tls from "node:tls";
 import { type Envelope as IoEnvelope, sealSessionEnvelope, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
 import { createMcpServer, TURN_END, TURN_START } from "../../src/body/mcp.ts";
-import type { Envelope } from "../../src/contract/v1/index.ts";
+import { ACTION_SPECS, type Bodies, type Envelope } from "../../src/contract/v1/index.ts";
 import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
 import { type SessionSettings, sessionSettingsFromEnv } from "../../src/session/config.ts";
 import { createBodyProcessPort } from "../../src/session/body-port.ts";
@@ -138,7 +138,7 @@ function heldBody() {
 type Prepared = Awaited<ReturnType<typeof prepared>>;
 
 // failLog가 참인 줄은 로그가 던진다(진단 로그 실패 주입). onCall은 도구 호출의 값 틀까지 받았을 때 부른다.
-async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: string) => boolean; onCall?: (peer: Peer, callId: string) => void } = {}) {
+async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: string) => boolean; onCall?: (peer: Peer, callId: string) => void; turnReports?: boolean } = {}) {
   const supervisorLeaf = pki.supervisor();
   const peers: Peer[] = [];
   const server: TlsServer = await startTlsServer({
@@ -164,7 +164,7 @@ async function boot(body: BodyPort, p: Prepared, options: { failLog?: (line: str
   });
   const parsed = sessionSettingsFromEnv({ ...ENV, OLIVE_SUPERVISOR_ADDR: `127.0.0.1:${server.port}` });
   if (!parsed.ok) throw new Error(parsed.name);
-  const settings: SessionSettings = { ...parsed.settings, storeDir: p.dir, timing: { ...parsed.settings.timing, tickMs: 60_001 } };
+  const settings: SessionSettings = { ...parsed.settings, storeDir: p.dir, turnReports: options.turnReports === true, timing: { ...parsed.settings.timing, tickMs: 60_001 } };
   const timers: Timer[] = [];
   const logs: string[] = [];
   // 타이머 예외 주입: set·cancel이 참인 ms의 타이머는 걸기·풀기가 던진다(풀기가 던진 타이머는 거둬지지 않은 채 남는다).
@@ -1063,7 +1063,7 @@ const MINUTE = 60_000;
 
 // 시작된 실행 하나와, 연결기 대신 턴의 끝을 알리는 자리. 상태는 가짜 hc의 보고로 정하고, 감독은 답 글마다 supervisor.outcome으로 바로 답한다
 // (null이면 답을 미룬다). letters는 감독에 닿은 답 글과 그 글이 묶인 말이다.
-async function failing() {
+async function failing(turnReports = false) {
   const body = realBody();
   let handler: ToolHandler | null = null;
   const supervisor = { outcome: "ok" as string | null };
@@ -1094,7 +1094,7 @@ async function failing() {
     letters.push({ jobId: call.input_job_id, text: JSON.parse(peer.values.get(callId)!).text, answer });
     if (supervisor.outcome !== null) answer(supervisor.outcome);
   };
-  const r = await boot({ ...body.port, attachTools: (h) => (handler = h) }, await prepared(), { onCall });
+  const r = await boot({ ...body.port, attachTools: (h) => (handler = h) }, await prepared(), { onCall, turnReports });
   const runId = await startRun(r);
   const hc = body.hc();
   const state = (word: string, records: unknown[] = []) => hc.setState({ reported: true, status: { state: word }, records });
@@ -2256,3 +2256,110 @@ test("실패 글(실제 본체 포트): 게시 전에 거절된 답 호출만 �
     expect(f.textsTo(a).slice(1), reason).toEqual([...expected]);
   }
 }, 60_000);
+
+// 감독이 받은 턴의 끝. 본문은 계약의 파서를 지나야 한다.
+const hookReports = (r: Booted) => r.peer.got.filter((e) => e.header.action === "report_hook_event").map((e) => ({ header: e.header, body: ACTION_SPECS.report_hook_event.parse(e.body, undefined as never) as Bodies["report_hook_event"] }));
+const ackReports = (r: Booted) => r.peer.socket.write(frame(fromSupervisor(r.clock, r.name, "ack", { ids: hookReports(r).map(({ body }) => body.report_id) }, { stop_generation: 0 })));
+const turnFile = (dir: string) => join(dir, "session-turn-reports.json");
+
+test("턴의 끝 보고(켬): 실패는 매번, 성공은 실패 뒤의 첫 번째만 감독에 가고, 정한 이름과 식별자만 싣는다", async () => {
+  const f = await failing(true);
+  const turns = Array.from({ length: 6 }, () => randomUUID());
+  const ends: (StopFailure | null)[] = [null, "server_error", "overloaded", null, null, "server_error"];
+  for (const [n, error] of ends.entries()) {
+    await f.talk();
+    if (error !== null) await f.reply("실패 글");
+    await f.report(error, turns[n]!);
+  }
+  await until(() => hookReports(f.r).length === 4, 10_000);
+  await Bun.sleep(100);
+  expect(hookReports(f.r).map(({ body }) => [body.event, body.error, body.prompt_id])).toEqual([
+    ["StopFailure", "server_error", turns[1]],
+    ["StopFailure", "overloaded", turns[2]],
+    ["Stop", null, turns[3]],
+    ["StopFailure", "server_error", turns[5]],
+  ]);
+  for (const { header, body } of hookReports(f.r)) {
+    expect(header).toMatchObject({ sender: f.r.name, run_generation: RUN_GENERATION });
+    expect([body.run_id, body.session_id]).toEqual([f.runId, f.runId]);
+  }
+}, 30_000);
+
+test("턴의 끝 보고(켬): 이름을 모르거나 읽지 못한 끝은 unknown이고, 식별자가 UUID가 아니면 보고의 ID를 실으며 원문은 싣지 않는다", async () => {
+  const raw = "원문 표지 org_0123";
+  for (const bytes of [new TextEncoder().encode(JSON.stringify({ event: "end", turn: "turn-1", error: raw })), new TextEncoder().encode(raw)]) {
+    const f = await failing(true);
+    await f.talk();
+    await f.reply("실패 글");
+    await f.tool(TURN_REPORT, bytes);
+    await until(() => hookReports(f.r).length === 1, 10_000);
+    const { body } = hookReports(f.r)[0]!;
+    expect(body).toMatchObject({ event: "StopFailure", error: "unknown", prompt_id: body.report_id });
+    expect(JSON.stringify(f.r.peer.got)).not.toContain("org_0123");
+  }
+}, 30_000);
+
+test("턴의 끝 보고(켬): 연결이 끊긴 사이의 실패는 다시 붙을 때마다 같은 보고로 가고, 받음 확인 뒤와 다시 뜬 뒤에는 가지 않는다", async () => {
+  const f = await failing(true);
+  await f.talk();
+  await f.reply("실패 글");
+  await f.r.cut();
+  await f.report("server_error");
+  await until(() => existsSync(turnFile(f.r.dir)), 10_000);
+  await f.r.rejoin();
+  await until(() => hookReports(f.r).length === 1, 10_000);
+  const { body } = hookReports(f.r)[0]!;
+  await f.r.cut();
+  await f.r.rejoin();
+  await until(() => hookReports(f.r).length === 1, 10_000);
+  expect(hookReports(f.r)[0]!.body).toEqual(body);
+  // 되돌린 이미지는 모르는 동작이 든 session.json으로 뜨지 못한다.
+  expect(await Bun.file(join(f.r.dir, "session.json")).text()).not.toContain("report_hook_event");
+
+  ackReports(f.r);
+  await until(() => f.r.store().unacked().every((event) => event.id !== body.report_id), 10_000);
+  await f.r.cut();
+  await f.r.rejoin();
+  await Bun.sleep(100);
+  expect(hookReports(f.r)).toEqual([]);
+  const next = await SessionStore.open(f.r.dir);
+  await next.openTurnReports();
+  expect(next.unacked().filter((event) => event.action === "report_hook_event")).toEqual([]);
+  // 앞의 끝이 실패였다는 기억은 다시 뜬 뒤에도 남아 첫 성공 하나를 보낸다.
+  const good = { run_id: f.runId, turn: null, error: null, at: Date.now() };
+  expect(await next.recordTurn(good)).toMatchObject({ action: "report_hook_event", body: { event: "Stop" } });
+  expect(await next.recordTurn(good)).toBe("skipped");
+}, 30_000);
+
+test("턴의 끝 보고(켬): 기록 파일이 깨져 있어도 뜨고, 적지 못한 보고는 보내지 않는다", async () => {
+  const p = await prepared();
+  await Bun.write(turnFile(p.dir), "{");
+  const store = await SessionStore.open(p.dir);
+  await store.openTurnReports();
+  expect(store.unacked()).toEqual([]);
+  const r = await boot(fakeBody().port, p, { turnReports: true });
+  const runId = await startRun(r);
+  const failing = await SessionStore.open(p.dir, { io: { writeDurable: async () => Promise.reject(new Error("EIO")) } } as never);
+  await failing.openTurnReports();
+  expect(await failing.recordTurn({ run_id: runId, turn: null, error: "rate_limit", at: Date.now() })).toBe("unsaved");
+  expect(failing.unacked().filter((event) => event.action === "report_hook_event")).toEqual([]);
+});
+
+test("턴의 끝 보고(끔): 실패와 그 뒤의 성공에도 보내지 않고, 켰을 때 남은 기록도 읽거나 보내지 않는다", async () => {
+  const f = await failing();
+  for (const error of ["server_error", null] as const) {
+    await f.talk();
+    if (error !== null) await f.reply("실패 글");
+    await f.report(error);
+  }
+  await Bun.sleep(100);
+  expect(existsSync(turnFile(f.r.dir))).toBe(false);
+  const on = await SessionStore.open(f.r.dir);
+  await on.openTurnReports();
+  await on.recordTurn({ run_id: f.runId, turn: null, error: "rate_limit", at: Date.now() });
+  await f.r.cut();
+  await f.r.rejoin();
+  await Bun.sleep(100);
+  expect(hookReports(f.r)).toEqual([]);
+  expect((await SessionStore.open(f.r.dir)).unacked().filter((event) => event.action === "report_hook_event")).toEqual([]);
+}, 30_000);

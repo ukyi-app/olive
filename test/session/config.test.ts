@@ -75,6 +75,15 @@ test("세션 설정: 다시 붙기·수신 정책과 tick·멈춤 상한은 작�
   expect(s.generationMarker).toBe(worker.settings.generationMarker);
 });
 
+test("세션 설정: 턴 실패 보고는 on일 때만 켜지고, on·off 밖의 값은 invalid다", () => {
+  for (const [value, expected] of [[undefined, false], ["", false], ["off", false], ["on", true]] as const) {
+    const parsed = sessionSettingsFromEnv({ ...ENV, OLIVE_SESSION_TURN_REPORTS: value });
+    if (!parsed.ok) throw new Error(parsed.name);
+    expect(parsed.settings.turnReports, String(value)).toBe(expected);
+  }
+  for (const value of ["ON", "1", "true"]) expect(sessionSettingsFromEnv({ ...ENV, OLIVE_SESSION_TURN_REPORTS: value }), value).toEqual({ ok: false, name: "OLIVE_SESSION_TURN_REPORTS", problem: "invalid" });
+});
+
 // 본체 포트 스위치(기본 꺼짐). 기대값의 근거: 작업 계약 4(설정으로 닫아 둠), 설계 2.1(본체 uid 10002)·2.3의 6(자격 소켓 300초), J3(SIGTERM 뒤 5초).
 const BODY = { OLIVE_HC_BIN: "/opt/hc/hc", OLIVE_RELAY_DIR: "/run/olive/relay", OLIVE_SESSION_DIR: "/var/lib/olive/sessions" };
 
