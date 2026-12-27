@@ -56,7 +56,7 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 
 묶음을 보관소에서 지금 읽지 못하면 시작하지 않고 다음 박자에 다시 읽는다(`bundle_unread`). 기한이 지나면 시작 후보에서 빠진다. 없거나 지문이 다르면 그 대기 실행을 닫는다(`bundle_unusable`).
 
-배정한 뒤 시작하기 전에 지정 실행기가 끊겼으면 시작을 적지 않고 닫는다(`executor_absent`, 까닭은 `dispatch/assign-loop.md` "맡기지 않을 실행기"). 그 부탁은 `REVIEW_ATTEMPTS_MAX`의 하나를 쓴다. 감독이 다시 뜬 직후 실행기가 붙기 전의 대기 리뷰도 같다.
+배정한 뒤 시작하기 전에 지정 실행기가 끊겼으면 시작을 적지 않고 닫는다(`executor_absent`, 까닭은 `dispatch/assign-loop.md` "맡기지 않을 실행기"). 그 부탁은 `REVIEW_ATTEMPTS_MAX`의 하나를 쓴다. 감독이 다시 뜬 직후 실행기가 붙기 전의 대기 리뷰도 같다. 다른 프로필로 다시 붙었거나(`profile_mismatch`) 기한까지 송신 여유가 모자라도(`deadline_too_close`) 같다.
 
 ## 결과
 

@@ -169,6 +169,7 @@ export const REFUSALS = [
   "run_generation_stale",
   "not_startable",
   "deadline_passed",
+  "deadline_too_close",
   "budget_grows",
   "publication_confirmed",
   "publication_conflict",
@@ -1111,9 +1112,11 @@ export interface StartRunInput {
   stopGeneration: number;
   // 호출자가 본 시각. 꼴만 확인한다. 기한 판정과 발행 시각은 장부의 시계 한 번으로 정한다.
   now: number;
+  // 시작 지시를 실을 때 실행 기한까지 남아 있어야 하는 시간(ms). 모자라면 deadline_too_close이고 아무것도 적지 않는다. 빠지면 기한이 지났는지만 본다.
+  sendMarginMs?: number;
 }
 
-export interface StartSessionInput extends StartRunInput {
+export interface StartSessionInput extends Omit<StartRunInput, "sendMarginMs"> {
   sessionId: string;
   generationMarkerDigest: string;
   takeoverReceiptId: string | null;
@@ -3548,11 +3551,12 @@ export class Ledger {
   // issuedAt은 이 시작 지시에 적은 발행 시각(장부 시계)이고 넘긴 now가 아니다. task_start 머리의 issued_at에 그대로 싣는다.
   // 이미 시작한 실행을 다시 부르면 transition_denied라 발행 시각은 성공 답에만 있다.
   startRun(input: StartRunInput): { ok: true; run: Run; credential: CredentialRef; issuedAt: number } | Refused {
-    const v = exact(input, ["runId", "requestId", "stopGeneration", "now"], "startRun");
+    const v = exact(input, ["runId", "requestId", "stopGeneration", "now", "sendMarginMs"], "startRun");
     const runId = str(v.runId, UUID, "runId");
     const requestId = str(v.requestId, UUID, "requestId");
     const stopGeneration = count(v.stopGeneration, "stopGeneration");
     time(v.now, "now");
+    const sendMarginMs = v.sendMarginMs === undefined ? 0 : count(v.sendMarginMs, "sendMarginMs");
     return this.#write("start", "start", () => {
       this.#requireStopGeneration(stopGeneration);
       const now = this.#ledgerNow();
@@ -3560,6 +3564,8 @@ export class Ledger {
       // v1 task_start로 만들 수 있는 실행만 자리를 잡는다(입력 digest, 1 이상의 예산, 역할과 지정 실행기).
       const principal = parsePrincipal(row.executor_id);
       if (row.input_digest === null || row.budget_left < 1 || principal?.kind !== "worker_executor" || principal.role !== row.role) throw new Refuse("not_startable");
+      // 실을 수 없는 시작을 적으면 받은 실행기가 없는 실행이 자리를 쥔다.
+      if (row.deadline_at - now < sendMarginMs) throw new Refuse("deadline_too_close");
       this.#setState(row, "preparing", now);
       // 본문의 budget_tokens는 이 시각의 남은 예산이다. 실행 줄의 값은 뒤에 줄 수 있어 지시 줄에 따로 적는다.
       this.#insertInstruction({ requestId, runId, action: "task_start", stopGeneration, issuedAt: now }, { budgetLeft: row.budget_left });

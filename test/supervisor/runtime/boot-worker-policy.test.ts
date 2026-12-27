@@ -2,11 +2,12 @@
 // 조립(boot.ts)·실제 임시 장부·진입점이 쓰는 배정 정책(assign-policy.ts)으로 본다. 연결 표와 틀 쓰기만 시험의 것이고, 나간 지시는 쓴 틀을
 // 풀어 센다. 사례마다 정책이 맞는 같은 실행기로는 시작이 나가는 대조를 함께 둔다: 다른 까닭으로 막힌 것을 정책 때문으로 읽지 않게.
 import { describe, expect, test } from "bun:test";
-import { type Envelope, parsePrincipal, type RunStatus } from "../../../src/contract/v1/index.ts";
+import { type Envelope, parsePrincipal, type RunStatus, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import type { OccupancyAnswer } from "../../../src/ledger/index.ts";
 import type { AssignLoopPorts, TickResult } from "../../../src/supervisor/dispatch/assign-loop.ts";
 import { assignmentFrom } from "../../../src/supervisor/runtime/assign-policy.ts";
 import { TEST_T1_REQUEST, testAssignPolicy } from "../../../src/supervisor/runtime/test-assign.ts";
+import { type Checked, Connections, type Event } from "../../../src/supervisor/transport/connections.ts";
 import type { WriteFrameOptions } from "../../../src/supervisor/transport/server.ts";
 import { createFrameDecoder } from "../../../src/transport/framing.ts";
 import { digest, id, must, worker } from "../../ledger/helpers.ts";
@@ -120,11 +121,42 @@ async function boot(expected: string = SAME, prior?: { readonly w: { readonly se
       must(ledger.enqueueInput({ requestId: owner, source: "admin-dm", sourceRef: { ref: sourceRef, expiresAt: w.wall + 3_600_000 }, receivedAt: w.wall }));
       return must(ledger.recordToolRequest({ ref: id(), owner, dedupeKey, role, purpose, sourceRef, inputDigest, sessionId: "session-1", callId: id(), now: w.wall })).request.ref;
     },
+    // 가짜 연결 표를 실제 Connections로 바꾼다. 맞춤과 인사는 검증을 통과한 사건으로 넣는다. 접수를 연 뒤에 부른다.
+    realTable() {
+      let table = Connections.start();
+      let current = 0;
+      const { privateKey } = executorKey();
+      const nonce = () => id().replaceAll("-", "");
+      const step = (event: Event) => {
+        const next = table.step(event, { now: w.wall, registry: w.fake.options!.registry, stop: w.captured.restorer!.value }, { seal: (input) => sealEnvelope(input, privateKey), requestId: id, nonce });
+        table = next.table;
+        for (const output of next.outputs) if (output.kind !== "send_reply" && output.kind !== "close") w.fake.options!.deliver(output);
+      };
+      const verified = (action: "stop_sync_request" | "hello", body: object) =>
+        step({
+          kind: "envelope",
+          checked: { kind: "verified", connection: current, seq: table.get(current)!.seq, at: w.wall, keyId: keyId(), result: { ok: true, action, header: { sender: DIAGNOSIS, request_id: id(), stop_generation: 0, issued_at: w.wall }, body } } as unknown as Checked,
+        });
+      server.table = () => table;
+      server.recognized = (who: string) => (who === DIAGNOSIS && table.get(current)?.phase === "greeted" ? current : null);
+      return {
+        hello(profile: string) {
+          const opened = table.open({ kind: "executor", target: TARGET.target, namespace: TARGET.namespace, uri: "" }, w.wall);
+          table = opened.table;
+          current = opened.id;
+          verified("stop_sync_request", { challenge: nonce() });
+          step({ kind: "reply_sent", connection: current, at: w.wall });
+          verified("hello", { profile_revision: profile, policy_revision: SAME, runs: [], unacked_ids: [] });
+          expect(table.get(current)?.phase).toBe("greeted");
+        },
+        drop: () => step({ kind: "closed", connection: current }),
+      };
+    },
     // 부탁을 감독의 고르기 없이 이 실행기에 잇는다. 정책이 맞던 때에 배정된 대기 실행이다.
-    assigned(policyRevision: string = SAME, request?: Pick<typeof TEST_T1_REQUEST, "owner" | "dedupeKey">): string {
+    assigned(policyRevision: string = SAME, request?: Pick<typeof TEST_T1_REQUEST, "owner" | "dedupeKey">, deadlineMs = 600_000): string {
       const ref = t.ask(request);
       const runId = id();
-      must(w.opened!.assignToolRequest({ ref, runId, snapshotDigest: digest("snapshot"), profileRevision: "profile-1", policyRevision, executorId: DIAGNOSIS, credential: { ...ACCOUNT, revision: "cred-1", digest: digest("test-credential") }, deadlineAt: w.wall + 600_000, budgetLeft: 1_000, now: w.wall }));
+      must(w.opened!.assignToolRequest({ ref, runId, snapshotDigest: digest("snapshot"), profileRevision: "profile-1", policyRevision, executorId: DIAGNOSIS, credential: { ...ACCOUNT, revision: "cred-1", digest: digest("test-credential") }, deadlineAt: w.wall + deadlineMs, budgetLeft: 1_000, now: w.wall }));
       return runId;
     },
     state(runId: string) {
@@ -217,6 +249,61 @@ test("배정된 뒤 실행기가 끊김: 시작을 적지 않고 대기로 두�
     back: ["preparing", [runId]],
   });
   await after.end();
+});
+
+test("실제 연결 표: 기한까지 송신 여유가 모자랄 때 다시 붙으면 시작을 적지 않아 자리가 비고, 기한 뒤에 뒤의 진단이 시작한다", async () => {
+  const t = await boot();
+  await t.open();
+  const link = t.realTable();
+  link.hello("profile-1");
+  link.drop();
+  const late = t.assigned(SAME, undefined, 20_000);
+  const next = t.assigned(SAME, { owner: id(), dedupeKey: "start:next" });
+  await t.pass(15_000);
+  link.hello("profile-1");
+  await t.pass(1_000);
+  expect([t.state(late), t.w.opened!.slotFree("worker"), t.starts().length]).toEqual(["queued", { known: true, value: true }, 0]);
+  expect(t.named("assign_held")).toEqual(["not_attached", "deadline_too_close"].map((reason) => ({ runId: late, reason, executor: DIAGNOSIS })));
+  await t.pass(5_000);
+  expect([t.state(late), t.starts().map((e) => (e.body as { run_id: string }).run_id)]).toEqual(["queued", [next]]);
+  await t.end();
+});
+
+test("실제 연결 표: 다른 프로필로 다시 붙으면 시작을 적지 않고, 맞는 프로필로 돌아오면 같은 실행 하나가 시작한다", async () => {
+  const t = await boot();
+  await t.open();
+  const link = t.realTable();
+  const runId = t.assigned();
+  link.hello("profile-2");
+  await t.pass(5_000);
+  expect([t.state(runId), t.starts().length, t.named("assign_held")]).toEqual(["queued", 0, [{ runId, reason: "profile_mismatch", executor: DIAGNOSIS }]]);
+  link.drop();
+  link.hello("profile-1");
+  await t.pass(1_000);
+  expect(t.starts().map((e) => (e.body as { run_id: string }).run_id)).toEqual([runId]);
+  await t.end();
+});
+
+test("실제 연결 표: 표 안의 정지 세대 읽기만 실패하면 붙은 실행기가 없다는 답이 아니라 모름이다", async () => {
+  const t = await boot();
+  let source: AssignLoopPorts["connections"] | null = null;
+  t.hooks.ports = (ports) => {
+    source = ports.connections;
+    return ports;
+  };
+  await t.open();
+  t.realTable().hello("profile-1");
+  await t.pass(1_000);
+  const restorer = t.w.captured.restorer!.value;
+  const read = () => source!.candidates();
+  expect(read()).toMatchObject({ known: true, value: [{ connection: 1 }] });
+  // 장부는 한 번 읽지 못하면 다시 열 때까지 세대를 내지 않는다: 첫 읽기만 성공한다.
+  let reads = 0;
+  restorer.stopGeneration = () => ((reads += 1) === 1 ? 0 : null);
+  const answer = read();
+  Reflect.deleteProperty(restorer, "stopGeneration");
+  expect(answer).toEqual({ known: false });
+  await t.end();
 });
 
 test("이미 배정된 대기 실행의 정책이 감독의 지금 기대와 다름: 맞는 실행기가 붙어도 옛 정책의 시작을 내지 않고 not_started로 닫아 자리를 놓는다", async () => {

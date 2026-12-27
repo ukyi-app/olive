@@ -408,8 +408,8 @@ function activeExecutors(content: Uint8Array): { readonly sessions: string[]; re
 function executorHolds(result: TickResult): { readonly key: string; readonly fields: LogFields }[] {
   const out: { key: string; fields: LogFields }[] = [];
   for (const start of result.kind === "ran" ? result.starts : (result.closed ?? [])) {
-    if (start.outcome === "withheld" && (start.reason === "policy_mismatch" || start.reason === "not_attached")) out.push({ key: start.runId, fields: { runId: start.runId, reason: start.reason, executor: start.executorId } });
-    if (start.outcome === "policy_stale" || start.outcome === "author_off" || start.outcome === "review_off" || start.outcome === "executor_absent" || start.outcome === "bundle_unusable") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
+    if (start.outcome === "withheld" && (start.reason === "policy_mismatch" || start.reason === "not_attached" || start.reason === "profile_mismatch" || start.reason === "deadline_too_close")) out.push({ key: start.runId, fields: { runId: start.runId, reason: start.reason, executor: start.executorId } });
+    if (start.outcome === "policy_stale" || start.outcome === "author_off" || start.outcome === "review_off" || start.outcome === "executor_absent" || start.outcome === "profile_mismatch" || start.outcome === "deadline_too_close" || start.outcome === "bundle_unusable") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
   }
   for (const request of result.kind === "ran" ? result.requests : []) {
     if (request.outcome !== "skipped" || request.pick.kind !== "held" || request.pick.reason !== "no_executor") continue;
@@ -1063,9 +1063,15 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       return result;
     },
   };
-  // 세대를 모르면 "후보 없음"이 아니라 모름이다(assign-loop.ts의 CandidateSource).
+  // 세대를 모르면 "후보 없음"이 아니라 모름이다(assign-loop.ts의 CandidateSource). 연결 표도 안에서 세대를 읽고 모르면 빈 목록을 내므로, 읽은 뒤에도
+  // 세대가 그대로인지 본다.
   const candidates: CandidateSource = {
-    candidates: () => (restorer.stopGeneration() === null ? { known: false } : { known: true, value: table().candidates(restorer) }),
+    candidates: () => {
+      const generation = restorer.stopGeneration();
+      if (generation === null) return { known: false };
+      const value = table().candidates(restorer);
+      return restorer.stopGeneration() === generation ? { known: true, value } : { known: false };
+    },
   };
   // 배정이 고른 계정의 자격 참조. 값 송신(issuance)과 같은 파일 포트·같은 정책이라 참조와 송신이 같은 계정 폴더 규칙을 본다.
   // 정책의 revisionOf가 모름이면 파일을 열지 않고 모름이다(credential-ref.md). 박자마다 새로 만들지 않는다.

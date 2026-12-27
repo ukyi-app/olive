@@ -14,7 +14,8 @@
 // 5. 맡기지 않을 실행기(withheld)에는 새 부탁을 잇지 않고, 그 실행기에 이미 배정된 대기 실행도 startRun 직전에 막는다.
 //    후보에서 빼기만 하면 이미 배정된 대기 실행은 장부 목록에서 따로 골라 시작되므로 두 자리 모두에서 본다.
 // 6. 줄의 정책 revision이 지금 기대와 다른 대기 실행과, 맡길 수 없게 된 작성·자체 리뷰의 대기 실행은 시작하지 않고 닫는다. 뒤의 닫기는 접수가
-//    닫혔거나 다른 읽기가 모름이어도 한다. 지정 실행기가 지금 붙어 있지 않으면 어느 역할이든 시작을 적지 않는다: 작성·자체 리뷰는 닫고 나머지는 대기로 둔다.
+//    닫혔거나 다른 읽기가 모름이어도 한다. 지정 실행기가 지금 줄의 프로필로 붙어 있지 않거나 기한까지 송신 여유가 없으면 어느 역할이든 시작을 적지
+//    않는다: 작성·자체 리뷰는 닫고 나머지는 대기로 둔다(holdBack).
 // 7. 작성·자체 리뷰와 다른 작업자 실행은 앞의 실행이 자리를 놓을 때까지 뒤의 부탁을 배정하지 않는다: 기한은 배정 때부터 흐른다.
 //
 // 시작 판단은 쓰기 전에 읽은 장부 하나로 한다. 그래서 이번 박자에 이은 실행은 다음 박자의 읽기에서 시작 후보가 된다.
@@ -36,7 +37,7 @@ import { type AccountRef, selectAccount } from "../accounts/fixed.ts";
 import type { AssignmentContext } from "../roles/assign.ts";
 import { type Origin, planNext, type SchedulerInput, type SchedulerPolicy, type SchedulerRun, type SchedulerView, startable } from "../scheduler/queue.ts";
 import type { Candidate } from "../transport/connections.ts";
-import { newUuid, type RefusalReason as DraftRefusalReason, sealDraft, startDraft, type StartDraftInput } from "./envelopes.ts";
+import { newUuid, type RefusalReason as DraftRefusalReason, SEND_MARGIN_MS, sealDraft, startDraft, type StartDraftInput } from "./envelopes.ts";
 import { type Pick as PickResult, pickAssignment, type PickInput, type PreAssignFacts, type RunPlan } from "./pick.ts";
 import type { BriefDesk, BriefFailure } from "./brief-send.ts";
 import type { BundleClaim, BundleDesk, BundleFailure } from "./bundle-send.ts";
@@ -119,15 +120,21 @@ export type NotPicked = Exclude<PickResult, { kind: "assign" }>;
 // 맡기지 않을 실행기 때문에 쓰지 않은 이유. listed는 그 실행기가 집합에 있고, executor_unknown은 대기 실행의 지정 실행기가
 // 작업자 실행기 이름으로 읽히지 않았고(집합이 비어 있어도), withheld_unknown은 쓰기 직전에 다시 읽은 집합이 모름이다.
 // policy_mismatch는 대기 실행의 지정 실행기가 감독의 기대와 다른 정책 revision으로 인사해 있다(mismatchedWorkers).
-// not_attached는 대기 실행의 지정 실행기가 지금 붙어 있지 않다.
-export type WithheldReason = "listed" | "executor_unknown" | "withheld_unknown" | "policy_mismatch" | "not_attached";
+// 나머지 셋은 HoldBack이다.
+export type WithheldReason = "listed" | "executor_unknown" | "withheld_unknown" | "policy_mismatch" | HoldBack;
+
+// 시작을 적어도 지시를 싣지 못하거나 실행기가 버릴 까닭. not_attached는 지정 실행기가 지금 붙어 있지 않다. profile_mismatch는 붙어 있지만 실행 줄과 다른
+// 프로필로 인사했다. deadline_too_close는 실행 기한까지 송신 여유(SEND_MARGIN_MS)가 남지 않았다.
+export type HoldBack = "not_attached" | "profile_mismatch" | "deadline_too_close";
+// 작성과 자체 리뷰를 그 까닭으로 닫을 때의 이름.
+const CLOSED_AS = { not_attached: "executor_absent", profile_mismatch: "profile_mismatch", deadline_too_close: "deadline_too_close" } as const satisfies Record<HoldBack, string>;
 
 export type RequestOutcome =
   | { readonly ref: string; readonly outcome: "skipped"; readonly pick: NotPicked }
   // 맞는 실행기가 맡기지 않을 실행기뿐이다(listed: 그 실행기를 빼지 않았다면 고르기가 고른 실행기), 또는 집합을 다시 읽지 못했다.
   // 이 호출이 그 부탁을 잇지 않았다는 뜻이고 그 부탁의 지금 장부 상태는 보장하지 않는다(겹친 박자의 다른 호출이 이미 이었을 수 있다).
   // 기존의 no_executor(지금의 연결·정책 조합에 맞는 후보 없음)와 다르다.
-  | { readonly ref: string; readonly outcome: "withheld"; readonly reason: Exclude<WithheldReason, "executor_unknown" | "policy_mismatch" | "not_attached">; readonly executorId: string | null }
+  | { readonly ref: string; readonly outcome: "withheld"; readonly reason: Extract<WithheldReason, "listed" | "withheld_unknown">; readonly executorId: string | null }
   // 고르기 직전에 다시 읽은 후보 연결이 모름이다(던짐, known이 true가 아님, 꼴이 틀림). 그 고르기 뒤의 효과(자격 조회·잇기)를 부르지 않았다.
   | { readonly ref: string; readonly outcome: "candidates_unknown" }
   | { readonly ref: string; readonly outcome: "assigned"; readonly runId: string; readonly executorId: string }
@@ -182,8 +189,8 @@ export type StartOutcome =
   | { readonly runId: string; readonly outcome: "policy_stale"; readonly closed: boolean }
   // 작성(author_off)이나 자체 리뷰(review_off)의 대기 실행인데 그 역할을 맡기지 않는 감독이거나 지정 실행기의 활성 등록이 없다. 위와 같이 닫았다.
   | { readonly runId: string; readonly outcome: "author_off" | "review_off"; readonly closed: boolean }
-  // 작성이나 자체 리뷰인데 지정 실행기가 지금 붙어 있지 않다. startRun을 부르지 않고 위와 같이 닫았다. 다른 역할은 withheld의 not_attached다.
-  | { readonly runId: string; readonly outcome: "executor_absent"; readonly closed: boolean }
+  // 작성이나 자체 리뷰를 HoldBack의 까닭으로 시작하지 않고 위와 같이 닫았다(CLOSED_AS). 다른 역할은 같은 까닭의 withheld다.
+  | { readonly runId: string; readonly outcome: (typeof CLOSED_AS)[HoldBack]; readonly closed: boolean }
   // 위를 가릴 후보 연결을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
   | { readonly runId: string; readonly outcome: "candidates_unknown" }
   // 저장한 질문을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
@@ -397,10 +404,20 @@ function closeOffShut(ports: AssignLoopPorts, policy: AssignLoopPolicy, now: num
   return closed;
 }
 
-// 그 실행기가 지금 붙어 있는가. 후보 연결을 읽지 못하면 null이다.
-function isAttached(ports: AssignLoopPorts, executorId: unknown): boolean | null {
+// 지정 실행기가 지금 실행 줄의 프로필로 붙어 있는가. 실행기는 프로필이 다른 시작 지시를 답 없이 버린다. 후보 연결을 읽지 못하면 unknown이다.
+function attachment(ports: AssignLoopPorts, row: Run | undefined): "attached" | "unknown" | Extract<HoldBack, "not_attached" | "profile_mismatch"> {
   const connections = readList<Candidate>(() => ports.connections.candidates());
-  return connections === null ? null : connections.some((connection) => candidateName(connection) === executorId);
+  if (connections === null) return "unknown";
+  const own = connections.filter((connection) => candidateName(connection) === row?.executorId);
+  if (own.length === 0) return "not_attached";
+  return own.some((connection) => connection.hello.profile_revision === row?.profileRevision) ? "attached" : "profile_mismatch";
+}
+
+// 시작을 적지 않은 대기 실행의 처리. 작성과 자체 리뷰는 닫는다: 대기로 두면 뒤의 진단이 그 긴 기한까지 배정되지 않는다(mustWait). 나머지는 대기로 둔다.
+function holdBack(ports: AssignLoopPorts, runId: string, row: Run | undefined, reason: HoldBack, stopGeneration: number, now: number): StartOutcome | "beat_closed" {
+  if (!isLong(row?.role ?? null)) return { runId, outcome: "withheld", reason, executorId: row?.executorId ?? null };
+  const closed = closeQueued(ports, runId, stopGeneration, now);
+  return closed === "beat_closed" ? closed : { runId, outcome: CLOSED_AS[reason], closed };
 }
 
 function intakeOpen(intake: IntakeSource): boolean {
@@ -572,23 +589,16 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
         continue;
       }
       // 붙지 않은 실행기에 시작을 적으면 송신 표식만 남는다. 다시 보내기 전에 감독이 다시 뜨면 자동 닫기가 그 표식 때문에 거절되어 관리자가 풀 때까지
-      // 자리가 묶인다. 작성과 자체 리뷰는 닫는다: 대기로 두면 뒤의 진단이 그 긴 기한까지 배정되지 않는다(mustWait).
-      const attached = isAttached(ports, row?.executorId);
-      if (attached === null) {
+      // 자리가 묶인다.
+      const attached = attachment(ports, row);
+      if (attached === "unknown") {
         starts.push({ runId: candidate.runId, outcome: "candidates_unknown" });
         continue;
       }
-      if (!attached && isLong(row?.role ?? null)) {
-        const closed = closeQueued(ports, candidate.runId, snapshot.stopGeneration, now);
-        if (closed === "beat_closed") return halt("beat_closed");
-        starts.push({ runId: candidate.runId, outcome: "executor_absent", closed });
-        continue;
-      }
-      if (!attached) {
-        starts.push({ runId: candidate.runId, outcome: "withheld", reason: "not_attached", executorId: row?.executorId ?? null });
-        continue;
-      }
-      const started = await startOne(ports, candidate.runId, row, snapshot.stopGeneration, now);
+      const started =
+        attached === "attached"
+          ? await startOne(ports, candidate.runId, row, snapshot.stopGeneration, now)
+          : holdBack(ports, candidate.runId, row, attached, snapshot.stopGeneration, now);
       if (started === "beat_closed") return halt("beat_closed");
       starts.push(started);
     }
@@ -744,13 +754,14 @@ async function startOne(ports: AssignLoopPorts, runId: string, row: Run | undefi
   // 송신 표식은 startRun을 부른 이 장부 객체로 적는다(포트의 접근자가 부를 때마다 다른 객체를 내도 같은 열기에 남긴다).
   // 장부 포트 객체·메서드·인자 → 박자 유효 문 → 호출(callAfterGate). 마지막 외부 호출(난수, 장부 포트 얻기) 뒤다.
   let held: AssignLoopLedger | null = null;
-  const startInput = { runId, requestId, stopGeneration, now };
+  const startInput = { runId, requestId, stopGeneration, now, sendMarginMs: SEND_MARGIN_MS };
   const call = callAfterGate(() => { const ledger = (held = ports.ledger); return { receiver: ledger, fn: ledger.startRun, args: [startInput] }; }, () => beatValid(ports));
   if (call.kind === "closed") return "beat_closed";
   if (call.kind === "threw" || held === null) return { runId, outcome: "start_failed", failure: "threw" };
   const ledger: AssignLoopLedger = held;
   const answer: unknown = call.value;
   if (!isObject(answer) || (answer.ok !== true && answer.ok !== false)) return { runId, outcome: "start_failed", failure: "malformed_answer" };
+  if (answer.ok === false && answer.reason === "deadline_too_close") return holdBack(ports, runId, row, answer.reason, stopGeneration, now);
   if (answer.ok === false) return isRefusal(answer.reason) ? { runId, outcome: "start_refused", reason: answer.reason } : { runId, outcome: "start_failed", failure: "malformed_answer" };
 
   // 여기부터 장부에는 시작이 적혔다. 실패는 그 실행을 그대로 두고 식별값을 낸다(새 실행 ID·요청 ID로 다시 만들지 않는다).
