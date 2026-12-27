@@ -38,7 +38,7 @@
 | `usage_credits` | 계정의 추가 과금이 켜져 있어 답을 버렸다. 계정 설정에서 끈 뒤 다시 부탁한다. 보는 칸과 출처는 [src/claude/ask.md](../claude/ask.md) "추가 과금"에 있다 |
 | `request_forbidden` | 정책 거절(403)이다. **중계가 허용하지 않은 모델도 이 꼴이므로** 자격을 바꾸기 전에 중계의 허용 모델부터 본다 |
 | `login_failed`, `refused` | 로그인이 거절됐다. 모델이 답하기를 거절했다 |
-| `mismatch_<무엇>` | 첫 줄이 정한 것과 다르다: `tools`, `mcp`, `skills`, `plugins`, `hooks`, `permission_mode`, `model`, `credential_source`, `version`, `session`. **켜진 도구가 하나라도 있으면 `mismatch_tools` 다** |
+| `mismatch_<무엇>` | 첫 줄이 정한 것과 다르다: `tools`, `mcp`, `skills`, `plugins`, `hooks`, `permission_mode`, `model`, `credential_source`, `version`, `session`. **켜진 도구가 하나라도 있으면 `mismatch_tools` 다.** `mismatch_model` 은 답한 모델이 다르거나 그 이름이 오지 않았을 때도 온다 |
 | `tool_use` | 모델이 없는 도구를 부르려 했다 |
 | `asked_again` | 응답 하나가 시작된 뒤에 Claude Code가 스스로 다시 물었다. **앞 응답이 중간에 끊긴 것이어도 같다** |
 | `material_too_large`, `input_tokens` | 입력이 상한을 넘는다. 앞의 것은 띄우기 전의 어림, 뒤의 것은 API가 센 수다 |
