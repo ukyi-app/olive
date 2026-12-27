@@ -4,6 +4,8 @@ import { canonicalJson, limits as contract, type Result } from "../contract/v1/i
 import { isKoreanProse } from "../secret-scan/headers.ts";
 import { withoutMarks } from "../secret-scan/mark.ts";
 import { residue, scanText, withoutInvisible } from "../secret-scan/scan.ts";
+import type { Verdict } from "../supervisor/accounts/judge.ts";
+import { failureItem } from "./failure.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { LOG_TEXT_WITHHELD, meaningOf } from "./relay-routes.ts";
 import type { Family, QueryRecord } from "./shared.ts";
@@ -71,6 +73,8 @@ export interface MemoInput {
   readonly complete: boolean;
   // 응답이 끊겨 이어지지 않은 줄을 글에서 뺐다.
   readonly dropped?: boolean;
+  // 모델이 끝난 모습의 판정. 실패면 감독이 읽을 항목 하나를 더한다.
+  readonly failure?: Verdict | null;
   // 어떤 글에도 나오면 안 되는 값.
   readonly forbidden: readonly string[];
   readonly limits: Limits;
@@ -240,6 +244,7 @@ export function buildResult(input: MemoInput): Result {
   const source = linesOf(visible);
   const exposed = exposes(source, cleaned === null ? loose : [clean(cleaned.summary.join(" ")), ...cleaned.observed, ...cleaned.guess, ...cleaned.unseen, ...cleaned.next].join("\n"));
   const targets = queries.map(({ target }) => target);
+  const failed = input.failure == null ? null : failureItem(input.failure);
 
   // use: 모델의 글을 싣는다. named: 조회문을 싣는다. 둘 다 거짓이면 코드가 정한 글과 수만 남는다.
   const compose = ({ use, named }: { readonly use: boolean; readonly named: boolean }, itemMax: number, summaryMax: number): Result => {
@@ -261,21 +266,25 @@ export function buildResult(input: MemoInput): Result {
     const places = named ? pack(placesFrom(queries).map(clean), 2, itemMax - 20, (line) => clean(line) === line) : placeCounts(queries);
     const labelled = (kind: Result["items"][number]["kind"], label: string, lines: readonly string[], max: number) =>
       fold(lines, max).map((line) => ({ kind, text: clip(`${label}: ${clean(line)}`, itemMax) }));
+    const itemsWith = (nextMax: number): Result["items"] => [
+      ...labelled("finding", MEMO_LABELS.observed, model("observed"), 5),
+      ...labelled("question", MEMO_LABELS.guess, model("guess"), 3),
+      ...labelled("risk", MEMO_LABELS.unseen, model("unseen"), 2),
+      ...labelled("risk", MEMO_LABELS.unseen, unseenFrom(queries, named), 4),
+      ...labelled("risk", "멈춘 까닭", reasons.length === 0 ? [] : [reasons.join(" ")], 1),
+      ...(failed === null ? [] : [failed]),
+      ...labelled("next_step", MEMO_LABELS.next, model("next"), nextMax),
+      ...labelled("finding", "본 곳", places.length === 0 ? ["없음"] : places, 2),
+      ...labelled("risk", "한계", [limitation(queries)], 1),
+    ];
+    // 모든 자리가 찬 메모에 실패 항목이 더해지면 하나가 넘친다. 끝의 한계가 잘리지 않게 다음 할 일 둘을 한 줄로 잇는다.
+    const full = itemsWith(2);
     return {
       role: "diagnosis",
       // 상한에 닿은 메모도 쓸 수 있는 결과다. 실패로 내면 사람에게 본 것이 전해지지 않는다.
       outcome: "completed",
       summary: clip(blind + body, summaryMax),
-      items: [
-        ...labelled("finding", MEMO_LABELS.observed, model("observed"), 5),
-        ...labelled("question", MEMO_LABELS.guess, model("guess"), 3),
-        ...labelled("risk", MEMO_LABELS.unseen, model("unseen"), 2),
-        ...labelled("risk", MEMO_LABELS.unseen, unseenFrom(queries, named), 4),
-        ...labelled("risk", "멈춘 까닭", reasons.length === 0 ? [] : [reasons.join(" ")], 1),
-        ...labelled("next_step", MEMO_LABELS.next, model("next"), 2),
-        ...labelled("finding", "본 곳", places.length === 0 ? ["없음"] : places, 2),
-        ...labelled("risk", "한계", [limitation(queries)], 1),
-      ].slice(0, contract.RESULT_MAX_ITEMS),
+      items: (full.length > contract.RESULT_MAX_ITEMS ? itemsWith(1) : full).slice(0, contract.RESULT_MAX_ITEMS),
       refs: [],
     };
   };
