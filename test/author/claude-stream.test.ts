@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { AuthorStream, parseOutput, type StreamEnd } from "../../src/author/claude-stream.ts";
 import { ModelStream } from "../../src/diagnosis/model-stream.ts";
+import { CREDITS_OFF, CREDITS_ON, limitEvent, placed } from "../claude/limit-infos.ts";
 import { apiError, assistant, calls, init, OUTPUT, result } from "./stream-events.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
@@ -150,4 +151,17 @@ test("출력: 칸이 틀리면 받지 않고, 선택지 밖에서 길이와 개�
   const note = { text: "나".repeat(400), path: "a", line: -1 };
   const cut = parseOutput({ ...OUTPUT, summary: "😀".repeat(1_600), checks: [{ ...note, text: " " }, ...Array(12).fill(note)] })!;
   expect([[...cut.summary].length, cut.summary.isWellFormed(), cut.checks.length, cut.checks[0]!.text.length, cut.checks[0]!.line]).toEqual([1_500, true, 10, 300, 0]);
+});
+
+const WORKED = [init(S), calls(S, "Edit"), assistant(S), result(S)];
+test.each(CREDITS_OFF)("추가 과금이 켜졌다는 표시가 아니면 어느 자리에 몇 번 와도 끝이 그대로다: %s", (_, info) => {
+  const refused = [init(S), limitEvent({ status: "rejected", resetsAt: 1_800_000_000 }, S), ...apiError(S, "rate_limit", 429)];
+  for (const events of placed<object>(WORKED, limitEvent(info, S))) expect(judge(events)).toEqual({ halt: null, end: { kind: "finished", output: OUTPUT as never } });
+  for (const events of placed<object>(refused, limitEvent(info, S))) expect(judge(events, false)).toEqual({ halt: null, end: { kind: "limited", cause: "rate_limit", resetsAt: 1_800_000_000 } });
+});
+
+test.each(CREDITS_ON)("추가 과금이 켜져 있으면 출력이 다 온 뒤에 알아도 버린다: %s", (_, info) => {
+  const end = failed("usage_credits") as never;
+  for (const events of placed<object>(WORKED, limitEvent(info, S))) expect(judge(events)).toEqual({ halt: end, end });
+  expect(judge([init(S), limitEvent(info, S), limitEvent(CREDITS_OFF[0]![1], S), ...WORKED.slice(1)]).end).toEqual(end);
 });

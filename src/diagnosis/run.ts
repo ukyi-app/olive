@@ -101,5 +101,7 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
   // 이 프로그램이 끝낸 모델의 끝은 계정의 실패가 아니다.
   const failure = stream.halt !== null || hardStop || options.signal.aborted ? null : stream.verdict(exit);
   const complete = ok && !unread && stream.halt === null && stream.ended && stream.memo.trim() !== "";
-  return buildResult({ text: stream.memo, queries, stop, complete, unread, dropped: stream.dropped, failure, forbidden: [options.token], limits });
+  // 추가 과금으로 돈 답은 싣지 않는다. 조회 기록은 연결기가 적은 것이라 남긴다.
+  const text = stream.halt === "usage_credits" ? "" : stream.memo;
+  return buildResult({ text, queries, stop, complete, unread, dropped: stream.dropped, failure, forbidden: [options.token], limits });
 }

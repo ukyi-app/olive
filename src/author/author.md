@@ -23,7 +23,7 @@
 |---|---|---|
 | `request` | 부탁, 저장소, 자격의 종류를 본다 | `request_invalid`, `repository_refused`, `auth_not_subscription` |
 | `source` | 작업 볼륨을 비우고, 압축본을 받아 풀고, 트리를 견준다 | `work_root_invalid`(볼륨의 경로가 없거나 링크를 지난다. 비우지 않았다), `work_not_cleared`, 그리고 `source.md`의 까닭(`tree_mismatch` 등) |
-| `author` | Claude Code를 한 번 돌린다 | `needs_input`, `cannot_complete`, `rate_limit`·`billing`(`code:`는 풀리는 시각), `login_failed`, `refused`, `timed_out`, `cancelled`, `mismatch_<무엇>`, 그리고 `claude.ts`의 `NotStarted`와 `claude-stream.ts`의 `Failure` |
+| `author` | Claude Code를 한 번 돌린다 | `needs_input`, `cannot_complete`, `rate_limit`·`billing`(`code:`는 풀리는 시각), **`usage_credits`**(계정의 추가 과금이 켜져 있어 멈췄다. 계정 설정에서 끈 뒤 다시 부탁한다), `login_failed`, `refused`, `timed_out`, `cancelled`, `mismatch_<무엇>`, 그리고 `claude.ts`의 `NotStarted`와 `claude-stream.ts`의 `Failure` |
 | `processes` | 남은 프로세스가 0개가 될 때까지 3초 동안 다시 센다. 이미 시작한 계수는 3초가 지나도 끝까지 기다린다. 수집 앞과 끝의 정리에서 본다 | `author_running`, `author_unknown`(세지 못했다) |
 | `collect` | 바뀐 것만 묶음으로 만든다 | **`no_changes`**(실패가 아니다), 그리고 `collect.md`의 까닭 |
 | `verify` | 원본과 묶음으로 새 폴더를 짓고 시험을 돌린다 | `command_failed`(`code:`는 종료 코드), `command_timed_out` 등 영수증의 `outcome`, 그리고 `verify.md`의 까닭(`secret_in_file` 등) |

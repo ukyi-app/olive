@@ -19,6 +19,7 @@ import { BATCH, SESSION, type Started, type Step } from "../author/fake-claude.t
 import { readText, root as repo } from "../files.ts";
 import { EMAIL, GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { CA, changed, github, inline, issueAnswers, PROXY, pullAnswers, remark } from "./github.ts";
+import { CREDITS_ON, limitEvent } from "../claude/limit-infos.ts";
 import { answered, apiError, block, init, started as begun } from "../claude/lines.ts";
 import { answer, batch, EVIL, refs, requestOf, SECRET_WORD } from "./role-support.ts";
 import { BATCH_ID, comment, COMMIT, encode } from "./support.ts";
@@ -339,6 +340,8 @@ test.each<[string, readonly Step[]]>([
   ["tool_use", [...lines([init(SESSION), begun(SESSION), block(SESSION, TOOL)]), { hang: "polite" }]],
   ["rate_limit", [...lines([init(SESSION), ...apiError(SESSION, "rate_limit", 429)]), { exit: 1 }]],
   ["request_forbidden", [...lines([init(SESSION), ...apiError(SESSION, "authentication_failed", 403, { api_error: "request_forbidden" })]), { exit: 1 }]],
+  // 답이 다 온 뒤에 알았다.
+  ["usage_credits", lines([...answered(SESSION, FINE), limitEvent(CREDITS_ON[0]![1], SESSION)])],
   // 답을 반쯤 낸 뒤 흐름이 끊겼다.
   ["no_result", lines([init(SESSION), begun(SESSION), block(SESSION)])],
 ])("진입점: 모델의 실패도 결과 하나로 내고 0으로 끝난다: %s", async (reason, steps) => {
