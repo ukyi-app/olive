@@ -84,7 +84,7 @@ function world() {
 type World = ReturnType<typeof world>;
 
 // 감독 하나를 띄우고 가짜 현관이 붙어 인사·복원(정지 기록 세대 3)까지 마친다.
-async function session(w: World, testReply: boolean, over: { settings?: Partial<SupervisorSettings>; files?: [string, Uint8Array][]; bodyKey?: KeyObject } = {}) {
+async function session(w: World, testReply: boolean, over: { settings?: Partial<SupervisorSettings>; files?: [string, Uint8Array][]; bodyKey?: KeyObject; deps?: (deps: SupervisorDeps) => SupervisorDeps } = {}) {
   const keyFiles = new Map([
     ["/k/front-door.pub", pem.pub(w.front)],
     ["/k/supervisor-v2.key", pem.priv(w.v2)],
@@ -111,7 +111,7 @@ async function session(w: World, testReply: boolean, over: { settings?: Partial<
   const log = queue<{ event: string; fields: LogFields }>();
   const captured: Captured = { pumps: 0, delivers: 0 };
   const time = loopbackTime();
-  const deps: SupervisorDeps = {
+  const given: SupervisorDeps = {
     readFile: async (file) => {
       const bytes = files.get(file);
       if (bytes === undefined) throw new Error("ENOENT");
@@ -129,7 +129,7 @@ async function session(w: World, testReply: boolean, over: { settings?: Partial<
     log: (event, fields = {}) => log.push({ event, fields }),
     make: capturingMakers(captured, []),
   };
-  const booted = await bootSupervisor(settings, deps, new AbortController().signal);
+  const booted = await bootSupervisor(settings, over.deps?.(given) ?? given, new AbortController().signal);
   if (!booted.ok) throw new Error(`기동하지 못했다: ${booted.step} ${booted.reason}`);
   const running = booted.running;
   const ended: { code: number | null } = { code: null };
@@ -183,7 +183,7 @@ async function session(w: World, testReply: boolean, over: { settings?: Partial<
   const body = over.bodyKey === undefined ? null : (await log.next((e) => e.event === "restore_step" && e.fields.step === 1, "복원 1단계"), await attachBody(w, port, over.bodyKey));
   const step5 = await log.next((e) => e.event === "restore_step" && e.fields.step === 5, "복원 5단계");
   expect(step5.fields).toMatchObject({ intakeMayOpen: true });
-  return { put, received, statusOf, answerOutput, log, stop, ended, running, body };
+  return { put, received, statusOf, answerOutput, log, stop, ended, running, body, shared: captured.shared! };
 }
 
 // 세션 실행기의 시험 클라이언트. 인사까지 마친다. 등록된 세션 실행기가 붙어야 감독이 복원을 마친다.
@@ -396,7 +396,7 @@ const pendingIn = (path: string) => {
   return read.value.inputs.pending.map((row) => row.requestId);
 };
 
-test("쓸 계정이 없는 감독: 본체의 연결이 끊겨도 관리자의 말마다 안내가 하나 나가고 경보는 대기에 남는다. 다시 떠도 같은 작업만 묻는다. 계정을 고르지 않는 감독은 아무것도 내지 않는다", async () => {
+test("쓸 계정이 없는 감독: 본체의 연결이 끊겨도 관리자의 말마다 안내가 하나 나가고 경보는 대기에 남는다. 다시 떠도 같은 작업만 묻는다. 계정을 고르지 않는 감독은 새 안내를 내지 않는다", async () => {
   const w = world();
   limitBoth(w.path, Date.now(), Date.now() + 90 * 60_000);
   const s = await session(w, false, withBody(w, true));
@@ -426,14 +426,92 @@ test("쓸 계정이 없는 감독: 본체의 연결이 끊겨도 관리자의 �
   await again.stop();
   expect(outputsOf(again.received)).toEqual([]);
 
-  // 계정을 고르지 않는 감독은 새 말을 대기에 두기만 하고, 이미 안내한 말은 되살리지 않는다.
+  // 계정을 고르지 않는 감독은 새 말을 대기에 두기만 하고, 이미 안내한 말은 되살리지 않는다. 현관이 확정했는지는 장부에 없어 한 번 다시 묻는다.
   const off = await session(w, false, withBody(w, false));
+  const once = await off.received.next((e) => e.header.action === "job_lookup", "끈 감독의 같은 작업 조회");
+  expect((once.body as { job_id: string }).job_id).toBe(outputJobId);
+  off.put("job_status", { in_reply_to: once.header.request_id, job_id: outputJobId, action: "reply_candidate", request_digest: (once.body as { request_digest: string }).request_digest, status: { state: "confirmed", result: { outcome: "posted" } } });
   const later = adminInput();
   expect(await off.statusOf("input_submit", later)).toEqual({ state: "confirmed", result: { outcome: "queued" } });
   await settle(300);
   await off.stop();
-  expect(off.received.all().filter((e) => e.header.action === "reply_candidate" || e.header.action === "job_lookup")).toEqual([]);
-  expect(off.log.all().filter((e) => e.event === "blocked_notice")).toEqual([]);
+  expect(off.received.all().filter((e) => e.header.action === "reply_candidate" || e.header.action === "job_lookup")).toEqual([once]);
+  expect(off.log.all().filter((e) => e.event === "blocked_notice").map((e) => e.fields)).toEqual([{ step: "resume", outcome: "answered", reason: "confirmed" }]);
   expect([pendingIn(w.path), counts(w.path)]).toEqual([[alert.job_id, later.job_id], { marks: 0, outputs: 1, replies: 1 }]);
   for (const each of [s, again, off]) expect(each.log.all().filter((e) => e.event === "fatal" || e.event === "shutdown_incomplete")).toEqual([]);
+}, 60_000);
+
+test("안내를 등록하고 현관에 닿기 전에 끊긴 뒤 계정 바꾸기를 끄고 다시 떠도 그 안내는 같은 작업으로 나간다. 새 안내는 내지 않고, 열린 안내가 없으면 묻지도 적지도 않는다", async () => {
+  const w = world();
+  limitBoth(w.path, Date.now(), Date.now() + 90 * 60_000);
+  const asks = (s: Awaited<ReturnType<typeof session>>) => s.received.all().filter((e) => e.header.action === "reply_candidate" || e.header.action === "job_lookup").map((e) => e.header.action);
+  const notes = (s: Awaited<ReturnType<typeof session>>) => s.log.all().filter((e) => e.event === "blocked_notice").map((e) => e.fields);
+
+  const before = await session(w, false, withBody(w, false));
+  const word = adminInput();
+  expect(await before.statusOf("input_submit", word)).toEqual({ state: "confirmed", result: { outcome: "queued" } });
+  await settle(300);
+  await before.stop();
+  expect([asks(before), notes(before), pendingIn(w.path)]).toEqual([[], [], [word.job_id]]);
+
+  // 바로 답을 주지 않고 끝낸다. 현관은 이 작업을 받지 못한 것으로 친다.
+  const on = await session(w, false, withBody(w, true));
+  const out = await on.received.next((e) => e.header.action === "reply_candidate", "고정 안내");
+  await on.stop();
+
+  const off = await session(w, false, withBody(w, false));
+  const later = adminInput();
+  expect(await off.statusOf("input_submit", later)).toEqual({ state: "confirmed", result: { outcome: "queued" } });
+  const asked = await off.received.next((e) => e.header.action === "job_lookup", "끈 감독의 같은 작업 조회");
+  const { job_id: jobId, request_digest } = asked.body as { job_id: string; request_digest: string };
+  expect(jobId).toBe((out.body as { job_id: string }).job_id);
+  off.put("job_status", { in_reply_to: asked.header.request_id, job_id: jobId, action: "reply_candidate", request_digest, status: { state: "unknown" } });
+  const resent = await off.received.next((e) => e.header.action === "reply_candidate", "같은 본문 다시 싣기");
+  expect(resent.body).toEqual(out.body);
+  off.answerOutput(resent, { state: "confirmed", result: { outcome: "posted" } });
+  await settle(300);
+  await off.stop();
+  expect([asks(off), notes(off)]).toEqual([["job_lookup", "reply_candidate"], [{ step: "resume", outcome: "answered", reason: "confirmed" }]]);
+  expect([pendingIn(w.path), counts(w.path)]).toEqual([[later.job_id], { marks: 0, outputs: 1, replies: 1 }]);
+  for (const each of [before, on, off]) expect(each.log.all().filter((e) => e.event === "fatal" || e.event === "shutdown_incomplete")).toEqual([]);
+}, 60_000);
+
+test("안내를 낸 적 없는 끈 감독이 열린 안내를 찾는 사이 벽시계가 튀어도 공유 시계의 하한은 오르지 않는다", async () => {
+  const w = world();
+  let [jump, looks] = [0, 0];
+  const s = await session(w, false, {
+    ...withBody(w, false),
+    deps: (deps) => ({
+      ...deps,
+      wallNow: () => deps.wallNow() + jump,
+      // 세션 박자를 적은 뒤부터 열린 안내를 찾을 때까지만 앞선 시각이 보인다.
+      log: (event, fields) => {
+        if (event === "session_beat") jump = HOUR;
+        deps.log(event, fields);
+      },
+      openLedger: (path, options) => {
+        const opened = deps.openLedger(path, options);
+        if (!opened.ok) return opened;
+        const { ledger } = opened;
+        const find = ledger.peekOpenNotices.bind(ledger);
+        ledger.peekOpenNotices = (query) => {
+          looks += 1;
+          try {
+            return find(query);
+          } finally {
+            jump = 0;
+          }
+        };
+        return opened;
+      },
+    }),
+  });
+  const word = adminInput();
+  expect(await s.statusOf("input_submit", word)).toEqual({ state: "confirmed", result: { outcome: "queued" } });
+  await settle(300);
+  const floor = s.shared.floor();
+  await s.stop();
+  expect(floor).toBeLessThanOrEqual(Date.now());
+  expect(looks).toBeGreaterThan(1);
+  expect([pendingIn(w.path), s.log.all().filter((e) => e.event === "fatal")]).toEqual([[word.job_id], []]);
 }, 60_000);

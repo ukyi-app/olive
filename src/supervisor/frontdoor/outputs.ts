@@ -88,6 +88,8 @@ export type OutputLedger = Pick<Ledger, "recordFrontDoorOutput" | "settleFrontDo
 
 export interface OutputDeps {
   readonly ledger: OutputLedger;
+  // 본문의 실행 세대를 읽는 자리. 빠지면 ledger다.
+  readonly reads?: Pick<Ledger, "runEpoch">;
   // 조립의 접수 문(runtime/boot.ts의 intake와 같은 객체). 장부(복원기)의 허가와 조립의 래치를 함께 본다.
   readonly gate: IntakeGate;
   // 지금 붙어 있는 현관 링크(조립의 currentLink). 없으면 undefined.
@@ -155,7 +157,7 @@ export function createFrontDoorOutputs(deps: OutputDeps): FrontDoorOutputs {
     let epoch: ReturnType<OutputLedger["runEpoch"]>;
     try {
       stop = deps.gate.stopGeneration();
-      epoch = deps.ledger.runEpoch();
+      epoch = (deps.reads ?? deps.ledger).runEpoch();
     } catch {
       return { kind: "not_prepared", reason: "generation_unknown" };
     }

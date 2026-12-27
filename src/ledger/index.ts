@@ -138,6 +138,7 @@ export {
   type ReplyRetention,
   type ReportedResults,
   type ReplyProducerKind,
+  type ReplyReads,
   type RuleCheckEvidence,
   type RuleCheckFrom,
   type Run,

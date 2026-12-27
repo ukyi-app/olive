@@ -15,7 +15,7 @@
 // 다시 싣는다. 새 job_id를 만들지 않는다. 확정 전이거나 답이 없으면 다음 조회까지 물러난다(BACKOFF_MAX_BEATS).
 // 함정: 답 글 처리를 수신 처리(link.ts의 receive, 효과 처리기의 apply) 안에서 기다리면 그 답을 받을 다음 봉투가 막힌다. 그래서 표식만
 // 트랜잭션에 남기고 일은 이 루프가 한다.
-import type { FrontDoorTestReplyMark, Ledger } from "../../ledger/index.ts";
+import { type FrontDoorTestReplyMark, isNoticeKey, type Ledger } from "../../ledger/index.ts";
 import type { Random } from "../dispatch/ports.ts";
 import { createReplyCandidates, type ReplyDeps, replyFinished, type ReplyOutcome, replyReady, replyReason } from "./reply-candidates.ts";
 
@@ -51,7 +51,7 @@ export function testReplyMarks(random: Random): (source: string) => { replyJobId
   };
 }
 
-export type TestReplyLedger = ReplyDeps["ledger"] & Pick<Ledger, "frontDoorTestReplyMarks">;
+export type TestReplyLedger = ReplyDeps["ledger"] & Pick<Ledger, "frontDoorTestReplyMarks" | "peekReplyReads">;
 
 export type TestReplyDeps = Omit<ReplyDeps, "ledger"> & {
   readonly ledger: TestReplyLedger;
@@ -85,6 +85,7 @@ function waiting(outcome: ReplyOutcome): boolean {
 export function createTestReply(deps: TestReplyDeps): TestReply {
   if (!Number.isSafeInteger(deps.everyMs) || deps.everyMs <= 0) throw new TypeError("everyMs는 양의 정수다");
   const replies = createReplyCandidates({ ledger: deps.ledger, gate: deps.gate, current: deps.current, now: deps.now, random: deps.random, backend: deps.backend });
+  const peeks = deps.ledger.peekReplyReads();
   // 이 프로세스에서 끝난 표식(입력 job_id). 재시작하면 비어 열린 표식을 다시 본다(같은 job_id로 묻기부터).
   const settled = new Set<string>();
   let started = false;
@@ -111,11 +112,16 @@ export function createTestReply(deps: TestReplyDeps): TestReply {
 
   // 실행 직전의 재확인. 같은 현관이 queued로 확정한 입력이 지금 장부 시각으로 열려 있고(취소·잊음·만료 없음) 두 세대가 표식 그대로인가.
   // 읽지 못한 것(장부·시계·세대 모름)은 닫힘으로 확정하지 않는다(unknown, 다음 바퀴에 다시 본다).
+  // 함정: 고정 안내(blocked-notice.ts)의 등록이 있는지도 다시 본다. 앞 표식의 답을 기다리는 사이 그 말에 등록될 수 있다. 이 읽기는 고장을 표시하지 않는다:
+  // 한 번의 실패로 감독이 끝나면 안 된다.
   function eligible(mark: FrontDoorTestReplyMark): "ok" | "input_closed" | "generation_changed" | "unknown" {
     try {
       const input = deps.ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId: mark.inputJobId });
       if (!input.known) return "unknown";
       if (input.value === null) return "input_closed";
+      const noticed = peeks.frontDoorReplyCandidate({ producerKind: "tool", dedupeKey: mark.inputJobId });
+      if (!noticed.known) return "unknown";
+      if (noticed.value !== null && isNoticeKey(noticed.value.producerKind, noticed.value.dedupeKey, noticed.value.inputJobId)) return "input_closed";
       const stop = deps.gate.stopGeneration();
       const epoch = deps.ledger.runEpoch();
       if (!Number.isSafeInteger(stop) || !epoch.known) return "unknown";

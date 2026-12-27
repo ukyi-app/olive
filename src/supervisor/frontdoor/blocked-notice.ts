@@ -1,16 +1,22 @@
-// 본체가 쓸 모델 계정이 없어 새 세션을 열지 못하는 동안, 기다리는 관리자의 말에 감독이 직접 내는 고정 안내. 계정을 고르는 감독이고 실제 현관일 때만
-// 조립(runtime/boot.ts)이 만든다.
+// 본체가 쓸 모델 계정이 없어 새 세션을 열지 못하는 동안, 기다리는 관리자의 말에 감독이 직접 내는 고정 안내. 세션 정책이 있고 실제 현관일 때만
+// 조립(runtime/boot.ts)이 만든다. 안내를 여는 것은 본체의 계정을 고르는 감독뿐이고, 이어 묻기는 고르지 않는 감독에서도 돈다: 등록한 말은 이미 대기에서
+// 빠져, 묻기를 그만두면 처리도 글도 없이 닫힌다.
 //
 // 하는 것 둘:
 // 1. 안내(notice): 세션 박자가 고르기의 답(기다리는 까닭)을 받은 자리에서 부른다. 출처가 admin인 대기 입력마다 답 글 내부 연산(reply-candidates.ts)을 부른다.
 //    경보가 올린 입력은 글 없이 대기에 둔다: 다시 보낼 사람이 없다.
-// 2. 이어 묻기(beat): 박자마다 부른다. 등록했지만 현관의 확정을 보지 못한 안내를 같은 job_id로 묻고, 현관이 모를 때만 같은 바이트를 다시 싣는다.
+// 2. 이어 묻기(beat): 박자마다 부른다. 등록했지만 현관의 확정을 보지 못한 안내를 같은 job_id로 묻고, 현관이 모를 때만 같은 바이트를 다시 싣는다. 만료가
+//    가까운 것부터 보고, 새 안내는 이어 물을 것을 뺀 자리만 쓴다: 밀리면 이미 닫힌 말의 글이 만료된다.
 //
 // 말 하나에 글 하나다. 호출 키가 그 입력의 job_id라 장부가 둘째 등록을 받지 않고, 등록된 입력은 대기열에서 빠진다(ledger.ts의 #pendingInputs). 기록과 닫힘이 한
 // 트랜잭션이라, 등록된 말은 감독이 다시 떠도 계정이 풀려도 세션에 가지 않는다.
 //
 // 함정: 등록까지 기다림을 두지 않는다. 고르기의 답과 등록 사이에 쉬면 그사이 세션이 열려 처리될 말에 "처리하지 않았다"는 글이 나간다.
 // 함정: 이어 묻기는 등록의 바이트로만 한다. 까닭과 시각은 박자마다 달라진다.
+// 함정: 장부는 고장을 표시하지 않는 읽기로만 읽는다. 다른 읽기는 한 번 실패하면 감독을 끝낸다. 등록 쓰기와 만료 확정은 답 글 내부 연산의 것 그대로이고,
+// 정지 기록은 감독의 모든 효과가 보는 접수 문이 읽는다.
+// 함정: 열린 안내는 공유 시계의 하한으로 찾는다. 시계를 읽으면 낼 안내가 없는 감독의 박자까지 하한을 올린다. 하한은 벽시계보다 늦을 수 있어 만료된 안내가
+// 섞이지만, 이어 묻기가 내기 전에 만료를 다시 본다.
 import type { Ledger } from "../../ledger/index.ts";
 import type { AccountHold } from "../accounts/fixed.ts";
 import { DAILY_ROTATION } from "../dispatch/session-loop.ts";
@@ -48,8 +54,10 @@ export function noticeText({ reason, opensAt, locked }: AccountHold, now: number
   return null;
 }
 
-export type BlockedNoticeDeps = Omit<ReplyDeps, "ledger"> & {
-  readonly ledger: ReplyDeps["ledger"] & Pick<Ledger, "peekNoticeInputs" | "peekOpenNotices">;
+export type BlockedNoticeDeps = Omit<ReplyDeps, "ledger" | "reads"> & {
+  readonly ledger: ReplyDeps["ledger"] & Pick<Ledger, "peekNoticeInputs" | "peekOpenNotices" | "peekReplyReads">;
+  // 공유 시계의 지금 하한. 하한을 올리지 않는다. 0은 아직 아무도 시각을 읽지 않은 것이다.
+  readonly floor: () => number;
   // 기록 한 줄. 갈래 이름뿐이다(글과 job_id 없음). 던져도 무시한다.
   readonly observe?: (note: BlockedNoticeNote) => void;
 };
@@ -71,9 +79,10 @@ export interface BlockedNotice {
 }
 
 export function createBlockedNotice(deps: BlockedNoticeDeps): BlockedNotice {
-  const replies = createReplyCandidates(deps);
+  const replies = createReplyCandidates({ ...deps, reads: deps.ledger.peekReplyReads() });
   let stopped = false;
-  let beats = 0;
+  // 지금 박자의 번호. beat가 끝날 때 오른다.
+  let round = 1;
   // 이 박자에 부른 수.
   let called = 0;
   // 입력마다 답을 기다리는 일.
@@ -82,10 +91,19 @@ export function createBlockedNotice(deps: BlockedNoticeDeps): BlockedNotice {
   const settled = new Set<string>();
   const waits = new Map<string, { readonly delay: number; readonly due: number }>();
 
-  function call(step: BlockedNoticeNote["step"], inputs: readonly string[], ask: (inputJobId: string) => Promise<ReplyOutcome>): void {
+  const ready = (inputJobId: string) => !settled.has(inputJobId) && !flying.has(inputJobId) && (waits.get(inputJobId)?.due ?? 0) <= round;
+  // 이 박자에 이어 물을 안내. 만료가 가까운 차례다. 알 수 없으면 null이다.
+  function resumable(): string[] | null {
+    const at = deps.floor();
+    if (at === 0) return null;
+    const open = deps.ledger.peekOpenNotices({ sender: FRONT_DOOR, at });
+    return open.known ? open.value.filter(ready) : null;
+  }
+
+  function call(step: BlockedNoticeNote["step"], inputs: readonly string[], room: number, ask: (inputJobId: string) => Promise<ReplyOutcome>): void {
     for (const inputJobId of inputs) {
-      if (Math.max(called, flying.size) >= NOTICE_MAX) return;
-      if (settled.has(inputJobId) || flying.has(inputJobId) || (waits.get(inputJobId)?.due ?? 0) > beats) continue;
+      if (Math.max(called, flying.size) >= room) return;
+      if (!ready(inputJobId)) continue;
       called += 1;
       const done = ask(inputJobId)
         .catch((): ReplyOutcome => ({ kind: "unknown", stage: "ledger" }))
@@ -96,7 +114,8 @@ export function createBlockedNotice(deps: BlockedNoticeDeps): BlockedNotice {
             waits.delete(inputJobId);
           } else {
             const delay = Math.min((waits.get(inputJobId)?.delay ?? 0.5) * 2, NOTICE_BACKOFF_MAX_BEATS);
-            waits.set(inputJobId, { delay, due: beats + delay });
+            // 답은 보통 beat가 끝난 뒤에 오고 그때 round는 이미 다음 박자다.
+            waits.set(inputJobId, { delay, due: round + delay - 1 });
           }
           try {
             deps.observe?.({ step, outcome: outcome.kind, reason: replyReason(outcome) });
@@ -114,15 +133,17 @@ export function createBlockedNotice(deps: BlockedNoticeDeps): BlockedNotice {
       const text = noticeText(hold, deps.now());
       if (text === null) return;
       const waiting = deps.ledger.peekNoticeInputs({ sender: FRONT_DOOR });
-      if (waiting.known) call("notice", waiting.value, (inputJobId) => replies.answer({ inputJobId, callKey: { producer: "tool", key: inputJobId }, text }));
+      if (!waiting.known) return;
+      const due = resumable();
+      if (due === null) return;
+      call("notice", waiting.value, Math.max(0, NOTICE_MAX - due.length), (inputJobId) => replies.answer({ inputJobId, callKey: { producer: "tool", key: inputJobId }, text }));
     },
     beat() {
-      beats += 1;
-      if (!stopped && replyReady(deps)) {
-        const open = deps.ledger.peekOpenNotices({ sender: FRONT_DOOR });
-        if (open.known) call("resume", open.value, (inputJobId) => replies.resume({ producer: "tool", key: inputJobId }));
-      }
+      // 이어 물을 것이 없는 감독은 접수 문도 보지 않는다: 문의 읽기가 실패하면 감독이 끝나는데, 안내를 낸 적 없는 감독에 그 읽기를 더할 까닭이 없다.
+      const due = stopped ? [] : (resumable() ?? []);
+      if (due.length > 0 && replyReady(deps)) call("resume", due, NOTICE_MAX, (inputJobId) => replies.resume({ producer: "tool", key: inputJobId }));
       called = 0;
+      round += 1;
     },
     async stop() {
       stopped = true;
