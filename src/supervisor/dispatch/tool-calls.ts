@@ -43,7 +43,7 @@ export interface ToolCallFacts {
 }
 
 // 처리기. 모델에게 줄 결과(JSON으로 옮길 수 있는 값)를 낸다. 던지면 unknown으로 답한다.
-// waitedMs는 영수증을 기다리느라 이 호출이 이미 쓴 시간이다. 답을 쥐고 기다리는 처리기는 실행기가 도구의 답을 기다리는 상한에서 이만큼을 뺀다.
+// waitedMs는 메타를 받은 때부터 이 호출이 이미 쓴 시간이다(값 틀과 영수증을 기다린 시간). 답을 쥐고 기다리는 처리기는 실행기가 도구의 답을 기다리는 상한에서 이만큼을 뺀다.
 // connected는 그 호출이 온 연결이 지금도 인정되는가다. 끊기면 실행기는 그 호출을 이미 실패로 답했으므로, 기다린 뒤에 장부를 바꾸는 처리기는
 // 바꾸기 직전에 부른다.
 export type ToolHandler = (facts: ToolCallFacts, args: unknown, waitedMs: number, connected: () => boolean) => Promise<unknown>;
@@ -104,6 +104,7 @@ interface Pending {
   readonly header: SessionVerified["header"];
   readonly body: ToolCall;
   readonly meta: ValueMeta;
+  readonly receivedAt: number;
 }
 
 export interface ToolCalls {
@@ -178,7 +179,7 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     if (now !== null) prune(now);
     let open = 0;
     for (const entry of pending.values()) if (entry.connection === connection) open += 1;
-    const entry: Pending = { connection, sender: verified.header.sender, header: verified.header, body, meta: valueMetaOf("tool_call", body) };
+    const entry: Pending = { connection, sender: verified.header.sender, header: verified.header, body, meta: valueMetaOf("tool_call", body), receivedAt: now ?? verified.header.issued_at };
     if (open >= PENDING_CALLS_MAX) {
       note({ kind: "call", outcome: "too_many", connection, tool: body.tool });
       return track(entry, async () => refused(body.tool, "too_many_calls"));
@@ -217,7 +218,7 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     } finally {
       wipe(bytes);
     }
-    track(entry, () => handle(entry, args));
+    track(entry, () => handle(entry, args, now));
   }
 
   // 장부의 지금 세션이 그 호출의 실행이면 그 세션, 아니면 처리기를 부르지 않고 낼 답.
@@ -266,20 +267,20 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     });
   }
 
-  async function handle(entry: Pending, args: unknown): Promise<unknown> {
+  async function handle(entry: Pending, args: unknown, matchedAt: number): Promise<unknown> {
     const tool = entry.body.tool;
     const handler = Object.hasOwn(ports.handlers, tool) ? ports.handlers[tool] : undefined;
     if (handler === undefined) return refused(tool, "unknown_tool");
     let live = sessionOf(entry);
     if ("answer" in live) return live.answer;
-    let waitedMs = 0;
     const from = readNow(ports.clock);
+    let waitedMs = Math.max(0, (from ?? matchedAt) - entry.receivedAt);
     const receipt = receiptOf(entry);
     if (receipt !== null) {
       await receipt;
       const at = readNow(ports.clock);
       // 시각을 읽지 못하면 가장 오래 기다린 것으로 본다.
-      waitedMs = from === null || at === null ? RECEIPT_WAIT_MS : Math.max(0, at - from);
+      waitedMs += from === null || at === null ? RECEIPT_WAIT_MS : Math.max(0, at - from);
       // 연결이 바뀌었으면 세션 실행기는 이 호출을 이미 실패로 답했다. 처리기를 부르면 모델이 모르는 답 글이 나간다.
       if (stopping || !stillConnected(entry)) return unknown(tool);
       live = sessionOf(entry);
