@@ -72,7 +72,7 @@ export function questionInput(question: string, now: Date): string {
 }
 
 export interface Model {
-  // 프로세스가 끝났다. ok는 0으로 끝났다는 뜻이고, whole은 표준 출력을 끝까지 읽어 모든 줄을 전했고 마지막 줄이 끊기지 않았다는 뜻이다.
+  // 프로세스가 끝났다. ok는 0으로 끝났다는 뜻이고, whole은 표준 출력을 끝까지 읽었고 빈 줄이 아닌 모든 줄이 온전한 사건이었다는 뜻이다.
   readonly ended: Promise<{ readonly ok: boolean; readonly whole: boolean }>;
   // SIGTERM, 유예, SIGKILL. 여러 번 불러도 한 번이다.
   stop(): void;
@@ -99,6 +99,11 @@ export function startModel(plan: ClaudePlan, input: string, options: { readonly 
   let abandoned = false;
   const decoder = new TextDecoder();
   let buffer = "";
+  let intact = true;
+  // 줄 하나가 깨졌어도 뒤의 줄은 읽는다.
+  const take = (line: string) => {
+    if (line.trim() !== "" && !options.onLine(line)) intact = false;
+  };
   const read = (async () => {
     for (;;) {
       const { done, value } = await reader.read();
@@ -107,11 +112,12 @@ export function startModel(plan: ClaudePlan, input: string, options: { readonly 
         if (abandoned) return false;
         // 글자가 중간에 끊겼으면 여기서 대체 문자가 나와 온전한 사건이 되지 못한다.
         buffer += decoder.decode();
-        return buffer === "" || options.onLine(buffer);
+        take(buffer);
+        return intact;
       }
       buffer += decoder.decode(value, { stream: true });
       for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
-        options.onLine(buffer.slice(0, at));
+        take(buffer.slice(0, at));
         buffer = buffer.slice(at + 1);
       }
     }
