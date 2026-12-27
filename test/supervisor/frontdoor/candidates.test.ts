@@ -7,10 +7,10 @@ import { executorName, limits as v1Limits } from "../../../src/contract/v1/index
 import { assembleCandidate, type CandidateFetchOutcome, type CandidatePiece, type Envelope, FRONTDOOR_CONTRACT, limits } from "../../../src/contract/v2/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
-import { CANDIDATE_FETCH_MAX_PER_WINDOW, CANDIDATE_FETCH_WINDOW_MS, type CandidateNote, ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
+import { CANDIDATE_FETCH_MAX_PER_WINDOW, CANDIDATE_FETCH_WINDOW_MS, type CandidateNote, ledgerCandidates, type PublicationBytes } from "../../../src/supervisor/frontdoor/candidates.ts";
 import { type CandidateReply, createFrontDoorLink, createNonceBook, type FrontDoorCandidates } from "../../../src/supervisor/frontdoor/link.ts";
 import { createFrontDoorOutputs } from "../../../src/supervisor/frontdoor/outputs.ts";
-import { publicationFields } from "../../../src/supervisor/frontdoor/publication-output.ts";
+import { type PublicationKind, publicationFields } from "../../../src/supervisor/frontdoor/publication-output.ts";
 import { openArtifactStore } from "../../../src/supervisor/scheduler/artifact-store.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { deleteStored, type ResultBackend, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
@@ -150,16 +150,17 @@ function bundled(bytes: Uint8Array = new TextEncoder().encode("변경 묶음")) 
     },
   }) as Ledger;
   const outputs = createFrontDoorOutputs({ ledger: real, gate: { intakeOpen: () => true, stopGeneration: () => 0 }, current: () => undefined, now: () => time.at, random: { bytes: (n) => new Uint8Array(randomBytes(n)) } });
-  const issue = async (run = runId, input = owner): Promise<string> => {
-    const sent = await outputs.issue({ action: "publication_candidate", fields: publicationFields(run, contentDigest, input) });
+  const issue = async (run = runId, input = owner, kind: PublicationKind = "pull_request"): Promise<string> => {
+    const sent = await outputs.issue({ action: "publication_candidate", fields: publicationFields(run, contentDigest, input, kind) });
     if (sent.kind !== "unanswered") throw new Error(sent.kind);
     return sent.attempt.job.job_id;
   };
   const notes: CandidateNote[] = [];
-  const portOf = (withStore: boolean) =>
+  const portOf = (withStore: boolean, reviews?: PublicationBytes) =>
     ledgerCandidates({
       ledger,
       backend: made.backend,
+      ...(reviews === undefined ? {} : { reviews }),
       ...(withStore ? { artifacts: { read: (run: string, wanted: string) => (state.reading(), state.store === "real" ? store.read(run, wanted) : { status: state.store }) } } : {}),
       gate: {
         intakeOpen: () => {
@@ -274,6 +275,30 @@ test("게시 후보: 같은 묶음을 낸 실행이 둘이면 하나가 끝나�
   w.reads.length = 0;
   expect(w.portOf(false).piece(w.contentDigest, 0)).toEqual(UNAVAILABLE);
   expect(w.reads).toEqual(["frontDoorSelfCandidate", "frontDoorCandidateRef"]);
+});
+
+test("PR 리뷰의 후보: 리뷰로 낸 것만 리뷰의 바이트로 주고 읽은 기한을 정각부터 지킨다. 종류가 다르거나 리뷰를 맡지 않는 감독이면 줄 수 없음이다", async () => {
+  const until = NOW + 5_000;
+  const asked: [string, string][] = [];
+  const bytes = new TextEncoder().encode("변경 묶음");
+  const reviews: PublicationBytes = { read: (run, wanted) => (asked.push([run, wanted]), { status: "ok", bytes, expiresAt: until }) };
+  const w = bundled(bytes);
+  const only = w.portOf(false, reviews);
+  expect(only.piece(w.contentDigest, 0)).toEqual(UNAVAILABLE);
+  await w.issue(w.runId, w.owner, "pull_request_review");
+  const reply = only.piece(w.contentDigest, 0)!;
+  expect(reply).toMatchObject({ state: "chunk", total: bytes.length, chunk_b64url: Buffer.from(bytes).toString("base64url"), closesAt: until });
+  expect(asked).toEqual([[w.runId, w.contentDigest]]);
+  expect(reply.state === "chunk" && reply.expired!(until)).toEqual(UNAVAILABLE);
+  expect(w.portOf(true).piece(w.contentDigest, 0)).toEqual(UNAVAILABLE);
+  expect(w.portOf(true, reviews).piece(w.contentDigest, 0)).toMatchObject({ closesAt: until });
+  for (const [status, expected] of [["missing", UNAVAILABLE], ["unknown", undefined]] as const) expect(w.portOf(true, { read: () => ({ status }) }).piece(w.contentDigest, 0)).toEqual(expected);
+  must(w.real.cancelInput(w.owner, NOW));
+  expect(only.piece(w.contentDigest, 0)).toEqual(UNAVAILABLE);
+
+  const change = bundled(bytes);
+  await change.issue();
+  expect(change.portOf(false, reviews).piece(change.contentDigest, 0)).toEqual(UNAVAILABLE);
 });
 
 // 감독 링크 하나와 현관 쪽 봉투. candidates가 없으면 후보 포트 없는 연결이다.

@@ -95,6 +95,9 @@ test("같은 역할의 두 리뷰는 부탁의 칸으로 갈라 켠 것만 넘�
           expect([changes, pulls, args, called]).toEqual([changes, pulls, args, isOn ? ["start_worker"] : []]);
           if (!isOn) expect(JSON.parse(lines.at(-1)!)).toEqual({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "unknown tool" } });
         }
+        called.length = 0;
+        await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "request_publication", arguments: { ref: RUN } } }));
+        expect([changes, pulls, called]).toEqual([changes, pulls, changes === "publish" || pulls ? ["request_publication"] : []]);
       }
     }
   }

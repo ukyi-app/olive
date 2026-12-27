@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { type Envelope, executorName, type Result, resultDigest, sealEnvelope } from "../../../src/contract/v1/index.ts";
-import { PULL_UNAVAILABLE_REASONS } from "../../../src/contract/v2/index.ts";
+import { PULL_UNAVAILABLE_REASONS, readReviewContent } from "../../../src/contract/v2/index.ts";
 import type { Ledger, Run } from "../../../src/ledger/index.ts";
 import { settingsFromEnv, SUPERVISOR_ENV } from "../../../src/main/supervisor.ts";
 import { PULL_LIMITS } from "../../../src/reviewer/pull-limits.ts";
@@ -19,9 +19,9 @@ import { type UnreceivedPorts, unreceivedTick } from "../../../src/supervisor/di
 import { type PullRequestRead, readAskedPull } from "../../../src/supervisor/frontdoor/pull-request.ts";
 import { ROLE_POLICIES } from "../../../src/supervisor/roles/policy.ts";
 import { DIAGNOSIS_ENV, diagnosisFactSource, diagnosisToolPolicy, withDiagnosis } from "../../../src/supervisor/runtime/diagnosis-assign.ts";
-import { PULL_REVIEW_ENV, pullReviewFactSource, pullReviewPort, pullReviewSettingsFit, pullRunOf, runPurpose, withPullReview } from "../../../src/supervisor/runtime/pull-assign.ts";
+import { PULL_REVIEW_ENV, pullPublicationWork, pullReviewBytes, pullReviewFactSource, pullReviewPort, pullReviewSettingsFit, pullRunOf, runPurpose, withPullReview } from "../../../src/supervisor/runtime/pull-assign.ts";
 import { withReview } from "../../../src/supervisor/runtime/review-assign.ts";
-import { briefReader, createToolPorts, type ToolAdapterDeps } from "../../../src/supervisor/runtime/tools-adapter.ts";
+import { briefReader, createToolPorts, pullReviewReader, type ToolAdapterDeps } from "../../../src/supervisor/runtime/tools-adapter.ts";
 import { createWorkerWiring } from "../../../src/supervisor/runtime/worker-tool-wiring.ts";
 import { pullReviewOutcome } from "../../../src/supervisor/scheduler/pull-review-result.ts";
 import type { Origin } from "../../../src/supervisor/scheduler/queue.ts";
@@ -137,7 +137,9 @@ function world({ source = "admin", pull: takes = true, isFit = true }: { source?
     must(ledger.recordFinalizeInstruction({ runId, requestId, stopGeneration: 0, now: time.at }));
     must(ledger.applyReceipt({ action: "receipt_cleaned", receiptId: id(), runId, instructionRequestId: requestId, bodyDigest: digest("cleaned"), now: time.at }, mine));
   };
-  return { time, state, dir, base, policy, ledger, loop, brief, sent, claims, session, waiting, runs, beat, finish, call, next: () => (owner = next()), owner: () => owner, start: (args: unknown) => call("start_worker", args), nothing: () => [waiting(), readdirSync(dir)] };
+  const reader = pullReviewReader(ledger, results);
+  const work = pullPublicationWork(reader, clock, () => ({ known: true, value: null }));
+  return { work, bytes: pullReviewBytes(ledger, reader, clock), time, state, dir, base, policy, ledger, loop, brief, sent, claims, session, waiting, runs, beat, finish, call, next: () => (owner = next()), owner: () => owner, start: (args: unknown) => call("start_worker", args), nothing: () => [waiting(), readdirSync(dir)] };
 }
 
 const REVIEWER = { tool: "reviewer", version: "1.0.0", model: "model-a" } as const;
@@ -415,6 +417,33 @@ describe("결과", () => {
     expect(answer).toEqual({ outcome: "ok", tool: "worker_result", ref, pull_review: { state: "reviewed", verdict: "changes_requested", severities: { P0: 0, P1: 1, P2: 0, P3: 1 }, omitted: { binary: 2, rules: 0 } } });
     for (const text of [FINDING.title, FINDING.detail, FINDING.path, result.summary]) expect(JSON.stringify(answer)).not.toContain(text);
     expect(readPullResult(result, REQUEST)?.findings).toHaveLength(2);
+  });
+
+  test("게시할 근거는 저장한 부탁과 보관한 결과에서 짓고, 현관이 물을 때도 같은 바이트를 다시 짓는다. 아직이거나 다른 작업이거나 끝난 입력이거나 지문이 다르면 주지 않는다", async () => {
+    const w = world();
+    const { ref } = await w.start(ask());
+    const query = { owner: w.owner(), ref: ref as string };
+    expect(w.work(query)).toEqual({ known: true, value: { ...query, runId: null, content: null } });
+    await w.beat();
+    w.finish(ended("changes_requested", [FINDING]));
+    const [{ runId }] = w.runs() as [Run];
+    const work = w.work(query);
+    const content = work.known && work.value !== null && "content" in work.value ? work.value.content : null;
+    if (content?.ok !== true) throw new Error("내용");
+    expect(work).toMatchObject({ value: { ...query, runId } });
+    expect(readReviewContent(content.bytes)).toMatchObject({ repository: REQUEST.repository, repository_id: REQUEST.repository_id, number: REQUEST.number, head_commit: REQUEST.head_commit, verdict: "changes_requested", findings: [{ ...FINDING, cut: false }] });
+    expect(w.bytes.read(runId, content.digest)).toEqual({ status: "ok", bytes: content.bytes, expiresAt: NOW + 180 * MINUTE });
+    expect([w.bytes.read(runId, "0".repeat(64)), w.bytes.read(id(), content.digest)]).toEqual([{ status: "missing" }, { status: "missing" }]);
+    expect(w.work({ ...query, owner: id() })).toEqual({ known: true, value: null });
+
+    // 다음 입력이 와도 근거는 그 리뷰를 맡긴 입력의 것이다.
+    const next = w.next();
+    expect(w.work({ owner: next, ref: query.ref })).toEqual({ known: true, value: null });
+    const { ref: diagnosis } = await w.start(diagnose);
+    expect(w.work({ owner: next, ref: diagnosis as string })).toEqual({ known: true, value: null });
+
+    must(w.ledger.cancelInput(query.owner, w.time.at));
+    expect([w.work(query), w.bytes.read(runId, content.digest)]).toEqual([{ known: true, value: { ...query, runId: null, content: null } }, { status: "missing" }]);
   });
 
   test("역할이 낼 수 있는 실패는 단계와 까닭으로, 역할이 결과를 내지 못했으면 둘 다 빈 채로, 비밀로 막혔으면 withheld로 나간다", () => {

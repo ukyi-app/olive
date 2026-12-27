@@ -7,7 +7,7 @@ import { type AccountRef, selectAccount } from "../accounts/fixed.ts";
 import type { AssignLoopPolicy, FactSource } from "../dispatch/assign-loop.ts";
 import type { ReadBundle } from "../dispatch/bundle-send.ts";
 import type { PreAssignFacts, RunPlan } from "../dispatch/pick.ts";
-import type { PublicationToolPorts } from "../frontdoor/publication-tool.ts";
+import type { ChangeWork, PublicationToolPorts } from "../frontdoor/publication-tool.ts";
 import type { ArtifactStore } from "../scheduler/artifact-store.ts";
 import type { BriefReadAnswer, BriefReadInput } from "../scheduler/result-store.ts";
 import { type Answer, AUTHOR_ROLE, REVIEW_ATTEMPTS_MAX, REVIEW_PURPOSE, REVIEW_ROLE, reviewedRunOf, reviewKeyOf, type ToolLedgerPort, type ToolReviewPort } from "../scheduler/tools.ts";
@@ -111,7 +111,7 @@ export function reviewBundleReader(ledger: Pick<Ledger, "getRun" | "readToolRequ
 
 // 게시 도구의 work 포트. 작성 작업 하나와 그 작업의 리뷰를 짝지어 준다. 리뷰는 부탁의 키가 그 작성 실행을 가리키고, 정리까지 끝났고, 실행 줄의
 // snapshot digest가 작성 결과의 묶음과 같을 때만 싣는다. readResult는 비밀 검사를 지난 결과만 내는 도구 어댑터의 것이다.
-export function publicationWork(ledger: Pick<Ledger, "readToolRequest" | "findToolRequest" | "listRuns">, readResult: ToolLedgerPort["readResult"], read: ReadBrief, now: () => number): PublicationToolPorts["work"] {
+export function publicationWork(ledger: Pick<Ledger, "readToolRequest" | "findToolRequest" | "listRuns">, readResult: ToolLedgerPort["readResult"], read: ReadBrief, now: () => number): (query: Parameters<PublicationToolPorts["work"]>[0]) => Answer<ChangeWork | null> {
   // 정리까지 끝난 작업의 결과. 아직이거나 결과 없이 끝났으면 null이다.
   const resultOf = (owner: string, ref: string, phase: string) => {
     if (phase !== "finalized") return known(null);

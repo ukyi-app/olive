@@ -403,9 +403,10 @@ test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 
   expect(await usesInSrc("recordFrontDoorOutput")).toEqual({ "src/ledger/ledger.ts": 2, "src/supervisor/frontdoor/outputs.ts": 1 });
   expect(await usesInSrc("recordFrontDoorSentJob")).toEqual({ "src/ledger/ledger.ts": 2 });
   expect(await usesInSrc("createFrontDoorOutputs")).toEqual({ "src/supervisor/frontdoor/outputs.ts": 1, "src/supervisor/frontdoor/publication-tool.ts": 2, "src/supervisor/frontdoor/reply-candidates.ts": 2 });
-  // 게시 후보를 만드는 곳은 게시 도구 하나이고, 그 처리기를 만드는 곳은 잇기 조각 하나다(import·호출). 조립은 그 조각을 작성과 자체 리뷰가 모두 켜졌을 때만 부른다(boot.test.ts의 정적 시험). 판정을 부르는 곳은 처리기 하나다: 판정을 지나지 않고 게시 후보를 내는 길이 없어야 한다.
+  // 게시 후보를 만드는 곳은 게시 도구 하나이고, 그 처리기를 만드는 곳은 잇기 조각 하나다(import·호출). 판정을 부르는 곳은 처리기 하나다: 판정을 지나지 않고 변경의 후보를 내는 길이 없어야 한다. 리뷰의 내용을 짓는 곳은 게시할 근거와 바이트를 내주는 두 자리이고 둘 다 같은 조각에 있다.
   expect(await usesInSrc("createPublicationTool")).toEqual({ "src/supervisor/frontdoor/publication-tool.ts": 1, "src/supervisor/runtime/publication-tool-wiring.ts": 2 });
   expect(await usesInSrc("judgePublication")).toEqual({ "src/supervisor/frontdoor/publication-judge.ts": 1, "src/supervisor/frontdoor/publication-tool.ts": 2 });
+  expect(await usesInSrc("pullReviewContent")).toEqual({ "src/supervisor/frontdoor/pull-review-content.ts": 1, "src/supervisor/runtime/pull-assign.ts": 3 });
   expect(await importersInSrc("src/supervisor/frontdoor/publication-tool.ts")).toEqual(["src/supervisor/runtime/publication-tool-wiring.ts"]);
   expect(await importersInSrc("src/supervisor/runtime/publication-tool-wiring.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
   // 내부 연산을 부르는 생산자는 시험 고정 답 도구와 request_reply 처리기 후보 둘이다(정의·import·호출).
@@ -466,8 +467,8 @@ test("배선(runtime/boot.md 정한 것 12): 출력 생산자에 넘기는 gate�
   const gates = [...boot.matchAll(/createTestReply\(\{[^}]*?[{,] ?gate: ([A-Za-z_$][\w$]*) ?[,}]/g)].map((m) => m[1]);
   expect(authorities).toEqual(["intake"]);
   expect(gates).toEqual(authorities);
-  // 후보 조회에 묶음 보관소가 빠지면 현관이 게시 후보의 바이트를 받지 못한다.
-  expect(boot).toMatch(/ledgerCandidates\(\{ ledger, backend: backend\.backend, \.\.\.\(?artifacts === undefined \? \{\} : \{ artifacts \}\)?, gate: candidateIntake,/);
+  // 후보 조회에 묶음 보관소나 리뷰의 내용이 빠지면 현관이 게시 후보의 바이트를 받지 못한다.
+  expect(boot).toMatch(/ledgerCandidates\(\{ ledger, backend: backend\.backend, \.\.\.\(?artifacts === undefined \? \{\} : \{ artifacts \}\)?, \.\.\.\(?pullReview === null \? \{\} : \{ reviews: pullReviewBytes\([^}]*\) \}\)?, gate: candidateIntake,/);
   expect(boot.match(/(?<![\w$])(?:const|let|var) intake(?![\w$])/g)?.length).toBe(1);
 });
 

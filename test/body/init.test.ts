@@ -381,13 +381,13 @@ test("공개 PR 리뷰를 켠 본체의 지시: 끈 지시에 할 수 있는 일
       };
       expect([off.split(notices.off).length, kept.split(notices.on).length]).toEqual([2, 2]);
       const joined = changes === undefined && !reading;
-      expect(kept.replace(notices.on, notices.off).replace(", 공개 PR의 코드를 리뷰에 맡기는 것", "").replace(joined ? "대화로 답하는 것, 아래의 진단" : "", joined ? "대화로 답하는 것과 아래의 진단" : "")).toBe(off);
+      expect(kept.replace(notices.on, notices.off).replace(", 공개 PR의 코드를 리뷰에 맡기고 그 리뷰를 PR에 달아 달라고 부탁하는 것", "").replace(joined ? "대화로 답하는 것, 아래의 진단" : "", joined ? "대화로 답하는 것과 아래의 진단" : "")).toBe(off);
       expect(claudeArgvFor({ ...base, pulls: true }).map((arg) => (arg === on ? BODY_INSTRUCTION : arg))).toEqual([...CLAUDE_ARGV]);
     }
   }
 });
 
-test("공개 PR 리뷰의 지시: 상태와 현관의 거절마다 할 말이 있고 이름은 모두 감독에 있으며, PR에 달았다거나 승인이라고 말하지 않게 하고, 다시 부르는 것은 둘뿐이다", async () => {
+test("공개 PR 리뷰의 지시: 상태와 현관의 거절마다 할 말이 있고 이름은 모두 감독에 있으며, 판정이 나온 리뷰만 PR에 달아 달라고 부탁하고, 달렸는지 모르는 것을 달았다거나 승인이라고 말하지 않게 하고, 다시 맡기는 것은 둘뿐이다", async () => {
   const section = instructionFor({ pulls: true }).split("\n## PR 리뷰\n")[1]!;
   expect(section).toContain(`role "${REVIEW_ROLE}", repository에 "소유 계정/저장소" 꼴의 이름, number에 PR 번호를`);
   const lines = section.split("\n");
@@ -402,9 +402,15 @@ test("공개 PR 리뷰의 지시: 상태와 현관의 거절마다 할 말이 �
   type Failed = Extract<PullReviewOutcome, { state: "failed" }>;
   const fields: readonly (keyof Reviewed | keyof Failed | keyof Reviewed["omitted"])[] = ["verdict", "severities", "omitted", "binary", "rules", "stage", "reason"];
   expect([...section.matchAll(/`([a-z_]+\.[a-z_]+)`/g)].map((match) => match[1]!).filter((path) => path !== "pull_review.state")).toEqual([]);
-  const real: readonly string[] = [...TOOL_NAMES, ...TOOL_REFUSALS, ...PULL_REVIEW_STATES, ...VERDICTS, ...fields, ...PHASES, "workers", "phase", "field", "waiting", "ref"];
+  const real: readonly string[] = [...TOOL_NAMES, ...TOOL_REFUSALS, ...PULL_REVIEW_STATES, ...VERDICTS, ...fields, ...PHASES, ...PUBLICATION_TOOL_REFUSALS, "delivery", "pending", "posted", "detail", "workers", "phase", "field", "waiting", "ref"];
   expect(namesIn(section).filter((name) => !real.includes(name))).toEqual([]);
-  expect(line("리뷰는 PR에 달리지 않았다")).toContain("댓글을 달았다거나 올렸다거나 곧 올린다고 말하지 않는다");
+  const post = lines.find((text) => text.startsWith("4. "))!;
+  for (const part of ["`reviewed`면 판정이 무엇이든 그 리뷰의 ref로 `request_publication`을", "인자는 ref 하나이고", "다른 상태이거나 request가 PR에 달지 말라고 했으면 부르지 않는다"]) expect(post, part).toContain(part);
+  expect(line("ok이고 `delivery`가 `pending`")).toContain("달렸는지는 아직 모르니 달았다고 하지 않는다");
+  expect(line("ok이고 `delivery`가 `posted`")).toContain("승인하거나 병합했다고 하지 않는다");
+  expect(line("거절: ")).toContain("앞의 부탁이 이미 닿았을 수 있으니 달렸는지 확인하지 못했다고 한다");
+  expect(line("오류나 모름: ")).toContain("같은 ref로 두 번까지 더 부른다");
+  expect(line("`request_publication`을 부르지 않았으면")).toContain("PR에 달지 않았다고 한다");
   expect(line("`reviewed`")).toContain("병합해도 된다는 승인이 아니다");
   expect(line("무엇이 문제인지와")).toContain("지어내지 않는다");
   for (const name of PULL_UNAVAILABLE_REASONS) expect([name, line(name === "read_failed" ? "`pull_changed`, `read_failed`" : `${"`"}${name}${"`"}`).includes("한 번만 더 부르고")]).toEqual([name, name === "pull_changed" || name === "read_failed"]);

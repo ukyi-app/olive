@@ -1,6 +1,6 @@
 # 공개 PR 리뷰 배정
 
-공개 PR 하나의 두 커밋을 현관에 물어 고정하고, 그 차이의 리뷰를 리뷰 작업자에게 맡기고, 판정과 수만 본체에 돌려준다. 코드는 `pull-assign.ts`(설정, 접수의 판단, 배정 전 사실, 두 리뷰의 가름), `src/supervisor/frontdoor/pull-request.ts`(현관에 묻기), `src/supervisor/scheduler/tools.ts`의 `startPullReview`(접수), `src/supervisor/scheduler/pull-review-result.ts`(결과)다. 역할 프로그램은 `src/reviewer/pull.md`에 있다.
+공개 PR 하나의 두 커밋을 현관에 물어 고정하고, 그 차이의 리뷰를 리뷰 작업자에게 맡기고, 판정과 수만 본체에 돌려준다. 본체가 부탁하면 끝난 리뷰를 현관의 게시 후보로 낸다. 코드는 `pull-assign.ts`(설정, 접수의 판단, 배정 전 사실, 두 리뷰의 가름), `src/supervisor/frontdoor/pull-request.ts`(현관에 묻기), `src/supervisor/scheduler/tools.ts`의 `startPullReview`(접수), `src/supervisor/scheduler/pull-review-result.ts`(결과)다. 역할 프로그램은 `src/reviewer/pull.md`에 있다.
 
 **기본은 꺼짐이다.** 작업자 도구가 이어진 감독에서 설정(`OLIVE_PULL_REVIEW_*` 둘)과 등록표의 활성 리뷰 실행기(역할 표의 대상 `reviewer`)가 모두 있을 때만 켜진다. 작성과 자체 리뷰가 꺼져 있어도 켤 수 있고, 자체 리뷰를 켠 채 이것만 끌 수 있다. 꺼진 감독에서 두 칸은 모르는 칸이고 현관에 묻지 않는다.
 
@@ -16,6 +16,7 @@ start_worker {role: "pr_review", repository: "<소유 계정/저장소>", number
   → 대기: 앞 작업자가 정리까지 마쳐 자리를 놓을 때까지
   → 배정 → 시작: 묶음 대신 subject를 실은 지시. 실행기는 파일 없이 역할을 띄움
   → 결과: worker_result의 pull_review
+  → 게시: request_publication {ref}. 감독이 보관한 결과로 PR 리뷰 후보 하나를 현관에 냄
 ```
 
 ## 부탁
@@ -73,25 +74,24 @@ start_worker {role: "pr_review", repository: "<소유 계정/저장소>", number
 
 - **지적의 제목과 설명, 파일 이름, 요약은 본체에 주지 않는다.** 남의 코드를 읽은 모델이 쓴 글이다. 걸러서 싣는 길도 만들지 않는다.
 - **역할이 낼 수 없는 값은 버린다:** 다른 커밋의 결과, P0나 P1이 있는 통과, 빠진 것이 있는 통과, 지적 없는 수정 요구, 어긋난 수(실린 지적이 그 심각도의 수보다 많은 것도 같다. 적은 것은 뺀 지적이 있어서다), 모르는 단계나 까닭.
-- **PR에는 아무것도 달리지 않는다.** 게시는 이 배정의 일이 아니다.
 
-**게시 후보를 짓는 쪽이 읽을 자리.** 지적의 글이 든 결과 원본은 다른 역할의 결과와 같은 보관소에 남는다. 다음 차례로 읽는다:
+## 게시 후보
 
-1. `ledger.readToolRequest({ owner, ref })`로 목적이 `PULL_PURPOSE`인지 보고, `briefReader`(`tools-adapter.ts`)와 `readPullRequest`로 저장한 부탁을 읽는다.
-2. `ledger.toolRequestResult`가 준 `storedRef`와 `resultDigest`로 보관소를 읽고(`readStored`), 비밀 검사(`releaseResult`)를 지난 것만 쓴다.
-3. `pullReviewOutcome`이 `reviewed`일 때만 `readPullResult(result, request)`로 `findings`를 읽는다.
+**`request_publication`에 리뷰의 `ref`를 주면 지적까지 든 후보 하나가 현관에 나간다.** PR에 댓글 리뷰로 다는 것은 현관이다. 칸마다의 출처, 거절, 다시 부르기의 규칙은 `src/supervisor/frontdoor/publication-tool.md`에 있다.
 
-**함정:** 결과는 부탁한 입력이 살아 있는 동안만 읽힌다. 결과의 항목은 계약의 상한에 맞춰 잘렸을 수 있다(`findings_left_out`).
+- **지적의 글을 읽는 길은 `pullReviewReader`(`tools-adapter.ts`) 하나이고 본체로는 가지 않는다.** 비밀 검사를 지난 결과와 저장한 부탁을 함께 준다. 쓰는 곳은 게시할 근거(`pullPublicationWork`)와 현관이 물을 때의 바이트(`pullReviewBytes`) 둘이다.
+- **같은 말 안에서만 낼 수 있다.** 다음 말에서 앞 리뷰의 `ref`를 주면 `not_found`다. 다시 리뷰하려면 PR을 다시 적어야 한다.
+- **함정:** 결과는 부탁한 입력이 살아 있는 동안만 읽힌다. 결과의 항목은 계약의 상한에 맞춰 잘렸을 수 있다(`findings_left_out`).
 
 ## 켜기
 
 **자격 방식이 정해진 뒤의 차례다. 실행기가 감독의 설정보다 먼저다:** 4를 마치기 전에 5로 가면 부탁마다 리뷰 없이 닫힌다.
 
 1. **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 보는 법은 README "감독을 다시 띄우기 전에"에 있다.
-2. 현관에서 PR 고정 조회와 리뷰할 저장소의 정책을 켠다. 켜지 않으면 부탁이 `not_configured`나 `repository_not_allowed`로 끝난다.
+2. 현관에서 PR 고정 조회, 리뷰할 저장소의 정책, **PR 리뷰의 게시**를 켠다. 앞의 둘이 꺼져 있으면 부탁이 `not_configured`나 `repository_not_allowed`로 끝나고, 게시가 꺼져 있으면 리뷰는 끝나지만 PR에 달리지 않는다. 게시만 따로 끄는 값은 감독에 없다.
 3. 감독 이미지와, **새 본체 이미지를 인자 없이** 올린다.
 4. **리뷰 실행기의 이미지를 새 판으로 올린 뒤, 역할 프로필의 `inputFile`을 `"bundle_or_pull_request"`로 바꾸고 다시 띄운다.** 순서를 바꾸면 앞 판의 실행기가 82로 뜨지 않는다. 자체 리뷰는 이 값에서도 그대로 돈다. 등록표에 대상 `reviewer`의 활성 `pr_review` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다. 자체 리뷰와 같은 실행기 하나를 쓴다.
-5. `OLIVE_PULL_REVIEW_ASSIGN_DEADLINE_MS`와 `OLIVE_PULL_REVIEW_RUN_TOKENS`를 넣고 기록 `pull_review_tools`의 `linked`가 `true`인지 본다.
+5. `OLIVE_PULL_REVIEW_ASSIGN_DEADLINE_MS`와 `OLIVE_PULL_REVIEW_RUN_TOKENS`를 넣고 기록 `pull_review_tools`의 `linked`와 `publication_tool`의 `pullReviews`가 `true`인지 본다.
 6. 본체 init의 맨 끝 인자로 `pull-review`를 준다(`src/body/config.ts`). 기한을 25분 이상으로 정했으면 본체가 더 묻는 횟수(`PULL_ASK_MORE`)도 함께 올린다.
 
 ## 끄기
@@ -106,4 +106,4 @@ start_worker {role: "pr_review", repository: "<소유 계정/저장소>", number
 6. 자체 리뷰도 쓰지 않으면 등록표의 리뷰 줄과 실행기를 내린다. 실행기를 앞 판으로 되돌릴 때는 **프로필의 `inputFile`을 `"bundle"`로 먼저 되돌린다**: 앞 판은 새 값을 몰라 82로 뜨지 않는다.
 7. **감독 이미지를 되돌린다.** 배정 전 부탁은 앞 이미지에 남을 수 있지만 자리를 쥐지 않는다. **함정:** 만료 전에 다시 켜면 그 부탁이 배정될 수 있다.
 
-종단 시험은 `test/e2e/pull-review-roundtrip.test.ts`다. 접수부터 실제 실행기와 역할의 차례를 지나 본체의 답까지 보고, GitHub와 모델만 가짜다.
+종단 시험은 `test/e2e/pull-review-roundtrip.test.ts`다. 접수부터 실제 실행기와 역할의 차례를 지나 본체의 답과 현관이 받는 후보의 내용까지 보고, GitHub와 모델과 현관만 가짜다.

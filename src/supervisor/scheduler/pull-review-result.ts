@@ -1,5 +1,5 @@
 // 공개 PR 리뷰의 결과를 본체에 줄 상태로 읽는다. 남의 코드를 읽은 모델이 쓴 글(지적, 파일 이름)은 싣지 않는다: 닫힌 이름과 수만 준다.
-// 게시 후보를 짓는 쪽은 이 상태가 아니라 보관한 결과를 읽는다(src/supervisor/runtime/pull-assign.md "결과").
+// 게시 후보를 짓는 쪽은 이 상태가 아니라 보관한 결과를 읽는다(src/supervisor/frontdoor/pull-review-content.ts).
 import type { Result } from "../../contract/v1/index.ts";
 import type { Severity } from "../../reviewer/instructions.ts";
 import { PULL_FAILURES, type PullStage } from "../../reviewer/pull-reasons.ts";
