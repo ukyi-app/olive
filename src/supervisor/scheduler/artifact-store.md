@@ -30,9 +30,9 @@
 |---|---|---|
 | 개수 | `ARTIFACT_STORE_MAX_COUNT` | `artifact_store_full`. 있던 묶음을 밀어내지 않는다 |
 | 전체 크기 | `ARTIFACT_STORE_MAX_BYTES` | 위와 같다 |
-| 기한 | `ARTIFACT_RETENTION_MS` | 주기 정리가 지운다(`runtime/store-sweeps.md`의 `artifacts`) |
+| 기한 | `ARTIFACT_RETENTION_MS` | 주기 정리가 지운다(`runtime/store-sweeps.md`의 `artifacts`). `read`는 이 기한을 `expiresAt`으로 함께 내고 막지는 않는다: 현관에 조각을 주는 쪽(`frontdoor/candidates.ts`)이 정각부터 닫는다 |
 
-**부탁한 입력이 끝나면(취소, 잊기, 만료) 기한 전이라도 같은 정리가 지운다.** 예외는 하나다: 확정 전인 게시 후보의 묶음은 입력이 만료돼도 위 기한까지 남는다(`frontdoor/publication-tool.md` "묶음의 보관"). 작업자 결과의 파일과 같은 근거(`peekEndedInputs({ scope: "input" })`)를 본다. 지우지 못한 파일은 상한에 그대로 들고 다음 주기에 다시 지운다. 쓰다 끊긴 임시 파일도 이 정리가 다시 지운다.
+**부탁한 입력이 끝나면(취소, 잊기, 만료) 기한 전이라도 같은 정리가 지운다.** 예외는 하나다: 확정 전인 게시 후보의 묶음은 입력이 만료돼도 위 기한까지 남는다(`frontdoor/publication-tool.md` "묶음의 보관"). 근거는 `peekEndedInputs({ scope: "input" })`다. **작업자 결과와 달리 같은 세션의 다른 말을 잊어도 묶음과 이미 나간 PR 후보는 닫히지 않는다. 작성 작업자와 잊기를 함께 켜기 전에 먼저 닫아야 한다.** 지우지 못한 파일은 상한에 그대로 들고 다음 주기에 다시 지운다. 쓰다 끊긴 임시 파일도 이 정리가 다시 지운다.
 
 ## 다시 뜰 때
 

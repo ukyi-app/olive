@@ -51,11 +51,14 @@ export const PRE_ASSIGN_FACTS = [
 ] as const;
 export type PreAssignFact = (typeof PRE_ASSIGN_FACTS)[number];
 // snapshotDigest는 거절의 조건이 아니라 그 부탁이 볼 자료의 지문이다. 실행 계획이 부탁마다 다르다고 한 역할(RunPlan.snapshotDigest가 null)만 쓴다.
-export type PreAssignFacts = { readonly [F in PreAssignFact]?: boolean } & { readonly snapshotDigest?: string };
+// purpose는 한 역할이 하는 두 가지 일 가운데 이 부탁의 것이다. 계획(RunPlan.purpose)을 고를 때만 쓴다.
+export type PreAssignFacts = { readonly [F in PreAssignFact]?: boolean } & { readonly snapshotDigest?: string; readonly purpose?: string };
 
 // 역할 하나의 실행 정책. 숫자는 배포가 넣는다: 진단 밖 역할의 예산은 설계에 없고 이 판단은 숫자를 지어내지 않는다.
 export interface RunPlan {
   readonly role: Role;
+  // 있으면 배정 전 사실이 같은 목적을 낸 부탁만 이 계획을 쓴다. 없으면 목적을 내지 않은 부탁만 쓴다. 다른 일의 숫자로 배정하지 않는다.
+  readonly purpose?: string;
   // null이면 부탁마다 다르다. 그때는 배정 전 사실이 낸 값을 쓰고, 그 값이 없으면 보류한다(snapshot_unknown).
   readonly snapshotDigest: string | null;
   // 실행 줄에 적을 남은 예산. 1 이상이어야 한다(장부의 startRun이 1 미만을 시작하지 않는다).
@@ -71,7 +74,7 @@ export interface PickInput {
   readonly assignment: AssignmentContext;
   // 배포가 주입한 계정 참조. 고르는 것은 selectAccount(부탁의 역할로)다.
   readonly accounts: readonly AccountRef[];
-  // 계정을 고르는 함수. 빠지면 selectAccount다. 역할 표가 방식을 비워 둔 역할까지 끝까지 돌려 보는 시험만 넣는다.
+  // 계정을 고르는 함수. 빠지면 selectAccount다. 배정 박자는 부탁마다 한 번만 고르게 싼 것을 넣는다.
   readonly selectAccount?: typeof selectAccount;
   // 고른 계정의 자격 revision·digest. 배정 박자가 CredentialPort로 얻어 넘긴다. null이면 모름.
   readonly credential: CredentialRef | null;
@@ -193,7 +196,7 @@ export function pickAssignment(input: PickInput): Pick {
   if (credential.account !== account.account.account || credential.method !== account.account.method) return { kind: "held", reason: "credential_mismatch" };
 
   if (!Array.isArray(input.plans)) return { kind: "input_rejected", reason: "malformed_plan" };
-  const plans = input.plans.filter((plan) => isObject(plan) && plan.role === request.role);
+  const plans = input.plans.filter((plan) => isObject(plan) && plan.role === request.role && plan.purpose === facts.purpose);
   if (plans.length > 1) return { kind: "input_rejected", reason: "duplicate_plan" };
   const plan = plans[0];
   // 행이 없는 것과 행에 숫자 칸이 빠진 것은 같은 "정책 값 없음"이다. 있는데 틀린 값만 꼴 오류다.

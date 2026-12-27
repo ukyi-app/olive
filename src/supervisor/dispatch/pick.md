@@ -13,9 +13,9 @@ PickInput = {
   request: WaitingRequest       // { ref, role, inputDigest, input: { cancelled, expiresAt } }
   connections: Candidate[]      // Connections.candidates(...)의 출력 그대로
   assignment: AssignmentContext // roles/assign.ts의 허용 표·등록행·기대 revision
-  accounts: AccountRef[]        // 배포가 주입한 계정 참조(고르는 것은 selectAccount)
+  accounts: AccountRef[]        // 배포가 주입한 계정 참조(고르는 것은 selectAccount, 없으면 accounts/fixed.ts의 것)
   credential: CredentialRef | null // 고른 계정의 revision·digest. null이면 모름
-  plans: RunPlan[]              // 역할마다 { role, snapshotDigest, budgetLeft, runDurationMs }
+  plans: RunPlan[]              // 역할마다 { role, purpose?, snapshotDigest, budgetLeft, runDurationMs }
   facts: PreAssignFacts         // 아래 "배정 전 거절" 표의 사실
   intakeOpen: boolean           // Restorer.intakeOpen()
   now: number                   // 장부 시계와 같은 시계
@@ -71,7 +71,7 @@ AssignmentInput = Omit<AssignToolRequestInput, "runId">
 | 스스로 고치는 작성인데 근거 문이 닫힘(D-34) | 사실 `self_fix_basis_closed`. 없으면 보류 | 없음 |
 | 앞 실행의 종료 미확인 | 사실 `prior_run_end_unconfirmed`. 없으면 보류 | 없음(실행 목록을 받지 않음) |
 
-사실을 채우는 어댑터는 진단 설정의 `runtime/diagnosis-assign.ts`와 시험 값의 `runtime/test-assign.ts` 둘이고 함께 켜지지 않는다. 진단 설정 위에 작성 설정을 더하면 작성 부탁만 `runtime/author-assign.ts`가 채운다(`runtime/author-assign.md`). 값마다 결과가 다르다.
+사실을 채우는 어댑터는 진단 설정의 `runtime/diagnosis-assign.ts`와 시험 값의 `runtime/test-assign.ts` 둘이고 함께 켜지지 않는다. 진단 설정 위에 작성 설정을 더하면 작성 부탁만 `runtime/author-assign.ts`가 채운다(`runtime/author-assign.md`). 격리 읽기 설정을 더하면 읽기 부탁만 `runtime/reader-assign.ts`가 채운다. 공개 PR 리뷰 설정을 더하면 그 목적의 부탁만 `runtime/pull-assign.ts`가 채운다: 자체 리뷰와 역할이 같아 사실과 실행 계획에 `purpose`를 함께 적고, 둘이 같은 계획만 쓴다. 값마다 결과가 다르다.
 
 - **진단 설정:** 앞 실행의 종료는 시험 값과 같은 판정으로 채우고, 나머지 다섯은 저장한 질문의 digest까지 맞는 진단 부탁에만 `false`로 채운다(`runtime/diagnosis-assign.md`).
 - **둘 다 없음:** 조립이 여섯 사실을 모두 모름으로 넘겨 늘 보류한다.
@@ -84,7 +84,7 @@ AssignmentInput = Omit<AssignToolRequestInput, "runId">
 
 ## 다시 만들지 않는 것
 
-역할·대상·등록·revision의 대조는 `roles/assign.ts`의 `judgeAssignment`, 계정은 `accounts/fixed.ts`의 `selectAccount`가 한다. 이 모듈은 그 결과를 옮길 뿐 검사를 다시 쓰지 않는다. 다른 역할의 실행기는 `judgeAssignment`가 `principal_role_mismatch`로 보류하므로 대신 고르지 않는다.
+역할·대상·등록·revision의 대조는 `roles/assign.ts`의 `judgeAssignment`, 계정은 `accounts/fixed.ts`의 `selectAccount`가 한다. 계정 바꾸기를 켠 감독의 배정 박자는 `accounts/select.ts`가 고른 답을 그 자리에 넣는다. 이 모듈은 그 결과를 옮길 뿐 검사를 다시 쓰지 않는다. 다른 역할의 실행기는 `judgeAssignment`가 `principal_role_mismatch`로 보류하므로 대신 고르지 않는다.
 
 ## 뒤 조각이 지킬 것
 

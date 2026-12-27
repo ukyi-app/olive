@@ -466,26 +466,26 @@ test("entrypoints: 작성 역할 프로그램에서 닿는 코드는 듣지 않�
   expect(having(/\bstartModel\b/)).toEqual(["src/diagnosis/claude.ts"]);
 });
 
-test("entrypoints: 자체 리뷰 역할 프로그램에서 닿는 코드는 듣지 않고, 스스로 나가는 곳은 src/github/get.ts, 띄우는 곳은 src/reviewer/codex.ts뿐이다", async () => {
+test("entrypoints: 자체 리뷰 역할 프로그램에서 닿는 코드는 듣지 않고, 스스로 나가는 곳은 src/github/get.ts, 띄우는 곳은 src/claude/ask.ts뿐이다", async () => {
   const files = await reachable("src/main/reviewer.ts");
   const having = (pattern: RegExp) => [...files].filter(([, source]) => pattern.test(source)).map(([path]) => relative(root, path)).sort();
   expect(having(anyListening)).toEqual([]);
   // settings.ts는 주소의 꼴만 본다.
   expect(having(/(?<![.\w])fetch\(|\bBun\.connect\b|\bnode:(?:http|https|http2|tls|net|dgram)\b/)).toEqual(["src/diagnosis/settings.ts", "src/github/get.ts"]);
   // 검증 모듈에서 남은 프로세스를 세는 함수를 가져오느라 sandbox.ts에도 닿는다. 부르는 곳은 검증뿐이고, 이 역할은 검증을 부르지 않는다.
-  expect(having(/\bnode:child_process\b|\bBun\.(?:spawn|spawnSync|\$)/)).toEqual(["src/author/sandbox.ts", "src/reviewer/codex.ts"]);
+  expect(having(/\bnode:child_process\b|\bBun\.(?:spawn|spawnSync|\$)/)).toEqual(["src/author/sandbox.ts", "src/claude/ask.ts"]);
   expect(having(/\brunSandboxed\b/)).toEqual(["src/author/sandbox.ts", "src/author/verify.ts"]);
   expect(having(/\bverifyBundle\b/)).toEqual(["src/author/verify.ts"]);
 });
 
-test("entrypoints: 격리 읽기 역할 프로그램에서 닿는 코드는 듣지도 나가지도 않고, 띄우는 곳은 src/reader/claude.ts 하나다. 수집기와 진단의 실행에 닿지 않는다", async () => {
+test("entrypoints: 격리 읽기 역할 프로그램에서 닿는 코드는 듣지 않고, 스스로 나가는 곳은 src/github/get.ts, 띄우는 곳은 src/claude/ask.ts 하나씩이다. 진단의 실행에 닿지 않는다", async () => {
   const files = await reachable("src/main/reader.ts");
   const having = (pattern: RegExp) => [...files].filter(([, source]) => pattern.test(source)).map(([path]) => relative(root, path)).sort();
   expect(having(anyListening)).toEqual([]);
   // settings.ts는 주소의 꼴만 본다.
-  expect(having(/(?<![.\w])fetch\(|\bBun\.connect\b|\bnode:(?:http|https|http2|tls|net|dgram)\b/)).toEqual(["src/diagnosis/settings.ts"]);
-  expect(having(/\bnode:child_process\b|\bBun\.(?:spawn|spawnSync|\$)/)).toEqual(["src/reader/claude.ts"]);
-  expect([...files.get(join(root, "src/reader/claude.ts"))!.matchAll(/\bBun\.spawn\(/g)]).toHaveLength(1);
+  expect(having(/(?<![.\w])fetch\(|\bBun\.connect\b|\bnode:(?:http|https|http2|tls|net|dgram)\b/)).toEqual(["src/diagnosis/settings.ts", "src/github/get.ts"]);
+  expect(having(/\bnode:child_process\b|\bBun\.(?:spawn|spawnSync|\$)/)).toEqual(["src/claude/ask.ts"]);
+  expect([...files.get(join(root, "src/claude/ask.ts"))!.matchAll(/\bBun\.spawn\(/g)]).toHaveLength(1);
 });
 
 test("entrypoints: observation-relay는 환경이 없으면 첫 이름을 한 줄 찍고 120으로 끝난다", () => {

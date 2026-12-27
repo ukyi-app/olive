@@ -2,6 +2,7 @@
 // 결과의 꼴은 진단 프로그램의 메모와 같다: 요약과, 이름표로 시작하는 항목.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { failureItem } from "../../src/diagnosis/failure.ts";
 import { PRIVATE_KEY } from "../secret-scan/plants.ts";
 
 const question = readFileSync(0);
@@ -13,6 +14,10 @@ const memo = (summary: string, ...items: string[]) =>
 switch (question.toString("utf8").split(" ")[0]) {
   case "실패":
     process.exitCode = 3;
+    break;
+  case "한도":
+    // 모델이 사용 한도로 답하지 못한 진단. 풀리는 때는 모른다.
+    process.stdout.write(JSON.stringify({ role: "diagnosis", outcome: "failed", summary: "관찰: 모델이 답하지 못했다", items: [failureItem({ cause: "usage_limit_reached", opensAt: null })], refs: [] }));
     break;
   case "멈춤":
     setInterval(() => {}, 1_000);

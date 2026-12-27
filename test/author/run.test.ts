@@ -13,7 +13,7 @@ import { parseOutput } from "../../src/author/claude-stream.ts";
 import { commandTable } from "../../src/author/commands.ts";
 import { fetchArchive } from "../../src/author/fetch.ts";
 import { gitTreeSha } from "../../src/author/git-object.ts";
-import { publication } from "../../src/author/prompt.ts";
+import { publication, REVIEW_NOTICE } from "../../src/author/prompt.ts";
 import { receiptIn, resultOf } from "../../src/author/result.ts";
 import { HOMELAB_SMOKE, REQUEST_FORMAT } from "../../src/author/request.ts";
 import { type RoleOptions, runRole, type Steps, STEPS } from "../../src/author/run.ts";
@@ -22,11 +22,12 @@ import { canonicalJson, type Result } from "../../src/contract/v1/index.ts";
 import { parseResult } from "../../src/contract/v1/result.ts";
 import { parseProfile } from "../../src/executor/runtime.ts";
 import { scanText } from "../../src/secret-scan/scan.ts";
+import { publicRisk } from "../../src/supervisor/frontdoor/public-check.ts";
 import { readText, root as repo } from "../files.ts";
 import { EMAIL, GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { makePki } from "../transport/certs.ts";
 import { SESSION, type Started, type Step } from "./fake-claude.ts";
-import { init, OUTPUT, result as resultLine } from "./stream-events.ts";
+import { calls, init, OUTPUT, result as resultLine } from "./stream-events.ts";
 import { file, folder, gz, START } from "./tar.ts";
 
 const TOKEN = "sk-ant-oat01-FAKE-role-token-Zq81Xv47Lm";
@@ -405,9 +406,14 @@ test("PR의 제목과 본문: 어떤 요약이든 묶음의 규칙을 지나고,
     const { title, body } = publication({ ...worst, summary });
     const built = buildBundle({ repository: 1, base_commit: COMMIT, base: [], title, body, changes: [{ path: "a", file: { mode: "100644", content: Buffer.from("a") } }] }, []);
     expect([summary.slice(0, 5), built.ok || built.reason]).toEqual([summary.slice(0, 5), true]);
+    // 본문이 상한에서 잘려도 남는다.
+    expect([summary.slice(0, 5), body.startsWith(`${REVIEW_NOTICE}\n\n`)]).toEqual([summary.slice(0, 5), true]);
   }
-  expect(publication({ ...output, summary: "인사말을 고친다\n\n까닭" })).toEqual({ title: "인사말을 고친다", body: "까닭\n\n## 확인할 것\n\n- 기본값은 3으로 봤다 (src/a.ts:3)" });
-  expect(publication({ ...output, summary: long, checks: [] }).body).toBe(long);
+  // 걸리면 모든 변경의 게시가 막힌다.
+  expect([scanText(REVIEW_NOTICE).verdict, publicRisk(REVIEW_NOTICE)]).toEqual(["clean", null]);
+  expect(publication({ ...output, summary: "인사말을 고친다\n\n까닭" })).toEqual({ title: "인사말을 고친다", body: `${REVIEW_NOTICE}\n\n까닭\n\n## 확인할 것\n\n- 기본값은 3으로 봤다 (src/a.ts:3)` });
+  expect(publication({ ...output, summary: long, checks: [] }).body).toBe(`${REVIEW_NOTICE}\n\n${long}`);
+  expect(publication({ ...output, summary: "제목뿐", checks: [] }).body).toBe(REVIEW_NOTICE);
 });
 
 test("결과: 항목이 가장 많고 길어도 계약의 상한 안이다", () => {
@@ -440,7 +446,7 @@ test("끝에서 끝까지: 부탁에서 고친 파일, 묶음, 맞는 영수증�
   mkdirSync(join(image, "usr/bin"), { recursive: true });
   for (const tool of ["bwrap", "socat", "git", "bash"]) program(join(image, "usr/bin", tool), "exit 0");
   const [script, notes, claudeBin] = [join(image, "script.json"), join(image, "notes.json"), join(image, "claude")];
-  const steps: Step[] = [{ line: init(SESSION) }, { write: "README.md", text: "hello 2\n" }, { write: "src/new.ts", text: "new\n" }, { line: resultLine(SESSION) }];
+  const steps: Step[] = [{ line: init(SESSION) }, { write: "README.md", text: "hello 2\n" }, { write: "src/new.ts", text: "new\n" }, { line: calls(SESSION, "StructuredOutput") }, { line: resultLine(SESSION) }];
   writeFileSync(script, JSON.stringify(steps));
   program(claudeBin, `exec '${process.execPath}' '${join(import.meta.dir, "fake-claude.ts")}' '${script}' '${notes}' "$@"`);
 

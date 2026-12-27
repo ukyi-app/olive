@@ -1,6 +1,6 @@
 // 판 19(0019-incident-diagnoses, 장애 색인): 이관, 진단 실행마다 줄 하나가 열리고 한 번만 닫히는 것, 글이 들어가지 못하는 것, 읽기 둘,
 // 사본과 새 장부. 줄을 여닫는 것은 실행 줄에 건 트리거라, 시험은 장부의 공개 쓰기로 실행을 끝까지 몰고 표를 원 SQL로 읽는다.
-// 경보 이름·PR 번호·결과를 적는 코드는 없어서 그 칸은 원 SQL로 채운다. ID·digest·시각·이름은 이 시험이 지어낸 값이다.
+// 경보 이름·PR 번호·결과의 칸은 원 SQL로 채운다. 게시와 병합이 그 칸을 채우는 것은 incident-publication.test.ts가 본다. ID·digest·시각·이름은 이 시험이 지어낸 값이다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -577,7 +577,12 @@ test("읽기: 실행 ID로 한 줄, 경보 이름으로 늦게 시작한 것부�
   expect(recent("NodeMemoryHigh", 5)).toEqual({ known: true, value: [] });
   for (const limit of [0, -1, 1.5, INCIDENT_READ_MAX + 1]) expect(() => recent("KubeJobFailed", limit), String(limit)).toThrow(LedgerInputError);
   expect(() => again.diagnosisIncident({ runId: "x" })).toThrow(LedgerInputError);
+  // 훑는 읽기는 이름과 상관없이 늦게 시작한 것부터이고, 다 싣지 못한 수를 total로 알린다.
+  const page = (since: number, max: number) => again.peekIncidents({ since, max });
+  expect(page(NOW + 1_000, 2)).toEqual({ known: true, value: { rows: [{ ...last, source: null }, { runId: d, alertName: null, startedAt: NOW + 3_000, endedAt: NOW + 3_001, prNumber: null, outcome: null, source: null }], total: 4, held: false } });
+  for (const [since, max] of [[-1, 1], [0, 1.5], [0, -1]] as const) expect(() => page(since, max), String([since, max])).toThrow(LedgerInputError);
   again.close();
+  expect(page(0, 1)).toEqual({ known: false, reason: "closed" });
   expect(lineOf(b)).toEqual({ known: false, reason: "closed" });
   expect(recent("KubeJobFailed", 1)).toEqual({ known: false, reason: "closed" });
 });

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { AGENT_SOURCE } from "../src/main/agent-install.ts";
 import { ROLE_AGENT_EXIT } from "../src/main/role-agent.ts";
 import { readText } from "./files.ts";
-import { BUN_LICENSE_PATH, bunLicenseAdd, fetching, licenseChecks } from "./images/bun-license.ts";
+import { BUN_LICENSE_PATH, bunLicenseCopy, fetching, licenseChecks } from "./images/licenses.ts";
 
 type Stage = { base: string; name?: string; lines: string[] };
 
@@ -122,11 +122,10 @@ test("dockerfile: image-check의 모든 검사가 한 RUN에서 && 로만 이어
   ]);
 });
 
-test("dockerfile: 바깥에서 받는 줄은 runtime-files가 받는 Bun의 저작권 글 하나다", async () => {
+test("dockerfile: 바깥에서 받는 줄이 없고, runtime-files가 저장소의 Bun 저작권 글을 옮긴다", async () => {
   const all = await stages();
-  const license = await bunLicenseAdd(BUN_LICENSE_PATH);
-  expect(fetching(all.flatMap((s) => s.lines))).toEqual([license]);
-  expect(stage(all, "runtime-files").lines).toContain(license);
+  expect(fetching(all.flatMap((s) => s.lines))).toEqual([]);
+  expect(stage(all, "runtime-files").lines).toContain(bunLicenseCopy(BUN_LICENSE_PATH));
 });
 
 test("dockerfile: test 단계가 image-check를 기다리고 타입 검사와 시험을 돌린다", async () => {

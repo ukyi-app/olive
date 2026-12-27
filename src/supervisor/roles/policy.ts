@@ -36,19 +36,19 @@ export const ROLE_POLICIES: { readonly [R in Role]: RolePolicy } = Object.freeze
   // 방식: spec.md B-08, accounts.md §1(크레딧 단계 OpenCode의 API 키, 구독 단계 Claude Code).
   diagnosis: policy("diagnosis", ["api_key", "subscription"], "account"),
   // 대상: D-64(spec.md §5.1, supervisor.md §1.1). 배포 대상 reader에는 처음에 격리 읽기만 등록한다.
-  // 방식: spec.md B-08("claude -p(API 키)는 격리 읽기처럼 도구 없이 정해진 모양의 결과만 내는 경로에만").
-  isolated_reader: policy("reader", ["api_key"], "account"),
+  // 방식: 역할 프로그램이 구독 자격만 받는다(src/main/reader.ts의 OLIVE_READER_AUTH). API 키를 두면 고른 뒤 띄우기 전에 늘 실패한다.
+  // 자격: 남이 쓴 글을 읽는 컨테이너라 진짜 값을 보내지 않는다. 모델로 가는 길은 중계 하나다.
+  isolated_reader: policy("reader", ["subscription"], "placeholder"),
   // 대상: homelab platform/olive/author-target.yaml의 id author(namespace olive-author). 대상 원본의 writer(namespace sandbox)는 실행기가 아니라 감독의
   // 대상 표(OLIVE_TARGETS)에 실리지 않으므로, 그 이름으로 두면 작성 부탁이 배정되지 않는다.
   // 방식: 역할 프로그램이 구독 자격만 받는다(src/main/author.ts, src/author/run.ts의 auth_not_subscription). API 키를 두면 고른 뒤 원본을 받기 전에
   // 늘 실패한다.
   code_author: policy("author", ["subscription"], "placeholder"),
   // 대상: homelab platform/olive/reviewer-target.yaml의 id reviewer(namespace olive-reviewer). 이름이 다르면 리뷰 부탁이 배정되지 않는다.
-  // 방식: 실행 방식은 B-08이 Codex 구독으로 정했다(spec.md B-08, accounts.md §1은 이 작업자를 Claude 계정 순서 밖에 둔다).
-  // 비어 있는 것은 감독이 넘길 그 Codex 계정의 참조다. 참조는 공급자를 가르지 않으므로 일반 subscription을 열지 않는다. 비어 있는 동안에는
-  // 리뷰 배정(runtime/review-assign.ts)을 켜도 접수가 account_not_allowed로 거절한다.
-  // 자격: 정하기 전에 배정부터 열려도 진짜 값이 나가지 않는 쪽으로 둔다. 아래 기억 관리도 같다.
-  pr_review: policy("reviewer", [], "placeholder"),
+  // 방식: 역할 프로그램이 구독 자격만 받는다(src/main/reviewer.ts의 OLIVE_REVIEWER_AUTH). API 키를 두면 고른 뒤 원본을 받기 전에 늘 실패한다.
+  // 자격: 믿지 않는 코드를 읽는 컨테이너라 진짜 값을 보내지 않는다. 모델로 가는 길은 중계 하나다.
+  pr_review: policy("reviewer", ["subscription"], "placeholder"),
   // 대상·방식 모두 설계에 없다. 기억 관리기(spec.md 역할 표)는 "필요하면 그 실행 자격 하나"라고만 적었다.
+  // 자격: 정하기 전에 배정부터 열려도 진짜 값이 나가지 않는 쪽으로 둔다.
   memory_curator: policy(null, [], "placeholder"),
 });

@@ -79,6 +79,14 @@ const folded = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[
 // 본체가 코드의 말로 읽는 표시들. 작업자의 글에 있으면 "가려진 값"이나 "앞 대화"로 읽힌다.
 const MARKS = [...Object.values(RESULT_MARKS), THREAD_RECORD.mark, NOTE_TAG].map(folded);
 
+// 싼 말을 그대로 돌려준다. 이 검사기가 지금 규칙으로 싸도 글자까지 같은 것만 받고, 아니면 null이다: 표시만 흉내 낸 글이나 뒤에서 고친 글이 확인된 말로 나가지 않는다.
+export function wrappedNote(text: string): string | null {
+  const [notice, open, line, close, ...rest] = text.split("\n");
+  if (notice !== NOTICE || open !== `<${NOTE_TAG}>` || line === undefined || close !== `</${NOTE_TAG}>` || rest.length > 0) return null;
+  const again = settle((refuse: Refuse) => ({ note: noteOf(fieldsOf(decodeJson(new TextEncoder().encode(`{"note":${line}}`), RESULT_MAX_BYTES), ["note"]).note, refuse) }));
+  return again.ok && again.note === text ? text : null;
+}
+
 function noteOf(value: unknown, refuse: Refuse): string | null {
   if (typeof value !== "string") return refuse("shape");
   if ([...value].length > NOTE_MAX_CHARS) return refuse("note_too_long");

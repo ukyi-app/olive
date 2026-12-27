@@ -129,8 +129,11 @@ test("고치는 부탁 하나: 감독이 고정한 기준과 글이 작성 프�
   expect(s.sup.log.all().filter((e) => e.event === "author_tools").map((e) => e.fields)).toEqual([{ linked: true, authorExecutors: 1 }]);
   expect(JSON.stringify(s.sup.log.all())).not.toContain("인사말");
   // 자리를 놓고 다음 부탁이 끝까지 간다.
-  const next = await s.sup.front.submit([ask("실패하는 부탁"), RESULT, SAY]);
+  // 가리킨 것이 진단이 아니어도(앞 작성의 참조) 고치는 일은 막히지 않는다. 칸은 본체에서 감독까지 그대로 간다.
+  const [, args] = ask("실패하는 부탁") as [string, object];
+  const next = await s.sup.front.submit([["start_worker", { ...args, diagnosis_ref: "$ref" }], RESULT, SAY]);
   expect(await s.said(next.jobId)).toBe("답: ok");
+  expect(s.answers("start_worker").at(-1)).toEqual({ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment", diagnosis_link: "not_linked" });
   expect(s.answers("worker_result").at(-1)).toMatchObject({ change: { state: "failed", stage: "verify", reason: "command_failed", details: { code: "1" }, words: [] } });
 }, 60_000);
 

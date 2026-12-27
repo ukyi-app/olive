@@ -1,0 +1,53 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/pull-lookup-commit-field",
+  "description": "묻기에 커밋 칸(commit). 부른 쪽이 고른 커밋을 확인해 주는 조회가 아니다",
+  "base": "accept/pull-lookup",
+  "changed": [
+    "message.body.commit"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "unknown_field"
+  },
+  "keys": {
+    "supervisor": "NvCiELqISmjvBEr2P0V6W6dljkSNGziBBoqY0uUO9ZE"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "5d9064d16d70661a31c56b4610c24b99c12bb732eb04601d290e35e5a64d624f",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "pull_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000f0",
+      "nonce": "000000000000000000000000000000f0"
+    },
+    "signature": "FkVyG7QnqPZsi9_sVhGzpKIOTTrvootBtFPWOYeL8rZR7lqeuQoA_2R0iaRGQ4GNoZF_zPvow2axs96ziXonBw",
+    "body": {
+      "repository": "example-org/example-app",
+      "number": 42,
+      "commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+    }
+  },
+  "signing_input": "{\"action\":\"pull_lookup\",\"body_digest\":\"5d9064d16d70661a31c56b4610c24b99c12bb732eb04601d290e35e5a64d624f\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000f0\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000f0\",\"sender\":\"supervisor\"}"
+}

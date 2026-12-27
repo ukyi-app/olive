@@ -4,7 +4,8 @@ import { readBundle, type BundleHead } from "../../author/bundle.ts";
 import { type AuthorRequest, TARGET_NAMES, type TargetName, TARGETS } from "../../author/request.ts";
 import { receiptIn } from "../../author/result.ts";
 import type { Result, Role } from "../../contract/v1/index.ts";
-import { CODEX_VERSION, REVIEW_MODEL } from "../../reviewer/codex-config.ts";
+import { REVIEWER } from "../../reviewer/model.ts";
+import { severitiesIn } from "../../reviewer/result.ts";
 import { readReceipt } from "../../reviewer/review.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import type { ArtifactStore } from "../scheduler/artifact-store.ts";
@@ -97,8 +98,10 @@ function reviewRefusal(review: Result | null, bundle: Uint8Array, head: BundleHe
   const { verdict, tool, tool_version, model } = read.receipt;
   if (verdict !== "pass") return refuse(verdict);
   if (review.outcome !== "completed") return refuse("review_rejected", "outcome");
-  // 도구 없이 도는지와 결과의 꼴을 이 판과 모델로만 쟀다(src/reviewer/codex.md).
-  return tool === "codex" && tool_version === CODEX_VERSION && model === REVIEW_MODEL ? null : refuse("reviewer_not_accepted");
+  // 본체에 판정을 주는 쪽(scheduler/review-result.ts)과 같은 함수다. 갈라지면 본체에는 근거가 맞지 않는다고 하고 여기서는 낸다.
+  if (severitiesIn(review, read.receipt) === null) return refuse("review_rejected", "counts_mismatch");
+  // 도구 없이 도는지를 이 판과 모델로만 쟀다(src/reviewer/role.md).
+  return tool === REVIEWER.tool && tool_version === REVIEWER.version && model === REVIEWER.model ? null : refuse("reviewer_not_accepted");
 }
 
 // 제목과 본문은 묶음의 지문에 들어 있어 답 글처럼 가려서 낼 수 없다. 한 글자만 바꿔도 두 영수증이 다른 묶음의 것이 된다. 그래서 걸리면 거절한다.

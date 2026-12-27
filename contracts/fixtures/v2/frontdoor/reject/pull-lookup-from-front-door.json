@@ -1,0 +1,55 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/pull-lookup-from-front-door",
+  "description": "현관이 자기 키로 서명해 감독에게 낸 PR 묻기. 묻는 쪽은 감독뿐이다",
+  "base": "accept/pull-lookup",
+  "changed": [
+    "message.header.sender",
+    "message.header.recipient",
+    "context.expected_recipient",
+    "keys"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "wrong_direction"
+  },
+  "keys": {
+    "front-door": "qYk5ybSAafnjR2JU4TmbXUW571yOIJLZrgDOwIJXF0Y"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "b2ce4719bdea0ba9ae9190825e8a59e9a3aaddf7e9a0a347127e0106daceda9d",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "pull_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000f0",
+      "nonce": "000000000000000000000000000000f0"
+    },
+    "signature": "zGC4dqTBDo2AaUdo4E2CXk4UB8NX4GNhpwjJEMbs9Y0tnR7J2_r7p4MkLxj0_Otrp2pYvlUiSK2IVpq14ybjCw",
+    "body": {
+      "repository": "example-org/example-app",
+      "number": 42
+    }
+  },
+  "signing_input": "{\"action\":\"pull_lookup\",\"body_digest\":\"b2ce4719bdea0ba9ae9190825e8a59e9a3aaddf7e9a0a347127e0106daceda9d\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000f0\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000f0\",\"sender\":\"front-door\"}"
+}

@@ -1,12 +1,22 @@
 # 변경 묶음 우편함 (`bundle-inbox.ts`)
 
-자체 리뷰 역할(`pr_review`)이 볼 변경 묶음을 감독에게서 받아 역할 컨테이너의 파일(`bundle-file.ts`의 `INPUT_FILE`)로 넘기는 길이다. **온전한 묶음이 파일로 놓인 뒤에만 역할 프로그램이 뜬다.** 역할 프로필의 `inputFile`이 `"bundle"`인 실행기에서만 쓴다. 그 칸이 없으면 소켓은 조각을 모르는 틀로 보고 연결을 닫는다(`frame_unknown_kind`).
+자체 리뷰 역할(`pr_review`)이 볼 변경 묶음을 감독에게서 받아 역할 컨테이너의 파일(`bundle-file.ts`의 `INPUT_FILE`)로 넘기는 길이다. **온전한 묶음이 파일로 놓인 뒤에만 역할 프로그램이 뜬다.** 역할 프로필에 `inputFile`이 있는 실행기에서만 쓴다. 그 칸이 없으면 소켓은 조각을 모르는 틀로 보고 연결을 닫는다(`frame_unknown_kind`).
+
+**같은 실행기가 묶음 없는 공개 PR 리뷰도 받을 수 있다.** 그 시작은 `bundle` 대신 `subject`를 싣고 온다(`src/contract/v1.md`). 받을지는 프로필의 `inputFile`이 정한다:
+
+| `inputFile` | `bundle`이 있는 시작 | `subject`가 있는 시작 |
+|---|---|---|
+| `"bundle"` | 묶음을 받아 띄움 | 접수한 뒤 띄우지 않고 `failed`로 닫음 |
+| `"bundle_or_pull_request"` | 묶음을 받아 띄움 | 우편함을 쓰지 않고, 파일 없이 띄움 |
+| 없음 | 접수하지 않음 | 접수한 뒤 띄우지 않고 `failed`로 닫음 |
+
+닫을 때의 기록은 `PR 리뷰를 띄우지 않는다 run=… reason=pull_request_not_in_profile`이다. 접수하지 않고 버리면 감독이 "받은 적 없는 실행"으로 판정할 때까지 작업자 자리가 묶이므로, 접수하고 바로 닫는다.
 
 보내는 쪽은 `src/supervisor/dispatch/bundle-send.md`, 파일을 쓰는 쪽은 `src/agent/agent.md` "입력 묶음"이다.
 
 ## 차례
 
-1. 서명된 `task_start`의 `bundle`(지문과 길이)을 작업자가 `expect`로 적는다. 접수 영수증보다 먼저다. 프로필의 `inputFile`과 지시의 `bundle` 가운데 하나만 있으면 접수하지 않는다.
+1. 서명된 `task_start`의 `bundle`(지문과 길이)을 작업자가 `expect`로 적는다. 접수 영수증보다 먼저다. 프로필에 `inputFile`이 없으면 `bundle`이 있는 시작을 접수하지 않는다.
 2. 소켓은 맞춘 지금 연결에서 받은 조각을 줄에 넣지 않고 바로 `offer`로 넘긴다. 맞추기 전에 온 조각이면 연결을 닫는다(`value_not_synced`).
 3. 작업자는 질문을 받은 뒤, 자격 값보다 먼저 `take`로 기다린다. 상한은 `worker.ts`의 `BUNDLE_WAIT_MS`다.
 4. 띄우기 바로 앞에서 `refusal`을 다시 본다.
@@ -39,7 +49,17 @@
 | 묶음을 보냄 | 받음, 프로필에 `inputFile` 없음 | 어느 판이든 | 제어가 접수하지 않는다 |
 | 묶음을 보냄 | 받음 | 모르는 앞 판 | 대리가 `start`를 거절하고 끝난다. 제어는 `link_lost_mid_run`으로 잠기고 그 실행은 `unknown_running`이다 |
 
-앞 판의 제어는 프로필의 `inputFile` 칸도 몰라 82로 뜨지 않는다.
+묶음을 모르는 앞 판의 제어는 프로필의 `inputFile` 칸도 몰라 82로 뜨지 않는다.
+
+**공개 PR 리뷰의 시작(`subject`)은 이렇다.** 대리의 링크는 바뀌지 않아 대리의 판은 상관없다.
+
+| 감독 | 실행기의 제어 | 끝 |
+|---|---|---|
+| `subject`를 보냄 | `subject`를 모르는 앞 판 | 제어가 지시를 버리고 영수증을 내지 않는다. 감독은 시작 시한 안에서 같은 지시를 다시 내다가, 발행 31초 뒤부터 새 인사에 그 실행이 없으면 `not_started`로 닫는다(`src/supervisor/dispatch/unreceived.md`). 재접속 제한의 창이 있으면 그만큼 늦다. 그동안 작업자 자리가 묶인다. 새 인사가 오지 않거나 그사이 감독이 다시 떴으면 저절로 닫히지 않을 수 있고, 그때는 관리자가 닫는다 |
+| `subject`를 보냄 | 새 판, 프로필이 `"bundle_or_pull_request"`가 아님 | 접수한 뒤 바로 닫는다. 자리는 곧 빈다 |
+| `subject`를 모르는 앞 판 | 새 판 | 이 시작이 오지 않는다. 자체 리뷰는 그대로다 |
+
+앞 판의 제어에 `"bundle_or_pull_request"` 프로필을 주면 82(`profile_input_file`)로 뜨지 않는다. 그래서 이 값으로 떠 있는 실행기는 새 판이다.
 
 ## 한계
 

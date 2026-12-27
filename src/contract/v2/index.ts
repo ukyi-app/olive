@@ -7,11 +7,12 @@ import { EFFECTS_BUNDLE } from "./effects.ts";
 import { EVENT_BUNDLE } from "./events.ts";
 import { INPUT_BUNDLE } from "./inputs.ts";
 import { OBSERVATION_BUNDLE } from "./observations.ts";
+import { PULL_BUNDLE } from "./pulls.ts";
 import { SOURCE_BUNDLE } from "./sources.ts";
 import { STOP_BUNDLE } from "./stop.ts";
 
 // 동작 표. 본문 묶음은 이 목록에 더한다(첫 자리는 늘 공통부). 표는 여기서 한 번 만들어 얼린다.
-export const FRONTDOOR_CONTRACT = defineContract([COMMON_BUNDLE, STOP_BUNDLE, INPUT_BUNDLE, EVENT_BUNDLE, EFFECTS_BUNDLE, CANDIDATE_BUNDLE, OBSERVATION_BUNDLE, SOURCE_BUNDLE, BASE_BUNDLE]);
+export const FRONTDOOR_CONTRACT = defineContract([COMMON_BUNDLE, STOP_BUNDLE, INPUT_BUNDLE, EVENT_BUNDLE, EFFECTS_BUNDLE, CANDIDATE_BUNDLE, OBSERVATION_BUNDLE, SOURCE_BUNDLE, BASE_BUNDLE, PULL_BUNDLE]);
 
 export {
   type ActionClass,
@@ -174,6 +175,25 @@ export {
   SERVICE_NAME,
   type ServiceObservation,
 } from "./observations.ts";
+export {
+  type PinnedPull,
+  PULL_BUNDLE,
+  PULL_FIELD_NAMES,
+  PULL_UNAVAILABLE_REASONS,
+  type PullCommit,
+  type PullLookup,
+  type PullReply,
+  type PullUnavailableReason,
+} from "./pulls.ts";
+export {
+  REVIEW_SEVERITIES,
+  REVIEW_VERDICTS,
+  type ReviewContent,
+  type ReviewFinding,
+  type ReviewSeverity,
+  readReviewContent,
+  reviewContentOf,
+} from "./reviews.ts";
 export {
   isInputContent,
   SOURCE_BUNDLE,

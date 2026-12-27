@@ -27,6 +27,8 @@ export interface BundleDeskPorts {
   readonly gate: CredentialSendGate;
   readonly clock: Clock;
   readonly read: ReadBundle;
+  // 공개 PR 리뷰의 실행인가(runtime/pull-assign.ts의 pullRunOf). 자체 리뷰와 역할이 같지만 보낼 묶음이 없다.
+  readonly isPullRun: (runId: string) => boolean | null;
   // 기록용. 이름·연결 번호·실행 ID만 싣는다. 던져도 무시한다.
   readonly observe?: (note: BundleNote) => void;
 }
@@ -105,6 +107,8 @@ export function createBundleDesk(ports: BundleDeskPorts): BundleDesk {
       const { connection, executorId, runId } = target;
       const run = runOf(runId);
       if (run?.role !== ROLE || run.snapshotDigest === null || tried.has(runId)) return;
+      // 읽지 못했으면(null) 그대로 간다: PR 리뷰의 snapshotDigest는 변경의 이름이라 보관소에 그 지문의 묶음이 없다.
+      if (ports.isPullRun(runId) === true) return;
       const checked = checkTarget(ports, target, null);
       if ("block" in checked) return note({ kind: "not_written", connection, runId, reason: checked.block });
       const expected = { generation: checked.generation, digest: checked.run.credential.digest };
