@@ -6796,11 +6796,17 @@ export class Ledger {
       if (row === null) throw new LedgerUnavailableError("corrupt", "diagnosis_memos: 부탁한 입력이 없는 줄");
       if (row.cancelled_at !== null || row.source_forgotten !== 0) return true;
       return this.#spansOf(owner, safe(row.seq, "inputs.seq"), spans).some((span) => {
-        const forgotten = seen.get(span) ?? this.#spanSource(span).forgotten;
+        const forgotten = seen.get(span) ?? this.#forgottenWithin(span);
         seen.set(span, forgotten);
         return forgotten;
       });
     };
+  }
+
+  // 그 세션의 범위에 잊은 말이 하나라도 있는가. #spanSource와 달리 #passedOver를 빼지 않는다: 다시 뜬 송신기는 앞 감독이 보낸 말을 몰라, 본체에 들어간
+  // 말도 넣지 않은 것으로 기억될 수 있다. 메모는 원문보다 오래 남으므로 넣지 않은 말을 잊어 닫히는 쪽을 고른다.
+  #forgottenWithin({ from, to }: SessionSpan): boolean {
+    return this.#db.query("SELECT 1 AS x FROM inputs WHERE seq > ? AND seq <= ? AND source_forgotten <> 0 LIMIT 1").get(from, to) !== null;
   }
 
   #memoSource(runId: string, now: number): memos.MemoSource | null {
@@ -6810,6 +6816,7 @@ export class Ledger {
     const input = this.#db.query("SELECT received_at, source_expires_at FROM inputs WHERE request_id = ?").get(owner) as { received_at: number; source_expires_at: number } | null;
     if (input === null) throw new LedgerUnavailableError("corrupt", "runs: 부탁한 입력이 없는 줄");
     const askedAt = safe(input.received_at, "inputs.received_at");
+    if (this.#snapshotHeld()) return { owner, askedAt, bar: "snapshot_held", brief: null, result: null };
     const brief = this.#db.query("SELECT source_ref AS ref, input_digest AS digest FROM tool_requests WHERE run_id = ?").get(runId) as { ref: string; digest: string } | null;
     const result = run.state === "ready_result" || run.state === "cleanup_pending" || run.state === "finalized" ? this.#settledResult(runId) : null;
     const bar = (): memos.MemoBar | null => {
@@ -6821,7 +6828,7 @@ export class Ledger {
     return { owner, askedAt, bar: bar(), brief, result: result === null ? null : { storedRef: result.storedRef, resultDigest: result.resultDigest } };
   }
 
-  // 메모를 만들 때 보는 그 진단의 사실. 진단이 아니거나 부탁한 입력이 없는 실행이면 null이다.
+  // 메모를 만들 때 보는 그 진단의 사실. 진단이 아니거나 부탁한 입력이 없는 실행이면 null이다. 사본의 대조가 끝나지 않았으면 글의 자리를 내지 않는다.
   peekMemoSource(query: { runId: string; now: number }): Read<memos.MemoSource | null> {
     const v = exact(query, ["runId", "now"], "peekMemoSource");
     const runId = str(v.runId, UUID, "runId");

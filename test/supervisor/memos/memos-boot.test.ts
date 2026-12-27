@@ -1,22 +1,32 @@
 // 조립(boot.ts)에 이은 진단 메모. 실제 장부, 실제 파일, 실제 박자로 끈 감독이 앞과 같은지, 켠 감독이 담고 지우는지, 끄거나 지우기로 띄운 감독이 남은
 // 메모를 어떻게 하는지 본다.
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync } from "node:fs";
+import { constants, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import type { Ledger } from "../../../src/ledger/index.ts";
 import { SWEEP_EVERY_MS } from "../../../src/supervisor/runtime/store-sweeps.ts";
 import { openMemoFiles } from "../../../src/supervisor/memos/files.ts";
 import { readMemo } from "../../../src/supervisor/memos/memos.ts";
-import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
+import { createFileResultBackend, nodeFilePort } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { beginSession, must } from "../../ledger/helpers.ts";
 import { WALL, world } from "../runtime/boot-world.ts";
 import { ask, DAY, diagnosis, forget, HOUR, result } from "./memo-world.ts";
 
 type Mode = "on" | "purge" | undefined;
-async function booted(memoKeep: Mode, paths?: { ledgerPath: string; resultDir: string }, wall = WALL, fail: string | null = null) {
+async function booted(memoKeep: Mode, paths?: { ledgerPath: string; resultDir: string }, wall = WALL, fail: string | null = null, tamper: (ledger: Ledger) => void = () => {}) {
   const w = world({ settings: { ...paths, ...(memoKeep === undefined ? {} : { memoKeep }) }, deps: { createResultBackend: createFileResultBackend } });
   w.wall = wall;
-  const { openLedger } = w.deps;
-  w.deps = { ...w.deps, openLedger: (path, options) => openLedger(path, { ...options, faults: { at: (point: string) => { if (point === fail) throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" }); } } }) };
+  const { openLedger, wallNow } = w.deps;
+  let wallReads = 0;
+  w.deps = {
+    ...w.deps,
+    wallNow: () => ((wallReads += 1), wallNow()),
+    openLedger: (path, options) => {
+      const made = openLedger(path, { ...options, faults: { at: (point: string) => { if (point === fail) throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" }); } } });
+      if (made.ok) tamper(made.ledger);
+      return made;
+    },
+  };
   const made = await w.boot();
   if (!made.ok) throw new Error(`기동하지 못했다: ${made.step} ${made.reason}`);
   const beat = () => w.time.advance(w.settings.timing.beatEveryMs);
@@ -40,6 +50,7 @@ async function booted(memoKeep: Mode, paths?: { ledgerPath: string; resultDir: s
       w.time.set(w.time.monoNow() + ms);
       for (let i = 0; i < 12; i += 1) await beat();
     },
+    wallReads: () => wallReads,
     memos: () => (existsSync(join(resultDir, "memos")) ? readdirSync(join(resultDir, "memos")) : null),
     notes: (name: string) => w.events.filter((e) => e.event === name).map((e) => e.fields),
     read: (runId: string) => readMemo({ ledger, files: openMemoFiles(resultDir, createFileResultBackend) }, { runId, now: w.wall }),
@@ -151,4 +162,50 @@ test("담기 전에 끝난 감독의 진단은 다음에 켠 감독이 이어서
   expect([on.notes("memo_keep"), on.memos()]).toEqual([[{ runId: run.runId, outcome: "kept", reason: null }], [run.runId]]);
   expect(on.read(run.runId)).toMatchObject({ status: "ok", askedAt: WALL, expiresAt: WALL + 30 * DAY });
   await on.stop();
+});
+
+test("끈 감독이 남은 메모가 있는지 한 번 읽지 못해도, 없음을 확인한 뒤에는 시계를 읽는 횟수와 기록이 처음부터 없던 감독과 같다", async () => {
+  const seen = [];
+  for (const failures of [0, 1]) {
+    let left = failures;
+    const b = await booted(undefined, undefined, WALL, null, (ledger) => {
+      const count = ledger.peekMemoCount.bind(ledger);
+      ledger.peekMemoCount = () => (left-- > 0 ? { known: false, reason: "io" } : count());
+    });
+    await b.pass();
+    await b.pass();
+    const from = b.wallReads();
+    await b.pass();
+    const reads = b.wallReads() - from;
+    // 벽시계만 6분 더 간다. 남은 차례가 있으면 그 이름으로도 기록이 남는다.
+    b.w.wall += 360_000;
+    await b.pass();
+    seen.push({ reads, sweeps: b.notes("store_sweep").map(({ sweep, reason }) => [sweep, reason]) });
+    await b.stop();
+  }
+  expect(seen[0]!.sweeps).toEqual(["briefs", "results", "orphans", "replies"].map((sweep) => [sweep, "clock_unsettled"]));
+  expect(seen[1]).toEqual(seen[0]!);
+});
+
+test("메모가 볼륨을 채워 쓰기 시험이 실패해도 지우기로 띄우면 메모부터 지우고 뜬다. 다른 모드는 앞과 같이 94이고 메모를 지우지 않는다", async () => {
+  const on = await booted("on");
+  const run = reported(on);
+  await on.beats();
+  await on.stop();
+  const memo = join(on.paths.resultDir, "memos", run.runId);
+  const files = { ...nodeFilePort, open: (path: string, flags: number, mode?: number) => {
+    if ((flags & constants.O_CREAT) !== 0 && existsSync(memo)) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+    return nodeFilePort.open(path, flags, mode);
+  } };
+  for (const memoKeep of [undefined, "on", "purge"] as const) {
+    const w = world({ settings: { ...on.paths, ...(memoKeep === undefined ? {} : { memoKeep }) }, deps: { createResultBackend: (options) => createFileResultBackend({ ...options, files }) } });
+    w.wall = WALL + HOUR / 2;
+    const made = await w.boot();
+    expect([memoKeep, existsSync(memo)]).toEqual([memoKeep, memoKeep !== "purge"]);
+    if (made.ok) {
+      expect(w.events.filter(({ event }) => event === "memo_keep").map(({ fields }) => fields.outcome)).toEqual(["purged"]);
+      expect(await made.running.stop()).toBe(0);
+    } else expect([memoKeep, made.code, made.reason]).toEqual([memoKeep, 94, "result_dir:unwritable"]);
+    expect(made.ok).toBe(memoKeep === "purge");
+  }
 });

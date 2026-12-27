@@ -40,8 +40,8 @@ export interface StoreSweepPorts {
   readonly backend: ResultBackend;
   // 작성 역할의 대상이 있을 때만 있다.
   readonly artifacts?: Pick<ArtifactStore, "sweep" | "runsOf">;
-  // 진단 메모의 정리(memos/memos.ts). 담은 메모가 있을 수 있을 때만 있다.
-  readonly memos?: (now: number) => Swept | "ledger" | "store";
+  // 진단 메모의 정리(memos/memos.ts). finished가 참이면 그 뒤로는 차례에서 뺀다.
+  readonly memos?: { readonly run: (now: number) => Swept | "ledger" | "store"; readonly finished: () => boolean };
   readonly clock: Pick<SharedClock, "read">;
   readonly monoNow: () => number;
   readonly log: (event: "store_sweep", fields: Readonly<Record<string, string | number | null>>) => void;
@@ -97,7 +97,7 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
   const closures = ledgerReplyClosures(ledger);
   const ended = (scope: "input" | "session", now: number) => ledger.peekEndedInputs({ now, scope });
 
-  const sweeps: readonly { readonly name: StoreSweepName; readonly run: (now: number) => Outcome }[] = [
+  const sweeps: { readonly name: StoreSweepName; readonly run: (now: number) => Outcome; readonly finished?: () => boolean }[] = [
     {
       name: "briefs",
       run(now) {
@@ -164,7 +164,7 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
             },
           },
         ]),
-    ...(memos === undefined ? [] : [{ name: "memos" as const, run: memos }]),
+    ...(memos === undefined ? [] : [{ name: "memos" as const, ...memos }]),
   ];
 
   const orphanBefore = (now: number) => Math.max(0, now - ORPHAN_GRACE_MS);
@@ -193,6 +193,16 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
   let dueAt = Number.NEGATIVE_INFINITY;
   return {
     tick() {
+      // 시계를 읽기 전에 뺀다: 공유 시계의 읽기는 하한을 올리므로, 할 일 없는 차례가 남으면 메모를 쓰지 않는 감독의 시계 판정까지 바뀐다. 뺀 자리에는
+      // 다음 바퀴의 첫 정리가 바로 온다.
+      try {
+        if (sweeps[next]!.finished?.() === true) {
+          sweeps.splice(next, 1);
+          next %= sweeps.length;
+        }
+      } catch {
+        // 모르면 남겨 두고 다음에 다시 본다.
+      }
       const sweep = sweeps[next]!;
       let outcome: Outcome;
       try {

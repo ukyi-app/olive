@@ -12,11 +12,13 @@ import { readBrief, readStored, type ReadGate, type ResultBackend, resultBody } 
 import { memoOf } from "./content.ts";
 import type { MemoFiles } from "./files.ts";
 
-// 남기는 메모의 수. 파일 하나의 상한(MEMO_MAX_BYTES)과 곱한 것이 디스크의 상한이다. 넘으면 새것을 담지 않는다: 있던 것을 밀어내면 30일이라는 약속이
-// 깨진다.
+// 남기는 메모의 수. 색인의 줄과 디스크의 파일을 저마다 이 수로 막으므로, 파일 하나의 상한(MEMO_MAX_BYTES)과 곱한 것이 디스크의 상한이다.
+// 넘으면 새것을 담지 않는다: 있던 것을 밀어내면 30일이라는 약속이 깨진다.
 export const MEMO_MAX_COUNT = 1_000;
 // 끝나지 않은 도구 호출 때문에 담기를 미루는 상한. 담기는 동기라 그동안 하면 호출의 시한이 지날 수 있고, 호출이 끝없이 이어져도 담기게 한다.
 export const MEMO_HOLD_MAX_MS = 5 * 60_000;
+// 정리 한 번에 지우는 메모의 수. 하나마다 폴더를 디스크에 내리고 장부에 한 번 쓰는 동기 작업이라, 한꺼번에 만료되면 그동안 박자가 멈춘다.
+export const MEMO_SWEEP_MAX = 50;
 
 export type MemoMode = "off" | "on" | "purge";
 
@@ -82,9 +84,9 @@ export function readMemo({ ledger, files }: { readonly ledger: Index; readonly f
 // ---- 담기 ----
 
 export interface MemoKeepPorts {
-  readonly ledger: Pick<Ledger, "peekMemoSource" | "peekMissingMemos" | "recordMemo">;
+  readonly ledger: Pick<Ledger, "peekMemoSource" | "peekMissingMemos" | "peekMemoCount" | "recordMemo">;
   readonly backend: ResultBackend;
-  readonly files: Pick<MemoFiles, "put">;
+  readonly files: Pick<MemoFiles, "put" | "list">;
   // 하한을 올리지 않는 읽기만 쓴다. 올리면 다음 박자의 시계 판정이 바뀐다.
   readonly clock: Pick<PeekableClock, "peek">;
   // 지금 끝나지 않은 도구 호출이 있는가.
@@ -115,10 +117,22 @@ export function createMemoKeeper(ports: MemoKeepPorts): MemoKeeper {
     }
   };
 
+  // 이 파일을 더 두어도 되는가. 색인만 세면 색인에 적히지 못한 파일이 정리를 기다리는 동안 상한 없이 쌓인다. 같은 실행의 남은 파일은 새로 쓸 자리라 세지
+  // 않는다.
+  function room(runId: string): "ok" | "full" | "ledger_unread" | "store" {
+    const rows = ledger.peekMemoCount();
+    if (!rows.known) return "ledger_unread";
+    const onDisk = files.list();
+    if (onDisk === null) return "store";
+    return rows.value >= max || onDisk.filter((each) => each !== runId).length >= max ? "full" : "ok";
+  }
+
   function keep(runId: string, now: number): void {
     const source = ledger.peekMemoSource({ runId, now });
     if (!source.known) return note(runId, "failed", "ledger_unread");
     if (source.value === null || source.value.bar === "kept") return;
+    // 줄의 끝으로 돌려 대조가 끝날 때까지 기다린다. 그사이 받은 잊기는 그때의 판정에 든다.
+    if (source.value.bar === "snapshot_held") return void waiting.add(runId);
     const { owner, bar, brief, result } = source.value;
     if (bar !== null || result === null) return note(runId, "skipped", bar);
     if (brief === null) return note(runId, "skipped", "no_question");
@@ -132,6 +146,8 @@ export function createMemoKeeper(ports: MemoKeepPorts): MemoKeeper {
     const made = memoOf(released.result, new TextDecoder().decode(question.bytes));
     if ("skip" in made) return note(runId, "skipped", made.skip);
     const bytes = resultBody(made.memo);
+    const free = room(runId);
+    if (free !== "ok") return note(runId, free === "full" ? "skipped" : "failed", free);
     // 파일이 먼저다. 색인에 적히지 못한 파일은 읽히지 않고 정리가 지운다. 여기서 지우지 않는다: 답을 잃은 쓰기가 실제로는 적혔을 수 있다.
     if (!files.put(runId, bytes)) return note(runId, "failed", "store");
     const answer = ledger.recordMemo({ runId, memoDigest: sha256(bytes), size: bytes.length, max, now });
@@ -185,10 +201,13 @@ export interface MemoSweepPorts {
 
 export type MemoSwept = { readonly deleted: readonly string[]; readonly failed: readonly string[]; readonly held: readonly string[] };
 
-// 읽히지 않게 닫고, 파일을 지우고, 줄을 지운다. 어디서 끊겨도 닫힌 줄과 줄 없는 파일은 읽히지 않고, 다음 정리가 이어서 지운다.
+// 읽히지 않게 닫고, 파일을 지우고, 줄을 지운다. 어디서 끊겨도 닫힌 줄과 줄 없는 파일은 읽히지 않고, 다음 정리가 이어서 지운다. 닫기는 트랜잭션
+// 하나라 한 번에 다 하고, 지우기는 MEMO_SWEEP_MAX개까지다.
 // held는 줄은 열려 있는데 파일이 없는 메모다. 줄은 기한이 되면 지워진다.
 export function createMemoSweep({ ledger, files, purge, log }: MemoSweepPorts): (now: number) => MemoSwept | "ledger" | "store" {
   let purged = false;
+  // 지우지 못한 것. 오래전에 실패한 것부터다. 새것 뒤에 다시 해 본다: 앞에 두면 지울 수 없는 것이 한 번의 몫을 다 써 나머지가 영영 남는다.
+  const stuck = new Set<string>();
   return (now) => {
     const index = ledger.peekMemos({ now });
     if (!index.known) return "ledger";
@@ -199,10 +218,16 @@ export function createMemoSweep({ ledger, files, purge, log }: MemoSweepPorts): 
     if (found === null) return "store";
     const deleted: string[] = [];
     const failed: string[] = [];
-    for (const runId of due) (files.remove(runId) && ledger.eraseMemo({ runId }).ok ? deleted : failed).push(runId);
     const known = new Set(entries.map(({ runId }) => runId));
-    for (const runId of found) if (!known.has(runId)) (files.remove(runId) ? deleted : failed).push(runId);
-    if (purge && !purged && failed.length === 0) {
+    const doomed = new Set([...due, ...found.filter((runId) => !known.has(runId))]);
+    for (const runId of stuck) if (!doomed.has(runId)) stuck.delete(runId);
+    for (const runId of [...[...doomed].filter((each) => !stuck.has(each)), ...stuck].slice(0, MEMO_SWEEP_MAX)) {
+      const gone = files.remove(runId) && (!known.has(runId) || ledger.eraseMemo({ runId }).ok);
+      stuck.delete(runId);
+      if (!gone) stuck.add(runId);
+      (gone ? deleted : failed).push(runId);
+    }
+    if (purge && !purged && deleted.length === doomed.size) {
       purged = true;
       log("memo_keep", { runId: null, outcome: "purged", reason: null });
     }
@@ -216,19 +241,33 @@ export function createMemoSweep({ ledger, files, purge, log }: MemoSweepPorts): 
 export interface Memos {
   // 켰을 때만 있다.
   readonly keeper: MemoKeeper | null;
-  // 켰거나, 지우기 모드거나, 끈 채로도 남은 메모가 있을 때 있다. 끈 감독은 새로 담지 않으므로 뜰 때 없던 것은 그 뒤에도 없다.
-  readonly sweep: ReturnType<typeof createMemoSweep> | null;
+  readonly sweep: {
+    readonly run: ReturnType<typeof createMemoSweep>;
+    // 참이면 더 부르지 않아도 된다: 끈 감독이고 색인의 줄과 파일이 하나도 없음을 확인했다. 끈 감독은 새로 담지 않으므로 그 뒤에도 없다. 모르면 거짓이다.
+    readonly finished: () => boolean;
+  };
+  // 지우기 모드면 시계의 확인을 기다리지 않고 한 번의 몫을 지운다: 모두 지우는 데에는 때가 근거가 아니다. 하나라도 지웠으면 참이다.
+  makeRoom(): boolean;
 }
 
-export function createMemos(ports: Omit<MemoKeepPorts, "ledger" | "files"> & { readonly ledger: MemoKeepPorts["ledger"] & MemoSweepPorts["ledger"] & Pick<Ledger, "peekMemoCount">; readonly files: MemoFiles; readonly mode: MemoMode }): Memos {
-  const { ledger, files, mode, log } = ports;
-  const left = () => {
-    const rows = ledger.peekMemoCount();
-    // 모르면 있는 것으로 본다.
-    return !rows.known || rows.value > 0 || files.list()?.length !== 0;
-  };
+export function createMemos(ports: Omit<MemoKeepPorts, "ledger" | "files"> & { readonly ledger: MemoKeepPorts["ledger"] & MemoSweepPorts["ledger"]; readonly files: MemoFiles; readonly mode: MemoMode }): Memos {
+  const { ledger, files, mode, clock, log } = ports;
+  const run = createMemoSweep({ ledger, files, purge: mode === "purge", log });
   return {
     keeper: mode === "on" ? createMemoKeeper(ports) : null,
-    sweep: mode !== "off" || left() ? createMemoSweep({ ledger, files, purge: mode === "purge", log }) : null,
+    sweep: {
+      run,
+      finished() {
+        if (mode !== "off") return false;
+        const rows = ledger.peekMemoCount();
+        return rows.known && rows.value === 0 && files.list()?.length === 0;
+      },
+    },
+    makeRoom() {
+      const now = mode === "purge" ? clock.peek() : null;
+      if (now?.state !== "ok") return false;
+      const swept = run(now.at);
+      return typeof swept === "object" && swept.deleted.length > 0;
+    },
   };
 }

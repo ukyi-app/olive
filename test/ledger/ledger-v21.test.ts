@@ -190,6 +190,7 @@ test("앞 감독이 만든 장부의 사본을 새 감독이 열면 올라가고
   expect(opened).toMatchObject({ ok: true, migrated: { from: VERSION - 1, to: loadMigrations().length } });
   const restored = (opened as { ledger: Ledger }).ledger;
   expect(restored.peekMissingMemos({ now: NOW })).toEqual({ known: true, value: [runId] });
+  expect(restored.peekMemoSource({ runId, now: NOW })).toMatchObject({ known: true, value: { bar: "snapshot_held", brief: null, result: null } });
   expect(restored.recordMemo({ runId, memoDigest: digest("memo"), size: 1, max: 1, now: NOW })).toEqual({ ok: false, reason: "snapshot_hold" });
   expect(restored.peekMemos({ now: NOW })).toEqual({ known: true, value: { entries: [], held: true } });
   restored.close();

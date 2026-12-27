@@ -10,8 +10,9 @@ export const MEMO_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const MEMO_MAX_BYTES = 16_384;
 
 // 메모를 담지 않는 까닭. kept: 이미 담았다. not_settled: 결과가 확정되지 않았거나 실패로 닫혔다. withdrawn: 부탁을 취소했거나, 그 말이나 같은
-// 세션의 말을 잊었다. expired: 부탁한 말의 기한이 지나 원래 결과도 더 읽을 수 없다.
-export type MemoBar = "kept" | "not_settled" | "withdrawn" | "expired";
+// 세션의 말을 잊었다. expired: 부탁한 말의 기한이 지나 원래 결과도 더 읽을 수 없다. snapshot_held: 사본에서 뜬 장부의 대조가 끝나지 않아 그 뒤의
+// 잊기를 모른다. 대조가 끝나면 다시 물을 수 있다.
+export type MemoBar = "kept" | "not_settled" | "withdrawn" | "expired" | "snapshot_held";
 
 // 메모를 만들 때 보는 그 진단의 사실.
 export interface MemoSource {

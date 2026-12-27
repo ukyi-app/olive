@@ -1,6 +1,7 @@
 // 진단 메모의 담기, 읽기, 지우기. 실제 장부와 실제 파일을 쓰고 시계만 당긴다. 조립에 이은 것은 memos-boot.test.ts가 본다.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Result } from "../../../src/contract/v1/index.ts";
 import { failureItem } from "../../../src/diagnosis/failure.ts";
 import { LIMITS } from "../../../src/diagnosis/limits.ts";
@@ -8,7 +9,7 @@ import { buildResult } from "../../../src/diagnosis/memo.ts";
 import type { QueryRecord } from "../../../src/diagnosis/shared.ts";
 import { memoOf, QUOTED_SUMMARY } from "../../../src/supervisor/memos/content.ts";
 import { MEMO_DIR, openMemoFiles } from "../../../src/supervisor/memos/files.ts";
-import { createMemoKeeper, createMemoSweep, listMemos, MEMO_HOLD_MAX_MS, type MemoNote, readMemo } from "../../../src/supervisor/memos/memos.ts";
+import { createMemoKeeper, createMemoSweep, listMemos, MEMO_HOLD_MAX_MS, MEMO_SWEEP_MAX, type MemoNote, readMemo } from "../../../src/supervisor/memos/memos.ts";
 import { WITHHELD_SUMMARY } from "../../../src/supervisor/scheduler/result-release.ts";
 import { createFileResultBackend, nodeFilePort } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { deleteStored, sweepResults } from "../../../src/supervisor/scheduler/result-store.ts";
@@ -230,7 +231,7 @@ test("파일을 쓴 뒤 색인에 적기 전에 잊은 것도 마지막 문이 �
   const w = world();
   const run = w.done();
   const put = w.files.put.bind(w.files);
-  const files = { put: (runId: string, bytes: Uint8Array) => (forget(w.ledger, w.first.sourceRef), put(runId, bytes)) };
+  const files = { list: w.files.list, put: (runId: string, bytes: Uint8Array) => (forget(w.ledger, w.first.sourceRef), put(runId, bytes)) };
   const notes: MemoNote[] = [];
   const keeper = createMemoKeeper({ ledger: w.ledger, backend: w.backend, files, clock: { peek: () => ({ state: "ok", at: NOW }) }, callsOpen: () => false, log: (_, note) => void notes.push(note) });
   for (let i = 0; i < 3; i += 1) keeper.tick();
@@ -311,9 +312,82 @@ test("지우는 도중에 죽어도 읽히지 않고, 다시 뜬 뒤의 정리�
 test("수의 상한에 닿으면 새것을 담지 않고 있던 것은 그대로이며, 기록 한 줄이 남는다", () => {
   const w = world(1);
   const [first, second] = [w.done(), w.done()];
+  const wrote: string[] = [];
+  const put = w.files.put;
+  w.files.put = (runId, bytes) => (wrote.push(runId), put(runId, bytes));
   expect(w.settle()).toEqual(["kept", "skipped:full"]);
-  expect(w.sweep()).toEqual({ deleted: [second.runId], failed: [], held: [] });
+  // 넘친 것은 파일부터 쓰지 않는다. 썼다가 지우면 꽉 찬 볼륨의 마지막 자리를 그동안 차지한다.
+  expect(wrote).toEqual([first.runId]);
+  expect(w.sweep()).toEqual({ deleted: [], failed: [], held: [] });
   expect([w.onDisk(), w.rows()]).toEqual([[first.runId], [[first.runId, true]]]);
+  expect(w.settle(second.runId)).toEqual(["skipped:full"]);
+});
+
+test("색인에 적지 못하는 일이 되풀이되고 다시 떠도 디스크의 파일은 상한을 넘지 않는다", () => {
+  const w = world(2);
+  const runs = [w.done(), w.done(), w.done()].map(({ runId }) => runId);
+  for (let i = 0; i < 2; i += 1) {
+    w.fault.ledger = "memo_record:before_commit";
+    expect(w.settle()).toEqual(["failed:ledger_unwritable", "failed:ledger_unwritable", "skipped:full"]);
+    expect([w.onDisk(), w.rows()]).toEqual([runs.slice(0, 2).sort(), []]);
+    w.restart();
+  }
+  // 남은 파일은 그 실행의 자리라 상한에 닿아도 다시 담긴다.
+  expect(w.settle()).toEqual(["kept", "kept", "skipped:full"]);
+});
+
+test("담긴 수를 색인이나 폴더에서 읽지 못하면 쓰지 않는다", () => {
+  const w = world();
+  const kept = w.done();
+  expect(w.settle(kept.runId)).toEqual(["kept"]);
+  const late = w.done();
+  w.fault.file = "readdir";
+  expect(w.settle(late.runId)).toEqual(["failed:store"]);
+  w.fault.file = "";
+  w.ledger.peekMemoCount = () => ({ known: false, reason: "io" });
+  expect(w.settle(late.runId)).toEqual(["failed:ledger_unread"]);
+  expect(w.onDisk()).toEqual([kept.runId]);
+});
+
+test("사본에서 뜬 장부는 대조가 끝날 때까지 파일을 쓰지 않고 기다렸다가, 그사이 잊은 것을 빼고 담는다", () => {
+  for (const forgotten of [false, true]) {
+    const w = world();
+    const run = w.done();
+    const copy = join(tempDir(), "copy.db");
+    must(w.ledger.createSnapshot({ path: copy, maxBytes: 64 * 1024 * 1024 }));
+    const ledger = open(copy, { mode: "reopen" });
+    const notes: MemoNote[] = [];
+    const keeper = createMemoKeeper({ ledger, backend: w.backend, files: w.files, clock: { peek: () => ({ state: "ok", at: NOW }) }, callsOpen: () => false, log: (_, note) => void notes.push(note) });
+    for (let i = 0; i < 5; i += 1) keeper.tick();
+    expect([notes, w.onDisk()]).toEqual([[], null]);
+    const origin = ledger.snapshotOrigin();
+    if (!origin.known || origin.value === null) throw new Error("사본의 기록");
+    if (forgotten) forget(ledger, w.first.sourceRef);
+    must(ledger.confirmSnapshotReconciled({ snapshotId: origin.value.snapshotId, now: NOW }));
+    for (let i = 0; i < 5; i += 1) keeper.tick();
+    expect([notes, w.onDisk()]).toEqual(forgotten ? [[{ runId: run.runId, outcome: "skipped", reason: "withdrawn" }], null] : [[{ runId: run.runId, outcome: "kept", reason: null }], [run.runId]]);
+    ledger.close();
+  }
+});
+
+test("정리 한 번에 지우는 수는 정해져 있고, 지울 수 없는 것이 그 몫을 다 써도 나머지는 다음 정리에 지워진다", () => {
+  const w = world();
+  const name = (head: string, at: number) => `${head.repeat(8)}-0000-4000-8000-${String(at).padStart(12, "0")}`;
+  const strays = Array.from({ length: MEMO_SWEEP_MAX + 3 }, (_, at) => name("f", at));
+  // 폴더는 이 모듈이 만든 것이 아니라 지우지 않는다. 이름의 차례로는 맨 앞이다.
+  const stuck = Array.from({ length: MEMO_SWEEP_MAX }, (_, at) => name("0", at));
+  mkdirSync(`${w.dir}/${MEMO_DIR}`);
+  for (const each of strays) writeFileSync(memoPath(w.dir, each), "글");
+  for (const each of stuck) mkdirSync(memoPath(w.dir, each));
+  const sweep = createMemoSweep({ ledger: w.ledger, files: w.files, purge: true, log: (_, note) => void w.notes.push(note) });
+  expect(sweep(NOW)).toEqual({ deleted: [], failed: stuck, held: [] });
+  expect(sweep(NOW)).toEqual({ deleted: strays.slice(0, MEMO_SWEEP_MAX), failed: [], held: [] });
+  expect(sweep(NOW)).toMatchObject({ deleted: strays.slice(MEMO_SWEEP_MAX), failed: stuck.slice(0, MEMO_SWEEP_MAX - 3) });
+  // 남은 것이 있는 동안 다 지웠다고 알리지 않는다.
+  expect(w.notes).toEqual([]);
+  for (const each of stuck) rmdirSync(memoPath(w.dir, each));
+  expect(sweep(NOW)).toEqual({ deleted: [], failed: [], held: [] });
+  expect(w.notes).toEqual([{ runId: null, outcome: "purged", reason: null }]);
 });
 
 test("도구 호출이 열려 있으면 상한까지 미루고, 다른 역할이나 결과 없는 실행은 메모가 없다", () => {

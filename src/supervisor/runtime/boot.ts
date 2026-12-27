@@ -732,8 +732,13 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     closeLedger();
     return fail("ledger", SUPERVISOR_EXIT.ledger, `result_dir:${backend.reason}`);
   }
+  const memos = createMemos({ ledger, backend: backend.backend, files: openMemoFiles(settings.resultDir, deps.createResultBackend), mode: settings.memoKeep ?? "off", clock: shared, callsOpen: (now) => toolCalls?.unfinished(now) ?? false, log });
   // 함정: 장부의 잠금을 쥔 뒤에만 시험한다. 시험 기록의 자리는 하나라, 같은 폴더를 쓰는 앞 감독이 아직 살아 있으면 서로의 기록을 지운다.
-  if (!probeStore(backend.backend)) {
+  // 지우기 모드면 쓰지 못할 때 메모부터 지우고 다시 시험한다: 메모가 볼륨을 채웠으면 그것을 지울 감독이 여기서 끝나 버린다.
+  // 이때 장부에 적는 메모의 닫은 때는 아래의 정리가 읽는 마지막 시각(peekLastSeenAt)에 들지 않는다.
+  let writable = probeStore(backend.backend);
+  while (!writable && memos.makeRoom()) writable = probeStore(backend.backend);
+  if (!writable) {
     closeLedger();
     return fail("ledger", SUPERVISOR_EXIT.ledger, "result_dir:unwritable");
   }
@@ -751,8 +756,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     artifacts = made.store;
   }
   // 정리를 부르는 곳은 주기(loop)다. 여기서 만드는 까닭은 장부에 아직 아무것도 적지 않은 때의 마지막 시각을 읽어야 하기 때문이다.
-  const memos = createMemos({ ledger, backend: backend.backend, files: openMemoFiles(settings.resultDir, deps.createResultBackend), mode: settings.memoKeep ?? "off", clock: shared, callsOpen: (now) => toolCalls?.unfinished(now) ?? false, log });
-  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }), ...(memos.sweep === null ? {} : { memos: memos.sweep }), clock: shared, monoNow: deps.monoNow, log });
+  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }), memos: memos.sweep, clock: shared, monoNow: deps.monoNow, log });
   const accountRecorder: AccountRecorder | null = settings.accountRecord === true ? createAccountRecorder({ ledger, backend: backend.backend, clock: shared, callsOpen: (now) => toolCalls?.unfinished(now) ?? false, log }) : null;
   // 서버는 아래에서 시작한다. 복원 포트 둘(이웃, 점유)은 2단계에서만 서버를 읽고, 2단계는 서버가 선 뒤의 주기에서만 부른다.
   let server: ConnectionServer | null = null;
@@ -942,7 +946,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   };
 
   const noteSettledResults = (report: BeatReport): void => {
-    if (report.kind !== "ran" || report.resultCheck.kind !== "returned" || report.resultCheck.result.kind !== "ran") return;
+    if ((accountRecorder === null && memos.keeper === null) || report.kind !== "ran" || report.resultCheck.kind !== "returned" || report.resultCheck.result.kind !== "ran") return;
     for (const run of report.resultCheck.result.runs) if (run.outcome === "judged") {
       accountRecorder?.resultSettled(run.runId);
       memos.keeper?.resultSettled(run.runId);
