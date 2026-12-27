@@ -1,6 +1,6 @@
 # 격리 읽기 역할 프로그램
 
-공개 PR 하나의 글을 모아 도구가 없는 모델에 한 번 보이고, 검사기를 지난 결과만 낸다. 작업자 실행기의 대리가 역할 프로필대로 띄운다. 감독의 배정은 `src/supervisor/runtime/reader-assign.md` 에 있고 기본은 꺼짐이다. 글을 모으는 규칙과 묶음, 모델의 답의 모양은 [reader.md](reader.md)에 있다.
+공개 PR이나 이슈 하나의 글을 모아 도구가 없는 모델에 한 번 보이고, 검사기를 지난 결과만 낸다. 작업자 실행기의 대리가 역할 프로필대로 띄운다. 감독의 배정은 `src/supervisor/runtime/reader-assign.md` 에 있고 기본은 꺼짐이다. 글을 모으는 규칙과 묶음, 모델의 답의 모양은 [reader.md](reader.md)에 있다.
 
 **부탁이 틀렸거나, 글을 모으지 못했거나, 답을 버렸어도 종료 코드는 0이다.** 까닭은 결과에 있다. 0이 아닌 끝은 설정이 틀렸을 때(130), 뜻밖의 오류(132), 끝내라는 신호를 받았을 때(143)뿐이고 결과가 없다. 표준 오류에는 까닭만 있고 값은 없다.
 
@@ -12,6 +12,7 @@
 {"format":"olive-reader-request/v2","question":"summary","target":{"kind":"pull_request","repository":"homelab-smoke","number":7}}
 ```
 
+- **`target.kind` 는 `pull_request` 와 `issue` 둘이다.** 나머지 칸의 꼴은 같다. **함정: 이슈를 모르는 앞 판의 역할 이미지는 `issue` 를 `shape` 로 거절한다.** 부탁하는 쪽보다 역할 이미지를 먼저 올린다.
 - **`question` 은 `summary`(무엇을 말하는지)와 `problems`(문제와 위험) 둘이다.** 글이나 주소를 받는 칸은 없고, 더하지 않는다: 글이 있으면 관리자의 말과 남의 말이 섞이고, 주소가 있으면 남의 글이 고른 곳을 읽게 된다.
 - **`repository` 는 표(`targets.ts` 의 `READ_TARGETS`)의 이름이다.** 전체 이름과 숫자 ID는 표에서 채운다. 이 표는 고칠 수 있는 저장소의 표(`src/author/request.ts` 의 `TARGETS`)와 따로다.
 - **부탁은 `requestBytes` 로 만든다.** 이 프로그램이 읽지 못할 부탁이면 `null` 이 나온다.
@@ -23,11 +24,11 @@
 | 단계(`stage:`) | 하는 일 | 까닭 |
 |---|---|---|
 | `request` | 부탁의 꼴을 본다 | `question_unknown`, `repository_unknown`(표 밖의 저장소), reader.md의 공통 까닭(`too_large`, `not_json`, `duplicate_key`, `unknown_field`, `shape`) |
-| `collect` | 프록시를 거쳐 `api.github.com` 에서 PR의 글을 모은다 | reader.md "원문 모으기"의 거절 이름 그대로. 신호를 받았으면 `cancelled` |
+| `collect` | 프록시를 거쳐 `api.github.com` 에서 PR이나 이슈의 글을 모은다 | reader.md "원문 모으기"의 거절 이름 그대로. 신호를 받았으면 `cancelled` |
 | `reader` | Claude Code를 한 번 돌린다 | 아래 표. `not_read` 는 작업자가 읽지 못했다고 답한 것이다(글과 항목은 싣는다) |
 | `result` | 마지막 답을 검사기에 넣고 결과를 만든다 | reader.md의 결과의 까닭, `summary_too_long`(표시까지 붙인 글이 2,000자를 넘는다), `credential_in_output` |
 
-**`collect` 의 `code:` 는 HTTP 상태나 오류의 이름이고, 없을 수 있다.** `rate_limited` 에서 다시 열리는 때를 GitHub가 알려 주면 `retry_at:`(unix 초)이 붙는다. 없으면 1분 넘게 기다린다. GitHub가 준 글은 싣지 않는다.
+**`collect` 의 `code:` 는 HTTP 상태나 오류의 이름이고, 없을 수 있다.** 이슈로 부탁한 번호가 PR이면 `target_invalid` 와 `pull_request` 다. `rate_limited` 에서 다시 열리는 때를 GitHub가 알려 주면 `retry_at:`(unix 초)이 붙는다. 없으면 1분 넘게 기다린다. GitHub가 준 글은 싣지 않는다.
 
 **버린 답은 고치거나 다시 묻지 않는다.** 결과에는 까닭의 이름만 남고 답의 글은 남지 않는다.
 
@@ -96,15 +97,15 @@
 | 항목 | 값 |
 |---|---|
 | `batch:` | 묶음의 `id` |
-| `head:` | 읽은 PR의 머리 커밋 |
+| `head:` | 읽은 PR의 머리 커밋. 이슈면 `none` 이다 |
 | `status:`, `kind:`, `counts:` | 모델의 답의 닫힌 이름과 수 |
 | `sources:` | 원문마다 `참조 종류 쓴사람` 을 `; ` 로 잇는다. 쓴 사람은 reader.md의 네 구분이다 |
 | `omitted:` | 싣지 못한 것. `부분 까닭 수` 를 `; ` 로 잇고, 없으면 `none` 이다. 이름은 reader.md의 `omitted` 와 같다 |
 | `claims:` | `종류 참조 첫줄-끝줄` 을 `; ` 로 잇는다. 없으면 항목도 없다 |
 
-**`omitted:` 의 `no_diff` 는 바뀐 파일이 있는데 diff를 하나도 읽지 못했다는 뜻이다.** 그때의 답은 변경의 내용이 아니라 설명과 댓글만 보고 쓴 것이다. 댓글이 15개면 그렇게 된다. 수 뒤의 `+` 는 GitHub가 수를 알려 주지 않은 것이 더 있을 수 있다는 뜻이다(`0+` 도 있다).
+**`omitted:` 의 `no_diff` 는 바뀐 파일이 있는데 diff를 하나도 읽지 못했다는 뜻이다.** 그때의 답은 변경의 내용이 아니라 설명과 댓글만 보고 쓴 것이다. 댓글이 15개면 그렇게 된다. **이슈에는 `no_diff` 를 적지 않는다**: 바뀐 파일이 없는 글이라 "변경을 보지 못했다"는 틀린 말이 된다. 수 뒤의 `+` 는 GitHub가 수를 알려 주지 않은 것이 더 있을 수 있다는 뜻이다(`0+` 도 있다).
 
-**모델은 무엇이 빠졌는지 모른다.** `status: read` 는 보여 준 것을 다 읽었다는 말이므로, PR을 다 읽었는지는 `omitted:` 로 본다.
+**모델은 무엇이 빠졌는지 모른다.** `status: read` 는 보여 준 것을 다 읽었다는 말이므로, PR이나 이슈를 다 읽었는지는 `omitted:` 로 본다.
 
 ## 띄우기
 
