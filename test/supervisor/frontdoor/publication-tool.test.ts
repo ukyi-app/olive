@@ -67,6 +67,7 @@ function reviewOf(made: Made, over: Partial<Receipt> = {}, outcome: Result["outc
   const ending: ReviewEnding = { outcome, stage: "review", reason: receipt.verdict === "pass" ? null : receipt.verdict, reviewed: { receipt, bytes: new Uint8Array(Buffer.from(canonicalJson(receipt))), findings: [], paths: ["README.md"] } };
   return released(reviewResult(ending));
 }
+const recounted = (review: Result, line: string): Result => ({ ...review, items: review.items.map((item) => (item.text.startsWith("findings: ") ? { ...item, text: line } : item)) });
 const requestOf = (over: object = {}) => readRequest(new TextEncoder().encode(requestText({ repository: "ukyi-app/homelab-smoke", base_commit: COMMIT, base_tree: BASE_TREE, request: "인사말을 고친다", ...over })!));
 
 const PENDING: JobStatus = { state: "pending" };
@@ -190,6 +191,8 @@ test("하나라도 어긋나면 까닭을 답하고 장부 쓰기와 송신이 0
     ["지적이 0개인 cannot_review", (w) => w.change({ review: reviewOf(GOOD, { verdict: "cannot_review" }, "failed") }), refused("cannot_review")],
     ["고칠 것이 있다는 리뷰", (w) => w.change({ review: reviewOf(GOOD, { verdict: "changes_requested", findings: 1 }) }), refused("changes_requested")],
     ["통과라면서 끝내지 못한 리뷰", (w) => w.change({ review: reviewOf(GOOD, {}, "failed") }), refused("review_rejected", "outcome")],
+    // 두 영수증의 지문은 맞고 결과에 적힌 지적의 수만 영수증(0개)과 다르다.
+    ["지적의 수가 영수증과 다른 통과", (w) => w.change({ review: recounted(reviewOf(GOOD), "findings: 1 (P0 0, P1 1, P2 0, P3 0)") }), refused("review_rejected", "counts_mismatch")],
     ["다른 판의 리뷰어", (w) => w.change({ review: reviewOf(GOOD, { tool_version: "0.180.1" }) }), refused("reviewer_not_accepted")],
     ["다른 모델의 리뷰어", (w) => w.change({ review: reviewOf(GOOD, { model: "gpt-6.3-mini" }) }), refused("reviewer_not_accepted")],
     ["상한 초과", (w) => useBundle(w, bundleOf({ text: "a".repeat(1024 * 1024) })), refused("too_large")],

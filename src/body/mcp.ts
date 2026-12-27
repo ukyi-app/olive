@@ -46,7 +46,7 @@ import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
 import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, PUBLISH_TOOLS, TOOLS, type ToolError, type ToolName, type ToolReply } from "../session/tool-wire.ts";
 import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, opens, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
-import type { BodyChanges } from "./config.ts";
+import { type BodyChanges, REVIEW } from "./config.ts";
 import { callTool } from "./socket.ts";
 
 export const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -73,6 +73,7 @@ export const TURN_START = "turn_start";
 export const TURN_END = "turn_end";
 export const MODEL_CALL_META = "claudecode/toolUseId";
 const REPLY_TOOL = "request_reply" satisfies ToolName;
+const START_TOOL = "start_worker" satisfies ToolName;
 export const NUDGE = "방금 쓴 글은 사람에게 보이지 않는다. 그 답을 request_reply 도구로 보내라.";
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -82,6 +83,8 @@ const toolError = (code: ToolError) => ({ content: [{ type: "text", text: JSON.s
 
 export function createMcpServer(deps: McpDeps) {
   const tools: readonly { readonly name: string }[] = deps.changes === undefined ? TOOLS : { author: AUTHOR_TOOLS, publish: PUBLISH_TOOLS }[deps.changes];
+  // 자체 리뷰의 부탁은 게시 도구와 함께 켠다. start_worker는 모든 목록에 있어 이름만 보면 끈 본체의 부탁도 감독까지 간다.
+  const reviewOff = (name: string, args: unknown) => deps.changes !== "publish" && name === START_TOOL && isRecord(args) && args.role === REVIEW.role;
   const answer = (id: Id | null, result: unknown) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, result }));
   const error = (id: Id | null, code: number, message: string) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }));
 
@@ -197,7 +200,7 @@ export function createMcpServer(deps: McpDeps) {
     if ((name === TURN_START || name === TURN_END) && isRecord(args) && !(isRecord(params._meta) && MODEL_CALL_META in params._meta)) {
       return name === TURN_START ? turnStart(id, args) : turnEnd(id, args);
     }
-    if (typeof name !== "string" || !tools.some((tool) => tool.name === name)) {
+    if (typeof name !== "string" || !tools.some((tool) => tool.name === name) || reviewOff(name, args)) {
       deps.log("모르는 도구 호출을 거절했다");
       return error(id, RPC.params, "unknown tool");
     }

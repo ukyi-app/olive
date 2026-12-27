@@ -32,7 +32,7 @@ async function answerFor(reply: ToolReply, name = "request_reply"): Promise<McpR
 }
 const supervisorSaid = (text: string) => answerFor({ kind: "result", value: new TextEncoder().encode(text) });
 
-test("도구 목록은 본체 init이 켠 고치는 일을 따르고, 목록에 없는 게시 도구를 부르면 제어에 넘기지 않고 모르는 도구로 거절한다. 그 인자를 읽지 못하면 꺼진 목록이다", async () => {
+test("도구 목록은 본체 init이 켠 고치는 일을 따르고, 목록에 없는 게시 도구와 publish가 아닌 본체의 자체 리뷰 부탁은 제어에 넘기지 않고 모르는 도구로 거절한다. 그 인자를 읽지 못하면 꺼진 목록이다", async () => {
   for (const [changes, expected, publishes] of [["publish", PUBLISH_TOOLS, true], ["author", AUTHOR_TOOLS, false], [undefined, TOOLS, false]] as const) {
     const lines: string[] = [];
     const called: string[] = [];
@@ -42,6 +42,15 @@ test("도구 목록은 본체 init이 켠 고치는 일을 따르고, 목록에 
     await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "request_publication", arguments: {} } }));
     expect(called).toEqual(publishes ? ["request_publication"] : []);
     if (!publishes) expect(JSON.parse(lines[1]!)).toEqual({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "unknown tool" } });
+    const start = (n: number, role: string) => server.handle(JSON.stringify({ jsonrpc: "2.0", id: n, method: "tools/call", params: { name: "start_worker", arguments: { role, ref: RUN } } }));
+    called.length = 0;
+    await start(3, "pr_review");
+    expect([changes, called]).toEqual([changes, publishes ? ["start_worker"] : []]);
+    if (!publishes) expect(JSON.parse(lines[2]!)).toEqual({ jsonrpc: "2.0", id: 3, error: { code: -32602, message: "unknown tool" } });
+    // 다른 역할의 부탁은 어느 본체든 그대로 넘긴다.
+    called.length = 0;
+    for (const [at, role] of ["diagnosis", "code_author"].entries()) await start(4 + at, role);
+    expect([changes, called]).toEqual([changes, ["start_worker", "start_worker"]]);
   }
   const dir = mkdtempSync(join(tmpdir(), "olive-cmdline-"));
   try {

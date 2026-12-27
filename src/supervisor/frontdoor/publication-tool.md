@@ -11,12 +11,12 @@
 3. 보관한 묶음의 바이트에서 다시 센 지문을 검증 영수증이 가리키고, 그 끝이 `passed`다.
 4. 묶음의 기준 커밋과 트리가 배정 때의 것과 같다.
 5. 보호 경로를 하나도 건드리지 않는다.
-6. 리뷰 영수증이 같은 묶음을 가리키고, 판정이 `pass`이고, 이 감독이 아는 리뷰어가 냈다.
+6. 리뷰 영수증이 같은 묶음을 가리키고, 판정이 `pass`이고, 결과에 적힌 지적의 수가 영수증과 같고, 이 감독이 아는 리뷰어가 냈다.
 7. PR 제목, 본문, 새 파일 이름이 비밀 검사(`src/secret-scan/scan.ts`)를, 제목, 본문, 바뀐 파일 이름 전부가 공개 검사(`public-check.ts`)를 지난다.
 
 1은 판정을 마친 뒤, 장부에 적은 뒤, 봉투를 봉하기 직전에 다시 본다. 장부에 적는 동안 만료되면 게시 줄은 남고 현관에는 가지 않는다.
 
-3과 4는 본체에 `changed`라고 답하는 판정(`src/supervisor/scheduler/author-result.ts`)을 그대로 부른다.
+3과 4는 본체에 `changed`라고 답하는 판정(`src/supervisor/scheduler/author-result.ts`)을 그대로 부른다. 6의 지적의 수는 본체에 리뷰의 판정을 주는 쪽(`src/supervisor/scheduler/review-result.ts`)과 같은 함수(`src/reviewer/result.ts`의 `severitiesIn`)로 견준다.
 
 ## 후보의 바이트
 
@@ -83,12 +83,14 @@
 | `other_base` | 기준이 배정 때와 다르다 |
 | `verification_rejected` | 검증 영수증이 없거나 이 묶음의 통과가 아니다(`author-result.ts`의 까닭) |
 | `review_missing` | 리뷰가 없다. 실행은 있는데 영수증이 없으면 `receipt`, 다른 역할의 결과면 `role` |
-| `review_rejected` | 영수증이 이 묶음의 것이 아니거나 옛 규칙의 것이다(`src/reviewer/review.ts`의 까닭), 통과인데 실행이 끝나지 않았다(`outcome`) |
+| `review_rejected` | 영수증이 이 묶음의 것이 아니거나 옛 규칙의 것이다(`src/reviewer/review.ts`의 까닭), 통과인데 실행이 끝나지 않았다(`outcome`), 결과에 적힌 지적의 수가 없거나 영수증의 수와 다르다(`counts_mismatch`) |
 | `cannot_review`, `changes_requested` | 리뷰의 판정. 지적이 0개여도 `pass`가 아니면 통과가 아니다 |
 | `reviewer_not_accepted` | 영수증의 도구, 판, 모델이 아는 리뷰어가 아니다 |
 | `secret_in_text`, `not_public` | 공개될 글에 비밀로 보이는 값이나 봇이 막을 꼴이 있다(`title`, `body`, `path`) |
 | `front_door_refused` | 현관이 올리지 않기로 확정했다 |
 | `generation_changed` | 후보를 낸 뒤 정지나 재시작이 있었고 현관은 그 후보를 모른다 |
+
+**같은 `ref`의 앞 부름이 오류나 `unknown`이었으면 올라가지 않았다는 확정은 `front_door_refused` 하나다.** 다른 거절은 이번 부름만 거절한 것이다. 앞 부름이 낸 후보는 이미 적혔거나 나갔을 수 있어, 본체의 지시(`src/body/config.ts`의 `PUBLISH_INSTRUCTION`)는 이때 올리지 못했다고 하지 않고 확인하지 못했다고 말하게 한다. 인자를 받지 못한 것처럼 처리기에 닿기 전의 거절(`src/supervisor/dispatch/tool-calls.md`)도 같다.
 
 거절에는 묶음에서 온 글(제목, 경로, 지문)을 싣지 않는다.
 
@@ -112,7 +114,7 @@
 | 자리 | 켜는 것 | 꺼져 있으면 |
 |---|---|---|
 | 감독(`src/supervisor/runtime/boot.ts`) | `OLIVE_AUTHOR_*`, `OLIVE_REVIEW_*`, 활성 진단·작성·리뷰 실행기 | 처리기가 없어 `unknown_tool` |
-| 본체(`src/body/config.ts`의 `BODY_CHANGES`) | 다섯째 인자 `publish`(`author`의 일을 포함한다) | 도구 목록에 이름이 없고, 불러도 연결기가 모르는 도구로 거절한다 |
+| 본체(`src/body/config.ts`의 `BODY_CHANGES`) | 다섯째 인자 `publish`(`author`의 일을 포함한다) | 도구 목록에 이름이 없고, 불러도 연결기가 모르는 도구로 거절한다. 자체 리뷰의 부탁(`start_worker`의 `pr_review`)도 같다 |
 
 1. 봇이 게시 후보를 받아 초안 PR을 만들 수 있는지 본다. 받지 못하는 봇에는 후보를 내도 거절만 돌아온다.
 2. 리뷰어의 자격을 정하고 자체 리뷰를 켠다(`src/supervisor/runtime/review-assign.md` "켜기"). 자격이 없으면 리뷰의 접수가 `account_not_allowed`라 후보는 나가지 않는다.

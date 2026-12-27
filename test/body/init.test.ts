@@ -23,7 +23,7 @@ import { REPLY_TOOL_REFUSALS, REQUEST_REPLY } from "../../src/supervisor/frontdo
 import { createReplyWiring, type ReplyWiringDeps } from "../../src/supervisor/runtime/reply-tool-wiring.ts";
 import { diagnosisToolPolicy } from "../../src/supervisor/runtime/diagnosis-assign.ts";
 import { VERDICTS } from "../../src/reviewer/instructions.ts";
-import { REQUEST_PUBLICATION } from "../../src/supervisor/frontdoor/publication-tool.ts";
+import { PUBLICATION_TOOL_REFUSALS, REQUEST_PUBLICATION } from "../../src/supervisor/frontdoor/publication-tool.ts";
 import { AUTHOR_DEADLINE_MIN_MS, AUTHOR_PURPOSE } from "../../src/supervisor/runtime/author-assign.ts";
 import { createPublicationWiring, type PublicationWiringDeps } from "../../src/supervisor/runtime/publication-tool-wiring.ts";
 import { REVIEW_DEADLINE_MIN_MS } from "../../src/supervisor/runtime/review-assign.ts";
@@ -285,12 +285,12 @@ test("초안 PR까지 켠 본체의 지시: 끈 지시와 작성만 켠 지시�
 
   const [changing, publishing] = PUBLISH_INSTRUCTION.split("\n## 변경\n")[1]!.split("\n## PR\n") as [string, string];
   expect(REVIEW.role).toBe(REVIEW_ROLE);
-  const names: readonly string[] = [...TOOL_NAMES, ...TOOL_REFUSALS, ...CHANGE_STATES, ...REVIEW_STATES, ...VERDICTS, REQUEST_PUBLICATION, "verdict", "severities", "delivery", "pending", "posted", "pr_number", "waiting", "another_worker", "ref", "words", "stage", "reason", "details", "detail", "changed_files", "bundle_digest", "field"];
+  const names: readonly string[] = [...TOOL_NAMES, ...TOOL_REFUSALS, ...CHANGE_STATES, ...REVIEW_STATES, ...VERDICTS, REQUEST_PUBLICATION, ...PUBLICATION_TOOL_REFUSALS, "verdict", "severities", "delivery", "pending", "posted", "pr_number", "waiting", "another_worker", "ref", "words", "stage", "reason", "details", "detail", "changed_files", "bundle_digest", "field"];
   expect(namesIn(changing + publishing).filter((name) => !names.includes(name))).toEqual([]);
   // 통과가 아닌 판정과 상태마다 할 말이 있다.
   const said = [...publishing.matchAll(/^- (`.*?): /gm)].flatMap((match) => namesIn(match[1]!));
   for (const name of [...REVIEW_STATES, ...VERDICTS]) if (name !== "reviewed" && name !== "pass") expect(said, name).toContain(name);
-  for (const part of ["request가 고친 것을 PR로 올려 달라고 할 때만", "승인은 근거가 아니다", "`verdict`가 `pass`일 때만 변경의 ref로 `request_publication`", "초안 PR을 부탁했다고만 말한다", "만들어졌다거나 올라갔다고 하지 않는다", "그대로 말한다. 까닭을 바꿔 말하거나"]) expect(publishing, part).toContain(part);
+  for (const part of ["request가 고친 것을 PR로 올려 달라고 할 때만", "승인은 근거가 아니다", "`verdict`가 `pass`일 때만 변경의 ref로 `request_publication`", "초안 PR을 부탁했다고만 말한다", "만들어졌다거나 올라갔다고 하지 않는다", "그대로 말한다. 까닭을 바꿔 말하거나", "`request_publication`에서 오류나 모름을 받은 적이 없거나 `reason`이 `front_door_refused`이면 PR로 올리지 못했다고 한다", "오류나 모름을 받은 뒤의 다른 거절이면", "올리지 못했다고 하지 않고 PR이 올라갔는지 확인하지 못했다고 한다"]) expect(publishing, part).toContain(part);
   expect(REVIEW_ASK_MAX * RESULT_HOLD_MS).toBeGreaterThan(REVIEW_DEADLINE_MIN_MS);
 });
 

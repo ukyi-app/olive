@@ -5,6 +5,7 @@ import { type AuthorRequest, TARGET_NAMES, type TargetName, TARGETS } from "../.
 import { receiptIn } from "../../author/result.ts";
 import type { Result, Role } from "../../contract/v1/index.ts";
 import { CODEX_VERSION, REVIEW_MODEL } from "../../reviewer/codex-config.ts";
+import { severitiesIn } from "../../reviewer/result.ts";
 import { readReceipt } from "../../reviewer/review.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import type { ArtifactStore } from "../scheduler/artifact-store.ts";
@@ -97,6 +98,8 @@ function reviewRefusal(review: Result | null, bundle: Uint8Array, head: BundleHe
   const { verdict, tool, tool_version, model } = read.receipt;
   if (verdict !== "pass") return refuse(verdict);
   if (review.outcome !== "completed") return refuse("review_rejected", "outcome");
+  // 본체에 판정을 주는 쪽(scheduler/review-result.ts)과 같은 함수다. 갈라지면 본체에는 근거가 맞지 않는다고 하고 여기서는 낸다.
+  if (severitiesIn(review, read.receipt) === null) return refuse("review_rejected", "counts_mismatch");
   // 도구 없이 도는지와 결과의 꼴을 이 판과 모델로만 쟀다(src/reviewer/codex.md).
   return tool === "codex" && tool_version === CODEX_VERSION && model === REVIEW_MODEL ? null : refuse("reviewer_not_accepted");
 }

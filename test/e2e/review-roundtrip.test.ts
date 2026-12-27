@@ -131,7 +131,7 @@ async function scene(admitted: boolean, { reviews = true, changes }: { readonly 
 }
 
 test("작성이 낸 묶음이 바이트까지 그대로 리뷰어에게 가고, 그 묶음의 판정과 지적의 수만 돌아온다. 한도로 끝난 리뷰도 다음 부탁의 자리를 막지 않는다", async () => {
-  const s = await scene(true);
+  const s = await scene(true, { changes: "publish" });
   const reads = s.sup.credentialReads.length;
   const input = await s.sup.front.submit([ask("README의 인사말을 고친다"), RESULT, ASK_REVIEW, RESULT, SAY]);
   expect(await s.said(input.jobId)).toBe("답: ok");
@@ -157,7 +157,7 @@ test("작성이 낸 묶음이 바이트까지 그대로 리뷰어에게 가고, 
 }, 120_000);
 
 test("역할 표가 방식을 비워 둔 지금은 켜도 접수가 거절하고 리뷰 실행을 만들지 않는다", async () => {
-  const s = await scene(false);
+  const s = await scene(false, { changes: "publish" });
   const input = await s.sup.front.submit([ask("README의 인사말을 고친다"), RESULT, ASK_REVIEW, SAY]);
   expect(await s.said(input.jobId)).toBe("답: account_not_allowed");
   expect([s.runs().map((run) => run.role).filter((role) => role === "pr_review"), s.sup.ledger.listWaitingToolRequests(), s.reviewing.launcher.spawned]).toEqual([[], { known: true, value: [] }, 0]);
@@ -199,9 +199,11 @@ test("자체 리뷰를 켜지 않은 감독은 게시 도구를 모르는 도구
   expect([linked(s), s.published(), s.answers("request_publication")]).toEqual([[], [], [expect.objectContaining({ reason: "unknown_tool" })]]);
 }, 120_000);
 
-test("감독만 켜고 본체를 켜지 않으면 게시 도구의 이름이 없고 부르면 연결기가 거절한다", async () => {
+test("감독만 켜고 본체를 켜지 않으면 자체 리뷰의 부탁과 게시 도구를 연결기가 거절하고 리뷰 실행이 생기지 않는다", async () => {
   const s = await scene(true);
-  const input = await s.sup.front.submit([ask("통과할 인사말"), RESULT, ASK_REVIEW, RESULT, PUBLISH, SAY]);
+  const input = await s.sup.front.submit([ask("통과할 인사말"), RESULT, ASK_REVIEW, PUBLISH, SAY]);
   await s.said(input.jobId);
-  expect([linked(s), s.published(), modelResults(s.w).filter((r) => r.name === "request_publication").map((r) => r.answer?.error?.message)]).toEqual([[{ linked: true }], [], ["unknown tool"]]);
+  const errors = (name: string) => modelResults(s.w).filter((r) => r.name === name).map((r) => r.answer?.error?.message);
+  expect([linked(s), s.published(), errors("start_worker"), errors("request_publication")]).toEqual([[{ linked: true }], [], [undefined, "unknown tool"], ["unknown tool"]]);
+  expect([s.runs().filter((run) => run.role === "pr_review"), s.reviewing.launcher.spawned]).toEqual([[], 0]);
 }, 120_000);
