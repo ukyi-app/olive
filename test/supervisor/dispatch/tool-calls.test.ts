@@ -135,26 +135,6 @@ test("메타 봉투의 시한(정각 포함)이 지난 뒤 온 값은 value_miss
   expect(answers(w.notes).map((n) => n.answer)).toEqual(["refused:value_missing"]);
 });
 
-test("끝나지 않은 호출은 시한이 남은 메타와 답을 싣기 전의 호출이다. 값이 오지 않은 메타는 시한 정각부터 세지 않는다", async () => {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  const w = world(async () => (await gate, {}));
-  const args = bytesOf("{}");
-  expect(w.calls.unfinished(NOW)).toBe(false);
-  const lost = await verifiedCall(args);
-  w.calls.onCall(7, lost);
-  const end = lost.header.expires_at;
-  expect([w.calls.unfinished(end - 1), w.calls.unfinished(end)]).toEqual([true, false]);
-  const call = await verifiedCall(args);
-  w.calls.onCall(7, call);
-  w.calls.onValue(7, { id: (call.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
-  expect(w.calls.unfinished(end)).toBe(true);
-  release();
-  await settle();
-  expect([answers(w.notes).length, w.calls.unfinished(end)]).toEqual([1, false]);
-  await w.calls.stop();
-});
-
 test("값을 기다리는 호출이 연결에 상한만큼 있으면 다음 호출은 too_many_calls로 바로 답한다. 같은 call_id의 메타가 다시 오면 받지 않는다", async () => {
   const w = world();
   const args = bytesOf("{}");
@@ -229,33 +209,29 @@ test("장부의 지금 세션이 다른 실행이면(바뀐 세션) 처리기를
   same.calls.onCall(7, next);
   same.calls.onValue(7, { id: (next.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
   await same.calls.stop();
-  expect(seen).toEqual([{ runId: RUN, session: { id: SESSION.sessionId, generation: SESSION.generation }, inputJobId: (next.body as { input_job_id: string }).input_job_id, callId: (next.body as { call_id: string }).call_id, receivedAt: NOW }]);
+  expect(seen).toEqual([{ runId: RUN, session: { id: SESSION.sessionId, generation: SESSION.generation }, inputJobId: (next.body as { input_job_id: string }).input_job_id, callId: (next.body as { call_id: string }).call_id }]);
 });
 
-test("처리기는 메타를 받은 때부터 이미 쓴 시간을 받는다. 값 틀과 영수증을 기다린 시간이고, 영수증 뒤의 시각을 읽지 못하면 그 기다림의 상한으로 센다", async () => {
+test("처리기는 영수증을 기다리느라 이미 쓴 시간을 받는다. 기다리지 않았으면 0이고, 시각을 읽지 못하면 기다림의 상한이다", async () => {
   const waited: unknown[] = [];
-  const received: number[] = [];
-  const handler: ToolHandler = async (facts, _args, waitedMs) => (waited.push(waitedMs), received.push(facts.receivedAt), { outcome: "ok" });
+  const handler: ToolHandler = async (_facts, _args, waitedMs) => (waited.push(waitedMs), { outcome: "ok" });
   const direct = world(handler);
   const args = bytesOf("{}");
   const call = await verifiedCall(args);
   direct.calls.onCall(7, call);
-  direct.clock.now += 9_000;
   direct.calls.onValue(7, { id: (call.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
   await settle();
   const late = world(handler);
-  await held(late, 9_000);
+  await held(late);
   late.clock.now += 12_000;
   for (const done of [...late.receipts.watching]) done();
   await settle();
   const blind = world(handler);
-  await held(blind, 9_000);
+  await held(blind);
   blind.clock.now = Number.NaN;
   for (const done of [...blind.receipts.watching]) done();
   await settle();
-  expect(waited).toEqual([9_000, 21_000, 9_000 + RECEIPT_WAIT_MS]);
-  // 받은 때는 얼마나 기다렸는지와 상관없이 메타를 받은 때다.
-  expect(received).toEqual([NOW, NOW, NOW]);
+  expect(waited).toEqual([0, 12_000, RECEIPT_WAIT_MS]);
 });
 
 test("처리기는 그 호출이 온 연결이 아직 인정되는지 기다린 뒤에도 물을 수 있다. 끊겼거나 다른 연결로 바뀌었으면 거짓이다", async () => {
@@ -277,12 +253,11 @@ test("처리기는 그 호출이 온 연결이 아직 인정되는지 기다린 
 });
 
 // 영수증을 기다리는 호출 하나를 연다.
-async function held(w: ReturnType<typeof world>, valueAfterMs = 0) {
+async function held(w: ReturnType<typeof world>) {
   w.receipts.waiting = true;
   const args = bytesOf("{}");
   const call = await verifiedCall(args);
   w.calls.onCall(7, call);
-  w.clock.now += valueAfterMs;
   w.calls.onValue(7, { id: (call.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
   await settle();
 }

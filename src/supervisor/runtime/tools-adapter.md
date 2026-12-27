@@ -43,7 +43,7 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 | 끊기거나 어긋난 자리 | 처리기의 답 | 남는 것 | 다시 부탁하면 |
 |---|---|---|---|
 | 저장 실패 | `unknown` | 장부 0줄 | 처음부터 다시 |
-| 저장 뒤 장부가 확정으로 거절(`stopped`·`intake_closed`·`excluded_by_request`) | 그 거절 | 없음. 이번에 만든 파일은 곧바로 지운다(이미 있던 파일은 둔다) | 처음부터 다시 |
+| 저장 뒤 장부가 확정으로 거절(`stopped`·`intake_closed`) | 그 거절 | 없음. 이번에 만든 파일은 곧바로 지운다(이미 있던 파일은 둔다) | 처음부터 다시 |
 | 저장하는 사이 같은 키의 다른 부탁이 먼저 적힘 | `retry_conflict` | 앞 부탁의 줄 그대로. 이번에 만든 파일은 곧바로 지운다. 앞 줄이 그 파일을 가리키면(같은 질문, 다른 역할) 둔다 | 같은 거절 |
 | 저장 뒤 장부에 적혔는지 모름 | `unknown` | 질문 파일 하나 | 같은 질문이면 그 파일을 그대로 쓴다. 다른 질문은 다른 자리라 막히지 않는다 |
 | 입력이 닫힘(만료 정각부터, 잊음, 취소) | `input_closed`. 이미 맡긴 작업이 있으면 그 참조도 | 그대로. 정리가 지운다 | 정리 앞이든 뒤든 같은 거절 |
@@ -60,7 +60,7 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 |---|---|
 | 없는 부탁, 남의 부탁 | `not_found`(같은 답. 결과를 읽지 않는다) |
 | 확정 전(대기, 도는 중, 결과 검사 중, 결과 보고가 장부에 반영되기 전) | `result_not_ready` |
-| 부탁한 입력이 닫힘(원문 만료 정각부터·잊음·취소), 같은 세션의 다른 입력을 잊음 | `result_expired`. 파일이 남아 있든 지워졌든 같다 |
+| 부탁한 입력이 닫힘(원문 만료 정각부터·잊음·취소) | `result_expired`. 파일이 남아 있든 지워졌든 같다 |
 | 결과 없이 끝남(실패, 시작 안 함, 관리자가 실패로 닫음), 확정한 결과가 보관소에 없거나 바이트·digest·꼴이 다름 | `result_check_failed`. 다시 물어도 같다 |
 | 실행기가 정리를 마치지 못함(`cleanup_pending`) | `result_cleanup_pending` |
 | 장부나 보관소를 읽지 못함, 비밀 검사가 던짐 | `unknown` |
@@ -68,12 +68,10 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 | 비밀 꼴이 있는데 자리를 짚을 수 없음(한 칸이나 여러 칸에 조각남) | `ok`. 요약은 `WITHHELD_SUMMARY`("비밀로 보이는 글이 있어 내주지 않음"), 항목·참조는 비움 |
 | 가린 뒤 계약 v1 결과의 상한을 넘음 | `ok`. 앞부분과 `CUT_MARK`("…[뒤가 잘림]") |
 
-- **기한은 부탁한 입력 하나의 수명이고, 같은 세션의 어느 입력이든 잊으면 닫힌다**(장부의 `inputSource`, `scope: "result"`). 질문과 달리 같은 세션의 다른 입력의 만료는 보지 않는다. 결과를 보관한 때부터 따로 세는 기한은 없다.
+- **기한은 부탁한 입력 하나의 수명이다**(장부의 `inputSource`, `scope: "input"`). 질문과 달리 같은 세션의 다른 입력을 보지 않는다. 결과를 보관한 때부터 따로 세는 기한은 없다.
 - **검사와 자르기는 `scheduler/result-release.ts`에 있다.** 비밀의 꼴은 `src/secret-scan/scan.ts`가 정한다. 칸마다 가린 뒤, 가리기 전의 모든 칸을 이은 글도 검사한다. 이어서 가린 글이 칸마다 가린 글과 다르면 비밀이 칸을 넘은 것이라 안내 글만 낸다. 같은 검사를 보관하기 전에도 하므로(`storeScanned`) 걸린 원문은 보관소에 없다. 내줄 때 다시 보는 것은 검사 규칙이 보관한 뒤에 늘 수 있어서다.
 - **상한은 계약 v1 결과의 것(`RESULT_*`)이다.** 받은 결과는 이미 그 안이고, 가린 표시가 원래 값보다 길 때만 넘는다. 전체 바이트를 넘으면 참조, 항목 순으로 뒤에서부터 빼고 요약 끝에 잘림을 적는다. 참조는 자르지 않고 뺀다.
 - **진단이 실은 모델 실패의 항목은 뺀다.** 감독만 읽는 줄이다(`src/diagnosis/failure.ts`의 `withoutFailure`). 보관한 바이트와 digest는 그대로다.
-- **격리 읽기의 결과는 `reading` 하나로만 나간다**(`scheduler/reader-result.ts`). 묶음 보관소가 있는지 보기 전에 부탁의 줄에서 역할을 읽는다: 역할을 모르고 내주면 남의 글을 읽은 말이 진단의 결과로 나간다. 그래서 진단만 켠 감독도 부탁의 줄을 읽지 못하면 모름이다.
-- **공개 PR 리뷰의 결과는 `pull_review` 하나로만 나간다**(`scheduler/pull-review-result.ts`). 역할이 자체 리뷰와 같아 부탁의 줄에서 목적까지 읽는다. PR 리뷰를 끈 감독도 같다: 자체 리뷰의 읽기로 읽으면 영수증이 없어 늘 버려진다.
 - **작성 부탁의 결과에는 상태(`change`)가 붙는다.** 역할은 결과 줄이 아니라 부탁의 줄(`readToolRequest`)에서 읽는다. 작성 접수를 끈 감독도 같다. 묶음 보관소가 없거나 읽지 못하면 모름이다(`scheduler/author-result.ts`).
 - **소유자는 두 번 본다.** 처리기가 앞에서 `readOwnedWork`로, 이 포트가 장부(`toolRequestResult`)와 보관소 머리의 소유자 표식으로 다시 본다. 포트를 바로 부르면 남의 부탁과 없는 부탁은 둘 다 모름이다.
 - **남는 한계:** 비밀 검사는 꼴로 찾는다. 이름도 꼴도 없는 값, 소문자 16진 비밀, 여러 칸에 조각난 base64는 지나갈 수 있다(`scan.ts` 첫머리). 참조의 `digest` 칸은 sha256 꼴만 받고 검사하지 않는다.
@@ -98,7 +96,7 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 |---|---|---|---|
 | `findByRetryKey({ owner, retryKey })` | `findToolRequest({ owner, dedupeKey })` | 이름만 다르다(`retryKey` ↔ `dedupeKey`, `content` ↔ 펼친 네 칸). 소유자가 UUID 꼴의 다른 값이면 `null`, 소유자가 UUID 꼴이 아니거나 자기 줄인데 키가 다르면 모름 | `tools-adapter.ts:150`, `ownedRead` `:122` |
 | `readOwnedWork({ owner, ref })` | `readToolRequest({ owner, ref })` | 같은 옮김. 소유자가 UUID 꼴의 다른 값이면 `null`(처리기의 `not_found`), 소유자가 UUID 꼴이 아니거나 자기 줄인데 참조가 다르면 모름 | `:157`, `:122` |
-| `recordStart(input)` | `recordToolRequest({ ref: 후보, owner, dedupeKey, role, purpose, sourceRef, inputDigest, sessionId, callId, now })` | 후보는 `newUuid(random)`. 결과와 돌려준 줄을 넘긴 값과 대조한다(아래 표). 거절은 `stopped` → `stopped`, `intake_closed`·`snapshot_hold` → `intake_closed`(`ledger.md` "작업 부탁"의 옮김), `excluded_by_request`는 이름 그대로(처리기가 역할에 따라 `reading_requested`나 `change_requested`로 답한다), 그 밖은 모름 | `:166`~`:202` |
+| `recordStart(input)` | `recordToolRequest({ ref: 후보, owner, dedupeKey, role, purpose, sourceRef, inputDigest, sessionId, callId, now })` | 후보는 `newUuid(random)`. 결과와 돌려준 줄을 넘긴 값과 대조한다(아래 표). 거절은 `stopped` → `stopped`, `intake_closed`·`snapshot_hold` → `intake_closed`(`ledger.md` "작업 부탁"의 옮김), 그 밖은 모름 | `:166`~`:202` |
 | `liveSession()` | `liveSession()` | `Read<{ sessionId, generation, runId } \| null>` → `{ id, generation } \| null`(`runId`는 버린다). 값이 `null`일 때만 `null`(처리기의 `session_retired`). Read 꼴이 아님, 읽기 실패(`known: false`), 던짐, 세션 ID가 `PATTERNS.sessionId` 꼴이 아님, 세대가 0 이상 안전 정수가 아님은 모름(`unknown`). 부를 때마다 다시 읽는다 | `liveSessionPort` `:212` |
 | `requestCancel(input)` | `cancelAdapter`(→ `cancelToolRequest`. 장부가 지시를 적은 뒤 `unansweredInstructions`로 그 줄을 찾고 연결 문·서명을 확인하면 `task_cancel` 송신을 **최대 한 번 시도**한다. 전달 결과는 관측으로만 온다) | 취소 어댑터의 답 그대로: 적었으면 `{ ok: true, phase }`, `transition_denied`는 `already_ended`, 그 밖은 모름. 지시의 요청 ID는 호출마다 새 UUID(문맥의 `callId`가 아니다). `accepted`는 장부 접수이지 전달 확인이 아니다: 연결 문이 `no_connection`이면 송신 0회, 관측 `recorded_not_sent`다(`dispatch/cancel.ts`의 `cancelAdapter`) | `:352` |
 | `inputPinned(query)` | `inputSource`(와 보관소의 `readBrief`) | `ok` → 참, `expired` → `expired`, `absent`·`corrupt`·`invalid` → 거짓, `unknown`·던짐 → 모름 | `:280`, `briefReader` `:241` |

@@ -30,13 +30,13 @@ export function accountRevisionFromEnv(raw: string | undefined): EnvValue<string
   return REVISION.test(raw) ? { ok: true, value: raw } : { ok: false };
 }
 
-// 이름마다 revision 하나를 적은 JSON 객체. 없거나 빈 값이면 빈 목록이다. 모르는 이름(상속 이름 "__proto__" 포함), 꼴이 틀린 revision, 객체가 아닌 값,
-// 거듭된 칸 이름은 틀림이다.
+// 역할별 기대 프로필 revision. JSON 객체 { "<v1 역할>": "<revision>" }이다. 없거나 빈 값이면 빈 객체다.
+// 모르는 역할 이름(상속 이름 "__proto__" 포함), 꼴이 틀린 revision, 객체가 아닌 값, 거듭된 칸 이름은 틀림이다.
 // 함정: JSON.parse는 같은 이름의 칸이 거듭되면 앞의 값을 조용히 버린다(앞의 값이 틀렸어도 지난다). 차트가 맵에서 렌더하면 거듭될 수 없지만
 // 직접 넣은 값은 거듭될 수 있다. 그래서 원문의 문자열 토큰 수를 센다: 거듭됨이 없고 값이 모두 문자열이면 정확히 칸 수의 두 배이고,
 // 거듭된 칸은 이름 토큰을 하나 이상 더한다(이스케이프로 쓴 같은 이름도 토큰 하나다).
-function revisionsFromEnv<K extends string>(raw: string | undefined, isName: (name: string) => name is K): EnvValue<readonly (readonly [K, string])[]> {
-  if (raw === undefined || raw === "") return { ok: true, value: [] };
+export function profileRevisionsFromEnv(raw: string | undefined): EnvValue<ProfileRevisions> {
+  if (raw === undefined || raw === "") return { ok: true, value: Object.freeze({}) };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -44,34 +44,15 @@ function revisionsFromEnv<K extends string>(raw: string | undefined, isName: (na
     return { ok: false };
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return { ok: false };
-  const out: [K, string][] = [];
+  const out: { [R in Role]?: string } = {};
   const entries = Object.entries(parsed);
-  for (const [name, revision] of entries) {
-    if (!isName(name) || typeof revision !== "string" || !REVISION.test(revision)) return { ok: false };
-    out.push([name, revision]);
+  for (const [role, revision] of entries) {
+    if (!(ROLES as readonly string[]).includes(role) || typeof revision !== "string" || !REVISION.test(revision)) return { ok: false };
+    out[role as Role] = revision;
   }
   // 해석에 성공한 JSON이라 큰따옴표는 문자열의 경계나 이스케이프로만 나온다. 왼쪽부터 훑으면 문자열 토큰을 빠짐없이 센다.
   if ((raw.match(/"(?:[^"\\]|\\.)*"/g) ?? []).length !== entries.length * 2) return { ok: false };
-  return { ok: true, value: out };
-}
-
-// 역할별 기대 프로필 revision. { "<v1 역할>": "<revision>" }이다.
-export function profileRevisionsFromEnv(raw: string | undefined): EnvValue<ProfileRevisions> {
-  const read = revisionsFromEnv(raw, isWorkerRole);
-  return read.ok ? { ok: true, value: Object.freeze(Object.fromEntries(read.value)) } : read;
-}
-
-// 계정마다의 자격 판. { "<계정 별칭>": "<revision>" }이다. 고정 계정도 적을 수 있지만 그 판은 고정 계정의 판(accountRevisionFromEnv)과 같아야 한다: 본체는
-// 고정 계정의 판으로, 작업자는 이 목록으로 같은 파일을 가리킨다.
-export function accountRevisionsFromEnv(raw: string | undefined, fixed: AccountRef | null, fixedRevision: string | null): EnvValue<ReadonlyMap<string, string>> {
-  const read = revisionsFromEnv(raw, (name): name is string => ACCOUNT_NAME.test(name));
-  if (!read.ok) return read;
-  const revisions = new Map(read.value);
-  if (fixed === null) return { ok: true, value: revisions };
-  const listed = revisions.get(fixed.account);
-  if (listed !== undefined && listed !== fixedRevision) return { ok: false };
-  if (fixedRevision !== null) revisions.set(fixed.account, fixedRevision);
-  return { ok: true, value: revisions };
+  return { ok: true, value: Object.freeze(out) };
 }
 
 // 배정 판단의 허용 표와 기대 revision. 등록행은 비운다: 등록행은 적용한 등록표에서만 만든다(registrationsFrom).

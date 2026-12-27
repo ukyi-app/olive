@@ -35,7 +35,6 @@ export const ADMIN_COMMANDS = [
   "status",
   "test-job",
   "holds",
-  "runs",
   "close-unconfirmed",
   "abandon-result",
   "close-store-reset",
@@ -92,11 +91,10 @@ export const ACCOUNT_PICK_MINUTES = { standard: 24 * 60, max: 7 * 24 * 60 } as c
 export const TEST_JOB_FIELDS = ["owner", "key", "role", "purpose", "sourceRef", "inputDigest"] as const;
 export type TestJobField = (typeof TEST_JOB_FIELDS)[number];
 export type TestJobRequest = { readonly [Field in TestJobField]: string };
-// 관리 진입점이 요청 한 줄로 보낼 말. status·holds·runs는 칸이 없다. 자리 풀기 쓰기의 fields는 RELEASE_FIELDS의 칸 이름 → 값이다.
+// 관리 진입점이 요청 한 줄로 보낼 말. status·holds는 칸이 없다. 자리 풀기 쓰기의 fields는 RELEASE_FIELDS의 칸 이름 → 값이다.
 export type AdminCall =
   | { readonly command: "status" }
   | { readonly command: "holds" }
-  | { readonly command: "runs" }
   | { readonly command: "test-job"; readonly job: TestJobRequest }
   | { readonly command: ReleaseCommand; readonly fields: Readonly<Record<string, string>> }
   | { readonly command: "accounts" }
@@ -158,33 +156,6 @@ export interface Holds {
   readonly slotHolds: readonly HoldObservation[];
   readonly truncated: boolean;
 }
-// 관리 진입점이 runs를 받았을 때 stdout에 쓰는 한 줄의 판. 칸을 바꾸면 판을 올린다(CLI는 따로 배포된다).
-export const RUNS_SCHEMA = "olive-runs/v1";
-// 실행의 종류. 세션(본체)과 계약의 역할 이름이다. 이 파일은 계약을 import하지 않으므로 이름을 다시 둔다(runs.test.ts가 대조한다).
-export const RUN_ROLES = ["session", "diagnosis", "isolated_reader", "code_author", "pr_review", "memory_curator"] as const;
-export type RunRole = (typeof RUN_ROLES)[number];
-// 끝난 상태. 까닭은 이 상태의 줄에만 있다(장부의 TERMINAL과 같다, 시험이 대조한다).
-export const ENDED_STATES = ["finalized", "not_started"] as const;
-// 끝난 까닭. unknown은 장부의 사실로 나머지 넷 가운데 하나로 정하지 못했다는 뜻이다(runs.ts의 reasonOf).
-export const RUN_END_REASONS = ["completed", "cancelled", "deadline", "failed", "unknown"] as const;
-export type RunEndReason = (typeof RUN_END_REASONS)[number];
-// 칸은 이름·단계·시각뿐이다. 글이나 부탁, 사람, 계정을 가리키는 칸을 더하지 않는다.
-export interface RunLine {
-  readonly runId: string;
-  readonly role: RunRole;
-  readonly executorId: string;
-  readonly state: RunState;
-  // 지금 상태가 된 장부 시각(Unix epoch ms).
-  readonly changedAt: number;
-  // 끝나지 않은 줄은 null이다.
-  readonly reason: RunEndReason | null;
-}
-// runs: 자리를 쥔 것, 대기, 끝난 것의 차례이고 각각 새 것부터다. truncated: 상한 때문에 뺀 줄이 있다. 끝난 것을 정한 수까지만 싣는 것은 세지 않는다.
-export interface Runs {
-  readonly runs: readonly RunLine[];
-  readonly truncated: boolean;
-}
-
 // 자리 풀기 쓰기의 답. outcome: closed(관리자 닫기·저장소 비움 닫기), abandoned(결과 포기), hold_released(점유 관측 풀기),
 // waived(닫힌 실행의 확정 멈춤).
 // released: 이 쓰기의 대상(실행 줄, 점유 관측)이 작업자 자리를 놓았다. 결과 포기는 false다(failed_stopped는 확정·정리 영수증 뒤에 놓는다).
@@ -242,14 +213,14 @@ export interface AccountRow {
 }
 export interface AccountSeatRow {
   readonly seat: AccountSeatName;
-  // 지금 고르면 나올 후보. 목록의 switching이 거짓이면 실제로 도는 계정이라는 보장이 없는 계산이다.
+  // 지금 고르면 나올 후보. switching이 거짓이면 실제로 도는 계정이 아니라 계산이다.
   readonly next: { readonly account: string; readonly method: AccountMethodName } | null;
   // next가 있으면 null이다.
   readonly idle: (typeof ACCOUNT_IDLE)[number] | null;
   readonly manual: (typeof ACCOUNT_MANUAL)[number];
   readonly pick: { readonly account: string; readonly method: AccountMethodName; readonly pickedAt: number; readonly until: number } | null;
 }
-// omitted: 답 한 줄의 상한 때문에 뺀 계정 줄의 수. switching: 계정을 고를 수 있는 역할이 모두 고른 계정으로 바뀌는가.
+// omitted: 답 한 줄의 상한 때문에 뺀 계정 줄의 수. switching: 이 감독이 고른 계정으로 실제로 바꾸는가.
 export interface Accounts {
   readonly at: number;
   readonly source: "fixed" | "file";
@@ -267,8 +238,7 @@ export const ACCOUNT_OUTCOMES = {
   "account-resume": ["resumed", "nothing_to_resume"],
 } as const satisfies { readonly [Command in AccountWrite]: readonly string[] };
 export type AccountOutcome = (typeof ACCOUNT_OUTCOMES)[AccountWrite][number];
-// 요청에 없는 칸은 null이다. until과 effect는 picked에만 있다. effect가 blocked면 적었지만 그 계정이 지금 막혀 있다. switching은 그
-// 역할이 고른 계정으로 바뀌는가이고, 역할이 없는 답은 목록과 같다.
+// 요청에 없는 칸은 null이다. until과 effect는 picked에만 있다. effect가 blocked면 적었지만 그 계정이 지금 막혀 있다.
 export interface AccountAction {
   readonly outcome: AccountOutcome;
   readonly account: string | null;
@@ -409,7 +379,6 @@ export const LEDGER_REFUSALS = [
   "takeover_not_latest",
   "previous_session_live",
   "session_stop_missing",
-  "excluded_by_request",
 ] as const;
 export type LedgerRefusal = (typeof LEDGER_REFUSALS)[number];
 
@@ -418,14 +387,13 @@ export type AdminReply =
   | { readonly kind: "status"; readonly status: SupervisorStatus; readonly signals?: FrontDoorSignalCounts }
   | { readonly kind: "test_job"; readonly outcome: TestJobOutcome; readonly ref: string }
   | { readonly kind: "holds"; readonly holds: Holds }
-  | { readonly kind: "runs"; readonly runs: Runs }
   | { readonly kind: "release"; readonly release: ReleaseAnswer }
   | { readonly kind: "accounts"; readonly accounts: Accounts }
   | { readonly kind: "account_action"; readonly action: AccountAction }
   | { readonly kind: "unknown"; readonly reason: UnknownReason }
   | { readonly kind: "refused"; readonly reason: RefusedReason; readonly refusal?: LedgerRefusal };
 
-// 요청의 명령 밖 칸. status·holds·runs·accounts는 받지 않는다. 받는 명령(test-job, 자리 풀기 쓰기, 나머지 계정 명령)은 자기 처리기에서 칸을 검사한다.
+// 요청의 명령 밖 칸. status·holds·accounts는 받지 않는다. 받는 명령(test-job, 자리 풀기 쓰기, 나머지 계정 명령)은 자기 처리기에서 칸을 검사한다.
 export type AdminArgs = Readonly<Record<string, unknown>>;
 export type AdminRequest = { readonly ok: true; readonly command: AdminCommand; readonly args: AdminArgs } | { readonly ok: false; readonly reason: "malformed" | "unknown_command" };
 
@@ -453,7 +421,7 @@ function objectOf(line: string): Record<string, unknown> | null {
 // (받은 객체를 펼치지 않는다).
 export function encodeRequest(call: AdminCommand | AdminCall): string {
   if (typeof call === "string") return `${JSON.stringify({ command: call })}\n`;
-  if (call.command === "status" || call.command === "holds" || call.command === "runs" || call.command === "accounts") return `${JSON.stringify({ command: call.command })}\n`;
+  if (call.command === "status" || call.command === "holds" || call.command === "accounts") return `${JSON.stringify({ command: call.command })}\n`;
   const body: Record<string, string> = { command: call.command };
   if (call.command === "test-job") for (const field of TEST_JOB_FIELDS) body[field] = call.job[field];
   else if (isAccountCommand(call.command)) {
@@ -550,15 +518,6 @@ export function holdsLine(holds: Holds): string {
   });
 }
 
-// 관리 진입점이 stdout에 쓰는 실행 목록 한 줄(줄바꿈 없음). 받은 값을 펼치지 않고 칸마다 옮긴다(다른 칸이 실리지 않게).
-export function runsLine(runs: Runs): string {
-  return JSON.stringify({
-    schema: RUNS_SCHEMA,
-    runs: runs.runs.map((run) => ({ runId: run.runId, role: run.role, executorId: run.executorId, state: run.state, changedAt: run.changedAt, reason: run.reason })),
-    truncated: runs.truncated,
-  });
-}
-
 // 관리 진입점이 stdout에 쓰는 자리 풀기 한 줄(줄바꿈 없음).
 export function releaseLine(answer: ReleaseAnswer): string {
   return JSON.stringify({ schema: RELEASE_SCHEMA, outcome: answer.outcome, runId: answer.runId, released: answer.released, slotFree: answer.slotFree });
@@ -606,7 +565,6 @@ export function encodeReply(reply: AdminReply): string {
   else if (reply.kind === "status") body = `{"reply":"status","status":${statusLine(reply.status)}}`;
   else if (reply.kind === "test_job") body = JSON.stringify({ reply: "test_job", outcome: reply.outcome, ref: reply.ref });
   else if (reply.kind === "holds") body = `{"reply":"holds","holds":${holdsLine(reply.holds)}}`;
-  else if (reply.kind === "runs") body = `{"reply":"runs","runs":${runsLine(reply.runs)}}`;
   else if (reply.kind === "release") body = `{"reply":"release","release":${releaseLine(reply.release)}}`;
   else if (reply.kind === "accounts") body = `{"reply":"accounts","accounts":${accountsLine(reply.accounts)}}`;
   else if (reply.kind === "account_action") body = `{"reply":"account_action","action":${accountActionLine(reply.action)}}`;
@@ -652,21 +610,6 @@ function holdsOf(value: unknown): Holds | null {
     slotHolds.push({ observation: hold.observation, executorId: hold.executorId, runId: hold.runId, kind: hold.kind, runGeneration: hold.runGeneration, why: hold.why, heldAt: hold.heldAt, next: "release_hold" });
   }
   return { slotFree: value.slotFree, runs, slotHolds, truncated: value.truncated };
-}
-
-// 실행 목록 칸의 꼴. 하나라도 다르면 null이다. 까닭은 끝난 줄에만, 끝난 줄에는 반드시 있다.
-function runsOf(value: unknown): Runs | null {
-  if (!isRecord(value) || !exactKeys(value, ["schema", "runs", "truncated"]) || value.schema !== RUNS_SCHEMA) return null;
-  if (typeof value.truncated !== "boolean" || !Array.isArray(value.runs)) return null;
-  const runs: RunLine[] = [];
-  for (const run of value.runs as unknown[]) {
-    if (!isRecord(run) || !exactKeys(run, ["runId", "role", "executorId", "state", "changedAt", "reason"])) return null;
-    const { runId, role, executorId, state, changedAt, reason } = run;
-    if (typeof runId !== "string" || !UUID.test(runId) || !oneOf(role, RUN_ROLES) || typeof executorId !== "string" || !EXECUTOR_REF.test(executorId)) return null;
-    if (!oneOf(state, RUN_STATES) || !isInt(changedAt, 1) || !(reason === null || oneOf(reason, RUN_END_REASONS)) || oneOf(state, ENDED_STATES) !== (reason !== null)) return null;
-    runs.push({ runId, role, executorId, state, changedAt, reason });
-  }
-  return { runs, truncated: value.truncated };
 }
 
 // 자리 풀기 답 칸의 꼴. 하나라도 다르면 null이다.
@@ -765,11 +708,6 @@ export function parseReply(line: string): AdminReply | null {
     if (!exactKeys(value, ["reply", "holds"])) return null;
     const holds = holdsOf(value.holds);
     return holds === null ? null : { kind: "holds", holds };
-  }
-  if (value.reply === "runs") {
-    if (!exactKeys(value, ["reply", "runs"])) return null;
-    const runs = runsOf(value.runs);
-    return runs === null ? null : { kind: "runs", runs };
   }
   if (value.reply === "release") {
     if (!exactKeys(value, ["reply", "release"])) return null;

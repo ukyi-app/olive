@@ -4,7 +4,7 @@
 // 마치고 0으로 끝난다. 인자가 틀리면 2다.
 import { closeSync, constants, openSync, readFileSync, writeSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { type BodySwitches, switchesFromCmdline } from "../body/config.ts";
+import { authorFromCmdline } from "../body/config.ts";
 import { callRelayTool, createMcpServer, reportRelayTurn } from "../body/mcp.ts";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { BODY_RELAY_DIR } from "../session/relay-layout.ts";
@@ -34,16 +34,16 @@ export function podLog(line: string, path: string = POD_STDERR): void {
   }
 }
 
-// 본체 init(PID 1)이 켠 일. 읽지 못하면 모두 꺼진 것으로 둔다.
-export function switchesOn(path = "/proc/1/cmdline"): BodySwitches {
+// 본체 init(PID 1)이 고치는 일을 켠 채 떴는가. 읽지 못하면 꺼진 것으로 둔다.
+export function authorOn(path = "/proc/1/cmdline"): boolean {
   try {
-    return switchesFromCmdline(readFileSync(path, "utf8"));
+    return authorFromCmdline(readFileSync(path, "utf8"));
   } catch {
-    return {};
+    return false;
   }
 }
 
-export async function main(switches: BodySwitches): Promise<never> {
+async function main(): Promise<never> {
   const argv = process.argv.slice(2);
   if (argv.length > 1 || (argv.length === 1 && !isAbsolute(argv[0]!))) {
     console.error("olive body-mcp: 인자가 틀렸다");
@@ -51,7 +51,7 @@ export async function main(switches: BodySwitches): Promise<never> {
   }
   const relayDir = argv[0] ?? BODY_RELAY_DIR;
   const server = createMcpServer({
-    ...switches,
+    author: authorOn(),
     call: (name, args) => callRelayTool(relayDir, name, args),
     report: (report) => reportRelayTurn(relayDir, report),
     write: (line) => process.stdout.write(`${line}\n`),
@@ -83,4 +83,4 @@ export async function main(switches: BodySwitches): Promise<never> {
   process.exit(0);
 }
 
-if (import.meta.main) await main(switchesOn());
+if (import.meta.main) await main();

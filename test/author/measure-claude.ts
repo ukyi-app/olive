@@ -4,8 +4,7 @@
 // 자격은 지어낸 값이다. 결과는 사례마다 JSON 한 줄이다.
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { authorArgv, authorEnv, AUTHOR_LIMITS, CLAUDE_VERSION, runAuthor } from "../../src/author/claude.ts";
-import { AUTHOR_MODEL } from "../../src/author/model.ts";
+import { authorArgv, authorEnv, AUTHOR_LIMITS, CLAUDE_VERSION, AUTHOR_MODEL, runAuthor } from "../../src/author/claude.ts";
 import { authorSettings, LOOSE_DIRS } from "../../src/author/claude-settings.ts";
 import { AuthorStream } from "../../src/author/claude-stream.ts";
 import { questionInput } from "../../src/diagnosis/claude.ts";

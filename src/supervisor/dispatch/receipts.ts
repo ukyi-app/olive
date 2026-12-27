@@ -158,8 +158,6 @@ export interface ResultPorts {
   readonly ledger: Pick<Ledger, "getRun" | "instructionTimes" | "recordReport"> & Partial<Pick<Ledger, "resultAbandon" | "recordAbandonedReport">>;
   // 작성 역할의 대상이 있을 때만 조립이 넘긴다. 없으면 결과 묶음을 가리키는 작성 결과는 모두 artifact_missing이다.
   readonly artifacts?: Pick<ArtifactStore, "look">;
-  // 보관한 결과를 장부에 적기 전에 한 번 알린다. 같은 보고가 다시 오면 다시 알린다. 던지지 않고 장부와 파일을 만지지 않아야 한다.
-  readonly onStored?: (runId: string, digest: string, result: Result) => void;
 }
 
 // 지금 답을 기다리는 상태 조회 하나. 부르는 쪽이 statusQueryDraft의 초안에서 보존한 값이다.
@@ -593,7 +591,6 @@ function handleResult(action: string, header: Record<string, unknown>, read: Rea
   if (stored.status === "conflict") return { outcome: "result_refused", ...base, reason: "conflict" };
   if (stored.status === "rejected") return { outcome: "result_refused", ...base, reason: stored.reason };
   if (stored.status !== "stored") return { outcome: "result_unknown", ...base, at: "store" };
-  results.onStored?.(runId, digest, result as Result);
 
   const report: ReportInput = { reportId, action: "report_result", runId, bodyDigest: header.body_digest as string, storedRef: stored.ref, resultDigest: digest, signal: null, now: input.now };
   return settle(action, reportId, () => results.ledger.recordReport(report, from), header.sender as string, input.stopGeneration, ports.random);

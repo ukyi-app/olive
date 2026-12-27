@@ -28,17 +28,6 @@ export const CANDIDATE_MAX_BYTES = 1024 * 1024;
 // 조각을 꽉 채워야(candidatePieceOf) 1MiB가 32조각에 든다.
 export const CANDIDATE_MAX_CHUNKS = CANDIDATE_MAX_BYTES / CANDIDATE_CHUNK_MAX_BYTES;
 
-// PR 리뷰 내용(`publication_candidate`의 `pull_request_review`가 가리키는 바이트, reviews.ts)의 상한. 글자는 유니코드 코드 포인트로 센다.
-// 전체는 조각 하나에 든다: 리뷰 작업자의 결과(v1 RESULT_MAX_BYTES, 16KiB)에서 옮긴 것이라 그보다 커질 일이 없다.
-export const REVIEW_MAX_BYTES = CANDIDATE_CHUNK_MAX_BYTES;
-// 실은 지적의 수. 작업자 결과의 항목 수(v1 RESULT_MAX_ITEMS)보다 많을 수 없다.
-export const REVIEW_FINDINGS_MAX = 20;
-export const REVIEW_PATH_MAX_CHARS = 500;
-// 리뷰어 지시문의 제목과 설명의 상한과 같다.
-export const REVIEW_TITLE_MAX_CHARS = 120;
-export const REVIEW_DETAIL_MAX_CHARS = 1_000;
-export const REVIEW_COUNT_MAX = 100_000;
-
 // 관측 조회(observation_lookup·observation_reply)의 목록·이름 상한. 설계에 값이 없어 이 판에서 정했다. 모두 받는 쪽이 본문 해석에서
 // 강제하는 경계다. 가장 큰 답의 봉투가 MAX_MESSAGE_BYTES 안에 드는지는 시험이 잰다(observations.test.ts).
 // 서비스 이름의 최대 글자 수. Kubernetes 이름 한 칸(DNS label)의 길이다.

@@ -17,8 +17,8 @@ const NOW = 1_000_000;
 function conn(connection: number, instance: string, over: Partial<Candidate> = {}): Candidate {
   return {
     connection,
-    target: "diagnosis",
-    principal: { kind: "worker_executor", role: "diagnosis", instance, storage: "s1" },
+    target: "reader",
+    principal: { kind: "worker_executor", role: "isolated_reader", instance, storage: "s1" },
     keyId: `key-${instance}`,
     hello: { profile_revision: "prof-1", policy_revision: "pol-1" },
     ...over,
@@ -26,12 +26,12 @@ function conn(connection: number, instance: string, over: Partial<Candidate> = {
 }
 
 function reg(instance: string, over: Partial<Registration> = {}): Registration {
-  return { target: "diagnosis", role: "diagnosis", instance, storage: "s1", keyId: `key-${instance}`, active: true, ...over };
+  return { target: "reader", role: "isolated_reader", instance, storage: "s1", keyId: `key-${instance}`, active: true, ...over };
 }
 
 function assignment(over: Partial<AssignmentContext> = {}): AssignmentContext {
   return {
-    allowed: [{ target: "diagnosis", roles: ["diagnosis"] }],
+    allowed: [{ target: "reader", roles: ["isolated_reader"] }],
     registrations: [reg("r1"), reg("r2"), reg("r3")],
     expected: { profile_revision: "prof-1", policy_revision: "pol-1" },
     ...over,
@@ -42,12 +42,12 @@ const CLEAR: PreAssignFacts = Object.fromEntries(PRE_ASSIGN_FACTS.map((fact) => 
 
 function base(over: Partial<PickInput> = {}): PickInput {
   return {
-    request: { ref: REF, role: "diagnosis", inputDigest: DIGEST, input: { cancelled: false, expiresAt: NOW + 3_600_000 } },
+    request: { ref: REF, role: "isolated_reader", inputDigest: DIGEST, input: { cancelled: false, expiresAt: NOW + 3_600_000 } },
     connections: [conn(1, "r1")],
     assignment: assignment(),
     accounts: [{ account: "acct-a", method: "api_key" }],
     credential: { account: "acct-a", method: "api_key", revision: "cred-1", digest: CRED_DIGEST },
-    plans: [{ role: "diagnosis", snapshotDigest: SNAPSHOT, budgetLeft: 5000, runDurationMs: 600_000 }],
+    plans: [{ role: "isolated_reader", snapshotDigest: SNAPSHOT, budgetLeft: 5000, runDurationMs: 600_000 }],
     facts: CLEAR,
     intakeOpen: true,
     now: NOW,
@@ -61,13 +61,13 @@ describe("pickAssignment: 고른 결과", () => {
     expect(picked).toEqual({
       kind: "assign",
       connection: 1,
-      candidate: expect.objectContaining({ kind: "candidate", role: "diagnosis", instance: "r1" }),
+      candidate: expect.objectContaining({ kind: "candidate", role: "isolated_reader", instance: "r1" }),
       input: {
         ref: REF,
         snapshotDigest: SNAPSHOT,
         profileRevision: "prof-1",
         policyRevision: "pol-1",
-        executorId: "executor/diagnosis/r1/s1",
+        executorId: "executor/isolated_reader/r1/s1",
         credential: { account: "acct-a", method: "api_key", revision: "cred-1", digest: CRED_DIGEST },
         deadlineAt: NOW + 600_000,
         budgetLeft: 5000,
@@ -90,7 +90,7 @@ describe("pickAssignment: 고른 결과", () => {
         base({
           now,
           request: { ...base().request, input: { cancelled: false, expiresAt } },
-          plans: [{ role: "diagnosis", snapshotDigest: SNAPSHOT, budgetLeft: 7, runDurationMs }],
+          plans: [{ role: "isolated_reader", snapshotDigest: SNAPSHOT, budgetLeft: 7, runDurationMs }],
         }),
       );
     const malformedNow = { kind: "input_rejected", reason: "malformed_now" } as const;
@@ -119,7 +119,7 @@ describe("pickAssignment: 고른 결과", () => {
         ref: id(),
         owner,
         dedupeKey: `start_worker:${owner}:read`,
-        role: "diagnosis",
+        role: "isolated_reader",
         purpose: "read",
         sourceRef: source,
         inputDigest: DIGEST,
@@ -148,7 +148,7 @@ describe("보장 1: 맞는 실행기가 없으면 부르지 않는다", () => {
     const picked = pickAssignment(
       base({
         connections: [writer],
-        assignment: assignment({ allowed: [{ target: "diagnosis", roles: ["diagnosis"] }, { target: "writer", roles: ["code_author"] }], registrations: [reg("r1"), reg("w1", { target: "writer", role: "code_author" })] }),
+        assignment: assignment({ allowed: [{ target: "reader", roles: ["isolated_reader"] }, { target: "writer", roles: ["code_author"] }], registrations: [reg("r1"), reg("w1", { target: "writer", role: "code_author" })] }),
       }),
     );
     expect(picked).toEqual({ kind: "held", reason: "no_executor", holds: [{ connection: 4, reason: "principal_role_mismatch" }] });
@@ -156,16 +156,8 @@ describe("보장 1: 맞는 실행기가 없으면 부르지 않는다", () => {
 
   test("계정이 없으면 no_account 보류다", () => {
     expect(pickAssignment(base({ accounts: [] }))).toEqual({ kind: "held", reason: "no_account", account: "no_account_injected" });
-    // 격리 읽기는 구독만 받는다(policy.ts). 다른 방식의 계정으로 대신하지 않는다.
-    const reader = pickAssignment(
-      base({
-        request: { ...base().request, role: "isolated_reader" },
-        connections: [conn(1, "r1", { target: "reader", principal: { kind: "worker_executor", role: "isolated_reader", instance: "r1", storage: "s1" } })],
-        assignment: assignment({ allowed: [{ target: "reader", roles: ["isolated_reader"] }], registrations: [reg("r1", { target: "reader", role: "isolated_reader" })] }),
-        accounts: [{ account: "acct-a", method: "api_key" }],
-      }),
-    );
-    expect(reader).toEqual({ kind: "held", reason: "no_account", account: "method_not_allowed" });
+    // 격리 읽기는 api_key만 받는다(policy.ts). 다른 방식의 계정으로 대신하지 않는다.
+    expect(pickAssignment(base({ accounts: [{ account: "acct-a", method: "subscription" }] }))).toEqual({ kind: "held", reason: "no_account", account: "method_not_allowed" });
   });
 
   test("자격 참조가 없거나 고른 계정과 다르면 보류다", () => {
@@ -183,7 +175,7 @@ describe("보장 1: 맞는 실행기가 없으면 부르지 않는다", () => {
     const { runDurationMs: _d, ...noDuration } = base().plans[0]!;
     expect(pickAssignment(base({ plans: [noBudget as never] }))).toEqual({ kind: "held", reason: "plan_missing" });
     expect(pickAssignment(base({ plans: [noDuration as never] }))).toEqual({ kind: "held", reason: "plan_missing" });
-    expect(pickAssignment(base({ plans: [{ role: "diagnosis", snapshotDigest: SNAPSHOT, budgetLeft: 0, runDurationMs: 1 }] }))).toEqual({ kind: "input_rejected", reason: "malformed_plan" });
+    expect(pickAssignment(base({ plans: [{ role: "isolated_reader", snapshotDigest: SNAPSHOT, budgetLeft: 0, runDurationMs: 1 }] }))).toEqual({ kind: "input_rejected", reason: "malformed_plan" });
     const plan = base().plans[0];
     expect(pickAssignment(base({ plans: [plan!, plan!] }))).toEqual({ kind: "input_rejected", reason: "duplicate_plan" });
   });
@@ -202,7 +194,7 @@ describe("보장 2: 고르는 순서는 입력 순서와 무관하다", () => {
     const picks = orders.map((connections) => pickAssignment(base({ connections })));
     for (const picked of picks) {
       expect(picked.kind).toBe("assign");
-      expect(picked.kind === "assign" && picked.input.executorId).toBe("executor/diagnosis/r1/s1");
+      expect(picked.kind === "assign" && picked.input.executorId).toBe("executor/isolated_reader/r1/s1");
       expect(picked.kind === "assign" && picked.connection).toBe(5);
     }
   });
@@ -238,7 +230,7 @@ describe("보장 3: 배정 판단은 roles/assign.ts의 것을 그대로 쓴다"
   test("통과한 후보만 고른다: 앞선 이름이라도 보류된 연결은 건너뛴다", () => {
     const stale = conn(1, "r1", { hello: { profile_revision: "old", policy_revision: "pol-1" } });
     const picked = pickAssignment(base({ connections: [stale, conn(2, "r2")] }));
-    expect(picked.kind === "assign" && picked.input.executorId).toBe("executor/diagnosis/r2/s1");
+    expect(picked.kind === "assign" && picked.input.executorId).toBe("executor/isolated_reader/r2/s1");
     expect(picked.kind === "assign" && picked.input.profileRevision).toBe("prof-1");
   });
 

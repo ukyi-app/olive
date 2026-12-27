@@ -8,11 +8,6 @@
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 
 export const TURN_REPORT = "turn_report";
-// 감독이 답 글(request_reply)의 인자에서 실패한 턴의 까닭으로 읽는 칸. 연결기는 모델의 호출에 이 칸이 있으면 거절한다. 감독은 이 폴더를 가져오지
-// 않아 같은 이름을 src/supervisor/runtime/reply-tool-wiring.ts에 따로 둔다(tool-calls-loopback.test.ts가 대조한다).
-// 함정: 이 칸을 모르는 감독은 글까지 게시 전에 거절하고, 그 거절이 제어에 닿기 전에 연결이 끊기면 사람이 받는 글이 없다. 그런 감독에 붙을 수 있는
-// 연결기는 실패를 알리는 글에 이 칸을 싣지 않는다.
-export const TURN_FAILURE_FIELD = "turn_failure";
 export type StopFailure = (typeof STOP_FAILURE_ERRORS)[number];
 
 // 같은 세션이 다음 말을 받아도 되는 까닭. 서버 쪽의 일시 오류로 확인된 이름만 둔다: 사용 한도로 거절된 턴 뒤에는 화면에 선택 메뉴가 열릴 수 있고, 그때

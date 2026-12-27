@@ -5,8 +5,7 @@ import { type Cause, isTime, RULES, type Verdict } from "../supervisor/accounts/
 
 type Item = Result["items"][number];
 
-export const FAILURE_LABEL = "모델 실패";
-const LABEL = `${FAILURE_LABEL}: `;
+const LABEL = "모델 실패: ";
 const UNKNOWN_TIME = "-";
 const CAUSES = Object.keys(RULES) as Cause[];
 const isFailure = ({ text }: Item): boolean => text.startsWith(LABEL);

@@ -278,7 +278,6 @@ export function capturingMakers(captured: Captured, trace: Trace, over: Partial<
         },
         onReceipt: (connection, verified) => real.onReceipt(connection, verified),
         watchReceipt: real.watchReceipt,
-        unsettled: real.unsettled,
       };
     },
     toolCalls: (ports) => {

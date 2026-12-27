@@ -8,7 +8,6 @@ import { makeMaterial, type Material, type MaterialInput } from "../../src/revie
 
 export const REPOSITORY = 42;
 export const COMMIT = "c".repeat(40);
-export const VERIFIED = "unit test";
 export const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 export const encode = (value: unknown) => new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value));
 
@@ -28,7 +27,7 @@ export function inputOf(files: readonly ArchiveFile[], changes: readonly Change[
     changes: changes.map(({ path, to, mode }) => ({ path, file: to === null ? null : { mode: mode ?? "100644", content: Buffer.from(to as string) } })),
   }, []);
   if (!built.ok) throw new Error(`묶음: ${built.reason} ${built.path}`);
-  return { repository, base_commit: COMMIT, base_tree: gitTreeSha(base), bundle_digest: sha256(built.bytes), request: more.request ?? "덧셈을 고쳐 줘", verified: VERIFIED, files, bundle: built.bytes };
+  return { repository, base_commit: COMMIT, base_tree: gitTreeSha(base), bundle_digest: sha256(built.bytes), request: more.request ?? "덧셈을 고쳐 줘", files, bundle: built.bytes };
 }
 // 내용은 그대로 두고 실행 비트만 바꾼 묶음을 손으로 짓는다. buildBundle은 이진 파일이면 거절하지만 읽는 쪽은 받는다.
 export function flippedInput(files: readonly ArchiveFile[], paths: readonly string[]): MaterialInput {
@@ -40,7 +39,7 @@ export function flippedInput(files: readonly ArchiveFile[], paths: readonly stri
   const length = Buffer.alloc(4);
   length.writeUInt32BE(head.length);
   const bundle = new Uint8Array(Buffer.concat([length, head]));
-  return { repository: REPOSITORY, base_commit: COMMIT, base_tree, bundle_digest: sha256(bundle), request: "실행 비트를 바꿔 줘", verified: VERIFIED, files, bundle };
+  return { repository: REPOSITORY, base_commit: COMMIT, base_tree, bundle_digest: sha256(bundle), request: "실행 비트를 바꿔 줘", files, bundle };
 }
 export function materialOf(input: MaterialInput): Material {
   const made = makeMaterial(input, []);

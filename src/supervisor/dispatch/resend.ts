@@ -25,10 +25,11 @@
 //    결과는 포트의 답대로(실었으면 resent)이며 at은 그 봉투의 시한이다(부르는 쪽은 그 at을 기억한다). 내보내기 포트를 얻다 던지면
 //    not_sent(sink_unavailable)이지만, 시작은 그 뒤의 마지막 시계 읽기가 먼저라 한도를 넘었으면 start_expired, 그 시계까지 던지면
 //    withheld(clock_unavailable)다.
-import { ACTION_SPECS, type Envelope, limits, PULL_REQUEST_SUBJECT } from "../../contract/v1/index.ts";
+import { ACTION_SPECS, type Envelope, limits } from "../../contract/v1/index.ts";
 import { LEDGER_RUN_STATES, type Ledger, type Restorer, type UnansweredInstruction } from "../../ledger/index.ts";
+import type { ArtifactClaim } from "../../transport/artifact.ts";
 import type { BundleDesk } from "./bundle-send.ts";
-import { type Drafted, type DraftAction, finalizeDraft, type RefusalReason as DraftRefusalReason, sealDraft, sessionStartDraft, startDraft, type StartDraftInput, stopDraft } from "./envelopes.ts";
+import { type Drafted, type DraftAction, finalizeDraft, type RefusalReason as DraftRefusalReason, sealDraft, sessionStartDraft, startDraft, stopDraft } from "./envelopes.ts";
 import type { Clock, InstructionSink, Random, Signer } from "./ports.ts";
 import { type MarkFailure, sendInstruction } from "./send-gate.ts";
 
@@ -68,8 +69,6 @@ export interface ResendPorts {
   readonly beatValid?: () => boolean;
   // 자체 리뷰의 시작이 가리킬 묶음의 지문과 길이(bundle-send.ts). 장부는 길이를 적지 않아 다시 낼 때마다 보관소에서 잰다. 빠지면 그 시작을 다시 내지 않는다.
   readonly bundles?: Pick<BundleDesk, "claim">;
-  // 리뷰 실행이 공개 PR의 것인가(runtime/pull-assign.ts의 pullRunOf). 그 시작에는 묶음 대신 subject를 싣는다. null은 읽지 못함이고 그 시작을 다시 내지 않는다.
-  readonly isPullRun: (runId: string) => boolean | null;
 }
 
 export interface ResendPolicy {
@@ -101,7 +100,7 @@ type Head = { readonly requestId: string; readonly runId: string; readonly actio
 // 시작의 마지막 시계 읽기(서명 뒤)에서도 나며 그때는 이미 서명한 봉투를 버린다.
 // run_unknown: 장부가 모른다고 옮긴(unknown_running) 실행의 시작(조회만 한다, D-92).
 // stop_recorded: 같은 실행에 종료가 적힌 시작(열자마자 닫힐 실행을 열지 않는다).
-// read_unknown: 리뷰 실행이 맡은 부탁의 목적을 읽지 못했거나, 싣기 직전의 다시 읽기가 모름이거나 같은 요청 ID의 칸(머리 칸과 본문을 다시 만들 칸)이 처음 읽은 것과 다르다.
+// read_unknown: 싣기 직전의 다시 읽기가 모름이거나 같은 요청 ID의 칸(머리 칸과 본문을 다시 만들 칸)이 처음 읽은 것과 다르다.
 // bundle_unusable: 자체 리뷰의 묶음을 보관소에서 확인하지 못했다.
 // beat_closed: 공유 함수 안에서 본 박자 유효 문이 닫혀 싣지 않았다. 표식 앞의 문이면 표식이 없고, 시작의 표식 뒤 마지막 판정의 문이면
 // 표식이 남는다.
@@ -393,13 +392,13 @@ const sameInstruction = (a: Item, b: Item): boolean =>
   (a.rebuild === null || b.rebuild === null ? a.rebuild === b.rebuild : sameValues(a.rebuild, b.rebuild));
 
 // 항목의 값만으로 만든 초안. 실행 줄을 따로 읽지 않는다. 정지 세대는 항목의 값(처음 지시의 세대)이다.
-function redraft(item: Item, rebuild: Rebuild, review: Pick<StartDraftInput, "bundle" | "subject">): Drafted<DraftAction> {
+function redraft(item: Item, rebuild: Rebuild, bundle: ArtifactClaim | undefined): Drafted<DraftAction> {
   const run = { runId: item.runId, runGeneration: item.runGeneration, executorId: item.executorId };
   const head = { requestId: item.requestId, stopGeneration: item.stopGeneration };
   switch (rebuild.action) {
     case "task_start": {
       const { action: _, ...fields } = rebuild;
-      return startDraft({ run: { ...run, kind: "worker", ...fields }, ...head, issuedAt: item.issuedAt, ...review });
+      return startDraft({ run: { ...run, kind: "worker", ...fields }, ...head, issuedAt: item.issuedAt, ...(bundle === undefined ? {} : { bundle }) });
     }
     case "session_start": {
       const { action: _, profileRevision, policyRevision, credential, ...session } = rebuild;
@@ -534,16 +533,11 @@ async function resendOne(ctx: Context, planned: Item, trace: Trace): Promise<Res
   if (link !== null) return withheld(link);
 
   // 파일을 읽는 동안 흐른 시간도 아래의 시각 확인에 들게 그 앞에서 읽는다.
-  let review: Pick<StartDraftInput, "bundle" | "subject"> = {};
+  let bundle: ArtifactClaim | undefined;
   if (rebuild.action === "task_start" && rebuild.role === "pr_review") {
-    const isPull = ctx.ports.isPullRun(item.runId);
-    if (isPull === null) return withheld("read_unknown");
-    if (isPull) review = { subject: PULL_REQUEST_SUBJECT };
-    else {
-      const claimed = ctx.ports.bundles?.claim({ runId: item.runId, digest: rebuild.snapshotDigest });
-      if (claimed?.kind !== "ready") return withheld("bundle_unusable");
-      review = { bundle: claimed.claim };
-    }
+    const claimed = ctx.ports.bundles?.claim({ runId: item.runId, digest: rebuild.snapshotDigest });
+    if (claimed?.kind !== "ready") return withheld("bundle_unusable");
+    bundle = claimed.claim;
   }
 
   // 시작은 판단한 뒤에도 연결·서명 포트 안에서 시각이 흐른다. 봉하기 직전과 내보내기 직전에 다시 읽어 발행 + 한도를 다시 본다.
@@ -565,7 +559,7 @@ async function resendOne(ctx: Context, planned: Item, trace: Trace): Promise<Res
   // 여기부터 내보내기까지 await가 없다. 취소·확정은 위에서 읽은 at으로, 시작은 연결 확인 뒤에 다시 읽은 시각으로 봉한다.
   let envelope: Envelope;
   try {
-    const drafted = redraft(item, rebuild, review);
+    const drafted = redraft(item, rebuild, bundle);
     if (!drafted.ok) return { ...head, outcome: "not_sealed", reason: drafted.reason, ...(drafted.field === undefined ? {} : { field: drafted.field }) };
     let sealed: ReturnType<typeof sealDraft>;
     try {

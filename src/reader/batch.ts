@@ -9,15 +9,13 @@ export const BATCH_FORMAT = "olive-reader-batch/v1";
 export const BATCH_MAX_BYTES = FRAME_MAX_BODY_BYTES;
 export const SOURCES_MAX = 16;
 
-export const SOURCE_KINDS = ["pull_request", "pull_request_diff", "comment", "repository_file", "web_page", "repository_issue"] as const;
+export const SOURCE_KINDS = ["pull_request", "pull_request_diff", "comment", "repository_file", "web_page"] as const;
 // 관리자가 쓴 글도 여기서는 자료다. 승인은 현관이 확인한 관리자의 말에서만 생긴다.
 export const AUTHORS = ["admin", "collaborator", "other", "unknown"] as const;
 
 export type Place =
   // GitHub의 숫자 ID와 커밋. 이름은 바뀔 수 있어 적지 않는다.
   | { readonly repository: number; readonly commit: string }
-  // repository_issue와 그 댓글. 이슈의 글은 어느 커밋에도 있지 않다.
-  | { readonly repository: number; readonly issue: number }
   // web_page만. 주소 글자는 남이 고른 글이라 해시만 싣는다.
   | { readonly address_sha256: string };
 
@@ -100,10 +98,6 @@ function sourceOf(raw: unknown, refuse: Refuse): CollectedSource {
 
 function placeOf(kind: CollectedSource["kind"], place: unknown): Place {
   if (kind === "web_page") return { address_sha256: matching(fieldsOf(place, ["address_sha256"]).address_sha256, SHA256) };
-  if (kind === "repository_issue" || (kind === "comment" && typeof place === "object" && place !== null && Object.hasOwn(place, "issue"))) {
-    const { repository, issue } = fieldsOf(place, ["repository", "issue"]);
-    return { repository: positive(repository), issue: positive(issue) };
-  }
   const { repository, commit } = fieldsOf(place, ["repository", "commit"]);
   return { repository: positive(repository), commit: matching(commit, COMMIT) };
 }

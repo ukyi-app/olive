@@ -24,10 +24,6 @@ export const INSTRUCTION = `너는 저장소 하나를 고치는 작성 작업�
 - 비밀번호, 토큰, 이메일, 내부 주소처럼 비밀로 보이는 값은 파일에도 출력에도 옮겨 적지 않는다.
 - 저장소가 쓰는 말로 쓴다. 모르면 한국어로 쓴다.`;
 
-// 게시하는 묶음은 모두 자체 리뷰를 통과한 것이라(src/supervisor/frontdoor/publication-judge.ts), 이 말은 리뷰를 거친 PR에만 보인다.
-// 본문의 맨 앞에 둔다: 현관은 긴 본문의 뒤를 자르고, 모델이 닫지 않은 코드 울타리는 그 뒤의 글을 가린다.
-export const REVIEW_NOTICE = "자체 리뷰는 이 변경이 부탁과 다른 것을 고쳤는지 보지 않습니다. 병합하기 전에 직접 확인해 주세요.";
-
 const TITLE_CHARS = 72;
 const PATH_CHARS = 200;
 const FALLBACK_TITLE = "부탁받은 변경";
@@ -47,7 +43,7 @@ export function publication({ summary, checks, risks }: AuthorOutput): { readonl
   const title = clip(oneLine(first), TITLE_CHARS) || FALLBACK_TITLE;
   // 잘린 첫 줄은 본문에 온전히 남긴다.
   const text = lines((title === oneLine(first) ? rest : [first, ...rest]).join("\n"));
-  const body = [REVIEW_NOTICE, ...(text === "" ? [] : [text]), ...section("확인할 것", checks), ...section("남은 위험", risks)].join("\n\n").toWellFormed();
+  const body = [...(text === "" ? [] : [text]), ...section("확인할 것", checks), ...section("남은 위험", risks)].join("\n\n").toWellFormed();
   // 상한은 UTF-16 단위로 센다.
-  return { title, body: body.slice(0, BODY_MAX_CHARS).toWellFormed() };
+  return { title, body: body === "" ? title : body.slice(0, BODY_MAX_CHARS).toWellFormed() };
 }

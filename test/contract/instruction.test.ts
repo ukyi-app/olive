@@ -91,25 +91,6 @@ test("instruction: 변경 묶음의 지문과 길이는 pr_review의 시작에 �
   expect(REVIEW_BUNDLE_MAX_BYTES).toBe(ARTIFACT_MAX_BYTES);
 });
 
-test("instruction: 공개 PR 리뷰의 시작은 묶음 대신 subject를 싣는다. 리뷰의 시작에는 둘 가운데 정확히 하나가 있고, 다른 역할의 시작에는 모르는 칸이다", async () => {
-  const start = cases.find((c) => c.name === "accept/task-start")!.message.body as Record<string, unknown>;
-  const ctx = { recipient: { kind: "worker_executor", role: "pr_review" }, header: { issued_at: ISSUED } } as unknown as Parameters<typeof parseTaskStart>[2];
-  const bundle = { digest: "d".repeat(64), length: 1 };
-  const parsed = parseTaskStart({ ...start, role: "pr_review", subject: "pull_request" }, "body", ctx);
-  expect([parsed.subject, Object.hasOwn(parsed, "bundle")]).toEqual(["pull_request", false]);
-  // 칸을 안 쓰는 시작의 본문에는 빈 칸도 남지 않는다: 남으면 모든 시작의 digest가 바뀐다.
-  expect(Object.keys(parseTaskStart(start, "body", { ...ctx, recipient: { kind: "worker_executor", role: "diagnosis" } } as typeof ctx)).sort()).toEqual(Object.keys(start).sort());
-  expect(Object.hasOwn(parseTaskStart({ ...start, role: "pr_review", bundle }, "body", ctx), "subject")).toBe(false);
-  const reason = async (role: string, more: object) => {
-    const result = await verifyCase(withBody(cases, keys, "task-start", (b) => void Object.assign(b, { role }, more)));
-    return result.ok ? "ok" : result.reason;
-  };
-  expect(await reason("pr_review", { subject: "pull_request" })).toBe("role_mismatch");
-  for (const bad of [null, "", "bundle", "pull_review", true, { kind: "pull_request" }]) expect(await reason("pr_review", { subject: bad }), JSON.stringify(bad)).toBe("body_malformed");
-  expect([await reason("pr_review", {}), await reason("pr_review", { subject: "pull_request", bundle })]).toEqual(["body_malformed", "unknown_field"]);
-  for (const role of ROLES) if (role !== "pr_review") expect(await reason(role, { subject: "pull_request" }), role).toBe("unknown_field");
-});
-
 test("instruction: 값의 범위(기한, 임대, 결과 digest, 사유)", async () => {
   const reason = async (name: string, change: (b: Record<string, unknown>) => void) => {
     const result = await verifyCase(withBody(cases, keys, name, change));

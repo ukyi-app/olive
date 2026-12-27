@@ -1,6 +1,6 @@
 # 작성 역할 프로그램
 
-부탁 하나를 받아 저장소 하나를 고치고, 정해진 시험을 통과한 변경만 묶음 하나로 낸다. 작업자 실행기의 대리가 역할 프로필대로 띄운다. **PR은 만들지 않고 GitHub 자격도 받지 않는다.** 일은 감독이 배정하고(`src/supervisor/runtime/author-assign.md`), 이미지를 쓰는 차트는 homelab의 `platform/olive`에 있고 기본으로 꺼져 있다.
+부탁 하나를 받아 저장소 하나를 고치고, 정해진 시험을 통과한 변경만 묶음 하나로 낸다. 작업자 실행기의 대리가 역할 프로필대로 띄운다. **PR은 만들지 않고 GitHub 자격도 받지 않는다.** 일은 감독이 배정하고(`src/supervisor/runtime/author-assign.md`), 이미지를 쓰는 차트는 아직 없다.
 
 **부탁이 틀렸거나 변경이 실패해도 종료 코드는 0이다.** 까닭은 결과에 있다. 0이 아닌 끝은 설정이 틀렸을 때(130), 뜻밖의 오류(132), 끝내라는 신호를 받았을 때(143)뿐이고 결과가 없다. 표준 오류에는 까닭만 있고 값은 없다.
 
@@ -23,7 +23,7 @@
 |---|---|---|
 | `request` | 부탁, 저장소, 자격의 종류를 본다 | `request_invalid`, `repository_refused`, `auth_not_subscription` |
 | `source` | 작업 볼륨을 비우고, 압축본을 받아 풀고, 트리를 견준다 | `work_root_invalid`(볼륨의 경로가 없거나 링크를 지난다. 비우지 않았다), `work_not_cleared`, 그리고 `source.md`의 까닭(`tree_mismatch` 등) |
-| `author` | Claude Code를 한 번 돌린다 | `needs_input`, `cannot_complete`, `rate_limit`·`billing`(`code:`는 풀리는 시각), **`usage_credits`**(계정의 추가 과금이 켜져 있어 멈췄다. 계정 설정에서 끈 뒤 다시 부탁한다), `login_failed`, `refused`, `timed_out`, `cancelled`, `mismatch_<무엇>`, 그리고 `claude.ts`의 `NotStarted`와 `claude-stream.ts`의 `Failure` |
+| `author` | Claude Code를 한 번 돌린다 | `needs_input`, `cannot_complete`, `rate_limit`·`billing`(`code:`는 풀리는 시각), `login_failed`, `refused`, `timed_out`, `cancelled`, `mismatch_<무엇>`, 그리고 `claude.ts`의 `NotStarted`와 `claude-stream.ts`의 `Failure` |
 | `processes` | 남은 프로세스가 0개가 될 때까지 3초 동안 다시 센다. 이미 시작한 계수는 3초가 지나도 끝까지 기다린다. 수집 앞과 끝의 정리에서 본다 | `author_running`, `author_unknown`(세지 못했다) |
 | `collect` | 바뀐 것만 묶음으로 만든다 | **`no_changes`**(실패가 아니다), 그리고 `collect.md`의 까닭 |
 | `verify` | 원본과 묶음으로 새 폴더를 짓고 시험을 돌린다 | `command_failed`(`code:`는 종료 코드), `command_timed_out` 등 영수증의 `outcome`, 그리고 `verify.md`의 까닭(`secret_in_file` 등) |
@@ -48,7 +48,6 @@
 - **`path:`** 기준에 있던 파일의 이름이다. 비밀로 보이면 `withheld`다. **모델이 지은 이름은 싣지 않는다:** 이름표 없는 비밀이 이름에 들면 검사가 알아보지 못한다. 폴더를 읽다 거절한 이름(링크 따위)도 그래서 없고, 그때는 `file:`도 없다.
 - **`cleanup:`** 실패한 뒤의 정리까지 실패했다. 값은 `author_running`, `author_unknown`, `work_not_cleared`다.
 - **`model:`** 모델이 쓴 글이다(되묻는 말과 선택지, 못 한 까닭). 믿지 않는 글로 다룬다.
-- **PR의 제목과 본문은 모델의 요약에서 지어 묶음에 넣는다**(`prompt.ts`의 `publication`). 본문의 맨 앞은 코드가 쓰는 `REVIEW_NOTICE`다: 현관이 긴 본문의 뒤를 자르므로 뒤에 두지 않는다.
 - **묶음은 `/tmp/olive-author.bundle`(`src/executor/bundle-file.ts`의 `BUNDLE_FILE`)에 있다.** 통과한 때만 생긴다. 프로그램이 0으로 끝난 뒤, 대리가 `/tmp`를 비우기 전에 읽는다(`src/agent/agent.md`). 결과에는 참조를 적지 않는다: 참조는 실행기가 바이트에서 만든다.
 
 ## 띄우기

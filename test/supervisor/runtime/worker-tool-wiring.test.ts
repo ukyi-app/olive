@@ -61,7 +61,7 @@ function world() {
       return () => void state.timers.splice(state.timers.indexOf(timer), 1);
     },
   });
-  const facts = (over: Partial<ToolCallFacts> = {}): ToolCallFacts => ({ runId: id(), session, inputJobId: owner, callId: id(), receivedAt: NOW, ...over });
+  const facts = (over: Partial<ToolCallFacts> = {}): ToolCallFacts => ({ runId: id(), session, inputJobId: owner, callId: id(), ...over });
   // 다음 타이머까지 시각을 옮기고 부른다. 걸린 타이머가 없으면 거짓이다.
   const step = async () => {
     const next = state.timers.sort((a, b) => a.at - b.at).shift();

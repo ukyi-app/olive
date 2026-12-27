@@ -1,6 +1,5 @@
 // Claude Code를 띄우는 단 한 자리. 실행 파일의 경로 밖의 인자와 환경은 여기서 고정 값으로만 만든다. 질문은 인자와 환경에 싣지 않고 stdin으로만 준다.
 import { CLAUDE_PATH, CREDENTIAL_ENV, PROXY_ENV } from "../body/config.ts";
-import { creditsOn } from "../claude/usage-credits.ts";
 import { type Limits, MODEL } from "./limits.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
 import { MODEL_TOOLS, SERVER_NAME } from "./relay-routes.ts";
@@ -72,7 +71,7 @@ export function questionInput(question: string, now: Date): string {
 }
 
 export interface Model {
-  // 프로세스가 끝났다. ok는 0으로 끝났다는 뜻이고, whole은 표준 출력을 끝까지 읽었고 빈 줄이 아닌 모든 줄이 온전한 사건이었다는 뜻이다.
+  // 프로세스가 끝났다. ok는 0으로 끝났다는 뜻이고, whole은 표준 출력을 끝까지 읽어 모든 줄을 전했고 마지막 줄이 끊기지 않았다는 뜻이다.
   readonly ended: Promise<{ readonly ok: boolean; readonly whole: boolean }>;
   // SIGTERM, 유예, SIGKILL. 여러 번 불러도 한 번이다.
   stop(): void;
@@ -97,14 +96,9 @@ export function startModel(plan: ClaudePlan, input: string, options: { readonly 
   };
   const reader = child.stdout.getReader();
   let abandoned = false;
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let intact = true;
-  // 줄 하나가 깨졌어도 뒤의 줄은 읽는다.
-  const take = (line: string) => {
-    if (line.trim() !== "" && !options.onLine(line)) intact = false;
-  };
   const read = (async () => {
+    const decoder = new TextDecoder();
+    let buffer = "";
     for (;;) {
       const { done, value } = await reader.read();
       if (done) {
@@ -112,12 +106,11 @@ export function startModel(plan: ClaudePlan, input: string, options: { readonly 
         if (abandoned) return false;
         // 글자가 중간에 끊겼으면 여기서 대체 문자가 나와 온전한 사건이 되지 못한다.
         buffer += decoder.decode();
-        take(buffer);
-        return intact;
+        return buffer === "" || options.onLine(buffer);
       }
       buffer += decoder.decode(value, { stream: true });
       for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
-        take(buffer.slice(0, at));
+        options.onLine(buffer.slice(0, at));
         buffer = buffer.slice(at + 1);
       }
     }
@@ -129,15 +122,6 @@ export function startModel(plan: ClaudePlan, input: string, options: { readonly 
     const whole = await Promise.race([read, Bun.sleep(500).then(() => false)]);
     abandoned = true;
     void reader.cancel().catch(() => {});
-    if (!whole) {
-      try {
-        // 끝을 보지 못한 글은 사건으로 읽지 않는다. 추가 과금의 표시만 예외다: 놓치면 싣지 말아야 할 답이 나간다.
-        const rest = buffer + decoder.decode();
-        if (creditsOn(JSON.parse(rest))) options.onLine(rest);
-      } catch {
-        // 온전한 JSON이 아니면 표시가 있었는지 알 수 없다. 상태를 쓰지 못한 것이면 표시는 이미 남았다.
-      }
-    }
     return { ok: code === 0, whole };
   })();
   return { ended, stop };

@@ -305,14 +305,3 @@ test("고르기 직전에 다시 읽은 후보가 모름·예외·틀린 꼴이�
     }
   }
 });
-
-test("계정은 부탁마다 한 번만 고른다: 자격을 기다리는 사이 답이 바뀌는 고르기여도 처음 고른 계정의 자격으로 잇는다. 다음 박자는 다시 고른다", async () => {
-  const r = rig([connection()]);
-  const linked: unknown[] = [];
-  const { assignToolRequest } = r.ports.ledger;
-  (r.ports as { ledger: AssignLoopPorts["ledger"] }).ledger = { ...r.ports.ledger, assignToolRequest: (input) => (linked.push(input.credential.account), assignToolRequest(input)) };
-  const answers = ["acct-b", "acct-c", "acct-d", "acct-e"];
-  const policy: AssignLoopPolicy = { ...POLICY, selectAccount: () => ({ kind: "fixed", account: { account: answers.shift()!, method: "subscription" } }) };
-  for (let beat = 0; beat < 2; beat += 1) expect((await requestOutcome(r, policy)).requests).toMatchObject([{ outcome: "assigned" }]);
-  expect([linked, answers]).toEqual([["acct-b", "acct-c"], ["acct-d", "acct-e"]]);
-});

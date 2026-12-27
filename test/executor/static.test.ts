@@ -21,8 +21,6 @@ const READABLE = new Set([
   "input_digest",
   // 결과 조각 틀로 온 변경 묶음의 지문·길이와 대조한다(묶음 자체는 본문에 없다).
   "bundle",
-  // 묶음 없는 리뷰라는 표시. 닫힌 값 하나이고 묶음을 기다릴지와 프로필이 받는지만 가른다.
-  "subject",
   "credential",
   "reason",
   "lease_until",
@@ -200,7 +198,6 @@ test("정적: 세션 실행기 코드와 진입점은 child.ts 한 곳에서만 
     "src/session/tools.ts",
     "src/session/turn-report.ts",
     "src/session/watch.ts",
-    "src/session/word.ts",
   ]);
   for (const file of [...sessionFiles, SESSION_ENTRY]) {
     const source = await code(file);
@@ -290,5 +287,5 @@ test("정적: 본체 init은 program.ts 한 곳에서만 띄우고 socket.ts의 
   expect(spawner).toContain("Bun.spawn([plan.program, ...plan.argv], {");
   const init = await code(BODY_INIT);
   expect([...init.matchAll(/\bspawnProgram\(/g)]).toHaveLength(1);
-  expect(init).toContain("{ program: options.claudeBin, argv: claudeArgvFor(options), cwd: work, env, ...PTY_SIZE }");
+  expect(init).toContain("{ program: options.claudeBin, argv: options.author === true ? AUTHOR_CLAUDE_ARGV : CLAUDE_ARGV, cwd: work, env, ...PTY_SIZE }");
 });

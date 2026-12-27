@@ -18,7 +18,7 @@ const DOC = {
   orders: {
     orchestrator: { subscriptions: ["first", "second", "third"] },
     diagnosis: { credits: ["second"], subscriptions: ["first", "second"] },
-    isolated_reader: { subscriptions: ["second"] },
+    isolated_reader: { credits: ["second"] },
   },
 };
 const FIRST: AccountRef = { account: "first", method: "subscription" };
@@ -62,7 +62,7 @@ describe("설정 파일", () => {
         orders: {
           orchestrator: { credits: [], subscriptions: ["first", "second", "third"], creditsEnabled: false },
           diagnosis: { credits: ["second"], subscriptions: ["first", "second"], creditsEnabled: false },
-          isolated_reader: { credits: [], subscriptions: ["second"], creditsEnabled: false },
+          isolated_reader: { credits: ["second"], subscriptions: [], creditsEnabled: false },
         },
       },
     });
@@ -94,8 +94,7 @@ describe("설정 파일", () => {
       [orders({ diagnosis: { credits: ["first"], subscriptions: ["first"] } }), "method_not_registered"],
       [orders({ orchestrator: { subscriptions: ["first"], credits: ["second"] } }), "method_not_allowed"],
       [orders({ isolated_reader: { credits: ["second"], subscriptions: ["first"] } }), "method_not_allowed"],
-      [orders({ pr_review: { credits: ["second"], subscriptions: ["first"] } }), "method_not_allowed"],
-      [orders({ memory_curator: { subscriptions: ["first"] } }), "method_not_allowed"],
+      [orders({ pr_review: { subscriptions: ["first"] } }), "method_not_allowed"],
       [orders({ orchestrator: { subscriptions: [] } }), "empty_order"],
       [orders({ diagnosis: { subscriptions: ["first"] } }), "shape"],
       [orders({ orchestrator: null }), "shape"],

@@ -28,10 +28,6 @@
 
 **403에 `request_forbidden`이 함께 오면 `login_failed`가 아니라 `failed`의 `api_error`다.** 정책 거절이 이 꼴이고, 모델 중계가 거절했는지 그 뒤의 API가 거절했는지는 이 두 칸으로 가르지 못한다. 자격을 바꾸기 전에 중계의 허용 모델부터 본다.
 
-**계정의 추가 과금이 켜져 있으면 `failed`의 `usage_credits`다.** 출력이 다 온 뒤에 알아도 버린다. 보는 칸과 출처는 [src/claude/ask.md](../claude/ask.md) "추가 과금"에 있다.
-
-**성공이라고 적힌 결과도 그대로 믿지 않는다.** 마지막 결과가 턴이 끝까지 갔다고 적은 꼴(`src/claude/stream-lines.ts`의 `isCompleted`)이 아니면, API의 실패를 적었을 때는 그 실패로, 그 밖에는 `failed`의 `execution_error`로 가른다. `stop_reason`이 모델이 스스로 끝낸 이름(`tool_use`, `end_turn`, `stop_sequence`)이 아니면(출력 상한, 모르는 이름, 빠진 것) `failed`의 `invalid_output`이다. 결과 뒤에 assistant나 user 줄이 오면 턴이 이어진 것이라 `invalid_stream`이다. 부탁한 모델이 쓴 assistant 줄이 하나도 없으면 `mismatch`의 `model`이다: 첫 줄과 결과의 모델은 부탁한 이름이라 누가 답했는지의 근거가 아니다. 정상으로 끝난 결과의 `stop_reason`은 `tool_use`일 수 있다.
-
 **표준 출력의 끝을 보지 못하면 `failed`의 `invalid_stream`이다.** 남은 후손이 표준 출력을 쥐고 있거나 읽기가 실패한 때다. 뒤에 훅이나 정한 도구 밖의 부름이 더 있었는지 모르므로 출력이 좋아도 받지 않는다. 이미 읽은 줄이 말한 실패(한도, 로그인 따위)와 출력에 보인 자격(`credential_in_output`)은 그 이름으로 남는다.
 
 **`not_started`가 아니면 작업 폴더가 바뀌었을 수 있다.** 실패한 끝에는 Claude Code가 쓴 글을 싣지 않는다.
@@ -47,7 +43,7 @@ Claude Code는 작업 폴더에 빈 파일과 폴더를 남긴다: `.env`와 그
 - **파일 도구는 OS 샌드박스 밖에서 돈다.** 숨길 경로를 `sandbox.filesystem`과 `permissions.deny` 두 곳에 적는 까닭이다. 쓰기는 `Edit(//<작업 폴더>/**)` 하나만 허락한다. 경로 없는 `Write`를 허락하면 어디에나 쓴다.
 - **`failIfUnavailable`은 도구가 있는지만 본다.** 커널이 bwrap을 막아도 Claude Code는 뜨고, 첫 줄에 `sandbox_enabled: true`를 적고, 명령이 모두 실패한 채 정상으로 끝난다. 그래서 띄우기 전에 같은 꼴의 bwrap을 한 번 돌린다.
 - **구독 자격만 받는다.** 다른 방식의 이름이나 API 키 꼴의 값은 띄우기 전에 거절하고, 떴더라도 첫 줄의 `apiKeySource`가 `none`이 아니면 끝낸다.
-- **자격은 환경 이름 하나로만 간다.** `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`이 도구의 환경에서 지운다. 모델이 출력에 자격의 조각(16자)을 적으면 출력을 버린다. 빈칸이나 보이지 않는 글자를 끼운 것도 든다. **작업 폴더의 파일에 적은 것은 보지 않는다.** 변경을 거두는 쪽이 검사한다.
+- **자격은 환경 이름 하나로만 간다.** `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`이 도구의 환경에서 지운다. 모델이 출력에 자격의 조각(16자)을 적으면 출력을 버린다. **작업 폴더의 파일에 적은 것은 보지 않는다.** 변경을 거두는 쪽이 검사한다.
 - **명령을 떼어 놓는 기능을 끈다**(`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`). 떼어 놓은 명령이 끝나면 Claude Code가 차례를 한 번 더 열어 `init`과 `result`가 둘씩 나오고, 끝이 `invalid_stream`이 되어 한 일을 버린다. 끄면 Bash 도구에서 `run_in_background`가 빠지고, 그 칸을 적은 부름은 오류로 돌아간다. 셸의 `&`로 띄운 것은 명령의 샌드박스와 함께 끝난다.
 - **Claude Code에 든 플러그인은 이름으로 끈다**(`BUILTIN_PLUGINS`). 판이 올라 새 이름이 생기면 `mismatch: plugins`로 멈춘다.
 
