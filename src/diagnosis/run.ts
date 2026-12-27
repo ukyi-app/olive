@@ -92,6 +92,8 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
   }
   const refused = queries.find(({ outcome }) => outcome === "refused")?.code as Stop | undefined;
   const stop = stream.halt ?? (hardStop ? "time" : null) ?? stream.failure ?? refused ?? (stream.message === 0 ? "model_unavailable" : null);
+  // 이 프로그램이 끝낸 모델의 끝은 계정의 실패가 아니다.
+  const failure = stream.halt !== null || hardStop || options.signal.aborted ? null : stream.verdict(ok ? "ok" : "failed");
   const complete = ok && stream.halt === null && stream.ended && stream.memo.trim() !== "";
-  return buildResult({ text: stream.memo, queries, stop, complete, dropped: stream.dropped, forbidden: [options.token], limits });
+  return buildResult({ text: stream.memo, queries, stop, complete, dropped: stream.dropped, failure, forbidden: [options.token], limits });
 }

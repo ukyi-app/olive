@@ -13,7 +13,7 @@ import type { CancelDelivery } from "../../../src/supervisor/dispatch/cancel.ts"
 import type { ReplySessionPort } from "../../../src/supervisor/frontdoor/reply-tool.ts";
 import { briefReader, CLOSED_PORTS, createToolPorts, LINKED_PORTS, liveSessionPort, type ToolAdapterDeps, type ToolLedger } from "../../../src/supervisor/runtime/tools-adapter.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
-import { deleteStored, readBrief, type ResultBackend, resultBody, storeResult, sweepBriefs, sweepResults, sweepStored } from "../../../src/supervisor/scheduler/result-store.ts";
+import { deleteStored, readBrief, readStored, type ResultBackend, resultBody, storeResult, sweepBriefs, sweepResults, sweepStored } from "../../../src/supervisor/scheduler/result-store.ts";
 import { handleToolCall, type ToolAnswer, type ToolCallContext, type ToolLedgerPort, type ToolPorts } from "../../../src/supervisor/scheduler/tools.ts";
 import { readText } from "../../files.ts";
 import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, session, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
@@ -54,7 +54,7 @@ interface World {
 }
 
 // prepare: 장부를 연 뒤 할 일. 기본은 복원을 다 거친 장부에 소유자 둘(A, B)을 접수한다. options는 장부 열기의 선택(결함 주입 등)이다.
-function world(prepare: (ledger: Ledger) => void = withOwners, options: Parameters<typeof open>[1] = {}): World {
+function world(prepare: (ledger: Ledger) => void = withOwners, options: Parameters<typeof open>[1] = {}, artifacts?: ToolAdapterDeps["artifacts"]): World {
   const ledger = open(tempPath(), options);
   prepare(ledger);
   const calls: Name[] = [];
@@ -83,6 +83,7 @@ function world(prepare: (ledger: Ledger) => void = withOwners, options: Paramete
     policy: { judge: (role, purpose) => (role === "diagnosis" && purpose === "diagnose" ? "allowed" : "purpose_not_allowed") },
     config: { purposeBriefMaxChars: 200 },
     random: { bytes: (length) => bytes.shift() ?? getRandomValues(new Uint8Array(length)) },
+    ...(artifacts === undefined ? {} : { artifacts }),
     cancel: {
       links: { mayIssue: () => ({ ok: true }) },
       clock: { now: () => NOW },
@@ -262,6 +263,20 @@ test("결과: 부탁한 입력은 확정한 결과를 받는다. 남의 부탁�
   expect(direct(others.ref)).toEqual({ known: false });
   expect(direct(MISSING)).toEqual({ known: false });
   expect(touched).toBe(0);
+});
+
+test("결과: 진단이 실은 모델 실패의 항목은 보관소에는 남고 본체에 주는 결과에서는 빠진다. 작성 접수를 켠 감독도 같다", () => {
+  const failure = { kind: "risk", text: "모델 실패: usage_limit_reached 1900000000000" } as const;
+  const [first] = RESULT.items;
+  const last = { kind: "risk", text: "한계: 저장소 선언과는 대조하지 않았다." } as const;
+  for (const artifacts of [undefined, { read: () => { throw new Error("진단의 결과에서 묶음을 읽지 않는다"); } }]) {
+    const w = world(longOwners, {}, artifacts);
+    const reported: Result = { ...RESULT, items: [first!, failure, last] };
+    const { ref, storedRef } = finished(w, A, reported);
+    expect(askResult(w, ref)).toEqual(given(ref, { ...PUBLIC, items: [first, last] }));
+    const kept = readStored({ backend: w.results, gate: { readable: () => ({ known: true, value: true }) } }, { ref: storedRef, owner: A, digest: resultDigest(reported) });
+    expect(kept.status === "ok" && new TextDecoder().decode(kept.bytes)).toContain(failure.text);
+  }
 });
 
 test("결과: 끝나지 않은 작업은 result_not_ready, 결과 없이 끝난 작업은 result_check_failed, 정리 대기는 result_cleanup_pending이다", () => {
