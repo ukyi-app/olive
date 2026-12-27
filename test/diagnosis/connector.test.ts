@@ -81,39 +81,69 @@ test("부름마다 다른 번호를 기록과 답에 함께 적고, 자료 표�
   expect([absent.records[0]!.id, absent.text(1).endsWith("\n조회 번호: Q1")]).toEqual(["Q1", true]);
 });
 
-const CAUSES = { evidence: ["Q1"], excluded: [{ cause: "노드의 메모리 부족", refs: ["Q2"] }], alternatives: ["메모리 누수"] };
+const CHOSEN = { evidence: ["Q1"], excluded: [{ cause: "node", refs: ["Q2"] }], alternatives: ["memory"] };
+const TAKEN = "적어 두었다. 이제 메모를 써라.";
+// 두 조회의 답을 받은 다음 응답이다.
+async function asked(over: Partial<SharedState> = {}) {
+  const s = setup(over);
+  await s.call(1);
+  await s.call(2);
+  Object.assign(s.state, { message: 2 });
+  return s;
+}
 
-test("원인을 넘기는 도구: 꼴이 맞는 것만 통째로 적고, 틀리면 까닭을 답한다", async () => {
+test("원인을 넘기는 도구: 칸의 꼴이 맞는 것만 적고, 틀리면 까닭을 답한다", async () => {
   const wrong: readonly (readonly [string, unknown])[] = [
     ["칸이 빠짐", { evidence: [], excluded: [] }],
-    ["모르는 칸", { ...CAUSES, grade: "확실" }],
+    ["모르는 칸", { ...CHOSEN, grade: "확실" }],
     ["인자가 없음", undefined],
-    ["글로 준 번호", { ...CAUSES, evidence: "Q1" }],
-    ["붙여 쓴 번호", { ...CAUSES, excluded: [{ cause: "노드 과부하", refs: ["Q4Q1", "Q2"] }] }],
-    ["번호의 꼴", { ...CAUSES, evidence: ["1"] }],
-    ["줄바꿈이 붙은 번호", { ...CAUSES, evidence: ["Q1\n"] }],
-    ["넷째 번호", { ...CAUSES, evidence: ["Q1", "Q2", "Q3", "Q4"] }],
-    ["넷째 원인", { ...CAUSES, alternatives: ["가", "나", "다", "라"] }],
-    ["여러 줄의 원인", { ...CAUSES, alternatives: ["password: |\n  correct horse battery"] }],
-    ["줄 구분자", { ...CAUSES, alternatives: ["하나\u2028둘"] }],
-    ["81자", { ...CAUSES, alternatives: ["가".repeat(81)] }],
-    ["글이 아닌 원인", { ...CAUSES, alternatives: ["--"] }],
-    ["글에 든 번호", { ...CAUSES, excluded: [{ cause: "노드 과부하 [Q4Q1]", refs: ["Q2"] }] }],
-    ["보이지 않는 글자로 숨긴 번호", { ...CAUSES, alternatives: ["노드 과부하 Q\u200b4"] }],
+    ["배열", [CHOSEN]],
+    ["글로 준 번호", { ...CHOSEN, evidence: "Q1" }],
+    ["번호가 없는 배제", { ...CHOSEN, excluded: [{ cause: "node" }] }],
+    ["넷째 번호", { ...CHOSEN, evidence: ["Q1", "Q2", "Q1", "Q2"] }],
+    ["넷째 원인", { ...CHOSEN, alternatives: ["app", "load", "cpu", "image"] }],
   ];
   for (const [name, args] of wrong) {
-    const s = setup();
-    await s.call(1, "t1", "note_causes", args as object);
-    expect([name, s.kept, s.lines[0].result.isError, s.text(1).startsWith("꼴이 틀려 받지 않았다. ")]).toEqual([name, [], true, true]);
+    const s = await asked();
+    await s.call(3, "t3", "note_causes", args as object);
+    expect([name, s.kept, s.lines[2].result.isError, s.text(3).startsWith("꼴이 틀려 받지 않았다. ")]).toEqual([name, [], true, true]);
   }
-  const s = setup();
-  await s.call(1, "t1", "note_causes", CAUSES);
-  const longest = { ...CAUSES, alternatives: ["가".repeat(80), "FAQ1 페이지 오류"] };
-  await s.call(2, "t2", "note_causes", longest);
-  expect([s.kept, s.lines.map(({ result }) => result.isError), s.text(1)]).toEqual([[CAUSES, longest], [false, false], "적어 두었다. 이제 메모를 써라."]);
+  const s = await asked();
+  await s.call(3, "t3", "note_causes", CHOSEN);
+  expect([s.kept, s.lines[2].result.isError, s.text(3)]).toEqual([[CHOSEN], false, TAKEN]);
   // 조회가 아니다: 중계에 묻지 않고, 조회의 수와 번호와 기록에 들지 않는다.
-  await s.call(3);
-  expect([s.asked.length, s.records.map(({ id }) => id), s.text(3).includes("남은 조회 59번")]).toEqual([1, ["Q1"], true]);
+  await s.call(4);
+  expect([s.asked.length, s.records.map(({ id }) => id), s.text(4).includes("남은 조회 57번")]).toEqual([3, ["Q1", "Q2", "Q3"], true]);
+});
+
+test("원인을 넘기는 도구: 목록에 없는 원인은 그 항목만 빼고 한 번 알린다. 모델이 쓴 글은 어디에도 남지 않는다", async () => {
+  // 가려야 했던 글들: 굵게 쓴 비밀번호, 이름과 값을 나눈 비밀번호, 로그의 문장.
+  for (const text of ["**password:** hunterabc", "**password**: hunterabc", "password: |", "correct horse battery", "synthetic batch violet failed", "노드 문제", "Node", "constructor", "", "가".repeat(300), 7, null]) {
+    const s = await asked();
+    await s.call(3, "t3", "note_causes", { evidence: ["Q1"], excluded: [{ cause: text, refs: ["Q2"] }, ...CHOSEN.excluded], alternatives: [text, "memory"] });
+    expect([text, s.kept, s.lines[2].result.isError]).toEqual([text, [CHOSEN], false]);
+    expect(s.text(3)).toBe("적어 두었다. 2개는 뺐다: 목록에 없는 원인이거나, 이 부름 전에 답을 받은 조회의 번호가 아니다. 목록에 없는 원인은 메모의 추정이나 다음에 쓴다. 이제 메모를 써라.");
+  }
+});
+
+test("원인을 넘기는 도구: 부르기 전에 답을 받은 조회의 번호만 인정한다", async () => {
+  // 조회 0건에서 먼저 부르고 나서 조회한다.
+  const early = setup();
+  await early.call(1, "t1", "note_causes", { evidence: ["Q1"], excluded: [{ cause: "node", refs: ["Q1"] }], alternatives: ["app"] });
+  await early.call(2);
+  expect([early.records.map(({ id, outcome }) => [id, outcome]), early.kept]).toEqual([[["Q1", "ok"]], [{ evidence: [], excluded: [], alternatives: ["app"] }]]);
+  expect(early.text(1)).toContain("2개는 뺐다");
+
+  const s = await asked();
+  // Q3은 아직 답을 받지 않은 조회다. 섞인 배제는 통째로 빠지고, 근거에서는 그 번호만 빠진다.
+  await s.call(3, "t3", "note_causes", { evidence: ["Q1", "Q3", "1"], excluded: [{ cause: "node", refs: ["Q1", "Q3"] }, { cause: "cpu", refs: ["Q2"] }], alternatives: [] });
+  // 같은 응답에서 나란히 부른 조회는 답이 먼저 나갔어도 모델이 보지 못했다.
+  await s.call(4);
+  await s.call(5, "t5", "note_causes", { ...CHOSEN, evidence: ["Q3"] });
+  // 다음 응답에서는 본 것이다.
+  Object.assign(s.state, { message: 3 });
+  await s.call(6, "t6", "note_causes", { ...CHOSEN, evidence: ["Q3"] });
+  expect(s.kept).toEqual([{ evidence: ["Q1"], excluded: [{ cause: "cpu", refs: ["Q2"] }], alternatives: [] }, { ...CHOSEN, evidence: [] }, { ...CHOSEN, evidence: ["Q3"] }]);
 });
 
 test("원인을 넘기는 도구: 조회를 더 할 자리가 있을 때만 고쳐 부르라고 하고, 정한 횟수 뒤에는 받지 않는다", async () => {
@@ -128,7 +158,7 @@ test("원인을 넘기는 도구: 조회를 더 할 자리가 있을 때만 고�
 
   const s = setup();
   for (let at = 1; at <= CAUSE_CALLS_MAX; at += 1) await s.call(at, `t${at}`, "note_causes", {});
-  for (let at = 1; at <= 20; at += 1) await s.call(100 + at, "t1", "note_causes", CAUSES);
+  for (let at = 1; at <= 20; at += 1) await s.call(100 + at, "t1", "note_causes", CHOSEN);
   expect(s.lines.map(({ result }) => (result.content[0].text as string).endsWith(again))).toEqual([...Array(CAUSE_CALLS_MAX - 1).fill(true), ...Array(21).fill(false)]);
   expect([s.kept, s.text(120)]).toEqual([[], "이 도구는 3번까지만 받는다. 더 부르지 말고 메모를 써라."]);
 });
@@ -247,7 +277,7 @@ test("토큰: 답이 문맥에 쌓이는 실행에서 닫힌 뒤에 원인을 �
     do await tool(400);
     while (!s.text(id).startsWith("조회를 닫았다"));
     expect([items, start, s.text(id).startsWith("조회를 닫았다(토큰의 상한)")]).toEqual([items, start, true]);
-    await tool(600, "note_causes", CAUSES);
+    await tool(600, "note_causes", CHOSEN);
     respond(1_200)();
     expect([items, start, s.kept.length, stream.halt, stream.used < LIMITS.tokens]).toEqual([items, start, 1, null, true]);
   }

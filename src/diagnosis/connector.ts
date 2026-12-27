@@ -55,6 +55,8 @@ export function createConnector(deps: ConnectorDeps) {
   // 묻지 않은 부름에도 번호를 준다. 모델이 그 번호를 근거로 대면 지어낸 번호와 갈린다.
   let numbered = 0;
   let causeCalls = 0;
+  // 답을 돌려준 조회의 번호와 그 부름을 낸 응답.
+  const answered = new Map<string, number>();
   let received = 0;
   // 지금 응답이 시작된 뒤에 넘긴 답. 다음 응답의 입력이 되기 전이라 state에는 아직 없다.
   let delivered = 0;
@@ -106,7 +108,10 @@ export function createConnector(deps: ConnectorDeps) {
     const built = buildQuery(name, input);
     const ref = `Q${(numbered += 1)}`;
     // 번호는 자료 표시 밖에 적는다: 안에 두면 남이 쓴 글이 흉내 낸 번호와 갈리지 않는다.
-    const say = (text: string, isError = false) => reply(id, `${text}\n조회 번호: ${ref}`, isError);
+    const say = (text: string, isError = false) => {
+      answered.set(ref, message);
+      reply(id, `${text}\n조회 번호: ${ref}`, isError);
+    };
     const place = built.ok
       ? { family: built.query.family, target: built.query.target, window: built.query.window, cursor: built.query.cursor }
       : { family: familyOf(name), target: name, window: null, cursor: null };
@@ -155,19 +160,21 @@ export function createConnector(deps: ConnectorDeps) {
     causeCalls += 1;
     const write = "더 부르지 말고 메모를 써라.";
     if (causeCalls > CAUSE_CALLS_MAX) return reply(id, `이 도구는 ${CAUSE_CALLS_MAX}번까지만 받는다. ${write}`, true);
-    const causes = causesFrom(input);
-    if (causes === null) {
+    const state = await counted(callId);
+    // 같은 응답에서 나란히 부른 조회의 답은 모델이 원인을 고를 때 아직 보지 못한 것이다.
+    const read = causesFrom(input, (ref) => state !== null && (answered.get(ref) ?? Infinity) < state.message);
+    if (read === null) {
       // 고쳐 부르면 모델이 문맥을 한 번 더 읽는다. 조회를 하나 더 할 만큼 남았을 때만 권한다.
-      const state = await counted(callId);
       const again = causeCalls < CAUSE_CALLS_MAX && state !== null && stopOf(state) === null;
       return reply(id, `꼴이 틀려 받지 않았다. ${CAUSES_SHAPE}. ${again ? "고쳐서 다시 부르거나 그냥 메모를 써라." : write}`, true);
     }
     try {
-      deps.keep(causes);
+      deps.keep(read.causes);
     } catch {
       return reply(id, `적어 두지 못했다. ${write}`, true);
     }
-    reply(id, "적어 두었다. 이제 메모를 써라.");
+    const dropped = `${read.dropped}개는 뺐다: 목록에 없는 원인이거나, 이 부름 전에 답을 받은 조회의 번호가 아니다. 목록에 없는 원인은 메모의 추정이나 다음에 쓴다. `;
+    reply(id, `적어 두었다. ${read.dropped === 0 ? "" : dropped}이제 메모를 써라.`);
   }
 
   async function handle(line: string): Promise<void> {

@@ -36,7 +36,7 @@ export const LIMITS: Limits = {
 };
 
 // 근거 등급의 칸(grade.ts)에서 모델이 채울 수 있는 만큼. 글자는 코드 포인트로 센다. 넘은 칸은 잘라 읽지 않고 통째로 거절한다: 잘린 뒤의 참조나 대안이 없는 것으로 읽혀 등급이 올라간다.
-export const CLAIM_LIMITS = { evidence: 3, excluded: 3, excludedRefs: 3, alternatives: 3, refChars: 16, textChars: 80 } as const;
+export const CLAIM_LIMITS = { evidence: 3, excluded: 3, excludedRefs: 3, alternatives: 3, refChars: 16, textChars: 200 } as const;
 
 // 원인을 넘기는 도구(causes.ts)를 받는 횟수. 조회 횟수에 세지 않으므로 따로 막지 않으면 끝없이 되풀이할 수 있다.
 export const CAUSE_CALLS_MAX = 3;

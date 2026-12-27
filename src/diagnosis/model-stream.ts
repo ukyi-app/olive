@@ -5,6 +5,7 @@
 //   있어야 하고, 응답이 흐르는 동안의 출력은 받은 글의 크기로 어림했다가 message_delta에서 실제 값으로 바꾼다.
 import { isCompleted, sameModel } from "../claude/stream-lines.ts";
 import { creditsOn } from "../claude/usage-credits.ts";
+import { withoutInvisible } from "../secret-scan/scan.ts";
 import { type Exit, judgeFailure, type Verdict } from "../supervisor/accounts/judge.ts";
 import { type Limits, MODEL, type Stop } from "./limits.ts";
 import { parseMemo } from "./memo.ts";
@@ -25,6 +26,8 @@ const TURN_FINISHED: ReadonlySet<unknown> = new Set(["end_turn", "stop_sequence"
 // 성공한 result 뒤의 message_stop도 그렇다: 응답의 시작 없이 온 것은 이미 끝난 응답의 끝이다.
 const TURN_LINES: ReadonlySet<unknown> = new Set(["assistant", "user", "stream_event", "result"]);
 
+type Piece = { text: string; finished: boolean };
+
 export class ModelStream {
   // 시작한 응답의 수.
   message = 0;
@@ -43,11 +46,9 @@ export class ModelStream {
   private settledOutput = 0;
   private flowingBytes = 0;
   private largestOutput = 0;
-  // 응답마다의 글. 마지막 도구 부름 뒤의 것만 메모다: 그 앞의 글은 조사 도중의 혼잣말이다.
-  private pieces: { text: string; finished: boolean }[] = [];
-  private piece: { text: string; finished: boolean } | null = null;
-  // 메모를 다 쓴 뒤에 원인을 넘기는 도구를 불렀을 때의 그 메모. 뒤에 메모를 다시 쓰지 않으면 이것이 메모다.
-  private early: { text: string; finished: boolean }[] = [];
+  // 응답마다의 글. 마지막 조회 뒤의 것만 메모다: 그 앞의 글은 조사 도중의 혼잣말이다. 원인을 넘기는 도구를 부를 때마다 묶음을 나눈다: 메모를 그 앞에 쓰기도 한다.
+  private parts: Piece[][] = [[]];
+  private piece: Piece | null = null;
   private toolsChecked = false;
   // 판정에 넘길 줄. 오류의 글이 들어 있으므로 판정의 이름과 시각만 밖으로 낸다. last는 result가 아니라 턴의 마지막 줄이다.
   private last: Json | null = null;
@@ -65,20 +66,12 @@ export class ModelStream {
     return this.input + this.output;
   }
 
-  // 메모로 쓸 글.
-  get memo(): string {
-    return this.joined().text;
-  }
-
-  // 마지막 응답의 글이 끝까지 왔다.
-  get ended(): boolean {
-    return this.written.at(-1)?.finished ?? true;
-  }
-
-  private get written(): { text: string; finished: boolean }[] {
-    const { early, pieces } = this;
-    if (early.length === 0) return pieces;
-    return pieces.at(-1)?.finished === true && parseMemo(pieces.map(({ text }) => text).join("")) !== null ? pieces : early;
+  // 메모로 쓸 글. 묶음이 여럿이면 이름표 뒤에 내용이 하나라도 있는 마지막 것이고, 어디에도 없으면 글이 있는 마지막 것이다.
+  // dropped: 쓰다 끊긴 줄을 뺐다. ended: 마지막 응답의 글이 끝까지 왔다.
+  get written(): { readonly text: string; readonly dropped: boolean; readonly ended: boolean } {
+    const all = this.parts.map((pieces) => this.joined(pieces));
+    const labelled = all.findLast(({ text }) => Object.values(parseMemo(withoutInvisible(text)) ?? {}).some((lines) => lines.length > 0));
+    return labelled ?? all.findLast(({ text }) => text.trim() !== "") ?? all.at(-1)!;
   }
 
   // 턴의 마지막 줄이 끝까지 갔다는 result다. 흐름의 응답이 정상으로 끝났다고 했어도 이 줄의 말이 다르면 완료가 아니다.
@@ -88,14 +81,9 @@ export class ModelStream {
     return last?.type === "result" && isCompleted(last) && TURN_FINISHED.has(last.stop_reason);
   }
 
-  // 쓰다 끊긴 줄을 메모에서 뺐다.
-  get dropped(): boolean {
-    return this.joined().dropped;
-  }
-
   // 끊긴 줄은 뜻이 뒤집힐 수 있어, 다음 응답이 그 자리부터 이어 쓴 것만 남긴다. 응답 상한에서 끊기면 Claude Code가 이어 쓰라고 시키지만
   // 모델이 이름표나 빈 줄로 새로 시작하기도 한다. 그대로 이으면 조각에 다른 줄이 붙는다.
-  private joined(): { readonly text: string; readonly dropped: boolean } {
+  private joined(pieces: readonly Piece[]): ModelStream["written"] {
     let text = "";
     let dropped = false;
     const dropCut = () => {
@@ -103,14 +91,14 @@ export class ModelStream {
       dropped ||= text.slice(at).trim() !== "";
       text = text.slice(0, at);
     };
-    const { written } = this;
-    written.forEach((piece, at) => {
+    pieces.forEach((piece, at) => {
       const first = piece.text.split("\n", 1)[0]!;
-      if (written[at - 1]?.finished === false && (first.trim() === "" || parseMemo(first) !== null)) dropCut();
+      if (pieces[at - 1]?.finished === false && (first.trim() === "" || parseMemo(first) !== null)) dropCut();
       text += piece.text;
     });
-    if (!this.ended) dropCut();
-    return { text, dropped };
+    const ended = pieces.at(-1)?.finished ?? true;
+    if (!ended) dropCut();
+    return { text, dropped, ended };
   }
 
   // 끝난 모습의 판정. 이 역할의 자격은 구독 토큰(CREDENTIAL_ENV)뿐이다.
@@ -187,13 +175,9 @@ export class ModelStream {
       case "content_block_start": {
         const block = isRecord(event.content_block) ? event.content_block : {};
         if (block.type === "tool_use") {
-          if (block.name !== modelToolName(CAUSES_TOOL_NAME)) this.early = [];
-          else {
-            // 도구를 부르기 시작했으면 그 앞의 글은 끝까지 온 것이다.
-            if (this.piece !== null) this.piece.finished = true;
-            if ((parseMemo(this.memo)?.summary.length ?? 0) > 0) this.early = this.written;
-          }
-          this.pieces = [];
+          // 도구를 부르기 시작했으면 그 앞의 글은 끝까지 온 것이다.
+          if (this.piece !== null) this.piece.finished = true;
+          this.parts = block.name === modelToolName(CAUSES_TOOL_NAME) ? [...this.parts, []] : [[]];
           this.piece = null;
           if (typeof block.id === "string") this.calls.push(block.id);
         }
@@ -203,7 +187,7 @@ export class ModelStream {
         const delta = isRecord(event.delta) ? event.delta : {};
         for (const piece of [delta.text, delta.partial_json, delta.thinking]) if (typeof piece === "string") this.flowingBytes += Buffer.byteLength(piece);
         if (delta.type === "text_delta" && typeof delta.text === "string") {
-          if (this.piece === null) this.pieces.push((this.piece = { text: "", finished: false }));
+          if (this.piece === null) this.parts.at(-1)!.push((this.piece = { text: "", finished: false }));
           this.piece.text += delta.text;
         }
         break;

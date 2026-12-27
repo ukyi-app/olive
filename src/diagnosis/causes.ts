@@ -1,22 +1,43 @@
-// 모델이 도구로 넘기는 배제한 원인, 남은 원인, 첫 추정의 근거. 칸을 읽고 근거의 번호를 조회 기록과 맞춘다.
-// 메모의 글에서는 읽지 않는다: 자유로운 글에서는 어느 줄이 어느 원인의 것인지 가릴 수 없다. 비밀 검사와 싣는 자리는 memo.ts가 정한다.
-import { gradeOf, type GradeClaim, readClaim, type Receipt, receiptsFrom, shows } from "./grade.ts";
+// 모델이 도구로 고르는 배제한 원인, 남은 원인, 첫 추정의 근거. 칸을 읽고 근거의 번호를 조회 기록과 맞춘다.
+// 원인은 아래 목록에서만 고른다: 모델이 쓴 글을 받으면 비밀이나 로그의 글이 섞였는지 가려야 한다. 싣는 자리는 memo.ts가 정한다.
+import { type ExcludedCause, gradeOf, type GradeClaim, readClaim, type Receipt, receiptsFrom, shows } from "./grade.ts";
 import { CLAIM_LIMITS } from "./limits.ts";
-import { oneLine } from "./memo.ts";
 import { CAUSES_TOOL_NAME } from "./relay-routes.ts";
 import type { Family, QueryRecord } from "./shared.ts";
-import { withoutInvisible } from "../secret-scan/scan.ts";
 
 export const CAUSE_LABELS = { excluded: "배제", left: "남은 원인" } as const;
 
-const REF = "^Q[0-9]{1,4}$";
-const refs = (maxItems: number, description: string) => ({ type: "array", maxItems, items: { type: "string", pattern: REF }, description });
-const cause = { type: "string", maxLength: CLAIM_LIMITS.textChars } as const;
+// 모델이 고르는 값과 메모에 보이는 글.
+export const CAUSES = {
+  node: "노드 문제",
+  memory: "메모리 부족",
+  cpu: "CPU 부족",
+  storage: "디스크나 볼륨 문제",
+  image: "이미지 문제",
+  config: "설정 오류",
+  permission: "권한이나 자격 문제",
+  rollout: "최근 배포",
+  dependency: "의존하는 서비스의 문제",
+  network: "네트워크 문제",
+  probe: "상태 확인(probe) 설정 문제",
+  load: "부하 증가",
+  app: "앱 자체의 오류",
+} as const;
+export type Cause = keyof typeof CAUSES;
+const isCause = (value: unknown): value is Cause => typeof value === "string" && Object.hasOwn(CAUSES, value);
+
+export interface Causes extends GradeClaim {
+  readonly excluded: readonly (ExcludedCause & { readonly cause: Cause })[];
+  readonly alternatives: readonly Cause[];
+}
+
+const refs = (maxItems: number, description: string) => ({ type: "array", maxItems, items: { type: "string", pattern: "^Q[0-9]{1,4}$" }, description });
+const cause = { type: "string", enum: Object.keys(CAUSES) } as const;
 
 // 칸은 GradeClaim과 같다.
 export const CAUSES_TOOL = {
   name: CAUSES_TOOL_NAME,
-  description: `조회가 끝나면 메모를 쓰기 전에 한 번 부른다. 조회가 아니다. 원인은 한 줄에 ${CLAIM_LIMITS.textChars}자까지 쓰고, 그 글에는 조회 번호를 쓰지 않는다. 번호는 조회의 답 끝에 있다.`,
+  description: `조회가 끝나면 메모를 쓰기 전에 한 번 부른다. 조회가 아니다. 원인은 이 목록의 값으로만 고른다: ${Object.entries(CAUSES).map(([value, text]) => `${value}(${text})`).join(", ")}. 목록에 없는 원인은 여기에 넣지 말고 메모의 추정이나 다음에 쓴다. 번호는 이미 받은 조회의 답 끝에 있다.`,
   inputSchema: {
     type: "object",
     properties: {
@@ -34,25 +55,19 @@ export const CAUSES_TOOL = {
   },
 } as const;
 
-export const CAUSES_SHAPE = `evidence, excluded, alternatives가 모두 있어야 하고 저마다 최대 ${CLAIM_LIMITS.excluded}개다. 원인은 번호 없는 한 줄 ${CLAIM_LIMITS.textChars}자까지, 번호는 "Q1" 꼴의 배열이다`;
+export const CAUSES_SHAPE = `evidence, excluded, alternatives가 모두 있어야 하고 저마다 최대 ${CLAIM_LIMITS.excluded}개다. 번호는 "Q1" 꼴의 배열이다`;
 
-const LINE_BREAK = /[\n\v\f\r\u0085\u2028\u2029]/;
-// 글에 번호가 있으면 배열의 번호와 어긋난 조회를 가리킬 수 있다.
-const NUMBERED = /(?<![A-Za-z0-9_-])Q\d/i;
+const only = (list: unknown, ok: (one: any) => boolean): unknown => (Array.isArray(list) ? list.filter(ok) : list);
 
-// 꼴이 하나라도 틀리면 null이다. 일부만 받으면 빠진 배제나 대안이 없는 것으로 읽힌다.
-export function causesFrom(value: unknown): GradeClaim | null {
-  const claim = readClaim(value);
+// 칸의 꼴이 틀리면 null이다. 목록에 없는 원인과 answered가 아닌 번호를 댄 배제는 그 항목만, 근거에서는 그 번호만 뺀다. dropped는 뺀 수다.
+export function causesFrom(value: unknown, answered: (ref: string) => boolean = () => true): { readonly causes: Causes; readonly dropped: number } | null {
+  const given = (value ?? {}) as Record<string, unknown>;
+  const claim = readClaim({ ...given, excluded: only(given.excluded, (one) => isCause(one?.cause)), alternatives: only(given.alternatives, isCause) }) as Causes | null;
   if (claim === null) return null;
-  const texts = [...claim.excluded.map(({ cause }) => cause), ...claim.alternatives];
-  const cited = [...claim.evidence, ...claim.excluded.flatMap(({ refs }) => refs)];
-  if (texts.some((text) => LINE_BREAK.test(text) || NUMBERED.test(withoutInvisible(text))) || !cited.every((ref) => new RegExp(REF).test(ref))) return null;
-  const tidy = (text: string) => oneLine(withoutInvisible(text));
-  return { evidence: claim.evidence, excluded: claim.excluded.map(({ cause, refs }) => ({ cause: tidy(cause), refs })), alternatives: claim.alternatives.map(tidy) };
+  const causes = { ...claim, evidence: claim.evidence.filter(answered), excluded: claim.excluded.filter(({ refs }) => refs.every(answered)) };
+  const size = (of: object) => Object.values(of).flat().length;
+  return { causes, dropped: size(given) - size(causes) };
 }
-
-// "없음"을 원인으로 실으면 확인하지 않은 "다른 원인은 없다"로 읽힌다.
-export const isNone = (text: string): boolean => /^(?:해당\s*)?없(?:음|다|습니다)\.?$/.test(text.trim());
 
 // 번호가 겹친 조회는 어느 쪽을 가리키는지 알 수 없어 뺀다. 연결기가 다시 뜨면 번호를 처음부터 매긴다.
 // 건수를 모르는 로그 답은 0건으로 센다: 센 값이 0인 한 줄도 항목으로 오고, 파이프가 그 이름을 바꾸면 갈리지 않는다.
@@ -69,19 +84,15 @@ export function isUnbacked({ evidence }: GradeClaim, queries: readonly QueryReco
   return reasons.includes("no_evidence") || reasons.includes("evidence_unseen");
 }
 
-export interface Excluded {
-  readonly cause: string;
-  // 이 원인을 배제할 때 실제로 무엇이든 본 자료의 종류.
-  readonly families: readonly Family[];
-}
-
-// 댄 조회가 모두 이 실행에서 답을 받았고 하나는 무엇이든 본 배제만 남긴다. 0건은 이름을 잘못 쓴 조회에서도 온다.
-export function excludedFrom({ excluded }: GradeClaim, queries: readonly QueryRecord[]): Excluded[] {
+// 댄 조회가 모두 이 실행에서 답을 받았고 하나는 무엇이든 본 배제만, 원인마다 실제로 본 자료의 종류와 함께 돌려준다. 0건은 이름을 잘못 쓴 조회에서도 온다.
+// 남은 원인으로도 고른 것은 배제하지 않는다: 어느 쪽이 맞는지 모르면 덜 단정한다.
+export function excludedFrom({ excluded, alternatives }: Causes, queries: readonly QueryRecord[]): ReadonlyMap<Cause, readonly Family[]> {
   const known = numbered(queries);
-  return excluded.flatMap(({ cause, refs }) => {
+  const out = new Map<Cause, readonly Family[]>();
+  for (const { cause, refs } of excluded) {
     const found = refs.map((ref) => known.find(({ receipt }) => receipt.id === ref));
-    if (isNone(cause) || !found.every((one) => one?.receipt.answered === true)) return [];
     const families = found.flatMap((one) => (one !== undefined && shows(one.receipt) ? [one.family] : []));
-    return families.length === 0 ? [] : [{ cause, families }];
-  });
+    if (families.length > 0 && found.every((one) => one?.receipt.answered === true) && !alternatives.includes(cause)) out.set(cause, [...(out.get(cause) ?? []), ...families]);
+  }
+  return out;
 }

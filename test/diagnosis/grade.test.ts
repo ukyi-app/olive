@@ -120,7 +120,7 @@ test("때: 배제에 댄 조회는 두 근거 사이의 틈을 메우지 못하�
 
 test("칸 읽기: 정한 수까지 받고, 넘거나 빠지거나 모르는 칸이 있으면 통째로 거절한다", () => {
   // 글자는 코드 포인트로 센다.
-  const [ref, cause] = ["Q".repeat(16), `가${"😀".repeat(79)}`];
+  const [ref, cause] = ["Q".repeat(16), `가${"😀".repeat(199)}`];
   const full = { evidence: [ref, ref, ref], excluded: Array(3).fill({ cause, refs: [ref, ref, ref] }), alternatives: [cause, cause, cause] };
   expect(readClaim(full)).toEqual(full);
   expect(readClaim({ evidence: [], excluded: [], alternatives: [] })).toEqual({ evidence: [], excluded: [], alternatives: [] });

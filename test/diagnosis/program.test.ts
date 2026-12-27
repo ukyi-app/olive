@@ -197,9 +197,9 @@ test("줄인 모드의 중계: 모델은 표시와 건수로만 답하고, 표�
 const HITS = { tool: "logs_hits", args: { query: '{app="web"} error' } };
 const UP = { tool: "metrics_query", args: { query: "up" } };
 const noted = (args: object, more: Omit<Extract<Step, { ask: unknown }>, "ask"> = {}): Step => ({ ask: [{ tool: "note_causes", args }], ...more });
-const CAUSES = { evidence: ["Q9"], excluded: [{ cause: "이미지의 문제", refs: ["Q1"] }, { cause: "앱의 오류", refs: ["Q2"] }, { cause: "트래픽 증가", refs: ["Q3", "Q1"] }], alternatives: ["메모리 누수"] };
+const CAUSES = { evidence: ["Q9"], excluded: [{ cause: "image", refs: ["Q1"] }, { cause: "app", refs: ["Q2"] }, { cause: "load", refs: ["Q3", "Q1"] }], alternatives: ["config"] };
 const NOTICE = "못 본 것: 추정을 뒷받침하는 조회를 확인하지 못했다.";
-const ADDED = [NOTICE, "배제: 이미지의 문제 (Kubernetes 상태로 확인)", "배제: 트래픽 증가 (Kubernetes 상태, 지표로 확인)", "남은 원인: 메모리 누수"];
+const ADDED = [NOTICE, "배제: 이미지 문제 (Kubernetes 상태로 확인)", "배제: 부하 증가 (Kubernetes 상태, 지표로 확인)", "남은 원인: 설정 오류"];
 
 test("원인을 넘기는 도구: 넘긴 칸이 실제 조회 기록과 맞을 때만 메모의 끝에 실리고, 실패해도 메모는 부르지 않은 것과 같다", async () => {
   const run = async (steps: readonly Step[], freeText = false) => {
@@ -218,11 +218,11 @@ test("원인을 넘기는 도구: 넘긴 칸이 실제 조회 기록과 맞을 �
   const lines = async (...steps: Step[]) => texts(await run(steps));
   expect(await lines(noted(CAUSES), { say: MEMO })).toEqual([...texts(plain), ...ADDED]);
   // 앞의 것 대신 마지막 것을 쓰고, 꼴이 틀린 것은 앞의 것을 지우지 않는다.
-  expect(await lines(noted({ ...CAUSES, alternatives: ["앞의 것"] }), noted(CAUSES), noted({}), { say: MEMO })).toEqual([...texts(plain), ...ADDED]);
+  expect(await lines(noted({ ...CAUSES, alternatives: ["node"] }), noted(CAUSES), noted({}), { say: MEMO })).toEqual([...texts(plain), ...ADDED]);
   // 메모를 먼저 쓰고 부른 뒤 다시 쓰지 않아도 그 메모가 남는다.
   expect(await lines(noted(CAUSES, { first: MEMO }), { say: "메모를 마쳤다." })).toEqual([...texts(plain), ...ADDED]);
   for (const steps of [
-    [noted({ ...CAUSES, alternatives: "메모리 누수" }), { say: MEMO }],
+    [noted({ ...CAUSES, alternatives: "config" }), { say: MEMO }],
     [{ put: "causes.json.next", text: null }, noted(CAUSES), { say: MEMO }],
     [noted(CAUSES), { put: "causes.json", text: "{" }, { say: MEMO }],
     [noted(CAUSES), { put: "causes.json", text: '{"evidence":[]}' }, { say: MEMO }],
@@ -231,15 +231,15 @@ test("원인을 넘기는 도구: 넘긴 칸이 실제 조회 기록과 맞을 �
     const { answers, ...result } = await run(steps);
     expect([steps, result, answers.length]).toEqual([steps, plain, 1]);
   }
-  // 조회 기록을 읽지 못하면 배제를 받칠 조회도, 글을 준 조회가 있었는지도 모른다.
+  // 조회 기록을 읽지 못하면 배제를 받칠 조회를 모른다.
   const lost = await run([noted(CAUSES), { put: "queries.jsonl", text: null }, { say: MEMO }]);
   expect([lost.summary.endsWith(plain.summary), all(lost).includes("배제"), all(lost).includes("남은 원인"), all(lost).includes("뒷받침")]).toEqual([true, false, false, false]);
   // 추가 과금으로 돈 모델이 넘긴 원인은 그 메모와 함께 버린다.
   const paid = await stage([{ ask: [PODS] }, noted(CAUSES), { say: MEMO }, { emit: [limitEvent(CREDITS_ON[0]![1])] }], {}, undefined, false);
   expect(all(accepted(await paid.run()))).not.toMatch(/배제|남은 원인|뒷받침/);
-  // 글을 준 중계에서는 정한 문장인 알림만 실린다.
+  // 글을 준 중계에서도 같다: 새 줄에는 모델이 쓴 글이 없다.
   const { answers: __, ...open } = await run([{ say: MEMO }], true);
-  expect(texts(await run([noted(CAUSES), { say: MEMO }], true))).toEqual([...texts(open), NOTICE]);
+  expect(texts(await run([noted(CAUSES), { say: MEMO }], true))).toEqual([...texts(open), ...ADDED]);
 }, 60_000);
 
 test("원인을 넘기는 도구: 상한 바로 앞에서 불러도 메모를 잃지 않는다. 헛부름 하나와 같은 몫을 쓴다", async () => {
