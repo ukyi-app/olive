@@ -361,6 +361,34 @@ test("기록의 입력: 소유자는 접수한 입력이어야 하고, 칸마다
   for (const phase of TOOL_REQUEST_PHASES) expect(PHASES as readonly string[]).toContain(phase);
 });
 
+for (const [first, second] of [["isolated_reader", "code_author"], ["code_author", "isolated_reader"]] as const) {
+  test(`한 입력의 읽기와 작성: ${first} 줄이 있으면 취소했거나 실행에 이었거나 장부를 다시 열어도 ${second} 줄을 적지 않는다. 다른 입력은 막지 않는다`, () => {
+    const of = (owner: string, role: typeof first | typeof second) => request(owner, keyOf(owner, role), { role, purpose: role });
+    for (const state of ["대기", "취소", "배정", "다시 엶"] as const) {
+      const path = tempPath();
+      let ledger = ready(open(path));
+      owners(ledger);
+      const { ref } = must(ledger.recordToolRequest(of(A, first))).request;
+      if (state === "취소") must(ledger.cancelToolRequest({ owner: A, ref, sessionId: SESSION.id, callId: id(), now: NOW }));
+      if (state === "배정") {
+        const { snapshotDigest, profileRevision, policyRevision, credential, deadlineAt, budgetLeft } = worker();
+        must(ledger.assignToolRequest({ ref, runId: id(), snapshotDigest: snapshotDigest as string, profileRevision, policyRevision, executorId: `executor/${first}/0/store-a`, credential, deadlineAt, budgetLeft, now: NOW }));
+      }
+      if (state === "다시 엶") {
+        ledger.close();
+        ledger = ready(open(path));
+      }
+      const denied = { ok: false, reason: "excluded_by_request" };
+      expect<unknown>([state, ledger.recordToolRequest(of(A, second)), ledger.findToolRequest({ owner: A, dedupeKey: keyOf(A, second) })]).toEqual([state, denied, { known: true, value: null }]);
+      // 거절은 고장이 아니고, 같은 부탁의 재전송과 진단과 다른 입력은 그대로다.
+      expect(must(ledger.recordToolRequest(of(A, first)))).toMatchObject({ outcome: "existing", request: { ref } });
+      must(ledger.recordToolRequest(requestOf(A)));
+      must(ledger.recordToolRequest(of(B, second)));
+      expect(ledger.health()).toEqual({ writable: true });
+    }
+  });
+}
+
 test("실행에 이은 부탁: 취소된 부탁과 두 번째 잇기는 제약이 막고, 이어진 줄의 단계는 이은 실행 줄의 상태다", () => {
   const path = tempPath();
   const ledger = ready(open(path));

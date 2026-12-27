@@ -33,6 +33,14 @@ test("reader 묶음: 같은 글이라도 자리와 묶음이 다르면 참조가
   expect(new Set([...refsOf(BATCH_ID), ...refsOf(BATCH_ID.replace("0b", "1b"))]).size).toBe(4);
 });
 
+const ISSUE_PLACE = { repository: 42, issue: 7 };
+test("reader 묶음: 이슈와 그 댓글의 자리는 커밋이 아니라 이슈 번호다", () => {
+  const answer = made([comment("이슈", { kind: "repository_issue", place: ISSUE_PLACE }), comment("댓글", { place: ISSUE_PLACE })]);
+  if (!answer.ok) throw new Error(answer.reason);
+  expect(answer.batch.sources.map(({ kind, place }) => [kind, place])).toEqual([["repository_issue", ISSUE_PLACE], ["comment", ISSUE_PLACE]]);
+  expect(readBatch(answer.bytes)).toEqual({ ok: true, batch: answer.batch });
+});
+
 test("reader 묶음: 틀린 원문은 까닭을 붙여 거절한다", () => {
   const { author: _, ...anonymous } = comment("글");
   const cases: readonly (readonly [string, readonly unknown[], string])[] = [
@@ -50,6 +58,11 @@ test("reader 묶음: 틀린 원문은 까닭을 붙여 거절한다", () => {
     ["주소의 해시가 아닌 웹", [{ ...page, place: { address_sha256: "https://example.com" } }], "shape"],
     ["댓글에 웹의 자리", [comment("글", { place: page.place })], "unknown_field"],
     ["웹에 저장소의 자리", [{ ...page, place: comment("글").place }], "unknown_field"],
+    ["이슈에 커밋의 자리", [comment("글", { kind: "repository_issue" })], "unknown_field"],
+    ["PR에 이슈의 자리", [comment("글", { kind: "pull_request", place: ISSUE_PLACE })], "unknown_field"],
+    ["파일에 이슈의 자리", [comment("글", { kind: "repository_file", place: ISSUE_PLACE })], "unknown_field"],
+    ["댓글에 커밋과 이슈의 자리", [comment("글", { place: { ...ISSUE_PLACE, commit: COMMIT } })], "unknown_field"],
+    ["이슈 번호 0", [comment("글", { kind: "repository_issue", place: { ...ISSUE_PLACE, issue: 0 } })], "shape"],
     ["더 붙은 칸", [{ ...comment("글"), trusted: true }], "unknown_field"],
     ["빠진 칸", [anonymous], "shape"],
     ["상한을 넘는 글", [comment("a".repeat(BATCH_MAX_BYTES))], "too_large"],

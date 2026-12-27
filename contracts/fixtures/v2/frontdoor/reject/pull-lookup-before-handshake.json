@@ -1,0 +1,52 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/pull-lookup-before-handshake",
+  "description": "인사 전의 연결에 온 PR 묻기",
+  "base": "accept/pull-lookup",
+  "changed": [
+    "context.handshake"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "handshake_required"
+  },
+  "keys": {
+    "supervisor": "NvCiELqISmjvBEr2P0V6W6dljkSNGziBBoqY0uUO9ZE"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "none",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "b2ce4719bdea0ba9ae9190825e8a59e9a3aaddf7e9a0a347127e0106daceda9d",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "pull_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000f0",
+      "nonce": "000000000000000000000000000000f0"
+    },
+    "signature": "pqI2bE0nAT3xsx-mIA4gRgXLIvg9tB9qTPI7RDjBEnJS9gicderyIl9lJZXfIqRm12R6pqV0mLvOiClVpZsUDA",
+    "body": {
+      "repository": "example-org/example-app",
+      "number": 42
+    }
+  },
+  "signing_input": "{\"action\":\"pull_lookup\",\"body_digest\":\"b2ce4719bdea0ba9ae9190825e8a59e9a3aaddf7e9a0a347127e0106daceda9d\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000f0\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000f0\",\"sender\":\"supervisor\"}"
+}

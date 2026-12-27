@@ -650,23 +650,26 @@ test("프로필의 stdin: 칸이 없으면 받지 않고, \"brief\"만 받으며
   expect(await begin(harness({ files }))).toMatchObject({ ok: true });
 });
 
-test("프로필의 inputFile: pr_review가 stdin과 함께 \"bundle\"로 켤 때만 받고, 다른 역할이나 다른 값은 기동을 막는다", async () => {
+test("프로필의 inputFile: pr_review가 stdin과 함께 정한 두 값으로 켤 때만 받고, 다른 역할이나 다른 값은 기동을 막는다", async () => {
   const review = { ...PROFILE, role: "pr_review", stdin: "brief", inputFile: "bundle" };
   expect(parseProfile(JSON.stringify(review))).toMatchObject({ role: "pr_review", inputFile: "bundle" });
   expect(Object.hasOwn(parseProfile(JSON.stringify({ ...PROFILE, stdin: "brief" })), "inputFile")).toBe(false);
   const bad = [
     ...["diagnosis", "code_author", "isolated_reader"].map((role) => ({ ...review, role })),
     { ...PROFILE, role: "pr_review", inputFile: "bundle" },
-    ...["bytes", "", null, true].map((inputFile) => ({ ...review, inputFile })),
+    ...["bytes", "pull_request", "", null, true].map((inputFile) => ({ ...review, inputFile })),
   ];
   for (const profile of bad) {
     const files = contents();
     files.set(FILES.profile, JSON.stringify(profile));
     expect(await begin(harness({ files }), settings({ role: profile.role as "pr_review" })), JSON.stringify(profile)).toMatchObject({ ok: false, step: "material", code: EXECUTOR_EXIT.material, reason: "profile_input_file" });
   }
-  const files = contents();
-  files.set(FILES.profile, JSON.stringify(review));
-  expect(await begin(harness({ files }), settings({ role: "pr_review" }))).toMatchObject({ ok: true });
+  for (const inputFile of ["bundle", "bundle_or_pull_request"]) {
+    const files = contents();
+    files.set(FILES.profile, JSON.stringify({ ...review, inputFile }));
+    expect(parseProfile(JSON.stringify({ ...review, inputFile }))).toMatchObject({ inputFile });
+    expect(await begin(harness({ files }), settings({ role: "pr_review" })), inputFile).toMatchObject({ ok: true });
+  }
 });
 
 const AUTHOR_PROFILE = { ...PROFILE, role: "code_author", argv: ["/opt/claude/claude", "/work", "/olive/link"] };

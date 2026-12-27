@@ -5,15 +5,21 @@
 // 단계 기한보다 짧음, 현관이 바뀔 때 옛 링크의 물음)도 여기서 본다. 실제 TLS 위의 한 바퀴는 boot-frontdoor-loopback.test.ts다.
 import { describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { parsePrincipal } from "../../../src/contract/v1/index.ts";
 import { type Envelope, FRONTDOOR_CONTRACT } from "../../../src/contract/v2/index.ts";
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
+import { frontDoorOriginOf } from "../../../src/supervisor/frontdoor/effects.ts";
 import { replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { type LiveFrontDoor, type RunningSupervisor, SUPERVISOR_EXIT } from "../../../src/supervisor/runtime/boot.ts";
 import type { FrontDoorReceiver, FrontDoorSend } from "../../../src/supervisor/transport/frontdoor-socket.ts";
 import { createSessionInput } from "../../../src/supervisor/dispatch/session-input.ts";
-import { createToolCalls, type ToolCallPorts } from "../../../src/supervisor/dispatch/tool-calls.ts";
+import type { SessionLoopPorts } from "../../../src/supervisor/dispatch/session-loop.ts";
+import type { SharedClock } from "../../../src/supervisor/runtime/shared-clock.ts";
+import { createToolCalls, type ToolCallPorts, type ToolCalls } from "../../../src/supervisor/dispatch/tool-calls.ts";
+import { valueDigestOf } from "../../../src/contract/session-io/index.ts";
+import { beginSession, grant, must, session } from "../../ledger/helpers.ts";
 import { executorKey, FILES, registryDoc, SESSION_TARGET, type World, world } from "./boot-world.ts";
 
 const NAMESPACE = "olive";
@@ -560,6 +566,169 @@ describe("실제 현관과 세션 정책", () => {
     ]);
   });
 
+  test("격리 읽기는 작성 없이도 이어지고, 기록의 linked는 실제 현관, 세션 정책, 역할 표의 대상에 붙는 활성 읽기 실행기가 모두 있을 때만 참이다. 진단이 없는 설정은 뜨지 않는다", async () => {
+    const seen: unknown[] = [];
+    for (const missing of ["", "현관", "세션", "실행기", "대상", "설정", "진단"]) {
+      const f = frontWorld();
+      if (missing !== "세션") withSession(f);
+      const { settings } = f.w;
+      const row = (target: string, role: string, instance: string, active = true) => ({ target, role, instance, storage: "store-a", public_key: executorKey().raw, active });
+      f.w.settings = {
+        ...settings,
+        registry: { ...settings.registry, targets: [{ target: "diagnosis", namespace: "olive-diagnosis", roles: ["diagnosis"] }, { target: "reader", namespace: "olive-reader", roles: ["isolated_reader"] }, { target: "reader-alt", namespace: "olive-reader-alt", roles: ["isolated_reader"] }, SESSION_TARGET] },
+        ...(missing === "진단" ? {} : { diagnosis: { programLimitMs: 300_000, assignDeadlineMs: 420_000, runTokens: 1, outputTokens: 1, queryLimit: 1, requestTokens: 1, briefProfile: "p-1" } }),
+        ...(missing === "설정" ? {} : { reader: { assignDeadlineMs: 480_000, runTokens: 200_000 } }),
+      };
+      const rows = [row("diagnosis", "diagnosis", "0"), row(missing === "대상" ? "reader-alt" : "reader", "isolated_reader", "1", missing !== "실행기"), ...(missing === "세션" ? [] : [row("session", "session", "2")])];
+      f.w.files.set(FILES.registry, async () => new TextEncoder().encode(JSON.stringify({ environment: "home", revision: 1, executors: rows })));
+      f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend, ...(missing === "현관" ? { frontDoor: world().deps.frontDoor } : {}) };
+      const booted = await f.w.boot();
+      seen.push([missing, ...(booted.ok ? f.w.events.filter((e) => e.event === "reader_tools").map((e) => e.fields) : [booted.step, booted.reason])]);
+      if (booted.ok) await booted.running.stop();
+    }
+    expect(seen).toEqual([
+      ["", { linked: true, readerExecutors: 1 }],
+      ["현관", { linked: false, readerExecutors: 1 }],
+      ["세션", { linked: false, readerExecutors: 1 }],
+      ["실행기", { linked: false, readerExecutors: 0 }],
+      ["대상", { linked: false, readerExecutors: 0 }],
+      ["설정"],
+      ["진단", "config", "reader"],
+    ]);
+  });
+
+  test("지난 일 찾기는 진단 설정 없이도 실제 현관과 세션 정책이 있으면 이어지고, 끈 감독에는 그 도구도 기록도 없다", async () => {
+    const seen: unknown[] = [];
+    for (const name of ["끔", "켬", "보관", "지우기", "현관", "세션"] as const) {
+      const f = frontWorld();
+      if (name !== "세션") withSession(f);
+      f.w.settings = { ...f.w.settings, ...(name === "끔" ? {} : { searchMemory: true }), ...(name === "보관" ? { memoKeep: "on" } : name === "지우기" ? { memoKeep: "purge" } : {}) };
+      let tools: string[] | null = null;
+      f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend, ...(name === "현관" ? { frontDoor: world().deps.frontDoor } : {}), make: { ...f.w.deps.make, toolCalls: (ports) => ((tools = Object.keys(ports.handlers)), createToolCalls(ports)) } };
+      const booted = await f.w.boot();
+      if (!booted.ok) throw new Error(`${name} ${booted.step} ${booted.reason}`);
+      seen.push([name, tools, ...f.w.events.filter((e) => e.event === "search_memory_tool").map((e) => e.fields)]);
+      await booted.running.stop();
+    }
+    expect(seen).toEqual([
+      ["끔", ["request_reply"]],
+      ["켬", ["request_reply", "search_memory"], { linked: true, memos: false }],
+      ["보관", ["request_reply", "search_memory"], { linked: true, memos: true }],
+      ["지우기", ["request_reply", "search_memory"], { linked: true, memos: false }],
+      ["현관", null, { linked: false, memos: false }],
+      ["세션", null, { linked: false, memos: false }],
+    ]);
+  });
+
+  test("지난 일 찾기의 장부 읽기가 어느 것이든 한 번 실패해도 그 찾기만 모름이다: 다음 말이 접수되고 감독은 계속 돌며, 공유 시계의 하한도 오르지 않는다", async () => {
+    const f = frontWorld();
+    withSession(f);
+    f.record = { state: "recorded", generation: 0, stopped: false };
+    f.w.settings = { ...f.w.settings, assign: { ...f.w.settings.assign, originOf: frontDoorOriginOf }, searchMemory: true, memoKeep: "on" };
+    let given: ToolCallPorts | null = null;
+    // nth가 0이 아니면 그 수만큼 뒤의 장부 읽기 하나만 실패한다.
+    const fault = { nth: 0, reads: 0 };
+    const { openLedger } = f.w.deps;
+    const at = (point: string) => {
+      if (point !== "read") return;
+      fault.reads += 1;
+      if (fault.nth > 0 && (fault.nth -= 1) === 0) throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
+    };
+    f.w.deps = {
+      ...f.w.deps,
+      createResultBackend: createFileResultBackend,
+      openLedger: (path, options) => openLedger(path, { ...options, faults: { at } }),
+      make: { ...f.w.deps.make, toolCalls: (ports) => createToolCalls((given = ports)) },
+    };
+    // 세션 실행기가 붙어 있어야 접수가 열린다. 연결 1번이 역할 표의 그 실행기다.
+    const who = "executor/session/0/store-a";
+    const server = f.w.fake.server as unknown as Record<string, unknown>;
+    server.recognized = (principal: string) => (principal === who ? 1 : null);
+    server.table = () => ({
+      candidates: () => [{ connection: 1, target: SESSION_TARGET.target, keyId: "key-1", principal: parsePrincipal(who), hello: { profile_revision: "", policy_revision: POLICY } }],
+      occupancy: () => [{ executorId: who, coverage: "full", runs: [] }],
+      greetedCounts: () => new Map([[who, 1]]),
+      get: (key: number) => (key === 1 ? { id: 1, phase: "greeted", sync: { principal: who, generation: 0 }, greeting: { issued_at: f.w.wall, runs: [] } } : undefined),
+    });
+    const running = await started(f);
+    f.w.fake.options!.deliver({ kind: "occupancy", connection: 1, answer: { executorId: who, coverage: "full", runs: [] }, issuedAt: f.w.wall });
+    const beat = () => f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    await untilOpen(f.w);
+    const ledger = f.w.opened!;
+    const submit = async () => {
+      const jobId = randomUUID();
+      const source_ref = { ref: `sources/${randomUUID()}`, digest: createHash("sha256").update(jobId).digest("hex"), expires_at: f.w.wall + 600_000 };
+      expect(await f.effect("input_submit", { job_id: jobId, stop_generation: 0, source: "admin", source_ref })).toMatchObject({ status: { result: { outcome: "queued" } } });
+      return jobId;
+    };
+    const inputJobId = await submit();
+    const { runId, sessionId } = beginSession(ledger, { now: f.w.wall });
+    must(ledger.setProcessedSeq({ sessionId, processedSeq: 1 }));
+    const live = ledger.liveSession();
+    if (!live.known || live.value === null) throw new Error("세션 없음");
+    const facts = { runId, session: { id: sessionId, generation: live.value.generation }, inputJobId, callId: randomUUID(), receivedAt: f.w.wall };
+    for (const scope of ["incidents", "memos"]) {
+      const call = () => given!.handlers.search_memory!(facts, { scope }, 0, () => true);
+      const before = fault.reads;
+      expect(await call()).toMatchObject({ outcome: "ok", found: [], unseen: 0 });
+      const reads = fault.reads - before;
+      expect(reads).toBeGreaterThan(1);
+      for (let nth = 1; nth <= reads; nth += 1) {
+        fault.nth = nth;
+        expect([scope, nth, await call(), fault.nth, ledger.health()]).toEqual([scope, nth, { outcome: "unknown", tool: "search_memory" }, 0, { writable: true }]);
+        await submit();
+      }
+    }
+    // 찾는 때의 벽시계가 앞서 있었어도 되돌아온 뒤의 박자가 시계 후퇴로 보지 않는다.
+    const clock = given!.clock as SharedClock;
+    f.w.wall += 5_000;
+    expect(await given!.handlers.search_memory!(facts, { scope: "memos" }, 0, () => true)).toMatchObject({ outcome: "ok" });
+    f.w.wall -= 5_000;
+    expect(clock.read().state).toBe("ok");
+    const count = beats(f.w);
+    await beat();
+    expect([fatal(f.w), beats(f.w) > count]).toEqual([null, true]);
+    expect(await running.stop()).toBe(0);
+  });
+
+  test("두 리뷰는 역할 표의 대상에 붙는 활성 리뷰 실행기만 세고 그것이 있을 때만 이어진다. 고정 계정이 없으면 세션 정책이 없어 이어지지 않는다", async () => {
+    const seen: unknown[] = [];
+    for (const [name, targets] of [["맞는 대상", ["reviewer"]], ["다른 대상", ["reviewer-alt"]], ["두 대상", ["reviewer", "reviewer-alt"]], ["비활성", []], ["계정 없음", ["reviewer"]]] as const) {
+      const f = frontWorld();
+      withSession(f);
+      const { settings } = f.w;
+      const row = (target: string, role: string, instance: string, active = true) => ({ target, role, instance, storage: "store-a", public_key: executorKey().raw, active });
+      f.w.settings = {
+        ...settings,
+        registry: { ...settings.registry, targets: [{ target: "diagnosis", namespace: "olive-diagnosis", roles: ["diagnosis"] }, { target: "author", namespace: "olive-author", roles: ["code_author"] }, { target: "reviewer", namespace: "olive-reviewer", roles: ["pr_review"] }, { target: "reviewer-alt", namespace: "olive-reviewer-alt", roles: ["pr_review"] }, SESSION_TARGET] },
+        ...(name === "계정 없음" ? { assign: { ...settings.assign, accounts: [] } } : {}),
+        diagnosis: { programLimitMs: 300_000, assignDeadlineMs: 420_000, runTokens: 1, outputTokens: 1, queryLimit: 1, requestTokens: 1, briefProfile: "p-1" },
+        author: { assignDeadlineMs: 2_700_000, runTokens: 1 },
+        review: { assignDeadlineMs: 1_500_000, runTokens: 100_000 },
+        pullReview: { assignDeadlineMs: 1_320_000, runTokens: 100_000 },
+      };
+      const rows = [row("diagnosis", "diagnosis", "0"), row("author", "code_author", "1"), row("session", "session", "2"), ...(["reviewer", "reviewer-alt"] as const).map((target, at) => row(target, "pr_review", String(at + 3), (targets as readonly string[]).includes(target)))];
+      f.w.files.set(FILES.registry, async () => new TextEncoder().encode(JSON.stringify({ environment: "home", revision: 1, executors: rows })));
+      f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend };
+      const booted = await f.w.boot();
+      if (!booted.ok) throw new Error(`${name} ${booted.step} ${booted.reason}`);
+      const fields = (event: string) => f.w.events.filter((e) => e.event === event).map((e) => e.fields);
+      seen.push([name, fields("review_tools"), fields("pull_review_tools"), fields("publication_tool"), missing(f.w)]);
+      await booted.running.stop();
+    }
+    const on = [{ linked: true, reviewExecutors: 1 }];
+    const off = [{ linked: false, reviewExecutors: 0 }];
+    const publishes = [{ linked: true, changes: true, pullReviews: true }];
+    const unlinked = [{ linked: false, reviewExecutors: 1 }];
+    expect(seen).toEqual([
+      ["맞는 대상", on, on, publishes, []],
+      ["다른 대상", off, off, [], []],
+      ["두 대상", on, on, publishes, []],
+      ["비활성", off, off, [], []],
+      ["계정 없음", unlinked, unlinked, [], [{ sessionExecutors: 1, accounts: 0 }]],
+    ]);
+  });
+
   test("도구 호출 모듈이 받은 영수증 지켜보기는 같은 조립의 세션 입력 송신기의 것이다: 실행·입력을 그대로 넘기고, 송신기가 알리면 풀리고, 그만두기도 송신기에 닿는다", async () => {
     const f = frontWorld();
     withSession(f);
@@ -593,6 +762,80 @@ describe("실제 현관과 세션 정책", () => {
     expect(received).toBe(1);
     stop!();
     expect(unwatched).toBe(1);
+    expect(await running.stop()).toBe(0);
+  });
+
+  test("값을 기다리는 도구 호출이 있으면 계정에 적기를 미룬다: 적는 동안 메타의 시한이 지나 답이 버려지지 않고, 호출이 끝나면 적힌다", async () => {
+    const f = frontWorld();
+    withSession(f);
+    f.w.settings = { ...f.w.settings, accountRecord: true };
+    let calls: ToolCalls | null = null;
+    let given: ToolCallPorts | null = null;
+    let live: { runId: string; sessionId: string; generation: number } | null = null;
+    let handled = 0;
+    const { openLedger } = f.w.deps;
+    f.w.deps = {
+      ...f.w.deps,
+      // 계정 줄을 커밋하는 동안 메타의 수명만큼 시간이 흐른다(느린 디스크).
+      openLedger: (path, options) => openLedger(path, { ...options, faults: { at: (point: string) => { if (point === "account_failure:before_commit") f.w.wall += 30_000; } } }),
+      make: {
+        ...f.w.deps.make,
+        toolCalls: (ports) => {
+          given = ports;
+          return (calls = createToolCalls({ ...ports, ledger: { liveSession: () => ({ known: true, value: live }) }, handlers: { echo: async () => ((handled += 1), {}) } }));
+        },
+      },
+    };
+    const running = await started(f);
+    const beat = () => f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    for (let i = 0; i < 60 && !f.w.events.some((e) => e.event === "restore_step" && e.fields.step === 5); i += 1) await beat();
+    const ledger = f.w.opened!;
+    grant(ledger);
+    const { runId } = must(ledger.admitRun(session({ now: f.w.wall, deadlineAt: f.w.wall + 600_000 }))).run;
+    live = { runId, sessionId: randomUUID(), generation: 1 };
+    const facts = { runId, session: { id: live.sessionId, generation: 1 }, inputJobId: null, callId: randomUUID(), receivedAt: f.w.wall };
+    const args = new TextEncoder().encode("{}");
+    const body = { call_id: randomUUID(), run_id: runId, input_job_id: null, tool: "echo", value_digest: valueDigestOf(args), value_length: args.length };
+    const verified = { action: "tool_call", header: { sender: "executor/session/0/store-s", run_generation: 1, issued_at: f.w.wall, expires_at: f.w.wall + 30_000 }, body } as unknown as Parameters<ToolCalls["onCall"]>[1];
+
+    const recorded = () => f.w.events.filter((e) => e.event === "account_record").map((e) => e.fields.outcome);
+    await given!.handlers.request_reply!(facts, { text: "안내", turn_failure: "rate_limit" }, 0, () => true);
+    calls!.onCall(7, verified);
+    for (let i = 0; i < 3; i += 1) await beat();
+    expect(f.w.events.filter((e) => e.event === "turn_failure")).toHaveLength(1);
+    calls!.onValue(7, { id: body.call_id, digest: body.value_digest, value: args.slice() });
+    await flushAll(f.w);
+    expect([handled, f.w.events.filter((e) => e.event === "tool_call" && e.fields.kind === "value").map((e) => e.fields.outcome), recorded()]).toEqual([1, ["matched"], []]);
+    for (let i = 0; i < 2; i += 1) await beat();
+    expect(recorded()).toEqual(["recorded"]);
+
+    // 값이 끝내 오지 않은 메타는 시한까지만 미룬다.
+    await given!.handlers.request_reply!({ ...facts, callId: randomUUID() }, { text: "안내", turn_failure: "rate_limit" }, 0, () => true);
+    const lost = { ...verified, header: { ...verified.header, expires_at: f.w.wall + 30_000 }, body: { ...body, call_id: randomUUID() } } as unknown as typeof verified;
+    calls!.onCall(7, lost);
+    f.w.wall += 29_999;
+    await beat();
+    expect(recorded()).toHaveLength(1);
+    f.w.wall += 1;
+    await beat();
+    expect(recorded()).toHaveLength(2);
+    await running.stop();
+  });
+
+  test("세션 박자가 받은 답 모르는 말의 목록은 같은 조립의 세션 입력 송신기의 것이다", async () => {
+    const f = frontWorld();
+    withSession(f);
+    const asked: [string, number][] = [];
+    f.w.deps = {
+      ...f.w.deps,
+      make: { ...f.w.deps.make, sessionInput: (given) => ({ ...createSessionInput(given), unsettled: (runId, now) => (asked.push([runId, now]), [7]) }) },
+    };
+    const running = await started(f);
+    // 세션 실행기가 붙지 않아 접수가 닫힌 채여도 복원이 끝나면 세션 박자는 불린다.
+    for (let i = 0; i < 60 && f.w.captured.beatPorts?.session === undefined; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+    const ports = f.w.captured.beatPorts?.session as unknown as SessionLoopPorts | undefined;
+    expect(ports?.unsettled("run-1", 5)).toEqual([7]);
+    expect(asked).toEqual([["run-1", 5]]);
     expect(await running.stop()).toBe(0);
   });
 });

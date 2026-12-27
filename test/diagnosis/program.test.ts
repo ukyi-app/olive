@@ -6,13 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseResult, type Result } from "../../src/contract/v1/result.ts";
 import { failureOf } from "../../src/diagnosis/failure.ts";
-import { LIMITS, type Limits } from "../../src/diagnosis/limits.ts";
+import { LIMITS, type Limits, MODEL } from "../../src/diagnosis/limits.ts";
 import { diagnose } from "../../src/diagnosis/run.ts";
 import { type AuditLine, startRelay } from "../../src/observation/relay.ts";
 import { root } from "../files.ts";
 import { type FakeApi, json, startFakeApi } from "../observation/fake-api.ts";
 import { type FakeVmauth, hits, lines, startFakeVmauth } from "../observation/fake-vmauth.ts";
 import * as plants from "../secret-scan/plants.ts";
+import { CREDITS_OFF, CREDITS_ON, limitEvent } from "../claude/limit-infos.ts";
 import type { Note, Script, Step } from "./fake-claude.ts";
 
 const TOKEN = "fake-diagnosis-token-Zq81";
@@ -343,6 +344,9 @@ async function withEnd<T>(end: (controller: ReadableStreamDefaultController<Uint
   }
 }
 
+const jsonl = (...events: object[]) => events.map((event) => `${JSON.stringify(event)}\n`).join("");
+const RESULT = { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", terminal_reason: "completed" };
+
 const UNREAD = "모델의 출력을 끝까지 읽지 못했다.";
 const UNSEEN_ENDS: readonly (readonly [string, readonly Step[], (run: () => Promise<Result>) => Promise<Result>])[] = [
   ["남은 후손이 표준 출력을 쥔다", [{ orphanMs: 6_000 }], (run) => run()],
@@ -376,7 +380,7 @@ for (const [name, first, through] of UNSEEN_ENDS)
   }, 30_000);
 
 test("줄바꿈 없이 끝난 마지막 줄은 온전한 사건일 때만 읽고, 출력의 끝을 보지 못했으면 읽지 않는다", async () => {
-  const ENDING = JSON.stringify({ type: "result", subtype: "success", is_error: false });
+  const ENDING = JSON.stringify(RESULT);
   const result = async (more: Omit<Script, "steps">, ...last: Step[]) => accepted(await (await stage([{ ask: [PODS] }, { say: MEMO }, ...last], more)).run());
   expect(JSON.stringify(await result({ ending: ENDING }))).toBe(JSON.stringify(await result({})));
   const cut = async (ending: string, ...last: Step[]) => {
@@ -386,6 +390,9 @@ test("줄바꿈 없이 끝난 마지막 줄은 온전한 사건일 때만 읽고
   const unread = (ending: string) => [ending, [`멈춘 까닭: ${UNREAD} 뒷부분이 빠졌을 수 있다.`], "no_result"];
   // 숫자와 null은 JSON으로 읽히지만 사건이 아니다.
   for (const ending of [ENDING.slice(0, -1), `${ENDING}{`, "1", "null"]) expect(await cut(ending)).toEqual(unread(ending));
+  // 정상 결과 뒤의 깨진 줄은 줄바꿈으로 끝나도 같다. 빈 줄은 줄이 아니다.
+  for (const broken of ["null", "null\n", "{\n", "null\n\n"]) expect(await cut(`${ENDING}\n${broken}`)).toEqual([`${ENDING}\n${broken}`, [`멈춘 까닭: ${UNREAD} 뒷부분이 빠졌을 수 있다.`], undefined]);
+  expect(await cut(`${ENDING}\n\n \n`)).toEqual([`${ENDING}\n\n \n`, [], undefined]);
   expect(await cut(ENDING, { orphanMs: 6_000 })).toEqual(unread(ENDING));
 }, 30_000);
 
@@ -475,3 +482,80 @@ test("진입점: 설정이나 질문이 틀리면 모델을 띄우지 않고 정
   expect(spawn(good, new Uint8Array(16_385).fill(0x61))[0]).toBe(131);
   expect(readdirSync(s.work)).toEqual([]);
 });
+
+const stopsOf = (result: Result) => texts(result, "risk").filter((text) => text.startsWith("멈춘 까닭:"));
+
+test("성공이라고 적힌 마지막 결과가 거절, 출력 상한, API 실패를 함께 적었으면 메모를 그대로 싣고 멈춘 까닭을 적는다", async () => {
+  const run = async (change: object) => accepted(await (await stage([{ ask: [PODS] }, { say: MEMO }], { ending: jsonl({ ...RESULT, ...change }) })).run());
+  const plain = await run({ stop_reason: "end_turn", terminal_reason: "completed", api_error_status: null });
+  expect(stopsOf(plain)).toEqual([]);
+  const cut = "모델이 메모를 끝내지 못하고 멈췄다. 뒷부분이 빠졌을 수 있다.";
+  for (const [change, reason] of [[{ stop_reason: "refusal" }, cut], [{ stop_reason: "max_tokens" }, cut], [{ api_error: "overloaded" }, cut], [{ api_error_type: "invalid_request_error" }, cut], [{ subtype: undefined }, cut], [{ api_error_status: 429 }, `모델 요청이 제한됐다. 사용량 한도인지는 확인하지 못했다. ${cut}`]] as const) {
+    const made = await run(change);
+    expect([change, stopsOf(made)]).toEqual([change, [`멈춘 까닭: ${reason}`]]);
+    expect({ ...made, items: made.items.filter(({ text }) => !text.startsWith("멈춘 까닭:")) }).toEqual(plain);
+  }
+}, 30_000);
+
+test("부탁한 모델이 썼는지 확인하지 못한 메모는 그대로 싣고 그렇게 적는다. 날짜가 붙은 이름은 정상이다", async () => {
+  const run = async (model?: string) => accepted(await (await stage([{ ask: [PODS] }, { say: MEMO }], model === undefined ? {} : { model })).run());
+  const plain = await run();
+  expect([stopsOf(plain), await run(`${MODEL.name}-20261101`)]).toEqual([[], plain]);
+  const other = await run("claude-haiku-5-5");
+  expect(stopsOf(other)).toEqual(["멈춘 까닭: 메모를 정해 둔 모델이 썼는지 확인하지 못했다."]);
+  expect({ ...other, items: other.items.filter(({ text }) => !text.startsWith("멈춘 까닭:")) }).toEqual(plain);
+}, 30_000);
+
+test("상태를 쓰지 못해도 남은 줄을 읽는다: 메모가 남고, 뒤에 온 추가 과금 표시를 놓치지 않는다", async () => {
+  const blocked = (ending: string) => stage([{ ask: [PODS] }, { blockState: true }, { say: MEMO }], { ending });
+  const made = accepted(await (await blocked(jsonl(RESULT))).run());
+  expect([made.summary, stopsOf(made)]).toEqual(["web-0이 메모리 상한에 닿아 되풀이해 죽는다.", []]);
+  const credits = accepted(await (await blocked(jsonl(limitEvent(CREDITS_ON[0]![1]), RESULT))).run());
+  expect([all(credits).includes("추가 과금이 켜져 있어"), all(credits).includes("OOMKilled")]).toEqual([true, false]);
+  // 다시 쓸 수 있게 되면 조회가 이어진다.
+  const back = await stage([{ ask: [PODS] }, { blockState: true }, { say: "본다" }, { blockState: false }, { ask: [PODS] }, { say: MEMO }]);
+  expect([stopsOf(accepted(await back.run())), back.api.requests.length]).toEqual([[], 2]);
+  // 조회를 닫는 타이머에서 쓰지 못해도 메모가 나온다.
+  const late = await stage([{ ask: [PODS] }, { blockState: true }, { hang: "polite" }]);
+  expect(all(accepted(await late.run({ totalMs: 4_000, memoMs: 1_000, finishMs: 1_000, graceMs: 500 })))).toContain("시간 상한");
+}, 30_000);
+
+test("추가 과금이 켜졌다는 표시가 아닌 한도 이벤트는 답의 앞뒤에 여러 번 와도 결과가 바이트까지 같다", async () => {
+  const run = async (ending: string) => JSON.stringify(accepted(await (await stage([{ ask: [PODS] }, { say: MEMO }], { ending })).run()));
+  const events = CREDITS_OFF.map(([, info]) => limitEvent(info));
+  const plain = await run(jsonl(RESULT));
+  expect(plain).toContain("OOMKilled");
+  expect(await run(jsonl(...events, RESULT, ...events))).toBe(plain);
+}, 30_000);
+
+const CREDITS_REASON = "계정의 추가 과금이 켜져 있어 모델의 답을 사용하지 않는다. 계정 설정에서 추가 과금을 끈 뒤 다시 부탁한다.";
+
+test("추가 과금이 켜져 있으면 모델의 글을 버리고, 끄고 다시 부탁하라고 적는다: 답 앞, 답 뒤", async () => {
+  for (const [name, info] of CREDITS_ON.slice(0, 2))
+    for (const ending of [jsonl(limitEvent(info), RESULT), jsonl(RESULT, limitEvent(info))]) {
+      const s = await stage([{ ask: [PODS] }, { say: MEMO }], { ending });
+      const result = accepted(await s.run());
+      expect([name, result.summary]).toEqual([name, `조회 1번까지 하고 결론을 내지 못했다. ${CREDITS_REASON}`]);
+      // 모델이 쓴 항목과 계정의 실패로 읽힐 항목은 없고, 코드가 적은 본 곳은 남는다.
+      expect(texts(result)).toEqual([`멈춘 까닭: ${CREDITS_REASON}`, "본 곳: Kubernetes 상태 /api/v1/namespaces/web/pods", expect.stringMatching(/^한계: /)]);
+    }
+}, 30_000);
+
+test("추가 과금이 켜졌는데 상태를 쓰지 못해도 모델을 곧 끝낸다", async () => {
+  const s = await stage([{ blockState: true }, { emit: [limitEvent(CREDITS_ON[0]![1])] }, { hang: "polite" }]);
+  const began = performance.now();
+  // 끝내지 못하면 이 신호가 대신 끝내 시험이 매달리지 않는다.
+  const result = accepted(await s.run({}, AbortSignal.timeout(8_000)));
+  expect(performance.now() - began).toBeLessThan(6_000);
+  expect(texts(result, "risk")).toContain(`멈춘 까닭: ${CREDITS_REASON}`);
+}, 30_000);
+
+test("출력의 끝을 보지 못해도 남은 글 전체가 추가 과금의 표시면 모델의 글을 버린다. 잘렸거나 다른 글이 붙었으면 표시로 읽지 않는다", async () => {
+  const mark = JSON.stringify(limitEvent(CREDITS_ON[0]![1]));
+  const run = async (rest: string) => {
+    const made = accepted(await (await stage([{ orphanMs: 6_000 }, { ask: [PODS] }, { say: MEMO }], { ending: jsonl(RESULT) + rest })).run());
+    return [rest, all(made).includes("OOMKilled"), texts(made, "risk").filter((text) => text.startsWith("멈춘 까닭:"))];
+  };
+  expect(await run(mark)).toEqual([mark, false, [`멈춘 까닭: ${CREDITS_REASON}`]]);
+  for (const rest of [mark.slice(0, -1), `${mark}{`]) expect(await run(rest)).toEqual([rest, true, [`멈춘 까닭: ${UNREAD} 뒷부분이 빠졌을 수 있다.`]]);
+}, 30_000);

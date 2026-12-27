@@ -13,26 +13,26 @@ import { id, must, NOW, open, ready, tempPath } from "../../ledger/helpers.ts";
 const DIGEST = "a".repeat(64);
 const SNAPSHOT = "b".repeat(64);
 const CRED_DIGEST = "c".repeat(64);
-const EXECUTOR = "executor/isolated_reader/r1/s1";
+const EXECUTOR = "executor/diagnosis/r1/s1";
 const CLEAR: PreAssignFacts = Object.fromEntries(PRE_ASSIGN_FACTS.map((fact) => [fact, false]));
 const keys = generateKeyPairSync("ed25519");
 
 const POLICY: AssignLoopPolicy = {
   assignment: {
-    allowed: [{ target: "reader", roles: ["isolated_reader"] }],
-    registrations: [{ target: "reader", role: "isolated_reader", instance: "r1", storage: "s1", keyId: "key-r1", active: true }],
+    allowed: [{ target: "diagnosis", roles: ["diagnosis"] }],
+    registrations: [{ target: "diagnosis", role: "diagnosis", instance: "r1", storage: "s1", keyId: "key-r1", active: true }],
     expected: { profile_revision: "prof-1", policy_revision: "pol-1" },
   },
   accounts: [{ account: "acct-a", method: "api_key" }],
-  plans: [{ role: "isolated_reader", snapshotDigest: SNAPSHOT, budgetLeft: 5000, runDurationMs: 600_000 }],
+  plans: [{ role: "diagnosis", snapshotDigest: SNAPSHOT, budgetLeft: 5000, runDurationMs: 600_000 }],
   queue: { alertMaxWaitMs: 60_000, requestBudget: { admin: 1_000_000, alert: 1_000_000 } },
   originOf: (source) => (source === "admin-dm" ? "admin" : undefined),
 };
 
 const CONNECTION: Candidate = {
   connection: 1,
-  target: "reader",
-  principal: { kind: "worker_executor", role: "isolated_reader", instance: "r1", storage: "s1" },
+  target: "diagnosis",
+  principal: { kind: "worker_executor", role: "diagnosis", instance: "r1", storage: "s1" },
   keyId: "key-r1",
   hello: { profile_revision: "prof-1", policy_revision: "pol-1" },
 };
@@ -140,7 +140,7 @@ function world(): World {
           ref: id(),
           owner,
           dedupeKey: `start_worker:${owner}:read`,
-          role: "isolated_reader",
+          role: "diagnosis",
           purpose: "read",
           sourceRef: source,
           inputDigest: DIGEST,
@@ -681,13 +681,13 @@ describe("장부에 쓴 뒤에는 무엇이 던져도 그때까지의 결과가 
 });
 
 // 두 번째 실행기. 이름 순으로 EXECUTOR보다 뒤라, 둘 다 맞으면 고르기는 EXECUTOR를 고른다.
-const EXECUTOR2 = "executor/isolated_reader/r2/s2";
-const CONNECTION2: Candidate = { ...CONNECTION, connection: 2, principal: { kind: "worker_executor", role: "isolated_reader", instance: "r2", storage: "s2" }, keyId: "key-r2" };
+const EXECUTOR2 = "executor/diagnosis/r2/s2";
+const CONNECTION2: Candidate = { ...CONNECTION, connection: 2, principal: { kind: "worker_executor", role: "diagnosis", instance: "r2", storage: "s2" }, keyId: "key-r2" };
 const POLICY2: AssignLoopPolicy = {
   ...POLICY,
   assignment: {
     ...POLICY.assignment,
-    registrations: [...POLICY.assignment.registrations, { target: "reader", role: "isolated_reader", instance: "r2", storage: "s2", keyId: "key-r2", active: true }],
+    registrations: [...POLICY.assignment.registrations, { target: "diagnosis", role: "diagnosis", instance: "r2", storage: "s2", keyId: "key-r2", active: true }],
   },
 };
 const listed = (...names: unknown[]) => () => ({ known: true, value: names });
@@ -821,7 +821,7 @@ describe("맡기지 않을 실행기", () => {
       () => ({ known: true, value: EXECUTOR }),
       listed(EXECUTOR, "supervisor"),
       listed("executor/session/x1/s1"),
-      listed("executor/isolated_reader/R1/s1"),
+      listed("executor/diagnosis/R1/s1"),
       listed(42),
       () => ({ known: true, value: holey }),
       () => undefined,
@@ -885,7 +885,7 @@ describe("맡기지 않을 실행기", () => {
       ["", [EXECUTOR]],
       ["", []],
       ["executor/session/r1/s1", []],
-      ["executor/isolated_reader/R1/s1", [EXECUTOR2]],
+      ["executor/diagnosis/R1/s1", [EXECUTOR2]],
       [42, []],
     ];
     for (const [name, set] of cases) {

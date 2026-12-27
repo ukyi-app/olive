@@ -8,7 +8,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash, createPublicKey } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ASK_AGAIN_FROM, UNASSIGNED_PHASE } from "../../src/body/config.ts";
+import { UNASSIGNED_PHASE } from "../../src/body/config.ts";
 import { createBriefInbox } from "../../src/executor/brief-inbox.ts";
 import { createCredentialInbox } from "../../src/executor/credential-inbox.ts";
 import { ExecutorLink } from "../../src/executor/link.ts";
@@ -106,8 +106,8 @@ function workerExecutor(w: World, port: number, { store, key }: Identity, policy
 }
 
 // 진단을 켠 감독과 세션, 진단 실행기가 모두 붙어 말을 받을 수 있는 상태.
-async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean; disk?: ResultDisk } = {}) {
-  const w = world();
+async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean; disk?: ResultDisk; accountRecord?: boolean; memoKeep?: "on"; searchMemory?: boolean; memory?: true; switchingIn?: object } = {}) {
+  const w = world(undefined, over.memory === undefined ? {} : { memory: over.memory });
   const storeId = await firstBoot(w);
   const id = await workerIdentity();
   const kind = over.worker ?? "attached";
@@ -115,7 +115,7 @@ async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "atta
   const relay = proxy();
   const port = await relay.listening;
   const boot = async () => {
-    const sup = await supervisor(w, storeId, options, over.disk);
+    const sup = await supervisor(w, storeId, options, over.disk, undefined, { ...(over.accountRecord === undefined ? {} : { accountRecord: over.accountRecord }), ...(over.memoKeep === undefined ? {} : { memoKeep: over.memoKeep }), ...(over.searchMemory === undefined ? {} : { searchMemory: over.searchMemory }), ...(over.switchingIn === undefined ? {} : { accountRecord: true, accountSwitching: true }) }, over.switchingIn);
     relay.target.port = sup.port;
     return sup;
   };
@@ -188,6 +188,53 @@ for (const [name, brief, settings, expected] of [
     await nextQuestionEnds(s.sup);
   }, 60_000);
 }
+
+test("모델의 한도로 끝난 진단: 켜면 그 계정에 한도가 적히고, 답은 끈 감독과 같으며, 적힌 계정으로 다음 질문이 끝까지 가면서 한도가 지워진다", async () => {
+  const said_: string[] = [];
+  for (const accountRecord of [false, true]) {
+    const s = await scene({ accountRecord });
+    const input = await s.sup.front.submit([ask("한도 질문"), RESULT, SAY]);
+    said_.push(await said(s.sup, input.jobId));
+    const notes = () => s.sup.log.all().filter((e) => e.event === "account_record").map((e) => e.fields);
+    if (accountRecord) await until(() => notes().length > 0, "계정에 적은 기록");
+    const limited = runs(s.sup)[0]!;
+    const table = () => {
+      const accounts = s.sup.ledger.peekAccounts();
+      if (!accounts.known) throw new Error("장부를 읽지 못했다");
+      return accounts.value.states.map((row) => [row.account, row.block, row.failedAt]);
+    };
+    const kept = s.sup.ledger.settledResult(limited.runId);
+    if (!kept.known || kept.value === null) throw new Error("장부를 읽지 못했다");
+    const { storedAt } = kept.value;
+    expect(table()).toEqual(accountRecord ? [[limited.credential.account, { state: "limited", recheckAt: storedAt + 30 * 60_000 }, storedAt]] : []);
+    await nextQuestionEnds(s.sup);
+    if (accountRecord) await until(() => notes().length > 1, "지운 기록");
+    // 다음 질문을 맡긴 것은 본체의 모델이라, 진단의 결과보다 그 호출이 먼저 지운다.
+    const recorded = { runId: limited.runId, source: "result", outcome: "recorded", cause: "usage_limit_reached", reason: null };
+    expect(notes()).toEqual(accountRecord ? [recorded, { runId: expect.any(String), source: "turn", outcome: "cleared", cause: null, reason: null }] : []);
+    expect(table()).toEqual(accountRecord ? [[limited.credential.account, null, null]] : []);
+    expect(new Set(runs(s.sup).map((run) => run.credential.account)).size).toBe(1);
+  }
+  expect(said_[1]).toBe(said_[0]!);
+}, 90_000);
+
+test("계정 바꾸기를 켬: 진단이 차례의 첫 계정으로 나갔다가 한도로 끝나면, 다음 질문의 진단은 다음 계정으로 끝까지 간다. 본체는 고정 계정 그대로다", async () => {
+  const names = ["acct-b", "acct-a"];
+  const s = await scene({
+    switchingIn: {
+      schema: "olive-account-registry/v1",
+      creditsEnabled: false,
+      accounts: names.map((name) => ({ name, enabled: true, methods: ["subscription"] })),
+      orders: { orchestrator: { subscriptions: ["acct-a"] }, diagnosis: { credits: [], subscriptions: names } },
+    },
+  });
+  const input = await s.sup.front.submit([ask("한도 질문"), RESULT, SAY]);
+  await said(s.sup, input.jobId);
+  await nextQuestionEnds(s.sup);
+  expect(runs(s.sup).map((run) => run.credential.account)).toEqual(names);
+  const all = s.sup.ledger.listRuns();
+  expect(all.known && all.value.filter((run) => run.kind === "session").map((run) => run.credential.account)).toEqual(["acct-a"]);
+}, 60_000);
 
 test("진단이 도는 동안 모델이 거둠: 도는 프로세스가 끝나고 결과 없음으로 답하며 다음 질문이 끝까지 간다", async () => {
   const s = await scene();
@@ -300,18 +347,15 @@ test("붙어 있는 진단 실행기의 정책이 모두 다르면 접수 전에
   expect(waiting(s.sup)).toEqual([]);
 }, 60_000);
 
-test("같은 대화의 앞말을 잊으면 새 부탁이 input_closed로 거절된다: 까닭과 다시 부탁할 때를 알리는 답은 나가고 부탁은 다시 가지 않으며, 세션이 바뀌면 다시 맡길 수 있다", async () => {
-  const s = await scene();
+test("앞말을 잊으면 하루 교체를 기다리지 않고 세션이 새로 열리고, 새 세션에서 바로 진단을 맡길 수 있으며 같은 까닭으로 다시 바뀌지 않는다", async () => {
+  const s = await scene({ pod: true });
   const before = await s.sup.front.submit([["request_reply", { text: "앞말의 답" }]]);
   expect(await said(s.sup, before.jobId)).toBe("앞말의 답");
   expect(await s.sup.front.statusOf({ job_id: crypto.randomUUID(), source_ref: `originals/${before.jobId}` }, "source_forgotten")).toMatchObject({ state: "confirmed" });
-  const notice = `이 대화에 지운 입력이 있어 새 진단을 맡길 수 없어요. 다음 새벽 ${ASK_AGAIN_FROM.hour}시 ${ASK_AGAIN_FROM.minute}분쯤부터 다시 부탁할 수 있어요.`;
-  const input = await s.sup.front.submit([ask("정상 질문"), ["request_reply", { text: notice }]]);
-  expect(await said(s.sup, input.jobId)).toBe(notice);
-  expect(answers(s.w, "start_worker")).toEqual([{ outcome: "refused", tool: "start_worker", reason: "input_closed", field: null }]);
-  expect([waiting(s.sup), runs(s.sup), s.worker!.launcher.spawned]).toEqual([[], [], 0]);
-  await replaceSession(s);
+  await until(() => beats(s.sup, "sent").length === 2, "잊은 뒤 새 세션의 session_start", 25_000);
   await nextQuestionEnds(s.sup);
+  expect(beats(s.sup, "stopped").map((e) => e.fields.stops)).toEqual(["input_forgotten:stop_sent"]);
+  expect(beats(s.sup, "sent")).toHaveLength(2);
 }, 90_000);
 
 test("붙어 있는 진단 실행기가 없으면 받되 none_attached를 싣고, 거둔 뒤 결과 없음으로 답한다", async () => {
@@ -375,3 +419,36 @@ test("진단을 이은 조립의 답 글: 짚은 비밀은 가리고, 짚지 못
   expect([masked.includes(GITHUB_TOKEN), masked.startsWith("토큰은 [masked:")]).toEqual([false, true]);
   expect(await said(s.sup, input.jobId, 3)).toBe(REPLY_WITHHELD_NOTICE);
 }, 60_000);
+
+test("지난 일 찾기: 끝난 진단의 메모를 다음 말의 턴에서 찾아 받는다. 범위를 고르지 않으면 메모의 글이 없고, 찾은 글은 감독의 기록에 없다", async () => {
+  const s = await scene({ memoKeep: "on", searchMemory: true, memory: true });
+  const first = await s.sup.front.submit([ask("정상 어제 파드가 왜 다시 떴나"), RESULT, SAY]);
+  await said(s.sup, first.jobId);
+  await until(() => s.sup.log.all().some((e) => e.event === "memo_keep" && e.fields.outcome === "kept"), "담긴 메모");
+  const asked = await s.sup.front.submit([["search_memory", {}], ["search_memory", { scope: "memos", words: "파드 메모리" }], ["search_memory", { scope: "memos", words: "디스크" }], ["request_reply", { text: "찾아봤다" }]]);
+  expect(await said(s.sup, asked.jobId)).toBe("찾아봤다");
+  const at = expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+09:00$/);
+  const answer = { outcome: "ok", tool: "search_memory", more: false, unseen: 0 };
+  expect(answers(s.w, "search_memory")).toEqual([
+    { ...answer, scope: "incidents", found: [{ started_at: at, ended_at: at, started_by: "admin", alert_name: null, pr_number: null, result: null }] },
+    { ...answer, scope: "memos", found: [{ label: "검증 안 된 메모", asked_at: at, expires_at: at, untrusted_summary: "관찰: 파드 하나가 다시 떴다", untrusted_lines: ["추정: 메모리 상한", "못 본 것: 지난주 로그"], cut: false }] },
+    { ...answer, scope: "memos", found: [] },
+  ]);
+  expect(s.sup.log.all().filter((e) => e.event === "search_memory_tool").map((e) => e.fields)).toEqual([{ linked: true, memos: true }]);
+  const log = JSON.stringify(s.sup.log.all());
+  expect([log.includes("다시 떴"), log.includes("파드 메모리")]).toEqual([false, false]);
+  await nextQuestionEnds(s.sup);
+}, 60_000);
+
+test("섞인 판의 지난 일 찾기: 켜지 않은 감독에 켠 본체가 물으면 unknown_tool이고 대화는 이어진다. 진단 없이 켠 감독은 장애 색인만 찾고 답 글에 비밀 검사를 건다", async () => {
+  for (const searchMemory of [false, true]) {
+    const s = await scene({ worker: "unregistered", searchMemory, memory: true });
+    const input = await s.sup.front.submit([["search_memory", {}], ["search_memory", { scope: "memos" }], ["request_reply", { text: "password=fakevalue" }]]);
+    const text = await said(s.sup, input.jobId);
+    expect([searchMemory, text.startsWith("password=[masked:")]).toEqual([searchMemory, searchMemory]);
+    const refused = (reason: string) => ({ outcome: "refused", tool: "search_memory", reason, field: null });
+    expect(answers(s.w, "search_memory")).toEqual(searchMemory ? [{ outcome: "ok", tool: "search_memory", scope: "incidents", found: [], more: false, unseen: 0 }, refused("memos_not_kept")] : [refused("unknown_tool"), refused("unknown_tool")]);
+    const next = await s.sup.front.submit([["request_reply", { text: "이어서 답한다" }]]);
+    expect(await said(s.sup, next.jobId)).toBe("이어서 답한다");
+  }
+}, 90_000);

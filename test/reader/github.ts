@@ -41,7 +41,9 @@ const proxy = net.createServer((client) => {
 });
 await new Promise<void>((done) => proxy.listen(0, "127.0.0.1", done));
 export const PROXY = `http://127.0.0.1:${(proxy.address() as net.AddressInfo).port}`;
-export const close = () => (proxy.close(), origin.stop(true));
+// 이 모듈은 시험 파일들이 함께 쓴다. 한 파일이 닫으면 다음 파일이 붙지 못해서 닫지 않고, 프로세스의 끝만 막지 않게 한다.
+proxy.unref();
+origin.unref();
 
 // GitHub의 응답에서 쓰는 칸과, 쓰지 않는 칸 하나씩.
 export const remark = (body: string | null, more: object = {}) => ({ id: 1, body, author_association: "NONE", user: { login: "someone" }, ...more });
@@ -77,11 +79,26 @@ interface Pull {
   readonly pull?: object;
   readonly last?: object;
 }
+// 이슈 7번과 그 저장소. 상태를 답하려면 issue나 repository에 Response를 준다. 끝에 다시 읽을 때는 last도 덮고, 저장소는 lastRepository로 답한다.
+export function issueAnswers({ comments = [], issue = {}, last = {}, repository = { id: REPOSITORY_ID }, lastRepository = repository }: { readonly comments?: readonly unknown[] | Response; readonly issue?: object; readonly last?: object; readonly repository?: object; readonly lastRepository?: object } = {}): Answer {
+  let reads = 0;
+  let looks = 0;
+  return (path, page) => {
+    const rest = path.replace(/^\/repos\/[^/]+\/[^/]+\/?/, "");
+    if (rest === "") return looks++ > 0 ? lastRepository : repository;
+    if (rest === "issues/7/comments") return comments instanceof Response ? comments : paged(comments.slice((page - 1) * 100, page * 100), page, comments.length > page * 100);
+    if (rest !== "issues/7") return new Response(null, { status: 500 });
+    const over = reads++ > 0 ? last : {};
+    const answer = [over, issue].find((one) => one instanceof Response);
+    return answer ?? { number: 7, title: "제목", body: "본문", author_association: "NONE", state: "open", user: { login: "someone" }, comments: comments instanceof Response ? 1 : comments.length, ...issue, ...over };
+  };
+}
+// 저장소의 이름은 보지 않는다. 다른 저장소로 답하려면 pull의 base를 바꾼다.
 export function pullAnswers({ reviews = [], review_comments = [], comments = [], files = [], pull = {}, last = {} }: Pull = {}): Answer {
   let reads = 0;
   const lists: Readonly<Record<string, readonly unknown[]>> = { "pulls/7/reviews": reviews, "pulls/7/comments": review_comments, "issues/7/comments": comments, "pulls/7/files": files };
   return (path, page) => {
-    const list = lists[path.replace(`/repos/${REPOSITORY}/`, "")];
+    const list = lists[path.replace(/^\/repos\/[^/]+\/[^/]+\//, "")];
     if (list !== undefined) return paged(list.slice((page - 1) * 100, page * 100), page, list.length > page * 100);
     return {
       ...{ number: 7, title: "제목", body: "본문", author_association: "CONTRIBUTOR", score: 0.5, head: { sha: COMMIT, repo: null }, base: { repo: { id: REPOSITORY_ID } } },

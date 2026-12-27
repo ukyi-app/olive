@@ -1,5 +1,6 @@
 // 계정 상태(판 20)의 쓰기와 읽기: 무엇이 남고 무엇이 풀리는지, 다시 연 뒤에도 같은 후보가 나오는지.
 // 실패는 실제 판정(judgeFailure)과 계산(blockAfter)의 결과로 적고, 읽은 값은 그대로 chooseCandidate에 넣는다.
+import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { type AccountCandidatesInput, type AccountEntry, type AccountFailureInput, type AccountMethod, type AccountSeat, type Ledger, LedgerInputError } from "../../src/ledger/index.ts";
@@ -632,6 +633,59 @@ test("장부가 한 번 실패하면 막는 쪽(실패)만 적고, 여는 쪽(�
   expect(ledger.setAccountPick({ seat: "diagnosis", ...FIRST, pickedAt: NOW, until: NOW + 1, now: NOW })).toEqual(closed);
   expect(ledger.clearAccountPick({ seat: "diagnosis" })).toEqual(closed);
   expect(ledger.setAccountGrant({ account: "first", at: NOW, precision: "time", source: "console_expiry", confirmedAt: NOW, now: NOW })).toEqual(closed);
+});
+
+test("실패를 적다가 난 DB 오류는 장부를 고장으로 표시하지 않고 접수 허가도 남으며, 되돌린 뒤의 쓰기가 그대로 커밋된다", () => {
+  let broken = false;
+  const path = tempPath();
+  const ledger = ready(open(path, { faults: { at: (point) => { if (broken && point === "account_failure:before_commit") throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" }); } } }));
+  const input = failure(ledger, admit(ledger, FIRST), FIRST, "diagnosis", hook("authentication_failed"), NOW);
+  broken = true;
+  expect(ledger.recordAccountFailure(input)).toEqual({ ok: false, reason: "ledger_unwritable" });
+  expect(ledger.health()).toEqual({ writable: true });
+  expect(blocksOf(ledger, FIRST)).toEqual([]);
+  // 새 실행의 접수는 허가가 있어야 한다.
+  const later = admit(ledger, SECOND);
+  broken = false;
+  expect(ledger.recordAccountFailure(input)).toEqual({ ok: true, outcome: "recorded" });
+  ledger.close();
+  const again = open(path);
+  expect(again.getRun(later)).toMatchObject({ known: true, value: { runId: later } });
+  expect(blocksOf(again, FIRST)).toEqual([{ state: "locked" }]);
+});
+
+test("성공을 적다가 난 DB 오류도 장부를 고장으로 표시하지 않는다. 이미 고장 난 장부에는 실패만 적히고 성공은 거절된다", () => {
+  let failing = "";
+  const ledger = ready(open(tempPath(), { faults: { at: (point) => { if (point === failing) throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" }); } } }));
+  const runId = admit(ledger, FIRST);
+  const success = { runId, succeededAt: NOW + 1, now: NOW + 1 };
+  const limited = failure(ledger, runId, FIRST, "diagnosis", hook("rate_limit"), NOW);
+  must(ledger.recordAccountFailure(limited));
+  failing = "account_success:before_commit";
+  expect(ledger.recordAccountSuccess(success)).toEqual({ ok: false, reason: "ledger_unwritable" });
+  expect(ledger.health()).toEqual({ writable: true });
+  expect(blocksOf(ledger, FIRST)).toHaveLength(1);
+  failing = "read";
+  expect(ledger.getRun(runId).known).toBe(false);
+  failing = "";
+  expect(ledger.health().writable).toBe(false);
+  expect(ledger.recordAccountSuccess(success)).toEqual({ ok: false, reason: "ledger_unwritable" });
+  expect(ledger.recordAccountFailure({ ...limited, failedAt: NOW + 1, now: NOW + 1 })).toMatchObject({ ok: true });
+});
+
+test("되돌리지 못한 트랜잭션이 남으면 실패를 적는 쓰기도 장부를 고장으로 표시한다", () => {
+  let raw: Database | undefined;
+  let stuck = false;
+  const ledger = ready(open(tempPath(), { faults: { onOpen: (db: Database) => (raw = db), at: (point) => {
+    if (!stuck || point !== "account_failure:before_commit") return;
+    // 되돌린 뒤에도 트랜잭션 안인 연결의 대역.
+    Object.defineProperty(raw, "inTransaction", { get: () => true });
+    throw new Error("주입한 실패");
+  } } }));
+  const input = failure(ledger, admit(ledger, FIRST), FIRST, "diagnosis", hook("authentication_failed"), NOW);
+  stuck = true;
+  expect(ledger.recordAccountFailure(input)).toEqual({ ok: false, reason: "ledger_unwritable" });
+  expect(ledger.health()).toEqual({ writable: false, reason: "db_error" });
 });
 
 test("사본으로 연 장부에도 잠금, 대기, 수동 선택, 지급 예정이 그대로 있다", () => {

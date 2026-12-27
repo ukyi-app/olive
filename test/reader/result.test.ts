@@ -145,9 +145,10 @@ test("reader 결과: 비밀이 든 글은 가리지 않고 결과 전체를 버�
   }
 });
 
-test("reader: 수집기와 모델을 띄우는 자리 말고는 파일, 네트워크, 시계, 무작위 값을 쓰지 않는다", async () => {
-  const files = (await list("src/reader/**/*.ts")).filter((file) => !["src/reader/collect.ts", "src/reader/claude.ts"].includes(file));
-  expect(files.length).toBeGreaterThan(0);
+// ask.ts는 Claude Code를 띄우는 자리라 폴더를 만들고 세션 식별자를 뽑는다. 판정은 그 밖의 파일에 있다.
+test("reader: 수집기와 Claude Code를 띄우는 자리 말고는 파일, 네트워크, 시계, 무작위 값을 쓰지 않는다", async () => {
+  const files = (await list("src/{reader,claude}/**/*.ts")).filter((file) => file !== "src/reader/collect.ts" && file !== "src/claude/ask.ts");
+  expect(files).toEqual(expect.arrayContaining(["src/reader/result.ts", "src/claude/ask-stream.ts"]));
   for (const file of files) {
     expect([file, (await readText(file)).match(/node:(?!crypto")\w+|\bBun\.|\bprocess\.|\bfetch\(|\bDate\b|\brandom\w*\(/g)]).toEqual([file, null]);
   }

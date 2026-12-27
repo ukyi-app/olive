@@ -1,0 +1,52 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/pull-lookup-address",
+  "description": "저장소 이름 자리에 PR의 주소. 이름은 소유 계정과 저장소 두 마디뿐이다",
+  "base": "accept/pull-lookup",
+  "changed": [
+    "message.body.repository"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "body_malformed"
+  },
+  "keys": {
+    "supervisor": "NvCiELqISmjvBEr2P0V6W6dljkSNGziBBoqY0uUO9ZE"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "d07c4fa7bba066c41db8b06ad9f8ba5d8a9770d4654f50a4e0c34edf8a977943",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "pull_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000f0",
+      "nonce": "000000000000000000000000000000f0"
+    },
+    "signature": "PmM5R5__Q-SmPxm1QYV3B53skSMQ0R7ByWPS3zYXWGtcTPFvf3MIGDyeb9bo6hhiOyo2wZvkvvIEZ8ErVCv1Bg",
+    "body": {
+      "repository": "https://github.com/example-org/example-app/pull/42",
+      "number": 42
+    }
+  },
+  "signing_input": "{\"action\":\"pull_lookup\",\"body_digest\":\"d07c4fa7bba066c41db8b06ad9f8ba5d8a9770d4654f50a4e0c34edf8a977943\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000f0\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000f0\",\"sender\":\"supervisor\"}"
+}

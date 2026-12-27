@@ -50,6 +50,10 @@ export interface SessionPeerOptions {
   readonly start?: Pick<SessionStarterOptions, "bodyPort" | "credentials" | "timing" | "setTimer">;
 }
 
+// 앞 실행을 가리킨 영수증(input.ts가 이번 실행의 것 앞에 적는 것)을 싣고도 그 실행의 받음 확인을 하나도 받지 못한 채 쓸 수 있는 연결의 수.
+// 그 실행을 모르는 장부의 감독은 이 영수증을 확인하지 않는다. 버리지 않고 연결을 닫는 감독이면, 끝이 없을 때 붙을 때마다 끊겨 뒤의 영수증과 말이 가지 못한다.
+export const EARLIER_RUN_CONNECTIONS_MAX = 5;
+
 const NO_OUTLET: Outlet = { epoch: () => null, send: () => {}, drop: () => {}, dropCurrent: () => {} };
 
 // 검증 전 봉투에서 session_stop의 실행 ID와 머리의 실행 세대를 꺼낸다. 서명 전의 값이라 판단에 쓰지 않는다:
@@ -69,6 +73,8 @@ export class SessionPeer implements LinkPeer {
   private incoming: unknown = undefined;
   // 정지는 하나씩 처리한다: 같은 요청의 두 봉투가 겹쳐 와도 영수증을 하나만 만든다.
   private stops: Promise<void> = Promise.resolve();
+  // 앞 실행마다 그 실행을 가리킨 영수증을 실은 연결들. 그 실행의 사건이 받음 확인되면 지운다. 프로세스가 다시 뜨면 처음부터 센다.
+  private readonly earlierRuns = new Map<string, Set<number>>();
 
   constructor(private readonly options: SessionPeerOptions) {
     this.name = executorName("session", options.instance, options.store.storageId);
@@ -160,7 +166,7 @@ export class SessionPeer implements LinkPeer {
   }
 
   resendUnacked(): void {
-    for (const event of this.options.store.unacked()) this.emit(this.sealEvent(event), null);
+    for (const event of this.options.store.unacked()) this.deliver(event, null);
   }
 
   async handle(verified: Verified, epoch: number): Promise<void> {
@@ -175,6 +181,7 @@ export class SessionPeer implements LinkPeer {
     }
     if (verified.action === "ack") {
       const ids = verified.body.ids;
+      for (const id of ids) this.earlierRuns.delete(this.options.store.event(id)?.run_id ?? "");
       await this.options.store.ack(ids);
       this.options.onAcked?.(ids);
       return;
@@ -247,7 +254,26 @@ export class SessionPeer implements LinkPeer {
 
   // 저장소에 적은 사건 하나를 싣는다(input.ts의 영수증). epoch는 emit과 같다.
   deliver(event: SessionEvent, epoch: number | null): void {
+    const at = this.outlet.epoch();
+    if (at === null || (epoch !== null && epoch !== at)) return;
+    if (this.givenUp(event, at)) return;
     this.emit(this.sealEvent(event), epoch);
+  }
+
+  // 앞 실행을 가리킨 영수증을 그만 보낼 때인가. 그만 보내면 받음 확인된 것으로 적는다: 다시 뜬 뒤에도, 앞 판으로 되돌린 뒤에도 다시 보내지 않는다.
+  private givenUp(event: SessionEvent, at: number): boolean {
+    const { store, log } = this.options;
+    const runId = event.run_id;
+    if (event.action !== "receipt_input" || runId === null) return false;
+    if (!store.inputReceipts(event.body.input_id as string).some((other) => other.run_id !== runId && other.seq > event.seq)) return false;
+    const carried = this.earlierRuns.get(runId) ?? new Set<number>();
+    if (carried.has(at) || carried.size < EARLIER_RUN_CONNECTIONS_MAX) {
+      this.earlierRuns.set(runId, carried.add(at));
+      return false;
+    }
+    log(`앞 실행 ${runId}을 가리킨 영수증 ${event.id}을 그만 보낸다. 연결 ${EARLIER_RUN_CONNECTIONS_MAX}개에서 받음 확인이 없었다`);
+    void store.ack([event.id]);
+    return true;
   }
 
   // 저장소에 적지 않는 세션 입출력 판의 봉투 하나를 싣는다(tools.ts의 tool_call). epoch는 emit과 같다.

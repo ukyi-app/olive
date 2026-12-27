@@ -40,10 +40,12 @@ export interface ToolCallFacts {
   // 실행기가 지금 처리 중이라고 실은 입력(넣은 session_input의 input_job_id). 없으면 null.
   readonly inputJobId: string | null;
   readonly callId: string;
+  // 메타를 받은 때(감독 시계). 그때 시계를 읽지 못했으면 실행기가 봉투에 적은 때다.
+  readonly receivedAt: number;
 }
 
 // 처리기. 모델에게 줄 결과(JSON으로 옮길 수 있는 값)를 낸다. 던지면 unknown으로 답한다.
-// waitedMs는 영수증을 기다리느라 이 호출이 이미 쓴 시간이다. 답을 쥐고 기다리는 처리기는 실행기가 도구의 답을 기다리는 상한에서 이만큼을 뺀다.
+// waitedMs는 메타를 받은 때부터 이 호출이 이미 쓴 시간이다(값 틀과 영수증을 기다린 시간). 답을 쥐고 기다리는 처리기는 실행기가 도구의 답을 기다리는 상한에서 이만큼을 뺀다.
 // connected는 그 호출이 온 연결이 지금도 인정되는가다. 끊기면 실행기는 그 호출을 이미 실패로 답했으므로, 기다린 뒤에 장부를 바꾸는 처리기는
 // 바꾸기 직전에 부른다.
 export type ToolHandler = (facts: ToolCallFacts, args: unknown, waitedMs: number, connected: () => boolean) => Promise<unknown>;
@@ -104,6 +106,7 @@ interface Pending {
   readonly header: SessionVerified["header"];
   readonly body: ToolCall;
   readonly meta: ValueMeta;
+  readonly receivedAt: number;
 }
 
 export interface ToolCalls {
@@ -111,6 +114,9 @@ export interface ToolCalls {
   onCall(connection: number, verified: SessionVerified): void;
   // 서버가 받은 차례대로 넘긴 값 틀. 넘겨받은 값은 이 함수가 0으로 채운다.
   onValue(connection: number, value: DecodedValue): void;
+  // now에 시한이 남은 메타가 값을 기다리거나 처리 중인 호출이 있는가. 이벤트 루프를 막는 곁일은 그동안 시작하지 않는다: 막힌 사이에 메타의 시한이
+  // 지나면 제때 온 값도 value_missing이 된다. 값이 끝내 오지 않은 메타는 시한부터 세지 않는다.
+  unfinished(now: number): boolean;
   // 새 호출을 받지 않고, 영수증을 기다리는 호출은 처리기를 부르지 않은 채 끝내고, 처리 중인 호출(처리기와 답 싣기)이 끝나기를 기다린다.
   stop(): Promise<void>;
 }
@@ -178,7 +184,7 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     if (now !== null) prune(now);
     let open = 0;
     for (const entry of pending.values()) if (entry.connection === connection) open += 1;
-    const entry: Pending = { connection, sender: verified.header.sender, header: verified.header, body, meta: valueMetaOf("tool_call", body) };
+    const entry: Pending = { connection, sender: verified.header.sender, header: verified.header, body, meta: valueMetaOf("tool_call", body), receivedAt: now ?? verified.header.issued_at };
     if (open >= PENDING_CALLS_MAX) {
       note({ kind: "call", outcome: "too_many", connection, tool: body.tool });
       return track(entry, async () => refused(body.tool, "too_many_calls"));
@@ -217,7 +223,7 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     } finally {
       wipe(bytes);
     }
-    track(entry, () => handle(entry, args));
+    track(entry, () => handle(entry, args, now));
   }
 
   // 장부의 지금 세션이 그 호출의 실행이면 그 세션, 아니면 처리기를 부르지 않고 낼 답.
@@ -266,20 +272,20 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     });
   }
 
-  async function handle(entry: Pending, args: unknown): Promise<unknown> {
+  async function handle(entry: Pending, args: unknown, matchedAt: number): Promise<unknown> {
     const tool = entry.body.tool;
     const handler = Object.hasOwn(ports.handlers, tool) ? ports.handlers[tool] : undefined;
     if (handler === undefined) return refused(tool, "unknown_tool");
     let live = sessionOf(entry);
     if ("answer" in live) return live.answer;
-    let waitedMs = 0;
     const from = readNow(ports.clock);
+    let waitedMs = Math.max(0, (from ?? matchedAt) - entry.receivedAt);
     const receipt = receiptOf(entry);
     if (receipt !== null) {
       await receipt;
       const at = readNow(ports.clock);
       // 시각을 읽지 못하면 가장 오래 기다린 것으로 본다.
-      waitedMs = from === null || at === null ? RECEIPT_WAIT_MS : Math.max(0, at - from);
+      waitedMs += from === null || at === null ? RECEIPT_WAIT_MS : Math.max(0, at - from);
       // 연결이 바뀌었으면 세션 실행기는 이 호출을 이미 실패로 답했다. 처리기를 부르면 모델이 모르는 답 글이 나간다.
       if (stopping || !stillConnected(entry)) return unknown(tool);
       live = sessionOf(entry);
@@ -290,6 +296,7 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
       session: live.session,
       inputJobId: entry.body.input_job_id,
       callId: entry.body.call_id,
+      receivedAt: entry.receivedAt,
     };
     try {
       return await handler(facts, args, waitedMs, () => stillConnected(entry));
@@ -388,6 +395,8 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     }
   }
 
+  const unfinished = (now: number): boolean => inflight.size > 0 || [...pending.values()].some((entry) => entry.header.expires_at > now);
+
   async function stop(): Promise<void> {
     stopping = true;
     pending.clear();
@@ -395,5 +404,5 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     while (inflight.size > 0) await Promise.allSettled([...inflight]);
   }
 
-  return { onCall, onValue, stop };
+  return { onCall, onValue, unfinished, stop };
 }

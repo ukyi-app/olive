@@ -70,7 +70,7 @@ interface Over {
   gate?: ReturnType<AccountPorts["gate"]> | AccountPorts["gate"];
   restored?: boolean;
   alive?: boolean;
-  switching?: boolean;
+  switches?: AccountPorts["switches"];
   ledger?: Partial<AccountPorts["ledger"]>;
 }
 function desk(ledger: Ledger, base: Over = {}) {
@@ -95,7 +95,7 @@ function desk(ledger: Ledger, base: Over = {}) {
     const ports = {
       ledger: { setAccountPick: write("setAccountPick"), clearAccountPick: write("clearAccountPick"), releaseAccountLock: write("releaseAccountLock"), releaseAccountWait: write("releaseAccountWait"), peekAccounts: () => ledger.peekAccounts(), ...o.ledger },
       registry: o.registry ?? registryOf(),
-      switching: o.switching ?? false,
+      switches: o.switches ?? (() => false),
       floor: o.floor ?? (() => o.at ?? NOW),
       gate: typeof o.gate === "function" ? o.gate : () => o.gate ?? "open",
       note: (note: AccountNote) => notes.push(note),
@@ -248,6 +248,7 @@ describe("목록과 상태", () => {
       // 차례가 없는 역할.
       { seat: "isolated_reader", next: null, idle: "no_candidate", manual: "none", pick: null },
       { seat: "code_author", next: null, idle: "no_candidate", manual: "none", pick: null },
+      { seat: "pr_review", next: null, idle: "no_candidate", manual: "none", pick: null },
     ]);
     const one = d.list({}, ["account-status", "second"]);
     expect(one.accounts).toEqual(accounts.filter((row) => row.account === "second"));
@@ -320,8 +321,9 @@ describe("고르기", () => {
     const credits = registryOf({ ...DOC, creditsEnabled: false });
     for (const [argv, reason, over] of [
       [use(SECOND_API, "orchestrator"), "method_not_allowed"],
-      [use(FIRST, "isolated_reader"), "method_not_allowed"],
-      [use(FIRST, "pr_review"), "method_not_allowed"],
+      [use(SECOND_API, "isolated_reader"), "method_not_allowed"],
+      [use(SECOND_API, "pr_review"), "method_not_allowed"],
+      [use(FIRST, "memory_curator"), "method_not_allowed"],
       [use({ account: "nobody", method: "subscription" }, "orchestrator"), "account_not_registered"],
       [use({ account: "gone", method: "subscription" }, "orchestrator"), "account_not_registered"],
       [use({ account: "first", method: "api_key" }, "diagnosis"), "account_not_registered"],
@@ -329,6 +331,7 @@ describe("고르기", () => {
       [use(SECOND_API, "diagnosis"), "credits_disabled", { registry: credits }],
       [use({ account: "spare", method: "subscription" }, "orchestrator"), "not_in_order"],
       [use(FIRST, "code_author"), "not_in_order"],
+      [use(FIRST, "pr_review"), "not_in_order"],
       [use(SECOND, "orchestrator"), "method_locked"],
       [use(SECOND, "diagnosis"), "method_locked"],
       [use(FIRST, "orchestrator"), "account_waiting"],
