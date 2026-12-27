@@ -1117,7 +1117,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
   | 이름 | 뜻 |
   |---|---|
   | `completed` | 결과의 digest가 적힌 채 확정됐다 |
-  | `cancelled` | 수명 박자의 확정 판정(`failedOutcome`)이 취소다. 시작 전에 닫힌 실행은 닫힌 때까지 그 입력이 취소돼 있었을 때다 |
+  | `cancelled` | 수명 박자의 확정 판정(`failedOutcome`)이 취소다. 시작 전에 닫힌 실행은 닫힌 때보다 먼저 그 입력이 취소돼 있었을 때다(두 시각이 같으면 순서를 몰라 `unknown`이다) |
   | `deadline` | 같은 판정이 실패이고 종료 영수증이 기한이라고 적었다 |
   | `failed` | 같은 판정이 실패다. 관리자가 닫은 실행(`not_started`)도 이것이다 |
   | `unknown` | 장부의 사실로 위 넷 가운데 하나로 정하지 못한다 |

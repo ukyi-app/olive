@@ -164,8 +164,8 @@ export interface RunPeek {
   readonly hasResult: boolean;
   // 관리자가 실패로 닫은 not_started 줄인가.
   readonly closedByOperator: boolean;
-  // 시작하지 않고 대기에서 닫힌 줄이고, 닫힌 때까지 그 입력이 취소돼 있었는가. 대기에서 닫을 때 장부는 까닭을 적지 않으므로(#recordStop)
-  // 그 밖의 까닭(정책이 바뀜, 본체의 취소 등)으로 닫힌 줄은 거짓이다.
+  // 시작하지 않고 대기에서 닫힌 줄이고, 닫힌 때보다 먼저 그 입력이 취소돼 있었는가. 대기에서 닫을 때 장부는 까닭을 적지 않으므로(#recordStop)
+  // 그 밖의 까닭(정책이 바뀜, 본체의 취소 등)으로 닫힌 줄은 거짓이다. 두 시각이 같으면 어느 쪽이 먼저였는지 몰라 거짓이다.
   readonly cancelledInQueue: boolean;
   // 결과 없이 finalized가 된 작업자 줄의 outcome 재료(failedStop과 같은 읽기).
   readonly outcomeFacts: Pick<FailedStop, "requestedCancel" | "exit"> | null;
@@ -2829,7 +2829,7 @@ export class Ledger {
       cancelledInQueue:
         neverStarted &&
         row.input_request_id !== null &&
-        this.#db.query("SELECT 1 AS x FROM inputs WHERE request_id = ? AND cancelled_at <= ?").get(row.input_request_id, row.updated_at) !== null,
+        this.#db.query("SELECT 1 AS x FROM inputs WHERE request_id = ? AND cancelled_at < ?").get(row.input_request_id, row.updated_at) !== null,
       outcomeFacts: facts === null ? null : { requestedCancel: facts.requestedCancel, exit: facts.exit },
     };
   }
@@ -5416,6 +5416,7 @@ export class Ledger {
         this.#db
           .query("INSERT INTO frontdoor_merge_facts (sender, job_id, publication_job_id, merge_commit, merged_at, disposition, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
           .run(sender, jobId, publicationJobId, mergeCommit, mergedAt, disposition, now);
+        if (disposition === "applied") this.#fillIncident(sender, publicationJobId);
         return "recorded";
       }),
     );
@@ -6156,6 +6157,7 @@ export class Ledger {
       if (outcome === "posted") {
         if (output.prNumber === null) {
           this.#db.query("INSERT INTO frontdoor_publication_numbers (recipient, job_id, pr_number, recorded_at) VALUES (?, ?, ?, ?)").run(recipient, jobId, prNumber as number, at);
+          this.#fillIncident(recipient, jobId);
           changed = true;
         } else if (output.prNumber !== prNumber) {
           throw new Refuse("publication_conflict");
@@ -6497,7 +6499,33 @@ export class Ledger {
     });
   }
 
-  // 장애 색인(판 19)의 읽기 둘. 줄은 실행 줄의 상태에 건 트리거가 여닫으므로 여기에 쓰기 함수가 없다(ledger.md "장애 색인").
+  // 게시 하나의 PR 번호와 병합을 그 변경의 바탕이 된 진단의 색인 줄에 적는다. PR 번호를 적은 트랜잭션과 병합을 적용한 트랜잭션이 부른다.
+  // 부른 까닭이 아니라 장부에 있는 두 사실(PR 번호, 적용된 병합)을 다시 읽어 적으므로, 어느 쪽이 먼저 와도 뒤에 온 쪽이 둘을 맞춘다.
+  // 바탕이 된 진단은 작성 실행과 같은 입력이 맡겼고 그 작성보다 먼저 배정돼 결과를 낸 진단이다. 하나로 정해지지 않으면 적지 않는다.
+  // 함정: 여기서 표의 제약에 걸리면 게시나 병합의 기록까지 되돌려진다. 그래서 끝나지 않은 줄과 다른 PR이 적힌 줄은 조건으로 비켜 간다.
+  #fillIncident(recipient: string, publicationJobId: string): void {
+    if (!this.#incidents) return;
+    const posted = this.#db.query("SELECT pr_number FROM frontdoor_publication_numbers WHERE recipient = ? AND job_id = ?").get(recipient, publicationJobId) as { pr_number: number } | null;
+    if (posted === null) return;
+    const diagnoses = this.#db
+      .query(
+        `SELECT d.run_id FROM publications p
+         JOIN runs a ON a.run_id = p.run_id AND a.role = 'code_author'
+         JOIN inputs i ON i.request_id = a.input_request_id AND i.source_forgotten = 0
+         JOIN runs r ON r.input_request_id = i.request_id AND r.role = 'diagnosis' AND r.queue_seq < a.queue_seq AND r.result_digest IS NOT NULL
+         JOIN incident_diagnoses d ON d.run_id = r.run_id AND d.ended_at IS NOT NULL
+         WHERE p.front_job_id = ? LIMIT 2`,
+      )
+      .all(publicationJobId) as { run_id: string }[];
+    const [diagnosis, ...others] = diagnoses;
+    if (diagnosis === undefined || others.length > 0) return;
+    const merged = this.#db.query("SELECT 1 AS x FROM frontdoor_merge_facts WHERE publication_job_id = ? AND disposition = 'applied'").get(publicationJobId) !== null;
+    this.#db
+      .query("UPDATE incident_diagnoses SET pr_number = $pr, outcome = COALESCE($outcome, outcome) WHERE run_id = $run AND (pr_number IS NULL OR pr_number = $pr)")
+      .run({ pr: posted.pr_number, outcome: merged ? "pr_merged" : null, run: diagnosis.run_id });
+  }
+
+  // 장애 색인(판 19)의 읽기 둘. 줄은 실행 줄의 상태에 건 트리거가 여닫고, PR 번호와 결과는 위 #fillIncident가 채운다(ledger.md "장애 색인").
   // 진단 실행 하나의 줄. 시작하지 않은 실행, 진단이 아닌 실행, 모르는 실행은 null이다.
   diagnosisIncident(query: { runId: string }): Read<IncidentDiagnosis | null> {
     const v = exact(query, ["runId"], "diagnosisIncident");

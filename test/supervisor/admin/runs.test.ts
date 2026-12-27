@@ -163,7 +163,7 @@ describe("실제 장부", () => {
     const cancelled = input(ledger);
     const byInput = queued(ledger, { inputRequestId: cancelled });
     must(ledger.cancelInput(cancelled, NOW + 1));
-    closeQueued(ledger, byInput, NOW + 1);
+    closeQueued(ledger, byInput, NOW + 2);
     // 닫힌 뒤에 온 취소는 그 실행이 닫힌 까닭이 아니다.
     const later = input(ledger);
     const closedFirst = queued(ledger, { inputRequestId: later });
@@ -179,6 +179,22 @@ describe("실제 장부", () => {
     const runs = runsOf(ledger);
     expect(runs.runs.every((run) => run.state === "not_started")).toBe(true);
     expect(reasons(runs)).toEqual({ [byInput]: "cancelled", [closedFirst]: "unknown", [noInput]: "unknown", [operator.runId]: "failed", [unreceived.runId]: "unknown" });
+  });
+
+  test("입력의 취소와 대기 닫기가 같은 밀리초면 어느 쪽을 먼저 적었든 까닭은 모름이고, 1밀리초라도 먼저 취소됐으면 취소다", () => {
+    const ledger = ready(open(tempPath()));
+    const pair = () => {
+      const inputRequestId = input(ledger);
+      return { inputRequestId, runId: queued(ledger, { inputRequestId }) };
+    };
+    const [closedFirst, cancelledFirst, before] = [pair(), pair(), pair()];
+    closeQueued(ledger, closedFirst.runId, NOW + 1);
+    must(ledger.cancelInput(closedFirst.inputRequestId, NOW + 1));
+    must(ledger.cancelInput(cancelledFirst.inputRequestId, NOW + 1));
+    closeQueued(ledger, cancelledFirst.runId, NOW + 1);
+    must(ledger.cancelInput(before.inputRequestId, NOW));
+    closeQueued(ledger, before.runId, NOW + 1);
+    expect(reasons(runsOf(ledger))).toEqual({ [closedFirst.runId]: "unknown", [cancelledFirst.runId]: "unknown", [before.runId]: "cancelled" });
   });
 
   test("세션은 종류가 session이고, 끝나면 까닭은 모름이다", () => {
