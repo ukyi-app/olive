@@ -48,6 +48,15 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
     });
   // 연결기가 뜨기 전에 있어야 한다.
   share();
+  // 모델이 뜬 뒤의 쓰기는 던지지 않는다: 줄을 읽다가 던지면 남은 출력을 읽지 못해 뒤에 온 추가 과금 표시를 놓치고, 타이머에서 던지면 메모 없이 죽는다.
+  // 쓰지 못한 동안 연결기는 새 부름이 세어진 것을 보지 못해 조회하지 않는다.
+  const update = () => {
+    try {
+      share();
+    } catch {
+      // 상태가 다음에 바뀔 때 다시 쓴다.
+    }
+  };
 
   const model = startModel(plan, questionInput(options.question, new Date()), {
     graceMs: limits.graceMs,
@@ -60,23 +69,19 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
       }
       const before = [stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join();
       const known = stream.push(event);
-      try {
-        if ([stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join() !== before) share();
-      } finally {
-        // 상태를 쓰지 못해 읽기가 여기서 끝나도, 멈춰야 할 모델은 남기지 않는다.
-        if (stream.halt !== null) model?.stop();
-      }
+      if ([stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join() !== before) update();
+      if (stream.halt !== null) model?.stop();
       return known;
     },
   });
   let ok = false;
-  // 모델은 스스로 끝났는데 그 출력의 끝을 보지 못했다. 읽은 글과 조회 기록은 그대로 싣고 끝나지 않은 메모로 낸다.
+  // 모델은 스스로 끝났는데 그 출력의 끝을 보지 못했거나 읽지 못한 줄이 있다. 읽은 글과 조회 기록은 그대로 싣고 끝나지 않은 메모로 낸다.
   let unread = false;
   let hardStop = false;
   if (model !== null) {
     const closing = setTimeout(() => {
       timedOut = true;
-      share();
+      update();
     }, closesAt - Date.now());
     const hard = setTimeout(() => {
       hardStop = true;
@@ -104,8 +109,8 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
   const stop = stream.halt ?? (hardStop ? "time" : null) ?? stream.reason(exit) ?? refused ?? (stream.message === 0 && !unread ? "model_unavailable" : null);
   // 이 프로그램이 끝낸 모델의 끝은 계정의 실패가 아니다.
   const failure = stream.halt !== null || hardStop || options.signal.aborted ? null : stream.verdict(exit);
-  const complete = ok && !unread && stream.halt === null && stream.ended && stream.memo.trim() !== "";
+  const complete = ok && !unread && stream.halt === null && stream.settled && stream.ended && stream.memo.trim() !== "";
   // 추가 과금으로 돈 답은 싣지 않는다. 조회 기록은 연결기가 적은 것이라 남긴다.
   const text = stream.halt === "usage_credits" ? "" : stream.memo;
-  return buildResult({ text, queries, stop, complete, unread, dropped: stream.dropped, failure, forbidden: [options.token], limits });
+  return buildResult({ text, queries, stop, complete, unread, dropped: stream.dropped, otherModel: stream.otherModel, failure, forbidden: [options.token], limits });
 }

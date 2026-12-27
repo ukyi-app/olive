@@ -24,7 +24,7 @@ import { artifactFrames } from "../../src/transport/artifact.ts";
 import { createFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame } from "../../src/transport/framing.ts";
 import { createTlsClient } from "../../src/transport/tls-client.ts";
 import { Clock, executorKeys, FakeCleanup, fromSupervisor, POD_UID, recordingLauncher, scratch, sha256, supervisorKeys, until } from "../executor/support.ts";
-import { answering, fakeClaude, TOKEN } from "../reviewer/claude-support.ts";
+import { answeringSelf, fakeClaude, TOKEN } from "../reviewer/claude-support.ts";
 import { inputFor, requestOf } from "../reviewer/role-support.ts";
 import { FakeRuntime } from "../agent/support.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
@@ -77,7 +77,7 @@ async function world() {
   const files: Record<string, string> = {
     profile: JSON.stringify({
       role: "pr_review", revision: "review-r1", program: process.execPath,
-      argv: [join(import.meta.dir, "fake-reviewer.ts"), fakeClaude(scratch("olive-fake-claude-"), answering("pass")).bin, join(root, "state"), join(root, "olive-review.bundle")],
+      argv: [join(import.meta.dir, "fake-reviewer.ts"), fakeClaude(scratch("olive-fake-claude-"), answeringSelf("pass")).bin, join(root, "state"), join(root, "olive-review.bundle")],
       cwd: join(root, "work"), env: { LANG: "C.UTF-8", HOME: join(root, "home") }, credentialEnv: "OLIVE_REVIEWER_TOKEN", stdin: "brief", inputFile: "bundle",
     }),
     signingKey: pem(executorKeys.privateKey, "pkcs8"), supervisorKey: pem(supervisorKeys.publicKey, "spki"), certificate: own.pem, privateKey: own.keyPem, trustBundle: pki.ca.pem,
