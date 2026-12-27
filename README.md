@@ -720,7 +720,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 본체 init(본체 쪽)
 
-세션 파드 본체 컨테이너의 PID 1은 `src/main/body-init.ts`(`src/body/`)다. 환경은 출구 프록시 이름 하나(`HTTPS_PROXY`, 아래 4)만 읽고 고정 인자 넷 `<중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid>`(절대 경로 셋, 10진수 uid)를 받는다. 다섯째로 `author`를 주면 고치는 일을 맡기는 지시(`AUTHOR_INSTRUCTION`)와 도구 칸(`target`)이 붙는다. 감독의 작성 배정(`src/supervisor/runtime/author-assign.md`)과 함께만 켠다. `publish`를 주면 그 위에 자체 리뷰의 부탁(`ref` 칸)과 초안 PR의 부탁(`request_publication`, `PUBLISH_INSTRUCTION`)이 붙는다. 감독의 자체 리뷰까지 켜진 뒤에만 쓴다(`src/supervisor/frontdoor/publication-tool.md` "켜기"). 인자는 homelab 차트가 본체 컨테이너의 `command`로 준다.
+세션 파드 본체 컨테이너의 PID 1은 `src/main/body-init.ts`(`src/body/`)다. 환경은 출구 프록시 이름 하나(`HTTPS_PROXY`, 아래 4)만 읽고 고정 인자 넷 `<중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid>`(절대 경로 셋, 10진수 uid)를 받는다. 다섯째로 `author`를 주면 고치는 일을 맡기는 지시(`AUTHOR_INSTRUCTION`)와 도구 칸(`target`, `diagnosis_ref`)이 붙는다. 감독의 작성 배정(`src/supervisor/runtime/author-assign.md`)과 함께만 켠다. `publish`를 주면 그 위에 자체 리뷰의 부탁(`ref` 칸)과 초안 PR의 부탁(`request_publication`, `PUBLISH_INSTRUCTION`)이 붙는다. 감독의 자체 리뷰까지 켜진 뒤에만 쓴다(`src/supervisor/frontdoor/publication-tool.md` "켜기"). 인자는 homelab 차트가 본체 컨테이너의 `command`로 준다.
 
 **뒤에 붙는 인자(기본은 모두 없음).** 차례는 이대로이고, 다른 낱말이나 다른 차례면 81로 끝난다. 켜지 않은 일의 지시와 도구 칸은 본체에 없다. 그래도 모델이 자체 리뷰, 격리 읽기, 공개 PR 리뷰를 부탁하면 연결기가 모르는 도구로 거절해 감독까지 가지 않는다.
 

@@ -45,12 +45,13 @@ export const TOOLS = [
   { name: "worker_result", description: "끝난 작업자 실행의 결과를 받는다.", inputSchema: ref },
   { name: "cancel_worker", description: "작업자 실행의 취소를 부탁한다.", inputSchema: ref },
 ] as const;
-// 고치는 일을 켠 본체에 내는 목록. start_worker에 고칠 저장소의 칸 하나가 더 있다. role마다 필수인지가 달라 스키마에서는 선택이고 감독이 본다.
-export const AUTHOR_TOOLS = TOOLS.map((tool) =>
-  tool.name === "start_worker"
-    ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, target: { type: "string", enum: TARGET_NAMES, description: "고칠 저장소. role이 code_author일 때만 넣는다." } } } }
-    : tool,
-);
+// 고치는 일을 켠 본체에 내는 목록. start_worker에 고칠 저장소와, 보고 고치는 진단의 칸이 더 있다. 저장소는 role마다 필수인지가 달라 스키마에서는 선택이고
+// 감독이 본다. 진단은 늘 선택이다.
+const AUTHOR_FIELDS = {
+  target: { type: "string", enum: TARGET_NAMES, description: "고칠 저장소. role이 code_author일 때만 넣는다." },
+  diagnosis_ref: { type: "string", description: "이 변경이 보고 고치는 진단의 ref. role이 code_author이고 그 진단의 ref를 이 대화에서 받았을 때만 넣는다." },
+};
+export const AUTHOR_TOOLS = TOOLS.map((tool) => (tool.name === "start_worker" ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, ...AUTHOR_FIELDS } } } : tool));
 const REVIEW_REF = "리뷰할 변경 작업의 ref. role이 pr_review일 때만 넣고, 그때는 role과 ref만 넣는다.";
 // 초안 PR까지 부탁하는 본체에 내는 목록. 자체 리뷰의 부탁은 role과 ref뿐이라 task가 스키마에서 선택이 된다. 게시 도구의 이름과 칸은
 // src/supervisor/frontdoor/publication-tool.ts가 원천이다. 승인이나 영수증을 받는 칸을 두지 않는다: 감독이 장부에서 읽는다.
