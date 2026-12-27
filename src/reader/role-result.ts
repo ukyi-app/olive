@@ -20,7 +20,7 @@ const grouped = (label: keyof typeof PER_ITEM, texts: readonly string[]): Item[]
 };
 const claimText = ({ kind, ref, from_line, to_line }: Claim): string => `${kind} ${ref} ${from_line}-${to_line}`;
 const sourceText = ({ ref, kind, author }: Source): string => `${ref} ${kind} ${author}`;
-// 수집기가 모으는 것은 모두 커밋이 있다. 없으면 none이다.
+// 이슈의 글에는 커밋이 없어 none이다.
 const headOf = ({ sources }: Batch): string => sources.flatMap(({ place }) => ("commit" in place ? [place.commit] : []))[0] ?? "none";
 
 // retryAt은 epoch 밀리초로 받아, code에 싣는 모델 한도의 시각과 같은 unix 초로 적는다.
