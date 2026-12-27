@@ -213,14 +213,15 @@ async function readWhile(act: () => void, after = "README.md"): Promise<unknown>
 test("폴더 훑기: 읽는 사이에 바뀐 것을 알아챈다", async () => {
   expect(await readWhile(() => {})).toBe("ok");
   const at = (path: string) => join(work, path);
-  for (const [name, act, expected] of [
-    ["읽은 파일의 내용", () => writeFileSync(at("README.md"), "HELLO\n"), ["changed_while_reading", "README.md"]],
-    ["읽은 파일의 실행 비트", () => chmodSync(at("README.md"), 0o755), ["changed_while_reading", "README.md"]],
-    ["읽은 파일을 같은 내용의 다른 파일로", () => { put(root, "same", "hello\n"); renameSync(join(root, "same"), at("README.md")); }, ["changed_while_reading", null]],
-    ["지나간 자리에 더한 파일", () => put(work, "A.txt", ""), ["changed_while_reading", null]],
-    ["아직 읽지 않은 파일을 지움", () => rmSync(at("run.sh")), ["changed_while_reading", "run.sh"]],
+  // 마지막 칸은 받는 경로다. rename은 커널의 시각 한 칸 안이면 폴더의 시각을 그대로 둘 수 있어, 폴더(null)와 바뀐 파일 가운데 어느 쪽이 먼저 걸릴지는 정해지지 않는다. 둘 다 바뀐 것이 맞다.
+  for (const [name, act, paths] of [
+    ["읽은 파일의 내용", () => writeFileSync(at("README.md"), "HELLO\n"), ["README.md"]],
+    ["읽은 파일의 실행 비트", () => chmodSync(at("README.md"), 0o755), ["README.md"]],
+    ["읽은 파일을 같은 내용의 다른 파일로", () => { put(root, "same", "hello\n"); renameSync(join(root, "same"), at("README.md")); }, [null, "README.md"]],
+    ["지나간 자리에 더한 파일", () => put(work, "A.txt", ""), [null]],
+    ["아직 읽지 않은 파일을 지움", () => rmSync(at("run.sh")), ["run.sh"]],
   ] as const) {
-    expect([name, await readWhile(act)]).toEqual([name, [...expected]]);
+    expect(paths.map((path): unknown => [name, ["changed_while_reading", path]])).toContainEqual([name, await readWhile(act)]);
     rmSync(work, { recursive: true });
     await writeWorkspace({ folder: work, files: baseFiles(), base_tree: BASE_TREE }, go);
   }
