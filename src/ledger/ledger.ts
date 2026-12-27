@@ -1531,6 +1531,15 @@ export function assignedRequestRef(dedupeKey: string): string | null {
   return UUID.test(ref) && assignedRunKey(ref) === dedupeKey ? ref : null;
 }
 
+// 작성 부탁의 재시도 키에 그 변경이 보고 고친 진단 부탁의 참조를 붙인 꼴. 둘을 잇는 것은 이 키 하나다: 부탁 줄의 키는 적은 뒤 바뀌지도 지워지지도 않는다.
+// 함정: 꼴을 바꾸면 이미 적힌 작성의 진단을 읽지 못한다.
+export const linkedKeyOf = (dedupeKey: string, diagnosisRef: string) => `${dedupeKey}:${diagnosisRef}`;
+// 위의 반대. 진단을 가리키지 않은 부탁이면 null이다.
+export function linkedDiagnosisOf(dedupeKey: string): string | null {
+  const ref = dedupeKey.slice(dedupeKey.lastIndexOf(":") + 1);
+  return UUID.test(ref) ? ref : null;
+}
+
 // 읽은 줄을 값으로 바꾼다. 이은 부탁의 단계는 이은 실행 줄의 지금 상태를 표(TOOL_REQUEST_RUN_PHASES)로 옮긴 값이다.
 // 이은 실행 줄이 없거나(외래 키와 runs_permanent 트리거가 막으므로 제약을 지나친 파일에서만 생긴다) 그 상태가 장부의 상태가
 // 아니면 단계를 지어내지 않고 읽지 못한 것(corrupt)으로 닫는다. 대기로 답하면 본체가 오지 않을 진행을 기다리고, not_started로
@@ -3225,6 +3234,27 @@ export class Ledger {
     });
   }
 
+  // 그 소유자가 적은 작성 부탁의 재시도 키. 없으면 null이다. 키에 진단의 참조가 붙을 수 있어 작성의 키는 소유자만으로 지어낼 수 없다.
+  changeRequestKey(query: { owner: string }): Read<string | null> {
+    const owner = str(exact(query, ["owner"], "changeRequestKey").owner, UUID, "owner");
+    return this.#read(() => this.#changeRequestRow(owner)?.dedupe_key ?? null);
+  }
+
+  #changeRequestRow(owner: string): ToolRequestRow | null {
+    return (this.#db.query(`${TOOL_REQUEST_SELECT} WHERE t.owner = ? AND t.role = 'code_author' ORDER BY t.created_at, t.ref LIMIT 1`).get(owner) as ToolRequestRow | null) ?? null;
+  }
+
+  // 그 참조가 결과를 확정한 진단이면 그것을 맡긴 입력과 그 출처, 아니면 null이다. 소유자를 가리지 않는 감독 안쪽의 읽기라 답을 본체에 옮기지 않는다.
+  finishedDiagnosis(query: { ref: string }): Read<{ owner: string; source: string } | null> {
+    const ref = str(exact(query, ["ref"], "finishedDiagnosis").ref, UUID, "ref");
+    return this.#read(() => {
+      const row = this.#db
+        .query("SELECT t.owner, t.run_id, i.source FROM tool_requests t JOIN inputs i ON i.request_id = t.owner WHERE t.ref = ? AND t.role = 'diagnosis' AND t.run_id IS NOT NULL")
+        .get(ref) as { owner: string; run_id: string; source: string } | null;
+      return row === null || this.#settledResult(row.run_id) === null ? null : { owner: row.owner, source: row.source };
+    });
+  }
+
   // 그 소유자의 부탁의 단계와 확정한 결과를 한 읽기에서 낸다. 둘을 따로 읽으면 그 사이의 닫기가 섞일 수 있다.
   toolRequestResult(query: { owner: string; ref: string }): Read<ToolRequestResult | null> {
     const v = exact(query, ["owner", "ref"], "toolRequestResult");
@@ -3510,6 +3540,7 @@ export class Ledger {
   // 배정 전 대기의 기록. 실행 줄·슬롯·실행기·자격을 만들지 않는다. 새 업무라 같은 트랜잭션에서 정지와 접수 허가를 다시 본다(쓰기 모드 start).
   // 같은 (소유자, 키)의 줄이 있으면 새 줄을 만들지 않고 그 줄을 돌려준다: 내용(역할·목적·원본·digest)이 같으면 existing, 다르면 conflict.
   // 다른 소유자의 같은 키는 보지 않는다. 소유자가 접수한 입력이 아니면 외래 키가 막는다(invariant_violation).
+  // 작성은 키가 달라도 소유자마다 한 줄이다: 가리킨 진단이 키에 들어가므로 키의 유일 제약만으로는 둘이 될 수 있다. 이미 있으면 그 줄과 conflict다.
   // 새 줄은 함께 부탁할 수 없는 역할(EXCLUDED_ROLE)의 줄이 없을 때만 넣는다. 부르는 쪽이 앞서 본 것은 이 트랜잭션까지의 틈을 막지 못한다.
   recordToolRequest(input: ToolRequestInput): { ok: true; outcome: "created" | "existing" | "conflict"; request: ToolRequest } | Refused {
     const v = exact(input, ["ref", "owner", "dedupeKey", "role", "purpose", "sourceRef", "inputDigest", "sessionId", "callId", "now"], "recordToolRequest");
@@ -3532,6 +3563,8 @@ export class Ledger {
         const sameContent = same.role === row.role && same.purpose === row.purpose && same.source_ref === row.source_ref && same.input_digest === row.input_digest;
         return { ok: true as const, outcome: sameContent ? ("existing" as const) : ("conflict" as const), request };
       }
+      const change = row.role === "code_author" ? this.#changeRequestRow(row.owner) : null;
+      if (change !== null) return { ok: true as const, outcome: "conflict" as const, request: this.#toolRequest(change) };
       const excluded = EXCLUDED_ROLE[row.role];
       if (excluded !== undefined && this.#db.query("SELECT 1 FROM tool_requests WHERE owner = ? AND role = ? LIMIT 1").get(row.owner, excluded) !== null) throw new Refuse("excluded_by_request");
       this.#db
@@ -6637,22 +6670,33 @@ export class Ledger {
 
   // 게시 하나의 PR 번호와 병합을 그 변경의 바탕이 된 진단의 색인 줄에 적는다. PR 번호를 적은 트랜잭션과 병합을 적용한 트랜잭션이 부른다.
   // 부른 까닭이 아니라 장부에 있는 두 사실(PR 번호, 적용된 병합)을 다시 읽어 적으므로, 어느 쪽이 먼저 와도 뒤에 온 쪽이 둘을 맞춘다.
-  // 바탕이 된 진단은 작성 실행과 같은 입력이 맡겼고 그 작성보다 먼저 배정돼 결과를 낸 진단이다. 하나로 정해지지 않으면 적지 않는다.
+  // 바탕이 된 진단은 작성 부탁이 가리킨 진단이고(linkedDiagnosisOf), 가리킨 것이 없으면 작성 실행과 같은 입력이 맡긴 진단이다. 어느 쪽이든 그 작성보다
+  // 먼저 배정돼 결과를 낸 것이어야 한다. 하나로 정해지지 않으면 적지 않는다.
   // 함정: 여기서 표의 제약에 걸리면 게시나 병합의 기록까지 되돌려진다. 그래서 끝나지 않은 줄과 다른 PR이 적힌 줄은 조건으로 비켜 간다.
   #fillIncident(recipient: string, publicationJobId: string): void {
     if (!this.#incidents) return;
     const posted = this.#db.query("SELECT pr_number FROM frontdoor_publication_numbers WHERE recipient = ? AND job_id = ?").get(recipient, publicationJobId) as { pr_number: number } | null;
     if (posted === null) return;
-    const diagnoses = this.#db
+    const author = this.#db
       .query(
-        `SELECT d.run_id FROM publications p
+        `SELECT a.queue_seq, a.input_request_id, t.dedupe_key FROM publications p
          JOIN runs a ON a.run_id = p.run_id AND a.role = 'code_author'
          JOIN inputs i ON i.request_id = a.input_request_id AND i.source_forgotten = 0
-         JOIN runs r ON r.input_request_id = i.request_id AND r.role = 'diagnosis' AND r.queue_seq < a.queue_seq AND r.result_digest IS NOT NULL
-         JOIN incident_diagnoses d ON d.run_id = r.run_id AND d.ended_at IS NOT NULL
-         WHERE p.front_job_id = ? LIMIT 2`,
+         LEFT JOIN tool_requests t ON t.run_id = a.run_id
+         WHERE p.front_job_id = ?`,
       )
-      .all(publicationJobId) as { run_id: string }[];
+      .get(publicationJobId) as { queue_seq: number; input_request_id: string; dedupe_key: string | null } | null;
+    if (author === null) return;
+    const linked = author.dedupe_key === null ? null : linkedDiagnosisOf(author.dedupe_key);
+    const diagnoses = this.#db
+      .query(
+        `SELECT d.run_id FROM runs r
+         JOIN inputs i ON i.request_id = r.input_request_id AND i.source_forgotten = 0
+         JOIN incident_diagnoses d ON d.run_id = r.run_id AND d.ended_at IS NOT NULL
+         WHERE ${linked === null ? "r.input_request_id = ?" : "r.run_id = (SELECT run_id FROM tool_requests WHERE ref = ?)"}
+           AND r.role = 'diagnosis' AND r.queue_seq < ? AND r.result_digest IS NOT NULL LIMIT 2`,
+      )
+      .all(linked ?? author.input_request_id, author.queue_seq) as { run_id: string }[];
     const [diagnosis, ...others] = diagnoses;
     if (diagnosis === undefined || others.length > 0) return;
     const merged = this.#db.query("SELECT 1 AS x FROM frontdoor_merge_facts WHERE publication_job_id = ? AND disposition = 'applied'").get(publicationJobId) !== null;

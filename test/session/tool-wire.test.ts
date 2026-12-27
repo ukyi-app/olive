@@ -90,15 +90,22 @@ interface Schema {
 const filled = (schema: Schema): Record<string, unknown> =>
   Object.fromEntries(Object.entries(schema.properties).map(([key, inner]) => [key, "properties" in inner ? filled(inner) : "x"]));
 
-test("고치는 일을 켠 도구 목록: start_worker에 고를 수 있는 저장소 이름의 선택 칸 하나만 더 있고, 꺼진 목록에는 그 칸이 없다", () => {
-  expect(JSON.stringify(TOOLS)).not.toContain("target");
+test("고치는 일을 켠 도구 목록: start_worker에 고를 수 있는 저장소 이름과 진단의 ref, 선택 칸 둘만 더 있고 감독이 받는 칸이다. 꺼진 목록에는 두 칸이 없다", async () => {
+  for (const name of ["target", "diagnosis_ref"]) expect(JSON.stringify(TOOLS)).not.toContain(name);
   const same = AUTHOR_TOOLS.map((tool) => {
     if (tool.name !== "start_worker") return tool;
-    const { target, ...properties } = tool.inputSchema.properties as Record<string, unknown>;
+    const { target, diagnosis_ref, ...properties } = tool.inputSchema.properties as Record<string, unknown>;
+    expect(diagnosis_ref).toEqual({ type: "string", description: expect.stringContaining(`role이 ${AUTHOR.role}이고`) });
     expect(target).toEqual({ type: "string", enum: [...TARGET_NAMES], description: expect.stringContaining(`role이 ${AUTHOR.role}일 때만`) });
     return { ...tool, inputSchema: { ...tool.inputSchema, properties } };
   });
   expect(JSON.stringify(same)).toBe(JSON.stringify(TOOLS));
+  const full = { ...filled(AUTHOR_TOOLS.find(({ name }) => name === "start_worker")!.inputSchema as never), role: AUTHOR.role, target: TARGET_NAMES[0], task: { purpose: AUTHOR.purpose, brief: "x" } };
+  const { diagnosis_ref: _, ...without } = full as Record<string, unknown>;
+  // 뒤의 포트가 없어 모름으로 끝난다: 인자의 검사는 지났다.
+  for (const args of [full, without]) expect(await refusal("start_worker", args, { author: {} })).toBeNull();
+  // 작성을 켜지 않은 감독은 이 칸을 모르는 칸으로 거절한다.
+  expect(await refusal("start_worker", { diagnosis_ref: UUID, role: "diagnosis", task: { purpose: "x", brief: "x" } })).toEqual({ reason: "unknown_field", field: "diagnosis_ref" });
 });
 
 test("초안 PR까지 켠 도구 목록: start_worker에 ref 칸이 더 있고 task가 선택이며, 게시 도구의 인자는 ref 하나다. 리뷰의 두 칸과 게시의 인자는 감독이 받는 꼴이다", async () => {
@@ -130,7 +137,7 @@ test("초안 PR까지 켠 도구 목록: start_worker에 ref 칸이 더 있고 t
 test("격리 읽기를 켠 도구 목록: start_worker에만 읽기의 칸이 더해지고 그 밖의 도구와 role의 칸은 그대로다. 읽기의 칸은 닫힌 이름과 번호뿐이고 감독이 받는 다섯 칸이다", async () => {
   type Start = { properties: Record<string, { type: string; enum?: readonly string[]; description?: string }>; required: readonly string[]; additionalProperties: boolean };
   const start = (tools: readonly { name: string; inputSchema: object }[]) => tools.find(({ name }) => name === "start_worker")!.inputSchema as Start;
-  for (const [off, more] of [[TOOLS, []], [AUTHOR_TOOLS, []], [PUBLISH_TOOLS, ["ref"]]] as const) {
+  for (const [off, more] of [[TOOLS, []], [AUTHOR_TOOLS, ["diagnosis_ref"]], [PUBLISH_TOOLS, ["diagnosis_ref", "ref"]]] as const) {
     const before = JSON.stringify(off);
     const on = withReading(off);
     expect(JSON.stringify(off)).toBe(before);
@@ -143,7 +150,7 @@ test("격리 읽기를 켠 도구 목록: start_worker에만 읽기의 칸이 �
     const { description, ...task } = properties.task!;
     expect(task as object).toEqual(start(off).properties.task!);
     expect(description).toContain(READING.role);
-    expect(description!.includes(REVIEW.role)).toBe(more.length > 0);
+    expect(description!.includes(REVIEW.role)).toBe((more as readonly string[]).includes("ref"));
     expect(properties.target).toEqual({ type: "string", enum: expect.any(Array), description: expect.stringContaining(READING.role) });
     expect(new Set(properties.target!.enum)).toEqual(new Set([...(off === TOOLS ? [] : TARGET_NAMES), ...READ_TARGET_NAMES]));
     expect(properties.number as object).toEqual({ type: "integer", minimum: 1, description: expect.stringContaining(`role이 ${READING.role}일 때만`) });
@@ -152,7 +159,7 @@ test("격리 읽기를 켠 도구 목록: start_worker에만 읽기의 칸이 �
     expect(properties.kind!.description).toContain(`role이 ${READING.role}일 때만`);
     expect(properties.question as object).toEqual({ type: "string", enum: [...QUESTIONS], description: expect.stringContaining(`role이 ${READING.role}일 때만`) });
     // 읽기의 부탁에는 task가 없다. 다른 role에 늘 있어야 한다는 말이 남으면 모델이 읽기에도 task를 붙여 거절당한다.
-    if (more.length > 0) expect(properties.ref!.description).not.toContain("task");
+    if (properties.ref !== undefined) expect(properties.ref.description).not.toContain("task");
   }
   // 켠 감독이 받는 칸과 견준다. 장부가 없어 인자를 지난 부탁은 거절이 아니라 모름으로 끝난다.
   const ports = { reader: { admit: () => ({ known: false }) } };

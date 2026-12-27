@@ -68,13 +68,22 @@ export function originFor(ledger: Pick<Ledger, "listInputs">, originOf: OriginOf
   return entry === undefined ? undefined : originOf(entry.source);
 }
 
-export function authorPort(ledger: Pick<Ledger, "listInputs" | "listRuns" | "slotHolds">, read: ReadBrief, originOf: OriginOf, accounts: readonly AccountRef[]): Omit<ToolAuthorPort, "base"> {
+export function authorPort(ledger: Pick<Ledger, "listInputs" | "listRuns" | "slotHolds" | "changeRequestKey" | "finishedDiagnosis" | "inputSource">, read: ReadBrief, originOf: OriginOf, accounts: readonly AccountRef[]): Omit<ToolAuthorPort, "base"> {
   return {
     admit(owner) {
       const origin = originFor(ledger, originOf, owner);
       if (origin === undefined) return UNKNOWN;
       if (origin !== "admin") return { known: true, value: "origin_not_allowed" };
       return { known: true, value: selectAccount(AUTHOR_ROLE, accounts).kind === "fixed" ? "allowed" : "account_not_allowed" };
+    },
+    requestedKey: (owner) => ledger.changeRequestKey({ owner }),
+    // 관리자의 말이나 경보가 맡겨 결과를 확정한 진단이고, 그 결과를 본체에 지금도 줄 수 있을 때다(결과를 주는 자리와 같은 범위: 거둠, 만료, 같은 세션의 잊음).
+    linkable(diagnosisRef, now) {
+      const diagnosis = ledger.finishedDiagnosis({ ref: diagnosisRef });
+      if (!diagnosis.known) return UNKNOWN;
+      if (diagnosis.value === null || originOf(diagnosis.value.source) === undefined) return { known: true, value: false };
+      const source = ledger.inputSource({ requestId: diagnosis.value.owner, now, scope: "result" });
+      return source.known ? { known: true, value: source.value !== null && !source.value.ended } : UNKNOWN;
     },
     stored({ owner, content }, now): Answer<AuthorRequest | "expired" | null> {
       const brief = read({ ref: content.sourceRef, owner, digest: content.inputDigest, now });

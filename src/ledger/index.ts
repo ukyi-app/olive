@@ -106,6 +106,7 @@ export {
   type InstructionRebuild,
   type InstructionTimes,
   type Ledger,
+  linkedKeyOf,
   type LiveSession,
   type LostRun,
   openLedger,
