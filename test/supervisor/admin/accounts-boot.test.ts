@@ -3,7 +3,8 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parsePrincipal } from "../../../src/contract/v1/index.ts";
+import { parsePrincipal, type Result, resultDigest } from "../../../src/contract/v1/index.ts";
+import { failureItem } from "../../../src/diagnosis/failure.ts";
 import { type AccountMethod, type AccountSeat, type Ledger, openLedger } from "../../../src/ledger/index.ts";
 import { adminFs, readFileHead } from "../../../src/main/supervisor.ts";
 import { ACCOUNT_REGISTRY_LIMITS } from "../../../src/supervisor/accounts/registry.ts";
@@ -14,8 +15,9 @@ import { ADMIN_SOCKET_MODE } from "../../../src/supervisor/admin/protocol.ts";
 import { assignmentFrom } from "../../../src/supervisor/runtime/assign-policy.ts";
 import type { RunningSupervisor } from "../../../src/supervisor/runtime/boot.ts";
 import { TEST_T1_REQUEST, testAssignPolicy } from "../../../src/supervisor/runtime/test-assign.ts";
+import { type ResultBackend, resultBody, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
 import type { WriteFrameOptions } from "../../../src/supervisor/transport/server.ts";
-import { digest, id, must, NOW, open, ready, session, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
+import { digest, from, id, must, NOW, open, ready, session, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
 import { executorKey, FILES, loopbackTime, type World, world } from "../runtime/boot-world.ts";
 
 const REGISTRY = "/m/account-registry.json";
@@ -456,6 +458,38 @@ describe("계정 바꾸기를 켠 감독", () => {
     again.w.wall += MINUTE;
     await pass(again.w, 1_000);
     expect(live(again.w)).toEqual([["acct-a", "rev-a"]]);
+    expect(await running.stop()).toBe(0);
+  });
+
+  test("한도로 끝난 결과가 확정된 바로 그 박자에는 배정하지 않고, 그 한도를 적은 다음 박자에 다음 계정으로 배정한다", async () => {
+    const s = supervisor(DOC, ON);
+    let backend: ResultBackend | null = null;
+    const { createResultBackend } = s.w.deps;
+    s.w.deps = { ...s.w.deps, createResultBackend: (options) => {
+      const made = createResultBackend(options);
+      if (made.status === "ok") backend = made.backend;
+      return made;
+    } };
+    const running = await started(s.w);
+    await restored(s.w);
+    const ledger = s.w.opened!;
+    const now = s.w.wall;
+    const owner = id();
+    must(ledger.enqueueInput({ requestId: owner, source: "admin-dm", sourceRef: { ref: `inbox/${owner}`, expiresAt: now + 3_600_000 }, receivedAt: now }));
+    const { run } = must(ledger.admitRun(worker({ inputRequestId: owner, executorId: "executor/diagnosis/0/store-a", credential: { ...FIXED, revision: "rev-a", digest: digest("cred") }, now, deadlineAt: now + 600_000 })));
+    const { runId } = run;
+    const requestId = id();
+    must(ledger.startRun({ runId, requestId, stopGeneration: 0, now }));
+    must(ledger.applyReceipt({ action: "receipt_accepted", instruction: "task_start", receiptId: id(), runId, instructionRequestId: requestId, bodyDigest: digest("accepted"), now }, from(run)));
+    must(ledger.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId, exit: "completed", bodyDigest: digest("stopped"), now }, from(run)));
+    const result: Result = { role: "diagnosis", outcome: "failed", summary: "모델이 답하지 못했다", items: [failureItem({ cause: "usage_limit_reached", opensAt: null })!], refs: [] };
+    const stored = storeResult(backend!, { runId, owner, digest: resultDigest(result), body: resultBody(result), now });
+    if (stored.status !== "stored") throw new Error(stored.status);
+    must(ledger.recordReport({ reportId: id(), action: "report_result", runId, bodyDigest: digest("report"), storedRef: stored.ref, resultDigest: resultDigest(result), signal: null, now }, from(run)));
+    s.w.captured.lines!.ports.results.onStored?.(runId, resultDigest(result), result);
+    ask1(s.w);
+    await pass(s.w, 1_000);
+    expect([live(s.w), held(s.w)]).toEqual([[["acct-a", "rev-a"], ["acct-b", "rev-b"]], ["failure_unrecorded"]]);
     expect(await running.stop()).toBe(0);
   });
 
