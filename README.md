@@ -1203,7 +1203,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **잘림(`truncated`):** 답 한 줄이 4,096바이트를 넘으면 뒤의 줄부터 뺀다. 끝난 것의 오래된 것, 대기의 오래된 것 차례로 빠지고 도는 것이 끝까지 남는다. 끝나지 않은 실행을 장부에서 64줄(`RUNS_LIMITS.open`)까지만 읽고 멈춘 것도 `true`다. 끝난 것이 열을 넘어 싣지 않은 것은 잘림이 아니다.
 - **감독의 상태를 바꾸지 않는다:** 장부 읽기는 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는 `peekRuns` 하나이고, 기록을 남기지 않는다. 함정: 끝난 줄을 고르는 훑기는 실행 표 크기만큼 돈다(`status`의 개수와 같다).
 
-**계정.** 관리자가 구독 계정과 API 키의 상태를 보고, 역할 하나가 잠시 쓸 계정을 고르고, 잠금과 거절을 푸는 길이다. 읽기 둘과 장부 쓰기마다 명령 하나다. 고르기는 장부에 적기만 하고 도는 실행을 바꾸지 않는다. **답의 `switching`이 `false`면 고른 것이 실제 실행에 쓰인다고 말할 수 없다.** 역할 하나의 명령(`account-use`, `account-auto`, `account-resume`)은 그 역할의 값이다: `OLIVE_ACCOUNT_SWITCHING=on`이면 진단과 본체는 `true`, 중계의 자격으로 모델을 부르는 역할은 `false`다. 목록과 `account-unlock`은 모든 역할이 바뀔 때만 `true`라 지금은 늘 `false`다. **그래서 켠 감독의 목록에서 진단과 본체의 다음 후보는 `false`여도 실제로 쓰인다.** 본체에 고른 계정은 **다음 새 대화부터** 쓰인다: 도는 대화는 그대로이고, 늦어도 다음 하루 교체(`src/supervisor/dispatch/session-loop.md` "하루 교체") 뒤에 바뀐다. 목록의 본체 다음 후보는 저절로 바뀌는 상한(60분에 한 번)과 앞 계정으로 돌아가는 규칙을 세지 않아, 실제로 여는 계정과 다를 수 있다.
+**계정.** 관리자가 구독 계정과 API 키의 상태를 보고, 역할 하나가 잠시 쓸 계정을 고르고, 잠금과 거절을 푸는 길이다. 읽기 둘과 장부 쓰기마다 명령 하나다. 고르기는 장부에 적기만 하고 도는 실행을 바꾸지 않는다. **답의 `switching`이 `false`면 고른 것이 실제 실행에 쓰인다고 말할 수 없다.** 역할 하나의 명령(`account-use`, `account-auto`, `account-resume`)과 목록의 역할 줄(`seats`)은 그 역할의 값이다: `OLIVE_ACCOUNT_SWITCHING=on`이면 진단과 본체는 `true`, 중계의 자격으로 모델을 부르는 역할은 `false`다. 역할이 없는 `account-unlock`은 모든 역할이 바뀔 때만 `true`라 지금은 늘 `false`다. 본체에 고른 계정은 **다음 새 대화부터** 쓰인다: 도는 대화는 그대로이고, 늦어도 다음 하루 교체(`src/supervisor/dispatch/session-loop.md` "하루 교체") 뒤에 바뀐다. 목록의 본체 다음 후보는 저절로 바뀌는 상한(60분에 한 번)과 앞 계정으로 돌아가는 규칙을 세지 않아, 실제로 여는 계정과 다를 수 있다.
 | 명령과 인자 | 하는 일 | 성공의 `outcome` |
 |---|---|---|
 | `accounts` | 등록된 계정과 장부에 남은 계정 전부, 역할마다의 다음 후보와 수동 선택 | (목록 한 줄) |
@@ -1251,7 +1251,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | 0 | 실행 목록: `runs` 한 줄을 stdout에 | 없음 |
 | 3 | 실행 목록: 복원 5단계 전. 장부를 읽지 않는다 | `restore_not_done` |
 | 1 | 실행 목록을 읽지 못했거나 거절했다 | `ledger_unreadable`, `out_of_range`(정한 이름 밖의 역할), `read_threw`, `malformed`, `disabled`(포트 없음: 조립 밖의 시험에서만) |
-| 0 | 계정: 읽기는 `olive-accounts/v1` 한 줄, 쓰기는 `olive-account-action/v1` 한 줄을 stdout에. 할 일이 없었던 `nothing_to_*`도 0이다 | 없음 |
+| 0 | 계정: 읽기는 `olive-accounts/v2` 한 줄, 쓰기는 `olive-account-action/v1` 한 줄을 stdout에. 할 일이 없었던 `nothing_to_*`도 0이다 | 없음 |
 | 3 | 계정: 복원 5단계 전. 장부를 부르지 않는다 | `restore_not_done` |
 | 1 | 계정을 통로가 거절했다. 적힌 것 없음 | `malformed`, `account_unknown`, `account_not_registered`, `account_disabled`, `method_not_allowed`, `credits_disabled`, `not_in_order`, `method_locked`, `account_waiting`, `clock_behind`, `duration_out_of_range`, `unlock_subscription_only`(뜻은 `protocol.ts`의 `REFUSED_REASONS`), `not_alive`, `late`, `disabled`(포트 없음) |
 | 1 | 계정을 장부가 거절했다. 적힌 것 없음 | `ledger_refused:<장부의 거절 이름>` |

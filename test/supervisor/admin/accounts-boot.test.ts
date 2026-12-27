@@ -143,7 +143,7 @@ describe("등록 설정이 없는 감독", () => {
     const d = door(plain.running);
     try {
       const { out } = await d.run("accounts");
-      expect(out).toMatchObject({ source: "fixed", switching: false, accounts: [{ ...FIXED, registered: true, state: "none" }] });
+      expect(out).toMatchObject({ source: "fixed", accounts: [{ ...FIXED, registered: true, state: "none" }] });
       // 조사 역할은 구독을 쓸 수 없어 고정 계정으로는 후보가 없다. 배정(selectAccount)의 답과 같다.
       expect((out!.seats as { seat: string; next: unknown }[]).map((row) => [row.seat, row.next])).toEqual([["orchestrator", FIXED], ["diagnosis", FIXED], ["isolated_reader", FIXED], ["code_author", FIXED], ["pr_review", FIXED]]);
     } finally {
@@ -165,7 +165,6 @@ test("여섯 명령이 관리 소켓을 지나 장부에 남고, 감독을 내�
     failed(w.opened!, FIXED, "orchestrator", at - 1);
     expect((await d.run("accounts")).out).toMatchObject({
       source: "file",
-      switching: false,
       accounts: [{ ...FIXED, state: "none", waits: [{ seat: "orchestrator", cause: "access_policy", since: at - 1 }] }, { ...OTHER, state: "locked", seenAt: at - 2 }],
     });
     expect((await d.run("account-status", "acct-b")).out).toMatchObject({ accounts: [{ ...OTHER, state: "locked" }] });
@@ -622,7 +621,7 @@ describe("계정 바꾸기를 켠 감독", () => {
     expect(await s.running.stop()).toBe(0);
   });
 
-  test("관리자가 고른 계정으로 배정한다. 답의 switching은 본체와 진단이 true이고, 중계의 자격을 쓰는 역할과 목록은 false다", async () => {
+  test("관리자가 고른 계정으로 배정한다. 답의 switching은 본체와 진단이 true이고, 중계의 자격을 쓰는 역할은 false다. 목록의 역할 줄도 같다", async () => {
     const doc = { ...DOC, orders: { ...DOC.orders, isolated_reader: { subscriptions: ["acct-a", "acct-b"] } } };
     const s = await on(doc, () => {});
     const d = door(s.running);
@@ -631,7 +630,8 @@ describe("계정 바꾸기를 켠 감독", () => {
         expect(await d.run("account-use", "acct-b", "subscription", seat), seat).toMatchObject({ code: 0, out: { outcome: "picked", switching } });
       }
       expect(await d.run("account-auto", "orchestrator")).toMatchObject({ code: 0, out: { switching: true } });
-      expect((await d.run("accounts")).out).toMatchObject({ switching: false });
+      const seats = (await d.run("accounts")).out!.seats as { seat: string; switching: boolean }[];
+      expect(seats.map((row) => [row.seat, row.switching])).toEqual([["orchestrator", true], ["diagnosis", true], ["isolated_reader", false], ["code_author", false], ["pr_review", false]]);
     } finally {
       d.stop();
     }
