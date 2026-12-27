@@ -14,7 +14,7 @@ export const assistant = (session: string, message: object = {}, change: object 
   type: "assistant", session_id: session, message: { model: MODEL.name, content: [{ type: "text", text: "{}" }], stop_reason: null, ...message }, ...change,
 });
 export const result = (session: string, text: unknown, change: object = {}) => ({
-  type: "result", subtype: "success", is_error: false, api_error_status: null, stop_reason: "end_turn", session_id: session, result: text, ...change,
+  type: "result", subtype: "success", is_error: false, api_error_status: null, stop_reason: "end_turn", terminal_reason: "completed", session_id: session, result: text, ...change,
 });
 // 답 하나를 끝까지 낸 실행의 줄.
 export const answered = (session: string, text: string) => [
@@ -24,5 +24,5 @@ export const answered = (session: string, text: string) => [
 // API가 거절한 실행의 마지막 두 줄. error는 Claude Code가 붙인 오류의 종류다.
 export const apiError = (session: string, error: string, status: number, code: object = {}) => [
   assistant(session, { model: "<synthetic>", stop_reason: "stop_sequence" }, { error, api_error_status: status, ...code }),
-  result(session, "API Error", { is_error: true, api_error_status: status, stop_reason: "stop_sequence", ...code }),
+  result(session, "API Error", { is_error: true, api_error_status: status, stop_reason: "stop_sequence", terminal_reason: "api_error", ...code }),
 ];

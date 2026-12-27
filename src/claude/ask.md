@@ -17,7 +17,7 @@ const end = await askClaude({ claudeBin, stateDir, auth, relayUrl, model: { name
 - **`material` 의 `@경로` 는 부르는 쪽이 이스케이프한다.** 하지 않으면 첨부를 막는 것은 환경 하나(`CLAUDE_CODE_DISABLE_ATTACHMENTS`)뿐이다. 그런 역할은 이스케이프하지 않은 자료로도 실측한다.
 - **`stateDir` 은 없는 폴더여야 하고 그 부모는 있어야 한다.** 아니면 `state_dir_failed` 다. 역할이 이미 만든 폴더가 있으면 그 아래의 새 이름을 넘긴다. 여기서 지우지 않는다.
 - **결과의 꼴은 부르는 쪽이 읽는다.** `text` 는 모델이 쓴 글 그대로이고 믿지 않는 글이다. Claude Code의 `--json-schema` 를 쓰지 않는다: 그것은 도구(`StructuredOutput`)로 답하게 해 도구가 없다는 확인과 맞지 않는다.
-- **답에 자격이 들었는지는 보지 않는다. 부르는 쪽이 내보내기 전에 본다.** 어느 단계의 어떤 까닭으로 끝낼지가 역할의 결과에 든다. 읽기는 검사기를 지난 결과에 자격 전체가 있으면 버린다. 조각은 보지 않는다. 리뷰와 작성은 16자 조각까지 본다(`credential-echo.ts`).
+- **답에 자격이 들었는지는 보지 않는다. 부르는 쪽이 내보내기 전에 본다.** 어느 단계의 어떤 까닭으로 끝낼지가 역할의 결과에 든다. 읽기는 검사기를 지난 결과에 자격 전체가 있으면 버린다. 조각은 보지 않는다. 리뷰, 작성, 진단은 16자 조각까지 본다(`credential-echo.ts`).
 - **`rate_limit`, `billing`, `usage_credits` 면 다시 부르지 않는다.** `resetsAt` 은 앞의 둘에만 있을 수 있다.
 - **`/etc/claude-code` 를 이미지에 두지 않는다.** 빈 값이 아닌 관리 설정이 있으면 Claude Code가 내장 플러그인(`sec-default`)을 켜고, `mismatch_plugins` 로 멈춘다.
 
@@ -39,7 +39,7 @@ const end = await askClaude({ claudeBin, stateDir, auth, relayUrl, model: { name
 - **응답의 시작이 정확히 하나이고 입력의 수가 상한 안이다.** 수는 `message_start` 의 `usage` 에서 읽는다.
 - **그 응답이 끝났고 출력의 수가 상한 안이다.** 수는 `message_delta` 의 `usage.output_tokens` 에서 읽는다. Claude Code는 API가 준 칸을 그대로 내보낸다(실측).
 - **그 응답을 시작한 모델이 부탁한 모델이다.** `message_start` 의 `message.model` 을 본다. 이름이 없거나, 다르거나, 오류용 `<synthetic>` 이면 `mismatch_model` 이다. 날짜 8자리가 붙은 이름은 같은 모델로 본다. **함정: 첫 줄의 `model` 과 마지막 결과의 `modelUsage` 는 근거가 못 된다.** 다른 모델이 답해도 부탁한 이름이 적힌다(2.1.358 실측).
-- **마지막 결과가 실패를 적지 않았다.** `subtype` 이 `success` 이고 `is_error` 가 `false` 여도, `stop_reason` 이 정상 종료가 아니거나 `api_error_status`, `api_error`, `api_error_code` 가운데 하나라도 값이 있으면 그 까닭의 이름으로 버린다. 앞의 `message_delta` 가 정상으로 끝났다고 했어도 같다. 없거나 `null` 인 칸은 실패가 아니다. 답이 오기 전에 429나 500을 다시 보낸 뒤의 정상 답에서 `api_error_status` 는 `null` 이다(2.1.358 실측).
+- **마지막 결과가 턴이 끝까지 갔다고 적었다.** `subtype` 이 `success`, `is_error` 가 `false`, `terminal_reason` 이 `completed` 이고 `api_error` 로 시작하는 칸이 모두 없거나 `null` 이어야 한다(`stream-lines.ts`, 진단과 작성도 함께 쓴다). 앞의 셋은 빠져도 버린다. API의 실패를 적었으면 그 까닭의 이름이고, 그 밖에는 `execution_error` 다. 적힌 `stop_reason` 이 정상 종료가 아니어도 버린다. 앞의 `message_delta` 가 정상으로 끝났다고 했어도 같다. 답이 오기 전에 429나 500을 다시 보낸 뒤의 정상 답에서 `api_error_status` 는 `null` 이다(2.1.358 실측).
 - **표준 출력을 끝까지 읽었다.** 프로세스가 끝나고 500ms 안에 끝이 오지 않거나 읽다가 실패하면 `invalid_stream` 이다. 이미 읽은 줄이 한도나 로그인 같은 실패를 말했으면 그 까닭이 남는다.
 
 ## 추가 과금 (`usage-credits.ts`)

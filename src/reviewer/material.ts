@@ -7,7 +7,7 @@ import type { ArchiveFile } from "../author/archive.ts";
 import { applyBundle, type BundleEntry, type BundleRejection, readBundle } from "../author/bundle.ts";
 import { gitBlobSha } from "../author/git-object.ts";
 import { diffLines, type Hunk, linesOf } from "./diff.ts";
-import { INSTRUCTIONS, MATERIAL_END, MATERIAL_MAX_BYTES, MATERIAL_START, REQUEST_MAX_CHARS, verifiedNote } from "./instructions.ts";
+import { MATERIAL_END, MATERIAL_MAX_BYTES, MATERIAL_START, REQUEST_MAX_CHARS, SELF_INSTRUCTIONS, verifiedNote } from "./instructions.ts";
 
 const RULES_FILE = "AGENTS.md";
 // 바뀐 줄 하나가 자료에서 차지하는 가장 적은 바이트("+1|"와 줄바꿈).
@@ -105,7 +105,7 @@ export function makeMaterial(input: MaterialInput, protect: readonly string[]): 
   const base = new Map(files.map((file) => [file.path, file]));
   const items = [...ruleItems(files, head.entries), ...head.entries.map((entry) => changeItem(entry, base.get(entry.path), contents.get(entry.path)))];
   const packed = pack((omitted) =>
-    `${INSTRUCTIONS}\n${verifiedNote(verified)}\n${MATERIAL_START}\nbundle_digest: ${bundle_digest}\nrepository: ${repository}\nbase_commit: ${base_commit}\nresult_tree: ${head.result_tree}\nomitted: ${omitted}\n=== 목록 ===\n`, items);
+    `${SELF_INSTRUCTIONS}\n${verifiedNote(verified)}\n${MATERIAL_START}\nbundle_digest: ${bundle_digest}\nrepository: ${repository}\nbase_commit: ${base_commit}\nresult_tree: ${head.result_tree}\nomitted: ${omitted}\n=== 목록 ===\n`, items);
   if (packed === null) return refuse("material_too_large");
   const { bytes, changed } = packed;
   const omitted = packed.omitted.map(({ path, reason }) => ({ path, reason }));
