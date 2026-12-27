@@ -203,6 +203,42 @@ test("자격: 여러 줄에 나눠 실린 차례로만 이어지는 조각이 �
   expect(places).toEqual(["끝", expect.stringMatching(/^본 곳: 로그 2번/), expect.stringMatching(/^한계: /)]);
 });
 
+test("자격: 실리지 않는 조회나 코드가 적는 글이 사이에 끼어도, 실린 차례로 이어지는 조회문은 내지 않고 조회의 수는 남긴다", () => {
+  const [front, back] = HALVES;
+  const at = (target: string, over: Partial<QueryRecord> = {}) => query({ family: "metrics", target, ...over });
+  const window = { start: "2026-01-02T03:00:00Z", end: "2026-01-02T03:20:00Z" };
+  const failed = at("up", { outcome: "failed", code: "no_answer" });
+  const refused = at("up", { outcome: "refused", code: "queries" });
+  const long = "x".repeat(400);
+  const splits: readonly (readonly [string, readonly QueryRecord[], string?])[] = [
+    ["실패한 조회", [at(front, { empty: true }), failed, at(back, { empty: true })]],
+    ["거절된 조회", [at(front, { window }), refused, at(back, { outcome: "absent", code: "not_found" })]],
+    ["다시 물은 같은 자리", [at("up"), at(front), at("up"), at(back)]],
+    ["일부만 본 조회 사이의 온전한 조회", [at(front, { outcome: "partial" }), at("up"), at(back, { outcome: "partial", newest: true })]],
+    ["길어서 잘린 조회문의 뒷부분", [at(`${"x ".repeat(72)}${front}${long}`), at(back)]],
+    ["모델의 글과 본 곳", [at("up", { outcome: "failed", code: "no_answer" }), at(back)], `요약: 끝\n다음: ${front}`],
+    ["모델의 못 본 것과 일부만 본 조회", [at("up"), at(back, { outcome: "partial" })], `요약: 끝\n못 본 것: ${front}`],
+    ["모델의 다음을 사이에 둔 일부만 본 조회와 본 곳", [at(back), at(front, { outcome: "partial" })], "요약: 끝\n다음: 본다."],
+    ["일부만 본 조회와 모델의 다음", [at(front, { outcome: "partial" }), at("up")], `요약: 끝\n다음: ${back}`],
+  ];
+  for (const [name, queries, text] of splits) {
+    const lines = kept({ queries, ...(text === undefined ? {} : { text }) });
+    expect([name, lines.filter((line) => line.includes(front)).length * lines.filter((line) => line.includes(back)).length]).toEqual([name, 0]);
+    expect([name, lines.filter((line) => line.startsWith("못 본 것: 지표 조회")).length]).toEqual([name, queries.includes(failed) || queries.some(({ outcome }) => outcome === "failed") ? 1 : 0]);
+    expect([name, lines[0]]).toEqual([name, "끝"]);
+  }
+  expect(kept({ queries: splits[0]![1] })).toContain("본 곳: 지표 2번(조회문은 비밀로 보이는 글이 있어 내지 않음)");
+  // 다른 비밀의 꼴도 같은 차례로 본다.
+  const pieces = plants.GITHUB_TOKEN.match(/.{1,12}/g)!;
+  const shown = JSON.stringify(build({ queries: pieces.flatMap((piece) => [at(piece), failed]) }));
+  expect(pieces.filter((piece) => shown.includes(piece))).toEqual([]);
+});
+
+test("실리지 않는 조회문에만 자격이 있으면 본 곳의 조회문을 그대로 싣는다", () => {
+  const lines = kept({ queries: [query(), query({ family: "logs", target: PIECE, outcome: "failed", code: "no_answer" })] });
+  expect([lines.includes("본 곳: Kubernetes 상태 /api/v1/pods"), lines.join("\n").includes(PIECE)]).toEqual([true, false]);
+});
+
 test("자격: 해시, 지문, 커밋, 파드와 자격의 머리글자를 말하는 보통 메모는 글자까지 그대로다", () => {
   // 실제 자격과 같은 머리를 쓴다. 메모가 그 머리를 말하기만 한 것은 조각이 아니다.
   const forbidden = [`${["sk", "ant", "oat01"].join("-")}-${"Zq81Xw".repeat(16)}`];
