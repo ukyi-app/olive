@@ -10,7 +10,11 @@ import { type Envelope, parsePrincipal, sealEnvelope, verifyEnvelope } from "../
 import type { FrontDoorInputSubmitInput, Ledger } from "../../../src/ledger/index.ts";
 import { SessionInputs } from "../../../src/session/input.ts";
 import { type SessionEvent, SessionStore } from "../../../src/session/store.ts";
+import { ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
+import { replyContent, replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
 import type { SourceReader } from "../../../src/supervisor/frontdoor/sources.ts";
+import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
+import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { BUSY_REST_FIRST_MS, BUSY_REST_MAX_MS, checkSessionIo, createSessionInput, INPUT_RECEIPT_WAIT_MS, type SessionInputNote, type SessionInputPolicy, type SessionInputSender, type SessionInputSource, type SessionInputSourceRead } from "../../../src/supervisor/dispatch/session-input.ts";
 import { type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
 import type { SendEnd, WriteFrameOptions, WriteFrameResult } from "../../../src/supervisor/transport/server.ts";
@@ -199,6 +203,37 @@ const resultEnded = (w: World, requestId: string) => {
   return read.known && read.value !== null ? read.value.ended : read;
 };
 
+// 그 말에 대화 도구의 답 글 하나를 등록한다. 돌려주는 함수는 현관이 그 글의 첫 조각을 물었을 때의 답과 보존 목록의 닫힘이다.
+function replyTo(w: World, inputJobId: string) {
+  const made = createFileResultBackend({ dir: tempDir(), maxRecordBytes: 64 * 1024 });
+  if (made.status !== "ok") throw new Error("backend");
+  const body = replyContent("뒷말의 답") as Uint8Array;
+  const candidateDigest = createHash("sha256").update(body).digest("hex");
+  const source = w.ledger.inputSource({ requestId: inputJobId, now: w.state.now, scope: "input" });
+  const epoch = w.ledger.runEpoch();
+  if (!source.known || source.value === null || !epoch.known) throw new Error("입력이나 실행 세대를 읽지 못함");
+  const { expiresAt } = source.value;
+  const jobId = id();
+  const stored = storeReply(made.backend, { outputJobId: jobId, inputJobId, digest: candidateDigest, body, now: w.state.now, expiresAt });
+  if (stored.status !== "stored") throw new Error(stored.status);
+  const generations = { stopGeneration: 0, executionGeneration: epoch.value };
+  must(
+    w.ledger.recordFrontDoorOutput({
+      recipient: "front-door",
+      jobId,
+      action: "reply_candidate",
+      requestDigest: replyRequestDigest({ inputJobId, candidateDigest, jobId, ...generations })!,
+      candidateDigest,
+      ...generations,
+      publication: null,
+      now: w.state.now,
+      selfCandidate: { inputJobId, storedRef: stored.ref, expiresAt, producerKind: "tool", dedupeKey: id() },
+    }),
+  );
+  const candidates = ledgerCandidates({ ledger: w.ledger, backend: made.backend, gate: { intakeOpen: () => true, stopGeneration: () => 0 }, now: () => w.state.now });
+  return () => candidates.piece(candidateDigest, 0)?.state;
+}
+
 const pendingIds = (w: World) => {
   const view = w.ledger.queueView();
   if (!view.known) throw new Error("대기열을 읽지 못함");
@@ -254,7 +289,7 @@ async function receipt(w: World, s: { runId: string; runGeneration: number }, in
   );
   const checked = await checkSessionIo(envelope, SESSION_EXECUTOR, verifyCtx(w, "supervisor", "executor"));
   if (checked.kind !== "verified") throw new Error(`receipt_input 검증 실패: ${checked.kind}`);
-  return w.sender.onReceipt(1, checked.verified);
+  return w.sender.onReceipt(w.wire.connection ?? 1, checked.verified);
 }
 
 const inputIdOf = (result: Awaited<ReturnType<World["sender"]["tick"]>>) => {
@@ -742,7 +777,12 @@ async function sessionExecutor(w: World, dir: string, runs: { earlier: Session; 
   return {
     link,
     inserted,
-    unacked: () => store.unacked(),
+    // 다시 붙으면 다시 보낼 영수증. 감독이 지금까지 보낸 ack를 먼저 적는다.
+    async unacked() {
+      const acks = (await executorReads(w)).envelope.filter((e) => e.action === "ack");
+      await store.ack(acks.flatMap((e) => e.body.ids as string[]));
+      return store.unacked();
+    },
     async take(from: number): Promise<SessionEvent[]> {
       const connection = { ...link };
       const got = await executorReads(w, from);
@@ -771,9 +811,10 @@ for (const rules of ["앞 실행을 가리킨 영수증을 모르는 감독", "�
     const w = world();
     const s = await running(w);
     const waited = 60_000;
-    const old = (text: string, left: number) =>
-      w.submit(text, { sourceRef: { ref: `source-store/${id()}`, digest: createHash("sha256").update(text).digest("hex"), expiresAt: NOW + waited + left } });
-    const a = old("앞말", 34_000 + more);
+    const firstRef = `source-store/${id()}`;
+    const old = (text: string, left: number, ref = `source-store/${id()}`) =>
+      w.submit(text, { sourceRef: { ref, digest: createHash("sha256").update(text).digest("hex"), expiresAt: NOW + waited + left } });
+    const a = old("앞말", 34_000 + more, firstRef);
     const b = old("뒷말", 35_000 + more);
     inputIdOf(await w.sender.tick(POLICY));
     // 앞 세션이 앞말을 넣었고, 그 영수증을 반영하기 전에 감독이 다시 뜨고 세션이 바뀐다.
@@ -800,8 +841,17 @@ for (const rules of ["앞 실행을 가리킨 영수증을 모르는 감독", "�
       expect(by.inserted).toEqual(["뒷말"]);
       expect(pendingIds(w)).toEqual([]);
     };
-    return { w, s, live, a, supervisor, boot, executor, resend, following };
+    // 뒷말의 답을 등록하고 앞말만 잊는다. 앞말이 앞 세션의 말로 적혔을 때만 뒷말의 답이 남는다.
+    const forgetFirst = () => {
+      const fetched = replyTo(w, b);
+      expect(fetched()).toBe("chunk");
+      forgetSource(w, firstRef);
+      return { ended: [resultEnded(w, a), resultEnded(w, b)], reply: fetched() };
+    };
+    return { w, s, live, a, supervisor, boot, executor, resend, following, forgetFirst };
   }
+  // 앞 판의 감독은 앞말을 이번 세션의 말로 적는다. 그 말을 잊으면 뒷말의 답까지 닫히는 것이 잊기를 늦게 켜는 까닭이다.
+  const forgotten = rules === "지금 감독" ? { ended: [true, false], reply: "chunk" as const } : { ended: [true, true], reply: "unavailable" as const };
   const ignored = { kind: "ignored", reason: rules === "지금 감독" ? "unknown_input" : "run_mismatch" } as const;
 
   test(`${rules}: 앞 세션이 이미 넣은 말을 다시 보내도 만료가 가까운 뒷말이 다음 박자에 나간다. 만료가 넉넉하면 두 영수증의 차례가 뒤집혀도 나간다`, async () => {
@@ -814,36 +864,47 @@ for (const rules of ["앞 실행을 가리킨 영수증을 모르는 감독", "�
       if (reversed) expect(results).toMatchObject([applied, { kind: "ignored", reason: "unknown_input" }]);
       else expect(results).toMatchObject(rules === "지금 감독" ? [applied, ignored] : [ignored, applied]);
       await r.following(r.executor);
+      // 받음 확인을 받지 못한 영수증이 있어도 다시 붙으면 모르는 전달로 확인된다. 끝없이 다시 오지 않는다.
+      const kept = await r.executor.unacked();
+      expect(kept.map((event) => event.run_id)).toEqual(rules === "지금 감독" || reversed ? [] : [r.s.runId]);
+      for (const result of await carry(r.w, kept)) expect(result).toEqual({ kind: "ignored", reason: "unknown_input" });
+      expect(await r.executor.unacked()).toEqual([]);
     }
   });
 
-  test(`${rules}: 첫 영수증만 싣고 연결이 끊기면 다시 붙은 연결의 둘째 영수증으로 뒷말이 나간다. 만료가 넉넉하면 첫 영수증을 잃었어도 나가고, 실행기가 다시 떴어도 같다`, async () => {
+  test(`${rules}: 첫 영수증만 싣고 연결이 끊기면 다시 붙은 연결에 두 영수증이 다시 와 뒷말이 나간다. 첫 영수증을 잃었거나 실행기가 다시 떴어도, 앞말만 잊은 뒤의 뒷말의 답이 같다`, async () => {
     for (const arrived of [true, false])
       for (const restarted of [false, true]) {
-        const r = await resent(!arrived);
+        const r = await resent(true);
         r.executor.link.cutAfterNext = true;
         const events = await r.executor.take(await r.resend());
         expect(events.map((event) => event.run_id)).toEqual([r.s.runId]);
         if (arrived) await carry(r.w, events);
         r.w.wire.connection = 2;
         const by = restarted ? await r.boot() : r.executor;
-        const kept = by.unacked();
-        expect(kept.map((event) => event.run_id)).toEqual([r.live.runId]);
+        const kept = await by.unacked();
+        expect(kept.map((event) => event.run_id)).toEqual(arrived && rules === "지금 감독" ? [r.live.runId] : [r.s.runId, r.live.runId]);
         await carry(r.w, kept);
         await r.following(by);
+        expect(r.forgetFirst(), `${arrived} ${restarted}`).toEqual(forgotten);
       }
   });
 
-  test(`${rules}: 감독과 실행기가 모두 다시 뜨면 앞말이 한 번 더 가고, 다시 온 두 영수증으로 뒷말이 나간다`, async () => {
-    const r = await resent();
-    await r.executor.take(await r.resend());
-    r.w.sender = r.supervisor();
-    const by = await r.boot();
-    expect(await carry(r.w, by.unacked())).toEqual([{ kind: "ignored", reason: "unknown_input" }]);
-    const events = await by.take(await r.resend());
-    expect(events.map((event) => event.run_id)).toEqual([r.s.runId, r.live.runId]);
-    await carry(r.w, events);
-    await r.following(by, 2);
+  test(`${rules}: 두 영수증을 반영하기 전에 감독만, 또는 감독과 실행기가 모두 다시 뜨면 앞말이 한 번 더 가고, 다시 온 두 영수증으로 뒷말이 나간다`, async () => {
+    for (const both of [false, true]) {
+      const r = await resent(true);
+      await r.executor.take(await r.resend());
+      r.w.sender = r.supervisor();
+      const by = both ? await r.boot() : r.executor;
+      const unknown = { kind: "ignored", reason: "unknown_input" };
+      expect(await carry(r.w, await by.unacked())).toEqual([unknown, unknown] as never);
+      expect(await by.unacked()).toEqual([]);
+      const events = await by.take(await r.resend());
+      expect(events.map((event) => event.run_id)).toEqual([r.s.runId, r.live.runId]);
+      await carry(r.w, events);
+      await r.following(by, 2);
+      expect(r.forgetFirst(), String(both)).toEqual(forgotten);
+    }
   });
 }
 

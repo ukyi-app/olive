@@ -398,7 +398,7 @@ test("세션 입력: 메타와 값 틀을 받아 본체에 한 번 넣고 insert
   expect(r.store().earliestInputExpiry(markerDigest(r.marker))).toBe(d.expiresAt);
 });
 
-test("세션 입력: 앞 실행이 넣은 입력을 새 실행에 다시 보내면 처음 맡은 실행의 영수증(저장하지 않음) 뒤에 이번 실행의 영수증(저장함)을 낸다. 다시 붙거나 또 오면 이번 실행의 것만 낸다", async () => {
+test("세션 입력: 앞 실행이 넣은 입력을 새 실행에 다시 보내면 처음 맡은 실행의 영수증과 이번 실행의 영수증을 이 차례로 적고, 다시 붙어도 둘을 ack까지 다시 보낸다. 앞 실행의 것은 연결 다섯에서 확인이 없으면 그만 보낸다", async () => {
   const p = await prepared();
   const r = await boot(fakeBody().port, p);
   const runId = await startRun(r);
@@ -410,29 +410,67 @@ test("세션 입력: 앞 실행이 넣은 입력을 새 실행에 다시 보내�
   await r.stop();
 
   const body = fakeBody();
-  const next = await boot(body.port, { ...p, marker: sha256(randomUUID()) });
+  const second = { ...p, marker: sha256(randomUUID()) };
+  const next = await boot(body.port, second);
   const ruleCheckId = next.store().outboxAll().filter((event) => event.action === "report_rule_check").at(-1)!.id;
   const runId2 = await startRun({ ...next, ruleCheckId });
+  const ackAll = async (ids: string[]) => {
+    next.peer.socket.write(frame(fromSupervisor(next.clock, next.name, "ack", { ids }, { stop_generation: 0 })));
+    await until(() => ids.every((id) => next.store().event(id)?.acked === true));
+  };
+  const runsOf = (inputId: string) => receipts(next).map((e) => e.body as { input_id: string; run_id: string }).filter((b) => b.input_id === inputId).map((b) => b.run_id);
   const again = { ...d, runId: runId2, inputId: randomUUID() };
   send(next, again);
   // 감독 쪽 검증이 앞 실행의 세대로 지난다.
-  expect(await receiptFor(next, again.inputId, runId)).toMatchObject({ run_id: runId, input_id: again.inputId, outcome: "inserted", refusal: null });
+  const first = await receiptFor(next, again.inputId, runId);
+  expect(first).toMatchObject({ run_id: runId, input_id: again.inputId, outcome: "inserted", refusal: null });
   const own = await receiptFor(next, again.inputId, runId2, 2);
   expect(own).toMatchObject({ run_id: runId2, input_id: again.inputId, outcome: "inserted", refusal: null });
-  expect(next.store().inputReceipt(again.inputId)).toMatchObject({ id: own.receipt_id, run_id: runId2, acked: false });
 
-  // ack가 오기 전에 연결이 바뀌면 적은 것만 같은 receipt_id로 다시 온다.
+  // 저장한 꼴은 앞 판이 읽는 그대로다: 앞 판은 모르는 칸이 있거나 사건의 실행이 본문과 다르면 store_corrupt로 뜨지 못한다.
+  const saved = JSON.parse(readFileSync(join(p.dir, "session.json"), "utf8")) as { outbox: { id: string; seq: number; run_id: string; body: { run_id: string; input_id?: string } }[] };
+  expect(Object.keys(saved).sort()).toEqual(["inputs", "outbox", "rule", "runs", "takeovers"]);
+  const pair = saved.outbox.filter((event) => event.body.input_id === again.inputId);
+  expect(pair).toEqual(
+    ([[first, runId], [own, runId2]] as const).map(([receipt, run], i) => ({ id: receipt.receipt_id, seq: pair[0]!.seq + i, action: "receipt_input", run_id: run, run_generation: RUN_GENERATION, body: receipt, acked: false })) as never,
+  );
+
+  // ack가 오기 전에 연결이 바뀌면 둘이 같은 receipt_id로 같은 차례로 다시 온다.
   await next.cut();
   await next.rejoin();
-  expect(await receiptFor(next, again.inputId, runId2)).toEqual(own);
+  expect(await receiptFor(next, again.inputId, runId)).toEqual(first);
+  expect(await receiptFor(next, again.inputId, runId2, 2)).toEqual(own);
+  await ackAll([first.receipt_id, own.receipt_id]);
+
+  // 받음 확인이 있었으므로 새 전달의 앞 실행 영수증은 처음부터 다섯 연결을 센다. 이 연결이 첫째다.
   const third = { ...again, inputId: randomUUID() };
   send(next, third);
-  expect(await receiptFor(next, third.inputId, runId2)).toMatchObject({ run_id: runId2, outcome: "inserted", refusal: null });
-  expect(next.store().inputReceipt(third.inputId)).toBeDefined();
-  const ofThis: string[] = [again.inputId, third.inputId];
-  const resentRuns = receipts(next).map((e) => e.body as { input_id: string; run_id: string }).filter((b) => ofThis.includes(b.input_id));
-  expect(resentRuns.map((b) => b.run_id)).toEqual([runId2, runId2]);
-  expect(body.inserted).toEqual([]);
+  await until(() => runsOf(third.inputId).length === 2);
+  for (let connection = 2; connection <= 6; connection++) {
+    await next.cut();
+    await next.rejoin();
+    await until(() => runsOf(third.inputId).includes(runId2));
+    expect(runsOf(third.inputId), String(connection)).toEqual(connection <= 5 ? [runId, runId2] : [runId2]);
+    expect(runsOf(again.inputId)).toEqual([]);
+  }
+  await until(() => next.store().inputReceipts(third.inputId)[0]!.acked);
+  expect(next.store().inputReceipts(third.inputId).map((event) => [event.run_id, event.acked])).toEqual([[runId, true], [runId2, false]]);
+  // 그만둔 뒤 같은 입력이 또 와도 이번 실행의 것만 보내고, 뒷말은 들어간다.
+  const fourth = { ...again, inputId: randomUUID() };
+  send(next, fourth);
+  await until(() => runsOf(fourth.inputId).length > 0);
+  const later = delivery(runId2);
+  send(next, later);
+  expect(await receiptFor(next, later.inputId, runId2)).toMatchObject({ outcome: "inserted" });
+  expect(runsOf(fourth.inputId)).toEqual([runId2]);
+  expect(body.inserted).toEqual([later.text]);
+  await next.stop();
+
+  // 다시 뜬 실행기도 그만둔 것을 다시 보내지 않는다.
+  const last = await boot(fakeBody().port, second);
+  await receiptFor(last, later.inputId, runId2);
+  const resent = receipts(last).map((e) => e.body as { input_id: string; run_id: string }).filter((b) => b.input_id !== d.inputId);
+  expect(resent.map((b) => [b.input_id, b.run_id])).toEqual([third, fourth, later].map(({ inputId }) => [inputId, runId2]));
 });
 
 test("세션 입력: 영수증은 ack 전까지 outbox에 남아 다시 뜬 제어가 같은 receipt_id로 다시 보내고, 다시 뜬 제어도 그 input_job_id를 다시 넣지 않는다", async () => {
@@ -654,8 +692,8 @@ test("세션 입력: 본체 상태를 읽는 사이 메타를 받은 연결이 �
   await until(() => r.running.peer.epoch() === null);
   body.release();
   // 지금 연결이 없어 영수증은 저장소(outbox)에만 있고 다음 연결의 재전송이 싣는다.
-  await until(() => r.store().inputReceipt(d.inputId) !== undefined);
-  expect(r.store().inputReceipt(d.inputId)!.body).toMatchObject({ input_id: d.inputId, outcome: "refused", refusal: "busy" });
+  await until(() => r.store().inputReceipts(d.inputId).length > 0);
+  expect(r.store().inputReceipts(d.inputId)[0]!.body).toMatchObject({ input_id: d.inputId, outcome: "refused", refusal: "busy" });
   expect(r.store().input(d.jobId)).toBeUndefined();
   expect(body.sent).toEqual([]);
 });
@@ -740,8 +778,8 @@ test("세션 입력(실제 본체 포트): 상태를 읽는 사이 session_stop�
   const d = await heldAtRead(r, hc, runId);
   r.peer.socket.write(frame(fromSupervisor(r.clock, r.name, "session_stop", { run_id: runId, reason: "daily_rotation" }, { stop_generation: 0, run_generation: RUN_GENERATION })));
   expect(await r.running.done).toBe(94);
-  await until(() => r.store().inputReceipt(d.inputId) !== undefined, 10_000);
-  expect(r.store().inputReceipt(d.inputId)!.body).toMatchObject({ input_id: d.inputId, outcome: "refused", refusal: "stopping" });
+  await until(() => r.store().inputReceipts(d.inputId).length > 0, 10_000);
+  expect(r.store().inputReceipts(d.inputId)[0]!.body).toMatchObject({ input_id: d.inputId, outcome: "refused", refusal: "stopping" });
   expect(r.store().input(d.jobId)).toBeUndefined();
   expect(existsSync(hc.dir)).toBe(true);
   expect(hc.calls().filter((call) => call[0] === "connect")).toEqual([]);
@@ -786,7 +824,7 @@ test("세션 입력(실제 본체 포트): 상태를 읽는 사이 core가 끝�
   expect(await exited).toBe(94);
   await r.stop();
   const left = await SessionStore.open(snapshot);
-  expect(left.inputReceipt(d.inputId) !== undefined || left.input(d.jobId) === undefined).toBe(true);
+  expect(left.inputReceipts(d.inputId).length > 0 || left.input(d.jobId) === undefined).toBe(true);
   expect(hc.calls().filter((call) => call[0] === "connect")).toHaveLength(1);
 
   // 다음 세대: 감독이 같은 입력(같은 input_job_id)을 새 실행에 새 전달로 보낸다.
@@ -873,7 +911,7 @@ test("세션 입력(실제 본체 포트): 상태를 읽는 사이 넣기 상한
   hc.releaseGet();
   await until(() => r.logs.filter((line) => line === "세션 입력 처리가 던졌다").length > failures);
   throwing = false;
-  expect(store.inputReceipt(thrown.inputId)).toBeUndefined();
+  expect(store.inputReceipts(thrown.inputId)).toEqual([]);
   expect(store.input(thrown.jobId)).toBeUndefined();
   expect(hc.sends().map((s) => s.sha)).toEqual([sha256(anchor.text)]);
   await body.turnEnded();
