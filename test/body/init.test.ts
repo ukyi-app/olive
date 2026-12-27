@@ -494,9 +494,9 @@ test("본체 지시: 모델에게 보이는 도구는 모두 감독의 세 처�
   const workers = createWorkerWiring({ ledger: {}, ports: {} } as unknown as WorkerWiringDeps).handlers;
   const publication = createPublicationWiring({ ledger: { liveSession: () => ({ known: false }) }, outputs: { ledger: {}, gate: {} } } as unknown as PublicationWiringDeps);
   expect([...Object.keys(reply), ...Object.keys(workers), ...Object.keys(publication)].sort()).toEqual([...TOOL_NAMES].sort());
-  // 조립이 도구 호출 모듈에 넘기는 표는 위의 세 표다. 다른 처리기를 섞으면 여기서 멈춰 위의 대조와 지시를 함께 고치게 한다.
+  // 조립이 도구 호출 모듈에 넘기는 표는 위의 세 표다(계정 기록이 켜지면 뒤의 두 표를 이름 그대로 감싼다). 다른 처리기를 섞으면 여기서 멈춰 위의 대조와 지시를 함께 고치게 한다.
   const boot = await readText("src/supervisor/runtime/boot.ts");
-  expect([...boot.matchAll(/^\s*handlers\b.*$/gm)].map((match) => match[0].trim())).toEqual(["handlers: { ...replyWiring.handlers, ...workerTools?.handlers, ...publication },"]);
+  expect([...boot.matchAll(/^\s*handlers\b.*$/gm)].map((match) => match[0].trim())).toEqual(["handlers: { ...replyWiring.handlers, ...(accountRecorder === null ? { ...workerTools?.handlers, ...publication } : accountRecorder.watchModel({ ...workerTools?.handlers, ...publication })) },"]);
 });
 
 test("본체 init: 차트가 준 출구 프록시(HTTPS_PROXY)만 Claude에 넘기고, 본체 init 환경의 다른 프록시·자격 이름은 넘기지 않는다", async () => {

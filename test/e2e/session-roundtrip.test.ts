@@ -320,6 +320,11 @@ for (const accountRecord of [false, true]) test(`턴의 까닭(계정에 적기 
   expect(accounts.known && accounts.value.states.map((row) => [row.method, row.block?.state, row.cause])).toEqual(accountRecord ? [["subscription", "limited", "rate_limit"]] : []);
   // 막힌 것으로 적힌 계정으로도 대화가 이어진다.
   expect((await s.say(goodTurn("이어서"))).text).toBe("이어서");
+  // 글로만 답한 턴은 한도를 지우지 않는다: 답하지 못한 턴의 안내 글도 같은 도구로 와서 감독이 둘을 가르지 못한다.
+  const beats = fields("beat").length;
+  await until(() => fields("beat").length > beats + 5, "답 뒤의 박자");
+  const after = s.sup.ledger.peekAccounts();
+  expect(after.known && after.value.states.map((row) => row.block?.state)).toEqual(accountRecord ? ["limited"] : []);
 }, 60_000);
 
 test("사용 한도: 앞 턴의 끝 훅이 그 턴 도중에 다시 와도 그 뒤의 말은 모델에 닿지 않는다", async () => {
