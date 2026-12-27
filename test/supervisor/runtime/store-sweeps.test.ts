@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { CLOCK_LEAP_MAX_MS, CLOCK_SETTLE_MS, createStoreSweeps, ORPHAN_GRACE_MS, START_GAP_MAX_MS, SWEEP_EVERY_MS } from "../../../src/supervisor/runtime/store-sweeps.ts";
 import type { ClockReading } from "../../../src/supervisor/runtime/shared-clock.ts";
 import { openArtifactStore } from "../../../src/supervisor/scheduler/artifact-store.ts";
-import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
+import { createFileResultBackend, nodeFilePort } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { type ResultBackend, storeBrief, storeReply, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
 import { beginSession, digest, from, id, must, NOW, open, ready, sendOutput, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
 
@@ -503,4 +503,44 @@ test("확정 전인 게시 후보의 묶음은 입력이 만료돼도 남고 확
   expect(pass(NOW + HOUR + 2 * SWEEP_EVERY_MS)).toEqual([waiting.runId]);
   expect(pass(NOW + 168 * HOUR - 1)).toEqual([waiting.runId]);
   expect(pass(NOW + 168 * HOUR + SWEEP_EVERY_MS)).toEqual([]);
+});
+
+test("만료만 된 입력이 없으면 읽지 못한 묶음이 있어도 게시 줄을 읽지 않고, 취소된 입력의 묶음을 지운다", () => {
+  const w = world();
+  const dir = tempDir();
+  let broken = "";
+  const files = {
+    ...nodeFilePort,
+    open: (path: string, flags: number, mode?: number) => {
+      if (broken !== "" && path.includes(broken)) throw Object.assign(new Error("EIO"), { code: "EIO" });
+      return nodeFilePort.open(path, flags, mode as number);
+    },
+  };
+  const made = openArtifactStore(dir, (options) => createFileResultBackend({ ...options, files }));
+  if (!made.ok) throw new Error(made.reason);
+  const lines: Record<string, unknown>[] = [];
+  const ledger = new Proxy(w.ledger, {
+    get(target, name) {
+      const value = Reflect.get(target, name, target);
+      if (name === "publications") return () => ({ known: false, reason: "io_error" });
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const sweeps = createStoreSweeps({ ledger, backend: w.backend, artifacts: made.store, clock: { read: () => ({ state: "ok", at: NOW }) }, monoNow: () => 5_000, log: (event, fields) => void lines.push({ event, ...fields }) });
+  const body = bytes("묶음");
+  const put = () => {
+    const owner = id();
+    const runId = id();
+    const sourceRef = { ref: `source-store/${id()}`, digest: digest("source"), expiresAt: NOW + HOUR };
+    must(w.ledger.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest(owner), stopGeneration: 0, source: "admin", sourceRef, now: NOW }));
+    expect(made.store.keep({ runId, digest: sha(body), bytes: body }, owner, NOW)).toBeNull();
+    return { owner, runId };
+  };
+  const [cancelled, unread] = [put(), put()];
+  must(w.ledger.cancelInput(cancelled.owner, NOW));
+  broken = unread.runId;
+  expect(made.store.read(unread.runId, sha(body))).toEqual({ status: "unknown" });
+  for (let i = 0; i < 5; i += 1) sweeps.tick();
+  expect(readdirSync(join(dir, "artifacts"))).toEqual([unread.runId]);
+  expect(lines.at(-1)).toMatchObject({ sweep: "artifacts", outcome: "ok", deleted: 1, held: 1 });
 });

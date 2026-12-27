@@ -1,23 +1,19 @@
 // request_reply 처리기 후보(frontdoor/reply-tool.ts)를 세션 실행기의 도구 호출(dispatch/tool-calls.ts)에 잇는다. 세션 문맥 포트를 장부로
 // 채우고, 처리기가 낸 결과가 끝나지 않았으면 다시 내기 루프(follow)를 뒤에서 돌린다. 설명은 boot.md "세션 실행기의 도구 호출"이다.
 //
-// 세션 문맥 포트:
+// 세션 문맥 포트(session-ports.ts의 sessionPort):
 // - context: 그 호출을 받은 도구 호출 모듈이 만든 문맥(ToolCallFacts)만 받는다. 세션·세대는 그 모듈이 장부의 지금 세션에서 채운 값이다.
 // - liveSession: 도구 처리기와 같은 옮김(tools-adapter.ts의 liveSessionPort).
 // - processingInput: 장부의 처리 위치(세션 입력 보내기가 inserted 영수증에서 올린 값)의 입력. 처리 위치가 0이면 없음이다.
 // 함정: 처리 위치는 세션 줄들의 최댓값이라 세션이 바뀐 뒤 새 세션이 아직 입력을 받지 않았으면 앞 세션이 마지막에 받은 입력을 낸다
 // (장부에 세션마다의 처리 위치 읽기가 없다). 실행기가 싣는 input_job_id와 같아야 하므로 새 세션의 실행기가 그 입력을 싣지 않는 한 통과하지 않는다.
-import type { Ledger } from "../../ledger/index.ts";
-import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
+import type { ToolHandler } from "../dispatch/tool-calls.ts";
 import type { ReplyDeps } from "../frontdoor/reply-candidates.ts";
-import { type Answer, createRequestReply, REQUEST_REPLY, type ReplySessionPort, type ReplyToolPorts, type ReplyToolResult } from "../frontdoor/reply-tool.ts";
-import { processingInputPort, stopPort } from "./session-ports.ts";
-import { liveSessionPort } from "./tools-adapter.ts";
-
-export type ReplyWiringLedger = Pick<Ledger, "liveSession" | "queueView" | "listInputs" | "readStop">;
+import { createRequestReply, REQUEST_REPLY, type ReplyToolPorts, type ReplyToolResult } from "../frontdoor/reply-tool.ts";
+import { type SessionPortLedger, sessionPort, stopPort } from "./session-ports.ts";
 
 export interface ReplyWiringDeps {
-  readonly ledger: ReplyWiringLedger;
+  readonly ledger: SessionPortLedger;
   // 답 글 내부 연산의 의존. ledger는 위와 같은 열기, gate는 조립의 접수 문이다(boot.md 정한 것 12).
   readonly replies: ReplyDeps;
   // 답 글의 비밀 검사. 진단 도구를 함께 잇는 조립만 넘긴다(reply-tool.ts의 screen).
@@ -35,24 +31,6 @@ export interface ReplyWiring {
   readonly handlers: Readonly<Record<typeof REQUEST_REPLY, ToolHandler>>;
   // 새 루프를 열지 않고, 쉬는 루프를 깨워 끝내고, 도는 걸음이 끝나기를 기다린다.
   stop(): Promise<void>;
-}
-
-const known = <T>(value: T): Answer<T> => ({ known: true, value });
-const UNKNOWN = { known: false } as const;
-
-// 문맥 표지: 도구 호출 모듈이 넘긴 문맥 객체만 문맥으로 읽는다(다른 값은 모름).
-function sessionPort(ledger: ReplyWiringLedger, issued: WeakSet<object>): ReplySessionPort {
-  const live = liveSessionPort(ledger);
-  return {
-    context(call) {
-      if (typeof call !== "object" || call === null || !issued.has(call)) return UNKNOWN;
-      const facts = call as ToolCallFacts;
-      if (facts.inputJobId === null) return UNKNOWN;
-      return known({ session: { id: facts.session.id, generation: facts.session.generation }, inputJobId: facts.inputJobId, callId: facts.callId });
-    },
-    liveSession: live,
-    processingInput: processingInputPort(ledger),
-  };
 }
 
 export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {

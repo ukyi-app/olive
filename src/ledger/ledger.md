@@ -112,7 +112,7 @@
 
 **일반 기록과 풀기는 다르다.** `applyStop`은 이미 정지인 장부를 풀지 못한다. 세대가 더 높은 해제 값이 와도 세대만 오르고 정지는 남으며, 푸는 길은 관리자 풀기 `releaseStop`과 현관의 풀기 확정 `applyFrontDoorReleaseCommit` 둘이다. 권위 기록을 합치는 `mergeStop`은 더 높은 세대의 해제를 사실로 적지만, 세대가 바뀌므로 허가는 없어지고 복원을 다시 마쳐야 열린다.
 
-세션 시작(`startSession`)의 나머지 조건은 아래 "세션 시작"에 있다. 작업자 시작(`startRun`)은 여기에 더해 지시의 정지 세대가 장부의 지금 값과 같고, 실행 줄의 세대가 지금 실행 세대(`run_epoch`)와 같고(`run_generation_stale`), 그 종류에 슬롯 차단(`slot_holds`의 `holds_slot`)도 자리를 쥔 실행도 없을 때(`slot_busy`)만 된다. 시작 트랜잭션 안에서 이 실행 자체도 다시 본다: 이 실행 ID의 점유 관측이 있으면 `run_blocked`, 연결된 입력이 취소됐으면 `input_cancelled`, 원문이 만료됐으면 `input_expired`, 실행 기한이 지났으면 `deadline_passed`다. 이 넷은 앞의 검사(공통 전제, 정지 세대, 실행 줄이 `queued`인지, 실행 세대, 슬롯)를 모두 지난 뒤에만 나온다. 앞의 검사가 먼저 걸리면 그 이름이 답이고(예: 입력이 취소된 실행이어도 다른 실행이 슬롯을 쥐고 있으면 `slot_busy`), 어느 쪽이든 시작되지 않는다. 기한과 만료는 호출자가 넘긴 값이 아니라 장부에 주입한 시계로 재고, 트랜잭션마다 시계를 한 번만 읽어 판정과 발행 시각(`issued_at`)과 상태 변경에 같은 값을 쓴다. 성공 답은 `{ ok: true, run, credential, issuedAt }`이고 `issuedAt`은 그 시작 지시에 적은 발행 시각이다(넘긴 `now`가 아니다. 갱신 전의 `instructionTimes(runId).lease.issuedAt`과 같다). 부르는 쪽은 이 값을 `task_start` 머리의 `issued_at`에 싣는다. 이미 시작한 실행을 다시 부르면 거절이고 발행 시각은 성공 답에만 있다. 그 거절의 이름도 앞선 검사를 따른다: 같은 정지 세대면 `transition_denied`, 맞지 않는 정지 세대면 `stop_generation_mismatch`, 정지 뒤면 `stopped`다. 작업자는 v1 `task_start`를 만들 수 있는 줄(입력 digest가 있고 예산이 1 이상, 역할과 지정 실행기가 맞음)만 자리를 잡는다(`not_startable`).
+세션 시작(`startSession`)의 나머지 조건은 아래 "세션 시작"에 있다. 작업자 시작(`startRun`)은 여기에 더해 지시의 정지 세대가 장부의 지금 값과 같고, 실행 줄의 세대가 지금 실행 세대(`run_epoch`)와 같고(`run_generation_stale`), 그 종류에 슬롯 차단(`slot_holds`의 `holds_slot`)도 자리를 쥔 실행도 없을 때(`slot_busy`)만 된다. 시작 트랜잭션 안에서 이 실행 자체도 다시 본다: 이 실행 ID의 점유 관측이 있으면 `run_blocked`, 연결된 입력이 취소됐으면 `input_cancelled`, 원문이 만료됐으면 `input_expired`, 실행 기한이 지났으면 `deadline_passed`다. 이 넷은 앞의 검사(공통 전제, 정지 세대, 실행 줄이 `queued`인지, 실행 세대, 슬롯)를 모두 지난 뒤에만 나온다. 앞의 검사가 먼저 걸리면 그 이름이 답이고(예: 입력이 취소된 실행이어도 다른 실행이 슬롯을 쥐고 있으면 `slot_busy`), 어느 쪽이든 시작되지 않는다. 기한과 만료는 호출자가 넘긴 값이 아니라 장부에 주입한 시계로 재고, 트랜잭션마다 시계를 한 번만 읽어 판정과 발행 시각(`issued_at`)과 상태 변경에 같은 값을 쓴다. 성공 답은 `{ ok: true, run, credential, issuedAt }`이고 `issuedAt`은 그 시작 지시에 적은 발행 시각이다(넘긴 `now`가 아니다. 갱신 전의 `instructionTimes(runId).lease.issuedAt`과 같다). 부르는 쪽은 이 값을 `task_start` 머리의 `issued_at`에 싣는다. 이미 시작한 실행을 다시 부르면 거절이고 발행 시각은 성공 답에만 있다. 그 거절의 이름도 앞선 검사를 따른다: 같은 정지 세대면 `transition_denied`, 맞지 않는 정지 세대면 `stop_generation_mismatch`, 정지 뒤면 `stopped`다. 작업자는 v1 `task_start`를 만들 수 있는 줄(입력 digest가 있고 예산이 1 이상, 역할과 지정 실행기가 맞음)만 자리를 잡는다(`not_startable`). 선택 칸 `sendMarginMs`를 주면 실행 기한까지 남은 시간을 같은 장부 시각으로 재어, 그보다 적으면 `deadline_too_close`다(맨 마지막에 본다). 실을 수 없는 시작이 자리를 쥐지 않게 한다.
 
 종료 기록, 영수증·보고의 반영, 복원 자체의 쓰기, 조회는 이 전제 없이 된다. `Restorer.intakeOpen()`과 `Ledger.intakeOpen()`은 단계 결과가 아니라 지금의 장부(건강, 허가, 정지 기록)를 읽고, 읽지 못하면 `false`다. `Restorer.intakeOpen()`은 그 복원기가 낸 허가만 센다. 5단계의 `intakeMayOpen`은 허가를 낸 그 순간의 판정이라, 그 뒤에 정지가 걸리면 값은 `true`로 남아도 `intakeOpen()`은 `false`다.
 
@@ -322,9 +322,9 @@
 
 ## 장애 색인(판 19)
 
-진단을 한 번 할 때마다 한 줄을 남겨, 뒤의 기능(지식 저장소, 같은 경보를 다시 진단할지)이 앞 결과를 본다. **지금은 줄이 열리고 닫히기만 한다. 경보 이름, PR 번호, 결과를 적는 코드는 없고 읽는 곳도 없다.**
+진단을 한 번 할 때마다 한 줄을 남겨, 뒤의 기능(지식 저장소, 같은 경보를 다시 진단할지)이 앞 결과를 본다. **PR 번호는 게시가 확정된 때, 결과는 병합이 관측된 때 채운다. 경보 이름을 적는 코드는 없고, 이 표를 읽는 기능도 아직 없다.**
 
-**여닫는 자리는 실행 줄의 트리거 둘이다.** 코드에는 이 표의 쓰기가 없다. 관리자 닫기와 결과 포기는 SQL 트리거가 실행을 옮기므로 코드에서 적으면 그 길이 빠진다.
+**여닫는 자리는 실행 줄의 트리거 둘이다.** 코드는 줄을 만들거나 닫지 않는다. 관리자 닫기와 결과 포기는 SQL 트리거가 실행을 옮기므로 코드에서 적으면 그 길이 빠진다.
 
 | 실행 줄의 전이 | 줄 |
 |---|---|
@@ -334,6 +334,16 @@
 | 결과가 정해지거나(`ready_result`·`failed_stopped`) 닫힘(`not_started`) | `ended_at`이 그 시각으로 한 번 적힌다 |
 | 그 뒤의 정리(`finalized`)·저장소 비움 닫기 | 그대로다 |
 
+**PR 번호와 결과는 `ledger.ts`의 `#fillIncident` 하나가 채운다.** 따로 도는 쓰기가 아니라 아래 두 쓰기의 트랜잭션 안이고, 부를 때마다 장부에 적힌 PR 번호와 적용된 병합을 다시 읽어 적는다. 그래서 두 번 와도 같고, 병합이 먼저 와도 번호가 올 때 둘 다 채워진다.
+
+| 부르는 자리 | 채우는 값 |
+|---|---|
+| `settleFrontDoorPublication`이 PR 번호를 처음 적을 때 | `pr_number`. 병합이 먼저 적용돼 있었으면 `outcome`도 `pr_merged` |
+| `applyFrontDoorMerge`가 병합을 적용할 때(`applied`) | PR 번호를 알면 `outcome` = `pr_merged`. 모르면 비워 두고 번호를 기다린다 |
+
+- **어느 진단의 줄인가:** 게시 줄의 작성 실행과 같은 입력이 맡겼고, 그 작성보다 먼저 배정돼(`queue_seq`) 결과를 낸 진단이다. 없거나 둘 이상이면 어느 줄에도 적지 않는다. **함정:** 진단과 고치기를 다른 말로 부탁했으면 두 실행의 입력이 달라 이어지지 않는다. 경보로 시작한 진단이 늘 그렇다(경보 입력은 작성을 맡기지 못한다).
+- **비워 두는 때:** 게시가 거절됐거나(`not_posted`) 아직 모를 때, 번호 없는 게시 알림(`publication_changed`)만 왔을 때, 그 입력의 원문을 잊었을 때. 잊기 전에 적은 값은 남는다.
+- **`pr_opened`는 적지 않는다.** PR이 올라간 것은 `pr_number`로 안다. 닫힌 PR을 나타내는 값이 목록에 없어, 적으면 병합 없이 닫힌 뒤에도 열린 것으로 남는다.
 - **열린 줄은 실행이 끝나지 않은 동안만 남는다.** 실행기를 잃은 실행은 자리를 쥔 `unknown_running`이고, 늦은 종료 영수증·자동 닫기(D-90)·관리자 닫기(D-91)로 끝날 때 줄도 닫힌다. 그때까지는 둘 다 열려 있다.
 - **함정, 결과가 비었다는 뜻:** 끝난 줄의 `outcome` `NULL`은 정해지지 않았다는 뜻이다. "못 찾음"(`cause_not_found`)으로 읽지 않는다. 진단의 결과에는 원인을 찾았는지를 나타내는 칸이 없고(`src/diagnosis/memo.ts`), 모델의 글을 읽어 정하지 않는다.
 - **함정, 이름이 비었다는 뜻:** `alert_name` `NULL`은 적힌 이름이 없다는 뜻이다. 현관 입력에는 경보 이름의 칸이 없어 경보로 시작한 진단도 비어 있다. 경보와 사람의 부탁은 `runs.input_request_id`가 가리키는 입력의 `source`로 가른다.
@@ -480,10 +490,11 @@
 | `endedInputs({ now })` | `Read<string[]>`. 원문을 더 쓸 수 없는 입력의 요청 ID. 같은 절 | 없음 |
 | `peekEndedInputs({ now, scope })` | `Read<string[]>`. `inputSource`가 같은 `scope`로 끝났다고 답하는 입력 전부. 같은 절 | 없음(질문과 작업자 결과의 정리가 읽는다) |
 
-`ToolRequest`는 `ref`, `owner`, `dedupeKey`, `role`, `purpose`, `sourceRef`, `inputDigest`, `phase`다. `phase`는 이어지지 않은 부탁이면 줄의 단계, 이은 부탁이면 이은 실행 줄의 지금 상태를 옮긴 단계다(아래 "이은 뒤의 단계"). 포트의 `WorkRecord`와는 이름만 다르다(`retryKey` ↔ `dedupeKey`, `content`의 네 칸 ↔ 펼친 네 칸). 장부의 입력 칸 이름은 `test/ledger/static.test.ts`가 막는 조각(`key`로 끝나는 이름은 `dedupe_key`뿐, `content`)을 쓰지 않는다. 그래서 포트를 채우는 어댑터는 이름을 옮기고, 새 참조의 후보를 넘기고, 거절을 포트의 꼴로 옮긴다: `stopped` → `stopped`, `intake_closed`·`snapshot_hold`·`stop_preparing` → `intake_closed`, `transition_denied` → `already_ended`, 그 밖은 모름(`known: false`). 그 어댑터는 `test/ledger/tool-requests.test.ts`에 있다.
+`ToolRequest`는 `ref`, `owner`, `dedupeKey`, `role`, `purpose`, `sourceRef`, `inputDigest`, `phase`다. `phase`는 이어지지 않은 부탁이면 줄의 단계, 이은 부탁이면 이은 실행 줄의 지금 상태를 옮긴 단계다(아래 "이은 뒤의 단계"). 포트의 `WorkRecord`와는 이름만 다르다(`retryKey` ↔ `dedupeKey`, `content`의 네 칸 ↔ 펼친 네 칸). 장부의 입력 칸 이름은 `test/ledger/static.test.ts`가 막는 조각(`key`로 끝나는 이름은 `dedupe_key`뿐, `content`)을 쓰지 않는다. 그래서 포트를 채우는 어댑터는 이름을 옮기고, 새 참조의 후보를 넘기고, 거절을 포트의 꼴로 옮긴다: `stopped` → `stopped`, `intake_closed`·`snapshot_hold`·`stop_preparing` → `intake_closed`, `excluded_by_request` → 같은 이름, `transition_denied` → `already_ended`, 그 밖은 모름(`known: false`). 그 어댑터는 `test/ledger/tool-requests.test.ts`에 있다.
 
 - **소유:** 소유자(`owner`)는 부탁을 낸 논리 요청이고 접수한 입력이어야 한다(`inputs`의 외래 키, 아니면 `invariant_violation`이고 줄이 생기지 않는다). 두 조회와 취소는 소유자가 같은 줄만 본다. 다른 소유자의 같은 키·같은 참조는 이어졌든 아니든 없는 줄과 같은 답이다: 조회는 `{ known: true, value: null }`, 취소는 `unknown_run`. 읽기 실패의 꼴(`known: false`)도 소유와 무관하다. 이 조회·취소의 격리는 아래 "참조"의 후보 조건과 무관하게 성립한다.
 - **유일성:** (소유자, 재시도 키)마다 한 줄이다. 유일 인덱스가 지키고, 같은 참조나 같은 (소유자, 키)의 INSERT는 트리거가 막는다(`INSERT OR REPLACE`가 옛 줄을 지우고 새 참조를 들이는 길이 없다). 기록은 같은 트랜잭션에서 그 소유자의 같은 키를 먼저 찾는다. 있으면 새 줄 없이 그 줄을 돌려준다: 내용(역할·목적 분류·원본 참조·입력 digest)이 같으면 `existing`, 다르면 `conflict`. 처리기가 조회한 뒤 기록하기 전에 같은 키가 생겨도 같다. 다른 소유자가 같은 키를 쓰면, 새 참조 후보가 표 전체에서 비어 있는 한 각자 자기 줄을 만들고 서로의 줄에 닿지 않는다(아래 "참조"). 처리기는 돌려받은 줄의 소유자와 내용을 다시 대조한다.
+- **한 입력의 읽기와 작성은 하나만:** 새 줄의 역할이 `EXCLUDED_ROLE`에 있고 그 소유자에게 짝 역할의 줄이 하나라도 있으면 `excluded_by_request`이고 줄이 생기지 않는다. 같은 트랜잭션에서 같은 키를 찾은 뒤, INSERT 앞에서 본다. 단계는 보지 않는다: 취소했거나 실행이 끝난 줄도 막는다. 같은 부탁의 재전송은 그 앞에서 `existing`으로 끝난다. 처리기의 앞 조회와 기록 사이에 짝 부탁이 끼어드는 틈을 이 조건이 막는다.
 - **참조:** 불투명 UUID이고 배정 뒤에도 같다. 참조는 소유자와 무관하게 표 전체에서 유일하다(기본 키와 INSERT 트리거). 장부는 난수를 부르지 않으므로 부르는 쪽(포트 어댑터, 뒤의 조립 코드)이 후보(`ref`)를 넘기고, 장부는 새 줄을 만들 때만 그 후보를 쓴다. 후보가 이미 쓰인 참조이면(자기 것이든 다른 소유자의 것이든) `invariant_violation`이고 줄이 생기지 않으며, 처리기는 `unknown`으로 답한다. 이 답에는 그 참조를 가진 부탁의 소유자·내용·단계가 실리지 않는다. 그래서 두 보장, 다른 소유자의 같은 재시도 키도 각자 접수된다는 것과 다른 소유자의 부탁이 있든 없든 기록의 응답이 같다는 것은 **새 후보가 표 전체에서 비어 있을 때** 성립한다. 후보는 부르는 쪽이 암호학적 난수 UUID로 만들어야 하고, 예측할 수 있는 값이나 순번을 쓰지 않는다. 본체(모델)의 `start_worker` 인자에는 참조를 지정하는 칸이 없다.
 - **정지:** 기록은 새 업무다. 처리기가 들어올 때 본 정지와 별개로 "새 업무를 열어도 되는 조건"을 기록 트랜잭션 안에서 다시 본다. 정지(`stopped`), 정지 기록 없음(`stop_unknown`), 접수 허가 없음(`intake_closed`), 사본 보류(`snapshot_hold`), 쓸 수 없음(`ledger_unwritable`)이면 거절이고 줄이 생기지 않는다. 같은 키의 기존 줄을 돌려주는 것도 이 전제를 지난 뒤다. 취소 접수는 닫는 기록이라 정지 중에도, 접수가 닫혀도 적는다(처리기는 정지 중 호출을 문맥에서 먼저 거절한다).
 - **단계:** 부탁 줄에 적는 단계는 배정 전의 둘이고(`TOOL_REQUEST_PHASES`), 처리기의 단계 이름(`PHASES`) 안에 있다. `waiting_assignment`는 대기, `not_started`는 배정 전에 취소돼 시작하지 않은 부탁이다. 대기 부탁의 취소는 한 번만 된다(다시 취소하면 `transition_denied`). 재시도 키는 논리 요청과 목적 분류로만 만들어지므로, 취소한 뒤 같은 부탁을 다시 내면 새 줄이 아니라 그 줄이 `not_started`로 나온다.

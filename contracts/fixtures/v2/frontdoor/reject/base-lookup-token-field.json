@@ -11,7 +11,7 @@
     "reason": "forbidden_field"
   },
   "keys": {
-    "supervisor": "2QbcKS8lWF0_rcNuX8fN3ruhQC1O1NvVQUsswWVaziA"
+    "supervisor": "NvCiELqISmjvBEr2P0V6W6dljkSNGziBBoqY0uUO9ZE"
   },
   "context": {
     "now": 1795046400000,
@@ -42,7 +42,7 @@
       "request_id": "00000000-0000-4000-8000-0000000000e0",
       "nonce": "000000000000000000000000000000e0"
     },
-    "signature": "Y7eQ74LR31nKxcEKC7YU8xT8ZICwJNXIp0T-OuewQrxXwqvlGUCAZJGndFf6lkliqPtfmdB3ltk-lx8mKLgEAg",
+    "signature": "0IOXqXHVczfDtomYjEvtNUnfxJkFRRC1yG-KjGRQqeAPaHtvkh_v-rOONV_VHdsoMhyWI-cLr9m33Pp3cyE5DQ",
     "body": {
       "repository": "example-org/example-app",
       "token": "x"

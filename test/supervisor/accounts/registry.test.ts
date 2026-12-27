@@ -18,7 +18,7 @@ const DOC = {
   orders: {
     orchestrator: { subscriptions: ["first", "second", "third"] },
     diagnosis: { credits: ["second"], subscriptions: ["first", "second"] },
-    isolated_reader: { credits: ["second"] },
+    isolated_reader: { subscriptions: ["second"] },
   },
 };
 const FIRST: AccountRef = { account: "first", method: "subscription" };
@@ -62,7 +62,7 @@ describe("설정 파일", () => {
         orders: {
           orchestrator: { credits: [], subscriptions: ["first", "second", "third"], creditsEnabled: false },
           diagnosis: { credits: ["second"], subscriptions: ["first", "second"], creditsEnabled: false },
-          isolated_reader: { credits: ["second"], subscriptions: [], creditsEnabled: false },
+          isolated_reader: { credits: [], subscriptions: ["second"], creditsEnabled: false },
         },
       },
     });

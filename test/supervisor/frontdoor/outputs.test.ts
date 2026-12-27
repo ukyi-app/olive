@@ -398,15 +398,16 @@ test("복원 포트: 링크의 조회 답이 실은 pr_number를 옮기고, 번�
   await expect(zero.publications.lookup(jobId)).rejects.toThrow("invalid_reply");
 });
 
-test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산과 게시 도구 처리기 후보 둘, 답 글 내부 연산을 부르는 생산자는 시험 고정 답 도구와 request_reply 처리기 후보 둘이고, 조립은 시험 허용 조건 안에서 시험 도구의 팩터리 둘을 부르며, 처리기 후보는 그 잇기 조각(runtime/reply-tool-wiring.ts) 하나만 만들고 다시 내기 루프는 처리기 후보만 부른다", async () => {
+test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산과 게시 도구의 처리기 둘, 게시 도구의 처리기를 만드는 곳은 그 잇기 조각(runtime/publication-tool-wiring.ts) 하나, 답 글 내부 연산을 부르는 생산자는 시험 고정 답 도구와 request_reply 처리기 후보 둘이고, 조립은 시험 허용 조건 안에서 시험 도구의 팩터리 둘을 부르며, 처리기 후보는 그 잇기 조각(runtime/reply-tool-wiring.ts) 하나만 만들고 다시 내기 루프는 처리기 후보만 부른다", async () => {
   // 수는 실행 코드에서 이름이 나온 수다(정의·import·호출·장부 입력 검사의 이름표). 장부의 두 쓰기 메서드는 따로 센다.
   expect(await usesInSrc("recordFrontDoorOutput")).toEqual({ "src/ledger/ledger.ts": 2, "src/supervisor/frontdoor/outputs.ts": 1 });
   expect(await usesInSrc("recordFrontDoorSentJob")).toEqual({ "src/ledger/ledger.ts": 2 });
   expect(await usesInSrc("createFrontDoorOutputs")).toEqual({ "src/supervisor/frontdoor/outputs.ts": 1, "src/supervisor/frontdoor/publication-tool.ts": 2, "src/supervisor/frontdoor/reply-candidates.ts": 2 });
-  // 게시 도구 처리기를 만드는 곳은 없다. 판정을 부르는 곳은 처리기 하나다: 판정을 지나지 않고 게시 후보를 내는 길이 없어야 한다.
-  expect(await usesInSrc("createPublicationTool")).toEqual({ "src/supervisor/frontdoor/publication-tool.ts": 1 });
+  // 게시 후보를 만드는 곳은 게시 도구 하나이고, 그 처리기를 만드는 곳은 잇기 조각 하나다(import·호출). 조립은 그 조각을 작성과 자체 리뷰가 모두 켜졌을 때만 부른다(boot.test.ts의 정적 시험). 판정을 부르는 곳은 처리기 하나다: 판정을 지나지 않고 게시 후보를 내는 길이 없어야 한다.
+  expect(await usesInSrc("createPublicationTool")).toEqual({ "src/supervisor/frontdoor/publication-tool.ts": 1, "src/supervisor/runtime/publication-tool-wiring.ts": 2 });
   expect(await usesInSrc("judgePublication")).toEqual({ "src/supervisor/frontdoor/publication-judge.ts": 1, "src/supervisor/frontdoor/publication-tool.ts": 2 });
-  expect(await importersInSrc("src/supervisor/frontdoor/publication-tool.ts")).toEqual([]);
+  expect(await importersInSrc("src/supervisor/frontdoor/publication-tool.ts")).toEqual(["src/supervisor/runtime/publication-tool-wiring.ts"]);
+  expect(await importersInSrc("src/supervisor/runtime/publication-tool-wiring.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
   // 내부 연산을 부르는 생산자는 시험 고정 답 도구와 request_reply 처리기 후보 둘이다(정의·import·호출).
   expect(await usesInSrc("createReplyCandidates")).toEqual({
     "src/supervisor/frontdoor/reply-candidates.ts": 1,

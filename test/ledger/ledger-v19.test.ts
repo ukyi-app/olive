@@ -1,6 +1,6 @@
 // 판 19(0019-incident-diagnoses, 장애 색인): 이관, 진단 실행마다 줄 하나가 열리고 한 번만 닫히는 것, 글이 들어가지 못하는 것, 읽기 둘,
 // 사본과 새 장부. 줄을 여닫는 것은 실행 줄에 건 트리거라, 시험은 장부의 공개 쓰기로 실행을 끝까지 몰고 표를 원 SQL로 읽는다.
-// 경보 이름·PR 번호·결과를 적는 코드는 없어서 그 칸은 원 SQL로 채운다. ID·digest·시각·이름은 이 시험이 지어낸 값이다.
+// 경보 이름·PR 번호·결과의 칸은 원 SQL로 채운다. 게시와 병합이 그 칸을 채우는 것은 incident-publication.test.ts가 본다. ID·digest·시각·이름은 이 시험이 지어낸 값이다.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";

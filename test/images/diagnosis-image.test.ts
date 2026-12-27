@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { MODEL_TOOLS, SERVER_NAME } from "../../src/diagnosis/relay-routes.ts";
 import { DIAGNOSIS_EXIT } from "../../src/main/diagnosis.ts";
 import { readText, root } from "../files.ts";
-import { BUN_LICENSE_PATH, bunLicenseAdd, fetching, licenseChecks } from "./bun-license.ts";
+import { BUN_LICENSE_PATH, bunLicenseCopy, fetching, licenseChecks } from "./licenses.ts";
 
 // 진단 역할 이미지(images/diagnosis/)의 계약. 이미지 안의 파일과 실행은 빌드의 image-check 단계가 보고, 여기서는 그 검사가 빠지지 않는지와
 // 빌드가 보지 못하는 것(고정, 최종 단계의 설정, 관리 설정과 코드의 대조)을 본다.
@@ -43,11 +43,10 @@ test("진단 이미지: 최종 단계는 검사한 파일을 옮기고 uid 10002
   expect(all.flatMap(({ lines }) => lines).filter((line) => /^(?:ENV|ARG|EXPOSE)\b/.test(line))).toEqual([]);
 });
 
-test("진단 이미지: 바깥에서 받는 줄은 image-check가 최종 파일에 놓는 Bun의 저작권 글 하나다", async () => {
+test("진단 이미지: 바깥에서 받는 줄이 없고, image-check가 저장소의 Bun 저작권 글을 최종 파일에 놓는다", async () => {
   const all = await stages(FILE);
-  const license = await bunLicenseAdd(`/rootfs${BUN_LICENSE_PATH}`);
-  expect(fetching(all.flatMap(({ lines }) => lines))).toEqual([license]);
-  expect(all.find(({ name }) => name === "image-check")!.lines).toContain(license);
+  expect(fetching(all.flatMap(({ lines }) => lines))).toEqual([]);
+  expect(all.find(({ name }) => name === "image-check")!.lines).toContain(bunLicenseCopy(`/rootfs${BUN_LICENSE_PATH}`));
 });
 
 test("진단 이미지: 두 진입점을 autoload 없이 glibc 대상으로 컴파일하고, 이미지의 바탕에서 uid 10002로 띄워 본다", async () => {

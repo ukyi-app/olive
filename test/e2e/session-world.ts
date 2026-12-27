@@ -5,6 +5,7 @@ import { constants, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import { join } from "node:path";
 import * as tls from "node:tls";
+import { BODY_READING, type BodySwitches } from "../../src/body/config.ts";
 import { rawPublicKey } from "../../src/contract/v1/index.ts";
 import { assembleCandidate, type CandidateChunkReply, type Envelope, FRONTDOOR_CONTRACT } from "../../src/contract/v2/index.ts";
 import { openLedger } from "../../src/ledger/index.ts";
@@ -103,8 +104,8 @@ function lines(stream: ReadableStream<Uint8Array>, into: string[]) {
   })();
 }
 
-// 한 시험의 고정 재료와 폴더.
-export function world(pki = makePki()) {
+// 한 시험의 고정 재료와 폴더. switches는 본체에 켠 일이고 본체 init의 뒤쪽 인자와 연결기의 도구 목록에 함께 닿는다.
+export function world(pki = makePki(), switches: BodySwitches = {}) {
   const root = scratch("olive-e2e-");
   const keys = { v1: generateKeyPairSync("ed25519"), v2: generateKeyPairSync("ed25519"), front: generateKeyPairSync("ed25519"), session: generateKeyPairSync("ed25519") };
   const dirs = Object.fromEntries(["store", "tls", "trust", "relay", "sessions", "body", "bin"].map((name) => [name, join(root, name)])) as Record<
@@ -120,7 +121,7 @@ export function world(pki = makePki()) {
   const signingKey = join(root, "signing.key");
   writeFileSync(signingKey, pemOf.priv(keys.session));
   const { hcBin } = installFakes(root, "deliver");
-  const model = installFakeModel(root, dirs.relay);
+  const model = installFakeModel(root, dirs.relay, switches);
   const ledger = installedLedger();
   const results = resultDir();
   const marker = join(root, "marker");
@@ -131,7 +132,7 @@ export function world(pki = makePki()) {
   const stop = { generation: STOP_GENERATION, stopped: false };
   // 현관이 아는 저장소의 기준(base_reply의 base). 없는 이름은 허용하지 않은 저장소다.
   const repositories: Record<string, object> = {};
-  return { stop, repositories, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
+  return { switches, stop, repositories, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
 }
 export type World = ReturnType<typeof world>;
 
@@ -173,7 +174,7 @@ export function sessionExecutor(w: World, port: number) {
 }
 
 export function bodyInit(w: World, preload?: string) {
-  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME)], {
+  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME), ...(w.switches.changes === undefined ? [] : [w.switches.changes]), ...(w.switches.reading === true ? [BODY_READING] : [])], {
     stdout: "pipe",
     stderr: "pipe",
     env: { PATH: process.env.PATH ?? "", HTTPS_PROXY: CHART_PROXY, ...BODY_DECOYS },
@@ -240,12 +241,15 @@ export interface DiagnosisOptions {
   readonly author?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker };
   // 자체 리뷰까지 켠 조립의 재료. admitted가 참이면 역할 표가 비워 둔 방식을 이 시험에서만 구독 하나로 연다.
   readonly review?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker; readonly admitted: boolean };
+  // 격리 읽기까지 켠 조립의 재료. 작성이나 자체 리뷰 없이도 켠다.
+  readonly reader?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker };
 }
 export const AUTHOR_TARGET = { target: "author", namespace: "olive-author", roles: ["code_author"] } as const;
 export const REVIEWER_TARGET = { target: "reviewer", namespace: "olive-reviewer", roles: ["pr_review"] } as const;
+export const READER_TARGET = { target: "reader", namespace: "olive-reader", roles: ["isolated_reader"] } as const;
 
 // 등록표: 세션 실행기 한 줄(저장소 ID는 세션 실행기가 처음 열 때 만든 값)과, 있으면 진단 실행기 한 줄.
-function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined, author: DiagnosisWorker | undefined, reviewer: DiagnosisWorker | undefined): Uint8Array {
+function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined, author: DiagnosisWorker | undefined, reviewer: DiagnosisWorker | undefined, reader: DiagnosisWorker | undefined): Uint8Array {
   return new TextEncoder().encode(
     JSON.stringify({
       environment: "home",
@@ -255,6 +259,7 @@ function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined
         ...(worker === undefined ? [] : [{ target: DIAGNOSIS_TARGET.target, role: "diagnosis", instance: "1", storage: worker.storeId, public_key: worker.publicKeyRaw, active: true }]),
         ...(author === undefined ? [] : [{ target: AUTHOR_TARGET.target, role: "code_author", instance: "2", storage: author.storeId, public_key: author.publicKeyRaw, active: true }]),
         ...(reviewer === undefined ? [] : [{ target: REVIEWER_TARGET.target, role: "pr_review", instance: "3", storage: reviewer.storeId, public_key: reviewer.publicKeyRaw, active: true }]),
+        ...(reader === undefined ? [] : [{ target: READER_TARGET.target, role: "isolated_reader", instance: "4", storage: reader.storeId, public_key: reader.publicKeyRaw, active: true }]),
       ],
     }),
   );
@@ -282,25 +287,26 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     [FILES.privateKey, new TextEncoder().encode(supervisorLeaf.keyPem)],
     [FILES.trustBundle, new TextEncoder().encode(w.pki.ca.pem)],
     [FILES.signingKey, new TextEncoder().encode(pemOf.priv(w.keys.v1))],
-    [FILES.registry, registry(w, storeId, diagnosis?.worker, diagnosis?.author?.worker, diagnosis?.review?.worker)],
+    [FILES.registry, registry(w, storeId, diagnosis?.worker, diagnosis?.author?.worker, diagnosis?.review?.worker, diagnosis?.reader?.worker)],
   ]);
   const base = baseSettings(w.ledger.path, w.results, {
     listen: { host: HOST, port: 0 },
     otherPeers: ["front-door"],
-    registry: { environment: "home", targets: [...(diagnosis === undefined ? [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] } as const] : [DIAGNOSIS_TARGET]), ...(diagnosis?.author === undefined ? [] : [AUTHOR_TARGET]), ...(diagnosis?.review === undefined ? [] : [REVIEWER_TARGET]), SESSION_TARGET] },
+    registry: { environment: "home", targets: [...(diagnosis === undefined ? [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] } as const] : [DIAGNOSIS_TARGET]), ...(diagnosis?.author === undefined ? [] : [AUTHOR_TARGET]), ...(diagnosis?.review === undefined ? [] : [REVIEWER_TARGET]), ...(diagnosis?.reader === undefined ? [] : [READER_TARGET]), SESSION_TARGET] },
     credentials: { dir: "/accounts", keys: { subscription: "CLAUDE_CODE_OAUTH_TOKEN" }, maxBytes: 16_384, revisionOf: () => "cred-1" },
     timing: { beatEveryMs: 20, beatWaitMs: 5_000, restoreStepWaitMs: 7_000, startupWaitMs: 10_000, stopWaitMs: 10_000 },
   });
   const assignment =
     diagnosis === undefined
       ? base.assign.assignment
-      : { ...base.assign.assignment, allowed: [DIAGNOSIS_TARGET, ...(diagnosis.author === undefined ? [] : [AUTHOR_TARGET]), ...(diagnosis.review === undefined ? [] : [REVIEWER_TARGET])].map(({ target, roles }) => ({ target, roles })), expected: { ...base.assign.assignment.expected, profile_revision: diagnosis.settings.briefProfile } };
+      : { ...base.assign.assignment, allowed: [DIAGNOSIS_TARGET, ...(diagnosis.author === undefined ? [] : [AUTHOR_TARGET]), ...(diagnosis.review === undefined ? [] : [REVIEWER_TARGET]), ...(diagnosis.reader === undefined ? [] : [READER_TARGET])].map(({ target, roles }) => ({ target, roles })), expected: { ...base.assign.assignment.expected, profile_revision: diagnosis.settings.briefProfile } };
   const settings = {
     ...base,
     assign: withDiagnosis({ ...base.assign, assignment, accounts: [ACCOUNT], originOf: frontDoorOriginOf }, diagnosis?.settings ?? null),
     ...(diagnosis === undefined ? {} : { diagnosis: diagnosis.settings }),
     ...(diagnosis?.author === undefined ? {} : { author: diagnosis.author.settings }),
     ...(diagnosis?.review === undefined ? {} : { review: diagnosis.review.settings }),
+    ...(diagnosis?.reader === undefined ? {} : { reader: diagnosis.reader.settings }),
   };
   const log = queue<{ event: string; fields: LogFields }>();
   const credentialReads: string[] = [];
@@ -356,7 +362,7 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
 }
 
 // 가짜 현관: 인사·정지 기록·저장소 기준에 답하고, 원문 조회(source_fetch)에는 넣어 둔 원문의 조각으로, 낸 출력(reply_candidate)과 그 조회에는
-// 올렸다고 확정(confirmed, posted)으로 답한다.
+// 올렸다고 확정(confirmed, posted)으로 답한다. 게시 후보(publication_candidate)와 그 조회에는 받기만 했다(pending)고 답한다.
 async function frontDoor(w: World, port: number) {
   const leaf = w.pki.executor({ subject: "front-door", uris: [FRONT_DOOR_URI] });
   const socket = tls.connect({ host: HOST, port, servername: SUPERVISOR_DNS, ca: w.pki.ca.pem, key: leaf.keyPem, cert: leaf.pem, minVersion: "TLSv1.3" });
@@ -392,8 +398,10 @@ async function frontDoor(w: World, port: number) {
     }
     if (e.header.action === "reply_candidate")
       put("job_status", { in_reply_to: e.header.request_id, job_id: body.job_id, action: "reply_candidate", request_digest: e.header.body_digest, status: posted });
+    if (e.header.action === "publication_candidate")
+      put("job_status", { in_reply_to: e.header.request_id, job_id: body.job_id, action: "publication_candidate", request_digest: e.header.body_digest, status: { state: "pending" } });
     if (e.header.action === "job_lookup")
-      put("job_status", { in_reply_to: e.header.request_id, job_id: body.job_id, action: body.action, request_digest: body.request_digest, status: posted });
+      put("job_status", { in_reply_to: e.header.request_id, job_id: body.job_id, action: body.action, request_digest: body.request_digest, status: body.action === "publication_candidate" ? { state: "pending" } : posted });
   };
   const decoder = createFrameDecoder();
   socket.on("data", (chunk: Buffer) => {
@@ -412,15 +420,17 @@ async function frontDoor(w: World, port: number) {
     const reply = await received.next((e) => e.header.action === "job_status" && (e.body as { in_reply_to?: unknown }).in_reply_to === sent.header.request_id, `${action}의 답`);
     return (reply.body as { status: unknown }).status;
   };
-  // 관리자가 겪는 답의 글. 현관이 후보의 조각을 물어 모은다.
-  const textIn = async (output: Envelope): Promise<string> => {
+  // 현관이 낸 출력의 후보를 물어 받은 바이트. 조각 하나에 드는 후보만 쓴다.
+  const bytesIn = async (output: Envelope): Promise<Uint8Array> => {
     const digest = (output.body as { candidate_digest: string }).candidate_digest;
     const ask = put("candidate_fetch", { candidate_digest: digest, offset: 0 });
     const chunk = await received.next((e) => e.header.action === "candidate_chunk" && (e.body as { in_reply_to?: unknown }).in_reply_to === ask.header.request_id, "후보 조각");
     const assembled = assembleCandidate(digest, [{ answered: true, reply: chunk.body as CandidateChunkReply }]);
     if (assembled.kind !== "complete") throw new Error(`후보를 모으지 못했다: ${assembled.kind}`);
-    return (JSON.parse(new TextDecoder().decode(assembled.bytes)) as { text: string }).text;
+    return assembled.bytes;
   };
+  // 관리자가 겪는 답의 글.
+  const textIn = async (output: Envelope): Promise<string> => (JSON.parse(new TextDecoder().decode(await bytesIn(output))) as { text: string }).text;
   const submit = async (calls: unknown[][]) => {
     const jobId = randomUUID();
     const bytes = new TextEncoder().encode(JSON.stringify({ v: 1, request: JSON.stringify({ calls }), quoted: [] }));
@@ -431,7 +441,7 @@ async function frontDoor(w: World, port: number) {
   };
   // 같은 job_id의 같은 본문을 다시 낸다(현관의 재전송).
   const resubmit = (jobId: string) => statusOf(submitted.get(jobId));
-  return { received, put, submit, resubmit, statusOf, textIn };
+  return { received, put, submit, resubmit, statusOf, textIn, bytesIn };
 }
 
 export const modelResults = (w: World) =>

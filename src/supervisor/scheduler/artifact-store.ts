@@ -39,7 +39,8 @@ export interface ArtifactStore {
   keep(artifact: { readonly runId: string; readonly digest: string; readonly bytes: Uint8Array }, owner: string, now: number): ArtifactKeepRefusal | null;
   // kept는 그 지문과 길이의 바이트를 지금 읽어 확인했고 폴더까지 디스크에 내렸다는 뜻이다.
   look(runId: string, claim: ArtifactClaim): "kept" | "missing" | "length_mismatch" | "unknown";
-  read(runId: string, digest: string): { readonly status: "ok"; readonly bytes: Uint8Array } | { readonly status: "missing" | "unknown" };
+  // expiresAt은 보관 기한이다(정각부터 끝). 정리가 아직 지우지 않은 묶음도 읽히므로, 밖으로 내보내는 쪽이 자기 시계와 견준다.
+  read(runId: string, digest: string): { readonly status: "ok"; readonly bytes: Uint8Array; readonly expiresAt: number } | { readonly status: "missing" | "unknown" };
   // 부탁한 입력이 owners에 있는 실행. 읽지 못해 누구의 것인지 모르는 실행도 넣는다.
   runsOf(owners: readonly string[]): readonly string[];
   // 부탁한 입력이 ended에 있거나 기한이 지난 것을 지우고, 쓰다 끊긴 임시 파일을 치운다. spared의 실행은 입력이 끝나도 기한까지 둔다. held는 읽지
@@ -76,7 +77,7 @@ export function openArtifactStore(resultDir: string, create: (options: FileBacke
   const entries = new Map<string, Entry>();
   // 파일을 읽어 색인을 맞추고, 온전하면 묶음과 그 지문을 낸다. 바이트가 자기 머리의 지문과 다른 파일은 쓸 수 없으므로 지운다. 부르는 쪽이 찾는
   // 지문과 다른 것은 손상이 아니라 다른 묶음이다.
-  function load(key: string): { readonly digest: string; readonly bytes: Uint8Array } | "missing" | "unknown" {
+  function load(key: string): { readonly digest: string; readonly bytes: Uint8Array; readonly expiresAt: number } | "missing" | "unknown" {
     const read = backend.read(key);
     if (read.status === "absent") {
       entries.delete(key);
@@ -91,7 +92,7 @@ export function openArtifactStore(resultDir: string, create: (options: FileBacke
     if (bytes.length === 0 || sha256Hex(bytes) !== digest) return drop(key) ? "missing" : "unknown";
     const storedAt = Number(new DataView(read.bytes.buffer, read.bytes.byteOffset, HEAD).getBigUint64(0, false));
     entries.set(key, { size: bytes.length, head: { storedAt, owner: hex(read.bytes.subarray(8, 40)) } });
-    return { digest, bytes };
+    return { digest, bytes, expiresAt: storedAt + ARTIFACT_RETENTION_MS };
   }
   function drop(key: string): boolean {
     const removed = backend.remove(key).status !== "unknown";
@@ -146,7 +147,7 @@ export function openArtifactStore(resultDir: string, create: (options: FileBacke
       read(runId, digest) {
         const held = load(PREFIX + runId);
         if (typeof held === "string") return { status: held };
-        return held.digest === digest ? { status: "ok", bytes: held.bytes } : { status: "missing" };
+        return held.digest === digest ? { status: "ok", bytes: held.bytes, expiresAt: held.expiresAt } : { status: "missing" };
       },
       runsOf(owners) {
         const tags = new Set(owners.map(ownerTagOf));

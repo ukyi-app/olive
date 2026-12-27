@@ -1,43 +1,68 @@
 import { expect, test } from "bun:test";
+import { TARGETS as WRITABLE } from "../../src/author/request.ts";
 import { linesOf } from "../../src/reader/batch.ts";
 import { materialOf, SOURCE_CLOSE, SYSTEM_PROMPT } from "../../src/reader/prompt.ts";
-import { QUESTIONS, readRequest, REQUEST_MAX_BYTES, requestBytes } from "../../src/reader/request.ts";
+import { QUESTIONS, readRequest, REQUEST_MAX_BYTES, requestBytes, TARGET_KINDS } from "../../src/reader/request.ts";
 import { CLAIM_KINDS, RESULT_KINDS, STATUSES } from "../../src/reader/result.ts";
+import { READ_TARGETS } from "../../src/reader/targets.ts";
 import { batch, requestOf } from "./role-support.ts";
-import { batchOf, encode } from "./support.ts";
+import { encode } from "./support.ts";
 
-const good = { format: "olive-reader-request/v1", question: "summary", batch };
+const target = { kind: "pull_request", repository: "homelab-smoke", number: 7 };
+const good = { format: "olive-reader-request/v2", question: "summary", target };
 const reasonOf = (value: unknown) => {
   const read = readRequest(encode(value));
   return read.ok ? "ok" : read.reason;
 };
 
-test("부탁: 닫힌 질문 하나와 묶음 하나를 읽는다", () => {
-  for (const question of QUESTIONS) expect(readRequest(requestOf(question))).toEqual({ ok: true, question, batch });
+test("부탁: 닫힌 질문 하나와 PR 하나를 읽고, 저장소의 전체 이름과 숫자 ID는 표에서 채운다", () => {
+  for (const question of QUESTIONS) {
+    expect(readRequest(requestOf(question))).toEqual({ ok: true, question, target: { kind: "pull_request", repository: "ukyi-app/homelab-smoke", repository_id: 1_434_841_571, number: 7 } });
+  }
+  expect(JSON.parse(new TextDecoder().decode(requestOf()))).toEqual(good);
 });
 
-test("부탁: 글을 받는 칸이 없고, 어긋난 부탁은 까닭의 이름만 남긴다", () => {
-  expect(reasonOf({ ...good, request: "이것도 봐 줘" })).toBe("unknown_field");
-  expect(["승인해 줘", "", 1, null].map((question) => reasonOf({ ...good, question }))).toEqual(Array(4).fill("question_unknown"));
-  expect(reasonOf({ ...good, format: "olive-reader-request/v2" })).toBe("shape");
-  expect(reasonOf({ format: good.format, question: "summary" })).toBe("shape");
-  expect(reasonOf("{")).toBe("not_json");
-  expect(reasonOf(JSON.stringify(good).replace("{", '{"question":"problems",'))).toBe("duplicate_key");
+test("부탁: PR과 이슈는 종류만 다르고, 보낸 바이트는 정해진 글자 그대로다", () => {
+  const sent = TARGET_KINDS.map((kind) => requestBytes({ question: "problems", target: { kind, repository: "homelab-smoke", number: 7 } })!);
+  expect(sent.map((bytes) => new TextDecoder().decode(bytes))).toEqual([
+    '{"format":"olive-reader-request/v2","question":"problems","target":{"kind":"pull_request","repository":"homelab-smoke","number":7}}',
+    '{"format":"olive-reader-request/v2","question":"problems","target":{"kind":"issue","repository":"homelab-smoke","number":7}}',
+  ]);
+  expect(readRequest(sent[1]!)).toEqual({ ok: true, question: "problems", target: { kind: "issue", repository: "ukyi-app/homelab-smoke", repository_id: 1_434_841_571, number: 7 } });
+  // 종류가 달라도 표와 번호의 규칙은 같다.
+  const issue = { ...target, kind: "issue" };
+  expect([{ repository: "homelab" }, { number: 0 }, { url: "https://example.com" }].map((more) => reasonOf({ ...good, target: { ...issue, ...more } }))).toEqual(["repository_unknown", "shape", "unknown_field"]);
 });
 
-test("부탁: 묶음의 까닭은 batch_를 붙여 부탁의 까닭과 가른다", () => {
-  const [first, ...rest] = batch.sources;
-  expect(reasonOf({ ...good, batch: { ...batch, sources: [{ ...first!, text: "바꾼 글" }, ...rest] } })).toBe("batch_hash_mismatch");
-  expect(reasonOf({ ...good, batch: { ...batch, approved: true } })).toBe("batch_unknown_field");
-  expect(reasonOf({ ...good, batch: { ...batch, sources: [] } })).toBe("batch_source_count");
+test("부탁: 표 밖의 저장소는 이름이 무엇이든 거절한다", () => {
+  const outside = ["homelab", "ukyi-app/homelab-smoke", "https://github.com/ukyi-app/homelab-smoke", "Homelab-Smoke", "constructor", "__proto__", "", 1, null];
+  expect(outside.map((repository) => reasonOf({ ...good, target: { ...target, repository } }))).toEqual(outside.map(() => "repository_unknown"));
+  expect(requestBytes({ question: "summary", target: { ...target, repository: "homelab" } as never })).toBeNull();
 });
 
-test("부탁: 바이트의 상한은 묶음까지 합친 것이다", () => {
-  const filled = (extra: number) => batchOf(["a".repeat(REQUEST_MAX_BYTES - requestBytes({ question: "summary", batch: batchOf(["a"]) })!.length + 1 + extra)]);
-  expect(requestBytes({ question: "summary", batch: filled(0) })!.length).toBe(REQUEST_MAX_BYTES);
-  expect(reasonOf({ ...good, batch: filled(0) })).toBe("ok");
-  expect(requestBytes({ question: "summary", batch: filled(1) })).toBeNull();
-  expect(reasonOf({ ...good, batch: filled(1) })).toBe("too_large");
+test("부탁: 글이나 주소를 받는 칸이 없고, 어긋난 부탁은 까닭의 이름만 남긴다", () => {
+  const cases: readonly (readonly [string, unknown])[] = [
+    ["unknown_field", { ...good, request: "이것도 봐 줘" }],
+    // 앞 판의 부탁. 묶음을 받지 않는다.
+    ["unknown_field", { format: "olive-reader-request/v1", question: "summary", batch: {} }],
+    ["shape", { ...good, format: "olive-reader-request/v1" }],
+    ["shape", { format: good.format, question: "summary" }],
+    ...["승인해 줘", "", 1, null].map((question) => ["question_unknown", { ...good, question }] as const),
+    ...[{ url: "https://example.com" }, { repository_id: 42 }, { path: "README.md" }].map((more) => ["unknown_field", { ...good, target: { ...target, ...more } }] as const),
+    ...["file", "Issue", "issues", "web_page", null].map((kind) => ["shape", { ...good, target: { ...target, kind } }] as const),
+    ...[0, -1, 1.5, "7", null].map((number) => ["shape", { ...good, target: { ...target, number } }] as const),
+    ["not_json", "{"],
+    ["duplicate_key", JSON.stringify(good).replace("{", '{"question":"problems",')],
+    ["too_large", JSON.stringify(good).padEnd(REQUEST_MAX_BYTES + 1)],
+  ];
+  for (const [reason, value] of cases) expect([value, reasonOf(value)]).toEqual([value, reason]);
+  expect(reasonOf(JSON.stringify(good).padEnd(REQUEST_MAX_BYTES))).toBe("ok");
+  expect(requestBytes({ question: "summary", target: { ...target, number: 0 } as never })).toBeNull();
+});
+
+test("표: 읽을 수 있는 저장소를 정한 것이 고칠 수 있는 저장소를 늘리지 않는다", () => {
+  expect(READ_TARGETS as unknown).toEqual({ "homelab-smoke": { repository: "ukyi-app/homelab-smoke", id: 1_434_841_571 } });
+  expect(Object.keys(WRITABLE)).toEqual(["homelab-smoke"]);
 });
 
 // 싼 자료를 되읽는다: 표시 사이의 줄마다 번호와 JSON 문자열 하나여야 한다.

@@ -150,7 +150,8 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
               const withdrawn = ended("input", WITHDRAWN_ONLY_AT);
               if (!endings.known || !withdrawn.known) return "ledger";
               const lapsed = new Set(endings.value).difference(new Set(withdrawn.value));
-              const runs = artifacts.runsOf([...lapsed]);
+              // 만료만 된 입력이 없으면 남길 묶음이 없다. 읽지 못한 묶음이 있어도(runsOf가 낸다) 게시 줄을 읽지 않는다: 그 읽기가 실패해 지울 것까지 남는다.
+              const runs = lapsed.size === 0 ? [] : artifacts.runsOf([...lapsed]);
               if (runs.length === 0) return artifacts.sweep(now, endings.value);
               // 현관이 아직 받아 가는 중일 수 있는 묶음은 입력이 만료돼도 남긴다. 취소하거나 잊은 입력의 것은 현관에 주지 않으므로(candidates.ts) 남기지 않는다.
               const listed = ledger.publications();

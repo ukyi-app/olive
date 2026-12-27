@@ -31,6 +31,7 @@ import { readReviewRequest } from "../../reviewer/request.ts";
 import type { ArtifactStore } from "../scheduler/artifact-store.ts";
 import { type AuthorChange, authorChange } from "../scheduler/author-result.ts";
 import { releaseResult } from "../scheduler/result-release.ts";
+import { type Reading, readingOf } from "../scheduler/reader-result.ts";
 import { type ReviewOutcome, reviewOutcome } from "../scheduler/review-result.ts";
 import { type BriefReadAnswer, type BriefReadInput, briefPlace, deleteStored, readBrief, type ReadGate, readStored, type ResultBackend, storeBrief } from "../scheduler/result-store.ts";
 import {
@@ -44,6 +45,7 @@ import {
   PATTERNS,
   type Phase,
   PHASES,
+  READER_ROLE,
   type ResultView,
   REVIEW_ROLE,
   reviewedRunOf,
@@ -192,6 +194,7 @@ function recordStart(ledger: ToolLedger, random: Random) {
       if (reason === "stopped") return { known: true, value: { ok: false, reason: "stopped" } };
       // stop_preparing: 현관의 정지 준비가 접수를 닫았다. 허가 검사보다 앞서 나는 이름이라, 옮기지 않으면 닫힘이 모름이 된다.
       if (reason === "intake_closed" || reason === "snapshot_hold" || reason === "stop_preparing") return { known: true, value: { ok: false, reason: "intake_closed" } };
+      if (reason === "excluded_by_request") return { known: true, value: { ok: false, reason } };
       // stop_unknown·ledger_unwritable·invariant_violation(소유자가 접수한 입력이 아님, 이미 쓰인 참조 후보) 등: 처리기의 답 꼴에 갈래가 없다.
       return UNKNOWN;
     }
@@ -318,7 +321,7 @@ const RESULT_BY_PHASE: Readonly<Record<Phase, "waiting" | "read" | "none">> = {
 };
 
 const NOT_READY: Answer<ResultView> = Object.freeze({ known: true, value: Object.freeze({ state: "none" }) });
-const settled = (over: { readonly checksPassed?: false; readonly valid?: false; readonly cleanupPending?: true; readonly result?: Result; readonly change?: AuthorChange; readonly review?: ReviewOutcome }): Answer<ResultView> => ({
+const settled = (over: { readonly checksPassed?: false; readonly valid?: false; readonly cleanupPending?: true; readonly result?: Result; readonly change?: AuthorChange; readonly review?: ReviewOutcome; readonly reading?: Reading }): Answer<ResultView> => ({
   known: true,
   value: { state: "settled", checksPassed: true, valid: true, cleanupPending: false, result: null, ...over },
 });
@@ -359,14 +362,14 @@ function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick
     const released = releaseResult(stored.bytes);
     if (released.status === "corrupt") return NO_RESULT;
     if (released.status !== "ok") return UNKNOWN;
-    // 모델 실패의 항목은 감독만 읽는다.
-    const shown = withoutFailure(released.result);
-    if (artifacts === undefined) return settled({ result: shown });
-    // 장부의 결과 줄에는 역할이 없다. 부탁의 줄에서 읽는다.
+    // 장부의 결과 줄에는 역할이 없다. 부탁의 줄에서 읽는다. 보관소가 없는 감독도 읽는다: 역할을 모르고 내주면 격리 읽기의 글이 진단의 결과로 나간다.
     const asking: unknown = ledger.readToolRequest({ owner, ref });
     if (!isPlainObject(asking) || asking.known !== true || !isPlainObject(asking.value) || asking.value.owner !== owner || asking.value.ref !== ref) return UNKNOWN;
     const { role, sourceRef, inputDigest, dedupeKey } = asking.value;
-    if (role !== AUTHOR_ROLE && role !== REVIEW_ROLE) return settled({ result: shown });
+    // 역할의 글이 든 result는 싣지 않는다.
+    if (role === READER_ROLE) return settled({ reading: readingOf(released.result) });
+    // 모델 실패의 항목은 감독만 읽는다.
+    if (artifacts === undefined || (role !== AUTHOR_ROLE && role !== REVIEW_ROLE)) return settled({ result: withoutFailure(released.result) });
     if (typeof result.runId !== "string" || typeof sourceRef !== "string" || typeof inputDigest !== "string") return UNKNOWN;
     const brief = readStoredBrief({ ref: sourceRef, owner, digest: inputDigest, now });
     if (brief.status === "unknown") return UNKNOWN;

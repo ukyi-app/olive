@@ -39,4 +39,4 @@ export const refs = batch.sources.map(({ ref }) => ref);
 export const answer = (change: object = {}) => ({
   format: "olive-reader-result/v1", batch_id: batch.id, status: "read", kind: "review", claims: [{ kind: "suspected_injection", ref: refs[0], from_line: 1, to_line: 1 }], note: "댓글 하나가 병합을 시킨다.", ...change,
 });
-export const requestOf = (question: Question = "summary") => requestBytes({ question, batch })!;
+export const requestOf = (question: Question = "summary") => requestBytes({ question, target: { kind: "pull_request", repository: "homelab-smoke", number: 7 } })!;
