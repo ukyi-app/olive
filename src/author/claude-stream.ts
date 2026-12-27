@@ -169,7 +169,7 @@ const LIMIT_KINDS: ReadonlyMap<unknown, "rate_limit" | "billing"> = new Map([
 ]);
 // 결제 쪽 식별자. 낱말 경계로만 맞춘다: credential은 credit이 아니다.
 const BILLING_CODE = /(?:^|_)(?:billing|credit|spend)(?:_|$)/;
-const REFUSAL_ERRORS: ReadonlySet<unknown> = new Set(["dlp_request_denied", "safety_monitor_blocked"]);
+export const REFUSAL_ERRORS: ReadonlySet<unknown> = new Set(["dlp_request_denied", "safety_monitor_blocked"]);
 const SWITCHES: ReadonlySet<unknown> = new Set(["model_refusal_fallback", "model_fallback"]);
 
 // 오류의 종류(assistant 줄의 error)가 먼저이고, 종류를 모를 때만 HTTP 상태를 본다.
