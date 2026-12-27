@@ -241,11 +241,11 @@ const FIELD_RULES: readonly (Rule | ScanRule)[] = [
   { kind: "assignment", scan: openEnds },
 ];
 
-// mark는 그 자리에 낼 표시다. cut은 다른 검사가 준 자리이고 나머지는 이 검사의 종류다.
-interface Span {
+// 글의 자리와 그 자리에 낼 글(mark). cut은 다른 검사가 준 자리, invisible은 가린 것이 아니라 보이지 않는 글자를 뺀 자리(mark는 빈 글이나 빈칸), 나머지는 이 검사의 종류다.
+export interface Span {
   readonly start: number;
   readonly end: number;
-  readonly kind: FindingKind | "cut";
+  readonly kind: FindingKind | "cut" | "invisible";
   readonly mark: string;
 }
 
@@ -310,6 +310,10 @@ class Draft {
       spans.push(span);
     }
     this.#set(spans);
+  }
+
+  get spans(): readonly Span[] {
+    return this.#spans;
   }
 
   count(kind: Span["kind"]): number {
@@ -409,17 +413,38 @@ const startsAt = (pattern: RegExp, text: string, at: number): boolean => {
   return pattern.test(text);
 };
 
-// 보이지 않는 글자를 끼워 꼴을 깨뜨린 글도 같은 글로 본다. Cf에는 이형 선택자(U+FE0F)와 한글 채움(U+3164) 따위가 없다.
+// whole의 at에 있는 이스케이프에서 뺄 끝 자리와, 뺀 자리에 넣을 글.
+function ansiCut(match: string, at: number, whole: string): { readonly end: number; readonly gap: string } {
+  const before = whole.slice(Math.max(0, at - 64), at);
+  const next = at + match.length;
+  const end = startsAt(BROKEN_BEFORE, whole, next - 1) ? next - 1 : next;
+  const divided = /[A-Za-z0-9_]$/.test(before) && /[A-Za-z0-9_]/.test(whole[end] ?? "") && (ENDS_SECRET.test(before) || startsAt(STARTS_SECRET, whole, end));
+  return { end, gap: divided ? " " : "" };
+}
+
+// Cf에는 이형 선택자(U+FE0F)와 한글 채움(U+3164) 따위가 없다.
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+// 보이지 않는 글자를 끼워 꼴을 깨뜨린 글도 같은 글로 본다.
 // 칸 이름이나 값을 다른 규칙으로 보는 쪽도 이것을 먼저 거쳐야 같은 글을 본다.
 // 가린 글에서는 빠지고 clean인 글에는 남으므로, 검사한 글끼리 견주려면 양쪽에서 빼야 한다.
 export const withoutInvisible = (text: string): string =>
-  text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(ANSI, (match, at: number, whole: string) => {
-    const before = whole.slice(Math.max(0, at - 64), at);
-    const next = at + match.length;
-    const from = startsAt(BROKEN_BEFORE, whole, next - 1) ? next - 1 : next;
-    const divided = /[A-Za-z0-9_]$/.test(before) && /[A-Za-z0-9_]/.test(whole[from] ?? "") && (ENDS_SECRET.test(before) || startsAt(STARTS_SECRET, whole, from));
-    return (divided ? " " : "") + whole.slice(from, next);
+  text.replace(INVISIBLE, "").replace(ANSI, (match, at: number, whole: string) => {
+    const { end, gap } = ansiCut(match, at, whole);
+    return gap + whole.slice(end, at + match.length);
   });
+
+// withoutInvisible(input)의 자리로 찾은 것을 input의 자리로 옮긴다. 빼는 규칙은 withoutInvisible과 같은 것이어야 자리가 맞는다.
+function onInput(input: string, found: readonly Span[]): readonly Span[] {
+  const draft = new Draft(input);
+  draft.add([...input.matchAll(INVISIBLE)].map(({ 0: { length }, index }) => ({ start: index, end: index + length, kind: "invisible", mark: "" })));
+  const { text } = draft;
+  draft.add([...text.matchAll(ANSI)].map(({ 0: match, index }) => {
+    const { end, gap } = ansiCut(match, index, text);
+    return { start: index, end, kind: "invisible", mark: gap };
+  }));
+  draft.add(found);
+  return draft.spans;
+}
 
 // 이어 붙인 글에서는 흔한 낱말도 붙으므로, 머리글자가 분명한 자격만 본다.
 const SPLIT = /(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|sk-ant-[A-Za-z0-9_-]{20}|xox[abeoprs]-[0-9]{8}|tskey-[a-z]{3,10}-[A-Za-z0-9]{8}|-----BEGIN[A-Z0-9]{0,40}PRIVATEKEY)/;
@@ -445,7 +470,7 @@ interface Outside {
   readonly mark: string;
 }
 
-function scan(input: string, rules: readonly (Rule | ScanRule)[], outside?: Outside): { readonly result: ScanResult; readonly cuts: number } {
+function scan(input: string, rules: readonly (Rule | ScanRule)[], outside?: Outside): { readonly result: ScanResult; readonly cuts: number; readonly spans: readonly Span[] } {
   const text = withoutInvisible(input);
   const draft = new Draft(text);
   const counts = new Map<FindingKind, number>();
@@ -457,18 +482,27 @@ function scan(input: string, rules: readonly (Rule | ScanRule)[], outside?: Outs
   // 다른 검사의 자리에 든 것은 그쪽에서 센다.
   const findings = [...counts].map(([kind, count]) => ({ kind, count: count - (before === null ? 0 : before.get(kind)! - draft.count(kind)) })).filter(({ count }) => count > 0);
   const cuts = draft.count("cut");
-  if (split) return { result: { verdict: "blocked", reason: "split_credential", findings }, cuts };
-  if (draft.text === text) return { result: { verdict: "clean", text: input }, cuts };
-  if (!settle(draft, rules)) return { result: { verdict: "blocked", reason: "residual", findings }, cuts };
-  return { result: { verdict: "masked", text: draft.text, findings }, cuts };
+  if (split) return { result: { verdict: "blocked", reason: "split_credential", findings }, cuts, spans: [] };
+  if (draft.text === text) return { result: { verdict: "clean", text: input }, cuts, spans: [] };
+  if (!settle(draft, rules)) return { result: { verdict: "blocked", reason: "residual", findings }, cuts, spans: [] };
+  return { result: { verdict: "masked", text: draft.text, findings }, cuts, spans: draft.spans };
 }
 
 export const scanText = (input: string): ScanResult => scan(input, DIRECT_RULES).result;
 
+// scanText에 바뀐 자리를 더한 것. spans는 input의 자리이고 앞에서부터 겹치지 않는다: input에서 그 자리를 mark로 바꾸면 result.text다. masked가 아니면 비어 있다.
+export function scanSpans(input: string): { readonly result: ScanResult; readonly spans: readonly Span[] } {
+  const { result, spans } = scan(input, DIRECT_RULES);
+  return { result, spans: spans.length === 0 ? [] : onInput(input, spans) };
+}
+
 // 관측 중계의 칸 하나. scanText와 두 가지가 다르다.
 // - outside가 같은 글에서 찾은 자리를 함께 가린다. cuts는 그 표시로 나간 자리의 수다.
 // - 값이 어디서 끝나는지 분명하지 않으면 남은 줄이나 칸까지 가린다(open-end.ts). 다음 줄까지 지우는 규칙이라 사람에게 가는 답과 칸을 이어서 견주는 결과 검사(result-release.ts)에는 쓰지 않는다.
-export const scanField = (input: string, outside?: Outside): { readonly result: ScanResult; readonly cuts: number } => scan(input, FIELD_RULES, outside);
+export function scanField(input: string, outside?: Outside): { readonly result: ScanResult; readonly cuts: number } {
+  const { result, cuts } = scan(input, FIELD_RULES, outside);
+  return { result, cuts };
+}
 
 // 이미 칸마다 가린 JSON 글 전체를 한 번 더 볼 때 쓴다. 이름 붙은 값 규칙은 뺀다: JSON에서는 "secretKey":"DB_PASSWORD"처럼 참조 이름이 값의 자리에 온다.
 export function residue(json: string): readonly FindingKind[] {

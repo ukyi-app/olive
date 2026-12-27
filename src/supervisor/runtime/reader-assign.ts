@@ -1,6 +1,6 @@
 // 격리 읽기 배정: 설정, 접수의 판단, 배정 전 사실. 파일·환경·시계·난수를 직접 읽지 않는다. 설명은 reader-assign.md다.
 import { READER_LIMITS } from "../../reader/limits.ts";
-import { readRequest } from "../../reader/request.ts";
+import { readRequest, TARGET_KINDS } from "../../reader/request.ts";
 import type { Ledger } from "../../ledger/index.ts";
 import { selectAccount } from "../accounts/fixed.ts";
 import type { AssignLoopPolicy, FactSource } from "../dispatch/assign-loop.ts";
@@ -21,8 +21,12 @@ const deadlineFits = (ms: number): boolean => Number.isSafeInteger(ms) && ms >= 
 // 역할은 이 예산을 받지 않고 제 고정 상한까지 쓴다. 그보다 작게 예약하면 장부의 합이 실제로 쓸 수 있는 양보다 적다.
 const tokensFit = (tokens: number): boolean => Number.isSafeInteger(tokens) && tokens >= READER_LIMITS.tokens;
 
+// 관리자 입력 하나가 읽기에 쓸 수 있는 예산. 종류마다 하나씩 맡길 수 있다(scheduler/tools.ts의 readKeyOf). 하나의 몫만 더하면 둘째 읽기가 접수된 채
+// 배정되지 않는다.
+export const readerTokens = ({ runTokens }: Pick<ReaderSettings, "runTokens">): number => runTokens * TARGET_KINDS.length;
+
 // adminTokens는 읽기를 더하기 전의 관리자 요청 한도다.
-export const readerSettingsFit = ({ assignDeadlineMs, runTokens }: ReaderSettings, adminTokens: number): boolean => deadlineFits(assignDeadlineMs) && tokensFit(runTokens) && Number.isSafeInteger(adminTokens + runTokens);
+export const readerSettingsFit = ({ assignDeadlineMs, runTokens }: ReaderSettings, adminTokens: number): boolean => deadlineFits(assignDeadlineMs) && tokensFit(runTokens) && Number.isSafeInteger(adminTokens + readerTokens({ runTokens }));
 export function readerFromEnv(env: Readonly<Record<string, string | undefined>>): ReturnType<typeof pairFromEnv<(typeof READER_ENV)[number]>> {
   const read = pairFromEnv(READER_ENV, env, ({ assignDeadlineMs }) => deadlineFits(assignDeadlineMs));
   return read.ok && read.value !== null && !tokensFit(read.value.runTokens) ? { ok: false, name: READER_ENV[1], problem: "invalid" } : read;
@@ -31,12 +35,12 @@ export function readerFromEnv(env: Readonly<Record<string, string | undefined>>)
 // 실행 줄의 snapshot digest. 읽을 글은 역할이 도는 때에 모아 고정할 것이 없어 "snapshot 없음"의 표지 "olive-reader/no-snapshot"의 SHA-256이다.
 export const READER_SNAPSHOT_DIGEST = "080e668a34400132f2c78430cf3f5d1501e2226bb4d525f4c0194e12ad36b486";
 
-// 채워 둔 정책에 읽기의 실행 계획을 더한다. 관리자 입력 하나가 진단과 읽기를 하나씩 맡길 수 있어 요청 한도에 읽기 하나의 예산을 더한다.
+// 채워 둔 정책에 읽기의 실행 계획을 더한다. 관리자 입력 하나가 진단에 더해 읽기를 맡길 수 있어 요청 한도에 readerTokens를 더한다.
 // 경보의 한도는 그대로다: 경보에서는 읽기를 맡기지 않는다.
 export function withReader(base: AssignLoopPolicy, { assignDeadlineMs, runTokens }: ReaderSettings): AssignLoopPolicy {
   const plan: RunPlan = Object.freeze({ role: READER_ROLE, snapshotDigest: READER_SNAPSHOT_DIGEST, budgetLeft: runTokens, runDurationMs: assignDeadlineMs });
   const { admin, alert } = base.queue.requestBudget;
-  return { ...base, plans: Object.freeze([...base.plans, plan]), queue: { ...base.queue, requestBudget: Object.freeze({ admin: admin + runTokens, alert }) } };
+  return { ...base, plans: Object.freeze([...base.plans, plan]), queue: { ...base.queue, requestBudget: Object.freeze({ admin: admin + readerTokens({ runTokens }), alert }) } };
 }
 
 const known = <T>(value: T) => ({ known: true, value }) as const;

@@ -39,15 +39,23 @@ export interface Omitted {
     | "not_given";
 }
 
+export type IssueState = "open" | "closed";
+// 이슈를 읽지 못한 까닭의 code. 이슈로 부탁한 번호가 PR이면 pull_request다.
+export type IssueProblem = "issue_transferred" | "issue_not_found" | "issue_deleted" | "pull_request";
+// 파일을 모을 때만 나오는 까닭과 그 code. 감독은 이슈를 부탁한 결과에 이것이 있으면 버린다.
+export type FileReason = "not_a_file" | "not_text";
+export type FileCode = "size_mismatch" | "blob_mismatch";
+
 export type CollectRejection =
   | GetRejection
   // 닫힌 모양이 아니라 아무것도 보내지 않았거나, 이슈로 부탁한 번호가 PR이다(code는 pull_request).
   | "target_invalid"
-  | "rate_limited" | "response_invalid" | "wrong_repository" | "moved" | "not_a_file" | "not_text";
+  | "rate_limited" | "response_invalid" | "wrong_repository" | "moved" | FileReason;
 
 // requests는 요청을 부른 횟수다. 보내기 전에 끝난 것도 센다.
 export type Collected =
-  | { readonly ok: true; readonly batch: Batch; readonly bytes: Uint8Array; readonly omitted: readonly Omitted[]; readonly requests: number }
+  // issue_state는 이슈에만 있다. 원문의 글에는 닫혔다는 말이 없다.
+  | { readonly ok: true; readonly batch: Batch; readonly bytes: Uint8Array; readonly omitted: readonly Omitted[]; readonly issue_state?: IssueState; readonly requests: number }
   // retry_at은 rate_limited에서 다시 불러도 되는 때(epoch 밀리초). GitHub가 알려 주지 않으면 null이다.
   | { readonly ok: false; readonly reason: CollectRejection; readonly code: string | null; readonly retry_at: number | null; readonly requests: number };
 
@@ -139,7 +147,7 @@ class Bag {
   readonly #id = randomUUID();
   readonly #sources: CollectedSource[] = [];
   readonly #omitted: Omitted[] = [];
-  constructor(readonly place: Place) {}
+  constructor(readonly place: Place, readonly issueState?: IssueState) {}
 
   add(part: Omitted["part"], at: number, { kind, author, text }: Pick<CollectedSource, "kind" | "author" | "text">): void {
     const source = { kind, place: this.place, sha256: createHash("sha256").update(text).digest("hex"), fetched_at: Date.now(), author, text };
@@ -157,7 +165,7 @@ class Bag {
     const made = makeBatch(this.#id, this.#sources);
     // 하나도 들지 않았다.
     if (!made.ok) throw new Stop("too_large", this.#omitted[0]?.reason);
-    return { batch: made.batch, bytes: made.bytes, omitted: this.#omitted };
+    return { batch: made.batch, bytes: made.bytes, omitted: this.#omitted, ...(this.issueState === undefined ? {} : { issue_state: this.issueState }) };
   }
 }
 
@@ -179,9 +187,9 @@ async function collectFile(target: Target & { kind: "file" }, api: Api): Promise
     if (size > BATCH_MAX_BYTES) throw new Stop("too_large");
     oneOf(file.encoding, ["base64"]);
     const content = Buffer.from(stringOf(file.content), "base64");
-    if (content.length !== size) throw new Stop("response_invalid", "size_mismatch");
+    if (content.length !== size) throw new Stop("response_invalid", "size_mismatch" satisfies FileCode);
     // 저장소 안의 파일을 가리키는 링크는 type이 file이고, 크기와 내용은 대상의 것인데 sha만 링크의 것이다.
-    if (gitBlobSha(content) !== matching(file.sha, GIT_SHA)) throw new Stop("not_a_file", "blob_mismatch");
+    if (gitBlobSha(content) !== matching(file.sha, GIT_SHA)) throw new Stop("not_a_file", "blob_mismatch" satisfies FileCode);
     if (file.path !== path) throw new Stop("response_invalid", "other_target");
     return content;
     // object가 아니면 1MB를 넘는 파일의 크기를 알 수 없다. 폴더도 객체 하나로 온다.
@@ -219,8 +227,9 @@ async function collectPull({ repository, repository_id, number }: Target & { num
   return bag;
 }
 
-// 이슈의 주소에서만 뜻이 정해지는 HTTP 상태. 저장소를 먼저 확인했으므로 저장소의 이름이 바뀌었거나 저장소가 보이지 않는 것이 아니다.
-const ISSUE_CODES: ReadonlyMap<string | null, string> = new Map([
+// 이슈의 주소에서만 뜻이 정해지는 HTTP 상태.
+// 함정: 저장소의 이름이 바뀌었거나 저장소가 비공개가 되어도 같은 상태가 온다. 저장소를 다시 확인한 뒤에만 이슈의 일로 읽는다.
+const ISSUE_CODES: ReadonlyMap<string | null, IssueProblem> = new Map([
   ["301", "issue_transferred"],
   ["404", "issue_not_found"],
   ["410", "issue_deleted"],
@@ -230,11 +239,18 @@ async function collectIssue(target: Target & { number: number }, api: Api): Prom
   const { repository, repository_id, number } = target;
   // 이슈의 응답에는 저장소의 이름만 있고 숫자 ID가 없다.
   await checkRepository(target, api);
+  // 이슈의 까닭은 모두 여기서만 낸다. 그사이 이름을 다른 저장소가 이어받았으면 받은 답은 그 저장소의 같은 번호의 것이라, 저장소의 까닭으로 끝낸다.
+  const stopIssue = async (reason: CollectRejection, problem: IssueProblem): Promise<never> => {
+    await checkRepository(target, api);
+    throw new Stop(reason, problem);
+  };
   const issueApi: Api = async (path, read, accept) => {
     try {
       return await api(path, read, accept);
     } catch (error) {
-      throw error instanceof Stop && ISSUE_CODES.has(error.code) ? new Stop(error.reason, ISSUE_CODES.get(error.code)) : error;
+      const problem = error instanceof Stop ? ISSUE_CODES.get(error.code) : undefined;
+      if (!(error instanceof Stop) || problem === undefined) throw error;
+      return stopIssue(error.reason, problem);
     }
   };
   const issuePath = `/repos/${repository}/issues/${number}` as const;
@@ -242,23 +258,28 @@ async function collectIssue(target: Target & { number: number }, api: Api): Prom
     const issue = await issueApi(issuePath, issueOf);
     if (issue.number !== number) throw new Stop("response_invalid", "other_target");
     // GitHub는 PR도 이슈의 주소로 준다. 그대로 담으면 diff와 리뷰가 빠졌다는 표시 없이 PR을 읽은 결과가 된다.
-    if (issue.isPull) throw new Stop("target_invalid", "pull_request");
+    if (issue.isPull) return stopIssue("target_invalid", "pull_request");
     return issue;
   };
   const issue = await readIssue();
-  const bag = new Bag({ repository: repository_id, issue: number });
+  const bag = new Bag({ repository: repository_id, issue: number }, issue.state);
   bag.add("description", 1, { kind: "repository_issue", author: issue.author, text: issue.text });
-  await addList(bag, "comments", [`${issuePath}/comments`, issue.comments, commentOf], issueApi);
+  const seen = await addList(bag, "comments", [`${issuePath}/comments`, issue.comments, commentOf], issueApi);
+  // 늘었다가 도로 준 댓글은 처음과 끝의 수로는 보이지 않는다.
+  if (seen > issue.comments) throw new Stop("moved");
   const again = await readIssue();
   // 이슈에는 머리 커밋이 없어 제목과 본문의 글로 견준다.
-  if (again.comments !== issue.comments || again.text !== issue.text) throw new Stop("moved");
+  if (again.comments !== issue.comments || again.text !== issue.text || again.state !== issue.state) throw new Stop("moved");
+  // 그사이 이름을 다른 저장소가 이어받았으면 위의 글은 그 저장소의 것일 수 있다.
+  await checkRepository(target, api);
   return bag;
 }
 
 // total은 GitHub가 미리 말한 수이고, 말하지 않으면 null이다.
 type ListOf = readonly [path: `/${string}`, total: number | null, read: (item: unknown) => Item];
 
-async function addList(bag: Bag, part: List, [path, total, read]: ListOf, api: Api): Promise<void> {
+// 돌려주는 것은 목록에서 받은 수다.
+async function addList(bag: Bag, part: List, [path, total, read]: ListOf, api: Api): Promise<number> {
   let seen = 0;
   let more = total !== 0;
   // 마지막으로 읽은 쪽 뒤에 남은 것이 있거나, 없는지 알 수 없다.
@@ -277,6 +298,7 @@ async function addList(bag: Bag, part: List, [path, total, read]: ListOf, api: A
   }
   const left = Math.max(0, (total ?? 0) - seen) || null;
   if (open || left !== null) bag.omit({ part, at: seen + 1, count: left, bytes: null, reason: open ? "page_limit" : "not_given" });
+  return seen;
 }
 
 type Item = Pick<CollectedSource, "kind" | "author" | "text"> | "empty" | "not_given";
@@ -310,9 +332,10 @@ function pullOf(value: unknown) {
 }
 
 function issueOf(value: unknown) {
-  const issue = pickOf(value, ["number", "title", "body", "author_association", "comments"]);
+  const issue = pickOf(value, ["number", "title", "body", "author_association", "comments", "state"]);
   return {
     number: positive(issue.number),
+    state: oneOf(issue.state, ["open", "closed"] as const satisfies readonly IssueState[]),
     author: authorOf(issue.author_association),
     text: titledOf(issue.title, issue.body),
     comments: count(issue.comments),

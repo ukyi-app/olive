@@ -103,6 +103,24 @@ function lines(stream: ReadableStream<Uint8Array>, into: string[]) {
   })();
 }
 
+// 도구 호출의 값이 늦게 닿거나(value_missing) 메타와 다른(value_mismatch) 고장. 감독이 검증한 메타를 도구 호출 모듈에 넘기기 직전에 바꿔 만든다: 시한을
+// 이미 지난 때로 당기거나 지문을 다르게 한다. 함정: 감독의 시계를 앞으로 돌려 만들면 공유 시계의 하한이 올라가 다른 판단까지 멈춘다.
+export type ValueFault = "value_missing" | "value_mismatch";
+function withFaults(faults: ValueFault[]): SupervisorDeps["startServer"] {
+  return (options) =>
+    startConnectionServer({
+      ...options,
+      deliver: (output) => {
+        if (output.kind !== "session_io" || output.verified.action !== "tool_call") return options.deliver(output);
+        const { verified } = output;
+        const fault = faults.shift();
+        if (fault === "value_missing") return options.deliver({ ...output, verified: { ...verified, header: { ...verified.header, expires_at: verified.header.issued_at } } });
+        if (fault === "value_mismatch") return options.deliver({ ...output, verified: { ...verified, body: { ...verified.body, value_digest: sha256("다른 값") } } });
+        return options.deliver(output);
+      },
+    });
+}
+
 // 한 시험의 고정 재료와 폴더. switches는 본체에 켠 일이고 본체 init의 뒤쪽 인자와 연결기의 도구 목록에 함께 닿는다.
 export function world(pki = makePki(), switches: BodySwitches = {}) {
   const root = scratch("olive-e2e-");
@@ -133,7 +151,9 @@ export function world(pki = makePki(), switches: BodySwitches = {}) {
   const repositories: Record<string, object> = {};
   // 현관이 아는 PR의 고정 커밋(pull_reply의 pull). 키는 "저장소#번호"이고 없으면 허용하지 않은 저장소다.
   const pulls: Record<string, object> = {};
-  return { switches, stop, repositories, pulls, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
+  // 앞으로 감독에 닿을 도구 호출에 차례로 낼 값의 고장. 비면 고장이 없다.
+  const valueFaults: ValueFault[] = [];
+  return { switches, stop, repositories, pulls, valueFaults, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
 }
 export type World = ReturnType<typeof world>;
 
@@ -334,7 +354,7 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
           },
         },
       }),
-    startServer: startConnectionServer,
+    startServer: withFaults(w.valueFaults),
     credentialFiles: {
       read: async (location) => {
         credentialReads.push(`${location.account}/${location.key}`);

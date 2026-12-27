@@ -12,7 +12,7 @@ import { limits, type Result, type Role, ROLES } from "../../contract/v1/index.t
 import { BASE_REPOSITORY, PULL_UNAVAILABLE_REASONS, type PullUnavailableReason } from "../../contract/v2/index.ts";
 import { EXCLUDED_ROLE, LEDGER_RUN_STATES, type LedgerRunState } from "../../ledger/index.ts";
 import { type AuthorRequest, requestText, TARGET_NAMES, type TargetName, TARGETS } from "../../author/request.ts";
-import { type Question, QUESTIONS, requestBytes } from "../../reader/request.ts";
+import { type Question, QUESTIONS, requestBytes, TARGET_KINDS, type TargetKind } from "../../reader/request.ts";
 import { READ_TARGET_NAMES, type ReadTargetName } from "../../reader/targets.ts";
 import { type PullRequest, pullRequestText } from "../../reviewer/pull-request.ts";
 import { reviewRequestText } from "../../reviewer/request.ts";
@@ -66,10 +66,12 @@ export interface StartPullReviewArgs {
   readonly number: number;
 }
 
-// 격리 읽기의 부탁. 읽을 저장소의 닫힌 이름, PR 번호, 닫힌 질문이 전부다: 글이나 주소를 받으면 앞서 읽은 글이 다음에 읽을 곳을 고른다.
+// 격리 읽기의 부탁. 읽을 저장소의 닫힌 이름, 종류와 번호, 닫힌 질문이 전부다: 글이나 주소를 받으면 앞서 읽은 글이 다음에 읽을 곳을 고른다.
 export interface StartReadingArgs {
   readonly role: typeof READER_ROLE;
   readonly target: ReadTargetName;
+  // 인자에 없으면 PR이다: 이 칸을 모르는 앞 판의 본체는 PR만 부탁한다.
+  readonly kind: TargetKind;
   readonly number: number;
   readonly question: Question;
 }
@@ -339,7 +341,7 @@ export interface ToolPullPort {
 }
 
 export const READER_ROLE = "isolated_reader" satisfies Role;
-// 목적이 하나뿐이라 입력 하나에 읽기도 하나다. 끝난 읽기를 다시 부탁하면 그 작업이 돌아온다: 한도에 걸린 계정을 또 부르거나, 마음에 드는 답이 나올 때까지
+// 입력 하나에 읽기는 종류(PR, 이슈)마다 하나다(readKeyOf). 끝난 읽기를 다시 부탁하면 그 작업이 돌아온다: 한도에 걸린 계정을 또 부르거나, 마음에 드는 답이 나올 때까지
 // 되풀이하지 않는다.
 export const READER_PURPOSE = "read";
 export interface ToolReaderPort {
@@ -362,7 +364,7 @@ export interface ToolPorts {
   readonly review?: ToolReviewPort;
   // 없으면 공개 PR 리뷰의 부탁을 받지 않는다: repository와 number는 모르는 칸이다. 자체 리뷰와 따로 켜진다.
   readonly pull?: ToolPullPort;
-  // 없으면 격리 읽기의 부탁을 받지 않는다: 그 역할의 number와 question은 모르는 칸이다.
+  // 없으면 격리 읽기의 부탁을 받지 않는다: 그 역할의 kind, number, question은 모르는 칸이다.
   readonly reader?: ToolReaderPort;
 }
 
@@ -476,13 +478,16 @@ function parseStart(args: unknown, ports: ToolPorts): Step<StartWorkerArgs | Sta
   const briefMax = ports.config.purposeBriefMaxChars;
   const [authoring, reviewing] = [ports.author !== undefined, ports.review !== undefined];
   if (ports.reader !== undefined && isPlainObject(args) && args.role === READER_ROLE) {
-    const top = closed(args, ["role", "target", "number", "question"], "");
+    const named = Object.hasOwn(args, "kind");
+    const top = closed(args, ["role", "target", ...(named ? ["kind"] : []), "number", "question"], "");
     if (stopped(top)) return top;
     const target = READ_TARGET_NAMES.find((name) => name === top.target);
     if (target === undefined) return new Refuse("target_not_allowed", "target");
     if (!Number.isSafeInteger(top.number) || (top.number as number) < 1) return new Refuse("malformed_argument", "number");
+    const kind = named ? TARGET_KINDS.find((name) => name === top.kind) : "pull_request";
+    if (kind === undefined) return new Refuse("malformed_argument", "kind");
     const question = QUESTIONS.find((name) => name === top.question);
-    return question === undefined ? new Refuse("malformed_argument", "question") : { role: READER_ROLE, target, number: top.number as number, question };
+    return question === undefined ? new Refuse("malformed_argument", "question") : { role: READER_ROLE, target, kind, number: top.number as number, question };
   }
   if (ports.pull !== undefined && isPlainObject(args) && asksPull(args)) {
     const top = closed(args, ["role", "repository", "number"], "");
@@ -552,16 +557,26 @@ const sameContent = (a: StartContent, b: StartContent) => a.role === b.role && a
 // 재시도 키는 논리 요청과 목적 분류로만 만든다. 호출 ID와 세션은 넣지 않는다: 세션이 교체된 뒤의 같은 부탁도 같은 키여야 한다.
 const retryKeyOf = (requestId: string, purpose: string) => `start_worker:${requestId}:${purpose}`;
 
+// 읽기의 키. 종류가 다른 두 읽기는 다른 부탁이고, 결과를 읽을 때 부탁한 종류도 이 키에서 안다(readKindOf).
+// 함정: PR의 키에는 종류를 붙이지 않는다. 이슈를 모르던 감독이 적은 줄과 달라지면 올린 직후의 재전송이 새 읽기가 된다.
+export const readKeyOf = (requestId: string, kind: TargetKind) => `${retryKeyOf(requestId, READER_PURPOSE)}${kind === "pull_request" ? "" : `:${kind}`}`;
+// 그 부탁이 이 요청의 읽기이면 부탁한 종류, 아니면 null이다.
+export const readKindOf = ({ owner, retryKey, role }: { readonly owner: string; readonly retryKey: string; readonly role: string }): TargetKind | null =>
+  role === READER_ROLE ? (TARGET_KINDS.find((kind) => retryKey === readKeyOf(owner, kind)) ?? null) : null;
+
 // 그 입력에서 이 역할과 함께 부탁할 수 없는 역할을 이미 부탁했으면 거절이다. 마지막에 막는 것은 장부의 기록이고(StartWrite), 여기서는 기준을 묻거나 글을
 // 저장하기 전에 답한다. 읽기를 끈 감독도 본다: 끄기 전에 적힌 읽기의 결과가 본체의 문맥에 있을 수 있다.
 const EXCLUDED_AS = { [AUTHOR_ROLE]: "reading_requested", [READER_ROLE]: "change_requested" } as const satisfies { readonly [R in keyof typeof EXCLUDED_ROLE]?: ToolRefusal };
-const EXCLUDED_PURPOSE = { [AUTHOR_ROLE]: READER_PURPOSE, [READER_ROLE]: AUTHOR_PURPOSE } as const;
+const excludedKeys = (role: keyof typeof EXCLUDED_AS, requestId: string): readonly string[] => (role === AUTHOR_ROLE ? TARGET_KINDS.map((kind) => readKeyOf(requestId, kind)) : [retryKeyOf(requestId, AUTHOR_PURPOSE)]);
 function excludedBy(role: keyof typeof EXCLUDED_AS, ctx: ToolCallContext, ports: ToolPorts): Refuse | Unknown | null {
-  const other = ask(() => ports.ledger.findByRetryKey({ owner: ctx.requestId, retryKey: retryKeyOf(ctx.requestId, EXCLUDED_PURPOSE[role]) }));
-  if (stopped(other)) return other;
-  if (other === null) return null;
-  if (!validRecord(other) || other.owner !== ctx.requestId) return new Unknown();
-  return other.content.role === EXCLUDED_ROLE[role] ? new Refuse(EXCLUDED_AS[role]) : null;
+  for (const retryKey of excludedKeys(role, ctx.requestId)) {
+    const other = ask(() => ports.ledger.findByRetryKey({ owner: ctx.requestId, retryKey }));
+    if (stopped(other)) return other;
+    if (other === null) continue;
+    if (!validRecord(other) || other.owner !== ctx.requestId) return new Unknown();
+    if (other.content.role === EXCLUDED_ROLE[role]) return new Refuse(EXCLUDED_AS[role]);
+  }
+  return null;
 }
 
 // 자체 리뷰의 키. 장부에서 리뷰와 그 리뷰가 본 작성 실행을 잇는 것은 이 키 하나다: 부탁 줄의 키는 적은 뒤 바뀌지도 지워지지도 않는다.
@@ -760,11 +775,11 @@ function startPullReview(args: StartPullReviewArgs, ctx: ToolCallContext, ports:
   return stopped(brief) ? brief : recordWork({ role: REVIEW_ROLE, purpose: PULL_PURPOSE, key, brief }, ctx, ports);
 }
 
-// 입력 하나에 읽기 하나라 이미 적힌 부탁이면 접수의 판단을 다시 하지 않는다. 다른 것을 읽자는 둘째 부탁은 recordWork가 retry_conflict로 답한다.
-function startReading({ target, number, question }: StartReadingArgs, ctx: ToolCallContext, ports: ToolPorts, reader: ToolReaderPort): Step<ToolAnswer> {
-  const bytes = requestBytes({ question, target: { kind: "pull_request", repository: target, number } });
+// 이미 적힌 부탁이면 접수의 판단을 다시 하지 않는다. 같은 종류의 다른 것을 읽자는 둘째 부탁은 recordWork가 retry_conflict로 답한다.
+function startReading({ target, kind, number, question }: StartReadingArgs, ctx: ToolCallContext, ports: ToolPorts, reader: ToolReaderPort): Step<ToolAnswer> {
+  const bytes = requestBytes({ question, target: { kind, repository: target, number } });
   if (bytes === null) return new Unknown();
-  const key = retryKeyOf(ctx.requestId, READER_PURPOSE);
+  const key = readKeyOf(ctx.requestId, kind);
   const existing = ask(() => ports.ledger.findByRetryKey({ owner: ctx.requestId, retryKey: key }));
   if (stopped(existing)) return existing;
   if (existing === null) {
