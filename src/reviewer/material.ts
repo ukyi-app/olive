@@ -7,7 +7,7 @@ import type { ArchiveFile } from "../author/archive.ts";
 import { applyBundle, type BundleEntry, type BundleRejection, readBundle } from "../author/bundle.ts";
 import { gitBlobSha } from "../author/git-object.ts";
 import { diffLines, type Hunk, linesOf } from "./diff.ts";
-import { INSTRUCTIONS, MATERIAL_END, MATERIAL_MAX_BYTES, MATERIAL_START, REQUEST_MAX_CHARS } from "./instructions.ts";
+import { INSTRUCTIONS, MATERIAL_END, MATERIAL_MAX_BYTES, MATERIAL_START, REQUEST_MAX_CHARS, verifiedNote } from "./instructions.ts";
 
 const RULES_FILE = "AGENTS.md";
 // 바뀐 줄 하나가 자료에서 차지하는 가장 적은 바이트("+1|"와 줄바꿈).
@@ -19,8 +19,10 @@ export interface MaterialInput {
   readonly base_commit: string;
   readonly base_tree: string;
   readonly bundle_digest: string;
-  // 부탁한 말의 요약. 고치지 않고 싣는다.
+  // 부탁한 말의 요약. 꼴만 보고 싣지 않는다: 리뷰어가 부탁한 쪽이나 작성 모델의 생각을 따라가지 않게 한다. 묶음의 제목과 본문도 그래서 싣지 않는다.
   readonly request: string;
+  // 이 묶음에서 통과한 검증 명령의 이름(src/author/commands.ts의 commandText). 검증을 지나지 않은 묶음은 넘기지 않는다.
+  readonly verified: string;
   // 기준 원본의 파일 전부. 작성 모델이 닿지 못한 자리에서 온 것이어야 한다.
   readonly files: readonly ArchiveFile[];
   readonly bundle: Uint8Array;
@@ -88,7 +90,7 @@ const stateText = (state: State): string => (state === "shown" ? state : `omitte
 
 export function makeMaterial(input: MaterialInput, protect: readonly string[]): { readonly ok: true; readonly material: Material } | { readonly ok: false; readonly reason: MaterialRejection } {
   const refuse = (reason: MaterialRejection) => ({ ok: false, reason }) as const;
-  const { repository, base_commit, request, files } = input;
+  const { repository, base_commit, request, verified, files } = input;
   if (!request.isWellFormed() || request.trim() === "" || request.length > REQUEST_MAX_CHARS) return refuse("request_invalid");
   const bundle_digest = sha256(input.bundle);
   if (bundle_digest !== input.bundle_digest) return refuse("bundle_digest_mismatch");
@@ -102,10 +104,8 @@ export function makeMaterial(input: MaterialInput, protect: readonly string[]): 
 
   const base = new Map(files.map((file) => [file.path, file]));
   const items = [...ruleItems(files, head.entries), ...head.entries.map((entry) => changeItem(entry, base.get(entry.path), contents.get(entry.path)))];
-  const packed = pack((omitted) => [
-    `${INSTRUCTIONS}\n${MATERIAL_START}\nbundle_digest: ${bundle_digest}\nrepository: ${repository}\nbase_commit: ${base_commit}\nresult_tree: ${head.result_tree}\nomitted: ${omitted}\n`,
-    `=== 부탁 ===\n${quoted(request)}=== PR 제목 ===\n${lineOf("", `${head.title}\n`)}=== PR 본문 ===\n${quoted(head.body)}=== 목록 ===\n`,
-  ].join(""), items);
+  const packed = pack((omitted) =>
+    `${INSTRUCTIONS}\n${verifiedNote(verified)}\n${MATERIAL_START}\nbundle_digest: ${bundle_digest}\nrepository: ${repository}\nbase_commit: ${base_commit}\nresult_tree: ${head.result_tree}\nomitted: ${omitted}\n=== 목록 ===\n`, items);
   if (packed === null) return refuse("material_too_large");
   const { bytes, changed } = packed;
   const omitted = packed.omitted.map(({ path, reason }) => ({ path, reason }));

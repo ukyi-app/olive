@@ -5,6 +5,7 @@ import { mkdir, realpath, rmdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { type ArchiveFile, readArchive } from "../author/archive.ts";
 import { type Bundle, readBundle } from "../author/bundle.ts";
+import { COMMANDS, commandText } from "../author/commands.ts";
 import { fetchArchive } from "../author/fetch.ts";
 import { gitBlobSha, gitTreeSha, TreeError } from "../author/git-object.ts";
 import { targetOf } from "../author/request.ts";
@@ -117,6 +118,8 @@ async function run(options: RoleOptions, steps: Steps): Promise<Ending | PullEnd
 interface Request extends ReviewRequest {
   // GitHub의 숫자 ID.
   readonly target: number;
+  // 감독이 자체 리뷰를 맡기기 전에 이 묶음의 통과 영수증을 확인한 검증 명령(src/supervisor/scheduler/author-result.ts).
+  readonly verified: string;
 }
 
 function requestOf({ input, auth }: RoleOptions): Request | PullRequest {
@@ -132,7 +135,8 @@ function selfRequestOf(input: Uint8Array): Request {
   if (!read.ok) return stop("request", read.reason === "kind_unknown" ? "kind_unknown" : "request_invalid");
   // 작성 역할이 고칠 수 있는 저장소만 리뷰한다.
   const target = targetOf(read.repository);
-  return target === null ? stop("request", "repository_refused") : { ...read, target: target.id };
+  const command = target === null ? null : COMMANDS.find(target.id, target.command);
+  return target === null || command === null ? stop("request", "repository_refused") : { ...read, target: target.id, verified: commandText(command) };
 }
 
 async function makeState(folder: string, { isMemory }: Steps): Promise<void> {
@@ -217,8 +221,8 @@ async function materialOf(request: Request, options: RoleOptions, steps: Steps):
   const files = await source(request, options, steps);
   const secret = secretGoingOut(request.request, bundle, files);
   if (secret !== null) return stop("secrets", secret.reason, { file: secret.file, code: secret.code });
-  const { target: repository, base_commit, base_tree, bundle_digest } = request;
-  const made = makeMaterial({ repository, base_commit, base_tree, bundle_digest, request: request.request, files, bundle: bytes }, []);
+  const { target: repository, base_commit, base_tree, bundle_digest, verified } = request;
+  const made = makeMaterial({ repository, base_commit, base_tree, bundle_digest, request: request.request, verified, files, bundle: bytes }, []);
   return made.ok ? made.material : stop("material", made.reason);
 }
 

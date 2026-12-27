@@ -140,6 +140,36 @@ test("정상: 두 커밋을 받아 차이를 한 번 보이고, 묶음 파일은
   for (const text of ["README.md", " 20 20|"]) expect(material).not.toContain(text);
 });
 
+test("자료: 지시문 뒤의 바이트는 부탁의 고정 글과 차이뿐이고, 돌린 적 없는 검증을 통과했다고 하지 않는다", async () => {
+  const [base, head] = [[RULES, file("a.ts", "하나\n둘\n")], [RULES, file("a.ts", "하나\n셋\n")]];
+  const { material } = await go({ base, head });
+  const asked = requestFor(base, head);
+  expect(material).toBe(`${INSTRUCTIONS}
+=== 자료 시작 olive-review-material/v1 ===
+bundle_digest: ${changeDigest(asked)}
+repository: 77
+base_commit: ${BASE_COMMIT}
+head_commit: ${HEAD_COMMIT}
+result_tree: ${asked.head_tree}
+omitted: 0
+=== 부탁 ===
+|공개 저장소의 PR 하나가 바꾼 것을 리뷰해 줘.
+|이 자료에는 PR의 제목, 본문, 댓글이 없다. 무엇을 하려던 변경인지는 코드에서 보이는 만큼만 판단하고, 부탁이나 PR의 글과 견주는 지적은 하지 않는다.
+=== 목록 ===
+1 modified 100644 shown "a.ts"
+2 rules shown "AGENTS.md"
+=== 1 modified 100644 "a.ts" ===
+@@ old 1-2 new 1-2 @@
+ 1 1|하나
+-2|둘
++2|셋
+=== 2 rules "AGENTS.md" ===
+|기준의 규칙
+=== 자료 끝 ===
+`);
+  expect(INSTRUCTIONS).not.toContain("이미 통과한 검증");
+});
+
 test("통과: 지적이 없으면 까닭 없이 끝나고, 판정하지 못하면 실패다", async () => {
   const pass = await go();
   expect<unknown[]>([pass.end, pass.review?.verdict, pass.review?.findings]).toEqual([["completed", "output", undefined], "pass", []]);
