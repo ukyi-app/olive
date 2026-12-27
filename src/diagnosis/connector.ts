@@ -18,6 +18,8 @@ export const MATERIAL_CLOSE = "</관측_자료>";
 
 // 답 하나에 남은 자리가 이보다 작으면 묻지 않는다. 실패 하나를 알리고 다음 판단을 할 만큼이다.
 const MIN_ANSWER_BYTES = 1024;
+// 답 하나를 준 뒤 메모가 끝날 때까지 모델이 문맥을 다시 읽는 횟수.
+const READS_AHEAD = 3;
 
 export type Fetched = { readonly ok: true; readonly status: number; readonly text: string; readonly bytes: number } | { readonly ok: false; readonly code: LocalFailure; readonly bytes: number };
 
@@ -77,11 +79,12 @@ export function createConnector(deps: ConnectorDeps) {
     }
   }
 
-  // 앞으로 모델이 적어도 두 번(이 답을 읽는 응답, 메모를 쓰는 응답) 문맥 전체를 다시 읽는다. 그 뒤에도 메모의 몫이 남을 만큼만 준다.
-  // 원인을 넘기는 도구는 이 답을 읽는 응답이 부르므로 이 셈에 든다. 조회를 닫은 뒤에 부르면 세 번째 읽기가 되어, 닫는 답이 부르지 말라고 한다.
+  // 앞으로 모델이 문맥 전체를 세 번까지 다시 읽는다: 이 답을 읽고 다음 조회를 거절당하는 응답, 말려도 원인을 넘기는 도구를 부르는 응답, 메모를 쓰는 응답.
+  // 그 뒤에도 메모의 몫이 남을 만큼만 준다. 두 번만 세면 닫힌 뒤에 그 도구를 부른 모델이 상한을 넘어 메모를 잃는다.
+  // 그 응답들의 출력도 다음 읽기의 입력으로 쌓이므로 응답 하나의 출력 상한만큼 더 빼 둔다.
   const room = (state: SharedState): number => {
     const { limits } = state;
-    const spare = (limits.tokens - limits.memoOutputTokens - state.used) / 2 - state.context - delivered;
+    const spare = (limits.tokens - limits.memoOutputTokens - limits.responseOutputTokens - state.used) / READS_AHEAD - state.context - delivered;
     // tokensOfBytes를 거꾸로 푼 값.
     return Math.min(limits.answerBytes, Math.floor(spare * 2));
   };

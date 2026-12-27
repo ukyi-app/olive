@@ -4,6 +4,8 @@ import { createConnector, type Fetched } from "../../src/diagnosis/connector.ts"
 import type { GradeClaim } from "../../src/diagnosis/grade.ts";
 import { CAUSE_CALLS_MAX, LIMITS } from "../../src/diagnosis/limits.ts";
 import { buildResult } from "../../src/diagnosis/memo.ts";
+import { ModelStream } from "../../src/diagnosis/model-stream.ts";
+import { MODEL_TOOLS } from "../../src/diagnosis/relay-routes.ts";
 import type { QueryRecord, SharedState } from "../../src/diagnosis/shared.ts";
 
 const body = (items: number, note = 900) => JSON.stringify({ ok: true, complete: true, truncated: null, continue: null, object: { kind: "PodList", items: Array.from({ length: items }, (_, at) => ({ name: `web-${at}`, note: "x".repeat(note) })) } });
@@ -32,7 +34,7 @@ function setup(over: Partial<SharedState> = {}, answer: () => string = () => bod
   });
   const call = (id: number, callId: unknown = `t${id}`, name = "kube_get", args: object = { path: "/api/v1/pods" }) =>
     connector.handle(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args, _meta: { "claudecode/toolUseId": callId } } }));
-  return { connector, call, records, kept, asked, lines, text: (id: number) => lines.find((line) => line.id === id).result.content[0].text as string };
+  return { connector, call, state, records, kept, asked, lines, text: (id: number) => lines.find((line) => line.id === id).result.content[0].text as string };
 }
 
 test("프로그램이 세지 못한 부름과 ID가 없는 부름은 중계에 묻지 않는다", async () => {
@@ -121,8 +123,8 @@ test("원인을 넘기는 도구: 조회를 더 할 자리가 있을 때만 고�
     await s.call(1, callId, "note_causes", {});
     return s.text(1).endsWith(again);
   };
-  // 남은 몫: (200,000 - 3,000 - 157,000) / 2 - 20,000 = 0토큰.
-  expect([await told({}), await told({ used: 157_000, context: 20_000 }), await told({ closed: "output" }), await told({ closesAt: 0 }), await told({}, "모르는 부름")]).toEqual([true, false, false, false, false]);
+  // 남은 몫: (200,000 - 3,000 - 4,000 - 133,000) / 3 - 20,000 = 0토큰.
+  expect([await told({}), await told({ used: 133_000, context: 20_000 }), await told({ closed: "output" }), await told({ closesAt: 0 }), await told({}, "모르는 부름")]).toEqual([true, false, false, false, false]);
 
   const s = setup();
   for (let at = 1; at <= CAUSE_CALLS_MAX; at += 1) await s.call(at, `t${at}`, "note_causes", {});
@@ -205,15 +207,50 @@ test("기록의 창은 모델이 물은 창이 아니라 중계가 실제로 조
   expect(s.records[0]).toMatchObject({ outcome: "partial", newest: true, window: { start: window.start, end: window.end } });
 });
 
-test("토큰: 답을 두 번 더 읽고 메모를 쓸 몫이 남는 크기까지만 준다", async () => {
-  // 남은 몫 (200,000 - 3,000 - 137,000) / 2 - 20,000 = 10,000토큰 = 20,000바이트.
-  const s = setup({ used: 137_000, context: 20_000 }, () => body(400, 100));
+test("토큰: 답을 세 번 더 읽고 메모를 쓸 몫이 남는 크기까지만 준다", async () => {
+  // 남은 몫 (200,000 - 3,000 - 4,000 - 103,000) / 3 - 20,000 = 10,000토큰 = 20,000바이트.
+  const s = setup({ used: 103_000, context: 20_000 }, () => body(400, 100));
   await s.call(1);
   const bytes = Buffer.byteLength(s.text(1));
   expect([bytes > 15_000, bytes <= 20_000, s.records[0]!.outcome]).toEqual([true, true, "partial"]);
   // 같은 응답이 나란히 부른 다음 조회에는 앞 답의 몫이 이미 빠져 있다.
   await s.call(2);
   expect([s.asked.length, s.records[1]!.code]).toEqual([1, "tokens"]);
+});
+
+test("토큰: 답이 문맥에 쌓이는 실행에서 닫힌 뒤에 원인을 넘기고 메모를 써도 상한 안이다", async () => {
+  // 답의 크기와 처음 문맥을 바꿔 가며, 닫히는 자리가 상한에 바짝 붙는 실행까지 본다.
+  const runs = [1, 6, 20, 60].flatMap((items) => Array.from({ length: 12 }, (_, at) => [items, 6_000 + at * 500] as const));
+  for (const [items, start] of runs) {
+    const stream = new ModelStream(LIMITS);
+    stream.push({ type: "system", subtype: "init", tools: MODEL_TOOLS });
+    // 연결기는 스트림이 센 값을 그때마다 읽는다.
+    const live = { get message() { return stream.message; }, get used() { return stream.used; }, get context() { return stream.context; }, get closed() { return stream.close; } };
+    const s = setup({}, () => body(items));
+    Object.defineProperties(s.state, Object.getOwnPropertyDescriptors(live));
+    // 지시문과 질문. 뒤로는 모델의 출력과 도구의 답이 모두 다음 입력이 된다.
+    let context = start;
+    const respond = (output: number) => {
+      stream.push({ type: "stream_event", event: { type: "message_start", message: { id: `m${stream.message}`, usage: { input_tokens: context } } } });
+      return () => {
+        stream.push({ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: output } } });
+        context += output;
+      };
+    };
+    let id = 0;
+    const tool = async (output: number, name?: string, args?: object) => {
+      const end = respond(output);
+      await s.call((id += 1), `t${id}`, name, args);
+      end();
+      context += Math.ceil(Buffer.byteLength(s.text(id)) / 2);
+    };
+    do await tool(400);
+    while (!s.text(id).startsWith("조회를 닫았다"));
+    expect([items, start, s.text(id).startsWith("조회를 닫았다(토큰의 상한)")]).toEqual([items, start, true]);
+    await tool(600, "note_causes", CAUSES);
+    respond(1_200)();
+    expect([items, start, s.kept.length, stream.halt, stream.used < LIMITS.tokens]).toEqual([items, start, 1, null, true]);
+  }
 });
 
 test("프로그램이 닫았으면 까닭을 알리고 묻지 않는다. 도구 오류로는 내지 않는다", async () => {

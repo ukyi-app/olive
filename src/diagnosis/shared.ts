@@ -18,7 +18,7 @@ export interface SharedState {
   readonly closed: Stop | null;
   // 조회를 닫는 시각(epoch 밀리초). closed가 비어 있어도 이 시각부터는 묻지 않는다.
   readonly closesAt: number;
-  readonly limits: Pick<Limits, "tokens" | "memoOutputTokens" | "queries" | "relayBytes" | "answerBytes">;
+  readonly limits: Pick<Limits, "tokens" | "memoOutputTokens" | "responseOutputTokens" | "queries" | "relayBytes" | "answerBytes">;
 }
 
 export type Family = "kube" | "logs" | "metrics";

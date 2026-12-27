@@ -262,6 +262,26 @@ test("원인을 넘기는 도구: 상한 바로 앞에서 불러도 메모를 �
   expect([times + 2, (times + 2) * input < 200_000]).toEqual([tokens.answers().length + 1, true]);
 }, 60_000);
 
+test("원인을 넘기는 도구: 조회를 닫은 뒤에 불러도 메모가 온전히 나간다", async () => {
+  const repeats = (input: number): readonly Step[] => [{ ask: [PODS], untilClosed: true, input }, noted(CAUSES, { input, output: 600 }), { say: MEMO, input, output: 1_000 }];
+  // 문맥의 크기에 따라 닫히는 자리와 상한 사이가 다르다. 두 번 읽는 셈이면 17,000에서 넘친다.
+  // 출력은 헛부름 2,000, 원인 600, 메모 1,000을 더해도 12,000 안이다. 시간은 닫힌 뒤의 8초 안이다.
+  const cases: readonly (readonly [string, readonly Step[], Partial<Limits>])[] = [
+    ["토큰 상한", repeats(15_000), {}],
+    ["토큰 상한", repeats(17_000), {}],
+    ["출력 토큰 상한", [{ ask: [PODS], untilClosed: true, output: 2_000 }, noted(CAUSES, { output: 600 }), { say: MEMO, output: 1_000 }], {}],
+    ["시간 상한", [{ ask: [PODS], untilClosed: true, pauseMs: 100 }, noted(CAUSES, { pauseMs: 300 }), { say: MEMO }], { totalMs: 11_500, memoMs: 8_000, finishMs: 2_000 }],
+  ];
+  for (const [name, steps, limits] of cases) {
+    const s = await stage(steps, {}, undefined, false);
+    const result = accepted(await s.run(limits));
+    const lines = texts(result);
+    expect([name, result.summary, lines.filter((text) => /^(관찰|추정|다음):/.test(text)).length, lines.includes(ADDED[1]!)]).toEqual([name, "web-0이 메모리 상한에 닿아 되풀이해 죽는다.", 3, true]);
+    // 멈춘 까닭은 조회를 닫은 상한 하나뿐이고, 메모를 끝내지 못했다는 말이 없다.
+    expect([name, ...lines.filter((text) => text.startsWith("멈춘 까닭:"))]).toEqual([name, expect.stringMatching(new RegExp(`^멈춘 까닭: ${name}\\([^)]*\\)이 가까워 조회를 멈췄다\\.$`))]);
+  }
+}, 60_000);
+
 test("조회 도구 밖의 도구가 하나라도 광고되면 묻기 전에 멈추고 메모로 알린다", async () => {
   const s = await stage([{ ask: [PODS] }, { say: MEMO }], { extraTools: ["Bash"] });
   const result = accepted(await s.run());
