@@ -1,0 +1,75 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/pull-reply-short-commit",
+  "description": "머리 커밋이 줄인 이름(7자)이다. 커밋은 40자 전부다",
+  "base": "accept/pull-reply-pinned",
+  "changed": [
+    "message.body.pull.head.commit"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "body_malformed"
+  },
+  "keys": {
+    "front-door": "qYk5ybSAafnjR2JU4TmbXUW571yOIJLZrgDOwIJXF0Y"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-0000000000f0": {
+        "action": "pull_lookup",
+        "job": null,
+        "body": {
+          "repository": "example-org/example-app",
+          "number": 42
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "9b672d95fb5a5845de3612b79329886d5fe6cc147a5fdade110b1dd3da909826",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "pull_reply",
+      "request_id": "00000000-0000-4000-8000-0000000000f1",
+      "nonce": "000000000000000000000000000000f1"
+    },
+    "signature": "5dzE1JUxcQaQRhl9vwLipPX1Eiq01YRma1os_lhEMafOzxTDAFF1bLSKnvA50qajY8c4pMrV8d1yL2EAcyCbDw",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-0000000000f0",
+      "repository": "example-org/example-app",
+      "number": 42,
+      "pull": {
+        "state": "pinned",
+        "repository_id": 1234567,
+        "draft": false,
+        "base": {
+          "commit": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+          "tree": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+        },
+        "head": {
+          "commit": "3c3c3c3",
+          "tree": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+        }
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"pull_reply\",\"body_digest\":\"9b672d95fb5a5845de3612b79329886d5fe6cc147a5fdade110b1dd3da909826\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000f1\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000f1\",\"sender\":\"front-door\"}"
+}

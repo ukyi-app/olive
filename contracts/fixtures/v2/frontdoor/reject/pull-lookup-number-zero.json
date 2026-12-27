@@ -1,0 +1,52 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/pull-lookup-number-zero",
+  "description": "PR 번호가 0이다. 번호는 1 이상의 정수다",
+  "base": "accept/pull-lookup",
+  "changed": [
+    "message.body.number"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "body_malformed"
+  },
+  "keys": {
+    "supervisor": "NvCiELqISmjvBEr2P0V6W6dljkSNGziBBoqY0uUO9ZE"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "db130e59f98bb1185a3bcf6318e30a27c0876523a44d294904a72ce04b4b4537",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "pull_lookup",
+      "request_id": "00000000-0000-4000-8000-0000000000f0",
+      "nonce": "000000000000000000000000000000f0"
+    },
+    "signature": "stfPS8TF9ymm4RT-0dQYjAKPngGMfufO9fWT4bvX_Oakpb-t71DXVOLYS5JFcJDMIYABwjqH_8nmJFA7Ho6LAA",
+    "body": {
+      "repository": "example-org/example-app",
+      "number": 0
+    }
+  },
+  "signing_input": "{\"action\":\"pull_lookup\",\"body_digest\":\"db130e59f98bb1185a3bcf6318e30a27c0876523a44d294904a72ce04b4b4537\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000f0\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-0000000000f0\",\"sender\":\"supervisor\"}"
+}
