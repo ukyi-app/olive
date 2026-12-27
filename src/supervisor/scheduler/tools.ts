@@ -10,7 +10,7 @@
 // - 포트가 모른다고 답하거나 던지거나 정한 꼴 밖의 값을 내면 unknown이다. 빈 성공으로 바꾸지 않는다.
 import { limits, type Result, type Role, ROLES } from "../../contract/v1/index.ts";
 import { BASE_REPOSITORY, PULL_UNAVAILABLE_REASONS, type PullUnavailableReason } from "../../contract/v2/index.ts";
-import { EXCLUDED_ROLE, LEDGER_RUN_STATES, type LedgerRunState, linkedKeyOf } from "../../ledger/index.ts";
+import { changeBasisOf, changeKeyOf, EXCLUDED_ROLE, LEDGER_RUN_STATES, type LedgerRunState } from "../../ledger/index.ts";
 import { type AuthorRequest, requestText, TARGET_NAMES, type TargetName, TARGETS } from "../../author/request.ts";
 import { type Question, QUESTIONS, requestBytes, TARGET_KINDS, type TargetKind } from "../../reader/request.ts";
 import { READ_TARGET_NAMES, type ReadTargetName } from "../../reader/targets.ts";
@@ -358,6 +358,8 @@ export const READER_ROLE = "isolated_reader" satisfies Role;
 // 되풀이하지 않는다.
 export const READER_PURPOSE = "read";
 export interface ToolReaderPort {
+  // 이 입력에서 작성을 이미 부탁했는가. 단계와 작성이 켜져 있는지를 보지 않는다.
+  changeRequested(owner: string): Answer<boolean>;
   // 이 입력에서 새 읽기를 시작해도 되는가.
   admit(owner: string): Answer<"allowed" | "origin_not_allowed" | "account_not_allowed">;
   // 다른 작업자 실행이 자리를 쓰고 있는가.
@@ -579,18 +581,23 @@ export const readKindOf = ({ owner, retryKey, role }: { readonly owner: string; 
   role === READER_ROLE ? (TARGET_KINDS.find((kind) => retryKey === readKeyOf(owner, kind)) ?? null) : null;
 
 // 그 입력에서 이 역할과 함께 부탁할 수 없는 역할을 이미 부탁했으면 거절이다. 마지막에 막는 것은 장부의 기록이고(StartWrite), 여기서는 기준을 묻거나 글을
-// 저장하기 전에 답한다. 진단을 가리킨 작성은 키가 달라 여기서 찾지 못하고, 뒤에 온 읽기는 장부의 기록에서 같은 이름으로 거절된다. 읽기를 끈 감독도 본다: 끄기 전에 적힌 읽기의 결과가 본체의 문맥에 있을 수 있다.
+// 저장하기 전에 답한다. 읽기를 끈 감독도 앞선 읽기를 본다: 끄기 전에 적힌 읽기의 결과가 본체의 문맥에 있을 수 있다. 작성을 끈 감독도 앞선 작성을 보므로 그 조회는 읽기 포트에 있다.
 const EXCLUDED_AS = { [AUTHOR_ROLE]: "reading_requested", [READER_ROLE]: "change_requested" } as const satisfies { readonly [R in keyof typeof EXCLUDED_ROLE]?: ToolRefusal };
-const excludedKeys = (role: keyof typeof EXCLUDED_AS, requestId: string): readonly string[] => (role === AUTHOR_ROLE ? TARGET_KINDS.map((kind) => readKeyOf(requestId, kind)) : [retryKeyOf(requestId, AUTHOR_PURPOSE)]);
-function excludedBy(role: keyof typeof EXCLUDED_AS, ctx: ToolCallContext, ports: ToolPorts): Refuse | Unknown | null {
-  for (const retryKey of excludedKeys(role, ctx.requestId)) {
-    const other = ask(() => ports.ledger.findByRetryKey({ owner: ctx.requestId, retryKey }));
+function excludedByReading(ctx: ToolCallContext, ports: ToolPorts): Refuse | Unknown | null {
+  for (const kind of TARGET_KINDS) {
+    const other = ask(() => ports.ledger.findByRetryKey({ owner: ctx.requestId, retryKey: readKeyOf(ctx.requestId, kind) }));
     if (stopped(other)) return other;
     if (other === null) continue;
     if (!validRecord(other) || other.owner !== ctx.requestId) return new Unknown();
-    if (other.content.role === EXCLUDED_ROLE[role]) return new Refuse(EXCLUDED_AS[role]);
+    if (other.content.role === EXCLUDED_ROLE[AUTHOR_ROLE]) return new Refuse(EXCLUDED_AS[AUTHOR_ROLE]);
   }
   return null;
+}
+function excludedByChange(ctx: ToolCallContext, reader: ToolReaderPort): Refuse | Unknown | null {
+  const requested = ask(() => reader.changeRequested(ctx.requestId));
+  if (stopped(requested)) return requested;
+  if (typeof requested !== "boolean") return new Unknown();
+  return requested ? new Refuse(EXCLUDED_AS[READER_ROLE]) : null;
 }
 
 // 자체 리뷰의 키. 장부에서 리뷰와 그 리뷰가 본 작성 실행을 잇는 것은 이 키 하나다: 부탁 줄의 키는 적은 뒤 바뀌지도 지워지지도 않는다.
@@ -653,7 +660,7 @@ function storeBrief(ports: ToolPorts, query: BriefQuery, now: number, place: Bri
 
 // 저장하고 장부에 고정할 작성 부탁의 키와 글. 이미 맡긴 같은 부탁이면 그때의 키와 글을 그대로 낸다: 기준을 새로 읽으면 그사이 커밋이 늘었을 때 같은
 // 부탁이 retry_conflict가 되고, 진단을 다시 판정하면 그사이 이을 수 없게 됐을 때 같은 부탁이 다른 키가 된다.
-function authorBrief(target: TargetName, request: string, diagnosisRef: string | null, plain: string, ctx: ToolCallContext, ports: ToolPorts, author: ToolAuthorPort): Step<{ readonly key: string; readonly brief: string }> {
+function authorBrief(target: TargetName, request: string, diagnosisRef: string | null | undefined, plain: string, ctx: ToolCallContext, ports: ToolPorts, author: ToolAuthorPort): Step<{ readonly key: string; readonly brief: string }> {
   const { repository, id } = TARGETS[target];
   const requested = ask(() => author.requestedKey(ctx.requestId));
   if (stopped(requested)) return requested;
@@ -672,7 +679,7 @@ function authorBrief(target: TargetName, request: string, diagnosisRef: string |
     const brief = requestText(stored);
     return brief === null ? new Unknown() : { key, brief };
   }
-  const excluded = excludedBy(AUTHOR_ROLE, ctx, ports);
+  const excluded = excludedByReading(ctx, ports);
   if (excluded !== null) return excluded;
   const admitted = ask(() => author.admit(ctx.requestId));
   if (stopped(admitted)) return admitted;
@@ -685,9 +692,10 @@ function authorBrief(target: TargetName, request: string, diagnosisRef: string |
   if (base.repository !== repository || base.repositoryId !== id) return new Refuse("base_unavailable");
   const brief = requestText({ repository, base_commit: base.commit, base_tree: base.tree, request });
   if (brief === null) return new Unknown();
-  const linked = diagnosisRef !== null && ask(() => author.linkable(diagnosisRef, ctx.now));
-  if (stopped(linked)) return linked;
-  return { key: linked === true ? linkedKeyOf(plain, diagnosisRef as string) : plain, brief };
+  if (typeof diagnosisRef !== "string") return { key: changeKeyOf(plain, { kind: diagnosisRef === undefined ? "unstated" : "unlinked" }), brief };
+  const linkable = ask(() => author.linkable(diagnosisRef, ctx.now));
+  if (stopped(linkable)) return linkable;
+  return { key: changeKeyOf(plain, linkable === true ? { kind: "linked", diagnosisRef } : { kind: "unlinked" }), brief };
 }
 
 // 저장하고 장부에 고정할 리뷰 부탁의 키와 글. 이미 맡긴 리뷰가 있으면 그 리뷰의 것이라 같은 작업을 돌려주게 된다. 시작하지 않은 것이 확실한 리뷰(not_started)만
@@ -781,11 +789,12 @@ function startWorker(args: StartWorkerArgs, ctx: ToolCallContext, ports: ToolPor
 
   const plain = retryKeyOf(ctx.requestId, args.task.purpose);
   const { target, diagnosisRef } = args;
-  const asked = target === undefined || ports.author === undefined ? { key: plain, brief: args.task.brief } : authorBrief(target, args.task.brief, diagnosisRef ?? null, plain, ctx, ports, ports.author);
+  const asked = target === undefined || ports.author === undefined ? { key: plain, brief: args.task.brief } : authorBrief(target, args.task.brief, diagnosisRef, plain, ctx, ports, ports.author);
   if (stopped(asked)) return asked;
   const answer = recordWork({ role: args.role, purpose: args.task.purpose, ...asked }, ctx, ports);
   if (diagnosisRef === undefined || stopped(answer) || answer.outcome !== "ok" || answer.tool !== "start_worker") return answer;
-  return { ...answer, diagnosis_link: diagnosisRef !== null && asked.key === linkedKeyOf(plain, diagnosisRef) ? "linked" : "not_linked" };
+  const basis = changeBasisOf(asked.key);
+  return { ...answer, diagnosis_link: basis.kind === "linked" && basis.diagnosisRef === diagnosisRef ? "linked" : "not_linked" };
 }
 
 function startReview({ ref }: StartReviewArgs, ctx: ToolCallContext, ports: ToolPorts, review: ToolReviewPort): Step<ToolAnswer> {
@@ -807,7 +816,7 @@ function startReading({ target, kind, number, question }: StartReadingArgs, ctx:
   const existing = ask(() => ports.ledger.findByRetryKey({ owner: ctx.requestId, retryKey: key }));
   if (stopped(existing)) return existing;
   if (existing === null) {
-    const excluded = excludedBy(READER_ROLE, ctx, ports);
+    const excluded = excludedByChange(ctx, reader);
     if (excluded !== null) return excluded;
     const admitted = ask(() => reader.admit(ctx.requestId));
     if (stopped(admitted)) return admitted;

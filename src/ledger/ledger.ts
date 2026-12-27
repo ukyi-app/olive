@@ -1531,13 +1531,17 @@ export function assignedRequestRef(dedupeKey: string): string | null {
   return UUID.test(ref) && assignedRunKey(ref) === dedupeKey ? ref : null;
 }
 
-// 작성 부탁의 재시도 키에 그 변경이 보고 고친 진단 부탁의 참조를 붙인 꼴. 둘을 잇는 것은 이 키 하나다: 부탁 줄의 키는 적은 뒤 바뀌지도 지워지지도 않는다.
-// 함정: 꼴을 바꾸면 이미 적힌 작성의 진단을 읽지 못한다.
-export const linkedKeyOf = (dedupeKey: string, diagnosisRef: string) => `${dedupeKey}:${diagnosisRef}`;
-// 위의 반대. 진단을 가리키지 않은 부탁이면 null이다.
-export function linkedDiagnosisOf(dedupeKey: string): string | null {
-  const ref = dedupeKey.slice(dedupeKey.lastIndexOf(":") + 1);
-  return UUID.test(ref) ? ref : null;
+// 작성 부탁이 어느 진단을 보고 고치는지. unstated는 부탁이 진단을 말하지 않은 것, unlinked는 말했지만 이을 수 없어 버린 것이다. 둘을 가르지 않으면 버린 참조
+// 대신 같은 입력의 다른 진단에 PR이 적힌다.
+export type ChangeBasis = { readonly kind: "unstated" | "unlinked" } | { readonly kind: "linked"; readonly diagnosisRef: string };
+// 작성 부탁의 재시도 키(plainKey는 진단을 말하지 않은 부탁의 키). 바탕이 남는 곳은 이 키 하나다: 부탁 줄의 키는 적은 뒤 바뀌지도 지워지지도 않는다.
+// 함정: 꼴을 바꾸면 이미 적힌 작성의 바탕을 읽지 못한다. 다른 곳에서 키를 견주면 꼴 하나를 놓친다: 바탕은 changeBasisOf로 읽고, 작성을 부탁했는지는 changeRequestKey로 묻는다.
+export const changeKeyOf = (plainKey: string, basis: ChangeBasis): string => (basis.kind === "unstated" ? plainKey : `${plainKey}:${basis.kind === "linked" ? basis.diagnosisRef : basis.kind}`);
+// 위의 반대.
+export function changeBasisOf(dedupeKey: string): ChangeBasis {
+  const last = dedupeKey.slice(dedupeKey.lastIndexOf(":") + 1);
+  if (UUID.test(last)) return { kind: "linked", diagnosisRef: last };
+  return { kind: last === "unlinked" ? last : "unstated" };
 }
 
 // 읽은 줄을 값으로 바꾼다. 이은 부탁의 단계는 이은 실행 줄의 지금 상태를 표(TOOL_REQUEST_RUN_PHASES)로 옮긴 값이다.
@@ -3234,10 +3238,13 @@ export class Ledger {
     });
   }
 
-  // 그 소유자가 적은 작성 부탁의 재시도 키. 없으면 null이다. 키에 진단의 참조가 붙을 수 있어 작성의 키는 소유자만으로 지어낼 수 없다.
+  // 그 소유자가 적은 작성 부탁의 재시도 키. 없으면 null이다. 키 끝이 바탕마다 달라(changeKeyOf) 작성의 키는 소유자만으로 지어낼 수 없다.
   changeRequestKey(query: { owner: string }): Read<string | null> {
     const owner = str(exact(query, ["owner"], "changeRequestKey").owner, UUID, "owner");
-    return this.#read(() => this.#changeRequestRow(owner)?.dedupe_key ?? null);
+    return this.#read(() => {
+      const row = this.#changeRequestRow(owner);
+      return row === null ? null : this.#toolRequest(row).dedupeKey;
+    });
   }
 
   #changeRequestRow(owner: string): ToolRequestRow | null {
@@ -3540,7 +3547,7 @@ export class Ledger {
   // 배정 전 대기의 기록. 실행 줄·슬롯·실행기·자격을 만들지 않는다. 새 업무라 같은 트랜잭션에서 정지와 접수 허가를 다시 본다(쓰기 모드 start).
   // 같은 (소유자, 키)의 줄이 있으면 새 줄을 만들지 않고 그 줄을 돌려준다: 내용(역할·목적·원본·digest)이 같으면 existing, 다르면 conflict.
   // 다른 소유자의 같은 키는 보지 않는다. 소유자가 접수한 입력이 아니면 외래 키가 막는다(invariant_violation).
-  // 작성은 키가 달라도 소유자마다 한 줄이다: 가리킨 진단이 키에 들어가므로 키의 유일 제약만으로는 둘이 될 수 있다. 이미 있으면 그 줄과 conflict다.
+  // 작성은 키가 달라도 소유자마다 한 줄이다: 바탕이 된 진단이 키에 들어가므로 키의 유일 제약만으로는 둘이 될 수 있다. 이미 있으면 그 줄과 conflict다.
   // 새 줄은 함께 부탁할 수 없는 역할(EXCLUDED_ROLE)의 줄이 없을 때만 넣는다. 부르는 쪽이 앞서 본 것은 이 트랜잭션까지의 틈을 막지 못한다.
   recordToolRequest(input: ToolRequestInput): { ok: true; outcome: "created" | "existing" | "conflict"; request: ToolRequest } | Refused {
     const v = exact(input, ["ref", "owner", "dedupeKey", "role", "purpose", "sourceRef", "inputDigest", "sessionId", "callId", "now"], "recordToolRequest");
@@ -6670,8 +6677,8 @@ export class Ledger {
 
   // 게시 하나의 PR 번호와 병합을 그 변경의 바탕이 된 진단의 색인 줄에 적는다. PR 번호를 적은 트랜잭션과 병합을 적용한 트랜잭션이 부른다.
   // 부른 까닭이 아니라 장부에 있는 두 사실(PR 번호, 적용된 병합)을 다시 읽어 적으므로, 어느 쪽이 먼저 와도 뒤에 온 쪽이 둘을 맞춘다.
-  // 바탕이 된 진단은 작성 부탁이 가리킨 진단이고(linkedDiagnosisOf), 가리킨 것이 없으면 작성 실행과 같은 입력이 맡긴 진단이다. 어느 쪽이든 그 작성보다
-  // 먼저 배정돼 결과를 낸 것이어야 한다. 하나로 정해지지 않으면 적지 않는다.
+  // 바탕이 된 진단은 작성 부탁이 가리킨 진단이고(changeBasisOf), 말하지 않았으면 작성 실행과 같은 입력이 맡긴 진단이다. 어느 쪽이든 그 작성보다
+  // 먼저 배정돼 결과를 낸 것이어야 한다. 하나로 정해지지 않거나 가리킨 것을 버린 부탁이면 적지 않는다.
   // 함정: 여기서 표의 제약에 걸리면 게시나 병합의 기록까지 되돌려진다. 그래서 끝나지 않은 줄과 다른 PR이 적힌 줄은 조건으로 비켜 간다.
   #fillIncident(recipient: string, publicationJobId: string): void {
     if (!this.#incidents) return;
@@ -6687,7 +6694,9 @@ export class Ledger {
       )
       .get(publicationJobId) as { queue_seq: number; input_request_id: string; dedupe_key: string | null } | null;
     if (author === null) return;
-    const linked = author.dedupe_key === null ? null : linkedDiagnosisOf(author.dedupe_key);
+    const basis: ChangeBasis = author.dedupe_key === null ? { kind: "unstated" } : changeBasisOf(author.dedupe_key);
+    if (basis.kind === "unlinked") return;
+    const linked = basis.kind === "linked" ? basis.diagnosisRef : null;
     const diagnoses = this.#db
       .query(
         `SELECT d.run_id FROM runs r

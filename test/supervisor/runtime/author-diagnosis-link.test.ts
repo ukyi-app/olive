@@ -1,6 +1,7 @@
 // 작성 부탁이 가리킨 진단(start_worker의 diagnosis_ref): 접수에서 확정된 게시와 병합이 그 진단의 장애 색인 줄을 채우는 데까지. 실제 임시 장부, 실제 질문
 // 보관소, 실제 처리기와 잇기 조각으로 돈다. 가짜는 저장소의 기준과 계정 하나, 시계이고, 실행의 진행은 장부의 쓰기로 옮긴다.
 import { expect, test } from "bun:test";
+import { readdirSync } from "node:fs";
 import { readRequest, TARGETS } from "../../../src/author/request.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import { authorPort, withAuthorPolicy } from "../../../src/supervisor/runtime/author-assign.ts";
@@ -9,6 +10,7 @@ import { readerPort } from "../../../src/supervisor/runtime/reader-assign.ts";
 import { briefReader, createToolPorts, type ToolAdapterDeps } from "../../../src/supervisor/runtime/tools-adapter.ts";
 import { createWorkerWiring } from "../../../src/supervisor/runtime/worker-tool-wiring.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
+import type { AttachedWorkers } from "../../../src/supervisor/scheduler/tools.ts";
 import { beginSession, digest, from, id, must, NOW, open, ready, sendOutput, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
 
 const SMOKE = TARGETS["homelab-smoke"];
@@ -19,41 +21,49 @@ const ACCOUNTS = [{ account: "acct-a", method: "subscription" }] as const;
 const originOf = (source: string) => (source === "admin" || source === "alert" ? source : undefined);
 const REQUEST = "README의 인사말을 고친다";
 const change = (over: Record<string, unknown> = {}, brief = REQUEST) => ({ role: "code_author", target: "homelab-smoke", ...over, task: { purpose: "change", brief } });
+const READ = { role: "isolated_reader", target: "homelab-smoke", number: 1, question: "summary" };
 const DIAGNOSE = { role: "diagnosis", task: { purpose: "diagnose", brief: "왜 다시 떴나" } };
 type Role = "diagnosis" | "code_author";
 type End = "completed" | "failed";
 
 function world() {
   const ledger = ready(open(tempPath()));
-  const made = createFileResultBackend({ dir: tempDir(), maxRecordBytes: 20_480 });
+  const dir = tempDir();
+  const made = createFileResultBackend({ dir, maxRecordBytes: 20_480 });
   if (made.status !== "ok") throw new Error("보관소");
   const { backend } = made;
   const read = briefReader(ledger, backend);
   let session = beginSession(ledger);
-  const state = { now: NOW };
+  const state = { now: NOW, readers: "matched" as AttachedWorkers };
   const policy = { originOf, accounts: ACCOUNTS };
-  const wiring = createWorkerWiring({
+  const wire = (writes: boolean) => createWorkerWiring({
     ledger,
     ports: {
       ...createToolPorts({
         ledger,
         results: backend,
-        policy: withAuthorPolicy(diagnosisToolPolicy),
+        policy: writes ? withAuthorPolicy(diagnosisToolPolicy) : diagnosisToolPolicy,
         config: { purposeBriefMaxChars: 200 },
         random: { bytes: (length) => crypto.getRandomValues(new Uint8Array(length)) },
         cancel: { observe: () => {} } as unknown as ToolAdapterDeps["cancel"],
       }),
       reader: readerPort(ledger, policy as never),
+      workers: { attached: (role) => ({ known: true, value: role === "isolated_reader" ? state.readers : "matched" }) },
     },
     now: () => state.now,
     monoNow: () => 0,
     setTimer: () => () => {},
     programLimitMs: 300_000,
-    author: {
-      port: authorPort(ledger, read, originOf, ACCOUNTS),
-      readBase: async () => ({ kind: "pinned", repository: SMOKE.repository, repositoryId: SMOKE.id, commit: "c".repeat(40), tree: "d".repeat(40) }),
-    },
+    ...(writes
+      ? {
+          author: {
+            port: authorPort(ledger, read, originOf, ACCOUNTS),
+            readBase: async () => ({ kind: "pinned", repository: SMOKE.repository, repositoryId: SMOKE.id, commit: "c".repeat(40), tree: "d".repeat(40) }) as const,
+          },
+        }
+      : {}),
   });
+  let wiring = wire(true);
   // 입력 하나를 접수하고 지금 처리 중인 것으로 만든다. 현관의 계약에 없는 출처는 접수 함수로 적는다.
   const input = (source: string = "admin", expiresAt = NOW + HOUR) => {
     const [owner, ref] = [id(), `inbox/${id()}`];
@@ -91,6 +101,9 @@ function world() {
       const brief = read({ ref: sourceRef, owner, digest: inputDigest, now: state.now });
       return brief.status === "ok" ? readRequest(brief.bytes) : brief.status;
     },
+    files: () => readdirSync(dir),
+    // 같은 장부와 보관소로, 작성을 끄고 읽기만 켠 감독이 뜬다.
+    withoutAuthor: () => void (wiring = wire(false)),
     rotate: () => void (session = beginSession(ledger, { previous: session })),
   };
 }
@@ -242,10 +255,40 @@ for (const [name, make] of Object.entries(UNFIT)) {
     // 아직 도는 진단은 자리를 쥐고 있어 기다린다는 칸이 더 붙는다.
     const { waiting: _, ...answer } = asked as typeof asked & { waiting?: string };
     expect(answer).toEqual(accepted("not_linked"));
-    expect(w.request(owner, asked.ref).dedupeKey).toBe(`start_worker:${owner}:change`);
+    expect(w.request(owner, asked.ref).dedupeKey).toBe(`start_worker:${owner}:change:unlinked`);
     if (runId !== undefined) expect(indexed(w, runId)).toEqual([null, null]);
   });
 }
+
+test("참조를 버린 부탁의 PR은 같은 말의 다른 진단에도 적지 않는다", async () => {
+  const w = world();
+  const basis = await w.diagnose();
+  const { owner } = w.input();
+  const same = (await w.start(owner, DIAGNOSE)).ref;
+  const runs = [finish(w, basis.ref, "diagnosis"), finish(w, same, "diagnosis")];
+  must(w.ledger.cancelInput(basis.owner, NOW));
+  const asked = await w.start(owner, change({ diagnosis_ref: basis.ref }));
+  expect(asked).toEqual(accepted("not_linked"));
+  shipped(w, finish(w, asked.ref, "code_author"));
+  expect(runs.map((runId) => indexed(w, runId))).toEqual([[null, null], [null, null]]);
+  expect(w.ledger.health()).toEqual({ writable: true });
+});
+
+test("같은 부탁을 다시 보내면 그사이 진단이 이을 수 있게 되거나 없게 돼도 처음의 연결로 답한다", async () => {
+  const w = world();
+  const [late, gone] = [await w.diagnose(), await w.diagnose()];
+  finish(w, gone.ref, "diagnosis");
+  const linking = w.input().owner;
+  const linked = await w.start(linking, change({ diagnosis_ref: gone.ref }));
+  expect(linked).toEqual(accepted("linked"));
+  must(w.ledger.cancelInput(gone.owner, NOW));
+  expect(await w.start(linking, change({ diagnosis_ref: gone.ref }))).toEqual(linked);
+  const { owner } = w.input();
+  const dropped = await w.start(owner, change({ diagnosis_ref: late.ref }));
+  expect(dropped).toEqual(accepted("not_linked"));
+  finish(w, late.ref, "diagnosis");
+  expect(await w.start(owner, change({ diagnosis_ref: late.ref }))).toEqual(dropped);
+});
 
 test("맡긴 뒤 진단의 말을 잊으면 색인에 적지 않고, 게시와 병합의 기록은 그대로 된다", async () => {
   const w = world();
@@ -278,14 +321,28 @@ test("입력 하나에 작성은 여전히 하나다: 참조를 넣거나 빼거
   expect([second.outcome, second.request.ref]).toEqual(["conflict", first.ref]);
 });
 
-test("진단을 가리킨 작성도 격리 읽기와 한 입력에 함께 맡길 수 없다", async () => {
-  const w = world();
-  const basis = await w.diagnose();
-  finish(w, basis.ref, "diagnosis");
-  const { owner } = w.input();
-  await w.start(owner, change({ diagnosis_ref: basis.ref }));
-  expect(await w.start(owner, { role: "isolated_reader", target: "homelab-smoke", number: 1, question: "summary" })).toEqual({ outcome: "refused", tool: "start_worker", reason: "change_requested", field: null } as never);
-});
+for (const name of ["뺀", "이은", "버린"]) {
+  test(`진단을 ${name} 작성 뒤의 격리 읽기는 붙어 있는 읽기 작업자와 상관없이 change_requested이고 글을 저장하지 않는다. 작성을 끈 감독도 같다`, async () => {
+    const w = world();
+    const basis = await w.diagnose();
+    finish(w, basis.ref, "diagnosis");
+    const { owner } = w.input();
+    await w.start(owner, change(name === "뺀" ? {} : { diagnosis_ref: name === "이은" ? basis.ref : id() }));
+    const files = w.files();
+    const refused = async () => {
+      for (const readers of ["matched", "policy_mismatch"] as const) {
+        w.state.readers = readers;
+        for (const more of [{}, { kind: "issue" }]) expect<unknown>([readers, await w.start(owner, { ...READ, ...more })]).toEqual([readers, { outcome: "refused", tool: "start_worker", reason: "change_requested", field: null }]);
+      }
+      expect(w.files()).toEqual(files);
+    };
+    await refused();
+    w.withoutAuthor();
+    await refused();
+    w.state.readers = "matched";
+    expect(await w.start(w.input().owner, READ)).toEqual(accepted());
+  });
+}
 
 test("다른 역할의 부탁에는 그 칸이 없다", async () => {
   const w = world();
