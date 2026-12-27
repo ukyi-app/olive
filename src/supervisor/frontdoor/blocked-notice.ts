@@ -6,7 +6,8 @@
 // 1. 안내(notice): 세션 박자가 고르기의 답(기다리는 까닭)을 받은 자리에서 부른다. 출처가 admin인 대기 입력마다 답 글 내부 연산(reply-candidates.ts)을 부른다.
 //    경보가 올린 입력은 글 없이 대기에 둔다: 다시 보낼 사람이 없다.
 // 2. 이어 묻기(beat): 박자마다 부른다. 등록했지만 현관의 확정을 보지 못한 안내를 같은 job_id로 묻고, 현관이 모를 때만 같은 바이트를 다시 싣는다. 만료가
-//    가까운 것부터 보고, 새 안내는 이어 물을 것을 뺀 자리만 쓴다: 밀리면 이미 닫힌 말의 글이 만료된다.
+//    가까운 것부터 본다.
+// 둘은 자리(NOTICE_MAX)를 따로 쓰고 서로의 수를 보지 않는다. 나눠 쓰면 어느 쪽을 먼저 주든 다른 쪽이 밀려 만료된다: 새 말은 대기에서, 등록한 말은 글 없이.
 //
 // 말 하나에 글 하나다. 호출 키가 그 입력의 job_id라 장부가 둘째 등록을 받지 않고, 등록된 입력은 대기열에서 빠진다(ledger.ts의 #pendingInputs). 기록과 닫힘이 한
 // 트랜잭션이라, 등록된 말은 감독이 다시 떠도 계정이 풀려도 세션에 가지 않는다.
@@ -15,8 +16,8 @@
 // 함정: 이어 묻기는 등록의 바이트로만 한다. 까닭과 시각은 박자마다 달라진다.
 // 함정: 장부는 고장을 표시하지 않는 읽기로만 읽는다. 다른 읽기는 한 번 실패하면 감독을 끝낸다. 등록 쓰기와 만료 확정은 답 글 내부 연산의 것 그대로이고,
 // 정지 기록은 감독의 모든 효과가 보는 접수 문이 읽는다.
-// 함정: 열린 안내는 공유 시계의 하한으로 찾는다. 시계를 읽으면 낼 안내가 없는 감독의 박자까지 하한을 올린다. 하한은 벽시계보다 늦을 수 있어 만료된 안내가
-// 섞이지만, 이어 묻기가 내기 전에 만료를 다시 본다.
+// 함정: 열린 안내는 먼저 공유 시계의 하한으로 찾는다. 시계를 읽으면 낼 안내가 없는 감독의 박자까지 하한을 올린다. 하한은 벽시계보다 늦을 수 있어, 이어 물을
+// 것이 있을 때만 시계를 읽고 다시 거른다: 만료된 안내가 자리를 쓰면 아직 열린 안내가 다음 박자로 밀려 만료된다.
 import type { Ledger } from "../../ledger/index.ts";
 import type { AccountHold } from "../accounts/fixed.ts";
 import { DAILY_ROTATION } from "../dispatch/session-loop.ts";
@@ -24,7 +25,7 @@ import { createReplyCandidates, type ReplyDeps, replyFinished, type ReplyOutcome
 
 const FRONT_DOOR = "front-door";
 
-// 한 박자에 새로 부르는 수이자 답을 함께 기다리는 수의 상한. 새 안내와 이어 묻기를 함께 센다.
+// 답을 함께 기다리는 수의 상한. 새 안내와 이어 묻기가 저마다 이만큼이라 현관에 함께 떠 있는 안내는 이 두 배까지다.
 export const NOTICE_MAX = 4;
 // 끝나지 않은 안내를 다시 볼 때까지의 박자 수는 1, 2, 4, …로 늘고 여기서 멈춘다. 박자 1초에서 약 1분이다. 메모리에만 있어 다시 뜬 감독은 바로 묻는다.
 export const NOTICE_BACKOFF_MAX_BEATS = 64;
@@ -72,7 +73,7 @@ export interface BlockedNoticeNote {
 export interface BlockedNotice {
   // 기다리는 관리자의 말에 안내를 낸다. 등록까지 마치고 돌아오며, 현관의 답은 기다리지 않는다.
   notice(hold: AccountHold): void;
-  // 박자의 끝에 한 번 부른다. 이어 물을 안내를 부르고 다음 박자의 몫을 연다.
+  // 박자의 끝에 한 번 부른다. 이어 물을 안내를 부른다.
   beat(): void;
   // 새로 부르지 않게 하고 도는 일이 끝나기를 기다린다.
   stop(): Promise<void>;
@@ -83,32 +84,41 @@ export function createBlockedNotice(deps: BlockedNoticeDeps): BlockedNotice {
   let stopped = false;
   // 지금 박자의 번호. beat가 끝날 때 오른다.
   let round = 1;
-  // 이 박자에 부른 수.
-  let called = 0;
-  // 입력마다 답을 기다리는 일.
-  const flying = new Map<string, Promise<void>>();
+  // 갈래마다, 입력마다 답을 기다리는 일.
+  const flying = { notice: new Map<string, Promise<void>>(), resume: new Map<string, Promise<void>>() };
   // 이 프로세스에서 더 볼 필요가 없는 입력. 확정 여부는 장부에 없어 다시 뜬 감독은 한 번씩 다시 묻는다.
   const settled = new Set<string>();
   const waits = new Map<string, { readonly delay: number; readonly due: number }>();
 
-  const ready = (inputJobId: string) => !settled.has(inputJobId) && !flying.has(inputJobId) && (waits.get(inputJobId)?.due ?? 0) <= round;
-  // 이 박자에 이어 물을 안내. 만료가 가까운 차례다. 알 수 없으면 null이다.
-  function resumable(): string[] | null {
-    const at = deps.floor();
-    if (at === 0) return null;
+  const ready = (inputJobId: string) => !settled.has(inputJobId) && !flying.notice.has(inputJobId) && !flying.resume.has(inputJobId) && (waits.get(inputJobId)?.due ?? 0) <= round;
+  // at에 열려 있고 이 박자가 차례인 안내. 만료가 가까운 차례다. 읽지 못하면 없는 것으로 보고 다음 박자에 다시 본다.
+  function dueAt(at: number): string[] {
     const open = deps.ledger.peekOpenNotices({ sender: FRONT_DOOR, at });
-    return open.known ? open.value.filter(ready) : null;
+    return open.known ? open.value.filter(ready) : [];
+  }
+  // 이 박자에 이어 물을 안내. 내지 못할 때거나 시각을 모르면 없다.
+  function resumable(): string[] {
+    const floor = deps.floor();
+    // 이어 물을 것이 없는 감독은 접수 문도 보지 않는다: 문의 읽기가 실패하면 감독이 끝나는데, 안내를 낸 적 없는 감독에 그 읽기를 더할 까닭이 없다.
+    if (floor === 0 || dueAt(floor).length === 0 || !replyReady(deps)) return [];
+    let at: number;
+    try {
+      at = deps.now();
+    } catch {
+      return [];
+    }
+    return Number.isSafeInteger(at) && at > 0 ? dueAt(at) : [];
   }
 
-  function call(step: BlockedNoticeNote["step"], inputs: readonly string[], room: number, ask: (inputJobId: string) => Promise<ReplyOutcome>): void {
+  function call(step: BlockedNoticeNote["step"], inputs: readonly string[], ask: (inputJobId: string) => Promise<ReplyOutcome>): void {
+    const mine = flying[step];
     for (const inputJobId of inputs) {
-      if (Math.max(called, flying.size) >= room) return;
+      if (mine.size >= NOTICE_MAX) return;
       if (!ready(inputJobId)) continue;
-      called += 1;
       const done = ask(inputJobId)
         .catch((): ReplyOutcome => ({ kind: "unknown", stage: "ledger" }))
         .then((outcome) => {
-          flying.delete(inputJobId);
+          mine.delete(inputJobId);
           if (replyFinished(outcome)) {
             settled.add(inputJobId);
             waits.delete(inputJobId);
@@ -123,7 +133,7 @@ export function createBlockedNotice(deps: BlockedNoticeDeps): BlockedNotice {
             // 기록 실패는 일에 영향을 주지 않는다.
           }
         });
-      flying.set(inputJobId, done);
+      mine.set(inputJobId, done);
     }
   }
 
@@ -134,20 +144,15 @@ export function createBlockedNotice(deps: BlockedNoticeDeps): BlockedNotice {
       if (text === null) return;
       const waiting = deps.ledger.peekNoticeInputs({ sender: FRONT_DOOR });
       if (!waiting.known) return;
-      const due = resumable();
-      if (due === null) return;
-      call("notice", waiting.value, Math.max(0, NOTICE_MAX - due.length), (inputJobId) => replies.answer({ inputJobId, callKey: { producer: "tool", key: inputJobId }, text }));
+      call("notice", waiting.value, (inputJobId) => replies.answer({ inputJobId, callKey: { producer: "tool", key: inputJobId }, text }));
     },
     beat() {
-      // 이어 물을 것이 없는 감독은 접수 문도 보지 않는다: 문의 읽기가 실패하면 감독이 끝나는데, 안내를 낸 적 없는 감독에 그 읽기를 더할 까닭이 없다.
-      const due = stopped ? [] : (resumable() ?? []);
-      if (due.length > 0 && replyReady(deps)) call("resume", due, NOTICE_MAX, (inputJobId) => replies.resume({ producer: "tool", key: inputJobId }));
-      called = 0;
+      if (!stopped) call("resume", resumable(), (inputJobId) => replies.resume({ producer: "tool", key: inputJobId }));
       round += 1;
     },
     async stop() {
       stopped = true;
-      await Promise.all(flying.values());
+      await Promise.all([...flying.notice.values(), ...flying.resume.values()]);
     },
   };
 }

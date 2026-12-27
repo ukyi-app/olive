@@ -276,7 +276,7 @@ describe("이어 묻기", () => {
     expect([f.sent.length, f.looked.length]).toEqual([1, settled]);
   });
 
-  test("새 말이 박자마다 네 자리를 다 채워도 이어 물을 안내가 그 수만큼 먼저 받아, 모두 만료 전에 현관에 닿는다", async () => {
+  test("새 말이 박자마다 넷씩 몰려도 새 말과 이어 물을 안내가 같은 박자에 넷씩 나가, 모두 만료 전에 현관에 닿는다", async () => {
     for (const lost of [1, 3, NOTICE_MAX]) {
       const f = front();
       f.state.status = null;
@@ -290,25 +290,90 @@ describe("이어 묻기", () => {
         for (let i = 0; i < NOTICE_MAX; i += 1) later.push(say(s.ledger).jobId);
         const before = f.sent.length;
         await s.beat();
-        expect([lost, f.sent.length - before]).toEqual([lost, NOTICE_MAX]);
+        expect([lost, toWhom(f).slice(before).sort()]).toEqual([lost, [...later.slice(-NOTICE_MAX), ...(second === 1 ? first : [])].sort()]);
       }
-      expect([lost, toWhom(f).filter((to) => first.includes(to)).sort()]).toEqual([lost, [...first, ...first].sort()]);
-      await s.beat(2);
-      expect([lost, toWhom(f).filter((to) => !first.includes(to)), s.pending()]).toEqual([lost, later, []]);
+      expect([lost, s.pending()]).toEqual([lost, []]);
     }
   });
 
-  test("이어 물을 안내를 읽지 못한 박자에는 새 안내를 열지 않고, 읽히면 연다", async () => {
+  test("이어 묻기의 둘이 답을 기다리고 둘이 차례인 박자가 이어져도, 새 말은 온 박자에 등록되고 이어 묻기도 줄지 않는다", async () => {
+    for (const [open, beats] of [[NOTICE_MAX, 1], [3 * NOTICE_MAX, 10]] as const) {
+      const f = front();
+      f.state.status = null;
+      const first = supervisor(f);
+      for (let i = 0; i < open; i += 1) say(first.ledger);
+      await first.beat(open / NOTICE_MAX);
+      expect([open, first.pending()]).toEqual([open, []]);
+      first.ledger.close();
+
+      // 먼저 물은 둘은 답이 오지 않고, 나머지는 바로 확정 전이라는 답을 받는다.
+      const base = front();
+      base.state.status = { state: "pending" };
+      const { link } = base;
+      const g = { ...base, link: { ...link, lookupJob: (job: JobRef) => (base.looked.length < 2 ? (base.looked.push(job.job_id), new Promise<LookupOutcome>(() => {})) : link.lookupJob(job)) } as FrontDoorLink };
+      const again = supervisor(g, first.path, first.dir);
+      await again.beat();
+      expect([open, g.looked.length]).toEqual([open, NOTICE_MAX]);
+      for (let i = 1; i <= beats; i += 1) {
+        const word = say(again.ledger);
+        await again.beat();
+        expect([open, i, toWhom(g).at(-1), again.pending(), g.looked.length]).toEqual([open, i, word.jobId, [], NOTICE_MAX + 2 * i]);
+      }
+    }
+  });
+
+  test("이어 물을 안내를 읽지 못한 박자에도 새 안내는 나가고, 이미 등록한 말에는 하나 더 나가지 않는다", async () => {
     const f = front();
+    f.state.status = null;
     const s = supervisor(f);
-    const word = say(s.ledger);
+    const words = [say(s.ledger).jobId];
+    await s.beat();
     const read = s.ledger.peekOpenNotices.bind(s.ledger);
     s.ledger.peekOpenNotices = () => ({ known: false, reason: "io" });
-    await s.beat(2);
-    expect([f.sent, s.pending()]).toEqual([[], [word.jobId]]);
+    words.push(say(s.ledger).jobId);
+    await s.beat(3);
+    const resumed = () => s.notes.filter((note) => note.step === "resume").length;
+    expect([toWhom(f), resumed(), s.pending()]).toEqual([words, 0, []]);
     s.ledger.peekOpenNotices = read;
     await s.beat();
-    expect(toWhom(f)).toEqual([word.jobId]);
+    expect([toWhom(f), resumed()]).toEqual([words, 2]);
+  });
+
+  test("확정한 안내가 하한과 벽시계 사이에 만료됐어도 자리를 쓰지 않아, 아직 열린 넷이 모두 같은 박자에 닿는다", async () => {
+    const until = (ms: number) => ({ sourceRef: { ref: `source-store/${id()}`, digest: digest(`${ms}`), expiresAt: NOW + ms } });
+    const f = front();
+    const first = supervisor(f);
+    say(first.ledger, until(10_000));
+    await first.beat();
+    first.time.at = NOW + 1_000;
+    f.state.status = null;
+    const open = [10_200, 10_300, 10_400, 10_500].map((ms) => say(first.ledger, until(ms)).jobId);
+    await first.beat();
+    first.ledger.close();
+
+    const g = front();
+    g.state.known = false;
+    const again = supervisor(g, first.path, first.dir);
+    Object.assign(again.time, { at: NOW + 10_001, floor: NOW + 9_999 });
+    await again.beat();
+    expect([toWhom(g), g.looked.length]).toEqual([open, NOTICE_MAX]);
+    expect(again.notes).toEqual(open.map(() => ({ step: "resume", outcome: "answered", reason: "confirmed" })));
+  });
+
+  test("이어 물을 안내가 있어도 시각을 모르는 박자에는 묻지 않고, 알게 되면 묻는다", async () => {
+    const f = front();
+    f.state.status = null;
+    const s = supervisor(f);
+    say(s.ledger);
+    await s.beat();
+    Object.assign(s.time, { at: Number.NaN, floor: NOW });
+    const asked = f.looked.length;
+    s.notices.beat();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect([f.looked.length, s.notes.length, s.ledger.health()]).toEqual([asked, 1, { writable: true }]);
+    s.time.at = NOW;
+    await s.beat();
+    expect([f.looked.length, s.notes.at(-1)?.step]).toEqual([asked + 1, "resume"]);
   });
 
   test("하한이 늦어 이미 만료된 안내가 열린 것으로 보여도 묻지도 싣지도 않는다. 하한이 아직 없으면 그 박자를 건너뛴다", async () => {
@@ -329,7 +394,7 @@ describe("이어 묻기", () => {
       again.notices.beat();
       await new Promise((resolve) => setImmediate(resolve));
     }
-    expect([g.looked, g.sent, again.notes]).toEqual([[], [], [{ step: "resume", outcome: "withheld", reason: "input_closed" }]]);
+    expect([g.looked, g.sent, again.notes]).toEqual([[], [], []]);
   });
 
   test("이어 물을 안내가 넷보다 많으면 만료가 가까운 것부터 묻는다", async () => {
@@ -338,8 +403,7 @@ describe("이어 묻기", () => {
     const first = supervisor(f);
     const hours = [5, 2, 6, 1, 4, 3];
     for (const hour of hours) say(first.ledger, { sourceRef: { ref: `source-store/${id()}`, digest: digest(`${hour}`), expiresAt: NOW + hour * HOUR } });
-    // 넷이 밀린 둘째 박자에는 새 안내가 없고, 셋째 박자에 나머지 둘이 등록된다.
-    await first.beat(3);
+    await first.beat(2);
     first.ledger.close();
     const jobs = new Map(f.sent.map((body, i) => [body.job_id, hours[i]]));
     const g = front();
