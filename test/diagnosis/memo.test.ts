@@ -5,6 +5,7 @@ import { parseResult } from "../../src/contract/v1/result.ts";
 import { LIMITS } from "../../src/diagnosis/limits.ts";
 import { buildResult, type MemoInput, parseMemo, unseenFrom } from "../../src/diagnosis/memo.ts";
 import type { QueryRecord } from "../../src/diagnosis/shared.ts";
+import { fastest } from "../fastest.ts";
 import * as plants from "../secret-scan/plants.ts";
 
 const query = (over: Partial<QueryRecord> = {}): QueryRecord => ({ family: "kube", target: "/api/v1/pods", window: null, outcome: "ok", code: null, next: null, cursor: null, ...over });
@@ -192,6 +193,8 @@ test("자격: 여러 줄에 나눠 실린 차례로만 이어지는 조각이 �
     // 코드가 적는 줄이 사이에 끼는 자리와, 자리가 모자라 " / "로 이은 자리.
     `요약: 끝\n못 본 것: ${front}\n다음: ${back}`,
     `요약: 끝\n${"관찰: 재시작.\n".repeat(5)}관찰: ${front}\n관찰: ${back}`,
+    // 색 코드를 빼야 이어지는 표시.
+    `요약: 끝\n관찰: password=demo ${front} [mas\\e[3**1mked:email]\n관찰: ${back}`,
   ];
   for (const text of splits) {
     const lines = kept({ text, stop: "queries" });
@@ -210,6 +213,8 @@ test("자격: 실리지 않는 조회나 코드가 적는 글이 사이에 끼�
   const failed = at("up", { outcome: "failed", code: "no_answer" });
   const refused = at("up", { outcome: "refused", code: "queries" });
   const long = "x".repeat(400);
+  // 가려질 값 안에 코드가 조회문 사이에 넣는 글("; ")이 있다.
+  const KEY_LINE = `${BEGIN}ab; cd${END}`;
   const splits: readonly (readonly [string, readonly QueryRecord[], string?])[] = [
     ["실패한 조회", [at(front, { empty: true }), failed, at(back, { empty: true })]],
     ["거절된 조회", [at(front, { window }), refused, at(back, { outcome: "absent", code: "not_found" })]],
@@ -221,6 +226,9 @@ test("자격: 실리지 않는 조회나 코드가 적는 글이 사이에 끼�
     ["모델의 다음을 사이에 둔 일부만 본 조회와 본 곳", [at(back), at(front, { outcome: "partial" })], "요약: 끝\n다음: 본다."],
     ["일부만 본 조회와 모델의 다음", [at(front, { outcome: "partial" }), at("up")], `요약: 끝\n다음: ${back}`],
     ["가린 표시", [at(back)], `요약: 끝\n다음: ${front} ${plants.EMAIL}`],
+    ["모델이 옮겨 적은 표시", [at(back)], `요약: 끝\n다음: ${front} [masked:email]`],
+    ["가린 값 안에 구분 글자와 같은 글이 있는 조회문", [at(`${front} ${KEY_LINE}`, { outcome: "partial" }), at("up"), at(`${plants.EMAIL} ${back}`, { outcome: "partial" })]],
+    ["색 코드를 빼야 이어지는 표시가 든 조회문", [at(`${plants.EMAIL} ${front} [mas\\e[31mked:email]`, { outcome: "partial" }), at("up"), at(back, { outcome: "partial" })]],
     ["가린 조회문과 그 뒤의 구분 글자", [at(`${plants.EMAIL} ${front}`, { outcome: "partial" }), at(`${back} ${plants.EMAIL} up`, { outcome: "partial", newest: true })]],
   ];
   for (const [name, queries, text] of splits) {
@@ -341,6 +349,14 @@ test("조회문을 어떻게 이어도 모델의 결론, 못 본 것의 수, 멈
       }
   expect(lost).toEqual([]);
 });
+
+test("가림 표시가 아주 많은 줄도 표시의 수에 비례하는 시간에 끝난다", () => {
+  const queries = [query({ family: "metrics", target: `up{job="${plants.EMAIL}"}`, outcome: "partial" })];
+  for (const word of ["[masked] ", `${plants.EMAIL} `]) {
+    const text = `요약: 끝\n관찰: 응답 ${word.repeat(8_192)}\n다음: 다시 본다.`;
+    expect(fastest(2_000, () => build({ text, queries, forbidden: [OWN] })), word).toBeLessThan(2_000);
+  }
+}, 60_000);
 
 test("비밀의 머리글자를 말하는 조회문 뒤에 가린 조회문이 있으면, 그 뒤의 글을 머리글자에 잇지 않는다", () => {
   const queries = [`"${["sk", "ant", ""].join("-")}"`, plants.EMAIL, "m".repeat(40)].map((target) => query({ family: "logs", target, outcome: "partial" }));

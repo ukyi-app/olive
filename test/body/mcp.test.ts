@@ -278,7 +278,7 @@ test("턴 끝: 게시 전에 확실히 거절된 답 호출은 세지 않아, �
   type Case = [string, () => ToolReply, unknown];
   const cases: Case[] = [
     ...(["busy", "not_running", "too_large", "bad_arguments"] as const).map((code): Case => [code, () => ({ kind: "error", code }), { text: "답" }]),
-    ...["too_many_calls", "too_large", "malformed_argument", "unknown_field"].map((reason): Case => [reason, () => said({ outcome: "refused", tool: "request_reply", reason, field: null }), { text: "답" }]),
+    ...["too_many_calls", "value_missing", "value_mismatch", "too_large", "malformed_argument", "unknown_field"].map((reason): Case => [reason, () => said({ outcome: "refused", tool: "request_reply", reason, field: null }), { text: "답" }]),
     ["객체가 아닌 인자", () => said({ outcome: "ok" }), "글"],
     ["상한을 넘는 인자", () => said({ outcome: "ok" }), { text: "가".repeat(VALUE_MAX_BYTES) }],
   ];

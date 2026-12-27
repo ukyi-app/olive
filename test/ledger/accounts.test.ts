@@ -654,6 +654,25 @@ test("실패를 적다가 난 DB 오류는 장부를 고장으로 표시하지 �
   expect(blocksOf(again, FIRST)).toEqual([{ state: "locked" }]);
 });
 
+test("성공을 적다가 난 DB 오류도 장부를 고장으로 표시하지 않는다. 이미 고장 난 장부에는 실패만 적히고 성공은 거절된다", () => {
+  let failing = "";
+  const ledger = ready(open(tempPath(), { faults: { at: (point) => { if (point === failing) throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" }); } } }));
+  const runId = admit(ledger, FIRST);
+  const success = { runId, succeededAt: NOW + 1, now: NOW + 1 };
+  const limited = failure(ledger, runId, FIRST, "diagnosis", hook("rate_limit"), NOW);
+  must(ledger.recordAccountFailure(limited));
+  failing = "account_success:before_commit";
+  expect(ledger.recordAccountSuccess(success)).toEqual({ ok: false, reason: "ledger_unwritable" });
+  expect(ledger.health()).toEqual({ writable: true });
+  expect(blocksOf(ledger, FIRST)).toHaveLength(1);
+  failing = "read";
+  expect(ledger.getRun(runId).known).toBe(false);
+  failing = "";
+  expect(ledger.health().writable).toBe(false);
+  expect(ledger.recordAccountSuccess(success)).toEqual({ ok: false, reason: "ledger_unwritable" });
+  expect(ledger.recordAccountFailure({ ...limited, failedAt: NOW + 1, now: NOW + 1 })).toMatchObject({ ok: true });
+});
+
 test("되돌리지 못한 트랜잭션이 남으면 실패를 적는 쓰기도 장부를 고장으로 표시한다", () => {
   let raw: Database | undefined;
   let stuck = false;

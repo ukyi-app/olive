@@ -85,7 +85,7 @@ export const SUPERVISOR_ENV = [
 // ledgerCopyNamespace). 없거나 빈 값이면 사본 내주기를 열지 않는다(기본 꺼짐). 꼴이 틀리면 91이다.
 // OLIVE_ACCOUNT_REGISTRY_FILE: 계정 등록 설정(accounts/registry.ts)의 파일 경로(배포 값). 관리 통로의 계정 명령만 보고, 파일은 조립이 읽는다.
 // 없거나 빈 값이면 고정 계정이 등록이고, 고정 계정도 없으면 등록은 0개다. 절대 경로가 아니거나, 읽지 못하거나, 설정이 틀리면 91이다.
-// OLIVE_ACCOUNT_RECORD: 모델의 실패를 계정 상태로 적기(accounts/record.ts). 값의 규칙은 OLIVE_TEST_JOBS와 같다.
+// OLIVE_ACCOUNT_RECORD: 모델의 실패를 계정 상태로 적고 성공으로 지우기(accounts/record.ts). 값의 규칙은 OLIVE_TEST_JOBS와 같다.
 // OLIVE_MEMO_KEEP: 완료된 진단의 메모를 30일 남기기(supervisor/memos/memos.ts). 없거나 빈 값이거나 off면 담지 않고, on이면 담고, purge면 담지 않고 남은
 // 메모를 모두 지운다. 그 밖의 값은 91이다. 이미 담긴 메모의 만료와 잊기는 이 값과 상관없이 돈다.
 // OLIVE_DIAGNOSIS_*: 진단 배정의 숫자(runtime/diagnosis-assign.ts). 모두 비면 진단이 꺼지고, 일부만 있거나 꼴·서로의 관계가 틀리면 91이다.

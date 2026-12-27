@@ -189,7 +189,7 @@ for (const [name, brief, settings, expected] of [
   }, 60_000);
 }
 
-test("모델의 한도로 끝난 진단: 켜면 그 계정에 한도가 적히고, 답은 끈 감독과 같으며, 적힌 계정으로 다음 질문이 끝까지 간다", async () => {
+test("모델의 한도로 끝난 진단: 켜면 그 계정에 한도가 적히고, 답은 끈 감독과 같으며, 적힌 계정으로 다음 질문이 끝까지 가면서 한도가 지워진다", async () => {
   const said_: string[] = [];
   for (const accountRecord of [false, true]) {
     const s = await scene({ accountRecord });
@@ -197,13 +197,22 @@ test("모델의 한도로 끝난 진단: 켜면 그 계정에 한도가 적히�
     said_.push(await said(s.sup, input.jobId));
     const notes = () => s.sup.log.all().filter((e) => e.event === "account_record").map((e) => e.fields);
     if (accountRecord) await until(() => notes().length > 0, "계정에 적은 기록");
-    await nextQuestionEnds(s.sup);
     const limited = runs(s.sup)[0]!;
-    expect(notes()).toEqual(accountRecord ? [{ runId: limited.runId, source: "result", outcome: "recorded", cause: "usage_limit_reached", reason: null }] : []);
-    const [accounts, kept] = [s.sup.ledger.peekAccounts(), s.sup.ledger.settledResult(limited.runId)];
-    if (!accounts.known || !kept.known || kept.value === null) throw new Error("장부를 읽지 못했다");
+    const table = () => {
+      const accounts = s.sup.ledger.peekAccounts();
+      if (!accounts.known) throw new Error("장부를 읽지 못했다");
+      return accounts.value.states.map((row) => [row.account, row.block, row.failedAt]);
+    };
+    const kept = s.sup.ledger.settledResult(limited.runId);
+    if (!kept.known || kept.value === null) throw new Error("장부를 읽지 못했다");
     const { storedAt } = kept.value;
-    expect(accounts.value.states.map((row) => [row.account, row.block, row.failedAt])).toEqual(accountRecord ? [[limited.credential.account, { state: "limited", recheckAt: storedAt + 30 * 60_000 }, storedAt]] : []);
+    expect(table()).toEqual(accountRecord ? [[limited.credential.account, { state: "limited", recheckAt: storedAt + 30 * 60_000 }, storedAt]] : []);
+    await nextQuestionEnds(s.sup);
+    if (accountRecord) await until(() => notes().length > 1, "지운 기록");
+    // 다음 질문을 맡긴 것은 본체의 모델이라, 진단의 결과보다 그 호출이 먼저 지운다.
+    const recorded = { runId: limited.runId, source: "result", outcome: "recorded", cause: "usage_limit_reached", reason: null };
+    expect(notes()).toEqual(accountRecord ? [recorded, { runId: expect.any(String), source: "turn", outcome: "cleared", cause: null, reason: null }] : []);
+    expect(table()).toEqual(accountRecord ? [[limited.credential.account, null, null]] : []);
     expect(new Set(runs(s.sup).map((run) => run.credential.account)).size).toBe(1);
   }
   expect(said_[1]).toBe(said_[0]!);

@@ -49,6 +49,7 @@ import {
   type Phase,
   PHASES,
   READER_ROLE,
+  readKindOf,
   type ResultView,
   REVIEW_ROLE,
   reviewedRunOf,
@@ -384,7 +385,10 @@ function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick
     if (!isPlainObject(asking) || asking.known !== true || !isPlainObject(asking.value) || asking.value.owner !== owner || asking.value.ref !== ref) return UNKNOWN;
     const { role, purpose, sourceRef, inputDigest, dedupeKey } = asking.value;
     // 역할의 글이 든 result는 싣지 않는다.
-    if (role === READER_ROLE) return settled({ reading: readingOf(released) });
+    if (role === READER_ROLE) {
+      const kind = typeof dedupeKey === "string" ? readKindOf({ owner, retryKey: dedupeKey, role }) : null;
+      return kind === null ? UNKNOWN : settled({ reading: readingOf(released, kind) });
+    }
     // 묶음 보관소가 없는 감독과 PR 리뷰를 끈 감독도 이 길로 읽는다: 아래로 떨어지면 지적의 글이 진단의 결과로 나간다.
     if (role === REVIEW_ROLE && purpose === PULL_PURPOSE) {
       if (typeof sourceRef !== "string" || typeof inputDigest !== "string") return UNKNOWN;
