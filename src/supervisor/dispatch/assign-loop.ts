@@ -196,6 +196,8 @@ export type StartOutcome =
   | { readonly runId: string; readonly outcome: LongOff; readonly closed: boolean }
   // 작성, 자체 리뷰, 격리 읽기를 HoldBack의 까닭으로 시작하지 않고 위와 같이 닫았다(CLOSED_AS). 다른 역할은 같은 까닭의 withheld다.
   | { readonly runId: string; readonly outcome: (typeof CLOSED_AS)[HoldBack]; readonly closed: boolean }
+  // 공개 PR 리뷰의 지정 실행기가 기대와 다른 정책으로 붙어 있다. 위와 같이 닫았다. 다른 역할은 같은 까닭의 withheld다.
+  | { readonly runId: string; readonly outcome: "policy_mismatch"; readonly closed: boolean }
   // 위를 가릴 후보 연결을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
   | { readonly runId: string; readonly outcome: "candidates_unknown" }
   // 저장한 질문을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
@@ -567,7 +569,9 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
   try {
     plan = planNext(snapshot.view, policy.queue);
   } catch {
-    return { kind: "not_run", reason: "policy_rejected" };
+    // 진단까지 모두 끈 감독은 요청 한도가 0이라 늘 여기서 끝난다.
+    const closed = closeOffShut(ports, policy, now);
+    return { kind: "not_run", reason: "policy_rejected", ...(closed.length === 0 ? {} : { closed }) };
   }
 
   const starts: StartOutcome[] = [];
@@ -603,7 +607,10 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
       }
       const withheld = startWithheld(ports, row, () => mismatchedWorkers(snapshot.connections, expectedPolicy));
       if (withheld !== null) {
-        starts.push({ runId: candidate.runId, outcome: "withheld", ...withheld });
+        // 대기로 두면 뒤의 진단이 이 리뷰의 긴 기한까지 배정되지 않는다(mustWait).
+        const closed = withheld.reason === "policy_mismatch" && isPullRun(ports, row) === true ? closeQueued(ports, candidate.runId, snapshot.stopGeneration, now) : null;
+        if (closed === "beat_closed") return halt("beat_closed");
+        starts.push(closed === null ? { runId: candidate.runId, outcome: "withheld", ...withheld } : { runId: candidate.runId, outcome: "policy_mismatch", closed });
         continue;
       }
       // 붙지 않은 실행기에 시작을 적으면 송신 표식만 남는다. 다시 보내기 전에 감독이 다시 뜨면 자동 닫기가 그 표식 때문에 거절되어 관리자가 풀 때까지

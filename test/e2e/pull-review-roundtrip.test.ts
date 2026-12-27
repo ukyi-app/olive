@@ -31,8 +31,8 @@ async function scene({ on = true, body = true, admitted = true, reviewer: as = R
   bodyInit(w);
   sessionExecutor(w, port);
   await running(sup);
-  const say = async (calls: unknown[][]) => {
-    const { jobId } = await sup.front.submit([...calls, SAY]);
+  const say = async (calls: unknown[][], words = `https://github.com/${REPOSITORY}/pull/${NUMBER} 리뷰해 줘`) => {
+    const { jobId } = await sup.front.submit([...calls, SAY], words);
     const outputs = () => sup.front.received.all().filter((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === jobId);
     await until(() => outputs().length > 0, "답", 45_000);
     return { jobId, said: await sup.front.textIn(outputs()[0]!) };
@@ -88,6 +88,15 @@ test("현관의 거절은 이름 그대로 돌아오고 아무것도 적지 않�
   expect((await shut.say([ASK])).said).toBe("답: account_not_allowed");
   expect([shut.lookups(), shut.runs()]).toEqual([[], []]);
 }, 180_000);
+
+test("관리자가 말한 PR과 다른 인자는 현관에 PR을 묻기 전에 거절하고, 다음 말에서 맞게 부탁하면 맡긴다", async () => {
+  const s = await scene();
+  expect((await s.say([ASK], `${REPOSITORY}#${NUMBER + 1} 리뷰해 줘`)).said).toBe("답: pull_not_named");
+  expect([s.lookups(), s.runs(), s.sup.ledger.listWaitingToolRequests()]).toEqual([[], [], { known: true, value: [] }]);
+  expect(s.sup.log.all().filter((e) => e.event === "pull_pin").map((e) => e.fields)).toEqual([{ kind: "not_named" }]);
+  await s.say([ASK]);
+  expect(s.lookups()).toEqual([{ repository: REPOSITORY, number: NUMBER }]);
+}, 120_000);
 
 test("한쪽만 켜면 맡기지 않는다: 끈 본체의 연결기는 감독에 보내지 않고, 끈 감독은 모르는 칸으로 거절한다. 둘 다 현관에 묻지 않는다", async () => {
   const off = await scene({ body: false });

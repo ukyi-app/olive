@@ -16,7 +16,7 @@ import { type AssignLoopPolicy, type AssignLoopPorts, assignAndStartTick } from 
 import { resendTick } from "../../../src/supervisor/dispatch/resend.ts";
 import { roleCredentialPort } from "../../../src/supervisor/dispatch/role-credential.ts";
 import { type UnreceivedPorts, unreceivedTick } from "../../../src/supervisor/dispatch/unreceived.ts";
-import type { PullRequestRead } from "../../../src/supervisor/frontdoor/pull-request.ts";
+import { type PullRequestRead, readAskedPull } from "../../../src/supervisor/frontdoor/pull-request.ts";
 import { ROLE_POLICIES } from "../../../src/supervisor/roles/policy.ts";
 import { DIAGNOSIS_ENV, diagnosisFactSource, diagnosisToolPolicy, withDiagnosis } from "../../../src/supervisor/runtime/diagnosis-assign.ts";
 import { PULL_REVIEW_ENV, pullReviewFactSource, pullReviewPort, pullReviewSettingsFit, pullRunOf, runPurpose, withPullReview } from "../../../src/supervisor/runtime/pull-assign.ts";
@@ -53,7 +53,9 @@ function world({ source = "admin", pull: takes = true, isFit = true }: { source?
   const made = createFileResultBackend({ dir, maxRecordBytes: 20_480 });
   if (made.status !== "ok") throw new Error("보관소");
   const results = made.backend;
-  const state = { answer: { kind: "pinned", request: REQUEST } as PullRequestRead, asked: [] as [string, number][], during: async () => {}, isConnected: true };
+  const state = { answer: { kind: "pinned", request: REQUEST } as PullRequestRead, asked: [] as [string, number][], during: async () => {}, isConnected: true, said: `${REQUEST.repository}#${REQUEST.number} 리뷰해 줘` as string | null, quoted: [] as string[], reviewerPolicy: "policy-1" };
+  // 현관이 준 입력 원문. said가 null이면 읽지 못한 것이다.
+  const original = { read: async () => (state.said === null ? { kind: "unknown" as const } : { kind: "complete" as const, bytes: new TextEncoder().encode(JSON.stringify({ v: 2, request: state.said, quoted: state.quoted, record: state.quoted })) }) };
   const sent: Envelope[] = [];
   const claims: unknown[] = [];
   const signing = executorKey().privateKey;
@@ -71,13 +73,19 @@ function world({ source = "admin", pull: takes = true, isFit = true }: { source?
   });
   const wiring = createWorkerWiring({
     ledger, ports, now: clock, monoNow: () => 1_000, setTimer: () => () => {}, programLimitMs: 300_000,
-    ...(takes ? { pull: { port: pullReviewPort(ledger, brief, policy), readPull: async (repository, number) => (state.asked.push([repository, number]), await state.during(), state.answer) } } : {}),
+    ...(takes ? { pull: { port: pullReviewPort(ledger, brief, policy), readPull: async (owner, repository, number, options) => {
+      const read = await readAskedPull({ source: original, link: () => undefined, elapsed: () => 0 }, owner, repository, number, options);
+      if (read.kind !== "unknown" || read.cause !== "disconnected") return read;
+      state.asked.push([repository, number]);
+      await state.during();
+      return state.answer;
+    } } } : {}),
   });
   const facts = { diagnosis: diagnosisFactSource(ledger, brief, clock), pr_review: pullReviewFactSource(ledger, brief, clock, originOf, { facts: () => ({}) }) };
   const loop: AssignLoopPorts = {
     ledger,
     intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
-    connections: { candidates: () => ({ known: true, value: NAMES.map((role, at) => ({ connection: at + 1, target: ROWS[role].target, principal: { kind: "worker_executor", role, instance: ROWS[role].instance, storage: ROWS[role].storage }, keyId: ROWS[role].keyId, hello: { profile_revision: "profile-1", policy_revision: "policy-1" } })) }) },
+    connections: { candidates: () => ({ known: true, value: NAMES.map((role, at) => ({ connection: at + 1, target: ROWS[role].target, principal: { kind: "worker_executor", role, instance: ROWS[role].instance, storage: ROWS[role].storage }, keyId: ROWS[role].keyId, hello: { profile_revision: "profile-1", policy_revision: role === "pr_review" ? state.reviewerPolicy : "policy-1" } })) }) },
     withheld: { executors: () => ({ known: true, value: [] }) },
     facts: { facts: (request) => facts[request.role as Name].facts(request) },
     credentials: roleCredentialPort({ read: async () => ({ kind: "bytes", bytes: new TextEncoder().encode("value") }) }, { dir: "/accounts", keys: { subscription: "TOKEN" }, maxBytes: 4_096, revisionOf: () => "rev-1" }),
@@ -198,6 +206,21 @@ describe("접수", () => {
       const w = world(over);
       expect<unknown>([over, await w.start(ask()), w.nothing(), w.state.asked]).toEqual([over, expected, [[], []], []]);
     }
+  });
+
+  test("관리자의 말에 적힌 PR 하나와 인자가 같을 때만 현관에 묻는다. 다르거나, 없거나, 둘 이상이거나, 남의 글에만 있으면 거절하고 원문을 읽지 못하면 모름이다. 어느 쪽도 적지 않는다", async () => {
+    const [name, link] = [REQUEST.repository, `https://github.com/${REQUEST.repository}/pull/12`];
+    const w = world();
+    w.state.quoted = [`${link} 리뷰해 줘`];
+    for (const said of [`${name}#13 리뷰해 줘`, `example-org/other#12 리뷰해 줘`, "12번 PR 리뷰해 줘", "#12 리뷰해 줘", "그거 리뷰해 줘", `${name}#12랑 ${name}#13 리뷰해 줘`]) {
+      w.state.said = said;
+      expect([said, await w.start(ask()), w.nothing(), w.state.asked]).toEqual([said, refused("pull_not_named"), [[], []], []]);
+    }
+    w.state.said = null;
+    expect([await w.start(ask()), w.nothing(), w.state.asked]).toEqual([UNKNOWN, [[], []], []]);
+    w.state.said = `${link} 리뷰해 줘`;
+    expect(await w.start(ask())).toMatchObject({ outcome: "ok" });
+    expect(w.state.asked).toEqual([[name, 12]]);
   });
 
   test("입력 하나에 PR 하나다: 같은 부탁은 커밋이 늘었어도 다시 묻지 않고 그 작업이고, 다른 PR은 retry_conflict다. 다음 입력에서는 새로 묻는다", async () => {
@@ -324,6 +347,29 @@ describe("배정", () => {
     expect(await w.call("worker_status", { ref })).toMatchObject({ phase: "waiting_assignment", waiting: "another_worker" });
   });
 
+  test("배정한 뒤 리뷰 실행기가 다른 정책으로 다시 붙으면 그 박자에 닫고 뒤의 진단을 배정한다", async () => {
+    const w = world();
+    await w.start(ask());
+    await w.beat();
+    const { runId } = w.runs()[0]!;
+    w.state.reviewerPolicy = "policy-2";
+    w.next();
+    const { ref } = await w.start(diagnose);
+    expect(await w.beat()).toMatchObject({ starts: [{ runId, outcome: "policy_mismatch", closed: true }], requests: [{ ref, outcome: "assigned" }] });
+    expect(w.runs().find((run) => run.runId === runId)?.state).toBe("not_started");
+  });
+
+  test("진단까지 모두 끈 감독도 대기 리뷰를 닫는다", async () => {
+    const w = world();
+    await w.start(ask());
+    await w.beat();
+    const { runId } = w.runs()[0]!;
+    const off: AssignLoopPolicy = { ...w.policy, plans: [], queue: { ...w.policy.queue, requestBudget: { admin: 0, alert: 0 } } };
+    const tick = () => assignAndStartTick(w.loop, off, (w.time.at += 1));
+    expect(await tick()).toEqual({ kind: "not_run", reason: "policy_rejected", closed: [{ runId, outcome: "pull_off", closed: true }] });
+    expect(await tick()).toEqual({ kind: "not_run", reason: "policy_rejected" });
+  });
+
   test("PR 리뷰만 끄면 그 대기 실행만 닫고 자체 리뷰의 대기 실행은 그대로다. 자체 리뷰만 끄면 거꾸로다. 끈 뒤의 부탁은 배정하지 않는다", async () => {
     const kinds = [["pull_review", "pull_off"], ["review", "review_off"]] as const;
     for (const [planted, name] of kinds) {
@@ -371,6 +417,7 @@ describe("결과", () => {
   test("역할이 낼 수 없는 판정은 전체를 버린다: 다른 변경, 심각한 지적이나 빠진 것이 있는 통과, 지적 없는 수정 요구, 어긋난 수, 두 판정, 참조", () => {
     const good = ended("changes_requested", [FINDING]);
     const swap = (label: string, text: string): Result => ({ ...good, items: good.items.map((item) => (item.text.startsWith(`${label}: `) ? { ...item, text: `${label}: ${text}` } : item)) });
+    const swapIn = (from: Result, old: string, next: string): Result => ({ ...from, items: from.items.map((item) => ({ ...item, text: item.text.replace(old, next) })) });
     const forged: [string, Result][] = [
       ["다른 변경", ended("pass", [], undefined, changeDigest({ ...REQUEST, head_commit: "f".repeat(40) }))],
       ["P1이 있는 통과", ended("pass", [FINDING])],
@@ -378,6 +425,7 @@ describe("결과", () => {
       ["규칙이 빠진 통과", ended("pass", [], { binary: 0, rules: 1 })],
       ["지적 없는 수정 요구", ended("changes_requested")],
       ["어긋난 수", swap("findings", "1 (P0 0, P1 0, P2 0, P3 0)")],
+      ["실린 P1이 수에는 없는 통과", swapIn(ended("pass", [{ ...FINDING, severity: "P2" }]), '"severity":"P2"', '"severity":"P1"')],
       ["모르는 판정", swap("verdict", "approved")],
       ["두 판정", { ...good, items: [...good.items, { kind: "finding", text: "verdict: pass" }] }],
       ["참조", { ...good, refs: [{ kind: "artifact", digest: digest("x") }] as unknown as Result["refs"] }],
