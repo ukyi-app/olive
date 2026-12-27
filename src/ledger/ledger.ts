@@ -44,10 +44,8 @@ import {
   TASK_CANCEL_REASONS,
 } from "../contract/v1/index.ts";
 import { MERGE_COMMIT } from "../contract/v2/index.ts";
-import * as accounts from "./accounts.ts";
 import { classify, describe, type Faults, LedgerUnavailableError, NO_FAULTS, type UnavailableReason } from "./errors.ts";
 import {
-  ALERT_NAME,
   bool,
   count,
   type CredentialRef,
@@ -169,7 +167,6 @@ export const REFUSALS = [
   "run_generation_stale",
   "not_startable",
   "deadline_passed",
-  "deadline_too_close",
   "budget_grows",
   "publication_confirmed",
   "publication_conflict",
@@ -873,25 +870,6 @@ export interface FrontDoorTestReplyMark {
   markedAt: number;
 }
 
-// 진단의 결과(판 19). 사람이 판단할 일로 끝난 진단이 human_action이다. 이관 0019의 CHECK와 같은 목록이다.
-export const INCIDENT_OUTCOMES = ["cause_found", "cause_not_found", "pr_opened", "pr_merged", "human_action"] as const;
-export type IncidentOutcome = (typeof INCIDENT_OUTCOMES)[number];
-
-// 장애 색인 한 줄(판 19). 시작한 진단 실행마다 하나다.
-export interface IncidentDiagnosis {
-  runId: string;
-  // null은 적힌 이름이 없다는 뜻이다. 사람의 부탁이었다는 뜻이 아니다(이름이 장부까지 오지 않은 경보도 null이다).
-  alertName: string | null;
-  startedAt: number;
-  endedAt: number | null;
-  prNumber: number | null;
-  // 끝난 줄(endedAt이 있음)의 null은 정해지지 않았다는 뜻이다. 원인을 못 찾았다(cause_not_found)로 읽지 않는다.
-  outcome: IncidentOutcome | null;
-}
-
-// 한 번에 읽는 장애 색인 줄 수의 상한.
-export const INCIDENT_READ_MAX = 100;
-
 export type FrontDoorTestReplyMarksRead = Read<FrontDoorTestReplyMark[]> | { known: false; reason: "clock_unavailable" };
 
 // 원문 조회의 근거 하나(frontDoorInputSource): 현관이 queued로 확정한 입력의 원문 참조·원문 digest·지금의 유효 만료와, 그 판정에 쓴 장부
@@ -1112,11 +1090,9 @@ export interface StartRunInput {
   stopGeneration: number;
   // 호출자가 본 시각. 꼴만 확인한다. 기한 판정과 발행 시각은 장부의 시계 한 번으로 정한다.
   now: number;
-  // 시작 지시를 실을 때 실행 기한까지 남아 있어야 하는 시간(ms). 모자라면 deadline_too_close이고 아무것도 적지 않는다. 빠지면 기한이 지났는지만 본다.
-  sendMarginMs?: number;
 }
 
-export interface StartSessionInput extends Omit<StartRunInput, "sendMarginMs"> {
+export interface StartSessionInput extends StartRunInput {
   sessionId: string;
   generationMarkerDigest: string;
   takeoverReceiptId: string | null;
@@ -2408,8 +2384,6 @@ export class Ledger {
   // 판 18(0018-frontdoor-test-reply-marks)의 시험 고정 답 대기 표식 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서, 표식을
   // 싣는 입력 적용을 거절하고 표식이 없는 것으로 읽는다.
   readonly #testReplyMarkTable: boolean;
-  // 판 19(0019-incident-diagnoses)의 장애 색인 표. 판 목록을 그 앞에서 끊어 연 장부(시험용 길)에는 없어서 줄이 없는 것으로 읽는다.
-  readonly #incidents: boolean;
   // 이 장부 객체의 열기 ID. 송신 표식이 "이 열기가 실었다"를 적는 값이다. 열 때마다(객체마다) 새로 만들어 다시 열면 달라진다.
   // 장부의 식별(ledger_id)·사본 ID와 같이 장부가 스스로 만드는 식별이라 crypto.randomUUID()로 만든다(업무 참조처럼 부르는 쪽이
   // 넘기게 하면 다시 연 객체가 앞 열기의 값을 쓸 수 있다). 파일에는 표식·닫기 근거 줄에만 남는다.
@@ -2437,7 +2411,6 @@ export class Ledger {
     this.#sourceDigestColumn = db.query("SELECT 1 AS x FROM pragma_table_info('inputs') WHERE name = 'source_digest'").get() !== null;
     this.#replyCandidates = sqlOf(db, "frontdoor_reply_candidates") !== null;
     this.#testReplyMarkTable = sqlOf(db, "frontdoor_test_reply_marks") !== null;
-    this.#incidents = sqlOf(db, "incident_diagnoses") !== null;
     this.#openId = crypto.randomUUID();
   }
 
@@ -3551,12 +3524,11 @@ export class Ledger {
   // issuedAt은 이 시작 지시에 적은 발행 시각(장부 시계)이고 넘긴 now가 아니다. task_start 머리의 issued_at에 그대로 싣는다.
   // 이미 시작한 실행을 다시 부르면 transition_denied라 발행 시각은 성공 답에만 있다.
   startRun(input: StartRunInput): { ok: true; run: Run; credential: CredentialRef; issuedAt: number } | Refused {
-    const v = exact(input, ["runId", "requestId", "stopGeneration", "now", "sendMarginMs"], "startRun");
+    const v = exact(input, ["runId", "requestId", "stopGeneration", "now"], "startRun");
     const runId = str(v.runId, UUID, "runId");
     const requestId = str(v.requestId, UUID, "requestId");
     const stopGeneration = count(v.stopGeneration, "stopGeneration");
     time(v.now, "now");
-    const sendMarginMs = v.sendMarginMs === undefined ? 0 : count(v.sendMarginMs, "sendMarginMs");
     return this.#write("start", "start", () => {
       this.#requireStopGeneration(stopGeneration);
       const now = this.#ledgerNow();
@@ -3564,8 +3536,6 @@ export class Ledger {
       // v1 task_start로 만들 수 있는 실행만 자리를 잡는다(입력 digest, 1 이상의 예산, 역할과 지정 실행기).
       const principal = parsePrincipal(row.executor_id);
       if (row.input_digest === null || row.budget_left < 1 || principal?.kind !== "worker_executor" || principal.role !== row.role) throw new Refuse("not_startable");
-      // 실을 수 없는 시작을 적으면 받은 실행기가 없는 실행이 자리를 쥔다.
-      if (row.deadline_at - now < sendMarginMs) throw new Refuse("deadline_too_close");
       this.#setState(row, "preparing", now);
       // 본문의 budget_tokens는 이 시각의 남은 예산이다. 실행 줄의 값은 뒤에 줄 수 있어 지시 줄에 따로 적는다.
       this.#insertInstruction({ requestId, runId, action: "task_start", stopGeneration, issuedAt: now }, { budgetLeft: row.budget_left });
@@ -6418,118 +6388,6 @@ export class Ledger {
         markedAt: safe(row.marked_at, "frontdoor_test_reply_marks.marked_at"),
       }));
     });
-  }
-
-  // 장애 색인(판 19)의 읽기 둘. 줄은 실행 줄의 상태에 건 트리거가 여닫으므로 여기에 쓰기 함수가 없다(ledger.md "장애 색인").
-  // 진단 실행 하나의 줄. 시작하지 않은 실행, 진단이 아닌 실행, 모르는 실행은 null이다.
-  diagnosisIncident(query: { runId: string }): Read<IncidentDiagnosis | null> {
-    const v = exact(query, ["runId"], "diagnosisIncident");
-    const runId = str(v.runId, UUID, "runId");
-    return this.#read(() => this.#incidentRows("WHERE run_id = ?", [runId])[0] ?? null);
-  }
-
-  // 그 경보 이름의 줄을 늦게 시작한 것부터 limit개까지. 이름이 적히지 않은 줄은 어느 이름에도 나오지 않는다.
-  recentDiagnosisIncidents(query: { alertName: string; limit: number }): Read<IncidentDiagnosis[]> {
-    const v = exact(query, ["alertName", "limit"], "recentDiagnosisIncidents");
-    const alertName = str(v.alertName, ALERT_NAME, "alertName");
-    const limit = count(v.limit, "limit");
-    if (limit < 1 || limit > INCIDENT_READ_MAX) throw new LedgerInputError(`limit: 1~${INCIDENT_READ_MAX} 밖이다`);
-    return this.#read(() => this.#incidentRows("WHERE alert_name = ? ORDER BY started_at DESC, run_id DESC LIMIT ?", [alertName, limit]));
-  }
-
-  #incidentRows(where: string, params: (string | number)[]): IncidentDiagnosis[] {
-    if (!this.#incidents) return [];
-    const rows = this.#db.query(`SELECT run_id, alert_name, started_at, ended_at, pr_number, outcome FROM incident_diagnoses ${where}`).all(...params) as {
-      run_id: string;
-      alert_name: string | null;
-      started_at: number;
-      ended_at: number | null;
-      pr_number: number | null;
-      outcome: IncidentOutcome | null;
-    }[];
-    return rows.map((row) => ({
-      runId: row.run_id,
-      alertName: row.alert_name,
-      startedAt: safe(row.started_at, "incident_diagnoses.started_at"),
-      endedAt: row.ended_at === null ? null : safe(row.ended_at, "incident_diagnoses.ended_at"),
-      prNumber: row.pr_number === null ? null : safe(row.pr_number, "incident_diagnoses.pr_number"),
-      outcome: row.outcome,
-    }));
-  }
-
-  // ---- 계정 상태(판 20, ledger.md "계정 상태") ----
-
-  #runAccount(runId: string): accounts.RunAccount {
-    const row = this.#runRow(runId);
-    if (row === null) throw new Refuse("unknown_run");
-    return { runId, account: row.account, method: row.auth_method, seat: row.kind === "session" ? "orchestrator" : (row.role ?? "") };
-  }
-
-  // 판정이 남긴 상태 하나를 그 실행의 계정에 적는다. outcome의 뜻은 AccountFailureOutcome에 있다.
-  recordAccountFailure(input: accounts.AccountFailureInput): { ok: true; outcome: accounts.AccountFailureOutcome } | Refused {
-    const failure = accounts.failureInput(input);
-    return this.#write("account_failure", "continue", () => {
-      const run = this.#runAccount(failure.runId);
-      if (!accounts.failureFitsRun(failure, run)) throw new Refuse("reference_mismatch");
-      return { ok: true as const, outcome: accounts.recordFailure(this.#db, run, failure) };
-    });
-  }
-
-  // 그 실행의 실제 일이 성공했다. outcome의 뜻은 AccountSuccessOutcome에 있다. 막는 쪽이 아니라 여는 쪽이라 실패한 장부에는 적지 않는다.
-  recordAccountSuccess(input: accounts.AccountSuccessInput): { ok: true; outcome: accounts.AccountSuccessOutcome } | Refused {
-    const success = accounts.successInput(input);
-    return this.#write("account_success", "new", () => ({ ok: true as const, outcome: accounts.recordSuccess(this.#db, this.#runAccount(success.runId), success) }));
-  }
-
-  // 관리자의 해제 둘. released가 거짓이면 그 잠금이나 대기가 없었다.
-  releaseAccountLock(input: { account: string; method: accounts.AccountMethod; now: number }): { ok: true; released: boolean } | Refused {
-    const lock = accounts.lockInput(input);
-    return this.#write("account_release", "new", () => ({ ok: true as const, released: accounts.releaseLock(this.#db, lock) }));
-  }
-
-  releaseAccountWait(input: { account: string; method: accounts.AccountMethod; seat: accounts.AccountSeat; now: number }): { ok: true; released: boolean } | Refused {
-    const wait = accounts.waitInput(input);
-    return this.#write("account_release", "new", () => ({ ok: true as const, released: accounts.releaseWait(this.#db, wait) }));
-  }
-
-  // 역할마다 하나라 앞 선택을 바꾼다.
-  setAccountPick(input: accounts.AccountPickInput): { ok: true } | Refused {
-    const pick = accounts.pickInput(input);
-    return this.#write("account_pick", "new", () => {
-      accounts.setPick(this.#db, pick);
-      return { ok: true as const };
-    });
-  }
-
-  // 자동 순서로 되돌린다. cleared가 거짓이면 선택이 없었다.
-  clearAccountPick(input: { seat: accounts.AccountSeat }): { ok: true; cleared: boolean } | Refused {
-    const seat = accounts.pickSeat(input);
-    return this.#write("account_pick", "new", () => ({ ok: true as const, cleared: accounts.clearPick(this.#db, seat) }));
-  }
-
-  // 이미 적힌 상태의 다시 확인할 때는 바꾸지 않는다. 다음 실패부터 쓰인다.
-  setAccountGrant(input: accounts.AccountGrantInput): { ok: true } | Refused {
-    const grant = accounts.grantInput(input);
-    return this.#write("account_grant", "new", () => {
-      accounts.setGrant(this.#db, grant);
-      return { ok: true as const };
-    });
-  }
-
-  accountGrant(query: { account: string }): Read<accounts.AccountGrant | null> {
-    const account = accounts.grantAccount(query);
-    return this.#read(() => accounts.readGrant(this.#db, account));
-  }
-
-  // 다음 후보를 고르는 계산(chooseCandidate)의 accounts와 manual. 줄 하나라도 읽지 못하면 전체가 { known: false }이고 장부를 고장으로 표시한다.
-  accountCandidates(query: accounts.AccountCandidatesInput): Read<accounts.AccountCandidates> {
-    const wanted = accounts.candidatesInput(query);
-    return this.#read(() => accounts.readCandidates(this.#db, wanted));
-  }
-
-  // 관리 통로의 계정 명령이 읽는 계정 표 전부. 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는다.
-  peekAccounts(): Read<accounts.AccountView> {
-    return this.#peek(() => accounts.readAccountView(this.#db));
   }
 
   // 자체 후보의 보존 목록(물리 삭제의 근거). 등록마다 min(등록 기한, 지금 원문 만료)와 닫힘 표식(잊음 또는 닫힘 관측)을 낸다. 취소는

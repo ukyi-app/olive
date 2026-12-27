@@ -7,7 +7,6 @@ import { INSERT_WAIT_MS } from "../../../src/session/input.ts";
 import { TOOL_WAIT_MS } from "../../../src/session/tools.ts";
 import { createToolCalls, PENDING_CALLS_MAX, RECEIPT_WAIT_MS, type ToolCallNote, type ToolHandler } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { SUPERVISOR_ENV, settingsFromEnv } from "../../../src/main/supervisor.ts";
-import { PUBLICATION_HOLD_MS } from "../../../src/supervisor/frontdoor/publication-tool.ts";
 import { FRONT_REPLY_MARGIN_MS } from "../../../src/supervisor/runtime/boot.ts";
 import { id, NOW, SESSION_EXECUTOR } from "../../ledger/helpers.ts";
 
@@ -234,24 +233,6 @@ test("처리기는 영수증을 기다리느라 이미 쓴 시간을 받는다. 
   expect(waited).toEqual([0, 12_000, RECEIPT_WAIT_MS]);
 });
 
-test("처리기는 그 호출이 온 연결이 아직 인정되는지 기다린 뒤에도 물을 수 있다. 끊겼거나 다른 연결로 바뀌었으면 거짓이다", async () => {
-  const seen: boolean[] = [];
-  const w = world(async (_facts, _args, _waitedMs, connected) => {
-    for (const now of [7, null, 9]) {
-      w.wire.recognized.value = now;
-      await settle();
-      seen.push(connected());
-    }
-    return { outcome: "ok" };
-  });
-  const args = bytesOf("{}");
-  const call = await verifiedCall(args);
-  w.calls.onCall(7, call);
-  w.calls.onValue(7, { id: (call.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
-  await w.calls.stop();
-  expect(seen).toEqual([true, false, false]);
-});
-
 // 영수증을 기다리는 호출 하나를 연다.
 async function held(w: ReturnType<typeof world>) {
   w.receipts.waiting = true;
@@ -327,7 +308,4 @@ test("영수증 기다림의 상한은 실행기의 넣기 상한보다 짧지 �
   const frontReplyMs = parsed.settings.timing.restoreStepWaitMs - FRONT_REPLY_MARGIN_MS;
   expect(RECEIPT_WAIT_MS).toBeGreaterThanOrEqual(INSERT_WAIT_MS);
   expect(RECEIPT_WAIT_MS + frontReplyMs).toBeLessThan(TOOL_WAIT_MS);
-  // 게시 도구는 이 상한 안에서만 현관의 답을 기다린다.
-  expect(RECEIPT_WAIT_MS + frontReplyMs).toBeLessThanOrEqual(PUBLICATION_HOLD_MS);
-  expect(PUBLICATION_HOLD_MS).toBeLessThan(TOOL_WAIT_MS);
 });

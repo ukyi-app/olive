@@ -48,7 +48,7 @@ export interface DiagnosisSettings {
 export type DiagnosisEnv = { readonly ok: true; readonly value: DiagnosisSettings | null } | { readonly ok: false; readonly name: DiagnosisEnvName; readonly problem: "missing" | "invalid" };
 
 // 앞에 0이 붙거나 부호·단위·구분 기호가 든 값은 받지 않는다. 자릿수 상한은 오타 하나로 며칠짜리 기한이 되는 것을 막는다.
-export const COUNT = /^[1-9][0-9]{0,8}$/;
+const COUNT = /^[1-9][0-9]{0,8}$/;
 
 // 함정: 감독이 실제로 지키는 것은 배정 기한, 실행 예산, 요청 한도, 프로필 revision이다. 프로그램의 상한, 출력 토큰, 조회 횟수는 계약 v1에
 // 실행기로 보낼 칸이 없어 진단 프로그램이 자기 값으로 지킨다. 여기서는 서로 어긋난 값을 거르고 기동 기록에 남긴다.
@@ -113,23 +113,21 @@ export const TOOLLESS_CLEAR: { readonly [F in Exclude<PreAssignFact, "prior_run_
 
 export type DiagnosisFactLedger = PriorRunLedger & Pick<Ledger, "readToolRequest">;
 
-// 정한 역할과 목적의 부탁이면 그 저장한 글이다. 작성 배정(author-assign.ts)도 쓴다. 고르기가 쓰는 항목(소유자, 역할, digest)과 장부에서 다시 읽은
-// 줄(목적, 질문의 자리까지)을 둘 다 대조하고, 저장한 글을 그 셋으로 다시 읽어 digest가 맞고 입력이 아직 열려 있을 때만 낸다. 읽기가 모름이거나
-// 던지면 null이다(사실을 비운다).
-export function pinnedBrief(kind: { readonly role: Role; readonly purpose: string }, ledger: DiagnosisFactLedger, read: (query: BriefReadInput) => BriefReadAnswer, now: () => number, request: unknown): Uint8Array | null {
+// 부탁이 위 근거가 닿는 진단 부탁인가. 고르기가 쓰는 항목(소유자, 역할, digest)과 장부에서 다시 읽은 줄(목적, 질문의 자리까지)을 둘 다 대조하고,
+// 저장한 질문을 그 셋으로 다시 읽어 digest가 맞고 입력이 아직 열려 있을 때만 참이다. 읽기가 모름이거나 던지면 거짓이다(다섯을 비운다).
+function isPinnedDiagnosis(ledger: DiagnosisFactLedger, read: (query: BriefReadInput) => BriefReadAnswer, now: () => number, request: unknown): boolean {
   try {
-    if (!isObject(request)) return null;
+    if (!isObject(request)) return false;
     const { ref, owner, role, inputDigest } = request;
-    if (typeof ref !== "string" || typeof owner !== "string" || typeof inputDigest !== "string" || role !== kind.role) return null;
+    if (typeof ref !== "string" || typeof owner !== "string" || typeof inputDigest !== "string" || role !== DIAGNOSIS_ROLE) return false;
     const answer: unknown = ledger.readToolRequest({ owner, ref });
-    if (!isObject(answer) || answer.known !== true || !isObject(answer.value)) return null;
+    if (!isObject(answer) || answer.known !== true || !isObject(answer.value)) return false;
     const row = answer.value;
-    if (row.ref !== ref || row.owner !== owner || row.role !== role || row.inputDigest !== inputDigest) return null;
-    if (row.purpose !== kind.purpose || typeof row.sourceRef !== "string") return null;
-    const brief = read({ ref: row.sourceRef, owner, digest: inputDigest, now: now() });
-    return brief.status === "ok" ? brief.bytes : null;
+    if (row.ref !== ref || row.owner !== owner || row.role !== role || row.inputDigest !== inputDigest) return false;
+    if (row.purpose !== DIAGNOSIS_PURPOSE || typeof row.sourceRef !== "string") return false;
+    return read({ ref: row.sourceRef, owner, digest: inputDigest, now: now() }).status === "ok";
   } catch {
-    return null;
+    return false;
   }
 }
 
@@ -140,7 +138,7 @@ export function diagnosisFactSource(ledger: DiagnosisFactLedger, read: (query: B
     facts: (request): PreAssignFacts => {
       const prior = priorRunFacts(ledger);
       if (prior === UNKNOWN_FACTS) return UNKNOWN_FACTS;
-      return pinnedBrief({ role: DIAGNOSIS_ROLE, purpose: DIAGNOSIS_PURPOSE }, ledger, read, now, request) === null ? prior : Object.freeze({ ...prior, ...TOOLLESS_CLEAR });
+      return isPinnedDiagnosis(ledger, read, now, request) ? Object.freeze({ ...prior, ...TOOLLESS_CLEAR }) : prior;
     },
   };
 }

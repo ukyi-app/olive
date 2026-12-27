@@ -70,7 +70,7 @@ function world(over: Partial<BriefDeskPorts> = {}) {
   const ports: AssignLoopPorts = {
     ledger,
     intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
-    connections: { candidates: () => ({ known: true, value: [{ connection: 1, target: "reader", principal: { kind: "worker_executor", role: "isolated_reader", instance: "r1", storage: "s1" }, keyId: "key-r1", hello: POLICY.assignment.expected }] }) },
+    connections: { candidates: () => ({ known: true, value: [] }) },
     withheld: { executors: () => ({ known: true, value: [] }) },
     facts: { facts: () => ({}) },
     credentials: { reference: async () => ({ known: false }) as never },

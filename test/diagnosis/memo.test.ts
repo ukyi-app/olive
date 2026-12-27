@@ -52,17 +52,6 @@ test("못 본 것: 실패의 까닭과 수, 잘린 답을 적고, 이어 읽은 
   ]);
 });
 
-test("못 본 것: 이어 읽기가 온전한 답으로 끝나야 앞쪽을 다 본 것으로 센다", () => {
-  const first = query({ outcome: "partial", next: "c1" });
-  const middle = query({ outcome: "partial", cursor: "c1", next: "c2" });
-  const cut = (count: number) => [`조회 ${count}번은 답의 일부만 봤다: /api/v1/pods`];
-  expect(unseenFrom([first, middle, query({ cursor: "c2" })])).toEqual([]);
-  expect(unseenFrom([first, query({ outcome: "absent", code: "not_found", cursor: "c1" })])).toEqual(cut(1));
-  expect(unseenFrom([first, middle, query({ outcome: "absent", code: "not_found", cursor: "c2" })])).toEqual(cut(2));
-  expect(unseenFrom([first, middle])).toEqual(cut(2));
-  expect(texts({ queries: [first, query({ outcome: "absent", code: "not_found", cursor: "c1" })] })).toContain("못 본 것: 조회 1번은 답의 일부만 봤다: /api/v1/pods");
-});
-
 test("본 곳: 대상과 시간 범위를 적고, 다 못 적으면 몇 곳을 뺐는지 적는다", () => {
   const window = { start: "2026-01-02T03:00:00Z", end: "2026-01-02T03:20:00Z" };
   expect(texts({ queries: [query(), query(), query({ family: "logs", target: "error", window })] })).toContain("본 곳: Kubernetes 상태 /api/v1/pods; 로그 error (2026-01-02T03:00:00Z~2026-01-02T03:20:00Z)");

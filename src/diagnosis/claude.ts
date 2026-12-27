@@ -71,14 +71,14 @@ export function questionInput(question: string, now: Date): string {
 }
 
 export interface Model {
-  // 프로세스가 끝났다. ok는 0으로 끝났다는 뜻이고, whole은 표준 출력을 끝까지 읽어 모든 줄을 전했고 마지막 줄이 끊기지 않았다는 뜻이다.
-  readonly ended: Promise<{ readonly ok: boolean; readonly whole: boolean }>;
+  // 표준 출력의 줄이 모두 전해지고 프로세스가 끝났다. ok는 0으로 끝났다는 뜻이다.
+  readonly ended: Promise<{ readonly ok: boolean }>;
   // SIGTERM, 유예, SIGKILL. 여러 번 불러도 한 번이다.
   stop(): void;
 }
 
-// 띄우지 못하면 null. onLine은 그 줄이 온전한 사건이었는지 답한다.
-export function startModel(plan: ClaudePlan, input: string, options: { readonly graceMs: number; readonly onLine: (line: string) => boolean }): Model | null {
+// 띄우지 못하면 null.
+export function startModel(plan: ClaudePlan, input: string, options: { readonly graceMs: number; readonly onLine: (line: string) => void }): Model | null {
   let child: Bun.Subprocess<Uint8Array, "pipe", "ignore">;
   try {
     child = Bun.spawn([plan.claudeBin, ...claudeArgv(plan)], { cwd: plan.work, env: claudeEnv(plan), stdin: new TextEncoder().encode(input), stdout: "pipe", stderr: "ignore" });
@@ -95,34 +95,26 @@ export function startModel(plan: ClaudePlan, input: string, options: { readonly 
     }, options.graceMs);
   };
   const reader = child.stdout.getReader();
-  let abandoned = false;
   const read = (async () => {
     const decoder = new TextDecoder();
     let buffer = "";
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) {
-        // 아래에서 cancel한 읽기도 done으로 온다. 출력의 끝이 아니므로 남은 글이 온전한 줄인지 알 수 없다.
-        if (abandoned) return false;
-        // 글자가 중간에 끊겼으면 여기서 대체 문자가 나와 온전한 사건이 되지 못한다.
-        buffer += decoder.decode();
-        return buffer === "" || options.onLine(buffer);
-      }
+      if (done) return;
       buffer += decoder.decode(value, { stream: true });
       for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
         options.onLine(buffer.slice(0, at));
         buffer = buffer.slice(at + 1);
       }
     }
-  })().catch(() => false);
+  })().catch(() => {});
   const ended = (async () => {
     const code = await child.exited;
     clearTimeout(killer);
     // 남은 후손이 표준 출력을 쥐고 있으면 끝이 오지 않는다. 이미 나온 줄을 읽을 만큼만 기다린다.
-    const whole = await Promise.race([read, Bun.sleep(500).then(() => false)]);
-    abandoned = true;
+    await Promise.race([read, Bun.sleep(500)]);
     void reader.cancel().catch(() => {});
-    return { ok: code === 0, whole };
+    return { ok: code === 0 };
   })();
   return { ended, stop };
 }

@@ -1,6 +1,6 @@
 // 관측 중계의 길, 매개변수, 실패 코드를 아는 단 한 자리. 중계(src/observation/)의 꼴이 바뀌면 여기만 고친다.
 // 매개변수의 꼴과 상한은 중계가 지킨다. 여기서는 모르는 이름을 거절하고, 모델에게 꼴을 알리고, 답을 읽는다.
-import type { Family, QueryRecord } from "./shared.ts";
+import type { Family } from "./shared.ts";
 
 export const SERVER_NAME = "observation";
 
@@ -49,18 +49,6 @@ export const KUBE_PATHS = {
   ],
   cluster: ["/api/v1/nodes", "/api/v1/namespaces", "/api/v1/persistentvolumes", "/apis/cert-manager.io/v1/clusterissuers"],
 } as const;
-
-// 기록의 자리(target)가 가리키는 Kubernetes 자료. 읽어 주는 리소스의 경로가 아니면 null이다.
-// 네임스페이스나 객체의 이름이 events일 수 있어 이름이 아니라 자리로 가른다.
-export function kubeSourceOf(target: string): { readonly kind: "event" | "object_state"; readonly path: string } | null {
-  const path = target.split(" ")[0]!;
-  const parts = path.split("/").slice(1);
-  const api = parts.splice(0, parts[0] === "apis" ? 3 : 2);
-  const resource = parts[0] === "namespaces" && parts.length > 2 ? parts[2]! : parts[0];
-  const known: readonly string[] = [...KUBE_PATHS.namespaced, ...KUBE_PATHS.cluster];
-  if (!known.includes(`/${api.join("/")}/${resource}`)) return null;
-  return { kind: resource === "events" ? "event" : "object_state", path };
-}
 
 const WINDOW = {
   start: { description: "시작 시각. 2026-01-02T03:04:05Z 꼴. 최근 48시간 안. 지난 창을 볼 때는 end와 함께 준다. 한도를 조금 넘긴 창은 한도로 당겨 조회하고, 실제로 본 창은 답의 window에 있다" },
@@ -364,20 +352,6 @@ export function readAnswer(status: number, text: string): RelayAnswer {
   const error = body.error;
   if (body.ok !== false || !isObject(error) || typeof error.code !== "string" || !NAME.test(error.code)) return unreadable;
   return { ok: false, failure: { code: error.code, reason: typeof error.reason === "string" && NAME.test(error.reason) ? error.reason : null } };
-}
-
-// 끝까지 본 조회: 온전한 답이거나, 커서로 이어 읽은 것이 온전한 답으로 끝난 쪽이다. 이어 읽다가 실패하거나 "대상 없음"을 받으면 나머지는 오지 않은 것이다.
-// 커서는 앞 조회의 답에서만 나오므로 뒤에서부터 본다.
-export function finishedOf(queries: readonly QueryRecord[]): ReadonlySet<QueryRecord> {
-  const finished = new Set<QueryRecord>();
-  const cursors = new Set<string>();
-  for (const query of [...queries].reverse()) {
-    const { outcome, next, cursor } = query;
-    if (outcome !== "ok" && !(outcome === "partial" && next !== null && cursors.has(next))) continue;
-    finished.add(query);
-    if (cursor !== null) cursors.add(cursor);
-  }
-  return finished;
 }
 
 // 줄인 모드의 중계가 숨긴 글이나 묶음의 자리에 두는 표시(src/observation/facts.ts)의 사본. 둘이 갈라지면 test/diagnosis/relay-routes.test.ts가 실패한다.

@@ -3,18 +3,15 @@
 // ID·digest·시각·내용은 이 시험이 지어낸 값이다.
 import { expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
-import { executorName, limits as v1Limits } from "../../../src/contract/v1/index.ts";
+import { limits as v1Limits } from "../../../src/contract/v1/index.ts";
 import { assembleCandidate, type CandidateFetchOutcome, type CandidatePiece, type Envelope, FRONTDOOR_CONTRACT, limits } from "../../../src/contract/v2/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
 import { CANDIDATE_FETCH_MAX_PER_WINDOW, CANDIDATE_FETCH_WINDOW_MS, type CandidateNote, ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
 import { createFrontDoorLink, createNonceBook, type FrontDoorCandidates } from "../../../src/supervisor/frontdoor/link.ts";
-import { createFrontDoorOutputs } from "../../../src/supervisor/frontdoor/outputs.ts";
-import { publicationFields } from "../../../src/supervisor/frontdoor/publication-output.ts";
-import { openArtifactStore } from "../../../src/supervisor/scheduler/artifact-store.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { deleteStored, type ResultBackend, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
-import { digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
+import { digest, id, must, NOW, open, sendOutput, startedWorker, tempDir, tempPath } from "../../ledger/helpers.ts";
 
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const UNAVAILABLE: CandidatePiece = { state: "unavailable" };
@@ -114,130 +111,6 @@ test("답하지 않음: 보관소를 읽지 못하면 모름이고(unavailable�
   expect(limited.candidates.piece(s.contentDigest, 0)).toBeUndefined();
   now = NOW + CANDIDATE_FETCH_WINDOW_MS;
   expect(limited.candidates.piece(s.contentDigest, 0)).toMatchObject({ state: "chunk" });
-});
-
-// 입력 하나가 맡긴 작성 실행과 보관된 묶음. 후보는 실제 송신기로 장부에 적는다(붙은 링크가 없어 싣지는 않는다).
-function bundled(bytes: Uint8Array = new TextEncoder().encode("변경 묶음")) {
-  const time = { at: NOW };
-  const real = ready(open(tempPath(), { clock: () => time.at }));
-  const owner = id();
-  const source = { ref: `source-store/${id()}`, digest: digest("원문"), expiresAt: NOW + 3_600_000 };
-  must(real.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest("입력"), stopGeneration: 0, source: "admin", sourceRef: source, now: NOW }));
-  const dir = tempDir();
-  const made = createFileResultBackend({ dir, maxRecordBytes: 32_768 });
-  const opened = openArtifactStore(dir, createFileResultBackend);
-  if (made.status !== "ok" || !opened.ok) throw new Error("보관소");
-  const store = opened.store;
-  const contentDigest = sha(bytes);
-  // 작성 실행 하나를 받고 그 묶음을 보관한다.
-  const author = (inputRequestId: string | null = owner) => {
-    const { runId } = must(real.admitRun(worker({ role: "code_author", executorId: executorName("code_author", "0", "store-a"), inputRequestId }))).run;
-    expect(store.keep({ runId, digest: contentDigest, bytes }, owner, NOW)).toBeNull();
-    return runId;
-  };
-  const runId = author();
-  const gate = { open: true, stop: 0, broken: false };
-  const state = { store: "real" as "real" | "unknown" | "missing", overrides: {} as Record<string, unknown> };
-  const reads: string[] = [];
-  const ledger = new Proxy(real, {
-    get(target, name) {
-      const value = Reflect.get(target, name, target);
-      if (typeof value !== "function") return value;
-      return (...args: unknown[]) => (reads.push(String(name)), Object.hasOwn(state.overrides, name) ? state.overrides[String(name)] : value.apply(target, args));
-    },
-  }) as Ledger;
-  const outputs = createFrontDoorOutputs({ ledger: real, gate: { intakeOpen: () => true, stopGeneration: () => 0 }, current: () => undefined, now: () => time.at, random: { bytes: (n) => new Uint8Array(randomBytes(n)) } });
-  const issue = async (run = runId, input = owner): Promise<string> => {
-    const sent = await outputs.issue({ action: "publication_candidate", fields: publicationFields(run, contentDigest, input) });
-    if (sent.kind !== "unanswered") throw new Error(sent.kind);
-    return sent.attempt.job.job_id;
-  };
-  const notes: CandidateNote[] = [];
-  const portOf = (withStore: boolean) =>
-    ledgerCandidates({
-      ledger,
-      backend: made.backend,
-      ...(withStore ? { artifacts: { read: (run: string, wanted: string) => (state.store === "real" ? store.read(run, wanted) : { status: state.store }) } } : {}),
-      gate: {
-        intakeOpen: () => {
-          if (gate.broken) throw new Error("latched");
-          return gate.open;
-        },
-        stopGeneration: () => gate.stop,
-      },
-      now: () => NOW,
-      observe: (note) => notes.push(note),
-    });
-  const candidates = portOf(true);
-  return { real, time, owner, source, runId, author, contentDigest, gate, state, reads, issue, notes, portOf, ask: (offset = 0) => candidates.piece(contentDigest, offset) };
-}
-type Bundled = ReturnType<typeof bundled>;
-
-test("게시 후보: 낸 묶음을 32KiB 조각으로 주고 현관의 조립이 같은 바이트로 끝난다. 내기 전에는 보관돼 있어도 주지 않는다", async () => {
-  const bytes = new Uint8Array(randomBytes(70_000));
-  const w = bundled(bytes);
-  expect(w.ask()).toEqual(UNAVAILABLE);
-  await w.issue();
-  const outcomes = [0, 32_768, 65_536].map((offset): CandidateFetchOutcome => ({ answered: true, reply: { in_reply_to: id(), candidate_digest: w.contentDigest, offset, piece: w.ask(offset) as CandidatePiece } }));
-  const assembled = assembleCandidate(w.contentDigest, outcomes);
-  expect(assembled.kind === "complete" && Buffer.compare(assembled.bytes, bytes)).toBe(0);
-  expect(w.ask(70_000)).toEqual(UNAVAILABLE);
-  expect(w.notes).toEqual([]);
-});
-
-test("게시 후보: 지문이 같아도 낸 출력의 작업, 실행, 입력이 그 게시 줄의 것이 아니면 주지 않는다", async () => {
-  const cases: [string, (w: Bundled) => unknown][] = [
-    ["출력 없이 게시 줄만 있음", (w) => must(w.real.recordPublication({ frontJobId: id(), candidateDigest: w.contentDigest, runId: w.runId, now: NOW }))],
-    ["실행이 없는 출력", (w) => sendOutput(w.real, "publication_candidate", { candidateDigest: w.contentDigest })],
-    ["본문이 그 실행의 것이 아닌 출력", (w) => sendOutput(w.real, "publication_candidate", { candidateDigest: w.contentDigest, runId: w.runId })],
-    ["다른 입력으로 낸 출력", (w) => w.issue(w.runId, id())],
-    ["맡긴 입력이 없는 실행", (w) => w.issue(w.author(null))],
-    ["답 글로 낸 같은 지문", (w) => sendOutput(w.real, "reply_candidate", { candidateDigest: w.contentDigest })],
-  ];
-  for (const [label, prepare] of cases) {
-    const w = bundled();
-    await prepare(w);
-    expect([label, w.ask(), w.notes]).toEqual([label, UNAVAILABLE, []]);
-  }
-});
-
-test("게시 후보: 취소, 잊기, 확정, 세대가 바뀐 뒤에는 주지 않고, 만료 뒤에는 준다. 읽지 못하거나 접수가 닫혀 있으면 답하지 않는다", async () => {
-  const chunk = { state: "chunk", total: 13, chunk_b64url: Buffer.from("변경 묶음").toString("base64url") } as const;
-  const settle = (outcome: "posted" | "not_posted") => (w: Bundled, jobId: string) =>
-    must(w.real.settleFrontDoorPublication({ recipient: "front-door", jobId, outcome, prNumber: outcome === "posted" ? 17 : null, now: NOW }));
-  const unread = (name: string) => (w: Bundled) => void (w.state.overrides[name] = { known: false, reason: "io_error" });
-  const silent = (cause: string) => [undefined, [{ kind: "unknown", cause }]];
-  const cases: [string, (w: Bundled, jobId: string) => unknown, unknown][] = [
-    ["그대로", () => undefined, [chunk, []]],
-    ["만료", (w) => void (w.time.at = w.source.expiresAt + 1), [chunk, []]],
-    ["취소", (w) => must(w.real.cancelInput(w.owner, NOW)), [UNAVAILABLE, []]],
-    ["잊기", (w) => must(w.real.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("잊기"), sourceRef: w.source.ref, now: NOW })), [UNAVAILABLE, []]],
-    ["올림", settle("posted"), [UNAVAILABLE, []]],
-    ["올리지 않음", settle("not_posted"), [UNAVAILABLE, []]],
-    ["정지 세대가 바뀜", (w) => void (w.gate.stop = 1), [UNAVAILABLE, []]],
-    ["실행 세대가 바뀜", (w) => void (w.state.overrides.runEpoch = { known: true, value: 2 }), [UNAVAILABLE, []]],
-    ["보관소에서 지워짐", (w) => void (w.state.store = "missing"), [UNAVAILABLE, []]],
-    ["접수가 닫힘", (w) => void (w.gate.open = false), silent("gate")],
-    ["접수 문을 읽지 못함", (w) => void (w.gate.broken = true), silent("gate")],
-    ["보관소를 읽지 못함", (w) => void (w.state.store = "unknown"), silent("store")],
-    ...["publications", "getRun", "frontDoorSentOutput", "frontDoorSentJob", "inputSource", "runEpoch"].map((name): [string, (w: Bundled) => unknown, unknown] => [name, unread(name), silent("ledger")]),
-  ];
-  for (const [label, change, expected] of cases) {
-    const w = bundled();
-    await change(w, await w.issue());
-    expect<unknown[]>([label, w.ask(), w.notes]).toEqual([label, ...(expected as unknown[])]);
-  }
-});
-
-test("게시 후보: 같은 묶음을 낸 실행이 둘이면 하나가 끝나도 다른 하나의 것으로 준다. 보관소가 없는 감독은 장부를 더 읽지 않는다", async () => {
-  const w = bundled();
-  const first = await w.issue();
-  await w.issue(w.author());
-  must(w.real.settleFrontDoorPublication({ recipient: "front-door", jobId: first, outcome: "not_posted", prNumber: null, now: NOW }));
-  expect(w.ask()).toMatchObject({ state: "chunk" });
-  w.reads.length = 0;
-  expect(w.portOf(false).piece(w.contentDigest, 0)).toEqual(UNAVAILABLE);
-  expect(w.reads).toEqual(["frontDoorSelfCandidate", "frontDoorCandidateRef"]);
 });
 
 // 감독 링크 하나와 현관 쪽 봉투. candidates가 없으면 후보 포트 없는 연결이다.

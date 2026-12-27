@@ -20,11 +20,6 @@ export interface RoleProfile {
   // "brief"면 그 실행의 질문 바이트를 역할 프로그램의 stdin으로 넣는다. 질문을 받지 못하면 띄우지 않는다. 칸이 없으면 stdin을 열지 않고
   // 질문 틀도 받지 않는다.
   readonly stdin?: "brief";
-  // "bytes"면 역할이 낸 결과 묶음을 감독에 나른다. 작성 역할(code_author)만 켤 수 있고, 칸이 없는 역할이 묶음을 내면 그 결과는 실패다.
-  readonly artifact?: "bytes";
-  // "bundle"이면 감독이 내려보낸 변경 묶음을 역할 컨테이너의 정한 파일(bundle-file.ts의 INPUT_FILE)에 써 둔 뒤 띄운다. 받지 못하면 띄우지
-  // 않는다. 자체 리뷰 역할(pr_review)만, 부탁을 받는 칸(stdin)과 함께만 켤 수 있다.
-  readonly inputFile?: "bundle";
 }
 
 export class ProfileError extends Error {
@@ -49,8 +44,6 @@ export function fixProfile(profile: RoleProfile): RoleProfile {
   if ([profile.program, profile.cwd, ...profile.argv].some(hasNul)) throw new ProfileError("nul_in_profile");
   if (!ENV_NAME.test(profile.credentialEnv)) throw new ProfileError("credential_env_invalid");
   if (profile.stdin !== undefined && profile.stdin !== "brief") throw new ProfileError("stdin_invalid");
-  if (profile.artifact !== undefined && (profile.artifact !== "bytes" || profile.role !== "code_author")) throw new ProfileError("artifact_invalid");
-  if (profile.inputFile !== undefined && !inputFileFits(profile)) throw new ProfileError("input_file_invalid");
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(profile.env)) {
     if (!ENV_NAME.test(name) || name === profile.credentialEnv || typeof value !== "string" || hasNul(value)) throw new ProfileError("env_invalid");
@@ -65,14 +58,7 @@ export function fixProfile(profile: RoleProfile): RoleProfile {
     env: Object.freeze(env),
     credentialEnv: profile.credentialEnv,
     ...(profile.stdin === undefined ? {} : { stdin: profile.stdin }),
-    ...(profile.artifact === undefined ? {} : { artifact: profile.artifact }),
-    ...(profile.inputFile === undefined ? {} : { inputFile: profile.inputFile }),
   });
-}
-
-// 변경 묶음을 내려받는 칸이 이 프로필에 맞는가. 부탁(stdin) 없이는 어느 묶음을 볼지 역할이 알 수 없다. 기동 때 프로필 파일을 읽는 쪽도 이것으로 본다.
-export function inputFileFits(profile: { readonly role?: unknown; readonly stdin?: unknown; readonly inputFile?: unknown }): boolean {
-  return profile.inputFile === "bundle" && profile.role === "pr_review" && profile.stdin === "brief";
 }
 
 // 자격 값은 지시에 없다. 그 실행의 값을 내어 주는 곳이 따로 있다(같은 연결의 자격 값 틀을 받는 우편함, credential-inbox.ts).

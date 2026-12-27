@@ -11,19 +11,15 @@ export type Step =
   | { readonly say: string; readonly input?: number; readonly output?: number; readonly open?: true; readonly stop?: string }
   // 스트림에 시작이 없는 응답(진행 중에 토큰을 셀 수 없는 꼴).
   | { readonly unseen: true }
-  // status는 API가 준 상태 코드다. 비우면 코드를 모르는 오류다. assistant와 result는 그 줄에 더할 칸이고, before는 그 앞에 낼 줄이다.
-  | { readonly apiError: string; readonly status?: number; readonly assistant?: object; readonly result?: object; readonly before?: readonly object[] }
+  // status는 API가 준 상태 코드다. 비우면 코드를 모르는 오류다.
+  | { readonly apiError: string; readonly status?: number }
   | { readonly hang: "polite" | "stubborn" }
-  // 표준 출력을 쥔 자식을 남긴다.
-  | { readonly orphanMs: number }
   | { readonly die: number | "SIGKILL" };
 
 export interface Script {
   readonly steps: readonly Step[];
   // 광고된 도구에 더할 이름.
   readonly extraTools?: readonly string[];
-  // 마지막 result 줄 대신 그대로 쓸 글. 줄바꿈을 더하지 않는다.
-  readonly ending?: string;
 }
 
 export type Note =
@@ -121,12 +117,9 @@ if (import.meta.main) {
     } else if ("unseen" in step) {
       out({ type: "assistant", message: { id: "msg_unseen", model: "claude-fake", usage: { output_tokens: 1 } } });
     } else if ("apiError" in step) {
-      for (const line of step.before ?? []) out(line);
-      out({ type: "assistant", message: { id: "synthetic", model: "<synthetic>", content: [{ type: "text", text: step.apiError }] }, ...step.assistant });
-      out({ type: "result", subtype: "success", is_error: true, api_error_status: step.status ?? null, result: step.apiError, ...step.result });
+      out({ type: "assistant", message: { id: "synthetic", model: "<synthetic>", content: [{ type: "text", text: step.apiError }] } });
+      out({ type: "result", subtype: "success", is_error: true, api_error_status: step.status ?? null, result: step.apiError });
       process.exit(1);
-    } else if ("orphanMs" in step) {
-      Bun.spawn(["/bin/sleep", String(step.orphanMs / 1_000)], { stdin: "ignore", stdout: "inherit", stderr: "ignore" }).unref();
     } else if ("hang" in step) {
       if (step.hang === "stubborn") process.on("SIGTERM", () => {});
       await new Promise(() => setInterval(() => {}, 1_000));
@@ -136,7 +129,6 @@ if (import.meta.main) {
       await new Promise(() => {});
     }
   }
-  if (script.ending === undefined) out({ type: "result", subtype: "success", is_error: false });
-  else process.stdout.write(script.ending);
+  out({ type: "result", subtype: "success", is_error: false });
   process.exit(0);
 }

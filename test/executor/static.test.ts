@@ -19,8 +19,6 @@ const READABLE = new Set([
   "deadline_at",
   // 값 틀로 온 질문의 지문과 대조한다(질문 자체는 본문에 없다).
   "input_digest",
-  // 결과 조각 틀로 온 변경 묶음의 지문·길이와 대조한다(묶음 자체는 본문에 없다).
-  "bundle",
   "credential",
   "reason",
   "lease_until",
@@ -287,5 +285,5 @@ test("정적: 본체 init은 program.ts 한 곳에서만 띄우고 socket.ts의 
   expect(spawner).toContain("Bun.spawn([plan.program, ...plan.argv], {");
   const init = await code(BODY_INIT);
   expect([...init.matchAll(/\bspawnProgram\(/g)]).toHaveLength(1);
-  expect(init).toContain("{ program: options.claudeBin, argv: options.author === true ? AUTHOR_CLAUDE_ARGV : CLAUDE_ARGV, cwd: work, env, ...PTY_SIZE }");
+  expect(init).toContain("{ program: options.claudeBin, argv: CLAUDE_ARGV, cwd: work, env, ...PTY_SIZE }");
 });
