@@ -4,12 +4,13 @@ import { afterAll, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runReader } from "../../src/reader/claude.ts";
+import { runReader } from "../../src/claude/ask.ts";
 import { READER_LIMITS } from "../../src/reader/limits.ts";
 import { materialOf } from "../../src/reader/prompt.ts";
 import { SESSION, type Started, TOKEN as TOKEN_MARK } from "../author/fake-claude.ts";
+import { answered } from "../claude/lines.ts";
 import launch from "./fixtures/claude-launch.json";
-import { answered, batch } from "./role-support.ts";
+import { batch } from "./role-support.ts";
 
 const TOKEN = "sk-ant-oat01-FAKE-not-a-real-token-0123456789";
 const home = realpathSync(mkdtempSync(join(tmpdir(), "rl-")));

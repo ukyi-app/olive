@@ -6,9 +6,9 @@ import { BUILTIN_PLUGINS } from "../author/claude-settings.ts";
 import { CLAUDE_PATH, CREDENTIAL_ENV } from "../body/config.ts";
 import { MODEL, tokensOfBytes } from "../diagnosis/limits.ts";
 import { relayUrlFrom } from "../diagnosis/settings.ts";
-import { type Failure, ReaderStream, type StreamEnd } from "./claude-stream.ts";
-import type { ReaderLimits } from "./limits.ts";
-import { SYSTEM_PROMPT } from "./prompt.ts";
+import type { ReaderLimits } from "../reader/limits.ts";
+import { SYSTEM_PROMPT } from "../reader/prompt.ts";
+import { type Failure, ReaderStream, type StreamEnd } from "./ask-stream.ts";
 
 // 줄의 꼴과, 끈 도구가 요청에서도 빠지는지를 이 판에서 쟀다. 바꾸면 test/reader/measure-claude.ts로 다시 잰다(role.md).
 export const CLAUDE_VERSION = "2.1.358";
@@ -40,7 +40,7 @@ export function readerArgv(sessionId: string): string[] {
     "--effort", MODEL.effort,
     "--output-format", "stream-json",
     "--verbose",
-    // 응답이 끝난 까닭은 이 흐름에만 온다(claude-stream.ts).
+    // 응답이 끝난 까닭은 이 흐름에만 온다(ask-stream.ts).
     "--include-partial-messages",
     "--session-id", sessionId,
     "--no-session-persistence",

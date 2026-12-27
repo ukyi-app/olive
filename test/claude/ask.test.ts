@@ -1,15 +1,15 @@
-// 인자와 환경의 전부, 띄우기 전의 거절, 끝내기. 실제 Claude Code의 경계는 measure-claude.ts로 잰다.
+// 인자와 환경의 전부, 띄우기 전의 거절, 끝내기. 실제 Claude Code의 경계는 test/reader/measure-claude.ts로 잰다.
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_VERSION as AUTHOR_VERSION } from "../../src/author/claude.ts";
 import { LIMITS } from "../../src/diagnosis/limits.ts";
-import { CLAUDE_VERSION, readerArgv, type ReaderOptions, runReader } from "../../src/reader/claude.ts";
+import { CLAUDE_VERSION, readerArgv, type ReaderOptions, runReader } from "../../src/claude/ask.ts";
 import { READER_LIMITS } from "../../src/reader/limits.ts";
 import { SYSTEM_PROMPT } from "../../src/reader/prompt.ts";
 import { SESSION, type Started, type Step } from "../author/fake-claude.ts";
-import { answered, apiError, init } from "./role-support.ts";
+import { answered, apiError, init } from "./lines.ts";
 
 const TOKEN = "sk-ant-oat01-FAKE-not-a-real-token-0123456789";
 const RELAY = "http://203.0.113.7:8080";

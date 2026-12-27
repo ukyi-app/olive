@@ -1,10 +1,10 @@
 // 격리 읽기의 결과를 본체에 줄 상태로 읽는다. 이름표의 뜻은 src/reader/role.md에 있다.
 // 역할 프로그램은 남이 쓴 글을 읽은 컨테이너에서 돈다. 그래서 항목을 그대로 옮기지 않는다: 닫힌 이름과 수로 풀고, 그 값으로 역할과 같은 함수가 결과를 다시 지어
 // 받은 것과 글자까지 같을 때만 준다. 하나라도 다르면 전체를 버린다. 글로 나가는 칸은 untrusted_note 하나다.
+import type { StopReason } from "../../claude/ask.ts";
 import { limits, type Result } from "../../contract/v1/index.ts";
 import type { GetRejection } from "../../github/get.ts";
 import { AUTHORS, type Batch, BATCH_MAX_BYTES, SOURCE_KINDS, SOURCES_MAX, type Source } from "../../reader/batch.ts";
-import type { StopReason } from "../../reader/claude.ts";
 import type { CollectRejection, Omitted } from "../../reader/collect.ts";
 import type { RequestReason } from "../../reader/request.ts";
 import { CLAIM_KINDS, CLAIMS_MAX, type Claim, RESULT_KINDS, type ResultReason, STATUSES, wrappedNote } from "../../reader/result.ts";
@@ -67,7 +67,7 @@ export const FAILED_REASONS: {
   },
 };
 
-// 풀리는 때를 함께 내는 까닭(src/reader/claude-stream.ts의 finish, src/reader/collect.ts의 rateLimit).
+// 풀리는 때를 함께 내는 까닭(src/claude/ask-stream.ts의 finish, src/reader/collect.ts의 rateLimit).
 const TIMED = new Set<string>(["rate_limit", "billing", "rate_limited"] satisfies (StopReason | CollectRejection)[]);
 
 const nameIn = <T extends string>(names: Readonly<Record<T, true>>, text: string | undefined): T | null => (text !== undefined && Object.hasOwn(names, text) ? (text as T) : null);

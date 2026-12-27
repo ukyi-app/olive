@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { type Failure, ReaderStream } from "../../src/reader/claude-stream.ts";
-import { answered, apiError, assistant, block, ended, init, result, started, streamed } from "./role-support.ts";
+import { type Failure, ReaderStream } from "../../src/claude/ask-stream.ts";
+import { answered, apiError, assistant, block, ended, init, result, started, streamed } from "./lines.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";

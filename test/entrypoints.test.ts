@@ -478,14 +478,14 @@ test("entrypoints: 자체 리뷰 역할 프로그램에서 닿는 코드는 듣�
   expect(having(/\bverifyBundle\b/)).toEqual(["src/author/verify.ts"]);
 });
 
-test("entrypoints: 격리 읽기 역할 프로그램에서 닿는 코드는 듣지 않고, 스스로 나가는 곳은 src/github/get.ts, 띄우는 곳은 src/reader/claude.ts 하나씩이다. 진단의 실행에 닿지 않는다", async () => {
+test("entrypoints: 격리 읽기 역할 프로그램에서 닿는 코드는 듣지 않고, 스스로 나가는 곳은 src/github/get.ts, 띄우는 곳은 src/claude/ask.ts 하나씩이다. 진단의 실행에 닿지 않는다", async () => {
   const files = await reachable("src/main/reader.ts");
   const having = (pattern: RegExp) => [...files].filter(([, source]) => pattern.test(source)).map(([path]) => relative(root, path)).sort();
   expect(having(anyListening)).toEqual([]);
   // settings.ts는 주소의 꼴만 본다.
   expect(having(/(?<![.\w])fetch\(|\bBun\.connect\b|\bnode:(?:http|https|http2|tls|net|dgram)\b/)).toEqual(["src/diagnosis/settings.ts", "src/github/get.ts"]);
-  expect(having(/\bnode:child_process\b|\bBun\.(?:spawn|spawnSync|\$)/)).toEqual(["src/reader/claude.ts"]);
-  expect([...files.get(join(root, "src/reader/claude.ts"))!.matchAll(/\bBun\.spawn\(/g)]).toHaveLength(1);
+  expect(having(/\bnode:child_process\b|\bBun\.(?:spawn|spawnSync|\$)/)).toEqual(["src/claude/ask.ts"]);
+  expect([...files.get(join(root, "src/claude/ask.ts"))!.matchAll(/\bBun\.spawn\(/g)]).toHaveLength(1);
 });
 
 test("entrypoints: observation-relay는 환경이 없으면 첫 이름을 한 줄 찍고 120으로 끝난다", () => {
