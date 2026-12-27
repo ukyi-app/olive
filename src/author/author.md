@@ -48,6 +48,7 @@
 - **`path:`** 기준에 있던 파일의 이름이다. 비밀로 보이면 `withheld`다. **모델이 지은 이름은 싣지 않는다:** 이름표 없는 비밀이 이름에 들면 검사가 알아보지 못한다. 폴더를 읽다 거절한 이름(링크 따위)도 그래서 없고, 그때는 `file:`도 없다.
 - **`cleanup:`** 실패한 뒤의 정리까지 실패했다. 값은 `author_running`, `author_unknown`, `work_not_cleared`다.
 - **`model:`** 모델이 쓴 글이다(되묻는 말과 선택지, 못 한 까닭). 믿지 않는 글로 다룬다.
+- **PR의 제목과 본문은 모델의 요약에서 지어 묶음에 넣는다**(`prompt.ts`의 `publication`). 본문의 맨 앞은 코드가 쓰는 `REVIEW_NOTICE`다: 현관이 긴 본문의 뒤를 자르므로 뒤에 두지 않는다.
 - **묶음은 `/tmp/olive-author.bundle`(`src/executor/bundle-file.ts`의 `BUNDLE_FILE`)에 있다.** 통과한 때만 생긴다. 프로그램이 0으로 끝난 뒤, 대리가 `/tmp`를 비우기 전에 읽는다(`src/agent/agent.md`). 결과에는 참조를 적지 않는다: 참조는 실행기가 바이트에서 만든다.
 
 ## 띄우기

@@ -107,7 +107,9 @@ test("넘기는 것: 받기에는 부탁의 저장소와 커밋을, 리뷰어에
   });
   expect(seen).toEqual([{ repository: "ukyi-app/homelab-smoke", commit: INPUT.base_commit, proxy: options.proxy }, [options.codexBin, options.stateDir, options.auth, options.relayUrl, []]]);
   expect(material).toContain(`bundle_digest: ${INPUT.bundle_digest}\n`);
-  expect(material).toContain(`|${INPUT.request}\n`);
+  // 검증 명령의 표가 이 저장소에서 돌리는 명령이다.
+  expect(material).toContain("\n[이미 통과한 검증] 이 변경을 적용한 소스에서 `bun test` 명령이 통과했다.");
+  expect(material).not.toContain(INPUT.request);
 });
 
 const failed = (reason: string) => ends({ kind: "failed", reason } as ReviewEnd);
