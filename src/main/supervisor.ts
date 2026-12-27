@@ -30,6 +30,7 @@ import { TEST_FRONT_DOOR_ENVIRONMENT, testFrontDoorPorts, testOriginOf } from ".
 import { frontDoorPairProblem, ledgerCopyPairProblem } from "../supervisor/transport/tls-server.ts";
 import { accountFromEnv, accountRevisionFromEnv, assignmentFrom, type ProfileUse, profileRevisionsFromEnv } from "../supervisor/runtime/assign-policy.ts";
 import { AUTHOR_ENV, authorFromEnv } from "../supervisor/runtime/author-assign.ts";
+import { PULL_REVIEW_ENV, pullReviewFromEnv } from "../supervisor/runtime/pull-assign.ts";
 import { READER_ENV, readerFromEnv } from "../supervisor/runtime/reader-assign.ts";
 import { REVIEW_ENV, reviewFromEnv } from "../supervisor/runtime/review-assign.ts";
 import { DIAGNOSIS_ENV, DIAGNOSIS_ROLE, diagnosisFromEnv, withDiagnosis } from "../supervisor/runtime/diagnosis-assign.ts";
@@ -90,6 +91,7 @@ export const SUPERVISOR_ENV = [
 // 작성 역할의 기대 프로필 revision이나 대상이 없어도 91이다.
 // OLIVE_REVIEW_*: 자체 리뷰 배정의 숫자(runtime/review-assign.ts). 규칙은 위와 같고, 작성이 꺼졌어도 91이다.
 // OLIVE_READER_*: 격리 읽기 배정의 숫자(runtime/reader-assign.ts). 규칙은 작성과 같다. 작성과 자체 리뷰가 꺼져 있어도 켤 수 있다.
+// OLIVE_PULL_REVIEW_*: 공개 PR 리뷰 배정의 숫자(runtime/pull-assign.ts). 규칙은 위와 같고, 자체 리뷰와 따로 켜고 끈다.
 export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_ACCOUNT_NAME",
   "OLIVE_ACCOUNT_REVISION",
@@ -107,6 +109,7 @@ export const SUPERVISOR_OPTIONAL_ENV = [
   ...AUTHOR_ENV,
   ...REVIEW_ENV,
   ...READER_ENV,
+  ...PULL_REVIEW_ENV,
 ] as const;
 
 // 파일 이름. 폴더는 환경이 주고 이름은 코드가 정한다. 장부 파일 이름은 장부 초기화 진입점과 함께 쓴다(ledger-path.ts).
@@ -268,6 +271,13 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
     if (!Object.hasOwn(profileRevisions.value, READER_ROLE)) return invalid("OLIVE_PROFILE_REVISIONS");
     if (!hasTarget(READER_ROLE)) return invalid("OLIVE_TARGETS");
   }
+  const pullReview = pullReviewFromEnv(env);
+  if (!pullReview.ok) return pullReview;
+  if (pullReview.value !== null) {
+    if (diagnosis.value === null) return { ok: false, name: DIAGNOSIS_ENV[0], problem: "missing" };
+    if (!Object.hasOwn(profileRevisions.value, REVIEW_ROLE)) return invalid("OLIVE_PROFILE_REVISIONS");
+    if (!hasTarget(REVIEW_ROLE)) return invalid("OLIVE_TARGETS");
+  }
   // 시험 배정 값(O-D)은 시험 작업 넣기와 같은 시험 값에서만 쓴다. 운영 값에서는 null이고 실행 계획 없음·요청 한도 0·사실 모름이다.
   const testAssign = testJobs === "on" ? testAssignPolicy() : null;
   const assignment = assignmentFrom(targets, profileRevisions.value, policyRevision);
@@ -334,6 +344,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       ...(author.value !== null ? { author: author.value } : {}),
       ...(review.value !== null ? { review: review.value } : {}),
       ...(reader.value !== null ? { reader: reader.value } : {}),
+      ...(pullReview.value !== null ? { pullReview: pullReview.value } : {}),
     },
     frontDoor,
     live,
@@ -498,6 +509,7 @@ async function main(): Promise<never> {
   if (parsed.settings.author !== undefined) productionDeps.log("author_assign", { ...parsed.settings.author });
   if (parsed.settings.review !== undefined) productionDeps.log("review_assign", { ...parsed.settings.review });
   if (parsed.settings.reader !== undefined) productionDeps.log("reader_assign", { ...parsed.settings.reader });
+  if (parsed.settings.pullReview !== undefined) productionDeps.log("pull_review_assign", { ...parsed.settings.pullReview });
   // 실제 현관은 키 두 파일을 읽어야 만든다. 읽기·꼴 실패는 설정 오류(91)다: 빈 키로 뜨지 않는다.
   let frontDoor: FrontDoorSource = frontDoorFor(parsed.frontDoor);
   if (parsed.live !== null) {

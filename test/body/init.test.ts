@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { AUTH_WATCH } from "../../src/body/auth-watch.ts";
-import { ASK_AGAIN_FROM, AUTH_LOG_FILE, AUTHOR, AUTHOR_INSTRUCTION, BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CHANGE_ASK_MAX, CLAUDE_ARGV, claudeArgvFor, CONNECTOR_WATCH, CREDENTIAL_ENV, DIAGNOSIS, instructionFor, NO_RESEND_ERRORS, NO_WORKER, PROXY_ENV, PTY_SIZE, PUBLISH_INSTRUCTION, READING, READING_ASK_MORE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, REVIEW, REVIEW_ASK_MAX, RESULT_ASK_MAX, RESULT_HOLD_SECONDS, RESULT_MARKS, switchesFromCmdline, UNASSIGNED_PHASE } from "../../src/body/config.ts";
+import { ASK_AGAIN_FROM, AUTH_LOG_FILE, AUTHOR, AUTHOR_INSTRUCTION, BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CHANGE_ASK_MAX, CLAUDE_ARGV, claudeArgvFor, CONNECTOR_WATCH, CREDENTIAL_ENV, DIAGNOSIS, instructionFor, NO_RESEND_ERRORS, NO_WORKER, PROXY_ENV, PTY_SIZE, PULL_ASK_MORE, PUBLISH_INSTRUCTION, READING, READING_ASK_MORE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, REVIEW, REVIEW_ASK_MAX, RESULT_ASK_MAX, RESULT_HOLD_SECONDS, RESULT_MARKS, switchesFromCmdline, UNASSIGNED_PHASE } from "../../src/body/config.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
 import { isInputContent } from "../../src/contract/v2/sources.ts";
@@ -31,6 +31,9 @@ import { AUTHOR_DEADLINE_MIN_MS, AUTHOR_PURPOSE } from "../../src/supervisor/run
 import { createPublicationWiring, type PublicationWiringDeps } from "../../src/supervisor/runtime/publication-tool-wiring.ts";
 import { READER_DEADLINE_MIN_MS } from "../../src/supervisor/runtime/reader-assign.ts";
 import { REVIEW_DEADLINE_MIN_MS } from "../../src/supervisor/runtime/review-assign.ts";
+import { PULL_UNAVAILABLE_REASONS } from "../../src/contract/v2/index.ts";
+import { PULL_LIMITS } from "../../src/reviewer/pull-limits.ts";
+import { PULL_REVIEW_STATES, type PullReviewOutcome } from "../../src/supervisor/scheduler/pull-review-result.ts";
 import { type Reading, READING_STATES } from "../../src/supervisor/scheduler/reader-result.ts";
 import { REVIEW_STATES } from "../../src/supervisor/scheduler/review-result.ts";
 import { TARGET_NAMES } from "../../src/author/request.ts";
@@ -364,6 +367,54 @@ test("격리 읽기의 지시: 상태 여섯과 읽기에만 나는 거절마다
   expect(READING_ASK_MORE * RESULT_HOLD_MS).toBeGreaterThan(advised);
 });
 
+test("공개 PR 리뷰를 켠 본체의 지시: 끈 지시에 할 수 있는 일의 한 마디와 끝의 절을 더하고 알림의 예외만 다르다. 읽기와 함께 켜도 읽기의 절은 그대로다", () => {
+  for (const changes of [undefined, "author", "publish"] as const) {
+    for (const reading of [false, true]) {
+      const base = { ...(changes === undefined ? {} : { changes }), ...(reading ? { reading } : {}) } as const;
+      const [off, on] = [instructionFor(base), instructionFor({ ...base, pulls: true })];
+      for (const word of ["PR 리뷰", "pull_review", "repository_not_allowed"]) expect([base, word, off.includes(word), on.includes(word)]).toEqual([base, word, false, true]);
+      const [kept, section, ...rest] = on.split("\n\n## PR 리뷰\n") as [string, string];
+      expect([rest, section.includes("\n## ")]).toEqual([[], false]);
+      const notices = {
+        off: reading ? "진단을 시작했다는 알림과 PR 읽기를 맡겼다는 알림만 예외다: 알림은 다시 보내지 않고 결과를 이어서 묻고 답한다." : "진단을 시작했다는 알림만 예외다: 알림이 어떻게 됐든 진단 결과는 이어서 묻는다.",
+        on: `${reading ? "진단을 시작했다는 알림, PR 읽기를 맡겼다는 알림, PR 리뷰를 맡겼다는 알림" : "진단을 시작했다는 알림과 PR 리뷰를 맡겼다는 알림"}만 예외다: 알림은 다시 보내지 않고 결과를 이어서 묻고 답한다.`,
+      };
+      expect([off.split(notices.off).length, kept.split(notices.on).length]).toEqual([2, 2]);
+      const joined = changes === undefined && !reading;
+      expect(kept.replace(notices.on, notices.off).replace(", 공개 PR의 코드를 리뷰에 맡기는 것", "").replace(joined ? "대화로 답하는 것, 아래의 진단" : "", joined ? "대화로 답하는 것과 아래의 진단" : "")).toBe(off);
+      expect(claudeArgvFor({ ...base, pulls: true }).map((arg) => (arg === on ? BODY_INSTRUCTION : arg))).toEqual([...CLAUDE_ARGV]);
+    }
+  }
+});
+
+test("공개 PR 리뷰의 지시: 상태와 현관의 거절마다 할 말이 있고 이름은 모두 감독에 있으며, PR에 달았다거나 승인이라고 말하지 않게 하고, 다시 부르는 것은 둘뿐이다", async () => {
+  const section = instructionFor({ pulls: true }).split("\n## PR 리뷰\n")[1]!;
+  expect(section).toContain(`role "${REVIEW_ROLE}", repository에 "소유 계정/저장소" 꼴의 이름, number에 PR 번호를`);
+  const lines = section.split("\n");
+  const line = (start: string) => {
+    const found = lines.filter((text) => text.startsWith(`- ${start}`));
+    expect(found, start).toHaveLength(1);
+    return found[0]!;
+  };
+  const said = [...section.matchAll(/^- (`.*?): /gm)].flatMap((match) => namesIn(match[1]!));
+  for (const name of [...PULL_REVIEW_STATES, ...PULL_UNAVAILABLE_REASONS, "malformed_argument", "origin_not_allowed", "account_not_allowed", "retry_conflict"]) expect(said, name).toContain(name);
+  type Reviewed = Extract<PullReviewOutcome, { state: "reviewed" }>;
+  type Failed = Extract<PullReviewOutcome, { state: "failed" }>;
+  const fields: readonly (keyof Reviewed | keyof Failed | keyof Reviewed["omitted"])[] = ["verdict", "severities", "omitted", "binary", "rules", "stage", "reason"];
+  expect([...section.matchAll(/`([a-z_]+\.[a-z_]+)`/g)].map((match) => match[1]!).filter((path) => path !== "pull_review.state")).toEqual([]);
+  const real: readonly string[] = [...TOOL_NAMES, ...TOOL_REFUSALS, ...PULL_REVIEW_STATES, ...VERDICTS, ...fields, ...PHASES, "workers", "phase", "field", "waiting", "ref"];
+  expect(namesIn(section).filter((name) => !real.includes(name))).toEqual([]);
+  expect(line("리뷰는 PR에 달리지 않았다")).toContain("댓글을 달았다거나 올렸다거나 곧 올린다고 말하지 않는다");
+  expect(line("`reviewed`")).toContain("병합해도 된다는 승인이 아니다");
+  expect(line("무엇이 문제인지와")).toContain("지어내지 않는다");
+  for (const name of PULL_UNAVAILABLE_REASONS) expect([name, line(name === "read_failed" ? "`pull_changed`, `read_failed`" : `${"`"}${name}${"`"}`).includes("한 번만 더 부르고")]).toEqual([name, name === "pull_changed" || name === "read_failed"]);
+  // 기한은 배정 때부터 흐른다. 더 묻는 동안이 권하는 기한보다 짧으면 끝날 리뷰를 거둔다.
+  const advised = Number(/^\| `OLIVE_PULL_REVIEW_ASSIGN_DEADLINE_MS` \|.*권하는 값은 `(\d+)`/m.exec(await readText("README.md"))?.[1]);
+  expect(advised).toBeGreaterThan(PULL_LIMITS.totalMs);
+  expect(PULL_ASK_MORE * RESULT_HOLD_MS).toBeGreaterThan(advised);
+  expect(section).toContain(`길면 ${Math.ceil(((RESULT_ASK_MAX + PULL_ASK_MORE) * RESULT_HOLD_MS) / 60_000)}분쯤`);
+});
+
 test("본체 지시의 진단: 맡을 작업자가 없던 부탁은 단계를 본 뒤 아직 배정 전일 때만 거두고, 이미 끝났다는 거절에는 결과를 한 번 더 묻는다", () => {
   const lines = BODY_INSTRUCTION.split("\n");
   // 맞는 작업자가 있다는 답(matched)은 칸을 싣지 않는다. 나머지는 모두 이 갈래로 온다.
@@ -591,9 +642,18 @@ test("본체 init: 고정 인자 넷이 없거나, 뒤의 켜는 낱말이나 �
   for (const more of [["reading", "author"], ["author", "author"], ["author", "Reading"], ["author", ""]]) expect(words(...more), more.join()).toEqual({ ok: false, problem: "reading" });
   for (const more of [["on", "reading"], ["", "reading"], ["reading", "reading"], ["Reading"]]) expect(words(...more), more.join()).toEqual({ ok: false, problem: "changes" });
   expect(words("author", "reading", "reading")).toEqual({ ok: false, problem: "count" });
+  // PR 리뷰의 낱말은 맨 끝이고 앞의 둘과 따로 켜진다.
+  expect([words("pull-review"), words("reading", "pull-review"), words("publish", "reading", "pull-review")]).toEqual([
+    { ok: true, settings: { ...fixed, pulls: true } },
+    { ok: true, settings: { ...fixed, reading: true, pulls: true } },
+    { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true } },
+  ]);
+  for (const more of [["pull-review", "reading"], ["pull-review", "pull-review"], ["Pull-review"], ["pulls"]]) expect([more, words(...more).ok]).toEqual([more, false]);
+  expect(words("author", "reading", "pull-review", "pull-review")).toEqual({ ok: false, problem: "count" });
   const cmdline = (...argv: string[]) => switchesFromCmdline(["/opt/olive/olive-body-init", ...argv, ""].join("\0"));
   const on = (...more: string[]) => cmdline("/r", "/b", "/c", "1", ...more);
   expect([on("author"), on("publish"), on("reading"), on("publish", "reading"), on(), on("on"), cmdline("publish"), cmdline("reading"), switchesFromCmdline("")]).toEqual([{ changes: "author" }, { changes: "publish" }, { reading: true }, { changes: "publish", reading: true }, {}, {}, {}, {}, {}]);
+  expect([on("pull-review"), on("author", "reading", "pull-review"), cmdline("pull-review")]).toEqual([{ pulls: true }, { changes: "author", reading: true, pulls: true }, {}]);
   expect(bodySettingsFromArgv(["r", "/b", "/c", "1"])).toEqual({ ok: false, problem: "relay_dir" });
   expect(bodySettingsFromArgv(["/r", "b", "/c", "1"])).toEqual({ ok: false, problem: "body_dir" });
   expect(bodySettingsFromArgv(["/r", "/b", "c", "1"])).toEqual({ ok: false, problem: "claude_bin" });

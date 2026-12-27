@@ -5,7 +5,7 @@ import { constants, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import { join } from "node:path";
 import * as tls from "node:tls";
-import { BODY_READING, type BodySwitches } from "../../src/body/config.ts";
+import { BODY_PULLS, BODY_READING, type BodySwitches } from "../../src/body/config.ts";
 import { rawPublicKey } from "../../src/contract/v1/index.ts";
 import { assembleCandidate, type CandidateChunkReply, type Envelope, FRONTDOOR_CONTRACT } from "../../src/contract/v2/index.ts";
 import { openLedger } from "../../src/ledger/index.ts";
@@ -132,7 +132,9 @@ export function world(pki = makePki(), switches: BodySwitches = {}) {
   const stop = { generation: STOP_GENERATION, stopped: false };
   // 현관이 아는 저장소의 기준(base_reply의 base). 없는 이름은 허용하지 않은 저장소다.
   const repositories: Record<string, object> = {};
-  return { switches, stop, repositories, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
+  // 현관이 아는 PR의 고정 커밋(pull_reply의 pull). 키는 "저장소#번호"이고 없으면 허용하지 않은 저장소다.
+  const pulls: Record<string, object> = {};
+  return { switches, stop, repositories, pulls, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
 }
 export type World = ReturnType<typeof world>;
 
@@ -174,7 +176,7 @@ export function sessionExecutor(w: World, port: number) {
 }
 
 export function bodyInit(w: World, preload?: string) {
-  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME), ...(w.switches.changes === undefined ? [] : [w.switches.changes]), ...(w.switches.reading === true ? [BODY_READING] : [])], {
+  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME), ...(w.switches.changes === undefined ? [] : [w.switches.changes]), ...(w.switches.reading === true ? [BODY_READING] : []), ...(w.switches.pulls === true ? [BODY_PULLS] : [])], {
     stdout: "pipe",
     stderr: "pipe",
     env: { PATH: process.env.PATH ?? "", HTTPS_PROXY: CHART_PROXY, ...BODY_DECOYS },
@@ -241,6 +243,8 @@ export interface DiagnosisOptions {
   readonly author?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker };
   // 자체 리뷰까지 켠 조립의 재료. admitted가 참이면 역할 표가 비워 둔 방식을 이 시험에서만 구독 하나로 연다.
   readonly review?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker; readonly admitted: boolean };
+  // 공개 PR 리뷰까지 켠 조립의 재료. 실행기는 자체 리뷰와 같은 하나다. admitted의 뜻도 같다.
+  readonly pulls?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker; readonly admitted: boolean };
   // 격리 읽기까지 켠 조립의 재료. 작성이나 자체 리뷰 없이도 켠다.
   readonly reader?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker };
 }
@@ -287,25 +291,26 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     [FILES.privateKey, new TextEncoder().encode(supervisorLeaf.keyPem)],
     [FILES.trustBundle, new TextEncoder().encode(w.pki.ca.pem)],
     [FILES.signingKey, new TextEncoder().encode(pemOf.priv(w.keys.v1))],
-    [FILES.registry, registry(w, storeId, diagnosis?.worker, diagnosis?.author?.worker, diagnosis?.review?.worker, diagnosis?.reader?.worker)],
+    [FILES.registry, registry(w, storeId, diagnosis?.worker, diagnosis?.author?.worker, (diagnosis?.review ?? diagnosis?.pulls)?.worker, diagnosis?.reader?.worker)],
   ]);
   const base = baseSettings(w.ledger.path, w.results, {
     listen: { host: HOST, port: 0 },
     otherPeers: ["front-door"],
-    registry: { environment: "home", targets: [...(diagnosis === undefined ? [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] } as const] : [DIAGNOSIS_TARGET]), ...(diagnosis?.author === undefined ? [] : [AUTHOR_TARGET]), ...(diagnosis?.review === undefined ? [] : [REVIEWER_TARGET]), ...(diagnosis?.reader === undefined ? [] : [READER_TARGET]), SESSION_TARGET] },
+    registry: { environment: "home", targets: [...(diagnosis === undefined ? [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] } as const] : [DIAGNOSIS_TARGET]), ...(diagnosis?.author === undefined ? [] : [AUTHOR_TARGET]), ...((diagnosis?.review ?? diagnosis?.pulls) === undefined ? [] : [REVIEWER_TARGET]), ...(diagnosis?.reader === undefined ? [] : [READER_TARGET]), SESSION_TARGET] },
     credentials: { dir: "/accounts", keys: { subscription: "CLAUDE_CODE_OAUTH_TOKEN" }, maxBytes: 16_384, revisionOf: () => "cred-1" },
     timing: { beatEveryMs: 20, beatWaitMs: 5_000, restoreStepWaitMs: 7_000, startupWaitMs: 10_000, stopWaitMs: 10_000 },
   });
   const assignment =
     diagnosis === undefined
       ? base.assign.assignment
-      : { ...base.assign.assignment, allowed: [DIAGNOSIS_TARGET, ...(diagnosis.author === undefined ? [] : [AUTHOR_TARGET]), ...(diagnosis.review === undefined ? [] : [REVIEWER_TARGET]), ...(diagnosis.reader === undefined ? [] : [READER_TARGET])].map(({ target, roles }) => ({ target, roles })), expected: { ...base.assign.assignment.expected, profile_revision: diagnosis.settings.briefProfile } };
+      : { ...base.assign.assignment, allowed: [DIAGNOSIS_TARGET, ...(diagnosis.author === undefined ? [] : [AUTHOR_TARGET]), ...((diagnosis.review ?? diagnosis.pulls) === undefined ? [] : [REVIEWER_TARGET]), ...(diagnosis.reader === undefined ? [] : [READER_TARGET])].map(({ target, roles }) => ({ target, roles })), expected: { ...base.assign.assignment.expected, profile_revision: diagnosis.settings.briefProfile } };
   const settings = {
     ...base,
     assign: withDiagnosis({ ...base.assign, assignment, accounts: [ACCOUNT], originOf: frontDoorOriginOf }, diagnosis?.settings ?? null),
     ...(diagnosis === undefined ? {} : { diagnosis: diagnosis.settings }),
     ...(diagnosis?.author === undefined ? {} : { author: diagnosis.author.settings }),
     ...(diagnosis?.review === undefined ? {} : { review: diagnosis.review.settings }),
+    ...(diagnosis?.pulls === undefined ? {} : { pullReview: diagnosis.pulls.settings }),
     ...(diagnosis?.reader === undefined ? {} : { reader: diagnosis.reader.settings }),
   };
   const log = queue<{ event: string; fields: LogFields }>();
@@ -344,7 +349,7 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     log: (event, fields = {}) => log.push({ event, fields }),
     make: capturingMakers(captured, [], {
       ...(disk === undefined ? {} : { storeProbe: (ports) => createStoreProbe({ ...ports, everyMs: 200 }) }),
-      ...(diagnosis?.review?.admitted === true ? { selectAccount: (role, accounts) => (role === "pr_review" ? { kind: "fixed", account: ACCOUNT } : selectAccount(role, accounts)) } : {}),
+      ...((diagnosis?.review ?? diagnosis?.pulls)?.admitted === true ? { selectAccount: (role, accounts) => (role === "pr_review" ? { kind: "fixed", account: ACCOUNT } : selectAccount(role, accounts)) } : {}),
     }),
   };
   const booted = await bootSupervisor(settings, deps, new AbortController().signal);
@@ -361,7 +366,7 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
   return { port: listening, log, stop, front, credentialReads, done: supervised.done, ledger: captured.restorer!.ledger };
 }
 
-// 가짜 현관: 인사·정지 기록·저장소 기준에 답하고, 원문 조회(source_fetch)에는 넣어 둔 원문의 조각으로, 낸 출력(reply_candidate)과 그 조회에는
+// 가짜 현관: 인사·정지 기록·저장소 기준·PR의 고정 커밋에 답하고, 원문 조회(source_fetch)에는 넣어 둔 원문의 조각으로, 낸 출력(reply_candidate)과 그 조회에는
 // 올렸다고 확정(confirmed, posted)으로 답한다. 게시 후보(publication_candidate)와 그 조회에는 받기만 했다(pending)고 답한다.
 async function frontDoor(w: World, port: number) {
   const leaf = w.pki.executor({ subject: "front-door", uris: [FRONT_DOOR_URI] });
@@ -390,6 +395,8 @@ async function frontDoor(w: World, port: number) {
     if (e.header.action === "stop_record_lookup") put("stop_record", { in_reply_to: e.header.request_id, record: { state: "recorded", ...w.stop } });
     if (e.header.action === "base_lookup")
       put("base_reply", { in_reply_to: e.header.request_id, repository: body.repository, base: w.repositories[body.repository as string] ?? { state: "unavailable", reason: "repository_not_allowed" } });
+    if (e.header.action === "pull_lookup")
+      put("pull_reply", { in_reply_to: e.header.request_id, repository: body.repository, number: body.number, pull: w.pulls[`${body.repository as string}#${body.number as number}`] ?? { state: "unavailable", reason: "repository_not_allowed" } });
     if (e.header.action === "source_fetch") {
       const bytes = sources.get(body.input_job_id as string)!;
       const offset = body.offset as number;

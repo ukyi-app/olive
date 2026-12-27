@@ -88,6 +88,23 @@ export function withReading(tools: readonly ListedTool[]): readonly ListedTool[]
     return { ...tool, inputSchema: { ...tool.inputSchema, properties, required: ["role"] } };
   });
 }
+// 공개 PR 리뷰를 켠 본체에 내는 목록. 위의 어느 목록에나 더할 수 있다. 부탁은 저장소의 이름과 번호뿐이다: 커밋은 감독이 현관에 물어 정하고, 글이나 주소를 받는
+// 칸을 더하지 않는다. 자체 리뷰와 역할이 같아, 어느 칸끼리 함께 넣는지를 칸의 설명으로 알린다.
+export function withPulls(tools: readonly ListedTool[]): readonly ListedTool[] {
+  return tools.map((tool) => {
+    if (tool.name !== "start_worker") return tool;
+    const { task, ref, number, ...rest } = tool.inputSchema.properties;
+    const only = "role이 pr_review이고 공개 PR을 리뷰할 때만 넣고, 그때는 role, repository, number만 넣는다.";
+    const properties = {
+      ...rest,
+      task: { ...task, description: `role이 ${number === undefined ? "" : "isolated_reader나 "}pr_review이면 넣지 않는다. 다른 role에는 꼭 넣는다.` },
+      ...(ref === undefined ? {} : { ref: { ...ref, description: "리뷰할 변경 작업의 ref. role이 pr_review이고 맡긴 변경을 리뷰할 때만 넣고, 그때는 role과 ref만 넣는다." } }),
+      repository: { type: "string", description: `리뷰할 PR이 있는 저장소("소유 계정/저장소"). ${only}` },
+      number: { type: "integer", minimum: 1, description: number === undefined ? `리뷰할 PR의 번호. ${only}` : "role이 isolated_reader이면 읽을 PR의 번호, role이 pr_review이고 공개 PR을 리뷰할 때면 리뷰할 PR의 번호. 다른 부탁에는 넣지 않는다." },
+    };
+    return { ...tool, inputSchema: { ...tool.inputSchema, properties, required: ["role"] } };
+  });
+}
 export type ToolName = (typeof TOOLS)[number]["name"];
 // 제어가 감독에 나르는 이름. 제어는 본체가 무엇을 켰는지 모르므로 가장 넓은 목록이다. 끈 본체의 연결기는 자기 목록에 없는 이름을 제어에 넘기지 않는다.
 export const TOOL_NAMES: readonly string[] = PUBLISH_TOOLS.map((tool) => tool.name);

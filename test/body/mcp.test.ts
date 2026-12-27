@@ -10,7 +10,7 @@ import { createMcpServer, MODEL_CALL_META, NUDGE, TURN_END, TURN_START } from ".
 import { podLog, switchesOn } from "../../src/main/body-mcp.ts";
 import { STOP_FAILURE_ERRORS } from "../../src/contract/v1/index.ts";
 import { sealSessionEnvelope, VALUE_MAX_BYTES, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
-import { AUTHOR_TOOLS, PUBLISH_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS, withReading } from "../../src/session/tool-wire.ts";
+import { AUTHOR_TOOLS, PUBLISH_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS, withPulls, withReading } from "../../src/session/tool-wire.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
 import type { TurnReport } from "../../src/session/turn-report.ts";
 import { createToolCalls, type ToolCallNote, type ToolHandler } from "../../src/supervisor/dispatch/tool-calls.ts";
@@ -71,6 +71,32 @@ test("도구 목록은 본체 init이 켠 일을 따르고, 목록에 없는 게
     expect([switchesOn(path), switchesOn(join(dir, "none"))]).toEqual([{ changes: "publish", reading: true }, {}]);
   } finally {
     rmSync(dir, { recursive: true });
+  }
+});
+
+test("같은 역할의 두 리뷰는 부탁의 칸으로 갈라 켠 것만 넘긴다. 켠 PR 리뷰는 목록에 칸을 더하고, 끈 본체의 목록과 자체 리뷰의 막이는 그대로다", async () => {
+  const pull = { role: "pr_review", repository: "example-org/example-app", number: 12 };
+  const asks: [object, "self" | "pull" | "both"][] = [
+    [{ role: "pr_review", ref: RUN }, "self"], [{ role: "pr_review" }, "self"], [{ role: "pr_review", task: { purpose: "x", brief: "x" } }, "self"],
+    [pull, "pull"], [{ role: "pr_review", repository: "example-org/example-app" }, "pull"], [{ role: "pr_review", number: 12 }, "pull"], [{ ...pull, ref: RUN }, "both"],
+  ];
+  for (const [changes, listed] of [[undefined, TOOLS], ["author", AUTHOR_TOOLS], ["publish", PUBLISH_TOOLS]] as const) {
+    for (const pulls of [false, true]) {
+      for (const reading of [false, true]) {
+        const [lines, called]: [string[], string[]] = [[], []];
+        const server = createMcpServer({ ...(changes === undefined ? {} : { changes }), ...(reading ? { reading } : {}), ...(pulls ? { pulls } : {}), call: async (name) => (called.push(name), said({})), report: async () => said({}), write: (line) => lines.push(line), log: () => undefined });
+        await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
+        const readable = reading ? withReading(listed) : listed;
+        expect(lines).toEqual([JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: pulls ? withPulls(readable) : readable } })]);
+        for (const [args, kind] of asks) {
+          called.length = 0;
+          await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "start_worker", arguments: args } }));
+          const isOn = (kind === "pull" || changes === "publish") && (kind === "self" || pulls);
+          expect([changes, pulls, args, called]).toEqual([changes, pulls, args, isOn ? ["start_worker"] : []]);
+          if (!isOn) expect(JSON.parse(lines.at(-1)!)).toEqual({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "unknown tool" } });
+        }
+      }
+    }
   }
 });
 

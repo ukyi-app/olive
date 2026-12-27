@@ -9,7 +9,7 @@ import { parseResult } from "../../src/contract/v1/result.ts";
 import { HOMELAB_SMOKE } from "../../src/author/request.ts";
 import { parseProfile } from "../../src/executor/runtime.ts";
 import { AUTHORS, makeBatch, SOURCE_KINDS, SOURCES_MAX } from "../../src/reader/batch.ts";
-import type { ReaderEnd } from "../../src/reader/claude.ts";
+import type { AskEnd } from "../../src/claude/ask.ts";
 import { collect, type Collected, type Omitted } from "../../src/reader/collect.ts";
 import { requestBytes } from "../../src/reader/request.ts";
 import { CLAIM_KINDS, RESULT_KINDS, STATUSES } from "../../src/reader/result.ts";
@@ -19,7 +19,8 @@ import { BATCH, SESSION, type Started, type Step } from "../author/fake-claude.t
 import { readText, root as repo } from "../files.ts";
 import { EMAIL, GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { CA, changed, github, inline, issueAnswers, PROXY, pullAnswers, remark } from "./github.ts";
-import { answer, answered, apiError, batch, block, EVIL, init, refs, requestOf, SECRET_WORD, started as begun } from "./role-support.ts";
+import { answered, apiError, block, init, started as begun } from "../claude/lines.ts";
+import { answer, batch, EVIL, refs, requestOf, SECRET_WORD } from "./role-support.ts";
 import { BATCH_ID, comment, COMMIT, encode } from "./support.ts";
 
 const TOKEN = "sk-ant-oat01-FAKE-role-token-Zq81Xv47Lm";
@@ -33,7 +34,7 @@ let made = 0;
 const itemsOf = (result: Result, label: string) => result.items.flatMap(({ text }) => (text.startsWith(`${label}: `) ? [text.slice(label.length + 2)] : []));
 const gathered = (omitted: readonly Omitted[] = [], from = batch): Collected => ({ ok: true, batch: from, bytes: new Uint8Array(), omitted, requests: 3 });
 // calls는 모델을, collects는 수집기를 부른 횟수다. 답을 함수로 주면 모델에게 보인 자료를 받는다.
-async function role(end: ReaderEnd | string | ((material: string) => string), { input = requestOf(), gather = async () => gathered(), signal = new AbortController().signal }: { input?: Uint8Array; gather?: Steps["collect"]; signal?: AbortSignal } = {}) {
+async function role(end: AskEnd | string | ((material: string) => string), { input = requestOf(), gather = async () => gathered(), signal = new AbortController().signal }: { input?: Uint8Array; gather?: Steps["collect"]; signal?: AbortSignal } = {}) {
   let [calls, collects] = [0, 0];
   const result = await runRole(
     { input, claudeBin: "/absent/claude", stateDir: "/absent/state", auth: { method: "subscription", token: TOKEN }, relayUrl: "http://203.0.113.7:8080", proxy: PROXY, signal },

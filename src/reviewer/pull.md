@@ -1,6 +1,6 @@
 # 공개 PR 리뷰
 
-자체 리뷰와 같은 역할 프로그램이 부탁의 종류 `pull_review` 를 받으면 하는 일이다. 공개 저장소의 PR 하나를 **두 커밋의 차이로** 보고, 파일과 줄이 있는 지적을 결과로 낸다. 부르는 곳은 아직 없다. PR에 글을 쓰지 않고 GitHub 자격도 받지 않는다.
+자체 리뷰와 같은 역할 프로그램이 부탁의 종류 `pull_review` 를 받으면 하는 일이다. 공개 저장소의 PR 하나를 **두 커밋의 차이로** 보고, 파일과 줄이 있는 지적을 결과로 낸다. 부르는 곳은 감독의 배정이다(`src/supervisor/runtime/pull-assign.md`, 기본 꺼짐). PR에 글을 쓰지 않고 GitHub 자격도 받지 않는다.
 
 실행 폴더, 정리, Codex 실행, 종료 코드는 자체 리뷰와 같다([role.md](role.md), [codex.md](codex.md)). 묶음 파일은 열지 않는다.
 
@@ -34,7 +34,7 @@
 
 ## 결과 (`pull-result.ts`)
 
-계약 v1의 결과(`pr_review`)다. 읽는 쪽은 `readPullResult(result, request)` 를 쓴다. 다른 PR이나 다른 커밋의 결과이거나 앞뒤가 어긋나면 null이다. **판정이 없는 실패도 null이므로 까닭은 `stage:` 와 `reason:` 에서 읽는다.**
+계약 v1의 결과(`pr_review`)다. 읽는 쪽은 `readPullResult(result, request)` 를 쓴다. 다른 PR이나 다른 커밋의 결과이거나 앞뒤가 어긋나면 null이다. **판정이 없는 실패도 null이므로 까닭은 `stage:` 와 `reason:` 에서 읽는다.** 낼 수 있는 이름의 전부는 `pull-reasons.ts` 에 있다.
 
 ```text
 stage: output
@@ -57,8 +57,8 @@ finding 2: {"cut":false,"detail":"...","from_line":null,"path":"README.md","seve
 
 ## 부르는 쪽이 갖출 것
 
-- **묶음 없이 띄우는 프로필이 따로 있어야 한다.** 프로필의 `inputFile` 이 `bundle` 인 실행기는 묶음이 없는 시작 지시를 접수하지 않는다(`src/executor/worker.ts` 의 `refusesStart`).
-- **실행의 기한은 20분보다 길게 준다.** 압축본 둘이 2분씩, 리뷰가 15분까지 걸리고 시작과 보고의 여유가 더 든다.
+- **묶음 없이 띄우는 길이 있어야 한다.** 계약 v1의 시작 지시는 `pr_review` 에 묶음을 요구하고(`src/contract/v1/instruction.ts` 의 `parseTaskStart`), 프로필의 `inputFile` 이 `bundle` 인 실행기는 묶음이 없는 시작 지시를 접수하지 않는다(`src/executor/worker.ts` 의 `refusesStart`).
+- **실행의 기한은 20분(`pull-limits.ts` 의 `PULL_LIMITS`)보다 길게 준다.** 압축본 둘이 2분씩, 리뷰가 15분까지 걸리고 시작과 보고의 여유가 더 든다.
 - **메모리는 자체 리뷰와 같은 768MiB 이상을 준다.** 압축본 둘이 상한에 가까울 때(각 31MB, 푼 크기 57MB) 역할 프로그램의 최고값은 341MiB였다. Codex의 몫은 [role.md](role.md)에 있다.
 
 ## 확인하지 못하는 것

@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { type Failure, ReaderStream } from "../../src/reader/claude-stream.ts";
-import { answered, apiError, assistant, block, ended, init, result, started, streamed } from "./role-support.ts";
+import { type Failure, AskStream } from "../../src/claude/ask-stream.ts";
+import { answered, apiError, assistant, block, ended, init, result, started, streamed } from "./lines.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
 // 줄을 차례로 넣고 [곧바로 멈출 까닭, 끝]을 준다.
 function judge(events: readonly (object | string)[], ok = true) {
-  const stream = new ReaderStream({ model: "claude-sonnet-5-6", version: "2.1.358", sessionId: S, inputTokens: 100, outputTokens: 50 });
+  const stream = new AskStream({ model: "claude-sonnet-5-6", version: "2.1.358", sessionId: S, inputTokens: 100, outputTokens: 50 });
   for (const event of events) stream.push(typeof event === "string" ? event : JSON.stringify(event));
   return { halt: stream.halt, end: stream.finish(ok) };
 }
