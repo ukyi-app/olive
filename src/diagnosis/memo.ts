@@ -170,11 +170,25 @@ function ending({ stop, complete, unread, dropped, limits }: MemoInput, written:
 // 계약이 거절하는 글자(제어 문자, 줄 구분자, 방향 제어, 짝 없는 서로게이트)를 빼고 한 줄로 만든다.
 export const oneLine = (text: string) => text.toWellFormed().replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").replace(/[\p{Cf}\ufffd]/gu, "").trim();
 const CUT = "…(줄임)";
+// 전체 크기에 맞추느라 항목 하나를 줄이는 가장 낮은 상한.
+const SHORTEST_ITEM = 160;
 // 계약은 글자를 코드 포인트로 센다.
 const clip = (text: string, max: number) => {
   const chars = [...text];
   return chars.length <= max ? text : chars.slice(0, max - CUT.length).join("") + CUT;
 };
+
+const sizeOf = (value: unknown) => Buffer.byteLength(canonicalJson(value));
+// 직렬화한 크기를 over바이트 이상 줄인다. SHORTEST_ITEM보다 짧아져야 하면 null.
+function shorten(text: string, over: number): string | null {
+  const chars = [...(text.endsWith(CUT) ? text.slice(0, -CUT.length) : text)];
+  while (chars.length + CUT.length > SHORTEST_ITEM) {
+    chars.pop();
+    const cut = chars.join("") + CUT;
+    if (sizeOf(cut) <= sizeOf(text) - over) return cut;
+  }
+  return null;
+}
 
 // 자리가 모자라면 남는 줄을 마지막 줄에 잇는다. 말없이 빼지 않는다.
 const fold = (lines: readonly string[], max: number): string[] => (lines.length <= max ? [...lines] : [...lines.slice(0, max - 1), lines.slice(max - 1).join(" / ")]);
@@ -292,6 +306,18 @@ export function buildResult(input: MemoInput): Result {
     };
   };
 
+  // 실패 항목이 든 메모가 전체 크기를 넘으면 모델이 쓴 가장 긴 줄 하나에서 넘친 만큼만 던다. 항목 상한을 낮추면 40바이트가 넘쳐도 긴 줄이 모두 잘린다.
+  // 그 한 줄로 모자라면 그대로 돌려주고, 부르는 쪽이 상한을 낮춘다.
+  const trimmed = (result: Result): Result => {
+    const over = sizeOf(result) - contract.RESULT_MAX_BYTES;
+    if (failed === null || over <= 0) return result;
+    // 길이가 같으면 다음 할 일, 추정, 관찰의 차례다. 못 본 것에는 코드가 적은 줄이 섞여 있어 덜지 않는다.
+    const own = [MEMO_LABELS.next, MEMO_LABELS.guess, MEMO_LABELS.observed].flatMap((label) => result.items.filter(({ text }) => text.startsWith(`${label}: `)));
+    const longest = own.sort((a, b) => sizeOf(b.text) - sizeOf(a.text))[0];
+    const text = longest === undefined ? null : shorten(longest.text, over);
+    return text === null ? result : { ...result, items: result.items.map((item) => (item === longest ? { ...item, text } : item)) };
+  };
+
   // 줄마다 깨끗해도 항목을 넘어 이어 붙이면 비밀의 꼴이 될 수 있다. 그러면 조회문이나 모델의 글을 뺀다. 이름표가 조각 사이에 끼면 꼴이 숨으므로 떼고 잇는다.
   const leaks = (value: Result) => {
     const text = JSON.stringify(value);
@@ -305,9 +331,9 @@ export function buildResult(input: MemoInput): Result {
     if (scanText([...(parts.use ? [source] : []), ...(parts.named ? targets : [])].join("\n")).verdict === "blocked") continue;
     if (leaks(compose(parts, contract.RESULT_ITEM_MAX_CHARS, contract.RESULT_SUMMARY_MAX_CHARS))) continue;
     // 계약의 전체 크기는 바이트로 재므로 한글이 많으면 글자 상한 안에서도 넘는다.
-    for (const [itemMax, summaryMax] of [[contract.RESULT_ITEM_MAX_CHARS, 1_200], [350, 900], [240, 700], [160, 500]] as const) {
-      const result = compose(parts, itemMax, summaryMax);
-      if (Buffer.byteLength(canonicalJson(result)) <= contract.RESULT_MAX_BYTES && !leaks(result)) return result;
+    for (const [itemMax, summaryMax] of [[contract.RESULT_ITEM_MAX_CHARS, 1_200], [350, 900], [240, 700], [SHORTEST_ITEM, 500]] as const) {
+      const result = trimmed(compose(parts, itemMax, summaryMax));
+      if (sizeOf(result) <= contract.RESULT_MAX_BYTES && !leaks(result)) return result;
     }
   }
   return compose({ use: false, named: false }, contract.RESULT_ITEM_MAX_CHARS, contract.RESULT_SUMMARY_MAX_CHARS);

@@ -1,6 +1,6 @@
 // 모델의 실패가 결과의 항목 하나가 되고, 감독이 그 항목만 믿는 규칙. 표본의 칸은 test/supervisor/accounts/judge.test.ts와 같은 비식별 표본에서 왔다.
 import { expect, test } from "bun:test";
-import { type Result, resultDigest } from "../../src/contract/v1/index.ts";
+import { canonicalJson, limits as contract, type Result, resultDigest } from "../../src/contract/v1/index.ts";
 import { parseResult } from "../../src/contract/v1/result.ts";
 import { failureItem, failureOf, withoutFailure } from "../../src/diagnosis/failure.ts";
 import { LIMITS } from "../../src/diagnosis/limits.ts";
@@ -121,6 +121,69 @@ test("모든 자리가 찬 메모에 실패 항목이 더해져도 한계가 남
   // 자리가 남으면 아무 줄도 잇지 않는다.
   const roomy = { ...full, queries: [query()] };
   expect(withoutFailure(build({ ...roomy, failure: LIMITED }))).toEqual(build(roomy));
+});
+
+const bytesOf = (result: Result) => Buffer.byteLength(canonicalJson(result));
+const isCut = ({ text }: Result["items"][number]) => text.endsWith("…(줄임)");
+// 긴 줄 열둘. pad는 한 바이트씩 크기를 맞추는 요약의 길이이고, tail은 "다음:" 줄의 끝에 붙는다.
+const crowded = (pad: number, tail = "") =>
+  [`요약: ${"x".repeat(pad)}`, ...([["관찰", 5], ["추정", 3], ["못 본 것", 2], ["다음", 2]] as const).flatMap(([label, count]) => Array.from({ length: count }, (_, at) => `${label}: ${"가".repeat(410)}${at}끝${label === "다음" ? tail : ""}`))].join("\n");
+const UNCLEAR = { stop: "model_throttled", complete: false } as const;
+// 실패 항목이 없는 메모가 상한에서 room바이트 모자라게 하는 요약의 길이.
+const padFor = (room: number, tail = "") => {
+  const base = bytesOf(build({ ...UNCLEAR, text: crowded(100, tail) }));
+  return 100 + contract.RESULT_MAX_BYTES - room - base;
+};
+
+test("실패 항목 때문에 전체 크기를 넘으면 가장 긴 줄 하나에서 넘친 만큼만 준다", () => {
+  const failure = verdict("unclear_429");
+  // 0과 40은 항목이 들어가며 넘치고, 80은 들어가고도 남는다.
+  for (const room of [0, 40, 80]) {
+    const text = crowded(padFor(room));
+    const [plain, failed] = [build({ ...UNCLEAR, text }), build({ ...UNCLEAR, text, failure })];
+    expect([room, bytesOf(plain), plain.items.filter(isCut).length]).toEqual([room, contract.RESULT_MAX_BYTES - room, 0]);
+    expect([room, failureOf(failed)]).toEqual([room, failure]);
+    const shown = withoutFailure(failed);
+    const changed = shown.items.flatMap((item, at) => (item.text === plain.items[at]!.text ? [] : [[item, plain.items[at]!] as const]));
+    expect([room, shown.summary === plain.summary, shown.items.length - plain.items.length, changed.length]).toEqual([room, true, 0, room === 80 ? 0 : 1]);
+    for (const [item, before] of changed) {
+      expect([item.kind, isCut(item), before.text.startsWith(item.text.slice(0, -"…(줄임)".length))]).toEqual(["next_step", true, true]);
+      // 한글 한 글자보다 더 덜지 않는다.
+      const left = contract.RESULT_MAX_BYTES - bytesOf(failed);
+      expect([room, left >= 0 && left < 3]).toEqual([room, true]);
+    }
+  }
+});
+
+test("한 줄로 모자라게 넘치면 모든 줄의 상한을 낮추고, 줄인 글도 전체 상한과 비밀 검사를 지난다", () => {
+  const failure = verdict("unclear_429");
+  const over = build({ ...UNCLEAR, text: ["요약", "관찰", "추정", "못 본 것", "다음"].flatMap((label) => Array.from({ length: 5 }, () => `${label}: ${"가".repeat(2_000)}`)).join("\n"), failure });
+  expect([bytesOf(over) <= contract.RESULT_MAX_BYTES, over.items.filter(isCut).length > 1, failureOf(over)]).toEqual([true, true, failure]);
+  // 한 바이트가 넘쳐 닫는 따옴표까지만 잘리면 token="가 다음 줄의 따옴표와 이어져 비밀의 꼴이 된다. 그런 글은 내지 않고 상한을 낮춘다.
+  const tail = ' token="" 가가가';
+  const item = bytesOf(build({ failure })) - bytesOf(build());
+  const text = crowded(padFor(item - 1, tail), tail);
+  expect(build({ ...UNCLEAR, text }).items.filter(({ text: line }) => line.endsWith(tail))).toHaveLength(2);
+  const lowered = build({ ...UNCLEAR, text, failure });
+  expect([bytesOf(lowered) <= contract.RESULT_MAX_BYTES, lowered.items.filter(({ text: line }) => line.includes("token=")), lowered.items.filter(isCut).length, failureOf(lowered)]).toEqual([true, [], 12, failure]);
+});
+
+// 정상으로 끝난 메모의 바이트는 실패 항목을 다루는 규칙에 흔들리지 않는다.
+test("실패 항목이 없는 메모는 전체 크기를 넘으면 모든 줄의 상한을 함께 낮춘다", () => {
+  const cut = (label: string) => `${label}: ${"가".repeat(345 - label.length - 2)}…(줄임)`;
+  const lines = [...Array(5).fill("관찰"), ...Array(3).fill("추정"), ...Array(2).fill("못 본 것"), ...Array(2).fill("다음")].map(cut);
+  const kinds = { "관찰": "finding", "추정": "question", "못 본 것": "risk", "다음": "next_step" } as const;
+  expect(build({ text: crowded(1_000) })).toEqual({
+    role: "diagnosis",
+    outcome: "completed",
+    summary: `${"x".repeat(895)}…(줄임)`,
+    items: [
+      ...lines.map((text) => ({ kind: kinds[text.slice(0, text.indexOf(":")) as keyof typeof kinds], text })),
+      { kind: "finding", text: "본 곳: Kubernetes 상태 /api/v1/pods" },
+      { kind: "risk", text: "한계: 저장소 선언과는 대조하지 않았다. 로그, 지표: 조회하지 않았다." },
+    ],
+    refs: [],
+  });
 });
 
 test("보일 결과에서는 이름표가 붙은 항목만 빠지고, 모르는 이름이어도 빠지며, 다른 역할의 결과는 그대로다", () => {
