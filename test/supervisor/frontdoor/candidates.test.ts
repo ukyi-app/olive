@@ -301,6 +301,28 @@ test("PR 리뷰의 후보: 리뷰로 낸 것만 리뷰의 바이트로 주고 �
   expect(change.portOf(false, reviews).piece(change.contentDigest, 0)).toEqual(UNAVAILABLE);
 });
 
+test("PR 리뷰의 후보: 같은 내용을 낸 실행이 둘이면 어느 쪽이 손상돼도 다른 쪽으로 주고, 줄 수 있는 것이 끝까지 없을 때만 답하지 않는다", async () => {
+  const bytes = new TextEncoder().encode("변경 묶음");
+  const w = bundled(bytes);
+  const runs = [w.runId, w.author()];
+  for (const run of runs) await w.issue(run, w.owner, "pull_request_review");
+  const unread: CandidateNote = { kind: "unknown", cause: "store" };
+  const piece = (status: (run: string) => "ok" | "missing" | "unknown") => {
+    w.notes.length = 0;
+    const read: PublicationBytes["read"] = (run) => {
+      const is = status(run);
+      return is === "ok" ? { status: is, bytes, expiresAt: NOW + 5_000 } : { status: is };
+    };
+    return [w.portOf(false, { read }).piece(w.contentDigest, 0)?.state, [...w.notes]];
+  };
+  for (const damaged of runs) {
+    expect(piece((run) => (run === damaged ? "unknown" : "ok"))).toEqual(["chunk", []]);
+    expect(piece((run) => (run === damaged ? "unknown" : "missing"))).toEqual([undefined, [unread]]);
+  }
+  expect(piece(() => "unknown")).toEqual([undefined, [unread]]);
+  expect(piece(() => "missing")).toEqual(["unavailable", []]);
+});
+
 // 감독 링크 하나와 현관 쪽 봉투. candidates가 없으면 후보 포트 없는 연결이다.
 async function linked(candidates?: FrontDoorCandidates) {
   const supervisor = generateKeyPairSync("ed25519");

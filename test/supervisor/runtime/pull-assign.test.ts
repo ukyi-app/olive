@@ -498,6 +498,18 @@ describe("결과", () => {
     expect(later.read()).toMatchObject({ status: "ok", expiresAt: early });
   });
 
+  test("결과가 손상됐어도 같은 세션의 앞 입력이 먼저 만료되면 그 정각부터 없음이다", async () => {
+    const early = NOW + 60 * MINUTE;
+    const f = await finished((w) => (w.next(early), w.next()));
+    const bytes = readFileSync(f.files.result);
+    bytes[bytes.length - 2]! ^= 1;
+    writeFileSync(f.files.result, bytes);
+    f.w.time.at = early - 1;
+    expect(f.read()).toEqual({ status: "unknown" });
+    f.w.time.at = early;
+    expect(f.read()).toEqual({ status: "missing" });
+  });
+
   test("역할이 낼 수 있는 실패는 단계와 까닭으로, 역할이 결과를 내지 못했으면 둘 다 빈 채로, 비밀로 막혔으면 withheld로 나간다", () => {
     const failed = (stage: string, reason: string, summary?: string) => ({ ...resultOf({ outcome: "failed", stage, reason } as Parameters<typeof resultOf>[0]), ...(summary === undefined ? {} : { summary }) });
     expect(pullReviewOutcome(failed("source", "tree_mismatch"), REQUEST)).toEqual({ state: "failed", stage: "source", reason: "tree_mismatch" });

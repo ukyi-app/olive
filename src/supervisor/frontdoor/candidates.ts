@@ -13,7 +13,7 @@
 //   지문과 같고, 확정 전이고, 두 세대가 지금 세대이고, 맡긴 입력을 취소하거나 잊지 않았을 때만 그 종류의 바이트를 준다. 변경 묶음이면 입력의 만료는 막지
 //   않는다: 후보는 싣기 전에 장부에 먼저 적히고(실제로 실렸는지는 여기서 가르지 않는다), 만료는 원문을 두는 시간이 끝난 것이지 관리자가 거둔 것이
 //   아니다. 끝은 보관소의 기한이 정한다: 정리가 아직 지우지 않았어도 정각부터 주지 않고, 읽은 뒤와 봉하기 직전에 본다. 시각을 모르면 답하지 않는다.
-//   PR 리뷰의 내용은 보관한 결과와 부탁에서 다시 지으므로 끝이 그 둘과 세션의 기한 가운데 가장 이른 것이다. 둘 가운데 하나가 손상됐으면 답하지 않는다.
+//   PR 리뷰의 내용은 보관한 결과와 부탁에서 다시 지으므로 끝이 그 둘과 세션의 기한 가운데 가장 이른 것이다. 둘 가운데 하나가 손상됐고 같은 내용을 줄 다른 줄도 없으면 답하지 않는다.
 //   함정: 접수 문이 닫혀 있으면 unavailable이 아니라 답하지 않음이다. 재시작 중의 잠깐 닫힘을 unavailable로 답하면 현관이 not_posted로 확정하고,
 //   확정된 작성 실행은 다시 올릴 수 없다. 정지로 닫힌 것이면 다시 열릴 때 세대가 달라 unavailable이 된다.
 // 낸 적 없음, 보관 자리가 장부에 없음, 기한 지남·잊음·취소, 보관소에서 지워짐은 모두 unavailable 한 값이다(v2.md "줄 수 없음": 갈래를
@@ -189,6 +189,8 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
     const { ledger } = deps;
     const listed = ledger.publications();
     if (!listed.known) return "ledger";
+    // 한 줄의 보관소를 읽지 못해도 같은 내용을 낸 다른 줄로 줄 수 있다. 끝까지 없을 때만 모름이다: 없음으로 답하면 현관이 그 게시를 올리지 않음으로 확정한다.
+    let isStoreUnread = false;
     for (const row of listed.value) {
       if (row.candidateDigest !== candidateDigest || row.runId === null || row.state === "confirmed") continue;
       const run = ledger.getRun(row.runId);
@@ -208,7 +210,7 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
       if (gate.stop !== issued.stopGeneration || epoch.value !== issued.executionGeneration) continue;
       const stored = source.read(row.runId, candidateDigest);
       if (stored.status !== "ok") {
-        if (stored.status === "unknown") return "store";
+        if (stored.status === "unknown") isStoreUnread = true;
         continue;
       }
       const at = readNow();
@@ -221,7 +223,7 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
         expired: (observedAt) => publicationReply(candidateDigest, offset, observedAt),
       };
     }
-    return null;
+    return isStoreUnread ? "store" : null;
   };
   const publicationReply = (candidateDigest: string, offset: number, seenAt?: number): CandidateReply | undefined => {
     const found = publicationPiece(candidateDigest, offset, seenAt);

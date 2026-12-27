@@ -436,6 +436,10 @@ export function pullReviewReader(ledger: ResultLedger, results: ResultBackend): 
     if (row === null || row.owner !== owner || row.ref !== ref || row.role !== REVIEW_ROLE || row.purpose !== PULL_PURPOSE) return { known: true, value: { state: "other" } };
     const got = releasedOf(ledger, results, { ref, owner, now });
     if ("lostRef" in got) {
+      // 맡긴 입력이 살아 있어도 같은 세션의 다른 입력이 먼저 끝났으면 손상이 아니라 만료다. 손상으로 답하면 확정할 수 있는 답이 맡긴 입력의 기한까지 늦어진다.
+      const brief = readStoredBrief({ ref: row.sourceRef, owner, digest: row.inputDigest, now });
+      if (brief.status === "unknown") return UNKNOWN;
+      if (brief.status === "expired") return { known: true, value: { state: "no_result", isDamaged: false } };
       const slot = got.isCorrupt ? "present" : slotStatus(results, got.lostRef);
       return slot === "unknown" ? UNKNOWN : { known: true, value: { state: "no_result", isDamaged: slot === "present" } };
     }
