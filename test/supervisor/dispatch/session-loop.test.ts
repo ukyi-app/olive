@@ -1021,3 +1021,54 @@ test("계정을 고르지 않는 감독: 접수의 입력은 고정 계정이고
   expect(await other.tick()).toMatchObject({ kind: "started", start: { kind: "sent" } });
   expect(accounts(other)).toEqual([["acct-b", "preparing"]]);
 });
+
+// ---- 자기 실패로 계정이 막힌 세션 ----
+
+test("계정 막힘: 도는 세션에 session_stop(account_switch) 하나를 적고, 다음 박자에 고르기의 답을 blocked에 넘긴다. 인수가 오면 고른 계정으로 새 세션을 연다", async () => {
+  const w = world();
+  const first = await runningSession(w);
+  const asked: unknown[] = [];
+  const holds: unknown[] = [];
+  let blocked = false;
+  const over = { accountBlocked: (...given: unknown[]) => (asked.push(given), blocked), blocked: (hold: unknown) => void holds.push(hold) };
+  const held = { reason: "all_blocked", opensAt: null } as const;
+  const c = choosingWith(w, over, held, PICKED("acct-b"));
+  expect(await c.tick()).toEqual({ kind: "idle", reason: "session_live", runId: first });
+  expect(asked).toEqual([[first, NOW]]);
+  blocked = true;
+  expect(await c.tick()).toMatchObject({ kind: "stopped", stops: [{ cause: "account_blocked", runId: first, outcome: "stop_sent" }], settles: [] });
+  expect(holds).toEqual([]);
+  expect(await c.tick()).toEqual({ kind: "held", reason: "all_blocked" });
+  expect(holds).toEqual([held]);
+  handover(w, first);
+  expect(await c.tick()).toMatchObject({ kind: "started", start: { kind: "sent", generation: 2 } });
+  expect(accounts(w)).toEqual([["acct-a", "finalized"], ["acct-b", "preparing"]]);
+  expect(stopReasons(w)).toEqual([[first, "account_switch"]]);
+  // 시작하고 있는 세션에는 묻지 않는다.
+  const before = asked.length;
+  expect(await c.tick()).toMatchObject({ kind: "idle", reason: "session_live" });
+  expect(asked).toHaveLength(before);
+});
+
+test("계정 막힘: 하루 교체, 잊음, 깨짐 보고와 겹치면 그 까닭의 정지 하나만 적히고, 다시 뜬 감독도 더 적지 않는다", async () => {
+  for (const cause of ["daily_rotation", "input_forgotten", "broken_report"] as const) {
+    const path = tempPath();
+    const w = world(path);
+    const first = await runningSession(w);
+    const ticking = (on: World) => sessionTick({ ...on.ports, accountBlocked: () => true }, POLICY, BOUNDARY + WAIT);
+    if (cause === "input_forgotten") {
+      const said = received(w, NOW + 168 * HOUR);
+      insertedUpTo(w, 1);
+      forget(w, said.ref, NOW);
+    }
+    if (cause === "broken_report") brokenReport(w, first);
+    w.setTime(BOUNDARY + WAIT);
+    expect(await ticking(w)).toMatchObject({ kind: "stopped", stops: [{ cause, runId: first, outcome: "stop_sent" }] });
+    w.ledger.close();
+    const again = world(path);
+    again.setTime(BOUNDARY + WAIT);
+    expect(await ticking(again), cause).toEqual({ kind: "held", reason: "takeover_missing" });
+    expect(instructions(again).filter((i) => i.action === "session_stop"), cause).toHaveLength(1);
+    expect(again.sent).toEqual([]);
+  }
+});

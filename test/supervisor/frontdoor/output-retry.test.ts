@@ -50,6 +50,25 @@ function harness(options: { replies?: RetryInput[]; nows?: RetryNow[]; pauses?: 
   };
 }
 
+test("쉼 포트의 fresh: 등록하지 못한 결과 뒤에만 참이고, 접수가 닫혀 같은 wait로 쉬는 동안에도 등록한 글과 가른다", async () => {
+  for (const now of [OPEN, { ...OPEN, intakeOpen: false }]) {
+    for (const [first, expected] of [
+      [{ kind: "unknown", stage: "store" }, true],
+      [{ kind: "not_prepared", reason: "generation_unknown" }, true],
+      [{ kind: "not_recorded", attempt, reason: "intake_closed" }, true],
+      [{ kind: "not_sent", attempt, reason: "intake_closed" }, false],
+      [{ kind: "unanswered", attempt, cause: "timeout" }, false],
+      [answered({ state: "pending" }), false],
+      [answered({ state: "unknown" }), false],
+    ] as [RetryInput, boolean][]) {
+      const seen: boolean[] = [];
+      const pause = async (_step: string, _round: number, fresh: boolean) => (seen.push(fresh), false);
+      await runOutputRetry(first, { ...harness({ nows: [now] }).ports, pause });
+      expect([first.kind, seen]).toEqual([first.kind, [expected]]);
+    }
+  }
+});
+
 test("done: 확정 답이면 걸음도 쉼도 없이 끝낸다", async () => {
   const h = harness();
   expect(await runOutputRetry(answered(CONFIRMED), h.ports)).toEqual({ kind: "done", last: answered(CONFIRMED) });

@@ -3526,16 +3526,19 @@ export class Ledger {
   // 그 입력을 넣은 세션에서 잊은 것이 있는가. 같은 세션의 본체가 쓴 답 글에는 잊은 말이 옮겨져 있을 수 있고, 있는지는 글을 보고 알 수 없다.
   // 세션의 범위는 처음 물을 때 한 번 읽는다: 받은 자리에서 바로 쓰고 쥐고 있지 않는다.
   #forgottenBeside(): (requestId: string, seq: number) => boolean {
+    const beside = this.#readForgottenBeside();
+    return (requestId, seq) => this.#forgetRead(false, () => beside(requestId, seq));
+  }
+
+  #readForgottenBeside(): (requestId: string, seq: number) => boolean {
     let spans: SessionSpan[] | null = null;
     const seen = new Map<SessionSpan, boolean>();
     return (requestId, seq) =>
-      this.#forgetRead(false, () =>
-        this.#spansOf(requestId, seq, (spans ??= this.#sessionSpans())).some((span) => {
-          const forgotten = seen.get(span) ?? this.#spanSource(span).forgotten;
-          seen.set(span, forgotten);
-          return forgotten;
-        }),
-      );
+      this.#spansOf(requestId, seq, (spans ??= this.#sessionSpans())).some((span) => {
+        const forgotten = seen.get(span) ?? this.#spanSource(span).forgotten;
+        seen.set(span, forgotten);
+        return forgotten;
+      });
   }
 
   // 그 입력을 넣은 세션에서 잊은 것이 있는가. 접수하지 않은 입력이면 false다. 실패해도 장부를 고장으로 표시하지 않는다.
@@ -3544,6 +3547,17 @@ export class Ledger {
     return this.#peek(() => {
       const row = this.#db.query("SELECT seq FROM inputs WHERE request_id = ?").get(requestId) as { seq: number } | null;
       return row !== null && this.#forgottenBeside()(requestId, safe(row.seq, "inputs.seq"));
+    });
+  }
+
+  // 위와 같은 물음이고, 잊음을 가르는 조회가 실패하면 false가 아니라 모름이다. 기다렸다가 다시 물을 수 있는 자리만 쓴다.
+  peekForgottenBesideStrict(query: { requestId: string }): Read<boolean> {
+    const requestId = str(exact(query, ["requestId"], "peekForgottenBesideStrict").requestId, UUID, "requestId");
+    return this.#peek(() => {
+      const row = this.#db.query("SELECT seq FROM inputs WHERE request_id = ?").get(requestId) as { seq: number } | null;
+      if (row === null) return false;
+      this.#faults.at("forget_read");
+      return this.#readForgottenBeside()(requestId, safe(row.seq, "inputs.seq"));
     });
   }
 
