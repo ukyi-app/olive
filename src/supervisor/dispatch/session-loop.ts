@@ -277,7 +277,7 @@ function seal(ports: SessionLoopPorts, drafted: ReturnType<typeof stopDraft> | R
 //   새 세션은 앞 세션이 지나간 순번 뒤만 세므로 같은 말로 다시 정지하지 않는다. preparing에는 아직 넣은 말이 없다.
 // - 하루 교체: running이고 세션 시작 발행 시각(instructionTimes의 lease.issuedAt, 세션 실행에는 갱신이 없다)이 교체 경계보다 앞이며
 //   경계 + 기다림이 지났다(rotationDue). preparing은 교체하지 않는다: 시작이 끝나 running이 된 뒤 같은 규칙으로 본다.
-// - 계정 막힘: running이고 그 세션 자신의 실패로 자기 계정이 막혔으며 글을 낼 일이 남지 않았다(accountBlocked). 갈 계정이 있는지는 보지 않는다:
+// - 계정 막힘: running이고 그 세션 자신의 실패로 자기 계정이 막혔으며 글을 낼 일이 남지 않았거나 기다릴 상한이 지났다(accountBlocked). 갈 계정이 있는지는 보지 않는다:
 //   없으면 자리가 비어야 기다리는 말에 안내가 나간다(blocked).
 // - 접수됐지만 시작되지 않음: preparing이고 접수 영수증이 있고 session_start 발행 + SESSION_ACCEPTED_STOP_AFTER_MS가 지났다. 시작
 //   영수증이 오면 running이 되어 여기에 닿지 않는다. 정지를 적은 뒤 늦게 온 시작 영수증은 장부가 받아 적기만 하고 stopping을 되돌리지

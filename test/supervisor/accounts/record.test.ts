@@ -34,7 +34,7 @@ function memoryBackend(): ResultBackend {
 function world(faults: { at?: (point: string) => void } = {}, backend = memoryBackend(), { switching = false, path = tempPath() } = {}) {
   // ledger는 장부의 시계다. 시작 지시의 때가 된다.
   // due는 도구 호출이 끝난 뒤에도 답 글을 다시 내야 하는 실행이다.
-  const time: { clock: ClockReading; callsOpen: boolean; due: string | null; ledger: number } = { clock: { state: "ok", at: LATER }, callsOpen: false, due: null, ledger: NOW };
+  const time: { clock: ClockReading; callsOpen: boolean; due: string | null; ledger: number; mono: number } = { clock: { state: "ok", at: LATER }, callsOpen: false, due: null, ledger: NOW, mono: 5_000 };
   // 장부를 읽은 수와 계정 줄을 커밋하려 한 수.
   const used = { reads: 0, writes: 0 };
   const at = (point: string) => {
@@ -44,8 +44,9 @@ function world(faults: { at?: (point: string) => void } = {}, backend = memoryBa
   };
   const ledger = ready(open(path, { clock: () => time.ledger, faults: { at } }));
   const notes: AccountRecordNote[] = [];
-  const recorder = createAccountRecorder({ ledger, backend, clock: { peek: () => time.clock }, callsOpen: () => time.callsOpen, repliesDue: (runId) => time.callsOpen || time.due === runId, switching, log: (_event, fields) => void notes.push(fields) });
-  return { ledger, backend, time, notes, recorder, used };
+  const overdue: { runId: string; waitedMs: number }[] = [];
+  const recorder = createAccountRecorder({ ledger, backend, clock: { peek: () => time.clock }, monoNow: () => time.mono, onOverdue: (note) => void overdue.push(note), callsOpen: () => time.callsOpen, repliesDue: (runId) => time.callsOpen || time.due === runId, switching, log: (_event, fields) => void notes.push(fields) });
+  return { ledger, backend, time, notes, overdue, recorder, used };
 }
 type World = ReturnType<typeof world>;
 
@@ -214,7 +215,7 @@ test("장부나 기록이 던져도 tick은 던지지 않는다", () => {
     throw new Error("원문이 든 오류");
   };
   const notes: AccountRecordNote[] = [];
-  const ports = { ledger: { peekAccountRun: thrower, peekAccounts: thrower, peekInputReceivedAt: thrower, accountReleases: thrower, recordAccountFailure: thrower, recordAccountSuccess: thrower }, backend: memoryBackend(), clock: { peek: () => ({ state: "ok", at: NOW }) as const }, callsOpen: () => false, repliesDue: () => false, switching: false };
+  const ports = { ledger: { peekAccountRun: thrower, peekAccounts: thrower, peekInputReceivedAt: thrower, accountReleases: thrower, recordAccountFailure: thrower, recordAccountSuccess: thrower }, backend: memoryBackend(), clock: { peek: () => ({ state: "ok", at: NOW }) as const }, monoNow: () => 0, onOverdue: thrower, callsOpen: () => false, repliesDue: () => false, switching: false };
   const runId = id();
   for (const log of [(_event: string, fields: AccountRecordNote) => void notes.push(fields), thrower]) {
     const recorder = createAccountRecorder({ ...ports, log });
@@ -953,6 +954,41 @@ test("본체 세션을 끝내도 되는 때: 그 실행의 답 글을 다시 내
   expect([w.notes.at(-1)!.outcome, w.recorder.sessionBlocked?.(runId, LATER)]).toEqual(["recorded", false]);
   w.time.due = id();
   expect(w.recorder.sessionBlocked?.(runId, LATER)).toBe(true);
+});
+
+for (const [what, hold] of [
+  ["다시 내야 하는 답 글", (w: World, runId: string) => void (w.time.due = runId)],
+  ["끝나지 않는 도구 호출", (w: World) => void (w.time.callsOpen = true)],
+] as const) test(`본체 세션을 끝내도 되는 때: ${what}이 끝내 남아 있으면 적은 때부터 10분에 끝내고, 벽시계가 튀거나 같은 실행이 또 실패해도 그때는 그대로다`, () => {
+  const { w, runId } = blockedBy("rate_limit");
+  const from = w.time.mono;
+  const at = (ms: number, now = LATER) => ((w.time.mono = from + ms), w.recorder.sessionBlocked?.(runId, now));
+  hold(w, runId);
+  w.time.clock = { state: "ok", at: LATER + HOUR };
+  expect([at(0), at(0, LATER + HOUR), at(5 * MINUTE)]).toEqual([false, false, false]);
+  w.time.callsOpen = false;
+  w.recorder.turnFailed({ runId, callId: id(), error: "rate_limit", receivedAt: LATER });
+  w.recorder.tick();
+  expect(w.notes).toHaveLength(2);
+  hold(w, runId);
+  expect([at(10 * MINUTE - 1), w.overdue]).toEqual([false, []]);
+  // 정지가 적히지 못하면 다음 박자가 다시 묻는다. 기록은 한 줄이다.
+  expect([at(10 * MINUTE), at(10 * MINUTE + 1_000), w.overdue]).toEqual([true, true, [{ runId, waitedMs: 10 * MINUTE }]]);
+});
+
+test("본체 세션을 끝내도 되는 때: 다음 실행은 앞 실행이 기다린 시간을 이어받지 않고, 상한 전에 글이 나가면 넘긴 기록이 없다", () => {
+  const { w, runId: ended } = blockedBy("rate_limit");
+  w.time.due = ended;
+  w.time.mono += 9 * MINUTE;
+  expect(w.recorder.sessionBlocked?.(ended, LATER)).toBe(false);
+  const running = sessionRun(w.ledger);
+  w.recorder.turnFailed({ runId: running, callId: id(), error: "rate_limit", receivedAt: LATER });
+  w.recorder.tick();
+  w.time.due = running;
+  w.time.mono += 9 * MINUTE;
+  expect(w.recorder.sessionBlocked?.(running, LATER)).toBe(false);
+  w.time.due = null;
+  expect([w.recorder.sessionBlocked?.(running, LATER), w.overdue]).toEqual([true, []]);
 });
 
 test("본체 세션을 끝내도 되는 때: 다음 세션을 물으면 앞 실행은 잊고, 늦게 적힌 앞 실행의 실패는 지금 실행의 기억을 밀어내지 않는다", () => {

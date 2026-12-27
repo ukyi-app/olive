@@ -786,7 +786,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           callsOpen: (now) => toolCalls?.unfinished(now) ?? false,
           repliesDue: (runId, now) => toolCalls?.unfinished(now) === true || replyWiring?.unregistered(runId) === true,
           switching: settings.accountSwitching === true,
+          monoNow: () => deps.monoNow(),
           log,
+          onOverdue: (note) => log("replies_overdue", note),
         })
       : null;
   // 배정 박자에만 넘긴다. 부탁의 접수는 assignPolicy의 고정 계정으로 본다: 고른 계정으로 보면 모두 막힌 동안의 부탁을 기다리지 않고 거절한다.

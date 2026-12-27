@@ -19,7 +19,7 @@ import { callTool } from "../../src/body/socket.ts";
 import { assembleCandidate, type CandidateChunkReply } from "../../src/contract/v2/index.ts";
 import { TOOL_SOCKET } from "../../src/session/relay-layout.ts";
 import { encodeToolRequest } from "../../src/session/tool-wire.ts";
-import { executorKey } from "../supervisor/runtime/boot-world.ts";
+import { executorKey, loopbackTime } from "../supervisor/runtime/boot-world.ts";
 import { fakeHcFiles, startOf } from "../session/fake-body.ts";
 import { writeNetDir } from "../session/proc-net-fixture.ts";
 import {
@@ -225,11 +225,11 @@ const goodTurn = (text: string) => {
   const prompt_id = `g${++turns}`;
   return [["turn_start", { prompt_id }], ["request_reply", { text }], ["turn_end", { event: "Stop", prompt_id, stop_hook_active: "false" }]];
 };
-async function podSession(over: Parameters<typeof supervisor>[5] = {}, diagnosis?: Parameters<typeof supervisor>[2], accounts?: Parameters<typeof supervisor>[6], disk?: Parameters<typeof supervisor>[3]) {
+async function podSession(over: Parameters<typeof supervisor>[5] = {}, diagnosis?: Parameters<typeof supervisor>[2], accounts?: Parameters<typeof supervisor>[6], disk?: Parameters<typeof supervisor>[3], time?: Parameters<typeof supervisor>[4]) {
   const w = world();
   const probe = sessionExecutor(w, 9);
   expect(await probe.proc.exited).toBe(94);
-  const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim(), diagnosis, disk, undefined, over, accounts);
+  const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim(), diagnosis, disk, time, over, accounts);
   const pod = sessionPod(w, sup.port);
   await running(sup);
   // 낸 말 하나와 그 말에 나간 글.
@@ -414,6 +414,44 @@ for (const [when, texts] of [
     expect(stops()).toEqual(["account_blocked:stop_sent"]);
   }, 60_000);
 }
+
+test("계정을 고르는 감독: 실패 글을 끝내 보관하지 못하고 그 턴의 끝 보고도 오지 않으면, 계정이 막혔다고 적은 때부터 10분에 막힌 세션을 끝내고 다음 계정이 다음 말에 답한다", async () => {
+  // 쓰기 시험은 이 시험 동안 돌지 않는다: 답 글만 보관하지 못하는 고장에서는 그 시험이 통과한다.
+  const disk = { locked: false, probeEveryMs: 3_600_000 };
+  const real = loopbackTime();
+  let ahead = 0;
+  const s = await podSession({ accountRecord: true, accountSwitching: true }, undefined, registryOf(["acct-a", "acct-b"]), disk, { ...real, mono: () => real.mono() + ahead });
+  const logged = (event: string) => s.sup.log.all().filter((e) => e.event === event).map((e) => e.fields);
+  const stops = () => beats(s.sup, "stopped").map((e) => e.fields.stops);
+  // 감독의 단조 시계만 민다. 박자의 기한도 이 시계로 재므로 박자가 끝나고 쉬는 사이에 민다. 그 뒤 박자 다섯을 기다린다.
+  const pass = async (ms: number) => {
+    const from = real.mono() + ahead;
+    await s.sup.log.next((e) => e.event === "beat_time" && (e.fields.startedMs as number) > from, "다음 박자");
+    ahead += ms;
+    const count = logged("beat_time").length;
+    await until(() => logged("beat_time").length >= count + 5, "민 뒤의 박자");
+  };
+
+  disk.locked = true;
+  // 도구 소켓에 실패 글만 직접 넣는다. 끝 보고(turn_end)는 제어에 닿지 않은 것이 된다.
+  const failed = await s.sup.front.submit([["turn_start", { prompt_id: "lost-end" }]]);
+  await s.sup.log.next((e) => e.event === "session_receipt" && e.fields.inputJobId === failed.jobId && e.fields.kind === "applied", "입력의 반영");
+  const [run] = await readdir(s.w.dirs.relay);
+  const text = "지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.";
+  const reply = await callTool(join(s.w.dirs.relay, run!, TOOL_SOCKET), encodeToolRequest("request_reply", new TextEncoder().encode(JSON.stringify({ text, turn_failure: "rate_limit" }))));
+  expect(reply.kind === "error" ? reply : JSON.parse(new TextDecoder().decode(reply.value))).toMatchObject({ outcome: "unknown" });
+  await until(() => logged("account_record").length === 1, "계정 실패의 기록");
+
+  await pass(10 * 60_000 - 60_000);
+  expect({ recorded: logged("account_record").map((f) => f.outcome), stops: stops(), ended: logged("reply_follow") }).toEqual({ recorded: ["recorded"], stops: [], ended: [] });
+  await pass(60_000);
+  expect(stops()).toEqual(["account_blocked:stop_sent"]);
+  expect(logged("replies_overdue")).toEqual([{ runId: logged("turn_failure")[0]!.runId!, waitedMs: expect.any(Number) }]);
+
+  disk.locked = false;
+  expect((await s.say(goodTurn("다음 계정의 답"))).text).toBe("다음 계정의 답");
+  expect([replies(s.sup, failed.jobId), stops(), s.sessions()]).toEqual([0, ["account_blocked:stop_sent"], 2]);
+}, 60_000);
 
 test("맡긴 뒤 실패한 턴: 시작을 알린 말에 결과를 전하지 못한다는 글이 하나 더 나가고, 맡긴 일을 거두고 답까지 한 말에는 더 나가지 않는다", async () => {
   // 등록만 되고 붙지 않은 진단 실행기다. 감독은 부탁을 실제로 접수하고 작업자를 기다린다.
