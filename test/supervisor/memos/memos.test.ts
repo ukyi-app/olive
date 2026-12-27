@@ -128,23 +128,30 @@ test("부탁한 말을 옮긴 줄은 빼고, 요약이면 정한 글로 바꾸�
   expect(short("관찰: web-0이 급하다.")).toMatchObject({ memo: { items: [{}] } });
 });
 
-test("질문과 때가 같은 것은 옮긴 글로 보지 않고, 시각이 끼어도 옮긴 글은 뺀다", () => {
-  const at = /"(\d\d-\d\d \d\d:\d\d [^"]+)"처럼/.exec(SYSTEM_PROMPT)?.[1];
+test("때만 같은 것은 옮긴 글로 보지 않고, 때가 낀 말을 그대로 옮긴 글은 뺀다", () => {
+  const at = /"(\d\d-\d\d \d\d:\d\d [^"]+)"처럼/.exec(SYSTEM_PROMPT)?.[1] ?? "";
   expect(at).toStartWith("12-28 05:40");
-  const seen = (when: string) => result({ summary: `${when}, web 응답이 끊겼다.`, items: [{ kind: "finding", text: `관찰: web의 up 값이 0이었다 (${when}).` }] });
-  for (const [when, question] of [
-    [at!, "12-28 05:40 한국 시간 전후 web 장애 원인을 알려 줘."],
-    [at!, `${at}. web 장애 원인을 알려 줘.`],
-    [at!, "12-28 05:40 한국시간. web 장애 원인을 알려 줘."],
-    [at!, `${at} web 장애 원인을 알려 줘.`],
-    ["12-27 23:40~12-28 00:10 한국 시간", "12-27 23:40~12-28 00:10 한국 시간에 web이 왜 죽었나?"],
-    ["2026-12-27T20:40:00.000Z", "2026-12-27T20:40:00.000Z UTC. web 장애 원인을 알려 줘."],
+  const night = "12-27 23:40~12-28 00:10 한국 시간";
+  const memo = (question: string, summary: string, observed: string) => memoOf(result({ summary, items: [{ kind: "finding", text: `관찰: ${observed}` }] }), question);
+  for (const [question, when] of [
+    ["12-28 05:40 한국 시간 전후 web 장애 원인을 알려 줘.", at],
+    ["12-28 05:40 한국시간. web 장애 원인을 알려 줘.", at],
+    [`${at}. web 장애 원인을 알려 줘.`, at],
+    [`${at} web 장애 원인을 알려 줘.`, at],
+    [`${at}에 web이 왜 죽었나?`, `${at}에`],
+    [`${night}. web 장애 원인을 알려 줘.`, night],
+    ["web 05:40 장애?", at],
   ] as const) {
-    const { summary, items } = seen(when);
-    expect(memoOf(seen(when), question)).toMatchObject({ memo: { summary, items } });
+    const [summary, observed] = [`${when}, web 응답이 끊겼다.`, `web 장애 건수는 0이었다 (${when}).`];
+    expect(memo(question, summary, observed)).toMatchObject({ memo: { summary, items: [{ text: `관찰: ${observed}` }] } });
   }
-  const copied = result({ items: [{ kind: "finding", text: "관찰: 결제 화면이 12-28 05:41 한국 시간 자꾸 멈춘다" }, { kind: "finding", text: "관찰: 응답 시간 초과" }] });
-  expect(memoOf(copied, "결제 화면이 자꾸 멈춘다. 응답 시간!")).toMatchObject({ memo: { items: [] } });
+  for (const [question, observed] of [
+    ["급여 이체 12-28 05:40 중단 원인을 확인해 줘.", "급여 이체 12-28 05:40 중단 직후 up 값이 0이었다."],
+    ["급여 12-28 05:40 한국 시간 이체 중단 원인을 확인해 줘.", "급여 12-28 05:40 한국 시간 이체가 아니라 급여 12-28 05:40 한국 시간 이체"],
+    ["한국 리전. 장애 원인을 알려 줘.", "12-28 05:40 한국 시간, 한국 리전 응답이 끊겼다."],
+    ["시간 초과. 장애 원인을 알려 줘.", "05:40 시간 초과 3건."],
+    ["포트 80-90. 장애 원인을 알려 줘.", "포트 80-90 응답이 끊겼다."],
+  ] as const) expect(memo(question, "응답이 끊겼다.", observed)).toMatchObject({ memo: { items: [] } });
 });
 
 test("실패한 진단, 비밀로 막힌 결과, 부탁한 말만 남는 결과는 담지 않는다", () => {
