@@ -7,7 +7,7 @@ import { residue, scanText, withoutInvisible } from "../secret-scan/scan.ts";
 import type { Verdict } from "../supervisor/accounts/judge.ts";
 import { failureItem } from "./failure.ts";
 import type { Limits, Stop } from "./limits.ts";
-import { LOG_TEXT_WITHHELD, meaningOf } from "./relay-routes.ts";
+import { finishedOf, LOG_TEXT_WITHHELD, meaningOf } from "./relay-routes.ts";
 import type { Family, QueryRecord } from "./shared.ts";
 
 export const MEMO_LABELS = { summary: "요약", observed: "관찰", guess: "추정", unseen: "못 본 것", next: "다음" } as const;
@@ -120,9 +120,8 @@ export function unseenFrom(queries: readonly QueryRecord[], named = true): strin
         : `${FAMILY[family]}: 하나도 보지 못했다. 조회 ${failed.length}번이 모두 실패했다(${why}).`,
     );
   }
-  // 이어 읽은 쪽은 다 본 것이다.
-  const continued = new Set(queries.filter(seen).map(({ cursor }) => cursor));
-  const cut = queries.filter(({ outcome, next }) => outcome === "partial" && (next === null || !continued.has(next)));
+  const finished = finishedOf(queries);
+  const cut = queries.filter((query) => query.outcome === "partial" && !finished.has(query));
   if (cut.length > 0) out.push(`조회 ${cut.length}번은 답의 일부만 봤다${named ? `: ${[...new Set(cut.map(({ target, newest }) => (newest ? `${target} (새 줄부터 본 것)` : target)))].join("; ")}` : "."}`);
   return out;
 }
@@ -165,7 +164,7 @@ function ending({ stop, complete, dropped, limits }: MemoInput, written: boolean
 }
 
 // 계약이 거절하는 글자(제어 문자, 줄 구분자, 방향 제어, 짝 없는 서로게이트)를 빼고 한 줄로 만든다.
-const oneLine = (text: string) => text.toWellFormed().replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").replace(/[\p{Cf}\ufffd]/gu, "").trim();
+export const oneLine = (text: string) => text.toWellFormed().replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").replace(/[\p{Cf}\ufffd]/gu, "").trim();
 const CUT = "…(줄임)";
 // 계약은 글자를 코드 포인트로 센다.
 const clip = (text: string, max: number) => {
