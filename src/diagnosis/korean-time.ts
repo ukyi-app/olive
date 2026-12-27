@@ -13,5 +13,6 @@ export function koreanWindow({ start, end }: { readonly start: string; readonly 
   const [first, last] = [koreanMinute(from).slice(5), koreanMinute(to).slice(5)];
   const [day, time] = last.split(" ") as [string, string];
   const rest = first === last ? "" : `~${first.startsWith(day) ? time : last}`;
-  return `${first}${rest} 한국 시간`;
+  // 붙여 쓴다: 띄우면 시각만으로 네 낱말이 되어, 같은 시각을 물은 질문을 옮긴 글로 읽혀 30일 메모에서 빠진다(supervisor/memos/content.ts의 QUOTE_WORDS).
+  return `${first}${rest} 한국시간`;
 }

@@ -66,7 +66,7 @@ test("못 본 것: 이어 읽기가 온전한 답으로 끝나야 앞쪽을 다 
 
 test("본 곳: 대상과 시간 범위를 적고, 다 못 적으면 몇 곳을 뺐는지 적는다", () => {
   const window = { start: "2026-01-02T03:00:00Z", end: "2026-01-02T03:20:00Z" };
-  expect(texts({ queries: [query(), query(), query({ family: "logs", target: "error", window })] })).toContain("본 곳: Kubernetes 상태 /api/v1/pods; 로그 error (01-02 12:00~12:20 한국 시간)");
+  expect(texts({ queries: [query(), query(), query({ family: "logs", target: "error", window })] })).toContain("본 곳: Kubernetes 상태 /api/v1/pods; 로그 error (01-02 12:00~12:20 한국시간)");
   const many = texts({ queries: Array.from({ length: 60 }, (_, at) => query({ target: `/api/v1/namespaces/team-${at}/pods` })) }).filter((text) => text.startsWith("본 곳:"));
   const listed = many.join("; ").split(";").length;
   expect([many.length, many[1]!.endsWith(` 외 ${60 - listed}곳`)]).toEqual([2, true]);
@@ -82,22 +82,22 @@ test("본 곳: 창은 한국 시간 하나로 적고, 조회문 안의 시각과
   };
   const windows: readonly (readonly [string, string, string])[] = [
     // UTC로는 하루 전이다.
-    ["2026-12-27T20:40:00Z", "2026-12-27T21:40:00Z", "12-28 05:40~06:40 한국 시간"],
-    ["2026-12-27T14:40:00Z", "2026-12-27T15:10:00Z", "12-27 23:40~12-28 00:10 한국 시간"],
+    ["2026-12-27T20:40:00Z", "2026-12-27T21:40:00Z", "12-28 05:40~06:40 한국시간"],
+    ["2026-12-27T14:40:00Z", "2026-12-27T15:10:00Z", "12-27 23:40~12-28 00:10 한국시간"],
     // UTC로만 날이 바뀐다.
-    ["2026-12-27T23:40:00Z", "2026-12-28T00:40:00Z", "12-28 08:40~09:40 한국 시간"],
-    ["2026-12-31T14:40:00Z", "2026-12-31T15:10:00Z", "12-31 23:40~01-01 00:10 한국 시간"],
+    ["2026-12-27T23:40:00Z", "2026-12-28T00:40:00Z", "12-28 08:40~09:40 한국시간"],
+    ["2026-12-31T14:40:00Z", "2026-12-31T15:10:00Z", "12-31 23:40~01-01 00:10 한국시간"],
     // 중계는 밀리초까지 준다.
-    ["2026-12-27T20:40:59.999Z", "2026-12-27T21:40:59.999Z", "12-28 05:40~06:40 한국 시간"],
+    ["2026-12-27T20:40:59.999Z", "2026-12-27T21:40:59.999Z", "12-28 05:40~06:40 한국시간"],
     // 한 시점과, 분까지 적으면 한 시점인 창.
-    ["2026-12-27T15:00:00.000Z", "2026-12-27T15:00:00.000Z", "12-28 00:00 한국 시간"],
-    ["2026-12-27T20:40:10Z", "2026-12-27T20:40:50Z", "12-28 05:40 한국 시간"],
+    ["2026-12-27T15:00:00.000Z", "2026-12-27T15:00:00.000Z", "12-28 00:00 한국시간"],
+    ["2026-12-27T20:40:10Z", "2026-12-27T20:40:50Z", "12-28 05:40 한국시간"],
     // 읽지 못하는 시각이 메모를 없애지 않는다.
     ["2026-99-99T00:00:00Z", "2026-12-27T21:40:00Z", "2026-99-99T00:00:00Z~2026-12-27T21:40:00Z"],
   ];
   expect(windows.map(([start, end]) => place(start, end))).toEqual(windows.map(([, , shown]) => `본 곳: 로그 error (${shown})`));
   const target = "_time:[2026-12-27T20:40:00Z, 2026-12-27T21:40:00Z] error";
-  expect(place("2026-12-27T20:40:00Z", "2026-12-27T21:40:00Z", target)).toBe(`본 곳: 로그 ${target} (12-28 05:40~06:40 한국 시간)`);
+  expect(place("2026-12-27T20:40:00Z", "2026-12-27T21:40:00Z", target)).toBe(`본 곳: 로그 ${target} (12-28 05:40~06:40 한국시간)`);
 });
 
 test("본 곳: 조회문을 뺀 줄에는 창도 싣지 않는다", () => {
@@ -294,7 +294,7 @@ test("자격: 코드가 넣은 글이 상한의 어느 글자에서 잘려도, �
     ["조회문 사이", "; ", "", [430, 465], (count) => ({ text: next, queries: [at(padded(count)), at('up{job!=""}')] })],
     ["새 줄", " (새 줄부터 본 것); ", "", [400, 465], (count) => ({ text: next, queries: [at(padded(count), { newest: true }), at('up{job!=""}')] })],
     ["전체 크기에 맞춘 항목", " (새 줄부터 본 것); ", "", [130, 330], (count) => ({ text: `${full}\n다음: ${back} ${long}\n다음: ${long}`, queries: [at(padded(count), { newest: true }), at('up{job!=""}')] })],
-    ["시각", " (01-02 12:00~12:20 한국 시간)", "; 지표 ", [70, 140], (count) => ({ queries: around(at(padded(count), { outcome: "ok", window })) })],
+    ["시각", " (01-02 12:00~12:20 한국시간)", "; 지표 ", [70, 140], (count) => ({ queries: around(at(padded(count), { outcome: "ok", window })) })],
     ["대상 없음", " (대상 없음)", "; 지표 ", [100, 140], (count) => ({ queries: around(at(padded(count), { outcome: "absent", code: "not_found" })) })],
     ["0건", " (0건)", "; 지표 ", [100, 140], (count) => ({ queries: around(at(padded(count), { outcome: "ok", empty: true })) })],
     ["모델의 줄 사이", " / ", "", [470, 495], (count) => ({ text: `요약: 끝\n${"관찰: 재시작.\n".repeat(4)}관찰: ${"x".repeat(count)} ${front}\n관찰: 그 뒤로는 재시작이 없다.\n추정: ${back}` })],
@@ -351,7 +351,7 @@ test("본 곳: 0건인 조회와 없는 대상을 그렇게 적고, 없다는 �
   const result = build({ text: "요약: 그런 파드는 없다.", queries: [absent, query({ family: "logs", target: "{app=\"wbe\"}", window, empty: true })] });
   expect(result.summary).toBe("그런 파드는 없다.");
   const lines = result.items.map(({ text }) => text);
-  expect(lines).toContain('본 곳: Kubernetes 상태 /api/v1/namespaces/web/pods/none (대상 없음); 로그 {app="wbe"} (01-02 12:00~12:20 한국 시간) (0건)');
+  expect(lines).toContain('본 곳: Kubernetes 상태 /api/v1/namespaces/web/pods/none (대상 없음); 로그 {app="wbe"} (01-02 12:00~12:20 한국시간) (0건)');
   expect(lines.filter((text) => text.startsWith("못 본 것:"))).toEqual([]);
   // 이어 읽은 마지막 쪽이 빈 것은 자료가 없었다는 뜻이 아니다.
   expect(texts({ queries: [query({ outcome: "partial", next: "c1" }), query({ cursor: "c1", empty: true })] })).toContain("본 곳: Kubernetes 상태 /api/v1/pods");

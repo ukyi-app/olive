@@ -6,6 +6,7 @@ import type { Result } from "../../../src/contract/v1/index.ts";
 import { failureItem } from "../../../src/diagnosis/failure.ts";
 import { LIMITS } from "../../../src/diagnosis/limits.ts";
 import { buildResult } from "../../../src/diagnosis/memo.ts";
+import { SYSTEM_PROMPT } from "../../../src/diagnosis/prompt.ts";
 import type { QueryRecord } from "../../../src/diagnosis/shared.ts";
 import { memoOf, QUOTED_SUMMARY } from "../../../src/supervisor/memos/content.ts";
 import { MEMO_DIR, openMemoFiles } from "../../../src/supervisor/memos/files.ts";
@@ -125,6 +126,13 @@ test("부탁한 말을 옮긴 줄은 빼고, 요약이면 정한 글로 바꾸�
   const short = (text: string) => memoOf(result({ items: [{ kind: "finding", text }] }), "web-0 봐줘. 급하다");
   expect(short("관찰: web-0 봐줘 라고 했다.")).toMatchObject({ memo: { items: [] } });
   expect(short("관찰: web-0이 급하다.")).toMatchObject({ memo: { items: [{}] } });
+});
+
+test("질문과 때가 같은 관찰은 옮긴 글로 보지 않는다: 진단에 시킨 시각의 꼴은 네 낱말이 되지 않는다", () => {
+  const at = /"(\d\d-\d\d \d\d:\d\d [^"]+)"처럼/.exec(SYSTEM_PROMPT)?.[1];
+  const seen = result({ summary: `${at}, web 응답이 끊겼다.`, items: [{ kind: "finding", text: `관찰: web의 up 값이 0이었다 (${at}).` }] });
+  expect(at).toStartWith("12-28 05:40");
+  expect(memoOf(seen, "12-28 05:40 한국 시간 전후 web 장애 원인을 알려 줘.")).toMatchObject({ memo: { summary: seen.summary, items: seen.items } });
 });
 
 test("실패한 진단, 비밀로 막힌 결과, 부탁한 말만 남는 결과는 담지 않는다", () => {
