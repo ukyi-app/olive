@@ -106,7 +106,7 @@ function workerExecutor(w: World, port: number, { store, key }: Identity, policy
 }
 
 // 진단을 켠 감독과 세션, 진단 실행기가 모두 붙어 말을 받을 수 있는 상태.
-async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean; disk?: ResultDisk } = {}) {
+async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean; disk?: ResultDisk; accountRecord?: boolean } = {}) {
   const w = world();
   const storeId = await firstBoot(w);
   const id = await workerIdentity();
@@ -115,7 +115,7 @@ async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "atta
   const relay = proxy();
   const port = await relay.listening;
   const boot = async () => {
-    const sup = await supervisor(w, storeId, options, over.disk);
+    const sup = await supervisor(w, storeId, options, over.disk, undefined, over.accountRecord === undefined ? {} : { accountRecord: over.accountRecord });
     relay.target.port = sup.port;
     return sup;
   };
@@ -188,6 +188,26 @@ for (const [name, brief, settings, expected] of [
     await nextQuestionEnds(s.sup);
   }, 60_000);
 }
+
+test("모델의 한도로 끝난 진단: 켜면 그 계정에 한도가 적히고, 답은 끈 감독과 같으며, 적힌 계정으로 다음 질문이 끝까지 간다", async () => {
+  const said_: string[] = [];
+  for (const accountRecord of [false, true]) {
+    const s = await scene({ accountRecord });
+    const input = await s.sup.front.submit([ask("한도 질문"), RESULT, SAY]);
+    said_.push(await said(s.sup, input.jobId));
+    const notes = () => s.sup.log.all().filter((e) => e.event === "account_record").map((e) => e.fields);
+    if (accountRecord) await until(() => notes().length > 0, "계정에 적은 기록");
+    await nextQuestionEnds(s.sup);
+    const limited = runs(s.sup)[0]!;
+    expect(notes()).toEqual(accountRecord ? [{ runId: limited.runId, source: "result", outcome: "recorded", cause: "usage_limit_reached", reason: null }] : []);
+    const [accounts, kept] = [s.sup.ledger.peekAccounts(), s.sup.ledger.settledResult(limited.runId)];
+    if (!accounts.known || !kept.known || kept.value === null) throw new Error("장부를 읽지 못했다");
+    const { storedAt } = kept.value;
+    expect(accounts.value.states.map((row) => [row.account, row.block, row.failedAt])).toEqual(accountRecord ? [[limited.credential.account, { state: "limited", recheckAt: storedAt + 30 * 60_000 }, storedAt]] : []);
+    expect(new Set(runs(s.sup).map((run) => run.credential.account)).size).toBe(1);
+  }
+  expect(said_[1]).toBe(said_[0]!);
+}, 90_000);
 
 test("진단이 도는 동안 모델이 거둠: 도는 프로세스가 끝나고 결과 없음으로 답하며 다음 질문이 끝까지 간다", async () => {
   const s = await scene();
