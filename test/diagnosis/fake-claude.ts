@@ -3,6 +3,7 @@
 // 인자: <대본 JSON 파일> <기록 파일> <Claude Code의 인자…>
 import { appendFileSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
+import { MODEL } from "../../src/diagnosis/limits.ts";
 
 export type Step =
   // 조회 도구를 부르는 응답 하나. times번 되풀이하고, untilClosed면 연결기가 닫았다고 할 때까지 되풀이한다.
@@ -26,6 +27,8 @@ export interface Script {
   readonly steps: readonly Step[];
   // 광고된 도구에 더할 이름.
   readonly extraTools?: readonly string[];
+  // 응답에 적을 모델. 비우면 부탁받은 이름이다.
+  readonly model?: string;
   // 마지막 result 줄 대신 그대로 쓸 글. 줄바꿈을 더하지 않는다.
   readonly ending?: string;
 }
@@ -82,7 +85,7 @@ if (import.meta.main) {
   out({ type: "system", subtype: "init", tools, mcp_servers: [{ name: server, status: "connected" }] });
 
   const stream = (event: object) => out({ type: "stream_event", event, parent_tool_use_id: null });
-  const model = "claude-fake";
+  const model = script.model ?? MODEL.name;
   let messages = 0;
   const begin = (input: number) => {
     const id = `msg_${++messages}`;

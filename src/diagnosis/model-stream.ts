@@ -3,9 +3,10 @@
 // - 입력(캐시 쓰기와 읽기 포함)은 응답이 시작될 때 message_start에 온다. 그 응답이 부른 도구가 돌기 전이다.
 // - 함정: assistant 메시지의 output_tokens는 자리만 채운 값이다. 진짜 출력은 응답 끝의 message_delta에 온다. 그래서 --include-partial-messages가
 //   있어야 하고, 응답이 흐르는 동안의 출력은 받은 글의 크기로 어림했다가 message_delta에서 실제 값으로 바꾼다.
+import { isStated, sameModel, statesApiFailure } from "../claude/stream-lines.ts";
 import { creditsOn } from "../claude/usage-credits.ts";
 import { type Exit, judgeFailure, type Verdict } from "../supervisor/accounts/judge.ts";
-import type { Limits, Stop } from "./limits.ts";
+import { type Limits, MODEL, type Stop } from "./limits.ts";
 import { parseMemo } from "./memo.ts";
 import { MODEL_TOOLS } from "./relay-routes.ts";
 
@@ -33,6 +34,8 @@ export class ModelStream {
   halt: Stop | null = null;
   // API가 거절한 상태 코드의 갈래. 메모에 적을 문장은 reason이 고르고, 계정의 상태를 정하는 근거는 verdict다.
   failure: Stop | null = null;
+  // 부탁한 모델이 쓴 것인지 확인하지 못한 응답이 있다. 조회의 기록과 메모는 그대로 쓸 수 있어 멈추지 않고 메모에 알린다.
+  otherModel = false;
 
   private input = 0;
   private settledOutput = 0;
@@ -66,6 +69,13 @@ export class ModelStream {
   // 마지막 응답의 글이 끝까지 왔다.
   get ended(): boolean {
     return this.pieces.at(-1)?.finished ?? true;
+  }
+
+  // 턴의 마지막 줄이 실패를 함께 적지 않은 성공이다. 흐름의 응답이 정상으로 끝났다고 했어도 이 줄의 말이 다르면 완료가 아니다.
+  get settled(): boolean {
+    const { last } = this;
+    if (last === null || this.verdict("ok").cause !== "completed" || statesApiFailure(last)) return false;
+    return !isStated(last.stop_reason) || FINISHED.has(last.stop_reason);
   }
 
   // 쓰다 끊긴 줄을 메모에서 뺐다.
@@ -150,6 +160,7 @@ export class ModelStream {
         const usage = isRecord(message.usage) ? message.usage : {};
         const parts = [count(usage.input_tokens), count(usage.cache_creation_input_tokens ?? 0), count(usage.cache_read_input_tokens ?? 0)];
         if (parts.some((part) => part === null)) return this.stop("usage_unknown");
+        if (!sameModel(message.model, MODEL.name)) this.otherModel = true;
         this.seen.add(message.id);
         this.message += 1;
         this.context = parts.reduce<number>((sum, part) => sum + part!, 0);

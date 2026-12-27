@@ -76,6 +76,8 @@ export interface MemoInput {
   readonly unread?: boolean;
   // 응답이 끊겨 이어지지 않은 줄을 글에서 뺐다.
   readonly dropped?: boolean;
+  // 부탁한 모델이 쓴 것인지 확인하지 못했다.
+  readonly otherModel?: boolean;
   // 모델이 끝난 모습의 판정. 실패면 감독이 읽을 항목 하나를 더한다.
   readonly failure?: Verdict | null;
   // 어떤 글에도 조각으로라도 나오면 안 되는 값.
@@ -161,11 +163,12 @@ function limitation(queries: readonly QueryRecord[]): string {
   return unasked.length === 0 ? known : `${known} ${unasked.join(", ")}: 조회하지 않았다.`;
 }
 
-function ending({ stop, complete, unread, dropped, limits }: MemoInput, written: boolean): string[] {
+function ending({ stop, complete, unread, dropped, otherModel, limits }: MemoInput, written: boolean): string[] {
   const out = stop === null ? [] : [STOP_TEXT[stop](limits)];
   if (complete && dropped) out.push("응답의 상한에서 끊겨 이어지지 않은 줄을 뺐다.");
   const end = unread ? "모델의 출력을 끝까지 읽지 못했다." : written ? "모델이 메모를 끝내지 못하고 멈췄다." : "모델이 메모를 쓰지 못하고 끝났다.";
   if (!complete && (written || !MODEL_DOWN.has(stop))) out.push(written ? `${end} 뒷부분이 빠졌을 수 있다.` : end);
+  if (otherModel && written) out.push("메모를 정해 둔 모델이 썼는지 확인하지 못했다.");
   return out;
 }
 

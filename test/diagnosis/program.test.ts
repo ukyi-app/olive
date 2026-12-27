@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseResult, type Result } from "../../src/contract/v1/result.ts";
 import { failureOf } from "../../src/diagnosis/failure.ts";
-import { LIMITS, type Limits } from "../../src/diagnosis/limits.ts";
+import { LIMITS, type Limits, MODEL } from "../../src/diagnosis/limits.ts";
 import { diagnose } from "../../src/diagnosis/run.ts";
 import { type AuditLine, startRelay } from "../../src/observation/relay.ts";
 import { root } from "../files.ts";
@@ -481,6 +481,27 @@ const jsonl = (...events: object[]) => events.map((event) => `${JSON.stringify(e
 const RESULT = { type: "result", subtype: "success", is_error: false };
 
 const stopsOf = (result: Result) => texts(result, "risk").filter((text) => text.startsWith("멈춘 까닭:"));
+
+test("성공이라고 적힌 마지막 결과가 거절, 출력 상한, API 실패를 함께 적었으면 메모를 그대로 싣고 멈춘 까닭을 적는다", async () => {
+  const run = async (change: object) => accepted(await (await stage([{ ask: [PODS] }, { say: MEMO }], { ending: jsonl({ ...RESULT, ...change }) })).run());
+  const plain = await run({ stop_reason: "end_turn", terminal_reason: "completed", api_error_status: null });
+  expect(stopsOf(plain)).toEqual([]);
+  const cut = "모델이 메모를 끝내지 못하고 멈췄다. 뒷부분이 빠졌을 수 있다.";
+  for (const [change, reason] of [[{ stop_reason: "refusal" }, cut], [{ stop_reason: "max_tokens" }, cut], [{ api_error: "overloaded" }, cut], [{ api_error_status: 429 }, `모델 요청이 제한됐다. 사용량 한도인지는 확인하지 못했다. ${cut}`]] as const) {
+    const made = await run(change);
+    expect([change, stopsOf(made)]).toEqual([change, [`멈춘 까닭: ${reason}`]]);
+    expect({ ...made, items: made.items.filter(({ text }) => !text.startsWith("멈춘 까닭:")) }).toEqual(plain);
+  }
+}, 30_000);
+
+test("부탁한 모델이 썼는지 확인하지 못한 메모는 그대로 싣고 그렇게 적는다. 날짜가 붙은 이름은 정상이다", async () => {
+  const run = async (model?: string) => accepted(await (await stage([{ ask: [PODS] }, { say: MEMO }], model === undefined ? {} : { model })).run());
+  const plain = await run();
+  expect([stopsOf(plain), await run(`${MODEL.name}-20261101`)]).toEqual([[], plain]);
+  const other = await run("claude-haiku-5-5");
+  expect(stopsOf(other)).toEqual(["멈춘 까닭: 메모를 정해 둔 모델이 썼는지 확인하지 못했다."]);
+  expect({ ...other, items: other.items.filter(({ text }) => !text.startsWith("멈춘 까닭:")) }).toEqual(plain);
+}, 30_000);
 
 test("상태를 쓰지 못해도 남은 줄을 읽는다: 메모가 남고, 뒤에 온 추가 과금 표시를 놓치지 않는다", async () => {
   const blocked = (ending: string) => stage([{ ask: [PODS] }, { blockState: true }, { say: MEMO }], { ending });
