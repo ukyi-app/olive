@@ -86,7 +86,7 @@ function world() {
   must(real.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest("입력"), stopGeneration: 0, source: "admin", sourceRef: source, now: NOW }));
   const calls: string[] = [];
   // 끼워 넣는 것: unread는 읽지 못하는 장부 함수, written은 후보를 장부에 적은 직후에 부른다.
-  const hooks = { unread: "", written: () => {}, read: () => {} };
+  const hooks = { unread: "", written: () => {}, read: () => {}, admitting: () => {} };
   const ledger = new Proxy(real, {
     get(target, name) {
       const value = Reflect.get(target, name, target);
@@ -126,12 +126,12 @@ function world() {
     stopGeneration: 0,
     processing: owner,
     work: { ref, owner, runId, request: requestOf(), author: authorOf(GOOD), review: reviewOf(GOOD) } as PublicationWork | null,
-    stored: { status: "ok", bytes: GOOD.bytes } as { status: "ok"; bytes: Uint8Array } | { status: "missing" | "unknown" },
+    stored: { status: "ok", bytes: GOOD.bytes, expiresAt: NOW + 168 * 3_600_000 } as { status: "ok"; bytes: Uint8Array; expiresAt: number } | { status: "missing" | "unknown" },
   };
   const tool = createPublicationTool({
     session: {
       context: () => ({ known: true, value: { session: SESSION, inputJobId: owner, callId: id() } }),
-      liveSession: () => ({ known: true, value: SESSION }),
+      liveSession: () => (hooks.admitting(), { known: true, value: SESSION }),
       processingInput: () => ({ known: true, value: state.processing }),
     },
     stop: () => ({ known: true, stopped: state.stopped }),
@@ -155,7 +155,7 @@ function world() {
 type World = ReturnType<typeof world>;
 const useBundle = (w: World, made: Made) => {
   w.change({ author: authorOf(made), review: reviewOf(made) });
-  w.state.stored = { status: "ok", bytes: made.bytes };
+  w.state.stored = { status: "ok", bytes: made.bytes, expiresAt: NOW + 168 * 3_600_000 };
 };
 const refused = (reason: PublicationRefusal, detail: string | null = null, field: string | null = null): PublicationAnswer => ({ outcome: "refused", tool: "request_publication", reason, field, detail });
 const UNKNOWN: PublicationAnswer = { outcome: "unknown", tool: "request_publication" };
@@ -364,6 +364,39 @@ test("현관의 답을 끝까지 기다릴 시간이 없으면 시작하지 않�
   broken.time.mono = Number.NaN;
   expect(await broken.call()).toEqual(UNKNOWN);
   untouched(broken);
+});
+
+test("문맥을 읽거나 후보를 장부에 적는 동안 시간이 모자라지면 싣지 않는다. 적힌 줄은 다음 호출이 이어 하나만 싣는다", async () => {
+  const slow = world();
+  slow.hooks.admitting = () => void (slow.time.mono += 31_001);
+  expect(await slow.call()).toEqual(UNKNOWN);
+  untouched(slow);
+
+  const w = world();
+  w.hooks.written = () => void (w.time.mono += 31_001);
+  expect(await w.call()).toEqual(UNKNOWN);
+  expect([w.sent, w.asked, w.publications().length]).toEqual([[], [], 1]);
+  w.hooks.written = () => {};
+  w.front.lookup = () => ({ state: "unknown" });
+  const answer = await w.call();
+  expect(answer).toEqual({ outcome: "ok", tool: "request_publication", job_id: w.publications()[0]!.frontJobId, delivery: "pending" });
+  expect([w.sent.length, w.publications().length]).toEqual([1, 1]);
+});
+
+test("올렸다는 알림이 온 뒤에 늦게 온 pending은 답이 아니다. 번호를 모르면 unknown이고 다음 호출이 번호를 채운다", async () => {
+  const late = (w: World) => void (w.front.send = () => (w.sent.length > 0 && w.notify("posted"), PENDING));
+  const first = world();
+  late(first);
+  expect(await first.call()).toEqual(UNKNOWN);
+  const again = await lost();
+  again.front.lookup = () => ({ state: "unknown" });
+  late(again);
+  expect(await again.call()).toEqual(UNKNOWN);
+  for (const [w, sent] of [[first, 1], [again, 2]] as const) {
+    w.front.lookup = () => POSTED;
+    expect(await w.call()).toMatchObject({ outcome: "ok", delivery: "posted", pr_number: 17 });
+    expect(w.sent).toHaveLength(sent);
+  }
 });
 
 test("저장소마다 더한 보호 경로의 판정은 봇과 같다", async () => {

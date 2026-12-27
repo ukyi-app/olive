@@ -76,7 +76,7 @@ import { type BundleDesk, createBundleDesk } from "../dispatch/bundle-send.ts";
 import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
 import { authorFactSource, authorPort, type AuthorSettings, authorSettingsFit, withAuthor, withAuthorPolicy } from "./author-assign.ts";
 import { DIAGNOSIS_BRIEF_MAX_CHARS, DIAGNOSIS_ROLE, type DiagnosisSettings, diagnosisFactSource, diagnosisToolPolicy } from "./diagnosis-assign.ts";
-import { reviewBundleReader, reviewFactSource, reviewPort, type ReviewSettings, reviewSettingsFit, withReview } from "./review-assign.ts";
+import { publicationWork, reviewBundleReader, reviewFactSource, reviewPort, type ReviewSettings, reviewSettingsFit, withReview } from "./review-assign.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
 import { createIssuance, type Issuance } from "./issuance.ts";
@@ -92,6 +92,7 @@ import { briefReader, createToolPorts } from "./tools-adapter.ts";
 import { attachedWorkersOf, createWorkerWiring, type ReadBase, type WorkerWiring } from "./worker-tool-wiring.ts";
 import { createWorkerWatch } from "./worker-watch.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
+import { createPublicationWiring } from "./publication-tool-wiring.ts";
 import type { AdminSources } from "../admin/status.ts";
 import type { AccountNote, AccountPorts } from "../admin/accounts.ts";
 import type { ReleaseNote, ReleasePorts } from "../admin/release.ts";
@@ -1082,6 +1083,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   const facts: FactSource = settings.testAssign === true ? testFactSource(ledger) : { facts: () => ({}) };
   // 진단 배정이면 저장한 질문을 확인한 진단 부탁의 사실을 채운다. 진입점은 시험 배정 값과 함께 켜지 않는다.
   const storedBrief = briefReader(ledger, backend.backend);
+  // 링크가 물음 하나의 답을 기다리는 시간. 게시 도구도 이 값으로 남은 시간을 센다.
+  const frontReplyWaitMs = timing.restoreStepWaitMs - FRONT_REPLY_MARGIN_MS;
   const diagnosisFacts = settings.diagnosis === undefined ? null : diagnosisFactSource(ledger, storedBrief, ledgerClock);
   const authorFacts = author === null ? null : authorFactSource(ledger, storedBrief, ledgerClock, assignPolicy.originOf);
   const otherFacts = diagnosisFacts ?? facts;
@@ -1227,7 +1230,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
               candidates,
               setTimer: deps.setTimer,
               // 링크의 묻기는 복원 단계 안에서만 부른다. 단계 기한보다 짧게 두는 까닭은 FRONT_REPLY_MARGIN_MS.
-              replyWaitMs: timing.restoreStepWaitMs - FRONT_REPLY_MARGIN_MS,
+              replyWaitMs: frontReplyWaitMs,
             }),
           ),
         clock: ledgerClock,
@@ -1439,6 +1442,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       });
       const { diagnosis } = settings;
       const linked = diagnosis !== undefined && executors.diagnosis.length > 0;
+      let publication: ReturnType<typeof createPublicationWiring> | null = null;
       if (diagnosis !== undefined) log("worker_tools", { linked, diagnosisExecutors: executors.diagnosis.length });
       if (linked) {
         const ports = createToolPorts({
@@ -1462,6 +1466,17 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         workerTools = createWorkerWiring({
           ...(readBase === null ? {} : { author: { port: authorPort(ledger, storedBrief, assignPolicy.originOf, assignPolicy.accounts), readBase } }),
           ledger, ports: { ...ports, ...reviewing, workers: { attached: attachedWorkers } }, now: ledgerClock, monoNow: () => deps.monoNow(), setTimer: deps.setTimer, programLimitMs: diagnosis.programLimitMs });
+        if (review !== null && artifacts !== undefined) {
+          publication = createPublicationWiring({
+            ledger,
+            work: publicationWork(ledger, ports.ledger.readResult, storedBrief, ledgerClock),
+            artifacts,
+            outputs: { ledger, gate: intake, current: currentLink, now: ledgerClock, random: deps.random },
+            replyWaitMs: frontReplyWaitMs,
+            monoNow: () => deps.monoNow(),
+          });
+          log("publication_tool", { linked: true });
+        }
       }
       // request_reply의 내부 연산 의존은 시험 고정 답과 같은 값이다(문은 접수 문, 링크는 지금 링크, 결과 보관소는 같은 백엔드).
       // 다시 내기 루프의 쉼은 시험 고정 답의 쉼과 같은 값(박자 주기, 두 배씩, 상한 BACKOFF_MAX_BEATS 박자)이다. 관리자가 정할 값(J9)이다.
@@ -1480,7 +1495,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         wire: live,
         clock: shared,
         random: deps.random,
-        handlers: { ...replyWiring.handlers, ...workerTools?.handlers },
+        handlers: { ...replyWiring.handlers, ...workerTools?.handlers, ...publication },
         watchReceipt: sessionInput.watchReceipt,
         setTimer: deps.setTimer,
         observe: (note) => log("tool_call", note),

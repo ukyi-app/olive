@@ -76,7 +76,7 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 
 **감독에서 제목이 남는 곳은 결과 보관소뿐이다**(`OLIVE_RESULT_DIR`의 그 리뷰 실행의 기록, 맡긴 입력이 끝나면 지운다). 꺼내 보는 관리 명령은 없다(`src/supervisor/admin/protocol.ts`의 `ADMIN_COMMANDS`). 설명과 고치는 법은 역할이 결과에 싣지 않아 보관되지 않는다.
 
-게시 도구가 쓸 짝은 `publicationWork`가 준다: 같은 입력, 두 역할, 둘 다 `finalized`, 키의 작성 실행 ID, 리뷰 실행의 snapshot digest가 모두 맞을 때만 리뷰를 싣는다. 조립에는 잇지 않았다.
+게시 도구가 쓸 짝은 `publicationWork`가 준다: 같은 입력, 두 역할, 둘 다 `finalized`, 키의 작성 실행 ID, 리뷰 실행의 snapshot digest가 모두 맞을 때만 리뷰를 싣는다. 조립은 자체 리뷰가 켜졌을 때 게시 도구에 이것을 준다(`publication-tool-wiring.ts`).
 
 ## 켜기
 
@@ -84,13 +84,13 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 2. 감독, 실행기의 제어, 대리를 설치하는 init을 같은 판으로 올린다(`src/executor/bundle-inbox.md` "섞인 판").
 3. 등록표에 대상 `reviewer`의 활성 `pr_review` 실행기를, `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단, 작성과 같은 값)을, `OLIVE_TARGETS`에 대상을 넣는다.
 4. `OLIVE_REVIEW_ASSIGN_DEADLINE_MS`(20분 초과)와 `OLIVE_REVIEW_RUN_TOKENS`를 넣고 기록 `review_tools`의 `linked`가 `true`인지 본다.
-5. 본체에 이 부탁을 알린다. **본체의 도구 스키마와 지시에는 아직 없다**(`src/session/tool-wire.ts`, `src/body/config.ts`).
+5. 본체 init의 다섯째 인자를 `publish`로 바꾼다. 리뷰의 부탁(`start_worker`의 `ref` 칸)과 지시는 게시 도구와 함께 이 인자 뒤에 있다: 리뷰만 켠 본체는 없다. 먼저 볼 것은 `src/supervisor/frontdoor/publication-tool.md` "켜기"에 있다.
 
 ## 끄기
 
 **이 차례대로만 한다.** 배정됐지만 시작하지 않은 리뷰가 남은 채 감독 이미지를 되돌리면, 앞 이미지가 시작을 적고 지시를 만들지 못해 작업자 자리가 묶이고 진단이 멈춘다.
 
-1. **본체의 지시를 끈다.** 새 부탁이 오지 않는다.
+1. **본체 init의 다섯째 인자를 `author`로 돌린다.** 새 부탁이 오지 않는다.
 2. **감독의 `OLIVE_REVIEW_*` 둘을 빼고 다시 띄운다. 이미지는 그대로 둔다.** 이 감독은 복원을 마친 뒤 배정 박자마다 정지 세대와 실행 목록을 읽고, 박자가 유효할 때 대기 리뷰의 닫기를 시도한다(`review_off`). 접수가 닫혀 있어도 시도한다. 읽지 못했거나 닫기를 적지 못한 박자에는 남으므로 3에서 확인한다.
 3. **대기 리뷰가 없는지 본다.** 관리 명령 `status`가 `restore_not_done`이 아니라 상태 한 줄을 내고 `queued`가 `0`이면 된다. `0`은 배정 전 부탁과 대기 실행이 모두 없다는 뜻이다.
    - **`queued`가 양수면 0이 될 때까지 되돌리지 않는다.** 이 이미지를 그대로 두면 리뷰는 꺼진 채이고 다음 박자가 다시 닫는다. 만료된 배정 전 부탁도 세므로 0이 되지 않을 수 있다.

@@ -44,8 +44,9 @@ import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
-import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, TOOL_NAMES, TOOLS, type ToolError, type ToolName, type ToolReply } from "../session/tool-wire.ts";
+import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, PUBLISH_TOOLS, TOOLS, type ToolError, type ToolName, type ToolReply } from "../session/tool-wire.ts";
 import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, opens, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
+import type { BodyChanges } from "./config.ts";
 import { callTool } from "./socket.ts";
 
 export const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -55,8 +56,8 @@ export const SERVER_INFO = { name: "olive", version: "1" } as const;
 export const RPC = { parse: -32700, invalid: -32600, method: -32601, params: -32602 } as const;
 
 export interface McpDeps {
-  // 고치는 일을 켠 본체인가. 도구 목록만 달라진다.
-  readonly author?: boolean;
+  // 본체에 켠 고치는 일. 없으면 꺼져 있다. 도구 목록과, 모르는 도구로 거절하는 이름이 달라진다.
+  readonly changes?: BodyChanges;
   call(name: string, args: Uint8Array): Promise<ToolReply>;
   // 턴 하나의 시작이나 끝을 제어에 알린다.
   report(report: TurnReport): Promise<ToolReply>;
@@ -80,6 +81,7 @@ const isId = (value: unknown): value is Id => typeof value === "string" || (type
 const toolError = (code: ToolError) => ({ content: [{ type: "text", text: JSON.stringify({ error: code }) }], isError: true });
 
 export function createMcpServer(deps: McpDeps) {
+  const tools: readonly { readonly name: string }[] = deps.changes === undefined ? TOOLS : { author: AUTHOR_TOOLS, publish: PUBLISH_TOOLS }[deps.changes];
   const answer = (id: Id | null, result: unknown) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, result }));
   const error = (id: Id | null, code: number, message: string) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }));
 
@@ -195,7 +197,7 @@ export function createMcpServer(deps: McpDeps) {
     if ((name === TURN_START || name === TURN_END) && isRecord(args) && !(isRecord(params._meta) && MODEL_CALL_META in params._meta)) {
       return name === TURN_START ? turnStart(id, args) : turnEnd(id, args);
     }
-    if (typeof name !== "string" || !TOOL_NAMES.includes(name)) {
+    if (typeof name !== "string" || !tools.some((tool) => tool.name === name)) {
       deps.log("모르는 도구 호출을 거절했다");
       return error(id, RPC.params, "unknown tool");
     }
@@ -244,7 +246,7 @@ export function createMcpServer(deps: McpDeps) {
       case "ping":
         return answer(id, {});
       case "tools/list":
-        return answer(id, { tools: deps.author === true ? AUTHOR_TOOLS : TOOLS });
+        return answer(id, { tools });
       case "tools/call":
         return callTool(id, params);
       default:

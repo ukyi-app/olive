@@ -1,5 +1,5 @@
-// 오케스트레이터 도구 request_publication(작성 작업의 변경을 PR로 올려 달라고 현관에 부탁한다)을 받는 감독 쪽 처리기. 후보이고 조립에 이어져 있지 않다.
-// 인자, 답, 거절의 표와 이을 때 지킬 것은 publication-tool.md에 있다.
+// 오케스트레이터 도구 request_publication(작성 작업의 변경을 PR로 올려 달라고 현관에 부탁한다)을 받는 감독 쪽 처리기. 잇는 곳은 runtime/publication-tool-wiring.ts다.
+// 인자, 답, 거절의 표와 켜는 차례는 publication-tool.md에 있다.
 //
 // 모델이 보내는 인자는 작업의 참조 하나({ ref })다. 승인, 영수증, 지문, 저장소, 제목을 받지 않는다: 모두 장부와 보관소에서 다시 읽는다.
 // 순서: 문맥(request_reply와 같은 admit) → 인자 → 열린 입력 → 그 입력의 작업 → 이미 낸 후보 → 판정(publication-judge.ts) → 다시 본 입력 → 송신기.
@@ -104,6 +104,13 @@ function toAnswer(outcome: OutputOutcome): PublicationAnswer {
 export function createPublicationTool(ports: PublicationToolPorts): PublicationTool {
   const { ledger, gate } = ports.outputs;
   const outputs = createFrontDoorOutputs(ports.outputs);
+  const elapsed = (): number => {
+    try {
+      return ports.monoNow();
+    } catch {
+      return Number.NaN;
+    }
+  };
 
   // 후보를 낼 수 있는 입력인가. 열려 있으면 원문의 만료가 닫히는 시각이다.
   function inputOpen(owner: string): SelfOpen {
@@ -151,14 +158,20 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
     return settled(frontJobId, outcome, output?.value?.prNumber);
   }
 
-  // 낸 뒤의 답. 기다리는 동안 확정된 것이 있으면 그것이 답이다.
+  // 낸 뒤의 답. 기다리는 동안 확정된 것이 있으면 그것만이 답이다: 번호를 몰라 unknown이어도 늦게 온 pending으로 되돌리지 않는다.
   function sentAnswer(outcome: OutputOutcome, runId: string): PublicationAnswer {
     const row = rowOf(runId);
-    const known = row?.state === "confirmed" ? confirmed(row) : UNKNOWN;
-    return known.outcome === "unknown" ? toAnswer(outcome) : known;
+    return row?.state === "confirmed" ? confirmed(row) : toAnswer(outcome);
   }
 
-  const conditions = (owner: string, room: () => boolean): DeliverOptions => ({ open: () => inputOpen(owner), mayLookup: room });
+  // open은 송신기가 장부에 적은 뒤 싣기 직전에 부른다. 적는 동안 답을 기다릴 시간이 모자라졌으면 싣지 않는다: 다음 호출이 적힌 줄을 이어 묻는다.
+  const conditions = (owner: string, room: () => boolean): DeliverOptions => ({
+    open: () => {
+      const input = inputOpen(owner);
+      return input.state === "open" && !room() ? { state: "unknown" } : input;
+    },
+    mayLookup: room,
+  });
 
   async function again(handle: unknown, found: Publication, runId: string, owner: string, ref: string, room: () => boolean): Promise<PublicationAnswer> {
     if (found.state === "confirmed") {
@@ -203,6 +216,8 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
 
   return {
     async call(handle, args, waitedMs = 0) {
+      // 문맥을 읽는 시간도 상한에 든다.
+      const from = elapsed();
       const admitted = admit(ports, handle);
       if ("refused" in admitted) return admissionRefusal(admitted.refused);
       if (!isPlainObject(args)) return refuse("malformed_argument");
@@ -211,9 +226,8 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
       const { ref } = args;
       if (typeof ref !== "string" || !PATTERNS.uuid.test(ref)) return refuse("malformed_argument", { field: "ref" });
       try {
-        const from = ports.monoNow();
         // 현관의 답 하나를 끝까지 기다릴 시간이 남았는가. 모자라면 시작하지 않고 unknown으로 답해 다음 호출이 잇는다. 시각을 읽지 못해 수가 아니면 거짓이다.
-        const room = () => PUBLICATION_HOLD_MS - waitedMs - (ports.monoNow() - from) >= ports.replyWaitMs;
+        const room = () => PUBLICATION_HOLD_MS - waitedMs - (elapsed() - from) >= ports.replyWaitMs;
         return await publish(handle, admitted.ctx.inputJobId, ref, room);
       } catch {
         return UNKNOWN;

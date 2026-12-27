@@ -11,7 +11,8 @@
 //   판정 포트(ReadGate)는 보관된 것을 늘 읽을 수 있다고 답한다.
 // - 게시 갈래(장부의 게시 줄, artifacts가 있을 때만): 이 현관에 낸 publication_candidate의 작업·실행·입력·묶음·두 세대가 그 줄에서 다시 지은 본문의
 //   지문과 같고, 확정 전이고, 두 세대가 지금 세대이고, 맡긴 입력을 취소하거나 잊지 않았을 때만 묶음 보관소의 바이트를 준다. 입력의 만료는 막지
-//   않는다: 후보는 만료 전에 나갔고, 만료는 원문을 두는 시간이 끝난 것이지 관리자가 거둔 것이 아니다. 보관소의 기한이 끝을 정한다.
+//   않는다: 후보는 싣기 전에 장부에 먼저 적히고(실제로 실렸는지는 여기서 가르지 않는다), 만료는 원문을 두는 시간이 끝난 것이지 관리자가 거둔 것이
+//   아니다. 끝은 보관소의 기한이 정한다: 정리가 아직 지우지 않았어도 정각부터 주지 않고, 읽은 뒤와 봉하기 직전에 본다. 시각을 모르면 답하지 않는다.
 //   함정: 접수 문이 닫혀 있으면 unavailable이 아니라 답하지 않음이다. 재시작 중의 잠깐 닫힘을 unavailable로 답하면 현관이 not_posted로 확정하고,
 //   확정된 작성 실행은 다시 올릴 수 없다. 정지로 닫힌 것이면 다시 열릴 때 세대가 달라 unavailable이 된다.
 // 낸 적 없음, 보관 자리가 장부에 없음, 기한 지남·잊음·취소, 보관소에서 지워짐은 모두 unavailable 한 값이다(v2.md "줄 수 없음": 갈래를
@@ -90,14 +91,17 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
       // 기록 실패는 답에 영향을 주지 않는다.
     }
   };
-  const admit = (): boolean => {
-    let at: number;
+  const readNow = (): number | null => {
     try {
-      at = deps.now();
+      const at = deps.now();
+      return Number.isSafeInteger(at) ? at : null;
     } catch {
-      at = Number.NaN;
+      return null;
     }
-    if (!Number.isSafeInteger(at)) {
+  };
+  const admit = (): boolean => {
+    const at = readNow();
+    if (at === null) {
       note({ kind: "unknown", cause: "clock" });
       return false;
     }
@@ -160,7 +164,8 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
     return null;
   };
   // 게시 갈래. null이면 줄 수 없음, 문자열이면 답하지 않는다(그 갈래의 모름). 두 실행이 같은 묶음을 냈으면 줄이 둘이고, 하나라도 자격이 있으면 준다.
-  const bundlePiece = (artifacts: Pick<ArtifactStore, "read">, candidateDigest: string, offset: number): CandidatePiece | null | "ledger" | "store" | "gate" => {
+  // seenAt은 링크가 이미 본 시각이다. 다시 읽은 시계가 그보다 이르면 이것을 쓴다.
+  const bundlePiece = (artifacts: Pick<ArtifactStore, "read">, candidateDigest: string, offset: number, seenAt = 0): CandidateReply | null | "ledger" | "store" | "gate" | "clock" => {
     const { ledger } = deps;
     const listed = ledger.publications();
     if (!listed.known) return "ledger";
@@ -181,10 +186,27 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
       if (gate === null || !gate.open) return "gate";
       if (gate.stop !== issued.stopGeneration || epoch.value !== issued.executionGeneration) continue;
       const bundle = artifacts.read(row.runId, candidateDigest);
-      if (bundle.status === "ok") return offset < bundle.bytes.length ? candidatePieceOf(bundle.bytes, offset) : null;
-      if (bundle.status === "unknown") return "store";
+      if (bundle.status !== "ok") {
+        if (bundle.status === "unknown") return "store";
+        continue;
+      }
+      const at = readNow();
+      if (at === null) return "clock";
+      if (Math.max(at, seenAt) >= bundle.expiresAt) continue;
+      if (offset >= bundle.bytes.length) return null;
+      return {
+        ...candidatePieceOf(bundle.bytes, offset),
+        closesAt: bundle.expiresAt,
+        expired: (observedAt) => bundleReply(artifacts, candidateDigest, offset, observedAt),
+      };
     }
     return null;
+  };
+  const bundleReply = (artifacts: Pick<ArtifactStore, "read">, candidateDigest: string, offset: number, seenAt?: number): CandidateReply | undefined => {
+    const found = bundlePiece(artifacts, candidateDigest, offset, seenAt);
+    if (typeof found !== "string") return found ?? { state: "unavailable" };
+    note({ kind: "unknown", cause: found });
+    return undefined;
   };
   // 묻기 하나의 판정(묻기 상한은 부르는 쪽이 센다). 자체 갈래의 조각에는 링크가 기한 경과를 봤을 때 부를 다시 판정(expired)을 단다:
   // 닫힘을 커밋한 뒤 같은 판정을 다시 해 다른 등록이나 작업자 갈래, 없으면 unavailable을 낸다. 커밋하지 못하면 답하지 않는다.
@@ -240,12 +262,7 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
     if (answer.status === "ok") {
       return { state: "chunk", total: answer.total, chunk_b64url: Buffer.from(answer.bytes).toString("base64url") };
     }
-    if (answer.status === "unavailable" && deps.artifacts !== undefined) {
-      const bundle = bundlePiece(deps.artifacts, candidateDigest, offset);
-      if (typeof bundle !== "string") return bundle ?? { state: "unavailable" };
-      note({ kind: "unknown", cause: bundle });
-      return undefined;
-    }
+    if (answer.status === "unavailable" && deps.artifacts !== undefined) return bundleReply(deps.artifacts, candidateDigest, offset);
     // invalid는 물은 위치가 내용 밖이다(계약 해석기가 digest·위치의 꼴은 이미 보았다). 낸 후보라도 그 위치의 조각은 없으므로 줄 수 없음이다.
     if (answer.status === "unavailable" || answer.status === "invalid") return { state: "unavailable" };
     note({ kind: "unknown", cause: answer.status === "corrupt" ? "corrupt" : ledgerUnknown ? "ledger" : "store" });
