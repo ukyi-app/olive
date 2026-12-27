@@ -80,6 +80,8 @@ export function createConnector(deps: ConnectorDeps) {
 
   const stopOf = (state: SharedState): Stop | null => {
     if (state.closed !== null) return state.closed;
+    // 프로그램이 닫았다는 것을 파일에 쓰지 못하면 앞의 상태가 남는다. 시각은 처음부터 적혀 있다.
+    if (deps.now() >= state.closesAt) return "time";
     if (asked >= state.limits.queries) return "queries";
     if (received >= state.limits.relayBytes) return "bytes";
     return room(state) < MIN_ANSWER_BYTES ? "tokens" : null;
