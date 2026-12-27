@@ -241,12 +241,15 @@ export interface DiagnosisOptions {
   readonly author?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker };
   // 자체 리뷰까지 켠 조립의 재료. admitted가 참이면 역할 표가 비워 둔 방식을 이 시험에서만 구독 하나로 연다.
   readonly review?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker; readonly admitted: boolean };
+  // 격리 읽기까지 켠 조립의 재료. 작성이나 자체 리뷰 없이도 켠다.
+  readonly reader?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker };
 }
 export const AUTHOR_TARGET = { target: "author", namespace: "olive-author", roles: ["code_author"] } as const;
 export const REVIEWER_TARGET = { target: "reviewer", namespace: "olive-reviewer", roles: ["pr_review"] } as const;
+export const READER_TARGET = { target: "reader", namespace: "olive-reader", roles: ["isolated_reader"] } as const;
 
 // 등록표: 세션 실행기 한 줄(저장소 ID는 세션 실행기가 처음 열 때 만든 값)과, 있으면 진단 실행기 한 줄.
-function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined, author: DiagnosisWorker | undefined, reviewer: DiagnosisWorker | undefined): Uint8Array {
+function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined, author: DiagnosisWorker | undefined, reviewer: DiagnosisWorker | undefined, reader: DiagnosisWorker | undefined): Uint8Array {
   return new TextEncoder().encode(
     JSON.stringify({
       environment: "home",
@@ -256,6 +259,7 @@ function registry(w: World, storeId: string, worker: DiagnosisWorker | undefined
         ...(worker === undefined ? [] : [{ target: DIAGNOSIS_TARGET.target, role: "diagnosis", instance: "1", storage: worker.storeId, public_key: worker.publicKeyRaw, active: true }]),
         ...(author === undefined ? [] : [{ target: AUTHOR_TARGET.target, role: "code_author", instance: "2", storage: author.storeId, public_key: author.publicKeyRaw, active: true }]),
         ...(reviewer === undefined ? [] : [{ target: REVIEWER_TARGET.target, role: "pr_review", instance: "3", storage: reviewer.storeId, public_key: reviewer.publicKeyRaw, active: true }]),
+        ...(reader === undefined ? [] : [{ target: READER_TARGET.target, role: "isolated_reader", instance: "4", storage: reader.storeId, public_key: reader.publicKeyRaw, active: true }]),
       ],
     }),
   );
@@ -283,25 +287,26 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     [FILES.privateKey, new TextEncoder().encode(supervisorLeaf.keyPem)],
     [FILES.trustBundle, new TextEncoder().encode(w.pki.ca.pem)],
     [FILES.signingKey, new TextEncoder().encode(pemOf.priv(w.keys.v1))],
-    [FILES.registry, registry(w, storeId, diagnosis?.worker, diagnosis?.author?.worker, diagnosis?.review?.worker)],
+    [FILES.registry, registry(w, storeId, diagnosis?.worker, diagnosis?.author?.worker, diagnosis?.review?.worker, diagnosis?.reader?.worker)],
   ]);
   const base = baseSettings(w.ledger.path, w.results, {
     listen: { host: HOST, port: 0 },
     otherPeers: ["front-door"],
-    registry: { environment: "home", targets: [...(diagnosis === undefined ? [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] } as const] : [DIAGNOSIS_TARGET]), ...(diagnosis?.author === undefined ? [] : [AUTHOR_TARGET]), ...(diagnosis?.review === undefined ? [] : [REVIEWER_TARGET]), SESSION_TARGET] },
+    registry: { environment: "home", targets: [...(diagnosis === undefined ? [{ target: "reader", namespace: "olive-reader", roles: ["diagnosis"] } as const] : [DIAGNOSIS_TARGET]), ...(diagnosis?.author === undefined ? [] : [AUTHOR_TARGET]), ...(diagnosis?.review === undefined ? [] : [REVIEWER_TARGET]), ...(diagnosis?.reader === undefined ? [] : [READER_TARGET]), SESSION_TARGET] },
     credentials: { dir: "/accounts", keys: { subscription: "CLAUDE_CODE_OAUTH_TOKEN" }, maxBytes: 16_384, revisionOf: () => "cred-1" },
     timing: { beatEveryMs: 20, beatWaitMs: 5_000, restoreStepWaitMs: 7_000, startupWaitMs: 10_000, stopWaitMs: 10_000 },
   });
   const assignment =
     diagnosis === undefined
       ? base.assign.assignment
-      : { ...base.assign.assignment, allowed: [DIAGNOSIS_TARGET, ...(diagnosis.author === undefined ? [] : [AUTHOR_TARGET]), ...(diagnosis.review === undefined ? [] : [REVIEWER_TARGET])].map(({ target, roles }) => ({ target, roles })), expected: { ...base.assign.assignment.expected, profile_revision: diagnosis.settings.briefProfile } };
+      : { ...base.assign.assignment, allowed: [DIAGNOSIS_TARGET, ...(diagnosis.author === undefined ? [] : [AUTHOR_TARGET]), ...(diagnosis.review === undefined ? [] : [REVIEWER_TARGET]), ...(diagnosis.reader === undefined ? [] : [READER_TARGET])].map(({ target, roles }) => ({ target, roles })), expected: { ...base.assign.assignment.expected, profile_revision: diagnosis.settings.briefProfile } };
   const settings = {
     ...base,
     assign: withDiagnosis({ ...base.assign, assignment, accounts: [ACCOUNT], originOf: frontDoorOriginOf }, diagnosis?.settings ?? null),
     ...(diagnosis === undefined ? {} : { diagnosis: diagnosis.settings }),
     ...(diagnosis?.author === undefined ? {} : { author: diagnosis.author.settings }),
     ...(diagnosis?.review === undefined ? {} : { review: diagnosis.review.settings }),
+    ...(diagnosis?.reader === undefined ? {} : { reader: diagnosis.reader.settings }),
   };
   const log = queue<{ event: string; fields: LogFields }>();
   const credentialReads: string[] = [];

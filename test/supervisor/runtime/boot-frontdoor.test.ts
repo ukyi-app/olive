@@ -560,6 +560,36 @@ describe("실제 현관과 세션 정책", () => {
     ]);
   });
 
+  test("격리 읽기는 작성 없이도 이어지고, 기록의 linked는 실제 현관, 세션 정책, 활성 읽기 실행기가 모두 있을 때만 참이다. 진단이 없는 설정은 뜨지 않는다", async () => {
+    const seen: unknown[] = [];
+    for (const missing of ["", "현관", "세션", "실행기", "설정", "진단"]) {
+      const f = frontWorld();
+      if (missing !== "세션") withSession(f);
+      const { settings } = f.w;
+      const row = (target: string, role: string, instance: string, active = true) => ({ target, role, instance, storage: "store-a", public_key: executorKey().raw, active });
+      f.w.settings = {
+        ...settings,
+        registry: { ...settings.registry, targets: [{ target: "diagnosis", namespace: "olive-diagnosis", roles: ["diagnosis"] }, { target: "reader", namespace: "olive-reader", roles: ["isolated_reader"] }, SESSION_TARGET] },
+        ...(missing === "진단" ? {} : { diagnosis: { programLimitMs: 300_000, assignDeadlineMs: 420_000, runTokens: 1, outputTokens: 1, queryLimit: 1, requestTokens: 1, briefProfile: "p-1" } }),
+        ...(missing === "설정" ? {} : { reader: { assignDeadlineMs: 480_000, runTokens: 1 } }),
+      };
+      const rows = [row("diagnosis", "diagnosis", "0"), row("reader", "isolated_reader", "1", missing !== "실행기"), ...(missing === "세션" ? [] : [row("session", "session", "2")])];
+      f.w.files.set(FILES.registry, async () => new TextEncoder().encode(JSON.stringify({ environment: "home", revision: 1, executors: rows })));
+      f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend, ...(missing === "현관" ? { frontDoor: world().deps.frontDoor } : {}) };
+      const booted = await f.w.boot();
+      seen.push([missing, ...(booted.ok ? f.w.events.filter((e) => e.event === "reader_tools").map((e) => e.fields) : [booted.step, booted.reason])]);
+      if (booted.ok) await booted.running.stop();
+    }
+    expect(seen).toEqual([
+      ["", { linked: true, readerExecutors: 1 }],
+      ["현관", { linked: false, readerExecutors: 1 }],
+      ["세션", { linked: false, readerExecutors: 1 }],
+      ["실행기", { linked: false, readerExecutors: 0 }],
+      ["설정"],
+      ["진단", "config", "reader"],
+    ]);
+  });
+
   test("도구 호출 모듈이 받은 영수증 지켜보기는 같은 조립의 세션 입력 송신기의 것이다: 실행·입력을 그대로 넘기고, 송신기가 알리면 풀리고, 그만두기도 송신기에 닿는다", async () => {
     const f = frontWorld();
     withSession(f);

@@ -34,6 +34,7 @@ export {
   type DeferredLoss,
   type Delivery,
   type EnvelopeFrom,
+  EXCLUDED_ROLE,
   type ExecutorAnswerAlarm,
   type ExecutorAnswerInput,
   type ExecutorAnswerResult,

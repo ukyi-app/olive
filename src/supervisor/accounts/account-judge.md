@@ -50,7 +50,7 @@ chooseCandidate(역할, 순서, 상태, …)  → 다음 후보 하나, 또는 �
 - **깨진 상태 행이 있는 계정은 쓰지 않는다**(모르는 상태, 무효한 시각). `waiting` 줄에서 역할을 읽을 수 없으면 모든 역할의 거절로 보고, 때를 읽을 수 없으면 수동 선택이 넘지 못한다.
 - 지금 시각이 무효면 아무것도 고르지 않는다(`clock_invalid`).
 - 수동 선택은 끝 시각이나 고른 때가 무효하거나, 고른 때가 앞날이거나, 역할의 순서에 없으면 받지 않는다.
-- 크레딧이 꺼져 있으면 API 키로만 도는 역할(`isolated_reader`)에는 후보가 없다.
+- 구독만 받는 역할(`code_author`, `isolated_reader`)은 크레딧을 켜도 구독의 차례만 쓴다.
 - 등록된 상태 줄이 없는 후보는 쓰지 않는다.
 
 ## 등록 설정
@@ -68,7 +68,7 @@ chooseCandidate(역할, 순서, 상태, …)  → 다음 후보 하나, 또는 �
   "orders": {
     "orchestrator": { "subscriptions": ["first", "second"] },
     "diagnosis": { "credits": ["second"], "subscriptions": ["first", "second"] },
-    "isolated_reader": { "credits": ["second"] }
+    "isolated_reader": { "subscriptions": ["second"] }
   }
 }
 ```

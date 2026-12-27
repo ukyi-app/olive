@@ -26,11 +26,13 @@ export async function runRole({ input, proxy, ...options }: RoleOptions, steps: 
   if (!request.ok) return failedResult("request", request.reason);
   const collected = await steps.collect(request.target, proxy, options.signal);
   if (!collected.ok) return failedResult("collect", collected.reason, collected.code, collected.retry_at);
-  // 마지막 응답을 받은 뒤에 온 신호는 수집기가 보지 못한다.
-  if (options.signal.aborted) return failedResult("collect", "cancelled");
   const { batch } = collected;
+  const material = materialOf(request.question, batch);
+  // 마지막 응답을 푸는 동안 온 신호는 처리기가 아직 돌지 못해 aborted에 없다. 이벤트 루프를 한 바퀴 돌린 뒤에 봐야 모델을 띄우지 않는다.
+  await new Promise<void>((resolve) => void setTimeout(resolve, 0));
+  if (options.signal.aborted) return failedResult("collect", "cancelled");
   // proxy를 넘기지 않는다: 모델 쪽이 가는 길은 중계 하나다.
-  const end = await steps.read({ ...options, material: materialOf(request.question, batch), limits: READER_LIMITS });
+  const end = await steps.read({ ...options, material, limits: READER_LIMITS });
   if (end.kind === "stopped") return failedResult("reader", end.reason, end.resetsAt === null ? null : String(end.resetsAt));
   // 같은 실행의 묶음과만 견준다.
   const checked = checkResult(new TextEncoder().encode(end.text), batch);
