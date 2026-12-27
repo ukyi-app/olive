@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseResult, type Result } from "../../src/contract/v1/result.ts";
+import { failureOf } from "../../src/diagnosis/failure.ts";
 import { LIMITS, type Limits } from "../../src/diagnosis/limits.ts";
 import { diagnose } from "../../src/diagnosis/run.ts";
 import { type AuditLine, startRelay } from "../../src/observation/relay.ts";
@@ -293,6 +294,26 @@ test("API가 거절하면 상태 코드로 까닭을 나누고 오류의 글은 
       expect([status, result.summary.endsWith(`조회 ${before.length}번까지 하고 결론을 내지 못했다. ${reason}`), all(result).includes("fake-error-text")]).toEqual([status, true, false]);
       expect(texts(result, "risk")).toContain(`멈춘 까닭: ${reason}`);
     }
+}, 30_000);
+
+test("모델의 실패는 이름과 풀리는 시각만 든 항목으로 실리고, 이 프로그램이 끝낸 모델의 끝은 실패로 싣지 않는다", async () => {
+  const limited: Step = {
+    apiError: "fake-error-text",
+    status: 429,
+    assistant: { error: "rate_limit" },
+    result: { api_error: "usage_limit_reached" },
+    before: [{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1_900_000_000 } }],
+  };
+  const known = accepted(await (await stage([{ ask: [PODS] }, limited])).run());
+  expect([failureOf(known), all(known).includes("fake-error-text")]).toEqual([{ cause: "usage_limit_reached", kind: "next", place: "subscription", advance: true, opensAt: 1_900_000_000_000 }, false]);
+  expect(failureOf(accepted(await (await stage([{ ask: [PODS] }, { die: "SIGKILL" }])).run()))).toMatchObject({ cause: "no_result", opensAt: null });
+
+  const halted = accepted(await (await stage([{ unseen: true }, { hang: "polite" }])).run());
+  const late = accepted(await (await stage([{ hang: "polite" }])).run({ totalMs: 3_000, memoMs: 1_000, finishMs: 1_000, graceMs: 500 }));
+  const abort = new AbortController();
+  abort.abort();
+  const stopped = accepted(await (await stage([{ hang: "polite" }])).run({}, abort.signal));
+  for (const result of [halted, late, stopped]) expect(texts(result).filter((text) => text.startsWith("모델 실패"))).toEqual([]);
 }, 30_000);
 
 test("응답 상한에서 끊기고 이어지지 않은 줄은 메모에 없고, 뺐다고 알린다", async () => {
