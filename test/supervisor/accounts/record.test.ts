@@ -329,8 +329,8 @@ test("모델이 답했다는 근거가 없는 진단, 자기 계정으로 돌지
   }
 });
 
-test("본체: 한도 뒤에 받은 말의 턴에서 모델이 도구를 부르면 지우고, 한도와 같은 때나 그 앞에 받은 말, 모르는 말, 말 없는 호출은 지우지 못한다", async () => {
-  for (const [name, receivedAt, cleared] of [["뒤", NOW + 1, true], ["같은 때", NOW, false], ["앞", NOW - 1, false], ["모르는 말", "unknown", false], ["말 없음", null, false]] as const) {
+test("본체: 한도 뒤에 받은 말의 턴에서 모델이 도구를 부르면 지우고, 한도와 같은 때나 그 앞에 받은 말, 지금보다 뒤에 받은 말, 모르는 말, 말 없는 호출은 지우지 못한다", async () => {
+  for (const [name, receivedAt, cleared] of [["뒤", NOW + 1, true], ["같은 때", NOW, false], ["앞", NOW - 1, false], ["지금보다 뒤", LATER + 1, false], ["모르는 말", "unknown", false], ["말 없음", null, false]] as const) {
     const w = world();
     limit(w);
     const runId = sessionRun(w.ledger);

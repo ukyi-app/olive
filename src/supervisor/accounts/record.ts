@@ -210,8 +210,9 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
       if (!received.known) return failed("ledger_unread");
       from = received.value;
     }
-    if (from === null) return;
-    const succeededAt = Math.min(from, now);
+    // 지금보다 뒤의 때는 시계가 물러난 것이다. 지금으로 낮추면 그사이 새로 걸린 한도보다 늦은 성공으로 보여 그 한도를 지운다.
+    if (from === null || from > now) return;
+    const succeededAt = from;
     if (!timed.some((row) => row.account === run.account && row.method === run.method && row.failedAt !== null && row.failedAt < succeededAt)) return;
     const answer = ports.ledger.recordAccountSuccess({ runId: signal.runId, succeededAt, now });
     if (!answer.ok) return failed(answer.reason);
