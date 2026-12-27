@@ -319,13 +319,21 @@ for (const accountRecord of [false, true]) test(`턴의 까닭(계정에 적기 
   expect(fields("account_record")).toEqual(accountRecord ? [{ runId: runId!, source: "turn", outcome: "recorded", cause: "rate_limit", reason: null }] : []);
   const accounts = s.sup.ledger.peekAccounts();
   expect(accounts.known && accounts.value.states.map((row) => [row.method, row.block?.state, row.cause])).toEqual(accountRecord ? [["subscription", "limited", "rate_limit"]] : []);
+  // 끈 감독의 장부에도 앞서 적힌 한도가 있을 수 있다.
+  if (!accountRecord) {
+    const now = Date.now();
+    expect(s.sup.ledger.recordAccountFailure({ runId: runId as string, cause: "rate_limit", block: { state: "limited", recheckAt: now + 30 * 60_000 }, failedAt: now, now })).toMatchObject({ ok: true });
+  }
+  const before = s.sup.ledger.peekAccounts();
   // 막힌 것으로 적힌 계정으로도 대화가 이어진다.
   expect((await s.say(goodTurn("이어서"))).text).toBe("이어서");
-  // 글로만 답한 턴은 한도를 지우지 않는다: 답하지 못한 턴의 안내 글도 같은 도구로 와서 감독이 둘을 가르지 못한다.
+  // 도구 없이 글로만 답한 턴도 한도를 지운다. 끈 감독은 계정 표를 그대로 둔다.
   const beats = fields("beat").length;
   await until(() => fields("beat").length > beats + 5, "답 뒤의 박자");
   const after = s.sup.ledger.peekAccounts();
-  expect(after.known && after.value.states.map((row) => row.block?.state)).toEqual(accountRecord ? ["limited"] : []);
+  if (accountRecord) expect(after.known && after.value.states.map((row) => row.block)).toEqual([null]);
+  else expect(after).toEqual(before);
+  expect(fields("account_record").map((f) => f.outcome)).toEqual(accountRecord ? ["recorded", "cleared"] : []);
 }, 60_000);
 
 for (const [who, turn] of [

@@ -1,5 +1,5 @@
-// 모델의 실패를 그 실행의 계정 상태로 장부에 적고, 모델이 다시 답하면 시각이 있는 상태를 지운다. 신호는 셋이다: 확정된 결과, 본체의 턴이 실패한
-// 까닭, 본체의 모델이 부른 도구. 무엇이 상태가 되는지는 judge.ts와 choose.ts의 blockAfter만 정하고, 여기는 신호를 그 판정에 넘기고 때를 정한다.
+// 모델의 실패를 그 실행의 계정 상태로 장부에 적고, 모델이 다시 답하면 시각이 있는 상태를 지운다. 신호는 넷이다: 확정된 결과, 본체의 턴이 실패한
+// 까닭, 본체의 모델이 부른 도구, 본체의 모델이 쓴 답 글. 무엇이 상태가 되는지는 judge.ts와 choose.ts의 blockAfter만 정하고, 여기는 신호를 그 판정에 넘기고 때를 정한다.
 // 설명은 account-judge.md다.
 //
 // 적는 것은 곁다리다. 신호를 받는 함수는 메모리만 만지고 장부와 파일은 tick만 만진다. tick은 한 번에 신호 하나만 보고 던지지 않는다.
@@ -12,6 +12,7 @@ import type { AccountFailureOutcome, AccountFirstTry, AccountRunPeek, AccountSuc
 import { opens } from "../../session/turn-report.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import { AUTH_METHODS, ROLE_POLICIES } from "../roles/policy.ts";
+import type { ModelReply } from "../runtime/reply-tool-wiring.ts";
 import type { PeekableClock } from "../runtime/shared-clock.ts";
 import { releaseResult } from "../scheduler/result-release.ts";
 import { readStored, type ReadGate, type ResultBackend } from "../scheduler/result-store.ts";
@@ -77,8 +78,10 @@ export interface AccountRecorder {
   // 결과가 확정된 실행. 역할과 성공 여부는 가리지 않고 받는다.
   resultSettled(runId: string): void;
   turnFailed(turn: FailedTurn): void;
+  // 본체의 모델이 그 말의 턴에서 쓴 답 글.
+  modelReplied(reply: ModelReply): void;
   // 모델만 부르는 도구의 처리기를 싸서, 불릴 때마다 본체의 모델이 답한 것으로 받는다. 함정: request_reply는 넘기지 않는다. 모델이 답하지 못한 턴의
-  // 안내 글도 그 도구로 오고, 감독은 그 글을 모델의 답과 가르지 못한다.
+  // 안내 글도 그 도구로 온다. 둘을 가른 뒤의 글만 modelReplied로 받는다(runtime/reply-tool-wiring.ts의 onModelReply).
   watchModel(handlers: Readonly<Record<string, ToolHandler>>): Readonly<Record<string, ToolHandler>>;
   // 자기 실패로 계정이 막힌 본체 세션을 지금 끝내도 되는가. 장부를 읽지 않는다: 그 뒤 계정이 풀렸어도 그 세션은 더 답하지 않는다. 글을 낼 일이 남았으면
   // REPLIES_DUE_MAX_MS까지 거짓이다(repliesDue). 고정 계정으로 도는 감독에는 없다: 끝내면 막힌 계정으로 곧바로 다시 연다.
@@ -168,6 +171,8 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
     }
     waiting.set(key, { signal, heldFrom: null });
   }
+
+  const answered = ({ runId, inputJobId }: ModelReply): void => push(`answered/${runId}`, { kind: "answered", runId, inputJobId });
 
   function settle(runId: string): void {
     const held = stored.get(runId) ?? null;
@@ -308,13 +313,14 @@ export function createAccountRecorder(ports: AccountRecordPorts): AccountRecorde
       }
       push(key, { kind: "failed", runId: turn.runId, turn });
     },
+    modelReplied: answered,
     watchModel: (handlers) =>
       Object.fromEntries(
         Object.entries(handlers).map(([tool, handler]): [string, ToolHandler] => [
           tool,
           (facts: ToolCallFacts, ...rest) => {
             const { runId, inputJobId } = facts;
-            if (inputJobId !== null) push(`answered/${runId}`, { kind: "answered", runId, inputJobId });
+            if (inputJobId !== null) answered({ runId, inputJobId });
             return handler(facts, ...rest);
           },
         ]),

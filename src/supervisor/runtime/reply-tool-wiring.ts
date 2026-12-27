@@ -11,6 +11,10 @@
 // 실패한 턴의 까닭: 답 글의 인자에 까닭 이름 한 칸(TURN_FAILURE_FIELD)이 함께 오면 여기서 그 칸을 떼고 나머지만 처리기에 넘긴다. 그 칸이 어떤
 // 값이어도 글의 판단은 칸이 없을 때와 같고, 글이 거절돼도 까닭은 넘긴다.
 // 함정: 이 칸을 막지 않는 본체의 모델과 장악된 본체는 까닭을 지어낼 수 있다.
+//
+// 모델이 쓴 글: 본체와 세션 실행기의 고정 글은 모두 까닭 칸을 실으므로(src/session/turn-report.ts의 noticeArgs) 칸이 없는 글은 모델이 썼다. 그 글을
+// 장부에 등록해 현관에 물은 뒤에만 onModelReply로 넘긴다: 등록까지 갔으면 지금 세션이 지금 처리 중인 입력에 낸, 꼴이 맞는 글이다. 거절된 호출은 넘기지 않는다.
+// 함정: 고정 글에 칸을 싣지 않는 앞 본체의 안내는 모델이 쓴 글로 넘어간다.
 import { STOP_FAILURE_ERRORS } from "../../contract/v1/index.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import type { ReplyDeps } from "../frontdoor/reply-candidates.ts";
@@ -40,6 +44,13 @@ export interface ReplyWiringDeps {
   readonly observe?: (note: ReplyFollowNote) => void;
   // 실패한 턴의 까닭. 그 글의 답이 정해진 뒤에 부르고, 던져도 무시한다. 함정: 다시 내기 루프는 아직 돌고 있을 수 있다.
   readonly onTurnFailure?: (failure: TurnFailure) => void;
+  // 모델이 쓴 답 글 하나. 던져도 무시한다. 등록하지 못해 다시 내기 루프가 뒤에 등록한 글은 넘기지 않는다.
+  readonly onModelReply?: (reply: ModelReply) => void;
+}
+
+export interface ModelReply {
+  readonly runId: string;
+  readonly inputJobId: string;
 }
 
 export type ReplyFollowNote = { readonly kind: "follow_end"; readonly end: string; readonly reason: string | null } | { readonly kind: "follow_skipped"; readonly reason: "stopping" | "already_following" };
@@ -60,6 +71,9 @@ function splitFailure(args: unknown): { readonly args: unknown; readonly failure
   const { [TURN_FAILURE_FIELD]: name, ...rest } = args as Record<string, unknown>;
   return { args: rest, failure: STOP_FAILURE_ERRORS.find((known) => known === name) ?? "unknown" };
 }
+
+// 장부에 등록해 현관에 물은 글인가. 현관이 답하지 못했어도 모델이 쓴 것은 같다.
+const issuedReply = ({ outcome, answer }: ReplyToolResult): boolean => (outcome?.kind === "answered" || outcome?.kind === "unanswered") && answer.outcome !== "refused";
 
 export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {
   const issued = new WeakSet<object>();
@@ -128,19 +142,27 @@ export function createReplyWiring(deps: ReplyWiringDeps): ReplyWiring {
     running.add(run);
   }
 
-  const reply = async (facts: ToolCallFacts, args: unknown): Promise<ReplyToolResult["answer"]> => {
+  const reply = async (facts: ToolCallFacts, args: unknown, byModel: boolean): Promise<ReplyToolResult["answer"]> => {
+    const { runId, inputJobId } = facts;
     // 실행기가 처리 중인 입력 없이 부른 답 글은 어느 입력의 답도 아니다(세션 계약의 input_job_id null).
-    if (facts.inputJobId === null) return { outcome: "refused", tool: REQUEST_REPLY, reason: "not_own_input", field: null };
+    if (inputJobId === null) return { outcome: "refused", tool: REQUEST_REPLY, reason: "not_own_input", field: null };
     issued.add(facts);
     const result = await tool.call(facts, args);
     follow(facts, result);
+    if (byModel && issuedReply(result)) {
+      try {
+        deps.onModelReply?.({ runId, inputJobId });
+      } catch {
+        // 받는 쪽의 실패는 글의 답을 바꾸지 않는다.
+      }
+    }
     return result.answer;
   };
 
   const handler: ToolHandler = async (facts, given) => {
     const { args, failure } = splitFailure(given);
     try {
-      return await reply(facts, args);
+      return await reply(facts, args, failure === null);
     } finally {
       if (failure !== null) {
         try {
