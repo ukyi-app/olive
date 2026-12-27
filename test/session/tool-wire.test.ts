@@ -48,10 +48,10 @@ const realTimer = (ms: number, fire: () => void) => {
   return () => clearTimeout(handle);
 };
 
-test("도구 목록: 이름은 감독에 처리기가 있는 것뿐이고, 게시 도구는 초안 PR까지 켠 목록에만 있다. 관리 설정의 허용과 제어가 나르는 이름은 가장 넓은 목록과 같다", async () => {
+test("도구 목록: 이름은 감독에 처리기가 있는 것뿐이고, 게시 도구는 초안 PR이나 공개 PR 리뷰를 켠 목록에만 있다. 관리 설정의 허용과 제어가 나르는 이름은 가장 넓은 목록과 같다", async () => {
   const base = [REQUEST_REPLY, ...SUPERVISOR_TOOLS].toSorted();
   const all = [...base, REQUEST_PUBLICATION].toSorted();
-  expect([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS].map((tools) => tools.map((tool): string => tool.name).toSorted())).toEqual([base, base, all]);
+  expect([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withReading(TOOLS), withPulls(TOOLS), withPulls(PUBLISH_TOOLS)].map((tools) => tools.map((tool): string => tool.name).toSorted())).toEqual([base, base, all, base, all, all]);
   const settings = JSON.parse(await readText("config/claude/managed-settings.json")) as { permissions: { allow: string[] } };
   expect(settings.permissions.allow.toSorted()).toEqual(all.map((name) => `mcp__olive__${name}`).toSorted());
   expect(TOOL_NAMES.toSorted()).toEqual(all);
@@ -173,8 +173,12 @@ test("공개 PR 리뷰를 켠 도구 목록: start_worker에만 저장소와 번
     const before = JSON.stringify(off);
     const on = withPulls(off);
     expect(JSON.stringify(off)).toBe(before);
-    const rest = (tools: readonly { name: string }[]) => tools.filter(({ name }) => name !== "start_worker");
+    const rest = (tools: readonly { name: string }[]) => tools.filter(({ name }) => name !== "start_worker" && name !== REQUEST_PUBLICATION);
     expect(JSON.stringify(rest(on))).toBe(JSON.stringify(rest(off)));
+    // 끝난 리뷰를 달아 달라는 부탁도 인자는 작업의 ref 하나다. 초안 PR을 켠 목록에서는 같은 도구의 설명이 둘을 말한다.
+    const publishing = on.filter(({ name }) => name === REQUEST_PUBLICATION);
+    expect<unknown>(publishing.map(({ inputSchema }) => inputSchema)).toEqual([{ type: "object", properties: { ref: { type: "string" } }, required: ["ref"], additionalProperties: false }]);
+    expect(["초안 PR", "공개 PR 리뷰"].map((word) => publishing[0]!.description.includes(word))).toEqual([off.some(({ name }) => name === REQUEST_PUBLICATION), true]);
     const [{ properties, required, additionalProperties }, old] = [start(on), start(off).properties];
     expect([Object.keys(properties).toSorted(), required, additionalProperties]).toEqual([[...new Set([...Object.keys(old), "repository", "number"])].toSorted(), ["role"], false]);
     for (const [name, field] of Object.entries(old)) if (!["task", "ref", "number"].includes(name)) expect([name, properties[name]]).toEqual([name, field]);

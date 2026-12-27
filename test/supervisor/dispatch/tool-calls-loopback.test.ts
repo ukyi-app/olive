@@ -686,12 +686,13 @@ async function traced(args: object, throws = false) {
   w.sup.receiver.throws = throws;
   const calls = w.sup.ledgerCalls.length;
   const from = w.peer.envelopes.length;
-  const { job_id, ...answer } = (await callTool(w.peer, w.clock.now, w.run, "request_reply", JSON.stringify(args), { inputJobId: w.jobId })).answer;
+  const called = await callTool(w.peer, w.clock.now, w.run, "request_reply", JSON.stringify(args), { inputJobId: w.jobId });
+  const { job_id, ...answer } = called.answer;
   expect(typeof job_id).toBe("string");
   await until(() => w.sup.notes.some((n) => n.kind === "follow_end"), "루프 끝");
   const front = w.sup.front.sent.map((e) => [e.header.action, (e.body as { candidate_digest?: string }).candidate_digest]);
   expect(leaks(w.sup)).toBe(0);
-  return { failures: w.sup.failures, runId: w.run.runId, notes: JSON.stringify(w.sup.notes), effects: { answer, front, session: w.peer.envelopes.slice(from).map((e) => e.header.action), ledger: w.sup.ledgerCalls.slice(calls) } };
+  return { failures: w.sup.failures, call: { runId: w.run.runId, callId: called.callId, receivedAt: w.clock.now }, notes: JSON.stringify(w.sup.notes), effects: { answer, front, session: w.peer.envelopes.slice(from).map((e) => e.header.action), ledger: w.sup.ledgerCalls.slice(calls) } };
 }
 
 test("까닭 칸: 정한 이름은 그대로, 모르는 이름과 틀린 꼴은 unknown으로 한 번 넘기고, 받는 쪽이 던져도 글과 답과 봉투와 장부 연산은 칸이 없을 때와 같다", async () => {
@@ -707,7 +708,7 @@ test("까닭 칸: 정한 이름은 그대로, 모르는 이름과 틀린 꼴은 
     for (const throws of [false, true]) {
       const got = await traced({ text: SECRET_TEXT, turn_failure }, throws);
       const label = `${JSON.stringify(turn_failure)} ${throws}`;
-      expect(got.failures, label).toEqual([{ runId: got.runId, error } as TurnFailure]);
+      expect(got.failures, label).toEqual([{ ...got.call, error } as TurnFailure]);
       expect(got.effects, label).toEqual(plain.effects);
       expect(got.notes, label).not.toContain("brand_new_error");
     }
@@ -722,13 +723,16 @@ test("까닭 칸: 글이 거절돼도(정지, 처리 중 입력 없음, 틀린 �
     [{ text: SECRET_TEXT, other: 1 }, w.jobId, "unknown_field", "other"],
     [{ text: SECRET_TEXT }, w.jobId, "stopped", null],
   ];
+  const sent: TurnFailure[] = [];
   for (const [args, inputJobId, reason, field] of refusals) {
     if (reason === "stopped") must(w.sup.ledger.applyStop({ generation: 1, stopped: true, now: w.clock.now }));
     for (const extra of [{}, { turn_failure: "authentication_failed" }]) {
-      const { answer } = await callTool(w.peer, w.clock.now, w.run, "request_reply", JSON.stringify({ ...args, ...extra }), { inputJobId });
+      const { answer, callId } = await callTool(w.peer, w.clock.now, w.run, "request_reply", JSON.stringify({ ...args, ...extra }), { inputJobId });
+      if ("turn_failure" in extra) sent.push({ runId: w.run.runId, callId, receivedAt: w.clock.now, error: "authentication_failed" });
       expect(answer).toEqual({ outcome: "refused", tool: "request_reply", reason, field });
     }
   }
-  expect(w.sup.failures).toEqual(refusals.map(() => ({ runId: w.run.runId, error: "authentication_failed" })));
+  expect(w.sup.failures).toEqual(sent);
+  expect(sent).toHaveLength(refusals.length);
   expect(replySends(w.sup.front)).toBe(0);
 });

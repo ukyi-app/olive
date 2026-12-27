@@ -1,5 +1,5 @@
 // 공개 PR 리뷰의 결과를 본체에 줄 상태로 읽는다. 남의 코드를 읽은 모델이 쓴 글(지적, 파일 이름)은 싣지 않는다: 닫힌 이름과 수만 준다.
-// 게시 후보를 짓는 쪽은 이 상태가 아니라 보관한 결과를 읽는다(src/supervisor/runtime/pull-assign.md "결과").
+// 게시 후보를 짓는 쪽은 이 상태가 아니라 보관한 결과를 읽는다(src/supervisor/frontdoor/pull-review-content.ts).
 import type { Result } from "../../contract/v1/index.ts";
 import type { Severity } from "../../reviewer/instructions.ts";
 import { PULL_FAILURES, type PullStage } from "../../reviewer/pull-reasons.ts";
@@ -32,9 +32,6 @@ export function pullReviewOutcome(released: Result, request: PullRequest | null)
   const review = readPullResult(released, request);
   if (review === null) return UNVERIFIED;
   const { verdict, severities, omitted } = review;
-  // 역할의 검사(src/reviewer/review.ts)가 버리는 판정이다. 여기까지 왔으면 역할이 낸 것이 아니다.
-  const [serious, total] = [severities.P0 + severities.P1, Object.values(severities).reduce((sum, count) => sum + count, 0)];
-  if ((verdict === "pass" && (serious > 0 || omitted.binary + omitted.rules > 0)) || (verdict === "changes_requested" && total === 0)) return UNVERIFIED;
   return { state: "reviewed", verdict, severities, omitted };
 }
 

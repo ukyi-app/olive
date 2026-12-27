@@ -17,7 +17,7 @@ import { type Ending as ReviewEnding, resultOf as reviewResult } from "../../../
 import type { Receipt } from "../../../src/reviewer/review.ts";
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
 import { REPOSITORY_PROTECTED } from "../../../src/supervisor/frontdoor/publication-judge.ts";
-import { createPublicationTool, PUBLICATION_HOLD_MS, type PublicationAnswer, type PublicationRefusal, type PublicationWork } from "../../../src/supervisor/frontdoor/publication-tool.ts";
+import { createPublicationTool, PUBLICATION_HOLD_MS, type ChangeWork, type PublicationAnswer, type PublicationRefusal, type PublicationWork, type PullReviewWork } from "../../../src/supervisor/frontdoor/publication-tool.ts";
 import { releaseResult } from "../../../src/supervisor/scheduler/result-release.ts";
 import { resultBody } from "../../../src/supervisor/scheduler/result-store.ts";
 import { ARTIFACT_MAX_BYTES, artifactRef, sha256Hex } from "../../../src/transport/artifact.ts";
@@ -146,7 +146,7 @@ function world() {
     monoNow: () => time.mono,
     outputs: { ledger, gate: { intakeOpen: () => true, stopGeneration: () => state.stopGeneration }, current: () => link, now: () => time.at, random: { bytes: (n) => new Uint8Array(randomBytes(n)) } },
   });
-  const change = (over: Partial<PublicationWork>) => void (state.work = { ...state.work!, ...over });
+  const change = (over: Partial<ChangeWork>) => void (state.work = { ...(state.work as ChangeWork), ...over });
   const publications = () => {
     const read = real.publications();
     if (!read.known) throw new Error(read.reason);
@@ -416,5 +416,67 @@ test("저장소마다 더한 보호 경로의 판정은 봇과 같다", async ()
   for (const name of TARGET_NAMES) {
     const isProtected = protectedPaths(REPOSITORY_PROTECTED[name])!;
     for (const { path, protected: expected } of bot[TARGETS[name].repository]!) expect([name, path, isProtected(path)]).toEqual([name, path, expected]);
+  }
+});
+
+// 공개 PR 리뷰의 작업. 내용을 짓는 규칙은 pull-review-content.test.ts가 본다.
+const REVIEW_BYTES = new TextEncoder().encode("리뷰의 내용");
+const reviewing = (content: PullReviewWork["content"] = { ok: true, digest: sha256Hex(REVIEW_BYTES), bytes: REVIEW_BYTES }) => {
+  const w = world();
+  w.state.work = { ref: w.ref, owner: w.owner, runId: w.runId, content };
+  // 묶음 보관소에서는 아무것도 읽지 않는다.
+  w.state.stored = { status: "unknown" };
+  return w;
+};
+
+test("공개 PR 리뷰는 PR 리뷰 후보 하나로 나가고 입력은 그 리뷰를 맡긴 입력이다. 다시 부르거나 함께 불러도 하나이고 확정된 뒤에는 장부의 결과를 답한다", async () => {
+  const w = reviewing();
+  const [first, second] = await Promise.all([w.call(), w.call()]);
+  expect(w.sent).toEqual([{ kind: "pull_request_review", candidate_digest: sha256Hex(REVIEW_BYTES), run_id: w.runId, input_job_id: w.owner, job_id: expect.any(String), stop_generation: 0, execution_generation: 1 } as never]);
+  expect([first, second]).toEqual(Array(2).fill({ outcome: "ok", tool: "request_publication", job_id: w.sent[0]!.job_id, delivery: "pending" }));
+  w.front.lookup = () => POSTED;
+  for (let round = 0; round < 2; round++) expect(await w.call()).toEqual({ outcome: "ok", tool: "request_publication", job_id: w.sent[0]!.job_id, delivery: "posted", pr_number: 17 });
+  expect([w.sent.length, w.publications().length]).toEqual([1, 1]);
+
+  const no = reviewing();
+  no.front.send = () => ({ state: "confirmed", result: { outcome: "not_posted" } });
+  for (let round = 0; round < 2; round++) expect(await no.call()).toEqual(refused("front_door_refused"));
+  expect(no.sent).toHaveLength(1);
+});
+
+test("낸 리뷰의 답을 모르면 모름으로 두고 새 후보를 만들지 않는다. 현관이 모른다고 확인할 때만 같은 후보를 다시 싣고, 내용이나 세대가 달라졌으면 싣지 않는다", async () => {
+  const lostReview = async () => {
+    const w = reviewing();
+    w.front.send = () => null;
+    w.front.lookup = () => null;
+    for (let round = 0; round < 3; round++) expect(await w.call()).toEqual(UNKNOWN);
+    expect([w.sent.length, w.publications().length]).toEqual([1, 1]);
+    w.front.lookup = () => ({ state: "unknown" });
+    w.front.send = () => PENDING;
+    return w;
+  };
+  const w = await lostReview();
+  expect(await w.call()).toMatchObject({ outcome: "ok", job_id: w.sent[0]!.job_id });
+  expect([w.sent.length, w.sent[1], w.publications().length]).toEqual([2, w.sent[0]!, 1]);
+
+  const other = await lostReview();
+  other.state.work = { ref: other.ref, owner: other.owner, runId: other.runId, content: { ok: true, digest: "e".repeat(64), bytes: REVIEW_BYTES } };
+  expect(await other.call()).toEqual(UNKNOWN);
+  const moved = await lostReview();
+  moved.state.stopGeneration = 1;
+  expect(await moved.call()).toEqual(refused("generation_changed"));
+  expect([other.sent.length, moved.sent.length]).toEqual([1, 1]);
+});
+
+test("낼 수 없는 리뷰는 까닭을 답하고 장부 쓰기와 송신이 0번이다", async () => {
+  const cases: [string, World, PublicationAnswer][] = [
+    ["판정 없이 끝남", reviewing({ ok: false, detail: "failed" }), refused("not_reviewed", "failed")],
+    ["아직 끝나지 않음", reviewing(null), refused("result_not_ready")],
+    ["취소된 입력", (() => { const w = reviewing(); must(w.real.cancelInput(w.owner, NOW)); return w; })(), refused("input_closed")],
+    ["다른 입력이 맡긴 리뷰", (() => { const w = reviewing(); w.state.work = { ...w.state.work!, owner: id() }; return w; })(), refused("not_found")],
+  ];
+  for (const [label, w, expected] of cases) {
+    expect([label, await w.call()]).toEqual([label, expected]);
+    untouched(w);
   }
 });

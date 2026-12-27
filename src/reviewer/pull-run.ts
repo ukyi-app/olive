@@ -34,14 +34,16 @@ export async function reviewPull(request: PullRequest, { source, ask }: PullPart
   };
 }
 
-// 두 원본의 바이트를 이 함수 안에만 둔다: 리뷰어가 도는 동안 메모리에 남지 않는다.
-async function materialOf(request: PullRequest, source: PullParts["source"]): Promise<PullMaterial | Ending> {
+// 두 원본의 바이트를 이 함수 안에만 둔다: 리뷰어가 도는 동안 메모리에 남지 않는다. 비밀 검사에 넘기는 내용(outgoing)은 머리의 압축본을 푼 버퍼를 가리켜,
+// 하나만 쥐고 있어도 버퍼 전체가 남는다. 그래서 돌려주지 않는다.
+async function materialOf(request: PullRequest, source: PullParts["source"]): Promise<Omit<PullMaterial, "outgoing"> | Ending> {
   const base = await source(request.base_commit, request.base_tree);
   const head = await source(request.head_commit, request.head_tree);
   const made = makePullMaterial(request, base, head);
   if (!made.ok) return { outcome: "failed", stage: "material", reason: made.reason };
-  const secret = secretGoingOut("", made.material.outgoing, base);
-  return secret === null ? made.material : { outcome: "failed", stage: "secrets", reason: secret.reason, file: secret.file, code: secret.code };
+  const { outgoing, ...material } = made.material;
+  const secret = secretGoingOut("", outgoing, base);
+  return secret === null ? material : { outcome: "failed", stage: "secrets", reason: secret.reason, file: secret.file, code: secret.code };
 }
 
 // 줄 댓글은 머리 쪽 차이에 있는 줄에만 달 수 있다. 처음과 끝이 보여 준 덩어리 하나에 있지 않으면 줄을 버리고 파일에 대한 지적으로 둔다.

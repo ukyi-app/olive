@@ -608,7 +608,7 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
       const withheld = startWithheld(ports, row, () => mismatchedWorkers(snapshot.connections, expectedPolicy));
       if (withheld !== null) {
         // 대기로 두면 뒤의 진단이 이 리뷰의 긴 기한까지 배정되지 않는다(mustWait).
-        const closed = withheld.reason === "policy_mismatch" && isPullRun(ports, row) === true ? closeQueued(ports, candidate.runId, snapshot.stopGeneration, now) : null;
+        const closed = withheld.reason === "policy_mismatch" && row?.role === REVIEW && isPullRun(ports, row) === true ? closeQueued(ports, candidate.runId, snapshot.stopGeneration, now) : null;
         if (closed === "beat_closed") return halt("beat_closed");
         starts.push(closed === null ? { runId: candidate.runId, outcome: "withheld", ...withheld } : { runId: candidate.runId, outcome: "policy_mismatch", closed });
         continue;

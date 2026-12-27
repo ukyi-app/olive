@@ -26,6 +26,7 @@ export { type CredentialRef, type FrontDoorSourceRef, LedgerInputError, type Sou
 export {
   assignedRequestRef,
   type AbandonedReportInput,
+  type AccountRunPeek,
   type AdmitRunInput,
   type AnswerAlarm,
   type AnswerSightingsInput,

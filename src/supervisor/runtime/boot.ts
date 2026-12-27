@@ -36,6 +36,7 @@ import {
   type StopAuthorityPort,
 } from "../../ledger/index.ts";
 import type { CredentialFiles, CredentialRefPolicy } from "../accounts/credential-ref.ts";
+import { type AccountRecorder, createAccountRecorder } from "../accounts/record.ts";
 import { ACCOUNT_REGISTRY_LIMITS, type AccountRegistry, accountRegistry, fixedRegistry } from "../accounts/registry.ts";
 import { roleCredentialPort } from "../dispatch/role-credential.ts";
 import { type AssignLoopPolicy, assignAndStartTick, type CandidateSource, candidateName, type FactSource, mismatchedWorkers, type TickResult, type WithheldSource } from "../dispatch/assign-loop.ts";
@@ -79,7 +80,7 @@ import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
 import { authorFactSource, authorPort, type AuthorSettings, authorSettingsFit, withAuthor, withAuthorPolicy } from "./author-assign.ts";
 import { DIAGNOSIS_BRIEF_MAX_CHARS, DIAGNOSIS_ROLE, type DiagnosisSettings, diagnosisFactSource, diagnosisToolPolicy } from "./diagnosis-assign.ts";
 import { publicationWork, reviewBundleReader, reviewFactSource, reviewPort, type ReviewSettings, reviewSettingsFit, withReview } from "./review-assign.ts";
-import { pullReviewFactSource, pullReviewPort, type PullReviewSettings, pullReviewSettingsFit, pullRunOf, runPurpose, withPullReview } from "./pull-assign.ts";
+import { pullPublicationWork, pullReviewBytes, pullReviewFactSource, pullReviewPort, type PullReviewSettings, pullReviewSettingsFit, pullRunOf, runPurpose, withPullReview } from "./pull-assign.ts";
 import { readerFactSource, readerPort, type ReaderSettings, readerSettingsFit, readerTokens, withReader } from "./reader-assign.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
@@ -92,7 +93,7 @@ import { createWireSink, type WireSink } from "./sink.ts";
 import { createStoreProbe, probeStore, STORE_PROBE_EVERY_MS } from "./store-probe.ts";
 import { createStoreSweeps } from "./store-sweeps.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
-import { briefReader, createToolPorts } from "./tools-adapter.ts";
+import { briefReader, createToolPorts, pullReviewReader } from "./tools-adapter.ts";
 import { attachedWorkersOf, createWorkerWiring, type ReadBase, type ReadPull, type WorkerWiring } from "./worker-tool-wiring.ts";
 import { createWorkerWatch } from "./worker-watch.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
@@ -223,6 +224,8 @@ export interface SupervisorSettings {
   // 계정 등록 설정(accounts/registry.ts)의 파일 경로. 관리 통로의 계정 명령만 본다: 배정과 세션은 assign.accounts의 고정 계정으로 돈다.
   // 없으면 그 고정 계정 하나가 등록이다. 있는데 읽지 못하거나 틀리면 설정 오류다: 고정 계정으로 물러나면 관리자가 보는 등록이 배포한 설정과 달라진다.
   readonly accountRegistryFile?: string;
+  // 모델의 실패를 계정 상태로 적는가(accounts/record.ts). 참일 때만 그 부품을 만든다. 적힌 상태는 배정의 계정을 바꾸지 않는다.
+  readonly accountRecord?: boolean;
 }
 
 export type LogFields = Readonly<Record<string, string | number | boolean | null>>;
@@ -744,6 +747,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   }
   // 정리를 부르는 곳은 주기(loop)다. 여기서 만드는 까닭은 장부에 아직 아무것도 적지 않은 때의 마지막 시각을 읽어야 하기 때문이다.
   const sweeps = createStoreSweeps({ ledger, backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }), clock: shared, monoNow: deps.monoNow, log });
+  const accountRecorder: AccountRecorder | null = settings.accountRecord === true ? createAccountRecorder({ ledger, backend: backend.backend, clock: shared, callsOpen: (now) => toolCalls?.unfinished(now) ?? false, log }) : null;
   // 서버는 아래에서 시작한다. 복원 포트 둘(이웃, 점유)은 2단계에서만 서버를 읽고, 2단계는 서버가 선 뒤의 주기에서만 부른다.
   let server: ConnectionServer | null = null;
   const table = () => {
@@ -929,6 +933,11 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       conflicted.add(run.runId);
       log("result_check_alert", { reason: "digest_conflict", runId: run.runId, digests: run.digests, reports: run.reports });
     }
+  };
+
+  const noteSettledResults = (report: BeatReport): void => {
+    if (accountRecorder === null || report.kind !== "ran" || report.resultCheck.kind !== "returned" || report.resultCheck.result.kind !== "ran") return;
+    for (const run of report.resultCheck.result.runs) if (run.outcome === "judged") accountRecorder.resultSettled(run.runId);
   };
 
   // 결과 기다림 경보(D-151)와 결과 기다림 조회의 등록부 정리. 경보는 실행마다 이 프로세스에서 한 줄만 남긴다(result-check.ts의
@@ -1159,6 +1168,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       observe: (report) => {
         log("beat", summarize(report));
         alertConflicts(report);
+        noteSettledResults(report);
         watchResultWait(report);
       },
     });
@@ -1219,6 +1229,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       const candidates = ledgerCandidates({
         ledger,
         backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }),
+        ...(pullReview === null ? {} : { reviews: pullReviewBytes(ledger, pullReviewReader(ledger, backend.backend), ledgerClock) }),
         gate: candidateIntake,
         now: ledgerClock,
         observe: (note) => log("frontdoor_candidate", note.kind === "limited" ? { kind: note.kind } : { kind: note.kind, cause: note.cause }),
@@ -1500,16 +1511,19 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           ...(pullReview === null ? {} : { pull: { port: pullReviewPort(ledger, storedBrief, assignPolicy), readPull } }),
           ...(readBase === null ? {} : { author: { port: authorPort(ledger, storedBrief, assignPolicy.originOf, assignPolicy.accounts), readBase } }),
           ledger, ports: { ...ports, ...reviewing, ...reading, workers: { attached: attachedWorkers } }, now: ledgerClock, monoNow: () => deps.monoNow(), setTimer: deps.setTimer, programLimitMs: diagnosis.programLimitMs });
-        if (review !== null && artifacts !== undefined) {
+        // 자체 리뷰를 맡기지 못하는 감독은 변경을 낼 근거가 없어, 변경의 작업을 없는 작업으로 답한다.
+        const changes = review !== null && artifacts !== undefined;
+        if (changes || pullReview !== null) {
+          const changeWork: ReturnType<typeof publicationWork> = changes ? publicationWork(ledger, ports.ledger.readResult, storedBrief, ledgerClock) : () => ({ known: true, value: null });
           publication = createPublicationWiring({
             ledger,
-            work: publicationWork(ledger, ports.ledger.readResult, storedBrief, ledgerClock),
-            artifacts,
+            work: pullReview === null ? changeWork : pullPublicationWork(pullReviewReader(ledger, backend.backend), ledgerClock, changeWork),
+            ...(changes ? { artifacts } : {}),
             outputs: { ledger, gate: intake, current: currentLink, now: ledgerClock, random: deps.random },
             replyWaitMs: frontReplyWaitMs,
             monoNow: () => deps.monoNow(),
           });
-          log("publication_tool", { linked: true });
+          log("publication_tool", { linked: true, ...(pullReview === null ? {} : { changes, pullReviews: true }) });
         }
       }
       // request_reply의 내부 연산 의존은 시험 고정 답과 같은 값이다(문은 접수 문, 링크는 지금 링크, 결과 보관소는 같은 백엔드).
@@ -1521,7 +1535,10 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         ...(linked ? { screen: scanText } : {}),
         pace: { everyMs: timing.beatEveryMs, maxBeats: BACKOFF_MAX_BEATS, setTimer: deps.setTimer },
         observe: (note) => log("reply_follow", note),
-        onTurnFailure: ({ runId, error }) => log("turn_failure", { runId, error }),
+        onTurnFailure: (failure) => {
+          log("turn_failure", { runId: failure.runId, error: failure.error });
+          accountRecorder?.turnFailed(failure);
+        },
       });
       toolCalls = make.toolCalls({
         ledger,
@@ -1874,6 +1891,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 보관소의 정리. 접수가 닫혀 있어도 돈다: 정지 중에도 만료와 잊기는 집행한다. 5단계 전에는 돌지 않는다: 2단계 앞의 기다림에서는
       // 장부를 읽지 않아야 하고, 그 전에 온 잊기·취소는 어차피 다음 주기에 읽는다.
       if (stage >= 5 && !stopping) sweeps.tick();
+      if (stage >= 5 && !stopping) accountRecorder?.tick();
       // 복원 전과 접수가 닫힌 동안에도 시험한다: 그때도 기존 실행의 결과 보고를 보관해야 한다. 먼저 시작된 끝 차례의 코드는 바꾸지 않는다.
       if (!stopping && !storeProbe.tick() && !stopping) return void finish("result_dir_unwritable");
       await sleep(timing.beatEveryMs);
