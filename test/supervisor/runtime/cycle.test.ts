@@ -1059,7 +1059,7 @@ function realWorld() {
   const hooks = { afterResend: null as (() => void) | null };
   const assignPorts = {
     ...base,
-    connections: { candidates: () => ({ known: true, value: [] }) },
+    connections: { candidates: () => ({ known: true, value: [{ connection: 1, target: "diagnosis", principal: { kind: "worker_executor", role: "diagnosis", instance: "0", storage: "store-a" }, keyId: "key-1", hello: { profile_revision: "profile-1", policy_revision: "policy-1" } }] }) },
     withheld: { executors: () => ({ known: true, value: [] }) },
     facts: { facts: () => ({}) },
     credentials: { reference: async () => ({ known: false }) },

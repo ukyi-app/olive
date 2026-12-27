@@ -31,12 +31,12 @@ const ROWS = {
   code_author: { target: "author", role: "code_author", instance: "1", storage: "store-b", keyId: "key-a", active: true },
 } as const;
 const executorOf = (role: Name) => executorName(role, ROWS[role].instance, ROWS[role].storage);
-const connection = (role: Name, number: number): Candidate => ({
+const connection = (role: Name, number: number, profile: string): Candidate => ({
   connection: number,
   target: ROWS[role].target,
   principal: { kind: "worker_executor", role, instance: ROWS[role].instance, storage: ROWS[role].storage },
   keyId: ROWS[role].keyId,
-  hello: { profile_revision: "profile-1", policy_revision: "policy-1" },
+  hello: { profile_revision: profile, policy_revision: "policy-1" },
 });
 const originOf = (source: string): Origin | undefined => (source === "admin" || source === "alert" ? source : undefined);
 
@@ -76,6 +76,8 @@ function world() {
   const withheld: string[] = [];
   // 지금 붙어 있는 실행기.
   const attached = new Set<Name>(["diagnosis", "code_author"]);
+  // 그 실행기가 인사한 프로필. 없으면 배정 때의 것이다.
+  const profiles = new Map<Name, string>();
   const startIds = new Map<string, string>();
   let override: Partial<AssignLoopLedger> = {};
   const port = (name: keyof AssignLoopLedger) =>
@@ -97,7 +99,7 @@ function world() {
       recordStopInstruction: port("recordStopInstruction"),
     },
     intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
-    connections: { candidates: () => ({ known: true, value: (["diagnosis", "code_author"] as const).filter((role) => attached.has(role)).map((role, i) => connection(role, i + 1)) }) },
+    connections: { candidates: () => ({ known: true, value: (["diagnosis", "code_author"] as const).filter((role) => attached.has(role)).map((role, i) => connection(role, i + 1, profiles.get(role) ?? "profile-1")) }) },
     withheld: { executors: () => ({ known: true, value: [...withheld] }) },
     facts: { facts: (request) => (request.role === "code_author" ? author : diagnosis).facts(request) },
     credentials: { reference: async () => ({ known: true, credential: { account: "acct-a", method: "subscription", revision: "cred-1", digest: digest("credential") } }) },
@@ -150,7 +152,7 @@ function world() {
   };
   const finish = (role: Name) => stop(role, "failed_stopped")();
   return {
-    ledger, time, called, withheld, attached, input, ask, beat, stop, finish, runs,
+    ledger, time, called, withheld, attached, profiles, input, ask, beat, stop, finish, runs,
     wrap: (over: Partial<AssignLoopLedger>) => void (override = over),
     states: () => runs().map(({ role, state }) => [role, state]),
     waiting: () => {
@@ -393,26 +395,10 @@ describe("작성을 끈 감독이 되살린 작성 대기 줄", () => {
     expect(w.states()).toEqual([["code_author", "not_started"]]);
   });
 
-  test("진단의 대기 줄은 실행기의 등록이 빠졌거나 연결이 끊겨도 전처럼 시작을 적는다", async () => {
-    for (const cut of [false, true]) {
-      const w = await assigned("diagnosis");
-      if (cut) w.attached.delete("diagnosis");
-      await w.beat(policyOf(false, []));
-      expect([cut, w.states()]).toEqual([cut, [["diagnosis", "preparing"]]]);
-    }
-  });
-
-  test("배정된 뒤 작성 실행기가 끊겼으면 시작을 적지 않고 닫고, 뒤의 진단이 시작한다", async () => {
-    const w = await assigned();
-    const { runId } = w.runs()[0]!;
-    w.ask("diagnosis");
-    w.attached.delete("code_author");
-    const { starts } = await w.beat(policyOf(true));
-    expect(starts).toEqual([{ runId, outcome: "executor_absent", closed: true }]);
-    expect(w.called.filter((name) => name === "startRun" || name === "markStartDispatch")).toEqual([]);
-    await w.beat(policyOf(true));
-    await w.beat(policyOf(true));
-    expect(w.states()).toEqual([["code_author", "not_started"], ["diagnosis", "preparing"]]);
+  test("진단의 대기 줄은 실행기의 등록이 빠져도 붙어 있으면 시작을 적는다", async () => {
+    const w = await assigned("diagnosis");
+    await w.beat(policyOf(false, []));
+    expect(w.states()).toEqual([["diagnosis", "preparing"]]);
   });
 });
 
@@ -425,4 +411,119 @@ test("작성을 켠 적 없는 감독은 대기한 진단 둘을 한 박자에 �
   await w.beat(policyOf(false));
   expect(w.called).toEqual([...READS, "startRun", "markStartDispatch"]);
   expect(w.states()).toEqual([["diagnosis", "preparing"], ["diagnosis", "queued"]]);
+});
+
+describe("배정된 뒤 지정 실행기가 끊긴 대기 줄", () => {
+  const cut = async (role: Name, behind: Name) => {
+    const w = world();
+    const owner = w.ask(role);
+    await w.beat(policyOf(true));
+    const { runId, deadlineAt } = w.runs()[0]!;
+    w.attached.delete(role);
+    w.ask(behind);
+    const { starts } = await w.beat(policyOf(true));
+    expect(w.called.filter((name) => name === "startRun" || name === "markStartDispatch")).toEqual([]);
+    return { w, owner, runId, deadlineAt, starts };
+  };
+
+  test("진단: 시작을 적지 않고 대기로 두고, 다시 붙으면 같은 실행이 시작한다", async () => {
+    const { w, runId, starts } = await cut("diagnosis", "code_author");
+    expect(starts).toEqual([{ runId, outcome: "withheld", reason: "not_attached", executorId: executorOf("diagnosis") }]);
+    expect([w.states(), w.waiting()]).toEqual([[["diagnosis", "queued"]], ["code_author"]]);
+    w.attached.add("diagnosis");
+    expect((await w.beat(policyOf(true))).starts).toMatchObject([{ runId, outcome: "sent" }]);
+    expect([w.states(), w.waiting()]).toEqual([[["diagnosis", "preparing"]], ["code_author"]]);
+  });
+
+  test("진단: 끝내 붙지 않으면 제 기한까지만 뒤의 작성을 붙들고, 기한이 지난 줄은 다시 붙어도 시작하지 않는다", async () => {
+    const { w, deadlineAt } = await cut("diagnosis", "code_author");
+    w.time.at = deadlineAt - 2;
+    await w.beat(policyOf(true));
+    expect([w.states(), w.waiting()]).toEqual([[["diagnosis", "queued"]], ["code_author"]]);
+    w.attached.add("diagnosis");
+    await w.beat(policyOf(true));
+    await w.beat(policyOf(true));
+    expect([w.states(), w.waiting()]).toEqual([[["diagnosis", "queued"], ["code_author", "preparing"]], []]);
+  });
+
+  test("작성: 시작을 적지 않고 닫고, 뒤의 진단이 그 박자에 배정돼 다음 박자에 제 기한을 모두 갖고 시작한다", async () => {
+    const { w, runId, starts } = await cut("code_author", "diagnosis");
+    const assignedAt = w.time.at;
+    expect(starts).toEqual([{ runId, outcome: "executor_absent", closed: true }]);
+    expect([w.states(), w.waiting()]).toEqual([[["code_author", "not_started"], ["diagnosis", "queued"]], []]);
+    expect(w.runs()[1]!.deadlineAt - assignedAt).toBe(DIAGNOSIS_MS);
+    await w.beat(policyOf(true));
+    expect(w.states()).toEqual([["code_author", "not_started"], ["diagnosis", "preparing"]]);
+  });
+
+  test("작성: 닫힌 뒤 다시 붙고 같은 부탁을 다시 불러도 새 실행이 생기지 않는다", async () => {
+    const { w, owner } = await cut("code_author", "diagnosis");
+    w.attached.add("code_author");
+    w.ask("code_author", owner);
+    await w.beat(policyOf(true));
+    expect([w.states(), w.waiting()]).toEqual([[["code_author", "not_started"], ["diagnosis", "preparing"]], []]);
+  });
+});
+
+describe("배정된 대기 줄의 시작을 실을 수 없는 때", () => {
+  // 배정만 된 실행 하나와 뒤의 부탁 하나. 박자는 시각을 1ms 옮긴 뒤 돈다.
+  const queued = async (role: Name, behind: Name) => {
+    const w = world();
+    w.ask(role);
+    await w.beat(policyOf(true));
+    w.ask(behind);
+    const { runId, deadlineAt } = w.runs()[0]!;
+    const beatAt = (left: number) => {
+      w.time.at = deadlineAt - left - 1;
+      return w.beat(policyOf(true));
+    };
+    return { w, runId, beatAt };
+  };
+  const wrote = (w: ReturnType<typeof world>) => w.called.includes("markStartDispatch") || w.runs().some((run) => run.state === "preparing");
+
+  test("진단: 기한까지 11,000ms면 시작하고, 10,999ms면 시작을 적지 않고 대기로 두며 기한 뒤에 뒤의 작성이 배정돼 시작한다", async () => {
+    const enough = await queued("diagnosis", "code_author");
+    expect((await enough.beatAt(11_000)).starts).toMatchObject([{ runId: enough.runId, outcome: "sent" }]);
+
+    const { w, runId, beatAt } = await queued("diagnosis", "code_author");
+    expect((await beatAt(10_999)).starts).toEqual([{ runId, outcome: "withheld", reason: "deadline_too_close", executorId: executorOf("diagnosis") }]);
+    expect([wrote(w), w.states(), w.waiting()]).toEqual([false, [["diagnosis", "queued"]], ["code_author"]]);
+    await beatAt(0);
+    await w.beat(policyOf(true));
+    expect(w.states()).toEqual([["diagnosis", "queued"], ["code_author", "preparing"]]);
+  });
+
+  test("진단: 박자의 시각으로는 여유가 있어도 시작을 적는 장부의 시각으로 모자라면 적지 않는다", async () => {
+    const { w, runId, beatAt } = await queued("diagnosis", "code_author");
+    w.wrap({
+      startRun: (input) => {
+        w.time.at += 1;
+        return w.ledger.startRun(input);
+      },
+    });
+    expect((await beatAt(11_000)).starts).toMatchObject([{ runId, outcome: "withheld", reason: "deadline_too_close" }]);
+    expect(wrote(w)).toBe(false);
+  });
+
+  test("진단: 다른 프로필로 다시 붙으면 시작을 적지 않고, 맞는 프로필로 돌아오면 같은 실행 하나가 시작한다", async () => {
+    const { w, runId } = await queued("diagnosis", "code_author");
+    w.profiles.set("diagnosis", "profile-2");
+    expect((await w.beat(policyOf(true))).starts).toEqual([{ runId, outcome: "withheld", reason: "profile_mismatch", executorId: executorOf("diagnosis") }]);
+    expect([wrote(w), w.states()]).toEqual([false, [["diagnosis", "queued"]]]);
+    w.profiles.delete("diagnosis");
+    expect((await w.beat(policyOf(true))).starts).toMatchObject([{ runId, outcome: "sent" }]);
+    expect([w.states(), w.waiting()]).toEqual([[["diagnosis", "preparing"]], ["code_author"]]);
+  });
+
+  test("작성: 송신 여유가 모자라거나 다른 프로필로 다시 붙으면 시작을 적지 않고 닫고, 뒤의 진단이 그 박자에 배정돼 다음 박자에 시작한다", async () => {
+    for (const outcome of ["deadline_too_close", "profile_mismatch"] as const) {
+      const { w, runId, beatAt } = await queued("code_author", "diagnosis");
+      if (outcome === "profile_mismatch") w.profiles.set("code_author", "profile-2");
+      const { starts } = await beatAt(outcome === "deadline_too_close" ? 10_999 : 20 * MINUTE);
+      expect(starts).toEqual([{ runId, outcome, closed: true }]);
+      expect([outcome, wrote(w), w.states()]).toEqual([outcome, false, [["code_author", "not_started"], ["diagnosis", "queued"]]]);
+      await w.beat(policyOf(true));
+      expect(w.states()).toEqual([["code_author", "not_started"], ["diagnosis", "preparing"]]);
+    }
+  });
 });

@@ -335,6 +335,7 @@ export const LEDGER_REFUSALS = [
   "run_generation_stale",
   "not_startable",
   "deadline_passed",
+  "deadline_too_close",
   "budget_grows",
   "publication_confirmed",
   "publication_conflict",
