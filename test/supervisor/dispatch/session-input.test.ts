@@ -17,6 +17,7 @@ import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { BUSY_REST_FIRST_MS, BUSY_REST_MAX_MS, checkSessionIo, createSessionInput, INPUT_RECEIPT_WAIT_MS, type SessionInputNote, type SessionInputPolicy, type SessionInputSender, type SessionInputSource, type SessionInputSourceRead } from "../../../src/supervisor/dispatch/session-input.ts";
 import { DAILY_ROTATION, rotationBoundaryAt, type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
+import { createSessionForgotten } from "../../../src/supervisor/dispatch/session-source.ts";
 import type { SendEnd, WriteFrameOptions, WriteFrameResult } from "../../../src/supervisor/transport/server.ts";
 import { createSessionFrameDecoder } from "../../../src/transport/framing.ts";
 import { MemoryNonces } from "../../contract/support.ts";
@@ -45,11 +46,30 @@ interface Handed {
 }
 
 function world(path = tempPath()) {
-  const state = { now: NOW };
-  const ledger: Ledger = ready(open(path, { clock: () => state.now }));
+  // unreadable이면 잊음을 묻는 읽기만 실패한다. 실제 장부의 읽기 안에서 던져, 그 실패가 장부와 접수에 남기는 것까지 드러난다.
+  const state = { now: NOW, unreadable: false };
+  let asking = false;
+  const faults = {
+    at(point: string) {
+      if (point === "read" && asking && state.unreadable) throw new Error("읽기 오류");
+    },
+  };
+  const ledger: Ledger = ready(open(path, { clock: () => state.now, faults }));
+  const sessionSource = ledger.sessionSource.bind(ledger);
+  ledger.sessionSource = (query) => {
+    asking = true;
+    try {
+      return sessionSource(query);
+    } finally {
+      asking = false;
+    }
+  };
   const sentV1: Envelope[] = [];
+  // 조립처럼 박자와 송신기가 하나를 함께 쓴다.
+  const forgotten = createSessionForgotten(ledger);
   const loopPorts: SessionLoopPorts = {
     ledger,
+    forgotten,
     intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
     connections: {
       candidates: () => ({
@@ -95,6 +115,7 @@ function world(path = tempPath()) {
   const make = () =>
     createSessionInput({
       ledger,
+      forgotten,
       gate: { stopGeneration: () => intake.generation, intakeOpen: () => intake.open && ledger.intakeOpen() },
       source: {
         async read(inputJobId: string): Promise<SessionInputSourceRead> {
@@ -302,7 +323,7 @@ const inputIdOf = (result: Awaited<ReturnType<World["sender"]["tick"]>>) => {
 test("세션 정책이 null이면 어떤 포트도 읽지 않고 쓰지 않는다", async () => {
   const touched: string[] = [];
   const trap = new Proxy({}, { get: (_t, key) => (touched.push(String(key)), () => { throw new Error("닿음"); }) });
-  const sender = createSessionInput({ ledger: trap as never, gate: trap as never, source: trap as never, signer: trap as never, ackSigner: trap as never, wire: trap as never, clock: trap as never, random: trap as never, observe: () => touched.push("observe") });
+  const sender = createSessionInput({ ledger: trap as never, forgotten: trap as never, gate: trap as never, source: trap as never, signer: trap as never, ackSigner: trap as never, wire: trap as never, clock: trap as never, random: trap as never, observe: () => touched.push("observe") });
   expect(await sender.tick(null)).toEqual({ kind: "skipped", reason: "no_session_target" });
   expect(touched).toEqual([]);
 });
@@ -679,6 +700,22 @@ test("그 세션에 잊은 말이 있는지 읽지 못하면 더 넣지 않고 �
   expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: b.jobId });
 });
 
+test("잊은 말이 있을 때 읽기가 줄곧 실패하면 한 박자를 기다린 뒤 뒷말을 넣고, 읽히는 박자에 세션을 바꾼다", async () => {
+  const w = world();
+  const s = await running(w);
+  const a = said(w, "앞말");
+  const b = said(w, "뒷말");
+  await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted");
+  forgetSource(w, a.ref);
+  w.state.unreadable = true;
+  expect(await w.loop()).toEqual({ kind: "not_run", reason: "read_unknown", read: "session_source" });
+  expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "not_sent", reason: "session_source_unknown" });
+  expect(await w.loop()).toEqual(live(s.runId));
+  expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: b.jobId, runId: s.runId });
+  w.state.unreadable = false;
+  expect(await w.loop()).toMatchObject({ kind: "stopped", stops: [{ cause: "input_forgotten", runId: s.runId }] });
+});
+
 test("앞 세션이 이미 넣은 말을 다시 보내면, 처음 맡은 실행을 가리킨 영수증이 그 앞 세션의 처리 위치를 올린다. 그 말을 잊으면 앞 세션의 결과만 닫힌다", async () => {
   const w = world();
   const s = await running(w);
@@ -1053,7 +1090,7 @@ interface Talk {
   readonly from?: number;
   readonly until: number;
   readonly says: readonly (readonly [string, number, number?])[];
-  readonly does?: readonly (readonly [number, "끊김" | "붙음" | `취소 ${string}`])[];
+  readonly does?: readonly (readonly [number, "끊김" | "붙음" | "못 읽음" | "읽힘" | `취소 ${string}`])[];
   readonly answers: Readonly<Record<string, readonly (readonly ["inserted" | InputRefusal, number] | null)[]>>;
   readonly order: readonly string[];
 }
@@ -1084,6 +1121,7 @@ async function orderOf(talk: Talk): Promise<string[]> {
       if (when !== at) continue;
       if (act === "끊김") w.wire.connection = null;
       else if (act === "붙음") w.wire.connection = connection += 1;
+      else if (act === "못 읽음" || act === "읽힘") w.state.unreadable = act === "못 읽음";
       else must(w.ledger.cancelInput(jobs.get(act.slice(3))!, w.state.now));
     }
     await settle(at);
@@ -1096,6 +1134,8 @@ async function orderOf(talk: Talk): Promise<string[]> {
       order.push(`${at} 정지 ${beat.stops.map((stop) => stop.cause).join()}`);
       swapAt = at + SWAP_SECONDS;
     }
+    // 조립은 잊음을 읽지 못한 박자에 보내기를 깨우지 않는다.
+    if (beat.kind === "not_run" && beat.reason === "read_unknown") continue;
     const tick = await w.sender.tick(POLICY);
     if (tick.kind !== "sent") continue;
     const name = nameOf(tick.inputJobId);
@@ -1126,6 +1166,24 @@ const TALKS: readonly Talk[] = [
 test("잊은 말이 하나도 없으면 잊음을 모르던 판과 같은 차례로 보내고 세션을 바꾼다", async () => {
   for (const talk of TALKS) expect(await orderOf(talk), talk.name).toEqual([...talk.order]);
 });
+
+// 실패한 박자의 바로 다음 박자에 끊기거나 취소되는 때는 뺀다. 한 박자 늦은 말은 그 일을 겪고 나가므로 차례가 다른 것이 맞다.
+test("잊음을 묻는 읽기가 어느 박자에 한 번 실패하거나 그때부터 줄곧 실패해도, 같은 대화가 많아야 한 박자 늦게 같은 차례로 이어진다", async () => {
+  const split = (order: readonly string[]) => order.map((each) => [Number(each.slice(0, each.indexOf(" "))), each.slice(each.indexOf(" ") + 1)] as const);
+  for (const talk of TALKS) {
+    const usual = split(talk.order);
+    for (const at of new Set(usual.map(([when]) => when))) {
+      if ((talk.does ?? []).some(([when]) => when === at + 1)) continue;
+      for (const ends of [true, false]) {
+        const does = [...(talk.does ?? []), [at, "못 읽음"] as const, ...(ends ? [[at + 1, "읽힘"] as const] : [])];
+        const got = split(await orderOf({ ...talk, does }));
+        const label = `${talk.name}, ${at}초부터 ${ends ? "한 박자" : "끝까지"}`;
+        expect(got.map(([, what]) => what), label).toEqual(usual.map(([, what]) => what));
+        for (const [index, [when]] of got.entries()) expect(when - usual[index]![0], label).toBeOneOf([0, 1]);
+      }
+    }
+  }
+}, 60_000);
 
 test("요청기가 준 원문이 장부의 원문 digest와 다르면 보내지 않고 원문을 0으로 채운다", async () => {
   const w = world();
@@ -1176,6 +1234,19 @@ test("판 고르기: 세션 입출력 판은 세션 실행기 연결에서만 �
   expect(await checkSessionIo(fromSession, "executor/session/0/store-other", verifyCtx(w, "supervisor", "executor", nonces))).toMatchObject({ kind: "refused", reason: "principal_mismatch" });
   // 세션 실행기 연결: 검증한다.
   expect(await checkSessionIo(fromSession, SESSION_EXECUTOR, verifyCtx(w, "supervisor", "executor", new MemoryNonces()))).toMatchObject({ kind: "verified", verified: { action: "receipt_input" } });
+  // 장부가 모르는 실행의 넣음 영수증만 따로 가른다. 서명, 주체, 정지 세대, 본문이 어긋났거나 다른 답과 다른 동작이면 다른 봉투처럼 거절한다.
+  const stray = { ...body, run_id: id() };
+  const sealed = (over: Record<string, unknown> = {}, sender = SESSION_EXECUTOR, key = executorKeys.privateKey) =>
+    sealSessionEnvelope({ ...head, body: stray, sender, nonce: "b".repeat(32), ...over } as never, key);
+  const checked = (envelope: unknown, principal = SESSION_EXECUTOR) => checkSessionIo(envelope, principal, verifyCtx(w, "supervisor", "executor"));
+  expect(await checked(sealed())).toMatchObject({ kind: "unknown_run_receipt", header: { sender: SESSION_EXECUTOR } });
+  expect(await checked(sealed({}, SESSION_EXECUTOR, supervisorKeys.privateKey))).toEqual({ kind: "rejected", reason: "bad_signature" });
+  expect(await checked({ ...sealed(), body: { ...stray, input_id: id() } })).toEqual({ kind: "rejected", reason: "digest_mismatch" });
+  expect(await checked(sealed({ stop_generation: 1 }))).toEqual({ kind: "rejected", reason: "stop_generation_mismatch" });
+  expect(await checked(sealed(), "executor/session/0/store-other")).toEqual({ kind: "rejected", reason: "unknown_run" });
+  expect(await checked(sealed({ body: { ...stray, outcome: "refused", refusal: "busy" } }))).toEqual({ kind: "rejected", reason: "unknown_run" });
+  const call = { call_id: id(), run_id: id(), input_job_id: null, tool: "request_reply", value_digest: digest("값"), value_length: 1 };
+  expect(await checked(sealed({ action: "tool_call", body: call }))).toEqual({ kind: "rejected", reason: "unknown_run" });
   // 감독이 내는 동작(session_input)을 세션 실행기가 보내면 계약이 wrong_direction으로 거절한다.
   // v1 봉투와 모르는 판.
   expect(await checkSessionIo(w.sentV1[0], SESSION_EXECUTOR, verifyCtx(w, "supervisor", "executor"))).toEqual({ kind: "v1" });

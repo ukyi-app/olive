@@ -18,6 +18,7 @@ import {
   type SessionLoopPorts,
   sessionTick,
 } from "../../../src/supervisor/dispatch/session-loop.ts";
+import { createSessionForgotten } from "../../../src/supervisor/dispatch/session-source.ts";
 import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, session, takeoverInput, tempPath } from "../../ledger/helpers.ts";
 
 const keys = generateKeyPairSync("ed25519");
@@ -55,6 +56,7 @@ function world(path = tempPath()) {
       },
     },
     unsettled: () => [],
+    forgotten: createSessionForgotten(ledger),
   };
   return {
     path,
@@ -530,33 +532,46 @@ test("만료는 교체의 까닭이 아니다: 넣은 말의 만료가 닥치거
   expect(await stoppedBy(w)).toEqual([["daily_rotation", first, "stop_sent"]]);
 });
 
-test("넣은 말을 잊었는지 읽지 못하면 하루 교체의 때가 지났어도 정지도 시작도 하지 않고, 읽히면 정지한다", async () => {
-  const w = world();
-  const first = await runningSession(w);
-  const said = received(w, NOW + 168 * HOUR);
-  insertedUpTo(w, 1);
-  forget(w, said.ref, NOW);
-  w.setTime(BOUNDARY + WAIT);
-  const real = w.ports.ledger;
+test("넣은 말을 잊었는지 읽지 못하면 하루 교체의 때가 지났어도 한 박자는 정지도 시작도 하지 않고, 다음 박자에 읽히면 정지한다", async () => {
   const answers: [string, () => unknown][] = [
     ["읽기 실패", () => ({ known: false, reason: "io" })],
     ["던짐", () => { throw new Error("장부"); }],
     ["세션 줄 없음", () => ({ known: true, value: null })],
     ["잊음 칸이 꼴 밖", () => ({ known: true, value: { expiresAt: null, forgotten: 1 } })],
   ];
-  for (const [name, sessionSource] of answers) {
-    (w.ports as { ledger: unknown }).ledger = new Proxy(real, {
-      get: (target, key) => {
-        if (key === "sessionSource") return sessionSource;
-        const value = Reflect.get(target, key, target) as unknown;
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
+  for (const [name, broken] of answers) {
+    const w = world();
+    const first = await runningSession(w);
+    const said = received(w, NOW + 168 * HOUR);
+    insertedUpTo(w, 1);
+    forget(w, said.ref, NOW);
+    w.setTime(BOUNDARY + WAIT);
+    const real = w.ledger.sessionSource;
+    w.ledger.sessionSource = broken as never;
     expect(await w.tick(), name).toEqual({ kind: "not_run", reason: "read_unknown", read: "session_source" });
+    expect(stopReasons(w)).toEqual([]);
+    w.ledger.sessionSource = real;
+    expect(await stoppedBy(w), name).toEqual([["input_forgotten", first, "stop_sent"]]);
   }
-  expect(stopReasons(w)).toEqual([]);
-  (w.ports as { ledger: unknown }).ledger = real;
-  expect(await stoppedBy(w)).toEqual([["input_forgotten", first, "stop_sent"]]);
+});
+
+test("잊었는지 줄곧 읽지 못하면 둘째 박자부터 잊은 말이 없는 세션처럼 하루 교체만 본다. 한 번이라도 읽히면 다시 한 박자를 기다린다", async () => {
+  const w = world();
+  const first = await runningSession(w);
+  const real = w.ledger.sessionSource;
+  const unread = { kind: "not_run", reason: "read_unknown", read: "session_source" } as const;
+  const failing = (() => ({ known: false, reason: "io" })) as never;
+  for (let round = 0; round < 2; round += 1) {
+    w.ledger.sessionSource = failing;
+    expect(await w.tick()).toEqual(unread);
+    await idleAt(w, first, [NOW + 1_000, NOW + 2_000]);
+    w.ledger.sessionSource = real;
+    await idleAt(w, first, [NOW + 3_000]);
+  }
+  w.ledger.sessionSource = failing;
+  w.setTime(BOUNDARY + WAIT);
+  expect(await w.tick()).toEqual(unread);
+  expect(await stoppedBy(w)).toEqual([["daily_rotation", first, "stop_sent"]]);
 });
 
 test("깨짐 보고: running 세션에 session_stop(session_broken)을 적고 그 뒤에 보고를 마친다. 감독 재시작 뒤에도 장부의 반영 전 보고로 같은 일을 한다", async () => {

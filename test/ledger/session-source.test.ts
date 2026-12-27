@@ -331,3 +331,26 @@ test("첫 설치 시각은 사본에서도 원본의 것이고, 마지막 시각
   if (!snapshot.ok) throw new Error(snapshot.reason);
   expect(open(path, { clock: () => NOW + 5 * HOUR }).peekInstalledAt()).toEqual({ known: true, value: NOW });
 });
+
+test("sessionSource가 실패해도 장부는 쓸 수 있고 접수 허가가 남는다. 이미 고장인 장부는 값을 내지 않는다", () => {
+  let failing = false;
+  const faults = {
+    at(point: string) {
+      if (point === "read" && failing) throw new Error("읽기 오류");
+    },
+  };
+  const w = world({ faults });
+  const { runId } = beginSession(w.ledger);
+  const read = () => w.ledger.sessionSource({ runId });
+  failing = true;
+  expect(read()).toMatchObject({ known: false });
+  failing = false;
+  expect([w.ledger.health(), w.ledger.intakeOpen()]).toEqual([{ writable: true }, true]);
+  expect(read()).toMatchObject({ known: true, value: { forgotten: false } });
+  // 다른 읽기의 실패는 장부를 고장으로 표시한다.
+  failing = true;
+  expect(w.ledger.liveSession()).toMatchObject({ known: false });
+  failing = false;
+  expect(w.ledger.intakeOpen()).toBe(false);
+  expect(read()).toMatchObject({ known: false });
+});

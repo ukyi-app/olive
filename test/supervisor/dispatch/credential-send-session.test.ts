@@ -10,6 +10,7 @@ import type { CredentialFiles, CredentialRefPolicy } from "../../../src/supervis
 import { type CredentialSendNote, createCredentialSender } from "../../../src/supervisor/dispatch/credential-send.ts";
 import type { ForwardInput, ReceiptOutcome } from "../../../src/supervisor/dispatch/receipts.ts";
 import { type SessionLoopPolicy, type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
+import { createSessionForgotten } from "../../../src/supervisor/dispatch/session-source.ts";
 import type { SendEnd, WriteFrameOptions, WriteFrameResult } from "../../../src/supervisor/transport/server.ts";
 import { createMixedFrameDecoder } from "../../../src/transport/framing.ts";
 import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, tempPath, worker } from "../../ledger/helpers.ts";
@@ -55,6 +56,7 @@ function world() {
     signer: { seal: (input) => sealEnvelope(input, keys.privateKey) },
     sink: { send: async (envelope) => (sent.push(envelope), "sent") },
     unsettled: () => [],
+    forgotten: createSessionForgotten(ledger),
   };
 
   // 계정 파일: 읽을 때마다 새 버퍼를 빌려주고 남긴다(0으로 채워졌는지 본다). hold면 release까지 붙든다.

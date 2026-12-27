@@ -3292,6 +3292,7 @@ export class Ledger {
 
   // 그 실행의 세션에 넣은 입력들의 수명. 세션을 새로 열지(세션 박자)와 그 세션에 더 넣어도 되는지(세션 입력 보내기)를 이 읽기 하나로 정한다.
   // 세션을 시작한 적이 없는 실행이면 null이다.
+  // 실패해도 장부를 고장으로 표시하지 않는다(#peek): 박자마다 읽는 것이라, 한 번의 읽기 오류로 감독이 끝나면 처리 중인 말의 답을 잃는다.
   // 넣었다는 영수증이 아직 오지 않은 입력은 세지 않는다: 대기 입력은 다음 세션의 것이기도 해서, 세면 교체가 되풀이된다. unsettled는 그 가운데 이
   // 세션에 보냈고 답을 모르는 입력의 순번이다. 들어갔을 수 있어 함께 센다. 장부는 보낸 것을 적지 않으므로 부르는 쪽이 싣는다.
   sessionSource(query: { runId: string; unsettled?: readonly number[] }): Read<SessionSource | null> {
@@ -3299,7 +3300,7 @@ export class Ledger {
     const runId = str(v.runId, UUID, "runId");
     if (v.unsettled !== undefined && !Array.isArray(v.unsettled)) throw new LedgerInputError("unsettled: 배열이 아니다");
     const unsettled = ((v.unsettled ?? []) as unknown[]).map((each) => count(each, "unsettled"));
-    return this.#read(() => {
+    return this.#peek(() => {
       const span = this.#sessionSpans().find((each) => each.runId === runId);
       return span === undefined ? null : this.#spanSource(span, unsettled);
     });

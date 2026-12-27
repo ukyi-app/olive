@@ -11,6 +11,7 @@ import { type Envelope, limits, parsePrincipal, rawPublicKey, sealEnvelope, veri
 import type { Ledger } from "../../../src/ledger/index.ts";
 import { createSessionInput, type SessionInputSender, type SessionInputSourceRead } from "../../../src/supervisor/dispatch/session-input.ts";
 import { type SessionLoopPolicy, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
+import { createSessionForgotten } from "../../../src/supervisor/dispatch/session-source.ts";
 import { RegistryState } from "../../../src/supervisor/transport/registry.ts";
 import { type ConnectionServer, type Delivered, type ServerNote, startConnectionServer } from "../../../src/supervisor/transport/server.ts";
 import { createSessionFrameDecoder, encodeFrame, encodeValueFrame } from "../../../src/transport/framing.ts";
@@ -133,6 +134,7 @@ async function supervisor(path: string, clock: { now: number }, sources = new Ma
   cleanup.push(() => server.close());
   box.sender = createSessionInput({
     ledger,
+    forgotten: createSessionForgotten(ledger),
     gate: { stopGeneration: () => restorer.stopGeneration(), intakeOpen: () => restorer.intakeOpen() },
     source: {
       async read(inputJobId: string): Promise<SessionInputSourceRead> {
@@ -225,6 +227,7 @@ async function runningSession(sup: Supervisor, at: number) {
       signer: { seal: (input) => sealEnvelope(input, supervisorKeys.privateKey) },
       sink: { send: async (envelope) => (sent.push(envelope), "sent") },
       unsettled: () => [],
+      forgotten: createSessionForgotten(sup.ledger),
     },
     LOOP_POLICY,
     at,
@@ -417,6 +420,31 @@ test("루프백: tool_call과 그 값 틀은 연결을 닫지 않고, 값은 판
   expect(sup.notes.filter((n) => n.kind === "closed")).toEqual([{ kind: "closed", connection: conn, cause: "judgment" }]);
   expect(sup.delivered.filter((d) => d.kind === "session_io")).toHaveLength(1);
   expect(sup.receipts).toEqual([]);
+});
+
+test("루프백: 장부가 모르는 앞 실행의 넣음 영수증은 그 봉투만 버린다. 뒤이은 이번 실행의 영수증이 같은 연결에서 반영되고 뒷말이 나간다. 복원기가 바뀐 뒤면 닫는다", async () => {
+  const clock = { now: NOW };
+  const sup = await supervisor(tempPath(), clock);
+  const peer = await connect(sup.server.port, sessionLeaf);
+  const conn = await greet(sup, peer, SESSION_EXECUTOR, sessionKeys.privateKey, clock.now);
+  const s = await runningSession(sup, clock.now);
+  const [a, b] = [submit(sup, clock.now, "앞말"), submit(sup, clock.now, "뒷말")];
+  const first = await sup.sender.tick({ executorId: SESSION_EXECUTOR });
+  if (first.kind !== "sent") throw new Error(first.kind);
+  const stray = { run_id: id(), input_id: first.inputId, receipt_id: id() };
+  peer.send(receiptFrom(clock.now, 7, stray));
+  peer.send(receiptFrom(clock.now, s.runGeneration, { run_id: s.runId, input_id: first.inputId }));
+  await until(() => sup.receipts.length > 0, "이번 실행의 영수증");
+  expect(sup.receipts).toMatchObject([{ kind: "applied", inputJobId: a }]);
+  expect(await sup.sender.tick({ executorId: SESSION_EXECUTOR })).toMatchObject({ kind: "sent", inputJobId: b });
+  expect(sup.server.recognized(SESSION_EXECUTOR)).toBe(conn);
+  // 버린 영수증은 확인하지 않는다.
+  await until(() => peer.envelopes.some((e) => e.header.action === "ack"), "ack");
+  expect(peer.envelopes.filter((e) => e.header.action === "ack").flatMap((e) => (e.body as { ids: string[] }).ids)).not.toContain(stray.receipt_id);
+  sup.swapRestorer();
+  peer.send(receiptFrom(clock.now, 7, { ...stray, receipt_id: id() }));
+  await until(() => sup.notes.some((n) => n.kind === "closed"), "복원기 교체 뒤 닫힘");
+  expect(sup.notes.filter((n) => n.kind === "closed")).toEqual([{ kind: "closed", connection: conn, cause: "judgment" }]);
 });
 
 test("루프백: 작업자 실행기 연결과 인사 전 연결의 세션 입출력 판 봉투는 nonce를 쓰지 않고 닫고, 작업자 연결의 값 틀은 봉투만 받는 디코더가 frame으로 닫는다", async () => {

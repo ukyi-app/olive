@@ -21,11 +21,11 @@ import type { CandidateSource } from "./assign-loop.ts";
 import { newUuid, sealDraft, sessionStartDraft, stopDraft } from "./envelopes.ts";
 import type { CredentialPort, InstructionSink, Random, Signer } from "./ports.ts";
 import { callAfterGate, holdBeatValid, sendInstruction } from "./send-gate.ts";
-import { sessionForgotten } from "./session-source.ts";
+import type { SessionForgotten } from "./session-source.ts";
 
 export type SessionLoopLedger = Pick<
   Ledger,
-  "listRuns" | "instructionTimes" | "unansweredInstructions" | "pendingReports" | "sessionEvidence" | "admitRun" | "startSession" | "recordStopInstruction" | "settleReport" | "sessionSource"
+  "listRuns" | "instructionTimes" | "unansweredInstructions" | "pendingReports" | "sessionEvidence" | "admitRun" | "startSession" | "recordStopInstruction" | "settleReport"
 >;
 
 export interface SessionLoopPorts {
@@ -37,6 +37,8 @@ export interface SessionLoopPorts {
   readonly random: Random;
   readonly signer: Signer;
   readonly sink: InstructionSink;
+  // 그 세션의 말을 잊었는가. 세션 입력 송신기와 같은 것을 넘긴다.
+  readonly forgotten: Pick<SessionForgotten, "beat">;
   // 세션 입력 송신기의 것. 송신기가 없으면 보낸 말도 없어 빈 목록이다.
   readonly unsettled: (runId: string, now: number) => readonly number[];
   // 박자 유효 문. 빠지면 늘 유효다(이 부품 단독의 쓰임). 조립은 반드시 넘긴다.
@@ -281,7 +283,7 @@ function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boole
   if (run.state === "unknown_running") return "unknown_running";
   if (run.state === "running") {
     if (!isTime(startedAt)) return "instruction_times";
-    const forgotten = sessionForgotten(ports.ledger, run.runId, () => ports.unsettled(run.runId, now));
+    const forgotten = ports.forgotten.beat(run.runId, () => ports.unsettled(run.runId, now));
     if (forgotten === "unknown") return "session_source";
     if (forgotten) return "input_forgotten";
     return rotationDue(startedAt, now) ? "daily_rotation" : null;

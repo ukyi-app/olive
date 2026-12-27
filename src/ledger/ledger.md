@@ -486,7 +486,7 @@
 | `assignToolRequest(input)` | 쓰기 모드 `start`. 대기 부탁을 새 실행 줄에 잇고 `{ ok: true, outcome, run }`(`outcome`은 `assigned`·`already_assigned`) 또는 거절 | 없음(배정기가 부른다) |
 | `listWaitingToolRequests()` | `Read<WaitingToolRequest[]>`. 대기이고 실행에 이어지지 않은 부탁 전부. 아래 "대기 부탁의 목록" | 없음(배정기가 읽는다) |
 | `inputSource({ requestId, now, scope? })` | `Read<InputSource \| null>`. 소유자 입력(`scope`가 `session`이면 그 세션에 넣은 입력 전체, `result`면 잊음만 세션 전체)의 원문 만료와 끝났는지. 아래 "입력 원문의 수명" | `briefs.store`·`inputPinned`·`readResult`(결과 보관소와 함께) |
-| `sessionSource({ runId, unsettled? })` | `Read<SessionSource \| null>`. 그 실행의 세션에 넣은 입력의 가장 이른 만료와 잊은 것이 있는지. 같은 절 | 없음(세션 박자와 세션 입력 보내기가 읽는다) |
+| `sessionSource({ runId, unsettled? })` | `Read<SessionSource \| null>`. 그 실행의 세션에 넣은 입력의 가장 이른 만료와 잊은 것이 있는지. 실패해도 고장을 표시하지 않고 접수 허가를 버리지 않는다. 이미 고장인 장부는 값을 내지 않는다. 같은 절 | 없음(세션 박자와 세션 입력 보내기가 읽는다) |
 | `endedInputs({ now })` | `Read<string[]>`. 원문을 더 쓸 수 없는 입력의 요청 ID. 같은 절 | 없음 |
 | `peekEndedInputs({ now, scope })` | `Read<string[]>`. `inputSource`가 같은 `scope`로 끝났다고 답하는 입력 전부. 같은 절 | 없음(질문과 작업자 결과의 정리가 읽는다) |
 

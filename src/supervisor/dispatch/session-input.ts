@@ -27,9 +27,9 @@ import { encodeFrame, encodeValueFrame } from "../../transport/framing.ts";
 import type { ConnectionServer } from "../transport/server.ts";
 import { ackDraft, newUuid, sealDraft } from "./envelopes.ts";
 import type { Clock, Random, Signer } from "./ports.ts";
-import { sessionForgotten } from "./session-source.ts";
+import type { SessionForgotten } from "./session-source.ts";
 
-export type SessionInputLedger = Pick<Ledger, "liveSession" | "getRun" | "queueView" | "frontDoorInputSource" | "sessionSource" | "setProcessedSeq">;
+export type SessionInputLedger = Pick<Ledger, "liveSession" | "getRun" | "queueView" | "frontDoorInputSource" | "setProcessedSeq">;
 
 // 세션 입출력 판의 봉하기. 구현은 sealSessionEnvelope(input, 감독 개인 키) 그대로다(v1 Signer와 같은 키).
 export interface SessionSigner {
@@ -38,6 +38,8 @@ export interface SessionSigner {
 
 export interface SessionInputPorts {
   readonly ledger: SessionInputLedger;
+  // 그 세션의 말을 잊었는가. 세션 박자와 같은 것을 넘긴다.
+  readonly forgotten: Pick<SessionForgotten, "beforeInput">;
   readonly gate: Pick<Restorer, "stopGeneration" | "intakeOpen">;
   // 입력 원문 요청기(frontdoor/sources.ts의 createSourceReader가 만드는 것). 장부의 원문 digest로 대조한 바이트만 complete로 준다.
   // 그 모듈을 import하지 않는다: 요청기를 import하고 만드는 곳은 조립(runtime/boot.ts) 한 자리이고 정적 시험(test/supervisor/frontdoor/sources.test.ts)이 지킨다.
@@ -209,7 +211,7 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
   };
   // 그 세션에 더 넣지 않을 까닭. 박자와 달리 답을 기다리는 중인 말도 센다: 잊은 말이 들어간 것으로 드러나면 그 세션은 끝나고, 그사이 넣은 뒷말의 턴이 끊긴다.
   const endingSession = (runId: string): "input_forgotten" | "session_source_unknown" | null => {
-    const forgotten = sessionForgotten(ports.ledger, runId, () => seqsOf(outstanding(runId)));
+    const forgotten = ports.forgotten.beforeInput(runId, () => seqsOf(outstanding(runId)));
     return forgotten === "unknown" ? "session_source_unknown" : forgotten ? "input_forgotten" : null;
   };
   // 영수증 하나를 반영했다. 넣음은 같은 입력의 다른 전달도 끝낸다(실행기는 같은 입력을 한 번만 넣는다). 거절도 기다림을 끝낸다: 그 영수증 전의
@@ -474,6 +476,8 @@ export type SessionIoCheck =
   | { readonly kind: "v1" }
   | { readonly kind: "refused"; readonly reason: "unknown_contract" | "not_session_executor" | "principal_mismatch" }
   | { readonly kind: "rejected"; readonly reason: RejectReason }
+  // 장부가 모르는 실행을 가리킨 넣음 영수증. 연결의 주체가 서명했고 정지 세대도 맞다. 받는 쪽은 이 봉투만 버린다.
+  | { readonly kind: "unknown_run_receipt"; readonly header: SessionVerified["header"] }
   | { readonly kind: "verified"; readonly verified: SessionVerified };
 
 export async function checkSessionIo(raw: unknown, connectionPrincipal: string, ctx: VerifyContext): Promise<SessionIoCheck> {
@@ -482,7 +486,14 @@ export async function checkSessionIo(raw: unknown, connectionPrincipal: string, 
   if (contract !== SESSION_CONTRACT) return { kind: "refused", reason: "unknown_contract" };
   if (parsePrincipal(connectionPrincipal)?.kind !== "session_executor") return { kind: "refused", reason: "not_session_executor" };
   const result = await verifySessionEnvelope(raw, ctx);
-  if (!result.ok) return { kind: "rejected", reason: result.reason };
+  if (!result.ok) {
+    // unknown_run은 서명, 받는 쪽, 시한, 본문의 꼴과 digest, 정지 세대를 모두 지난 봉투에만 나온다(verifySessionEnvelope의 차례). 그래서 아래 칸을 믿고 읽는다.
+    const { header, body } = raw as { header: SessionVerified["header"]; body: { outcome?: unknown } };
+    // 앞 실행이 이미 넣은 말이라는 답이다. 옛 사본으로 복구한 장부는 그 실행을 모른다. 연결을 닫으면 뒤이은 이번 실행의 영수증이 닿지 않아 뒷말이 기다리다
+    // 만료된다.
+    if (result.reason === "unknown_run" && header.sender === connectionPrincipal && header.action === "receipt_input" && body.outcome === "inserted") return { kind: "unknown_run_receipt", header };
+    return { kind: "rejected", reason: result.reason };
+  }
   if (result.header.sender !== connectionPrincipal) return { kind: "refused", reason: "principal_mismatch" };
   return { kind: "verified", verified: result };
 }

@@ -22,7 +22,7 @@
 | `tool_call` | 세션 실행기 → 감독 | `call_id`, `run_id`, `input_job_id`(없으면 null), `tool`, `value_digest`, `value_length` | 식별자 `call_id`, 값 = 모델 인자의 JSON 바이트 |
 | `tool_result` | 감독 → 세션 실행기 | `call_id`, `run_id`, `value_digest`, `value_length` | 식별자 `call_id`, 값 = 모델에게 줄 결과의 JSON 바이트 |
 
-- **실행에 묶인다.** 다섯 모두 본문 `run_id`, 머리 `run_generation`이 받는 쪽이 아는 그 실행의 세대와 같아야 한다(모르면 `unknown_run`, 다르면 `run_generation_mismatch`). 새 실행을 여는 동작은 없다. 정지 세대는 정확 일치이고 올리는 동작은 없다.
+- **실행에 묶인다.** 다섯 모두 본문 `run_id`, 머리 `run_generation`이 받는 쪽이 아는 그 실행의 세대와 같아야 한다(모르면 `unknown_run`, 다르면 `run_generation_mismatch`. 감독이 연결을 닫지 않는 `unknown_run` 하나는 아래 `receipt_input`의 설명에 있다). 새 실행을 여는 동작은 없다. 정지 세대는 정확 일치이고 올리는 동작은 없다.
 - **`input_id`와 `input_job_id`.** `input_id`는 이 전달 하나의 식별자이고 영수증·철회·값 틀이 가리킨다. 같은 전달의 재전송은 같은 본문이다. `input_job_id`는 현관 입력의 `job_id`(장부 inputs의 요청 ID)이고, 실행기는 넣은 입력의 이것을 "처리 중인 입력"으로 `tool_call`에 싣는다. 감독의 답 도구(`reply-tool.ts`의 `ReplyCallContext.inputJobId`)가 이 값을 쓴다.
 - **`expires_at`.** 입력의 절대 만료(밀리초). 발급 시각 이하면 `body_malformed`(감독 쪽 결함). 받을 때 지났어도 봉투는 거절하지 않는다: 실행기가 넣기 직전에 보고 `refused(expired)` 영수증으로 답한다(봉투 거절에는 영수증이 없어 감독이 결과를 모른다).
 - **철회.** 아직 넣지 않은 입력만 막는다. 이미 넣은 입력은 되돌리지 않는다. 철회에는 따로 영수증이 없고 결과는 그 입력의 `receipt_input`(`withdrawn` 또는 `inserted`)이다. 아직 받지 않은 `input_id`에도 보낼 수 있다(뒤에 온 그 입력은 `withdrawn`).
@@ -36,7 +36,9 @@
 
 실행기는 둘을 한 번에 적고, 다른 영수증처럼 `ack`까지 연결마다 이 차례로 다시 보낸다. 같은 입력의 새 전달에도 늘 둘을 낸다.
 
-**첫째에는 끝이 있다.** 그 실행을 모르는 장부의 감독은 첫째를 거절하며 연결을 닫으므로, 끝없이 보내면 둘째와 뒷말이 가지 못한다. 실행기는 그 실행의 사건이 하나도 `ack`되지 않은 채 첫째를 실은 연결이 `EARLIER_RUN_CONNECTIONS_MAX`(`src/session/peer.ts`)개가 되면, 그 실행을 가리킨 첫째를 그만 보내고 둘째만 보낸다.
+**그 실행을 모르는 장부의 감독은 첫째만 버리고 연결을 둔다.** 감독의 장부만 옛 사본으로 복구하면 이렇게 된다. 서명, 연결의 주체와 키, 정지 세대, 본문이 모두 맞는 `inserted` 영수증일 때만이고, 장부에 쓰지 않으며 `ack`도 없다. 둘째가 같은 연결에서 반영되므로 뒷말이 늦지 않는다. 하나라도 어긋나거나 다른 답과 다른 동작이면 연결을 닫는다.
+
+**첫째에는 끝이 있다.** 첫째를 버리지 않고 연결을 닫는 감독이면, 끝없이 보낼 때 둘째와 뒷말이 가지 못한다. 실행기는 그 실행의 사건이 하나도 `ack`되지 않은 채 첫째를 실은 연결이 `EARLIER_RUN_CONNECTIONS_MAX`(`src/session/peer.ts`)개가 되면, 그 실행을 가리킨 첫째를 그만 보내고 둘째만 보낸다.
 
 ### `receipt_input`의 거절 이름
 

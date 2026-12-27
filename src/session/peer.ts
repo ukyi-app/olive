@@ -51,7 +51,7 @@ export interface SessionPeerOptions {
 }
 
 // 앞 실행을 가리킨 영수증(input.ts가 이번 실행의 것 앞에 적는 것)을 싣고도 그 실행의 받음 확인을 하나도 받지 못한 채 쓸 수 있는 연결의 수.
-// 그 실행을 모르는 장부의 감독은 이 영수증을 거절하며 연결을 닫는다. 끝이 없으면 붙을 때마다 끊겨 뒤의 영수증과 말이 가지 못한다.
+// 그 실행을 모르는 장부의 감독은 이 영수증을 확인하지 않는다. 버리지 않고 연결을 닫는 감독이면, 끝이 없을 때 붙을 때마다 끊겨 뒤의 영수증과 말이 가지 못한다.
 export const EARLIER_RUN_CONNECTIONS_MAX = 5;
 
 const NO_OUTLET: Outlet = { epoch: () => null, send: () => {}, drop: () => {}, dropCurrent: () => {} };

@@ -12,6 +12,7 @@ import { type Envelope as FrontEnvelope, FRONTDOOR_CONTRACT, type JobStatus } fr
 import type { Ledger } from "../../../src/ledger/index.ts";
 import { BUSY_REST_FIRST_MS, createSessionInput, type SessionInputSender } from "../../../src/supervisor/dispatch/session-input.ts";
 import { type SessionLoopPolicy, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
+import { createSessionForgotten } from "../../../src/supervisor/dispatch/session-source.ts";
 import { createToolCalls, RECEIPT_WAIT_MS, type ToolCallNote, type ToolCalls } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
 import { ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
@@ -225,6 +226,7 @@ async function supervisor(path: string, clock: { now: number }, backend: ReturnT
   });
   const inputs = createSessionInput({
     ledger,
+    forgotten: createSessionForgotten(ledger),
     gate: intake,
     source: {
       async read(inputJobId) {
@@ -344,6 +346,7 @@ async function runningSession(sup: Supervisor, at: number) {
       signer: { seal: (input) => sealEnvelope(input, supervisorKeys.privateKey) },
       sink: { send: async (envelope) => (sent.push(envelope), "sent") },
       unsettled: () => [],
+      forgotten: createSessionForgotten(sup.ledger),
     },
     LOOP_POLICY,
     at,

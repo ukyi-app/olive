@@ -13,9 +13,9 @@ import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { type LiveFrontDoor, type RunningSupervisor, SUPERVISOR_EXIT } from "../../../src/supervisor/runtime/boot.ts";
 import type { FrontDoorReceiver, FrontDoorSend } from "../../../src/supervisor/transport/frontdoor-socket.ts";
 import { createSessionInput } from "../../../src/supervisor/dispatch/session-input.ts";
-import type { SessionLoopPorts } from "../../../src/supervisor/dispatch/session-loop.ts";
+import type { SessionLoopPorts, SessionTickResult } from "../../../src/supervisor/dispatch/session-loop.ts";
 import { createToolCalls, type ToolCallPorts } from "../../../src/supervisor/dispatch/tool-calls.ts";
-import { executorKey, FILES, registryDoc, SESSION_TARGET, type World, world } from "./boot-world.ts";
+import { capturingMakers, executorKey, FILES, registryDoc, SESSION_TARGET, type World, world } from "./boot-world.ts";
 
 const NAMESPACE = "olive";
 const POLICY = "policy-1";
@@ -626,6 +626,41 @@ describe("실제 현관과 세션 정책", () => {
     stop!();
     expect(unwatched).toBe(1);
     expect(await running.stop()).toBe(0);
+  });
+
+  test("잊은 말이 있는지 읽지 못한 박자에는 보내기를 깨우지 않고 다른 박자에는 깨운다. 박자와 송신기는 잊음을 보는 같은 것을 받는다", async () => {
+    const results: SessionTickResult[] = [
+      { kind: "not_run", reason: "read_unknown", read: "session_source" },
+      { kind: "not_run", reason: "read_unknown", read: "runs" },
+      { kind: "idle", reason: "session_live", runId: "run-1" },
+    ];
+    const woken: boolean[] = [];
+    for (const result of results) {
+      const f = frontWorld();
+      withSession(f);
+      const seen: unknown[] = [];
+      const counts = { beats: 0, ticks: 0 };
+      f.w.deps = {
+        ...f.w.deps,
+        make: {
+          ...f.w.deps.make,
+          ticks: { ...capturingMakers(f.w.captured, f.w.trace).ticks, session: async (ports) => ((counts.beats += 1), (seen[0] = ports.forgotten), result) },
+          sessionInput: (given) => {
+            seen[1] = given.forgotten;
+            return { ...createSessionInput(given), tick: async () => ((counts.ticks += 1), { kind: "skipped", reason: "no_live_session" }) };
+          },
+        },
+      };
+      const running = await started(f);
+      for (let i = 0; i < 60 && counts.beats < 3; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
+      expect(counts.beats).toBeGreaterThanOrEqual(3);
+      expect(counts.ticks === 0 || counts.ticks === counts.beats).toBe(true);
+      woken.push(counts.ticks > 0);
+      expect(seen[0]).toBeDefined();
+      expect(seen[0]).toBe(seen[1]);
+      expect(await running.stop()).toBe(0);
+    }
+    expect(woken).toEqual([false, true, true]);
   });
 
   test("세션 박자가 받은 답 모르는 말의 목록은 같은 조립의 세션 입력 송신기의 것이다", async () => {
