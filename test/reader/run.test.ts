@@ -234,6 +234,10 @@ test("이슈의 결과에는 커밋과 no_diff가 없고 열렸는지 닫혔는�
     expect([calls, result]).toEqual([0, failure("collect", reason, `code: ${code}`) as never]);
     expect(readingOf(result, "issue")).toEqual({ state: "failed", stage: "collect", reason, retry_at: null, issue_problem: code });
   }
+  // 읽던 이슈의 저장소 이름을 다른 저장소가 이어받았고, 거기서는 같은 번호가 PR이다.
+  github.answer = issueAnswers({ repository, issue: { state: "closed" }, last: { pull_request: {} }, lastRepository: { id: HOMELAB_SMOKE + 1 } });
+  const { result } = await role(fine, { input, gather: real });
+  expect(readingOf(result, "issue")).toEqual({ state: "failed", stage: "collect", reason: "wrong_repository", retry_at: null, issue_problem: null });
 });
 
 test("뺀 것은 부분과 까닭으로 더하고, 수를 모르면 +를 붙이고, diff가 하나라도 들었으면 no_diff를 적지 않는다", async () => {

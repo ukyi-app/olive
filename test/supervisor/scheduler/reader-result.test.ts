@@ -185,6 +185,11 @@ describe("이슈를 부탁한 결과", () => {
     // 까닭과 짝이 맞지 않거나, PR의 부탁에 이슈의 까닭이 왔다.
     expect(readingOf(failedResult("collect", "not_found", "issue_transferred"), "issue")).toEqual({ state: "unverified" });
     for (const [result] of cases.slice(0, 4)) expect(pullReading(result)).toEqual({ state: "unverified" });
+    // 파일을 모을 때만 나오는 까닭과 code다.
+    for (const [reason, code] of [["not_a_file", null], ["not_a_file", "blob_mismatch"], ["not_text", null], ["response_invalid", "size_mismatch"]] as const) {
+      expect([reason, code, readingOf(failedResult("collect", reason, code), "issue")]).toEqual([reason, code, { state: "unverified" }]);
+    }
+    expect(readingOf(failedResult("collect", "response_invalid", "other_target"), "issue")).toMatchObject({ state: "failed", reason: "response_invalid", issue_problem: null });
     // 이름 밖의 code는 주지 않는다.
     expect(JSON.stringify(readingOf(failedResult("collect", "network", "ECONNRESET"), "issue"))).not.toContain("ECONNRESET");
   });

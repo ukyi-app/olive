@@ -42,12 +42,15 @@ export interface Omitted {
 export type IssueState = "open" | "closed";
 // 이슈를 읽지 못한 까닭의 code. 이슈로 부탁한 번호가 PR이면 pull_request다.
 export type IssueProblem = "issue_transferred" | "issue_not_found" | "issue_deleted" | "pull_request";
+// 파일을 모을 때만 나오는 까닭과 그 code. 감독은 이슈를 부탁한 결과에 이것이 있으면 버린다.
+export type FileReason = "not_a_file" | "not_text";
+export type FileCode = "size_mismatch" | "blob_mismatch";
 
 export type CollectRejection =
   | GetRejection
   // 닫힌 모양이 아니라 아무것도 보내지 않았거나, 이슈로 부탁한 번호가 PR이다(code는 pull_request).
   | "target_invalid"
-  | "rate_limited" | "response_invalid" | "wrong_repository" | "moved" | "not_a_file" | "not_text";
+  | "rate_limited" | "response_invalid" | "wrong_repository" | "moved" | FileReason;
 
 // requests는 요청을 부른 횟수다. 보내기 전에 끝난 것도 센다.
 export type Collected =
@@ -184,9 +187,9 @@ async function collectFile(target: Target & { kind: "file" }, api: Api): Promise
     if (size > BATCH_MAX_BYTES) throw new Stop("too_large");
     oneOf(file.encoding, ["base64"]);
     const content = Buffer.from(stringOf(file.content), "base64");
-    if (content.length !== size) throw new Stop("response_invalid", "size_mismatch");
+    if (content.length !== size) throw new Stop("response_invalid", "size_mismatch" satisfies FileCode);
     // 저장소 안의 파일을 가리키는 링크는 type이 file이고, 크기와 내용은 대상의 것인데 sha만 링크의 것이다.
-    if (gitBlobSha(content) !== matching(file.sha, GIT_SHA)) throw new Stop("not_a_file", "blob_mismatch");
+    if (gitBlobSha(content) !== matching(file.sha, GIT_SHA)) throw new Stop("not_a_file", "blob_mismatch" satisfies FileCode);
     if (file.path !== path) throw new Stop("response_invalid", "other_target");
     return content;
     // object가 아니면 1MB를 넘는 파일의 크기를 알 수 없다. 폴더도 객체 하나로 온다.
@@ -224,8 +227,8 @@ async function collectPull({ repository, repository_id, number }: Target & { num
   return bag;
 }
 
-// 이슈의 주소에서만 뜻이 정해지는 HTTP 상태. 저장소를 확인한 뒤라 이슈의 일로 읽는다.
-// 함정: 확인한 직후에 저장소의 이름이 바뀌었거나 저장소가 비공개가 되어도 같은 상태가 온다.
+// 이슈의 주소에서만 뜻이 정해지는 HTTP 상태.
+// 함정: 저장소의 이름이 바뀌었거나 저장소가 비공개가 되어도 같은 상태가 온다. 저장소를 다시 확인한 뒤에만 이슈의 일로 읽는다.
 const ISSUE_CODES: ReadonlyMap<string | null, IssueProblem> = new Map([
   ["301", "issue_transferred"],
   ["404", "issue_not_found"],
@@ -236,11 +239,18 @@ async function collectIssue(target: Target & { number: number }, api: Api): Prom
   const { repository, repository_id, number } = target;
   // 이슈의 응답에는 저장소의 이름만 있고 숫자 ID가 없다.
   await checkRepository(target, api);
+  // 이슈의 까닭은 모두 여기서만 낸다. 그사이 이름을 다른 저장소가 이어받았으면 받은 답은 그 저장소의 같은 번호의 것이라, 저장소의 까닭으로 끝낸다.
+  const stopIssue = async (reason: CollectRejection, problem: IssueProblem): Promise<never> => {
+    await checkRepository(target, api);
+    throw new Stop(reason, problem);
+  };
   const issueApi: Api = async (path, read, accept) => {
     try {
       return await api(path, read, accept);
     } catch (error) {
-      throw error instanceof Stop && ISSUE_CODES.has(error.code) ? new Stop(error.reason, ISSUE_CODES.get(error.code)) : error;
+      const problem = error instanceof Stop ? ISSUE_CODES.get(error.code) : undefined;
+      if (!(error instanceof Stop) || problem === undefined) throw error;
+      return stopIssue(error.reason, problem);
     }
   };
   const issuePath = `/repos/${repository}/issues/${number}` as const;
@@ -248,7 +258,7 @@ async function collectIssue(target: Target & { number: number }, api: Api): Prom
     const issue = await issueApi(issuePath, issueOf);
     if (issue.number !== number) throw new Stop("response_invalid", "other_target");
     // GitHub는 PR도 이슈의 주소로 준다. 그대로 담으면 diff와 리뷰가 빠졌다는 표시 없이 PR을 읽은 결과가 된다.
-    if (issue.isPull) throw new Stop("target_invalid", "pull_request" satisfies IssueProblem);
+    if (issue.isPull) return stopIssue("target_invalid", "pull_request");
     return issue;
   };
   const issue = await readIssue();

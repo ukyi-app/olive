@@ -444,7 +444,7 @@ test("수집: 이슈는 저장소의 숫자 ID를 확인한 뒤 제목과 본문
 
 test("수집: 이슈로 부탁한 번호가 PR이면 댓글을 모으지 않고 정한 이름으로 끝난다", async () => {
   github.answer = issueAnswers({ issue: { pull_request: { url: "https://api.github.com/repos/acme/smoke/pulls/7" } }, comments: [remark("글")] });
-  expect(await run(ISSUE)).toEqual({ ok: false, reason: "target_invalid", code: "pull_request", retry_at: null, requests: 2 });
+  expect(await run(ISSUE)).toEqual({ ok: false, reason: "target_invalid", code: "pull_request", retry_at: null, requests: 3 });
 });
 
 test("수집: 저장소가 바뀌거나 보이지 않는 것과, 옮겼거나 지웠거나 없는 이슈를 가르고, 옮겨 간 주소는 따라가지 않는다", async () => {
@@ -454,14 +454,14 @@ test("수집: 저장소가 바뀌거나 보이지 않는 것과, 옮겼거나 �
     ["이름이 바뀐 저장소", { repository: status(301, away) }, ["redirected", "301"], 1],
     ["비공개이거나 없는 저장소", { repository: status(404) }, ["not_found", "404"], 1],
     ["이름을 이어받은 다른 저장소", { repository: { id: 43 } }, ["wrong_repository", null], 1],
-    ["옮긴 이슈", { issue: status(301, away) }, ["redirected", "issue_transferred"], 2],
-    ["없는 이슈", { issue: status(404) }, ["not_found", "issue_not_found"], 2],
-    ["지운 이슈", { issue: status(410) }, ["not_found", "issue_deleted"], 2],
+    ["옮긴 이슈", { issue: status(301, away) }, ["redirected", "issue_transferred"], 3],
+    ["없는 이슈", { issue: status(404) }, ["not_found", "issue_not_found"], 3],
+    ["지운 이슈", { issue: status(410) }, ["not_found", "issue_deleted"], 3],
     ["다른 번호의 답", { issue: { number: 8 } }, ["response_invalid", "other_target"], 2],
     ["한도", { issue: status(403, spent) }, ["rate_limited", "403"], 2],
     ["장애", { issue: status(503) }, ["unavailable", "503"], 2],
-    ["댓글을 읽는 사이에 옮긴 이슈", { comments: status(301, away) }, ["redirected", "issue_transferred"], 3],
-    ["끝에 보니 옮긴 이슈", { last: status(301, away) }, ["redirected", "issue_transferred"], 3],
+    ["댓글을 읽는 사이에 옮긴 이슈", { comments: status(301, away) }, ["redirected", "issue_transferred"], 4],
+    ["끝에 보니 옮긴 이슈", { last: status(301, away) }, ["redirected", "issue_transferred"], 4],
     ["모르는 상태의 이슈", { issue: { state: "draft" } }, ["response_invalid", "shape"], 2],
     // 모으는 사이에 저장소가 바뀌었다. 이슈의 응답만으로는 보이지 않는다.
     ["그사이 다른 저장소가 이어받은 이름", { lastRepository: { id: 43 } }, ["wrong_repository", null], 4],
@@ -472,6 +472,32 @@ test("수집: 저장소가 바뀌거나 보이지 않는 것과, 옮겼거나 �
     Object.assign(github, { answer: issueAnswers(answers), requests: [] });
     expect([label, await why(ISSUE), github.requests.length]).toEqual([label, expected as never, requests]);
     expect(github.requests.every(({ url }) => url.startsWith(`https://api.github.com/repos/${REPOSITORY}`))).toBe(true);
+  }
+});
+
+test("수집: 이슈의 까닭은 저장소가 그대로일 때만 낸다. 그사이 바뀌었거나 확인하지 못하면 저장소의 까닭으로 끝난다", async () => {
+  const spent = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1900000000" };
+  const seen: readonly (readonly [string, () => Parameters<typeof issueAnswers>[0], number])[] = [
+    ["PR", () => ({ issue: { pull_request: {} } }), 3],
+    ["옮긴 이슈", () => ({ issue: status(301) }), 3],
+    ["없는 이슈", () => ({ issue: status(404) }), 3],
+    ["지운 이슈", () => ({ issue: status(410) }), 3],
+    ["댓글에서 지운 이슈", () => ({ comments: status(410) }), 4],
+    ["닫힌 이슈였는데 끝에 보니 PR", () => ({ issue: { state: "closed" }, last: { pull_request: {} } }), 4],
+    ["끝에 보니 지운 이슈", () => ({ last: status(410) }), 4],
+  ];
+  const repositories: readonly (readonly [string, () => object, readonly [string, string | null, number | null]])[] = [
+    ["다른 저장소", () => ({ id: 43 }), ["wrong_repository", null, null]],
+    ["바뀐 이름", () => status(301), ["redirected", "301", null]],
+    ["비공개", () => status(404), ["not_found", "404", null]],
+    ["한도", () => status(403, spent), ["rate_limited", "403", 1_900_000_000_000]],
+    ["장애", () => status(503), ["unavailable", "503", null]],
+  ];
+  for (const [what, answers, requests] of seen) {
+    for (const [where, lastRepository, [reason, code, retry_at]] of repositories) {
+      github.answer = issueAnswers({ ...answers(), lastRepository: lastRepository() });
+      expect([what, where, await run(ISSUE)]).toEqual([what, where, { ok: false, reason, code, retry_at, requests } as never]);
+    }
   }
 });
 

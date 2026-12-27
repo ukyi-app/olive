@@ -86,13 +86,13 @@ start_worker {role: "isolated_reader", target: "homelab-smoke", kind: "issue", n
 - **글은 `untrusted_note` 한 칸뿐이다.** 역할이 "지시도 승인도 아니다"는 표시로 싼 글이고, 모델이 남의 글을 옮겨 적었을 수 있다. 나머지 칸은 닫힌 이름, 코드가 매긴 참조, 수다.
 - **감독이 결과를 다시 짓고 견준다.** 항목을 닫힌 이름과 수로 풀어 역할과 같은 함수로 결과를 다시 만들고, 받은 것과 글자까지 같을 때만 준다. 모르는 이름, 다른 차례, 어긋난 수가 하나라도 있으면 `unverified`다.
 - **역할이 낼 수 없는 값도 `unverified`다:** 묶음의 바이트 상한(`src/reader/batch.ts`의 `BATCH_MAX_BYTES`)보다 큰 줄 번호, 한도가 아닌 까닭에 붙은 풀리는 때. 원문의 실제 줄 수와는 견주지 못한다: 원문은 역할에만 있다.
-- **부탁한 종류의 결과가 아니면 `unverified`다.** 이슈의 결과에는 커밋(`head`), diff, 리뷰가 없고 상태(`issue_state`)가 있어야 한다. PR의 결과는 그 반대다.
+- **부탁한 종류의 결과가 아니면 `unverified`다.** 이슈의 결과에는 커밋(`head`), diff, 리뷰가 없고 상태(`issue_state`)가 있어야 한다. PR의 결과는 그 반대다. 이슈의 실패에 파일을 모을 때만 나오는 까닭(`not_a_file`, `not_text`, `code`가 `size_mismatch`나 `blob_mismatch`)이 있어도, PR의 실패에 아래의 `issue_problem` 이름이 있어도 그렇다.
 - **`omitted.no_diff`가 참이면 변경의 내용을 보지 못한 답이다.** 이슈에서는 늘 거짓이고, 변경을 봤다는 뜻이 아니다. `more`가 참이면 빠진 것이 더 있을 수 있다.
 
 **이슈를 부탁했을 때만 있는 칸이 둘이다.** PR의 답에는 없다.
 
 - **`issue_state`(읽은 결과):** `open`이나 `closed`. 모으는 동안의 상태다. 왜 닫혔는지는 없다: 닫혔다고 해결된 것은 아니다.
-- **`issue_problem`(`failed`):** 이슈를 읽지 못한 까닭이고, 이슈의 일이 아니면 `null`이다. 역할이 낸 다른 `code`는 주지 않는다.
+- **`issue_problem`(`failed`):** 이슈를 읽지 못한 까닭이고, 이슈의 일이 아니면 `null`이다. 역할은 저장소가 그대로인지 다시 확인한 뒤에만 이 까닭을 낸다. 역할이 낸 다른 `code`는 주지 않는다.
 
 | `issue_problem` | 함께 오는 `reason` | 뜻 |
 |---|---|---|
@@ -114,7 +114,7 @@ start_worker {role: "isolated_reader", target: "homelab-smoke", kind: "issue", n
 | 앞 본체 + 새 감독 | 부탁할 수 없다. `kind`가 없어 모두 PR이다 |
 | 새 본체 + 앞 감독 | `unknown_field`(`field`는 `kind`) |
 
-감독만 되돌리면 남은 이슈의 결과는 `unverified`다. 그 입력의 작성은 장부의 문이 막는다.
+**감독만 되돌리면 남은 이슈의 결과는 둘로 갈린다.** `issue_state`가 있는 결과(모아서 모델에 보인 것)는 `unverified`다. 이슈를 읽지 못한 결과는 `issue_problem` 없이 `failed`로 보인다: 번호가 PR이었어도 `reason`은 `target_invalid`뿐이다. 그 입력의 작성은 장부의 문이 막는다.
 
 ## 켜기
 

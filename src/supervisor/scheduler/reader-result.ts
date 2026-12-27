@@ -5,7 +5,7 @@ import type { StopReason } from "../../claude/ask.ts";
 import { limits, type Result } from "../../contract/v1/index.ts";
 import type { GetRejection } from "../../github/get.ts";
 import { AUTHORS, type Batch, BATCH_MAX_BYTES, SOURCE_KINDS, SOURCES_MAX, type Source } from "../../reader/batch.ts";
-import type { CollectRejection, IssueProblem, IssueState, Omitted } from "../../reader/collect.ts";
+import type { CollectRejection, FileCode, FileReason, IssueProblem, IssueState, Omitted } from "../../reader/collect.ts";
 import type { RequestReason, TargetKind } from "../../reader/request.ts";
 import { CLAIM_KINDS, CLAIMS_MAX, type Claim, RESULT_KINDS, type ResultReason, STATUSES, wrappedNote } from "../../reader/result.ts";
 import { failedResult, NO_NOTE, readResult, type Stage, STAGES } from "../../reader/role-result.ts";
@@ -48,6 +48,10 @@ const OMITTED_REASONS: Record<Omitted["reason"], true> = { source_count: true, t
 const ISSUE_STATES: Record<IssueState, true> = { open: true, closed: true };
 // 이슈의 까닭마다 역할이 함께 내는 reason.
 const ISSUE_PROBLEMS: Record<IssueProblem, CollectRejection> = { issue_transferred: "redirected", issue_not_found: "not_found", issue_deleted: "not_found", pull_request: "target_invalid" };
+const FILE_PROBLEMS: Record<FileReason | FileCode, true> = { not_a_file: true, not_text: true, size_mismatch: true, blob_mismatch: true };
+// 부탁한 종류를 모을 때는 나올 수 없는 까닭과 code. 하나라도 있으면 전체를 버린다.
+// 함정: PR에는 파일의 까닭을 넣지 않았다. 이슈를 모르는 앞 판의 감독이 받는 PR의 결과는 이 감독도 똑같이 읽어야 한다.
+const FOREIGN: Record<TargetKind, Readonly<Record<string, unknown>>> = { pull_request: ISSUE_PROBLEMS, issue: FILE_PROBLEMS };
 // 부탁한 종류의 결과에 나올 수 있는 원문과 뺀 부분.
 const SHOWN: Record<TargetKind, { readonly sources: readonly Source["kind"][]; readonly parts: readonly Omitted["part"][] }> = {
   pull_request: { sources: ["pull_request", "pull_request_diff", "comment"], parts: ["description", "reviews", "review_comments", "comments", "files"] },
@@ -127,8 +131,9 @@ function failureOf(items: Items, asked: TargetKind): Read | null {
   const from = oneOf(STAGES, stage ?? undefined);
   const name = from === null ? null : nameIn<string>(FAILED_REASONS[from], reason ?? undefined);
   if (from === null || name === null || (code !== null && !CODE.test(code))) return null;
+  if (from === "collect" && [name, code ?? undefined].some((text) => nameIn(FOREIGN[asked], text) !== null)) return null;
   const problem = from === "collect" ? nameIn(ISSUE_PROBLEMS, code ?? undefined) : null;
-  if (problem !== null && (asked !== "issue" || ISSUE_PROBLEMS[problem] !== name)) return null;
+  if (problem !== null && ISSUE_PROBLEMS[problem] !== name) return null;
   // 모델 한도가 풀리는 때는 code에, 수집 한도가 풀리는 때는 retry_at에 있다.
   const at = from === "reader" ? code : retry;
   const seconds = at === null ? null : numberOf(at);
