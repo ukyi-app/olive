@@ -30,6 +30,7 @@ function portsOf(ledger: Ledger) {
       waiveFinalize: (input) => ledger.waiveFinalize(input),
       peekHolds: (cap) => ledger.peekHolds(cap),
       peekRunState: (runId) => ledger.peekRunState(runId),
+      peekRuns: (limits) => ledger.peekRuns(limits),
     },
     gate: () => "open",
     note: (fields) => notes.push(fields),
