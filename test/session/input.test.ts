@@ -14,12 +14,13 @@ import { GENERATION_TARGET } from "../../src/main/agent-install.ts";
 import { type SessionSettings, sessionSettingsFromEnv } from "../../src/session/config.ts";
 import { createBodyProcessPort } from "../../src/session/body-port.ts";
 import { markerDigest, settleGeneration } from "../../src/session/generation.ts";
-import { BLOCKED_ALERT, BLOCKED_NOTICE, ERROR_ALERT, INSERT_READ_WAIT_MS, INSERT_WAIT_MS, OWED_RETRY_MS, REPORT_WAIT_MS, SILENT_ALERT, TURN_CHECK_MS, WAITING_NOTICES } from "../../src/session/input.ts";
+import { BLOCKED_ALERT, BLOCKED_NOTICE, ERROR_ALERT, INSERT_READ_WAIT_MS, INSERT_WAIT_MS, OWED_RETRY_MS, REPORT_WAIT_MS, SILENT_ALERT, TURN_ACCEPTED, TURN_CHECK_MS, WAITING_NOTICES } from "../../src/session/input.ts";
 import { type SessionDeps, startSessionExecutor } from "../../src/session/runtime.ts";
 import type { BodyPort, InsertOutcome, InsertTicket, ToolHandler } from "../../src/session/start.ts";
 import { SessionStore } from "../../src/session/store.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
 import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, type StopFailure, TURN_REPORT } from "../../src/session/turn-report.ts";
+import { Word } from "../../src/session/word.ts";
 import { INPUT_RECEIPT_WAIT_MS } from "../../src/supervisor/dispatch/session-input.ts";
 import type { PublicationAnswer } from "../../src/supervisor/frontdoor/publication-tool.ts";
 import type { ToolAnswer } from "../../src/supervisor/scheduler/tools.ts";
@@ -2358,6 +2359,9 @@ const started = (ref = REF): Asked => ({ answer: { outcome: "ok", tool: "start_w
 const finished = (ref = REF): Asked => ({ answer: { outcome: "ok", tool: "worker_result", ref, result: { outcome: "completed", summary: "요약", items: [], refs: [] } }, args: { ref } });
 const refusedWith = (tool: string, reason: Extract<ToolAnswer, { outcome: "refused" }>["reason"], ref?: string): Asked => ({ answer: { outcome: "refused", tool, reason, field: null, ...(ref === undefined ? {} : { ref }) } });
 const unknownTo = (tool: string): Asked => ({ answer: { outcome: "unknown", tool } });
+// 결과의 보고보다 끝났다는 확인이 먼저 온 작업은 거둘 것이 없고 결과는 아직이다. 본체의 지시는 그때 한 번 더 묻고 답하라고 한다.
+const alreadyEnded = (ref = REF): Asked => ({ ...refusedWith("cancel_worker", "already_ended"), args: { ref } });
+const notReady = (ref = REF): Asked => ({ ...refusedWith("worker_result", "result_not_ready"), args: { ref } });
 const cancelled: Asked = { answer: { outcome: "ok", tool: "cancel_worker", ref: REF, cancel: "accepted", phase: "running" } };
 const published: Asked = { answer: { outcome: "ok", tool: "request_publication", job_id: randomUUID(), delivery: "pending" } };
 const publicationUnknown: Asked = { answer: { outcome: "unknown", tool: "request_publication" } };
@@ -2378,6 +2382,10 @@ for (const [name, steps, notice] of [
   ["답한 뒤 새로 맡기고", [started(), NOTE, finished(), "답", started(OTHER)], ASK_AGAIN],
   ["둘을 맡기고 하나만 답한 뒤", [started(), started(OTHER), NOTE, finished(), "답"], ASK_AGAIN],
   ["거둔 일을 알리기 전", [started(), NOTE, cancelled], ASK_AGAIN],
+  ["거둘 것이 없다는 거절 뒤 다시 묻지 않고 글을 낸 뒤", [started(), NOTE, notReady(), alreadyEnded(), "조금 더 걸려요."], ASK_AGAIN],
+  ["거둘 것이 없다는 거절 뒤 다시 물어 모름을 받고 글을 낸 뒤", [started(), NOTE, alreadyEnded(), unknownTo("worker_result"), "조금 더 걸려요."], ASK_AGAIN],
+  ["거둘 것이 없다는 거절 뒤 다시 물어도 아직이고 답하기 전", [started(), NOTE, alreadyEnded(), notReady()], ASK_AGAIN],
+  ["맡기지 않은 작업에 거둘 것이 없다는 거절을 받고 글을 낸 뒤", [started(), NOTE, alreadyEnded(OTHER), notReady(OTHER), notReady(), "조금 더 걸려요."], ASK_AGAIN],
   ["게시를 부탁한 뒤", [started(), NOTE, finished(), published], CHECK_GITHUB],
   ["게시를 부탁하고 모름을 받은 뒤", [started(), NOTE, finished(), publicationUnknown], CHECK_GITHUB],
   ["게시까지 답한 뒤 새로 맡기고", [started(), NOTE, finished(), published, "답", started(OTHER)], CHECK_GITHUB],
@@ -2386,6 +2394,7 @@ for (const [name, steps, notice] of [
   ["실패한 결과까지 답한 뒤", [started(), NOTE, refusedWith("worker_result", "result_check_failed"), "답"], null],
   ["답한 결과를 다시 물은 뒤", [started(), NOTE, finished(), "답", finished()], null],
   ["거둔 일까지 알린 뒤", [started(), NOTE, cancelled, "결과를 받지 못했어요."], null],
+  ["거둘 것이 없다는 거절 뒤 다시 물어도 아직이라고 답한 뒤", [started(), NOTE, notReady(), alreadyEnded(), notReady(), "끝내 결과를 받지 못했어요."], null],
   ["게시까지 답한 뒤", [started(), NOTE, finished(), published, "답"], null],
   ["맡기기 전에 시작 글만 낸 뒤", [NOTE], null],
   ["맡기지 못했다고 답한 뒤", [refusedWith("start_worker", "account_not_allowed"), unknownTo("start_worker"), "맡기지 못했어요."], null],
@@ -2521,3 +2530,92 @@ test("답을 낸 뒤 실패한 턴(실제 본체 포트): 막힌 동안 싣지 �
   await until(() => f.textsTo(d).length === 1, 10_000);
   expect(f.textsTo(a)).toEqual([NOTE, `${LIMIT} ${ASK_AGAIN}`]);
 }, 30_000);
+
+// 실패를 본 때와 글을 싣는 때 사이. 상태 읽기가 넣기 줄을 쥔 동안에도 본체의 호출은 감독에 닿고, 세션을 닫는 보고는 다른 턴의 것도 받는다.
+for (const [name, before, between, notice] of [
+  ["게시를 부탁하면 GitHub부터 확인하라고 한다", [started(), NOTE, finished()], [published], CHECK_GITHUB],
+  ["결과를 받기만 하면 남은 일을 알린다", [started(), NOTE], [finished()], ASK_AGAIN],
+  ["일을 거두기만 하면 남은 일을 알린다", [started(), NOTE], [cancelled], ASK_AGAIN],
+  ["새 일을 맡기면 남은 일을 알린다", [NOTE], [started()], ASK_AGAIN],
+  ["결과를 답하면 더 내지 않는다", [started(), NOTE, finished()], ["답"], null],
+  ["게시를 부탁하고 답하면 더 내지 않는다", [started(), NOTE, finished()], [published, "답"], null],
+] as const satisfies readonly (readonly [string, readonly (string | Asked)[], readonly (string | Asked)[], string | null])[]) {
+  test(`답을 낸 뒤 실패한 턴(실제 본체 포트): 실패를 본 뒤 글을 싣기 전에 ${name}`, async () => {
+    const f = await failing();
+    const a = await f.talk();
+    const run = async (steps: readonly (string | Asked)[]) => {
+      for (const step of steps) expect((await (typeof step === "string" ? f.reply(step) : f.ask(step.answer, step.args))).kind).toBe("result");
+    };
+    await run(before);
+    f.hc.holdGet();
+    await f.lapse((ms) => ms === TURN_CHECK_MS);
+    await until(f.hc.getHeld, 10_000);
+    await f.report("rate_limit");
+    await run(between);
+    const told = f.textsTo(a).length;
+    f.hc.releaseGet();
+    const { d } = await f.put();
+    await until(() => f.textsTo(d).length === 1, 10_000);
+    expect(f.textsTo(a).slice(told)).toEqual(notice === null ? [] : [`${LIMIT} ${notice}`]);
+  }, 30_000);
+}
+
+// 막힌 말의 글을 감독과 연결이 없어 싣지 못한 뒤 막힘이 풀렸다.
+async function eased(steps: readonly (string | Asked)[]) {
+  const f = await failing();
+  const a = await f.talk();
+  for (const step of steps) await (typeof step === "string" ? f.reply(step) : f.ask(step.answer, step.args));
+  await f.r.cut();
+  f.state("blocked");
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  await until(() => f.r.logs.some((line) => line.endsWith("답을 받지 못했다(supervisor_unavailable)")), 10_000);
+  await looked(f);
+  f.state("idle");
+  return { ...f, a };
+}
+
+test("답을 낸 뒤 실패한 턴(실제 본체 포트): 막힘이 풀려 턴이 정상으로 끝나면 싣지 못한 글을 거두고 다음 말을 넣으며, 답이 한 번도 없던 말의 글은 거두지 않는다", async () => {
+  for (const [steps, texts] of [
+    [[started(), NOTE], [NOTE]],
+    [[started()], [ERROR]],
+  ] as const) {
+    const f = await eased(steps);
+    await f.report(null);
+    expect(f.alerts(TURN_ACCEPTED)).toBe(1);
+    await f.r.rejoin();
+    expect((await f.put()).receipt).toMatchObject(INSERTED);
+    expect(f.textsTo(f.a)).toEqual([...texts]);
+    expect(f.sent()).toBe(2);
+  }
+}, 60_000);
+
+test("답을 낸 뒤 실패한 턴(실제 본체 포트): 글을 싣지 못한 동안 막힘이 풀리면 본체의 답이 나가고, 그 답이 할 말을 다 했으면 싣지 못한 글은 나가지 않는다", async () => {
+  const f = await eased([started(), NOTE]);
+  await f.r.rejoin();
+  expect((await f.ask(finished().answer)).kind).toBe("result");
+  expect((await f.reply("답")).kind).toBe("result");
+  await f.lapse((ms) => ms === OWED_RETRY_MS);
+  await f.report(null);
+  expect((await f.put()).receipt).toMatchObject(INSERTED);
+  expect(f.textsTo(f.a)).toEqual([NOTE, "답"]);
+}, 30_000);
+
+test("답을 낸 뒤 실패한 턴: 거둘 것이 없다는 거절을 듣기 전에 물은 결과가 아직이라고 와도 그 일은 남아 있다", () => {
+  const bytes = (value: object) => new TextEncoder().encode(JSON.stringify(value));
+  const word = new Word();
+  const call = ({ answer, args = { ref: REF } }: Asked) => {
+    const settle = word.call(answer.tool, bytes(args));
+    return () => settle(true, { kind: "result", value: bytes(answer) });
+  };
+  const say = () => word.call("request_reply", bytes({ text: NOTE }))(true, { kind: "result", value: bytes({ outcome: "ok" }) });
+  call(started())();
+  const asked = call(notReady());
+  call(alreadyEnded())();
+  asked();
+  say();
+  expect(word.unheard()).toBe("work");
+  call(notReady())();
+  say();
+  expect(word.unheard()).toBeNull();
+});

@@ -11,6 +11,10 @@ export type Unheard = "silent" | "work" | "publication";
 
 // worker_result의 거절 가운데 그 작업에서 더 받을 것이 없는 이름. 그 밖의 거절과 모름 뒤에는 결과가 아직 올 수 있다.
 const RESULT_OVER: readonly string[] = ["result_check_failed", "result_expired"];
+// 그 거절 가운데 결과가 아직이라는 이름.
+const NOT_YET: readonly string[] = ["result_not_ready", "result_cleanup_pending"];
+// cancel_worker의 거절 가운데 이미 끝난 작업이라는 이름.
+const NOTHING_TO_CANCEL = "already_ended";
 // start_worker의 거절 가운데 이미 맡긴 작업을 이어서 물으라는 이름.
 const ALREADY_STARTED = "retry_conflict";
 
@@ -30,6 +34,8 @@ export class Word {
   private readonly publications = new Set<number>();
   // 맡긴 작업의 ref와, 더 받을 것이 없는지.
   private readonly works = new Map<string, boolean>();
+  // 맡긴 작업에 거둘 것이 없다는 거절을 들은 차례. 끝났다는 확인이 결과의 보고보다 먼저 오면 그렇다.
+  private readonly uncancelled = new Map<string, number>();
   // 작업의 끝을 마지막으로 안 차례.
   private learned = 0;
 
@@ -53,18 +59,23 @@ export class Word {
       if (!sent || notPosted(reply)) {
         this.replies.delete(at);
         this.publications.delete(at);
-      } else if (reply.kind === "result") this.answered(name, ref, record(reply.value));
+      } else if (reply.kind === "result") this.answered(at, name, ref, record(reply.value));
     };
   }
 
-  private answered(name: string, asked: unknown, { outcome, reason, ref }: Readonly<Record<string, unknown>>): void {
+  private answered(at: number, name: string, asked: unknown, { outcome, reason, ref }: Readonly<Record<string, unknown>>): void {
     const ok = outcome === "ok";
     if (name === "start_worker") {
       if ((ok || reason === ALREADY_STARTED) && typeof ref === "string" && !this.works.has(ref)) this.works.set(ref, false);
     } else if (typeof asked !== "string") return;
     else if (name === "worker_result") {
-      if (ok || RESULT_OVER.includes(reason as string)) this.over(asked);
-    } else if (name === "cancel_worker" && ok && this.works.has(asked)) this.over(asked);
+      // 본체의 지시(src/body/config.ts의 already_ended)는 거둘 것이 없다는 거절 뒤 한 번 더 묻고, 그래도 아직이면 그것으로 답하라고 한다.
+      const last = NOT_YET.includes(reason as string) && at > (this.uncancelled.get(asked) ?? Infinity);
+      if (ok || RESULT_OVER.includes(reason as string) || last) this.over(asked);
+    } else if (name === "cancel_worker" && this.works.has(asked)) {
+      if (ok) this.over(asked);
+      else if (reason === NOTHING_TO_CANCEL) this.uncancelled.set(asked, ++this.clock);
+    }
   }
 
   // 이미 끝난 것을 안 작업이면 그대로다: 답한 결과를 다시 물었다고 남은 일이 되지 않는다.
