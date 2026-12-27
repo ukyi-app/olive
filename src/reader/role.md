@@ -110,7 +110,7 @@
 - **나가는 길은 둘이다.** 모델은 중계로만, 글은 `HTTPS_PROXY` 를 거쳐 `api.github.com:443` 으로만 간다. 이 프로그램은 다른 길을 막지 않으므로 네트워크 정책이 막는다. DNS는 쓰지 않아도 된다(프록시를 주소로 적을 때).
 - **`HTTPS_PROXY` 가 없거나 틀렸거나 `NO_PROXY`(`no_proxy`)가 있으면 130이다.** Bun은 `NO_PROXY` 를 먼저 따라 프록시를 건너뛴다. 프록시는 Claude Code에 넘기지 않는다.
 - **실행 폴더는 미리 만들지 않는다.** 있으면 `state_dir_failed` 다. 지우는 것은 `/tmp` 를 비우는 대리의 일이다.
-- **Claude Code는 glibc용 배포본을 붙이고 판은 `src/claude/ask.ts` 의 `CLAUDE_VERSION` 과 같아야 한다.** 다르면 `mismatch_version` 이다.
+- **Claude Code는 glibc용 배포본을 붙이고 판은 `src/claude/version.ts` 의 `CLAUDE_VERSION` 과 같아야 한다.** 다르면 `mismatch_version` 이다.
 - **실행의 기한은 7분(420초)보다 길게 준다.** 수집, 모델의 전체 시간, 끝내는 시간, 띄우는 시간의 합보다 커야 까닭이 결과로 남는다.
 
 ## 판이나 인자를 바꾸면 다시 잰다

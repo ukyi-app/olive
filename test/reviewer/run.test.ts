@@ -1,30 +1,30 @@
 // 자체 리뷰 역할의 차례(src/reviewer/run.ts)와 진입점(src/main/reviewer.ts): 앞 단계가 실패하면 리뷰어를 부르지 않고, 영수증 없이는 통과로 보이지 않고, 자격과 지적의 원문은 나오지 않는다.
-// 끝에서 끝까지의 사례는 받기, Codex, 메모리 파일 시스템, 남은 프로세스의 수가 가짜이고 나머지는 실제 코드다. 실제 Codex와 실제 진입점은 role-measure.ts로 잰다.
+// 끝에서 끝까지의 사례는 받기, Claude Code, 메모리 파일 시스템, 남은 프로세스의 수가 가짜이고 나머지는 실제 코드다. 실제 Claude Code와 실제 진입점은 role-measure.ts로 잰다.
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readBundle } from "../../src/author/bundle.ts";
+import { AUTHOR_MODEL } from "../../src/author/model.ts";
 import { HOMELAB_SMOKE } from "../../src/author/request.ts";
 import { receiptIn } from "../../src/author/result.ts";
 import type { Result } from "../../src/contract/v1/index.ts";
 import { parseResult } from "../../src/contract/v1/result.ts";
 import { parseProfile } from "../../src/executor/runtime.ts";
 import { WORKSPACE_ROOT } from "../../src/executor/workspace.ts";
-import { attemptOf, type ReviewEnd, runReview } from "../../src/reviewer/codex.ts";
-import { CODEX_VERSION, REVIEW_MODEL } from "../../src/reviewer/codex-config.ts";
+import type { ReviewStop } from "../../src/reviewer/claude.ts";
 import type { MaterialInput } from "../../src/reviewer/material.ts";
+import { REVIEWER } from "../../src/reviewer/model.ts";
 import { readReceipt } from "../../src/reviewer/review.ts";
 import { removeState, REVIEW_BUNDLE_FILE, type RoleOptions, runRole, type Steps, STEPS } from "../../src/reviewer/run.ts";
 import { scanText } from "../../src/secret-scan/scan.ts";
 import { file as tarFile, folder as tarFolder, gz, START } from "../author/tar.ts";
 import { readText, root as repo } from "../files.ts";
 import { EMAIL, GITHUB_TOKEN } from "../secret-scan/plants.ts";
-import { FAKE_SIGNATURE, fakeToken } from "./codex-support.ts";
+import { answering, fakeClaude, TOKEN } from "./claude-support.ts";
 import { answerOf, BASE, finding, inputFor, requestOf } from "./role-support.ts";
-import { encode, file } from "./support.ts";
+import { encode, file, sha256 } from "./support.ts";
 
-const TOKEN = fakeToken();
 const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 let made = 0;
@@ -40,17 +40,16 @@ function optionsOf(over: Partial<RoleOptions> = {}, input: MaterialInput = INPUT
   const bundleFile = join(home, "bundle");
   writeFileSync(bundleFile, input.bundle);
   return {
-    input: encode(requestOf(input)), bundleFile, codexBin: "/absent/codex", stateDir: join(home, "state"), auth: { method: "subscription", token: TOKEN },
+    input: encode(requestOf(input)), bundleFile, claudeBin: "/absent/claude", stateDir: join(home, "state"), auth: { method: "subscription", token: TOKEN },
     relayUrl: "http://203.0.113.7:8080", proxy: "http://127.0.0.1:1", signal: new AbortController().signal, ...over,
   };
 }
 
-const REVIEWER = { tool: "codex", version: CODEX_VERSION, model: REVIEW_MODEL } as const;
-const ends = (end: ReviewEnd): Steps["review"] => async () => ({ end, attempt: attemptOf(end), reviewer: REVIEWER });
-const answers = (value: unknown): Steps["review"] => ends({ kind: "finished", answer: encode(value) });
+const stops = (reason: ReviewStop): Steps["review"] => async () => ({ kind: "stopped", reason });
+const answers = (value: unknown): Steps["review"] => async () => ({ kind: "answered", answer: encode(value) });
 const verdict = (name: string, findings: readonly object[] = [], digest = INPUT.bundle_digest) => answers(answerOf(digest, name, findings));
 
-type Call = Exclude<keyof Steps, "isMemory" | "leftover" | "remove">;
+type Call = Exclude<keyof Steps, "authorModel" | "isMemory" | "leftover" | "remove">;
 function fakes(change: Partial<Steps> = {}, files = INPUT.files) {
   const calls: (keyof Steps)[] = [];
   const base: Steps = {
@@ -62,8 +61,9 @@ function fakes(change: Partial<Steps> = {}, files = INPUT.files) {
     leftover: async () => 0,
     ...change,
   };
-  const steps = Object.fromEntries(Object.entries(base).map(([name, step]) => [name, (...args: never[]) => (calls.push(name as keyof Steps), (step as (...all: never[]) => unknown)(...args))])) as unknown as Steps;
-  return { steps, calls, work: () => calls.filter((name): name is Call => !["isMemory", "leftover", "remove"].includes(name)) };
+  const { authorModel, ...acts } = base;
+  const counted = Object.fromEntries(Object.entries(acts).map(([name, step]) => [name, (...args: never[]) => (calls.push(name as keyof Steps), (step as (...all: never[]) => unknown)(...args))]));
+  return { steps: { authorModel, ...counted } as unknown as Steps, calls, work: () => calls.filter((name): name is Call => !["isMemory", "leftover", "remove"].includes(name)) };
 }
 const itemsOf = (result: Result, label: string) => result.items.filter(({ text }) => text.startsWith(`${label}: `)).map(({ text }) => text.slice(label.length + 2));
 const titlesOf = (result: Result) => result.items.flatMap(({ text }) => /^finding \d+\/\d+: (.*)$/.exec(text)?.[1] ?? []);
@@ -76,7 +76,7 @@ async function go(change: Partial<Steps> = {}, over: Partial<RoleOptions> = {}, 
   // 어떤 끝이든 계약의 꼴이고, 참조가 없고, 자격과 지적의 설명이 없다.
   expect(parseResult(JSON.parse(JSON.stringify(result)), "result")).toEqual(result);
   expect([result.role, result.refs]).toEqual(["pr_review", []]);
-  for (const text of [TOKEN, FAKE_SIGNATURE, "DETAIL-TEXT", "FIX-TEXT"]) expect(JSON.stringify(result)).not.toContain(text);
+  for (const text of [TOKEN, "DETAIL-TEXT", "FIX-TEXT"]) expect(JSON.stringify(result)).not.toContain(text);
   // 판정, 영수증, 지적의 수는 함께 있거나 함께 없다.
   expect(new Set([itemsOf(result, "verdict").length === 1, receiptIn(result) !== null, itemsOf(result, "findings").length === 1]).size).toBe(1);
   return { result, options, calls, work: work(), left: existsSync(options.stateDir), end: [result.outcome, itemsOf(result, "stage")[0], itemsOf(result, "reason")[0]] };
@@ -87,32 +87,31 @@ const upTo = (last: Call) => ALL.slice(0, ALL.indexOf(last) + 1);
 test("통과: 차례대로 부르고, 묶음에 묶인 영수증과 리뷰한 도구와 모델을 낸다", async () => {
   const { result, work, end, left, calls } = await go();
   expect<unknown[]>([work, end, left, calls.slice(-2)]).toEqual([ALL, ["completed", "output", undefined], false, ["leftover", "remove"]]);
-  expect([itemsOf(result, "verdict"), itemsOf(result, "reviewer"), itemsOf(result, "findings")]).toEqual([["pass"], [`codex ${CODEX_VERSION} ${REVIEW_MODEL}`], ["0 (P0 0, P1 0, P2 0, P3 0)"]]);
+  expect([itemsOf(result, "verdict"), itemsOf(result, "reviewer"), itemsOf(result, "findings")]).toEqual([["pass"], [`${REVIEWER.tool} ${REVIEWER.version} ${REVIEWER.model}`], ["0 (P0 0, P1 0, P2 0, P3 0)"]]);
   const bundle = readBundle(INPUT.bundle, [], HOMELAB_SMOKE);
   if (!bundle.ok) throw new Error(bundle.reason);
-  expect(readReceipt(receiptIn(result)!, INPUT.bundle, bundle.head)).toMatchObject({ ok: true, receipt: { verdict: "pass", bundle_digest: INPUT.bundle_digest, tool: "codex", tool_version: CODEX_VERSION, model: REVIEW_MODEL } });
+  expect(readReceipt(receiptIn(result)!, INPUT.bundle, bundle.head)).toMatchObject({ ok: true, receipt: { verdict: "pass", bundle_digest: INPUT.bundle_digest, tool: REVIEWER.tool, tool_version: REVIEWER.version, model: REVIEWER.model } });
   expect(looksPassed(result)).toBe(true);
 });
 
-test("넘기는 것: 받기에는 부탁의 저장소와 커밋을, 리뷰어에게는 자료와 새로 만든 빈 폴더와 자격을 준다", async () => {
+test("넘기는 것: 받기에는 부탁의 저장소와 커밋을, 리뷰어에게는 자료와 새로 만든 실행 폴더 아래의 아직 없는 폴더와 자격을 준다", async () => {
   const seen: unknown[] = [];
   let material = "";
   const { options } = await go({
     download: async (request) => (seen.push(request), { ok: true, bytes: Buffer.from("gz") }),
     review: async (review) => {
       material = Buffer.from(review.material).toString("utf8");
-      seen.push([review.codexBin, review.stateDir, review.auth, review.relayUrl, readdirSync(review.stateDir)]);
+      seen.push([review.claudeBin, review.stateDir, review.auth, review.relayUrl, readdirSync(dirname(review.stateDir))]);
       return verdict("pass")(review);
     },
   });
-  expect(seen).toEqual([{ repository: "ukyi-app/homelab-smoke", commit: INPUT.base_commit, proxy: options.proxy }, [options.codexBin, options.stateDir, options.auth, options.relayUrl, []]]);
+  expect(seen).toEqual([{ repository: "ukyi-app/homelab-smoke", commit: INPUT.base_commit, proxy: options.proxy }, [options.claudeBin, join(options.stateDir, "claude"), options.auth, options.relayUrl, []]]);
   expect(material).toContain(`bundle_digest: ${INPUT.bundle_digest}\n`);
   // 검증 명령의 표가 이 저장소에서 돌리는 명령이다.
   expect(material).toContain("\n[이미 통과한 검증] 이 변경을 적용한 소스에서 `bun test` 명령이 통과했다.");
   expect(material).not.toContain(INPUT.request);
 });
 
-const failed = (reason: string) => ends({ kind: "failed", reason } as ReviewEnd);
 test.each<[string, Partial<Steps>, Call | null, string, string]>([
   ["디스크 위의 실행 폴더", { isMemory: () => false }, null, "state", "state_not_memory"],
   ["받기", { download: async () => ({ ok: false, reason: "not_found", code: "404" }) }, "download", "source", "not_found"],
@@ -120,17 +119,18 @@ test.each<[string, Partial<Steps>, Call | null, string, string]>([
   ["바뀐 기준 파일", { unpack: async () => ({ ok: true, files: [BASE[0]!, file("src/x.ts", "하나\n바뀐 둘\n셋\n")] }) }, "unpack", "source", "tree_mismatch"],
   ["빠진 기준 파일", { unpack: async () => ({ ok: true, files: BASE.slice(1) }) }, "unpack", "source", "tree_mismatch"],
   ["트리에 둘 수 없는 이름", { unpack: async () => ({ ok: true, files: [file("../x", "x\n")] }) }, "unpack", "source", "tree_mismatch"],
-  ["사용 한도", { review: ends({ kind: "limited", cause: "usage_limit" }) }, "review", "reviewer", "usage_limit"],
-  ["잦은 요청", { review: ends({ kind: "limited", cause: "rate_limit" }) }, "review", "reviewer", "rate_limit"],
-  ["요금제", { review: ends({ kind: "limited", cause: "not_in_plan" }) }, "review", "reviewer", "not_in_plan"],
-  ["로그인", { review: ends({ kind: "login_failed" }) }, "review", "reviewer", "login_failed"],
-  ["끝난 자격", { review: ends({ kind: "not_started", reason: "credential_expired" }) }, "review", "reviewer", "credential_expired"],
-  ["기계의 설정", { review: ends({ kind: "not_started", reason: "image_unfit" }) }, "review", "reviewer", "image_unfit"],
-  ["시간", { review: ends({ kind: "timed_out" }) }, "review", "reviewer", "timed_out"],
-  ["취소", { review: ends({ kind: "cancelled" }) }, "review", "reviewer", "cancelled"],
-  ["도구를 부름", { review: failed("tool_attempted") }, "review", "reviewer", "tool_attempted"],
-  ["답 없음", { review: failed("no_answer") }, "review", "reviewer", "no_answer"],
-  ["JSON이 아닌 답", { review: ends({ kind: "finished", answer: encode("문제가 없다") }) }, "review", "review", "not_json"],
+  ["사용 한도", { review: stops("rate_limit") }, "review", "reviewer", "rate_limit"],
+  ["결제", { review: stops("billing") }, "review", "reviewer", "billing"],
+  ["추가 과금", { review: stops("usage_credits") }, "review", "reviewer", "usage_credits"],
+  ["로그인", { review: stops("login_failed") }, "review", "reviewer", "login_failed"],
+  ["켜진 도구", { review: stops("mismatch_tools") }, "review", "reviewer", "mismatch_tools"],
+  ["시간", { review: stops("timed_out") }, "review", "reviewer", "timed_out"],
+  ["취소", { review: stops("cancelled") }, "review", "reviewer", "cancelled"],
+  ["도구를 부름", { review: stops("tool_use") }, "review", "reviewer", "tool_use"],
+  ["출력 상한", { review: stops("output_tokens") }, "review", "reviewer", "output_tokens"],
+  ["끊긴 답", { review: stops("asked_again") }, "review", "reviewer", "asked_again"],
+  ["답에 든 자격", { review: stops("credential_in_answer") }, "review", "reviewer", "credential_in_answer"],
+  ["JSON이 아닌 답", { review: answers("문제가 없다") }, "review", "review", "not_json"],
   ["다른 묶음의 답", { review: verdict("pass", [], "0".repeat(64)) }, "review", "review", "other_bundle"],
   ["심각한 지적이 든 통과", { review: verdict("pass", [finding()]) }, "review", "review", "pass_with_serious"],
   ["지적 없는 수정 요청", { review: verdict("changes_requested") }, "review", "review", "changes_without_finding"],
@@ -209,7 +209,7 @@ test("판정하지 못함: 영수증이 있어도 실패다", async () => {
 test("지적의 제목: 비밀로 보이면 그것만 가리고, 이어야 비밀이 되면 모두 가린다", async () => {
   const titled = async (...titles: string[]) => titlesOf((await go({ review: verdict("changes_requested", titles.map((title) => finding({ title }))) })).result).map((text) => text.split(" | ")[1]);
   expect(await titled(`토큰 ${GITHUB_TOKEN}`, "다른 지적")).toEqual(["withheld", "다른 지적"]);
-  expect(await titled(`자격 ${FAKE_SIGNATURE} ${TOKEN}`.slice(0, 120), "다른 지적")).toEqual(["withheld", "다른 지적"]);
+  expect(await titled(`자격 ${TOKEN}`, "다른 지적")).toEqual(["withheld", "다른 지적"]);
   const halves = ["설정 password", "=Winter-harbor-42"];
   expect(halves.map((half) => scanText(half).verdict)).toEqual(["clean", "clean"]);
   expect(await titled(...halves)).toEqual(["withheld", "withheld"]);
@@ -248,7 +248,7 @@ test.each(DIRTY)("정리(%s): 통과도 판정도 영수증 없는 실패로 바
     const { end, left, result } = await go({ ...broken, review: verdict(name) });
     expect([name, end, left, receiptIn(result)]).toEqual([name, ["failed", stage, reason], true, null]);
   }
-  const { end, result } = await go({ ...broken, review: ends({ kind: "timed_out" }) });
+  const { end, result } = await go({ ...broken, review: stops("timed_out") });
   expect([end, itemsOf(result, "cleanup")]).toEqual([["failed", "reviewer", "timed_out"], [reason]]);
 }, 20_000);
 
@@ -257,9 +257,10 @@ test("정리: 잠깐 남은 프로세스는 기다렸다가 지우고, 권한을
   const { end, left } = await go({
     leftover: async () => (++looks <= 3 ? 1 : 0),
     review: async (review) => {
-      mkdirSync(join(review.stateDir, "locked"));
-      writeFileSync(join(review.stateDir, "locked/file"), "x");
-      chmodSync(join(review.stateDir, "locked"), 0o500);
+      const locked = join(dirname(review.stateDir), "locked");
+      mkdirSync(locked);
+      writeFileSync(join(locked, "file"), "x");
+      chmodSync(locked, 0o500);
       return verdict("pass")(review);
     },
   });
@@ -321,15 +322,21 @@ test("부탁: 모르는 종류, 표에 없는 저장소, 틀린 꼴, 쓸 수 없
     ["상한을 넘는 입력", { input: encode({ ...request, request: "a".repeat(16_384) }) }, "request_invalid"],
     ["JSON이 아님", { input: encode("봐 줘") }, "request_invalid"],
     ["API 키 방식", { auth: { method: "api_key", token: TOKEN } }, "auth_not_subscription"],
-    ["구독이라고 적은 API 키", { auth: { method: "subscription", token: "sk-FAKE-FAKE-FAKE" } }, "auth_not_subscription"],
+    ["구독이라고 적은 API 키", { auth: { method: "subscription", token: "sk-ant-api03-FAKE-0123456789" } }, "auth_not_subscription"],
     ["토큰이 아닌 글", { auth: { method: "subscription", token: "opaque" } }, "credential_unusable"],
-    ["곧 끝나는 토큰", { auth: { method: "subscription", token: fakeToken({ exp: Math.floor(Date.now() / 1000) + 60 }) } }, "credential_expired"],
-    ["받지 않는 요금제", { auth: { method: "subscription", token: fakeToken({ "https://api.openai.com/auth": { chatgpt_account_id: "acct", chatgpt_plan_type: "free" } }) } }, "plan_unsupported:free"],
   ];
   for (const [name, over, reason] of cases) {
     const { end, calls, left } = await go({}, over);
     expect([name, end, calls, left]).toEqual([name, ["failed", "request", reason], [], false]);
   }
+});
+
+test("같은 모델: 리뷰하는 모델이 작성한 모델이면, 날짜가 붙은 이름이어도, 원본을 받거나 폴더를 만들기 전에 끝난다", async () => {
+  for (const author of [REVIEWER.model, `${REVIEWER.model}-20261001`]) {
+    const { end, calls, left } = await go({ authorModel: () => author });
+    expect([author, end, calls, left]).toEqual([author, ["failed", "request", "same_model"], [], false]);
+  }
+  expect(STEPS.authorModel()).toBe(AUTHOR_MODEL);
 });
 
 test("뜻밖의 오류: 결과로 꾸미지 않고 그대로 던지고, 정리는 한 번 한다", async () => {
@@ -344,44 +351,30 @@ test("뜻밖의 오류: 결과로 꾸미지 않고 그대로 던지고, 정리�
 
 // ---- 끝에서 끝까지 ----
 
-// 자료에서 지문을 읽어 답하는 가짜 Codex. 받은 것과 자기 번호를 적는다.
-function fakeCodex(name: string, findings: readonly object[], hangs = false) {
-  const dir = fresh();
-  const bin = join(dir, "codex");
-  writeFileSync(bin, `#!${process.execPath}
-const { readFileSync, writeFileSync } = require("node:fs");
-if (process.argv[2] === "--version") { console.log("codex-cli ${CODEX_VERSION}"); process.exit(0); }
-const stdin = await Bun.stdin.text();
-writeFileSync(${JSON.stringify(join(dir, "ran.json"))}, JSON.stringify({ pid: process.pid, stdin, argv: process.argv, env: { ...process.env }, auth: readFileSync(process.env.CODEX_HOME + "/auth.json", "utf8") }));
-if (${hangs}) await Bun.sleep(60_000);
-const answer = ${JSON.stringify(answerOf("", name, findings))};
-answer.bundle_digest = /^bundle_digest: (.*)$/m.exec(stdin)[1];
-for (const event of [{ type: "thread.started", thread_id: "t" }, { type: "turn.started" }, { type: "item.completed", item: { id: "i", type: "agent_message", text: JSON.stringify(answer) } }, { type: "turn.completed", usage: {} }]) console.log(JSON.stringify(event));
-`);
-  chmodSync(bin, 0o755);
-  return { bin, ran: () => (existsSync(join(dir, "ran.json")) ? JSON.parse(readFileSync(join(dir, "ran.json"), "utf8")) : null) };
-}
 const archive = gz([...START, tarFile("README.md", "hello\n"), tarFolder("src"), tarFile("src/x.ts", "하나\n둘\n셋\n")]);
-const real: Steps = { ...STEPS, isMemory: () => true, leftover: async () => 0, download: async () => ({ ok: true, bytes: archive }), review: (review) => runReview({ ...review, root }) };
+const real: Steps = { ...STEPS, isMemory: () => true, leftover: async () => 0, download: async () => ({ ok: true, bytes: archive }) };
 
-test("끝에서 끝까지: 실제 압축본과 리뷰 실행을 지나 영수증까지 가고, 자격은 자격 파일에만 있고, 폴더와 프로세스가 남지 않는다", async () => {
-  const fake = fakeCodex("changes_requested", [finding()]);
-  const options = optionsOf({ codexBin: fake.bin });
+test("끝에서 끝까지: 실제 압축본과 리뷰 실행을 지나 영수증까지 가고, 자격은 환경 이름 하나에만 있고, 폴더와 프로세스가 남지 않는다", async () => {
+  const fake = fakeClaude(fresh(), answering("changes_requested", [finding()]));
+  const options = optionsOf({ claudeBin: fake.bin });
   const result = await runRole(options, real);
   expect([result.outcome, itemsOf(result, "verdict"), titlesOf(result)]).toEqual(["completed", ["changes_requested"], ["P1 file 2 new 2-2 | 둘째 줄이 틀렸다"]]);
-  const ran = fake.ran();
-  expect([ran.stdin.includes("|둘 고침"), ran.auth.includes(TOKEN)]).toEqual([true, true]);
-  for (const text of [JSON.stringify(result), ran.stdin, ran.argv.join(" "), JSON.stringify(ran.env)]) expect(text).not.toContain(FAKE_SIGNATURE);
-  expect([existsSync(options.stateDir), existsSync(`/proc/${ran.pid}`)]).toEqual([false, false]);
+  const [ran, ...again] = fake.runs();
+  const { CLAUDE_CODE_OAUTH_TOKEN: given, ...env } = ran!.env;
+  expect([again, ran!.stdin.includes("|둘 고침"), given]).toEqual([[], true, TOKEN]);
+  // 영수증의 지문은 모델이 받은 바이트의 것이다.
+  expect(JSON.parse(Buffer.from(receiptIn(result)!).toString("utf8"))).toMatchObject({ material_digest: sha256(ran!.stdin) });
+  for (const text of [JSON.stringify(result), ran!.stdin, ran!.argv.join(" "), JSON.stringify(env)]) expect(text).not.toContain(TOKEN);
+  expect([existsSync(options.stateDir), existsSync(`/proc/${ran!.pid}`)]).toEqual([false, false]);
 });
 
 test("끝에서 끝까지: 리뷰어가 도는 동안의 취소는 리뷰어를 끝내고, 폴더를 지우고, 판정을 내지 않는다", async () => {
-  const fake = fakeCodex("pass", [], true);
+  const fake = fakeClaude(fresh(), [{ hang: "polite" }]);
   const abort = new AbortController();
-  const options = optionsOf({ codexBin: fake.bin, signal: abort.signal });
+  const options = optionsOf({ claudeBin: fake.bin, signal: abort.signal });
   const running = runRole(options, real);
-  for (let wait = 0; fake.ran() === null && wait < 1_000; wait++) await Bun.sleep(10);
-  const { pid } = fake.ran();
+  for (let wait = 0; fake.runs().length === 0 && wait < 1_000; wait++) await Bun.sleep(10);
+  const { pid } = fake.runs()[0]!;
   abort.abort();
   const result = await running;
   expect([result.outcome, itemsOf(result, "reason"), receiptIn(result), existsSync(options.stateDir), existsSync(`/proc/${pid}`)]).toEqual(["failed", ["cancelled"], null, false, false]);
@@ -390,12 +383,12 @@ test("끝에서 끝까지: 리뷰어가 도는 동안의 취소는 리뷰어를 
 // ---- 진입점 ----
 
 const ENV = { OLIVE_REVIEWER_AUTH: "subscription", OLIVE_REVIEWER_TOKEN: TOKEN, OLIVE_MODEL_RELAY_URL: "http://203.0.113.7:8080", HTTPS_PROXY: "http://203.0.113.9:3128" };
-const ARGS = ["/absent/codex", "/absent/state"];
+const ARGS = ["/absent/claude", "/absent/state"];
 async function enter(env: Record<string, string | undefined> = {}, args: readonly string[] = ARGS, input: Uint8Array = encode({ ...requestOf(INPUT), repository: "ukyi-app/olive" })) {
   const given = Object.fromEntries(Object.entries({ ...ENV, ...env }).filter((entry): entry is [string, string] => entry[1] !== undefined));
   const child = Bun.spawn([process.execPath, join(repo, "src/main/reviewer.ts"), ...args], { env: given, stdin: input, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-  expect(stdout + stderr).not.toContain(FAKE_SIGNATURE);
+  expect(stdout + stderr).not.toContain(TOKEN);
   return { stdout, stderr, code };
 }
 
@@ -409,10 +402,10 @@ test("진입점: 인자나 환경이 틀리면 130으로 끝나고, 까닭에 �
   const cases: [Record<string, string | undefined>, readonly string[] | undefined, string][] = [
     [{}, ARGS.slice(1), "인자가 틀렸다"],
     [{}, [...ARGS, "/x"], "인자가 틀렸다"],
-    [{}, ["codex", ARGS[1]!], "인자가 틀렸다"],
+    [{}, ["claude", ARGS[1]!], "인자가 틀렸다"],
     [{ OLIVE_REVIEWER_AUTH: undefined }, undefined, "환경 OLIVE_REVIEWER_AUTH이(가) 없거나 틀렸다"],
     [{ OLIVE_REVIEWER_AUTH: "api_key" }, undefined, "환경 OLIVE_REVIEWER_AUTH이(가) 없거나 틀렸다"],
-    [{ OLIVE_MODEL_RELAY_URL: "https://chatgpt.com" }, undefined, "환경 OLIVE_MODEL_RELAY_URL이(가) 없거나 틀렸다"],
+    [{ OLIVE_MODEL_RELAY_URL: "https://api.anthropic.com" }, undefined, "환경 OLIVE_MODEL_RELAY_URL이(가) 없거나 틀렸다"],
     [{ OLIVE_REVIEWER_TOKEN: "" }, undefined, "환경 OLIVE_REVIEWER_TOKEN이(가) 없다"],
     [{ HTTPS_PROXY: undefined }, undefined, "환경 HTTPS_PROXY이(가) 없거나 틀렸다"],
     [{ NO_PROXY: "" }, undefined, "환경 NO_PROXY가 있다"],
@@ -445,7 +438,7 @@ test("진입점: 일하는 동안 끝내라는 신호가 오면 하던 정리를
   const other = Bun.spawn(["sleep", "60"]);
   try {
     const state = join(memory, "state");
-    const child = Bun.spawn([process.execPath, join(repo, "src/main/reviewer.ts"), "/absent/codex", state], { env: ENV, stdin: encode(requestOf({ ...INPUT, bundle_digest: "0".repeat(64) })), stdout: "pipe", stderr: "pipe" });
+    const child = Bun.spawn([process.execPath, join(repo, "src/main/reviewer.ts"), "/absent/claude", state], { env: ENV, stdin: encode(requestOf({ ...INPUT, bundle_digest: "0".repeat(64) })), stdout: "pipe", stderr: "pipe" });
     for (let wait = 0; !existsSync(state) && wait < 500; wait++) await Bun.sleep(10);
     expect([existsSync(state), child.exitCode]).toEqual([true, null]);
     child.kill("SIGTERM");
@@ -462,7 +455,7 @@ test("진입점: 일하는 동안 끝내라는 신호가 오면 하던 정리를
 test("role.md의 프로필 표: 표의 칸만으로 만든 프로필을 실행기가 받고, 묶음의 자리는 대리가 비우는 폴더의 바로 아래다", async () => {
   const text = await readText("src/reviewer/role.md");
   const values: Record<string, unknown> = {
-    role: "pr_review", revision: "reviewer-r1", program: "/opt/olive/olive-reviewer", argv: ["/opt/codex/codex", "/tmp/review"], cwd: "/tmp", env: { OLIVE_REVIEWER_AUTH: "subscription" }, credentialEnv: "OLIVE_REVIEWER_TOKEN", stdin: "brief",
+    role: "pr_review", revision: "reviewer-r1", program: "/opt/olive/olive-reviewer", argv: ["/opt/claude/claude", "/tmp/review"], cwd: "/tmp", env: { OLIVE_REVIEWER_AUTH: "subscription" }, credentialEnv: "OLIVE_REVIEWER_TOKEN", stdin: "brief",
   };
   const table = text.split("| 프로필의 칸 | 값 |")[1]!.split("\n\n")[0]!;
   const names = [...table.matchAll(/^\| `(\w+)` \|/gm)].map((match) => match[1]!);

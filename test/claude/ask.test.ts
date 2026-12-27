@@ -4,7 +4,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_VERSION as AUTHOR_VERSION } from "../../src/author/claude.ts";
-import { askClaude, type AskLimits, type AskOptions, CLAUDE_VERSION } from "../../src/claude/ask.ts";
+import { askClaude, type AskLimits, type AskOptions } from "../../src/claude/ask.ts";
+import { CLAUDE_VERSION } from "../../src/claude/version.ts";
 import { SESSION, type Started, type Step } from "../author/fake-claude.ts";
 import { answered, apiError, ended, init, result, started as begun } from "./lines.ts";
 

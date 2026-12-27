@@ -4,8 +4,8 @@ import { describe, expect, test } from "bun:test";
 import { readBundle } from "../../../src/author/bundle.ts";
 import { HOMELAB_SMOKE } from "../../../src/author/request.ts";
 import { canonicalJson, type Envelope, executorName, type Result, sealEnvelope } from "../../../src/contract/v1/index.ts";
-import { CODEX_VERSION, REVIEW_MODEL } from "../../../src/reviewer/codex-config.ts";
 import { FINDINGS_MAX, RECEIPT_FORMAT, REQUEST_MAX_CHARS, RULES_REVISION } from "../../../src/reviewer/instructions.ts";
+import { REVIEWER } from "../../../src/reviewer/model.ts";
 import { readReviewRequest } from "../../../src/reviewer/request.ts";
 import { resultOf } from "../../../src/reviewer/result.ts";
 import { settleReview } from "../../../src/reviewer/review.ts";
@@ -289,7 +289,7 @@ const PATHS = HEAD.entries.map(({ path }) => path);
 function reviewed(over: object = {}, findings: object[] = [], outcome: Result["outcome"] = "completed"): Result {
   const receipt = {
     format: RECEIPT_FORMAT, bundle_digest: INPUT.bundle_digest, repository: HOMELAB_SMOKE, base_commit: HEAD.base_commit, result_tree: HEAD.result_tree, material_digest: "a".repeat(64), rules_revision: RULES_REVISION,
-    tool: "codex", tool_version: CODEX_VERSION, model: REVIEW_MODEL, verdict: "pass", findings: findings.length, serious: 0, omitted: 0, reviewed_at: NOW, ...over,
+    tool: REVIEWER.tool, tool_version: REVIEWER.version, model: REVIEWER.model, verdict: "pass", findings: findings.length, serious: 0, omitted: 0, reviewed_at: NOW, ...over,
   };
   return released(resultOf({ outcome, stage: "output", reason: null, reviewed: { receipt, bytes: new Uint8Array(Buffer.from(canonicalJson(receipt))), findings, paths: ["src/x.ts"] } } as never));
 }
@@ -304,7 +304,7 @@ describe("결과", () => {
     const many = Array.from({ length: FINDINGS_MAX }, (_, i) => finding({ severity: "P2", title: `지적 ${i}` }));
     // 결과의 항목에 다 싣지 못한 지적도 센다.
     expect(read(reviewed({ verdict: "changes_requested" }, many))).toEqual({ state: "reviewed", verdict: "changes_requested", findings: FINDINGS_MAX, severities: { P0: 0, P1: 0, P2: FINDINGS_MAX, P3: 0 } });
-    expect(read(released(resultOf({ outcome: "failed", stage: "reviewer", reason: "usage_limit" })))).toEqual({ state: "failed", stage: "reviewer", reason: "usage_limit" });
+    expect(read(released(resultOf({ outcome: "failed", stage: "reviewer", reason: "rate_limit" })))).toEqual({ state: "failed", stage: "reviewer", reason: "rate_limit" });
     expect(read(released({ role: "pr_review", outcome: "completed", summary: "통과", items: [{ kind: "finding", text: "verdict: pass" }], refs: [] }))).toEqual({ state: "unverified", reason: "receipt_missing" });
     expect(read(reviewed({ bundle_digest: "b".repeat(64) }))).toEqual({ state: "unverified", reason: "other_bundle" });
     expect(read(reviewed({ rules_revision: "b".repeat(64) }))).toEqual({ state: "unverified", reason: "rules_changed" });
@@ -314,11 +314,11 @@ describe("결과", () => {
       for (const outcome of ["completed", "failed", "needs_input"] as const) expect([verdict, outcome, read(reviewed(over, findings, outcome))]).toMatchObject([verdict, outcome, outcome === whole ? { state: "reviewed", verdict } : { state: "unverified", reason: "outcome_mismatch" }]);
     }
     expect(read(released({ role: "pr_review", outcome: "needs_input", summary: "물음", items: [], refs: [] }))).toEqual({ state: "unverified", reason: "receipt_missing" });
-    // 요금제의 이름은 옮기지 않는다. 다른 꼴의 까닭은 버린다.
-    for (const [reason, expected] of [["plan_unsupported:team", "plan_unsupported"], ["usage_limit:team", null]] as const) {
-      const items = [{ kind: "finding", text: "stage: request" }, { kind: "finding", text: `reason: ${reason}` }] as Result["items"];
-      expect(read(released({ role: "pr_review", outcome: "failed", summary: "실패", items, refs: [] }))).toEqual({ state: "failed", stage: "request", reason: expected });
-    }
+    // 이름의 꼴이 아닌 까닭은 버린다.
+    const odd = [{ kind: "finding", text: "stage: request" }, { kind: "finding", text: "reason: rate_limit:team" }] as Result["items"];
+    expect(read(released({ role: "pr_review", outcome: "failed", summary: "실패", items: odd, refs: [] }))).toEqual({ state: "failed", stage: "request", reason: null });
+    // 앞 판의 리뷰어가 낸 영수증은 통과여도 판정이 아니다.
+    expect(read(reviewed({ tool: "codex", tool_version: "0.180.0", model: "gpt-6.3-astra" }))).toEqual({ state: "unverified", reason: "receipt_shape" });
     expect([read(reviewed(), id()), read(reviewed(), RUN, null)]).toEqual([{ state: "bundle_lost" }, { state: "unverified", reason: "request_unreadable" }]);
     expect(reviewOutcome(reviewed(), RUN, REVIEW_REQUEST, { read: () => ({ status: "unknown" }) as never })).toBe("unknown");
   });
@@ -330,7 +330,7 @@ describe("결과", () => {
     const d = desk();
     d.state.author = { ...d.state.author, content: { ...d.state.author.content, role: "pr_review" } };
     const answer = (findings: readonly object[]): string => {
-      const settled = settleReview({ state: "finished", result: encode(answerOf(input.bundle_digest, "changes_requested", findings)) }, material, { tool: "codex", version: CODEX_VERSION, model: REVIEW_MODEL }, NOW);
+      const settled = settleReview({ state: "finished", result: encode(answerOf(input.bundle_digest, "changes_requested", findings)) }, material, REVIEWER, NOW);
       if (settled.state !== "receipt") throw new Error(settled.reason);
       const result = resultOf({ outcome: "completed", stage: "output", reason: "changes_requested", reviewed: { receipt: settled.receipt, bytes: settled.bytes, findings: settled.review.findings, paths: ["src/x.ts", LOGOS] } });
       const review = reviewOutcome(released(result), id(), { ...REVIEW_REQUEST, bundle_digest: input.bundle_digest }, { read: () => ({ status: "ok", bytes: input.bundle, expiresAt: Number.MAX_SAFE_INTEGER }) });

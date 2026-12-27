@@ -1,4 +1,4 @@
-// 리뷰어에게 넘길 글의 비밀 검사. 자료는 다른 회사의 모델로 나가므로 자료를 만들기 전에 본다.
+// 리뷰어에게 넘길 글의 비밀 검사. 자료는 모델을 돌리는 회사로 나가므로 자료를 만들기 전에 본다.
 // 묶음에 대한 판정은 작성 역할의 검증(src/author/verify.ts)과 같아야 한다: 거기서 통과한 묶음이 여기서만 걸리면 게시할 길이 없다. 시험이 둘을 견준다.
 import type { ArchiveFile } from "../author/archive.ts";
 import type { Bundle, BundleHead } from "../author/bundle.ts";
