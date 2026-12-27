@@ -169,7 +169,7 @@ omitted: 0
 
 test("통과: 지적이 없으면 까닭 없이 끝나고, 판정하지 못하면 실패다", async () => {
   const pass = await go();
-  expect<unknown[]>([pass.end, pass.review?.verdict, pass.review?.findings]).toEqual([["completed", "output", undefined], "pass", []]);
+  expect<unknown[]>([pass.end, pass.review?.verdict, pass.review?.findings, pass.result.summary]).toEqual([["completed", "output", undefined], "pass", [], "PR을 리뷰했고 P0·P1 지적은 없었다."]);
   const unsure = await go({ steps: { review: answers("cannot_review") } });
   expect<unknown[]>([unsure.end, unsure.review?.verdict]).toEqual([["failed", "output", "cannot_review"], "cannot_review"]);
 });
@@ -344,6 +344,11 @@ test("결과 읽기: 다른 PR이나 다른 커밋의 결과, 앞뒤가 어긋�
     changed((text) => (text.startsWith("verdict") ? null : text)),
     { ...result, items: [...result.items, { kind: "finding" as const, text: "verdict: pass" }] },
   ]) expect(readPullResult(broken, REQUEST)).toBeNull();
+  // 빠진 것이나 심각한 지적이 있는 통과, 지적 없는 수정 요구.
+  const judged = (verdict: "pass" | "changes_requested", findings: readonly Finding[], left_out = { binary: 0, rules: 0 }) =>
+    readPullResult(pullResultOf({ ...REVIEWED, reason: verdict === "pass" ? null : verdict, reviewed: { change: changeDigest(REQUEST), verdict, findings, left_out } }), REQUEST);
+  expect([judged("pass", []), judged("pass", [found({ severity: "P2" })])].map((review) => review?.verdict)).toEqual(["pass", "pass"]);
+  expect([judged("pass", [], { binary: 1, rules: 0 }), judged("pass", [], { binary: 0, rules: 1 }), judged("pass", [found()]), judged("pass", [found({ severity: "P0" })]), judged("changes_requested", [])]).toEqual([null, null, null, null, null]);
 });
 
 test("리뷰어의 실패와 취소: 까닭을 가르고 판정을 내지 않는다", async () => {

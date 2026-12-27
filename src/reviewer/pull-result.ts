@@ -32,7 +32,7 @@ export interface PullFinding {
 }
 
 const SUMMARY: Readonly<Record<Verdict, string>> = {
-  pass: "PR을 리뷰했고 고칠 것을 찾지 못했다.",
+  pass: "PR을 리뷰했고 P0·P1 지적은 없었다.",
   changes_requested: "PR을 리뷰했고 고칠 것을 찾았다.",
   cannot_review: "리뷰어가 PR을 판정하지 못했다.",
 };
@@ -105,7 +105,7 @@ export interface PullReview {
 }
 
 const COUNTS = new RegExp(`^(\\d+) \\(${SEVERITIES.map((severity) => `${severity} (\\d+)`).join(", ")}\\)$`);
-// 부탁과 짝이 맞는 리뷰의 결과를 읽는다. 다른 변경의 결과이거나, 판정이 없거나, 앞뒤가 어긋나면 null이다.
+// 부탁과 짝이 맞는 리뷰의 결과를 읽는다. 다른 변경의 결과이거나, 판정이 없거나, 앞뒤가 어긋나면(빠진 것이나 심각한 지적이 있는 통과도) null이다.
 export function readPullResult({ outcome, items }: Result, request: PullRequest): PullReview | null {
   const valuesOf = (label: string) => items.flatMap(({ text }) => (text.startsWith(`${label}: `) ? [text.slice(label.length + 2)] : []));
   const only = (label: string): string => {
@@ -126,7 +126,11 @@ export function readPullResult({ outcome, items }: Result, request: PullRequest)
   const severities = Object.fromEntries(SEVERITIES.map((severity, at) => [severity, counts[at]!])) as Record<Severity, number>;
   // 뺀 지적이 있을 수 있어 수가 같을 필요는 없다. 실린 것이 선언보다 많으면, P1을 실은 채 심각한 지적이 없다고 말하는 결과가 된다.
   if (SEVERITIES.some((severity) => findings.filter((finding) => finding.severity === severity).length > severities[severity])) return null;
-  return { verdict, severities, omitted: { binary: Number(omitted[1]), rules: Number(omitted[2]) }, findings, findings_left_out };
+  // 역할의 검사(review.ts의 checkReview)가 버리는 판정이다. 여기까지 왔으면 역할이 낸 것이 아니다.
+  const [binary, rules] = [Number(omitted[1]), Number(omitted[2])];
+  if (verdict === "pass" && severities.P0 + severities.P1 + binary + rules > 0) return null;
+  if (verdict === "changes_requested" && total === 0) return null;
+  return { verdict, severities, omitted: { binary, rules }, findings, findings_left_out };
 }
 
 const findingsIn = (items: Result["items"]): readonly PullFinding[] =>
