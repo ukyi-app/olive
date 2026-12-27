@@ -4,8 +4,8 @@
 // 풀린 계정에도 0을 낸다: 줄이 사라지면 바깥의 경보가 풀리지 않는다. 읽지 못한 바퀴에는 줄을 내지 않는다: 지어낸 0은 경보를 거짓으로 끈다.
 // 싣는 것은 계정 이름과 0·1뿐이다. 까닭의 글, 시각, 실행 ID는 싣지 않는다.
 import type { AccountView, Ledger } from "../../ledger/index.ts";
-import { scanText } from "../../secret-scan/scan.ts";
 import type { PeekableClock } from "../runtime/shared-clock.ts";
+import { HIDDEN_NAME, looksSecret } from "./alias.ts";
 import type { Seat } from "./choose.ts";
 import { ACCOUNT_NAME } from "./fixed.ts";
 import { isTime } from "./judge.ts";
@@ -33,12 +33,6 @@ export interface AccountWatchPorts {
   readonly log: AccountWatchLog;
 }
 
-// 이름 대신 싣는 말. 별칭의 꼴은 토큰에도 맞아, 별칭 자리에 잘못 적은 비밀이 1분마다 로그로 나갈 수 있다. 비밀로 보이는 이름들은 이 이름의 한 줄로
-// 합친다: 줄을 없애면 그 계정의 잠김과 거절이 바깥에 보이지 않는다.
-const HIDDEN_NAME = "hidden";
-// 비밀 앞에 다른 글자가 붙으면 검사기의 앞 경계에 걸리지 않으므로, 앞을 한 글자씩 뗀 나머지도 본다. 이름은 32자까지라 32번 안이다.
-const looksSecret = (name: string): boolean => Array.from(name, (_, at) => name.slice(at)).some((rest) => scanText(rest).verdict !== "clean");
-
 const NOTHING_BLOCKED: AccountView = { states: [], refusals: [], picks: [] };
 
 // 한도 때문에 본체가 떠난 계정. 본체 차례의 맨 앞 켜진 계정이 한도이고 켜진 다른 후보가 있을 때만 있다.
@@ -62,6 +56,7 @@ export function createAccountWatch({ ledger, registry, clock, monoNow, log }: Ac
   const nameOf = (account: string): string => {
     const known = shown.get(account);
     if (known !== undefined) return known;
+    // 줄을 없애면 그 계정의 잠김과 거절이 바깥에 보이지 않는다.
     const name = looksSecret(account) ? HIDDEN_NAME : account;
     shown.set(account, name);
     return name;

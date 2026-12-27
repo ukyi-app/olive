@@ -87,6 +87,11 @@ describe("설정 파일", () => {
       [accounts({ name: "first", enabled: true, methods: ["oauth"] }), "shape"],
       [accounts({ name: "first", enabled: true, methods: ["subscription", "subscription"] }), "shape"],
       [accounts(...DOC.accounts, { name: "first", enabled: false, methods: ["api_key"] }), "duplicate_account"],
+      // 상태 줄이 이름을 가려 한 줄로 합치는 별칭이다. 꺼 둔 것도, 앞에 글자가 붙은 것도 같다.
+      [accounts(...DOC.accounts, { name: "hidden", enabled: true, methods: ["subscription"] }), "secret_like_name"],
+      [accounts(...DOC.accounts, { name: "task-diagnosis-north01", enabled: false, methods: ["subscription"] }), "secret_like_name"],
+      [accounts(...DOC.accounts, { name: `x${"glpat-"}${"a".repeat(20)}`, enabled: true, methods: ["api_key"] }), "secret_like_name"],
+      [accounts(...DOC.accounts, { name: "task-diagnosis", enabled: true, methods: ["subscription"] }), "ok"],
       [{ ...DOC, orders: { diagnosis: DOC.orders.diagnosis } }, "shape"],
       [orders({ sidekick: { subscriptions: ["first"] } }), "unknown_field"],
       [orders({ orchestrator: { subscriptions: ["first", "first"] } }), "duplicate_in_order"],
