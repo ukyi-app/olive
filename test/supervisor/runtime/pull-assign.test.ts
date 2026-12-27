@@ -53,7 +53,7 @@ function world({ source = "admin", pull: takes = true, isFit = true }: { source?
   const made = createFileResultBackend({ dir, maxRecordBytes: 20_480 });
   if (made.status !== "ok") throw new Error("보관소");
   const results = made.backend;
-  const state = { answer: { kind: "pinned", request: REQUEST } as PullRequestRead, asked: [] as [string, number][], during: async () => {}, isConnected: true, said: `${REQUEST.repository}#${REQUEST.number} 리뷰해 줘` as string | null, quoted: [] as string[], reviewerPolicy: "policy-1" };
+  const state = { answer: { kind: "pinned", request: REQUEST } as PullRequestRead, asked: [] as [string, number][], during: async () => {}, isConnected: true, said: `${REQUEST.repository}#${REQUEST.number} 리뷰해 줘` as string | null, quoted: [] as string[], reviewerPolicy: "policy-1", diagnosisPolicy: "policy-1" };
   // 현관이 준 입력 원문. said가 null이면 읽지 못한 것이다.
   const original = { read: async () => (state.said === null ? { kind: "unknown" as const } : { kind: "complete" as const, bytes: new TextEncoder().encode(JSON.stringify({ v: 2, request: state.said, quoted: state.quoted, record: state.quoted })) }) };
   const sent: Envelope[] = [];
@@ -85,7 +85,7 @@ function world({ source = "admin", pull: takes = true, isFit = true }: { source?
   const loop: AssignLoopPorts = {
     ledger,
     intake: { intakeOpen: () => ledger.intakeOpen(), stopGeneration: () => 0 },
-    connections: { candidates: () => ({ known: true, value: NAMES.map((role, at) => ({ connection: at + 1, target: ROWS[role].target, principal: { kind: "worker_executor", role, instance: ROWS[role].instance, storage: ROWS[role].storage }, keyId: ROWS[role].keyId, hello: { profile_revision: "profile-1", policy_revision: role === "pr_review" ? state.reviewerPolicy : "policy-1" } })) }) },
+    connections: { candidates: () => ({ known: true, value: NAMES.map((role, at) => ({ connection: at + 1, target: ROWS[role].target, principal: { kind: "worker_executor", role, instance: ROWS[role].instance, storage: ROWS[role].storage }, keyId: ROWS[role].keyId, hello: { profile_revision: "profile-1", policy_revision: role === "pr_review" ? state.reviewerPolicy : state.diagnosisPolicy } })) }) },
     withheld: { executors: () => ({ known: true, value: [] }) },
     facts: { facts: (request) => facts[request.role as Name].facts(request) },
     credentials: roleCredentialPort({ read: async () => ({ kind: "bytes", bytes: new TextEncoder().encode("value") }) }, { dir: "/accounts", keys: { subscription: "TOKEN" }, maxBytes: 4_096, revisionOf: () => "rev-1" }),
@@ -357,6 +357,18 @@ describe("배정", () => {
     const { ref } = await w.start(diagnose);
     expect(await w.beat()).toMatchObject({ starts: [{ runId, outcome: "policy_mismatch", closed: true }], requests: [{ ref, outcome: "assigned" }] });
     expect(w.runs().find((run) => run.runId === runId)?.state).toBe("not_started");
+  });
+
+  test("정책이 어긋난 대기 진단은 대기로 두고 부탁의 목적을 읽지 않는다", async () => {
+    const w = world();
+    await w.start(diagnose);
+    await w.beat();
+    const { runId } = w.runs()[0]!;
+    w.state.diagnosisPolicy = "policy-2";
+    const asked: string[] = [];
+    const loop = { ...w.loop, purposeOf: (run: Run) => (asked.push(run.runId), w.loop.purposeOf!(run)) };
+    expect(await assignAndStartTick(loop, w.policy, (w.time.at += 1))).toMatchObject({ kind: "ran", starts: [{ runId, outcome: "withheld", reason: "policy_mismatch" }] });
+    expect(asked).toEqual([]);
   });
 
   test("진단까지 모두 끈 감독도 대기 리뷰를 닫는다", async () => {
