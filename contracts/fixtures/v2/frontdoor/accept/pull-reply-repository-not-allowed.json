@@ -1,0 +1,64 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/pull-reply-repository-not-allowed",
+  "description": "현관의 정책이 이 저장소의 리뷰를 허용하지 않는다",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "front-door": "qYk5ybSAafnjR2JU4TmbXUW571yOIJLZrgDOwIJXF0Y"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-0000000000f0": {
+        "action": "pull_lookup",
+        "job": null,
+        "body": {
+          "repository": "example-org/example-app",
+          "number": 42
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "6c070dab5d696e114569411136c594111ca15e0c85512ae34695a170aeaa5a12",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "pull_reply",
+      "request_id": "00000000-0000-4000-8000-0000000000f2",
+      "nonce": "000000000000000000000000000000f2"
+    },
+    "signature": "X_DHC5FubhxmW1dLS_V2luzrR055U3758y_2XAgPR4EikBVs0f5Fzce-tMjB0hoV4p4JuQxcEDOkgTrr6vHBCg",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-0000000000f0",
+      "repository": "example-org/example-app",
+      "number": 42,
+      "pull": {
+        "state": "unavailable",
+        "reason": "repository_not_allowed"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"pull_reply\",\"body_digest\":\"6c070dab5d696e114569411136c594111ca15e0c85512ae34695a170aeaa5a12\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"000000000000000000000000000000f2\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-0000000000f2\",\"sender\":\"front-door\"}"
+}
