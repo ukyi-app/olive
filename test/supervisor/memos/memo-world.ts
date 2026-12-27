@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { type Result, resultDigest } from "../../../src/contract/v1/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import { type ResultBackend, resultBody, storeBrief, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
+import type { MemoFiles } from "../../../src/supervisor/memos/files.ts";
+import { listMemos, readMemo } from "../../../src/supervisor/memos/memos.ts";
 import { digest, from, id, must, NOW } from "../../ledger/helpers.ts";
 
 export const HOUR = 3_600_000;
@@ -78,6 +80,17 @@ export function diagnosis(ledger: Ledger, backend: ResultBackend, { owner, sessi
     must(ledger.applyReceipt({ action: "receipt_cleaned", receiptId: id(), runId, instructionRequestId: finalize, bodyDigest: digest("cleaned"), now: at }, from(run)));
   };
   return { runId, owner, brief: brief.ref, report, finish };
+}
+
+// 지금 목록에 있는 메모 하나를 읽는다. 목록에 없으면 absent다.
+export function readKept({ ledger, files }: { ledger: Ledger; files: MemoFiles }, { runId, now }: { runId: string; now: number }) {
+  const listed = listMemos(ledger, now);
+  if (listed.status !== "ok") return listed;
+  const entry = listed.memos.find((each) => each.runId === runId);
+  if (entry === undefined) return { status: "absent" as const };
+  const { askedAt, keptAt, expiresAt } = entry;
+  const read = readMemo(files, entry);
+  return read.status === "ok" ? { ...read, runId, askedAt, keptAt, expiresAt } : read;
 }
 
 export const memoPath = (resultDir: string, runId: string) => join(resultDir, "memos", runId);

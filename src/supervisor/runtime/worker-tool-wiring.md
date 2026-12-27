@@ -10,7 +10,7 @@
 
 공개 PR 리뷰의 부탁(`role: pr_review`에 `repository`와 `number`)는 입력의 원문을 현관에서 읽어 관리자가 말한 PR과 견준 뒤, PR의 고정 커밋을 같은 방법으로 묻고 같은 규칙으로 다시 부른다(`pull-assign.md`). 두 묻기가 기다림 하나를 나눠 쓴다. 기다리는 것은 그 호출의 약속 하나라 다른 접수, 배정 박자, 정지는 그대로 돈다.
 
-이은 조립에서는 답 글에도 비밀 검사를 건다(`frontdoor/reply-tool.ts`의 `screen`). 남이 쓴 로그가 섞인 메모가 세션에 들어오기 때문이다. 봇이 막을 꼴의 검사(`frontdoor/public-check.ts`)는 잇든 안 잇든 늘 한다.
+이은 조립에서는 답 글에도 비밀 검사를 건다(`frontdoor/reply-tool.ts`의 `screen`). 남이 쓴 로그가 섞인 메모가 세션에 들어오기 때문이다. 지난 일 찾기(`memory/search-memory.md`)를 이은 조립도 같다. 봇이 막을 꼴의 검사(`frontdoor/public-check.ts`)는 잇든 안 잇든 늘 한다.
 
 ## 답 쥐기
 

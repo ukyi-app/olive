@@ -51,6 +51,7 @@ import { createToolCalls, type ToolCalls } from "../dispatch/tool-calls.ts";
 import { type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts";
 import { checkingRunIds, createResultWaitAlarm, createStoppedAnswerBook, RESULT_WAIT_ALERT_MS, type ResultCheckTickResult, resultCheckTick } from "../dispatch/result-check.ts";
 import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult, unreceivedTick } from "../dispatch/unreceived.ts";
+import { createSearchMemory, type SearchMemory } from "../memory/search-memory.ts";
 import { openMemoFiles } from "../memos/files.ts";
 import { createMemos, type MemoMode } from "../memos/memos.ts";
 import type { LifecyclePolicy } from "../scheduler/lifecycle.ts";
@@ -231,6 +232,9 @@ export interface SupervisorSettings {
   // 진단 메모를 30일 남기는가(memos/memos.ts). 없으면 새로 담지 않는다. purge는 담지 않고 남은 것을 모두 지운다. 이미 담긴 메모의 만료와 잊기는 이 값과
   // 상관없이 돈다.
   readonly memoKeep?: Exclude<MemoMode, "off">;
+  // 지난 일을 찾는 도구(memory/search-memory.ts)를 세션에 잇는가. 참이고 실제 현관과 세션 정책이 있을 때만 잇는다. 진단 배정과는 따로다. 메모는 memoKeep이
+  // on일 때만 찾는다.
+  readonly searchMemory?: boolean;
 }
 
 export type LogFields = Readonly<Record<string, string | number | boolean | null>>;
@@ -698,6 +702,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   if (settings.review !== undefined) log("review_tools", { linked: review !== null && liveFront !== null && sessionPolicy !== null, reviewExecutors: executors.reviewers.length });
   if (settings.reader !== undefined) log("reader_tools", { linked: reader !== null && liveFront !== null && sessionPolicy !== null, readerExecutors: executors.readers.length });
   if (settings.pullReview !== undefined) log("pull_review_tools", { linked: pullReview !== null && liveFront !== null && sessionPolicy !== null, reviewExecutors: executors.reviewers.length });
+  if (settings.searchMemory === true) log("search_memory_tool", { linked: liveFront !== null && sessionPolicy !== null, memos: settings.memoKeep === "on" });
   // 세션 틀 디코더(값 틀을 받는 디코더)를 쓸 배포 대상. 정책이 없으면 비어 모든 연결이 봉투만 받는다(transport/server.ts의 sessionTargets).
   const sessionTargets = sessionPolicy === null ? [] : settings.registry.targets.filter((entry) => entry.roles.includes(SESSION_SLOT)).map((entry) => entry.target);
 
@@ -732,7 +737,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     closeLedger();
     return fail("ledger", SUPERVISOR_EXIT.ledger, `result_dir:${backend.reason}`);
   }
-  const memos = createMemos({ ledger, backend: backend.backend, files: openMemoFiles(settings.resultDir, deps.createResultBackend), mode: settings.memoKeep ?? "off", clock: shared, callsOpen: (now) => toolCalls?.unfinished(now) ?? false, log });
+  const memoFiles = openMemoFiles(settings.resultDir, deps.createResultBackend);
+  const memos = createMemos({ ledger, backend: backend.backend, files: memoFiles, mode: settings.memoKeep ?? "off", clock: shared, callsOpen: (now) => toolCalls?.unfinished(now) ?? false, log });
   // 함정: 장부의 잠금을 쥔 뒤에만 시험한다. 시험 기록의 자리는 하나라, 같은 폴더를 쓰는 앞 감독이 아직 살아 있으면 서로의 기록을 지운다.
   // 지우기 모드면 쓰지 못할 때 메모부터 지우고 다시 시험한다: 메모가 볼륨을 채웠으면 그것을 지울 감독이 여기서 끝나 버린다.
   // 이때 장부에 적는 메모의 닫은 때는 아래의 정리가 읽는 마지막 시각(peekLastSeenAt)에 들지 않는다.
@@ -1051,6 +1057,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   let replyWiring: ReplyWiring | null = null;
   // 작업자 도구 넷의 잇기 조각. 진단 설정과 활성 진단 실행기까지 있을 때만 만든다. 없으면 넷은 unknown_tool이다.
   let workerTools: WorkerWiring | null = null;
+  // 지난 일을 찾는 도구. 켠 감독에서만 만든다.
+  let searchMemory: SearchMemory | null = null;
   // 박자는 보내기를 깨우기만 하고 기다리지 않는다: 원문 요청기의 묻기(SOURCE_ASSEMBLY_BUDGET_MS까지)를 박자 기한에 넣지 않는다.
   // 겹친 깨우기는 송신기가 tick_running으로 건너뛴다. 끝 차례가 시작되면 깨우지 않는다.
   const kickSessionInput = (executorId: string): void => {
@@ -1539,13 +1547,14 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           log("publication_tool", { linked: true, ...(pullReview === null ? {} : { changes, pullReviews: true }) });
         }
       }
+      if (settings.searchMemory === true) searchMemory = createSearchMemory({ ledger, files: memoFiles, memosKept: settings.memoKeep === "on", originOf: assignPolicy.originOf, clock: shared, monoNow: () => deps.monoNow(), setTimer: deps.setTimer });
       // request_reply의 내부 연산 의존은 시험 고정 답과 같은 값이다(문은 접수 문, 링크는 지금 링크, 결과 보관소는 같은 백엔드).
       // 다시 내기 루프의 쉼은 시험 고정 답의 쉼과 같은 값(박자 주기, 두 배씩, 상한 BACKOFF_MAX_BEATS 박자)이다. 관리자가 정할 값(J9)이다.
       replyWiring = createReplyWiring({
         ledger,
         replies: { ledger, backend: backend.backend, gate: intake, current: currentLink, now: ledgerClock, random: deps.random },
-        // 진단 결과(남이 쓴 로그가 섞인 글)가 세션에 들어오는 조립에서만 답 글에 비밀 검사를 건다. 대화만 되는 조립의 답은 봇이 막을 꼴만 본다.
-        ...(linked ? { screen: scanText } : {}),
+        // 진단 결과나 지난 메모(남이 쓴 로그가 섞인 글)가 세션에 들어오는 조립에서만 답 글에 비밀 검사를 건다. 대화만 되는 조립의 답은 봇이 막을 꼴만 본다.
+        ...(linked || searchMemory !== null ? { screen: scanText } : {}),
         pace: { everyMs: timing.beatEveryMs, maxBeats: BACKOFF_MAX_BEATS, setTimer: deps.setTimer },
         observe: (note) => log("reply_follow", note),
         onTurnFailure: (failure) => {
@@ -1553,6 +1562,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           accountRecorder?.turnFailed(failure);
         },
       });
+      const modelTools = { ...workerTools?.handlers, ...publication, ...searchMemory?.handlers };
       toolCalls = make.toolCalls({
         ledger,
         gate: intake,
@@ -1560,7 +1570,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         wire: live,
         clock: shared,
         random: deps.random,
-        handlers: { ...replyWiring.handlers, ...(accountRecorder === null ? { ...workerTools?.handlers, ...publication } : accountRecorder.watchModel({ ...workerTools?.handlers, ...publication })) },
+        handlers: { ...replyWiring.handlers, ...(accountRecorder === null ? modelTools : accountRecorder.watchModel(modelTools)) },
         watchReceipt: sessionInput.watchReceipt,
         setTimer: deps.setTimer,
         observe: (note) => log("tool_call", note),
@@ -1637,6 +1647,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     reloader?.stop();
     // 쥐고 있는 worker_result를 먼저 깨운다. 아래에서 도구 호출의 처리기가 끝나기를 기다린다.
     workerTools?.stop();
+    searchMemory?.stop();
     wake();
     ending = (async () => {
       // shutdown()을 부른 시점. 자격 값 쪽 intake_closed가 깃발 때문인지 진짜 접수 닫힘인지 가르는 기준이다.

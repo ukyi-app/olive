@@ -3,6 +3,7 @@ import { TURN_END, TURN_START } from "../../src/body/mcp.ts";
 import { HOOK_EVENTS } from "../../src/contract/v1/index.ts";
 import { REQUEST_PUBLICATION } from "../../src/supervisor/frontdoor/publication-tool.ts";
 import { REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
+import { SEARCH_MEMORY } from "../../src/supervisor/memory/search-memory.ts";
 import { TOOL_NAMES } from "../../src/supervisor/scheduler/tools.ts";
 import { list, readText } from "../files.ts";
 
@@ -84,7 +85,7 @@ test("managed-settings: permissions는 허용·거부·묻지 않고 거절·byp
 test("managed-settings: 허용은 감독이 처리하는 olive MCP 도구의 정확한 이름뿐이다", () => {
   const allow = (settings.permissions as { allow: unknown }).allow;
   expect(Array.isArray(allow)).toBe(true);
-  const expected = [REQUEST_REPLY, REQUEST_PUBLICATION, ...TOOL_NAMES].map((tool) => `mcp__${SERVER}__${tool}`).sort();
+  const expected = [REQUEST_REPLY, REQUEST_PUBLICATION, SEARCH_MEMORY, ...TOOL_NAMES].map((tool) => `mcp__${SERVER}__${tool}`).sort();
   expect([...(allow as string[])].sort()).toEqual(expected);
   expect(new Set(allow as string[]).size).toBe((allow as string[]).length);
 });

@@ -6,11 +6,11 @@ import { basename, join } from "node:path";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import { SWEEP_EVERY_MS } from "../../../src/supervisor/runtime/store-sweeps.ts";
 import { openMemoFiles } from "../../../src/supervisor/memos/files.ts";
-import { MEMO_SWEEP_MAX, readMemo } from "../../../src/supervisor/memos/memos.ts";
+import { MEMO_SWEEP_MAX } from "../../../src/supervisor/memos/memos.ts";
 import { createFileResultBackend, nodeFilePort } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { beginSession, must } from "../../ledger/helpers.ts";
 import { WALL, world } from "../runtime/boot-world.ts";
-import { ask, DAY, diagnosis, forget, HOUR, result } from "./memo-world.ts";
+import { ask, DAY, diagnosis, forget, HOUR, readKept, result } from "./memo-world.ts";
 
 type Mode = "on" | "purge" | undefined;
 async function booted(memoKeep: Mode, paths?: { ledgerPath: string; resultDir: string }, wall = WALL, fail: string | null = null, tamper: (ledger: Ledger) => void = () => {}) {
@@ -53,7 +53,7 @@ async function booted(memoKeep: Mode, paths?: { ledgerPath: string; resultDir: s
     wallReads: () => wallReads,
     memos: () => (existsSync(join(resultDir, "memos")) ? readdirSync(join(resultDir, "memos")) : null),
     notes: (name: string) => w.events.filter((e) => e.event === name).map((e) => e.fields),
-    read: (runId: string) => readMemo({ ledger, files: openMemoFiles(resultDir, createFileResultBackend) }, { runId, now: w.wall }),
+    read: (runId: string) => readKept({ ledger, files: openMemoFiles(resultDir, createFileResultBackend) }, { runId, now: w.wall }),
     async stop() {
       expect(await made.running.stop()).toBe(0);
       expect(w.events.filter((e) => e.event === "fatal")).toEqual([]);

@@ -350,6 +350,15 @@ function safe(value: unknown, where: string): number {
   return value as number;
 }
 
+const incidentOf = (row: IncidentRow): IncidentDiagnosis => ({
+  runId: row.run_id,
+  alertName: row.alert_name,
+  startedAt: safe(row.started_at, "incident_diagnoses.started_at"),
+  endedAt: row.ended_at === null ? null : safe(row.ended_at, "incident_diagnoses.ended_at"),
+  prNumber: row.pr_number === null ? null : safe(row.pr_number, "incident_diagnoses.pr_number"),
+  outcome: row.outcome,
+});
+
 // 실행 줄에 적힌 종료 영수증 exit(판 8). 목록 밖의 값이면 그 값으로 확정을 정하지 않고 corrupt로 닫는다.
 function storedExit(value: unknown): StopExit {
   if (!(STOP_EXITS as readonly unknown[]).includes(value)) throw new LedgerUnavailableError("corrupt", "runs.stop_exit: 계약의 exit가 아니다");
@@ -923,6 +932,23 @@ export interface IncidentDiagnosis {
 
 // 한 번에 읽는 장애 색인 줄 수의 상한.
 export const INCIDENT_READ_MAX = 100;
+
+// 장애 색인을 훑은 답. total은 같은 조건의 줄 전부의 수라, rows보다 크면 다 보지 못한 것이다. held는 사본에서 뜬 장부의 대조가 끝나지 않았다는 뜻이다.
+export interface IncidentPage {
+  // source는 그 진단을 부탁한 입력의 접수 출처다. 입력 없이 만든 실행이면 null이다.
+  rows: (IncidentDiagnosis & { source: string | null })[];
+  total: number;
+  held: boolean;
+}
+
+interface IncidentRow {
+  run_id: string;
+  alert_name: string | null;
+  started_at: number;
+  ended_at: number | null;
+  pr_number: number | null;
+  outcome: IncidentOutcome | null;
+}
 
 export type FrontDoorTestReplyMarksRead = Read<FrontDoorTestReplyMark[]> | { known: false; reason: "clock_unavailable" };
 
@@ -6737,22 +6763,23 @@ export class Ledger {
 
   #incidentRows(where: string, params: (string | number)[]): IncidentDiagnosis[] {
     if (!this.#incidents) return [];
-    const rows = this.#db.query(`SELECT run_id, alert_name, started_at, ended_at, pr_number, outcome FROM incident_diagnoses ${where}`).all(...params) as {
-      run_id: string;
-      alert_name: string | null;
-      started_at: number;
-      ended_at: number | null;
-      pr_number: number | null;
-      outcome: IncidentOutcome | null;
-    }[];
-    return rows.map((row) => ({
-      runId: row.run_id,
-      alertName: row.alert_name,
-      startedAt: safe(row.started_at, "incident_diagnoses.started_at"),
-      endedAt: row.ended_at === null ? null : safe(row.ended_at, "incident_diagnoses.ended_at"),
-      prNumber: row.pr_number === null ? null : safe(row.pr_number, "incident_diagnoses.pr_number"),
-      outcome: row.outcome,
-    }));
+    return (this.#db.query(`SELECT run_id, alert_name, started_at, ended_at, pr_number, outcome FROM incident_diagnoses ${where}`).all(...params) as IncidentRow[]).map(incidentOf);
+  }
+
+  // since부터 시작한 줄을 늦게 시작한 것부터 max개까지. 부탁을 취소했거나 그 말을 잊은 진단의 줄은 rows에도 total에도 없다. 같은 세션의 다른 말을
+  // 잊은 것은 보지 않는다: 이 표에는 말에서 온 글이 없다. 실패해도 장부를 고장으로 표시하지 않는다.
+  peekIncidents(query: { since: number; max: number }): Read<IncidentPage> {
+    const v = exact(query, ["since", "max"], "peekIncidents");
+    const [since, max] = [count(v.since, "since"), count(v.max, "max")];
+    return this.#peek(() => {
+      const held = this.#snapshotHeld();
+      if (!this.#incidents) return { rows: [], total: 0, held };
+      const from = `FROM incident_diagnoses d JOIN runs r ON r.run_id = d.run_id LEFT JOIN inputs i ON i.request_id = r.input_request_id
+        WHERE d.started_at >= ? AND (i.request_id IS NULL OR (i.cancelled_at IS NULL AND i.source_forgotten = 0))`;
+      const rows = this.#db.query(`SELECT d.*, i.source AS source ${from} ORDER BY d.started_at DESC, d.run_id DESC LIMIT ?`).all(since, max) as (IncidentRow & { source: string | null })[];
+      const { n } = this.#db.query(`SELECT COUNT(*) AS n ${from}`).get(since) as { n: number };
+      return { rows: rows.map((row) => ({ ...incidentOf(row), source: row.source })), total: n, held };
+    });
   }
 
   // ---- 계정 상태(판 20, ledger.md "계정 상태") ----

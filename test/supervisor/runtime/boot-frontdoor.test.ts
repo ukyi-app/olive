@@ -594,6 +594,29 @@ describe("실제 현관과 세션 정책", () => {
     ]);
   });
 
+  test("지난 일 찾기는 진단 설정 없이도 실제 현관과 세션 정책이 있으면 이어지고, 끈 감독에는 그 도구도 기록도 없다", async () => {
+    const seen: unknown[] = [];
+    for (const name of ["끔", "켬", "보관", "지우기", "현관", "세션"] as const) {
+      const f = frontWorld();
+      if (name !== "세션") withSession(f);
+      f.w.settings = { ...f.w.settings, ...(name === "끔" ? {} : { searchMemory: true }), ...(name === "보관" ? { memoKeep: "on" } : name === "지우기" ? { memoKeep: "purge" } : {}) };
+      let tools: string[] | null = null;
+      f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend, ...(name === "현관" ? { frontDoor: world().deps.frontDoor } : {}), make: { ...f.w.deps.make, toolCalls: (ports) => ((tools = Object.keys(ports.handlers)), createToolCalls(ports)) } };
+      const booted = await f.w.boot();
+      if (!booted.ok) throw new Error(`${name} ${booted.step} ${booted.reason}`);
+      seen.push([name, tools, ...f.w.events.filter((e) => e.event === "search_memory_tool").map((e) => e.fields)]);
+      await booted.running.stop();
+    }
+    expect(seen).toEqual([
+      ["끔", ["request_reply"]],
+      ["켬", ["request_reply", "search_memory"], { linked: true, memos: false }],
+      ["보관", ["request_reply", "search_memory"], { linked: true, memos: true }],
+      ["지우기", ["request_reply", "search_memory"], { linked: true, memos: false }],
+      ["현관", null, { linked: false, memos: false }],
+      ["세션", null, { linked: false, memos: false }],
+    ]);
+  });
+
   test("두 리뷰는 역할 표의 대상에 붙는 활성 리뷰 실행기만 세고 그것이 있을 때만 이어진다. 고정 계정이 없으면 세션 정책이 없어 이어지지 않는다", async () => {
     const seen: unknown[] = [];
     for (const [name, targets] of [["맞는 대상", ["reviewer"]], ["다른 대상", ["reviewer-alt"]], ["두 대상", ["reviewer", "reviewer-alt"]], ["비활성", []], ["계정 없음", ["reviewer"]]] as const) {

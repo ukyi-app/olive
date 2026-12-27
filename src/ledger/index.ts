@@ -101,6 +101,7 @@ export {
   INCIDENT_READ_MAX,
   type IncidentDiagnosis,
   type IncidentOutcome,
+  type IncidentPage,
   type InputEntry,
   type InputSource,
   type InputRecord,
