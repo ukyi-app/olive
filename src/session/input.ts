@@ -23,7 +23,8 @@
 //   뒤에 보고하므로, 상태만 보면 사용 한도로 끝난 턴과 그 보고 사이에 넣게 된다.
 // - 보고 없는 error·idle·done·blocked는 REPORT_WAIT_MS를 기다려 다시 본다. blocked가 아니면 까닭 모름으로 끝난 턴으로 보고, blocked면 온 말마다 글만 내고
 //   세션은 둔다(확인창일 수 있다). working은 끝내지 않는다. 다음 말이 없어도 알아차리게 넣은 뒤에는 TURN_CHECK_MS마다 상태를 본다.
-// - 넣은 말에 답이 됐을 수 있는 답 도구 호출이 한 번도 없었으면 실패 글은 제어가 낸다. 낸 뒤에는 본체의 호출을 받지 않는다(muted): 늦게 온 답이 나가면
+// - 넣은 말에 답이 됐을 수 있는 답 도구 호출이 한 번도 없었거나, 답한 뒤에도 맡긴 일이나 게시의 부탁이 남았으면(word.ts) 실패 글은 제어가 낸다. 할 말을 다 한
+//   턴의 실패는 알리지 않는다. 낸 뒤에는 본체의 호출을 받지 않는다(muted): 늦게 온 답이 나가면
 //   한 말에 글이 둘이거나 다음 말의 답이 된다. 감독과 연결이 없어 싣지 못한 글은 남겨 두고, 그 글을 내기 전에는 다음 말을 적지도 세션을 끝내지도 않는다.
 // - 철회는 메모리에만 둔다(WITHDRAWN_MAX개까지). 제어가 다시 뜨면 잊는다: 감독도 전달 기록을 메모리에만 두어 다시 뜬 뒤에는 새 전달로 보낸다.
 import { randomUUID } from "node:crypto";
@@ -34,8 +35,9 @@ import type { FailedTurns } from "./failed-turns.ts";
 import type { BodyPort, InsertOutcome, InsertReadiness } from "./start.ts";
 import { quietLog } from "./quiet-log.ts";
 import type { InputSeen, NewSessionEvent, SessionEvent, SessionStore } from "./store.ts";
-import type { ToolName } from "./tool-wire.ts";
+import type { ToolReply } from "./tool-wire.ts";
 import { FAILURE_KINDS, FAILURE_NOTICES, type FailureKind, opens, type StopFailure, type TurnReport } from "./turn-report.ts";
+import { type Unheard, Word } from "./word.ts";
 
 // 상태 읽기(insert.read) 한 번의 상한. hc get은 core에 한 번 묻는 읽기라 보내기처럼 조용함을 기다리지 않는다. 넘으면 아직 아무것도
 // 적지 않았으므로 보내지 않은 거절(busy)이고 감독이 새 전달로 다시 보낸다.
@@ -80,6 +82,12 @@ export const WAITING_NOTICES: Readonly<Record<FailureKind, string>> = {
   error: `지금은 답할 수 없어요. 모델을 쓰는 중에 오류가 났어요. ${PUT_OFF}`,
 };
 export const BLOCKED_NOTICE = `지금은 답할 수 없어요. ${PUT_OFF}`;
+// 답을 낸 뒤 실패한 말의 글에 붙는 끝. 맡긴 일의 결과는 다음 말에서 받을 수 없다: 감독은 부탁한 입력에만 결과를 준다.
+export const LEFT_NOTICES: Readonly<Record<Exclude<Unheard, "silent">, string>> = {
+  work: "맡긴 일의 결과는 전해 드리지 못하니, 필요하면 다시 부탁해 주세요.",
+  publication: "부탁한 PR이나 리뷰는 올라갔을 수 있으니, 다시 부탁하기 전에 GitHub에서 확인해 주세요.",
+};
+const failureNotice = (kind: FailureKind, unheard: Unheard): string => (unheard === "silent" ? FAILURE_NOTICES[kind] : `${FAILURE_NOTICES[kind]} ${LEFT_NOTICES[unheard]}`);
 
 // 턴이 오류로 끝난 뒤의 길. 없으면 오류 상태와 blocked를 모두 거절한다.
 export interface FailedTurnPaths {
@@ -169,8 +177,8 @@ export class SessionInputs {
   private waiting: { turn: string | null } | null = null;
   // 다음 말을 연 턴의 식별자. 그 턴의 훅이 다시 와도 뒤의 말의 것으로 보지 않는다.
   private readonly opened = new Set<string>();
-  // 마지막으로 넣은 말에 온, 답이 됐을 수 있는 답 도구 호출의 수. 제어가 그 말에 글을 냈으면 null이다.
-  private word: { calls: number } | null = null;
+  // 마지막으로 넣은 말에 온 도구 호출의 기억. 제어가 그 말에 글을 냈으면 null이다.
+  private word: Word | null = null;
   // 그 말에 제어가 내야 할 글.
   private owed: string | null = null;
   private muted = false;
@@ -228,7 +236,7 @@ export class SessionInputs {
     failed.turns.ended(error);
     // 이미 내기로 한 글은 앞서 실패한 말의 것이라 지우지 않는다.
     if (this.owed === null && error === null) this.word = null;
-    else if (error !== null && this.word?.calls === 0) this.owed = FAILURE_NOTICES[FAILURE_KINDS[error]];
+    else if (error !== null) this.owe(FAILURE_KINDS[error]);
     if (this.judging || (this.owed === null && error === null)) return;
     this.judging = true;
     this.enqueue(() => {
@@ -239,13 +247,16 @@ export class SessionInputs {
     });
   }
 
-  // 본체가 도구를 부른다. 받지 않아야 하면 null이다. 돌려주는 함수는 그 호출이 게시되지 않은 것이 확실할 때 답한 것으로 센 것을 되돌린다.
-  bodyCall(name: string): (() => void) | null {
+  // 턴이 실패한 말에 낼 글이 있으면 남긴다.
+  private owe(kind: FailureKind): void {
+    const unheard = this.word?.unheard() ?? null;
+    if (unheard !== null) this.owed = failureNotice(kind, unheard);
+  }
+
+  // 본체가 도구를 부른다. 받지 않아야 하면 null이다. 돌려주는 함수에 그 호출의 끝을 알린다: 다음 말로 넘어간 뒤에 와도 부른 때의 말에만 적힌다.
+  bodyCall(name: string, args: Uint8Array): ((sent: boolean, reply: ToolReply) => void) | null {
     if (this.muted) return null;
-    const { word } = this;
-    if (word === null || name !== ("request_reply" satisfies ToolName)) return () => {};
-    word.calls += 1;
-    return () => void (word.calls -= 1);
+    return this.word?.call(name, args) ?? (() => {});
   }
 
   // 이 세대에 시작됐고 끝나지 않은 실행.
@@ -292,7 +303,7 @@ export class SessionInputs {
     // 상태를 읽는 사이 정지가 적혔으면 경보만 내지 않는다.
     if (this.liveRun() !== null && (this.noted !== "told" || this.options.monoNow() >= this.noteDue)) this.alertBlocked();
     this.stuck = true;
-    if (this.word?.calls === 0) this.owed = FAILURE_NOTICES.error;
+    this.owe("error");
     this.revisitIn((await this.payOwed(failed, stop)) ? TURN_CHECK_MS : OWED_RETRY_MS, failed);
   }
 
@@ -368,18 +379,18 @@ export class SessionInputs {
   private async payOwed(failed: FailedTurnPaths, stop: AbortSignal): Promise<boolean> {
     const { owed, word } = this;
     this.owed = null;
-    if (owed === null || word === null || word.calls > 0) return true;
-    return this.letter("답 없이 끝난 턴의 말에 실패를 알리는 글을", owed, failed, stop);
+    if (owed === null || word === null || word.unheard() === null) return true;
+    return this.letter("답을 마치지 못한 턴의 말에 실패를 알리는 글을", owed, word, failed, stop);
   }
 
-  // 마지막으로 받은 것으로 적은 말에 글 하나를 낸다. 싣지 않은 것이 확실하면 남겨 두고 false다. 실은 글은 결과를 몰라도 다시 내지 않는다.
-  private async letter(what: string, text: string, failed: FailedTurnPaths, stop: AbortSignal): Promise<boolean> {
+  // 마지막으로 받은 것으로 적은 말(word)에 글 하나를 낸다. 싣지 않은 것이 확실하면 남겨 두고 false다. 실은 글은 결과를 몰라도 다시 내지 않는다.
+  private async letter(what: string, text: string, word: Word, failed: FailedTurnPaths, stop: AbortSignal): Promise<boolean> {
     this.word = null;
     this.muted = true;
     const { sent, failure } = await failed.reply(text, stop);
     this.told(what, failure);
     if (sent) return true;
-    this.word = { calls: 0 };
+    this.word = word;
     this.owed = text;
     return false;
   }
@@ -589,7 +600,7 @@ export class SessionInputs {
     if (!saved) return this.log(`세션 입력 ${body.input_id}: 영수증을 적지 못해 답할 수 없다는 글을 내지 않는다`);
     if (late.refusal !== null) return this.answer(body, epoch, refused(late.refusal));
     this.deliver([event], body, epoch, inserted);
-    if (!(await this.letter(`세션 입력 ${body.input_id}: 본체에 넣지 않고 답할 수 없다는 글을`, text, failed, stop))) this.revisitIn(OWED_RETRY_MS, failed);
+    if (!(await this.letter(`세션 입력 ${body.input_id}: 본체에 넣지 않고 답할 수 없다는 글을`, text, new Word(), failed, stop))) this.revisitIn(OWED_RETRY_MS, failed);
   }
 
   // 더 넣지 않기로 한 세션에 온 말. 본체의 상태를 보지 않는다.
@@ -611,7 +622,7 @@ export class SessionInputs {
     const { word, muted } = this;
     const waiting = { turn: null };
     this.waiting = waiting;
-    this.word = { calls: 0 };
+    this.word = new Word();
     this.muted = false;
     this.suspect = null;
     this.unblocked();
@@ -619,7 +630,7 @@ export class SessionInputs {
     return () => {
       restore();
       if (this.waiting === waiting) this.waiting = null;
-      this.word = this.word?.calls === 0 ? word : null;
+      this.word = this.word?.unheard() === "silent" ? word : null;
       this.muted = muted;
     };
   }

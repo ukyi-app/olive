@@ -19,6 +19,7 @@ import { callTool } from "../../src/body/socket.ts";
 import { assembleCandidate, type CandidateChunkReply } from "../../src/contract/v2/index.ts";
 import { TOOL_SOCKET } from "../../src/session/relay-layout.ts";
 import { encodeToolRequest } from "../../src/session/tool-wire.ts";
+import { executorKey } from "../supervisor/runtime/boot-world.ts";
 import { fakeHcFiles, startOf } from "../session/fake-body.ts";
 import { writeNetDir } from "../session/proc-net-fixture.ts";
 import {
@@ -224,11 +225,11 @@ const goodTurn = (text: string) => {
   const prompt_id = `g${++turns}`;
   return [["turn_start", { prompt_id }], ["request_reply", { text }], ["turn_end", { event: "Stop", prompt_id, stop_hook_active: "false" }]];
 };
-async function podSession(over: Parameters<typeof supervisor>[5] = {}) {
+async function podSession(over: Parameters<typeof supervisor>[5] = {}, diagnosis?: Parameters<typeof supervisor>[2]) {
   const w = world();
   const probe = sessionExecutor(w, 9);
   expect(await probe.proc.exited).toBe(94);
-  const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim(), undefined, undefined, undefined, over);
+  const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim(), diagnosis, undefined, undefined, over);
   const pod = sessionPod(w, sup.port);
   await running(sup);
   // 낸 말 하나와 그 말에 나간 글.
@@ -325,6 +326,29 @@ for (const accountRecord of [false, true]) test(`턴의 까닭(계정에 적기 
   await until(() => fields("beat").length > beats + 5, "답 뒤의 박자");
   const after = s.sup.ledger.peekAccounts();
   expect(after.known && after.value.states.map((row) => row.block?.state)).toEqual(accountRecord ? ["limited"] : []);
+}, 60_000);
+
+test("맡긴 뒤 실패한 턴: 시작을 알린 말에 결과를 전하지 못한다는 글이 하나 더 나가고, 맡긴 일을 거두고 답까지 한 말에는 더 나가지 않는다", async () => {
+  // 등록만 되고 붙지 않은 진단 실행기다. 감독은 부탁을 실제로 접수하고 작업자를 기다린다.
+  const settings = { programLimitMs: 300_000, assignDeadlineMs: 420_000, runTokens: 200_000, outputTokens: 12_000, queryLimit: 60, requestTokens: 200_000, briefProfile: "profile-1" };
+  const s = await podSession({}, { settings, worker: { storeId: randomUUID(), publicKeyRaw: executorKey().raw } });
+  const start = ["start_worker", { role: "diagnosis", task: { purpose: "diagnose", brief: "파드가 왜 재시작했나" } }];
+  const texts = async (jobId: string) => {
+    const mine = s.sup.front.received.all().filter((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === jobId);
+    return Promise.all(mine.map((output) => s.sup.front.textIn(output)));
+  };
+  const [begin, end] = failedTurn("server_error");
+  const told = await s.sup.front.submit([begin!, start, ["request_reply", { text: "조사를 시작했어요." }], ["cancel_worker", { ref: "$ref" }], ["request_reply", { text: "결과를 받지 못했어요." }], end!]);
+  await until(() => replies(s.sup, told.jobId) === 2, "거둔 뒤의 답");
+  const [again, failed] = failedTurn("rate_limit");
+  const left = await s.sup.front.submit([again!, start, ["request_reply", { text: "조사를 시작했어요." }], failed!]);
+  await until(() => replies(s.sup, left.jobId) === 2, "남은 일을 알리는 글");
+  expect(modelResults(s.w).filter((r) => r.name === "start_worker").map(textOf)).toEqual([0, 1].map(() => expect.objectContaining({ outcome: "ok", phase: "waiting_assignment" })));
+  expect(await texts(told.jobId)).toEqual(["조사를 시작했어요.", "결과를 받지 못했어요."]);
+  expect(await texts(left.jobId)).toEqual([
+    "조사를 시작했어요.",
+    "지금은 답하지 못했어요. 모델 사용이 제한돼 있어요. 맡긴 일의 결과는 전해 드리지 못하니, 필요하면 다시 부탁해 주세요.",
+  ]);
 }, 60_000);
 
 test("사용 한도: 앞 턴의 끝 훅이 그 턴 도중에 다시 와도 그 뒤의 말은 모델에 닿지 않는다", async () => {

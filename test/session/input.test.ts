@@ -21,6 +21,8 @@ import { SessionStore } from "../../src/session/store.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
 import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, type StopFailure, TURN_REPORT } from "../../src/session/turn-report.ts";
 import { INPUT_RECEIPT_WAIT_MS } from "../../src/supervisor/dispatch/session-input.ts";
+import type { PublicationAnswer } from "../../src/supervisor/frontdoor/publication-tool.ts";
+import type { ToolAnswer } from "../../src/supervisor/scheduler/tools.ts";
 import { startTlsServer, type TlsServer } from "../../src/supervisor/transport/tls-server.ts";
 import { createSessionFrameDecoder, encodeCredentialFrame, encodeFrame, encodeValueFrame } from "../../src/transport/framing.ts";
 import { createTlsClient } from "../../src/transport/tls-client.ts";
@@ -1137,17 +1139,18 @@ const INSERTED = { outcome: "inserted", refusal: null };
 const MINUTE = 60_000;
 
 // 시작된 실행 하나와, 연결기 대신 턴의 끝을 알리는 자리. 상태는 가짜 hc의 보고로 정하고, 감독은 답 글마다 supervisor.outcome으로 바로 답한다
-// (null이면 답을 미룬다). letters는 감독에 닿은 답 글과 그 글이 묶인 말이다.
+// (null이면 답을 미룬다). 다른 도구에는 ask가 정한 답을 준다. letters는 감독에 닿은 답 글과 그 글이 묶인 말이다.
+const REF = randomUUID();
 async function failing() {
   const body = realBody();
   let handler: ToolHandler | null = null;
-  const supervisor = { outcome: "ok" as string | null };
+  const supervisor = { outcome: "ok" as string | null, next: null as object | null };
   const letters: { jobId: string; text: string; answer: (outcome: string, reason?: string) => void }[] = [];
   const onCall = (peer: Peer, callId: string) => {
     const envelope = peer.got.find((e) => (e.header.action as string) === "tool_call" && (e.body as { call_id?: string }).call_id === callId)!;
-    const call = envelope.body as { run_id: string; input_job_id: string };
-    const answer = (outcome: string, reason?: string) => {
-      const text = JSON.stringify({ outcome, tool: "request_reply", reason });
+    const call = envelope.body as { run_id: string; input_job_id: string; tool: string };
+    const respond = (value: object) => {
+      const text = JSON.stringify(value);
       const bytes = new TextEncoder().encode(text);
       const meta = sealSessionEnvelope(
         {
@@ -1166,6 +1169,8 @@ async function failing() {
       peer.socket.write(frame(meta));
       peer.socket.write(valueFrame(callId, text));
     };
+    if (call.tool !== "request_reply") return respond(supervisor.next!);
+    const answer = (outcome: string, reason?: string) => respond({ outcome, tool: "request_reply", reason });
     letters.push({ jobId: call.input_job_id, text: JSON.parse(peer.values.get(callId)!).text, answer });
     if (supervisor.outcome !== null) answer(supervisor.outcome);
   };
@@ -1175,6 +1180,11 @@ async function failing() {
   const state = (word: string, records: unknown[] = []) => hc.setState({ reported: true, status: { state: word }, records });
   const tool = (name: string, args: Uint8Array) => handler!(name, args, new AbortController().signal);
   const reply = (text: string) => tool("request_reply", new TextEncoder().encode(JSON.stringify({ text })));
+  // 작업자나 게시의 도구를 부르고 감독이 answer로 답한다.
+  const ask = (answer: ToolAnswer | PublicationAnswer, args: object = { ref: REF }) => {
+    supervisor.next = answer;
+    return tool(answer.tool, new TextEncoder().encode(JSON.stringify(args)));
+  };
   // 연결기처럼 시작을 먼저 알린다.
   const report = async (error: StopFailure | null, turn: string = randomUUID()) => {
     await tool(TURN_REPORT, encodeTurnReport({ event: "start", turn }));
@@ -1210,7 +1220,7 @@ async function failing() {
   const textsTo = (d: Delivery) => letters.filter((l) => l.jobId === d.jobId).map((l) => l.text);
   const alerts = (line: string) => r.logs.filter((l) => l === line).length;
   const spaced = (count: number, last_at = Date.now()) => r.store().saveReopens({ count, last_at });
-  return { r, runId, hc, state, tool, reply, report, ended, put, again, talk, lapse, broken, letters, textsTo, alerts, spaced, supervisor, sent: () => hc.sends().length };
+  return { r, runId, hc, state, tool, reply, ask, report, ended, put, again, talk, lapse, broken, letters, textsTo, alerts, spaced, supervisor, sent: () => hc.sends().length };
 }
 
 test("오류로 끝난 턴 뒤(실제 본체 포트): 서버 일시 오류의 error는 턴이 끝난 것을 본 뒤 한 번만 받고, 도는 턴이 있거나 새 보고가 없으면 넣지 않는다", async () => {
@@ -2000,6 +2010,7 @@ function hooked(f: Awaited<ReturnType<typeof failing>>, held: Promise<void> = Pr
     stop: (prompt_id: string, active = false) => call(TURN_END, { event: "Stop", prompt_id, stop_hook_active: String(active) }),
     fail: (prompt_id: string | undefined, error: StopFailure) => call(TURN_END, { event: "StopFailure", prompt_id, error }),
     reply: (text: string) => call("request_reply", { text }),
+    call,
   };
 }
 
@@ -2331,3 +2342,182 @@ test("실패 글(실제 본체 포트): 게시 전에 거절된 답 호출만 �
     expect(f.textsTo(a).slice(1), reason).toEqual([...expected]);
   }
 }, 60_000);
+
+// ---- 답을 낸 뒤 실패한 턴 ----
+
+// 관리자와 정한 글이다. 앞부분은 답 없이 끝난 턴의 글과 같다.
+const ASK_AGAIN = "맡긴 일의 결과는 전해 드리지 못하니, 필요하면 다시 부탁해 주세요.";
+const CHECK_GITHUB = "부탁한 PR이나 리뷰는 올라갔을 수 있으니, 다시 부탁하기 전에 GitHub에서 확인해 주세요.";
+const LIMIT = "지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.";
+const ERROR = "지금은 답하지 못했어요. 모델을 쓰는 중에 오류가 났어요.";
+const NOTE = "조사를 시작했어요. 길면 7분쯤 걸려요.";
+
+type Asked = { readonly answer: ToolAnswer | PublicationAnswer; readonly args?: object };
+const OTHER = randomUUID();
+const started = (ref = REF): Asked => ({ answer: { outcome: "ok", tool: "start_worker", ref, phase: "queued" }, args: { role: "diagnosis", task: { purpose: "diagnose", brief: "질문" } } });
+const finished = (ref = REF): Asked => ({ answer: { outcome: "ok", tool: "worker_result", ref, result: { outcome: "completed", summary: "요약", items: [], refs: [] } }, args: { ref } });
+const refusedWith = (tool: string, reason: Extract<ToolAnswer, { outcome: "refused" }>["reason"], ref?: string): Asked => ({ answer: { outcome: "refused", tool, reason, field: null, ...(ref === undefined ? {} : { ref }) } });
+const unknownTo = (tool: string): Asked => ({ answer: { outcome: "unknown", tool } });
+const cancelled: Asked = { answer: { outcome: "ok", tool: "cancel_worker", ref: REF, cancel: "accepted", phase: "running" } };
+const published: Asked = { answer: { outcome: "ok", tool: "request_publication", job_id: randomUUID(), delivery: "pending" } };
+const publicationUnknown: Asked = { answer: { outcome: "unknown", tool: "request_publication" } };
+// 게시되기 전에 거절된 답 글이다.
+const REJECTED = Symbol("거절된 답");
+
+// 글(string)은 게시된 답이다. notice가 null이면 그 말에 글이 더 나가지 않는다.
+for (const [name, steps, notice] of [
+  ["맡기고 시작을 알린 뒤", [started(), NOTE], ASK_AGAIN],
+  ["이미 맡긴 작업이 있다는 거절을 받고 시작을 알린 뒤", [refusedWith("start_worker", "retry_conflict", REF), NOTE], ASK_AGAIN],
+  ["아직이라는 답과 모름만 받은 뒤", [started(), NOTE, refusedWith("worker_result", "result_not_ready"), refusedWith("worker_result", "result_cleanup_pending"), unknownTo("worker_result")], ASK_AGAIN],
+  ["아직이라는 답을 받고 글을 하나 더 낸 뒤", [started(), NOTE, refusedWith("worker_result", "result_not_ready"), "조금 더 걸려요."], ASK_AGAIN],
+  ["결과를 받고 답하기 전", [started(), NOTE, finished()], ASK_AGAIN],
+  ["실패한 결과를 받고 답하기 전", [started(), NOTE, refusedWith("worker_result", "result_check_failed")], ASK_AGAIN],
+  ["기한이 지난 결과라는 답을 받고 답하기 전", [started(), NOTE, refusedWith("worker_result", "result_expired"), REJECTED], ASK_AGAIN],
+  ["기한이 지난 결과라는 답까지 전한 뒤", [started(), NOTE, refusedWith("worker_result", "result_expired"), "답"], null],
+  ["결과의 답이 게시 전에 거절된 뒤", [started(), NOTE, finished(), REJECTED], ASK_AGAIN],
+  ["답한 뒤 새로 맡기고", [started(), NOTE, finished(), "답", started(OTHER)], ASK_AGAIN],
+  ["둘을 맡기고 하나만 답한 뒤", [started(), started(OTHER), NOTE, finished(), "답"], ASK_AGAIN],
+  ["거둔 일을 알리기 전", [started(), NOTE, cancelled], ASK_AGAIN],
+  ["게시를 부탁한 뒤", [started(), NOTE, finished(), published], CHECK_GITHUB],
+  ["게시를 부탁하고 모름을 받은 뒤", [started(), NOTE, finished(), publicationUnknown], CHECK_GITHUB],
+  ["게시까지 답한 뒤 새로 맡기고", [started(), NOTE, finished(), published, "답", started(OTHER)], CHECK_GITHUB],
+
+  ["결과까지 답한 뒤", [started(), NOTE, finished(), "답"], null],
+  ["실패한 결과까지 답한 뒤", [started(), NOTE, refusedWith("worker_result", "result_check_failed"), "답"], null],
+  ["답한 결과를 다시 물은 뒤", [started(), NOTE, finished(), "답", finished()], null],
+  ["거둔 일까지 알린 뒤", [started(), NOTE, cancelled, "결과를 받지 못했어요."], null],
+  ["게시까지 답한 뒤", [started(), NOTE, finished(), published, "답"], null],
+  ["맡기기 전에 시작 글만 낸 뒤", [NOTE], null],
+  ["맡기지 못했다고 답한 뒤", [refusedWith("start_worker", "account_not_allowed"), unknownTo("start_worker"), "맡기지 못했어요."], null],
+  ["답한 뒤 다른 도구를 부르고", ["답", { answer: { outcome: "ok", tool: "worker_status", ref: REF, phase: "running" } }, refusedWith("cancel_worker", "already_ended")], null],
+] as const satisfies readonly (readonly [string, readonly (string | typeof REJECTED | Asked)[], string | null])[]) {
+  test(`답을 낸 뒤 실패한 턴(실제 본체 포트): ${name} 실패하면 ${notice === null ? "글을 더 내지 않는다" : "남은 일을 알리는 글이 하나 나간다"}`, async () => {
+    const f = await failing();
+    const first = await f.talk();
+    for (const step of steps) {
+      if (typeof step === "string") await f.reply(step);
+      else if (step === REJECTED) {
+        f.supervisor.outcome = null;
+        const at = f.letters.length;
+        const call = f.reply("거절될 답");
+        await until(() => f.letters.length > at, 10_000);
+        f.letters[at]!.answer("refused", "malformed_argument");
+        await call;
+        f.supervisor.outcome = "ok";
+      } else expect((await f.ask(step.answer, "args" in step ? step.args : undefined)).kind).toBe("result");
+    }
+    const before = f.textsTo(first).length;
+    // 같은 끝이 두 번 와도 글은 하나다.
+    await f.report("rate_limit");
+    await f.report("rate_limit");
+    // 다음 말의 글은 앞 말에 더 나갈 글보다 뒤에 나간다.
+    const { d: next } = await f.put();
+    await until(() => f.textsTo(next).length === 1, 10_000);
+    expect(f.textsTo(first).slice(before)).toEqual(notice === null ? [] : [`${LIMIT} ${notice}`]);
+    expect(f.textsTo(next)).toEqual([WAITING_NOTICES.limit]);
+    expect(f.sent()).toBe(1);
+  }, 30_000);
+}
+
+test("답을 낸 뒤 실패한 턴(실제 연결기와 본체 포트): 맡긴 뒤 답 없이 실패하면 연결기의 글 하나만 나가고, 그 글이 게시 전에 거절됐으면 제어가 하나 낸다", async () => {
+  for (const rejected of [false, true]) {
+    const f = await failing();
+    const hooks = hooked(f);
+    const a = await f.talk();
+    await hooks.start("A");
+    f.supervisor.next = started().answer;
+    await hooks.call("start_worker", started().args!);
+    if (rejected) f.supervisor.outcome = null;
+    const ending = hooks.fail("A", "rate_limit");
+    await until(() => f.letters.length >= 1, 10_000);
+    if (rejected) f.letters[0]!.answer("refused", "malformed_argument");
+    f.supervisor.outcome = "ok";
+    await ending;
+    const { d: b } = await f.put();
+    await until(() => f.textsTo(b).length === 1, 10_000);
+    expect(f.textsTo(a)).toEqual(rejected ? [LIMIT, LIMIT] : [LIMIT]);
+  }
+}, 60_000);
+
+test("답을 낸 뒤 실패한 턴(실제 본체 포트): 싣지 못한 답은 답한 것이 아니고, 싣지 못한 글은 다시 연결된 뒤 그 말에 한 번만 나가며 다음 말에는 붙지 않는다", async () => {
+  const f = await failing();
+  const a = await f.talk();
+  await f.ask(started().answer);
+  await f.reply(NOTE);
+  await f.ask(finished().answer);
+  await f.r.cut();
+  expect(await f.reply("닿지 않는 답")).toEqual({ kind: "error", code: "supervisor_unavailable" });
+  f.state("error");
+  await f.report("server_error");
+  await until(() => f.r.logs.some((line) => line.endsWith("답을 받지 못했다(supervisor_unavailable)")), 10_000);
+  await f.r.rejoin();
+  const { d: b, receipt } = await f.put();
+  expect(receipt).toMatchObject(INSERTED);
+  await f.reply("답");
+  await f.report("rate_limit");
+  const { d: c } = await f.put();
+  await until(() => f.textsTo(c).length === 1, 10_000);
+  expect(f.letters.map(({ jobId, text }) => ({ jobId, text }))).toEqual([
+    { jobId: a.jobId, text: NOTE },
+    { jobId: a.jobId, text: `${ERROR} ${ASK_AGAIN}` },
+    { jobId: b.jobId, text: "답" },
+    { jobId: c.jobId, text: WAITING_NOTICES.limit },
+  ]);
+}, 30_000);
+
+test("답을 낸 뒤 실패한 턴(실제 본체 포트): 연결이 없어 싣지 못한 게시 부탁은 부탁한 것이 아니다", async () => {
+  const f = await failing();
+  const a = await f.talk();
+  await f.ask(started().answer);
+  await f.reply(NOTE);
+  await f.ask(finished().answer);
+  await f.r.cut();
+  expect(await f.ask(published.answer)).toEqual({ kind: "error", code: "supervisor_unavailable" });
+  await f.r.rejoin();
+  await f.report("rate_limit");
+  await until(() => f.textsTo(a).length === 2, 10_000);
+  expect(f.textsTo(a)).toEqual([NOTE, `${LIMIT} ${ASK_AGAIN}`]);
+}, 30_000);
+
+for (const word of ["idle", "error", "blocked"]) {
+  test(`답을 낸 뒤 실패한 턴(실제 본체 포트): 끝의 보고 없이 ${word}로 멈춘 말도 남은 일이 있을 때만 글이 하나 더 나간다`, async () => {
+    for (const left of [true, false]) {
+      const f = await failing();
+      const a = await f.talk();
+      await f.ask(started().answer);
+      await f.reply(NOTE);
+      await f.ask(finished().answer);
+      if (!left) await f.reply("답");
+      const before = f.letters.length;
+      f.state(word);
+      await f.lapse((ms) => ms === TURN_CHECK_MS);
+      await f.lapse((ms) => ms === REPORT_WAIT_MS);
+      if (word === "blocked") {
+        await until(() => f.alerts(BLOCKED_ALERT) === 1, 10_000);
+        await f.lapse((ms) => ms === TURN_CHECK_MS);
+        // 막힘 뒤에 끝의 보고가 와도 같은 말에 글이 둘 나가지 않는다.
+        await f.report("rate_limit");
+        const { d } = await f.put();
+        await until(() => f.textsTo(d).length === 1, 10_000);
+      } else await until(() => f.broken().length === 1, 10_000);
+      expect(f.textsTo(a).slice(before)).toEqual(left ? [`${ERROR} ${ASK_AGAIN}`] : []);
+    }
+  }, 60_000);
+}
+
+test("답을 낸 뒤 실패한 턴(실제 본체 포트): 막힌 동안 싣지 못한 글은 뒤에 온 까닭으로 바뀌어도 남은 일을 함께 알린다", async () => {
+  const f = await failing();
+  const a = await f.talk();
+  await f.ask(started().answer);
+  await f.reply(NOTE);
+  await f.r.cut();
+  f.state("blocked");
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  await until(() => f.r.logs.some((line) => line.endsWith("답을 받지 못했다(supervisor_unavailable)")), 10_000);
+  await f.report("rate_limit");
+  await f.r.rejoin();
+  const { d } = await f.put();
+  await until(() => f.textsTo(d).length === 1, 10_000);
+  expect(f.textsTo(a)).toEqual([NOTE, `${LIMIT} ${ASK_AGAIN}`]);
+}, 30_000);
