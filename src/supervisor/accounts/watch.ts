@@ -35,18 +35,24 @@ export interface AccountWatchPorts {
 
 const NOTHING_BLOCKED: AccountView = { states: [], refusals: [], picks: [] };
 
-// 한도 때문에 본체가 떠난 계정. 본체 차례의 맨 앞 켜진 계정이 한도이고 켜진 다른 후보가 있을 때만 있다.
-function movedFrom(registry: AccountRegistry, view: AccountView, now: number): string | null {
+// 한도 때문에 본체가 떠난 계정들. 본체 차례의 맨 앞 켜진 계정과 관리자가 본체에 직접 고른 계정 가운데 한도인 것이고, 켜진 다른 후보가 있을 때만 있다.
+function movedFrom(registry: AccountRegistry, view: AccountView, now: number): readonly string[] {
   const line = registry.orders.orchestrator?.subscriptions ?? [];
-  // 막힌 것이 없는 장부로 고르면 그 차례의 첫 켜진 후보가 나온다.
-  const firstOf = (subscriptions: readonly string[]): string | null => {
-    const { choice } = nextAccount({ ...registry, orders: { orchestrator: { credits: [], subscriptions } } }, NOTHING_BLOCKED, "orchestrator", now);
+  // 막힌 것이 없는 장부로 고르면 살아 있는 수동 선택이, 없으면 그 차례의 첫 켜진 후보가 나온다. 한도는 장부의 선택을 지우지 않는다.
+  const firstOf = (subscriptions: readonly string[], picks: AccountView["picks"] = []): string | null => {
+    const { choice } = nextAccount({ ...registry, orders: { orchestrator: { credits: [], subscriptions } } }, { ...NOTHING_BLOCKED, picks }, "orchestrator", now);
     return choice.kind === "candidate" ? choice.candidate.account : null;
   };
+  const left = (account: string | null, since: number): account is string => {
+    if (account === null || firstOf(line.filter((other) => other !== account)) === null) return false;
+    const block = view.states.find((row) => row.account === account && row.method === "subscription")?.block;
+    return block?.state === "limited" && since < block.recheckAt && now < block.recheckAt + MOVED_HOLD_MS;
+  };
   const front = firstOf(line);
-  if (front === null || firstOf(line.filter((account) => account !== front)) === null) return null;
-  const block = view.states.find((row) => row.account === front && row.method === "subscription")?.block;
-  return block?.state === "limited" && now < block.recheckAt + MOVED_HOLD_MS ? front : null;
+  const picked = firstOf(line, view.picks);
+  // 고르기 전에 확인할 때가 지난 한도는 그 선택을 막은 적이 없다. 세면 풀린 계정을 고르자마자 한도에 걸렸다고 알린다.
+  const pickedAt = view.picks.find((row) => row.seat === "orchestrator")?.manual.pickedAt ?? 0;
+  return [...(left(front, 0) ? [front] : []), ...(left(picked, pickedAt) ? [picked] : [])];
 }
 
 // tick은 주기마다 불러도 된다. 앞에 읽은 때부터 ACCOUNT_WATCH_EVERY_MS가 지났을 때만 읽고, 읽지 못한 것도 한 번으로 센다. 던지지 않는다.
@@ -79,7 +85,7 @@ export function createAccountWatch({ ledger, registry, clock, monoNow, log }: Ac
         const { choice } = nextAccount(registry, view, "orchestrator", now);
         for (const [account, accounts] of Map.groupBy([...names].filter((name) => ACCOUNT_NAME.test(name)), nameOf)) {
           const locked = view.states.some((row) => accounts.includes(row.account) && row.method === "subscription" && row.block?.state === "locked");
-          log("account_watch", { account, locked: flag(locked), moved: flag(moved !== null && accounts.includes(moved)), refused_main: refused(accounts, "orchestrator"), refused_diagnosis: refused(accounts, "diagnosis") });
+          log("account_watch", { account, locked: flag(locked), moved: flag(accounts.some((name) => moved.includes(name))), refused_main: refused(accounts, "orchestrator"), refused_diagnosis: refused(accounts, "diagnosis") });
         }
         log("account_watch_main", { blocked: flag(choice.kind === "none" && choice.reason === "all_blocked") });
       } catch {
