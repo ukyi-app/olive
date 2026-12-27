@@ -93,10 +93,11 @@ const STOP_TEXT: Readonly<Record<Stop, (limits: Limits) => string>> = {
   tools_missing: () => "조회 도구를 모델에게 잇지 못해 멈췄다.",
   model_refused: () => "모델의 자격이 거절됐다.",
   model_limited: () => "모델의 사용량 한도에 걸렸다.",
+  model_throttled: () => "모델 요청이 제한됐다. 사용량 한도인지는 확인하지 못했다.",
   model_unavailable: () => "모델이 답하지 않았다.",
 };
 // 메모가 없는 까닭을 이미 말한다.
-const MODEL_DOWN: ReadonlySet<Stop | null> = new Set(["model_refused", "model_limited", "model_unavailable"]);
+const MODEL_DOWN: ReadonlySet<Stop | null> = new Set(["model_refused", "model_limited", "model_throttled", "model_unavailable"]);
 
 const RELAY_DOWN = new Set(["unreachable", "no_answer", "answer_unreadable", "relay_not_ready"]);
 const tally = (values: readonly string[]) => {

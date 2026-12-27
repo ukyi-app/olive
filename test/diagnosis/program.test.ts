@@ -286,7 +286,7 @@ test("모델 쪽 오류 글은 메모로 쓰지 않는다", async () => {
 });
 
 test("API가 거절하면 상태 코드로 까닭을 나누고 오류의 글은 싣지 않는다: 시작하자마자와 조회 뒤", async () => {
-  const REASONS = [[401, "모델의 자격이 거절됐다."], [403, "모델의 자격이 거절됐다."], [429, "모델의 사용량 한도에 걸렸다."], [529, "모델이 답하지 않았다."]] as const;
+  const REASONS = [[400, "모델이 답하지 않았다."], [401, "모델의 자격이 거절됐다."], [403, "모델의 자격이 거절됐다."], [429, "모델 요청이 제한됐다. 사용량 한도인지는 확인하지 못했다."], [529, "모델이 답하지 않았다."]] as const;
   for (const [status, reason] of REASONS)
     for (const before of [[], [{ ask: [PODS] }]]) {
       const s = await stage([...before, { apiError: "API Error: fake-error-text", status }]);
@@ -305,6 +305,8 @@ test("모델의 실패는 이름과 풀리는 시각만 든 항목으로 실리�
     before: [{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1_900_000_000 } }],
   };
   const known = accepted(await (await stage([{ ask: [PODS] }, limited])).run());
+  // 한도라는 말은 판정이 한도로 가린 때만 나온다.
+  expect(texts(known, "risk")).toContain("멈춘 까닭: 모델의 사용량 한도에 걸렸다.");
   expect([failureOf(known), all(known).includes("fake-error-text")]).toEqual([{ cause: "usage_limit_reached", kind: "next", place: "subscription", advance: true, opensAt: 1_900_000_000_000 }, false]);
   expect(failureOf(accepted(await (await stage([{ ask: [PODS] }, { die: "SIGKILL" }])).run()))).toMatchObject({ cause: "no_result", opensAt: null });
 
