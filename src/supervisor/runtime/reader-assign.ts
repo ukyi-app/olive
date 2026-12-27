@@ -1,4 +1,5 @@
 // 격리 읽기 배정: 설정, 접수의 판단, 배정 전 사실. 파일·환경·시계·난수를 직접 읽지 않는다. 설명은 reader-assign.md다.
+import { READER_LIMITS } from "../../reader/limits.ts";
 import { readRequest } from "../../reader/request.ts";
 import type { Ledger } from "../../ledger/index.ts";
 import { selectAccount } from "../accounts/fixed.ts";
@@ -16,10 +17,16 @@ export type ReaderSettings = AuthorSettings;
 // 수집 1분, 모델 5분, 끝내기 3초와 시작 대기, 보고의 여유(src/reader/role.md "띄우기"). 이보다 짧으면 끝까지 간 읽기의 결과를 실행기가 버린다.
 export const READER_DEADLINE_MIN_MS = 7 * 60_000;
 
+const deadlineFits = (ms: number): boolean => Number.isSafeInteger(ms) && ms >= READER_DEADLINE_MIN_MS;
+// 역할은 이 예산을 받지 않고 제 고정 상한까지 쓴다. 그보다 작게 예약하면 장부의 합이 실제로 쓸 수 있는 양보다 적다.
+const tokensFit = (tokens: number): boolean => Number.isSafeInteger(tokens) && tokens >= READER_LIMITS.tokens;
+
 // adminTokens는 읽기를 더하기 전의 관리자 요청 한도다.
-export const readerSettingsFit = ({ assignDeadlineMs, runTokens }: ReaderSettings, adminTokens: number): boolean =>
-  Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs >= READER_DEADLINE_MIN_MS && Number.isSafeInteger(runTokens) && runTokens > 0 && Number.isSafeInteger(adminTokens + runTokens);
-export const readerFromEnv = (env: Readonly<Record<string, string | undefined>>) => pairFromEnv(READER_ENV, env, (value) => readerSettingsFit(value, 0));
+export const readerSettingsFit = ({ assignDeadlineMs, runTokens }: ReaderSettings, adminTokens: number): boolean => deadlineFits(assignDeadlineMs) && tokensFit(runTokens) && Number.isSafeInteger(adminTokens + runTokens);
+export function readerFromEnv(env: Readonly<Record<string, string | undefined>>): ReturnType<typeof pairFromEnv<(typeof READER_ENV)[number]>> {
+  const read = pairFromEnv(READER_ENV, env, ({ assignDeadlineMs }) => deadlineFits(assignDeadlineMs));
+  return read.ok && read.value !== null && !tokensFit(read.value.runTokens) ? { ok: false, name: READER_ENV[1], problem: "invalid" } : read;
+}
 
 // 실행 줄의 snapshot digest. 읽을 글은 역할이 도는 때에 모아 고정할 것이 없어 "snapshot 없음"의 표지 "olive-reader/no-snapshot"의 SHA-256이다.
 export const READER_SNAPSHOT_DIGEST = "080e668a34400132f2c78430cf3f5d1501e2226bb4d525f4c0194e12ad36b486";

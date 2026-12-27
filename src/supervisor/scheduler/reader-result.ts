@@ -3,7 +3,7 @@
 // 받은 것과 글자까지 같을 때만 준다. 하나라도 다르면 전체를 버린다. 글로 나가는 칸은 untrusted_note 하나다.
 import { limits, type Result } from "../../contract/v1/index.ts";
 import type { GetRejection } from "../../github/get.ts";
-import { AUTHORS, type Batch, SOURCE_KINDS, SOURCES_MAX, type Source } from "../../reader/batch.ts";
+import { AUTHORS, type Batch, BATCH_MAX_BYTES, SOURCE_KINDS, SOURCES_MAX, type Source } from "../../reader/batch.ts";
 import type { StopReason } from "../../reader/claude.ts";
 import type { CollectRejection, Omitted } from "../../reader/collect.ts";
 import type { RequestReason } from "../../reader/request.ts";
@@ -67,6 +67,9 @@ export const FAILED_REASONS: {
   },
 };
 
+// 풀리는 때를 함께 내는 까닭(src/reader/claude-stream.ts의 finish, src/reader/collect.ts의 rateLimit).
+const TIMED = new Set<string>(["rate_limit", "billing", "rate_limited"] satisfies (StopReason | CollectRejection)[]);
+
 const nameIn = <T extends string>(names: Readonly<Record<T, true>>, text: string | undefined): T | null => (text !== undefined && Object.hasOwn(names, text) ? (text as T) : null);
 const oneOf = <T extends string>(names: readonly T[], text: string | undefined): T | null => names.find((name) => name === text) ?? null;
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -115,7 +118,7 @@ function failureOf(items: Items): Read | null {
   // 모델 한도가 풀리는 때는 code에, 수집 한도가 풀리는 때는 retry_at에 있다.
   const at = from === "reader" ? code : retry;
   const seconds = at === null ? null : numberOf(at);
-  if (at !== null && seconds === null) return null;
+  if (at !== null && (seconds === null || !TIMED.has(name))) return null;
   return { reading: { state: "failed", stage: from, reason: name, retry_at: seconds }, rebuilt: failedResult(from, name, code, from === "reader" || seconds === null ? null : seconds * 1000) };
 }
 
@@ -155,7 +158,8 @@ function sourceOf([ref = "", kind, author, ...rest]: readonly string[]): Pick<So
 function claimOf([kind, ref = "", lines = "", ...rest]: readonly string[]): Claim | null {
   const about = oneOf(CLAIM_KINDS, kind);
   const [from, to, ...more] = lines.split("-").map(numberOf);
-  if (about === null || !REF.test(ref) || rest.length > 0 || more.length > 0 || !from || !to || from > to) return null;
+  // 원문이 없어 실제 줄 수는 모른다. 묶음의 바이트보다 많은 줄은 어느 원문에도 없다.
+  if (about === null || !REF.test(ref) || rest.length > 0 || more.length > 0 || !from || !to || from > to || to > BATCH_MAX_BYTES) return null;
   return { kind: about, ref, from_line: from, to_line: to };
 }
 

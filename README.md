@@ -271,7 +271,7 @@ src/main/
 ├── diagnosis.ts    # 진단 역할 프로그램 진입점: 표준 입력의 질문 → src/diagnosis/run.ts → 표준 출력의 결과
 ├── author.ts       # 작성 역할 프로그램 진입점: 표준 입력의 부탁 → src/author/run.ts → 표준 출력의 결과와 변경 묶음 파일 하나
 ├── reader.ts       # 격리 읽기 역할 프로그램 진입점: 표준 입력의 부탁(질문과 읽을 PR이나 이슈) → src/reader/run.ts → 표준 출력의 결과
-├── reviewer.ts     # 자체 리뷰 역할 프로그램 진입점: 표준 입력의 부탁과 변경 묶음 파일 → src/reviewer/run.ts → 표준 출력의 결과
+├── reviewer.ts     # 자체 리뷰 역할 프로그램 진입점: 표준 입력의 부탁과 변경 묶음 파일(공개 PR이면 부탁만) → src/reviewer/run.ts → 표준 출력의 결과
 ├── diagnosis-mcp.ts # 진단의 조회 도구 연결기(stdio) 진입점: 고정 인자 둘(환경을 읽지 않는다)
 ├── role-agent.ts   # 역할 컨테이너의 대리 진입점: 환경 → prepare → 제어 소켓에 붙음
 ├── agent-install.ts # init 컨테이너의 대리 설치(이미지의 대리 → 공유 볼륨)와 새 세대 표식(환경을 읽지 않는다)
@@ -301,9 +301,9 @@ src/ledger-copy/    # 장부 사본 작업: 감독과의 바이트 꼴(wire.ts, 
 src/observation/    # 관측 중계(환경을 읽지 않는다): 허용 리소스 표(resources.ts), 요청 대조(request.ts), 로그·지표의 요청 대조(signals-request.ts)와 시간 범위 확인(logsql.ts·metricsql.ts), 로그·지표의 답(signals-answer.ts), 나가는 요청(upstream.ts), 가림(redact.ts)과 메시지에 되풀이된 값 찾기(echoes.ts), 줄인 모드에서 아는 칸만 남기기(facts.ts), 서버와 답(relay.ts), 설명은 src/observation/observation.md
 src/author/         # 작성 역할의 코드(환경을 읽지 않는다). 원본 받기(fetch.ts), 압축본 해석(archive.ts), 작업 공간(workspace.ts, 셋의 설명은 source.md)과 고정 명령을 네트워크 없는 bwrap 안에서 돌리는 검증 샌드박스(sandbox.ts, 설명은 sandbox.md)와 작업 폴더 하나에서 Claude Code를 샌드박스를 강제한 채 한 번 돌리는 작성 실행(claude.ts·claude-settings.ts·claude-stream.ts, 설명은 claude.md), 저장소 하나에서 바뀐 파일만 담는 변경 묶음의 짓기와 읽기(bundle.ts·paths.ts·git-object.ts, 바이트의 모양은 bundle.md), 고친 작업 폴더에서 그 묶음을 만드는 결과 수집(collect.ts)과 원본과 묶음만으로 검증할 소스를 새 폴더에 다시 짓기(source.ts, 둘의 설명은 collect.md), 그 소스를 정해진 명령(commands.ts)으로 검증해 영수증을 내고 나갈 바이트의 비밀을 검사하기(verify.ts, 설명은 verify.md)다. 이 부품들을 한 번의 실행으로 잇는 것은 run.ts, 모델에게 주는 고정 지시는 prompt.ts, 결과의 꼴은 result.ts다(설명은 author.md)
 src/diagnosis/      # 진단 역할 프로그램과 조회 도구의 연결기(환경을 읽지 않는다). 설명은 src/diagnosis/diagnosis.md
-src/reader/         # 격리 읽기 작업자에게 넘기는 원문 묶음과 그 결과의 모양, 결과 검사기(순수 모듈), 원문을 GitHub 공개 저장소에서 모으는 수집기(collect.ts). 설명은 src/reader/reader.md. PR이나 이슈 하나의 글을 모아 도구 없는 Claude Code에 한 번 보이는 역할 프로그램은 run.ts, 부탁은 request.ts, 읽을 수 있는 저장소는 targets.ts, 모델에게 주는 글은 prompt.ts, 띄우기는 claude.ts·claude-stream.ts, 역할의 결과는 role-result.ts다(설명은 role.md)
+src/reader/         # 격리 읽기 작업자에게 넘기는 원문 묶음과 그 결과의 모양, 결과 검사기(순수 모듈), 원문을 GitHub 공개 저장소에서 모으는 수집기(collect.ts). 설명은 src/reader/reader.md. PR이나 이슈 하나의 글을 모아 도구 없는 Claude Code에 한 번 보이는 역할 프로그램은 run.ts, 부탁은 request.ts, 읽을 수 있는 저장소는 targets.ts, 모델에게 주는 글은 prompt.ts, 띄우기는 claude.ts·claude-stream.ts, 모델 한 번의 상한은 limits.ts, 역할의 결과는 role-result.ts다(설명은 role.md)
 src/github/         # 자격 없이 GitHub의 공개 자료를 CONNECT 프록시로만 받는 한 자리(get.ts). 작성 역할의 원본 받기와 격리 읽기의 수집기가 함께 쓴다
-src/reviewer/       # 자체 리뷰에 넘길 자료(material.ts·diff.ts), 지시문(instructions.ts), 결과 검사와 영수증(review.ts). 순수 모듈이다. 설명은 src/reviewer/reviewer.md. 이것들과 리뷰 실행을 한 번의 실행으로 잇는 것은 run.ts, 나갈 글의 비밀 검사는 outgoing.ts, 역할의 결과는 result.ts다(설명은 role.md)
+src/reviewer/       # 자체 리뷰에 넘길 자료(material.ts·diff.ts), 지시문(instructions.ts), 결과 검사와 영수증(review.ts). 순수 모듈이다. 설명은 src/reviewer/reviewer.md. 이것들과 리뷰 실행을 한 번의 실행으로 잇는 것은 run.ts, 나갈 글의 비밀 검사는 outgoing.ts, 역할의 결과는 result.ts다(설명은 role.md). 공개 PR을 두 커밋으로 보는 부탁은 pull-*.ts다(설명은 pull.md)
 src/reviewer/codex*.ts # 그 자료로 도구 없는 Codex를 한 번 돌리는 리뷰 실행(codex.ts), 설정과 자격 파일(codex-config.ts), 이벤트 판정(codex-events.ts). 설명은 src/reviewer/codex.md
 src/secret-scan/    # 비밀 검사(scan.ts, 비밀을 뜻하는 이름은 names.ts, 쿠키와 인증 머리글은 headers.ts, 가림 표시는 mark.ts, 중계의 칸에서 끝이 분명하지 않은 값은 open-end.ts): 글에서 자격·이메일·tailnet 이름·Tailscale 주소를 가리거나 막는다. 밖으로 나가는 글을 다루는 곳이 함께 쓴다
 contracts/fixtures/v1/  # 계약 사례(accept/, reject/)
@@ -916,7 +916,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_REVIEW_ASSIGN_DEADLINE_MS` | 자체 리뷰의 배정 시각부터 실행의 기한까지(ms). 예 `1500000`(25분). 20분(`1200000`)보다 커야 한다: 역할 프로그램의 단계 상한을 더한 값(`src/supervisor/runtime/review-assign.ts`의 `REVIEW_DEADLINE_MIN_MS`)이다. 이 시간 동안 진단도 기다린다 | 차트(자체 리뷰를 켜는 값) | 자체 리뷰 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 20분 이하이거나, 작성이 꺼져 있으면 91 |
 | `OLIVE_REVIEW_RUN_TOKENS` | 자체 리뷰 실행 하나의 예산(토큰). 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(자체 리뷰를 켜는 값) | 위와 같음(기한의 20분 조건은 빼고) |
 | `OLIVE_READER_ASSIGN_DEADLINE_MS` | 격리 읽기의 배정 시각부터 실행의 기한까지(ms). 권하는 값은 `480000`(8분)이다. 7분(`420000`) 이상이어야 한다: 역할 프로그램의 단계 상한에 여유를 더한 값(`src/supervisor/runtime/reader-assign.ts`의 `READER_DEADLINE_MIN_MS`)이다. 이 시간 동안 진단과 작성도 기다린다 | 차트(격리 읽기를 켜는 값) | 격리 읽기 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 7분보다 짧거나, 진단이 꺼져 있으면 91 |
-| `OLIVE_READER_RUN_TOKENS` | 격리 읽기 실행 하나의 예산(토큰). 예 `200000`. 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 역할 프로그램이 지킨다 | 차트(격리 읽기를 켜는 값) | 위와 같음(기한의 7분 조건은 빼고) |
+| `OLIVE_READER_RUN_TOKENS` | 격리 읽기 실행 하나의 예산(토큰). 예 `200000`. 이 값은 예약량이다: 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 사용량은 역할 프로그램이 이 값과 상관없이 제 고정 상한(`src/reader/limits.ts`의 `READER_LIMITS.tokens`)으로 판정한다 | 차트(격리 읽기를 켜는 값) | 위와 같음(기한의 7분 조건은 빼고). 역할의 고정 상한보다 작아도 91 |
 
 서명 키는 경로만 환경에서 읽고 PEM 값은 감독에만 붙인 Secret 파일에서 읽는다(아래 "공개 저장소"). 실제 현관의 키 둘도 같다: 환경은 파일 경로만 주고, 키 내용은 기록·오류 글에 싣지 않는다.
 
@@ -999,11 +999,21 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **고정 T1 부탁을 넣는 명령:** `homelab olive test-job 00000000-0000-4000-8000-000000000109 t1-fixed-program diagnosis t1_fixed_program test-front-door/00000000-0000-4000-8000-000000000109 921cb0367f6529305ab67ccde99dcf9e5629777718b3d9f309d32c052502b5aa --apply`. CLI는 값 여섯을 꼴만 걸러 그대로 넘기고 감독의 `test-job`(아래 "감독 관리 통로")이 그대로 장부에 적으므로 이 값이면 고정 부탁이 된다. 재시도 키(둘째 값)도 이 값 그대로다. **다시 부르기:** 넣은 부탁이 아직 대기 중일 때 같은 명령을 다시 부르면, 관리 명령이 활성 대기 한도(1)를 같은 줄 조회보다 먼저 보므로 `limit`(1)이고 새 줄은 없다. 대기가 한도 아래일 때 다시 불러 장부가 같은 (소유자, 키)·같은 내용의 줄을 찾으면 `existing`(0)이다(아래 "같은 키로 다시 부르기"). 다음 바퀴는 새 장부로 한다(D-119). **값 하나라도(재시도 키 포함) 다르면** 다섯 사실이 비고, 고르기는 `true`인 사실을 누락보다 먼저 보므로 결과가 앞 실행 사실로 갈린다: 앞 작업자 실행의 종료 미확인이 `true`면 `refused`/`prior_run_end_unconfirmed`, `false`면 `evidence_missing`(다섯 이름) 보류, 실행·점유를 읽지 못하면(모름·던짐·꼴 틀림) `evidence_missing`(여섯 이름) 보류다. 어느 쪽이든 배정하지 않는다. **함정:** 고정 값을 바꾸면 이 명령도 함께 바꾼다.
 - **그다음:** 고정 T1 부탁은 배정 전 사실을 지나 실행기·계정·자격 고르기로 간다. 그 판정은 위 "배정이 보는 출처"의 배정 정책 값(등록행·기대 revision·고정 계정·자격 판)이 한다.
 
+### 감독을 다시 띄우기 전에
+
+**감독이나 세션 파드를 다시 띄우면 본체가 답을 쓰고 있던 말은 답 없이 끝난다.** 역할을 켜거나 끌 때도, 이미지만 바꿀 때도 같다. 말은 본체에 들어간 때 처리한 것으로 적히고, 다시 뜬 감독은 앞 세션을 정지한 뒤 새 세션에 그다음 말부터 준다(`src/ledger/restore.ts`, `test/e2e/session-roundtrip.test.ts`의 갈래 4). 아직 보내지 않은 말은 새 세션이 받는다. **보내는 중이던 말은 본체에 닿지 않았어도 넣은 것으로 칠 수 있어, 그 답도 나오지 않을 수 있다.**
+
+- **멈추기:** 첫 교체 전부터 마지막 교체까지 새 부탁을 보내지 않는다. 대신 막아 주는 관리 명령은 없다(`src/supervisor/admin/protocol.ts`의 `ADMIN_COMMANDS`). 경보가 보낸 입력은 이것으로 멈추지 않는다. 교체 직전에 아래를 다시 보고, **교체 앞뒤로 들어온 경보와 말은 현관의 최종 답과 하나씩 견줘 답이 없는 것은 다시 부탁한다.** 확인한 직후에 들어온 것까지 막는 방법은 없다.
+- **최종 답이 나왔는지는 현관에서 본다.** 보낸 말마다 답이 있어야 한다. **함정:** 작업자에게 맡긴 말은 "시작했다"는 알림이 먼저 나온다. 그것은 최종 답이 아니다.
+- **진행 중인 답이 있는지 보여 주는 관리 명령은 없다.** `status`, `holds`, `runs`에서 세션은 쉴 때도 답을 쓸 때도 같은 `running`이다. 작업자가 끝나고 본체가 답을 쓰는 동안에는 대기와 작업자 줄이 이미 비어 있다.
+- **기록으로는 두 줄을 견준다.** 감독의 `session_receipt` 가운데 `kind`가 `applied`인 줄은 말 하나를 처리한 것으로 적은 때다. 세션 실행기의 `정상으로 끝난 턴의 보고를 받아들였다`(`src/session/input.ts`의 `TURN_ACCEPTED`)는 그 말의 턴이 정상으로 끝난 때다. 마지막 `applied` 뒤에 이 줄이 있고, 그 뒤에 새 `session_input`(`kind`가 `sent`)이 없으면 그때까지 보낸 말은 끝난 것이다. 새 `sent`가 있으면 그 말의 최종 답까지 기다린다. 턴이 오류로 끝났거나 본체에 넣지 않고 안내 글로 답한 말에는 이 줄이 없다. 답이 현관에 닿았는지는 이 줄로 알 수 없다.
+
 ### 진단 배정
 
 관리자의 질문을 진단 작업자에게 맡기는 길을 켠다. 설명은 `src/supervisor/runtime/diagnosis-assign.md`(숫자와 배정 전 사실)와 `src/supervisor/runtime/worker-tool-wiring.md`(도구와 답 쥐기)다.
 
 - **켜기:** 환경 `OLIVE_DIAGNOSIS_*` 일곱을 모두 넣고, 등록표에 활성 진단 실행기를 둔다. 대상은 `diagnosis`(`src/supervisor/roles/policy.ts`)이고 `instance`는 다른 활성 실행기와 겹치면 안 된다. 일곱이 모두 비면 대화만 되고 작업자 도구 넷은 `unknown_tool`이다.
+- **켜거나 끄기 전에:** **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다.
 - **올리는 차례:** 감독과 작업자의 이미지 → `stdin: "brief"`가 든 진단 프로필(새 revision, `OLIVE_PROFILE_REVISIONS`도 같은 값) → 본체 이미지와 `OLIVE_DIAGNOSIS_*`. 끌 때는 거꾸로다.
 - **시험 작업과 함께 켜지 않는다:** `OLIVE_TEST_JOBS=on`이면 91이다. 같은 역할의 실행 계획이 둘이 된다.
 - **켜면 대화의 답 글도 비밀 검사를 지난다.** 비밀로 보이는 값은 `[masked:…]`로 나가고, 가릴 자리를 짚지 못하면 안내 글이 대신 나간다. 코드 이야기의 `token = …` 꼴도 가려진다. 봇이 막을 꼴의 검사는 켜지 않아도 한다(위 "출력 생산자" 아래).
@@ -1016,6 +1026,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 - **켜기:** 진단이 켜진 감독에 환경 `OLIVE_AUTHOR_*` 둘을 넣는다. `OLIVE_PROFILE_REVISIONS`에 `code_author` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표(`src/supervisor/roles/policy.ts`)가 정한 작성 대상이 없으면 91이다.
 - **등록표에 활성 작성 실행기가 없으면** 감독은 뜨고 작성만 꺼진다.
+- **켜거나 끄기 전에:** **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다.
 - **올리는 차례:** 작성 이미지와 실행기 → 감독의 `OLIVE_AUTHOR_*` → 기록 `author_tools`의 `linked`가 `true`인지 확인 → 본체 init의 다섯째 인자 `author`. 본체만 켜면 맡길 수 있다고 말하고 늘 거절당한다.
 - **끄기 전에:** 자체 리뷰가 켜져 있으면 아래 "자체 리뷰 배정"의 끄는 차례를 먼저 마친다. `OLIVE_REVIEW_*`가 남은 채 `OLIVE_AUTHOR_*`를 빼면 감독이 91로 끝나 뜨지 않는다.
 - **끄는 차례:** 본체 init의 다섯째 인자 → 감독의 `OLIVE_AUTHOR_*` → 관리 명령 `holds`의 `runs`에 `executor/code_author/`로 시작하는 `executorId`가 없는지 확인(`truncated`가 `false`일 때만 믿는다) → 등록표의 작성 줄과 작성 실행기. 시작하지 않은 작성은 감독이 스스로 닫는다. **함정:** 시작한 작성이 남은 채 실행기를 내리면 그 실행의 끝을 확인하지 못해 새 진단도 배정되지 않고, 관리자가 자리를 풀어야 한다(아래 "감독 관리 통로"의 "자리 풀기").
@@ -1029,6 +1040,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 작성이 낸 변경을 다른 회사의 모델이 한 번 보게 맡긴다. **기본은 꺼짐이고, 지금은 켜도 접수가 `account_not_allowed`로 끝난다:** 리뷰어의 자격을 정하지 않았다. 켜고 끄는 차례, 거절의 뜻, 진단이 기다리는 시간은 `src/supervisor/runtime/review-assign.md`에 있다.
 
 - **켜기:** 작성이 켜진 감독에 환경 `OLIVE_REVIEW_*` 둘을 넣는다. `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표가 정한 대상 `reviewer`가 없으면 91이다.
+- **켜거나 끄기 전에:** **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다.
 - **초안 PR의 부탁:** 이 스위치가 켜진 감독에만 게시 도구 `request_publication`이 생긴다(기록 `publication_tool`). 본체는 다섯째 인자를 `publish`로 바꿔야 부른다. 검증과 리뷰의 통과가 같은 묶음에 있는 변경만 나간다(`src/supervisor/frontdoor/publication-tool.md`).
 - **끄는 차례:** 본체 init의 다섯째 인자를 `author`로 → 감독의 `OLIVE_REVIEW_*`(이미지는 그대로) → 관리 명령 `status`의 `queued`가 `0`인지, `holds`의 `runs`와 `slotHolds`에 `executor/pr_review/`로 시작하는 `executorId`가 없는지 확인(`truncated`가 `false`일 때만 믿는다) → 등록표의 리뷰 줄과 리뷰 실행기 → 감독 이미지. `queued`가 양수면 되돌리지 않고 0을 기다린다. 예외 하나는 `src/supervisor/runtime/review-assign.md` "끄기"에 있다. **함정:** 이 확인 없이 감독 이미지를 되돌리면, 시작하지 않은 리뷰가 작업자 자리를 묶어 진단이 멈춘다. `holds`에는 시작하지 않은 리뷰가 보이지 않는다.
 
@@ -1036,10 +1048,11 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 공개 PR 하나의 글을 도구 없는 작업자에게 읽힌다. **기본은 꺼짐이다.** 부탁의 꼴, 결과, 켜고 끄는 차례는 `src/supervisor/runtime/reader-assign.md`에 있다.
 
-- **켜기:** 진단이 켜진 감독에 환경 `OLIVE_READER_*` 둘을 넣는다. 작성은 꺼져 있어도 된다. `OLIVE_PROFILE_REVISIONS`에 `isolated_reader` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표가 정한 대상 `reader`가 없으면 91이다. 등록표에 활성 읽기 실행기가 없으면 감독은 뜨고 읽기만 꺼진다.
+- **켜기:** 진단이 켜진 감독에 환경 `OLIVE_READER_*` 둘을 넣는다. 작성은 꺼져 있어도 된다. `OLIVE_PROFILE_REVISIONS`에 `isolated_reader` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표가 정한 대상 `reader`가 없으면 91이다. 등록표에 그 대상의 활성 읽기 실행기가 없으면 감독은 뜨고 읽기만 꺼진다.
+- **켜거나 끄기 전에:** **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다.
 - **같은 입력에서 읽기와 작성은 하나만 받는다.** 먼저 부탁한 것이 취소됐거나 끝났어도 같다.
-- **끄는 차례:** 본체의 읽기 → 감독의 `OLIVE_READER_*`(이미지는 그대로) → 관리 명령 `status`의 `queued`가 `0`이고 `holds`에 `executor/isolated_reader/`로 시작하는 `executorId`가 없는지 확인 → 등록표의 읽기 줄과 실행기 → 감독 이미지. **함정:** 이 확인 없이 이미지를 되돌리면 시작하지 않은 읽기가 작업자 자리를 묶을 수 있다.
-- **기록:** `reader_assign`(숫자), `reader_tools`(`linked`: 읽기의 부탁을 이었는가. `readerExecutors`: 활성 읽기 실행기 수).
+- **끄는 차례:** 읽기를 맡긴 말의 진단까지 끝남 → 본체의 읽기 → 감독의 `OLIVE_READER_*`(이미지는 그대로) → 관리 명령 `runs`에 `isolated_reader`의 `queued`가 0건이고 `holds`의 `runs`와 `slotHolds`에 `executor/isolated_reader/`로 시작하는 `executorId`가 없는지 확인(둘 다 `truncated`가 `false`일 때만 믿는다) → 등록표의 읽기 줄과 실행기 → 감독 이미지. **함정:** 이 확인 없이 이미지를 되돌리면 시작하지 않은 읽기가 작업자 자리를 묶을 수 있다.
+- **기록:** `reader_assign`(숫자), `reader_tools`(`linked`: 읽기의 부탁을 이었는가. `readerExecutors`: 대상 `reader`의 활성 읽기 실행기 수).
 - **종단 시험:** `test/e2e/reader-roundtrip.test.ts`.
 
 ### 감독 관리 통로
