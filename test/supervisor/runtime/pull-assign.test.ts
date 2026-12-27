@@ -1,5 +1,5 @@
 // 공개 PR 리뷰 배정(src/supervisor/runtime/pull-assign.ts)과 그 접수, 현관에 묻는 동안의 규칙, 결과 읽기. 실제 임시 장부, 실제 질문 보관소, 실제 처리기와 잇기 조각,
-// 실제 배정 박자로 돈다. 가짜는 시계, 붙어 있는 실행기, 현관의 답, 계정의 선택, 보내기다. 실제 감독과 현관 연결 위의 길은 test/e2e/pull-review-roundtrip.test.ts가 본다.
+// 실제 배정 박자로 돈다. 가짜는 시계, 붙어 있는 실행기, 현관의 답, 보내기다. 실제 감독과 현관 연결 위의 길은 test/e2e/pull-review-roundtrip.test.ts가 본다.
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +12,6 @@ import { changeDigest, type PullRequest, pullRequestText, readPullRequest } from
 import { pullResultOf, readPullResult } from "../../../src/reviewer/pull-result.ts";
 import { resultOf } from "../../../src/reviewer/result.ts";
 import type { AccountRef } from "../../../src/supervisor/accounts/fixed.ts";
-import { selectAccount } from "../../../src/supervisor/accounts/fixed.ts";
 import { type AssignLoopPolicy, type AssignLoopPorts, assignAndStartTick } from "../../../src/supervisor/dispatch/assign-loop.ts";
 import { resendTick } from "../../../src/supervisor/dispatch/resend.ts";
 import { roleCredentialPort } from "../../../src/supervisor/dispatch/role-credential.ts";
@@ -48,7 +47,7 @@ const diagnose = { role: "diagnosis", task: { purpose: "diagnose", brief: "왜 �
 const refused = (reason: string, field: string | null = null) => ({ outcome: "refused", tool: "start_worker", reason, field });
 const UNKNOWN = { outcome: "unknown", tool: "start_worker" };
 
-function world({ source = "admin", pull: takes = true, isFit = true }: { source?: string; pull?: boolean; isFit?: boolean } = {}) {
+function world({ source = "admin", pull: takes = true, accounts = [SUBSCRIPTION] }: { source?: string; pull?: boolean; accounts?: readonly AccountRef[] } = {}) {
   const [dir, time] = [tempDir(), { at: NOW }];
   const clock = () => time.at;
   const made = createFileResultBackend({ dir, maxRecordBytes: 20_480 });
@@ -61,9 +60,7 @@ function world({ source = "admin", pull: takes = true, isFit = true }: { source?
   const claims: unknown[] = [];
   const signing = executorKey().privateKey;
   const assignment = { allowed: NAMES.map((role) => ({ target: ROWS[role].target, roles: [role] })), registrations: NAMES.map((role) => ROWS[role]), expected: { profile_revision: "profile-1", policy_revision: "policy-1" } };
-  // 역할 표가 리뷰의 방식을 비워 두어, 계정이 정해진 뒤의 길은 선택을 바꿔 본다.
-  const choose: NonNullable<AssignLoopPolicy["selectAccount"]> = (role, accounts) => (role === "pr_review" ? { kind: "fixed", account: SUBSCRIPTION } : selectAccount(role, accounts));
-  const base = withDiagnosis({ assignment, accounts: [SUBSCRIPTION], plans: [], queue: { alertMaxWaitMs: MINUTE, requestBudget: { admin: 0, alert: 0 } }, originOf, ...(isFit ? { selectAccount: choose } : {}) } as AssignLoopPolicy, DIAGNOSIS);
+  const base = withDiagnosis({ assignment, accounts, plans: [], queue: { alertMaxWaitMs: MINUTE, requestBudget: { admin: 0, alert: 0 } }, originOf } as AssignLoopPolicy, DIAGNOSIS);
   const policy = withPullReview(base, PULL);
   const ledger: Ledger = ready(open(tempPath(), { clock }));
   const brief = briefReader(ledger, results);
@@ -204,8 +201,8 @@ describe("접수", () => {
     expect(await w.start(ask())).toMatchObject({ outcome: "ok" });
   });
 
-  test("경보가 만든 입력과 방식을 비워 둔 역할 표는 묻기 전에 거절하고, 출처를 모르면 모름이다", async () => {
-    for (const [over, expected] of [[{ source: "alert" }, refused("origin_not_allowed")], [{ isFit: false }, refused("account_not_allowed")], [{ source: "odd" }, UNKNOWN]] as const) {
+  test("경보가 만든 입력과 구독 계정 하나가 없는 감독은 묻기 전에 거절하고, 출처를 모르면 모름이다", async () => {
+    for (const [over, expected] of [[{ source: "alert" }, refused("origin_not_allowed")], [{ accounts: [] }, refused("account_not_allowed")], [{ accounts: [{ ...SUBSCRIPTION, method: "api_key" }] }, refused("account_not_allowed")], [{ source: "odd" }, UNKNOWN]] as const) {
       const w = world(over);
       expect<unknown>([over, await w.start(ask()), w.nothing(), w.state.asked]).toEqual([over, expected, [[], []], []]);
     }
@@ -544,8 +541,8 @@ test("실행 계획과 한도: 역할의 상한보다 긴 기한만 받고, 관�
   const made = withPullReview(base, PULL);
   expect(made.plans.at(-1)).toEqual({ role: "pr_review", purpose: "pull_review", snapshotDigest: null, budgetLeft: PULL.runTokens, runDurationMs: PULL.assignDeadlineMs });
   expect(made.queue.requestBudget).toEqual({ admin: base.queue.requestBudget.admin + PULL.runTokens, alert: base.queue.requestBudget.alert });
-  const fits = (assignDeadlineMs: number, runTokens = 1, adminTokens = 0) => pullReviewSettingsFit({ assignDeadlineMs, runTokens }, adminTokens);
-  expect([fits(PULL_LIMITS.totalMs), fits(PULL_LIMITS.totalMs + 1), fits(Number.NaN), fits(22 * MINUTE, 0), fits(22 * MINUTE, 1, Number.MAX_SAFE_INTEGER)]).toEqual([false, true, false, false, false]);
+  const fits = (assignDeadlineMs: number, runTokens = 100_000, adminTokens = 0) => pullReviewSettingsFit({ assignDeadlineMs, runTokens }, adminTokens);
+  expect([fits(PULL_LIMITS.totalMs), fits(PULL_LIMITS.totalMs + 1), fits(Number.NaN), fits(22 * MINUTE, 99_999), fits(22 * MINUTE, 100_000, Number.MAX_SAFE_INTEGER)]).toEqual([false, true, false, false, false]);
   expect(pullRequestText(REQUEST)).not.toBeNull();
 });
 
@@ -577,6 +574,7 @@ describe("환경 값", () => {
       for (const bad of ["0", "-1", "1.5", "22m", "01320000"]) expect([bad, pullOf({ ...on, [name]: bad })]).toEqual([bad, [name, "invalid"]]);
     }
     expect(pullOf({ ...on, [DEADLINE]: "1200000" })).toEqual([DEADLINE, "invalid"]);
+    expect(pullOf({ ...on, [TOKENS]: "99999" })).toEqual([TOKENS, "invalid"]);
   });
   test("맡길 수 없는 조립은 뜨지 않는다: 진단이 꺼짐, 기대 revision이 없음, 대상이 없음. 꺼져 있으면 셋 다 보지 않는다", () => {
     const bad: [Record<string, string>, unknown][] = [

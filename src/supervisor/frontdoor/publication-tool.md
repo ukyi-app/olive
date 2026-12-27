@@ -153,7 +153,7 @@
 | 본체(`src/body/config.ts`의 `BODY_CHANGES`) | 다섯째 인자 `publish`(`author`의 일을 포함한다) | 도구 목록에 이름이 없고, 불러도 연결기가 모르는 도구로 거절한다. 자체 리뷰의 부탁(`start_worker`의 `pr_review`)도 같다 |
 
 1. 봇이 게시 후보를 받아 초안 PR을 만들 수 있는지 본다. 받지 못하는 봇에는 후보를 내도 거절만 돌아온다.
-2. 리뷰어의 자격을 정하고 자체 리뷰를 켠다(`src/supervisor/runtime/review-assign.md` "켜기"). 자격이 없으면 리뷰의 접수가 `account_not_allowed`라 후보는 나가지 않는다.
+2. 자체 리뷰를 켠다(`src/supervisor/runtime/review-assign.md` "켜기"). 감독의 고정 계정이 구독 하나가 아니면 리뷰의 접수가 `account_not_allowed`라 후보는 나가지 않는다.
 3. 감독의 기록 `publication_tool`에 `linked: true`가 있는지 본다. 켜지지 않은 감독은 이 줄을 남기지 않는다.
 4. 세션 실행기의 제어를 이 도구를 아는 판으로 올린 뒤에 본체의 다섯째 인자를 `publish`로 바꾼다. 앞 판의 제어는 이름을 몰라 `unknown_tool`로 거절한다. 본체 이미지의 허용 목록(`config/claude/managed-settings.json`)에는 이름이 이미 있고, 목록에 내는 것은 이 인자가 정한다.
 

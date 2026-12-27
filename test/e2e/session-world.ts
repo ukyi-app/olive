@@ -11,7 +11,6 @@ import { assembleCandidate, type CandidateChunkReply, type Envelope, FRONTDOOR_C
 import { openLedger } from "../../src/ledger/index.ts";
 import { liveFrontDoorFrom } from "../../src/main/supervisor.ts";
 import { frontDoorOriginOf } from "../../src/supervisor/frontdoor/effects.ts";
-import { selectAccount } from "../../src/supervisor/accounts/fixed.ts";
 import { bootSupervisor, type LogFields, type SupervisorDeps, type SupervisorSettings } from "../../src/supervisor/runtime/boot.ts";
 import type { AuthorSettings } from "../../src/supervisor/runtime/author-assign.ts";
 import { type DiagnosisSettings, withDiagnosis } from "../../src/supervisor/runtime/diagnosis-assign.ts";
@@ -241,10 +240,10 @@ export interface DiagnosisOptions {
   readonly worker?: DiagnosisWorker;
   // 작성까지 켠 조립의 재료: 작성 설정, 작성 실행기 한 줄.
   readonly author?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker };
-  // 자체 리뷰까지 켠 조립의 재료. admitted가 참이면 역할 표가 비워 둔 방식을 이 시험에서만 구독 하나로 연다.
-  readonly review?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker; readonly admitted: boolean };
-  // 공개 PR 리뷰까지 켠 조립의 재료. 실행기는 자체 리뷰와 같은 하나다. admitted의 뜻도 같다.
-  readonly pulls?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker; readonly admitted: boolean };
+  // 자체 리뷰까지 켠 조립의 재료. settings가 없으면 등록표와 대상 표에는 리뷰 실행기가 있고 환경만 없는 감독이다.
+  readonly review?: { readonly settings?: AuthorSettings; readonly worker: DiagnosisWorker };
+  // 공개 PR 리뷰까지 켠 조립의 재료. 실행기는 자체 리뷰와 같은 하나다. settings의 뜻도 같다.
+  readonly pulls?: { readonly settings?: AuthorSettings; readonly worker: DiagnosisWorker };
   // 격리 읽기까지 켠 조립의 재료. 작성이나 자체 리뷰 없이도 켠다.
   readonly reader?: { readonly settings: AuthorSettings; readonly worker: DiagnosisWorker };
 }
@@ -309,8 +308,8 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     assign: withDiagnosis({ ...base.assign, assignment, accounts: [ACCOUNT], originOf: frontDoorOriginOf }, diagnosis?.settings ?? null),
     ...(diagnosis === undefined ? {} : { diagnosis: diagnosis.settings }),
     ...(diagnosis?.author === undefined ? {} : { author: diagnosis.author.settings }),
-    ...(diagnosis?.review === undefined ? {} : { review: diagnosis.review.settings }),
-    ...(diagnosis?.pulls === undefined ? {} : { pullReview: diagnosis.pulls.settings }),
+    ...(diagnosis?.review?.settings === undefined ? {} : { review: diagnosis.review.settings }),
+    ...(diagnosis?.pulls?.settings === undefined ? {} : { pullReview: diagnosis.pulls.settings }),
     ...(diagnosis?.reader === undefined ? {} : { reader: diagnosis.reader.settings }),
     ...over,
   };
@@ -350,7 +349,6 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     log: (event, fields = {}) => log.push({ event, fields }),
     make: capturingMakers(captured, [], {
       ...(disk === undefined ? {} : { storeProbe: (ports) => createStoreProbe({ ...ports, everyMs: 200 }) }),
-      ...((diagnosis?.review ?? diagnosis?.pulls)?.admitted === true ? { selectAccount: (role, accounts) => (role === "pr_review" ? { kind: "fixed", account: ACCOUNT } : selectAccount(role, accounts)) } : {}),
     }),
   };
   const booted = await bootSupervisor(settings, deps, new AbortController().signal);
