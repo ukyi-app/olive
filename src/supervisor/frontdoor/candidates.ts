@@ -9,25 +9,27 @@
 // - 작업자 갈래(장부 frontDoorCandidateRef): 이 현관에 낸 출력(자체 등록이 달린 출력 제외)의 후보 digest와 같은 digest의 결과 보고 자리.
 //   보관 기한은 새로 정하지 않는다(D-80 미정): 결과 보관소에 남아 있는 동안만 주고, 보관소의 지우기가 지우면 unavailable이다. 그래서
 //   판정 포트(ReadGate)는 보관된 것을 늘 읽을 수 있다고 답한다.
-// - 게시 갈래(장부의 게시 줄, artifacts가 있을 때만): 이 현관에 낸 publication_candidate의 작업·실행·입력·묶음·두 세대가 그 줄에서 다시 지은 본문의
-//   지문과 같고, 확정 전이고, 두 세대가 지금 세대이고, 맡긴 입력을 취소하거나 잊지 않았을 때만 묶음 보관소의 바이트를 준다. 입력의 만료는 막지
+// - 게시 갈래(장부의 게시 줄, artifacts나 reviews가 있을 때만): 이 현관에 낸 publication_candidate의 종류·작업·실행·입력·내용·두 세대가 그 줄에서 다시 지은 본문의
+//   지문과 같고, 확정 전이고, 두 세대가 지금 세대이고, 맡긴 입력을 취소하거나 잊지 않았을 때만 그 종류의 바이트를 준다. 변경 묶음이면 입력의 만료는 막지
 //   않는다: 후보는 싣기 전에 장부에 먼저 적히고(실제로 실렸는지는 여기서 가르지 않는다), 만료는 원문을 두는 시간이 끝난 것이지 관리자가 거둔 것이
 //   아니다. 끝은 보관소의 기한이 정한다: 정리가 아직 지우지 않았어도 정각부터 주지 않고, 읽은 뒤와 봉하기 직전에 본다. 시각을 모르면 답하지 않는다.
+//   PR 리뷰의 내용은 보관한 결과와 부탁에서 다시 지으므로 끝이 그 둘과 세션의 기한 가운데 가장 이른 것이다. 손상도 만료처럼 줄 수 없음이다.
+//   변경 묶음의 손상은 다르다: 보관소가 그 파일을 지운 뒤에만 줄 수 없음이고, 지우지 못하면 답하지 않는다. 리뷰의 결과와 부탁은 본체의 답과 정리도 읽는 기록이라 묻기가 지우지 않는다.
 //   함정: 접수 문이 닫혀 있으면 unavailable이 아니라 답하지 않음이다. 재시작 중의 잠깐 닫힘을 unavailable로 답하면 현관이 not_posted로 확정하고,
 //   확정된 작성 실행은 다시 올릴 수 없다. 정지로 닫힌 것이면 다시 열릴 때 세대가 달라 unavailable이 된다.
 // 낸 적 없음, 보관 자리가 장부에 없음, 기한 지남·잊음·취소, 보관소에서 지워짐은 모두 unavailable 한 값이다(v2.md "줄 수 없음": 갈래를
 // 나누면 짧은 글을 추측해 해시로 묻는 쪽이 그 글의 존재를 안다).
 // 다른 입력의 온전한 기록도 unavailable이다(그 입력으로는 줄 수 없음).
-// 답하지 않음(undefined): 장부·시계·보관소·접수 문을 읽지 못함(모름), 기록 손상, 묻기 상한을 넘음. 현관에는 시간 초과(모름)라 같은 묻기를
+// 답하지 않음(undefined): 장부·시계·보관소·접수 문을 읽지 못함(모름), 답 글과 작업자 결과의 기록 손상, 묻기 상한을 넘음. 현관에는 시간 초과(모름)라 같은 묻기를
 // 다시 낸다.
 // 함정: 내용 바이트와 digest를 기록·예외에 싣지 않는다. observe는 갈래 이름만 받는다.
 import { candidatePieceOf, type CandidatePiece, limits } from "../../contract/v2/index.ts";
-import type { FrontDoorSelfCandidate, Ledger } from "../../ledger/index.ts";
+import type { FrontDoorSelfCandidate, Ledger, Publication } from "../../ledger/index.ts";
 import type { ArtifactStore } from "../scheduler/artifact-store.ts";
 import { type CandidateAnswer, type ReadGate, readCandidate, readReply, type ResultBackend } from "../scheduler/result-store.ts";
 import type { IntakeGate } from "./effects.ts";
 import type { CandidateReply, FrontDoorCandidates } from "./link.ts";
-import { issuedPublication, WITHDRAWN_ONLY_AT } from "./publication-output.ts";
+import { issuedPublication, type PublicationKind, WITHDRAWN_ONLY_AT } from "./publication-output.ts";
 import { replyRequestDigest } from "./reply-candidates.ts";
 
 // 묻기 남용의 상한(구현 값). 감독 프로세스 전체에서 이 창 안에 받은 묻기가 상한에 닿으면 창이 지날 때까지 답하지 않는다. 연결마다
@@ -66,11 +68,17 @@ function gateOf(gate: IntakeGate): { open: false } | { open: true; stop: number 
 // 기록용 갈래. limited: 상한을 넘어 답하지 않음. unknown: 장부·보관소·접수 문을 읽지 못함(손상 포함). 내용·digest는 싣지 않는다.
 export type CandidateNote = { readonly kind: "limited" } | { readonly kind: "unknown"; readonly cause: "ledger" | "store" | "corrupt" | "clock" | "gate" };
 
+// 게시 후보의 바이트를 읽는 곳. expiresAt은 그 바이트를 줄 수 있는 끝이다(정각부터 주지 않는다). 지문이 다른 바이트는 missing이어야 한다.
+export interface PublicationBytes {
+  read(runId: string, digest: string): { readonly status: "ok"; readonly bytes: Uint8Array; readonly expiresAt: number } | { readonly status: "missing" | "unknown" };
+}
+
 export interface CandidateDeps {
   readonly ledger: CandidateLedger;
   readonly backend: ResultBackend;
-  // 작성 실행의 변경 묶음. 없으면 게시 갈래를 보지 않는다(장부도 더 읽지 않는다).
+  // 작성 실행의 변경 묶음과 공개 PR 리뷰의 내용. 둘 다 없으면 게시 갈래를 보지 않는다(장부도 더 읽지 않는다).
   readonly artifacts?: Pick<ArtifactStore, "read">;
+  readonly reviews?: PublicationBytes;
   // 조립의 접수 문(runtime/boot.ts의 candidateIntake). 자체 갈래는 열려 있고 정지 세대가 낸 출력의 것과 같을 때만 준다. 닫힘은 false,
   // 판정 불능은 던져야 한다(답하지 않음). 판정 불능을 false로 주면 줄 수 있는 후보를 unavailable로 확정한다.
   readonly gate: IntakeGate;
@@ -82,6 +90,10 @@ export interface CandidateDeps {
 const STORED_IS_READABLE: ReadGate = { readable: () => ({ known: true, value: true }) };
 
 export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
+  const sources: readonly (readonly [PublicationKind, Pick<ArtifactStore, "read"> | PublicationBytes])[] = [
+    ...(deps.artifacts === undefined ? [] : [["pull_request", deps.artifacts] as const]),
+    ...(deps.reviews === undefined ? [] : [["pull_request_review", deps.reviews] as const]),
+  ];
   // 창 안에서 받은 묻기의 시각(오름차순). 길이는 상한을 넘지 않는다.
   const asked: number[] = [];
   const note = (value: CandidateNote) => {
@@ -163,21 +175,33 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
     }
     return null;
   };
-  // 게시 갈래. null이면 줄 수 없음, 문자열이면 답하지 않는다(그 갈래의 모름). 두 실행이 같은 묶음을 냈으면 줄이 둘이고, 하나라도 자격이 있으면 준다.
+  // 줄 하나가 낸 후보의 본문과 그 종류의 바이트를 읽는 곳. 종류는 줄에 없어 본문의 지문이 맞는 것으로 정한다.
+  const issuedFrom = (row: Publication, runId: string, owner: string) => {
+    for (const [kind, source] of sources) {
+      const issued = issuedPublication(deps.ledger, row, runId, owner, kind);
+      if (issued === "unknown") return "unknown";
+      if (issued !== null) return { issued, source };
+    }
+    return null;
+  };
+  // 게시 갈래. null이면 줄 수 없음, 문자열이면 답하지 않는다(그 갈래의 모름). 두 실행이 같은 내용을 냈으면 줄이 둘이고, 하나라도 자격이 있으면 준다.
   // seenAt은 링크가 이미 본 시각이다. 다시 읽은 시계가 그보다 이르면 이것을 쓴다.
-  const bundlePiece = (artifacts: Pick<ArtifactStore, "read">, candidateDigest: string, offset: number, seenAt = 0): CandidateReply | null | "ledger" | "store" | "gate" | "clock" => {
+  const publicationPiece = (candidateDigest: string, offset: number, seenAt = 0): CandidateReply | null | "ledger" | "store" | "gate" | "clock" => {
     const { ledger } = deps;
     const listed = ledger.publications();
     if (!listed.known) return "ledger";
+    // 한 줄의 보관소를 읽지 못해도 같은 내용을 낸 다른 줄로 줄 수 있다. 끝까지 없을 때만 모름이다: 없음으로 답하면 현관이 그 게시를 올리지 않음으로 확정한다.
+    let isStoreUnread = false;
     for (const row of listed.value) {
       if (row.candidateDigest !== candidateDigest || row.runId === null || row.state === "confirmed") continue;
       const run = ledger.getRun(row.runId);
       if (!run.known) return "ledger";
       const owner = run.value?.inputRequestId ?? null;
       if (owner === null) continue;
-      const issued = issuedPublication(ledger, row, row.runId, owner);
-      if (issued === "unknown") return "ledger";
-      if (issued === null) continue;
+      const from = issuedFrom(row, row.runId, owner);
+      if (from === "unknown") return "ledger";
+      if (from === null) continue;
+      const { issued, source } = from;
       const input = ledger.inputSource({ requestId: owner, now: WITHDRAWN_ONLY_AT });
       const epoch = ledger.runEpoch();
       if (!input.known || !epoch.known) return "ledger";
@@ -185,25 +209,25 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
       const gate = gateOf(deps.gate);
       if (gate === null || !gate.open) return "gate";
       if (gate.stop !== issued.stopGeneration || epoch.value !== issued.executionGeneration) continue;
-      const bundle = artifacts.read(row.runId, candidateDigest);
-      if (bundle.status !== "ok") {
-        if (bundle.status === "unknown") return "store";
+      const stored = source.read(row.runId, candidateDigest);
+      if (stored.status !== "ok") {
+        if (stored.status === "unknown") isStoreUnread = true;
         continue;
       }
       const at = readNow();
       if (at === null) return "clock";
-      if (Math.max(at, seenAt) >= bundle.expiresAt) continue;
-      if (offset >= bundle.bytes.length) return null;
+      if (Math.max(at, seenAt) >= stored.expiresAt) continue;
+      if (offset >= stored.bytes.length) return null;
       return {
-        ...candidatePieceOf(bundle.bytes, offset),
-        closesAt: bundle.expiresAt,
-        expired: (observedAt) => bundleReply(artifacts, candidateDigest, offset, observedAt),
+        ...candidatePieceOf(stored.bytes, offset),
+        closesAt: stored.expiresAt,
+        expired: (observedAt) => publicationReply(candidateDigest, offset, observedAt),
       };
     }
-    return null;
+    return isStoreUnread ? "store" : null;
   };
-  const bundleReply = (artifacts: Pick<ArtifactStore, "read">, candidateDigest: string, offset: number, seenAt?: number): CandidateReply | undefined => {
-    const found = bundlePiece(artifacts, candidateDigest, offset, seenAt);
+  const publicationReply = (candidateDigest: string, offset: number, seenAt?: number): CandidateReply | undefined => {
+    const found = publicationPiece(candidateDigest, offset, seenAt);
     if (typeof found !== "string") return found ?? { state: "unavailable" };
     note({ kind: "unknown", cause: found });
     return undefined;
@@ -262,7 +286,7 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
     if (answer.status === "ok") {
       return { state: "chunk", total: answer.total, chunk_b64url: Buffer.from(answer.bytes).toString("base64url") };
     }
-    if (answer.status === "unavailable" && deps.artifacts !== undefined) return bundleReply(deps.artifacts, candidateDigest, offset);
+    if (answer.status === "unavailable" && sources.length > 0) return publicationReply(candidateDigest, offset);
     // invalid는 물은 위치가 내용 밖이다(계약 해석기가 digest·위치의 꼴은 이미 보았다). 낸 후보라도 그 위치의 조각은 없으므로 줄 수 없음이다.
     if (answer.status === "unavailable" || answer.status === "invalid") return { state: "unavailable" };
     note({ kind: "unknown", cause: answer.status === "corrupt" ? "corrupt" : ledgerUnknown ? "ledger" : "store" });

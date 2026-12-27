@@ -80,7 +80,7 @@ import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
 import { authorFactSource, authorPort, type AuthorSettings, authorSettingsFit, withAuthor, withAuthorPolicy } from "./author-assign.ts";
 import { DIAGNOSIS_BRIEF_MAX_CHARS, DIAGNOSIS_ROLE, type DiagnosisSettings, diagnosisFactSource, diagnosisToolPolicy } from "./diagnosis-assign.ts";
 import { publicationWork, reviewBundleReader, reviewFactSource, reviewPort, type ReviewSettings, reviewSettingsFit, withReview } from "./review-assign.ts";
-import { pullReviewFactSource, pullReviewPort, type PullReviewSettings, pullReviewSettingsFit, pullRunOf, runPurpose, withPullReview } from "./pull-assign.ts";
+import { pullPublicationWork, pullReviewBytes, pullReviewFactSource, pullReviewPort, type PullReviewSettings, pullReviewSettingsFit, pullRunOf, runPurpose, withPullReview } from "./pull-assign.ts";
 import { readerFactSource, readerPort, type ReaderSettings, readerSettingsFit, withReader } from "./reader-assign.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
@@ -93,7 +93,7 @@ import { createWireSink, type WireSink } from "./sink.ts";
 import { createStoreProbe, probeStore, STORE_PROBE_EVERY_MS } from "./store-probe.ts";
 import { createStoreSweeps } from "./store-sweeps.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
-import { briefReader, createToolPorts } from "./tools-adapter.ts";
+import { briefReader, createToolPorts, pullReviewReader } from "./tools-adapter.ts";
 import { attachedWorkersOf, createWorkerWiring, type ReadBase, type ReadPull, type WorkerWiring } from "./worker-tool-wiring.ts";
 import { createWorkerWatch } from "./worker-watch.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
@@ -1229,6 +1229,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       const candidates = ledgerCandidates({
         ledger,
         backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }),
+        ...(pullReview === null ? {} : { reviews: pullReviewBytes(ledger, pullReviewReader(ledger, backend.backend), ledgerClock) }),
         gate: candidateIntake,
         now: ledgerClock,
         observe: (note) => log("frontdoor_candidate", note.kind === "limited" ? { kind: note.kind } : { kind: note.kind, cause: note.cause }),
@@ -1510,16 +1511,19 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           ...(pullReview === null ? {} : { pull: { port: pullReviewPort(ledger, storedBrief, assignPolicy), readPull } }),
           ...(readBase === null ? {} : { author: { port: authorPort(ledger, storedBrief, assignPolicy.originOf, assignPolicy.accounts), readBase } }),
           ledger, ports: { ...ports, ...reviewing, ...reading, workers: { attached: attachedWorkers } }, now: ledgerClock, monoNow: () => deps.monoNow(), setTimer: deps.setTimer, programLimitMs: diagnosis.programLimitMs });
-        if (review !== null && artifacts !== undefined) {
+        // 자체 리뷰를 맡기지 못하는 감독은 변경을 낼 근거가 없어, 변경의 작업을 없는 작업으로 답한다.
+        const changes = review !== null && artifacts !== undefined;
+        if (changes || pullReview !== null) {
+          const changeWork: ReturnType<typeof publicationWork> = changes ? publicationWork(ledger, ports.ledger.readResult, storedBrief, ledgerClock) : () => ({ known: true, value: null });
           publication = createPublicationWiring({
             ledger,
-            work: publicationWork(ledger, ports.ledger.readResult, storedBrief, ledgerClock),
-            artifacts,
+            work: pullReview === null ? changeWork : pullPublicationWork(pullReviewReader(ledger, backend.backend), ledgerClock, changeWork),
+            ...(changes ? { artifacts } : {}),
             outputs: { ledger, gate: intake, current: currentLink, now: ledgerClock, random: deps.random },
             replyWaitMs: frontReplyWaitMs,
             monoNow: () => deps.monoNow(),
           });
-          log("publication_tool", { linked: true });
+          log("publication_tool", { linked: true, ...(pullReview === null ? {} : { changes, pullReviews: true }) });
         }
       }
       // request_reply의 내부 연산 의존은 시험 고정 답과 같은 값이다(문은 접수 문, 링크는 지금 링크, 결과 보관소는 같은 백엔드).
