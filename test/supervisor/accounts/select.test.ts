@@ -406,6 +406,25 @@ describe("본체의 새 세션", () => {
     }
   });
 
+  test("모두 짐작이면 마지막 계정 바로 다음부터 한 바퀴를 본다. 마지막 계정이 차례에 없으면 맨 앞부터다. 새 업무일의 첫 세션도 같다", () => {
+    const doc = { ...DOC, accounts: ["first", "second", "third", "fourth"].map((name) => ({ name, enabled: true, methods: ["subscription", "api_key"] })) };
+    const cases: [string, readonly string[], readonly string[], string][] = [
+      ["차례가 넷이고 바로 다음 계정이 잠겼다", ["first", "second", "third", "fourth"], ["third"], "fourth"],
+      ["마지막 계정이 차례에서 빠졌다", ["first", "third", "fourth"], [], "first"],
+    ];
+    for (const newDay of [false, true]) {
+      for (const [name, subscriptions, locked, expected] of cases) {
+        const { ledger, time, pick } = body([["first", 300], ["second", 120]], { registry: registryOf({ ...doc, orders: { ...doc.orders, orchestrator: { subscriptions } } }) });
+        for (const account of ["first", "second", "third", "fourth"]) {
+          if (locked.includes(account)) fails(ledger, account, { state: "locked" }, "subscription_auth_failed");
+          else guessed(ledger, account, NOW - 100 * MINUTE);
+        }
+        time.day = newDay ? NOW - 1 : NOW - 12 * HOUR;
+        expect([name, newDay, pick()]).toEqual([name, newDay, expected]);
+      }
+    }
+  });
+
   test("짐작한 앞 계정만 건너뛴다: 그 사이의 막힌 적 없는 계정으로는 돌아간다. 돌아가는 것도 상한을 받고 관리자가 고른 계정은 받지 않는다", () => {
     const middle = body([["first", 300], ["third", 120]]);
     guessed(middle.ledger, "first", NOW - 125 * MINUTE);
