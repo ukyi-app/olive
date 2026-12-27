@@ -37,7 +37,7 @@ COPY --from=base-files / /rootfs/
 COPY --from=author-build --chmod=0555 /out/olive-author /rootfs/opt/olive/olive-author
 # Bun의 저작권 글. 역할 프로그램에 든 Bun과 검증 명령의 Bun이 같은 판이라 하나로 둘을 덮는다. oven/bun 이미지에는 이 글이 없다.
 # 이 글은 함께 링크된 것(JavaScriptCore 등)의 라이선스를 이름과 링크로만 적는다. LGPL과 Apache의 전문은 바탕의 common-licenses에 있다.
-ADD --checksum=sha256:362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd --chmod=0644 https://raw.githubusercontent.com/oven-sh/bun/bun-v1.4.5/LICENSE.md /rootfs/usr/share/doc/bun/LICENSE.md
+COPY --chmod=0644 images/licenses/bun-1.4.5/LICENSE.md /rootfs/usr/share/doc/bun/LICENSE.md
 # 패키지에서 쓰는 파일만 옮긴다. git은 실행 파일 하나다: 원격 도우미와 perl 스크립트는 필요 없다.
 # 저작권 글도 함께 옮긴다. 공개 레지스트리에 올리는 이미지라, 이 도구들의 라이선스(GPL, LGPL 등)가 그 글을 함께 줄 것을 요구한다.
 RUN mkdir /pkg \

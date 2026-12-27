@@ -5,6 +5,7 @@ import { COMMANDS } from "../../src/author/commands.ts";
 import { HOMELAB_SMOKE } from "../../src/author/request.ts";
 import { AUTHOR_EXIT } from "../../src/main/author.ts";
 import { readText, root } from "../files.ts";
+import { BUN_LICENSE_PATH, bunLicenseCopy, fetching } from "./licenses.ts";
 
 // 작성 역할 이미지(images/author/)의 계약. 이미지 안의 파일과 실행은 빌드의 image-check와 run-check가 보고, 여기서는 그 검사가 빠지지 않는지와
 // 빌드가 보지 못하는 것(고정, 기본 명령, 코드의 표와의 대조)을 본다. 레지스트리에 올리는 job의 꼴은 test/repo.test.ts가 본다.
@@ -42,14 +43,10 @@ test("작성 이미지: 최종 단계는 검사한 파일을 옮기고 uid 10002
   expect(all.flatMap(({ lines }) => lines).filter((line) => /^(?:ENV|ARG|EXPOSE|VOLUME)\b/.test(line))).toEqual([]);
 });
 
-test("작성 이미지: 밖에서 받는 파일은 날짜로 고정한 보관소의 패키지 넷과 이 판 Bun의 저작권 글이고 모두 해시로 대조한다", async () => {
-  const lines = (await stages(FILE)).flatMap((one) => one.lines);
-  const added = lines.filter((line) => line.startsWith("ADD "));
-  expect(lines.filter((line) => /https?:\/\//.test(line))).toEqual(added);
-  const pinned = (await readText(".bun-version")).trim();
-  // 받은 파일의 모드는 기본이 0600이라, 모드를 주지 않으면 역할 uid가 읽지 못한다.
-  expect(added.at(-1)!.replace(/sha256:[0-9a-f]{64} /, "sha256:<해시> ")).toBe(`ADD --checksum=sha256:<해시> --chmod=0644 https://raw.githubusercontent.com/oven-sh/bun/bun-v${pinned}/LICENSE.md /rootfs/usr/share/doc/bun/LICENSE.md`);
-  expect(added.slice(0, -1).map((line) => /^ADD --checksum=sha256:[0-9a-f]{64} https:\/\/snapshot\.debian\.org\/archive\/debian\/\d{8}T\d{6}Z\/pool\/main\/\S+_amd64\.deb \/debs\/([a-z0-9]+)\.deb$/.exec(line)?.[1])).toEqual(["bubblewrap", "socat", "libwrap0", "git"]);
+test("작성 이미지: 밖에서 받는 파일은 날짜로 고정한 보관소의 패키지 넷이고 모두 해시로 대조한다. Bun의 저작권 글은 저장소의 것을 옮긴다", async () => {
+  const added = fetching((await stages(FILE)).flatMap((one) => one.lines));
+  expect(added.map((line) => /^ADD --checksum=sha256:[0-9a-f]{64} https:\/\/snapshot\.debian\.org\/archive\/debian\/\d{8}T\d{6}Z\/pool\/main\/\S+_amd64\.deb \/debs\/([a-z0-9]+)\.deb$/.exec(line)?.[1])).toEqual(["bubblewrap", "socat", "libwrap0", "git"]);
+  expect((await stage("image-check")).lines).toContain(bunLicenseCopy(`/rootfs${BUN_LICENSE_PATH}`));
 });
 
 test("작성 이미지: 진입점을 autoload 없이 glibc 대상으로 컴파일하고, 파일과 실행의 검사를 빠뜨리지 않는다", async () => {
@@ -77,6 +74,6 @@ test("작성 이미지: 검증 명령의 Bun은 표가 적은 자리와 해시�
 });
 
 test("작성 이미지: 저장소에서 옮기는 파일이 모두 있다", async () => {
-  const sources = (await stages(FILE)).flatMap(({ lines }) => lines).filter((line) => line.startsWith("COPY ") && !line.includes("--from=")).flatMap((line) => line.split(" ").slice(1, -1));
+  const sources = (await stages(FILE)).flatMap(({ lines }) => lines).filter((line) => line.startsWith("COPY ") && !line.includes("--from=")).flatMap((line) => line.split(" ").slice(1, -1).filter((part) => !part.startsWith("--")));
   expect(sources.filter((source) => !existsSync(join(root, source)))).toEqual([]);
 });
