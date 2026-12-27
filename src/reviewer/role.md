@@ -89,7 +89,7 @@
 | `env` | `OLIVE_REVIEWER_AUTH=subscription`, `OLIVE_MODEL_RELAY_URL=http://<IP>:<포트>`, `HTTPS_PROXY=http://<호스트>:<포트>` |
 | `credentialEnv` | `OLIVE_REVIEWER_TOKEN` |
 | `stdin` | `brief` |
-| `inputFile` | `bundle`. 없으면 묶음이 내려오지 않아 실행기가 리뷰의 시작 지시를 받지 않는다. 파일의 자리는 정해져 있어 argv에 넣지 않는다 |
+| `inputFile` | `bundle`. 공개 PR 리뷰도 받으려면 `bundle_or_pull_request`(`src/executor/bundle-inbox.md`). 없으면 묶음이 내려오지 않아 실행기가 리뷰의 시작 지시를 받지 않는다. 파일의 자리는 정해져 있어 argv에 넣지 않는다 |
 
 - **`/tmp` 에 메모리 볼륨을 붙인다**(`emptyDir` 의 `medium: Memory`). Claude Code가 제 설정 폴더(실행 폴더 아래)에 무엇을 적는지는 이 프로그램이 정하지 못하고, 강제로 끝나면 지우지도 못한다. tmpfs가 아니면 `state_not_memory` 로 멈춘다. 실행 폴더는 미리 만들지 않는다.
 - **자격은 고정 가짜 값을 준다.** 모델로 가는 길은 중계 하나이고 진짜 값은 중계가 바꿔 넣는다. 어느 계정인지도 중계가 정한다. API 키는 받지 않는다. 중계에 리뷰의 모델을 열어 두지 않으면 `request_forbidden` 이다.

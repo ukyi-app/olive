@@ -214,7 +214,7 @@ describe("시작과 다시 내기", () => {
     const { starts, asked } = await q.beat({ kind: "ready", claim: CLAIM });
     expect([starts.map((start) => start.outcome), asked, q.sent.map((envelope) => (envelope.body as { bundle?: unknown }).bundle), q.stateOf()]).toEqual([["sent"], [{ runId: q.runId, digest: INPUT.bundle_digest }], [CLAIM], "preparing"] as never);
     q.time.at += 6_000;
-    const ports = { ...q.common, links: { mayIssue: () => ({ ok: true }) as const }, clock: { now: () => q.time.at } };
+    const ports = { ...q.common, isPullRun: () => false, links: { mayIssue: () => ({ ok: true }) as const }, clock: { now: () => q.time.at } };
     const again = async (bundles?: { claim: () => BundleClaim }) => {
       const result = await resendTick({ ...ports, ...(bundles === undefined ? {} : { bundles }) }, { resendEveryMs: 5_000 }, { lastResends: [] });
       return result.kind === "ran" ? result.instructions.map((one) => ("reason" in one ? one.reason : one.outcome)) : result.reason;

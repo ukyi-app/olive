@@ -135,6 +135,9 @@ export const TOOL_REFUSALS = [
   "reading_requested",
   // 격리 읽기의 부탁에만 난다. 이 입력에서 작성을 이미 부탁했다.
   "change_requested",
+  // 공개 PR 리뷰의 부탁에만 난다. 이 입력에서 관리자가 말한 글이 인자의 PR 하나를 가리키지 않는다: 다른 PR이거나, 없거나, 둘 이상이다. 현관에 묻지
+  // 않았고 아무것도 적지 않았다.
+  "pull_not_named",
   // 공개 PR 리뷰의 부탁에만 난다. 현관이 PR을 고정하지 못한 까닭 그대로이고 아무것도 적지 않았다. 다시 물어도 되는 것은 PULL_RETRYABLE뿐이다.
   ...PULL_UNAVAILABLE_REASONS,
 ] as const;
@@ -327,8 +330,8 @@ export interface ToolReviewPort {
 export interface ToolPullPort {
   // 이 입력에서 새 PR 리뷰를 시작해도 되는가.
   admit(owner: string): Answer<"allowed" | "origin_not_allowed" | "account_not_allowed">;
-  // PR의 지금 커밋을 고정한 부탁이나, 현관이 고정하지 못한 까닭.
-  pin(repository: string, number: number): Answer<PullRequest | PullUnavailableReason>;
+  // PR의 지금 커밋을 고정한 부탁이나, 현관이 고정하지 못한 까닭. pull_not_named는 관리자가 말한 PR이 아니라 현관에 묻지 않은 것이다.
+  pin(repository: string, number: number): Answer<PullRequest | PullUnavailableReason | "pull_not_named">;
   // 이미 적힌 PR 리뷰 부탁의 저장한 글. 없거나 그 부탁의 글이 아니면 null이다.
   stored(record: WorkRecord, now: number): Answer<PullRequest | "expired" | null>;
   // 다른 작업자 실행이 자리를 쓰고 있는가.
@@ -714,7 +717,7 @@ function pullBrief({ repository, number }: StartPullReviewArgs, key: string, ctx
   if (admitted !== "allowed") return new Unknown();
   const pinned = ask(() => pull.pin(repository, number));
   if (stopped(pinned)) return pinned;
-  if (typeof pinned === "string") return PULL_UNAVAILABLE_REASONS.includes(pinned) ? new Refuse(pinned) : new Unknown();
+  if (typeof pinned === "string") return pinned === "pull_not_named" || PULL_UNAVAILABLE_REASONS.includes(pinned) ? new Refuse(pinned) : new Unknown();
   // 다른 저장소나 다른 번호의 답으로 리뷰하지 않는다.
   if (pinned.repository !== repository || pinned.number !== number) return new Unknown();
   return pullRequestText(pinned) ?? new Unknown();

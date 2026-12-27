@@ -127,6 +127,8 @@ export function readPullResult({ outcome, items }: Result, request: PullRequest)
   const findings_left_out = total - findings.length;
   if (left.length > 1 || (left[0] ?? 0) !== findings_left_out || counts.reduce((sum, each) => sum + each, 0) !== total) return null;
   const severities = Object.fromEntries(SEVERITIES.map((severity, at) => [severity, counts[at]!])) as Record<Severity, number>;
+  // 뺀 지적이 있을 수 있어 수가 같을 필요는 없다. 실린 것이 선언보다 많으면, P1을 실은 채 심각한 지적이 없다고 말하는 결과가 된다.
+  if (SEVERITIES.some((severity) => findings.filter((finding) => finding.severity === severity).length > severities[severity])) return null;
   return { verdict, severities, omitted: { binary: Number(omitted[1]), rules: Number(omitted[2]) }, findings, findings_left_out };
 }
 

@@ -60,8 +60,12 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
       }
       const before = [stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join();
       const known = stream.push(event);
-      if ([stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join() !== before) share();
-      if (stream.halt !== null) model?.stop();
+      try {
+        if ([stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join() !== before) share();
+      } finally {
+        // 상태를 쓰지 못해 읽기가 여기서 끝나도, 멈춰야 할 모델은 남기지 않는다.
+        if (stream.halt !== null) model?.stop();
+      }
       return known;
     },
   });

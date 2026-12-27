@@ -54,7 +54,7 @@ async function world(options: RigOptions = {}) {
   const send = (list: readonly ArtifactPiece[]) => {
     for (const piece of list) bundles.offer(r.link.epoch()!, piece);
   };
-  return { r, bundles, lines, launcher, workspace, begin, send };
+  return { r, briefs, bundles, lines, launcher, workspace, begin, send };
 }
 const exitOf = (r: Rig, runId: string) => r.transport.of("receipt_stopped").filter((e) => e.body.run_id === runId).map((e) => e.body.exit);
 
@@ -179,6 +179,38 @@ test("프로필과 지시가 어긋나면 접수하지 않는다: 묶음을 받�
   const w = await world();
   const options = (w.r.worker as unknown as { options: ConstructorParameters<typeof WorkerExecutor>[0] }).options;
   expect(() => new WorkerExecutor({ ...options, bundles: undefined })).toThrow("bundle_source_missing");
+});
+
+const PULL = { body: { input_digest: sha256(BRIEF), subject: "pull_request" } } as const;
+
+test("bundle_or_pull_request 프로필의 실행기 하나가 두 리뷰를 받는다: PR 리뷰는 묶음을 기다리지 않고 파일 없이 뜨고, 자체 리뷰는 묶음이 와야 뜬다", async () => {
+  const w = await world({ inputFile: "bundle_or_pull_request" });
+  const { runId } = await start(w.r, PULL);
+  w.briefs.offer(w.r.link.epoch()!, { id: runId, digest: sha256(BRIEF), value: new Uint8Array(BRIEF) });
+  await until(() => w.launcher.calls.length === 1);
+  expect([w.workspace.placed, w.workspace.input]).toEqual([0, null]);
+  w.launcher.finish(0, new TextEncoder().encode(JSON.stringify(RESULT)));
+  await until(() => exitOf(w.r, runId).length === 1);
+  expect(exitOf(w.r, runId)).toEqual(["completed"]);
+
+  const self = await world({ inputFile: "bundle_or_pull_request", bundleWaitMs: 50 });
+  const without = await self.begin(BYTES);
+  await until(() => exitOf(self.r, without).length === 1);
+  expect([exitOf(self.r, without), self.launcher.calls.length, self.lines.some((line) => line.includes("묶음 없이 띄우지 않는다"))]).toEqual([["failed"], 0, true]);
+});
+
+test("PR 리뷰를 받는다고 적지 않은 프로필의 실행기는 그 시작을 접수한 뒤 띄우지 않고 까닭을 남기며 바로 닫는다", async () => {
+  const w = await world();
+  const { runId } = await start(w.r, PULL);
+  await until(() => exitOf(w.r, runId).length === 1 || w.r.credentials.calls.length > 0 || w.launcher.calls.length > 0);
+  expect([exitOf(w.r, runId), w.r.transport.of("receipt_started").length, w.launcher.calls.length, w.r.credentials.calls.length]).toEqual([["failed"], 0, 0, 0]);
+  expect(w.lines).toContain(`PR 리뷰를 띄우지 않는다 run=${runId} reason=pull_request_not_in_profile`);
+  // 묶음을 아예 받지 않는 리뷰 프로필도 같다.
+  const lines: string[] = [];
+  const bare = await rig({ role: "pr_review", briefs: createBriefInbox(), log: (line) => lines.push(line) });
+  const other = await start(bare, PULL);
+  await bare.worker.idle();
+  expect([exitOf(bare, other.runId), bare.launcher.spawned, lines.filter((line) => line.includes("pull_request_not_in_profile")).length]).toEqual([["failed"], 0, 1]);
 });
 
 test("섞인 판: 묶음을 모르는 앞 판의 대리는 start를 거절하고 끝나, 프로그램이 뜨지 않고 그 실행이 잠긴다", async () => {

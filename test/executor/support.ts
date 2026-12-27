@@ -378,6 +378,8 @@ export interface RigOptions {
   // 주면 프로필이 변경 묶음을 파일로 받는 역할이 된다(briefs와 함께, role은 pr_review).
   bundles?: BundleSource;
   bundleWaitMs?: number;
+  // 묶음 우편함을 준 프로필의 inputFile. 없으면 "bundle"이다.
+  inputFile?: RoleProfile["inputFile"];
   role?: RoleProfile["role"];
   // 역할이 낸 것으로 칠 결과 묶음(또는 받지 못한 까닭). 띄우기의 결과에 끼워 넣는다. 원격이면 가짜 대리가 이것을 링크로 올린다.
   artifact?: LaunchOutcome["artifact"];
@@ -424,7 +426,7 @@ export async function rig(options: RigOptions = {}): Promise<Rig> {
       ...fakeProfile(options.mode ?? "complete", cwd, options.extraEnv, options.role),
       ...(options.briefs === undefined ? {} : { stdin: "brief" as const }),
       ...(options.carries ? { artifact: "bytes" as const } : {}),
-      ...(options.bundles === undefined ? {} : { inputFile: "bundle" as const }),
+      ...(options.bundles === undefined ? {} : { inputFile: options.inputFile ?? "bundle" }),
     },
     ...(options.carries ? { artifacts: options.spool ?? createArtifactSpool(dir) } : {}),
     briefs: options.briefs,

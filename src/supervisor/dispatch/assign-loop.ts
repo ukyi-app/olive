@@ -20,7 +20,7 @@
 //
 // 시작 판단은 쓰기 전에 읽은 장부 하나로 한다. 그래서 이번 박자에 이은 실행은 다음 박자의 읽기에서 시작 후보가 된다.
 // 잇기 뒤에 다시 읽으면 그 읽기가 모름일 때 이미 이은 박자에 "모르면 잇지 않는다"를 지킬 수 없다.
-import { type Envelope, executorName, parsePrincipal, type Role } from "../../contract/v1/index.ts";
+import { type Envelope, executorName, parsePrincipal, PULL_REQUEST_SUBJECT, type Role } from "../../contract/v1/index.ts";
 import {
   type CredentialRef,
   type InputEntry,
@@ -196,14 +196,14 @@ export type StartOutcome =
   | { readonly runId: string; readonly outcome: LongOff; readonly closed: boolean }
   // 작성, 자체 리뷰, 격리 읽기를 HoldBack의 까닭으로 시작하지 않고 위와 같이 닫았다(CLOSED_AS). 다른 역할은 같은 까닭의 withheld다.
   | { readonly runId: string; readonly outcome: (typeof CLOSED_AS)[HoldBack]; readonly closed: boolean }
+  // 공개 PR 리뷰의 지정 실행기가 기대와 다른 정책으로 붙어 있다. 위와 같이 닫았다. 다른 역할은 같은 까닭의 withheld다.
+  | { readonly runId: string; readonly outcome: "policy_mismatch"; readonly closed: boolean }
   // 위를 가릴 후보 연결을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
   | { readonly runId: string; readonly outcome: "candidates_unknown" }
   // 저장한 질문을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
   | { readonly runId: string; readonly outcome: "brief_unread" }
   // 저장한 질문을 쓸 수 없다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed가 거짓이면 닫기를 적지 못했다).
   | { readonly runId: string; readonly outcome: "brief_unusable"; readonly reason: BriefFailure; readonly closed: boolean }
-  // 공개 PR 리뷰의 시작 지시를 만들 수 없다: 계약 v1의 시작 지시는 이 역할에 묶음을 요구하는데 PR 리뷰에는 묶음이 없다. startRun을 부르지 않고 위와 같이 닫았다.
-  | { readonly runId: string; readonly outcome: "pull_unstartable"; readonly closed: boolean }
   // 자체 리뷰가 볼 묶음이나, 리뷰 실행이 맡은 부탁의 목적을 지금은 읽지 못했다. startRun을 부르지 않았고 실행은 대기 그대로다. 다음 박자가 다시 읽는다.
   | { readonly runId: string; readonly outcome: "bundle_unread" }
   // 그 묶음이 보관소에 없거나 지문이 다르다. startRun을 부르지 않고 대기 실행을 not_started로 닫았다(closed는 위와 같다).
@@ -569,7 +569,9 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
   try {
     plan = planNext(snapshot.view, policy.queue);
   } catch {
-    return { kind: "not_run", reason: "policy_rejected" };
+    // 진단까지 모두 끈 감독은 요청 한도가 0이라 늘 여기서 끝난다.
+    const closed = closeOffShut(ports, policy, now);
+    return { kind: "not_run", reason: "policy_rejected", ...(closed.length === 0 ? {} : { closed }) };
   }
 
   const starts: StartOutcome[] = [];
@@ -605,7 +607,10 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
       }
       const withheld = startWithheld(ports, row, () => mismatchedWorkers(snapshot.connections, expectedPolicy));
       if (withheld !== null) {
-        starts.push({ runId: candidate.runId, outcome: "withheld", ...withheld });
+        // 대기로 두면 뒤의 진단이 이 리뷰의 긴 기한까지 배정되지 않는다(mustWait).
+        const closed = withheld.reason === "policy_mismatch" && isPullRun(ports, row) === true ? closeQueued(ports, candidate.runId, snapshot.stopGeneration, now) : null;
+        if (closed === "beat_closed") return halt("beat_closed");
+        starts.push(closed === null ? { runId: candidate.runId, outcome: "withheld", ...withheld } : { runId: candidate.runId, outcome: "policy_mismatch", closed });
         continue;
       }
       // 붙지 않은 실행기에 시작을 적으면 송신 표식만 남는다. 다시 보내기 전에 감독이 다시 뜨면 자동 닫기가 그 표식 때문에 거절되어 관리자가 풀 때까지
@@ -764,11 +769,7 @@ async function startOne(ports: AssignLoopPorts, runId: string, row: Run | undefi
   let bundle: Extract<BundleClaim, { kind: "ready" }>["claim"] | undefined;
   const isPull = row?.role === REVIEW && isPullRun(ports, row);
   if (isPull === null) return { runId, outcome: "bundle_unread" };
-  if (isPull) {
-    const closed = closeQueued(ports, runId, stopGeneration, now);
-    return closed === "beat_closed" ? closed : { runId, outcome: "pull_unstartable", closed };
-  }
-  if (row?.role === REVIEW) {
+  if (row?.role === REVIEW && !isPull) {
     const claimed: BundleClaim = ports.bundles === undefined ? { kind: "unusable", reason: "unknown" } : ports.bundles.claim({ runId, digest: row.snapshotDigest ?? "" });
     if (claimed.kind === "ready") bundle = claimed.claim;
     else if (claimed.reason === "unknown") return { runId, outcome: "bundle_unread" };
@@ -812,7 +813,7 @@ async function startOne(ports: AssignLoopPorts, runId: string, row: Run | undefi
 
   let drafted: ReturnType<typeof startDraft>;
   try {
-    drafted = startDraft({ run: run as unknown as StartDraftInput["run"], requestId, stopGeneration, issuedAt: answer.issuedAt as number | null | undefined, ...(bundle === undefined ? {} : { bundle }) });
+    drafted = startDraft({ run: run as unknown as StartDraftInput["run"], requestId, stopGeneration, issuedAt: answer.issuedAt as number | null | undefined, ...(bundle === undefined ? {} : { bundle }), ...(isPull ? { subject: PULL_REQUEST_SUBJECT } : {}) });
   } catch {
     return notSent("draft_threw");
   }

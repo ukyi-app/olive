@@ -156,6 +156,7 @@ test("보관한 묶음이 실행기와 대리를 지나 역할의 파일이 되�
   const notes: BundleNote[] = [];
   let row: object | null = null;
   const desk = createBundleDesk({
+    isPullRun: () => false,
     server: {
       writeFrame: (_connection: number, _principal: string, frame: Uint8Array, options: WriteFrameOptions) => {
         const stop = options.lastCheck();
