@@ -134,7 +134,10 @@ export function world(pki = makePki(), changes?: BodyChanges) {
   const repositories: Record<string, object> = {};
   // 턴의 실패를 감독에 보고할지(OLIVE_SESSION_TURN_REPORTS). null이면 환경을 주지 않는다.
   const turnReports = null as string | null;
-  return { changes, turnReports, stop, repositories, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
+  // 감독 장부의 실패 주입. 이 이름의 커밋마다 디스크 오류를 낸다. commits는 커밋을 시도한 차례다.
+  const failCommit = null as string | null;
+  const commits: string[] = [];
+  return { changes, turnReports, failCommit, commits, stop, repositories, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
 }
 export type World = ReturnType<typeof world>;
 
@@ -315,7 +318,17 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
       if (bytes === undefined) throw new Error("ENOENT");
       return bytes;
     },
-    openLedger,
+    openLedger: (file, options) =>
+      openLedger(file, {
+        ...options,
+        faults: {
+          at: (point) => {
+            if (!point.endsWith(":before_commit")) return;
+            w.commits.push(point.split(":")[0]!);
+            if (w.commits.at(-1) === w.failCommit) throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
+          },
+        },
+      }),
     createResultBackend: (options) =>
       createFileResultBackend({
         ...options,

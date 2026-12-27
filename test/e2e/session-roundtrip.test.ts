@@ -492,6 +492,21 @@ test("턴의 끝 보고(켬): 서버 오류마다 한 줄, 성공은 실패 뒤 
   expect(sup.ledger.pendingReports()).toEqual({ known: true, value: [] });
 }, 120_000);
 
+// 연결기가 턴의 시작을 보지 못한 실패라 글은 제어가 낸다. 장부가 고장 나면 감독은 그 뒤의 답을 등록하지 않고, 이미 넣은 말은 다시 보내지 않는다.
+for (const [what, point] of [["받는", "report"], ["마치는", "hook_settle"]] as const) {
+  test(`턴의 끝 보고(켬): 보고를 ${what} 커밋이 실패해 장부가 고장 나도 제어가 맡은 실패 안내는 그 전에 한 번 나간다`, async () => {
+    const s = await podSession("on");
+    s.w.failCommit = point;
+    const input = await s.sup.front.submit([["turn_end", { event: "StopFailure", prompt_id: randomUUID(), error: "server_error" }]]);
+    // 고장이 실제로 났다는 근거: 장부를 못 쓰는 감독은 96으로 끝난다.
+    expect(await s.sup.done).toBe(96);
+    const outputs = s.sup.front.received.all().filter((e) => e.header.action === "reply_candidate");
+    expect(outputs.map((e) => (e.body as { input_job_id?: unknown }).input_job_id)).toEqual([input.jobId]);
+    // 박자가 늦게 돌면 뒤에 등록한 안내도 나간다. 차례로 본다.
+    expect(s.w.commits.filter((name) => ["frontdoor_output", "report", "hook_settle"].includes(name)).slice(0, 2)).toEqual(["frontdoor_output", "report"]);
+  }, 60_000);
+}
+
 for (const value of [null, "off"]) {
   test(`턴의 끝 보고(끔, 값 ${value}): 실패와 그 뒤의 성공이 감독의 장부에 한 줄도 남지 않는다`, async () => {
     const s = await podSession(value);

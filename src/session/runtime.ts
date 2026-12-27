@@ -240,6 +240,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
       onAcked: (ids) => {
         if (missingReport !== null && ids.includes(missingReport)) requestExit(SESSION_EXIT.rule_missing, "rule_missing");
       },
+      mayReport: () => inputs?.quiet() !== false,
       ...(deps.bodyPort === undefined
         ? {}
         : {
@@ -295,8 +296,15 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
       quietLog(deps.log)("턴의 끝을 감독에 알리지 못했다");
     }
   };
+  const onSettled = () => {
+    try {
+      peer.sendTurnEnds();
+    } catch {
+      quietLog(deps.log)("턴의 끝을 감독에 보내지 못했다");
+    }
+  };
   const insert = deps.bodyPort?.insert;
-  const inputs =
+  const inputs: SessionInputs | null =
     insert === undefined
       ? null
       : new SessionInputs({
@@ -319,7 +327,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
                   reopen: async (runId) => (await peer.starter?.reopen(runId)) === true,
                   reply,
                   calling: () => tools.busy(),
-                  ...(settings.turnReports ? { onEnded } : {}),
+                  ...(settings.turnReports ? { onEnded, onSettled } : {}),
                 },
               }),
         });
@@ -342,6 +350,7 @@ export async function startSessionExecutor(settings: SessionSettings, deps: Sess
       const answer = await tools.call(name, args, signal, () => (sent = true));
       // 감독에 싣지 못했거나 게시 전에 거절된 답은 사람에게 가지 않았다.
       if (!sent || notPosted(answer)) uncount?.();
+      if (settings.turnReports) onSettled();
       return answer;
     });
   }
