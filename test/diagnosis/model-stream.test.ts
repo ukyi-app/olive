@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { ModelStream } from "../../src/diagnosis/model-stream.ts";
 import { MODEL_TOOLS } from "../../src/diagnosis/relay-routes.ts";
+import { CREDITS_OFF, CREDITS_ON, limitEvent, placed } from "../claude/limit-infos.ts";
 
 // 닫힌 것은 다음 부름이 거절돼야 모델이 안다. 메모의 몫만 남기고 닫으면 그 헛부름이 메모의 몫을 먹는다.
 test("출력: 메모 3,000과 응답 하나의 몫이 12,000 안에 남아 있을 때 닫는다", () => {
@@ -40,4 +41,43 @@ test("응답 상한에서 끊긴 줄은 이어 쓴 것만 싣는다", () => {
   for (const next of ["다음: 상한을 본다.", "\n다음: 상한을 본다.", "- **다음:** 상한을 본다."]) expect(written({ text: cut, stop: "max_tokens" }, { text: next, stop: "end_turn" })).toEqual([`요약: 원인은 메모리다.\n${next}`, true, true]);
   // 거절로 끝난 응답도 쓰다 만 글이다.
   expect(written({ text: cut, stop: "refusal" })).toEqual(["요약: 원인은 메모리다.\n", false, true]);
+});
+
+// 글 하나를 끝까지 쓴 턴과, 그 끝에서 밖으로 보이는 값 전부.
+const streamed = (event: object) => ({ type: "stream_event", event });
+const INIT = { type: "system", subtype: "init", tools: MODEL_TOOLS };
+const TURN: readonly object[] = [
+  INIT,
+  streamed({ type: "message_start", message: { id: "m0", usage: { input_tokens: 10, output_tokens: 1 } } }),
+  streamed({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }),
+  streamed({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "요약: 끝" } }),
+  { type: "assistant", message: { id: "m0", model: "claude-fake" } },
+  streamed({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 10 } }),
+  streamed({ type: "message_stop" }),
+  { type: "result", subtype: "success", is_error: false },
+];
+const LIMITED: readonly object[] = [
+  INIT,
+  limitEvent({ status: "rejected", resetsAt: 1_800_000_000 }),
+  { type: "assistant", message: { id: "x", model: "<synthetic>" }, error: "rate_limit" },
+  { type: "result", subtype: "success", is_error: true, api_error_status: 429, api_error: "usage_limit_reached" },
+];
+function seen(events: readonly object[], exit: "ok" | "failed") {
+  const stream = new ModelStream({ tokens: 200_000, outputTokens: 12_000, memoOutputTokens: 3_000 });
+  const known = events.every((event) => stream.push(event));
+  const { halt, close, failure, memo, ended, dropped, used, message } = stream;
+  return { known, halt, close, failure, memo, ended, dropped, used, message, reason: stream.reason(exit), verdict: stream.verdict(exit) };
+}
+
+test.each(CREDITS_OFF)("추가 과금이 켜졌다는 표시가 아니면 어느 자리에 몇 번 와도 끝의 모든 값이 그대로다: %s", (_, info) => {
+  const [fine, limited] = [seen(TURN, "ok"), seen(LIMITED, "failed")];
+  expect([fine.halt, fine.memo, fine.verdict.cause, limited.reason, limited.verdict.opensAt]).toEqual([null, "요약: 끝", "completed", "model_limited", 1_800_000_000_000]);
+  for (const events of placed(TURN, limitEvent(info))) expect(seen(events, "ok")).toEqual(fine);
+  for (const events of placed(LIMITED, limitEvent(info))) expect(seen(events, "failed")).toEqual(limited);
+});
+
+test.each(CREDITS_ON)("추가 과금이 켜져 있으면 언제 알아도 멈추고, 먼저 선 다른 까닭도 덮는다: %s", (_, info) => {
+  for (const events of placed(TURN, limitEvent(info))) expect(seen(events, "ok").halt).toBe("usage_credits");
+  const drifted = [{ ...INIT, tools: [...MODEL_TOOLS, "Bash"] }, limitEvent(info)];
+  expect([seen(drifted.slice(0, 1), "ok").halt, seen(drifted, "ok").halt]).toEqual(["tools_unexpected", "usage_credits"]);
 });

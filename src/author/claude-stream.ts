@@ -1,6 +1,7 @@
 // Claude Code의 stream-json을 읽어 작성 실행의 끝을 닫힌 값으로 판정한다. 첫 줄(init)이 정한 것과 다르면 곧바로 멈출 까닭을 낸다.
 // 구조화된 칸만 본다. 오류의 글, 모델의 글, 도구의 입력과 출력은 읽지 않는다: 자격이나 남이 쓴 글이 섞일 수 있고, 글의 "401"은 근거가 아니다.
 // 줄의 꼴은 잰 판(claude.ts의 CLAUDE_VERSION)에 묶인다. 판을 올리면 다시 잰다(claude.md).
+import { creditsOn } from "../claude/usage-credits.ts";
 import { visible } from "./result.ts";
 
 export const TOOLS = ["Bash", "Read", "Edit", "Write"] as const;
@@ -39,6 +40,8 @@ export type Failure =
   | "exit_nonzero"
   | "invalid_output"
   | "output_limit"
+  // 계정의 추가 과금이 켜져 있다.
+  | "usage_credits"
   // 모델의 출력에 자격이 들어 있다.
   | "credential_in_output";
 
@@ -225,6 +228,7 @@ export class AuthorStream {
       if (this.result !== null) return this.fail("invalid_stream");
       this.result = event;
     } else if (type === "rate_limit_event") {
+      if (creditsOn(event)) return this.fail("usage_credits");
       const { status, resetsAt } = record(event.rate_limit_info);
       // 마지막 거절의 것만 남긴다. 앞의 거절은 다른 한도의 것일 수 있다.
       if (status === "rejected") this.resetsAt = Number.isSafeInteger(resetsAt) && (resetsAt as number) > 0 ? (resetsAt as number) : null;

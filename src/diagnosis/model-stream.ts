@@ -3,6 +3,7 @@
 // - 입력(캐시 쓰기와 읽기 포함)은 응답이 시작될 때 message_start에 온다. 그 응답이 부른 도구가 돌기 전이다.
 // - 함정: assistant 메시지의 output_tokens는 자리만 채운 값이다. 진짜 출력은 응답 끝의 message_delta에 온다. 그래서 --include-partial-messages가
 //   있어야 하고, 응답이 흐르는 동안의 출력은 받은 글의 크기로 어림했다가 message_delta에서 실제 값으로 바꾼다.
+import { creditsOn } from "../claude/usage-credits.ts";
 import { type Exit, judgeFailure, type Verdict } from "../supervisor/accounts/judge.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { parseMemo } from "./memo.ts";
@@ -105,6 +106,8 @@ export class ModelStream {
   // 사건의 꼴이 아니면 false.
   push(event: unknown): boolean {
     if (!isRecord(event)) return false;
+    // 먼저 선 까닭도 덮는다. 상한으로 멈춘 끝은 그때까지의 글을 메모로 싣는데, 이 글은 실으면 안 된다.
+    if (creditsOn(event)) this.halt = "usage_credits";
     const rejected = event.type === "rate_limit_event" && isRecord(event.rate_limit_info) && event.rate_limit_info.status === "rejected";
     if (rejected) this.rejectedLimit = event;
     else if (event.type === "assistant" && typeof event.error === "string") this.failedAssistant = event;
