@@ -7,6 +7,7 @@ import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { cpSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type * as tls from "node:tls";
+import { STOP_FAILURE_ERRORS } from "../../src/contract/v1/index.ts";
 import { type Envelope as IoEnvelope, sealSessionEnvelope, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
 import { createMcpServer, TURN_END, TURN_START } from "../../src/body/mcp.ts";
 import type { Envelope } from "../../src/contract/v1/index.ts";
@@ -19,7 +20,7 @@ import { type SessionDeps, startSessionExecutor } from "../../src/session/runtim
 import type { BodyPort, InsertOutcome, InsertTicket, ToolHandler } from "../../src/session/start.ts";
 import { SessionStore } from "../../src/session/store.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
-import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, type StopFailure, TURN_REPORT } from "../../src/session/turn-report.ts";
+import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, noticeArgs, type StopFailure, TURN_REPORT } from "../../src/session/turn-report.ts";
 import { Word } from "../../src/session/word.ts";
 import { INPUT_RECEIPT_WAIT_MS } from "../../src/supervisor/dispatch/session-input.ts";
 import type { PublicationAnswer } from "../../src/supervisor/frontdoor/publication-tool.ts";
@@ -30,6 +31,7 @@ import { createTlsClient } from "../../src/transport/tls-client.ts";
 import { makePki, SUPERVISOR_DNS, SUPERVISOR_URI } from "../transport/certs.ts";
 import { Clock, fromSupervisor, POD_UID, scratch, sha256, supervisorKeys, until } from "../executor/support.ts";
 import { fakeHcFiles, installFakes, spawnFakeBody } from "./fake-body.ts";
+import { FIXED_NOTICES } from "./notices.ts";
 
 const pki = makePki();
 const leaf = pki.executor();
@@ -1140,13 +1142,14 @@ const INSERTED = { outcome: "inserted", refusal: null };
 const MINUTE = 60_000;
 
 // 시작된 실행 하나와, 연결기 대신 턴의 끝을 알리는 자리. 상태는 가짜 hc의 보고로 정하고, 감독은 답 글마다 supervisor.outcome으로 바로 답한다
-// (null이면 답을 미룬다). 다른 도구에는 ask가 정한 답을 준다. letters는 감독에 닿은 답 글과 그 글이 묶인 말이다.
+// (null이면 답을 미룬다). knows가 false면 까닭 칸을 모르는 앞 감독처럼 그 칸이 든 글을 거절한다. 다른 도구에는 ask가 정한 답을 준다. letters는 감독에 닿은
+// 답 글과 그 글이 묶인 말이고, why는 까닭 칸의 값이다.
 const REF = randomUUID();
 async function failing() {
   const body = realBody();
   let handler: ToolHandler | null = null;
-  const supervisor = { outcome: "ok" as string | null, next: null as object | null };
-  const letters: { jobId: string; text: string; answer: (outcome: string, reason?: string) => void }[] = [];
+  const supervisor = { outcome: "ok" as string | null, next: null as object | null, knows: true };
+  const letters: { jobId: string; text: string; why: unknown; answer: (outcome: string, reason?: string) => void }[] = [];
   const onCall = (peer: Peer, callId: string) => {
     const envelope = peer.got.find((e) => (e.header.action as string) === "tool_call" && (e.body as { call_id?: string }).call_id === callId)!;
     const call = envelope.body as { run_id: string; input_job_id: string; tool: string };
@@ -1172,7 +1175,9 @@ async function failing() {
     };
     if (call.tool !== "request_reply") return respond(supervisor.next!);
     const answer = (outcome: string, reason?: string) => respond({ outcome, tool: "request_reply", reason });
-    letters.push({ jobId: call.input_job_id, text: JSON.parse(peer.values.get(callId)!).text, answer });
+    const { text, turn_failure: why } = JSON.parse(peer.values.get(callId)!);
+    letters.push({ jobId: call.input_job_id, text, why, answer });
+    if (!supervisor.knows && why !== undefined) return respond({ outcome: "refused", tool: "request_reply", reason: "unknown_field", field: "turn_failure" });
     if (supervisor.outcome !== null) answer(supervisor.outcome);
   };
   const r = await boot({ ...body.port, attachTools: (h) => (handler = h) }, await prepared(), { onCall });
@@ -1193,7 +1198,7 @@ async function failing() {
   };
   // 연결기처럼 알린다: 오류면 실패 글의 답을 받은 뒤에 보고한다.
   const ended = async (error: StopFailure | null) => {
-    if (error !== null) await reply(FAILURE_NOTICES[FAILURE_KINDS[error]]);
+    if (error !== null) await tool("request_reply", noticeArgs(FAILURE_NOTICES[FAILURE_KINDS[error]], error));
     expect((await report(error)).kind).toBe("result");
   };
   const put = async (d: Delivery = delivery(runId)) => {
@@ -1219,9 +1224,10 @@ async function failing() {
   };
   const broken = () => r.peer.got.filter((e) => e.header.action === "report_session_broken").map((e) => (e.body as { cause: string }).cause);
   const textsTo = (d: Delivery) => letters.filter((l) => l.jobId === d.jobId).map((l) => l.text);
+  const whys = () => letters.filter((l) => FIXED_NOTICES.includes(l.text)).map((l) => l.why);
   const alerts = (line: string) => r.logs.filter((l) => l === line).length;
   const spaced = (count: number, last_at = Date.now()) => r.store().saveReopens({ count, last_at });
-  return { r, runId, hc, state, tool, reply, ask, report, ended, put, again, talk, lapse, broken, letters, textsTo, alerts, spaced, supervisor, sent: () => hc.sends().length };
+  return { r, runId, hc, state, tool, reply, ask, report, ended, put, again, talk, lapse, broken, letters, textsTo, whys, alerts, spaced, supervisor, sent: () => hc.sends().length };
 }
 
 test("오류로 끝난 턴 뒤(실제 본체 포트): 서버 일시 오류의 error는 턴이 끝난 것을 본 뒤 한 번만 받고, 도는 턴이 있거나 새 보고가 없으면 넣지 않는다", async () => {
@@ -2768,3 +2774,125 @@ test("답을 낸 뒤 실패한 턴: 거둘 것이 없다는 거절을 듣기 전
   say();
   expect(word.unheard()).toBeNull();
 });
+
+// ---- 실패 글의 까닭 칸 ----
+// 기대값의 근거: 감독은 이 칸이 든 글을 받은 때를 실패한 때로 적고 unknown으로는 계정 상태를 바꾸지 않는다(src/supervisor/accounts/account-judge.md).
+// 그래서 진짜 이름은 실패마다 한 번, 실패한 뒤 1분 안에만 가야 하고, 나머지 고정 글은 모두 unknown이다.
+
+test("까닭 칸(실제 본체 포트): 제어가 낼 수 있는 고정 글 전부에 이름이 있고, 진짜 이름은 그 실패의 첫 글에만 있다", async () => {
+  const seen = new Set<string>();
+  const collect = (f: Failing) => {
+    for (const { text } of f.letters) if (FIXED_NOTICES.includes(text)) seen.add(text);
+  };
+  for (const error of STOP_FAILURE_ERRORS) {
+    for (const left of [null, started(), published]) {
+      const f = await failing();
+      const a = await f.talk();
+      if (left !== null) {
+        await f.reply(NOTE);
+        await f.ask(left.answer, left.args);
+      }
+      await f.report(error);
+      await until(() => f.whys().length === 1, 10_000);
+      expect(f.letters.at(-1), error).toMatchObject({ jobId: a.jobId, why: error });
+      if (["overloaded", "server_error"].includes(error)) {
+        collect(f);
+        continue;
+      }
+      // 바로 새로 여는 까닭은 이 말이 새 세션의 것이 되므로 한도에서만 다음 말의 글을 본다. 나머지 갈래는 아래에서 간격을 두고 본다.
+      if (error === "rate_limit") {
+        await f.put();
+        await until(() => f.whys().length === 2, 10_000);
+        expect(f.whys()).toEqual([error, "unknown"]);
+      }
+      collect(f);
+    }
+  }
+  for (const error of ["authentication_failed", "billing_error", "invalid_request"] as const) {
+    const f = await failing();
+    await f.spaced(1);
+    await f.talk();
+    await f.report(error);
+    await f.put();
+    await until(() => f.whys().length === 2, 10_000);
+    expect(f.whys()).toEqual([error, "unknown"]);
+    collect(f);
+  }
+  const f = await failing();
+  await f.talk();
+  f.state("blocked");
+  await f.lapse((ms) => ms === TURN_CHECK_MS);
+  await f.lapse((ms) => ms === REPORT_WAIT_MS);
+  await until(() => f.whys().length === 1, 10_000);
+  await f.put();
+  await until(() => f.whys().length === 2, 10_000);
+  expect(f.whys()).toEqual(["unknown", "unknown"]);
+  collect(f);
+  expect([...seen].sort()).toEqual([...FIXED_NOTICES].sort());
+}, 120_000);
+
+test("까닭 칸(실제 본체 포트): 글 없이 닫힌 세션의 실패는 1분 안에 온 첫 말의 글이 한 번 싣고, 그 뒤에 온 말의 글은 싣지 않는다", async () => {
+  for (const [wait, first] of [[59_000, "rate_limit"], [61_000, "unknown"]] as const) {
+    const f = await failing();
+    await f.talk();
+    // 할 말을 다 한 뒤 실패해 그 말에는 실패 글이 없다.
+    await f.reply("답");
+    await f.report("rate_limit");
+    f.r.mono.ms += wait;
+    for (let n = 1; n <= 2; n += 1) {
+      const { d } = await f.put();
+      await until(() => f.textsTo(d).length === 1, 10_000);
+    }
+    expect(f.whys(), String(wait)).toEqual([first, "unknown"]);
+  }
+}, 60_000);
+
+test("까닭 칸(실제 연결기와 본체 포트): 싣지 못한 까닭은 1분 안에 다시 연결된 글이 싣고, 늦었거나 감독에 한 번 실었으면 답을 받지 못했거나 거절됐어도 다시 싣지 않는다", async () => {
+  const cases: [string, unknown[]][] = [
+    ["끊긴 채 실패하고 곧 다시 연결", ["rate_limit", "unknown"]],
+    ["끊긴 채 실패하고 1분 뒤 다시 연결", ["unknown", "unknown"]],
+    ["실은 뒤 끊김", ["rate_limit", "unknown"]],
+    ["게시 전에 거절", ["rate_limit", "unknown", "unknown"]],
+  ];
+  for (const [name, expected] of cases) {
+    const f = await failing();
+    const hooks = hooked(f);
+    await f.talk();
+    await hooks.start("A");
+    if (name.startsWith("끊긴")) {
+      await f.r.cut();
+      await hooks.fail("A", "rate_limit");
+      await until(() => f.r.logs.some((line) => line.endsWith("답을 받지 못했다(supervisor_unavailable)")), 10_000);
+      if (name.includes("1분")) f.r.mono.ms += 61_000;
+      await f.r.rejoin();
+    } else {
+      f.supervisor.outcome = null;
+      const ending = hooks.fail("A", "rate_limit");
+      await until(() => f.letters.length === 1, 10_000);
+      f.supervisor.outcome = "ok";
+      if (name === "게시 전에 거절") f.letters[0]!.answer("refused", "malformed_argument");
+      else await f.r.cut();
+      await ending;
+      if (name !== "게시 전에 거절") await f.r.rejoin();
+    }
+    const { d } = await f.put();
+    await until(() => f.textsTo(d).length === 1, 10_000);
+    expect(f.whys(), name).toEqual(expected);
+  }
+}, 60_000);
+
+test("까닭 칸(실제 연결기와 본체 포트): 칸을 모르는 앞 감독이 글을 거절하면 제어가 칸 없이 한 번 더 내어 말마다 글이 하나씩 게시된다", async () => {
+  const f = await failing();
+  f.supervisor.knows = false;
+  const hooks = hooked(f);
+  const a = await f.talk();
+  await hooks.start("A");
+  await hooks.fail("A", "rate_limit");
+  const { d: b } = await f.put();
+  await until(() => f.textsTo(b).length === 2, 10_000);
+  await Bun.sleep(50);
+  const posted = f.letters.filter((l) => l.why === undefined).map(({ jobId, text }) => ({ jobId, text }));
+  expect(posted).toEqual([{ jobId: a.jobId, text: FAILURE_NOTICES.limit }, { jobId: b.jobId, text: WAITING_NOTICES.limit }]);
+  // 연결기의 글, 제어의 글과 칸 없는 글, 다음 말의 글과 칸 없는 글이다.
+  expect(f.letters).toHaveLength(5);
+}, 30_000);

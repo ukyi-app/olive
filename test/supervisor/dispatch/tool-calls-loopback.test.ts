@@ -7,7 +7,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, getRandomValues, type KeyObject, randomBytes } from "node:crypto";
 import { checkValue, sealSessionEnvelope, valueDigestOf, valueMetaOf, verifySessionEnvelope } from "../../../src/contract/session-io/index.ts";
-import { type Envelope, limits, parsePrincipal, rawPublicKey, sealEnvelope } from "../../../src/contract/v1/index.ts";
+import { type Envelope, limits, parsePrincipal, rawPublicKey, sealEnvelope, STOP_FAILURE_ERRORS } from "../../../src/contract/v1/index.ts";
 import { type Envelope as FrontEnvelope, FRONTDOOR_CONTRACT, type JobStatus } from "../../../src/contract/v2/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
 import { BUSY_REST_FIRST_MS, createSessionInput, type SessionInputSender } from "../../../src/supervisor/dispatch/session-input.ts";
@@ -17,7 +17,7 @@ import { ledgerAnswers } from "../../../src/supervisor/frontdoor/answers.ts";
 import { ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
 import { type IntakeGate, ledgerAuthority } from "../../../src/supervisor/frontdoor/effects.ts";
 import { createFrontDoorLink, createNonceBook, type FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
-import { TURN_FAILURE_FIELD as CONNECTOR_FIELD } from "../../../src/session/turn-report.ts";
+import { noticeArgs, TURN_FAILURE_FIELD as CONNECTOR_FIELD } from "../../../src/session/turn-report.ts";
 import { createReplyWiring, type ReplyFollowNote, type ReplyWiring, TURN_FAILURE_FIELD, type TurnFailure } from "../../../src/supervisor/runtime/reply-tool-wiring.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { RegistryState } from "../../../src/supervisor/transport/registry.ts";
@@ -712,6 +712,15 @@ test("까닭 칸: 정한 이름은 그대로, 모르는 이름과 틀린 꼴은 
       expect(got.effects, label).toEqual(plain.effects);
       expect(got.notes, label).not.toContain("brand_new_error");
     }
+  }
+}, 60_000);
+
+test("까닭 칸: 세션 실행기와 연결기가 지은 고정 글의 인자에서 감독이 그 이름을 그대로 읽고, 글과 답은 칸이 없을 때와 같다", async () => {
+  const plain = await traced({ text: SECRET_TEXT });
+  for (const error of STOP_FAILURE_ERRORS) {
+    const got = await traced(JSON.parse(new TextDecoder().decode(noticeArgs(SECRET_TEXT, error))));
+    expect(got.failures, error).toEqual([{ ...got.call, error }]);
+    expect(got.effects, error).toEqual(plain.effects);
   }
 }, 60_000);
 
