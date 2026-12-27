@@ -105,6 +105,7 @@ export function pullReviewBytes(ledger: Pick<Ledger, "getRun">, read: PullReview
         if (owner === null || ref === null) return { status: "missing" };
         const found = read({ owner, ref, now: now() });
         if (!found.known) return { status: "unknown" };
+        if (found.value.state !== "other" && found.value.isDamaged) return { status: "unknown" };
         if (found.value.state !== "finished" || found.value.runId !== runId) return { status: "missing" };
         const { released, request, expiresAt } = found.value;
         const content = pullReviewContent(released, request);

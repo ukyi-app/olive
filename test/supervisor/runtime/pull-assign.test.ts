@@ -1,7 +1,8 @@
 // 공개 PR 리뷰 배정(src/supervisor/runtime/pull-assign.ts)과 그 접수, 현관에 묻는 동안의 규칙, 결과 읽기. 실제 임시 장부, 실제 질문 보관소, 실제 처리기와 잇기 조각,
 // 실제 배정 박자로 돈다. 가짜는 시계, 붙어 있는 실행기, 현관의 답, 계정의 선택, 보내기다. 실제 감독과 현관 연결 위의 길은 test/e2e/pull-review-roundtrip.test.ts가 본다.
 import { describe, expect, test } from "bun:test";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { type Envelope, executorName, type Result, resultDigest, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import { PULL_UNAVAILABLE_REASONS, readReviewContent } from "../../../src/contract/v2/index.ts";
 import type { Ledger, Run } from "../../../src/ledger/index.ts";
@@ -96,9 +97,9 @@ function world({ source = "admin", pull: takes = true, isFit = true }: { source?
     purposeOf: runPurpose(ledger),
   };
   const session = beginSession(ledger);
-  const next = () => {
+  const next = (expiresAt = NOW + 180 * MINUTE) => {
     const requestId = id();
-    must(ledger.enqueueInput({ requestId, source, sourceRef: { ref: `inbox/${requestId}`, expiresAt: NOW + 180 * MINUTE }, receivedAt: time.at }));
+    must(ledger.enqueueInput({ requestId, source, sourceRef: { ref: `inbox/${requestId}`, expiresAt }, receivedAt: time.at }));
     const inputs = ledger.listInputs();
     if (!inputs.known) throw new Error("입력");
     must(ledger.setProcessedSeq({ sessionId: session.sessionId, processedSeq: inputs.value.find((entry) => entry.requestId === requestId)!.seq }));
@@ -139,7 +140,7 @@ function world({ source = "admin", pull: takes = true, isFit = true }: { source?
   };
   const reader = pullReviewReader(ledger, results);
   const work = pullPublicationWork(reader, clock, () => ({ known: true, value: null }));
-  return { work, bytes: pullReviewBytes(ledger, reader, clock), time, state, dir, base, policy, ledger, loop, brief, sent, claims, session, waiting, runs, beat, finish, call, next: () => (owner = next()), owner: () => owner, start: (args: unknown) => call("start_worker", args), nothing: () => [waiting(), readdirSync(dir)] };
+  return { work, bytes: pullReviewBytes(ledger, reader, clock), time, state, dir, base, policy, ledger, loop, brief, sent, claims, session, waiting, runs, beat, finish, call, next: (expiresAt?: number) => (owner = next(expiresAt)), owner: () => owner, start: (args: unknown) => call("start_worker", args), nothing: () => [waiting(), readdirSync(dir)] };
 }
 
 const REVIEWER = { tool: "reviewer", version: "1.0.0", model: "model-a" } as const;
@@ -444,6 +445,57 @@ describe("결과", () => {
 
     must(w.ledger.cancelInput(query.owner, w.time.at));
     expect([w.work(query), w.bytes.read(runId, content.digest)]).toEqual([{ known: true, value: { ...query, runId: null, content: null } }, { status: "missing" }]);
+  });
+
+  // 끝난 리뷰 하나와 그 후보의 내용. files는 보관소의 두 기록이다.
+  const finished = async (prepare: (w: ReturnType<typeof world>) => void = () => {}) => {
+    const w = world();
+    prepare(w);
+    const { ref } = await w.start(ask());
+    const [brief] = readdirSync(w.dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name)) as [string];
+    await w.beat();
+    w.finish(ended("changes_requested", [FINDING]));
+    const result = readdirSync(w.dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name)).find((path) => path !== brief)!;
+    const query = { owner: w.owner(), ref: ref as string };
+    const { runId } = w.runs()[0]!;
+    const work = w.work(query);
+    const content = work.known && work.value !== null && "content" in work.value ? work.value.content : null;
+    if (content?.ok !== true) throw new Error("내용");
+    return { w, query, content, files: { brief, result }, read: () => w.bytes.read(runId, content.digest) };
+  };
+
+  test("보관한 결과나 부탁이 손상되면 현관에는 없음이 아니라 모름이다. 지워졌으면 없음이고, 본체의 답은 둘 다 그대로다", async () => {
+    // 본문의 끝, 머리의 길이, 머리의 소유자 표식 가운데 하나만 바꾼다.
+    const flips = { body: (bytes: Buffer) => bytes.length - 2, length: () => 0, owner: (bytes: Buffer) => bytes.indexOf('"owner') + 12 };
+    for (const name of ["result", "brief"] as const) {
+      const told = name === "result" ? { outcome: "refused", reason: "result_check_failed" } : { outcome: "ok", pull_review: { state: "unverified" } };
+      for (const [part, at] of Object.entries(flips)) {
+        const f = await finished();
+        const bytes = readFileSync(f.files[name]);
+        bytes[at(bytes)]! ^= 1;
+        writeFileSync(f.files[name], bytes);
+        expect([name, part, f.read()]).toEqual([name, part, { status: "unknown" }]);
+        expect(await f.w.call("worker_result", { ref: f.query.ref })).toMatchObject(told);
+      }
+      const f = await finished();
+      rmSync(f.files[name]);
+      expect([name, f.read()]).toEqual([name, { status: "missing" }]);
+      expect(await f.w.call("worker_result", { ref: f.query.ref })).toMatchObject(told);
+    }
+  });
+
+  test("다시 지은 바이트의 기한은 결과, 저장한 부탁, 세션 가운데 가장 이른 것이고, 그 정각부터 없음이다", async () => {
+    // 같은 세션의 앞 입력이 먼저 만료된다. 저장한 부탁은 그 기한을 이어받는다.
+    const early = NOW + 60 * MINUTE;
+    const f = await finished((w) => (w.next(early), w.next()));
+    f.w.time.at = early - 1;
+    expect(f.read()).toEqual({ status: "ok", bytes: f.content.bytes, expiresAt: early });
+    f.w.time.at = early;
+    expect(f.read()).toEqual({ status: "missing" });
+    // 부탁을 저장한 뒤 같은 세션에 더 이른 입력이 들어왔다.
+    const later = await finished();
+    later.w.next(early);
+    expect(later.read()).toMatchObject({ status: "ok", expiresAt: early });
   });
 
   test("역할이 낼 수 있는 실패는 단계와 까닭으로, 역할이 결과를 내지 못했으면 둘 다 빈 채로, 비밀로 막혔으면 withheld로 나간다", () => {
