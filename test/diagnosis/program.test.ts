@@ -133,6 +133,7 @@ test("진입점: 질문을 조회와 메모로 바꿔 계약 v1의 결과 하나
   const start = notes.find((note) => note.kind === "start")!;
   // 질문은 표준 입력으로만 간다. @가 남으면 Claude Code가 그 파일을 읽어 모델에게 준다.
   expect([(JSON.parse(start.stdin) as { question: string }).question, start.stdin.includes("@")]).toEqual([QUESTION, false]);
+  expect(Object.keys(JSON.parse(start.stdin))).toEqual(["now", "now_kst", "question"]);
   expect(JSON.stringify([start.argv, start.env])).not.toContain("왜 자꾸");
   expect([start.env.CLAUDE_CODE_OAUTH_TOKEN, start.env.HTTPS_PROXY]).toEqual([TOKEN, "http://203.0.113.9:3128"]);
   const connector = notes.find((note) => note.kind === "connector")!;
