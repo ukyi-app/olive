@@ -107,6 +107,7 @@ const strange: [string, Slot][] = [
   ["아주 긴 글", good.repeat(5_000)],
   ["미래의 발급", stored(AT + 1_000, AT)],
   ["미래의 저장", stored(AT - DAY, AT + 1_000)],
+  ["저장보다 늦은 발급", stored(AT - DAY, AT - 2 * DAY)],
   ["없는 날짜", "stored issued=2026-02-30T00:00:00Z stored=2026-03-03T00:00:00Z"],
   ["없는 저장 날짜", "stored issued=2026-02-01T00:00:00Z stored=2026-02-30T00:00:00Z"],
   ["없는 시각", "stored issued=2026-02-01T24:00:00Z stored=2026-02-03T00:00:00Z"],

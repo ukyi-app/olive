@@ -87,7 +87,7 @@ export function createAccountNote({ ledger, registry, switching, files, dir, clo
     const now = clock.floor();
     if (!isTime(now)) return;
     issues.forEach((issue, i) => {
-      if (issue !== null && issue.issued <= now && issue.stored <= now) issuedAt.set(accounts[i]!, issue.issued);
+      if (issue !== null && issue.issued <= issue.stored && issue.stored <= now) issuedAt.set(accounts[i]!, issue.issued);
     });
     const picked = pickedAt(now);
     if (picked === null) return;
