@@ -109,6 +109,27 @@ test("지난 일 찾기를 켠 본체의 목록은 끈 목록의 끝에 도구 �
   }
 });
 
+test("지식 글 찾기를 켜지 않은 본체의 목록에는 지식 글 이야기가 없고, 켜면 찾기 도구의 범위 하나와 설명만 달라진다", async () => {
+  interface Listed { name: string; description: string; inputSchema: { properties: Record<string, { enum?: string[]; description?: string }> } }
+  const listOf = async (more: object) => {
+    const lines: string[] = [];
+    const server = createMcpServer({ memory: true, ...more, call: async () => said({}), report: async () => said({}), write: (line) => lines.push(line), log: () => undefined });
+    await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
+    return { text: lines[0]!, tools: (JSON.parse(lines[0]!) as { result: { tools: Listed[] } }).result.tools };
+  };
+  for (const base of [{}, { starts: true }, { changes: "publish", reading: true, pulls: true, starts: true }]) {
+    const [off, on] = [await listOf(base), await listOf({ ...base, knowledge: true })];
+    for (const word of ["knowledge", "지식"]) expect([base, word, off.text.includes(word), on.text.includes(word)]).toEqual([base, word, false, true]);
+    const others = ({ tools }: { tools: Listed[] }) => tools.filter(({ name }) => name !== "search_memory");
+    expect(others(on)).toEqual(others(off));
+    const [narrow, wide] = [off, on].map(({ tools }) => tools.find(({ name }) => name === "search_memory")!) as [Listed, Listed];
+    expect([narrow, wide].map((tool) => tool.inputSchema.properties.scope!.enum)).toEqual([["incidents", "memos"], ["incidents", "memos", "knowledge"]]);
+    // 설명과 범위를 빼면 두 도구의 꼴은 같다.
+    const shape = ({ inputSchema }: Listed) => ({ ...inputSchema, properties: Object.entries(inputSchema.properties).map(([key, { enum: _, description: __, ...rest }]) => [key, rest]) });
+    expect(shape(wide)).toEqual(shape(narrow));
+  }
+});
+
 test("같은 역할의 두 리뷰는 부탁의 칸으로 갈라 켠 것만 넘긴다. 켠 PR 리뷰는 목록에 칸을 더하고, 끈 본체의 목록과 자체 리뷰의 막이는 그대로다", async () => {
   const pull = { role: "pr_review", repository: "example-org/example-app", number: 12 };
   const asks: [object, "self" | "pull" | "both"][] = [

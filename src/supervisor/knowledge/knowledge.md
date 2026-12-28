@@ -1,6 +1,6 @@
 # 지식 글의 판(`knowledge.ts`)
 
-관리자가 비공개 저장소의 `main`에 병합한 지식 글을 감독이 현관에 물어 한 판으로 짓고, 본체의 찾기 도구(`search_memory`의 범위 `knowledge`)에 내준다. **기본은 꺼짐이고, 꺼진 동안 현관에 묻는 일은 없다**(감독 환경 `OLIVE_KNOWLEDGE`). 켜고 끄는 차례는 README "지식 글 찾기", 도구의 답은 `src/supervisor/memory/search-memory.md`, 묶음의 바이트와 상한은 `src/contract/v2.md` "지식 글 조회"에 있다.
+관리자가 비공개 저장소의 `main`에 병합한 지식 글을 감독이 현관에 물어 한 판으로 짓고, 본체의 찾기 도구(`search_memory`의 범위 `knowledge`)에 내준다. **기본은 꺼짐이고, 꺼진 동안 현관에 묻는 일은 없다**(감독 환경 `OLIVE_KNOWLEDGE`). 본체는 init의 인자 `knowledge`가 있을 때만 이 범위를 안다. 켜고 끄는 차례는 README "지식 글 찾기", 도구의 답은 `src/supervisor/memory/search-memory.md`, 묶음의 바이트와 상한은 `src/contract/v2.md` "지식 글 조회"에 있다.
 
 **판**은 커밋 하나의 글 전부다. 답에는 그 커밋의 앞 12자(`revision`)가 붙는다.
 

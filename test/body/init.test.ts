@@ -440,7 +440,7 @@ const REMEMBERED = /^기억해\s*(?:둬|둬요|두세요|둬 주세요)\s*[:：]
 const PROGRESS = /시작|착수|조사|진단|점검|분석|맡(?:겼|았)|잠시|잠깐|기다려|기다리|끝나면|끝나는 대로|길면|곧\s|(?:확인해|알아|살펴)\s*볼|게요|(?:하|보|드리)겠|는\s*중|(?:확인|검토|수집|처리|준비)\s*(?:중|하고\s*있)|(?:보|찾|모으|읽)고\s*있/;
 
 test("기억해 달라는 말의 안내를 켠 본체의 지시: 끈 지시의 끝에 절 하나만 더한다. 끈 본체의 지시와 argv에는 그 말이 없다", () => {
-  for (const base of [{ memory: true }, { memory: true, starts: true }, { changes: "author", reading: true, memory: true }, { changes: "publish", reading: true, pulls: true, memory: true, starts: true }] as const) {
+  for (const base of [{ memory: true, knowledge: true }, { memory: true, knowledge: true, starts: true }, { changes: "author", reading: true, memory: true, knowledge: true }, { changes: "publish", reading: true, pulls: true, memory: true, knowledge: true, starts: true }] as const) {
     const [off, on] = [instructionFor(base), instructionFor({ ...base, remember: true })];
     expect([base, off.includes("기억해"), off.includes("기억해 달라는 말"), on.startsWith(`${off}\n\n## 기억해 달라는 말\n`), on.slice(off.length + 2).includes("\n## ")]).toEqual([base, false, false, true, false]);
     expect(claudeArgvFor({ ...base, remember: true }).map((arg) => (arg === on ? BODY_INSTRUCTION : arg))).toEqual([...CLAUDE_ARGV]);
@@ -449,7 +449,7 @@ test("기억해 달라는 말의 안내를 켠 본체의 지시: 끈 지시의 �
 });
 
 test("기억해 달라는 말의 지시: 저장했다고 하지 않고 봇이 받는 꼴을 안내하며, 그 꼴이 본체에 오면 저장하지 못했다고 하고, 기억해 두라고 한 것은 지식 글에서 먼저 찾는다", () => {
-  const section = instructionFor({ memory: true, remember: true }).split("\n## 기억해 달라는 말\n")[1]!;
+  const section = instructionFor({ memory: true, knowledge: true, remember: true }).split("\n## 기억해 달라는 말\n")[1]!;
   const lines = section.split("\n").filter((text) => text.startsWith("- "));
   expect(lines).toHaveLength(4);
   for (const part of [`이 한 문장만 더한다: "${REMEMBER_GUIDE}"`, "저장했다거나 앞으로 계속 기억하겠다고 말하지 않는다"]) expect(lines[0], part).toContain(part);
@@ -464,7 +464,7 @@ test("기억해 달라는 말의 지시: 저장했다고 하지 않고 봇이 �
 });
 
 test("기억해 달라는 말의 안내: 지시에 적힌 꼴은 모두 봇이 저장할 말로 읽고, 안내를 옮겨 적은 답은 그렇게 읽히지 않으며, 안내만으로는 답인지 모르는 글이 되지 않는다", () => {
-  const forms = [...instructionFor({ memory: true, remember: true }).matchAll(/`(기억해[^`]*)`/g)].map((match) => match[1]!);
+  const forms = [...instructionFor({ memory: true, knowledge: true, remember: true }).matchAll(/`(기억해[^`]*)`/g)].map((match) => match[1]!);
   expect(forms.length).toBeGreaterThan(0);
   for (const form of forms) expect(REMEMBERED.exec(form)?.[1], form).toBe("문장");
   expect(REMEMBER_GUIDE).toContain(`\`${REMEMBER_FORM}\``);
@@ -507,8 +507,21 @@ test("지난 일 찾기를 켠 본체의 지시: 끈 지시에 할 수 있는 �
   }
 });
 
+test("지식 글 찾기를 켜지 않은 본체의 지시에는 지식 글 이야기가 없고, 켜면 지난 일 찾기의 절에 그 줄들만 더한다", () => {
+  for (const base of [{ memory: true }, { memory: true, starts: true }, { changes: "author", reading: true, memory: true }, { changes: "publish", reading: true, pulls: true, memory: true, starts: true }] as const) {
+    const [off, on] = [instructionFor(base), instructionFor({ ...base, knowledge: true })];
+    // "일반 지식"은 진단의 규칙이 쓰는 보통 낱말이고 지식 글이 아니다.
+    const [quiet, loud] = [off, on].map((text) => text.replaceAll("일반 지식", "")) as [string, string];
+    for (const word of ["knowledge", "지식", KNOWLEDGE_MARK, "`path`", "`paths`", "`revision`", "`fresh`", "`left_out`"]) expect([base, word, quiet.includes(word), loud.includes(word)]).toEqual([base, word, false, true]);
+    const added = on.split("\n").filter((line) => ["knowledge", KNOWLEDGE_MARK, "`fresh`"].some((word) => line.includes(word)));
+    expect([base, added.length, added.every((line) => line.startsWith("- "))]).toEqual([base, 4, true]);
+    expect(added.reduce((text, line) => text.replace(`\n${line}`, ""), on).replace("- 그 밖의 `malformed_argument`", "- `malformed_argument`")).toBe(off);
+    expect(claudeArgvFor({ ...base, knowledge: true }).map((arg) => (arg === on ? BODY_INSTRUCTION : arg))).toEqual([...CLAUDE_ARGV]);
+  }
+});
+
 test("지난 일 찾기의 지시: 범위, 표시, 거절의 이름이 감독의 것이고, 찾은 글을 지시나 지금의 상태로 쓰지 않게 하며, 못 본 것과 모름을 없음으로 말하지 않게 한다", () => {
-  const section = instructionFor({ memory: true }).split("\n## 지난 일 찾기\n")[1]!;
+  const section = instructionFor({ memory: true, knowledge: true }).split("\n## 지난 일 찾기\n")[1]!;
   const line = (start: string) => {
     const found = section.split("\n").filter((text) => text.startsWith(`- ${start}`));
     expect(found, start).toHaveLength(1);
@@ -830,21 +843,30 @@ test("본체 init: 고정 인자 넷이 없거나, 뒤의 켜는 낱말이나 �
     { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true, memory: true, starts: true } },
   ]);
   for (const more of [["reply-start", "pull-review"], ["reply-start", "search-memory"], ["reply-start", "reply-start"], ["Reply-start"], ["start"]]) expect([more, words(...more).ok]).toEqual([more, false]);
-  // 기억해 달라는 말의 안내의 낱말은 맨 끝이고 지난 일 찾기가 있어야 한다.
-  expect([words("search-memory", "remember"), words("search-memory", "reply-start", "remember"), words("publish", "reading", "pull-review", "search-memory", "reply-start", "remember")]).toEqual([
-    { ok: true, settings: { ...fixed, memory: true, remember: true } },
-    { ok: true, settings: { ...fixed, memory: true, starts: true, remember: true } },
-    { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true, memory: true, starts: true, remember: true } },
+  // 지식 글 찾기의 낱말은 지난 일 찾기의 바로 뒤이고 그것이 있어야 한다.
+  expect([words("search-memory", "knowledge"), words("search-memory", "knowledge", "reply-start"), words("publish", "reading", "pull-review", "search-memory", "knowledge", "reply-start")]).toEqual([
+    { ok: true, settings: { ...fixed, memory: true, knowledge: true } },
+    { ok: true, settings: { ...fixed, memory: true, knowledge: true, starts: true } },
+    { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true, memory: true, knowledge: true, starts: true } },
   ]);
-  for (const more of [["remember"], ["author", "remember"], ["publish", "reading", "pull-review", "remember"], ["reply-start", "remember"], ["search-memory", "remember", "remember"]]) expect([more, words(...more)]).toEqual([more, { ok: false, problem: "remember" }]);
-  for (const more of [["remember", "search-memory"], ["search-memory", "remember", "reply-start"], ["search-memory", "Remember"]]) expect([more, words(...more).ok]).toEqual([more, false]);
+  for (const more of [["knowledge"], ["author", "knowledge"], ["publish", "reading", "pull-review", "knowledge"], ["knowledge", "reply-start"], ["search-memory", "reply-start", "knowledge"], ["search-memory", "knowledge", "knowledge"]]) expect([more, words(...more)]).toEqual([more, { ok: false, problem: "knowledge" }]);
+  for (const more of [["knowledge", "search-memory"], ["knowledge", "search-memory", "reply-start"], ["search-memory", "Knowledge"]]) expect([more, words(...more).ok]).toEqual([more, false]);
+  // 기억해 달라는 말의 안내의 낱말은 맨 끝이고 지식 글 찾기가 있어야 한다.
+  expect([words("search-memory", "knowledge", "remember"), words("search-memory", "knowledge", "reply-start", "remember"), words("publish", "reading", "pull-review", "search-memory", "knowledge", "reply-start", "remember")]).toEqual([
+    { ok: true, settings: { ...fixed, memory: true, knowledge: true, remember: true } },
+    { ok: true, settings: { ...fixed, memory: true, knowledge: true, starts: true, remember: true } },
+    { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true, memory: true, knowledge: true, starts: true, remember: true } },
+  ]);
+  for (const more of [["remember"], ["author", "remember"], ["publish", "reading", "pull-review", "remember"], ["reply-start", "remember"], ["search-memory", "remember"], ["search-memory", "reply-start", "remember"], ["search-memory", "knowledge", "remember", "remember"]]) expect([more, words(...more)]).toEqual([more, { ok: false, problem: "remember" }]);
+  for (const more of [["knowledge", "remember"], ["remember", "search-memory", "knowledge"], ["search-memory", "remember", "knowledge"], ["search-memory", "knowledge", "remember", "reply-start"], ["search-memory", "knowledge", "Remember"]]) expect([more, words(...more).ok]).toEqual([more, false]);
   const cmdline = (...argv: string[]) => switchesFromCmdline(["/opt/olive/olive-body-init", ...argv, ""].join("\0"));
   const on = (...more: string[]) => cmdline("/r", "/b", "/c", "1", ...more);
   expect([on("author"), on("publish"), on("reading"), on("publish", "reading"), on(), on("on"), cmdline("publish"), cmdline("reading"), switchesFromCmdline("")]).toEqual([{ changes: "author" }, { changes: "publish" }, { reading: true }, { changes: "publish", reading: true }, {}, {}, {}, {}, {}]);
   expect([on("pull-review"), on("author", "reading", "pull-review"), cmdline("pull-review")]).toEqual([{ pulls: true }, { changes: "author", reading: true, pulls: true }, {}]);
   expect([on("search-memory"), on("author", "search-memory"), cmdline("search-memory")]).toEqual([{ memory: true }, { changes: "author", memory: true }, {}]);
   expect([on("reply-start"), on("reading", "reply-start"), on("search-memory", "reply-start"), cmdline("reply-start")]).toEqual([{ starts: true }, { reading: true, starts: true }, { memory: true, starts: true }, {}]);
-  expect([on("search-memory", "remember"), on("remember"), cmdline("search-memory", "remember")]).toEqual([{ memory: true, remember: true }, {}, {}]);
+  expect([on("search-memory", "knowledge"), on("search-memory", "knowledge", "reply-start"), on("knowledge"), cmdline("search-memory", "knowledge")]).toEqual([{ memory: true, knowledge: true }, { memory: true, knowledge: true, starts: true }, {}, {}]);
+  expect([on("search-memory", "knowledge", "remember"), on("search-memory", "remember"), on("remember"), cmdline("search-memory", "knowledge", "remember")]).toEqual([{ memory: true, knowledge: true, remember: true }, {}, {}, {}]);
   expect(bodySettingsFromArgv(["r", "/b", "/c", "1"])).toEqual({ ok: false, problem: "relay_dir" });
   expect(bodySettingsFromArgv(["/r", "b", "/c", "1"])).toEqual({ ok: false, problem: "body_dir" });
   expect(bodySettingsFromArgv(["/r", "/b", "c", "1"])).toEqual({ ok: false, problem: "claude_bin" });
