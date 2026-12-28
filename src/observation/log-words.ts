@@ -184,10 +184,10 @@ export function countQuery(query: string): CountQuery {
     }
     return field !== null && NAME_FIELDS.has(field) ? nameValue(field) : textValue(field);
   };
+  // 겹친 부정(!!error)은 받지 않는다: 뜻이 없고, 하나마다 괄호가 붙어 길어진다.
   const negated = (field: string | null, depth: number): string | null => {
-    if (depth > MAX_DEPTH) return null;
     if (take(NOT) === null) return atom(field, depth);
-    const inner = negated(field, depth + 1);
+    const inner = ahead(NOT) ? null : atom(field, depth + 1);
     return inner === null ? null : `!(${inner})`;
   };
   const joined = (parts: readonly string[], word: string): string => (parts.length === 1 ? parts[0]! : `(${parts.join(` ${word} `)})`);

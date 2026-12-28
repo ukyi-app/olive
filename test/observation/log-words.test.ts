@@ -90,11 +90,13 @@ test("받는 상한을 채운 이름 정규식은 새로 적으면서 길어져�
     "pod:~'^(" + pods(817, 5, "") + "|side-[^\"`]+)$'",
     "pod:~`" + "\\".repeat(QUERY_MAX_BYTES - 7) + "`",
     "pod:'" + '"'.repeat(QUERY_MAX_BYTES - 6) + "'",
+    "!pod:!'" + '"'.repeat(QUERY_MAX_BYTES - 8) + "'",
+    "!(!(pod:!='" + '"'.repeat(QUERY_MAX_BYTES - 14) + "'))",
   ];
   for (const query of values) {
     expect(Buffer.byteLength(query)).toBeLessThanOrEqual(QUERY_MAX_BYTES);
     const sent = counted(query);
-    expect([query.slice(0, 20), sent.slice(0, 5), Buffer.byteLength(sent) <= 16_384]).toEqual([query.slice(0, 20), "pod:" + (query[4] === "~" ? "~" : '"'), true]);
+    expect([query.slice(0, 20), sent.startsWith("거절"), Buffer.byteLength(sent) <= 16_384]).toEqual([query.slice(0, 20), false, true]);
   }
   for (const query of ["a ".repeat(QUERY_MAX_BYTES / 2 - 1), "l".repeat(4000) + ":(" + "a ".repeat(2000) + ")"]) expect([query.slice(0, 20), counted(query)]).toEqual([query.slice(0, 20), "거절: query_too_long"]);
 });
@@ -124,7 +126,7 @@ test("닫는 괄호 뒤에는 빈칸이나 and, or가 있어야 한다", () => {
 const PARTIAL = [
   "error (timeout or panic)",
   "err*", '"err"*', "'err'*", '`err`*', "*rro*", '*"rro"*', "err *rro*", "_msg:*", '~"err.*"', '_msg:~"err.*"', '_msg:!~"err.*"', '_msg:="err"', '_msg:="err"*', '_msg:!="err"', '_msg:>"e"', '_msg:<="e"',
-  "(err*)", "!(err*)", "not err*", "!!err*", "_msg:(error or err*)", '_msg:(error or ~"e")', '"_msg":err*', "'_msg':err*", "level:err*", 'level:~"e.*"', '"level":="e"*', "error and (timeout or (disk and ful*))", WEB + " err*", "pod:web-0 err*",
+  "(err*)", "!(err*)", "not err*", "_msg:(error or err*)", '_msg:(error or ~"e")', '"_msg":err*', "'_msg':err*", "level:err*", 'level:~"e.*"', '"level":="e"*', "error and (timeout or (disk and ful*))", WEB + " err*", "pod:web-0 err*",
   "i(err*)", "i(error)", "_msg:i(err*)", "_msg:I (err*)", 're("e.*")', '_msg:re("e")', "exact(err*)", '_msg:string_range("a","f")', "_msg:len_range(5,9)", "len_range (5, 9)", "_msg:range(1,9)", "level:range(1,9)", 'seq("a","b")', "_msg:in(error)", "_msg:contains_any(err*)",
   "_msg:contains_common_case(error)", "_msg:value_type(uint8)", "_msg:eq_field(pod)", '_msg:pattern_match("a<N>")', "_msg:json_array_contains_any(a)", "ipv4_range(10.0.0.0/8)", "새함수(error)", "options(concurrency=1) error", "po*:web", '"po"*:web', "*:error",
   '"err*"', '"er*or"', '"token="', '"=abc"', '"a b "', '" a"', '""', "error-", '"\\x65rror"', '"오\\xeb"', '"\\u0065rror"', '"a\\tb"', '"\uFFFD"', '"a \uFFFD"', '"+"', '"😀"',
@@ -141,7 +143,7 @@ test("파이프와 모르는 꼴은 이름을 나눠 거절한다: 이름의 칸
     "pod:not", "pod:not*", "pod:NOT*", "pod:or*", "pod:and*", "pod:(web-0 or not*)", "not*", "error or*", "error and*", "error not*",
     '"_m*":error', '"":error', "_stream_id:0000", '_stream:"web"', "_time:[2026-01-02T00:00:00Z, 2026-01-02T01:00:00Z]", "_time:>5m", "_time:day_range[08:00, 18:00]", "_time:5m offset 1h", "_time:(5m)", "_time:5m*",
     '{_msg=~"e.*"}', '{level=~"e.*"}', '{app="web"}', '{"_msg"=~"e"}', '{namespace="web"', "{}", "{namespace}", '{namespace="web" pod="x"}', "(error", "error)", "()", "error and", "or error", "error or or timeout", "not", "and", "error & timeout", '"error"timeout', 'error"timeout"', "error, timeout", "😀", "a:b:c", "# error",
-    "(".repeat(40) + "error" + ")".repeat(40), "!".repeat(40) + "error",
+    "(".repeat(40) + "error" + ")".repeat(40), "!!error", "not !error", "!!pod:web-0", "pod:!!web-0", "!".repeat(40) + "error",
   ]) expect([query, counted(query)]).toEqual([query, "거절: log_count_form"]);
 });
 
