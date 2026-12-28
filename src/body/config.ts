@@ -1,4 +1,4 @@
-// 본체 init의 설정. 차트가 고정 인자 넷을 넘기고, 고치는 일을 켤 때는 BODY_CHANGES의 하나를, 격리 읽기를 켤 때는 그 뒤에 BODY_READING을, 공개 PR 리뷰를 켤 때는 그 뒤에 BODY_PULLS를, 지난 일 찾기를 켤 때는 그 뒤에 BODY_MEMORY를, 시작 알림의 목적을 켤 때는 맨 끝에 BODY_STARTS를 더한다(src/main/body-init.ts).
+// 본체 init의 설정. 차트가 고정 인자 넷을 넘기고, 고치는 일을 켤 때는 BODY_CHANGES의 하나를, 격리 읽기를 켤 때는 그 뒤에 BODY_READING을, 공개 PR 리뷰를 켤 때는 그 뒤에 BODY_PULLS를, 지난 일 찾기를 켤 때는 그 뒤에 BODY_MEMORY를, 시작 알림의 목적을 켤 때는 그 뒤에 BODY_STARTS를, 기억해 달라는 말의 안내를 켤 때는 맨 끝에 BODY_REMEMBER를 더한다(src/main/body-init.ts).
 // 본체 컨테이너는 Claude에 넘길 환경을 새로 만든다. 자기 환경에서 읽는 이름은 출구 프록시(PROXY_ENV) 하나이고 진입점이 한 번 읽는다.
 import { isAbsolute } from "node:path";
 import { TARGET_NAMES, TARGETS } from "../author/request.ts";
@@ -17,6 +17,8 @@ export interface BodySwitches {
   readonly memory?: true;
   // 맡긴 일의 첫 알림을 답과 가르는 칸(request_reply의 purpose)을 쓰는가. 위의 넷과 따로 켠다. 감독이 꺼져 있으면 감독이 그 칸을 보지 않는다.
   readonly starts?: true;
+  // 기억해 달라는 말에 오래 남기는 꼴을 안내하는가. 지시만 바뀌고 도구는 그대로다. 병합된 글을 찾는 도구가 있어야 뜻이 있어 memory와 함께만 켠다.
+  readonly remember?: true;
 }
 
 export interface BodySettings extends BodySwitches {
@@ -30,7 +32,7 @@ export interface BodySettings extends BodySwitches {
   readonly controlUid: number;
 }
 
-export type BodyArgvResult = { readonly ok: true; readonly settings: BodySettings } | { readonly ok: false; readonly problem: "count" | "relay_dir" | "body_dir" | "claude_bin" | "control_uid" | "changes" | "reading" };
+export type BodyArgvResult = { readonly ok: true; readonly settings: BodySettings } | { readonly ok: false; readonly problem: "count" | "relay_dir" | "body_dir" | "claude_bin" | "control_uid" | "changes" | "reading" | "remember" };
 
 // 답 도구가 돌려준 오류 가운데 한 번 더 보내라고 지시에 적는 이름(그대로, 줄여서, 고쳐서).
 // 함정: 도구를 다시 부르면 호출 ID가 새로 생겨 감독이 같은 답인지 모른다. 그래서 답 글이 현관에 가기 전에만 나는 이름만 둔다.
@@ -86,8 +88,10 @@ export const BODY_READING = "reading";
 export const BODY_PULLS = "pull-review";
 // 지난 일 찾기를 켜는 낱말. 공개 PR 리뷰의 낱말 뒤에 온다.
 export const BODY_MEMORY = "search-memory";
-// 시작 알림의 목적을 켜는 낱말. 본체 init의 맨 끝 인자다.
+// 시작 알림의 목적을 켜는 낱말. 지난 일 찾기의 낱말 뒤에 온다.
 export const BODY_STARTS = "reply-start";
+// 기억해 달라는 말의 안내를 켜는 낱말. 본체 init의 맨 끝 인자이고 BODY_MEMORY가 있을 때만 받는다.
+export const BODY_REMEMBER = "remember";
 // author는 변경을 맡기는 데까지, publish는 그 변경의 리뷰와 초안 PR의 부탁까지다. publish는 감독이 작성과 자체 리뷰를 모두 켰을 때만 쓴다.
 export const BODY_CHANGES = ["author", "publish"] as const;
 export type BodyChanges = (typeof BODY_CHANGES)[number];
@@ -111,8 +115,9 @@ interface Lookers {
   readonly pulls: boolean;
   readonly searches: boolean;
   readonly starts: boolean;
+  readonly remembers: boolean;
 }
-const NONE: Lookers = { reads: false, pulls: false, searches: false, starts: false };
+const NONE: Lookers = { reads: false, pulls: false, searches: false, starts: false, remembers: false };
 // 맡긴 일의 첫 알림을 보내라는 말. 칸을 켠 본체에는 단계마다 목적까지 적는다.
 const announce = ({ starts }: Lookers): string => (starts ? '`request_reply`(purpose는 "start")로' : "`request_reply`로");
 // 무엇이 시작 알림인지. 함정: 결과를 담은 글에 start를 넣으면 현관이 답으로 세지 않아 완료 표시가 달리지 않는다. 그래서 분명하지 않으면 넣지 않게 한다.
@@ -302,8 +307,20 @@ request가 지난 진단이나 장애를 물었는데(예: "저번에 그 디스
 - 그 밖의 \`malformed_argument\`, \`unknown_field\`: \`field\`의 칸을 고쳐 한 번만 다시 부른다.
 - 오류나 모름(\`unknown\`): 한 번만 다시 부른다. 그래도 같으면 지난 기록을 읽지 못해 모른다고 하고, 없다고 말하지 않는다.
 - 그 밖의 거절: 찾아보지 못했다고 하고 \`reason\`을 그대로 말한다.`;
+// 기억해 달라는 말의 안내를 켠 본체의 지시. 본체에는 저장하는 도구가 없고, 저장하는 것은 이 꼴로 시작하는 관리자의 글을 본체에 넘기지 않고 받는 봇뿐이다.
+// 함정: 봇은 짧은 답에 "할게요"나 "하겠습니다"가 있으면 답인지 모르는 글로 센다(homelab-bot의 src/front-word-outcomes.ts). 안내 문장에 그런 말끝을 넣지 않는다.
+export const REMEMBER_FORM = "기억해 둬: 문장";
+export const REMEMBER_GUIDE = `이 대화에서만 기억하니, 오래 남기려면 \`${REMEMBER_FORM}\`으로 보내 주세요.`;
+const REMEMBER_RULES = `
+
+## 기억해 달라는 말
+너는 말을 오래 저장하지 못한다. 저장되는 것은 관리자가 \`${REMEMBER_FORM}\` 꼴로 보낸 글뿐이고, 그 글은 저장하는 길이 켜져 있으면 너에게 오지 않는다.
+- request가 그 꼴이 아닌 말로 기억해 달라고 하면(예: "기억해 둬", "기억해줘", "기억해줘: …") 이 대화에서는 그 말을 기억하고, 답 끝에 이 한 문장만 더한다: "${REMEMBER_GUIDE}" 저장했다거나 앞으로 계속 기억하겠다고 말하지 않는다. 기억했다고 따로 말하려면 "기억해 둘게요"나 "기억할게요"가 아니라 "기억했어요"라고 쓴다.
+- "이거 기억해 둬"처럼 옮겨 온 글이나 앞의 말을 가리키면, 무엇을 저장할지 한 문장으로 써 보이고 같은 안내를 더한다.
+- request가 "기억해 둬:"로 시작하면(둬요, 두세요, 둬 주세요도 같다) 저장하는 길이 꺼져 있는 것이다. 지금은 저장하는 길이 꺼져 있어 저장하지 못했다고 답하고, 위의 안내는 붙이지 않는다.
+- 관리자가 기억해 두라고 한 것을 물으면 아는 대로 답하거나 모른다고 하기 전에 \`search_memory\`의 scope "knowledge"에서 찾는다. 거기 없고 이 대화에 있으면 이 대화에서 들은 말로 답한다.`;
 const looks = ({ reads, pulls, searches }: Lookers): string => (reads ? READS : "") + (pulls ? PULLS : "") + (searches ? SEARCHES : "");
-const lookingRules = (on: Lookers, changes: boolean): string => (on.reads ? readingRules(changes, on) : "") + (on.pulls ? pullRules(on) : "") + (on.searches ? SEARCH_RULES : "");
+const lookingRules = (on: Lookers, changes: boolean): string => (on.reads ? readingRules(changes, on) : "") + (on.pulls ? pullRules(on) : "") + (on.searches ? SEARCH_RULES : "") + (on.remembers ? REMEMBER_RULES : "");
 const talking = (on: Lookers) => instruction(`- 네가 할 수 있는 일은 대화로 답하는 것${looks(on) !== "" ? `, 아래의 진단을 맡기는 것${looks(on)}` : "과 아래의 진단을 맡기는 것"}뿐이다. 파일, 셸, 웹은 쓸 수 없고 진단도 읽기만 한다. 고치거나 다시 시작하는 일을 직접 하거나 맡길 수 있다고 말하지 않는다.`, lookingRules(on, false), on);
 export const BODY_INSTRUCTION = talking(NONE);
 
@@ -390,7 +407,7 @@ const publishing = (on: Lookers) => changing(
 export const PUBLISH_INSTRUCTION = publishing(NONE);
 
 // 켠 일에 맞는 지시.
-export const instructionFor = ({ changes, reading, pulls, memory, starts }: BodySwitches) => (changes === undefined ? talking : { author: authoring, publish: publishing }[changes])({ reads: reading === true, pulls: pulls === true, searches: memory === true, starts: starts === true });
+export const instructionFor = ({ changes, reading, pulls, memory, starts, remember }: BodySwitches) => (changes === undefined ? talking : { author: authoring, publish: publishing }[changes])({ reads: reading === true, pulls: pulls === true, searches: memory === true, starts: starts === true, remembers: remember === true });
 
 // Claude의 고정 argv(P/supervisor.md §5: 기본 도구를 끈다). 중계·지시에서 받지 않는다.
 // 지시를 --append-system-prompt로 주는 이유: 요청의 system에 들어가는 자리가 이것이다. MCP initialize의 instructions와 관리 CLAUDE.md는
@@ -476,11 +493,14 @@ export const CONNECTOR_WATCH = { findEveryMs: 200, findLimitMs: 60_000, watchEve
 
 const UID = /^(0|[1-9][0-9]{0,9})$/;
 
-// <중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid> [author|publish] [reading] [pull-review] [search-memory] [reply-start]. 뒤의 다섯은 따로 있거나 없고 차례는 이대로다. 경로는 절대 경로, uid는 10진수 0 ~ 2^32-2.
+// <중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid> [author|publish] [reading] [pull-review] [search-memory] [reply-start] [remember]. 뒤의 여섯은 따로 있거나 없고 차례는 이대로다. remember만 search-memory가 있어야 한다. 경로는 절대 경로, uid는 10진수 0 ~ 2^32-2.
 export function bodySettingsFromArgv(given: readonly string[]): BodyArgvResult {
-  const starts = given.length > 4 && given.at(-1) === BODY_STARTS;
-  const all = starts ? given.slice(0, -1) : given;
+  const remember = given.length > 4 && given.at(-1) === BODY_REMEMBER;
+  const others = remember ? given.slice(0, -1) : given;
+  const starts = others.length > 4 && others.at(-1) === BODY_STARTS;
+  const all = starts ? others.slice(0, -1) : others;
   const memory = all.length > 4 && all.at(-1) === BODY_MEMORY;
+  if (remember && !memory) return { ok: false, problem: "remember" };
   const argv = memory ? all.slice(0, -1) : all;
   const pulls = argv.length > 4 && argv.at(-1) === BODY_PULLS;
   if (argv.length < 4 || argv.length > (pulls ? 7 : 6)) return { ok: false, problem: "count" };
@@ -495,7 +515,7 @@ export function bodySettingsFromArgv(given: readonly string[]): BodyArgvResult {
   if (extra !== undefined) return { ok: false, problem: "reading" };
   const changes = BODY_CHANGES.find((name) => name === word);
   if (word !== undefined && changes === undefined) return { ok: false, problem: "changes" };
-  return { ok: true, settings: { relayDir, bodyDir, claudeBin, controlUid: Number(uid), ...(changes === undefined ? {} : { changes }), ...(reading ? { reading } : {}), ...(pulls ? { pulls } : {}), ...(memory ? { memory } : {}), ...(starts ? { starts } : {}) } };
+  return { ok: true, settings: { relayDir, bodyDir, claudeBin, controlUid: Number(uid), ...(changes === undefined ? {} : { changes }), ...(reading ? { reading } : {}), ...(pulls ? { pulls } : {}), ...(memory ? { memory } : {}), ...(starts ? { starts } : {}), ...(remember ? { remember } : {}) } };
 }
 
 // 본체 init(PID 1)의 /proc/<pid>/cmdline에서 켠 일을 읽는다. 연결기는 이미지에 고정된 설정이 인자 없이 띄우므로 자기 인자로는 알 수 없다.
@@ -503,6 +523,6 @@ export function bodySettingsFromArgv(given: readonly string[]): BodyArgvResult {
 export function switchesFromCmdline(cmdline: string): BodySwitches {
   const parsed = bodySettingsFromArgv(cmdline.replace(/\0$/, "").split("\0").slice(1));
   if (!parsed.ok) return {};
-  const { changes, reading, pulls, memory, starts } = parsed.settings;
-  return { ...(changes === undefined ? {} : { changes }), ...(reading === undefined ? {} : { reading }), ...(pulls === undefined ? {} : { pulls }), ...(memory === undefined ? {} : { memory }), ...(starts === undefined ? {} : { starts }) };
+  const { changes, reading, pulls, memory, starts, remember } = parsed.settings;
+  return { ...(changes === undefined ? {} : { changes }), ...(reading === undefined ? {} : { reading }), ...(pulls === undefined ? {} : { pulls }), ...(memory === undefined ? {} : { memory }), ...(starts === undefined ? {} : { starts }), ...(remember === undefined ? {} : { remember }) };
 }

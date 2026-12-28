@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { AUTH_WATCH } from "../../src/body/auth-watch.ts";
-import { ASK_AGAIN_FROM, AUTH_LOG_FILE, AUTHOR, AUTHOR_INSTRUCTION, BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CHANGE_ASK_MAX, CLAUDE_ARGV, claudeArgvFor, CONNECTOR_WATCH, CREDENTIAL_ENV, DIAGNOSIS, DIAGNOSIS_ANSWER_CHARS, instructionFor, KNOWLEDGE_MARK, NO_RESEND_ERRORS, NO_WORKER, PROXY_ENV, PTY_SIZE, PULL_ASK_MORE, PUBLISH_INSTRUCTION, MEMO_MARK, READING, READING_ASK_MORE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, REVIEW, REVIEW_ASK_MAX, RESULT_ASK_MAX, RESULT_HOLD_SECONDS, RESULT_MARKS, switchesFromCmdline, UNASSIGNED_PHASE } from "../../src/body/config.ts";
+import { ASK_AGAIN_FROM, AUTH_LOG_FILE, AUTHOR, AUTHOR_INSTRUCTION, BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CHANGE_ASK_MAX, CLAUDE_ARGV, claudeArgvFor, CONNECTOR_WATCH, CREDENTIAL_ENV, DIAGNOSIS, DIAGNOSIS_ANSWER_CHARS, instructionFor, KNOWLEDGE_MARK, NO_RESEND_ERRORS, NO_WORKER, PROXY_ENV, PTY_SIZE, PULL_ASK_MORE, PUBLISH_INSTRUCTION, MEMO_MARK, READING, READING_ASK_MORE, REMEMBER_FORM, REMEMBER_GUIDE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, REVIEW, REVIEW_ASK_MAX, RESULT_ASK_MAX, RESULT_HOLD_SECONDS, RESULT_MARKS, switchesFromCmdline, UNASSIGNED_PHASE } from "../../src/body/config.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
 import { isInputContent } from "../../src/contract/v2/sources.ts";
@@ -434,6 +434,42 @@ test("시작 알림의 목적을 켠 본체의 지시: 끈 지시에는 목적�
   }
 });
 
+// homelab-bot이 저장할 말을 알아보는 꼴이다. 관리자의 글에서 멘션을 뗀 앞머리부터 견준다.
+const REMEMBERED = /^기억해\s*(?:둬|둬요|두세요|둬 주세요)\s*[:：]\s*(.+)$/su;
+// homelab-bot의 src/front-word-outcomes.ts에 있는 PROGRESS의 표본이다. 짧은 답이 여기에 걸리면 봇은 답인지 모르는 글로 센다.
+const PROGRESS = /시작|착수|조사|진단|점검|분석|맡(?:겼|았)|잠시|잠깐|기다려|기다리|끝나면|끝나는 대로|길면|곧\s|(?:확인해|알아|살펴)\s*볼|게요|(?:하|보|드리)겠|는\s*중|(?:확인|검토|수집|처리|준비)\s*(?:중|하고\s*있)|(?:보|찾|모으|읽)고\s*있/;
+
+test("기억해 달라는 말의 안내를 켠 본체의 지시: 끈 지시의 끝에 절 하나만 더한다. 끈 본체의 지시와 argv에는 그 말이 없다", () => {
+  for (const base of [{ memory: true }, { memory: true, starts: true }, { changes: "author", reading: true, memory: true }, { changes: "publish", reading: true, pulls: true, memory: true, starts: true }] as const) {
+    const [off, on] = [instructionFor(base), instructionFor({ ...base, remember: true })];
+    expect([base, off.includes("기억해"), off.includes("기억해 달라는 말"), on.startsWith(`${off}\n\n## 기억해 달라는 말\n`), on.slice(off.length + 2).includes("\n## ")]).toEqual([base, false, false, true, false]);
+    expect(claudeArgvFor({ ...base, remember: true }).map((arg) => (arg === on ? BODY_INSTRUCTION : arg))).toEqual([...CLAUDE_ARGV]);
+  }
+  expect(BODY_INSTRUCTION).not.toContain("기억해");
+});
+
+test("기억해 달라는 말의 지시: 저장했다고 하지 않고 봇이 받는 꼴을 안내하며, 그 꼴이 본체에 오면 저장하지 못했다고 하고, 기억해 두라고 한 것은 지식 글에서 먼저 찾는다", () => {
+  const section = instructionFor({ memory: true, remember: true }).split("\n## 기억해 달라는 말\n")[1]!;
+  const lines = section.split("\n").filter((text) => text.startsWith("- "));
+  expect(lines).toHaveLength(4);
+  for (const part of [`이 한 문장만 더한다: "${REMEMBER_GUIDE}"`, "저장했다거나 앞으로 계속 기억하겠다고 말하지 않는다"]) expect(lines[0], part).toContain(part);
+  expect(lines[1]).toContain("무엇을 저장할지 한 문장으로 써 보이고 같은 안내를 더한다");
+  for (const part of ['"기억해 둬:"로 시작하면', "저장하지 못했다고 답하고", "안내는 붙이지 않는다"]) expect(lines[2], part).toContain(part);
+  expect(lines[3]).toMatch(/아는 대로 답하거나 모른다고 하기 전에 `search_memory`의 scope "knowledge"에서 찾는다/);
+  const tools: readonly string[] = TOOL_NAMES;
+  expect(namesIn(section).filter((name) => !tools.includes(name))).toEqual([]);
+  expect(SEARCH_SCOPES).toContain("knowledge");
+});
+
+test("기억해 달라는 말의 안내: 지시에 적힌 꼴은 모두 봇이 저장할 말로 읽고, 안내를 옮겨 적은 답은 그렇게 읽히지 않으며, 안내만으로는 답인지 모르는 글이 되지 않는다", () => {
+  const forms = [...instructionFor({ memory: true, remember: true }).matchAll(/`(기억해[^`]*)`/g)].map((match) => match[1]!);
+  expect(forms.length).toBeGreaterThan(0);
+  for (const form of forms) expect(REMEMBERED.exec(form)?.[1], form).toBe("문장");
+  expect(REMEMBER_GUIDE).toContain(`\`${REMEMBER_FORM}\``);
+  for (const answer of [REMEMBER_GUIDE, `오늘의 번호를 7로 기억했어요. ${REMEMBER_GUIDE}`, `저장할 문장: 백업은 새벽 3시에 돈다.\n${REMEMBER_GUIDE}`]) expect([answer, REMEMBERED.test(answer), PROGRESS.test(answer)]).toEqual([answer, false, false]);
+  expect(PROGRESS.test("기억해 둘게요.")).toBe(true);
+});
+
 test("공개 PR 리뷰를 켠 본체의 지시: 끈 지시에 할 수 있는 일의 한 마디와 끝의 절을 더하고 알림의 예외만 다르다. 읽기와 함께 켜도 읽기의 절은 그대로다", () => {
   for (const changes of [undefined, "author", "publish"] as const) {
     for (const reading of [false, true]) {
@@ -777,7 +813,7 @@ test("본체 init: 고정 인자 넷이 없거나, 뒤의 켜는 낱말이나 �
     { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true, memory: true } },
   ]);
   for (const more of [["search-memory", "pull-review"], ["search-memory", "reading"], ["search-memory", "search-memory"], ["Search-Memory"], ["memory"]]) expect([more, words(...more).ok]).toEqual([more, false]);
-  // 시작 알림의 낱말은 맨 끝이고 앞의 넷과 따로 켜진다.
+  // 시작 알림의 낱말은 그 뒤이고 앞의 넷과 따로 켜진다.
   expect([words("reply-start"), words("author", "reply-start"), words("publish", "reading", "pull-review", "reply-start"), words("search-memory", "reply-start"), words("publish", "reading", "pull-review", "search-memory", "reply-start")]).toEqual([
     { ok: true, settings: { ...fixed, starts: true } },
     { ok: true, settings: { ...fixed, changes: "author", starts: true } },
@@ -786,12 +822,21 @@ test("본체 init: 고정 인자 넷이 없거나, 뒤의 켜는 낱말이나 �
     { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true, memory: true, starts: true } },
   ]);
   for (const more of [["reply-start", "pull-review"], ["reply-start", "search-memory"], ["reply-start", "reply-start"], ["Reply-start"], ["start"]]) expect([more, words(...more).ok]).toEqual([more, false]);
+  // 기억해 달라는 말의 안내의 낱말은 맨 끝이고 지난 일 찾기가 있어야 한다.
+  expect([words("search-memory", "remember"), words("search-memory", "reply-start", "remember"), words("publish", "reading", "pull-review", "search-memory", "reply-start", "remember")]).toEqual([
+    { ok: true, settings: { ...fixed, memory: true, remember: true } },
+    { ok: true, settings: { ...fixed, memory: true, starts: true, remember: true } },
+    { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true, memory: true, starts: true, remember: true } },
+  ]);
+  for (const more of [["remember"], ["author", "remember"], ["publish", "reading", "pull-review", "remember"], ["reply-start", "remember"], ["search-memory", "remember", "remember"]]) expect([more, words(...more)]).toEqual([more, { ok: false, problem: "remember" }]);
+  for (const more of [["remember", "search-memory"], ["search-memory", "remember", "reply-start"], ["search-memory", "Remember"]]) expect([more, words(...more).ok]).toEqual([more, false]);
   const cmdline = (...argv: string[]) => switchesFromCmdline(["/opt/olive/olive-body-init", ...argv, ""].join("\0"));
   const on = (...more: string[]) => cmdline("/r", "/b", "/c", "1", ...more);
   expect([on("author"), on("publish"), on("reading"), on("publish", "reading"), on(), on("on"), cmdline("publish"), cmdline("reading"), switchesFromCmdline("")]).toEqual([{ changes: "author" }, { changes: "publish" }, { reading: true }, { changes: "publish", reading: true }, {}, {}, {}, {}, {}]);
   expect([on("pull-review"), on("author", "reading", "pull-review"), cmdline("pull-review")]).toEqual([{ pulls: true }, { changes: "author", reading: true, pulls: true }, {}]);
   expect([on("search-memory"), on("author", "search-memory"), cmdline("search-memory")]).toEqual([{ memory: true }, { changes: "author", memory: true }, {}]);
   expect([on("reply-start"), on("reading", "reply-start"), on("search-memory", "reply-start"), cmdline("reply-start")]).toEqual([{ starts: true }, { reading: true, starts: true }, { memory: true, starts: true }, {}]);
+  expect([on("search-memory", "remember"), on("remember"), cmdline("search-memory", "remember")]).toEqual([{ memory: true, remember: true }, {}, {}]);
   expect(bodySettingsFromArgv(["r", "/b", "/c", "1"])).toEqual({ ok: false, problem: "relay_dir" });
   expect(bodySettingsFromArgv(["/r", "b", "/c", "1"])).toEqual({ ok: false, problem: "body_dir" });
   expect(bodySettingsFromArgv(["/r", "/b", "c", "1"])).toEqual({ ok: false, problem: "claude_bin" });
