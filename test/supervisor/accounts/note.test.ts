@@ -268,6 +268,58 @@ test("1분에 한 번만 읽고, 무엇이 던져도 밖으로 던지지 않는�
   expect(said).toEqual([]);
 });
 
+const SUB = { account: "first", method: "subscription" } as const;
+const LIFE = 365 * DAY;
+const known = (issued: number) => ({ kind: "known", at: issued + LIFE }) as const;
+const NOT_KNOWN = { kind: "unknown" } as const;
+
+test("만료 시각은 발급한 때에서 365일 뒤다. 읽기 전에는 모름이고, 기록이 사라지거나 틀리면 다음 읽기에서 모름으로 돌아간다", async () => {
+  const { note, round, issues, reads } = world({ issues: { first: good } });
+  expect([note.expiryOf(SUB), reads]).toEqual([NOT_KNOWN, []]);
+  await round();
+  expect(note.expiryOf(SUB)).toEqual(known(AT - DAY));
+  for (const [name, slot] of strange) {
+    issues.first = good;
+    await round();
+    expect([name, note.expiryOf(SUB)]).toEqual([name, known(AT - DAY)]);
+    issues.first = slot;
+    await round();
+    expect([name, note.expiryOf(SUB)]).toEqual([name, NOT_KNOWN]);
+  }
+  // 이미 끊긴 토큰도 그때를 그대로 낸다.
+  issues.first = stored(AT - 400 * DAY);
+  await round();
+  expect(note.expiryOf(SUB)).toEqual(known(AT - 400 * DAY));
+  const before = reads.length;
+  note.expiryOf(SUB);
+  expect(reads.length).toBe(before);
+});
+
+test("줄을 내지 못한 1분에도 만료 시각은 그 읽기의 것이다: 장부를 읽지 못해도 새 값이고, 확정한 시각이 없으면 모름이다", async () => {
+  const w = world({ ...BOTH, issues: { first: good, second: good }, ledger: { peekAccounts: () => ({ known: false, reason: "io" }) } });
+  expect(await w.round()).toEqual([]);
+  expect(w.note.expiryOf(SUB)).toEqual(known(AT - DAY));
+  w.issues.first = undefined;
+  expect(await w.round()).toEqual([]);
+  expect([w.note.expiryOf(SUB), w.note.expiryOf({ ...SUB, account: "second" })]).toEqual([NOT_KNOWN, known(AT - DAY)]);
+  let floor = AT;
+  const clock = world({ issues: { first: good }, clock: { floor: () => floor } });
+  await clock.round();
+  expect(clock.note.expiryOf(SUB)).toEqual(known(AT - DAY));
+  floor = 0;
+  await clock.round();
+  expect(clock.note.expiryOf(SUB)).toEqual(NOT_KNOWN);
+});
+
+test("만료를 셀 대상은 등록된 켜진 구독 계정뿐이다. 나머지는 기록이 있어도 null이다", async () => {
+  const mixed = registryOf([{ name: "first", methods: ["subscription", "api_key"] }, { name: "off", enabled: false }, { name: "paid", methods: ["api_key"] }], ["first"]);
+  const { note, round } = world({ registry: mixed, issues: { first: good, off: good, paid: good, gone: good } });
+  const rows = [SUB, { ...SUB, method: "api_key" }, { ...SUB, account: "off" }, { ...SUB, account: "paid" }, { account: "paid", method: "api_key" }, { ...SUB, account: "gone" }] as const;
+  expect(rows.map(note.expiryOf)).toEqual([NOT_KNOWN, null, null, null, null, null]);
+  await round();
+  expect(rows.map(note.expiryOf)).toEqual([known(AT - DAY), null, null, null, null, null]);
+});
+
 test("비밀 검사가 줄을 글자 그대로 둔다", () => {
   for (const text of [line(0, 0, 0), line(1, 1, 1)]) expect(scanText(text)).toEqual({ verdict: "clean", text });
 });

@@ -238,6 +238,9 @@ export interface AccountRow {
   readonly seenAt: number | null;
   readonly recheckAt: number | null;
   readonly lastSuccessAt: number | null;
+  // 구독 토큰이 끊기는 때. null은 셀 대상이 아닌 줄(등록 밖, 꺼 둔 계정, 구독이 아닌 방식)이고 unknown은 발급 기록을 모르는 것이다.
+  // 함정: 이 칸을 모르는 CLI는 같은 판이어도 답 전체를 버린다. 이 칸을 읽는 CLI를 감독보다 먼저 깐다.
+  readonly tokenExpiry: { readonly kind: "unknown" } | { readonly kind: "known"; readonly at: number } | null;
   readonly waits: readonly { readonly seat: AccountSeatName; readonly cause: (typeof ACCOUNT_WAIT_CAUSES)[number]; readonly since: number }[];
 }
 export interface AccountSeatRow {
@@ -582,6 +585,7 @@ export function accountsLine(accounts: Accounts): string {
       seenAt: row.seenAt,
       recheckAt: row.recheckAt,
       lastSuccessAt: row.lastSuccessAt,
+      tokenExpiry: row.tokenExpiry === null ? null : row.tokenExpiry.kind === "known" ? { kind: "known", at: row.tokenExpiry.at } : { kind: "unknown" },
       waits: row.waits.map((wait) => ({ seat: wait.seat, cause: wait.cause, since: wait.since })),
     })),
     seats: accounts.seats.map((row) => ({
@@ -682,9 +686,19 @@ const isAlias = (value: unknown): value is string => typeof value === "string" &
 const isTimeOrNull = (value: unknown): value is number | null => value === null || isInt(value, 1);
 const isNullOr = <T extends string>(value: unknown, list: readonly T[]): value is T | null => value === null || oneOf(value, list);
 
+// 꼴이 다르면 undefined다. null은 맞는 값이다.
+function tokenExpiryOf(value: unknown): AccountRow["tokenExpiry"] | undefined {
+  if (value === null) return null;
+  if (!isRecord(value)) return undefined;
+  if (value.kind === "unknown" && exactKeys(value, ["kind"])) return { kind: "unknown" };
+  return value.kind === "known" && exactKeys(value, ["kind", "at"]) && isInt(value.at, 1) ? { kind: "known", at: value.at } : undefined;
+}
+
 function accountRowOf(value: unknown): AccountRow | null {
-  if (!isRecord(value) || !exactKeys(value, ["account", "method", "registered", "enabled", "state", "cause", "seenAt", "recheckAt", "lastSuccessAt", "waits"])) return null;
+  if (!isRecord(value) || !exactKeys(value, ["account", "method", "registered", "enabled", "state", "cause", "seenAt", "recheckAt", "lastSuccessAt", "tokenExpiry", "waits"])) return null;
   const { account, method, registered, enabled, state, cause, seenAt, recheckAt, lastSuccessAt } = value;
+  const tokenExpiry = tokenExpiryOf(value.tokenExpiry);
+  if (tokenExpiry === undefined) return null;
   if (!isAlias(account) || !oneOf(method, ACCOUNT_METHODS) || typeof registered !== "boolean" || typeof enabled !== "boolean") return null;
   if (!oneOf(state, ACCOUNT_STATES) || !isNullOr(cause, ACCOUNT_CAUSES) || !isTimeOrNull(seenAt) || !isTimeOrNull(recheckAt) || !isTimeOrNull(lastSuccessAt) || !Array.isArray(value.waits)) return null;
   const waits: AccountRow["waits"][number][] = [];
@@ -692,7 +706,7 @@ function accountRowOf(value: unknown): AccountRow | null {
     if (!isRecord(wait) || !exactKeys(wait, ["seat", "cause", "since"]) || !oneOf(wait.seat, ACCOUNT_SEAT_NAMES) || !oneOf(wait.cause, ACCOUNT_WAIT_CAUSES) || !isInt(wait.since, 1)) return null;
     waits.push({ seat: wait.seat, cause: wait.cause, since: wait.since });
   }
-  return { account, method, registered, enabled, state, cause, seenAt, recheckAt, lastSuccessAt, waits };
+  return { account, method, registered, enabled, state, cause, seenAt, recheckAt, lastSuccessAt, tokenExpiry, waits };
 }
 
 function accountSeatOf(value: unknown): AccountSeatRow | null {

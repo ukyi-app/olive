@@ -198,6 +198,32 @@ test("여섯 명령이 관리 소켓을 지나 장부에 남고, 감독을 내�
   expect(view.value.refusals.map((row) => [row.account, row.block.seat, row.releasedAt])).toEqual([[FIXED.account, "orchestrator", at]]);
 });
 
+test("토큰의 만료 시각이 실제 소켓을 지난 목록과 하나 보기에 실린다. 기록의 원문과 잘못 든 토큰은 답에도 기록에도 없다", async () => {
+  const s = supervisor(DOC);
+  const issued = Math.floor(s.w.wall / 1_000) * 1_000 - DAY;
+  const utc = `${new Date(issued).toISOString().slice(0, 19)}Z`;
+  const secret = "Zq7Kp2Wm9Xr4".repeat(3);
+  const files: Record<string, string> = { [FIXED.account]: `stored issued=${utc} stored=${utc}`, [OTHER.account]: `${"sk-ant-"}oat01-${secret}` };
+  const { credentialFiles } = s.w.deps;
+  s.w.deps = { ...s.w.deps, credentialFiles: { read: async (location, max) => (location.key === "TOKEN_ISSUE" ? { kind: "bytes", bytes: bytes(files[location.account]!) } : credentialFiles.read(location, max)) } };
+  const running = await started(s.w);
+  await restored(s.w);
+  await pass(s.w, 200);
+  const d = door(running);
+  try {
+    const list = await d.run("accounts");
+    const one = await d.run("account-status", FIXED.account);
+    const known = { ...FIXED, tokenExpiry: { kind: "known", at: issued + 365 * DAY } };
+    expect(list).toMatchObject({ code: 0, out: { schema: "olive-accounts/v2", accounts: [known, { ...OTHER, tokenExpiry: { kind: "unknown" } }] } });
+    expect(one).toMatchObject({ code: 0, out: { accounts: [known] } });
+    const all = JSON.stringify([list, one, s.w.events, s.w.trace]);
+    for (const piece of ["sk-ant", "oat01", secret.slice(0, 6), "stored", utc]) expect([piece, all.includes(piece)]).toEqual([piece, false]);
+  } finally {
+    d.stop();
+  }
+  expect(await running.stop()).toBe(0);
+});
+
 describe("배정", () => {
   // 부탁 하나를 넣고 배정된 실행의 계정과 자격을 읽은 계정을 낸다. act는 벽시계가 jump만큼 앞선 동안 돌고, floors는 그 앞뒤의 하한이다.
   async function assigned(doc?: unknown, act?: (running: RunningSupervisor) => Promise<void>, jump = 0) {
