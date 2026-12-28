@@ -24,7 +24,7 @@ if (readPullRequest(input).ok) {
 const request = readReviewRequest(input);
 if (!request.ok) process.exit(3);
 const bundle = readFileSync(join(process.cwd(), "input.bin"));
-const read = readBundle(bundle, [], HOMELAB_SMOKE);
+const read = readBundle(bundle, [], HOMELAB_SMOKE, request.card_paths === "on");
 if (!read.ok || sha256Hex(bundle) !== request.bundle_digest) process.exit(4);
 const { repository, base_commit, result_tree } = read.head;
 const other = request.request.startsWith("다른");

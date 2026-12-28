@@ -1,7 +1,7 @@
 // 자체 리뷰의 결과를 본체에 줄 상태로 읽는다. 결과에 적힌 판정은 믿지 않는다: 영수증이 부탁이 가리킨 그 묶음의 것일 때만 판정이다.
 // 이름표의 뜻은 src/reviewer/role.md에 있다.
 import { readBundle } from "../../author/bundle.ts";
-import { targetOf } from "../../author/request.ts";
+import { allowsCards, targetOf } from "../../author/request.ts";
 import { receiptIn } from "../../author/result.ts";
 import type { Result } from "../../contract/v1/index.ts";
 import type { Severity } from "../../reviewer/instructions.ts";
@@ -28,7 +28,8 @@ export type ReviewOutcome =
 const NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
 // released는 비밀 검사를 지난 결과여야 한다. authorRunId는 부탁의 키가 가리키는 작성 실행이다. 보관소를 읽지 못했으면 "unknown"이다.
-export function reviewOutcome(released: Result, authorRunId: string, request: ReviewRequest | null, artifacts: Pick<ArtifactStore, "read">): ReviewOutcome | "unknown" {
+// cardPaths는 이 감독의 스위치(OLIVE_CARD_PATHS)다.
+export function reviewOutcome(released: Result, authorRunId: string, request: ReviewRequest | null, artifacts: Pick<ArtifactStore, "read">, cardPaths = false): ReviewOutcome | "unknown" {
   const { summary, items } = released;
   if (summary === WITHHELD_SUMMARY) return { state: "withheld" };
   const unverified = (reason: string): ReviewOutcome => ({ state: "unverified", reason });
@@ -44,7 +45,7 @@ export function reviewOutcome(released: Result, authorRunId: string, request: Re
   if (request === null || target === null) return unverified("request_unreadable");
   const stored = artifacts.read(authorRunId, request.bundle_digest);
   if (stored.status !== "ok") return stored.status === "unknown" ? "unknown" : { state: "bundle_lost" };
-  const bundle = readBundle(stored.bytes, [], target.id);
+  const bundle = readBundle(stored.bytes, [], target.id, allowsCards(cardPaths, request));
   if (!bundle.ok) return unverified("bundle_rejected");
   const read = readReceipt(receipt, stored.bytes, bundle.head);
   if (!read.ok) return unverified(read.reason);

@@ -26,6 +26,8 @@ export interface MaterialInput {
   // 기준 원본의 파일 전부. 작성 모델이 닿지 못한 자리에서 온 것이어야 한다.
   readonly files: readonly ArchiveFile[];
   readonly bundle: Uint8Array;
+  // readBundle의 cardPaths와 같다. 없으면 거절한다.
+  readonly cardPaths?: boolean;
 }
 
 // too_large: 남은 자리에 다 들어가지 않는다. binary: 내용이 글이 아니다.
@@ -94,7 +96,7 @@ export function makeMaterial(input: MaterialInput, protect: readonly string[]): 
   if (!request.isWellFormed() || request.trim() === "" || request.length > REQUEST_MAX_CHARS) return refuse("request_invalid");
   const bundle_digest = sha256(input.bundle);
   if (bundle_digest !== input.bundle_digest) return refuse("bundle_digest_mismatch");
-  const read = readBundle(input.bundle, protect, repository);
+  const read = readBundle(input.bundle, protect, repository, input.cardPaths);
   if (!read.ok) return refuse(read.reason);
   const { head, contents } = read;
   if (head.base_commit !== base_commit) return refuse("base_commit_mismatch");

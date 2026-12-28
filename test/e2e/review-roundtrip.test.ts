@@ -20,7 +20,7 @@ const RESULT = ["worker_result", { ref: "$ref" }, ["result_not_ready", "result_c
 const SAY = ["request_reply", { text: "답: $said" }];
 
 // reviews: on은 환경과 실행기가 다 있는 감독, registered는 실행기만 등록되고 환경이 없는 감독, none은 둘 다 없는 감독이다.
-async function scene({ reviews = "on", changes }: { readonly reviews?: "on" | "registered" | "none"; readonly changes?: "publish" } = {}) {
+async function scene({ reviews = "on", changes, cardPaths }: { readonly reviews?: "on" | "registered" | "none"; readonly changes?: "publish"; readonly cardPaths?: true } = {}) {
   const w = world(undefined, changes === undefined ? {} : { changes });
   w.repositories[SMOKE.repository] = PINNED;
   const storeId = await firstBoot(w);
@@ -28,7 +28,7 @@ async function scene({ reviews = "on", changes }: { readonly reviews?: "on" | "r
   const row = (who: typeof author) => ({ storeId: who.store.storageId, publicKeyRaw: who.key.raw });
   const relay = proxy();
   const port = await relay.listening;
-  const sup = await supervisor(w, storeId, { settings: DIAGNOSIS, worker: row(diagnosis), author: { settings: AUTHOR, worker: row(author) }, ...(reviews === "none" ? {} : { review: { ...(reviews === "on" ? { settings: REVIEW } : {}), worker: row(reviewer) } }) });
+  const sup = await supervisor(w, storeId, { settings: DIAGNOSIS, worker: row(diagnosis), author: { settings: AUTHOR, worker: row(author) }, ...(reviews === "none" ? {} : { review: { ...(reviews === "on" ? { settings: REVIEW } : {}), worker: row(reviewer) } }) }, undefined, undefined, cardPaths === undefined ? {} : { cardPaths });
   relay.target.port = sup.port;
   const [writing, reviewing] = [workerExecutor(w, port, author, AUTHORING), workerExecutor(w, port, reviewer, REVIEWING)];
   bodyInit(w);
@@ -125,6 +125,27 @@ test("두 영수증이 같은 묶음에 있는 변경만 후보 하나로 나가
   expect(s.published().map((e) => e.body)).toEqual([expect.objectContaining({ kind: "pull_request", candidate_digest: sha256(bundle), run_id: ours.at(-1)!.runId, input_job_id: input.jobId })]);
   expect(s.answers("request_publication").slice(-2)).toEqual([1, 2].map(() => expect.objectContaining({ outcome: "ok", delivery: "pending" })));
   expect(Buffer.compare(await s.sup.front.bytesIn(s.published()[0]!), bundle)).toBe(0);
+}, 180_000);
+
+test("확인 카드로 물을 파일이 든 변경: 켠 감독은 두 실행기에 표시를 싣고 그 묶음 그대로 후보를 낸다. 끈 감독은 실행기가 그런 묶음을 내도 변경으로 받지 않고 후보도 내지 않는다", async () => {
+  const calls = [ask("통과할 규칙 글"), RESULT, ASK_REVIEW, RESULT, PUBLISH, SAY];
+  const on = await scene({ changes: "publish", cardPaths: true });
+  const input = await on.sup.front.submit(calls);
+  expect(await on.said(input.jobId)).toBe("답: ok");
+  expect([on.writing, on.reviewing].map((role) => JSON.parse(role.received()).card_paths)).toEqual(["on", "on"]);
+  const bundle = on.writing.file("bundle.bin");
+  expect(Buffer.from(bundle).includes('"path":"AGENTS.md"')).toBe(true);
+  expect(on.published().map((e) => e.body)).toEqual([expect.objectContaining({ kind: "pull_request", candidate_digest: sha256(bundle), input_job_id: input.jobId })]);
+  expect(on.answers("request_publication")).toEqual([expect.objectContaining({ outcome: "ok", delivery: "pending" })]);
+  expect(Buffer.compare(await on.sup.front.bytesIn(on.published()[0]!), bundle)).toBe(0);
+  await cleanUp();
+
+  const off = await scene({ changes: "publish" });
+  const same = await off.sup.front.submit([ask("통과할 규칙 글"), RESULT, PUBLISH, SAY]);
+  await off.said(same.jobId);
+  expect(Object.hasOwn(JSON.parse(off.writing.received()), "card_paths")).toBe(false);
+  expect(off.answers("worker_result").at(-1)).toMatchObject({ change: { state: "unverified", reason: "bundle_rejected" } });
+  expect([off.answers("request_publication"), off.published()]).toMatchObject([[{ outcome: "refused", reason: "protected_path", detail: "agents.md" }], []]);
 }, 180_000);
 
 test("감독만 켜고 본체를 켜지 않으면 자체 리뷰의 부탁과 게시 도구를 연결기가 거절하고 리뷰 실행이 생기지 않는다", async () => {

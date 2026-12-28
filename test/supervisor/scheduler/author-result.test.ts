@@ -11,6 +11,7 @@ import { authorChange } from "../../../src/supervisor/scheduler/author-result.ts
 import { releaseResult } from "../../../src/supervisor/scheduler/result-release.ts";
 import { resultBody } from "../../../src/supervisor/scheduler/result-store.ts";
 import { artifactRef, sha256Hex } from "../../../src/transport/artifact.ts";
+import * as cards from "../../author/card-cases.ts";
 import { id } from "../../ledger/helpers.ts";
 import * as plants from "../../secret-scan/plants.ts";
 
@@ -56,6 +57,24 @@ test("통과: 결과의 참조로 읽은 묶음이 영수증, 부탁의 기준�
   const { answer, asked } = change();
   expect(answer).toEqual({ state: "changed", bundle_digest: sha256Hex(BUNDLE), changed_files: 1, verification: "passed" });
   expect(asked).toEqual([[RUN, sha256Hex(BUNDLE)]]);
+});
+
+test("확인 카드로 물을 파일: 스위치와 부탁의 표시가 모두 켜졌을 때만 changed이고, 늘 막는 이름은 그때도 거절한다", () => {
+  const end = (edit: cards.Edit, isOn: boolean, card_paths?: "on") => {
+    const { bytes, result_tree, paths } = cards.handBundle(edit);
+    const receipt = { ...RECEIPT, bundle_digest: sha256Hex(bytes), result_tree };
+    const result = releaseResult(resultBody({ ...resultOf(passed(receipt), []), refs: [artifactRef({ digest: sha256Hex(bytes), length: bytes.length })] }));
+    if (result.status !== "ok") throw new Error(result.status);
+    const request = readRequest(new TextEncoder().encode(requestText({ ...REQUEST, base_tree: cards.TREE, ...(card_paths === undefined ? {} : { card_paths }) })!));
+    const answer = authorChange(result.result, RUN, request, { read: () => ({ status: "ok", bytes, expiresAt: Number.MAX_SAFE_INTEGER }) }, isOn);
+    return typeof answer === "object" && answer.state === "changed" ? ["changed", answer.changed_files === paths.length] : answer;
+  };
+  const refused = { state: "unverified", reason: "bundle_rejected" } as never;
+  for (const [name, edit] of cards.CARD) {
+    for (const [isOn, mark] of [[false, undefined], [false, "on"], [true, undefined]] as const) expect([name, isOn, mark, end(edit, isOn, mark)]).toEqual([name, isOn, mark, refused]);
+    expect([name, end(edit, true, "on")]).toEqual([name, ["changed", true]]);
+  }
+  for (const [name, edit] of cards.ALWAYS) expect([name, end(edit, true, "on")]).toEqual([name, refused]);
 });
 
 test("잃은 묶음: 통과한 영수증 줄이 있는데 참조가 없거나 보관된 바이트가 없으면 bundle_lost이고, 보관소를 읽지 못한 것은 모름이다", () => {

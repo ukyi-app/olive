@@ -13,7 +13,8 @@ import { parseOutput } from "../../src/author/claude-stream.ts";
 import { commandTable } from "../../src/author/commands.ts";
 import { fetchArchive } from "../../src/author/fetch.ts";
 import { gitTreeSha } from "../../src/author/git-object.ts";
-import { publication, REVIEW_NOTICE } from "../../src/author/prompt.ts";
+import { CARD_INSTRUCTION, INSTRUCTION, publication, REVIEW_NOTICE } from "../../src/author/prompt.ts";
+import common from "../../src/author/protected-paths.json";
 import { receiptIn, resultOf } from "../../src/author/result.ts";
 import { HOMELAB_SMOKE, REQUEST_FORMAT } from "../../src/author/request.ts";
 import { type RoleOptions, runRole, type Steps, STEPS } from "../../src/author/run.ts";
@@ -28,6 +29,7 @@ import { EMAIL, GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { makePki } from "../transport/certs.ts";
 import { SESSION, type Started, type Step } from "./fake-claude.ts";
 import { calls, init, OUTPUT, result as resultLine } from "./stream-events.ts";
+import * as cards from "./card-cases.ts";
 import { file, folder, gz, START } from "./tar.ts";
 
 const TOKEN = "sk-ant-oat01-FAKE-role-token-Zq81Xv47Lm";
@@ -197,6 +199,43 @@ test("수집의 거절: 모델이 지은 이름은 싣지 않는다. 이름표�
     expect([what, end, itemsOf(result, "path"), itemsOf(result, "file"), itemsOf(result, "rule")]).toEqual([what, ["failed", "collect", reason], [], file, rule]);
     expect([what, JSON.stringify(result).includes(name)]).toEqual([what, false]);
   }
+});
+
+test("부탁의 card_paths: 없으면 카드로 물을 파일을 모으다 거절하고, 있으면 묶음을 지어 검증에 넘긴다. 늘 막는 이름은 어느 쪽도 거절한다", async () => {
+  const run = async (edit: cards.Edit, over: object) => {
+    const seen: unknown[] = [];
+    const { end, result } = await go({
+      prepare: async ({ folder: work }) => {
+        for (const { path, content } of cards.FILES) (mkdirSync(join(work, path, ".."), { recursive: true }), writeFileSync(join(work, path), content));
+        return { ok: true, leaves: cards.LEAVES, tree: TREE };
+      },
+      author: async ({ workspace, prompt }) => {
+        seen.push(prompt.instruction);
+        for (const [path, text] of Object.entries(edit)) if (text === null) rmSync(join(workspace, path)); else (mkdirSync(join(workspace, path, ".."), { recursive: true }), writeFileSync(join(workspace, path), text));
+        return { kind: "finished", output: { ...OUTPUT, status: "completed" } };
+      },
+      collect: STEPS.collect,
+      verify: async ({ bundle, cardPaths }) => (seen.push([readBundle(bundle, [], HOMELAB_SMOKE, true).ok, cardPaths]), verdict()),
+    }, { input: bytesOf({ ...REQUEST, ...over }) });
+    return { end, seen, rule: itemsOf(result, "rule") };
+  };
+  for (const [name, edit] of cards.CARD) {
+    expect([name, await run(edit, {})]).toMatchObject([name, { end: ["failed", "collect", "protected_path"], seen: [INSTRUCTION] }]);
+    expect([name, await run(edit, { card_paths: "on" })]).toEqual([name, { end: ["completed", "output", undefined], seen: [CARD_INSTRUCTION, [true, true]], rule: [] } as never]);
+  }
+  for (const [name, edit, rule, offRule] of cards.ALWAYS) {
+    expect([name, await run(edit, {})]).toMatchObject([name, { end: ["failed", "collect", "protected_path"], rule: [offRule] }]);
+    expect([name, await run(edit, { card_paths: "on" })]).toMatchObject([name, { end: ["failed", "collect", "protected_path"], rule: [rule] }]);
+  }
+  for (const bad of ["off", "", "ON", true, null]) expect([bad, (await go({}, { input: bytesOf({ ...REQUEST, card_paths: bad }) })).end]).toEqual([bad, ["failed", "request", "request_invalid"]]);
+});
+
+test("작성 모델의 지시: card_paths가 없으면 정한 바이트 그대로이고, 있으면 보호 파일의 줄만 다르며 카드로 물을 이름을 모두 고칠 수 있다고 한다", () => {
+  expect(sha256(INSTRUCTION)).toBe("31ca11b63aeb730e12e9e5dd7a9dbb41212e01a1112b4f22c7b43825f14f4089");
+  const [off, on] = [INSTRUCTION.split("\n"), CARD_INSTRUCTION.split("\n")];
+  const [removed, added] = [off.filter((line) => !on.includes(line)), on.filter((line) => !off.includes(line))];
+  expect([removed.length, added.length]).toEqual([1, 2]);
+  for (const name of common.card_files) expect([name, removed[0]!.toLowerCase().includes(name), added[0]!.toLowerCase().includes(name), added[1]!.toLowerCase().includes(name)]).toEqual([name, true, false, true]);
 });
 
 test("바뀐 것이 없으면 실패가 아니고, 검증하지 않고 묶음도 없다", async () => {

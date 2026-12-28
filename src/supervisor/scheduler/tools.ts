@@ -317,6 +317,8 @@ export interface AuthorBase {
   readonly tree: string;
 }
 export interface ToolAuthorPort {
+  // 확인 카드로 물을 보호 파일을 고치게 하는가(OLIVE_CARD_PATHS). 새로 짓는 부탁에만 쓰고, 이미 적힌 부탁은 그때의 글을 따른다.
+  readonly cardPaths?: boolean;
   // 이 입력에서 새 작성 작업을 시작해도 되는가.
   admit(owner: string): Answer<"allowed" | "origin_not_allowed" | "account_not_allowed">;
   // 저장소의 지금 기준. null은 읽지 못했다는 확정이다.
@@ -690,7 +692,7 @@ function authorBrief(target: TargetName, request: string, diagnosisRef: string |
   if (base === null) return new Refuse("base_unavailable");
   // 다른 저장소의 답이거나 이름은 같고 번호가 다른 저장소다(지우고 새로 만들었거나 옮긴 것). 그 기준으로 고치지 않는다.
   if (base.repository !== repository || base.repositoryId !== id) return new Refuse("base_unavailable");
-  const brief = requestText({ repository, base_commit: base.commit, base_tree: base.tree, request });
+  const brief = requestText({ repository, base_commit: base.commit, base_tree: base.tree, request, ...(author.cardPaths === true ? { card_paths: "on" } : {}) });
   if (brief === null) return new Unknown();
   if (typeof diagnosisRef !== "string") return { key: changeKeyOf(plain, { kind: diagnosisRef === undefined ? "unstated" : "unlinked" }), brief };
   const linkable = ask(() => author.linkable(diagnosisRef, ctx.now));

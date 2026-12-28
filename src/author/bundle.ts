@@ -86,10 +86,11 @@ function settle<T extends object>(run: () => T): ({ readonly ok: true } & T) | R
 // ---- 읽기 ----
 
 // 믿지 않는 바이트를 읽는다. 기준 트리와의 대조는 하지 않으므로, 트리를 아는 쪽은 applyBundle까지 불러야 한다.
-// 공통 보호 경로는 늘 거절하고, protect는 대상 저장소에만 더하는 보호 경로다. repository는 부른 쪽이 기대하는 저장소의 ID다.
-export function readBundle(bytes: Uint8Array, protect: readonly string[], repository: number): ({ readonly ok: true } & Bundle) | Rejected {
+// 공통 보호 경로는 늘 보고, protect는 대상 저장소에만 더하는 보호 경로다. repository는 부른 쪽이 기대하는 저장소의 ID다.
+// cardPaths면 봇이 확인 카드로 물을 보호 경로는 거절하지 않는다(paths.ts).
+export function readBundle(bytes: Uint8Array, protect: readonly string[], repository: number, cardPaths = false): ({ readonly ok: true } & Bundle) | Rejected {
   return settle(() => {
-    const isProtected = protectedOrRefuse(protect);
+    const isProtected = protectedOrRefuse(protect, cardPaths);
     if (bytes.byteLength > BUNDLE_MAX_BYTES) throw new Refusal("bundle_too_large");
     const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (buffer.length < LENGTH_BYTES) throw new Refusal("bundle_truncated");
@@ -184,8 +185,8 @@ function refuseClashes(entries: readonly BundleEntry[], resultPaths: Iterable<st
   }
 }
 
-function protectedOrRefuse(protect: readonly string[]): (path: string) => boolean {
-  const isProtected = protectedPaths(protect);
+function protectedOrRefuse(protect: readonly string[], cardPaths: boolean): (path: string) => boolean {
+  const isProtected = protectedPaths(protect, cardPaths);
   if (isProtected === null) throw new Refusal("protected_rule_invalid");
   return isProtected;
 }
@@ -198,7 +199,7 @@ function refuseProtected({ entries }: BundleHead, protect: readonly string[], is
 function ruleOf(path: string, protect: readonly string[]): string | null {
   const names = foldPath(path).split("/");
   const file = names.at(-1)!;
-  return common.folders.find((name) => names.includes(name)) ?? common.files.find((name) => name === file)
+  return common.folders.find((name) => names.includes(name)) ?? [...common.files, ...common.card_files].find((name) => name === file)
     ?? common.file_patterns.find((pattern) => new RegExp(pattern).test(file)) ?? protect.find((rule) => protectedPaths([rule])?.(path)) ?? null;
 }
 
@@ -285,11 +286,13 @@ export interface BundleInput {
   readonly changes: readonly { readonly path: string; readonly file: { readonly mode: FileMode; readonly content: Uint8Array } | null }[];
   readonly title: string;
   readonly body: string;
+  // readBundle의 cardPaths와 같다. 없으면 거절한다.
+  readonly cardPaths?: boolean;
 }
 
 export function buildBundle(input: BundleInput, protect: readonly string[]): { readonly ok: true; readonly bytes: Uint8Array } | Rejected {
   return settle(() => {
-    const isProtected = protectedOrRefuse(protect);
+    const isProtected = protectedOrRefuse(protect, input.cardPaths === true);
     const base_tree = baseTreeOf(input.base);
     const old = new Map(input.base.map((leaf) => [leaf.path, leaf]));
     const changes = input.changes.toSorted((a, b) => comparePaths(a.path, b.path));

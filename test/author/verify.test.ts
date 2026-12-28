@@ -15,6 +15,7 @@ import { canonicalJson } from "../../src/contract/v1/index.ts";
 import { AWS_KEY, EMAIL, GITHUB_TOKEN, PEM_BODY, PRIVATE_KEY, RANDOM_TOKEN } from "../secret-scan/plants.ts";
 import { BASE_TREE, baseFiles, COMMIT, leavesOf, REPOSITORY } from "./sample-repo.ts";
 import { gitTreeSha } from "../../src/author/git-object.ts";
+import * as cards from "./card-cases.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "olive-author-verify-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -112,6 +113,27 @@ test("검증: 종료 코드 0이면 passed이고, 영수증의 모든 칸이 이
   });
   expect([Buffer.from(bundle).equals(input.bundle), Buffer.from(log!).toString()]).toEqual([true, "all good\n"]);
   expect(readReceipt(bytes, bundle, headOf(bundle), tableOf())).toEqual({ ok: true, receipt });
+});
+
+test("확인 카드로 물을 파일: 켜지 않으면 시험을 돌리지 않고, 켜면 늘 막는 이름이 없는 묶음만 시험까지 간다", async () => {
+  const run = async (edit: cards.Edit, cardPaths?: boolean, secret?: string) => {
+    const { bytes } = cards.handBundle(edit);
+    const input: VerifyInput = {
+      repository: HOMELAB_SMOKE, base_commit: cards.COMMIT, base_tree: cards.TREE, command_id: "unit", files: cards.FILES, bundle: bytes, bundle_digest: sha256(bytes), folder: fresh(), credentials: [secret ?? CREDENTIAL], now: () => NOW,
+      ...(cardPaths === undefined ? {} : { cardPaths }),
+    };
+    const { bwrap, calls } = fakeBwrap(PASS);
+    const result = await verifyBundle(input, [], new AbortController().signal, { commands: commandTable([[HOMELAB_SMOKE, "unit", command]]), proc: procOf(), sandbox: { bwrap, drainMs: 200 } });
+    return [why(result), calls(), result.state === "not_run" ? result.rule : null];
+  };
+  for (const [name, edit] of cards.CARD) {
+    for (const off of [undefined, false]) expect([name, off, (await run(edit, off)).slice(0, 2)]).toEqual([name, off, ["not_run:protected_path", 0]]);
+    expect([name, await run(edit, true)]).toEqual([name, ["receipt:passed", 1, null]]);
+  }
+  for (const [name, edit, rule, offRule] of cards.ALWAYS) for (const on of [false, true]) expect([name, on, await run(edit, on)]).toEqual([name, on, ["not_run:protected_path", 0, on ? rule : offRule]]);
+  // 카드로 물을 이름이어도 비밀 검사는 그대로다.
+  expect((await run({ [`docs/${GITHUB_TOKEN}/AGENTS.md`]: "x\n" }, true))[0]).toBe("rejected:secret_in_path");
+  expect((await run({ "AGENTS.md": `token: ${GITHUB_TOKEN}\n` }, true))[0]).toBe("rejected:secret_in_file");
 });
 
 test("검증: 앞의 조건이 하나라도 어긋나면 not_run이고 bwrap을 부르지 않는다", async () => {

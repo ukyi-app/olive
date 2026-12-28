@@ -12,7 +12,7 @@
 
 ## 부탁
 
-표준 입력으로 JSON 하나를 받는다(16,384바이트까지). 칸은 이 일곱이고 빠지거나, 더 있거나, 두 번 적으면 거절한다.
+표준 입력으로 JSON 하나를 받는다(16,384바이트까지). 늘 있는 칸은 이 일곱이고, 있을 수 있는 칸은 `card_paths` 하나다. 빠지거나, 다른 칸이 있거나, 두 번 적으면 거절한다.
 
 ```json
 {"format":"olive-review-request/v1","kind":"self_review","repository":"ukyi-app/homelab-smoke","base_commit":"<40자>","base_tree":"<40자>","bundle_digest":"<64자>","request":"<부탁의 요약>"}
@@ -21,6 +21,7 @@
 - **이 문서의 `kind` 는 `self_review` 다.** 공개 PR을 두 커밋으로 보는 `pull_review` 는 칸도 결과도 다르고 [pull.md](pull.md)에 있다. 그 밖의 값은 `kind_unknown` 이다.
 - **저장소는 작성 역할이 고칠 수 있는 것만 받는다**(`src/author/request.ts` 의 `TARGETS`). 거기에 더하면 리뷰도 그 저장소를 받는다.
 - **`base_commit`, `base_tree`, `bundle_digest` 는 부르는 쪽이 원 요청과 작성 결과에서 아는 값이다.** 묶음에서 읽어 넘기지 않는다.
+- **`card_paths` 는 값이 `"on"` 하나이고, 감독이 작성의 부탁에 있던 것을 그대로 옮긴다.** 있으면 확인 카드로 물을 보호 파일이 든 묶음도 리뷰한다([bundle.md](../author/bundle.md) "보호 경로"). 그 파일도 다른 파일과 똑같이 자료에 실린다. 없으면 `bundle` 단계에서 `protected_path` 다.
 - **`request` 는 4,000자까지다.** 자료에 싣지 않지만([reviewer.md](reviewer.md)) 비밀로 보이는 글이 있으면 멈춘다. 이메일 주소도 걸린다.
 - **부르는 쪽은 검증을 통과한 묶음만 맡긴다.** 자료에 그 검증이 통과했다고 적고, 이 프로그램은 영수증을 받지 않아 확인하지 못한다.
 

@@ -46,13 +46,20 @@ export function pathProblem(path: string): PathProblem | null {
 // 어느 저장소든, 어느 깊이든 막는 이름. homelab-bot의 src/change-policy.ts와 같은 목록이고 test/author/fixtures/bot-verdicts.json이 두 판정을 대조한다.
 const PROTECTED_FOLDERS = new Set(common.folders);
 const PROTECTED_FILES = new Set(common.files);
+const CARD_FILES = new Set(common.card_files);
 const PROTECTED_FILE_PATTERNS = common.file_patterns.map((pattern) => new RegExp(pattern));
+
+// 봇이 이름을 접는 법(homelab-bot의 src/change-policy.ts). foldPath보다 덜 접는다.
+const botFold = (path: string): string => path.normalize("NFKC").toLowerCase();
 
 // extra는 대상 저장소에만 더하는 파일이나 폴더다(예: "tools/ci"). 폴더면 그 아래 전부를 막는다.
 // 하나라도 읽을 수 없는 꼴(glob, 끝의 /)이면 null이다. 조용히 무시하면 막으려던 경로가 열린다.
-export function protectedPaths(extra: readonly string[]): ((path: string) => boolean) | null {
+// cardPaths면 봇이 확인 카드로 물을 것(card_files와 extra)은 막지 않는다. 늘 막는 이름에도 걸리면 막는다.
+// 함정: 봇이 보호 경로로 알아보지 못하는 이름을 내보내면 카드 없이 PR이 된다. 그래서 봇의 접기로도 걸리는 이름만 내보낸다.
+export function protectedPaths(extra: readonly string[], cardPaths = false): ((path: string) => boolean) | null {
   if (extra.some((rule) => pathProblem(rule) !== null || /[[\]{}!]/.test(rule))) return null;
   const rules = extra.map(foldPath);
+  const asksCard = (folded: string) => CARD_FILES.has(folded.split("/").at(-1)!) || rules.some((rule) => folded === rule || folded.startsWith(`${rule}/`));
   return (path) => {
     const folded = foldPath(path);
     const names = folded.split("/");
@@ -61,7 +68,7 @@ export function protectedPaths(extra: readonly string[]): ((path: string) => boo
       names.some((name) => PROTECTED_FOLDERS.has(name)) ||
       PROTECTED_FILES.has(file) ||
       PROTECTED_FILE_PATTERNS.some((pattern) => pattern.test(file)) ||
-      rules.some((rule) => folded === rule || folded.startsWith(`${rule}/`))
+      (asksCard(folded) && !(cardPaths && asksCard(botFold(path))))
     );
   };
 }

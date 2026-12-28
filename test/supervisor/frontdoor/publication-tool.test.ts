@@ -21,6 +21,7 @@ import { createPublicationTool, PUBLICATION_HOLD_MS, type ChangeWork, type Publi
 import { releaseResult } from "../../../src/supervisor/scheduler/result-release.ts";
 import { resultBody } from "../../../src/supervisor/scheduler/result-store.ts";
 import { ARTIFACT_MAX_BYTES, artifactRef, sha256Hex } from "../../../src/transport/artifact.ts";
+import * as cards from "../../author/card-cases.ts";
 import { readText } from "../../files.ts";
 import { beginSession, digest, id, must, NOW, open, startedWorker, tempPath } from "../../ledger/helpers.ts";
 import * as plants from "../../secret-scan/plants.ts";
@@ -82,7 +83,7 @@ const REPLY_WAIT_MS = 25_000;
 // 이 도구가 거절하는 길에서 불러도 되는 장부 함수. 나머지는 쓰기로 본다.
 const READS = ["frontDoorInputSource", "peekForgottenBesideStrict", "publications", "frontDoorSentOutput", "frontDoorSentJob", "runEpoch"];
 
-function world() {
+function world(cardPaths?: boolean) {
   const time = { at: NOW, mono: 5_000 };
   const real = open(tempPath(), { clock: () => time.at });
   const { runId } = startedWorker(real);
@@ -142,6 +143,7 @@ function world() {
     stop: () => ({ known: true, stopped: state.stopped }),
     work: () => ({ known: true, value: state.work }),
     artifacts: { read: () => (hooks.read(), state.stored) },
+    ...(cardPaths === undefined ? {} : { cardPaths }),
     replyWaitMs: REPLY_WAIT_MS,
     monoNow: () => time.mono,
     outputs: { ledger, gate: { intakeOpen: () => true, stopGeneration: () => state.stopGeneration }, current: () => link, now: () => time.at, random: { bytes: (n) => new Uint8Array(randomBytes(n)) } },
@@ -443,6 +445,30 @@ test("올렸다는 알림이 온 뒤에 늦게 온 pending은 답이 아니다. 
     w.front.lookup = () => POSTED;
     expect(await w.call()).toMatchObject({ outcome: "ok", delivery: "posted", pr_number: 17 });
     expect(w.sent).toHaveLength(sent);
+  }
+});
+
+test("확인 카드로 물을 파일: 스위치와 부탁의 표시가 모두 켜졌을 때만 그 묶음 그대로 후보로 나간다. 늘 막는 이름은 켜도 나가지 않고, 거절은 아무것도 적지 않는다", async () => {
+  const offer = async (edit: cards.Edit, isOn: boolean | undefined, card_paths?: "on") => {
+    const w = world(isOn);
+    const made = cards.handBundle(edit);
+    useBundle(w, made);
+    w.change({ request: requestOf({ base_tree: cards.TREE, ...(card_paths === undefined ? {} : { card_paths }) }), review: reviewOf(made, { checked: made.paths.length }) });
+    return { w, answer: await w.call(), digest: sha256Hex(made.bytes) };
+  };
+  for (const [name, edit] of cards.CARD) {
+    for (const [isOn, mark] of [[undefined, undefined], [false, undefined], [false, "on"], [true, undefined]] as const) {
+      const { w, answer } = await offer(edit, isOn, mark);
+      expect([name, isOn, mark, answer]).toMatchObject([name, isOn as never, mark as never, { outcome: "refused", reason: "protected_path", detail: expect.stringMatching(/^(agents|claude)\.md$/) }]);
+      untouched(w);
+    }
+    const { w, answer, digest: ours } = await offer(edit, true, "on");
+    expect([name, answer, w.sent.map(({ candidate_digest }) => candidate_digest)]).toMatchObject([name, { outcome: "ok", delivery: "pending" }, [ours]]);
+  }
+  for (const [name, edit, rule] of cards.ALWAYS) {
+    const { w, answer } = await offer(edit, true, "on");
+    expect([name, answer]).toEqual([name, refused("protected_path", rule)]);
+    untouched(w);
   }
 });
 

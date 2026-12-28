@@ -95,6 +95,8 @@ export const SUPERVISOR_ENV = [
 // OLIVE_SEARCH_MEMORY: 지난 진단과 장애를 찾는 도구(supervisor/memory/search-memory.ts). 값의 규칙은 OLIVE_TEST_JOBS와 같다. 본체 init의 인자 search-memory보다 먼저 켠다.
 // OLIVE_REPLY_START: 본체가 시작 알림이라고 적은 글을 현관에 목적 start로 내기(frontdoor/reply-tool.ts). 값의 규칙은 OLIVE_TEST_JOBS와 같다. 함정: 현관이 그
 // 목적을 받는지는 연결로 알 수 없다. 받지 않는 현관에 켜면 시작 알림이 거절되어 사람에게 가지 않는다.
+// OLIVE_CARD_PATHS: 확인 카드로 물을 보호 파일을 고친 변경을 현관까지 내기(README "보호 파일과 확인 카드"). 값의 규칙은 OLIVE_TEST_JOBS와 같다. 함정: 카드 칸을
+// 모르는 판의 작성·리뷰 실행기는 모든 부탁을 거절한다. 두 이미지를 먼저 올린다.
 // OLIVE_DIAGNOSIS_*: 진단 배정의 숫자(runtime/diagnosis-assign.ts). 모두 비면 진단이 꺼지고, 일부만 있거나 꼴·서로의 관계가 틀리면 91이다.
 // 시험 작업(OLIVE_TEST_JOBS=on)과 함께 켜면 91이다: 같은 역할의 실행 계획이 둘이 된다.
 // OLIVE_AUTHOR_*: 작성 배정의 숫자(runtime/author-assign.ts). 둘 다 비면 작성이 꺼지고, 하나만 있거나 꼴·관계가 틀리면 91이다. 진단이 꺼졌거나,
@@ -121,6 +123,7 @@ export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_MEMO_KEEP",
   "OLIVE_SEARCH_MEMORY",
   "OLIVE_REPLY_START",
+  "OLIVE_CARD_PATHS",
   ...DIAGNOSIS_ENV,
   ...AUTHOR_ENV,
   ...REVIEW_ENV,
@@ -270,6 +273,8 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
   if (searchMemory !== "" && searchMemory !== "on" && searchMemory !== "off") return invalid("OLIVE_SEARCH_MEMORY");
   const replyStart = env.OLIVE_REPLY_START ?? "";
   if (replyStart !== "" && replyStart !== "on" && replyStart !== "off") return invalid("OLIVE_REPLY_START");
+  const cardPaths = env.OLIVE_CARD_PATHS ?? "";
+  if (cardPaths !== "" && cardPaths !== "on" && cardPaths !== "off") return invalid("OLIVE_CARD_PATHS");
   const diagnosis = diagnosisFromEnv(env, profileRevisions.value);
   if (!diagnosis.ok) return diagnosis;
   if (diagnosis.value !== null && testJobs === "on") return invalid("OLIVE_TEST_JOBS");
@@ -374,6 +379,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       ...(memoKeep === "on" || memoKeep === "purge" ? { memoKeep } : {}),
       ...(searchMemory === "on" ? { searchMemory: true } : {}),
       ...(replyStart === "on" ? { replyStart: true } : {}),
+      ...(cardPaths === "on" ? { cardPaths: true } : {}),
       ...(diagnosis.value !== null ? { diagnosis: diagnosis.value } : {}),
       ...(author.value !== null ? { author: author.value } : {}),
       ...(review.value !== null ? { review: review.value } : {}),
@@ -542,6 +548,7 @@ async function main(): Promise<never> {
   if (parsed.settings.accountSwitching === true) productionDeps.log("account_switching", { mode: "on" });
   if (parsed.settings.memoKeep !== undefined) productionDeps.log("memo_keeping", { mode: parsed.settings.memoKeep });
   if (parsed.settings.replyStart === true) productionDeps.log("reply_start", { mode: "on" });
+  if (parsed.settings.cardPaths === true) productionDeps.log("card_paths", { mode: "on" });
   // 진단 배정의 숫자. 꺼졌으면 적지 않는다.
   if (parsed.settings.diagnosis !== undefined) productionDeps.log("diagnosis_assign", { ...parsed.settings.diagnosis });
   if (parsed.settings.author !== undefined) productionDeps.log("author_assign", { ...parsed.settings.author });

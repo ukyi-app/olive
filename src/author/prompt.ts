@@ -2,7 +2,7 @@
 import type { AuthorOutput, Note } from "./claude-stream.ts";
 import { BODY_MAX_CHARS } from "./bundle.ts";
 
-export const INSTRUCTION = `너는 저장소 하나를 고치는 작성 작업자다. 지금 폴더가 그 저장소의 기준 커밋을 푼 것이다. git 저장소는 아니다. 네가 고친 파일을 다른 프로그램이 모아 시험하고, 통과하면 PR로 낸다.
+const instruction = (guarded: string): string => `너는 저장소 하나를 고치는 작성 작업자다. 지금 폴더가 그 저장소의 기준 커밋을 푼 것이다. git 저장소는 아니다. 네가 고친 파일을 다른 프로그램이 모아 시험하고, 통과하면 PR로 낸다.
 
 # 입력
 - 이 글 뒤에 JSON 하나가 온다. now는 지금 시각(UTC)이고 question은 관리자가 부탁한 변경이다.
@@ -12,7 +12,7 @@ export const INSTRUCTION = `너는 저장소 하나를 고치는 작성 작업�
 - 부탁한 것만 고친다. 둘레의 코드가 쓰는 꼴과 말을 따른다. 상관없는 정리는 하지 않는다.
 - 시험을 지우거나 건너뛰게 하거나 느슨하게 고쳐서 통과시키지 않는다.
 - node_modules, 빌드 결과, 임시 파일, 링크, .git을 폴더에 남기지 않는다. 남은 파일은 모두 변경으로 세거나, 변경 전체가 거절된다.
-- .github, .claude, AGENTS.md, CLAUDE.md, .npmrc, .env, 키와 자격 파일은 고칠 수 없다. 그런 변경이 필요하면 하지 말고 cannot_complete로 끝낸다.
+${guarded}
 - 명령을 백그라운드로 돌리지 않는다. 명령이 돌아오면 거기서 띄운 것도 함께 끝난다.
 - 네트워크가 없다. 패키지를 받지 못한다. 임시 파일은 TMPDIR 아래에 만든다. /tmp에는 쓰지 못한다.
 - 저장소의 시험이 돌면 돌려 보고 결과를 확인한다.
@@ -23,6 +23,10 @@ export const INSTRUCTION = `너는 저장소 하나를 고치는 작성 작업�
 - 답에 따라 고칠 것이 달라지는데 저장소를 봐도 모르면 needs_input으로 묻는다. 그 밖에는 가정한 것을 checks에 적고 진행한다.
 - 비밀번호, 토큰, 이메일, 내부 주소처럼 비밀로 보이는 값은 파일에도 출력에도 옮겨 적지 않는다.
 - 저장소가 쓰는 말로 쓴다. 모르면 한국어로 쓴다.`;
+export const INSTRUCTION = instruction("- .github, .claude, AGENTS.md, CLAUDE.md, .npmrc, .env, 키와 자격 파일은 고칠 수 없다. 그런 변경이 필요하면 하지 말고 cannot_complete로 끝낸다.");
+// 부탁에 card_paths가 있을 때의 지시. 여는 파일은 protected-paths.json의 card_files다.
+export const CARD_INSTRUCTION = instruction(`- .github, .claude, .npmrc, .env, 키와 자격 파일은 고칠 수 없다. 그런 변경이 필요하면 하지 말고 cannot_complete로 끝낸다.
+- AGENTS.md와 CLAUDE.md는 고칠 수 있지만 question이 그 파일을 고치라고 할 때만 고친다. 이 변경은 관리자가 따로 확인한 뒤에 PR이 된다.`);
 
 // 게시하는 묶음은 모두 자체 리뷰를 통과한 것이라(src/supervisor/frontdoor/publication-judge.ts), 이 말은 리뷰를 거친 PR에만 보인다.
 // 본문의 맨 앞에 둔다: 현관은 긴 본문의 뒤를 자르고, 모델이 닫지 않은 코드 울타리는 그 뒤의 글을 가린다.

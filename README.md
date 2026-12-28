@@ -896,7 +896,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 환경
 
-빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 서른세 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`·`OLIVE_ACCOUNT_RECORD`·`OLIVE_ACCOUNT_SWITCHING`·`OLIVE_ACCOUNT_REVISIONS`·`OLIVE_MEMO_KEEP`·`OLIVE_SEARCH_MEMORY`·`OLIVE_REPLY_START`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘, `OLIVE_REVIEW_*` 둘, `OLIVE_READER_*` 둘, `OLIVE_PULL_REVIEW_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`, `OLIVE_REVIEW_*`, `OLIVE_READER_*`, `OLIVE_PULL_REVIEW_*`도 저마다 그렇다(아래 "작성 배정", "자체 리뷰 배정", "격리 읽기 배정", "공개 PR 리뷰 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
+빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 서른네 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`·`OLIVE_ACCOUNT_RECORD`·`OLIVE_ACCOUNT_SWITCHING`·`OLIVE_ACCOUNT_REVISIONS`·`OLIVE_MEMO_KEEP`·`OLIVE_SEARCH_MEMORY`·`OLIVE_REPLY_START`·`OLIVE_CARD_PATHS`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘, `OLIVE_REVIEW_*` 둘, `OLIVE_READER_*` 둘, `OLIVE_PULL_REVIEW_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`, `OLIVE_REVIEW_*`, `OLIVE_READER_*`, `OLIVE_PULL_REVIEW_*`도 저마다 그렇다(아래 "작성 배정", "자체 리뷰 배정", "격리 읽기 배정", "공개 PR 리뷰 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
 
 | 이름 | 뜻 | 출처 | 없을 때 |
 |---|---|---|---|
@@ -929,6 +929,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_MEMO_KEEP` | `on`이면 완료된 진단의 메모를 부탁받은 때부터 30일 남긴다. `purge`면 담지 않고 남은 메모를 모두 지운다. `off`는 없는 것과 같다(아래 "진단 메모 보관") | 차트(메모를 남기기 시작할 때) | 담지 않는다. 이미 담긴 메모의 만료와 잊기는 그대로 돈다. `on`·`off`·`purge`가 아닌 값은 91 |
 | `OLIVE_SEARCH_MEMORY` | `on`이면 본체가 지난 진단과 장애를 찾는 도구 `search_memory`를 잇는다. `off`는 없는 것과 같다(아래 "지난 일 찾기") | 차트(지난 일을 찾게 할 때. 본체 init의 인자보다 먼저) | 찾지 않는다(`unknown_tool`). `on`·`off`가 아닌 값은 91 |
 | `OLIVE_REPLY_START` | `on`이면 본체가 시작 알림이라고 적은 글을 현관에 `purpose: "start"`로 낸다. `off`는 없는 것과 같다(아래 "시작 알림의 목적"). **현관이 `start`를 받는 판일 때만 켠다** | 차트(시작 알림과 답을 가르기 시작할 때) | 모든 글을 `answer`로 낸다. 본체가 적은 목적은 보지 않는다. `on`·`off`가 아닌 값은 91 |
+| `OLIVE_CARD_PATHS` | `on`이면 현관이 확인 카드로 물을 보호 파일(`src/author/protected-paths.json`의 `card_files`와 저장소마다의 `REPOSITORY_PROTECTED`)을 고친 변경도 현관까지 낸다. `off`는 없는 것과 같다(아래 "보호 파일과 확인 카드"). **두 실행기의 이미지를 먼저 올린다** | 차트(현관의 확인 카드를 켠 뒤) | 보호 파일을 건드린 변경을 모두 거절한다. `on`·`off`가 아닌 값은 91 |
 | `OLIVE_DIAGNOSIS_PROGRAM_LIMIT_MS` | 진단 프로그램이 스스로 멈추고 그때까지 본 것을 메모로 내는 상한(ms). 예 `300000`(5분). **감독이 강제하지 않는다:** 계약 v1에 실행기로 보낼 칸이 없어 프로그램이 자기 값으로 지킨다. 프로그램의 값과 같게 적는다 | 차트(진단을 켜는 값) | 진단 꺼짐. 아래 일곱 가운데 일부만 있거나, 1~9자리 양의 정수가 아니면 91 |
 | `OLIVE_DIAGNOSIS_ASSIGN_DEADLINE_MS` | 배정 시각부터 실행의 기한까지(ms). 예 `420000`(7분). 이 시각을 넘기면 감독이 멈추고 실행기가 결과를 버린다. 프로그램 상한 + 60,000 이상이어야 한다 | 차트(진단을 켜는 값) | 위와 같음. 여유가 1분보다 짧으면 91 |
 | `OLIVE_DIAGNOSIS_RUN_TOKENS` | 실행 하나의 예산(토큰). 예 `200000`. 감독은 장부에 적고, 도는 동안의 사용량은 프로그램이 지킨다 | 차트(진단을 켜는 값) | 위와 같음 |
@@ -1104,6 +1105,18 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **켜거나 끄기 전에:** **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다.
 - **초안 PR의 부탁:** 이 스위치가 켜진 감독만 게시 도구 `request_publication`으로 변경을 낸다(기록 `publication_tool`). 본체는 다섯째 인자를 `publish`로 바꿔야 부른다. 검증과 리뷰의 통과가 같은 묶음에 있는 변경만 나간다(`src/supervisor/frontdoor/publication-tool.md`).
 - **끄는 차례:** 본체 init의 다섯째 인자를 `author`로 → 감독의 `OLIVE_REVIEW_*`(이미지는 그대로) → 관리 명령 `status`의 `queued`가 `0`인지, `holds`의 `runs`와 `slotHolds`에 `executor/pr_review/`로 시작하는 `executorId`가 없는지 확인(`truncated`가 `false`일 때만 믿는다) → 등록표의 리뷰 줄과 리뷰 실행기 → 감독 이미지. `queued`가 양수면 되돌리지 않고 0을 기다린다. 예외 하나는 `src/supervisor/runtime/review-assign.md` "끄기"에 있다. **함정:** 이 확인 없이 감독 이미지를 되돌리면, 시작하지 않은 리뷰가 작업자 자리를 묶어 진단이 멈춘다. `holds`에는 시작하지 않은 리뷰가 보이지 않는다.
+
+### 보호 파일과 확인 카드
+
+**`AGENTS.md`나 `CLAUDE.md`를 고친 변경을 버리지 않고 현관까지 내, 관리자가 확인 카드에 답한 뒤 초안 PR이 되게 한다.** 스위치는 감독의 `OLIVE_CARD_PATHS` 하나이고 기본은 꺼짐이다. 꺼진 동안은 보호 파일을 건드린 변경을 모두 거절한다.
+
+- **켜도 거절하는 것:** CI 설정(`.github`), 키, 자격, `.env`, `.npmrc` 등 늘 거절하는 목록이다. 카드로 물을 파일과 함께 고쳐도 거절한다. 두 목록은 `src/author/bundle.md` "보호 경로"에 있다.
+- **두 실행기에는 따로 설정이 없다.** 켠 감독이 작성의 부탁에 `card_paths: "on"`을 싣고, 리뷰의 부탁이 그것을 이어받는다. 감독은 결과를 읽을 때와 후보를 낼 때 지금의 스위치와 그 부탁의 칸을 함께 본다. 한쪽이라도 꺼져 있으면 거절한다.
+- **켜는 차례:** ① 봇이 보호 파일의 확인 카드를 띄우는지 본다(봇의 `FRONT_PUBLICATION`, `FRONT_APPROVAL`). 꺼져 있으면 봇이 후보를 거절한다. ② 작성과 리뷰 실행기, 감독, 본체를 이 칸을 아는 판으로 올린다. 스위치는 꺼 둔다. ③ 새 부탁을 멈추고 진행 중인 말의 최종 답이 나온 뒤 `OLIVE_CARD_PATHS=on`(기록 `card_paths`의 `mode=on`).
+- **함정, 실행기보다 먼저 켤 때:** 칸을 모르는 작성 실행기는 보호 파일과 상관없는 부탁까지 모두 `request_invalid`로 끝낸다. 리뷰 실행기만 앞 판이면 리뷰가 그렇게 끝나 PR이 나가지 않는다.
+- **끄는 차례:** 감독의 `OLIVE_CARD_PATHS` → 이미지. 켠 동안 맡긴 변경에 보호 파일이 있으면 `bundle_rejected`나 `protected_path`로 거절된다. **함정:** 이미 낸 후보는 스위치를 꺼도 거두지 않는다. 떠 있는 카드에 `취소`로 답한다. 켠 동안 맡긴 부탁이 남은 채 이 칸을 모르는 감독으로 되돌리면 그 결과를 `request_unreadable`로 읽는다.
+- **본체는 카드가 떴는지 모른다.** 초안 PR을 부탁한 뒤의 말은 확인이 필요한 파일이 있으면 카드가 먼저 뜬다는 것까지 말한다(`src/body/config.ts`의 `PUBLISH_INSTRUCTION`).
+- **종단 시험:** `test/e2e/review-roundtrip.test.ts`의 "확인 카드로 물을 파일".
 
 ### 격리 읽기 배정
 

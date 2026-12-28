@@ -1,6 +1,9 @@
 // 경로 규칙: 봇의 판정과의 대조, 봇보다 좁힌 이름, 저장소마다 더하는 보호 경로, 한 트리에 함께 둘 수 없는 이름.
 import { expect, test } from "bun:test";
 import { pathProblem, placeProblems, protectedPaths } from "../../src/author/paths.ts";
+import common from "../../src/author/protected-paths.json";
+import { REPOSITORY_PROTECTED } from "../../src/supervisor/frontdoor/publication-judge.ts";
+import { TARGET_NAMES, TARGETS } from "../../src/author/request.ts";
 import { readText } from "../files.ts";
 
 // bot 저장소의 코드를 돌려 얻은 판정이다. 손으로 고치지 않는다(만드는 법은 src/author/bundle.md).
@@ -17,6 +20,37 @@ test("봇이 받는 경로는 받고 봇이 막는 경로는 막는다. 보호 �
 test("봇이 같다고 보는 두 이름은 보호 규칙에서도 한 트리의 자리에서도 같다", () => {
   expect(BOT.same.length).toBeGreaterThan(0);
   for (const { rule, path } of BOT.same) expect([rule, path, protectedPaths([rule])!(`${path}/a`), placeProblems([rule, path])(path)]).toEqual([rule, path, true, "path_collision"]);
+});
+
+test("확인 카드로 물을 것은 모두 봇이 보호 경로로 알아보는 이름이고, 봇이 승인해도 열지 않는 .github가 아니다", async () => {
+  // 봇이 알아보지 못하는 이름을 내보내면 카드 없이 PR이 된다. 목록에 더했는데 봇의 판정이 표본에 없으면 여기서 실패한다.
+  const seen = (rows: readonly { path: string; protected: boolean }[], fits: (path: string) => boolean) => rows.filter(({ path }) => fits(path)).map(({ protected: isBotProtected }) => isBotProtected);
+  expect(common.card_files.length).toBeGreaterThan(0);
+  for (const name of common.card_files) {
+    const verdicts = seen(BOT.paths, (path) => path.toLowerCase().split("/").at(-1) === name);
+    expect([name, verdicts.length > 0, new Set(verdicts)]).toEqual([name, true, new Set([true])]);
+  }
+  const byRepository = JSON.parse(await readText("test/supervisor/frontdoor/fixtures/bot-protected.json")) as Record<string, { path: string; protected: boolean }[]>;
+  for (const target of TARGET_NAMES) for (const rule of REPOSITORY_PROTECTED[target]) {
+    const verdicts = seen(byRepository[TARGETS[target].repository]!, (path) => path === rule || path.startsWith(`${rule}/`));
+    expect([target, rule, verdicts.length > 0, new Set(verdicts), rule.toLowerCase().split("/").includes(".github")]).toEqual([target, rule, true, new Set([true]), false]);
+  }
+});
+
+test("카드를 켠 판정은 봇의 판정과 견줘, 카드 파일은 열고 나머지 보호 경로는 막는다", () => {
+  const isRefused = protectedPaths([], true)!;
+  const opened = BOT.paths.filter(({ path, protected: isBotProtected }) => isBotProtected && !isRefused(path)).map(({ path }) => path);
+  expect(opened.length).toBeGreaterThan(0);
+  for (const path of opened) expect([path, common.card_files.includes(path.toLowerCase().split("/").at(-1)!)]).toEqual([path, true]);
+  expect(isRefused(".claude/CLAUDE.md")).toBe(true);
+});
+
+test("저장소에 더한 보호 경로도 카드로 묻는다. 늘 막는 이름이거나 봇의 접기로는 다른 이름이면 켜도 막는다", () => {
+  const [off, on] = [protectedPaths(["infra", "tools/ci"])!, protectedPaths(["infra", "tools/ci"], true)!];
+  for (const path of ["infra/main.tf", "INFRA/a", "tools/ci/x", "infra/AGENTS.md"]) expect([path, off(path), on(path)]).toEqual([path, true, false]);
+  // 봇은 점 없는 ı를 i와 다른 글자로 봐 카드를 띄우지 않는다.
+  for (const path of ["infra/.env", "infra/.github/x", "\u0131nfra/x"]) expect([path, off(path), on(path)]).toEqual([path, true, true]);
+  expect(protectedPaths(["infra/"], true)).toBeNull();
 });
 
 test("받지 않는 이름마다 까닭이 있다", () => {
