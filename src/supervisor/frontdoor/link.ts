@@ -221,19 +221,18 @@ export interface FrontDoorLink {
   // 열린 PR 하나의 두 커밋(머리, 대상 브랜치와 갈라진 커밋)과 그 트리를 현관에 묻는다(pull_lookup). 싣는 조건, 다른 저장소나 번호의 답,
   // 틀린 꼴, 이 묻기를 모르는 현관은 lookupRepositoryBase와 같다.
   lookupPullRequest(repository: string, number: number, options?: SourceFetchOptions): Promise<PullRequestOutcome>;
+  // 병합된 지식 글 묶음의 조각 하나를 현관에 묻는다(knowledge_fetch). 첫 묻기는 commit이 null이고 위치가 0이며, 다음 묻기는 첫 답의
+  // commit으로 앞 조각의 끝을 묻는다. 싣는 조건, 다른 커밋이나 위치를 되풀이한 답, 틀린 꼴, 이 묻기를 모르는 현관은
+  // lookupRepositoryBase와 같다. 조각을 이어 붙이고 digest를 대조하는 것은 부르는 쪽(knowledge/knowledge.ts)의 일이다.
+  fetchKnowledgePiece(asked: KnowledgeFetch, options?: SourceFetchOptions): Promise<KnowledgePieceOutcome>;
   // 복원 2단계의 현관 이웃 행. 인사 전이나 닫힌 뒤에는 undefined(모름)다.
   peerRow(): PeerContractAnswer | undefined;
   // 연결이 끝났다. 기다리던 물음은 모두 disconnected로 끝나고, 이 뒤에 받은 봉투는 검증하지 않는다.
   close(): void;
 }
 
-// 지식 글 묻기의 길. FrontDoorLink와 따로 둔다: 조립은 연결을 칸마다 옮겨 감싸므로, 감싼 연결에는 조립이 이 길을 옮길 때까지 묻는 함수가 없다.
-export interface KnowledgeLink {
-  // 병합된 지식 글 묶음의 조각 하나를 현관에 묻는다(knowledge_fetch). 첫 묻기는 commit이 null이고 위치가 0이며, 다음 묻기는 첫 답의
-  // commit으로 앞 조각의 끝을 묻는다. 싣는 조건, 다른 커밋이나 위치를 되풀이한 답, 틀린 꼴, 이 묻기를 모르는 현관은
-  // lookupRepositoryBase와 같다. 조각을 이어 붙이고 digest를 대조하는 것은 부르는 쪽의 일이다.
-  fetchKnowledgePiece(asked: KnowledgeFetch, options?: SourceFetchOptions): Promise<KnowledgePieceOutcome>;
-}
+// 지식 글을 읽는 쪽이 받는 길. 다른 조회와 효과를 보낼 수 없게 이 하나만 넘긴다.
+export type KnowledgeLink = Pick<FrontDoorLink, "fetchKnowledgePiece">;
 
 // 조회 하나에 실을 답. closesAt·expired는 후보 조각의 기한과 그 기한이 지났을 때의 다시 판정이다(본문에 싣지 않는다).
 interface QueryAnswer {
@@ -279,7 +278,7 @@ function nonceFrom(random: Random): string {
 // 권위 값을 읽지 못하면 닫힌 쪽(접수 닫힘, 세대 모름)으로 검증한다. 효과가 거절될 뿐 인사와 조회는 그대로 된다.
 const CLOSED_AUTHORITY = { intakeOpen: false, generations: { stop: { known: false }, execution: { known: false } } } as const;
 
-export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink & KnowledgeLink {
+export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
   if (!Number.isSafeInteger(deps.replyWaitMs) || deps.replyWaitMs <= 0) throw new TypeError("replyWaitMs는 양의 정수다");
   if (typeof deps.policyRevision !== "string" || deps.policyRevision === "") throw new TypeError("policyRevision이 비었다");
 

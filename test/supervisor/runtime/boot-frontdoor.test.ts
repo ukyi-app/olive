@@ -620,6 +620,27 @@ describe("실제 현관과 세션 정책", () => {
     ]);
   });
 
+  test("지식 글 범위는 켠 감독에서만 이어지고 기록 한 줄을 남긴다. 찾기 없이 켜면 기동하지 않는다", async () => {
+    const seen: unknown[] = [];
+    for (const name of ["끔", "켬", "현관", "세션", "찾기"] as const) {
+      const f = frontWorld();
+      if (name !== "세션") withSession(f);
+      f.w.settings = { ...f.w.settings, ...(name === "찾기" ? {} : { searchMemory: true }), ...(name === "끔" ? {} : { knowledge: true }) };
+      let tools: string[] | null = null;
+      f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend, ...(name === "현관" ? { frontDoor: world().deps.frontDoor } : {}), make: { ...f.w.deps.make, toolCalls: (ports) => ((tools = Object.keys(ports.handlers)), createToolCalls(ports)) } };
+      const booted = await f.w.boot();
+      seen.push([name, booted.ok ? tools : [booted.step, booted.reason], ...f.w.events.filter((e) => e.event === "knowledge_search").map((e) => e.fields)]);
+      if (booted.ok) await booted.running.stop();
+    }
+    expect(seen).toEqual([
+      ["끔", ["request_reply", "search_memory"]],
+      ["켬", ["request_reply", "search_memory"], { linked: true }],
+      ["현관", null, { linked: false }],
+      ["세션", null, { linked: false }],
+      ["찾기", ["config", "knowledge:search_off"]],
+    ]);
+  });
+
   test("지난 일 찾기의 장부 읽기가 어느 것이든 한 번 실패해도 그 찾기만 모름이다: 다음 말이 접수되고 감독은 계속 돌며, 공유 시계의 하한도 오르지 않는다", async () => {
     const f = frontWorld();
     withSession(f);

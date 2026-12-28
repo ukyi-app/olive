@@ -26,7 +26,6 @@ import {
   createNonceBook,
   type FrontDoorAnswers,
   type FrontDoorLink,
-  type KnowledgeLink,
   type FrontDoorEffects,
   type Inbound,
   linkFrontPeers,
@@ -94,7 +93,7 @@ interface Timer {
 }
 
 interface Harness {
-  link: FrontDoorLink & KnowledgeLink;
+  link: FrontDoorLink;
   sent: Envelope[];
   timers: Timer[];
   supervisorKey: KeyObject;

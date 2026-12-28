@@ -54,6 +54,7 @@ import { createToolCalls, type ToolCalls } from "../dispatch/tool-calls.ts";
 import { rotationBoundaryAt, type SessionLoopPolicy, type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts";
 import { checkingRunIds, createResultWaitAlarm, createStoppedAnswerBook, RESULT_WAIT_ALERT_MS, type ResultCheckTickResult, resultCheckTick } from "../dispatch/result-check.ts";
 import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult, unreceivedTick } from "../dispatch/unreceived.ts";
+import { createKnowledge } from "../knowledge/knowledge.ts";
 import { createSearchMemory, type SearchMemory } from "../memory/search-memory.ts";
 import { openMemoFiles } from "../memos/files.ts";
 import { createMemos, type MemoMode } from "../memos/memos.ts";
@@ -241,6 +242,8 @@ export interface SupervisorSettings {
   // 지난 일을 찾는 도구(memory/search-memory.ts)를 세션에 잇는가. 참이고 실제 현관과 세션 정책이 있을 때만 잇는다. 진단 배정과는 따로다. 메모는 memoKeep이
   // on일 때만 찾는다.
   readonly searchMemory?: boolean;
+  // 그 도구에 관리자가 병합한 지식 글의 범위(knowledge/knowledge.ts)를 잇는가. searchMemory가 참일 때만 받는다. 없으면 현관에 묻지 않는다.
+  readonly knowledge?: boolean;
   // 본체가 시작 알림이라고 적은 글을 현관에 목적 start로 내는가(frontdoor/reply-tool.ts의 starts). 현관이 그 목적을 받을 때만 켠다.
   readonly replyStart?: boolean;
   // 확인 카드로 물을 보호 파일(src/author/protected-paths.json의 card_files와 publication-judge.ts의 REPOSITORY_PROTECTED)을 고친 변경을 현관까지 내는가.
@@ -600,6 +603,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   if (settings.reader !== undefined && (settings.diagnosis === undefined || !readerSettingsFit(settings.reader, adminTokens))) return fail("config", SUPERVISOR_EXIT.config, "reader");
   if (settings.pullReview !== undefined && (settings.diagnosis === undefined || !pullReviewSettingsFit(settings.pullReview, adminTokens + (settings.reader === undefined ? 0 : readerTokens(settings.reader))))) return fail("config", SUPERVISOR_EXIT.config, "pullReview");
   if (settings.accountSwitching === true && settings.accountRecord !== true) return fail("config", SUPERVISOR_EXIT.config, "accountSwitching:record_off");
+  if (settings.knowledge === true && settings.searchMemory !== true) return fail("config", SUPERVISOR_EXIT.config, "knowledge:search_off");
   const testReplyOn = settings.testReply === true && liveFront !== null;
   const waitAlarm = createResultWaitAlarm(waitLimit);
   // 결과 없음 판정의 근거(실행기의 failed_stopped 답, D-147). 답 줄이 적고 결과 검사 박자가 읽는다. 프로세스에 하나다.
@@ -722,6 +726,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   if (settings.reader !== undefined) log("reader_tools", { linked: reader !== null && liveFront !== null && sessionPolicy !== null, readerExecutors: executors.readers.length });
   if (settings.pullReview !== undefined) log("pull_review_tools", { linked: pullReview !== null && liveFront !== null && sessionPolicy !== null, reviewExecutors: executors.reviewers.length });
   if (settings.searchMemory === true) log("search_memory_tool", { linked: liveFront !== null && sessionPolicy !== null, memos: settings.memoKeep === "on" });
+  if (settings.knowledge === true) log("knowledge_search", { linked: liveFront !== null && sessionPolicy !== null });
   // 세션 틀 디코더(값 틀을 받는 디코더)를 쓸 배포 대상. 정책이 없으면 비어 모든 연결이 봉투만 받는다(transport/server.ts의 sessionTargets).
   const sessionTargets = sessionPolicy === null ? [] : settings.registry.targets.filter((entry) => entry.roles.includes(SESSION_SLOT)).map((entry) => entry.target);
 
@@ -868,6 +873,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 받아들인 복원 단계(0~5). 순서기는 5, 답 줄과 D-90 박자는 2 이상일 때만 연다.
   let stage = 0;
   const observationsSettled = () => stage >= 2;
+  const restored = () => stage >= 5;
 
   // 효과의 문. 끝 차례가 정한 코드, 진행 중인 박자의 절대 기한, 받아들인 5단계의 허가를 한 판단으로 본다.
   let stopping = false;
@@ -1235,7 +1241,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       ledgerClock: shared,
       monotonic: { now: () => Math.floor(deps.monoNow()) },
       // 순서기가 박자 여섯을 부르기 직전마다 본다. 5단계를 받아들였고 효과의 문이 열렸을 때만 참이다(기한을 넘긴 박자의 남은 박자를 막는다).
-      restoreDone: () => stage >= 5 && effectsOpen(),
+      restoreDone: () => restored() && effectsOpen(),
       ledger,
       policy: settings.cycle,
       observe: (report) => {
@@ -1292,6 +1298,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     fetchSourcePiece: (asked, options) => link.fetchSourcePiece(asked, options),
     lookupRepositoryBase: (repository, options) => link.lookupRepositoryBase(repository, options),
     lookupPullRequest: (repository, number, options) => link.lookupPullRequest(repository, number, options),
+    fetchKnowledgePiece: (asked, options) => link.fetchKnowledgePiece(asked, options),
     peerRow: () => link.peerRow(),
     close: () => link.close(),
   });
@@ -1618,7 +1625,10 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           log("publication_tool", { linked: true, ...(pullReview === null ? {} : { changes, pullReviews: true }) });
         }
       }
-      if (settings.searchMemory === true) searchMemory = createSearchMemory({ ledger, files: memoFiles, memosKept: settings.memoKeep === "on", originOf: assignPolicy.originOf, clock: shared, monoNow: () => deps.monoNow(), setTimer: deps.setTimer });
+      // 복원이 앞 실행을 옮기기 전에는 앞 감독에게서 판을 받은 세션이 다시 이어져 물을 수 있다. 고른 판은 앞 감독의 메모리에 있었으므로, 그때 현관에 물으면
+      // 한 세션이 두 판을 본다.
+      const knowledge = settings.knowledge === true ? createKnowledge({ link: () => (restored() ? currentLink() : undefined), elapsed: () => deps.monoNow(), setTimer: deps.setTimer, observe: (note) => log("knowledge_read", { ...note }) }) : null;
+      if (settings.searchMemory === true) searchMemory = createSearchMemory({ ...(knowledge === null ? {} : { knowledge }), ledger, files: memoFiles, memosKept: settings.memoKeep === "on", originOf: assignPolicy.originOf, clock: shared, monoNow: () => deps.monoNow(), setTimer: deps.setTimer });
       // request_reply의 내부 연산 의존은 시험 고정 답과 같은 값이다(문은 접수 문, 링크는 지금 링크, 결과 보관소는 같은 백엔드).
       // 다시 내기 루프의 쉼은 시험 고정 답의 쉼과 같은 값(박자 주기, 두 배씩, 상한 BACKOFF_MAX_BEATS 박자)이다. 관리자가 정할 값(J9)이다.
       replyWiring = createReplyWiring({
