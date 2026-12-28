@@ -116,3 +116,7 @@ test("시스템 지시: 137만으로 메모리 초과라고 하지 않고, 배�
   expect(SYSTEM_PROMPT).toMatch(/^- .*137만으로 메모리 초과라고 쓰지 않는다.*OOMKilled면 메모리 초과.*RestartingAllContainers면.*모두 다시 띄운 것/m);
   expect(SYSTEM_PROMPT).toMatch(/^- 배포하며 다시 뜬 것은 관찰 한 줄에 .*횟수.*exitCode.*확인하라고 "다음:"에 적지 않는다/m);
 });
+
+test("시스템 지시: 요약의 떠 있는 수에는 지금 떠 있는 본 컨테이너만 세고, 끝난 init은 세지 않게 한다", () => {
+  expect(SYSTEM_PROMPT).toMatch(/^- 배포하며 다시 뜬 것은 .*지금 떠 있는 본 컨테이너\(containerStatuses\)만 세어 .*0개면 이 문장을 쓰지 않는다\. 끝난 init은 세지 않는다\./m);
+});
