@@ -11,7 +11,7 @@
     "reason": "forbidden_field"
   },
   "keys": {
-    "supervisor": "NvCiELqISmjvBEr2P0V6W6dljkSNGziBBoqY0uUO9ZE"
+    "supervisor": "rObqm-3It0i7FHbe259wzSlwS71274ZUCTLAGEgbLXU"
   },
   "context": {
     "now": 1795046400000,
@@ -46,7 +46,7 @@
       "request_id": "00000000-0000-4000-8000-000000000064",
       "nonce": "00000000000000000000000000000064"
     },
-    "signature": "YiUu19cnMqRU2SjJAd73s0akwAOOvvG_lqpwEc44yyx5l4vIsevETQuqUZp8uAr4HDvnftkYwiUmMJ8A3NEABA",
+    "signature": "6zObDr60FrF1DsoxfhyKB_7Lwqpyesww60lD1CD0Dg8VWhAmKPXiQeIsen1MhdgqO406JFQro2kMYY9E6-G0Aw",
     "body": {
       "job_id": "00000000-0000-4000-8000-000000000072",
       "kind": "pull_request",

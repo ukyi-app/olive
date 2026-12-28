@@ -9,6 +9,7 @@
 // 입력 원문의 조각 하나를 묻고 그 답을 기다리는 길(fetchSourcePiece)을 원문 요청기(sources.ts)에 준다. 받은 조각은 기록하지 않는다.
 // 저장소 하나의 기준 커밋과 트리를 묻는 길(lookupRepositoryBase)을 기준 조회(repository-base.ts)에 준다.
 // 리뷰할 PR의 두 커밋과 트리를 묻는 길(lookupPullRequest)을 PR 고정 조회(pull-request.ts)에 준다.
+// 병합된 지식 글의 조각 하나를 묻는 길(fetchKnowledgePiece)을 부르는 쪽에 준다. 받은 조각은 기록하지 않는다.
 // 하지 않는 것: 바이트 틀(크기 상한·중복 키)과 TLS, 재접속, 키의 출처(D-68 미정). 키와 서명은 포트로 받는다.
 import type { KeyObject } from "node:crypto";
 import {
@@ -24,6 +25,9 @@ import {
   type HandshakeState,
   type JobRef,
   type JobStatus,
+  type KnowledgeChunkReply,
+  type KnowledgeFetch,
+  type KnowledgePiece,
   type LookupOutcome,
   limits,
   type NoAnswerCause,
@@ -149,7 +153,7 @@ export interface FrontDoorLinkDeps {
 // 네 칸과 대조한 뒤의 값이다.
 export type SourcePieceOutcome = { readonly answered: true; readonly reply: SourceChunkReply } | { readonly answered: false; readonly cause: NoAnswerCause };
 
-// 원문·기준·PR 묻기 하나의 기다림. waitMs는 이 묻기만의 상한이고 replyWaitMs보다 길게 기다리지 않는다(남은 조립 예산을 넘기지 않게 부르는 쪽이
+// 원문·기준·PR·지식 글 묻기 하나의 기다림. waitMs는 이 묻기만의 상한이고 replyWaitMs보다 길게 기다리지 않는다(남은 조립 예산을 넘기지 않게 부르는 쪽이
 // 줄인다). signal이 취소되면 기다림을 지우고 timeout(모름)으로 끝낸다.
 export interface SourceFetchOptions {
   readonly waitMs?: number;
@@ -161,6 +165,9 @@ export type RepositoryBaseOutcome = { readonly answered: true; readonly base: Re
 
 // PR 하나의 두 커밋을 물은 결과(lookupPullRequest). 답을 받지 못한 것은 현관이 정한 unavailable이 아니라 모름이다.
 export type PullRequestOutcome = { readonly answered: true; readonly pull: PinnedPull } | { readonly answered: false; readonly cause: NoAnswerCause };
+
+// 지식 글의 조각 하나를 물은 결과(fetchKnowledgePiece). 답을 받지 못한 것은 현관이 정한 unavailable이 아니라 모름이다.
+export type KnowledgePieceOutcome = { readonly answered: true; readonly piece: KnowledgePiece } | { readonly answered: false; readonly cause: NoAnswerCause };
 
 // 받은 봉투 하나를 어떻게 했는가.
 // - rejected: 계약이 거절했다. 답하지 않는다(v2에는 거절 메시지가 없다).
@@ -220,6 +227,14 @@ export interface FrontDoorLink {
   close(): void;
 }
 
+// 지식 글 묻기의 길. FrontDoorLink와 따로 둔다: 조립은 연결을 칸마다 옮겨 감싸므로, 감싼 연결에는 조립이 이 길을 옮길 때까지 묻는 함수가 없다.
+export interface KnowledgeLink {
+  // 병합된 지식 글 묶음의 조각 하나를 현관에 묻는다(knowledge_fetch). 첫 묻기는 commit이 null이고 위치가 0이며, 다음 묻기는 첫 답의
+  // commit으로 앞 조각의 끝을 묻는다. 싣는 조건, 다른 커밋이나 위치를 되풀이한 답, 틀린 꼴, 이 묻기를 모르는 현관은
+  // lookupRepositoryBase와 같다. 조각을 이어 붙이고 digest를 대조하는 것은 부르는 쪽의 일이다.
+  fetchKnowledgePiece(asked: KnowledgeFetch, options?: SourceFetchOptions): Promise<KnowledgePieceOutcome>;
+}
+
 // 조회 하나에 실을 답. closesAt·expired는 후보 조각의 기한과 그 기한이 지났을 때의 다시 판정이다(본문에 싣지 않는다).
 interface QueryAnswer {
   readonly action: string;
@@ -264,7 +279,7 @@ function nonceFrom(random: Random): string {
 // 권위 값을 읽지 못하면 닫힌 쪽(접수 닫힘, 세대 모름)으로 검증한다. 효과가 거절될 뿐 인사와 조회는 그대로 된다.
 const CLOSED_AUTHORITY = { intakeOpen: false, generations: { stop: { known: false }, execution: { known: false } } } as const;
 
-export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
+export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink & KnowledgeLink {
   if (!Number.isSafeInteger(deps.replyWaitMs) || deps.replyWaitMs <= 0) throw new TypeError("replyWaitMs는 양의 정수다");
   if (typeof deps.policyRevision !== "string" || deps.policyRevision === "") throw new TypeError("policyRevision이 비었다");
 
@@ -475,10 +490,10 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
     };
   }
 
-  // 이 모듈이 기다리는 답 동작. 감독이 보내는 요청은 stop_record_lookup, job_lookup, 출력 효과(sendOutput), source_fetch, base_lookup, pull_lookup이고 job_lookup과
+  // 이 모듈이 기다리는 답 동작. 감독이 보내는 요청은 stop_record_lookup, job_lookup, 출력 효과(sendOutput), source_fetch, base_lookup, pull_lookup, knowledge_fetch이고 job_lookup과
   // 출력 효과의 답은 job_status다.
   function isReply(action: string): boolean {
-    return action === "stop_record" || action === "job_status" || action === "source_chunk" || action === "base_reply" || action === "pull_reply";
+    return action === "stop_record" || action === "job_status" || action === "source_chunk" || action === "base_reply" || action === "pull_reply" || action === "knowledge_chunk";
   }
 
   // 기다림 하나를 적고 요청을 싣는다. 끝은 넷 중 먼저 온 것이다: 답(receive), 시간 초과, 취소(signal, timeout으로 끝낸다), 연결 닫힘·싣기 실패.
@@ -617,6 +632,13 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
       const outcome = await request("pull_lookup", null, { ...asked }, undefined, { waitMs: options.waitMs, signal: options.signal, awaitedBody: asked });
       if (!outcome.answered) return outcome;
       return { answered: true, pull: (outcome.body as PullReply).pull };
+    },
+    async fetchKnowledgePiece(asked, options = {}) {
+      if (closed || state !== "agreed") return { answered: false, cause: "disconnected" };
+      const sent: KnowledgeFetch = Object.freeze({ commit: asked.commit, offset: asked.offset });
+      const outcome = await request("knowledge_fetch", null, { ...sent }, undefined, { waitMs: options.waitMs, signal: options.signal, awaitedBody: sent });
+      if (!outcome.answered) return outcome;
+      return { answered: true, piece: (outcome.body as KnowledgeChunkReply).piece };
     },
     peerRow() {
       if (closed || state === "none") return undefined;

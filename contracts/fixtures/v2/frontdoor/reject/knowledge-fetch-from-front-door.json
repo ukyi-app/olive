@@ -1,0 +1,55 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/knowledge-fetch-from-front-door",
+  "description": "현관이 자기 키로 서명해 감독에게 낸 지식 글 묻기. 묻는 쪽은 감독뿐이다",
+  "base": "accept/knowledge-fetch",
+  "changed": [
+    "message.header.sender",
+    "message.header.recipient",
+    "context.expected_recipient",
+    "keys"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "wrong_direction"
+  },
+  "keys": {
+    "front-door": "PMuzpUpWdINK3uULLCghX2DXY9GMeHsG21vcoXglHdQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "def2737acb22f63733b97a133fed54f3a9392b9964b791d42b7c3a5e610b90ca",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "knowledge_fetch",
+      "request_id": "00000000-0000-4000-8000-000000000100",
+      "nonce": "00000000000000000000000000000100"
+    },
+    "signature": "ZZ0WAIUSUJ7av7CXEoSFVJT9oCzQYUfeRHdY8kbHiAVKfeQLr_Q0tZQJD7WK0S95Mu3fTU5Ba6BwRYi05eu7BA",
+    "body": {
+      "commit": null,
+      "offset": 0
+    }
+  },
+  "signing_input": "{\"action\":\"knowledge_fetch\",\"body_digest\":\"def2737acb22f63733b97a133fed54f3a9392b9964b791d42b7c3a5e610b90ca\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000100\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-000000000100\",\"sender\":\"front-door\"}"
+}

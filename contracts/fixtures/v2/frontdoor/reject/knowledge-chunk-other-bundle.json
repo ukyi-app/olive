@@ -1,0 +1,69 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/knowledge-chunk-other-bundle",
+  "description": "물은 커밋을 되풀이했지만 조각은 다른 커밋의 묶음이다. 두 커밋의 글이 이어지지 않는다",
+  "base": "accept/knowledge-chunk-last-byte",
+  "changed": [
+    "message.body.piece.commit"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "body_malformed"
+  },
+  "keys": {
+    "front-door": "PMuzpUpWdINK3uULLCghX2DXY9GMeHsG21vcoXglHdQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-000000000101": {
+        "action": "knowledge_fetch",
+        "job": null,
+        "body": {
+          "commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+          "offset": 262143
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "463a1f16f1668d1a2f55a0b446955ad5a598e4af7255136d00f9ae0fbfa55d1e",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "knowledge_chunk",
+      "request_id": "00000000-0000-4000-8000-000000000104",
+      "nonce": "00000000000000000000000000000104"
+    },
+    "signature": "kEeu8L9Q6BlRXJhA2hCjLVLB95YO4twVY4tTsYGP9ABlTr26LTyL3XsJyU6x1f7uWlirpja0N4z3gzD0SxUNBg",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-000000000101",
+      "asked_commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+      "offset": 262143,
+      "piece": {
+        "state": "chunk",
+        "commit": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
+        "bundle_digest": "f84feb793576afd34ab60a624b67775270362356cac7ce4b7a954dec6ea5168f",
+        "total": 262144,
+        "chunk_b64url": "fQ"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"knowledge_chunk\",\"body_digest\":\"463a1f16f1668d1a2f55a0b446955ad5a598e4af7255136d00f9ae0fbfa55d1e\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000104\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-000000000104\",\"sender\":\"front-door\"}"
+}

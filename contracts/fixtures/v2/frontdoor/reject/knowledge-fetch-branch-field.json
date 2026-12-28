@@ -1,0 +1,53 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/knowledge-fetch-branch-field",
+  "description": "묻기에 브랜치 칸(branch). 병합 전의 글을 가리킬 수 없다",
+  "base": "accept/knowledge-fetch",
+  "changed": [
+    "message.body.branch"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "unknown_field"
+  },
+  "keys": {
+    "supervisor": "rObqm-3It0i7FHbe259wzSlwS71274ZUCTLAGEgbLXU"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "8853dd6e81ce66aa1d105607b9b00ce352bab2ca2b4243caf78af7040ad6b44f",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "knowledge_fetch",
+      "request_id": "00000000-0000-4000-8000-000000000100",
+      "nonce": "00000000000000000000000000000100"
+    },
+    "signature": "f_fNYo59xRmiAO22LcI6_PS_pF8tGBWI-Q9yecN2HF9N05ScXnNZmAs3M-2YkMjwR6XOI8Kib6dSE7yv-TYcBw",
+    "body": {
+      "commit": null,
+      "offset": 0,
+      "branch": "bot/draft"
+    }
+  },
+  "signing_input": "{\"action\":\"knowledge_fetch\",\"body_digest\":\"8853dd6e81ce66aa1d105607b9b00ce352bab2ca2b4243caf78af7040ad6b44f\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000100\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000100\",\"sender\":\"supervisor\"}"
+}

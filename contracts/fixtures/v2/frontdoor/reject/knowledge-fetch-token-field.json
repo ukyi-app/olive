@@ -1,0 +1,53 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/knowledge-fetch-token-field",
+  "description": "묻기에 비밀 이름의 칸(token). 현관은 자기 읽기 길만 쓴다",
+  "base": "accept/knowledge-fetch",
+  "changed": [
+    "message.body.token"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "forbidden_field"
+  },
+  "keys": {
+    "supervisor": "rObqm-3It0i7FHbe259wzSlwS71274ZUCTLAGEgbLXU"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "efd9b55fd8ad7bcd7615187635d3df28e6d8804fd122b0befc1815f389cafad0",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "knowledge_fetch",
+      "request_id": "00000000-0000-4000-8000-000000000100",
+      "nonce": "00000000000000000000000000000100"
+    },
+    "signature": "xcQCttt_Z87SyhgG_jhNwQsfqJZPrq7BpSm4fI8WTIkQ-FKgTlNDRrPtTAdCDxZGfHIYEPZuz0NAu1-F5NrEDg",
+    "body": {
+      "commit": null,
+      "offset": 0,
+      "token": "x"
+    }
+  },
+  "signing_input": "{\"action\":\"knowledge_fetch\",\"body_digest\":\"efd9b55fd8ad7bcd7615187635d3df28e6d8804fd122b0befc1815f389cafad0\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000100\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000100\",\"sender\":\"supervisor\"}"
+}

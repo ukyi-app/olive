@@ -1,0 +1,69 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/knowledge-chunk-names-commit-for-first",
+  "description": "커밋 없이 물었는데 asked_commit에 묶음의 커밋을 적었다. 되풀이할 값은 물은 그대로(null)다",
+  "base": "accept/knowledge-chunk",
+  "changed": [
+    "message.body.asked_commit"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "reply_mismatch"
+  },
+  "keys": {
+    "front-door": "PMuzpUpWdINK3uULLCghX2DXY9GMeHsG21vcoXglHdQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-000000000100": {
+        "action": "knowledge_fetch",
+        "job": null,
+        "body": {
+          "commit": null,
+          "offset": 0
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "15a56dd1834c35e1f04ff67fce15393c625c23dda7ecce531847fb6115e4e3e3",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "knowledge_chunk",
+      "request_id": "00000000-0000-4000-8000-000000000102",
+      "nonce": "00000000000000000000000000000102"
+    },
+    "signature": "PIbxm7xF9PP2f_3NszAw4NeAlyACbdP1xCWACFFc0_H_Tlf3bP8BT996qWXdemjBcuwt4YtWqTl6f6RgQao4Aw",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-000000000100",
+      "asked_commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+      "offset": 0,
+      "piece": {
+        "state": "chunk",
+        "commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+        "bundle_digest": "312ed41b09ba76338d4e61f8050b8ed2e432a659dfb88db78bdcb08883147c50",
+        "total": 338,
+        "chunk_b64url": "eyJ2IjoxLCJjb21taXQiOiIzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjIiwiZmlsZXMiOlt7InBhdGgiOiJJTkRFWC5tZCIsInRleHQiOiIjIOyngOyLnVxuXG4tIFvsmIjsi5wg7JWx7J20IOupiOy3hOydhCDrlYxdKHJ1bmJvb2tzL2V4YW1wbGUtYXBwLm1kKVxuIn0seyJwYXRoIjoicnVuYm9va3MvZXhhbXBsZS1hcHAubWQiLCJ0ZXh0IjoiIyDsmIjsi5wg7JWx7J20IOupiOy3hOydhCDrlYxcblxuMS4g7IOB7YOc66W8IOuzuOuLpC5cbiJ9XSwibGVmdF9vdXQiOlt7InBhdGgiOiJsZXNzb25zL2xvbmctZXhhbXBsZS5tZCIsInJlYXNvbiI6InRvb19sYXJnZSJ9XX0"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"knowledge_chunk\",\"body_digest\":\"15a56dd1834c35e1f04ff67fce15393c625c23dda7ecce531847fb6115e4e3e3\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000102\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-000000000102\",\"sender\":\"front-door\"}"
+}

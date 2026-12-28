@@ -1,0 +1,66 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/knowledge-chunk-unavailable-other-commit",
+  "description": "물은 커밋과 다른 커밋을 되풀이한 줄 수 없음 답",
+  "base": "accept/knowledge-chunk-changed",
+  "changed": [
+    "message.body.asked_commit"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "reply_mismatch"
+  },
+  "keys": {
+    "front-door": "PMuzpUpWdINK3uULLCghX2DXY9GMeHsG21vcoXglHdQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-000000000101": {
+        "action": "knowledge_fetch",
+        "job": null,
+        "body": {
+          "commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+          "offset": 262143
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "69c65b36b6c88c817f7bd952dbe5f914f2ff039d237afe4e383f0722098c6f16",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "knowledge_chunk",
+      "request_id": "00000000-0000-4000-8000-000000000108",
+      "nonce": "00000000000000000000000000000108"
+    },
+    "signature": "zK8EyvDjehH9p4trottkV4_huu-B3ZCu9b3OD7-y2b-CnVqcZvn773eUAUll6I9IATrt5LW6TiH0I1WEhOQhAQ",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-000000000101",
+      "asked_commit": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
+      "offset": 262143,
+      "piece": {
+        "state": "unavailable",
+        "reason": "changed"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"knowledge_chunk\",\"body_digest\":\"69c65b36b6c88c817f7bd952dbe5f914f2ff039d237afe4e383f0722098c6f16\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000108\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-000000000108\",\"sender\":\"front-door\"}"
+}

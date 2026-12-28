@@ -118,6 +118,6 @@ test("섞인 판: 이 쌍을 모르는 상대는 봉투를 unknown_action으로 
   // 앞 판의 감독은 묻지 않는다. 새 현관이 답을 잘못 보내도 버린다.
   expect(await verdict(reply({ in_reply_to: id(1), ...ASKED, pull: PINNED }), "supervisor", {}, BEFORE)).toBe("unknown_action");
   const added = Object.keys(FRONTDOOR_CONTRACT.actions).filter((name) => !Object.hasOwn(BEFORE.actions, name));
-  expect(added).toEqual(["pull_lookup", "pull_reply"]);
+  expect(added).toEqual(["pull_lookup", "pull_reply", "knowledge_fetch", "knowledge_chunk"]);
   for (const [name, spec] of Object.entries(BEFORE.actions)) expect(FRONTDOOR_CONTRACT.actions[name], name).toEqual(spec);
 });

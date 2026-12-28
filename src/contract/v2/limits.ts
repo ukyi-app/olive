@@ -62,3 +62,9 @@ export const SOURCE_MAX_CHUNKS = SOURCE_MAX_BYTES / SOURCE_CHUNK_MAX_BYTES;
 // B-F05 입력 자료의 인용 배열 길이 상한(빈 배열 포함). 기록이 제 칸(record)에 있는 판에서는 두 배열의 길이를 더해 센다: 같은 자료의
 // 개수 판정이 판에 따라 갈리지 않게.
 export const SOURCE_QUOTED_MAX = 2_000;
+
+// 지식 글 조회(knowledge_fetch·knowledge_chunk)의 크기. 받는 쪽이 본문 해석에서 강제한다.
+// 묶음 하나의 전체 바이트 상한. 위치(offset)는 이 값 미만이다. 넘는 묶음은 옮기지 않고 현관이 too_large로 답한다.
+export const KNOWLEDGE_MAX_BYTES = 256 * 1024;
+// 조각 하나의 바이트 상한. 후보 조각과 같은 근거(base64url 4/3배 뒤에도 봉투 틀 안)로 고른 값이고, 마지막이 아닌 조각은 이 값을 꽉 채운다.
+export const KNOWLEDGE_CHUNK_MAX_BYTES = 32 * 1024;

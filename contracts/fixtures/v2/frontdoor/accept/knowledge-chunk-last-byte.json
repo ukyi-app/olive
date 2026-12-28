@@ -1,0 +1,67 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/knowledge-chunk-last-byte",
+  "description": "상한 크기 묶음의 마지막 1바이트 조각. 물은 커밋과 조각의 커밋이 같다",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "front-door": "PMuzpUpWdINK3uULLCghX2DXY9GMeHsG21vcoXglHdQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-000000000101": {
+        "action": "knowledge_fetch",
+        "job": null,
+        "body": {
+          "commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+          "offset": 262143
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "2d354a6a38ba9222884a1d68cea4a309837cfe389c0fb3cf3f285f416dbbd7ba",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "knowledge_chunk",
+      "request_id": "00000000-0000-4000-8000-000000000104",
+      "nonce": "00000000000000000000000000000104"
+    },
+    "signature": "XdFqTjo4RVQk3lauvU19vas09wLyyEHjtRAxVPVbr9jKZ7XHCiCilWtjjv0_pilbM2Dz_9kprh_O7bAiQ0TXBA",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-000000000101",
+      "asked_commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+      "offset": 262143,
+      "piece": {
+        "state": "chunk",
+        "commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+        "bundle_digest": "f84feb793576afd34ab60a624b67775270362356cac7ce4b7a954dec6ea5168f",
+        "total": 262144,
+        "chunk_b64url": "fQ"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"knowledge_chunk\",\"body_digest\":\"2d354a6a38ba9222884a1d68cea4a309837cfe389c0fb3cf3f285f416dbbd7ba\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000104\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-000000000104\",\"sender\":\"front-door\"}"
+}
