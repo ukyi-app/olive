@@ -734,7 +734,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `author` 또는 `publish` | 위의 변경, 자체 리뷰와 초안 PR | 감독의 작성 배정, `publish`는 자체 리뷰 배정까지 |
 | `reading`(앞의 인자 뒤) | 공개 PR이나 이슈의 글을 읽히는 지시(`## PR과 이슈 읽기`)와 `start_worker`의 칸 `target`, `kind`, `number`, `question`. 앞의 인자가 없어도 켜진다 | 감독의 격리 읽기 배정 |
 | `pull-review`(앞의 인자 뒤) | 공개 PR의 코드를 리뷰에 맡기는 지시(`## PR 리뷰`), `start_worker`의 칸 `repository`, `number`, 끝난 리뷰를 PR에 달아 달라는 부탁(`request_publication`). 앞의 인자가 없어도 켜진다 | 감독의 공개 PR 리뷰 배정 |
-| `search-memory`(앞의 인자 뒤) | 지난 진단과 장애를 찾는 지시(`## 지난 일 찾기`)와 도구 `search_memory`. 앞의 인자가 없어도 켜진다 | 감독의 `OLIVE_SEARCH_MEMORY=on` |
+| `search-memory`(앞의 인자 뒤) | 지난 진단과 장애, 병합된 지식 글을 찾는 지시(`## 지난 일 찾기`)와 도구 `search_memory`. 앞의 인자가 없어도 켜진다 | 감독의 `OLIVE_SEARCH_MEMORY=on`(지식 글은 `OLIVE_KNOWLEDGE=on`까지) |
 | `reply-start`(맨 끝) | 맡긴 일의 첫 알림에 목적을 적는 지시와 `request_reply`의 칸 `purpose`. 앞의 인자가 없어도 켜진다 | 감독의 `OLIVE_REPLY_START`(아래 "시작 알림의 목적") |
 
 1. **자격:** 중계 폴더에서 `credential.sock`이 있는 실행 폴더(16진수 32자, `src/session/relay-layout.ts`)를 0.2초마다 찾는다. 상한은 없다(`session_start`가 언제 올지는 감독이 정하고, 제어 쪽은 자격 넘기기부터 첫 idle까지를 120초로 끊는다). 붙은 직후 상대 uid(SO_PEERCRED)가 제어 uid인지 보고, 준비 바이트 하나를 보낸 뒤 닫힐 때까지 읽는다(틀 없음, 상한 16,384바이트 = `CREDENTIAL_MAX_BYTES`). 값은 공백·제어 문자 없는 ASCII여야 한다. 붙는 중에 제어가 연결을 끊으면(ECONNRESET) 다시 찾지 않고 109로 끝난다(제어는 한 번만 넘긴다). 상대 pid는 쓰지 않는다(다른 컨테이너에서는 0으로 온다).
@@ -896,7 +896,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 환경
 
-빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 서른네 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`·`OLIVE_ACCOUNT_RECORD`·`OLIVE_ACCOUNT_SWITCHING`·`OLIVE_ACCOUNT_REVISIONS`·`OLIVE_MEMO_KEEP`·`OLIVE_SEARCH_MEMORY`·`OLIVE_REPLY_START`·`OLIVE_CARD_PATHS`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘, `OLIVE_REVIEW_*` 둘, `OLIVE_READER_*` 둘, `OLIVE_PULL_REVIEW_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`, `OLIVE_REVIEW_*`, `OLIVE_READER_*`, `OLIVE_PULL_REVIEW_*`도 저마다 그렇다(아래 "작성 배정", "자체 리뷰 배정", "격리 읽기 배정", "공개 PR 리뷰 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
+빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 서른다섯 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`·`OLIVE_ACCOUNT_RECORD`·`OLIVE_ACCOUNT_SWITCHING`·`OLIVE_ACCOUNT_REVISIONS`·`OLIVE_MEMO_KEEP`·`OLIVE_SEARCH_MEMORY`·`OLIVE_KNOWLEDGE`·`OLIVE_REPLY_START`·`OLIVE_CARD_PATHS`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘, `OLIVE_REVIEW_*` 둘, `OLIVE_READER_*` 둘, `OLIVE_PULL_REVIEW_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`, `OLIVE_REVIEW_*`, `OLIVE_READER_*`, `OLIVE_PULL_REVIEW_*`도 저마다 그렇다(아래 "작성 배정", "자체 리뷰 배정", "격리 읽기 배정", "공개 PR 리뷰 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
 
 | 이름 | 뜻 | 출처 | 없을 때 |
 |---|---|---|---|
@@ -928,6 +928,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_ACCOUNT_REVISIONS` | 계정마다의 자격 판. JSON 객체 `{ "<별칭>": "<revision>" }`. 계정 바꾸기를 켰을 때 고른 계정의 자격 참조에 싣는다. 고정 계정의 판은 `OLIVE_ACCOUNT_REVISION`이라 적지 않아도 되고, 적으면 같아야 한다. 계정 Secret을 바꾸는 사람 PR이 그 별칭의 값을 함께 올린다 | 차트(계정 둘 이상의 자격을 붙일 때) | 고정 계정의 판만 안다. 객체가 아니거나, 별칭이나 revision의 꼴이 틀리거나, 거듭된 별칭이거나, 고정 계정의 판과 다르면 꺼져 있어도 91 |
 | `OLIVE_MEMO_KEEP` | `on`이면 완료된 진단의 메모를 부탁받은 때부터 30일 남긴다. `purge`면 담지 않고 남은 메모를 모두 지운다. `off`는 없는 것과 같다(아래 "진단 메모 보관") | 차트(메모를 남기기 시작할 때) | 담지 않는다. 이미 담긴 메모의 만료와 잊기는 그대로 돈다. `on`·`off`·`purge`가 아닌 값은 91 |
 | `OLIVE_SEARCH_MEMORY` | `on`이면 본체가 지난 진단과 장애를 찾는 도구 `search_memory`를 잇는다. `off`는 없는 것과 같다(아래 "지난 일 찾기") | 차트(지난 일을 찾게 할 때. 본체 init의 인자보다 먼저) | 찾지 않는다(`unknown_tool`). `on`·`off`가 아닌 값은 91 |
+| `OLIVE_KNOWLEDGE` | `on`이면 `search_memory`가 관리자가 병합한 지식 글도 찾는다(범위 `knowledge`). 글은 현관에 물어 감독의 메모리에만 둔다. `off`는 없는 것과 같다(아래 "지식 글 찾기"). **`on`은 `OLIVE_SEARCH_MEMORY=on`일 때만 받는다** | 차트(현관이 지식 글을 내줄 수 있게 된 뒤) | 그 범위에 `knowledge_not_linked`로 답하고 현관에 묻지 않는다. `on`·`off`가 아닌 값, 찾기가 꺼졌는데 `on`이면 91 |
 | `OLIVE_REPLY_START` | `on`이면 본체가 시작 알림이라고 적은 글을 현관에 `purpose: "start"`로 낸다. `off`는 없는 것과 같다(아래 "시작 알림의 목적"). **현관이 `start`를 받는 판일 때만 켠다** | 차트(시작 알림과 답을 가르기 시작할 때) | 모든 글을 `answer`로 낸다. 본체가 적은 목적은 보지 않는다. `on`·`off`가 아닌 값은 91 |
 | `OLIVE_CARD_PATHS` | `on`이면 현관이 확인 카드로 물을 보호 파일(`src/author/protected-paths.json`의 `card_files`와 저장소마다의 `REPOSITORY_PROTECTED`)을 고친 변경도 현관까지 낸다. `off`는 없는 것과 같다(아래 "보호 파일과 확인 카드"). **두 실행기의 이미지를 먼저 올린다** | 차트(현관의 확인 카드를 켠 뒤) | 보호 파일을 건드린 변경을 모두 거절한다. `on`·`off`가 아닌 값은 91 |
 | `OLIVE_DIAGNOSIS_PROGRAM_LIMIT_MS` | 진단 프로그램이 스스로 멈추고 그때까지 본 것을 메모로 내는 상한(ms). 예 `300000`(5분). **감독이 강제하지 않는다:** 계약 v1에 실행기로 보낼 칸이 없어 프로그램이 자기 값으로 지킨다. 프로그램의 값과 같게 적는다 | 차트(진단을 켜는 값) | 진단 꺼짐. 아래 일곱 가운데 일부만 있거나, 1~9자리 양의 정수가 아니면 91 |
@@ -1068,6 +1069,18 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **이미지를 되돌리기 전에** 인자부터 뺀다. 앞 판의 본체 init은 이 인자를 몰라 81로 끝난다.
 - **켜기 전에:** 지난 30일의 메모가 대화에 다시 나올 수 있다. 메모는 검증하지 않은 글이고, 답에는 그렇게 밝히게 되어 있다. 경보로 시작한 턴에서는 찾지 않는다.
 - **종단 시험:** `test/e2e/diagnosis-roundtrip.test.ts` 의 "지난 일 찾기".
+
+### 지식 글 찾기
+
+**관리자가 지식 저장소의 `main`에 병합한 글(런북, 배운 것)을 본체가 근거로 찾아 읽는다.** 지난 일 찾기의 범위 `knowledge`이고 스위치는 감독의 `OLIVE_KNOWLEDGE` 하나, 기본은 꺼짐이다. 판을 언제 고르고 무엇을 쥐는지는 `src/supervisor/knowledge/knowledge.md`에 있다.
+
+- **켜는 순서:** ① 첫 글이 병합돼 있고 현관이 지식 글 조회를 켰는지 본다. ② 감독, 세션 실행기, 본체를 이 범위를 아는 판으로 올린다. ③ 감독에 `OLIVE_SEARCH_MEMORY=on`과 `OLIVE_KNOWLEDGE=on`. 기록 `knowledge_search`의 `linked`가 `true`인지 본다. ④ 본체 init의 인자 `search-memory`. 이미 켜져 있으면 ③까지다. 현관보다 먼저 켜면 `unknown`이 난다.
+- **끄는 순서:** 감독의 `OLIVE_KNOWLEDGE` → 현관의 조회 → 이미지. 현관만 끄면 감독 메모리의 앞 판이 계속 나온다. 지난 일 찾기까지 끄려면 위의 끄는 순서를 따른다.
+- **`OLIVE_SEARCH_MEMORY`만 빼면 감독이 91로 뜨지 않는다.** 둘을 함께 빼거나 `OLIVE_KNOWLEDGE`를 먼저 뺀다.
+- **물어 본 세션은 그 뒤 병합된 글을 다음 세션까지 보지 못한다.** 세션은 매일 04:00에 바뀐다.
+- **병합된 글을 지우려면** 지우는 PR을 병합한 다음 "잊어 줘"라고 한다. 급하면 감독을 다시 띄운다.
+- **되돌리기:** 장부에 남는 것이 없어 이미지를 앞 판으로 되돌릴 수 있다. 앞 판의 감독은 `OLIVE_KNOWLEDGE`를 읽지 않는다.
+- **종단 시험:** `test/e2e/diagnosis-roundtrip.test.ts`의 "지식 글 찾기".
 
 ### 시작 알림의 목적
 

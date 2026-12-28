@@ -151,9 +151,11 @@ export function world(pki = makePki(), switches: BodySwitches = {}) {
   const repositories: Record<string, object> = {};
   // 현관이 아는 PR의 고정 커밋(pull_reply의 pull). 키는 "저장소#번호"이고 없으면 허용하지 않은 저장소다.
   const pulls: Record<string, object> = {};
+  // 현관이 내줄 지식 글의 조각(knowledge_chunk의 piece). null이면 이 묻기를 모르는 앞 판의 현관처럼 답하지 않는다.
+  const knowledge: { piece: ((offset: number) => object) | null } = { piece: null };
   // 앞으로 감독에 닿을 도구 호출에 차례로 낼 값의 고장. 비면 고장이 없다.
   const valueFaults: ValueFault[] = [];
-  return { switches, stop, repositories, pulls, valueFaults, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
+  return { switches, stop, repositories, pulls, knowledge, valueFaults, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
 }
 export type World = ReturnType<typeof world>;
 
@@ -295,7 +297,7 @@ export interface ResultDisk {
   readonly probeEveryMs?: number;
 }
 
-export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk, time = loopbackTime(), over: Pick<SupervisorSettings, "accountRecord" | "accountSwitching" | "memoKeep" | "searchMemory" | "replyStart" | "cardPaths"> = {}, accountRegistry?: object) {
+export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk, time = loopbackTime(), over: Pick<SupervisorSettings, "accountRecord" | "accountSwitching" | "memoKeep" | "searchMemory" | "knowledge" | "replyStart" | "cardPaths"> = {}, accountRegistry?: object) {
   const keyFiles = new Map([
     ["/k/front-door.pub", pemOf.pub(w.keys.front)],
     ["/k/supervisor-v2.key", pemOf.priv(w.keys.v2)],
@@ -420,6 +422,8 @@ async function frontDoor(w: World, port: number) {
       put("base_reply", { in_reply_to: e.header.request_id, repository: body.repository, base: w.repositories[body.repository as string] ?? { state: "unavailable", reason: "repository_not_allowed" } });
     if (e.header.action === "pull_lookup")
       put("pull_reply", { in_reply_to: e.header.request_id, repository: body.repository, number: body.number, pull: w.pulls[`${body.repository as string}#${body.number as number}`] ?? { state: "unavailable", reason: "repository_not_allowed" } });
+    if (e.header.action === "knowledge_fetch" && w.knowledge.piece !== null)
+      put("knowledge_chunk", { in_reply_to: e.header.request_id, asked_commit: body.commit, offset: body.offset, piece: w.knowledge.piece(body.offset as number) });
     if (e.header.action === "source_fetch") {
       const bytes = sources.get(body.input_job_id as string)!;
       const offset = body.offset as number;

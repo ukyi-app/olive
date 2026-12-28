@@ -1,0 +1,235 @@
+// 관리자가 병합한 지식 글을 현관에 물어 한 판(커밋 하나의 글 전부)으로 짓고, 세션이 고른 판을 메모리에만 쥔다. 설명은 knowledge.md다.
+//
+// - 글과 경로를 장부, 디스크, 기록, 예외에 두지 않는다. 기록은 결과 이름, 파일 수, 바이트 수뿐이다.
+// - 전제: 감독이 다시 뜨면 본체의 세션도 새로 열린다(dispatch/session-loop.md). 세션이 감독의 재시작을 넘게 되면 고른 판을 메모리에만 두는 것으로는
+//   한 세션이 두 판을 보게 된다.
+// - 함정: 읽기를 다른 세션과 나누면 안 된다. 앞 세션의 읽기는 지우는 병합보다 먼저 시작했을 수 있어, 새 세션이 그것을 이어받으면 지운 글을 다시 고른다.
+import { createHash } from "node:crypto";
+import { type KnowledgeUnavailableReason, limits, type NoAnswerCause } from "../../contract/v2/index.ts";
+import { scanText } from "../../secret-scan/scan.ts";
+import type { KnowledgeLink } from "../frontdoor/link.ts";
+
+// 판 하나를 읽는 예산(경과 시간)과, 같은 위치를 묻는 최대 횟수(첫 묻기 포함). 원문 조회(frontdoor/sources.ts)와 같은 식이다.
+export const KNOWLEDGE_BUDGET_MS = 30_000;
+export const KNOWLEDGE_ATTEMPTS_PER_POSITION = 3;
+// 묶음의 상한과 색인의 이름. 원천은 src/contract/v2.md "지식 글 조회"이고, 현관도 같은 값으로 만든다.
+export const KNOWLEDGE_FILE_CHARS = 9_000;
+export const KNOWLEDGE_FILES_MAX = 64;
+export const KNOWLEDGE_INDEX = "INDEX.md";
+// 이벤트 루프를 놓지 않고 글을 검사하는 시간.
+const SLICE_MS = 20;
+
+export interface KnowledgeFile {
+  readonly path: string;
+  readonly text: string;
+}
+// withheld는 감독이 비밀 검사에서 뺀 것이고 나머지는 현관이 적은 까닭이다. 경로에서 비밀을 보았으면 path가 null이다.
+export interface LeftOut {
+  readonly path: string | null;
+  readonly reason: "too_large" | "not_utf8" | "withheld";
+}
+export interface Edition {
+  readonly commit: string;
+  readonly files: readonly KnowledgeFile[];
+  readonly leftOut: readonly LeftOut[];
+}
+
+// 새로 읽지 못한 까닭. bundle_mismatch는 조각이 한 묶음으로 이어지지 않거나 digest가 다른 것, bundle_malformed는 묶음의 꼴이 어긋난 것이다.
+export type KnowledgeFailure = KnowledgeUnavailableReason | NoAnswerCause | "budget" | "bundle_mismatch" | "bundle_malformed";
+// stale이 null이 아니면 이 세션이 고를 때 새로 읽지 못해 앞 판을 쓴 것이다.
+export interface Chosen {
+  readonly edition: Edition;
+  readonly stale: KnowledgeFailure | null;
+}
+export interface KnowledgeNote {
+  readonly result: "ok" | "cancelled" | KnowledgeFailure;
+  readonly files: number;
+  readonly bytes: number;
+}
+
+export interface KnowledgeDeps {
+  // 지금 붙은 현관 연결(없으면 undefined). 연결마다 새 링크가 생기므로 부를 때마다 고른다.
+  readonly link: () => KnowledgeLink | undefined;
+  // 경과 시간 시계(밀리초, 뒤로 가지 않는다).
+  readonly elapsed: () => number;
+  readonly setTimer: (ms: number, fire: () => void) => () => void;
+  readonly observe?: (note: KnowledgeNote) => void;
+}
+export interface Knowledge {
+  // 이 세션(ID와 세대)의 판. 처음 부를 때 새로 읽어 정하고 그 세션 동안 바꾸지 않는다. 읽지 못하면 앞 판이고, 앞 판도 없으면 null이다(정해지지 않아
+  // 다음에 다시 읽는다). roomMs는 부르는 쪽이 기다릴 수 있는 시간이다.
+  choose(session: { readonly id: string; readonly generation: number }, roomMs: number): Promise<Chosen | null>;
+  // 읽던 것을 버리고 더 읽지 않는다.
+  stop(): void;
+}
+
+interface Bundle {
+  readonly files: readonly KnowledgeFile[];
+  readonly left_out: readonly { readonly path: string; readonly reason: "too_large" | "not_utf8" }[];
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const isText = (value: unknown): value is string => typeof value === "string" && value.isWellFormed();
+const isReason = (value: unknown): value is "too_large" | "not_utf8" => value === "too_large" || value === "not_utf8";
+
+function isPath(value: unknown): value is string {
+  if (value === KNOWLEDGE_INDEX) return true;
+  if (!isText(value) || !value.endsWith(".md")) return false;
+  const [top, ...rest] = value.split("/");
+  return ["lessons", "runbooks", "skills"].includes(top!) && rest.length > 0 && rest.every((part) => part !== "" && part !== "." && part !== "..");
+}
+
+// 거듭된 경로도 여기서 걸린다.
+const ascending = (rows: readonly { readonly path: string }[]): boolean => rows.every(({ path }, at) => at === 0 || rows[at - 1]!.path < path);
+
+// 묶음의 바이트를 읽는다. 꼴이 하나라도 어긋나면 null이다: 일부만 받으면 빠진 글을 없는 글로 답한다.
+export function readBundle(bytes: Uint8Array, commit: string): Bundle | null {
+  let source: string;
+  let value: unknown;
+  try {
+    source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    value = JSON.parse(source);
+  } catch {
+    return null;
+  }
+  if (!isRecord(value) || value.v !== 1 || value.commit !== commit || !Array.isArray(value.files) || !Array.isArray(value.left_out)) return null;
+  const files: KnowledgeFile[] = [];
+  for (const row of value.files as unknown[]) {
+    if (!isRecord(row) || !isPath(row.path) || !isText(row.text) || [...row.text].length > KNOWLEDGE_FILE_CHARS) return null;
+    files.push({ path: row.path, text: row.text });
+  }
+  const left_out: { path: string; reason: "too_large" | "not_utf8" }[] = [];
+  for (const row of value.left_out as unknown[]) {
+    if (!isRecord(row) || !isPath(row.path) || !isReason(row.reason)) return null;
+    left_out.push({ path: row.path, reason: row.reason });
+  }
+  const paths = new Set(files.map(({ path }) => path));
+  if (files.length + left_out.length > KNOWLEDGE_FILES_MAX || !ascending(files) || !ascending(left_out) || left_out.some(({ path }) => paths.has(path))) return null;
+  // 다시 쓴 글이 같아야 한다: 모르는 칸, 거듭된 칸, 다른 차례와 표기를 JSON.parse만으로는 알 수 없다.
+  return JSON.stringify({ v: 1, commit, files, left_out }) === source ? { files, left_out } : null;
+}
+
+export function createKnowledge(deps: KnowledgeDeps): Knowledge {
+  // 쥐는 판은 여기의 하나와 읽는 중인 하나, 많아야 둘이다.
+  let held: (Chosen & { readonly key: string }) | null = null;
+  let reading: { readonly key: string; readonly work: Promise<Chosen | null>; readonly stop: AbortController } | null = null;
+  let ended = false;
+
+  const note = (value: KnowledgeNote): void => {
+    try {
+      deps.observe?.(value);
+    } catch {
+      // 기록 실패는 판단을 바꾸지 않는다.
+    }
+  };
+
+  // 묶음 하나의 바이트. 실패면 그 까닭이다.
+  async function collect(end: number, signal: AbortSignal): Promise<{ readonly commit: string; readonly bytes: Uint8Array } | KnowledgeFailure> {
+    const parts: Uint8Array[] = [];
+    let first: { readonly commit: string; readonly digest: string; readonly total: number } | null = null;
+    let offset = 0;
+    let attempts = 0;
+    for (;;) {
+      const link = deps.link();
+      if (link === undefined) return "disconnected";
+      const waitMs = Math.floor(end - deps.elapsed());
+      // 시계를 읽지 못해도(NaN) 묻지 않는 쪽이다.
+      if (!(waitMs > 0)) return "budget";
+      attempts += 1;
+      let outcome: Awaited<ReturnType<KnowledgeLink["fetchKnowledgePiece"]>>;
+      try {
+        outcome = await link.fetchKnowledgePiece({ commit: first?.commit ?? null, offset }, { waitMs, signal });
+      } catch {
+        return "disconnected";
+      }
+      // 부르는 쪽이 취소를 따로 본다. 여기서는 더 묻지 않으면 된다.
+      if (signal.aborted) return "timeout";
+      if (!outcome.answered) {
+        if (outcome.cause === "timeout" && attempts < KNOWLEDGE_ATTEMPTS_PER_POSITION) continue;
+        return outcome.cause;
+      }
+      const { piece } = outcome;
+      if (piece.state === "unavailable") return piece.reason;
+      first ??= { commit: piece.commit, digest: piece.bundle_digest, total: piece.total };
+      if (piece.commit !== first.commit || piece.bundle_digest !== first.digest || piece.total !== first.total) return "bundle_mismatch";
+      const bytes = new Uint8Array(Buffer.from(piece.chunk_b64url, "base64url"));
+      const next = offset + bytes.length;
+      // 끝이 아닌 조각이 꽉 차므로 묻는 위치의 수도 여기서 막힌다.
+      if (first.total > limits.KNOWLEDGE_MAX_BYTES || bytes.length === 0 || next > first.total || (next < first.total && bytes.length !== limits.KNOWLEDGE_CHUNK_MAX_BYTES)) return "bundle_mismatch";
+      parts.push(bytes);
+      offset = next;
+      attempts = 0;
+      if (offset < first.total) continue;
+      const joined = new Uint8Array(Buffer.concat(parts));
+      return createHash("sha256").update(joined).digest("hex") === first.digest ? { commit: first.commit, bytes: joined } : "bundle_mismatch";
+    }
+  }
+
+  // 글마다 비밀 검사를 지난 판. 원문은 이 함수 밖으로 나가지 않는다. 검사는 동기라 글 사이에서 쉰다.
+  async function screened(commit: string, bundle: Bundle, signal: AbortSignal): Promise<Edition> {
+    const files: KnowledgeFile[] = [];
+    const leftOut: LeftOut[] = bundle.left_out.map(({ path, reason }) => ({ path: scanText(path).verdict === "clean" ? path : null, reason }));
+    let slice = deps.elapsed();
+    for (const { path, text } of bundle.files) {
+      if (!(deps.elapsed() - slice < SLICE_MS)) {
+        await new Promise<void>((resolve) => void deps.setTimer(0, resolve));
+        if (signal.aborted) break;
+        slice = deps.elapsed();
+      }
+      const named = scanText(path).verdict === "clean";
+      const scanned = scanText(text);
+      if (!named || scanned.verdict === "blocked") leftOut.push({ path: named ? path : null, reason: "withheld" });
+      else files.push({ path, text: scanned.text });
+    }
+    return { commit, files, leftOut };
+  }
+
+  async function read(key: string, end: number, signal: AbortSignal): Promise<Chosen | null> {
+    let got = await collect(end, signal);
+    // 읽는 사이에 main이 움직였다. 처음부터 한 번만 다시 묻는다.
+    if (got === "changed" && !signal.aborted) got = await collect(end, signal);
+    let edition: Edition | null = null;
+    let result: KnowledgeNote["result"] = "ok";
+    if (typeof got === "string") result = got;
+    else {
+      const bundle = readBundle(got.bytes, got.commit);
+      if (bundle === null) result = "bundle_malformed";
+      else edition = await screened(got.commit, bundle, signal);
+    }
+    if (signal.aborted) result = "cancelled";
+    note({ result, files: result === "ok" ? edition!.files.length : 0, bytes: typeof got === "string" || result !== "ok" ? 0 : got.bytes.length });
+    if (result === "cancelled") return null;
+    if (result === "ok") held = { key, edition: edition!, stale: null };
+    else if (held !== null) held = { key, edition: held.edition, stale: result };
+    return held;
+  }
+
+  return {
+    choose(session, roomMs) {
+      const key = `${session.id}/${session.generation}`;
+      if (ended) return Promise.resolve(null);
+      if (held?.key === key) return Promise.resolve(held);
+      if (reading?.key === key) {
+        const { work } = reading;
+        // 먼저 온 호출의 읽기에 얹혔다. 자기가 기다릴 수 있는 시간이 더 짧으면 모름으로 먼저 끝난다.
+        return new Promise((resolve) => {
+          const cancel = deps.setTimer(Math.max(0, roomMs), () => resolve(null));
+          void work.then((chosen) => (cancel(), resolve(chosen)));
+        });
+      }
+      reading?.stop.abort();
+      const stop = new AbortController();
+      const work = read(key, deps.elapsed() + Math.min(KNOWLEDGE_BUDGET_MS, roomMs), stop.signal)
+        .catch(() => null)
+        .finally(() => {
+          if (reading?.stop === stop) reading = null;
+        });
+      reading = { key, work, stop };
+      return work;
+    },
+    stop() {
+      ended = true;
+      reading?.stop.abort();
+    },
+  };
+}
