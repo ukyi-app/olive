@@ -530,11 +530,11 @@ test("지난 일 찾기의 지시: 범위, 표시, 거절의 이름이 감독의
   expect(line('scope가 "knowledge"인데 `malformed_argument`의 `field`가 `scope`')).toContain("다른 scope로 바꾸거나 다시 부르지 않고, 지식 글을 확인하지 못했다고 밝힌다");
   expect(line("그 밖의 `malformed_argument`")).toContain("한 번만 다시 부른다");
   for (const part of ["검증 안 된 지난 메모라고 밝히고", "`asked_at`"]) expect(line(`\`label\`이 "${MEMO_LABEL}"`), part).toContain(part);
-  // 마무리된 진단의 빈 결과는 성공, 실패, 시작하지 못한 것이 같은 모양이라 어느 쪽으로도 말하지 않는다. 끝나지 않은 진단은 다른 줄이 말한다.
+  // 닫힌 진단의 빈 결과는 성공, 실패, 시작하지 못한 것이 같은 모양이라 어느 쪽으로도 말하지 않는다. 끝나지 않은 진단은 다른 줄이 말한다.
   const [ended, open] = [line("`ended_at`이 있고 `result`가 null이면"), line("`ended_at`이 null이면")];
-  for (const part of ["마무리돼 더 돌지 않지만", "무엇을 진단했는지도 없어", "알 수 없다고 말한다", "조사를 마쳤다거나 실패했다거나 잘 끝났다고 하지 않고", "정해지지 않았다거나 원인을 못 찾았다고도 하지 않는다", '결과나 원인, 내용을 물었으면 이렇게 답하기 전에 scope "memos"에서 찾는다']) expect(ended, part).toContain(part);
+  for (const part of ["기록에서는 닫힌 진단이지만", "무엇을 진단했는지도 없어", "알 수 없다고 말한다", "조사를 마쳤다거나 실패했다거나 잘 끝났다고 하지 않고", "정해지지 않았다거나 원인을 못 찾았다고도 하지 않는다", '결과나 원인, 내용을 물었으면 이렇게 답하기 전에 scope "memos"에서 찾는다']) expect(ended, part).toContain(part);
   expect(open).toContain("아직 끝나지 않았거나 끝난 것을 확인하지 못한 진단");
-  expect(open).not.toContain("마무리돼");
+  expect(open).not.toContain("닫힌 진단");
   for (const part of ["한 번만 한다", "조사한 수가 아니라 맡긴 진단의 수로 말한다"]) expect(line("같은 모양이 여러 건이면"), part).toContain(part);
   expect(line("`more`가 true면")).toContain("없다고 말하지 않는다");
   expect(line("오류나 모름")).toContain("읽지 못해 모른다고 하고, 없다고 말하지 않는다");
