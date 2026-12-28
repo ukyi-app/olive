@@ -62,6 +62,8 @@ const without = (name: string) => ({
   orders: { orchestrator: { subscriptions: DOC.orders.orchestrator.subscriptions.filter((row) => row !== name) } },
 });
 
+const EXPIRES = { kind: "known", at: NOW + 200 * DAY } as const;
+
 interface Over {
   at?: number;
   clock?: () => AdminClockReading;
@@ -71,6 +73,7 @@ interface Over {
   restored?: boolean;
   alive?: boolean;
   switches?: AccountPorts["switches"];
+  tokenExpiry?: AccountPorts["tokenExpiry"];
   ledger?: Partial<AccountPorts["ledger"]>;
 }
 function desk(ledger: Ledger, base: Over = {}) {
@@ -96,6 +99,7 @@ function desk(ledger: Ledger, base: Over = {}) {
       ledger: { setAccountPick: write("setAccountPick"), clearAccountPick: write("clearAccountPick"), releaseAccountLock: write("releaseAccountLock"), releaseAccountWait: write("releaseAccountWait"), peekAccounts: () => ledger.peekAccounts(), ...o.ledger },
       registry: o.registry ?? registryOf(),
       switches: o.switches ?? (() => false),
+      tokenExpiry: o.tokenExpiry ?? (({ method }) => (method === "subscription" ? EXPIRES : null)),
       floor: o.floor ?? (() => o.at ?? NOW),
       gate: typeof o.gate === "function" ? o.gate : () => o.gate ?? "open",
       note: (note: AccountNote) => notes.push(note),
@@ -177,6 +181,8 @@ describe("말의 꼴", () => {
       ['"cause":"subscription_auth_failed"', '"cause":"token expired"'],
       ['"cause":"access_policy"', '"cause":"other"'],
       ['"state":"locked"', '"state":"waiting"'],
+      [`"tokenExpiry":${JSON.stringify(EXPIRES)},`, ""],
+      ...["{}", '"unknown"', '{"kind":"expired"}', '{"kind":"known"}', '{"kind":"known","at":null}', '{"kind":"known","at":0}', '{"kind":"known","at":1.5}', '{"kind":"known","at":1,"issued":1}', '{"kind":"unknown","at":1}'].map((bad) => [JSON.stringify(EXPIRES), bad] as const),
       ['"idle":"account_waiting"', '"idle":null'],
       [`"until":${NOW + DAY}`, '"until":null'],
       ["olive-accounts/v2", "olive-accounts/v1"],
@@ -239,14 +245,14 @@ describe("목록과 상태", () => {
     const d = desk(ledger);
     const { accounts, seats, ...head } = d.list();
     expect(head).toEqual({ at: NOW, source: "file", creditsEnabled: true, omitted: 0 });
-    const clean = { state: "none", cause: null, seenAt: null, recheckAt: null, lastSuccessAt: null, waits: [] };
+    const clean = { state: "none", cause: null, seenAt: null, recheckAt: null, lastSuccessAt: null, tokenExpiry: EXPIRES, waits: [] };
     expect(accounts).toEqual([
       { ...FIRST, registered: true, enabled: true, ...clean, waits: [{ seat: "orchestrator", cause: "access_policy", since: NOW - HOUR }] },
-      { ...SECOND, registered: true, enabled: true, state: "limited", cause: "usage_limit_reached", seenAt: NOW - HOUR, recheckAt: NOW + 5 * HOUR, lastSuccessAt: NOW - 3 * HOUR, waits: [] },
-      { ...SECOND_API, registered: true, enabled: true, ...clean, state: "locked", cause: "api_auth_failed", seenAt: NOW - HOUR },
+      { ...SECOND, registered: true, enabled: true, state: "limited", cause: "usage_limit_reached", seenAt: NOW - HOUR, recheckAt: NOW + 5 * HOUR, lastSuccessAt: NOW - 3 * HOUR, tokenExpiry: EXPIRES, waits: [] },
+      { ...SECOND_API, registered: true, enabled: true, ...clean, state: "locked", cause: "api_auth_failed", seenAt: NOW - HOUR, tokenExpiry: null },
       { account: "third", method: "subscription", registered: true, enabled: false, ...clean },
       { account: "spare", method: "subscription", registered: true, enabled: true, ...clean },
-      { account: "spare", method: "api_key", registered: true, enabled: true, ...clean },
+      { account: "spare", method: "api_key", registered: true, enabled: true, ...clean, tokenExpiry: null },
     ] as AccountRow[]);
     expect(seats).toEqual([
       { seat: "orchestrator", next: null, idle: "account_waiting", manual: "none", pick: null, switching: false },
@@ -267,7 +273,7 @@ describe("목록과 상태", () => {
 
   test("상한을 넘으면 등록됐고 막힌 것이 없는 줄부터 빼고 뺀 수를 싣는다", () => {
     const name = (i: number) => `${"n".repeat(30)}${i}`;
-    const row = (i: number, over: Partial<AccountRow> = {}): AccountRow => ({ account: name(i), method: "subscription", registered: true, enabled: true, state: "none", cause: null, seenAt: null, recheckAt: null, lastSuccessAt: NOW, waits: [], ...over });
+    const row = (i: number, over: Partial<AccountRow> = {}): AccountRow => ({ account: name(i), method: "subscription", registered: true, enabled: true, state: "none", cause: null, seenAt: null, recheckAt: null, lastSuccessAt: NOW, tokenExpiry: EXPIRES, waits: [], ...over });
     const outside = [6, 7, 8].map((i) => row(i, { registered: false, enabled: false }));
     const locked = row(0, { state: "locked", cause: "subscription_auth_failed", seenAt: NOW });
     const waiting = row(1, { waits: [{ seat: "orchestrator", cause: "access_policy", since: NOW }] });
@@ -301,6 +307,30 @@ describe("목록과 상태", () => {
     expect(crowded.seats).toEqual(widest);
     expect(crowded.accounts).toEqual(expect.arrayContaining([locked, waiting]));
     expect(new TextEncoder().encode(encodeReply({ kind: "accounts", accounts: crowded })).length).toBeLessThanOrEqual(ADMIN_LIMITS.replyMaxBytes);
+  });
+
+  test("토큰의 만료는 목록과 하나 보기의 줄마다 그대로 싣고, 쓰기는 그 값을 묻지 않는다", () => {
+    const d = desk(fresh());
+    const known = { kind: "known", at: NOW - DAY } as const;
+    const tokenExpiry: AccountPorts["tokenExpiry"] = ({ account, method }) => (method === "api_key" || account === "third" ? null : account === "first" ? known : { kind: "unknown" });
+    const shown = (argv?: string[]) => d.list({ tokenExpiry }, argv).accounts.map((row) => [row.account, row.method, row.tokenExpiry]);
+    const unknown = { kind: "unknown" } as const;
+    const second: ReturnType<typeof shown> = [["second", "subscription", unknown], ["second", "api_key", null]];
+    expect(shown()).toEqual([["first", "subscription", known], ...second, ["third", "subscription", null], ["spare", "subscription", unknown], ["spare", "api_key", null]]);
+    expect(shown(["account-status", "second"])).toEqual(second);
+    const boom: Over = {
+      tokenExpiry: () => {
+        throw new Error("fixture");
+      },
+    };
+    expect(d.outcome(["accounts"], boom)).toBe("read_threw");
+    const action = { ...FIRST, seat: "orchestrator", until: null, effect: null, switching: false } as const;
+    for (const [argv, expected] of [
+      [["account-use", "first", "subscription", "orchestrator"], { ...action, outcome: "picked", until: NOW + DAY, effect: "used" }],
+      [["account-auto", "orchestrator"], { ...action, outcome: "pick_cleared", account: null, method: null }],
+      [["account-unlock", "first", "subscription"], { ...action, outcome: "nothing_to_unlock", seat: null }],
+      [["account-resume", "first", "orchestrator"], { ...action, outcome: "nothing_to_resume" }],
+    ] as const) expect(d.send([...argv], boom), argv[0]).toEqual({ kind: "account_action", action: expected });
   });
 
   test("역할 줄의 switching은 그 역할의 쓰기가 답하는 값과 같다. 역할이 없는 쓰기는 모두 참일 때만 참이다", () => {

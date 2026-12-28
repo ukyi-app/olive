@@ -61,6 +61,8 @@ export interface AccountPorts {
   // 이 감독이 그 역할의 계정을 고른 계정으로 실제로 바꾸는가. 거짓이면 모델은 고른 계정으로 나가지 않는다(격리 읽기는 거짓이어도 고른 계정이 막히면 배정이 기다린다). CLI가 답의 switching을 약속으로 옮기므로, 역할 하나의
   // 명령과 목록의 역할 줄은 그 역할의 값을, 역할이 없는 쓰기의 답은 모든 역할이 참일 때만 참을 싣는다.
   readonly switches: (seat: AccountSeatName) => boolean;
+  // 그 줄의 구독 토큰이 끊기는 때(accounts/note.ts가 1분마다 읽어 메모리에 둔 값). 파일을 읽지 않고 던지지 않는다.
+  readonly tokenExpiry: (row: Pick<AccountRow, "account" | "method">) => AccountRow["tokenExpiry"];
   // 고른 때로 적을 공유 시계의 하한(PeekableClock.floor). 뒤에 적히는 거절의 때는 하한보다 이르지 않다. 0이면 아직 시각이 없다.
   readonly floor: () => number;
   // 자리 풀기와 같은 문.
@@ -105,7 +107,7 @@ const switchesAll = (switches: AccountPorts["switches"]): boolean => SEATS.filte
 // ---- 읽기 ----
 
 // 등록된 줄 다음에 등록 밖의 줄이 온다.
-function rowsOf(registry: AccountRegistry, view: AccountView): AccountRow[] {
+function rowsOf({ registry, tokenExpiry }: AccountPorts, view: AccountView): AccountRow[] {
   const keys = new Map<string, { account: string; method: AccountMethodName; registered: boolean; enabled: boolean }>();
   const add = (row: { account: string; method: AccountMethodName }, registered: boolean, enabled: boolean) => {
     const key = `${row.account}/${row.method}`;
@@ -124,6 +126,7 @@ function rowsOf(registry: AccountRegistry, view: AccountView): AccountRow[] {
       seenAt: state?.failedAt ?? null,
       recheckAt: block !== null && "recheckAt" in block ? block.recheckAt : null,
       lastSuccessAt: state?.lastSuccessAt ?? null,
+      tokenExpiry: tokenExpiry(key),
       waits: view.refusals.flatMap((row) => {
         const cause = among(row.cause, ACCOUNT_WAIT_CAUSES);
         return mine(row) && row.releasedAt === null && cause !== undefined ? [{ seat: row.block.seat, cause, since: row.block.since }] : [];
@@ -186,7 +189,7 @@ export function accountReadHandler(command: "accounts" | "account-status", sourc
       if (read.known !== true) return unknown("ledger_unreadable");
       const { registry } = ports;
       if (only !== null && !isKnown(registry, read.value, only)) return refused("account_unknown");
-      const accounts = rowsOf(registry, read.value).filter((row) => only === null || row.account === only);
+      const accounts = rowsOf(ports, read.value).filter((row) => only === null || row.account === only);
       const { source, creditsEnabled } = registry;
       return { kind: "accounts", accounts: fitAccounts({ at: now, source, creditsEnabled, accounts, seats: seatsOf(ports, read.value, now), omitted: 0 }) };
     } catch {

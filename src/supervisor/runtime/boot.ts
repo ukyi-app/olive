@@ -2096,6 +2096,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     }),
     registry: registeredAccounts,
     switches: settings.accountSwitching === true ? switchesAccount : () => false,
+    tokenExpiry: accountNote.expiryOf,
     floor: () => shared.floor(),
     gate: release.gate,
     note: (fields: AccountNote) => log("admin_account", fields),

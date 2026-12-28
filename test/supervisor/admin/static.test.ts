@@ -241,6 +241,8 @@ test("정적: 조립이 계정 명령에 넘기는 묶음은 늘 있고, 장부 
   // 참이면 CLI가 전환을 약속으로 옮긴다. 켠 감독에서도 실제로 바뀌는 역할만 참이다.
   expect(block).toContain("\n    switches: settings.accountSwitching === true ? switchesAccount : () => false,\n");
   expect(block).toContain("\n    gate: release.gate,\n");
+  // 메모리의 값만 읽는 함수를 그대로 넘긴다. 여기서 파일을 읽으면 계정 읽기와 쓰기 사이가 벌어진다.
+  expect(block).toContain("\n    tokenExpiry: accountNote.expiryOf,\n");
   expect(boot).toContain("  readonly accounts: AccountPorts;\n");
   expect([...boot.matchAll(/\bsessionPolicyFrom\(([^;]*)\);/g)].map((match) => match[1]!.includes("settings.assign.accounts"))).toEqual([true]);
 });
