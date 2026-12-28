@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { rmSync, writeFileSync } from "node:fs";
+import { bodySettingsFromArgv, instructionFor } from "../../../src/body/config.ts";
 import type { Result } from "../../../src/contract/v1/index.ts";
 import { VALUE_MAX_BYTES } from "../../../src/contract/session-io/index.ts";
 import type { Ledger } from "../../../src/ledger/index.ts";
@@ -441,6 +442,85 @@ test("장애 색인의 답은 메모를 보관하는지를 싣고, 그 값이 �
     const using = createSearchMemory({ ...w.deps, clock: { peek: () => ({ state: "unavailable" }) } });
     for (const answer of [memos, await w.search({ days: 0 }), await w.search({}, { using })]) expect([kept, answer.outcome, Object.hasOwn(answer, "memos_kept")]).toEqual([kept, answer.outcome, false]);
   }
+});
+
+// 본체의 스위치(인자)와 감독의 스위치(메모 보관)는 따로 켜진다. 한쪽만 켜진 동안에도 지시의 글과 감독의 답이 맞물려야 한다.
+const linesOf = (...words: string[]) => {
+  const parsed = bodySettingsFromArgv(["/r", "/b", "/c", "65532", ...words]);
+  if (!parsed.ok) return parsed.problem;
+  const lines = instructionFor(parsed.settings).split("\n");
+  const only = (part: string) => {
+    const found = lines.filter((line) => line.includes(part));
+    expect(found, part).toHaveLength(1);
+    return found[0]!;
+  };
+  return { detail: only("앞의 진단을 자세히 알려 달라고 하면"), label: only(`\`label\`이 "${MEMO_LABEL}"`), refused: only("- `memos_not_kept`: "), closed: only("`memos_kept`가 true일 때만"), empty: only("`found`가 비고 `unseen`이 0이면") };
+};
+const LINES = (...words: string[]) => {
+  const lines = linesOf(...words);
+  if (typeof lines === "string") throw new Error(lines);
+  return lines;
+};
+const PAIRED = async (kept: boolean, ...words: string[]) => {
+  const w = world({ kept });
+  w.done(DISK);
+  return { ...LINES(...words), kept: (await w.incidents()).memos_kept, answer: await w.search({ scope: "memos" }) };
+};
+const NOT_LEFT = "그 결과가 이 세션에 없으면 다른 데서 찾지 않고, 남아 있지 않다고 하고 다시 조사할지 묻는다.";
+// 빈 결과와 거절마다 할 말. 둘 다 메모가 남아 있는지는 말해 주지 않는다.
+const NOT_FOUND = "`found`에 그 진단이 없으면 이 대화에는 남아 있지 않고 지난 메모를 찾아본 범위에서도 찾지 못했다고 하고 다시 조사할지 묻는다.";
+const NOT_KEPT = "`memos_not_kept`이면 이 대화에는 남아 있지 않고 지금은 메모를 보관하지 않아 찾아볼 수 없다고 하고 다시 조사할지 묻는다.";
+
+test("조합 (가) 찾기만 켬: 보관하지 않는 감독에서 앞의 진단을 메모에서 찾지 않고 남아 있지 않다고 한다", async () => {
+  const pair = await PAIRED(false, "search-memory", "reply-start");
+  expect(pair.detail).toEndWith(NOT_LEFT);
+  expect([pair.detail.includes("search_memory"), pair.kept, pair.answer]).toEqual([false, false, REFUSED("memos_not_kept")]);
+});
+
+test("조합 (나) 찾기와 메모의 낱말을 켜고 감독도 보관함: 메모에서 찾아 답하고, 그 답의 표시와 부탁한 때를 말하라는 줄이 걸린다", async () => {
+  const pair = await PAIRED(true, "search-memory", "memos", "reply-start");
+  expect(pair.detail).toContain('이 세션에 없으면 `search_memory`의 scope "memos"에서 찾아 답한다');
+  expect(pair.answer).toMatchObject({ outcome: "ok", scope: "memos", found: [{ label: MEMO_LABEL, asked_at: kst(NOW) }], unseen: 0 });
+  // 메모를 근거로 말하는 답이면 물은 말이 무엇이든 걸리는 줄이라 진단의 줄에는 되풀이하지 않는다.
+  for (const part of ["근거로 말할 때는 검증 안 된 지난 메모라고 밝히고", "부탁한 때(`asked_at`)를 함께 말한다"]) expect(pair.label, part).toContain(part);
+  expect(pair.detail).not.toContain("asked_at");
+});
+
+test("조합 (다) 찾기 없이 메모의 낱말만 켬: 본체의 인자를 받지 않는다", async () => {
+  for (const words of [["memos"], ["memos", "reply-start"]]) expect([words, linesOf(...words)]).toEqual([words, "memos"]);
+});
+
+test("조합 (라) 메모의 낱말을 켰는데 감독이 보관을 껐음: 앞서 담은 메모가 남아 있어도 거절이므로, 메모가 없다고 하지 않고 찾아볼 수 없다고 한다", async () => {
+  const lines = LINES("search-memory", "memos", "reply-start");
+  const w = world();
+  w.done(DISK);
+  // 같은 장부와 같은 파일에서 보관만 끈 감독이다.
+  const using = createSearchMemory({ ...w.deps, memosKept: false });
+  expect([await w.search({ scope: "memos" }, { using }), await w.search({}, { using })]).toMatchObject([REFUSED("memos_not_kept"), { outcome: "ok", memos_kept: false }]);
+  expect((await w.memos()).found).toHaveLength(1);
+  expect(lines.detail).toEndWith(` ${NOT_KEPT}`);
+  // 메모의 거절을 말하는 다른 줄도 찾았는데 없는 것과 가르기만 하고, 다른 데서 찾거나 다시 부르라고 하지 않는다.
+  expect(lines.refused).toBe("- `memos_not_kept`: 메모를 보관하지 않고 있다. 찾았는데 없는 것과 다르다고 말한다.");
+});
+
+test("메모가 남아 있어도 본 곳에만 있던 낱말이나 짧은 기간으로 찾으면 빈 결과이고 못 본 수는 0이다. 그때의 지시는 찾아본 범위에서 찾지 못했다고만 한다", async () => {
+  const w = world();
+  w.done({ summary: "이미지 캐시가 볼륨을 채웠다.", items: [{ kind: "finding", text: "관찰: 남은 공간은 1%다." }, { kind: "finding", text: "본 곳: 디스크 용량" }] });
+  w.time.now += 2 * DAY;
+  for (const args of [{ words: "디스크 용량" }, { words: "디스크" }, { words: "용량" }, { days: 1 }]) expect([args, await w.memos(args)]).toEqual([args, { outcome: "ok", tool: SEARCH_MEMORY, scope: "memos", found: [], more: false, unseen: 0 }]);
+  expect((await w.memos()).found).toMatchObject([{ untrusted_summary: "이미지 캐시가 볼륨을 채웠다.", untrusted_lines: ["관찰: 남은 공간은 1%다."] }]);
+  const { detail, empty } = LINES("search-memory", "memos", "reply-start");
+  expect(detail).toEndWith(` 거기서도 찾지 못하면 다른 데서 찾지 않는다. ${NOT_FOUND} ${NOT_KEPT}`);
+  // 지난 일 찾기의 절도 빈 결과를 같은 말로 읽는다.
+  expect(empty).toContain("찾아본 범위에서 찾지 못했다고 한다. 그런 일이 없었다고는 하지 않는다.");
+});
+
+test("조합 (마) 감독만 보관하고 메모의 낱말은 끔: 앞의 진단을 자세히 묻는 말의 글은 찾기만 켠 본체와 같고, 결과나 원인을 물을 때만 메모를 찾는다", async () => {
+  const [pair, now] = [await PAIRED(true, "search-memory", "reply-start"), await PAIRED(false, "search-memory", "reply-start")];
+  expect(pair.detail).toEndWith(NOT_LEFT);
+  expect([pair.detail, pair.label, pair.refused, pair.closed]).toEqual([now.detail, now.label, now.refused, now.closed]);
+  expect([pair.kept, pair.answer.outcome]).toEqual([true, "ok"]);
+  expect(pair.closed).toContain('결과나 원인, 내용을 물으면 `memos_kept`가 true일 때만 이렇게 답하기 전에 scope "memos"에서 찾는다');
 });
 
 test("인자는 네 칸뿐이고 상한 밖의 값은 읽기 전에 거절한다. 본체의 도구 스키마는 같은 칸과 같은 상한이다", async () => {

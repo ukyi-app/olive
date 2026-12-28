@@ -15,8 +15,8 @@
 // - plans 폴더의 no-connector 파일은 다음에 뜨는 모델 하나가 연결기를 띄우지 못하게 하고, kill-connector 파일은 다음 턴의 done 직후 연결기를
 //   SIGKILL로 끝내게 한다. 둘 다 쓰면 이름을 바꿔 한 번만 듣는다.
 // - plans 폴더에 시험이 넣은 *.json 계획도 같은 방법으로 부른다(입력 없이 부르는 호출, 예: session_stop 뒤).
-// 관측은 results 파일(한 줄 JSON)에 남긴다: 뜰 때 받은 환경의 이름과 출구 프록시 값(source env, 자격 값은 남기지 않는다), 받은 입력 줄의
-// SHA-256과 MCP 답 그대로. 중계·hc 화면이 끊긴 뒤에도 시험이 읽을 수 있게 파일로 둔다.
+// 관측은 results 파일(한 줄 JSON)에 남긴다: 뜰 때 받은 환경의 이름과 출구 프록시 값(source env, 자격 값은 남기지 않는다), 인자로 받은 지시(source instruction)와 받은 입력 줄의
+// SHA-256, 그리고 MCP 답 그대로. 중계·hc 화면이 끊긴 뒤에도 시험이 읽을 수 있게 파일로 둔다.
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type BodySwitches, CONNECTOR_PATH } from "../../src/body/config.ts";
@@ -120,6 +120,7 @@ const killOnce = () => {
 let turn = Promise.resolve();
 const run = (calls, source) => (turn = turn.then(() => (process.stdout.write(WORKING), mcp(calls, source))).catch((error) => note({ source, error: String(error) })).then(() => (process.stdout.write(endOf(calls)), killOnce())));
 note({ source: "env", keys: Object.keys(process.env).sort(), proxy: process.env.HTTPS_PROXY ?? null });
+note({ source: "instruction", sha: createHash("sha256").update(process.argv[process.argv.indexOf("--append-system-prompt") + 1]).digest("hex") });
 process.stdout.write("model ready\\n" + IDLE);
 setInterval(() => {
   for (const name of readdirSync(PLANS).filter((n) => n.endsWith(".json"))) {
