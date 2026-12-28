@@ -21,7 +21,7 @@
 //    닫기(연결 하나 닫기)는 발급 깃발과 박자 유효 문을 함께 본다(서버는 발급 깃발을 모른다). 박자 여섯은
 //    장부에 쓰기 직전(마지막 외부 호출 뒤의 같은 동기 구간)에 박자 유효 문을 다시 본다(beatValid 포트).
 import type { KeyObject } from "node:crypto";
-import { executorName, parsePrincipal, type Role } from "../../contract/v1/index.ts";
+import { executorName, parsePrincipal, type Role, ROLES } from "../../contract/v1/index.ts";
 import type { Envelope, SealInput } from "../../contract/v2/index.ts";
 import {
   type InputRecord,
@@ -30,6 +30,7 @@ import {
   type OpenResult,
   type PeerContractAnswer,
   type PublicationPort,
+  type Read,
   type RestorePorts,
   Restorer,
   RestoreStepError,
@@ -103,7 +104,7 @@ import { createStoreSweeps } from "./store-sweeps.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
 import { briefReader, createToolPorts, pullReviewReader } from "./tools-adapter.ts";
 import { attachedWorkersOf, createWorkerWiring, type ReadBase, type ReadPull, type WorkerWiring } from "./worker-tool-wiring.ts";
-import { createWorkerWatch } from "./worker-watch.ts";
+import { createWorkerWatch, heldByRole } from "./worker-watch.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
 import { createPublicationWiring } from "./publication-tool-wiring.ts";
 import type { AdminSources } from "../admin/status.ts";
@@ -433,12 +434,12 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true });
 // 필수 이웃에는 세션 실행기만 넣고 작업자 실행기는 넣지 않는다: 필수 이웃이면 작업자 하나가 없거나 늦는 것만으로 대화 접수가 닫히고,
 // 필수 실행기가 둘이 되어 2단계 앞에서 세션 실행기를 기다리지도 않는다. 빠진 작업자의 앞 실행은 장부의 실행 줄이 계속 자리를 막는다(boot.md).
 // reviewers와 readers는 역할 표의 대상까지 맞는 행만이다: 다른 대상의 실행기에는 배정하지 못해, 그것만 보고 켜면 부탁을 받아 두고 끝내 맡기지 못한다.
-function activeExecutors(content: Uint8Array): { readonly sessions: string[]; readonly workers: string[]; readonly diagnosis: string[]; readonly authors: string[]; readonly reviewers: string[]; readonly readers: string[] } {
+function activeExecutors(content: Uint8Array): { readonly sessions: string[]; readonly workers: string[]; readonly diagnosis: string[]; readonly authors: string[]; readonly reviewers: string[]; readonly readers: string[]; readonly roles: readonly Role[] } {
   const doc = JSON.parse(UTF8.decode(content)) as { executors: { role: ExecutorSlot; instance: string; storage: string; active: boolean; target: string }[] };
   const active = doc.executors.filter((row) => row.active === true);
   const placed = (role: Role) => active.filter((row) => row.role === role && row.target === ROLE_POLICIES[role].target);
   const names = (rows: typeof active) => rows.map((row) => executorName(row.role, row.instance, row.storage));
-  return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)), diagnosis: names(active.filter((row) => row.role === DIAGNOSIS_ROLE)), authors: names(active.filter((row) => row.role === AUTHOR_ROLE)), reviewers: names(placed(REVIEW_ROLE)), readers: names(placed(READER_ROLE)) };
+  return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)), diagnosis: names(active.filter((row) => row.role === DIAGNOSIS_ROLE)), authors: names(active.filter((row) => row.role === AUTHOR_ROLE)), reviewers: names(placed(REVIEW_ROLE)), readers: names(placed(READER_ROLE)), roles: ROLES.filter((role) => active.some((row) => row.role === role)) };
 }
 
 // 배정 박자가 맡기지 못한 부탁과 시작하지 않은 실행 가운데 까닭이 작업자 실행기나 고를 계정 쪽에 있는 것. key는 같은 항목을 박자마다 되풀이해 적지 않게 묶는 이름이다.
@@ -1086,12 +1087,17 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 연결 표를 읽지 못한 주기는 적지 않는다. 다음 주기가 다시 본다.
     }
   };
-  // 활성 진단 실행기가 있을 때 1분마다 적는 상태 한 줄. 정지 중에도 적는다: 연결과 자리는 정지와 무관하게 아는 값이고, 정지 중에 조용할지는
-  // 정지 기록을 보는 바깥의 경보가 정한다.
+  // 활성 작업자 역할마다 1분마다 적는 상태 한 줄. 차례는 ROLES의 것이라 진단이 먼저다. 정지 중에도 적는다: 연결과 자리는 정지와 무관하게 아는
+  // 값이고, 정지 중에 조용할지는 정지 기록을 보는 바깥의 경보가 정한다.
+  const [firstWorker, ...otherWorkers] = executors.roles;
+  // 진단뿐이면 누가 쥐었든 진단의 줄에 세므로 나누지 않고 읽는다.
+  const heldSince = (): Read<number | null | ReadonlyMap<Role, number>> => {
+    if (firstWorker === DIAGNOSIS_ROLE && otherWorkers.length === 0) return ledger.peekWorkerSlotSince();
+    const slots = ledger.peekWorkerSlots();
+    return slots.known ? { known: true, value: heldByRole(slots.value, executors.roles) } : slots;
+  };
   const workerWatch =
-    executors.diagnosis.length === 0
-      ? null
-      : createWorkerWatch({ role: "diagnosis", attached: attachedWorkers, heldSince: () => ledger.peekWorkerSlotSince(), now: shared.peek, monoNow: () => deps.monoNow(), log });
+    firstWorker === undefined ? null : createWorkerWatch({ role: firstWorker, others: otherWorkers, attached: attachedWorkers, heldSince, now: shared.peek, monoNow: () => deps.monoNow(), log });
   // 계정 바꾸기를 켠 감독이 1분마다 적는 구독 계정의 상태 줄. 정지 중에도 적는다: 멈추면 바깥의 경보가 풀린 것을 알지 못한다.
   const accountWatch = settings.accountSwitching === true ? createAccountWatch({ ledger, registry: registeredAccounts, clock: shared, monoNow: () => deps.monoNow(), log }) : null;
   // 계정 바꾸기를 꺼도 적는다: 토큰은 계정이 하나여도 만료된다.

@@ -2,10 +2,11 @@
 // 임시 장부·실제 조립, 손으로 돌리는 시계)이고 연결 표만 시험이 바꾼다.
 import { describe, expect, test } from "bun:test";
 import { parsePrincipal, type RunStatus } from "../../../src/contract/v1/index.ts";
-import { type OccupancyAnswer, openLedger } from "../../../src/ledger/index.ts";
+import { type OccupancyAnswer, openLedger, type Read } from "../../../src/ledger/index.ts";
 import { logLine } from "../../../src/main/supervisor.ts";
 import { scanText } from "../../../src/secret-scan/scan.ts";
 import { assignmentFrom } from "../../../src/supervisor/runtime/assign-policy.ts";
+import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { createWorkerWatch, WORKER_WATCH_EVERY_MS, type WorkerWatchPorts } from "../../../src/supervisor/runtime/worker-watch.ts";
 import { id, must, open, ready, worker } from "../../ledger/helpers.ts";
 import { executorKey, FILES, installedLedger, SESSION_TARGET, WALL, world } from "./boot-world.ts";
@@ -14,32 +15,45 @@ const NORMAL = "olive supervisor: worker_watch target=diagnosis linked=1 held_s=
 const STUCK = "olive supervisor: worker_watch target=diagnosis linked=1 held_s=1860";
 const DETACHED = "olive supervisor: worker_watch target=diagnosis linked=0 held_s=0";
 
-const TARGETS = [{ target: "diagnosis", namespace: "olive-diagnosis", roles: ["diagnosis"] }, { target: "reader", namespace: "olive-reader", roles: ["isolated_reader"] }, SESSION_TARGET] as const;
+const TARGETS = [
+  { target: "diagnosis", namespace: "olive-diagnosis", roles: ["diagnosis"] },
+  { target: "reader", namespace: "olive-reader", roles: ["isolated_reader"] },
+  { target: "author", namespace: "olive-author", roles: ["code_author"] },
+  { target: "reviewer", namespace: "olive-reviewer", roles: ["pr_review"] },
+  SESSION_TARGET,
+] as const;
 const DIAGNOSIS = "executor/diagnosis/0/store-a";
 // 시험 등록표는 줄 차례를 인스턴스로 쓴다. 한 명단에서 활성 줄의 인스턴스는 겹칠 수 없다.
 const READER = "executor/isolated_reader/1/store-a";
 const SESSION = "executor/session/1/store-a";
 const BEAT_MS = 1_000;
 const MINUTE = 60_000;
-type Row = { role: "diagnosis" | "isolated_reader" | "session"; active?: boolean };
+type WorkerRole = "diagnosis" | "isolated_reader" | "code_author" | "pr_review";
+type Row = { role: WorkerRole | "session"; active?: boolean };
 
 interface Options {
   readonly rows?: readonly Row[];
   readonly path?: string;
   readonly wall?: number;
   readonly stopped?: boolean;
+  // 기대 프로필의 칸이 있는 역할. 칸이 없는 역할의 실행기는 붙어 있어도 배정받지 못한다.
+  readonly mapped?: readonly WorkerRole[];
 }
 
-async function boot({ rows = [{ role: "diagnosis" }], path = installedLedger().path, wall = WALL, stopped = false }: Options = {}) {
+async function boot({ rows = [{ role: "diagnosis" }], path = installedLedger().path, wall = WALL, stopped = false, mapped = ["diagnosis"] }: Options = {}) {
   // skewNextMs: 자리의 시작 시각을 읽은 바로 다음 벽시계 읽기 한 번만 이만큼 앞선다.
-  const faults = { armed: false, skewNextMs: 0 };
+  // reads: 두 자리 읽기를 합쳐 부른 횟수.
+  const faults = { armed: false, skewNextMs: 0, reads: 0 };
   let skew = 0;
+  // 작성 대상이 있는 감독은 묶음 보관소를 열어 진짜 폴더 저장소가 든다. 작성 줄이 없는 시험은 작성 대상 없이 뜬다.
+  const author = rows.some((row) => row.role === "code_author");
+  const targets = TARGETS.filter((entry) => author || entry.target !== "author");
   const w = world({
     settings: {
-      registry: { environment: "home", targets: [...TARGETS] },
+      registry: { environment: "home", targets },
       timing: { beatEveryMs: BEAT_MS, beatWaitMs: 5_000, restoreStepWaitMs: 30_000, startupWaitMs: 500, stopWaitMs: 10_000 },
       assign: {
-        assignment: assignmentFrom([...TARGETS], { diagnosis: "profile-1" }, "policy-1").context,
+        assignment: assignmentFrom(targets, Object.fromEntries(mapped.map((role) => [role, "profile-1"])), "policy-1").context,
         accounts: [],
         plans: [],
         queue: { alertMaxWaitMs: 60_000, requestBudget: { admin: 0, alert: 0 } },
@@ -53,6 +67,7 @@ async function boot({ rows = [{ role: "diagnosis" }], path = installedLedger().p
   const plain = w.deps.openLedger;
   w.deps = {
     ...w.deps,
+    ...(author ? { createResultBackend: createFileResultBackend } : {}),
     wallNow: () => {
       const at = w.wall + skew;
       skew = 0;
@@ -61,12 +76,14 @@ async function boot({ rows = [{ role: "diagnosis" }], path = installedLedger().p
     openLedger: (file, options) => {
       const result = plain(file, options);
       if (!result.ok) return result;
-      const read = result.ledger.peekWorkerSlotSince.bind(result.ledger);
-      result.ledger.peekWorkerSlotSince = () => {
+      const faulty = <T>(read: () => Read<T>) => (): Read<T> => {
+        faults.reads += 1;
         skew = faults.skewNextMs;
         faults.skewNextMs = 0;
         return faults.armed ? { known: false, reason: "io" } : read();
       };
+      result.ledger.peekWorkerSlotSince = faulty(result.ledger.peekWorkerSlotSince.bind(result.ledger));
+      result.ledger.peekWorkerSlots = faulty(result.ledger.peekWorkerSlots.bind(result.ledger));
       return result;
     },
   };
@@ -151,13 +168,13 @@ async function boot({ rows = [{ role: "diagnosis" }], path = installedLedger().p
 }
 const OPEN = { step: 5, intakeMayOpen: true, closedBecause: "" };
 
-// 앞 감독이 WALL에 시작한 진단 실행 하나가 자리를 쥔 장부.
-function ledgerWithRun(role: "diagnosis" | "isolated_reader" = "diagnosis") {
+// 앞 감독이 WALL에 시작한 실행 하나가 자리를 쥔 장부. 진단 밖의 역할은 등록표의 둘째 줄(인스턴스 1)에 둔다.
+function ledgerWithRun(role: WorkerRole = "diagnosis", executorId = role === "diagnosis" ? DIAGNOSIS : `executor/${role}/1/store-a`) {
   const { path } = installedLedger();
   const opened = openLedger(path, { clock: () => WALL, mode: "reopen" });
   if (!opened.ok) throw new Error(opened.reason);
   const ledger = ready(opened.ledger);
-  const { run } = must(ledger.admitRun(worker({ role, executorId: role === "diagnosis" ? DIAGNOSIS : READER, now: WALL, deadlineAt: WALL + 600_000 })));
+  const { run } = must(ledger.admitRun(worker({ role, executorId, now: WALL, deadlineAt: WALL + 600_000 })));
   must(ledger.startRun({ runId: run.runId, requestId: id(), stopGeneration: 0, now: WALL }));
   ledger.close();
   return { path, runId: run.runId };
@@ -220,17 +237,133 @@ test("linked는 새 부탁을 배정받을 수 있을 때만 1이다: 정책이�
     const t = await boot({ rows: [{ role: "diagnosis" }, { role: "isolated_reader" }] });
     t.hello(...hello);
     await t.restored();
-    expect(t.lines(), name).toEqual([DETACHED]);
+    expect(t.lines(), name).toEqual([DETACHED, "olive supervisor: worker_watch target=isolated_reader linked=0 held_s=0"]);
     expect(await t.running.stop()).toBe(0);
   }
 });
 
-test("작업자 자리는 하나라 다른 역할의 실행이 쥔 시간도 센다", async () => {
-  const t = await boot({ rows: [{ role: "diagnosis" }, { role: "isolated_reader" }], path: ledgerWithRun("isolated_reader").path, wall: WALL + 1_860_000 });
-  t.hello();
-  await t.restored();
-  expect(t.lines()).toEqual([STUCK]);
-  expect(await t.running.stop()).toBe(0);
+test("진단만 활성이면 다른 역할의 남은 실행이 쥔 시간도 진단의 줄에 센다: 제 줄이 없는 자리를 버리지 않는다", async () => {
+  for (const rows of [[{ role: "diagnosis" }], [{ role: "diagnosis" }, { role: "isolated_reader", active: false }]] satisfies Row[][]) {
+    const t = await boot({ rows, path: ledgerWithRun("isolated_reader").path, wall: WALL + 1_860_000 });
+    t.hello();
+    await t.restored();
+    expect(t.lines()).toEqual([STUCK]);
+    expect(await t.running.stop()).toBe(0);
+  }
+});
+
+// 진단 밖의 역할. 줄의 이름과 등록표의 이름은 장부의 역할 이름 그대로다.
+const OTHERS = ["code_author", "pr_review", "isolated_reader"] as const;
+const line = (target: WorkerRole, linked: 0 | 1, held: number) => `olive supervisor: worker_watch target=${target} linked=${linked} held_s=${held}`;
+
+describe("활성 역할마다의 줄", () => {
+  for (const role of OTHERS) {
+    const who = `executor/${role}/1/store-a`;
+    const both = { rows: [{ role: "diagnosis" }, { role }], mapped: ["diagnosis", role] } satisfies Options;
+
+    test(`${role}: 진단이 먼저인 두 줄이고 linked가 따로 움직인다`, async () => {
+      // 등록표의 줄 차례가 거꾸로여도 진단이 먼저다. 진단의 인스턴스는 1이 된다.
+      const reversed = await boot({ ...both, rows: [{ role }, { role: "diagnosis" }] });
+      await reversed.restored();
+      expect(reversed.lines()).toEqual([line("diagnosis", 0, 0), line(role, 0, 0)]);
+      expect(await reversed.running.stop()).toBe(0);
+
+      const t = await boot(both);
+      t.hello();
+      await t.restored();
+      expect(t.lines()).toEqual([line("diagnosis", 1, 0), line(role, 0, 0)]);
+      t.hello(who);
+      await t.pass(MINUTE + BEAT_MS);
+      t.drop();
+      await t.pass(MINUTE + BEAT_MS);
+      expect(t.lines().slice(2)).toEqual([line("diagnosis", 1, 0), line(role, 1, 0), line("diagnosis", 0, 0), line(role, 1, 0)]);
+      expect(await t.running.stop()).toBe(0);
+    });
+
+    test(`${role}: 쥔 역할의 줄만 나이를 세고, 다시 뜬 감독에서 이어진다`, async () => {
+      const { path } = ledgerWithRun(role);
+      for (const seconds of [600, 2_400]) {
+        const t = await boot({ ...both, path, wall: WALL + seconds * 1_000 });
+        t.hello();
+        t.hello(who);
+        await t.restored();
+        expect(t.lines()).toEqual([line("diagnosis", 1, 0), line(role, 1, seconds)]);
+        expect(await t.running.stop()).toBe(0);
+      }
+      const t = await boot({ ...both, path: ledgerWithRun().path, wall: WALL + 1_860_000 });
+      t.hello();
+      t.hello(who);
+      await t.restored();
+      expect(t.lines()).toEqual([STUCK, line(role, 1, 0)]);
+      expect(await t.running.stop()).toBe(0);
+    });
+  }
+
+  test("시작 지시가 장부에 없는 실행은 어느 실행기가 돌려도 진단의 줄에 나온다", async () => {
+    const t = await boot({ rows: [{ role: "diagnosis" }, { role: "code_author" }], mapped: ["diagnosis", "code_author"] });
+    t.hello();
+    t.hello("executor/code_author/1/store-a", { runs: [{ run_id: id(), run_generation: 1, state: "running", last_receipt_id: null }] });
+    await t.restored();
+    await t.pass(10 * MINUTE);
+    const [diagnosis, author] = t.lines().slice(-2);
+    // 관측 시각부터 센다. 복원과 첫 줄 사이의 몇 초만큼 어긋날 수 있다.
+    expect(diagnosis).toMatch(/^olive supervisor: worker_watch target=diagnosis linked=1 held_s=(5[4-9]\d|60\d)$/);
+    expect(author).toBe(line("code_author", 1, 0));
+    expect(await t.running.stop()).toBe(0);
+  });
+
+  test("활성을 거둔 등록표로 다시 뜬 감독에는 그 역할의 줄이 없고, 남은 실행은 진단의 줄로 옮겨 간다", async () => {
+    const { path } = ledgerWithRun("code_author");
+    const lines = async (active: boolean) => {
+      const t = await boot({ rows: [{ role: "diagnosis" }, { role: "code_author", active }], mapped: ["diagnosis", "code_author"], path, wall: WALL + 1_860_000 });
+      t.hello();
+      await t.restored();
+      await t.pass(MINUTE + BEAT_MS);
+      expect(await t.running.stop()).toBe(0);
+      return t.lines();
+    };
+    const on = await lines(true);
+    expect(on.slice(0, 2)).toEqual([line("diagnosis", 1, 0), line("code_author", 0, 1_860)]);
+    expect(on).toHaveLength(4);
+    const off = await lines(false);
+    expect(off).toEqual([STUCK, expect.stringMatching(/^olive supervisor: worker_watch target=diagnosis linked=1 held_s=19[12]\d$/)]);
+  });
+
+  test("다른 역할이 활성인 감독에서도 활성을 거둔 역할의 남은 실행은 진단의 줄에만 센다", async () => {
+    const t = await boot({
+      rows: [{ role: "diagnosis" }, { role: "code_author", active: false }, { role: "isolated_reader" }],
+      mapped: ["diagnosis", "isolated_reader"],
+      path: ledgerWithRun("code_author").path,
+      wall: WALL + 1_860_000,
+    });
+    t.hello();
+    await t.restored();
+    expect(t.lines()).toEqual([STUCK, line("isolated_reader", 0, 0)]);
+    expect(await t.running.stop()).toBe(0);
+  });
+
+  test("줄이 넷이어도 장부는 1분에 한 번 읽고, 읽지 못한 1분은 네 줄이 모두 없다", async () => {
+    const roles = ["diagnosis", "isolated_reader", "code_author", "pr_review"] as const;
+    const t = await boot({ rows: roles.map((role) => ({ role })), mapped: roles });
+    const four = roles.map((role) => line(role, 0, 0));
+    await t.restored();
+    expect([t.lines(), t.faults.reads]).toEqual([four, 1]);
+    t.faults.armed = true;
+    await t.pass(MINUTE + BEAT_MS);
+    expect([t.lines(), t.faults.reads]).toEqual([four, 2]);
+    t.faults.armed = false;
+    await t.pass(MINUTE + BEAT_MS);
+    expect([t.lines(), t.faults.reads]).toEqual([[...four, ...four], 3]);
+    expect(await t.running.stop()).toBe(0);
+  });
+
+  test("바깥의 변환은 진단의 줄만 받는다", () => {
+    // homelab platform/observability/stack/vector/vector.yaml의 olive_watch가 쓰는 글자 그대로다. JS에는 (?P<이름>) 꼴이 없어 그 표기만 바꾼다.
+    const outside = String.raw`^olive supervisor: worker_watch target=diagnosis linked=(?P<linked>[01]) held_s=(?P<held>[0-9]{1,9})$`;
+    const pattern = new RegExp(outside.replaceAll("(?P<", "(?<"));
+    expect({ ...pattern.exec(line("diagnosis", 1, 2_400))?.groups }).toEqual({ linked: "1", held: "2400" });
+    for (const role of OTHERS) expect(pattern.test(line(role, 1, 2_400)), role).toBe(false);
+  });
 });
 
 test("재시작: 새 감독은 복원이 끝날 때까지 줄을 내지 않고, 첫 줄의 나이는 앞 감독의 줄에서 이어진다", async () => {
@@ -271,8 +404,15 @@ test("정지 중에도 아는 값은 낸다: 정지로 닫힌 채 뜬 감독이 
   expect(await t.running.stop()).toBe(0);
 });
 
-test("등록표에 활성 진단 실행기가 없으면 한 줄도 내지 않는다", async () => {
-  for (const rows of [[], [{ role: "diagnosis", active: false }], [{ role: "isolated_reader" }]] satisfies Row[][]) {
+test("진단이 활성이 아니면 진단의 줄이 없고, 활성인 역할의 줄은 있다. 진단이 쥔 자리를 그 줄에 세지 않는다", async () => {
+  const t = await boot({ rows: [{ role: "diagnosis", active: false }, { role: "isolated_reader" }], path: ledgerWithRun().path, wall: WALL + 1_860_000 });
+  await t.restored();
+  expect(t.lines()).toEqual([line("isolated_reader", 0, 0)]);
+  expect(await t.running.stop()).toBe(0);
+});
+
+test("등록표에 활성 작업자 실행기가 없으면 한 줄도 내지 않는다", async () => {
+  for (const rows of [[], [{ role: "diagnosis", active: false }]] satisfies Row[][]) {
     const t = await boot({ rows });
     expect(await t.restored()).toEqual(OPEN);
     await t.pass(2 * MINUTE);
@@ -343,6 +483,22 @@ describe("모름과 시각", () => {
     for (const [name, over] of unknown) {
       const w = watch(over);
       expect(() => w.tick(), name).not.toThrow();
+      expect(w.state.lines, name).toEqual([]);
+    }
+  });
+
+  test("줄이 여럿이면 하나만 몰라도 모든 줄을 내지 않는다", () => {
+    const two: Partial<WorkerWatchPorts> = { others: ["code_author"], heldSince: () => ({ known: true, value: new Map([["code_author", WALL]] as const) }) };
+    const control = watch(two);
+    control.tick();
+    expect(control.state.lines).toEqual([line("diagnosis", 1, 0), line("code_author", 1, 60)]);
+    const unknown: [string, Partial<WorkerWatchPorts>][] = [
+      ["둘째 역할의 연결을 모름", { attached: (role) => (role === "diagnosis" ? { known: true, value: "matched" } : { known: false }) }],
+      ["벽시계가 둘째 역할의 시작보다 뒤", { now: () => ({ state: "ok", at: WALL - 1 }) }],
+    ];
+    for (const [name, over] of unknown) {
+      const w = watch({ ...two, ...over });
+      w.tick();
       expect(w.state.lines, name).toEqual([]);
     }
   });
