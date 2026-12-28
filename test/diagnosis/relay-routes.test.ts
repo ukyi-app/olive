@@ -1,7 +1,7 @@
 // 중계의 길을 아는 모듈이 중계와 같은 말을 하는지, 답을 정한 크기 안에 정직하게 담는지.
 import { expect, test } from "bun:test";
 import { fetchRelay } from "../../src/diagnosis/relay-client.ts";
-import { adviceFor, buildQuery, COUNT_VALUES_MAX, failureKey, KUBE_PATHS, LOG_PIPES_MAX, LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, meaningOf, METRICS_QUERY_MAX_BYTES, MIN_STEP_SECONDS, QUERY_MAX_BYTES, readAnswer, REPEAT_SIZE_MAX, ROUTE_NAMES, type RouteName, ROUTES, toMaterial, TOOLS, WITHHELD_MARK } from "../../src/diagnosis/relay-routes.ts";
+import { adviceFor, buildQuery, COUNT_VALUES_MAX, failureKey, KUBE_PATHS, LOG_PIPES_MAX, LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, meaningOf, METRICS_QUERY_MAX_BYTES, MIN_STEP_SECONDS, PHRASE_TOOL, QUERY_MAX_BYTES, readAnswer, REPEAT_SIZE_MAX, ROUTE_NAMES, type RouteName, ROUTES, toMaterial, TOOLS, WITHHELD_MARK } from "../../src/diagnosis/relay-routes.ts";
 import { relayUrlFrom } from "../../src/diagnosis/settings.ts";
 import { WITHHELD_MARK as RELAY_WITHHELD_MARK } from "../../src/observation/facts.ts";
 import * as relayLimits from "../../src/observation/metricsql.ts";
@@ -197,7 +197,7 @@ test("질의의 양을 넘긴 거절에는 어느 상한인지와 그 값이 있
     expect([name, reason, asked(name, { query: within }).key]).toEqual([name, reason, "ok"]);
   }
   // 거절을 받기 전에도 알 수 있게 도구의 설명에 값이 있다.
-  for (const { name, description } of TOOLS) {
+  for (const { name, description } of TOOLS.filter(({ name }) => name !== PHRASE_TOOL)) {
     const told = [`질의는 ${name.startsWith("metrics_") ? METRICS_QUERY_MAX_BYTES : QUERY_MAX_BYTES}바이트까지`, `n을 모두 더해 ${REPEAT_SIZE_MAX}까지`, `하위 질의의 것까지 ${LOG_PIPES_MAX}개까지`, `count_values는 질의 하나에 ${COUNT_VALUES_MAX}번까지`].map((part) => description.includes(part));
     expect([name, ...told]).toEqual([name, name !== "kube_get", name !== "kube_get", name.startsWith("logs_"), name.startsWith("metrics_")]);
   }

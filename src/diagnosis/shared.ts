@@ -38,7 +38,21 @@ export interface QueryRecord {
   readonly newest?: true;
   // 줄인 모드의 답이다: 앱과 사람이 쓴 글을 빼고 왔다.
   readonly withheld?: true;
+  // 이 부름이 중계에 보낸 요청의 수. 비어 있으면 하나다.
+  readonly asks?: number;
+  // 정한 오류 구절을 센 부름이면 앱과 구절마다의 끝. 세지 못한 구절은 0건과 섞지 않는다.
+  readonly phrases?: PhraseTally;
 }
+
+export interface PhraseTally {
+  readonly app: string;
+  readonly found: number;
+  readonly zero: number;
+  readonly unseen: readonly { readonly name: string; readonly code: string }[];
+}
+
+// 상한에 걸려 거절한 부름은 뺀다.
+export const askedCount = (queries: readonly QueryRecord[]): number => queries.reduce((sum, { outcome, asks = 1 }) => (outcome === "refused" ? sum : sum + asks), 0);
 
 const STATE = "state.json";
 const QUERIES = "queries.jsonl";

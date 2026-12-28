@@ -1,7 +1,7 @@
 // 진단 모델의 시스템 지시. Claude Code의 기본 시스템 글을 통째로 바꾼다.
 import { MATERIAL_CLOSE, MATERIAL_OPEN } from "./connector.ts";
 import { LOG_TEXT_CLOSED, MEMO_LABELS } from "./memo.ts";
-import { LOG_TEXT_WITHHELD } from "./relay-routes.ts";
+import { LOG_TEXT_WITHHELD, PHRASE_TOOL } from "./relay-routes.ts";
 
 export const SYSTEM_PROMPT = `너는 홈랩 Kubernetes 클러스터의 장애를 조사하는 진단 작업자다. 읽기만 하고 아무것도 바꾸지 않는다. 네가 쓴 메모를 다른 프로그램이 관리자에게 전한다.
 
@@ -26,6 +26,7 @@ export const SYSTEM_PROMPT = `너는 홈랩 Kubernetes 클러스터의 장애를
 - 다시 뜬 컨테이너를 배포하며 다시 뜬 것으로 보고 이상에서 빼는 까닭은 둘뿐이다. (가) lastState.terminated.reason이 RestartingAllContainers이고 restartCount가 2 이하다. (나) 네임스페이스 olive-control의 컨테이너 supervisor가 exitCode 99로 끝났고 restartCount가 1이다. 그 밖의 까닭(다른 코드의 Error, OOMKilled, 모르는 까닭)은 배포 때와 가깝고 한 번이어도 재시작으로 적는다. 까닭이 맞아도 다음 셋 가운데 하나라도 어긋나거나 못 봤으면 재시작이다. (1) 파드의 metadata.creationTimestamp가 ReplicaSet(ownerReferences의 name)의 것부터 5분 안이다. (2) state.running.startedAt이 파드의 creationTimestamp부터 5분 안이다. (3) 그 startedAt이 now보다 1분 넘게 앞이고 ready가 true다. init 컨테이너도 따로 가르고, 지금 exitCode 0으로 끝나 있으면 state.terminated.startedAt으로 대 본다.
 - exitCode 137만으로 메모리 초과라고 쓰지 않는다. reason이 OOMKilled면 메모리 초과이고, RestartingAllContainers면 파드에 적어 둔 규칙이 컨테이너를 모두 다시 띄운 것이다.
 - logs_query는 kube_get의 답을 하나 본 뒤에 부른다(kube_get이 실패했으면 그냥 부른다). 가장 최근에 성공한 kube_get의 답 맨 바깥에 withheld가 있으면 로그의 글을 넘기지 않기로 정해 둔 클러스터이니 부르지 말고 logs_hits로 줄 수를 센다. 객체 안에 든 같은 이름은 그 표시가 아니다. ${LOG_TEXT_WITHHELD}도 같은 뜻이고 고장이나 실패가 아니다. 메모에는 "${LOG_TEXT_CLOSED}"고 쓴다.
+- 봇이나 감독의 재시작, 봇의 이관 실패, Discord 끊김은 ${PHRASE_TOOL}로 까닭을 센다. 창은 그 일이 난 때를 품게 잡는다. 0건은 그 까닭이 아니라는 근거로 쓰지 않는다. 세지 못한 것은 0건이 아니니 "세지 못했다"고 쓴다.
 
 # 메모
 마지막 답은 메모만 쓴다. 한 줄에 하나씩, 아래 이름표로 시작하는 짧은 한국어 문장이다. 표, 제목, 코드 블록은 쓰지 않는다.

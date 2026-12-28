@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { parseResult, type Result } from "../../src/contract/v1/result.ts";
 import { failureOf, isFailure, type Usage, usageOf, withoutFailure } from "../../src/diagnosis/failure.ts";
 import { LIMITS, type Limits, MODEL } from "../../src/diagnosis/limits.ts";
+import { linesQuery, type LogApp, phraseQuery, phrasesOf } from "../../src/diagnosis/log-phrases.ts";
+import { PHRASE_TOOL } from "../../src/diagnosis/relay-routes.ts";
 import { diagnose } from "../../src/diagnosis/run.ts";
 import { type AuditLine, startRelay } from "../../src/observation/relay.ts";
 import { root } from "../files.ts";
@@ -150,10 +152,10 @@ test("진입점: 질문을 조회와 메모로 바꿔 계약 v1의 결과 하나
   for (const [place, text] of Object.entries(places)) expect([place, text.includes(TOKEN)]).toEqual([place, false]);
 }, 30_000);
 
-test("모델이 쓸 수 있는 도구는 조회 도구 다섯뿐이다: 실행 인자와 실제로 광고된 목록", async () => {
+test("모델이 쓸 수 있는 도구는 조회 도구 여섯뿐이다: 실행 인자와 실제로 광고된 목록", async () => {
   const s = await stage([{ say: MEMO }]);
   await s.run();
-  const names = ["kube_get", "logs_hits", "logs_query", "metrics_query", "metrics_query_range"].map((name) => `mcp__observation__${name}`);
+  const names = ["kube_get", "log_phrases", "logs_hits", "logs_query", "metrics_query", "metrics_query_range"].map((name) => `mcp__observation__${name}`);
   const notes = s.notes();
   expect([...notes.find((note) => note.kind === "tools")!.names].sort()).toEqual(names);
   const { argv } = notes.find((note) => note.kind === "start")!;
@@ -196,6 +198,69 @@ test("줄인 모드의 중계: 모델은 표시와 건수로만 답하고, 표�
   expect(texts(result, "risk")).toEqual(["못 본 것: 로그의 글은 보지 않게 되어 있다.", "한계: 저장소 선언과는 대조하지 않았다. 로그와 메시지의 글은 보지 않았다. 지표: 조회하지 않았다."]);
   // 표시의 뜻은 두 모드가 함께 쓰는 지시문에 있다.
   expect(s.notes().find((note) => note.kind === "start")!.argv.join("\n")).toContain("보여 주지 않은 것이지 없는 것이 아니다");
+}, 30_000);
+
+// 구절마다 정한 답을 주는 가짜 저장소. 이름이 없으면 0건이고, ""는 그 앱의 모든 줄이다.
+function phraseStore(app: LogApp, answers: Readonly<Record<string, () => Response | Promise<Response>>>) {
+  const vmauth = startFakeVmauth();
+  cleanups.push(() => vmauth.close());
+  const names = new Map([[linesQuery(app), ""], ...phrasesOf(app).map((phrase) => [phraseQuery(app, phrase), phrase.name] as const)]);
+  vmauth.answer = ({ query }) => (answers[names.get(query.query!) ?? "모르는 질의"] ?? (() => hits()))();
+  return { vmauth, asked: () => vmauth.requests.map(({ query }) => names.get(query.query!) ?? "모르는 질의") };
+}
+const total = (count: number) => () => hits({ fields: {}, timestamps: ["2026-01-02T03:04:00Z"], values: [count], total: count });
+
+test("정한 오류 구절: 센 것, 0건, 시간 초과, 뒤쪽의 거절, 일부만 센 답이 저마다 다른 글이고, 세지 못한 것은 메모에도 코드가 적는다", async () => {
+  const app = "homelab-bot";
+  const { asked, vmauth } = phraseStore(app, {
+    "": total(40),
+    config_invalid: total(3),
+    database_unavailable: () => new Promise((resolve) => setTimeout(() => resolve(hits()), 8_000)),
+    gateway_open_failed: () => new Response("cannot parse query", { status: 400 }),
+    gateway_closed: () => hits(...Array.from({ length: 70 }, () => ({ fields: {}, timestamps: [], values: [], total: 0 }))),
+  });
+  const s = await stage([{ ask: [{ tool: PHRASE_TOOL, args: { app } }] }, { say: "요약: 설정이 틀려 봇이 뜨지 못한다.\n관찰: 설정 오류 3줄." }], {}, vmauth, false);
+  const result = accepted(await s.run());
+  const [answer] = s.answers();
+  const part = (start: string) => answer!.text.split("\n").find((line) => line.startsWith(start)) ?? "";
+  expect([answer!.isError, asked()]).toEqual([false, ["", ...phrasesOf(app).map(({ name }) => name)]]);
+  expect(part("있음")).toStartWith("있음 config_invalid 3줄(1분 칸으로 처음 2026-01-02T03:04:00Z");
+  expect(part("0건").match(/[a-z_]+(?=\()/g)).toEqual(["schema_not_migrated", "publisher_start_failed", "gateway_halted", "gateway_halted_token", "gateway_halted_intents"]);
+  const unseen = part("세지 못함");
+  expect(["database_unavailable", "gateway_open_failed", "gateway_closed"].map((name) => /: ([^;]*?\([a-z_]+\))/.exec(unseen.slice(unseen.indexOf(`${name}(`)))?.[1])).toEqual([
+    "뒤쪽 서버가 제때 답하지 않음(upstream_timeout)", "질의가 틀림(upstream_rejected)", "답이 잘려 일부만 셈(count_partial)",
+  ]);
+  const risks = texts(result, "risk");
+  expect(risks).toContain("못 본 것: homelab-bot의 오류 구절 9개 가운데 3개는 0건이 아니라 세지 못했다(뒤쪽 서버가 제때 답하지 않음 1개, 질의가 틀림 1개, 답이 잘려 일부만 셈 1개: database_unavailable, gateway_open_failed, gateway_closed).");
+  expect(risks.at(-1)).toContain("오류 구절의 0건은 그 창에 그 구절이 없었다는 뜻일 뿐, 그 까닭이 아니라는 근거가 아니다.");
+  expect(risks.at(-1)).toContain("로그와 메시지의 글은 보지 않았다.");
+  expect(texts(result, "finding").find((text) => text.startsWith("본 곳:"))).toEndWith("(있음 1개, 0건 5개, 세지 못함 3개)");
+  // 중계에 보낸 요청의 수로 센다.
+  expect(usageOf(result)?.queries).toBe(10);
+  // 구절은 모두 첫 답이 센 창에서 센다.
+  expect(new Set(vmauth.requests.map(({ query }) => `${query.start} ${query.end}`)).size).toBe(1);
+}, 30_000);
+
+test("정한 오류 구절: 그 앱의 줄이 하나도 없음, 기간 밖, 주소 없음은 0건이 아니라 까닭이 다른 세지 못함이고, 모르는 앱은 묻지 않는다", async () => {
+  const { asked, vmauth } = phraseStore("olive-supervisor", {});
+  const call = (args: object): Step => ({ ask: [{ tool: PHRASE_TOOL, args }] });
+  const old = { start: "2026-01-02T03:00:00Z", end: "2026-01-02T03:20:00Z" };
+  const s = await stage([call({ app: "olive-supervisor" }), call({ app: "olive-supervisor", ...old }), call({ app: '*"} or {namespace="web' }), { say: MEMO }], {}, vmauth, false);
+  const result = accepted(await s.run());
+  const [none, outside, unknown] = s.answers();
+  expect([none!.isError, none!.text.includes("그 창에 그 앱의 로그 줄이 하나도 없음(no_lines)"), none!.text.includes("0건이 아니다")]).toEqual([false, true, true]);
+  expect([outside!.isError, outside!.text.includes("허용한 시간 범위를 넘은 질의(range_exceeded). 지금 받는 시각은 "), outside!.text.includes("0건이 아니다")]).toEqual([true, true, true]);
+  expect([unknown!.isError, unknown!.text.startsWith("세지 못했다: 조회를 잘못 부름(bad_arguments). app은 homelab-bot, "), unknown!.text.includes("web")]).toEqual([true, true, false]);
+  // 기간 밖은 중계가, 모르는 앱은 연결기가 저장소에 닿기 전에 거절한다.
+  expect([asked(), s.audit.filter(({ resource }) => resource === "logs/hits").length]).toEqual([[""], 2]);
+  const risks = texts(result, "risk").join("\n");
+  expect(risks).toContain("olive-supervisor의 오류 구절 14개 가운데 14개는 0건이 아니라 세지 못했다(그 창에 그 앱의 로그 줄이 하나도 없음 7개, 허용한 시간 범위를 넘은 질의 7개).");
+  expect(risks).not.toContain("오류 구절의 0건은");
+  expect(usageOf(result)?.queries).toBe(3);
+
+  const closed = await stage([call({ app: "olive-supervisor" }), { say: MEMO }]);
+  await closed.run();
+  expect(closed.answers()[0]!.text).toContain("중계에 로그와 지표의 주소가 없음(not_configured)");
 }, 30_000);
 
 test("조회 도구 밖의 도구가 하나라도 광고되면 묻기 전에 멈추고 메모로 알린다", async () => {
@@ -572,6 +637,17 @@ test("쓴 토큰을 센 만큼만 싣는다: 세지 못한 수는 0이 아니라
   const absent = accepted(await diagnose({ question: QUESTION, dir: s.work, claudeBin: join(s.work, "none"), connectorBin: s.connectorBin, relayUrl: s.relayUrl, token: TOKEN, proxy: null, limits: LIMITS, signal: new AbortController().signal }));
   expect([usageOf(absent), failureOf(absent)?.cause]).toEqual([null, "no_result"]);
 }, 60_000);
+
+test("도중에 끊긴 부름은 중계에 몇 번 물었는지 남기지 못하므로 조회 수를 0이나 끝난 것만의 수로 적지 않는다", async () => {
+  const app = "homelab-bot-migrate";
+  for (const more of [[], [PODS]]) {
+    const { asked, vmauth } = phraseStore(app, { "": total(4), migrations_failed: () => new Promise(() => {}) });
+    const s = await stage([{ ask: [{ tool: PHRASE_TOOL, args: { app } }, ...more] }, { say: MEMO }], {}, vmauth, false);
+    const result = accepted(await s.run({ totalMs: 5_000, memoMs: 1_000, finishMs: 1_000, graceMs: 500 }));
+    expect([asked(), s.api.requests.length]).toEqual([["", "config_invalid", "migrations_failed"], more.length]);
+    expect(usageOf(result)).toEqual({ used: 110, responses: 1, output: 10, queries: null, stop: "time" });
+  }
+}, 30_000);
 
 test("추가 과금이 켜졌는데 상태를 쓰지 못해도 모델을 곧 끝낸다", async () => {
   const s = await stage([{ blockState: true }, { emit: [limitEvent(CREDITS_ON[0]![1])] }, { hang: "polite" }]);

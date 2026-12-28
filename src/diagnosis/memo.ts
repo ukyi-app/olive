@@ -9,8 +9,9 @@ import type { Verdict } from "../supervisor/accounts/judge.ts";
 import { failureItem, isFailure } from "./failure.ts";
 import { koreanWindow } from "./korean-time.ts";
 import type { Limits, Stop } from "./limits.ts";
+import { ZERO_MEANS } from "./log-phrases.ts";
 import { finishedOf, LOG_TEXT_WITHHELD, meaningOf } from "./relay-routes.ts";
-import type { Family, QueryRecord } from "./shared.ts";
+import { askedCount, type Family, type PhraseTally, type QueryRecord } from "./shared.ts";
 
 export const MEMO_LABELS = { summary: "요약", observed: "관찰", guess: "추정", unseen: "못 본 것", next: "다음" } as const;
 type Section = keyof typeof MEMO_LABELS;
@@ -145,10 +146,10 @@ const STOP_TEXT: Readonly<Record<Stop, (limits: Limits) => string>> = {
 const MODEL_DOWN: ReadonlySet<Stop | null> = new Set(["model_refused", "model_limited", "model_throttled", "model_unavailable", "usage_credits"]);
 
 const RELAY_DOWN = new Set(["unreachable", "no_answer", "answer_unreadable", "relay_not_ready"]);
-const tally = (values: readonly string[]) => {
+const tally = (values: readonly string[], unit = "번") => {
   const counts = new Map<string, number>();
   for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
-  return [...counts].sort((a, b) => b[1] - a[1]).map(([value, count]) => `${value} ${count}번`).join(", ");
+  return [...counts].sort((a, b) => b[1] - a[1]).map(([value, count]) => `${value} ${count}${unit}`).join(", ");
 };
 const isTextClosed = ({ code }: QueryRecord) => code === LOG_TEXT_WITHHELD;
 // 없다는 답도 본 것이다.
@@ -161,7 +162,9 @@ export const unseenFrom = (queries: readonly QueryRecord[], named = true): strin
 function failedFrom(queries: readonly QueryRecord[]): string[] {
   const out: string[] = [];
   for (const family of FAMILIES) {
-    const made = queries.filter((query) => query.family === family && query.outcome !== "refused");
+    // 구절을 셌으면 다른 조회가 모두 실패해도 로그를 하나도 못 본 것이 아니다.
+    const apart = family === "logs" && talliesOf(queries).length > 0 ? "오류 구절 세기와 별도로 한 로그 조회" : null;
+    const made = queries.filter((query) => query.family === family && query.outcome !== "refused" && query.phrases === undefined);
     const asked = made.filter((query) => !isTextClosed(query));
     const failed = asked.filter(({ outcome }) => outcome === "failed");
     // 갈래마다 한 줄이다: 부르는 쪽이 갈래의 수만큼만 자리를 둔다.
@@ -170,19 +173,38 @@ function failedFrom(queries: readonly QueryRecord[]): string[] {
       const why = tally(failed.map(({ code }) => meaningOf(code ?? "")));
       lines.push(
         asked.some(seen)
-          ? `${FAMILY[family]} 조회 ${asked.length}번 가운데 ${failed.length}번은 보지 못했다(${why}).`
-          : `${FAMILY[family]}: 하나도 보지 못했다. 조회 ${failed.length}번이 모두 실패했다(${why}).`,
+          ? `${apart ?? `${FAMILY[family]} 조회`} ${asked.length}번 가운데 ${failed.length}번은 보지 못했다(${why}).`
+          : apart === null
+            ? `${FAMILY[family]}: 하나도 보지 못했다. 조회 ${failed.length}번이 모두 실패했다(${why}).`
+            : `${apart}는 모두 실패했다(${why}).`,
       );
     }
+    if (family === "logs") lines.push(...uncountedFrom(queries));
     if (asked.length < made.length) lines.push(`${LOG_TEXT_CLOSED}.`);
     if (lines.length > 0) out.push(lines.join(" "));
   }
   return out;
 }
 
+const talliesOf = (queries: readonly QueryRecord[]): PhraseTally[] => queries.flatMap(({ phrases }) => (phrases === undefined ? [] : [phrases]));
+
+// 정한 구절 가운데 세지 못한 것. 여러 번 셌으면 앱마다 한 문장으로 모은다. 이름은 몇 안 될 때만 적는다: 항목 하나의 자리를 다른 못 본 것과 나눠 쓴다.
+function uncountedFrom(queries: readonly QueryRecord[]): string[] {
+  const tallies = talliesOf(queries);
+  return [...new Set(tallies.map(({ app }) => app))].flatMap((app) => {
+    const own = tallies.filter((tallied) => tallied.app === app);
+    const unseen = own.flatMap((tallied) => tallied.unseen);
+    if (unseen.length === 0) return [];
+    const all = own.reduce((sum, { found, zero }) => sum + found + zero, unseen.length);
+    const names = [...new Set(unseen.map(({ name }) => name))];
+    const which = unseen.length < all && names.length <= 3 ? `: ${names.join(", ")}` : "";
+    return [`${app}의 오류 구절 ${all}개 가운데 ${unseen.length}개는 0건이 아니라 세지 못했다(${tally(unseen.map(({ code }) => meaningOf(code)), "개")}${which}).`];
+  });
+}
+
 function cutFrom(queries: readonly QueryRecord[], named: boolean): Line[] {
   const finished = finishedOf(queries);
-  const cut = queries.filter((query) => query.outcome === "partial" && !finished.has(query));
+  const cut = queries.filter((query) => query.outcome === "partial" && query.phrases === undefined && !finished.has(query));
   if (cut.length === 0) return [];
   const head = `조회 ${cut.length}번은 답의 일부만 봤다`;
   const targets = cut.map(({ target, newest }) => lineOf([piece("queries", target), code(newest ? " (새 줄부터 본 것)" : "")]));
@@ -190,11 +212,12 @@ function cutFrom(queries: readonly QueryRecord[], named: boolean): Line[] {
 }
 
 function placesFrom(queries: readonly QueryRecord[]): Line[] {
-  const places = queries.filter(seen).map(({ family, target, window, outcome, empty, cursor }) => {
+  const places = queries.filter(seen).map(({ family, target, window, outcome, empty, cursor, phrases }) => {
     const range = window === null ? "" : ` (${koreanWindow(window)})`;
     // 이어 읽은 쪽이 빈 것은 앞쪽에서 다 봤다는 뜻이다.
     const none = outcome === "absent" ? " (대상 없음)" : empty && cursor === null ? " (0건)" : "";
-    return lineOf([code(`${FAMILY[family]} `), piece("queries", target), code(range + none)]);
+    const counts = phrases === undefined ? "" : ` (있음 ${phrases.found}개, 0건 ${phrases.zero}개, 세지 못함 ${phrases.unseen.length}개)`;
+    return lineOf([code(`${FAMILY[family]} `), piece("queries", target), code(range + none + counts)]);
   });
   return unique(places);
 }
@@ -208,14 +231,16 @@ function placeCounts(queries: readonly QueryRecord[]): string[] {
 // 중계의 모드는 진단 도중에 바뀔 수 있어 조회마다 본다. 글까지 보여 준 답이 하나도 없으면 글을 보지 않은 것이다: 거절과 "대상 없음"만 받으면 모드를 알 수 없는데, 어느 쪽이든 같다.
 function textLimit(queries: readonly QueryRecord[]): string | null {
   const limited = (query: QueryRecord) => query.withheld === true || isTextClosed(query);
-  if (!queries.some((query) => (query.outcome === "ok" || query.outcome === "partial") && !limited(query))) return NO_FREE_TEXT;
-  return queries.some(limited) ? SOME_FREE_TEXT : null;
+  // 정한 구절의 건수는 어느 모드에서도 글이 아니다. 글을 봤다거나 못 봤다는 근거로 세지 않는다.
+  const texts = queries.filter(({ phrases }) => phrases === undefined);
+  if (!texts.some((query) => (query.outcome === "ok" || query.outcome === "partial") && !limited(query))) return NO_FREE_TEXT;
+  return texts.some(limited) ? SOME_FREE_TEXT : null;
 }
 
 function limitation(queries: readonly QueryRecord[]): string {
   const unasked = FAMILIES.filter((family) => !queries.some((query) => query.family === family && query.outcome !== "refused")).map((family) => FAMILY[family]);
   const unread = textLimit(queries);
-  const known = unread === null ? LIMITATION : `${LIMITATION} ${unread}`;
+  const known = [LIMITATION, unread, talliesOf(queries).some(({ zero }) => zero > 0) ? `오류 구절의 0건은 ${ZERO_MEANS}.` : null].filter((part) => part !== null).join(" ");
   return unasked.length === 0 ? known : `${known} ${unasked.join(", ")}: 조회하지 않았다.`;
 }
 
@@ -384,7 +409,7 @@ export function buildResult(input: MemoInput): Result {
   const loose = memo === null ? cleanModel(text) : lineOf([]);
   const written = memo !== null || plain(loose) !== "";
   const reasons = ending(input, written);
-  const asked = queries.filter(({ outcome }) => outcome !== "refused").length;
+  const asked = askedCount(queries);
 
   const cleaned = memo === null ? null : (Object.fromEntries(Object.entries(memo).map(([section, lines]) => [section, lines.map(cleanModel).filter((line) => plain(line) !== "")])) as Record<Section, Line[]>);
 
