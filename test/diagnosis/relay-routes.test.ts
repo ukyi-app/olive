@@ -2,8 +2,10 @@
 import { expect, test } from "bun:test";
 import { fetchRelay } from "../../src/diagnosis/relay-client.ts";
 import { adviceFor, buildQuery, COUNT_VALUES_MAX, failureKey, KUBE_PATHS, LOG_PIPES_MAX, LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, meaningOf, METRICS_QUERY_MAX_BYTES, MIN_STEP_SECONDS, PHRASE_TOOL, QUERY_MAX_BYTES, readAnswer, REPEAT_SIZE_MAX, ROUTE_NAMES, type RouteName, ROUTES, toMaterial, TOOLS, WITHHELD_MARK } from "../../src/diagnosis/relay-routes.ts";
+import { SYSTEM_PROMPT } from "../../src/diagnosis/prompt.ts";
 import { relayUrlFrom } from "../../src/diagnosis/settings.ts";
 import { WITHHELD_MARK as RELAY_WITHHELD_MARK } from "../../src/observation/facts.ts";
+import { imageText } from "../../src/observation/image-tag.ts";
 import * as relayLimits from "../../src/observation/metricsql.ts";
 import type { Failure as RelayFailure } from "../../src/observation/relay.ts";
 import { parseRequest, QUERY_MAX_BYTES as RELAY_QUERY_MAX_BYTES, type Refusal } from "../../src/observation/request.ts";
@@ -220,6 +222,11 @@ test("줄 수 세기: 도구의 설명과 거절의 안내에 적은 질의를 �
   }
   // 줄 수 세기의 안내는 정규식을 권하지 않는다.
   for (const query of ['"a%2Fb"', '"a\\nb"']) expect([query, asked("logs_hits", { query }, false).advice.includes("앞과 뒤의 낱말을 따로"), asked("logs_hits", { query }, false).advice.includes("정규식")]).toEqual([query, true, false]);
+});
+
+test("지시문이 알리는 태그의 표시는 중계가 내는 꼴이다", () => {
+  expect(SYSTEM_PROMPT).toContain("[tag-withheld:값]");
+  expect(imageText("x/web:main")).toMatch(/^x\/web:\[tag-withheld:[0-9a-f]+\]$/);
 });
 
 test("로그 조회의 설명과 줄이라는 안내는 _time을 함께 고르게 한다", () => {
