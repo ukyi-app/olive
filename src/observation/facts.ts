@@ -3,6 +3,7 @@
 // 표에 칸을 더할 때는 그 이름이 다른 종류의 객체에서 자유 글로 쓰이지 않는지 본다: 표는 자리가 아니라 이름에 건다. 값을 누구나 정하는 묶음(label, annotation, env)의 부모를 NODES에 넣지 않는다.
 import { maskOf } from "../secret-scan/mark.ts";
 import { EVENT_REASONS } from "./event-reasons.ts";
+import { imageText } from "./image-tag.ts";
 import { FIELD_MASK, type Redaction, type redact } from "./redact.ts";
 
 export const WITHHELD_MARK = "[withheld]";
@@ -35,8 +36,9 @@ const TIME = matches(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d
 const DURATION = upTo(32, matches(/^(?:\d+(?:\.\d+)?(?:ms|h|m|s))+$/));
 const QUANTITY = upTo(32, matches(/^\d+(?:\.\d+)?(?:[eE]\d+|[numkMGTPE]|[KMGTPE]i)?$/));
 const COUNT_OR_PERCENT = matches(/^\d{1,9}%?$/);
-const IMAGE = upTo(512, matches(/^(?:[a-z]+(?:-[a-z]+)*:\/\/)?[a-z0-9][a-z0-9.-]*(?::\d{1,5}(?=\/))?(?:\/[a-z0-9][a-z0-9._-]*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$/));
 const DIGEST = matches(/^sha256:[0-9a-f]{64}$/);
+// 꼴이 어긋난 태그만 표시로 바뀌므로 Keeper가 따로 옮긴다.
+const IMAGE: Shape = (text) => DIGEST(text) || imageText(text) === text;
 const COMMIT = matches(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 const UID = matches(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 const IP = upTo(45, matches(/^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7})$/));
@@ -91,7 +93,7 @@ const TEXT = table([
   [QUANTITY, "cpu memory storage ephemeral-storage pods size sizeLimit"],
   [COUNT_OR_PERCENT, "maxSurge maxUnavailable"],
   [either(NAME, COUNT_OR_PERCENT), "port targetPort"],
-  [either(IMAGE, DIGEST), "image imageID imageName images"],
+  [IMAGE, "image imageID imageName images"],
   [either(COMMIT, COUNT_OR_PERCENT), "revision revisions"],
   [matches(/^\d{1,20}$/), "resourceVersion"],
   [UID, "uid"],
@@ -206,6 +208,11 @@ class Keeper {
     return value === "" || this.marks.has(value) || shape(value) ? value : this.withhold();
   }
 
+  image(value: string): string {
+    const kept = this.text(value, IMAGE);
+    return kept === WITHHELD_MARK ? (imageText(value) ?? kept) : kept;
+  }
+
   // 표에 없으면 undefined다.
   field(key: string, value: unknown): unknown {
     if (TEXTS.has(key)) return isEmpty(value) || (typeof value === "string" && this.marks.has(value)) ? value : this.withhold();
@@ -214,7 +221,7 @@ class Keeper {
     if (isObject(value)) return LABEL_MAPS.has(key) ? (key === "labels" ? this.labels(value) : this.selector(value)) : NODES.has(key) ? this.object(value) : undefined;
     if (typeof value !== "string") return SCALARS.has(key) ? value : undefined;
     const shape = (key === "reason" ? REASON_OF_KIND.get(this.kind) : undefined) ?? TEXT.get(key);
-    if (shape !== undefined) return this.text(value, shape);
+    if (shape !== undefined) return shape === IMAGE ? this.image(value) : this.text(value, shape);
     return SCALARS.has(key) || NODES.has(key) || LABEL_MAPS.has(key) ? this.text(value, () => false) : undefined;
   }
 

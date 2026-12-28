@@ -188,7 +188,7 @@ test("줄인 모드의 중계: 모델은 표시와 건수로만 답하고, 표�
   const vmauth = startFakeVmauth();
   cleanups.push(() => vmauth.close());
   vmauth.answer = () => hits();
-  const s = await stage([{ ask: [PODS, LOGS] }, { ask: [{ tool: "logs_hits", args: { query: '{app="web"} error' } }] }, { say: "요약: 종료 메시지가 [withheld]이므로 원인은 설정 오류다." }], {}, vmauth, false);
+  const s = await stage([{ ask: [PODS, LOGS] }, { ask: [{ tool: "logs_hits", args: { query: '{container="web"} error' } }] }, { say: "요약: 종료 메시지가 [withheld]이므로 원인은 설정 오류다." }], {}, vmauth, false);
   s.api.answer = () => podList([pod("web-0", { status: { phase: "Running", containerStatuses: [{ name: "app", restartCount: 7, state: { terminated: { exitCode: 1, reason: "Error", message: "orchard-demo7 is wrong" } } }] } })]);
   const result = accepted(await s.run());
   const answers = s.answers().map(({ text }) => text);
