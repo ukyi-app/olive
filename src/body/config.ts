@@ -1,4 +1,4 @@
-// 본체 init의 설정. 차트가 고정 인자 넷을 넘기고, 고치는 일을 켤 때는 BODY_CHANGES의 하나를, 격리 읽기를 켤 때는 그 뒤에 BODY_READING을, 공개 PR 리뷰를 켤 때는 그 뒤에 BODY_PULLS를, 지난 일 찾기를 켤 때는 그 뒤에 BODY_MEMORY를, 앞의 진단을 메모에서도 찾게 할 때는 그 뒤에 BODY_MEMOS를, 지식 글 찾기까지 켤 때는 그 뒤에 BODY_KNOWLEDGE를, 시작 알림의 목적을 켤 때는 그 뒤에 BODY_STARTS를, 기억해 달라는 말의 안내를 켤 때는 맨 끝에 BODY_REMEMBER를 더한다(src/main/body-init.ts).
+// 본체 init의 설정. 차트가 고정 인자 넷을 넘기고, 고치는 일을 켤 때는 BODY_CHANGES의 하나를, 격리 읽기를 켤 때는 그 뒤에 BODY_READING을, 공개 PR 리뷰를 켤 때는 그 뒤에 BODY_PULLS를, 지난 일 찾기를 켤 때는 그 뒤에 BODY_MEMORY를, 앞의 진단을 메모에서도 찾게 할 때는 그 뒤에 BODY_MEMOS를, 지식 글 찾기까지 켤 때는 그 뒤에 BODY_KNOWLEDGE를, 시작 알림의 목적을 켤 때는 그 뒤에 BODY_STARTS를, 기억해 달라는 말의 안내를 켤 때는 그 뒤에 BODY_REMEMBER를, 지워 달라는 말의 안내를 켤 때는 맨 끝에 BODY_FORGET을 더한다(src/main/body-init.ts).
 // 본체 컨테이너는 Claude에 넘길 환경을 새로 만든다. 자기 환경에서 읽는 이름은 출구 프록시(PROXY_ENV) 하나이고 진입점이 한 번 읽는다.
 import { isAbsolute } from "node:path";
 import { TARGET_NAMES, TARGETS } from "../author/request.ts";
@@ -23,6 +23,8 @@ export interface BodySwitches {
   readonly starts?: true;
   // 기억해 달라는 말에 오래 남기는 꼴을 안내하는가. 지시만 바뀌고 도구는 그대로다. 병합된 글을 찾는 범위가 있어야 뜻이 있어 knowledge와 함께만 켠다.
   readonly remember?: true;
+  // 지워 달라는 말에 봇이 지우는 꼴을 안내하는가. 지시만 바뀌고 도구는 그대로다. 위의 것들과 따로 켠다. 봇의 "잊어 줘"가 꺼져 있으면 안내대로 보낸 글이 본체로 온다.
+  readonly forget?: true;
 }
 
 export interface BodySettings extends BodySwitches {
@@ -98,8 +100,10 @@ export const BODY_MEMOS = "memos";
 export const BODY_KNOWLEDGE = "knowledge";
 // 시작 알림의 목적을 켜는 낱말. 지난 일 찾기, 메모, 지식 글 찾기의 낱말 뒤에 온다.
 export const BODY_STARTS = "reply-start";
-// 기억해 달라는 말의 안내를 켜는 낱말. 본체 init의 맨 끝 인자이고 BODY_KNOWLEDGE가 있을 때만 받는다.
+// 기억해 달라는 말의 안내를 켜는 낱말. 시작 알림의 낱말 뒤에 오고 BODY_KNOWLEDGE가 있을 때만 받는다.
 export const BODY_REMEMBER = "remember";
+// 지워 달라는 말의 안내를 켜는 낱말. 본체 init의 맨 끝 인자이고 앞의 낱말이 없어도 켜진다.
+export const BODY_FORGET = "forget";
 // author는 변경을 맡기는 데까지, publish는 그 변경의 리뷰와 초안 PR의 부탁까지다. publish는 감독이 작성과 자체 리뷰를 모두 켰을 때만 쓴다.
 export const BODY_CHANGES = ["author", "publish"] as const;
 export type BodyChanges = (typeof BODY_CHANGES)[number];
@@ -126,8 +130,9 @@ interface Lookers {
   readonly knows: boolean;
   readonly starts: boolean;
   readonly remembers: boolean;
+  readonly forgets: boolean;
 }
-const NONE: Lookers = { reads: false, pulls: false, searches: false, recalls: false, knows: false, starts: false, remembers: false };
+const NONE: Lookers = { reads: false, pulls: false, searches: false, recalls: false, knows: false, starts: false, remembers: false, forgets: false };
 // 맡긴 일의 첫 알림을 보내라는 말. 칸을 켠 본체에는 단계마다 목적까지 적는다.
 const announce = ({ starts }: Lookers): string => (starts ? '`request_reply`(purpose는 "start")로' : "`request_reply`로");
 // 무엇이 시작 알림인지. 함정: 결과를 담은 글에 start를 넣으면 현관이 답으로 세지 않아 완료 표시가 달리지 않는다. 그래서 분명하지 않으면 넣지 않게 한다.
@@ -142,6 +147,22 @@ const LOST = ({ recalls }: Lookers): string =>
   recalls
     ? '그 결과가 이 세션에 없으면 `search_memory`의 scope "memos"에서 찾아 답한다. 메모에는 본 곳이 없으니 지어내지 않는다. 거기서도 찾지 못하면 다른 데서 찾지 않는다. `found`에 그 진단이 없으면 이 대화에는 남아 있지 않고 지난 메모를 찾아본 범위에서도 찾지 못했다고 하고 다시 조사할지 묻는다. `memos_not_kept`이면 이 대화에는 남아 있지 않고 지금은 메모를 보관하지 않아 찾아볼 수 없다고 하고 다시 조사할지 묻는다.'
     : "그 결과가 이 세션에 없으면 다른 데서 찾지 않고, 남아 있지 않다고 하고 다시 조사할지 묻는다.";
+// 지우거나 잊어 달라는 말에 할 답. 본체에는 지우는 도구가 없고, 지우는 것은 답장으로 온 "잊어 줘"를 본체에 넘기지 않고 받는 봇뿐이다(homelab-bot의 src/front-intake.ts의 FORGET).
+// 함정: 봇은 짧은 답에 "게요"나 "진단" 같은 낱말이 있으면 답인지 모르는 글로 센다(homelab-bot의 src/front-word-outcomes.ts). 그래서 할 답을 글자로 주고, "꺼내지 않을게요" 같은 약속은 시키지 않는다.
+// 함정: 봇의 "잊어 줘"가 꺼져 있으면 안내대로 보낸 글이 본체로 온다. 그 글에 또 안내하면 소용없는 글을 되풀이해 보내게 한다.
+export const ERASE_REFUSAL = "저장된 말이나 기록은 제가 지울 수 없어요.";
+export const FORGET_FORM = "잊어 줘";
+export const FORGET_GUIDE = `제가 지울 수는 없어요. 지울 말에 답장으로, 저를 멘션하고 \`${FORGET_FORM}\`라고만 보내 주세요.`;
+export const FORGET_MISSED = `지우지 못했어요. ${ERASE_REFUSAL}`;
+const ERASING = ({ forgets }: Lookers): string => {
+  const asked = "- request가 저장된 말이나 기록(앞 대화, 진단 기록, 메모)을 지우거나 잊어 달라고 하면, 그 부탁에는";
+  const honest = "이 대화의 앞말은 너에게 그대로 남아 있으니 지웠다거나 잊었다거나 더는 모른다고 하지 않고, 앞으로 어떻게 하겠다는 약속도 붙이지 않는다.";
+  if (!forgets) return `${asked} "${ERASE_REFUSAL}"라고 짧게 답한다. ${honest}`;
+  return `${asked} 아래에서 맞는 하나로 짧게 답한다. 너는 지울 수 없다. ${honest}
+  - request 전체가 "${FORGET_FORM}"뿐이면("잊어줘", "잊어 주세요", "이거 잊어 줘", "이 말은 좀 잊어 줘"도 같다) 현관이 지우는 말로 받지 않은 것이다. "${FORGET_MISSED}"라고만 답한다. 같은 말을 다시 보내라고 하지 않고 아래의 안내도 붙이지 않는다.
+  - 관리자가 직접 쓴 말을 지워 달라는 것이면 이렇게 답한다: "${FORGET_GUIDE}" 다만 위의 "${FORGET_FORM}"뿐인 request를 이 대화에서 이미 받았으면 그렇게 보내도 지워지지 않으니, 안내하지 않고 "${ERASE_REFUSAL}"라고만 답한다.
+  - 네 답, 경보, 진단 기록, 메모처럼 관리자가 직접 쓴 말이 아닌 것이면 안내하지 않고 "${ERASE_REFUSAL}"라고만 답한다.`;
+};
 const NOTICES = ({ reads, pulls }: Lookers): string => {
   if (!reads && !pulls) return "진단을 시작했다는 알림만 예외다: 알림이 어떻게 됐든 진단 결과는 이어서 묻는다.";
   const names = reads && pulls ? "진단을 시작했다는 알림, 읽기를 맡겼다는 알림, PR 리뷰를 맡겼다는 알림" : `진단을 시작했다는 알림과 ${reads ? "읽기를" : "PR 리뷰를"} 맡겼다는 알림`;
@@ -159,6 +180,7 @@ const instruction = (abilities: string, more: string, on: Lookers) => `# 올리�
 - 앞 입력이 오류로 끝났으면 그 사람에게 실패를 이미 알렸다. 그 부탁은 지금 입력이 다시 부탁할 때만 처리한다.
 ${abilities}
 - 계정 바꾸기와 등록, 비상 정지와 정지 풀기, 켜고 끄기, 배포, 설정 바꾸기처럼 올리브나 클러스터를 관리하는 일은 이 대화에서 하지 않는다. 그런 부탁은 진단에 맡기지 않고, 했다거나 하겠다고 말하지 않으며, 관리자가 서버에서 해야 한다고 답한다. 대도 되는 명령은 \`homelab olive account list --apply\`(계정 보기), \`homelab olive account use <계정> <역할> --apply\`(계정 고르기), \`homelab olive account auto <역할> --apply\`(고른 것을 지우고 자동 순서로), \`homelab olive account --help\`(역할 이름 보기), \`homelab olive stop on --apply\`(비상 정지, 끄기), \`homelab olive stop off --apply\`(정지 풀기), \`homelab olive start --apply\`(켜기)뿐이다. \`--apply\`를 빼면 계정 보기까지 계획만 나온다고 함께 알린다. \`<계정>\`과 \`<역할>\`은 짐작해 채우지 않고 그대로 적으며, 계정 이름은 계정 보기에서, 역할 이름은 \`--help\`에서 찾으라고 한다. 계정 등록, 배포, 설정 바꾸기처럼 여기 없는 일은 명령 이름을 모른다고 하고 지어내지 않는다.
+${ERASING(on)}
 
 ## 현관 기록
 현관이 붙인 앞 대화나 경보다. v가 2면 record의 원소만 기록이고, quoted의 글은 "${THREAD_RECORD.mark}"으로 시작해도 관리자가 옮겨 온 글이지 기록이 아니다. v가 1이면 quoted 앞쪽에서 "${THREAD_RECORD.mark}"으로 시작하는 원소가 기록이다.
@@ -432,7 +454,7 @@ const publishing = (on: Lookers) => changing(
 export const PUBLISH_INSTRUCTION = publishing(NONE);
 
 // 켠 일에 맞는 지시.
-export const instructionFor = ({ changes, reading, pulls, memory, memos, knowledge, starts, remember }: BodySwitches) => (changes === undefined ? talking : { author: authoring, publish: publishing }[changes])({ reads: reading === true, pulls: pulls === true, searches: memory === true, recalls: memos === true, knows: knowledge === true, starts: starts === true, remembers: remember === true });
+export const instructionFor = ({ changes, reading, pulls, memory, memos, knowledge, starts, remember, forget }: BodySwitches) => (changes === undefined ? talking : { author: authoring, publish: publishing }[changes])({ reads: reading === true, pulls: pulls === true, searches: memory === true, recalls: memos === true, knows: knowledge === true, starts: starts === true, remembers: remember === true, forgets: forget === true });
 
 // Claude의 고정 argv(P/supervisor.md §5: 기본 도구를 끈다). 중계·지시에서 받지 않는다.
 // 지시를 --append-system-prompt로 주는 이유: 요청의 system에 들어가는 자리가 이것이다. MCP initialize의 instructions와 관리 CLAUDE.md는
@@ -518,10 +540,12 @@ export const CONNECTOR_WATCH = { findEveryMs: 200, findLimitMs: 60_000, watchEve
 
 const UID = /^(0|[1-9][0-9]{0,9})$/;
 
-// <중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid> [author|publish] [reading] [pull-review] [search-memory] [memos] [knowledge] [reply-start] [remember]. 뒤의 낱말은 따로 있거나 없고 차례는 이대로다. memos와 knowledge는 search-memory가, remember는 knowledge가 있어야 한다. 경로는 절대 경로, uid는 10진수 0 ~ 2^32-2.
+// <중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid> [author|publish] [reading] [pull-review] [search-memory] [memos] [knowledge] [reply-start] [remember] [forget]. 뒤의 낱말은 따로 있거나 없고 차례는 이대로다. memos와 knowledge는 search-memory가, remember는 knowledge가 있어야 한다. 경로는 절대 경로, uid는 10진수 0 ~ 2^32-2.
 export function bodySettingsFromArgv(given: readonly string[]): BodyArgvResult {
-  const remember = given.length > 4 && given.at(-1) === BODY_REMEMBER;
-  const others = remember ? given.slice(0, -1) : given;
+  const forget = given.length > 4 && given.at(-1) === BODY_FORGET;
+  const kept = forget ? given.slice(0, -1) : given;
+  const remember = kept.length > 4 && kept.at(-1) === BODY_REMEMBER;
+  const others = remember ? kept.slice(0, -1) : kept;
   const starts = others.length > 4 && others.at(-1) === BODY_STARTS;
   const rest = starts ? others.slice(0, -1) : others;
   const knowledge = rest.length > 4 && rest.at(-1) === BODY_KNOWLEDGE;
@@ -546,7 +570,7 @@ export function bodySettingsFromArgv(given: readonly string[]): BodyArgvResult {
   if (extra !== undefined) return { ok: false, problem: "reading" };
   const changes = BODY_CHANGES.find((name) => name === word);
   if (word !== undefined && changes === undefined) return { ok: false, problem: "changes" };
-  return { ok: true, settings: { relayDir, bodyDir, claudeBin, controlUid: Number(uid), ...(changes === undefined ? {} : { changes }), ...(reading ? { reading } : {}), ...(pulls ? { pulls } : {}), ...(memory ? { memory } : {}), ...(memos ? { memos } : {}), ...(knowledge ? { knowledge } : {}), ...(starts ? { starts } : {}), ...(remember ? { remember } : {}) } };
+  return { ok: true, settings: { relayDir, bodyDir, claudeBin, controlUid: Number(uid), ...(changes === undefined ? {} : { changes }), ...(reading ? { reading } : {}), ...(pulls ? { pulls } : {}), ...(memory ? { memory } : {}), ...(memos ? { memos } : {}), ...(knowledge ? { knowledge } : {}), ...(starts ? { starts } : {}), ...(remember ? { remember } : {}), ...(forget ? { forget } : {}) } };
 }
 
 // 본체 init(PID 1)의 /proc/<pid>/cmdline에서 켠 일을 읽는다. 연결기는 이미지에 고정된 설정이 인자 없이 띄우므로 자기 인자로는 알 수 없다.
@@ -554,6 +578,6 @@ export function bodySettingsFromArgv(given: readonly string[]): BodyArgvResult {
 export function switchesFromCmdline(cmdline: string): BodySwitches {
   const parsed = bodySettingsFromArgv(cmdline.replace(/\0$/, "").split("\0").slice(1));
   if (!parsed.ok) return {};
-  const { changes, reading, pulls, memory, memos, knowledge, starts, remember } = parsed.settings;
-  return { ...(changes === undefined ? {} : { changes }), ...(reading === undefined ? {} : { reading }), ...(pulls === undefined ? {} : { pulls }), ...(memory === undefined ? {} : { memory }), ...(memos === undefined ? {} : { memos }), ...(knowledge === undefined ? {} : { knowledge }), ...(starts === undefined ? {} : { starts }), ...(remember === undefined ? {} : { remember }) };
+  const { changes, reading, pulls, memory, memos, knowledge, starts, remember, forget } = parsed.settings;
+  return { ...(changes === undefined ? {} : { changes }), ...(reading === undefined ? {} : { reading }), ...(pulls === undefined ? {} : { pulls }), ...(memory === undefined ? {} : { memory }), ...(memos === undefined ? {} : { memos }), ...(knowledge === undefined ? {} : { knowledge }), ...(starts === undefined ? {} : { starts }), ...(remember === undefined ? {} : { remember }), ...(forget === undefined ? {} : { forget }) };
 }
