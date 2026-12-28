@@ -60,7 +60,7 @@ export interface FoundIncident {
   readonly started_by: "admin" | "alert" | null;
   readonly alert_name: string | null;
   readonly pr_number: number | null;
-  // 끝난 줄의 null은 적힌 결과가 없다는 뜻이다. 성공, 실패, 취소가 모두 이 모양이라 어느 쪽으로도 읽지 않는다.
+  // 끝난 줄의 null은 적힌 결과가 없다는 뜻이다. 성공, 실패, 취소, 실행기가 받지 못하고 닫힌 것이 모두 이 모양이라 어느 쪽으로도 읽지 않는다.
   readonly result: string | null;
 }
 export interface FoundMemo {
