@@ -545,7 +545,9 @@ test("지난 일 찾기의 지시: 범위, 표시, 거절의 이름이 감독의
   for (const part of ["검증 안 된 지난 메모라고 밝히고", "`asked_at`"]) expect(line(`\`label\`이 "${MEMO_LABEL}"`), part).toContain(part);
   // 닫힌 진단의 빈 결과는 성공, 실패, 시작하지 못한 것이 같은 모양이라 어느 쪽으로도 말하지 않는다. 끝나지 않은 진단은 다른 줄이 말한다.
   const [ended, open] = [line("`ended_at`이 있고 `result`가 null이면"), line("`ended_at`이 null이면")];
-  for (const part of ["기록에서는 닫힌 진단이지만", "무엇을 진단했는지도 없어", "알 수 없다고 말한다", "조사를 마쳤다거나 실패했다거나 잘 끝났다고 하지 않고", "정해지지 않았다거나 원인을 못 찾았다고도 하지 않는다", '결과나 원인, 내용을 물었을 때 `memos_kept`가 true면 이렇게 답하기 전에 scope "memos"에서 찾는다', "false면 memos를 부르지 않고, 진단의 메모는 지금 보관하지 않는다고 한 번만 덧붙인다"]) expect(ended, part).toContain(part);
+  for (const part of ["기록에서는 닫힌 진단이지만", "무엇을 진단했는지도 없어", "알 수 없다고 말한다", "조사를 마쳤다거나 실패했다거나 잘 끝났다고 하지 않고", "정해지지 않았다거나 원인을 못 찾았다고도 하지 않는다", '결과나 원인, 내용을 물으면 `memos_kept`가 true일 때만 이렇게 답하기 전에 scope "memos"에서 찾는다']) expect(ended, part).toContain(part);
+  // 꺼진 보관을 이 줄이 말하면, 묻지 않은 말이 답마다 붙는다.
+  expect(ended).not.toContain("보관하지 않");
   expect(open).toContain("아직 끝나지 않았거나 끝난 것을 확인하지 못한 진단");
   expect(open).not.toContain("닫힌 진단");
   for (const part of ["한 번만 한다", "조사한 수가 아니라 맡긴 진단의 수로 말한다"]) expect(line("같은 모양이 여러 건이면"), part).toContain(part);
